@@ -11,6 +11,8 @@ Zig 写的后端服务器和 ORM。
   不只参考 easy-query，可以主动克隆其他参考项目。
 - 查询 DSL：第一版的几种写法都不满意，照 easy-query-ts 的语法做；**优先选代码提示好的方案**，只要是合法的 Zig 就行，
   必要时可以改 ZLS 或做插件，能直接支持补全更好。
+- 代码生成的表引用进仓库；只留链式写法（第一版删掉）。
+- 开发和实库测试的数据库建在 WSL 的 Docker 里：PostgreSQL 和 MySQL。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 
@@ -18,6 +20,9 @@ Zig 写的后端服务器和 ORM。
 
 设计讨论阶段。`prototypes/orm-dsl/` 是 DSL 实验（几种写法共用一套 IR 和渲染），结论和待用户定的选项见
 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
+
+数据库：`db.sh`（PG 17.11 在 45432、MySQL 8.4.11 在 43306，库名 `basalt`，密码和连接串在不提交的 `.local/db.env`）。
+启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。
 
 加公开写法时同时加补全探针（`prototypes/orm-dsl/completion.zig`）和常见写错的报错用例（`compile_errors.zig`），
 `zig build test-all` 一起跑（自己定的：用户要求优先补全，补全不出来的写法不收）。

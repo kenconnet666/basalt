@@ -74,7 +74,4 @@ fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     // 软删除的实体
     _ = refs.article. // complete-exact: id, title, author_id, deleted_at, author, replies
     _ = chain.from(schema.Article).withDeleted(). // complete: where, select, toList
-
-    // 对照：编译期展开的引用补全不出来（所以不推荐）
-    _ = chain.ref(schema.User). // complete-none
 }

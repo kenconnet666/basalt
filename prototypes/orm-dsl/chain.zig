@@ -1,70 +1,31 @@
-//! 前端 E（第二版）：链式调用 + 属性式导航，贴近 easy-query-ts。
+//! 查询 DSL：链式调用 + 代码生成的表引用，贴近 easy-query-ts。
 //!
-//!     const u = chain.ref(User);
-//!     const p = u.posts.it;                                  // 一对多的元素：代替 easy-query-ts 里的 p => …
+//!     const u = refs.user;                                   // refgen.zig 按实体生成的引用
+//!     const p = u.posts().it;                                // 一对多的元素：代替 easy-query-ts 里的 p => …
 //!     const rows = try chain.from(User)
 //!         .where(.{
 //!             u.name.like("ts%"),
 //!             if (form.min_age) |a| u.age.ge(a) else null,  // null 就不加这一条：代替 cond && expr
-//!             u.company.city.eq("Hangzhou"),                // 多对一：隐式 LEFT JOIN
-//!             u.posts.any(.{p.score.gt(10)}),                // 一对多：EXISTS
+//!             u.company().city.eq("Hangzhou"),              // 多对一：隐式 LEFT JOIN
+//!             u.posts().any(.{p.score.gt(10)}),              // 一对多：EXISTS
 //!             chain.or_(.{ u.age.isNull(), u.age.lt(18) }),
 //!         })
 //!         .orderBy(.{ u.created_at.desc(), u.id })
-//!         .select(.{
-//!             .id = u.id,
-//!             .company = u.company.name,                     // ?[]const u8（外键可空）
-//!             .post_count = u.posts.count(),
-//!             .posts = u.posts.orderBy(.{p.score.desc()}).toList(.{ .title = p.title }),  // 第二条查询，拼成对象树
+//!         .select(UserCard, .{                               // 结果类型自己声明，同名列不用写
+//!             .company = u.company().name,
+//!             .post_count = u.posts().count(),
+//!             .posts = u.posts().orderBy(.{p.score.desc()}).toList(.{}),  // 第二条查询，拼成对象树
 //!         })
 //!         .toList(db, arena);
 //!
 //!     chain.update(User).set(.{ .age = u.age.plus(1) }).where(.{u.id.eq(id)})
 //!
-//! 表引用是编译期按实体生成的结构体：每列一个字段（Col），每个多对一关系一个字段（下一层的表引用），
-//! 每个一对多关系一个字段（Many，带 any / count / where / orderBy / toList，元素是 `it`）。引用的路径在类型里，
-//! 所以条件的结构编译期已知，和前几种前端一样降到 orm.zig 的 IR。导航互相引用会无穷展开，
-//! 所以最多展开 `max_depth` 层（层数决定生成多少类型，编译耗时见 docs/dsl.md）。
+//! 引用是生成的普通泛型结构体（refs.zig）：列是零大小的字段（Col），多对一是返回下一层引用的方法，
+//! 一对多是返回 ManyQ 的方法（any / count / where / orderBy / toList，元素是 `it`）。引用的路径在类型里，
+//! 条件的结构编译期已知，降到 orm.zig 的 IR。方法的返回类型用到才分析：层数不限，ZLS 能补全。
 
 const std = @import("std");
 const orm = @import("orm.zig");
-
-/// 属性式导航最多展开几层
-pub const max_depth = 3;
-
-pub fn ref(comptime E: type) Ref(E, "", "", max_depth, false) {
-    return .{};
-}
-
-/// 一张表的引用（作用域 + 多对一路径）。nullable：路径上有可空的外键，取出来的列都可能是 NULL。
-pub fn Ref(comptime E: type, comptime scope: []const u8, comptime path: []const u8, comptime depth: u8, comptime nullable: bool) type {
-    @setEvalBranchQuota(100_000);
-    const info = @typeInfo(E).@"struct";
-    const rels: []const [:0]const u8 = if (depth > 0 and @hasDecl(E, "relations")) @typeInfo(@TypeOf(E.relations)).@"struct".field_names else &.{};
-    const n = info.field_names.len + rels.len;
-    var names: [n][]const u8 = undefined;
-    var types: [n]type = undefined;
-    var attrs: [n]std.lang.Type.Struct.FieldAttributes = undefined;
-    for (info.field_names, info.field_types, 0..) |name, T, i| {
-        names[i] = name;
-        types[i] = Col(scope, path, name, T, nullable);
-    }
-    for (rels, info.field_names.len..) |rn, i| {
-        if (@hasField(E, rn)) @compileError(@typeName(E) ++ ": relation '" ++ rn ++ "' has the same name as a column");
-        const rel: orm.Relation = @field(E.relations, rn);
-        names[i] = rn;
-        types[i] = switch (rel.kind) {
-            .one => Ref(rel.Target, scope, orm.joinPath(path, rn), depth - 1, nullable or @typeInfo(@FieldType(E, rel.from)) == .optional),
-            .many => Many(E, rel.Target, scope, path, rn, depth - 1),
-        };
-    }
-    for (&attrs, types) |*a, T| a.* = .{ .default_value_ptr = &defaultOf(T) };
-    return @Struct(.auto, null, &names, &types, &attrs);
-}
-
-fn defaultOf(comptime T: type) T {
-    return if (@hasDecl(T, "empty")) T.empty else .{};
-}
 
 /// 一列。比较得到条件，算术得到新的操作数，asc / desc 得到排序项。
 /// nullable：路径上有可空的外键，取出来的值可能是 NULL（T 和它分开传：ZLS 显示得出 T）。
@@ -341,13 +302,8 @@ pub fn OrderItem(comptime L: type, comptime is_desc: bool) type {
     };
 }
 
-/// 一对多导航。`it` 是子表的元素（easy-query-ts 里 lambda 的参数），where / orderBy 记在导航上，
+/// 一对多导航。`it` 是子表的元素（easy-query-ts 里 lambda 的参数，类型是生成的引用），where / orderBy 记在导航上，
 /// 再接 any / none / count（相关子查询）或 toList（select 里的对象树，第二条查询）。
-pub fn Many(comptime Owner: type, comptime Target: type, comptime scope: []const u8, comptime p: []const u8, comptime name: []const u8, comptime depth: u8) type {
-    return ManyOf(Owner, Target, scope, p, name, Ref(Target, innerScope(scope, p, name), "", depth, false));
-}
-
-/// 一对多导航，元素的引用类型由调用方给：编译期展开的 Ref，或代码生成的引用（refgen.zig）
 pub fn ManyOf(comptime Owner: type, comptime Target: type, comptime scope: []const u8, comptime p: []const u8, comptime name: []const u8, comptime It: type) type {
     return ManyQ(Owner, Target, scope, p, name, It, Empty, Empty);
 }
@@ -1052,29 +1008,9 @@ pub fn Delete(comptime E: type, comptime W: type) type {
 const schema = @import("schema.zig");
 const User = schema.User;
 const expectSql = orm.expectSql;
-const generated = @import("refs.zig");
+const refs = @import("refs.zig");
 
-test "链式：和前几种前端同一条查询，得到同一句 SQL" {
-    const u = ref(User);
-    const p = u.posts.it;
-    const q = from(User).where(.{
-        u.company.city.eq("Hangzhou"),
-        u.company.name.startsWith("Acme"),
-        u.posts.any(.{ p.score.gt(10), p.comments.any(.{p.comments.it.body.like("%orm%")}) }),
-        or_(.{ u.age.isNull(), .{ u.age.lt(18), u.company_id.isNotNull() } }),
-    });
-    try expectSql(q, "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0" ++
-        " LEFT JOIN t_company t1 ON t1.id = t0.company_id" ++
-        " WHERE t1.city = $1 AND t1.name LIKE $2 || '%'" ++
-        " AND EXISTS (SELECT 1 FROM t_post t2 WHERE t2.user_id = t0.id AND t2.score > $3" ++
-        " AND EXISTS (SELECT 1 FROM t_comment t3 WHERE t3.post_id = t2.id AND t3.content LIKE $4))" ++
-        " AND (t0.age IS NULL OR (t0.age < $5 AND t0.company_id IS NOT NULL))", &.{
-        .{ .text = "Hangzhou" }, .{ .text = "Acme" }, .{ .int = 10 }, .{ .text = "%orm%" }, .{ .int = 18 },
-    });
-}
-
-test "链式：代码生成的引用（导航是方法）写同一条查询，得到同一句 SQL" {
-    const refs = @import("refs.zig");
+test "链式：多对一是 LEFT JOIN、一对多是 EXISTS，导航层数不限" {
     const u = refs.user;
     const p = u.posts().it;
     const q = from(User).where(.{
@@ -1098,7 +1034,7 @@ test "链式：代码生成的引用（导航是方法）写同一条查询，�
 }
 
 test "链式：if … else null 的条件在运行期决定留不留，多次 where 叠加、排序、分页" {
-    const u = ref(User);
+    const u = refs.user;
     const Form = struct { name: ?[]const u8 = null, min_age: ?i32 = null };
     const head = "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0";
     const cases = [_]struct { Form, []const u8, []const orm.Value }{
@@ -1130,7 +1066,7 @@ test "链式：select(结果类型, 映射)，同名列自动取，toList 用第
     const arena = arena_state.allocator();
 
     // 代码生成的引用 + 声明的结果类型：两边 ZLS 都能补全
-    const u = @import("refs.zig").user;
+    const u = refs.user;
     const p = u.posts().it;
     const q = from(User)
         .where(.{u.age.ge(18)})
@@ -1181,7 +1117,7 @@ test "链式：select(结果类型, 映射)，同名列自动取，toList 用第
 const PostStat = struct { user_id: i64, posts: i64, best: ?i32, avg_score: ?f64 };
 
 test "链式：groupBy / having / 聚合，结果是声明的类型" {
-    const p = generated.post;
+    const p = refs.post;
     const q = from(schema.Post)
         .where(.{p.score.gt(0)})
         .groupBy(.{p.user_id})
@@ -1193,7 +1129,7 @@ test "链式：groupBy / having / 聚合，结果是声明的类型" {
 }
 
 test "链式：一对多上的聚合子查询（max / sum，导航上的 where 进子查询）" {
-    const u = generated.user;
+    const u = refs.user;
     const p = u.posts().it;
     const q = from(User).select(struct { id: i64, best: ?i32, total: ?i64 }, .{
         .best = u.posts().max(p.score),
@@ -1207,7 +1143,7 @@ test "链式：first / count / exists / toPage" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const u = generated.user;
+    const u = refs.user;
     const base = from(User).where(.{u.age.ge(18)}).orderBy(.{u.id});
     var db: orm.FakeDb = .{ .arena = arena, .responses = &.{
         &.{&.{.{ .int = 42 }}}, // count
@@ -1240,7 +1176,7 @@ test "链式：结果里的嵌套对象按多对一取，外键可空时对象�
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const u = generated.user;
+    const u = refs.user;
 
     const q = from(User).select(UserWithCompany, .{});
     try expectSql(q, "SELECT t0.id AS id, t0.company_id AS __n_company, t1.name AS company__name, t1.city AS company__city" ++
@@ -1266,7 +1202,7 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const a = generated.article;
+    const a = refs.article;
     const r = a.replies().it;
 
     const q = from(schema.Article).where(.{a.replies().any(.{r.body.eq("x")})});
@@ -1276,7 +1212,7 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     try expectSql(q.withDeleted(), "SELECT t0.id, t0.title, t0.author_id, t0.deleted_at FROM t_article t0" ++
         " WHERE EXISTS (SELECT 1 FROM t_reply t1 WHERE t1.article_id = t0.id AND t1.body = $1)", &.{.{ .text = "x" }});
     // JOIN：条件在 ON 里，关联不上的主表行不会被 WHERE 滤掉
-    try expectSql(from(schema.Reply).where(.{generated.reply.article().title.eq("t")}), "SELECT t0.id, t0.article_id, t0.body, t0.deleted_at FROM t_reply t0" ++
+    try expectSql(from(schema.Reply).where(.{refs.reply.article().title.eq("t")}), "SELECT t0.id, t0.article_id, t0.body, t0.deleted_at FROM t_reply t0" ++
         " LEFT JOIN t_article t1 ON t1.id = t0.article_id AND t1.deleted_at IS NULL WHERE t1.title = $1 AND t0.deleted_at IS NULL", &.{.{ .text = "t" }});
     // toList 的第二条查询也加
     var db: orm.FakeDb = .{ .arena = arena, .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
@@ -1285,12 +1221,12 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
 }
 
 test "链式：写入（insert / update 带算术 / delete），条件全被跳过的 update 拒绝执行" {
-    const u = ref(User);
+    const u = refs.user;
     try expectSql(insert(User).values(.{ .name = "ann", .age = @as(i32, 30), .created_at = @as(i64, 1) }),
         "INSERT INTO t_user (name, age, created_at) VALUES ($1, $2, $3) RETURNING id", &.{ .{ .text = "ann" }, .{ .int = 30 }, .{ .int = 1 } });
     try expectSql(update(User).set(.{ .name = "bob", .age = u.age.plus(1) }).where(.{u.id.eq(7)}),
         "UPDATE t_user AS t0 SET name = $1, age = (t0.age + $2) WHERE t0.id = $3", &.{ .{ .text = "bob" }, .{ .int = 1 }, .{ .int = 7 } });
-    try expectSql(delete(User).where(.{u.posts.none(.{})}),
+    try expectSql(delete(User).where(.{u.posts().none(.{})}),
         "DELETE FROM t_user AS t0 WHERE NOT EXISTS (SELECT 1 FROM t_post t1 WHERE t1.user_id = t0.id)", &.{});
 
     const id: ?i64 = null;
