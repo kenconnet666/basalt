@@ -1,0 +1,2 @@
+# Zig 源码和文档统一用 LF（zig fmt 也按 LF）
+* text=auto eol=lf

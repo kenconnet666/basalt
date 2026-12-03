@@ -1,0 +1,16 @@
+.{
+    .name = .basalt,
+    .version = "0.0.0",
+    // 由 zig 生成，之后不要改（包的身份）
+    .fingerprint = 0xfe136ee4d3c374b8,
+    // 自己定的：同 zig-world 锁定 Zig 0.17.1
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "prototypes",
+        "LICENSE",
+        "README.md",
+    },
+}

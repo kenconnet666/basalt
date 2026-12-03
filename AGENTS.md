@@ -1,0 +1,41 @@
+# basalt
+
+Zig 写的后端服务器和 ORM。
+
+## 用户定的
+
+2026-12-03：
+- 做 Zig 的后端服务器和 ORM，**独立仓库、独立项目**（不放在 zig-world 里）；zig-world 以后可以拿它当服务端。
+- 名字叫 **basalt**；仓库在 `C:\code\basalt`，**GitHub 公开仓库**（kenconnet666/basalt，Apache-2.0，同 zig-world）。
+- 做法：先学本机的 Zig skill，多做 DSL 的研究和实验，再和用户讨论设计（给出不同的建议让用户挑）；
+  不只参考 easy-query，可以主动克隆其他参考项目。
+
+下面标“自己定的”是自己做的决定，理由写在旁边。
+
+## 现状
+
+设计讨论阶段。`prototypes/orm-dsl/` 是 DSL 实验（几种写法共用一套 IR 和渲染），结论和待用户定的选项见
+[docs/dsl.md](docs/dsl.md)。
+
+## 参考
+
+- easy-query（Java）：`C:\Users\lionheart\IdeaProjects\easy-query`；easy-query-ts：`C:\Users\lionheart\IdeaProjects\easy-query-ts`
+  （设计见其 `docs/decisions/0002-ts-design.md`、`0003-extension-points.md`，语法树 `packages/core/src/ast.ts`）。
+  思路：实体 + 导航、隐式 join / 子查询、对象树结果（include 是第二条查询，不做 JSON 聚合）、拦截器、方言。
+- `C:\Users\lionheart\IdeaProjects\orm-references`：jOOQ、querydsl、jimmer、easy-query 官方仓库和文档。
+- `C:\code\refs\`（2026-12-03 浅克隆）：
+  - Zig：`fridge`（SQLite 查询构建器，0.17.1）、`jetquery`（编译期生成 SQL，0.15）、`zig-sqlite`（编译期检查绑定参数，0.17）、
+    `pg.zig`、`myzql`（纯 Zig 的 PG / MySQL 协议）、`http.zig`、`tokamak`（依赖注入 + 路由，0.17.1）、`zzz`、`zio`（std.Io 的异步实现，Windows 上是 IOCP）。
+  - 其他语言：`drizzle-orm`、`kysely`、`diesel`、`sqlx`、`sea-query`、`ecto`、`jet`（Go）、`sqlc`、`toasty`、`Exposed`、`axum`。
+
+## 约定
+
+- 和用户用中文沟通。提交说明、代码注释（含 `///`、`//!`）、文档、测试名用中文；标识符、文件名、报错和日志用英文。
+- **Zig 0.17.1**（自己定的：和 zig-world 一致，zig-world 能直接引用）。写 Zig 前看 skill `zig-0.17`，标准库以 `C:\code\refs\zig-0.17.1` 为准。
+  `zig.exe` 在 `%LOCALAPPDATA%\zig\0.17.1\zig.exe`。开发构建用自带后端（`.use_llvm = false, .use_lld = false`），不走安装步骤。
+- 工作区用 `mat` MCP（搜索、批量读改、pwsh）。**mat 的项目根目前是 zig-world**：在本仓库里用绝对路径。
+- 先弄清现状再动手，参考成熟实现，查源码不凭印象；修根因。大的架构取舍、公共接口先给方案等用户定。
+- “用户定”只写用户自己说过的；自己做的决定写“自己定的”并写理由。
+- 一个文件把一个组件讲完；文件夹里少于 3 个文件时合并或上提。测试写在文件末尾。
+- 说完成之前要实际跑过；性能结论记数字。文档只留结论，被取代的内容改写原处；整理和功能分开提交；做到一个阶段就提交推送。
+- 第三方代码：优先移植成 Zig（文件头写明来源、提交、许可）；只读参考放 `C:\code\refs`，不进仓库。不用 GPL / LGPL。

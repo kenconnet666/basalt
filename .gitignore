@@ -1,0 +1,4 @@
+.zig-cache/
+zig-out/
+/prototypes/orm-dsl/gen_stress_*.zig
+/.idea/
