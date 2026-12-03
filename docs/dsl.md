@@ -2,6 +2,93 @@
 
 实验代码在 `prototypes/`（`zig build test` 跑全部用例）。本文先写量过、跑过的结论，再列待用户定的选项和我的建议。
 
+## 0. 第二版写法：链式 + 属性式导航（`prototypes/orm-dsl/chain.zig`）
+
+用户 2026-12-03 看了第一版（第 2 节的 A / B / C）说都不满意，要再学 easy-query-ts 的语法。第二版照 easy-query-ts 的样子做：
+
+```zig
+const u = chain.ref(User);
+const p = u.posts.it;                                   // 一对多的元素，代替 easy-query-ts 里的 p => …
+const rows = try chain.from(User)
+    .where(.{
+        u.name.like("ts%"),
+        if (form.min_age) |a| u.age.ge(a) else null,   // null 就不加这一条，代替 cond && expr
+        u.company.city.eq("Hangzhou"),                 // 多对一：隐式 LEFT JOIN
+        u.posts.any(.{ p.score.gt(10), p.comments.any(.{p.comments.it.body.like("%orm%")}) }),
+        chain.or_(.{ u.age.isNull(), u.age.lt(18) }),
+    })
+    .orderBy(.{ u.created_at.desc(), u.id })
+    .select(.{
+        .id = u.id,
+        .company = u.company.name,                      // ?[]const u8：外键可空
+        .post_count = u.posts.count(),
+        .posts = u.posts.where(.{p.score.gt(0)}).orderBy(.{p.score.desc()}).toList(.{
+            .title = p.title,
+            .author = p.user.name,
+            .comments = p.comments.toList(.{ .body = p.comments.it.body }),
+        }),
+    })
+    .toList(db, arena);                                 // 主查询 1 条 + 每个 toList 1 条（按父键 = ANY($1)）
+
+try chain.update(User).set(.{ .name = "bob", .age = u.age.plus(1) }).where(.{u.id.eq(id)})...
+try chain.insert(User).values(.{ .name = "ann", .age = 30 })...
+try chain.delete(User).where(.{u.posts.none(.{})})...
+```
+
+| easy-query-ts | basalt 第二版 |
+|---|---|
+| `db.queryable(User)` | `chain.from(User)` |
+| `.where(u => […])` | `.where(.{…})`，`u` 是事先拿好的 `chain.ref(User)` |
+| `u.company.name` | `u.company.name`（一样） |
+| `u.posts.any(p => p.score.gt(10))` | `u.posts.any(.{p.score.gt(10)})`，`p` 是 `u.posts.it` |
+| `age != null && u.age.ge(age)` | `if (age) \|a\| u.age.ge(a) else null` |
+| `or(a, b)`、`not(a)` | `chain.or_(.{ a, b })`、`chain.not_(a)`（or / not 是关键字） |
+| `.orderBy(u => [u.createdAt.desc(), u.id])` | `.orderBy(.{ u.created_at.desc(), u.id })` |
+| `.select(u => ({ name: u.name, posts: u.posts.toList(p => ({ … })) }))` | `.select(.{ .name = u.name, .posts = u.posts.toList(.{ … }) })` |
+| `u.posts.where(…).orderBy(…).toList(…)` / `.count()` | 一样 |
+| `db.update(User).set(u => ({ age: u.age.plus(1) })).where(…)` | `chain.update(User).set(.{ .age = u.age.plus(1) }).where(.{…})` |
+| `.toList()`（结果类型自动推出） | `.toList(db, arena)`（结果类型由形状推出，字符串都在 arena 里） |
+
+实现和已经验证的：
+
+- 表引用是编译期按实体生成的结构体（`@Struct`）：每列一个字段，每个多对一关系一个字段（下一层表引用），每个一对多一个字段（带 `any / none / count / where / orderBy / toList`，
+  元素是 `it`）。引用都是零大小的，路径在类型里，条件的结构编译期已知，和第一版一样降到同一套 IR：同一条查询得到的 SQL 和第一版逐字相同。
+- 导航互相引用会无穷展开，所以属性式导航最多展开 `max_depth = 3` 层（从根走三步，`u.posts.it.user.company` 这样）。
+  Zig 里字段的类型必须在造结构体时定下来，没有懒字段；要不限层数只能把导航写成方法（`u.company()`），而 `@Struct` 造的类型不能带方法，只有代码生成能做到（见下）。
+- 可选条件用 Zig 自己的 `if (x) |v| … else null`：元素类型是 `?条件`，结构编译期已知，运行期看是不是 null 决定留不留；编译期就是 null 的直接丢掉。
+- `select` 的形状是结构体字面量，结果行类型由它推出（列的类型、`count` 是 `i64`、`toList` 是子形状的切片）。每个 `toList` 一条第二查询，
+  按父键 `= ANY($1)` 批量取回、按 `__parent` 拼回父项；导航上的 `where` / `orderBy` 进第二条查询。两层 `toList` 用假执行器跑通。
+- 写入：`insert / update / delete`，`set` 里可以是表达式（`u.age.plus(1)`）；更新、删除的条件全被跳过时拒绝执行（`error.UnconditionalWrite`），
+  更新、删除里用多对一导航是编译错误（同 easy-query-ts）。
+- 构建器不可变：每一步返回新类型，`const base = chain.from(User).where(…)` 以后可以分别接不同的 `select` / `limit`。
+
+导航也可以写成方法：`prototypes/orm-dsl/refgen.zig` 是一个 60 行的生成器，`@import` 实体模块，给每个实体写一个普通的泛型结构体
+（生成结果见 `refs.zig`）：列是字段，导航是方法。写法变成 `u.company().city.eq(…)`、`u.posts().any(.{…})`、`const p = u.posts().it;`，
+其余完全一样（同一个 `chain.zig`，测试里两种引用写同一条查询得到同一句 SQL）。方法的返回类型用到才分析，所以层数不限
+（`refs.comment.post().user().company().city` 走四层），只展开用到的路径；生成的是普通源码，ZLS 能补全（和它补全 `std.ArrayList(T)` 是同一种写法）。
+
+编译耗时（和 1.3 同一口径：50 个实体、200 条查询、冷编译、自带后端，各量两次；基线 2.72～2.90 s）：
+
+| 样板 | 导航是字段，展开 3 层 | 导航是字段，展开 2 层 | 导航是方法（代码生成） | 对照：第一版字面量 |
+|---|---|---|---|---|
+| 每个实体 2 个关系 | 4.15 / 4.30 s | 3.93 / 4.04 s | — | 3.59 / 3.76 s |
+| 每个实体 6 个关系（4 多对一 + 2 一对多） | 13.53 / 13.46 s | 6.25 / 5.39 s | **3.97 / 3.91 s** | 3.89 / 3.85 s |
+
+导航是字段时，`ref(E)` 要把每条路径的类型都预先造出来：6 个关系、展开 3 层是 6 + 36 + 216 ≈ 258 个类型，每个被查的根实体一份，
+约 0.2 s；展开 2 层约 0.06 s。导航是方法时只分析用到的路径，和第一版的字面量一样，每条查询约 5 ms。
+
+还没做的：`groupBy` / `having`、显式 join、窗口函数、`first` / `toPage`、`toList` 的每父项 `limit`（easy-query-ts 用 ROW_NUMBER）、函数库、`caseWhen`、视图（`defineView`，
+在 Zig 里就是一个返回形状的函数 `fn userCard(u: anytype) …`）。都是在同一个框架里加类型和 IR 节点，没有新的未知数。
+
+要用户定的：
+
+1. **导航写成字段还是方法**：
+   - 字段：`u.company.city`，和 easy-query-ts 一模一样、不要代码生成；代价是层数上限（超过的路径编译错误）、关系多时冷编译明显变慢（见上表）、ZLS 没有补全。
+   - 方法：`u.company().city`、`u.posts().any(…)`，和 easy-query Java 版（APT 生成代理类）一个思路，列仍是字段（比 Java 的 `u.name()` 少一对括号）；
+     层数不限、编译耗时和字面量一样、ZLS 能补全；代价是构建脚本里多一个生成步骤（实体变了自动重生成）和一份生成的文件。
+   - 建议方法：真实项目的实体多、关系多，字段写法的编译代价和层数上限都会碰到；多一对括号换来不限层数和补全。
+2. **第一版的写法留不留**：建议只留链式；查询文字（C）可以当局部的补充（`chain.sql(…)` 写原生片段，同 easy-query-ts 的 sql 标签模板）。
+
 ## 1. 已经验证的
 
 ### 1.1 实体就是普通结构体
@@ -25,10 +112,10 @@ pub const User = struct {
 - 互相引用的关系（User ↔ Company）直接写在各自的结构体里：Zig 的声明懒分析，没有 TS 那种循环推导错误（easy-query-ts 因此把关系分开写）。
 - 导航经过可空的外键时，取出的值是可空类型（`company.name` 是 `?[]const u8`）；外键不可空时不是。
 
-### 1.2 四种前端共用一套 IR 和渲染
+### 1.2 各种前端共用一套 IR 和渲染
 
 ```
-前端（literal / proxy / text / dto） → IR（列、比较、AND/OR、EXISTS、COUNT、可选条件）
+前端（chain；第一版的 literal / proxy / text / dto） → IR（列、比较、AND/OR、EXISTS、COUNT、可选条件）
   → 规划：分配别名、多对一路径变 LEFT JOIN、一对多变相关子查询 → SQL 片段模板（文字 + 参数位）
   → 运行期：取参数、决定可选条件留不留、拼出 SQL（PG 的 $n 重新编号）
 ```
@@ -80,12 +167,14 @@ pub const User = struct {
 
 ### 1.5 Zig 带来的限制（设计时要绕开的）
 
-- **没有 lambda**：easy-query 的 `u.posts().any(p -> ...)` 写不出来。代理写法里子查询的表要先 `const p = u.many(.posts).ref();` 拿出来；字面量和文字写法用嵌套结构绕开。
-- **ZLS 不执行编译期代码**：`@Struct` 造的类型（代理的 `u.c.name`、文字写法推出的结果行）没有补全；匹名结构体字面量没有目标类型，也没有补全。
-  调用方自己声明的结构体（实体、DTO）ZLS 看得见。
+- **没有 lambda**：easy-query 的 `u.posts().any(p -> ...)` 写不出来。第二版用导航上的 `it` 当元素（`const p = u.posts.it;`），可选条件用 `if … else null`。
+- **结构体的字段类型造类型时就要定**：没有懒字段，互相引用的导航写成字段只能限层数展开；方法的返回类型用到才分析，写成方法就不限。
+  `@Struct` 造的类型不能带方法，所以「导航是方法」只能代码生成。
+- **ZLS 不执行编译期代码**：`@Struct` 造的类型（编译期展开的引用、形状推出的结果行）没有补全；匿名结构体字面量没有目标类型，也没有补全。
+  调用方自己声明的结构体（实体、DTO）和代码生成的引用 ZLS 看得见。
 - 匿名字面量里的数字是 `comptime_int`：存进表达式字段前要定成 `i64`，取参数的函数返回类型不能是只在编译期存在的类型（实验里踩过，已修）。
 
-## 2. 待定：查询写法
+## 2. 第一版的写法（对照；用户看过，说都不满意）
 
 同一条查询（公司在杭州、有帖子得分大于 10 的用户，年龄条件可选）三种写法：
 
@@ -119,7 +208,10 @@ text.select(User, "where age >= :min_age? and company.city = :city and posts.any
 | 动态条件 | `opt(x)`、按分支选字面量 | `opt(x)`、表达式是值可以拼 | `:x?`；任意拼接不行 |
 | 编译耗时 | 每条 5 ms | 每条 5 ms | 每条 9 ms |
 | 要维护的 | 最少 | 每种运算一个方法 | 一个小语言的解析器（实验版约 300 行） |
-| 编辑器 | 没补全 | 没补全（加代码生成可以有，见下） | 字符串里没补全和高亮（可以给 my-lsp 加） |
+| 编辑器 | 没补全 | 没补全 | 字符串里没补全和高亮 |
+
+不满意的地方（和 easy-query-ts 比）：A 写不出表达式，只是配置不像代码；B 要写 `.c.`、`one(.x)` / `many(.x)`、子查询的表要先 `ref()`；C 是另一门语言；
+都没有链式调用和「形状即结果」的 select。第二版（第 0 节）按 easy-query-ts 重做，前端可以换，IR 和渲染没动。
 
 D DTO 投影和上面三种都能搭：结果是自己写的结构体，一对多字段自动用第二条查询按 `= ANY($1)` 取回并拼成对象树（easy-query 的 selectAutoInclude），实验里两层 include 跑通。
 
@@ -134,13 +226,6 @@ const UserView = struct {
 const users = try dto.fetch(UserView, db, arena, .{ .where = .{ .age = .{ .ge = 18 } } });
 ```
 
-另一个没做实验的选项：**B' 代码生成的代理**（easy-query 的 APT 生成代理类就是这个）。构建脚本里加一步：生成器 `@import` 实体模块、
-反射后写出普通的 Zig 源码（`pub fn name(self) Col(...)`、`pub fn company(self) CompanyRef`），写法变成 `u.company().city().eq("Hangzhou")`，
-ZLS 能补全。代价是多一个构建步骤和一批生成的文件。
-
-我的建议：**C 查询文字为主 + D 投影 + A 的字面量用于写入和简单的等值查找**，B 的表达式层留给程序里拼查询（通用条件、表格的动态筛选）。
-理由：代码主要由 agent 写、人来审，查询文字最短、最像 SQL、报错直接指到字符串里；编辑器补全对 agent 不重要，编译期检查重要。
-如果更看重和 easy-query 一致的写法和 IDE 补全，就选 B'。
 
 ## 3. 待定：SQL 在什么时候生成
 

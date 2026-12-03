@@ -6,15 +6,22 @@ Zig 写的后端服务器和 ORM。思路来自 [easy-query](https://github.com/
 现在是设计阶段：`prototypes/orm-dsl/` 是几种写法的实验，结论见 [docs/dsl.md](docs/dsl.md)。
 
 ```zig
-const q = literal.select(User, .{
-    .where = .{
-        .name = .{ .like = "ts%" },
-        .age = .{ .ge = literal.opt(form.min_age) },        // 没填就不加这一条
-        .company = .{ .city = "Hangzhou" },                  // 多对一：隐式 LEFT JOIN
-        .posts = .{ .any = .{ .score = .{ .gt = 10 } } },    // 一对多：EXISTS 子查询
-    },
-    .order_by = .{ .created_at = .desc },
-});
+const u = chain.ref(User);
+const p = u.posts.it;
+const rows = try chain.from(User)
+    .where(.{
+        u.name.like("ts%"),
+        if (form.min_age) |a| u.age.ge(a) else null,   // 没填就不加这一条
+        u.company.city.eq("Hangzhou"),                 // 多对一：隐式 LEFT JOIN
+        u.posts.any(.{p.score.gt(10)}),                // 一对多：EXISTS 子查询
+    })
+    .orderBy(.{u.created_at.desc()})
+    .select(.{
+        .name = u.name,
+        .company = u.company.name,                      // ?[]const u8
+        .posts = u.posts.toList(.{ .title = p.title }), // 第二条查询，拼成对象树
+    })
+    .toList(db, arena);
 ```
 
 需要 Zig 0.17.1。`zig build test` 跑测试。
