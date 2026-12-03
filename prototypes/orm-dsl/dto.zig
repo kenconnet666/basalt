@@ -87,13 +87,13 @@ fn load(comptime View: type, comptime t: orm.Template, db: anytype, arena: std.m
     for (rows, items) |row, *item| item.* = try decode(View, t.columns, row);
 
     inline for (comptime project(View).includes) |inc| {
-        const key_at = comptime indexOf(t.columns, inc.key_as);
+        const key_at = comptime orm.indexOf(t.columns, inc.key_as);
         // 父键去重后一次取回全部子项，再按 __parent 分组挂回各自的父项
         var keys: std.ArrayList(orm.Value) = .empty;
         for (rows) |row| if (!containsValue(keys.items, row[key_at])) try keys.append(arena, row[key_at]);
         const ct = comptime orm.compile(childSpec(inc));
         const children = try load(inc.Child, ct, db, arena, .{ .keys = @as([]const orm.Value, keys.items) });
-        const parent_at = comptime indexOf(ct.columns, "__parent");
+        const parent_at = comptime orm.indexOf(ct.columns, "__parent");
         for (rows, items) |row, *item| {
             var list: std.ArrayList(inc.Child) = .empty;
             for (children.rows, children.items) |cr, child| if (std.meta.eql(cr[parent_at], row[key_at])) try list.append(arena, child);
@@ -108,11 +108,6 @@ fn containsValue(list: []const orm.Value, v: orm.Value) bool {
     return false;
 }
 
-fn indexOf(comptime names: []const []const u8, comptime name: []const u8) usize {
-    for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
-    @compileError("no result column '" ++ name ++ "'");
-}
-
 /// 一行 → DTO；一对多字段先空着，由 include 填。
 fn decode(comptime View: type, comptime columns: []const []const u8, row: []const orm.Value) !View {
     var out: View = undefined;
@@ -121,7 +116,7 @@ fn decode(comptime View: type, comptime columns: []const []const u8, row: []cons
         if (comptime isInclude(View, name)) {
             @field(out, name) = &.{};
         } else {
-            @field(out, name) = try fromValue(T, row[comptime indexOf(columns, name)]);
+            @field(out, name) = try orm.fromValue(T, row[comptime orm.indexOf(columns, name)]);
         }
     }
     return out;
@@ -132,32 +127,8 @@ fn isInclude(comptime View: type, comptime name: []const u8) bool {
     return false;
 }
 
-fn fromValue(comptime T: type, v: orm.Value) !T {
-    if (@typeInfo(T) == .optional) return if (v == .null) null else try fromValue(@typeInfo(T).optional.child, v);
-    return switch (@typeInfo(T)) {
-        .int => if (v == .int) @intCast(v.int) else error.TypeMismatch,
-        .float => if (v == .float) @floatCast(v.float) else error.TypeMismatch,
-        .bool => if (v == .boolean) v.boolean else error.TypeMismatch,
-        else => if (T == []const u8 and v == .text) v.text else error.TypeMismatch,
-    };
-}
-
 const schema = @import("schema.zig");
-
-/// 按顺序给出预先定好的结果，记下执行过的 SQL。
-const FakeDb = struct {
-    responses: []const []const []const orm.Value,
-    sqls: [8][]const u8 = undefined,
-    count: usize = 0,
-    arena: std.mem.Allocator,
-
-    pub fn query(db: *FakeDb, sql: []const u8, params: []const orm.Value) ![]const []const orm.Value {
-        _ = params;
-        db.sqls[db.count] = try db.arena.dupe(u8, sql);
-        db.count += 1;
-        return db.responses[db.count - 1];
-    }
-};
+const FakeDb = orm.FakeDb;
 
 const CommentView = struct {
     body: []const u8,

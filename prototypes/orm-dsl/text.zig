@@ -243,7 +243,7 @@ const Parser = struct {
         p.check(lhs, rhs, at, @tagName(op));
         if (lhs.optional) p.fail(start, "put the optional parameter on the right-hand side");
         const e = orm.cmp(op, lhs.e, rhs.e);
-        return if (rhs.optional) .{ .optional = .{ .when_param = rhs.e.param, .e = orm.box(orm.Expr, e) } } else e;
+        return if (rhs.optional) .{ .optional = .{ .when = .{ .param = rhs.e.param }, .e = orm.box(orm.Expr, e) } } else e;
     }
 
     /// 两边能不能比较：列和参数按参数的字段类型查，列和字面量按种类查。

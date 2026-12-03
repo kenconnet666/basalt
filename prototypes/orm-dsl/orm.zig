@@ -189,9 +189,29 @@ pub const Expr = union(enum) {
     in_list: struct { e: *const Expr, items: []const Expr },
     exists: struct { sub: *const Sub, negated: bool },
     count: *const Sub,
-    /// 参数 `when_param` 为 null 时整条跳过；只能出现在顶层 AND 里
-    optional: struct { when_param: u16, e: *const Expr },
+    arith: struct { op: ArithOp, l: *const Expr, r: *const Expr },
+    /// 条件不成立时（参数为 null、或这一项本身是 null）整条跳过；只能出现在顶层 AND 里
+    optional: struct { when: When, e: *const Expr },
 };
+
+pub const ArithOp = enum {
+    add,
+    sub,
+    mul,
+    div,
+
+    fn sql(op: ArithOp) []const u8 {
+        return switch (op) {
+            .add => " + ",
+            .sub => " - ",
+            .mul => " * ",
+            .div => " / ",
+        };
+    }
+};
+
+/// 可选条件什么时候留下：参数不是 null；或 args 里这条路径上的可空值不是 null（`if (x) |v| u.age.ge(v) else null`）
+pub const When = union(enum) { param: u16, present: []const []const u8 };
 
 pub fn box(comptime T: type, comptime v: T) *const T {
     return &v;
@@ -225,6 +245,8 @@ pub const Column = struct { e: Expr, as: []const u8 };
 
 pub const SelectSpec = struct {
     Entity: type,
+    /// 根表的作用域名：include 的第二条查询里，根表就是外层一对多导航的元素（列引用的作用域是那个导航的名字）
+    root_scope: []const u8 = "",
     /// null = 实体的全部列
     columns: ?[]const Column = null,
     /// 顶层 AND
@@ -245,8 +267,22 @@ pub const Template = struct {
     srcs: []const []const []const u8,
     /// 结果列（AS 后面的名字），解码时按它对字段
     columns: []const []const u8,
+    /// update / delete：没有条件就拒绝执行
+    require_where: bool = false,
 
-    pub const Item = struct { when_param: ?u16, segs: []const Seg };
+    pub const Item = struct { when: ?When, segs: []const Seg };
+};
+
+/// 增删改。insert 的 set 是列和值，update 的 set 是 SET 子句；update / delete 没有条件时拒绝执行。
+pub const WriteSpec = struct {
+    kind: enum { insert, update, delete },
+    Entity: type,
+    set: []const Assign = &.{},
+    where: []const Expr = &.{},
+    returning: []const []const u8 = &.{},
+    srcs: []const []const []const u8 = &.{},
+
+    pub const Assign = struct { field: []const u8, e: Expr };
 };
 
 fn text(comptime s: []const u8) []const Seg {
@@ -335,6 +371,7 @@ const Compiler = struct {
             },
             .exists => |x| text(if (x.negated) "NOT EXISTS (" else "EXISTS (") ++ c.sub(x.sub.*, "SELECT 1") ++ text(")"),
             .count => |s| text("(") ++ c.sub(s.*, "SELECT COUNT(*)") ++ text(")"),
+            .arith => |x| text("(") ++ c.expr(x.l.*) ++ text(x.op.sql()) ++ c.expr(x.r.*) ++ text(")"),
             .optional => @compileError("optional predicates (skipped when the parameter is null) are only allowed as top-level AND items"),
         };
     }
@@ -374,7 +411,7 @@ const Compiler = struct {
 pub fn compile(comptime spec: SelectSpec) Template {
     @setEvalBranchQuota(200_000);
     var c: Compiler = .{};
-    c.push("", spec.Entity);
+    c.push(spec.root_scope, spec.Entity);
 
     var cols: []const Seg = &.{};
     var names: []const []const u8 = &.{};
@@ -395,8 +432,8 @@ pub fn compile(comptime spec: SelectSpec) Template {
     var items: []const Template.Item = &.{};
     for (spec.where) |w| {
         items = items ++ &[_]Template.Item{switch (w) {
-            .optional => |o| .{ .when_param = o.when_param, .segs = c.andItem(o.e.*) },
-            else => .{ .when_param = null, .segs = c.andItem(w) },
+            .optional => |o| .{ .when = o.when, .segs = c.andItem(o.e.*) },
+            else => .{ .when = null, .segs = c.andItem(w) },
         }};
     }
 
@@ -418,12 +455,50 @@ pub fn compile(comptime spec: SelectSpec) Template {
     };
 }
 
+pub fn compileWrite(comptime spec: WriteSpec) Template {
+    @setEvalBranchQuota(200_000);
+    var c: Compiler = .{};
+    c.push("", spec.Entity);
+    const E = spec.Entity;
+    const alias = c.scopes[0].alias;
+    var head: []const Seg = &.{};
+    switch (spec.kind) {
+        .insert => {
+            var cols: []const u8 = "";
+            var vals: []const Seg = &.{};
+            for (spec.set, 0..) |a, i| {
+                cols = cols ++ (if (i > 0) ", " else "") ++ columnName(E, a.field);
+                vals = vals ++ (if (i > 0) text(", ") else no_segs) ++ c.expr(a.e);
+            }
+            head = text("INSERT INTO " ++ E.table ++ " (" ++ cols ++ ") VALUES (") ++ vals ++ text(")");
+        },
+        .update => {
+            var sets: []const Seg = &.{};
+            for (spec.set, 0..) |a, i| sets = sets ++ text((if (i > 0) ", " else "") ++ columnName(E, a.field) ++ " = ") ++ c.expr(a.e);
+            head = text("UPDATE " ++ E.table ++ " AS " ++ alias ++ " SET ") ++ sets;
+        },
+        .delete => head = text("DELETE FROM " ++ E.table ++ " AS " ++ alias),
+    }
+    var items: []const Template.Item = &.{};
+    for (spec.where) |w| {
+        items = items ++ &[_]Template.Item{switch (w) {
+            .optional => |o| .{ .when = o.when, .segs = c.andItem(o.e.*) },
+            else => .{ .when = null, .segs = c.andItem(w) },
+        }};
+    }
+    // 更新、删除里不允许多对一导航（要 JOIN，各库写法不一，同 easy-query-ts）；一对多的 any 可以
+    if (c.scopes[0].joins.len > 0) @compileError("to-one navigations are not allowed in update / delete; use a to-many any() or compare the foreign key");
+    var tail: []const Seg = &.{};
+    for (spec.returning, 0..) |f, i| tail = tail ++ text((if (i == 0) " RETURNING " else ", ") ++ columnName(E, f));
+    return .{ .head = head, .where = items, .tail = tail, .srcs = spec.srcs, .columns = spec.returning, .require_where = spec.kind != .insert };
+}
+
 /// 没有可选条件时，整条 SQL 在编译期就定了（参数按 PG 的 $n 编号）。
 pub fn constant(comptime t: Template) ?[]const u8 {
     @setEvalBranchQuota(100_000);
     var s: []const u8 = "";
     var n: u32 = 0;
-    for (t.where) |item| if (item.when_param != null) return null;
+    for (t.where) |item| if (item.when != null) return null;
     s = s ++ segsConst(t.head, &n);
     for (t.where, 0..) |item, i| s = s ++ (if (i == 0) " WHERE " else " AND ") ++ segsConst(item.segs, &n);
     return s ++ segsConst(t.tail, &n);
@@ -446,7 +521,16 @@ fn segsConst(comptime segs: []const Seg, n: *u32) []const u8 {
 /// 按字段路径取参数并转成 Value。返回类型固定是 Value：路径尽头可能是匿名字面量里的编译期字段（comptime_int），
 /// 外层却是运行期的值，返回 comptime_int 会把整次调用拉到编译期。
 fn valueAt(v: anytype, comptime path: []const []const u8) Value {
-    return if (path.len == 0) toValue(v) else valueAt(@field(v, path[0]), path[1..]);
+    if (path.len == 0) return toValue(v);
+    // "?"：穿过可空值（可选条件本身是 null 时，它的参数也当 null，反正不会用到）
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAt(x, path[1..]) else .null;
+    return valueAt(@field(v, path[0]), path[1..]);
+}
+
+fn presentAt(v: anytype, comptime path: []const []const u8) bool {
+    if (path.len == 0) return v != null;
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| presentAt(x, path[1..]) else false;
+    return presentAt(@field(v, path[0]), path[1..]);
 }
 
 /// 按模板写出 SQL，参数（跳过的可选条件的参数不算）依次写进 `params`，返回参数个数。
@@ -457,13 +541,18 @@ pub fn render(comptime t: Template, args: anytype, w: *std.Io.Writer, params: []
     try writeSegs(t.head, &vals, w, params, &n);
     var first = true;
     inline for (t.where) |item| {
-        const on = if (item.when_param) |p| vals[p] != .null else true;
+        const on = if (item.when) |cond| switch (cond) {
+            .param => |p| vals[p] != .null,
+            .present => |path| presentAt(args, path),
+        } else true;
         if (on) {
             try w.writeAll(if (first) " WHERE " else " AND ");
             first = false;
             try writeSegs(item.segs, &vals, w, params, &n);
         }
     }
+    // update / delete 的条件全被跳过：等于改全表，拒绝（同 easy-query-ts）
+    if (t.require_where and first) return error.UnconditionalWrite;
     try writeSegs(t.tail, &vals, w, params, &n);
     return n;
 }
@@ -480,6 +569,37 @@ fn writeSegs(comptime segs: []const Seg, vals: []const Value, w: *std.Io.Writer,
 }
 
 // ───────── 测试帮手 ─────────
+
+/// 假执行器：按顺序给出预先定好的结果，记下执行过的 SQL。执行器只要求 `query(sql, params) ![]const []const Value`。
+pub const FakeDb = struct {
+    responses: []const []const []const Value,
+    sqls: [8][]const u8 = undefined,
+    count: usize = 0,
+    arena: std.mem.Allocator,
+
+    pub fn query(db: *FakeDb, sql: []const u8, params: []const Value) ![]const []const Value {
+        _ = params;
+        db.sqls[db.count] = try db.arena.dupe(u8, sql);
+        db.count += 1;
+        return db.responses[db.count - 1];
+    }
+};
+
+/// 一行 → 结果里的一个字段。
+pub fn fromValue(comptime T: type, v: Value) !T {
+    if (@typeInfo(T) == .optional) return if (v == .null) null else try fromValue(@typeInfo(T).optional.child, v);
+    return switch (@typeInfo(T)) {
+        .int => if (v == .int) @intCast(v.int) else error.TypeMismatch,
+        .float => if (v == .float) @floatCast(v.float) else error.TypeMismatch,
+        .bool => if (v == .boolean) v.boolean else error.TypeMismatch,
+        else => if (T == []const u8 and v == .text) v.text else error.TypeMismatch,
+    };
+}
+
+pub fn indexOf(comptime names: []const []const u8, comptime name: []const u8) usize {
+    for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    @compileError("no result column '" ++ name ++ "'");
+}
 
 pub fn expectSql(q: anytype, expected: []const u8, expected_params: []const Value) !void {
     var buf: [4096]u8 = undefined;

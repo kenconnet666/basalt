@@ -182,7 +182,7 @@ fn operand(
     if (op == .like or op == .starts_with) orm.checkText(ColT, what) else orm.checkOperand(ColT, V, what);
     const p = l.param(if (optional) src ++ &[_][]const u8{"value"} else src);
     const e = orm.cmp(op, lhs, p);
-    return if (optional) .{ .optional = .{ .when_param = p.param, .e = orm.box(orm.Expr, e) } } else e;
+    return if (optional) .{ .optional = .{ .when = .{ .param = p.param }, .e = orm.box(orm.Expr, e) } } else e;
 }
 
 /// `.{ .created_at = .desc, .company = .{ .name = .asc } }`。方向是枚举字面量（编译期字段），从字段的默认值里读。

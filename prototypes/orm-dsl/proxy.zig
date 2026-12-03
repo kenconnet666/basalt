@@ -165,7 +165,7 @@ pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
             if (op == .like or op == .starts_with) orm.checkText(L.ColType, L.what) else orm.checkOperand(L.ColType, V, L.what);
             const p = l.param(src ++ (if (optional) &[_][]const u8{ "r", "value" } else &[_][]const u8{"r"}));
             const e = orm.cmp(op, lhs, p);
-            return if (optional) .{ .optional = .{ .when_param = p.param, .e = orm.box(orm.Expr, e) } } else e;
+            return if (optional) .{ .optional = .{ .when = .{ .param = p.param }, .e = orm.box(orm.Expr, e) } } else e;
         }
     };
 }
