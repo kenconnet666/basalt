@@ -1,0 +1,56 @@
+//! 补全探针：`zig build test-completion` 用真的 ZLS 在每个 `// complete` 行请求补全（规则见 prototypes/check.zig）。
+//! 公开的写法都要在这里有一条：加了新写法就加探针，补全不出来的写法不收。这个文件不编译（探针行是半句）。
+
+const std = @import("std");
+const chain = @import("chain.zig");
+const orm = @import("orm.zig");
+const refs = @import("refs.zig");
+const schema = @import("schema.zig");
+
+const PostCard = struct { title: []const u8, author: []const u8 };
+const UserCard = struct { id: i64, company: ?[]const u8, posts: []const PostCard };
+
+fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
+    const u = refs.user;
+    const p = u.posts().it;
+
+    // 引用：列是字段，导航是方法
+    _ = u. // complete-exact: id, name, age, company_id, created_at, company, posts
+    _ = u.company(). // complete-exact: id, name, city, users
+    _ = p. // complete-exact: id, user_id, title, score, user, comments
+    _ = p.comments().it. // complete-exact: id, post_id, body, post
+    _ = refs.comment.post().user().company(). // complete: city, users
+
+    // 一对多导航
+    _ = u.posts(). // complete: it, where, orderBy, any, none, count, toList
+    _ = u.posts().where(.{p.score.gt(1)}). // complete: it, orderBy, any, none, count, toList
+    _ = u.posts().orderBy(.{p.score.desc()}). // complete: toList, any, count
+
+    // 列和表达式上的运算
+    _ = u.name. // complete: eq, ne, lt, le, gt, ge, like, startsWith, in, isNull, isNotNull, asc, desc
+    _ = u.age. // complete: eq, ge, plus, minus, isNull
+    _ = u.age.plus(1). // complete: eq, gt, ge, lt, le, plus, minus, asc, desc
+    _ = u.posts().count(). // complete: eq, gt, ge, lt, asc, desc
+
+    // 入口和构建器
+    _ = chain. // complete: from, insert, update, delete, or_, not_
+    _ = chain.from(schema.User). // complete: where, orderBy, select, limit, toList, render
+    const q = chain.from(schema.User).where(.{if (min_age) |a| u.age.ge(a) else null}).orderBy(.{u.id});
+    _ = q. // complete: where, orderBy, select, limit, toList, render
+    _ = chain.insert(schema.User). // complete: values
+    _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render
+    _ = chain.update(schema.User). // complete: set, where, render
+    _ = chain.delete(schema.User). // complete: where, render
+
+    // 结果：select 给的类型，顺着 where / orderBy / select / toList 推下来，不写类型标注
+    const rows = try q.select(UserCard, .{ .company = u.company().name, .posts = u.posts().toList(.{ .author = p.user().name }) }).toList(db, arena);
+    _ = rows[0]. // complete-exact: id, company, posts
+    _ = rows[0].posts[0]. // complete-exact: title, author
+    const inline_rows = try chain.from(schema.User).select(struct { id: i64, n: u32 }, .{ .n = u.posts().count() }).toList(db, arena);
+    _ = inline_rows[0]. // complete-exact: id, n
+    const entities = try chain.from(schema.User).limit(10).toList(db, arena);
+    _ = entities[0]. // complete-exact: id, name, age, company_id, created_at
+
+    // 对照：编译期展开的引用补全不出来（所以不推荐）
+    _ = chain.ref(schema.User). // complete-none
+}

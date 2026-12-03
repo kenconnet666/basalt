@@ -248,7 +248,7 @@ pub fn Many(comptime Owner: type, comptime Target: type, comptime scope: []const
 
 /// 一对多导航，元素的引用类型由调用方给：编译期展开的 Ref，或代码生成的引用（refgen.zig）
 pub fn ManyOf(comptime Owner: type, comptime Target: type, comptime scope: []const u8, comptime p: []const u8, comptime name: []const u8, comptime It: type) type {
-    return ManyQ(Owner, Target, scope, p, name, It, struct {}, struct {});
+    return ManyQ(Owner, Target, scope, p, name, It, Empty, Empty);
 }
 
 /// 一对多子查询的作用域名：从根开始的一对多路径
@@ -415,12 +415,14 @@ fn lowerAll(comptime T: type, comptime src: []const []const u8, comptime lw: *or
     return out;
 }
 
-/// 一组条件：元组，或起始的空结构体（还没调过 where）
+/// 一组条件是元组。只认元组：列的类型也是没有字段的结构体，把「没有字段」也当成一组的话，
+/// `.where(.{u.age})` 会被悄悄忽略（test-errors 抓到过）
 fn isGroup(comptime F: type) bool {
-    if (@typeInfo(F) != .@"struct") return false;
-    const s = @typeInfo(F).@"struct";
-    return s.is_tuple or s.field_names.len == 0;
+    return @typeInfo(F) == .@"struct" and @typeInfo(F).@"struct".is_tuple;
 }
+
+/// 还没有条件 / 排序：空元组
+const Empty = @TypeOf(.{});
 
 fn lowerOrder(comptime T: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.Order {
     var out: []const orm.Order = &.{};
@@ -524,7 +526,7 @@ fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
 
 // ───────── 查询 ─────────
 
-pub fn from(comptime E: type) Query(E, E, struct {}, struct {}, void, void) {
+pub fn from(comptime E: type) Query(E, E, Empty, Empty, void, void) {
     return .{ .w = .{}, .o = .{}, .m = {}, .lim = {} };
 }
 
@@ -685,7 +687,7 @@ pub fn Insert(comptime E: type, comptime V: type) type {
     };
 }
 
-pub fn update(comptime E: type) Update(E, struct {}, struct {}) {
+pub fn update(comptime E: type) Update(E, struct {}, Empty) {
     return .{ .v = .{}, .w = .{} };
 }
 
@@ -715,7 +717,7 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
     };
 }
 
-pub fn delete(comptime E: type) Delete(E, struct {}) {
+pub fn delete(comptime E: type) Delete(E, Empty) {
     return .{ .w = .{} };
 }
 

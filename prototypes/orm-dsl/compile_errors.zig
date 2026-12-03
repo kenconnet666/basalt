@@ -1,0 +1,80 @@
+//! 编译报错用例：`zig build test-errors` 把每段（`// case:` 开头）拼上这里的开头单独编译，要求编译失败、报错里有 `// error:` 那一段
+//! （规则见 prototypes/check.zig）。常见的写错都要有一段，报错要说清楚是哪个字段、该怎么改。这个文件本身不编译。
+const std = @import("std");
+const chain = @import("chain.zig");
+const orm = @import("orm.zig");
+const refs = @import("refs.zig");
+const s = @import("schema.zig");
+const u = refs.user;
+const p = u.posts().it;
+
+/// 查询：走一遍 toList（连 include 的第二条查询一起分析）
+fn sink(q: anytype) void {
+    var db: orm.FakeDb = .{ .arena = std.heap.page_allocator, .responses = &.{} };
+    _ = q.toList(&db, std.heap.page_allocator) catch {};
+}
+
+/// 写入：分析模板
+fn sinkWrite(q: anytype) void {
+    _ = @TypeOf(q).template;
+}
+
+// case: 比较的类型不对
+// error: column type ?i32 is not comparable with
+test { sink(chain.from(s.User).where(.{u.age.eq("x")})); }
+
+// case: LIKE 用在数字列上
+// error: LIKE needs a text column
+test { sink(chain.from(s.User).where(.{u.age.like("1%")})); }
+
+// case: 条件的位置放了一列
+// error: is not a condition (missing .eq / .gt / .any
+test { sink(chain.from(s.User).where(.{u.age})); }
+
+// case: 一对多的元素用在了 any / toList 外面
+// error: column refers to scope '/posts' which is not part of this statement
+test { sink(chain.from(s.User).where(.{p.score.gt(1)})); }
+
+// case: orderBy 里放了条件
+// error: orderBy items must be columns, .asc() or .desc()
+test { sink(chain.from(s.User).orderBy(.{u.age.gt(1)})); }
+
+// case: 导航不存在（Zig 自己的报错，编辑器里也会标红）
+// error: no field or member function named 'owner'
+test { sink(chain.from(s.User).where(.{u.company().owner().name.eq("x")})); }
+
+// case: select 的结果类型里有映射没给、根表也没有的字段
+// error: nickname is not in the select mapping and schema.User has no column with that name
+test { sink(chain.from(s.User).select(struct { id: i64, nickname: []const u8 }, .{})); }
+
+// case: 可能为 NULL 却声明成非可空
+// error: company is []const u8 but the value may be NULL (?[]const u8); declare it as ?[]const u8
+test { sink(chain.from(s.User).select(struct { company: []const u8 }, .{ .company = u.company().name })); }
+
+// case: 映射里多了结果类型没有的字段
+// error: has no field 'company' (it is in the select mapping)
+test { sink(chain.from(s.User).select(struct { id: i64 }, .{ .company = u.company().name })); }
+
+// case: 结果字段的类型和列对不上
+// error: id is []const u8 but the value is i64
+test { sink(chain.from(s.User).select(struct { id: []const u8 }, .{})); }
+
+// case: toList 给了不是切片的字段
+// error: posts gets a toList(...); declare it as []const SomeView
+test { sink(chain.from(s.User).select(struct { posts: i64 }, .{ .posts = u.posts().toList(.{}) })); }
+
+// case: toList 的元素类型里有子表没有的列
+// error: nope is not in the select mapping and schema.Post has no column with that name
+test { sink(chain.from(s.User).select(struct { id: i64, posts: []const struct { nope: i64 } }, .{ .posts = u.posts().toList(.{}) })); }
+
+// case: insert 写了不存在的列
+// error: schema.User has no column 'nope'
+test { sinkWrite(chain.insert(s.User).values(.{ .nope = @as(i64, 1) })); }
+
+// case: insert 的值类型不对
+// error: schema.User.name: column type []const u8 is not comparable with
+test { sinkWrite(chain.insert(s.User).values(.{ .name = @as(i64, 1) })); }
+
+// case: update 里用多对一导航
+// error: to-one navigations are not allowed in update / delete
+test { sinkWrite(chain.update(s.User).set(.{ .name = "x" }).where(.{u.company().city.eq("a")})); }
