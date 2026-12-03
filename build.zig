@@ -41,6 +41,22 @@ pub fn build(b: *std.Build) void {
     all.dependOn(test_step);
     all.dependOn(&completion.step);
     all.dependOn(&errors.step);
+
+    // 实库校验：单元测试再跑一遍、把渲染出的 SQL 记到文件，再拿到 PG 上 PREPARE。要先起容器（db.sh）
+    const sql_log = ".zig-cache/basalt-sql.log";
+    const log_run = b.addRunArtifact(dsl_tests);
+    log_run.setCwd(b.path("."));
+    log_run.setEnvironmentVariable("BASALT_SQL_LOG", sql_log);
+    log_run.has_side_effects = true;
+    const default_psql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-postgres-1", "psql", "-X", "-q", "-U", "postgres", "-d", "basalt", "-f", "-" };
+    const psql = b.option([]const []const u8, "psql", "跑 psql 的命令（脚本从标准输入进）") orelse default_psql;
+    const sql_check = b.addRunArtifact(checker);
+    sql_check.setCwd(b.path("."));
+    sql_check.addArgs(&.{ "sql", sql_log });
+    sql_check.addArgs(psql);
+    sql_check.has_side_effects = true;
+    sql_check.step.dependOn(&log_run.step);
+    b.step("test-sql", "单元测试里的 SQL 拿到 PostgreSQL 容器里校验").dependOn(&sql_check.step);
 }
 
 /// 本机的 ZLS 装在 %LOCALAPPDATA%\zls\<版本>\zls.exe（和 Zig 0.17 配套的 0.17.0），没有就找 PATH 里的 zls
