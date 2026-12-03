@@ -2,8 +2,8 @@
 //! 方法的返回类型只在用到时才分析：用到哪条路径才展开哪条，层数不限；生成的是普通源码，ZLS 能补全。
 //! 对应 easy-query Java 版用 APT 生成代理类（`u.company().name()`）。
 //!
-//! 用法（在本目录）：zig run --dep schema -Mroot=refgen.zig -Mschema=schema.zig -- refs.zig schema.zig
-//! 第一个参数是输出文件，第二个是生成的文件里怎么 @import 实体模块。正式版放进构建脚本，实体变了自动重生成。
+//! 用户定：生成的文件进仓库。`zig build gen-refs` 重生成，`zig build test` 里用 --check 核对它和实体对得上。
+//! 参数：输出文件、生成的文件里怎么 @import 实体模块，可选 --check（只比较不写）。
 
 const std = @import("std");
 const schema = @import("schema");
@@ -11,19 +11,29 @@ const schema = @import("schema");
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 3) return error.Usage;
+    const check = args.len > 3 and std.mem.eql(u8, args[3], "--check");
     var out: std.Io.Writer.Allocating = .init(init.gpa);
     defer out.deinit();
     const w = &out.writer;
     try w.print(
-        \\// 生成的，不要手改：zig run --dep schema -Mroot=refgen.zig -Mschema={s} -- {s} {s}
+        \\// 生成的，不要手改：实体变了跑 zig build gen-refs
         \\const chain = @import("chain.zig");
         \\const orm = @import("orm.zig");
         \\const schema = @import("{s}");
         \\
-    , .{ args[2], args[1], args[2], args[2] });
+    , .{args[2]});
     inline for (@typeInfo(schema).@"struct".decl_names) |name| {
         const E = @field(schema, name);
         if (@TypeOf(E) == type and @typeInfo(E) == .@"struct" and @hasDecl(E, "table")) try entity(w, name, E);
+    }
+    if (check) {
+        const old = std.Io.Dir.cwd().readFileAlloc(init.io, args[1], init.gpa, .limited(16 << 20)) catch "";
+        defer if (old.len > 0) init.gpa.free(old);
+        if (!std.mem.eql(u8, old, out.written())) {
+            std.debug.print("{s} is out of date with the entities; run `zig build gen-refs`\n", .{args[1]});
+            std.process.exit(1);
+        }
+        return;
     }
     try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = out.written() });
 }

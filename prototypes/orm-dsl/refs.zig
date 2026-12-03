@@ -1,4 +1,4 @@
-// 生成的，不要手改：zig run --dep schema -Mroot=refgen.zig -Mschema=schema.zig -- refs.zig schema.zig
+// 生成的，不要手改：实体变了跑 zig build gen-refs
 const chain = @import("chain.zig");
 const orm = @import("orm.zig");
 const schema = @import("schema.zig");

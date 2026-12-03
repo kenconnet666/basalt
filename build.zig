@@ -16,6 +16,29 @@ pub fn build(b: *std.Build) void {
     });
     const dsl_tests = b.addTest(.{ .root_module = dsl, .use_llvm = llvm, .use_lld = llvm });
     test_step.dependOn(&b.addRunArtifact(dsl_tests).step);
+
+    // 代码生成的表引用（用户定：进仓库）：gen-refs 重生成，test 里核对和实体对得上
+    const refgen = b.addExecutable(.{
+        .name = "refgen",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("prototypes/orm-dsl/refgen.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "schema", .module = b.createModule(.{ .root_source_file = b.path("prototypes/orm-dsl/schema.zig") }) }},
+        }),
+        .use_llvm = false,
+        .use_lld = false,
+    });
+    const gen_refs = b.addRunArtifact(refgen);
+    gen_refs.setCwd(b.path("."));
+    gen_refs.addArgs(&.{ "prototypes/orm-dsl/refs.zig", "schema.zig" });
+    gen_refs.has_side_effects = true;
+    b.step("gen-refs", "按实体重生成表引用（prototypes/orm-dsl/refs.zig）").dependOn(&gen_refs.step);
+    const check_refs = b.addRunArtifact(refgen);
+    check_refs.setCwd(b.path("."));
+    check_refs.addArgs(&.{ "prototypes/orm-dsl/refs.zig", "schema.zig", "--check" });
+    check_refs.has_side_effects = true;
+    test_step.dependOn(&check_refs.step);
     check_step.dependOn(&b.addTest(.{ .root_module = dsl, .use_llvm = false, .use_lld = false }).step);
 
     // API 的补全和报错检查（prototypes/check.zig）：输入是整个源码目录，每次都跑
