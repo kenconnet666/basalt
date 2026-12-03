@@ -51,6 +51,30 @@ fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     const entities = try chain.from(schema.User).limit(10).toList(db, arena);
     _ = entities[0]. // complete-exact: id, name, age, company_id, created_at
 
+    // 聚合与分组
+    _ = p.score. // complete: sum, avg, max, min, count, eq, gt
+    _ = p.score.max(). // complete: eq, gt, ge, lt, le, asc, desc
+    _ = chain.count(). // complete: eq, gt, ge, lt, le, asc, desc
+    _ = u.posts(). // complete: sum, avg, max, min, count
+    _ = u.posts().max(p.score). // complete: eq, gt, ge, lt, le, asc, desc
+    _ = chain.from(schema.Post).groupBy(.{p.user_id}). // complete: having, select, orderBy, toList
+
+    // 终结方法和它们的结果
+    _ = q. // complete: groupBy, having, offset, withDeleted, first, count, exists, toPage
+    const page = try q.select(UserCard, .{ .company = u.company().name, .posts = u.posts().toList(.{ .author = p.user().name }) }).toPage(db, arena, 1, 20);
+    _ = page. // complete-exact: rows, total, page, size
+    _ = page.rows[0]. // complete-exact: id, company, posts
+    const one = try chain.from(schema.User).where(.{u.id.eq(1)}).first(db, arena);
+    _ = one.?. // complete-exact: id, name, age, company_id, created_at
+
+    // 嵌套对象
+    const nested = try chain.from(schema.User).select(struct { id: i64, company: ?struct { name: []const u8 } }, .{}).toList(db, arena);
+    _ = nested[0].company.?. // complete-exact: name
+
+    // 软删除的实体
+    _ = refs.article. // complete-exact: id, title, author_id, deleted_at, author, replies
+    _ = chain.from(schema.Article).withDeleted(). // complete: where, select, toList
+
     // 对照：编译期展开的引用补全不出来（所以不推荐）
     _ = chain.ref(schema.User). // complete-none
 }

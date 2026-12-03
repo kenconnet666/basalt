@@ -67,6 +67,22 @@ test { sink(chain.from(s.User).select(struct { posts: i64 }, .{ .posts = u.posts
 // error: nope is not in the select mapping and schema.Post has no column with that name
 test { sink(chain.from(s.User).select(struct { id: i64, posts: []const struct { nope: i64 } }, .{ .posts = u.posts().toList(.{}) })); }
 
+// case: 嵌套对象的外键可空，却把对象声明成非可空
+// error: company_id may be NULL; declare it as ?
+test { sink(chain.from(s.User).select(struct { company: struct { name: []const u8 } }, .{})); }
+
+// case: 分组查询里 select 了不在 groupBy、也不在聚合里的列
+// error: select field 'title': title must be in groupBy(...) or inside an aggregate
+test { sink(chain.from(s.Post).groupBy(.{refs.post.user_id}).select(struct { title: []const u8, n: i64 }, .{ .n = chain.count() })); }
+
+// case: sum 用在文本列上
+// error: sum() needs a numeric column
+test { sink(chain.from(s.Post).groupBy(.{refs.post.user_id}).select(struct { user_id: i64, t: ?i64 }, .{ .t = refs.post.title.sum() })); }
+
+// case: 聚合结果可能为 NULL（没有行时），却声明成非可空
+// error: best is i32 but the value may be NULL (?i32)
+test { sink(chain.from(s.User).select(struct { best: i32 }, .{ .best = u.posts().max(p.score) })); }
+
 // case: insert 写了不存在的列
 // error: schema.User has no column 'nope'
 test { sinkWrite(chain.insert(s.User).values(.{ .nope = @as(i64, 1) })); }

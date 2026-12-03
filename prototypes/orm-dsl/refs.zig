@@ -62,6 +62,44 @@ pub fn Post(comptime scope: []const u8, comptime path: []const u8, comptime null
     };
 }
 
+/// 根上的 Article 引用
+pub const article: Article("", "", false) = .{};
+
+/// Article（t_article）
+pub fn Article(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        title: chain.Col(scope, path, "title", []const u8, nullable) = .{},
+        author_id: chain.Col(scope, path, "author_id", i64, nullable) = .{},
+        deleted_at: chain.Col(scope, path, "deleted_at", ?i64, nullable) = .{},
+        /// 多对一 → User
+        pub fn author(_: @This()) User(scope, orm.joinPath(path, "author"), nullable) {
+            return .{};
+        }
+        /// 一对多 → Reply
+        pub fn replies(_: @This()) chain.ManyOf(schema.Article, schema.Reply, scope, path, "replies", Reply(chain.innerScope(scope, path, "replies"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 Reply 引用
+pub const reply: Reply("", "", false) = .{};
+
+/// Reply（t_reply）
+pub fn Reply(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        article_id: chain.Col(scope, path, "article_id", i64, nullable) = .{},
+        body: chain.Col(scope, path, "body", []const u8, nullable) = .{},
+        deleted_at: chain.Col(scope, path, "deleted_at", ?i64, nullable) = .{},
+        /// 多对一 → Article
+        pub fn article(_: @This()) Article(scope, orm.joinPath(path, "article"), nullable) {
+            return .{};
+        }
+    };
+}
+
 /// 根上的 Comment 引用
 pub const comment: Comment("", "", false) = .{};
 

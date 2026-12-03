@@ -41,6 +41,34 @@ pub const Post = struct {
     };
 };
 
+/// 软删除：声明 soft_delete 以后，这张表出现的地方（根表、JOIN 的 ON、子查询、toList 的第二条查询）都加上 `deleted_at IS NULL`
+pub const Article = struct {
+    id: i64,
+    title: []const u8,
+    author_id: i64,
+    deleted_at: ?i64,
+
+    pub const table = "t_article";
+    pub const soft_delete = "deleted_at";
+    pub const relations = .{
+        .author = orm.one(User, .author_id, .id),
+        .replies = orm.many(Reply, .id, .article_id),
+    };
+};
+
+pub const Reply = struct {
+    id: i64,
+    article_id: i64,
+    body: []const u8,
+    deleted_at: ?i64,
+
+    pub const table = "t_reply";
+    pub const soft_delete = "deleted_at";
+    pub const relations = .{
+        .article = orm.one(Article, .article_id, .id),
+    };
+};
+
 pub const Comment = struct {
     id: i64,
     post_id: i64,

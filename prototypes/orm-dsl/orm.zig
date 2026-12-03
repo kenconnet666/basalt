@@ -189,7 +189,11 @@ pub const Expr = union(enum) {
     in_list: struct { e: *const Expr, items: []const Expr },
     exists: struct { sub: *const Sub, negated: bool },
     count: *const Sub,
+    /// 一对多上的聚合子查询：(SELECT SUM(arg) FROM …)，arg 在子查询的作用域里
+    sub_agg: struct { sub: *const Sub, op: AggOp, arg: *const Expr },
     arith: struct { op: ArithOp, l: *const Expr, r: *const Expr },
+    /// 聚合；arg 是 null 时是 COUNT(*)
+    agg: struct { op: AggOp, arg: ?*const Expr },
     /// 条件不成立时（参数为 null、或这一项本身是 null）整条跳过；只能出现在顶层 AND 里
     optional: struct { when: When, e: *const Expr },
 };
@@ -206,6 +210,24 @@ pub const ArithOp = enum {
             .sub => " - ",
             .mul => " * ",
             .div => " / ",
+        };
+    }
+};
+
+pub const AggOp = enum {
+    count,
+    sum,
+    avg,
+    max,
+    min,
+
+    fn sql(op: AggOp) []const u8 {
+        return switch (op) {
+            .count => "COUNT",
+            .sum => "SUM",
+            .avg => "AVG",
+            .max => "MAX",
+            .min => "MIN",
         };
     }
 };
@@ -251,10 +273,22 @@ pub const SelectSpec = struct {
     columns: ?[]const Column = null,
     /// 顶层 AND
     where: []const Expr = &.{},
+    group_by: []const Expr = &.{},
+    having: []const Expr = &.{},
     order_by: []const Order = &.{},
+    /// limit / offset 可以是 `.optional`：值为 null 就不写
     limit: ?Expr = null,
+    offset: ?Expr = null,
+    /// 实体声明的全局过滤（软删除）生不生效：根表、JOIN、子查询都加；withDeleted() 关掉
+    filters: bool = true,
     srcs: []const []const []const u8 = &.{},
 };
+
+/// 实体声明 `pub const soft_delete = "deleted_at";`：这张表出现的地方都加上 `那一列 IS NULL`（同 easy-query 的逻辑删除）。
+fn softDeleteCond(comptime E: type, comptime alias: []const u8) ?[]const u8 {
+    if (!@hasDecl(E, "soft_delete")) return null;
+    return alias ++ "." ++ columnName(E, E.soft_delete) ++ " IS NULL";
+}
 
 // ───────── 编译期：规划和渲染成片段 ─────────
 
@@ -269,6 +303,8 @@ pub const Template = struct {
     columns: []const []const u8,
     /// update / delete：没有条件就拒绝执行
     require_where: bool = false,
+    /// tail 后面可有可无的片段（LIMIT / OFFSET）：条件成立才写
+    tail_opt: []const Item = &.{},
 
     pub const Item = struct { when: ?When, segs: []const Seg };
 };
@@ -304,6 +340,7 @@ const Compiler = struct {
     next_alias: u32 = 0,
     scopes: [8]Scope = undefined,
     depth: usize = 0,
+    filters: bool = true,
 
     fn push(c: *Compiler, comptime key: []const u8, comptime E: type) void {
         c.scopes[c.depth] = .{ .key = key, .Entity = E, .alias = std.fmt.comptimePrint("t{d}", .{c.next_alias}) };
@@ -338,8 +375,12 @@ const Compiler = struct {
         if (rel.kind != .one) @compileError("'" ++ name ++ "' is a to-many relation; use any / none / count");
         const alias = std.fmt.comptimePrint("t{d}", .{c.next_alias});
         c.next_alias += 1;
-        const sql = " LEFT JOIN " ++ rel.Target.table ++ " " ++ alias ++ " ON " ++ alias ++ "." ++
+        var sql: []const u8 = " LEFT JOIN " ++ rel.Target.table ++ " " ++ alias ++ " ON " ++ alias ++ "." ++
             columnName(rel.Target, rel.to) ++ " = " ++ parent_alias ++ "." ++ columnName(PE, rel.from);
+        // 软删除的条件放进 ON：放 WHERE 会把关联不上的主表行也滤掉
+        if (c.filters) if (softDeleteCond(rel.Target, alias)) |f| {
+            sql = sql ++ " AND " ++ f;
+        };
         c.scopes[si].joins = c.scopes[si].joins ++ &[_]JoinInfo{.{ .path = path, .alias = alias, .sql = sql }};
         return alias;
     }
@@ -369,9 +410,11 @@ const Compiler = struct {
                 for (x.items, 0..) |item, i| s = s ++ (if (i > 0) text(", ") else no_segs) ++ c.expr(item);
                 break :blk s ++ text(")");
             },
-            .exists => |x| text(if (x.negated) "NOT EXISTS (" else "EXISTS (") ++ c.sub(x.sub.*, "SELECT 1") ++ text(")"),
-            .count => |s| text("(") ++ c.sub(s.*, "SELECT COUNT(*)") ++ text(")"),
+            .exists => |x| text(if (x.negated) "NOT EXISTS (" else "EXISTS (") ++ c.sub(x.sub.*, .one) ++ text(")"),
+            .count => |s| text("(") ++ c.sub(s.*, .count) ++ text(")"),
+            .sub_agg => |x| text("(") ++ c.sub(x.sub.*, .{ .agg = .{ .op = x.op, .arg = x.arg } }) ++ text(")"),
             .arith => |x| text("(") ++ c.expr(x.l.*) ++ text(x.op.sql()) ++ c.expr(x.r.*) ++ text(")"),
+            .agg => |x| text(x.op.sql() ++ "(") ++ (if (x.arg) |a| c.expr(a.*) else text("*")) ++ text(")"),
             .optional => @compileError("optional predicates (skipped when the parameter is null) are only allowed as top-level AND items"),
         };
     }
@@ -391,7 +434,9 @@ const Compiler = struct {
         return if (e == .any) text("(") ++ c.expr(e) ++ text(")") else c.expr(e);
     }
 
-    fn sub(c: *Compiler, comptime s: Sub, comptime select: []const u8) []const Seg {
+    const SubSelect = union(enum) { one, count, agg: struct { op: AggOp, arg: *const Expr } };
+
+    fn sub(c: *Compiler, comptime s: Sub, comptime select: SubSelect) []const Seg {
         const oi = c.findScope(s.outer_scope);
         const outer_alias = c.pathAlias(oi, s.outer_path);
         const OE = EntityAt(c.scopes[oi].Entity, s.outer_path);
@@ -400,17 +445,26 @@ const Compiler = struct {
         c.push(s.scope, rel.Target);
         const inner_alias = c.scopes[c.depth - 1].alias;
         var cond: []const Seg = text(inner_alias ++ "." ++ columnName(rel.Target, rel.to) ++ " = " ++ outer_alias ++ "." ++ columnName(OE, rel.from));
+        if (c.filters) if (softDeleteCond(rel.Target, inner_alias)) |f| {
+            cond = cond ++ text(" AND " ++ f);
+        };
         for (s.cond) |x| cond = cond ++ text(" AND ") ++ c.andItem(x);
+        // 聚合的参数在子查询的作用域里渲染（可能用到子表上的多对一路径，要先于 pop 加 JOIN）
+        const sel: []const Seg = switch (select) {
+            .one => text("SELECT 1"),
+            .count => text("SELECT COUNT(*)"),
+            .agg => |a| text("SELECT " ++ a.op.sql() ++ "(") ++ c.expr(a.arg.*) ++ text(")"),
+        };
         const sc = c.pop();
-        var head: []const u8 = select ++ " FROM " ++ rel.Target.table ++ " " ++ sc.alias;
-        for (sc.joins) |j| head = head ++ j.sql;
-        return text(head ++ " WHERE ") ++ cond;
+        var from: []const u8 = " FROM " ++ rel.Target.table ++ " " ++ sc.alias;
+        for (sc.joins) |j| from = from ++ j.sql;
+        return sel ++ text(from ++ " WHERE ") ++ cond;
     }
 };
 
 pub fn compile(comptime spec: SelectSpec) Template {
     @setEvalBranchQuota(200_000);
-    var c: Compiler = .{};
+    var c: Compiler = .{ .filters = spec.filters };
     c.push(spec.root_scope, spec.Entity);
 
     var cols: []const Seg = &.{};
@@ -437,11 +491,24 @@ pub fn compile(comptime spec: SelectSpec) Template {
         }};
     }
 
+    if (spec.filters) if (softDeleteCond(spec.Entity, c.scopes[0].alias)) |f| {
+        items = items ++ &[_]Template.Item{.{ .when = null, .segs = text(f) }};
+    };
+
     var tail: []const Seg = &.{};
+    for (spec.group_by, 0..) |g, i| tail = tail ++ text(if (i == 0) " GROUP BY " else ", ") ++ c.expr(g);
+    for (spec.having, 0..) |h, i| tail = tail ++ text(if (i == 0) " HAVING " else " AND ") ++ c.andItem(h);
     for (spec.order_by, 0..) |o, i| {
         tail = tail ++ text(if (i == 0) " ORDER BY " else ", ") ++ c.expr(o.e) ++ (if (o.desc) text(" DESC") else no_segs);
     }
-    if (spec.limit) |n| tail = tail ++ text(" LIMIT ") ++ c.expr(n);
+    var tail_opt: []const Template.Item = &.{};
+    for ([_]struct { []const u8, ?Expr }{ .{ " LIMIT ", spec.limit }, .{ " OFFSET ", spec.offset } }) |part| {
+        const kw, const e = part;
+        if (e) |x| switch (x) {
+            .optional => |o| tail_opt = tail_opt ++ &[_]Template.Item{.{ .when = o.when, .segs = text(kw) ++ c.expr(o.e.*) }},
+            else => tail = tail ++ text(kw) ++ c.expr(x),
+        };
+    }
 
     const root = c.pop();
     var from: []const u8 = " FROM " ++ spec.Entity.table ++ " " ++ root.alias;
@@ -450,6 +517,7 @@ pub fn compile(comptime spec: SelectSpec) Template {
         .head = text("SELECT ") ++ cols ++ text(from),
         .where = items,
         .tail = tail,
+        .tail_opt = tail_opt,
         .srcs = spec.srcs,
         .columns = names,
     };
@@ -499,6 +567,7 @@ pub fn constant(comptime t: Template) ?[]const u8 {
     var s: []const u8 = "";
     var n: u32 = 0;
     for (t.where) |item| if (item.when != null) return null;
+    if (t.tail_opt.len > 0) return null;
     s = s ++ segsConst(t.head, &n);
     for (t.where, 0..) |item, i| s = s ++ (if (i == 0) " WHERE " else " AND ") ++ segsConst(item.segs, &n);
     return s ++ segsConst(t.tail, &n);
@@ -554,6 +623,13 @@ pub fn render(comptime t: Template, args: anytype, w: *std.Io.Writer, params: []
     // update / delete 的条件全被跳过：等于改全表，拒绝（同 easy-query-ts）
     if (t.require_where and first) return error.UnconditionalWrite;
     try writeSegs(t.tail, &vals, w, params, &n);
+    inline for (t.tail_opt) |item| {
+        const on = if (item.when) |cond| switch (cond) {
+            .param => |p| vals[p] != .null,
+            .present => |path| presentAt(args, path),
+        } else true;
+        if (on) try writeSegs(item.segs, &vals, w, params, &n);
+    }
     return n;
 }
 
@@ -574,12 +650,13 @@ fn writeSegs(comptime segs: []const Seg, vals: []const Value, w: *std.Io.Writer,
 pub const FakeDb = struct {
     responses: []const []const []const Value,
     sqls: [8][]const u8 = undefined,
+    params: [8][]const Value = undefined,
     count: usize = 0,
     arena: std.mem.Allocator,
 
     pub fn query(db: *FakeDb, sql: []const u8, params: []const Value) ![]const []const Value {
-        _ = params;
         db.sqls[db.count] = try db.arena.dupe(u8, sql);
+        db.params[db.count] = try db.arena.dupe(Value, params);
         db.count += 1;
         return db.responses[db.count - 1];
     }

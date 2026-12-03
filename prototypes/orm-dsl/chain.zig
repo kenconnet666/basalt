@@ -93,6 +93,11 @@ pub fn Col(comptime scope: []const u8, comptime path: []const u8, comptime field
         pub const minus = Ops(Self).minus;
         pub const asc = Ops(Self).asc;
         pub const desc = Ops(Self).desc;
+        pub const sum = Ops(Self).sum;
+        pub const avg = Ops(Self).avg;
+        pub const max = Ops(Self).max;
+        pub const min = Ops(Self).min;
+        pub const count = Ops(Self).count;
     };
 }
 
@@ -144,8 +149,104 @@ fn Ops(comptime L: type) type {
         pub fn desc(self: L) OrderItem(L, true) {
             return .{ .l = self };
         }
+        /// 聚合（groupBy 的 select / having 里用）
+        pub fn sum(self: L) Agg(.sum, L) {
+            return .{ .l = self };
+        }
+        pub fn avg(self: L) Agg(.avg, L) {
+            return .{ .l = self };
+        }
+        pub fn max(self: L) Agg(.max, L) {
+            return .{ .l = self };
+        }
+        pub fn min(self: L) Agg(.min, L) {
+            return .{ .l = self };
+        }
+        /// 这一列不是 NULL 的行数；所有行用 chain.count()
+        pub fn count(self: L) Agg(.count, L) {
+            return .{ .l = self };
+        }
     };
 }
+
+/// 聚合的结果类型：count 是 i64；sum 是 ?i64 / ?f64（没有行时是 NULL）；avg 是 ?f64；max / min 是可空的列类型。
+fn AggType(comptime op: orm.AggOp, comptime T: type) type {
+    const U = switch (@typeInfo(T)) {
+        .optional => |o| o.child,
+        else => T,
+    };
+    return switch (op) {
+        .count => i64,
+        .sum => switch (@typeInfo(U)) {
+            .int => ?i64,
+            .float => ?f64,
+            else => @compileError("sum() needs a numeric column, got " ++ @typeName(T)),
+        },
+        .avg => switch (@typeInfo(U)) {
+            .int, .float => ?f64,
+            else => @compileError("avg() needs a numeric column, got " ++ @typeName(T)),
+        },
+        .max, .min => orm.Nullable(T),
+    };
+}
+
+/// 聚合：是操作数，可以比较（having）、排序、放进 select。
+pub fn Agg(comptime op: orm.AggOp, comptime L: type) type {
+    return struct {
+        l: L,
+
+        const Self = @This();
+        pub const ColType = AggType(op, L.ColType);
+        pub const what = @tagName(op) ++ "(" ++ L.what ++ ")";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            if (L == AllRows) return .{ .agg = .{ .op = op, .arg = null } };
+            return .{ .agg = .{ .op = op, .arg = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)) } };
+        }
+
+        // 这里的方法直接定义，不用 `pub const ge = Ops(Self).ge` 这种别名：ZLS 0.17.0 在 Agg 上解析不出别名 `ge`（补全里少一项，
+        // test-completion 抓到的；列、算术、count 上的别名正常，最小复现也正常，原因待查）
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn lt(self: Self, v: anytype) Cmp(.lt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn le(self: Self, v: anytype) Cmp(.le, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn gt(self: Self, v: anytype) Cmp(.gt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ge(self: Self, v: anytype) Cmp(.ge, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+    };
+}
+
+/// COUNT(*)：groupBy 的 select / having 里数每组的行数。
+pub fn count() Agg(.count, AllRows) {
+    return .{ .l = .{} };
+}
+
+/// COUNT(*) 的参数：所有行
+pub const AllRows = struct {
+    pub const ColType = i64;
+    pub const what = "*";
+
+    pub fn operand(comptime _: []const []const u8, comptime _: *orm.Lower) orm.Expr {
+        unreachable; // Agg 里特判成 COUNT(*)
+    }
+};
 
 /// 字面量数字是编译期类型，存进表达式的字段前先定成运行期类型。
 fn Norm(comptime T: type) type {
@@ -301,6 +402,20 @@ pub fn ManyQ(
             return .{ .m = self };
         }
 
+        /// 关联子查询里的聚合：`u.posts().sum(p.score)` 是 (SELECT SUM(score) FROM t_post WHERE user_id = …)
+        pub fn sum(self: Self, c: anytype) SubAgg(Self, .sum, @TypeOf(c)) {
+            return .{ .m = self, .c = c };
+        }
+        pub fn avg(self: Self, c: anytype) SubAgg(Self, .avg, @TypeOf(c)) {
+            return .{ .m = self, .c = c };
+        }
+        pub fn max(self: Self, c: anytype) SubAgg(Self, .max, @TypeOf(c)) {
+            return .{ .m = self, .c = c };
+        }
+        pub fn min(self: Self, c: anytype) SubAgg(Self, .min, @TypeOf(c)) {
+            return .{ .m = self, .c = c };
+        }
+
         pub fn toList(self: Self, shape: anytype) Include(Self, @TypeOf(shape)) {
             return .{ .m = self, .shape = shape };
         }
@@ -341,6 +456,31 @@ pub fn Count(comptime M: type) type {
         pub const gt = Ops(Self).gt;
         pub const ge = Ops(Self).ge;
         pub const lt = Ops(Self).lt;
+        pub const asc = Ops(Self).asc;
+        pub const desc = Ops(Self).desc;
+    };
+}
+
+/// 一对多上的聚合子查询。没有子项时是 NULL（count 是 0，用 Count）。
+pub fn SubAgg(comptime M: type, comptime op: orm.AggOp, comptime C: type) type {
+    return struct {
+        m: M,
+        c: C,
+
+        const Self = @This();
+        pub const ColType = AggType(op, C.ColType);
+        pub const what = M.inner ++ "." ++ @tagName(op) ++ "()";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const s = M.sub(deeper(src, &.{"m"}), lw);
+            return .{ .sub_agg = .{ .sub = orm.box(orm.Sub, s), .op = op, .arg = orm.box(orm.Expr, C.operand(deeper(src, &.{"c"}), lw)) } };
+        }
+
+        pub const eq = Ops(Self).eq;
+        pub const gt = Ops(Self).gt;
+        pub const ge = Ops(Self).ge;
+        pub const lt = Ops(Self).lt;
+        pub const le = Ops(Self).le;
         pub const asc = Ops(Self).asc;
         pub const desc = Ops(Self).desc;
     };
@@ -438,11 +578,24 @@ const IncludeInfo = struct { field: []const u8, Inc: type, Child: type, src: []c
 const Shape = struct { columns: []const orm.Column, includes: []const IncludeInfo };
 
 /// `select(T, 映射)`：结果行是调用方声明的类型 T（具名的 DTO，或就地写的 `struct {…}`），ZLS 看得见、能补全。
-/// T 的每个字段：映射里给了就用映射的（列、表达式、count、toList），没给就取根表里同名的列（同 easy-query 的 selectAutoInclude）；
-/// 都没有、映射里多了 T 没有的字段、类型对不上（包括可能为 NULL 却声明成非可空），都是编译错误。
-/// toList 的元素类型取自 T 里那个字段（`[]const PostCard`），子映射按同样的规则核对。
-fn lowerDto(comptime T: type, comptime M: type, comptime Root: type, comptime scope: []const u8, comptime src: []const []const u8, comptime lw: *orm.Lower) Shape {
+/// T 的每个字段：
+/// - 映射里给了就用映射的：列、导航、表达式、聚合、`toList`（元素类型取自这个字段），或嵌套对象的子映射（匿名字面量）；
+/// - 没给：字段是结构体且有同名的多对一关系——嵌套对象（按那个关系取，外键可空时对象要声明成可空），
+///   否则取同名的列（同 easy-query 的 selectAutoInclude）；
+/// - 都没有、映射里多了 T 没有的字段、类型对不上（包括可能为 NULL 却声明成非可空），都是编译错误。
+/// 嵌套对象的列别名是 `company__name`，可空对象另取外键 `__n_company` 判断是不是 null。
+fn lowerDto(
+    comptime T: type,
+    comptime M: type,
+    comptime Root: type,
+    comptime scope: []const u8,
+    comptime path: []const u8,
+    comptime prefix: []const u8,
+    comptime src: []const []const u8,
+    comptime lw: *orm.Lower,
+) Shape {
     const tname = @typeName(T);
+    const Owner = orm.EntityAt(Root, path);
     for (@typeInfo(M).@"struct".field_names) |name| {
         if (!@hasField(T, name)) @compileError(tname ++ " has no field '" ++ name ++ "' (it is in the select mapping)");
     }
@@ -452,25 +605,72 @@ fn lowerDto(comptime T: type, comptime M: type, comptime Root: type, comptime sc
     for (info.field_names, info.field_types) |name, FT| {
         const what = tname ++ "." ++ name;
         const s = deeper(src, &.{name});
-        if (@hasField(M, name)) {
-            const F = @FieldType(M, name);
-            if (@typeInfo(F) == .@"struct" and @hasDecl(F, "Shape")) {
-                const p = @typeInfo(FT);
-                if (p != .pointer or p.pointer.size != .slice) @compileError(what ++ " gets a toList(...); declare it as []const SomeView");
-                const Nav = F.Nav;
-                const key_as = "__k_" ++ name;
-                cols = cols ++ &[_]orm.Column{.{ .e = orm.col(Nav.outer_scope, Nav.outer_path, Nav.relation.from), .as = key_as }};
-                incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = p.pointer.child, .src = s, .key_as = key_as }};
-            } else if (isOperand(F)) {
-                checkField(FT, F.ColType, what);
-                cols = cols ++ &[_]orm.Column{.{ .e = F.operand(s, lw), .as = name }};
-            } else @compileError(what ++ ": the mapping value must be a column, an expression, a count() or a toList(...)");
-        } else if (@hasField(Root, name)) {
-            checkField(FT, @FieldType(Root, name), what);
-            cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, "", name), .as = name }};
-        } else @compileError(what ++ " is not in the select mapping and " ++ @typeName(Root) ++ " has no column with that name");
+        const F = if (@hasField(M, name)) @FieldType(M, name) else void;
+        const Obj = if (@typeInfo(FT) == .optional) @typeInfo(FT).optional.child else FT;
+        const rel = orm.relationOf(Owner, name);
+        const nested = @typeInfo(Obj) == .@"struct" and rel != null and rel.?.kind == .one and (F == void or !isOperand(F));
+        if (F != void and @typeInfo(F) == .@"struct" and @hasDecl(F, "Shape")) {
+            if (prefix.len > 0) @compileError(what ++ ": toList(...) inside a nested object is not supported");
+            const p = @typeInfo(FT);
+            if (p != .pointer or p.pointer.size != .slice) @compileError(what ++ " gets a toList(...); declare it as []const SomeView");
+            const Nav = F.Nav;
+            const key_as = "__k_" ++ name;
+            cols = cols ++ &[_]orm.Column{.{ .e = orm.col(Nav.outer_scope, Nav.outer_path, Nav.relation.from), .as = key_as }};
+            incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = p.pointer.child, .src = s, .key_as = key_as }};
+        } else if (nested) {
+            // 嵌套对象：沿多对一走一步，字段按同样的规则取（映射里可以给一个子映射）
+            const fk_nullable = @typeInfo(@FieldType(Owner, rel.?.from)) == .optional;
+            if (fk_nullable and @typeInfo(FT) != .optional) @compileError(what ++ " is " ++ @typeName(FT) ++ " but " ++ rel.?.from ++ " may be NULL; declare it as ?" ++ @typeName(FT));
+            if (@typeInfo(FT) == .optional) cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, rel.?.from), .as = "__n_" ++ prefix ++ name }};
+            const sub = lowerDto(Obj, if (F == void) Empty else F, Root, scope, orm.joinPath(path, name), prefix ++ name ++ "__", s, lw);
+            cols = cols ++ sub.columns;
+        } else if (F != void) {
+            if (!isOperand(F)) @compileError(what ++ ": the mapping value must be a column, an expression, an aggregate, a toList(...) or a nested mapping");
+            checkField(FT, F.ColType, what);
+            cols = cols ++ &[_]orm.Column{.{ .e = F.operand(s, lw), .as = prefix ++ name }};
+        } else if (@hasField(Owner, name)) {
+            checkField(FT, @FieldType(Owner, name), what);
+            cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, name), .as = prefix ++ name }};
+        } else @compileError(what ++ " is not in the select mapping and " ++ @typeName(Owner) ++ " has no column with that name");
     }
     return .{ .columns = cols, .includes = incs };
+}
+
+/// 分组查询里，select 的列要么在 groupBy 里，要么在聚合里（SQL 的规则，编译期就查）。
+fn checkGrouped(comptime cols: []const orm.Column, comptime keys: []const orm.Expr) void {
+    if (keys.len == 0) return;
+    for (cols) |c| if (bareColumn(c.e)) |r| {
+        var found = false;
+        for (keys) |k| if (k == .col and std.mem.eql(u8, k.col.scope, r.scope) and std.mem.eql(u8, k.col.path, r.path) and std.mem.eql(u8, k.col.field, r.field)) {
+            found = true;
+        };
+        if (!found) @compileError("select field '" ++ c.as ++ "': " ++ orm.joinPath(r.path, r.field) ++ " must be in groupBy(...) or inside an aggregate (sum / count / max …)");
+    };
+}
+
+/// 不在聚合、子查询里的列引用
+fn bareColumn(comptime e: orm.Expr) ?orm.ColRef {
+    return switch (e) {
+        .col => |r| r,
+        .arith => |x| bareColumn(x.l.*) orelse bareColumn(x.r.*),
+        else => null,
+    };
+}
+
+fn lowerOperands(comptime T: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.Expr {
+    var out: []const orm.Expr = &.{};
+    for (@typeInfo(T).@"struct".field_names) |i| {
+        const F = @FieldType(T, i);
+        if (!isOperand(F)) @compileError("groupBy items must be columns or expressions");
+        out = out ++ &[_]orm.Expr{F.operand(deeper(src, &.{i}), lw)};
+    }
+    return out;
+}
+
+/// limit / offset：值是 null 就不写
+fn optionalParam(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+    const p = lw.param(deeper(src, &.{"?"}));
+    return .{ .optional = .{ .when = .{ .present = src }, .e = orm.box(orm.Expr, p) } };
 }
 
 /// 结果字段的类型和取出来的值对不对得上：一样就行；都是整数时宽度可以不同（count() 是 i64，字段写 u32 也行），可空性要一致。
@@ -488,10 +688,10 @@ fn checkField(comptime FT: type, comptime VT: type, comptime what: []const u8) v
 
 /// include 的第二条查询：根表是导航的元素（作用域名不变，形状里的引用照样解析），
 /// 条件是「关联列 = ANY(父键数组)」加导航上的 where，排序用导航上的 orderBy。
-fn childPlan(comptime inc: IncludeInfo) struct { spec: orm.SelectSpec, includes: []const IncludeInfo } {
+fn childPlan(comptime inc: IncludeInfo, comptime filters: bool) struct { spec: orm.SelectSpec, includes: []const IncludeInfo } {
     const M = inc.Inc.Nav;
     var lw: orm.Lower = .{};
-    const shape = lowerDto(inc.Child, inc.Inc.Shape, M.Element, M.inner, deeper(inc.src, &.{"shape"}), &lw);
+    const shape = lowerDto(inc.Child, inc.Inc.Shape, M.Element, M.inner, "", "", deeper(inc.src, &.{"shape"}), &lw);
     const key = orm.col(M.inner, "", M.relation.to);
     const where = &[_]orm.Expr{orm.cmp(.eq_any, key, lw.param(&.{"__keys"}))} ++ lowerAll(M.Where, deeper(inc.src, &.{ "m", "w" }), &lw);
     return .{ .spec = .{
@@ -500,6 +700,7 @@ fn childPlan(comptime inc: IncludeInfo) struct { spec: orm.SelectSpec, includes:
         .columns = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }},
         .where = where,
         .order_by = lowerOrder(M.Order, deeper(inc.src, &.{ "m", "o" }), &lw),
+        .filters = filters,
         .srcs = lw.srcs,
     }, .includes = shape.includes };
 }
@@ -526,55 +727,122 @@ fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
 
 // ───────── 查询 ─────────
 
-pub fn from(comptime E: type) Query(E, E, Empty, Empty, void, void) {
-    return .{ .w = .{}, .o = .{}, .m = {}, .lim = {} };
+pub fn from(comptime E: type) Query(E, E, Empty, Empty, void, Empty, Empty, true) {
+    return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{} };
 }
 
-/// 查询构建器：每一步返回新的类型，条件、排序、映射的结构在类型里，值（参数）在字段里。
+/// 分页的结果：声明的泛型结构体，ZLS 顺着 R 补全 `page.rows[0].`
+pub fn Page(comptime T: type) type {
+    return struct {
+        rows: []T,
+        /// 不分页时的总行数
+        total: i64,
+        /// 第几页（从 1 起）
+        page: u32,
+        size: u32,
+    };
+}
+
+/// 查询构建器：每一步返回新的类型，条件、排序、映射、分组的结构在类型里，值（参数）在字段里。
 /// 不可变：`const base = from(User).where(…)` 以后可以分别接不同的 select / limit。
 /// R 是结果行：没写 select 时是实体本身，写了是 select 给的类型。它直接是类型参数（不是编译期算出来的），
-/// ZLS 顺着 `toList` 的返回类型就能补全结果的字段。
-pub fn Query(comptime E: type, comptime R: type, comptime W: type, comptime O: type, comptime M: type, comptime L: type) type {
+/// ZLS 顺着 `toList` 的返回类型就能补全结果的字段。filters：实体的全局过滤（软删除）生不生效。
+/// limit / offset 是运行期的可空值：null 就不写（toPage 用它们分页）。
+pub fn Query(
+    comptime E: type,
+    comptime R: type,
+    comptime W: type,
+    comptime O: type,
+    comptime M: type,
+    comptime G: type,
+    comptime H: type,
+    comptime filters: bool,
+) type {
     return struct {
         w: W,
         o: O,
         m: M,
-        lim: L,
+        g: G,
+        h: H,
+        lim: ?u32 = null,
+        off: ?u32 = null,
 
         const Self = @This();
         pub const Row = R;
         const plan = blk: {
             var lw: orm.Lower = .{};
-            var spec: orm.SelectSpec = .{ .Entity = E };
+            var spec: orm.SelectSpec = .{ .Entity = E, .filters = filters };
             spec.where = lowerAll(W, &.{"w"}, &lw);
             spec.order_by = lowerOrder(O, &.{"o"}, &lw);
+            spec.group_by = lowerOperands(G, &.{"g"}, &lw);
+            spec.having = lowerAll(H, &.{"h"}, &lw);
             var includes: []const IncludeInfo = &.{};
             if (M != void) {
-                const shape = lowerDto(R, M, E, "", &.{"m"}, &lw);
+                const shape = lowerDto(R, M, E, "", "", "", &.{"m"}, &lw);
+                checkGrouped(shape.columns, spec.group_by);
                 spec.columns = shape.columns;
                 includes = shape.includes;
             }
-            if (L != void) spec.limit = lw.param(&.{"lim"});
+            spec.limit = optionalParam(&.{"lim"}, &lw);
+            spec.offset = optionalParam(&.{"off"}, &lw);
             spec.srcs = lw.srcs;
             break :blk .{ .spec = spec, .includes = includes };
         };
         pub const template = orm.compile(plan.spec);
+        /// count() / exists()：同样的条件，不要排序、分页和 include
+        const count_template = orm.compile(scalarSpec("COUNT(*)", null));
+        const exists_template = orm.compile(scalarSpec("1", .{ .lit = "1" }));
 
-        pub fn where(self: Self, conds: anytype) Query(E, R, struct { W, @TypeOf(conds) }, O, M, L) {
-            return .{ .w = .{ self.w, conds }, .o = self.o, .m = self.m, .lim = self.lim };
+        fn scalarSpec(comptime sel: []const u8, comptime lim: ?orm.Expr) orm.SelectSpec {
+            if (@typeInfo(G).@"struct".field_names.len > 0) @compileError("count() / exists() on a grouped query is not supported yet");
+            var lw: orm.Lower = .{};
+            const conds = lowerAll(W, &.{"w"}, &lw);
+            return .{ .Entity = E, .filters = filters, .columns = &.{.{ .e = .{ .lit = sel }, .as = "v" }}, .where = conds, .limit = lim, .srcs = lw.srcs };
         }
 
-        pub fn orderBy(self: Self, items: anytype) Query(E, R, W, @TypeOf(items), M, L) {
-            return .{ .w = self.w, .o = items, .m = self.m, .lim = self.lim };
+        /// 拷一份、换掉给出的字段，变成类型 Q
+        fn rebuild(self: Self, comptime Q: type, over: anytype) Q {
+            var out: Q = undefined;
+            inline for (.{ "w", "o", "m", "g", "h", "lim", "off" }) |f| {
+                @field(out, f) = if (@hasField(@TypeOf(over), f)) @field(over, f) else @field(self, f);
+            }
+            return out;
         }
 
-        /// 结果行是 T：映射里写不同名、表达式、导航、count、toList 的字段，和根表同名的列可以不写
-        pub fn select(self: Self, comptime T: type, mapping: anytype) Query(E, T, W, O, @TypeOf(mapping), L) {
-            return .{ .w = self.w, .o = self.o, .m = mapping, .lim = self.lim };
+        /// 条件（AND）；多次调用叠加。元素是 `?条件` 时，值为 null 就不加这一条
+        pub fn where(self: Self, conds: anytype) Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, filters) {
+            return self.rebuild(Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, filters), .{ .w = .{ self.w, conds } });
         }
 
-        pub fn limit(self: Self, n: u32) Query(E, R, W, O, M, u32) {
-            return .{ .w = self.w, .o = self.o, .m = self.m, .lim = n };
+        pub fn orderBy(self: Self, items: anytype) Query(E, R, W, @TypeOf(items), M, G, H, filters) {
+            return self.rebuild(Query(E, R, W, @TypeOf(items), M, G, H, filters), .{ .o = items });
+        }
+
+        /// 结果行是 T：映射里写不同名、表达式、导航、聚合、toList 的字段，同名的列和嵌套对象可以不写
+        pub fn select(self: Self, comptime T: type, mapping: anytype) Query(E, T, W, O, @TypeOf(mapping), G, H, filters) {
+            return self.rebuild(Query(E, T, W, O, @TypeOf(mapping), G, H, filters), .{ .m = mapping });
+        }
+
+        /// 分组：select 里的列要么在这里，要么在聚合里（编译期检查）
+        pub fn groupBy(self: Self, keys: anytype) Query(E, R, W, O, M, @TypeOf(keys), H, filters) {
+            return self.rebuild(Query(E, R, W, O, M, @TypeOf(keys), H, filters), .{ .g = keys });
+        }
+
+        pub fn having(self: Self, conds: anytype) Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, filters) {
+            return self.rebuild(Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, filters), .{ .h = .{ self.h, conds } });
+        }
+
+        pub fn limit(self: Self, n: u32) Self {
+            return self.rebuild(Self, .{ .lim = n });
+        }
+
+        pub fn offset(self: Self, n: u32) Self {
+            return self.rebuild(Self, .{ .off = n });
+        }
+
+        /// 不加实体声明的全局过滤（软删除的行也查出来）；根表、JOIN、子查询、toList 的第二条查询都不加
+        pub fn withDeleted(self: Self) Query(E, R, W, O, M, G, H, false) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, false), .{});
         }
 
         /// 只渲染主查询（测试、日志用）
@@ -584,30 +852,58 @@ pub fn Query(comptime E: type, comptime R: type, comptime W: type, comptime O: t
 
         /// 执行：主查询一条，每个 toList 再一条（按父键批量取，不是每行一条）。结果和字符串都在 arena 里。
         pub fn toList(self: Self, db: anytype, arena: std.mem.Allocator) ![]R {
-            return (try load(R, template, plan.includes, self, self, db, arena)).items;
+            return (try load(R, template, plan.includes, filters, self, self, db, arena)).items;
+        }
+
+        /// 第一行（LIMIT 1），没有就是 null
+        pub fn first(self: Self, db: anytype, arena: std.mem.Allocator) !?R {
+            const rows = try self.limit(1).toList(db, arena);
+            return if (rows.len == 0) null else rows[0];
+        }
+
+        /// 符合条件的行数（不管 select、orderBy、limit）
+        pub fn count(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
+            const rows = try runRows(count_template, self, db, arena);
+            return orm.fromValue(i64, rows[0][0]);
+        }
+
+        /// 有没有符合条件的行（SELECT 1 … LIMIT 1）
+        pub fn exists(self: Self, db: anytype, arena: std.mem.Allocator) !bool {
+            return (try runRows(exists_template, self, db, arena)).len > 0;
+        }
+
+        /// 第 page 页（从 1 起），每页 size 行，同时给出总行数
+        pub fn toPage(self: Self, db: anytype, arena: std.mem.Allocator, page: u32, size: u32) !Page(R) {
+            const total = try self.count(db, arena);
+            const rows = try self.limit(size).offset((@max(page, 1) - 1) * size).toList(db, arena);
+            return .{ .rows = rows, .total = total, .page = @max(page, 1), .size = size };
         }
     };
+}
+
+fn runRows(comptime t: orm.Template, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+    var sql: std.Io.Writer.Allocating = .init(arena);
+    var params: [64]orm.Value = undefined;
+    const n = try orm.render(t, args, &sql.writer, &params);
+    return db.query(sql.written(), params[0..n]);
 }
 
 fn Loaded(comptime Row: type) type {
     return struct { items: []Row, rows: []const []const orm.Value };
 }
 
-fn load(comptime Row: type, comptime t: orm.Template, comptime incs: []const IncludeInfo, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
-    var sql: std.Io.Writer.Allocating = .init(arena);
-    var params: [64]orm.Value = undefined;
-    const n = try orm.render(t, args, &sql.writer, &params);
-    const rows = try db.query(sql.written(), params[0..n]);
+fn load(comptime Row: type, comptime t: orm.Template, comptime incs: []const IncludeInfo, comptime filters: bool, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
+    const rows = try runRows(t, args, db, arena);
     const items = try arena.alloc(Row, rows.len);
-    for (rows, items) |row, *item| item.* = try decode(Row, t.columns, incs, row);
+    for (rows, items) |row, *item| item.* = try decode(Row, t.columns, "", incs, row);
     inline for (incs) |inc| {
         const key_at = comptime orm.indexOf(t.columns, inc.key_as);
         var keys: std.ArrayList(orm.Value) = .empty;
         for (rows) |row| if (!contains(keys.items, row[key_at])) try keys.append(arena, row[key_at]);
-        const child = comptime childPlan(inc);
+        const child = comptime childPlan(inc, filters);
         const ct = comptime orm.compile(child.spec);
         const Child = inc.Child;
-        const loaded = try load(Child, ct, child.includes, root, withKeys(root, keys.items), db, arena);
+        const loaded = try load(Child, ct, child.includes, filters, root, withKeys(root, keys.items), db, arena);
         const parent_at = comptime orm.indexOf(ct.columns, "__parent");
         for (rows, items) |row, *item| {
             var list: std.ArrayList(Child) = .empty;
@@ -623,14 +919,24 @@ fn contains(list: []const orm.Value, v: orm.Value) bool {
     return false;
 }
 
-fn decode(comptime Row: type, comptime columns: []const []const u8, comptime incs: []const IncludeInfo, row: []const orm.Value) !Row {
-    var out: Row = undefined;
-    const info = @typeInfo(Row).@"struct";
-    inline for (info.field_names, info.field_types) |name, T| {
+/// 一行 → 结果类型：一对多字段先空着（由 include 填），嵌套对象按 `prefix字段__` 的列拼，可空对象看 `__n_` 列是不是 NULL。
+fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefix: []const u8, comptime incs: []const IncludeInfo, row: []const orm.Value) !T {
+    var out: T = undefined;
+    const info = @typeInfo(T).@"struct";
+    inline for (info.field_names, info.field_types) |name, FT| {
+        const Obj = if (@typeInfo(FT) == .optional) @typeInfo(FT).optional.child else FT;
         if (comptime isIncluded(incs, name)) {
             @field(out, name) = &.{};
+        } else if (comptime @typeInfo(Obj) == .@"struct") {
+            const child_prefix = prefix ++ name ++ "__";
+            if (@typeInfo(FT) == .optional) {
+                const null_at = comptime orm.indexOf(columns, "__n_" ++ prefix ++ name);
+                @field(out, name) = if (row[null_at] == .null) null else try decode(Obj, columns, child_prefix, &.{}, row);
+            } else {
+                @field(out, name) = try decode(Obj, columns, child_prefix, &.{}, row);
+            }
         } else {
-            @field(out, name) = try orm.fromValue(T, row[comptime orm.indexOf(columns, name)]);
+            @field(out, name) = try orm.fromValue(FT, row[comptime orm.indexOf(columns, prefix ++ name)]);
         }
     }
     return out;
@@ -746,6 +1052,7 @@ pub fn Delete(comptime E: type, comptime W: type) type {
 const schema = @import("schema.zig");
 const User = schema.User;
 const expectSql = orm.expectSql;
+const generated = @import("refs.zig");
 
 test "链式：和前几种前端同一条查询，得到同一句 SQL" {
     const u = ref(User);
@@ -869,6 +1176,112 @@ test "链式：select(结果类型, 映射)，同名列自动取，toList 用第
     try std.testing.expectEqual(2, users[0].posts.len);
     try std.testing.expectEqualStrings("+1", users[0].posts[0].comments[1].body);
     try std.testing.expectEqual(0, users[0].posts[1].comments.len);
+}
+
+const PostStat = struct { user_id: i64, posts: i64, best: ?i32, avg_score: ?f64 };
+
+test "链式：groupBy / having / 聚合，结果是声明的类型" {
+    const p = generated.post;
+    const q = from(schema.Post)
+        .where(.{p.score.gt(0)})
+        .groupBy(.{p.user_id})
+        .having(.{count().ge(2)})
+        .select(PostStat, .{ .posts = count(), .best = p.score.max(), .avg_score = p.score.avg() }) // user_id 取同名的列
+        .orderBy(.{p.score.max().desc()});
+    try expectSql(q, "SELECT t0.user_id AS user_id, COUNT(*) AS posts, MAX(t0.score) AS best, AVG(t0.score) AS avg_score" ++
+        " FROM t_post t0 WHERE t0.score > $1 GROUP BY t0.user_id HAVING COUNT(*) >= $2 ORDER BY MAX(t0.score) DESC", &.{ .{ .int = 0 }, .{ .int = 2 } });
+}
+
+test "链式：一对多上的聚合子查询（max / sum，导航上的 where 进子查询）" {
+    const u = generated.user;
+    const p = u.posts().it;
+    const q = from(User).select(struct { id: i64, best: ?i32, total: ?i64 }, .{
+        .best = u.posts().max(p.score),
+        .total = u.posts().where(.{p.score.gt(0)}).sum(p.score),
+    });
+    try expectSql(q, "SELECT t0.id AS id, (SELECT MAX(t1.score) FROM t_post t1 WHERE t1.user_id = t0.id) AS best," ++
+        " (SELECT SUM(t2.score) FROM t_post t2 WHERE t2.user_id = t0.id AND t2.score > $1) AS total FROM t_user t0", &.{.{ .int = 0 }});
+}
+
+test "链式：first / count / exists / toPage" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const u = generated.user;
+    const base = from(User).where(.{u.age.ge(18)}).orderBy(.{u.id});
+    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{
+        &.{&.{.{ .int = 42 }}}, // count
+        &.{&.{.{ .int = 1 }}}, // exists
+        &.{&.{ .{ .int = 7 }, .{ .text = "ann" }, .null, .null, .{ .int = 0 } }}, // first
+        &.{&.{.{ .int = 42 }}}, // toPage 的 count
+        &.{}, // toPage 的那一页
+    } };
+    try std.testing.expectEqual(42, try base.count(&db, arena));
+    try std.testing.expect(try base.exists(&db, arena));
+    const one = (try base.first(&db, arena)).?;
+    try std.testing.expectEqualStrings("ann", one.name);
+    const page = try base.toPage(&db, arena, 3, 10);
+    try std.testing.expectEqual(42, page.total);
+    try std.testing.expectEqual(0, page.rows.len);
+
+    const select_all = "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0 WHERE t0.age >= $1 ORDER BY t0.id";
+    try std.testing.expectEqualStrings("SELECT COUNT(*) AS v FROM t_user t0 WHERE t0.age >= $1", db.sqls[0]);
+    try std.testing.expectEqualStrings("SELECT 1 AS v FROM t_user t0 WHERE t0.age >= $1 LIMIT 1", db.sqls[1]);
+    try std.testing.expectEqualStrings(select_all ++ " LIMIT $2", db.sqls[2]);
+    try std.testing.expectEqualDeep(&[_]orm.Value{ .{ .int = 18 }, .{ .int = 1 } }, db.params[2]);
+    try std.testing.expectEqualStrings(select_all ++ " LIMIT $2 OFFSET $3", db.sqls[4]);
+    try std.testing.expectEqualDeep(&[_]orm.Value{ .{ .int = 18 }, .{ .int = 10 }, .{ .int = 20 } }, db.params[4]);
+}
+
+const CompanyCard = struct { name: []const u8, city: ?[]const u8 };
+const UserWithCompany = struct { id: i64, company: ?CompanyCard };
+
+test "链式：结果里的嵌套对象按多对一取，外键可空时对象可空，也可以给子映射" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const u = generated.user;
+
+    const q = from(User).select(UserWithCompany, .{});
+    try expectSql(q, "SELECT t0.id AS id, t0.company_id AS __n_company, t1.name AS company__name, t1.city AS company__city" ++
+        " FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
+    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{&.{
+        &.{ .{ .int = 1 }, .{ .int = 5 }, .{ .text = "Acme" }, .null },
+        &.{ .{ .int = 2 }, .null, .null, .null },
+    }} };
+    const rows: []UserWithCompany = try q.toList(&db, arena);
+    try std.testing.expectEqualStrings("Acme", rows[0].company.?.name);
+    try std.testing.expectEqual(null, rows[0].company.?.city);
+    try std.testing.expectEqual(null, rows[1].company);
+
+    // 外键不可空（Post.user_id）：对象可以是非可空的，也不取 __n_ 列
+    try expectSql(from(schema.Post).select(struct { title: []const u8, user: struct { name: []const u8 } }, .{}),
+        "SELECT t0.title AS title, t1.name AS user__name FROM t_post t0 LEFT JOIN t_user t1 ON t1.id = t0.user_id", &.{});
+    // 子映射：嵌套对象里的字段也可以不同名
+    try expectSql(from(User).select(struct { id: i64, company: ?struct { label: ?[]const u8 } }, .{ .company = .{ .label = u.company().city } }),
+        "SELECT t0.id AS id, t0.company_id AS __n_company, t1.city AS company__label FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
+}
+
+test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toList 的第二条查询，withDeleted 全都关掉" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const a = generated.article;
+    const r = a.replies().it;
+
+    const q = from(schema.Article).where(.{a.replies().any(.{r.body.eq("x")})});
+    try expectSql(q, "SELECT t0.id, t0.title, t0.author_id, t0.deleted_at FROM t_article t0" ++
+        " WHERE EXISTS (SELECT 1 FROM t_reply t1 WHERE t1.article_id = t0.id AND t1.deleted_at IS NULL AND t1.body = $1)" ++
+        " AND t0.deleted_at IS NULL", &.{.{ .text = "x" }});
+    try expectSql(q.withDeleted(), "SELECT t0.id, t0.title, t0.author_id, t0.deleted_at FROM t_article t0" ++
+        " WHERE EXISTS (SELECT 1 FROM t_reply t1 WHERE t1.article_id = t0.id AND t1.body = $1)", &.{.{ .text = "x" }});
+    // JOIN：条件在 ON 里，关联不上的主表行不会被 WHERE 滤掉
+    try expectSql(from(schema.Reply).where(.{generated.reply.article().title.eq("t")}), "SELECT t0.id, t0.article_id, t0.body, t0.deleted_at FROM t_reply t0" ++
+        " LEFT JOIN t_article t1 ON t1.id = t0.article_id AND t1.deleted_at IS NULL WHERE t1.title = $1 AND t0.deleted_at IS NULL", &.{.{ .text = "t" }});
+    // toList 的第二条查询也加
+    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
+    _ = try from(schema.Article).select(struct { id: i64, replies: []const struct { body: []const u8 } }, .{ .replies = a.replies().toList(.{}) }).toList(&db, arena);
+    try std.testing.expectEqualStrings("SELECT t0.body AS body, t0.article_id AS __parent FROM t_reply t0 WHERE t0.article_id = ANY($1) AND t0.deleted_at IS NULL", db.sqls[1]);
 }
 
 test "链式：写入（insert / update 带算术 / delete），条件全被跳过的 update 拒绝执行" {
