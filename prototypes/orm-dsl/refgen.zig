@@ -36,8 +36,11 @@ fn shortName(comptime T: type) []const u8 {
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
     try w.print("\n/// 根上的 {s} 引用\npub const {c}{s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, std.ascii.toLower(name[0]), name[1..], name });
     try w.print("\n/// {s}（{s}）\npub fn {s}(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {{\n    return struct {{\n", .{ name, E.table, name });
-    inline for (@typeInfo(E).@"struct".field_names) |f| {
-        try w.print("        {s}: chain.Col(scope, path, \"{s}\", chain.NullableIf(nullable, @FieldType(schema.{s}, \"{s}\"))) = .{{}},\n", .{ f, f, name, f });
+    inline for (@typeInfo(E).@"struct".field_names, @typeInfo(E).@"struct".field_types) |f, T| {
+        // 内置类型（i64、?i32、[]const u8）直接写名字：ZLS 显示得出；自定义类型用 @FieldType 取
+        const tn = @typeName(T);
+        const type_text = if (comptime std.mem.findScalar(u8, tn, '.') == null) tn else "@FieldType(schema." ++ name ++ ", \"" ++ f ++ "\")";
+        try w.print("        {s}: chain.Col(scope, path, \"{s}\", {s}, nullable) = .{{}},\n", .{ f, f, type_text });
     }
     if (@hasDecl(E, "relations")) {
         inline for (@typeInfo(@TypeOf(E.relations)).@"struct".field_names) |rn| {

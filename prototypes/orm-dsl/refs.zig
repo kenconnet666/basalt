@@ -9,9 +9,9 @@ pub const company: Company("", "", false) = .{};
 /// Company（t_company）
 pub fn Company(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
-        id: chain.Col(scope, path, "id", chain.NullableIf(nullable, @FieldType(schema.Company, "id"))) = .{},
-        name: chain.Col(scope, path, "name", chain.NullableIf(nullable, @FieldType(schema.Company, "name"))) = .{},
-        city: chain.Col(scope, path, "city", chain.NullableIf(nullable, @FieldType(schema.Company, "city"))) = .{},
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
+        city: chain.Col(scope, path, "city", ?[]const u8, nullable) = .{},
         /// 一对多 → User
         pub fn users(_: @This()) chain.ManyOf(schema.Company, schema.User, scope, path, "users", User(chain.innerScope(scope, path, "users"), "", false)) {
             return .empty;
@@ -25,11 +25,11 @@ pub const user: User("", "", false) = .{};
 /// User（t_user）
 pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
-        id: chain.Col(scope, path, "id", chain.NullableIf(nullable, @FieldType(schema.User, "id"))) = .{},
-        name: chain.Col(scope, path, "name", chain.NullableIf(nullable, @FieldType(schema.User, "name"))) = .{},
-        age: chain.Col(scope, path, "age", chain.NullableIf(nullable, @FieldType(schema.User, "age"))) = .{},
-        company_id: chain.Col(scope, path, "company_id", chain.NullableIf(nullable, @FieldType(schema.User, "company_id"))) = .{},
-        created_at: chain.Col(scope, path, "created_at", chain.NullableIf(nullable, @FieldType(schema.User, "created_at"))) = .{},
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
+        age: chain.Col(scope, path, "age", ?i32, nullable) = .{},
+        company_id: chain.Col(scope, path, "company_id", ?i64, nullable) = .{},
+        created_at: chain.Col(scope, path, "created_at", i64, nullable) = .{},
         /// 多对一 → Company
         pub fn company(_: @This()) Company(scope, orm.joinPath(path, "company"), true) {
             return .{};
@@ -47,10 +47,10 @@ pub const post: Post("", "", false) = .{};
 /// Post（t_post）
 pub fn Post(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
-        id: chain.Col(scope, path, "id", chain.NullableIf(nullable, @FieldType(schema.Post, "id"))) = .{},
-        user_id: chain.Col(scope, path, "user_id", chain.NullableIf(nullable, @FieldType(schema.Post, "user_id"))) = .{},
-        title: chain.Col(scope, path, "title", chain.NullableIf(nullable, @FieldType(schema.Post, "title"))) = .{},
-        score: chain.Col(scope, path, "score", chain.NullableIf(nullable, @FieldType(schema.Post, "score"))) = .{},
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        user_id: chain.Col(scope, path, "user_id", i64, nullable) = .{},
+        title: chain.Col(scope, path, "title", []const u8, nullable) = .{},
+        score: chain.Col(scope, path, "score", i32, nullable) = .{},
         /// 多对一 → User
         pub fn user(_: @This()) User(scope, orm.joinPath(path, "user"), nullable) {
             return .{};
@@ -68,9 +68,9 @@ pub const comment: Comment("", "", false) = .{};
 /// Comment（t_comment）
 pub fn Comment(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
-        id: chain.Col(scope, path, "id", chain.NullableIf(nullable, @FieldType(schema.Comment, "id"))) = .{},
-        post_id: chain.Col(scope, path, "post_id", chain.NullableIf(nullable, @FieldType(schema.Comment, "post_id"))) = .{},
-        body: chain.Col(scope, path, "body", chain.NullableIf(nullable, @FieldType(schema.Comment, "body"))) = .{},
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        post_id: chain.Col(scope, path, "post_id", i64, nullable) = .{},
+        body: chain.Col(scope, path, "body", []const u8, nullable) = .{},
         /// 多对一 → Post
         pub fn post(_: @This()) Post(scope, orm.joinPath(path, "post"), nullable) {
             return .{};
