@@ -9,6 +9,8 @@ Zig 写的后端服务器和 ORM。
 - 名字叫 **basalt**；仓库在 `C:\code\basalt`，**GitHub 公开仓库**（kenconnet666/basalt，Apache-2.0，同 zig-world）。
 - 做法：先学本机的 Zig skill，多做 DSL 的研究和实验，再和用户讨论设计（给出不同的建议让用户挑）；
   不只参考 easy-query，可以主动克隆其他参考项目。
+- 查询 DSL：第一版的几种写法都不满意，照 easy-query-ts 的语法做；**优先选代码提示好的方案**，只要是合法的 Zig 就行，
+  必要时可以改 ZLS 或做插件，能直接支持补全更好。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 
