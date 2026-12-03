@@ -14,11 +14,11 @@ fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     const u = refs.user;
     const p = u.posts().it;
 
-    // 引用：列是字段，导航是方法
-    _ = u. // complete-exact: id, name, age, company_id, created_at, company, posts
-    _ = u.company(). // complete-exact: id, name, city, users
-    _ = p. // complete-exact: id, user_id, title, score, user, comments
-    _ = p.comments().it. // complete-exact: id, post_id, body, post
+    // 引用：列是字段，导航是方法；类型声明 Entity 不出现在补全里（不能经实例访问），as 是显式 join 用的别名
+    _ = u. // complete-exact: id, name, age, company_id, created_at, company, posts, roles, as
+    _ = u.company(). // complete-exact: id, name, city, users, as
+    _ = p. // complete-exact: id, user_id, title, score, user, comments, as
+    _ = p.comments().it. // complete-exact: id, post_id, body, post, as
     _ = refs.comment.post().user().company(). // complete: city, users
 
     // 一对多导航
@@ -72,6 +72,17 @@ fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = nested[0].company.?. // complete-exact: name
 
     // 软删除的实体
-    _ = refs.article. // complete-exact: id, title, author_id, deleted_at, author, replies
+    _ = refs.article. // complete-exact: id, title, author_id, deleted_at, author, replies, as
+
+    // 显式 join：带别名的引用和根上的一样补全
+    const j = refs.post.as("j");
+    _ = j. // complete-exact: id, user_id, title, score, user, comments, as
+    _ = j.user(). // complete: id, name, company, posts
+    _ = chain.from(schema.User). // complete: innerJoin, leftJoin
+    _ = chain.from(schema.User).innerJoin(j, .{j.user_id.eq(u.id)}). // complete: where, select, leftJoin, toList
+
+    // 多对多：和一对多一样
+    _ = u.roles(). // complete: it, where, orderBy, any, none, count, toList
+    _ = u.roles().it. // complete-exact: id, name, users, as
     _ = chain.from(schema.Article).withDeleted(). // complete: where, select, toList
 }

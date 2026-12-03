@@ -25,7 +25,26 @@ pub const User = struct {
     pub const relations = .{
         .company = orm.one(Company, .company_id, .id),
         .posts = orm.many(Post, .id, .user_id),
+        .roles = orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id }),
     };
+};
+
+/// 多对多：User ↔ Role，中间表 UserRole
+pub const Role = struct {
+    id: i64,
+    name: []const u8,
+
+    pub const table = "t_role";
+    pub const relations = .{
+        .users = orm.manyToMany(User, .{ .through = UserRole, .from = .id, .through_from = .role_id, .through_to = .user_id, .to = .id }),
+    };
+};
+
+pub const UserRole = struct {
+    user_id: i64,
+    role_id: i64,
+
+    pub const table = "t_user_role";
 };
 
 pub const Post = struct {

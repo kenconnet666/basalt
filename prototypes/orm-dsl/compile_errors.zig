@@ -91,6 +91,35 @@ test { sinkWrite(chain.insert(s.User).values(.{ .nope = @as(i64, 1) })); }
 // error: schema.User.name: column type []const u8 is not comparable with
 test { sinkWrite(chain.insert(s.User).values(.{ .name = @as(i64, 1) })); }
 
+// case: left join 的列放进非可空字段
+// error: title is []const u8 but the value may be NULL (?[]const u8); declare it as ?[]const u8
+test {
+    const j = refs.post.as("j");
+    sink(chain.from(s.User).leftJoin(j, .{j.user_id.eq(u.id)}).select(struct { title: []const u8 }, .{ .title = j.title }));
+}
+
+// case: join 根上的引用（没有别名）
+// error: a joined table needs its own name: refs.post.as("p")
+test { sink(chain.from(s.User).innerJoin(refs.post, .{refs.post.user_id.eq(u.id)})); }
+
+// case: 同一个别名 join 两次
+// error: table name 'j' is joined twice
+test {
+    const j = refs.post.as("j");
+    sink(chain.from(s.User).innerJoin(j, .{j.user_id.eq(u.id)}).leftJoin(j, .{j.user_id.eq(u.id)}));
+}
+
+// case: join 没有 ON
+// error: join 'j' needs an ON condition
+test { sink(chain.from(s.User).innerJoin(refs.post.as("j"), .{})); }
+
+// case: ON 里从还没 join 的表导航
+// error: the ON condition of join 'j' navigates from 'j', which is not joined yet
+test {
+    const j = refs.post.as("j");
+    sink(chain.from(s.User).innerJoin(j, .{j.user().name.eq("x")}));
+}
+
 // case: update 里用多对一导航
 // error: to-one navigations are not allowed in update / delete
 test { sinkWrite(chain.update(s.User).set(.{ .name = "x" }).where(.{u.company().city.eq("a")})); }

@@ -15,11 +15,15 @@ const builtin = @import("builtin");
 pub const RelKind = enum { one, many };
 
 /// 关系：本实体的 `from` 列 = 目标实体的 `to` 列（字段名）。
+/// 多对多（kind 是 many，Through 不是 void）：本实体.from = 中间表.through_from，中间表.through_to = 目标.to。
 pub const Relation = struct {
     kind: RelKind,
     Target: type,
     from: []const u8,
     to: []const u8,
+    Through: type = void,
+    through_from: []const u8 = "",
+    through_to: []const u8 = "",
 };
 
 /// 多对一 / 一对一：本实体的 from 列引用目标的 to 列。
@@ -31,6 +35,23 @@ pub fn one(comptime Target: type, comptime from: @EnumLiteral(), comptime to: @E
 pub fn many(comptime Target: type, comptime from: @EnumLiteral(), comptime to: @EnumLiteral()) Relation {
     return .{ .kind = .many, .Target = Target, .from = @tagName(from), .to = @tagName(to) };
 }
+
+/// 多对多：`orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id })`。
+/// 写法和一对多一样（any / count / toList），规划时多 JOIN 一次中间表。
+pub fn manyToMany(comptime Target: type, comptime opts: anytype) Relation {
+    return .{
+        .kind = .many,
+        .Target = Target,
+        .from = @tagName(opts.from),
+        .to = @tagName(opts.to),
+        .Through = opts.through,
+        .through_from = @tagName(opts.through_from),
+        .through_to = @tagName(opts.through_to),
+    };
+}
+
+/// 列引用里的这个路径指多对多的中间表（toList 的第二条查询按中间表的列取父键）
+pub const through_path = "^";
 
 /// 列名：默认就是字段名（Zig 字段本来就是 snake_case），`column_names` 里可以改。
 pub fn columnName(comptime E: type, comptime field: []const u8) []const u8 {
@@ -266,10 +287,18 @@ pub const Lower = struct {
 pub const Order = struct { e: Expr, desc: bool = false };
 pub const Column = struct { e: Expr, as: []const u8 };
 
+pub const JoinKind = enum { inner, left };
+
+/// 显式 join：一张表以自己的作用域名（别名）进来，它的列和导航和根表一样用。
+pub const JoinSpec = struct { kind: JoinKind, Entity: type, scope: []const u8, on: []const Expr };
+
 pub const SelectSpec = struct {
     Entity: type,
     /// 根表的作用域名：include 的第二条查询里，根表就是外层一对多导航的元素（列引用的作用域是那个导航的名字）
     root_scope: []const u8 = "",
+    /// 根表是多对多导航的元素时（toList 的第二条查询），JOIN 中间表，列引用用 through_path 指它
+    via: ?Relation = null,
+    joins: []const JoinSpec = &.{},
     /// null = 实体的全部列
     columns: ?[]const Column = null,
     /// 顶层 AND
@@ -335,6 +364,9 @@ const Scope = struct {
     Entity: type,
     alias: []const u8,
     joins: []const JoinInfo = &.{},
+    /// 多对多的中间表（别名和实体）
+    through_alias: []const u8 = "",
+    Through: type = void,
 };
 
 const Compiler = struct {
@@ -386,8 +418,23 @@ const Compiler = struct {
         return alias;
     }
 
+    /// 给栈顶的作用域配上多对多的中间表，返回 `JOIN 中间表 ON 中间表.through_to = 元素.to`
+    fn through(c: *Compiler, comptime rel: Relation) []const u8 {
+        const sc = &c.scopes[c.depth - 1];
+        const alias = std.fmt.comptimePrint("t{d}", .{c.next_alias});
+        c.next_alias += 1;
+        sc.through_alias = alias;
+        sc.Through = rel.Through;
+        return " INNER JOIN " ++ rel.Through.table ++ " " ++ alias ++ " ON " ++ alias ++ "." ++ columnName(rel.Through, rel.through_to) ++
+            " = " ++ sc.alias ++ "." ++ columnName(rel.Target, rel.to);
+    }
+
     fn colSql(c: *Compiler, comptime r: ColRef) []const u8 {
         const si = c.findScope(r.scope);
+        if (std.mem.eql(u8, r.path, through_path)) {
+            if (c.scopes[si].Through == void) @compileError("scope '" ++ r.scope ++ "' is not the element of a many-to-many relation");
+            return c.scopes[si].through_alias ++ "." ++ columnName(c.scopes[si].Through, r.field);
+        }
         const E = EntityAt(c.scopes[si].Entity, r.path);
         return c.pathAlias(si, r.path) ++ "." ++ columnName(E, r.field);
     }
@@ -445,7 +492,10 @@ const Compiler = struct {
         if (rel.kind != .many) @compileError("'" ++ s.relation ++ "' is a to-one relation; compare its columns directly");
         c.push(s.scope, rel.Target);
         const inner_alias = c.scopes[c.depth - 1].alias;
-        var cond: []const Seg = text(inner_alias ++ "." ++ columnName(rel.Target, rel.to) ++ " = " ++ outer_alias ++ "." ++ columnName(OE, rel.from));
+        // 一对多：元素.to = 外层.from；多对多：JOIN 中间表，中间表.through_from = 外层.from
+        const via = if (rel.Through != void) c.through(rel) else "";
+        const key = if (rel.Through != void) c.scopes[c.depth - 1].through_alias ++ "." ++ columnName(rel.Through, rel.through_from) else inner_alias ++ "." ++ columnName(rel.Target, rel.to);
+        var cond: []const Seg = text(key ++ " = " ++ outer_alias ++ "." ++ columnName(OE, rel.from));
         if (c.filters) if (softDeleteCond(rel.Target, inner_alias)) |f| {
             cond = cond ++ text(" AND " ++ f);
         };
@@ -457,7 +507,7 @@ const Compiler = struct {
             .agg => |a| text("SELECT " ++ a.op.sql() ++ "(") ++ c.expr(a.arg.*) ++ text(")"),
         };
         const sc = c.pop();
-        var from: []const u8 = " FROM " ++ rel.Target.table ++ " " ++ sc.alias;
+        var from: []const u8 = " FROM " ++ rel.Target.table ++ " " ++ sc.alias ++ via;
         for (sc.joins) |j| from = from ++ j.sql;
         return sel ++ text(from ++ " WHERE ") ++ cond;
     }
@@ -467,6 +517,29 @@ pub fn compile(comptime spec: SelectSpec) Template {
     @setEvalBranchQuota(200_000);
     var c: Compiler = .{ .filters = spec.filters };
     c.push(spec.root_scope, spec.Entity);
+    const via = if (spec.via) |rel| c.through(rel) else "";
+
+    // 显式 join：先把所有表放进作用域（后面的列、条件都能引用），再渲每张表的 ON
+    for (spec.joins, 0..) |j, i| {
+        if (j.scope.len == 0 or j.scope[0] == '/') @compileError("a joined table needs its own name: refs.post.as(\"p\")");
+        for (spec.joins[0..i]) |other| if (std.mem.eql(u8, other.scope, j.scope)) @compileError("table name '" ++ j.scope ++ "' is joined twice");
+        c.push(j.scope, j.Entity);
+    }
+    var ons: []const []const Seg = &.{};
+    for (spec.joins, 1..) |j, k| {
+        if (j.on.len == 0) @compileError("join '" ++ j.scope ++ "' needs an ON condition");
+        var before: [spec.joins.len + 1]usize = undefined;
+        for (k..c.depth) |si| before[si] = c.scopes[si].joins.len;
+        var on: []const Seg = &.{};
+        for (j.on, 0..) |x, i| on = on ++ (if (i > 0) text(" AND ") else no_segs) ++ c.andItem(x);
+        // 自己和后面的表的隐式 join 排在这个 ON 后面，ON 里用不了
+        for (k..c.depth) |si| if (c.scopes[si].joins.len != before[si]) @compileError("the ON condition of join '" ++ j.scope ++
+            "' navigates from '" ++ c.scopes[si].key ++ "', which is not joined yet; compare foreign keys instead");
+        if (c.filters) if (softDeleteCond(j.Entity, c.scopes[k].alias)) |f| {
+            on = on ++ text(" AND " ++ f);
+        };
+        ons = ons ++ &[_][]const Seg{on};
+    }
 
     var cols: []const Seg = &.{};
     var names: []const []const u8 = &.{};
@@ -511,11 +584,18 @@ pub fn compile(comptime spec: SelectSpec) Template {
         };
     }
 
+    var joined: [spec.joins.len]Scope = undefined;
+    for (0..spec.joins.len) |i| joined[spec.joins.len - 1 - i] = c.pop();
     const root = c.pop();
-    var from: []const u8 = " FROM " ++ spec.Entity.table ++ " " ++ root.alias;
+    var from: []const u8 = " FROM " ++ spec.Entity.table ++ " " ++ root.alias ++ via;
     for (root.joins) |j| from = from ++ j.sql;
+    var from_segs: []const Seg = text(from);
+    for (spec.joins, joined, ons) |j, sc, on| {
+        from_segs = from_segs ++ text((if (j.kind == .inner) " INNER JOIN " else " LEFT JOIN ") ++ j.Entity.table ++ " " ++ sc.alias ++ " ON ") ++ on;
+        for (sc.joins) |ij| from_segs = from_segs ++ text(ij.sql);
+    }
     return .{
-        .head = text("SELECT ") ++ cols ++ text(from),
+        .head = text("SELECT ") ++ cols ++ from_segs,
         .where = items,
         .tail = tail,
         .tail_opt = tail_opt,

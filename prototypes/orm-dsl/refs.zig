@@ -9,6 +9,11 @@ pub const company: Company("", "", false) = .{};
 /// Company（t_company）
 pub fn Company(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
+        pub const Entity = schema.Company;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.company.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Company(alias, "", false) {
+            return .{};
+        }
         id: chain.Col(scope, path, "id", i64, nullable) = .{},
         name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
         city: chain.Col(scope, path, "city", ?[]const u8, nullable) = .{},
@@ -25,6 +30,11 @@ pub const user: User("", "", false) = .{};
 /// User（t_user）
 pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
+        pub const Entity = schema.User;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.user.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) User(alias, "", false) {
+            return .{};
+        }
         id: chain.Col(scope, path, "id", i64, nullable) = .{},
         name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
         age: chain.Col(scope, path, "age", ?i32, nullable) = .{},
@@ -38,6 +48,46 @@ pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime null
         pub fn posts(_: @This()) chain.ManyOf(schema.User, schema.Post, scope, path, "posts", Post(chain.innerScope(scope, path, "posts"), "", false)) {
             return .empty;
         }
+        /// 一对多 → Role
+        pub fn roles(_: @This()) chain.ManyOf(schema.User, schema.Role, scope, path, "roles", Role(chain.innerScope(scope, path, "roles"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 Role 引用
+pub const role: Role("", "", false) = .{};
+
+/// Role（t_role）
+pub fn Role(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Role;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.role.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Role(alias, "", false) {
+            return .{};
+        }
+        id: chain.Col(scope, path, "id", i64, nullable) = .{},
+        name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
+        /// 一对多 → User
+        pub fn users(_: @This()) chain.ManyOf(schema.Role, schema.User, scope, path, "users", User(chain.innerScope(scope, path, "users"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 UserRole 引用
+pub const userRole: UserRole("", "", false) = .{};
+
+/// UserRole（t_user_role）
+pub fn UserRole(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.UserRole;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.userRole.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) UserRole(alias, "", false) {
+            return .{};
+        }
+        user_id: chain.Col(scope, path, "user_id", i64, nullable) = .{},
+        role_id: chain.Col(scope, path, "role_id", i64, nullable) = .{},
     };
 }
 
@@ -47,6 +97,11 @@ pub const post: Post("", "", false) = .{};
 /// Post（t_post）
 pub fn Post(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
+        pub const Entity = schema.Post;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.post.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Post(alias, "", false) {
+            return .{};
+        }
         id: chain.Col(scope, path, "id", i64, nullable) = .{},
         user_id: chain.Col(scope, path, "user_id", i64, nullable) = .{},
         title: chain.Col(scope, path, "title", []const u8, nullable) = .{},
@@ -68,6 +123,11 @@ pub const article: Article("", "", false) = .{};
 /// Article（t_article）
 pub fn Article(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
+        pub const Entity = schema.Article;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.article.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Article(alias, "", false) {
+            return .{};
+        }
         id: chain.Col(scope, path, "id", i64, nullable) = .{},
         title: chain.Col(scope, path, "title", []const u8, nullable) = .{},
         author_id: chain.Col(scope, path, "author_id", i64, nullable) = .{},
@@ -89,6 +149,11 @@ pub const reply: Reply("", "", false) = .{};
 /// Reply（t_reply）
 pub fn Reply(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
+        pub const Entity = schema.Reply;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.reply.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Reply(alias, "", false) {
+            return .{};
+        }
         id: chain.Col(scope, path, "id", i64, nullable) = .{},
         article_id: chain.Col(scope, path, "article_id", i64, nullable) = .{},
         body: chain.Col(scope, path, "body", []const u8, nullable) = .{},
@@ -106,6 +171,11 @@ pub const comment: Comment("", "", false) = .{};
 /// Comment（t_comment）
 pub fn Comment(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
+        pub const Entity = schema.Comment;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.comment.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Comment(alias, "", false) {
+            return .{};
+        }
         id: chain.Col(scope, path, "id", i64, nullable) = .{},
         post_id: chain.Col(scope, path, "post_id", i64, nullable) = .{},
         body: chain.Col(scope, path, "body", []const u8, nullable) = .{},

@@ -36,6 +36,9 @@ fn shortName(comptime T: type) []const u8 {
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
     try w.print("\n/// 根上的 {s} 引用\npub const {c}{s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, std.ascii.toLower(name[0]), name[1..], name });
     try w.print("\n/// {s}（{s}）\npub fn {s}(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {{\n    return struct {{\n", .{ name, E.table, name });
+    try w.print("        pub const Entity = schema.{s};\n", .{name});
+    try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{c}{s}.as(\"x\"), .{{…}})`\n", .{ std.ascii.toLower(name[0]), name[1..] });
+    try w.print("        pub fn as(_: @This(), comptime alias: []const u8) {s}(alias, \"\", false) {{\n            return .{{}};\n        }}\n", .{name});
     inline for (@typeInfo(E).@"struct".field_names, @typeInfo(E).@"struct".field_types) |f, T| {
         // 内置类型（i64、?i32、[]const u8）直接写名字：ZLS 显示得出；自定义类型用 @FieldType 取
         const tn = @typeName(T);
