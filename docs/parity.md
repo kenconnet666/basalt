@@ -1,0 +1,286 @@
+# basalt 对照 easy-query-ts：功能清单、写法和现状（2026-12-03）
+
+对照的是 easy-query-ts（`C:\Users\lionheart\IdeaProjects\easy-query-ts`）：它自己的对照表 `docs/parity.md`（对 Java 版逐项核过）、
+`ROADMAP.md` 的 11b / 16 / 18 / 19 阶段和 `docs/features/` 的各特性说明。basalt 的原型在 `prototypes/orm-dsl/`，写法的取舍见 [dsl.md](dsl.md)。
+
+用户定的前提：查询 DSL 照 easy-query-ts 的语法；优先代码提示好的方案，只要是合法的 Zig 就行，必要时可以改 ZLS 或做插件。
+
+状态：
+
+| 标记 | 意思 |
+|---|---|
+| ✅ | 原型里已经做了，有单元测试；公开写法都有补全探针，常见写错有报错用例 |
+| 📐 | 写法想好了（下面写的就是打算的样子，都按「能补全」的规律设计），还没做；没有新的未知数 |
+| 🔧 | 要等驱动 / 运行时（PG 协议、事务、连接池）做出来才能做 |
+| ➖ | 不做，或换一种写法（写了理由） |
+
+写法里的 `u` 是代码生成的引用（`refs.user`），`p` 是 `u.posts().it`，`chain` 是查询入口。
+
+## 1. 概览
+
+| 领域 | ✅ | 📐 | 🔧 | ➖ |
+|---|---|---|---|---|
+| 实体与列 | 4 | 10 | 0 | 1 |
+| 关系与导航 | 4 | 6 | 0 | 0 |
+| 条件 | 9 | 8 | 1 | 0 |
+| 查询与结果 | 8 | 6 | 2 | 0 |
+| 投影与对象树 | 7 | 4 | 0 | 0 |
+| 分组、聚合、窗口 | 4 | 5 | 0 | 0 |
+| 连接、集合、子查询 | 0 | 6 | 0 | 0 |
+| 写入 | 5 | 10 | 0 | 0 |
+| 拦截器与全局行为 | 2 | 5 | 2 | 0 |
+| 事务与运行时 | 0 | 0 | 9 | 0 |
+| 方言与驱动 | 1 | 3 | 1 | 1 |
+| 建表、迁移、工具 | 1 | 2 | 3 | 0 |
+| 扩展（缓存、分库分表……） | 0 | 1 | 1 | 4 |
+
+影响写法（API 长什么样、能不能补全）的几大块已经在原型里验证：引用与导航、条件与可选条件、`select(结果类型, 映射)`、
+对象树、嵌套对象、分组聚合、终结方法和分页、写入、软删除。剩下的 📐 都是在同一个框架里加类型和 IR 节点。
+🔧 集中在驱动和运行时，按 [dsl.md](dsl.md) 的阶段先做 PG 驱动。
+
+## 2. 实体与列
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 定义实体 | `entity('t_user', { id: col.bigint()… })` | 普通结构体 + `pub const table = "t_user"` | ✅ | 字段就是列，行类型就是它自己；互相引用直接写 |
+| 列名 | 属性名转下划线、`.named()` | 字段名就是列名（Zig 本来 snake_case），`pub const column_names = .{ .body = "content" }` | ✅ | |
+| 可空 | `.nullable()` | `?T` | ✅ | 经可空外键的导航自动变可空 |
+| 主键 / 自增 | `.primaryKey().generated()` | `pub const primary_key = .id; pub const generated = .{.id};` | 📐 | insert 跳过自增列、`find(key)`、`update(E).entity(row)` 用它 |
+| 插入时的默认值 | `$default(() => …)` | `pub const defaults = .{ .created_at = now };`（函数） | 📐 | |
+| 更新时自动写 | `$onUpdate` | `pub const on_update = .{ .updated_at = now };` | 📐 | |
+| 乐观锁 | `version()` | `pub const version = .version;` | 📐 | update 自动带 `AND version = $n`、加一，改到 0 行报错 |
+| 软删除 | `softDelete()` | `pub const soft_delete = "deleted_at";` | ✅ | 读的一侧做了（见第 10 节）；删除改写成 UPDATE、删除人列未做 |
+| 列类型扩展（decimal、日期、uuid、枚举、数组） | `col.decimal()` 和各扩展包 | 字段用 Zig 类型，编解码由类型自己声明（`pub fn fromSql` / `toSql`）；枚举直接用 Zig 的 enum | 📐 | `Value` 要加二进制、时间等变体，跟着 PG 驱动的二进制格式定 |
+| JSON 列 | `col.json<T>()` | 字段类型是结构体 + `pub const json = .{.attrs};`，用 std.json | 📐 | JSON 路径取值见第 4 节 |
+| 值对象 | `embed({ city: … })` | 字段是结构体 + `pub const embedded = .{.address};`，列名 `address_city`；引用上是 `u.address().city` | 📐 | |
+| 多态实体 | `entity.union('kind', {…})` | 行类型是 Zig 的带标签联合 | 📐 | Zig 比 TS 更合适：switch 穷尽检查 |
+| 带品牌的主键 | `.brand<'UserId'>()` | `const UserId = enum(i64) { _ };` 当列类型 | 📐 | 非穷尽枚举就是新类型，关系两端类型对不上编译报错 |
+| 计算属性（库里算） | `computed: (u) => …` | 实体声明 `pub fn full_name(u: anytype) …`，生成的引用上就是方法 `u.full_name()` | 📐 | 能补全 |
+| 校验器（Standard Schema） | `~standard` | — | ➖ | Zig 里没有对应的生态；表单校验放在 HTTP 层 |
+
+## 3. 关系与导航
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 多对一 / 一对多 | `r.one` / `r.many` | `orm.one(Company, .company_id, .id)` / `orm.many(Post, .id, .user_id)` | ✅ | |
+| 隐式 join | `u.company.name` | `u.company().name`（导航是方法） | ✅ | 层数不限，只展开用到的路径 |
+| 隐式子查询 | `u.posts.any(p => …)` / `none` / `count` / `sum` | `u.posts().any(.{…})` / `none` / `count()` / `sum(p.score)` / `max` … | ✅ | 导航上可以先 `where` |
+| 对象树 | `u.posts.toList(p => ({…}))` | `u.posts().where(…).orderBy(…).toList(.{…})` | ✅ | 第二条查询按父键 `= ANY($1)` |
+| 多对多 | `r.manyToMany(…, { through })` | `orm.manyToMany(Role, .{ .through = UserRole, .through_from = .user_id, .through_to = .role_id })` | 📐 | 写法和一对多一样（`u.roles().any(…)`、`toList`），只是规划器多一次 JOIN，补全不受影响 |
+| 复合外键 | `from` / `to` 写数组 | `.from = .{ .tenant_id, .id }` 元组 | 📐 | |
+| 必有的导航（INNER JOIN） | `{ required: true }` | 关系选项 `.required = true` | 📐 | 外键不可空时也可以自动用 INNER |
+| 导航上的固定条件 | `{ where: (p) => … }` | 关系选项 `.where = fn (p: anytype) …` | 📐 | |
+| 直达关系 | `r.path('Menu', ['roles', 'menus'])` | `orm.path(Menu, .{ .roles, .menus })` | 📐 | |
+| 每个父项的第一条 / 前 n 条 | `u.posts.orderBy(…).first(…)`、`limit(n).toList` | `u.posts().orderBy(…).first(.{…})`、`.limit(n).toList(.{…})` | 📐 | 第二条查询里 ROW_NUMBER() OVER (PARTITION BY 关联列) |
+
+## 4. 条件
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 比较 | `eq ne gt ge lt le` | 同名 | ✅ | 类型对不上编译报错 |
+| 列对列 | `p.score.lt(u.age)` | 同样 | ✅ | 子查询里可以引用外层的列 |
+| IN 列表 | `in([…])` | `in(.{ … })` | ✅ | `notIn` 📐 |
+| 空值 | `isNull()` / `isNotNull()` | 同名 | ✅ | |
+| LIKE 家族 | `like` / `startsWith` / `endsWith` / `contains`、`{ ignoreCase }` | `like` ✅、`startsWith` ✅ | ✅ | `endsWith` / `contains` / 忽略大小写 📐；参数里的 `% _` 还没转义 |
+| AND / OR / NOT | 数组、`or(…)`、`not(…)` | 元组、`chain.or_(.{…})`、`chain.not_(…)` | ✅ | `or` / `not` 是 Zig 关键字 |
+| 空值不生效的条件 | `age != null && u.age.ge(age)` | `if (age) \|a\| u.age.ge(a) else null` | ✅ | 编译期就是 null 的直接丢掉 |
+| 算术 | `plus / minus / times / div` | `plus` / `minus` ✅ | ✅ | `times` / `div` 📐 |
+| 多次 where 叠加 | 链式 | 同样 | ✅ | |
+| BETWEEN | `between(a, b)` | `u.age.between(a, b)` | 📐 | |
+| 函数库（字符串、日期、数学） | `u.name.upper()`、`p.createdAt.year()` … | 列上的方法：`u.name.lower()`、`u.created_at.year()` | 📐 | 只挂在对应类型的列上（按 ColType 在编译期选），补全里只出现合适的 |
+| CASE WHEN | `caseWhen(cond, v).when(…).else(…)` | `chain.caseWhen(.{ .{ u.age.lt(18), "minor" }, .{ u.age.lt(65), "adult" } }, "old")` | 📐 | 结果类型取各分支的类型 |
+| 正则 | `matches(re, { ignoreCase })` | `u.name.matches("^a")` | 📐 | 方言各有写法 |
+| JSON 取值 / 更新 | `json`、`jsonSet` … | JSON 列的引用上生成字段路径 `u.attrs().tags` | 📐 | 路径按结构体字段生成，能补全 |
+| 原生 SQL 片段 | `` sql<T>`…${u.name}…` `` | `chain.sql(i64, "JSON_LENGTH({})", .{u.attrs})` | 📐 | 占位符个数编译期核对 |
+| in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.inQuery(chain.from(Post).select(…))` | 📐 | |
+| 三值逻辑的 NULL 安全相等 | `eq_ns` | `u.age.isNotDistinctFrom(x)` | 📐 | |
+| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))` | `q.table(request, .{ .filterable = .{ .name, .age } })` | 🔧 | 列和排序在运行期才知道：要用 [dsl.md](dsl.md) 第 3 节的「运行期规划器」 |
+
+## 5. 查询与结果
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 列表 | `toList()` | `toList(db, arena)` | ✅ | 字符串都在 arena 里 |
+| 第一行 | `first()` | `first(db, arena)` → `?T` | ✅ | `firstOrThrow` / `single` 📐 |
+| 行数 / 有没有 | `count()` / `any()` | `count(db, arena)` / `exists(db, arena)` | ✅ | 分组后的 count 📐 |
+| 分页 | `toPage(page, size)` | `toPage(db, arena, page, size)` → `Page(T)` | ✅ | `Page(T)` 是声明的泛型，`page.rows[0].` 能补全 |
+| limit / offset | 同名 | 同名 | ✅ | 运行期的可空值，null 就不写 |
+| 看 SQL | `toSQL()` | `render(writer, params)` | ✅ | 没有可选条件时整条 SQL 是编译期常量 |
+| 不可变的构建器 | 是 | 是（每一步返回新类型） | ✅ | `const base = …; base.count(); base.limit(10).toList()` |
+| 不带全局过滤 | `noInterceptor('softDelete')` | `withDeleted()` | ✅ | |
+| 按主键找 | `find(key)` / `findOrThrow` | `chain.find(User, db, arena, id)` | 📐 | 等主键声明 |
+| 根查询聚合 | `sum / avg / max / min / countDistinct` | `q.sum(db, arena, u.age)` … | 📐 | 列上的聚合已有，差一个终结方法 |
+| DISTINCT / DISTINCT ON | `distinct()` / `distinctOn` | 同名 | 📐 | |
+| 行锁 | `forUpdate` / `forShare` / `nowait` / `skipLocked` | 同名 | 📐 | 只在事务里有意义 |
+| 拆成多层的对象树 | `toTree({ id, parent })` | `toTree(db, arena, .parent_id)` | 📐 | |
+| 递归取下级 / 上级 | `descendantsOf` / `ancestorsOf` | 同名（递归 CTE） | 📐 | |
+| 流式读取 | `stream()` | `q.iterate(db)` 返回迭代器，`while (try it.next()) \|row\|` | 🔧 | 要驱动支持游标 |
+| 解码成驱动的二进制格式 | — | 结果直接解码进声明的类型 | 🔧 | 现在是假执行器的 `Value` 行 |
+
+## 6. 投影与对象树
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 按形状取结果 | `select(u => ({…}))`（类型自动推出） | `select(UserCard, .{…})`（类型自己声明） | ✅ | 为了补全：推出来的类型 ZLS 看不见（见第 15 节） |
+| 同名自动映射 | `selectAutoInclude` | 映射里不写的字段取同名的列 | ✅ | |
+| 就地写的结果类型 | — | `select(struct { id: i64, n: u32 }, .{…})` | ✅ | 一样能补全 |
+| 导航列平铺进结果 | `@NavigateFlat` | `.company = u.company().name` | ✅ | |
+| 嵌套对象（多对一） | `company: u.company` | 结果类型里写 `company: ?CompanyCard`，按同名关系取；可以给子映射 | ✅ | 外键可空时对象必须可空（编译报错） |
+| 对象树（一对多多层） | 嵌套 `toList` | `.posts = u.posts().toList(.{ .comments = p.comments().toList(.{}) })` | ✅ | 元素类型取自结果字段（`[]const PostCard`） |
+| 对象树的每层都是投影 | 嵌套视图 | 每层都是声明的结果类型 | ✅ | |
+| 视图（可复用的投影） | `defineView(schema, Post, p => ({…}))` | 结果类型 + 一个返回映射的函数：`fn postCard(p: anytype) …`，`toList(postCard(p))` | 📐 | 映射是字面量，函数返回它即可 |
+| include（整行 + 导航） | `include(u => ({ posts: … }))` | 声明 `struct { …实体的列…, posts: []const Post }`，映射只写 `.posts` | 📐 | 已经等价于同名自动映射，差「把实体嵌进去」的写法糖 |
+| 按键填充（非导航关联） | `fillMany` / `fillOne` | `.logs = logs.fillMany(l.order_no, o.no)` | 📐 | |
+| 内存里算的字段 | `defineComputed` | 结果类型上写方法即可 | 📐 | Zig 的结构体本来就能有方法 |
+
+## 7. 分组、聚合、窗口
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 分组 | `groupBy(p => ({ userId: p.userId }))` | `groupBy(.{p.user_id})` | ✅ | select 里的列不在 groupBy、也不在聚合里编译报错 |
+| HAVING | `having(g => g.count().gt(3))` | `having(.{chain.count().gt(3)})` | ✅ | |
+| 聚合 | `g.count()`、`g.sum(p => p.amount)` | `chain.count()`、`p.score.sum()` / `avg` / `max` / `min` / `count` | ✅ | 结果类型：count i64、sum ?i64 / ?f64、avg ?f64、max / min 可空 |
+| 一对多上的聚合 | `u.posts.sum(p => p.amount)` | `u.posts().sum(p.score)` | ✅ | |
+| 去重计数 | `countDistinct` | `p.user_id.countDistinct()` | 📐 | |
+| ROLLUP / CUBE | `groupBy(…, 'rollup')` | `groupByRollup(.{…})` | 📐 | |
+| 窗口函数 | `win.rowNumber(w => w.partitionBy(…).orderBy(…))` | `chain.rowNumber().over(.{p.user_id}, .{p.id.desc()})`，`p.score.sum().over(…)` | 📐 | 对窗口结果过滤要派生表（第 8 节） |
+| 字符串聚合 | `joining(…)` | `p.title.joining(", ")` | 📐 | |
+| 分组 join（合并多个聚合子查询） | `u.posts.groupJoin()` | `u.posts().groupJoin().count()` | 📐 | 性能项 |
+
+## 8. 连接、集合、子查询
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 显式 join | `innerJoin(Post, (u, p) => …)` | 给生成的引用一个别名作用域：`const j = refs.Post("j1", "", false){};`，`.innerJoin(j, .{j.user_id.eq(u.id)})` | 📐 | 引用类型和根上的一样，只是作用域名不同，补全不变；可以再生成一个 `refs.post.as("j1")` |
+| 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | 同名 | 📐 | right join 后左边的列变可空（作用域的 nullable 参数） |
+| UNION | `union` / `unionAll` | 同名，两边的结果类型必须一样 | 📐 | |
+| CTE / 递归 CTE | `db.with` / `withRecursive` | `chain.with("big", q)` 返回一个引用 | 📐 | |
+| 派生表 | `asTable()` | `q.asTable()` 返回以结果类型字段为列的引用 | 📐 | 结果类型是声明的，所以派生表的列也能补全 |
+| 子查询当值 | 标量子查询 | `chain.scalar(q)` | 📐 | |
+
+## 9. 写入
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 插入 | `insert(User).values({…})` | `chain.insert(User).values(.{…})` | ✅ | 列名、类型写错编译报错 |
+| 取回主键 | `returnId()` | `RETURNING id`（有 id 列时） | ✅ | `returnEntity` 📐 |
+| 更新 | `update(User).set(u => ({ age: u.age.plus(1) }))` | `chain.update(User).set(.{ .age = u.age.plus(1) })` | ✅ | |
+| 删除 | `delete(User).where(…)` | 同样 | ✅ | |
+| 没有条件就拒绝 | 是 | 条件全被跳过时 `error.UnconditionalWrite` | ✅ | 更新 / 删除里用多对一导航编译报错 |
+| 批量插入 | `values(rows)` | `values(rows)` 接切片；PG 多行时用 unnest | 📐 | |
+| INSERT … SELECT | `fromQuery(q)` | `insert(X).fromQuery(q)` | 📐 | |
+| 按主键整行更新 | `update(X).entity(row)` / `entities(rows)` | 同名 | 📐 | 等主键声明 |
+| 差异更新 | `changes(before, after)` | 同名，按字段比较 | 📐 | |
+| 批量更新合成一条 | `.batch()`（CASE WHEN） | 同名 | 📐 | |
+| upsert | `onConflict(u => u.id).merge(…)` / `ignore()` | `.onConflict(.{u.id}).merge(.{ .name })` / `.ignore()` | 📐 | |
+| 带 join 的更新 / 删除 | `update(X).join(…)` | 同名 | 📐 | PG 写成 UPDATE … FROM |
+| 写入时 orderBy + limit | `orderBy(…).limit(n)` | 同名 | 📐 | |
+| 写哪些列（notNull 等） | `{ columns: 'notNull' }` | `values(form)` 里的可空字段为 null 时不写 | 📐 | Zig 没有 undefined / null 之分，用「可选字段」标记类型 |
+| 聚合保存一棵对象树 | `db.save(User, tree, { include })` / `remove` | 同名，include 写成结构体字面量 | 📐 | 先查再比较，在事务里 |
+
+## 10. 拦截器与全局行为
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 软删除过滤 | `softDelete` 拦截器 | `pub const soft_delete`：根表 WHERE、JOIN 的 ON、子查询、toList 的第二条查询 | ✅ | 放 ON 里不会把关联不上的主表行滤掉 |
+| 单条查询关掉 | `noInterceptor('softDelete')` | `withDeleted()` | ✅ | |
+| 租户 | `tenant('tenantId', () => id)` | `pub const tenant = "tenant_id";`，值来自执行器的上下文 | 📐 | 和软删除同一条路，参数经「第二条查询的父键」那种扩展参数传进去 |
+| 更新时间等自动补值 | `touch('updatedAt')` | `pub const on_update` | 📐 | |
+| 自定义过滤 | `filter(ref, entity, { kind })` | 实体声明 `pub fn filter(e: anytype) …` 返回条件 | 📐 | |
+| 按名字开关 | `noInterceptor(name)` / `useInterceptor` | `.without(.tenant)`（枚举字面量，参数类型是已知的枚举，ZLS 能补全） | 📐 | |
+| 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()` 才是物理删除 | 📐 | 更新、删除的 WHERE 也要加过滤（不算作「有条件」） |
+| 写入后的审计事件 | `afterWrite` | 执行器上的钩子 | 🔧 | |
+| 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 🔧 | |
+
+## 11. 事务与运行时（都要等驱动）
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 事务 | `db.transaction(async tx => …)` | `var tx = try db.begin(); defer tx.end(); …; try tx.commit();` | 🔧 | 没有闭包，用 defer；`end` 没提交就回滚 |
+| 嵌套事务（保存点） | 自动 | `tx.begin()` 再开一层 | 🔧 | |
+| 提交后的回调 | `tx.afterCommit` | 同名 | 🔧 | |
+| 锁一行 | `tx.lock(Entity, key)` | 同名 | 🔧 | |
+| 只读事务 / 只读 Db | `db.readonly()` | 类型上没有写方法的执行器 | 🔧 | |
+| 读写分离 | `replicas` | 执行器选项 | 🔧 | |
+| 取消与超时 | `withSignal` / `withTimeout` | `std.Io` 的取消 + PG 的 cancel 请求 | 🔧 | |
+| 预编译语句 | `prepare` | SQL 大多是编译期常量，天然能按模板缓存 PG 的命名语句 | 🔧 | |
+| 可观测性 | OpenTelemetry span、N+1 报警 | 执行器钩子 | 🔧 | |
+
+## 12. 方言与驱动
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`RETURNING`、`UPDATE … AS t0` | ✅ | |
+| PG 驱动 | `pg` | 纯 Zig 写协议（参考 pg.zig）：启动、SCRAM、扩展查询、二进制格式、连接池 | 🔧 | 下一阶段 |
+| MySQL / SQLite | 有 | 渲染差异放进方言（`?` 占位、LIMIT 写法、无 RETURNING） | 📐 | SQLite 的 C 源码由 Zig 编 |
+| 方言专属函数 | `MySQL.` / `Pg.` 入口 | `pg.jsonb(u.attrs).contains(…)` | 📐 | 用错方言编译报错（方言编译期选定） |
+| 方言能力进类型 | adapter 的能力标记 | 方言在编译期选定，没有的能力直接编译报错 | 📐 | 同 zig-world 的「编译期选定实现」 |
+| 其余 10 种库（Oracle、SQL Server、达梦……） | 有 | — | ➖ | 先只做本机要用的，留接口 |
+
+## 13. 建表、迁移、工具
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 由实体生成代码 | —（TS 不需要） | `refgen.zig` 生成引用 | ✅ | 正式版放进构建脚本 |
+| 对比库结构、建表 | `db.syncTables()` | 同名 | 🔧 | |
+| 索引、注释、外键声明 | `index: [[…]]` | 实体声明 `pub const indexes = .{ .{ .tenant_id, .created_at } };` | 📐 | |
+| 迁移历史 | `eqts migrate` | 命令行 | 🔧 | |
+| 由库生成实体 | `eqts pull` | 同一个生成器加一个入口 | 🔧 | |
+| SQL 快照 | `eqts snapshot` | SQL 是编译期常量，测试里直接断言就是快照 | 📐 | |
+
+## 14. 扩展
+
+| 能力 | easy-query-ts | basalt | 状态 | 说明 |
+|---|---|---|---|---|
+| 加密列 | `encrypted({ searchable })` | 列类型的编解码 | 📐 | |
+| 动态搜索（search） | `table(request)` | 同第 4 节 | 🔧 | |
+| 二级缓存 | `-cache` | — | ➖ | easy-query-ts 自己也是后加的可选包，等有热点读再说 |
+| 分表 / 分库 | `sharding` | — | ➖ | 先用库自己的分区 |
+| 读写分离之外的多库 | — | — | ➖ | |
+| 跨库链接 | 不做 | — | ➖ | 同 easy-query-ts |
+
+## 15. 补全的规律（用 ZLS 0.17.0 实测得出的，都写进了代码和测试）
+
+1. **结果类型必须是声明的类型**：实体、DTO、就地写的 `struct {…}`、声明的泛型（`Page(T)`）。`@Struct` 推出来的类型 ZLS 不执行、看不见。
+2. **结果类型直接作为类型参数往下传**（`pub const Row = R;`、`toList` 返回 `![]R`）。不要写 `if (…) A else B` 算类型：
+   ZLS 算不了分支，取第一支，给出的是**错的**补全（实测：形状推出的结果行显示成实体的列）。
+3. **引用用代码生成的普通结构体**：列是零大小的字段，导航是方法。泛型的 `fn User(comptime scope, comptime path, comptime nullable) type` ZLS 能补全，
+   和 `std.ArrayList(T)` 是同一种写法。
+4. **生成的列把类型写成字面的类型名**（`Col(…, ?i32, nullable)`），可空性单独一个参数；写成 `NullableIf(nullable, T)` 时 ZLS 显示 `Col(either type)`。
+5. **结果类型不要从 `anytype` 的值里反射出来**：where 的条件元组、映射字面量都是 `anytype`，由它们加工出来的类型
+   （`@typeInfo` 遍历、`@Struct` 拼）ZLS 算不了。所以结果类型走显式的类型参数（`select(T, …)`），条件和映射只用来检查和降成 IR。
+6. **方法尽量直接定义**。`pub const ge = Ops(Self).ge;` 这种别名大多数地方正常，但 ZLS 0.17.0 在聚合类型上解析不出 `ge`
+   （少了一项，原因待查）；以 `zig build test-completion` 的结果为准。
+7. **只对某些类型有意义的方法只挂在那些类型上**（字符串函数只在文本列上、日期函数只在时间列上），补全列表才干净。
+   现在 `like` 也挂在数字列上、由编译报错兜底，正式版按 ColType 选方法集。
+8. **每个公开写法都在 `prototypes/orm-dsl/completion.zig` 有一条探针**；补全不出来的写法不收。常见写错在 `compile_errors.zig` 有一段，报错要说清楚字段和改法。
+
+## 16. ZLS 上发现的问题和可以改的地方
+
+推荐的写法不依赖改 ZLS。发现的问题和如果要改 ZLS（用户同意可以改）能得到的：
+
+| 问题 | 影响 | 绕开的办法 | 改 ZLS 能得到什么 |
+|---|---|---|---|
+| 不执行 `@Struct` | 推出来的结果类型、编译期展开的引用没有补全 | 声明结果类型、代码生成引用 | 能省掉 DTO 和生成步骤，但要在 ZLS 里做一个编译期解释器，工作量大 |
+| `if` 算出来的类型取第一支 | 给出错的补全 | 类型直接作类型参数传 | 认不出时不给补全，而不是给错的；改动小 |
+| 聚合类型上的别名 `ge` 解析不出 | 补全少一项 | 直接定义方法 | 查清原因、修掉；缓存或递归保护的问题，待查 |
+| 字符串里的东西不补全 | 若以后加 `chain.sql(…)` 原生片段，占位符里不补全 | 片段里用 `{}` 占位、列仍用引用传入 | 没必要 |
+
+## 17. 测试
+
+`zig build test-all` 跑三类：
+
+| 类 | 在哪 | 现在 | 在测什么 |
+|---|---|---|---|
+| 单元测试 | 各文件末尾，`zig build test` | 23 个 | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除的解码 |
+| 补全 | `prototypes/orm-dsl/completion.zig`，`zig build test-completion` | 37 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `prototypes/orm-dsl/compile_errors.zig`，`zig build test-errors` | 19 个用例 | 每个常见写错单独编译，要求失败且报错里有期望的那句话 |
+
+这两类新测试当天就抓到了两个真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件），
+以及 ZLS 在聚合类型上少补全 `ge`。
+
+## 18. 下一步
+
+1. 还差的「影响写法」的几项先在原型里定形：显式 join（别名作用域）、窗口函数、函数库按列类型挂方法、upsert、多对多。
+2. 正式的核心：规划器改成只依赖元数据、编译期和运行期共用（[dsl.md](dsl.md) 第 3 节），`table(request)` 这类动态查询才做得了。
+3. PG 驱动 + 连接池 + 实库测试，然后是事务、写入的剩余部分、拦截器。

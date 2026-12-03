@@ -17,7 +17,10 @@ Zig 写的后端服务器和 ORM。
 ## 现状
 
 设计讨论阶段。`prototypes/orm-dsl/` 是 DSL 实验（几种写法共用一套 IR 和渲染），结论和待用户定的选项见
-[docs/dsl.md](docs/dsl.md)。
+[docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
+
+加公开写法时同时加补全探针（`prototypes/orm-dsl/completion.zig`）和常见写错的报错用例（`compile_errors.zig`），
+`zig build test-all` 一起跑（自己定的：用户要求优先补全，补全不出来的写法不收）。
 
 ## 参考
 

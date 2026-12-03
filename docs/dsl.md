@@ -1,6 +1,7 @@
 # 查询 DSL 和总体设计：实验结论与待定选项（2026-12-03）
 
-实验代码在 `prototypes/`（`zig build test` 跑全部用例）。本文先写量过、跑过的结论，再列待用户定的选项和我的建议。
+实验代码在 `prototypes/`。`zig build test` 跑单元测试，`zig build test-completion` 用真的 ZLS 查补全，`zig build test-errors` 查编译报错，
+`zig build test-all` 三个一起跑。本文先写量过、跑过的结论，再列待用户定的选项和我的建议。和 easy-query-ts 逐项对照的功能清单见 [parity.md](parity.md)。
 
 ## 0. 推荐写法：链式 + 代码生成的引用 + 声明的结果类型（`prototypes/orm-dsl/chain.zig`）
 
@@ -48,13 +49,17 @@ try chain.delete(User).where(.{u.posts().none(.{})})...
 | `db.update(User).set(u => ({ age: u.age.plus(1) })).where(…)` | `chain.update(User).set(.{ .age = u.age.plus(1) }).where(.{…})` |
 | `.toList()` | `.toList(db, arena)`（字符串都在 arena 里） |
 
-### 0.1 补全（ZLS 0.17.0 实测：脚本起 ZLS，在这些位置发 completion 请求）
+### 0.1 补全（ZLS 0.17.0 实测：`zig build test-completion` 起 ZLS，在 `prototypes/orm-dsl/completion.zig` 的 37 个位置发 completion 请求）
 
 | 位置 | 补全出来的 |
 |---|---|
 | `u.` | `id: Col(i64)`、`age: Col(?i32)` ……、`company: fn … Company()`、`posts: fn … ManyQ(User,Post,…)` |
-| `u.posts().` | `it`、`where`、`orderBy`、`any`、`none`、`count`、`toList` |
-| `u.name.` | `eq ne lt le gt ge like startsWith in isNull isNotNull plus minus asc desc` |
+| `u.posts().` | `it`、`where`、`orderBy`、`any`、`none`、`count`、`sum` / `avg` / `max` / `min`、`toList` |
+| `u.name.` | `eq ne lt le gt ge like startsWith in isNull isNotNull plus minus asc desc sum avg max min count` |
+| `chain.count().`、`p.score.max().` | `eq ne lt le gt ge asc desc`（聚合可以进 having / orderBy） |
+| 查询上 | `where orderBy select groupBy having limit offset withDeleted toList first count exists toPage render` |
+| `page.`、`page.rows[0].`（`toPage` 的结果） | `rows total page size`、结果类型的字段 |
+| `nested[0].company.?.`（嵌套对象） | 子结果类型的字段 |
 | `rows[0].`（`select(UserCard, …)` 的结果，**不写类型标注**，顺着 where / orderBy / select / toList 推下来） | `id: i64`、`company: ?[]const u8` |
 | 就地写的 `select(struct { … }, …)` 的结果 | 一样能补全 |
 | 不写 select 时的结果行 | 实体的列 |
@@ -62,7 +67,8 @@ try chain.delete(User).where(.{u.posts().none(.{})})...
 | 对照：由形状推出的结果行（已去掉） | 给的是实体的列——**错的**：`Row = if (没写 select) 实体 else 推出的类型` 这种分支 ZLS 算不了，取了第一支 |
 
 做对补全的几条（写进了代码）：结果类型直接是 `Query` 的类型参数，不是编译期算出来的；生成的列把类型写成字面的 `i64`、`?i32`，
-可空性单独传（`Col(scope, path, "age", ?i32, nullable)`），否则 ZLS 显示 `Col(either type)`。
+可空性单独传（`Col(scope, path, "age", ?i32, nullable)`），否则 ZLS 显示 `Col(either type)`。全部规律和 ZLS 上发现的问题见
+[parity.md](parity.md) 第 15、16 节。
 
 ### 0.2 select 的规则和报错
 
@@ -76,7 +82,12 @@ UserCard.company is []const u8 but the value may be NULL (?[]const u8); declare 
 UserCard has no field 'company' (it is in the select mapping)
 UserCard.id is []const u8 but the value is i64
 UserCard.posts gets a toList(...); declare it as []const SomeView
+UserCard.company is CompanyCard but company_id may be NULL; declare it as ?CompanyCard
+select field 'title': title must be in groupBy(...) or inside an aggregate
+sum() needs a numeric column
 ```
+
+全部 19 个用例在 `prototypes/orm-dsl/compile_errors.zig`（还有比较的类型、列当条件、元素用在 any 外面、写入的列名和类型、更新里用导航等）。
 
 结果类型是普通结构体，可以直接当 HTTP 接口的响应类型（`std.json` 序列化），多处复用。easy-query-ts 的视图（`defineView`）在这里就是
 「结果类型 + 一个返回映射的函数」。
@@ -104,8 +115,12 @@ UserCard.posts gets a toList(...); declare it as []const SomeView
 编译期展开要把每条路径的类型都预先造出来：6 个关系、展开 3 层是 6 + 36 + 216 ≈ 258 个类型，每个被查的根实体一份，约 0.2 s。
 代码生成的引用只分析用到的路径，和第一版的字面量一样，每条查询约 5 ms。
 
-还没做的：`groupBy` / `having`、显式 join、窗口函数、`first` / `toPage`、`toList` 的每父项 `limit`（easy-query-ts 用 ROW_NUMBER）、函数库、`caseWhen`、
-结果里的嵌套对象（`company: ?CompanyCard`，按多对一取）。都是在同一个框架里加类型和 IR 节点，没有新的未知数。
+后来补上的（都有单元测试、补全探针和报错用例）：`groupBy` / `having` 和聚合（结果类型按聚合算：count i64、sum / avg / max / min 可空）、
+一对多上的 `sum` / `avg` / `max` / `min` 子查询、`first` / `count` / `exists` / `toPage`、`offset`、结果里的嵌套对象（`company: ?CompanyCard`，按同名的多对一取）、
+软删除（`pub const soft_delete`：根表 WHERE、JOIN 的 ON、子查询、对象树的第二条查询都加，`withDeleted()` 关掉）。
+
+还没做的逐项列在 [parity.md](parity.md)（显式 join、窗口函数、每父项 `limit`、函数库、`caseWhen`、upsert、多对多……），
+每项都写了打算的写法；都是在同一个框架里加类型和 IR 节点，没有新的未知数。
 
 要用户定的：
 
