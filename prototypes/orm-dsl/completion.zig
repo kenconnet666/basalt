@@ -27,9 +27,15 @@ fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = u.posts().orderBy(.{p.score.desc()}). // complete: toList, any, count
 
     // 列和表达式上的运算
-    _ = u.name. // complete: eq, ne, lt, le, gt, ge, like, startsWith, in, isNull, isNotNull, asc, desc
-    _ = u.age. // complete: eq, ge, plus, minus, isNull
-    _ = u.age.plus(1). // complete: eq, gt, ge, lt, le, plus, minus, asc, desc
+    // 按列的类型分三类，各有自己的方法（s 是包着的来源，字段藏不掉）
+    _ = u.name. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, isNull, isNotNull, asc, desc, count, max, min, like, startsWith, endsWith, contains, lower, upper, trim, length
+    _ = u.age. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, isNull, isNotNull, asc, desc, count, max, min, between, plus, minus, times, div, abs, sum, avg
+    _ = u.age.plus(1). // complete: eq, ne, gt, ge, lt, le, between, plus, minus, times, abs, asc, desc
+    _ = u.name.lower(). // complete: eq, like, contains, upper, length
+    _ = u.name.length(). // complete: plus, between, sum
+    _ = refs.user_role.user_id. // complete: eq, between
+    _ = chain.rowNumber(). // complete-exact: over
+    _ = p.score.sum().over(.{p.user_id}, .{}). // complete: asc, desc
     _ = u.posts().count(). // complete: eq, gt, ge, lt, asc, desc
 
     // 入口和构建器

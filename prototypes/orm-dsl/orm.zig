@@ -149,10 +149,6 @@ pub fn checkOperand(comptime ColT: type, comptime V: type, comptime what: []cons
     if (!ok) @compileError(what ++ ": column type " ++ @typeName(ColT) ++ " is not comparable with " ++ @typeName(V));
 }
 
-pub fn checkText(comptime ColT: type, comptime what: []const u8) void {
-    if (!isString(Unwrap(ColT))) @compileError(what ++ ": LIKE needs a text column, got " ++ @typeName(ColT));
-}
-
 // ───────── IR ─────────
 
 pub const CmpOp = enum {
@@ -165,6 +161,10 @@ pub const CmpOp = enum {
     like,
     /// LIKE 参数 || '%'（实验里没转义参数里的 % _，正式版要转义）
     starts_with,
+    /// LIKE '%' || 参数
+    ends_with,
+    /// LIKE '%' || 参数 || '%'
+    contains,
     /// = ANY(数组参数)：include 的第二条查询按父键批量取
     eq_any,
 
@@ -176,7 +176,7 @@ pub const CmpOp = enum {
             .le => " <= ",
             .gt => " > ",
             .ge => " >= ",
-            .like, .starts_with => " LIKE ",
+            .like, .starts_with, .ends_with, .contains => " LIKE ",
             .eq_any => " = ANY",
         };
     }
@@ -208,7 +208,12 @@ pub const Expr = union(enum) {
     any: []const Expr,
     not: *const Expr,
     is_null: struct { e: *const Expr, negated: bool },
-    in_list: struct { e: *const Expr, items: []const Expr },
+    in_list: struct { e: *const Expr, items: []const Expr, negated: bool = false },
+    between: struct { e: *const Expr, lo: *const Expr, hi: *const Expr },
+    /// SQL 函数 NAME(args)
+    func: struct { name: []const u8, args: []const Expr },
+    /// 窗口函数：e OVER (PARTITION BY … ORDER BY …)，只能在 select / orderBy 里
+    window: struct { e: *const Expr, partition: []const Expr, order: []const Order },
     exists: struct { sub: *const Sub, negated: bool },
     count: *const Sub,
     /// 一对多上的聚合子查询：(SELECT SUM(arg) FROM …)，arg 在子查询的作用域里
@@ -446,6 +451,8 @@ const Compiler = struct {
             .lit => |s| text(s),
             .cmp => |x| switch (x.op) {
                 .starts_with => c.expr(x.l.*) ++ text(" LIKE ") ++ c.expr(x.r.*) ++ text(" || '%'"),
+                .ends_with => c.expr(x.l.*) ++ text(" LIKE '%' || ") ++ c.expr(x.r.*),
+                .contains => c.expr(x.l.*) ++ text(" LIKE '%' || ") ++ c.expr(x.r.*) ++ text(" || '%'"),
                 .eq_any => c.expr(x.l.*) ++ text(" = ANY(") ++ c.expr(x.r.*) ++ text(")"),
                 else => c.expr(x.l.*) ++ text(x.op.sql()) ++ c.expr(x.r.*),
             },
@@ -454,8 +461,20 @@ const Compiler = struct {
             .not => |x| text("NOT (") ++ c.expr(x.*) ++ text(")"),
             .is_null => |x| c.expr(x.e.*) ++ text(if (x.negated) " IS NOT NULL" else " IS NULL"),
             .in_list => |x| blk: {
-                var s: []const Seg = c.expr(x.e.*) ++ text(" IN (");
+                var s: []const Seg = c.expr(x.e.*) ++ text(if (x.negated) " NOT IN (" else " IN (");
                 for (x.items, 0..) |item, i| s = s ++ (if (i > 0) text(", ") else no_segs) ++ c.expr(item);
+                break :blk s ++ text(")");
+            },
+            .between => |x| c.expr(x.e.*) ++ text(" BETWEEN ") ++ c.expr(x.lo.*) ++ text(" AND ") ++ c.expr(x.hi.*),
+            .func => |x| blk: {
+                var s: []const Seg = text(x.name ++ "(");
+                for (x.args, 0..) |a, i| s = s ++ (if (i > 0) text(", ") else no_segs) ++ c.expr(a);
+                break :blk s ++ text(")");
+            },
+            .window => |x| blk: {
+                var s: []const Seg = c.expr(x.e.*) ++ text(" OVER (");
+                for (x.partition, 0..) |p, i| s = s ++ text(if (i == 0) "PARTITION BY " else ", ") ++ c.expr(p);
+                for (x.order, 0..) |o, i| s = s ++ text(if (i == 0) (if (x.partition.len > 0) " ORDER BY " else "ORDER BY ") else ", ") ++ c.expr(o.e) ++ (if (o.desc) text(" DESC") else no_segs);
                 break :blk s ++ text(")");
             },
             .exists => |x| text(if (x.negated) "NOT EXISTS (" else "EXISTS (") ++ c.sub(x.sub.*, .one) ++ text(")"),
@@ -513,8 +532,36 @@ const Compiler = struct {
     }
 };
 
+/// 表达式里有没有窗口函数（WHERE / HAVING / GROUP BY 里不许有）
+fn hasWindow(comptime e: Expr) bool {
+    return switch (e) {
+        .window => true,
+        .cmp => |x| hasWindow(x.l.*) or hasWindow(x.r.*),
+        .arith => |x| hasWindow(x.l.*) or hasWindow(x.r.*),
+        .all, .any => |items| for (items) |i| {
+            if (hasWindow(i)) break true;
+        } else false,
+        .func => |x| for (x.args) |i| {
+            if (hasWindow(i)) break true;
+        } else false,
+        .not => |x| hasWindow(x.*),
+        .is_null => |x| hasWindow(x.e.*),
+        .in_list => |x| hasWindow(x.e.*),
+        .between => |x| hasWindow(x.e.*),
+        .optional => |x| hasWindow(x.e.*),
+        else => false,
+    };
+}
+
+fn noWindow(comptime items: []const Expr, comptime where: []const u8) void {
+    for (items) |e| if (hasWindow(e)) @compileError("window functions are only allowed in select and orderBy, not in " ++ where);
+}
+
 pub fn compile(comptime spec: SelectSpec) Template {
     @setEvalBranchQuota(200_000);
+    noWindow(spec.where, "where");
+    noWindow(spec.having, "having");
+    noWindow(spec.group_by, "groupBy");
     var c: Compiler = .{ .filters = spec.filters };
     c.push(spec.root_scope, spec.Entity);
     const via = if (spec.via) |rel| c.through(rel) else "";

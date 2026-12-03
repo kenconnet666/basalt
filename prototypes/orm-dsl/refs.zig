@@ -14,9 +14,9 @@ pub fn Company(comptime scope: []const u8, comptime path: []const u8, comptime n
         pub fn as(_: @This(), comptime alias: []const u8) Company(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
-        city: chain.Col(scope, path, "city", ?[]const u8, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        city: chain.TextCol(scope, path, "city", ?[]const u8, nullable) = .{},
         /// 一对多 → User
         pub fn users(_: @This()) chain.ManyOf(schema.Company, schema.User, scope, path, "users", User(chain.innerScope(scope, path, "users"), "", false)) {
             return .empty;
@@ -35,11 +35,11 @@ pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime null
         pub fn as(_: @This(), comptime alias: []const u8) User(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
-        age: chain.Col(scope, path, "age", ?i32, nullable) = .{},
-        company_id: chain.Col(scope, path, "company_id", ?i64, nullable) = .{},
-        created_at: chain.Col(scope, path, "created_at", i64, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        age: chain.NumCol(scope, path, "age", ?i32, nullable) = .{},
+        company_id: chain.NumCol(scope, path, "company_id", ?i64, nullable) = .{},
+        created_at: chain.NumCol(scope, path, "created_at", i64, nullable) = .{},
         /// 多对一 → Company
         pub fn company(_: @This()) Company(scope, orm.joinPath(path, "company"), true) {
             return .{};
@@ -66,8 +66,8 @@ pub fn Role(comptime scope: []const u8, comptime path: []const u8, comptime null
         pub fn as(_: @This(), comptime alias: []const u8) Role(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        name: chain.Col(scope, path, "name", []const u8, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
         /// 一对多 → User
         pub fn users(_: @This()) chain.ManyOf(schema.Role, schema.User, scope, path, "users", User(chain.innerScope(scope, path, "users"), "", false)) {
             return .empty;
@@ -76,18 +76,18 @@ pub fn Role(comptime scope: []const u8, comptime path: []const u8, comptime null
 }
 
 /// 根上的 UserRole 引用
-pub const userRole: UserRole("", "", false) = .{};
+pub const user_role: UserRole("", "", false) = .{};
 
 /// UserRole（t_user_role）
 pub fn UserRole(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
     return struct {
         pub const Entity = schema.UserRole;
-        /// 带别名的引用，显式 join 用：`.innerJoin(refs.userRole.as("x"), .{…})`
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.user_role.as("x"), .{…})`
         pub fn as(_: @This(), comptime alias: []const u8) UserRole(alias, "", false) {
             return .{};
         }
-        user_id: chain.Col(scope, path, "user_id", i64, nullable) = .{},
-        role_id: chain.Col(scope, path, "role_id", i64, nullable) = .{},
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        role_id: chain.NumCol(scope, path, "role_id", i64, nullable) = .{},
     };
 }
 
@@ -102,10 +102,10 @@ pub fn Post(comptime scope: []const u8, comptime path: []const u8, comptime null
         pub fn as(_: @This(), comptime alias: []const u8) Post(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        user_id: chain.Col(scope, path, "user_id", i64, nullable) = .{},
-        title: chain.Col(scope, path, "title", []const u8, nullable) = .{},
-        score: chain.Col(scope, path, "score", i32, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        score: chain.NumCol(scope, path, "score", i32, nullable) = .{},
         /// 多对一 → User
         pub fn user(_: @This()) User(scope, orm.joinPath(path, "user"), nullable) {
             return .{};
@@ -128,10 +128,10 @@ pub fn Article(comptime scope: []const u8, comptime path: []const u8, comptime n
         pub fn as(_: @This(), comptime alias: []const u8) Article(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        title: chain.Col(scope, path, "title", []const u8, nullable) = .{},
-        author_id: chain.Col(scope, path, "author_id", i64, nullable) = .{},
-        deleted_at: chain.Col(scope, path, "deleted_at", ?i64, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        author_id: chain.NumCol(scope, path, "author_id", i64, nullable) = .{},
+        deleted_at: chain.NumCol(scope, path, "deleted_at", ?i64, nullable) = .{},
         /// 多对一 → User
         pub fn author(_: @This()) User(scope, orm.joinPath(path, "author"), nullable) {
             return .{};
@@ -154,10 +154,10 @@ pub fn Reply(comptime scope: []const u8, comptime path: []const u8, comptime nul
         pub fn as(_: @This(), comptime alias: []const u8) Reply(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        article_id: chain.Col(scope, path, "article_id", i64, nullable) = .{},
-        body: chain.Col(scope, path, "body", []const u8, nullable) = .{},
-        deleted_at: chain.Col(scope, path, "deleted_at", ?i64, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        article_id: chain.NumCol(scope, path, "article_id", i64, nullable) = .{},
+        body: chain.TextCol(scope, path, "body", []const u8, nullable) = .{},
+        deleted_at: chain.NumCol(scope, path, "deleted_at", ?i64, nullable) = .{},
         /// 多对一 → Article
         pub fn article(_: @This()) Article(scope, orm.joinPath(path, "article"), nullable) {
             return .{};
@@ -176,9 +176,9 @@ pub fn Comment(comptime scope: []const u8, comptime path: []const u8, comptime n
         pub fn as(_: @This(), comptime alias: []const u8) Comment(alias, "", false) {
             return .{};
         }
-        id: chain.Col(scope, path, "id", i64, nullable) = .{},
-        post_id: chain.Col(scope, path, "post_id", i64, nullable) = .{},
-        body: chain.Col(scope, path, "body", []const u8, nullable) = .{},
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        post_id: chain.NumCol(scope, path, "post_id", i64, nullable) = .{},
+        body: chain.TextCol(scope, path, "body", []const u8, nullable) = .{},
         /// 多对一 → Post
         pub fn post(_: @This()) Post(scope, orm.joinPath(path, "post"), nullable) {
             return .{};

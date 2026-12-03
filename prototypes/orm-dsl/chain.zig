@@ -27,104 +27,277 @@
 const std = @import("std");
 const orm = @import("orm.zig");
 
-/// 一列。比较得到条件，算术得到新的操作数，asc / desc 得到排序项。
-/// nullable：路径上有可空的外键，取出来的值可能是 NULL（T 和它分开传：ZLS 显示得出 T）。
-pub fn Col(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+// ───────── 列和表达式 ─────────
+//
+// 操作数分三类，各有自己的方法集，补全里只出现合适的：文本 Text（LIKE、字符串函数）、数字 Num（算术、聚合）、
+// 其他 Basic（布尔、枚举：只有比较）。列的类别由代码生成选好（refgen.zig 写 TextCol / NumCol / Col），不在编译期分支：
+// ZLS 算不了 `if` 选出来的类型（docs/parity.md 第 15 节）。每类包着一个「来源」S（列、函数、算术），
+// S 给出 ColType（值的类型）、what（报错里的名字）和 operand（降成 IR）。
+
+/// 一列（来源）。nullable：路径上有可空的外键，取出来的值可能是 NULL（T 和它分开传：ZLS 显示得出 T）。
+pub fn ColSrc(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
     return struct {
-        const Self = @This();
         pub const ColType = if (nullable) orm.Nullable(T) else T;
         pub const what = (if (path.len == 0) "" else path ++ ".") ++ field;
 
         pub fn operand(comptime _: []const []const u8, comptime _: *orm.Lower) orm.Expr {
             return orm.col(scope, path, field);
         }
-
-        pub const eq = Ops(Self).eq;
-        pub const ne = Ops(Self).ne;
-        pub const lt = Ops(Self).lt;
-        pub const le = Ops(Self).le;
-        pub const gt = Ops(Self).gt;
-        pub const ge = Ops(Self).ge;
-        pub const like = Ops(Self).like;
-        pub const startsWith = Ops(Self).startsWith;
-        pub const in = Ops(Self).in;
-        pub const isNull = Ops(Self).isNull;
-        pub const isNotNull = Ops(Self).isNotNull;
-        pub const plus = Ops(Self).plus;
-        pub const minus = Ops(Self).minus;
-        pub const asc = Ops(Self).asc;
-        pub const desc = Ops(Self).desc;
-        pub const sum = Ops(Self).sum;
-        pub const avg = Ops(Self).avg;
-        pub const max = Ops(Self).max;
-        pub const min = Ops(Self).min;
-        pub const count = Ops(Self).count;
     };
 }
 
-/// 列、算术、聚合共用的运算（Zig 没有 mixin，用「声明 = 函数」挂到各自的类型上，方法调用照样可用）。
-fn Ops(comptime L: type) type {
+/// 文本列
+pub fn TextCol(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+    return Text(ColSrc(scope, path, field, T, nullable));
+}
+
+/// 数字列
+pub fn NumCol(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+    return Num(ColSrc(scope, path, field, T, nullable));
+}
+
+/// 其他列（布尔、枚举……）
+pub fn Col(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+    return Basic(ColSrc(scope, path, field, T, nullable));
+}
+
+/// SQL 函数（来源）：NAME(参数)，T 是结果类型。方言各有写法的函数以后按方言换名字。
+pub fn Func(comptime name: []const u8, comptime A: type, comptime T: type) type {
     return struct {
-        pub fn eq(self: L, v: anytype) Cmp(.eq, L, Norm(@TypeOf(v))) {
+        a: A,
+        pub const ColType = T;
+        pub const what = name ++ "(" ++ A.what ++ ")";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return .{ .func = .{ .name = name, .args = &[_]orm.Expr{A.operand(deeper(src, &.{"a"}), lw)} } };
+        }
+    };
+}
+
+/// 参数可空时结果也可空
+fn Like(comptime Src: type, comptime T: type) type {
+    return if (@typeInfo(Src) == .optional) ?T else T;
+}
+
+// Text / Num / Basic / Agg 的比较、IN、空值、排序方法各写一份，不用「声明 = 函数」的别名共用：
+// ZLS 0.17.0 在链式表达式的结果上（`u.age.plus(1).`）会丢掉第一个别名的补全（别名写成 `Ops(Self).eq` 或
+// `shared.eq` 都一样，test-completion 抓到的），直接定义的方法没有这个问题。
+
+/// 文本：比较、LIKE 家族、字符串函数。参数里的 % _ 还没转义（正式版要转义）。
+pub fn Text(comptime S: type) type {
+    return struct {
+        s: S = undefined,
+
+        const Self = @This();
+        pub const ColType = S.ColType;
+        pub const what = S.what;
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return S.operand(deeper(src, &.{"s"}), lw);
+        }
+
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn ne(self: L, v: anytype) Cmp(.ne, L, Norm(@TypeOf(v))) {
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn lt(self: L, v: anytype) Cmp(.lt, L, Norm(@TypeOf(v))) {
+        pub fn lt(self: Self, v: anytype) Cmp(.lt, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn le(self: L, v: anytype) Cmp(.le, L, Norm(@TypeOf(v))) {
+        pub fn le(self: Self, v: anytype) Cmp(.le, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn gt(self: L, v: anytype) Cmp(.gt, L, Norm(@TypeOf(v))) {
+        pub fn gt(self: Self, v: anytype) Cmp(.gt, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn ge(self: L, v: anytype) Cmp(.ge, L, Norm(@TypeOf(v))) {
+        pub fn ge(self: Self, v: anytype) Cmp(.ge, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn like(self: L, v: anytype) Cmp(.like, L, Norm(@TypeOf(v))) {
-            return .{ .l = self, .r = v };
-        }
-        pub fn startsWith(self: L, v: anytype) Cmp(.starts_with, L, Norm(@TypeOf(v))) {
-            return .{ .l = self, .r = v };
-        }
-        pub fn in(self: L, vs: anytype) In(L, @TypeOf(vs)) {
+        pub fn in(self: Self, vs: anytype) In(Self, @TypeOf(vs), false) {
             return .{ .l = self, .r = vs };
         }
-        pub fn isNull(self: L) Cmp(.eq, L, @TypeOf(null)) {
+        pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
             return .{ .l = self, .r = null };
         }
-        pub fn isNotNull(self: L) Cmp(.ne, L, @TypeOf(null)) {
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
             return .{ .l = self, .r = null };
         }
-        pub fn plus(self: L, v: anytype) Arith(.add, L, Norm(@TypeOf(v))) {
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+        /// 这一列不是 NULL 的行数（聚合）；所有行用 chain.count()
+        pub fn count(self: Self) Agg(.count, Self) {
+            return .{ .l = self };
+        }
+        pub fn max(self: Self) Agg(.max, Self) {
+            return .{ .l = self };
+        }
+        pub fn min(self: Self) Agg(.min, Self) {
+            return .{ .l = self };
+        }
+
+        pub fn like(self: Self, v: anytype) Cmp(.like, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn minus(self: L, v: anytype) Arith(.sub, L, Norm(@TypeOf(v))) {
+        pub fn startsWith(self: Self, v: anytype) Cmp(.starts_with, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
         }
-        pub fn asc(self: L) OrderItem(L, false) {
+        pub fn endsWith(self: Self, v: anytype) Cmp(.ends_with, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn contains(self: Self, v: anytype) Cmp(.contains, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn lower(self: Self) Text(Func("LOWER", Self, ColType)) {
+            return .{ .s = .{ .a = self } };
+        }
+        pub fn upper(self: Self) Text(Func("UPPER", Self, ColType)) {
+            return .{ .s = .{ .a = self } };
+        }
+        pub fn trim(self: Self) Text(Func("TRIM", Self, ColType)) {
+            return .{ .s = .{ .a = self } };
+        }
+        /// 字符数
+        pub fn length(self: Self) Num(Func("LENGTH", Self, Like(ColType, i32))) {
+            return .{ .s = .{ .a = self } };
+        }
+    };
+}
+
+/// 数字：比较、区间、算术、聚合。
+pub fn Num(comptime S: type) type {
+    return struct {
+        s: S = undefined,
+
+        const Self = @This();
+        pub const ColType = S.ColType;
+        pub const what = S.what;
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return S.operand(deeper(src, &.{"s"}), lw);
+        }
+
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn lt(self: Self, v: anytype) Cmp(.lt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn le(self: Self, v: anytype) Cmp(.le, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn gt(self: Self, v: anytype) Cmp(.gt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ge(self: Self, v: anytype) Cmp(.ge, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn in(self: Self, vs: anytype) In(Self, @TypeOf(vs), false) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn asc(self: Self) OrderItem(Self, false) {
             return .{ .l = self };
         }
-        pub fn desc(self: L) OrderItem(L, true) {
+        pub fn desc(self: Self) OrderItem(Self, true) {
             return .{ .l = self };
         }
-        /// 聚合（groupBy 的 select / having 里用）
-        pub fn sum(self: L) Agg(.sum, L) {
+        /// 这一列不是 NULL 的行数（聚合）；所有行用 chain.count()
+        pub fn count(self: Self) Agg(.count, Self) {
             return .{ .l = self };
         }
-        pub fn avg(self: L) Agg(.avg, L) {
+        pub fn max(self: Self) Agg(.max, Self) {
             return .{ .l = self };
         }
-        pub fn max(self: L) Agg(.max, L) {
+        pub fn min(self: Self) Agg(.min, Self) {
             return .{ .l = self };
         }
-        pub fn min(self: L) Agg(.min, L) {
+
+        /// lo <= x <= hi
+        pub fn between(self: Self, lo: anytype, hi: anytype) Between(Self, Norm(@TypeOf(lo)), Norm(@TypeOf(hi))) {
+            return .{ .l = self, .lo = lo, .hi = hi };
+        }
+        pub fn plus(self: Self, v: anytype) Arith(.add, Self, Norm(@TypeOf(v))) {
+            return .{ .s = .{ .l = self, .r = v } };
+        }
+        pub fn minus(self: Self, v: anytype) Arith(.sub, Self, Norm(@TypeOf(v))) {
+            return .{ .s = .{ .l = self, .r = v } };
+        }
+        pub fn times(self: Self, v: anytype) Arith(.mul, Self, Norm(@TypeOf(v))) {
+            return .{ .s = .{ .l = self, .r = v } };
+        }
+        pub fn div(self: Self, v: anytype) Arith(.div, Self, Norm(@TypeOf(v))) {
+            return .{ .s = .{ .l = self, .r = v } };
+        }
+        pub fn abs(self: Self) Num(Func("ABS", Self, ColType)) {
+            return .{ .s = .{ .a = self } };
+        }
+        /// 聚合（groupBy 的 select / having 里用，接 over(…) 就是窗口函数）
+        pub fn sum(self: Self) Agg(.sum, Self) {
             return .{ .l = self };
         }
-        /// 这一列不是 NULL 的行数；所有行用 chain.count()
-        pub fn count(self: L) Agg(.count, L) {
+        pub fn avg(self: Self) Agg(.avg, Self) {
+            return .{ .l = self };
+        }
+    };
+}
+
+/// 其他（布尔、枚举……）：只有比较和排序。
+pub fn Basic(comptime S: type) type {
+    return struct {
+        s: S = undefined,
+
+        const Self = @This();
+        pub const ColType = S.ColType;
+        pub const what = S.what;
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return S.operand(deeper(src, &.{"s"}), lw);
+        }
+
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn in(self: Self, vs: anytype) In(Self, @TypeOf(vs), false) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+        pub fn count(self: Self) Agg(.count, Self) {
             return .{ .l = self };
         }
     };
@@ -191,6 +364,65 @@ pub fn Agg(comptime op: orm.AggOp, comptime L: type) type {
         pub fn desc(self: Self) OrderItem(Self, true) {
             return .{ .l = self };
         }
+        /// 窗口函数：`p.score.sum().over(.{p.user_id}, .{p.id})`（分区、排序，都可以是 .{}）
+        pub fn over(self: Self, partition: anytype, order: anytype) Window(Self, @TypeOf(partition), @TypeOf(order)) {
+            return .{ .f = self, .p = partition, .o = order };
+        }
+    };
+}
+
+/// 排名类的窗口函数：只能接 over(…)
+pub fn RankFn(comptime name: []const u8) type {
+    return struct {
+        const Self = @This();
+        pub const ColType = i64;
+        pub const what = name ++ "()";
+
+        pub fn operand(comptime _: []const []const u8, comptime _: *orm.Lower) orm.Expr {
+            return .{ .func = .{ .name = name, .args = &.{} } };
+        }
+
+        pub fn over(self: Self, partition: anytype, order: anytype) Window(Self, @TypeOf(partition), @TypeOf(order)) {
+            return .{ .f = self, .p = partition, .o = order };
+        }
+    };
+}
+
+pub fn rowNumber() RankFn("ROW_NUMBER") {
+    return .{};
+}
+pub fn rank() RankFn("RANK") {
+    return .{};
+}
+pub fn denseRank() RankFn("DENSE_RANK") {
+    return .{};
+}
+
+/// `f OVER (PARTITION BY … ORDER BY …)`：只能放在 select 和 orderBy 里（要按它过滤得用派生表）。
+pub fn Window(comptime F: type, comptime P: type, comptime O: type) type {
+    return struct {
+        f: F,
+        p: P,
+        o: O,
+
+        const Self = @This();
+        pub const ColType = F.ColType;
+        pub const what = F.what ++ " over (…)";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return .{ .window = .{
+                .e = orm.box(orm.Expr, F.operand(deeper(src, &.{"f"}), lw)),
+                .partition = lowerOperands(P, deeper(src, &.{"p"}), lw),
+                .order = lowerOrder(O, deeper(src, &.{"o"}), lw),
+            } };
+        }
+
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
     };
 }
 
@@ -240,13 +472,13 @@ pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
                 orm.checkOperand(L.ColType, R.ColType, L.what);
                 return orm.cmp(op, lhs, R.operand(deeper(src, &.{"r"}), lw));
             }
-            if (op == .like or op == .starts_with) orm.checkText(L.ColType, L.what) else orm.checkOperand(L.ColType, R, L.what);
+            orm.checkOperand(L.ColType, R, L.what);
             return orm.cmp(op, lhs, lw.param(deeper(src, &.{"r"})));
         }
     };
 }
 
-pub fn In(comptime L: type, comptime R: type) type {
+pub fn In(comptime L: type, comptime R: type, comptime negated: bool) type {
     return struct {
         l: L,
         r: R,
@@ -257,17 +489,34 @@ pub fn In(comptime L: type, comptime R: type) type {
                 orm.checkOperand(L.ColType, Norm(@FieldType(R, i)), L.what ++ " in");
                 items = items ++ &[_]orm.Expr{lw.param(deeper(src, &.{ "r", i }))};
             }
-            return .{ .in_list = .{ .e = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)), .items = items } };
+            return .{ .in_list = .{ .e = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)), .items = items, .negated = negated } };
         }
     };
 }
 
-pub fn Arith(comptime op: orm.ArithOp, comptime L: type, comptime R: type) type {
+pub fn Between(comptime L: type, comptime A: type, comptime B: type) type {
+    return struct {
+        l: L,
+        lo: A,
+        hi: B,
+
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            orm.checkOperand(L.ColType, A, L.what ++ " between");
+            orm.checkOperand(L.ColType, B, L.what ++ " between");
+            const e = L.operand(deeper(src, &.{"l"}), lw);
+            const lo = lw.param(deeper(src, &.{"lo"}));
+            const hi = lw.param(deeper(src, &.{"hi"}));
+            return .{ .between = .{ .e = orm.box(orm.Expr, e), .lo = orm.box(orm.Expr, lo), .hi = orm.box(orm.Expr, hi) } };
+        }
+    };
+}
+
+/// 算术（来源）：另一边是参数或操作数
+fn ArithSrc(comptime op: orm.ArithOp, comptime L: type, comptime R: type) type {
     return struct {
         l: L,
         r: R,
 
-        const Self = @This();
         pub const ColType = L.ColType;
         pub const what = L.what;
 
@@ -279,17 +528,11 @@ pub fn Arith(comptime op: orm.ArithOp, comptime L: type, comptime R: type) type 
             };
             return .{ .arith = .{ .op = op, .l = orm.box(orm.Expr, lhs), .r = orm.box(orm.Expr, rhs) } };
         }
-
-        pub const eq = Ops(Self).eq;
-        pub const gt = Ops(Self).gt;
-        pub const ge = Ops(Self).ge;
-        pub const lt = Ops(Self).lt;
-        pub const le = Ops(Self).le;
-        pub const plus = Ops(Self).plus;
-        pub const minus = Ops(Self).minus;
-        pub const asc = Ops(Self).asc;
-        pub const desc = Ops(Self).desc;
     };
+}
+
+pub fn Arith(comptime op: orm.ArithOp, comptime L: type, comptime R: type) type {
+    return Num(ArithSrc(op, L, R));
 }
 
 pub fn OrderItem(comptime L: type, comptime is_desc: bool) type {
@@ -354,22 +597,22 @@ pub fn ManyQ(
             return .{ .m = self, .conds = conds };
         }
 
-        pub fn count(self: Self) Count(Self) {
-            return .{ .m = self };
+        pub fn count(self: Self) Num(CountSrc(Self)) {
+            return .{ .s = .{ .m = self } };
         }
 
         /// 关联子查询里的聚合：`u.posts().sum(p.score)` 是 (SELECT SUM(score) FROM t_post WHERE user_id = …)
-        pub fn sum(self: Self, c: anytype) SubAgg(Self, .sum, @TypeOf(c)) {
-            return .{ .m = self, .c = c };
+        pub fn sum(self: Self, c: anytype) Num(SubAggSrc(Self, .sum, @TypeOf(c))) {
+            return .{ .s = .{ .m = self, .c = c } };
         }
-        pub fn avg(self: Self, c: anytype) SubAgg(Self, .avg, @TypeOf(c)) {
-            return .{ .m = self, .c = c };
+        pub fn avg(self: Self, c: anytype) Num(SubAggSrc(Self, .avg, @TypeOf(c))) {
+            return .{ .s = .{ .m = self, .c = c } };
         }
-        pub fn max(self: Self, c: anytype) SubAgg(Self, .max, @TypeOf(c)) {
-            return .{ .m = self, .c = c };
+        pub fn max(self: Self, c: anytype) Num(SubAggSrc(Self, .max, @TypeOf(c))) {
+            return .{ .s = .{ .m = self, .c = c } };
         }
-        pub fn min(self: Self, c: anytype) SubAgg(Self, .min, @TypeOf(c)) {
-            return .{ .m = self, .c = c };
+        pub fn min(self: Self, c: anytype) Num(SubAggSrc(Self, .min, @TypeOf(c))) {
+            return .{ .s = .{ .m = self, .c = c } };
         }
 
         pub fn toList(self: Self, shape: anytype) Include(Self, @TypeOf(shape)) {
@@ -396,34 +639,25 @@ pub fn Exists(comptime M: type, comptime C: type, comptime negated: bool) type {
     };
 }
 
-pub fn Count(comptime M: type) type {
+/// 一对多的子项个数（来源）：(SELECT COUNT(*) FROM …)，是个数字
+fn CountSrc(comptime M: type) type {
     return struct {
         m: M,
-
-        const Self = @This();
         pub const ColType = i64;
         pub const what = M.inner ++ ".count()";
 
         pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
             return .{ .count = orm.box(orm.Sub, M.sub(deeper(src, &.{"m"}), lw)) };
         }
-
-        pub const eq = Ops(Self).eq;
-        pub const gt = Ops(Self).gt;
-        pub const ge = Ops(Self).ge;
-        pub const lt = Ops(Self).lt;
-        pub const asc = Ops(Self).asc;
-        pub const desc = Ops(Self).desc;
     };
 }
 
-/// 一对多上的聚合子查询。没有子项时是 NULL（count 是 0，用 Count）。
-pub fn SubAgg(comptime M: type, comptime op: orm.AggOp, comptime C: type) type {
+/// 一对多上的聚合子查询（来源）。没有子项时是 NULL（count 是 0，用 CountSrc）。
+/// 结果都当数字用（Num）；文本列的 max / min 只能比较和取出，算术会在降 IR 时报类型不对。
+fn SubAggSrc(comptime M: type, comptime op: orm.AggOp, comptime C: type) type {
     return struct {
         m: M,
         c: C,
-
-        const Self = @This();
         pub const ColType = AggType(op, C.ColType);
         pub const what = M.inner ++ "." ++ @tagName(op) ++ "()";
 
@@ -431,14 +665,6 @@ pub fn SubAgg(comptime M: type, comptime op: orm.AggOp, comptime C: type) type {
             const s = M.sub(deeper(src, &.{"m"}), lw);
             return .{ .sub_agg = .{ .sub = orm.box(orm.Sub, s), .op = op, .arg = orm.box(orm.Expr, C.operand(deeper(src, &.{"c"}), lw)) } };
         }
-
-        pub const eq = Ops(Self).eq;
-        pub const gt = Ops(Self).gt;
-        pub const ge = Ops(Self).ge;
-        pub const lt = Ops(Self).lt;
-        pub const le = Ops(Self).le;
-        pub const asc = Ops(Self).asc;
-        pub const desc = Ops(Self).desc;
     };
 }
 
@@ -603,6 +829,10 @@ fn touches(comptime e: orm.Expr, comptime scopes: []const []const u8) bool {
         } else false,
         .arith => |x| touches(x.l.*, scopes) or touches(x.r.*, scopes),
         .agg => |x| if (x.arg) |a| touches(a.*, scopes) else false,
+        .func => |x| for (x.args) |a| {
+            if (touches(a, scopes)) break true;
+        } else false,
+        .window => |x| touches(x.e.*, scopes),
         else => false,
     };
 }
@@ -1281,6 +1511,36 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     var db: orm.FakeDb = .{ .arena = arena, .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
     _ = try from(schema.Article).select(struct { id: i64, replies: []const struct { body: []const u8 } }, .{ .replies = a.replies().toList(.{}) }).toList(&db, arena);
     try std.testing.expectEqualStrings("SELECT t0.body AS body, t0.article_id AS __parent FROM t_reply t0 WHERE t0.article_id = ANY($1) AND t0.deleted_at IS NULL", db.sqls[1]);
+}
+
+test "链式：按列类型的函数（文本 / 数字）、BETWEEN、NOT IN、LIKE 家族" {
+    const u = refs.user;
+    try expectSql(from(User).where(.{
+        u.name.lower().eq("ann"),
+        u.name.contains("an"),
+        u.name.endsWith("n"),
+        u.name.trim().length().gt(2),
+        u.age.between(18, 30),
+        u.id.notIn(.{ 1, 2 }),
+        u.age.times(2).minus(1).abs().lt(100),
+    }), "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0 WHERE LOWER(t0.name) = $1" ++
+        " AND t0.name LIKE '%' || $2 || '%' AND t0.name LIKE '%' || $3 AND LENGTH(TRIM(t0.name)) > $4 AND t0.age BETWEEN $5 AND $6" ++
+        " AND t0.id NOT IN ($7, $8) AND ABS(((t0.age * $9) - $10)) < $11", &.{
+        .{ .text = "ann" }, .{ .text = "an" }, .{ .text = "n" }, .{ .int = 2 }, .{ .int = 18 }, .{ .int = 30 }, .{ .int = 1 }, .{ .int = 2 }, .{ .int = 2 }, .{ .int = 1 }, .{ .int = 100 },
+    });
+    // 函数的结果也能放进 select：LENGTH 是 i32，源列可空时结果可空
+    try expectSql(from(schema.Company).select(struct { name: []const u8, city_len: ?i32 }, .{ .name = refs.company.name.upper(), .city_len = refs.company.city.length() }),
+        "SELECT UPPER(t0.name) AS name, LENGTH(t0.city) AS city_len FROM t_company t0", &.{});
+}
+
+test "链式：窗口函数（排名、聚合 over），在 select 和 orderBy 里" {
+    const p = refs.post;
+    const q = from(schema.Post).select(struct { title: []const u8, rn: i64, user_total: ?i64 }, .{
+        .rn = rowNumber().over(.{p.user_id}, .{p.score.desc()}),
+        .user_total = p.score.sum().over(.{p.user_id}, .{}),
+    }).orderBy(.{rank().over(.{}, .{p.score.desc()})});
+    try expectSql(q, "SELECT t0.title AS title, ROW_NUMBER() OVER (PARTITION BY t0.user_id ORDER BY t0.score DESC) AS rn," ++
+        " SUM(t0.score) OVER (PARTITION BY t0.user_id) AS user_total FROM t_post t0 ORDER BY RANK() OVER (ORDER BY t0.score DESC)", &.{});
 }
 
 test "链式：显式 join（inner / left），join 进来的表也能导航，软删除放进 ON" {

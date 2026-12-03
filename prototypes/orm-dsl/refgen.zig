@@ -28,22 +28,42 @@ pub fn main(init: std.process.Init) !void {
     try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = out.written() });
 }
 
+/// UserRole → user_role（值用 snake_case）
+fn snake(comptime name: []const u8) []const u8 {
+    var out: []const u8 = "";
+    for (name, 0..) |ch, i| {
+        if (std.ascii.isUpper(ch) and i > 0) out = out ++ "_";
+        out = out ++ &[_]u8{std.ascii.toLower(ch)};
+    }
+    return out;
+}
+
+fn category(comptime T: type) []const u8 {
+    const U = if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
+    return switch (@typeInfo(U)) {
+        .int, .float => "NumCol",
+        .pointer => |p| if (p.size == .slice and p.child == u8) "TextCol" else "Col",
+        else => "Col",
+    };
+}
+
 fn shortName(comptime T: type) []const u8 {
     const full = @typeName(T);
     return full[(std.mem.findScalarLast(u8, full, '.') orelse return full) + 1 ..];
 }
 
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
-    try w.print("\n/// 根上的 {s} 引用\npub const {c}{s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, std.ascii.toLower(name[0]), name[1..], name });
+    try w.print("\n/// 根上的 {s} 引用\npub const {s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
     try w.print("\n/// {s}（{s}）\npub fn {s}(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {{\n    return struct {{\n", .{ name, E.table, name });
     try w.print("        pub const Entity = schema.{s};\n", .{name});
-    try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{c}{s}.as(\"x\"), .{{…}})`\n", .{ std.ascii.toLower(name[0]), name[1..] });
+    try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{s}.as(\"x\"), .{{…}})`\n", .{comptime snake(name)});
     try w.print("        pub fn as(_: @This(), comptime alias: []const u8) {s}(alias, \"\", false) {{\n            return .{{}};\n        }}\n", .{name});
     inline for (@typeInfo(E).@"struct".field_names, @typeInfo(E).@"struct".field_types) |f, T| {
         // 内置类型（i64、?i32、[]const u8）直接写名字：ZLS 显示得出；自定义类型用 @FieldType 取
         const tn = @typeName(T);
         const type_text = if (comptime std.mem.findScalar(u8, tn, '.') == null) tn else "@FieldType(schema." ++ name ++ ", \"" ++ f ++ "\")";
-        try w.print("        {s}: chain.Col(scope, path, \"{s}\", {s}, nullable) = .{{}},\n", .{ f, f, type_text });
+        // 列的类别在这里选好（文本 / 数字 / 其他），补全里只出现这类的方法
+        try w.print("        {s}: chain.{s}(scope, path, \"{s}\", {s}, nullable) = .{{}},\n", .{ f, comptime category(T), f, type_text });
     }
     if (@hasDecl(E, "relations")) {
         inline for (@typeInfo(@TypeOf(E.relations)).@"struct".field_names) |rn| {

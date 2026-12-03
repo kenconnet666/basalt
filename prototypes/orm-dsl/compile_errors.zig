@@ -23,8 +23,8 @@ fn sinkWrite(q: anytype) void {
 // error: column type ?i32 is not comparable with
 test { sink(chain.from(s.User).where(.{u.age.eq("x")})); }
 
-// case: LIKE 用在数字列上
-// error: LIKE needs a text column
+// case: LIKE 用在数字列上（数字列没有这个方法）
+// error: no field or member function named 'like'
 test { sink(chain.from(s.User).where(.{u.age.like("1%")})); }
 
 // case: 条件的位置放了一列
@@ -75,8 +75,8 @@ test { sink(chain.from(s.User).select(struct { company: struct { name: []const u
 // error: select field 'title': title must be in groupBy(...) or inside an aggregate
 test { sink(chain.from(s.Post).groupBy(.{refs.post.user_id}).select(struct { title: []const u8, n: i64 }, .{ .n = chain.count() })); }
 
-// case: sum 用在文本列上
-// error: sum() needs a numeric column
+// case: sum 用在文本列上（文本列没有这个方法）
+// error: no field or member function named 'sum'
 test { sink(chain.from(s.Post).groupBy(.{refs.post.user_id}).select(struct { user_id: i64, t: ?i64 }, .{ .t = refs.post.title.sum() })); }
 
 // case: 聚合结果可能为 NULL（没有行时），却声明成非可空
@@ -90,6 +90,18 @@ test { sinkWrite(chain.insert(s.User).values(.{ .nope = @as(i64, 1) })); }
 // case: insert 的值类型不对
 // error: schema.User.name: column type []const u8 is not comparable with
 test { sinkWrite(chain.insert(s.User).values(.{ .name = @as(i64, 1) })); }
+
+// case: 字符串函数用在数字列上
+// error: no field or member function named 'lower'
+test { sink(chain.from(s.User).where(.{u.age.lower().eq("x")})); }
+
+// case: 文本函数的结果和数字比较
+// error: column type []const u8 is not comparable with
+test { sink(chain.from(s.User).where(.{u.name.trim().eq(1)})); }
+
+// case: 窗口函数放进 groupBy
+// error: window functions are only allowed in select and orderBy, not in groupBy
+test { sink(chain.from(s.Post).groupBy(.{chain.rowNumber().over(.{}, .{})})); }
 
 // case: left join 的列放进非可空字段
 // error: title is []const u8 but the value may be NULL (?[]const u8); declare it as ?[]const u8
