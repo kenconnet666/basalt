@@ -9,6 +9,7 @@ pub const Company = struct {
     city: ?[]const u8,
 
     pub const table = "t_company";
+    pub const unique = .{.{.name}};
     pub const relations = .{
         .users = orm.many(User, .id, .company_id),
     };

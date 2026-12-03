@@ -132,6 +132,18 @@ test {
     sink(chain.from(s.User).innerJoin(j, .{j.user().name.eq("x")}));
 }
 
+// case: upsert 覆盖了没插入的列
+// error: merge: column 'city' is not in values(...)
+test { sinkWrite(chain.insert(s.Company).values(.{ .name = "a" }).onConflict(.{refs.company.name}).merge(.{refs.company.city})); }
+
+// case: upsert 覆盖冲突列自己
+// error: merge: column 'name' is the conflict key
+test { sinkWrite(chain.insert(s.Company).values(.{ .name = "a" }).onConflict(.{refs.company.name}).merge(.{refs.company.name})); }
+
+// case: 冲突列写成导航上的列
+// error: onConflict takes columns of schema.User, not navigations or expressions
+test { sinkWrite(chain.insert(s.User).values(.{ .name = "a" }).onConflict(.{u.company().name}).ignore()); }
+
 // case: update 里用多对一导航
 // error: to-one navigations are not allowed in update / delete
 test { sinkWrite(chain.update(s.User).set(.{ .name = "x" }).where(.{u.company().city.eq("a")})); }

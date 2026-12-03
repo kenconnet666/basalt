@@ -5,7 +5,7 @@
 //!   `// complete-none` 要求没有补全。每次只留一个探针行（别的注释掉），免得好几处半句互相干扰解析。
 //! - errors：用例文件里每段以 `// case: 名字` 开头、带一行 `// error: 报错里的一段`，第一段之前的是公共开头；
 //!   每段拼上开头单独写成一个文件（放在用例文件旁边，相对 @import 才解析得到），`zig test -fno-emit-bin` 编译，
-//!   要求编译失败且报错里有那一段。
+//!   要求编译失败且第一条报错里有那一段。
 //! - sql：读单元测试记下的 SQL（orm.logSql），在一个临时 schema 里建表，每句 `PREPARE` 一次（PG 要解析、查列名、推参数类型，
 //!   但不执行），脚本从标准输入交给给定的 psql 命令，按报错的行号对回语句。
 //!
@@ -240,7 +240,8 @@ fn compileErrors(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, z
         if (compiled) {
             failed += 1;
             std.debug.print("FAIL {s}: compiled, expected an error containing \"{s}\"\n", .{ c.name, c.expect });
-        } else if (c.expect.len == 0 or std.mem.find(u8, res.stderr, c.expect) == null) {
+        } else if (c.expect.len == 0 or std.mem.find(u8, first_error, c.expect) == null) {
+            // 只看第一条报错：别的错误挡在前面时，后面恰好出现期望的那句不算过
             failed += 1;
             std.debug.print("FAIL {s}: expected \"{s}\"\n     got: {s}\n", .{ c.name, c.expect, first_error });
         } else {

@@ -44,7 +44,9 @@ fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     const q = chain.from(schema.User).where(.{if (min_age) |a| u.age.ge(a) else null}).orderBy(.{u.id});
     _ = q. // complete: where, orderBy, select, limit, toList, render
     _ = chain.insert(schema.User). // complete: values
-    _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render
+    _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render, onConflict
+    _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}). // complete: ignore, merge
+    _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}).ignore(). // complete: render
     _ = chain.update(schema.User). // complete: set, where, render
     _ = chain.delete(schema.User). // complete: where, render
 

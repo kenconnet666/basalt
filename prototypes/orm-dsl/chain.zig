@@ -1217,29 +1217,92 @@ fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8,
     return out;
 }
 
-pub fn insert(comptime E: type) Insert(E, struct {}) {
-    return .{ .v = .{} };
+pub fn insert(comptime E: type) Insert(E, struct {}, void) {
+    return .{ .v = .{}, .c = {} };
 }
 
-pub fn Insert(comptime E: type, comptime V: type) type {
+/// C：ON CONFLICT 子句（void 是没有）
+pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
     return struct {
         v: V,
+        c: C,
         const Self = @This();
 
-        pub fn values(_: Self, v: anytype) Insert(E, @TypeOf(v)) {
-            return .{ .v = v };
+        pub fn values(self: Self, v: anytype) Insert(E, @TypeOf(v), C) {
+            return .{ .v = v, .c = self.c };
+        }
+
+        /// upsert：这几列（主键或唯一约束）冲突时，接 ignore() 什么都不做，或 merge(…) 用这次的值覆盖那几列
+        pub fn onConflict(self: Self, keys: anytype) OnConflict(E, V, @TypeOf(keys)) {
+            return .{ .v = self.v, .keys = keys };
         }
 
         pub const template = blk: {
             var lw: orm.Lower = .{};
             const set = assigns(E, V, &.{"v"}, &lw);
-            break :blk orm.compileWrite(.{ .kind = .insert, .Entity = E, .set = set, .returning = if (@hasField(E, "id")) &.{"id"} else &.{}, .srcs = lw.srcs });
+            break :blk orm.compileWrite(.{
+                .kind = .insert,
+                .Entity = E,
+                .set = set,
+                .conflict = if (C == void) null else C.spec(E, V),
+                .returning = if (@hasField(E, "id")) &.{"id"} else &.{},
+                .srcs = lw.srcs,
+            });
         };
 
         pub fn render(self: Self, w: *std.Io.Writer, params: []orm.Value) !usize {
             return orm.render(template, self, w, params);
         }
     };
+}
+
+pub fn OnConflict(comptime E: type, comptime V: type, comptime K: type) type {
+    return struct {
+        v: V,
+        keys: K,
+        const Self = @This();
+
+        /// ON CONFLICT (…) DO NOTHING
+        pub fn ignore(self: Self) Insert(E, V, Upsert(K, void)) {
+            return .{ .v = self.v, .c = .{} };
+        }
+
+        /// ON CONFLICT (…) DO UPDATE SET 列 = EXCLUDED.列：这几列用这次要插入的值覆盖
+        pub fn merge(self: Self, cols: anytype) Insert(E, V, Upsert(K, @TypeOf(cols))) {
+            return .{ .v = self.v, .c = .{} };
+        }
+    };
+}
+
+/// 冲突列和要覆盖的列都在类型里（引用是零大小的，不占值）；U 是 void 时 DO NOTHING
+fn Upsert(comptime K: type, comptime U: type) type {
+    return struct {
+        fn spec(comptime E: type, comptime V: type) orm.WriteSpec.Conflict {
+            const keys = rootFields(E, K, "onConflict");
+            if (keys.len == 0) @compileError("onConflict needs the conflicting columns, e.g. .{u.email}");
+            if (U == void) return .{ .keys = keys, .update = null };
+            const merged = rootFields(E, U, "merge");
+            for (merged) |f| {
+                if (!@hasField(V, f)) @compileError("merge: column '" ++ f ++ "' is not in values(...)");
+                for (keys) |k| if (std.mem.eql(u8, k, f)) @compileError("merge: column '" ++ f ++ "' is the conflict key");
+            }
+            return .{ .keys = keys, .update = merged };
+        }
+    };
+}
+
+/// 一组列引用 → 根表的字段名（不能是导航上的列）
+fn rootFields(comptime E: type, comptime T: type, comptime what: []const u8) []const []const u8 {
+    var out: []const []const u8 = &.{};
+    for (@typeInfo(T).@"struct".field_names) |i| {
+        const F = @FieldType(T, i);
+        var lw: orm.Lower = .{};
+        const e = if (isOperand(F)) F.operand(&.{}, &lw) else @compileError(what ++ " takes columns of " ++ @typeName(E) ++ ", e.g. .{u.email}");
+        if (e != .col or e.col.scope.len != 0 or e.col.path.len != 0) @compileError(what ++ " takes columns of " ++ @typeName(E) ++ ", not navigations or expressions");
+        _ = orm.columnName(E, e.col.field);
+        out = out ++ &[_][]const u8{e.col.field};
+    }
+    return out;
 }
 
 pub fn update(comptime E: type) Update(E, struct {}, Empty) {
@@ -1596,6 +1659,13 @@ test "链式：写入（insert / update 带算术 / delete），条件全被跳�
         "UPDATE t_user AS t0 SET name = $1, age = (t0.age + $2) WHERE t0.id = $3", &.{ .{ .text = "bob" }, .{ .int = 1 }, .{ .int = 7 } });
     try expectSql(delete(User).where(.{u.posts().none(.{})}),
         "DELETE FROM t_user AS t0 WHERE NOT EXISTS (SELECT 1 FROM t_post t1 WHERE t1.user_id = t0.id)", &.{});
+
+    // upsert：冲突时什么都不做，或用这次的值覆盖几列
+    try expectSql(insert(User).values(.{ .name = "ann", .created_at = @as(i64, 1) }).onConflict(.{u.id}).ignore(),
+        "INSERT INTO t_user (name, created_at) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id", &.{ .{ .text = "ann" }, .{ .int = 1 } });
+    const c = refs.company;
+    try expectSql(insert(schema.Company).values(.{ .name = "Acme", .city = "Hangzhou" }).onConflict(.{c.name}).merge(.{c.city}),
+        "INSERT INTO t_company (name, city) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET city = EXCLUDED.city RETURNING id", &.{ .{ .text = "Acme" }, .{ .text = "Hangzhou" } });
 
     const id: ?i64 = null;
     var buf: [256]u8 = undefined;
