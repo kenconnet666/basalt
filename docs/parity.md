@@ -21,22 +21,24 @@
 | 领域 | ✅ | 📐 | 🔧 | ➖ |
 |---|---|---|---|---|
 | 实体与列 | 4 | 10 | 0 | 1 |
-| 关系与导航 | 4 | 6 | 0 | 0 |
-| 条件 | 9 | 8 | 1 | 0 |
+| 关系与导航 | 5 | 5 | 0 | 0 |
+| 条件 | 11 | 6 | 1 | 0 |
 | 查询与结果 | 8 | 6 | 2 | 0 |
 | 投影与对象树 | 7 | 4 | 0 | 0 |
-| 分组、聚合、窗口 | 4 | 5 | 0 | 0 |
-| 连接、集合、子查询 | 0 | 6 | 0 | 0 |
-| 写入 | 5 | 10 | 0 | 0 |
+| 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
+| 连接、集合、子查询 | 1 | 5 | 0 | 0 |
+| 写入 | 6 | 9 | 0 | 0 |
 | 拦截器与全局行为 | 2 | 5 | 2 | 0 |
 | 事务与运行时 | 0 | 0 | 9 | 0 |
 | 方言与驱动 | 1 | 3 | 1 | 1 |
-| 建表、迁移、工具 | 1 | 2 | 3 | 0 |
+| 建表、迁移、工具 | 2 | 1 | 3 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 1 | 1 | 4 |
+| 合计（136 项） | 52 | 59 | 19 | 6 |
 
-影响写法（API 长什么样、能不能补全）的几大块已经在原型里验证：引用与导航、条件与可选条件、`select(结果类型, 映射)`、
-对象树、嵌套对象、分组聚合、终结方法和分页、写入、软删除。剩下的 📐 都是在同一个框架里加类型和 IR 节点。
-🔧 集中在驱动和运行时，按 [dsl.md](dsl.md) 的阶段先做 PG 驱动。
+影响写法（API 长什么样、能不能补全）的几大块已经在原型里验证：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
+`select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除。
+剩下的 📐 都是在同一个框架里加类型和 IR 节点。🔧 集中在驱动和运行时，按 [dsl.md](dsl.md) 的阶段先做 PG 驱动。
+✅ 的项生成的 SQL 都在 PostgreSQL 17 上校验过（`zig build test-sql`，见第 17 节）。
 
 ## 2. 实体与列
 
@@ -66,7 +68,7 @@
 | 隐式 join | `u.company.name` | `u.company().name`（导航是方法） | ✅ | 层数不限，只展开用到的路径 |
 | 隐式子查询 | `u.posts.any(p => …)` / `none` / `count` / `sum` | `u.posts().any(.{…})` / `none` / `count()` / `sum(p.score)` / `max` … | ✅ | 导航上可以先 `where` |
 | 对象树 | `u.posts.toList(p => ({…}))` | `u.posts().where(…).orderBy(…).toList(.{…})` | ✅ | 第二条查询按父键 `= ANY($1)` |
-| 多对多 | `r.manyToMany(…, { through })` | `orm.manyToMany(Role, .{ .through = UserRole, .through_from = .user_id, .through_to = .role_id })` | 📐 | 写法和一对多一样（`u.roles().any(…)`、`toList`），只是规划器多一次 JOIN，补全不受影响 |
+| 多对多 | `r.manyToMany(…, { through })` | `orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id })` | ✅ | 写法和一对多一样（`u.roles().any(…)`、`count()`、`toList`），子查询和第二条查询都 JOIN 中间表 |
 | 复合外键 | `from` / `to` 写数组 | `.from = .{ .tenant_id, .id }` 元组 | 📐 | |
 | 必有的导航（INNER JOIN） | `{ required: true }` | 关系选项 `.required = true` | 📐 | 外键不可空时也可以自动用 INNER |
 | 导航上的固定条件 | `{ where: (p) => … }` | 关系选项 `.where = fn (p: anytype) …` | 📐 | |
@@ -79,15 +81,15 @@
 |---|---|---|---|---|
 | 比较 | `eq ne gt ge lt le` | 同名 | ✅ | 类型对不上编译报错 |
 | 列对列 | `p.score.lt(u.age)` | 同样 | ✅ | 子查询里可以引用外层的列 |
-| IN 列表 | `in([…])` | `in(.{ … })` | ✅ | `notIn` 📐 |
+| IN 列表 | `in([…])` / `notIn` | `in(.{ … })` / `notIn(.{ … })` | ✅ | |
 | 空值 | `isNull()` / `isNotNull()` | 同名 | ✅ | |
-| LIKE 家族 | `like` / `startsWith` / `endsWith` / `contains`、`{ ignoreCase }` | `like` ✅、`startsWith` ✅ | ✅ | `endsWith` / `contains` / 忽略大小写 📐；参数里的 `% _` 还没转义 |
+| LIKE 家族 | `like` / `startsWith` / `endsWith` / `contains`、`{ ignoreCase }` | 同名，只在文本列上 | ✅ | 忽略大小写写成 `u.name.lower().contains(…)`；参数里的 `% _` 还没转义 |
 | AND / OR / NOT | 数组、`or(…)`、`not(…)` | 元组、`chain.or_(.{…})`、`chain.not_(…)` | ✅ | `or` / `not` 是 Zig 关键字 |
 | 空值不生效的条件 | `age != null && u.age.ge(age)` | `if (age) \|a\| u.age.ge(a) else null` | ✅ | 编译期就是 null 的直接丢掉 |
-| 算术 | `plus / minus / times / div` | `plus` / `minus` ✅ | ✅ | `times` / `div` 📐 |
+| 算术 | `plus / minus / times / div` | 同名，只在数字上（列、函数结果、子查询的 count / sum） | ✅ | |
 | 多次 where 叠加 | 链式 | 同样 | ✅ | |
-| BETWEEN | `between(a, b)` | `u.age.between(a, b)` | 📐 | |
-| 函数库（字符串、日期、数学） | `u.name.upper()`、`p.createdAt.year()` … | 列上的方法：`u.name.lower()`、`u.created_at.year()` | 📐 | 只挂在对应类型的列上（按 ColType 在编译期选），补全里只出现合适的 |
+| BETWEEN | `between(a, b)` | `u.age.between(a, b)` | ✅ | |
+| 函数库（字符串、日期、数学） | `u.name.upper()`、`p.createdAt.year()` … | 列上的方法：文本 `lower / upper / trim / length`、数字 `abs` | ✅ | 列分文本 / 数字 / 其他三类（生成引用时按字段类型选），补全里只出现合适的；函数的结果接着点。日期函数等时间类型定了再加，其余函数同样加方法 |
 | CASE WHEN | `caseWhen(cond, v).when(…).else(…)` | `chain.caseWhen(.{ .{ u.age.lt(18), "minor" }, .{ u.age.lt(65), "adult" } }, "old")` | 📐 | 结果类型取各分支的类型 |
 | 正则 | `matches(re, { ignoreCase })` | `u.name.matches("^a")` | 📐 | 方言各有写法 |
 | JSON 取值 / 更新 | `json`、`jsonSet` … | JSON 列的引用上生成字段路径 `u.attrs().tags` | 📐 | 路径按结构体字段生成，能补全 |
@@ -143,7 +145,7 @@
 | 一对多上的聚合 | `u.posts.sum(p => p.amount)` | `u.posts().sum(p.score)` | ✅ | |
 | 去重计数 | `countDistinct` | `p.user_id.countDistinct()` | 📐 | |
 | ROLLUP / CUBE | `groupBy(…, 'rollup')` | `groupByRollup(.{…})` | 📐 | |
-| 窗口函数 | `win.rowNumber(w => w.partitionBy(…).orderBy(…))` | `chain.rowNumber().over(.{p.user_id}, .{p.id.desc()})`，`p.score.sum().over(…)` | 📐 | 对窗口结果过滤要派生表（第 8 节） |
+| 窗口函数 | `win.rowNumber(w => w.partitionBy(…).orderBy(…))` | `chain.rowNumber().over(.{p.user_id}, .{p.id.desc()})`、`rank` / `denseRank`、`p.score.sum().over(…)` | ✅ | 只在 select / orderBy 里（窗口没有比较方法，放进 groupBy 编译报错）；按窗口结果过滤要派生表（第 8 节）；lag / lead 📐 |
 | 字符串聚合 | `joining(…)` | `p.title.joining(", ")` | 📐 | |
 | 分组 join（合并多个聚合子查询） | `u.posts.groupJoin()` | `u.posts().groupJoin().count()` | 📐 | 性能项 |
 
@@ -151,7 +153,7 @@
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| 显式 join | `innerJoin(Post, (u, p) => …)` | 给生成的引用一个别名作用域：`const j = refs.Post("j1", "", false){};`，`.innerJoin(j, .{j.user_id.eq(u.id)})` | 📐 | 引用类型和根上的一样，只是作用域名不同，补全不变；可以再生成一个 `refs.post.as("j1")` |
+| 显式 join | `innerJoin(Post, (u, p) => …)` / `leftJoin` | `const p = refs.post.as("p");` 再 `.innerJoin(p, .{p.user_id.eq(u.id)})` / `.leftJoin(…)` | ✅ | 带别名的引用和根上的同一个类型，补全不变，也能导航；left join 的列在结果里必须可空（编译期查）；软删除放进 ON |
 | 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | 同名 | 📐 | right join 后左边的列变可空（作用域的 nullable 参数） |
 | UNION | `union` / `unionAll` | 同名，两边的结果类型必须一样 | 📐 | |
 | CTE / 递归 CTE | `db.with` / `withRecursive` | `chain.with("big", q)` 返回一个引用 | 📐 | |
@@ -172,7 +174,7 @@
 | 按主键整行更新 | `update(X).entity(row)` / `entities(rows)` | 同名 | 📐 | 等主键声明 |
 | 差异更新 | `changes(before, after)` | 同名，按字段比较 | 📐 | |
 | 批量更新合成一条 | `.batch()`（CASE WHEN） | 同名 | 📐 | |
-| upsert | `onConflict(u => u.id).merge(…)` / `ignore()` | `.onConflict(.{u.id}).merge(.{ .name })` / `.ignore()` | 📐 | |
+| upsert | `onConflict(u => u.id).merge(…)` / `ignore()` | `.onConflict(.{c.name}).merge(.{c.city})` / `.ignore()` | ✅ | 列都写成引用（能补全）；覆盖没插入的列、覆盖冲突列、冲突列写成导航都是编译错误；MySQL 的 ON DUPLICATE KEY 跟方言做 |
 | 带 join 的更新 / 删除 | `update(X).join(…)` | 同名 | 📐 | PG 写成 UPDATE … FROM |
 | 写入时 orderBy + limit | `orderBy(…).limit(n)` | 同名 | 📐 | |
 | 写哪些列（notNull 等） | `{ columns: 'notNull' }` | `values(form)` 里的可空字段为 null 时不写 | 📐 | Zig 没有 undefined / null 之分，用「可选字段」标记类型 |
@@ -210,7 +212,7 @@
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`RETURNING`、`UPDATE … AS t0` | ✅ | |
+| PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`RETURNING`、`UPDATE … AS t0`、`ON CONFLICT` | ✅ | 测试里的每句都拿 PG 17 容器 PREPARE 过 |
 | PG 驱动 | `pg` | 纯 Zig 写协议（参考 pg.zig）：启动、SCRAM、扩展查询、二进制格式、连接池 | 🔧 | 下一阶段 |
 | MySQL / SQLite | 有 | 渲染差异放进方言（`?` 占位、LIMIT 写法、无 RETURNING） | 📐 | SQLite 的 C 源码由 Zig 编 |
 | 方言专属函数 | `MySQL.` / `Pg.` 入口 | `pg.jsonb(u.attrs).contains(…)` | 📐 | 用错方言编译报错（方言编译期选定） |
@@ -221,12 +223,12 @@
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| 由实体生成代码 | —（TS 不需要） | `refgen.zig` 生成引用 | ✅ | 正式版放进构建脚本 |
+| 由实体生成代码 | —（TS 不需要） | `zig build gen-refs` 生成引用（进仓库） | ✅ | `zig build test` 核对生成的文件和实体对得上 |
 | 对比库结构、建表 | `db.syncTables()` | 同名 | 🔧 | |
-| 索引、注释、外键声明 | `index: [[…]]` | 实体声明 `pub const indexes = .{ .{ .tenant_id, .created_at } };` | 📐 | |
+| 索引、注释、外键声明 | `index: [[…]]` | 实体声明 `pub const indexes = .{ .{ .tenant_id, .created_at } };` | 📐 | `pub const unique = .{.{.name}};` 已有（实验的建表语句 `orm.createTable` 用它） |
 | 迁移历史 | `eqts migrate` | 命令行 | 🔧 | |
 | 由库生成实体 | `eqts pull` | 同一个生成器加一个入口 | 🔧 | |
-| SQL 快照 | `eqts snapshot` | SQL 是编译期常量，测试里直接断言就是快照 | 📐 | |
+| SQL 快照 / 实库校验 | `eqts snapshot` | 测试里直接断言 SQL 文字；`zig build test-sql` 拿到 PG 容器里逐句 PREPARE | ✅ | |
 
 ## 14. 扩展
 
@@ -246,13 +248,15 @@
    ZLS 算不了分支，取第一支，给出的是**错的**补全（实测：形状推出的结果行显示成实体的列）。
 3. **引用用代码生成的普通结构体**：列是零大小的字段，导航是方法。泛型的 `fn User(comptime scope, comptime path, comptime nullable) type` ZLS 能补全，
    和 `std.ArrayList(T)` 是同一种写法。
-4. **生成的列把类型写成字面的类型名**（`Col(…, ?i32, nullable)`），可空性单独一个参数；写成 `NullableIf(nullable, T)` 时 ZLS 显示 `Col(either type)`。
+4. **生成的列把类型写成字面的类型名**（`NumCol(…, ?i32, nullable)`），可空性单独一个参数；写成 `NullableIf(nullable, T)` 时 ZLS 显示 `Col(either type)`。
+   类型声明（引用上的 `pub const Entity`）不出现在实例的补全里，可以放心加；字段（包着来源的 `s`）藏不掉。
 5. **结果类型不要从 `anytype` 的值里反射出来**：where 的条件元组、映射字面量都是 `anytype`，由它们加工出来的类型
    （`@typeInfo` 遍历、`@Struct` 拼）ZLS 算不了。所以结果类型走显式的类型参数（`select(T, …)`），条件和映射只用来检查和降成 IR。
-6. **方法尽量直接定义**。`pub const ge = Ops(Self).ge;` 这种别名大多数地方正常，但 ZLS 0.17.0 在聚合类型上解析不出 `ge`
-   （少了一项，原因待查）；以 `zig build test-completion` 的结果为准。
-7. **只对某些类型有意义的方法只挂在那些类型上**（字符串函数只在文本列上、日期函数只在时间列上），补全列表才干净。
-   现在 `like` 也挂在数字列上、由编译报错兜底，正式版按 ColType 选方法集。
+6. **方法直接定义，不用「声明 = 函数」的别名共用**。`pub const eq = Ops(Self).eq;` 或 `pub const eq = shared.eq;` 在链式表达式的结果上
+   （`u.age.plus(1).`、聚合的结果）ZLS 0.17.0 会丢掉一个别名（实测丢过 `eq`、`ge`），直接定义的方法没有这个问题。
+   代价是比较方法在文本 / 数字 / 其他 / 聚合四个类型上各写一份。
+7. **只对某些类型有意义的方法只挂在那些类型上**：列分文本（LIKE、字符串函数）、数字（算术、区间、sum / avg）、其他（只有比较）三类，
+   类别在生成引用时按字段类型选好（不在编译期 `if` 选，见第 2 条）。写错的报错就是 Zig 自己的 “no member function named 'like'”，编辑器里直接标红。
 8. **每个公开写法都在 `prototypes/orm-dsl/completion.zig` 有一条探针**；补全不出来的写法不收。常见写错在 `compile_errors.zig` 有一段，报错要说清楚字段和改法。
 
 ## 16. ZLS 上发现的问题和可以改的地方
@@ -263,24 +267,26 @@
 |---|---|---|---|
 | 不执行 `@Struct` | 推出来的结果类型、编译期展开的引用没有补全 | 声明结果类型、代码生成引用 | 能省掉 DTO 和生成步骤，但要在 ZLS 里做一个编译期解释器，工作量大 |
 | `if` 算出来的类型取第一支 | 给出错的补全 | 类型直接作类型参数传 | 认不出时不给补全，而不是给错的；改动小 |
-| 聚合类型上的别名 `ge` 解析不出 | 补全少一项 | 直接定义方法 | 查清原因、修掉；缓存或递归保护的问题，待查 |
+| 链式表达式的结果上丢一个别名方法 | 补全少一项 | 直接定义方法（比较方法写了四份） | 查清原因、修掉就能共用一份；像是解析泛型实例的第一个别名时撞上了递归保护，待查 |
 | 字符串里的东西不补全 | 若以后加 `chain.sql(…)` 原生片段，占位符里不补全 | 片段里用 `{}` 占位、列仍用引用传入 | 没必要 |
 
 ## 17. 测试
 
-`zig build test-all` 跑三类：
+`zig build test-all` 跑前三类，`zig build test-sql` 跑第四类（要先用 `db.sh` 起容器）：
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 23 个 | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除的解码 |
-| 补全 | `prototypes/orm-dsl/completion.zig`，`zig build test-completion` | 37 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `prototypes/orm-dsl/compile_errors.zig`，`zig build test-errors` | 19 个用例 | 每个常见写错单独编译，要求失败且报错里有期望的那句话 |
+| 单元测试 | 各文件末尾，`zig build test` | 16 个（每个里断言若干句） | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；生成的引用和实体对不对得上 |
+| 补全 | `prototypes/orm-dsl/completion.zig`，`zig build test-completion` | 49 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `prototypes/orm-dsl/compile_errors.zig`，`zig build test-errors` | 30 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 实库校验 | 单元测试里渲染出的每句 SQL（`orm.logSql`），`zig build test-sql` | 35 句、8 张表 | 在 PG 17 容器的临时 schema 里按实体建表，每句 `PREPARE`（语法、列名、参数类型、ON CONFLICT 的唯一约束） |
 
-这两类新测试当天就抓到了两个真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件），
-以及 ZLS 在聚合类型上少补全 `ge`。
+这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
+ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
 
 ## 18. 下一步
 
-1. 还差的「影响写法」的几项先在原型里定形：显式 join（别名作用域）、窗口函数、函数库按列类型挂方法、upsert、多对多。
-2. 正式的核心：规划器改成只依赖元数据、编译期和运行期共用（[dsl.md](dsl.md) 第 3 节），`table(request)` 这类动态查询才做得了。
-3. PG 驱动 + 连接池 + 实库测试，然后是事务、写入的剩余部分、拦截器。
+1. 正式的核心：规划器改成只依赖元数据、编译期和运行期共用（[dsl.md](dsl.md) 第 3 节），`table(request)` 这类动态查询才做得了；
+   方言进渲染（MySQL 的 `?` 占位、`IN (…)` 代替 `= ANY`、`CONCAT`、没有 RETURNING、ON DUPLICATE KEY），`test-sql` 加上 MySQL 8.4 容器。
+2. PG 驱动 + 连接池，测试从 PREPARE 升级到真的执行和解码；然后是事务、写入的剩余部分、拦截器。
+3. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、主键声明和按主键的读写、租户。

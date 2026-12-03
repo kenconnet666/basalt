@@ -3,7 +3,7 @@
 Zig 写的后端服务器和 ORM。思路来自 [easy-query](https://github.com/dromara/easy-query)：实体 + 导航、隐式 join 和隐式子查询、
 对象树结果；用 Zig 的编译期把列名、类型、关系写错都变成编译错误，条件结构固定时 SQL 在编译期就拼好。
 
-现在是设计阶段：`prototypes/orm-dsl/` 是几种写法的实验，结论见 [docs/dsl.md](docs/dsl.md)。
+现在是设计阶段：`prototypes/orm-dsl/` 是查询 DSL 的原型，结论见 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 的逐项对照见 [docs/parity.md](docs/parity.md)。
 
 ```zig
 const UserCard = struct { name: []const u8, company: ?[]const u8, posts: []const struct { title: []const u8 } };
@@ -25,6 +25,7 @@ const rows = try chain.from(User)
     .toList(db, arena);                                 // []UserCard；字段和类型对不上是编译错误
 ```
 
-需要 Zig 0.17.1。`zig build test` 跑测试。
+需要 Zig 0.17.1。`zig build test` 跑测试，`zig build test-all` 加上补全（要 ZLS 0.17）和编译报错的检查；
+`zig build test-sql` 把生成的 SQL 拿到 PostgreSQL 里校验（先 `bash db.sh up -d --wait` 起容器）。实体改了跑 `zig build gen-refs`。
 
 许可：Apache-2.0。

@@ -1,7 +1,7 @@
 # 查询 DSL 和总体设计：实验结论与待定选项（2026-12-03）
 
 实验代码在 `prototypes/`。`zig build test` 跑单元测试，`zig build test-completion` 用真的 ZLS 查补全，`zig build test-errors` 查编译报错，
-`zig build test-all` 三个一起跑。本文先写量过、跑过的结论，再列待用户定的选项和我的建议。和 easy-query-ts 逐项对照的功能清单见 [parity.md](parity.md)。
+`zig build test-all` 三个一起跑；`zig build test-sql` 把测试里的 SQL 拿到 PG 容器（`db.sh`）里 PREPARE。本文先写量过、跑过的结论，再列待用户定的选项和我的建议。和 easy-query-ts 逐项对照的功能清单见 [parity.md](parity.md)。
 
 ## 0. 推荐写法：链式 + 代码生成的引用 + 声明的结果类型（`prototypes/orm-dsl/chain.zig`）
 
@@ -33,6 +33,11 @@ const rows = try chain.from(User)
 try chain.update(User).set(.{ .name = "bob", .age = u.age.plus(1) }).where(.{u.id.eq(id)})...
 try chain.insert(User).values(.{ .name = "ann", .age = 30 })...
 try chain.delete(User).where(.{u.posts().none(.{})})...
+
+const j = refs.post.as("j");                           // 显式 join：带别名的引用，和 refs.post 同一个类型
+chain.from(User).leftJoin(j, .{j.user_id.eq(u.id)}).select(struct { id: i64, title: ?[]const u8 }, .{ .title = j.title })
+chain.from(Post).select(Ranked, .{ .rn = chain.rowNumber().over(.{p.user_id}, .{p.score.desc()}) })   // 窗口函数
+chain.insert(Company).values(.{ .name = "Acme", .city = "HZ" }).onConflict(.{c.name}).merge(.{c.city})  // upsert
 ```
 
 | easy-query-ts | basalt |
@@ -49,13 +54,17 @@ try chain.delete(User).where(.{u.posts().none(.{})})...
 | `db.update(User).set(u => ({ age: u.age.plus(1) })).where(…)` | `chain.update(User).set(.{ .age = u.age.plus(1) }).where(.{…})` |
 | `.toList()` | `.toList(db, arena)`（字符串都在 arena 里） |
 
-### 0.1 补全（ZLS 0.17.0 实测：`zig build test-completion` 起 ZLS，在 `prototypes/orm-dsl/completion.zig` 的 37 个位置发 completion 请求）
+### 0.1 补全（ZLS 0.17.0 实测：`zig build test-completion` 起 ZLS，在 `prototypes/orm-dsl/completion.zig` 的 49 个位置发 completion 请求）
 
 | 位置 | 补全出来的 |
 |---|---|
-| `u.` | `id: Col(i64)`、`age: Col(?i32)` ……、`company: fn … Company()`、`posts: fn … ManyQ(User,Post,…)` |
+| `u.` | 列 `id`、`name`、`age` ……，导航 `company()`、`posts()`、`roles()`（多对多），显式 join 用的 `as(别名)` |
 | `u.posts().` | `it`、`where`、`orderBy`、`any`、`none`、`count`、`sum` / `avg` / `max` / `min`、`toList` |
-| `u.name.` | `eq ne lt le gt ge like startsWith in isNull isNotNull plus minus asc desc sum avg max min count` |
+| `u.name.`（文本列） | 比较、`in notIn isNull isNotNull asc desc count max min`，`like startsWith endsWith contains lower upper trim length` |
+| `u.age.`（数字列） | 比较、`in notIn isNull isNotNull asc desc count max min`，`between plus minus times div abs sum avg`（没有 `like`） |
+| `u.age.plus(1).`、`u.name.length().` | 数字的方法集；`u.name.lower().` 是文本的方法集 |
+| `chain.rowNumber().`、`p.score.sum().over(…).` | `over`；`asc desc` |
+| `refs.post.as("j").` | 和 `refs.post.` 一样 |
 | `chain.count().`、`p.score.max().` | `eq ne lt le gt ge asc desc`（聚合可以进 having / orderBy） |
 | 查询上 | `where orderBy select groupBy having limit offset withDeleted toList first count exists toPage render` |
 | `page.`、`page.rows[0].`（`toPage` 的结果） | `rows total page size`、结果类型的字段 |
@@ -63,11 +72,12 @@ try chain.delete(User).where(.{u.posts().none(.{})})...
 | `rows[0].`（`select(UserCard, …)` 的结果，**不写类型标注**，顺着 where / orderBy / select / toList 推下来） | `id: i64`、`company: ?[]const u8` |
 | 就地写的 `select(struct { … }, …)` 的结果 | 一样能补全 |
 | 不写 select 时的结果行 | 实体的列 |
-| 对照：编译期展开的引用 `chain.ref(User).` | 0 项 |
+| 对照：编译期展开的引用 `chain.ref(User).`（已删） | 0 项 |
 | 对照：由形状推出的结果行（已去掉） | 给的是实体的列——**错的**：`Row = if (没写 select) 实体 else 推出的类型` 这种分支 ZLS 算不了，取了第一支 |
 
 做对补全的几条（写进了代码）：结果类型直接是 `Query` 的类型参数，不是编译期算出来的；生成的列把类型写成字面的 `i64`、`?i32`，
-可空性单独传（`Col(scope, path, "age", ?i32, nullable)`），否则 ZLS 显示 `Col(either type)`。全部规律和 ZLS 上发现的问题见
+可空性单独传（`NumCol(scope, path, "age", ?i32, nullable)`），否则 ZLS 显示 `Col(either type)`；列的类别（文本 / 数字 / 其他）在生成时选好；
+比较方法在各类型上直接定义（别名在链式表达式上会被 ZLS 丢掉）。全部规律和 ZLS 上发现的问题见
 [parity.md](parity.md) 第 15、16 节。
 
 ### 0.2 select 的规则和报错
@@ -84,17 +94,21 @@ UserCard.id is []const u8 but the value is i64
 UserCard.posts gets a toList(...); declare it as []const SomeView
 UserCard.company is CompanyCard but company_id may be NULL; declare it as ?CompanyCard
 select field 'title': title must be in groupBy(...) or inside an aggregate
-sum() needs a numeric column
+no field or member function named 'sum' in 'chain.Text(…"title"…)'      // 文本列没有 sum
+merge: column 'city' is not in values(...)
+the ON condition of join 'j' navigates from 'j', which is not joined yet; compare foreign keys instead
 ```
 
-全部 19 个用例在 `prototypes/orm-dsl/compile_errors.zig`（还有比较的类型、列当条件、元素用在 any 外面、写入的列名和类型、更新里用导航等）。
+全部 30 个用例在 `prototypes/orm-dsl/compile_errors.zig`（还有比较的类型、列当条件、元素用在 any 外面、写入的列名和类型、更新里用导航、
+join 的别名和 ON、left join 的可空、upsert 的列、窗口放进 groupBy 等）。
 
 结果类型是普通结构体，可以直接当 HTTP 接口的响应类型（`std.json` 序列化），多处复用。easy-query-ts 的视图（`defineView`）在这里就是
 「结果类型 + 一个返回映射的函数」。
 
 ### 0.3 实现和已经验证的
 
-- 引用由 `refgen.zig`（约 60 行）生成：它 `@import` 实体模块，给每个实体写一个普通的泛型结构体（示例实体的生成结果见 `refs.zig`），
+- 引用由 `refgen.zig`（约 90 行，`zig build gen-refs`）生成：它 `@import` 实体模块，给每个实体写一个普通的泛型结构体（示例实体的生成结果见 `refs.zig`，
+  进仓库，`zig build test` 核对它和实体对得上），
   列是零大小的字段，导航是方法。和 easy-query Java 版用 APT 生成代理类一个思路，列比 Java 的 `u.name()` 少一对括号。
   方法的返回类型用到才分析：层数不限（`refs.comment.post().user().company().city` 走四层），只展开用到的路径。
 - 引用的路径在类型里，条件的结构编译期已知，降到 `orm.zig` 的 IR（和第一版同一套，同一条查询得到的 SQL 逐字相同）。
@@ -117,14 +131,17 @@ sum() needs a numeric column
 
 后来补上的（都有单元测试、补全探针和报错用例）：`groupBy` / `having` 和聚合（结果类型按聚合算：count i64、sum / avg / max / min 可空）、
 一对多上的 `sum` / `avg` / `max` / `min` 子查询、`first` / `count` / `exists` / `toPage`、`offset`、结果里的嵌套对象（`company: ?CompanyCard`，按同名的多对一取）、
-软删除（`pub const soft_delete`：根表 WHERE、JOIN 的 ON、子查询、对象树的第二条查询都加，`withDeleted()` 关掉）。
+软删除（`pub const soft_delete`：根表 WHERE、JOIN 的 ON、子查询、对象树的第二条查询都加，`withDeleted()` 关掉）、
+显式 join（`refs.post.as("p")` + `innerJoin` / `leftJoin`，left join 的列在结果里必须可空）、多对多（`orm.manyToMany`，写法同一对多）、
+按列类型的函数库（文本 / 数字 / 其他三个方法集）、`between` / `notIn` / `endsWith` / `contains`、窗口函数（`rowNumber().over(…)`、聚合 `.over(…)`）、
+upsert（`onConflict(.{列}).ignore()` / `merge(.{列})`）。测试里的每句 SQL 都拿 PG 17 容器 PREPARE 过（`zig build test-sql`）。
 
-还没做的逐项列在 [parity.md](parity.md)（显式 join、窗口函数、每父项 `limit`、函数库、`caseWhen`、upsert、多对多……），
+还没做的逐项列在 [parity.md](parity.md)（每父项 `limit`、派生表 / CTE、`caseWhen`、主键声明、租户、MySQL 方言……），
 每项都写了打算的写法；都是在同一个框架里加类型和 IR 节点，没有新的未知数。
 
 用户 2026-12-03 定：
 
-1. **生成的引用进仓库**（放在实体旁边），实体变了重生成，测试里检查和实体对得上。ZLS 和人都能直接看到生成的代码。
+1. **生成的引用进仓库**（放在实体旁边），实体变了 `zig build gen-refs`，`zig build test` 里检查和实体对得上。ZLS 和人都能直接看到生成的代码。
 2. **只留链式写法**，第一版（第 2 节）的代码已删。原生 SQL 片段以后用 `chain.sql(…)` 补（同 easy-query-ts 的 sql 标签模板）。
 
 ## 1. 已经验证的
