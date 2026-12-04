@@ -78,6 +78,23 @@ fn shortName(comptime T: type) []const u8 {
     return full[(std.mem.findScalarLast(u8, full, '.') orelse return full) + 1 ..];
 }
 
+/// 列是字段；值对象是一个嵌套的结构体（`s.address.geo.lat`），里面的列名是 `address__geo__lat`
+fn columns(w: *std.Io.Writer, comptime name: []const u8, comptime T: type, comptime pre: []const u8, comptime indent: []const u8) !void {
+    inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |f, FT| {
+        if (comptime orm.isEmbedded(T, f)) {
+            try w.print("{s}/// 值对象\n{s}{s}: struct {{\n", .{ indent, indent, f });
+            try columns(w, name, FT, pre ++ f ++ "__", indent ++ "    ");
+            try w.print("{s}}} = .{{}},\n", .{indent});
+        } else {
+            // 内置类型（i64、?i32、[]const u8）直接写名字：ZLS 显示得出；自定义类型用 @FieldType / orm.ColumnType 取
+            const tn = @typeName(FT);
+            const type_text = if (comptime std.mem.findScalar(u8, tn, '.') == null) tn else if (pre.len == 0) "@FieldType(schema." ++ name ++ ", \"" ++ f ++ "\")" else "orm.ColumnType(schema." ++ name ++ ", \"" ++ pre ++ f ++ "\")";
+            // 列的类别在这里选好（文本 / 数字 / 其他），补全里只出现这类的方法
+            try w.print("{s}{s}: chain.{s}(scope, path, \"{s}\", {s}, nullable) = .{{}},\n", .{ indent, f, comptime category(FT), pre ++ f, type_text });
+        }
+    }
+}
+
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
     try w.print("\n/// 根上的 {s} 引用\npub const {s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
     // 实体上的规则用的引用（规划器按表出现的地方写出别名）：「这张表本身」（data_scope、关系的目标表）、
@@ -88,12 +105,13 @@ fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void 
     try w.print("        pub const Entity = schema.{s};\n", .{name});
     try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{s}.as(\"x\"), .{{…}})`\n", .{comptime snake(name)});
     try w.print("        pub fn as(_: @This(), comptime alias: []const u8) {s}(alias, \"\", false) {{\n            return .{{}};\n        }}\n", .{name});
-    inline for (@typeInfo(E).@"struct".field_names, @typeInfo(E).@"struct".field_types) |f, T| {
-        // 内置类型（i64、?i32、[]const u8）直接写名字：ZLS 显示得出；自定义类型用 @FieldType 取
-        const tn = @typeName(T);
-        const type_text = if (comptime std.mem.findScalar(u8, tn, '.') == null) tn else "@FieldType(schema." ++ name ++ ", \"" ++ f ++ "\")";
-        // 列的类别在这里选好（文本 / 数字 / 其他），补全里只出现这类的方法
-        try w.print("        {s}: chain.{s}(scope, path, \"{s}\", {s}, nullable) = .{{}},\n", .{ f, comptime category(T), f, type_text });
+    try columns(w, name, E, "", "        ");
+    // 计算属性：同名的方法，返回实体上那个函数给的表达式
+    if (@hasDecl(E, "computed")) {
+        _ = orm.tableOf(E); // 名字和列、导航重名时在这里报错
+        inline for (@typeInfo(E.computed).@"struct".decl_names) |cn| {
+            try w.print("        /// 计算属性\n        pub fn {s}(self: @This()) @TypeOf(schema.{s}.computed.{s}(self)) {{\n            return schema.{s}.computed.{s}(self);\n        }}\n", .{ cn, name, cn, name, cn });
+        }
     }
     if (@hasDecl(E, "relations")) {
         inline for (@typeInfo(@TypeOf(E.relations)).@"struct".field_names) |rn| {

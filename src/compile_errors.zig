@@ -698,6 +698,121 @@ test {
     sink(chain.from(@import("port/fixture.zig").SecretUser).where(.{su.phone.gt("1")}));
 }
 
+// case: 主键放进了值对象（移植自 easy-query-ts test/test/embed.test.ts:159）
+// error: the primary key column cannot be inside an embedded value object
+test {
+    const Key = struct { id: i64 };
+    const Bad = struct {
+        key: Key,
+        name: []const u8,
+        pub const table = "t_bad";
+        pub const primary_key = .key;
+        pub const embedded = .{ .key = .{} };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: 值对象的一项给了不是结构体的值
+// error: is an embedded value object; give a struct with some of its fields
+test {
+    sinkWrite(chain.update(@import("port/fixture.zig").Shop).set(.{ .address = "hz" }).all());
+}
+
+// case: 值对象里没有这个字段
+// error: has no field 'town'
+test {
+    sinkWrite(chain.update(@import("port/fixture.zig").Shop).set(.{ .address = .{ .town = "x" } }).all());
+}
+
+// case: 不存在的子类型（移植自 easy-query-ts test/test/union.test.ts:92）
+// error: has no member named 'cash'
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(@import("port/fixture.zig").Payment).variant(.cash).toList(&db, std.heap.page_allocator) catch {};
+}
+
+// case: 子类型里写了别的子类型的列（移植自 easy-query-ts test/test/union.test.ts:70）
+// error: no field named 'card_no'
+test {
+    const F = @import("port/fixture.zig");
+    _ = orm.fromVariant(F.Payment, .{ .wechat = .{ .amount = undefined, .open_id = "x", .card_no = "1" } });
+}
+
+// case: 子类型的列不是每种都有，却不可空
+// error: is not in every variant, so it must be nullable
+test {
+    const Kind = enum { a, b };
+    const Row = union(Kind) { a: struct { id: i64, x: i64 }, b: struct { id: i64 } };
+    const Bad = struct {
+        id: i64,
+        kind: Kind,
+        x: i64,
+        pub const table = "t_bad";
+        pub const variants = orm.variants(.kind, Row);
+    };
+    _ = orm.fromVariant(Bad, .{ .b = .{ .id = 1 } });
+}
+
+// case: 计算属性和列重名（移植自 easy-query-ts test/test/computed.test.ts:60）
+// error: has the same name as a column
+test {
+    const Bad = struct {
+        id: i64,
+        name: []const u8,
+        pub const table = "t_bad";
+        pub const computed = struct {
+            pub fn name(x: anytype) @TypeOf(x.id) {
+                return x.id;
+            }
+        };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: 计算属性和导航重名（移植自 easy-query-ts test/test/computed.test.ts:60）
+// error: has the same name as a navigation
+test {
+    const Bad = struct {
+        id: i64,
+        pub const table = "t_bad";
+        pub const relations = .{ .posts = orm.many(s.Post, .id, .user_id) };
+        pub const computed = struct {
+            pub fn posts(x: anytype) @TypeOf(x.id) {
+                return x.id;
+            }
+        };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: 品牌对不上：OrderId 当 CustomerId 用（移植自 easy-query-ts test/test/brand.check.ts）
+// error: is not comparable with port.fixture.OrderId
+test {
+    const F = @import("port/fixture.zig");
+    const oid: F.OrderId = @enumFromInt(1);
+    sink(chain.from(F.BOrder).where(.{@import("port/refs.zig").b_order.customer_id.eq(oid)}));
+}
+
+// case: 没品牌的数字当带品牌的键用（移植自 easy-query-ts test/test/brand.check.ts）
+// error: is not comparable with
+test {
+    const F = @import("port/fixture.zig");
+    sink(chain.from(F.BOrder).where(.{@import("port/refs.zig").b_order.customer_id.eq(@as(i64, 1))}));
+}
+
+// case: 关系两端的品牌对不上（移植自 easy-query-ts test/test/brand.check.ts）
+// error: branded keys must match
+test {
+    const F = @import("port/fixture.zig");
+    const Bad = struct {
+        id: F.OrderId,
+        seller_id: i64,
+        pub const table = "t_border";
+        pub const relations = .{ .seller = orm.one(F.BCustomer, .seller_id, .id) };
+    };
+    sink(chain.from(Bad));
+}
+
 // case: sql_convert 的模板里没有 {}
 // error: the template needs one {} for the column
 test {

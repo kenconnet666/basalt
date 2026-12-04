@@ -58,10 +58,10 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 列类型扩展（decimal、日期时间、枚举） | `col.decimal()`、`col.datetime()`、`col.enum()` 和各扩展包 | `orm.Decimal(12, 2)`（i128 定点，PG numeric，用文字传不丢精度）、`orm.DateTime`（UTC 微秒，timestamptz）、`orm.Date`；枚举直接用 Zig 的 enum（存标签名） | ✅ | 类型自己声明编解码（`toSql` / `fromSql` / `column_type`，见 orm/types.zig），用户的类型走同一条路；小数列是数字列（sum 的结果是它自己，算术精确），时间列有比较、区间、max / min、日期函数。另有 `orm.LocalDateTime`（timestamp，不换算时区）、`orm.Time`（time）、`orm.Bytes`（bytea）。时刻只有 UTC，不做带时区名的 ZonedDateTime（自己定的） |
 | uuid、数组列 | `col.uuid()`、`col.array()` | `orm.Uuid`（条件里可以和文字比，`Uuid.v7(io)`）、`orm.Array(T)`（字段 `items`，元素是任意列类型、可以可空） | ✅ | 数组写成 PG 的数组字面量、按二进制数组读；引用上 `has` / `hasAll` / `hasAny` / `arrayLength`（`= ANY`、`@>`、`&&`、`cardinality`）。只做 PG |
 | JSON 列 | `col.json<T>()` | 字段类型是结构体、切片或数组（没有自己的 toSql）就是 JSON 列 | ✅ | 用 typed.zig 按类型严格编解码，PG jsonb。不用原来打算的 `pub const json` 声明：类型已经说清楚了（自己定的，docs/tests.md 第 2 节）。JSON 路径取值见第 4 节 |
-| 值对象 | `embed({ city: … })` | 字段是结构体 + `pub const embedded = .{.address};`，列名 `address_city`；引用上是 `u.address().city` | 📐 | |
-| 多态实体 | `entity.union('kind', {…})` | 行类型是 Zig 的带标签联合 | 📐 | Zig 比 TS 更合适：switch 穷尽检查 |
-| 带品牌的主键 | `.brand<'UserId'>()` | `const UserId = enum(i64) { _ };` 当列类型 | 📐 | 非穷尽枚举就是新类型，关系两端类型对不上编译报错 |
-| 计算属性（库里算） | `computed: (u) => …` | 实体声明 `pub fn full_name(u: anytype) …`，生成的引用上就是方法 `u.full_name()` | 📐 | 能补全 |
+| 值对象 | `embed({ city: … })` | 字段是结构体 + `pub const embedded = .{ .address = .{} };`（`.prefix` 换前缀，可以再嵌一层），列名 `address_city`；引用上是 `s.address.city` | ✅ | 读出是嵌套的结构体；写入可以只给几项、给 null 是每列写 NULL；表格请求的键是 `address.city`；returning、save 照常 |
+| 多态实体 | `entity.union('kind', {…})` | 表是普通结构体，收窄的行是自己写的 `union(enum)`：`pub const variants = orm.variants(.kind, PaymentRow);` | ✅ | `toVariants` 读成联合（switch 穷尽检查）、`variant(.card)` 只要一种、`orm.fromVariant` 插入；子类型和列对不上是编译错误 |
+| 计算属性 | `defineComputed(schema, 'User', {…})` | 实体上 `pub const computed = struct { pub fn label(u: anytype) @TypeOf(…) {…} };`，引用上是 `u.label()` | ✅ | where / orderBy / select / table() 里像一列一样用；和列、导航重名是编译错误 |
+| 带品牌的主键 | `.brand<'UserId'>()` | `const UserId = enum(i64) { _ };` 当列类型 | ✅ | 非穷尽枚举就是新类型，库里是整数（一列的主键照样自增）；条件里品牌不对、没品牌的数字、关系两端类型对不上都是编译错误。品牌值不参与算术（要算先 `@intFromEnum`） |
 | 校验器（Standard Schema） | `~standard` | — | ➖ | Zig 里没有对应的生态；表单校验放在 HTTP 层 |
 
 ## 3. 关系与导航

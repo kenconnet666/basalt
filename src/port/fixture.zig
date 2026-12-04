@@ -57,6 +57,21 @@ pub const User = struct {
         .rich_posts = orm.many(Post, .id, .user_id).with(.{ .where = .{refs.post_self.amount.gt("100")} }),
         .acme = orm.one(Company, .company_id, .id).with(.{ .where = .{refs.company_self.name.eq("acme")} }),
     };
+    // computed.test.ts：计算属性（生成的引用上是 u.label() 这样的方法）
+    pub const computed = struct {
+        pub fn label(u: anytype) @TypeOf(chain.text("{}#{}", .{ u.name, u.id })) {
+            return chain.text("{}#{}", .{ u.name, u.id });
+        }
+        pub fn stage(u: anytype) @TypeOf(chain.caseWhen(.{ .{ u.age.ge(18), "成年" }, .{ u.age.isNull(), "未知" } }, "未成年")) {
+            return chain.caseWhen(.{ .{ u.age.ge(18), "成年" }, .{ u.age.isNull(), "未知" } }, "未成年");
+        }
+        pub fn post_count(u: anytype) @TypeOf(u.posts().count()) {
+            return u.posts().count();
+        }
+        pub fn company_name(u: anytype) @TypeOf(u.company().name) {
+            return u.company().name;
+        }
+    };
 };
 
 pub const Amount = orm.Decimal(12, 2);
@@ -699,6 +714,95 @@ pub const Contact = struct {
         .read = "convert_from(decode({}, 'hex'), 'UTF8')",
         .write = "upper(encode(convert_to({}, 'UTF8'), 'hex'))",
     } };
+};
+
+/// embed.test.ts：值对象（几列合成一个嵌套的结构体），里面再嵌一层（换了前缀）、改了列名的
+pub const Shop = struct {
+    id: i32,
+    name: []const u8,
+    address: Address,
+    contact: ShopContact,
+
+    pub const table = "t_shop";
+    pub const embedded = .{ .address = .{}, .contact = .{} };
+    pub const relations = .{
+        .orders = orm.many(ShopOrder, .id, .shop_id),
+    };
+};
+
+pub const Address = struct {
+    province: []const u8,
+    city: []const u8,
+    street: ?[]const u8 = null,
+    geo: Geo,
+
+    pub const embedded = .{ .geo = .{ .prefix = "geo_" } };
+};
+
+pub const Geo = struct { lat: f64, lng: f64 };
+
+/// 里面全都可空；子列改了名（tel）
+pub const ShopContact = struct {
+    phone: ?[]const u8 = null,
+
+    pub const column_names = .{ .phone = "tel" };
+};
+
+pub const ShopOrder = struct {
+    id: i32,
+    shop_id: i32,
+
+    pub const table = "t_shop_order";
+    pub const relations = .{
+        .shop = orm.one(Shop, .shop_id, .id),
+    };
+};
+
+/// brand.check.ts：带品牌的主键、外键（非穷尽的枚举就是新类型，库里是整数）
+pub const CustomerId = enum(i64) { _ };
+pub const OrderId = enum(i64) { _ };
+
+pub const BCustomer = struct {
+    id: CustomerId,
+    name: []const u8,
+
+    pub const table = "t_bcustomer";
+    pub const relations = .{
+        .orders = orm.many(BOrder, .id, .customer_id),
+    };
+};
+
+pub const BOrder = struct {
+    id: OrderId,
+    customer_id: CustomerId,
+    /// 没打品牌的列
+    seller_id: i64,
+
+    pub const table = "t_border";
+    pub const relations = .{
+        .customer = orm.one(BCustomer, .customer_id, .id),
+    };
+};
+
+/// union.test.ts：多态实体（一张表存银行卡、微信两种付款，判别列 kind）
+pub const PayKind = enum { card, wechat };
+
+pub const Payment = struct {
+    id: i32,
+    amount: Amount,
+    kind: PayKind,
+    card_no: ?[]const u8,
+    holder: ?[]const u8,
+    open_id: ?[]const u8,
+
+    pub const table = "t_payment";
+    pub const variants = orm.variants(.kind, PaymentRow);
+};
+
+/// 按判别列收窄的行：每种子类型用到的列，在这种里不可空的写非可空（id 给默认值：插入时不写自增列）
+pub const PaymentRow = union(PayKind) {
+    card: struct { id: i32 = 0, amount: Amount, card_no: []const u8, holder: ?[]const u8 },
+    wechat: struct { id: i32 = 0, amount: Amount, open_id: []const u8 },
 };
 
 // ───────── 实库环境 ─────────

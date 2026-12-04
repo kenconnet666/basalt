@@ -2198,10 +2198,10 @@ fn noWindow(p: *Planner, items: []const Expr, where: []const u8) Error!void {
 /// 正式的建表 / 迁移等索引声明做了再说（docs/parity.md 第 13 节）。
 pub fn createTable(comptime E: type, comptime d: Dialect) []const u8 {
     return comptime blk: {
-        const info = @typeInfo(E).@"struct";
         const pk = orm.primaryKey(E);
         var s: []const u8 = "CREATE TABLE " ++ E.table ++ " (";
-        for (info.field_names, info.field_types, 0..) |f, T, i| {
+        for (orm.columnFields(E), 0..) |f, i| {
+            const T = orm.ColumnType(E, f);
             s = s ++ (if (i > 0) ", " else "") ++ orm.columnName(E, f) ++ " " ++ orm.types.columnType(orm.Unwrap(T), @tagName(d));
             if (@hasDecl(E, "db_defaults") and @hasField(@TypeOf(E.db_defaults), f)) s = s ++ " DEFAULT " ++ @field(E.db_defaults, f);
             if (orm.isGenerated(E, f)) s = s ++ switch (d) {

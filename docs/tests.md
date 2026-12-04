@@ -25,7 +25,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | P2 | 查询补全 | 42 | 42 | 根查询聚合、distinct / distinctOn、countDistinct、CASE、matches / ILIKE、NULL 安全相等、dateTrunc、joining、lag / lead / firstValue…、ROLLUP / CUBE、NOWAIT / SKIP LOCKED、firstOrThrow / single、explain、toTree、include、视图、原生 SQL 片段、函数库（字符串 / 数学 / 日期 / cast / greatest）、Pg.* 函数、whereKey(s) |
 | P3 | 关系、连接、子查询、拦截器开关 | 41 | 41 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
 | P4 | 写入 | 39 | 39 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
-| P5 | 列类型 | 44 | 35 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
+| P5 | 列类型 | 44 | 44 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
 | P6 | 运行时 | 28 | 0 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 0 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
 | P8 | 其余 | 11 | 0 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
@@ -144,7 +144,6 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 
 ### P5 里新定的写法（自己定的）
 
-做完了列类型部分（35 个）；值对象（embed）、多态实体、计算属性的 9 个接着做。
 
 - **新的列类型**都走「类型自己声明编解码」：`orm.LocalDateTime`（PG `timestamp`，墙上的时间，日期函数不换算时区）、`orm.Time`（`time`）、
   `orm.Bytes`（`bytea`）、`orm.Uuid`（`uuid`，条件里可以和文字比，`Uuid.v7(io)` 按时间有序、同一毫秒里也严格递增）。
@@ -164,7 +163,20 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
   RETURNING 套 read（PG 写得了表达式，原版在这里报错）。
 - **pg 专属**：`chain.pg.jsonb(x)` 加 `contains` / `pathExists` / `pathMatch`，`chain.pg.array(任意数组表达式)` 的 `hasAll(.{…})` / `hasAny` / `length`，
   `chain.pg.fulltext(列)` 的 `matches(q)` / `rank(q)`（`simple` 配置）。
-- typed.zig 写 JSON 时，指向 u8 数组的指针（字符串字面量）写成字符串：JSON 的部分修改里常写 `.theme = "dark"`。## 3. 状态
+- typed.zig 写 JSON 时，指向 u8 数组的指针（字符串字面量）写成字符串：JSON 的部分修改里常写 `.theme = "dark"`。
+- **值对象**：实体上的结构体字段加 `pub const embedded = .{ .address = .{} }`（结构体里可以再声明 embedded、column_names；
+  `.prefix` 换掉默认的「外层前缀 + 字段名 + _」）。元数据和生成的引用里展开成 `address__city`（列名 `address_city`），
+  引用上是嵌套的结构体 `s.address.geo.lat`；结果照嵌套对象的规则拼回结构体（整行、导航到的整行、`.where = s.address` 都是）。
+  写入时值对象可以只给几项（再嵌一层也行），给 null 是它的每一列写 NULL（都要可空）；表格请求、sortBy 的键是 `address.city`
+  （顺带：嵌套对象的列也能按 `company.name` 筛选排序）。主键不许放进值对象。
+- **多态实体**：表还是普通的结构体（共有的列、判别列、各子类型的列），按判别列收窄的行是自己写的 `union(判别列的枚举)`，
+  `pub const variants = orm.variants(.kind, PaymentRow)`。不用 `@Union` 从声明里造联合：自己写的类型 ZLS 补全得出。
+  `toVariants` 读成联合，`variant(.card)` 加条件、结果是这种子类型的行（要的列是 NULL 时 error.InvalidVariant），
+  插入用 `orm.fromVariant(E, 行)` 得到整行；子类型和表的列对不上、不是每种都有的列不可空，都是编译错误。
+- **带品牌的键**：非穷尽的枚举 `const CustomerId = enum(i64) { _ };` 当列类型，库里存整数；关系两端有一边带品牌时类型要一样
+  （brand.check.ts 的负例写在 compile_errors.zig，正例在库上跑一遍）。
+- **计算属性**：实体上 `pub const computed = struct { pub fn label(u: anytype) @TypeOf(表达式) { return 表达式; } }`，
+  refgen 在引用上生成同名的方法（`u.label()`），结果的类别和类型来自表达式；名字和列、导航重名是编译错误。## 3. 状态
 
 | 标记 | 意思 |
 |---|---|
@@ -427,8 +439,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 22 | sqlite: computed properties | where、orderBy、select、include、table() 里都能用，类型自动推出 | P5 | 📐 |  |
-| 60 | sqlite: computed properties | 名字不能与列、导航重名 | P5 | 📐 |  |
+| 22 | sqlite: computed properties | where、orderBy、select、include、table() 里都能用，类型自动推出 | P5 | ✅ | variants.zig（include 写成 select） |
+| 60 | sqlite: computed properties | 名字不能与列、导航重名 | P5 | ✅ | compile_errors.zig |
 
 ### test/test/crypto.test.ts
 
@@ -444,11 +456,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 62 | sqlite: embed (value objects) | 库里是普通的列，列名是"属性名_子属性名" | P5 | 📐 |  |
-| 72 | sqlite: embed (value objects) | 读出来是嵌套对象；查询里 s.address.city 是一列 | P5 | 📐 |  |
-| 102 | sqlite: embed (value objects) | 更新时值对象可以只给其中几项；entity(row) 整行更新 | P5 | 📐 |  |
-| 132 | sqlite: embed (value objects) | returning、列表请求的筛选排序认值对象的路径；save 照常 | P5 | 📐 |  |
-| 159 | sqlite: embed (value objects) | 主键不能放进值对象；整行带值对象时不能当派生表 | P5 | 📐 |  |
+| 62 | sqlite: embed (value objects) | 库里是普通的列，列名是"属性名_子属性名" | P5 | ✅ | embed.zig |
+| 72 | sqlite: embed (value objects) | 读出来是嵌套对象；查询里 s.address.city 是一列 | P5 | ✅ | embed.zig |
+| 102 | sqlite: embed (value objects) | 更新时值对象可以只给其中几项；entity(row) 整行更新 | P5 | ✅ | embed.zig |
+| 132 | sqlite: embed (value objects) | returning、列表请求的筛选排序认值对象的路径；save 照常 | P5 | ✅ | embed.zig |
+| 159 | sqlite: embed (value objects) | 主键不能放进值对象；整行带值对象时不能当派生表 | P5 | ✅ | compile_errors.zig（派生表那一半没做） |
 
 ### test/test/fill.test.ts
 
@@ -771,8 +783,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 56 | 多态实体 | 建表：判别列与各子类型的列（表里都可空） | P5 | 📐 |  |
-| 63 | 多态实体 | 插入先选子类型；读出的行按判别列收窄 | P5 | 📐 |  |
+| 56 | 多态实体 | 建表：判别列与各子类型的列（表里都可空） | P5 | ✅ | variants.zig |
+| 63 | 多态实体 | 插入先选子类型；读出的行按判别列收窄 | P5 | ✅ | variants.zig、compile_errors.zig |
 | 95 | 多态实体 | 校验器按子类型检查 | 不适合：Standard Schema | ➖ |  |
 
 ### test/test/uuid.test.ts

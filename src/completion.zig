@@ -51,6 +51,22 @@ fn columnTypeProbes(a: port.Article, e: port.Ext) void {
     _ = chain.pg.fulltext(port_refs.post.title). // complete-exact: x, matches, rank
 }
 
+/// P5：值对象、多态实体、计算属性
+fn modelProbes(shop: port.Shop, cards: []const port.PaymentRow) void {
+    _ = port_refs.shop.address. // complete-exact: province, city, street, geo
+    _ = port_refs.shop.address.geo. // complete-exact: lat, lng
+    _ = port_refs.shop.address.city. // complete: eq, like, asc
+    _ = shop.address. // complete: province, city, street, geo
+    _ = chain.from(port.Payment). // complete: toVariants, variant
+    _ = chain.from(port.Payment).variant(.card). // complete-exact: q, toList, first, count
+    _ = cards[0].card. // complete: amount, card_no, holder
+    _ = orm. // complete: variants, fromVariant, toVariant, VariantRow
+    _ = port_refs.user. // complete: label, stage, post_count, company_name
+    _ = port_refs.user.label(). // complete: eq, like, asc
+    _ = port_refs.user.post_count(). // complete: eq, gt, plus
+    _ = port_refs.b_order.customer_id. // complete: eq, in, isNull
+}
+
 /// P2 加的写法：函数、CASE、窗口、聚合、查询的形态
 fn queryProbes() void {
     const u = refs.user;

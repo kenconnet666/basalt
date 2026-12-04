@@ -56,6 +56,22 @@ pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime null
         company_id: chain.NumCol(scope, path, "company_id", ?i64, nullable) = .{},
         attrs: chain.JsonCol(scope, path, "attrs", @FieldType(schema.User, "attrs"), nullable) = .{},
         created_at: chain.TimeCol(scope, path, "created_at", @FieldType(schema.User, "created_at"), nullable) = .{},
+        /// 计算属性
+        pub fn label(self: @This()) @TypeOf(schema.User.computed.label(self)) {
+            return schema.User.computed.label(self);
+        }
+        /// 计算属性
+        pub fn stage(self: @This()) @TypeOf(schema.User.computed.stage(self)) {
+            return schema.User.computed.stage(self);
+        }
+        /// 计算属性
+        pub fn post_count(self: @This()) @TypeOf(schema.User.computed.post_count(self)) {
+            return schema.User.computed.post_count(self);
+        }
+        /// 计算属性
+        pub fn company_name(self: @This()) @TypeOf(schema.User.computed.company_name(self)) {
+            return schema.User.computed.company_name(self);
+        }
         /// 多对一 → Company
         pub fn company(_: @This()) Company(scope, orm.joinPath(path, "company"), true) {
             return .{};
@@ -1145,5 +1161,141 @@ pub fn Contact(comptime scope: []const u8, comptime path: []const u8, comptime n
         id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
         name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
         phone: chain.TextCol(scope, path, "phone", []const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 Shop 引用
+pub const shop: Shop("", "", false) = .{};
+/// Shop 自己这张表：data_scope、关系的条件里指目标表
+pub const shop_self: Shop(chain.self_scope, "", false) = .{};
+/// 声明关系的 Shop：manyOn / oneOn 的条件里用
+pub const shop_owner: Shop(chain.owner_scope, "", false) = .{};
+
+/// Shop（t_shop）
+pub fn Shop(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Shop;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.shop.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Shop(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 值对象
+        address: struct {
+            province: chain.TextCol(scope, path, "address__province", []const u8, nullable) = .{},
+            city: chain.TextCol(scope, path, "address__city", []const u8, nullable) = .{},
+            street: chain.TextCol(scope, path, "address__street", ?[]const u8, nullable) = .{},
+            /// 值对象
+            geo: struct {
+                lat: chain.NumCol(scope, path, "address__geo__lat", f64, nullable) = .{},
+                lng: chain.NumCol(scope, path, "address__geo__lng", f64, nullable) = .{},
+            } = .{},
+        } = .{},
+        /// 值对象
+        contact: struct {
+            phone: chain.TextCol(scope, path, "contact__phone", ?[]const u8, nullable) = .{},
+        } = .{},
+        /// 一对多 → ShopOrder
+        pub fn orders(_: @This()) chain.ManyOf(schema.Shop, schema.ShopOrder, scope, path, "orders", ShopOrder(chain.innerScope(scope, path, "orders"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 ShopOrder 引用
+pub const shop_order: ShopOrder("", "", false) = .{};
+/// ShopOrder 自己这张表：data_scope、关系的条件里指目标表
+pub const shop_order_self: ShopOrder(chain.self_scope, "", false) = .{};
+/// 声明关系的 ShopOrder：manyOn / oneOn 的条件里用
+pub const shop_order_owner: ShopOrder(chain.owner_scope, "", false) = .{};
+
+/// ShopOrder（t_shop_order）
+pub fn ShopOrder(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.ShopOrder;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.shop_order.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) ShopOrder(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        shop_id: chain.NumCol(scope, path, "shop_id", i32, nullable) = .{},
+        /// 多对一 → Shop
+        pub fn shop(_: @This()) Shop(scope, orm.joinPath(path, "shop"), nullable) {
+            return .{};
+        }
+    };
+}
+
+/// 根上的 BCustomer 引用
+pub const b_customer: BCustomer("", "", false) = .{};
+/// BCustomer 自己这张表：data_scope、关系的条件里指目标表
+pub const b_customer_self: BCustomer(chain.self_scope, "", false) = .{};
+/// 声明关系的 BCustomer：manyOn / oneOn 的条件里用
+pub const b_customer_owner: BCustomer(chain.owner_scope, "", false) = .{};
+
+/// BCustomer（t_bcustomer）
+pub fn BCustomer(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.BCustomer;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.b_customer.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) BCustomer(alias, "", false) {
+            return .{};
+        }
+        id: chain.Col(scope, path, "id", @FieldType(schema.BCustomer, "id"), nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 一对多 → BOrder
+        pub fn orders(_: @This()) chain.ManyOf(schema.BCustomer, schema.BOrder, scope, path, "orders", BOrder(chain.innerScope(scope, path, "orders"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 BOrder 引用
+pub const b_order: BOrder("", "", false) = .{};
+/// BOrder 自己这张表：data_scope、关系的条件里指目标表
+pub const b_order_self: BOrder(chain.self_scope, "", false) = .{};
+/// 声明关系的 BOrder：manyOn / oneOn 的条件里用
+pub const b_order_owner: BOrder(chain.owner_scope, "", false) = .{};
+
+/// BOrder（t_border）
+pub fn BOrder(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.BOrder;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.b_order.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) BOrder(alias, "", false) {
+            return .{};
+        }
+        id: chain.Col(scope, path, "id", @FieldType(schema.BOrder, "id"), nullable) = .{},
+        customer_id: chain.Col(scope, path, "customer_id", @FieldType(schema.BOrder, "customer_id"), nullable) = .{},
+        seller_id: chain.NumCol(scope, path, "seller_id", i64, nullable) = .{},
+        /// 多对一 → BCustomer
+        pub fn customer(_: @This()) BCustomer(scope, orm.joinPath(path, "customer"), nullable) {
+            return .{};
+        }
+    };
+}
+
+/// 根上的 Payment 引用
+pub const payment: Payment("", "", false) = .{};
+/// Payment 自己这张表：data_scope、关系的条件里指目标表
+pub const payment_self: Payment(chain.self_scope, "", false) = .{};
+/// 声明关系的 Payment：manyOn / oneOn 的条件里用
+pub const payment_owner: Payment(chain.owner_scope, "", false) = .{};
+
+/// Payment（t_payment）
+pub fn Payment(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Payment;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.payment.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Payment(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        amount: chain.NumCol(scope, path, "amount", @FieldType(schema.Payment, "amount"), nullable) = .{},
+        kind: chain.Col(scope, path, "kind", @FieldType(schema.Payment, "kind"), nullable) = .{},
+        card_no: chain.TextCol(scope, path, "card_no", ?[]const u8, nullable) = .{},
+        holder: chain.TextCol(scope, path, "holder", ?[]const u8, nullable) = .{},
+        open_id: chain.TextCol(scope, path, "open_id", ?[]const u8, nullable) = .{},
     };
 }

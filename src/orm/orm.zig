@@ -181,10 +181,189 @@ pub fn relNullable(comptime E: type, comptime r: Relation) bool {
 pub const through_path = "^";
 
 /// 列名：默认就是字段名（Zig 字段本来就是 snake_case），`column_names` 里可以改。
+/// 值对象里的列写成 `address__city`（见 embedded），列名是前缀加子字段名。
 pub fn columnName(comptime E: type, comptime field: []const u8) []const u8 {
-    if (!@hasField(E, field)) @compileError(@typeName(E) ++ " has no column '" ++ field ++ "'");
-    if (@hasDecl(E, "column_names") and @hasField(@TypeOf(E.column_names), field)) return @field(E.column_names, field);
-    return field;
+    return embeddedColumn(E, field, "");
+}
+
+fn embeddedColumn(comptime T: type, comptime field: []const u8, comptime prefix: []const u8) []const u8 {
+    if (@hasField(T, field)) {
+        if (isEmbedded(T, field)) @compileError(@typeName(T) ++ "." ++ field ++ " is an embedded value object, not a column; use one of its fields");
+        if (@hasDecl(T, "column_names") and @hasField(@TypeOf(T.column_names), field)) return @field(T.column_names, field);
+        return prefix ++ field;
+    }
+    const i = std.mem.find(u8, field, "__") orelse @compileError(@typeName(T) ++ " has no column '" ++ field ++ "'");
+    const head = field[0..i];
+    if (!@hasField(T, head) or !isEmbedded(T, head)) @compileError(@typeName(T) ++ " has no column '" ++ field ++ "'");
+    return embeddedColumn(@FieldType(T, head), field[i + 2 ..], embedPrefix(T, head, prefix));
+}
+
+// ───────── 值对象（embedded） ─────────
+//
+// 实体上 `pub const embedded = .{ .address = .{}, .geo = .{ .prefix = "geo_" } };`：这些字段是结构体，它的每个字段是表里的一列
+// （默认列名 `address_city`，结构体里可以再声明 embedded 和 column_names）。元数据、生成的引用里展开成 `address__city`，
+// 结果里照嵌套对象的规则拼回结构体。
+
+/// 值对象的选项：prefix 换掉默认的「外层前缀 + 字段名 + _」
+pub const EmbedOpts = struct { prefix: ?[]const u8 = null };
+
+pub fn isEmbedded(comptime T: type, comptime f: []const u8) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "embedded") and @hasField(@TypeOf(T.embedded), f);
+}
+
+fn embedPrefix(comptime T: type, comptime f: []const u8, comptime outer: []const u8) []const u8 {
+    // 声明里的选项是匿名结构体（`.{}`、`.{ .prefix = "geo_" }`），逐项读
+    const o = @field(T.embedded, f);
+    for (@typeInfo(@TypeOf(o)).@"struct".field_names) |n| {
+        if (!@hasField(EmbedOpts, n)) @compileError(@typeName(T) ++ ".embedded." ++ f ++ ": unknown option '" ++ n ++ "' (prefix)");
+    }
+    return if (@hasField(@TypeOf(o), "prefix")) o.prefix else outer ++ f ++ "_";
+}
+
+/// 实体的列（字段名，值对象展开成 `address__city`）
+pub fn columnFields(comptime E: type) []const []const u8 {
+    comptime return flattenFields(E, "", true);
+}
+
+fn flattenFields(comptime T: type, comptime pre: []const u8, comptime top: bool) []const []const u8 {
+    var out: []const []const u8 = &.{};
+    if (@hasDecl(T, "embedded")) for (@typeInfo(@TypeOf(T.embedded)).@"struct".field_names) |f| {
+        if (!@hasField(T, f)) @compileError(@typeName(T) ++ ".embedded: no field '" ++ f ++ "'");
+        const S = @FieldType(T, f);
+        if (@typeInfo(S) != .@"struct" or types.isCustom(S)) @compileError(@typeName(T) ++ ".embedded: '" ++ f ++ "' must be a (non-optional) struct whose fields are the columns");
+        if (top and contains(primaryKey(T), f)) @compileError(@typeName(T) ++ ": the primary key column cannot be inside an embedded value object ('" ++ f ++ "')");
+        if (@hasDecl(S, "primary_key")) @compileError(@typeName(T) ++ ": the primary key column cannot be inside an embedded value object ('" ++ f ++ "')");
+    };
+    for (@typeInfo(T).@"struct".field_names) |f| {
+        if (isEmbedded(T, f)) out = out ++ flattenFields(@FieldType(T, f), pre ++ f ++ "__", false) else out = out ++ &[_][]const u8{pre ++ f};
+    }
+    return out;
+}
+
+/// 一列（可以是值对象里的 `address__city`）的 Zig 类型
+pub fn ColumnType(comptime T: type, comptime name: []const u8) type {
+    if (@hasField(T, name)) return @FieldType(T, name);
+    const i = std.mem.find(u8, name, "__") orelse @compileError(@typeName(T) ++ " has no column '" ++ name ++ "'");
+    const head = name[0..i];
+    if (!@hasField(T, head) or !isEmbedded(T, head)) @compileError(@typeName(T) ++ " has no column '" ++ name ++ "'");
+    return ColumnType(@FieldType(T, head), name[i + 2 ..]);
+}
+
+pub fn hasColumn(comptime T: type, comptime name: []const u8) bool {
+    if (@hasField(T, name)) return !isEmbedded(T, name);
+    const i = std.mem.find(u8, name, "__") orelse return false;
+    return @hasField(T, name[0..i]) and isEmbedded(T, name[0..i]) and hasColumn(@FieldType(T, name[0..i]), name[i + 2 ..]);
+}
+
+/// 按列的字段名取值：没有这个字段时按 `__` 拆开往值对象里走
+pub inline fn fieldAt(v: anytype, comptime name: []const u8) FieldAt(@TypeOf(v), name) {
+    if (comptime @hasField(Deref(@TypeOf(v)), name)) return @field(v, name);
+    const i = comptime std.mem.find(u8, name, "__").?;
+    return fieldAt(@field(v, name[0..i]), name[i + 2 ..]);
+}
+
+// ───────── 多态实体（variants） ─────────
+//
+// 一张表存几种子类型：实体还是普通的结构体（共有的列、判别列、各子类型的列，不是每种都有的要可空），
+// 再声明 `pub const variants = orm.variants(.kind, PaymentRow);`，PaymentRow 是自己写的 `union(PayKind) { card: Card, wechat: Wechat }`
+// （成员名是判别列的枚举成员，类型是这种子类型的行：用到的列、在这种里不可空的写非可空）。
+// 查询的 `toVariants` 按判别列收窄成联合，`variant(.card)` 只要一种；插入用 `orm.fromVariant(E, 行)` 得到整行。
+
+pub const VariantSpec = struct { tag: []const u8, Row: type };
+
+/// `pub const variants = orm.variants(.kind, PaymentRow);`
+pub fn variants(comptime tag: @EnumLiteral(), comptime Row: type) VariantSpec {
+    if (@typeInfo(Row) != .@"union" or @typeInfo(Row).@"union".tag_type == null) @compileError("orm.variants: give a union(enum) whose members are the variants' row types");
+    return .{ .tag = @tagName(tag), .Row = Row };
+}
+
+/// 按判别列收窄的行（实体上 variants 的联合）
+pub fn VariantRow(comptime E: type) type {
+    return variantsOf(E).Row;
+}
+
+/// 子类型的名字（variant(.card) 的参数）
+pub fn VariantTag(comptime E: type) type {
+    return @typeInfo(variantsOf(E).Row).@"union".tag_type.?;
+}
+
+fn variantsOf(comptime E: type) VariantSpec {
+    comptime {
+        if (!@hasDecl(E, "variants")) @compileError(@typeName(E) ++ " declares no variants; add `pub const variants = orm.variants(.kind, Row);`");
+        const v: VariantSpec = E.variants;
+        checkVariants(E, v);
+        return v;
+    }
+}
+
+fn checkVariants(comptime E: type, comptime v: VariantSpec) void {
+    const what = @typeName(E) ++ ".variants";
+    if (!@hasField(E, v.tag)) @compileError(what ++ ": no tag column '" ++ v.tag ++ "'");
+    const Tag = @FieldType(E, v.tag);
+    if (@typeInfo(Tag) != .@"enum") @compileError(what ++ ": the tag column '" ++ v.tag ++ "' must be a (non-null) enum");
+    const U = @typeInfo(v.Row).@"union";
+    for (U.field_names) |n| if (!@hasField(Tag, n)) @compileError(what ++ ": variant '" ++ n ++ "' is not a member of " ++ @typeName(Tag));
+    for (@typeInfo(Tag).@"enum".field_names) |n| if (!@hasField(v.Row, n)) @compileError(what ++ ": " ++ @typeName(v.Row) ++ " has no variant '" ++ n ++ "'");
+    for (U.field_names, U.field_types) |n, V| for (@typeInfo(V).@"struct".field_names) |f| {
+        if (std.mem.eql(u8, f, v.tag)) @compileError(what ++ ": variant '" ++ n ++ "' must not have the tag column '" ++ f ++ "' (the union's tag is it)");
+        if (!@hasField(E, f)) @compileError(what ++ ": variant '" ++ n ++ "' has field '" ++ f ++ "', which is not a column of " ++ @typeName(E));
+        const C = @FieldType(E, f);
+        const F = @FieldType(V, f);
+        if (C != F and !(@typeInfo(C) == .optional and @typeInfo(C).optional.child == F)) @compileError(what ++ ": variant '" ++ n ++ "'." ++ f ++ " is " ++ @typeName(F) ++ " but the column is " ++ @typeName(C));
+    };
+    // 不是每种子类型都有的列：别的子类型的行里是 NULL，要可空
+    for (@typeInfo(E).@"struct".field_names) |f| {
+        if (std.mem.eql(u8, f, v.tag)) continue;
+        const in_all = for (U.field_types) |V| {
+            if (!@hasField(V, f)) break false;
+        } else true;
+        if (!in_all and @typeInfo(@FieldType(E, f)) != .optional) @compileError(what ++ ": column '" ++ f ++ "' is not in every variant, so it must be nullable");
+    }
+}
+
+/// 一行 → 按判别列收窄的联合；这种子类型要的列是 NULL 时 error.InvalidVariant
+pub fn toVariant(comptime E: type, row: E) error{InvalidVariant}!VariantRow(E) {
+    const v = comptime variantsOf(E);
+    switch (@field(row, v.tag)) {
+        inline else => |t| {
+            const V = @FieldType(v.Row, @tagName(t));
+            var out: V = undefined;
+            inline for (@typeInfo(V).@"struct".field_names) |f| {
+                const x = @field(row, f);
+                @field(out, f) = if (@TypeOf(x) == @FieldType(V, f)) x else (x orelse return error.InvalidVariant);
+            }
+            return @unionInit(v.Row, @tagName(t), out);
+        },
+    }
+}
+
+/// 联合 → 表里的一行（别的子类型的列是 null）：insert 用
+pub fn fromVariant(comptime E: type, row: VariantRow(E)) E {
+    const v = comptime variantsOf(E);
+    var out: E = undefined;
+    inline for (@typeInfo(E).@"struct".field_names) |f| {
+        if (comptime @typeInfo(@FieldType(E, f)) == .optional) @field(out, f) = null;
+    }
+    switch (row) {
+        inline else => |x, t| {
+            @field(out, v.tag) = @field(@FieldType(E, v.tag), @tagName(t));
+            inline for (@typeInfo(@TypeOf(x)).@"struct".field_names) |f| @field(out, f) = @field(x, f);
+        },
+    }
+    return out;
+}
+
+/// 指向结构体的指针看它指向的类型（@field 会自己解引用）
+fn Deref(comptime T: type) type {
+    return if (@typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .one) @typeInfo(T).pointer.child else T;
+}
+
+/// fieldAt 的类型（可空的嵌套对象先拆开：表格的键只要它的类型来解析文字）
+pub fn FieldAt(comptime T: type, comptime name: []const u8) type {
+    const U = Deref(Unwrap(T));
+    if (@hasField(U, name)) return @FieldType(U, name);
+    const i = std.mem.find(u8, name, "__") orelse @compileError(@typeName(U) ++ " has no field '" ++ name ++ "'");
+    return FieldAt(@FieldType(U, name[0..i]), name[i + 2 ..]);
 }
 
 /// 主键（字段名）：`pub const primary_key = .id;`，复合主键写元组 `.{ .user_id, .role_id }`；没写时有 id 字段就是 id。
@@ -201,7 +380,7 @@ pub fn generatedFields(comptime E: type) []const []const u8 {
     comptime {
         if (@hasDecl(E, "generated")) return fieldList(E, E.generated, "generated");
         const pk = primaryKey(E);
-        if (pk.len == 1 and @typeInfo(@FieldType(E, pk[0])) == .int) return pk;
+        if (pk.len == 1 and (@typeInfo(@FieldType(E, pk[0])) == .int or isBrand(@FieldType(E, pk[0])))) return pk;
         return &.{};
     }
 }
@@ -418,9 +597,22 @@ fn sqlConvert(comptime E: type, comptime f: []const u8, comptime which: []const 
     return .{ s[0..i], s[i + 2 ..] };
 }
 
+/// 计算属性：实体上 `pub const computed = struct { pub fn label(u: anytype) @TypeOf(…) { return …; } };`，
+/// 生成的引用上是同名的方法（`u.label()`），像一列一样用。名字不能和列、导航重名
+fn checkComputed(comptime E: type) void {
+    if (!@hasDecl(E, "computed")) return;
+    for (@typeInfo(E.computed).@"struct".decl_names) |n| {
+        if (@hasField(E, n)) @compileError(@typeName(E) ++ ".computed." ++ n ++ " has the same name as a column");
+        if (relationOf(E, n) != null) @compileError(@typeName(E) ++ ".computed." ++ n ++ " has the same name as a navigation");
+    }
+}
+
 fn Meta(comptime E: type) type {
     return struct {
-        const field_names = @typeInfo(E).@"struct".field_names;
+        const field_names = blk: {
+            checkComputed(E);
+            break :blk columnFields(E);
+        };
         // pathOne 不进元数据：生成的引用把它写成一段段的多对一路径，和手写的导航共用 JOIN
         const rel_names = blk: {
             if (!@hasDecl(E, "relations")) break :blk &[_][]const u8{};
@@ -440,7 +632,7 @@ fn Meta(comptime E: type) type {
             for (field_names, &out) |f, *o| o.* = .{
                 .name = f,
                 .column = columnName(E, f),
-                .pg_type = types.columnType(Unwrap(@FieldType(E, f)), "postgres"),
+                .pg_type = types.columnType(Unwrap(ColumnType(E, f)), "postgres"),
                 .read = sqlConvert(E, f, "read"),
                 .write = sqlConvert(E, f, "write"),
             };
@@ -493,11 +685,25 @@ fn checkRelation(comptime E: type, comptime n: []const u8, comptime r: Relation)
         }
         if (cur != r.Target) @compileError(what ++ ": the path ends at " ++ @typeName(cur) ++ ", not " ++ @typeName(r.Target));
     }
+    // 带品牌的键（非穷尽的枚举 `enum(i64) { _ }`）：关系两端的类型要一样（OrderId 不能指向 CustomerId，没品牌的列也不行）
+    if (r.Through == void and r.on == null and r.path.len == 0 and r.pick == null) {
+        const to = if (r.to.len > 0) r.to else primaryKey(r.Target);
+        if (to.len == r.from.len) for (r.from, to) |f, t| {
+            const A = Unwrap(@FieldType(E, f));
+            const B = Unwrap(@FieldType(r.Target, t));
+            if (A != B and (isBrand(A) or isBrand(B))) @compileError(what ++ ": " ++ @typeName(E) ++ "." ++ f ++ " is " ++ @typeName(A) ++ " but " ++ @typeName(r.Target) ++ "." ++ t ++ " is " ++ @typeName(B) ++ " (branded keys must match)");
+        };
+    }
     if (r.pick) |pk| {
         const base = relationOf(E, pk.base) orelse @compileError(@typeName(E) ++ " has no navigation '" ++ pk.base ++ "'");
         if (base.kind != .many or base.Through != void or base.on != null or base.path.len > 0) @compileError(what ++ ": oneOfMany needs a plain one-to-many navigation ('" ++ pk.base ++ "')");
         if (base.Target != r.Target) @compileError(what ++ ": '" ++ pk.base ++ "' leads to " ++ @typeName(base.Target) ++ ", not " ++ @typeName(r.Target));
     }
+}
+
+/// 带品牌的整数：非穷尽的枚举（`const UserId = enum(i64) { _ };`）
+pub fn isBrand(comptime T: type) bool {
+    return @typeInfo(T) == .@"enum" and @typeInfo(T).@"enum".mode == .nonexhaustive;
 }
 
 fn relMetaOf(comptime E: type, comptime n: []const u8, comptime r: Relation) Rel {
@@ -691,7 +897,9 @@ pub fn toValue(v: anytype) Value {
         .int, .comptime_int => .{ .int = @intCast(v) },
         .float, .comptime_float => .{ .float = v },
         .bool => .{ .boolean = v },
-        .@"enum", .enum_literal => .{ .text = @tagName(v) },
+        // 非穷尽的枚举（`enum(i64) { _ }`）是带品牌的整数（主键、外键的新类型）：存整数
+        .@"enum" => |e| if (e.mode == .nonexhaustive) .{ .int = @intCast(@intFromEnum(v)) } else .{ .text = @tagName(v) },
+        .enum_literal => .{ .text = @tagName(v) },
         .pointer => .{ .text = v },
         else => @compileError("unsupported parameter type " ++ @typeName(T)),
     };

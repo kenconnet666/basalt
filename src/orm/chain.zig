@@ -2455,7 +2455,7 @@ fn lowerDto(
                 const pk = keyOf(Obj);
                 cols = cols ++ &[_]orm.Column{.{ .e = orm.col(at.scope, at.path, pk[0]), .as = "__n_" ++ prefix ++ name }};
             }
-            for (@typeInfo(Obj).@"struct".field_names) |f| cols = cols ++ &[_]orm.Column{.{ .e = orm.col(at.scope, at.path, f), .as = prefix ++ name ++ "__" ++ f }};
+            for (orm.columnFields(Obj)) |f| cols = cols ++ &[_]orm.Column{.{ .e = orm.col(at.scope, at.path, f), .as = prefix ++ name ++ "__" ++ f }};
         } else if (nested) {
             // 嵌套对象：沿多对一走一步，字段按同样的规则取（映射里可以给一个子映射）
             const may_null = orm.relNullable(Owner, rel.?);
@@ -2479,6 +2479,10 @@ fn lowerDto(
             const e = F.operand(s, lw);
             checkField(FT, if (touches(e, nulls)) orm.Nullable(F.ColType) else F.ColType, what);
             cols = cols ++ &[_]orm.Column{.{ .e = e, .as = prefix ++ name }};
+        } else if (orm.isEmbedded(Owner, name)) {
+            // 值对象：它的每一列，结果里拼回结构体
+            checkField(FT, @FieldType(Owner, name), what);
+            for (orm.columnFields(@FieldType(Owner, name))) |f| cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, name ++ "__" ++ f), .as = prefix ++ name ++ "__" ++ f }};
         } else if (@hasField(Owner, name)) {
             checkField(FT, @FieldType(Owner, name), what);
             cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, name), .as = prefix ++ name }};
@@ -2861,7 +2865,7 @@ fn valueAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const 
     if (path.len == 0) return orm.types.encode(arena, v);
     // "?"：穿过可空值（可选条件本身是 null 时，它的参数也当 null，反正不会用到）
     if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAt(arena, x, path[1..]) else .null;
-    return valueAt(arena, @field(v, path[0]), path[1..]);
+    return valueAt(arena, orm.fieldAt(v, path[0]), path[1..]);
 }
 
 /// 同 valueAt，路径尽头是切片：每个元素各自编码，合成一个 `.list`
@@ -2869,7 +2873,7 @@ fn listAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const u
     if (path.len == 0) {
         const out = try arena.alloc(orm.Value, v.len);
         for (v, out) |x, *o| {
-            const e = if (elem.len == 0) x else @field(x, elem);
+            const e = if (elem.len == 0) x else orm.fieldAt(x, elem);
             o.* = if (as_text) try arrayText(arena, e) else try orm.types.encode(arena, e);
         }
         return .{ .list = out };
@@ -2963,11 +2967,12 @@ fn tableColumns(comptime E: type, comptime R: type, comptime columns: ?[]const o
     if (S == void) return out;
     if (S == @EnumLiteral()) {
         if (columns) |cols| {
-            for (cols) |c| if (std.mem.find(u8, c.as, "__") == null) {
-                out = out ++ &[_]dynamic.Column{.{ .name = c.as, .e = c.e, .T = @FieldType(R, c.as) }};
+            // 嵌套对象、值对象的列键写成 `address.city`
+            for (cols) |c| if (!std.mem.startsWith(u8, c.as, "__")) {
+                out = out ++ &[_]dynamic.Column{.{ .name = dotted(c.as), .e = c.e, .T = orm.FieldAt(R, c.as) }};
             };
-        } else for (@typeInfo(E).@"struct".field_names) |f| {
-            out = out ++ &[_]dynamic.Column{.{ .name = f, .e = orm.col("", "", f), .T = @FieldType(E, f) }};
+        } else for (orm.columnFields(E)) |f| {
+            out = out ++ &[_]dynamic.Column{.{ .name = dotted(f), .e = orm.col("", "", f), .T = orm.ColumnType(E, f) }};
         }
         return out;
     }
@@ -2980,6 +2985,50 @@ fn tableColumns(comptime E: type, comptime R: type, comptime columns: ?[]const o
         out = out ++ &[_]dynamic.Column{.{ .name = k, .e = e, .T = F.ColType }};
     }
     return out;
+}
+
+/// variant(.card) 的条件：判别列 = 这个子类型
+fn variantCond(comptime E: type, comptime tag: orm.VariantTag(E)) Cmp(.eq, Basic(ColSrc("", "", E.variants.tag, @FieldType(E, E.variants.tag), false)), @FieldType(E, E.variants.tag)) {
+    return .{ .l = .{}, .r = @field(@FieldType(E, E.variants.tag), @tagName(tag)) };
+}
+
+/// 只要一种子类型的查询：结果是这种子类型的行（要的列是 NULL 时 error.InvalidVariant）
+pub fn VariantQuery(comptime E: type, comptime Q: type, comptime tag: orm.VariantTag(E)) type {
+    return struct {
+        q: Q,
+        pub const Row = @FieldType(orm.VariantRow(E), @tagName(tag));
+
+        pub fn toList(self: @This(), db: anytype, arena: std.mem.Allocator) ![]Row {
+            const rows = try self.q.toList(db, arena);
+            const out = try arena.alloc(Row, rows.len);
+            for (out, rows) |*o, r| o.* = @field(try orm.toVariant(E, r), @tagName(tag));
+            return out;
+        }
+
+        pub fn first(self: @This(), db: anytype, arena: std.mem.Allocator) !?Row {
+            const r = try self.q.first(db, arena) orelse return null;
+            return @field(try orm.toVariant(E, r), @tagName(tag));
+        }
+
+        pub fn count(self: @This(), db: anytype, arena: std.mem.Allocator) !i64 {
+            return self.q.count(db, arena);
+        }
+    };
+}
+
+/// 结果列名里的 `__` 换成点：表格请求、sortBy 的键（`address__city` → `address.city`）
+fn dotted(comptime name: []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "";
+        var i: usize = 0;
+        while (i < name.len) : (i += 1) {
+            if (i + 1 < name.len and name[i] == '_' and name[i + 1] == '_') {
+                out = out ++ ".";
+                i += 1;
+            } else out = out ++ name[i .. i + 1];
+        }
+        return out;
+    }
 }
 
 fn concat(arena: std.mem.Allocator, comptime T: type, a: []const T, b: []const T) ![]const T {
@@ -3100,13 +3149,13 @@ fn sortCandidates(comptime E: type, comptime S: type, comptime columns: ?[]const
     var exprs: []const orm.Expr = &.{};
     if (S == @EnumLiteral()) {
         if (columns) |cols| {
-            // 嵌套对象的列（company__name）、可空对象的标记（__n_）不算
-            for (cols) |c| if (std.mem.find(u8, c.as, "__") == null) {
-                names = names ++ &[_][]const u8{c.as};
+            // 嵌套对象、值对象的列（company__name）的键写成 company.name；可空对象的标记（__n_）、父键（__k_）不算
+            for (cols) |c| if (!std.mem.startsWith(u8, c.as, "__")) {
+                names = names ++ &[_][]const u8{dotted(c.as)};
                 exprs = exprs ++ &[_]orm.Expr{.{ .lit = c.as }};
             };
-        } else for (@typeInfo(E).@"struct".field_names) |f| {
-            names = names ++ &[_][]const u8{f};
+        } else for (orm.columnFields(E)) |f| {
+            names = names ++ &[_][]const u8{dotted(f)};
             exprs = exprs ++ &[_]orm.Expr{orm.col("", "", f)};
         }
     } else for (@typeInfo(S).@"struct".field_names) |k| {
@@ -3533,6 +3582,21 @@ pub fn Query(
             return .{ .spec = spec, .srcs = lw.srcs };
         }
 
+        /// 多态实体（实体上声明了 variants）：每行按判别列收窄成联合
+        pub fn toVariants(self: Self, db: anytype, arena: std.mem.Allocator) ![]orm.VariantRow(E) {
+            if (R != E) @compileError("toVariants reads whole rows of " ++ @typeName(E) ++ "; drop select(...)");
+            const rows = try self.toList(db, arena);
+            const out = try arena.alloc(orm.VariantRow(E), rows.len);
+            for (out, rows) |*o, r| o.* = try orm.toVariant(E, r);
+            return out;
+        }
+
+        /// 多态实体里只要一种子类型：加「判别列 = 它」，结果是这种子类型的行
+        pub fn variant(self: Self, comptime tag: orm.VariantTag(E)) VariantQuery(E, @TypeOf(self.where(.{variantCond(E, tag)})), tag) {
+            if (R != E) @compileError("variant(...) reads whole rows of " ++ @typeName(E) ++ "; drop select(...)");
+            return .{ .q = self.where(.{variantCond(E, tag)}) };
+        }
+
         /// 恰好一行：没有是 error.NotFound，多于一行是 error.TooManyRows（取 2 行来判断）
         pub fn single(self: Self, db: anytype, arena: std.mem.Allocator) !R {
             const rows = try self.limit(2).toList(db, arena);
@@ -3725,7 +3789,7 @@ pub const WriteEvent = struct {
 
     /// before 解码成实体（列类型自己的 fromSql：加密列是明文、时刻、小数…）
     pub fn beforeRows(ev: WriteEvent, comptime E: type) ![]E {
-        const names = comptime @typeInfo(E).@"struct".field_names;
+        const names = comptime orm.columnFields(E);
         const out = try ev.arena.alloc(E, ev.before.len);
         for (out, ev.before) |*x, row| x.* = try decode(E, names, "", &.{}, row, ev.arena);
         return out;
@@ -4090,7 +4154,7 @@ pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }, com
 /// 按主键整行更新时写的列：主键、库生成的、规则填的（租户、版本、on_insert、on_update）、软删除列、只插入的列除外
 fn updatable(comptime E: type) []const []const u8 {
     var out: []const []const u8 = &.{};
-    for (@typeInfo(E).@"struct".field_names) |f| {
+    for (orm.columnFields(E)) |f| {
         if (orm.isKey(E, f) or orm.isGenerated(E, f) or insertFilled(E, f) or updateFilled(E, f) or isSoftDelete(E, f) or isInsertOnly(E, f)) continue;
         out = out ++ &[_][]const u8{f};
     }
@@ -4107,7 +4171,7 @@ fn nullMask(comptime E: type, arena: std.mem.Allocator, comptime set: []const or
     _ = E;
     const mask = try arena.alloc(bool, set.len);
     inline for (set, 0..) |s, i| {
-        const v = @field(row, s.field);
+        const v = orm.fieldAt(row, s.field);
         const is_null = if (@typeInfo(@TypeOf(v)) == .optional) v == null else false;
         mask[i] = if (cols == .not_null) !is_null else is_null;
     }
@@ -4247,8 +4311,8 @@ pub fn Changes(comptime E: type, comptime A: type, comptime o: WriteOpts) type {
             };
             const mask = try arena.alloc(bool, candidates.len);
             inline for (candidates, 0..) |f, i| {
-                const a = try orm.types.encode(arena, @field(self.before, f));
-                const b = try orm.types.encode(arena, @as(@FieldType(E, f), @field(self.after, f)));
+                const a = try orm.types.encode(arena, orm.fieldAt(self.before, f));
+                const b = try orm.types.encode(arena, @as(orm.ColumnType(E, f), orm.fieldAt(self.after, f)));
                 mask[i] = !valueEql(a, b);
             }
             return mask;
@@ -4368,9 +4432,13 @@ fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8,
     for (@typeInfo(V).@"struct".field_names) |f| {
         // 传整个实体时不写库生成的列（自增主键）和规则填的列（租户、版本、on_insert）
         if (V == E and (orm.isGenerated(E, f) or insertFilled(E, f))) continue;
-        _ = orm.columnName(E, f);
         const F = @FieldType(V, f);
         const s = deeper(src, &.{f});
+        if (orm.isEmbedded(E, f)) {
+            out = out ++ embedAssigns(@FieldType(E, f), F, f, s, @typeName(E) ++ "." ++ f, lw);
+            continue;
+        }
+        _ = orm.columnName(E, f);
         const e = if (isOperand(F)) blk: {
             orm.checkOperand(@FieldType(E, f), F.ColType, @typeName(E) ++ "." ++ f);
             break :blk F.operand(s, lw);
@@ -4379,6 +4447,38 @@ fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8,
             break :blk lw.param(s);
         };
         out = out ++ &[_]orm.WriteSpec.Assign{.{ .field = f, .e = e }};
+    }
+    return out;
+}
+
+/// 值对象的一项：给了的子字段各写一列（可以只给几项、再嵌一层）；null 是它的每一列都写 NULL
+fn embedAssigns(comptime S: type, comptime F: type, comptime name: []const u8, comptime src: []const []const u8, comptime what: []const u8, comptime lw: *orm.Lower) []const orm.WriteSpec.Assign {
+    var out: []const orm.WriteSpec.Assign = &.{};
+    if (F == @TypeOf(null)) {
+        for (orm.columnFields(S)) |c| {
+            if (@typeInfo(orm.ColumnType(S, c)) != .optional) @compileError(what ++ " = null: its column '" ++ c ++ "' is not nullable");
+            out = out ++ &[_]orm.WriteSpec.Assign{.{ .field = name ++ "__" ++ c, .e = .{ .lit = "NULL" } }};
+        }
+        return out;
+    }
+    if (@typeInfo(F) != .@"struct" or isOperand(F)) @compileError(what ++ " is an embedded value object; give a struct with some of its fields (or null), e.g. .{ ." ++ @typeInfo(S).@"struct".field_names[0] ++ " = … }");
+    for (@typeInfo(F).@"struct".field_names) |g| {
+        if (!@hasField(S, g)) @compileError(what ++ ": " ++ @typeName(S) ++ " has no field '" ++ g ++ "'");
+        const G = @FieldType(F, g);
+        const s = deeper(src, &.{g});
+        if (orm.isEmbedded(S, g)) {
+            out = out ++ embedAssigns(@FieldType(S, g), G, name ++ "__" ++ g, s, what ++ "." ++ g, lw);
+            continue;
+        }
+        const T = @FieldType(S, g);
+        const e = if (isOperand(G)) blk: {
+            orm.checkOperand(T, G.ColType, what ++ "." ++ g);
+            break :blk G.operand(s, lw);
+        } else blk: {
+            if (G != @TypeOf(null)) orm.checkOperand(T, G, what ++ "." ++ g);
+            break :blk lw.param(s);
+        };
+        out = out ++ &[_]orm.WriteSpec.Assign{.{ .field = name ++ "__" ++ g, .e = e }};
     }
     return out;
 }
@@ -4443,7 +4543,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
         /// 有 id 列时带 RETURNING id（returnId / returnIds 和 render 用）；execute 用不带的；returnEntity 返回整行
         const plan = planFor(if (@hasField(E, "id")) &.{"id"} else &.{});
         const plain = planFor(&.{});
-        const whole = planFor(@typeInfo(E).@"struct".field_names);
+        const whole = planFor(orm.columnFields(E));
 
         fn planFor(comptime returning_fields: []const []const u8) WritePlan {
             var lw: orm.Lower = .{};
@@ -4660,6 +4760,15 @@ fn UpsertIf(comptime U: type, comptime Cond: type) type {
     };
 }
 
+/// 值里有这一列（值对象里的列是 `address__city`）
+fn hasPath(comptime T: type, comptime f: []const u8) bool {
+    if (@hasField(T, f)) return true;
+    const i = std.mem.find(u8, f, "__") orelse return false;
+    if (!@hasField(T, f[0..i])) return false;
+    const S = @FieldType(T, f[0..i]);
+    return @typeInfo(S) == .@"struct" and hasPath(S, f[i + 2 ..]);
+}
+
 fn conflictSpec(comptime E: type, comptime V: type, comptime K: type, comptime U: type) orm.WriteSpec.Conflict {
     const keys = rootFields(E, K, "onConflict");
     if (keys.len == 0) @compileError("onConflict needs the conflicting columns, e.g. .{u.email}");
@@ -4667,7 +4776,7 @@ fn conflictSpec(comptime E: type, comptime V: type, comptime K: type, comptime U
     // merge(.{})：这次插入的列除了冲突列都覆盖
     const merged = if (@typeInfo(U).@"struct".field_names.len == 0) mergeAll(E, V, keys) else rootFields(E, U, "merge");
     for (merged) |f| {
-        if (!@hasField(V, f)) @compileError("merge: column '" ++ f ++ "' is not in values(...)");
+        if (!hasPath(RowOf(V), f)) @compileError("merge: column '" ++ f ++ "' is not in values(...)");
         for (keys) |k| if (std.mem.eql(u8, k, f)) @compileError("merge: column '" ++ f ++ "' is the conflict key");
     }
     return .{ .keys = keys, .update = merged };
@@ -4677,12 +4786,21 @@ fn conflictSpec(comptime E: type, comptime V: type, comptime K: type, comptime U
 fn mergeAll(comptime E: type, comptime V: type, comptime keys: []const []const u8) []const []const u8 {
     const Row = RowOf(V);
     var out: []const []const u8 = &.{};
-    for (@typeInfo(Row).@"struct".field_names) |f| {
-        if (Row == E and orm.isGenerated(E, f)) continue;
-        const is_key = for (keys) |k| {
-            if (std.mem.eql(u8, k, f)) break true;
-        } else false;
-        if (!is_key) out = out ++ &[_][]const u8{f};
+    for (@typeInfo(Row).@"struct".field_names) |name| {
+        if (Row == E and orm.isGenerated(E, name)) continue;
+        // 值对象是给了的那几列
+        var tmp: orm.Lower = .{};
+        const given: []const []const u8 = if (orm.isEmbedded(E, name)) blk: {
+            var cols: []const []const u8 = &.{};
+            for (embedAssigns(@FieldType(E, name), @FieldType(Row, name), name, &.{}, name, &tmp)) |a| cols = cols ++ &[_][]const u8{a.field};
+            break :blk cols;
+        } else &.{name};
+        for (given) |f| {
+            const is_key = for (keys) |k| {
+                if (std.mem.eql(u8, k, f)) break true;
+            } else false;
+            if (!is_key) out = out ++ &[_][]const u8{f};
+        }
     }
     if (out.len == 0) @compileError("merge(.{}): values(...) has no column besides the conflict key; use ignore()");
     return out;
@@ -4871,6 +4989,11 @@ pub fn Returning(comptime Q: type, comptime T: type) type {
         const fields = blk: {
             var out: []const []const u8 = &.{};
             for (@typeInfo(T).@"struct".field_names) |f| {
+                // 值对象是它的每一列（解码时拼回结构体）
+                if (orm.isEmbedded(Q.Entity, f)) {
+                    for (orm.columnFields(@FieldType(Q.Entity, f))) |sub| out = out ++ &[_][]const u8{f ++ "__" ++ sub};
+                    continue;
+                }
                 _ = orm.columnName(Q.Entity, f);
                 out = out ++ &[_][]const u8{f};
             }
@@ -5077,6 +5200,12 @@ const SaveShape = struct { columns: []const []const u8, to_one: []const []const 
 fn saveShape(comptime E: type, comptime V: type, comptime inc: anytype) SaveShape {
     var out: SaveShape = .{ .columns = &.{}, .to_one = &.{}, .to_many = &.{} };
     for (@typeInfo(V).@"struct".field_names) |f| {
+        if (orm.isEmbedded(E, f)) {
+            // 值对象：给了的那几列
+            var tmp: orm.Lower = .{};
+            for (embedAssigns(@FieldType(E, f), @FieldType(V, f), f, &.{}, @typeName(E) ++ "." ++ f, &tmp)) |a| out.columns = out.columns ++ &[_][]const u8{a.field};
+            continue;
+        }
         if (@hasField(E, f)) {
             out.columns = out.columns ++ &[_][]const u8{f};
             continue;
@@ -5153,8 +5282,13 @@ fn saveNode(
     const set_fields = comptime own ++ fk_fields ++ fixed_fields;
     var vals: [set_fields.len]orm.Value = undefined;
     inline for (own, 0..) |c, i| {
-        comptime orm.checkOperand(@FieldType(E, c), Norm(@FieldType(V, c)), @typeName(E) ++ "." ++ c);
-        vals[i] = try orm.types.encode(arena, @field(value, c));
+        // 值对象里给 null 的列是 NULL（embedAssigns 已经查过可空）
+        if (comptime !hasPath(V, c)) {
+            vals[i] = .null;
+        } else {
+            comptime orm.checkOperand(orm.ColumnType(E, c), Norm(orm.FieldAt(V, c)), @typeName(E) ++ "." ++ c);
+            vals[i] = try orm.types.encode(arena, orm.fieldAt(value, c));
+        }
     }
     @memcpy(vals[own.len..][0..fk_fields.len], &fk);
     @memcpy(vals[own.len + fk_fields.len ..], fixed);
@@ -5381,7 +5515,7 @@ fn selectByKey(comptime E: type, key: []const orm.Value, db: anytype, arena: std
     const spec: orm.SelectSpec = comptime .{ .table = orm.tableOf(E), .where = eqParams(keyOf(E), 0), .params = keyOf(E).len };
     const rows = try fixedQuery(E, spec, key, db, arena);
     if (rows.len == 0) return null;
-    return try decode(E, comptime @typeInfo(E).@"struct".field_names, "", &.{}, rows[0], arena);
+    return try decode(E, comptime orm.columnFields(E), "", &.{}, rows[0], arena);
 }
 
 /// 按执行器规划（编译期）、渲染：vals 是前端的参数，接上规划器要的上下文 / 规则的值

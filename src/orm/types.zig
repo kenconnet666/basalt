@@ -697,7 +697,11 @@ pub fn decode(comptime T: type, arena: Allocator, v: Value) !T {
             else => error.TypeMismatch,
         },
         .bool => if (v == .boolean) v.boolean else error.TypeMismatch,
-        .@"enum" => if (v == .text) std.meta.stringToEnum(T, v.text) orelse error.InvalidEnum else error.TypeMismatch,
+        // 非穷尽的枚举（`enum(i64) { _ }`）是带品牌的整数：存整数
+        .@"enum" => |e| if (e.mode == .nonexhaustive) switch (v) {
+            .int => |n| @enumFromInt(std.math.cast(e.tag_type, n) orelse return error.TypeMismatch),
+            else => error.TypeMismatch,
+        } else if (v == .text) std.meta.stringToEnum(T, v.text) orelse error.InvalidEnum else error.TypeMismatch,
         else => if (T == []const u8 and v == .text) v.text else error.TypeMismatch,
     };
 }
@@ -712,7 +716,7 @@ pub fn columnType(comptime T: type, comptime dialect: []const u8) []const u8 {
         .float => |x| if (x.bits <= 32) "real" else "double precision",
         .bool => "boolean",
         // MySQL 的 text 不能直接进唯一索引
-        .@"enum" => if (mysql) "varchar(255)" else "text",
+        .@"enum" => |e| if (e.mode == .nonexhaustive) columnType(e.tag_type, dialect) else if (mysql) "varchar(255)" else "text",
         else => if (orm.isString(T)) (if (mysql) "varchar(255)" else "text") else @compileError("no column type for " ++ @typeName(T)),
     };
 }
