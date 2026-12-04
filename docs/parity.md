@@ -301,4 +301,4 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. 还是 📐 的写法按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）（数据权限、审计事件已做，dsl.md 第 10 节；每父项的 limit / first 已做）。
+1. 还是 📐 的写法跟着移植 easy-query-ts 的单元测试一批批做（分批见 [tests.md](tests.md)）；按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）（数据权限、审计事件已做，dsl.md 第 10 节；每父项的 limit / first 已做）。

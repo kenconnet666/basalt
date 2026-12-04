@@ -29,6 +29,7 @@ Zig 写的后端服务器和 ORM。
   同一个事务里写审计表（见 docs/dsl.md 第 10 节）。
 - JSON 和 zig-world 一样用强类型的：按 Zig 类型严格解码（报错带路径和行列号）、写回、从类型生成 JSON Schema。
   自己定的：直接移植 zig-world 的 `src/core/data/jsonc.zig`、`typed.zig`（同一作者、同一许可），放在 `src/`，文件头写明提交；不用 `std.json.Value`。
+- 把 easy-query-ts 的单元测试全部过一遍，分成移植的、不适合的、这边新增的三类，一边移植测试一边做新功能；规划完按推荐做（见 docs/tests.md）。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 
@@ -37,7 +38,8 @@ Zig 写的后端服务器和 ORM。
 ORM 的正式核心和 PG 驱动做完了，在 `src/orm/`：
 `orm.zig`（实体声明、元数据、值、IR）、`sql.zig`（编译期和运行期共用的规划器 + PG / MySQL 方言）、`chain.zig`（链式前端）、`dynamic.zig`（动态查询：sortBy 的排序参数、table 的请求解析和运行期拼条件）、
 `postgres.zig`（pg.zig 上的执行器和事务 / 保存点，接口写在文件开头）、`testing.zig`（假执行器、SQL 断言）；工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`。结论和待用户定的选项见
-[docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
+[docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)，
+移植 easy-query-ts 单元测试的分类、分批和逐条状态见 [docs/tests.md](docs/tests.md)（移植的测试在 `src/port/`）。
 
 HTTP 服务在 `src/http/`：`server.zig`（连接循环、限额、停机）、`router.zig`（路由表、分组、中间件、参数注入）、`response.zig`（响应、problem+json）；
 强类型 JSON 是 `src/jsonc.zig`、`src/typed.zig`；给应用 import 的入口是 `src/basalt.zig`（模块名 `basalt`）。

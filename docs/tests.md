@@ -1,0 +1,930 @@
+# 移植 easy-query-ts 的单元测试：分类和计划（2026-12-03）
+
+用户定（2026-12-03）：把 easy-query-ts 的单元测试全部过一遍，分成**移植的、不适合的、这边新增的**三类；一边移植测试一边做新功能。
+对照的是 easy-query-ts 的提交 817d60b（`C:\Users\lionheart\IdeaProjects\easy-query-ts`）。功能层面的对照见 [parity.md](parity.md)。
+
+## 1. 结论
+
+easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是「没给连接串时跳过」的占位，真正的用例有 426 个。
+另有 4 个只给 tsc 检查的 `*.check.ts`（45 个 `@ts-expect-error`），算在第 5 节。
+
+| 类别 | 个数 | 说明 |
+|---|---|---|
+| 移植 | 308 | 照原用例的数据和断言写成 Zig 测试；原来在运行期报的错，basalt 能在编译期拦住的就写成报错用例 |
+| 不适合 | 118 | 理由见第 4 节：别的方言 67、缓存 20、afterCommit 5、分库分表 7、Standard Schema 7、TS 特有 7、其他 5 |
+| 这边新增 | 现有 46 + 75 + 54，随每批增加 | basalt 自己的测试：补全探针、编译报错、两库 PREPARE、HTTP、强类型 JSON 等（第 5 节） |
+
+要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」：
+
+| 批 | 主题 | 用例 | 这一批要做的新功能 |
+|---|---|---|---|
+| P1 | 测试夹具 + 已有功能的用例 | 78 | 移植 fixture（实体、种子数据）；列类型的编解码（时间、小数、JSON、枚举、布尔的软删除）；LIKE 参数转义；写入的 `all()`；录语句的执行器 |
+| P2 | 查询补全 | 42 | 根查询聚合、distinct / distinctOn、countDistinct、CASE、matches / ILIKE、NULL 安全相等、dateTrunc、joining、lag / lead / firstValue…、ROLLUP / CUBE、NOWAIT / SKIP LOCKED、firstOrThrow / single、explain、toTree、include、视图、原生 SQL 片段、函数库（字符串 / 数学 / 日期 / cast / greatest）、Pg.* 函数、whereKey(s) |
+| P3 | 关系、连接、子查询、拦截器开关 | 41 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
+| P4 | 写入 | 38 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
+| P5 | 列类型 | 43 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
+| P6 | 运行时 | 28 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
+| P7 | 建表和工具 | 19 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
+| P8 | 其余 | 11 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
+| 后做 | 通用派生表、CTE、union | 8 | 用户定（dsl.md 第 9 节）：用到时按代码生成做；到时一起移植 |
+
+## 2. 做法
+
+- **放哪**（自己定的）：移植的测试放 `src/port/`，从 `src/tests.zig` 引入。`fixture.zig` 照 easy-query-ts 的 `packages/test/src/fixture.ts`（实体、关系、种子数据），
+  `refs.zig` 是 refgen 按 fixture 生成的引用，其余一个文件对应原来的一组（`queries.zig` 对 suite.ts 的 queries、`keys.zig` 对 keys.test.ts …）。
+  放在 `src` 下是因为模块根要是 `src` 才 import 得到 `orm/`；这样也直接用上现有的 `zig build test` / `test-sql`，不另加构建步骤。
+- **对得上原用例**：每个 Zig 测试前一行注释写原位置和原名（`// suite.ts:104 reads rows with decoded values`），测试名写中文意思。
+  数据、断言照原用例；原来是运行期报错、basalt 在编译期拦得住的，写进 `src/compile_errors.zig`（注释同样写原位置）。
+- **实库跑**：原用例大多在 SQLite / 实库上执行再比结果，这边在 PG 17 上跑（`zig build test-sql` 带连接串，没有连接串时跳过）。
+  fixture 第一次用时重建 `basalt_port` schema 和表；每个用例开头 `TRUNCATE … RESTART IDENTITY` 再写种子（同原版的「每个用例一个新库」，主键从 1 开始），
+  只断言 SQL 文字的用例用假执行器，不连库。只做 PG（用户定），移植的用例不渲染 MySQL。
+- **一边移植一边做功能**：一批里先移植已有功能的用例，跑不过的先查原因（basalt 的错就修，有意的不同在本文件第 6 节的表里写明）；
+  再按用例做这一批的新功能，新的公开写法照惯例同时加补全探针和报错用例。一批做完：本文件的状态改 ✅、parity.md 对应的项改 ✅、提交推送。
+- **公开写法**：照 parity.md 里已经写好的打算的写法做（都按能补全的规律设计过）。那里没定的，在这里定（自己定的，理由见下），
+  做之前在 dsl.md 写一节；要是碰上大的取舍（像派生表那样有几种做法、影响很大），停下来出方案给用户挑。
+
+### P1 里新定的写法（自己定的）
+
+- **列类型自己声明编解码**：类型上写 `pub fn toSql(self) orm.Value` 和 `pub fn fromSql(v: orm.Value) !T`，再加一个 `pub const pg_type`（建表、参数类型用）。
+  内置的几种也是这样写的，没有特殊路径：`orm.DateTime`（UTC 的微秒数，对 PG 的 `timestamptz`）、`orm.Date`（天数，对 `date`）、`orm.Decimal(p, s)`（`i128` 定点小数，对 `numeric(p, s)`，精确运算）。
+  理由：parity.md 第 2 节就打算这样做；用户的类型（加密列、品牌主键）走同一条路。
+- **JSON 列**：字段类型是结构体、切片（`[]const u8` 除外）或数组，而且这个类型没有自己的 `toSql`，就是 JSON 列（PG 的 `jsonb`），用 `typed.zig` 按类型严格编解码。
+  不用 parity.md 原来打算的 `pub const json = .{.attrs}` 声明：类型本身已经说清楚了，少写一处；以后的值对象用 `pub const embedded` 声明来区分。
+- **枚举列**：字段类型是 Zig 的 enum，存成文字（标签名）；读到不认识的值报 `error.InvalidEnum`。
+- **布尔的软删除**：`pub const soft_delete = "deleted"` 指向 `bool` 列时，删除写 `true`，过滤写 `= false`；指向可空整数列时照旧写删除时间。
+- **`all()`**：`delete(X).all()` / `update(X).set(…).all()` 明确要改整张表；没有条件、也没写 `all()` 仍是 `error.UnconditionalWrite`。
+
+## 3. 状态
+
+| 标记 | 意思 |
+|---|---|
+| ✅ | 已移植、跑通（「basalt」列写 Zig 测试所在的文件） |
+| 📐 | 待移植，归在哪一批见「归类」列 |
+| ➖ | 不适合，理由见第 4 节 |
+| — | 占位，不是用例 |
+
+## 4. 不适合的（118 个）
+
+| 理由 | 个数 | 哪些 |
+|---|---|---|
+| 别的方言：只做 PG（用户定） | 67 | ClickHouse、达梦、Db2、HANA、SQL Server、MySQL / MariaDB / Doris、Oracle、openGauss / 金仓、TDengine、D1，分析型库的套件（analytic.ts）；「在没有这个能力的方言上报不支持」的用例。MySQL 方言已有的代码和测试照旧留着 |
+| 二级缓存不做（parity.md 第 14 节） | 20 | cache、cache-deployments、redis-cache |
+| 分库分表不做（parity.md 第 14 节） | 7 | sharding、shards、suite.ts 的 table sharding |
+| Standard Schema 校验器不做（parity.md 第 2 节：Zig 没有这个生态，表单校验放在 HTTP 层） | 7 | validators、json-schema 里手写 / 异步 Standard Schema 的两个、多态实体的校验器。JSON 列按类型解码、报错带路径的那几个照样移植（P5） |
+| afterCommit 不做（用户定，dsl.md 第 6 节） | 5 | transaction-hooks 的 4 个、suite.ts 的 afterCommit |
+| Zig 里实体就是类型，没有 schema 对象 | 4 | compose（合并 / 挂载 schema）、adhoc 的「不在 schema 里的实体」：这边本来就不登记 |
+| 表提示、跨库链接 | 2 | PG 没有表提示；跨库链接 easy-query-ts 自己也不对 PG 做 |
+| SQL 快照命令 | 2 | 这边直接在测试里断言 SQL，`test-sql` 拿到库里 PREPARE（parity.md 第 13 节） |
+| 其他 | 4 | requestContext（没有 AsyncLocalStorage，上下文显式传 `db.with(ctx)`）；「没有 RETURNING 的库报不支持」（PG 有）；SQLite 的 lock()（这边是 forUpdate）；unsigned 只能用在数值列（Zig 的整数类型自带有无符号，PG 没有 UNSIGNED） |
+
+## 5. 这边新增的
+
+easy-query-ts 没有、basalt 自己要的测试：
+
+| 类 | 现在 | 随移植增加的 |
+|---|---|---|
+| 补全探针（`src/completion.zig`） | 75 | 每个新的公开写法一条（用户定优先补全） |
+| 编译报错（`src/compile_errors.zig`） | 54 | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
+| 两库 PREPARE（`zig build test-sql`） | PG 80 / MySQL 68 句 | 移植的用例在 PG 上真的执行，不再另记 |
+| 编译期和运行期规划一致 | 1 | 动态查询用到的新写法各加一句 |
+| HTTP、强类型 JSON、动态查询的解析 | 3 + 10 + 2 | — |
+| PG 驱动（SQLSTATE 分类、行数） | 2 | 新列类型的编解码（时间、numeric、jsonb、date …） |
+| 编译时间压力（`gen_stress_*`） | 有 | 对应 `stress.check.ts` |
+
+## 6. 逐条清单
+
+「位置」是 easy-query-ts 的 `packages/` 下的文件和行号。
+
+### test/src/suite.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 104 | queries | reads rows with decoded values | P1 | 📐 |  |
+| 123 | queries | escapes LIKE wildcards in the searched text | P1 | 📐 |  |
+| 140 | queries | filters through navigations and implicit subqueries | P1 | 📐 |  |
+| 158 | queries | selects nullable navigations, aggregates and nested objects | P1 | 📐 |  |
+| 180 | queries | assembles object trees with toList, nested two levels | P1 | 📐 |  |
+| 215 | queries | includes navigations on whole rows | P2 | 📐 |  |
+| 232 | queries | groups with conditional aggregates and having | P2 | 📐 |  |
+| 263 | queries | pages with a total count | P1 | 📐 |  |
+| 273 | queries | reuses builders without leaking state | P1 | 📐 |  |
+| 282 | queries | explains a query where the dialect can | P2 | 📐 |  |
+| 301 | queries | likes ignoring case and matches regular expressions | P2 | 📐 |  |
+| 335 | queries | combines and / or / not helpers | P1 | 📐 |  |
+| 344 | queries | uses dialect functions | P2 | 📐 |  |
+| 359 | queries | rejects outer navigations inside toList filters | P1 | 📐 |  |
+| 370 | queries | runs subqueries through deep navigation | P1 | 📐 |  |
+| 389 | writes | updates with expressions and conditions | P1 | 📐 |  |
+| 405 | writes | updates and deletes through many-navigation subqueries | P1 | 📐 |  |
+| 425 | writes | updates a whole row by primary key | P1 | 📐 |  |
+| 447 | writes | updates and deletes in batches with orderBy().limit(n) | P4 | 📐 |  |
+| 485 | writes | deletes everything only with all() | P1 | 📐 |  |
+| 490 | writes | commits and rolls back transactions | P1 | 📐 |  |
+| 521 | writes | serializes concurrent transactions that lock the same row | P1 | 📐 |  |
+| 549 | writes | lock() serializes read-modify-write on the same row and reports whether it exists | P1 | 📐 |  |
+| 567 | writes | afterCommit runs after commit only; afterRollback after rollback only | 不适合：afterCommit | ➖ |  |
+| 591 | writes | expectRows throws its error and rolls back when the update hits another number of rows | P4 | 📐 |  |
+| 623 | upsert and interceptors | merges only when the condition on the current and incoming rows holds | P4 | 📐 |  |
+| 649 | upsert and interceptors | upserts by merging, defaulting the merged columns, and ignoring | P1 | 📐 |  |
+| 677 | upsert and interceptors | applies filters to the root, joins, subqueries, toList and writes | P1 | 📐 |  |
+| 718 | upsert and interceptors | fills values before insert and update | P1 | 📐 |  |
+| 762 | windows and per-parent limits | computes row numbers, running totals, lag and global counts | P2 | 📐 |  |
+| 792 | windows and per-parent limits | takes the first row and the top n per parent | P1 | 📐 |  |
+| 821 | JSON edits | sets, removes, merges and appends inside a JSON column in one UPDATE | P5 | 📐 |  |
+| 869 | JSON edits | filters by the elements of a JSON array with jsonSome | P5 | 📐 |  |
+| 936 | functions and CASE | runs string functions | P2 | 📐 |  |
+| 965 | functions and CASE | runs math functions | P2 | 📐 |  |
+| 990 | functions and CASE | adds days and months and diffs dates | P2 | 📐 |  |
+| 1015 | functions and CASE | casts and nullIfs | P2 | 📐 |  |
+| 1035 | functions and CASE | builds CASE WHEN with literal and expression branches | P2 | 📐 |  |
+| 1055 | functions and CASE | uses CASE inside conditions and aggregates | P2 | 📐 |  |
+| 1084 | extension column types | round-trips decimal.js, 64-bit integers and every @internationalized/date type | P5 | 📐 |  |
+| 1105 | extension column types | compares and filters with the extension types | P5 | 📐 |  |
+| 1161 | extension column types | does exact arithmetic and aggregates on Decimal and bigint | P5 | 📐 |  |
+| 1206 | extension column types | adds days and diffs dates on @internationalized/date columns | P5 | 📐 |  |
+| 1240 | many-to-many and composite relations | relations on any condition: manyOn / oneOn (official navigate/dotcolumn, many2many2) | P3 | 📐 |  |
+| 1266 | many-to-many and composite relations | path relations: a de-duplicated bridge over several navigations | P3 | 📐 |  |
+| 1302 | many-to-many and composite relations | filters and counts through the junction table | P1 | 📐 |  |
+| 1329 | many-to-many and composite relations | builds object trees through the junction table, with per-parent limits | P1 | 📐 |  |
+| 1347 | many-to-many and composite relations | works from the other side too | P1 | 📐 |  |
+| 1364 | many-to-many and composite relations | matches composite foreign keys on every column | P3 | 📐 |  |
+| 1434 | save, returnEntity, batch updates and write hooks | saves a new parent together with its children | P4 | 📐 |  |
+| 1460 | save, returnEntity, batch updates and write hooks | updates only the given columns of an existing parent and deletes removed children | P4 | 📐 |  |
+| 1500 | save, returnEntity, batch updates and write hooks | refuses to guess what to do with removed children and unknown navigations | P4 | 📐 |  |
+| 1519 | save, returnEntity, batch updates and write hooks | matches children by a business key and keeps the rest | P4 | 📐 |  |
+| 1548 | save, returnEntity, batch updates and write hooks | saves a many-to-one target first and nested children after the parent | P4 | 📐 |  |
+| 1587 | save, returnEntity, batch updates and write hooks | unlinks removed children whose foreign key is nullable | P4 | 📐 |  |
+| 1603 | save, returnEntity, batch updates and write hooks | rolls the whole save back when a child fails | P4 | 📐 |  |
+| 1622 | save, returnEntity, batch updates and write hooks | removes a row with the children it owns | P4 | 📐 |  |
+| 1630 | save, returnEntity, batch updates and write hooks | links many-to-many targets by key and saves the new ones | P4 | 📐 |  |
+| 1666 | save, returnEntity, batch updates and write hooks | returns the whole inserted row | P1 | 📐 |  |
+| 1675 | save, returnEntity, batch updates and write hooks | returns database defaults and client defaults of an inserted row | P1 | 📐 |  |
+| 1692 | save, returnEntity, batch updates and write hooks | updates a batch of entities by primary key | P1 | 📐 |  |
+| 1716 | save, returnEntity, batch updates and write hooks | merges a batch of entity updates into one statement per written column set | P4 | 📐 |  |
+| 1746 | save, returnEntity, batch updates and write hooks | writes only the columns the strategy picks | P4 | 📐 |  |
+| 1763 | save, returnEntity, batch updates and write hooks | updates and deletes through many-to-one navigations | P4 | 📐 |  |
+| 1809 | save, returnEntity, batch updates and write hooks | hands the rows before an update to interceptors that ask for them | P4 | 📐 |  |
+| 1837 | save, returnEntity, batch updates and write hooks | notifies afterWrite interceptors after every write | P1 | 📐 |  |
+| 1895 | code-first DDL | creates a table from the entity definition and round-trips every column type | P7 | 📐 |  |
+| 1947 | generated columns and index kinds | computes generated columns in the database, refuses to write them, and builds expression / partial indexes where supported | P7 | 📐 |  |
+| 1991 | generated columns and index kinds | stores uuids and enums in the native types, finds and filters by them, and syncs to an empty plan | P7 | 📐 |  |
+| 2085 | code-first sync | creates tables with comments, indexes and foreign keys, then finds nothing left to do | P7 | 📐 |  |
+| 2141 | code-first sync | renames, adds and indexes columns of an existing table and lists what it will not change | P7 | 📐 |  |
+| 2211 | table sharding | routes inserts by the sharding key and prunes the tables a query reads | 不适合：分库分表 | ➖ |  |
+| 2256 | table sharding | prunes month tables by range and updates or deletes table by table | 不适合：分库分表 | ➖ |  |
+| 2317 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | compares null-safely | P2 | 📐 |  |
+| 2334 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | truncates dates to a unit | P2 | 📐 |  |
+| 2374 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | locks rows with NOWAIT and SKIP LOCKED | P2 | 📐 |  |
+| 2417 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | rolls up subtotals and a grand total | P2 | 📐 |  |
+| 2440 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | cubes every combination of the keys | P2 | 📐 |  |
+| 2453 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | inserts from a query without the data leaving the database | P4 | 📐 |  |
+| 2506 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | returns columns of inserted, updated and deleted rows | P4 | 📐 |  |
+| 2546 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | reports returning as unsupported where the database has none | 不适合：PG 有 RETURNING | ➖ |  |
+| 2563 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | replaces tables for a whole query tree with mapTables | P8 | 📐 |  |
+| 2612 | streaming, cancellation and transactions | streams rows in batches without loading everything first | P6 | 📐 |  |
+| 2653 | streaming, cancellation and transactions | streams inside a transaction and reports the streamed rows to onExecute | P6 | 📐 |  |
+| 2670 | streaming, cancellation and transactions | rolls back only the savepoint when a nested transaction fails | P1 | 📐 |  |
+| 2722 | streaming, cancellation and transactions | begins a transaction manually and rolls back unless committed | P1 | 📐 |  |
+| 2751 | streaming, cancellation and transactions | rejects writes in a read-only transaction | P6 | 📐 |  |
+| 2772 | streaming, cancellation and transactions | stops waiting when the signal is aborted | P6 | 📐 |  |
+| 2794 | views | reuses and nests projections | P2 | 📐 |  |
+| 2828 | column rules | turns delete into an update and hides soft-deleted rows | P1 | 📐 |  |
+| 2884 | column rules | fills client defaults on insert and update-time values on update | P1 | 📐 |  |
+| 2933 | column rules | validates enum values on write and read | P5 | 📐 |  |
+| 2954 | column rules | guards updates by version and bumps it on every update | P1 | 📐 |  |
+| 2983 | column rules | merges versioned updates and still encodes encrypted columns | P5 | 📐 |  |
+| 3016 | column rules | ignores the version when asked and guards deletes by version (official VersionTest) | P1 | 📐 |  |
+| 3055 | column rules | never updates insert-only columns | P4 | 📐 |  |
+| 3075 | column rules | encrypts transparently, including in equality conditions | P5 | 📐 |  |
+| 3092 | subqueries, derived tables, unions and CTEs | groupJoin: aggregates over a grouped LEFT JOIN match the correlated subqueries | P3 | 📐 |  |
+| 3122 | subqueries, derived tables, unions and CTEs | implicit subqueries: all, at(i), countDistinct (official sub-query/README) | P3 | 📐 |  |
+| 3167 | subqueries, derived tables, unions and CTEs | oneOfMany: a to-many navigation picks one row and reads like a to-one | P3 | 📐 |  |
+| 3194 | subqueries, derived tables, unions and CTEs | uses a subquery in in(...) and as a scalar | P3 | 📐 |  |
+| 3241 | subqueries, derived tables, unions and CTEs | rejects subqueries that do not select exactly one column | P3 | 📐 |  |
+| 3254 | subqueries, derived tables, unions and CTEs | filters on window results through a derived table (QUALIFY) | 后做 | 📐 |  |
+| 3294 | subqueries, derived tables, unions and CTEs | unions and unionAlls queries, aligning columns by name | 后做 | 📐 |  |
+| 3330 | subqueries, derived tables, unions and CTEs | rejects unions whose members differ in columns or carry ordering | 后做 | 📐 |  |
+| 3349 | subqueries, derived tables, unions and CTEs | registers CTEs and joins them with real entities, chaining one on another | 后做 | 📐 |  |
+| 3383 | subqueries, derived tables, unions and CTEs | runs recursive CTEs | 后做 | 📐 |  |
+| 3419 | subqueries, derived tables, unions and CTEs | walks a self-referencing tree: descendantsOf, ancestorsOf and toTree | P2 | 📐 |  |
+| 3456 | function library (official func/*) | string functions: pad, trim, compare, notStartsWith, text template | P2 | 📐 |  |
+| 3488 | function library (official func/*) | math functions | P2 | 📐 |  |
+| 3514 | function library (official func/*) | date functions: parts, format, add, diff, now | P2 | 📐 |  |
+| 3566 | function library (official func/*) | greatest / least ignore NULL | P2 | 📐 |  |
+| 3580 | function library (official func/*) | joining: in groups, on navigations and on group joins | P2 | 📐 |  |
+| 3610 | function library (official func/*) | json functions: element, text, length, has (official func/json) | P5 | 📐 |  |
+| 3643 | function library (official func/*) | window value functions: firstValue / lastValue / nthValue | P2 | 📐 |  |
+| 3677 | explicit joins | inner joins two tables and selects from both | P1 | 📐 |  |
+| 3697 | explicit joins | left joins and keeps rows without a match | P1 | 📐 |  |
+| 3709 | explicit joins | returns whole rows grouped by entity name when nothing is selected | P3 | 📐 |  |
+| 3723 | explicit joins | right joins: keeps every row of the new table, earlier tables become nullable | P3 | 📐 |  |
+| 3748 | explicit joins | joins a subquery as a derived table (official sub-query/join-sub-query) | 后做 | 📐 |  |
+| 3784 | explicit joins | cross joins: every pair, conditions in where | P3 | 📐 |  |
+| 3795 | explicit joins | joins three tables, filters on joined tables and pages | P1 | 📐 |  |
+| 3814 | explicit joins | uses navigations of a joined table | P1 | 📐 |  |
+| 3829 | explicit joins | groups and aggregates across joined tables | P1 | 📐 |  |
+| 3857 | explicit joins | joins the same entity twice only when columns are named by select | P1 | 📐 |  |
+| 3880 | explicit joins | rejects joins after select and joins without a condition | P1 | 📐 |  |
+| 3902 | native SQL and execution hooks | runs db.sql with bound values, expanded arrays and quoted identifiers | P6 | 📐 |  |
+| 3921 | native SQL and execution hooks | rejects undefined values and empty arrays instead of sending a broken statement | P6 | 📐 |  |
+| 3927 | native SQL and execution hooks | reports every statement to onExecute, with rows, duration and errors | P6 | 📐 |  |
+| 3955 | root aggregates, decimal arithmetic and insert chunking | aggregates a whole query without groupBy | P2 | 📐 |  |
+| 3977 | root aggregates, decimal arithmetic and insert chunking | returns null for aggregates over no rows | P2 | 📐 |  |
+| 3985 | root aggregates, decimal arithmetic and insert chunking | refuses aggregates combined with limit | P2 | 📐 |  |
+| 3997 | root aggregates, decimal arithmetic and insert chunking | does arithmetic on decimal columns with numbers, decimal text and other columns | P5 | 📐 |  |
+| 4036 | root aggregates, decimal arithmetic and insert chunking | inserts many rows, splitting them into statements below the parameter limit | P4 | 📐 |  |
+
+### test/test/adhoc.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 16 | sqlite: ad-hoc entities, table hints, table links | 不在 schema 里的实体也能查、能写，类型由列推出 | 不适合：没有 schema 对象 | ➖ |  |
+| 45 | sqlite: ad-hoc entities, table hints, table links | tableHint 跟在最近加入的表的别名后面 | 不适合：表提示 / 跨库链接 | ➖ |  |
+| 60 | sqlite: ad-hoc entities, table hints, table links | withTableLink 给表名加上 @链接 | 不适合：表提示 / 跨库链接 | ➖ |  |
+
+### test/test/array.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 8 | col.array | 解码数组字面量：引号、反斜杠、逗号、NULL 与 "NULL" 文字 | P5 | 📐 |  |
+| 23 | col.array | 元素经过元素列的 codec：读出的日期时间文字、写入的 Date | P5 | 📐 |  |
+| 33 | col.array | 不是 PG 的方言建表时报不支持 | 不适合：别的方言 | ➖ |  |
+
+### test/test/cache-deployments.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 34 | 多实例：只用外部 Redis | 共用一个存储：B 读得到 A 缓存的；A 改了之后两边都读到新值，不用失效通知 | 不适合：二级缓存 | ➖ |  |
+| 73 | 多实例：本机 + 外部 Redis，再加失效通知 | A 改了一行，B 的本机层收到通知后失效，再读是新值 | 不适合：二级缓存 | ➖ |  |
+| 86 | 多实例：本机 + 外部 Redis，再加失效通知 | 没配失效通知：B 的本机层要等过期才变新（所以这种部署要配 transport） | 不适合：二级缓存 | ➖ |  |
+| 105 | 多实例：本机 + 外部 Redis，再加失效通知 | 写回守卫：读库期间这个键被失效过（本机的或收到的），读到的不写回 | 不适合：二级缓存 | ➖ |  |
+| 118 | 多实例：本机 + 外部 Redis，再加失效通知 | 通知断过（reset）：清空本机层，之前开始的读不写回 | 不适合：二级缓存 | ➖ |  |
+| 129 | 多实例：本机 + 外部 Redis，再加失效通知 | lateEvictMs：提交后隔一会儿再删一次、再发一次 | 不适合：二级缓存 | ➖ |  |
+| 180 | CacheTransport | 超出传输的字节上限时切成几条，键都在 | 不适合：二级缓存 | ➖ |  |
+| 195 | CacheTransport | 收到解析不了的文字、自己发的消息时跳过；别的实例的消息删本机层；close 后停止收 | 不适合：二级缓存 | ➖ |  |
+| 213 | 存储 | memoryStore：键数超过上限时删最久没用过的 | 不适合：二级缓存 | ➖ |  |
+| 225 | 存储 | tieredStore：先本机、再共享（命中时回填本机，过期时间取较短的）；evictLocal 只删本机层 | 不适合：二级缓存 | ➖ |  |
+
+### test/test/cache.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 28 | cache: kv and all modes | kv：第二次读走缓存，类型原样读回 | 不适合：二级缓存 | ➖ |  |
+| 38 | cache: kv and all modes | 表达式更新、删除按改之前的行失效；查不到的也缓存 | 不适合：二级缓存 | ➖ |  |
+| 61 | cache: kv and all modes | 只给缓存的实体多读改之前的行 | 不适合：二级缓存 | ➖ |  |
+| 77 | cache: kv and all modes | 事务提交后再删一次：事务里读回缓存的值不会留到提交之后 | 不适合：二级缓存 | ➖ |  |
+| 93 | cache: kv and all modes | where 条件是缓存字段的一部分；findMany 按给出的顺序、跳过没有的 | 不适合：二级缓存 | ➖ |  |
+| 110 | cache: kv and all modes | all：整表缓存，内存分页；插入后失效 | 不适合：二级缓存 | ➖ |  |
+| 128 | cache: kv and all modes | 过期之后重新查；没登记的实体不能用 | 不适合：二级缓存 | ➖ |  |
+
+### test/test/cancel.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 18 | withTimeout / statementTimeout | 每条语句各自计时：到点以 TimeoutError 失败，驱动收到的信号也触发了 | P6 | 📐 |  |
+| 33 | withTimeout / statementTimeout | Db 的信号与超时谁先到算谁；createDb 的 statementTimeout 是默认值 | P6 | 📐 |  |
+| 50 | advisoryLock / notify on dialects without them | reports them as not supported; advisoryLock also needs a transaction | 不适合：别的方言 | ➖ |  |
+
+### test/test/cancellation.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 27 | cancellation | stops waiting as soon as the signal aborts, with the signal reason | P6 | 📐 |  |
+| 37 | cancellation | supports AbortSignal.timeout | P6 | 📐 |  |
+| 44 | cancellation | does not disturb a query that finishes in time | P6 | 📐 |  |
+
+### test/test/changes.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 11 | sqlite: changes / withVersion | 只 set 变了的列；没有变化不发语句；按列的类型比较 | P4 | 📐 |  |
+| 37 | sqlite: changes / withVersion | 带版本列时按 before 的版本定位，写入下一个版本；旧的 before 再保存就抛错 | P4 | 📐 |  |
+| 51 | sqlite: changes / withVersion | 表达式更新 withVersion：条件带版本、写入下一个；版本对不上就抛错 | P4 | 📐 |  |
+| 79 | sqlite: changes / withVersion | 自定义版本规则：UUID 版本 | P4 | 📐 |  |
+
+### test/test/compose.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 33 | schema 组合 | mergeSchemas：两组的实体、各自的导航与跨组导航都能用 | 不适合：没有 schema 对象 | ➖ |  |
+| 75 | schema 组合 | mount：在已有的 Db 上挂另一组，共用事务 | 不适合：没有 schema 对象 | ➖ |  |
+| 108 | schema 组合 | 重名在调用处就报类型错误，运行时也拦住 | 不适合：没有 schema 对象 | ➖ |  |
+
+### test/test/computed.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 22 | sqlite: computed properties | where、orderBy、select、include、table() 里都能用，类型自动推出 | P5 | 📐 |  |
+| 60 | sqlite: computed properties | 名字不能与列、导航重名 | P5 | 📐 |  |
+
+### test/test/crypto.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 12 | crypto: AES / SM4 column encryption | 切成重叠的窗口：满 4 个单位，中文与 emoji 算 2 个 | P5 | 📐 |  |
+| 20 | crypto: AES / SM4 column encryption | 加密后能解回原文（含中文、emoji、空串） | P5 | 📐 |  |
+| 32 | crypto: AES / SM4 column encryption | 可分段时，搜索词的密文是整段密文的一部分 | P5 | 📐 |  |
+| 41 | crypto: AES / SM4 column encryption | 密钥、IV 长度不对时直接报错 | P5 | 📐 |  |
+| 47 | crypto: AES / SM4 column encryption | 加密列上照常 like 搜索，读出时解密 | P5 | 📐 |  |
+
+### test/test/embed.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 62 | sqlite: embed (value objects) | 库里是普通的列，列名是"属性名_子属性名" | P5 | 📐 |  |
+| 72 | sqlite: embed (value objects) | 读出来是嵌套对象；查询里 s.address.city 是一列 | P5 | 📐 |  |
+| 102 | sqlite: embed (value objects) | 更新时值对象可以只给其中几项；entity(row) 整行更新 | P5 | 📐 |  |
+| 132 | sqlite: embed (value objects) | returning、列表请求的筛选排序认值对象的路径；save 照常 | P5 | 📐 |  |
+| 159 | sqlite: embed (value objects) | 主键不能放进值对象；整行带值对象时不能当派生表 | P5 | 📐 |  |
+
+### test/test/fill.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 35 | sqlite: fillMany / fillOne | 按键拼成数组或一行，嵌套的 toList 照常；一批键只查一次 | P3 | 📐 |  |
+| 75 | sqlite: fillMany / fillOne | 查询来自另一个库；include 里也能用；不能带 limit | P3 | 📐 |  |
+
+### test/test/filter-by.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 18 | sqlite: filterBy / sortBy / table whitelists | 按输入对象筛选：没填的跳过、同名列直接写比较方式、多列任一满足、经过导航 | P8 | 📐 |  |
+| 41 | sqlite: filterBy / sortBy / table whitelists | 不同名的键必须写 column（编译期检查） | P8 | 📐 |  |
+| 49 | sqlite: filterBy / sortBy / table whitelists | 区间：任一端为空不限 | P8 | 📐 |  |
+| 59 | sqlite: filterBy / sortBy / table whitelists | 动态排序只认登记的名字 | P1 | 📐 |  |
+| 76 | sqlite: filterBy / sortBy / table whitelists | table() 的 filterable / sortable 白名单 | P1 | 📐 |  |
+
+### test/test/group-join.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 10 | sqlite: groupJoin | 同一个导航上的几个聚合共用一个分组 join，结果与关联子查询一致 | P3 | 📐 |  |
+| 40 | sqlite: groupJoin | 导航的 where 进分组的语句；where、orderBy 里也能用 | P3 | 📐 |  |
+
+### test/test/guards.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 34 | sqlite: column guards | $onDelete：逻辑删除时一并写入删除人 | P4 | 📐 |  |
+| 47 | sqlite: column guards | 插入值与 $default 可以是库里生成的 sql 片段 | P4 | 📐 |  |
+| 65 | sqlite: column guards | 加密列上的 like：可分段的策略加密后匹配，不可分段的报错 | P5 | 📐 |  |
+| 85 | sqlite: column guards | hardDelete: 'forbid'：没有逻辑删除的实体要显式 hard() | P4 | 📐 |  |
+| 118 | sqlite: column guards | maxRows：没写 limit 的 toList 超了就报错；limit、toPage 不受限 | P4 | 📐 |  |
+
+### test/test/interceptor-toggles.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 65 | sqlite: interceptor toggles | 全关时受保护的租户仍在；之后的 use 再打开；Db 级与语句级叠加 | P1 | 📐 |  |
+| 88 | sqlite: interceptor toggles | 默认关着的拦截器按需打开 | P3 | 📐 |  |
+| 96 | sqlite: interceptor toggles | filter 拿到语句种类：只给改、删加的条件不进查询 | P1 | 📐 |  |
+| 129 | sqlite: interceptor toggles | 只在一个导航、一张 join 的表上关 | P3 | 📐 |  |
+| 152 | sqlite: interceptor toggles | 名字写错在编译期报出来 | P1 | 📐 |  |
+
+### test/test/json-functions.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 47 | sqlite: json functions | 按字段、数组下标取值；数字、布尔有类型；元素解析成对象 | P5 | 📐 |  |
+| 75 | sqlite: json functions | 条件里用：字段等于、数字比较、数组里的对象 | P5 | 📐 |  |
+| 90 | sqlite: json functions | 路径与终点类型在编译期检查 | P5 | 📐 |  |
+
+### test/test/json-schema.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 28 | json columns with a Standard Schema | round-trips a valid value and infers its type from the schema | P5 | 📐 |  |
+| 38 | json columns with a Standard Schema | rejects an invalid value on write, naming the failing path | P5 | 📐 |  |
+| 49 | json columns with a Standard Schema | rejects a stored value that no longer matches the schema on read | P5 | 📐 |  |
+| 54 | json columns with a Standard Schema | works with a hand-written Standard Schema and refuses asynchronous ones | 不适合：Standard Schema | ➖ |  |
+| 87 | json columns with a Standard Schema | keeps the plain generic form without validation | 不适合：Standard Schema | ➖ |  |
+
+### test/test/keys.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 24 | sqlite: primary keys | find：单列主键传值，复合主键传 { 列: 值 }；没有时 undefined | P1 | 📐 |  |
+| 30 | sqlite: primary keys | find 之前可以 select、where，按主键再筛一次 | P1 | 📐 |  |
+| 38 | sqlite: primary keys | whereKey / whereKeys：渲染成主键条件；一组主键是 IN，复合主键是 OR，空数组一行都不匹配 | P2 | 📐 |  |
+| 56 | sqlite: primary keys | 复合主键少了列、或只传了一个值时报错，说明要传哪些列 | P1 | 📐 |  |
+| 61 | sqlite: primary keys | firstOrThrow / findOrThrow：查不到时抛 NotFoundError，带上说明 | P2 | 📐 |  |
+
+### test/test/map-tables-ddl.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 8 | sqlite: DDL on a Db with mapped tables | createTables、dropTables 传原实体时只动映射后的表 | P8 | 📐 |  |
+| 22 | sqlite: DDL on a Db with mapped tables | createTablesSql 渲染映射后的表名 | P8 | 📐 |  |
+
+### test/test/migrate.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 40 | migrate | 按 id 顺序执行（不看传入的顺序），记进历史表；再跑一遍什么都不做 | P7 | 📐 |  |
+| 54 | migrate | 已经执行过的迁移被改了：报错；id 重复：报错 | P7 | 📐 |  |
+| 67 | migrate | migrationSource：语句写成字符串，不会自动改的差异写成注释 | P7 | 📐 |  |
+
+### test/test/observe.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 68 | statementSpans 与 queryWatch | 每条语句一个 span：语义约定的属性，失败时记错误状态 | P6 | 📐 |  |
+| 89 | statementSpans 与 queryWatch | 一个范围里同一条读 SQL 到 repeat 次报一次；范围外不计数 | P6 | 📐 |  |
+| 109 | statementSpans 与 queryWatch | 慢查询：耗时到 slowMs 就报，不论在不在范围里 | P6 | 📐 |  |
+| 123 | statementSpans 与 queryWatch | 慢的读语句带上执行计划（explain），写语句与 EXPLAIN 自己照常报 | P6 | 📐 |  |
+
+### test/test/one-of-many.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 85 | sqlite: r.oneOfMany | 像一对一一样点列：最新的、最贵的，没有子项时为 null | P3 | 📐 |  |
+| 103 | sqlite: r.oneOfMany | where 在取之前过滤，不是把取到的那条再筛掉 | P3 | 📐 |  |
+| 113 | sqlite: r.oneOfMany | 能放进条件、排序，也能接着导航 | P3 | 📐 |  |
+| 142 | sqlite: r.oneOfMany | include 带出整行，一条语句，不把父行乘出好几倍 | P3 | 📐 |  |
+| 157 | sqlite: r.oneOfMany | 排序相同时按主键定下一条；已按主键排序时不重复写这一列 | P3 | 📐 |  |
+| 166 | sqlite: r.oneOfMany | 定义时就报出写错的导航 | P3 | 📐 |  |
+| 182 | sqlite: r.oneOfMany | 不能保存 | P3 | 📐 |  |
+
+### test/test/path.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 59 | sqlite: path relations | 一对多的直达关系：count、any、toList 与普通导航一样用 | P3 | 📐 |  |
+| 85 | sqlite: path relations | 经几条路径到达同一个目标只算一次 | P3 | 📐 |  |
+| 102 | sqlite: path relations | 多对一的直达关系等同于一段段访问导航，共用同样的 JOIN | P3 | 📐 |  |
+| 112 | sqlite: path relations | 定义时核对导航名、终点与种类 | P3 | 📐 |  |
+
+### test/test/performance.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 9 | sqlite: performance | 深分页：偏移量过了门槛且超过一半时倒序取再翻回来，结果与正序一致 | P8 | 📐 |  |
+| 39 | sqlite: performance | 派生表条件穿透：外层的条件换成子查询里的表达式推进去；子查询有窗口函数时一条都不推 | 后做 | 📐 |  |
+
+### test/test/prepare.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 11 | db.prepare | 渲染一次，按不同的参数执行；结果类型与查询一样 | P6 | 📐 |  |
+| 35 | db.prepare | 参数经过列的编码：日期、加密列 | P6 | 📐 |  |
+| 47 | db.prepare | 缺参数、带 toList 导航：报错 | P6 | 📐 |  |
+
+### test/test/pull.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 18 | eqts pull: entity source | maps database types, nullability, names and comments to column builders | P7 | 📐 |  |
+| 55 | eqts pull: entity source | turns foreign keys into navigations on both sides without name clashes | P7 | 📐 |  |
+
+### test/test/readonly.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 40 | readonly 与 requestContext | 只读的 Db 照常查询、开事务；类型上没有写方法 | P6 | 📐 |  |
+| 75 | readonly 与 requestContext | 绕过类型的写入在运行时报错 | P6 | 📐 |  |
+| 92 | readonly 与 requestContext | 不在 run 里：get 报错、find 是 undefined；嵌套时里层覆盖外层 | 不适合：requestContext | ➖ |  |
+
+### test/test/redis-cache.live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 32 | cache on Redis (live) | skipped: set EQTS_REDIS_URL to run | 占位 | — |  |
+| 64 | 多实例：只用 Redis | B 读到 A 缓存的行；A 改了之后 Redis 里的键没了，B 再读是新值 | 不适合：二级缓存 | ➖ |  |
+| 81 | 多实例：本机 + Redis，再加失效通知 | A 改了一行：Redis 的键马上没了，B 的本机层收到通知后也没了 | 不适合：二级缓存 | ➖ |  |
+| 104 | 多实例：本机 + Redis，再加失效通知 | 订阅的连接断过又连上：报 reset，之后的消息照常收到 | 不适合：二级缓存 | ➖ |  |
+
+### test/test/relation-filter.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 24 | sqlite: relation filters | 一对多：count、any、toList 都只算满足条件的子项；之后的 where 叠加在上面 | P3 | 📐 |  |
+| 49 | sqlite: relation filters | 多对一：条件写进 JOIN 的 ON，不满足时导航为空（不把主表的行过滤掉） | P3 | 📐 |  |
+
+### test/test/relation-on.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 66 | sqlite: relations on any condition | 逗号分隔列：两边都能查、能数、能拼成对象树 | P3 | 📐 |  |
+| 91 | sqlite: relations on any condition | 路径左匹配：全部下级与上级 | P3 | 📐 |  |
+
+### test/test/relation-options.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 75 | sqlite: relation options | required：INNER JOIN，没有目标的行被过滤，列的类型不可空 | P3 | 📐 |  |
+| 89 | sqlite: relation options | 关系上的拦截器开关：已删除的机构也能显示 | P3 | 📐 |  |
+| 103 | sqlite: relation options | 关联键是空串、全空白的行不去查子项 | P3 | 📐 |  |
+
+### test/test/relations.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 10 | relations: SQL text | renders a many-to-many any() as a subquery that joins the junction table | P1 | 📐 |  |
+| 29 | relations: definition checks | rejects composite foreign keys whose column counts differ | P3 | 📐 |  |
+| 38 | relations: definition checks | rejects unknown columns in any position of a composite key | P3 | 📐 |  |
+| 49 | relations: definition checks | needs a primary key when many-to-many leaves from / to out | P3 | 📐 |  |
+| 69 | relations: definition checks | makes the target nullable when any column of a composite key is nullable | P3 | 📐 |  |
+| 81 | subqueries: SQL text | renders in(subquery), unions and CTEs in text order so bound parameters line up | P3 | 📐 |  |
+
+### test/test/replicas.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 33 | sqlite: read replicas | 事务外的读按轮询分给从库 | P6 | 📐 |  |
+| 41 | sqlite: read replicas | 写入、事务里的读、usePrimary 走主库 | P6 | 📐 |  |
+| 59 | sqlite: read replicas | 从库要是同一种库 | P6 | 📐 |  |
+
+### test/test/scope.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 22 | defineScope | 同一个条件用在不同的实体上；可以连着 apply | P1 | 📐 |  |
+| 43 | defineScope | 实体缺列、参数不对：类型错误 | P1 | 📐 |  |
+
+### test/test/search.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 20 | search: official parameter convention | 比较方式：eq ne gt ge lt le、lk nl、lml nlml、lmr nlmr、in ni | P8 | 📐 |  |
+| 37 | search: official parameter convention | 区间：rc ro roc rco 与 nrc …；两端用 -1 / -2，缺一端不限 | P8 | 📐 |  |
+| 48 | search: official parameter convention | inn、排序、分页、默认排序；严格模式拒绝不认识的字段与比较方式 | P8 | 📐 |  |
+
+### test/test/sharding.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 7 | sharding rules | byMod：整数按值取模（负数也落在 0..n-1），文字按稳定的哈希 | 不适合：分库分表 | ➖ |  |
+| 20 | sharding rules | byTime：表名按 UTC 的年 / 月 / 日，范围裁剪到 from..to 之内 | 不适合：分库分表 | ➖ |  |
+
+### test/test/shards.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 34 | sqlite: database sharding | 按分片键路由插入；等于条件只查一个库 | 不适合：分库分表 | ➖ |  |
+| 55 | sqlite: database sharding | 跨库排序分页、计数、求和（decimal 精确相加）、最值 | 不适合：分库分表 | ➖ |  |
+| 73 | sqlite: database sharding | 更新、删除在裁剪出的库上执行，行数合计 | 不适合：分库分表 | ➖ |  |
+
+### test/test/snapshot.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 29 | SQL 快照 | 按名字排序，每段是 SQL 与参数；方言不支持的写成 error | 不适合：快照命令 | ➖ |  |
+| 51 | SQL 快照 | eqts snapshot 写文件；--check 一致时通过，快照过期时失败并列出文件 | 不适合：快照命令 | ➖ |  |
+
+### test/test/sql-convert.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 29 | sqlite: sqlConvert | 写入经 write 转换，读出、条件、排序都用 read 转换后的值 | P5 | 📐 |  |
+| 59 | sqlite: sqlConvert | upsert 认得转换过的列；RETURNING 拿不到转换后的值，returnEntity 改为插入后查回 | P5 | 📐 |  |
+
+### test/test/sqlite.d1.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 55 | d1 | 写入、取回自增主键、读回：bigint 与字节转成 D1 能绑定的值 | 不适合：别的方言 | ➖ |  |
+| 76 | d1 | 没有交互式事务：类型上没有 transaction、lock、forUpdate | 不适合：别的方言 | ➖ |  |
+
+### test/test/sqlite.sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 10 | sqlite: SQL text | renders conditions, skipping falsy entries | P1 | 📐 |  |
+| 32 | sqlite: SQL text | joins a many-to-one navigation once and renders many-navigations as correlated subqueries | P1 | 📐 |  |
+| 47 | sqlite: SQL text | encodes parameters with the column codec | P5 | 📐 |  |
+| 55 | sqlite: SQL text | renders raw fragments with bound parameters | P2 | 📐 |  |
+| 65 | sqlite: SQL text | treats empty in-lists as constant conditions | P1 | 📐 |  |
+| 82 | sqlite: SQL text | rejects comparing with null | P1 | 📐 |  |
+| 93 | sqlite: SQL text | inserts rows grouped by the columns they set | P4 | 📐 |  |
+| 112 | sqlite: SQL text | renders updates with expressions | P1 | 📐 |  |
+| 124 | sqlite: SQL text | refuses unconditional writes unless all() is called | P1 | 📐 |  |
+| 137 | sqlite: SQL text | joins navigations in writes through a self-join on the primary key | P4 | 📐 |  |
+| 159 | sqlite: SQL text | renders explicit joins in call order with their ON conditions | P1 | 📐 |  |
+| 173 | sqlite: SQL text | splits big inserts into statements that stay below the bind-parameter limit | P4 | 📐 |  |
+| 186 | sqlite: SQL text | reports an over-long in-list before it reaches the database | P4 | 📐 |  |
+| 198 | sqlite: SQL text | drops ordering when aggregating the whole query | P2 | 📐 |  |
+| 212 | sqlite: native SQL | binds values, expands arrays and quotes identifiers | P6 | 📐 |  |
+| 220 | sqlite: native SQL | encodes dates and booleans like the builders do | P6 | 📐 |  |
+| 229 | sqlite: code-first DDL | renders CREATE TABLE from the entity definition | P7 | 📐 |  |
+| 238 | sqlite: code-first DDL | refuses to create derived tables | 后做 | 📐 |  |
+| 250 | sqlite: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | 📐 |  |
+
+### test/test/sqlite.tenant.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 33 | sqlite: tenant() | filters the root, joins and subqueries with the current tenant | P1 | 📐 |  |
+| 48 | sqlite: tenant() | puts the tenant condition of an explicitly joined table into its ON clause | P1 | 📐 |  |
+| 63 | sqlite: tenant() | moves the tenant conditions of earlier tables into the ON of a right join | P3 | 📐 |  |
+| 87 | sqlite: tenant() | inSchema puts every table (or the listed ones) under another schema | P8 | 📐 |  |
+| 106 | sqlite: tenant() | evaluates the tenant per statement and fills it on insert | P1 | 📐 |  |
+| 124 | sqlite: tenant() | still refuses writes whose only condition is the tenant | P1 | 📐 |  |
+
+### test/test/table.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 9 | parseTableRequest | 读页码、条数、排序、总数、filter.、search.，其余原样留给使用方 | P1 | 📐 |  |
+| 30 | parseTableRequest | 框架解析好的 query 对象也认；没写页码、条数时 1、10；也认 `amount desc` 的排序写法 | P1 | 📐 |  |
+| 41 | parseTableRequest | 页码、条数不对或条数超过上限时报错 | P1 | 📐 |  |
+| 52 | sqlite: Queryable.table | 表头筛选按列的类型读值（数字列的 30）、关键字筛选是包含、排序按结果列；数出总数 | P1 | 📐 |  |
+| 64 | sqlite: Queryable.table | 筛选、排序可以用导航带出的列（company）；带了 total 时不再数行数 | P1 | 📐 |  |
+| 75 | sqlite: Queryable.table | 只认结果里的列：不在结果里、或不能搜索的列报错，并列出能用哪些 | P1 | 📐 |  |
+| 90 | sqlite: Queryable.table | 没有 select 时结果列就是实体的列 | P1 | 📐 |  |
+| 97 | sqlite: Queryable.table | 条件树（FilterBar 的高级筛选）：all / any / not、between、in、contains、empty，字段只认结果列 | P1 | 📐 |  |
+| 124 | sqlite: Queryable.table | 日期时间列上只写了日期的区间按整天算，时区可以指定；查询栏的区间用 rangeOf | P1 | 📐 |  |
+
+### test/test/transaction-hooks.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 8 | sqlite: transaction hooks and lock | 钩子只能在事务里登记 | 不适合：afterCommit | ➖ |  |
+| 14 | sqlite: transaction hooks and lock | 保存点回滚：它登记的提交后的事丢掉、回滚后的事马上执行；成功的保存点并进外层 | 不适合：afterCommit | ➖ |  |
+| 34 | sqlite: transaction hooks and lock | 提交后的钩子出错：数据已提交，错误抛给调用方；别的钩子照常执行 | 不适合：afterCommit | ➖ |  |
+| 55 | sqlite: transaction hooks and lock | begin()：commit 后执行提交后的事，离开作用域自动回滚时执行回滚后的事 | 不适合：afterCommit | ➖ |  |
+| 70 | sqlite: transaction hooks and lock | lock()：SQLite 用一条把主键写回自己的 UPDATE 拿写锁，不经拦截器 | 不适合：SQLite 专属 | ➖ |  |
+
+### test/test/tree.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 41 | sqlite: trees | toTree：按 id 与 parent 把行挂到父节点下；父节点不在结果里的是根；节点是 select 的形状 | P2 | 📐 |  |
+| 61 | sqlite: trees | 只查出一部分时，父节点不在结果里的行当作根；children 的名字可以换 | P2 | 📐 |  |
+| 71 | sqlite: trees | 行里有环时报错，列出环上的编号 | P2 | 📐 |  |
+| 80 | sqlite: trees | descendantsOf：某个节点的全部下级（默认含它自己），之后照常 where、select、toTree | P1 | 📐 |  |
+| 94 | sqlite: trees | ancestorsOf：某个节点的全部上级（默认含它自己） | P1 | 📐 |  |
+
+### test/test/union.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 56 | 多态实体 | 建表：判别列与各子类型的列（表里都可空） | P5 | 📐 |  |
+| 63 | 多态实体 | 插入先选子类型；读出的行按判别列收窄 | P5 | 📐 |  |
+| 95 | 多态实体 | 校验器按子类型检查 | 不适合：Standard Schema | ➖ |  |
+
+### test/test/uuid.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 10 | col.uuid | 读出：文字转小写，16 个字节（MySQL 的 BINARY(16)）转成标准写法；写入时检查格式 | P5 | 📐 |  |
+| 21 | col.uuid | uuidv7：版本与变体位正确，连续生成的严格递增 | P5 | 📐 |  |
+| 32 | col.uuid | unsigned 只能用在数值列上 | 不适合：unsigned | ➖ |  |
+| 37 | col.uuid | eqts pull：uuid、uniqueidentifier 生成 col.uuid()，带 unsigned 的整数加 .unsigned()，MySQL 的 enum 生成原生枚举 | P7 | 📐 |  |
+
+### test/test/validators.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 26 | validators | 插入：必填、可省（自增、默认值、可空）、多余字段 | 不适合：Standard Schema | ➖ |  |
+| 40 | validators | 更新都可省；整行每列都要有 | 不适合：Standard Schema | ➖ |  |
+| 52 | validators | 长度、小数位、枚举、JSON 列的校验器、值对象 | 不适合：Standard Schema | ➖ |  |
+| 85 | validators | 实现 Standard Schema：通过时 value 就是输入 | 不适合：Standard Schema | ➖ |  |
+
+### test/test/write-events.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 15 | sqlite: write events | 审计拦截器按 kind 拿到各自的字段 | P1 | 📐 |  |
+| 82 | sqlite: write events | 声明 before 的拦截器拿到改之前的整行 | P4 | 📐 |  |
+
+### test/test/write-regressions.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 42 | sqlite: $onUpdate on rows read back | entity(row) 不把读出来的旧值写回去 | P1 | 📐 |  |
+| 55 | sqlite: $onUpdate on rows read back | entities(rows).batch() 也一样 | P4 | 📐 |  |
+| 70 | sqlite: $onUpdate on rows read back | set 明确给的值照用 | P1 | 📐 |  |
+| 84 | sqlite: save with a relation not on the primary key | 父行只给主键时，子项的关联列从库里的行取 | P4 | 📐 |  |
+
+### pg/test/arrays.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 22 | array columns | round-trips arrays of every element type, filters with has / hasAll / hasAny and syncs to an empty plan | P5 | 📐 |  |
+
+### pg/test/bulk.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 34 | bulk insert with unnest | inserts 150 rows of every column type in one statement and reads them back unchanged | P4 | 📐 |  |
+
+### pg/test/compatible-live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 57 | (live) | skipped: set ${variable} to run | 占位 | — |  |
+
+### pg/test/compatible.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 14 | PG 协议的兼容库: SQL text | openGauss：upsert 写成 ON DUPLICATE KEY UPDATE；自增列是 BIGSERIAL | 不适合：别的方言 | ➖ |  |
+| 31 | PG 协议的兼容库: SQL text | openGauss：没有 websearch_to_tsquery，全文检索报不支持；数组长度不用 cardinality | 不适合：别的方言 | ➖ |  |
+| 53 | PG 协议的兼容库: SQL text | 金仓（PG 模式）：与 PG 相同 | 不适合：别的方言 | ➖ |  |
+
+### pg/test/enums.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 24 | native enums and intervals | creates the enum type before the table, adds new values on sync and reports the ones it cannot drop | P7 | 📐 |  |
+
+### pg/test/functions.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 51 | Pg.jsonb 的键 | hasAnyKey：至少有一个 | P2 | 📐 |  |
+| 55 | Pg.jsonb 的键 | hasAllKeys：全都有 | P2 | 📐 |  |
+| 59 | Pg.jsonb 的键 | 不给键时报错，不生成 ARRAY[] | P2 | 📐 |  |
+| 73 | 自写的方言函数 | 登记过的方言能用，别的方言渲染时报不支持 | P2 | 📐 |  |
+
+### pg/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 25 | postgres (live) | skipped: set EQTS_PG_URLS to run | 占位 | — |  |
+| 56 | postgres : advisory locks and notifications | serializes by lock name until the transaction ends; notify reaches listeners after commit | P6 | 📐 |  |
+| 108 | postgres : server-side cancellation | stops the statement on the server when the timeout fires or the signal aborts, also inside a transaction | P6 | 📐 |  |
+| 138 | postgres : Pg.* functions | jsonb, arrays and full-text search | P5 | 📐 |  |
+
+### pg/test/pglite-types.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 37 | pglite: 参数的类型 | batch：小数、日期、时间列的 CASE 分支按列的类型转换 | P4 | 📐 |  |
+| 61 | pglite: 参数的类型 | GROUP BY 带参数的表达式：键选出来了就按序号分组 | P2 | 📐 |  |
+| 74 | pglite: 参数的类型 | 键里没有参数时照常写表达式 | P2 | 📐 |  |
+
+### pg/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 18 | postgres: SQL text | numbers placeholders and keeps booleans | P1 | 📐 |  |
+| 43 | postgres: JSON edits and jsonSome | renders jsonb_set with a JSONB parameter and jsonb_to_recordset for array elements | P5 | 📐 |  |
+| 67 | postgres: query forms | renders DISTINCT ON with its keys leading the ORDER BY, ILIKE, ~*, COLLATE and the lock strengths | P2 | 📐 |  |
+| 111 | postgres: generated columns and index kinds | renders GENERATED ALWAYS AS … STORED, USING gin, partial and expression indexes | P7 | 📐 |  |
+| 125 | postgres: batched writes | rewrites orderBy().limit(n) on a delete into a primary-key IN subquery | P4 | 📐 |  |
+| 144 | postgres: code-first DDL | renders array columns as element type plus [] and array conditions with ANY, @> and && | P5 | 📐 |  |
+| 171 | postgres: code-first DDL | stores uuids in the UUID type, ignores unsigned and creates native enum types first | P7 | 📐 |  |
+| 183 | postgres: code-first DDL | renders CREATE TABLE with PG types and an identity column | P7 | 📐 |  |
+| 195 | postgres: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | 📐 |  |
+| 206 | postgres: create statements with comments, indexes and foreign keys | renames and adds columns in standard syntax | P7 | 📐 |  |
+
+### clickhouse/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 26 | clickhouse (live) | skipped: set EQTS_CLICKHOUSE_URL to run | 占位 | — |  |
+
+### dameng/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 47 | dameng (live) | skipped: set EQTS_DAMENG_URL to run | 占位 | — |  |
+
+### dameng/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 12 | dameng: SQL text | 与 Oracle 相同：:n 参数、表别名不写 AS、OFFSET … FETCH；条件当值写成 CASE WHEN | 不适合：别的方言 | ➖ |  |
+| 25 | dameng: SQL text | 多行插入是一条多行 VALUES；给自增列写值时在块里打开 IDENTITY_INSERT | 不适合：别的方言 | ➖ |  |
+| 47 | dameng: SQL text | 建表：BIGINT IDENTITY(1, 1)、VARCHAR、BIT、TIME(3)、JSON 存 CLOB | 不适合：别的方言 | ➖ |  |
+
+### db2/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 47 | db2 (live) | skipped: set EQTS_DB2_URL to run | 占位 | — |  |
+
+### db2/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 12 | db2: SQL text | OFFSET … FETCH 分页；upsert 写成 MERGE … USING (VALUES …) | 不适合：别的方言 | ➖ |  |
+| 36 | db2: SQL text | 递归 CTE 的递归成员不写带 ON 的 join（改成 CROSS JOIN，条件挪进 WHERE） | 不适合：别的方言 | ➖ |  |
+| 45 | db2: SQL text | 建表：IDENTITY、VARCHAR(n CODEUNITS32)、BOOLEAN、CLOB、BLOB | 不适合：别的方言 | ➖ |  |
+
+### hana/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 24 | hana (live) | skipped: set EQTS_HANA_URL to run | 占位 | — |  |
+| 69 | hana : Hana.* functions | contains, fuzzy and score | 不适合：别的方言 | ➖ |  |
+
+### hana/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 21 | hana: SQL text | writes multi-row inserts as SELECT … FROM DUMMY UNION ALL | 不适合：别的方言 | ➖ |  |
+| 37 | hana: SQL text | writes upserts as MERGE | 不适合：别的方言 | ➖ |  |
+| 58 | hana: SQL text | needs a LIMIT before OFFSET | 不适合：别的方言 | ➖ |  |
+| 69 | hana: code-first DDL | renders CREATE COLUMN TABLE with HANA types (no IF NOT EXISTS) | 不适合：别的方言 | ➖ |  |
+| 77 | hana: code-first DDL | renders the function library in HANA syntax | 不适合：别的方言 | ➖ |  |
+| 111 | hana: create statements with comments, indexes and foreign keys | renders every statement in order | 不适合：别的方言 | ➖ |  |
+| 122 | hana: create statements with comments, indexes and foreign keys | renames and adds columns in HANA syntax | 不适合：别的方言 | ➖ |  |
+
+### mssql/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 45 | sqlserver (live) | skipped: set EQTS_MSSQL_URL to run | 占位 | — |  |
+| 104 | sqlserver : rendering for older versions | 2008：ROW_NUMBER 分页、TOP 之外的偏移、GREATEST 的旧写法 | 不适合：别的方言 | ➖ |  |
+| 135 | sqlserver : rendering for older versions | 没有旧写法的特性报出要哪个版本 | 不适合：别的方言 | ➖ |  |
+
+### mssql/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 13 | sqlserver: SQL text | [] 引号、@p 参数、OFFSET … FETCH（没排序时补 ORDER BY (SELECT NULL)） | 不适合：别的方言 | ➖ |  |
+| 27 | sqlserver: SQL text | 2008：带偏移的分页用 ROW_NUMBER() 包一层 | 不适合：别的方言 | ➖ |  |
+| 42 | sqlserver: SQL text | 条件当值写成 CASE WHEN，布尔列当条件写成 = 1 | 不适合：别的方言 | ➖ |  |
+| 53 | sqlserver: SQL text | UPDATE / DELETE 写成 t0 … FROM；upsert 写成 MERGE；给自增列写值时打开 IDENTITY_INSERT | 不适合：别的方言 | ➖ |  |
+| 83 | sqlserver: SQL text | 版本门槛：没有旧写法的报出要哪个版本；专属函数只有这个方言认 | 不适合：别的方言 | ➖ |  |
+| 102 | sqlserver: SQL text | 建表：IDENTITY、NVARCHAR、DATETIME2、BIT；注释写成扩展属性 | 不适合：别的方言 | ➖ |  |
+
+### mysql/test/doris.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 35 | doris (live) | skipped: set EQTS_DORIS_URL to run | 占位 | — |  |
+
+### mysql/test/group-ordinal.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 17 | mysql: 带参数的分组键 | GROUP BY、ORDER BY 写成序号，SELECT 只绑一份参数 | 不适合：别的方言 | ➖ |  |
+
+### mysql/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 22 | mysql (live) | skipped: set EQTS_MYSQL_URLS to run | 占位 | — |  |
+| 63 | mysql : detect | reads the server version and max_allowed_packet | 不适合：别的方言 | ➖ |  |
+| 73 | mysql : server-side cancellation | kills the statement on the server when the timeout fires or the signal aborts, also inside a transaction | 不适合：别的方言 | ➖ |  |
+| 104 | mysql : MySQL.* functions | json predicates and full-text match | 不适合：别的方言 | ➖ |  |
+
+### mysql/test/mariadb.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 19 | mariadb (live) | skipped: set EQTS_MARIADB_URL to run | 占位 | — |  |
+| 49 | mariadb: detect | picks the MariaDB dialect from the server version | 不适合：别的方言 | ➖ |  |
+
+### mysql/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 19 | mysql: SQL text | quotes with backticks and relies on the default LIKE escape | 不适合：别的方言 | ➖ |  |
+| 32 | mysql: SQL text | adds a LIMIT when only an offset is given | 不适合：别的方言 | ➖ |  |
+| 36 | mysql: SQL text | locks rows for update | 不适合：别的方言 | ➖ |  |
+| 47 | mysql: SQL text | renders deletes with a table alias (MySQL 8.0.16+) | 不适合：别的方言 | ➖ |  |
+| 56 | mysql: SQL text | renders MySQL.* functions | 不适合：别的方言 | ➖ |  |
+| 71 | mysql: SQL text | rejects MySQL.* functions on other dialects when rendering | 不适合：别的方言 | ➖ |  |
+| 92 | mysql: JSON edits and jsonSome | renders JSON_SET with a JSON parameter and counts JSON_TABLE rows instead of EXISTS | 不适合：别的方言 | ➖ |  |
+| 115 | mysql: query forms | renders REGEXP_LIKE, COLLATE, FOR SHARE and optimizer hints; rejects DISTINCT ON and FOR NO KEY UPDATE | 不适合：别的方言 | ➖ |  |
+| 163 | mysql: generated columns and index kinds | renders generated columns and multi-valued (expression) indexes; rejects GIN and partial indexes | 不适合：别的方言 | ➖ |  |
+| 189 | mysql: batched writes | splits a bulk insert by the server max_allowed_packet | 不适合：别的方言 | ➖ |  |
+| 204 | mysql: batched writes | writes orderBy().limit(n) on a delete as ORDER BY … LIMIT | 不适合：别的方言 | ➖ |  |
+| 220 | mysql: code-first DDL | renders CREATE TABLE with MySQL types and AUTO_INCREMENT | 不适合：别的方言 | ➖ |  |
+| 228 | mysql: code-first DDL | stores uuids as BINARY(16) and binds them as 16 bytes; unsigned columns get UNSIGNED; native enums are ENUM(…) | 不适合：别的方言 | ➖ |  |
+| 240 | mysql: code-first DDL | asks for an explicit dbType when the kind has no database type | 不适合：别的方言 | ➖ |  |
+| 255 | mysql: create statements with comments, indexes and foreign keys | renders every statement in order | 不适合：别的方言 | ➖ |  |
+| 276 | mysql: rendering by server version | upsert：8.0.19 起用行别名，8.0.18（PolarDB）用 VALUES() | 不适合：别的方言 | ➖ |  |
+| 281 | mysql: rendering by server version | 用到更高版本的特性时报出最低版本 | 不适合：别的方言 | ➖ |  |
+| 304 | mariadb: SQL text | 没有 MEMBER OF：hasMember 渲染时报不支持，JSON_CONTAINS 照常 | 不适合：别的方言 | ➖ |  |
+| 322 | mariadb: SQL text | deletes without a table alias, binds uuids as text, and uses REGEXP and LOCK IN SHARE MODE | 不适合：别的方言 | ➖ |  |
+
+### oracle/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 48 | oracle (live) | skipped: set EQTS_ORACLE_URL to run | 占位 | — |  |
+
+### oracle/test/sql.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 13 | oracle: SQL text | :n 参数、表别名不写 AS、OFFSET … FETCH；日期时间参数写成 TO_TIMESTAMP | 不适合：别的方言 | ➖ |  |
+| 29 | oracle: SQL text | 11.2：ROWNUM 包两层分页；条件当值写成 CASE WHEN（23ai 之前没有 SQL 的 BOOLEAN） | 不适合：别的方言 | ➖ |  |
+| 56 | oracle: SQL text | 多行插入写成匿名块；upsert 写成 MERGE；经过导航的更新写成多列子查询加 EXISTS | 不适合：别的方言 | ➖ |  |
+| 79 | oracle: SQL text | 版本门槛：IDENTITY 要 12.1；LISTAGG(DISTINCT) 要 19 | 不适合：别的方言 | ➖ |  |
+| 96 | oracle: SQL text | 建表：NUMBER、VARCHAR2(n CHAR)、TIMESTAMP(3)、BOOLEAN（23ai）、DEFAULT 在 NOT NULL 前 | 不适合：别的方言 | ➖ |  |
+
+### tdengine/test/live.test.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 29 | tdengine (live) | skipped: set EQTS_TDENGINE_URL to run | 占位 | — |  |
+| 73 | tdengine  | 建表：时间戳主键在第一列、列没有 NOT NULL；值写成字面量 | 不适合：别的方言 | ➖ |  |
+| 85 | tdengine  | 条件、排序、分页、计数、聚合、分组 | 不适合：别的方言 | ➖ |  |
+| 119 | tdengine  | 同一时间戳再插入就是覆盖给出的列；删除按条件；没有 UPDATE | 不适合：别的方言 | ➖ |  |
+| 158 | tdengine  | 读库结构后没有要改的 | 不适合：别的方言 | ➖ |  |
+
+### test/src/analytic.ts
+
+| 行 | 组 | 原用例 | 归类 | 状态 | basalt |
+|---|---|---|---|---|---|
+| 92 | analytic suite | 条件、排序、分页、计数 | 不适合：别的方言 | ➖ |  |
+| 106 | analytic suite | 导航 join、分组聚合、子查询、窗口函数；LEFT JOIN 缺的行是 NULL | 不适合：别的方言 | ➖ |  |
+| 158 | analytic suite | 函数：字符串、日期、JSON、条件 | 不适合：别的方言 | ➖ |  |
+| 192 | analytic suite | 更新、删除（经过导航时按主键圈定范围） | 不适合：别的方言 | ➖ |  |
+| 221 | analytic suite | 建表、写入、读回；读库结构后没有要改的 | 不适合：别的方言 | ➖ |  |
