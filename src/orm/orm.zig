@@ -21,6 +21,12 @@ pub const Array = types.Array;
 /// 列加密（AES / SM4、可分段搜索、密钥表），见 crypto.zig
 pub const crypto = @import("crypto.zig");
 pub const Encrypted = crypto.Encrypted;
+/// 执行器的包装：观察、只读、读写分离，见 exec.zig
+pub const executors = @import("exec.zig");
+pub const observe = executors.observe;
+pub const readOnly = executors.readOnly;
+pub const replicated = executors.replicated;
+pub const ExecEvent = executors.ExecEvent;
 
 // ───────── 实体声明 ─────────
 
@@ -1343,8 +1349,11 @@ pub fn Scoped(comptime Inner: type, comptime Ctx: type, comptime on: Filters) ty
         const Self = @This();
         const by_ptr = @typeInfo(Inner) == .pointer;
         const Base = if (by_ptr) @typeInfo(Inner).pointer.child else Inner;
-        /// Inner 是指针时方法收值；是事务本身时收指针（要改它的状态）
-        const Recv = if (by_ptr) Self else *Self;
+        /// Inner 是指针、或是按值传的包装（orm.readOnly(&db) 这类，不是事务）时方法收值；是事务本身时收指针（要改它的状态）
+        const by_value = by_ptr or !(@hasDecl(Base, "transactional") and Base.transactional);
+        const Recv = if (by_value) Self else *Self;
+        /// without / use 里包的那个：按值传的照样按值，事务取地址
+        const Ref = if (by_value) Inner else *Base;
 
         pub const dialect = Base.dialect;
         pub const filters = on;
@@ -1376,13 +1385,13 @@ pub fn Scoped(comptime Inner: type, comptime Ctx: type, comptime on: Filters) ty
         }
 
         /// 关掉一个过滤条件（后台任务、管理端整段不按租户过滤）
-        pub fn without(self: Recv, comptime f: Filter) Scoped(*Base, Ctx, on.off(f)) {
-            return .{ .inner = if (by_ptr) self.inner else &self.inner, .ctx = self.ctx };
+        pub fn without(self: Recv, comptime f: Filter) Scoped(Ref, Ctx, on.off(f)) {
+            return .{ .inner = if (by_value) self.inner else &self.inner, .ctx = self.ctx };
         }
 
         /// 打开一个过滤条件：默认关着的（opt_in 的 data_scope）也加，语句上关了也加
-        pub fn use(self: Recv, comptime f: Filter) Scoped(*Base, Ctx, on.use(f)) {
-            return .{ .inner = if (by_ptr) self.inner else &self.inner, .ctx = self.ctx };
+        pub fn use(self: Recv, comptime f: Filter) Scoped(Ref, Ctx, on.use(f)) {
+            return .{ .inner = if (by_value) self.inner else &self.inner, .ctx = self.ctx };
         }
     };
 }

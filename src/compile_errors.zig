@@ -813,6 +813,50 @@ test {
     sink(chain.from(Bad));
 }
 
+// case: 只读的执行器上写入（移植自 easy-query-ts test/test/readonly.test.ts:40）
+// error: this executor is read-only
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.delete(s.Post).all().execute(orm.readOnly(&db), std.heap.page_allocator) catch {};
+}
+
+// case: 只读的执行器上加锁（移植自 easy-query-ts test/test/readonly.test.ts:40）
+// error: which a read-only executor (orm.readOnly) does not allow
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(s.Post).forUpdate().toList(orm.readOnly(&db), std.heap.page_allocator) catch {};
+}
+
+// case: 带 toList 导航的查询流式读（移植自 easy-query-ts suite.ts:2644）
+// error: stream() reads one batch at a time
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    const P = struct { title: []const u8 };
+    var it = chain.from(s.User).select(struct { posts: []const P }, .{ .posts = u.posts().toList(P, .{}) }).stream(&db, std.heap.page_allocator, .{}) catch return;
+    it.deinit();
+}
+
+// case: 原生 SQL 的 {} 和值的个数对不上
+// error: native: the SQL has 2 {} but 1 values are given
+test {
+    _ = chain.native("SELECT {} + {}", .{1});
+}
+
+// case: 从库不是同一种库（移植自 easy-query-ts test/test/replicas.test.ts:59）
+// error: read replicas must use the same dialect as the primary
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    const My = struct {
+        pub const dialect = @import("orm/sql.zig").Dialect.mysql;
+        pub fn query(_: *@This(), _: std.mem.Allocator, _: []const u8, _: []const orm.Value) ![]const []const orm.Value {
+            return &.{};
+        }
+    };
+    var m: My = .{};
+    var next: std.atomic.Value(usize) = .init(0);
+    _ = orm.replicated(&db, &[_]*My{&m}, &next);
+}
+
 // case: sql_convert 的模板里没有 {}
 // error: the template needs one {} for the column
 test {

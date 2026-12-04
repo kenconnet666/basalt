@@ -2081,7 +2081,7 @@ pub fn ManyQ(
             return .{ .m = self, .conds = conds };
         }
 
-        pub fn count(self: Self) Num(CountSrc(Self)) {
+        pub fn count(self: Self) CountOf(Self) {
             return .{ .s = .{ .m = self } };
         }
 
@@ -2819,6 +2819,18 @@ fn ctxOf(db: anytype) CtxOf(@TypeOf(db)) {
     return if (comptime @hasField(Base(@TypeOf(db)), "ctx")) db.ctx else .{};
 }
 
+/// 只读的执行器（orm.readOnly，包在外面的 with(ctx) 也算）
+fn isReadOnly(comptime Db: type) bool {
+    const T = Base(Db);
+    if (@hasDecl(T, "read_only") and T.read_only) return true;
+    if (@hasField(T, "inner") and @hasField(T, "ctx")) return isReadOnly(@FieldType(T, "inner"));
+    return false;
+}
+
+fn noWrites(comptime Db: type) void {
+    if (isReadOnly(Db)) @compileError("this executor is read-only (orm.readOnly); insert / update / delete / save are not allowed on it");
+}
+
 fn isTransaction(comptime Db: type) bool {
     const T = Base(Db);
     return @hasDecl(T, "transactional") and T.transactional;
@@ -2985,6 +2997,190 @@ fn tableColumns(comptime E: type, comptime R: type, comptime columns: ?[]const o
         out = out ++ &[_]dynamic.Column{.{ .name = k, .e = e, .T = F.ColType }};
     }
     return out;
+}
+
+/// 对多导航上 count() 的类型：计算属性写返回类型时用（`pub fn post_count(u: anytype) chain.CountOf(@TypeOf(u.posts()))`），
+/// 比 `@TypeOf(u.posts().count())` 好补全
+pub fn CountOf(comptime Nav: type) type {
+    return Num(CountSrc(Nav));
+}
+
+pub const StreamOpts = struct { batch_size: u32 = 1000 };
+
+/// 游标的名字只要在一条连接上不重；全局计数最省事
+var cursor_seq: std.atomic.Value(u32) = .init(0);
+
+/// 流式读的迭代器（Query.stream）。Db 不是事务时自己开一个，结束时回滚（只读用）
+pub fn Stream(comptime R: type, comptime columns: []const []const u8, comptime Db: type) type {
+    const owns = !isTransaction(Db);
+    const TxT = if (owns) TxOfExec(Base(Db)) else void;
+    const cols = columns;
+    return struct {
+        arena_state: std.heap.ArenaAllocator,
+        db: Db,
+        tx: TxT,
+        batch: u32,
+        name_buf: [24]u8 = undefined,
+        name_len: usize = 0,
+        rows: []const []const orm.Value = &.{},
+        at: usize = 0,
+        done: bool = false,
+
+        const Self = @This();
+
+        fn open(db: Db, gpa: std.mem.Allocator, batch: u32, comptime plan: Plan, args: anytype) !Self {
+            var self: Self = .{ .arena_state = .init(gpa), .db = db, .tx = undefined, .batch = batch };
+            errdefer self.arena_state.deinit();
+            if (owns) self.tx = try db.begin();
+            errdefer if (owns) self.tx.end();
+            const arena = self.arena_state.allocator();
+            self.name_len = (try std.mem.print(&self.name_buf, "basalt_cur{d}", .{cursor_seq.fetchAdd(1, .monotonic)})).len;
+            const st = try renderTo(plan, db, args, arena);
+            const declare = try std.mem.concat(arena, u8, &.{ "DECLARE ", self.name(), " NO SCROLL CURSOR FOR ", st.sql });
+            _ = try self.exe().exec(arena, declare, st.params);
+            return self;
+        }
+
+        fn name(self: *const Self) []const u8 {
+            return self.name_buf[0..self.name_len];
+        }
+
+        fn exe(self: *Self) if (owns) *TxT else Db {
+            return if (owns) &self.tx else self.db;
+        }
+
+        /// 下一行；没有了是 null。行里的字符串在下一次 next() 之前有效
+        pub fn next(self: *Self) !?R {
+            if (self.at == self.rows.len) {
+                if (self.done) return null;
+                _ = self.arena_state.reset(.retain_capacity);
+                const arena = self.arena_state.allocator();
+                const fetch = try arena.print("FETCH {d} FROM {s}", .{ self.batch, self.name() });
+                self.rows = try self.exe().query(arena, fetch, &.{});
+                self.at = 0;
+                if (self.rows.len < self.batch) self.done = true;
+                if (self.rows.len == 0) return null;
+            }
+            const row = self.rows[self.at];
+            self.at += 1;
+            return try decode(R, cols, "", &.{}, row, self.arena_state.allocator());
+        }
+
+        /// 关掉游标（自己开的事务直接回滚），放掉内存；读到一半也可以调
+        pub fn deinit(self: *Self) void {
+            if (owns) {
+                self.tx.end();
+            } else {
+                const arena = self.arena_state.allocator();
+                if (arena.print("CLOSE {s}", .{self.name()})) |close| {
+                    _ = self.exe().exec(arena, close, &.{}) catch {};
+                } else |_| {}
+            }
+            self.arena_state.deinit();
+        }
+    };
+}
+
+/// 执行器 begin() 得到的事务类型
+fn TxOfExec(comptime T: type) type {
+    if (!@hasDecl(T, "begin")) @compileError("stream() outside a transaction needs an executor with begin() (the cursor lives in a transaction)");
+    const Ret = @typeInfo(@TypeOf(T.begin)).@"fn".return_type.?;
+    return @typeInfo(Ret).error_union.payload;
+}
+
+// ───────── 原生 SQL ─────────
+
+/// 原生 SQL：`{}` 是参数，个数编译期核对。值按列类型的编码绑定（时刻、布尔、小数 … 和写法生成的一样），
+/// 切片展开成一组参数（`IN ({})`，空的是 error.EmptyList），`chain.ident("t_user")` 是加了引号的标识符：
+/// `chain.native("SELECT count(*) FROM {} WHERE {} IN ({})", .{ chain.ident("t_user"), chain.ident("name"), names }).rows(&db, arena)`
+pub fn native(comptime fmt: []const u8, args: anytype) Native(fmt, @TypeOf(args)) {
+    return .{ .args = args };
+}
+
+/// 加了引号的标识符（表名、列名），原生 SQL 里用
+pub fn ident(name: []const u8) Ident {
+    return .{ .name = name };
+}
+
+pub const Ident = struct { name: []const u8 };
+
+pub fn Native(comptime fmt: []const u8, comptime A: type) type {
+    const parts = comptime blk: {
+        var out: []const []const u8 = &.{};
+        var rest: []const u8 = fmt;
+        while (std.mem.find(u8, rest, "{}")) |i| {
+            out = out ++ &[_][]const u8{rest[0..i]};
+            rest = rest[i + 2 ..];
+        }
+        break :blk out ++ &[_][]const u8{rest};
+    };
+    const n_args = @typeInfo(A).@"struct".field_names.len;
+    if (parts.len - 1 != n_args) @compileError(std.fmt.comptimePrint("native: the SQL has {d} {{}} but {d} values are given", .{ parts.len - 1, n_args }));
+    return struct {
+        args: A,
+        const Self = @This();
+
+        /// 渲染成语句和参数（PG 是 $n，MySQL 是 ?）
+        pub fn render(self: Self, d: planner.Dialect, arena: std.mem.Allocator) !planner.Statement {
+            var out: std.ArrayList(u8) = .empty;
+            var params: std.ArrayList(orm.Value) = .empty;
+            inline for (@typeInfo(A).@"struct".field_names, 0..) |f, i| {
+                try out.appendSlice(arena, parts[i]);
+                const v = @field(self.args, f);
+                const V = @TypeOf(v);
+                if (V == Ident) {
+                    const q: u8 = if (d == .mysql) '`' else '"';
+                    try out.append(arena, q);
+                    for (v.name) |ch| {
+                        if (ch == q) try out.append(arena, q);
+                        try out.append(arena, ch);
+                    }
+                    try out.append(arena, q);
+                } else if (comptime ElemOf(V) != null) {
+                    if (v.len == 0) return error.EmptyList;
+                    for (v, 0..) |x, k| {
+                        if (k > 0) try out.appendSlice(arena, ", ");
+                        try params.append(arena, try orm.types.encode(arena, x));
+                        try placeholder(&out, arena, d, params.items.len);
+                    }
+                } else {
+                    try params.append(arena, try orm.types.encode(arena, v));
+                    try placeholder(&out, arena, d, params.items.len);
+                }
+            }
+            try out.appendSlice(arena, parts[parts.len - 1]);
+            return .{ .sql = out.items, .params = params.items };
+        }
+
+        /// 查询，结果是一行行的值（按列的顺序）
+        pub fn rows(self: Self, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+            const st = try self.render(dialectOf(@TypeOf(db)), arena);
+            return db.query(arena, st.sql, st.params);
+        }
+
+        /// 查询，每行按顺序解码成 T 的字段（列数要和字段数一样）
+        pub fn toList(self: Self, comptime T: type, db: anytype, arena: std.mem.Allocator) ![]T {
+            const raw = try self.rows(db, arena);
+            const names = comptime @typeInfo(T).@"struct".field_names;
+            const out = try arena.alloc(T, raw.len);
+            for (out, raw) |*o, r| {
+                if (r.len != names.len) return error.ColumnCountMismatch;
+                o.* = try decode(T, names, "", &.{}, r, arena);
+            }
+            return out;
+        }
+
+        /// 写语句，返回改到的行数
+        pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
+            const st = try self.render(dialectOf(@TypeOf(db)), arena);
+            return db.exec(arena, st.sql, st.params);
+        }
+    };
+}
+
+fn placeholder(out: *std.ArrayList(u8), arena: std.mem.Allocator, d: planner.Dialect, n: usize) !void {
+    if (d == .mysql) return out.append(arena, '?');
+    try out.print(arena, "${d}", .{n});
 }
 
 /// variant(.card) 的条件：判别列 = 这个子类型
@@ -3515,6 +3711,7 @@ pub fn Query(
         /// 执行器上下文的类型上声明了 `pub const max_rows = n;` 时，没写 limit 的 toList 超过 n 行是 error.TooManyRows（只取 n + 1 行就知道）；
         /// limit、first、toPage 不受限
         pub fn toList(self: Self, db: anytype, arena: std.mem.Allocator) ![]R {
+            if (opts.lock != .none and comptime isReadOnly(@TypeOf(db))) @compileError("forUpdate() / forShare() lock rows, which a read-only executor (orm.readOnly) does not allow");
             if (opts.lock != .none and !comptime isTransaction(@TypeOf(db))) @compileError("forUpdate() locks rows until the transaction ends; run it on a transaction (db.begin())");
             const C = CtxOf(@TypeOf(db));
             if (comptime @hasDecl(C, "max_rows") and !opts.limited) {
@@ -3527,6 +3724,17 @@ pub fn Query(
                 }
             }
             return (try load(R, plan, opts.filters, self, self, db, arena)).items;
+        }
+
+        /// 流式读：服务器端游标（DECLARE … CURSOR / FETCH n），一次取 batch_size 行，不把整个结果读进内存。
+        /// `var it = try q.stream(&db, gpa, .{}); defer it.deinit(); while (try it.next()) |row| …`，每行在下一次 next() 之前有效。
+        /// 不在事务里时自己开一个（游标要在事务里），deinit 时结束；中途不读了直接 deinit，连接照常还回去。
+        /// gpa 放这一批的行（每批清空）。带 toList(...) / first(...) 导航的查询不能流式读（它们要先拿到全部父键）
+        pub fn stream(self: Self, db: anytype, gpa: std.mem.Allocator, sopts: StreamOpts) !Stream(R, plan.template(envOf(@TypeOf(db))).columns, @TypeOf(db)) {
+            if (comptime plan.includes.len > 0) @compileError("stream() reads one batch at a time; toList(...) / first(...) navigations need the whole result first (use toList)");
+            if (opts.lock != .none) @compileError("stream() cannot lock rows; use toList on a transaction");
+            if (sopts.batch_size == 0) return error.InvalidBatchSize;
+            return Stream(R, plan.template(envOf(@TypeOf(db))).columns, @TypeOf(db)).open(db, gpa, sopts.batch_size, plan, self);
         }
 
         /// 第一行（LIMIT 1），没有就是 null
@@ -3707,6 +3915,7 @@ fn runRows(comptime plan: anytype, args: anytype, db: anytype, arena: std.mem.Al
 /// 按执行器渲染并执行，取回影响的行数；带版本条件的写入改到 0 行是 error.VersionConflict。
 /// key：按主键的写入给审计事件的主键值
 fn runExec(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.Allocator, key: []const orm.Value) !u64 {
+    comptime noWrites(@TypeOf(db));
     const before = try beforeRows(plan, args, db, arena);
     const st = try renderTo(plan, db, args, arena);
     const n = try db.exec(arena, st.sql, st.params);
@@ -3717,6 +3926,7 @@ fn runExec(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.
 
 /// 带 RETURNING 的写入：取回返回的行，审计事件的主键是每行的第一列（id）
 fn runWriteRows(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+    comptime noWrites(@TypeOf(db));
     const before = try beforeRows(plan, args, db, arena);
     const st = try renderTo(plan, db, args, arena);
     const rows = try db.query(arena, st.sql, st.params);
@@ -4339,6 +4549,7 @@ pub fn Changes(comptime E: type, comptime A: type, comptime o: WriteOpts) type {
 /// 按值挑列的写入：plan 的 set 是全部候选，mask 标出这次写的；挑完的语句在运行期规划，
 /// 参数值仍按 plan.srcs 取（没写的列的参数不进语句）。其余同 runExec
 fn runPicked(comptime plan: WritePlan, mask: []const bool, args: anytype, db: anytype, arena: std.mem.Allocator, key: []const orm.Value) !u64 {
+    comptime noWrites(@TypeOf(db));
     var picked: std.ArrayList([]const u8) = .empty;
     for (plan.spec.set, mask) |s, m| if (m) try picked.append(arena, s.field);
     const before = try beforeRows(plan, args, db, arena);
@@ -5531,6 +5742,7 @@ fn fixedStatement(comptime E: type, comptime spec: anytype, vals: []const orm.Va
 }
 
 fn fixedQuery(comptime E: type, comptime spec: anytype, vals: []const orm.Value, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+    if (comptime @TypeOf(spec) == orm.WriteSpec) comptime noWrites(@TypeOf(db));
     const st = try fixedStatement(E, spec, vals, db, arena);
     const rows = try db.query(arena, st.sql, st.params);
     if (@TypeOf(spec) == orm.WriteSpec) {
@@ -5541,6 +5753,7 @@ fn fixedQuery(comptime E: type, comptime spec: anytype, vals: []const orm.Value,
 }
 
 fn fixedExec(comptime E: type, comptime spec: orm.WriteSpec, vals: []const orm.Value, db: anytype, arena: std.mem.Allocator, key: []const orm.Value) !u64 {
+    comptime noWrites(@TypeOf(db));
     const st = try fixedStatement(E, spec, vals, db, arena);
     const n = try db.exec(arena, st.sql, st.params);
     const plan: WritePlan = comptime .{ .spec = spec, .srcs = &.{}, .entity = E };

@@ -13,11 +13,11 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 
 | 类别 | 个数 | 说明 |
 |---|---|---|
-| 移植 | 306 | 照原用例的数据和断言写成 Zig 测试；原来在运行期报的错，basalt 能在编译期拦住的就写成报错用例 |
-| 不适合 | 120 | 理由见第 4 节：别的方言 67、缓存 20、afterCommit 5、分库分表 7、Standard Schema 7、TS 特有 7、其他 7 |
+| 移植 | 303 | 照原用例的数据和断言写成 Zig 测试；原来在运行期报的错，basalt 能在编译期拦住的就写成报错用例 |
+| 不适合 | 123 | 理由见第 4 节：别的方言 67、缓存 20、afterCommit 5、分库分表 7、Standard Schema 7、TS 特有 7、prepare 3、其他 7 |
 | 这边新增 | 开始时单元 56 + 探针 75 + 报错用例 54，随每批增加 | basalt 自己的测试：补全探针、编译报错、两库 PREPARE、HTTP、强类型 JSON 等（第 5 节） |
 
-要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」。做到哪一批时发现用例要的功能属于后面的批，就把它挪过去（P1 挪出了 4 个；P3 挪出 1 个：oneOfMany「不能保存」跟聚合保存去 P4；P4 有 2 个改成不适合：SQLite 的参数个数上限）：
+要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」。做到哪一批时发现用例要的功能属于后面的批，就把它挪过去（P1 挪出了 4 个；P3 挪出 1 个：oneOfMany「不能保存」跟聚合保存去 P4；P4 有 2 个改成不适合：SQLite 的参数个数上限；P6 有 3 个改成不适合：prepare）：
 
 | 批 | 主题 | 用例 | 已移植 | 这一批要做的新功能 |
 |---|---|---|---|---|
@@ -26,7 +26,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | P3 | 关系、连接、子查询、拦截器开关 | 41 | 41 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
 | P4 | 写入 | 39 | 39 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
 | P5 | 列类型 | 44 | 44 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
-| P6 | 运行时 | 28 | 0 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
+| P6 | 运行时 | 25 | 25 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 0 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
 | P8 | 其余 | 11 | 0 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
 | 后做 | 通用派生表、CTE、union | 8 | 0 | 用户定（dsl.md 第 9 节）：用到时按代码生成做；到时一起移植 |
@@ -142,6 +142,18 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
   （改 / 删之前按同样的条件读出整行放进事件，`ev.beforeRows(E)` 解码）。写入事件另带 `set`（写了哪些列，含规则填的）。
 - **expectRows(n, err)**：改 / 删到的行数不是 n 时 execute 返回 err（错误值作参数，在事务里由调用方回滚）。
 
+### P6 里新定的写法（自己定的）
+
+- **运行时的能力都是执行器的包装**（只依赖执行器接口，能叠着包，`with(ctx)` 写在最外层）：`orm.observe(&db, io, &hook)`、
+  `orm.readOnly(&db)`、`orm.replicated(&primary, replicas, &counter)` 在 `src/orm/exec.zig`；PG 专属的 `db.withTimeout(ms)` / `withCancel(&token)`、
+  `beginOpts(.{ .read_only, .isolation })`、`advisoryLock` / `notify` / `listen` 在 postgres.zig。没有 Promise，取消是令牌：别的线程 `token.cancel()`，
+  正在跑的语句用 pg_cancel_backend 在服务器上停（pg.zig 不留 BackendKeyData）；超时是 statement_timeout。
+- **只读**在类型上：只读的执行器声明 `read_only`，写法的 execute、save、forUpdate 在编译期拒绝；绕过写法的是 error.ReadOnly。
+- **流式读**是服务器端游标，迭代器自己管一块每批清空的内存；钩子里是每批 FETCH 的行数。
+- **原生 SQL** 是 `chain.native(fmt, args)`（`{}` 是参数，`chain.ident` 是标识符，切片展开），结果按列的顺序解码。
+- PG 解码认不得的类型（自己建的枚举、citext、void）按文字读，interval 写成 PG 的文字。
+- **prepare** 不做（3 个用例改成不适合）：查询在编译期规划好，渲染只是拼模板，没有要省的。
+
 ### P5 里新定的写法（自己定的）
 
 
@@ -175,6 +187,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
   插入用 `orm.fromVariant(E, 行)` 得到整行；子类型和表的列对不上、不是每种都有的列不可空，都是编译错误。
 - **带品牌的键**：非穷尽的枚举 `const CustomerId = enum(i64) { _ };` 当列类型，库里存整数；关系两端有一边带品牌时类型要一样
   （brand.check.ts 的负例写在 compile_errors.zig，正例在库上跑一遍）。
+- **计算属性的返回类型**写成 ZLS 算得出的样子：对多导航的 count 写 `chain.CountOf(@TypeOf(u.posts()))`（`@TypeOf(u.posts().count())` 补全不出）。
 - **计算属性**：实体上 `pub const computed = struct { pub fn label(u: anytype) @TypeOf(表达式) { return 表达式; } }`，
   refgen 在引用上生成同名的方法（`u.label()`），结果的类别和类型来自表达式；名字和列、导航重名是编译错误。## 3. 状态
 
@@ -185,7 +198,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | ➖ | 不适合，理由见第 4 节 |
 | — | 占位，不是用例 |
 
-## 4. 不适合的（120 个）
+## 4. 不适合的（123 个）
 
 | 理由 | 个数 | 哪些 |
 |---|---|---|
@@ -196,6 +209,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | afterCommit 不做（用户定，dsl.md 第 6 节） | 5 | transaction-hooks 的 4 个、suite.ts 的 afterCommit |
 | Zig 里实体就是类型，没有 schema 对象 | 4 | compose（合并 / 挂载 schema）、adhoc 的「不在 schema 里的实体」：这边本来就不登记 |
 | 表提示、跨库链接 | 2 | PG 没有表提示；跨库链接 easy-query-ts 自己也不对 PG 做 |
+| prepare | 3 | prepare.test.ts：查询在编译期规划好，渲染只是拼模板，没有要省的（参数按列编码、缺参数编译报错的断言别的用例已经覆盖） |
 | SQL 快照命令 | 2 | 这边直接在测试里断言 SQL，`test-sql` 拿到库里 PREPARE（parity.md 第 13 节） |
 | SQLite 的参数个数上限 | 2 | 大的 insert 分块、超长的 in 列表报错：PG 上多行 insert 达到 100 行是一条 UNNEST，`in(切片)` 是一个数组参数，都不受参数个数限制 |
 | 其他 | 4 | requestContext（没有 AsyncLocalStorage，上下文显式传 `db.with(ctx)`）；「没有 RETURNING 的库报不支持」（PG 有）；SQLite 的 lock()（这边是 forUpdate）；unsigned 只能用在数值列（Zig 的整数类型自带有无符号，PG 没有 UNSIGNED） |
@@ -306,12 +320,12 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 2506 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | returns columns of inserted, updated and deleted rows | P4 | ✅ | dialect.zig（returning(结果类型)） |
 | 2546 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | reports returning as unsupported where the database has none | 不适合：PG 有 RETURNING | ➖ |  |
 | 2563 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | replaces tables for a whole query tree with mapTables | P8 | 📐 |  |
-| 2612 | streaming, cancellation and transactions | streams rows in batches without loading everything first | P6 | 📐 |  |
-| 2653 | streaming, cancellation and transactions | streams inside a transaction and reports the streamed rows to onExecute | P6 | 📐 |  |
+| 2612 | streaming, cancellation and transactions | streams rows in batches without loading everything first | P6 | ✅ | runtime.zig |
+| 2653 | streaming, cancellation and transactions | streams inside a transaction and reports the streamed rows to onExecute | P6 | ✅ | runtime.zig（钩子里是每批 FETCH 的行数） |
 | 2670 | streaming, cancellation and transactions | rolls back only the savepoint when a nested transaction fails | P1 | ✅ | transactions.zig |
 | 2722 | streaming, cancellation and transactions | begins a transaction manually and rolls back unless committed | P1 | ✅ | transactions.zig |
-| 2751 | streaming, cancellation and transactions | rejects writes in a read-only transaction | P6 | 📐 |  |
-| 2772 | streaming, cancellation and transactions | stops waiting when the signal is aborted | P6 | 📐 |  |
+| 2751 | streaming, cancellation and transactions | rejects writes in a read-only transaction | P6 | ✅ | runtime.zig |
+| 2772 | streaming, cancellation and transactions | stops waiting when the signal is aborted | P6 | ✅ | runtime.zig（取消令牌代替 AbortSignal） |
 | 2794 | views | reuses and nests projections | P2 | ✅ | views.zig |
 | 2828 | column rules | turns delete into an update and hides soft-deleted rows | P1 | ✅ | column_rules.zig |
 | 2884 | column rules | fills client defaults on insert and update-time values on update | P1 | ✅ | column_rules.zig |
@@ -350,9 +364,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3829 | explicit joins | groups and aggregates across joined tables | P1 | ✅ | joins.zig（根查询的 sum 在 P2） |
 | 3857 | explicit joins | joins the same entity twice only when columns are named by select | P1 | ✅ | joins.zig |
 | 3880 | explicit joins | rejects joins after select and joins without a condition | P1 | ✅ | compile_errors.zig（join 写在 select 之后这边允许） |
-| 3902 | native SQL and execution hooks | runs db.sql with bound values, expanded arrays and quoted identifiers | P6 | 📐 |  |
-| 3921 | native SQL and execution hooks | rejects undefined values and empty arrays instead of sending a broken statement | P6 | 📐 |  |
-| 3927 | native SQL and execution hooks | reports every statement to onExecute, with rows, duration and errors | P6 | 📐 |  |
+| 3902 | native SQL and execution hooks | runs db.sql with bound values, expanded arrays and quoted identifiers | P6 | ✅ | runtime.zig |
+| 3921 | native SQL and execution hooks | rejects undefined values and empty arrays instead of sending a broken statement | P6 | ✅ | runtime.zig（Zig 没有 undefined，只剩空数组） |
+| 3927 | native SQL and execution hooks | reports every statement to onExecute, with rows, duration and errors | P6 | ✅ | runtime.zig |
 | 3955 | root aggregates, decimal arithmetic and insert chunking | aggregates a whole query without groupBy | P2 | ✅ | aggregates.zig |
 | 3977 | root aggregates, decimal arithmetic and insert chunking | returns null for aggregates over no rows | P2 | ✅ | aggregates.zig |
 | 3985 | root aggregates, decimal arithmetic and insert chunking | refuses aggregates combined with limit | P2 | ✅ | aggregates.zig |
@@ -406,17 +420,17 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 18 | withTimeout / statementTimeout | 每条语句各自计时：到点以 TimeoutError 失败，驱动收到的信号也触发了 | P6 | 📐 |  |
-| 33 | withTimeout / statementTimeout | Db 的信号与超时谁先到算谁；createDb 的 statementTimeout 是默认值 | P6 | 📐 |  |
+| 18 | withTimeout / statementTimeout | 每条语句各自计时：到点以 TimeoutError 失败，驱动收到的信号也触发了 | P6 | ✅ | runtime.zig |
+| 33 | withTimeout / statementTimeout | Db 的信号与超时谁先到算谁；createDb 的 statementTimeout 是默认值 | P6 | ✅ | runtime.zig（withTimeout(0) 是不限） |
 | 50 | advisoryLock / notify on dialects without them | reports them as not supported; advisoryLock also needs a transaction | 不适合：别的方言 | ➖ |  |
 
 ### test/test/cancellation.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 27 | cancellation | stops waiting as soon as the signal aborts, with the signal reason | P6 | 📐 |  |
-| 37 | cancellation | supports AbortSignal.timeout | P6 | 📐 |  |
-| 44 | cancellation | does not disturb a query that finishes in time | P6 | 📐 |  |
+| 27 | cancellation | stops waiting as soon as the signal aborts, with the signal reason | P6 | ✅ | runtime.zig |
+| 37 | cancellation | supports AbortSignal.timeout | P6 | ✅ | runtime.zig |
+| 44 | cancellation | does not disturb a query that finishes in time | P6 | ✅ | runtime.zig |
 
 ### test/test/changes.test.ts
 
@@ -553,10 +567,10 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 68 | statementSpans 与 queryWatch | 每条语句一个 span：语义约定的属性，失败时记错误状态 | P6 | 📐 |  |
-| 89 | statementSpans 与 queryWatch | 一个范围里同一条读 SQL 到 repeat 次报一次；范围外不计数 | P6 | 📐 |  |
-| 109 | statementSpans 与 queryWatch | 慢查询：耗时到 slowMs 就报，不论在不在范围里 | P6 | 📐 |  |
-| 123 | statementSpans 与 queryWatch | 慢的读语句带上执行计划（explain），写语句与 EXPLAIN 自己照常报 | P6 | 📐 |  |
+| 68 | statementSpans 与 queryWatch | 每条语句一个 span：语义约定的属性，失败时记错误状态 | P6 | ✅ | runtime.zig |
+| 89 | statementSpans 与 queryWatch | 一个范围里同一条读 SQL 到 repeat 次报一次；范围外不计数 | P6 | ✅ | runtime.zig |
+| 109 | statementSpans 与 queryWatch | 慢查询：耗时到 slowMs 就报，不论在不在范围里 | P6 | ✅ | runtime.zig |
+| 123 | statementSpans 与 queryWatch | 慢的读语句带上执行计划（explain），写语句与 EXPLAIN 自己照常报 | P6 | ✅ | runtime.zig |
 
 ### test/test/one-of-many.test.ts
 
@@ -590,9 +604,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 11 | db.prepare | 渲染一次，按不同的参数执行；结果类型与查询一样 | P6 | 📐 |  |
-| 35 | db.prepare | 参数经过列的编码：日期、加密列 | P6 | 📐 |  |
-| 47 | db.prepare | 缺参数、带 toList 导航：报错 | P6 | 📐 |  |
+| 11 | db.prepare | 渲染一次，按不同的参数执行；结果类型与查询一样 | 不适合：编译期规划好，没有要省的 | ➖ |  |
+| 35 | db.prepare | 参数经过列的编码：日期、加密列 | 不适合：编译期规划好，没有要省的 | ➖ |  |
+| 47 | db.prepare | 缺参数、带 toList 导航：报错 | 不适合：编译期规划好，没有要省的 | ➖ |  |
 
 ### test/test/pull.test.ts
 
@@ -605,8 +619,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 40 | readonly 与 requestContext | 只读的 Db 照常查询、开事务；类型上没有写方法 | P6 | 📐 |  |
-| 75 | readonly 与 requestContext | 绕过类型的写入在运行时报错 | P6 | 📐 |  |
+| 40 | readonly 与 requestContext | 只读的 Db 照常查询、开事务；类型上没有写方法 | P6 | ✅ | runtime.zig、compile_errors.zig |
+| 75 | readonly 与 requestContext | 绕过类型的写入在运行时报错 | P6 | ✅ | runtime.zig |
 | 92 | readonly 与 requestContext | 不在 run 里：get 报错、find 是 undefined；嵌套时里层覆盖外层 | 不适合：requestContext | ➖ |  |
 
 ### test/test/redis-cache.live.test.ts
@@ -655,9 +669,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 33 | sqlite: read replicas | 事务外的读按轮询分给从库 | P6 | 📐 |  |
-| 41 | sqlite: read replicas | 写入、事务里的读、usePrimary 走主库 | P6 | 📐 |  |
-| 59 | sqlite: read replicas | 从库要是同一种库 | P6 | 📐 |  |
+| 33 | sqlite: read replicas | 事务外的读按轮询分给从库 | P6 | ✅ | runtime.zig |
+| 41 | sqlite: read replicas | 写入、事务里的读、usePrimary 走主库 | P6 | ✅ | runtime.zig |
+| 59 | sqlite: read replicas | 从库要是同一种库 | P6 | ✅ | compile_errors.zig |
 
 ### test/test/scope.test.ts
 
@@ -728,8 +742,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 173 | sqlite: SQL text | splits big inserts into statements that stay below the bind-parameter limit | 不适合：PG 没有参数个数的问题 | ➖ |  |
 | 186 | sqlite: SQL text | reports an over-long in-list before it reaches the database | 不适合：PG 没有参数个数的问题 | ➖ |  |
 | 198 | sqlite: SQL text | drops ordering when aggregating the whole query | P2 | ✅ | aggregates.zig |
-| 212 | sqlite: native SQL | binds values, expands arrays and quotes identifiers | P6 | 📐 |  |
-| 220 | sqlite: native SQL | encodes dates and booleans like the builders do | P6 | 📐 |  |
+| 212 | sqlite: native SQL | binds values, expands arrays and quotes identifiers | P6 | ✅ | runtime.zig（按 PG 渲染） |
+| 220 | sqlite: native SQL | encodes dates and booleans like the builders do | P6 | ✅ | runtime.zig |
 | 229 | sqlite: code-first DDL | renders CREATE TABLE from the entity definition | P7 | 📐 |  |
 | 238 | sqlite: code-first DDL | refuses to create derived tables | 后做 | 📐 |  |
 | 250 | sqlite: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | 📐 |  |
@@ -867,8 +881,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
 | 25 | postgres (live) | skipped: set EQTS_PG_URLS to run | 占位 | — |  |
-| 56 | postgres : advisory locks and notifications | serializes by lock name until the transaction ends; notify reaches listeners after commit | P6 | 📐 |  |
-| 108 | postgres : server-side cancellation | stops the statement on the server when the timeout fires or the signal aborts, also inside a transaction | P6 | 📐 |  |
+| 56 | postgres : advisory locks and notifications | serializes by lock name until the transaction ends; notify reaches listeners after commit | P6 | ✅ | runtime.zig |
+| 108 | postgres : server-side cancellation | stops the statement on the server when the timeout fires or the signal aborts, also inside a transaction | P6 | ✅ | runtime.zig（超时是 statement_timeout，取消是 pg_cancel_backend） |
 | 138 | postgres : Pg.* functions | jsonb, arrays and full-text search | P5 | ✅ | pg_functions.zig（DISTINCT ON、锁在 queries.zig、transactions.zig） |
 
 ### pg/test/pglite-types.test.ts

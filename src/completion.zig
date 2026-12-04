@@ -67,6 +67,18 @@ fn modelProbes(shop: port.Shop, cards: []const port.PaymentRow) void {
     _ = port_refs.b_order.customer_id. // complete: eq, in, isNull
 }
 
+/// P6：运行时（流式读、只读、超时 / 取消、原生 SQL、钩子、读写分离）
+fn runtimeProbes(pdb: *postgres.Db, ptx: *postgres.Tx, it: *chain.Stream(schema.User, &.{}, *postgres.Db)) void {
+    _ = chain.native("SELECT 1", .{}). // complete-exact: args, render, rows, toList, execute
+    _ = it. // complete: next, deinit
+    _ = orm.readOnly(pdb). // complete: query, begin, with
+    _ = pdb.withTimeout(100). // complete: withCancel, begin, query, with
+    _ = pdb. // complete: beginOpts, notify, listen, withTimeout, withCancel
+    _ = ptx. // complete: advisoryLock, notify, withTimeout, withCancel
+    _ = orm.executors. // complete: observe, readOnly, replicated, hooks, statementSpans, queryWatch
+    _ = chain.from(schema.User). // complete: stream
+}
+
 /// P2 加的写法：函数、CASE、窗口、聚合、查询的形态
 fn queryProbes() void {
     const u = refs.user;
@@ -128,6 +140,7 @@ fn writeProbes(row: port.User, ev: chain.WriteEvent) void {
 }
 
 const port = @import("port/fixture.zig");
+const postgres = @import("orm/postgres.zig");
 const port_refs = @import("port/refs.zig");
 
 fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {

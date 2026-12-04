@@ -65,7 +65,7 @@ pub const User = struct {
         pub fn stage(u: anytype) @TypeOf(chain.caseWhen(.{ .{ u.age.ge(18), "成年" }, .{ u.age.isNull(), "未知" } }, "未成年")) {
             return chain.caseWhen(.{ .{ u.age.ge(18), "成年" }, .{ u.age.isNull(), "未知" } }, "未成年");
         }
-        pub fn post_count(u: anytype) @TypeOf(u.posts().count()) {
+        pub fn post_count(u: anytype) chain.CountOf(@TypeOf(u.posts())) {
             return u.posts().count();
         }
         pub fn company_name(u: anytype) @TypeOf(u.company().name) {

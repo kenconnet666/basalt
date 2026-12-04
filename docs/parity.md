@@ -20,20 +20,20 @@
 
 | 领域 | ✅ | 📐 | 🔧 | ➖ |
 |---|---|---|---|---|
-| 实体与列 | 11 | 4 | 0 | 1 |
+| 实体与列 | 15 | 0 | 0 | 1 |
 | 关系与导航 | 12 | 0 | 0 | 0 |
 | 条件 | 19 | 0 | 0 | 0 |
-| 查询与结果 | 15 | 2 | 0 | 0 |
+| 查询与结果 | 16 | 1 | 0 | 0 |
 | 投影与对象树 | 10 | 1 | 0 | 0 |
 | 分组、聚合、窗口 | 10 | 0 | 0 | 0 |
 | 连接、集合、子查询 | 3 | 3 | 0 | 0 |
 | 写入 | 18 | 0 | 0 | 0 |
 | 拦截器与全局行为 | 9 | 0 | 0 | 0 |
-| 事务与运行时 | 3 | 5 | 0 | 1 |
+| 事务与运行时 | 9 | 1 | 0 | 1 |
 | 方言与驱动 | 4 | 2 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 2 | 1 | 0 | 4 |
-| 合计（147 项） | 118 | 22 | 0 | 7 |
+| 合计（149 项） | 129 | 13 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -124,7 +124,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 拆成多层的对象树 | `toTree({ id, parent })` | `toTree(db, arena, .{ .id = .id, .parent = .parent_id })`，结果类型里声明 `children: []const @This() = &.{}` | ✅ | 父节点不在结果里的是根；有环是 error.TreeCycle。结果类型里有默认值、映射没给、表里没这列的字段取默认值 |
 | 执行计划、优化器提示 | `explain()`、`optimizerHint` | `q.explain(db, arena)`（PG 的 JSON 计划）、`.hint("SeqScan(t0)")` | ✅ | hint 要 PG 装 pg_hint_plan |
 | 递归取下级 / 上级 | `descendantsOf` / `ancestorsOf` | `chain.descendantsOf(Dept, id, .{ .max_depth = 3 })` / `ancestorsOf`，实体上 `pub const tree = .{ .parent = .parent_id }` | ✅ | WITH RECURSIVE，默认不含起点自己（`.self = true` 时含；easy-query-ts 默认含）；返回普通的查询（where / select / 导航 / count / toPage 照常）；最多 max_depth 层（默认 100，有环也停）；租户、软删除在递归里也生效 |
-| 流式读取 | `stream()` | `q.iterate(db)` 返回迭代器，`while (try it.next()) \|row\|` | 📐 | pg.zig 的 Result 就是逐行读的 |
+| 流式读取 | `stream()` | `var it = try q.stream(&db, gpa, .{ .batch_size = 500 }); defer it.deinit(); while (try it.next()) \|row\|` | ✅ | 服务器端游标（DECLARE / FETCH n），不在事务里时自己开一个；每行在下一次 next() 前有效；带 toList 导航的是编译错误 |
 | 解码成驱动的二进制格式 | — | 结果直接解码进声明的类型 | 📐 | 现在是驱动的二进制值 → `Value` 行 → 声明的类型；省掉中间的 `Value` 是优化 |
 
 ## 6. 投影与对象树
@@ -214,11 +214,13 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 嵌套事务（保存点） | 自动 | `var sp = try tx.begin(); defer sp.end(); …; try sp.commit();` | ✅ | 里层回滚（包括里层语句失败）不影响外层；里层没结束时用外层是 `error.SavepointOpen` |
 | 提交后的回调 | `tx.afterCommit` | 不做：`try tx.commit();` 之后直接写 | ➖ | 用户定（dsl.md 第 6 节）：Zig 没有闭包，回调要带上下文指针，不如调用方收集后在提交后做 |
 | 锁一行 | `tx.lock(Entity, key)` | 查询链上的 `.forUpdate()`：`from(User).forUpdate().find(&tx, arena, id)` | ✅ | `FOR UPDATE OF 根表`（PG 不让锁 LEFT JOIN 可空的一侧）；不在事务里编译报错；count / exists 不锁 |
-| 只读事务 / 只读 Db | `db.readonly()` | 类型上没有写方法的执行器 | 📐 | |
-| 读写分离 | `replicas` | 执行器选项 | 📐 | |
-| 取消与超时 | `withSignal` / `withTimeout` | `std.Io` 的取消 + PG 的 cancel 请求 | 📐 | pg.zig 的读写走 `std.Io`，取消能接上 |
-| 预编译语句 | `prepare` | SQL 大多是编译期常量，天然能按模板缓存 PG 的命名语句 | 📐 | pg.zig 有按名字缓存的语句（`cache_name`），常量 SQL 可以直接用 |
-| 可观测性 | OpenTelemetry span、N+1 报警 | 执行器钩子 | 📐 | |
+| 只读事务 / 只读 Db | `db.readonly()`、`transaction(…, { readOnly })` | `db.beginOpts(.{ .read_only = true, .isolation = .serializable })`；`orm.readOnly(&db)` | ✅ | 只读的执行器上 insert / update / delete / save / forUpdate 是编译错误，直接发的写语句是 error.ReadOnly，它开的事务是 READ ONLY |
+| 读写分离 | `replicas` | `orm.replicated(&primary, &[_]*Db{ &a, &b }, &counter)` | ✅ | 事务外的读语句轮询分给从库，写入、事务、`usePrimary()` 走主库；从库方言不同是编译错误 |
+| 取消与超时 | `withSignal` / `withTimeout` | `db.withTimeout(ms)`、`db.withCancel(&token)`（`postgres.Cancel`，别的线程 `token.cancel()`） | ✅ | 超时是 statement_timeout（服务器自己停）；取消用 pg_cancel_backend（pg.zig 不留 BackendKeyData，发不了 CancelRequest）；事务里也行，连接照常可用。连接池的默认超时写启动参数 |
+| 预编译语句 | `prepare` | 不做这个写法：查询在编译期规划好，渲染只是拼模板 | 📐 | 按 SQL 缓存 PG 的命名语句（pg.zig 的 `cache_name`）是以后的优化，用不着改写法 |
+| 可观测性 | `onExecute`、OpenTelemetry span、N+1 报警 | `orm.observe(&db, io, &hook)`（`hook.onExecute(ev)`）；`orm.executors.statementSpans(&tracer)`、`queryWatch(arena, &reporter, .{ .repeat, .slow_ms, .explain })`、`hooks(.{…})` 合起来 | ✅ | 事务、保存点里的语句也报；慢的读语句带 EXPLAIN 计划 |
+| 原生 SQL | `db.sql\`…\``、`ident` | `chain.native("SELECT … {} …", .{…}).rows / toList(T) / execute`，`chain.ident("t_user")` | ✅ | `{}` 个数编译期核对，切片展开成一组参数（空的报错），值按列类型的编码 |
+| 咨询锁、通知 | `advisoryLock`、`notify` / `listen` | `tx.advisoryLock(arena, name, .{ .wait })`、`db.notify` / `tx.notify`、`db.listen(channel)` | ✅ | 咨询锁只在事务上有（事务结束时放掉）；listen 另开一条连接，`stop()` 让等着的 next() 返回 |
 
 ## 12. 方言与驱动
 

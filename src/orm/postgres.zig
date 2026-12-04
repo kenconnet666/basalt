@@ -19,7 +19,7 @@ const Value = orm.Value;
 
 /// PG 报的错按 SQLSTATE 分出常用的几种，上层按名字处理（HTTP 把 UniqueViolation、ForeignKeyViolation 回成 409）；其余是 error.PG。
 /// 原因的细节（约束名、消息）在事务的 `tx.last_error` 里；连接池上直接执行的语句没地方放（执行器是并发共用的），要细节就放进事务。
-pub const ServerError = error{ PG, UniqueViolation, ForeignKeyViolation, NotNullViolation, CheckViolation, SerializationFailure, DeadlockDetected, QueryCanceled };
+pub const ServerError = error{ PG, UniqueViolation, ForeignKeyViolation, NotNullViolation, CheckViolation, SerializationFailure, DeadlockDetected, QueryCanceled, ReadOnlyTransaction };
 
 const sqlstates = [_]struct { []const u8, ServerError }{
     .{ "23505", error.UniqueViolation },
@@ -29,6 +29,7 @@ const sqlstates = [_]struct { []const u8, ServerError }{
     .{ "40001", error.SerializationFailure },
     .{ "40P01", error.DeadlockDetected },
     .{ "57014", error.QueryCanceled },
+    .{ "25006", error.ReadOnlyTransaction },
 };
 
 fn classify(code: []const u8) ServerError {
@@ -98,6 +99,212 @@ pub const Db = struct {
         return .{ .db = db, .conn = conn };
     }
 
+    /// 带选项的事务：只读（写入是 error.ReadOnlyTransaction）、隔离级别
+    pub fn beginOpts(db: *Db, opts: TxOpts) !Tx {
+        const conn = try db.pool.acquire();
+        errdefer conn.release();
+        var buf: [96]u8 = undefined;
+        _ = try conn.exec(try opts.beginSql(&buf), .{});
+        return .{ .db = db, .conn = conn };
+    }
+
+    /// 发通知（pg_notify）：在事务里发的要等提交以后才到听的人那里
+    pub fn notify(db: *Db, arena: Allocator, channel: []const u8, payload: []const u8) !void {
+        _ = try db.query(arena, "SELECT pg_notify($1, $2)", &.{ .{ .text = channel }, .{ .text = payload } });
+    }
+
+    /// 听一个频道：另开一条连接（不占连接池），`next()` 等到下一条通知；别的线程调 `stop()` 让它返回 null
+    pub fn listen(db: *Db, channel: []const u8) !Listener {
+        var l: Listener = .{ .inner = try db.pool.newListener() };
+        errdefer l.inner.deinit();
+        try l.inner.listen(channel, .{});
+        return l;
+    }
+
+    /// 每条语句的超时（毫秒）：用 PG 的 statement_timeout，到点服务器自己停掉语句，返回 error.Timeout。
+    /// 整个连接池的默认值写在启动参数里（`startup_parameters` 的 statement_timeout）
+    pub fn withTimeout(db: *Db, ms: u32) Limited(*Db) {
+        return (Limited(*Db){ .inner = db }).withTimeout(ms);
+    }
+
+    /// 可以取消的执行器：另一个线程调 `token.cancel()` 时，正在跑的语句在服务器上被停掉，之后的语句不再发，都是 error.Canceled
+    pub fn withCancel(db: *Db, token: *Cancel) Limited(*Db) {
+        return (Limited(*Db){ .inner = db }).withCancel(token);
+    }
+};
+
+/// 事务的选项
+pub const TxOpts = struct {
+    read_only: bool = false,
+    isolation: ?enum { read_committed, repeatable_read, serializable } = null,
+
+    fn beginSql(o: TxOpts, buf: []u8) ![]const u8 {
+        const iso = if (o.isolation) |i| switch (i) {
+            .read_committed => " ISOLATION LEVEL READ COMMITTED",
+            .repeatable_read => " ISOLATION LEVEL REPEATABLE READ",
+            .serializable => " ISOLATION LEVEL SERIALIZABLE",
+        } else "";
+        return std.mem.print(buf, "BEGIN{s}{s}", .{ iso, if (o.read_only) " READ ONLY" else "" });
+    }
+};
+
+/// 取消的令牌：`var token: Cancel = .init(&db);`，执行器 `db.withCancel(&token)`，别的线程 `token.cancel()`。
+/// 正在跑的语句用 pg_cancel_backend 在服务器上停掉（pg.zig 不留 BackendKeyData，发不了协议里的 CancelRequest，
+/// 所以每条语句前先取一下这条连接的 pid）；之后的语句不再发。一个令牌只管一条正在跑的语句（一个请求一个）
+pub const Cancel = struct {
+    db: *Db,
+    canceled: std.atomic.Value(bool) = .init(false),
+    /// 正在跑的语句所在连接的 pid（0 是没有）
+    pid: std.atomic.Value(i64) = .init(0),
+
+    pub fn init(db: *Db) Cancel {
+        return .{ .db = db };
+    }
+
+    pub fn isCanceled(c: *const Cancel) bool {
+        return c.canceled.load(.acquire);
+    }
+
+    /// 取消：可以在别的线程调，重复调也行
+    pub fn cancel(c: *Cancel) void {
+        c.canceled.store(true, .release);
+        const pid = c.pid.load(.acquire);
+        if (pid == 0) return;
+        const conn = c.db.pool.acquire() catch return;
+        defer conn.release();
+        _ = conn.exec("SELECT pg_cancel_backend($1::int)", .{pid}) catch {};
+    }
+};
+
+/// 带超时 / 可取消的执行器（Db.withTimeout / withCancel，事务上同样有）：两个都给时谁先到算谁。
+/// Inner 是 `*Db`、`*Tx`，或 begin() 得到的事务本身（方法收指针）；开的事务、保存点继承超时和令牌
+pub fn Limited(comptime Inner: type) type {
+    return struct {
+        inner: Inner,
+        timeout_ms: u32 = 0,
+        token: ?*Cancel = null,
+
+        const Self = @This();
+        const by_ptr = @typeInfo(Inner) == .pointer;
+        const Base = if (by_ptr) @typeInfo(Inner).pointer.child else Inner;
+        const Recv = if (by_ptr) Self else *Self;
+        const is_tx = Base == Tx;
+
+        pub const dialect = Db.dialect;
+        pub const transactional = is_tx;
+
+        pub fn withTimeout(self: Self, ms: u32) Self {
+            var out = self;
+            out.timeout_ms = ms;
+            return out;
+        }
+
+        pub fn withCancel(self: Self, token: *Cancel) Self {
+            var out = self;
+            out.token = token;
+            return out;
+        }
+
+        /// 带上下文（租户等）：执行器本身按值包进去；事务上的先 with 再 withTimeout
+        pub fn with(self: Self, ctx: anytype) orm.Scoped(Self, @TypeOf(ctx), .{}) {
+            if (!by_ptr) @compileError("call with(...) on the transaction first, then withTimeout / withCancel");
+            return .{ .inner = self, .ctx = ctx };
+        }
+
+        pub fn query(self: Recv, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
+            return self.run([]const []const Value, arena, text, params);
+        }
+
+        pub fn exec(self: Recv, arena: Allocator, text: []const u8, params: []const Value) !u64 {
+            return self.run(u64, arena, text, params);
+        }
+
+        fn txPtr(self: Recv) *Tx {
+            return if (by_ptr) self.inner else &self.inner;
+        }
+
+        fn run(self: Recv, comptime R: type, arena: Allocator, text: []const u8, params: []const Value) !R {
+            if (self.token) |t| if (t.isCanceled()) return error.Canceled;
+            if (is_tx) {
+                const tx = self.txPtr();
+                try tx.usable();
+                return runOn(R, tx.conn, true, self.timeout_ms, self.token, arena, text, params, &tx.last_error) catch |err| return tx.failed(err);
+            }
+            const conn = try self.inner.pool.acquire();
+            defer conn.release();
+            return runOn(R, conn, false, self.timeout_ms, self.token, arena, text, params, null);
+        }
+
+        /// 事务 / 保存点：超时和令牌跟着走
+        pub fn begin(self: Recv) !Limited(Tx) {
+            if (self.token) |t| if (t.isCanceled()) return error.Canceled;
+            const tx = if (is_tx) try self.txPtr().begin() else try self.inner.begin();
+            return .{ .inner = tx, .timeout_ms = self.timeout_ms, .token = self.token };
+        }
+
+        pub fn commit(self: Recv) !void {
+            return self.txPtr().commit();
+        }
+
+        pub fn rollback(self: Recv) !void {
+            return self.txPtr().rollback();
+        }
+
+        pub fn end(self: Recv) void {
+            self.txPtr().end();
+        }
+    };
+}
+
+/// 带超时 / 令牌在一条连接上执行：超时是 statement_timeout（事务里 SET LOCAL，不在事务里用完 RESET），
+/// 令牌记下这条连接的 pid；服务器停掉的语句（57014）按原因返回 error.Canceled / error.Timeout
+fn runOn(comptime R: type, conn: *pg.Conn, in_tx: bool, timeout_ms: u32, token: ?*Cancel, arena: Allocator, text: []const u8, params: []const Value, slot: ?*?PgError) !R {
+    if (timeout_ms > 0) {
+        var buf: [64]u8 = undefined;
+        _ = try check(conn, arena, slot, conn.exec(try std.mem.print(&buf, "SET {s}statement_timeout = {d}", .{ if (in_tx) "LOCAL " else "", timeout_ms }), .{}));
+    }
+    defer if (timeout_ms > 0 and !in_tx) {
+        _ = conn.exec("RESET statement_timeout", .{}) catch {};
+    };
+    if (token) |t| {
+        const row = (try check(conn, arena, slot, conn.row("SELECT pg_backend_pid()::bigint", .{}))) orelse return error.PG;
+        var r = row;
+        defer r.deinit() catch {};
+        t.pid.store(try r.get(i64, 0), .release);
+    }
+    defer if (token) |t| t.pid.store(0, .release);
+    // 取到 pid 以后再看一遍：刚才那一下里取消了的就不发了
+    if (token) |t| if (t.isCanceled()) return error.Canceled;
+    const out = (if (R == u64) execOn(conn, arena, text, params, slot) else queryOn(conn, arena, text, params, slot)) catch |err| {
+        if (err == error.QueryCanceled) {
+            if (token) |t| if (t.isCanceled()) return error.Canceled;
+            if (timeout_ms > 0) return error.Timeout;
+        }
+        return err;
+    };
+    return out;
+}
+
+/// LISTEN 的连接（Db.listen）
+pub const Listener = struct {
+    inner: pg.Listener,
+
+    pub const Notification = struct { channel: []const u8, payload: []const u8 };
+
+    /// 下一条通知（文字在连接的接收缓冲里，下次调用前有效）；stop() 之后或出错时是 null
+    pub fn next(l: *Listener) ?Notification {
+        const n = l.inner.next() orelse return null;
+        return .{ .channel = n.channel, .payload = n.payload };
+    }
+
+    /// 让等着的 next() 返回 null（可以在别的线程调）
+    pub fn stop(l: *Listener) void {
+        l.inner.stop() catch {};
+    }
+
+    pub fn deinit(l: *Listener) void {
+        l.inner.deinit();
+    }
 };
 
 // 一个连接上的执行（Db 用池里临时拿的连接，Tx 用自己的连接）。slot：PG 报错时把细节写到哪（null 是不记）。
@@ -218,6 +425,29 @@ pub const Tx = struct {
     pub fn exec(tx: *Tx, arena: Allocator, text: []const u8, params: []const Value) !u64 {
         try tx.usable();
         return execOn(tx.conn, arena, text, params, &tx.last_error) catch |err| return tx.failed(err);
+    }
+
+    /// 按名字的事务级咨询锁（pg_advisory_xact_lock）：同名的只有一个事务拿得到，事务结束时放掉。
+    /// wait = false 时不等，拿不到返回 false。只在事务里有：Db 上没有这个方法
+    pub fn advisoryLock(tx: *Tx, arena: Allocator, name: []const u8, opts: struct { wait: bool = true }) !bool {
+        const text = if (opts.wait) "SELECT true FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS l" else "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))";
+        const rows = try tx.query(arena, text, &.{.{ .text = name }});
+        return rows[0][0] == .boolean and rows[0][0].boolean;
+    }
+
+    /// 同 Db.notify：提交以后听的人才收得到
+    pub fn notify(tx: *Tx, arena: Allocator, channel: []const u8, payload: []const u8) !void {
+        _ = try tx.query(arena, "SELECT pg_notify($1, $2)", &.{ .{ .text = channel }, .{ .text = payload } });
+    }
+
+    /// 同 Db.withTimeout
+    pub fn withTimeout(tx: *Tx, ms: u32) Limited(*Tx) {
+        return (Limited(*Tx){ .inner = tx }).withTimeout(ms);
+    }
+
+    /// 同 Db.withCancel
+    pub fn withCancel(tx: *Tx, token: *Cancel) Limited(*Tx) {
+        return (Limited(*Tx){ .inner = tx }).withCancel(token);
     }
 
     /// 保存点：用法和外层一样（`var sp = try tx.begin(); defer sp.end(); …; try sp.commit();`），里层回滚不影响外层。
@@ -364,8 +594,33 @@ fn decode(arena: Allocator, oid: i32, data: []const u8) anyerror!Value {
         2950 => .{ .text = try arena.print("{f}", .{orm.Uuid{ .bytes = data[0..16].* }}) },
         // 一维数组（bool、int2/4/8、text、varchar、bpchar、float4/8、numeric、date、timestamp(tz)、time、uuid、jsonb）：一组值
         1000, 1005, 1007, 1016, 1009, 1015, 1014, 1021, 1022, 1231, 1182, 1115, 1185, 1183, 2951, 3807 => try decodeArray(arena, data),
-        else => error.UnsupportedColumnType,
+        // interval：按 PG 的文字写法（`1 mon 2 days 03:04:05`）
+        1186 => .{ .text = try intervalText(arena, data) },
+        // 别的类型（自己建的枚举、citext … oid 不固定）：它们的二进制格式就是文字
+        else => .{ .text = try arena.dupe(u8, data) },
     };
+}
+
+/// interval 的二进制：微秒（i64）、天、月 → PG 默认的输出写法
+fn intervalText(arena: Allocator, data: []const u8) ![]const u8 {
+    if (data.len < 16) return error.InvalidInterval;
+    const us = std.mem.readInt(i64, data[0..8], .big);
+    const days = std.mem.readInt(i32, data[8..12], .big);
+    const months = std.mem.readInt(i32, data[12..16], .big);
+    var out: std.ArrayList(u8) = .empty;
+    const years = @divTrunc(months, 12);
+    const mons = @rem(months, 12);
+    if (years != 0) try out.print(arena, "{d} year{s} ", .{ years, if (years == 1 or years == -1) "" else "s" });
+    if (mons != 0) try out.print(arena, "{d} mon{s} ", .{ mons, if (mons == 1 or mons == -1) "" else "s" });
+    if (days != 0) try out.print(arena, "{d} day{s} ", .{ days, if (days == 1 or days == -1) "" else "s" });
+    if (us != 0 or out.items.len == 0) {
+        const neg = us < 0;
+        const a: u64 = @abs(us);
+        const secs = a / std.time.us_per_s;
+        try out.print(arena, "{s}{d:0>2}:{d:0>2}:{d:0>2}", .{ if (neg) "-" else "", secs / 3600, secs / 60 % 60, secs % 60 });
+        if (a % std.time.us_per_s != 0) try out.print(arena, ".{d:0>6}", .{a % std.time.us_per_s});
+    }
+    return std.mem.trimEnd(u8, out.items, " ");
 }
 
 /// PG 的二进制数组：维数、有没有 NULL、元素的 oid，每维的长度和下界，再是一个个元素（长度 -1 是 NULL）。只接一维
