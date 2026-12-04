@@ -322,10 +322,20 @@ fn decode(arena: Allocator, oid: i32, data: []const u8) !Value {
         20 => .{ .int = t.Int64.decodeKnown(data) },
         700 => .{ .float = t.Float32.decodeKnown(data) },
         701 => .{ .float = t.Float64.decodeKnown(data) },
-        // numeric：AVG(整数列) 的结果是 numeric，先按浮点数取（精确的 decimal 类型定了再改，docs/parity.md 第 2 节）
-        1700 => .{ .float = t.Numeric.decodeKnownToFloat(data) },
-        // text、varchar、bpchar、name：文字格式，就是原样的字节
-        25, 1043, 1042, 19 => .{ .text = try arena.dupe(u8, data) },
+        // numeric：精确的十进制文字（orm.Decimal 解析；f64 / 整数的结果字段也接受文字，如 AVG、SUM(bigint)）
+        1700 => blk: {
+            const n = t.Numeric.decodeKnown(data);
+            const buf = try arena.alloc(u8, n.estimatedStringLen());
+            break :blk .{ .text = try n.toString(buf) };
+        },
+        // timestamptz / timestamp：1970 起的微秒数（orm.DateTime）
+        1184, 1114 => .{ .int = t.Timestamp.decodeKnown(data) },
+        // date：2000-01-01 起的天数 → 1970 起的天数（orm.Date）
+        1082 => .{ .int = @as(i64, std.mem.readInt(i32, data[0..4], .big)) + 10957 },
+        // jsonb 的二进制格式是版本号加文字，json 就是文字
+        3802 => .{ .text = try arena.dupe(u8, t.JSONB.decodeKnown(data)) },
+        // text、varchar、bpchar、name、json：文字格式，就是原样的字节
+        25, 1043, 1042, 19, 114 => .{ .text = try arena.dupe(u8, data) },
         else => error.UnsupportedColumnType,
     };
 }

@@ -8,6 +8,12 @@
 
 const std = @import("std");
 
+/// 列类型（时间、日期、定点小数、JSON、枚举）和编解码的约定，见 types.zig
+pub const types = @import("types.zig");
+pub const DateTime = types.DateTime;
+pub const Date = types.Date;
+pub const Decimal = types.Decimal;
+
 // ───────── 实体声明 ─────────
 
 pub const RelKind = enum { one, many };
@@ -163,8 +169,8 @@ pub const Table = struct {
     entity: []const u8,
     fields: []const Field,
     relations: []const Rel,
-    /// 软删除列（列名）：这张表出现的地方都加 `列 IS NULL`，delete 改写成把它设成当前时间
-    soft_delete: ?[]const u8 = null,
+    /// 软删除列：这张表出现的地方都加「没删」的条件，delete 改写成把它设成「删了」
+    soft_delete: ?SoftDelete = null,
     /// 租户列：值取执行器上下文里同名（字段名）的字段
     tenant: ?Field = null,
     /// 乐观锁的版本列
@@ -189,6 +195,12 @@ pub const Table = struct {
 };
 
 pub const Field = struct { name: []const u8, column: []const u8 };
+
+/// 软删除列和它的写法：可空整数列写删除时间（Unix 毫秒）、可空时刻列写当前时刻（没删是 NULL），布尔列写 TRUE（没删是 FALSE）
+pub const SoftDelete = struct {
+    column: []const u8,
+    mark: enum { millis, timestamp, flag },
+};
 
 /// 写入时自动填的一列
 pub const Auto = struct { field: []const u8, column: []const u8, value: Fill };
@@ -351,12 +363,12 @@ fn fieldMeta(comptime E: type, comptime v: @EnumLiteral(), comptime what: []cons
     return .{ .name = name, .column = columnName(E, name) };
 }
 
-/// 删除时写当前时间（Unix 毫秒），所以要是可空的整数列
-fn softDelete(comptime E: type) []const u8 {
+/// 软删除列的类型决定写法：`?整数`（删除时间，Unix 毫秒）、`?orm.DateTime`（删除时刻）、`bool`（删了没有）
+fn softDelete(comptime E: type) SoftDelete {
     const c = columnName(E, E.soft_delete);
     const F = @FieldType(E, E.soft_delete);
-    if (@typeInfo(F) != .optional or @typeInfo(Unwrap(F)) != .int) @compileError(@typeName(E) ++ ".soft_delete: '" ++ E.soft_delete ++ "' must be a nullable integer (NULL = not deleted, otherwise the deletion time in Unix milliseconds)");
-    return c;
+    const mark: @FieldType(SoftDelete, "mark") = if (F == bool) .flag else if (@typeInfo(F) == .optional and @typeInfo(Unwrap(F)) == .int) .millis else if (F == ?DateTime) .timestamp else @compileError(@typeName(E) ++ ".soft_delete: '" ++ E.soft_delete ++ "' must be a bool (true = deleted), a nullable integer (the deletion time in Unix milliseconds) or a ?orm.DateTime");
+    return .{ .column = c, .mark = mark };
 }
 
 fn versionMeta(comptime E: type) Field {
@@ -375,8 +387,10 @@ fn autoFills(comptime E: type, comptime decl: []const u8) []const Auto {
             const column = columnName(E, f);
             const V = @TypeOf(@field(rules, f));
             const fill: Fill = if (@typeInfo(V) == .@"fn") .{ .ext = "@" ++ decl ++ "." ++ f } else if (V == Fill) @field(rules, f) else @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": the value must be orm.now, orm.ctx(.field) or a function");
-            if (fill == .now and @typeInfo(Unwrap(@FieldType(E, f))) != .int) @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": orm.now fills Unix milliseconds and needs an integer column");
-            out = out ++ &[_]Auto{.{ .field = f, .column = column, .value = fill }};
+            const C = Unwrap(@FieldType(E, f));
+            // orm.now：整数列写 Unix 毫秒，时刻列写库里的当前时刻
+            const value: Fill = if (fill != .now or @typeInfo(C) == .int) fill else if (C == DateTime) .{ .sql = "CURRENT_TIMESTAMP" } else @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": orm.now needs an integer (Unix milliseconds) or orm.DateTime column");
+            out = out ++ &[_]Auto{.{ .field = f, .column = column, .value = value }};
         }
         return out;
     }
@@ -410,15 +424,9 @@ pub fn toValue(v: anytype) Value {
     };
 }
 
-/// 一行 → 结果里的一个字段。
-pub fn fromValue(comptime T: type, v: Value) !T {
-    if (@typeInfo(T) == .optional) return if (v == .null) null else try fromValue(@typeInfo(T).optional.child, v);
-    return switch (@typeInfo(T)) {
-        .int => if (v == .int) @intCast(v.int) else error.TypeMismatch,
-        .float => if (v == .float) @floatCast(v.float) else error.TypeMismatch,
-        .bool => if (v == .boolean) v.boolean else error.TypeMismatch,
-        else => if (T == []const u8 and v == .text) v.text else error.TypeMismatch,
-    };
+/// 一行 → 结果里的一个字段（列类型自己的 fromSql、JSON、枚举、标量，见 types.decode）。
+pub fn fromValue(comptime T: type, arena: std.mem.Allocator, v: Value) !T {
+    return types.decode(T, arena, v);
 }
 
 pub fn Unwrap(comptime T: type) type {
@@ -447,7 +455,8 @@ pub fn checkOperand(comptime ColT: type, comptime V: type, comptime what: []cons
     const C = Unwrap(ColT);
     const W = Unwrap(V);
     if (W == CtxAny) return;
-    const ok = switch (@typeInfo(C)) {
+    // 自己声明编解码的类型：同类型，或它的 acceptsOperand 认的；JSON 列只和同类型比
+    const ok = if (types.isCustom(C)) W == C or (@hasDecl(C, "acceptsOperand") and C.acceptsOperand(W)) else if (types.isJson(C)) W == C else switch (@typeInfo(C)) {
         .int => @typeInfo(W) == .int or W == comptime_int,
         .float => @typeInfo(W) == .float or @typeInfo(W) == .int or W == comptime_int or W == comptime_float,
         .bool => W == bool,
@@ -739,5 +748,5 @@ test "元数据：关系互相指向，运行期也能顺着走" {
     try std.testing.expectEqualStrings("t_user_role", roles.through.?.name);
     try std.testing.expectEqualStrings("user_id", roles.through_from);
     try std.testing.expectEqualStrings("content", tableOf(schema.Comment).column("body").?);
-    try std.testing.expectEqualStrings("deleted_at", tableOf(schema.Article).soft_delete.?);
+    try std.testing.expectEqualStrings("deleted_at", tableOf(schema.Article).soft_delete.?.column);
 }

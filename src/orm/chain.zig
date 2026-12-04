@@ -306,6 +306,10 @@ pub fn Basic(comptime S: type) type {
     };
 }
 
+fn isNumericType(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "numeric") and T.numeric;
+}
+
 /// 聚合的结果类型：count 是 i64；sum 是 ?i64 / ?f64（没有行时是 NULL）；avg 是 ?f64；max / min 是可空的列类型。
 fn AggType(comptime op: orm.AggOp, comptime T: type) type {
     const U = switch (@typeInfo(T)) {
@@ -317,11 +321,12 @@ fn AggType(comptime op: orm.AggOp, comptime T: type) type {
         .sum => switch (@typeInfo(U)) {
             .int => ?i64,
             .float => ?f64,
-            else => @compileError("sum() needs a numeric column, got " ++ @typeName(T)),
+            // 自己声明 numeric 的列类型（orm.Decimal）：和的类型就是它自己
+            else => if (isNumericType(U)) ?U else @compileError("sum() needs a numeric column, got " ++ @typeName(T)),
         },
         .avg => switch (@typeInfo(U)) {
             .int, .float => ?f64,
-            else => @compileError("avg() needs a numeric column, got " ++ @typeName(T)),
+            else => if (isNumericType(U)) ?f64 else @compileError("avg() needs a numeric column, got " ++ @typeName(T)),
         },
         .max, .min => orm.Nullable(T),
     };
@@ -987,7 +992,7 @@ const Plan = struct {
 
     fn render(comptime plan: Plan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !sql.Statement {
         const t = comptime plan.template(env);
-        const vals = values(plan.srcs, args) ++ ctxValues(t.ctx, void, ctx);
+        const vals = try values(arena, plan.srcs, args) ++ try ctxValues(arena, t.ctx, void, ctx);
         return sql.render(arena, t, &vals);
     }
 };
@@ -1009,17 +1014,17 @@ const WritePlan = struct {
 
     fn render(comptime plan: WritePlan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !sql.Statement {
         const t = comptime plan.template(env);
-        const extra = ctxValues(t.ctx, plan.entity, ctx);
+        const extra = try ctxValues(arena, t.ctx, plan.entity, ctx);
         if (plan.spec.batch) {
             // 多行 insert：每行按同一组 Src 取值（Src 的路径从 `v` 起，这里的 v 是一行），上下文的值每行一样
             const rows = try arena.alloc([]const orm.Value, args.v.len);
             for (rows, args.v) |*r, row| {
-                const vals = values(plan.srcs, .{ .v = row }) ++ extra;
+                const vals = try values(arena, plan.srcs, .{ .v = row }) ++ extra;
                 r.* = try arena.dupe(orm.Value, &vals);
             }
             return sql.renderRows(arena, t, rows);
         }
-        const vals = values(plan.srcs, args) ++ extra;
+        const vals = try values(arena, plan.srcs, args) ++ extra;
         return sql.render(arena, t, &vals);
     }
 };
@@ -1064,37 +1069,38 @@ fn isTransaction(comptime Db: type) bool {
 }
 
 /// 规划器加的参数的值（Template.ctx）：上下文的字段，或调用实体上的函数（`@on_insert.字段`）
-fn ctxValues(comptime names: []const []const u8, comptime E: type, ctx: anytype) [names.len]orm.Value {
+fn ctxValues(arena: std.mem.Allocator, comptime names: []const []const u8, comptime E: type, ctx: anytype) ![names.len]orm.Value {
     var out: [names.len]orm.Value = undefined;
-    inline for (names, 0..) |name, i| out[i] = if (comptime name[0] == '@') ruleValue(E, name, ctx) else ctxField(ctx, name);
+    inline for (names, 0..) |name, i| out[i] = if (comptime name[0] == '@') try ruleValue(arena, E, name, ctx) else try ctxField(arena, ctx, name);
     return out;
 }
 
-fn ctxField(ctx: anytype, comptime name: []const u8) orm.Value {
+fn ctxField(arena: std.mem.Allocator, ctx: anytype, comptime name: []const u8) !orm.Value {
     if (!@hasField(@TypeOf(ctx), name)) @compileError("the executor has no context field '" ++ name ++ "' (a tenant column or orm.ctx needs it); pass it with db.with(.{ ." ++ name ++ " = … })");
-    return orm.toValue(@field(ctx, name));
+    return orm.types.encode(arena, @field(ctx, name));
 }
 
-fn ruleValue(comptime E: type, comptime name: []const u8, ctx: anytype) orm.Value {
+fn ruleValue(arena: std.mem.Allocator, comptime E: type, comptime name: []const u8, ctx: anytype) !orm.Value {
     const dot = comptime std.mem.findScalar(u8, name, '.').?;
     const f = @field(@field(E, name[1..dot]), name[dot + 1 ..]);
-    return orm.toValue(if (@typeInfo(@TypeOf(f)).@"fn".param_types.len == 0) f() else f(ctx));
+    return orm.types.encode(arena, if (@typeInfo(@TypeOf(f)).@"fn".param_types.len == 0) f() else f(ctx));
 }
 
-/// 按 Src 从调用方的值里取出参数（可选条件的 Src 取「在不在」：不在是 null）
-fn values(comptime srcs: []const orm.Src, args: anytype) [srcs.len]orm.Value {
+/// 按 Src 从调用方的值里取出参数（可选条件的 Src 取「在不在」：不在是 null）。
+/// 列类型自己的 toSql、JSON 列要在 arena 里写文字
+fn values(arena: std.mem.Allocator, comptime srcs: []const orm.Src, args: anytype) ![srcs.len]orm.Value {
     var out: [srcs.len]orm.Value = undefined;
-    inline for (srcs, 0..) |s, i| out[i] = if (s.presence) (if (presentAt(args, s.path)) .{ .boolean = true } else .null) else valueAt(args, s.path);
+    inline for (srcs, 0..) |s, i| out[i] = if (s.presence) (if (presentAt(args, s.path)) .{ .boolean = true } else .null) else try valueAt(arena, args, s.path);
     return out;
 }
 
 /// 按字段路径取参数并转成 Value。返回类型固定是 Value：路径尽头可能是匿名字面量里的编译期字段（comptime_int），
 /// 外层却是运行期的值，返回 comptime_int 会把整次调用拉到编译期。
-fn valueAt(v: anytype, comptime path: []const []const u8) orm.Value {
-    if (path.len == 0) return orm.toValue(v);
+fn valueAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const u8) !orm.Value {
+    if (path.len == 0) return orm.types.encode(arena, v);
     // "?"：穿过可空值（可选条件本身是 null 时，它的参数也当 null，反正不会用到）
-    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAt(x, path[1..]) else .null;
-    return valueAt(@field(v, path[0]), path[1..]);
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAt(arena, x, path[1..]) else .null;
+    return valueAt(arena, @field(v, path[0]), path[1..]);
 }
 
 fn presentAt(v: anytype, comptime path: []const []const u8) bool {
@@ -1190,7 +1196,7 @@ fn runtimeValues(arena: std.mem.Allocator, base: []const orm.Value, extra: []con
     const out = try arena.alloc(orm.Value, base.len + extra.len + names.len);
     @memcpy(out[0..base.len], base);
     @memcpy(out[base.len..][0..extra.len], extra);
-    for (names, out[base.len + extra.len ..]) |name, *v| v.* = ctxByName(ctx, name) orelse {
+    for (names, out[base.len + extra.len ..]) |name, *v| v.* = try ctxByName(arena, ctx, name) orelse {
         diag.* = .{};
         diag.pieces[0] = "the executor has no context field '";
         diag.pieces[1] = name;
@@ -1201,8 +1207,8 @@ fn runtimeValues(arena: std.mem.Allocator, base: []const orm.Value, extra: []con
     return out;
 }
 
-fn ctxByName(ctx: anytype, name: []const u8) ?orm.Value {
-    inline for (@typeInfo(@TypeOf(ctx)).@"struct".field_names) |f| if (std.mem.eql(u8, f, name)) return orm.toValue(@field(ctx, f));
+fn ctxByName(arena: std.mem.Allocator, ctx: anytype, name: []const u8) !?orm.Value {
+    inline for (@typeInfo(@TypeOf(ctx)).@"struct".field_names) |f| if (std.mem.eql(u8, f, name)) return try orm.types.encode(arena, @field(ctx, f));
     return null;
 }
 
@@ -1518,7 +1524,7 @@ pub fn Query(
         /// 符合条件的行数（不管 select、orderBy、limit）
         pub fn count(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
             const rows = try runRows(count_plan, self, db, arena);
-            return orm.fromValue(i64, rows[0][0]);
+            return orm.fromValue(i64, arena, rows[0][0]);
         }
 
         /// 有没有符合条件的行（SELECT 1 … LIMIT 1）
@@ -1539,12 +1545,12 @@ pub fn Query(
             const env = comptime envOf(@TypeOf(db));
             const ctx = ctxOf(db);
             // 不带请求部分的模板要的上下文字段在编译期检查（和 toList 一样，执行器漏了租户是编译错误）
-            _ = ctxValues(comptime plan.template(env).ctx, void, ctx);
+            _ = try ctxValues(arena, comptime plan.template(env).ctx, void, ctx);
 
             var q = self;
             q.lim = request.page_size;
             q.off = (request.page - 1) * request.page_size;
-            const base = values(plan.srcs, q);
+            const base = try values(arena, plan.srcs, q);
             var x: dynamic.Extra = .{ .arena = arena, .diag = diag, .base = plan.srcs.len };
             try dynamic.build(filterable, sortable, request, strict, &x);
 
@@ -1566,7 +1572,7 @@ pub fn Query(
                 cs.where = try concat(arena, orm.Expr, cs.where, x.where.items);
                 const ct = try sql.planSelect(arena, cs, env.d, diag);
                 const cst = try sql.render(arena, ct, try runtimeValues(arena, &base, x.vals.items, ct.ctx, ctx, diag));
-                break :blk try orm.fromValue(i64, (try db.query(arena, cst.sql, cst.params))[0][0]);
+                break :blk try orm.fromValue(i64, arena, (try db.query(arena, cst.sql, cst.params))[0][0]);
             };
             return .{ .rows = items, .total = total, .page = request.page, .size = request.page_size };
         }
@@ -1672,7 +1678,7 @@ fn load(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filters, 
 fn assemble(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filters, root: anytype, rows: []const []const orm.Value, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
     const columns = comptime plan.template(envOf(@TypeOf(db))).columns;
     const items = try arena.alloc(Row, rows.len);
-    for (rows, items) |row, *item| item.* = try decode(Row, columns, "", plan.includes, row);
+    for (rows, items) |row, *item| item.* = try decode(Row, columns, "", plan.includes, row, arena);
     inline for (plan.includes) |inc| {
         const key_at = comptime indexOf(columns, inc.key_as);
         var keys: std.ArrayList(orm.Value) = .empty;
@@ -1708,26 +1714,32 @@ fn contains(list: []const orm.Value, v: orm.Value) bool {
 }
 
 /// 一行 → 结果类型：一对多字段先空着（由 include 填），嵌套对象按 `prefix字段__` 的列拼，可空对象看 `__n_` 列是不是 NULL。
-fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefix: []const u8, comptime incs: []const IncludeInfo, row: []const orm.Value) !T {
+/// 结构体字段有同名的列时是一列（JSON 列、时刻、小数这类自己解码的类型），没有才是嵌套对象。
+fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefix: []const u8, comptime incs: []const IncludeInfo, row: []const orm.Value, arena: std.mem.Allocator) !T {
     var out: T = undefined;
     const info = @typeInfo(T).@"struct";
     inline for (info.field_names, info.field_types) |name, FT| {
         const Obj = if (@typeInfo(FT) == .optional) @typeInfo(FT).optional.child else FT;
         if (comptime isIncluded(incs, name)) {
             @field(out, name) = if (comptime @typeInfo(FT) == .optional) null else &.{};
-        } else if (comptime @typeInfo(Obj) == .@"struct") {
+        } else if (comptime @typeInfo(Obj) == .@"struct" and !hasColumn(columns, prefix ++ name)) {
             const child_prefix = prefix ++ name ++ "__";
             if (@typeInfo(FT) == .optional) {
                 const null_at = comptime indexOf(columns, "__n_" ++ prefix ++ name);
-                @field(out, name) = if (row[null_at] == .null) null else try decode(Obj, columns, child_prefix, &.{}, row);
+                @field(out, name) = if (row[null_at] == .null) null else try decode(Obj, columns, child_prefix, &.{}, row, arena);
             } else {
-                @field(out, name) = try decode(Obj, columns, child_prefix, &.{}, row);
+                @field(out, name) = try decode(Obj, columns, child_prefix, &.{}, row, arena);
             }
         } else {
-            @field(out, name) = try orm.fromValue(FT, row[comptime indexOf(columns, prefix ++ name)]);
+            @field(out, name) = try orm.fromValue(FT, arena, row[comptime indexOf(columns, prefix ++ name)]);
         }
     }
     return out;
+}
+
+fn hasColumn(comptime names: []const []const u8, comptime name: []const u8) bool {
+    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
 }
 
 fn isIncluded(comptime incs: []const IncludeInfo, comptime name: []const u8) bool {
@@ -1806,7 +1818,7 @@ pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }, com
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
             const pk = comptime keyOf(E);
             var key: [pk.len]orm.Value = undefined;
-            inline for (pk, 0..) |f, i| key[i] = orm.toValue(@field(self.row, f));
+            inline for (pk, 0..) |f, i| key[i] = try orm.types.encode(arena, @field(self.row, f));
             return runExec(plan, self, db, arena, &key);
         }
     };
@@ -1933,7 +1945,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
             requireReturning(E, @TypeOf(db), "returnId");
             const rows = try runWriteRows(plan, self, db, arena);
             if (rows.len == 0) return error.NotInserted;
-            return orm.fromValue(i64, rows[0][0]);
+            return orm.fromValue(i64, arena, rows[0][0]);
         }
 
         /// 插入多行，按顺序返回新行的 id（结果在 arena 里）。upsert 的 ignore 撞上冲突的行没有 id，结果会短一些
@@ -1943,7 +1955,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
             if (self.v.len == 0) return &.{};
             const rows = try runWriteRows(plan, self, db, arena);
             const ids = try arena.alloc(i64, rows.len);
-            for (ids, rows) |*id, row| id.* = try orm.fromValue(i64, row[0]);
+            for (ids, rows) |*id, row| id.* = try orm.fromValue(i64, arena, row[0]);
             return ids;
         }
 
@@ -1953,7 +1965,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
             if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("returnEntity is only supported on PostgreSQL");
             const rows = try runWriteRows(whole, self, db, arena);
             if (rows.len == 0) return error.NotInserted;
-            return decode(E, comptime whole.template(envOf(@TypeOf(db))).columns, "", &.{}, rows[0]);
+            return decode(E, comptime whole.template(envOf(@TypeOf(db))).columns, "", &.{}, rows[0], arena);
         }
     };
 }
