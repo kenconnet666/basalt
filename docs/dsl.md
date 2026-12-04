@@ -1,9 +1,9 @@
 # 查询 DSL 和总体设计：实验结论与待定选项（2026-12-03）
 
-实验代码在 `prototypes/`。`zig build test` 跑单元测试，`zig build test-completion` 用真的 ZLS 查补全，`zig build test-errors` 查编译报错，
+代码在 `src/`（ORM 在 `src/orm/`），工具在 `tools/`。`zig build test` 跑单元测试，`zig build test-completion` 用真的 ZLS 查补全，`zig build test-errors` 查编译报错，
 `zig build test-all` 三个一起跑；`zig build test-sql` 把测试里的 SQL 拿到 PG 容器（`db.sh`）里 PREPARE。本文先写量过、跑过的结论，再列待用户定的选项和我的建议。和 easy-query-ts 逐项对照的功能清单见 [parity.md](parity.md)。
 
-## 0. 推荐写法：链式 + 代码生成的引用 + 声明的结果类型（`prototypes/orm-dsl/chain.zig`）
+## 0. 推荐写法：链式 + 代码生成的引用 + 声明的结果类型（`src/orm/chain.zig`）
 
 用户 2026-12-03 定：第一版（第 2 节的 A / B / C）都不满意，照 easy-query-ts 的语法重做；**优先选代码提示好的方案**，
 只要是合法的 Zig 就行，必要时可以改 ZLS 或做插件，能直接支持补全更好。下面这套不用改 ZLS，查询和结果两边都能直接补全：
@@ -54,7 +54,7 @@ chain.insert(Company).values(.{ .name = "Acme", .city = "HZ" }).onConflict(.{c.n
 | `db.update(User).set(u => ({ age: u.age.plus(1) })).where(…)` | `chain.update(User).set(.{ .age = u.age.plus(1) }).where(.{…})` |
 | `.toList()` | `.toList(db, arena)`（字符串都在 arena 里） |
 
-### 0.1 补全（ZLS 0.17.0 实测：`zig build test-completion` 起 ZLS，在 `prototypes/orm-dsl/completion.zig` 的 49 个位置发 completion 请求）
+### 0.1 补全（ZLS 0.17.0 实测：`zig build test-completion` 起 ZLS，在 `src/orm/completion.zig` 的 49 个位置发 completion 请求）
 
 | 位置 | 补全出来的 |
 |---|---|
@@ -99,7 +99,7 @@ merge: column 'city' is not in values(...)
 the ON condition of join 'j' navigates from 'j', which is not joined yet; compare foreign keys instead
 ```
 
-全部 30 个用例在 `prototypes/orm-dsl/compile_errors.zig`（还有比较的类型、列当条件、元素用在 any 外面、写入的列名和类型、更新里用导航、
+全部 30 个用例在 `src/orm/compile_errors.zig`（还有比较的类型、列当条件、元素用在 any 外面、写入的列名和类型、更新里用导航、
 join 的别名和 ON、left join 的可空、upsert 的列、窗口放进 groupBy 等）。
 
 结果类型是普通结构体，可以直接当 HTTP 接口的响应类型（`std.json` 序列化），多处复用。easy-query-ts 的视图（`defineView`）在这里就是
@@ -119,7 +119,7 @@ join 的别名和 ON、left join 的可空、upsert 的列、窗口放进 groupB
 - 对照过不用代码生成、编译期用 `@Struct` 展开的引用（导航是字段，`u.company.city`，和 easy-query-ts 一模一样）：
   只能展开有限层（字段的类型造结构体时就要定）、ZLS 补全是 0 项、关系多时编译慢（见下表），已删。
 
-编译耗时（50 个实体、200 条查询、冷编译、自带后端，各量两次；基线 2.72～2.90 s；样板由 `prototypes/orm-dsl/stress_gen.zig` 生成）：
+编译耗时（50 个实体、200 条查询、冷编译、自带后端，各量两次；基线 2.72～2.90 s；样板由 `tools/stress_gen.zig` 生成）：
 
 | 样板 | 代码生成的引用（导航是方法） | 编译期展开，3 层 | 编译期展开，2 层 | 对照：第一版字面量 |
 |---|---|---|---|---|
@@ -189,7 +189,7 @@ pub const User = struct {
 
 - Windows 上 `std.Io.Evented` 是 `void`（0.17.1 只有 Linux 的 io_uring、BSD 的 kqueue、苹果的 Dispatch），只有 `std.Io.Threaded`（线程池 + 阻塞调用）。
   `C:\code\refs\zio` 是完整实现 `std.Io` 接口的协程运行时，Windows 上走 IOCP。**业务代码写在 `std.Io` 接口上，入口处换实现即可**。
-- `std.http.Server` + `std.Io.Threaded` 在本机回环地址上实测收发成功（`prototypes/router.zig` 的测试）。
+- `std.http.Server` + `std.Io.Threaded` 在本机回环地址上实测收发成功（`src/router.zig` 的测试）。
 - 编译期路由表 + 按处理函数签名注入参数可行：
 
   ```zig

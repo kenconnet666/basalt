@@ -1,6 +1,6 @@
 .zig-cache/
 zig-out/
-/prototypes/orm-dsl/gen_stress_*.zig
-/prototypes/orm-dsl/_check_case.zig
+/src/orm/gen_stress_*.zig
+/src/orm/_check_case.zig
 /.idea/
 /.local/

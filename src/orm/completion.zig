@@ -1,4 +1,4 @@
-//! 补全探针：`zig build test-completion` 用真的 ZLS 在每个 `// complete` 行请求补全（规则见 prototypes/check.zig）。
+//! 补全探针：`zig build test-completion` 用真的 ZLS 在每个 `// complete` 行请求补全（规则见 tools/check.zig）。
 //! 公开的写法都要在这里有一条：加了新写法就加探针，补全不出来的写法不收。这个文件不编译（探针行是半句）。
 
 const std = @import("std");

@@ -1,7 +1,7 @@
 //! 编译耗时的压力样板生成器：50 个实体，每个 4 个多对一 + 2 个一对多，每个实体 4 条查询。
-//! 用法（在本目录）：
-//!   zig run stress_gen.zig                       生成 gen_stress_*.zig（不进仓库）
-//!   zig run --dep schema -Mroot=refgen.zig -Mschema=gen_stress_schema.zig -- gen_stress_refs.zig gen_stress_schema.zig
+//! 用法（在 src/orm 里，生成的文件要和 orm.zig、chain.zig 放在一起）：
+//!   zig run ../../tools/stress_gen.zig           生成 gen_stress_*.zig（不进仓库）
+//!   zig run --dep schema -Mroot=../../tools/refgen.zig -Mschema=gen_stress_schema.zig -- gen_stress_refs.zig gen_stress_schema.zig
 //!   zig test -fno-llvm -fno-lld gen_stress_baseline.zig / gen_stress_chain.zig   分别计时，差是查询的编译耗时
 
 const std = @import("std");

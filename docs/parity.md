@@ -1,7 +1,7 @@
 # basalt 对照 easy-query-ts：功能清单、写法和现状（2026-12-03）
 
 对照的是 easy-query-ts（`C:\Users\lionheart\IdeaProjects\easy-query-ts`）：它自己的对照表 `docs/parity.md`（对 Java 版逐项核过）、
-`ROADMAP.md` 的 11b / 16 / 18 / 19 阶段和 `docs/features/` 的各特性说明。basalt 的原型在 `prototypes/orm-dsl/`，写法的取舍见 [dsl.md](dsl.md)。
+`ROADMAP.md` 的 11b / 16 / 18 / 19 阶段和 `docs/features/` 的各特性说明。basalt 的原型在 `src/orm/`，写法的取舍见 [dsl.md](dsl.md)。
 
 用户定的前提：查询 DSL 照 easy-query-ts 的语法；优先代码提示好的方案，只要是合法的 Zig 就行，必要时可以改 ZLS 或做插件。
 
@@ -257,7 +257,7 @@
    代价是比较方法在文本 / 数字 / 其他 / 聚合四个类型上各写一份。
 7. **只对某些类型有意义的方法只挂在那些类型上**：列分文本（LIKE、字符串函数）、数字（算术、区间、sum / avg）、其他（只有比较）三类，
    类别在生成引用时按字段类型选好（不在编译期 `if` 选，见第 2 条）。写错的报错就是 Zig 自己的 “no member function named 'like'”，编辑器里直接标红。
-8. **每个公开写法都在 `prototypes/orm-dsl/completion.zig` 有一条探针**；补全不出来的写法不收。常见写错在 `compile_errors.zig` 有一段，报错要说清楚字段和改法。
+8. **每个公开写法都在 `src/orm/completion.zig` 有一条探针**；补全不出来的写法不收。常见写错在 `compile_errors.zig` 有一段，报错要说清楚字段和改法。
 
 ## 16. ZLS 上发现的问题和可以改的地方
 
@@ -277,8 +277,8 @@
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
 | 单元测试 | 各文件末尾，`zig build test` | 16 个（每个里断言若干句） | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；生成的引用和实体对不对得上 |
-| 补全 | `prototypes/orm-dsl/completion.zig`，`zig build test-completion` | 49 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `prototypes/orm-dsl/compile_errors.zig`，`zig build test-errors` | 30 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 补全 | `src/orm/completion.zig`，`zig build test-completion` | 49 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 30 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
 | 实库校验 | 单元测试里渲染出的每句 SQL（`orm.logSql`），`zig build test-sql` | 35 句、8 张表 | 在 PG 17 容器的临时 schema 里按实体建表，每句 `PREPARE`（语法、列名、参数类型、ON CONFLICT 的唯一约束） |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；

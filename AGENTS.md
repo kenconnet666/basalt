@@ -18,13 +18,13 @@ Zig 写的后端服务器和 ORM。
 
 ## 现状
 
-设计讨论阶段。`prototypes/orm-dsl/` 是 DSL 实验（几种写法共用一套 IR 和渲染），结论和待用户定的选项见
+设计讨论阶段。ORM 在 `src/orm/`（链式写法共用一套 IR 和渲染），工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`，结论和待用户定的选项见
 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
 
 数据库：`db.sh`（PG 17.11 在 45432、MySQL 8.4.11 在 43306，库名 `basalt`，密码和连接串在不提交的 `.local/db.env`）。
 启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。
 
-加公开写法时同时加补全探针（`prototypes/orm-dsl/completion.zig`）和常见写错的报错用例（`compile_errors.zig`），
+加公开写法时同时加补全探针（`src/orm/completion.zig`）和常见写错的报错用例（`compile_errors.zig`），
 `zig build test-all` 一起跑（自己定的：用户要求优先补全，补全不出来的写法不收）。
 
 ## 参考

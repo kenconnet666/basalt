@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
     const check_step = b.step("check", "只编译测试、不运行（ZLS 保存时构建用）");
 
     const dsl = b.createModule(.{
-        .root_source_file = b.path("prototypes/tests.zig"),
+        .root_source_file = b.path("src/tests.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -21,43 +21,43 @@ pub fn build(b: *std.Build) void {
     const refgen = b.addExecutable(.{
         .name = "refgen",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("prototypes/orm-dsl/refgen.zig"),
+            .root_source_file = b.path("tools/refgen.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "schema", .module = b.createModule(.{ .root_source_file = b.path("prototypes/orm-dsl/schema.zig") }) }},
+            .imports = &.{.{ .name = "schema", .module = b.createModule(.{ .root_source_file = b.path("src/orm/schema.zig") }) }},
         }),
         .use_llvm = false,
         .use_lld = false,
     });
     const gen_refs = b.addRunArtifact(refgen);
     gen_refs.setCwd(b.path("."));
-    gen_refs.addArgs(&.{ "prototypes/orm-dsl/refs.zig", "schema.zig" });
+    gen_refs.addArgs(&.{ "src/orm/refs.zig", "schema.zig" });
     gen_refs.has_side_effects = true;
-    b.step("gen-refs", "按实体重生成表引用（prototypes/orm-dsl/refs.zig）").dependOn(&gen_refs.step);
+    b.step("gen-refs", "按实体重生成表引用（src/orm/refs.zig）").dependOn(&gen_refs.step);
     const check_refs = b.addRunArtifact(refgen);
     check_refs.setCwd(b.path("."));
-    check_refs.addArgs(&.{ "prototypes/orm-dsl/refs.zig", "schema.zig", "--check" });
+    check_refs.addArgs(&.{ "src/orm/refs.zig", "schema.zig", "--check" });
     check_refs.has_side_effects = true;
     test_step.dependOn(&check_refs.step);
     check_step.dependOn(&b.addTest(.{ .root_module = dsl, .use_llvm = false, .use_lld = false }).step);
 
-    // API 的补全和报错检查（prototypes/check.zig）：输入是整个源码目录，每次都跑
+    // API 的补全和报错检查（tools/check.zig）：输入是整个源码目录，每次都跑
     const checker = b.addExecutable(.{
         .name = "check",
-        .root_module = b.createModule(.{ .root_source_file = b.path("prototypes/check.zig"), .target = target, .optimize = optimize }),
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/check.zig"), .target = target, .optimize = optimize }),
         .use_llvm = false,
         .use_lld = false,
     });
     const zls = b.option([]const u8, "zls", "ZLS 的路径（补全检查用）") orelse defaultZls(b);
     const completion = b.addRunArtifact(checker);
     completion.addArgs(&.{ "completion", zls });
-    completion.addFileArg(b.path("prototypes/orm-dsl/completion.zig"));
+    completion.addFileArg(b.path("src/orm/completion.zig"));
     completion.addDirectoryArg(b.path("."));
     completion.has_side_effects = true;
     b.step("test-completion", "用 ZLS 检查每个公开写法都能补全").dependOn(&completion.step);
     const errors = b.addRunArtifact(checker);
     errors.addArgs(&.{ "errors", b.graph.zig_exe });
-    errors.addFileArg(b.path("prototypes/orm-dsl/compile_errors.zig"));
+    errors.addFileArg(b.path("src/orm/compile_errors.zig"));
     errors.has_side_effects = true;
     b.step("test-errors", "检查写错时的编译报错").dependOn(&errors.step);
     const all = b.step("test-all", "单元测试 + 补全 + 编译报错");

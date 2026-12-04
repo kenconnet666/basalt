@@ -1,5 +1,5 @@
 //! 编译报错用例：`zig build test-errors` 把每段（`// case:` 开头）拼上这里的开头单独编译，要求编译失败、报错里有 `// error:` 那一段
-//! （规则见 prototypes/check.zig）。常见的写错都要有一段，报错要说清楚是哪个字段、该怎么改。这个文件本身不编译。
+//! （规则见 tools/check.zig）。常见的写错都要有一段，报错要说清楚是哪个字段、该怎么改。这个文件本身不编译。
 const std = @import("std");
 const chain = @import("chain.zig");
 const orm = @import("orm.zig");

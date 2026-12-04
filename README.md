@@ -3,7 +3,7 @@
 Zig 写的后端服务器和 ORM。思路来自 [easy-query](https://github.com/dromara/easy-query)：实体 + 导航、隐式 join 和隐式子查询、
 对象树结果；用 Zig 的编译期把列名、类型、关系写错都变成编译错误，条件结构固定时 SQL 在编译期就拼好。
 
-现在是设计阶段：`prototypes/orm-dsl/` 是查询 DSL 的原型，结论见 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 的逐项对照见 [docs/parity.md](docs/parity.md)。
+现在是设计阶段：ORM 在 `src/orm/`，结论见 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 的逐项对照见 [docs/parity.md](docs/parity.md)。
 
 ```zig
 const UserCard = struct { name: []const u8, company: ?[]const u8, posts: []const struct { title: []const u8 } };
