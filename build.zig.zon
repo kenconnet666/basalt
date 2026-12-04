@@ -5,7 +5,12 @@
     .fingerprint = 0xfe136ee4d3c374b8,
     // 自己定的：同 zig-world 锁定 Zig 0.17.1
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        .pg = .{
+            .url = "git+https://github.com/karlseguin/pg.zig#59e71ce87238b29a67b897e553d2b97db2cea75c",
+            .hash = "pg-0.0.0-Wp_7ge14BwBOMOyvr9KuSEvtpuV_NcASU5B3t-zxVa0G",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

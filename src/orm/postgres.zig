@@ -1,0 +1,305 @@
+//! PostgreSQL 执行器：在 pg.zig（karlseguin/pg.zig，MIT，纯 Zig 的协议实现和连接池）上实现 basalt 的执行器接口。
+//! 用户 2026-12-03 定：用 pg.zig，当依赖用（build.zig.zon 锁定版本）。
+//!
+//! 执行器接口（前端只依赖这些，换驱动不影响上层）：
+//! - `pub const dialect: sql.Dialect`
+//! - `query(arena, sql, params) ![]const []const Value`：结果行，字符串复制进 arena（驱动的接收缓冲可以复用）
+//! - `exec(arena, sql, params) !u64`：影响的行数
+//!
+//! 参数在运行期逐个绑定（可选条件会跳过参数，个数编译期不固定），结果按列的类型（oid）解码成 Value。
+
+const std = @import("std");
+const pg = @import("pg");
+const orm = @import("orm.zig");
+const sql = @import("sql.zig");
+
+const Allocator = std.mem.Allocator;
+const Value = orm.Value;
+
+pub const Db = struct {
+    pool: *pg.Pool,
+    /// 最近一次 PG 返回的错误（调用返回 error.PG 时），文字在那次调用给的 arena 里
+    last_error: ?PgError = null,
+
+    pub const dialect: sql.Dialect = .postgres;
+
+    /// PG 的错误：code 是 SQLSTATE（如唯一约束冲突 23505）
+    pub const PgError = struct { code: []const u8, message: []const u8, detail: ?[]const u8, constraint: ?[]const u8 };
+
+    pub const Opts = pg.Pool.Opts;
+
+    pub fn init(io: std.Io, gpa: Allocator, opts: Opts) !Db {
+        return .{ .pool = try pg.Pool.init(io, gpa, opts) };
+    }
+
+    /// 连接串 `postgres://用户:密码@主机:端口/库`；其余设置（池大小、启动参数）在 opts 里
+    pub fn initUri(io: std.Io, gpa: Allocator, uri: []const u8, opts: Opts) !Db {
+        return .{ .pool = try pg.Pool.initUri(io, gpa, try std.Uri.parse(uri), opts) };
+    }
+
+    pub fn deinit(db: *Db) void {
+        db.pool.deinit();
+    }
+
+    pub fn query(db: *Db, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
+        const conn = try db.pool.acquire();
+        defer conn.release();
+        const result = try db.start(conn, arena, text, params);
+        defer result.deinit();
+        var rows: std.ArrayList([]const Value) = .empty;
+        while (try db.check(conn, arena, result.next())) |row| {
+            const out = try arena.alloc(Value, row.values.len);
+            for (out, row.values, row.oids) |*o, v, oid| o.* = if (v.is_null) .null else try decode(arena, oid, v.data);
+            try rows.append(arena, out);
+        }
+        return rows.items;
+    }
+
+    pub fn exec(db: *Db, arena: Allocator, text: []const u8, params: []const Value) !u64 {
+        const conn = try db.pool.acquire();
+        defer conn.release();
+        const result = try db.start(conn, arena, text, params);
+        result.deinit();
+        // 同 pg.zig 的 Conn.execOpts：读到 CommandComplete，从它的标签（如 "UPDATE 3"）取影响的行数。
+        // pg.zig 的 exec 只收编译期的参数元组，这里的参数是运行期的，只好照着它写；升级 pg.zig 时实库测试会发现变化。
+        var affected: u64 = 0;
+        while (true) {
+            const msg = conn.read() catch |err| {
+                if (err == error.PG) {
+                    db.keepError(conn, arena);
+                    try conn.recoverFromError();
+                }
+                return err;
+            };
+            switch (msg.type) {
+                'C' => affected = rowsAffected(msg.data),
+                'D' => {},
+                'Z' => return affected,
+                else => return conn.unexpectedDBMessage(),
+            }
+        }
+    }
+
+    /// 解析、绑定参数、执行。返回的 Result 由调用方 deinit；出错时这里收拾好语句
+    fn start(db: *Db, conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value) !*pg.Result {
+        var stmt = try db.check(conn, arena, conn.prepare(text));
+        {
+            errdefer stmt.deinit();
+            if (params.len != stmt.param_count) return error.WrongNumberOfParameters;
+            for (params) |v| try bind(&stmt, arena, v);
+        }
+        return db.check(conn, arena, stmt.execute()) catch |err| {
+            stmt.deinit();
+            return err;
+        };
+    }
+
+    /// error.PG 时记下 PG 给的原因
+    fn check(db: *Db, conn: *pg.Conn, arena: Allocator, r: anytype) @TypeOf(r) {
+        return r catch |err| {
+            if (err == error.PG) db.keepError(conn, arena);
+            return err;
+        };
+    }
+
+    fn keepError(db: *Db, conn: *pg.Conn, arena: Allocator) void {
+        const e = conn.err orelse return;
+        // 复制进 arena 失败（内存不够）时只丢掉原因，原来的错误照样返回给调用方
+        db.last_error = copyError(arena, e) catch null;
+    }
+
+    fn copyError(arena: Allocator, e: pg.Error) !PgError {
+        return .{
+            .code = try arena.dupe(u8, e.code),
+            .message = try arena.dupe(u8, e.message),
+            .detail = if (e.detail) |d| try arena.dupe(u8, d) else null,
+            .constraint = if (e.constraint) |c| try arena.dupe(u8, c) else null,
+        };
+    }
+};
+
+/// 绑定一个参数。一组值（`= ANY($1)`）按 PG 推出的参数类型选元素的宽度，空的也要有对的数组类型。
+fn bind(stmt: *pg.Stmt, arena: Allocator, v: Value) !void {
+    switch (v) {
+        .null => try stmt.bind(null),
+        .int => |x| try stmt.bind(x),
+        .float => |x| try stmt.bind(x),
+        .text => |x| try stmt.bind(x),
+        .boolean => |x| try stmt.bind(x),
+        .list => |items| switch (stmt.param_oids[stmt.param_index]) {
+            1005 => try stmt.bind(try listOf(i16, arena, items)),
+            1007 => try stmt.bind(try listOf(i32, arena, items)),
+            1016 => try stmt.bind(try listOf(i64, arena, items)),
+            1009, 1015 => try stmt.bind(try listOf([]const u8, arena, items)), // text[]、varchar[]
+            else => return error.BindWrongType,
+        },
+    }
+}
+
+fn listOf(comptime T: type, arena: Allocator, items: []const Value) ![]const T {
+    const out = try arena.alloc(T, items.len);
+    for (out, items) |*o, item| o.* = switch (T) {
+        []const u8 => if (item == .text) item.text else return error.BindWrongType,
+        else => if (item == .int) std.math.cast(T, item.int) orelse return error.IntWontFit else return error.BindWrongType,
+    };
+    return out;
+}
+
+/// 一列的值 → Value（按 PG 的类型 oid）。文字复制进 arena。
+fn decode(arena: Allocator, oid: i32, data: []const u8) !Value {
+    const t = pg.types;
+    return switch (oid) {
+        16 => .{ .boolean = t.Bool.decodeKnown(data) },
+        21 => .{ .int = t.Int16.decodeKnown(data) },
+        23 => .{ .int = t.Int32.decodeKnown(data) },
+        20 => .{ .int = t.Int64.decodeKnown(data) },
+        700 => .{ .float = t.Float32.decodeKnown(data) },
+        701 => .{ .float = t.Float64.decodeKnown(data) },
+        // numeric：AVG(整数列) 的结果是 numeric，先按浮点数取（精确的 decimal 类型定了再改，docs/parity.md 第 2 节）
+        1700 => .{ .float = t.Numeric.decodeKnownToFloat(data) },
+        // text、varchar、bpchar、name：文字格式，就是原样的字节
+        25, 1043, 1042, 19 => .{ .text = try arena.dupe(u8, data) },
+        else => error.UnsupportedColumnType,
+    };
+}
+
+/// CommandComplete 的标签（"INSERT 0 1"、"UPDATE 3"、"DELETE 0"，以 0 结尾）里最后一个数；没有数（建表等）是 0
+fn rowsAffected(data: []const u8) u64 {
+    const tag = std.mem.sliceTo(data, 0);
+    var start = tag.len;
+    while (start > 0 and std.ascii.isDigit(tag[start - 1])) start -= 1;
+    return std.fmt.parseInt(u64, tag[start..], 10) catch 0;
+}
+
+// ───────── 实库测试 ─────────
+
+const schema = @import("schema.zig");
+const chain = @import("chain.zig");
+const refs = @import("refs.zig");
+
+/// 实库测试连的库：环境变量 BASALT_PG_URL（zig build test-sql 从 .local/db.env 读来），没有就跳过。
+/// 表建在每次重建的 basalt_it schema 里（连接的 search_path 指向它）。
+fn testDb(gpa: Allocator) !Db {
+    const url = std.testing.environ.getAlloc(gpa, "BASALT_PG_URL") catch |err| switch (err) {
+        error.EnvironmentVariableMissing => return error.SkipZigTest,
+        else => return err,
+    };
+    defer gpa.free(url);
+    var startup = std.StringHashMap([]const u8).init(gpa);
+    defer startup.deinit();
+    try startup.put("search_path", "basalt_it");
+    var db = try Db.initUri(std.testing.io, gpa, url, .{ .size = 1, .auth = .{ .startup_parameters = startup } });
+    errdefer db.deinit();
+    _ = try db.pool.exec("DROP SCHEMA IF EXISTS basalt_it CASCADE", .{});
+    _ = try db.pool.exec("CREATE SCHEMA basalt_it", .{});
+    inline for (@typeInfo(schema).@"struct".decl_names) |name| {
+        const E = @field(schema, name);
+        if (@TypeOf(E) == type and @hasDecl(E, "table")) _ = try db.pool.exec(sql.createTable(E, .postgres), .{});
+    }
+    return db;
+}
+
+const ItCard = struct {
+    id: i64,
+    name: []const u8,
+    company: ?[]const u8,
+    post_count: i64,
+    posts: []const struct { title: []const u8, score: i32, comments: []const struct { body: []const u8 } },
+    roles: []const struct { name: []const u8 },
+};
+
+test "实库：写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+
+    // 写入：取回新行的 id
+    const acme = try chain.insert(S.Company).values(.{ .name = "Acme", .city = "Hangzhou" }).returnId(&db, arena);
+    _ = try chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).returnId(&db, arena);
+    const ann = try chain.insert(S.User).values(.{ .name = "ann", .age = @as(i32, 30), .company_id = acme, .created_at = @as(i64, 1) }).returnId(&db, arena);
+    const bob = try chain.insert(S.User).values(.{ .name = "bob", .age = @as(i32, 17), .company_id = null, .created_at = @as(i64, 2) }).returnId(&db, arena);
+    const p1 = try chain.insert(S.Post).values(.{ .user_id = ann, .title = "orm in zig", .score = @as(i32, 10) }).returnId(&db, arena);
+    _ = try chain.insert(S.Post).values(.{ .user_id = ann, .title = "comptime", .score = @as(i32, 3) }).returnId(&db, arena);
+    for ([_][]const u8{ "nice", "+1" }) |body| _ = try chain.insert(S.Comment).values(.{ .post_id = p1, .body = body }).returnId(&db, arena);
+    const admin = try chain.insert(S.Role).values(.{ .name = "admin" }).returnId(&db, arena);
+    const dev = try chain.insert(S.Role).values(.{ .name = "dev" }).returnId(&db, arena);
+    // 没有 id 列的表：execute 返回插入的行数
+    for ([_][2]i64{ .{ ann, admin }, .{ ann, dev }, .{ bob, dev } }) |ur| {
+        try std.testing.expectEqual(@as(u64, 1), try chain.insert(S.UserRole).values(.{ .user_id = ur[0], .role_id = ur[1] }).execute(&db, arena));
+    }
+
+    // 对象树：隐式 join、子查询计数、两层 toList、多对多的 toList
+    const u = refs.user;
+    const p = u.posts().it;
+    const r = u.roles().it;
+    const cards = try chain.from(S.User).where(.{u.age.ge(18)}).orderBy(.{u.id}).select(ItCard, .{
+        .company = u.company().name,
+        .post_count = u.posts().count(),
+        .posts = u.posts().orderBy(.{p.score.desc()}).toList(.{ .comments = p.comments().toList(.{}) }),
+        .roles = u.roles().orderBy(.{r.name}).toList(.{}),
+    }).toList(&db, arena);
+    try std.testing.expectEqual(1, cards.len);
+    const c = cards[0];
+    try std.testing.expectEqualStrings("ann", c.name);
+    try std.testing.expectEqualStrings("Acme", c.company.?);
+    try std.testing.expectEqual(2, c.post_count);
+    try std.testing.expectEqualStrings("orm in zig", c.posts[0].title);
+    try std.testing.expectEqual(2, c.posts[0].comments.len);
+    try std.testing.expectEqual(0, c.posts[1].comments.len);
+    try std.testing.expectEqualStrings("admin", c.roles[0].name);
+    try std.testing.expectEqualStrings("dev", c.roles[1].name);
+
+    // 可选条件、LIKE、计数、存在、分页
+    const prefix: ?[]const u8 = "b";
+    const min_age: ?i32 = null;
+    try std.testing.expectEqual(1, try chain.from(S.User).where(.{ if (prefix) |s| u.name.startsWith(s) else null, if (min_age) |a| u.age.ge(a) else null }).count(&db, arena));
+    try std.testing.expect(try chain.from(S.User).where(.{u.roles().any(.{r.name.eq("admin")})}).exists(&db, arena));
+    const page = try chain.from(S.User).orderBy(.{u.id}).toPage(&db, arena, 2, 1);
+    try std.testing.expectEqual(2, page.total);
+    try std.testing.expectEqualStrings("bob", page.rows[0].name);
+
+    // 聚合：AVG(整数列) 是 numeric，取成浮点数
+    const ps = refs.post;
+    const stats = try chain.from(S.Post).groupBy(.{ps.user_id}).select(struct { user_id: i64, n: i64, best: ?i32, mean: ?f64 }, .{
+        .n = chain.count(),
+        .best = ps.score.max(),
+        .mean = ps.score.avg(),
+    }).toList(&db, arena);
+    try std.testing.expectEqual(1, stats.len);
+    try std.testing.expectEqual(2, stats[0].n);
+    try std.testing.expectEqual(10, stats[0].best.?);
+    try std.testing.expectApproxEqAbs(6.5, stats[0].mean.?, 1e-9);
+
+    // upsert：冲突时覆盖 / 什么都不做
+    const co = refs.company;
+    try std.testing.expectEqual(1, try chain.insert(S.Company).values(.{ .name = "Acme", .city = "Shanghai" }).onConflict(.{co.name}).merge(.{co.city}).execute(&db, arena));
+    try std.testing.expectEqualStrings("Shanghai", (try chain.from(S.Company).where(.{co.name.eq("Acme")}).first(&db, arena)).?.city.?);
+    try std.testing.expectEqual(0, try chain.insert(S.Company).values(.{ .name = "Acme", .city = "X" }).onConflict(.{co.name}).ignore().execute(&db, arena));
+    try std.testing.expectError(error.NotInserted, chain.insert(S.Company).values(.{ .name = "Acme", .city = "X" }).onConflict(.{co.name}).ignore().returnId(&db, arena));
+
+    // 更新（算术）和删除：返回影响的行数
+    try std.testing.expectEqual(1, try chain.update(S.User).set(.{ .age = u.age.plus(1) }).where(.{u.company_id.isNull()}).execute(&db, arena));
+    try std.testing.expectEqual(18, (try chain.from(S.User).where(.{u.id.eq(bob)}).first(&db, arena)).?.age.?);
+    try std.testing.expectEqual(1, try chain.delete(S.Comment).where(.{refs.comment.body.eq("+1")}).execute(&db, arena));
+
+    // 软删除：默认看不到删掉的行，withDeleted 看得到
+    _ = try chain.insert(S.Article).values(.{ .title = "live", .author_id = ann, .deleted_at = null }).returnId(&db, arena);
+    _ = try chain.insert(S.Article).values(.{ .title = "gone", .author_id = ann, .deleted_at = @as(i64, 1) }).returnId(&db, arena);
+    try std.testing.expectEqual(1, try chain.from(S.Article).count(&db, arena));
+    try std.testing.expectEqual(2, try chain.from(S.Article).withDeleted().count(&db, arena));
+
+    // 约束冲突：error.PG，原因在 last_error；连接之后照样能用
+    try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).execute(&db, arena));
+    try std.testing.expectEqualStrings("23505", db.last_error.?.code);
+    try std.testing.expectEqual(2, try chain.from(S.Company).count(&db, arena));
+}
+
+test "CommandComplete 的行数" {
+    try std.testing.expectEqual(@as(u64, 1), rowsAffected("INSERT 0 1\x00"));
+    try std.testing.expectEqual(@as(u64, 12), rowsAffected("UPDATE 12\x00"));
+    try std.testing.expectEqual(@as(u64, 0), rowsAffected("CREATE TABLE\x00"));
+}

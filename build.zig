@@ -9,10 +9,13 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "跑全部测试");
     const check_step = b.step("check", "只编译测试、不运行（ZLS 保存时构建用）");
 
+    // PG 驱动（用户定：用 pg.zig 当依赖）：不开 TLS，不链接任何 C
+    const pg = b.dependency("pg", .{ .target = target, .optimize = optimize }).module("pg");
     const dsl = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "pg", .module = pg }},
     });
     const dsl_tests = b.addTest(.{ .root_module = dsl, .use_llvm = llvm, .use_lld = llvm });
     test_step.dependOn(&b.addRunArtifact(dsl_tests).step);
@@ -65,12 +68,13 @@ pub fn build(b: *std.Build) void {
     all.dependOn(&completion.step);
     all.dependOn(&errors.step);
 
-    // 实库校验：单元测试再跑一遍、把渲染出的 SQL（每条 PG 和 MySQL 各一份）记到文件，再拿到两个库上 PREPARE。
-    // 要先起容器（db.sh）
+    // 实库测试：单元测试再跑一遍，这次带上连接串（postgres.zig 里的实库测试真的执行、解码），
+    // 并把渲染出的 SQL（每条 PG 和 MySQL 各一份）记到文件，再拿到两个库上 PREPARE。要先起容器（db.sh）
     const sql_log = ".zig-cache/basalt-sql.log";
     const log_run = b.addRunArtifact(dsl_tests);
     log_run.setCwd(b.path("."));
     log_run.setEnvironmentVariable("BASALT_SQL_LOG", sql_log);
+    if (localEnv(b, "BASALT_PG_URL")) |url| log_run.setEnvironmentVariable("BASALT_PG_URL", url);
     log_run.has_side_effects = true;
     const default_psql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-postgres-1", "psql", "-X", "-q", "-U", "postgres", "-d", "basalt", "-f", "-" };
     const default_mysql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-mysql-1", "sh", "-c", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot --force" };
@@ -89,6 +93,19 @@ pub fn build(b: *std.Build) void {
         sql_check.step.dependOn(&log_run.step);
         test_sql.dependOn(&sql_check.step);
     }
+}
+
+/// 不提交的 `.local/db.env`（db.sh 生成）里的一项；没有文件或没有这一项就是 null（实库测试跳过）
+fn localEnv(b: *std.Build, key: []const u8) ?[]const u8 {
+    b.dependOnFileContents(b.path(".local/db.env"));
+    const text = b.root.root_dir.handle.readFileAlloc(b.graph.io, ".local/db.env", b.graph.arena, .limited(64 << 10)) catch return null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \r");
+        const eq = std.mem.findScalar(u8, line, '=') orelse continue;
+        if (std.mem.eql(u8, line[0..eq], key)) return line[eq + 1 ..];
+    }
+    return null;
 }
 
 /// 本机的 ZLS 装在 %LOCALAPPDATA%\zls\<版本>\zls.exe（和 Zig 0.17 配套的 0.17.0），没有就找 PATH 里的 zls

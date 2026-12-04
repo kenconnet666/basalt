@@ -32,8 +32,7 @@ fn writeLog(kind: []const u8, text: []const u8) !void {
     for ([_][]const u8{ kind, "\t", text, "\n" }) |s| try f.writeStreamingAll(io, s);
 }
 
-/// 假执行器：按顺序给出预先定好的结果，记下执行过的 SQL。
-/// 执行器只要求声明方言、有 `query(sql, params) ![]const []const Value`。
+/// 假执行器：按顺序给出预先定好的结果，记下执行过的 SQL。执行器的接口见 postgres.zig 开头。
 pub const FakeDb = struct {
     pub const dialect: sql.Dialect = .postgres;
 
@@ -41,14 +40,18 @@ pub const FakeDb = struct {
     sqls: [8][]const u8 = undefined,
     params: [8][]const orm.Value = undefined,
     count: usize = 0,
-    arena: std.mem.Allocator,
 
-    pub fn query(db: *FakeDb, text: []const u8, params: []const orm.Value) ![]const []const orm.Value {
+    pub fn query(db: *FakeDb, arena: std.mem.Allocator, text: []const u8, params: []const orm.Value) ![]const []const orm.Value {
         logSql(@tagName(dialect), text);
-        db.sqls[db.count] = try db.arena.dupe(u8, text);
-        db.params[db.count] = try db.arena.dupe(orm.Value, params);
+        db.sqls[db.count] = try arena.dupe(u8, text);
+        db.params[db.count] = try arena.dupe(orm.Value, params);
         db.count += 1;
         return db.responses[db.count - 1];
+    }
+
+    /// 影响的行数：取预先定好的那一组结果的行数
+    pub fn exec(db: *FakeDb, arena: std.mem.Allocator, text: []const u8, params: []const orm.Value) !u64 {
+        return (try db.query(arena, text, params)).len;
     }
 };
 

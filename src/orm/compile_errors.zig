@@ -11,7 +11,7 @@ const p = u.posts().it;
 
 /// 查询：走一遍 toList（连 include 的第二条查询一起分析）
 fn sink(q: anytype) void {
-    var db: testing.FakeDb = .{ .arena = std.heap.page_allocator, .responses = &.{} };
+    var db: testing.FakeDb = .{ .responses = &.{} };
     _ = q.toList(&db, std.heap.page_allocator) catch {};
 }
 

@@ -13,14 +13,16 @@ Zig 写的后端服务器和 ORM。
   必要时可以改 ZLS 或做插件，能直接支持补全更好。
 - 代码生成的表引用进仓库；只留链式写法（第一版删掉）。
 - 开发和实库测试的数据库建在 WSL 的 Docker 里：PostgreSQL 和 MySQL。
+- 先做正式核心（编译期和运行期共用的规划器 + MySQL 方言），再做驱动。
+- PG 驱动用 pg.zig（karlseguin/pg.zig，MIT），**当依赖用**（`build.zig.zon` 锁定提交），不复制进仓库。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 
 ## 现状
 
-ORM 的正式核心做完了（用户 2026-12-03 定：先做正式核心，再做 PG 驱动），在 `src/orm/`：
+ORM 的正式核心和 PG 驱动做完了，在 `src/orm/`：
 `orm.zig`（实体声明、元数据、值、IR）、`sql.zig`（编译期和运行期共用的规划器 + PG / MySQL 方言）、`chain.zig`（链式前端）、
-`testing.zig`（假执行器、SQL 断言）；工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`。结论和待用户定的选项见
+`postgres.zig`（pg.zig 上的执行器，接口写在文件开头）、`testing.zig`（假执行器、SQL 断言）；工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`。结论和待用户定的选项见
 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
 
 测试的实体和生成的引用（`schema.zig`、`refs.zig`）和 ORM 放在一起（自己定的：生成的引用、补全探针和报错用例都按相对路径 import，
@@ -28,6 +30,7 @@ ORM 的正式核心做完了（用户 2026-12-03 定：先做正式核心，再�
 
 数据库：`db.sh`（PG 17.11 在 45432、MySQL 8.4.11 在 43306，库名 `basalt`，密码和连接串在不提交的 `.local/db.env`）。
 启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。
+`zig build test-sql`：实库执行的测试（连接串从 `.local/db.env` 读，表建在每次重建的 `basalt_it` schema）+ 两个库上逐句 PREPARE。
 
 加公开写法时同时加补全探针（`src/orm/completion.zig`）和常见写错的报错用例（`compile_errors.zig`），
 `zig build test-all` 一起跑（自己定的：用户要求优先补全，补全不出来的写法不收）。
@@ -53,4 +56,5 @@ ORM 的正式核心做完了（用户 2026-12-03 定：先做正式核心，再�
 - “用户定”只写用户自己说过的；自己做的决定写“自己定的”并写理由。
 - 一个文件把一个组件讲完；文件夹里少于 3 个文件时合并或上提。测试写在文件末尾。
 - 说完成之前要实际跑过；性能结论记数字。文档只留结论，被取代的内容改写原处；整理和功能分开提交；做到一个阶段就提交推送。
-- 第三方代码：优先移植成 Zig（文件头写明来源、提交、许可）；只读参考放 `C:\code\refs`，不进仓库。不用 GPL / LGPL。
+- 第三方代码：优先移植成 Zig（文件头写明来源、提交、许可）；已经是 Zig 的成熟库由用户定是否当依赖（pg.zig 已定）；
+  只读参考放 `C:\code\refs`，不进仓库。不用 GPL / LGPL。

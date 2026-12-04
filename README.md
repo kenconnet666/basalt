@@ -26,6 +26,7 @@ const rows = try chain.from(User)
 ```
 
 需要 Zig 0.17.1。`zig build test` 跑测试，`zig build test-all` 加上补全（要 ZLS 0.17）和编译报错的检查；
-`zig build test-sql` 把生成的 SQL 拿到 PostgreSQL 里校验（先 `bash db.sh up -d --wait` 起容器）。实体改了跑 `zig build gen-refs`。
+`zig build test-sql` 在 PostgreSQL 里真的执行一遍实库测试，并把生成的 SQL 拿到 PostgreSQL 和 MySQL 里校验（先 `bash db.sh up -d --wait` 起容器）。
+PG 驱动用 [pg.zig](https://github.com/karlseguin/pg.zig)。实体改了跑 `zig build gen-refs`。
 
 许可：Apache-2.0。

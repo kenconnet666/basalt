@@ -273,7 +273,7 @@ pub const User = struct {
 ## 5. 定下来以后的阶段（草案）
 
 1. 核心：元数据 + IR + 两个阶段共用的规划器 + PG / MySQL 渲染；选定的写法和 DTO；SQL 文字断言和实库 PREPARE 的测试。**（已做）**
-2. PG 驱动（纯 Zig：启动、SCRAM 认证、扩展查询协议、二进制格式）+ 连接池 + 实库测试。
+2. PG 驱动 + 连接池 + 实库测试。**（已做：用户 2026-12-03 定用 pg.zig 当依赖，basalt 只写执行器 `postgres.Db`）**
 3. 写入（insert / update / delete / upsert）、事务。
 4. HTTP 服务（`std.Io`）、路由、JSON、一个示例应用。
 5. 拦截器（租户、软删除，在 IR 上加条件，所有写法都生效）、迁移、SQLite / MySQL。

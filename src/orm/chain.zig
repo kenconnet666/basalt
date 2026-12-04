@@ -940,7 +940,28 @@ fn childPlan(comptime inc: IncludeInfo, comptime filters: bool) Plan {
 }
 
 /// 一条查询的编译期产物：IR、参数从哪取、要另外跑的 toList（第二条查询）
-const Plan = struct { spec: orm.SelectSpec, srcs: []const orm.Src, includes: []const IncludeInfo = &.{} };
+const Plan = struct {
+    spec: orm.SelectSpec,
+    srcs: []const orm.Src,
+    includes: []const IncludeInfo = &.{},
+
+    /// 按方言规划好的模板渲染一条语句
+    fn render(comptime plan: Plan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+        const vals = values(plan.srcs, args);
+        return sql.render(arena, comptime sql.compile(plan.spec, d), &vals);
+    }
+};
+
+/// 增删改的编译期产物
+const WritePlan = struct {
+    spec: orm.WriteSpec,
+    srcs: []const orm.Src,
+
+    fn render(comptime plan: WritePlan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+        const vals = values(plan.srcs, args);
+        return sql.render(arena, comptime sql.compileWrite(plan.spec, d), &vals);
+    }
+};
 
 /// 执行器的方言：类型上的 `pub const dialect`（编译期选定，模板按它规划）
 fn dialectOf(comptime Db: type) sql.Dialect {
@@ -969,12 +990,6 @@ fn presentAt(v: anytype, comptime path: []const []const u8) bool {
     if (path.len == 0) return v != null;
     if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| presentAt(x, path[1..]) else false;
     return presentAt(@field(v, path[0]), path[1..]);
-}
-
-/// 按方言规划好的模板渲染一条语句
-fn renderPlan(comptime plan: Plan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
-    const vals = values(plan.srcs, args);
-    return sql.render(arena, comptime sql.compile(plan.spec, d), &vals);
 }
 
 /// 第二条查询的参数：和根查询同一份值（形状、导航上的 where 都在里面），再加一个父键数组。
@@ -1133,7 +1148,7 @@ pub fn Query(
 
         /// 只渲染主查询（测试、日志用）
         pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
-            return renderPlan(plan, d, self, arena);
+            return plan.render(d, self, arena);
         }
 
         /// 执行：主查询一条，每个 toList 再一条（按父键批量取，不是每行一条）。结果和字符串都在 arena 里。
@@ -1167,9 +1182,16 @@ pub fn Query(
     };
 }
 
-fn runRows(comptime plan: Plan, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
-    const st = try renderPlan(plan, comptime dialectOf(@TypeOf(db)), args, arena);
-    return db.query(st.sql, st.params);
+/// 按执行器的方言渲染并执行，取回结果行（字符串在 arena 里）
+fn runRows(comptime plan: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+    const st = try plan.render(comptime dialectOf(@TypeOf(db)), args, arena);
+    return db.query(arena, st.sql, st.params);
+}
+
+/// 按执行器的方言渲染并执行，取回影响的行数
+fn runExec(comptime plan: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !u64 {
+    const st = try plan.render(comptime dialectOf(@TypeOf(db)), args, arena);
+    return db.exec(arena, st.sql, st.params);
 }
 
 fn Loaded(comptime Row: type) type {
@@ -1239,16 +1261,6 @@ fn isIncluded(comptime incs: []const IncludeInfo, comptime name: []const u8) boo
 // ───────── 写入 ─────────
 
 /// set / values 的一项：普通值是参数，操作数（`u.age.plus(1)`）是表达式。列名、类型写错都是编译错误。
-const WritePlan = struct {
-    spec: orm.WriteSpec,
-    srcs: []const orm.Src,
-
-    fn render(comptime plan: WritePlan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
-        const vals = values(plan.srcs, args);
-        return sql.render(arena, comptime sql.compileWrite(plan.spec, d), &vals);
-    }
-};
-
 fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.WriteSpec.Assign {
     var out: []const orm.WriteSpec.Assign = &.{};
     for (@typeInfo(V).@"struct".field_names) |f| {
@@ -1287,20 +1299,38 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
             return .{ .v = self.v, .keys = keys };
         }
 
-        const plan: WritePlan = blk: {
+        /// 有 id 列时带 RETURNING id（returnId 和 render 用）；execute 用不带的
+        const plan = writePlan(@hasField(E, "id"));
+        const plain = writePlan(false);
+
+        fn writePlan(comptime returning: bool) WritePlan {
             var lw: orm.Lower = .{};
             const set = assigns(E, V, &.{"v"}, &lw);
-            break :blk .{ .spec = .{
+            return .{ .spec = .{
                 .kind = .insert,
                 .table = orm.tableOf(E),
                 .set = set,
                 .conflict = if (C == void) null else C.spec(E, V),
-                .returning = if (@hasField(E, "id")) &.{"id"} else &.{},
+                .returning = if (returning) &.{"id"} else &.{},
             }, .srcs = lw.srcs };
-        };
+        }
 
         pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
             return plan.render(d, self, arena);
+        }
+
+        /// 插入，返回插入的行数（upsert 的 ignore 撞上冲突时是 0）
+        pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
+            return runExec(plain, self, db, arena);
+        }
+
+        /// 插入，返回新行的 id（PG 用 RETURNING）。没有插入（upsert 的 ignore 撞上冲突）是 error.NotInserted
+        pub fn returnId(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
+            if (!@hasField(E, "id")) @compileError("returnId: " ++ @typeName(E) ++ " has no id column");
+            if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("returnId is only supported on PostgreSQL for now (MySQL needs the driver's last insert id)");
+            const rows = try runRows(plan, self, db, arena);
+            if (rows.len == 0) return error.NotInserted;
+            return orm.fromValue(i64, rows[0][0]);
         }
     };
 }
@@ -1382,6 +1412,11 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
         pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
             return plan.render(d, self, arena);
         }
+
+        /// 更新，返回改到的行数；条件全被跳过时是 error.UnconditionalWrite，不发语句
+        pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
+            return runExec(plan, self, db, arena);
+        }
     };
 }
 
@@ -1406,6 +1441,11 @@ pub fn Delete(comptime E: type, comptime W: type) type {
 
         pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
             return plan.render(d, self, arena);
+        }
+
+        /// 删除，返回删掉的行数；条件全被跳过时是 error.UnconditionalWrite，不发语句
+        pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
+            return runExec(plan, self, db, arena);
         }
     };
 }
@@ -1489,7 +1529,7 @@ test "链式：select(结果类型, 映射)，同名列自动取，toList 用第
         });
     try std.testing.expectEqual(UserCard, @TypeOf(q).Row);
 
-    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{
+    var db: testing.FakeDb = .{ .responses = &.{
         // 用户：id, company, post_count, __k_posts
         &.{
             &.{ .{ .int = 1 }, .{ .text = "Acme" }, .{ .int = 2 }, .{ .int = 1 } },
@@ -1553,7 +1593,7 @@ test "链式：first / count / exists / toPage" {
     const arena = arena_state.allocator();
     const u = refs.user;
     const base = from(User).where(.{u.age.ge(18)}).orderBy(.{u.id});
-    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{
+    var db: testing.FakeDb = .{ .responses = &.{
         &.{&.{.{ .int = 42 }}}, // count
         &.{&.{.{ .int = 1 }}}, // exists
         &.{&.{ .{ .int = 7 }, .{ .text = "ann" }, .null, .null, .{ .int = 0 } }}, // first
@@ -1589,7 +1629,7 @@ test "链式：结果里的嵌套对象按多对一取，外键可空时对象�
     const q = from(User).select(UserWithCompany, .{});
     try expectSql(q, "SELECT t0.id AS id, t0.company_id AS __n_company, t1.name AS company__name, t1.city AS company__city" ++
         " FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
-    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{&.{
+    var db: testing.FakeDb = .{ .responses = &.{&.{
         &.{ .{ .int = 1 }, .{ .int = 5 }, .{ .text = "Acme" }, .null },
         &.{ .{ .int = 2 }, .null, .null, .null },
     }} };
@@ -1623,7 +1663,7 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     try expectSql(from(schema.Reply).where(.{refs.reply.article().title.eq("t")}), "SELECT t0.id, t0.article_id, t0.body, t0.deleted_at FROM t_reply t0" ++
         " LEFT JOIN t_article t1 ON t1.id = t0.article_id AND t1.deleted_at IS NULL WHERE t1.title = $1 AND t0.deleted_at IS NULL", &.{.{ .text = "t" }});
     // toList 的第二条查询也加
-    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
+    var db: testing.FakeDb = .{ .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
     _ = try from(schema.Article).select(struct { id: i64, replies: []const struct { body: []const u8 } }, .{ .replies = a.replies().toList(.{}) }).toList(&db, arena);
     try std.testing.expectEqualStrings("SELECT t0.body AS body, t0.article_id AS __parent FROM t_reply t0 WHERE t0.article_id = ANY($1) AND t0.deleted_at IS NULL", db.sqls[1]);
 }
@@ -1689,7 +1729,7 @@ test "链式：多对多和一对多写法一样，子查询和 toList 的第二
 
     const Row = struct { id: i64, n: u32, roles: []const struct { name: []const u8 } };
     const q = from(User).select(Row, .{ .n = u.roles().count(), .roles = u.roles().orderBy(.{r.name}).toList(.{}) });
-    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{
+    var db: testing.FakeDb = .{ .responses = &.{
         &.{ &.{ .{ .int = 1 }, .{ .int = 2 }, .{ .int = 1 } }, &.{ .{ .int = 2 }, .{ .int = 0 }, .{ .int = 2 } } },
         &.{ &.{ .{ .text = "admin" }, .{ .int = 1 } }, &.{ .{ .text = "dev" }, .{ .int = 1 } } },
     } };

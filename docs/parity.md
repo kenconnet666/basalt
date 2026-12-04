@@ -11,7 +11,7 @@
 |---|---|
 | ✅ | 已经做了，有单元测试；公开写法都有补全探针，常见写错有报错用例 |
 | 📐 | 写法想好了（下面写的就是打算的样子，都按「能补全」的规律设计），还没做；没有新的未知数 |
-| 🔧 | 要等驱动 / 运行时（PG 协议、事务、连接池）做出来才能做 |
+| 🔧 | 要等底层设施做出来才能做（PG 驱动接上以后现在没有这类项） |
 | ➖ | 不做，或换一种写法（写了理由） |
 
 写法里的 `u` 是代码生成的引用（`refs.user`），`p` 是 `u.posts().it`，`chain` 是查询入口。
@@ -23,22 +23,23 @@
 | 实体与列 | 4 | 10 | 0 | 1 |
 | 关系与导航 | 5 | 5 | 0 | 0 |
 | 条件 | 11 | 7 | 0 | 0 |
-| 查询与结果 | 8 | 6 | 2 | 0 |
+| 查询与结果 | 8 | 8 | 0 | 0 |
 | 投影与对象树 | 7 | 4 | 0 | 0 |
 | 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
 | 连接、集合、子查询 | 1 | 5 | 0 | 0 |
 | 写入 | 6 | 9 | 0 | 0 |
-| 拦截器与全局行为 | 2 | 5 | 2 | 0 |
-| 事务与运行时 | 0 | 0 | 9 | 0 |
-| 方言与驱动 | 2 | 3 | 1 | 1 |
-| 建表、迁移、工具 | 2 | 1 | 3 | 0 |
+| 拦截器与全局行为 | 2 | 7 | 0 | 0 |
+| 事务与运行时 | 0 | 9 | 0 | 0 |
+| 方言与驱动 | 3 | 3 | 0 | 1 |
+| 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（137 项） | 53 | 61 | 17 | 6 |
+| 合计（137 项） | 54 | 77 | 0 | 6 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除。
 规划器只依赖元数据，编译期和运行期共用（运行期规划是动态查询的基础），SQL 按方言渲染（PostgreSQL、MySQL）。
-剩下的 📐 都是在同一个框架里加类型和 IR 节点。🔧 集中在驱动和运行时，下一步做 PG 驱动。
+PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解码过；原来要等驱动的项（事务、流式读取、建表对比……）都变成了 📐。
+剩下的 📐 都是在同一个框架里加类型、IR 节点或执行器功能。
 ✅ 的项生成的 SQL 都在 PostgreSQL 17 和 MySQL 8.4 上校验过（`zig build test-sql`，见第 17 节）。
 
 ## 2. 实体与列
@@ -117,8 +118,8 @@
 | 行锁 | `forUpdate` / `forShare` / `nowait` / `skipLocked` | 同名 | 📐 | 只在事务里有意义 |
 | 拆成多层的对象树 | `toTree({ id, parent })` | `toTree(db, arena, .parent_id)` | 📐 | |
 | 递归取下级 / 上级 | `descendantsOf` / `ancestorsOf` | 同名（递归 CTE） | 📐 | |
-| 流式读取 | `stream()` | `q.iterate(db)` 返回迭代器，`while (try it.next()) \|row\|` | 🔧 | 要驱动支持游标 |
-| 解码成驱动的二进制格式 | — | 结果直接解码进声明的类型 | 🔧 | 现在是假执行器的 `Value` 行 |
+| 流式读取 | `stream()` | `q.iterate(db)` 返回迭代器，`while (try it.next()) \|row\|` | 📐 | pg.zig 的 Result 就是逐行读的 |
+| 解码成驱动的二进制格式 | — | 结果直接解码进声明的类型 | 📐 | 现在是驱动的二进制值 → `Value` 行 → 声明的类型；省掉中间的 `Value` 是优化 |
 
 ## 6. 投影与对象树
 
@@ -165,8 +166,8 @@
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| 插入 | `insert(User).values({…})` | `chain.insert(User).values(.{…})` | ✅ | 列名、类型写错编译报错 |
-| 取回主键 | `returnId()` | `RETURNING id`（有 id 列时） | ✅ | `returnEntity` 📐 |
+| 插入 | `insert(User).values({…}).execute()` | `chain.insert(User).values(.{…}).execute(db, arena)` | ✅ | 列名、类型写错编译报错；返回插入的行数（update / delete 的 `execute` 返回影响的行数） |
+| 取回主键 | `returnId()` | `.returnId(db, arena)`：PG 用 `RETURNING id` | ✅ | MySQL 要驱动给的 last insert id，现在是编译错误；upsert 的 ignore 没插入时 `error.NotInserted`；`returnEntity` 📐 |
 | 更新 | `update(User).set(u => ({ age: u.age.plus(1) }))` | `chain.update(User).set(.{ .age = u.age.plus(1) })` | ✅ | |
 | 删除 | `delete(User).where(…)` | 同样 | ✅ | |
 | 没有条件就拒绝 | 是 | 条件全被跳过时 `error.UnconditionalWrite` | ✅ | 更新 / 删除里用多对一导航编译报错 |
@@ -192,22 +193,22 @@
 | 自定义过滤 | `filter(ref, entity, { kind })` | 实体声明 `pub fn filter(e: anytype) …` 返回条件 | 📐 | |
 | 按名字开关 | `noInterceptor(name)` / `useInterceptor` | `.without(.tenant)`（枚举字面量，参数类型是已知的枚举，ZLS 能补全） | 📐 | |
 | 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()` 才是物理删除 | 📐 | 更新、删除的 WHERE 也要加过滤（不算作「有条件」） |
-| 写入后的审计事件 | `afterWrite` | 执行器上的钩子 | 🔧 | |
-| 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 🔧 | |
+| 写入后的审计事件 | `afterWrite` | 执行器上的钩子 | 📐 | |
+| 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 📐 | |
 
 ## 11. 事务与运行时（都要等驱动）
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| 事务 | `db.transaction(async tx => …)` | `var tx = try db.begin(); defer tx.end(); …; try tx.commit();` | 🔧 | 没有闭包，用 defer；`end` 没提交就回滚 |
-| 嵌套事务（保存点） | 自动 | `tx.begin()` 再开一层 | 🔧 | |
-| 提交后的回调 | `tx.afterCommit` | 同名 | 🔧 | |
-| 锁一行 | `tx.lock(Entity, key)` | 同名 | 🔧 | |
-| 只读事务 / 只读 Db | `db.readonly()` | 类型上没有写方法的执行器 | 🔧 | |
-| 读写分离 | `replicas` | 执行器选项 | 🔧 | |
-| 取消与超时 | `withSignal` / `withTimeout` | `std.Io` 的取消 + PG 的 cancel 请求 | 🔧 | |
-| 预编译语句 | `prepare` | SQL 大多是编译期常量，天然能按模板缓存 PG 的命名语句 | 🔧 | |
-| 可观测性 | OpenTelemetry span、N+1 报警 | 执行器钩子 | 🔧 | |
+| 事务 | `db.transaction(async tx => …)` | `var tx = try db.begin(); defer tx.end(); …; try tx.commit();` | 📐 | 没有闭包，用 defer；`end` 没提交就回滚。tx 也是执行器（持有一个连接），查询写法不变 |
+| 嵌套事务（保存点） | 自动 | `tx.begin()` 再开一层 | 📐 | |
+| 提交后的回调 | `tx.afterCommit` | 同名 | 📐 | |
+| 锁一行 | `tx.lock(Entity, key)` | 同名 | 📐 | |
+| 只读事务 / 只读 Db | `db.readonly()` | 类型上没有写方法的执行器 | 📐 | |
+| 读写分离 | `replicas` | 执行器选项 | 📐 | |
+| 取消与超时 | `withSignal` / `withTimeout` | `std.Io` 的取消 + PG 的 cancel 请求 | 📐 | pg.zig 的读写走 `std.Io`，取消能接上 |
+| 预编译语句 | `prepare` | SQL 大多是编译期常量，天然能按模板缓存 PG 的命名语句 | 📐 | pg.zig 有按名字缓存的语句（`cache_name`），常量 SQL 可以直接用 |
+| 可观测性 | OpenTelemetry span、N+1 报警 | 执行器钩子 | 📐 | |
 
 ## 12. 方言与驱动
 
@@ -215,7 +216,7 @@
 |---|---|---|---|---|
 | PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`\|\|` 拼接、`RETURNING`、`UPDATE … AS t0`、`ON CONFLICT` | ✅ | 测试里的每句都拿 PG 17 容器 PREPARE 过 |
 | MySQL 的 SQL 渲染 | 有 | `?` 参数、一组值展开成 `IN (?, ?)`（空的是 `IN (NULL)`）、`CONCAT`、`CHAR_LENGTH`、没有 LIMIT 时的 OFFSET 补最大值、没有 RETURNING、`ON DUPLICATE KEY UPDATE` | ✅ | 方言在执行器的类型上声明（`pub const dialect`），编译期选定；测试里的每句也渲染一份 MySQL 的，拿 MySQL 8.4 容器 PREPARE 过 |
-| PG 驱动 | `pg` | 纯 Zig 写协议（参考 pg.zig）：启动、SCRAM、扩展查询、二进制格式、连接池 | 🔧 | 下一阶段 |
+| PG 驱动 | `pg` | pg.zig（纯 Zig，MIT，依赖）上的执行器 `postgres.Db`：连接池、SCRAM、二进制格式，参数运行期逐个绑定，结果按列类型解码，PG 的错误在 `db.last_error` | ✅ | 用户定：用 pg.zig 当依赖。不开 TLS 时不链接任何 C；TLS 要 OpenSSL |
 | SQLite | 有 | 再加一个方言 | 📐 | SQLite 的 C 源码由 Zig 编 |
 | 方言专属函数 | `MySQL.` / `Pg.` 入口 | `pg.jsonb(u.attrs).contains(…)` | 📐 | 用错方言编译报错（方言编译期选定） |
 | 方言能力进类型 | adapter 的能力标记 | 方言在编译期选定，没有的能力直接编译报错 | 📐 | 同 zig-world 的「编译期选定实现」 |
@@ -226,10 +227,10 @@
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
 | 由实体生成代码 | —（TS 不需要） | `zig build gen-refs` 生成引用（进仓库） | ✅ | `zig build test` 核对生成的文件和实体对得上 |
-| 对比库结构、建表 | `db.syncTables()` | 同名 | 🔧 | |
+| 对比库结构、建表 | `db.syncTables()` | 同名 | 📐 | |
 | 索引、注释、外键声明 | `index: [[…]]` | 实体声明 `pub const indexes = .{ .{ .tenant_id, .created_at } };` | 📐 | `pub const unique = .{.{.name}};` 已有（实验的建表语句 `orm.createTable` 用它） |
-| 迁移历史 | `eqts migrate` | 命令行 | 🔧 | |
-| 由库生成实体 | `eqts pull` | 同一个生成器加一个入口 | 🔧 | |
+| 迁移历史 | `eqts migrate` | 命令行 | 📐 | |
+| 由库生成实体 | `eqts pull` | 同一个生成器加一个入口 | 📐 | |
 | SQL 快照 / 实库校验 | `eqts snapshot` | 测试里直接断言 SQL 文字；`zig build test-sql` 拿到 PG 容器里逐句 PREPARE | ✅ | |
 
 ## 14. 扩展
@@ -274,7 +275,7 @@
 
 ## 17. 测试
 
-`zig build test-all` 跑前三类，`zig build test-sql` 跑第四类（要先用 `db.sh` 起容器）：
+`zig build test-all` 跑前三类，`zig build test-sql` 跑后两类（要先用 `db.sh` 起容器；连接串从不提交的 `.local/db.env` 读）：
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
@@ -282,6 +283,7 @@
 | 补全 | `src/orm/completion.zig`，`zig build test-completion` | 49 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
 | 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 30 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
 | 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 37 句、MySQL 31 句，各 8 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 1 个（覆盖写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -290,6 +292,8 @@ ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话�
 
 正式的核心（规划器只依赖元数据、编译期和运行期共用，PG / MySQL 方言，`test-sql` 两个库都校验）已经做了。
 
-1. PG 驱动 + 连接池，测试从 PREPARE 升级到真的执行和解码；然后是事务、写入的剩余部分、拦截器。
+PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
+
+1. 事务（`db.begin()` 返回持有一个连接的执行器）、写入的剩余部分（批量、按主键）、拦截器。
 2. 动态查询的公开写法（`q.table(request, …)`）：规划器已经能在运行期跑，剩下的是 API 的取舍（哪些列允许筛选 / 排序、请求的格式），先给方案。
 3. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、主键声明和按主键的读写、租户。
