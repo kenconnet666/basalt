@@ -87,6 +87,15 @@ fn ddlProbes(plan: orm.ddl.Plan, s: orm.ddl.DbSchema) void {
     _ = s.tables[0]. // complete: name, comment, columns, primary_key, indexes, foreign_keys, column
 }
 
+/// P8：按表单筛选、search 参数、换表名
+fn extraProbes(pdb: *postgres.Db) void {
+    _ = chain.from(schema.User). // complete: filterBy, where, toPage
+    _ = chain.from(schema.User).filterBy(.{ .name = @as(?[]const u8, null) }, .{ .name = .contains }). // complete: where, orderBy, toList, toPage
+    _ = chain. // complete: by, parseSearchRequest, SearchOpts, FilterOp
+    _ = orm.mapTables(pdb, .{.{ schema.User, "t_user_old" }}). // complete: query, exec, begin, with
+    _ = orm. // complete: mapTables, inSchema
+}
+
 /// P2 加的写法：函数、CASE、窗口、聚合、查询的形态
 fn queryProbes() void {
     const u = refs.user;

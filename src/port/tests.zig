@@ -9,6 +9,8 @@ test {
     _ = @import("variants.zig");
     _ = @import("runtime.zig");
     _ = @import("ddl.zig");
+    _ = @import("filter_search.zig");
+    _ = @import("table_mapping.zig");
     _ = @import("queries.zig");
     _ = @import("writes.zig");
     _ = @import("interceptors.zig");

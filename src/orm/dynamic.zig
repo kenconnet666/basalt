@@ -127,6 +127,150 @@ pub const TableRequest = struct {
     }
 };
 
+// ───────── 官方 search 的参数约定 ─────────
+
+pub const SearchOpts = struct {
+    /// 能搜的字段（null 是都行；table() 的白名单照样管）
+    fields: ?[]const []const u8 = null,
+    /// 没给 sort 时的排序（`name:desc`）
+    default_sort: []const []const u8 = &.{},
+    /// 不认识的字段、比较方式报错；关掉时忽略
+    strict: bool = true,
+};
+
+/// 官方 search 扩展的参数约定 → 列表请求（条件树 + 排序 + 分页），交给 table()：
+/// `字段=值&字段-op=比较方式`（eq ne gt ge lt le、lk nl 包含、lml nlml 开头、lmr nlmr 结尾、in ni、
+/// 区间 rc ro roc rco 和取反的 nrc …（两端是 `字段-1`、`字段-2`，缺一端不限）、inn（true 是不为空）），
+/// 一组值是同名参数或 `字段-1`、`字段-2` …；`sort=id:asc,name:desc`（也认 ascend / descend）、`current` 页码、`pageSize`
+pub fn parseSearchRequest(arena: std.mem.Allocator, query: []const u8, opts: SearchOpts, diag: *sql.Diag) (Error || std.mem.Allocator.Error)!TableRequest {
+    var r = try parseTableRequest(arena, query, diag);
+    if (r.param("current")) |c| r.page = std.fmt.parseInt(u32, c, 10) catch return fail(diag, .{ "current must be a page number, got '", c, "'" });
+    if (r.page == 0) return fail(diag, .{"current must be at least 1"});
+    // 排序：`字段:方向` 写成 `字段 方向`
+    var sort: std.ArrayList(u8) = .empty;
+    const sort_items: []const []const u8 = if (r.sort.len > 0) blk: {
+        var list: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, r.sort, ',');
+        while (it.next()) |s| try list.append(arena, s);
+        break :blk list.items;
+    } else opts.default_sort;
+    for (sort_items, 0..) |s, i| {
+        if (i > 0) try sort.append(arena, ',');
+        try sort.appendSlice(arena, try std.mem.replaceOwned(u8, arena, std.mem.trim(u8, s, " "), ":", " "));
+    }
+    r.sort = sort.items;
+
+    var nodes: std.ArrayList(u8) = .empty;
+    var count: usize = 0;
+    var seen: std.ArrayList([]const u8) = .empty;
+    for (r.params) |p| {
+        const field = baseField(p.key);
+        if (isReserved(field) or indexOf(seen.items, field) != null) continue;
+        try seen.append(arena, field);
+        if (opts.fields) |allowed| if (indexOf(allowed, field) == null) {
+            if (opts.strict) return fail(diag, .{ "cannot search by '", field, "'" });
+            continue;
+        };
+        const op = r.param(try std.mem.concat(arena, u8, &.{ field, "-op" })) orelse "eq";
+        const node = try searchNode(arena, r, field, op) orelse {
+            if (opts.strict) return fail(diag, .{ "unknown search op '", op, "' on '", field, "'" });
+            continue;
+        };
+        if (node.len == 0) continue;
+        if (count > 0) try nodes.append(arena, ',');
+        try nodes.appendSlice(arena, node);
+        count += 1;
+    }
+    r.condition = if (count == 0) null else try std.mem.concat(arena, u8, &.{ "{\"all\":[", nodes.items, "]}" });
+    r.params = &.{};
+    return r;
+}
+
+fn isReserved(key: []const u8) bool {
+    for ([_][]const u8{ "current", "page", "pageSize", "sort", "total" }) |k| if (std.mem.eql(u8, k, key)) return true;
+    return false;
+}
+
+/// `amount-1`、`amount-op` → `amount`
+fn baseField(key: []const u8) []const u8 {
+    const dash = std.mem.findScalarLast(u8, key, '-') orelse return key;
+    const suffix = key[dash + 1 ..];
+    if (std.mem.eql(u8, suffix, "op")) return key[0..dash];
+    _ = std.fmt.parseInt(u32, suffix, 10) catch return key;
+    return key[0..dash];
+}
+
+/// 一个字段的值：同名参数，再是 `字段-1`、`字段-2` …
+fn fieldValues(arena: std.mem.Allocator, r: TableRequest, field: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (r.params) |p| if (std.mem.eql(u8, p.key, field)) try out.appendSlice(arena, p.values);
+    var i: u32 = 1;
+    while (i < 100) : (i += 1) {
+        const v = r.param(try arena.print("{s}-{d}", .{ field, i })) orelse break;
+        try out.append(arena, v);
+    }
+    return out.items;
+}
+
+/// 一个字段的条件树节点（JSON）；比较方式不认识是 null，没有要加的条件是空串
+fn searchNode(arena: std.mem.Allocator, r: TableRequest, field: []const u8, op_raw: []const u8) !?[]const u8 {
+    const values = try fieldValues(arena, r, field);
+    const first = if (values.len > 0) values[0] else "";
+    const negated = op_raw.len > 1 and op_raw[0] == 'n' and !std.mem.eql(u8, op_raw, "ne") and !std.mem.eql(u8, op_raw, "nl") and !std.mem.eql(u8, op_raw, "ni");
+    const op = if (negated) op_raw[1..] else op_raw;
+    const eq = std.mem.eql;
+    const node: []const u8 = if (eq(u8, op, "eq") or eq(u8, op, "ne") or eq(u8, op, "gt") or eq(u8, op, "lt")) try leafJson(arena, field, op, first) //
+        else if (eq(u8, op, "ge")) try leafJson(arena, field, "gte", first) //
+        else if (eq(u8, op, "le")) try leafJson(arena, field, "lte", first) //
+        else if (eq(u8, op, "lk")) try leafJson(arena, field, "contains", first) //
+        else if (eq(u8, op, "nl")) try leafJson(arena, field, "notContains", first) //
+        else if (eq(u8, op, "lml")) try leafJson(arena, field, "startsWith", first) //
+        else if (eq(u8, op, "lmr")) try leafJson(arena, field, "endsWith", first) //
+        else if (eq(u8, op, "in") or eq(u8, op, "ni")) try listJson(arena, field, if (eq(u8, op, "in")) "in" else "notIn", values) //
+        else if (eq(u8, op, "inn")) try nullJson(arena, field, eq(u8, first, "true")) //
+        else if (eq(u8, op, "rc") or eq(u8, op, "ro") or eq(u8, op, "roc") or eq(u8, op, "rco")) try rangeJson(arena, r, field, op) //
+        else return null;
+    if (node.len == 0) return node;
+    return if (negated) try std.mem.concat(arena, u8, &.{ "{\"not\":", node, "}" }) else node;
+}
+
+fn jsonString(arena: std.mem.Allocator, s: []const u8) ![]const u8 {
+    return arena.print("\"{f}\"", .{std.zig.fmtString(s)});
+}
+
+fn leafJson(arena: std.mem.Allocator, field: []const u8, op: []const u8, value: []const u8) ![]const u8 {
+    return arena.print("{{\"field\":{s},\"op\":\"{s}\",\"value\":{s}}}", .{ try jsonString(arena, field), op, try jsonString(arena, value) });
+}
+
+fn listJson(arena: std.mem.Allocator, field: []const u8, op: []const u8, values: []const []const u8) ![]const u8 {
+    var list: std.ArrayList(u8) = .empty;
+    for (values, 0..) |v, i| {
+        if (i > 0) try list.append(arena, ',');
+        try list.appendSlice(arena, try jsonString(arena, v));
+    }
+    return arena.print("{{\"field\":{s},\"op\":\"{s}\",\"value\":[{s}]}}", .{ try jsonString(arena, field), op, list.items });
+}
+
+fn nullJson(arena: std.mem.Allocator, field: []const u8, not_null: bool) ![]const u8 {
+    return arena.print("{{\"field\":{s},\"op\":\"{s}\"}}", .{ try jsonString(arena, field), if (not_null) "notNull" else "isNull" });
+}
+
+/// 区间：两端是 `字段-1`、`字段-2`，rc 是闭区间，ro 开区间，roc / rco 半开；缺一端不限
+fn rangeJson(arena: std.mem.Allocator, r: TableRequest, field: []const u8, op: []const u8) ![]const u8 {
+    const lo = r.param(try std.mem.concat(arena, u8, &.{ field, "-1" })) orelse "";
+    const hi = r.param(try std.mem.concat(arena, u8, &.{ field, "-2" })) orelse "";
+    const lo_op = if (op.len > 1 and op[1] == 'c') "gte" else "gt";
+    const hi_op = if (op[op.len - 1] == 'c') "lte" else "lt";
+    var parts: std.ArrayList(u8) = .empty;
+    if (lo.len > 0) try parts.appendSlice(arena, try leafJson(arena, field, lo_op, lo));
+    if (hi.len > 0) {
+        if (parts.items.len > 0) try parts.append(arena, ',');
+        try parts.appendSlice(arena, try leafJson(arena, field, hi_op, hi));
+    }
+    if (parts.items.len == 0) return "";
+    return std.mem.concat(arena, u8, &.{ "{\"all\":[", parts.items, "]}" });
+}
+
 /// 把查询串（`a=1&b=2`，不带 `?`）解析成列表请求：百分号和 `+` 解码，同名参数是多个值。
 /// 页码、条数、总数不对，或条数超过 max_page_size 时是 error.InvalidRequest。
 pub fn parseTableRequest(arena: std.mem.Allocator, query: []const u8, diag: *sql.Diag) (Error || std.mem.Allocator.Error)!TableRequest {

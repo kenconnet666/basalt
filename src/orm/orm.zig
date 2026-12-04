@@ -28,6 +28,8 @@ pub const executors = @import("exec.zig");
 pub const observe = executors.observe;
 pub const readOnly = executors.readOnly;
 pub const replicated = executors.replicated;
+pub const mapTables = executors.mapTables;
+pub const inSchema = executors.inSchema;
 pub const ExecEvent = executors.ExecEvent;
 
 // ───────── 实体声明 ─────────

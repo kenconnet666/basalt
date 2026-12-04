@@ -881,6 +881,27 @@ test {
     _ = orm.ddl.createStatements(Bad);
 }
 
+// case: filterBy 里不同名的键没写列（移植自 easy-query-ts test/test/filter-by.test.ts:41）
+// error: 'min_amount' is not a column of
+test {
+    const F = @import("port/fixture.zig");
+    sink(chain.from(F.Post).filterBy(.{ .min_amount = @as(?[]const u8, "5") }, .{ .min_amount = .ge }));
+}
+
+// case: filterBy 的区间不是两端的元组
+// error: is a range; the form field must be a tuple
+test {
+    const F = @import("port/fixture.zig");
+    sink(chain.from(F.User).filterBy(.{ .age = @as(?i32, 18) }, .{ .age = chain.by(.between, @import("port/refs.zig").user.age) }));
+}
+
+// case: mapTables 的一项不是实体
+// error: mapTables: each item is .{ Entity, "new_table" }
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = orm.mapTables(&db, .{.{ "t_post", "t_post_old" }});
+}
+
 // case: sql_convert 的模板里没有 {}
 // error: the template needs one {} for the column
 test {

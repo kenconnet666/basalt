@@ -46,14 +46,16 @@ pub fn Observed(comptime Inner: type, comptime Hook: type) type {
         const Self = @This();
         const by_ptr = @typeInfo(Inner) == .pointer;
         const Base = Deref(Inner);
-        const Recv = if (by_ptr) Self else *Self;
+        /// 不是事务的包装按值传（便宜的拷贝）；事务本身收指针（要改它的状态）
+        const by_value = by_ptr or !isTransactional(Base);
+        const Recv = if (by_value) Self else *Self;
 
         pub const dialect = Base.dialect;
         pub const transactional = isTransactional(Base);
         pub const read_only = @hasDecl(Base, "read_only") and Base.read_only;
 
-        fn innerPtr(self: Recv) if (by_ptr) Inner else *Inner {
-            return if (by_ptr) self.inner else &self.inner;
+        fn innerPtr(self: Recv) if (by_value) Inner else *Inner {
+            return if (by_value) self.inner else &self.inner;
         }
 
         pub fn query(self: Recv, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
@@ -99,7 +101,7 @@ pub fn Observed(comptime Inner: type, comptime Hook: type) type {
 
         /// 带上下文（租户等）
         pub fn with(self: Self, ctx: anytype) orm.Scoped(Self, @TypeOf(ctx), .{}) {
-            if (!by_ptr) @compileError("call with(...) before observe on a transaction");
+            if (!by_value) @compileError("call with(...) before observe on a transaction");
             return .{ .inner = self, .ctx = ctx };
         }
     };
@@ -248,15 +250,17 @@ pub fn ReadOnly(comptime Inner: type) type {
         const Self = @This();
         const by_ptr = @typeInfo(Inner) == .pointer;
         const Base = Deref(Inner);
-        const Recv = if (by_ptr) Self else *Self;
+        /// 不是事务的包装按值传（便宜的拷贝）；事务本身收指针（要改它的状态）
+        const by_value = by_ptr or !isTransactional(Base);
+        const Recv = if (by_value) Self else *Self;
         const BeginT = if (@hasDecl(Base, "beginOpts")) @typeInfo(@typeInfo(@TypeOf(Base.beginOpts)).@"fn".return_type.?).error_union.payload else TxOf(Base);
 
         pub const dialect = Base.dialect;
         pub const transactional = isTransactional(Base);
         pub const read_only = true;
 
-        fn innerPtr(self: Recv) if (by_ptr) Inner else *Inner {
-            return if (by_ptr) self.inner else &self.inner;
+        fn innerPtr(self: Recv) if (by_value) Inner else *Inner {
+            return if (by_value) self.inner else &self.inner;
         }
 
         pub fn query(self: Recv, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
@@ -286,7 +290,7 @@ pub fn ReadOnly(comptime Inner: type) type {
         }
 
         pub fn with(self: Self, ctx: anytype) orm.Scoped(Self, @TypeOf(ctx), .{}) {
-            if (!by_ptr) @compileError("call with(...) before readOnly on a transaction");
+            if (!by_value) @compileError("call with(...) before readOnly on a transaction");
             return .{ .inner = self, .ctx = ctx };
         }
     };
@@ -303,6 +307,126 @@ pub fn isRead(text: []const u8) bool {
         if (t.len >= kw.len and std.ascii.eqlIgnoreCase(t[0..kw.len], kw)) return true;
     }
     return false;
+}
+
+// ───────── 换表名 ─────────
+
+/// 换表名：发出去的每条语句里，整词匹配的表名换成另一个（前面已经有 `schema.` 的不换）。同一个实体、同样的查询代码，
+/// 读写的是归档表 / 另一个 schema 里的表；导航、子查询、建删表（orm.ddl）都跟着换。字符串里的同名词也会被换
+/// （tableExists 靠它）。pairs 是编译期的 `原表名 → 新名字`
+pub fn Mapped(comptime Inner: type, comptime pairs: []const [2][]const u8) type {
+    return struct {
+        inner: Inner,
+
+        const Self = @This();
+        const by_ptr = @typeInfo(Inner) == .pointer;
+        const Base = Deref(Inner);
+        /// 不是事务的包装按值传（便宜的拷贝）；事务本身收指针（要改它的状态）
+        const by_value = by_ptr or !isTransactional(Base);
+        const Recv = if (by_value) Self else *Self;
+
+        pub const dialect = Base.dialect;
+        pub const transactional = isTransactional(Base);
+        pub const read_only = @hasDecl(Base, "read_only") and Base.read_only;
+
+        fn innerPtr(self: Recv) if (by_value) Inner else *Inner {
+            return if (by_value) self.inner else &self.inner;
+        }
+
+        pub fn query(self: Recv, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
+            return self.innerPtr().query(arena, try rewrite(arena, text, pairs), params);
+        }
+
+        pub fn exec(self: Recv, arena: Allocator, text: []const u8, params: []const Value) !u64 {
+            return self.innerPtr().exec(arena, try rewrite(arena, text, pairs), params);
+        }
+
+        pub fn begin(self: Recv) !Mapped(TxOf(Base), pairs) {
+            return .{ .inner = try self.innerPtr().begin() };
+        }
+
+        pub fn commit(self: Recv) !void {
+            return self.innerPtr().commit();
+        }
+
+        pub fn rollback(self: Recv) !void {
+            return self.innerPtr().rollback();
+        }
+
+        pub fn end(self: Recv) void {
+            self.innerPtr().end();
+        }
+
+        pub fn with(self: Self, ctx: anytype) orm.Scoped(Self, @TypeOf(ctx), .{}) {
+            if (!by_value) @compileError("call with(...) before mapTables on a transaction");
+            return .{ .inner = self, .ctx = ctx };
+        }
+    };
+}
+
+/// `orm.mapTables(&db, .{ .{ Post, "t_post_old" } })`
+pub fn mapTables(db: anytype, comptime map: anytype) Mapped(@TypeOf(db), pairsOf(map)) {
+    return .{ .inner = db };
+}
+
+/// 把这些实体的表放到另一个 schema 下：`orm.inSchema(&db, "archive", .{ Order, Customer })`（再包一层可以把其中几张放到别处）
+pub fn inSchema(db: anytype, comptime schema: []const u8, comptime entities: anytype) Mapped(@TypeOf(db), schemaPairs(schema, entities)) {
+    return .{ .inner = db };
+}
+
+fn pairsOf(comptime map: anytype) []const [2][]const u8 {
+    comptime {
+        var out: []const [2][]const u8 = &.{};
+        for (@typeInfo(@TypeOf(map)).@"struct".field_names) |i| {
+            const p = @field(map, i);
+            if (@TypeOf(p[0]) != type or !@hasDecl(p[0], "table")) @compileError("mapTables: each item is .{ Entity, \"new_table\" }");
+            out = out ++ &[_][2][]const u8{.{ p[0].table, p[1] }};
+        }
+        return out;
+    }
+}
+
+fn schemaPairs(comptime schema: []const u8, comptime entities: anytype) []const [2][]const u8 {
+    comptime {
+        var out: []const [2][]const u8 = &.{};
+        for (@typeInfo(@TypeOf(entities)).@"struct".field_names) |i| {
+            const E = @field(entities, i);
+            out = out ++ &[_][2][]const u8{.{ E.table, schema ++ "." ++ E.table }};
+        }
+        return out;
+    }
+}
+
+fn isWord(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or ch == '_';
+}
+
+/// 整词替换表名；前面是 `.` 的（已经带 schema、或是别名.列）不换
+fn rewrite(arena: Allocator, text: []const u8, comptime pairs: []const [2][]const u8) ![]const u8 {
+    if (pairs.len == 0) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    var changed = false;
+    while (i < text.len) {
+        if (isWord(text[i]) and (i == 0 or !isWord(text[i - 1]))) {
+            var j = i;
+            while (j < text.len and isWord(text[j])) j += 1;
+            const word = text[i..j];
+            const after_dot = i > 0 and text[i - 1] == '.';
+            const to: ?[]const u8 = if (after_dot) null else inline for (pairs) |p| {
+                if (std.mem.eql(u8, word, p[0])) break p[1];
+            } else null;
+            if (to) |t| {
+                try out.appendSlice(arena, t);
+                changed = true;
+            } else try out.appendSlice(arena, word);
+            i = j;
+            continue;
+        }
+        try out.append(arena, text[i]);
+        i += 1;
+    }
+    return if (changed) out.items else text;
 }
 
 // ───────── 读写分离 ─────────
@@ -358,6 +482,14 @@ fn ElemOf(comptime T: type) type {
         .one => @typeInfo(p.child).array.child,
         else => @compileError("replicated: give the replicas as a slice"),
     };
+}
+
+test "换表名：整词、带 schema 的不再换" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const pairs = comptime &[_][2][]const u8{ .{ "t_post", "t_post_old" }, .{ "t_order", "archive.t_order" } };
+    try std.testing.expectEqualStrings("SELECT t0.id FROM t_post_old t0 WHERE t0.t_post_id = 1 AND x.t_post = 2", try rewrite(arena_state.allocator(), "SELECT t0.id FROM t_post t0 WHERE t0.t_post_id = 1 AND x.t_post = 2", pairs));
+    try std.testing.expectEqualStrings("FROM archive.t_order JOIN hot.t_order", try rewrite(arena_state.allocator(), "FROM t_order JOIN hot.t_order", pairs));
 }
 
 test "读语句的判断" {

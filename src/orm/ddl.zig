@@ -578,9 +578,15 @@ pub fn syncTables(db: anytype, arena: Allocator, comptime entities: anytype) !Pl
     return plan;
 }
 
-/// 建表（createStatements 逐条执行；外键已在时跳过）
+/// 建表：createStatements 逐条执行（都能重复执行：外键已在时跳过）。不按库里的结构比，换了表名的执行器上建的是换过的表
 pub fn createTables(db: anytype, arena: Allocator, comptime entities: anytype) !void {
-    _ = try syncTables(db, arena, entities);
+    inline for (comptime createStatements(entities)) |st| {
+        const guarded = comptime if (std.mem.startsWith(u8, st, "ALTER TABLE") and std.mem.find(u8, st, " ADD CONSTRAINT ") != null)
+            "DO $$ BEGIN " ++ st ++ "; EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+        else
+            st;
+        _ = try db.exec(arena, guarded, &.{});
+    }
 }
 
 /// 删表（不在就算了；引用它的外键一起删），按给的顺序
@@ -588,8 +594,9 @@ pub fn dropTables(db: anytype, arena: Allocator, comptime entities: anytype) !vo
     inline for (comptime typeList(entities)) |E| _ = try db.exec(arena, "DROP TABLE IF EXISTS " ++ E.table ++ " CASCADE", &.{});
 }
 
+/// 表在不在（表名写在语句里：换了表名的执行器上看的是换过的）
 pub fn tableExists(db: anytype, arena: Allocator, comptime E: type) !bool {
-    const rows = try db.query(arena, "SELECT to_regclass($1) IS NOT NULL", &.{.{ .text = E.table }});
+    const rows = try db.query(arena, "SELECT to_regclass('" ++ E.table ++ "') IS NOT NULL", &.{});
     return rows[0][0] == .boolean and rows[0][0].boolean;
 }
 

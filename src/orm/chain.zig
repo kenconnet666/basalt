@@ -2972,6 +2972,9 @@ pub fn CtxValue(comptime name: []const u8) type {
 /// 列表页的请求（table 用）和它的解析，见 dynamic.zig
 pub const TableRequest = dynamic.TableRequest;
 pub const parseTableRequest = dynamic.parseTableRequest;
+/// 官方 search 的参数约定（`字段-op`、`字段-1` …）解析成列表请求
+pub const parseSearchRequest = dynamic.parseSearchRequest;
+pub const SearchOpts = dynamic.SearchOpts;
 
 /// table 的白名单：`.all` 是结果里所有标量字段（键是字段名，表达式是 select 里的那一项），结构体是自己列的键 → 列或表达式，
 /// void 是都不允许。值的类型用来解析请求里的文字
@@ -3182,6 +3185,178 @@ pub fn Native(comptime fmt: []const u8, comptime A: type) type {
 fn placeholder(out: *std.ArrayList(u8), arena: std.mem.Allocator, d: planner.Dialect, n: usize) !void {
     if (d == .mysql) return out.append(arena, '?');
     try out.print(arena, "${d}", .{n});
+}
+
+// ───────── 按表单筛选（filterBy） ─────────
+
+pub const FilterOp = enum { eq, ne, gt, ge, lt, le, starts_with, ends_with, contains, in, between };
+
+/// filterBy 的一项：比较方式和列（或几列的元组，任一满足）
+pub fn by(comptime op: FilterOp, col: anytype) By(op, @TypeOf(col)) {
+    return .{ .col = col };
+}
+
+pub fn By(comptime op: FilterOp, comptime C: type) type {
+    return struct {
+        col: C,
+        pub const filter_op = op;
+    };
+}
+
+/// 实体自己的一列的引用（filterBy 里同名的键用）：类别和 refgen 生成的一样
+pub fn RootCol(comptime E: type, comptime f: []const u8) type {
+    const T = orm.ColumnType(E, f);
+    const U = orm.Unwrap(T);
+    const nullable = false;
+    return switch (@typeInfo(U)) {
+        .int, .float => NumCol("", "", f, T, nullable),
+        .@"struct" => if (@hasDecl(U, "numeric") and U.numeric) NumCol("", "", f, T, nullable) else if (@hasDecl(U, "temporal") and U.temporal) TimeCol("", "", f, T, nullable) else if (@hasDecl(U, "searchable") and U.searchable) TextCol("", "", f, T, nullable) else Col("", "", f, T, nullable),
+        .pointer => |p| if (p.size == .slice and p.child == u8) TextCol("", "", f, T, nullable) else Col("", "", f, T, nullable),
+        else => Col("", "", f, T, nullable),
+    };
+}
+
+/// spec 一项的比较方式：同名列写的是枚举字面量（匿名结构体里的编译期字段，值在类型里），否则是 chain.by(...)
+fn itemOp(comptime Spec: type, comptime k: []const u8) FilterOp {
+    const S = @FieldType(Spec, k);
+    if (S == @EnumLiteral()) {
+        const info = @typeInfo(Spec).@"struct";
+        for (info.field_names, info.field_attrs) |n, a| if (std.mem.eql(u8, n, k)) {
+            const lit = a.defaultValue(S) orelse @compileError("filterBy: '" ++ k ++ "' must be a comparison known at compile time");
+            if (!@hasField(FilterOp, @tagName(lit))) @compileError("filterBy: unknown comparison '" ++ @tagName(lit) ++ "' (eq, ne, gt, ge, lt, le, starts_with, ends_with, contains, in, between)");
+            return @field(FilterOp, @tagName(lit));
+        };
+        unreachable;
+    }
+    if (@typeInfo(S) == .@"struct" and @hasDecl(S, "filter_op")) return S.filter_op;
+    @compileError("filterBy: '" ++ k ++ "' must be a comparison (.starts_with) or chain.by(.ge, column)");
+}
+
+/// spec 的一项对应的列（类型）
+fn SpecCol(comptime E: type, comptime S: type, comptime k: []const u8) type {
+    if (S == @EnumLiteral()) {
+        if (!orm.hasColumn(E, k)) @compileError("filterBy: '" ++ k ++ "' is not a column of " ++ @typeName(E) ++ "; write chain.by(op, column)");
+        return RootCol(E, k);
+    }
+    return @FieldType(S, "col");
+}
+
+/// 表单里的值拿来比较时的类型：拆掉可空，文字是去掉两端空白的 []const u8
+fn Clean(comptime V: type) type {
+    const U = orm.Unwrap(V);
+    return if (orm.isString(U)) []const u8 else U;
+}
+
+fn clean(v: anytype) Clean(@TypeOf(v)) {
+    const x = if (@typeInfo(@TypeOf(v)) == .optional) v.? else v;
+    if (comptime orm.isString(@TypeOf(x))) return std.mem.trim(u8, x, " \t\r\n");
+    return x;
+}
+
+/// 表单里没填：null、空串、全空白、空切片
+fn isBlankValue(v: anytype) bool {
+    const T = @TypeOf(v);
+    if (@typeInfo(T) == .optional) return if (v) |x| isBlankValue(x) else true;
+    if (comptime orm.isString(T)) return std.mem.trim(u8, v, " \t\r\n").len == 0;
+    if (@typeInfo(T) == .pointer and @typeInfo(T).pointer.size == .slice) return v.len == 0;
+    return false;
+}
+
+fn applyOne(comptime op: FilterOp, col: anytype, v: anytype) switch (op) {
+    .eq => @TypeOf(col.eq(v)),
+    .ne => @TypeOf(col.ne(v)),
+    .gt => @TypeOf(col.gt(v)),
+    .ge => @TypeOf(col.ge(v)),
+    .lt => @TypeOf(col.lt(v)),
+    .le => @TypeOf(col.le(v)),
+    .starts_with => @TypeOf(col.startsWith(v)),
+    .ends_with => @TypeOf(col.endsWith(v)),
+    .contains => @TypeOf(col.contains(v)),
+    .in => @TypeOf(col.in(v)),
+    .between => void,
+} {
+    return switch (op) {
+        .eq => col.eq(v),
+        .ne => col.ne(v),
+        .gt => col.gt(v),
+        .ge => col.ge(v),
+        .lt => col.lt(v),
+        .le => col.le(v),
+        .starts_with => col.startsWith(v),
+        .ends_with => col.endsWith(v),
+        .contains => col.contains(v),
+        .in => col.in(v),
+        .between => {},
+    };
+}
+
+fn FilterParts(comptime op: FilterOp, comptime C: type, comptime V: type) type {
+    var types: []const type = &.{};
+    for (@typeInfo(C).@"struct".field_names) |i| types = types ++ &[_]type{@TypeOf(applyOne(op, @as(@FieldType(C, i), undefined), @as(V, undefined)))};
+    return @Tuple(types);
+}
+
+/// 一项的条件类型：一列是比较，几列的元组是 OR
+fn FilterResult(comptime op: FilterOp, comptime C: type, comptime V: type) type {
+    if (isOperand(C)) return @TypeOf(applyOne(op, @as(C, undefined), @as(V, undefined)));
+    return Or(FilterParts(op, C, V));
+}
+
+fn applyFilter(comptime op: FilterOp, col: anytype, v: anytype) FilterResult(op, @TypeOf(col), @TypeOf(v)) {
+    const C = @TypeOf(col);
+    if (comptime isOperand(C)) return applyOne(op, col, v);
+    var parts: FilterParts(op, C, @TypeOf(v)) = undefined;
+    inline for (@typeInfo(C).@"struct".field_names, 0..) |i, n| parts[n] = applyOne(op, @field(col, i), v);
+    return or_(parts);
+}
+
+/// 区间的一端（没填是 null）
+fn RangeEnd(comptime V: type, comptime i: usize) type {
+    return Clean(@FieldType(orm.Unwrap(V), std.fmt.comptimePrint("{d}", .{i})));
+}
+
+fn rangeEnd(v: anytype, comptime i: usize) ?RangeEnd(@TypeOf(v), i) {
+    const r = if (@typeInfo(@TypeOf(v)) == .optional) (v orelse return null) else v;
+    const x = r[i];
+    if (isBlankValue(x)) return null;
+    return clean(x);
+}
+
+fn FilterConds(comptime E: type, comptime Form: type, comptime Spec: type) type {
+    var types: []const type = &.{};
+    for (@typeInfo(Spec).@"struct".field_names) |k| {
+        if (!@hasField(Form, k)) @compileError("filterBy: the form has no field '" ++ k ++ "'");
+        const C = SpecCol(E, @FieldType(Spec, k), k);
+        const V = @FieldType(Form, k);
+        const op = itemOp(Spec, k);
+        if (op == .between) {
+            const R = orm.Unwrap(V);
+            if (@typeInfo(R) != .@"struct" or !@typeInfo(R).@"struct".is_tuple or @typeInfo(R).@"struct".field_names.len != 2) @compileError("filterBy: '" ++ k ++ "' is a range; the form field must be a tuple .{ low, high } (either may be null)");
+            types = types ++ &[_]type{ ?FilterResult(.ge, C, RangeEnd(V, 0)), ?FilterResult(.le, C, RangeEnd(V, 1)) };
+        } else types = types ++ &[_]type{?FilterResult(op, C, Clean(V))};
+    }
+    return @Tuple(types);
+}
+
+fn filterConds(comptime E: type, form: anytype, spec: anytype) FilterConds(E, @TypeOf(form), @TypeOf(spec)) {
+    const Spec = @TypeOf(spec);
+    var out: FilterConds(E, @TypeOf(form), Spec) = undefined;
+    comptime var n = 0;
+    inline for (@typeInfo(Spec).@"struct".field_names) |k| {
+        const S = @FieldType(Spec, k);
+        const v = @field(form, k);
+        const col = if (S == @EnumLiteral()) RootCol(E, k){} else @field(spec, k).col;
+        const op = comptime itemOp(Spec, k);
+        if (op == .between) {
+            out[n] = if (rangeEnd(v, 0)) |lo| applyFilter(.ge, col, lo) else null;
+            out[n + 1] = if (rangeEnd(v, 1)) |hi| applyFilter(.le, col, hi) else null;
+            n += 2;
+        } else {
+            out[n] = if (isBlankValue(v)) null else applyFilter(op, col, clean(v));
+            n += 1;
+        }
+    }
+    return out;
 }
 
 /// variant(.card) 的条件：判别列 = 这个子类型
@@ -3591,6 +3766,13 @@ pub fn Query(
             return .{ .q = self, .key = key, .outer = outer };
         }
 
+        /// 按输入的表单筛选：spec 的每一项对应表单的一个字段——同名的列直接写比较方式（`.title = .starts_with`），
+        /// 别的写 `chain.by(.ge, p.amount)`，几列任一满足 `chain.by(.contains, .{ p.title, p.user().name })`。
+        /// 表单里没填的（null、空串、全空白、空切片）不加条件；区间（.between）是两端的元组，空的一端不限
+        pub fn filterBy(self: Self, form: anytype, spec: anytype) Query(E, R, struct { W, FilterConds(E, @TypeOf(form), @TypeOf(spec)) }, O, M, G, H, J, opts) {
+            return self.where(filterConds(E, form, spec));
+        }
+
         /// 条件（AND）；多次调用叠加。元素是 `?条件` 时，值为 null 就不加这一条
         pub fn where(self: Self, conds: anytype) Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, opts) {
             return self.rebuild(Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, opts), .{ .w = .{ self.w, conds } });
@@ -3898,9 +4080,35 @@ pub fn Query(
             return .{ .rows = items, .total = total, .page = request.page, .size = request.page_size };
         }
 
-        /// 第 page 页（从 1 起），每页 size 行，同时给出总行数
+        /// 倒过来排序的主查询（深分页用）
+        const reversed_plan = blk: {
+            var rp = plan;
+            var ob: [plan.spec.order_by.len]orm.Order = undefined;
+            for (plan.spec.order_by, &ob) |o, *r| r.* = .{ .e = o.e, .desc = !o.desc };
+            const final = ob;
+            rp.spec.order_by = &final;
+            break :blk rp;
+        };
+
+        /// 第 page 页（从 1 起），每页 size 行，同时给出总行数。
+        /// 执行器上下文的类型上声明了 `pub const reverse_page_after = n;` 时，偏移量过了 n 且过了总数的一半，
+        /// 倒过来排序从末尾取再翻回来（深分页少跳过很多行；要有 orderBy）
         pub fn toPage(self: Self, db: anytype, arena: std.mem.Allocator, page: u32, size: u32) !Page(R) {
             const total = try self.count(db, arena);
+            const C = CtxOf(@TypeOf(db));
+            if (comptime @hasDecl(C, "reverse_page_after") and plan.spec.order_by.len > 0 and plan.includes.len == 0) {
+                const skip: i64 = @as(i64, @max(page, 1) - 1) * size;
+                if (skip > C.reverse_page_after and skip * 2 > total) {
+                    if (skip >= total) return .{ .rows = &.{}, .total = total, .page = @max(page, 1), .size = size };
+                    const end = @min(total, skip + size);
+                    var q = self;
+                    q.lim = @intCast(end - skip);
+                    q.off = @intCast(total - end);
+                    const rows = (try load(R, reversed_plan, opts.filters, q, q, db, arena)).items;
+                    std.mem.reverse(R, rows);
+                    return .{ .rows = rows, .total = total, .page = @max(page, 1), .size = size };
+                }
+            }
             const rows = try self.limit(size).offset((@max(page, 1) - 1) * size).toList(db, arena);
             return .{ .rows = rows, .total = total, .page = @max(page, 1), .size = size };
         }

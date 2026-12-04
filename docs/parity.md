@@ -23,7 +23,7 @@
 | 实体与列 | 15 | 0 | 0 | 1 |
 | 关系与导航 | 12 | 0 | 0 | 0 |
 | 条件 | 19 | 0 | 0 | 0 |
-| 查询与结果 | 16 | 1 | 0 | 0 |
+| 查询与结果 | 18 | 1 | 0 | 0 |
 | 投影与对象树 | 10 | 1 | 0 | 0 |
 | 分组、聚合、窗口 | 10 | 0 | 0 | 0 |
 | 连接、集合、子查询 | 3 | 3 | 0 | 0 |
@@ -32,8 +32,8 @@
 | 事务与运行时 | 9 | 1 | 0 | 1 |
 | 方言与驱动 | 4 | 2 | 0 | 1 |
 | 建表、迁移、工具 | 6 | 0 | 0 | 0 |
-| 扩展（缓存、分库分表……） | 2 | 1 | 0 | 4 |
-| 合计（149 项） | 133 | 9 | 0 | 7 |
+| 扩展（缓存、分库分表……） | 4 | 0 | 0 | 4 |
+| 合计（152 项） | 137 | 8 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -113,6 +113,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 第一行 | `first()` / `firstOrThrow()` / `single()` | `first(db, arena)` → `?T`；`firstOrThrow` 没有是 error.NotFound；`single` 恰好一行（多了是 error.TooManyRows） | ✅ | |
 | 行数 / 有没有 | `count()` / `any()` | `count(db, arena)` / `exists(db, arena)` | ✅ | 分组查询、perGroup 的 count / toPage 包一层数：`SELECT COUNT(*) FROM (…) t_g` |
 | 分页 | `toPage(page, size)` | `toPage(db, arena, page, size)` → `Page(T)` | ✅ | `Page(T)` 是声明的泛型，`page.rows[0].` 能补全 |
+| 深分页倒序取 | `reversePageAfter` | 执行器上下文类型上 `pub const reverse_page_after = n;` | ✅ | 偏移量过了 n 且过了一半时倒过来排序从末尾取再翻回来（要有 orderBy） |
+| 按表单筛选 | `filterBy(form, {…})` | `q.filterBy(form, .{ .title = .starts_with, .min_amount = chain.by(.ge, p.amount), .keyword = chain.by(.contains, .{ p.title, p.user().name }) })` | ✅ | 没填的不加条件；不同名的键不写列是编译错误；区间是两端的元组 |
 | limit / offset | 同名 | 同名 | ✅ | 运行期的可空值，null 就不写 |
 | 看 SQL | `toSQL()` | `render(writer, params)` | ✅ | 没有可选条件时整条 SQL 是编译期常量 |
 | 不可变的构建器 | 是 | 是（每一步返回新类型） | ✅ | `const base = …; base.count(); base.limit(10).toList()` |
@@ -251,7 +253,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 |---|---|---|---|---|
 | 加密列 | `encrypted({ searchable })`、`-crypto` 包的 AES / SM4 | 列类型 `orm.Encrypted(.{ .key = "phone", .searchable = true })`，密钥 `orm.crypto.setKey(名字, .{ .alg = .aes, .key, .iv })` | ✅ | AES-CBC（128 / 256）、SM4-CBC，密文 Base64，和 Java 版 / OpenSSL 一致；可分段的能 contains / startsWith / endsWith；条件里的值由列类型的 `encodeOperand` 加密，自己写的加密类型一样用 |
 | 列值在 SQL 里转换 | `sqlConvert({ read, write })` | 实体上 `pub const sql_convert = .{ .phone = .{ .read = "…{}…", .write = "…{}…" } }` | ✅ | 读列的地方都套 read（条件、排序、选出、RETURNING），写入的值套 write |
-| 动态搜索（search） | `table(request)` | 同第 4 节 | 📐 | 运行期规划器已有 |
+| 动态搜索（search） | `parseSearchRequest`（官方 search 的参数约定） | `chain.parseSearchRequest(arena, query, .{ .fields, .default_sort, .strict }, &diag)` → 交给 table() | ✅ | `字段-op` 的 eq / ne / gt / ge / lt / le / lk / nl / lml / nlml / lmr / nlmr / in / ni / rc / ro / roc / rco（及取反）/ inn，`字段-1`、`字段-2`，`sort=id:asc`、`current`、`pageSize` |
+| 换表名、换 schema | `mapTables`、`inSchema` | `orm.mapTables(&db, .{ .{ Post, "t_post_old" } })`、`orm.inSchema(&db, "archive", .{ A, B })` | ✅ | 执行器的包装，发出去的语句里整词换表名；导航、子查询、建删表都跟着换；inSchema 要列出实体 |
 | 二级缓存 | `-cache` | — | ➖ | easy-query-ts 自己也是后加的可选包，等有热点读再说 |
 | 分表 / 分库 | `sharding` | — | ➖ | 先用库自己的分区 |
 | 读写分离之外的多库 | — | — | ➖ | |

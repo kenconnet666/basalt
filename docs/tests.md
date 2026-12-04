@@ -28,7 +28,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | P5 | 列类型 | 44 | 44 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
 | P6 | 运行时 | 25 | 25 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 19 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
-| P8 | 其余 | 11 | 0 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
+| P8 | 其余 | 11 | 11 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
 | 后做 | 通用派生表、CTE、union | 8 | 0 | 用户定（dsl.md 第 9 节）：用到时按代码生成做；到时一起移植 |
 
 ## 2. 做法
@@ -164,7 +164,17 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 - **迁移**是代码里的一组 `orm.ddl.migration(id, .{ .up = &.{SQL} })` / `.run = 函数`：按 id 排序、每个一个事务、
   历史表 basalt_migrations 记 SHA-256；`migrationSource` 把同步计划写成这样的 Zig 文件。
 - **由库生成实体**是 `entitySource`（Zig 源码；表名去掉 t_ 前缀转成 PascalCase，外键生成两边的导航）。命令行入口没做。
-- 顺带修了：多行 insert 时 on_insert 的函数规则每行算一次（以前每条语句一次，uuid 主键会重），有这种规则时不走 UNNEST 批量写入。
+- 顺带修了（P7）：多行 insert 时 on_insert 的函数规则每行算一次（以前每条语句一次，uuid 主键会重），有这种规则时不走 UNNEST 批量写入。
+
+### P8 里新定的写法（自己定的）
+
+- **按表单筛选**：`q.filterBy(form, spec)`，spec 里同名列写比较方式的枚举字面量（`.title = .starts_with`），别的写 `chain.by(op, 列或列的元组)`；
+  每项是一个可空的条件（没填的不加），类型在编译期算好，和手写的 where 一样规划。
+- **search 参数**解析成已有的列表请求（条件树、排序、分页），筛选、白名单、规划都走 table()，不另做一套。
+- **换表名 / schema** 是执行器的包装：模板在编译期就定了表名，运行期在发出去的语句里整词替换（前面是 `.` 的不换）；
+  替换表是编译期的 `(实体, 新名字)`，inSchema 要列出实体（没有「全部表」的清单）。
+- **深分页**的门槛是执行器上下文类型上的 `reverse_page_after`（和 max_rows 一处），倒过来的查询是另一个编译期的计划。
+- 顺带：按值传的执行器包装（不是事务的）可以再包一层（`orm.mapTables(orm.observe(&db, io, &hook), …)`）。
 
 ### P5 里新定的写法（自己定的）
 
@@ -331,7 +341,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 2453 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | inserts from a query without the data leaving the database | P4 | ✅ | dialect.zig（副本表是 fixture 的 PostCopy） |
 | 2506 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | returns columns of inserted, updated and deleted rows | P4 | ✅ | dialect.zig（returning(结果类型)） |
 | 2546 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | reports returning as unsupported where the database has none | 不适合：PG 有 RETURNING | ➖ |  |
-| 2563 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | replaces tables for a whole query tree with mapTables | P8 | 📐 |  |
+| 2563 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | replaces tables for a whole query tree with mapTables | P8 | ✅ | table_mapping.zig |
 | 2612 | streaming, cancellation and transactions | streams rows in batches without loading everything first | P6 | ✅ | runtime.zig |
 | 2653 | streaming, cancellation and transactions | streams inside a transaction and reports the streamed rows to onExecute | P6 | ✅ | runtime.zig（钩子里是每批 FETCH 的行数） |
 | 2670 | streaming, cancellation and transactions | rolls back only the savepoint when a nested transaction fails | P1 | ✅ | transactions.zig |
@@ -499,9 +509,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 18 | sqlite: filterBy / sortBy / table whitelists | 按输入对象筛选：没填的跳过、同名列直接写比较方式、多列任一满足、经过导航 | P8 | 📐 |  |
-| 41 | sqlite: filterBy / sortBy / table whitelists | 不同名的键必须写 column（编译期检查） | P8 | 📐 |  |
-| 49 | sqlite: filterBy / sortBy / table whitelists | 区间：任一端为空不限 | P8 | 📐 |  |
+| 18 | sqlite: filterBy / sortBy / table whitelists | 按输入对象筛选：没填的跳过、同名列直接写比较方式、多列任一满足、经过导航 | P8 | ✅ | filter_search.zig（like 写成 contains） |
+| 41 | sqlite: filterBy / sortBy / table whitelists | 不同名的键必须写 column（编译期检查） | P8 | ✅ | compile_errors.zig |
+| 49 | sqlite: filterBy / sortBy / table whitelists | 区间：任一端为空不限 | P8 | ✅ | filter_search.zig |
 | 59 | sqlite: filterBy / sortBy / table whitelists | 动态排序只认登记的名字 | P1 | ✅ | filter_by.zig |
 | 76 | sqlite: filterBy / sortBy / table whitelists | table() 的 filterable / sortable 白名单 | P1 | ✅ | filter_by.zig |
 
@@ -564,8 +574,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 8 | sqlite: DDL on a Db with mapped tables | createTables、dropTables 传原实体时只动映射后的表 | P8 | 📐 |  |
-| 22 | sqlite: DDL on a Db with mapped tables | createTablesSql 渲染映射后的表名 | P8 | 📐 |  |
+| 8 | sqlite: DDL on a Db with mapped tables | createTables、dropTables 传原实体时只动映射后的表 | P8 | ✅ | table_mapping.zig |
+| 22 | sqlite: DDL on a Db with mapped tables | createTablesSql 渲染映射后的表名 | P8 | ✅ | table_mapping.zig |
 
 ### test/test/migrate.test.ts
 
@@ -609,7 +619,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 9 | sqlite: performance | 深分页：偏移量过了门槛且超过一半时倒序取再翻回来，结果与正序一致 | P8 | 📐 |  |
+| 9 | sqlite: performance | 深分页：偏移量过了门槛且超过一半时倒序取再翻回来，结果与正序一致 | P8 | ✅ | filter_search.zig |
 | 39 | sqlite: performance | 派生表条件穿透：外层的条件换成子查询里的表达式推进去；子查询有窗口函数时一条都不推 | 后做 | 📐 |  |
 
 ### test/test/prepare.test.ts
@@ -696,9 +706,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 20 | search: official parameter convention | 比较方式：eq ne gt ge lt le、lk nl、lml nlml、lmr nlmr、in ni | P8 | 📐 |  |
-| 37 | search: official parameter convention | 区间：rc ro roc rco 与 nrc …；两端用 -1 / -2，缺一端不限 | P8 | 📐 |  |
-| 48 | search: official parameter convention | inn、排序、分页、默认排序；严格模式拒绝不认识的字段与比较方式 | P8 | 📐 |  |
+| 20 | search: official parameter convention | 比较方式：eq ne gt ge lt le、lk nl、lml nlml、lmr nlmr、in ni | P8 | ✅ | filter_search.zig |
+| 37 | search: official parameter convention | 区间：rc ro roc rco 与 nrc …；两端用 -1 / -2，缺一端不限 | P8 | ✅ | filter_search.zig |
+| 48 | search: official parameter convention | inn、排序、分页、默认排序；严格模式拒绝不认识的字段与比较方式 | P8 | ✅ | filter_search.zig（PG 的 NULL 排序和 SQLite 不同） |
 
 ### test/test/sharding.test.ts
 
@@ -767,7 +777,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 33 | sqlite: tenant() | filters the root, joins and subqueries with the current tenant | P1 | ✅ | tenant.zig |
 | 48 | sqlite: tenant() | puts the tenant condition of an explicitly joined table into its ON clause | P1 | ✅ | tenant.zig |
 | 63 | sqlite: tenant() | moves the tenant conditions of earlier tables into the ON of a right join | P3 | ✅ | tenant.zig |
-| 87 | sqlite: tenant() | inSchema puts every table (or the listed ones) under another schema | P8 | 📐 |  |
+| 87 | sqlite: tenant() | inSchema puts every table (or the listed ones) under another schema | P8 | ✅ | table_mapping.zig（inSchema 要列出实体） |
 | 106 | sqlite: tenant() | evaluates the tenant per statement and fills it on insert | P1 | ✅ | tenant.zig |
 | 124 | sqlite: tenant() | still refuses writes whose only condition is the tenant | P1 | ✅ | tenant.zig |
 
