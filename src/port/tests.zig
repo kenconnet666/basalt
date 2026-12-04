@@ -20,4 +20,9 @@ test {
     _ = @import("filter_by.zig");
     _ = @import("sql_text.zig");
     _ = @import("write_regressions.zig");
+    _ = @import("functions.zig");
+    _ = @import("dialect.zig");
+    _ = @import("aggregates.zig");
+    _ = @import("views.zig");
+    _ = @import("pg_functions.zig");
 }

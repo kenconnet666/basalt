@@ -1,6 +1,7 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 queries 组（提交 817d60b）。
 //! 和原版的不同：原版的 `like(text)` 是「包含」，这边是 `contains`（`like` 是原样的 LIKE 模式）；
-//! `single()` 还没做（P2），用 `first()` 加 `.?`。
+//! 忽略大小写是另一组方法（`startsWithIgnoreCase`，PG 的 ILIKE），正则是 `matches` / `matchesIgnoreCase`；
+//! include 写成声明的结果类型（推出来的类型 ZLS 补全不了）。
 
 const std = @import("std");
 const chain = @import("../orm/chain.zig");
@@ -124,6 +125,81 @@ test "toList 拼两层对象树，每层一条语句" {
     try expectEqualStrings("hello", rows[1].posts[0].title);
     try expectEqualStrings("bob", rows[1].posts[0].author);
     try expectEqual(3, rec.statements.items.len);
+}
+
+// suite.ts:215 includes navigations on whole rows
+test "include：结果里带上多对一的整行和一对多的整行列表" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const up = u.posts().it;
+    // 和原版的不同：结果类型自己声明（实体的列只写用到的），company 按同名关系取整行，posts 是 toList(.{})
+    const users = try chain.from(User).where(.{u.name.in(.{ "bob", "carol" })}).orderBy(.{u.id}).select(struct { id: i64, name: []const u8, company: ?Company, posts: []const Post }, .{
+        .posts = u.posts().orderBy(.{up.id}).toList(.{}),
+    }).toList(env.db, env.arena());
+    try expectEqualStrings("acme", users[0].company.?.name);
+    try expectEqual(2, users[0].posts.len);
+    try expectEqualStrings("orm_v2", users[0].posts[0].title);
+    try expectEqualStrings("hello", users[0].posts[1].title);
+    try expectEqual(null, users[1].company);
+    try expectEqual(0, users[1].posts.len);
+}
+
+// suite.ts:232 groups with conditional aggregates and having
+test "分组：带条件的聚合（FILTER）和 having，分组查询的组数" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const rows = try chain.from(Post).groupBy(.{p.user_id}).having(.{chain.count().ge(2)}).orderBy(.{p.user_id}).select(struct { user_id: i64, n: i64, orm: i64, total: ?fixture.Amount }, .{
+        .user_id = p.user_id,
+        .n = chain.count(),
+        .orm = chain.count().filter(.{p.title.startsWith("orm")}),
+        .total = p.amount.sum(),
+    }).toList(env.db, env.arena());
+    try expectEqual(2, rows.len);
+    for ([_][3]i64{ .{ 1, 2, 1 }, .{ 2, 2, 1 } }, rows) |e, r| {
+        try expectEqual(e[0], r.user_id);
+        try expectEqual(e[1], r.n);
+        try expectEqual(e[2], r.orm);
+    }
+    try std.testing.expect(rows[0].total.?.eql(try fixture.Amount.parse("2010.5")));
+    try expectEqual(2, try chain.from(Post).groupBy(.{p.user_id}).count(env.db, env.arena()));
+}
+
+// suite.ts:282 explains a query where the dialect can
+test "执行计划（PG 的 EXPLAIN，JSON 格式）" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const text = try chain.from(User).where(.{u.age.ge(18)}).explain(env.db, env.arena());
+    try std.testing.expect(std.mem.find(u8, text, "\"Plan\"") != null);
+    try std.testing.expect(std.mem.find(u8, text, "t_user") != null);
+}
+
+// suite.ts:301 likes ignoring case and matches regular expressions
+test "忽略大小写的 LIKE 和正则" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const q = chain.from(User).orderBy(.{u.id}).select(Name, .{});
+    try expectNames(&.{"alice"}, try q.where(.{u.name.startsWithIgnoreCase("AL")}).toList(db, arena));
+    try expectNames(&.{ "bob", "carol" }, try q.where(.{u.name.containsIgnoreCase("O")}).toList(db, arena));
+    try expectNames(&.{ "alice", "bob" }, try q.where(.{u.name.matches("^(a|b)")}).toList(db, arena));
+    try expectNames(&.{"alice"}, try q.where(.{u.name.matchesIgnoreCase("^A")}).toList(db, arena));
+}
+
+// suite.ts:344 uses dialect functions
+test "方言的函数：大写、长度、年份、拼接和 COALESCE" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const r = try chain.from(User).where(.{u.id.eq(1)}).select(struct { up: []const u8, len: i32, year: i32, label: []const u8 }, .{
+        .up = u.name.upper(),
+        .len = u.name.length(),
+        .year = u.created_at.year(),
+        .label = u.name.concat(.{ "@", u.company().name.orElse("-") }),
+    }).single(env.db, env.arena());
+    try expectEqualStrings("ALICE", r.up);
+    try expectEqual(5, r.len);
+    try expectEqual(2026, r.year);
+    try expectEqualStrings("alice@acme", r.label);
 }
 
 // suite.ts:263 pages with a total count

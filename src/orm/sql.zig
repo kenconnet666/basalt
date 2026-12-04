@@ -864,6 +864,7 @@ const Planner = struct {
                     try p.text(if (i > 0) ", " else if (x.partition.len > 0) " ORDER BY " else "ORDER BY ");
                     try p.order(o);
                 }
+                if (x.frame.len > 0) try p.texts(.{ if (x.partition.len + x.order.len > 0) " " else "", x.frame });
                 try p.text(")");
             },
             .exists => |x| {
@@ -894,16 +895,57 @@ const Planner = struct {
                 try p.text(")");
             },
             .agg => |x| {
-                try p.texts(.{ aggName(x.op), "(" });
-                if (x.arg) |a| try p.expr(a.*) else try p.text("*");
-                try p.text(")");
+                try p.aggCall(x.op, x.arg);
+                if (x.filter.len > 0) {
+                    if (p.d != .postgres) return p.fail(.{"aggregate filter(...) is only supported on PostgreSQL"});
+                    try p.text(" FILTER (WHERE ");
+                    try p.list(x.filter, " AND ", .any);
+                    try p.text(")");
+                }
             },
             .optional => return p.fail(.{"optional predicates (skipped when the parameter is null) are only allowed as top-level AND items"}),
             .ctx => |name| try p.param(try p.ctxParam(name)),
+            .sql => |x| {
+                for (x.parts, 0..) |piece, i| {
+                    if (piece.len > 0) try p.text(piece);
+                    if (i < x.args.len) try p.expr(x.args[i]);
+                }
+            },
         }
     }
 
+    /// 列的序号（1–99）：一位一位写（文字要指向不会变的内存；规划器在编译期也跑）
+    fn ordinal(p: *Planner, n: usize) Error!void {
+        const numerals = "0123456789";
+        if (n >= 100) return p.fail(.{"GROUP BY / ORDER BY by column number: at most 99 columns"});
+        if (n >= 10) try p.text(numerals[n / 10 ..][0..1]);
+        try p.text(numerals[n % 10 ..][0..1]);
+    }
+
+    /// 聚合函数的调用：`SUM(x)`、`COUNT(*)`、`COUNT(DISTINCT x)`
+    fn aggCall(p: *Planner, op: orm.AggOp, arg: ?*const Expr) Error!void {
+        if (op == .expr) return p.expr(arg.?.*);
+        try p.texts(.{ aggName(op), if (op == .count_distinct) "(DISTINCT " else "(" });
+        if (arg) |a| try p.expr(a.*) else try p.text("*");
+        try p.text(")");
+    }
+
     inline fn comparison(p: *Planner, op: orm.CmpOp, l: Expr, r: Expr) Error!void {
+        if (p.d != .postgres) switch (op) {
+            .ilike, .regex, .iregex => return p.fail(.{"ILIKE and regular expressions are only supported on PostgreSQL"}),
+            else => {},
+        };
+        // 正则和 IS NOT DISTINCT FROM 加括号：和 AND / OR 混写时优先级清楚
+        if (op == .regex or op == .iregex or op == .not_distinct) {
+            try p.text("(");
+            try p.expr(l);
+            try p.around(r, switch (op) {
+                .regex => " ~ ",
+                .iregex => " ~* ",
+                else => if (p.d == .mysql) " <=> " else " IS NOT DISTINCT FROM ",
+            }, ")");
+            return;
+        }
         try p.expr(l);
         // LIKE 的拼接：PG 用 ||，MySQL 的 || 默认是 OR，要用 CONCAT
         const pg = p.d == .postgres;
@@ -923,6 +965,8 @@ const Planner = struct {
                 .le => " <= ",
                 .gt => " > ",
                 .ge => " >= ",
+                .not_like => " NOT LIKE ",
+                .ilike => " ILIKE ",
                 else => " LIKE ",
             }, ""),
         }
@@ -982,9 +1026,8 @@ const Planner = struct {
             .one => try p.text("SELECT 1"),
             .count => try p.text("SELECT COUNT(*)"),
             .agg => |a| {
-                try p.texts(.{ "SELECT ", aggName(a.op), "(" });
-                try p.expr(a.arg.*);
-                try p.text(")");
+                try p.text("SELECT ");
+                try p.aggCall(a.op, a.arg);
             },
         }
         // 条件里用到的多对一 JOIN 上面登记过了，这里能先写出来
@@ -1108,6 +1151,13 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
 
     const start = p.mark();
     try p.text("SELECT ");
+    if (spec.hint.len > 0) try p.texts(.{ "/*+ ", spec.hint, " */ " });
+    if (spec.distinct_on.len > 0) {
+        if (p.d != .postgres) return p.fail(.{"DISTINCT ON is only supported on PostgreSQL"});
+        try p.text("DISTINCT ON (");
+        try p.commaList(spec.distinct_on);
+        try p.text(") ");
+    } else if (spec.distinct) try p.text("DISTINCT ");
     if (spec.columns) |columns| {
         for (columns, 0..) |c, i| {
             if (i > 0) try p.text(", ");
@@ -1171,9 +1221,15 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
 
     var tail_start = p.mark();
     for (spec.group_by, 0..) |g, i| {
-        try p.text(if (i == 0) " GROUP BY " else ", ");
-        try p.expr(g);
+        try p.text(if (i == 0) switch (spec.group_mode) {
+            .plain => " GROUP BY ",
+            .rollup => " GROUP BY ROLLUP (",
+            .cube => " GROUP BY CUBE (",
+        } else ", ");
+        // 带参数的分组键：SELECT 里同一个表达式的参数是另一个 $n，PG 认不出它们相同；键选出来了就按序号分组
+        if (columnOrdinal(spec, g)) |n| try p.ordinal(n) else try p.expr(g);
     }
+    if (spec.group_by.len > 0 and spec.group_mode != .plain) try p.text(")");
     for (spec.having, 0..) |h, i| {
         try p.text(if (i == 0) " HAVING " else " AND ");
         try p.andItem(h);
@@ -1214,7 +1270,11 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
             try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .when = spec.sort_param });
             tail_start = p.mark();
         } else try p.text(if (i == 0) " ORDER BY " else ", ");
-        try p.order(o);
+        // 同 GROUP BY：带参数的表达式选出来了就按序号排（分组查询里 PG 认不出另一份参数的同一个表达式）
+        if (columnOrdinal(spec, o.e)) |n| {
+            try p.ordinal(n);
+            if (o.desc) try p.text(" DESC");
+        } else try p.order(o);
     };
     // LIMIT / OFFSET：可以是可选的（值为 null 不写）。MySQL 没有单独的 OFFSET，没有 LIMIT 时补一个最大值
     var limit_when: ?u16 = null;
@@ -1255,7 +1315,19 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         }
     }
     // 只锁根表的行：PG 不允许锁 LEFT JOIN 可空的那一侧
-    if (spec.lock) try p.texts(.{ " FOR UPDATE OF ", alias_names[p.scopes.items[0].alias] });
+    if (spec.lock != .none) {
+        if (p.d == .mysql and spec.lock == .no_key_update) return p.fail(.{"FOR NO KEY UPDATE is only supported on PostgreSQL"});
+        try p.texts(.{ switch (spec.lock) {
+            .share => " FOR SHARE OF ",
+            .no_key_update => " FOR NO KEY UPDATE OF ",
+            else => " FOR UPDATE OF ",
+        }, alias_names[p.scopes.items[0].alias] });
+        switch (spec.lock) {
+            .update_nowait => try p.text(" NOWAIT"),
+            .update_skip_locked => try p.text(" SKIP LOCKED"),
+            else => {},
+        }
+    }
     if (spec.count_rows) try p.text(") t_g");
     try out.tail.append(gpa, p.part(tail_start));
 }
@@ -1416,7 +1488,72 @@ fn aggName(op: orm.AggOp) []const u8 {
         .avg => "AVG",
         .max => "MAX",
         .min => "MIN",
+        .count_distinct => "COUNT",
+        .expr => "",
     };
+}
+
+/// 带参数的表达式在 SELECT 里是第几列（从 1 起）：GROUP BY / ORDER BY 按序号写；没有参数、没选出来是 null
+fn columnOrdinal(spec: *const orm.SelectSpec, e: Expr) ?usize {
+    if (!hasParam(e) or spec.per_group != null) return null;
+    const cols = spec.columns orelse return null;
+    for (cols, 1..) |c, n| if (sameShape(c.e, e)) return n;
+    return null;
+}
+
+/// 表达式里有没有参数（分组键要不要按序号写）
+fn hasParam(e: Expr) bool {
+    return switch (e) {
+        .param, .ctx => true,
+        .cmp => |x| hasParam(x.l.*) or hasParam(x.r.*),
+        .arith => |x| hasParam(x.l.*) or hasParam(x.r.*),
+        .all, .any => |items| for (items) |i| {
+            if (hasParam(i)) break true;
+        } else false,
+        .func => |x| for (x.args) |i| {
+            if (hasParam(i)) break true;
+        } else false,
+        .sql => |x| for (x.args) |i| {
+            if (hasParam(i)) break true;
+        } else false,
+        .not => |x| hasParam(x.*),
+        .is_null => |x| hasParam(x.e.*),
+        .between => |x| hasParam(x.e.*) or hasParam(x.lo.*) or hasParam(x.hi.*),
+        .in_list => |x| hasParam(x.e.*) or x.items.len > 0,
+        else => false,
+    };
+}
+
+/// 两个表达式结构相同（参数只看位置、不看序号）：同一个分组键在 groupBy 和 select 里各降一次，参数序号不同
+fn sameShape(a: Expr, b: Expr) bool {
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+    return switch (a) {
+        .param => true,
+        .col => |x| std.mem.eql(u8, x.scope, b.col.scope) and std.mem.eql(u8, x.path, b.col.path) and std.mem.eql(u8, x.field, b.col.field),
+        .lit => |s| std.mem.eql(u8, s, b.lit),
+        .ctx => |s| std.mem.eql(u8, s, b.ctx),
+        .cmp => |x| x.op == b.cmp.op and sameShape(x.l.*, b.cmp.l.*) and sameShape(x.r.*, b.cmp.r.*),
+        .arith => |x| x.op == b.arith.op and sameShape(x.l.*, b.arith.l.*) and sameShape(x.r.*, b.arith.r.*),
+        .not => |x| sameShape(x.*, b.not.*),
+        .is_null => |x| x.negated == b.is_null.negated and sameShape(x.e.*, b.is_null.e.*),
+        .all, .any => |xs| blk: {
+            const ys = if (a == .all) b.all else b.any;
+            if (xs.len != ys.len) break :blk false;
+            for (xs, ys) |x, y| if (!sameShape(x, y)) break :blk false;
+            break :blk true;
+        },
+        .func => |x| std.mem.eql(u8, x.name, b.func.name) and sameList(x.args, b.func.args),
+        .sql => |x| x.parts.len == b.sql.parts.len and sameList(x.args, b.sql.args) and for (x.parts, b.sql.parts) |s, t| {
+            if (!std.mem.eql(u8, s, t)) break false;
+        } else true,
+        else => false,
+    };
+}
+
+fn sameList(a: []const Expr, b: []const Expr) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!sameShape(x, y)) return false;
+    return true;
 }
 
 /// 标准函数名 → 方言的写法（只列不一样的）
@@ -1435,6 +1572,9 @@ fn hasWindow(e: Expr) bool {
             if (hasWindow(i)) break true;
         } else false,
         .func => |x| for (x.args) |i| {
+            if (hasWindow(i)) break true;
+        } else false,
+        .sql => |x| x.kind == .window or for (x.args) |i| {
             if (hasWindow(i)) break true;
         } else false,
         .not => |x| hasWindow(x.*),

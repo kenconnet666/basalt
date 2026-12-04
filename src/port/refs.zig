@@ -324,6 +324,43 @@ pub fn FilledPost(comptime scope: []const u8, comptime path: []const u8, comptim
     };
 }
 
+/// 根上的 FnItem 引用
+pub const fn_item: FnItem("", "", false) = .{};
+
+/// FnItem（t_fn_item）
+pub fn FnItem(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.FnItem;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.fn_item.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) FnItem(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        attrs: chain.Col(scope, path, "attrs", @FieldType(schema.FnItem, "attrs"), nullable) = .{},
+    };
+}
+
+/// 根上的 Item 引用
+pub const item: Item("", "", false) = .{};
+
+/// Item（t_item）
+pub fn Item(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Item;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.item.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Item(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        price: chain.NumCol(scope, path, "price", @FieldType(schema.Item, "price"), nullable) = .{},
+        stock: chain.NumCol(scope, path, "stock", i32, nullable) = .{},
+        day: chain.TimeCol(scope, path, "day", @FieldType(schema.Item, "day"), nullable) = .{},
+        at: chain.TimeCol(scope, path, "at", @FieldType(schema.Item, "at"), nullable) = .{},
+    };
+}
+
 /// 根上的 TenantOrder 引用
 pub const tenant_order: TenantOrder("", "", false) = .{};
 

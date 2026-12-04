@@ -35,6 +35,26 @@ test "多对一导航只 join 一次，一对多是关联子查询" {
         " FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id WHERE t1.name = $1 AND EXISTS (SELECT 1 FROM t_post t3 WHERE t3.user_id = t0.id AND t3.title LIKE $2)", &.{ .{ .text = "acme" }, .{ .text = "orm%" } });
 }
 
+// sqlite.sql.test.ts:55 renders raw fragments with bound parameters
+test "原生 SQL 片段：列写成它的 SQL，值绑定参数" {
+    try fixture.expectSql(chain.from(User).where(.{chain.sql(bool, "strpos({}, {}) > 0", .{ u.name, "li" })}).select(struct { id: i64 }, .{}), none,
+        "SELECT t0.id AS id FROM t_user t0 WHERE strpos(t0.name, $1) > 0", &.{.{ .text = "li" }});
+}
+
+// pg/test/sql.test.ts:67 renders DISTINCT ON with its keys leading the ORDER BY, ILIKE, ~*, COLLATE and the lock strengths
+test "PG 的查询写法：DISTINCT ON（键排在 ORDER BY 最前面）、ILIKE、~*、COLLATE、锁的强度、优化器提示" {
+    const p = refs.post;
+    try fixture.expectSql(chain.from(fixture.Post).distinctOn(.{p.user_id}).orderBy(.{p.id.desc()}).where(.{
+        p.title.startsWithIgnoreCase("a"),
+        p.title.matchesIgnoreCase("^o"),
+    }).select(struct { t: []const u8 }, .{ .t = p.title.collate("C") }), none,
+        "SELECT DISTINCT ON (t0.user_id) (t0.title COLLATE \"C\") AS t FROM t_post t0 WHERE t0.title ILIKE $1 AND (t0.title ~* $2) ORDER BY t0.user_id, t0.id DESC", &.{ .{ .text = "a%" }, .{ .text = "^o" } });
+    const post_cols = "SELECT t0.id, t0.user_id, t0.title, t0.amount FROM t_post t0";
+    try fixture.expectSql(chain.from(fixture.Post).forShare(), none, post_cols ++ " FOR SHARE OF t0", &.{});
+    try fixture.expectSql(chain.from(fixture.Post).forNoKeyUpdate(), none, post_cols ++ " FOR NO KEY UPDATE OF t0", &.{});
+    try fixture.expectSql(chain.from(fixture.Post).hint("SeqScan(t0)"), none, "SELECT /*+ SeqScan(t0) */ t0.id, t0.user_id, t0.title, t0.amount FROM t_post t0", &.{});
+}
+
 // sqlite.sql.test.ts:65 treats empty in-lists as constant conditions
 test "空的 in 列表：一行都不匹配，not in 全都匹配" {
     var env = try fixture.seeded();

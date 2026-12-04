@@ -289,7 +289,11 @@ pub const Tx = struct {
 fn bind(stmt: *pg.Stmt, arena: Allocator, v: Value) !void {
     switch (v) {
         .null => try stmt.bind(null),
-        .int => |x| try stmt.bind(x),
+        // 整数绑到浮点参数上（POWER(x, 2) 这类，PG 把参数推成 double）：pg.zig 不自己转
+        .int => |x| switch (stmt.param_oids[stmt.param_index]) {
+            700, 701 => try stmt.bind(@as(f64, @floatFromInt(x))),
+            else => try stmt.bind(x),
+        },
         .float => |x| try stmt.bind(x),
         .text => |x| try stmt.bind(x),
         .boolean => |x| try stmt.bind(x),

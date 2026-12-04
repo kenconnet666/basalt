@@ -488,6 +488,21 @@ pub const CmpOp = enum {
     contains,
     /// 等于一组值里的一个（右边是 list 参数）：include 的第二条查询按父键批量取
     eq_any,
+    /// NOT LIKE（notStartsWith / notEndsWith，右边是模式参数）
+    not_like,
+    /// 忽略大小写的 LIKE（PG 的 ILIKE）
+    ilike,
+    /// 正则（PG 的 ~ / ~*）
+    regex,
+    iregex,
+    /// NULL 安全的相等（IS NOT DISTINCT FROM）：NULL 和 NULL 相等
+    not_distinct,
+    // 下面几个只在前端用：右边是值时降 IR 换成 not_like / ilike + 模式参数（Src.pattern）
+    not_starts_with,
+    not_ends_with,
+    starts_with_ci,
+    ends_with_ci,
+    contains_ci,
 };
 
 /// 列引用：哪个作用域（根是 ""，一对多子查询、显式 join 各有自己的名字）、作用域里的多对一路径、字段名。
@@ -520,20 +535,31 @@ pub const Expr = union(enum) {
     between: struct { e: *const Expr, lo: *const Expr, hi: *const Expr },
     /// SQL 函数：name 是标准写法（LOWER、LENGTH …），各库不一样的由方言换掉
     func: struct { name: []const u8, args: []const Expr },
-    /// 窗口函数：e OVER (PARTITION BY … ORDER BY …)，只能在 select / orderBy 里
-    window: struct { e: *const Expr, partition: []const Expr, order: []const Order },
+    /// 窗口函数：e OVER (PARTITION BY … ORDER BY … 帧)，只能在 select / orderBy 里；frame 是受信任的帧子句（ROWS BETWEEN …）
+    window: struct { e: *const Expr, partition: []const Expr, order: []const Order, frame: []const u8 = "" },
     exists: struct { sub: *const Sub, negated: bool },
     count: *const Sub,
     /// 一对多上的聚合子查询：(SELECT SUM(arg) FROM …)，arg 在子查询的作用域里
     sub_agg: struct { sub: *const Sub, op: AggOp, arg: *const Expr },
     arith: struct { op: ArithOp, l: *const Expr, r: *const Expr },
-    /// 聚合；arg 是 null 时是 COUNT(*)
-    agg: struct { op: AggOp, arg: ?*const Expr },
+    /// 聚合；arg 是 null 时是 COUNT(*)；filter 是 PG 的 FILTER (WHERE …)（只数满足条件的行）
+    agg: struct { op: AggOp, arg: ?*const Expr, filter: []const Expr = &.{} },
     /// 可选条件：参数值里第 `when` 个是 null 时整条跳过；只能出现在顶层 AND 里和 limit / offset 上
     optional: struct { when: u16, e: *const Expr },
     /// 执行器上下文的字段（`chain.ctxValue(.user_id)`）：规划器当成上下文参数，渲染时从执行器的上下文取值
     ctx: []const u8,
+    /// SQL 模板：`parts[0] args[0] parts[1] args[1] … parts[n]`（parts 比 args 多一个）。函数库、CASE、CAST、
+    /// STRING_AGG 这类写法各异的都用它（按 PG 写）。kind 告诉规划器它是不是聚合 / 窗口函数
+    sql: struct { parts: []const []const u8, args: []const Expr, kind: SqlKind = .plain },
 };
+
+pub const SqlKind = enum { plain, aggregate, window };
+
+/// SQL 模板节点：`orm.sqlExpr(&.{ "LPAD(", ", ", ")" }, &.{ x, n })`
+pub fn sqlExpr(comptime parts: []const []const u8, comptime args: []const Expr) Expr {
+    if (parts.len != args.len + 1) @compileError("sqlExpr: parts must be one more than args");
+    return .{ .sql = .{ .parts = parts, .args = args } };
+}
 
 /// `chain.ctxValue` 的列类型：值的类型在渲染时才知道（上下文的字段），编译期的比较检查放行
 pub const CtxAny = struct {};
@@ -546,7 +572,8 @@ pub const StatementKind = enum { select, update, delete };
 
 pub const ArithOp = enum { add, sub, mul, div };
 
-pub const AggOp = enum { count, sum, avg, max, min };
+/// expr：参数本身就是聚合表达式（STRING_AGG 这类模板），一对多的聚合子查询里原样写
+pub const AggOp = enum { count, sum, avg, max, min, count_distinct, expr };
 
 pub fn box(comptime T: type, comptime v: T) *const T {
     return &v;
@@ -569,7 +596,8 @@ pub fn allOf(comptime items: []const Expr) Expr {
 /// pattern：参数是 startsWith / endsWith / contains 要找的文字，取值时转义里面的 `\ % _` 再加上 `%`（同 easy-query-ts），
 /// SQL 里就是 `列 LIKE $n`（PG、MySQL 的 LIKE 默认转义符都是反斜杠）。
 /// list：路径尽头是切片，取值时每个元素各自编码，合成一个 `.list`（`in(切片)`：PG 一个数组参数）。
-pub const Src = struct { path: []const []const u8, presence: bool = false, pattern: Pattern = .none, list: bool = false };
+/// elem：list 的元素是结构体时取它的这个字段（复合主键的 whereKeys 每列一个数组）。
+pub const Src = struct { path: []const []const u8, presence: bool = false, pattern: Pattern = .none, list: bool = false, elem: []const u8 = "" };
 
 pub const Pattern = enum { none, prefix, suffix, contains };
 
@@ -604,6 +632,11 @@ pub const Lower = struct {
     /// 一组值的参数：路径尽头是切片（见 Src.list）
     pub fn list(comptime self: *Lower, comptime path: []const []const u8) Expr {
         return .{ .param = self.add(.{ .path = path, .list = true }) };
+    }
+
+    /// 同 list，取每个元素的字段 elem
+    pub fn listOf(comptime self: *Lower, comptime path: []const []const u8, comptime elem: []const u8) Expr {
+        return .{ .param = self.add(.{ .path = path, .list = true, .elem = elem }) };
     }
 
     /// LIKE 的模式参数：取值时转义、加 `%`（见 Src.pattern）
@@ -651,8 +684,15 @@ pub const SelectSpec = struct {
     offset: ?Expr = null,
     /// 实体声明的过滤条件（软删除、租户）开没开：根表、JOIN、子查询都加；`.without(.tenant)` 关掉
     filters: Filters = .{},
-    /// FOR UPDATE（锁根表查到的行）
-    lock: bool = false,
+    /// 行锁（锁根表查到的行）
+    lock: Lock = .none,
+    /// SELECT DISTINCT；distinct_on 不空时是 PG 的 DISTINCT ON（这几个键排在 ORDER BY 最前面）
+    distinct: bool = false,
+    distinct_on: []const Expr = &.{},
+    /// GROUP BY ROLLUP (…) / CUBE (…)
+    group_mode: GroupMode = .plain,
+    /// 优化器提示：`SELECT /*+ … */`（PG 要装 pg_hint_plan）
+    hint: []const u8 = "",
     /// 每组前 n 条（导航上的 limit / first、查询的 perGroup）：按 partition 分组、按 order 编号（加一列 `__rn`），
     /// 规划器在外面包一层 `SELECT * FROM (…) t_rn WHERE t_rn.__rn <= n`。查询自己的 order_by、limit、offset 在外层
     /// （order_by 的表达式在里层各加一列 `__o0`、`__o1`…，外层按它们排）
@@ -669,6 +709,8 @@ pub const SelectSpec = struct {
     params: u16 = 0,
 
     pub const PerGroup = struct { partition: []const Expr, order: []const Order, limit: Expr };
+    pub const Lock = enum { none, update, update_nowait, update_skip_locked, no_key_update, share };
+    pub const GroupMode = enum { plain, rollup, cube };
     /// key / parent 是字段名（主键和指向父节点的列）；start 是从哪个节点开始（self 时含它自己），max_depth 是最多几层
     pub const Tree = struct { dir: enum { descendants, ancestors }, key: []const u8, parent: []const u8, start: Expr, max_depth: Expr, self: bool = false };
 };

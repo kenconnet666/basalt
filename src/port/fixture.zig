@@ -254,6 +254,31 @@ pub const FilledPost = struct {
     }
 };
 
+/// pg/test/functions.test.ts：JSON 列上的 PG 函数（数据用 SQL 写进去，键有哪些由用例控制）
+pub const FnItem = struct {
+    id: i32,
+    name: []const u8,
+    attrs: FnAttrs,
+
+    pub const table = "t_fn_item";
+    pub const generated = .{};
+};
+
+pub const FnAttrs = struct { a: ?i64 = null, b: ?i64 = null, c: ?i64 = null };
+
+/// pg/test/pglite-types.test.ts：小数、日期、时刻列，参数在 CASE、GROUP BY 里的类型
+pub const Item = struct {
+    id: i32,
+    name: []const u8,
+    price: orm.Decimal(10, 2),
+    stock: i32,
+    day: orm.Date,
+    at: orm.DateTime,
+
+    pub const table = "t_item";
+    pub const generated = .{};
+};
+
 // packages/test/test 下的文件自己定义的实体（只断言 SQL 文字，不在实库上用）。
 
 /// sqlite.tenant.test.ts：租户条件

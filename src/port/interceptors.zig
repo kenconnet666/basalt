@@ -73,6 +73,32 @@ test "插入、更新前按实体的规则填值" {
     try expectEqualStrings("touched", (try chain.from(fixture.Post).find(db, arena, 1)).?.title);
 }
 
+// suite.ts:762 computes row numbers, running totals, lag and global counts
+test "窗口函数：行号、累计（帧）、前一行、整体计数" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const p = refs.post;
+    const rows = try chain.from(fixture.Post).orderBy(.{p.id}).select(struct { id: i64, rn: i64, running: ?fixture.Amount, prev: ?[]const u8, total: i64 }, .{
+        .rn = chain.rowNumber().over(.{p.user_id}, .{p.id.desc()}),
+        .running = p.amount.sum().over(.{p.user_id}, .{p.id}).rows(.unbounded_preceding, .current_row),
+        .prev = chain.lag(p.title, 1).over(.{}, .{p.id}),
+        .total = chain.count().over(.{}, .{}),
+    }).toList(env.db, env.arena());
+    const expected = [_]struct { i64, i64, []const u8, ?[]const u8, i64 }{
+        .{ 1, 2, "10.5", null, 4 },
+        .{ 2, 1, "2010.5", "orm tips", 4 },
+        .{ 3, 2, "1.25", "sql 100%", 4 },
+        .{ 4, 1, "4.25", "orm_v2", 4 },
+    };
+    for (expected, rows) |e, r| {
+        try expectEqual(e[0], r.id);
+        try expectEqual(e[1], r.rn);
+        try std.testing.expect(r.running.?.eql(try fixture.Amount.parse(e[2])));
+        if (e[3]) |prev| try expectEqualStrings(prev, r.prev.?) else try expectEqual(null, r.prev);
+        try expectEqual(e[4], r.total);
+    }
+}
+
 // suite.ts:792 takes the first row and the top n per parent
 test "每个父项的第一条和前 n 条" {
     var env = try fixture.seeded();

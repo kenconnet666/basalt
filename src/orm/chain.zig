@@ -22,12 +22,12 @@
 //!
 //! 引用是生成的普通泛型结构体（refs.zig）：列是零大小的字段（Col），多对一是返回下一层引用的方法，
 //! 一对多是返回 ManyQ 的方法（any / count / where / orderBy / toList，元素是 `it`）。引用的路径在类型里，
-//! 条件的结构编译期已知，降到 orm.zig 的 IR，由 sql.zig 在编译期规划成模板（方言取自执行器的类型）。
+//! 条件的结构编译期已知，降到 orm.zig 的 IR，由 sql.zig（这里 import 成 planner）在编译期规划成模板（方言取自执行器的类型）。
 //! 方法的返回类型用到才分析：层数不限，ZLS 能补全。
 
 const std = @import("std");
 const orm = @import("orm.zig");
-const sql = @import("sql.zig");
+const planner = @import("sql.zig");
 const dynamic = @import("dynamic.zig");
 
 // ───────── 列和表达式 ─────────
@@ -85,6 +85,130 @@ pub fn Func(comptime name: []const u8, comptime A: type, comptime T: type) type 
 /// 参数可空时结果也可空
 fn Like(comptime Src: type, comptime T: type) type {
     return if (@typeInfo(Src) == .optional) ?T else T;
+}
+
+/// SQL 模板（来源）：`parts[0] a[0] parts[1] a[1] …`（见 orm.Expr.sql）。A 是参数的元组类型：操作数降成表达式，
+/// 值是参数；T 是结果类型。函数库的方法都用它（按 PG 写）
+pub fn SqlSrc(comptime parts: []const []const u8, comptime A: type, comptime T: type, comptime opts: SqlOpts) type {
+    if (parts.len != @typeInfo(A).@"struct".field_names.len + 1) @compileError("SqlSrc: parts must be one more than the arguments");
+    return struct {
+        a: A,
+        pub const ColType = T;
+        pub const what = std.mem.trimEnd(u8, parts[0], "( ") ++ "(…)";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var args: []const orm.Expr = &.{};
+            for (@typeInfo(A).@"struct".field_names) |i| {
+                const F = @FieldType(A, i);
+                const s = deeper(src, &.{ "a", i });
+                args = args ++ &[_]orm.Expr{if (opts.typed) typedArg(F, s, lw) else if (isOperand(F)) F.operand(s, lw) else lw.param(s)};
+            }
+            return .{ .sql = .{ .parts = parts, .args = args, .kind = opts.kind } };
+        }
+    };
+}
+
+/// typed：值参数写明类型（见 typedArg）。参数是整数位置（LEFT、LPAD、make_interval …）的不要写：bigint 不会自动转成 integer
+pub const SqlOpts = struct { kind: orm.SqlKind = .plain, typed: bool = false };
+
+/// 模板的一个参数：操作数降成表达式；值是参数，并按 Zig 类型写明 PG 的类型
+/// （CASE 的分支、COALESCE、AT TIME ZONE 这些地方 PG 推不出参数的类型，会当成 text）
+fn typedArg(comptime F: type, comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+    if (isOperand(F)) return F.operand(src, lw);
+    const t = comptime pgTypeOf(F) orelse return lw.param(src);
+    return orm.sqlExpr(&.{ "CAST(", " AS " ++ t ++ ")" }, &.{lw.param(src)});
+}
+
+fn pgTypeOf(comptime V: type) ?[]const u8 {
+    const U = orm.Unwrap(V);
+    if (orm.isString(U)) return "text";
+    if (orm.types.isCustom(U)) return U.column_type.postgres;
+    return switch (@typeInfo(U)) {
+        .int, .comptime_int => "bigint",
+        .float, .comptime_float => "double precision",
+        .bool => "boolean",
+        else => null,
+    };
+}
+
+/// SQL 里的文字常量：单引号里的单引号写两个（PG 的 standard_conforming_strings 下反斜杠就是它自己）
+fn sqlString(comptime s: []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "'";
+        for (s) |ch| out = out ++ (if (ch == '\'') "''" else &[_]u8{ch});
+        return out ++ "'";
+    }
+}
+
+/// 一对参数的元组类型（模板的 A）
+fn Args2(comptime X: type, comptime Y: type) type {
+    return struct { X, Norm(Y) };
+}
+
+fn Args3(comptime X: type, comptime Y: type, comptime Z: type) type {
+    return struct { X, Norm(Y), Norm(Z) };
+}
+
+/// 日期部分、截断、加减的单位
+pub const TimeUnit = enum { year, quarter, month, week, day, hour, minute, second };
+
+/// make_interval 的参数名
+fn intervalArg(comptime unit: TimeUnit) []const u8 {
+    return switch (unit) {
+        .year => "years",
+        .quarter => @compileError("add: use .month with 3 per quarter"),
+        .month => "months",
+        .week => "weeks",
+        .day => "days",
+        .hour => "hours",
+        .minute => "mins",
+        .second => "secs",
+    };
+}
+
+/// diff 的单位是多少秒
+fn unitSeconds(comptime unit: TimeUnit) []const u8 {
+    return switch (unit) {
+        .week => "604800",
+        .day => "86400",
+        .hour => "3600",
+        .minute => "60",
+        .second => "1",
+        else => @compileError("diff: years, quarters and months have no fixed length; use .day or smaller"),
+    };
+}
+
+/// 格式串（`yyyy/MM/dd HH:mm:ss`，同 Java / easy-query-ts）→ PG to_char 的模式：认得的字段换成 PG 的，其余文字放进双引号
+/// （不认 AM/PM 的 `a`：普通文字里的 a 会被误换）
+fn toCharPattern(comptime f: []const u8) []const u8 {
+    comptime {
+        const map = [_][2][]const u8{
+            .{ "yyyy", "YYYY" }, .{ "yy", "YY" },   .{ "MM", "MM" }, .{ "dd", "DD" },   .{ "HH", "HH24" },
+            .{ "hh", "HH12" },   .{ "mm", "MI" },   .{ "ss", "SS" }, .{ "SSS", "MS" },
+        };
+        var out: []const u8 = "";
+        var literal: []const u8 = "";
+        var i: usize = 0;
+        outer: while (i < f.len) {
+            for (map) |m| if (std.mem.startsWith(u8, f[i..], m[0])) {
+                if (literal.len > 0) out = out ++ "\"" ++ literal ++ "\"";
+                literal = "";
+                out = out ++ m[1];
+                i += m[0].len;
+                continue :outer;
+            };
+            if (f[i] == '"' or f[i] == '\'') @compileError("format: quotes are not supported in the pattern");
+            literal = literal ++ f[i .. i + 1];
+            i += 1;
+        }
+        if (literal.len > 0) out = out ++ "\"" ++ literal ++ "\"";
+        return out;
+    }
+}
+
+/// round / floor / ceil / sign / truncate 的结果：小数列还是它自己，其余是 f64（PG 对整数做这些得先转成 numeric）
+fn RoundType(comptime T: type) type {
+    return Like(T, if (isNumericType(orm.Unwrap(T))) orm.Unwrap(T) else f64);
 }
 
 // Text / Num / Basic / Agg 的比较、IN、空值、排序方法各写一份，不用「声明 = 函数」的别名共用：
@@ -176,7 +300,161 @@ pub fn Text(comptime S: type) type {
         pub fn length(self: Self) Num(Func("LENGTH", Self, Like(ColType, i32))) {
             return .{ .s = .{ .a = self } };
         }
+
+        // ── 按字面找的否定、忽略大小写（PG 的 ILIKE）、正则（PG 的 ~ / ~*）、NULL 安全的相等 ──
+        pub fn notStartsWith(self: Self, v: anytype) Cmp(.not_starts_with, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn notEndsWith(self: Self, v: anytype) Cmp(.not_ends_with, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn startsWithIgnoreCase(self: Self, v: anytype) Cmp(.starts_with_ci, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn endsWithIgnoreCase(self: Self, v: anytype) Cmp(.ends_with_ci, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn containsIgnoreCase(self: Self, v: anytype) Cmp(.contains_ci, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn matches(self: Self, re: anytype) Cmp(.regex, Self, Norm(@TypeOf(re))) {
+            return .{ .l = self, .r = re };
+        }
+        pub fn matchesIgnoreCase(self: Self, re: anytype) Cmp(.iregex, Self, Norm(@TypeOf(re))) {
+            return .{ .l = self, .r = re };
+        }
+        /// NULL 和 NULL 也相等（IS NOT DISTINCT FROM）；值可以是可空的
+        pub fn eqNullSafe(self: Self, v: anytype) Cmp(.not_distinct, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+
+        // ── 字符串函数（位置从 0 起）──
+        /// 从 start 起的 len 个字符
+        pub fn substring(self: Self, start: anytype, len: anytype) Text(SqlSrc(&.{ "SUBSTRING(", " FROM ", " + 1 FOR ", ")" }, Args3(Self, @TypeOf(start), @TypeOf(len)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, start, len } } };
+        }
+        /// 从 start 起到末尾
+        pub fn substringFrom(self: Self, start: anytype) Text(SqlSrc(&.{ "SUBSTRING(", " FROM ", " + 1)" }, Args2(Self, @TypeOf(start)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, start } } };
+        }
+        pub fn replace(self: Self, from_text: anytype, to_text: anytype) Text(SqlSrc(&.{ "REPLACE(", ", ", ", ", ")" }, Args3(Self, @TypeOf(from_text), @TypeOf(to_text)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, from_text, to_text } } };
+        }
+        /// 第一次出现的位置，没有是 -1
+        pub fn indexOf(self: Self, needle: anytype) Num(SqlSrc(&.{ "(STRPOS(", ", ", ") - 1)" }, Args2(Self, @TypeOf(needle)), Like(ColType, i32), .{})) {
+            return .{ .s = .{ .a = .{ self, needle } } };
+        }
+        pub fn left(self: Self, n: anytype) Text(SqlSrc(&.{ "LEFT(", ", ", ")" }, Args2(Self, @TypeOf(n)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        pub fn right(self: Self, n: anytype) Text(SqlSrc(&.{ "RIGHT(", ", ", ")" }, Args2(Self, @TypeOf(n)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        /// 左边补足 n 个字符（长了截断）
+        pub fn padStart(self: Self, n: anytype, fill: anytype) Text(SqlSrc(&.{ "LPAD(", ", ", ", ", ")" }, Args3(Self, @TypeOf(n), @TypeOf(fill)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, n, fill } } };
+        }
+        pub fn padEnd(self: Self, n: anytype, fill: anytype) Text(SqlSrc(&.{ "RPAD(", ", ", ", ", ")" }, Args3(Self, @TypeOf(n), @TypeOf(fill)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, n, fill } } };
+        }
+        pub fn ltrim(self: Self) Text(Func("LTRIM", Self, ColType)) {
+            return .{ .s = .{ .a = self } };
+        }
+        pub fn rtrim(self: Self) Text(Func("RTRIM", Self, ColType)) {
+            return .{ .s = .{ .a = self } };
+        }
+        /// 比大小：小于是 -1，相等是 0，大于是 1（按库的排序规则）
+        pub fn compare(self: Self, other: anytype) Num(SqlSrc(&.{ "(CASE WHEN ", " < ", " THEN -1 WHEN ", " > ", " THEN 1 ELSE 0 END)" }, struct { Self, Norm(@TypeOf(other)), Self, Norm(@TypeOf(other)) }, Like(ColType, i32), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, other, self, other } } };
+        }
+        /// 拼接：`u.name.concat(.{ "@", u.company().name.orElse("-") })`（CONCAT 把 NULL 当空串）
+        pub fn concat(self: Self, items: anytype) Text(ConcatSrc(Self, @TypeOf(items))) {
+            return .{ .s = .{ .a = self, .items = items } };
+        }
+        /// 按指定的排序规则比较 / 排序：`p.title.collate("C")`
+        pub fn collate(self: Self, comptime name: []const u8) Text(SqlSrc(&.{ "(", " COLLATE \"" ++ name ++ "\")" }, struct { Self }, ColType, .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// NULL 时用 v（COALESCE）
+        pub fn orElse(self: Self, v: anytype) Text(SqlSrc(&.{ "COALESCE(", ", ", ")" }, Args2(Self, @TypeOf(v)), orm.Unwrap(ColType), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
+        /// 等于 v 时是 NULL（NULLIF）
+        pub fn nullIf(self: Self, v: anytype) Text(SqlSrc(&.{ "NULLIF(", ", ", ")" }, Args2(Self, @TypeOf(v)), orm.Nullable(ColType), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
+        /// 不同的值有几个（聚合）
+        pub fn countDistinct(self: Self) Agg(.count_distinct, Self) {
+            return .{ .l = self };
+        }
+        /// 拼成一串（聚合，STRING_AGG）：`p.title.joining(", ")`，可以接 `.orderBy(.{p.id})`
+        pub fn joining(self: Self, comptime sep: []const u8) Joining(Self, sep, Empty) {
+            return .{ .l = self, .o = .{} };
+        }
     };
+}
+
+/// CONCAT(a, b, …)（来源）：第一个是文本的操作数，其余是操作数或值
+fn ConcatSrc(comptime A: type, comptime Items: type) type {
+    return struct {
+        a: A,
+        items: Items,
+        pub const ColType = orm.Unwrap(A.ColType);
+        pub const what = "concat(" ++ A.what ++ ", …)";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var args: []const orm.Expr = &.{A.operand(deeper(src, &.{"a"}), lw)};
+            var parts: []const []const u8 = &.{"CONCAT("};
+            for (@typeInfo(Items).@"struct".field_names) |i| {
+                args = args ++ &[_]orm.Expr{typedArg(@FieldType(Items, i), deeper(src, &.{ "items", i }), lw)};
+                parts = parts ++ &[_][]const u8{", "};
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{")"}, .args = args } };
+        }
+    };
+}
+
+/// STRING_AGG(x, 分隔符 ORDER BY …)：聚合，没有行时是 NULL
+pub fn Joining(comptime L: type, comptime sep: []const u8, comptime O: type) type {
+    return struct {
+        l: L,
+        o: O,
+
+        const Self = @This();
+        pub const ColType = ?[]const u8;
+        pub const what = "joining(" ++ L.what ++ ")";
+
+        /// 拼接的顺序
+        pub fn orderBy(self: Self, items: anytype) Joining(L, sep, @TypeOf(items)) {
+            return .{ .l = self.l, .o = items };
+        }
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return stringAgg(L.operand(deeper(src, &.{"l"}), lw), sep, lowerOrder(O, deeper(src, &.{"o"}), lw));
+        }
+
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+    };
+}
+
+fn stringAgg(comptime x: orm.Expr, comptime sep: []const u8, comptime order: []const orm.Order) orm.Expr {
+    var parts: []const []const u8 = &.{"STRING_AGG("};
+    var args: []const orm.Expr = &.{x};
+    var tail: []const u8 = ", " ++ sqlString(sep);
+    for (order, 0..) |o, i| {
+        parts = parts ++ &[_][]const u8{tail ++ (if (i == 0) " ORDER BY " else ", ")};
+        args = args ++ &[_]orm.Expr{o.e};
+        tail = if (o.desc) " DESC" else "";
+    }
+    return .{ .sql = .{ .parts = parts ++ &[_][]const u8{tail ++ ")"}, .args = args, .kind = .aggregate } };
 }
 
 /// 数字：比较、区间、算术、聚合。
@@ -265,10 +543,83 @@ pub fn Num(comptime S: type) type {
         pub fn avg(self: Self) Agg(.avg, Self) {
             return .{ .l = self };
         }
+        /// 不同的值有几个（聚合）
+        pub fn countDistinct(self: Self) Agg(.count_distinct, Self) {
+            return .{ .l = self };
+        }
+        /// NULL 和 NULL 也相等（IS NOT DISTINCT FROM）；值可以是可空的
+        pub fn eqNullSafe(self: Self, v: anytype) Cmp(.not_distinct, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+
+        // ── 数学函数 ──
+        /// 四舍五入到 digits 位小数
+        pub fn round(self: Self, digits: anytype) Num(SqlSrc(&.{ "ROUND(CAST(", " AS numeric), ", ")" }, Args2(Self, @TypeOf(digits)), RoundType(ColType), .{})) {
+            return .{ .s = .{ .a = .{ self, digits } } };
+        }
+        /// 截断到 digits 位小数
+        pub fn truncate(self: Self, digits: anytype) Num(SqlSrc(&.{ "TRUNC(CAST(", " AS numeric), ", ")" }, Args2(Self, @TypeOf(digits)), RoundType(ColType), .{})) {
+            return .{ .s = .{ .a = .{ self, digits } } };
+        }
+        pub fn floor(self: Self) Num(SqlSrc(&.{ "FLOOR(CAST(", " AS numeric))" }, struct { Self }, RoundType(ColType), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn ceil(self: Self) Num(SqlSrc(&.{ "CEIL(CAST(", " AS numeric))" }, struct { Self }, RoundType(ColType), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// -1 / 0 / 1
+        pub fn sign(self: Self) Num(SqlSrc(&.{ "SIGN(CAST(", " AS numeric))" }, struct { Self }, RoundType(ColType), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 余数
+        pub fn mod(self: Self, v: anytype) Num(SqlSrc(&.{ "MOD(", ", ", ")" }, Args2(Self, @TypeOf(v)), ColType, .{})) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
+        pub fn power(self: Self, v: anytype) Num(SqlSrc(&.{ "POWER(CAST(", " AS double precision), ", ")" }, Args2(Self, @TypeOf(v)), Like(ColType, f64), .{})) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
+        pub fn sqrt(self: Self) Num(SqlSrc(&.{ "SQRT(CAST(", " AS double precision))" }, struct { Self }, Like(ColType, f64), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 自然对数
+        pub fn ln(self: Self) Num(SqlSrc(&.{ "LN(CAST(", " AS double precision))" }, struct { Self }, Like(ColType, f64), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn log10(self: Self) Num(SqlSrc(&.{ "LOG(CAST(", " AS double precision))" }, struct { Self }, Like(ColType, f64), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 以 base 为底的对数
+        pub fn log(self: Self, base: anytype) Num(SqlSrc(&.{ "(LN(CAST(", " AS double precision)) / LN(", "))" }, Args2(Self, @TypeOf(base)), Like(ColType, f64), .{})) {
+            return .{ .s = .{ .a = .{ self, base } } };
+        }
+        /// atan2(self, x)：点 (x, self) 的极角
+        pub fn atan2(self: Self, x: anytype) Num(SqlSrc(&.{ "ATAN2(CAST(", " AS double precision), ", ")" }, Args2(Self, @TypeOf(x)), Like(ColType, f64), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, x } } };
+        }
+
+        // ── 类型转换、NULL 处理 ──
+        pub fn castText(self: Self) Text(SqlSrc(&.{ "CAST(", " AS text)" }, struct { Self }, Like(ColType, []const u8), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn castFloat(self: Self) Num(SqlSrc(&.{ "CAST(", " AS double precision)" }, struct { Self }, Like(ColType, f64), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn castDecimal(self: Self, comptime precision: u8, comptime scale: u8) Num(SqlSrc(&.{ "CAST(", std.fmt.comptimePrint(" AS numeric({d}, {d}))", .{ precision, scale }) }, struct { Self }, Like(ColType, orm.Decimal(precision, scale)), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// NULL 时用 v（COALESCE）
+        pub fn orElse(self: Self, v: anytype) Num(SqlSrc(&.{ "COALESCE(", ", ", ")" }, Args2(Self, @TypeOf(v)), orm.Unwrap(ColType), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
+        /// 等于 v 时是 NULL（NULLIF）
+        pub fn nullIf(self: Self, v: anytype) Num(SqlSrc(&.{ "NULLIF(", ", ", ")" }, Args2(Self, @TypeOf(v)), orm.Nullable(ColType), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
     };
 }
 
-/// 时间：比较、区间、排序、count / max / min（日期函数以后加在这里）。
+/// 时间：比较、区间、排序、count / max / min、日期函数。时刻（orm.DateTime）按 UTC 取年月日、截断、格式化，
+/// 不看连接的时区；日期（orm.Date）就是日期。
 pub fn Time(comptime S: type) type {
     return struct {
         s: S = undefined,
@@ -276,6 +627,98 @@ pub fn Time(comptime S: type) type {
         const Self = @This();
         pub const ColType = S.ColType;
         pub const what = S.what;
+        const is_date = orm.Unwrap(ColType) == orm.Date;
+        const at_utc = if (is_date) "" else " AT TIME ZONE 'UTC'";
+        const pg_type = if (is_date) "date" else "timestamptz";
+
+        fn PartOf(comptime field: []const u8) type {
+            return Num(SqlSrc(&.{ "CAST(EXTRACT(" ++ field ++ " FROM ", at_utc ++ ") AS integer)" }, struct { Self }, Like(ColType, i32), .{}));
+        }
+
+        fn Added(comptime unit: TimeUnit, comptime N: type) type {
+            const arg = " + make_interval(" ++ intervalArg(unit) ++ " => ";
+            const parts: []const []const u8 = if (is_date) &.{ "CAST((", arg, ")) AS date)" } else &.{ "(", arg, "))" };
+            return Time(SqlSrc(parts, Args2(Self, N), ColType, .{}));
+        }
+
+        // ── 日期的部分 ──
+        pub fn year(self: Self) PartOf("YEAR") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn month(self: Self) PartOf("MONTH") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn day(self: Self) PartOf("DAY") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn hour(self: Self) PartOf("HOUR") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn minute(self: Self) PartOf("MINUTE") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 秒（整数，不含小数）
+        pub fn second(self: Self) Num(SqlSrc(&.{ "CAST(FLOOR(EXTRACT(SECOND FROM ", at_utc ++ ")) AS integer)" }, struct { Self }, Like(ColType, i32), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 一年里的第几天（从 1 起）
+        pub fn dayOfYear(self: Self) PartOf("DOY") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 星期几：星期日是 0
+        pub fn dayOfWeek(self: Self) PartOf("DOW") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 星期几（ISO）：星期一是 1，星期日是 7
+        pub fn isoDayOfWeek(self: Self) PartOf("ISODOW") {
+            return .{ .s = .{ .a = .{self} } };
+        }
+
+        // ── 加减、相差、格式化、截断 ──
+        pub fn addYears(self: Self, n: anytype) Added(.year, @TypeOf(n)) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        pub fn addMonths(self: Self, n: anytype) Added(.month, @TypeOf(n)) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        pub fn addDays(self: Self, n: anytype) Added(.day, @TypeOf(n)) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        pub fn addHours(self: Self, n: anytype) Added(.hour, @TypeOf(n)) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        pub fn addMinutes(self: Self, n: anytype) Added(.minute, @TypeOf(n)) {
+            return .{ .s = .{ .a = .{ self, n } } };
+        }
+        /// 加上 amount 个 unit（amount 可以是列）：`u.created_at.add(u.age, .day)`
+        pub fn add(self: Self, amount: anytype, comptime unit: TimeUnit) Added(unit, @TypeOf(amount)) {
+            return .{ .s = .{ .a = .{ self, amount } } };
+        }
+        /// 相差的天数（按日历，不看时刻）：self 的日期减去 other 的日期
+        pub fn diffDays(self: Self, other: anytype) Num(SqlSrc(&.{ "(CAST((", at_utc ++ ") AS date) - CAST((CAST(", " AS " ++ pg_type ++ ")" ++ at_utc ++ ") AS date))" }, Args2(Self, @TypeOf(other)), Like(ColType, i32), .{})) {
+            return .{ .s = .{ .a = .{ self, other } } };
+        }
+        /// self - other 有几个 unit（向零取整）；只用在时刻上，日期用 diffDays
+        pub fn diff(self: Self, other: anytype, comptime unit: TimeUnit) Num(SqlSrc(&.{ "CAST(TRUNC(EXTRACT(EPOCH FROM (", " - CAST(", " AS timestamptz))) / " ++ unitSeconds(unit) ++ ") AS bigint)" }, Args2(Self, @TypeOf(other)), Like(ColType, i64), .{})) {
+            if (is_date) @compileError("diff(...) is for date-times; use diffDays on dates");
+            return .{ .s = .{ .a = .{ self, other } } };
+        }
+        /// 格式化成文字：`yyyy/MM/dd HH:mm:ss`（yyyy yy MM dd HH hh mm ss SSS a，其余原样）
+        pub fn format(self: Self, comptime pattern: []const u8) Text(SqlSrc(&.{ "TO_CHAR(", at_utc ++ ", " ++ sqlString(toCharPattern(pattern)) ++ ")" }, struct { Self }, Like(ColType, []const u8), .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// 截断到单位的开头（周从星期一算）：`u.created_at.dateTrunc(.month)`
+        pub fn dateTrunc(self: Self, comptime unit: TimeUnit) Time(SqlSrc(if (is_date) &.{ "CAST(DATE_TRUNC('" ++ @tagName(unit) ++ "', ", ") AS date)" } else &.{ "(DATE_TRUNC('" ++ @tagName(unit) ++ "', ", " AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')" }, struct { Self }, ColType, .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        /// NULL 时用 v（COALESCE）
+        pub fn orElse(self: Self, v: anytype) Time(SqlSrc(&.{ "COALESCE(", ", ", ")" }, Args2(Self, @TypeOf(v)), orm.Unwrap(ColType), .{ .typed = true })) {
+            return .{ .s = .{ .a = .{ self, v } } };
+        }
+        /// NULL 和 NULL 也相等（IS NOT DISTINCT FROM）；值可以是可空的
+        pub fn eqNullSafe(self: Self, v: anytype) Cmp(.not_distinct, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
 
         pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
             return S.operand(deeper(src, &.{"s"}), lw);
@@ -373,6 +816,14 @@ pub fn Basic(comptime S: type) type {
         pub fn count(self: Self) Agg(.count, Self) {
             return .{ .l = self };
         }
+        /// 不同的值有几个（聚合）
+        pub fn countDistinct(self: Self) Agg(.count_distinct, Self) {
+            return .{ .l = self };
+        }
+        /// NULL 和 NULL 也相等（IS NOT DISTINCT FROM）；值可以是可空的
+        pub fn eqNullSafe(self: Self, v: anytype) Cmp(.not_distinct, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
     };
 }
 
@@ -387,7 +838,8 @@ fn AggType(comptime op: orm.AggOp, comptime T: type) type {
         else => T,
     };
     return switch (op) {
-        .count => i64,
+        .count, .count_distinct => i64,
+        .expr => @compileError("AggType(.expr)"),
         .sum => switch (@typeInfo(U)) {
             .int => ?i64,
             .float => ?f64,
@@ -404,16 +856,28 @@ fn AggType(comptime op: orm.AggOp, comptime T: type) type {
 
 /// 聚合：是操作数，可以比较（having）、排序、放进 select。
 pub fn Agg(comptime op: orm.AggOp, comptime L: type) type {
+    return AggWhere(op, L, Empty);
+}
+
+/// 只算满足条件的行的聚合（PG 的 FILTER (WHERE …)）：C 是条件的元组类型，Empty 是没有
+pub fn AggWhere(comptime op: orm.AggOp, comptime L: type, comptime C: type) type {
     return struct {
         l: L,
+        f: C = if (C == Empty) .{} else undefined,
 
         const Self = @This();
         pub const ColType = AggType(op, L.ColType);
         pub const what = @tagName(op) ++ "(" ++ L.what ++ ")";
 
         pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
-            if (L == AllRows) return .{ .agg = .{ .op = op, .arg = null } };
-            return .{ .agg = .{ .op = op, .arg = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)) } };
+            const conds = lowerAll(C, deeper(src, &.{"f"}), lw);
+            if (L == AllRows) return .{ .agg = .{ .op = op, .arg = null, .filter = conds } };
+            return .{ .agg = .{ .op = op, .arg = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)), .filter = conds } };
+        }
+
+        /// 只算满足条件的行：`chain.count().filter(.{p.title.startsWith("orm")})`（PG 的 FILTER）
+        pub fn filter(self: Self, conds: anytype) AggWhere(op, L, struct { C, @TypeOf(conds) }) {
+            return .{ .l = self.l, .f = .{ self.f, conds } };
         }
 
         // 这里的方法直接定义，不用 `pub const ge = Ops(Self).ge` 这种别名：ZLS 0.17.0 在 Agg 上解析不出别名 `ge`（补全里少一项，
@@ -478,6 +942,22 @@ pub fn denseRank() RankFn("DENSE_RANK") {
 
 /// `f OVER (PARTITION BY … ORDER BY …)`：只能放在 select 和 orderBy 里（要按它过滤得用派生表）。
 pub fn Window(comptime F: type, comptime P: type, comptime O: type) type {
+    return WindowFrame(F, P, O, "");
+}
+
+/// 窗口帧的一端
+pub const FrameBound = enum { unbounded_preceding, current_row, unbounded_following };
+
+fn boundSql(comptime b: FrameBound) []const u8 {
+    return switch (b) {
+        .unbounded_preceding => "UNBOUNDED PRECEDING",
+        .current_row => "CURRENT ROW",
+        .unbounded_following => "UNBOUNDED FOLLOWING",
+    };
+}
+
+/// 带帧子句的窗口（frame 是 "" 时没有）
+pub fn WindowFrame(comptime F: type, comptime P: type, comptime O: type, comptime frame: []const u8) type {
     return struct {
         f: F,
         p: P,
@@ -492,7 +972,13 @@ pub fn Window(comptime F: type, comptime P: type, comptime O: type) type {
                 .e = orm.box(orm.Expr, F.operand(deeper(src, &.{"f"}), lw)),
                 .partition = lowerOperands(P, deeper(src, &.{"p"}), lw),
                 .order = lowerOrder(O, deeper(src, &.{"o"}), lw),
+                .frame = frame,
             } };
+        }
+
+        /// 帧：`.rows(.unbounded_preceding, .current_row)`（累计）、`.rows(.unbounded_preceding, .unbounded_following)`（整个分区，lastValue 要用）
+        pub fn rows(self: Self, comptime from_bound: FrameBound, comptime to_bound: FrameBound) WindowFrame(F, P, O, "ROWS BETWEEN " ++ boundSql(from_bound) ++ " AND " ++ boundSql(to_bound)) {
+            return .{ .f = self.f, .p = self.p, .o = self.o };
         }
 
         pub fn asc(self: Self) OrderItem(Self, false) {
@@ -507,6 +993,321 @@ pub fn Window(comptime F: type, comptime P: type, comptime O: type) type {
 /// COUNT(*)：groupBy 的 select / having 里数每组的行数。
 pub fn count() Agg(.count, AllRows) {
     return .{ .l = .{} };
+}
+
+/// 只能接 over(…) 的窗口函数（lag / lead / firstValue …）
+pub fn WinFn(comptime parts: []const []const u8, comptime A: type, comptime T: type) type {
+    return struct {
+        a: A,
+        const Self = @This();
+        pub const ColType = T;
+        pub const what = SqlSrc(parts, A, T, .{}).what;
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return SqlSrc(parts, A, T, .{}).operand(src, lw);
+        }
+
+        pub fn over(self: Self, partition: anytype, order: anytype) Window(Self, @TypeOf(partition), @TypeOf(order)) {
+            return .{ .f = self, .p = partition, .o = order };
+        }
+    };
+}
+
+/// 前面第 n 行的值（没有是 NULL）：`chain.lag(p.title, 1).over(.{}, .{p.id})`
+pub fn lag(c: anytype, n: anytype) WinFn(&.{ "LAG(", ", ", ")" }, Args2(@TypeOf(c), @TypeOf(n)), orm.Nullable(@TypeOf(c).ColType)) {
+    return .{ .a = .{ c, n } };
+}
+/// 后面第 n 行的值（没有是 NULL）
+pub fn lead(c: anytype, n: anytype) WinFn(&.{ "LEAD(", ", ", ")" }, Args2(@TypeOf(c), @TypeOf(n)), orm.Nullable(@TypeOf(c).ColType)) {
+    return .{ .a = .{ c, n } };
+}
+/// 窗口里第一行的值
+pub fn firstValue(c: anytype) WinFn(&.{ "FIRST_VALUE(", ")" }, struct { @TypeOf(c) }, @TypeOf(c).ColType) {
+    return .{ .a = .{c} };
+}
+/// 窗口里最后一行的值（默认的帧只到当前行，要整个分区写 `.rows(.unbounded_preceding, .unbounded_following)`）
+pub fn lastValue(c: anytype) WinFn(&.{ "LAST_VALUE(", ")" }, struct { @TypeOf(c) }, @TypeOf(c).ColType) {
+    return .{ .a = .{c} };
+}
+/// 窗口里第 n 行的值（从 1 起，没有是 NULL）
+pub fn nthValue(c: anytype, n: anytype) WinFn(&.{ "NTH_VALUE(", ", ", ")" }, Args2(@TypeOf(c), @TypeOf(n)), orm.Nullable(@TypeOf(c).ColType)) {
+    return .{ .a = .{ c, n } };
+}
+
+/// ROLLUP / CUBE 里这一行是不是把 c 汇总掉了（小计 / 总计行是 1）
+pub fn grouping(c: anytype) Num(SqlSrc(&.{ "GROUPING(", ")" }, struct { @TypeOf(c) }, i32, .{ .kind = .aggregate })) {
+    return .{ .s = .{ .a = .{c} } };
+}
+
+/// 库里的当前时刻（CURRENT_TIMESTAMP）
+pub fn now() Time(SqlSrc(&.{"CURRENT_TIMESTAMP"}, struct {}, orm.DateTime, .{})) {
+    return .{ .s = .{ .a = .{} } };
+}
+
+/// 最大值（忽略 NULL）：`chain.greatest(.{ u.age, 20 })`
+pub fn greatest(items: anytype) Num(ListFn("GREATEST", @TypeOf(items))) {
+    return .{ .s = .{ .items = items } };
+}
+/// 最小值（忽略 NULL）
+pub fn least(items: anytype) Num(ListFn("LEAST", @TypeOf(items))) {
+    return .{ .s = .{ .items = items } };
+}
+
+/// NAME(a, b, …)（来源）：结果类型取第一项的（去掉可空：GREATEST / LEAST 忽略 NULL）
+fn ListFn(comptime name: []const u8, comptime Items: type) type {
+    const fields = @typeInfo(Items).@"struct".field_names;
+    if (fields.len < 2) @compileError(name ++ " takes at least two items");
+    const First = @FieldType(Items, fields[0]);
+    return struct {
+        items: Items,
+        pub const ColType = orm.Unwrap(if (isOperand(First)) First.ColType else Norm(First));
+        pub const what = name ++ "(…)";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var parts: []const []const u8 = &.{name ++ "("};
+            var args: []const orm.Expr = &.{};
+            for (fields, 0..) |i, k| {
+                if (k > 0) parts = parts ++ &[_][]const u8{", "};
+                args = args ++ &[_]orm.Expr{typedArg(@FieldType(Items, i), deeper(src, &.{ "items", i }), lw)};
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{")"}, .args = args } };
+        }
+    };
+}
+
+/// CASE WHEN … THEN … ELSE … END：`chain.caseWhen(.{ .{ u.age.lt(18), "minor" }, .{ u.age.lt(65), "adult" } }, "unknown")`。
+/// 没有 ELSE 写 null（结果可空）。分支的值是操作数或值，结果类型取第一个分支的值的类型。
+/// 结果能比较、排序、放进聚合（`chain.caseWhen(.{.{ p.amount.gt("5"), 1 }}, 0).sum()`）、当分组键
+pub fn caseWhen(branches: anytype, otherwise: anytype) Case(@TypeOf(branches), Norm(@TypeOf(otherwise))) {
+    return .{ .b = branches, .e = otherwise };
+}
+
+pub fn Case(comptime B: type, comptime Else: type) type {
+    const fields = @typeInfo(B).@"struct".field_names;
+    if (fields.len == 0) @compileError("caseWhen needs at least one .{ condition, value } branch");
+    const V = @FieldType(@FieldType(B, fields[0]), "1");
+    const Value = if (isOperand(V)) V.ColType else if (orm.isString(V)) []const u8 else Norm(V);
+    return struct {
+        b: B,
+        e: Else,
+
+        const Self = @This();
+        pub const ColType = if (Else == @TypeOf(null)) orm.Nullable(Value) else Value;
+        pub const what = "caseWhen(…)";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var parts: []const []const u8 = &.{};
+            var args: []const orm.Expr = &.{};
+            var pending: []const u8 = "(CASE";
+            for (fields) |i| {
+                const Br = @FieldType(B, i);
+                parts = parts ++ &[_][]const u8{ pending ++ " WHEN ", " THEN " };
+                args = args ++ &[_]orm.Expr{
+                    lowerOne(@FieldType(Br, "0"), deeper(src, &.{ "b", i, "0" }), lw),
+                    typedArg(@FieldType(Br, "1"), deeper(src, &.{ "b", i, "1" }), lw),
+                };
+                pending = "";
+            }
+            if (Else != @TypeOf(null)) {
+                parts = parts ++ &[_][]const u8{pending ++ " ELSE "};
+                args = args ++ &[_]orm.Expr{typedArg(Else, deeper(src, &.{"e"}), lw)};
+                pending = "";
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{pending ++ " END)"}, .args = args } };
+        }
+
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn lt(self: Self, v: anytype) Cmp(.lt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn le(self: Self, v: anytype) Cmp(.le, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn gt(self: Self, v: anytype) Cmp(.gt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ge(self: Self, v: anytype) Cmp(.ge, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+        pub fn count(self: Self) Agg(.count, Self) {
+            return .{ .l = self };
+        }
+        pub fn sum(self: Self) Agg(.sum, Self) {
+            return .{ .l = self };
+        }
+        pub fn avg(self: Self) Agg(.avg, Self) {
+            return .{ .l = self };
+        }
+        pub fn max(self: Self) Agg(.max, Self) {
+            return .{ .l = self };
+        }
+        pub fn min(self: Self) Agg(.min, Self) {
+            return .{ .l = self };
+        }
+    };
+}
+
+/// 把文字和列拼起来：`chain.text("用户 {}，{} 岁", .{ u.name, u.age })`（CONCAT，NULL 当空串）
+pub fn text(comptime fmt: []const u8, args: anytype) Text(TextFmt(fmt, @TypeOf(args))) {
+    return .{ .s = .{ .a = args } };
+}
+
+fn TextFmt(comptime fmt: []const u8, comptime A: type) type {
+    const pieces = splitFmt(fmt);
+    const fields = @typeInfo(A).@"struct".field_names;
+    if (pieces.len != fields.len + 1) @compileError("text: the format has " ++ std.fmt.comptimePrint("{d}", .{pieces.len - 1}) ++ " {} but " ++ std.fmt.comptimePrint("{d}", .{fields.len}) ++ " values were given");
+    return struct {
+        a: A,
+        pub const ColType = []const u8;
+        pub const what = "text(\"" ++ fmt ++ "\")";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var parts: []const []const u8 = &.{};
+            var args: []const orm.Expr = &.{};
+            var pending: []const u8 = "CONCAT(";
+            var first = true;
+            for (pieces, 0..) |piece, k| {
+                if (piece.len > 0) {
+                    pending = pending ++ (if (first) "" else ", ") ++ sqlString(piece);
+                    first = false;
+                }
+                if (k < fields.len) {
+                    parts = parts ++ &[_][]const u8{pending ++ (if (first) "" else ", ")};
+                    args = args ++ &[_]orm.Expr{typedArg(@FieldType(A, fields[k]), deeper(src, &.{ "a", fields[k] }), lw)};
+                    pending = "";
+                    first = false;
+                }
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{pending ++ ")"}, .args = args } };
+        }
+    };
+}
+
+/// 格式串按 `{}` 切开
+fn splitFmt(comptime fmt: []const u8) []const []const u8 {
+    comptime {
+        var out: []const []const u8 = &.{};
+        var rest = fmt;
+        while (std.mem.find(u8, rest, "{}")) |at| {
+            out = out ++ &[_][]const u8{rest[0..at]};
+            rest = rest[at + 2 ..];
+        }
+        return out ++ &[_][]const u8{rest};
+    }
+}
+
+/// PG 专属的写法（按 PG 渲染；用在别的库上库会报错）
+pub const pg = struct {
+    /// jsonb 列上的键：`chain.pg.jsonb(i.attrs).hasAnyKey(.{ "a", "c" })`
+    pub fn jsonb(x: anytype) Jsonb(@TypeOf(x)) {
+        return .{ .x = x };
+    }
+};
+
+pub fn Jsonb(comptime X: type) type {
+    return struct {
+        x: X,
+        const Self = @This();
+
+        /// 有这个顶层键（`?`）
+        pub fn hasKey(self: Self, key: anytype) KeyTest(" ? ", X, struct { Norm(@TypeOf(key)) }) {
+            return .{ .x = self.x, .keys = .{key} };
+        }
+        /// 至少有一个键（`?|`）
+        pub fn hasAnyKey(self: Self, keys: anytype) KeyTest(" ?| ", X, @TypeOf(keys)) {
+            return .{ .x = self.x, .keys = keys };
+        }
+        /// 这些键都有（`?&`）
+        pub fn hasAllKeys(self: Self, keys: anytype) KeyTest(" ?& ", X, @TypeOf(keys)) {
+            return .{ .x = self.x, .keys = keys };
+        }
+    };
+}
+
+/// jsonb 的键条件：`x ? k`、`x ?| ARRAY[k, …]`、`x ?& ARRAY[k, …]`
+fn KeyTest(comptime op: []const u8, comptime X: type, comptime Keys: type) type {
+    const fields = @typeInfo(Keys).@"struct".field_names;
+    if (fields.len == 0) @compileError("jsonb key test needs at least one key");
+    return struct {
+        x: X,
+        keys: Keys,
+
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var parts: []const []const u8 = &.{"("};
+            var args: []const orm.Expr = &.{X.operand(deeper(src, &.{"x"}), lw)};
+            for (fields, 0..) |i, k| {
+                parts = parts ++ &[_][]const u8{if (k == 0) (if (std.mem.eql(u8, op, " ? ")) op else op ++ "ARRAY[") else ", "};
+                args = args ++ &[_]orm.Expr{typedArg(@FieldType(Keys, i), deeper(src, &.{ "keys", i }), lw)};
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{if (std.mem.eql(u8, op, " ? ")) ")" else "])"}, .args = args } };
+        }
+    };
+}
+
+/// 原生 SQL 片段：`chain.sql(bool, "strpos({}, {}) > 0", .{ u.name, "li" })`。`{}` 是列、表达式（写成它们的 SQL）或值（绑定参数）；
+/// T 是结果类型。片段本身是受信任的代码（不要拼外来的文字）。是 bool 时能直接当条件，也能比较、排序、放进 select
+pub fn sql(comptime T: type, comptime fmt: []const u8, args: anytype) Raw(T, fmt, @TypeOf(args)) {
+    return .{ .a = args };
+}
+
+pub fn Raw(comptime T: type, comptime fmt: []const u8, comptime A: type) type {
+    const pieces = splitFmt(fmt);
+    if (pieces.len != @typeInfo(A).@"struct".field_names.len + 1) @compileError("sql: the number of {} and of values differ in \"" ++ fmt ++ "\"");
+    return struct {
+        a: A,
+        const Self = @This();
+        pub const ColType = T;
+        pub const what = "sql(\"" ++ fmt ++ "\")";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return SqlSrc(pieces, A, T, .{}).operand(src, lw);
+        }
+
+        /// 当条件用
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            if (orm.Unwrap(T) != bool) @compileError(what ++ " is not a condition; declare it as chain.sql(bool, …)");
+            return operand(src, lw);
+        }
+
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn lt(self: Self, v: anytype) Cmp(.lt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn gt(self: Self, v: anytype) Cmp(.gt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+    };
 }
 
 /// COUNT(*) 的参数：所有行
@@ -545,9 +1346,18 @@ pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
         pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
             const lhs = L.operand(deeper(src, &.{"l"}), lw);
             if (R == @TypeOf(null)) return .{ .is_null = .{ .e = orm.box(orm.Expr, lhs), .negated = op == .ne } };
+            // NULL 安全的相等：值可以是可空的（这就是它的用处）
+            if (op == .not_distinct and !isOperand(R)) {
+                orm.checkOperand(L.ColType, R, L.what);
+                return orm.cmp(op, lhs, lw.param(deeper(src, &.{"r"})));
+            }
             // 列和列（子查询里也可以是外层的列）、列和算术式比较
             if (isOperand(R)) {
                 orm.checkOperand(L.ColType, R.ColType, L.what);
+                switch (op) {
+                    .not_starts_with, .not_ends_with, .starts_with_ci, .ends_with_ci, .contains_ci => @compileError(L.what ++ ": " ++ @tagName(op) ++ " takes a value, not a column or expression"),
+                    else => {},
+                }
                 return orm.cmp(op, lhs, R.operand(deeper(src, &.{"r"}), lw));
             }
             orm.checkOperand(L.ColType, R, L.what);
@@ -555,12 +1365,17 @@ pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
             if (@typeInfo(R) == .optional) @compileError(L.what ++ ": comparing with an optional value (" ++ @typeName(R) ++ "); NULL never compares equal. Use isNull() / isNotNull(), or drop the condition with `if (x) |v| col.eq(v) else null`");
             // startsWith / endsWith / contains 按字面找：模式在参数里拼好（转义 % _），SQL 是 `LIKE $n`
             const pat: orm.Pattern = switch (op) {
-                .starts_with => .prefix,
-                .ends_with => .suffix,
-                .contains => .contains,
+                .starts_with, .not_starts_with, .starts_with_ci => .prefix,
+                .ends_with, .not_ends_with, .ends_with_ci => .suffix,
+                .contains, .contains_ci => .contains,
                 else => .none,
             };
-            if (pat != .none) return orm.cmp(.like, lhs, lw.pattern(deeper(src, &.{"r"}), pat));
+            const like_op: orm.CmpOp = switch (op) {
+                .not_starts_with, .not_ends_with => .not_like,
+                .starts_with_ci, .ends_with_ci, .contains_ci => .ilike,
+                else => .like,
+            };
+            if (pat != .none) return orm.cmp(like_op, lhs, lw.pattern(deeper(src, &.{"r"}), pat));
             return orm.cmp(op, lhs, lw.param(deeper(src, &.{"r"})));
         }
     };
@@ -736,6 +1551,10 @@ pub fn ManyQ(
         pub fn min(self: Self, c: anytype) Num(SubAggSrc(Self, .min, @TypeOf(c))) {
             return .{ .s = .{ .m = self, .c = c } };
         }
+        /// 子项的一列拼成一串（按导航上的 orderBy），没有子项是 NULL：`u.posts().orderBy(.{p.id}).joining(p.title, ", ")`
+        pub fn joining(self: Self, c: anytype, comptime sep: []const u8) Text(SubJoinSrc(Self, @TypeOf(c), sep)) {
+            return .{ .s = .{ .m = self, .c = c } };
+        }
 
         pub fn toList(self: Self, shape: anytype) Include(Self, @TypeOf(shape), false) {
             return .{ .m = self, .shape = shape };
@@ -787,6 +1606,22 @@ fn SubAggSrc(comptime M: type, comptime op: orm.AggOp, comptime C: type) type {
         pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
             const s = M.sub(deeper(src, &.{"m"}), lw);
             return .{ .sub_agg = .{ .sub = orm.box(orm.Sub, s), .op = op, .arg = orm.box(orm.Expr, C.operand(deeper(src, &.{"c"}), lw)) } };
+        }
+    };
+}
+
+/// 一对多上的 STRING_AGG 子查询（来源）：顺序是导航上的 orderBy
+fn SubJoinSrc(comptime M: type, comptime C: type, comptime sep: []const u8) type {
+    return struct {
+        m: M,
+        c: C,
+        pub const ColType = ?[]const u8;
+        pub const what = M.inner ++ ".joining()";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const s = M.sub(deeper(src, &.{"m"}), lw);
+            const agg = stringAgg(C.operand(deeper(src, &.{"c"}), lw), sep, lowerOrder(M.Order, deeper(src, &.{ "m", "o" }), lw));
+            return .{ .sub_agg = .{ .sub = orm.box(orm.Sub, s), .op = .expr, .arg = orm.box(orm.Expr, agg) } };
         }
     };
 }
@@ -952,6 +1787,8 @@ fn lowerDto(
         } else if (@hasField(Owner, name)) {
             checkField(FT, @FieldType(Owner, name), what);
             cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, name), .as = prefix ++ name }};
+        } else if (hasDefault(T, name)) {
+            // 结果类型里有默认值、映射没给、表里也没这列的字段：取默认值（toTree 的 children、内存里算的字段）
         } else @compileError(what ++ " is not in the select mapping and " ++ @typeName(Owner) ++ " has no column with that name");
     }
     return .{ .columns = cols, .includes = incs };
@@ -1086,17 +1923,17 @@ const Plan = struct {
     sort_keys: []const []const u8 = &.{},
 
     /// 按方言和执行器的过滤开关规划好的模板
-    fn template(comptime plan: Plan, comptime env: Env) sql.Template {
+    fn template(comptime plan: Plan, comptime env: Env) planner.Template {
         var spec = plan.spec;
         spec.filters = spec.filters.both(env.filters);
         spec.params = plan.srcs.len;
-        return sql.compile(spec, env.d);
+        return planner.compile(spec, env.d);
     }
 
-    fn render(comptime plan: Plan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !sql.Statement {
+    fn render(comptime plan: Plan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !planner.Statement {
         const t = comptime plan.template(env);
         const vals = try values(arena, plan.srcs, args) ++ try ctxValues(arena, t.ctx, void, ctx);
-        return sql.render(arena, t, &vals);
+        return planner.render(arena, t, &vals);
     }
 };
 
@@ -1108,14 +1945,14 @@ const WritePlan = struct {
     entity: type,
     versioned: bool = false,
 
-    fn template(comptime plan: WritePlan, comptime env: Env) sql.Template {
+    fn template(comptime plan: WritePlan, comptime env: Env) planner.Template {
         var spec = plan.spec;
         spec.filters = spec.filters.both(env.filters);
         spec.params = plan.srcs.len;
-        return sql.compileWrite(spec, env.d);
+        return planner.compileWrite(spec, env.d);
     }
 
-    fn render(comptime plan: WritePlan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !sql.Statement {
+    fn render(comptime plan: WritePlan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !planner.Statement {
         const t = comptime plan.template(env);
         const extra = try ctxValues(arena, t.ctx, plan.entity, ctx);
         if (plan.spec.batch) {
@@ -1125,20 +1962,20 @@ const WritePlan = struct {
                 const vals = try values(arena, plan.srcs, .{ .v = row }) ++ extra;
                 r.* = try arena.dupe(orm.Value, &vals);
             }
-            return sql.renderRows(arena, t, rows);
+            return planner.renderRows(arena, t, rows);
         }
         const vals = try values(arena, plan.srcs, args) ++ extra;
-        return sql.render(arena, t, &vals);
+        return planner.render(arena, t, &vals);
     }
 };
 
 /// 按什么渲染：方言，和执行器关掉的过滤条件
-const Env = struct { d: sql.Dialect, filters: orm.Filters = .{} };
+const Env = struct { d: planner.Dialect, filters: orm.Filters = .{} };
 
 /// 语句的 render(target, arena)：target 是方言（`.postgres`），或执行器（按它的方言、过滤开关和上下文，就是在它上执行的那句）
-fn renderTo(comptime plan: anytype, target: anytype, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+fn renderTo(comptime plan: anytype, target: anytype, args: anytype, arena: std.mem.Allocator) !planner.Statement {
     const T = @TypeOf(target);
-    if (T == @EnumLiteral() or T == sql.Dialect) return plan.render(.{ .d = target }, args, struct {}{}, arena);
+    if (T == @EnumLiteral() or T == planner.Dialect) return plan.render(.{ .d = target }, args, struct {}{}, arena);
     return plan.render(comptime envOf(T), args, ctxOf(target), arena);
 }
 
@@ -1149,11 +1986,11 @@ fn Base(comptime Db: type) type {
 /// 执行器的方言（类型上的 `pub const dialect`，编译期选定，模板按它规划）和关掉的过滤条件（`db.without(…)`）
 fn envOf(comptime Db: type) Env {
     const T = Base(Db);
-    if (!@hasDecl(T, "dialect")) @compileError(@typeName(T) ++ " needs `pub const dialect: sql.Dialect` (.postgres / .mysql)");
+    if (!@hasDecl(T, "dialect")) @compileError(@typeName(T) ++ " needs `pub const dialect: planner.Dialect` (.postgres / .mysql)");
     return .{ .d = T.dialect, .filters = if (@hasDecl(T, "filters") and @TypeOf(T.filters) == orm.Filters) T.filters else .{} };
 }
 
-fn dialectOf(comptime Db: type) sql.Dialect {
+fn dialectOf(comptime Db: type) planner.Dialect {
     return envOf(Db).d;
 }
 
@@ -1196,7 +2033,7 @@ fn values(arena: std.mem.Allocator, comptime srcs: []const orm.Src, args: anytyp
     inline for (srcs, 0..) |s, i| out[i] = if (s.presence)
         (if (presentAt(args, s.path)) .{ .boolean = true } else .null)
     else if (s.list)
-        try listAt(arena, args, s.path)
+        try listAt(arena, args, s.path, s.elem)
     else
         try orm.likePattern(arena, try valueAt(arena, args, s.path), s.pattern);
     return out;
@@ -1212,14 +2049,14 @@ fn valueAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const 
 }
 
 /// 同 valueAt，路径尽头是切片：每个元素各自编码，合成一个 `.list`
-fn listAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const u8) !orm.Value {
+fn listAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const u8, comptime elem: []const u8) !orm.Value {
     if (path.len == 0) {
         const out = try arena.alloc(orm.Value, v.len);
-        for (v, out) |x, *o| o.* = try orm.types.encode(arena, x);
+        for (v, out) |x, *o| o.* = try orm.types.encode(arena, if (elem.len == 0) x else @field(x, elem));
         return .{ .list = out };
     }
-    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| listAt(arena, x, path[1..]) else .null;
-    return listAt(arena, @field(v, path[0]), path[1..]);
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| listAt(arena, x, path[1..], elem) else .null;
+    return listAt(arena, @field(v, path[0]), path[1..], elem);
 }
 
 fn presentAt(v: anytype, comptime path: []const []const u8) bool {
@@ -1228,30 +2065,30 @@ fn presentAt(v: anytype, comptime path: []const []const u8) bool {
     return presentAt(@field(v, path[0]), path[1..]);
 }
 
-/// 第二条查询的参数：和根查询同一份值（形状、导航上的 where 都在里面），再加一个父键数组。
-fn WithKeys(comptime Root: type) type {
+/// 同一份参数值再加一个字段：第二条查询的父键数组（`__keys`）、根查询聚合的参数（`__agg`）……
+fn WithField(comptime Root: type, comptime name: [:0]const u8, comptime T: type) type {
     const info = @typeInfo(Root).@"struct";
     const attrs: []const std.lang.Type.Struct.FieldAttributes = info.field_attrs;
-    const names = info.field_names ++ &[_][:0]const u8{"__keys"};
-    const types: [names.len]type = (info.field_types ++ &[_]type{[]const orm.Value})[0..names.len].*;
+    const names = info.field_names ++ &[_][:0]const u8{name};
+    const types: [names.len]type = (info.field_types ++ &[_]type{T})[0..names.len].*;
     const all_attrs: [names.len]std.lang.Type.Struct.FieldAttributes = (attrs ++ &[_]std.lang.Type.Struct.FieldAttributes{.{}})[0..names.len].*;
     return @Struct(.auto, null, names, &types, &all_attrs);
 }
 
-fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
-    var out: WithKeys(@TypeOf(root)) = undefined;
+fn withField(root: anytype, comptime name: [:0]const u8, v: anytype) WithField(@TypeOf(root), name, @TypeOf(v)) {
+    var out: WithField(@TypeOf(root), name, @TypeOf(v)) = undefined;
     const info = @typeInfo(@TypeOf(root)).@"struct";
     inline for (info.field_names, info.field_attrs) |f, a| if (!a.@"comptime") {
         @field(out, f) = @field(root, f);
     };
-    out.__keys = keys;
+    @field(out, name) = v;
     return out;
 }
 
 // ───────── 查询 ─────────
 
 /// 请求不对（sortBy、table）和运行期规划失败的原因
-pub const Diag = sql.Diag;
+pub const Diag = planner.Diag;
 
 /// 实体的 data_scope 用：「这张表本身」的作用域（refgen 生成 `refs.note_self: Note(chain.self_scope, "", false)`）
 pub const self_scope = orm.self_scope;
@@ -1331,9 +2168,21 @@ fn ctxByName(arena: std.mem.Allocator, ctx: anytype, name: []const u8) !?orm.Val
     return null;
 }
 
-/// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）、
-/// 每组前 n 条（perGroup 的参数类型，void 是没有）、递归取下级 / 上级（descendantsOf / ancestorsOf）
-const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void, group: type = void, tree: TreeDir = .none, tree_self: bool = false };
+/// 查询的开关：关掉的过滤条件（without）、行锁的种类（forUpdate …）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）、
+/// 每组前 n 条（perGroup 的参数类型，void 是没有）、递归取下级 / 上级（descendantsOf / ancestorsOf）、
+/// DISTINCT / DISTINCT ON（键的元组类型）、ROLLUP / CUBE、优化器提示
+const QueryOpts = struct {
+    filters: orm.Filters = .{},
+    lock: orm.SelectSpec.Lock = .none,
+    sort: type = void,
+    group: type = void,
+    tree: TreeDir = .none,
+    tree_self: bool = false,
+    distinct: bool = false,
+    distinct_on: type = void,
+    group_mode: orm.SelectSpec.GroupMode = .plain,
+    hint: []const u8 = "",
+};
 
 const TreeDir = enum { none, descendants, ancestors };
 
@@ -1423,7 +2272,7 @@ fn sortCandidates(comptime E: type, comptime S: type, comptime columns: ?[]const
         names = names ++ &[_][]const u8{k};
         exprs = exprs ++ &[_]orm.Expr{e};
     }
-    if (names.len > sql.max_sort_choices) @compileError("sortBy takes at most 126 candidates");
+    if (names.len > planner.max_sort_choices) @compileError("sortBy takes at most 126 candidates");
     return .{ .names = names, .exprs = exprs };
 }
 
@@ -1468,14 +2317,17 @@ pub fn Query(
         j: J,
         lim: ?u32 = null,
         off: ?u32 = null,
-        /// sortBy 选中的键（sql.sortCode 打包）
+        /// sortBy 选中的键（planner.sortCode 打包）
         sort: ?i64 = null,
         /// perGroup 的参数
         grp: Group = if (opts.group == void) {} else undefined,
         /// descendantsOf / ancestorsOf 的起点和深度
         tree_args: TreeField = if (opts.tree == .none) {} else undefined,
+        /// distinctOn 的键
+        don: DistinctOn = if (opts.distinct_on == void) {} else undefined,
 
         const Self = @This();
+        const DistinctOn = if (opts.distinct_on == void) void else opts.distinct_on;
         const Group = if (opts.group == void) void else opts.group;
         const TreeField = if (opts.tree == .none) void else TreeArgs(E);
         pub const Row = R;
@@ -1498,14 +2350,22 @@ pub fn Query(
                 .limit = lw.param(&.{ "grp", "n" }),
             };
             spec.group_by = lowerOperands(G, &.{"g"}, lw);
+            spec.group_mode = opts.group_mode;
             spec.having = lowerAll(H, &.{"h"}, lw);
         }
 
         const plan: Plan = blk: {
             var lw: orm.Lower = .{};
-            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters, .lock = opts.lock };
+            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters, .lock = opts.lock, .distinct = opts.distinct, .hint = opts.hint };
             lowerCommon(&lw, &spec);
             spec.order_by = lowerOrder(O, &.{"o"}, &lw);
+            // DISTINCT ON 的键要排在 ORDER BY 最前面（PG 的规定）：每组留下的是按之后的顺序排在最前的那行
+            if (opts.distinct_on != void) {
+                spec.distinct_on = lowerOperands(opts.distinct_on, &.{"don"}, &lw);
+                var keys: []const orm.Order = &.{};
+                for (spec.distinct_on) |e| keys = keys ++ &[_]orm.Order{.{ .e = e }};
+                spec.order_by = keys ++ spec.order_by;
+            }
             var includes: []const IncludeInfo = &.{};
             if (M != void) {
                 const shape = lowerDto(R, M, E, "", "", "", &.{"m"}, leftScopes(spec.joins), &lw);
@@ -1530,6 +2390,7 @@ pub fn Query(
 
         /// 分组查询、perGroup 的 count 数里层查询的行数（`SELECT COUNT(*) FROM (…) t_g`）；exists 不管 perGroup（每组至少一条）
         fn scalarPlan(comptime kind: enum { count, exists }) Plan {
+            if (kind == .count and (opts.distinct or opts.distinct_on != void)) @compileError("count() / toPage on a distinct() query is not supported yet");
             var lw: orm.Lower = .{};
             var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters };
             lowerCommon(&lw, &spec);
@@ -1547,7 +2408,7 @@ pub fn Query(
         /// 拷一份、换掉给出的字段，变成类型 Q
         fn rebuild(self: Self, comptime Q: type, over: anytype) Q {
             var out: Q = undefined;
-            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort", "grp", "tree_args" }) |f| {
+            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort", "grp", "tree_args", "don" }) |f| {
                 @field(out, f) = if (@hasField(@TypeOf(over), f)) @field(over, f) else @field(self, f);
             }
             return out;
@@ -1607,11 +2468,11 @@ pub fn Query(
         /// 按请求里的排序键排（`-amount,name` 或 `amount desc, name asc`），排在 orderBy 前面。
         /// keys：`.all` 是结果里所有标量字段（键就是字段名），或自己列出能排的键 `.{ .name = u.name, .hot = u.posts().count() }`。
         /// 候选在编译期规划好，运行期只挑；不认识的键是 error.InvalidRequest，原因（含能用的键）写进 diag
-        pub fn sortBy(self: Self, text: []const u8, keys: anytype, diag: *sql.Diag) dynamic.Error!Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) })) {
+        pub fn sortBy(self: Self, request_sort: []const u8, keys: anytype, diag: *planner.Diag) dynamic.Error!Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) })) {
             if (@TypeOf(keys) == @EnumLiteral() and keys != .all) @compileError("sortBy keys: .all or a struct of columns, e.g. .{ .name = u.name }");
             const Q = Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) }));
             var out = self.rebuild(Q, .{});
-            out.sort = try dynamic.packSort(text, Q.plan.sort_keys, comptime dynamic.joinNames(Q.plan.sort_keys), diag);
+            out.sort = try dynamic.packSort(request_sort, Q.plan.sort_keys, comptime dynamic.joinNames(Q.plan.sort_keys), diag);
             return out;
         }
 
@@ -1625,18 +2486,56 @@ pub fn Query(
         }
 
         /// SELECT … FOR UPDATE OF 根表：锁住查到的行直到事务结束。只能在事务里执行（toList / first / find），count / exists 不锁
-        pub fn forUpdate(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = true })) {
-            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = true })), .{});
+        pub fn forUpdate(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .update })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .update })), .{});
+        }
+        /// 同 forUpdate，碰到被别的事务锁着的行立即报错（PG 的 55P03），不排队
+        pub fn forUpdateNoWait(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .update_nowait })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .update_nowait })), .{});
+        }
+        /// 同 forUpdate，跳过被别的事务锁着的行（做任务队列：每个工作者拿到不同的行）
+        pub fn forUpdateSkipLocked(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .update_skip_locked })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .update_skip_locked })), .{});
+        }
+        /// 共享锁：别人还能读、也能加共享锁，不能改
+        pub fn forShare(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .share })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .share })), .{});
+        }
+        /// PG 的 FOR NO KEY UPDATE：不挡只引用这行主键的外键检查
+        pub fn forNoKeyUpdate(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .no_key_update })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = .no_key_update })), .{});
+        }
+
+        /// SELECT DISTINCT：去掉重复的结果行
+        pub fn distinct(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .distinct = true })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .distinct = true })), .{});
+        }
+        /// PG 的 DISTINCT ON：每组（这几个键相同的行）只留按 orderBy 排在最前的一行；键自动排在 ORDER BY 最前面
+        pub fn distinctOn(self: Self, keys: anytype) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .distinct_on = @TypeOf(keys) })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .distinct_on = @TypeOf(keys) })), .{ .don = keys });
+        }
+        /// GROUP BY ROLLUP：除了每组，还有逐级的小计和总计（小计行里不分的键是 NULL，用 chain.grouping 区分）
+        pub fn rollup(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group_mode = .rollup })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group_mode = .rollup })), .{});
+        }
+        /// GROUP BY CUBE：键的每种组合都汇总
+        pub fn cube(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group_mode = .cube })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group_mode = .cube })), .{});
+        }
+        /// 优化器提示：`SELECT /*+ text */ …`（PG 要装 pg_hint_plan）
+        pub fn hint(self: Self, comptime hint_text: []const u8) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .hint = hint_text })) {
+            if (comptime std.mem.find(u8, hint_text, "*/") != null) @compileError("hint: the text must not contain */");
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .hint = hint_text })), .{});
         }
 
         /// 只渲染主查询（测试、日志用）。target 是方言（`.postgres`），或执行器（带上它的上下文和过滤开关）
-        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !planner.Statement {
             return renderTo(plan, target, self, arena);
         }
 
         /// 执行：主查询一条，每个 toList 再一条（按父键批量取，不是每行一条）。结果和字符串都在 arena 里。
         pub fn toList(self: Self, db: anytype, arena: std.mem.Allocator) ![]R {
-            if (opts.lock and !comptime isTransaction(@TypeOf(db))) @compileError("forUpdate() locks rows until the transaction ends; run it on a transaction (db.begin())");
+            if (opts.lock != .none and !comptime isTransaction(@TypeOf(db))) @compileError("forUpdate() locks rows until the transaction ends; run it on a transaction (db.begin())");
             return (try load(R, plan, opts.filters, self, self, db, arena)).items;
         }
 
@@ -1656,6 +2555,83 @@ pub fn Query(
         pub fn count(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
             const rows = try runRows(count_plan, self, db, arena);
             return orm.fromValue(i64, arena, rows[0][0]);
+        }
+
+        // ── 整个查询的聚合：条件照常生效，排序不写；带了 limit / offset 是 error.AggregateWithLimit（聚合的是全部行，不是一页）──
+        pub fn sum(self: Self, db: anytype, arena: std.mem.Allocator, c: anytype) !AggType(.sum, @TypeOf(c).ColType) {
+            return self.aggregate(.sum, db, arena, c);
+        }
+        pub fn avg(self: Self, db: anytype, arena: std.mem.Allocator, c: anytype) !AggType(.avg, @TypeOf(c).ColType) {
+            return self.aggregate(.avg, db, arena, c);
+        }
+        pub fn max(self: Self, db: anytype, arena: std.mem.Allocator, c: anytype) !AggType(.max, @TypeOf(c).ColType) {
+            return self.aggregate(.max, db, arena, c);
+        }
+        pub fn min(self: Self, db: anytype, arena: std.mem.Allocator, c: anytype) !AggType(.min, @TypeOf(c).ColType) {
+            return self.aggregate(.min, db, arena, c);
+        }
+        /// 不同的值有几个
+        pub fn countDistinct(self: Self, db: anytype, arena: std.mem.Allocator, c: anytype) !i64 {
+            return self.aggregate(.count_distinct, db, arena, c);
+        }
+
+        fn aggregate(self: Self, comptime op: orm.AggOp, db: anytype, arena: std.mem.Allocator, c: anytype) !AggType(op, @TypeOf(c).ColType) {
+            if (self.lim != null or self.off != null) return error.AggregateWithLimit;
+            const P = comptime aggPlan(op, @TypeOf(c));
+            const rows = try runRows(P, withField(self, "__agg", c), db, arena);
+            return orm.fromValue(AggType(op, @TypeOf(c).ColType), arena, rows[0][0]);
+        }
+
+        fn aggPlan(comptime op: orm.AggOp, comptime C: type) Plan {
+            if (!isOperand(C)) @compileError("aggregate: pass a column or expression, e.g. p.amount");
+            if (G != Empty or opts.group != void) @compileError("aggregate over a grouped / perGroup query: select the aggregates in select(...) instead");
+            var lw: orm.Lower = .{};
+            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters };
+            lowerCommon(&lw, &spec);
+            spec.columns = &.{.{ .e = .{ .agg = .{ .op = op, .arg = orm.box(orm.Expr, C.operand(&.{"__agg"}, &lw)) } }, .as = "v" }};
+            return .{ .spec = spec, .srcs = lw.srcs };
+        }
+
+        /// 恰好一行：没有是 error.NotFound，多于一行是 error.TooManyRows（取 2 行来判断）
+        pub fn single(self: Self, db: anytype, arena: std.mem.Allocator) !R {
+            const rows = try self.limit(2).toList(db, arena);
+            return switch (rows.len) {
+                0 => error.NotFound,
+                1 => rows[0],
+                else => error.TooManyRows,
+            };
+        }
+
+        /// 第一行，没有是 error.NotFound（按主键找不到就报错写 `find(…) orelse return error.NotFound`）
+        pub fn firstOrThrow(self: Self, db: anytype, arena: std.mem.Allocator) !R {
+            return (try self.first(db, arena)) orelse error.NotFound;
+        }
+
+        /// 按主键的条件（和 find 一样的键），之后照常接别的
+        pub fn whereKey(self: Self, key: anytype) Query(E, R, struct { W, struct { ByKey(E, Norm(@TypeOf(key))) } }, O, M, G, H, J, opts) {
+            return self.where(@as(struct { ByKey(E, Norm(@TypeOf(key))) }, .{.{ .key = key }}));
+        }
+
+        /// 主键在这一组里（切片）：一列主键是 `= ANY($n)`，复合主键每列一个数组参数 `(a, b) IN (SELECT * FROM UNNEST(…))`；
+        /// 空切片一行都不匹配
+        pub fn whereKeys(self: Self, keys: anytype) Query(E, R, struct { W, struct { ByKeys(E, @TypeOf(keys)) } }, O, M, G, H, J, opts) {
+            return self.where(@as(struct { ByKeys(E, @TypeOf(keys)) }, .{.{ .keys = keys }}));
+        }
+
+        /// PG 的执行计划：`EXPLAIN (FORMAT JSON) 主查询`，返回 JSON 文字（在 arena 里）
+        pub fn explain(self: Self, db: anytype, arena: std.mem.Allocator) ![]const u8 {
+            if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("explain() is only supported on PostgreSQL");
+            const st = try renderTo(plan, db, self, arena);
+            const rows = try db.query(arena, try std.mem.concat(arena, u8, &.{ "EXPLAIN (FORMAT JSON) ", st.sql }), st.params);
+            if (rows.len == 0 or rows[0][0] != .text) return error.UnexpectedResult;
+            return rows[0][0].text;
+        }
+
+        /// 按 id / 父 id 把结果行拼成树：`.toTree(db, arena, .{ .id = .id, .parent = .parent_id })`，
+        /// 结果类型里要有 `children: []const @This() = &.{}`（名字可以换：`.children = .items`）。
+        /// 父节点不在结果里的行是根；兄弟的顺序就是查询的顺序；行里有环是 error.TreeCycle
+        pub fn toTree(self: Self, db: anytype, arena: std.mem.Allocator, comptime keys: anytype) ![]R {
+            return buildTree(R, keys, try self.toList(db, arena), arena);
         }
 
         /// 有没有符合条件的行（SELECT 1 … LIMIT 1）
@@ -1690,8 +2666,8 @@ pub fn Query(
             spec.params = @intCast(plan.srcs.len + x.vals.items.len);
             spec.where = try concat(arena, orm.Expr, spec.where, x.where.items);
             spec.order_by = try concat(arena, orm.Order, x.order.items, spec.order_by);
-            const t = try sql.planSelect(arena, spec, env.d, diag);
-            const st = try sql.render(arena, t, try runtimeValues(arena, &base, x.vals.items, t.ctx, ctx, diag));
+            const t = try planner.planSelect(arena, spec, env.d, diag);
+            const st = try planner.render(arena, t, try runtimeValues(arena, &base, x.vals.items, t.ctx, ctx, diag));
             const rows = try db.query(arena, st.sql, st.params);
             const items = (try assemble(R, plan, opts.filters, self, rows, db, arena)).items;
 
@@ -1701,8 +2677,8 @@ pub fn Query(
                 cs.filters = comptime count_plan.spec.filters.both(env.filters);
                 cs.params = spec.params;
                 cs.where = try concat(arena, orm.Expr, cs.where, x.where.items);
-                const ct = try sql.planSelect(arena, cs, env.d, diag);
-                const cst = try sql.render(arena, ct, try runtimeValues(arena, &base, x.vals.items, ct.ctx, ctx, diag));
+                const ct = try planner.planSelect(arena, cs, env.d, diag);
+                const cst = try planner.render(arena, ct, try runtimeValues(arena, &base, x.vals.items, ct.ctx, ctx, diag));
                 break :blk try orm.fromValue(i64, arena, (try db.query(arena, cst.sql, cst.params))[0][0]);
             };
             return .{ .rows = items, .total = total, .page = request.page, .size = request.page_size };
@@ -1766,7 +2742,7 @@ pub const WriteEvent = struct {
     pub const Kind = enum { insert, update, delete, soft_delete };
 };
 
-fn afterWrite(comptime plan: WritePlan, db: anytype, arena: std.mem.Allocator, st: sql.Statement, affected: u64, key: []const orm.Value) !void {
+fn afterWrite(comptime plan: WritePlan, db: anytype, arena: std.mem.Allocator, st: planner.Statement, affected: u64, key: []const orm.Value) !void {
     const C = CtxOf(@TypeOf(db));
     if (comptime !@hasDecl(C, "onWrite")) return;
     const soft = comptime plan.spec.table.soft_delete != null and plan.spec.filters.both(envOf(@TypeOf(db)).filters).soft_delete;
@@ -1816,7 +2792,7 @@ fn assemble(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filte
         for (rows) |row| if (!contains(keys.items, row[key_at])) try keys.append(arena, row[key_at]);
         const child = comptime childPlan(inc, filters);
         const Child = inc.Child;
-        const loaded = try load(Child, child, filters, root, withKeys(root, keys.items), db, arena);
+        const loaded = try load(Child, child, filters, root, withField(root, "__keys", @as([]const orm.Value, keys.items)), db, arena);
         const parent_at = comptime indexOf(child.template(envOf(@TypeOf(db))).columns, "__parent");
         for (rows, items) |row, *item| {
             if (inc.one) {
@@ -1849,9 +2825,13 @@ fn contains(list: []const orm.Value, v: orm.Value) bool {
 fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefix: []const u8, comptime incs: []const IncludeInfo, row: []const orm.Value, arena: std.mem.Allocator) !T {
     var out: T = undefined;
     const info = @typeInfo(T).@"struct";
-    inline for (info.field_names, info.field_types) |name, FT| {
+    inline for (info.field_names, info.field_types, info.field_attrs) |name, FT, attrs| {
         const Obj = if (@typeInfo(FT) == .optional) @typeInfo(FT).optional.child else FT;
-        if (comptime isIncluded(incs, name)) {
+        if (comptime !isIncluded(incs, name) and !hasColumn(columns, prefix ++ name) and attrs.defaultValue(FT) != null and
+            (@typeInfo(Obj) != .@"struct" or !hasColumn(columns, "__n_" ++ prefix ++ name) and !hasPrefix(columns, prefix ++ name ++ "__")))
+        {
+            @field(out, name) = comptime attrs.defaultValue(FT).?;
+        } else if (comptime isIncluded(incs, name)) {
             @field(out, name) = if (comptime @typeInfo(FT) == .optional) null else &.{};
         } else if (comptime @typeInfo(Obj) == .@"struct" and !hasColumn(columns, prefix ++ name)) {
             const child_prefix = prefix ++ name ++ "__";
@@ -1866,6 +2846,17 @@ fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefi
         }
     }
     return out;
+}
+
+fn hasDefault(comptime T: type, comptime name: []const u8) bool {
+    const info = @typeInfo(T).@"struct";
+    for (info.field_names, info.field_types, info.field_attrs) |f, FT, a| if (std.mem.eql(u8, f, name)) return a.defaultValue(FT) != null;
+    return false;
+}
+
+fn hasPrefix(comptime names: []const []const u8, comptime prefix: []const u8) bool {
+    for (names) |n| if (std.mem.startsWith(u8, n, prefix)) return true;
+    return false;
 }
 
 fn hasColumn(comptime names: []const []const u8, comptime name: []const u8) bool {
@@ -1911,6 +2902,81 @@ fn ByKey(comptime E: type, comptime K: type) type {
     };
 }
 
+/// 主键在一组里（whereKeys）：keys 是主键值的切片，复合主键是带这几个字段的结构体的切片。
+/// 一列主键是一个数组参数；复合主键每列一个数组参数，按行对齐比较
+fn ByKeys(comptime E: type, comptime Ks: type) type {
+    return struct {
+        keys: Ks,
+
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const pk = keyOf(E);
+            const K = ElemOf(Ks) orelse @compileError("whereKeys takes a slice of keys");
+            const path = deeper(src, &.{"keys"});
+            if (pk.len == 1) {
+                orm.checkOperand(@FieldType(E, pk[0]), K, @typeName(E) ++ "." ++ pk[0]);
+                return orm.cmp(.eq_any, orm.col("", "", pk[0]), lw.list(path));
+            }
+            if (@typeInfo(K) != .@"struct") @compileError(@typeName(E) ++ " has a composite primary key; pass a slice of structs with its fields");
+            // (a, b) IN (SELECT * FROM UNNEST(CAST($1 AS integer[]), CAST($2 AS integer[])))：数组参数写明类型，PG 才推得出 UNNEST 的列
+            var parts: []const []const u8 = &.{"("};
+            var args: []const orm.Expr = &.{};
+            for (pk, 0..) |f, i| {
+                if (!@hasField(K, f)) @compileError("the keys of " ++ @typeName(E) ++ " need field '" ++ f ++ "'");
+                orm.checkOperand(@FieldType(E, f), @FieldType(K, f), @typeName(E) ++ "." ++ f);
+                if (i > 0) parts = parts ++ &[_][]const u8{", "};
+                args = args ++ &[_]orm.Expr{orm.col("", "", f)};
+            }
+            for (pk, 0..) |f, i| {
+                parts = parts ++ &[_][]const u8{(if (i == 0) ") IN (SELECT * FROM UNNEST(CAST(" else " AS " ++ pgArray(E, pk[i - 1]) ++ "), CAST(")};
+                args = args ++ &[_]orm.Expr{lw.listOf(path, f)};
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{" AS " ++ pgArray(E, pk[pk.len - 1]) ++ ")))"}, .args = args } };
+        }
+    };
+}
+
+fn pgArray(comptime E: type, comptime f: []const u8) []const u8 {
+    return orm.types.columnType(orm.Unwrap(@FieldType(E, f)), "postgres") ++ "[]";
+}
+
+/// toTree：行按 id / 父 id 拼成树。节点是值，子节点要先拼好（自底向上）；从根走不到的行在环上
+fn buildTree(comptime R: type, comptime keys: anytype, rows: []R, arena: std.mem.Allocator) ![]R {
+    const id_f = @tagName(keys.id);
+    const parent_f = @tagName(keys.parent);
+    const kids_f = if (@hasField(@TypeOf(keys), "children")) @tagName(keys.children) else "children";
+    if (!@hasField(R, kids_f)) @compileError("toTree: " ++ @typeName(R) ++ " needs a field `" ++ kids_f ++ ": []const @This() = &.{}`");
+    const kids = try arena.alloc(std.ArrayList(usize), rows.len);
+    for (kids) |*k| k.* = .empty;
+    var roots: std.ArrayList(usize) = .empty;
+    for (rows, 0..) |row, i| {
+        const parent = @field(row, parent_f);
+        const at: ?usize = if (optionalOf(parent)) |pv| for (rows, 0..) |other, j| {
+            if (std.meta.eql(@field(other, id_f), pv)) break j;
+        } else null else null;
+        if (at) |j| try kids[j].append(arena, i) else try roots.append(arena, i);
+    }
+    const done = try arena.alloc(bool, rows.len);
+    @memset(done, false);
+    const out = try arena.alloc(R, roots.items.len);
+    for (out, roots.items) |*o, i| o.* = try treeNode(R, kids_f, rows, kids, done, i, arena);
+    for (done) |d| if (!d) return error.TreeCycle;
+    return out;
+}
+
+fn treeNode(comptime R: type, comptime kids_f: []const u8, rows: []R, kids: []std.ArrayList(usize), done: []bool, i: usize, arena: std.mem.Allocator) !R {
+    done[i] = true;
+    var node = rows[i];
+    const children = try arena.alloc(R, kids[i].items.len);
+    for (children, kids[i].items) |*c, k| c.* = try treeNode(R, kids_f, rows, kids, done, k, arena);
+    @field(node, kids_f) = children;
+    return node;
+}
+
+/// 可空值拆开；不可空的原样
+fn optionalOf(v: anytype) ?orm.Unwrap(@TypeOf(v)) {
+    return v;
+}
+
 /// 按主键写一行：`update(E).entity(row)` 改主键以外的列，`delete(E).entity(row)` 删这一行。
 /// 更新不改库生成的列、租户列、on_insert 的列、软删除列；on_update 的列和版本列由规则写。
 /// 有乐观锁时条件带上 `版本 = row 里的版本`，改 / 删到 0 行是 error.VersionConflict。
@@ -1941,7 +3007,7 @@ pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }, com
             };
         };
 
-        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !planner.Statement {
             return renderTo(plan, target, self, arena);
         }
 
@@ -2060,7 +3126,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
             }, .srcs = lw.srcs, .entity = E };
         }
 
-        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !planner.Statement {
             return renderTo(plan, target, self, arena);
         }
 
@@ -2229,7 +3295,7 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type, comptime F: 
             break :blk .{ .spec = .{ .kind = .update, .table = orm.tableOf(E), .set = set_, .where = conds, .filters = F }, .srcs = lw.srcs, .entity = E };
         };
 
-        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !planner.Statement {
             return renderTo(plan, target, self, arena);
         }
 
@@ -2287,7 +3353,7 @@ pub fn Delete(comptime E: type, comptime W: type, comptime F: orm.Filters) type 
             break :blk .{ .spec = .{ .kind = .delete, .table = orm.tableOf(E), .where = conds, .filters = F }, .srcs = lw.srcs, .entity = E };
         };
 
-        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !planner.Statement {
             return renderTo(plan, target, self, arena);
         }
 
@@ -2682,16 +3748,16 @@ test "table：表头筛选、关键字、条件树、排序、分页走运行期
     };
     const q = from(User).where(.{u.name.ne("x")}).orderBy(.{u.id});
     const allow = .{ .filterable = .all, .sortable = .all };
-    var pg: testing.FakeDb = .{ .responses = &.{ &.{}, &.{&.{.{ .int = 7 }}} } };
-    const page = try q.table(&pg, arena, req, allow, &diag);
+    var pgdb: testing.FakeDb = .{ .responses = &.{ &.{}, &.{&.{.{ .int = 7 }}} } };
+    const page = try q.table(&pgdb, arena, req, allow, &diag);
     try std.testing.expectEqual(7, page.total);
     try std.testing.expectEqual(2, page.page);
     const conds = " WHERE t0.name <> $1 AND t0.company_id = ANY($2) AND t0.name LIKE '%' || $3 || '%' AND (t0.age >= $4 OR t0.age IS NULL)";
-    try std.testing.expectEqualStrings("SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0" ++ conds ++ " ORDER BY t0.age DESC, t0.id LIMIT $5 OFFSET $6", pg.sqls[0]);
+    try std.testing.expectEqualStrings("SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0" ++ conds ++ " ORDER BY t0.age DESC, t0.id LIMIT $5 OFFSET $6", pgdb.sqls[0]);
     try std.testing.expectEqualDeep(&[_]orm.Value{
         .{ .text = "x" }, .{ .list = &.{ .{ .int = 1 }, .{ .int = 2 } } }, .{ .text = "a\\_b" }, .{ .int = 18 }, .{ .int = 5 }, .{ .int = 5 },
-    }, pg.params[0]);
-    try std.testing.expectEqualStrings("SELECT COUNT(*) AS v FROM t_user t0" ++ conds, pg.sqls[1]);
+    }, pgdb.params[0]);
+    try std.testing.expectEqualStrings("SELECT COUNT(*) AS v FROM t_user t0" ++ conds, pgdb.sqls[1]);
     // 同一个请求在 MySQL 上渲染一遍（记进日志给 test-sql 校验）；带了 total 时不再 COUNT
     var my: testing.Fake(.mysql) = .{ .responses = &.{&.{}} };
     var known = req;

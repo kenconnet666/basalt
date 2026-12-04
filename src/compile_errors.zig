@@ -165,6 +165,36 @@ test {
     _ = chain.from(s.User).find(&db, std.heap.page_allocator, "x") catch {};
 }
 
+// case: jsonb 的键条件没给键（移植自 easy-query-ts pg/test/functions.test.ts:59）
+// error: jsonb key test needs at least one key
+test {
+    sink(chain.from(@import("port/fixture.zig").FnItem).where(.{chain.pg.jsonb(@import("port/refs.zig").fn_item.attrs).hasAnyKey(.{})}));
+}
+
+// case: 写在整个查询上的聚合用在分组查询上
+// error: aggregate over a grouped / perGroup query
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(s.Post).groupBy(.{p.user_id}).sum(&db, std.heap.page_allocator, p.score) catch {};
+}
+
+// case: 日期的相差用了只给时刻的 diff
+// error: diff(...) is for date-times; use diffDays on dates
+test {
+    const D = struct {
+        id: i64,
+        day: orm.Date,
+        pub const table = "t_d";
+    };
+    const R = struct {
+        pub fn D_(comptime scope: []const u8) type {
+            return struct { day: chain.TimeCol(scope, "", "day", orm.Date, false) = .{} };
+        }
+    };
+    const d: R.D_("") = .{};
+    sink(chain.from(D).select(struct { n: i64 }, .{ .n = d.day.diff(d.day, .day) }));
+}
+
 // case: 和可空的值比较（值是 null 时永远不成立；移植自 easy-query-ts sqlite.sql.test.ts:82）
 // error: comparing with an optional value
 test {
