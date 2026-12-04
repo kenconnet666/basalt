@@ -9,6 +9,7 @@
 const std = @import("std");
 // 实体模块经测试的根模块拿：模块根是 src，实体用到的 chain、jsonc 等都 import 得到
 const roots = @import("tests");
+const orm = roots.orm;
 const groups = .{ "schema", "port" };
 
 pub fn main(init: std.process.Init) !void {
@@ -54,6 +55,12 @@ fn snake(comptime name: []const u8) []const u8 {
     return out;
 }
 
+fn joinAll(comptime legs: []const []const u8) []const u8 {
+    var out: []const u8 = "";
+    for (legs, 0..) |l, i| out = out ++ (if (i > 0) "." else "") ++ l;
+    return out;
+}
+
 fn category(comptime T: type) []const u8 {
     const U = if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
     return switch (@typeInfo(U)) {
@@ -72,8 +79,10 @@ fn shortName(comptime T: type) []const u8 {
 
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
     try w.print("\n/// 根上的 {s} 引用\npub const {s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
-    // 有数据权限的实体：「这张表本身」的引用，data_scope 里用（规划器按表出现的地方写出别名）
-    if (@hasDecl(E, "data_scope")) try w.print("/// {s} 自己这张表：实体的 data_scope 里写条件用\npub const {s}_self: {s}(chain.self_scope, \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
+    // 实体上的规则用的引用（规划器按表出现的地方写出别名）：「这张表本身」（data_scope、关系的目标表）、
+    // 「声明关系的表」（manyOn / oneOn 的条件）
+    try w.print("/// {s} 自己这张表：data_scope、关系的条件里指目标表\npub const {s}_self: {s}(chain.self_scope, \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
+    try w.print("/// 声明关系的 {s}：manyOn / oneOn 的条件里用\npub const {s}_owner: {s}(chain.owner_scope, \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
     try w.print("\n/// {s}（{s}）\npub fn {s}(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {{\n    return struct {{\n", .{ name, E.table, name });
     try w.print("        pub const Entity = schema.{s};\n", .{name});
     try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{s}.as(\"x\"), .{{…}})`\n", .{comptime snake(name)});
@@ -91,11 +100,14 @@ fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void 
             const target = shortName(rel.Target);
             switch (rel.kind) {
                 .one => {
-                    const fk_optional = @typeInfo(@FieldType(E, rel.from)) == .optional;
-                    try w.print("        /// 多对一 → {s}\n        pub fn {s}(_: @This()) {s}(scope, orm.joinPath(path, \"{s}\"), {s}) {{\n            return .{{}};\n        }}\n", .{ target, rn, target, rn, if (fk_optional) "true" else "nullable" });
+                    // pathOne 写成一段段的多对一路径：和手写的 p.user().company() 共用 JOIN
+                    const hop = if (rel.path.len > 0) comptime joinAll(rel.path) else rn;
+                    const kind = if (rel.path.len > 0) "直达的多对一" else if (rel.pick != null) "对多里取一条" else if (rel.on != null) "任意条件的多对一" else "多对一";
+                    try w.print("        /// {s} → {s}\n        pub fn {s}(_: @This()) {s}(scope, orm.joinPath(path, \"{s}\"), {s}) {{\n            return .{{}};\n        }}\n", .{ kind, target, rn, target, hop, if (comptime orm.relNullable(E, rel)) "true" else "nullable" });
                 },
                 .many => {
-                    try w.print("        /// 一对多 → {s}\n        pub fn {s}(_: @This()) chain.ManyOf(schema.{s}, schema.{s}, scope, path, \"{s}\", {s}(chain.innerScope(scope, path, \"{s}\"), \"\", false)) {{\n            return .empty;\n        }}\n", .{ target, rn, name, target, rn, target, rn });
+                    const kind = if (rel.path.len > 0) "直达的对多" else if (rel.on != null) "任意条件的一对多" else if (rel.Through != void) "多对多" else "一对多";
+                    try w.print("        /// {s} → {s}\n        pub fn {s}(_: @This()) chain.ManyOf(schema.{s}, schema.{s}, scope, path, \"{s}\", {s}(chain.innerScope(scope, path, \"{s}\"), \"\", false)) {{\n            return .empty;\n        }}\n", .{ kind, target, rn, name, target, rn, target, rn });
                 },
             }
         }

@@ -82,7 +82,7 @@ test { sink(chain.from(s.User).select(struct { posts: i64 }, .{ .posts = u.posts
 test { sink(chain.from(s.User).select(struct { id: i64, posts: []const struct { nope: i64 } }, .{ .posts = u.posts().toList(.{}) })); }
 
 // case: 嵌套对象的外键可空，却把对象声明成非可空
-// error: company_id may be NULL; declare it as ?
+// error: the relation 'company' may find no row; declare it as ?
 test { sink(chain.from(s.User).select(struct { company: struct { name: []const u8 } }, .{})); }
 
 // case: 分组查询里 select 了不在 groupBy、也不在聚合里的列
@@ -377,6 +377,172 @@ test {
         pub const data_scope = .{refs.user.company().name.eq("x")};
     };
     sink(chain.from(Bad));
+}
+
+// case: 复合外键两边的列数对不上
+// error: relation: the columns of from and to must match in number
+test {
+    const B = struct {
+        x: i64,
+        y: i64,
+        pub const table = "t_b";
+    };
+    const A = struct {
+        x: i64,
+        y: i64,
+        pub const table = "t_a";
+        pub const relations = .{ .b = orm.one(B, .{ .x, .y }, .x) };
+    };
+    sink(chain.from(A));
+}
+
+// case: 复合外键里写了目标没有的列
+// error: has no column 'nope'
+test {
+    const B = struct {
+        x: i64,
+        y: i64,
+        pub const table = "t_b";
+    };
+    const A = struct {
+        x: i64,
+        y: i64,
+        pub const table = "t_a";
+        pub const relations = .{ .b = orm.one(B, .{ .x, .y }, .{ .x, .nope }) };
+    };
+    sink(chain.from(A));
+}
+
+// case: 多对多没写 from / to，目标又没有主键
+// error: many-to-many relation needs from / to or a primary key
+test {
+    const NoKey = struct {
+        v: i64,
+        pub const table = "t_nokey";
+    };
+    const Link = struct {
+        a_id: i64,
+        no_id: i64,
+        pub const table = "t_link";
+    };
+    const A = struct {
+        id: i64,
+        pub const table = "t_a";
+        pub const relations = .{ .others = orm.manyToMany(NoKey, .{ .through = Link, .through_from = .a_id, .through_to = .no_id }) };
+    };
+    sink(chain.from(A));
+}
+
+// case: 直达关系里写了不存在的导航
+// error: has no navigation 'nope'
+test {
+    const Bad = struct {
+        id: i64,
+        company_id: ?i64,
+        pub const table = "t_user";
+        pub const relations = .{ .x = orm.pathMany(s.Post, .{ .nope, .posts }) };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: 直达关系走到的不是声明的目标
+// error: the path ends at orm.schema.User, not orm.schema.Company
+test {
+    const Bad = struct {
+        id: i64,
+        company_id: ?i64,
+        pub const table = "t_user";
+        pub const relations = .{
+            .company = orm.one(s.Company, .company_id, .id),
+            .x = orm.pathMany(s.Company, .{ .company, .users }),
+        };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: pathOne 经过了对多的导航
+// error: is a to-many navigation; use orm.pathMany
+test {
+    const Bad = struct {
+        id: i64,
+        company_id: ?i64,
+        pub const table = "t_user";
+        pub const relations = .{
+            .company = orm.one(s.Company, .company_id, .id),
+            .x = orm.pathOne(s.User, .{ .company, .users }),
+        };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: oneOfMany 取自的导航不存在
+// error: has no navigation 'nope'
+test {
+    const Bad = struct {
+        id: i64,
+        pub const table = "t_user";
+        pub const relations = .{
+            .posts = orm.many(s.Post, .id, .user_id),
+            .bad = orm.oneOfMany(s.Post, .nope, .{ .order = .{refs.post.id} }),
+        };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: required 写在对多的关系上
+// error: required only applies to to-one relations
+test {
+    const Bad = struct {
+        id: i64,
+        pub const table = "t_user";
+        pub const relations = .{ .posts = orm.many(s.Post, .id, .user_id).with(.{ .required = true }) };
+    };
+    sink(chain.from(Bad));
+}
+
+// case: in(子查询) 的子查询选了不止一列
+// error: a subquery must select exactly one column
+test { sink(chain.from(s.User).where(.{u.id.in(chain.from(s.Post).select(struct { id: i64, user_id: i64 }, .{}))})); }
+
+// case: 没写 select 的查询当子查询（选的是整行）
+// error: a subquery must select exactly one column
+test { sink(chain.from(s.User).where(.{u.id.in(chain.from(s.Post))})); }
+
+// case: fillMany 的查询带了 limit
+// error: fillMany / fillOne: the query cannot use limit / offset
+test {
+    const T = struct { title: []const u8 };
+    const posts = chain.from(s.Post).select(T, .{}).limit(1);
+    sink(chain.from(s.User).select(struct { posts: []const T }, .{ .posts = posts.fillMany(refs.post.user_id, u.id) }));
+}
+
+// case: fillMany 的字段声明成了别的行类型
+// error: gets a fillMany; declare it as []const
+test {
+    const posts = chain.from(s.Post).select(struct { title: []const u8 }, .{});
+    sink(chain.from(s.User).select(struct { posts: []const struct { id: i64 } }, .{ .posts = posts.fillMany(refs.post.user_id, u.id) }));
+}
+
+// case: joinWithout 前面没有 join
+// error: joinWithout: there is no join yet
+test { sink(chain.from(s.User).joinWithout(.soft_delete)); }
+
+// case: groupJoin 写在关联子查询里
+// error: groupJoin is only supported on the query's own tables, not inside a subquery
+test { sink(chain.from(s.User).where(.{u.posts().any(.{p.comments().groupJoin().count().gt(0)})})); }
+
+// case: right join 之前的表变成可空，字段却是非可空的
+// error: is []const u8 but the value may be NULL
+test {
+    const c = refs.company.as("c");
+    sink(chain.from(s.User).rightJoin(c, .{c.id.eq(u.company_id)}).select(struct { name: []const u8 }, .{ .name = u.name }));
+}
+
+// case: 整行映射到 left join 进来的表，字段却是非可空的
+// error: comes from an outer join; declare it as ?
+test {
+    const j = refs.post.as("j");
+    sink(chain.from(s.User).leftJoin(j, .{j.user_id.eq(u.id)}).select(struct { post: s.Post }, .{ .post = j }));
 }
 
 // case: 乐观锁的版本列是可空的

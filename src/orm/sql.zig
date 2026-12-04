@@ -177,22 +177,29 @@ pub fn planSelect(gpa: Allocator, spec: orm.SelectSpec, d: Dialect, diag: *Diag)
     var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .ctx_base = spec.params, .diag = diag };
     defer p.deinit();
     @setEvalBranchQuota(2_000_000);
-    try noWindow(&p, spec.where, "where");
-    try noWindow(&p, spec.having, "having");
-    try noWindow(&p, spec.group_by, "groupBy");
+    var t = try selectTemplate(&p, &spec);
+    t.ctx = try p.ctx.finish(gpa);
+    try finish(gpa, &t);
+    return t;
+}
+
+/// 一条 SELECT 的模板（还没合并片段）：顶层的查询和 in(子查询) / 标量子查询共用
+fn selectTemplate(p: *Planner, spec: *const orm.SelectSpec) Error!Template {
+    try noWindow(p, spec.where, "where");
+    try noWindow(p, spec.having, "having");
+    try noWindow(p, spec.group_by, "groupBy");
     _ = try p.addScope(spec.root_scope, spec.table, spec.via);
     for (spec.joins, 0..) |j, i| {
         if (j.scope.len == 0 or j.scope[0] == '/') return p.fail(.{"a joined table needs its own name: refs.post.as(\"p\")"});
         for (spec.joins[0..i]) |other| if (std.mem.eql(u8, other.scope, j.scope)) return p.fail(.{ "table name '", j.scope, "' is joined twice" });
-        if (j.on.len == 0) return p.fail(.{ "join '", j.scope, "' needs an ON condition" });
+        if (j.on.len == 0 and j.kind != .cross) return p.fail(.{ "join '", j.scope, "' needs an ON condition" });
+        if (j.on.len > 0 and j.kind == .cross) return p.fail(.{ "cross join '", j.scope, "' takes no ON condition; put the conditions in where" });
         _ = try p.addScope(j.scope, j.table, null);
     }
+    p.top_scopes = @intCast(p.scopes.items.len);
     var out: SelectOut = .{};
-    try selectPass(&p, &spec, &out);
-    var t = try p.finishSelect(&spec, &out);
-    t.ctx = try p.ctx.finish(gpa);
-    try finish(gpa, &t);
-    return t;
+    try selectPass(p, spec, &out);
+    return p.finishSelect(spec, &out);
 }
 
 /// 运行期规划增删改。
@@ -478,6 +485,14 @@ fn walkPath(root: *const Table, path: []const u8) Walk {
 /// 多对一路径的隐式 LEFT JOIN（不改变行数）。
 const Join = struct { scope: u16, path: []const u8, alias: u16, parent_alias: u16, rel: *const Rel };
 
+/// 分组 join（groupJoin）：外层作用域 scope 的一个对多导航（同样的 where）→ 一个分组的派生表
+const GroupJoin = struct { scope: u16, outer_alias: u16, sub: orm.Sub, rel: *const Rel, alias: u16 };
+/// 分组 join 里的一个聚合：第 join 个分组 join 的第 index 列（a0、a1…）
+const GroupAgg = struct { join: u16, index: u16, op: orm.AggOp, arg: ?*const Expr, filter: []const Expr };
+
+const group_keys = [_][]const u8{ "g0", "g1", "g2", "g3" };
+const group_aggs = [_][]const u8{ "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15" };
+
 const Range = struct { start: u32, end: u32 };
 
 const max_aliases = 64;
@@ -540,12 +555,21 @@ const Planner = struct {
     /// 正在写 data_scope 的条件时：self_scope 的列写成这个别名、在这张表里找列名
     self_alias: u16 = 0,
     self_table: ?*const Table = null,
+    /// 正在写关系的任意条件时：owner_scope 的列写成这个别名、在这张表里找列名
+    owner_alias: u16 = 0,
+    owner_table: ?*const Table = null,
+    /// 根表和显式 join 的表是 scopes 的前几个（groupJoin 只能挂在它们上）
+    top_scopes: u16 = 1,
+    group_joins: List(GroupJoin) = .{},
+    group_aggs: List(GroupAgg) = .{},
 
     fn deinit(p: *Planner) void {
         p.ctx.deinit(p.gpa);
         p.scopes.deinit(p.gpa);
         p.joins.deinit(p.gpa);
         p.segs.deinit(p.gpa);
+        p.group_joins.deinit(p.gpa);
+        p.group_aggs.deinit(p.gpa);
     }
 
     fn fail(p: *Planner, pieces: anytype) Error {
@@ -616,7 +640,9 @@ const Planner = struct {
     /// 新的作用域（并放进可见的栈）；via 是多对多关系时同时给中间表一个别名
     fn addScope(p: *Planner, key: []const u8, table: *const Table, via: ?*const Rel) Error!u16 {
         var s: Scope = .{ .key = key, .table = table, .alias = try p.newAlias(), .via = via };
-        if (via != null) s.via_alias = try p.newAlias();
+        if (via) |r| if (r.via() != .none) {
+            s.via_alias = try p.newAlias();
+        };
         try p.scopes.append(p.gpa, s);
         const i: u16 = @intCast(p.scopes.items.len - 1);
         try p.push(i);
@@ -634,7 +660,9 @@ const Planner = struct {
             return .{ i, false };
         }
         var s: Scope = .{ .key = key, .table = table, .alias = try p.newAlias(), .via = via };
-        if (via != null) s.via_alias = try p.newAlias();
+        if (via) |r| if (r.via() != .none) {
+            s.via_alias = try p.newAlias();
+        };
         try p.scopes.append(p.gpa, s);
         const i: u16 = @intCast(p.scopes.items.len - 1);
         try p.push(i);
@@ -686,40 +714,268 @@ const Planner = struct {
         return a;
     }
 
-    /// 一个作用域的隐式 join（按加入的顺序，父路径在前）
+    /// 一个作用域的隐式 join（按加入的顺序，父路径在前），再是挂在它上的分组 join
     fn implicitJoins(p: *Planner, si: u16) Error!void {
         for (p.joins.items) |j| if (j.scope == si) {
-            try p.texts(.{ " LEFT JOIN ", j.rel.target.name, " " });
+            const rel = j.rel;
+            // required：一定有目标，内连接（没有目标的行被过滤）
+            try p.text(if (rel.required) " INNER JOIN " else " LEFT JOIN ");
+            if (rel.pick) |pk| try p.pickTable(rel, pk) else try p.texts(.{ rel.target.name, " " });
             try p.alias(j.alias);
             try p.text(" ON ");
-            try p.qualified(j.alias, j.rel.to);
-            try p.text(" = ");
-            try p.qualified(j.parent_alias, j.rel.from);
-            // 过滤条件放进 ON：放 WHERE 会把关联不上的主表行也滤掉
-            try p.filterConds(j.rel.target, j.alias, " AND ");
+            try p.relCond(rel, j.alias, j.parent_alias);
+            if (rel.pick != null) {
+                try p.text(" AND ");
+                try p.qualified(j.alias, "eq_rn = 1");
+            } else {
+                // 过滤条件放进 ON：放 WHERE 会把关联不上的主表行也滤掉
+                try p.filterCondsWith(rel.target, j.alias, " AND ", rel.filters);
+            }
         };
+        try p.groupJoins(si);
+    }
+
+    /// oneOfMany 的派生表：目标表的行加一列编号（按关联列分组、按 order 排，排序相同时按主键），过滤条件和 where 在编号之前
+    fn pickTable(p: *Planner, rel: *const Rel, pk: Rel.Pick) Error!void {
+        const t = rel.target;
+        const d = try p.newAlias();
+        try p.text("(SELECT ");
+        try p.alias(d);
+        try p.text(".*, ROW_NUMBER() OVER (PARTITION BY ");
+        for (rel.to, 0..) |c, i| {
+            if (i > 0) try p.text(", ");
+            try p.qualified(d, c);
+        }
+        try p.text(" ORDER BY ");
+        const saved = .{ p.self_alias, p.self_table };
+        p.self_alias = d;
+        p.self_table = t;
+        defer p.self_alias, p.self_table = saved;
+        var by_key = false;
+        for (pk.order, 0..) |o, i| {
+            if (i > 0) try p.text(", ");
+            try p.order(o);
+            if (o.e == .col and t.key.len == 1) if (findColumn(t, o.e.col.field)) |c| {
+                by_key = by_key or std.mem.eql(u8, c, t.key[0]);
+            };
+        }
+        // 排序相同时按主键定下一条（已经按主键排时不重复写）
+        if (!by_key) for (t.key) |c| {
+            try p.text(", ");
+            try p.qualified(d, c);
+        };
+        try p.texts(.{ ") AS eq_rn FROM ", t.name, " " });
+        try p.alias(d);
+        var first = !(try p.filterItems(t, d, " WHERE ", rel.filters));
+        if (pk.where) |w| {
+            try p.text(if (first) " WHERE " else " AND ");
+            first = false;
+            try p.andItem(w);
+        }
+        try p.text(") ");
+    }
+
+    /// 关系两端怎么对上：目标表在别名 t、声明关系的表在别名 o；再加关系上固定的 where
+    fn relCond(p: *Planner, rel: *const Rel, t: u16, o: u16) Error!void {
+        if (rel.legs.len > 0) {
+            try p.pathCond(rel.owner, rel.legs, t, o);
+        } else if (rel.on) |e| {
+            const saved = .{ p.self_alias, p.self_table, p.owner_alias, p.owner_table };
+            p.self_alias = t;
+            p.self_table = rel.target;
+            p.owner_alias = o;
+            p.owner_table = rel.owner;
+            defer p.self_alias, p.self_table, p.owner_alias, p.owner_table = saved;
+            try p.andItem(e);
+        } else if (rel.through) |j| {
+            // 多对多当成一个条件（直达关系经过它时）：中间表里有这一对
+            const a = try p.newAlias();
+            try p.texts(.{ "EXISTS (SELECT 1 FROM ", j.name, " " });
+            try p.alias(a);
+            try p.text(" WHERE ");
+            try p.pairs(a, rel.through_to, t, rel.to);
+            try p.text(" AND ");
+            try p.pairs(a, rel.through_from, o, rel.from);
+            try p.filterConds(j, a, " AND ");
+            try p.text(")");
+        } else try p.pairs(t, rel.to, o, rel.from);
+        if (rel.where) |w| {
+            try p.text(" AND ");
+            try p.selfCond(rel.target, t, w);
+        }
+    }
+
+    /// 直达关系：一段段走，中间的表各套一层 EXISTS（经几条路径到同一行也只算一次），中间的表也加过滤条件
+    fn pathCond(p: *Planner, from: *const Table, legs: []const []const u8, t: u16, o: u16) Error!void {
+        const rel = try p.relation(from, legs[0]);
+        if (legs.len == 1) return p.relCond(rel, t, o);
+        const a = try p.newAlias();
+        try p.texts(.{ "EXISTS (SELECT 1 FROM ", rel.target.name, " " });
+        try p.alias(a);
+        try p.text(" WHERE ");
+        try p.relCond(rel, a, o);
+        try p.filterCondsWith(rel.target, a, " AND ", rel.filters);
+        try p.text(" AND ");
+        try p.pathCond(rel.target, legs[1..], t, a);
+        try p.text(")");
+    }
+
+    /// `a.x1 = b.y1 AND a.x2 = b.y2`（复合键逐列比较）
+    fn pairs(p: *Planner, a: u16, xs: []const []const u8, b: u16, ys: []const []const u8) Error!void {
+        for (xs, ys, 0..) |x, y, i| {
+            if (i > 0) try p.text(" AND ");
+            try p.qualified(a, x);
+            try p.text(" = ");
+            try p.qualified(b, y);
+        }
+    }
+
+    /// 第二条查询、分组 join 里的父键：内侧在哪个别名的哪几列、外侧（声明关系的表）是哪几列
+    fn parentKey(rel: *const Rel, s: Scope) struct { alias: u16, inner: []const []const u8, outer: []const []const u8 } {
+        return switch (rel.via()) {
+            .none => .{ .alias = s.alias, .inner = rel.to, .outer = rel.from },
+            .through => .{ .alias = s.via_alias, .inner = rel.through_from, .outer = rel.from },
+            .owner => .{ .alias = s.via_alias, .inner = rel.owner.key, .outer = rel.owner.key },
+        };
+    }
+
+    /// 分组 join 的聚合：登记（同一个导航、同样的 where 共用一个分组 join，同样的聚合共用一列），写出对它的引用
+    fn groupAgg(p: *Planner, op: orm.AggOp, s: orm.Sub, arg: ?*const Expr, filter: []const Expr) Error!void {
+        const oi = try p.findScope(s.outer_scope);
+        if (oi >= p.top_scopes) return p.fail(.{"groupJoin is only supported on the query's own tables, not inside a subquery"});
+        const outer_alias = try p.pathAlias(oi, s.outer_path);
+        const rel = try p.relation(try p.tableAt(oi, s.outer_path), s.relation);
+        if (rel.kind != .many) return p.fail(.{ "'", s.relation, "' is a to-one relation; groupJoin needs a to-many navigation" });
+        if (rel.owner.key.len > group_keys.len or rel.from.len > group_keys.len) return p.fail(.{"groupJoin: at most 4 key columns"});
+        const g: u16 = for (p.group_joins.items, 0..) |gj, i| {
+            if (gj.scope == oi and gj.outer_alias == outer_alias and std.mem.eql(u8, gj.sub.relation, s.relation) and deepEql(orm.Sub, gj.sub, s)) break @intCast(i);
+        } else blk: {
+            try p.group_joins.append(p.gpa, .{ .scope = oi, .outer_alias = outer_alias, .sub = s, .rel = rel, .alias = try p.newAlias() });
+            break :blk @intCast(p.group_joins.items.len - 1);
+        };
+        const k: u16 = for (p.group_aggs.items) |a| {
+            if (a.join == g and a.op == op and deepEql(?*const Expr, a.arg, arg) and deepEql([]const Expr, a.filter, filter)) break a.index;
+        } else blk: {
+            var n: u16 = 0;
+            for (p.group_aggs.items) |a| n += @intFromBool(a.join == g);
+            if (n == group_aggs.len) return p.fail(.{"groupJoin: at most 16 aggregates on one navigation"});
+            try p.group_aggs.append(p.gpa, .{ .join = g, .index = n, .op = op, .arg = arg, .filter = filter });
+            break :blk n;
+        };
+        const a = p.group_joins.items[g].alias;
+        // 没有子项时 LEFT JOIN 得到 NULL：个数要是 0
+        const counting = op == .count or op == .count_distinct;
+        if (counting) try p.text("COALESCE(");
+        try p.qualified(a, group_aggs[k]);
+        if (counting) try p.text(", 0)");
+    }
+
+    /// 挂在作用域 si 上的分组 join：`LEFT JOIN (SELECT 父键 AS g0, 聚合 AS a0… FROM 子表 … WHERE … GROUP BY 父键) 别名 ON 别名.g0 = 外层.列`
+    fn groupJoins(p: *Planner, si: u16) Error!void {
+        var g: u16 = 0;
+        while (g < p.group_joins.items.len) : (g += 1) {
+            const gj = p.group_joins.items[g];
+            if (gj.scope != si) continue;
+            const rel = gj.rel;
+            const via: ?*const Rel = if (rel.via() != .none) rel else null;
+            const inner = try p.addScope(gj.sub.scope, rel.target, via);
+            const sc = p.scopes.items[inner];
+            // 先只登记一遍（里面的多对一 JOIN、子查询），再写（同 sub）
+            p.emit = false;
+            for (p.group_aggs.items) |a| if (a.join == g) {
+                if (a.arg) |x| try p.expr(x.*);
+                for (a.filter) |x| try p.andItem(x);
+            };
+            for (gj.sub.cond) |x| try p.andItem(x);
+            p.emit = true;
+            p.next_sub = inner + 1;
+            const key = parentKey(rel, sc);
+            try p.text(" LEFT JOIN (SELECT ");
+            for (key.inner, 0..) |c, i| {
+                if (i > 0) try p.text(", ");
+                try p.qualified(key.alias, c);
+                try p.texts(.{ " AS ", group_keys[i] });
+            }
+            for (p.group_aggs.items) |a| if (a.join == g) {
+                try p.text(", ");
+                try p.aggCall(a.op, a.arg);
+                if (a.filter.len > 0) {
+                    try p.text(" FILTER (WHERE ");
+                    try p.list(a.filter, " AND ", .any);
+                    try p.text(")");
+                }
+                try p.texts(.{ " AS ", group_aggs[a.index] });
+            };
+            try p.text(" FROM ");
+            try p.tableRef(inner);
+            try p.implicitJoins(inner);
+            var first = !(try p.filterItems(rel.target, sc.alias, " WHERE ", rel.filters.both(gj.sub.filters)));
+            if (rel.where) |w| if (rel.via() != .owner) {
+                try p.text(if (first) " WHERE " else " AND ");
+                first = false;
+                try p.selfCond(rel.target, sc.alias, w);
+            };
+            for (gj.sub.cond) |x| {
+                try p.text(if (first) " WHERE " else " AND ");
+                first = false;
+                try p.andItem(x);
+            }
+            for (key.inner, 0..) |c, i| {
+                try p.text(if (i == 0) " GROUP BY " else ", ");
+                try p.qualified(key.alias, c);
+            }
+            try p.text(") ");
+            try p.alias(gj.alias);
+            try p.text(" ON ");
+            for (key.outer, 0..) |c, i| {
+                if (i > 0) try p.text(" AND ");
+                try p.qualified(gj.alias, group_keys[i]);
+                try p.text(" = ");
+                try p.qualified(gj.outer_alias, c);
+            }
+            p.depth -= 1;
+        }
     }
 
     /// 实体声明的过滤条件，每项前面写 prefix：`别名.软删除列 IS NULL`、`别名.租户列 = $上下文`
     fn filterConds(p: *Planner, t: *const Table, a: u16, prefix: []const u8) Error!void {
+        _ = try p.filterItems(t, a, prefix, .{});
+    }
+
+    /// 同 filterConds，另外关掉 mask 里关掉的（关系、导航、join 上的开关）
+    fn filterCondsWith(p: *Planner, t: *const Table, a: u16, prefix: []const u8, mask: orm.Filters) Error!void {
+        _ = try p.filterItems(t, a, prefix, mask);
+    }
+
+    /// 过滤条件逐项写：第一项前面写 first，之后写 " AND "（first 是 " AND " 时就是每项都写）；返回写了没有
+    fn filterItems(p: *Planner, t: *const Table, a: u16, first: []const u8, mask: orm.Filters) Error!bool {
+        const saved = p.filters;
+        p.filters = p.filters.both(mask);
+        defer p.filters = saved;
+        var n: u8 = 0;
         if (p.filters.soft_delete) if (t.soft_delete) |sd| {
-            try p.text(prefix);
+            try p.text(if (n == 0) first else " AND ");
+            n += 1;
             try p.notDeleted(a, sd);
         };
         if (p.filters.tenant) if (t.tenant) |f| {
-            try p.text(prefix);
+            try p.text(if (n == 0) first else " AND ");
+            n += 1;
             try p.tenantIs(a, f);
         };
         if (p.scopeCond(t)) |e| {
-            try p.text(prefix);
+            try p.text(if (n == 0) first else " AND ");
+            n += 1;
             try p.selfCond(t, a, e);
         }
+        return n > 0;
     }
 
-    /// 实体的数据权限条件（按语句种类），关掉了或没有是 null
+    /// 实体的数据权限条件（按语句种类），关掉了、默认关着没打开或没有是 null
     fn scopeCond(p: *Planner, t: *const Table) ?Expr {
         if (!p.filters.data_scope) return null;
         const ds = t.data_scope orelse return null;
+        if (ds.opt_in and !p.filters.forced.data_scope) return null;
         return switch (p.kind) {
             .select => ds.select,
             .update => ds.update,
@@ -736,8 +992,16 @@ const Planner = struct {
         try p.andItem(e);
     }
 
-    /// 根表的过滤条件：顶层 AND 的项，标成 filter（不算作 update / delete 的条件）
+    /// 根表的过滤条件：顶层 AND 的项，标成 filter（不算作 update / delete 的条件）。
+    /// mask 是这张表上另外关掉的（第二条查询里关系上的开关、cross join 的表上的开关）
     fn rootFilters(p: *Planner, t: *const Table, a: u16, out: *List(Template.Part)) Error!void {
+        return p.rootFiltersWith(t, a, out, .{});
+    }
+
+    fn rootFiltersWith(p: *Planner, t: *const Table, a: u16, out: *List(Template.Part), mask: orm.Filters) Error!void {
+        const saved = p.filters;
+        p.filters = p.filters.both(mask);
+        defer p.filters = saved;
         if (p.filters.soft_delete) if (t.soft_delete) |sd| {
             const s = p.mark();
             try p.notDeleted(a, sd);
@@ -783,20 +1047,28 @@ const Planner = struct {
         }
     }
 
-    /// `表 别名`，多对多的元素再加 `INNER JOIN 中间表 ON 中间表.through_to = 元素.to`
+    /// `表 别名`。导航的元素（第二条查询、分组 join 的表）再 JOIN 取父键的表：
+    /// 多对多是 `INNER JOIN 中间表 ON 中间表.through_to = 元素.to`，任意条件 / 直达关系是 `INNER JOIN 本表 ON 关系的条件`
     inline fn tableRef(p: *Planner, si: u16) Error!void {
         const s = p.scopes.items[si];
         try p.texts(.{ s.table.name, " " });
         try p.alias(s.alias);
-        if (s.via) |rel| {
-            try p.texts(.{ " INNER JOIN ", rel.through.?.name, " " });
-            try p.alias(s.via_alias);
-            try p.text(" ON ");
-            try p.qualified(s.via_alias, rel.through_to);
-            try p.text(" = ");
-            try p.qualified(s.alias, rel.to);
-            try p.filterConds(rel.through.?, s.via_alias, " AND ");
-        }
+        if (s.via) |rel| switch (rel.via()) {
+            .through => {
+                try p.texts(.{ " INNER JOIN ", rel.through.?.name, " " });
+                try p.alias(s.via_alias);
+                try p.text(" ON ");
+                try p.pairs(s.via_alias, rel.through_to, s.alias, rel.to);
+                try p.filterConds(rel.through.?, s.via_alias, " AND ");
+            },
+            .owner => {
+                try p.texts(.{ " INNER JOIN ", rel.owner.name, " " });
+                try p.alias(s.via_alias);
+                try p.text(" ON ");
+                try p.relCond(rel, s.alias, s.via_alias);
+            },
+            .none => {},
+        };
     }
 
     // ── 表达式 ──
@@ -806,11 +1078,15 @@ const Planner = struct {
             const t = p.self_table orelse return p.fail(.{"a column of the entity's own scope is only allowed in data_scope"});
             return p.qualified(p.self_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
         }
+        if (std.mem.eql(u8, r.scope, orm.owner_scope)) {
+            const t = p.owner_table orelse return p.fail(.{"a column of the relation's owner is only allowed in relation conditions"});
+            return p.qualified(p.owner_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
+        }
         const si = try p.findScope(r.scope);
         const s = p.scopes.items[si];
         if (std.mem.eql(u8, r.path, orm.through_path)) {
-            const rel = s.via orelse return p.fail(.{ "scope '", r.scope, "' is not the element of a many-to-many relation" });
-            const t = rel.through.?;
+            const rel = s.via orelse return p.fail(.{ "scope '", r.scope, "' is not the element of a many-to-many or condition relation" });
+            const t = if (rel.via() == .through) rel.through.? else rel.owner;
             return p.qualified(s.via_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
         }
         const t = try p.tableAt(si, r.path);
@@ -880,6 +1156,23 @@ const Planner = struct {
             .sub_agg => |x| {
                 try p.text("(");
                 try p.sub(x.sub.*, .{ .agg = .{ .op = x.op, .arg = x.arg } });
+                try p.text(")");
+            },
+            .sub_pick => |x| {
+                try p.text("(");
+                try p.sub(x.sub.*, .{ .pick = .{ .arg = x.arg, .order = x.order, .index = x.index } });
+                try p.text(")");
+            },
+            .group_agg => |x| try p.groupAgg(x.op, x.sub.*, x.arg, x.filter),
+            .in_sub => |x| {
+                try p.expr(x.e.*);
+                try p.text(if (x.negated) " NOT IN (" else " IN (");
+                try p.nested(x.q);
+                try p.text(")");
+            },
+            .scalar_sub => |q| {
+                try p.text("(");
+                try p.nested(q);
                 try p.text(")");
             },
             .arith => |x| {
@@ -1003,21 +1296,34 @@ const Planner = struct {
         if (e == .any) try p.around(e, "(", ")") else try p.expr(e);
     }
 
-    const SubSelect = union(enum) { one, count, agg: struct { op: orm.AggOp, arg: *const Expr } };
+    const SubSelect = union(enum) {
+        one,
+        count,
+        agg: struct { op: orm.AggOp, arg: *const Expr },
+        pick: struct { arg: *const Expr, order: []const orm.Order, index: *const Expr },
+    };
 
-    /// 相关子查询：一对多是 元素.to = 外层.from；多对多 JOIN 中间表，中间表.through_from = 外层.from
+    /// 相关子查询：一对多是 元素.to = 外层.from；多对多 JOIN 中间表，中间表.through_from = 外层.from；
+    /// 任意条件 / 直达关系写关系的条件
     fn sub(p: *Planner, s: orm.Sub, select: SubSelect) Error!void {
         const oi = try p.findScope(s.outer_scope);
         const outer_alias = try p.pathAlias(oi, s.outer_path);
         const rel = try p.relation(try p.tableAt(oi, s.outer_path), s.relation);
         if (rel.kind != .many) return p.fail(.{ "'", s.relation, "' is a to-one relation; compare its columns directly" });
-        const si, const fresh = try p.openSub(s.scope, rel.target, if (rel.through != null) rel else null);
+        const si, const fresh = try p.openSub(s.scope, rel.target, if (rel.via() == .through) rel else null);
         const sc = p.scopes.items[si];
         // 子查询的 JOIN 要写在它的 WHERE 前面：第一次写它时先把它里面走一遍只登记（别名、JOIN、更里层的子查询），再写。
         // 只有子查询里的东西走两遍；登记的顺序和写的顺序一致，写的时候按顺序取回更里层的作用域。
         if (fresh and p.emit) {
             p.emit = false;
-            if (select == .agg) try p.expr(select.agg.arg.*);
+            switch (select) {
+                .agg => |a| try p.expr(a.arg.*),
+                .pick => |a| {
+                    try p.expr(a.arg.*);
+                    for (a.order) |o| try p.expr(o.e);
+                },
+                else => {},
+            }
             for (s.cond) |x| try p.andItem(x);
             p.emit = true;
             p.next_sub = si + 1;
@@ -1029,21 +1335,65 @@ const Planner = struct {
                 try p.text("SELECT ");
                 try p.aggCall(a.op, a.arg);
             },
+            .pick => |a| {
+                try p.text("SELECT ");
+                try p.expr(a.arg.*);
+            },
         }
         // 条件里用到的多对一 JOIN 上面登记过了，这里能先写出来
         try p.text(" FROM ");
         try p.tableRef(si);
         try p.implicitJoins(si);
         try p.text(" WHERE ");
-        if (sc.via != null) try p.qualified(sc.via_alias, rel.through_from) else try p.qualified(sc.alias, rel.to);
-        try p.text(" = ");
-        try p.qualified(outer_alias, rel.from);
-        try p.filterConds(rel.target, sc.alias, " AND ");
+        if (sc.via != null) {
+            try p.pairs(sc.via_alias, rel.through_from, outer_alias, rel.from);
+            if (rel.where) |w| {
+                try p.text(" AND ");
+                try p.selfCond(rel.target, sc.alias, w);
+            }
+        } else try p.relCond(rel, sc.alias, outer_alias);
+        try p.filterCondsWith(rel.target, sc.alias, " AND ", rel.filters.both(s.filters));
         for (s.cond) |x| {
             try p.text(" AND ");
             try p.andItem(x);
         }
+        if (select == .pick) {
+            for (select.pick.order, 0..) |o, i| {
+                try p.text(if (i == 0) " ORDER BY " else ", ");
+                try p.order(o);
+            }
+            try p.text(" LIMIT 1 OFFSET ");
+            try p.expr(select.pick.index.*);
+        }
         p.depth -= 1;
+    }
+
+    /// 不关联外层的子查询（in(子查询)、标量子查询）：另一个规划器从 t0 起编别名规划它，片段接在这里。
+    /// 参数序号是整条语句共用的（前端降 IR 时就排好了），上下文参数共用一个列表。
+    /// 过滤条件的开关是子查询自己的和外层的合起来（外层关掉的子查询里也关）
+    fn nested(p: *Planner, q: *const orm.SelectSpec) Error!void {
+        if (!p.emit) return;
+        if (q.columns == null or q.columns.?.len != 1) return p.fail(.{"a subquery must select exactly one column"});
+        var n: Planner = .{ .gpa = p.gpa, .d = p.d, .filters = q.filters.both(p.filters), .ctx_base = p.ctx_base, .diag = p.diag, .ctx = p.ctx, .kind = .select };
+        defer {
+            n.ctx = .{};
+            n.deinit();
+        }
+        const t = try selectTemplate(&n, q);
+        p.ctx = n.ctx;
+        p.expands = p.expands or n.expands;
+        var first = true;
+        for (t.parts) |pt| {
+            if (pt.when != null or pt.unless != null or pt.choice or pt.sort != null or pt.repeat) return p.fail(.{"a subquery cannot have optional conditions or dynamic sorting"});
+            if (pt.where) {
+                try p.text(if (first) " WHERE " else " AND ");
+                first = false;
+            }
+            for (t.segs[pt.start..pt.end]) |s| switch (s) {
+                .text => |x| try p.text(x),
+                .param => |i| try p.param(i),
+            };
+        }
     }
 
     // ── 语句 ──
@@ -1105,9 +1455,14 @@ const Planner = struct {
         try parts.append(gpa, p.part(start));
         for (spec.joins, out.ons.items, 1..) |j, on, si| {
             start = p.mark();
-            try p.texts(.{ if (j.kind == .inner) " INNER JOIN " else " LEFT JOIN ", j.table.name, " " });
+            try p.texts(.{ switch (j.kind) {
+                .inner => " INNER JOIN ",
+                .left => " LEFT JOIN ",
+                .right => " RIGHT JOIN ",
+                .cross => " CROSS JOIN ",
+            }, j.table.name, " " });
             try p.alias(p.scopes.items[si].alias);
-            try p.text(" ON ");
+            if (j.kind != .cross) try p.text(" ON ");
             try parts.append(gpa, p.part(start));
             try parts.append(gpa, .{ .start = on.start, .end = on.end });
             start = p.mark();
@@ -1134,7 +1489,10 @@ const Planner = struct {
 
 fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!void {
     const gpa = p.gpa;
-    // 显式 join 的 ON：自己和后面的表的隐式 join 排在这个 ON 后面，ON 里用不了
+    // 显式 join 的 ON：自己和后面的表的隐式 join 排在这个 ON 后面，ON 里用不了。
+    // right join：根表的过滤条件移进第一个 right join 的 ON（留在 WHERE 会把只有右表的行滤掉）；
+    // cross join 没有 ON，它的过滤条件在 WHERE
+    var root_moved = false;
     for (spec.joins, 1..) |j, si| {
         const before = p.joins.items.len;
         const start = p.mark();
@@ -1145,7 +1503,11 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         for (p.joins.items[before..]) |nj| if (nj.scope >= si) return p.fail(.{
             "the ON condition of join '", j.scope, "' navigates from '", p.scopes.items[nj.scope].key, "', which is not joined yet; compare foreign keys instead",
         });
-        try p.filterConds(j.table, p.scopes.items[si].alias, " AND ");
+        if (j.kind != .cross) try p.filterCondsWith(j.table, p.scopes.items[si].alias, " AND ", j.filters);
+        if (j.kind == .right and !root_moved) {
+            root_moved = true;
+            try p.filterConds(spec.table, p.scopes.items[0].alias, " AND ");
+        }
         try out.ons.append(gpa, p.range(start));
     }
 
@@ -1201,7 +1563,18 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try p.andItem(if (w == .optional) w.optional.e.* else w);
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
-    try p.rootFilters(spec.table, p.scopes.items[0].alias, &out.where);
+    if (!root_moved) {
+        // 第二条查询的根表是导航的元素：关系上关掉的过滤条件不加，关系的固定条件加上（任意条件的关系在 JOIN 本表的 ON 里）
+        const root = p.scopes.items[0];
+        const mask: orm.Filters = if (root.via) |rel| rel.filters else .{};
+        try p.rootFiltersWith(spec.table, root.alias, &out.where, mask);
+        if (root.via) |rel| if (rel.where) |w| if (rel.via() != .owner) {
+            const s = p.mark();
+            try p.selfCond(rel.target, root.alias, w);
+            try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .filter = true });
+        };
+    }
+    for (spec.joins, 1..) |j, si| if (j.kind == .cross) try p.rootFiltersWith(j.table, p.scopes.items[si].alias, &out.where, j.filters);
     if (spec.tree) |t| {
         const s = p.mark();
         const key = try column(p, spec.table, t.key);
@@ -1584,6 +1957,35 @@ fn hasWindow(e: Expr) bool {
         .optional => |x| hasWindow(x.e.*),
         else => false,
     };
+}
+
+/// IR 的结构相等（groupJoin 合并同一个导航、同样的聚合）：切片逐项、指针比指向的值；元数据（表、关系）比地址
+fn deepEql(comptime T: type, a: T, b: T) bool {
+    switch (@typeInfo(T)) {
+        .@"struct" => |s| {
+            inline for (s.field_names, s.field_types) |n, F| if (!deepEql(F, @field(a, n), @field(b, n))) return false;
+            return true;
+        },
+        .@"union" => {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            switch (a) {
+                inline else => |x, tag| return deepEql(@TypeOf(x), x, @field(b, @tagName(tag))),
+            }
+        },
+        .optional => |o| {
+            if (a == null or b == null) return a == null and b == null;
+            return deepEql(o.child, a.?, b.?);
+        },
+        .pointer => |p| switch (p.size) {
+            .slice => {
+                if (a.len != b.len) return false;
+                for (a, b) |x, y| if (!deepEql(p.child, x, y)) return false;
+                return true;
+            },
+            else => return if (p.child == Table or p.child == Rel) a == b else deepEql(p.child, a.*, b.*),
+        },
+        else => return a == b,
+    }
 }
 
 fn noWindow(p: *Planner, items: []const Expr, where: []const u8) Error!void {

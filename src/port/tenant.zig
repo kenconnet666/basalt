@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts `packages/test/test/sqlite.tenant.test.ts`（提交 817d60b）：租户条件的 SQL 文字。
-//! right / cross join 在 P3，按租户换 schema（inSchema）在 P8。
+//! 按租户换 schema（inSchema）在 P8。
 //! 和原版的不同：当前租户来自执行器的上下文（`db.with(.{ .tenant_id = 7 })`，用户定），不是拦截器里的函数；
 //! 这边按 PG 渲染，参数是 $n（租户每出现一次一个参数，和原版一样）；结果列的别名不加引号（PG 在 AS 后面允许保留字）。
 
@@ -27,6 +27,17 @@ test "显式 join 的表的租户条件放进 ON，根表的仍在 WHERE" {
     const o = refs.tenant_order.as("o");
     try fixture.expectSql(chain.from(Customer).leftJoin(o, .{o.customer_id.eq(c.id)}).select(struct { name: []const u8, order: ?i64 }, .{ .name = c.name, .order = o.id }), t7,
         "SELECT t0.name AS name, t1.id AS order FROM t_customer t0 LEFT JOIN t_order t1 ON t1.customer_id = t0.id AND t1.tenant_id = $1 WHERE t0.tenant_id = $2", &.{ .{ .int = 7 }, .{ .int = 7 } });
+}
+
+// sqlite.tenant.test.ts:63 moves the tenant conditions of earlier tables into the ON of a right join
+test "right join 之前的表的租户条件移进它的 ON；cross join 的在 WHERE" {
+    // 主表的租户条件若留在 WHERE，只有右表的行（主表一侧为 NULL）就被过滤掉了
+    const o = refs.tenant_order;
+    const cu = refs.tenant_customer.as("c");
+    try fixture.expectSql(chain.from(Order).rightJoin(cu, .{cu.id.eq(o.customer_id)}).select(struct { order: ?i64, name: []const u8 }, .{ .order = o.id, .name = cu.name }), t7,
+        "SELECT t0.id AS order, t1.name AS name FROM t_order t0 RIGHT JOIN t_customer t1 ON t1.id = t0.customer_id AND t1.tenant_id = $1 AND t0.tenant_id = $2", &.{ .{ .int = 7 }, .{ .int = 7 } });
+    try fixture.expectSql(chain.from(Order).crossJoin(cu).select(struct { order: i64, name: []const u8 }, .{ .order = o.id, .name = cu.name }), t7,
+        "SELECT t0.id AS order, t1.name AS name FROM t_order t0 CROSS JOIN t_customer t1 WHERE t0.tenant_id = $1 AND t1.tenant_id = $2", &.{ .{ .int = 7 }, .{ .int = 7 } });
 }
 
 // sqlite.tenant.test.ts:106 evaluates the tenant per statement and fills it on insert

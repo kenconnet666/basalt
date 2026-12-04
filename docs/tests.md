@@ -17,14 +17,14 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | 不适合 | 118 | 理由见第 4 节：别的方言 67、缓存 20、afterCommit 5、分库分表 7、Standard Schema 7、TS 特有 7、其他 5 |
 | 这边新增 | 开始时单元 56 + 探针 75 + 报错用例 54，随每批增加 | basalt 自己的测试：补全探针、编译报错、两库 PREPARE、HTTP、强类型 JSON 等（第 5 节） |
 
-要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」。做到哪一批时发现用例要的功能属于后面的批，就把它挪过去（P1 挪出了 4 个）：
+要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」。做到哪一批时发现用例要的功能属于后面的批，就把它挪过去（P1 挪出了 4 个；P3 挪出 1 个：oneOfMany「不能保存」跟聚合保存去 P4）：
 
 | 批 | 主题 | 用例 | 已移植 | 这一批要做的新功能 |
 |---|---|---|---|---|
 | P1 | 测试夹具 + 已有功能的用例 | 74 | 74 | 移植 fixture（实体、种子数据）；列类型的编解码（时间、小数、JSON、枚举、布尔的软删除）；LIKE 参数转义；写入的 `all()`；录语句的执行器。做的时候顺带加了：`merge(.{})`、select 里归成一组的对象、时间列（比较 / 区间 / max）、`in(切片)`、树的 `.self = true`、data_scope 某种语句给空、`db_defaults`、和可空值比较的编译报错 |
 | P2 | 查询补全 | 42 | 42 | 根查询聚合、distinct / distinctOn、countDistinct、CASE、matches / ILIKE、NULL 安全相等、dateTrunc、joining、lag / lead / firstValue…、ROLLUP / CUBE、NOWAIT / SKIP LOCKED、firstOrThrow / single、explain、toTree、include、视图、原生 SQL 片段、函数库（字符串 / 数学 / 日期 / cast / greatest）、Pg.* 函数、whereKey(s) |
-| P3 | 关系、连接、子查询、拦截器开关 | 42 | 0 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
-| P4 | 写入 | 40 | 0 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
+| P3 | 关系、连接、子查询、拦截器开关 | 41 | 41 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
+| P4 | 写入 | 41 | 0 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
 | P5 | 列类型 | 44 | 0 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
 | P6 | 运行时 | 28 | 0 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 0 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
@@ -79,7 +79,38 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 - **视图**是「声明的结果类型 + 返回映射的函数」，include 是声明的结果类型：不做自动推出结果类型的写法（ZLS 补全不了）。
 - **原生 SQL 片段** `chain.sql(T, "…{}…", .{…})` 也当「自己写的函数」；PG 专属的写法放在 `chain.pg` 下（现在是 jsonb 的键）。
 
-## 3. 状态
+### P3 里新定的写法（自己定的）
+
+- **关系的种类都是 `orm.Relation`**，写在实体的 `relations` 里，不加新的声明方式：
+  - 复合外键：from / to 写元组，`orm.many(Note, .{ .tenant_id, .id }, .{ .tenant_id, .member_id })`；
+  - 任意条件：`orm.manyOn(Post, .{ refs.post_self.user_id.eq(refs.user_owner.id), … })` / `orm.oneOn(…)`。
+    `xxx_self` 是目标表、`xxx_owner` 是声明关系的表（refgen 给每个实体都生成这两个引用），常量变成 SQL 字面量（同 data_scope）；
+  - 直达关系：`orm.pathMany(Post, .{ .users, .posts })`，每经过一张中间表套一层 EXISTS（经几条路到同一行只算一次）；
+    `orm.pathOne(Company, .{ .user, .company })` 生成的引用就是一段段的多对一路径，和手写的导航共用 JOIN。
+    叫 `pathMany` 不叫原版的 `path`：orm.zig 里叫 path 的参数很多，Zig 不许参数和声明同名；
+  - 对多里取一条：`orm.oneOfMany(Post, .posts, .{ .order = .{…}, .where = .{…} })`，规划成带 ROW_NUMBER() 的派生表 LEFT JOIN，
+    排序相同时按主键定下一条；
+  - 选项：`.with(.{ .where = .{…}, .required = true, .without = .{.soft_delete} })`（required 是 INNER JOIN、导航的列不可空）。
+  定义写错（列、导航名、直达关系的终点和种类、复合键的列数、多对多缺主键）都是编译错误。
+- **第二条查询的父键**：普通的关系是 from 列；任意条件 / 直达关系 JOIN 声明关系的表，按它的主键取；复合键用
+  `(a, b) IN (SELECT * FROM UNNEST(CAST($1 AS t1[]), …))`。父键是 NULL、空串、全空白的不去查，字符串的键按内容比。
+- **可空的嵌套对象看目标表的主键**（以前看外键）：外键有值、但目标被软删除或被关系条件滤掉时，对象是 null。
+- **第 i 条**：原版 `u.posts.orderBy(…).at(i).title` 写成列上的 `up.title.nth(u.posts().orderBy(…), i)`，是标量子查询（LIMIT 1 OFFSET i）。
+  试过导航上的 `at(i, 列)`：结果的类别取决于 anytype 参数，ZLS 推不出（实测补全不对）；「at(i) 之后再点列」要生成镜像的引用类型，也补全不出。
+- **groupJoin** 之后是 `count()` / `countWhere(.{…})`（FILTER）/ `countDistinct` / `sum` / `avg` / `max` / `min` / `joining`（顺序是导航上的 orderBy）；
+  同一个导航、同样的 where（IR 结构相等）的聚合合成一个分组 join；只能挂在查询自己的表上，写在关联子查询里是编译错误。
+- **子查询**：只选一列的查询本身就是操作数，`u.id.in(q)`、`p.amount.gt(avg_q)`、select 里的一列都行。另一个规划器从 t0 起规划它，
+  不关联外层；它的过滤条件开关和外层的合起来。分过页的查询（`limit()` / `offset()` 的返回类型记下了）才写 LIMIT / OFFSET。
+- **right / cross join**：right join 之前的表都可能是 NULL（编译期检查字段可空），根表的过滤条件移进第一个 right join 的 ON；
+  cross join 没有 ON，它的过滤条件在 WHERE。
+- **整行**：结果类型的字段是实体、映射给表的引用（`.post = jp`），列名 `post__列`；可空时看主键是不是 NULL。原版没写 select 时
+  按实体名分组，这边的结果类型都是声明的。
+- **过滤条件的开关**：`withoutAll()`（租户受保护，要关得单独 `without(.tenant)`）、`use(.x)`（另一层关了也开、默认关着的也加，
+  `orm.Filters.forced`）、执行器上的 `db.use(.x)`、导航上的 `.without(.x)`、join 上的 `.joinWithout(.x)`；
+  data_scope 写 `.opt_in = true` 是默认关着（原版 `enabled: false` 的拦截器）。
+- **按键填充**：`q.fillMany(q 里的键, 主查询里的值)` / `fillOne`，字段声明成 `[]const q 的行` / `?q 的行`；q 里的 toList 照常，
+  q 带 limit 是编译错误。查询不绑定库，原版「查询来自另一个库」不适用。
+- **inCsv**：`列.inCsv(文本列或值)`（PG 的 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），任意条件的关系里用。## 3. 状态
 
 | 标记 | 意思 |
 |---|---|
@@ -108,8 +139,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 类 | 现在 | 随移植增加的 |
 |---|---|---|
-| 补全探针（`src/completion.zig`） | 100 | 每个新的公开写法一条（用户定优先补全） |
-| 编译报错（`src/compile_errors.zig`） | 62（其中 6 个是移植的） | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
+| 补全探针（`src/completion.zig`） | 114 | 每个新的公开写法一条（用户定优先补全） |
+| 编译报错（`src/compile_errors.zig`） | 78（其中 15 个是移植的） | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
 | 两库 PREPARE（`zig build test-sql`） | PG 80 / MySQL 68 句 | 移植的用例在 PG 上真的执行，不再另记 |
 | 编译期和运行期规划一致 | 1 | 动态查询用到的新写法各加一句 |
 | HTTP、强类型 JSON、动态查询的解析 | 3 + 10 + 2 | — |
@@ -169,12 +200,12 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 1105 | extension column types | compares and filters with the extension types | P5 | 📐 |  |
 | 1161 | extension column types | does exact arithmetic and aggregates on Decimal and bigint | P5 | 📐 |  |
 | 1206 | extension column types | adds days and diffs dates on @internationalized/date columns | P5 | 📐 |  |
-| 1240 | many-to-many and composite relations | relations on any condition: manyOn / oneOn (official navigate/dotcolumn, many2many2) | P3 | 📐 |  |
-| 1266 | many-to-many and composite relations | path relations: a de-duplicated bridge over several navigations | P3 | 📐 |  |
+| 1240 | many-to-many and composite relations | relations on any condition: manyOn / oneOn (official navigate/dotcolumn, many2many2) | P3 | ✅ | relations.zig（原版 select 里的 any() 改成 where 里断言） |
+| 1266 | many-to-many and composite relations | path relations: a de-duplicated bridge over several navigations | P3 | ✅ | relations.zig |
 | 1302 | many-to-many and composite relations | filters and counts through the junction table | P1 | ✅ | relations.zig |
 | 1329 | many-to-many and composite relations | builds object trees through the junction table, with per-parent limits | P1 | ✅ | relations.zig |
 | 1347 | many-to-many and composite relations | works from the other side too | P1 | ✅ | relations.zig |
-| 1364 | many-to-many and composite relations | matches composite foreign keys on every column | P3 | 📐 |  |
+| 1364 | many-to-many and composite relations | matches composite foreign keys on every column | P3 | ✅ | relations.zig |
 | 1434 | save, returnEntity, batch updates and write hooks | saves a new parent together with its children | P4 | 📐 |  |
 | 1460 | save, returnEntity, batch updates and write hooks | updates only the given columns of an existing parent and deletes removed children | P4 | 📐 |  |
 | 1500 | save, returnEntity, batch updates and write hooks | refuses to guess what to do with removed children and unknown navigations | P4 | 📐 |  |
@@ -223,11 +254,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3016 | column rules | ignores the version when asked and guards deletes by version (official VersionTest) | P4 | 📐 |  |
 | 3055 | column rules | never updates insert-only columns | P4 | 📐 |  |
 | 3075 | column rules | encrypts transparently, including in equality conditions | P5 | 📐 |  |
-| 3092 | subqueries, derived tables, unions and CTEs | groupJoin: aggregates over a grouped LEFT JOIN match the correlated subqueries | P3 | 📐 |  |
-| 3122 | subqueries, derived tables, unions and CTEs | implicit subqueries: all, at(i), countDistinct (official sub-query/README) | P3 | 📐 |  |
-| 3167 | subqueries, derived tables, unions and CTEs | oneOfMany: a to-many navigation picks one row and reads like a to-one | P3 | 📐 |  |
-| 3194 | subqueries, derived tables, unions and CTEs | uses a subquery in in(...) and as a scalar | P3 | 📐 |  |
-| 3241 | subqueries, derived tables, unions and CTEs | rejects subqueries that do not select exactly one column | P3 | 📐 |  |
+| 3092 | subqueries, derived tables, unions and CTEs | groupJoin: aggregates over a grouped LEFT JOIN match the correlated subqueries | P3 | ✅ | subqueries.zig（只数一部分是 groupJoin().countWhere） |
+| 3122 | subqueries, derived tables, unions and CTEs | implicit subqueries: all, at(i), countDistinct (official sub-query/README) | P3 | ✅ | subqueries.zig（at(i).列 写成 列.nth(导航, i)；导航上 limit 之后 count 是报错用例） |
+| 3167 | subqueries, derived tables, unions and CTEs | oneOfMany: a to-many navigation picks one row and reads like a to-one | P3 | ✅ | subqueries.zig |
+| 3194 | subqueries, derived tables, unions and CTEs | uses a subquery in in(...) and as a scalar | P3 | ✅ | subqueries.zig |
+| 3241 | subqueries, derived tables, unions and CTEs | rejects subqueries that do not select exactly one column | P3 | ✅ | compile_errors.zig（子查询不是只选一列） |
 | 3254 | subqueries, derived tables, unions and CTEs | filters on window results through a derived table (QUALIFY) | 后做 | 📐 |  |
 | 3294 | subqueries, derived tables, unions and CTEs | unions and unionAlls queries, aligning columns by name | 后做 | 📐 |  |
 | 3330 | subqueries, derived tables, unions and CTEs | rejects unions whose members differ in columns or carry ordering | 后做 | 📐 |  |
@@ -238,15 +269,15 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3488 | function library (official func/*) | math functions | P2 | ✅ | functions.zig |
 | 3514 | function library (official func/*) | date functions: parts, format, add, diff, now | P2 | ✅ | functions.zig |
 | 3566 | function library (official func/*) | greatest / least ignore NULL | P2 | ✅ | functions.zig |
-| 3580 | function library (official func/*) | joining: in groups, on navigations and on group joins | P2 | ✅ | functions.zig（groupJoin 上的 joining 在 P3） |
+| 3580 | function library (official func/*) | joining: in groups, on navigations and on group joins | P2 | ✅ | functions.zig |
 | 3610 | function library (official func/*) | json functions: element, text, length, has (official func/json) | P5 | 📐 |  |
 | 3643 | function library (official func/*) | window value functions: firstValue / lastValue / nthValue | P2 | ✅ | functions.zig |
 | 3677 | explicit joins | inner joins two tables and selects from both | P1 | ✅ | joins.zig |
 | 3697 | explicit joins | left joins and keeps rows without a match | P1 | ✅ | joins.zig |
-| 3709 | explicit joins | returns whole rows grouped by entity name when nothing is selected | P3 | 📐 |  |
-| 3723 | explicit joins | right joins: keeps every row of the new table, earlier tables become nullable | P3 | 📐 |  |
+| 3709 | explicit joins | returns whole rows grouped by entity name when nothing is selected | P3 | ✅ | joins.zig（声明结果类型 struct { user: User, post: ?Post }） |
+| 3723 | explicit joins | right joins: keeps every row of the new table, earlier tables become nullable | P3 | ✅ | joins.zig |
 | 3748 | explicit joins | joins a subquery as a derived table (official sub-query/join-sub-query) | 后做 | 📐 |  |
-| 3784 | explicit joins | cross joins: every pair, conditions in where | P3 | 📐 |  |
+| 3784 | explicit joins | cross joins: every pair, conditions in where | P3 | ✅ | joins.zig |
 | 3795 | explicit joins | joins three tables, filters on joined tables and pages | P1 | ✅ | joins.zig |
 | 3814 | explicit joins | uses navigations of a joined table | P1 | ✅ | joins.zig |
 | 3829 | explicit joins | groups and aggregates across joined tables | P1 | ✅ | joins.zig（根查询的 sum 在 P2） |
@@ -368,8 +399,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 35 | sqlite: fillMany / fillOne | 按键拼成数组或一行，嵌套的 toList 照常；一批键只查一次 | P3 | 📐 |  |
-| 75 | sqlite: fillMany / fillOne | 查询来自另一个库；include 里也能用；不能带 limit | P3 | 📐 |  |
+| 35 | sqlite: fillMany / fillOne | 按键拼成数组或一行，嵌套的 toList 照常；一批键只查一次 | P3 | ✅ | fill.zig |
+| 75 | sqlite: fillMany / fillOne | 查询来自另一个库；include 里也能用；不能带 limit | P3 | ✅ | compile_errors.zig（不能带 limit；查询不绑定库，「另一个库」不适用） |
 
 ### test/test/filter-by.test.ts
 
@@ -385,8 +416,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 10 | sqlite: groupJoin | 同一个导航上的几个聚合共用一个分组 join，结果与关联子查询一致 | P3 | 📐 |  |
-| 40 | sqlite: groupJoin | 导航的 where 进分组的语句；where、orderBy 里也能用 | P3 | 📐 |  |
+| 10 | sqlite: groupJoin | 同一个导航上的几个聚合共用一个分组 join，结果与关联子查询一致 | P3 | ✅ | group_join.zig |
+| 40 | sqlite: groupJoin | 导航的 where 进分组的语句；where、orderBy 里也能用 | P3 | ✅ | group_join.zig |
 
 ### test/test/guards.test.ts
 
@@ -402,10 +433,10 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 65 | sqlite: interceptor toggles | 全关时受保护的租户仍在；之后的 use 再打开；Db 级与语句级叠加 | P3 | 📐 |  |
-| 88 | sqlite: interceptor toggles | 默认关着的拦截器按需打开 | P3 | 📐 |  |
+| 65 | sqlite: interceptor toggles | 全关时受保护的租户仍在；之后的 use 再打开；Db 级与语句级叠加 | P3 | ✅ | toggles.zig |
+| 88 | sqlite: interceptor toggles | 默认关着的拦截器按需打开 | P3 | ✅ | toggles.zig（默认关着的是 opt_in 的 data_scope） |
 | 96 | sqlite: interceptor toggles | filter 拿到语句种类：只给改、删加的条件不进查询 | P1 | ✅ | toggles.zig |
-| 129 | sqlite: interceptor toggles | 只在一个导航、一张 join 的表上关 | P3 | 📐 |  |
+| 129 | sqlite: interceptor toggles | 只在一个导航、一张 join 的表上关 | P3 | ✅ | toggles.zig |
 | 152 | sqlite: interceptor toggles | 名字写错在编译期报出来 | P1 | ✅ | compile_errors.zig |
 
 ### test/test/json-functions.test.ts
@@ -464,22 +495,22 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 85 | sqlite: r.oneOfMany | 像一对一一样点列：最新的、最贵的，没有子项时为 null | P3 | 📐 |  |
-| 103 | sqlite: r.oneOfMany | where 在取之前过滤，不是把取到的那条再筛掉 | P3 | 📐 |  |
-| 113 | sqlite: r.oneOfMany | 能放进条件、排序，也能接着导航 | P3 | 📐 |  |
-| 142 | sqlite: r.oneOfMany | include 带出整行，一条语句，不把父行乘出好几倍 | P3 | 📐 |  |
-| 157 | sqlite: r.oneOfMany | 排序相同时按主键定下一条；已按主键排序时不重复写这一列 | P3 | 📐 |  |
-| 166 | sqlite: r.oneOfMany | 定义时就报出写错的导航 | P3 | 📐 |  |
-| 182 | sqlite: r.oneOfMany | 不能保存 | P3 | 📐 |  |
+| 85 | sqlite: r.oneOfMany | 像一对一一样点列：最新的、最贵的，没有子项时为 null | P3 | ✅ | one_of_many.zig |
+| 103 | sqlite: r.oneOfMany | where 在取之前过滤，不是把取到的那条再筛掉 | P3 | ✅ | one_of_many.zig |
+| 113 | sqlite: r.oneOfMany | 能放进条件、排序，也能接着导航 | P3 | ✅ | one_of_many.zig |
+| 142 | sqlite: r.oneOfMany | include 带出整行，一条语句，不把父行乘出好几倍 | P3 | ✅ | one_of_many.zig（整行是同名的可空嵌套对象） |
+| 157 | sqlite: r.oneOfMany | 排序相同时按主键定下一条；已按主键排序时不重复写这一列 | P3 | ✅ | one_of_many.zig |
+| 166 | sqlite: r.oneOfMany | 定义时就报出写错的导航 | P3 | ✅ | compile_errors.zig |
+| 182 | sqlite: r.oneOfMany | 不能保存 | P4 | 📐 |  |
 
 ### test/test/path.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 59 | sqlite: path relations | 一对多的直达关系：count、any、toList 与普通导航一样用 | P3 | 📐 |  |
-| 85 | sqlite: path relations | 经几条路径到达同一个目标只算一次 | P3 | 📐 |  |
-| 102 | sqlite: path relations | 多对一的直达关系等同于一段段访问导航，共用同样的 JOIN | P3 | 📐 |  |
-| 112 | sqlite: path relations | 定义时核对导航名、终点与种类 | P3 | 📐 |  |
+| 59 | sqlite: path relations | 一对多的直达关系：count、any、toList 与普通导航一样用 | P3 | ✅ | path.zig |
+| 85 | sqlite: path relations | 经几条路径到达同一个目标只算一次 | P3 | ✅ | path.zig |
+| 102 | sqlite: path relations | 多对一的直达关系等同于一段段访问导航，共用同样的 JOIN | P3 | ✅ | path.zig |
+| 112 | sqlite: path relations | 定义时核对导航名、终点与种类 | P3 | ✅ | compile_errors.zig（三条） |
 
 ### test/test/performance.test.ts
 
@@ -524,34 +555,34 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 24 | sqlite: relation filters | 一对多：count、any、toList 都只算满足条件的子项；之后的 where 叠加在上面 | P3 | 📐 |  |
-| 49 | sqlite: relation filters | 多对一：条件写进 JOIN 的 ON，不满足时导航为空（不把主表的行过滤掉） | P3 | 📐 |  |
+| 24 | sqlite: relation filters | 一对多：count、any、toList 都只算满足条件的子项；之后的 where 叠加在上面 | P3 | ✅ | relation_rules.zig |
+| 49 | sqlite: relation filters | 多对一：条件写进 JOIN 的 ON，不满足时导航为空（不把主表的行过滤掉） | P3 | ✅ | relation_rules.zig |
 
 ### test/test/relation-on.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 66 | sqlite: relations on any condition | 逗号分隔列：两边都能查、能数、能拼成对象树 | P3 | 📐 |  |
-| 91 | sqlite: relations on any condition | 路径左匹配：全部下级与上级 | P3 | 📐 |  |
+| 66 | sqlite: relations on any condition | 逗号分隔列：两边都能查、能数、能拼成对象树 | P3 | ✅ | relation_rules.zig（逗号分隔列用 inCsv） |
+| 91 | sqlite: relations on any condition | 路径左匹配：全部下级与上级 | P3 | ✅ | relation_rules.zig |
 
 ### test/test/relation-options.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 75 | sqlite: relation options | required：INNER JOIN，没有目标的行被过滤，列的类型不可空 | P3 | 📐 |  |
-| 89 | sqlite: relation options | 关系上的拦截器开关：已删除的机构也能显示 | P3 | 📐 |  |
-| 103 | sqlite: relation options | 关联键是空串、全空白的行不去查子项 | P3 | 📐 |  |
+| 75 | sqlite: relation options | required：INNER JOIN，没有目标的行被过滤，列的类型不可空 | P3 | ✅ | relation_rules.zig |
+| 89 | sqlite: relation options | 关系上的拦截器开关：已删除的机构也能显示 | P3 | ✅ | relation_rules.zig |
+| 103 | sqlite: relation options | 关联键是空串、全空白的行不去查子项 | P3 | ✅ | relation_rules.zig |
 
 ### test/test/relations.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
 | 10 | relations: SQL text | renders a many-to-many any() as a subquery that joins the junction table | P1 | ✅ | sql_text.zig |
-| 29 | relations: definition checks | rejects composite foreign keys whose column counts differ | P3 | 📐 |  |
-| 38 | relations: definition checks | rejects unknown columns in any position of a composite key | P3 | 📐 |  |
-| 49 | relations: definition checks | needs a primary key when many-to-many leaves from / to out | P3 | 📐 |  |
-| 69 | relations: definition checks | makes the target nullable when any column of a composite key is nullable | P3 | 📐 |  |
-| 81 | subqueries: SQL text | renders in(subquery), unions and CTEs in text order so bound parameters line up | P3 | 📐 |  |
+| 29 | relations: definition checks | rejects composite foreign keys whose column counts differ | P3 | ✅ | compile_errors.zig |
+| 38 | relations: definition checks | rejects unknown columns in any position of a composite key | P3 | ✅ | compile_errors.zig |
+| 49 | relations: definition checks | needs a primary key when many-to-many leaves from / to out | P3 | ✅ | compile_errors.zig |
+| 69 | relations: definition checks | makes the target nullable when any column of a composite key is nullable | P3 | ✅ | orm.zig（orm.relNullable） |
+| 81 | subqueries: SQL text | renders in(subquery), unions and CTEs in text order so bound parameters line up | P3 | ✅ | subqueries.zig（in(子查询)；union、CTE 后做） |
 
 ### test/test/replicas.test.ts
 
@@ -642,7 +673,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 |---|---|---|---|---|---|
 | 33 | sqlite: tenant() | filters the root, joins and subqueries with the current tenant | P1 | ✅ | tenant.zig |
 | 48 | sqlite: tenant() | puts the tenant condition of an explicitly joined table into its ON clause | P1 | ✅ | tenant.zig |
-| 63 | sqlite: tenant() | moves the tenant conditions of earlier tables into the ON of a right join | P3 | 📐 |  |
+| 63 | sqlite: tenant() | moves the tenant conditions of earlier tables into the ON of a right join | P3 | ✅ | tenant.zig |
 | 87 | sqlite: tenant() | inSchema puts every table (or the listed ones) under another schema | P8 | 📐 |  |
 | 106 | sqlite: tenant() | evaluates the tenant per statement and fills it on insert | P1 | ✅ | tenant.zig |
 | 124 | sqlite: tenant() | still refuses writes whose only condition is the tenant | P1 | ✅ | tenant.zig |

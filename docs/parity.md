@@ -21,19 +21,19 @@
 | 领域 | ✅ | 📐 | 🔧 | ➖ |
 |---|---|---|---|---|
 | 实体与列 | 10 | 5 | 0 | 1 |
-| 关系与导航 | 6 | 4 | 0 | 0 |
-| 条件 | 16 | 2 | 0 | 0 |
+| 关系与导航 | 12 | 0 | 0 | 0 |
+| 条件 | 18 | 1 | 0 | 0 |
 | 查询与结果 | 15 | 2 | 0 | 0 |
-| 投影与对象树 | 9 | 2 | 0 | 0 |
-| 分组、聚合、窗口 | 9 | 1 | 0 | 0 |
-| 连接、集合、子查询 | 1 | 5 | 0 | 0 |
+| 投影与对象树 | 10 | 1 | 0 | 0 |
+| 分组、聚合、窗口 | 10 | 0 | 0 | 0 |
+| 连接、集合、子查询 | 3 | 3 | 0 | 0 |
 | 写入 | 8 | 7 | 0 | 0 |
 | 拦截器与全局行为 | 8 | 1 | 0 | 0 |
 | 事务与运行时 | 3 | 5 | 0 | 1 |
 | 方言与驱动 | 4 | 2 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（140 项） | 91 | 42 | 0 | 7 |
+| 合计（143 项） | 103 | 33 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -73,10 +73,12 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 隐式子查询 | `u.posts.any(p => …)` / `none` / `count` / `sum` | `u.posts().any(.{…})` / `none` / `count()` / `sum(p.score)` / `max` … | ✅ | 导航上可以先 `where` |
 | 对象树 | `u.posts.toList(p => ({…}))` | `u.posts().where(…).orderBy(…).toList(.{…})` | ✅ | 第二条查询按父键 `= ANY($1)`（MySQL 展开成 `IN (?, ?, …)`） |
 | 多对多 | `r.manyToMany(…, { through })` | `orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id })` | ✅ | 写法和一对多一样（`u.roles().any(…)`、`count()`、`toList`），子查询和第二条查询都 JOIN 中间表 |
-| 复合外键 | `from` / `to` 写数组 | `.from = .{ .tenant_id, .id }` 元组 | 📐 | |
-| 必有的导航（INNER JOIN） | `{ required: true }` | 关系选项 `.required = true` | 📐 | 外键不可空时也可以自动用 INNER |
-| 导航上的固定条件 | `{ where: (p) => … }` | 关系选项 `.where = fn (p: anytype) …` | 📐 | |
-| 直达关系 | `r.path('Menu', ['roles', 'menus'])` | `orm.path(Menu, .{ .roles, .menus })` | 📐 | |
+| 复合外键 | `from` / `to` 写数组 | `orm.many(Note, .{ .tenant_id, .id }, .{ .tenant_id, .member_id })` | ✅ | 每列都比；第二条查询 `(a, b) IN (SELECT * FROM UNNEST(…))`；任一列可空时导航可空；列数对不上、列不存在编译报错 |
+| 必有的导航（INNER JOIN） | `{ required: true }` | `orm.one(Org, .org_id, .id).with(.{ .required = true })` | ✅ | INNER JOIN，导航的列不可空 |
+| 导航上的固定条件 | `{ where: (p) => … }` | `.with(.{ .where = .{refs.post_self.amount.gt("100")} })` | ✅ | 对多的子项只算满足的（子查询、第二条查询、分组 join），对一的写进 JOIN 的 ON；关系上关掉过滤条件 `.without = .{.soft_delete}` |
+| 直达关系 | `r.path('Menu', ['roles', 'menus'])` | `orm.pathMany(Menu, .{ .roles, .menus })`、`orm.pathOne(Company, .{ .user, .company })` | ✅ | 对多的每经过一张表套一层 EXISTS（经几条路到同一行只算一次）；pathOne 的引用就是一段段的多对一路径，和手写的导航共用 JOIN |
+| 任意条件的关系 | `r.manyOn` / `r.oneOn` | `orm.manyOn(Post, .{ refs.post_self.user_id.eq(refs.user_owner.id), … })`、`orm.oneOn(…)` | ✅ | `xxx_self` 是目标表、`xxx_owner` 是声明关系的表；逗号分隔列用 `inCsv`、路径左匹配用 `startsWith(列)`；第二条查询 JOIN 本表、按主键取父键 |
+| 对多里取一条 | `r.oneOfMany('Post', 'posts', { orderBy })` | `orm.oneOfMany(Post, .posts, .{ .order = .{refs.post_self.id.desc()}, .where = .{…} })` | ✅ | 当对一用（点列、条件、排序、接着导航、整行），带 ROW_NUMBER() 的派生表 LEFT JOIN，排序相同按主键 |
 | 每个父项的第一条 / 前 n 条 | `u.posts.orderBy(…).first(…)`、`limit(n).toList` | `u.posts().orderBy(…).first(.{…})`、`.limit(n).toList(.{…})` | ✅ | 第二条查询里 ROW_NUMBER() OVER (PARTITION BY 关联列 ORDER BY 导航的 orderBy)，外面包一层派生表只留编号 <= n 的；多对多按中间表的列分组。first 的字段是 `?T`；limit 接 any / count 是编译错误 |
 
 ## 4. 条件
@@ -98,7 +100,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 正则 | `matches(re, { ignoreCase })` | `u.name.matches("^a")`、`matchesIgnoreCase`；忽略大小写的 LIKE 是 `startsWithIgnoreCase / endsWithIgnoreCase / containsIgnoreCase`；`notStartsWith / notEndsWith` | ✅ | PG 的 `~` / `~*` / ILIKE |
 | JSON 取值 / 更新 | `json`、`jsonSet` … | JSON 列的引用上生成字段路径 `u.attrs().tags` | 📐 | 路径按结构体字段生成，能补全 |
 | 原生 SQL 片段 | `` sql<T>`…${u.name}…` `` | `chain.sql(bool, "strpos({}, {}) > 0", .{ u.name, "li" })` | ✅ | `{}` 是列 / 表达式（写成它们的 SQL）或值（绑定参数），个数编译期核对；bool 的能直接当条件。也是「自己写的函数」的写法 |
-| in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.inQuery(chain.from(Post).select(…))` | 📐 | |
+| in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.in(chain.from(Post).select(struct { user_id: i64 }, .{}))`、`notIn`；标量 `p.amount.gt(avg_q)` | ✅ | 只选一列的查询就是操作数（不是一列编译报错），不关联外层 |
+| 导航上的 all / 第 i 条 | `u.posts.all(…)`、`at(i).title` | `u.posts().all(.{…})`、`up.title.nth(u.posts().orderBy(…), 0)`、`u.posts().countDistinct(up.user_id)` | ✅ | all 是 NOT EXISTS (… AND NOT (…))；nth 是列上的方法（结果和那一列同类，ZLS 补全得出），标量子查询 LIMIT 1 OFFSET i |
 | 三值逻辑的 NULL 安全相等 | `eqNullSafe` | `u.age.eqNullSafe(x)`（x 可以是可空的值或列） | ✅ | IS NOT DISTINCT FROM |
 | 表格的动态筛选 / 排序 | `table(parseTableRequest(query))`、`sortBy` | `.sortBy(form.sort, .all, &diag)`、`.table(db, arena, request, .{ .filterable = .all, .sortable = .all }, &diag)` | ✅ | 见 [dsl.md](dsl.md) 第 7 节：sortBy 的候选在编译期规划；table 的请求格式同 easy-query-ts（表头多选、关键字、条件树、排序、分页），走运行期规划器。表单式的筛选用可选条件 |
 
@@ -137,7 +140,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 对象树的每层都是投影 | 嵌套视图 | 每层都是声明的结果类型 | ✅ | |
 | 视图（可复用的投影） | `defineView(schema, Post, p => ({…}))` | 结果类型 + 一个返回映射的函数：`fn postCard(p: anytype) @TypeOf(.{ .owner = p.user().name })`，`toList(postCard(up))`、`select(PostCard, postCard(p))` | ✅ | 同名列不用写；Zig 没有 `...` 展开，多出的字段写在结果类型里、同名列自动取 |
 | include（整行 + 导航） | `include(u => ({ posts: … }))` | 声明 `struct { …要的列…, company: ?Company, posts: []const Post }`，映射只写 `.posts = u.posts().toList(.{})` | ✅ | 不做自动推出结果类型的写法糖：推出来的类型 ZLS 补全不了（第 15 节） |
-| 按键填充（非导航关联） | `fillMany` / `fillOne` | `.logs = logs.fillMany(l.order_no, o.no)` | 📐 | |
+| 按键填充（非导航关联） | `fillMany` / `fillOne` | `.logs = logs.fillMany(l.order_no, o.no)`、`fillOne` | ✅ | 字段声明成 `[]const 那个查询的行` / `?行`；一批键一条查询，里面的 toList 照常；带 limit 编译报错 |
 | 内存里算的字段 | `defineComputed` | 结果类型上写方法即可 | 📐 | Zig 的结构体本来就能有方法 |
 
 ## 7. 分组、聚合、窗口
@@ -153,18 +156,18 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | ROLLUP / CUBE | `groupBy(…, 'rollup')` | `.groupBy(.{p.user_id}).rollup()` / `.cube()`，`chain.grouping(p.user_id)` | ✅ | 小计行里不分的键是 NULL：结果字段声明成可空 |
 | 窗口函数 | `win.rowNumber(w => w.partitionBy(…).orderBy(…))` | `chain.rowNumber().over(.{p.user_id}, .{p.id.desc()})`、`rank` / `denseRank`、`p.score.sum().over(…)` | ✅ | 只在 select / orderBy 里（窗口没有比较方法，放进 groupBy 编译报错）；按窗口结果过滤的常见用法是每组前 n 条：`perGroup(分组列, 组内顺序, n)`（里层 ROW_NUMBER，外层过滤，查询自己的 orderBy / limit / toPage 在外层）。`chain.lag / lead / firstValue / lastValue / nthValue(…).over(…)`，帧 `.rows(.unbounded_preceding, .current_row)` |
 | 字符串聚合 | `joining(…)` | `p.title.joining(",").orderBy(.{p.id})`，导航上 `u.posts().orderBy(…).joining(up.title, "、")` | ✅ | STRING_AGG，没有行时是 NULL |
-| 分组 join（合并多个聚合子查询） | `u.posts.groupJoin()` | `u.posts().groupJoin().count()` | 📐 | 性能项 |
+| 分组 join（合并多个聚合子查询） | `u.posts.groupJoin()` | `u.posts().groupJoin().count()` / `countWhere(.{…})` / `sum` / `avg` / `max` / `min` / `countDistinct` / `joining` | ✅ | 同一个导航、同样的 where 的聚合共用一个 `LEFT JOIN (… GROUP BY 关联列)`；个数没有子项是 0 |
 
 ## 8. 连接、集合、子查询
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
 | 显式 join | `innerJoin(Post, (u, p) => …)` / `leftJoin` | `const p = refs.post.as("p");` 再 `.innerJoin(p, .{p.user_id.eq(u.id)})` / `.leftJoin(…)` | ✅ | 带别名的引用和根上的同一个类型，补全不变，也能导航；left join 的列在结果里必须可空（编译期查）；软删除放进 ON |
-| 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | 同名 | 📐 | right join 后左边的列变可空（作用域的 nullable 参数） |
+| 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | `.rightJoin(c, .{…})`、`.crossJoin(b)` | ✅ | right join 之前的表都可空（编译期查），根表的过滤条件移进它的 ON；cross join 的过滤条件在 WHERE；整行映射 `.post = jp` |
 | UNION | `union` / `unionAll` | 同名，两边的结果类型必须一样 | 📐 | |
 | CTE / 递归 CTE | `db.with` / `withRecursive` | 递归的用途是 `descendantsOf` / `ancestorsOf`（第 5 节）；通用 CTE 等用到时按代码生成做 | 📐 | 用户定（dsl.md 第 9 节）：先把常见用途做成专门写法 |
 | 派生表 | `asTable()` | 最常见的用途（按窗口结果过滤）是 `perGroup(.{p.user_id}, .{p.score.desc()}, n)`；通用派生表等用到时按代码生成做 | 📐 | 用户定（dsl.md 第 9 节）。实测：编译期造的列引用 ZLS 补全不出来，要补全只能代码生成 |
-| 子查询当值 | 标量子查询 | `chain.scalar(q)` | 📐 | |
+| 子查询当值 | 标量子查询 | 只选一列的查询直接当值：`p.amount.gt(avg_q)`、select 里 `.x = q` | ✅ | 不加 `chain.scalar`：查询本身就是操作数 |
 
 ## 9. 写入
 
@@ -195,7 +198,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 租户 | `tenant('tenantId', () => id)` | `pub const tenant = .tenant_id;`，值来自执行器的上下文 `db.with(.{ .tenant_id = t })` | ✅ | 读、改、删都加（根表、JOIN 的 ON、子查询、第二条查询、多对多的中间表），insert 时从上下文填。执行器没带 `tenant_id` 时编译报错；自己写租户列也是编译错误（`.without(.tenant)` 以后可以） |
 | 更新时间等自动补值 | `touch('updatedAt')` | `pub const on_update`、`on_insert`（见第 2 节） | ✅ | |
 | 自定义过滤 | `filter(ref, entity, { kind })` | 实体上 `pub const data_scope = .{ refs.doc_self.owner_id.eq(chain.ctxValue(.user_id)) }`（或按 select / update / delete 分开，给空的 `.{}` 是这种语句不加） | ✅ | 见 [dsl.md](dsl.md) 第 10 节：和租户加在同样的地方；`without(.data_scope)` 关掉；只能用这张表自己的列 |
-| 按名字开关 | `noInterceptor(name)` / `useInterceptor` | 语句上 `.without(.tenant)`，整个执行器 `db.without(.tenant)`（枚举字面量，ZLS 能补全） | ✅ | 查询、insert、update、delete 都有 |
+| 按名字开关 | `noInterceptor(name)` / `useInterceptor` | 语句上 `.without(.tenant)` / `.use(.tenant)` / `.withoutAll()`，整个执行器 `db.without(.tenant)` / `db.use(…)`，只在一个导航上 `u.posts().without(…)`、一张 join 的表上 `.joinWithout(…)`（枚举字面量，ZLS 能补全） | ✅ | 查询、insert、update、delete 都有；withoutAll 不关租户（受保护）；use 是另一层关了也开；data_scope 写 `.opt_in = true` 是默认关着、use 才加 |
 | 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()`（就是 `.without(.soft_delete)`）才是物理删除 | ✅ | 更新、删除的 WHERE 也加过滤，不算作「有条件」（只剩过滤条件仍是 `error.UnconditionalWrite`） |
 | 写入后的审计事件 | `afterWrite` | 上下文类型上的 `pub fn onWrite(ctx, db, ev: chain.WriteEvent) !void` | ✅ | 每次写入成功后调用，同一个事务里用不带上下文的执行器写审计表；事件带种类、表、SQL 和参数、行数、主键；钩子报错写入就失败。按类型的事件、改之前的值未做 |
 | 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 📐 | |

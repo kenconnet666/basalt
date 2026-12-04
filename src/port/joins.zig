@@ -1,5 +1,6 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 explicit joins 组（提交 817d60b）。
-//! right / cross join、整行按实体分组在 P3，根查询的 sum 在 P2，join 派生表后做。
+//! 根查询的 sum 在 P2，join 派生表后做。
+//! 整行：原版没写 select 时按实体名分组，这边声明结果类型 `struct { user: User, post: ?Post }`，映射给表的引用。
 //! 和原版的不同：引用先取别名（`refs.post.as("p")`）再 join；结果类型是声明的，「同一个实体 join 两次却没写 select」
 //! 在这边不会发生（没写 select 时结果就是根实体）；join 写在 select 之后也可以（记在类型里，和顺序无关）；
 //! join 没有条件是编译错误（compile_errors.zig 的「join 没有 ON」）。
@@ -37,6 +38,50 @@ test "左连接保留没匹配上的行" {
     try expectEqual(5, rows.len);
     try expectEqualStrings("carol", rows[4].name);
     try expectEqual(null, rows[4].title);
+}
+
+// suite.ts:3709 returns whole rows grouped by entity name when nothing is selected
+test "整行按实体分组；左连接没匹配上时整行是 null" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const rows = try chain.from(User).leftJoin(jp, .{jp.user_id.eq(u.id)}).orderBy(.{ u.id, jp.id }).select(struct { user: User, post: ?fixture.Post }, .{ .user = u, .post = jp }).toList(env.db, env.arena());
+    try expectEqualStrings("alice", rows[0].user.name);
+    try expectEqualStrings("orm tips", rows[0].post.?.title);
+    // left join 没匹配上时整行是 null，而不是一行全是 null 的对象
+    try expectEqualStrings("carol", rows[rows.len - 1].user.name);
+    try expectEqual(null, rows[rows.len - 1].post);
+}
+
+// suite.ts:3723 right joins: keeps every row of the new table, earlier tables become nullable
+test "右连接：新表的行都留下，之前的表变成可空" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const jco = refs.company.as("c");
+    // globex 没有员工：右连接里照样出现，用户一侧为 null
+    const rows = try chain.from(User).rightJoin(jco, .{jco.id.eq(u.company_id)}).orderBy(.{ jco.id, u.id }).select(struct { user: ?[]const u8, company: []const u8 }, .{ .user = u.name, .company = jco.name }).toList(db, arena);
+    try expectEqual(3, rows.len);
+    for ([_]struct { ?[]const u8, []const u8 }{ .{ "alice", "acme" }, .{ "bob", "acme" }, .{ null, "globex" } }, rows) |e, r| {
+        if (e[0]) |n| try expectEqualStrings(n, r.user.?) else try expectEqual(null, r.user);
+        try expectEqualStrings(e[1], r.company);
+    }
+    const whole = try chain.from(User).rightJoin(jco, .{jco.id.eq(u.company_id)}).where(.{jco.name.eq("globex")}).select(struct { user: ?User, company: fixture.Company }, .{ .user = u, .company = jco }).toList(db, arena);
+    try expectEqual(1, whole.len);
+    try expectEqual(null, whole[0].user);
+    try expectEqualStrings("globex", whole[0].company.name);
+}
+
+// suite.ts:3784 cross joins: every pair, conditions in where
+test "交叉连接：每一对，条件写在 where" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const a = refs.company;
+    const b = refs.company.as("b");
+    const pairs = try chain.from(fixture.Company).crossJoin(b).where(.{a.id.lt(b.id)}).select(struct { a: []const u8, b: []const u8 }, .{ .a = a.name, .b = b.name }).toList(env.db, env.arena());
+    try expectEqual(1, pairs.len);
+    try expectEqualStrings("acme", pairs[0].a);
+    try expectEqualStrings("globex", pairs[0].b);
 }
 
 // suite.ts:3795 joins three tables, filters on joined tables and pages

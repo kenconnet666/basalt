@@ -220,6 +220,12 @@ pub fn Text(comptime S: type) type {
     return struct {
         s: S = undefined,
 
+        /// 对多导航里（按它的 orderBy）第 i 条（从 0 起）的这一列，没有时是 NULL：
+        /// `up.title.nth(u.posts().orderBy(.{up.id.desc()}), 0)`，是个标量子查询（LIMIT 1 OFFSET i）
+        pub fn nth(self: @This(), nav: anytype, i: u32) Text(SubPickSrc(@TypeOf(nav), @This())) {
+            return .{ .s = .{ .m = nav, .i = i, .c = self } };
+        }
+
         const Self = @This();
         pub const ColType = S.ColType;
         pub const what = S.what;
@@ -251,6 +257,11 @@ pub fn Text(comptime S: type) type {
         }
         pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
             return .{ .l = self, .r = vs };
+        }
+        /// 在逗号分隔的一串里：串是文本列或值（PG 写成 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），
+        /// 关系的任意条件里用：`orm.manyOn(Book, .{refs.book_self.id.inCsv(refs.reader_owner.book_ids)})`
+        pub fn inCsv(self: Self, list: anytype) CsvIn(Self, @TypeOf(list)) {
+            return .{ .l = self, .r = list };
         }
         pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
             return .{ .l = self, .r = null };
@@ -462,6 +473,12 @@ pub fn Num(comptime S: type) type {
     return struct {
         s: S = undefined,
 
+        /// 对多导航里（按它的 orderBy）第 i 条（从 0 起）的这一列，没有时是 NULL：
+        /// `up.title.nth(u.posts().orderBy(.{up.id.desc()}), 0)`，是个标量子查询（LIMIT 1 OFFSET i）
+        pub fn nth(self: @This(), nav: anytype, i: u32) Num(SubPickSrc(@TypeOf(nav), @This())) {
+            return .{ .s = .{ .m = nav, .i = i, .c = self } };
+        }
+
         const Self = @This();
         pub const ColType = S.ColType;
         pub const what = S.what;
@@ -493,6 +510,11 @@ pub fn Num(comptime S: type) type {
         }
         pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
             return .{ .l = self, .r = vs };
+        }
+        /// 在逗号分隔的一串里：串是文本列或值（PG 写成 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），
+        /// 关系的任意条件里用：`orm.manyOn(Book, .{refs.book_self.id.inCsv(refs.reader_owner.book_ids)})`
+        pub fn inCsv(self: Self, list: anytype) CsvIn(Self, @TypeOf(list)) {
+            return .{ .l = self, .r = list };
         }
         pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
             return .{ .l = self, .r = null };
@@ -624,6 +646,12 @@ pub fn Time(comptime S: type) type {
     return struct {
         s: S = undefined,
 
+        /// 对多导航里（按它的 orderBy）第 i 条（从 0 起）的这一列，没有时是 NULL：
+        /// `up.title.nth(u.posts().orderBy(.{up.id.desc()}), 0)`，是个标量子查询（LIMIT 1 OFFSET i）
+        pub fn nth(self: @This(), nav: anytype, i: u32) Time(SubPickSrc(@TypeOf(nav), @This())) {
+            return .{ .s = .{ .m = nav, .i = i, .c = self } };
+        }
+
         const Self = @This();
         pub const ColType = S.ColType;
         pub const what = S.what;
@@ -748,6 +776,11 @@ pub fn Time(comptime S: type) type {
         pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
             return .{ .l = self, .r = vs };
         }
+        /// 在逗号分隔的一串里：串是文本列或值（PG 写成 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），
+        /// 关系的任意条件里用：`orm.manyOn(Book, .{refs.book_self.id.inCsv(refs.reader_owner.book_ids)})`
+        pub fn inCsv(self: Self, list: anytype) CsvIn(Self, @TypeOf(list)) {
+            return .{ .l = self, .r = list };
+        }
         pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
             return .{ .l = self, .r = null };
         }
@@ -781,6 +814,12 @@ pub fn Basic(comptime S: type) type {
     return struct {
         s: S = undefined,
 
+        /// 对多导航里（按它的 orderBy）第 i 条（从 0 起）的这一列，没有时是 NULL：
+        /// `up.title.nth(u.posts().orderBy(.{up.id.desc()}), 0)`，是个标量子查询（LIMIT 1 OFFSET i）
+        pub fn nth(self: @This(), nav: anytype, i: u32) Basic(SubPickSrc(@TypeOf(nav), @This())) {
+            return .{ .s = .{ .m = nav, .i = i, .c = self } };
+        }
+
         const Self = @This();
         pub const ColType = S.ColType;
         pub const what = S.what;
@@ -800,6 +839,11 @@ pub fn Basic(comptime S: type) type {
         }
         pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
             return .{ .l = self, .r = vs };
+        }
+        /// 在逗号分隔的一串里：串是文本列或值（PG 写成 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），
+        /// 关系的任意条件里用：`orm.manyOn(Book, .{refs.book_self.id.inCsv(refs.reader_owner.book_ids)})`
+        pub fn inCsv(self: Self, list: anytype) CsvIn(Self, @TypeOf(list)) {
+            return .{ .l = self, .r = list };
         }
         pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
             return .{ .l = self, .r = null };
@@ -1399,6 +1443,12 @@ pub fn In(comptime L: type, comptime R: type, comptime negated: bool) type {
         r: R,
 
         pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            // 子查询：`u.id.in(chain.from(Post).select(struct { user_id: i64 }, .{}))`，只选一列
+            if (comptime isQuery(R)) {
+                orm.checkOperand(L.ColType, R.ColType, L.what ++ " in");
+                const q = R.nestedSpec(deeper(src, &.{"r"}), lw);
+                return .{ .in_sub = .{ .e = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)), .q = orm.box(orm.SelectSpec, q), .negated = negated } };
+            }
             // 运行期的切片：整个切片是一个数组参数（PG `= ANY($n)`，MySQL 渲染时展开），空切片一行都不匹配
             if (comptime ElemOf(R)) |Elem| {
                 orm.checkOperand(L.ColType, Elem, L.what ++ " in");
@@ -1411,6 +1461,29 @@ pub fn In(comptime L: type, comptime R: type, comptime negated: bool) type {
                 items = items ++ &[_]orm.Expr{lw.param(deeper(src, &.{ "r", i }))};
             }
             return .{ .in_list = .{ .e = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)), .items = items, .negated = negated } };
+        }
+    };
+}
+
+fn isQuery(comptime R: type) bool {
+    return @typeInfo(R) == .@"struct" and @hasDecl(R, "nestedSpec");
+}
+
+/// 在逗号分隔的一串里（inCsv）
+pub fn CsvIn(comptime L: type, comptime R: type) type {
+    return struct {
+        l: L,
+        r: R,
+
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const list = if (isOperand(R)) blk: {
+                if (!orm.isString(orm.Unwrap(R.ColType))) @compileError(L.what ++ " inCsv: the list must be a text column");
+                break :blk R.operand(deeper(src, &.{"r"}), lw);
+            } else blk: {
+                if (!orm.isString(R)) @compileError(L.what ++ " inCsv: the list must be text");
+                break :blk lw.param(deeper(src, &.{"r"}));
+            };
+            return orm.sqlExpr(&.{ "CAST(", " AS TEXT) = ANY(STRING_TO_ARRAY(", ", ','))" }, &.{ L.operand(deeper(src, &.{"l"}), lw), list });
         }
     };
 }
@@ -1468,8 +1541,8 @@ pub fn OrderItem(comptime L: type, comptime is_desc: bool) type {
 
 /// 一对多导航。`it` 是子表的元素（easy-query-ts 里 lambda 的参数，类型是生成的引用），where / orderBy 记在导航上，
 /// 再接 any / none / count（相关子查询）或 toList（select 里的对象树，第二条查询）。
-pub fn ManyOf(comptime Owner: type, comptime Target: type, comptime scope: []const u8, comptime p: []const u8, comptime name: []const u8, comptime It: type) type {
-    return ManyQ(Owner, Target, scope, p, name, It, Empty, Empty, void);
+pub fn ManyOf(comptime OwnerE: type, comptime Target: type, comptime scope: []const u8, comptime p: []const u8, comptime name: []const u8, comptime It: type) type {
+    return ManyQ(OwnerE, Target, scope, p, name, It, Empty, Empty, void, .{});
 }
 
 /// 一对多子查询的作用域名：从根开始的一对多路径
@@ -1478,7 +1551,7 @@ pub fn innerScope(comptime scope: []const u8, comptime p: []const u8, comptime n
 }
 
 pub fn ManyQ(
-    comptime Owner: type,
+    comptime OwnerE: type,
     comptime Target: type,
     comptime scope: []const u8,
     comptime p: []const u8,
@@ -1488,6 +1561,8 @@ pub fn ManyQ(
     comptime O: type,
     /// 每个父项最多取几条（limit / first）：void 是不限，u32 是限了（条数是运行期的值 lim）
     comptime L: type,
+    /// 只在这个导航上关掉的过滤条件（without）
+    comptime F: orm.Filters,
 ) type {
     return struct {
         it: It = .{},
@@ -1499,30 +1574,38 @@ pub fn ManyQ(
         pub const empty: Self = .{ .w = .{}, .o = .{}, .lim = if (L == void) {} else 0 };
         pub const Limit = L;
         pub const Element = Target;
-        pub const relation: orm.Relation = orm.relationOf(orm.EntityAt(Owner, ""), name).?;
-        pub const meta: *const orm.Rel = orm.relMeta(Owner, name);
+        pub const relation: orm.Relation = orm.relationOf(OwnerE, name).?;
+        pub const meta: *const orm.Rel = orm.relMeta(OwnerE, name);
         pub const inner = innerScope(scope, p, name);
         pub const outer_scope = scope;
         pub const outer_path = p;
         pub const Where = W;
         pub const Order = O;
+        pub const filters = F;
+        /// 声明这个关系的实体
+        pub const Owner = OwnerE;
 
-        pub fn where(self: Self, conds: anytype) ManyQ(Owner, Target, scope, p, name, It, struct { W, @TypeOf(conds) }, O, L) {
+        pub fn where(self: Self, conds: anytype) ManyQ(OwnerE, Target, scope, p, name, It, struct { W, @TypeOf(conds) }, O, L, F) {
             return .{ .w = .{ self.w, conds }, .o = self.o, .lim = self.lim };
         }
 
-        pub fn orderBy(self: Self, items: anytype) ManyQ(Owner, Target, scope, p, name, It, W, @TypeOf(items), L) {
+        pub fn orderBy(self: Self, items: anytype) ManyQ(OwnerE, Target, scope, p, name, It, W, @TypeOf(items), L, F) {
             return .{ .w = self.w, .o = items, .lim = self.lim };
+        }
+
+        /// 只在这个导航上关掉一个过滤条件：`c.orders().without(.soft_delete).count()` 连删掉的一起数
+        pub fn without(self: Self, comptime f: orm.Filter) ManyQ(OwnerE, Target, scope, p, name, It, W, O, L, F.off(f)) {
+            return .{ .w = self.w, .o = self.o, .lim = self.lim };
         }
 
         /// 每个父项最多取 n 条（按 orderBy 的顺序），接 toList：`u.posts().orderBy(.{p.score.desc()}).limit(3).toList(.{})`。
         /// 第二条查询里用 ROW_NUMBER() OVER (PARTITION BY 关联列)，不是每个父项一条查询
-        pub fn limit(self: Self, n: u32) ManyQ(Owner, Target, scope, p, name, It, W, O, u32) {
+        pub fn limit(self: Self, n: u32) ManyQ(OwnerE, Target, scope, p, name, It, W, O, u32, F) {
             return .{ .w = self.w, .o = self.o, .lim = n };
         }
 
         /// 每个父项的第一条（按 orderBy），结果里的字段声明成 `?SomeView`（没有子项时是 null）
-        pub fn first(self: Self, shape: anytype) Include(ManyQ(Owner, Target, scope, p, name, It, W, O, u32), @TypeOf(shape), true) {
+        pub fn first(self: Self, shape: anytype) Include(ManyQ(OwnerE, Target, scope, p, name, It, W, O, u32, F), @TypeOf(shape), true) {
             return .{ .m = .{ .w = self.w, .o = self.o, .lim = 1 }, .shape = shape };
         }
 
@@ -1534,8 +1617,18 @@ pub fn ManyQ(
             return .{ .m = self, .conds = conds };
         }
 
+        /// 每个子项都满足（没有子项也算）：`NOT EXISTS (… AND NOT (条件))`
+        pub fn all(self: Self, conds: anytype) All(Self, @TypeOf(conds)) {
+            return .{ .m = self, .conds = conds };
+        }
+
         pub fn count(self: Self) Num(CountSrc(Self)) {
             return .{ .s = .{ .m = self } };
+        }
+
+        /// 子项里一列不同的值有几个：(SELECT COUNT(DISTINCT c) FROM …)
+        pub fn countDistinct(self: Self, c: anytype) Num(SubAggSrc(Self, .count_distinct, @TypeOf(c))) {
+            return .{ .s = .{ .m = self, .c = c } };
         }
 
         /// 关联子查询里的聚合：`u.posts().sum(p.score)` 是 (SELECT SUM(score) FROM t_post WHERE user_id = …)
@@ -1556,6 +1649,12 @@ pub fn ManyQ(
             return .{ .s = .{ .m = self, .c = c } };
         }
 
+        /// 聚合改成分组 join：`u.posts().groupJoin().count()`、`.sum(p.amount)`…，同一个导航（同样的 where）上的几个聚合
+        /// 共用一个 `LEFT JOIN (SELECT 关联列, 聚合… GROUP BY 关联列)`，结果和关联子查询一样（对应 easy-query 的 subQueryToGroupJoin）
+        pub fn groupJoin(self: Self) GroupJoin(Self) {
+            return .{ .m = self };
+        }
+
         pub fn toList(self: Self, shape: anytype) Include(Self, @TypeOf(shape), false) {
             return .{ .m = self, .shape = shape };
         }
@@ -1563,7 +1662,7 @@ pub fn ManyQ(
         /// 相关子查询：本导航上 where 的条件（src 是这个导航的值在 args 里的路径）
         pub fn sub(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Sub {
             if (L != void) @compileError("limit(n) on '" ++ name ++ "' only applies to toList / first, not to any / none / count / aggregates");
-            return .{ .scope = inner, .outer_scope = scope, .outer_path = p, .relation = name, .cond = lowerAll(W, deeper(src, &.{"w"}), lw) };
+            return .{ .scope = inner, .outer_scope = scope, .outer_path = p, .relation = name, .cond = lowerAll(W, deeper(src, &.{"w"}), lw), .filters = F };
         }
     };
 }
@@ -1577,6 +1676,112 @@ pub fn Exists(comptime M: type, comptime C: type, comptime negated: bool) type {
             var s = M.sub(deeper(src, &.{"m"}), lw);
             s.cond = s.cond ++ lowerAll(C, deeper(src, &.{"conds"}), lw);
             return .{ .exists = .{ .sub = orm.box(orm.Sub, s), .negated = negated } };
+        }
+    };
+}
+
+/// 每个子项都满足：不存在不满足的子项
+pub fn All(comptime M: type, comptime C: type) type {
+    return struct {
+        m: M,
+        conds: C,
+
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var s = M.sub(deeper(src, &.{"m"}), lw);
+            const items = lowerAll(C, deeper(src, &.{"conds"}), lw);
+            if (items.len == 0) @compileError(M.inner ++ ".all(...) needs a condition");
+            s.cond = s.cond ++ &[_]orm.Expr{.{ .not = orm.box(orm.Expr, orm.allOf(items)) }};
+            return .{ .exists = .{ .sub = orm.box(orm.Sub, s), .negated = true } };
+        }
+    };
+}
+
+/// 对多上取第 i 条的一列（来源）：没有第 i 条时是 NULL
+fn SubPickSrc(comptime M: type, comptime C: type) type {
+    return struct {
+        m: M,
+        i: u32,
+        c: C,
+        pub const ColType = orm.Nullable(C.ColType);
+        pub const what = M.inner ++ ".nth()";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const s = M.sub(deeper(src, &.{"m"}), lw);
+            return .{ .sub_pick = .{
+                .sub = orm.box(orm.Sub, s),
+                .arg = orm.box(orm.Expr, C.operand(deeper(src, &.{"c"}), lw)),
+                .order = lowerOrder(M.Order, deeper(src, &.{ "m", "o" }), lw),
+                .index = orm.box(orm.Expr, lw.param(deeper(src, &.{"i"}))),
+            } };
+        }
+    };
+}
+
+/// groupJoin() 之后的聚合；条件写在导航的 where 里（进分组的语句），只数一部分用 countWhere（FILTER）
+pub fn GroupJoin(comptime M: type) type {
+    return struct {
+        m: M,
+
+        const Self = @This();
+
+        pub fn count(self: Self) Num(GroupAggSrc(M, .count, void, Empty)) {
+            return .{ .s = .{ .m = self.m, .c = {}, .f = .{} } };
+        }
+        /// 只数满足条件的子项：`COUNT(*) FILTER (WHERE …)`
+        pub fn countWhere(self: Self, conds: anytype) Num(GroupAggSrc(M, .count, void, @TypeOf(conds))) {
+            return .{ .s = .{ .m = self.m, .c = {}, .f = conds } };
+        }
+        pub fn countDistinct(self: Self, c: anytype) Num(GroupAggSrc(M, .count_distinct, @TypeOf(c), Empty)) {
+            return .{ .s = .{ .m = self.m, .c = c, .f = .{} } };
+        }
+        pub fn sum(self: Self, c: anytype) Num(GroupAggSrc(M, .sum, @TypeOf(c), Empty)) {
+            return .{ .s = .{ .m = self.m, .c = c, .f = .{} } };
+        }
+        pub fn avg(self: Self, c: anytype) Num(GroupAggSrc(M, .avg, @TypeOf(c), Empty)) {
+            return .{ .s = .{ .m = self.m, .c = c, .f = .{} } };
+        }
+        pub fn max(self: Self, c: anytype) Num(GroupAggSrc(M, .max, @TypeOf(c), Empty)) {
+            return .{ .s = .{ .m = self.m, .c = c, .f = .{} } };
+        }
+        pub fn min(self: Self, c: anytype) Num(GroupAggSrc(M, .min, @TypeOf(c), Empty)) {
+            return .{ .s = .{ .m = self.m, .c = c, .f = .{} } };
+        }
+        /// 子项的一列拼成一串，顺序是导航上的 orderBy：`u.posts().orderBy(.{up.id}).groupJoin().joining(up.title, ",")`
+        pub fn joining(self: Self, c: anytype, comptime sep: []const u8) Text(GroupJoiningSrc(M, @TypeOf(c), sep)) {
+            return .{ .s = .{ .m = self.m, .c = c } };
+        }
+    };
+}
+
+/// 分组 join 上的 STRING_AGG（来源）：没有子项时是 NULL
+fn GroupJoiningSrc(comptime M: type, comptime C: type, comptime sep: []const u8) type {
+    return struct {
+        m: M,
+        c: C,
+        pub const ColType = ?[]const u8;
+        pub const what = M.inner ++ ".groupJoin().joining()";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const s = M.sub(deeper(src, &.{"m"}), lw);
+            const agg = stringAgg(C.operand(deeper(src, &.{"c"}), lw), sep, lowerOrder(M.Order, deeper(src, &.{ "m", "o" }), lw));
+            return .{ .group_agg = .{ .sub = orm.box(orm.Sub, s), .op = .expr, .arg = orm.box(orm.Expr, agg) } };
+        }
+    };
+}
+
+/// 分组 join 的一个聚合（来源）：C 是 void 时是 COUNT(*)；count 没有子项时是 0，其余是 NULL
+fn GroupAggSrc(comptime M: type, comptime op: orm.AggOp, comptime C: type, comptime Fl: type) type {
+    return struct {
+        m: M,
+        c: C,
+        f: Fl,
+        pub const ColType = if (C == void or op == .count_distinct) i64 else AggType(op, C.ColType);
+        pub const what = M.inner ++ ".groupJoin()." ++ @tagName(op) ++ "()";
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const s = M.sub(deeper(src, &.{"m"}), lw);
+            const arg: ?*const orm.Expr = if (C == void) null else orm.box(orm.Expr, C.operand(deeper(src, &.{"c"}), lw));
+            return .{ .group_agg = .{ .sub = orm.box(orm.Sub, s), .op = op, .arg = arg, .filter = lowerAll(Fl, deeper(src, &.{"f"}), lw) } };
         }
     };
 }
@@ -1715,8 +1920,9 @@ fn lowerOrder(comptime T: type, comptime src: []const []const u8, comptime lw: *
     return out;
 }
 
-/// one：字段是 `?Child`（first），否则是 `[]const Child`
-const IncludeInfo = struct { field: []const u8, Inc: type, Child: type, src: []const []const u8, key_as: []const u8, one: bool = false };
+/// one：字段是 `?Child`（first / fillOne），否则是 `[]const Child`。keys：主查询里父键的列名（复合键是几列）。
+/// fill：Inc 是 fillMany / fillOne（第二条查询是给出的查询，不是导航）
+const IncludeInfo = struct { field: []const u8, Inc: type, Child: type, src: []const []const u8, keys: []const []const u8, one: bool = false, fill: bool = false };
 const Shape = struct { columns: []const orm.Column, includes: []const IncludeInfo };
 
 /// `select(T, 映射)`：结果行是调用方声明的类型 T（具名的 DTO，或就地写的 `struct {…}`），ZLS 看得见、能补全。
@@ -1764,14 +1970,44 @@ fn lowerDto(
                 break :blk p.pointer.child;
             };
             const Nav = F.Nav;
-            const key_as = "__k_" ++ name;
-            cols = cols ++ &[_]orm.Column{.{ .e = orm.col(Nav.outer_scope, Nav.outer_path, Nav.relation.from), .as = key_as }};
-            incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = Child, .src = s, .key_as = key_as, .one = F.one }};
+            // 父键：普通的关系和多对多是 from 列，任意条件 / 直达关系是本表的主键
+            const key_fields = navParentKey(Nav);
+            var keys: []const []const u8 = &.{};
+            for (key_fields, 0..) |kf, i| {
+                const key_as = keyName(name, i);
+                keys = keys ++ &[_][]const u8{key_as};
+                cols = cols ++ &[_]orm.Column{.{ .e = orm.col(Nav.outer_scope, Nav.outer_path, kf), .as = key_as }};
+            }
+            incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = Child, .src = s, .keys = keys, .one = F.one }};
+        } else if (F != void and @typeInfo(F) == .@"struct" and @hasDecl(F, "fill_query")) {
+            // fillMany / fillOne：主查询取父键（任意表达式），第二条查询是给出的查询加「键在这一组里」
+            if (prefix.len > 0) @compileError(what ++ ": fillMany / fillOne inside a nested object is not supported");
+            const Q = F.fill_query;
+            const want = if (F.one) ?Q.Row else []const Q.Row;
+            if (FT != want) @compileError(what ++ " gets a " ++ (if (F.one) "fillOne" else "fillMany") ++ "; declare it as " ++ @typeName(want));
+            const key_as = keyName(name, 0);
+            cols = cols ++ &[_]orm.Column{.{ .e = F.Outer.operand(deeper(s, &.{"outer"}), lw), .as = key_as }};
+            incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = Q.Row, .src = s, .keys = &.{key_as}, .one = F.one, .fill = true }};
+        } else if (F != void and isRef(F) and @typeInfo(Obj) == .@"struct" and Obj == F.Entity) {
+            // 整行：字段是实体、映射是表的引用（join 进来的表、导航），列是 `字段__列`；可空时另取主键判断是不是 null
+            const at = refColumn(F, lw);
+            if (touches(.{ .col = at }, nulls) and @typeInfo(FT) != .optional) @compileError(what ++ " comes from an outer join; declare it as ?" ++ @typeName(Obj));
+            if (@typeInfo(FT) == .optional) {
+                const pk = keyOf(Obj);
+                cols = cols ++ &[_]orm.Column{.{ .e = orm.col(at.scope, at.path, pk[0]), .as = "__n_" ++ prefix ++ name }};
+            }
+            for (@typeInfo(Obj).@"struct".field_names) |f| cols = cols ++ &[_]orm.Column{.{ .e = orm.col(at.scope, at.path, f), .as = prefix ++ name ++ "__" ++ f }};
         } else if (nested) {
             // 嵌套对象：沿多对一走一步，字段按同样的规则取（映射里可以给一个子映射）
-            const fk_nullable = @typeInfo(@FieldType(Owner, rel.?.from)) == .optional;
-            if (fk_nullable and @typeInfo(FT) != .optional) @compileError(what ++ " is " ++ @typeName(FT) ++ " but " ++ rel.?.from ++ " may be NULL; declare it as ?" ++ @typeName(FT));
-            if (@typeInfo(FT) == .optional) cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, rel.?.from), .as = "__n_" ++ prefix ++ name }};
+            const may_null = orm.relNullable(Owner, rel.?);
+            if (may_null and @typeInfo(FT) != .optional) @compileError(what ++ " is " ++ @typeName(FT) ++ " but the relation '" ++ name ++ "' may find no row; declare it as ?" ++ @typeName(FT));
+            // 可空对象看目标的主键（取不到时是 NULL）；目标没有主键时看外键
+            if (@typeInfo(FT) == .optional) {
+                const T2 = rel.?.Target;
+                const pk = orm.primaryKey(T2);
+                const e = if (pk.len > 0) orm.col(scope, orm.joinPath(path, name), pk[0]) else orm.col(scope, path, rel.?.from[0]);
+                cols = cols ++ &[_]orm.Column{.{ .e = e, .as = "__n_" ++ prefix ++ name }};
+            }
             const sub = lowerDto(Obj, if (F == void) Empty else F, Root, scope, orm.joinPath(path, name), prefix ++ name ++ "__", s, nulls, lw);
             cols = cols ++ sub.columns;
         } else if (F != void and !isOperand(F) and @typeInfo(F) == .@"struct" and @typeInfo(FT) == .@"struct" and !orm.types.isCustom(FT)) {
@@ -1794,6 +2030,28 @@ fn lowerDto(
     return .{ .columns = cols, .includes = incs };
 }
 
+/// 主查询里第 i 列父键的名字：`__k_posts`、`__k_posts__1`…
+fn keyName(comptime field: []const u8, comptime i: usize) []const u8 {
+    return if (i == 0) "__k_" ++ field else std.fmt.comptimePrint("__k_{s}__{d}", .{ field, i });
+}
+
+/// 导航在主查询一侧的父键（字段名）：任意条件 / 直达关系是本表的主键，其余是 from 列
+fn navParentKey(comptime Nav: type) []const []const u8 {
+    const r = Nav.relation;
+    if (r.on != null or r.path.len > 0 or r.from.len == 0) return keyOf(Nav.Owner);
+    return r.from;
+}
+
+/// 表的引用（refgen 生成的结构体）
+fn isRef(comptime F: type) bool {
+    return @typeInfo(F) == .@"struct" and @hasDecl(F, "Entity") and @typeInfo(F).@"struct".field_names.len > 0 and !@typeInfo(F).@"struct".is_tuple;
+}
+
+/// 引用指向的作用域和路径（拿它的第一列）
+fn refColumn(comptime F: type, comptime lw: *orm.Lower) orm.ColRef {
+    return @FieldType(F, @typeInfo(F).@"struct".field_names[0]).operand(&.{}, lw).col;
+}
+
 /// 表达式里有没有这些作用域的列（子查询不算：COUNT 是 0，聚合本来就可空）
 fn touches(comptime e: orm.Expr, comptime scopes: []const []const u8) bool {
     return switch (e) {
@@ -1810,18 +2068,49 @@ fn touches(comptime e: orm.Expr, comptime scopes: []const []const u8) bool {
     };
 }
 
-/// 显式 join：`r` 是带别名的引用（`refs.post.as("p")`），`on` 是条件元组。
+/// 显式 join：`r` 是带别名的引用（`refs.post.as("p")`），`on` 是条件元组；filters 是这张表上关掉的过滤条件（joinWithout）。
 pub fn Join(comptime kind: orm.JoinKind, comptime R: type, comptime On: type) type {
+    return JoinOff(kind, R, On, .{});
+}
+
+pub fn JoinOff(comptime kind: orm.JoinKind, comptime R: type, comptime On: type, comptime filters: orm.Filters) type {
     return struct {
         r: R,
         on: On,
+
+        pub const Kind = kind;
+        pub const Ref = R;
+        pub const Cond = On;
+        pub const off = filters;
 
         pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.JoinSpec {
             if (@typeInfo(R) != .@"struct" or !@hasDecl(R, "Entity")) @compileError("join needs a table reference such as refs.post.as(\"p\")");
             const c = @FieldType(R, @typeInfo(R).@"struct".field_names[0]).operand(&.{}, lw).col;
             if (c.path.len != 0) @compileError("join needs a table reference such as refs.post.as(\"p\"), not a navigation");
-            return .{ .kind = kind, .table = orm.tableOf(R.Entity), .scope = c.scope, .on = lowerAll(On, deeper(src, &.{"on"}), lw) };
+            return .{ .kind = kind, .table = orm.tableOf(R.Entity), .scope = c.scope, .on = lowerAll(On, deeper(src, &.{"on"}), lw), .filters = filters };
         }
+    };
+}
+
+/// 最后一个 join 关掉过滤条件 f 之后的 join 列表类型
+fn LastJoinOff(comptime J: type, comptime f: orm.Filter) type {
+    if (J == Empty) @compileError("joinWithout: there is no join yet; call it right after innerJoin / leftJoin / rightJoin / crossJoin");
+    const X = @FieldType(J, "1");
+    return struct { @FieldType(J, "0"), JoinOff(X.Kind, X.Ref, X.Cond, X.off.off(f)) };
+}
+
+/// fillMany / fillOne：q 是第二条查询，key 是它里面的键（列），outer 是主查询里对应的值（列或表达式）
+pub fn Fill(comptime Q: type, comptime K: type, comptime Out: type, comptime single: bool) type {
+    if (!isOperand(K) or !isOperand(Out)) @compileError("fillMany / fillOne(key, outer): both must be columns or expressions, e.g. fillMany(p.user_id, u.id)");
+    orm.checkOperand(K.ColType, Out.ColType, "fillMany / fillOne key");
+    return struct {
+        q: Q,
+        key: K,
+        outer: Out,
+        pub const fill_query = Q;
+        pub const Key = K;
+        pub const Outer = Out;
+        pub const one = single;
     };
 }
 
@@ -1831,10 +2120,16 @@ fn lowerJoins(comptime J: type, comptime src: []const []const u8, comptime lw: *
     return lowerJoins(@FieldType(J, "0"), deeper(src, &.{"0"}), lw) ++ &[_]orm.JoinSpec{@FieldType(J, "1").lower(deeper(src, &.{"1"}), lw)};
 }
 
-fn leftScopes(comptime joins: []const orm.JoinSpec) []const []const u8 {
+/// 可能是 NULL 的表（作用域名）：left join 进来的表；right join 之前的表（含根表）
+fn nullScopes(comptime joins: []const orm.JoinSpec) []const []const u8 {
     var out: []const []const u8 = &.{};
-    for (joins) |j| if (j.kind == .left) {
-        out = out ++ &[_][]const u8{j.scope};
+    for (joins, 0..) |j, i| switch (j.kind) {
+        .left => out = out ++ &[_][]const u8{j.scope},
+        .right => {
+            out = out ++ &[_][]const u8{""};
+            for (joins[0..i]) |b| out = out ++ &[_][]const u8{b.scope};
+        },
+        else => {},
     };
     return out;
 }
@@ -1889,29 +2184,87 @@ fn checkField(comptime FT: type, comptime VT: type, comptime what: []const u8) v
 }
 
 /// include 的第二条查询：根表是导航的元素（作用域名不变，形状里的引用照样解析），
-/// 条件是「关联列 = ANY(父键数组)」加导航上的 where，排序用导航上的 orderBy。
+/// 条件是「父键在这一组里」加导航上的 where，排序用导航上的 orderBy。
 fn childPlan(comptime inc: IncludeInfo, comptime filters: orm.Filters) Plan {
+    if (inc.fill) return fillPlan(inc);
     const M = inc.Inc.Nav;
     var lw: orm.Lower = .{};
     const shape = lowerDto(inc.Child, inc.Inc.Shape, M.Element, M.inner, "", "", deeper(inc.src, &.{"shape"}), &.{}, &lw);
-    // 父键：一对多在元素上，多对多在中间表上
-    const m2m = M.relation.Through != void;
-    const key = if (m2m) orm.col(M.inner, orm.through_path, M.relation.through_from) else orm.col(M.inner, "", M.relation.to);
-    const where = &[_]orm.Expr{orm.cmp(.eq_any, key, lw.param(&.{"__keys"}))} ++ lowerAll(M.Where, deeper(inc.src, &.{ "m", "w" }), &lw);
+    // 父键：普通的关系在元素上（to 列），多对多在中间表上，任意条件 / 直达关系在 JOIN 进来的本表上（主键）
+    const via = M.meta.via();
+    const KeyE = switch (via) {
+        .none => M.Element,
+        .through => M.relation.Through,
+        .owner => M.Owner,
+    };
+    const key_fields: []const []const u8 = switch (via) {
+        .none => M.relation.to,
+        .through => M.relation.through_from,
+        .owner => keyOf(M.Owner),
+    };
+    var keys: []const orm.Expr = &.{};
+    var key_cols: []const orm.Column = &.{};
+    for (key_fields, 0..) |f, i| {
+        const e = orm.col(M.inner, if (via == .none) "" else orm.through_path, f);
+        keys = keys ++ &[_]orm.Expr{e};
+        key_cols = key_cols ++ &[_]orm.Column{.{ .e = e, .as = parentName(i) }};
+    }
+    const where = &[_]orm.Expr{keysIn(KeyE, key_fields, keys, &lw)} ++ lowerAll(M.Where, deeper(inc.src, &.{ "m", "w" }), &lw);
     const order = lowerOrder(M.Order, deeper(inc.src, &.{ "m", "o" }), &lw);
     // 每个父项前 n 条：按父键分组、按导航的 orderBy 编号，规划器外面包一层只留编号 <= n 的
-    const per_group: ?orm.SelectSpec.PerGroup = if (M.Limit != void) .{ .partition = &.{key}, .order = order, .limit = lw.param(deeper(inc.src, &.{ "m", "lim" })) } else null;
+    const per_group: ?orm.SelectSpec.PerGroup = if (M.Limit != void) .{ .partition = keys, .order = order, .limit = lw.param(deeper(inc.src, &.{ "m", "lim" })) } else null;
     return .{ .spec = .{
         .table = orm.tableOf(M.Element),
         .root_scope = M.inner,
-        .via = if (m2m) M.meta else null,
-        .columns = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }},
+        // 规划器按关系 JOIN 取父键的表、加关系上的固定条件、关掉关系上关掉的过滤条件
+        .via = M.meta,
+        .columns = shape.columns ++ key_cols,
         .where = where,
         // 有每个父项前 n 条时顺序在编号里（外层按 __rn 排，每个父项内就是导航的 orderBy）
         .order_by = if (per_group != null) &.{} else order,
-        .filters = filters,
+        .filters = filters.both(M.filters),
         .per_group = per_group,
     }, .srcs = lw.srcs, .includes = shape.includes };
+}
+
+/// fillMany / fillOne 的第二条查询：给出的查询加「键在这一组里」，另取键当 __parent
+fn fillPlan(comptime inc: IncludeInfo) Plan {
+    const F = inc.Inc;
+    const Q = F.fill_query;
+    var lw: orm.Lower = .{};
+    const low = Q.lowerSpec(deeper(inc.src, &.{"q"}), &lw, .fill);
+    var spec = low.spec;
+    const key = F.Key.operand(deeper(inc.src, &.{"key"}), &lw);
+    spec.where = spec.where ++ &[_]orm.Expr{orm.cmp(.eq_any, key, lw.param(&.{"__keys"}))};
+    const cols: []const orm.Column = spec.columns orelse blk: {
+        var out: []const orm.Column = &.{};
+        for (@typeInfo(Q.Row).@"struct".field_names) |f| out = out ++ &[_]orm.Column{.{ .e = orm.col("", "", f), .as = f }};
+        break :blk out;
+    };
+    spec.columns = cols ++ &[_]orm.Column{.{ .e = key, .as = parentName(0) }};
+    return .{ .spec = spec, .srcs = lw.srcs, .includes = low.includes };
+}
+
+/// 第二条查询里第 i 列父键的名字
+fn parentName(comptime i: usize) []const u8 {
+    return if (i == 0) "__parent" else std.fmt.comptimePrint("__parent{d}", .{i});
+}
+
+/// 父键在这一组里：一列是 `= ANY($n)`（参数 __keys 是值的切片），复合键是
+/// `(a, b) IN (SELECT * FROM UNNEST(CAST($1 AS t1[]), CAST($2 AS t2[])))`（__keys 是元组的切片，每列一个数组参数）
+fn keysIn(comptime E: type, comptime fields: []const []const u8, comptime keys: []const orm.Expr, comptime lw: *orm.Lower) orm.Expr {
+    if (keys.len == 1) return orm.cmp(.eq_any, keys[0], lw.param(&.{"__keys"}));
+    var parts: []const []const u8 = &.{"("};
+    var args: []const orm.Expr = &.{};
+    for (keys, 0..) |k, i| {
+        if (i > 0) parts = parts ++ &[_][]const u8{", "};
+        args = args ++ &[_]orm.Expr{k};
+    }
+    for (fields, 0..) |_, i| {
+        parts = parts ++ &[_][]const u8{(if (i == 0) ") IN (SELECT * FROM UNNEST(CAST(" else " AS " ++ pgArray(E, fields[i - 1]) ++ "), CAST(")};
+        args = args ++ &[_]orm.Expr{lw.listOf(&.{"__keys"}, std.fmt.comptimePrint("{d}", .{i}))};
+    }
+    return .{ .sql = .{ .parts = parts ++ &[_][]const u8{" AS " ++ pgArray(E, fields[fields.len - 1]) ++ ")))"}, .args = args } };
 }
 
 /// 一条查询的编译期产物：IR、参数从哪取、要另外跑的 toList（第二条查询）
@@ -2093,6 +2446,9 @@ pub const Diag = planner.Diag;
 /// 实体的 data_scope 用：「这张表本身」的作用域（refgen 生成 `refs.note_self: Note(chain.self_scope, "", false)`）
 pub const self_scope = orm.self_scope;
 
+/// 关系的任意条件（manyOn / oneOn）用：「声明关系的表」的作用域（refgen 生成 `refs.user_owner`）
+pub const owner_scope = orm.owner_scope;
+
 /// 执行器上下文的字段当作值：`n.created_by.eq(chain.ctxValue(.user_id))`。值在渲染时从 `db.with(ctx)` 的 ctx 取，
 /// 上下文里没有这个字段是编译错误。实体的 data_scope 和普通的查询里都能用
 pub fn ctxValue(comptime field: @EnumLiteral()) CtxValue(@tagName(field)) {
@@ -2173,6 +2529,8 @@ fn ctxByName(arena: std.mem.Allocator, ctx: anytype, name: []const u8) !?orm.Val
 /// DISTINCT / DISTINCT ON（键的元组类型）、ROLLUP / CUBE、优化器提示
 const QueryOpts = struct {
     filters: orm.Filters = .{},
+    /// 调过 limit / offset（当子查询时才写 LIMIT / OFFSET，fillMany 的查询不许有）
+    limited: bool = false,
     lock: orm.SelectSpec.Lock = .none,
     sort: type = void,
     group: type = void,
@@ -2332,58 +2690,96 @@ pub fn Query(
         const TreeField = if (opts.tree == .none) void else TreeArgs(E);
         pub const Row = R;
 
-        /// 主查询和 count / exists 共用的部分，按同样的顺序降：参数序号一致（table 用主查询的参数值执行 count 的模板）
-        fn lowerCommon(comptime lw: *orm.Lower, comptime spec: *orm.SelectSpec) void {
-            spec.joins = lowerJoins(J, &.{"j"}, lw);
-            spec.where = lowerAll(W, &.{"w"}, lw);
+        /// 主查询和 count / exists 共用的部分，按同样的顺序降：参数序号一致（table 用主查询的参数值执行 count 的模板）。
+        /// pre：这个查询的值在参数值里的路径（作为子查询、fillMany 的查询时不是根）
+        fn lowerCommon(comptime pre: []const []const u8, comptime lw: *orm.Lower, comptime spec: *orm.SelectSpec) void {
+            spec.joins = lowerJoins(J, deeper(pre, &.{"j"}), lw);
+            spec.where = lowerAll(W, deeper(pre, &.{"w"}), lw);
             if (opts.tree != .none) spec.tree = .{
                 .dir = if (opts.tree == .descendants) .descendants else .ancestors,
                 .key = keyOf(E)[0],
                 .parent = treeParent(E),
-                .start = lw.param(&.{ "tree_args", "start" }),
-                .max_depth = lw.param(&.{ "tree_args", "max_depth" }),
+                .start = lw.param(deeper(pre, &.{ "tree_args", "start" })),
+                .max_depth = lw.param(deeper(pre, &.{ "tree_args", "max_depth" })),
                 .self = opts.tree_self,
             };
             if (opts.group != void) spec.per_group = .{
-                .partition = lowerOperands(opts.group.Part, &.{ "grp", "p" }, lw),
-                .order = lowerOrder(opts.group.Ord, &.{ "grp", "o" }, lw),
-                .limit = lw.param(&.{ "grp", "n" }),
+                .partition = lowerOperands(opts.group.Part, deeper(pre, &.{ "grp", "p" }), lw),
+                .order = lowerOrder(opts.group.Ord, deeper(pre, &.{ "grp", "o" }), lw),
+                .limit = lw.param(deeper(pre, &.{ "grp", "n" })),
             };
-            spec.group_by = lowerOperands(G, &.{"g"}, lw);
+            spec.group_by = lowerOperands(G, deeper(pre, &.{"g"}), lw);
             spec.group_mode = opts.group_mode;
-            spec.having = lowerAll(H, &.{"h"}, lw);
+            spec.having = lowerAll(H, deeper(pre, &.{"h"}), lw);
         }
 
-        const plan: Plan = blk: {
-            var lw: orm.Lower = .{};
+        const Lowered = struct { spec: orm.SelectSpec, includes: []const IncludeInfo, sort_keys: []const []const u8 };
+        const Use = enum { top, nested, fill };
+
+        /// 降成 IR。top：顶层的查询；nested：in(子查询) / 标量子查询（只选一列，没有 toList）；
+        /// fill：fillMany / fillOne 的第二条查询（键成批地查，不能分页）
+        fn lowerSpec(comptime pre: []const []const u8, comptime lw: *orm.Lower, comptime usage: Use) Lowered {
             var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters, .lock = opts.lock, .distinct = opts.distinct, .hint = opts.hint };
-            lowerCommon(&lw, &spec);
-            spec.order_by = lowerOrder(O, &.{"o"}, &lw);
+            lowerCommon(pre, lw, &spec);
+            spec.order_by = lowerOrder(O, deeper(pre, &.{"o"}), lw);
             // DISTINCT ON 的键要排在 ORDER BY 最前面（PG 的规定）：每组留下的是按之后的顺序排在最前的那行
             if (opts.distinct_on != void) {
-                spec.distinct_on = lowerOperands(opts.distinct_on, &.{"don"}, &lw);
+                spec.distinct_on = lowerOperands(opts.distinct_on, deeper(pre, &.{"don"}), lw);
                 var keys: []const orm.Order = &.{};
                 for (spec.distinct_on) |e| keys = keys ++ &[_]orm.Order{.{ .e = e }};
                 spec.order_by = keys ++ spec.order_by;
             }
             var includes: []const IncludeInfo = &.{};
             if (M != void) {
-                const shape = lowerDto(R, M, E, "", "", "", &.{"m"}, leftScopes(spec.joins), &lw);
+                const shape = lowerDto(R, M, E, "", "", "", deeper(pre, &.{"m"}), nullScopes(spec.joins), lw);
                 checkGrouped(shape.columns, spec.group_by);
                 spec.columns = shape.columns;
                 includes = shape.includes;
             }
-            spec.limit = optionalParam(&.{"lim"}, &lw);
-            spec.offset = optionalParam(&.{"off"}, &lw);
+            if (usage == .nested and includes.len > 0) @compileError("a subquery cannot have toList / first / fillMany fields");
+            if (usage != .top and opts.sort != void) @compileError("sortBy is not supported on a subquery or a fillMany / fillOne query");
+            if (usage == .fill and opts.limited) @compileError("fillMany / fillOne: the query cannot use limit / offset (the keys are fetched in one batch)");
+            switch (usage) {
+                .top => {
+                    spec.limit = optionalParam(deeper(pre, &.{"lim"}), lw);
+                    spec.offset = optionalParam(deeper(pre, &.{"off"}), lw);
+                },
+                // 子查询里没法按值决定写不写：写了 limit / offset 的查询才写，值是 null 时 PG 当成不限 / 0
+                .nested => if (opts.limited) {
+                    spec.limit = lw.param(deeper(pre, &.{"lim"}));
+                    spec.offset = lw.param(deeper(pre, &.{"off"}));
+                },
+                .fill => {},
+            }
             var sort_keys: []const []const u8 = &.{};
             if (opts.sort != void) {
                 const cands = sortCandidates(E, opts.sort, if (M != void) spec.columns else null);
                 spec.sorts = cands.exprs;
-                spec.sort_param = lw.param(&.{"sort"}).param;
+                spec.sort_param = lw.param(deeper(pre, &.{"sort"})).param;
                 sort_keys = cands.names;
             }
-            break :blk .{ .spec = spec, .srcs = lw.srcs, .includes = includes, .sort_keys = sort_keys };
+            return .{ .spec = spec, .includes = includes, .sort_keys = sort_keys };
+        }
+
+        const plan: Plan = blk: {
+            var lw: orm.Lower = .{};
+            const low = lowerSpec(&.{}, &lw, .top);
+            break :blk .{ .spec = low.spec, .srcs = lw.srcs, .includes = low.includes, .sort_keys = low.sort_keys };
         };
+
+        /// 只选一列的查询能当子查询用：`u.id.in(q)`、`p.amount.gt(avg_q)`（标量）、select 里的一列
+        pub const ColType = if (single_column) |T| T else @compileError("a subquery must select exactly one column: select(struct { x: T }, .{ .x = … })");
+        const single_column: ?type = if (M != void and @typeInfo(R) == .@"struct" and @typeInfo(R).@"struct".field_names.len == 1) @typeInfo(R).@"struct".field_types[0] else null;
+
+        /// 作为子查询时的 IR（src 是这个查询的值在参数值里的路径）
+        pub fn nestedSpec(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.SelectSpec {
+            _ = ColType;
+            return lowerSpec(src, lw, .nested).spec;
+        }
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return .{ .scalar_sub = orm.box(orm.SelectSpec, nestedSpec(src, lw)) };
+        }
         /// count() / exists()：同样的条件，不要排序、分页和 include
         const count_plan = scalarPlan(.count);
         const exists_plan = scalarPlan(.exists);
@@ -2393,7 +2789,7 @@ pub fn Query(
             if (kind == .count and (opts.distinct or opts.distinct_on != void)) @compileError("count() / toPage on a distinct() query is not supported yet");
             var lw: orm.Lower = .{};
             var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters };
-            lowerCommon(&lw, &spec);
+            lowerCommon(&.{}, &lw, &spec);
             if (kind == .count) {
                 spec.count_rows = spec.group_by.len > 0 or spec.per_group != null;
                 spec.columns = &.{.{ .e = .{ .lit = if (spec.count_rows) "1" else "COUNT(*)" }, .as = "v" }};
@@ -2426,6 +2822,36 @@ pub fn Query(
             return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, opts), .{ .j = .{ self.j, X{ .r = r, .on = on } } });
         }
 
+        /// RIGHT JOIN：新表的行都留下，之前的表（含根表）都可能是 NULL（select 里用到它们的字段要声明成可空）；
+        /// 根表的过滤条件（租户、软删除）移进这个 ON，留在 WHERE 会把只有右表的行滤掉
+        pub fn rightJoin(self: Self, r: anytype, on: anytype) Query(E, R, W, O, M, G, H, struct { J, Join(.right, @TypeOf(r), @TypeOf(on)) }, opts) {
+            const X = Join(.right, @TypeOf(r), @TypeOf(on));
+            return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, opts), .{ .j = .{ self.j, X{ .r = r, .on = on } } });
+        }
+
+        /// CROSS JOIN：每一对，条件写在 where 里
+        pub fn crossJoin(self: Self, r: anytype) Query(E, R, W, O, M, G, H, struct { J, Join(.cross, @TypeOf(r), Empty) }, opts) {
+            const X = Join(.cross, @TypeOf(r), Empty);
+            return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, opts), .{ .j = .{ self.j, X{ .r = r, .on = .{} } } });
+        }
+
+        /// 只在最近 join 的那张表上关掉一个过滤条件：`.leftJoin(o, .{…}).joinWithout(.soft_delete)`
+        pub fn joinWithout(self: Self, comptime f: orm.Filter) Query(E, R, W, O, M, G, H, LastJoinOff(J, f), opts) {
+            const Y = @FieldType(LastJoinOff(J, f), "1");
+            return self.rebuild(Query(E, R, W, O, M, G, H, LastJoinOff(J, f), opts), .{ .j = .{ self.j[0], Y{ .r = self.j[1].r, .on = self.j[1].on } } });
+        }
+
+        /// 按键填充（不用声明关系）：select 里写 `.posts = posts_q.fillMany(p.user_id, u.id)`，字段声明成 `[]const 这个查询的行`。
+        /// 一批父键查一次（`key = ANY(父键)`），查询里的 toList 照常；不能带 limit / offset（对应 easy-query 的 fillMany）
+        pub fn fillMany(self: Self, key: anytype, outer: anytype) Fill(Self, @TypeOf(key), @TypeOf(outer), false) {
+            return .{ .q = self, .key = key, .outer = outer };
+        }
+
+        /// 同 fillMany，每个父项一行：字段声明成 `?这个查询的行`（没有时是 null）
+        pub fn fillOne(self: Self, key: anytype, outer: anytype) Fill(Self, @TypeOf(key), @TypeOf(outer), true) {
+            return .{ .q = self, .key = key, .outer = outer };
+        }
+
         /// 条件（AND）；多次调用叠加。元素是 `?条件` 时，值为 null 就不加这一条
         pub fn where(self: Self, conds: anytype) Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, opts) {
             return self.rebuild(Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, opts), .{ .w = .{ self.w, conds } });
@@ -2451,18 +2877,28 @@ pub fn Query(
             return self.rebuild(Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, J, opts), .{ .h = .{ self.h, conds } });
         }
 
-        pub fn limit(self: Self, n: u32) Self {
-            return self.rebuild(Self, .{ .lim = n });
+        pub fn limit(self: Self, n: u32) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .limited = true })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .limited = true })), .{ .lim = n });
         }
 
-        pub fn offset(self: Self, n: u32) Self {
-            return self.rebuild(Self, .{ .off = n });
+        pub fn offset(self: Self, n: u32) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .limited = true })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .limited = true })), .{ .off = n });
         }
 
         /// 关掉实体声明的一个过滤条件：`.without(.soft_delete)` 软删除的行也查出来，`.without(.tenant)` 不按租户过滤。
         /// 根表、JOIN、子查询、toList 的第二条查询都不加
         pub fn without(self: Self, comptime f: orm.Filter) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.off(f) })) {
             return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.off(f) })), .{});
+        }
+
+        /// 关掉所有过滤条件，租户除外（租户是受保护的，要关得单独 `.without(.tenant)`）；之后的 use 再打开
+        pub fn withoutAll(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.offAll() })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.offAll() })), .{});
+        }
+
+        /// 打开一个过滤条件：执行器上关了的这条语句再打开，默认关着的（opt_in 的 data_scope）也加
+        pub fn use(self: Self, comptime f: orm.Filter) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.use(f) })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.use(f) })), .{});
         }
 
         /// 按请求里的排序键排（`-amount,name` 或 `amount desc, name asc`），排在 orderBy 前面。
@@ -2587,7 +3023,7 @@ pub fn Query(
             if (G != Empty or opts.group != void) @compileError("aggregate over a grouped / perGroup query: select the aggregates in select(...) instead");
             var lw: orm.Lower = .{};
             var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters };
-            lowerCommon(&lw, &spec);
+            lowerCommon(&.{}, &lw, &spec);
             spec.columns = &.{.{ .e = .{ .agg = .{ .op = op, .arg = orm.box(orm.Expr, C.operand(&.{"__agg"}, &lw)) } }, .as = "v" }};
             return .{ .spec = spec, .srcs = lw.srcs };
         }
@@ -2787,22 +3223,53 @@ fn assemble(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filte
     const items = try arena.alloc(Row, rows.len);
     for (rows, items) |row, *item| item.* = try decode(Row, columns, "", plan.includes, row, arena);
     inline for (plan.includes) |inc| {
-        const key_at = comptime indexOf(columns, inc.key_as);
-        var keys: std.ArrayList(orm.Value) = .empty;
-        for (rows) |row| if (!contains(keys.items, row[key_at])) try keys.append(arena, row[key_at]);
+        const n = inc.keys.len;
         const child = comptime childPlan(inc, filters);
-        const Child = inc.Child;
-        const loaded = try load(Child, child, filters, root, withField(root, "__keys", @as([]const orm.Value, keys.items)), db, arena);
-        const parent_at = comptime indexOf(child.template(envOf(@TypeOf(db))).columns, "__parent");
+        const child_cols = comptime child.template(envOf(@TypeOf(db))).columns;
+        const key_at = comptime blk: {
+            var out: [n]usize = undefined;
+            for (inc.keys, &out) |k, *o| o.* = indexOf(columns, k);
+            break :blk out;
+        };
+        const parent_at = comptime blk: {
+            var out: [n]usize = undefined;
+            for (&out, 0..) |*o, i| o.* = indexOf(child_cols, parentName(i));
+            break :blk out;
+        };
+        // 一批父键只查一次；空的（NULL、空串、全空白）不去查
+        const Key = KeyTuple(n);
+        var keys: std.ArrayList(Key) = .empty;
+        for (rows) |row| {
+            var k: Key = undefined;
+            var usable = true;
+            inline for (0..n) |i| {
+                k[i] = row[key_at[i]];
+                usable = usable and !blankKey(k[i]);
+            }
+            if (!usable) continue;
+            for (keys.items) |x| {
+                if (sameKey(n, x, k)) break;
+            } else try keys.append(arena, k);
+        }
+        const loaded = if (keys.items.len == 0) Loaded(inc.Child){ .items = &.{}, .rows = &.{} } else blk: {
+            const list = if (n == 1) list: {
+                const one = try arena.alloc(orm.Value, keys.items.len);
+                for (keys.items, one) |k, *o| o.* = k[0];
+                break :list @as([]const orm.Value, one);
+            } else @as([]const Key, keys.items);
+            break :blk try load(inc.Child, child, filters, root, withField(root, "__keys", list), db, arena);
+        };
         for (rows, items) |row, *item| {
+            var k: Key = undefined;
+            inline for (0..n) |i| k[i] = row[key_at[i]];
             if (inc.one) {
-                // first：第二条查询已经每个父项只留一条
+                // first / fillOne：第二条查询里每个父项的第一条
                 @field(item, inc.field) = for (loaded.rows, loaded.items) |cr, c| {
-                    if (std.meta.eql(cr[parent_at], row[key_at])) break c;
+                    if (parentIs(n, cr, parent_at, k)) break c;
                 } else null;
             } else {
-                var list: std.ArrayList(Child) = .empty;
-                for (loaded.rows, loaded.items) |cr, c| if (std.meta.eql(cr[parent_at], row[key_at])) try list.append(arena, c);
+                var list: std.ArrayList(inc.Child) = .empty;
+                for (loaded.rows, loaded.items) |cr, c| if (parentIs(n, cr, parent_at, k)) try list.append(arena, c);
                 @field(item, inc.field) = list.items;
             }
         }
@@ -2810,14 +3277,43 @@ fn assemble(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filte
     return .{ .items = items, .rows = rows };
 }
 
+/// n 列的父键：元组（复合键的第二条查询按字段 "0"、"1" 取每列的数组参数）
+fn KeyTuple(comptime n: usize) type {
+    const types: [n]type = @splat(orm.Value);
+    return @Tuple(&types);
+}
+
+fn blankKey(v: orm.Value) bool {
+    return switch (v) {
+        .null => true,
+        .text => |s| std.mem.trim(u8, s, " \t\r\n").len == 0,
+        else => false,
+    };
+}
+
+fn sameKey(comptime n: usize, a: KeyTuple(n), b: KeyTuple(n)) bool {
+    inline for (0..n) |i| if (!valueEql(a[i], b[i])) return false;
+    return true;
+}
+
+fn parentIs(comptime n: usize, row: []const orm.Value, comptime at: [n]usize, k: KeyTuple(n)) bool {
+    inline for (0..n) |i| if (!valueEql(row[at[i]], k[i])) return false;
+    return true;
+}
+
+/// 两个值相等（文字比内容：两条查询取回来的串不在同一块内存）
+fn valueEql(a: orm.Value, b: orm.Value) bool {
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+    return switch (a) {
+        .text => |s| std.mem.eql(u8, s, b.text),
+        .list => false,
+        else => std.meta.eql(a, b),
+    };
+}
+
 fn indexOf(comptime names: []const []const u8, comptime name: []const u8) usize {
     for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
     @compileError("no result column '" ++ name ++ "'");
-}
-
-fn contains(list: []const orm.Value, v: orm.Value) bool {
-    for (list) |x| if (std.meta.eql(x, v)) return true;
-    return false;
 }
 
 /// 一行 → 结果类型：一对多字段先空着（由 include 填），嵌套对象按 `prefix字段__` 的列拼，可空对象看 `__n_` 列是不是 NULL。
@@ -3541,7 +4037,7 @@ test "链式：结果里的嵌套对象按多对一取，外键可空时对象�
     const u = refs.user;
 
     const q = from(User).select(UserWithCompany, .{});
-    try expectSql(q, "SELECT t0.id AS id, t0.company_id AS __n_company, t1.name AS company__name, t1.city AS company__city" ++
+    try expectSql(q, "SELECT t0.id AS id, t1.id AS __n_company, t1.name AS company__name, t1.city AS company__city" ++
         " FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
     var db: testing.FakeDb = .{ .responses = &.{&.{
         &.{ .{ .int = 1 }, .{ .int = 5 }, .{ .text = "Acme" }, .null },
@@ -3557,7 +4053,7 @@ test "链式：结果里的嵌套对象按多对一取，外键可空时对象�
         "SELECT t0.title AS title, t1.name AS user__name FROM t_post t0 LEFT JOIN t_user t1 ON t1.id = t0.user_id", &.{});
     // 子映射：嵌套对象里的字段也可以不同名
     try expectSql(from(User).select(struct { id: i64, company: ?struct { label: ?[]const u8 } }, .{ .company = .{ .label = u.company().city } }),
-        "SELECT t0.id AS id, t0.company_id AS __n_company, t1.city AS company__label FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
+        "SELECT t0.id AS id, t1.id AS __n_company, t1.city AS company__label FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
 }
 
 test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toList 的第二条查询，without(.soft_delete) 全都关掉" {

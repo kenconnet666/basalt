@@ -19,7 +19,7 @@ fn typeProbes(row: port.User, post: port.Post) void {
     _ = row.attrs. // complete-exact: tags
     _ = post.amount. // complete: units, toFloat, eql, format
     _ = port_refs.post.amount. // complete: sum, avg, gt, between
-    _ = port_refs.user.created_at. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, isNull, isNotNull, between, asc, desc, count, max, min, year, month, day, hour, minute, second, dayOfYear, dayOfWeek, isoDayOfWeek, addYears, addMonths, addDays, addHours, addMinutes, add, diffDays, diff, format, dateTrunc, orElse, eqNullSafe
+    _ = port_refs.user.created_at. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, inCsv, isNull, isNotNull, between, asc, desc, count, max, min, year, month, day, hour, minute, second, dayOfYear, dayOfWeek, isoDayOfWeek, addYears, addMonths, addDays, addHours, addMinutes, add, diffDays, diff, format, dateTrunc, orElse, eqNullSafe, nth
     _ = port_refs.user.created_at.addDays(1). // complete: year, dateTrunc, gt, between
     _ = port_refs.user.created_at.year(). // complete: eq, gt, plus, sum
     _ = port_refs.post.amount.round(1). // complete: eq, gt, plus, abs
@@ -47,6 +47,27 @@ fn queryProbes() void {
     _ = q. // complete: distinct, distinctOn, rollup, cube, hint, forUpdateNoWait, forUpdateSkipLocked, forShare, forNoKeyUpdate, sum, avg, max, min, countDistinct, single, firstOrThrow, whereKey, whereKeys, explain, toTree
 }
 
+/// P3 加的写法：关系的声明和选项、导航上的子查询、分组 join、子查询、join、过滤条件的开关、按键填充
+fn relationProbes(db: *testing.FakeDb) void {
+    const pu = port_refs.user;
+    const pp = pu.posts().it;
+    _ = orm. // complete: one, many, manyToMany, manyOn, oneOn, pathMany, pathOne, oneOfMany
+    _ = orm.one(port.Company, .company_id, .id). // complete: with
+    _ = port_refs.post_self. // complete: id, amount, user
+    _ = port_refs.user_owner. // complete: id, name, posts
+    _ = pu. // complete: latest_post, peers, big_posts, rich_posts, acme
+    _ = pu.latest_post(). // complete: title, amount, user, comments
+    _ = port_refs.post.company(). // complete: name, users, posts
+    _ = pu.posts(). // complete: without, all, countDistinct, groupJoin
+    _ = pu.posts().groupJoin(). // complete-exact: m, count, countWhere, countDistinct, sum, avg, max, min, joining
+    _ = pp.title.nth(pu.posts(), 0). // complete: eq, startsWith, upper
+    _ = pu.posts().groupJoin().count(). // complete: eq, ge, desc
+    const q = chain.from(port.User);
+    _ = q. // complete: rightJoin, crossJoin, joinWithout, fillMany, fillOne, withoutAll, use
+    _ = q.use(. // complete-exact: soft_delete, tenant, data_scope
+    _ = db.with(.{}). // complete: use, without
+}
+
 const port = @import("port/fixture.zig");
 const port_refs = @import("port/refs.zig");
 
@@ -69,8 +90,8 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
 
     // 列和表达式上的运算
     // 按列的类型分三类，各有自己的方法（s 是包着的来源，字段藏不掉）
-    _ = u.name. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, isNull, isNotNull, asc, desc, count, max, min, like, startsWith, endsWith, contains, lower, upper, trim, length, notStartsWith, notEndsWith, startsWithIgnoreCase, endsWithIgnoreCase, containsIgnoreCase, matches, matchesIgnoreCase, eqNullSafe, substring, substringFrom, replace, indexOf, left, right, padStart, padEnd, ltrim, rtrim, compare, concat, collate, orElse, nullIf, countDistinct, joining
-    _ = u.age. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, isNull, isNotNull, asc, desc, count, max, min, between, plus, minus, times, div, abs, sum, avg, countDistinct, eqNullSafe, round, truncate, floor, ceil, sign, mod, power, sqrt, ln, log10, log, atan2, castText, castFloat, castDecimal, orElse, nullIf
+    _ = u.name. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, inCsv, isNull, isNotNull, asc, desc, count, max, min, like, startsWith, endsWith, contains, lower, upper, trim, length, notStartsWith, notEndsWith, startsWithIgnoreCase, endsWithIgnoreCase, containsIgnoreCase, matches, matchesIgnoreCase, eqNullSafe, substring, substringFrom, replace, indexOf, left, right, padStart, padEnd, ltrim, rtrim, compare, concat, collate, orElse, nullIf, countDistinct, joining, nth
+    _ = u.age. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, inCsv, isNull, isNotNull, asc, desc, count, max, min, between, plus, minus, times, div, abs, sum, avg, countDistinct, eqNullSafe, round, truncate, floor, ceil, sign, mod, power, sqrt, ln, log10, log, atan2, castText, castFloat, castDecimal, orElse, nullIf, nth
     _ = u.age.plus(1). // complete: eq, ne, gt, ge, lt, le, between, plus, minus, times, abs, asc, desc
     _ = u.name.lower(). // complete: eq, like, contains, upper, length
     _ = u.name.length(). // complete: plus, between, sum

@@ -2,7 +2,8 @@
 //!
 //! 和原版的对应：列名、表名、种子数据一致（字段用 snake_case）。原版里写在 Db 上的拦截器，这边是实体上的声明（用户定：
 //! 规则写在实体上），所以只有某个用例要的规则写成同一张表的另一个实体（`Adults*`、`Filled*`）。
-//! 还没做的关系（直达关系、任意条件的关系、oneOfMany、复合外键）和扩展列类型的 t_ext 表跟着对应的批次加（docs/tests.md）。
+//! 扩展列类型的 t_ext 表跟着对应的批次加（docs/tests.md）。关系上的选项（原版另写一份 schema 的 relation-filter）
+//! 直接加在同一个实体上（rich_posts、acme）。
 //!
 //! 实库：环境变量 BASALT_PG_URL（zig build test-sql 从 .local/db.env 读来），没有就跳过。表建在 basalt_port schema 里，
 //! 第一次用时重建；每个用例开头清空全部表、主键从 1 起（同原版「每个用例一个新库」）。
@@ -26,6 +27,9 @@ pub const Company = struct {
     pub const table = "t_company";
     pub const relations = .{
         .users = orm.many(User, .id, .company_id),
+        // 直达关系：公司经员工到帖子
+        .posts = orm.pathMany(Post, .{ .users, .posts }),
+        .comments = orm.pathMany(Comment, .{ .users, .posts, .comments }),
     };
 };
 
@@ -44,6 +48,14 @@ pub const User = struct {
         .company = orm.one(Company, .company_id, .id),
         .posts = orm.many(Post, .id, .user_id),
         .roles = orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id }),
+        .latest_post = orm.oneOfMany(Post, .posts, .{ .order = .{refs.post_self.id.desc()} }),
+        // 有共同角色的人（含自己）
+        .peers = orm.pathMany(User, .{ .roles, .users }),
+        // 任意条件的关系：本人的大额帖子
+        .big_posts = orm.manyOn(Post, .{ refs.post_self.user_id.eq(refs.user_owner.id), refs.post_self.amount.gt("100") }),
+        // relation-filter.test.ts：关系上固定的条件（大额的帖子、只认 acme 这家公司）
+        .rich_posts = orm.many(Post, .id, .user_id).with(.{ .where = .{refs.post_self.amount.gt("100")} }),
+        .acme = orm.one(Company, .company_id, .id).with(.{ .where = .{refs.company_self.name.eq("acme")} }),
     };
 };
 
@@ -59,6 +71,9 @@ pub const Post = struct {
     pub const relations = .{
         .user = orm.one(User, .user_id, .id),
         .comments = orm.many(Comment, .id, .post_id),
+        .company = orm.pathOne(Company, .{ .user, .company }),
+        // 任意条件的多对一：作者（等同 user）
+        .author = orm.oneOn(User, .{refs.user_self.id.eq(refs.post_owner.user_id)}),
     };
 };
 
@@ -92,7 +107,7 @@ pub const UserRole = struct {
     pub const primary_key = .{ .user_id, .role_id };
 };
 
-/// 复合主键：成员以 (tenant_id, id) 为主键；笔记按这一对列引用成员（复合外键的关系在 P3 加）
+/// 复合主键：成员以 (tenant_id, id) 为主键；笔记按这一对列引用成员（复合外键）
 pub const Member = struct {
     tenant_id: i32,
     id: i32,
@@ -101,6 +116,9 @@ pub const Member = struct {
     pub const table = "t_member";
     pub const primary_key = .{ .tenant_id, .id };
     pub const generated = .{};
+    pub const relations = .{
+        .notes = orm.many(Note, .{ .tenant_id, .id }, .{ .tenant_id, .member_id }),
+    };
 };
 
 pub const Note = struct {
@@ -325,6 +343,153 @@ pub const GuardCustomer = struct {
     };
 };
 
+/// interceptor-toggles.test.ts：默认关着、按需打开的数据权限（原版的 dataScope 拦截器，enabled: false）
+pub const ScopedCustomer = struct {
+    id: i32,
+    tenant_id: i32,
+    owner_id: i32,
+    deleted: bool,
+
+    pub const table = "t_guard_customer";
+    pub const tenant = .tenant_id;
+    pub const soft_delete = "deleted";
+    pub const data_scope = .{ .select = .{refs.scoped_customer_self.owner_id.eq(42)}, .opt_in = true };
+    pub const relations = .{
+        .orders = orm.many(GuardOrder, .id, .customer_id),
+    };
+};
+
+pub const GuardOrder = struct {
+    id: i32,
+    tenant_id: i32,
+    customer_id: i32,
+    deleted: bool,
+
+    pub const table = "t_guard_order";
+    pub const generated = .{};
+    pub const tenant = .tenant_id;
+    pub const soft_delete = "deleted";
+};
+
+/// relation-on.test.ts：逗号分隔存的书号、路径存的部门树（任意条件的关系）
+pub const Reader = struct {
+    id: i32,
+    name: []const u8,
+    book_ids: []const u8,
+
+    pub const table = "t_reader";
+    pub const generated = .{};
+    pub const relations = .{
+        .books = orm.manyOn(CsvBook, .{refs.csv_book_self.id.inCsv(refs.reader_owner.book_ids)}),
+    };
+};
+
+pub const CsvBook = struct {
+    id: i32,
+    title: []const u8,
+
+    pub const table = "t_csv_book";
+    pub const generated = .{};
+    pub const relations = .{
+        .readers = orm.manyOn(Reader, .{refs.csv_book_owner.id.inCsv(refs.reader_self.book_ids)}),
+    };
+};
+
+pub const PathDept = struct {
+    id: i32,
+    path: []const u8,
+    name: []const u8,
+
+    pub const table = "t_path_dept";
+    pub const generated = .{};
+    pub const relations = .{
+        // 全部下级：路径以我的路径开头（不含自己）
+        .descendants = orm.manyOn(PathDept, .{ refs.path_dept_self.path.startsWith(refs.path_dept_owner.path), refs.path_dept_self.id.ne(refs.path_dept_owner.id) }),
+        .parent = orm.oneOn(PathDept, .{ refs.path_dept_owner.path.startsWith(refs.path_dept_self.path), refs.path_dept_self.path.length().eq(refs.path_dept_owner.path.length().minus(2)) }),
+    };
+};
+
+/// relation-options.test.ts：required、关系上关掉软删除、关联键是空串
+pub const Org = struct {
+    id: i32,
+    name: []const u8,
+    deleted: bool,
+
+    pub const table = "t_org";
+    pub const generated = .{};
+    pub const soft_delete = "deleted";
+};
+
+pub const Staff = struct {
+    id: i32,
+    name: []const u8,
+    org_id: ?i32,
+    // 外部系统的编码，没填时是空串
+    code: []const u8,
+
+    pub const table = "t_staff";
+    pub const generated = .{};
+    pub const relations = .{
+        .org = orm.one(Org, .org_id, .id),
+        // 一定有所属机构：内连接，列不可空
+        .required_org = orm.one(Org, .org_id, .id).with(.{ .required = true }),
+        // 已删除的机构也要显示名字
+        .any_org = orm.one(Org, .org_id, .id).with(.{ .without = .{.soft_delete} }),
+        .badges = orm.many(StaffBadge, .code, .staff_code),
+    };
+};
+
+pub const StaffBadge = struct {
+    id: i32,
+    staff_code: []const u8,
+    label: []const u8,
+
+    pub const table = "t_staff_badge";
+    pub const generated = .{};
+};
+
+/// one-of-many.test.ts：对多导航里取一条当一对一（最新的书、最贵的书）
+pub const Author = struct {
+    id: i32,
+    name: []const u8,
+
+    pub const table = "t_author";
+    pub const generated = .{};
+    pub const relations = .{
+        .books = orm.many(Book, .id, .author_id),
+        .latest_book = orm.oneOfMany(Book, .books, .{ .order = .{refs.book_self.year.desc()} }),
+        .newest_row = orm.oneOfMany(Book, .books, .{ .order = .{refs.book_self.id.desc()} }),
+        .priciest_book = orm.oneOfMany(Book, .books, .{ .order = .{refs.book_self.price.desc()} }),
+        .latest_published = orm.oneOfMany(Book, .books, .{ .order = .{refs.book_self.year.desc()}, .where = .{refs.book_self.published.eq(true)} }),
+    };
+};
+
+pub const Book = struct {
+    id: i32,
+    author_id: i32,
+    title: []const u8,
+    price: i32,
+    year: i32,
+    published: bool,
+
+    pub const table = "t_book";
+    pub const generated = .{};
+    pub const relations = .{
+        .author = orm.one(Author, .author_id, .id),
+        .shelves = orm.many(Shelf, .id, .book_id),
+        .lowest_shelf = orm.oneOfMany(Shelf, .shelves, .{ .order = .{refs.shelf_self.floor} }),
+    };
+};
+
+pub const Shelf = struct {
+    id: i32,
+    book_id: i32,
+    floor: i32,
+
+    pub const table = "t_shelf";
+    pub const generated = .{};
+};
+
 // ───────── 实库环境 ─────────
 
 /// 一个用例的环境：连接池（search_path 是 basalt_port）和一个 arena（结果、字符串都在里面，用例结束一起释放）。
@@ -362,16 +527,20 @@ pub fn expectSql(q: anytype, ctx: anytype, expected: []const u8, params: []const
 pub const Recorder = struct {
     db: *postgres.Db,
     statements: std.ArrayList([]const u8) = .empty,
+    /// 每句的参数（和 statements 一一对应）
+    params: std.ArrayList([]const orm.Value) = .empty,
 
     pub const dialect = postgres.Db.dialect;
 
     pub fn query(r: *Recorder, arena: Allocator, text: []const u8, params: []const orm.Value) ![]const []const orm.Value {
         try r.statements.append(arena, text);
+        try r.params.append(arena, params);
         return r.db.query(arena, text, params);
     }
 
     pub fn exec(r: *Recorder, arena: Allocator, text: []const u8, params: []const orm.Value) !u64 {
         try r.statements.append(arena, text);
+        try r.params.append(arena, params);
         return r.db.exec(arena, text, params);
     }
 };

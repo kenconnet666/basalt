@@ -5,6 +5,10 @@ const schema = @import("fixture.zig");
 
 /// 根上的 Company 引用
 pub const company: Company("", "", false) = .{};
+/// Company 自己这张表：data_scope、关系的条件里指目标表
+pub const company_self: Company(chain.self_scope, "", false) = .{};
+/// 声明关系的 Company：manyOn / oneOn 的条件里用
+pub const company_owner: Company(chain.owner_scope, "", false) = .{};
 
 /// Company（t_company）
 pub fn Company(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -20,11 +24,23 @@ pub fn Company(comptime scope: []const u8, comptime path: []const u8, comptime n
         pub fn users(_: @This()) chain.ManyOf(schema.Company, schema.User, scope, path, "users", User(chain.innerScope(scope, path, "users"), "", false)) {
             return .empty;
         }
+        /// 直达的对多 → Post
+        pub fn posts(_: @This()) chain.ManyOf(schema.Company, schema.Post, scope, path, "posts", Post(chain.innerScope(scope, path, "posts"), "", false)) {
+            return .empty;
+        }
+        /// 直达的对多 → Comment
+        pub fn comments(_: @This()) chain.ManyOf(schema.Company, schema.Comment, scope, path, "comments", Comment(chain.innerScope(scope, path, "comments"), "", false)) {
+            return .empty;
+        }
     };
 }
 
 /// 根上的 User 引用
 pub const user: User("", "", false) = .{};
+/// User 自己这张表：data_scope、关系的条件里指目标表
+pub const user_self: User(chain.self_scope, "", false) = .{};
+/// 声明关系的 User：manyOn / oneOn 的条件里用
+pub const user_owner: User(chain.owner_scope, "", false) = .{};
 
 /// User（t_user）
 pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -48,15 +64,39 @@ pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime null
         pub fn posts(_: @This()) chain.ManyOf(schema.User, schema.Post, scope, path, "posts", Post(chain.innerScope(scope, path, "posts"), "", false)) {
             return .empty;
         }
-        /// 一对多 → Role
+        /// 多对多 → Role
         pub fn roles(_: @This()) chain.ManyOf(schema.User, schema.Role, scope, path, "roles", Role(chain.innerScope(scope, path, "roles"), "", false)) {
             return .empty;
+        }
+        /// 对多里取一条 → Post
+        pub fn latest_post(_: @This()) Post(scope, orm.joinPath(path, "latest_post"), true) {
+            return .{};
+        }
+        /// 直达的对多 → User
+        pub fn peers(_: @This()) chain.ManyOf(schema.User, schema.User, scope, path, "peers", User(chain.innerScope(scope, path, "peers"), "", false)) {
+            return .empty;
+        }
+        /// 任意条件的一对多 → Post
+        pub fn big_posts(_: @This()) chain.ManyOf(schema.User, schema.Post, scope, path, "big_posts", Post(chain.innerScope(scope, path, "big_posts"), "", false)) {
+            return .empty;
+        }
+        /// 一对多 → Post
+        pub fn rich_posts(_: @This()) chain.ManyOf(schema.User, schema.Post, scope, path, "rich_posts", Post(chain.innerScope(scope, path, "rich_posts"), "", false)) {
+            return .empty;
+        }
+        /// 多对一 → Company
+        pub fn acme(_: @This()) Company(scope, orm.joinPath(path, "acme"), true) {
+            return .{};
         }
     };
 }
 
 /// 根上的 Post 引用
 pub const post: Post("", "", false) = .{};
+/// Post 自己这张表：data_scope、关系的条件里指目标表
+pub const post_self: Post(chain.self_scope, "", false) = .{};
+/// 声明关系的 Post：manyOn / oneOn 的条件里用
+pub const post_owner: Post(chain.owner_scope, "", false) = .{};
 
 /// Post（t_post）
 pub fn Post(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -78,11 +118,23 @@ pub fn Post(comptime scope: []const u8, comptime path: []const u8, comptime null
         pub fn comments(_: @This()) chain.ManyOf(schema.Post, schema.Comment, scope, path, "comments", Comment(chain.innerScope(scope, path, "comments"), "", false)) {
             return .empty;
         }
+        /// 直达的多对一 → Company
+        pub fn company(_: @This()) Company(scope, orm.joinPath(path, "user.company"), true) {
+            return .{};
+        }
+        /// 任意条件的多对一 → User
+        pub fn author(_: @This()) User(scope, orm.joinPath(path, "author"), true) {
+            return .{};
+        }
     };
 }
 
 /// 根上的 Comment 引用
 pub const comment: Comment("", "", false) = .{};
+/// Comment 自己这张表：data_scope、关系的条件里指目标表
+pub const comment_self: Comment(chain.self_scope, "", false) = .{};
+/// 声明关系的 Comment：manyOn / oneOn 的条件里用
+pub const comment_owner: Comment(chain.owner_scope, "", false) = .{};
 
 /// Comment（t_comment）
 pub fn Comment(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -104,6 +156,10 @@ pub fn Comment(comptime scope: []const u8, comptime path: []const u8, comptime n
 
 /// 根上的 Role 引用
 pub const role: Role("", "", false) = .{};
+/// Role 自己这张表：data_scope、关系的条件里指目标表
+pub const role_self: Role(chain.self_scope, "", false) = .{};
+/// 声明关系的 Role：manyOn / oneOn 的条件里用
+pub const role_owner: Role(chain.owner_scope, "", false) = .{};
 
 /// Role（t_role）
 pub fn Role(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -115,7 +171,7 @@ pub fn Role(comptime scope: []const u8, comptime path: []const u8, comptime null
         }
         id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
         name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
-        /// 一对多 → User
+        /// 多对多 → User
         pub fn users(_: @This()) chain.ManyOf(schema.Role, schema.User, scope, path, "users", User(chain.innerScope(scope, path, "users"), "", false)) {
             return .empty;
         }
@@ -124,6 +180,10 @@ pub fn Role(comptime scope: []const u8, comptime path: []const u8, comptime null
 
 /// 根上的 UserRole 引用
 pub const user_role: UserRole("", "", false) = .{};
+/// UserRole 自己这张表：data_scope、关系的条件里指目标表
+pub const user_role_self: UserRole(chain.self_scope, "", false) = .{};
+/// 声明关系的 UserRole：manyOn / oneOn 的条件里用
+pub const user_role_owner: UserRole(chain.owner_scope, "", false) = .{};
 
 /// UserRole（t_user_role）
 pub fn UserRole(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -140,6 +200,10 @@ pub fn UserRole(comptime scope: []const u8, comptime path: []const u8, comptime 
 
 /// 根上的 Member 引用
 pub const member: Member("", "", false) = .{};
+/// Member 自己这张表：data_scope、关系的条件里指目标表
+pub const member_self: Member(chain.self_scope, "", false) = .{};
+/// 声明关系的 Member：manyOn / oneOn 的条件里用
+pub const member_owner: Member(chain.owner_scope, "", false) = .{};
 
 /// Member（t_member）
 pub fn Member(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -152,11 +216,19 @@ pub fn Member(comptime scope: []const u8, comptime path: []const u8, comptime nu
         tenant_id: chain.NumCol(scope, path, "tenant_id", i32, nullable) = .{},
         id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
         name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 一对多 → Note
+        pub fn notes(_: @This()) chain.ManyOf(schema.Member, schema.Note, scope, path, "notes", Note(chain.innerScope(scope, path, "notes"), "", false)) {
+            return .empty;
+        }
     };
 }
 
 /// 根上的 Note 引用
 pub const note: Note("", "", false) = .{};
+/// Note 自己这张表：data_scope、关系的条件里指目标表
+pub const note_self: Note(chain.self_scope, "", false) = .{};
+/// 声明关系的 Note：manyOn / oneOn 的条件里用
+pub const note_owner: Note(chain.owner_scope, "", false) = .{};
 
 /// Note（t_note）
 pub fn Note(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -175,6 +247,10 @@ pub fn Note(comptime scope: []const u8, comptime path: []const u8, comptime null
 
 /// 根上的 Dept 引用
 pub const dept: Dept("", "", false) = .{};
+/// Dept 自己这张表：data_scope、关系的条件里指目标表
+pub const dept_self: Dept(chain.self_scope, "", false) = .{};
+/// 声明关系的 Dept：manyOn / oneOn 的条件里用
+pub const dept_owner: Dept(chain.owner_scope, "", false) = .{};
 
 /// Dept（t_dept）
 pub fn Dept(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -200,6 +276,10 @@ pub fn Dept(comptime scope: []const u8, comptime path: []const u8, comptime null
 
 /// 根上的 Doc 引用
 pub const doc: Doc("", "", false) = .{};
+/// Doc 自己这张表：data_scope、关系的条件里指目标表
+pub const doc_self: Doc(chain.self_scope, "", false) = .{};
+/// 声明关系的 Doc：manyOn / oneOn 的条件里用
+pub const doc_owner: Doc(chain.owner_scope, "", false) = .{};
 
 /// Doc（t_doc）
 pub fn Doc(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -223,8 +303,10 @@ pub fn Doc(comptime scope: []const u8, comptime path: []const u8, comptime nulla
 
 /// 根上的 AdultsUser 引用
 pub const adults_user: AdultsUser("", "", false) = .{};
-/// AdultsUser 自己这张表：实体的 data_scope 里写条件用
+/// AdultsUser 自己这张表：data_scope、关系的条件里指目标表
 pub const adults_user_self: AdultsUser(chain.self_scope, "", false) = .{};
+/// 声明关系的 AdultsUser：manyOn / oneOn 的条件里用
+pub const adults_user_owner: AdultsUser(chain.owner_scope, "", false) = .{};
 
 /// AdultsUser（t_user）
 pub fn AdultsUser(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -247,6 +329,10 @@ pub fn AdultsUser(comptime scope: []const u8, comptime path: []const u8, comptim
 
 /// 根上的 AdultsPost 引用
 pub const adults_post: AdultsPost("", "", false) = .{};
+/// AdultsPost 自己这张表：data_scope、关系的条件里指目标表
+pub const adults_post_self: AdultsPost(chain.self_scope, "", false) = .{};
+/// 声明关系的 AdultsPost：manyOn / oneOn 的条件里用
+pub const adults_post_owner: AdultsPost(chain.owner_scope, "", false) = .{};
 
 /// AdultsPost（t_post）
 pub fn AdultsPost(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -268,6 +354,10 @@ pub fn AdultsPost(comptime scope: []const u8, comptime path: []const u8, comptim
 
 /// 根上的 AdultsCompany 引用
 pub const adults_company: AdultsCompany("", "", false) = .{};
+/// AdultsCompany 自己这张表：data_scope、关系的条件里指目标表
+pub const adults_company_self: AdultsCompany(chain.self_scope, "", false) = .{};
+/// 声明关系的 AdultsCompany：manyOn / oneOn 的条件里用
+pub const adults_company_owner: AdultsCompany(chain.owner_scope, "", false) = .{};
 
 /// AdultsCompany（t_company）
 pub fn AdultsCompany(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -288,6 +378,10 @@ pub fn AdultsCompany(comptime scope: []const u8, comptime path: []const u8, comp
 
 /// 根上的 FilledUser 引用
 pub const filled_user: FilledUser("", "", false) = .{};
+/// FilledUser 自己这张表：data_scope、关系的条件里指目标表
+pub const filled_user_self: FilledUser(chain.self_scope, "", false) = .{};
+/// 声明关系的 FilledUser：manyOn / oneOn 的条件里用
+pub const filled_user_owner: FilledUser(chain.owner_scope, "", false) = .{};
 
 /// FilledUser（t_user）
 pub fn FilledUser(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -308,6 +402,10 @@ pub fn FilledUser(comptime scope: []const u8, comptime path: []const u8, comptim
 
 /// 根上的 FilledPost 引用
 pub const filled_post: FilledPost("", "", false) = .{};
+/// FilledPost 自己这张表：data_scope、关系的条件里指目标表
+pub const filled_post_self: FilledPost(chain.self_scope, "", false) = .{};
+/// 声明关系的 FilledPost：manyOn / oneOn 的条件里用
+pub const filled_post_owner: FilledPost(chain.owner_scope, "", false) = .{};
 
 /// FilledPost（t_post）
 pub fn FilledPost(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -326,6 +424,10 @@ pub fn FilledPost(comptime scope: []const u8, comptime path: []const u8, comptim
 
 /// 根上的 FnItem 引用
 pub const fn_item: FnItem("", "", false) = .{};
+/// FnItem 自己这张表：data_scope、关系的条件里指目标表
+pub const fn_item_self: FnItem(chain.self_scope, "", false) = .{};
+/// 声明关系的 FnItem：manyOn / oneOn 的条件里用
+pub const fn_item_owner: FnItem(chain.owner_scope, "", false) = .{};
 
 /// FnItem（t_fn_item）
 pub fn FnItem(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -343,6 +445,10 @@ pub fn FnItem(comptime scope: []const u8, comptime path: []const u8, comptime nu
 
 /// 根上的 Item 引用
 pub const item: Item("", "", false) = .{};
+/// Item 自己这张表：data_scope、关系的条件里指目标表
+pub const item_self: Item(chain.self_scope, "", false) = .{};
+/// 声明关系的 Item：manyOn / oneOn 的条件里用
+pub const item_owner: Item(chain.owner_scope, "", false) = .{};
 
 /// Item（t_item）
 pub fn Item(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -363,6 +469,10 @@ pub fn Item(comptime scope: []const u8, comptime path: []const u8, comptime null
 
 /// 根上的 TenantOrder 引用
 pub const tenant_order: TenantOrder("", "", false) = .{};
+/// TenantOrder 自己这张表：data_scope、关系的条件里指目标表
+pub const tenant_order_self: TenantOrder(chain.self_scope, "", false) = .{};
+/// 声明关系的 TenantOrder：manyOn / oneOn 的条件里用
+pub const tenant_order_owner: TenantOrder(chain.owner_scope, "", false) = .{};
 
 /// TenantOrder（t_order）
 pub fn TenantOrder(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -384,6 +494,10 @@ pub fn TenantOrder(comptime scope: []const u8, comptime path: []const u8, compti
 
 /// 根上的 TenantCustomer 引用
 pub const tenant_customer: TenantCustomer("", "", false) = .{};
+/// TenantCustomer 自己这张表：data_scope、关系的条件里指目标表
+pub const tenant_customer_self: TenantCustomer(chain.self_scope, "", false) = .{};
+/// 声明关系的 TenantCustomer：manyOn / oneOn 的条件里用
+pub const tenant_customer_owner: TenantCustomer(chain.owner_scope, "", false) = .{};
 
 /// TenantCustomer（t_customer）
 pub fn TenantCustomer(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -405,8 +519,10 @@ pub fn TenantCustomer(comptime scope: []const u8, comptime path: []const u8, com
 
 /// 根上的 GuardCustomer 引用
 pub const guard_customer: GuardCustomer("", "", false) = .{};
-/// GuardCustomer 自己这张表：实体的 data_scope 里写条件用
+/// GuardCustomer 自己这张表：data_scope、关系的条件里指目标表
 pub const guard_customer_self: GuardCustomer(chain.self_scope, "", false) = .{};
+/// 声明关系的 GuardCustomer：manyOn / oneOn 的条件里用
+pub const guard_customer_owner: GuardCustomer(chain.owner_scope, "", false) = .{};
 
 /// GuardCustomer（t_guard_customer）
 pub fn GuardCustomer(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
@@ -420,5 +536,308 @@ pub fn GuardCustomer(comptime scope: []const u8, comptime path: []const u8, comp
         tenant_id: chain.NumCol(scope, path, "tenant_id", i32, nullable) = .{},
         owner_id: chain.NumCol(scope, path, "owner_id", i32, nullable) = .{},
         deleted: chain.Col(scope, path, "deleted", bool, nullable) = .{},
+    };
+}
+
+/// 根上的 ScopedCustomer 引用
+pub const scoped_customer: ScopedCustomer("", "", false) = .{};
+/// ScopedCustomer 自己这张表：data_scope、关系的条件里指目标表
+pub const scoped_customer_self: ScopedCustomer(chain.self_scope, "", false) = .{};
+/// 声明关系的 ScopedCustomer：manyOn / oneOn 的条件里用
+pub const scoped_customer_owner: ScopedCustomer(chain.owner_scope, "", false) = .{};
+
+/// ScopedCustomer（t_guard_customer）
+pub fn ScopedCustomer(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.ScopedCustomer;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.scoped_customer.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) ScopedCustomer(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        tenant_id: chain.NumCol(scope, path, "tenant_id", i32, nullable) = .{},
+        owner_id: chain.NumCol(scope, path, "owner_id", i32, nullable) = .{},
+        deleted: chain.Col(scope, path, "deleted", bool, nullable) = .{},
+        /// 一对多 → GuardOrder
+        pub fn orders(_: @This()) chain.ManyOf(schema.ScopedCustomer, schema.GuardOrder, scope, path, "orders", GuardOrder(chain.innerScope(scope, path, "orders"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 GuardOrder 引用
+pub const guard_order: GuardOrder("", "", false) = .{};
+/// GuardOrder 自己这张表：data_scope、关系的条件里指目标表
+pub const guard_order_self: GuardOrder(chain.self_scope, "", false) = .{};
+/// 声明关系的 GuardOrder：manyOn / oneOn 的条件里用
+pub const guard_order_owner: GuardOrder(chain.owner_scope, "", false) = .{};
+
+/// GuardOrder（t_guard_order）
+pub fn GuardOrder(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.GuardOrder;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.guard_order.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) GuardOrder(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        tenant_id: chain.NumCol(scope, path, "tenant_id", i32, nullable) = .{},
+        customer_id: chain.NumCol(scope, path, "customer_id", i32, nullable) = .{},
+        deleted: chain.Col(scope, path, "deleted", bool, nullable) = .{},
+    };
+}
+
+/// 根上的 Reader 引用
+pub const reader: Reader("", "", false) = .{};
+/// Reader 自己这张表：data_scope、关系的条件里指目标表
+pub const reader_self: Reader(chain.self_scope, "", false) = .{};
+/// 声明关系的 Reader：manyOn / oneOn 的条件里用
+pub const reader_owner: Reader(chain.owner_scope, "", false) = .{};
+
+/// Reader（t_reader）
+pub fn Reader(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Reader;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.reader.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Reader(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        book_ids: chain.TextCol(scope, path, "book_ids", []const u8, nullable) = .{},
+        /// 任意条件的一对多 → CsvBook
+        pub fn books(_: @This()) chain.ManyOf(schema.Reader, schema.CsvBook, scope, path, "books", CsvBook(chain.innerScope(scope, path, "books"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 CsvBook 引用
+pub const csv_book: CsvBook("", "", false) = .{};
+/// CsvBook 自己这张表：data_scope、关系的条件里指目标表
+pub const csv_book_self: CsvBook(chain.self_scope, "", false) = .{};
+/// 声明关系的 CsvBook：manyOn / oneOn 的条件里用
+pub const csv_book_owner: CsvBook(chain.owner_scope, "", false) = .{};
+
+/// CsvBook（t_csv_book）
+pub fn CsvBook(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.CsvBook;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.csv_book.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) CsvBook(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        /// 任意条件的一对多 → Reader
+        pub fn readers(_: @This()) chain.ManyOf(schema.CsvBook, schema.Reader, scope, path, "readers", Reader(chain.innerScope(scope, path, "readers"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 PathDept 引用
+pub const path_dept: PathDept("", "", false) = .{};
+/// PathDept 自己这张表：data_scope、关系的条件里指目标表
+pub const path_dept_self: PathDept(chain.self_scope, "", false) = .{};
+/// 声明关系的 PathDept：manyOn / oneOn 的条件里用
+pub const path_dept_owner: PathDept(chain.owner_scope, "", false) = .{};
+
+/// PathDept（t_path_dept）
+pub fn PathDept(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.PathDept;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.path_dept.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) PathDept(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        path: chain.TextCol(scope, path, "path", []const u8, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 任意条件的一对多 → PathDept
+        pub fn descendants(_: @This()) chain.ManyOf(schema.PathDept, schema.PathDept, scope, path, "descendants", PathDept(chain.innerScope(scope, path, "descendants"), "", false)) {
+            return .empty;
+        }
+        /// 任意条件的多对一 → PathDept
+        pub fn parent(_: @This()) PathDept(scope, orm.joinPath(path, "parent"), true) {
+            return .{};
+        }
+    };
+}
+
+/// 根上的 Org 引用
+pub const org: Org("", "", false) = .{};
+/// Org 自己这张表：data_scope、关系的条件里指目标表
+pub const org_self: Org(chain.self_scope, "", false) = .{};
+/// 声明关系的 Org：manyOn / oneOn 的条件里用
+pub const org_owner: Org(chain.owner_scope, "", false) = .{};
+
+/// Org（t_org）
+pub fn Org(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Org;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.org.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Org(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        deleted: chain.Col(scope, path, "deleted", bool, nullable) = .{},
+    };
+}
+
+/// 根上的 Staff 引用
+pub const staff: Staff("", "", false) = .{};
+/// Staff 自己这张表：data_scope、关系的条件里指目标表
+pub const staff_self: Staff(chain.self_scope, "", false) = .{};
+/// 声明关系的 Staff：manyOn / oneOn 的条件里用
+pub const staff_owner: Staff(chain.owner_scope, "", false) = .{};
+
+/// Staff（t_staff）
+pub fn Staff(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Staff;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.staff.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Staff(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        org_id: chain.NumCol(scope, path, "org_id", ?i32, nullable) = .{},
+        code: chain.TextCol(scope, path, "code", []const u8, nullable) = .{},
+        /// 多对一 → Org
+        pub fn org(_: @This()) Org(scope, orm.joinPath(path, "org"), true) {
+            return .{};
+        }
+        /// 多对一 → Org
+        pub fn required_org(_: @This()) Org(scope, orm.joinPath(path, "required_org"), nullable) {
+            return .{};
+        }
+        /// 多对一 → Org
+        pub fn any_org(_: @This()) Org(scope, orm.joinPath(path, "any_org"), true) {
+            return .{};
+        }
+        /// 一对多 → StaffBadge
+        pub fn badges(_: @This()) chain.ManyOf(schema.Staff, schema.StaffBadge, scope, path, "badges", StaffBadge(chain.innerScope(scope, path, "badges"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 StaffBadge 引用
+pub const staff_badge: StaffBadge("", "", false) = .{};
+/// StaffBadge 自己这张表：data_scope、关系的条件里指目标表
+pub const staff_badge_self: StaffBadge(chain.self_scope, "", false) = .{};
+/// 声明关系的 StaffBadge：manyOn / oneOn 的条件里用
+pub const staff_badge_owner: StaffBadge(chain.owner_scope, "", false) = .{};
+
+/// StaffBadge（t_staff_badge）
+pub fn StaffBadge(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.StaffBadge;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.staff_badge.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) StaffBadge(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        staff_code: chain.TextCol(scope, path, "staff_code", []const u8, nullable) = .{},
+        label: chain.TextCol(scope, path, "label", []const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 Author 引用
+pub const author: Author("", "", false) = .{};
+/// Author 自己这张表：data_scope、关系的条件里指目标表
+pub const author_self: Author(chain.self_scope, "", false) = .{};
+/// 声明关系的 Author：manyOn / oneOn 的条件里用
+pub const author_owner: Author(chain.owner_scope, "", false) = .{};
+
+/// Author（t_author）
+pub fn Author(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Author;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.author.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Author(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 一对多 → Book
+        pub fn books(_: @This()) chain.ManyOf(schema.Author, schema.Book, scope, path, "books", Book(chain.innerScope(scope, path, "books"), "", false)) {
+            return .empty;
+        }
+        /// 对多里取一条 → Book
+        pub fn latest_book(_: @This()) Book(scope, orm.joinPath(path, "latest_book"), true) {
+            return .{};
+        }
+        /// 对多里取一条 → Book
+        pub fn newest_row(_: @This()) Book(scope, orm.joinPath(path, "newest_row"), true) {
+            return .{};
+        }
+        /// 对多里取一条 → Book
+        pub fn priciest_book(_: @This()) Book(scope, orm.joinPath(path, "priciest_book"), true) {
+            return .{};
+        }
+        /// 对多里取一条 → Book
+        pub fn latest_published(_: @This()) Book(scope, orm.joinPath(path, "latest_published"), true) {
+            return .{};
+        }
+    };
+}
+
+/// 根上的 Book 引用
+pub const book: Book("", "", false) = .{};
+/// Book 自己这张表：data_scope、关系的条件里指目标表
+pub const book_self: Book(chain.self_scope, "", false) = .{};
+/// 声明关系的 Book：manyOn / oneOn 的条件里用
+pub const book_owner: Book(chain.owner_scope, "", false) = .{};
+
+/// Book（t_book）
+pub fn Book(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Book;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.book.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Book(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        author_id: chain.NumCol(scope, path, "author_id", i32, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        price: chain.NumCol(scope, path, "price", i32, nullable) = .{},
+        year: chain.NumCol(scope, path, "year", i32, nullable) = .{},
+        published: chain.Col(scope, path, "published", bool, nullable) = .{},
+        /// 多对一 → Author
+        pub fn author(_: @This()) Author(scope, orm.joinPath(path, "author"), nullable) {
+            return .{};
+        }
+        /// 一对多 → Shelf
+        pub fn shelves(_: @This()) chain.ManyOf(schema.Book, schema.Shelf, scope, path, "shelves", Shelf(chain.innerScope(scope, path, "shelves"), "", false)) {
+            return .empty;
+        }
+        /// 对多里取一条 → Shelf
+        pub fn lowest_shelf(_: @This()) Shelf(scope, orm.joinPath(path, "lowest_shelf"), true) {
+            return .{};
+        }
+    };
+}
+
+/// 根上的 Shelf 引用
+pub const shelf: Shelf("", "", false) = .{};
+/// Shelf 自己这张表：data_scope、关系的条件里指目标表
+pub const shelf_self: Shelf(chain.self_scope, "", false) = .{};
+/// 声明关系的 Shelf：manyOn / oneOn 的条件里用
+pub const shelf_owner: Shelf(chain.owner_scope, "", false) = .{};
+
+/// Shelf（t_shelf）
+pub fn Shelf(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Shelf;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.shelf.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Shelf(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        book_id: chain.NumCol(scope, path, "book_id", i32, nullable) = .{},
+        floor: chain.NumCol(scope, path, "floor", i32, nullable) = .{},
     };
 }

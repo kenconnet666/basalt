@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 functions and CASE 组和 function library 组（提交 817d60b）。
-//! JSON 函数在 P5，groupJoin 上的 joining 在 P3。
+//! JSON 函数在 P5。groupJoin 上的 joining 顺序是导航上的 orderBy（原版写在 joining 的选项里）。
 //! 和原版的不同：可选参数拆成两个方法（`substring(0, 3)` / `substringFrom(4)`）或写全（`padStart(3, " ")`）；
 //! cast 按目标类型分成 castText / castFloat / castDecimal；CASE 是 `chain.caseWhen(.{ .{ 条件, 值 }, … }, 否则)`，没有 ELSE 写 null；
 //! 文字模板是 `chain.text("…{}…", .{ … })`；窗口函数是 `chain.firstValue(x).over(分区, 排序).rows(…)`。
@@ -266,12 +266,16 @@ test "joining：分组里、导航上拼成一串，按指定顺序" {
     try expectEqualStrings("orm tips|sql 100%", grouped[0].titles.?);
     try expectEqualStrings("orm_v2|hello", grouped[1].titles.?);
     const up = u.posts().it;
-    const users = try chain.from(fixture.User).orderBy(.{u.id}).select(struct { titles: ?[]const u8 }, .{
+    const users = try chain.from(fixture.User).orderBy(.{u.id}).select(struct { titles: ?[]const u8, grouped: ?[]const u8 }, .{
         .titles = u.posts().orderBy(.{up.id.desc()}).joining(up.title, "、"),
+        .grouped = u.posts().orderBy(.{up.id}).groupJoin().joining(up.title, ","),
     }).toList(env.db, env.arena());
     try expectEqualStrings("sql 100%、orm tips", users[0].titles.?);
+    try expectEqualStrings("orm tips,sql 100%", users[0].grouped.?);
     try expectEqualStrings("hello、orm_v2", users[1].titles.?);
+    try expectEqualStrings("orm_v2,hello", users[1].grouped.?);
     try expectEqual(null, users[2].titles);
+    try expectEqual(null, users[2].grouped);
 }
 
 // suite.ts:3643 window value functions: firstValue / lastValue / nthValue

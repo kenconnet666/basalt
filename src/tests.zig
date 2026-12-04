@@ -4,6 +4,8 @@
 pub const schema = @import("orm/schema.zig");
 /// 移植的 easy-query-ts 测试的实体（docs/tests.md）
 pub const port = @import("port/fixture.zig");
+/// refgen 用（关系可不可空）
+pub const orm = @import("orm/orm.zig");
 
 test {
     _ = @import("orm/orm.zig");

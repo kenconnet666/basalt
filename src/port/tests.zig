@@ -25,4 +25,10 @@ test {
     _ = @import("aggregates.zig");
     _ = @import("views.zig");
     _ = @import("pg_functions.zig");
+    _ = @import("one_of_many.zig");
+    _ = @import("path.zig");
+    _ = @import("relation_rules.zig");
+    _ = @import("subqueries.zig");
+    _ = @import("group_join.zig");
+    _ = @import("fill.zig");
 }

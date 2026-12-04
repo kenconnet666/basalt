@@ -18,43 +18,158 @@ pub const Decimal = types.Decimal;
 
 pub const RelKind = enum { one, many };
 
-/// 关系：本实体的 `from` 列 = 目标实体的 `to` 列（字段名）。
-/// 多对多（kind 是 many，Through 不是 void）：本实体.from = 中间表.through_from，中间表.through_to = 目标.to。
+/// 关系（实体的 `relations` 里的一项）。普通的关系按列对上：本实体的 from 列 = 目标的 to 列（字段名，复合外键是几列）；
+/// 多对多经中间表：本实体.from = 中间表.through_from，中间表.through_to = 目标.to（from / to 没写时是两边的主键）。
+/// 另外几种：任意条件（manyOn / oneOn）、经几段导航的直达关系（path / pathOne）、对多里按顺序取一条（oneOfMany）。
+/// 选项（`.with(.{…})`）：固定的条件 where、一定有 required（INNER JOIN，导航的列不可空）、关掉目标表的过滤条件 without。
 pub const Relation = struct {
     kind: RelKind,
     Target: type,
-    from: []const u8,
-    to: []const u8,
+    from: []const []const u8 = &.{},
+    to: []const []const u8 = &.{},
     Through: type = void,
-    through_from: []const u8 = "",
-    through_to: []const u8 = "",
+    through_from: []const []const u8 = &.{},
+    through_to: []const []const u8 = &.{},
+    /// 任意条件：列的作用域是 owner_scope（本实体）和 self_scope（目标）
+    on: ?Expr = null,
+    /// 直达关系经过的导航：从本实体开始的关系名
+    path: []const []const u8 = &.{},
+    /// oneOfMany：本实体上的对多关系 base 里，按 order 排、where 过滤后的第一条
+    pick: ?Pick = null,
+    /// 固定的条件（目标表的列，作用域 self_scope）：对多的子项只算满足的，对一的写进 JOIN 的 ON
+    where: ?Expr = null,
+    required: bool = false,
+    /// 目标表上关掉的过滤条件（已删除的机构也显示：`.without = .{.soft_delete}`）
+    filters: Filters = .{},
+
+    pub const Pick = struct { base: []const u8, order: []const Order, where: ?Expr = null };
+
+    /// 关系的选项：`orm.many(Post, .id, .user_id).with(.{ .where = .{refs.post_self.amount.gt("100")} })`、
+    /// `orm.one(Org, .org_id, .id).with(.{ .required = true })`、`.with(.{ .without = .{.soft_delete} })`
+    pub fn with(comptime r: Relation, comptime opts: anytype) Relation {
+        var out = r;
+        const what = @typeName(r.Target) ++ " relation";
+        for (@typeInfo(@TypeOf(opts)).@"struct".field_names) |f| {
+            if (std.mem.eql(u8, f, "where")) {
+                const e = ruleExpr(what ++ " where", opts.where, false) orelse continue;
+                out.where = if (out.where) |w| allOf(&.{ w, e }) else e;
+            } else if (std.mem.eql(u8, f, "required")) {
+                if (r.kind != .one) @compileError(what ++ ": required only applies to to-one relations");
+                out.required = opts.required;
+            } else if (std.mem.eql(u8, f, "without")) {
+                for (opts.without) |x| out.filters = out.filters.off(x);
+            } else @compileError(what ++ ": unknown option '" ++ f ++ "' (where / required / without)");
+        }
+        return out;
+    }
 };
 
-/// 多对一 / 一对一：本实体的 from 列引用目标的 to 列。
-pub fn one(comptime Target: type, comptime from: @EnumLiteral(), comptime to: @EnumLiteral()) Relation {
-    return .{ .kind = .one, .Target = Target, .from = @tagName(from), .to = @tagName(to) };
+/// 多对一 / 一对一：本实体的 from 列引用目标的 to 列；复合外键写元组 `orm.one(Member, .{ .tenant_id, .member_id }, .{ .tenant_id, .id })`。
+pub fn one(comptime Target: type, comptime from: anytype, comptime to: anytype) Relation {
+    return keyed(.one, Target, from, to);
 }
 
-/// 一对多：目标的 to 列引用本实体的 from 列。
-pub fn many(comptime Target: type, comptime from: @EnumLiteral(), comptime to: @EnumLiteral()) Relation {
-    return .{ .kind = .many, .Target = Target, .from = @tagName(from), .to = @tagName(to) };
+/// 一对多：目标的 to 列引用本实体的 from 列（复合外键同 one）。
+pub fn many(comptime Target: type, comptime from: anytype, comptime to: anytype) Relation {
+    return keyed(.many, Target, from, to);
 }
 
-/// 多对多：`orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id })`。
-/// 写法和一对多一样（any / count / toList），规划时多 JOIN 一次中间表。
+fn keyed(comptime kind: RelKind, comptime Target: type, comptime from: anytype, comptime to: anytype) Relation {
+    const f = nameList(from);
+    const t = nameList(to);
+    if (f.len != t.len) @compileError(@typeName(Target) ++ " relation: the columns of from and to must match in number");
+    if (f.len == 0) @compileError(@typeName(Target) ++ " relation: from / to need at least one column");
+    for (t) |c| if (!@hasField(Target, c)) @compileError(@typeName(Target) ++ " has no column '" ++ c ++ "'");
+    return .{ .kind = kind, .Target = Target, .from = f, .to = t };
+}
+
+/// `.a` 或 `.{ .a, .b }` → 名字列表
+fn nameList(comptime v: anytype) []const []const u8 {
+    if (@TypeOf(v) == @EnumLiteral()) return &.{@tagName(v)};
+    var out: []const []const u8 = &.{};
+    for (v) |x| out = out ++ &[_][]const u8{@tagName(x)};
+    return out;
+}
+
+/// 多对多：`orm.manyToMany(Role, .{ .through = UserRole, .through_from = .user_id, .through_to = .role_id })`，
+/// from / to 没写时是本实体、目标的主键。写法和一对多一样（any / count / toList），规划时多 JOIN 一次中间表。
 pub fn manyToMany(comptime Target: type, comptime opts: anytype) Relation {
+    const O = @TypeOf(opts);
+    const tf = nameList(opts.through_from);
+    const tt = nameList(opts.through_to);
+    for (tf ++ tt) |c| if (!@hasField(opts.through, c)) @compileError(@typeName(opts.through) ++ " has no column '" ++ c ++ "'");
+    const to: []const []const u8 = if (@hasField(O, "to")) nameList(opts.to) else primaryKey(Target);
+    if (to.len == 0) @compileError(@typeName(Target) ++ " many-to-many relation needs from / to or a primary key");
+    if (to.len != tt.len) @compileError(@typeName(Target) ++ " many-to-many relation: through_to and to must match in number");
     return .{
         .kind = .many,
         .Target = Target,
-        .from = @tagName(opts.from),
-        .to = @tagName(opts.to),
+        // 没写 from：Meta 里换成本实体的主键（这里还不知道本实体）
+        .from = if (@hasField(O, "from")) nameList(opts.from) else &.{},
+        .to = to,
         .Through = opts.through,
-        .through_from = @tagName(opts.through_from),
-        .through_to = @tagName(opts.through_to),
+        .through_from = tf,
+        .through_to = tt,
     };
 }
 
-/// 列引用里的这个路径指多对多的中间表（toList 的第二条查询按中间表的列取父键）
+/// 任意条件的一对多：`orm.manyOn(Post, .{ refs.post_self.user_id.eq(refs.user_owner.id), refs.post_self.amount.gt("100") })`。
+/// `xxx_self` 是目标表、`xxx_owner` 是本实体（refgen 生成）；条件里的常量变成 SQL 字面量。
+/// 逗号分隔的列、路径左匹配这类按列对不上的关系用它（对应 easy-query 的 many2many2、dotcolumn、pathcolumn）
+pub fn manyOn(comptime Target: type, comptime conds: anytype) Relation {
+    return .{ .kind = .many, .Target = Target, .on = ruleExpr(@typeName(Target) ++ " relation condition", conds, true) orelse @compileError("manyOn needs a condition") };
+}
+
+/// 任意条件的多对一（同 manyOn）
+pub fn oneOn(comptime Target: type, comptime conds: anytype) Relation {
+    return .{ .kind = .one, .Target = Target, .on = ruleExpr(@typeName(Target) ++ " relation condition", conds, true) orelse @compileError("oneOn needs a condition") };
+}
+
+/// 经几段导航的对多直达关系：`orm.pathMany(Post, .{ .users, .posts })`；经几条路径到同一个目标只算一次
+/// （对应 easy-query 的 directMapping、easy-query-ts 的 r.path）
+pub fn pathMany(comptime Target: type, comptime legs: anytype) Relation {
+    return .{ .kind = .many, .Target = Target, .path = nameList(legs) };
+}
+
+/// 经几段多对一的直达关系：`orm.pathOne(Company, .{ .user, .company })`，等同于一段段访问导航（共用同样的 JOIN）
+pub fn pathOne(comptime Target: type, comptime legs: anytype) Relation {
+    return .{ .kind = .one, .Target = Target, .path = nameList(legs) };
+}
+
+/// 对多导航里取一条当对一用：`orm.oneOfMany(Post, .posts, .{ .order = .{refs.post_self.id.desc()}, .where = .{…} })`。
+/// where 在取之前过滤；排序相同时按目标的主键定下一条。规划成 ROW_NUMBER() 的派生表 LEFT JOIN，不把父行乘出几倍
+pub fn oneOfMany(comptime Target: type, comptime base: @EnumLiteral(), comptime opts: anytype) Relation {
+    const what = @typeName(Target) ++ " oneOfMany";
+    if (!@hasField(@TypeOf(opts), "order")) @compileError(what ++ " needs .order");
+    var lw: Lower = .{};
+    var order: []const Order = &.{};
+    for (@typeInfo(@TypeOf(opts.order)).@"struct".field_names) |i| {
+        const F = @FieldType(@TypeOf(opts.order), i);
+        order = order ++ &[_]Order{if (@hasDecl(F, "order")) F.order(&.{i}, &lw) else if (@hasDecl(F, "operand")) .{ .e = F.operand(&.{i}, &lw) } else @compileError(what ++ ": .order items must be columns, .asc() or .desc()")};
+    }
+    if (lw.srcs.len > 0) @compileError(what ++ ": .order must not carry values");
+    const where = if (@hasField(@TypeOf(opts), "where")) ruleExpr(what ++ " where", opts.where, false) else null;
+    return .{ .kind = .one, .Target = Target, .pick = .{ .base = @tagName(base), .order = order, .where = where } };
+}
+
+/// 对一的关系可能取不到（导航出来的列可空）：外键可空、任意条件、经过的导航可能断、取一条、固定条件；required 的不会
+pub fn relNullable(comptime E: type, comptime r: Relation) bool {
+    if (r.required) return false;
+    if (r.on != null or r.pick != null or r.where != null) return true;
+    if (r.path.len > 0) {
+        var cur = E;
+        for (r.path) |leg| {
+            const lr = relationOf(cur, leg).?;
+            if (relNullable(cur, lr)) return true;
+            cur = lr.Target;
+        }
+        return false;
+    }
+    for (r.from) |f| if (@typeInfo(@FieldType(E, f)) == .optional) return true;
+    return false;
+}
+
+/// 列引用里的这个路径指第二条查询、分组 join 里 JOIN 进来的那张表：多对多的中间表，任意条件 / 直达关系时本实体的表
 pub const through_path = "^";
 
 /// 列名：默认就是字段名（Zig 字段本来就是 snake_case），`column_names` 里可以改。
@@ -142,13 +257,21 @@ pub fn joinPath(comptime a: []const u8, comptime b: []const u8) []const u8 {
     return if (a.len == 0) b else a ++ "." ++ b;
 }
 
+/// 几段关系名 → 路径
+pub fn joinAll(comptime legs: []const []const u8) []const u8 {
+    var out: []const u8 = "";
+    for (legs) |l| out = joinPath(out, l);
+    return out;
+}
+
 /// 沿多对一路径走到的实体。
-pub fn EntityAt(comptime E: type, comptime path: []const u8) type {
-    if (path.len == 0) return E;
-    const dot = std.mem.findScalar(u8, path, '.');
-    const head = if (dot) |d| path[0..d] else path;
-    const rest = if (dot) |d| path[d + 1 ..] else "";
+pub fn EntityAt(comptime E: type, comptime p: []const u8) type {
+    if (p.len == 0) return E;
+    const dot = std.mem.findScalar(u8, p, '.');
+    const head = if (dot) |d| p[0..d] else p;
+    const rest = if (dot) |d| p[d + 1 ..] else "";
     const rel = relationOf(E, head) orelse @compileError(@typeName(E) ++ " has no relation '" ++ head ++ "'");
+    if (rel.kind == .one and rel.path.len > 0) return EntityAt(EntityAt(E, joinAll(rel.path)), rest);
     if (rel.kind != .one) @compileError("'" ++ head ++ "' is a to-many relation of " ++ @typeName(E) ++ "; use any / none / count");
     return EntityAt(rel.Target, rest);
 }
@@ -169,6 +292,8 @@ pub const Table = struct {
     entity: []const u8,
     fields: []const Field,
     relations: []const Rel,
+    /// 主键的列名（任意条件 / 直达关系的第二条查询按它取父键、oneOfMany 按它定下一条）
+    key: []const []const u8 = &.{},
     /// 软删除列：这张表出现的地方都加「没删」的条件，delete 改写成把它设成「删了」
     soft_delete: ?SoftDelete = null,
     /// 租户列：值取执行器上下文里同名（字段名）的字段
@@ -180,8 +305,9 @@ pub const Table = struct {
     /// 数据权限（实体上的 `data_scope`）：按语句种类的条件，列的作用域是 self_scope
     data_scope: ?DataScope = null,
 
-    /// 按语句种类的条件，null 是这种语句不加（如只给改、删加的条件：`.select = .{}`）
-    pub const DataScope = struct { select: ?Expr, update: ?Expr, delete: ?Expr };
+    /// 按语句种类的条件，null 是这种语句不加（如只给改、删加的条件：`.select = .{}`）；
+    /// opt_in：默认不加，语句或执行器上 `use(.data_scope)` 才加
+    pub const DataScope = struct { select: ?Expr, update: ?Expr, delete: ?Expr, opt_in: bool = false };
 
     /// 字段名 → 列名
     pub fn column(t: *const Table, field: []const u8) ?[]const u8 {
@@ -207,16 +333,35 @@ pub const SoftDelete = struct {
 /// 写入时自动填的一列
 pub const Auto = struct { field: []const u8, column: []const u8, value: Fill };
 
-/// 关系：本表的 from 列 = 目标表的 to 列（都是列名）；多对多是本表.from = 中间表.through_from，中间表.through_to = 目标.to。
+/// 关系的元数据（列都是列名）。怎么对上，按优先顺序：legs（直达关系，一段段走）、on（任意条件）、
+/// through（多对多：本表.from = 中间表.through_from，中间表.through_to = 目标.to）、否则本表的 from 列 = 目标表的 to 列。
+/// pick（oneOfMany）的 from / to 是它取自的对多关系的；where、required、filters 见 Relation。
 pub const Rel = struct {
     name: []const u8,
     kind: RelKind,
     target: *const Table,
-    from: []const u8,
-    to: []const u8,
+    /// 声明关系的表
+    owner: *const Table,
+    from: []const []const u8 = &.{},
+    to: []const []const u8 = &.{},
     through: ?*const Table = null,
-    through_from: []const u8 = "",
-    through_to: []const u8 = "",
+    through_from: []const []const u8 = &.{},
+    through_to: []const []const u8 = &.{},
+    on: ?Expr = null,
+    legs: []const []const u8 = &.{},
+    pick: ?Pick = null,
+    where: ?Expr = null,
+    required: bool = false,
+    filters: Filters = .{},
+
+    pub const Pick = struct { order: []const Order, where: ?Expr };
+
+    /// 第二条查询、分组 join 里要 JOIN 的那张表（列引用的路径是 through_path）：多对多是中间表，
+    /// 任意条件 / 直达关系是本表（父键取本表的主键），普通的关系不用
+    pub fn via(r: *const Rel) enum { none, through, owner } {
+        if (r.legs.len > 0 or r.on != null) return .owner;
+        return if (r.through != null) .through else .none;
+    }
 };
 
 /// 实体的元数据（每个实体一份）。
@@ -232,23 +377,26 @@ pub fn relMeta(comptime E: type, comptime name: []const u8) *const Rel {
 fn Meta(comptime E: type) type {
     return struct {
         const field_names = @typeInfo(E).@"struct".field_names;
-        const rel_names = if (@hasDecl(E, "relations")) @typeInfo(@TypeOf(E.relations)).@"struct".field_names else &.{};
+        // pathOne 不进元数据：生成的引用把它写成一段段的多对一路径，和手写的导航共用 JOIN
+        const rel_names = blk: {
+            if (!@hasDecl(E, "relations")) break :blk &[_][]const u8{};
+            var out: []const []const u8 = &.{};
+            for (@typeInfo(@TypeOf(E.relations)).@"struct".field_names) |n| {
+                const r: Relation = @field(E.relations, n);
+                checkRelation(E, n, r);
+                if (!(r.kind == .one and r.path.len > 0)) out = out ++ &[_][]const u8{n};
+            }
+            break :blk out;
+        };
         const fields: [field_names.len]Field = blk: {
             var out: [field_names.len]Field = undefined;
             for (field_names, &out) |f, *o| o.* = .{ .name = f, .column = columnName(E, f) };
             break :blk out;
         };
+        const key = columnNames(E, primaryKey(E));
         const rels: [rel_names.len]Rel = blk: {
             var out: [rel_names.len]Rel = undefined;
-            for (rel_names, &out) |n, *o| {
-                const r: Relation = @field(E.relations, n);
-                o.* = .{ .name = n, .kind = r.kind, .target = tableOf(r.Target), .from = columnName(E, r.from), .to = columnName(r.Target, r.to) };
-                if (r.Through != void) {
-                    o.through = tableOf(r.Through);
-                    o.through_from = columnName(r.Through, r.through_from);
-                    o.through_to = columnName(r.Through, r.through_to);
-                }
-            }
+            for (rel_names, &out) |n, *o| o.* = relMetaOf(E, n, @field(E.relations, n));
             break :blk out;
         };
         const table: Table = .{
@@ -256,6 +404,7 @@ fn Meta(comptime E: type) type {
             .entity = @typeName(E),
             .fields = &fields,
             .relations = &rels,
+            .key = key,
             .soft_delete = if (@hasDecl(E, "soft_delete")) softDelete(E) else null,
             .tenant = if (@hasDecl(E, "tenant")) fieldMeta(E, E.tenant, "tenant") else null,
             .version = if (@hasDecl(E, "optimistic_lock")) versionMeta(E) else null,
@@ -266,6 +415,54 @@ fn Meta(comptime E: type) type {
     };
 }
 
+fn columnNames(comptime E: type, comptime fields: []const []const u8) []const []const u8 {
+    var out: []const []const u8 = &.{};
+    for (fields) |f| out = out ++ &[_][]const u8{columnName(E, f)};
+    return out;
+}
+
+/// 定义时就报出写错的关系：列、导航名、直达关系的终点和种类、oneOfMany 取自的导航
+fn checkRelation(comptime E: type, comptime n: []const u8, comptime r: Relation) void {
+    const what = @typeName(E) ++ "." ++ n;
+    for (r.from) |f| if (!@hasField(E, f)) @compileError(@typeName(E) ++ " has no column '" ++ f ++ "'");
+    if (r.Through != void and r.from.len > 0 and r.from.len != r.through_from.len) @compileError(what ++ ": from and through_from must match in number");
+    if (r.Through != void and r.from.len == 0 and primaryKey(E).len != r.through_from.len) @compileError(what ++ ": the many-to-many relation needs from / to or a primary key");
+    if (r.path.len > 0) {
+        var cur = E;
+        for (r.path) |leg| {
+            const lr = relationOf(cur, leg) orelse @compileError(@typeName(cur) ++ " has no navigation '" ++ leg ++ "'");
+            if (r.kind == .one and lr.kind != .one) @compileError(what ++ ": '" ++ leg ++ "' is a to-many navigation; use orm.pathMany");
+            if (lr.path.len > 0 or lr.pick != null) @compileError(what ++ ": '" ++ leg ++ "' is itself a path / oneOfMany relation; list the plain navigations");
+            cur = lr.Target;
+        }
+        if (cur != r.Target) @compileError(what ++ ": the path ends at " ++ @typeName(cur) ++ ", not " ++ @typeName(r.Target));
+    }
+    if (r.pick) |pk| {
+        const base = relationOf(E, pk.base) orelse @compileError(@typeName(E) ++ " has no navigation '" ++ pk.base ++ "'");
+        if (base.kind != .many or base.Through != void or base.on != null or base.path.len > 0) @compileError(what ++ ": oneOfMany needs a plain one-to-many navigation ('" ++ pk.base ++ "')");
+        if (base.Target != r.Target) @compileError(what ++ ": '" ++ pk.base ++ "' leads to " ++ @typeName(base.Target) ++ ", not " ++ @typeName(r.Target));
+    }
+}
+
+fn relMetaOf(comptime E: type, comptime n: []const u8, comptime r: Relation) Rel {
+    var o: Rel = .{ .name = n, .kind = r.kind, .target = tableOf(r.Target), .owner = tableOf(E), .on = r.on, .legs = r.path, .where = r.where, .required = r.required, .filters = r.filters };
+    if (r.pick) |pk| {
+        const base = relationOf(E, pk.base).?;
+        o.from = columnNames(E, base.from);
+        o.to = columnNames(r.Target, base.to);
+        o.pick = .{ .order = pk.order, .where = pk.where };
+    } else {
+        o.from = columnNames(E, if (r.Through != void and r.from.len == 0) primaryKey(E) else r.from);
+        o.to = columnNames(r.Target, r.to);
+    }
+    if (r.Through != void) {
+        o.through = tableOf(r.Through);
+        o.through_from = columnNames(r.Through, r.through_from);
+        o.through_to = columnNames(r.Through, r.through_to);
+    }
+    return o;
+}
+
 /// 实体的数据权限 `pub const data_scope = .{ refs.note_self.created_by.eq(chain.ctxValue(.user_id)) };` 在编译期降成 IR。
 /// `refs.xxx_self` 是「这张表本身」的引用（作用域 self_scope，refgen 生成）；条件里的常量变成 SQL 字面量，运行期的值用 `chain.ctxValue`。
 /// 按语句种类给不同的条件时写成 `.{ .select = .{…}, .update = .{…}, .delete = .{…} }`，没写的种类用 select 的条件；
@@ -273,40 +470,43 @@ fn Meta(comptime E: type) type {
 fn dataScopeOf(comptime E: type) Table.DataScope {
     comptime {
         const v = E.data_scope;
+        const what = @typeName(E) ++ ".data_scope";
         const info = @typeInfo(@TypeOf(v)).@"struct";
         if (info.is_tuple) {
-            const e = scopeExpr(E, v) orelse @compileError(@typeName(E) ++ ".data_scope returns no condition");
+            const e = ruleExpr(what, v, false) orelse @compileError(what ++ " returns no condition");
             return .{ .select = e, .update = e, .delete = e };
         }
-        for (info.field_names) |f| if (std.meta.stringToEnum(StatementKind, f) == null) @compileError(@typeName(E) ++ ".data_scope: '" ++ f ++ "' is not select / update / delete");
+        for (info.field_names) |f| if (std.meta.stringToEnum(StatementKind, f) == null and !std.mem.eql(u8, f, "opt_in")) @compileError(what ++ ": '" ++ f ++ "' is not select / update / delete / opt_in");
         if (!@hasField(@TypeOf(v), "select")) @compileError(@typeName(E) ++ ".data_scope: a per-kind data_scope needs .select (the default for the other kinds)");
-        const select = scopeExpr(E, v.select);
+        const select = ruleExpr(what, v.select, false);
         return .{
             .select = select,
-            .update = if (@hasField(@TypeOf(v), "update")) scopeExpr(E, v.update) else select,
-            .delete = if (@hasField(@TypeOf(v), "delete")) scopeExpr(E, v.delete) else select,
+            .update = if (@hasField(@TypeOf(v), "update")) ruleExpr(what, v.update, false) else select,
+            .delete = if (@hasField(@TypeOf(v), "delete")) ruleExpr(what, v.delete, false) else select,
+            .opt_in = @hasField(@TypeOf(v), "opt_in") and v.opt_in,
         };
     }
 }
 
-fn scopeExpr(comptime E: type, comptime conds: anytype) ?Expr {
+/// 实体上的规则（data_scope、关系的条件）降成 IR：列只能是这张表自己的（self_scope），owner_ok 时还可以是声明关系的表（owner_scope）
+fn ruleExpr(comptime what: []const u8, comptime conds: anytype, comptime owner_ok: bool) ?Expr {
     var lw: Lower = .{};
     var items: []const Expr = &.{};
     for (@typeInfo(@TypeOf(conds)).@"struct".field_names) |i| {
         const C = @FieldType(@TypeOf(conds), i);
-        if (@typeInfo(C) != .@"struct" or !@hasDecl(C, "lower")) @compileError(@typeName(E) ++ ".data_scope: item " ++ i ++ " is not a condition");
+        if (@typeInfo(C) != .@"struct" or !@hasDecl(C, "lower")) @compileError(what ++ ": item " ++ i ++ " is not a condition");
         items = items ++ &[_]Expr{C.lower(&.{i}, &lw)};
     }
     if (items.len == 0) return null;
     // 规则是元数据，渲染时没有值可取：条件里的常量（true、"public"）在编译期变成 SQL 字面量
     var lits: [lw.srcs.len]Expr = undefined;
     for (lw.srcs, &lits) |s, *l| {
-        if (s.presence) @compileError(@typeName(E) ++ ".data_scope: optional conditions are not allowed");
+        if (s.presence) @compileError(what ++ ": optional conditions are not allowed");
         const v = valueAtPath(conds, s.path);
-        l.* = .{ .lit = sqlLiteral(E, if (s.pattern != .none and v == .text) .{ .text = comptimePattern(v.text, s.pattern) } else v) };
+        l.* = .{ .lit = sqlLiteral(what, if (s.pattern != .none and v == .text) .{ .text = comptimePattern(v.text, s.pattern) } else v) };
     }
     const fixed = lits;
-    return substitute(E, allOf(items), &fixed);
+    return substitute(what, owner_ok, allOf(items), &fixed);
 }
 
 fn valueAtPath(comptime v: anytype, comptime path: []const []const u8) Value {
@@ -315,7 +515,7 @@ fn valueAtPath(comptime v: anytype, comptime path: []const []const u8) Value {
     return valueAtPath(@field(v, path[0]), path[1..]);
 }
 
-fn sqlLiteral(comptime E: type, comptime v: Value) []const u8 {
+fn sqlLiteral(comptime what: []const u8, comptime v: Value) []const u8 {
     return switch (v) {
         .null => "NULL",
         .int => |x| std.fmt.comptimePrint("{d}", .{x}),
@@ -323,29 +523,29 @@ fn sqlLiteral(comptime E: type, comptime v: Value) []const u8 {
         .boolean => |x| if (x) "TRUE" else "FALSE",
         .text => |s| blk: {
             // MySQL 默认把反斜杠当转义，两个库写法不一致：不收
-            if (std.mem.findScalar(u8, s, '\\') != null) @compileError(@typeName(E) ++ ".data_scope: string constants with a backslash are not supported");
+            if (std.mem.findScalar(u8, s, '\\') != null) @compileError(what ++ ": string constants with a backslash are not supported");
             var out: []const u8 = "'";
             for (s) |ch| out = out ++ (if (ch == '\'') "''" else &[_]u8{ch});
             break :blk out ++ "'";
         },
-        .list => @compileError(@typeName(E) ++ ".data_scope: lists are not supported"),
+        .list => @compileError(what ++ ": lists are not supported"),
     };
 }
 
 /// 参数换成字面量，同时检查只用了这张表自己的列（导航、子查询先不支持：隐式 join 进来的表没有自己的作用域）
-fn substitute(comptime E: type, comptime e: Expr, comptime lits: []const Expr) Expr {
+fn substitute(comptime what: []const u8, comptime owner_ok: bool, comptime e: Expr, comptime lits: []const Expr) Expr {
     const S = struct {
         fn one(comptime x: *const Expr) *const Expr {
-            return box(Expr, substitute(E, x.*, lits));
+            return box(Expr, substitute(what, owner_ok, x.*, lits));
         }
         fn many(comptime xs: []const Expr) []const Expr {
             var out: []const Expr = &.{};
-            for (xs) |x| out = out ++ &[_]Expr{substitute(E, x, lits)};
+            for (xs) |x| out = out ++ &[_]Expr{substitute(what, owner_ok, x, lits)};
             return out;
         }
     };
     return switch (e) {
-        .col => |r| if (std.mem.eql(u8, r.scope, self_scope) and r.path.len == 0) e else @compileError(@typeName(E) ++ ".data_scope can only use the table's own columns (navigations are not supported yet)"),
+        .col => |r| if ((std.mem.eql(u8, r.scope, self_scope) or owner_ok and std.mem.eql(u8, r.scope, owner_scope)) and r.path.len == 0) e else @compileError(what ++ " can only use the table's own columns (navigations are not supported yet)"),
         .param => |i| lits[i],
         .lit, .ctx => e,
         .cmp => |x| .{ .cmp = .{ .op = x.op, .l = S.one(x.l), .r = S.one(x.r) } },
@@ -357,7 +557,8 @@ fn substitute(comptime E: type, comptime e: Expr, comptime lits: []const Expr) E
         .between => |x| .{ .between = .{ .e = S.one(x.e), .lo = S.one(x.lo), .hi = S.one(x.hi) } },
         .func => |x| .{ .func = .{ .name = x.name, .args = S.many(x.args) } },
         .arith => |x| .{ .arith = .{ .op = x.op, .l = S.one(x.l), .r = S.one(x.r) } },
-        else => @compileError(@typeName(E) ++ ".data_scope: subqueries, aggregates and window functions are not supported"),
+        .sql => |x| if (x.kind == .plain) .{ .sql = .{ .parts = x.parts, .args = S.many(x.args) } } else @compileError(what ++ ": aggregates and window functions are not supported"),
+        else => @compileError(what ++ ": subqueries, aggregates and window functions are not supported"),
     };
 }
 
@@ -518,6 +719,8 @@ pub const Sub = struct {
     relation: []const u8,
     /// 子查询里的条件（AND）
     cond: []const Expr = &.{},
+    /// 只在这个导航上关掉的过滤条件（`u.posts().without(.soft_delete)`）
+    filters: Filters = .{},
 };
 
 pub const Expr = union(enum) {
@@ -541,6 +744,15 @@ pub const Expr = union(enum) {
     count: *const Sub,
     /// 一对多上的聚合子查询：(SELECT SUM(arg) FROM …)，arg 在子查询的作用域里
     sub_agg: struct { sub: *const Sub, op: AggOp, arg: *const Expr },
+    /// 对多上按顺序取第 index 条的一列：(SELECT arg FROM … ORDER BY … LIMIT 1 OFFSET index)
+    sub_pick: struct { sub: *const Sub, arg: *const Expr, order: []const Order, index: *const Expr },
+    /// 分组 join 的聚合（groupJoin）：同一个导航（同样的 where）上的几个聚合共用一个
+    /// `LEFT JOIN (SELECT 关联列, 聚合… FROM 子表 WHERE … GROUP BY 关联列)`；count 没有子项时是 0
+    group_agg: struct { sub: *const Sub, op: AggOp, arg: ?*const Expr, filter: []const Expr = &.{} },
+    /// `e IN (子查询)`：子查询只选一列，不关联外层（列引用的作用域是它自己的）
+    in_sub: struct { e: *const Expr, q: *const SelectSpec, negated: bool = false },
+    /// 标量子查询：只选一列、至多一行
+    scalar_sub: *const SelectSpec,
     arith: struct { op: ArithOp, l: *const Expr, r: *const Expr },
     /// 聚合；arg 是 null 时是 COUNT(*)；filter 是 PG 的 FILTER (WHERE …)（只数满足条件的行）
     agg: struct { op: AggOp, arg: ?*const Expr, filter: []const Expr = &.{} },
@@ -564,8 +776,11 @@ pub fn sqlExpr(comptime parts: []const []const u8, comptime args: []const Expr) 
 /// `chain.ctxValue` 的列类型：值的类型在渲染时才知道（上下文的字段），编译期的比较检查放行
 pub const CtxAny = struct {};
 
-/// 实体声明里「这张表本身」的作用域名（data_scope 的条件）：规划器写出条件时换成表在语句里的别名
+/// 实体声明里「这张表本身」的作用域名（data_scope 的条件、关系的目标表）：规划器写出条件时换成表在语句里的别名
 pub const self_scope = "~self";
+
+/// 关系的条件里「声明关系的表」的作用域名（manyOn / oneOn）
+pub const owner_scope = "~owner";
 
 /// 语句的种类（data_scope 可以按它给不同的条件）
 pub const StatementKind = enum { select, update, delete };
@@ -660,10 +875,12 @@ pub const Order = struct { e: Expr, desc: bool = false };
 /// select 的一列：表达式 AS 名字（解码时按名字对字段）
 pub const Column = struct { e: Expr, as: []const u8 };
 
-pub const JoinKind = enum { inner, left };
+/// right：之前的表都可能是 NULL，它们的过滤条件移进这个 ON；cross：没有 ON，过滤条件在 WHERE
+pub const JoinKind = enum { inner, left, right, cross };
 
 /// 显式 join：一张表以自己的作用域名（别名）进来，它的列和导航和根表一样用。
-pub const JoinSpec = struct { kind: JoinKind, table: *const Table, scope: []const u8, on: []const Expr };
+/// filters：只在这张表上关掉的过滤条件
+pub const JoinSpec = struct { kind: JoinKind, table: *const Table, scope: []const u8, on: []const Expr, filters: Filters = .{} };
 
 pub const SelectSpec = struct {
     table: *const Table,
@@ -747,16 +964,46 @@ pub const Filters = struct {
     tenant: bool = true,
     /// 数据权限（实体上的 data_scope）。管理员这类看全部的路径用 `db.without(.data_scope)`
     data_scope: bool = true,
+    /// 明确打开的（`use(.x)`）：另一层关掉了也开，默认关着的（opt_in 的 data_scope）也加
+    forced: Forced = .{},
 
-    pub fn off(comptime f: Filters, comptime x: Filter) Filters {
+    pub const Forced = struct { soft_delete: bool = false, tenant: bool = false, data_scope: bool = false };
+
+    pub fn off(f: Filters, x: Filter) Filters {
         var out = f;
-        @field(out, @tagName(x)) = false;
+        switch (x) {
+            inline else => |t| {
+                @field(out, @tagName(t)) = false;
+                @field(out.forced, @tagName(t)) = false;
+            },
+        }
         return out;
     }
 
-    /// 语句的开关和执行器的开关合起来：都开着才开
-    pub fn both(comptime a: Filters, comptime b: Filters) Filters {
-        return .{ .soft_delete = a.soft_delete and b.soft_delete, .tenant = a.tenant and b.tenant, .data_scope = a.data_scope and b.data_scope };
+    pub fn use(f: Filters, x: Filter) Filters {
+        var out = f;
+        switch (x) {
+            inline else => |t| {
+                @field(out, @tagName(t)) = true;
+                @field(out.forced, @tagName(t)) = true;
+            },
+        }
+        return out;
+    }
+
+    /// 全关：租户是受保护的，要关得单独 `.without(.tenant)`（同 easy-query-ts 的 skip: 'all'）
+    pub fn offAll(f: Filters) Filters {
+        return f.off(.soft_delete).off(.data_scope);
+    }
+
+    /// 两层开关合起来（语句和执行器、关系和语句）：都开着才开，任一层明确打开的开
+    pub fn both(a: Filters, b: Filters) Filters {
+        var out: Filters = .{};
+        inline for (.{ "soft_delete", "tenant", "data_scope" }) |n| {
+            @field(out.forced, n) = @field(a.forced, n) or @field(b.forced, n);
+            @field(out, n) = @field(a, n) and @field(b, n) or @field(out.forced, n);
+        }
+        return out;
     }
 };
 
@@ -808,6 +1055,11 @@ pub fn Scoped(comptime Inner: type, comptime Ctx: type, comptime on: Filters) ty
         pub fn without(self: Recv, comptime f: Filter) Scoped(*Base, Ctx, on.off(f)) {
             return .{ .inner = if (by_ptr) self.inner else &self.inner, .ctx = self.ctx };
         }
+
+        /// 打开一个过滤条件：默认关着的（opt_in 的 data_scope）也加，语句上关了也加
+        pub fn use(self: Recv, comptime f: Filter) Scoped(*Base, Ctx, on.use(f)) {
+            return .{ .inner = if (by_ptr) self.inner else &self.inner, .ctx = self.ctx };
+        }
     };
 }
 
@@ -815,6 +1067,26 @@ pub fn Scoped(comptime Inner: type, comptime Ctx: type, comptime on: Filters) ty
 fn TxOf(comptime Db: type) type {
     const R = @typeInfo(@TypeOf(Db.begin)).@"fn".return_type.?;
     return @typeInfo(R).error_union.payload;
+}
+
+// relations.test.ts:69 makes the target nullable when any column of a composite key is nullable
+test "复合外键有一列可空时导航可空；required 的不可空" {
+    const B = struct {
+        x: i64,
+        y: i64,
+        pub const table = "t_b";
+    };
+    const A = struct {
+        x: i64,
+        y: i64,
+        z: ?i64,
+        pub const table = "t_a";
+    };
+    try std.testing.expect(comptime relNullable(A, one(B, .{ .x, .z }, .{ .x, .y })));
+    try std.testing.expect(comptime !relNullable(A, one(B, .{ .x, .y }, .{ .x, .y })));
+    try std.testing.expect(comptime !relNullable(A, one(B, .{ .x, .z }, .{ .x, .y }).with(.{ .required = true })));
+    // 任意条件、固定条件的对一关系可能取不到
+    try std.testing.expect(comptime relNullable(A, .{ .kind = .one, .Target = B, .on = .{ .lit = "TRUE" } }));
 }
 
 test "元数据：关系互相指向，运行期也能顺着走" {
@@ -827,7 +1099,7 @@ test "元数据：关系互相指向，运行期也能顺着走" {
     try std.testing.expectEqualStrings("t_user", t.name);
     const roles = tableOf(schema.User).relation("roles").?;
     try std.testing.expectEqualStrings("t_user_role", roles.through.?.name);
-    try std.testing.expectEqualStrings("user_id", roles.through_from);
+    try std.testing.expectEqualStrings("user_id", roles.through_from[0]);
     try std.testing.expectEqualStrings("content", tableOf(schema.Comment).column("body").?);
     try std.testing.expectEqualStrings("deleted_at", tableOf(schema.Article).soft_delete.?.column);
 }
