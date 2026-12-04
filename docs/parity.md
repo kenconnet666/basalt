@@ -160,7 +160,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | 同名 | 📐 | right join 后左边的列变可空（作用域的 nullable 参数） |
 | UNION | `union` / `unionAll` | 同名，两边的结果类型必须一样 | 📐 | |
 | CTE / 递归 CTE | `db.with` / `withRecursive` | `chain.with("big", q)` 返回一个引用 | 📐 | |
-| 派生表 | `asTable()` | `q.asTable()` 返回以结果类型字段为列的引用 | 📐 | 结果类型是声明的，所以派生表的列也能补全 |
+| 派生表 | `asTable()` | 方案见 [dsl.md](dsl.md) 第 9 节 | 📐 | 实测：编译期造的列引用 ZLS 补全不出来，要补全只能代码生成；建议先把常见用途做成专门写法 |
 | 子查询当值 | 标量子查询 | `chain.scalar(q)` | 📐 | |
 
 ## 9. 写入
@@ -301,4 +301,4 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. 还是 📐 的写法按用到的顺序补：派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件（每父项的 limit / first 已做）。
+1. 还是 📐 的写法按用到的顺序补：派生表和 CTE（方案见 dsl.md 第 9 节，等用户定）、自定义过滤（数据权限）、写入后的审计事件（每父项的 limit / first 已做）。

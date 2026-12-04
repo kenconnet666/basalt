@@ -435,3 +435,50 @@ PG 的错误（自己定的，接在 HTTP 后面做）：连接池上的执行�
 - 没有路由树：路由按顺序逐条比较。几十条够用，多了再在编译期建前缀树。
 - 没有超时：慢请求和空闲连接靠前面的反向代理。HTTPS 也交给反向代理（std 只有 TLS 客户端）。
 - 示例应用借用测试用的 `Folder` / `Note` 实体。原因是 refgen 生成的引用按相对路径 import，做成包时再给示例单独的实体。
+
+## 9. 待定：派生表、CTE（方案，2026-12-03）
+
+easy-query-ts 的做法：子查询的结果当作「合成的派生实体」，列名取 select 的键（`asTable()`、`union`、`db.with` / `withRecursive`）。
+它列的用途有：
+
+- 对窗口函数的结果过滤，比如每组前 n 条（QUALIFY）；
+- 对分组的结果再分页；
+- 先 limit 再排序；
+- union 之后继续查；
+- CTE 和真实的表 join；
+- 递归取子树。
+
+basalt 的难点在补全：派生表的列引用要按结果类型造出来。用真的 ZLS 0.17.0 实测（临时探针）：
+
+| 写法 | 补全 |
+|---|---|
+| 参数类型是 `std.meta.FieldEnum(R)` 的方法，`t.col(.` | 没有 |
+| `@Struct` 造的类型，`t.` | 没有 |
+| 字段类型是调用方声明的结果类型 R，`t.row.` | 有（但字段的值是 i32 这类，不是能比较的列） |
+
+结论：派生表的列要有补全，只能代码生成，或者手写列引用。编译期造出来的引用没有补全。
+
+### 9.1 选项
+
+| 选项 | 写法 | 好处 | 坏处 |
+|---|---|---|---|
+| A 代码生成派生表的引用 | 行类型声明在实体模块里，带一个标记：`pub const TopPost = struct { id: i64, user_id: i64, rn: i64, pub const derived = true; };`<br>refgen 照实体一样为它生成 `refs.top_post`。用法：<br>`const ranked = chain.from(Post).select(schema.TopPost, .{ .rn = chain.rowNumber().over(.{p.user_id}, .{p.score.desc()}) });`<br>`const t = refs.top_post;`<br>`chain.fromQuery(ranked).where(.{t.rn.le(3)}).toList(db, arena)`<br>CTE、union 也走这个：`chain.with(ranked)` 以后 `refs.top_post.as("b")` 能 join | 和实体同一套补全、类型检查，通用 | 多一步生成；派生表的行类型要放进实体模块；规划器要支持「FROM (子查询) 别名」当作一张表 |
+| B 编译期造引用 | `const t = ranked.asTable(\"t\"); t.col(.rn).le(3)` | 不用准备，写错键是编译错误（报错里列出能用的键） | 没有补全（上面的实验），违反「优先补全」 |
+| **C 不做通用派生表，常见用途做成专门写法（推荐先做）** | 见 9.2 | 全部用实体自己的引用，有补全；不加「派生实体」这个概念；大部分能复用刚做的「每个父项前 n 条」 | 覆盖不到的（union 后再查、CTE 和表 join）要等 A |
+
+### 9.2 C 的具体写法
+
+- **每组前 n 条**：这是派生表最常见的用途，按窗口函数的结果过滤。
+  - 写法：`chain.from(Post).perGroup(.{p.user_id}, .{p.score.desc()}).limit(3)`，之后照常 where / select / toList。
+  - SQL：`SELECT * FROM (SELECT …, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY score DESC) AS __rn FROM …) t_rn WHERE t_rn.__rn <= $n`，和对象树里每个父项前 n 条是同一段规划器代码。
+- **递归取下级 / 上级**：WITH RECURSIVE。
+  - 实体上声明父子关系，比如 `pub const tree = .{ .parent = .parent_id }`。
+  - 写法：`chain.descendantsOf(Dept, root_id)`、`chain.ancestorsOf(Dept, id)`，返回普通的查询，能接 where / select / toList；可以带深度，`.maxDepth(n)`。
+- **对分组的结果再分页、数总数**：分组查询的 `count()` / `toPage` 现在编译报错，改成在内部包一层派生表数 `SELECT COUNT(*) FROM (分组查询) t`。用户看不到派生表，不需要列引用。
+- **先 limit 再排序**、**union**：先不做，等用到时走 A。
+
+### 9.3 推荐
+
+- 先做 C：每组前 n 条、递归取下级 / 上级、分组查询的 count / toPage。
+- 通用的派生表 / CTE / union 等真遇到 C 覆盖不了的需求，再按 A（代码生成）做。
+- B 不做：没有补全。
