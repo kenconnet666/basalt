@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | 实体与列 | 8 | 6 | 0 | 1 |
 | 关系与导航 | 5 | 5 | 0 | 0 |
-| 条件 | 11 | 7 | 0 | 0 |
+| 条件 | 12 | 6 | 0 | 0 |
 | 查询与结果 | 9 | 7 | 0 | 0 |
 | 投影与对象树 | 7 | 4 | 0 | 0 |
 | 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
@@ -33,7 +33,7 @@
 | 方言与驱动 | 3 | 3 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（137 项） | 68 | 62 | 0 | 7 |
+| 合计（137 项） | 69 | 61 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -99,7 +99,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 原生 SQL 片段 | `` sql<T>`…${u.name}…` `` | `chain.sql(i64, "JSON_LENGTH({})", .{u.attrs})` | 📐 | 占位符个数编译期核对 |
 | in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.inQuery(chain.from(Post).select(…))` | 📐 | |
 | 三值逻辑的 NULL 安全相等 | `eq_ns` | `u.age.isNotDistinctFrom(x)` | 📐 | |
-| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))`、`sortBy` | `.sortBy(form.sort, .all)`、`.table(db, arena, request, .{ .filterable = .all, .sortable = .all }, &diag)` | 📐 | 方案见 [dsl.md](dsl.md) 第 7 节，等用户定。表单式的筛选用可选条件已经能做 |
+| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))`、`sortBy` | `.sortBy(form.sort, .all, &diag)`、`.table(db, arena, request, .{ .filterable = .all, .sortable = .all }, &diag)` | ✅ | 见 [dsl.md](dsl.md) 第 7 节：sortBy 的候选在编译期规划；table 的请求格式同 easy-query-ts（表头多选、关键字、条件树、排序、分页），走运行期规划器。表单式的筛选用可选条件 |
 
 ## 5. 查询与结果
 
@@ -280,11 +280,11 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 25 个（每个里断言若干句；另有 4 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写）、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
-| 补全 | `src/orm/completion.zig`，`zig build test-completion` | 58 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 40 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
-| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 57 句、MySQL 49 句，各 10 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
-| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
+| 单元测试 | 各文件末尾，`zig build test` | 29 个（每个里断言若干句；另有 5 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 补全 | `src/orm/completion.zig`，`zig build test-completion` | 63 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 44 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 66 句、MySQL 55 句，各 10 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -297,5 +297,7 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 拦截器（租户、自动填列、按名字关掉）、乐观锁、`forUpdate()` 也做了（[dsl.md](dsl.md) 第 6 节）。
 
-1. 动态查询（`sortBy`、`table(request)`）：方案见 [dsl.md](dsl.md) 第 7 节，等用户定。
+动态查询（`sortBy`、`table(request)`）也做了（[dsl.md](dsl.md) 第 7 节）。
+
+1. HTTP 服务正式化：`router.zig` 还是实验（查询串不解码、只有单连接的示例），和 ORM 一起做成一个示例应用；路由、上下文、错误响应的取舍先给方案。
 2. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件。

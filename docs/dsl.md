@@ -66,7 +66,8 @@ chain.insert(Company).values(.{ .name = "Acme", .city = "HZ" }).onConflict(.{c.n
 | `chain.rowNumber().`、`p.score.sum().over(…).` | `over`；`asc desc` |
 | `refs.post.as("j").` | 和 `refs.post.` 一样 |
 | `chain.count().`、`p.score.max().` | `eq ne lt le gt ge asc desc`（聚合可以进 having / orderBy） |
-| 查询上 | `where orderBy select groupBy having limit offset without forUpdate toList first count exists toPage render` |
+| 查询上 | `where orderBy select groupBy having limit offset without forUpdate sortBy table toList first count exists toPage render` |
+| `parseTableRequest(…)` 的结果 | `page page_size sort total filters searches condition params param` |
 | `.without(.`、`db.without(.`（参数是枚举 `orm.Filter`） | `soft_delete tenant` |
 | `db.with(.{ … }).`（带上下文的执行器） | `query exec begin without` |
 | `page.`、`page.rows[0].`（`toPage` 的结果） | `rows total page size`、结果类型的字段 |
@@ -193,6 +194,9 @@ pub const User = struct {
 | 链式查询：两个可选条件 + 隐式 join + 排序 + limit（4 个参数、约 200 字节） | 252 / 243 ns（重写前 173 ns，当时写进固定缓冲、不分配） |
 | 常量模板（2 个参数） | 61 / 52 ns |
 | 运行期规划 + 渲染（动态查询，字段名来自字符串，含一个隐式 join） | 1.6 / 1.6 µs |
+| 一个可选条件 + orderBy + limit（2026-12-03 重量） | 200 / 185 ns |
+| 同上 + `sortBy("-age,name", .all)`（含解析排序参数） | 307 / 351 ns |
+| `table`：解析查询串 + 表头多选 + 关键字 + 排序 + 分页，运行期规划、渲染（带 total，不 COUNT；不连库） | 3.5 / 3.0 µs |
 - 写错都是编译错误（见 0.2 节和 `compile_errors.zig`）。报错先显示库里 `@compileError` 那一行，调用处在 “called at comptime here” 链的末尾（Zig 的限制），
   所以报错文字里要写清楚是哪个字段、怎么改。
 
@@ -335,53 +339,39 @@ const locked = try chain.from(Note).forUpdate().find(&tx, arena, id);
 - 版本列的声明叫 `optimistic_lock`，不叫 `version`：Zig 里字段和声明不能同名，`pub const version = .version` 编不过。
 - `orm.now` 写成库里的 Unix 毫秒（PG `CAST(EXTRACT(EPOCH FROM now()) * 1000 AS bigint)`），只能用在整数列上：`Value` 还没有时间类型，现在的时间列都是整数。软删除列因此也要是可空整数。
 
-## 7. 待定：动态查询（方案，2026-12-03）
+## 7. 动态查询（用户 2026-12-03 定、已做）
 
-参考了 easy-query 的 `whereObject`（`@EasyWhereCondition`）、`orderByObject`（`ObjectSort`），
-以及 easy-query-ts 的 `filterBy`、`sortBy`、`table(parseTableRequest(query))`（`packages/core/src/table.ts`）。
+参考了 easy-query 的 `whereObject` / `orderByObject`，以及 easy-query-ts 的 `filterBy`、`sortBy`、`table(parseTableRequest(query))`（`packages/core/src/table.ts`）。
+用户按推荐定了：
 
-**表单式的筛选现在已经能做**，用可选条件写：
+- **排序键来自请求时，编译期备好候选、运行期按键挑**（`sortBy`）。没选运行期规划：每次多约 1.6 µs，模板不能复用。
+- **通用的表格请求照 easy-query-ts 的 `table(request)` 做**：请求格式相同，走运行期规划器。没选「只有表单」：对接表格组件时每一列都要手写。
+- **严格模式**，每页上限 2000。
+
+**表单式的筛选不另做 API**，用可选条件写：`.where(.{ if (form.name) |v| u.name.contains(v) else null })`。它有补全和类型检查，模板是编译期常量；
+easy-query-ts 的 `filterBy(form, rules)` 在 Zig 里规则表是匿名字面量，键反而补全不出来。
 
 ```zig
-const UserQuery = struct { name: ?[]const u8 = null, min_age: ?i32 = null };   // router 的 Query(UserQuery) 解析查询串
-chain.from(User).where(.{
-    if (form.name) |v| u.name.contains(v) else null,
-    if (form.min_age) |a| u.age.ge(a) else null,
-})
+// 排序键来自请求：候选是结果里的标量字段（.all），或自己列
+const q = try chain.from(User).select(Card, .{ .company = u.company().name }).orderBy(.{u.id})
+    .sortBy(form.sort, .all, &diag);                                  // form.sort = "-age,name" 或 "age desc, name asc"
+_ = try chain.from(User).sortBy(form.sort, .{ .hot = u.posts().count(), .company = u.company().name }, &diag);
+
+// 表格请求：GET /users?page=2&pageSize=20&sort=-age&filter.company=Acme&search.name=an&condition={…}
+fn list(ctx: *Ctx, req: chain.TableRequest) !chain.Page(Card) {    // router 用 TableRequest.fromQuery 解析，不对时回 400
+    var diag: chain.Diag = .{};
+    return chain.from(User).select(Card, .{ .company = u.company().name })
+        .table(ctx.db, ctx.arena, req, .{ .filterable = .all, .sortable = .all }, &diag);
+}
 ```
 
-- 有补全，也有类型检查。
-- 模板是编译期常量，渲染约 60 ns。
-- 所以不打算再做 easy-query-ts 的 `filterBy(form, rules)`：它在 Zig 里只是换一种写法，规则表是匿名字面量，键反而补全不出来。
-
-缺的是三块：排序键来自请求（`sort=-amount,name`）（7.1）；通用的表格请求，筛哪一列、怎么比都由请求决定（7.2）；请求怎么解析、怎么报错（7.3）。
-
-### 7.1 动态排序
-
-| 选项 | 写法和做法 | 好处 | 坏处 |
-|---|---|---|---|
-| **A 编译期备好候选，运行期挑（推荐）** | `.sortBy(form.sort, .all)`：结果类型里所有标量字段都能排。<br>`.sortBy(form.sort, .{ .name = u.name, .hot = u.posts().count() })`：自己列出能排的键，值是列或表达式，能补全。<br>每个候选的 SQL 片段在编译期规划好，模板多一种「排序」部分；渲染时按请求里的键挑出来拼成 `ORDER BY`，排在已有的 orderBy 前面（同 easy-query-ts） | 模板仍是编译期常量，每次只多几十 ns；常量 SQL 以后还能缓存成 PG 的命名语句。候选写错是编译错误 | 候选要用的多对一 JOIN 总是写进 FROM（LEFT JOIN 不改行数，但没按它排序时也在）；规划器要加一种模板部分 |
-| B 运行期规划 | 请求里的键换成 IR 的排序项，再交给运行期规划器 `sql.planSelect` | 实现最简单 | 每次多约 1.6 µs，模板不能复用 |
-
-两种都是严格模式：请求里有不认识的键时返回 `error.InvalidRequest`，原因里列出能用的键。
-
-### 7.2 通用的表格请求
-
-| 选项 | 写法和做法 | 好处 | 坏处 |
-|---|---|---|---|
-| A 不做，只有表单 + 7.1 | 前端要什么筛选，就在表单结构体里加一个字段、写一个可选条件 | 代码最少，类型最强 | 对接通用的表格组件（表头多选筛选、关键字、条件树）时，每一列都要手写 |
-| **B 照 easy-query-ts 的 `table(request)`（推荐）** | 写法：`.table(db, arena, request, .{ .filterable = .all, .sortable = .all }, &diag)`，返回 `Page(R)`。<br>请求格式同 easy-query-ts：<br>• `filter.列=a&filter.列=b`：值在其中（IN）<br>• `search.列=x`：包含<br>• `sort=-amount,name`<br>• `page`、`pageSize`<br>• `total`：前端已知总数时带上，就不再 COUNT<br>• `condition`：条件树 JSON（`and` / `or` / `not` 加比较）<br>键是结果类型的字段名，就是前端看到的 JSON 字段；白名单可以是 `.all`，也可以自己列（同 7.1）。<br>白名单里的列在编译期降成表达式；请求里的值按列的类型解析，整数列给了 `abc` 就报错。条件树的形状在运行期才知道，走运行期规划器 | 运行期规划器本来就是为这个做的（第 3 节）。和 easy-query-ts 同一套契约，前端组件库的 `useTableQuery` / FilterBar 可以直接用 | 每次多约 1.6 µs 规划；要写请求解析和条件树的解码（JSON 用 `std.json`） |
-| C 另一种格式（Bean Searcher 式：`name-op=lk&name=x`） | easy-query-ts 的 `parseSearchRequest` 也支持这种 | 后端开发常见 | 和 B 只是格式不同；先做一种，另一种以后加一个解析函数 |
-
-### 7.3 请求怎么进来、怎么报错
-
-- **请求类型和解析**：ORM 只认解析好的值，`chain.TableRequest`（page、page_size、sorts、filters、searches、condition、total）和 `chain.parseTableRequest(arena, query_string)`；
-  router 的 `Query(T)` 里字段类型是 `TableRequest` 时用它解析。查询串的百分号解码顺带补上（现在没做）。
-- **每页上限**：2000，超过就报错，不悄悄少给（同 easy-query-ts、Spring Data）。
-- **报错**：都是 `error.InvalidRequest`。原因写进调用方传入的 `*sql.Diag`，和运行期规划的报错用同一个类型；内容是哪个键、能用的有哪些、值为什么解析不了。HTTP 层回 400。
-  不认识的键也报错（严格模式）；要宽松时 `.{ .strict = false }`，忽略不认识的键。
-
-### 7.4 推荐的组合
-
-- 7.1 选 A，7.2 选 B，格式照 easy-query-ts 的 `TableRequest`，严格模式，每页上限 2000。
-- 先做 7.1 和分页，再做 7.2 的表头筛选 / 关键字，条件树放最后。
+| 部分 | 做法 |
+|---|---|
+| sortBy | 每个候选在编译期规划成模板里的一个 choice 部分；选中的键打包成一个整数参数（每个键一个字节：候选序号和倒序标记，最多 8 个键、126 个候选），渲染时 sort 部分按它写 `ORDER BY`，排在静态的 orderBy 前面。`.all` 有 select 时按结果的列名排（`ORDER BY company`，和前端看到的字段名一致），没有 select 时是实体的列。select 要写在 sortBy 前面（编译期检查） |
+| table 的请求 | `chain.parseTableRequest(arena, 查询串, &diag)`：百分号和 `+` 解码；`filter.键`（多选，值在其中）、`search.键`（包含）、`sort`、`page`、`pageSize`（上限 2000）、`total`（带了就不再 COUNT）、`condition`（条件树 JSON），其余参数放进 `params` 交给使用方 |
+| table 的白名单 | `.all` 是结果里的标量字段，条件用 select 里的那一项（导航的列也行）；也可以自己列 `.{ .name = u.name }`；没写的一项是都不允许。请求里的文字按字段的类型解析（整数、小数、布尔、枚举、文字），解析不了是错误 |
+| 条件树 | 同组件库 ConditionBuilder：`{ field, op, value }` 或 `{ all / any: [...] }`、`{ not: ... }`；op 是 `eq ne gt gte lt lte between in notIn contains notContains startsWith endsWith exists empty isNull notNull`。between 的一端为空时不限；文字列上 exists / empty 把空串也算空 |
+| 关键字 | `search.键` 和条件树的 contains / startsWith / endsWith 里的 `\ % _` 按字面匹配（加反斜杠；PG 和 MySQL 的 LIKE 默认都以反斜杠转义），只能用在文字列上 |
+| 执行 | 请求拼出的条件和排序加进编译期降好的 IR（参数排在前端参数后面），用运行期规划器规划主查询和 COUNT；租户等过滤条件照常加，上下文字段按名字取值（不带请求部分的模板要的字段仍在编译期检查）。toList 的第二条查询照常跑 |
+| 耗时 | sortBy 比不带它的同一条多约 120–150 ns（比方案里估的几十 ns 多：解析排序参数、按键写候选；没有其它带条件部分的查询还会因此不再是常量 SQL）；table 整条约 3–3.5 µs（见 1.2 节的表） |
+| 报错 | 请求不对是 `error.InvalidRequest`，原因写进 `diag`（`cannot sort by 'city' (allowed: id, name, age, company)`、`'age' expects an integer, got 'old'`）；`.strict = false` 时忽略不认识的键。router 遇到 `error.InvalidRequest` 回 400 |

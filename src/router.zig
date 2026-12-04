@@ -110,6 +110,10 @@ fn call(comptime f: anytype, ctx: anytype, comptime segs: []const Seg, parts: []
             args[i] = .{ .value = v };
         } else if (@typeInfo(P) == .@"struct" and @hasDecl(P, "query_string")) {
             args[i] = .{ .value = parseQuery(@FieldType(P, "value"), query) catch return text(.bad_request, "invalid query string") };
+        } else if (@typeInfo(P) == .@"struct" and @hasDecl(P, "fromQuery")) {
+            // 类型自己解析查询串（如 ORM 的 TableRequest），不对时的原因回 400
+            var problem: []const u8 = "invalid query string";
+            args[i] = P.fromQuery(ctx.arena, query, &problem) catch return text(.bad_request, problem);
         } else {
             if (next_param >= param_at.len) @compileError("handler has more path parameters than its route");
             args[i] = parseValue(P, parts[param_at[next_param]]) catch return text(.bad_request, "invalid path parameter");
@@ -119,6 +123,7 @@ fn call(comptime f: anytype, ctx: anytype, comptime segs: []const Seg, parts: []
     if (next_param != param_at.len) @compileError("route has path parameters the handler does not take");
     const result = @call(.auto, f, args) catch |err| {
         if (std.mem.eql(u8, @errorName(err), "NotFound")) return text(.not_found, "not found");
+        if (std.mem.eql(u8, @errorName(err), "InvalidRequest")) return text(.bad_request, "invalid request");
         return text(.internal_server_error, @errorName(err));
     };
     return respond(ctx.arena, result);
@@ -184,10 +189,16 @@ fn createUser(ctx: *Ctx, body: Json(NewUser)) !Created(User) {
     return .{ .value = u };
 }
 
+/// 列表页的表格请求：参数类型自己解析查询串（fromQuery）
+fn listTable(ctx: *Ctx, req: @import("orm/dynamic.zig").TableRequest) ![]const u8 {
+    return ctx.arena.print("page {d} size {d} sort {s}", .{ req.page, req.page_size, req.sort });
+}
+
 const Api = Router(Ctx, .{
     .{ "GET /users/{id}", getUser },
     .{ "GET /users", listUsers },
     .{ "POST /users", createUser },
+    .{ "GET /table", listTable },
 });
 
 fn testCtx(arena: std.mem.Allocator) !Ctx {
@@ -216,6 +227,12 @@ test "路由：路径参数、查询串、JSON 请求体、错误映射" {
     try std.testing.expectEqual(std.http.Status.bad_request, Api.handle(&ctx, .GET, "/users/abc", "").status);
     try std.testing.expectEqual(std.http.Status.bad_request, Api.handle(&ctx, .POST, "/users", "{").status);
     try std.testing.expectEqual(std.http.Status.not_found, Api.handle(&ctx, .DELETE, "/users/1", "").status);
+
+    r = Api.handle(&ctx, .GET, "/table?page=3&pageSize=50&sort=-name%2Cid", "");
+    try std.testing.expectEqualStrings("page 3 size 50 sort -name,id", r.body);
+    r = Api.handle(&ctx, .GET, "/table?pageSize=5000", "");
+    try std.testing.expectEqual(std.http.Status.bad_request, r.status);
+    try std.testing.expectEqualStrings("pageSize must not exceed 2000, got 5000", r.body);
 }
 
 fn serveOne(io: std.Io, server: *std.Io.net.Server) !void {

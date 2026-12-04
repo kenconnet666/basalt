@@ -6,6 +6,6 @@ test {
     _ = @import("orm/postgres.zig");
     _ = @import("orm/schema.zig");
     _ = @import("orm/chain.zig");
-    _ = @import("orm/table.zig");
+    _ = @import("orm/dynamic.zig");
     _ = @import("router.zig");
 }

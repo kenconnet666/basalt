@@ -220,6 +220,22 @@ test {
     sink(chain.from(s.User).sortBy("older", .{ .older = u.age.plus(1) }, &diag) catch unreachable);
 }
 
+// case: sortBy 之后又 select（候选是结果的字段，要先 select）
+// error: call sortBy after select(...): its keys are the fields of the result
+test {
+    var diag: chain.Diag = .{};
+    const q = chain.from(s.User).sortBy("name", .all, &diag) catch unreachable;
+    sink(q.select(struct { id: i64 }, .{}));
+}
+
+// case: table 的白名单里放了带值的表达式
+// error: table: 'older' carries a value; allowed keys must be columns or expressions without parameters
+test {
+    var diag: chain.Diag = .{};
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(s.User).table(&db, std.heap.page_allocator, .{}, .{ .filterable = .{ .older = u.age.plus(1) } }, &diag) catch {};
+}
+
 // case: 乐观锁的版本列是可空的
 // error: optimistic_lock: 'v' must be a non-null integer column
 test {

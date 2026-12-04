@@ -642,6 +642,61 @@ test "实库：租户隔离、自动填列、乐观锁、软删除的删除、fo
     try std.testing.expectEqualStrings("locked", (try chain.from(S.Folder).find(t2, arena, f2)).?.name);
 }
 
+test "实库：sortBy、table（表头筛选、关键字按字面匹配、条件树、排序、分页）、租户条件照样加" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+    const u = refs.user;
+    var diag: chain.Diag = .{};
+
+    const acme = try chain.insert(S.Company).values(.{ .name = "Acme", .city = null }).returnId(&db, arena);
+    const beta = try chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).returnId(&db, arena);
+    const people = [_]struct { []const u8, ?i32, ?i64 }{ .{ "ann", 30, acme }, .{ "bob", 17, null }, .{ "cat", 45, beta }, .{ "d_x", 20, acme }, .{ "dax", 25, acme } };
+    for (people) |p| _ = try chain.insert(S.User).values(.{ .name = p[0], .age = p[1], .company_id = p[2], .created_at = @as(i64, 0) }).execute(&db, arena);
+
+    // sortBy：按请求里的键排，静态的 orderBy 排在后面
+    // （不按名字排：PG 默认的排序规则忽略 _，结果和库的 locale 有关）
+    const Name = struct { name: []const u8, age: ?i32 };
+    const by_age = try chain.from(S.User).select(Name, .{}).orderBy(.{u.name}).sortBy("-age", .all, &diag);
+    const names = try by_age.toList(&db, arena);
+    try std.testing.expectEqualStrings("cat", names[0].name);
+    try std.testing.expectEqualStrings("bob", names[4].name);
+
+    // table：查询串解析成请求；关键字里的 _ 按字面匹配（只匹配 d_x，不匹配 dax）
+    const Card = struct { id: i64, name: []const u8, age: ?i32, company: ?[]const u8 };
+    const cards = chain.from(S.User).select(Card, .{ .company = u.company().name });
+    const allow = .{ .filterable = .all, .sortable = .all };
+    var req = try chain.parseTableRequest(arena, "search.name=d_x", &diag);
+    var page = try cards.table(&db, arena, req, allow, &diag);
+    try std.testing.expectEqual(1, page.total);
+    try std.testing.expectEqualStrings("d_x", page.rows[0].name);
+    // 表头多选 + 条件树 + 排序 + 分页：Acme 的人里年龄在 [21, 40] 之间或没填的，按年龄倒序，每页 1 行的第 2 页
+    req = try chain.parseTableRequest(arena, "filter.company=Acme&sort=age+desc&pageSize=1&page=2&condition=" ++
+        "%7B%22any%22%3A%5B%7B%22field%22%3A%22age%22%2C%22op%22%3A%22between%22%2C%22value%22%3A%5B21%2C40%5D%7D%2C%7B%22field%22%3A%22age%22%2C%22op%22%3A%22isNull%22%7D%5D%7D", &diag);
+    page = try cards.table(&db, arena, req, allow, &diag);
+    try std.testing.expectEqual(2, page.total); // ann 30、dax 25
+    try std.testing.expectEqual(1, page.rows.len);
+    try std.testing.expectEqualStrings("dax", page.rows[0].name);
+    try std.testing.expectEqualStrings("Acme", page.rows[0].company.?);
+    // 不认识的键：原因里列出能用的
+    try std.testing.expectError(error.InvalidRequest, cards.table(&db, arena, try chain.parseTableRequest(arena, "sort=city", &diag), allow, &diag));
+    try std.testing.expectFmt("cannot sort by 'city' (allowed: id, name, age, company)", "{f}", .{diag});
+
+    // 租户：运行期规划的查询照样加租户条件（上下文按名字取值）
+    const t1 = db.with(.{ .tenant_id = @as(i64, 1), .user_id = @as(i64, 1) });
+    const t2 = db.with(.{ .tenant_id = @as(i64, 2), .user_id = @as(i64, 2) });
+    _ = try chain.insert(S.Folder).values(.{ .name = "inbox" }).execute(t1, arena);
+    _ = try chain.insert(S.Folder).values(.{ .name = "inbox" }).execute(t2, arena);
+    _ = try chain.insert(S.Folder).values(.{ .name = "archive" }).execute(t2, arena);
+    const folders = try chain.from(S.Folder).table(t2, arena, try chain.parseTableRequest(arena, "filter.name=inbox&filter.name=archive", &diag), allow, &diag);
+    try std.testing.expectEqual(2, folders.total);
+    try std.testing.expectEqual(2, folders.rows.len);
+}
+
 test "CommandComplete 的行数" {
     try std.testing.expectEqual(@as(u64, 1), rowsAffected("INSERT 0 1\x00"));
     try std.testing.expectEqual(@as(u64, 12), rowsAffected("UPDATE 12\x00"));

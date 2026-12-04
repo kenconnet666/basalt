@@ -1,0 +1,476 @@
+//! 列表页的动态查询：请求里的排序键（sortBy）、表格请求（table）的解析和运行期拼条件（交给运行期规划器）。
+//! 请求格式同 easy-query-ts 的 TableRequest（packages/core/src/table.ts），前端组件库的 useTableQuery / FilterBar 可以直接用。
+//! 用户 2026-12-03 定：sortBy 编译期备好候选、运行期按键挑；table(request) 走运行期规划器；严格模式；每页上限 2000。
+//! 请求不对都是 error.InvalidRequest，原因写进调用方给的 sql.Diag（HTTP 层回 400）。
+
+const std = @import("std");
+const orm = @import("orm.zig");
+const sql = @import("sql.zig");
+
+pub const Error = error{InvalidRequest};
+
+fn fail(diag: *sql.Diag, pieces: anytype) Error {
+    inline for (pieces, 0..) |s, i| diag.pieces[i] = s;
+    diag.len = pieces.len;
+    return error.InvalidRequest;
+}
+
+// ───────── 排序 ─────────
+
+/// 排序参数里的一项：`-amount`、`amount desc`、`name asc`、`name`
+const SortItem = struct { key: []const u8, desc: bool, raw: []const u8, dir_ok: bool = true };
+
+/// `-amount,name` 或 `amount desc, name asc` 里的一项项（空项跳过）
+const SortItems = struct {
+    it: std.mem.SplitIterator(u8, .scalar),
+
+    fn next(self: *SortItems) ?SortItem {
+        while (self.it.next()) |raw| {
+            const item = std.mem.trim(u8, raw, " \t");
+            if (item.len == 0) continue;
+            if (item[0] == '-') return .{ .key = std.mem.trim(u8, item[1..], " \t"), .desc = true, .raw = item };
+            const sp = std.mem.findAny(u8, item, " \t") orelse return .{ .key = item, .desc = false, .raw = item };
+            const dir = std.mem.trim(u8, item[sp..], " \t");
+            const desc = std.ascii.eqlIgnoreCase(dir, "desc") or std.ascii.eqlIgnoreCase(dir, "descend");
+            const asc = std.ascii.eqlIgnoreCase(dir, "asc") or std.ascii.eqlIgnoreCase(dir, "ascend");
+            return .{ .key = item[0..sp], .desc = desc, .raw = item, .dir_ok = desc or asc };
+        }
+        return null;
+    }
+};
+
+fn sortItems(text: []const u8) SortItems {
+    return .{ .it = std.mem.splitScalar(u8, text, ',') };
+}
+
+/// sortBy：请求里的排序键 → sql.sortCode 打包的整数（没给是 null）。keys 是候选的名字，allowed 是报错时列出的那串。
+/// 同一个键只取第一次。
+pub fn packSort(text: []const u8, keys: []const []const u8, allowed: []const u8, diag: *sql.Diag) Error!?i64 {
+    var code: u64 = 0;
+    var k: usize = 0;
+    var it = sortItems(text);
+    while (it.next()) |item| {
+        if (!item.dir_ok) return fail(diag, .{ "unknown sort direction in '", item.raw, "' (use asc or desc)" });
+        const i = indexOf(keys, item.key) orelse return fail(diag, .{ "cannot sort by '", item.key, "' (allowed: ", allowed, ")" });
+        if (picked(code, i)) continue;
+        if (k == sql.max_sort_keys) return fail(diag, .{"at most 8 sort keys"});
+        code = sql.sortCode(code, @intCast(k), @intCast(i), item.desc);
+        k += 1;
+    }
+    return if (k == 0) null else @bitCast(code);
+}
+
+fn picked(code: u64, choice: usize) bool {
+    var c = code;
+    while (c != 0) : (c >>= 8) if (((c & 0xff) >> 1) - 1 == choice) return true;
+    return false;
+}
+
+fn indexOf(names: []const []const u8, name: []const u8) ?usize {
+    for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    return null;
+}
+
+/// 编译期把名字用 ", " 连起来（报错里列出能用的键）
+pub fn joinNames(comptime names: []const []const u8) []const u8 {
+    comptime {
+        var out: []const u8 = "";
+        for (names, 0..) |n, i| out = out ++ (if (i > 0) ", " else "") ++ n;
+        return out;
+    }
+}
+
+// ───────── 表格请求 ─────────
+
+/// 每页条数的上限：超过时报错，不悄悄少给（同 easy-query-ts、Spring Data 的 max-page-size）
+pub const max_page_size = 2000;
+
+/// 解析好的列表请求（同 easy-query-ts 的 TableRequest）：
+///
+///     GET /orders?page=2&pageSize=20&sort=-amount,name&total=368&filter.status=draft&filter.status=paid&search.supplier=启航&keyword=泵
+///
+/// 键是结果里的字段名；哪些键能筛、能排由 table() 的白名单决定。字符串都在解析时给的 arena 里（或指向查询串本身）。
+pub const TableRequest = struct {
+    /// 页码，从 1 起
+    page: u32 = 1,
+    page_size: u32 = 10,
+    /// 排序参数原文（`-amount,name` 或 `amount desc, name asc`）
+    sort: []const u8 = "",
+    /// 前端已知的总数（只翻页、换排序时带来）；有它时不再 COUNT
+    total: ?i64 = null,
+    /// 表头的多选筛选 `filter.键`：值在其中
+    filters: []const Values = &.{},
+    /// 表头的关键字 `search.键`：文字包含
+    searches: []const Text = &.{},
+    /// 条件树（FilterBar 的高级筛选，参数 condition 里的 JSON 原文）
+    condition: ?[]const u8 = null,
+    /// 其余参数（查询栏的条件），原样交给使用方
+    params: []const Values = &.{},
+
+    pub const Values = struct { key: []const u8, values: []const []const u8 };
+    pub const Text = struct { key: []const u8, text: []const u8 };
+
+    /// 其余参数里某个键的第一个值
+    pub fn param(r: TableRequest, key: []const u8) ?[]const u8 {
+        for (r.params) |p| if (std.mem.eql(u8, p.key, key)) return if (p.values.len > 0) p.values[0] else null;
+        return null;
+    }
+
+    /// 处理函数的参数直接写成 TableRequest 时，router 用它解析查询串；不对时 problem 是回给前端的原因（400）
+    pub fn fromQuery(arena: std.mem.Allocator, query: []const u8, problem: *[]const u8) !TableRequest {
+        var diag: sql.Diag = .{};
+        return parseTableRequest(arena, query, &diag) catch |err| {
+            if (err == error.InvalidRequest) problem.* = try arena.print("{f}", .{diag});
+            return err;
+        };
+    }
+};
+
+/// 把查询串（`a=1&b=2`，不带 `?`）解析成列表请求：百分号和 `+` 解码，同名参数是多个值。
+/// 页码、条数、总数不对，或条数超过 max_page_size 时是 error.InvalidRequest。
+pub fn parseTableRequest(arena: std.mem.Allocator, query: []const u8, diag: *sql.Diag) (Error || std.mem.Allocator.Error)!TableRequest {
+    var keys: std.ArrayList([]const u8) = .empty;
+    var groups: std.ArrayList(std.ArrayList([]const u8)) = .empty;
+    var it = std.mem.tokenizeScalar(u8, query, '&');
+    while (it.next()) |kv| {
+        const eq = std.mem.findScalar(u8, kv, '=') orelse kv.len;
+        const key = try decodeComponent(arena, kv[0..eq], diag);
+        const value = try decodeComponent(arena, if (eq < kv.len) kv[eq + 1 ..] else "", diag);
+        const i = indexOf(keys.items, key) orelse blk: {
+            try keys.append(arena, key);
+            try groups.append(arena, .empty);
+            break :blk keys.items.len - 1;
+        };
+        try groups.items[i].append(arena, value);
+    }
+
+    var r: TableRequest = .{};
+    var filters: std.ArrayList(TableRequest.Values) = .empty;
+    var searches: std.ArrayList(TableRequest.Text) = .empty;
+    var params: std.ArrayList(TableRequest.Values) = .empty;
+    for (keys.items, groups.items) |key, group| {
+        const values = group.items;
+        const first = std.mem.trim(u8, values[0], " \t");
+        if (std.mem.startsWith(u8, key, "filter.")) {
+            var kept: std.ArrayList([]const u8) = .empty;
+            for (values) |v| if (std.mem.trim(u8, v, " \t").len > 0) try kept.append(arena, std.mem.trim(u8, v, " \t"));
+            if (kept.items.len > 0) try filters.append(arena, .{ .key = key["filter.".len..], .values = kept.items });
+        } else if (std.mem.startsWith(u8, key, "search.")) {
+            if (first.len > 0) try searches.append(arena, .{ .key = key["search.".len..], .text = first });
+        } else if (std.mem.eql(u8, key, "page")) {
+            r.page = try positive(first, "page", diag);
+        } else if (std.mem.eql(u8, key, "pageSize")) {
+            r.page_size = try positive(first, "pageSize", diag);
+            if (r.page_size > max_page_size) return fail(diag, .{ "pageSize must not exceed 2000, got ", first });
+        } else if (std.mem.eql(u8, key, "total")) {
+            if (first.len > 0) r.total = std.fmt.parseInt(u31, first, 10) catch return fail(diag, .{ "total must be a non-negative integer, got '", first, "'" });
+        } else if (std.mem.eql(u8, key, "sort")) {
+            r.sort = first;
+        } else if (std.mem.eql(u8, key, "condition")) {
+            if (first.len > 0) r.condition = first;
+        } else {
+            try params.append(arena, .{ .key = key, .values = values });
+        }
+    }
+    r.filters = filters.items;
+    r.searches = searches.items;
+    r.params = params.items;
+    return r;
+}
+
+fn positive(text: []const u8, comptime name: []const u8, diag: *sql.Diag) Error!u32 {
+    const v = std.fmt.parseInt(u32, text, 10) catch 0;
+    if (v == 0) return fail(diag, .{ name ++ " must be a positive integer, got '", text, "'" });
+    return v;
+}
+
+/// 查询串里的一段：`+` 是空格，`%XX` 是一个字节；没有要解的时候原样返回
+fn decodeComponent(arena: std.mem.Allocator, s: []const u8, diag: *sql.Diag) (Error || std.mem.Allocator.Error)![]const u8 {
+    if (std.mem.findAny(u8, s, "%+") == null) return s;
+    const out = try arena.alloc(u8, s.len);
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) : (n += 1) {
+        switch (s[i]) {
+            '+' => {
+                out[n] = ' ';
+                i += 1;
+            },
+            '%' => {
+                if (i + 3 > s.len) return fail(diag, .{ "bad percent-encoding in '", s, "'" });
+                out[n] = std.fmt.parseInt(u8, s[i + 1 .. i + 3], 16) catch return fail(diag, .{ "bad percent-encoding in '", s, "'" });
+                i += 3;
+            },
+            else => |c| {
+                out[n] = c;
+                i += 1;
+            },
+        }
+    }
+    return out[0..n];
+}
+
+// ───────── 运行期拼条件（table）─────────
+
+/// 白名单里的一个键：名字（结果里的字段名或自己列的键）、编译期降好的表达式、值的类型（请求里的文字按它解析）
+pub const Column = struct { name: []const u8, e: orm.Expr, T: type };
+
+/// 请求拼出来的条件、排序和它们的参数；参数序号从 base 起（前端自己的参数后面）。东西都在 arena 里
+pub const Extra = struct {
+    arena: std.mem.Allocator,
+    diag: *sql.Diag,
+    base: u16,
+    where: std.ArrayList(orm.Expr) = .empty,
+    order: std.ArrayList(orm.Order) = .empty,
+    vals: std.ArrayList(orm.Value) = .empty,
+
+    fn param(x: *Extra, v: orm.Value) !orm.Expr {
+        try x.vals.append(x.arena, v);
+        return .{ .param = x.base + @as(u16, @intCast(x.vals.items.len - 1)) };
+    }
+
+    fn box(x: *Extra, e: orm.Expr) !*const orm.Expr {
+        const p = try x.arena.create(orm.Expr);
+        p.* = e;
+        return p;
+    }
+
+    fn cmp(x: *Extra, op: orm.CmpOp, l: orm.Expr, r: orm.Expr) !orm.Expr {
+        return .{ .cmp = .{ .op = op, .l = try x.box(l), .r = try x.box(r) } };
+    }
+
+    fn isNull(x: *Extra, e: orm.Expr, negated: bool) !orm.Expr {
+        return .{ .is_null = .{ .e = try x.box(e), .negated = negated } };
+    }
+
+    fn not(x: *Extra, e: orm.Expr) !orm.Expr {
+        return .{ .not = try x.box(e) };
+    }
+
+    /// 几个条件的 AND / OR（只有一个时就是它，没有时是 null）
+    fn group(x: *Extra, comptime kind: enum { all, any }, items: []const orm.Expr) !?orm.Expr {
+        if (items.len == 0) return null;
+        if (items.len == 1) return items[0];
+        const owned = try x.arena.dupe(orm.Expr, items);
+        return if (kind == .all) .{ .all = owned } else .{ .any = owned };
+    }
+};
+
+/// 表格请求 → 条件和排序。键只认白名单里的；严格模式下不认识的键报错，否则忽略。
+pub fn build(comptime filterable: []const Column, comptime sortable: []const Column, r: TableRequest, strict: bool, x: *Extra) !void {
+    const can_filter = comptime joinNames(namesOf(filterable));
+    for (r.filters) |f| {
+        const e = try filterIn(filterable, f, x) orelse if (strict) return fail(x.diag, .{ "cannot filter by '", f.key, "' (allowed: ", can_filter, ")" }) else continue;
+        try x.where.append(x.arena, e);
+    }
+    for (r.searches) |s| {
+        const e = try searchFor(filterable, s, x) orelse if (strict) return fail(x.diag, .{ "cannot search by '", s.key, "' (allowed: ", can_filter, ")" }) else continue;
+        try x.where.append(x.arena, e);
+    }
+    if (r.condition) |text| {
+        const tree = std.json.parseFromSliceLeaky(std.json.Value, x.arena, text, .{}) catch return fail(x.diag, .{"condition must be JSON (the value of ConditionBuilder)"});
+        if (try conditionOf(filterable, tree, strict, x)) |e| try x.where.append(x.arena, e);
+    }
+    const can_sort = comptime joinNames(namesOf(sortable));
+    var it = sortItems(r.sort);
+    while (it.next()) |item| {
+        if (!item.dir_ok) return fail(x.diag, .{ "unknown sort direction in '", item.raw, "' (use asc or desc)" });
+        const found = inline for (sortable) |c| {
+            if (std.mem.eql(u8, c.name, item.key)) break c.e;
+        } else null;
+        const e = found orelse if (strict) return fail(x.diag, .{ "cannot sort by '", item.key, "' (allowed: ", can_sort, ")" }) else continue;
+        try x.order.append(x.arena, .{ .e = e, .desc = item.desc });
+    }
+}
+
+fn namesOf(comptime cols: []const Column) []const []const u8 {
+    var out: []const []const u8 = &.{};
+    for (cols) |c| out = out ++ &[_][]const u8{c.name};
+    return out;
+}
+
+/// filter.键：值在其中（一组值的参数，PG 是 `= ANY($n)`，MySQL 展开成 IN）；不在白名单里是 null
+fn filterIn(comptime cols: []const Column, f: TableRequest.Values, x: *Extra) !?orm.Expr {
+    inline for (cols) |c| if (std.mem.eql(u8, c.name, f.key)) {
+        const list = try x.arena.alloc(orm.Value, f.values.len);
+        for (list, f.values) |*v, text| v.* = try parseText(c.T, c.name, text, x.diag);
+        return try x.cmp(.eq_any, c.e, try x.param(.{ .list = list }));
+    };
+    return null;
+}
+
+/// search.键：文字包含（只用在文字列上；% _ 按字面匹配）
+fn searchFor(comptime cols: []const Column, s: TableRequest.Text, x: *Extra) !?orm.Expr {
+    inline for (cols) |c| if (std.mem.eql(u8, c.name, s.key)) {
+        if (comptime !isText(c.T)) return fail(x.diag, .{ "cannot search by '", c.name, "': it is not a text column" });
+        return try x.cmp(.contains, c.e, try x.param(.{ .text = try likeLiteral(x.arena, s.text) }));
+    };
+    return null;
+}
+
+/// 条件树（同组件库 ConditionBuilder 的值）：`{ field, op, value }`，或 `{ all: […] }` / `{ any: […] }` / `{ not: … }`。
+/// 没有条件的部分（两端都空的 between、空的 all）是 null
+fn conditionOf(comptime cols: []const Column, v: std.json.Value, strict: bool, x: *Extra) anyerror!?orm.Expr {
+    if (v != .object) return fail(x.diag, .{"condition: each node must be an object"});
+    const obj = v.object;
+    inline for (.{ "all", "any" }) |kind| if (obj.get(kind)) |items| {
+        if (items != .array) return fail(x.diag, .{ "condition: '", kind, "' must be an array" });
+        var out: std.ArrayList(orm.Expr) = .empty;
+        for (items.array.items) |item| if (try conditionOf(cols, item, strict, x)) |e| try out.append(x.arena, e);
+        return x.group(if (comptime std.mem.eql(u8, kind, "all")) .all else .any, out.items);
+    };
+    if (obj.get("not")) |inner| return if (try conditionOf(cols, inner, strict, x)) |e| try x.not(e) else null;
+    const field = obj.get("field") orelse return fail(x.diag, .{"condition: a node needs field / op, or all / any / not"});
+    const op = obj.get("op") orelse return fail(x.diag, .{"condition: a node needs op"});
+    if (field != .string or op != .string) return fail(x.diag, .{"condition: field and op must be strings"});
+    inline for (cols) |c| if (std.mem.eql(u8, c.name, field.string)) return leafOf(c, op.string, obj.get("value"), x);
+    if (strict) return fail(x.diag, .{ "cannot filter by '", field.string, "' (allowed: ", comptime joinNames(namesOf(cols)), ")" });
+    return null;
+}
+
+const Op = enum { eq, ne, gt, gte, lt, lte, between, in, notIn, contains, notContains, startsWith, endsWith, exists, empty, isNull, notNull };
+
+fn leafOf(comptime c: Column, op_name: []const u8, value: ?std.json.Value, x: *Extra) !?orm.Expr {
+    const op = std.meta.stringToEnum(Op, op_name) orelse return fail(x.diag, .{ "condition: unknown op '", op_name, "' on '", c.name, "'" });
+    const text = comptime isText(c.T);
+    switch (op) {
+        inline .eq, .ne, .gt, .gte, .lt, .lte => |o| {
+            const cmp_op: orm.CmpOp = switch (o) {
+                .gte => .ge,
+                .lte => .le,
+                else => @field(orm.CmpOp, @tagName(o)),
+            };
+            return try x.cmp(cmp_op, c.e, try x.param(try jsonValue(c, value, x)));
+        },
+        .between => {
+            const pair = if (value) |v| (if (v == .array and v.array.items.len == 2) v.array.items else null) else null;
+            const ends = pair orelse return fail(x.diag, .{ "condition: between on '", c.name, "' needs [start, end]" });
+            var out: [2]orm.Expr = undefined;
+            var n: usize = 0;
+            for (ends, [_]orm.CmpOp{ .ge, .le }) |end, cmp_op| if (!blank(end)) {
+                out[n] = try x.cmp(cmp_op, c.e, try x.param(try jsonValue(c, end, x)));
+                n += 1;
+            };
+            return x.group(.all, out[0..n]);
+        },
+        .in, .notIn => {
+            const items = if (value) |v| (if (v == .array) v.array.items else null) else null;
+            const list = items orelse return fail(x.diag, .{ "condition: ", op_name, " on '", c.name, "' needs an array of values" });
+            const vals = try x.arena.alloc(orm.Value, list.len);
+            for (vals, list) |*o, item| o.* = try jsonValue(c, item, x);
+            const e = try x.cmp(.eq_any, c.e, try x.param(.{ .list = vals }));
+            return if (op == .in) e else try x.not(e);
+        },
+        .contains, .notContains, .startsWith, .endsWith => {
+            if (!text) return fail(x.diag, .{ "condition: ", op_name, " needs a text column; '", c.name, "' is not" });
+            const s = if (value) |v| switch (v) {
+                .string => |s| s,
+                .integer, .float, .number_string => try std.json.Stringify.valueAlloc(x.arena, v, .{}),
+                else => null,
+            } else null;
+            const needle = s orelse return fail(x.diag, .{ "condition: '", c.name, "' expects text to search for" });
+            const cmp_op: orm.CmpOp = switch (op) {
+                .startsWith => .starts_with,
+                .endsWith => .ends_with,
+                else => .contains,
+            };
+            const e = try x.cmp(cmp_op, c.e, try x.param(.{ .text = try likeLiteral(x.arena, needle) }));
+            return if (op == .notContains) try x.not(e) else e;
+        },
+        .isNull, .notNull => return try x.isNull(c.e, op == .notNull),
+        // 文字列上空串也算「空」
+        .exists => return if (text) try x.group(.all, &[_]orm.Expr{ try x.isNull(c.e, true), try x.cmp(.ne, c.e, .{ .lit = "''" }) }) else try x.isNull(c.e, true),
+        .empty => return if (text) try x.group(.any, &[_]orm.Expr{ try x.isNull(c.e, false), try x.cmp(.eq, c.e, .{ .lit = "''" }) }) else try x.isNull(c.e, false),
+    }
+}
+
+/// between 的一端没填：null 或空串
+fn blank(v: std.json.Value) bool {
+    return v == .null or (v == .string and v.string.len == 0);
+}
+
+/// JSON 里的值按列的类型读：文字按 parseText，数字、布尔要和列的类型对得上
+fn jsonValue(comptime c: Column, value: ?std.json.Value, x: *Extra) !orm.Value {
+    const U = orm.Unwrap(c.T);
+    const v = value orelse return fail(x.diag, .{ "condition: '", c.name, "' needs a value" });
+    return switch (v) {
+        .string => |s| parseText(c.T, c.name, s, x.diag),
+        .null => .null,
+        .integer => |i| switch (@typeInfo(U)) {
+            .int => .{ .int = i },
+            .float => .{ .float = @floatFromInt(i) },
+            else => fail(x.diag, .{ "condition: '", c.name, "' does not take a number" }),
+        },
+        .float => |f| if (@typeInfo(U) == .float) .{ .float = f } else fail(x.diag, .{ "condition: '", c.name, "' does not take a fractional number" }),
+        .bool => |b| if (U == bool) .{ .boolean = b } else fail(x.diag, .{ "condition: '", c.name, "' does not take true / false" }),
+        else => fail(x.diag, .{ "condition: '", c.name, "' takes a single value" }),
+    };
+}
+
+/// 地址栏里的文字按列的类型读成值：整数、小数、布尔（true / false / 1 / 0）、枚举（成员名）、文字原样
+fn parseText(comptime T: type, key: []const u8, s: []const u8, diag: *sql.Diag) Error!orm.Value {
+    const U = orm.Unwrap(T);
+    switch (@typeInfo(U)) {
+        .int => return .{ .int = std.fmt.parseInt(i64, s, 10) catch return fail(diag, .{ "'", key, "' expects an integer, got '", s, "'" }) },
+        .float => return .{ .float = std.fmt.parseFloat(f64, s) catch return fail(diag, .{ "'", key, "' expects a number, got '", s, "'" }) },
+        .bool => {
+            if (std.mem.eql(u8, s, "true") or std.mem.eql(u8, s, "1")) return .{ .boolean = true };
+            if (std.mem.eql(u8, s, "false") or std.mem.eql(u8, s, "0")) return .{ .boolean = false };
+            return fail(diag, .{ "'", key, "' expects true or false, got '", s, "'" });
+        },
+        .@"enum" => return if (std.meta.stringToEnum(U, s)) |e| .{ .text = @tagName(e) } else fail(diag, .{ "'", key, "' expects one of ", comptime joinNames(@typeInfo(U).@"enum".field_names), ", got '", s, "'" }),
+        else => return if (comptime orm.isString(U)) .{ .text = s } else fail(diag, .{ "cannot filter by '", key, "': its type is not supported" }),
+    }
+}
+
+fn isText(comptime T: type) bool {
+    return orm.isString(orm.Unwrap(T));
+}
+
+/// LIKE 的参数按字面匹配：给 \ % _ 前面加反斜杠（PG 和 MySQL 的 LIKE 默认都以反斜杠转义）
+fn likeLiteral(arena: std.mem.Allocator, s: []const u8) ![]const u8 {
+    if (std.mem.findAny(u8, s, "\\%_") == null) return s;
+    var out: std.ArrayList(u8) = try .initCapacity(arena, s.len + 8);
+    for (s) |ch| {
+        if (ch == '\\' or ch == '%' or ch == '_') try out.append(arena, '\\');
+        try out.append(arena, ch);
+    }
+    return out.items;
+}
+
+// ───────── 测试 ─────────
+
+test "表格请求：分页、排序、表头筛选和关键字、百分号解码、其余参数；条数超过上限报错" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: sql.Diag = .{};
+    const r = try parseTableRequest(arena, "page=2&pageSize=20&sort=-amount,name&total=368&filter.status=draft&filter.status=paid&filter.kind=" ++
+        "&search.supplier=%E5%90%AF%E8%88%AA&keyword=a+b&condition=%7B%22field%22%3A%22amount%22%7D", &diag);
+    try std.testing.expectEqual(2, r.page);
+    try std.testing.expectEqual(20, r.page_size);
+    try std.testing.expectEqualStrings("-amount,name", r.sort);
+    try std.testing.expectEqual(368, r.total.?);
+    try std.testing.expectEqual(1, r.filters.len);
+    try std.testing.expectEqualStrings("status", r.filters[0].key);
+    try std.testing.expectEqualStrings("paid", r.filters[0].values[1]);
+    try std.testing.expectEqualStrings("启航", r.searches[0].text);
+    try std.testing.expectEqualStrings("a b", r.param("keyword").?);
+    try std.testing.expectEqualStrings("{\"field\":\"amount\"}", r.condition.?);
+    try std.testing.expectError(error.InvalidRequest, parseTableRequest(arena, "pageSize=2001", &diag));
+    try std.testing.expectFmt("pageSize must not exceed 2000, got 2001", "{f}", .{diag});
+    try std.testing.expectError(error.InvalidRequest, parseTableRequest(arena, "page=0", &diag));
+    try std.testing.expectError(error.InvalidRequest, parseTableRequest(arena, "q=%zz", &diag));
+}
+
+test "排序参数：减号和 asc / desc 两种写法、重复的键只取第一次、不认识的键报错" {
+    const keys = &[_][]const u8{ "name", "age", "id" };
+    var diag: sql.Diag = .{};
+    try std.testing.expectEqual(null, try packSort(" , ", keys, "", &diag));
+    const code = (try packSort("-age, name asc,age", keys, "", &diag)).?;
+    try std.testing.expectEqual(sql.sortCode(sql.sortCode(0, 0, 1, true), 1, 0, false), @as(u64, @bitCast(code)));
+    try std.testing.expectEqual(sql.sortCode(0, 0, 2, true), @as(u64, @bitCast((try packSort("id DESC", keys, "", &diag)).?)));
+    try std.testing.expectError(error.InvalidRequest, packSort("nope", keys, "name, age, id", &diag));
+    try std.testing.expectFmt("cannot sort by 'nope' (allowed: name, age, id)", "{f}", .{diag});
+    try std.testing.expectError(error.InvalidRequest, packSort("name sideways", keys, "", &diag));
+}

@@ -28,7 +28,7 @@
 const std = @import("std");
 const orm = @import("orm.zig");
 const sql = @import("sql.zig");
-const table = @import("table.zig");
+const dynamic = @import("dynamic.zig");
 
 // ───────── 列和表达式 ─────────
 //
@@ -1098,6 +1098,65 @@ fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
 
 /// 请求不对（sortBy、table）和运行期规划失败的原因
 pub const Diag = sql.Diag;
+/// 列表页的请求（table 用）和它的解析，见 dynamic.zig
+pub const TableRequest = dynamic.TableRequest;
+pub const parseTableRequest = dynamic.parseTableRequest;
+
+/// table 的白名单：`.all` 是结果里所有标量字段（键是字段名，表达式是 select 里的那一项），结构体是自己列的键 → 列或表达式，
+/// void 是都不允许。值的类型用来解析请求里的文字
+fn tableColumns(comptime E: type, comptime R: type, comptime columns: ?[]const orm.Column, comptime S: type) []const dynamic.Column {
+    var out: []const dynamic.Column = &.{};
+    if (S == void) return out;
+    if (S == @EnumLiteral()) {
+        if (columns) |cols| {
+            for (cols) |c| if (std.mem.find(u8, c.as, "__") == null) {
+                out = out ++ &[_]dynamic.Column{.{ .name = c.as, .e = c.e, .T = @FieldType(R, c.as) }};
+            };
+        } else for (@typeInfo(E).@"struct".field_names) |f| {
+            out = out ++ &[_]dynamic.Column{.{ .name = f, .e = orm.col("", "", f), .T = @FieldType(E, f) }};
+        }
+        return out;
+    }
+    for (@typeInfo(S).@"struct".field_names) |k| {
+        const F = @FieldType(S, k);
+        if (!isOperand(F)) @compileError("table: '" ++ k ++ "' must be a column or expression, e.g. .{ ." ++ k ++ " = u.name }");
+        var tmp: orm.Lower = .{};
+        const e = F.operand(&.{}, &tmp);
+        if (tmp.srcs.len > 0) @compileError("table: '" ++ k ++ "' carries a value; allowed keys must be columns or expressions without parameters");
+        out = out ++ &[_]dynamic.Column{.{ .name = k, .e = e, .T = F.ColType }};
+    }
+    return out;
+}
+
+fn concat(arena: std.mem.Allocator, comptime T: type, a: []const T, b: []const T) ![]const T {
+    if (a.len == 0) return b;
+    if (b.len == 0) return a;
+    const out = try arena.alloc(T, a.len + b.len);
+    @memcpy(out[0..a.len], a);
+    @memcpy(out[a.len..], b);
+    return out;
+}
+
+/// 运行期规划的参数值：前端的 + 请求拼出来的 + 规划器要的上下文字段（按名字在运行期找）
+fn runtimeValues(arena: std.mem.Allocator, base: []const orm.Value, extra: []const orm.Value, names: []const []const u8, ctx: anytype, diag: *Diag) ![]const orm.Value {
+    const out = try arena.alloc(orm.Value, base.len + extra.len + names.len);
+    @memcpy(out[0..base.len], base);
+    @memcpy(out[base.len..][0..extra.len], extra);
+    for (names, out[base.len + extra.len ..]) |name, *v| v.* = ctxByName(ctx, name) orelse {
+        diag.* = .{};
+        diag.pieces[0] = "the executor has no context field '";
+        diag.pieces[1] = name;
+        diag.pieces[2] = "'";
+        diag.len = 3;
+        return error.InvalidQuery;
+    };
+    return out;
+}
+
+fn ctxByName(ctx: anytype, name: []const u8) ?orm.Value {
+    inline for (@typeInfo(@TypeOf(ctx)).@"struct".field_names) |f| if (std.mem.eql(u8, f, name)) return orm.toValue(@field(ctx, f));
+    return null;
+}
 
 /// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）
 const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void };
@@ -1252,6 +1311,8 @@ pub fn Query(
 
         /// 结果行是 T：映射里写不同名、表达式、导航、聚合、toList 的字段，同名的列和嵌套对象可以不写
         pub fn select(self: Self, comptime T: type, mapping: anytype) Query(E, T, W, O, @TypeOf(mapping), G, H, J, opts) {
+            // sortBy 已经按当时的候选把键换成了序号，换了结果类型候选就变了
+            if (opts.sort != void) @compileError("call sortBy after select(...): its keys are the fields of the result");
             return self.rebuild(Query(E, T, W, O, @TypeOf(mapping), G, H, J, opts), .{ .m = mapping });
         }
 
@@ -1281,11 +1342,11 @@ pub fn Query(
         /// 按请求里的排序键排（`-amount,name` 或 `amount desc, name asc`），排在 orderBy 前面。
         /// keys：`.all` 是结果里所有标量字段（键就是字段名），或自己列出能排的键 `.{ .name = u.name, .hot = u.posts().count() }`。
         /// 候选在编译期规划好，运行期只挑；不认识的键是 error.InvalidRequest，原因（含能用的键）写进 diag
-        pub fn sortBy(self: Self, text: []const u8, keys: anytype, diag: *sql.Diag) table.Error!Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) })) {
+        pub fn sortBy(self: Self, text: []const u8, keys: anytype, diag: *sql.Diag) dynamic.Error!Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) })) {
             if (@TypeOf(keys) == @EnumLiteral() and keys != .all) @compileError("sortBy keys: .all or a struct of columns, e.g. .{ .name = u.name }");
             const Q = Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) }));
             var out = self.rebuild(Q, .{});
-            out.sort = try table.packSort(text, Q.plan.sort_keys, comptime table.joinNames(Q.plan.sort_keys), diag);
+            out.sort = try dynamic.packSort(text, Q.plan.sort_keys, comptime dynamic.joinNames(Q.plan.sort_keys), diag);
             return out;
         }
 
@@ -1328,6 +1389,51 @@ pub fn Query(
             return (try runRows(exists_plan, self, db, arena)).len > 0;
         }
 
+        /// 列表页的表格请求（`chain.parseTableRequest` 解析的）：表头筛选（filter.键，值在其中）、关键字（search.键，包含）、
+        /// 条件树（condition）、排序（sort，排在 orderBy 前面）、分页；返回一页和总数（请求带了 total 时不再 COUNT）。
+        /// allow：`.{ .filterable = .all, .sortable = .all }`，或自己列 `.{ .name = u.name }`；没写的一项是都不允许。
+        /// 键是结果里的字段名（前端看到的 JSON 字段），请求里的文字按字段的类型解析。`.strict = false` 时忽略不认识的键。
+        /// 条件的形状在运行期才知道，走运行期规划器。请求不对是 error.InvalidRequest，原因写进 diag
+        pub fn table(self: Self, db: anytype, arena: std.mem.Allocator, request: TableRequest, allow: anytype, diag: *Diag) !Page(R) {
+            const A = @TypeOf(allow);
+            const filterable = comptime tableColumns(E, R, plan.spec.columns, if (@hasField(A, "filterable")) @TypeOf(allow.filterable) else void);
+            const sortable = comptime tableColumns(E, R, plan.spec.columns, if (@hasField(A, "sortable")) @TypeOf(allow.sortable) else void);
+            const strict = if (@hasField(A, "strict")) allow.strict else true;
+            const env = comptime envOf(@TypeOf(db));
+            const ctx = ctxOf(db);
+            // 不带请求部分的模板要的上下文字段在编译期检查（和 toList 一样，执行器漏了租户是编译错误）
+            _ = ctxValues(comptime plan.template(env).ctx, void, ctx);
+
+            var q = self;
+            q.lim = request.page_size;
+            q.off = (request.page - 1) * request.page_size;
+            const base = values(plan.srcs, q);
+            var x: dynamic.Extra = .{ .arena = arena, .diag = diag, .base = plan.srcs.len };
+            try dynamic.build(filterable, sortable, request, strict, &x);
+
+            var spec = plan.spec;
+            spec.filters = comptime plan.spec.filters.both(env.filters);
+            spec.params = @intCast(plan.srcs.len + x.vals.items.len);
+            spec.where = try concat(arena, orm.Expr, spec.where, x.where.items);
+            spec.order_by = try concat(arena, orm.Order, x.order.items, spec.order_by);
+            const t = try sql.planSelect(arena, spec, env.d, diag);
+            const st = try sql.render(arena, t, try runtimeValues(arena, &base, x.vals.items, t.ctx, ctx, diag));
+            const rows = try db.query(arena, st.sql, st.params);
+            const items = (try assemble(R, plan, opts.filters, self, rows, db, arena)).items;
+
+            // 总数：同样的条件（count 的参数序号和主查询的前几个一致：都是先降 join 再降 where）
+            const total = request.total orelse blk: {
+                var cs = count_plan.spec;
+                cs.filters = comptime count_plan.spec.filters.both(env.filters);
+                cs.params = spec.params;
+                cs.where = try concat(arena, orm.Expr, cs.where, x.where.items);
+                const ct = try sql.planSelect(arena, cs, env.d, diag);
+                const cst = try sql.render(arena, ct, try runtimeValues(arena, &base, x.vals.items, ct.ctx, ctx, diag));
+                break :blk try orm.fromValue(i64, (try db.query(arena, cst.sql, cst.params))[0][0]);
+            };
+            return .{ .rows = items, .total = total, .page = request.page, .size = request.page_size };
+        }
+
         /// 第 page 页（从 1 起），每页 size 行，同时给出总行数
         pub fn toPage(self: Self, db: anytype, arena: std.mem.Allocator, page: u32, size: u32) !Page(R) {
             const total = try self.count(db, arena);
@@ -1356,8 +1462,12 @@ fn Loaded(comptime Row: type) type {
 }
 
 fn load(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filters, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
+    return assemble(Row, plan, filters, root, try runRows(plan, args, db, arena), db, arena);
+}
+
+/// 结果行 → 结果类型，再按父键跑每个 toList 的第二条查询（主查询是编译期还是运行期规划的都一样：结果列相同）
+fn assemble(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filters, root: anytype, rows: []const []const orm.Value, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
     const columns = comptime plan.template(envOf(@TypeOf(db))).columns;
-    const rows = try runRows(plan, args, db, arena);
     const items = try arena.alloc(Row, rows.len);
     for (rows, items) |row, *item| item.* = try decode(Row, columns, "", plan.includes, row);
     inline for (plan.includes) |inc| {
@@ -2165,6 +2275,57 @@ test "sortBy：候选在编译期规划好，按请求里的键挑，排在静�
     try expectSql(try card.sortBy("company", .all, &diag), "SELECT t0.id AS id, t1.name AS company FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id ORDER BY company LIMIT $1", &.{.{ .int = 10 }});
     try std.testing.expectError(error.InvalidRequest, card.sortBy("name", .all, &diag));
     try std.testing.expectFmt("cannot sort by 'name' (allowed: id, company)", "{f}", .{diag});
+}
+
+test "table：表头筛选、关键字、条件树、排序、分页走运行期规划；白名单以外的键、解析不了的值报错" {
+    const u = refs.user;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: Diag = .{};
+    const req: TableRequest = .{
+        .page = 2,
+        .page_size = 5,
+        .sort = "-age",
+        .filters = &.{.{ .key = "company_id", .values = &.{ "1", "2" } }},
+        .searches = &.{.{ .key = "name", .text = "a_b" }},
+        .condition = "{\"any\":[{\"field\":\"age\",\"op\":\"between\",\"value\":[18,null]},{\"field\":\"age\",\"op\":\"isNull\"}]}",
+    };
+    const q = from(User).where(.{u.name.ne("x")}).orderBy(.{u.id});
+    const allow = .{ .filterable = .all, .sortable = .all };
+    var pg: testing.FakeDb = .{ .responses = &.{ &.{}, &.{&.{.{ .int = 7 }}} } };
+    const page = try q.table(&pg, arena, req, allow, &diag);
+    try std.testing.expectEqual(7, page.total);
+    try std.testing.expectEqual(2, page.page);
+    const conds = " WHERE t0.name <> $1 AND t0.company_id = ANY($2) AND t0.name LIKE '%' || $3 || '%' AND (t0.age >= $4 OR t0.age IS NULL)";
+    try std.testing.expectEqualStrings("SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0" ++ conds ++ " ORDER BY t0.age DESC, t0.id LIMIT $5 OFFSET $6", pg.sqls[0]);
+    try std.testing.expectEqualDeep(&[_]orm.Value{
+        .{ .text = "x" }, .{ .list = &.{ .{ .int = 1 }, .{ .int = 2 } } }, .{ .text = "a\\_b" }, .{ .int = 18 }, .{ .int = 5 }, .{ .int = 5 },
+    }, pg.params[0]);
+    try std.testing.expectEqualStrings("SELECT COUNT(*) AS v FROM t_user t0" ++ conds, pg.sqls[1]);
+    // 同一个请求在 MySQL 上渲染一遍（记进日志给 test-sql 校验）；带了 total 时不再 COUNT
+    var my: testing.Fake(.mysql) = .{ .responses = &.{&.{}} };
+    var known = req;
+    known.total = 7;
+    _ = try q.table(&my, arena, known, allow, &diag);
+    try std.testing.expectEqual(1, my.count);
+
+    // select 的结果：键是字段名，条件用 select 里的那一项（这里是导航的列）
+    const card = from(User).select(struct { id: i64, company: ?[]const u8 }, .{ .company = u.company().name });
+    var pg2: testing.FakeDb = .{ .responses = &.{&.{}} };
+    _ = try card.table(&pg2, arena, .{ .total = 0, .filters = &.{.{ .key = "company", .values = &.{"Acme"} }} }, allow, &diag);
+    try std.testing.expectEqualStrings("SELECT t0.id AS id, t1.name AS company FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id WHERE t1.name = ANY($1) LIMIT $2 OFFSET $3", pg2.sqls[0]);
+
+    // 白名单以外的键、解析不了的值、在数字列上搜关键字；不严格时忽略不认识的键
+    var none: testing.FakeDb = .{ .responses = &.{&.{}} };
+    try std.testing.expectError(error.InvalidRequest, card.table(&none, arena, .{ .filters = &.{.{ .key = "name", .values = &.{"a"} }} }, allow, &diag));
+    try std.testing.expectFmt("cannot filter by 'name' (allowed: id, company)", "{f}", .{diag});
+    try std.testing.expectError(error.InvalidRequest, q.table(&none, arena, .{ .filters = &.{.{ .key = "age", .values = &.{"old"} }} }, allow, &diag));
+    try std.testing.expectFmt("'age' expects an integer, got 'old'", "{f}", .{diag});
+    try std.testing.expectError(error.InvalidRequest, q.table(&none, arena, .{ .searches = &.{.{ .key = "age", .text = "1" }} }, allow, &diag));
+    try std.testing.expectError(error.InvalidRequest, q.table(&none, arena, .{ .sort = "name" }, .{ .filterable = .all }, &diag));
+    try std.testing.expectError(error.InvalidRequest, q.table(&none, arena, .{ .condition = "{\"field\":\"age\",\"op\":\"like\",\"value\":1}" }, allow, &diag));
+    _ = try card.table(&none, arena, .{ .total = 0, .filters = &.{.{ .key = "name", .values = &.{"a"} }} }, .{ .filterable = .all, .strict = false }, &diag);
 }
 
 /// 执行器的上下文：当前租户 7、当前用户 42
