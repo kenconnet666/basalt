@@ -24,7 +24,8 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = refs.comment.post().user().company(). // complete: city, users
 
     // 一对多导航
-    _ = u.posts(). // complete: it, where, orderBy, any, none, count, toList
+    _ = u.posts(). // complete: it, where, orderBy, any, none, count, toList, limit, first
+    _ = u.posts().orderBy(.{p.score.desc()}).limit(3). // complete: toList, where, orderBy
     _ = u.posts().where(.{p.score.gt(1)}). // complete: it, orderBy, any, none, count, toList
     _ = u.posts().orderBy(.{p.score.desc()}). // complete: toList, any, count
 

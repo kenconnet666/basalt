@@ -551,7 +551,7 @@ pub fn OrderItem(comptime L: type, comptime is_desc: bool) type {
 /// 一对多导航。`it` 是子表的元素（easy-query-ts 里 lambda 的参数，类型是生成的引用），where / orderBy 记在导航上，
 /// 再接 any / none / count（相关子查询）或 toList（select 里的对象树，第二条查询）。
 pub fn ManyOf(comptime Owner: type, comptime Target: type, comptime scope: []const u8, comptime p: []const u8, comptime name: []const u8, comptime It: type) type {
-    return ManyQ(Owner, Target, scope, p, name, It, Empty, Empty);
+    return ManyQ(Owner, Target, scope, p, name, It, Empty, Empty, void);
 }
 
 /// 一对多子查询的作用域名：从根开始的一对多路径
@@ -568,14 +568,18 @@ pub fn ManyQ(
     comptime It: type,
     comptime W: type,
     comptime O: type,
+    /// 每个父项最多取几条（limit / first）：void 是不限，u32 是限了（条数是运行期的值 lim）
+    comptime L: type,
 ) type {
     return struct {
         it: It = .{},
         w: W,
         o: O,
+        lim: L,
 
         const Self = @This();
-        pub const empty: Self = .{ .w = .{}, .o = .{} };
+        pub const empty: Self = .{ .w = .{}, .o = .{}, .lim = if (L == void) {} else 0 };
+        pub const Limit = L;
         pub const Element = Target;
         pub const relation: orm.Relation = orm.relationOf(orm.EntityAt(Owner, ""), name).?;
         pub const meta: *const orm.Rel = orm.relMeta(Owner, name);
@@ -585,12 +589,23 @@ pub fn ManyQ(
         pub const Where = W;
         pub const Order = O;
 
-        pub fn where(self: Self, conds: anytype) ManyQ(Owner, Target, scope, p, name, It, struct { W, @TypeOf(conds) }, O) {
-            return .{ .w = .{ self.w, conds }, .o = self.o };
+        pub fn where(self: Self, conds: anytype) ManyQ(Owner, Target, scope, p, name, It, struct { W, @TypeOf(conds) }, O, L) {
+            return .{ .w = .{ self.w, conds }, .o = self.o, .lim = self.lim };
         }
 
-        pub fn orderBy(self: Self, items: anytype) ManyQ(Owner, Target, scope, p, name, It, W, @TypeOf(items)) {
-            return .{ .w = self.w, .o = items };
+        pub fn orderBy(self: Self, items: anytype) ManyQ(Owner, Target, scope, p, name, It, W, @TypeOf(items), L) {
+            return .{ .w = self.w, .o = items, .lim = self.lim };
+        }
+
+        /// 每个父项最多取 n 条（按 orderBy 的顺序），接 toList：`u.posts().orderBy(.{p.score.desc()}).limit(3).toList(.{})`。
+        /// 第二条查询里用 ROW_NUMBER() OVER (PARTITION BY 关联列)，不是每个父项一条查询
+        pub fn limit(self: Self, n: u32) ManyQ(Owner, Target, scope, p, name, It, W, O, u32) {
+            return .{ .w = self.w, .o = self.o, .lim = n };
+        }
+
+        /// 每个父项的第一条（按 orderBy），结果里的字段声明成 `?SomeView`（没有子项时是 null）
+        pub fn first(self: Self, shape: anytype) Include(ManyQ(Owner, Target, scope, p, name, It, W, O, u32), @TypeOf(shape), true) {
+            return .{ .m = .{ .w = self.w, .o = self.o, .lim = 1 }, .shape = shape };
         }
 
         pub fn any(self: Self, conds: anytype) Exists(Self, @TypeOf(conds), false) {
@@ -619,12 +634,13 @@ pub fn ManyQ(
             return .{ .s = .{ .m = self, .c = c } };
         }
 
-        pub fn toList(self: Self, shape: anytype) Include(Self, @TypeOf(shape)) {
+        pub fn toList(self: Self, shape: anytype) Include(Self, @TypeOf(shape), false) {
             return .{ .m = self, .shape = shape };
         }
 
         /// 相关子查询：本导航上 where 的条件（src 是这个导航的值在 args 里的路径）
         pub fn sub(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Sub {
+            if (L != void) @compileError("limit(n) on '" ++ name ++ "' only applies to toList / first, not to any / none / count / aggregates");
             return .{ .scope = inner, .outer_scope = scope, .outer_path = p, .relation = name, .cond = lowerAll(W, deeper(src, &.{"w"}), lw) };
         }
     };
@@ -673,12 +689,14 @@ fn SubAggSrc(comptime M: type, comptime op: orm.AggOp, comptime C: type) type {
 }
 
 /// select 里的 `u.posts.toList(形状)`：第二条查询按父键取回子项，拼成对象树。
-pub fn Include(comptime M: type, comptime S: type) type {
+/// single：`first(形状)`，字段是一个可空的对象而不是切片。
+pub fn Include(comptime M: type, comptime S: type, comptime single: bool) type {
     return struct {
         m: M,
         shape: S,
         pub const Nav = M;
         pub const Shape = S;
+        pub const one = single;
     };
 }
 
@@ -759,7 +777,8 @@ fn lowerOrder(comptime T: type, comptime src: []const []const u8, comptime lw: *
     return out;
 }
 
-const IncludeInfo = struct { field: []const u8, Inc: type, Child: type, src: []const []const u8, key_as: []const u8 };
+/// one：字段是 `?Child`（first），否则是 `[]const Child`
+const IncludeInfo = struct { field: []const u8, Inc: type, Child: type, src: []const []const u8, key_as: []const u8, one: bool = false };
 const Shape = struct { columns: []const orm.Column, includes: []const IncludeInfo };
 
 /// `select(T, 映射)`：结果行是调用方声明的类型 T（具名的 DTO，或就地写的 `struct {…}`），ZLS 看得见、能补全。
@@ -797,13 +816,19 @@ fn lowerDto(
         const rel = orm.relationOf(Owner, name);
         const nested = @typeInfo(Obj) == .@"struct" and rel != null and rel.?.kind == .one and (F == void or !isOperand(F));
         if (F != void and @typeInfo(F) == .@"struct" and @hasDecl(F, "Shape")) {
-            if (prefix.len > 0) @compileError(what ++ ": toList(...) inside a nested object is not supported");
+            if (prefix.len > 0) @compileError(what ++ ": toList(...) / first(...) inside a nested object is not supported");
             const p = @typeInfo(FT);
-            if (p != .pointer or p.pointer.size != .slice) @compileError(what ++ " gets a toList(...); declare it as []const SomeView");
+            const Child = if (F.one) blk: {
+                if (p != .optional or @typeInfo(p.optional.child) != .@"struct") @compileError(what ++ " gets a first(...); declare it as ?SomeView (null when there is no child)");
+                break :blk p.optional.child;
+            } else blk: {
+                if (p != .pointer or p.pointer.size != .slice) @compileError(what ++ " gets a toList(...); declare it as []const SomeView");
+                break :blk p.pointer.child;
+            };
             const Nav = F.Nav;
             const key_as = "__k_" ++ name;
             cols = cols ++ &[_]orm.Column{.{ .e = orm.col(Nav.outer_scope, Nav.outer_path, Nav.relation.from), .as = key_as }};
-            incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = p.pointer.child, .src = s, .key_as = key_as }};
+            incs = incs ++ &[_]IncludeInfo{.{ .field = name, .Inc = F, .Child = Child, .src = s, .key_as = key_as, .one = F.one }};
         } else if (nested) {
             // 嵌套对象：沿多对一走一步，字段按同样的规则取（映射里可以给一个子映射）
             const fk_nullable = @typeInfo(@FieldType(Owner, rel.?.from)) == .optional;
@@ -929,14 +954,23 @@ fn childPlan(comptime inc: IncludeInfo, comptime filters: orm.Filters) Plan {
     const key = if (m2m) orm.col(M.inner, orm.through_path, M.relation.through_from) else orm.col(M.inner, "", M.relation.to);
     const where = &[_]orm.Expr{orm.cmp(.eq_any, key, lw.param(&.{"__keys"}))} ++ lowerAll(M.Where, deeper(inc.src, &.{ "m", "w" }), &lw);
     const order = lowerOrder(M.Order, deeper(inc.src, &.{ "m", "o" }), &lw);
+    var columns: []const orm.Column = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }};
+    // 每个父项前 n 条：按父键分组、按导航的 orderBy 编号，规划器外面包一层只留编号 <= n 的
+    var per_parent: ?orm.Expr = null;
+    if (M.Limit != void) {
+        const rn: orm.Expr = .{ .window = .{ .e = orm.box(orm.Expr, .{ .func = .{ .name = "ROW_NUMBER", .args = &.{} } }), .partition = &.{key}, .order = order } };
+        columns = columns ++ &[_]orm.Column{.{ .e = rn, .as = "__rn" }};
+        per_parent = lw.param(deeper(inc.src, &.{ "m", "lim" }));
+    }
     return .{ .spec = .{
         .table = orm.tableOf(M.Element),
         .root_scope = M.inner,
         .via = if (m2m) M.meta else null,
-        .columns = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }},
+        .columns = columns,
         .where = where,
         .order_by = order,
         .filters = filters,
+        .per_parent_limit = per_parent,
     }, .srcs = lw.srcs, .includes = shape.includes };
 }
 
@@ -1479,9 +1513,16 @@ fn assemble(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filte
         const loaded = try load(Child, child, filters, root, withKeys(root, keys.items), db, arena);
         const parent_at = comptime indexOf(child.template(envOf(@TypeOf(db))).columns, "__parent");
         for (rows, items) |row, *item| {
-            var list: std.ArrayList(Child) = .empty;
-            for (loaded.rows, loaded.items) |cr, c| if (std.meta.eql(cr[parent_at], row[key_at])) try list.append(arena, c);
-            @field(item, inc.field) = list.items;
+            if (inc.one) {
+                // first：第二条查询已经每个父项只留一条
+                @field(item, inc.field) = for (loaded.rows, loaded.items) |cr, c| {
+                    if (std.meta.eql(cr[parent_at], row[key_at])) break c;
+                } else null;
+            } else {
+                var list: std.ArrayList(Child) = .empty;
+                for (loaded.rows, loaded.items) |cr, c| if (std.meta.eql(cr[parent_at], row[key_at])) try list.append(arena, c);
+                @field(item, inc.field) = list.items;
+            }
         }
     }
     return .{ .items = items, .rows = rows };
@@ -1504,7 +1545,7 @@ fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefi
     inline for (info.field_names, info.field_types) |name, FT| {
         const Obj = if (@typeInfo(FT) == .optional) @typeInfo(FT).optional.child else FT;
         if (comptime isIncluded(incs, name)) {
-            @field(out, name) = &.{};
+            @field(out, name) = if (comptime @typeInfo(FT) == .optional) null else &.{};
         } else if (comptime @typeInfo(Obj) == .@"struct") {
             const child_prefix = prefix ++ name ++ "__";
             if (@typeInfo(FT) == .optional) {
@@ -2326,6 +2367,41 @@ test "table：表头筛选、关键字、条件树、排序、分页走运行期
     try std.testing.expectError(error.InvalidRequest, q.table(&none, arena, .{ .sort = "name" }, .{ .filterable = .all }, &diag));
     try std.testing.expectError(error.InvalidRequest, q.table(&none, arena, .{ .condition = "{\"field\":\"age\",\"op\":\"like\",\"value\":1}" }, allow, &diag));
     _ = try card.table(&none, arena, .{ .total = 0, .filters = &.{.{ .key = "name", .values = &.{"a"} }} }, .{ .filterable = .all, .strict = false }, &diag);
+}
+
+test "每个父项前 n 条 / 第一条：第二条查询里 ROW_NUMBER() OVER (PARTITION BY 关联列)，外面按编号过滤" {
+    const u = refs.user;
+    const p = u.posts().it;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Title = struct { title: []const u8 };
+    const Card = struct { id: i64, top: []const Title, best: ?Title };
+    var db: testing.FakeDb = .{ .responses = &.{
+        // 主查询：id、两个 toList 的父键
+        &.{ &.{ .{ .int = 1 }, .{ .int = 1 }, .{ .int = 1 } }, &.{ .{ .int = 2 }, .{ .int = 2 }, .{ .int = 2 } } },
+        // 第二条查询：title、__parent、__rn
+        &.{ &.{ .{ .text = "a" }, .{ .int = 1 }, .{ .int = 1 } }, &.{ .{ .text = "b" }, .{ .int = 1 }, .{ .int = 2 } } },
+        &.{&.{ .{ .text = "a" }, .{ .int = 1 }, .{ .int = 1 } }},
+    } };
+    const cards = try from(User).select(Card, .{
+        .top = u.posts().orderBy(.{p.score.desc()}).limit(2).toList(.{}),
+        .best = u.posts().orderBy(.{p.score.desc()}).first(.{}),
+    }).toList(&db, arena);
+    try std.testing.expectEqualStrings("SELECT * FROM (SELECT t0.title AS title, t0.user_id AS __parent," ++
+        " ROW_NUMBER() OVER (PARTITION BY t0.user_id ORDER BY t0.score DESC) AS __rn FROM t_post t0 WHERE t0.user_id = ANY($1)) t_rn WHERE t_rn.__rn <= $2 ORDER BY t_rn.__rn", db.sqls[1]);
+    try std.testing.expectEqualDeep(&[_]orm.Value{ .{ .list = &.{ .{ .int = 1 }, .{ .int = 2 } } }, .{ .int = 2 } }, db.params[1]);
+    try std.testing.expectEqual(@as(i64, 1), db.params[2][1].int);
+    try std.testing.expectEqual(2, cards[0].top.len);
+    try std.testing.expectEqualStrings("a", cards[0].best.?.title);
+    try std.testing.expectEqual(0, cards[1].top.len);
+    try std.testing.expectEqual(null, cards[1].best);
+    // MySQL 的写法也渲染一遍记进日志（test-sql 拿去 PREPARE）
+    var my: testing.Fake(.mysql) = .{ .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 }, .{ .int = 1 } }}, &.{}, &.{} } };
+    _ = try from(User).select(Card, .{
+        .top = u.posts().orderBy(.{p.score.desc()}).limit(2).toList(.{}),
+        .best = u.posts().orderBy(.{p.score.desc()}).first(.{}),
+    }).toList(&my, arena);
 }
 
 /// 执行器的上下文：当前租户 7、当前用户 42

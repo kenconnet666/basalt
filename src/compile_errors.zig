@@ -285,6 +285,14 @@ test {
     }.h }});
 }
 
+// case: 导航上的 limit 接了 any（limit 只对 toList / first 有意义）
+// error: limit(n) on 'posts' only applies to toList / first, not to any / none / count / aggregates
+test { sink(chain.from(s.User).where(.{u.posts().limit(2).any(.{})})); }
+
+// case: first(...) 的字段声明成了切片
+// error: gets a first(...); declare it as ?SomeView (null when there is no child)
+test { sink(chain.from(s.User).select(struct { best: []const struct { title: []const u8 } }, .{ .best = u.posts().first(.{}) })); }
+
 // case: 乐观锁的版本列是可空的
 // error: optimistic_lock: 'v' must be a non-null integer column
 test {

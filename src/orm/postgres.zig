@@ -738,6 +738,49 @@ test "实库：sortBy、table（表头筛选、关键字按字面匹配、条件
     try std.testing.expectEqual(2, folders.rows.len);
 }
 
+test "实库：每个父项前 n 条 / 第一条（一对多和多对多）" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+    const u = refs.user;
+    const p = u.posts().it;
+    const r = u.roles().it;
+
+    var ids: [3]i64 = undefined;
+    for (&ids, [_][]const u8{ "ann", "bob", "cat" }) |*id, name| id.* = try chain.insert(S.User).values(.{ .name = name, .age = null, .company_id = null, .created_at = @as(i64, 0) }).returnId(&db, arena);
+    // ann 4 篇、bob 1 篇、cat 没有
+    for ([_]struct { usize, []const u8, i32 }{ .{ 0, "a1", 1 }, .{ 0, "a9", 9 }, .{ 0, "a5", 5 }, .{ 0, "a7", 7 }, .{ 1, "b3", 3 } }) |x| {
+        _ = try chain.insert(S.Post).values(.{ .user_id = ids[x[0]], .title = x[1], .score = x[2] }).execute(&db, arena);
+    }
+    const dev = try chain.insert(S.Role).values(.{ .name = "dev" }).returnId(&db, arena);
+    const admin = try chain.insert(S.Role).values(.{ .name = "admin" }).returnId(&db, arena);
+    for ([_][2]i64{ .{ ids[0], dev }, .{ ids[0], admin }, .{ ids[1], dev } }) |ur| _ = try chain.insert(S.UserRole).values(.{ .user_id = ur[0], .role_id = ur[1] }).execute(&db, arena);
+
+    const Title = struct { title: []const u8, score: i32 };
+    const Name = struct { name: []const u8 };
+    const Card = struct { name: []const u8, top: []const Title, best: ?Title, first_role: ?Name };
+    const cards = try chain.from(S.User).orderBy(.{u.id}).select(Card, .{
+        .top = u.posts().orderBy(.{p.score.desc()}).limit(2).toList(.{}),
+        .best = u.posts().orderBy(.{p.score.desc()}).first(.{}),
+        .first_role = u.roles().orderBy(.{r.name}).first(.{}),
+    }).toList(&db, arena);
+    try std.testing.expectEqual(3, cards.len);
+    try std.testing.expectEqual(2, cards[0].top.len);
+    try std.testing.expectEqualStrings("a9", cards[0].top[0].title);
+    try std.testing.expectEqualStrings("a7", cards[0].top[1].title);
+    try std.testing.expectEqualStrings("a9", cards[0].best.?.title);
+    try std.testing.expectEqualStrings("admin", cards[0].first_role.?.name);
+    try std.testing.expectEqual(1, cards[1].top.len);
+    try std.testing.expectEqualStrings("dev", cards[1].first_role.?.name);
+    try std.testing.expectEqual(0, cards[2].top.len);
+    try std.testing.expectEqual(null, cards[2].best);
+    try std.testing.expectEqual(null, cards[2].first_role);
+}
+
 test "PG 的错误按 SQLSTATE 分成具名错误，其余是 error.PG" {
     try std.testing.expectEqual(error.UniqueViolation, classify("23505"));
     try std.testing.expectEqual(error.DeadlockDetected, classify("40P01"));

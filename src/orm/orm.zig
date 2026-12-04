@@ -495,6 +495,9 @@ pub const SelectSpec = struct {
     filters: Filters = .{},
     /// FOR UPDATE（锁根表查到的行）
     lock: bool = false,
+    /// 每个父项前 n 条（导航上的 limit / first）：columns 里有一列 `__rn`（ROW_NUMBER() OVER (PARTITION BY 父键 …)），
+    /// 规划器在外面包一层 `SELECT * FROM (…) t_rn WHERE t_rn.__rn <= n ORDER BY t_rn.__rn`，里面不写 ORDER BY
+    per_parent_limit: ?Expr = null,
     /// 动态排序的候选（sortBy）：选了哪些、倒不倒序在参数值的第 sort_param 个里（sql.sortCode 打包的整数，null 是没选），
     /// 排在 order_by 前面
     sorts: []const Expr = &.{},

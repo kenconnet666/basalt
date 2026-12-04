@@ -963,6 +963,11 @@ const Planner = struct {
     fn finishSelect(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!Template {
         const gpa = p.gpa;
         var parts: List(Template.Part) = .{};
+        if (spec.per_parent_limit != null) {
+            const s = p.mark();
+            try p.text("SELECT * FROM (");
+            try parts.append(gpa, p.part(s));
+        }
         try parts.append(gpa, .{ .start = out.cols.start, .end = out.cols.end });
         var start = p.mark();
         try p.text(" FROM ");
@@ -1048,6 +1053,15 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
     for (spec.having, 0..) |h, i| {
         try p.text(if (i == 0) " HAVING " else " AND ");
         try p.andItem(h);
+    }
+    // 每个父项前 n 条：顺序在 __rn 的窗口里，里面不写 ORDER BY；外面包一层按编号过滤、排序
+    if (spec.per_parent_limit) |n| {
+        if (spec.sorts.len > 0 or spec.limit != null or spec.offset != null) return p.fail(.{"a per-parent limit cannot be combined with sortBy / limit / offset"});
+        try p.text(") t_rn WHERE t_rn.__rn <= ");
+        try p.expr(n);
+        try p.text(" ORDER BY t_rn.__rn");
+        try out.tail.append(gpa, p.part(tail_start));
+        return;
     }
     // 动态排序：候选各写成一个 choice 部分，渲染时按选中的键写；静态的 orderBy 排在它后面
     if (spec.sorts.len > 0) {
