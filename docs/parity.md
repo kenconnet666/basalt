@@ -28,12 +28,12 @@
 | 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
 | 连接、集合、子查询 | 1 | 5 | 0 | 0 |
 | 写入 | 8 | 7 | 0 | 0 |
-| 拦截器与全局行为 | 6 | 3 | 0 | 0 |
+| 拦截器与全局行为 | 8 | 1 | 0 | 0 |
 | 事务与运行时 | 3 | 5 | 0 | 1 |
 | 方言与驱动 | 3 | 3 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（137 项） | 71 | 59 | 0 | 7 |
+| 合计（137 项） | 73 | 57 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -191,10 +191,10 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 单条查询关掉 | `noInterceptor('softDelete')` | `.without(.soft_delete)` | ✅ | |
 | 租户 | `tenant('tenantId', () => id)` | `pub const tenant = .tenant_id;`，值来自执行器的上下文 `db.with(.{ .tenant_id = t })` | ✅ | 读、改、删都加（根表、JOIN 的 ON、子查询、第二条查询、多对多的中间表），insert 时从上下文填。执行器没带 `tenant_id` 时编译报错；自己写租户列也是编译错误（`.without(.tenant)` 以后可以） |
 | 更新时间等自动补值 | `touch('updatedAt')` | `pub const on_update`、`on_insert`（见第 2 节） | ✅ | |
-| 自定义过滤 | `filter(ref, entity, { kind })` | 实体上 `pub fn dataScope(n: refs.NoteSelf) …` 返回条件，值用 `chain.ctxValue(.user_id)` | 📐 | 方案见 [dsl.md](dsl.md) 第 10 节，等用户定 |
+| 自定义过滤 | `filter(ref, entity, { kind })` | 实体上 `pub const data_scope = .{ refs.doc_self.owner_id.eq(chain.ctxValue(.user_id)) }`（或按 select / update / delete 分开） | ✅ | 见 [dsl.md](dsl.md) 第 10 节：和租户加在同样的地方；`without(.data_scope)` 关掉；只能用这张表自己的列 |
 | 按名字开关 | `noInterceptor(name)` / `useInterceptor` | 语句上 `.without(.tenant)`，整个执行器 `db.without(.tenant)`（枚举字面量，ZLS 能补全） | ✅ | 查询、insert、update、delete 都有 |
 | 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()`（就是 `.without(.soft_delete)`）才是物理删除 | ✅ | 更新、删除的 WHERE 也加过滤，不算作「有条件」（只剩过滤条件仍是 `error.UnconditionalWrite`） |
-| 写入后的审计事件 | `afterWrite` | 上下文类型上的 `pub fn onWrite(ctx, db, ev: chain.WriteEvent) !void` | 📐 | 方案见 [dsl.md](dsl.md) 第 10 节，等用户定 |
+| 写入后的审计事件 | `afterWrite` | 上下文类型上的 `pub fn onWrite(ctx, db, ev: chain.WriteEvent) !void` | ✅ | 每次写入成功后调用，同一个事务里用不带上下文的执行器写审计表；事件带种类、表、SQL 和参数、行数、主键；钩子报错写入就失败。按类型的事件、改之前的值未做 |
 | 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 📐 | |
 
 ## 11. 事务与运行时（都要等驱动）
@@ -280,11 +280,11 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 44 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 8 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
-| 补全 | `src/completion.zig`，`zig build test-completion` | 72 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 52 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
-| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 74 句、MySQL 63 句，各 11 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
-| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户；每个父项前 n 条 / 第一条（一对多和多对多）；递归取下级 / 上级、perGroup 和分组查询的 toPage；示例应用经真的 HTTP 的增删改查） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
+| 单元测试 | 各文件末尾，`zig build test` | 46 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 9 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 补全 | `src/completion.zig`，`zig build test-completion` | 75 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 54 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 80 句、MySQL 68 句，各 13 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户；每个父项前 n 条 / 第一条（一对多和多对多）；递归取下级 / 上级、perGroup 和分组查询的 toPage；数据权限、审计钩子在事务里提交 / 回滚；示例应用经真的 HTTP 的增删改查） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -301,4 +301,4 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. 还是 📐 的写法按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）、自定义过滤（数据权限）、写入后的审计事件（这两项方案见 dsl.md 第 10 节，等用户定；每父项的 limit / first 已做）。
+1. 还是 📐 的写法按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）（数据权限、审计事件已做，dsl.md 第 10 节；每父项的 limit / first 已做）。

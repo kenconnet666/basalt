@@ -1127,6 +1127,25 @@ fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
 
 /// 请求不对（sortBy、table）和运行期规划失败的原因
 pub const Diag = sql.Diag;
+
+/// 实体的 data_scope 用：「这张表本身」的作用域（refgen 生成 `refs.note_self: Note(chain.self_scope, "", false)`）
+pub const self_scope = orm.self_scope;
+
+/// 执行器上下文的字段当作值：`n.created_by.eq(chain.ctxValue(.user_id))`。值在渲染时从 `db.with(ctx)` 的 ctx 取，
+/// 上下文里没有这个字段是编译错误。实体的 data_scope 和普通的查询里都能用
+pub fn ctxValue(comptime field: @EnumLiteral()) CtxValue(@tagName(field)) {
+    return .{};
+}
+
+pub fn CtxValue(comptime name: []const u8) type {
+    return struct {
+        pub const ColType = orm.CtxAny;
+        pub const what = "ctx." ++ name;
+        pub fn operand(comptime _: []const []const u8, comptime _: *orm.Lower) orm.Expr {
+            return .{ .ctx = name };
+        }
+    };
+}
 /// 列表页的请求（table 用）和它的解析，见 dynamic.zig
 pub const TableRequest = dynamic.TableRequest;
 pub const parseTableRequest = dynamic.parseTableRequest;
@@ -1567,12 +1586,78 @@ fn runRows(comptime plan: anytype, args: anytype, db: anytype, arena: std.mem.Al
     return db.query(arena, st.sql, st.params);
 }
 
-/// 按执行器渲染并执行，取回影响的行数；带版本条件的写入改到 0 行是 error.VersionConflict
-fn runExec(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.Allocator) !u64 {
+/// 按执行器渲染并执行，取回影响的行数；带版本条件的写入改到 0 行是 error.VersionConflict。
+/// key：按主键的写入给审计事件的主键值
+fn runExec(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.Allocator, key: []const orm.Value) !u64 {
     const st = try renderTo(plan, db, args, arena);
     const n = try db.exec(arena, st.sql, st.params);
     if (plan.versioned and n == 0) return error.VersionConflict;
+    try afterWrite(plan, db, arena, st, n, key);
     return n;
+}
+
+/// 带 RETURNING 的插入：取回返回的行，审计事件的主键是每行的第一列（id）
+fn runWriteRows(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+    const st = try renderTo(plan, db, args, arena);
+    const rows = try db.query(arena, st.sql, st.params);
+    if (@hasDecl(CtxOf(@TypeOf(db)), "onWrite")) {
+        const key = try arena.alloc(orm.Value, if (plan.spec.returning.len > 0) rows.len else 0);
+        for (key, rows) |*k, row| k.* = row[0];
+        try afterWrite(plan, db, arena, st, rows.len, key);
+    }
+    return rows;
+}
+
+/// 写入后的审计事件（用户 2026-12-03 定）：执行器上下文的类型上声明
+/// `pub fn onWrite(ctx: Ctx, db: anytype, ev: chain.WriteEvent) !void`，每次写入成功后调用。
+/// db 是同一个执行器（在事务里就是同一个事务）去掉上下文以后的那个：用它写审计表不会再触发钩子（也没有租户等上下文）。
+/// 钩子返回错误时这次写入就失败（在事务里会回滚）。
+pub const WriteEvent = struct {
+    kind: Kind,
+    /// 表名和实体的类型名
+    table: []const u8,
+    entity: []const u8,
+    sql: []const u8,
+    params: []const orm.Value,
+    /// 影响的行数
+    affected: u64,
+    /// 按主键的写入（`entity(row)`）是主键的值；返回 id 的插入是新行的 id；其余是空的
+    key: []const orm.Value = &.{},
+    /// 这次写入用的 arena（事件里的字符串在它里面，钩子里的写入也用它）
+    arena: std.mem.Allocator,
+
+    pub const Kind = enum { insert, update, delete, soft_delete };
+};
+
+fn afterWrite(comptime plan: WritePlan, db: anytype, arena: std.mem.Allocator, st: sql.Statement, affected: u64, key: []const orm.Value) !void {
+    const C = CtxOf(@TypeOf(db));
+    if (comptime !@hasDecl(C, "onWrite")) return;
+    const soft = comptime plan.spec.table.soft_delete != null and plan.spec.filters.both(envOf(@TypeOf(db)).filters).soft_delete;
+    try C.onWrite(ctxOf(db), innerOf(db), .{
+        .kind = switch (plan.spec.kind) {
+            .insert => .insert,
+            .update => .update,
+            .delete => if (soft) .soft_delete else .delete,
+        },
+        .table = plan.spec.table.name,
+        .entity = plan.spec.table.entity,
+        .sql = st.sql,
+        .params = st.params,
+        .affected = affected,
+        // 主键值可能在调用方的栈上：复制进 arena，和事件里的其它东西一样活到 arena 释放
+        .key = try arena.dupe(orm.Value, key),
+        .arena = arena,
+    });
+}
+
+/// 带上下文的执行器里面的那个（没有上下文和钩子）
+fn InnerOf(comptime Db: type) type {
+    const I = @FieldType(Base(Db), "inner");
+    return if (@typeInfo(I) == .pointer) I else *I;
+}
+
+fn innerOf(db: anytype) InnerOf(@TypeOf(db)) {
+    return if (comptime @typeInfo(@FieldType(Base(@TypeOf(db)), "inner")) == .pointer) db.inner else &db.inner;
 }
 
 fn Loaded(comptime Row: type) type {
@@ -1719,7 +1804,10 @@ pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }, com
 
         /// 返回改到 / 删掉的行数（0 是这个主键的行已经不在了；有乐观锁时是 error.VersionConflict）
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
-            return runExec(plan, self, db, arena);
+            const pk = comptime keyOf(E);
+            var key: [pk.len]orm.Value = undefined;
+            inline for (pk, 0..) |f, i| key[i] = orm.toValue(@field(self.row, f));
+            return runExec(plan, self, db, arena, &key);
         }
     };
 }
@@ -1836,14 +1924,14 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
         /// 插入，返回插入的行数（upsert 的 ignore 撞上冲突时是 0；多行但切片是空的时不发语句，是 0）
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
             if (batch and self.v.len == 0) return 0;
-            return runExec(plain, self, db, arena);
+            return runExec(plain, self, db, arena, &.{});
         }
 
         /// 插入一行，返回新行的 id（PG 用 RETURNING）。没有插入（upsert 的 ignore 撞上冲突）是 error.NotInserted
         pub fn returnId(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
             if (batch) @compileError("returnId inserts one row; use returnIds for a slice of rows");
             requireReturning(E, @TypeOf(db), "returnId");
-            const rows = try runRows(plan, self, db, arena);
+            const rows = try runWriteRows(plan, self, db, arena);
             if (rows.len == 0) return error.NotInserted;
             return orm.fromValue(i64, rows[0][0]);
         }
@@ -1853,7 +1941,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
             if (!batch) @compileError("returnIds inserts a slice of rows; use returnId for one row");
             requireReturning(E, @TypeOf(db), "returnIds");
             if (self.v.len == 0) return &.{};
-            const rows = try runRows(plan, self, db, arena);
+            const rows = try runWriteRows(plan, self, db, arena);
             const ids = try arena.alloc(i64, rows.len);
             for (ids, rows) |*id, row| id.* = try orm.fromValue(i64, row[0]);
             return ids;
@@ -1863,7 +1951,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: 
         pub fn returnEntity(self: Self, db: anytype, arena: std.mem.Allocator) !E {
             if (batch) @compileError("returnEntity inserts one row");
             if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("returnEntity is only supported on PostgreSQL");
-            const rows = try runRows(whole, self, db, arena);
+            const rows = try runWriteRows(whole, self, db, arena);
             if (rows.len == 0) return error.NotInserted;
             return decode(E, comptime whole.template(envOf(@TypeOf(db))).columns, "", &.{}, rows[0]);
         }
@@ -1983,7 +2071,7 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type, comptime F: 
 
         /// 更新，返回改到的行数；条件全被跳过时是 error.UnconditionalWrite，不发语句
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
-            return runExec(plan, self, db, arena);
+            return runExec(plan, self, db, arena, &.{});
         }
     };
 }
@@ -2029,7 +2117,7 @@ pub fn Delete(comptime E: type, comptime W: type, comptime F: orm.Filters) type 
 
         /// 删除，返回删掉的行数；条件全被跳过时是 error.UnconditionalWrite，不发语句
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
-            return runExec(plan, self, db, arena);
+            return runExec(plan, self, db, arena, &.{});
         }
     };
 }
@@ -2523,6 +2611,70 @@ test "descendantsOf / ancestorsOf：WITH RECURSIVE 取下级 / 上级，根表�
         "WITH RECURSIVE t_tree (node, depth) AS (SELECT t2.id, 1 FROM t_dept t2 WHERE t2.parent_id = $1 UNION ALL SELECT t3.id, t_tree.depth + 1 FROM t_dept t3" ++
         " INNER JOIN t_tree ON t3.parent_id = t_tree.node WHERE t_tree.depth < $2) SELECT t0.name AS name, t1.name AS parent FROM t_dept t0" ++
         " LEFT JOIN t_dept t1 ON t1.id = t0.parent_id WHERE t0.id IN (SELECT node FROM t_tree) ORDER BY t0.name", &.{ .{ .int = 1 }, .{ .int = 100 } });
+}
+
+test "数据权限：条件按语句种类加在表出现的地方，常量是字面量、当前用户来自上下文；without(.data_scope) 关掉；ctxValue 在普通查询里也能用" {
+    const dt = refs.doc;
+    const u = refs.user;
+    const ctx = .{ .user_id = @as(i64, 7) };
+    const expectSqlWith = testing.expectSqlWith;
+    const cols = "SELECT t0.id, t0.owner_id, t0.title, t0.public FROM t_doc t0";
+    // 查：自己的或公开的；改、删：只有自己的
+    try expectSqlWith(from(schema.Doc).where(.{dt.title.eq("a")}), ctx, cols ++ " WHERE t0.title = $1 AND (t0.owner_id = $2 OR t0.public = TRUE)", &.{ .{ .text = "a" }, .{ .int = 7 } });
+    try expectSqlWith(update(schema.Doc).set(.{ .title = "b" }).where(.{dt.id.eq(1)}), ctx, "UPDATE t_doc AS t0 SET title = $1 WHERE t0.id = $2 AND t0.owner_id = $3", &.{
+        .{ .text = "b" }, .{ .int = 1 }, .{ .int = 7 },
+    });
+    try expectSqlWith(delete(schema.Doc).where(.{dt.id.eq(1)}), ctx, "DELETE FROM t_doc AS t0 WHERE t0.id = $1 AND t0.owner_id = $2", &.{ .{ .int = 1 }, .{ .int = 7 } });
+    // 关掉：单条语句 / 整个执行器（管理员的路径）
+    try expectSql(from(schema.Doc).without(.data_scope), cols, &.{});
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var fake: testing.FakeDb = .{};
+    try std.testing.expectEqualStrings(cols, (try from(schema.Doc).render(fake.without(.data_scope), arena_state.allocator())).sql);
+    // 上下文的值在普通查询里
+    try expectSqlWith(from(User).where(.{u.id.eq(ctxValue(.user_id))}), ctx, "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0 WHERE t0.id = $1", &.{.{ .int = 7 }});
+}
+
+/// 审计钩子的测试上下文：记下事件；fail 时返回错误（写入跟着失败）
+const AuditCtx = struct {
+    tenant_id: i64,
+    user_id: i64,
+    events: *std.ArrayList(WriteEvent),
+    fail: bool = false,
+
+    pub fn onWrite(ctx: AuditCtx, db: anytype, ev: WriteEvent) !void {
+        // 钩子拿到的是去掉上下文的执行器：在它上面写不会再触发钩子
+        comptime std.debug.assert(@TypeOf(db) == *testing.FakeDb);
+        if (ctx.fail) return error.Denied;
+        try ctx.events.append(ev.arena, ev);
+    }
+};
+
+test "写入后的审计事件：种类（软删除单列）、表、影响的行数、主键；钩子返回错误时写入失败" {
+    const n = refs.note;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var events: std.ArrayList(WriteEvent) = .empty;
+    var fake: testing.FakeDb = .{ .responses = &.{ &.{&.{}}, &.{&.{}}, &.{&.{}}, &.{&.{.{ .int = 9 }}}, &.{&.{}} } };
+    const db = fake.with(AuditCtx{ .tenant_id = 1, .user_id = 42, .events = &events });
+    _ = try update(schema.Note).set(.{ .title = "x" }).where(.{n.id.eq(1)}).execute(db, arena);
+    _ = try delete(schema.Note).where(.{n.id.eq(1)}).execute(db, arena);
+    const row: schema.Note = .{ .id = 5, .tenant_id = 0, .folder_id = 1, .title = "c", .version = 3, .token = "", .created_by = 0, .created_at = 0, .updated_at = null, .deleted_at = null };
+    _ = try update(schema.Note).entity(row).execute(db, arena);
+    try std.testing.expectEqual(9, try insert(schema.Folder).values(.{ .name = "f" }).returnId(db, arena));
+    try std.testing.expectEqual(4, events.items.len);
+    try std.testing.expectEqual(WriteEvent.Kind.update, events.items[0].kind);
+    try std.testing.expectEqualStrings("t_note", events.items[0].table);
+    try std.testing.expectEqual(1, events.items[0].affected);
+    try std.testing.expect(std.mem.startsWith(u8, events.items[0].sql, "UPDATE t_note"));
+    try std.testing.expectEqual(WriteEvent.Kind.soft_delete, events.items[1].kind);
+    try std.testing.expectEqual(@as(i64, 5), events.items[2].key[0].int);
+    try std.testing.expectEqual(WriteEvent.Kind.insert, events.items[3].kind);
+    try std.testing.expectEqualStrings("t_folder", events.items[3].table);
+    try std.testing.expectEqual(@as(i64, 9), events.items[3].key[0].int);
+    const failing = fake.with(AuditCtx{ .tenant_id = 1, .user_id = 42, .events = &events, .fail = true });
+    try std.testing.expectError(error.Denied, update(schema.Note).set(.{ .title = "y" }).where(.{n.id.eq(1)}).execute(failing, arena));
 }
 
 /// 执行器的上下文：当前租户 7、当前用户 42

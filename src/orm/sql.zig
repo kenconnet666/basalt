@@ -198,6 +198,10 @@ pub fn planSelect(gpa: Allocator, spec: orm.SelectSpec, d: Dialect, diag: *Diag)
 /// 运行期规划增删改。
 pub fn planWrite(gpa: Allocator, spec: orm.WriteSpec, d: Dialect, diag: *Diag) Error!Template {
     var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .ctx_base = spec.params, .diag = diag };
+    p.kind = switch (spec.kind) {
+        .insert, .update => .update,
+        .delete => .delete,
+    };
     defer p.deinit();
     _ = try p.addScope("", spec.table, null);
     var out: WriteOut = .{};
@@ -531,6 +535,11 @@ const Planner = struct {
     pending: []const []const u8 = &.{},
     /// 用到的上下文参数（Template.ctx）
     ctx: List([]const u8) = .{},
+    /// 语句的种类（data_scope 按它取条件）
+    kind: orm.StatementKind = .select,
+    /// 正在写 data_scope 的条件时：self_scope 的列写成这个别名、在这张表里找列名
+    self_alias: u16 = 0,
+    self_table: ?*const Table = null,
 
     fn deinit(p: *Planner) void {
         p.ctx.deinit(p.gpa);
@@ -701,6 +710,30 @@ const Planner = struct {
             try p.text(prefix);
             try p.tenantIs(a, f);
         };
+        if (p.scopeCond(t)) |e| {
+            try p.text(prefix);
+            try p.selfCond(t, a, e);
+        }
+    }
+
+    /// 实体的数据权限条件（按语句种类），关掉了或没有是 null
+    fn scopeCond(p: *Planner, t: *const Table) ?Expr {
+        if (!p.filters.data_scope) return null;
+        const ds = t.data_scope orelse return null;
+        return switch (p.kind) {
+            .select => ds.select,
+            .update => ds.update,
+            .delete => ds.delete,
+        };
+    }
+
+    /// 写一个列的作用域是 self_scope 的条件：列写成 a 这个别名
+    fn selfCond(p: *Planner, t: *const Table, a: u16, e: Expr) Error!void {
+        const saved = .{ p.self_alias, p.self_table };
+        p.self_alias = a;
+        p.self_table = t;
+        defer p.self_alias, p.self_table = saved;
+        try p.andItem(e);
     }
 
     /// 根表的过滤条件：顶层 AND 的项，标成 filter（不算作 update / delete 的条件）
@@ -715,6 +748,11 @@ const Planner = struct {
             try p.tenantIs(a, f);
             try out.append(p.gpa, .{ .start = s, .end = p.mark(), .where = true, .filter = true });
         };
+        if (p.scopeCond(t)) |e| {
+            const s = p.mark();
+            try p.selfCond(t, a, e);
+            try out.append(p.gpa, .{ .start = s, .end = p.mark(), .where = true, .filter = true });
+        }
     }
 
     inline fn softDeleted(p: *Planner, a: u16, c: []const u8) Error!void {
@@ -763,6 +801,10 @@ const Planner = struct {
     // ── 表达式 ──
 
     inline fn colRef(p: *Planner, r: orm.ColRef) Error!void {
+        if (std.mem.eql(u8, r.scope, orm.self_scope)) {
+            const t = p.self_table orelse return p.fail(.{"a column of the entity's own scope is only allowed in data_scope"});
+            return p.qualified(p.self_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
+        }
         const si = try p.findScope(r.scope);
         const s = p.scopes.items[si];
         if (std.mem.eql(u8, r.path, orm.through_path)) {
@@ -856,6 +898,7 @@ const Planner = struct {
                 try p.text(")");
             },
             .optional => return p.fail(.{"optional predicates (skipped when the parameter is null) are only allowed as top-level AND items"}),
+            .ctx => |name| try p.param(try p.ctxParam(name)),
         }
     }
 

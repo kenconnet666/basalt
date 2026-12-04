@@ -6,7 +6,7 @@
 //! 参数：输出文件、生成的文件里怎么 @import 实体模块，可选 --check（只比较不写）。
 
 const std = @import("std");
-const schema = @import("schema");
+const schema = @import("basalt").schema;
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -64,6 +64,8 @@ fn shortName(comptime T: type) []const u8 {
 
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
     try w.print("\n/// 根上的 {s} 引用\npub const {s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
+    // 有数据权限的实体：「这张表本身」的引用，data_scope 里用（规划器按表出现的地方写出别名）
+    if (@hasDecl(E, "data_scope")) try w.print("/// {s} 自己这张表：实体的 data_scope 里写条件用\npub const {s}_self: {s}(chain.self_scope, \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
     try w.print("\n/// {s}（{s}）\npub fn {s}(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {{\n    return struct {{\n", .{ name, E.table, name });
     try w.print("        pub const Entity = schema.{s};\n", .{name});
     try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{s}.as(\"x\"), .{{…}})`\n", .{comptime snake(name)});

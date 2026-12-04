@@ -42,7 +42,11 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = u.posts().count(). // complete: eq, gt, ge, lt, asc, desc
 
     // 入口和构建器
-    _ = chain. // complete: from, insert, update, delete, or_, not_, descendantsOf, ancestorsOf
+    _ = chain. // complete: from, insert, update, delete, or_, not_, descendantsOf, ancestorsOf, ctxValue, WriteEvent
+    _ = refs.doc_self. // complete: id, owner_id, title, public
+    _ = chain.from(schema.Doc).without(. // complete: data_scope, tenant, soft_delete
+    const ev: chain.WriteEvent = undefined;
+    _ = ev. // complete: kind, table, entity, sql, params, affected, key, arena
     _ = chain.from(schema.User). // complete: where, orderBy, select, limit, toList, render
     const q = chain.from(schema.User).where(.{if (min_age) |a| u.age.ge(a) else null}).orderBy(.{u.id});
     _ = q. // complete: where, orderBy, select, limit, toList, render
@@ -55,8 +59,8 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
 
     // 拦截器：实体上的规则、执行器的上下文、按名字关掉（参数是枚举，枚举字面量能补全）
     _ = orm. // complete: now, ctx, Scoped, Filter
-    _ = chain.from(schema.Folder).without(. // complete-exact: soft_delete, tenant
-    _ = db.without(. // complete-exact: soft_delete, tenant
+    _ = chain.from(schema.Folder).without(. // complete-exact: soft_delete, tenant, data_scope
+    _ = db.without(. // complete-exact: soft_delete, tenant, data_scope
     const scoped = db.with(.{ .tenant_id = @as(i64, 7) });
     _ = scoped. // complete: query, exec, begin, without
     _ = refs.note. // complete: tenant_id, version, created_by, updated_at, deleted_at, folder

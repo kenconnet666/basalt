@@ -49,7 +49,8 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/refgen.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "schema", .module = b.createModule(.{ .root_source_file = b.path("src/orm/schema.zig") }) }},
+            // 实体模块经 basalt 包拿：实体用到 chain（data_scope），模块根要是 src，才 import 得到 src 下的所有文件
+            .imports = &.{.{ .name = "basalt", .module = basalt }},
         }),
         .use_llvm = false,
         .use_lld = false,

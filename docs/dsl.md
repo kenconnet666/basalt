@@ -463,43 +463,53 @@ basalt 的难点在补全：派生表的列引用要按结果类型造出来，�
 | `chain.descendantsOf(Dept, id, .{ .max_depth = 3 })`、`chain.ancestorsOf(Dept, id, .{})` | 前面加 `WITH RECURSIVE t_tree (node, depth) AS (起点 UNION ALL 递归的一步)`；根表照旧，条件里加 `t0.id IN (SELECT node FROM t_tree)` | 实体上声明 `pub const tree = .{ .parent = .parent_id };`，主键要是一列。<br>不含起点自己；最多 max_depth 层（默认 100，有环也会停）。<br>租户、软删除的条件在 CTE 里也加：走不到别的租户，也走不到删掉的节点下面。<br>返回普通的查询，where / select / 导航 / count / toPage 照常 |
 | 分组查询、perGroup 的 `count()` / `toPage` | `SELECT COUNT(*) AS v FROM (…) t_g` | 原来分组查询的 count 是编译错误。exists 不管 perGroup（每组至少一条） |
 
-## 10. 待定：数据权限的过滤、写入后的审计事件（方案，2026-12-03）
+## 10. 数据权限的过滤、写入后的审计事件（用户 2026-12-03 定、已做）
 
 参考：
 
 - easy-query 的 `PredicateFilterInterceptor`、审计日志（替换 `EntityExpressionExecutor`）；
-- easy-query-ts 的 `filter(ref, entity, { kind })`、`afterWrite`。它的事件是判别联合：insert 带行，update 带 set，delete 带是否逻辑删除，都带语句；可选 `before` 先查出改之前的行。
-- easy-query-ts 另有 `onExecute`，每条语句执行后调用（耗时、行数、错误），给日志和指标用。
+- easy-query-ts 的 `filter(ref, entity, { kind })`、`afterWrite`。
 
-### 10.1 数据权限的过滤
+用户按推荐定了：
 
-例子：普通用户只看得到自己创建的笔记；部门经理看得到本部门的；管理员看全部。
-要求和租户一样，条件在所有出现这张表的地方都加：根表、JOIN 的 ON、子查询、第二条查询、update / delete 的 WHERE。
+- **数据权限的规则写在实体上**，运行期的值来自执行器的上下文，`without(.data_scope)` 关掉。
+  没选的：规则登记在上下文类型上（每种上下文都要单独规划一遍）；只给共享的条件函数（每条语句都要记得加）。
+- **审计是上下文类型上的 `onWrite` 钩子**，在同一个事务里写审计表。
+  没选的：实体上按类型的钩子（工作量大，以后在它上面补）；每条语句的 `onExecute`（不知道业务含义，是日志、指标的事，要时另做）。
 
-| 选项 | 写法 | 好处 | 坏处 |
-|---|---|---|---|
-| **A 规则写在实体上（推荐）** | `pub fn dataScope(n: refs.NoteSelf) …` 返回条件：<br>`return .{n.created_by.eq(chain.ctxValue(.user_id))};`<br>运行期的值用 `chain.ctxValue(.字段)`，从执行器的上下文取，类型在渲染时对着上下文的字段检查，缺字段是编译错误（同租户）。<br>管理员这类看全部的路径用 `db.without(.data_scope)`，单条语句用 `.without(.data_scope)` | 和租户、软删除同一条路：规则进元数据，规划器把条件按表出现的别名写出来。函数的参数类型是生成的引用，函数里写条件有补全 | refgen 要多生成一个「这张表本身」的引用（`refs.NoteSelf`），实体文件要 import refs（Zig 允许互相 import）；条件里不能按运行期的值分支（是编译期降成 IR 的），「是不是管理员」要么交给 `db.without`，要么写成 SQL 里的条件 |
-| B 规则写在上下文类型上 | `const Ctx = struct { user_id: i64, pub const scopes = .{ .{ Note, ownNotes } }; };` | 一处登记所有表的规则 | 计划要按执行器类型分别规划（拦截器那次没选这条，理由相同）；看实体看不出它会被过滤 |
-| C 不做拦截器，只提供共享的条件函数 | `chain.from(Note).where(.{perm.own(n, user_id)})` | 最简单、最直白 | 每条语句都要记得写，漏一条就越权；导航和第二条查询里也要自己加 |
+```zig
+pub const Doc = struct {
+    id: i64, owner_id: i64, title: []const u8, public: bool,
+    pub const table = "t_doc";
+    // 查：自己的和公开的；改、删：只有自己的。refs.doc_self 是「这张表本身」的引用，refgen 生成，有补全
+    pub const data_scope = .{
+        .select = .{chain.or_(.{ refs.doc_self.owner_id.eq(chain.ctxValue(.user_id)), refs.doc_self.public.eq(true) })},
+        .update = .{refs.doc_self.owner_id.eq(chain.ctxValue(.user_id))},
+        .delete = .{refs.doc_self.owner_id.eq(chain.ctxValue(.user_id))},
+    };
+};
 
-细节（按 A）：
+const Ctx = struct {
+    user_id: i64,
+    pub fn onWrite(ctx: Ctx, db: anytype, ev: chain.WriteEvent) !void {        // 每次写入成功后
+        _ = try chain.insert(AuditEntry).values(.{ .user_id = ctx.user_id, .action = @tagName(ev.kind), .table_name = ev.table,
+            .affected = @as(i64, @intCast(ev.affected)) }).execute(db, ev.arena);  // db：同一个事务、不带上下文，不会递归
+    }
+};
+var tx = try db.with(Ctx{ .user_id = uid }).begin();       // 查询自动加数据权限条件；写入后写审计表
+```
 
-- 函数可以收第二个参数 `comptime kind: chain.StatementKind`（select / update / delete），按语句种类给不同的条件（同 easy-query-ts 的 `{ kind }`）。
-- 一个实体一个 `dataScope`；要组合几条规则就在函数里写 `or_` / 元组。
-- 条件里也能用导航（`n.folder().owner_id.eq(…)`），规划器照常加 JOIN 或子查询。
+| 部分 | 做法 |
+|---|---|
+| data_scope 的写法 | 元组是对所有语句都一样的条件；结构体 `.{ .select, .update, .delete }` 是按语句种类给，没写的种类用 select 的条件 |
+| 降成 IR | 实体的元数据里在编译期降好。<br>• 常量（`true`、`"public"`）变成 SQL 字面量；字符串里有反斜杠不收（MySQL 默认当转义）。<br>• 运行期的值用 `chain.ctxValue(.字段)`：IR 里是新的 `ctx` 节点，规划器当上下文参数，渲染时从执行器的上下文取，缺字段是编译错误。普通查询里也能用 `ctxValue` |
+| 加在哪 | 和租户同一处，规划器按表出现的别名写出来：根表的 WHERE、JOIN 的 ON、子查询、第二条查询、update / delete 的 WHERE（insert 不加）；递归 CTE 里也加 |
+| 关掉 | 语句上 `.without(.data_scope)`，执行器上 `db.without(.data_scope)`（管理员的路径） |
+| 限制 | 条件里只能用这张表自己的列，不能用导航和子查询。原因：隐式 join 进来的表在规划器里没有自己的作用域，导航没处挂。<br>这是和方案的出入；用到时再给隐式 join 的表也建作用域 |
+| onWrite 的事件 | 种类（insert / update / delete / soft_delete）、表名、实体名、SQL 和参数、影响的行数、主键（按主键的写入是主键值，返回 id 的插入是新 id）、这次写入的 arena |
+| onWrite 的行为 | 每次写入成功后调用（execute、returnId / returnIds / returnEntity、entity / entities）。<br>钩子拿到的执行器是去掉上下文的那个，在它上面写不会再触发钩子，也没有租户等上下文。<br>钩子返回错误时这次写入失败；在事务里写入和审计记录一起回滚 |
 
-### 10.2 写入后的审计事件
+和方案的另一处出入：规则写成 `pub const data_scope = .{…}`，不是方案里的 `pub fn dataScope(n: refs.NoteSelf)`。
+原因是 Zig 的函数要写明返回类型，条件元组的类型很长，写不出来。改成常量以后和 `soft_delete`、`tenant`、`on_insert` 是同一种写法；「这张表本身」的引用由 refgen 生成成 `refs.xxx_self`（只给有 data_scope 的实体），照样有补全。
 
-| 选项 | 写法 | 好处 | 坏处 |
-|---|---|---|---|
-| **A 上下文上的钩子（推荐）** | `db.with(ctx)` 的 ctx 类型上声明：<br>`pub fn onWrite(ctx: Ctx, db: anytype, ev: chain.WriteEvent) !void`<br>每条写入成功后调用，和写入在同一个执行器里（在事务里就是同一个事务），可以用 `db` 写审计表；`db` 是不带钩子的执行器，不会递归。<br>事件：<br>• 种类：insert / update / delete / soft_delete<br>• 表名、实体名<br>• SQL 和参数<br>• 影响的行数<br>• 按主键的写入（`entity(row)`、`returnEntity`）带主键值<br>钩子返回错误就让这次写入失败；在事务里会回滚 | 每个请求一份上下文，当前用户本来就在里面，「谁改的」不用另外传；没有全局状态；和租户、自动填列同一个地方 | 事件里是 SQL 和参数，不是按类型的「改了哪些字段」（那要 B）；不在执行器上下文里的写入（裸的 Db）不触发 |
-| B 实体上的钩子，按类型 | `pub fn afterWrite(ev: chain.WriteEvent(Note), ctx: anytype) !void`，insert 带整行，update 带 set 的值和条件，delete 带条件 | 事件按类型，能拿到具体的字段 | 每个实体各写一个；set 和条件的值要按类型重新组织一遍，工作量大 |
-| C 执行器上的语句钩子（`onExecute`） | `Db.init` 的选项给一个函数，每条语句执行后调用：SQL、参数、耗时、行数、错误 | 日志、慢查询、指标都用它；读写都有 | 不知道语句的业务含义（哪个实体、哪种写入），不适合做审计 |
-
-改之前的值：easy-query-ts 的 `before` 会在同一事务里先按同样的条件查一次。这里建议先不做，等真要前后对比时，再在 A 的事件里加 `before` 行，按 entity 声明打开。
-
-### 10.3 推荐的组合
-
-- 数据权限选 A（实体上的 `dataScope`，值来自上下文，`without(.data_scope)` 关掉）。
-- 审计选 A（上下文上的 `onWrite`，同一个事务里写审计表）。
-- C（`onExecute`）和审计是两件事：日志、指标要时再做，只是一个执行器选项。
+refgen 现在经 `basalt` 包拿实体模块：实体会用到 chain（data_scope），模块根要是 `src` 才 import 得到 src 下的所有文件。

@@ -831,6 +831,61 @@ test "实库：递归取下级 / 上级、perGroup（含 count / toPage）、分
     try std.testing.expectEqual(2, per_user.rows[0].n);
 }
 
+/// 审计钩子：用钩子拿到的执行器（同一个事务、不带上下文）写审计表
+const LiveAudit = struct {
+    user_id: i64,
+
+    pub fn onWrite(ctx: LiveAudit, db: anytype, ev: chain.WriteEvent) !void {
+        _ = try chain.insert(schema.AuditEntry).values(.{ .user_id = ctx.user_id, .action = @tagName(ev.kind), .table_name = ev.table, .affected = @as(i64, @intCast(ev.affected)) }).execute(db, ev.arena);
+    }
+};
+
+test "实库：数据权限（查自己的和公开的，改删只能自己的）、审计钩子在同一个事务里写审计表" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+    const dt = refs.doc;
+
+    const me = db.with(.{ .user_id = @as(i64, 1) });
+    for ([_]struct { i64, []const u8, bool }{ .{ 1, "mine", false }, .{ 2, "theirs-private", false }, .{ 2, "theirs-public", true } }) |x| {
+        _ = try chain.insert(S.Doc).values(.{ .owner_id = x[0], .title = x[1], .public = x[2] }).execute(me, arena);
+    }
+    // 查：自己的和公开的；改、删：别人的（哪怕公开）改不到；管理员的路径看全部
+    try std.testing.expectEqual(2, try chain.from(S.Doc).count(me, arena));
+    try std.testing.expectEqual(0, try chain.update(S.Doc).set(.{ .title = "hack" }).where(.{dt.title.eq("theirs-public")}).execute(me, arena));
+    try std.testing.expectEqual(0, try chain.delete(S.Doc).where(.{dt.title.eq("theirs-private")}).execute(me, arena));
+    try std.testing.expectEqual(3, try chain.from(S.Doc).count(db.without(.data_scope), arena));
+
+    // 审计：钩子在同一个事务里写，提交就一起生效
+    {
+        var tx = try db.with(LiveAudit{ .user_id = 1 }).begin();
+        defer tx.end();
+        _ = try chain.update(S.Doc).set(.{ .title = "mine2" }).where(.{dt.title.eq("mine")}).execute(&tx, arena);
+        _ = try chain.insert(S.Doc).values(.{ .owner_id = @as(i64, 1), .title = "new", .public = false }).execute(&tx, arena);
+        try tx.commit();
+    }
+    const Entry = struct { action: []const u8, table_name: []const u8, affected: i64 };
+    var entries = try chain.from(S.AuditEntry).orderBy(.{refs.audit_entry.id}).select(Entry, .{}).toList(&db, arena);
+    try std.testing.expectEqual(2, entries.len);
+    try std.testing.expectEqualStrings("update", entries[0].action);
+    try std.testing.expectEqualStrings("t_doc", entries[0].table_name);
+    try std.testing.expectEqual(1, entries[0].affected);
+    try std.testing.expectEqualStrings("insert", entries[1].action);
+    // 没提交：写入和它的审计记录一起回滚
+    {
+        var tx = try db.with(LiveAudit{ .user_id = 1 }).begin();
+        defer tx.end();
+        _ = try chain.delete(S.Doc).where(.{dt.title.eq("new")}).execute(&tx, arena);
+    }
+    entries = try chain.from(S.AuditEntry).select(Entry, .{}).toList(&db, arena);
+    try std.testing.expectEqual(2, entries.len);
+    try std.testing.expectEqual(3, try chain.from(S.Doc).count(me, arena));
+}
+
 test "PG 的错误按 SQLSTATE 分成具名错误，其余是 error.PG" {
     try std.testing.expectEqual(error.UniqueViolation, classify("23505"));
     try std.testing.expectEqual(error.DeadlockDetected, classify("40P01"));

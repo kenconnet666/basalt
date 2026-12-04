@@ -171,6 +171,10 @@ pub const Table = struct {
     version: ?Field = null,
     on_insert: []const Auto = &.{},
     on_update: []const Auto = &.{},
+    /// 数据权限（实体上的 `data_scope`）：按语句种类的条件，列的作用域是 self_scope
+    data_scope: ?DataScope = null,
+
+    pub const DataScope = struct { select: Expr, update: Expr, delete: Expr };
 
     /// 字段名 → 列名
     pub fn column(t: *const Table, field: []const u8) ?[]const u8 {
@@ -243,7 +247,101 @@ fn Meta(comptime E: type) type {
             .version = if (@hasDecl(E, "optimistic_lock")) versionMeta(E) else null,
             .on_insert = autoFills(E, "on_insert"),
             .on_update = autoFills(E, "on_update"),
+            .data_scope = if (@hasDecl(E, "data_scope")) dataScopeOf(E) else null,
         };
+    };
+}
+
+/// 实体的数据权限 `pub const data_scope = .{ refs.note_self.created_by.eq(chain.ctxValue(.user_id)) };` 在编译期降成 IR。
+/// `refs.xxx_self` 是「这张表本身」的引用（作用域 self_scope，refgen 生成）；条件里的常量变成 SQL 字面量，运行期的值用 `chain.ctxValue`。
+/// 按语句种类给不同的条件时写成 `.{ .select = .{…}, .update = .{…}, .delete = .{…} }`，没写的种类用 select 的条件
+fn dataScopeOf(comptime E: type) Table.DataScope {
+    comptime {
+        const v = E.data_scope;
+        const info = @typeInfo(@TypeOf(v)).@"struct";
+        if (info.is_tuple) {
+            const e = scopeExpr(E, v);
+            return .{ .select = e, .update = e, .delete = e };
+        }
+        for (info.field_names) |f| if (std.meta.stringToEnum(StatementKind, f) == null) @compileError(@typeName(E) ++ ".data_scope: '" ++ f ++ "' is not select / update / delete");
+        if (!@hasField(@TypeOf(v), "select")) @compileError(@typeName(E) ++ ".data_scope: a per-kind data_scope needs .select (the default for the other kinds)");
+        const select = scopeExpr(E, v.select);
+        return .{
+            .select = select,
+            .update = if (@hasField(@TypeOf(v), "update")) scopeExpr(E, v.update) else select,
+            .delete = if (@hasField(@TypeOf(v), "delete")) scopeExpr(E, v.delete) else select,
+        };
+    }
+}
+
+fn scopeExpr(comptime E: type, comptime conds: anytype) Expr {
+    var lw: Lower = .{};
+    var items: []const Expr = &.{};
+    for (@typeInfo(@TypeOf(conds)).@"struct".field_names) |i| {
+        const C = @FieldType(@TypeOf(conds), i);
+        if (@typeInfo(C) != .@"struct" or !@hasDecl(C, "lower")) @compileError(@typeName(E) ++ ".data_scope: item " ++ i ++ " is not a condition");
+        items = items ++ &[_]Expr{C.lower(&.{i}, &lw)};
+    }
+    if (items.len == 0) @compileError(@typeName(E) ++ ".data_scope returns no condition");
+    // 规则是元数据，渲染时没有值可取：条件里的常量（true、"public"）在编译期变成 SQL 字面量
+    var lits: [lw.srcs.len]Expr = undefined;
+    for (lw.srcs, &lits) |s, *l| {
+        if (s.presence) @compileError(@typeName(E) ++ ".data_scope: optional conditions are not allowed");
+        l.* = .{ .lit = sqlLiteral(E, valueAtPath(conds, s.path)) };
+    }
+    const fixed = lits;
+    return substitute(E, allOf(items), &fixed);
+}
+
+fn valueAtPath(comptime v: anytype, comptime path: []const []const u8) Value {
+    if (path.len == 0) return toValue(v);
+    if (std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAtPath(x, path[1..]) else .null;
+    return valueAtPath(@field(v, path[0]), path[1..]);
+}
+
+fn sqlLiteral(comptime E: type, comptime v: Value) []const u8 {
+    return switch (v) {
+        .null => "NULL",
+        .int => |x| std.fmt.comptimePrint("{d}", .{x}),
+        .float => |x| std.fmt.comptimePrint("{d}", .{x}),
+        .boolean => |x| if (x) "TRUE" else "FALSE",
+        .text => |s| blk: {
+            // MySQL 默认把反斜杠当转义，两个库写法不一致：不收
+            if (std.mem.findScalar(u8, s, '\\') != null) @compileError(@typeName(E) ++ ".data_scope: string constants with a backslash are not supported");
+            var out: []const u8 = "'";
+            for (s) |ch| out = out ++ (if (ch == '\'') "''" else &[_]u8{ch});
+            break :blk out ++ "'";
+        },
+        .list => @compileError(@typeName(E) ++ ".data_scope: lists are not supported"),
+    };
+}
+
+/// 参数换成字面量，同时检查只用了这张表自己的列（导航、子查询先不支持：隐式 join 进来的表没有自己的作用域）
+fn substitute(comptime E: type, comptime e: Expr, comptime lits: []const Expr) Expr {
+    const S = struct {
+        fn one(comptime x: *const Expr) *const Expr {
+            return box(Expr, substitute(E, x.*, lits));
+        }
+        fn many(comptime xs: []const Expr) []const Expr {
+            var out: []const Expr = &.{};
+            for (xs) |x| out = out ++ &[_]Expr{substitute(E, x, lits)};
+            return out;
+        }
+    };
+    return switch (e) {
+        .col => |r| if (std.mem.eql(u8, r.scope, self_scope) and r.path.len == 0) e else @compileError(@typeName(E) ++ ".data_scope can only use the table's own columns (navigations are not supported yet)"),
+        .param => |i| lits[i],
+        .lit, .ctx => e,
+        .cmp => |x| .{ .cmp = .{ .op = x.op, .l = S.one(x.l), .r = S.one(x.r) } },
+        .all => |xs| .{ .all = S.many(xs) },
+        .any => |xs| .{ .any = S.many(xs) },
+        .not => |x| .{ .not = S.one(x) },
+        .is_null => |x| .{ .is_null = .{ .e = S.one(x.e), .negated = x.negated } },
+        .in_list => |x| .{ .in_list = .{ .e = S.one(x.e), .items = S.many(x.items), .negated = x.negated } },
+        .between => |x| .{ .between = .{ .e = S.one(x.e), .lo = S.one(x.lo), .hi = S.one(x.hi) } },
+        .func => |x| .{ .func = .{ .name = x.name, .args = S.many(x.args) } },
+        .arith => |x| .{ .arith = .{ .op = x.op, .l = S.one(x.l), .r = S.one(x.r) } },
+        else => @compileError(@typeName(E) ++ ".data_scope: subqueries, aggregates and window functions are not supported"),
     };
 }
 
@@ -348,6 +446,7 @@ pub fn isString(comptime T: type) bool {
 pub fn checkOperand(comptime ColT: type, comptime V: type, comptime what: []const u8) void {
     const C = Unwrap(ColT);
     const W = Unwrap(V);
+    if (W == CtxAny) return;
     const ok = switch (@typeInfo(C)) {
         .int => @typeInfo(W) == .int or W == comptime_int,
         .float => @typeInfo(W) == .float or @typeInfo(W) == .int or W == comptime_int or W == comptime_float,
@@ -419,7 +518,18 @@ pub const Expr = union(enum) {
     agg: struct { op: AggOp, arg: ?*const Expr },
     /// 可选条件：参数值里第 `when` 个是 null 时整条跳过；只能出现在顶层 AND 里和 limit / offset 上
     optional: struct { when: u16, e: *const Expr },
+    /// 执行器上下文的字段（`chain.ctxValue(.user_id)`）：规划器当成上下文参数，渲染时从执行器的上下文取值
+    ctx: []const u8,
 };
+
+/// `chain.ctxValue` 的列类型：值的类型在渲染时才知道（上下文的字段），编译期的比较检查放行
+pub const CtxAny = struct {};
+
+/// 实体声明里「这张表本身」的作用域名（data_scope 的条件）：规划器写出条件时换成表在语句里的别名
+pub const self_scope = "~self";
+
+/// 语句的种类（data_scope 可以按它给不同的条件）
+pub const StatementKind = enum { select, update, delete };
 
 pub const ArithOp = enum { add, sub, mul, div };
 
@@ -540,11 +650,13 @@ pub const WriteSpec = struct {
 
 /// 实体声明的过滤条件，可以按名字关掉：单条语句 `.without(.tenant)`，整个执行器 `db.without(.tenant)`。
 /// 关掉软删除时 delete 是物理删除。
-pub const Filter = enum { soft_delete, tenant };
+pub const Filter = enum { soft_delete, tenant, data_scope };
 
 pub const Filters = struct {
     soft_delete: bool = true,
     tenant: bool = true,
+    /// 数据权限（实体上的 data_scope）。管理员这类看全部的路径用 `db.without(.data_scope)`
+    data_scope: bool = true,
 
     pub fn off(comptime f: Filters, comptime x: Filter) Filters {
         var out = f;
@@ -554,7 +666,7 @@ pub const Filters = struct {
 
     /// 语句的开关和执行器的开关合起来：都开着才开
     pub fn both(comptime a: Filters, comptime b: Filters) Filters {
-        return .{ .soft_delete = a.soft_delete and b.soft_delete, .tenant = a.tenant and b.tenant };
+        return .{ .soft_delete = a.soft_delete and b.soft_delete, .tenant = a.tenant and b.tenant, .data_scope = a.data_scope and b.data_scope };
     }
 };
 

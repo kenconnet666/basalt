@@ -2,6 +2,9 @@
 //! 互相引用的关系（User ↔ Company）直接写：Zig 的声明是懒分析的，不会像 TS 那样循环推导出错。
 
 const orm = @import("orm.zig");
+const chain = @import("chain.zig");
+/// data_scope 的条件用生成的引用写（两个文件互相 import，Zig 允许）
+const refs = @import("refs.zig");
 
 pub const Company = struct {
     id: i64,
@@ -147,6 +150,32 @@ pub const Dept = struct {
         .parent = orm.one(Dept, .parent_id, .id),
         .children = orm.many(Dept, .id, .parent_id),
     };
+};
+
+/// 数据权限：看得到自己的和公开的文档，改、删只能动自己的（当前用户来自执行器的上下文）
+pub const Doc = struct {
+    id: i64,
+    owner_id: i64,
+    title: []const u8,
+    public: bool,
+
+    pub const table = "t_doc";
+    pub const data_scope = .{
+        .select = .{chain.or_(.{ refs.doc_self.owner_id.eq(chain.ctxValue(.user_id)), refs.doc_self.public.eq(true) })},
+        .update = .{refs.doc_self.owner_id.eq(chain.ctxValue(.user_id))},
+        .delete = .{refs.doc_self.owner_id.eq(chain.ctxValue(.user_id))},
+    };
+};
+
+/// 审计记录：执行器上下文的 onWrite 钩子在同一个事务里写进来
+pub const AuditEntry = struct {
+    id: i64,
+    user_id: i64,
+    action: []const u8,
+    table_name: []const u8,
+    affected: i64,
+
+    pub const table = "t_audit";
 };
 
 pub const Comment = struct {

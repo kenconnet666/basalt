@@ -301,6 +301,21 @@ test { sink(chain.descendantsOf(s.User, 1, .{})); }
 // error: perGroup(...) is already set on this query
 test { sink(chain.from(s.Post).perGroup(.{refs.post.user_id}, .{}, 1).perGroup(.{refs.post.user_id}, .{}, 2)); }
 
+// case: 有数据权限的实体，执行器上下文里没有条件要的字段
+// error: the executor has no context field 'user_id'
+test { sink(chain.from(s.Doc)); }
+
+// case: data_scope 里用了导航（只支持这张表自己的列）
+// error: .data_scope can only use the table's own columns (navigations are not supported yet)
+test {
+    const Bad = struct {
+        id: i64,
+        pub const table = "t_user";
+        pub const data_scope = .{refs.user.company().name.eq("x")};
+    };
+    sink(chain.from(Bad));
+}
+
 // case: 乐观锁的版本列是可空的
 // error: optimistic_lock: 'v' must be a non-null integer column
 test {

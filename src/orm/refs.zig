@@ -239,6 +239,45 @@ pub fn Dept(comptime scope: []const u8, comptime path: []const u8, comptime null
     };
 }
 
+/// 根上的 Doc 引用
+pub const doc: Doc("", "", false) = .{};
+/// Doc 自己这张表：实体的 data_scope 里写条件用
+pub const doc_self: Doc(chain.self_scope, "", false) = .{};
+
+/// Doc（t_doc）
+pub fn Doc(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Doc;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.doc.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Doc(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        owner_id: chain.NumCol(scope, path, "owner_id", i64, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        public: chain.Col(scope, path, "public", bool, nullable) = .{},
+    };
+}
+
+/// 根上的 AuditEntry 引用
+pub const audit_entry: AuditEntry("", "", false) = .{};
+
+/// AuditEntry（t_audit）
+pub fn AuditEntry(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.AuditEntry;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.audit_entry.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) AuditEntry(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        action: chain.TextCol(scope, path, "action", []const u8, nullable) = .{},
+        table_name: chain.TextCol(scope, path, "table_name", []const u8, nullable) = .{},
+        affected: chain.NumCol(scope, path, "affected", i64, nullable) = .{},
+    };
+}
+
 /// 根上的 Comment 引用
 pub const comment: Comment("", "", false) = .{};
 
