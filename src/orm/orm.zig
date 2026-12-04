@@ -13,6 +13,14 @@ pub const types = @import("types.zig");
 pub const DateTime = types.DateTime;
 pub const Date = types.Date;
 pub const Decimal = types.Decimal;
+pub const LocalDateTime = types.LocalDateTime;
+pub const Time = types.Time;
+pub const Bytes = types.Bytes;
+pub const Uuid = types.Uuid;
+pub const Array = types.Array;
+/// 列加密（AES / SM4、可分段搜索、密钥表），见 crypto.zig
+pub const crypto = @import("crypto.zig");
+pub const Encrypted = crypto.Encrypted;
 
 // ───────── 实体声明 ─────────
 
@@ -332,8 +340,16 @@ pub const Table = struct {
     }
 };
 
-/// pg_type：PG 里这一列的类型（批量写入把文字数组转成它）
-pub const Field = struct { name: []const u8, column: []const u8, pg_type: []const u8 = "" };
+/// pg_type：PG 里这一列的类型（批量写入把文字数组转成它）。
+/// read / write：列值在 SQL 里的转换（实体上的 `sql_convert`），是 `{}` 前后的两段：读列的地方写成 `read[0] 列 read[1]`，
+/// 写入的值写成 `write[0] 值 write[1]`
+pub const Field = struct {
+    name: []const u8,
+    column: []const u8,
+    pg_type: []const u8 = "",
+    read: ?[2][]const u8 = null,
+    write: ?[2][]const u8 = null,
+};
 
 /// 软删除列和它的写法：可空整数列写删除时间（Unix 毫秒）、可空时刻列写当前时刻（没删是 NULL），布尔列写 TRUE（没删是 FALSE）
 pub const SoftDelete = struct {
@@ -386,6 +402,22 @@ pub fn relMeta(comptime E: type, comptime name: []const u8) *const Rel {
     return comptime tableOf(E).relation(name) orelse @compileError(@typeName(E) ++ " has no relation '" ++ name ++ "'");
 }
 
+/// 实体上的 `sql_convert`：`.{ .phone = .{ .read = "convert_from(decode({}, 'hex'), 'UTF8')", .write = "encode(convert_to({}, 'UTF8'), 'hex')" } }`，
+/// 模板里恰好一个 `{}`（列或值），只写一边也行
+fn sqlConvert(comptime E: type, comptime f: []const u8, comptime which: []const u8) ?[2][]const u8 {
+    if (!@hasDecl(E, "sql_convert") or !@hasField(@TypeOf(E.sql_convert), f)) return null;
+    const c = @field(E.sql_convert, f);
+    for (@typeInfo(@TypeOf(c)).@"struct".field_names) |n| {
+        if (!std.mem.eql(u8, n, "read") and !std.mem.eql(u8, n, "write")) @compileError(@typeName(E) ++ ".sql_convert." ++ f ++ ": unknown option '" ++ n ++ "' (read, write)");
+    }
+    if (!@hasField(@TypeOf(c), which)) return null;
+    const s: []const u8 = @field(c, which);
+    const what = @typeName(E) ++ ".sql_convert." ++ f ++ "." ++ which;
+    const i = std.mem.find(u8, s, "{}") orelse @compileError(what ++ ": the template needs one {} for the " ++ (if (std.mem.eql(u8, which, "read")) "column" else "value"));
+    if (std.mem.find(u8, s[i + 2 ..], "{}") != null) @compileError(what ++ ": the template has more than one {}");
+    return .{ s[0..i], s[i + 2 ..] };
+}
+
 fn Meta(comptime E: type) type {
     return struct {
         const field_names = @typeInfo(E).@"struct".field_names;
@@ -402,7 +434,16 @@ fn Meta(comptime E: type) type {
         };
         const fields: [field_names.len]Field = blk: {
             var out: [field_names.len]Field = undefined;
-            for (field_names, &out) |f, *o| o.* = .{ .name = f, .column = columnName(E, f), .pg_type = types.columnType(Unwrap(@FieldType(E, f)), "postgres") };
+            if (@hasDecl(E, "sql_convert")) for (@typeInfo(@TypeOf(E.sql_convert)).@"struct".field_names) |n| {
+                if (!@hasField(E, n)) @compileError(@typeName(E) ++ ".sql_convert: no field '" ++ n ++ "'");
+            };
+            for (field_names, &out) |f, *o| o.* = .{
+                .name = f,
+                .column = columnName(E, f),
+                .pg_type = types.columnType(Unwrap(@FieldType(E, f)), "postgres"),
+                .read = sqlConvert(E, f, "read"),
+                .write = sqlConvert(E, f, "write"),
+            };
             break :blk out;
         };
         const key = columnNames(E, primaryKey(E));
@@ -812,6 +853,9 @@ pub const owner_scope = "~owner";
 /// upsert 的 onlyIf 里「这次要插入的值」（PG 的 EXCLUDED）
 pub const excluded_scope = "~excluded";
 
+/// jsonSome 里 JSON 数组的一个元素（`chain.elemText(.sku)`）
+pub const elem_scope = "~elem";
+
 /// 语句的种类（data_scope 可以按它给不同的条件）
 pub const StatementKind = enum { select, update, delete };
 
@@ -843,7 +887,18 @@ pub fn allOf(comptime items: []const Expr) Expr {
 /// list：路径尽头是切片，取值时每个元素各自编码，合成一个 `.list`（`in(切片)`：PG 一个数组参数）。
 /// elem：list 的元素是结构体时取它的这个字段（复合主键的 whereKeys 每列一个数组）。
 /// text：list 的元素都写成文字（NULL 仍是 NULL），批量写入的 `CAST($n AS text[])` 用，库里再转成列的类型
-pub const Src = struct { path: []const []const u8, presence: bool = false, pattern: Pattern = .none, list: bool = false, elem: []const u8 = "", text: bool = false };
+/// json：值写成 JSON 文字（jsonSet 的值、jsonMerge 的对象，语句里是 `CAST($n AS jsonb)`）。
+/// encode：列类型自己把要找的文字变成参数（可分段的加密列上的 LIKE：密文上找密文）
+pub const Src = struct {
+    path: []const []const u8,
+    presence: bool = false,
+    pattern: Pattern = .none,
+    list: bool = false,
+    elem: []const u8 = "",
+    text: bool = false,
+    json: bool = false,
+    encode: ?*const fn (std.mem.Allocator, Value, Pattern) anyerror!Value = null,
+};
 
 pub const Pattern = enum { none, prefix, suffix, contains };
 
@@ -883,6 +938,16 @@ pub const Lower = struct {
     /// 同 list，取每个元素的字段 elem
     pub fn listOf(comptime self: *Lower, comptime path: []const []const u8, comptime elem: []const u8) Expr {
         return .{ .param = self.add(.{ .path = path, .list = true, .elem = elem }) };
+    }
+
+    /// 值写成 JSON 文字的参数（见 Src.json）
+    pub fn jsonParam(comptime self: *Lower, comptime path: []const []const u8) Expr {
+        return .{ .param = self.add(.{ .path = path, .json = true }) };
+    }
+
+    /// LIKE 的模式参数，由列类型自己编码（见 Src.encode）
+    pub fn encodedPattern(comptime self: *Lower, comptime path: []const []const u8, comptime p: Pattern, comptime f: *const fn (std.mem.Allocator, Value, Pattern) anyerror!Value) Expr {
+        return .{ .param = self.add(.{ .path = path, .pattern = p, .encode = f }) };
     }
 
     /// 同 listOf，元素写成文字（见 Src.text）

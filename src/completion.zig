@@ -24,7 +24,31 @@ fn typeProbes(row: port.User, post: port.Post) void {
     _ = port_refs.user.created_at.year(). // complete: eq, gt, plus, sum
     _ = port_refs.post.amount.round(1). // complete: eq, gt, plus, abs
     _ = port_refs.post.title.joining(","). // complete: orderBy, asc, desc
-    _ = chain.pg.jsonb(port_refs.fn_item.attrs). // complete-exact: x, hasKey, hasAnyKey, hasAllKeys
+    _ = chain.pg.jsonb(port_refs.fn_item.attrs). // complete-exact: x, hasKey, hasAnyKey, hasAllKeys, contains, pathExists, pathMatch
+}
+
+/// P5 加的列类型：数组、JSON、uuid、不带时区的日期时间、一天里的时间、加密、pg 的数组 / 全文检索
+fn columnTypeProbes(a: port.Article, e: port.Ext) void {
+    _ = port_refs.article.tags. // complete-exact: s, has, hasAll, hasAny, arrayLength, eq, isNull, isNotNull
+    _ = port_refs.article.tags.arrayLength(). // complete: eq, gt, plus, sum
+    _ = a.tags. // complete: items, eql, toSql
+    _ = orm.Array(i32). // complete: of, fromSql
+    _ = port_refs.pref.settings. // complete-exact: s, json, jsonText, jsonNumber, jsonBoolean, jsonLength, jsonHas, jsonSet, jsonAppend, jsonRemove, jsonMerge, jsonSome, eq, isNull, isNotNull
+    _ = port_refs.pref.settings.jsonSet(.{.theme}, "x"). // complete: jsonSet, jsonAppend, jsonRemove, jsonMerge
+    _ = port_refs.topic.extra.jsonText(.{.code}). // complete: eq, like, contains, upper
+    _ = port_refs.topic.extra.jsonNumber(.{ .profile, .age }). // complete: eq, lt, plus, sum
+    _ = chain.elemText(.sku). // complete: eq, like, contains
+    _ = chain.elemNum(.qty). // complete: eq, gt, plus
+    _ = orm.Uuid. // complete: parse, v7, fromSql
+    _ = orm.LocalDateTime. // complete: parse, fromCivil
+    _ = orm.Time. // complete: parse, of
+    _ = e.raw. // complete: bytes, eql
+    _ = port_refs.ext.starts_at. // complete: year, month, addDays, dateTrunc
+    _ = orm.crypto. // complete: setKey, encrypt, decrypt, Encrypted, Segments
+    _ = port_refs.secret_user.phone. // complete: eq, contains, startsWith, endsWith
+    _ = chain.pg. // complete: jsonb, array, fulltext
+    _ = chain.pg.array(port_refs.article.tags). // complete-exact: x, hasAll, hasAny, length
+    _ = chain.pg.fulltext(port_refs.post.title). // complete-exact: x, matches, rank
 }
 
 /// P2 加的写法：函数、CASE、窗口、聚合、查询的形态

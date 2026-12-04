@@ -25,7 +25,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | P2 | 查询补全 | 42 | 42 | 根查询聚合、distinct / distinctOn、countDistinct、CASE、matches / ILIKE、NULL 安全相等、dateTrunc、joining、lag / lead / firstValue…、ROLLUP / CUBE、NOWAIT / SKIP LOCKED、firstOrThrow / single、explain、toTree、include、视图、原生 SQL 片段、函数库（字符串 / 数学 / 日期 / cast / greatest）、Pg.* 函数、whereKey(s) |
 | P3 | 关系、连接、子查询、拦截器开关 | 41 | 41 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
 | P4 | 写入 | 39 | 39 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
-| P5 | 列类型 | 44 | 0 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
+| P5 | 列类型 | 44 | 35 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
 | P6 | 运行时 | 28 | 0 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 0 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
 | P8 | 其余 | 11 | 0 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
@@ -140,7 +140,31 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 - **护栏写在执行器上下文的类型上**（和 onWrite 钩子一处）：`pub const hard_delete = .forbid;`（没有软删除的实体要写 `hardDelete()`，否则编译错误）、
   `pub const max_rows = n;`（没写 limit 的 toList 只取 n + 1 行，超了是 `error.TooManyRows`）、`pub const audit_before = true;`
   （改 / 删之前按同样的条件读出整行放进事件，`ev.beforeRows(E)` 解码）。写入事件另带 `set`（写了哪些列，含规则填的）。
-- **expectRows(n, err)**：改 / 删到的行数不是 n 时 execute 返回 err（错误值作参数，在事务里由调用方回滚）。## 3. 状态
+- **expectRows(n, err)**：改 / 删到的行数不是 n 时 execute 返回 err（错误值作参数，在事务里由调用方回滚）。
+
+### P5 里新定的写法（自己定的）
+
+做完了列类型部分（35 个）；值对象（embed）、多态实体、计算属性的 9 个接着做。
+
+- **新的列类型**都走「类型自己声明编解码」：`orm.LocalDateTime`（PG `timestamp`，墙上的时间，日期函数不换算时区）、`orm.Time`（`time`）、
+  `orm.Bytes`（`bytea`）、`orm.Uuid`（`uuid`，条件里可以和文字比，`Uuid.v7(io)` 按时间有序、同一毫秒里也严格递增）。
+  时刻只有 UTC：不做带时区名的 ZonedDateTime（要时区库；展示时换算是应用的事），表格请求里只写了日期的区间按 UTC 的整天算。
+- **数组列**是包一层的 `orm.Array(T)`（字段 `items`）：写入是 PG 的数组字面量（文字参数，库里按列的类型解析），读出按驱动给的二进制数组解码；
+  元素是任意列类型，可以可空。不直接用切片：切片已经是 JSON 列。生成的引用上是数组列（`has` / `hasAll` / `hasAny` / `arrayLength`）。
+- **JSON 路径**是编译期的元组 `.{ .items, 0, .name }`，按列的 Zig 类型检查（没有的字段、对象上写下标、终点类型不对都是编译错误），
+  `json(路径)` 的结果解码成路径上的 Zig 类型。路径里的字段名补全不出来（和原版的字符串路径一样），方法本身能补全。
+  改一部分的 `jsonSet` / `jsonAppend` / `jsonRemove` / `jsonMerge` 结果还是这一列，能接着改；`jsonSome(路径, .{条件})` 里元素的字段写
+  `chain.elemText(.sku)` / `elemNum` / `elemBool`，展开时的类型来自元素的 Zig 类型。JSON 列的类型可以声明 `pub fn validate(self) !void`，写入、读出都查。
+- **加密列**是列类型 `orm.Encrypted(.{ .key = "phone", .searchable = true })`，密钥在运行期登记（`orm.crypto.setKey(名字, .{ .alg, .key, .iv })`，
+  长度不对直接报错）。AES-CBC 用标准库（只有 128 / 256，AES-192 不支持），SM4 按国标自己写（标准里的例子对过），密文和 OpenSSL 一致；
+  可分段的分段、权重同原版 / Java 版。条件里的值由列类型的 `encodeOperand` 编码（自己写的加密类型也一样）：只能比相等、用元组的 in，
+  可分段的还能 `contains` / `startsWith` / `endsWith`（生成的引用是文本列）；`like`（原样的模式加密不了）、比大小、`in(切片)` 是编译错误。
+- **sqlConvert** 是实体上的 `pub const sql_convert = .{ .phone = .{ .read = "…{}…", .write = "…{}…" } }`（受信任的 SQL 模板）：
+  规划器在读列的地方（条件、排序、选出、整行）套 read，写入的值套 write；upsert 的 EXCLUDED 是存的形式，不套；
+  RETURNING 套 read（PG 写得了表达式，原版在这里报错）。
+- **pg 专属**：`chain.pg.jsonb(x)` 加 `contains` / `pathExists` / `pathMatch`，`chain.pg.array(任意数组表达式)` 的 `hasAll(.{…})` / `hasAny` / `length`，
+  `chain.pg.fulltext(列)` 的 `matches(q)` / `rank(q)`（`simple` 配置）。
+- typed.zig 写 JSON 时，指向 u8 数组的指针（字符串字面量）写成字符串：JSON 的部分修改里常写 `.theme = "dark"`。## 3. 状态
 
 | 标记 | 意思 |
 |---|---|
@@ -170,13 +194,13 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 类 | 现在 | 随移植增加的 |
 |---|---|---|
-| 补全探针（`src/completion.zig`） | 128 | 每个新的公开写法一条（用户定优先补全） |
-| 编译报错（`src/compile_errors.zig`） | 88（其中 24 个是移植的） | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
+| 补全探针（`src/completion.zig`） | 148 | 每个新的公开写法一条（用户定优先补全） |
+| 编译报错（`src/compile_errors.zig`） | 98（其中 29 个是移植的） | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
 | 两库 PREPARE（`zig build test-sql`） | PG 80 / MySQL 68 句 | 移植的用例在 PG 上真的执行，不再另记 |
 | 编译期和运行期规划一致 | 1 | 动态查询用到的新写法各加一句 |
 | HTTP、强类型 JSON、动态查询的解析 | 3 + 10 + 2 | — |
 | PG 驱动（SQLSTATE 分类、行数） | 2 | 新列类型的编解码（时间、numeric、jsonb、date …） |
-| 列类型（`src/orm/types.zig`） | 2 | 时刻 / 日期的文字和数字互转、定点小数、JSON 列、枚举列 |
+| 列类型（`src/orm/types.zig`）、列加密（`src/orm/crypto.zig`） | 2 + 1（SM4 标准里的例子） | 时刻 / 日期的文字和数字互转、定点小数、JSON 列、枚举列 |
 | 编译时间压力（`gen_stress_*`） | 有 | 对应 `stress.check.ts` |
 | 当依赖用的包 | 没有 | 对应 easy-query-ts 的 `tests/consumer/run.mjs`：一个仓库外的小项目经 build.zig.zon 引用 basalt，编译、跑一遍（做成给 zig-world 用的包时加） |
 
@@ -219,18 +243,18 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 718 | upsert and interceptors | fills values before insert and update | P1 | ✅ | interceptors.zig |
 | 762 | windows and per-parent limits | computes row numbers, running totals, lag and global counts | P2 | ✅ | interceptors.zig |
 | 792 | windows and per-parent limits | takes the first row and the top n per parent | P1 | ✅ | interceptors.zig |
-| 821 | JSON edits | sets, removes, merges and appends inside a JSON column in one UPDATE | P5 | 📐 |  |
-| 869 | JSON edits | filters by the elements of a JSON array with jsonSome | P5 | 📐 |  |
+| 821 | JSON edits | sets, removes, merges and appends inside a JSON column in one UPDATE | P5 | ✅ | json.zig |
+| 869 | JSON edits | filters by the elements of a JSON array with jsonSome | P5 | ✅ | json.zig |
 | 936 | functions and CASE | runs string functions | P2 | ✅ | functions.zig |
 | 965 | functions and CASE | runs math functions | P2 | ✅ | functions.zig |
 | 990 | functions and CASE | adds days and months and diffs dates | P2 | ✅ | functions.zig |
 | 1015 | functions and CASE | casts and nullIfs | P2 | ✅ | functions.zig |
 | 1035 | functions and CASE | builds CASE WHEN with literal and expression branches | P2 | ✅ | functions.zig |
 | 1055 | functions and CASE | uses CASE inside conditions and aggregates | P2 | ✅ | functions.zig |
-| 1084 | extension column types | round-trips decimal.js, 64-bit integers and every @internationalized/date type | P5 | 📐 |  |
-| 1105 | extension column types | compares and filters with the extension types | P5 | 📐 |  |
-| 1161 | extension column types | does exact arithmetic and aggregates on Decimal and bigint | P5 | 📐 |  |
-| 1206 | extension column types | adds days and diffs dates on @internationalized/date columns | P5 | 📐 |  |
+| 1084 | extension column types | round-trips decimal.js, 64-bit integers and every @internationalized/date type | P5 | ✅ | column_types.zig（时刻只有 UTC，没有时区名） |
+| 1105 | extension column types | compares and filters with the extension types | P5 | ✅ | column_types.zig |
+| 1161 | extension column types | does exact arithmetic and aggregates on Decimal and bigint | P5 | ✅ | column_types.zig |
+| 1206 | extension column types | adds days and diffs dates on @internationalized/date columns | P5 | ✅ | column_types.zig |
 | 1240 | many-to-many and composite relations | relations on any condition: manyOn / oneOn (official navigate/dotcolumn, many2many2) | P3 | ✅ | relations.zig（原版 select 里的 any() 改成 where 里断言） |
 | 1266 | many-to-many and composite relations | path relations: a de-duplicated bridge over several navigations | P3 | ✅ | relations.zig |
 | 1302 | many-to-many and composite relations | filters and counts through the junction table | P1 | ✅ | relations.zig |
@@ -279,12 +303,12 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 2794 | views | reuses and nests projections | P2 | ✅ | views.zig |
 | 2828 | column rules | turns delete into an update and hides soft-deleted rows | P1 | ✅ | column_rules.zig |
 | 2884 | column rules | fills client defaults on insert and update-time values on update | P1 | ✅ | column_rules.zig |
-| 2933 | column rules | validates enum values on write and read | P5 | 📐 |  |
+| 2933 | column rules | validates enum values on write and read | P5 | ✅ | column_rules.zig（Zig 的枚举写不进不认识的值，只留读出的检查） |
 | 2954 | column rules | guards updates by version and bumps it on every update | P1 | ✅ | column_rules.zig |
-| 2983 | column rules | merges versioned updates and still encodes encrypted columns | P5 | 📐 |  |
+| 2983 | column rules | merges versioned updates and still encodes encrypted columns | P5 | ✅ | column_rules.zig |
 | 3016 | column rules | ignores the version when asked and guards deletes by version (official VersionTest) | P4 | ✅ | column_rules.zig（没有版本列的 withVersion 是报错用例） |
 | 3055 | column rules | never updates insert-only columns | P4 | ✅ | column_rules.zig（set 里写只插入的列是报错用例） |
-| 3075 | column rules | encrypts transparently, including in equality conditions | P5 | 📐 |  |
+| 3075 | column rules | encrypts transparently, including in equality conditions | P5 | ✅ | column_rules.zig |
 | 3092 | subqueries, derived tables, unions and CTEs | groupJoin: aggregates over a grouped LEFT JOIN match the correlated subqueries | P3 | ✅ | subqueries.zig（只数一部分是 groupJoin().countWhere） |
 | 3122 | subqueries, derived tables, unions and CTEs | implicit subqueries: all, at(i), countDistinct (official sub-query/README) | P3 | ✅ | subqueries.zig（at(i).列 写成 列.nth(导航, i)；导航上 limit 之后 count 是报错用例） |
 | 3167 | subqueries, derived tables, unions and CTEs | oneOfMany: a to-many navigation picks one row and reads like a to-one | P3 | ✅ | subqueries.zig |
@@ -301,7 +325,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3514 | function library (official func/*) | date functions: parts, format, add, diff, now | P2 | ✅ | functions.zig |
 | 3566 | function library (official func/*) | greatest / least ignore NULL | P2 | ✅ | functions.zig |
 | 3580 | function library (official func/*) | joining: in groups, on navigations and on group joins | P2 | ✅ | functions.zig |
-| 3610 | function library (official func/*) | json functions: element, text, length, has (official func/json) | P5 | 📐 |  |
+| 3610 | function library (official func/*) | json functions: element, text, length, has (official func/json) | P5 | ✅ | json.zig |
 | 3643 | function library (official func/*) | window value functions: firstValue / lastValue / nthValue | P2 | ✅ | functions.zig |
 | 3677 | explicit joins | inner joins two tables and selects from both | P1 | ✅ | joins.zig |
 | 3697 | explicit joins | left joins and keeps rows without a match | P1 | ✅ | joins.zig |
@@ -320,7 +344,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3955 | root aggregates, decimal arithmetic and insert chunking | aggregates a whole query without groupBy | P2 | ✅ | aggregates.zig |
 | 3977 | root aggregates, decimal arithmetic and insert chunking | returns null for aggregates over no rows | P2 | ✅ | aggregates.zig |
 | 3985 | root aggregates, decimal arithmetic and insert chunking | refuses aggregates combined with limit | P2 | ✅ | aggregates.zig |
-| 3997 | root aggregates, decimal arithmetic and insert chunking | does arithmetic on decimal columns with numbers, decimal text and other columns | P5 | 📐 |  |
+| 3997 | root aggregates, decimal arithmetic and insert chunking | does arithmetic on decimal columns with numbers, decimal text and other columns | P5 | ✅ | column_types.zig |
 | 4036 | root aggregates, decimal arithmetic and insert chunking | inserts many rows, splitting them into statements below the parameter limit | P4 | ✅ | aggregates.zig（PG 上是一条 UNNEST，不用分块） |
 
 ### test/test/adhoc.test.ts
@@ -335,8 +359,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 8 | col.array | 解码数组字面量：引号、反斜杠、逗号、NULL 与 "NULL" 文字 | P5 | 📐 |  |
-| 23 | col.array | 元素经过元素列的 codec：读出的日期时间文字、写入的 Date | P5 | 📐 |  |
+| 8 | col.array | 解码数组字面量：引号、反斜杠、逗号、NULL 与 "NULL" 文字 | P5 | ✅ | column_types.zig |
+| 23 | col.array | 元素经过元素列的 codec：读出的日期时间文字、写入的 Date | P5 | ✅ | column_types.zig |
 | 33 | col.array | 不是 PG 的方言建表时报不支持 | 不适合：别的方言 | ➖ |  |
 
 ### test/test/cache.test.ts
@@ -410,11 +434,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 12 | crypto: AES / SM4 column encryption | 切成重叠的窗口：满 4 个单位，中文与 emoji 算 2 个 | P5 | 📐 |  |
-| 20 | crypto: AES / SM4 column encryption | 加密后能解回原文（含中文、emoji、空串） | P5 | 📐 |  |
-| 32 | crypto: AES / SM4 column encryption | 可分段时，搜索词的密文是整段密文的一部分 | P5 | 📐 |  |
-| 41 | crypto: AES / SM4 column encryption | 密钥、IV 长度不对时直接报错 | P5 | 📐 |  |
-| 47 | crypto: AES / SM4 column encryption | 加密列上照常 like 搜索，读出时解密 | P5 | 📐 |  |
+| 12 | crypto: AES / SM4 column encryption | 切成重叠的窗口：满 4 个单位，中文与 emoji 算 2 个 | P5 | ✅ | orm/crypto.zig |
+| 20 | crypto: AES / SM4 column encryption | 加密后能解回原文（含中文、emoji、空串） | P5 | ✅ | orm/crypto.zig（另和 OpenSSL 的密文对照） |
+| 32 | crypto: AES / SM4 column encryption | 可分段时，搜索词的密文是整段密文的一部分 | P5 | ✅ | orm/crypto.zig |
+| 41 | crypto: AES / SM4 column encryption | 密钥、IV 长度不对时直接报错 | P5 | ✅ | orm/crypto.zig（AES-192 不支持） |
+| 47 | crypto: AES / SM4 column encryption | 加密列上照常 like 搜索，读出时解密 | P5 | ✅ | column_rules.zig（like 写成 contains） |
 
 ### test/test/embed.test.ts
 
@@ -456,7 +480,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 |---|---|---|---|---|---|
 | 34 | sqlite: column guards | $onDelete：逻辑删除时一并写入删除人 | P4 | ✅ | guards.zig |
 | 47 | sqlite: column guards | 插入值与 $default 可以是库里生成的 sql 片段 | P4 | ✅ | guards.zig |
-| 65 | sqlite: column guards | 加密列上的 like：可分段的策略加密后匹配，不可分段的报错 | P5 | 📐 |  |
+| 65 | sqlite: column guards | 加密列上的 like：可分段的策略加密后匹配，不可分段的报错 | P5 | ✅ | guards.zig、compile_errors.zig |
 | 85 | sqlite: column guards | hardDelete: 'forbid'：没有逻辑删除的实体要显式 hard() | P4 | ✅ | guards.zig（没写 hardDelete 是报错用例） |
 | 118 | sqlite: column guards | maxRows：没写 limit 的 toList 超了就报错；limit、toPage 不受限 | P4 | ✅ | guards.zig |
 
@@ -474,17 +498,17 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 47 | sqlite: json functions | 按字段、数组下标取值；数字、布尔有类型；元素解析成对象 | P5 | 📐 |  |
-| 75 | sqlite: json functions | 条件里用：字段等于、数字比较、数组里的对象 | P5 | 📐 |  |
-| 90 | sqlite: json functions | 路径与终点类型在编译期检查 | P5 | 📐 |  |
+| 47 | sqlite: json functions | 按字段、数组下标取值；数字、布尔有类型；元素解析成对象 | P5 | ✅ | json.zig |
+| 75 | sqlite: json functions | 条件里用：字段等于、数字比较、数组里的对象 | P5 | ✅ | json.zig |
+| 90 | sqlite: json functions | 路径与终点类型在编译期检查 | P5 | ✅ | compile_errors.zig |
 
 ### test/test/json-schema.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 28 | json columns with a Standard Schema | round-trips a valid value and infers its type from the schema | P5 | 📐 |  |
-| 38 | json columns with a Standard Schema | rejects an invalid value on write, naming the failing path | P5 | 📐 |  |
-| 49 | json columns with a Standard Schema | rejects a stored value that no longer matches the schema on read | P5 | 📐 |  |
+| 28 | json columns with a Standard Schema | round-trips a valid value and infers its type from the schema | P5 | ✅ | json.zig（类型自己的 validate） |
+| 38 | json columns with a Standard Schema | rejects an invalid value on write, naming the failing path | P5 | ✅ | json.zig |
+| 49 | json columns with a Standard Schema | rejects a stored value that no longer matches the schema on read | P5 | ✅ | json.zig |
 | 54 | json columns with a Standard Schema | works with a hand-written Standard Schema and refuses asynchronous ones | 不适合：Standard Schema | ➖ |  |
 | 87 | json columns with a Standard Schema | keeps the plain generic form without validation | 不适合：Standard Schema | ➖ |  |
 
@@ -664,8 +688,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 29 | sqlite: sqlConvert | 写入经 write 转换，读出、条件、排序都用 read 转换后的值 | P5 | 📐 |  |
-| 59 | sqlite: sqlConvert | upsert 认得转换过的列；RETURNING 拿不到转换后的值，returnEntity 改为插入后查回 | P5 | 📐 |  |
+| 29 | sqlite: sqlConvert | 写入经 write 转换，读出、条件、排序都用 read 转换后的值 | P5 | ✅ | column_rules.zig |
+| 59 | sqlite: sqlConvert | upsert 认得转换过的列；RETURNING 拿不到转换后的值，returnEntity 改为插入后查回 | P5 | ✅ | column_rules.zig（RETURNING 返回转换后的值） |
 
 ### test/test/sqlite.d1.test.ts
 
@@ -680,7 +704,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 |---|---|---|---|---|---|
 | 10 | sqlite: SQL text | renders conditions, skipping falsy entries | P1 | ✅ | sql_text.zig |
 | 32 | sqlite: SQL text | joins a many-to-one navigation once and renders many-navigations as correlated subqueries | P1 | ✅ | sql_text.zig |
-| 47 | sqlite: SQL text | encodes parameters with the column codec | P5 | 📐 |  |
+| 47 | sqlite: SQL text | encodes parameters with the column codec | P5 | ✅ | column_types.zig |
 | 55 | sqlite: SQL text | renders raw fragments with bound parameters | P2 | ✅ | sql_text.zig |
 | 65 | sqlite: SQL text | treats empty in-lists as constant conditions | P1 | ✅ | sql_text.zig |
 | 82 | sqlite: SQL text | rejects comparing with null | P1 | ✅ | compile_errors.zig |
@@ -721,7 +745,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 75 | sqlite: Queryable.table | 只认结果里的列：不在结果里、或不能搜索的列报错，并列出能用哪些 | P1 | ✅ | table.zig |
 | 90 | sqlite: Queryable.table | 没有 select 时结果列就是实体的列 | P1 | ✅ | table.zig |
 | 97 | sqlite: Queryable.table | 条件树（FilterBar 的高级筛选）：all / any / not、between、in、contains、empty，字段只认结果列 | P1 | ✅ | table.zig |
-| 124 | sqlite: Queryable.table | 日期时间列上只写了日期的区间按整天算，时区可以指定；查询栏的区间用 rangeOf | P5 | 📐 |  |
+| 124 | sqlite: Queryable.table | 日期时间列上只写了日期的区间按整天算，时区可以指定；查询栏的区间用 rangeOf | P5 | ✅ | table.zig（整天区间；时区名、rangeOf 不移植） |
 
 ### test/test/transaction-hooks.test.ts
 
@@ -755,8 +779,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 10 | col.uuid | 读出：文字转小写，16 个字节（MySQL 的 BINARY(16)）转成标准写法；写入时检查格式 | P5 | 📐 |  |
-| 21 | col.uuid | uuidv7：版本与变体位正确，连续生成的严格递增 | P5 | 📐 |  |
+| 10 | col.uuid | 读出：文字转小写，16 个字节（MySQL 的 BINARY(16)）转成标准写法；写入时检查格式 | P5 | ✅ | column_types.zig |
+| 21 | col.uuid | uuidv7：版本与变体位正确，连续生成的严格递增 | P5 | ✅ | column_types.zig |
 | 32 | col.uuid | unsigned 只能用在数值列上 | 不适合：unsigned | ➖ |  |
 | 37 | col.uuid | eqts pull：uuid、uniqueidentifier 生成 col.uuid()，带 unsigned 的整数加 .unsigned()，MySQL 的 enum 生成原生枚举 | P7 | 📐 |  |
 
@@ -789,7 +813,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 22 | array columns | round-trips arrays of every element type, filters with has / hasAll / hasAny and syncs to an empty plan | P5 | 📐 |  |
+| 22 | array columns | round-trips arrays of every element type, filters with has / hasAll / hasAny and syncs to an empty plan | P5 | ✅ | column_types.zig（没有迁移的 planSync） |
 
 ### pg/test/bulk.ts
 
@@ -833,7 +857,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 25 | postgres (live) | skipped: set EQTS_PG_URLS to run | 占位 | — |  |
 | 56 | postgres : advisory locks and notifications | serializes by lock name until the transaction ends; notify reaches listeners after commit | P6 | 📐 |  |
 | 108 | postgres : server-side cancellation | stops the statement on the server when the timeout fires or the signal aborts, also inside a transaction | P6 | 📐 |  |
-| 138 | postgres : Pg.* functions | jsonb, arrays and full-text search | P5 | 📐 |  |
+| 138 | postgres : Pg.* functions | jsonb, arrays and full-text search | P5 | ✅ | pg_functions.zig（DISTINCT ON、锁在 queries.zig、transactions.zig） |
 
 ### pg/test/pglite-types.test.ts
 
@@ -848,11 +872,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
 | 18 | postgres: SQL text | numbers placeholders and keeps booleans | P1 | ✅ | sql_text.zig |
-| 43 | postgres: JSON edits and jsonSome | renders jsonb_set with a JSONB parameter and jsonb_to_recordset for array elements | P5 | 📐 |  |
+| 43 | postgres: JSON edits and jsonSome | renders jsonb_set with a JSONB parameter and jsonb_to_recordset for array elements | P5 | ✅ | json.zig |
 | 67 | postgres: query forms | renders DISTINCT ON with its keys leading the ORDER BY, ILIKE, ~*, COLLATE and the lock strengths | P2 | ✅ | sql_text.zig |
 | 111 | postgres: generated columns and index kinds | renders GENERATED ALWAYS AS … STORED, USING gin, partial and expression indexes | P7 | 📐 |  |
 | 125 | postgres: batched writes | rewrites orderBy().limit(n) on a delete into a primary-key IN subquery | P4 | ✅ | sql_text.zig |
-| 144 | postgres: code-first DDL | renders array columns as element type plus [] and array conditions with ANY, @> and && | P5 | 📐 |  |
+| 144 | postgres: code-first DDL | renders array columns as element type plus [] and array conditions with ANY, @> and && | P5 | ✅ | column_types.zig |
 | 171 | postgres: code-first DDL | stores uuids in the UUID type, ignores unsigned and creates native enum types first | P7 | 📐 |  |
 | 183 | postgres: code-first DDL | renders CREATE TABLE with PG types and an identity column | P7 | 📐 |  |
 | 195 | postgres: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | 📐 |  |

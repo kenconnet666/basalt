@@ -20,9 +20,9 @@
 
 | 领域 | ✅ | 📐 | 🔧 | ➖ |
 |---|---|---|---|---|
-| 实体与列 | 10 | 5 | 0 | 1 |
+| 实体与列 | 11 | 4 | 0 | 1 |
 | 关系与导航 | 12 | 0 | 0 | 0 |
-| 条件 | 18 | 1 | 0 | 0 |
+| 条件 | 19 | 0 | 0 | 0 |
 | 查询与结果 | 15 | 2 | 0 | 0 |
 | 投影与对象树 | 10 | 1 | 0 | 0 |
 | 分组、聚合、窗口 | 10 | 0 | 0 | 0 |
@@ -32,8 +32,8 @@
 | 事务与运行时 | 3 | 5 | 0 | 1 |
 | 方言与驱动 | 4 | 2 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
-| 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（146 项） | 114 | 25 | 0 | 7 |
+| 扩展（缓存、分库分表……） | 2 | 1 | 0 | 4 |
+| 合计（147 项） | 118 | 22 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -55,8 +55,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 更新时自动写 | `$onUpdate` | `pub const on_update = .{ .updated_at = orm.now };` | ✅ | set 里没给、`entity(row)` 更新时都按规则写 |
 | 乐观锁 | `version()` | `pub const optimistic_lock = .version;` | ✅ | insert 写 0，update 加一；`entity(row)` 的更新 / 删除带 `AND version = $n`，改到 0 行是 `error.VersionConflict`。声明不叫 `version`：Zig 里字段和声明不能同名 |
 | 软删除 | `softDelete()` | `pub const soft_delete = "deleted_at";`（`bool`、可空整数或 `?orm.DateTime` 列） | ✅ | 读的一侧见第 10 节；delete 改写成把它设成「删了」的 UPDATE（TRUE / 当前时间），布尔列 insert 时填 FALSE。删除人列未做 |
-| 列类型扩展（decimal、日期时间、枚举） | `col.decimal()`、`col.datetime()`、`col.enum()` 和各扩展包 | `orm.Decimal(12, 2)`（i128 定点，PG numeric，用文字传不丢精度）、`orm.DateTime`（UTC 微秒，timestamptz）、`orm.Date`；枚举直接用 Zig 的 enum（存标签名） | ✅ | 类型自己声明编解码（`toSql` / `fromSql` / `column_type`，见 orm/types.zig），用户的类型走同一条路；小数列是数字列（sum 的结果是它自己），时间列有比较、区间、max / min。日期函数、小数算术在 P5 |
-| uuid、数组列 | `col.uuid()`、`col.array()` | 同上，类型自己声明编解码 | 📐 | P5 |
+| 列类型扩展（decimal、日期时间、枚举） | `col.decimal()`、`col.datetime()`、`col.enum()` 和各扩展包 | `orm.Decimal(12, 2)`（i128 定点，PG numeric，用文字传不丢精度）、`orm.DateTime`（UTC 微秒，timestamptz）、`orm.Date`；枚举直接用 Zig 的 enum（存标签名） | ✅ | 类型自己声明编解码（`toSql` / `fromSql` / `column_type`，见 orm/types.zig），用户的类型走同一条路；小数列是数字列（sum 的结果是它自己，算术精确），时间列有比较、区间、max / min、日期函数。另有 `orm.LocalDateTime`（timestamp，不换算时区）、`orm.Time`（time）、`orm.Bytes`（bytea）。时刻只有 UTC，不做带时区名的 ZonedDateTime（自己定的） |
+| uuid、数组列 | `col.uuid()`、`col.array()` | `orm.Uuid`（条件里可以和文字比，`Uuid.v7(io)`）、`orm.Array(T)`（字段 `items`，元素是任意列类型、可以可空） | ✅ | 数组写成 PG 的数组字面量、按二进制数组读；引用上 `has` / `hasAll` / `hasAny` / `arrayLength`（`= ANY`、`@>`、`&&`、`cardinality`）。只做 PG |
 | JSON 列 | `col.json<T>()` | 字段类型是结构体、切片或数组（没有自己的 toSql）就是 JSON 列 | ✅ | 用 typed.zig 按类型严格编解码，PG jsonb。不用原来打算的 `pub const json` 声明：类型已经说清楚了（自己定的，docs/tests.md 第 2 节）。JSON 路径取值见第 4 节 |
 | 值对象 | `embed({ city: … })` | 字段是结构体 + `pub const embedded = .{.address};`，列名 `address_city`；引用上是 `u.address().city` | 📐 | |
 | 多态实体 | `entity.union('kind', {…})` | 行类型是 Zig 的带标签联合 | 📐 | Zig 比 TS 更合适：switch 穷尽检查 |
@@ -98,7 +98,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 函数库（字符串、日期、数学） | `u.name.upper()`、`p.createdAt.year()` … | 列上的方法。文本：`lower / upper / trim / ltrim / rtrim / length / substring / substringFrom / replace / indexOf / left / right / padStart / padEnd / compare / concat / collate`；数字：`abs / round / truncate / floor / ceil / sign / mod / power / sqrt / ln / log10 / log / atan2 / castText / castFloat / castDecimal`；时间：`year / month / day / hour / minute / second / dayOfYear / dayOfWeek / isoDayOfWeek / addYears … addMinutes / add(n, .day) / diffDays / diff(…, .hour) / format("yyyy/MM/dd") / dateTrunc(.month)`；都有 `orElse`（COALESCE）、`nullIf`；`chain.text("…{}…", .{…})`、`chain.greatest / least`、`chain.now()` | ✅ | 列分文本 / 数字 / 时间 / 其他四类（生成引用时按字段类型选），补全里只出现合适的；函数的结果接着点。位置从 0 起；时刻按 UTC 取年月日、截断、格式化。新加的函数按 PG 写（docs/tests.md 第 2 节） |
 | CASE WHEN | `caseWhen(cond, v).when(…).else(…)` | `chain.caseWhen(.{ .{ u.age.lt(18), "minor" }, .{ u.age.lt(65), "adult" } }, "old")`，没有 ELSE 写 null | ✅ | 结果类型取第一个分支的值的类型；能比较、排序、放进聚合、当分组键（带参数的分组键选出来了就按序号 GROUP BY / ORDER BY）；值参数写明类型（PG 推不出会当 text） |
 | 正则 | `matches(re, { ignoreCase })` | `u.name.matches("^a")`、`matchesIgnoreCase`；忽略大小写的 LIKE 是 `startsWithIgnoreCase / endsWithIgnoreCase / containsIgnoreCase`；`notStartsWith / notEndsWith` | ✅ | PG 的 `~` / `~*` / ILIKE |
-| JSON 取值 / 更新 | `json`、`jsonSet` … | JSON 列的引用上生成字段路径 `u.attrs().tags` | 📐 | 路径按结构体字段生成，能补全 |
+| JSON 取值 / 更新 | `json`、`jsonSet` … | `u.attrs.jsonText(.{ .items, 0, .name })`、`json` / `jsonNumber` / `jsonBoolean` / `jsonLength` / `jsonHas`；UPDATE 里 `jsonSet` / `jsonAppend` / `jsonRemove` / `jsonMerge`；`jsonSome(.{.items}, .{ chain.elemText(.sku).eq("A1") })` | ✅ | 路径是编译期的元组，按列的 Zig 类型检查，取出的值带类型；路径里的字段名补全不出来（同原版的字符串路径）。改一部分的结果还是这一列，能接着改。JSON 类型的 `validate` 在写入、读出时都查（docs/tests.md 第 2 节） |
 | 原生 SQL 片段 | `` sql<T>`…${u.name}…` `` | `chain.sql(bool, "strpos({}, {}) > 0", .{ u.name, "li" })` | ✅ | `{}` 是列 / 表达式（写成它们的 SQL）或值（绑定参数），个数编译期核对；bool 的能直接当条件。也是「自己写的函数」的写法 |
 | in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.in(chain.from(Post).select(struct { user_id: i64 }, .{}))`、`notIn`；标量 `p.amount.gt(avg_q)` | ✅ | 只选一列的查询就是操作数（不是一列编译报错），不关联外层 |
 | 导航上的 all / 第 i 条 | `u.posts.all(…)`、`at(i).title` | `u.posts().all(.{…})`、`up.title.nth(u.posts().orderBy(…), 0)`、`u.posts().countDistinct(up.user_id)` | ✅ | all 是 NOT EXISTS (… AND NOT (…))；nth 是列上的方法（结果和那一列同类，ZLS 补全得出），标量子查询 LIMIT 1 OFFSET i |
@@ -228,7 +228,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | MySQL 的 SQL 渲染 | 有 | `?` 参数、一组值展开成 `IN (?, ?)`（空的是 `IN (NULL)`）、`CONCAT`、`CHAR_LENGTH`、没有 LIMIT 时的 OFFSET 补最大值、没有 RETURNING、`ON DUPLICATE KEY UPDATE` | ✅ | 方言在执行器的类型上声明（`pub const dialect`），编译期选定；测试里的每句也渲染一份 MySQL 的，拿 MySQL 8.4 容器 PREPARE 过 |
 | PG 驱动 | `pg` | pg.zig（纯 Zig，MIT，依赖）上的执行器 `postgres.Db`：连接池、SCRAM、二进制格式，参数运行期逐个绑定，结果按列类型解码；PG 的错误按 SQLSTATE 分成具名错误（`UniqueViolation` 等），细节在事务的 `tx.last_error` | ✅ | 用户定：用 pg.zig 当依赖。不开 TLS 时不链接任何 C；TLS 要 OpenSSL |
 | SQLite | 有 | 再加一个方言 | 📐 | SQLite 的 C 源码由 Zig 编 |
-| 方言专属函数 | `MySQL.` / `Pg.` 入口 | `chain.pg.jsonb(i.attrs).hasKey(…)` / `hasAnyKey(.{…})` / `hasAllKeys(.{…})` | ✅ | 其余的用 `chain.sql` 片段；jsonb 的更多运算跟着 JSON 函数（P5） |
+| 方言专属函数 | `MySQL.` / `Pg.` 入口 | `chain.pg.jsonb(i.attrs).hasKey(…)` / `hasAnyKey(.{…})` / `hasAllKeys(.{…})` / `contains(json)` / `pathExists(jsonpath)` / `pathMatch`；`chain.pg.array(x).hasAll(.{…})` / `hasAny` / `length()`；`chain.pg.fulltext(p.title).matches(q)` / `rank(q)` | ✅ | 其余的用 `chain.sql` 片段；全文检索是 `simple` 配置 |
 | 方言能力进类型 | adapter 的能力标记 | 方言在编译期选定，没有的能力直接编译报错 | 📐 | 同 zig-world 的「编译期选定实现」 |
 | 其余 10 种库（Oracle、SQL Server、达梦……） | 有 | — | ➖ | 先只做本机要用的，留接口 |
 
@@ -247,7 +247,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| 加密列 | `encrypted({ searchable })` | 列类型的编解码 | 📐 | |
+| 加密列 | `encrypted({ searchable })`、`-crypto` 包的 AES / SM4 | 列类型 `orm.Encrypted(.{ .key = "phone", .searchable = true })`，密钥 `orm.crypto.setKey(名字, .{ .alg = .aes, .key, .iv })` | ✅ | AES-CBC（128 / 256）、SM4-CBC，密文 Base64，和 Java 版 / OpenSSL 一致；可分段的能 contains / startsWith / endsWith；条件里的值由列类型的 `encodeOperand` 加密，自己写的加密类型一样用 |
+| 列值在 SQL 里转换 | `sqlConvert({ read, write })` | 实体上 `pub const sql_convert = .{ .phone = .{ .read = "…{}…", .write = "…{}…" } }` | ✅ | 读列的地方都套 read（条件、排序、选出、RETURNING），写入的值套 write |
 | 动态搜索（search） | `table(request)` | 同第 4 节 | 📐 | 运行期规划器已有 |
 | 二级缓存 | `-cache` | — | ➖ | easy-query-ts 自己也是后加的可选包，等有热点读再说 |
 | 分表 / 分库 | `sharding` | — | ➖ | 先用库自己的分区 |
@@ -289,7 +290,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test`；移植的 easy-query-ts 测试在 `src/port/`（见 [tests.md](tests.md)） | 166 个（移植的 109 个，多数在 PG 上真的执行；其余每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON、列类型；实库执行的见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 单元测试 | 各文件末尾，`zig build test`；移植的 easy-query-ts 测试在 `src/port/`（见 [tests.md](tests.md)） | 264 个（`src/port/` 里 210 个，对应 easy-query-ts 的 231 个用例，多数在 PG 上真的执行；其余每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON、列类型；实库执行的见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
 | 补全 | `src/completion.zig`，`zig build test-completion` | 100 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
 | 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 62 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
 | 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 80 句、MySQL 68 句，各 13 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |

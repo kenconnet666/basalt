@@ -634,3 +634,78 @@ test {
     };
     sinkWrite(chain.insert(Bad).values(.{ .v = @as(i64, 1) }));
 }
+
+// case: JSON 路径上没有这个字段（移植自 easy-query-ts test/test/json-functions.test.ts:90）
+// error: has no field 'nope'
+test {
+    const t = @import("port/refs.zig").topic;
+    sink(chain.from(@import("port/fixture.zig").Topic).select(struct { v: ?[]const u8 }, .{ .v = t.extra.jsonText(.{.nope}) }));
+}
+
+// case: 字符串当数字取（移植自 easy-query-ts test/test/json-functions.test.ts:90）
+// error: jsonNumber(...): the path ends at []const u8, not a number
+test {
+    const t = @import("port/refs.zig").topic;
+    sink(chain.from(@import("port/fixture.zig").Topic).select(struct { v: ?f64 }, .{ .v = t.extra.jsonNumber(.{.code}) }));
+}
+
+// case: 数组上写了字段名（移植自 easy-query-ts test/test/json-functions.test.ts:90）
+// error: has no field 'name'
+test {
+    const t = @import("port/refs.zig").topic;
+    sink(chain.from(@import("port/fixture.zig").Topic).select(struct { v: ?[]const u8 }, .{ .v = t.extra.jsonText(.{ .items, .name }) }));
+}
+
+// case: 对象上写了数组下标
+// error: is not an array; use a field name
+test {
+    const t = @import("port/refs.zig").topic;
+    sink(chain.from(@import("port/fixture.zig").Topic).select(struct { v: ?[]const u8 }, .{ .v = t.extra.jsonText(.{ .profile, 0 }) }));
+}
+
+// case: jsonSome 的条件里用了元素没有的字段（移植自 easy-query-ts suite.ts:924）
+// error: jsonSome: the elements
+test {
+    const o = @import("port/refs.zig").j_order;
+    sink(chain.from(@import("port/fixture.zig").JOrder).where(.{o.body.jsonSome(.{.items}, .{chain.elemNum(.price).gt(1)})}));
+}
+
+// case: jsonSet 的值类型和路径的终点对不上
+// error: is not comparable with
+test {
+    const pr = @import("port/refs.zig").pref;
+    sinkWrite(chain.update(@import("port/fixture.zig").Pref).set(.{ .settings = pr.settings.jsonSet(.{.theme}, 1) }).all());
+}
+
+// case: 不可分段的加密列上按字面找（移植自 easy-query-ts test/test/guards.test.ts:65；生成的引用上就没有这个方法）
+// error: no field or member function named 'contains'
+test {
+    const su = @import("port/refs.zig").secret_user;
+    sink(chain.from(@import("port/fixture.zig").SecretUser).where(.{su.id_card.contains("x")}));
+}
+
+// case: 加密列上写原样的 like 模式
+// error: like takes a raw pattern, which cannot be encrypted
+test {
+    const su = @import("port/refs.zig").secret_user;
+    sink(chain.from(@import("port/fixture.zig").SecretUser).where(.{su.phone.like("%88%")}));
+}
+
+// case: 加密列上比大小
+// error: is meaningless on cipher text
+test {
+    const su = @import("port/refs.zig").secret_user;
+    sink(chain.from(@import("port/fixture.zig").SecretUser).where(.{su.phone.gt("1")}));
+}
+
+// case: sql_convert 的模板里没有 {}
+// error: the template needs one {} for the column
+test {
+    const Bad = struct {
+        id: i64,
+        phone: []const u8,
+        pub const table = "t_bad";
+        pub const sql_convert = .{ .phone = .{ .read = "upper(phone)" } };
+    };
+    sink(chain.from(Bad));
+}

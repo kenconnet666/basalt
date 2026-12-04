@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts `packages/test/test/guards.test.ts`（提交 817d60b）：软删除时一并写的列、库里生成的插入值、
-//! 禁止物理删除、maxRows。加密列的 like 在 P5。
+//! 禁止物理删除、maxRows、加密列上按字面找。
 //! 和原版的不同：$onDelete 是实体上的 `on_delete`（值取执行器的上下文），$default 的 SQL 是 `orm.raw("…")`；
 //! hardDelete: 'forbid' 和 maxRows 是执行器上下文类型上的声明（`pub const hard_delete = .forbid;`、`pub const max_rows = 2;`），
 //! 没写 hardDelete() 就删是编译错误（compile_errors.zig）。
@@ -38,6 +38,19 @@ test "插入值和插入时的默认值可以是库里算的 SQL" {
     try expect(std.mem.startsWith(u8, codes[0].code, "T-"));
     _ = try std.fmt.parseInt(u32, codes[0].code[2..], 10);
     try expectEqualStrings("GIVEN", codes[1].code);
+}
+
+// guards.test.ts:65 加密列上的 like：可分段的策略加密后匹配（不可分段的报错在 compile_errors.zig）
+test "可分段的加密列上按字面找：搜索词加密后匹配密文" {
+    try fixture.registerKeys();
+    var env = try fixture.open();
+    defer env.deinit();
+    const arena = env.arena();
+    _ = try chain.insert(Ticket).values(.{ .title = "a", .note = fixture.TicketNote.of("hello world") }).execute(env.db, arena);
+    _ = try chain.insert(Ticket).values(.{ .title = "b", .note = fixture.TicketNote.of("other") }).execute(env.db, arena);
+    const found = try chain.from(Ticket).where(.{t.note.contains("lo wo")}).select(struct { note: ?fixture.TicketNote }, .{}).toList(env.db, arena);
+    try expectEqual(1, found.len);
+    try expectEqualStrings("hello world", found[0].note.?.text);
 }
 
 /// 禁止物理删除、限制行数的执行器上下文

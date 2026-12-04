@@ -1,5 +1,9 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 column rules 组（提交 817d60b）。
-//! 枚举校验、加密列在 P5。只插入的列是实体上的 `pub const insert_only = .{.created_by};`，set 里写它是编译错误。
+//! 另有 `test/test/crypto.test.ts` 的加密列、`test/test/sql-convert.test.ts` 的 sqlConvert。
+//! 只插入的列是实体上的 `pub const insert_only = .{.created_by};`，set 里写它是编译错误。
+//! 和原版的不同：枚举是 Zig 的枚举，写不进不认识的值（只剩读出时的检查）；加密列是列类型（`orm.Encrypted` 或自己写的，
+//! 条件里的值由列类型的 `encodeOperand` 加密），密钥在运行期登记；不可分段的加密列上按字面找是编译错误；
+//! sqlConvert 是实体上的 `sql_convert`（SQL 模板），PG 的 RETURNING 能带表达式，返回的是转换后的值（原版报错）。
 
 const std = @import("std");
 const orm = @import("../orm/orm.zig");
@@ -132,4 +136,124 @@ test "按版本守住整行更新，每次更新版本加一" {
     // 表达式更新没有版本条件，但同样让版本加 1，别人手里的旧版本随之失效
     _ = try chain.update(Doc).set(.{ .title = "third" }).where(.{d.id.eq(1)}).execute(db, arena);
     try expectEqual(2, (try chain.from(Doc).first(db, arena)).?.version);
+}
+
+// suite.ts:2933 validates enum values on write and read
+test "枚举列：库里被写进了不认识的值时读出报错" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    _ = try chain.insert(Doc).values(.{ .title = "a", .created_by = "ann", .secret = fixture.Secret{ .text = "hello" }, .status = fixture.DocStatus.published }).execute(db, arena);
+    try expectEqual(fixture.DocStatus.published, (try chain.from(Doc).single(db, arena)).status);
+    try env.exec("UPDATE t_doc SET status = 'weird'");
+    try std.testing.expectError(error.InvalidEnum, chain.from(Doc).toList(db, arena));
+}
+
+// suite.ts:2983 merges versioned updates and still encodes encrypted columns
+test "批量更新合成一条时也按版本守住、照样加密" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    _ = try chain.insert(Doc).values(@as([]const NewDoc, &.{ doc("a"), doc("b") })).execute(db, arena);
+    const docs = try chain.from(Doc).orderBy(.{d.id}).toList(db, arena);
+    const changed = try arena.dupe(Doc, docs);
+    for (changed) |*x| {
+        x.secret = .{ .text = try arena.print("new {s}", .{x.title}) };
+        x.title = try arena.print("{s}!", .{x.title});
+    }
+    try expectEqual(2, try chain.update(Doc).entities(changed).batch().execute(db, arena));
+    const after = try chain.from(Doc).orderBy(.{d.id}).toList(db, arena);
+    for ([_][2][]const u8{ .{ "a!", "new a" }, .{ "b!", "new b" } }, after) |w, x| {
+        try expectEqualStrings(w[0], x.title);
+        try expectEqualStrings(w[1], x.secret.text);
+        try expectEqual(1, x.version);
+    }
+    // 还拿着版本 0：两行都没改到
+    try std.testing.expectError(error.VersionConflict, chain.update(Doc).entities(docs).batch().execute(db, arena));
+}
+
+// suite.ts:3075 encrypts transparently, including in equality conditions
+test "透明加密：库里是密文，读出是明文，相等条件里的值也加密" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    _ = try chain.insert(Doc).values(doc("a")).execute(db, arena);
+    const raw = try db.query(arena, "SELECT secret FROM t_doc", &.{});
+    try expectEqualStrings("uryyb", raw[0][0].text);
+    try expectEqualStrings("hello", (try chain.from(Doc).single(db, arena)).secret.text);
+    try expectEqual(1, try chain.from(Doc).where(.{d.secret.eq("hello")}).count(db, arena));
+}
+
+// crypto.test.ts:47
+test "加密列上照常按字面找（可分段的），读出时解密；SM4 的列比相等" {
+    try fixture.registerKeys();
+    var env = try fixture.open();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const su = refs.secret_user;
+    const User = fixture.SecretUser;
+    const P = @FieldType(User, "phone");
+    const C = @FieldType(User, "id_card");
+    const rows = [_]User{
+        .{ .id = 1, .phone = .of("18888888001"), .id_card = .of("330000000000000001") },
+        .{ .id = 2, .phone = .of("13900000002"), .id_card = .of("330000000000000002") },
+    };
+    _ = try chain.insert(User).values(@as([]const User, &rows)).execute(db, arena);
+    const raw = try db.query(arena, "SELECT phone FROM t_secret_user WHERE id = 1", &.{});
+    try std.testing.expect(!std.mem.eql(u8, raw[0][0].text, "18888888001"));
+    // 原版的 like('8888') 是包含；这边 like 是原样的模式，加密列上写 contains
+    const found = try chain.from(User).where(.{su.phone.contains("8888")}).toList(db, arena);
+    try expectEqual(1, found.len);
+    try std.testing.expect(found[0].phone.eql(P.of("18888888001")));
+    try std.testing.expect(found[0].id_card.eql(C.of("330000000000000001")));
+    const by_prefix = try chain.from(User).where(.{su.phone.startsWith("1390")}).select(struct { id: i32 }, .{}).toList(db, arena);
+    try expectEqual(1, by_prefix.len);
+    try expectEqual(2, by_prefix[0].id);
+    // 这边新增：不可分段的列比相等、和一组值比
+    try expectEqual(1, try chain.from(User).where(.{su.id_card.eq("330000000000000002")}).count(db, arena));
+    try expectEqual(2, try chain.from(User).where(.{su.phone.in(.{ "18888888001", "13900000002" })}).count(db, arena));
+}
+
+const Contact = fixture.Contact;
+const ct = refs.contact;
+
+// sql-convert.test.ts:29
+test "sqlConvert：写入经 write 转换，读出、条件、排序都用 read 转换后的值" {
+    var env = try fixture.open();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const rows = [_]struct { name: []const u8, phone: []const u8 }{ .{ .name = "a", .phone = "138-0000" }, .{ .name = "b", .phone = "139-1111" } };
+    _ = try chain.insert(Contact).values(@as([]const @TypeOf(rows[0]), &rows)).execute(db, arena);
+    const stored = try db.query(arena, "SELECT phone FROM t_contact ORDER BY id", &.{});
+    try expectEqualStrings("3133382D30303030", stored[0][0].text);
+    try expectEqualStrings("3133392D31313131", stored[1][0].text);
+    const found = try chain.from(Contact).where(.{ct.phone.startsWith("139")}).orderBy(.{ct.phone}).select(struct { name: []const u8, phone: []const u8 }, .{}).toList(db, arena);
+    try expectEqual(1, found.len);
+    try expectEqualStrings("b", found[0].name);
+    try expectEqualStrings("139-1111", found[0].phone);
+    try expectEqualStrings("138-0000", (try chain.from(Contact).find(db, arena, 1)).?.phone);
+    _ = try chain.update(Contact).set(.{ .phone = "137-2222" }).where(.{ct.phone.eq("138-0000")}).execute(db, arena);
+    try expectEqualStrings("137-2222", (try chain.from(Contact).find(db, arena, 1)).?.phone);
+}
+
+// sql-convert.test.ts:59
+test "sqlConvert：upsert 认得转换过的列；RETURNING 返回转换后的值" {
+    var env = try fixture.open();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    _ = try chain.insert(Contact).values(.{ .name = "a", .phone = "1" }).execute(db, arena);
+    _ = try chain.insert(Contact).values(.{ .name = "a", .phone = "2" }).onConflict(.{ct.name}).merge(.{ct.phone}).execute(db, arena);
+    try expectEqualStrings("2", (try chain.from(Contact).find(db, arena, 1)).?.phone);
+    // 原版 returning('phone') 报错、returnEntity 改为插入后查回；PG 的 RETURNING 写得了 read 的表达式
+    const inserted = try chain.insert(Contact).values(.{ .name = "c", .phone = "4" }).returning(Contact).execute(db, arena);
+    // 上面那次 upsert 已经用掉一个自增值
+    try expectEqual(3, inserted[0].id);
+    try expectEqualStrings("c", inserted[0].name);
+    try expectEqualStrings("4", inserted[0].phone);
 }

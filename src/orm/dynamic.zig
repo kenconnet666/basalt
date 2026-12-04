@@ -355,7 +355,15 @@ fn leafOf(comptime c: Column, op_name: []const u8, value: ?jsonc.Value, x: *Extr
             const ends = pair orelse return fail(x.diag, .{ "condition: between on '", c.name, "' needs [start, end]" });
             var out: [2]orm.Expr = undefined;
             var n: usize = 0;
-            for (ends, [_]orm.CmpOp{ .ge, .le }) |end, cmp_op| if (!blank(end)) {
+            for (ends, [_]orm.CmpOp{ .ge, .le }, 0..) |end, cmp_op, k| if (!blank(end)) {
+                // 时刻列上只写了日期的一端按整天算（UTC）：结束是「小于第二天 0 点」
+                if (comptime orm.Unwrap(c.T) == orm.DateTime) if (end.data == .string and end.data.string.len == 10) {
+                    const day = orm.Date.parse(end.data.string) catch return fail(x.diag, .{ "'", c.name, "' expects a date or a time, got '", end.data.string, "'" });
+                    const us = (@as(i64, day.days) + @as(i64, @intCast(k))) * std.time.us_per_day;
+                    out[n] = try x.cmp(if (k == 0) .ge else .lt, c.e, try x.param(.{ .int = us }));
+                    n += 1;
+                    continue;
+                };
                 out[n] = try x.cmp(cmp_op, c.e, try x.param(try jsonValue(c, end, x)));
                 n += 1;
             };
@@ -402,7 +410,7 @@ fn jsonValue(comptime c: Column, value: ?jsonc.Value, x: *Extra) !orm.Value {
     const U = orm.Unwrap(c.T);
     const v = value orelse return fail(x.diag, .{ "condition: '", c.name, "' needs a value" });
     return switch (v.data) {
-        .string => |s| parseText(c.T, c.name, s, x.diag),
+        .string => |s| parseTyped(c.T, c.name, s, x),
         .null => .null,
         .number => |n| switch (@typeInfo(U)) {
             .int, .float => parseText(c.T, c.name, n, x.diag),
@@ -411,6 +419,16 @@ fn jsonValue(comptime c: Column, value: ?jsonc.Value, x: *Extra) !orm.Value {
         .bool => |b| if (U == bool) .{ .boolean = b } else fail(x.diag, .{ "condition: '", c.name, "' does not take true / false" }),
         else => fail(x.diag, .{ "condition: '", c.name, "' takes a single value" }),
     };
+}
+
+/// 同 parseText，另外认得自己会解析的列类型（有 `parse` 的：时刻、日期、定点小数、uuid …），按它的 toSql 编码
+fn parseTyped(comptime T: type, key: []const u8, s: []const u8, x: *Extra) !orm.Value {
+    const U = orm.Unwrap(T);
+    if (comptime orm.types.isCustom(U) and @hasDecl(U, "parse")) {
+        const v = U.parse(s) catch return fail(x.diag, .{ "'", key, "' cannot parse '", s, "'" });
+        return v.toSql(x.arena);
+    }
+    return parseText(T, key, s, x.diag);
 }
 
 /// 地址栏里的文字按列的类型读成值：整数、小数、布尔（true / false / 1 / 0）、枚举（成员名）、文字原样

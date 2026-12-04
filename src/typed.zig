@@ -10,7 +10,7 @@
 //! | `?T` | `null` 或 T |
 //! | `[]const u8` | 字符串 |
 //! | `[]const T`、`[N]T`、`@Vector(N, T)` | 数组（后两者长度必须是 N） |
-//! | `*const T` | T |
+//! | `*const T` | T（写的时候，指向 u8 数组的指针——字符串字面量——是字符串；basalt 加的，JSON 列的部分修改里常写 `.theme = "dark"`） |
 //! | 结构体 | 对象：不认识的键报错；没有默认值的字段必须写 |
 //! | 带标签的联合 | 只有一个键的对象 `{ "成员": 值 }`；没有载荷的成员也可以写成字符串 |
 //!
@@ -263,7 +263,7 @@ pub const Encoder = struct {
             },
             .optional => if (value) |v| try e.write(v) else try e.s.write(null),
             .pointer => |info| switch (info.size) {
-                .one => try e.write(value.*),
+                .one => if (comptime @typeInfo(info.child) == .array and @typeInfo(info.child).array.child == u8) try e.s.write(@as([]const u8, value)) else try e.write(value.*),
                 .slice => if (info.child == u8) try e.s.write(value) else try e.items(value),
                 else => @compileError("jsonc: unsupported pointer type " ++ @typeName(T)),
             },

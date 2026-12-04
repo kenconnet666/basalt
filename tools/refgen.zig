@@ -65,9 +65,10 @@ fn category(comptime T: type) []const u8 {
     const U = if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
     return switch (@typeInfo(U)) {
         .int, .float => "NumCol",
-        .pointer => |p| if (p.size == .slice and p.child == u8) "TextCol" else "Col",
-        // 自己声明 numeric 的列类型（orm.Decimal）是数字列
-        .@"struct" => if (@hasDecl(U, "numeric") and U.numeric) "NumCol" else if (@hasDecl(U, "temporal") and U.temporal) "TimeCol" else "Col",
+        // 自己声明 numeric 的列类型（orm.Decimal）是数字列；temporal 是时间列；array_column 是数组列；
+        // searchable 的（可分段的加密列）是文本列；没有 toSql 的结构体是 JSON 列
+        .@"struct" => if (@hasDecl(U, "numeric") and U.numeric) "NumCol" else if (@hasDecl(U, "temporal") and U.temporal) "TimeCol" else if (@hasDecl(U, "array_column")) "ArrCol" else if (@hasDecl(U, "searchable") and U.searchable) "TextCol" else if (orm.types.isJson(U)) "JsonCol" else "Col",
+        .pointer => |p| if (p.size == .slice and p.child == u8) "TextCol" else if (orm.types.isJson(U)) "JsonCol" else "Col",
         else => "Col",
     };
 }

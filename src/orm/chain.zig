@@ -656,8 +656,10 @@ pub fn Time(comptime S: type) type {
         pub const ColType = S.ColType;
         pub const what = S.what;
         const is_date = orm.Unwrap(ColType) == orm.Date;
-        const at_utc = if (is_date) "" else " AT TIME ZONE 'UTC'";
-        const pg_type = if (is_date) "date" else "timestamptz";
+        // 不带时区的日期时间（orm.LocalDateTime）是 PG 的 timestamp：就是墙上的时间，不换算时区
+        const is_local = orm.Unwrap(ColType) == orm.LocalDateTime;
+        const at_utc = if (is_date or is_local) "" else " AT TIME ZONE 'UTC'";
+        const pg_type = if (is_date) "date" else if (is_local) "timestamp" else "timestamptz";
 
         fn PartOf(comptime field: []const u8) type {
             return Num(SqlSrc(&.{ "CAST(EXTRACT(" ++ field ++ " FROM ", at_utc ++ ") AS integer)" }, struct { Self }, Like(ColType, i32), .{}));
@@ -727,7 +729,7 @@ pub fn Time(comptime S: type) type {
             return .{ .s = .{ .a = .{ self, other } } };
         }
         /// self - other 有几个 unit（向零取整）；只用在时刻上，日期用 diffDays
-        pub fn diff(self: Self, other: anytype, comptime unit: TimeUnit) Num(SqlSrc(&.{ "CAST(TRUNC(EXTRACT(EPOCH FROM (", " - CAST(", " AS timestamptz))) / " ++ unitSeconds(unit) ++ ") AS bigint)" }, Args2(Self, @TypeOf(other)), Like(ColType, i64), .{})) {
+        pub fn diff(self: Self, other: anytype, comptime unit: TimeUnit) Num(SqlSrc(&.{ "CAST(TRUNC(EXTRACT(EPOCH FROM (", " - CAST(", " AS " ++ pg_type ++ "))) / " ++ unitSeconds(unit) ++ ") AS bigint)" }, Args2(Self, @TypeOf(other)), Like(ColType, i64), .{})) {
             if (is_date) @compileError("diff(...) is for date-times; use diffDays on dates");
             return .{ .s = .{ .a = .{ self, other } } };
         }
@@ -736,7 +738,7 @@ pub fn Time(comptime S: type) type {
             return .{ .s = .{ .a = .{self} } };
         }
         /// 截断到单位的开头（周从星期一算）：`u.created_at.dateTrunc(.month)`
-        pub fn dateTrunc(self: Self, comptime unit: TimeUnit) Time(SqlSrc(if (is_date) &.{ "CAST(DATE_TRUNC('" ++ @tagName(unit) ++ "', ", ") AS date)" } else &.{ "(DATE_TRUNC('" ++ @tagName(unit) ++ "', ", " AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')" }, struct { Self }, ColType, .{})) {
+        pub fn dateTrunc(self: Self, comptime unit: TimeUnit) Time(SqlSrc(if (is_date) &.{ "CAST(DATE_TRUNC('" ++ @tagName(unit) ++ "', ", ") AS date)" } else if (is_local) &.{ "DATE_TRUNC('" ++ @tagName(unit) ++ "', ", ")" } else &.{ "(DATE_TRUNC('" ++ @tagName(unit) ++ "', ", " AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')" }, struct { Self }, ColType, .{})) {
             return .{ .s = .{ .a = .{self} } };
         }
         /// NULL 时用 v（COALESCE）
@@ -867,6 +869,364 @@ pub fn Basic(comptime S: type) type {
         /// NULL 和 NULL 也相等（IS NOT DISTINCT FROM）；值可以是可空的
         pub fn eqNullSafe(self: Self, v: anytype) Cmp(.not_distinct, Self, Norm(@TypeOf(v))) {
             return .{ .l = self, .r = v };
+        }
+    };
+}
+
+// ───────── 数组列、JSON 列 ─────────
+
+/// 数组列（orm.Array）
+pub fn ArrCol(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+    return Arr(ColSrc(scope, path, field, T, nullable));
+}
+
+/// 数组：含不含某个元素、全含 / 含其一、元素个数；另有比较、排序。
+/// PG 写成 `$1 = ANY(列)`、`列 @> $2`、`列 && $3`、`cardinality(列)`
+pub fn Arr(comptime S: type) type {
+    return struct {
+        s: S = undefined,
+
+        const Self = @This();
+        pub const ColType = S.ColType;
+        pub const what = S.what;
+        /// 元素的类型
+        pub const Elem = orm.Unwrap(S.ColType).Elem;
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return S.operand(deeper(src, &.{"s"}), lw);
+        }
+
+        /// 有这个元素
+        pub fn has(self: Self, v: anytype) ArrHas(Self, Norm(@TypeOf(v))) {
+            return .{ .x = self, .v = v };
+        }
+        /// 这些元素都有（`@>`）
+        pub fn hasAll(self: Self, vs: []const Elem) ArrSet(Self, " @> ") {
+            return .{ .x = self, .v = .{ .items = vs } };
+        }
+        /// 至少有一个（`&&`）
+        pub fn hasAny(self: Self, vs: []const Elem) ArrSet(Self, " && ") {
+            return .{ .x = self, .v = .{ .items = vs } };
+        }
+        /// 元素个数（列是 NULL 时是 NULL）
+        pub fn arrayLength(self: Self) Num(SqlSrc(&.{ "cardinality(", ")" }, struct { Self }, ?i64, .{})) {
+            return .{ .s = .{ .a = .{self} } };
+        }
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+    };
+}
+
+fn ArrHas(comptime X: type, comptime V: type) type {
+    return struct {
+        x: X,
+        v: V,
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            orm.checkOperand(X.Elem, V, X.what ++ ".has");
+            return orm.sqlExpr(&.{ "(", " = ANY(", "))" }, &.{ lw.param(deeper(src, &.{"v"})), X.operand(deeper(src, &.{"x"}), lw) });
+        }
+    };
+}
+
+/// 和一组元素比：参数是数组字面量（orm.Array 编码）
+fn ArrSet(comptime X: type, comptime op: []const u8) type {
+    return struct {
+        x: X,
+        v: orm.Array(X.Elem),
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return orm.sqlExpr(&.{ "(", op, ")" }, &.{ X.operand(deeper(src, &.{"x"}), lw), lw.param(deeper(src, &.{"v"})) });
+        }
+    };
+}
+
+/// JSON 列（没有自己的 toSql 的结构体 / 切片）
+pub fn JsonCol(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+    return Json(ColSrc(scope, path, field, T, nullable));
+}
+
+/// JSON：按路径取值（路径是 `.{ .profile, .age }`、`.{ .items, 0, .name }`，按列的 Zig 类型在编译期检查，
+/// 取出的值带类型）、在 UPDATE 里改一部分（jsonSet / jsonAppend / jsonRemove / jsonMerge，结果还是这一列，能接着改）、
+/// 按数组元素过滤（jsonSome）。PG 写成 `#>` / `#>>` / `jsonb_set` / `#-` / `||` / `jsonb_to_recordset`
+pub fn Json(comptime S: type) type {
+    return struct {
+        s: S = undefined,
+
+        const Self = @This();
+        pub const ColType = S.ColType;
+        pub const what = S.what;
+        /// 列的 Zig 类型（拆掉可空）
+        pub const Doc = orm.Unwrap(S.ColType);
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return S.operand(deeper(src, &.{"s"}), lw);
+        }
+
+        /// 路径上的对象或数组（JSON 解码成路径上的 Zig 类型）；标量用 jsonText / jsonNumber / jsonBoolean
+        pub fn json(self: Self, comptime path: anytype) Basic(JsonGet(Self, path, .json)) {
+            return .{ .s = .{ .x = self } };
+        }
+        /// 路径上的值写成文字（没有是 NULL）
+        pub fn jsonText(self: Self, comptime path: anytype) Text(JsonGet(Self, path, .text)) {
+            return .{ .s = .{ .x = self } };
+        }
+        /// 路径上的数字（路径的终点要是整数或浮点数）
+        pub fn jsonNumber(self: Self, comptime path: anytype) Num(JsonGet(Self, path, .number)) {
+            return .{ .s = .{ .x = self } };
+        }
+        /// 路径上的布尔
+        pub fn jsonBoolean(self: Self, comptime path: anytype) Basic(JsonGet(Self, path, .boolean)) {
+            return .{ .s = .{ .x = self } };
+        }
+        /// 路径上数组的长度
+        pub fn jsonLength(self: Self, comptime path: anytype) Num(JsonGet(Self, path, .length)) {
+            return .{ .s = .{ .x = self } };
+        }
+        /// 路径上有值（数组下标没越界、字段在）
+        pub fn jsonHas(self: Self, comptime path: anytype) JsonHas(Self, path) {
+            return .{ .x = self };
+        }
+        /// 路径上换成 v（字符串、数字、对象都按 JSON 写）：UPDATE 的 set 里 `.settings = p.settings.jsonSet(.{ .profile, .level }, 2)`
+        pub fn jsonSet(self: Self, comptime path: anytype, v: anytype) Json(JsonEdit(Self, path, .set, @TypeOf(v))) {
+            return .{ .s = .{ .x = self, .v = v } };
+        }
+        /// 路径上的数组末尾加一个元素
+        pub fn jsonAppend(self: Self, comptime path: anytype, v: anytype) Json(JsonEdit(Self, path, .append, @TypeOf(v))) {
+            return .{ .s = .{ .x = self, .v = v } };
+        }
+        /// 去掉路径上的值
+        pub fn jsonRemove(self: Self, comptime path: anytype) Json(JsonEdit(Self, path, .remove, void)) {
+            return .{ .s = .{ .x = self, .v = {} } };
+        }
+        /// 浅合并：v 的字段（顶层的键）整个换掉
+        pub fn jsonMerge(self: Self, v: anytype) Json(JsonEdit(Self, .{}, .merge, @TypeOf(v))) {
+            return .{ .s = .{ .x = self, .v = v } };
+        }
+        /// 路径上的数组里有一个元素同时满足这些条件（元素的字段用 `chain.elemText(.sku)` / `elemNum` / `elemBool`）；
+        /// 路径不存在的行为假
+        pub fn jsonSome(self: Self, comptime path: anytype, conds: anytype) JsonSome(Self, path, @TypeOf(conds)) {
+            return .{ .x = self, .conds = conds };
+        }
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+    };
+}
+
+/// JSON 里沿路径走到的类型：`.字段` 走结构体，整数走数组 / 切片（可空的先拆开）
+fn JsonAt(comptime T: type, comptime path: anytype) type {
+    var cur = T;
+    for (@typeInfo(@TypeOf(path)).@"struct".field_names) |i| {
+        const item = @field(path, i);
+        cur = orm.Unwrap(cur);
+        if (@TypeOf(item) == @EnumLiteral()) {
+            const name = @tagName(item);
+            if (@typeInfo(cur) != .@"struct" or !@hasField(cur, name)) @compileError("JSON path: " ++ @typeName(cur) ++ " has no field '" ++ name ++ "'");
+            cur = @FieldType(cur, name);
+        } else if (@TypeOf(item) == comptime_int) {
+            cur = switch (@typeInfo(cur)) {
+                .pointer => |p| if (p.size == .slice and !orm.isString(cur)) p.child else @compileError("JSON path: " ++ @typeName(cur) ++ " is not an array; use a field name"),
+                .array => |a| a.child,
+                else => @compileError("JSON path: " ++ @typeName(cur) ++ " is not an array; use a field name"),
+            };
+        } else @compileError("JSON path items are .field names or array indexes, e.g. .{ .items, 0, .name }");
+    }
+    return cur;
+}
+
+/// 路径写成 PG 的文字数组常量：`'{items,0,name}'`
+fn jsonPathLiteral(comptime path: anytype) []const u8 {
+    var out: []const u8 = "'{";
+    for (@typeInfo(@TypeOf(path)).@"struct".field_names, 0..) |i, k| {
+        const item = @field(path, i);
+        if (k > 0) out = out ++ ",";
+        out = out ++ if (@TypeOf(item) == @EnumLiteral()) @tagName(item) else std.fmt.comptimePrint("{d}", .{item});
+    }
+    return out ++ "}'";
+}
+
+const JsonKind = enum { json, text, number, boolean, length };
+
+/// 按路径取值（来源）
+fn JsonGet(comptime X: type, comptime path: anytype, comptime kind: JsonKind) type {
+    const Leaf = orm.Unwrap(JsonAt(X.Doc, path));
+    const lit = jsonPathLiteral(path);
+    const leafIsArray = @typeInfo(Leaf) == .array or (@typeInfo(Leaf) == .pointer and @typeInfo(Leaf).pointer.size == .slice and !orm.isString(Leaf));
+    const T = switch (kind) {
+        .json => if (orm.types.isJson(Leaf)) ?Leaf else @compileError("json(...): the path ends at " ++ @typeName(Leaf) ++ "; use jsonText / jsonNumber / jsonBoolean for single values"),
+        .text => if (orm.types.isJson(Leaf)) @compileError("jsonText(...): the path ends at " ++ @typeName(Leaf) ++ "; use json(...)") else ?[]const u8,
+        .number => if (@typeInfo(Leaf) == .int or @typeInfo(Leaf) == .float) ?f64 else @compileError("jsonNumber(...): the path ends at " ++ @typeName(Leaf) ++ ", not a number"),
+        .boolean => if (Leaf == bool) ?bool else @compileError("jsonBoolean(...): the path ends at " ++ @typeName(Leaf) ++ ", not a bool"),
+        .length => if (leafIsArray) ?i64 else @compileError("jsonLength(...): the path ends at " ++ @typeName(Leaf) ++ ", not an array"),
+    };
+    const parts: []const []const u8 = switch (kind) {
+        .json => &.{ "(", " #> " ++ lit ++ ")" },
+        .text => &.{ "(", " #>> " ++ lit ++ ")" },
+        .number => &.{ "CAST(", " #>> " ++ lit ++ " AS double precision)" },
+        .boolean => &.{ "CAST(", " #>> " ++ lit ++ " AS boolean)" },
+        .length => &.{ "jsonb_array_length(", " #> " ++ lit ++ ")" },
+    };
+    return struct {
+        x: X,
+        pub const ColType = T;
+        pub const what = X.what ++ "." ++ @tagName(kind) ++ "(" ++ lit ++ ")";
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return orm.sqlExpr(parts, &.{X.operand(deeper(src, &.{"x"}), lw)});
+        }
+    };
+}
+
+fn JsonHas(comptime X: type, comptime path: anytype) type {
+    _ = JsonAt(X.Doc, path);
+    const lit = jsonPathLiteral(path);
+    return struct {
+        x: X,
+        // 条件，也能当布尔值选出来
+        pub const ColType = bool;
+        pub const what = X.what ++ ".jsonHas(" ++ lit ++ ")";
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return operand(src, lw);
+        }
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return orm.sqlExpr(&.{ "((", " #> " ++ lit ++ ") IS NOT NULL)" }, &.{X.operand(deeper(src, &.{"x"}), lw)});
+        }
+    };
+}
+
+/// JSON 里一个值能不能放到类型是 T 的位置：对象 / 数组要是同一类型或字段都对得上的匿名结构体，标量同列的比较规则
+fn checkJsonValue(comptime T: type, comptime V: type, comptime what: []const u8) void {
+    const U = orm.Unwrap(T);
+    if (V == U or V == T) return;
+    if (orm.types.isJson(U) and @typeInfo(U) == .@"struct" and @typeInfo(V) == .@"struct") {
+        for (@typeInfo(V).@"struct".field_names) |f| {
+            if (!@hasField(U, f)) @compileError(what ++ ": " ++ @typeName(U) ++ " has no field '" ++ f ++ "'");
+            checkJsonValue(@FieldType(U, f), @FieldType(V, f), what ++ "." ++ f);
+        }
+        return;
+    }
+    if (orm.types.isJson(U)) {
+        // 数组：空的元组、同元素的切片 / 数组都行
+        if (@typeInfo(V) == .@"struct" and @typeInfo(V).@"struct".is_tuple and @typeInfo(V).@"struct".field_names.len == 0) return;
+        if (@typeInfo(V) == .pointer) return;
+        @compileError(what ++ ": expected " ++ @typeName(U) ++ ", got " ++ @typeName(V));
+    }
+    orm.checkOperand(T, Norm(V), what);
+}
+
+const JsonEditKind = enum { set, append, remove, merge };
+
+/// 改 JSON 的一部分（来源）：结果还是整个文档（类型同列）
+fn JsonEdit(comptime X: type, comptime path: anytype, comptime kind: JsonEditKind, comptime V: type) type {
+    const lit = jsonPathLiteral(path);
+    const Leaf = JsonAt(X.Doc, path);
+    switch (kind) {
+        .set => checkJsonValue(Leaf, V, X.what ++ ".jsonSet"),
+        .append => {
+            const L = orm.Unwrap(Leaf);
+            const elem = switch (@typeInfo(L)) {
+                .pointer => |p| if (p.size == .slice and !orm.isString(L)) p.child else @compileError("jsonAppend: the path ends at " ++ @typeName(L) ++ ", not an array"),
+                else => @compileError("jsonAppend: the path ends at " ++ @typeName(L) ++ ", not an array"),
+            };
+            checkJsonValue(elem, V, X.what ++ ".jsonAppend");
+        },
+        .merge => checkJsonValue(X.Doc, V, X.what ++ ".jsonMerge"),
+        .remove => {},
+    }
+    return struct {
+        x: X,
+        v: V,
+        pub const ColType = X.ColType;
+        pub const Doc = X.Doc;
+        pub const what = X.what;
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const x = X.operand(deeper(src, &.{"x"}), lw);
+            return switch (kind) {
+                .set => orm.sqlExpr(&.{ "jsonb_set(", ", " ++ lit ++ ", CAST(", " AS jsonb))" }, &.{ x, lw.jsonParam(deeper(src, &.{"v"})) }),
+                .append => orm.sqlExpr(&.{ "jsonb_set(", ", " ++ lit ++ ", COALESCE(", " #> " ++ lit ++ ", '[]'::jsonb) || jsonb_build_array(CAST(", " AS jsonb)))" }, &.{ x, x, lw.jsonParam(deeper(src, &.{"v"})) }),
+                .remove => orm.sqlExpr(&.{ "(", " #- " ++ lit ++ ")" }, &.{x}),
+                .merge => orm.sqlExpr(&.{ "(", " || CAST(", " AS jsonb))" }, &.{ x, lw.jsonParam(deeper(src, &.{"v"})) }),
+            };
+        }
+    };
+}
+
+/// jsonSome：`EXISTS (SELECT 1 FROM jsonb_to_recordset(列 #> 路径) AS eq_j(字段 类型, …) WHERE 条件)`
+fn JsonSome(comptime X: type, comptime path: anytype, comptime C: type) type {
+    const L = orm.Unwrap(JsonAt(X.Doc, path));
+    const Elem = switch (@typeInfo(L)) {
+        .pointer => |p| if (p.size == .slice and @typeInfo(p.child) == .@"struct") p.child else @compileError("jsonSome: the path must end at an array of objects, not " ++ @typeName(L)),
+        else => @compileError("jsonSome: the path must end at an array of objects, not " ++ @typeName(L)),
+    };
+    const lit = jsonPathLiteral(path);
+    return struct {
+        x: X,
+        conds: C,
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const items = lowerAll(C, deeper(src, &.{"conds"}), lw);
+            if (items.len == 0) @compileError("jsonSome needs a condition on the elements");
+            for (items) |e| checkElemFields(Elem, e);
+            var decl: []const u8 = "";
+            for (@typeInfo(Elem).@"struct".field_names, @typeInfo(Elem).@"struct".field_types, 0..) |f, T, k| {
+                decl = decl ++ (if (k > 0) ", " else "") ++ f ++ " " ++ orm.types.columnType(orm.Unwrap(T), "postgres");
+            }
+            var parts: []const []const u8 = &.{ "EXISTS (SELECT 1 FROM jsonb_to_recordset(", " #> " ++ lit ++ ") AS eq_j(" ++ decl ++ ") WHERE " };
+            for (items[1..]) |_| parts = parts ++ &[_][]const u8{" AND "};
+            parts = parts ++ &[_][]const u8{")"};
+            return .{ .sql = .{ .parts = parts, .args = &[_]orm.Expr{X.operand(deeper(src, &.{"x"}), lw)} ++ items } };
+        }
+    };
+}
+
+/// jsonSome 的条件里用到的元素字段都要在元素的类型里
+fn checkElemFields(comptime Elem: type, comptime e: orm.Expr) void {
+    switch (e) {
+        .col => |r| if (std.mem.eql(u8, r.scope, orm.elem_scope) and !@hasField(Elem, r.field)) @compileError("jsonSome: the elements (" ++ @typeName(Elem) ++ ") have no field '" ++ r.field ++ "'"),
+        .cmp => |x| {
+            checkElemFields(Elem, x.l.*);
+            checkElemFields(Elem, x.r.*);
+        },
+        .all, .any => |xs| for (xs) |x| checkElemFields(Elem, x),
+        .not => |x| checkElemFields(Elem, x.*),
+        .is_null => |x| checkElemFields(Elem, x.e.*),
+        .func => |x| for (x.args) |a| checkElemFields(Elem, a),
+        .sql => |x| for (x.args) |a| checkElemFields(Elem, a),
+        .arith => |x| {
+            checkElemFields(Elem, x.l.*);
+            checkElemFields(Elem, x.r.*);
+        },
+        else => {},
+    }
+}
+
+/// jsonSome 里元素的一个字段：文字 / 数字 / 布尔（字段在不在元素的类型里在 jsonSome 里检查）
+pub fn elemText(comptime field: @EnumLiteral()) Text(ElemSrc(@tagName(field), ?[]const u8)) {
+    return .{};
+}
+pub fn elemNum(comptime field: @EnumLiteral()) Num(ElemSrc(@tagName(field), ?f64)) {
+    return .{};
+}
+pub fn elemBool(comptime field: @EnumLiteral()) Basic(ElemSrc(@tagName(field), ?bool)) {
+    return .{};
+}
+
+fn ElemSrc(comptime name: []const u8, comptime T: type) type {
+    return struct {
+        pub const ColType = T;
+        pub const what = "elem." ++ name;
+        pub fn operand(comptime _: []const []const u8, comptime _: *orm.Lower) orm.Expr {
+            return orm.col(orm.elem_scope, "", name);
         }
     };
 }
@@ -1259,11 +1619,73 @@ fn splitFmt(comptime fmt: []const u8) []const []const u8 {
 
 /// PG 专属的写法（按 PG 渲染；用在别的库上库会报错）
 pub const pg = struct {
-    /// jsonb 列上的键：`chain.pg.jsonb(i.attrs).hasAnyKey(.{ "a", "c" })`
+    /// jsonb 列上的键、包含、JSONPath：`chain.pg.jsonb(i.attrs).hasAnyKey(.{ "a", "c" })`
     pub fn jsonb(x: anytype) Jsonb(@TypeOf(x)) {
         return .{ .x = x };
     }
+
+    /// 任意数组表达式上的条件：`chain.pg.array(chain.sql([]const u8, "ARRAY['a', 'b']", .{})).hasAll(.{ "a", "b" })`
+    pub fn array(x: anytype) PgArray(@TypeOf(x)) {
+        return .{ .x = x };
+    }
+
+    /// 全文检索（`simple` 配置：按空白和标点切词，不分语言）：`chain.pg.fulltext(p.title).matches("tips")`、`.rank("tips")`
+    pub fn fulltext(x: anytype) Fulltext(@TypeOf(x)) {
+        return .{ .x = x };
+    }
 };
+
+pub fn PgArray(comptime X: type) type {
+    return struct {
+        x: X,
+        const Self = @This();
+        /// 这些值都在数组里（`@> ARRAY[…]`）
+        pub fn hasAll(self: Self, vs: anytype) ArrayOp(" @> ARRAY[", X, @TypeOf(vs)) {
+            return .{ .x = self.x, .vs = vs };
+        }
+        /// 至少有一个在（`&& ARRAY[…]`）
+        pub fn hasAny(self: Self, vs: anytype) ArrayOp(" && ARRAY[", X, @TypeOf(vs)) {
+            return .{ .x = self.x, .vs = vs };
+        }
+        /// 元素个数（cardinality）
+        pub fn length(self: Self) Num(SqlSrc(&.{ "cardinality(", ")" }, struct { X }, ?i64, .{})) {
+            return .{ .s = .{ .a = .{self.x} } };
+        }
+    };
+}
+
+fn ArrayOp(comptime op: []const u8, comptime X: type, comptime Vs: type) type {
+    const fields = @typeInfo(Vs).@"struct".field_names;
+    if (fields.len == 0) @compileError("pg.array: give at least one value");
+    return struct {
+        x: X,
+        vs: Vs,
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            var parts: []const []const u8 = &.{"("};
+            var args: []const orm.Expr = &.{X.operand(deeper(src, &.{"x"}), lw)};
+            for (fields, 0..) |i, k| {
+                parts = parts ++ &[_][]const u8{if (k == 0) op else ", "};
+                args = args ++ &[_]orm.Expr{typedArg(@FieldType(Vs, i), deeper(src, &.{ "vs", i }), lw)};
+            }
+            return .{ .sql = .{ .parts = parts ++ &[_][]const u8{"])"}, .args = args } };
+        }
+    };
+}
+
+pub fn Fulltext(comptime X: type) type {
+    return struct {
+        x: X,
+        const Self = @This();
+        /// 包含这些词（`to_tsvector(x) @@ plainto_tsquery(q)`）
+        pub fn matches(self: Self, q: anytype) Raw(bool, "(to_tsvector('simple', {}) @@ plainto_tsquery('simple', {}))", struct { X, Norm(@TypeOf(q)) }) {
+            return .{ .a = .{ self.x, q } };
+        }
+        /// 相关度（ts_rank）
+        pub fn rank(self: Self, q: anytype) Num(SqlSrc(&.{ "ts_rank(to_tsvector('simple', ", "), plainto_tsquery('simple', ", "))" }, struct { X, Norm(@TypeOf(q)) }, ?f64, .{})) {
+            return .{ .s = .{ .a = .{ self.x, q } } };
+        }
+    };
+}
 
 pub fn Jsonb(comptime X: type) type {
     return struct {
@@ -1281,6 +1703,18 @@ pub fn Jsonb(comptime X: type) type {
         /// 这些键都有（`?&`）
         pub fn hasAllKeys(self: Self, keys: anytype) KeyTest(" ?& ", X, @TypeOf(keys)) {
             return .{ .x = self.x, .keys = keys };
+        }
+        /// 包含这个 JSON（`@>`，参数是 JSON 文字）
+        pub fn contains(self: Self, json_text: []const u8) Raw(bool, "({} @> CAST({} AS jsonb))", struct { X, []const u8 }) {
+            return .{ .a = .{ self.x, json_text } };
+        }
+        /// JSONPath 找得到（`jsonb_path_exists`）
+        pub fn pathExists(self: Self, jsonpath: []const u8) Raw(bool, "jsonb_path_exists({}, CAST({} AS jsonpath))", struct { X, []const u8 }) {
+            return .{ .a = .{ self.x, jsonpath } };
+        }
+        /// JSONPath 谓词成立（`jsonb_path_match`）
+        pub fn pathMatch(self: Self, jsonpath: []const u8) Raw(bool, "jsonb_path_match({}, CAST({} AS jsonpath))", struct { X, []const u8 }) {
+            return .{ .a = .{ self.x, jsonpath } };
         }
     };
 }
@@ -1382,6 +1816,27 @@ fn deeper(comptime src: []const []const u8, comptime more: []const []const u8) [
     return src ++ more;
 }
 
+/// 列类型自己编码条件里的值（orm.Encrypted）
+fn encodesOperand(comptime T: type) bool {
+    const U = orm.Unwrap(T);
+    return @typeInfo(U) == .@"struct" and @hasDecl(U, "encodeOperand");
+}
+
+fn encodedCmp(comptime op: orm.CmpOp, comptime L: type, comptime lhs: orm.Expr, comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+    const U = orm.Unwrap(L.ColType);
+    const searchable = @hasDecl(U, "searchable") and U.searchable;
+    const pat: orm.Pattern = switch (op) {
+        .eq, .ne => .none,
+        .starts_with => .prefix,
+        .ends_with => .suffix,
+        .contains => .contains,
+        .like => @compileError(L.what ++ ": like takes a raw pattern, which cannot be encrypted; use contains / startsWith / endsWith"),
+        else => @compileError(L.what ++ ": " ++ @tagName(op) ++ " is meaningless on cipher text; an encrypted column only compares for equality" ++ (if (searchable) " or searches with contains / startsWith / endsWith" else "")),
+    };
+    if (pat != .none and !searchable) @compileError(L.what ++ ": " ++ @tagName(op) ++ " needs a searchable encrypted column (orm.Encrypted(.{ .key = ..., .searchable = true }))");
+    return orm.cmp(if (pat == .none) op else .like, lhs, lw.encodedPattern(src, pat, U.encodeOperand));
+}
+
 pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
     return struct {
         l: L,
@@ -1407,6 +1862,8 @@ pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
             orm.checkOperand(L.ColType, R, L.what);
             // 和可空的值比：值是 null 时 `列 = NULL` 永远不成立，多半是写错了（easy-query-ts 在运行期拒绝，这边编译期）
             if (@typeInfo(R) == .optional) @compileError(L.what ++ ": comparing with an optional value (" ++ @typeName(R) ++ "); NULL never compares equal. Use isNull() / isNotNull(), or drop the condition with `if (x) |v| col.eq(v) else null`");
+            // 加密列（列类型有 encodeOperand）：值在取参数时加密，只能比相等；可分段的还能按字面找
+            if (comptime encodesOperand(L.ColType)) return encodedCmp(op, L, lhs, deeper(src, &.{"r"}), lw);
             // startsWith / endsWith / contains 按字面找：模式在参数里拼好（转义 % _），SQL 是 `LIKE $n`
             const pat: orm.Pattern = switch (op) {
                 .starts_with, .not_starts_with, .starts_with_ci => .prefix,
@@ -1451,6 +1908,7 @@ pub fn In(comptime L: type, comptime R: type, comptime negated: bool) type {
             }
             // 运行期的切片：整个切片是一个数组参数（PG `= ANY($n)`，MySQL 渲染时展开），空切片一行都不匹配
             if (comptime ElemOf(R)) |Elem| {
+                if (comptime encodesOperand(L.ColType)) @compileError(L.what ++ ": in(slice) is not supported on an encrypted column; list the values in a tuple");
                 orm.checkOperand(L.ColType, Elem, L.what ++ " in");
                 const e = orm.cmp(.eq_any, L.operand(deeper(src, &.{"l"}), lw), lw.list(deeper(src, &.{"r"})));
                 return if (negated) .{ .not = orm.box(orm.Expr, e) } else e;
@@ -1458,7 +1916,8 @@ pub fn In(comptime L: type, comptime R: type, comptime negated: bool) type {
             var items: []const orm.Expr = &.{};
             for (@typeInfo(R).@"struct".field_names) |i| {
                 orm.checkOperand(L.ColType, Norm(@FieldType(R, i)), L.what ++ " in");
-                items = items ++ &[_]orm.Expr{lw.param(deeper(src, &.{ "r", i }))};
+                const s = deeper(src, &.{ "r", i });
+                items = items ++ &[_]orm.Expr{if (comptime encodesOperand(L.ColType)) lw.encodedPattern(s, .none, orm.Unwrap(L.ColType).encodeOperand) else lw.param(s)};
             }
             return .{ .in_list = .{ .e = orm.box(orm.Expr, L.operand(deeper(src, &.{"l"}), lw)), .items = items, .negated = negated } };
         }
@@ -2387,6 +2846,10 @@ fn values(arena: std.mem.Allocator, comptime srcs: []const orm.Src, args: anytyp
         (if (presentAt(args, s.path)) .{ .boolean = true } else .null)
     else if (s.list)
         try listAt(arena, args, s.path, s.elem, s.text)
+    else if (s.json)
+        try jsonAt(arena, args, s.path)
+    else if (s.encode) |f|
+        try f(arena, try valueAt(arena, args, s.path), s.pattern)
     else
         try orm.likePattern(arena, try valueAt(arena, args, s.path), s.pattern);
     return out;
@@ -2429,6 +2892,12 @@ fn arrayText(arena: std.mem.Allocator, v: anytype) !orm.Value {
         .boolean => |x| .{ .text = if (x) "true" else "false" },
         .list => error.BindWrongType,
     };
+}
+
+/// 同 valueAt，值写成 JSON 文字（typed.zig 按类型编码：字符串带引号、对象是对象）
+fn jsonAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const u8) !orm.Value {
+    if (path.len == 0) return orm.types.encodeJson(arena, v);
+    return jsonAt(arena, @field(v, path[0]), path[1..]);
 }
 
 fn presentAt(v: anytype, comptime path: []const []const u8) bool {

@@ -161,6 +161,15 @@ pub const Secret = struct {
         return .{ .text = try rot13(arena, v.text) };
     }
 
+    /// 条件里和文字比：参数也加密（eq 比密文）
+    pub fn acceptsOperand(comptime V: type) bool {
+        return orm.isString(V);
+    }
+
+    pub fn encodeOperand(arena: Allocator, v: orm.Value, _: orm.Pattern) anyerror!orm.Value {
+        return if (v == .text) .{ .text = try rot13(arena, v.text) } else v;
+    }
+
     fn rot13(arena: Allocator, s: []const u8) ![]const u8 {
         const out = try arena.dupe(u8, s);
         for (out) |*ch| ch.* = switch (ch.*) {
@@ -501,19 +510,23 @@ pub const PostCopy = struct {
     pub const generated = .{};
 };
 
-/// guards.test.ts：库里生成的插入值、软删除时一并写删除人（加密列的 like 在 P5）
+/// guards.test.ts：库里生成的插入值、软删除时一并写删除人、可分段的加密列
 pub const Ticket = struct {
     id: i32,
     code: []const u8,
     title: []const u8,
     deleted: bool,
     deleted_by: ?[]const u8,
+    note: ?TicketNote,
 
     pub const table = "t_ticket";
     pub const soft_delete = "deleted";
     pub const on_insert = .{ .code = orm.raw("'T-' || floor(random() * 1000)::int") };
     pub const on_delete = .{ .deleted_by = orm.ctx(.user) };
 };
+
+/// Ticket.note 的密钥在用例里登记（port_note）
+pub const TicketNote = orm.Encrypted(.{ .key = "port_note", .searchable = true });
 
 pub const Tag = struct {
     id: i32,
@@ -562,6 +575,130 @@ pub const NamedBook = struct {
     title: []const u8,
 
     pub const table = "t_named_book";
+};
+
+// ───────── P5：列类型 ─────────
+
+/// pg/test/arrays.ts：各种元素类型的数组列
+pub const Article = struct {
+    id: i32,
+    tags: orm.Array([]const u8),
+    scores: orm.Array(?i32),
+    days: orm.Array(orm.Date),
+    stamps: orm.Array(orm.DateTime),
+    bigs: orm.Array(i64),
+    prices: orm.Array(orm.Decimal(10, 2)),
+    uuids: ?orm.Array(orm.Uuid),
+
+    pub const table = "t_article";
+    pub const generated = .{};
+};
+
+/// suite.ts「extension column types」：定点小数、64 位整数、日期、不带时区的日期时间、时刻、一天里的时间、二进制
+pub const Ext = struct {
+    id: i64,
+    amount: orm.Decimal(20, 2),
+    big: i64,
+    day: orm.Date,
+    starts_at: orm.LocalDateTime,
+    at: orm.DateTime,
+    clock: orm.Time,
+    raw: orm.Bytes,
+
+    pub const table = "t_ext";
+};
+
+/// suite.ts「JSON edits」
+pub const Settings = struct {
+    theme: []const u8,
+    profile: ?struct { name: ?[]const u8 = null, level: ?i64 = null } = null,
+    tags: []const []const u8 = &.{},
+};
+
+pub const Pref = struct {
+    id: i32,
+    settings: Settings,
+
+    pub const table = "t_jpref";
+    pub const generated = .{};
+};
+
+pub const OrderBody = struct {
+    items: []const struct { sku: []const u8, qty: i64 } = &.{},
+    meta: ?struct { lines: ?[]const struct { sku: []const u8 } = null } = null,
+};
+
+pub const JOrder = struct {
+    id: i32,
+    body: OrderBody,
+
+    pub const table = "t_jorder";
+    pub const generated = .{};
+};
+
+/// json-functions.test.ts
+pub const Extra = struct {
+    code: []const u8,
+    success: bool,
+    profile: struct { age: i64, tags: []const []const u8 },
+    items: []const struct { name: []const u8, qty: i64 },
+};
+
+pub const Topic = struct {
+    id: i32,
+    extra: Extra,
+
+    pub const table = "t_topic_json";
+};
+
+/// json-schema.test.ts：JSON 列的类型自己校验（原版是 Standard Schema / zod）
+pub const Profile = struct {
+    tags: []const []const u8,
+    level: i64,
+
+    pub fn validate(p: Profile) !void {
+        if (p.level < 0) return error.InvalidLevel;
+    }
+};
+
+pub const Account = struct {
+    id: i64,
+    profile: Profile,
+
+    pub const table = "t_account";
+};
+
+/// crypto.test.ts：AES 可分段、SM4 不可分段（密钥在用例里登记）
+pub const SecretUser = struct {
+    id: i32,
+    phone: orm.Encrypted(.{ .key = "port_phone", .searchable = true }),
+    id_card: orm.Encrypted(.{ .key = "port_id_card" }),
+
+    pub const table = "t_secret_user";
+    pub const generated = .{};
+};
+
+/// 加密列用到的密钥（同 crypto.test.ts 的 key / iv）：用到加密列的用例开头登记
+pub fn registerKeys() !void {
+    const key = "1234567890abcdef";
+    const iv = "fedcba0987654321";
+    try orm.crypto.setKey("port_phone", .{ .alg = .aes, .key = key, .iv = iv });
+    try orm.crypto.setKey("port_id_card", .{ .alg = .sm4, .key = key, .iv = iv });
+    try orm.crypto.setKey("port_note", .{ .alg = .aes, .key = key ++ key, .iv = iv });
+}
+
+/// sql-convert.test.ts：库里存成大写的十六进制，读写都由库里的函数转换
+pub const Contact = struct {
+    id: i32,
+    name: []const u8,
+    phone: []const u8,
+
+    pub const table = "t_contact";
+    pub const unique = .{.{.name}};
+    pub const sql_convert = .{ .phone = .{
+        .read = "convert_from(decode({}, 'hex'), 'UTF8')",
+        .write = "upper(encode(convert_to({}, 'UTF8'), 'hex'))",
+    } };
 };
 
 // ───────── 实库环境 ─────────

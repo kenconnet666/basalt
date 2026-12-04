@@ -54,7 +54,7 @@ pub fn User(comptime scope: []const u8, comptime path: []const u8, comptime null
         name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
         age: chain.NumCol(scope, path, "age", ?i32, nullable) = .{},
         company_id: chain.NumCol(scope, path, "company_id", ?i64, nullable) = .{},
-        attrs: chain.Col(scope, path, "attrs", @FieldType(schema.User, "attrs"), nullable) = .{},
+        attrs: chain.JsonCol(scope, path, "attrs", @FieldType(schema.User, "attrs"), nullable) = .{},
         created_at: chain.TimeCol(scope, path, "created_at", @FieldType(schema.User, "created_at"), nullable) = .{},
         /// 多对一 → Company
         pub fn company(_: @This()) Company(scope, orm.joinPath(path, "company"), true) {
@@ -395,7 +395,7 @@ pub fn FilledUser(comptime scope: []const u8, comptime path: []const u8, comptim
         name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
         age: chain.NumCol(scope, path, "age", ?i32, nullable) = .{},
         company_id: chain.NumCol(scope, path, "company_id", ?i64, nullable) = .{},
-        attrs: chain.Col(scope, path, "attrs", @FieldType(schema.FilledUser, "attrs"), nullable) = .{},
+        attrs: chain.JsonCol(scope, path, "attrs", @FieldType(schema.FilledUser, "attrs"), nullable) = .{},
         created_at: chain.TimeCol(scope, path, "created_at", @FieldType(schema.FilledUser, "created_at"), nullable) = .{},
     };
 }
@@ -439,7 +439,7 @@ pub fn FnItem(comptime scope: []const u8, comptime path: []const u8, comptime nu
         }
         id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
         name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
-        attrs: chain.Col(scope, path, "attrs", @FieldType(schema.FnItem, "attrs"), nullable) = .{},
+        attrs: chain.JsonCol(scope, path, "attrs", @FieldType(schema.FnItem, "attrs"), nullable) = .{},
     };
 }
 
@@ -884,6 +884,7 @@ pub fn Ticket(comptime scope: []const u8, comptime path: []const u8, comptime nu
         title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
         deleted: chain.Col(scope, path, "deleted", bool, nullable) = .{},
         deleted_by: chain.TextCol(scope, path, "deleted_by", ?[]const u8, nullable) = .{},
+        note: chain.TextCol(scope, path, "note", @FieldType(schema.Ticket, "note"), nullable) = .{},
     };
 }
 
@@ -970,5 +971,179 @@ pub fn NamedBook(comptime scope: []const u8, comptime path: []const u8, comptime
         id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
         author_name: chain.TextCol(scope, path, "author_name", []const u8, nullable) = .{},
         title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 Article 引用
+pub const article: Article("", "", false) = .{};
+/// Article 自己这张表：data_scope、关系的条件里指目标表
+pub const article_self: Article(chain.self_scope, "", false) = .{};
+/// 声明关系的 Article：manyOn / oneOn 的条件里用
+pub const article_owner: Article(chain.owner_scope, "", false) = .{};
+
+/// Article（t_article）
+pub fn Article(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Article;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.article.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Article(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        tags: chain.ArrCol(scope, path, "tags", @FieldType(schema.Article, "tags"), nullable) = .{},
+        scores: chain.ArrCol(scope, path, "scores", @FieldType(schema.Article, "scores"), nullable) = .{},
+        days: chain.ArrCol(scope, path, "days", @FieldType(schema.Article, "days"), nullable) = .{},
+        stamps: chain.ArrCol(scope, path, "stamps", @FieldType(schema.Article, "stamps"), nullable) = .{},
+        bigs: chain.ArrCol(scope, path, "bigs", @FieldType(schema.Article, "bigs"), nullable) = .{},
+        prices: chain.ArrCol(scope, path, "prices", @FieldType(schema.Article, "prices"), nullable) = .{},
+        uuids: chain.ArrCol(scope, path, "uuids", @FieldType(schema.Article, "uuids"), nullable) = .{},
+    };
+}
+
+/// 根上的 Ext 引用
+pub const ext: Ext("", "", false) = .{};
+/// Ext 自己这张表：data_scope、关系的条件里指目标表
+pub const ext_self: Ext(chain.self_scope, "", false) = .{};
+/// 声明关系的 Ext：manyOn / oneOn 的条件里用
+pub const ext_owner: Ext(chain.owner_scope, "", false) = .{};
+
+/// Ext（t_ext）
+pub fn Ext(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Ext;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.ext.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Ext(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        amount: chain.NumCol(scope, path, "amount", @FieldType(schema.Ext, "amount"), nullable) = .{},
+        big: chain.NumCol(scope, path, "big", i64, nullable) = .{},
+        day: chain.TimeCol(scope, path, "day", @FieldType(schema.Ext, "day"), nullable) = .{},
+        starts_at: chain.TimeCol(scope, path, "starts_at", @FieldType(schema.Ext, "starts_at"), nullable) = .{},
+        at: chain.TimeCol(scope, path, "at", @FieldType(schema.Ext, "at"), nullable) = .{},
+        clock: chain.Col(scope, path, "clock", @FieldType(schema.Ext, "clock"), nullable) = .{},
+        raw: chain.Col(scope, path, "raw", @FieldType(schema.Ext, "raw"), nullable) = .{},
+    };
+}
+
+/// 根上的 Pref 引用
+pub const pref: Pref("", "", false) = .{};
+/// Pref 自己这张表：data_scope、关系的条件里指目标表
+pub const pref_self: Pref(chain.self_scope, "", false) = .{};
+/// 声明关系的 Pref：manyOn / oneOn 的条件里用
+pub const pref_owner: Pref(chain.owner_scope, "", false) = .{};
+
+/// Pref（t_jpref）
+pub fn Pref(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Pref;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.pref.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Pref(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        settings: chain.JsonCol(scope, path, "settings", @FieldType(schema.Pref, "settings"), nullable) = .{},
+    };
+}
+
+/// 根上的 JOrder 引用
+pub const j_order: JOrder("", "", false) = .{};
+/// JOrder 自己这张表：data_scope、关系的条件里指目标表
+pub const j_order_self: JOrder(chain.self_scope, "", false) = .{};
+/// 声明关系的 JOrder：manyOn / oneOn 的条件里用
+pub const j_order_owner: JOrder(chain.owner_scope, "", false) = .{};
+
+/// JOrder（t_jorder）
+pub fn JOrder(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.JOrder;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.j_order.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) JOrder(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        body: chain.JsonCol(scope, path, "body", @FieldType(schema.JOrder, "body"), nullable) = .{},
+    };
+}
+
+/// 根上的 Topic 引用
+pub const topic: Topic("", "", false) = .{};
+/// Topic 自己这张表：data_scope、关系的条件里指目标表
+pub const topic_self: Topic(chain.self_scope, "", false) = .{};
+/// 声明关系的 Topic：manyOn / oneOn 的条件里用
+pub const topic_owner: Topic(chain.owner_scope, "", false) = .{};
+
+/// Topic（t_topic_json）
+pub fn Topic(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Topic;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.topic.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Topic(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        extra: chain.JsonCol(scope, path, "extra", @FieldType(schema.Topic, "extra"), nullable) = .{},
+    };
+}
+
+/// 根上的 Account 引用
+pub const account: Account("", "", false) = .{};
+/// Account 自己这张表：data_scope、关系的条件里指目标表
+pub const account_self: Account(chain.self_scope, "", false) = .{};
+/// 声明关系的 Account：manyOn / oneOn 的条件里用
+pub const account_owner: Account(chain.owner_scope, "", false) = .{};
+
+/// Account（t_account）
+pub fn Account(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Account;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.account.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Account(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        profile: chain.JsonCol(scope, path, "profile", @FieldType(schema.Account, "profile"), nullable) = .{},
+    };
+}
+
+/// 根上的 SecretUser 引用
+pub const secret_user: SecretUser("", "", false) = .{};
+/// SecretUser 自己这张表：data_scope、关系的条件里指目标表
+pub const secret_user_self: SecretUser(chain.self_scope, "", false) = .{};
+/// 声明关系的 SecretUser：manyOn / oneOn 的条件里用
+pub const secret_user_owner: SecretUser(chain.owner_scope, "", false) = .{};
+
+/// SecretUser（t_secret_user）
+pub fn SecretUser(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.SecretUser;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.secret_user.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) SecretUser(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        phone: chain.TextCol(scope, path, "phone", @FieldType(schema.SecretUser, "phone"), nullable) = .{},
+        id_card: chain.Col(scope, path, "id_card", @FieldType(schema.SecretUser, "id_card"), nullable) = .{},
+    };
+}
+
+/// 根上的 Contact 引用
+pub const contact: Contact("", "", false) = .{};
+/// Contact 自己这张表：data_scope、关系的条件里指目标表
+pub const contact_self: Contact(chain.self_scope, "", false) = .{};
+/// 声明关系的 Contact：manyOn / oneOn 的条件里用
+pub const contact_owner: Contact(chain.owner_scope, "", false) = .{};
+
+/// Contact（t_contact）
+pub fn Contact(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Contact;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.contact.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Contact(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        phone: chain.TextCol(scope, path, "phone", []const u8, nullable) = .{},
     };
 }

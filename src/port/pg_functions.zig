@@ -1,5 +1,7 @@
 //! 移植自 easy-query-ts `packages/pg/test/functions.test.ts` 和 `pglite-types.test.ts`（提交 817d60b）：
 //! PG 的 jsonb 键函数、自己写的函数、分组键里带参数。批量更新的 CASE 类型在 P4。
+//! 另有 `pg/test/live.test.ts` 的 Pg.* 函数（jsonb 的包含 / JSONPath、数组、全文检索）；同一个用例里的 DISTINCT ON、锁的强度
+//! 已在 queries.zig、transactions.zig 里。
 //! 和原版的不同：自己写的函数是原生 SQL 片段 `chain.sql(T, "left({}, 1)", .{x})`（只做 PG，没有「别的方言报不支持」）；
 //! jsonb 的键没给是编译错误。
 
@@ -40,6 +42,29 @@ test "jsonb 的 hasAllKeys：这些键都有" {
     defer env.deinit();
     try std.testing.expectEqualSlices(i32, &.{1}, try ids(&env, chain.pg.jsonb(i.attrs).hasAllKeys(.{ "a", "b" })));
     try std.testing.expectEqualSlices(i32, &.{ 1, 2 }, try ids(&env, chain.pg.jsonb(i.attrs).hasKey("b")));
+}
+
+// live.test.ts:138 jsonb, arrays and full-text search
+test "Pg.* 函数：jsonb 的包含和 JSONPath、数组、全文检索" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const u = refs.user;
+    const User = fixture.User;
+    try expectEqual(1, try chain.from(User).where(.{chain.pg.jsonb(u.attrs).contains("{\"tags\":[\"vip\"]}")}).count(db, arena));
+    try expectEqual(3, try chain.from(User).where(.{chain.pg.jsonb(u.attrs).hasKey("tags")}).count(db, arena));
+    // JSONPath：过滤表达式、谓词
+    try expectEqual(1, try chain.from(User).where(.{chain.pg.jsonb(u.attrs).pathExists("$.tags[*] ? (@ == \"vip\")")}).count(db, arena));
+    try expectEqual(2, try chain.from(User).where(.{chain.pg.jsonb(u.attrs).pathMatch("$.tags.size() == 0")}).count(db, arena));
+    const tags = chain.sql([]const u8, "ARRAY['a', 'b']", .{});
+    try expectEqual(3, try chain.from(User).where(.{ chain.pg.array(tags).hasAll(.{ "a", "b" }), chain.pg.array(tags).length().eq(2) }).count(db, arena));
+    try expectEqual(0, try chain.from(User).where(.{chain.pg.array(tags).hasAny(.{"z"})}).count(db, arena));
+    const p = refs.post;
+    const hits = try chain.from(fixture.Post).where(.{chain.pg.fulltext(p.title).matches("tips")}).select(struct { title: []const u8, rank: ?f64 }, .{ .rank = chain.pg.fulltext(p.title).rank("tips") }).toList(db, arena);
+    try expectEqual(1, hits.len);
+    try expectEqualStrings("orm tips", hits[0].title);
+    try std.testing.expect(hits[0].rank.? > 0);
 }
 
 // functions.test.ts:73 登记过的方言能用，别的方言渲染时报不支持

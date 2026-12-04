@@ -301,6 +301,332 @@ pub fn Decimal(comptime precision: u8, comptime scale: u8) type {
     };
 }
 
+// ───────── 本地时刻、一天里的时间、字节、uuid ─────────
+
+/// 不带时区的日期时间（墙上的钟）：PG 的 `timestamp`，存 1970-01-01 00:00 起的微秒数，不换算时区。
+/// 文字是 `2026-01-02T03:04:05.006`（没有 Z）
+pub const LocalDateTime = struct {
+    us: i64,
+
+    pub const temporal = true;
+    pub const column_type = .{ .postgres = "timestamp", .mysql = "datetime(6)" };
+
+    pub fn fromCivil(year: i32, month: u8, day: u8, h: u8, m: u8, s: u8, us: u32) LocalDateTime {
+        return .{ .us = @as(i64, Date.fromCivil(year, month, day).days) * std.time.us_per_day + (@as(i64, h) * 3600 + @as(i64, m) * 60 + s) * std.time.us_per_s + us };
+    }
+
+    /// 同 DateTime.parse，但不许写时区
+    pub fn parse(text: []const u8) error{InvalidDateTime}!LocalDateTime {
+        if (std.mem.findAny(u8, text[@min(text.len, 19)..], "Zz+-") != null) return error.InvalidDateTime;
+        return .{ .us = (try DateTime.parse(text)).us };
+    }
+
+    pub fn format(t: LocalDateTime, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        var buf: [40]u8 = undefined;
+        const s = std.mem.print(&buf, "{f}", .{DateTime{ .us = t.us }}) catch unreachable;
+        try w.writeAll(s[0 .. s.len - 1]);
+    }
+
+    pub fn toSql(t: LocalDateTime, _: Allocator) !Value {
+        return .{ .int = t.us };
+    }
+
+    pub fn fromSql(v: Value, _: Allocator) !LocalDateTime {
+        return switch (v) {
+            .int => |us| .{ .us = us },
+            .text => |s| parse(s) catch error.TypeMismatch,
+            else => error.TypeMismatch,
+        };
+    }
+};
+
+/// 一天里的时间：PG 的 `time`，存 0 点起的微秒数；文字是 `08:30:15`（有小数时带上）
+pub const Time = struct {
+    us: i64,
+
+    pub const column_type = .{ .postgres = "time", .mysql = "time(6)" };
+
+    pub fn of(h: u8, m: u8, s: u8) Time {
+        return .{ .us = (@as(i64, h) * 3600 + @as(i64, m) * 60 + s) * std.time.us_per_s };
+    }
+
+    pub fn parse(text: []const u8) error{InvalidTime}!Time {
+        if (text.len < 8 or text[2] != ':' or text[5] != ':') return error.InvalidTime;
+        const h = digits(text[0..2]) orelse return error.InvalidTime;
+        const m = digits(text[3..5]) orelse return error.InvalidTime;
+        const s = digits(text[6..8]) orelse return error.InvalidTime;
+        if (h > 23 or m > 59 or s > 59) return error.InvalidTime;
+        var us = (h * 3600 + m * 60 + s) * std.time.us_per_s;
+        if (text.len > 8) {
+            if (text[8] != '.') return error.InvalidTime;
+            var scale: i64 = 100_000;
+            for (text[9..]) |ch| {
+                if (!std.ascii.isDigit(ch)) return error.InvalidTime;
+                us += @as(i64, ch - '0') * scale;
+                scale = @divTrunc(scale, 10);
+            }
+        }
+        return .{ .us = us };
+    }
+
+    pub fn format(t: Time, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const secs = @divFloor(t.us, std.time.us_per_s);
+        const frac = t.us - secs * std.time.us_per_s;
+        try w.print("{d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(@divFloor(secs, 3600))), @as(u64, @intCast(@mod(@divFloor(secs, 60), 60))), @as(u64, @intCast(@mod(secs, 60))) });
+        if (frac != 0) try w.print(".{d:0>6}", .{@as(u64, @intCast(frac))});
+    }
+
+    /// PG 按文字接（驱动没有 time 的二进制编码）
+    pub fn toSql(t: Time, arena: Allocator) !Value {
+        return .{ .text = try arena.print("{f}", .{t}) };
+    }
+
+    pub fn fromSql(v: Value, _: Allocator) !Time {
+        return switch (v) {
+            .int => |us| .{ .us = us },
+            .text => |s| parse(s) catch error.TypeMismatch,
+            else => error.TypeMismatch,
+        };
+    }
+};
+
+/// 二进制：PG 的 `bytea`，原样的字节（JSON 里不支持）
+pub const Bytes = struct {
+    bytes: []const u8,
+
+    pub const column_type = .{ .postgres = "bytea", .mysql = "longblob" };
+
+    pub fn toSql(b: Bytes, _: Allocator) !Value {
+        return .{ .text = b.bytes };
+    }
+
+    pub fn fromSql(v: Value, _: Allocator) !Bytes {
+        return if (v == .text) .{ .bytes = v.text } else error.TypeMismatch;
+    }
+
+    pub fn eql(a: Bytes, b: Bytes) bool {
+        return std.mem.eql(u8, a.bytes, b.bytes);
+    }
+};
+
+/// uuid：PG 的 `uuid`。文字是小写的标准写法（解析时不分大小写），驱动给的 16 个字节也认。
+/// 条件里可以和文字比（PG 自己解析）。`Uuid.v7(io)` 生成按时间有序的 uuid
+pub const Uuid = struct {
+    bytes: [16]u8,
+
+    pub const column_type = .{ .postgres = "uuid", .mysql = "binary(16)" };
+
+    pub fn acceptsOperand(comptime V: type) bool {
+        return orm.isString(V);
+    }
+
+    pub fn parse(text: []const u8) error{InvalidUuid}!Uuid {
+        if (text.len != 36) return error.InvalidUuid;
+        var out: Uuid = undefined;
+        var at: usize = 0;
+        for (&out.bytes, 0..) |*b, i| {
+            if (i == 4 or i == 6 or i == 8 or i == 10) {
+                if (text[at] != '-') return error.InvalidUuid;
+                at += 1;
+            }
+            const hi = std.fmt.charToDigit(text[at], 16) catch return error.InvalidUuid;
+            const lo = std.fmt.charToDigit(text[at + 1], 16) catch return error.InvalidUuid;
+            b.* = hi << 4 | lo;
+            at += 2;
+        }
+        return out;
+    }
+
+    pub fn format(u: Uuid, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const hex = "0123456789abcdef";
+        for (u.bytes, 0..) |b, i| {
+            if (i == 4 or i == 6 or i == 8 or i == 10) try w.writeByte('-');
+            try w.writeAll(&.{ hex[b >> 4], hex[b & 15] });
+        }
+    }
+
+    pub fn eql(a: Uuid, b: Uuid) bool {
+        return std.mem.eql(u8, &a.bytes, &b.bytes);
+    }
+
+    pub fn toSql(u: Uuid, arena: Allocator) !Value {
+        return .{ .text = try arena.print("{f}", .{u}) };
+    }
+
+    pub fn fromSql(v: Value, _: Allocator) !Uuid {
+        if (v != .text) return error.TypeMismatch;
+        if (v.text.len == 16) return .{ .bytes = v.text[0..16].* };
+        return parse(v.text) catch error.TypeMismatch;
+    }
+
+    pub fn jsoncEncode(u: Uuid, e: *typed.Encoder) typed.Encoder.Error!void {
+        try e.s.print("\"{f}\"", .{u});
+    }
+
+    pub fn jsoncDecode(d: *typed.Decoder, v: jsonc.Value) typed.DecodeError!Uuid {
+        if (v.data != .string) return d.fail(v, "expected a uuid string", .{});
+        return parse(v.data.string) catch d.fail(v, "'{s}' is not a uuid", .{v.data.string});
+    }
+
+    /// 上一个 v7 的「毫秒 << 12 | 序号」：同一毫秒里序号加一，保证严格递增（多线程也是）
+    var v7_last: std.atomic.Value(u64) = .init(0);
+
+    /// uuidv7（RFC 9562）：前 48 位是当前毫秒，接着 12 位是同一毫秒里的序号（连续生成的严格递增），其余是随机数
+    pub fn v7(io: std.Io) Uuid {
+        const now_ms: u64 = @intCast(@divFloor(std.Io.Clock.real.now(io).nanoseconds, std.time.ns_per_ms));
+        var last = v7_last.load(.monotonic);
+        const stamp = while (true) {
+            const next = @max(now_ms << 12, last + 1);
+            last = v7_last.cmpxchgWeak(last, next, .monotonic, .monotonic) orelse break next;
+        };
+        var u: Uuid = undefined;
+        io.random(&u.bytes);
+        const ms = stamp >> 12;
+        const seq: u16 = @truncate(stamp & 0xfff);
+        inline for (0..6) |i| u.bytes[i] = @truncate(ms >> (40 - 8 * i));
+        u.bytes[6] = 0x70 | @as(u8, @truncate(seq >> 8));
+        u.bytes[7] = @truncate(seq);
+        u.bytes[8] = 0x80 | (u.bytes[8] & 0x3f);
+        return u;
+    }
+};
+
+// ───────── 数组列 ─────────
+
+/// PG 的数组列（`text[]`、`integer[]`、`date[]` …）：元素是任意列类型，可以是可空的（元素里的 NULL）。
+/// 写入时是数组字面量的文字（`{a,"b,c",NULL}`，PG 按列的类型解析），读出时驱动给一组值（文字字面量也认）。
+/// 只支持一维。字段是 `items`：`row.tags.items`
+pub fn Array(comptime T: type) type {
+    return struct {
+        items: []const T,
+
+        const Self = @This();
+        pub const Elem = T;
+        /// 生成的引用上是数组列（has / hasAll / hasAny / arrayLength）
+        pub const array_column = true;
+        pub const column_type = .{ .postgres = columnType(orm.Unwrap(T), "postgres") ++ "[]", .mysql = "json" };
+
+        pub fn of(items: []const T) Self {
+            return .{ .items = items };
+        }
+
+        pub fn toSql(self: Self, arena: Allocator) !Value {
+            var out: std.Io.Writer.Allocating = .init(arena);
+            const w = &out.writer;
+            try w.writeByte('{');
+            for (self.items, 0..) |x, i| {
+                if (i > 0) try w.writeByte(',');
+                try writeElement(w, try elementText(arena, x));
+            }
+            try w.writeByte('}');
+            return .{ .text = out.written() };
+        }
+
+        pub fn fromSql(v: Value, arena: Allocator) !Self {
+            const elems = switch (v) {
+                .list => |l| l,
+                .text => |s| try parseArrayLiteral(arena, s),
+                else => return error.TypeMismatch,
+            };
+            const out = try arena.alloc(T, elems.len);
+            for (out, elems) |*o, e| o.* = try decodeElement(T, arena, e);
+            return .{ .items = out };
+        }
+
+        pub fn eql(a: Self, b: Self) bool {
+            if (a.items.len != b.items.len) return false;
+            for (a.items, b.items) |x, y| if (!elementEql(T, x, y)) return false;
+            return true;
+        }
+    };
+}
+
+/// 数组元素相等：文字比内容，列类型有 eql 的用它
+fn elementEql(comptime T: type, a: T, b: T) bool {
+    if (@typeInfo(T) == .optional) {
+        if (a == null or b == null) return a == null and b == null;
+        return elementEql(@typeInfo(T).optional.child, a.?, b.?);
+    }
+    if (comptime orm.isString(T)) return std.mem.eql(u8, a, b);
+    if (comptime @typeInfo(T) == .@"struct" and @hasDecl(T, "eql")) return a.eql(b);
+    return std.meta.eql(a, b);
+}
+
+/// 数组字面量里一个元素的文字（null 是 NULL）：时刻写 ISO，其余按列类型的编码
+fn elementText(arena: Allocator, x: anytype) !?[]const u8 {
+    const X = @TypeOf(x);
+    if (@typeInfo(X) == .optional) return if (x) |y| elementText(arena, y) else null;
+    if (X == DateTime) return try arena.print("{f}", .{x});
+    if (X == LocalDateTime) return try arena.print("{f}", .{x});
+    return switch (try encode(arena, x)) {
+        .null => null,
+        .text => |s| s,
+        .int => |n| try arena.print("{d}", .{n}),
+        .float => |f| try arena.print("{d}", .{f}),
+        .boolean => |b| if (b) "t" else "f",
+        .list => error.TypeMismatch,
+    };
+}
+
+/// 写一个元素：空串、含特殊字符、和 NULL 同名的加引号，引号和反斜杠转义
+fn writeElement(w: *std.Io.Writer, text: ?[]const u8) !void {
+    const s = text orelse return w.writeAll("NULL");
+    const quote = s.len == 0 or std.ascii.eqlIgnoreCase(s, "null") or for (s) |ch| {
+        if (ch == '"' or ch == '\\' or ch == ',' or ch == '{' or ch == '}' or std.ascii.isWhitespace(ch)) break true;
+    } else false;
+    if (!quote) return w.writeAll(s);
+    try w.writeByte('"');
+    for (s) |ch| {
+        if (ch == '"' or ch == '\\') try w.writeByte('\\');
+        try w.writeByte(ch);
+    }
+    try w.writeByte('"');
+}
+
+/// PG 的数组字面量 → 一组文字值（没加引号的 NULL 是 .null，加了引号的 "NULL" 是文字）；多维的报错
+pub fn parseArrayLiteral(arena: Allocator, s: []const u8) ![]const Value {
+    if (s.len < 2 or s[0] != '{' or s[s.len - 1] != '}') return error.InvalidArray;
+    var out: std.ArrayList(Value) = .empty;
+    var i: usize = 1;
+    const end = s.len - 1;
+    if (i == end) return out.items;
+    while (true) {
+        if (s[i] == '{') return error.MultiDimensionalArray;
+        if (s[i] == '"') {
+            var buf: std.ArrayList(u8) = .empty;
+            i += 1;
+            while (i < end and s[i] != '"') : (i += 1) {
+                if (s[i] == '\\' and i + 1 < end) i += 1;
+                try buf.append(arena, s[i]);
+            }
+            if (i >= end) return error.InvalidArray;
+            i += 1;
+            try out.append(arena, .{ .text = buf.items });
+        } else {
+            const start = i;
+            while (i < end and s[i] != ',') i += 1;
+            const raw = std.mem.trim(u8, s[start..i], " ");
+            try out.append(arena, if (std.ascii.eqlIgnoreCase(raw, "null")) .null else .{ .text = raw });
+        }
+        if (i == end) break;
+        if (s[i] != ',') return error.InvalidArray;
+        i += 1;
+    }
+    return out.items;
+}
+
+/// 数组的一个元素：驱动给的是按类型解好的值，字面量里的是文字（数字、布尔、时刻从文字解）
+fn decodeElement(comptime T: type, arena: Allocator, v: Value) !T {
+    if (@typeInfo(T) == .optional) return if (v == .null) null else try decodeElement(@typeInfo(T).optional.child, arena, v);
+    if (v == .text) {
+        if (T == DateTime) return DateTime.parse(v.text) catch error.TypeMismatch;
+        if (T == LocalDateTime) return LocalDateTime.parse(v.text) catch error.TypeMismatch;
+        if (T == bool) return v.text.len > 0 and (v.text[0] == 't' or v.text[0] == 'T');
+        if (T == Date) return Date.parse(v.text) catch error.TypeMismatch;
+    }
+    return decode(T, arena, v);
+}
+
 // ───────── 按类型编解码（前端和驱动之间） ─────────
 
 /// 类型自己声明了和驱动之间怎么传（toSql / fromSql）
@@ -327,11 +653,20 @@ pub fn encode(arena: Allocator, v: anytype) !Value {
     if (@typeInfo(T) == .optional) return if (v) |x| encode(arena, x) else .null;
     if (comptime isCustom(T)) return v.toSql(arena);
     if (comptime isJson(T) and T != []const Value and T != []Value) {
+        // JSON 列的类型可以自己校验（`pub fn validate(self) !void`）：写入前检查，不对就不写
+        if (comptime @typeInfo(T) == .@"struct" and @hasDecl(T, "validate")) try v.validate();
         var out: std.Io.Writer.Allocating = .init(arena);
         typed.encode(&out.writer, v, .{ .indent = 0 }) catch return error.OutOfMemory;
         return .{ .text = out.written() };
     }
     return orm.toValue(v);
+}
+
+/// 任意值写成 JSON 文字（jsonSet / jsonMerge 的参数）：字符串字面量、匿名结构体也认
+pub fn encodeJson(arena: Allocator, v: anytype) !Value {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    typed.encode(&out.writer, v, .{ .indent = 0 }) catch return error.OutOfMemory;
+    return .{ .text = out.written() };
 }
 
 /// 驱动给的 Value → 结果里的一个字段。数字列也接受文字（PG 的 numeric 按文字给，如 SUM(bigint)、AVG）
@@ -341,10 +676,13 @@ pub fn decode(comptime T: type, arena: Allocator, v: Value) !T {
     if (comptime isJson(T)) {
         if (v != .text) return error.TypeMismatch;
         var diag: jsonc.Diagnostic = .{};
-        return typed.parseAs(T, arena, v.text, &diag) catch |err| switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.InvalidJson,
+        const out = typed.parseAs(T, arena, v.text, &diag) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidJson,
         };
+        // 库里的值不再满足类型自己的校验：读出时报错，不悄悄当成合法的
+        if (comptime @typeInfo(T) == .@"struct" and @hasDecl(T, "validate")) try out.validate();
+        return out;
     }
     return switch (@typeInfo(T)) {
         .int => switch (v) {

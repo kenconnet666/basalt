@@ -333,7 +333,7 @@ fn listOf(comptime T: type, arena: Allocator, items: []const Value) ![]const T {
 }
 
 /// 一列的值 → Value（按 PG 的类型 oid）。文字复制进 arena。
-fn decode(arena: Allocator, oid: i32, data: []const u8) !Value {
+fn decode(arena: Allocator, oid: i32, data: []const u8) anyerror!Value {
     const t = pg.types;
     return switch (oid) {
         16 => .{ .boolean = t.Bool.decodeKnown(data) },
@@ -356,8 +356,40 @@ fn decode(arena: Allocator, oid: i32, data: []const u8) !Value {
         3802 => .{ .text = try arena.dupe(u8, t.JSONB.decodeKnown(data)) },
         // text、varchar、bpchar、name、json：文字格式，就是原样的字节
         25, 1043, 1042, 19, 114 => .{ .text = try arena.dupe(u8, data) },
+        // bytea：原样的字节（orm.Bytes）
+        17 => .{ .text = try arena.dupe(u8, data) },
+        // time：0 点起的微秒数（orm.Time）
+        1083 => .{ .int = std.mem.readInt(i64, data[0..8], .big) },
+        // uuid：16 个字节 → 小写的标准写法（orm.Uuid，字符串字段也读得懂）
+        2950 => .{ .text = try arena.print("{f}", .{orm.Uuid{ .bytes = data[0..16].* }}) },
+        // 一维数组（bool、int2/4/8、text、varchar、bpchar、float4/8、numeric、date、timestamp(tz)、time、uuid、jsonb）：一组值
+        1000, 1005, 1007, 1016, 1009, 1015, 1014, 1021, 1022, 1231, 1182, 1115, 1185, 1183, 2951, 3807 => try decodeArray(arena, data),
         else => error.UnsupportedColumnType,
     };
+}
+
+/// PG 的二进制数组：维数、有没有 NULL、元素的 oid，每维的长度和下界，再是一个个元素（长度 -1 是 NULL）。只接一维
+fn decodeArray(arena: Allocator, data: []const u8) anyerror!Value {
+    if (data.len < 12) return error.InvalidArray;
+    const ndim = std.mem.readInt(i32, data[0..4], .big);
+    const elem_oid = std.mem.readInt(i32, data[8..12], .big);
+    if (ndim == 0) return .{ .list = &.{} };
+    if (ndim != 1) return error.MultiDimensionalArray;
+    const n: usize = @intCast(std.mem.readInt(i32, data[12..16], .big));
+    var at: usize = 20;
+    const out = try arena.alloc(Value, n);
+    for (out) |*o| {
+        const len = std.mem.readInt(i32, data[at..][0..4], .big);
+        at += 4;
+        if (len < 0) {
+            o.* = .null;
+            continue;
+        }
+        const l: usize = @intCast(len);
+        o.* = try decode(arena, elem_oid, data[at..][0..l]);
+        at += l;
+    }
+    return .{ .list = out };
 }
 
 /// CommandComplete 的标签（"INSERT 0 1"、"UPDATE 3"、"DELETE 0"，以 0 结尾）里最后一个数；没有数（建表等）是 0

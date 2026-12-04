@@ -443,6 +443,15 @@ fn columnMemo(comptime t: *const Table, comptime field: []const u8) ?[]const u8 
     return t.column(field);
 }
 
+inline fn findField(t: *const Table, field: []const u8) ?orm.Field {
+    if (@inComptime()) return fieldMemo(t, field);
+    return fieldOf(t, field);
+}
+
+fn fieldMemo(comptime t: *const Table, comptime field: []const u8) ?orm.Field {
+    return fieldOf(t, field);
+}
+
 inline fn findRel(t: *const Table, name: []const u8) ?*const Rel {
     if (@inComptime()) return relMemo(t, name);
     return t.relation(name);
@@ -1074,26 +1083,43 @@ const Planner = struct {
     inline fn colRef(p: *Planner, r: orm.ColRef) Error!void {
         if (std.mem.eql(u8, r.scope, orm.self_scope)) {
             const t = p.self_table orelse return p.fail(.{"a column of the entity's own scope is only allowed in data_scope"});
-            return p.qualified(p.self_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
+            return p.readColumn(p.self_alias, t, r.field);
         }
+        // jsonSome 的元素：jsonb_to_recordset 展开的列（列名就是 JSON 里的字段名）
+        if (std.mem.eql(u8, r.scope, orm.elem_scope)) return p.texts(.{ "eq_j.", r.field });
         if (std.mem.eql(u8, r.scope, orm.excluded_scope)) {
             const t = p.scopes.items[0].table;
             return p.texts(.{ "EXCLUDED.", findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }) });
         }
         if (std.mem.eql(u8, r.scope, orm.owner_scope)) {
             const t = p.owner_table orelse return p.fail(.{"a column of the relation's owner is only allowed in relation conditions"});
-            return p.qualified(p.owner_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
+            return p.readColumn(p.owner_alias, t, r.field);
         }
         const si = try p.findScope(r.scope);
         const s = p.scopes.items[si];
         if (std.mem.eql(u8, r.path, orm.through_path)) {
             const rel = s.via orelse return p.fail(.{ "scope '", r.scope, "' is not the element of a many-to-many or condition relation" });
             const t = if (rel.via() == .through) rel.through.? else rel.owner;
-            return p.qualified(s.via_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
+            return p.readColumn(s.via_alias, t, r.field);
         }
         const t = try p.tableAt(si, r.path);
-        const c = findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" });
-        try p.qualified(try p.pathAlias(si, r.path), c);
+        try p.readColumn(try p.pathAlias(si, r.path), t, r.field);
+    }
+
+    /// 读一列：有 sql_convert 的 read 时写成 `read[0] 别名.列 read[1]`
+    fn readColumn(p: *Planner, a: u16, t: *const Table, field: []const u8) Error!void {
+        const f = findField(t, field) orelse return p.fail(.{ t.entity, " has no column '", field, "'" });
+        if (f.read) |r| try p.text(r[0]);
+        try p.qualified(a, f.column);
+        if (f.read) |r| try p.text(r[1]);
+    }
+
+    /// 写入的值：有 sql_convert 的 write 时写成 `write[0] 值 write[1]`
+    fn writeValue(p: *Planner, t: *const Table, field: []const u8, e: ?Expr) Error!void {
+        const f = findField(t, field) orelse return p.fail(.{ t.entity, " has no column '", field, "'" });
+        if (f.write) |w| try p.text(w[0]);
+        if (e) |x| try p.expr(x) else try p.texts(.{ "CAST(u.", f.column, " AS ", f.pg_type, ")" });
+        if (f.write) |w| try p.text(w[1]);
     }
 
     fn expr(p: *Planner, e: Expr) Error!void {
@@ -1532,7 +1558,9 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
     } else {
         for (spec.table.fields, 0..) |f, i| {
             if (i > 0) try p.text(", ");
+            if (f.read) |r| try p.text(r[0]);
             try p.qualified(p.scopes.items[0].alias, f.column);
+            if (f.read) |r| try p.text(r[1]);
             try out.names.append(gpa, f.name);
         }
     }
@@ -1765,7 +1793,7 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
             for (spec.set) |s| {
                 try p.texts(.{ if (n > 0) ", " else "", try column(p, t, s.field), " = " });
                 n += 1;
-                if (shape == .unnest) try unnestValue(p, t, s.field) else try p.expr(s.e);
+                try p.writeValue(t, s.field, if (shape == .unnest) null else s.e);
             }
             for (t.on_update) |f| if (!assigned(spec.set, f.field)) try setItem(p, &n, f.column, f.value);
         }
@@ -1838,8 +1866,18 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
         else => {},
     }
     // MySQL 没有 RETURNING：自增主键由驱动从 OK 包里取
-    if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
+    try returning(p, t, spec);
     out.tail = p.part(start);
+}
+
+/// RETURNING 的列（PG）：有 sql_convert 的 read 时返回转换后的值
+fn returning(p: *Planner, t: *const Table, spec: *const orm.WriteSpec) Error!void {
+    if (p.d != .postgres) return;
+    for (spec.returning, 0..) |field, i| {
+        const f = findField(t, field) orelse return p.fail(.{ t.entity, " has no column '", field, "'" });
+        try p.text(if (i == 0) " RETURNING " else ", ");
+        if (f.read) |r| try p.texts(.{ r[0], f.column, r[1], " AS ", f.column }) else try p.text(f.column);
+    }
 }
 
 /// insert：VALUES 的一组（多行时渲染重复）、UNNEST 的批量、或 INSERT … SELECT；冲突子句和 RETURNING 在尾部
@@ -1860,7 +1898,7 @@ fn insertPass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!voi
         try p.text(") SELECT ");
         for (spec.set, 0..) |s, i| {
             if (i > 0) try p.text(", ");
-            try unnestValue(p, t, s.field);
+            try p.writeValue(t, s.field, null);
         }
         try insertFills(p, spec, .values);
         try p.text(" FROM UNNEST(");
@@ -1877,7 +1915,7 @@ fn insertPass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!voi
         try p.text("(");
         for (spec.set, 0..) |s, i| {
             if (i > 0) try p.text(", ");
-            try p.expr(s.e);
+            try p.writeValue(t, s.field, s.e);
         }
         try insertFills(p, spec, .values);
         try p.text(")");
@@ -1885,7 +1923,7 @@ fn insertPass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!voi
     }
     start = p.mark();
     if (spec.conflict) |cf| try conflict(p, t, cf);
-    if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
+    try returning(p, t, spec);
     out.tail = p.part(start);
 }
 

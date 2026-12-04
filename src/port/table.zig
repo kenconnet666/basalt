@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts `packages/test/test/table.test.ts`（提交 817d60b）：列表页的请求 → 查询。
-//! 日期时间列的整天区间、时区、rangeOf 在 P5。
+//! 时刻列上只写了日期的区间按整天算（UTC）；时区名不支持（orm.DateTime 只有 UTC，自己定的），查询栏的 rangeOf 没做。
 //! 和原版的不同：请求从查询串解析（框架解析好的对象是 HTTP 层的 fromQuery 的事），排序参数保留原文、在 table() 里才拆；
 //! 报错是 error.InvalidRequest，原因在 Diag 里。
 
@@ -124,4 +124,20 @@ test "table：条件树（all / any / not、比较、in、contains、空），�
     try std.testing.expectError(error.InvalidRequest, people().table(env.db, env.arena(), r, allow, &diag));
     r.condition = "{";
     try std.testing.expectError(error.InvalidRequest, people().table(env.db, env.arena(), r, allow, &diag));
+}
+
+// table.test.ts:124 日期时间列上只写了日期的区间按整天算（时区名、rangeOf 不移植）
+test "table：时刻列上只写了日期的区间按整天算" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    var diag: chain.Diag = .{};
+    const created = chain.from(fixture.User).select(struct { name: []const u8, created_at: @import("../orm/orm.zig").DateTime }, .{});
+    // 种子数据的时刻是 2026-01-02T03:04:05Z
+    var r: chain.TableRequest = .{ .condition = "{\"field\":\"created_at\",\"op\":\"between\",\"value\":[\"2026-01-02\",\"2026-01-02\"]}" };
+    try expectEqual(3, (try created.table(env.db, env.arena(), r, allow, &diag)).total);
+    r.condition = "{\"field\":\"created_at\",\"op\":\"between\",\"value\":[\"\",\"2026-01-01\"]}";
+    try expectEqual(0, (try created.table(env.db, env.arena(), r, allow, &diag)).total);
+    // 写了时刻的一端照常比
+    r.condition = "{\"field\":\"created_at\",\"op\":\"gte\",\"value\":\"2026-01-02T03:04:06Z\"}";
+    try expectEqual(0, (try created.table(env.db, env.arena(), r, allow, &diag)).total);
 }
