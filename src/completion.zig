@@ -12,6 +12,19 @@ const http = @import("basalt.zig").http;
 const PostCard = struct { title: []const u8, author: []const u8 };
 const UserCard = struct { id: i64, company: ?[]const u8, posts: []const PostCard };
 
+/// 列类型（orm/types.zig）：时刻、定点小数、JSON 列；用移植测试的 fixture（它的列类型最全）
+fn typeProbes(row: port.User, post: port.Post) void {
+    _ = orm.DateTime. // complete: parse, fromUnixMillis
+    _ = row.created_at. // complete: us, unixMillis, format
+    _ = row.attrs. // complete-exact: tags
+    _ = post.amount. // complete: units, toFloat, eql, format
+    _ = port_refs.post.amount. // complete: sum, avg, gt, between
+    _ = port_refs.user.created_at. // complete-exact: s, eq, ne, lt, le, gt, ge, in, notIn, isNull, isNotNull, between, asc, desc, count, max, min
+}
+
+const port = @import("port/fixture.zig");
+const port_refs = @import("port/refs.zig");
+
 fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     const u = refs.user;
     const p = u.posts().it;
@@ -54,8 +67,9 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render, onConflict, execute, returnId, returnIds, returnEntity
     _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}). // complete: ignore, merge
     _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}).ignore(). // complete: render, execute
-    _ = chain.update(schema.User). // complete: set, where, without, render, execute, entity, entities
-    _ = chain.delete(schema.User). // complete: where, hardDelete, without, render, execute, entity
+    _ = chain.update(schema.User). // complete: set, where, all, without, render, execute, entity, entities
+    _ = chain.delete(schema.User). // complete: where, all, hardDelete, without, render, execute, entity
+    _ = chain.delete(schema.User).all(). // complete: render, execute, hardDelete
 
     // 拦截器：实体上的规则、执行器的上下文、按名字关掉（参数是枚举，枚举字面量能补全）
     _ = orm. // complete: now, ctx, Scoped, Filter

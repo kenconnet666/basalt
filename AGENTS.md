@@ -36,10 +36,12 @@ Zig 写的后端服务器和 ORM。
 ## 现状
 
 ORM 的正式核心和 PG 驱动做完了，在 `src/orm/`：
-`orm.zig`（实体声明、元数据、值、IR）、`sql.zig`（编译期和运行期共用的规划器 + PG / MySQL 方言）、`chain.zig`（链式前端）、`dynamic.zig`（动态查询：sortBy 的排序参数、table 的请求解析和运行期拼条件）、
+`orm.zig`（实体声明、元数据、值、IR）、`types.zig`（列类型：时刻、日期、定点小数、JSON、枚举的编解码约定）、`sql.zig`（编译期和运行期共用的规划器 + PG / MySQL 方言）、`chain.zig`（链式前端）、`dynamic.zig`（动态查询：sortBy 的排序参数、table 的请求解析和运行期拼条件）、
 `postgres.zig`（pg.zig 上的执行器和事务 / 保存点，接口写在文件开头）、`testing.zig`（假执行器、SQL 断言）；工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`。结论和待用户定的选项见
 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)，
-移植 easy-query-ts 单元测试的分类、分批和逐条状态见 [docs/tests.md](docs/tests.md)（移植的测试在 `src/port/`）。
+移植 easy-query-ts 单元测试的分类、分批和逐条状态见 [docs/tests.md](docs/tests.md)：移植的测试在 `src/port/`，
+`fixture.zig` 照原版的 fixture.ts（实体、种子、共用的连接池），`refs.zig` 也由 `zig build gen-refs` 生成；每个用例前一行注释写原位置。
+做完一批：tests.md 的状态和「已移植」、parity.md 对应的项一起改。
 
 HTTP 服务在 `src/http/`：`server.zig`（连接循环、限额、停机）、`router.zig`（路由表、分组、中间件、参数注入）、`response.zig`（响应、problem+json）；
 强类型 JSON 是 `src/jsonc.zig`、`src/typed.zig`；给应用 import 的入口是 `src/basalt.zig`（模块名 `basalt`）。
@@ -51,7 +53,7 @@ HTTP 服务在 `src/http/`：`server.zig`（连接循环、限额、停机）、
 
 数据库：`db.sh`（PG 17.11 在 45432、MySQL 8.4.11 在 43306，库名 `basalt`，密码和连接串在不提交的 `.local/db.env`）。
 启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。
-`zig build test-sql`：实库执行的测试（连接串从 `.local/db.env` 读，表建在每次重建的 `basalt_it` schema）+ 两个库上逐句 PREPARE。
+`zig build test-sql`：实库执行的测试（连接串从 `.local/db.env` 读，表建在每次重建的 `basalt_it` schema，移植的测试在 `basalt_port`）+ 两个库上逐句 PREPARE。
 
 加公开写法时同时加补全探针（`src/completion.zig`）和常见写错的报错用例（`src/compile_errors.zig`，放在 src 下：用例单独编译时模块根是它所在的目录，要能 import 到 src 下的所有文件），
 `zig build test-all` 一起跑（自己定的：用户要求优先补全，补全不出来的写法不收）。

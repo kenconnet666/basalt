@@ -3,29 +3,35 @@
 //! 对应 easy-query Java 版用 APT 生成代理类（`u.company().name()`）。
 //!
 //! 用户定：生成的文件进仓库。`zig build gen-refs` 重生成，`zig build test` 里用 --check 核对它和实体对得上。
-//! 参数：输出文件、生成的文件里怎么 @import 实体模块，可选 --check（只比较不写）。
+//! 参数：输出文件、哪组实体（src/tests.zig 里的声明名：schema 是 ORM 自己的测试实体，port 是移植的 easy-query-ts 测试的 fixture）、
+//! 生成的文件里怎么 @import 实体模块、怎么 @import orm 目录（相对路径的前缀），可选 --check（只比较不写）。
 
 const std = @import("std");
-const schema = @import("basalt").schema;
+// 实体模块经测试的根模块拿：模块根是 src，实体用到的 chain、jsonc 等都 import 得到
+const roots = @import("tests");
+const groups = .{ "schema", "port" };
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 3) return error.Usage;
-    const check = args.len > 3 and std.mem.eql(u8, args[3], "--check");
+    if (args.len < 5) return error.Usage;
+    const check = args.len > 5 and std.mem.eql(u8, args[5], "--check");
     var out: std.Io.Writer.Allocating = .init(init.gpa);
     defer out.deinit();
     const w = &out.writer;
     try w.print(
         \\// 生成的，不要手改：实体变了跑 zig build gen-refs
-        \\const chain = @import("chain.zig");
-        \\const orm = @import("orm.zig");
+        \\const chain = @import("{s}chain.zig");
+        \\const orm = @import("{s}orm.zig");
         \\const schema = @import("{s}");
         \\
-    , .{args[2]});
-    inline for (@typeInfo(schema).@"struct".decl_names) |name| {
-        const E = @field(schema, name);
-        if (@TypeOf(E) == type and @typeInfo(E) == .@"struct" and @hasDecl(E, "table")) try entity(w, name, E);
-    }
+    , .{ args[4], args[4], args[3] });
+    inline for (groups) |g| if (std.mem.eql(u8, args[2], g)) {
+        const schema = @field(roots, g);
+        inline for (@typeInfo(schema).@"struct".decl_names) |name| {
+            const E = @field(schema, name);
+            if (@TypeOf(E) == type and @typeInfo(E) == .@"struct" and @hasDecl(E, "table")) try entity(w, name, E);
+        }
+    };
     if (check) {
         const old = std.Io.Dir.cwd().readFileAlloc(init.io, args[1], init.gpa, .limited(16 << 20)) catch "";
         defer if (old.len > 0) init.gpa.free(old);
@@ -53,6 +59,8 @@ fn category(comptime T: type) []const u8 {
     return switch (@typeInfo(U)) {
         .int, .float => "NumCol",
         .pointer => |p| if (p.size == .slice and p.child == u8) "TextCol" else "Col",
+        // 自己声明 numeric 的列类型（orm.Decimal）是数字列
+        .@"struct" => if (@hasDecl(U, "numeric") and U.numeric) "NumCol" else if (@hasDecl(U, "temporal") and U.temporal) "TimeCol" else "Col",
         else => "Col",
     };
 }

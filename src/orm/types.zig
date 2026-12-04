@@ -4,7 +4,8 @@
 //! - `pub fn toSql(self, arena) !orm.Value`、`pub fn fromSql(v: orm.Value, arena) !T`
 //! - `pub const column_type = .{ .postgres = "…", .mysql = "…" }`：建表用
 //! - 可选 `pub fn acceptsOperand(comptime V: type) bool`：条件里能和哪些类型的值比（默认只有它自己）
-//! - 可选 `pub const numeric = true`：生成的引用上是数字列（sum 的结果是它自己，avg 是 f64）
+//! - 可选 `pub const numeric = true`：生成的引用上是数字列（sum 的结果是它自己，avg 是 f64）；
+//!   `pub const temporal = true`：是时间列（比较、区间、max / min）
 //!
 //! 没有 toSql 的结构体、切片（`[]const u8` 除外）、数组字段是 JSON 列：用 typed.zig 按类型严格编解码，PG 存成 jsonb。
 //! enum 字段存成标签名的文字，读到不认识的值是 error.InvalidEnum。
@@ -24,6 +25,8 @@ const Value = orm.Value;
 pub const DateTime = struct {
     us: i64,
 
+    /// 生成的引用上是时间列（比较、区间、max / min）
+    pub const temporal = true;
     pub const column_type = .{ .postgres = "timestamptz", .mysql = "datetime(6)" };
 
     pub fn fromUnixMillis(ms: i64) DateTime {
@@ -108,6 +111,7 @@ pub const DateTime = struct {
 pub const Date = struct {
     days: i32,
 
+    pub const temporal = true;
     pub const column_type = .{ .postgres = "date", .mysql = "date" };
 
     pub fn fromCivil(year: i32, month: u8, day: u8) Date {

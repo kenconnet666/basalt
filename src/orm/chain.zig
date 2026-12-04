@@ -59,7 +59,12 @@ pub fn NumCol(comptime scope: []const u8, comptime path: []const u8, comptime fi
     return Num(ColSrc(scope, path, field, T, nullable));
 }
 
-/// 其他列（布尔、枚举……）
+/// 时间列（orm.DateTime、orm.Date 这类声明了 `temporal` 的列类型）
+pub fn TimeCol(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
+    return Time(ColSrc(scope, path, field, T, nullable));
+}
+
+/// 其他列（布尔、枚举、JSON……）
 pub fn Col(comptime scope: []const u8, comptime path: []const u8, comptime field: []const u8, comptime T: type, comptime nullable: bool) type {
     return Basic(ColSrc(scope, path, field, T, nullable));
 }
@@ -86,7 +91,7 @@ fn Like(comptime Src: type, comptime T: type) type {
 // ZLS 0.17.0 在链式表达式的结果上（`u.age.plus(1).`）会丢掉第一个别名的补全（别名写成 `Ops(Self).eq` 或
 // `shared.eq` 都一样，test-completion 抓到的），直接定义的方法没有这个问题。
 
-/// 文本：比较、LIKE 家族、字符串函数。参数里的 % _ 还没转义（正式版要转义）。
+/// 文本：比较、LIKE 家族（startsWith / endsWith / contains 按字面找，参数里的 % _ 转义；like 是原样的模式）、字符串函数。
 pub fn Text(comptime S: type) type {
     return struct {
         s: S = undefined,
@@ -263,7 +268,72 @@ pub fn Num(comptime S: type) type {
     };
 }
 
-/// 其他（布尔、枚举……）：只有比较和排序。
+/// 时间：比较、区间、排序、count / max / min（日期函数以后加在这里）。
+pub fn Time(comptime S: type) type {
+    return struct {
+        s: S = undefined,
+
+        const Self = @This();
+        pub const ColType = S.ColType;
+        pub const what = S.what;
+
+        pub fn operand(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            return S.operand(deeper(src, &.{"s"}), lw);
+        }
+
+        pub fn eq(self: Self, v: anytype) Cmp(.eq, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ne(self: Self, v: anytype) Cmp(.ne, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn lt(self: Self, v: anytype) Cmp(.lt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn le(self: Self, v: anytype) Cmp(.le, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn gt(self: Self, v: anytype) Cmp(.gt, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn ge(self: Self, v: anytype) Cmp(.ge, Self, Norm(@TypeOf(v))) {
+            return .{ .l = self, .r = v };
+        }
+        pub fn in(self: Self, vs: anytype) In(Self, @TypeOf(vs), false) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn notIn(self: Self, vs: anytype) In(Self, @TypeOf(vs), true) {
+            return .{ .l = self, .r = vs };
+        }
+        pub fn isNull(self: Self) Cmp(.eq, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        pub fn isNotNull(self: Self) Cmp(.ne, Self, @TypeOf(null)) {
+            return .{ .l = self, .r = null };
+        }
+        /// lo <= x <= hi
+        pub fn between(self: Self, lo: anytype, hi: anytype) Between(Self, Norm(@TypeOf(lo)), Norm(@TypeOf(hi))) {
+            return .{ .l = self, .lo = lo, .hi = hi };
+        }
+        pub fn asc(self: Self) OrderItem(Self, false) {
+            return .{ .l = self };
+        }
+        pub fn desc(self: Self) OrderItem(Self, true) {
+            return .{ .l = self };
+        }
+        pub fn count(self: Self) Agg(.count, Self) {
+            return .{ .l = self };
+        }
+        pub fn max(self: Self) Agg(.max, Self) {
+            return .{ .l = self };
+        }
+        pub fn min(self: Self) Agg(.min, Self) {
+            return .{ .l = self };
+        }
+    };
+}
+
+/// 其他（布尔、枚举、JSON……）：只有比较和排序。
 pub fn Basic(comptime S: type) type {
     return struct {
         s: S = undefined,
@@ -481,8 +551,30 @@ pub fn Cmp(comptime op: orm.CmpOp, comptime L: type, comptime R: type) type {
                 return orm.cmp(op, lhs, R.operand(deeper(src, &.{"r"}), lw));
             }
             orm.checkOperand(L.ColType, R, L.what);
+            // 和可空的值比：值是 null 时 `列 = NULL` 永远不成立，多半是写错了（easy-query-ts 在运行期拒绝，这边编译期）
+            if (@typeInfo(R) == .optional) @compileError(L.what ++ ": comparing with an optional value (" ++ @typeName(R) ++ "); NULL never compares equal. Use isNull() / isNotNull(), or drop the condition with `if (x) |v| col.eq(v) else null`");
+            // startsWith / endsWith / contains 按字面找：模式在参数里拼好（转义 % _），SQL 是 `LIKE $n`
+            const pat: orm.Pattern = switch (op) {
+                .starts_with => .prefix,
+                .ends_with => .suffix,
+                .contains => .contains,
+                else => .none,
+            };
+            if (pat != .none) return orm.cmp(.like, lhs, lw.pattern(deeper(src, &.{"r"}), pat));
             return orm.cmp(op, lhs, lw.param(deeper(src, &.{"r"})));
         }
+    };
+}
+
+/// in 的参数是切片（或指向数组的指针）时是元素类型，元组是 null
+fn ElemOf(comptime R: type) ?type {
+    return switch (@typeInfo(R)) {
+        .pointer => |p| switch (p.size) {
+            .slice => if (orm.isString(R)) null else p.child,
+            .one => if (@typeInfo(p.child) == .array and !orm.isString(R)) @typeInfo(p.child).array.child else null,
+            else => null,
+        },
+        else => null,
     };
 }
 
@@ -492,6 +584,12 @@ pub fn In(comptime L: type, comptime R: type, comptime negated: bool) type {
         r: R,
 
         pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            // 运行期的切片：整个切片是一个数组参数（PG `= ANY($n)`，MySQL 渲染时展开），空切片一行都不匹配
+            if (comptime ElemOf(R)) |Elem| {
+                orm.checkOperand(L.ColType, Elem, L.what ++ " in");
+                const e = orm.cmp(.eq_any, L.operand(deeper(src, &.{"l"}), lw), lw.list(deeper(src, &.{"r"})));
+                return if (negated) .{ .not = orm.box(orm.Expr, e) } else e;
+            }
             var items: []const orm.Expr = &.{};
             for (@typeInfo(R).@"struct".field_names) |i| {
                 orm.checkOperand(L.ColType, Norm(@FieldType(R, i)), L.what ++ " in");
@@ -841,6 +939,11 @@ fn lowerDto(
             if (@typeInfo(FT) == .optional) cols = cols ++ &[_]orm.Column{.{ .e = orm.col(scope, path, rel.?.from), .as = "__n_" ++ prefix ++ name }};
             const sub = lowerDto(Obj, if (F == void) Empty else F, Root, scope, orm.joinPath(path, name), prefix ++ name ++ "__", s, nulls, lw);
             cols = cols ++ sub.columns;
+        } else if (F != void and !isOperand(F) and @typeInfo(F) == .@"struct" and @typeInfo(FT) == .@"struct" and !orm.types.isCustom(FT)) {
+            // 把几项归成一个对象（不走关系）：`.stats = .{ .posts = u.posts().count(), … }`，子映射在同一张表上取
+            const sub = lowerDto(FT, F, Root, scope, path, prefix ++ name ++ "__", s, nulls, lw);
+            if (sub.includes.len > 0) @compileError(what ++ ": toList(...) / first(...) inside a nested object is not supported");
+            cols = cols ++ sub.columns;
         } else if (F != void) {
             if (!isOperand(F)) @compileError(what ++ ": the mapping value must be a column, an expression, an aggregate, a toList(...) or a nested mapping");
             const e = F.operand(s, lw);
@@ -1090,7 +1193,12 @@ fn ruleValue(arena: std.mem.Allocator, comptime E: type, comptime name: []const 
 /// 列类型自己的 toSql、JSON 列要在 arena 里写文字
 fn values(arena: std.mem.Allocator, comptime srcs: []const orm.Src, args: anytype) ![srcs.len]orm.Value {
     var out: [srcs.len]orm.Value = undefined;
-    inline for (srcs, 0..) |s, i| out[i] = if (s.presence) (if (presentAt(args, s.path)) .{ .boolean = true } else .null) else try valueAt(arena, args, s.path);
+    inline for (srcs, 0..) |s, i| out[i] = if (s.presence)
+        (if (presentAt(args, s.path)) .{ .boolean = true } else .null)
+    else if (s.list)
+        try listAt(arena, args, s.path)
+    else
+        try orm.likePattern(arena, try valueAt(arena, args, s.path), s.pattern);
     return out;
 }
 
@@ -1101,6 +1209,17 @@ fn valueAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const 
     // "?"：穿过可空值（可选条件本身是 null 时，它的参数也当 null，反正不会用到）
     if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAt(arena, x, path[1..]) else .null;
     return valueAt(arena, @field(v, path[0]), path[1..]);
+}
+
+/// 同 valueAt，路径尽头是切片：每个元素各自编码，合成一个 `.list`
+fn listAt(arena: std.mem.Allocator, v: anytype, comptime path: []const []const u8) !orm.Value {
+    if (path.len == 0) {
+        const out = try arena.alloc(orm.Value, v.len);
+        for (v, out) |x, *o| o.* = try orm.types.encode(arena, x);
+        return .{ .list = out };
+    }
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| listAt(arena, x, path[1..]) else .null;
+    return listAt(arena, @field(v, path[0]), path[1..]);
 }
 
 fn presentAt(v: anytype, comptime path: []const []const u8) bool {
@@ -1214,7 +1333,7 @@ fn ctxByName(arena: std.mem.Allocator, ctx: anytype, name: []const u8) !?orm.Val
 
 /// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）、
 /// 每组前 n 条（perGroup 的参数类型，void 是没有）、递归取下级 / 上级（descendantsOf / ancestorsOf）
-const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void, group: type = void, tree: TreeDir = .none };
+const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void, group: type = void, tree: TreeDir = .none, tree_self: bool = false };
 
 const TreeDir = enum { none, descendants, ancestors };
 
@@ -1243,7 +1362,17 @@ fn TreeArgs(comptime E: type) type {
     return struct { start: orm.Unwrap(@FieldType(E, keyOf(E)[0])), max_depth: u32 };
 }
 
-fn treeQuery(comptime E: type, comptime dir: TreeDir, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = dir }) {
+/// `.self = true`：结果里含起点自己（要写成字面量，编译期决定 SQL）
+fn treeSelf(comptime O: type) bool {
+    const info = @typeInfo(O).@"struct";
+    for (info.field_names, info.field_types, info.field_attrs) |name, T, attrs| if (std.mem.eql(u8, name, "self")) {
+        if (T != bool or !attrs.@"comptime") @compileError("descendantsOf / ancestorsOf: .self must be a literal true or false");
+        return attrs.defaultValue(bool).?;
+    };
+    return false;
+}
+
+fn treeQuery(comptime E: type, comptime dir: TreeDir, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = dir, .tree_self = treeSelf(@TypeOf(options)) }) {
     _ = comptime treeParent(E);
     return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{}, .tree_args = .{
         .start = start,
@@ -1251,15 +1380,16 @@ fn treeQuery(comptime E: type, comptime dir: TreeDir, start: anytype, options: a
     } };
 }
 
-/// 递归取下级：start 的子节点、子节点的子节点……（不含 start 自己），最多 max_depth 层（`.{ .max_depth = 3 }`，默认 100，有环也会停）。
+/// 递归取下级：start 的子节点、子节点的子节点……（默认不含 start 自己，`.self = true` 时含），
+/// 最多 max_depth 层（`.{ .max_depth = 3 }`，默认 100，有环也会停）。
 /// 实体上声明 `pub const tree = .{ .parent = .parent_id };`。返回普通的查询，能接 where / select / orderBy / toList / count；
 /// 租户、软删除在递归里也生效（走不到别的租户、删掉的节点下面）
-pub fn descendantsOf(comptime E: type, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = .descendants }) {
+pub fn descendantsOf(comptime E: type, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = .descendants, .tree_self = treeSelf(@TypeOf(options)) }) {
     return treeQuery(E, .descendants, start, options);
 }
 
-/// 递归取上级：start 的父节点、祖父节点……直到根（不含 start 自己），其余同 descendantsOf
-pub fn ancestorsOf(comptime E: type, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = .ancestors }) {
+/// 递归取上级：start 的父节点、祖父节点……直到根（默认不含 start 自己，`.self = true` 时含），其余同 descendantsOf
+pub fn ancestorsOf(comptime E: type, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = .ancestors, .tree_self = treeSelf(@TypeOf(options)) }) {
     return treeQuery(E, .ancestors, start, options);
 }
 
@@ -1360,6 +1490,7 @@ pub fn Query(
                 .parent = treeParent(E),
                 .start = lw.param(&.{ "tree_args", "start" }),
                 .max_depth = lw.param(&.{ "tree_args", "max_depth" }),
+                .self = opts.tree_self,
             };
             if (opts.group != void) spec.per_group = .{
                 .partition = lowerOperands(opts.group.Part, &.{ "grp", "p" }, lw),
@@ -1998,7 +2129,7 @@ pub fn OnConflict(comptime E: type, comptime V: type, comptime K: type, comptime
             return .{ .v = self.v, .c = .{} };
         }
 
-        /// ON CONFLICT (…) DO UPDATE SET 列 = EXCLUDED.列：这几列用这次要插入的值覆盖
+        /// ON CONFLICT (…) DO UPDATE SET 列 = EXCLUDED.列：这几列用这次要插入的值覆盖；`merge(.{})` 是插入的列除了冲突列都覆盖
         pub fn merge(self: Self, cols: anytype) Insert(E, V, Upsert(K, @TypeOf(cols)), F) {
             return .{ .v = self.v, .c = .{} };
         }
@@ -2012,7 +2143,8 @@ fn Upsert(comptime K: type, comptime U: type) type {
             const keys = rootFields(E, K, "onConflict");
             if (keys.len == 0) @compileError("onConflict needs the conflicting columns, e.g. .{u.email}");
             if (U == void) return .{ .keys = keys, .update = null };
-            const merged = rootFields(E, U, "merge");
+            // merge(.{})：这次插入的列除了冲突列都覆盖
+            const merged = if (@typeInfo(U).@"struct".field_names.len == 0) mergeAll(E, V, keys) else rootFields(E, U, "merge");
             for (merged) |f| {
                 if (!@hasField(V, f)) @compileError("merge: column '" ++ f ++ "' is not in values(...)");
                 for (keys) |k| if (std.mem.eql(u8, k, f)) @compileError("merge: column '" ++ f ++ "' is the conflict key");
@@ -2020,6 +2152,21 @@ fn Upsert(comptime K: type, comptime U: type) type {
             return .{ .keys = keys, .update = merged };
         }
     };
+}
+
+/// merge(.{}) 要覆盖的列：values 给的列（传整个实体时不含库生成的列）去掉冲突列
+fn mergeAll(comptime E: type, comptime V: type, comptime keys: []const []const u8) []const []const u8 {
+    const Row = RowOf(V);
+    var out: []const []const u8 = &.{};
+    for (@typeInfo(Row).@"struct".field_names) |f| {
+        if (Row == E and orm.isGenerated(E, f)) continue;
+        const is_key = for (keys) |k| {
+            if (std.mem.eql(u8, k, f)) break true;
+        } else false;
+        if (!is_key) out = out ++ &[_][]const u8{f};
+    }
+    if (out.len == 0) @compileError("merge(.{}): values(...) has no column besides the conflict key; use ignore()");
+    return out;
 }
 
 /// 一组列引用 → 根表的字段名（不能是导航上的列）
@@ -2055,6 +2202,11 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type, comptime F: 
             return .{ .v = self.v, .w = .{ self.w, conds } };
         }
 
+        /// 明确要改整张表（没有条件也没写 all() 是 error.UnconditionalWrite）；实体声明的过滤条件照样加
+        pub fn all(self: Self) Update(E, V, struct { W, WholeTable }, F) {
+            return .{ .v = self.v, .w = .{ self.w, WholeTable{} } };
+        }
+
         /// 关掉一个过滤条件（`.without(.tenant)`、`.without(.soft_delete)`）
         pub fn without(self: Self, comptime f: orm.Filter) Update(E, V, W, F.off(f)) {
             return .{ .v = self.v, .w = self.w };
@@ -2088,6 +2240,13 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type, comptime F: 
     };
 }
 
+/// update / delete 的 all()：一条恒真的条件（算作「有条件」）
+const WholeTable = struct {
+    pub fn lower(comptime _: []const []const u8, comptime _: *orm.Lower) orm.Expr {
+        return .{ .lit = "TRUE" };
+    }
+};
+
 pub fn delete(comptime E: type) Delete(E, Empty, .{}) {
     return .{ .w = .{} };
 }
@@ -2100,6 +2259,11 @@ pub fn Delete(comptime E: type, comptime W: type, comptime F: orm.Filters) type 
 
         pub fn where(self: Self, conds: anytype) Delete(E, struct { W, @TypeOf(conds) }, F) {
             return .{ .w = .{ self.w, conds } };
+        }
+
+        /// 明确要删整张表（没有条件也没写 all() 是 error.UnconditionalWrite）；软删除、租户等过滤条件照样加
+        pub fn all(self: Self) Delete(E, struct { W, WholeTable }, F) {
+            return .{ .w = .{ self.w, WholeTable{} } };
         }
 
         /// 物理删除（就是 `.without(.soft_delete)`）：不改写成 UPDATE，已经软删除的行也删
@@ -2153,11 +2317,11 @@ test "链式：多对一是 LEFT JOIN、一对多是 EXISTS，导航层数不限
     });
     try expectSql(q, "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0" ++
         " LEFT JOIN t_company t1 ON t1.id = t0.company_id" ++
-        " WHERE t1.city = $1 AND t1.name LIKE $2 || '%'" ++
+        " WHERE t1.city = $1 AND t1.name LIKE $2" ++
         " AND EXISTS (SELECT 1 FROM t_post t2 WHERE t2.user_id = t0.id AND t2.score > $3" ++
         " AND EXISTS (SELECT 1 FROM t_comment t3 WHERE t3.post_id = t2.id AND t3.content LIKE $4))" ++
         " AND (t0.age IS NULL OR (t0.age < $5 AND t0.company_id IS NOT NULL))", &.{
-        .{ .text = "Hangzhou" }, .{ .text = "Acme" }, .{ .int = 10 }, .{ .text = "%orm%" }, .{ .int = 18 },
+        .{ .text = "Hangzhou" }, .{ .text = "Acme%" }, .{ .int = 10 }, .{ .text = "%orm%" }, .{ .int = 18 },
     });
     // 不限层数：第四层照样能点
     const deep = from(schema.Comment).where(.{refs.comment.post().user().company().city.eq("Hangzhou")});
@@ -2363,9 +2527,9 @@ test "链式：按列类型的函数（文本 / 数字）、BETWEEN、NOT IN、L
         u.id.notIn(.{ 1, 2 }),
         u.age.times(2).minus(1).abs().lt(100),
     }), "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0 WHERE LOWER(t0.name) = $1" ++
-        " AND t0.name LIKE '%' || $2 || '%' AND t0.name LIKE '%' || $3 AND LENGTH(TRIM(t0.name)) > $4 AND t0.age BETWEEN $5 AND $6" ++
+        " AND t0.name LIKE $2 AND t0.name LIKE $3 AND LENGTH(TRIM(t0.name)) > $4 AND t0.age BETWEEN $5 AND $6" ++
         " AND t0.id NOT IN ($7, $8) AND ABS(((t0.age * $9) - $10)) < $11", &.{
-        .{ .text = "ann" }, .{ .text = "an" }, .{ .text = "n" }, .{ .int = 2 }, .{ .int = 18 }, .{ .int = 30 }, .{ .int = 1 }, .{ .int = 2 }, .{ .int = 2 }, .{ .int = 1 }, .{ .int = 100 },
+        .{ .text = "ann" }, .{ .text = "%an%" }, .{ .text = "%n" }, .{ .int = 2 }, .{ .int = 18 }, .{ .int = 30 }, .{ .int = 1 }, .{ .int = 2 }, .{ .int = 2 }, .{ .int = 1 }, .{ .int = 100 },
     });
     // 函数的结果也能放进 select：LENGTH 是 i32，源列可空时结果可空
     try expectSql(from(schema.Company).select(struct { name: []const u8, city_len: ?i32 }, .{ .name = refs.company.name.upper(), .city_len = refs.company.city.length() }),

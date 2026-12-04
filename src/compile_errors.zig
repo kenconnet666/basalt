@@ -45,6 +45,10 @@ test { sink(chain.from(s.User).where(.{u.age})); }
 // error: column refers to scope '/posts' which is not part of this statement
 test { sink(chain.from(s.User).where(.{p.score.gt(1)})); }
 
+// case: toList 的条件里引用外层的列（第二条查询里没有外层；移植自 easy-query-ts suite.ts:359）
+// error: not part of this statement
+test { sink(chain.from(s.User).select(struct { posts: []const struct { title: []const u8 } }, .{ .posts = u.posts().where(.{p.title.eq(u.name)}).toList(.{}) })); }
+
 // case: orderBy 里放了条件
 // error: orderBy items must be columns, .asc() or .desc()
 test { sink(chain.from(s.User).orderBy(.{u.age.gt(1)})); }
@@ -131,7 +135,7 @@ test {
     sink(chain.from(s.User).innerJoin(j, .{j.user_id.eq(u.id)}).leftJoin(j, .{j.user_id.eq(u.id)}));
 }
 
-// case: join 没有 ON
+// case: join 没有 ON（也是 easy-query-ts suite.ts:3880 的一半）
 // error: join 'j' needs an ON condition
 test { sink(chain.from(s.User).innerJoin(refs.post.as("j"), .{})); }
 
@@ -161,7 +165,36 @@ test {
     _ = chain.from(s.User).find(&db, std.heap.page_allocator, "x") catch {};
 }
 
-// case: 复合主键的 find 少了一个字段
+// case: 和可空的值比较（值是 null 时永远不成立；移植自 easy-query-ts sqlite.sql.test.ts:82）
+// error: comparing with an optional value
+test {
+    const age: ?i32 = null;
+    sink(chain.from(s.User).where(.{u.age.eq(age)}));
+}
+
+// case: 过滤条件的名字写错（Zig 自己的报错；移植自 easy-query-ts interceptor-toggles.test.ts:152）
+// error: has no member named 'tenatn'
+test { sink(chain.from(s.Folder).without(.tenatn)); }
+
+// case: 条件函数用在没有那一列的实体上（Zig 自己的报错；移植自 easy-query-ts scope.test.ts:43）
+// error: no field named 'name'
+test {
+    const named = struct {
+        fn like(t: anytype) @TypeOf(t.name.startsWith("a")) {
+            return t.name.startsWith("a");
+        }
+    };
+    sink(chain.from(s.Post).where(.{named.like(p)}));
+}
+
+// case: 复合主键的 find 只给了一个值（移植自 easy-query-ts keys.test.ts:56）
+// error: has a composite primary key; pass a struct with its fields
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(s.UserRole).find(&db, std.heap.page_allocator, @as(i64, 7)) catch {};
+}
+
+// case: 复合主键的 find 少了一个字段（也是 easy-query-ts keys.test.ts:56）
 // error: the key of orm.schema.UserRole needs field 'role_id'
 test {
     var db: testing.FakeDb = .{ .responses = &.{} };

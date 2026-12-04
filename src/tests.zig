@@ -1,4 +1,9 @@
-//! 测试入口。
+//! 测试入口。也是 refgen 拿实体的地方（tools/refgen.zig）。
+
+/// ORM 自己的测试实体
+pub const schema = @import("orm/schema.zig");
+/// 移植的 easy-query-ts 测试的实体（docs/tests.md）
+pub const port = @import("port/fixture.zig");
 
 test {
     _ = @import("orm/orm.zig");
@@ -13,4 +18,5 @@ test {
     _ = @import("http/router.zig");
     _ = @import("jsonc.zig");
     _ = @import("typed.zig");
+    _ = @import("port/tests.zig");
 }

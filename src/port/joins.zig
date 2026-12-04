@@ -1,0 +1,95 @@
+//! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 explicit joins 组（提交 817d60b）。
+//! right / cross join、整行按实体分组在 P3，根查询的 sum 在 P2，join 派生表后做。
+//! 和原版的不同：引用先取别名（`refs.post.as("p")`）再 join；结果类型是声明的，「同一个实体 join 两次却没写 select」
+//! 在这边不会发生（没写 select 时结果就是根实体）；join 写在 select 之后也可以（记在类型里，和顺序无关）；
+//! join 没有条件是编译错误（compile_errors.zig 的「join 没有 ON」）。
+
+const std = @import("std");
+const chain = @import("../orm/chain.zig");
+const fixture = @import("fixture.zig");
+const refs = @import("refs.zig");
+
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const User = fixture.User;
+const u = refs.user;
+const jp = refs.post.as("p");
+const jc = refs.comment.as("c");
+
+// suite.ts:3677 inner joins two tables and selects from both
+test "内连接两张表，两边的列都能选" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const rows = try chain.from(User).innerJoin(jp, .{jp.user_id.eq(u.id)}).orderBy(.{jp.id}).select(struct { name: []const u8, title: []const u8 }, .{ .name = u.name, .title = jp.title }).toList(env.db, env.arena());
+    const expected = [_][2][]const u8{ .{ "alice", "orm tips" }, .{ "alice", "sql 100%" }, .{ "bob", "orm_v2" }, .{ "bob", "hello" } };
+    try expectEqual(expected.len, rows.len);
+    for (expected, rows) |e, r| {
+        try expectEqualStrings(e[0], r.name);
+        try expectEqualStrings(e[1], r.title);
+    }
+}
+
+// suite.ts:3697 left joins and keeps rows without a match
+test "左连接保留没匹配上的行" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const rows = try chain.from(User).leftJoin(jp, .{jp.user_id.eq(u.id)}).orderBy(.{ u.id, jp.id }).select(struct { name: []const u8, title: ?[]const u8 }, .{ .name = u.name, .title = jp.title }).toList(env.db, env.arena());
+    try expectEqual(5, rows.len);
+    try expectEqualStrings("carol", rows[4].name);
+    try expectEqual(null, rows[4].title);
+}
+
+// suite.ts:3795 joins three tables, filters on joined tables and pages
+test "连三张表，条件写在 join 进来的表上，计数和分页" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const q = chain.from(User).innerJoin(jp, .{jp.user_id.eq(u.id)}).innerJoin(jc, .{jc.post_id.eq(jp.id)}).where(.{ u.name.eq("alice"), jc.body.contains("n") }).orderBy(.{jc.id});
+    // 'nice' 与 'thanks' 都含 n，都挂在 alice 的第 1 篇帖子上
+    const rows = try q.select(struct { title: []const u8, body: []const u8 }, .{ .title = jp.title, .body = jc.body }).toList(db, arena);
+    try expectEqual(2, rows.len);
+    try expectEqualStrings("nice", rows[0].body);
+    try expectEqualStrings("thanks", rows[1].body);
+    try expectEqual(2, try q.count(db, arena));
+    try expectEqual(2, (try q.select(struct { id: i64 }, .{ .id = u.id }).toPage(db, arena, 1, 1)).total);
+}
+
+// suite.ts:3814 uses navigations of a joined table
+test "join 进来的表也能导航" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const rows = try chain.from(User).innerJoin(jp, .{jp.user_id.eq(u.id)}).where(.{jp.user().name.eq("bob")}).select(struct { title: []const u8, owner: []const u8 }, .{ .title = jp.title, .owner = jp.user().name }).toList(env.db, env.arena());
+    try expectEqual(2, rows.len);
+    for (rows) |r| try expectEqualStrings("bob", r.owner);
+}
+
+// suite.ts:3829 groups and aggregates across joined tables
+test "跨 join 的表分组聚合" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const rows = try chain.from(User).innerJoin(jp, .{jp.user_id.eq(u.id)}).groupBy(.{u.name}).orderBy(.{u.name}).select(struct { name: []const u8, posts: i64, total: ?fixture.Amount }, .{
+        .name = u.name,
+        .posts = chain.count(),
+        .total = jp.amount.sum(),
+    }).toList(env.db, env.arena());
+    try expectEqual(2, rows.len);
+    for ([_]struct { []const u8, i64, []const u8 }{ .{ "alice", 2, "2010.5" }, .{ "bob", 2, "4.25" } }, rows) |e, r| {
+        try expectEqualStrings(e[0], r.name);
+        try expectEqual(e[1], r.posts);
+        try std.testing.expect(r.total.?.eql(try fixture.Amount.parse(e[2])));
+    }
+}
+
+// suite.ts:3857 joins the same entity twice only when columns are named by select
+test "自连接：同一个实体 join 两次" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const b = refs.user.as("b");
+    const pairs = try chain.from(User).innerJoin(b, .{ b.company_id.eq(u.company_id), b.id.ne(u.id) }).orderBy(.{ u.id, b.id }).select(struct { a: []const u8, b: []const u8 }, .{ .a = u.name, .b = b.name }).toList(env.db, env.arena());
+    try expectEqual(2, pairs.len);
+    try expectEqualStrings("alice", pairs[0].a);
+    try expectEqualStrings("bob", pairs[0].b);
+    try expectEqualStrings("bob", pairs[1].a);
+    try expectEqualStrings("alice", pairs[1].b);
+}

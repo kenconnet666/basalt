@@ -180,7 +180,8 @@ pub const Table = struct {
     /// 数据权限（实体上的 `data_scope`）：按语句种类的条件，列的作用域是 self_scope
     data_scope: ?DataScope = null,
 
-    pub const DataScope = struct { select: Expr, update: Expr, delete: Expr };
+    /// 按语句种类的条件，null 是这种语句不加（如只给改、删加的条件：`.select = .{}`）
+    pub const DataScope = struct { select: ?Expr, update: ?Expr, delete: ?Expr };
 
     /// 字段名 → 列名
     pub fn column(t: *const Table, field: []const u8) ?[]const u8 {
@@ -198,6 +199,7 @@ pub const Field = struct { name: []const u8, column: []const u8 };
 
 /// 软删除列和它的写法：可空整数列写删除时间（Unix 毫秒）、可空时刻列写当前时刻（没删是 NULL），布尔列写 TRUE（没删是 FALSE）
 pub const SoftDelete = struct {
+    field: []const u8,
     column: []const u8,
     mark: enum { millis, timestamp, flag },
 };
@@ -266,13 +268,14 @@ fn Meta(comptime E: type) type {
 
 /// 实体的数据权限 `pub const data_scope = .{ refs.note_self.created_by.eq(chain.ctxValue(.user_id)) };` 在编译期降成 IR。
 /// `refs.xxx_self` 是「这张表本身」的引用（作用域 self_scope，refgen 生成）；条件里的常量变成 SQL 字面量，运行期的值用 `chain.ctxValue`。
-/// 按语句种类给不同的条件时写成 `.{ .select = .{…}, .update = .{…}, .delete = .{…} }`，没写的种类用 select 的条件
+/// 按语句种类给不同的条件时写成 `.{ .select = .{…}, .update = .{…}, .delete = .{…} }`，没写的种类用 select 的条件；
+/// 某种给空的 `.{}` 是这种语句不加条件（如只给改、删加：`.select = .{}`）
 fn dataScopeOf(comptime E: type) Table.DataScope {
     comptime {
         const v = E.data_scope;
         const info = @typeInfo(@TypeOf(v)).@"struct";
         if (info.is_tuple) {
-            const e = scopeExpr(E, v);
+            const e = scopeExpr(E, v) orelse @compileError(@typeName(E) ++ ".data_scope returns no condition");
             return .{ .select = e, .update = e, .delete = e };
         }
         for (info.field_names) |f| if (std.meta.stringToEnum(StatementKind, f) == null) @compileError(@typeName(E) ++ ".data_scope: '" ++ f ++ "' is not select / update / delete");
@@ -286,7 +289,7 @@ fn dataScopeOf(comptime E: type) Table.DataScope {
     }
 }
 
-fn scopeExpr(comptime E: type, comptime conds: anytype) Expr {
+fn scopeExpr(comptime E: type, comptime conds: anytype) ?Expr {
     var lw: Lower = .{};
     var items: []const Expr = &.{};
     for (@typeInfo(@TypeOf(conds)).@"struct".field_names) |i| {
@@ -294,12 +297,13 @@ fn scopeExpr(comptime E: type, comptime conds: anytype) Expr {
         if (@typeInfo(C) != .@"struct" or !@hasDecl(C, "lower")) @compileError(@typeName(E) ++ ".data_scope: item " ++ i ++ " is not a condition");
         items = items ++ &[_]Expr{C.lower(&.{i}, &lw)};
     }
-    if (items.len == 0) @compileError(@typeName(E) ++ ".data_scope returns no condition");
+    if (items.len == 0) return null;
     // 规则是元数据，渲染时没有值可取：条件里的常量（true、"public"）在编译期变成 SQL 字面量
     var lits: [lw.srcs.len]Expr = undefined;
     for (lw.srcs, &lits) |s, *l| {
         if (s.presence) @compileError(@typeName(E) ++ ".data_scope: optional conditions are not allowed");
-        l.* = .{ .lit = sqlLiteral(E, valueAtPath(conds, s.path)) };
+        const v = valueAtPath(conds, s.path);
+        l.* = .{ .lit = sqlLiteral(E, if (s.pattern != .none and v == .text) .{ .text = comptimePattern(v.text, s.pattern) } else v) };
     }
     const fixed = lits;
     return substitute(E, allOf(items), &fixed);
@@ -368,7 +372,7 @@ fn softDelete(comptime E: type) SoftDelete {
     const c = columnName(E, E.soft_delete);
     const F = @FieldType(E, E.soft_delete);
     const mark: @FieldType(SoftDelete, "mark") = if (F == bool) .flag else if (@typeInfo(F) == .optional and @typeInfo(Unwrap(F)) == .int) .millis else if (F == ?DateTime) .timestamp else @compileError(@typeName(E) ++ ".soft_delete: '" ++ E.soft_delete ++ "' must be a bool (true = deleted), a nullable integer (the deletion time in Unix milliseconds) or a ?orm.DateTime");
-    return .{ .column = c, .mark = mark };
+    return .{ .field = E.soft_delete, .column = c, .mark = mark };
 }
 
 fn versionMeta(comptime E: type) Field {
@@ -476,7 +480,7 @@ pub const CmpOp = enum {
     gt,
     ge,
     like,
-    /// LIKE 参数 + '%'（还没转义参数里的 % _）
+    /// LIKE 右边 + '%'（右边是列或表达式时；是值时前端降成 like + 模式参数，见 Src.pattern）
     starts_with,
     /// LIKE '%' + 参数
     ends_with,
@@ -562,7 +566,32 @@ pub fn allOf(comptime items: []const Expr) Expr {
 
 /// 参数从哪里来：调用方的值里的字段路径（"?" 是穿过可空值）。
 /// presence 是可选条件用的：取的不是值，而是这个可空值在不在（不在就是 null）。
-pub const Src = struct { path: []const []const u8, presence: bool = false };
+/// pattern：参数是 startsWith / endsWith / contains 要找的文字，取值时转义里面的 `\ % _` 再加上 `%`（同 easy-query-ts），
+/// SQL 里就是 `列 LIKE $n`（PG、MySQL 的 LIKE 默认转义符都是反斜杠）。
+/// list：路径尽头是切片，取值时每个元素各自编码，合成一个 `.list`（`in(切片)`：PG 一个数组参数）。
+pub const Src = struct { path: []const []const u8, presence: bool = false, pattern: Pattern = .none, list: bool = false };
+
+pub const Pattern = enum { none, prefix, suffix, contains };
+
+/// 要找的文字 → LIKE 的模式：转义 `\ % _`，按种类加 `%`。不是文字（NULL）原样返回
+pub fn likePattern(arena: std.mem.Allocator, v: Value, p: Pattern) !Value {
+    if (v != .text or p == .none) return v;
+    var out: std.ArrayList(u8) = .empty;
+    if (p != .prefix) try out.append(arena, '%');
+    for (v.text) |ch| {
+        if (ch == '\\' or ch == '%' or ch == '_') try out.append(arena, '\\');
+        try out.append(arena, ch);
+    }
+    if (p != .suffix) try out.append(arena, '%');
+    return .{ .text = out.items };
+}
+
+/// 同 likePattern，编译期用（data_scope 里的常量）
+fn comptimePattern(comptime s: []const u8, comptime p: Pattern) []const u8 {
+    var out: []const u8 = if (p != .prefix) "%" else "";
+    for (s) |ch| out = out ++ (if (ch == '\\' or ch == '%' or ch == '_') "\\" else "") ++ &[_]u8{ch};
+    return out ++ (if (p != .suffix) "%" else "");
+}
 
 /// 降 IR 时记参数：每个参数一个 Src，Expr 里的 `.param` / `.optional.when` 是它的序号。
 pub const Lower = struct {
@@ -570,6 +599,16 @@ pub const Lower = struct {
 
     pub fn param(comptime self: *Lower, comptime path: []const []const u8) Expr {
         return .{ .param = self.add(.{ .path = path }) };
+    }
+
+    /// 一组值的参数：路径尽头是切片（见 Src.list）
+    pub fn list(comptime self: *Lower, comptime path: []const []const u8) Expr {
+        return .{ .param = self.add(.{ .path = path, .list = true }) };
+    }
+
+    /// LIKE 的模式参数：取值时转义、加 `%`（见 Src.pattern）
+    pub fn pattern(comptime self: *Lower, comptime path: []const []const u8, comptime p: Pattern) Expr {
+        return .{ .param = self.add(.{ .path = path, .pattern = p }) };
     }
 
     /// 可选条件：path 上的可空值是 null 时跳过 e
@@ -630,8 +669,8 @@ pub const SelectSpec = struct {
     params: u16 = 0,
 
     pub const PerGroup = struct { partition: []const Expr, order: []const Order, limit: Expr };
-    /// key / parent 是字段名（主键和指向父节点的列）；start 是从哪个节点开始（不含它自己），max_depth 是最多几层
-    pub const Tree = struct { dir: enum { descendants, ancestors }, key: []const u8, parent: []const u8, start: Expr, max_depth: Expr };
+    /// key / parent 是字段名（主键和指向父节点的列）；start 是从哪个节点开始（self 时含它自己），max_depth 是最多几层
+    pub const Tree = struct { dir: enum { descendants, ancestors }, key: []const u8, parent: []const u8, start: Expr, max_depth: Expr, self: bool = false };
 };
 
 /// 增删改。insert 的 set 是列和值，update 的 set 是 SET 子句；update / delete 没有条件时拒绝执行。

@@ -49,22 +49,31 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/refgen.zig"),
             .target = target,
             .optimize = optimize,
-            // 实体模块经 basalt 包拿：实体用到 chain（data_scope），模块根要是 src，才 import 得到 src 下的所有文件
-            .imports = &.{.{ .name = "basalt", .module = basalt }},
+            // 实体模块经测试的根模块拿：实体用到 chain（data_scope），模块根要是 src，才 import 得到 src 下的所有文件
+            .imports = &.{.{ .name = "tests", .module = dsl }},
         }),
         .use_llvm = false,
         .use_lld = false,
     });
-    const gen_refs = b.addRunArtifact(refgen);
-    gen_refs.setCwd(b.path("."));
-    gen_refs.addArgs(&.{ "src/orm/refs.zig", "schema.zig" });
-    gen_refs.has_side_effects = true;
-    b.step("gen-refs", "按实体重生成表引用（src/orm/refs.zig）").dependOn(&gen_refs.step);
-    const check_refs = b.addRunArtifact(refgen);
-    check_refs.setCwd(b.path("."));
-    check_refs.addArgs(&.{ "src/orm/refs.zig", "schema.zig", "--check" });
-    check_refs.has_side_effects = true;
-    test_step.dependOn(&check_refs.step);
+    // 两组实体：ORM 自己的测试实体，移植的 easy-query-ts 测试的 fixture
+    const ref_sets = [_][4][]const u8{
+        .{ "src/orm/refs.zig", "schema", "schema.zig", "" },
+        .{ "src/port/refs.zig", "port", "fixture.zig", "../orm/" },
+    };
+    const gen_refs_step = b.step("gen-refs", "按实体重生成表引用（src/orm/refs.zig、src/port/refs.zig）");
+    for (ref_sets) |set| {
+        const gen_refs = b.addRunArtifact(refgen);
+        gen_refs.setCwd(b.path("."));
+        gen_refs.addArgs(&set);
+        gen_refs.has_side_effects = true;
+        gen_refs_step.dependOn(&gen_refs.step);
+        const check_refs = b.addRunArtifact(refgen);
+        check_refs.setCwd(b.path("."));
+        check_refs.addArgs(&set);
+        check_refs.addArg("--check");
+        check_refs.has_side_effects = true;
+        test_step.dependOn(&check_refs.step);
+    }
     check_step.dependOn(&b.addTest(.{ .root_module = dsl, .use_llvm = false, .use_lld = false }).step);
 
     // API 的补全和报错检查（tools/check.zig）：输入是整个源码目录，每次都跑
