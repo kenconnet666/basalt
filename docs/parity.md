@@ -29,11 +29,11 @@
 | 连接、集合、子查询 | 1 | 5 | 0 | 0 |
 | 写入 | 6 | 9 | 0 | 0 |
 | 拦截器与全局行为 | 2 | 7 | 0 | 0 |
-| 事务与运行时 | 0 | 9 | 0 | 0 |
+| 事务与运行时 | 2 | 7 | 0 | 0 |
 | 方言与驱动 | 3 | 3 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（137 项） | 54 | 77 | 0 | 6 |
+| 合计（137 项） | 56 | 75 | 0 | 6 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除。
@@ -200,8 +200,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| 事务 | `db.transaction(async tx => …)` | `var tx = try db.begin(); defer tx.end(); …; try tx.commit();` | 📐 | 没有闭包，用 defer；`end` 没提交就回滚。tx 也是执行器（持有一个连接），查询写法不变 |
-| 嵌套事务（保存点） | 自动 | `tx.begin()` 再开一层 | 📐 | |
+| 事务 | `db.transaction(async tx => …)` | `var tx = try db.begin(); defer tx.end(); …; try tx.commit();` | ✅ | 没有闭包，用 defer；`end` 没提交就回滚（commit 失败也由它回滚）。tx 也是执行器（持有一个连接），查询写法不变。一条语句失败后之后的语句和提交都是 `error.TransactionAborted`；用已结束的事务是 `error.TransactionClosed`；回滚失败的连接由连接池关掉，不会带着半个事务回到池里 |
+| 嵌套事务（保存点） | 自动 | `var sp = try tx.begin(); defer sp.end(); …; try sp.commit();` | ✅ | 里层回滚（包括里层语句失败）不影响外层；里层没结束时用外层是 `error.SavepointOpen` |
 | 提交后的回调 | `tx.afterCommit` | 同名 | 📐 | |
 | 锁一行 | `tx.lock(Entity, key)` | 同名 | 📐 | |
 | 只读事务 / 只读 Db | `db.readonly()` | 类型上没有写方法的执行器 | 📐 | |
@@ -283,7 +283,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 补全 | `src/orm/completion.zig`，`zig build test-completion` | 49 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
 | 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 30 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
 | 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 37 句、MySQL 31 句，各 8 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
-| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 1 个（覆盖写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 2 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -294,6 +294,6 @@ ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话�
 
 PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
-1. 事务（`db.begin()` 返回持有一个连接的执行器）、写入的剩余部分（批量、按主键）、拦截器。
+1. 写入的剩余部分（批量、按主键）、拦截器；事务里的 `afterCommit`、`lock`。
 2. 动态查询的公开写法（`q.table(request, …)`）：规划器已经能在运行期跑，剩下的是 API 的取舍（哪些列允许筛选 / 排序、请求的格式），先给方案。
 3. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、主键声明和按主键的读写、租户。

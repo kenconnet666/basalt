@@ -44,6 +44,25 @@ pub const Db = struct {
     pub fn query(db: *Db, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
         const conn = try db.pool.acquire();
         defer conn.release();
+        return db.queryOn(conn, arena, text, params);
+    }
+
+    pub fn exec(db: *Db, arena: Allocator, text: []const u8, params: []const Value) !u64 {
+        const conn = try db.pool.acquire();
+        defer conn.release();
+        return db.execOn(conn, arena, text, params);
+    }
+
+    /// 开一个事务：从池里拿一个连接一直用到提交或回滚。
+    /// `var tx = try db.begin(); defer tx.end(); …; try tx.commit();`，tx 也是执行器，查询和写入的写法不变。
+    pub fn begin(db: *Db) !Tx {
+        const conn = try db.pool.acquire();
+        errdefer conn.release();
+        try conn.begin();
+        return .{ .db = db, .conn = conn };
+    }
+
+    fn queryOn(db: *Db, conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
         const result = try db.start(conn, arena, text, params);
         defer result.deinit();
         var rows: std.ArrayList([]const Value) = .empty;
@@ -55,9 +74,7 @@ pub const Db = struct {
         return rows.items;
     }
 
-    pub fn exec(db: *Db, arena: Allocator, text: []const u8, params: []const Value) !u64 {
-        const conn = try db.pool.acquire();
-        defer conn.release();
+    fn execOn(db: *Db, conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value) !u64 {
         const result = try db.start(conn, arena, text, params);
         result.deinit();
         // 同 pg.zig 的 Conn.execOpts：读到 CommandComplete，从它的标签（如 "UPDATE 3"）取影响的行数。
@@ -115,6 +132,98 @@ pub const Db = struct {
             .detail = if (e.detail) |d| try arena.dupe(u8, d) else null,
             .constraint = if (e.constraint) |c| try arena.dupe(u8, c) else null,
         };
+    }
+};
+
+/// 事务（也是执行器）。level 0 是最外层的事务，n 是第 n 层保存点（`tx.begin()`）。
+/// 没有闭包，用 defer：`end()` 在没提交时回滚，所以 commit 失败也会被它回滚。
+/// 一条语句失败后 PG 把整个事务标成失败，之后的语句都会被拒绝（error.TransactionAborted），只能回滚；
+/// 失败发生在保存点里时，回滚这个保存点以后外层照样能用。
+pub const Tx = struct {
+    db: *Db,
+    conn: *pg.Conn,
+    level: u16 = 0,
+    parent: ?*Tx = null,
+    state: enum { open, committed, rolled_back } = .open,
+    /// 里层保存点还没结束时外层不能用（不然语句会落在里层的保存点里）
+    child_open: bool = false,
+    /// 这一层里有语句失败了
+    aborted: bool = false,
+
+    pub const dialect = Db.dialect;
+
+    pub fn query(tx: *Tx, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
+        try tx.usable();
+        return tx.db.queryOn(tx.conn, arena, text, params) catch |err| return tx.failed(err);
+    }
+
+    pub fn exec(tx: *Tx, arena: Allocator, text: []const u8, params: []const Value) !u64 {
+        try tx.usable();
+        return tx.db.execOn(tx.conn, arena, text, params) catch |err| return tx.failed(err);
+    }
+
+    /// 保存点：用法和外层一样（`var sp = try tx.begin(); defer sp.end(); …; try sp.commit();`），里层回滚不影响外层。
+    pub fn begin(tx: *Tx) !Tx {
+        try tx.usable();
+        var buf: [32]u8 = undefined;
+        _ = tx.conn.exec(try savepoint(&buf, "SAVEPOINT ", tx.level + 1), .{}) catch |err| return tx.failed(err);
+        tx.child_open = true;
+        return .{ .db = tx.db, .conn = tx.conn, .level = tx.level + 1, .parent = tx };
+    }
+
+    /// 提交（保存点是 RELEASE）。失败时事务还开着，由 defer 里的 end() 回滚
+    pub fn commit(tx: *Tx) !void {
+        try tx.usable();
+        if (tx.level == 0) {
+            tx.conn.commit() catch |err| return tx.failed(err);
+        } else {
+            var buf: [32]u8 = undefined;
+            _ = tx.conn.exec(try savepoint(&buf, "RELEASE SAVEPOINT ", tx.level), .{}) catch |err| return tx.failed(err);
+        }
+        tx.close(.committed);
+    }
+
+    /// 回滚（保存点是 ROLLBACK TO + RELEASE）。一般不用直接调，end() 会做
+    pub fn rollback(tx: *Tx) !void {
+        if (tx.state != .open) return error.TransactionClosed;
+        if (tx.child_open) return error.SavepointOpen;
+        // 不管成不成都算结束：回滚失败时连接不是空闲状态，还给连接池时会被关掉，不会带着半个事务回到池里
+        defer tx.close(.rolled_back);
+        if (tx.level == 0) return tx.conn.rollback();
+        var buf: [40]u8 = undefined;
+        try tx.conn.execIgnoringState(try savepoint(&buf, "ROLLBACK TO SAVEPOINT ", tx.level));
+        try tx.conn.execIgnoringState(try savepoint(&buf, "RELEASE SAVEPOINT ", tx.level));
+    }
+
+    /// 没提交就回滚；放在 defer 里。回滚本身失败时只能丢掉这个连接（见 rollback）
+    pub fn end(tx: *Tx) void {
+        if (tx.state != .open) return;
+        tx.rollback() catch {};
+    }
+
+    fn usable(tx: *const Tx) !void {
+        if (tx.state != .open) return error.TransactionClosed;
+        if (tx.child_open) return error.SavepointOpen;
+        if (tx.aborted) return error.TransactionAborted;
+    }
+
+    /// 语句失败：PG 报错时这一层就只能回滚了
+    fn failed(tx: *Tx, err: anytype) @TypeOf(err) {
+        if (err == error.PG) tx.aborted = true;
+        return err;
+    }
+
+    fn close(tx: *Tx, state: @FieldType(Tx, "state")) void {
+        tx.state = state;
+        if (tx.parent) |p| {
+            p.child_open = false;
+        } else {
+            tx.conn.release();
+        }
+    }
+
+    fn savepoint(buf: []u8, comptime verb: []const u8, level: u16) ![]const u8 {
+        return std.mem.print(buf, verb ++ "basalt_sp{d}", .{level});
     }
 };
 
@@ -296,6 +405,84 @@ test "实库：写入、对象树、多对多、分页、聚合、upsert、更�
     try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).execute(&db, arena));
     try std.testing.expectEqualStrings("23505", db.last_error.?.code);
     try std.testing.expectEqual(2, try chain.from(S.Company).count(&db, arena));
+}
+
+test "实库：事务提交 / 没提交就回滚、失败后只能回滚、保存点、用错的报错" {
+    const gpa = std.testing.allocator;
+    // 连接池只有一个连接：事务结束后 db 还能查，说明连接回到了池里（没回去会等到超时）
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+    const co = refs.company;
+
+    // 提交
+    {
+        var tx = try db.begin();
+        defer tx.end();
+        _ = try chain.insert(S.Company).values(.{ .name = "kept", .city = null }).returnId(&tx, arena);
+        try std.testing.expectEqual(1, try chain.from(S.Company).count(&tx, arena));
+        try tx.commit();
+        // 提交以后再用是错误
+        try std.testing.expectError(error.TransactionClosed, chain.from(S.Company).count(&tx, arena));
+    }
+    try std.testing.expectEqual(1, try chain.from(S.Company).count(&db, arena));
+
+    // 没提交：end() 回滚
+    {
+        var tx = try db.begin();
+        defer tx.end();
+        _ = try chain.insert(S.Company).values(.{ .name = "dropped", .city = null }).execute(&tx, arena);
+    }
+    try std.testing.expectEqual(1, try chain.from(S.Company).count(&db, arena));
+
+    // 一条语句失败：之后的语句和提交都被拒绝，只能回滚；回滚后连接照样能用
+    {
+        var tx = try db.begin();
+        defer tx.end();
+        _ = try chain.insert(S.Company).values(.{ .name = "lost", .city = null }).execute(&tx, arena);
+        try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "kept", .city = null }).execute(&tx, arena));
+        try std.testing.expectEqualStrings("23505", db.last_error.?.code);
+        try std.testing.expectError(error.TransactionAborted, chain.from(S.Company).count(&tx, arena));
+        try std.testing.expectError(error.TransactionAborted, tx.commit());
+    }
+    try std.testing.expectEqual(1, try chain.from(S.Company).count(&db, arena));
+
+    // 保存点：里层回滚（包括里层语句失败）不影响外层，里层提交的跟着外层一起生效
+    {
+        var tx = try db.begin();
+        defer tx.end();
+        _ = try chain.insert(S.Company).values(.{ .name = "outer", .city = null }).execute(&tx, arena);
+        {
+            var sp = try tx.begin();
+            defer sp.end();
+            _ = try chain.insert(S.Company).values(.{ .name = "inner-rolled-back", .city = null }).execute(&sp, arena);
+            // 里层没结束时外层不能用
+            try std.testing.expectError(error.SavepointOpen, chain.from(S.Company).count(&tx, arena));
+            try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "outer", .city = null }).execute(&sp, arena));
+        }
+        {
+            var sp = try tx.begin();
+            defer sp.end();
+            _ = try chain.insert(S.Company).values(.{ .name = "inner-kept", .city = null }).execute(&sp, arena);
+            {
+                var sp2 = try sp.begin();
+                defer sp2.end();
+                _ = try chain.update(S.Company).set(.{ .city = "x" }).where(.{co.name.eq("inner-kept")}).execute(&sp2, arena);
+                try sp2.commit();
+            }
+            try sp.commit();
+        }
+        try tx.commit();
+    }
+    const names = try chain.from(S.Company).orderBy(.{co.name}).select(struct { name: []const u8, city: ?[]const u8 }, .{}).toList(&db, arena);
+    try std.testing.expectEqual(3, names.len);
+    try std.testing.expectEqualStrings("inner-kept", names[0].name);
+    try std.testing.expectEqualStrings("x", names[0].city.?);
+    try std.testing.expectEqualStrings("kept", names[1].name);
+    try std.testing.expectEqualStrings("outer", names[2].name);
 }
 
 test "CommandComplete 的行数" {
