@@ -21,6 +21,10 @@ Zig 写的后端服务器和 ORM。
   乐观锁改到 0 行报错；锁行用查询链上的 `forUpdate()`；`afterCommit` 不做（见 docs/dsl.md 第 6 节）。
 - 动态查询按推荐做：`sortBy` 编译期备好候选、运行期按键挑；通用表格请求照 easy-query-ts 的 `table(request)`（同一套请求格式，
   走运行期规划器）；严格模式、每页上限 2000（见 docs/dsl.md 第 7 节）。
+- HTTP 服务按推荐做：`std.http.Server` + `std.Io`（不加依赖）；`App` + 自己声明的请求上下文 `Ctx.init` + 按类型注入的提取器；
+  分组上的中间件编译期展开；错误体用 RFC 9457 problem+json（见 docs/dsl.md 第 8 节）。
+- JSON 和 zig-world 一样用强类型的：按 Zig 类型严格解码（报错带路径和行列号）、写回、从类型生成 JSON Schema。
+  自己定的：直接移植 zig-world 的 `src/core/data/jsonc.zig`、`typed.zig`（同一作者、同一许可），放在 `src/`，文件头写明提交；不用 `std.json.Value`。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 
@@ -38,7 +42,7 @@ ORM 的正式核心和 PG 驱动做完了，在 `src/orm/`：
 启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。
 `zig build test-sql`：实库执行的测试（连接串从 `.local/db.env` 读，表建在每次重建的 `basalt_it` schema）+ 两个库上逐句 PREPARE。
 
-加公开写法时同时加补全探针（`src/orm/completion.zig`）和常见写错的报错用例（`compile_errors.zig`），
+加公开写法时同时加补全探针（`src/completion.zig`）和常见写错的报错用例（`src/compile_errors.zig`，放在 src 下：用例单独编译时模块根是它所在的目录，要能 import 到 src 下的所有文件），
 `zig build test-all` 一起跑（自己定的：用户要求优先补全，补全不出来的写法不收）。
 
 ## 参考

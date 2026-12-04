@@ -6,6 +6,7 @@
 const std = @import("std");
 const orm = @import("orm.zig");
 const sql = @import("sql.zig");
+const jsonc = @import("../jsonc.zig");
 
 pub const Error = error{InvalidRequest};
 
@@ -184,25 +185,29 @@ fn positive(text: []const u8, comptime name: []const u8, diag: *sql.Diag) Error!
     return v;
 }
 
-/// 查询串里的一段：`+` 是空格，`%XX` 是一个字节；没有要解的时候原样返回
 fn decodeComponent(arena: std.mem.Allocator, s: []const u8, diag: *sql.Diag) (Error || std.mem.Allocator.Error)![]const u8 {
-    if (std.mem.findAny(u8, s, "%+") == null) return s;
+    return percentDecode(arena, s, true) catch |err| switch (err) {
+        error.BadEncoding => fail(diag, .{ "bad percent-encoding in '", s, "'" }),
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
+
+/// URL 的百分号解码（HTTP 的路径和查询串也用）：`%XX` 是一个字节；plus 时 `+` 是空格（查询串里是，路径里不是）。
+/// 没有要解的时候原样返回
+pub fn percentDecode(arena: std.mem.Allocator, s: []const u8, plus: bool) error{ BadEncoding, OutOfMemory }![]const u8 {
+    if (std.mem.findAny(u8, s, if (plus) "%+" else "%") == null) return s;
     const out = try arena.alloc(u8, s.len);
     var n: usize = 0;
     var i: usize = 0;
     while (i < s.len) : (n += 1) {
         switch (s[i]) {
-            '+' => {
-                out[n] = ' ';
-                i += 1;
-            },
             '%' => {
-                if (i + 3 > s.len) return fail(diag, .{ "bad percent-encoding in '", s, "'" });
-                out[n] = std.fmt.parseInt(u8, s[i + 1 .. i + 3], 16) catch return fail(diag, .{ "bad percent-encoding in '", s, "'" });
+                if (i + 3 > s.len) return error.BadEncoding;
+                out[n] = std.fmt.parseInt(u8, s[i + 1 .. i + 3], 16) catch return error.BadEncoding;
                 i += 3;
             },
             else => |c| {
-                out[n] = c;
+                out[n] = if (plus and c == '+') ' ' else c;
                 i += 1;
             },
         }
@@ -268,7 +273,11 @@ pub fn build(comptime filterable: []const Column, comptime sortable: []const Col
         try x.where.append(x.arena, e);
     }
     if (r.condition) |text| {
-        const tree = std.json.parseFromSliceLeaky(std.json.Value, x.arena, text, .{}) catch return fail(x.diag, .{"condition must be JSON (the value of ConditionBuilder)"});
+        var jd: jsonc.Diagnostic = .{};
+        const tree = jsonc.parse(x.arena, text, &jd) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            return fail(x.diag, .{ "condition must be JSON (the value of ConditionBuilder): ", try x.arena.print("{f}", .{jd}) });
+        };
         if (try conditionOf(filterable, tree, strict, x)) |e| try x.where.append(x.arena, e);
     }
     const can_sort = comptime joinNames(namesOf(sortable));
@@ -310,27 +319,26 @@ fn searchFor(comptime cols: []const Column, s: TableRequest.Text, x: *Extra) !?o
 
 /// 条件树（同组件库 ConditionBuilder 的值）：`{ field, op, value }`，或 `{ all: […] }` / `{ any: […] }` / `{ not: … }`。
 /// 没有条件的部分（两端都空的 between、空的 all）是 null
-fn conditionOf(comptime cols: []const Column, v: std.json.Value, strict: bool, x: *Extra) anyerror!?orm.Expr {
-    if (v != .object) return fail(x.diag, .{"condition: each node must be an object"});
-    const obj = v.object;
-    inline for (.{ "all", "any" }) |kind| if (obj.get(kind)) |items| {
-        if (items != .array) return fail(x.diag, .{ "condition: '", kind, "' must be an array" });
+fn conditionOf(comptime cols: []const Column, v: jsonc.Value, strict: bool, x: *Extra) anyerror!?orm.Expr {
+    if (v.data != .object) return fail(x.diag, .{"condition: each node must be an object"});
+    inline for (.{ "all", "any" }) |kind| if (v.get(kind)) |items| {
+        if (items.data != .array) return fail(x.diag, .{ "condition: '", kind, "' must be an array" });
         var out: std.ArrayList(orm.Expr) = .empty;
-        for (items.array.items) |item| if (try conditionOf(cols, item, strict, x)) |e| try out.append(x.arena, e);
+        for (items.data.array) |item| if (try conditionOf(cols, item, strict, x)) |e| try out.append(x.arena, e);
         return x.group(if (comptime std.mem.eql(u8, kind, "all")) .all else .any, out.items);
     };
-    if (obj.get("not")) |inner| return if (try conditionOf(cols, inner, strict, x)) |e| try x.not(e) else null;
-    const field = obj.get("field") orelse return fail(x.diag, .{"condition: a node needs field / op, or all / any / not"});
-    const op = obj.get("op") orelse return fail(x.diag, .{"condition: a node needs op"});
-    if (field != .string or op != .string) return fail(x.diag, .{"condition: field and op must be strings"});
-    inline for (cols) |c| if (std.mem.eql(u8, c.name, field.string)) return leafOf(c, op.string, obj.get("value"), x);
-    if (strict) return fail(x.diag, .{ "cannot filter by '", field.string, "' (allowed: ", comptime joinNames(namesOf(cols)), ")" });
+    if (v.get("not")) |inner| return if (try conditionOf(cols, inner.*, strict, x)) |e| try x.not(e) else null;
+    const field = v.get("field") orelse return fail(x.diag, .{"condition: a node needs field / op, or all / any / not"});
+    const op = v.get("op") orelse return fail(x.diag, .{"condition: a node needs op"});
+    if (field.data != .string or op.data != .string) return fail(x.diag, .{"condition: field and op must be strings"});
+    inline for (cols) |c| if (std.mem.eql(u8, c.name, field.data.string)) return leafOf(c, op.data.string, if (v.get("value")) |p| p.* else null, x);
+    if (strict) return fail(x.diag, .{ "cannot filter by '", field.data.string, "' (allowed: ", comptime joinNames(namesOf(cols)), ")" });
     return null;
 }
 
 const Op = enum { eq, ne, gt, gte, lt, lte, between, in, notIn, contains, notContains, startsWith, endsWith, exists, empty, isNull, notNull };
 
-fn leafOf(comptime c: Column, op_name: []const u8, value: ?std.json.Value, x: *Extra) !?orm.Expr {
+fn leafOf(comptime c: Column, op_name: []const u8, value: ?jsonc.Value, x: *Extra) !?orm.Expr {
     const op = std.meta.stringToEnum(Op, op_name) orelse return fail(x.diag, .{ "condition: unknown op '", op_name, "' on '", c.name, "'" });
     const text = comptime isText(c.T);
     switch (op) {
@@ -343,7 +351,7 @@ fn leafOf(comptime c: Column, op_name: []const u8, value: ?std.json.Value, x: *E
             return try x.cmp(cmp_op, c.e, try x.param(try jsonValue(c, value, x)));
         },
         .between => {
-            const pair = if (value) |v| (if (v == .array and v.array.items.len == 2) v.array.items else null) else null;
+            const pair = if (value) |v| (if (v.data == .array and v.data.array.len == 2) v.data.array else null) else null;
             const ends = pair orelse return fail(x.diag, .{ "condition: between on '", c.name, "' needs [start, end]" });
             var out: [2]orm.Expr = undefined;
             var n: usize = 0;
@@ -354,7 +362,7 @@ fn leafOf(comptime c: Column, op_name: []const u8, value: ?std.json.Value, x: *E
             return x.group(.all, out[0..n]);
         },
         .in, .notIn => {
-            const items = if (value) |v| (if (v == .array) v.array.items else null) else null;
+            const items = if (value) |v| (if (v.data == .array) v.data.array else null) else null;
             const list = items orelse return fail(x.diag, .{ "condition: ", op_name, " on '", c.name, "' needs an array of values" });
             const vals = try x.arena.alloc(orm.Value, list.len);
             for (vals, list) |*o, item| o.* = try jsonValue(c, item, x);
@@ -363,9 +371,9 @@ fn leafOf(comptime c: Column, op_name: []const u8, value: ?std.json.Value, x: *E
         },
         .contains, .notContains, .startsWith, .endsWith => {
             if (!text) return fail(x.diag, .{ "condition: ", op_name, " needs a text column; '", c.name, "' is not" });
-            const s = if (value) |v| switch (v) {
-                .string => |s| s,
-                .integer, .float, .number_string => try std.json.Stringify.valueAlloc(x.arena, v, .{}),
+            // 数字也按文字比（jsonc 保留数字的原文）
+            const s = if (value) |v| switch (v.data) {
+                .string, .number => |s| s,
                 else => null,
             } else null;
             const needle = s orelse return fail(x.diag, .{ "condition: '", c.name, "' expects text to search for" });
@@ -385,23 +393,21 @@ fn leafOf(comptime c: Column, op_name: []const u8, value: ?std.json.Value, x: *E
 }
 
 /// between 的一端没填：null 或空串
-fn blank(v: std.json.Value) bool {
-    return v == .null or (v == .string and v.string.len == 0);
+fn blank(v: jsonc.Value) bool {
+    return v.data == .null or (v.data == .string and v.data.string.len == 0);
 }
 
-/// JSON 里的值按列的类型读：文字按 parseText，数字、布尔要和列的类型对得上
-fn jsonValue(comptime c: Column, value: ?std.json.Value, x: *Extra) !orm.Value {
+/// JSON 里的值按列的类型读：文字按 parseText；数字按原文转成列的类型（整数列不接受小数）；布尔要是布尔列
+fn jsonValue(comptime c: Column, value: ?jsonc.Value, x: *Extra) !orm.Value {
     const U = orm.Unwrap(c.T);
     const v = value orelse return fail(x.diag, .{ "condition: '", c.name, "' needs a value" });
-    return switch (v) {
+    return switch (v.data) {
         .string => |s| parseText(c.T, c.name, s, x.diag),
         .null => .null,
-        .integer => |i| switch (@typeInfo(U)) {
-            .int => .{ .int = i },
-            .float => .{ .float = @floatFromInt(i) },
+        .number => |n| switch (@typeInfo(U)) {
+            .int, .float => parseText(c.T, c.name, n, x.diag),
             else => fail(x.diag, .{ "condition: '", c.name, "' does not take a number" }),
         },
-        .float => |f| if (@typeInfo(U) == .float) .{ .float = f } else fail(x.diag, .{ "condition: '", c.name, "' does not take a fractional number" }),
         .bool => |b| if (U == bool) .{ .boolean = b } else fail(x.diag, .{ "condition: '", c.name, "' does not take true / false" }),
         else => fail(x.diag, .{ "condition: '", c.name, "' takes a single value" }),
     };

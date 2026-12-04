@@ -1,11 +1,20 @@
 //! 编译报错用例：`zig build test-errors` 把每段（`// case:` 开头）拼上这里的开头单独编译，要求编译失败、报错里有 `// error:` 那一段
 //! （规则见 tools/check.zig）。常见的写错都要有一段，报错要说清楚是哪个字段、该怎么改。这个文件本身不编译。
 const std = @import("std");
-const chain = @import("chain.zig");
-const orm = @import("orm.zig");
-const testing = @import("testing.zig");
-const refs = @import("refs.zig");
-const s = @import("schema.zig");
+const chain = @import("orm/chain.zig");
+const orm = @import("orm/orm.zig");
+const testing = @import("orm/testing.zig");
+const refs = @import("orm/refs.zig");
+const s = @import("orm/schema.zig");
+const http = @import("basalt.zig").http;
+
+/// HTTP：路由表编译一遍（处理一个请求，把分发和参数注入都分析到）
+fn sinkRoutes(comptime routes: anytype) void {
+    const App = struct {};
+    var app: App = .{};
+    var req: http.Request = .init(std.heap.page_allocator, .GET, "/", "");
+    _ = http.Router(App, void, routes).handle(&app, &req);
+}
 const u = refs.user;
 const p = u.posts().it;
 
@@ -45,7 +54,7 @@ test { sink(chain.from(s.User).orderBy(.{u.age.gt(1)})); }
 test { sink(chain.from(s.User).where(.{u.company().owner().name.eq("x")})); }
 
 // case: select 的结果类型里有映射没给、根表也没有的字段
-// error: nickname is not in the select mapping and schema.User has no column with that name
+// error: nickname is not in the select mapping and orm.schema.User has no column with that name
 test { sink(chain.from(s.User).select(struct { id: i64, nickname: []const u8 }, .{})); }
 
 // case: 可能为 NULL 却声明成非可空
@@ -65,7 +74,7 @@ test { sink(chain.from(s.User).select(struct { id: []const u8 }, .{})); }
 test { sink(chain.from(s.User).select(struct { posts: i64 }, .{ .posts = u.posts().toList(.{}) })); }
 
 // case: toList 的元素类型里有子表没有的列
-// error: nope is not in the select mapping and schema.Post has no column with that name
+// error: nope is not in the select mapping and orm.schema.Post has no column with that name
 test { sink(chain.from(s.User).select(struct { id: i64, posts: []const struct { nope: i64 } }, .{ .posts = u.posts().toList(.{}) })); }
 
 // case: 嵌套对象的外键可空，却把对象声明成非可空
@@ -142,7 +151,7 @@ test { sinkWrite(chain.insert(s.Company).values(.{ .name = "a" }).onConflict(.{r
 test { sinkWrite(chain.insert(s.Company).values(.{ .name = "a" }).onConflict(.{refs.company.name}).merge(.{refs.company.name})); }
 
 // case: 冲突列写成导航上的列
-// error: onConflict takes columns of schema.User, not navigations or expressions
+// error: onConflict takes columns of orm.schema.User, not navigations or expressions
 test { sinkWrite(chain.insert(s.User).values(.{ .name = "a" }).onConflict(.{u.company().name}).ignore()); }
 
 // case: find 的主键类型不对
@@ -153,7 +162,7 @@ test {
 }
 
 // case: 复合主键的 find 少了一个字段
-// error: the key of schema.UserRole needs field 'role_id'
+// error: the key of orm.schema.UserRole needs field 'role_id'
 test {
     var db: testing.FakeDb = .{ .responses = &.{} };
     _ = chain.from(s.UserRole).find(&db, std.heap.page_allocator, .{ .user_id = 1 }) catch {};
@@ -234,6 +243,46 @@ test {
     var diag: chain.Diag = .{};
     var db: testing.FakeDb = .{ .responses = &.{} };
     _ = chain.from(s.User).table(&db, std.heap.page_allocator, .{}, .{ .filterable = .{ .older = u.age.plus(1) } }, &diag) catch {};
+}
+
+// case: 路由写成了只有路径（少了方法）
+// error: route '/users' must look like 'GET /path'
+test {
+    sinkRoutes(.{.{ "/users", struct {
+        fn h() []const u8 {
+            return "";
+        }
+    }.h }});
+}
+
+// case: 处理函数的参数注入不了，路径里也没有参数了
+// error: handler parameter of type f32 is not injectable and the route has no more {params}
+test {
+    sinkRoutes(.{.{ "GET /users", struct {
+        fn h(_: f32) []const u8 {
+            return "";
+        }
+    }.h }});
+}
+
+// case: Path 的字段不在路由里
+// error: Path field 'uid' is not a {param} of the route
+test {
+    sinkRoutes(.{.{ "GET /users/{id}", struct {
+        fn h(_: http.Path(struct { uid: i64 })) []const u8 {
+            return "";
+        }
+    }.h }});
+}
+
+// case: 路由有路径参数，处理函数没收
+// error: the route has path parameters the handler does not take
+test {
+    sinkRoutes(.{.{ "GET /users/{id}", struct {
+        fn h() []const u8 {
+            return "";
+        }
+    }.h }});
 }
 
 // case: 乐观锁的版本列是可空的

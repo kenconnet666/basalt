@@ -20,6 +20,28 @@ pub fn build(b: *std.Build) void {
     const dsl_tests = b.addTest(.{ .root_module = dsl, .use_llvm = llvm, .use_lld = llvm });
     test_step.dependOn(&b.addRunArtifact(dsl_tests).step);
 
+    // 给应用 import 的包（@import("basalt")）和示例应用 examples/notes
+    const basalt = b.createModule(.{
+        .root_source_file = b.path("src/basalt.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "pg", .module = pg }},
+    });
+    const notes_mod = b.createModule(.{
+        .root_source_file = b.path("examples/notes/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "basalt", .module = basalt }},
+    });
+    const notes = b.addExecutable(.{ .name = "notes", .root_module = notes_mod, .use_llvm = llvm, .use_lld = llvm });
+    const run_notes = b.addRunArtifact(notes);
+    if (localEnv(b, "BASALT_PG_URL")) |url| run_notes.setEnvironmentVariable("BASALT_PG_URL", url);
+    run_notes.addPassthruArgs();
+    b.step("notes", "跑示例应用（zig build notes -- 端口）").dependOn(&run_notes.step);
+    const notes_tests = b.addTest(.{ .root_module = notes_mod, .use_llvm = llvm, .use_lld = llvm });
+    test_step.dependOn(&b.addRunArtifact(notes_tests).step);
+    check_step.dependOn(&notes.step);
+
     // 代码生成的表引用（用户定：进仓库）：gen-refs 重生成，test 里核对和实体对得上
     const refgen = b.addExecutable(.{
         .name = "refgen",
@@ -54,13 +76,13 @@ pub fn build(b: *std.Build) void {
     const zls = b.option([]const u8, "zls", "ZLS 的路径（补全检查用）") orelse defaultZls(b);
     const completion = b.addRunArtifact(checker);
     completion.addArgs(&.{ "completion", zls });
-    completion.addFileArg(b.path("src/orm/completion.zig"));
+    completion.addFileArg(b.path("src/completion.zig"));
     completion.addDirectoryArg(b.path("."));
     completion.has_side_effects = true;
     b.step("test-completion", "用 ZLS 检查每个公开写法都能补全").dependOn(&completion.step);
     const errors = b.addRunArtifact(checker);
     errors.addArgs(&.{ "errors", b.graph.zig_exe });
-    errors.addFileArg(b.path("src/orm/compile_errors.zig"));
+    errors.addFileArg(b.path("src/compile_errors.zig"));
     errors.has_side_effects = true;
     b.step("test-errors", "检查写错时的编译报错").dependOn(&errors.step);
     const all = b.step("test-all", "单元测试 + 补全 + 编译报错");
@@ -76,13 +98,18 @@ pub fn build(b: *std.Build) void {
     log_run.setEnvironmentVariable("BASALT_SQL_LOG", sql_log);
     if (localEnv(b, "BASALT_PG_URL")) |url| log_run.setEnvironmentVariable("BASALT_PG_URL", url);
     log_run.has_side_effects = true;
+    // 示例应用的集成测试：带上连接串再跑一遍（表在自己的 basalt_notes schema，和上面的 basalt_it 互不干扰）
+    const notes_live = b.addRunArtifact(notes_tests);
+    if (localEnv(b, "BASALT_PG_URL")) |url| notes_live.setEnvironmentVariable("BASALT_PG_URL", url);
+    notes_live.has_side_effects = true;
     const default_psql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-postgres-1", "psql", "-X", "-q", "-U", "postgres", "-d", "basalt", "-f", "-" };
     const default_mysql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-mysql-1", "sh", "-c", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot --force" };
     const clients = [_]struct { []const u8, []const []const u8 }{
         .{ "postgres", b.option([]const []const u8, "psql", "跑 psql 的命令（脚本从标准输入进）") orelse default_psql },
         .{ "mysql", b.option([]const []const u8, "mysql", "跑 mysql 客户端的命令（脚本从标准输入进，要带 --force）") orelse default_mysql },
     };
-    const test_sql = b.step("test-sql", "单元测试里的 SQL 拿到 PostgreSQL 和 MySQL 容器里校验");
+    const test_sql = b.step("test-sql", "单元测试里的 SQL 拿到 PostgreSQL 和 MySQL 容器里校验，示例应用连库跑集成测试");
+    test_sql.dependOn(&notes_live.step);
     for (clients) |c| {
         const dialect, const cmd = c;
         const sql_check = b.addRunArtifact(checker);

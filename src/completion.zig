@@ -2,11 +2,12 @@
 //! 公开的写法都要在这里有一条：加了新写法就加探针，补全不出来的写法不收。这个文件不编译（探针行是半句）。
 
 const std = @import("std");
-const chain = @import("chain.zig");
-const orm = @import("orm.zig");
-const testing = @import("testing.zig");
-const refs = @import("refs.zig");
-const schema = @import("schema.zig");
+const chain = @import("orm/chain.zig");
+const orm = @import("orm/orm.zig");
+const testing = @import("orm/testing.zig");
+const refs = @import("orm/refs.zig");
+const schema = @import("orm/schema.zig");
+const http = @import("basalt.zig").http;
 
 const PostCard = struct { title: []const u8, author: []const u8 };
 const UserCard = struct { id: i64, company: ?[]const u8, posts: []const PostCard };
@@ -118,4 +119,15 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = u.roles(). // complete: it, where, orderBy, any, none, count, toList
     _ = u.roles().it. // complete-exact: id, name, users, as
     _ = chain.from(schema.Article).without(.soft_delete). // complete: where, select, toList
+
+    // HTTP：处理函数的参数（提取器）、请求、响应
+    _ = http. // complete: serve, Router, Path, Query, Json, Request, Response, Created, NoContent, problem
+    var req: http.Request = .init(arena, .GET, "/notes?page=1", "");
+    _ = req. // complete: arena, method, path, query, headers, body, diag, header
+    const res: http.Response = .{};
+    _ = res. // complete-exact: status, content_type, body, headers
+    const created: http.Created(schema.User) = .{ .value = user };
+    _ = created. // complete: value, location
+    const body: http.Json(schema.User) = undefined;
+    _ = body.value. // complete-exact: id, name, age, company_id, created_at
 }

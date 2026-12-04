@@ -261,7 +261,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
    代价是比较方法在文本 / 数字 / 其他 / 聚合四个类型上各写一份。
 7. **只对某些类型有意义的方法只挂在那些类型上**：列分文本（LIKE、字符串函数）、数字（算术、区间、sum / avg）、其他（只有比较）三类，
    类别在生成引用时按字段类型选好（不在编译期 `if` 选，见第 2 条）。写错的报错就是 Zig 自己的 “no member function named 'like'”，编辑器里直接标红。
-8. **每个公开写法都在 `src/orm/completion.zig` 有一条探针**；补全不出来的写法不收。常见写错在 `compile_errors.zig` 有一段，报错要说清楚字段和改法。
+8. **每个公开写法都在 `src/completion.zig` 有一条探针**；补全不出来的写法不收。常见写错在 `compile_errors.zig` 有一段，报错要说清楚字段和改法。
 
 ## 16. ZLS 上发现的问题和可以改的地方
 
@@ -280,11 +280,11 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 29 个（每个里断言若干句；另有 5 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
-| 补全 | `src/orm/completion.zig`，`zig build test-completion` | 63 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 44 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 单元测试 | 各文件末尾，`zig build test` | 40 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 6 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 补全 | `src/completion.zig`，`zig build test-completion` | 68 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 48 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
 | 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 66 句、MySQL 55 句，各 10 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
-| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户；示例应用经真的 HTTP 的增删改查） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -299,5 +299,7 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 动态查询（`sortBy`、`table(request)`）也做了（[dsl.md](dsl.md) 第 7 节）。
 
-1. HTTP 服务正式化：方案见 [dsl.md](dsl.md) 第 8 节，等用户定。
+HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
+
+1. `postgres.Db.last_error` 改成跟着连接 / 事务走（现在并发的请求会互相覆盖）；唯一约束冲突（23505）默认映射成 409。
 2. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件。
