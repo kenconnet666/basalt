@@ -4,3 +4,5 @@ zig-out/
 /src/orm/_check_case.zig
 /.idea/
 /.local/
+# zig fetch 下载的依赖（按 build.zig.zon 里的哈希取回，不进仓库）
+/zig-pkg/
