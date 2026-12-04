@@ -276,4 +276,79 @@ pub const User = struct {
 2. PG 驱动 + 连接池 + 实库测试。**（已做：用户 2026-12-03 定用 pg.zig 当依赖，basalt 只写执行器 `postgres.Db`）**
 3. 写入（insert / update / delete / upsert）、事务。
 4. HTTP 服务（`std.Io`）、路由、JSON、一个示例应用。
-5. 拦截器（租户、软删除，在 IR 上加条件，所有写法都生效）、迁移、SQLite / MySQL。
+5. 拦截器（租户、软删除，在 IR 上加条件，所有写法都生效）、迁移、SQLite / MySQL。拦截器的方案见第 6 节。
+
+## 6. 待定：拦截器、写入时自动填列、乐观锁（方案，2026-12-03）
+
+参考了 easy-query 的 `PredicateFilterInterceptor`、`EntityInterceptor`、`@Version`，以及 easy-query-ts 的 `tenant()`、`touch()` 和列修饰器 `version()`、`$default`、`$onUpdate`
+（见 easy-query-ts 的 `docs/decisions/0003-extension-points.md`、`docs/features/ts-column-rules.md`）。
+它们有两个共同点：
+
+- **规则写一处，所有写法都生效**：查询、导航的 JOIN 和子查询、第二条查询，以及增删改。
+- **运行期的值来自请求上下文**：当前租户、当前用户这类值，Java 版放在 ThreadLocal，TS 版放在 AsyncLocalStorage。
+
+basalt 要先定两件事：运行期的值从哪来（6.1），规则写在哪（6.2）。
+
+### 6.1 运行期的值从哪来
+
+| 选项 | 写法 | 好处 | 坏处 |
+|---|---|---|---|
+| **A 执行器带上下文（推荐）** | `const db = pool.with(Ctx{ .tenant_id = req.tenant, .user_id = req.user });`，之后照常 `from(User).toList(db, arena)`；`db.begin()` 得到的事务也带着上下文 | 上下文的类型编译期已知：实体要租户而执行器的上下文里没有 `tenant_id` 时，编译就报错，不会漏加条件。没有全局状态，`std.Io` 换成协程也没影响。`with` 只是一个值（指针 + 上下文），每个请求一份。`Ctx` 是自己声明的结构体，ZLS 能补全 | 处理器要把 `db` 往下传（本来就要传） |
+| B 线程局部变量 | 实体上写 `pub fn tenant() i64`，读一个 `threadlocal var` | 不用传 | 状态是隐式的，忘了设就是运行期错误。协程式的 `std.Io` 里一个线程交替跑多个请求，值会串 |
+| C 每条语句给 | `.ctx(.{ .tenant_id = t })` | 显式 | 租户条件的价值就在于不会忘；逐条写等于没有这个功能 |
+
+### 6.2 规则写在哪
+
+| 选项 | 写法 | 好处 | 坏处 |
+|---|---|---|---|
+| **A 实体上声明（推荐）** | `pub const tenant = .tenant_id;`<br>`pub const version = .version;`<br>`pub const on_insert = .{ .created_at = orm.now, .created_by = orm.ctx(.user_id) };`<br>`pub const on_update = .{ .updated_at = orm.now };` | 和已有的 `soft_delete`、`primary_key` 写法一致。规则进元数据 `Table`，规划器在软删除加条件的那几处一起加（根表 WHERE、JOIN 的 ON、子查询、第二条查询）。计划不依赖执行器类型，`render(.postgres, arena)` 照旧能测 | 每个有租户列的实体都要写一行 |
+| B 上下文类型上声明 | `const Ctx = struct { tenant_id: i64, pub const rules = .{ orm.tenant(.tenant_id), orm.onUpdate(.updated_at, orm.now) }; };`，对所有有这一列的实体生效 | 写一次 | 计划要按执行器类型分别规划，编译耗时乘以上下文类型的个数；`render` 要改成传执行器类型；看实体的声明看不出它会被过滤 |
+
+自定义过滤（数据权限之类）两种做法都放得下：实体上写 `pub fn filter(e: anytype, ctx: anytype)`，返回一个条件。
+
+### 6.3 具体规则（按 6.1 A + 6.2 A）
+
+**租户**：`pub const tenant = .tenant_id;`，值取上下文里的同名字段。
+
+- **读**：加条件的位置和软删除相同，即根表 WHERE、JOIN 的 ON、子查询、第二条查询；多对多的中间表如果有租户列也加。
+- **改、删**：WHERE 里加 `tenant_id = $n`。这个条件不算作「有条件」：只剩租户条件的 update 仍然是 `error.UnconditionalWrite`。
+- **插入**：租户列从上下文填；在 `values` 里写租户列是编译错误。
+- **关掉**：单条语句用 `.without(.tenant)`，后台任务整段用 `db.without(.tenant)`。软删除现在的 `withDeleted()` 并进来，改成 `.without(.soft_delete)`。参数是枚举，ZLS 能补全。
+
+**自动填列**：实体上声明 `on_insert` / `on_update`。值有三种：
+
+- `orm.now`：写成 SQL 的 `now()`，取库里的时间，所以不用先给 `Value` 加时间类型。
+- `orm.ctx(.user_id)`：取上下文的字段。
+- 函数 `fn (ctx: anytype) T`：比如生成 uuid。
+
+优先级：
+
+- `values(.{…})` / `set(.{…})` 里显式给了的列，用给的值。
+- 传整个实体插入、`entity(row)` 更新时，规则覆盖实体里的值（和自增列的处理一样）。
+- `entity(row)` 更新时不改 `on_insert` 的列。
+
+**乐观锁**：`pub const version = .version;`，限整数列。
+
+- **插入**：版本列写 0（和 `on_insert` 一样处理）。
+- **`update(X).entity(row)` / `entities`**：生成 `SET …, version = version + 1 WHERE 主键 AND version = $v`。
+- **`delete(X).entity(row)`**：WHERE 带上 `AND version = $v`。
+- **`update(X).set(…)`**：不带版本条件，但版本照样加一，别人手里的旧版本随之失效。
+- **改到 0 行时（行被别人改过或删了）**，两个选项：
+  - ① 报 `error.VersionConflict`（推荐，easy-query 也是这样）。
+  - ② 返回 0，由调用方判断。这和现在 entity 写入的「0 表示这行不在了」一致，但两种原因就分不开了。
+
+**软删除的删除一侧**（和上面同一批做）：有 `soft_delete` 的实体，`delete(X)` 改写成 `UPDATE … SET deleted_at = now()`；`.hardDelete()` 才是物理删除。
+
+### 6.4 事务里的 `lock`、`afterCommit`
+
+- **`lock`**：做成查询链上的 `.forUpdate()`，如 `from(User).forUpdate().find(tx, arena, id)`，不另外做 `tx.lock`。这样能补全，where、select 照常能用；对不是事务的执行器调用时编译报错。
+- **`afterCommit`：建议不做**。
+  - Zig 没有闭包，回调得带一个上下文指针，写起来比 `try tx.commit(); 发通知();` 还啰嗦。
+  - 它的用处是深层函数登记提交后的副作用；这可以由调用方收集起来，在 commit 之后再做。
+  - 真用到时再加 `tx.afterCommit(ptr, fn)`。
+
+### 6.5 推荐的组合
+
+- 6.1 选 A，6.2 选 A；乐观锁改到 0 行时报错；锁行用 `forUpdate()`；`afterCommit` 不做。
+- 实现上，带上下文的执行器是 `orm.Scoped(Db, Ctx)`，`Db` 和 `Tx` 都有 `with`。
+- 链式前端从执行器取出 `ctx`，参数按 `ctx.字段` 的路径取，和第二条查询取父键用的是同一种扩展参数。
