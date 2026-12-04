@@ -73,6 +73,7 @@ pub inline fn columnDef(comptime E: type, comptime f: []const u8, comptime d: Di
 
 /// 建表语句（表已在就不动）：列、主键、唯一约束。注释、索引、外键、原生枚举类型见 createStatements
 pub fn createTable(comptime E: type, comptime d: Dialect) []const u8 {
+    if (comptime orm.isDerived(E)) @compileError(@typeName(E) ++ " is a derived entity (rows of a subquery / CTE); there is no table to create");
     return comptime blk: {
         const pk = orm.primaryKey(E);
         var s: []const u8 = "CREATE TABLE IF NOT EXISTS " ++ E.table ++ " (";

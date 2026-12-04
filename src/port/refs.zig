@@ -1344,3 +1344,203 @@ pub fn Payment(comptime scope: []const u8, comptime path: []const u8, comptime n
         open_id: chain.TextCol(scope, path, "open_id", ?[]const u8, nullable) = .{},
     };
 }
+
+/// 根上的 TopPost 引用
+pub const top_post: TopPost("", "", false) = .{};
+
+/// TopPost（派生实体，当 CTE 时叫 top_post）
+pub fn TopPost(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.TopPost;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.top_post.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) TopPost(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        rn: chain.NumCol(scope, path, "rn", i64, nullable) = .{},
+    };
+}
+
+/// 根上的 PostId 引用
+pub const post_id: PostId("", "", false) = .{};
+
+/// PostId（派生实体，当 CTE 时叫 post_id）
+pub fn PostId(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.PostId;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.post_id.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) PostId(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+    };
+}
+
+/// 根上的 NameRow 引用
+pub const name_row: NameRow("", "", false) = .{};
+
+/// NameRow（派生实体，当 CTE 时叫 name_row）
+pub fn NameRow(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.NameRow;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.name_row.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) NameRow(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 NameAge 引用
+pub const name_age: NameAge("", "", false) = .{};
+
+/// NameAge（派生实体，当 CTE 时叫 name_age）
+pub fn NameAge(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.NameAge;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.name_age.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) NameAge(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        age: chain.NumCol(scope, path, "age", ?i32, nullable) = .{},
+    };
+}
+
+/// 根上的 PostStats 引用
+pub const post_stats: PostStats("", "", false) = .{};
+
+/// PostStats（派生实体，当 CTE 时叫 post_stats）
+pub fn PostStats(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.PostStats;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.post_stats.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) PostStats(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        posts: chain.NumCol(scope, path, "posts", i64, nullable) = .{},
+        top: chain.NumCol(scope, path, "top", @FieldType(schema.PostStats, "top"), nullable) = .{},
+    };
+}
+
+/// 根上的 Big 引用
+pub const big: Big("", "", false) = .{};
+
+/// Big（派生实体，当 CTE 时叫 big）
+pub fn Big(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Big;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.big.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) Big(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        amount: chain.NumCol(scope, path, "amount", @FieldType(schema.Big, "amount"), nullable) = .{},
+    };
+}
+
+/// 根上的 Totals 引用
+pub const totals: Totals("", "", false) = .{};
+
+/// Totals（派生实体，当 CTE 时叫 totals）
+pub fn Totals(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Totals;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.totals.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) Totals(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        total: chain.NumCol(scope, path, "total", @FieldType(schema.Totals, "total"), nullable) = .{},
+    };
+}
+
+/// 根上的 Seq 引用
+pub const seq: Seq("", "", false) = .{};
+
+/// Seq（派生实体，当 CTE 时叫 seq）
+pub fn Seq(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Seq;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.seq.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) Seq(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        n: chain.NumCol(scope, path, "n", i64, nullable) = .{},
+    };
+}
+
+/// 根上的 UpperUser 引用
+pub const upper_user: UpperUser("", "", false) = .{};
+
+/// UpperUser（派生实体，当 CTE 时叫 upper_user）
+pub fn UpperUser(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.UpperUser;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.upper_user.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) UpperUser(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        upper: chain.TextCol(scope, path, "upper", []const u8, nullable) = .{},
+        age: chain.NumCol(scope, path, "age", ?i32, nullable) = .{},
+    };
+}
+
+/// 根上的 RankedUser 引用
+pub const ranked_user: RankedUser("", "", false) = .{};
+
+/// RankedUser（派生实体，当 CTE 时叫 ranked_user）
+pub fn RankedUser(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.RankedUser;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.ranked_user.as("x"), .{…})`（读 with(...) 的 CTE）
+        pub fn as(_: @This(), comptime alias: []const u8) RankedUser(alias, "", false) {
+            return .{};
+        }
+        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`
+        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {
+            return .{ .q = q };
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        rn: chain.NumCol(scope, path, "rn", i64, nullable) = .{},
+    };
+}

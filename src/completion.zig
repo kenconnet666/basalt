@@ -96,6 +96,25 @@ fn extraProbes(pdb: *postgres.Db) void {
     _ = orm. // complete: mapTables, inSchema
 }
 
+/// 后做的那组：派生表、UNION、CTE（行是实体模块里的派生实体，refgen 给它生成引用）
+fn derivedProbes(db: *testing.FakeDb, arena: std.mem.Allocator) !void {
+    const pp = port_refs.post;
+    const q = chain.from(port.Post).select(port.TopPost, .{ .rn = chain.rowNumber().over(.{pp.user_id}, .{pp.amount.desc()}) });
+    _ = q. // complete: asTable, union_, unionAll, with, withRecursive
+    _ = q.asTable(). // complete: where, orderBy, select, count, toPage, toList
+    _ = port_refs.top_post. // complete-exact: id, user_id, rn, as, of
+    _ = port_refs.top_post.rn. // complete: eq, gt, plus, sum
+    _ = port_refs.post_stats.as("s"). // complete-exact: user_id, posts, top, as, of
+    _ = q.union_(q). // complete: where, orderBy, limit, offset, count, unionAll
+    const big = chain.from(port.Post).select(port.Big, .{});
+    _ = chain.from(port.Big).with(big). // complete: where, groupBy, select, with, toList
+    const rows = try q.asTable().where(.{port_refs.top_post.rn.eq(1)}).toList(db, arena);
+    _ = rows[0]. // complete-exact: id, user_id, rn
+    const s = port_refs.post_stats.as("s");
+    const stats = chain.from(port.Post).groupBy(.{pp.user_id}).select(port.PostStats, .{ .posts = chain.count(), .top = pp.amount.max() });
+    _ = chain.from(port.User).leftJoin(s.of(stats), .{s.user_id.eq(port_refs.user.id)}). // complete: where, select, orderBy, toList
+}
+
 /// P2 加的写法：函数、CASE、窗口、聚合、查询的形态
 fn queryProbes() void {
     const u = refs.user;

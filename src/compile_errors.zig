@@ -902,6 +902,79 @@ test {
     _ = orm.mapTables(&db, .{.{ "t_post", "t_post_old" }});
 }
 
+// case: union_ 的两边选的结果类型不一样（移植自 easy-query-ts suite.ts:3330）
+// error: union_: both queries must select the same result type
+test {
+    const F = @import("port/fixture.zig");
+    sink(chain.from(F.User).select(F.NameRow, .{}).union_(chain.from(F.User).select(F.PostId, .{})));
+}
+
+// case: union_ 的成员带排序（移植自 easy-query-ts suite.ts:3330）
+// error: union_: a member query cannot have orderBy / limit / offset
+test {
+    const F = @import("port/fixture.zig");
+    const R = @import("port/refs.zig");
+    sink(chain.from(F.User).orderBy(.{R.user.id}).select(F.NameRow, .{}).union_(chain.from(F.User).select(F.NameRow, .{})));
+}
+
+// case: 给派生实体建表（移植自 easy-query-ts test/test/sqlite.sql.test.ts:238）
+// error: is a derived entity (rows of a subquery / CTE); there is no table to create
+test {
+    const F = @import("port/fixture.zig");
+    _ = orm.ddl.createTable(F.Big, .postgres);
+}
+
+// case: asTable 的结果类型不是派生实体（没有列的引用）
+// error: asTable(): the result type
+test {
+    const F = @import("port/fixture.zig");
+    sink(chain.from(F.User).select(struct { id: i64 }, .{}).asTable());
+}
+
+// case: 从派生实体查，却没给它的查询
+// error: is a derived entity with no rows here
+test {
+    const F = @import("port/fixture.zig");
+    sink(chain.from(F.Big));
+}
+
+// case: CTE 读了还没定义的 CTE
+// error: which is not defined before it
+test {
+    const F = @import("port/fixture.zig");
+    const R = @import("port/refs.zig");
+    sink(chain.from(F.User).with(chain.from(F.Big).groupBy(.{R.big.user_id}).select(F.Totals, .{ .total = R.big.amount.sum() })));
+}
+
+// case: 递归 CTE 的一步不读它自己
+// error: withRecursive: the step query must read from the CTE itself
+test {
+    const F = @import("port/fixture.zig");
+    const R = @import("port/refs.zig");
+    const anchor = chain.from(F.Company).select(F.Seq, .{ .n = R.company.id });
+    sink(chain.from(F.Seq).withRecursive(anchor, anchor));
+}
+
+// case: join 派生表时查询选的不是这个派生实体
+// error: s.of(q): q selects
+test {
+    const F = @import("port/fixture.zig");
+    const R = @import("port/refs.zig");
+    const s2 = R.post_stats.as("s");
+    sink(chain.from(F.User).leftJoin(s2.of(chain.from(F.User).select(F.NameRow, .{})), .{s2.user_id.eq(R.user.id)}));
+}
+
+// case: 派生实体声明了表才有的东西
+// error: is a derived entity (rows of a subquery / CTE); it cannot declare `table`
+test {
+    const Bad = struct {
+        id: i64,
+        pub const derived = "bad";
+        pub const table = "t_bad";
+    };
+    _ = orm.tableOf(Bad);
+}
+
 // case: sql_convert 的模板里没有 {}
 // error: the template needs one {} for the column
 test {

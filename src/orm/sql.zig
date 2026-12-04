@@ -1426,7 +1426,41 @@ const Planner = struct {
 
     // ── 语句 ──
 
-    /// `WITH RECURSIVE t_tree (node, depth) AS (起点 UNION ALL 递归的一步) `：起点是 start 的子节点（下级）或父节点（上级），
+    /// 前面的 WITH：递归取下级 / 上级的 t_tree，再是查询上 with(...) 的 CTE（按顺序，后面的读前面的）。
+    /// 有一个是递归的就写 WITH RECURSIVE（PG 的规定：对整个列表）
+    fn withClause(p: *Planner, spec: *const orm.SelectSpec) Error!void {
+        if (spec.tree == null and spec.ctes.len == 0) return;
+        var recursive = spec.tree != null;
+        for (spec.ctes) |c| recursive = recursive or c.step != null;
+        try p.text(if (recursive) "WITH RECURSIVE " else "WITH ");
+        if (spec.tree) |t| try p.treeCte(spec.table, t);
+        for (spec.ctes, 0..) |c, i| {
+            if (i > 0 or spec.tree != null) try p.text(", ");
+            try p.texts(.{ c.name, " (" });
+            for (c.columns, 0..) |col, k| {
+                if (k > 0) try p.text(", ");
+                try p.text(col);
+            }
+            try p.text(") AS (");
+            try p.nestedSelect(c.q, false);
+            if (c.step) |s| {
+                try p.text(" UNION ALL ");
+                try p.nestedSelect(s, false);
+            }
+            try p.text(")");
+        }
+        try p.text(" ");
+    }
+
+    /// `子查询 别名`：派生表（根表的 source、join 的 source）
+    fn derivedRef(p: *Planner, q: *const orm.SelectSpec, a: u16) Error!void {
+        try p.text("(");
+        try p.nestedSelect(q, false);
+        try p.text(") ");
+        try p.alias(a);
+    }
+
+    /// `t_tree (node, depth) AS (起点 UNION ALL 递归的一步)`：起点是 start 的子节点（下级）或父节点（上级），
     /// 不含 start 自己；最多 max_depth 层（有环也会停）。实体声明的过滤条件（租户、软删除）在 CTE 里也加，走不到别的租户、删掉的节点
     fn treeCte(p: *Planner, t: *const Table, tree: orm.SelectSpec.Tree) Error!void {
         const key = try column(p, t, tree.key);
@@ -1434,7 +1468,7 @@ const Planner = struct {
         const a = try p.newAlias();
         const c = try p.newAlias();
         const down = tree.dir == .descendants;
-        try p.text("WITH RECURSIVE t_tree (node, depth) AS (SELECT ");
+        try p.text("t_tree (node, depth) AS (SELECT ");
         try p.qualified(a, if (down) key else parent);
         try p.texts(.{ ", 1 FROM ", t.name, " " });
         try p.alias(a);
@@ -1462,15 +1496,15 @@ const Planner = struct {
             try p.text(" IS NOT NULL");
         }
         try p.filterConds(t, c, " AND ");
-        try p.text(") ");
+        try p.text(")");
     }
 
     fn finishSelect(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!Template {
         const gpa = p.gpa;
         var parts: List(Template.Part) = .{};
-        // 前面的部分：递归 CTE、数行数的外层、每组前 n 条的外层（从外到里）
+        // 前面的部分：WITH、数行数的外层、每组前 n 条的外层（从外到里）
         var s = p.mark();
-        if (spec.tree) |t| try p.treeCte(spec.table, t);
+        try p.withClause(spec);
         if (spec.count_rows) try p.text("SELECT COUNT(*) AS v FROM (");
         if (spec.per_group != null) try p.text("SELECT * FROM (");
         try parts.append(gpa, p.part(s));
@@ -1478,18 +1512,21 @@ const Planner = struct {
         s = p.mark();
         var start = s;
         try p.text(" FROM ");
-        try p.tableRef(0);
+        if (spec.source) |src| try p.derivedRef(src, p.scopes.items[0].alias) else try p.tableRef(0);
         try p.implicitJoins(0);
         try parts.append(gpa, p.part(start));
         for (spec.joins, out.ons.items, 1..) |j, on, si| {
             start = p.mark();
-            try p.texts(.{ switch (j.kind) {
+            try p.text(switch (j.kind) {
                 .inner => " INNER JOIN ",
                 .left => " LEFT JOIN ",
                 .right => " RIGHT JOIN ",
                 .cross => " CROSS JOIN ",
-            }, j.table.name, " " });
-            try p.alias(p.scopes.items[si].alias);
+            });
+            if (j.source) |src| try p.derivedRef(src, p.scopes.items[si].alias) else {
+                try p.texts(.{ j.table.name, " " });
+                try p.alias(p.scopes.items[si].alias);
+            }
             if (j.kind != .cross) try p.text(" ON ");
             try parts.append(gpa, p.part(start));
             try parts.append(gpa, .{ .start = on.start, .end = on.end });
@@ -1593,7 +1630,8 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try p.andItem(if (w == .optional) w.optional.e.* else w);
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
-    if (!root_moved) {
+    // 根表是子查询时，实体的过滤条件在子查询里加过了
+    if (!root_moved and spec.source == null) {
         // 第二条查询的根表是导航的元素：关系上关掉的过滤条件不加，关系的固定条件加上（任意条件的关系在 JOIN 本表的 ON 里）
         const root = p.scopes.items[0];
         const mask: orm.Filters = if (root.via) |rel| rel.filters else .{};
@@ -1730,6 +1768,11 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
             .update_skip_locked => try p.text(" SKIP LOCKED"),
             else => {},
         }
+    }
+    // UNION 的成员不带 ORDER BY / LIMIT（前端保证），接在整句后面
+    for (spec.unions) |x| {
+        try p.text(if (x.all) " UNION ALL " else " UNION ");
+        try p.nestedSelect(x.q, false);
     }
     if (spec.count_rows) try p.text(") t_g");
     try out.tail.append(gpa, p.part(tail_start));

@@ -489,8 +489,10 @@ pub fn Nullable(comptime T: type) type {
 /// 一张表的元数据：由实体类型在编译期生成（`tableOf`），是普通的常量数据，运行期也能读。
 /// 关系用指针互相指向（User ↔ Company）。
 pub const Table = struct {
-    /// 表名
+    /// 表名；派生实体是它当 CTE 时的名字
     name: []const u8,
+    /// 派生实体（`pub const derived = "名字";`）：没有表，行来自子查询（asTable / union_）或 CTE（with）
+    derived: bool = false,
     /// 实体的类型名（报错用）
     entity: []const u8,
     fields: []const Field,
@@ -582,6 +584,12 @@ pub const Rel = struct {
     }
 };
 
+/// 派生实体：实体模块里声明的结构体，带 `pub const derived = "名字";`。它没有表，是子查询（`q.asTable()`、`union_`）
+/// 或 CTE（`with(q)`，名字就是 CTE 的名字）的行；refgen 照样给它生成列的引用，列名就是字段名
+pub fn isDerived(comptime E: type) bool {
+    return @typeInfo(E) == .@"struct" and @hasDecl(E, "derived");
+}
+
 /// 实体的元数据（每个实体一份）。
 pub fn tableOf(comptime E: type) *const Table {
     return &Meta(E).table;
@@ -622,6 +630,9 @@ fn Meta(comptime E: type) type {
     return struct {
         const field_names = blk: {
             checkComputed(E);
+            if (isDerived(E)) for ([_][]const u8{ "table", "relations", "soft_delete", "tenant", "data_scope", "optimistic_lock", "on_insert", "on_update" }) |d| {
+                if (@hasDecl(E, d)) @compileError(@typeName(E) ++ " is a derived entity (rows of a subquery / CTE); it cannot declare `" ++ d ++ "`");
+            };
             break :blk columnFields(E);
         };
         // pathOne 不进元数据：生成的引用把它写成一段段的多对一路径，和手写的导航共用 JOIN
@@ -656,7 +667,8 @@ fn Meta(comptime E: type) type {
             break :blk out;
         };
         const table: Table = .{
-            .name = E.table,
+            .name = if (isDerived(E)) E.derived else E.table,
+            .derived = isDerived(E),
             .entity = @typeName(E),
             .fields = &fields,
             .relations = &rels,
@@ -1200,7 +1212,8 @@ pub const JoinKind = enum { inner, left, right, cross };
 
 /// 显式 join：一张表以自己的作用域名（别名）进来，它的列和导航和根表一样用。
 /// filters：只在这张表上关掉的过滤条件
-pub const JoinSpec = struct { kind: JoinKind, table: *const Table, scope: []const u8, on: []const Expr, filters: Filters = .{} };
+/// source：join 的是子查询（派生表 `s.of(q)`），table 是它的派生实体
+pub const JoinSpec = struct { kind: JoinKind, table: *const Table, scope: []const u8, on: []const Expr, filters: Filters = .{}, source: ?*const SelectSpec = null };
 
 pub const SelectSpec = struct {
     table: *const Table,
@@ -1246,7 +1259,16 @@ pub const SelectSpec = struct {
     params: u16 = 0,
     /// data_scope 按哪种语句取条件（写入前读「改之前的行」时和那条写入一致）
     scope_kind: StatementKind = .select,
+    /// 根表是子查询：`FROM (source) t0`（asTable、union_ 的结果），table 是派生实体；根表的过滤条件在子查询里加过了
+    source: ?*const SelectSpec = null,
+    /// 接在这条之后的 UNION / UNION ALL（只当子查询用：成员不带 ORDER BY / LIMIT）
+    unions: []const SetOp = &.{},
+    /// 前面的 WITH：按顺序写，后面的可以读前面的；有递归的（step 不是 null）时写 WITH RECURSIVE
+    ctes: []const Cte = &.{},
 
+    pub const SetOp = struct { all: bool, q: *const SelectSpec };
+    /// `名字 (列, …) AS (q [UNION ALL step])`：step 是递归的一步（读这个 CTE 自己）
+    pub const Cte = struct { name: []const u8, columns: []const []const u8, q: *const SelectSpec, step: ?*const SelectSpec = null };
     pub const PerGroup = struct { partition: []const Expr, order: []const Order, limit: Expr };
     pub const Lock = enum { none, update, update_nowait, update_skip_locked, no_key_update, share };
     pub const GroupMode = enum { plain, rollup, cube };

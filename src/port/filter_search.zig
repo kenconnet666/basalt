@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts（提交 817d60b）：按表单筛选（`test/test/filter-by.test.ts`）、官方 search 的参数约定（`search.test.ts`）、
-//! 深分页倒序取（`performance.test.ts`）。
+//! 深分页倒序取、派生表条件穿透（`performance.test.ts`）。
 //! 和原版的不同：filterBy 的 spec 里同名列写比较方式 `.title = .starts_with`，别的写 `chain.by(.ge, p.amount)`（原版 like 是包含，
 //! 这边写 .contains）；不同名的键不写列是编译错误（compile_errors.zig）。search 请求从查询串解析，变成 table() 的条件树；
 //! PG 里 NULL 升序排在最后（SQLite 是最前），按 age 升序的分页结果和原版不同。
@@ -190,4 +190,29 @@ test "深分页：偏移量过了门槛且过了一半时倒序取再翻回来�
     try expectEqualStrings("c06", page2.rows[0].name);
     try expect(std.mem.find(u8, rec.sql, "ORDER BY t0.id ASC") != null or std.mem.find(u8, rec.sql, "DESC") == null);
     try expectEqual(0, (try q.toPage(db, arena, 9, 5)).rows.len);
+}
+
+// performance.test.ts:39 派生表条件穿透：外层的条件换成子查询里的表达式推进去；子查询有窗口函数时一条都不推
+test "派生表条件穿透：外层的条件换成子查询里的表达式推进去；子查询有窗口函数时一条都不推" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const u = refs.user;
+    const t = refs.upper_user;
+    const plain = chain.from(fixture.User).select(fixture.UpperUser, .{ .upper = u.name.upper() }).asTable();
+    const query = plain.where(.{ t.upper.startsWith("A"), t.age.gt(18) });
+    // 条件进了子查询，外层没有 WHERE
+    try fixture.expectSql(query, .{}, "SELECT t0.id, t0.upper, t0.age FROM (SELECT t0.id AS id, UPPER(t0.name) AS upper, t0.age AS age FROM t_user t0 WHERE UPPER(t0.name) LIKE $1 AND t0.age > $2) t0", &.{ .{ .text = "A%" }, .{ .int = 18 } });
+    const rows = try query.toList(db, arena);
+    try expectEqual(1, rows.len);
+    try expectEqualStrings("ALICE", rows[0].upper);
+
+    const r = refs.ranked_user;
+    const ranked = chain.from(fixture.User).select(fixture.RankedUser, .{ .rn = chain.rowNumber().over(.{}, .{u.id}) }).asTable().where(.{ r.id.gt(1), r.rn.le(2) });
+    // 先过滤会改变编号：条件都留在外层，结果是第 2 个
+    try fixture.expectSql(ranked, .{}, "SELECT t0.id, t0.rn FROM (SELECT t0.id AS id, ROW_NUMBER() OVER (ORDER BY t0.id) AS rn FROM t_user t0) t0 WHERE t0.id > $1 AND t0.rn <= $2", &.{ .{ .int = 1 }, .{ .int = 2 } });
+    const ranks = try ranked.toList(db, arena);
+    try expectEqual(1, ranks.len);
+    try expectEqual(2, ranks[0].rn);
 }

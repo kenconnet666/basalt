@@ -848,6 +848,74 @@ pub const PaymentRow = union(PayKind) {
     wechat: struct { id: i32 = 0, amount: Amount, open_id: []const u8 },
 };
 
+// ───────── 派生实体：子查询 / UNION / CTE 的行（后做的那组）─────────
+
+/// 每篇帖子在作者里的金额名次（按窗口结果过滤）
+pub const TopPost = struct {
+    id: i64,
+    user_id: i64,
+    rn: i64,
+    pub const derived = "top_post";
+};
+
+pub const PostId = struct {
+    id: i64,
+    pub const derived = "post_id";
+};
+
+/// UNION 的行
+pub const NameRow = struct {
+    name: []const u8,
+    pub const derived = "name_row";
+};
+
+pub const NameAge = struct {
+    name: []const u8,
+    age: ?i32,
+    pub const derived = "name_age";
+};
+
+/// 按作者分组的统计（join 一个子查询）
+pub const PostStats = struct {
+    user_id: i64,
+    posts: i64,
+    top: ?Amount,
+    pub const derived = "post_stats";
+};
+
+/// CTE：大于 1 元的帖子，再按作者求和
+pub const Big = struct {
+    user_id: i64,
+    amount: Amount,
+    pub const derived = "big";
+};
+
+pub const Totals = struct {
+    user_id: i64,
+    total: ?Amount,
+    pub const derived = "totals";
+};
+
+/// 递归 CTE 的序列
+pub const Seq = struct {
+    n: i64,
+    pub const derived = "seq";
+};
+
+/// performance.test.ts：条件穿透的两种子查询
+pub const UpperUser = struct {
+    id: i64,
+    upper: []const u8,
+    age: ?i32,
+    pub const derived = "upper_user";
+};
+
+pub const RankedUser = struct {
+    id: i64,
+    rn: i64,
+    pub const derived = "ranked_user";
+};
+
 // ───────── 实库环境 ─────────
 
 /// 一个用例的环境：连接池（search_path 是 basalt_port）和一个 arena（结果、字符串都在里面，用例结束一起释放）。

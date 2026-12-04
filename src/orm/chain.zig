@@ -2548,6 +2548,12 @@ pub fn JoinOff(comptime kind: orm.JoinKind, comptime R: type, comptime On: type,
 
         pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.JoinSpec {
             if (@typeInfo(R) != .@"struct" or !@hasDecl(R, "Entity")) @compileError("join needs a table reference such as refs.post.as(\"p\")");
+            // 派生表：先降子查询（它的参数在 ON 的前面）
+            if (@hasDecl(R, "sub_query")) {
+                const q = R.sub_query.subquerySpec(deeper(src, &.{ "r", "q" }), lw);
+                const c = @FieldType(R.RefType, @typeInfo(R.RefType).@"struct".field_names[0]).operand(&.{}, lw).col;
+                return .{ .kind = kind, .table = orm.tableOf(R.Entity), .scope = c.scope, .on = lowerAll(On, deeper(src, &.{"on"}), lw), .filters = filters, .source = orm.box(orm.SelectSpec, q) };
+            }
             const c = @FieldType(R, @typeInfo(R).@"struct".field_names[0]).operand(&.{}, lw).col;
             if (c.path.len != 0) @compileError("join needs a table reference such as refs.post.as(\"p\"), not a navigation");
             return .{ .kind = kind, .table = orm.tableOf(R.Entity), .scope = c.scope, .on = lowerAll(On, deeper(src, &.{"on"}), lw), .filters = filters };
@@ -3449,7 +3455,185 @@ const QueryOpts = struct {
     distinct_on: type = void,
     group_mode: orm.SelectSpec.GroupMode = .plain,
     hint: []const u8 = "",
+    /// 根表是子查询：AsTable(Q) / UnionOf(A, B, all)（值在字段 src）
+    source: type = void,
+    /// with(...) 的 CTE：`struct { 前面的, CteOf(Q, step) }` 叠起来（值在字段 cte）
+    ctes: type = void,
 };
+
+// ── 派生表、UNION、CTE（dsl.md 第 9 节）──
+//
+// 行类型是实体模块里的派生实体（`pub const derived = "名字";`），refgen 给它生成列的引用：外层的条件、排序、select
+// 和普通的实体一样写，都能补全。
+
+/// asTable 的子查询
+fn AsTable(comptime Q: type) type {
+    return struct {
+        q: Q,
+        fn sourceSpec(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.SelectSpec {
+            return Q.subquerySpec(deeper(src, &.{"q"}), lw);
+        }
+    };
+}
+
+/// UNION / UNION ALL：两边选同一个结果类型（列按它的字段对齐），成员不带 orderBy / limit。
+/// A 本身就是一个 UNION（接着并）时展平：`A UNION ALL B UNION ALL C`
+fn UnionOf(comptime A: type, comptime B: type, comptime all: bool) type {
+    const what = if (all) "unionAll" else "union_";
+    if (@typeInfo(B) != .@"struct" or !@hasDecl(B, "Row") or !@hasDecl(B, "subquerySpec")) @compileError(what ++ "(q): q must be a query, e.g. chain.from(User).select(Row, .{…})");
+    if (B.Row != A.Row) @compileError(what ++ ": both queries must select the same result type (" ++ @typeName(A.Row) ++ " vs " ++ @typeName(B.Row) ++ "); the columns line up by its fields");
+    if (A.ordered or B.ordered) @compileError(what ++ ": a member query cannot have orderBy / limit / offset; order or page the union itself, or wrap the member with asTable() first");
+    return struct {
+        a: A,
+        b: B,
+        fn sourceSpec(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.SelectSpec {
+            var spec = if (A.pure_source) A.Src.sourceSpec(deeper(src, &.{ "a", "src" }), lw) else A.subquerySpec(deeper(src, &.{"a"}), lw);
+            spec.unions = spec.unions ++ &[_]orm.SelectSpec.SetOp{.{ .all = all, .q = orm.box(orm.SelectSpec, B.subquerySpec(deeper(src, &.{"b"}), lw)) }};
+            return spec;
+        }
+    };
+}
+
+/// with(q) / withRecursive(q, step) 的一个 CTE：名字和列来自 q 选的派生实体。
+/// q、step 自己的 with(...) 提到外面来，排在它前面（同名的只留一个）
+fn CteOf(comptime Q: type, comptime S: type) type {
+    const what = if (S == void) "with" else "withRecursive";
+    if (@typeInfo(Q) != .@"struct" or !@hasDecl(Q, "Row") or !@hasDecl(Q, "subquerySpec")) @compileError(what ++ "(q): q must be a query that selects a derived entity");
+    if (!orm.isDerived(Q.Row)) @compileError(what ++ "(q): q selects " ++ @typeName(Q.Row) ++ ", which is not a derived entity; declare the row type in the schema module with `pub const derived = \"name\";` (the CTE's name) and run zig build gen-refs");
+    if (S != void) {
+        if (@typeInfo(S) != .@"struct" or !@hasDecl(S, "Row") or !@hasDecl(S, "subquerySpec")) @compileError("withRecursive(q, step): step must be a query");
+        if (S.Row != Q.Row) @compileError("withRecursive: the step query must select " ++ @typeName(Q.Row) ++ " like the first one (it selects " ++ @typeName(S.Row) ++ ")");
+        if (S.Root != Q.Row) @compileError("withRecursive: the step query must read from the CTE itself: chain.from(" ++ @typeName(Q.Row) ++ ").where(…).select(…)");
+    }
+    return struct {
+        q: Q,
+        step: S,
+        fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.SelectSpec.Cte {
+            var spec = Q.subquerySpec(deeper(src, &.{"q"}), lw);
+            var hoisted = spec.ctes;
+            spec.ctes = &.{};
+            var step: ?*const orm.SelectSpec = null;
+            if (S != void) {
+                var s = S.subquerySpec(deeper(src, &.{"step"}), lw);
+                hoisted = mergeCtes(hoisted, s.ctes);
+                s.ctes = &.{};
+                step = orm.box(orm.SelectSpec, s);
+            }
+            return mergeCtes(hoisted, &.{.{ .name = orm.tableOf(Q.Row).name, .columns = orm.columnFields(Q.Row), .q = orm.box(orm.SelectSpec, spec), .step = step }});
+        }
+    };
+}
+
+/// with(...) 叠起来的 CTE 展平成列表
+fn lowerCtes(comptime C: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.SelectSpec.Cte {
+    if (C == Empty) return &.{};
+    return mergeCtes(lowerCtes(@FieldType(C, "0"), deeper(src, &.{"0"}), lw), @FieldType(C, "1").lower(deeper(src, &.{"1"}), lw));
+}
+
+/// 接上 b 里还没有的（按名字）
+fn mergeCtes(comptime a: []const orm.SelectSpec.Cte, comptime b: []const orm.SelectSpec.Cte) []const orm.SelectSpec.Cte {
+    var out = a;
+    for (b) |c| {
+        const seen = for (out) |x| {
+            if (std.mem.eql(u8, x.name, c.name)) break true;
+        } else false;
+        if (!seen) out = out ++ &[_]orm.SelectSpec.Cte{c};
+    }
+    return out;
+}
+
+/// 派生表的 join：`.leftJoin(s.of(q), .{ s.user_id.eq(u.id) })`，s 是派生实体带别名的引用（`refs.post_stats.as("s")`），
+/// q 选出这个派生实体
+pub fn SubRef(comptime Ref: type, comptime Q: type) type {
+    if (@typeInfo(Q) != .@"struct" or !@hasDecl(Q, "Row") or !@hasDecl(Q, "subquerySpec")) @compileError("s.of(q): q must be a query that selects " ++ @typeName(Ref.Entity));
+    if (Q.Row != Ref.Entity) @compileError("s.of(q): q selects " ++ @typeName(Q.Row) ++ " but s is a reference to " ++ @typeName(Ref.Entity));
+    return struct {
+        q: Q,
+        pub const Entity = Ref.Entity;
+        pub const RefType = Ref;
+        pub const sub_query = Q;
+    };
+}
+
+/// 派生表的条件穿透：外层根表上的条件换成子查询里对应的表达式，放进子查询的 WHERE（先过滤，子查询少出行）。
+/// 子查询有聚合 / 窗口 / 分组 / 分页 / DISTINCT / UNION 时一条都不推（先过滤会改变结果，如 ROW_NUMBER 的编号）；
+/// 可选条件、用到别的表或子查询的条件留在外层
+fn pushDown(comptime inner: orm.SelectSpec, comptime conds: []const orm.Expr) struct { inner: orm.SelectSpec, outer: []const orm.Expr } {
+    const blocked = inner.group_by.len > 0 or inner.having.len > 0 or inner.limit != null or inner.offset != null or inner.distinct or
+        inner.distinct_on.len > 0 or inner.per_group != null or inner.unions.len > 0 or inner.sorts.len > 0;
+    if (blocked) return .{ .inner = inner, .outer = conds };
+    if (inner.columns) |cols| for (cols) |c| if (subst(c.e, null) == null) return .{ .inner = inner, .outer = conds };
+    var out = inner;
+    var outer: []const orm.Expr = &.{};
+    for (conds) |e| {
+        if (e != .optional) if (subst(e, inner.columns orelse &.{})) |x| {
+            out.where = out.where ++ &[_]orm.Expr{x};
+            continue;
+        };
+        outer = outer ++ &[_]orm.Expr{e};
+    }
+    return .{ .inner = out, .outer = outer };
+}
+
+/// 把根表的列换成 cols 里同名的表达式（cols 是 null 时不换，只看能不能换）；有换不了的（别的表、导航、子查询、聚合、窗口）是 null。
+/// cols 是空切片：子查询没写 select，列就是它根表的同名列
+fn subst(comptime e: orm.Expr, comptime cols: ?[]const orm.Column) ?orm.Expr {
+    const B = struct {
+        fn one(comptime x: orm.Expr, comptime cs: ?[]const orm.Column) ?*const orm.Expr {
+            return orm.box(orm.Expr, subst(x, cs) orelse return null);
+        }
+        fn many(comptime xs: []const orm.Expr, comptime cs: ?[]const orm.Column) ?[]const orm.Expr {
+            var out: []const orm.Expr = &.{};
+            for (xs) |x| out = out ++ &[_]orm.Expr{subst(x, cs) orelse return null};
+            return out;
+        }
+    };
+    return switch (e) {
+        .col => |r| blk: {
+            const cs = cols orelse break :blk e;
+            if (r.scope.len != 0 or r.path.len != 0) break :blk null;
+            if (cs.len == 0) break :blk e;
+            for (cs) |c| if (std.mem.eql(u8, c.as, r.field)) break :blk c.e;
+            break :blk null;
+        },
+        .param, .lit, .ctx => e,
+        .cmp => |x| .{ .cmp = .{ .op = x.op, .l = B.one(x.l.*, cols) orelse return null, .r = B.one(x.r.*, cols) orelse return null } },
+        .arith => |x| .{ .arith = .{ .op = x.op, .l = B.one(x.l.*, cols) orelse return null, .r = B.one(x.r.*, cols) orelse return null } },
+        .all => |xs| .{ .all = B.many(xs, cols) orelse return null },
+        .any => |xs| .{ .any = B.many(xs, cols) orelse return null },
+        .not => |x| .{ .not = B.one(x.*, cols) orelse return null },
+        .is_null => |x| .{ .is_null = .{ .e = B.one(x.e.*, cols) orelse return null, .negated = x.negated } },
+        .in_list => |x| .{ .in_list = .{ .e = B.one(x.e.*, cols) orelse return null, .items = B.many(x.items, cols) orelse return null, .negated = x.negated } },
+        .between => |x| .{ .between = .{ .e = B.one(x.e.*, cols) orelse return null, .lo = B.one(x.lo.*, cols) orelse return null, .hi = B.one(x.hi.*, cols) orelse return null } },
+        .func => |x| .{ .func = .{ .name = x.name, .args = B.many(x.args, cols) orelse return null } },
+        .sql => |x| if (x.kind != .plain) null else .{ .sql = .{ .parts = x.parts, .args = B.many(x.args, cols) orelse return null } },
+        else => null,
+    };
+}
+
+/// 读派生实体的地方（根表、join）要有它的行：asTable / union_ / s.of(q) 给的子查询，或者前面 with(...) 的 CTE。
+/// CTE 只能读在它前面的 CTE（递归的一步还能读自己）
+fn checkDerived(comptime spec: orm.SelectSpec) void {
+    checkReads(spec, &.{}, "", "");
+}
+
+fn checkReads(comptime q: orm.SelectSpec, comptime outer: []const orm.SelectSpec.Cte, comptime self_name: []const u8, comptime in_cte: []const u8) void {
+    for (q.ctes, 0..) |c, i| {
+        checkReads(c.q.*, outer ++ q.ctes[0..i], "", c.name);
+        if (c.step) |s| checkReads(s.*, outer ++ q.ctes[0..i], c.name, c.name);
+    }
+    const defined = outer ++ q.ctes;
+    if (q.source) |s| checkReads(s.*, defined, self_name, in_cte) else needRows(q.table, defined, self_name, in_cte);
+    for (q.unions) |x| checkReads(x.q.*, defined, self_name, in_cte);
+    for (q.joins) |j| if (j.source) |s| checkReads(s.*, defined, self_name, in_cte) else needRows(j.table, defined, self_name, in_cte);
+}
+
+fn needRows(comptime t: *const orm.Table, comptime defined: []const orm.SelectSpec.Cte, comptime self_name: []const u8, comptime in_cte: []const u8) void {
+    if (!t.derived or std.mem.eql(u8, t.name, self_name)) return;
+    for (defined) |c| if (std.mem.eql(u8, c.name, t.name)) return;
+    if (in_cte.len > 0) @compileError("CTE '" ++ in_cte ++ "' reads " ++ t.entity ++ " ('" ++ t.name ++ "'), which is not defined before it: add .with(q) for it first (or on that CTE's own query)");
+    @compileError(t.entity ++ " is a derived entity with no rows here: give its query with .with(q) (a CTE named '" ++ t.name ++ "'), use q.asTable(), or join it as s.of(q)");
+}
 
 const TreeDir = enum { none, descendants, ancestors };
 
@@ -3592,8 +3776,21 @@ pub fn Query(
         tree_args: TreeField = if (opts.tree == .none) {} else undefined,
         /// distinctOn 的键
         don: DistinctOn = if (opts.distinct_on == void) {} else undefined,
+        /// 根表是子查询时的子查询（asTable / union_）
+        src: Src = if (opts.source == void) {} else undefined,
+        /// with(...) 的 CTE
+        cte: Ctes = if (opts.ctes == void) {} else undefined,
 
         const Self = @This();
+        const Src = opts.source;
+        const Ctes = opts.ctes;
+        /// 根实体（withRecursive 查递归的一步读的是不是 CTE 自己）
+        pub const Root = E;
+        /// 带 orderBy / limit / offset（不能直接当 UNION 的成员）
+        const ordered = O != Empty or opts.limited;
+        /// 只是一个子查询、什么都没加（接着 union 时展平）
+        const pure_source = opts.source != void and W == Empty and O == Empty and M == void and G == Empty and H == Empty and J == Empty and
+            !opts.limited and opts.ctes == void and opts.group == void and !opts.distinct and opts.distinct_on == void;
         const DistinctOn = if (opts.distinct_on == void) void else opts.distinct_on;
         const Group = if (opts.group == void) void else opts.group;
         const TreeField = if (opts.tree == .none) void else TreeArgs(E);
@@ -3602,8 +3799,15 @@ pub fn Query(
         /// 主查询和 count / exists 共用的部分，按同样的顺序降：参数序号一致（table 用主查询的参数值执行 count 的模板）。
         /// pre：这个查询的值在参数值里的路径（作为子查询、fillMany 的查询时不是根）
         fn lowerCommon(comptime pre: []const []const u8, comptime lw: *orm.Lower, comptime spec: *orm.SelectSpec) void {
+            if (opts.source != void) spec.source = orm.box(orm.SelectSpec, Src.sourceSpec(deeper(pre, &.{"src"}), lw));
+            if (opts.ctes != void) spec.ctes = lowerCtes(Ctes, deeper(pre, &.{"cte"}), lw);
             spec.joins = lowerJoins(J, deeper(pre, &.{"j"}), lw);
             spec.where = lowerAll(W, deeper(pre, &.{"w"}), lw);
+            if (opts.source != void) {
+                const pd = pushDown(spec.source.?.*, spec.where);
+                spec.source = orm.box(orm.SelectSpec, pd.inner);
+                spec.where = pd.outer;
+            }
             if (opts.tree != .none) spec.tree = .{
                 .dir = if (opts.tree == .descendants) .descendants else .ancestors,
                 .key = keyOf(E)[0],
@@ -3673,6 +3877,7 @@ pub fn Query(
         const plan: Plan = blk: {
             var lw: orm.Lower = .{};
             const low = lowerSpec(&.{}, &lw, .top);
+            checkDerived(low.spec);
             break :blk .{ .spec = low.spec, .srcs = lw.srcs, .includes = low.includes, .sort_keys = low.sort_keys };
         };
 
@@ -3718,7 +3923,7 @@ pub fn Query(
         /// 拷一份、换掉给出的字段，变成类型 Q
         fn rebuild(self: Self, comptime Q: type, over: anytype) Q {
             var out: Q = undefined;
-            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort", "grp", "tree_args", "don" }) |f| {
+            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort", "grp", "tree_args", "don", "src", "cte" }) |f| {
                 @field(out, f) = if (@hasField(@TypeOf(over), f)) @field(over, f) else @field(self, f);
             }
             return out;
@@ -3840,6 +4045,55 @@ pub fn Query(
             if (opts.group != void) @compileError("perGroup(...) is already set on this query");
             const Args = PerGroup(@TypeOf(partition), @TypeOf(order));
             return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group = Args })), .{ .grp = Args{ .p = partition, .o = order, .n = n } });
+        }
+
+        /// 当派生表用（`FROM (这条查询) t0`）：`const top = q.select(TopPost, .{…}).asTable();`，之后的 where / orderBy / select /
+        /// count / toPage 用派生实体的引用（refs.top_post）。结果类型要是实体模块里的派生实体（`pub const derived = "名字";`），
+        /// 没写 select 时是实体本身。这条查询里的 orderBy + limit 先生效；外层根表上的条件能推进子查询时推进去
+        /// （子查询有窗口 / 聚合 / 分页时不推）
+        pub fn asTable(self: Self) Query(R, R, Empty, Empty, void, Empty, Empty, Empty, .{ .source = AsTable(Self) }) {
+            comptime sourceRow("asTable()");
+            return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{}, .src = .{ .q = self } };
+        }
+
+        /// UNION（去重）：两边选同一个结果类型（列按它的字段对齐），成员不带 orderBy / limit；
+        /// 结果是以它为根表的查询，接着 where / orderBy / limit / count / toPage（用派生实体的引用）。union 是关键字，写 union_
+        pub fn union_(self: Self, other: anytype) Query(R, R, Empty, Empty, void, Empty, Empty, Empty, .{ .source = UnionOf(Self, @TypeOf(other), false) }) {
+            comptime sourceRow("union_");
+            return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{}, .src = .{ .a = self, .b = other } };
+        }
+
+        /// UNION ALL（保留重复的行），其余同 union_
+        pub fn unionAll(self: Self, other: anytype) Query(R, R, Empty, Empty, void, Empty, Empty, Empty, .{ .source = UnionOf(Self, @TypeOf(other), true) }) {
+            comptime sourceRow("unionAll");
+            return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{}, .src = .{ .a = self, .b = other } };
+        }
+
+        /// 结果类型能不能当子查询的行：派生实体（有列的引用），或者没写 select（实体本身）
+        fn sourceRow(comptime what: []const u8) void {
+            if (M != void and !orm.isDerived(R)) @compileError(what ++ ": the result type " ++ @typeName(R) ++ " is not a derived entity; declare it in the schema module with `pub const derived = \"name\";` and run zig build gen-refs, so its columns get references");
+        }
+
+        /// CTE：`WITH 名字 (列…) AS (q)`，名字和列来自 q 选的派生实体（`pub const derived = "big";`）。
+        /// 之后用 `chain.from(Big)` 或 `.innerJoin(refs.big.as("b"), …)` 读它；后一个 CTE 能读前一个（先 with 前一个，
+        /// 或写在后一个的查询上：会提到外面、排在前面）
+        pub fn with(self: Self, q: anytype) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .ctes = struct { CtesSoFar, CteOf(@TypeOf(q), void) } })) {
+            const C = struct { CtesSoFar, CteOf(@TypeOf(q), void) };
+            const Q = Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .ctes = C }));
+            return self.rebuild(Q, .{ .cte = C{ self.ctesSoFar(), .{ .q = q, .step = {} } } });
+        }
+
+        /// 递归的 CTE：`WITH RECURSIVE 名字 (列…) AS (q UNION ALL step)`。step 读这个 CTE 自己
+        /// （`chain.from(Seq).where(.{s.n.lt(5)}).select(Seq, .{ .n = s.n.plus(1) })`），和 q 选同一个派生实体
+        pub fn withRecursive(self: Self, q: anytype, step: anytype) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .ctes = struct { CtesSoFar, CteOf(@TypeOf(q), @TypeOf(step)) } })) {
+            const C = struct { CtesSoFar, CteOf(@TypeOf(q), @TypeOf(step)) };
+            const Q = Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .ctes = C }));
+            return self.rebuild(Q, .{ .cte = C{ self.ctesSoFar(), .{ .q = q, .step = step } } });
+        }
+
+        const CtesSoFar = if (opts.ctes == void) Empty else opts.ctes;
+        fn ctesSoFar(self: Self) CtesSoFar {
+            return if (opts.ctes == void) .{} else self.cte;
         }
 
         /// SELECT … FOR UPDATE OF 根表：锁住查到的行直到事务结束。只能在事务里执行（toList / first / find），count / exists 不锁

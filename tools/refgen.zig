@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
         const schema = @field(roots, g);
         inline for (@typeInfo(schema).@"struct".decl_names) |name| {
             const E = @field(schema, name);
-            if (@TypeOf(E) == type and @typeInfo(E) == .@"struct" and @hasDecl(E, "table")) try entity(w, name, E);
+            if (@TypeOf(E) == type and @typeInfo(E) == .@"struct" and (@hasDecl(E, "table") or comptime orm.isDerived(E))) try entity(w, name, E);
         }
     };
     if (check) {
@@ -78,6 +78,19 @@ fn shortName(comptime T: type) []const u8 {
     return full[(std.mem.findScalarLast(u8, full, '.') orelse return full) + 1 ..];
 }
 
+/// 派生实体（子查询 / CTE 的行）：只有列，加上显式 join 用的 as 和接子查询的 of
+fn derived(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
+    try w.print("\n/// 根上的 {s} 引用\npub const {s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
+    try w.print("\n/// {s}（派生实体，当 CTE 时叫 {s}）\npub fn {s}(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {{\n    return struct {{\n", .{ name, E.derived, name });
+    try w.print("        pub const Entity = schema.{s};\n", .{name});
+    try w.print("        /// 带别名的引用，显式 join 用：`.innerJoin(refs.{s}.as(\"x\"), .{{…}})`（读 with(...) 的 CTE）\n", .{comptime snake(name)});
+    try w.print("        pub fn as(_: @This(), comptime alias: []const u8) {s}(alias, \"\", false) {{\n            return .{{}};\n        }}\n", .{name});
+    try w.writeAll("        /// join 一条选出它的查询（派生表）：`.leftJoin(s.of(q), .{…})`\n");
+    try w.writeAll("        pub fn of(_: @This(), q: anytype) chain.SubRef(@This(), @TypeOf(q)) {\n            return .{ .q = q };\n        }\n");
+    try columns(w, name, E, "", "        ");
+    try w.writeAll("    };\n}\n");
+}
+
 /// 列是字段；值对象是一个嵌套的结构体（`s.address.geo.lat`），里面的列名是 `address__geo__lat`
 fn columns(w: *std.Io.Writer, comptime name: []const u8, comptime T: type, comptime pre: []const u8, comptime indent: []const u8) !void {
     inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |f, FT| {
@@ -96,6 +109,7 @@ fn columns(w: *std.Io.Writer, comptime name: []const u8, comptime T: type, compt
 }
 
 fn entity(w: *std.Io.Writer, comptime name: []const u8, comptime E: type) !void {
+    if (comptime orm.isDerived(E)) return derived(w, name, E);
     try w.print("\n/// 根上的 {s} 引用\npub const {s}: {s}(\"\", \"\", false) = .{{}};\n", .{ name, comptime snake(name), name });
     // 实体上的规则用的引用（规划器按表出现的地方写出别名）：「这张表本身」（data_scope、关系的目标表）、
     // 「声明关系的表」（manyOn / oneOn 的条件）

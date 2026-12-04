@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 explicit joins 组（提交 817d60b）。
-//! 根查询的 sum 在 P2，join 派生表后做。
+//! 根查询的 sum 在 P2。join 派生表写成 `.leftJoin(s.of(q), …)`：s 是派生实体带别名的引用，q 选出它。
 //! 整行：原版没写 select 时按实体名分组，这边声明结果类型 `struct { user: User, post: ?Post }`，映射给表的引用。
 //! 和原版的不同：引用先取别名（`refs.post.as("p")`）再 join；结果类型是声明的，「同一个实体 join 两次却没写 select」
 //! 在这边不会发生（没写 select 时结果就是根实体）；join 写在 select 之后也可以（记在类型里，和顺序无关）；
@@ -70,6 +70,31 @@ test "右连接：新表的行都留下，之前的表变成可空" {
     try expectEqual(1, whole.len);
     try expectEqual(null, whole[0].user);
     try expectEqualStrings("globex", whole[0].company.name);
+}
+
+// suite.ts:3748 joins a subquery as a derived table (official sub-query/join-sub-query)
+test "join 一个子查询（派生表）" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const p = refs.post;
+    const s = refs.post_stats.as("s");
+    const stats = chain.from(fixture.Post).groupBy(.{p.user_id}).select(fixture.PostStats, .{ .posts = chain.count(), .top = p.amount.max() });
+    const rows = try chain.from(User).leftJoin(s.of(stats), .{s.user_id.eq(u.id)}).orderBy(.{u.id}).select(struct { name: []const u8, posts: i64, top: ?fixture.Amount }, .{ .posts = s.posts.orElse(0), .top = s.top }).toList(db, arena);
+    try expectEqual(3, rows.len);
+    for ([_]struct { []const u8, i64, ?[]const u8 }{ .{ "alice", 2, "2000" }, .{ "bob", 2, "3" }, .{ "carol", 0, null } }, rows) |e, r| {
+        try expectEqualStrings(e[0], r.name);
+        try expectEqual(e[1], r.posts);
+        if (e[2]) |top| try std.testing.expect(r.top.?.eql(try fixture.Amount.parse(top))) else try expectEqual(null, r.top);
+    }
+    // 整行：join 进来的派生表映射给结果的字段（原版没写 select 时放在 derived 键下）
+    const whole = try chain.from(User).innerJoin(s.of(stats), .{s.user_id.eq(u.id)}).where(.{s.posts.ge(2)}).orderBy(.{u.id}).select(struct { user: User, derived: fixture.PostStats }, .{ .user = u, .derived = s }).toList(db, arena);
+    try expectEqual(2, whole.len);
+    try expectEqualStrings("alice", whole[0].user.name);
+    try expectEqual(2, whole[0].derived.posts);
+    try expectEqualStrings("bob", whole[1].user.name);
+    try expectEqual(2, whole[1].derived.posts);
 }
 
 // suite.ts:3784 cross joins: every pair, conditions in where
