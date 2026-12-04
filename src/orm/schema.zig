@@ -91,6 +91,48 @@ pub const Reply = struct {
     };
 };
 
+/// 租户：读、改、删都按执行器上下文里的 tenant_id 过滤，insert 时从上下文填
+pub const Folder = struct {
+    id: i64,
+    tenant_id: i64,
+    name: []const u8,
+
+    pub const table = "t_folder";
+    pub const tenant = .tenant_id;
+    pub const relations = .{
+        .notes = orm.many(Note, .id, .folder_id),
+    };
+};
+
+/// 租户 + 乐观锁 + 写入时自动填列 + 软删除
+pub const Note = struct {
+    id: i64,
+    tenant_id: i64,
+    folder_id: i64,
+    title: []const u8,
+    version: i64,
+    token: []const u8,
+    created_by: i64,
+    created_at: i64,
+    updated_at: ?i64,
+    deleted_at: ?i64,
+
+    pub const table = "t_note";
+    pub const tenant = .tenant_id;
+    pub const optimistic_lock = .version;
+    pub const soft_delete = "deleted_at";
+    pub const on_insert = .{ .created_by = orm.ctx(.user_id), .created_at = orm.now, .token = newToken };
+    pub const on_update = .{ .updated_at = orm.now };
+    pub const relations = .{
+        .folder = orm.one(Folder, .folder_id, .id),
+    };
+
+    /// 自动填的函数可以收执行器的上下文
+    fn newToken(ctx: anytype) []const u8 {
+        return if (ctx.user_id == 42) "tok-42" else "tok";
+    }
+};
+
 pub const Comment = struct {
     id: i64,
     post_id: i64,

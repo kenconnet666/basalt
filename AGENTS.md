@@ -17,6 +17,8 @@ Zig 写的后端服务器和 ORM。
 - PG 驱动用 pg.zig（karlseguin/pg.zig，MIT），**当依赖用**（`build.zig.zon` 锁定提交），不复制进仓库。
 - **目前只做 PG**。将来要 MySQL 时走纯 Zig（myzql，MIT）；官方 C 驱动是 GPL / LGPL，不用。
   自己定的：已有的 MySQL 方言代码和它的测试留着（现在不费事），新功能不再要求 MySQL；哪天维护它开始费事了就删掉。
+- 拦截器按推荐做：运行期的值（租户、当前用户）来自执行器的上下文（`db.with(ctx)`），规则写在实体上；
+  乐观锁改到 0 行报错；锁行用查询链上的 `forUpdate()`；`afterCommit` 不做（见 docs/dsl.md 第 6 节）。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 

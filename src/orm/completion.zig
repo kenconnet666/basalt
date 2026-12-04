@@ -44,12 +44,20 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = chain.from(schema.User). // complete: where, orderBy, select, limit, toList, render
     const q = chain.from(schema.User).where(.{if (min_age) |a| u.age.ge(a) else null}).orderBy(.{u.id});
     _ = q. // complete: where, orderBy, select, limit, toList, render
-    _ = chain.insert(schema.User). // complete: values
+    _ = chain.insert(schema.User). // complete: values, without
     _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render, onConflict, execute, returnId, returnIds, returnEntity
     _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}). // complete: ignore, merge
     _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}).ignore(). // complete: render, execute
-    _ = chain.update(schema.User). // complete: set, where, render, execute, entity, entities
-    _ = chain.delete(schema.User). // complete: where, render, execute, entity
+    _ = chain.update(schema.User). // complete: set, where, without, render, execute, entity, entities
+    _ = chain.delete(schema.User). // complete: where, hardDelete, without, render, execute, entity
+
+    // 拦截器：实体上的规则、执行器的上下文、按名字关掉（参数是枚举，枚举字面量能补全）
+    _ = orm. // complete: now, ctx, Scoped, Filter
+    _ = chain.from(schema.Folder).without(. // complete-exact: soft_delete, tenant
+    _ = db.without(. // complete-exact: soft_delete, tenant
+    const scoped = db.with(.{ .tenant_id = @as(i64, 7) });
+    _ = scoped. // complete: query, exec, begin, without
+    _ = refs.note. // complete: tenant_id, version, created_by, updated_at, deleted_at, folder
     const user: schema.User = .{ .id = 1, .name = "a", .age = null, .company_id = null, .created_at = 0 };
     _ = chain.update(schema.User).entity(user). // complete: execute, render
     _ = chain.update(schema.User).entities(&.{user}). // complete: execute
@@ -74,7 +82,7 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = chain.from(schema.Post).groupBy(.{p.user_id}). // complete: having, select, orderBy, toList
 
     // 终结方法和它们的结果
-    _ = q. // complete: groupBy, having, offset, withDeleted, first, count, exists, toPage, find
+    _ = q. // complete: groupBy, having, offset, without, forUpdate, first, count, exists, toPage, find
     const found = try chain.from(schema.User).find(db, arena, 1);
     _ = found.?. // complete-exact: id, name, age, company_id, created_at
     const page = try q.select(UserCard, .{ .company = u.company().name, .posts = u.posts().toList(.{ .author = p.user().name }) }).toPage(db, arena, 1, 20);
@@ -100,5 +108,5 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     // 多对多：和一对多一样
     _ = u.roles(). // complete: it, where, orderBy, any, none, count, toList
     _ = u.roles().it. // complete-exact: id, name, users, as
-    _ = chain.from(schema.Article).withDeleted(). // complete: where, select, toList
+    _ = chain.from(schema.Article).without(.soft_delete). // complete: where, select, toList
 }

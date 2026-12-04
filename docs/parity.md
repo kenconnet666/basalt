@@ -20,7 +20,7 @@
 
 | 领域 | ✅ | 📐 | 🔧 | ➖ |
 |---|---|---|---|---|
-| 实体与列 | 5 | 9 | 0 | 1 |
+| 实体与列 | 8 | 6 | 0 | 1 |
 | 关系与导航 | 5 | 5 | 0 | 0 |
 | 条件 | 11 | 7 | 0 | 0 |
 | 查询与结果 | 9 | 7 | 0 | 0 |
@@ -28,15 +28,16 @@
 | 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
 | 连接、集合、子查询 | 1 | 5 | 0 | 0 |
 | 写入 | 8 | 7 | 0 | 0 |
-| 拦截器与全局行为 | 2 | 7 | 0 | 0 |
-| 事务与运行时 | 2 | 7 | 0 | 0 |
+| 拦截器与全局行为 | 6 | 3 | 0 | 0 |
+| 事务与运行时 | 3 | 5 | 0 | 1 |
 | 方言与驱动 | 3 | 3 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（137 项） | 60 | 71 | 0 | 6 |
+| 合计（137 项） | 68 | 62 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
-`select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除。
+`select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
+租户 / 自动填列 / 乐观锁（规则写在实体上，运行期的值来自执行器的上下文）。
 规划器只依赖元数据，编译期和运行期共用（运行期规划是动态查询的基础），SQL 按方言渲染（PostgreSQL、MySQL）。
 PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解码过；原来要等驱动的项（事务、流式读取、建表对比……）都变成了 📐。
 剩下的 📐 都是在同一个框架里加类型、IR 节点或执行器功能。
@@ -50,10 +51,10 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 列名 | 属性名转下划线、`.named()` | 字段名就是列名（Zig 本来 snake_case），`pub const column_names = .{ .body = "content" }` | ✅ | |
 | 可空 | `.nullable()` | `?T` | ✅ | 经可空外键的导航自动变可空 |
 | 主键 / 自增 | `.primaryKey().generated()` | `pub const primary_key = .id;`（复合主键写元组 `.{ .user_id, .role_id }`）、`pub const generated = .{.id};` | ✅ | 默认：有 id 字段就是主键，只有一列的整数主键是自增。insert 传整个实体时不写自增列，`find`、`entity` 用它，建表语句的 PRIMARY KEY / IDENTITY 也按它 |
-| 插入时的默认值 | `$default(() => …)` | `pub const defaults = .{ .created_at = now };`（函数） | 📐 | |
-| 更新时自动写 | `$onUpdate` | `pub const on_update = .{ .updated_at = now };` | 📐 | |
-| 乐观锁 | `version()` | `pub const version = .version;` | 📐 | update 自动带 `AND version = $n`、加一，改到 0 行报错 |
-| 软删除 | `softDelete()` | `pub const soft_delete = "deleted_at";` | ✅ | 读的一侧做了（见第 10 节）；删除改写成 UPDATE、删除人列未做 |
+| 插入时的默认值 | `$default(() => …)` | `pub const on_insert = .{ .created_at = orm.now, .created_by = orm.ctx(.user_id), .token = newToken };` | ✅ | values 里没给就按规则填，传整个实体时总是按规则填。`orm.now` 是库里的时间（Unix 毫秒，整数列；时间类型还没做），函数是 `fn () T` 或 `fn (ctx: anytype) T` |
+| 更新时自动写 | `$onUpdate` | `pub const on_update = .{ .updated_at = orm.now };` | ✅ | set 里没给、`entity(row)` 更新时都按规则写 |
+| 乐观锁 | `version()` | `pub const optimistic_lock = .version;` | ✅ | insert 写 0，update 加一；`entity(row)` 的更新 / 删除带 `AND version = $n`，改到 0 行是 `error.VersionConflict`。声明不叫 `version`：Zig 里字段和声明不能同名 |
+| 软删除 | `softDelete()` | `pub const soft_delete = "deleted_at";`（可空整数列） | ✅ | 读的一侧见第 10 节；delete 改写成把它设成当前时间的 UPDATE。删除人列未做 |
 | 列类型扩展（decimal、日期、uuid、枚举、数组） | `col.decimal()` 和各扩展包 | 字段用 Zig 类型，编解码由类型自己声明（`pub fn fromSql` / `toSql`）；枚举直接用 Zig 的 enum | 📐 | `Value` 要加二进制、时间等变体，跟着 PG 驱动的二进制格式定 |
 | JSON 列 | `col.json<T>()` | 字段类型是结构体 + `pub const json = .{.attrs};`，用 std.json | 📐 | JSON 路径取值见第 4 节 |
 | 值对象 | `embed({ city: … })` | 字段是结构体 + `pub const embedded = .{.address};`，列名 `address_city`；引用上是 `u.address().city` | 📐 | |
@@ -111,7 +112,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | limit / offset | 同名 | 同名 | ✅ | 运行期的可空值，null 就不写 |
 | 看 SQL | `toSQL()` | `render(writer, params)` | ✅ | 没有可选条件时整条 SQL 是编译期常量 |
 | 不可变的构建器 | 是 | 是（每一步返回新类型） | ✅ | `const base = …; base.count(); base.limit(10).toList()` |
-| 不带全局过滤 | `noInterceptor('softDelete')` | `withDeleted()` | ✅ | |
+| 不带全局过滤 | `noInterceptor('softDelete')` | `.without(.soft_delete)`、`.without(.tenant)` | ✅ | |
 | 按主键找 | `find(key)` / `findOrThrow` | `chain.from(User).find(db, arena, id)`，复合主键 `find(db, arena, .{ .user_id = 1, .role_id = 2 })` | ✅ | 返回 `?R`，之前的 where / select 照样生效；主键的类型、复合主键缺字段都是编译错误。`findOrThrow` 不单做：写 `orelse return error.NotFound` |
 | 根查询聚合 | `sum / avg / max / min / countDistinct` | `q.sum(db, arena, u.age)` … | 📐 | 列上的聚合已有，差一个终结方法 |
 | DISTINCT / DISTINCT ON | `distinct()` / `distinctOn` | 同名 | 📐 | |
@@ -187,12 +188,12 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
 | 软删除过滤 | `softDelete` 拦截器 | `pub const soft_delete`：根表 WHERE、JOIN 的 ON、子查询、toList 的第二条查询 | ✅ | 放 ON 里不会把关联不上的主表行滤掉 |
-| 单条查询关掉 | `noInterceptor('softDelete')` | `withDeleted()` | ✅ | |
-| 租户 | `tenant('tenantId', () => id)` | `pub const tenant = "tenant_id";`，值来自执行器的上下文 | 📐 | 和软删除同一条路，参数经「第二条查询的父键」那种扩展参数传进去 |
-| 更新时间等自动补值 | `touch('updatedAt')` | `pub const on_update` | 📐 | |
+| 单条查询关掉 | `noInterceptor('softDelete')` | `.without(.soft_delete)` | ✅ | |
+| 租户 | `tenant('tenantId', () => id)` | `pub const tenant = .tenant_id;`，值来自执行器的上下文 `db.with(.{ .tenant_id = t })` | ✅ | 读、改、删都加（根表、JOIN 的 ON、子查询、第二条查询、多对多的中间表），insert 时从上下文填。执行器没带 `tenant_id` 时编译报错；自己写租户列也是编译错误（`.without(.tenant)` 以后可以） |
+| 更新时间等自动补值 | `touch('updatedAt')` | `pub const on_update`、`on_insert`（见第 2 节） | ✅ | |
 | 自定义过滤 | `filter(ref, entity, { kind })` | 实体声明 `pub fn filter(e: anytype) …` 返回条件 | 📐 | |
-| 按名字开关 | `noInterceptor(name)` / `useInterceptor` | `.without(.tenant)`（枚举字面量，参数类型是已知的枚举，ZLS 能补全） | 📐 | |
-| 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()` 才是物理删除 | 📐 | 更新、删除的 WHERE 也要加过滤（不算作「有条件」） |
+| 按名字开关 | `noInterceptor(name)` / `useInterceptor` | 语句上 `.without(.tenant)`，整个执行器 `db.without(.tenant)`（枚举字面量，ZLS 能补全） | ✅ | 查询、insert、update、delete 都有 |
+| 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()`（就是 `.without(.soft_delete)`）才是物理删除 | ✅ | 更新、删除的 WHERE 也加过滤，不算作「有条件」（只剩过滤条件仍是 `error.UnconditionalWrite`） |
 | 写入后的审计事件 | `afterWrite` | 执行器上的钩子 | 📐 | |
 | 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 📐 | |
 
@@ -202,8 +203,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 |---|---|---|---|---|
 | 事务 | `db.transaction(async tx => …)` | `var tx = try db.begin(); defer tx.end(); …; try tx.commit();` | ✅ | 没有闭包，用 defer；`end` 没提交就回滚（commit 失败也由它回滚）。tx 也是执行器（持有一个连接），查询写法不变。一条语句失败后之后的语句和提交都是 `error.TransactionAborted`；用已结束的事务是 `error.TransactionClosed`；回滚失败的连接由连接池关掉，不会带着半个事务回到池里 |
 | 嵌套事务（保存点） | 自动 | `var sp = try tx.begin(); defer sp.end(); …; try sp.commit();` | ✅ | 里层回滚（包括里层语句失败）不影响外层；里层没结束时用外层是 `error.SavepointOpen` |
-| 提交后的回调 | `tx.afterCommit` | 同名 | 📐 | |
-| 锁一行 | `tx.lock(Entity, key)` | 同名 | 📐 | |
+| 提交后的回调 | `tx.afterCommit` | 不做：`try tx.commit();` 之后直接写 | ➖ | 用户定（dsl.md 第 6 节）：Zig 没有闭包，回调要带上下文指针，不如调用方收集后在提交后做 |
+| 锁一行 | `tx.lock(Entity, key)` | 查询链上的 `.forUpdate()`：`from(User).forUpdate().find(&tx, arena, id)` | ✅ | `FOR UPDATE OF 根表`（PG 不让锁 LEFT JOIN 可空的一侧）；不在事务里编译报错；count / exists 不锁 |
 | 只读事务 / 只读 Db | `db.readonly()` | 类型上没有写方法的执行器 | 📐 | |
 | 读写分离 | `replicas` | 执行器选项 | 📐 | |
 | 取消与超时 | `withSignal` / `withTimeout` | `std.Io` 的取消 + PG 的 cancel 请求 | 📐 | pg.zig 的读写走 `std.Io`，取消能接上 |
@@ -279,11 +280,11 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 22 个（每个里断言若干句；另有 3 个实库执行的，见下） | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
-| 补全 | `src/orm/completion.zig`，`zig build test-completion` | 53 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 34 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
-| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 45 句、MySQL 37 句，各 8 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
-| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 3 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
+| 单元测试 | 各文件末尾，`zig build test` | 25 个（每个里断言若干句；另有 4 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写）、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 补全 | `src/orm/completion.zig`，`zig build test-completion` | 58 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 40 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 57 句、MySQL 49 句，各 10 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -294,6 +295,7 @@ ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话�
 
 PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
-1. 拦截器（租户、写入时自动填列）、乐观锁；事务里的 `afterCommit`、`lock`。方案见 [dsl.md](dsl.md) 第 6 节，等用户定。
-2. 动态查询的公开写法（`q.table(request, …)`）：规划器已经能在运行期跑，剩下的是 API 的取舍（哪些列允许筛选 / 排序、请求的格式），先给方案。
-3. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、主键声明和按主键的读写、租户。
+拦截器（租户、自动填列、按名字关掉）、乐观锁、`forUpdate()` 也做了（[dsl.md](dsl.md) 第 6 节）。
+
+1. 动态查询的公开写法（`q.table(request, …)`）：规划器已经能在运行期跑，剩下的是 API 的取舍（哪些列允许筛选 / 排序、请求的格式），先给方案。
+2. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件。

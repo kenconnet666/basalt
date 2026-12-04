@@ -165,6 +165,55 @@ pub fn Reply(comptime scope: []const u8, comptime path: []const u8, comptime nul
     };
 }
 
+/// 根上的 Folder 引用
+pub const folder: Folder("", "", false) = .{};
+
+/// Folder（t_folder）
+pub fn Folder(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Folder;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.folder.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Folder(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        tenant_id: chain.NumCol(scope, path, "tenant_id", i64, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 一对多 → Note
+        pub fn notes(_: @This()) chain.ManyOf(schema.Folder, schema.Note, scope, path, "notes", Note(chain.innerScope(scope, path, "notes"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 Note 引用
+pub const note: Note("", "", false) = .{};
+
+/// Note（t_note）
+pub fn Note(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Note;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.note.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Note(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        tenant_id: chain.NumCol(scope, path, "tenant_id", i64, nullable) = .{},
+        folder_id: chain.NumCol(scope, path, "folder_id", i64, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        version: chain.NumCol(scope, path, "version", i64, nullable) = .{},
+        token: chain.TextCol(scope, path, "token", []const u8, nullable) = .{},
+        created_by: chain.NumCol(scope, path, "created_by", i64, nullable) = .{},
+        created_at: chain.NumCol(scope, path, "created_at", i64, nullable) = .{},
+        updated_at: chain.NumCol(scope, path, "updated_at", ?i64, nullable) = .{},
+        deleted_at: chain.NumCol(scope, path, "deleted_at", ?i64, nullable) = .{},
+        /// 多对一 → Folder
+        pub fn folder(_: @This()) Folder(scope, orm.joinPath(path, "folder"), nullable) {
+            return .{};
+        }
+    };
+}
+
 /// 根上的 Comment 引用
 pub const comment: Comment("", "", false) = .{};
 

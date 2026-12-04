@@ -5,6 +5,7 @@
 //! - `pub const dialect: sql.Dialect`
 //! - `query(arena, sql, params) ![]const []const Value`：结果行，字符串复制进 arena（驱动的接收缓冲可以复用）
 //! - `exec(arena, sql, params) !u64`：影响的行数
+//! - 可选：`pub const transactional = true`（事务，forUpdate() 要求）；`with(ctx)` / `without(filter)` 返回 `orm.Scoped`（带上下文的执行器）
 //!
 //! 参数在运行期逐个绑定（可选条件会跳过参数，个数编译期不固定），结果按列的类型（oid）解码成 Value。
 
@@ -51,6 +52,16 @@ pub const Db = struct {
         const conn = try db.pool.acquire();
         defer conn.release();
         return db.execOn(conn, arena, text, params);
+    }
+
+    /// 带上下文的执行器：租户条件、`orm.ctx(.f)` 填的列从这里取值（`db.with(.{ .tenant_id = t, .user_id = u })`）
+    pub fn with(db: *Db, ctx: anytype) orm.Scoped(*Db, @TypeOf(ctx), .{}) {
+        return .{ .inner = db, .ctx = ctx };
+    }
+
+    /// 关掉一个过滤条件的执行器（后台任务、管理端不按租户过滤：`db.without(.tenant)`）
+    pub fn without(db: *Db, comptime f: orm.Filter) orm.Scoped(*Db, struct {}, (orm.Filters{}).off(f)) {
+        return .{ .inner = db, .ctx = .{} };
     }
 
     /// 开一个事务：从池里拿一个连接一直用到提交或回滚。
@@ -151,6 +162,16 @@ pub const Tx = struct {
     aborted: bool = false,
 
     pub const dialect = Db.dialect;
+    pub const transactional = true;
+
+    /// 同 Db.with
+    pub fn with(tx: *Tx, ctx: anytype) orm.Scoped(*Tx, @TypeOf(ctx), .{}) {
+        return .{ .inner = tx, .ctx = ctx };
+    }
+
+    pub fn without(tx: *Tx, comptime f: orm.Filter) orm.Scoped(*Tx, struct {}, (orm.Filters{}).off(f)) {
+        return .{ .inner = tx, .ctx = .{} };
+    }
 
     pub fn query(tx: *Tx, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
         try tx.usable();
@@ -395,11 +416,11 @@ test "实库：写入、对象树、多对多、分页、聚合、upsert、更�
     try std.testing.expectEqual(18, (try chain.from(S.User).where(.{u.id.eq(bob)}).first(&db, arena)).?.age.?);
     try std.testing.expectEqual(1, try chain.delete(S.Comment).where(.{refs.comment.body.eq("+1")}).execute(&db, arena));
 
-    // 软删除：默认看不到删掉的行，withDeleted 看得到
+    // 软删除：默认看不到删掉的行，without(.soft_delete) 看得到
     _ = try chain.insert(S.Article).values(.{ .title = "live", .author_id = ann, .deleted_at = null }).returnId(&db, arena);
     _ = try chain.insert(S.Article).values(.{ .title = "gone", .author_id = ann, .deleted_at = @as(i64, 1) }).returnId(&db, arena);
     try std.testing.expectEqual(1, try chain.from(S.Article).count(&db, arena));
-    try std.testing.expectEqual(2, try chain.from(S.Article).withDeleted().count(&db, arena));
+    try std.testing.expectEqual(2, try chain.from(S.Article).without(.soft_delete).count(&db, arena));
 
     // 约束冲突：error.PG，原因在 last_error；连接之后照样能用
     try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).execute(&db, arena));
@@ -544,6 +565,81 @@ test "实库：按主键读写、多行 insert、returnEntity、复合主键" {
     try std.testing.expectEqual(1, try chain.delete(S.UserRole).entity(links[1]).execute(&db, arena));
     try std.testing.expectEqual(null, try chain.from(S.UserRole).find(&db, arena, .{ .user_id = bob, .role_id = admin }));
     try std.testing.expectEqual(1, try chain.from(S.UserRole).count(&db, arena));
+}
+
+test "实库：租户隔离、自动填列、乐观锁、软删除的删除、forUpdate" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+    const n = refs.note;
+    const f = refs.folder;
+    // 两个租户的执行器（同一个连接池）
+    const t1 = db.with(.{ .tenant_id = @as(i64, 1), .user_id = @as(i64, 42) });
+    const t2 = db.with(.{ .tenant_id = @as(i64, 2), .user_id = @as(i64, 7) });
+
+    // insert：租户、创建人、创建时间、token、版本都由规则填
+    const f1 = try chain.insert(S.Folder).values(.{ .name = "inbox" }).returnId(t1, arena);
+    const f2 = try chain.insert(S.Folder).values(.{ .name = "inbox" }).returnId(t2, arena);
+    const note = try chain.insert(S.Note).values(.{ .folder_id = f1, .title = "a" }).returnEntity(t1, arena);
+    try std.testing.expectEqual(1, note.tenant_id);
+    try std.testing.expectEqual(42, note.created_by);
+    try std.testing.expectEqual(0, note.version);
+    try std.testing.expectEqualStrings("tok-42", note.token);
+    try std.testing.expect(note.created_at > 1_700_000_000_000); // Unix 毫秒
+    try std.testing.expectEqual(null, note.updated_at);
+    _ = try chain.insert(S.Note).values(.{ .folder_id = f2, .title = "b" }).returnId(t2, arena);
+    // 租户 2 的一条指向租户 1 的文件夹
+    const cross = try chain.insert(S.Note).values(.{ .folder_id = f1, .title = "cross" }).returnId(t2, arena);
+
+    // 读：根表、导航的 JOIN、子查询都只看自己租户的；执行器关掉租户过滤时看全部
+    try std.testing.expectEqual(1, try chain.from(S.Note).count(t1, arena));
+    try std.testing.expectEqual(2, try chain.from(S.Note).count(t2, arena));
+    try std.testing.expectEqual(3, try chain.from(S.Note).count(db.without(.tenant), arena));
+    const rows = try chain.from(S.Note).where(.{n.id.eq(cross)}).select(struct { folder: ?[]const u8 }, .{ .folder = n.folder().name }).toList(t2, arena);
+    try std.testing.expectEqual(null, rows[0].folder);
+    try std.testing.expectEqual(1, try chain.from(S.Folder).where(.{f.notes().any(.{})}).count(t1, arena));
+    const tree = try chain.from(S.Folder).select(struct { name: []const u8, notes: []const struct { title: []const u8 } }, .{ .notes = f.notes().toList(.{}) }).toList(t1, arena);
+    try std.testing.expectEqual(1, tree.len);
+    try std.testing.expectEqual(1, tree[0].notes.len);
+
+    // 改：别的租户的行改不到
+    try std.testing.expectEqual(0, try chain.update(S.Note).set(.{ .title = "hack" }).where(.{n.id.eq(note.id)}).execute(t2, arena));
+
+    // 乐观锁：按主键整行更新带版本，改完版本加一、updated_at 由规则写；拿旧版本再改是冲突
+    var edited = note;
+    edited.title = "a2";
+    try std.testing.expectEqual(1, try chain.update(S.Note).entity(edited).execute(t1, arena));
+    const after = (try chain.from(S.Note).find(t1, arena, note.id)).?;
+    try std.testing.expectEqual(1, after.version);
+    try std.testing.expectEqualStrings("a2", after.title);
+    try std.testing.expectEqualStrings("tok-42", after.token);
+    try std.testing.expect(after.updated_at != null);
+    try std.testing.expectError(error.VersionConflict, chain.update(S.Note).entity(edited).execute(t1, arena));
+
+    // 软删除：delete 改写成 UPDATE（旧版本同样冲突），之后查不到；without(.soft_delete) 看得到；hardDelete 真删
+    try std.testing.expectError(error.VersionConflict, chain.delete(S.Note).entity(edited).execute(t1, arena));
+    try std.testing.expectEqual(1, try chain.delete(S.Note).entity(after).execute(t1, arena));
+    try std.testing.expectEqual(null, try chain.from(S.Note).find(t1, arena, note.id));
+    const gone = (try chain.from(S.Note).without(.soft_delete).find(t1, arena, note.id)).?;
+    try std.testing.expect(gone.deleted_at != null);
+    try std.testing.expectEqual(2, gone.version);
+    try std.testing.expectEqual(1, try chain.delete(S.Note).hardDelete().where(.{n.id.eq(note.id)}).execute(t1, arena));
+    try std.testing.expectEqual(null, try chain.from(S.Note).without(.soft_delete).find(t1, arena, note.id));
+
+    // forUpdate：带上下文的事务里锁行，别的租户的行找不到
+    {
+        var tx = try t2.begin();
+        defer tx.end();
+        try std.testing.expect(try chain.from(S.Folder).forUpdate().find(&tx, arena, f2) != null);
+        try std.testing.expectEqual(null, try chain.from(S.Folder).forUpdate().find(&tx, arena, f1));
+        _ = try chain.update(S.Folder).set(.{ .name = "locked" }).where(.{f.id.eq(f2)}).execute(&tx, arena);
+        try tx.commit();
+    }
+    try std.testing.expectEqualStrings("locked", (try chain.from(S.Folder).find(t2, arena, f2)).?.name);
 }
 
 test "CommandComplete 的行数" {

@@ -33,36 +33,57 @@ fn writeLog(kind: []const u8, text: []const u8) !void {
 }
 
 /// 假执行器：按顺序给出预先定好的结果，记下执行过的 SQL。执行器的接口见 postgres.zig 开头。
-pub const FakeDb = struct {
-    pub const dialect: sql.Dialect = .postgres;
+pub const FakeDb = Fake(.postgres);
 
-    responses: []const []const []const orm.Value,
-    sqls: [8][]const u8 = undefined,
-    params: [8][]const orm.Value = undefined,
-    count: usize = 0,
+pub fn Fake(comptime d: sql.Dialect) type {
+    return struct {
+        pub const dialect = d;
 
-    pub fn query(db: *FakeDb, arena: std.mem.Allocator, text: []const u8, params: []const orm.Value) ![]const []const orm.Value {
-        logSql(@tagName(dialect), text);
-        db.sqls[db.count] = try arena.dupe(u8, text);
-        db.params[db.count] = try arena.dupe(orm.Value, params);
-        db.count += 1;
-        return db.responses[db.count - 1];
-    }
+        responses: []const []const []const orm.Value = &.{},
+        sqls: [8][]const u8 = undefined,
+        params: [8][]const orm.Value = undefined,
+        count: usize = 0,
 
-    /// 影响的行数：取预先定好的那一组结果的行数
-    pub fn exec(db: *FakeDb, arena: std.mem.Allocator, text: []const u8, params: []const orm.Value) !u64 {
-        return (try db.query(arena, text, params)).len;
-    }
-};
+        const Self = @This();
+
+        pub fn query(db: *Self, arena: std.mem.Allocator, text: []const u8, params: []const orm.Value) ![]const []const orm.Value {
+            logSql(@tagName(dialect), text);
+            db.sqls[db.count] = try arena.dupe(u8, text);
+            db.params[db.count] = try arena.dupe(orm.Value, params);
+            db.count += 1;
+            return db.responses[db.count - 1];
+        }
+
+        /// 影响的行数：取预先定好的那一组结果的行数
+        pub fn exec(db: *Self, arena: std.mem.Allocator, text: []const u8, params: []const orm.Value) !u64 {
+            return (try db.query(arena, text, params)).len;
+        }
+
+        pub fn with(db: *Self, ctx: anytype) orm.Scoped(*Self, @TypeOf(ctx), .{}) {
+            return .{ .inner = db, .ctx = ctx };
+        }
+
+        pub fn without(db: *Self, comptime f: orm.Filter) orm.Scoped(*Self, struct {}, (orm.Filters{}).off(f)) {
+            return .{ .inner = db, .ctx = .{} };
+        }
+    };
+}
 
 /// 断言 PG 的 SQL 和参数；同一条的 MySQL 写法也渲染一遍，记进日志给 test-sql 校验。
 pub fn expectSql(q: anytype, expected: []const u8, expected_params: []const orm.Value) !void {
+    return expectSqlWith(q, struct {}{}, expected, expected_params);
+}
+
+/// 同 expectSql，按带上下文 ctx 的执行器渲染（租户、orm.ctx 的值从 ctx 取）
+pub fn expectSqlWith(q: anytype, ctx: anytype, expected: []const u8, expected_params: []const orm.Value) !void {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const pg = try q.render(.postgres, arena);
+    var pg_db: Fake(.postgres) = .{};
+    var my_db: Fake(.mysql) = .{};
+    const pg = try q.render(pg_db.with(ctx), arena);
     logSql("postgres", pg.sql);
     try std.testing.expectEqualStrings(expected, pg.sql);
     try std.testing.expectEqualDeep(expected_params, pg.params);
-    logSql("mysql", (try q.render(.mysql, arena)).sql);
+    logSql("mysql", (try q.render(my_db.with(ctx), arena)).sql);
 }

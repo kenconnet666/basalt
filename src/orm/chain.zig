@@ -919,7 +919,7 @@ fn checkField(comptime FT: type, comptime VT: type, comptime what: []const u8) v
 
 /// include 的第二条查询：根表是导航的元素（作用域名不变，形状里的引用照样解析），
 /// 条件是「关联列 = ANY(父键数组)」加导航上的 where，排序用导航上的 orderBy。
-fn childPlan(comptime inc: IncludeInfo, comptime filters: bool) Plan {
+fn childPlan(comptime inc: IncludeInfo, comptime filters: orm.Filters) Plan {
     const M = inc.Inc.Nav;
     var lw: orm.Lower = .{};
     const shape = lowerDto(inc.Child, inc.Inc.Shape, M.Element, M.inner, "", "", deeper(inc.src, &.{"shape"}), &.{}, &lw);
@@ -945,39 +945,108 @@ const Plan = struct {
     srcs: []const orm.Src,
     includes: []const IncludeInfo = &.{},
 
-    /// 按方言规划好的模板渲染一条语句
-    fn render(comptime plan: Plan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
-        const vals = values(plan.srcs, args);
-        return sql.render(arena, comptime sql.compile(plan.spec, d), &vals);
+    /// 按方言和执行器的过滤开关规划好的模板
+    fn template(comptime plan: Plan, comptime env: Env) sql.Template {
+        var spec = plan.spec;
+        spec.filters = spec.filters.both(env.filters);
+        spec.params = plan.srcs.len;
+        return sql.compile(spec, env.d);
     }
-};
 
-/// 增删改的编译期产物
-const WritePlan = struct {
-    spec: orm.WriteSpec,
-    srcs: []const orm.Src,
-
-    fn render(comptime plan: WritePlan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
-        const t = comptime sql.compileWrite(plan.spec, d);
-        if (plan.spec.batch) {
-            // 多行 insert：每行按同一组 Src 取值（Src 的路径从 `v` 起，这里的 v 是一行）
-            const rows = try arena.alloc([]const orm.Value, args.v.len);
-            for (rows, args.v) |*r, row| {
-                const vals = values(plan.srcs, .{ .v = row });
-                r.* = try arena.dupe(orm.Value, &vals);
-            }
-            return sql.renderRows(arena, t, rows);
-        }
-        const vals = values(plan.srcs, args);
+    fn render(comptime plan: Plan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !sql.Statement {
+        const t = comptime plan.template(env);
+        const vals = values(plan.srcs, args) ++ ctxValues(t.ctx, void, ctx);
         return sql.render(arena, t, &vals);
     }
 };
 
-/// 执行器的方言：类型上的 `pub const dialect`（编译期选定，模板按它规划）
-fn dialectOf(comptime Db: type) sql.Dialect {
-    const T = if (@typeInfo(Db) == .pointer) @typeInfo(Db).pointer.child else Db;
+/// 增删改的编译期产物。entity：实体类型（on_insert / on_update 里的函数在它上）；
+/// versioned：带了乐观锁的版本条件，改到 0 行是 error.VersionConflict
+const WritePlan = struct {
+    spec: orm.WriteSpec,
+    srcs: []const orm.Src,
+    entity: type,
+    versioned: bool = false,
+
+    fn template(comptime plan: WritePlan, comptime env: Env) sql.Template {
+        var spec = plan.spec;
+        spec.filters = spec.filters.both(env.filters);
+        spec.params = plan.srcs.len;
+        return sql.compileWrite(spec, env.d);
+    }
+
+    fn render(comptime plan: WritePlan, comptime env: Env, args: anytype, ctx: anytype, arena: std.mem.Allocator) !sql.Statement {
+        const t = comptime plan.template(env);
+        const extra = ctxValues(t.ctx, plan.entity, ctx);
+        if (plan.spec.batch) {
+            // 多行 insert：每行按同一组 Src 取值（Src 的路径从 `v` 起，这里的 v 是一行），上下文的值每行一样
+            const rows = try arena.alloc([]const orm.Value, args.v.len);
+            for (rows, args.v) |*r, row| {
+                const vals = values(plan.srcs, .{ .v = row }) ++ extra;
+                r.* = try arena.dupe(orm.Value, &vals);
+            }
+            return sql.renderRows(arena, t, rows);
+        }
+        const vals = values(plan.srcs, args) ++ extra;
+        return sql.render(arena, t, &vals);
+    }
+};
+
+/// 按什么渲染：方言，和执行器关掉的过滤条件
+const Env = struct { d: sql.Dialect, filters: orm.Filters = .{} };
+
+/// 语句的 render(target, arena)：target 是方言（`.postgres`），或执行器（按它的方言、过滤开关和上下文，就是在它上执行的那句）
+fn renderTo(comptime plan: anytype, target: anytype, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+    const T = @TypeOf(target);
+    if (T == @EnumLiteral() or T == sql.Dialect) return plan.render(.{ .d = target }, args, struct {}{}, arena);
+    return plan.render(comptime envOf(T), args, ctxOf(target), arena);
+}
+
+fn Base(comptime Db: type) type {
+    return if (@typeInfo(Db) == .pointer) @typeInfo(Db).pointer.child else Db;
+}
+
+/// 执行器的方言（类型上的 `pub const dialect`，编译期选定，模板按它规划）和关掉的过滤条件（`db.without(…)`）
+fn envOf(comptime Db: type) Env {
+    const T = Base(Db);
     if (!@hasDecl(T, "dialect")) @compileError(@typeName(T) ++ " needs `pub const dialect: sql.Dialect` (.postgres / .mysql)");
-    return T.dialect;
+    return .{ .d = T.dialect, .filters = if (@hasDecl(T, "filters") and @TypeOf(T.filters) == orm.Filters) T.filters else .{} };
+}
+
+fn dialectOf(comptime Db: type) sql.Dialect {
+    return envOf(Db).d;
+}
+
+fn CtxOf(comptime Db: type) type {
+    return if (@hasField(Base(Db), "ctx")) @FieldType(Base(Db), "ctx") else struct {};
+}
+
+/// 执行器的上下文（`db.with(…)` 给的），没有就是空的
+fn ctxOf(db: anytype) CtxOf(@TypeOf(db)) {
+    return if (comptime @hasField(Base(@TypeOf(db)), "ctx")) db.ctx else .{};
+}
+
+fn isTransaction(comptime Db: type) bool {
+    const T = Base(Db);
+    return @hasDecl(T, "transactional") and T.transactional;
+}
+
+/// 规划器加的参数的值（Template.ctx）：上下文的字段，或调用实体上的函数（`@on_insert.字段`）
+fn ctxValues(comptime names: []const []const u8, comptime E: type, ctx: anytype) [names.len]orm.Value {
+    var out: [names.len]orm.Value = undefined;
+    inline for (names, 0..) |name, i| out[i] = if (comptime name[0] == '@') ruleValue(E, name, ctx) else ctxField(ctx, name);
+    return out;
+}
+
+fn ctxField(ctx: anytype, comptime name: []const u8) orm.Value {
+    if (!@hasField(@TypeOf(ctx), name)) @compileError("the executor has no context field '" ++ name ++ "' (a tenant column or orm.ctx needs it); pass it with db.with(.{ ." ++ name ++ " = … })");
+    return orm.toValue(@field(ctx, name));
+}
+
+fn ruleValue(comptime E: type, comptime name: []const u8, ctx: anytype) orm.Value {
+    const dot = comptime std.mem.findScalar(u8, name, '.').?;
+    const f = @field(@field(E, name[1..dot]), name[dot + 1 ..]);
+    return orm.toValue(if (@typeInfo(@TypeOf(f)).@"fn".param_types.len == 0) f() else f(ctx));
 }
 
 /// 按 Src 从调用方的值里取出参数（可选条件的 Src 取「在不在」：不在是 null）
@@ -1024,7 +1093,10 @@ fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
 
 // ───────── 查询 ─────────
 
-pub fn from(comptime E: type) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, true) {
+/// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）
+const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false };
+
+pub fn from(comptime E: type) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{}) {
     return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{} };
 }
 
@@ -1043,7 +1115,7 @@ pub fn Page(comptime T: type) type {
 /// 查询构建器：每一步返回新的类型，条件、排序、映射、分组的结构在类型里，值（参数）在字段里。
 /// 不可变：`const base = from(User).where(…)` 以后可以分别接不同的 select / limit。
 /// R 是结果行：没写 select 时是实体本身，写了是 select 给的类型。它直接是类型参数（不是编译期算出来的），
-/// ZLS 顺着 `toList` 的返回类型就能补全结果的字段。J：显式 join。filters：实体的全局过滤（软删除）生不生效。
+/// ZLS 顺着 `toList` 的返回类型就能补全结果的字段。J：显式 join。opts：关掉的过滤条件、FOR UPDATE。
 /// limit / offset 是运行期的可空值：null 就不写（toPage 用它们分页）。
 pub fn Query(
     comptime E: type,
@@ -1054,7 +1126,7 @@ pub fn Query(
     comptime G: type,
     comptime H: type,
     comptime J: type,
-    comptime filters: bool,
+    comptime opts: QueryOpts,
 ) type {
     return struct {
         w: W,
@@ -1070,7 +1142,7 @@ pub fn Query(
         pub const Row = R;
         const plan: Plan = blk: {
             var lw: orm.Lower = .{};
-            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = filters };
+            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters, .lock = opts.lock };
             spec.joins = lowerJoins(J, &.{"j"}, &lw);
             spec.where = lowerAll(W, &.{"w"}, &lw);
             spec.order_by = lowerOrder(O, &.{"o"}, &lw);
@@ -1096,7 +1168,7 @@ pub fn Query(
             var lw: orm.Lower = .{};
             const joins = lowerJoins(J, &.{"j"}, &lw);
             const conds = lowerAll(W, &.{"w"}, &lw);
-            return .{ .spec = .{ .table = orm.tableOf(E), .filters = filters, .joins = joins, .columns = &.{.{ .e = .{ .lit = sel }, .as = "v" }}, .where = conds, .limit = lim }, .srcs = lw.srcs };
+            return .{ .spec = .{ .table = orm.tableOf(E), .filters = opts.filters, .joins = joins, .columns = &.{.{ .e = .{ .lit = sel }, .as = "v" }}, .where = conds, .limit = lim }, .srcs = lw.srcs };
         }
 
         /// 拷一份、换掉给出的字段，变成类型 Q
@@ -1109,38 +1181,38 @@ pub fn Query(
         }
 
         /// 显式 join：`const p = refs.post.as("p");` 再 `.innerJoin(p, .{p.user_id.eq(u.id)})`，之后 p 的列和导航到处能用
-        pub fn innerJoin(self: Self, r: anytype, on: anytype) Query(E, R, W, O, M, G, H, struct { J, Join(.inner, @TypeOf(r), @TypeOf(on)) }, filters) {
+        pub fn innerJoin(self: Self, r: anytype, on: anytype) Query(E, R, W, O, M, G, H, struct { J, Join(.inner, @TypeOf(r), @TypeOf(on)) }, opts) {
             const X = Join(.inner, @TypeOf(r), @TypeOf(on));
-            return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, filters), .{ .j = .{ self.j, X{ .r = r, .on = on } } });
+            return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, opts), .{ .j = .{ self.j, X{ .r = r, .on = on } } });
         }
 
         /// LEFT JOIN：select 里用到这张表的列的字段要声明成可空（编译期检查）
-        pub fn leftJoin(self: Self, r: anytype, on: anytype) Query(E, R, W, O, M, G, H, struct { J, Join(.left, @TypeOf(r), @TypeOf(on)) }, filters) {
+        pub fn leftJoin(self: Self, r: anytype, on: anytype) Query(E, R, W, O, M, G, H, struct { J, Join(.left, @TypeOf(r), @TypeOf(on)) }, opts) {
             const X = Join(.left, @TypeOf(r), @TypeOf(on));
-            return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, filters), .{ .j = .{ self.j, X{ .r = r, .on = on } } });
+            return self.rebuild(Query(E, R, W, O, M, G, H, struct { J, X }, opts), .{ .j = .{ self.j, X{ .r = r, .on = on } } });
         }
 
         /// 条件（AND）；多次调用叠加。元素是 `?条件` 时，值为 null 就不加这一条
-        pub fn where(self: Self, conds: anytype) Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, filters) {
-            return self.rebuild(Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, filters), .{ .w = .{ self.w, conds } });
+        pub fn where(self: Self, conds: anytype) Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, opts) {
+            return self.rebuild(Query(E, R, struct { W, @TypeOf(conds) }, O, M, G, H, J, opts), .{ .w = .{ self.w, conds } });
         }
 
-        pub fn orderBy(self: Self, items: anytype) Query(E, R, W, @TypeOf(items), M, G, H, J, filters) {
-            return self.rebuild(Query(E, R, W, @TypeOf(items), M, G, H, J, filters), .{ .o = items });
+        pub fn orderBy(self: Self, items: anytype) Query(E, R, W, @TypeOf(items), M, G, H, J, opts) {
+            return self.rebuild(Query(E, R, W, @TypeOf(items), M, G, H, J, opts), .{ .o = items });
         }
 
         /// 结果行是 T：映射里写不同名、表达式、导航、聚合、toList 的字段，同名的列和嵌套对象可以不写
-        pub fn select(self: Self, comptime T: type, mapping: anytype) Query(E, T, W, O, @TypeOf(mapping), G, H, J, filters) {
-            return self.rebuild(Query(E, T, W, O, @TypeOf(mapping), G, H, J, filters), .{ .m = mapping });
+        pub fn select(self: Self, comptime T: type, mapping: anytype) Query(E, T, W, O, @TypeOf(mapping), G, H, J, opts) {
+            return self.rebuild(Query(E, T, W, O, @TypeOf(mapping), G, H, J, opts), .{ .m = mapping });
         }
 
         /// 分组：select 里的列要么在这里，要么在聚合里（编译期检查）
-        pub fn groupBy(self: Self, keys: anytype) Query(E, R, W, O, M, @TypeOf(keys), H, J, filters) {
-            return self.rebuild(Query(E, R, W, O, M, @TypeOf(keys), H, J, filters), .{ .g = keys });
+        pub fn groupBy(self: Self, keys: anytype) Query(E, R, W, O, M, @TypeOf(keys), H, J, opts) {
+            return self.rebuild(Query(E, R, W, O, M, @TypeOf(keys), H, J, opts), .{ .g = keys });
         }
 
-        pub fn having(self: Self, conds: anytype) Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, J, filters) {
-            return self.rebuild(Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, J, filters), .{ .h = .{ self.h, conds } });
+        pub fn having(self: Self, conds: anytype) Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, J, opts) {
+            return self.rebuild(Query(E, R, W, O, M, G, struct { H, @TypeOf(conds) }, J, opts), .{ .h = .{ self.h, conds } });
         }
 
         pub fn limit(self: Self, n: u32) Self {
@@ -1151,19 +1223,26 @@ pub fn Query(
             return self.rebuild(Self, .{ .off = n });
         }
 
-        /// 不加实体声明的全局过滤（软删除的行也查出来）；根表、JOIN、子查询、toList 的第二条查询都不加
-        pub fn withDeleted(self: Self) Query(E, R, W, O, M, G, H, J, false) {
-            return self.rebuild(Query(E, R, W, O, M, G, H, J, false), .{});
+        /// 关掉实体声明的一个过滤条件：`.without(.soft_delete)` 软删除的行也查出来，`.without(.tenant)` 不按租户过滤。
+        /// 根表、JOIN、子查询、toList 的第二条查询都不加
+        pub fn without(self: Self, comptime f: orm.Filter) Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters.off(f), .lock = opts.lock }) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters.off(f), .lock = opts.lock }), .{});
         }
 
-        /// 只渲染主查询（测试、日志用）
-        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
-            return plan.render(d, self, arena);
+        /// SELECT … FOR UPDATE OF 根表：锁住查到的行直到事务结束。只能在事务里执行（toList / first / find），count / exists 不锁
+        pub fn forUpdate(self: Self) Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters, .lock = true }) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters, .lock = true }), .{});
+        }
+
+        /// 只渲染主查询（测试、日志用）。target 是方言（`.postgres`），或执行器（带上它的上下文和过滤开关）
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+            return renderTo(plan, target, self, arena);
         }
 
         /// 执行：主查询一条，每个 toList 再一条（按父键批量取，不是每行一条）。结果和字符串都在 arena 里。
         pub fn toList(self: Self, db: anytype, arena: std.mem.Allocator) ![]R {
-            return (try load(R, plan, filters, self, self, db, arena)).items;
+            if (opts.lock and !comptime isTransaction(@TypeOf(db))) @compileError("forUpdate() locks rows until the transaction ends; run it on a transaction (db.begin())");
+            return (try load(R, plan, opts.filters, self, self, db, arena)).items;
         }
 
         /// 第一行（LIMIT 1），没有就是 null
@@ -1198,24 +1277,26 @@ pub fn Query(
     };
 }
 
-/// 按执行器的方言渲染并执行，取回结果行（字符串在 arena 里）
+/// 按执行器渲染并执行，取回结果行（字符串在 arena 里）
 fn runRows(comptime plan: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
-    const st = try plan.render(comptime dialectOf(@TypeOf(db)), args, arena);
+    const st = try renderTo(plan, db, args, arena);
     return db.query(arena, st.sql, st.params);
 }
 
-/// 按执行器的方言渲染并执行，取回影响的行数
-fn runExec(comptime plan: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !u64 {
-    const st = try plan.render(comptime dialectOf(@TypeOf(db)), args, arena);
-    return db.exec(arena, st.sql, st.params);
+/// 按执行器渲染并执行，取回影响的行数；带版本条件的写入改到 0 行是 error.VersionConflict
+fn runExec(comptime plan: WritePlan, args: anytype, db: anytype, arena: std.mem.Allocator) !u64 {
+    const st = try renderTo(plan, db, args, arena);
+    const n = try db.exec(arena, st.sql, st.params);
+    if (plan.versioned and n == 0) return error.VersionConflict;
+    return n;
 }
 
 fn Loaded(comptime Row: type) type {
     return struct { items: []Row, rows: []const []const orm.Value };
 }
 
-fn load(comptime Row: type, comptime plan: Plan, comptime filters: bool, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
-    const columns = comptime sql.compile(plan.spec, dialectOf(@TypeOf(db))).columns;
+fn load(comptime Row: type, comptime plan: Plan, comptime filters: orm.Filters, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
+    const columns = comptime plan.template(envOf(@TypeOf(db))).columns;
     const rows = try runRows(plan, args, db, arena);
     const items = try arena.alloc(Row, rows.len);
     for (rows, items) |row, *item| item.* = try decode(Row, columns, "", plan.includes, row);
@@ -1226,7 +1307,7 @@ fn load(comptime Row: type, comptime plan: Plan, comptime filters: bool, root: a
         const child = comptime childPlan(inc, filters);
         const Child = inc.Child;
         const loaded = try load(Child, child, filters, root, withKeys(root, keys.items), db, arena);
-        const parent_at = comptime indexOf(sql.compile(child.spec, dialectOf(@TypeOf(db))).columns, "__parent");
+        const parent_at = comptime indexOf(child.template(envOf(@TypeOf(db))).columns, "__parent");
         for (rows, items) |row, *item| {
             var list: std.ArrayList(Child) = .empty;
             for (loaded.rows, loaded.items) |cr, c| if (std.meta.eql(cr[parent_at], row[key_at])) try list.append(arena, c);
@@ -1307,8 +1388,10 @@ fn ByKey(comptime E: type, comptime K: type) type {
     };
 }
 
-/// 按主键写一行：`update(E).entity(row)` 改主键以外的列（库生成的列不改），`delete(E).entity(row)` 删这一行。
-pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }) type {
+/// 按主键写一行：`update(E).entity(row)` 改主键以外的列，`delete(E).entity(row)` 删这一行。
+/// 更新不改库生成的列、租户列、on_insert 的列、软删除列；on_update 的列和版本列由规则写。
+/// 有乐观锁时条件带上 `版本 = row 里的版本`，改 / 删到 0 行是 error.VersionConflict。
+pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }, comptime F: orm.Filters) type {
     return struct {
         row: E,
         const Self = @This();
@@ -1318,21 +1401,28 @@ pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }) typ
             var set: []const orm.WriteSpec.Assign = &.{};
             if (kind == .update) {
                 for (@typeInfo(E).@"struct".field_names) |f| {
-                    if (orm.isKey(E, f) or orm.isGenerated(E, f)) continue;
+                    if (orm.isKey(E, f) or orm.isGenerated(E, f) or insertFilled(E, f) or updateFilled(E, f) or isSoftDelete(E, f)) continue;
                     set = set ++ &[_]orm.WriteSpec.Assign{.{ .field = f, .e = lw.param(&.{ "row", f }) }};
                 }
-                if (set.len == 0) @compileError("update(" ++ @typeName(E) ++ ").entity: every column is part of the primary key, nothing to update");
+                if (set.len == 0) @compileError("update(" ++ @typeName(E) ++ ").entity: no column to update (all are primary key, generated or filled by rules)");
             }
             var where: []const orm.Expr = &.{};
             for (keyOf(E)) |f| where = where ++ &[_]orm.Expr{orm.cmp(.eq, orm.col("", "", f), lw.param(&.{ "row", f }))};
-            break :blk .{ .spec = .{ .kind = if (kind == .update) .update else .delete, .table = orm.tableOf(E), .set = set, .where = where }, .srcs = lw.srcs };
+            const version = orm.tableOf(E).version;
+            if (version) |v| where = where ++ &[_]orm.Expr{orm.cmp(.eq, orm.col("", "", v.name), lw.param(&.{ "row", v.name }))};
+            break :blk .{
+                .spec = .{ .kind = if (kind == .update) .update else .delete, .table = orm.tableOf(E), .set = set, .where = where, .filters = F },
+                .srcs = lw.srcs,
+                .entity = E,
+                .versioned = version != null,
+            };
         };
 
-        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
-            return plan.render(d, self, arena);
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+            return renderTo(plan, target, self, arena);
         }
 
-        /// 返回改到 / 删掉的行数（0 是这个主键的行已经不在了）
+        /// 返回改到 / 删掉的行数（0 是这个主键的行已经不在了；有乐观锁时是 error.VersionConflict）
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
             return runExec(plan, self, db, arena);
         }
@@ -1340,25 +1430,45 @@ pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }) typ
 }
 
 /// `update(E).entities(rows)`：逐行按主键更新。每行一条语句，要么全成要么全不成时放在事务里（db.begin()）
-pub fn EntitiesUpdate(comptime E: type) type {
+pub fn EntitiesUpdate(comptime E: type, comptime F: orm.Filters) type {
     return struct {
         rows: []const E,
 
-        /// 返回改到的总行数
+        /// 返回改到的总行数；有乐观锁时某一行改到 0 行就停在那里，返回 error.VersionConflict
         pub fn execute(self: @This(), db: anytype, arena: std.mem.Allocator) !u64 {
             var total: u64 = 0;
-            for (self.rows) |row| total += try (EntityWrite(E, .update){ .row = row }).execute(db, arena);
+            for (self.rows) |row| total += try (EntityWrite(E, .update, F){ .row = row }).execute(db, arena);
             return total;
         }
     };
+}
+
+/// insert 时由规则填的列：租户、版本、on_insert
+fn insertFilled(comptime E: type, comptime f: []const u8) bool {
+    const t = orm.tableOf(E);
+    if (t.tenant) |x| if (std.mem.eql(u8, x.name, f)) return true;
+    if (t.version) |x| if (std.mem.eql(u8, x.name, f)) return true;
+    for (t.on_insert) |x| if (std.mem.eql(u8, x.field, f)) return true;
+    return false;
+}
+
+/// 软删除列只由 delete 写（按主键整行更新不碰它，免得把删掉的行改回来）
+fn isSoftDelete(comptime E: type, comptime f: []const u8) bool {
+    return @hasDecl(E, "soft_delete") and std.mem.eql(u8, E.soft_delete, f);
+}
+
+/// update 时由规则填的列：on_update
+fn updateFilled(comptime E: type, comptime f: []const u8) bool {
+    for (orm.tableOf(E).on_update) |x| if (std.mem.eql(u8, x.field, f)) return true;
+    return false;
 }
 
 /// set / values 的一项：普通值是参数，操作数（`u.age.plus(1)`）是表达式。列名、类型写错都是编译错误。
 fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.WriteSpec.Assign {
     var out: []const orm.WriteSpec.Assign = &.{};
     for (@typeInfo(V).@"struct".field_names) |f| {
-        // 传整个实体时不写库生成的列（自增主键）
-        if (V == E and orm.isGenerated(E, f)) continue;
+        // 传整个实体时不写库生成的列（自增主键）和规则填的列（租户、版本、on_insert）
+        if (V == E and (orm.isGenerated(E, f) or insertFilled(E, f))) continue;
         _ = orm.columnName(E, f);
         const F = @FieldType(V, f);
         const s = deeper(src, &.{f});
@@ -1374,12 +1484,13 @@ fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8,
     return out;
 }
 
-pub fn insert(comptime E: type) Insert(E, struct {}, void) {
+pub fn insert(comptime E: type) Insert(E, struct {}, void, .{}) {
     return .{ .v = .{}, .c = {} };
 }
 
-/// V：values 给的值——一行（结构体，可以是整个实体）或多行（切片）；C：ON CONFLICT 子句（void 是没有）
-pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
+/// V：values 给的值——一行（结构体，可以是整个实体）或多行（切片）；C：ON CONFLICT 子句（void 是没有）；F：关掉的过滤条件。
+/// 规则填的列（租户、版本、on_insert）values 里没给就按规则填；传整个实体时总是按规则填。
+pub fn Insert(comptime E: type, comptime V: type, comptime C: type, comptime F: orm.Filters) type {
     return struct {
         v: V,
         c: C,
@@ -1389,13 +1500,18 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
         const batch = Row != V;
 
         /// 一行：`.{ .name = … }` 或整个实体（不写自增列）；多行：切片，写成一条 `VALUES (…), (…)`
-        pub fn values(self: Self, v: anytype) Insert(E, @TypeOf(v), C) {
+        pub fn values(self: Self, v: anytype) Insert(E, @TypeOf(v), C, F) {
             return .{ .v = v, .c = self.c };
         }
 
         /// upsert：这几列（主键或唯一约束）冲突时，接 ignore() 什么都不做，或 merge(…) 用这次的值覆盖那几列
-        pub fn onConflict(self: Self, keys: anytype) OnConflict(E, V, @TypeOf(keys)) {
+        pub fn onConflict(self: Self, keys: anytype) OnConflict(E, V, @TypeOf(keys), F) {
             return .{ .v = self.v, .keys = keys };
+        }
+
+        /// 关掉一个过滤条件：`.without(.tenant)` 租户列不从上下文填，values 里可以自己写
+        pub fn without(self: Self, comptime f: orm.Filter) Insert(E, V, C, F.off(f)) {
+            return .{ .v = self.v, .c = self.c };
         }
 
         /// 有 id 列时带 RETURNING id（returnId / returnIds 和 render 用）；execute 用不带的；returnEntity 返回整行
@@ -1414,11 +1530,12 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
                 .conflict = if (C == void) null else C.spec(E, Row),
                 .returning = returning,
                 .batch = batch,
-            }, .srcs = lw.srcs };
+                .filters = F,
+            }, .srcs = lw.srcs, .entity = E };
         }
 
-        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
-            return plan.render(d, self, arena);
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+            return renderTo(plan, target, self, arena);
         }
 
         /// 插入，返回插入的行数（upsert 的 ignore 撞上冲突时是 0；多行但切片是空的时不发语句，是 0）
@@ -1453,7 +1570,7 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
             if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("returnEntity is only supported on PostgreSQL");
             const rows = try runRows(whole, self, db, arena);
             if (rows.len == 0) return error.NotInserted;
-            return decode(E, comptime sql.compileWrite(whole.spec, .postgres).columns, "", &.{}, rows[0]);
+            return decode(E, comptime whole.template(envOf(@TypeOf(db))).columns, "", &.{}, rows[0]);
         }
     };
 }
@@ -1475,19 +1592,19 @@ fn requireReturning(comptime E: type, comptime Db: type, comptime what: []const 
     if (comptime dialectOf(Db) != .postgres) @compileError(what ++ " is only supported on PostgreSQL (MySQL needs the driver's last insert id)");
 }
 
-pub fn OnConflict(comptime E: type, comptime V: type, comptime K: type) type {
+pub fn OnConflict(comptime E: type, comptime V: type, comptime K: type, comptime F: orm.Filters) type {
     return struct {
         v: V,
         keys: K,
         const Self = @This();
 
         /// ON CONFLICT (…) DO NOTHING
-        pub fn ignore(self: Self) Insert(E, V, Upsert(K, void)) {
+        pub fn ignore(self: Self) Insert(E, V, Upsert(K, void), F) {
             return .{ .v = self.v, .c = .{} };
         }
 
         /// ON CONFLICT (…) DO UPDATE SET 列 = EXCLUDED.列：这几列用这次要插入的值覆盖
-        pub fn merge(self: Self, cols: anytype) Insert(E, V, Upsert(K, @TypeOf(cols))) {
+        pub fn merge(self: Self, cols: anytype) Insert(E, V, Upsert(K, @TypeOf(cols)), F) {
             return .{ .v = self.v, .c = .{} };
         }
     };
@@ -1524,31 +1641,37 @@ fn rootFields(comptime E: type, comptime T: type, comptime what: []const u8) []c
     return out;
 }
 
-pub fn update(comptime E: type) Update(E, struct {}, Empty) {
+pub fn update(comptime E: type) Update(E, struct {}, Empty, .{}) {
     return .{ .v = .{}, .w = .{} };
 }
 
-pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
+/// on_update 的列 set 里没给就按规则填，版本列加一；条件之外还有实体声明的过滤条件（不算作条件）
+pub fn Update(comptime E: type, comptime V: type, comptime W: type, comptime F: orm.Filters) type {
     return struct {
         v: V,
         w: W,
         const Self = @This();
 
-        pub fn set(self: Self, v: anytype) Update(E, @TypeOf(v), W) {
+        pub fn set(self: Self, v: anytype) Update(E, @TypeOf(v), W, F) {
             return .{ .v = v, .w = self.w };
         }
 
-        pub fn where(self: Self, conds: anytype) Update(E, V, struct { W, @TypeOf(conds) }) {
+        pub fn where(self: Self, conds: anytype) Update(E, V, struct { W, @TypeOf(conds) }, F) {
             return .{ .v = self.v, .w = .{ self.w, conds } };
         }
 
-        /// 按主键整行更新：改主键以外的列（库生成的列不改）
-        pub fn entity(_: Self, row: E) EntityWrite(E, .update) {
+        /// 关掉一个过滤条件（`.without(.tenant)`、`.without(.soft_delete)`）
+        pub fn without(self: Self, comptime f: orm.Filter) Update(E, V, W, F.off(f)) {
+            return .{ .v = self.v, .w = self.w };
+        }
+
+        /// 按主键整行更新：改主键以外的列（库生成的列、租户列、on_insert 的列不改）；有乐观锁时带版本条件
+        pub fn entity(_: Self, row: E) EntityWrite(E, .update, F) {
             return .{ .row = row };
         }
 
         /// 按主键逐行更新
-        pub fn entities(_: Self, rows: []const E) EntitiesUpdate(E) {
+        pub fn entities(_: Self, rows: []const E) EntitiesUpdate(E, F) {
             return .{ .rows = rows };
         }
 
@@ -1556,11 +1679,11 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
             var lw: orm.Lower = .{};
             const set_ = assigns(E, V, &.{"v"}, &lw);
             const conds = lowerAll(W, &.{"w"}, &lw);
-            break :blk .{ .spec = .{ .kind = .update, .table = orm.tableOf(E), .set = set_, .where = conds }, .srcs = lw.srcs };
+            break :blk .{ .spec = .{ .kind = .update, .table = orm.tableOf(E), .set = set_, .where = conds, .filters = F }, .srcs = lw.srcs, .entity = E };
         };
 
-        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
-            return plan.render(d, self, arena);
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+            return renderTo(plan, target, self, arena);
         }
 
         /// 更新，返回改到的行数；条件全被跳过时是 error.UnconditionalWrite，不发语句
@@ -1570,32 +1693,43 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
     };
 }
 
-pub fn delete(comptime E: type) Delete(E, Empty) {
+pub fn delete(comptime E: type) Delete(E, Empty, .{}) {
     return .{ .w = .{} };
 }
 
-pub fn Delete(comptime E: type, comptime W: type) type {
+/// 有软删除列的实体：改写成把它设成当前时间的 UPDATE（已经删掉的行不再改），hardDelete() 才是物理删除
+pub fn Delete(comptime E: type, comptime W: type, comptime F: orm.Filters) type {
     return struct {
         w: W,
         const Self = @This();
 
-        pub fn where(self: Self, conds: anytype) Delete(E, struct { W, @TypeOf(conds) }) {
+        pub fn where(self: Self, conds: anytype) Delete(E, struct { W, @TypeOf(conds) }, F) {
             return .{ .w = .{ self.w, conds } };
         }
 
-        /// 按主键删这一行
-        pub fn entity(_: Self, row: E) EntityWrite(E, .delete) {
+        /// 物理删除（就是 `.without(.soft_delete)`）：不改写成 UPDATE，已经软删除的行也删
+        pub fn hardDelete(self: Self) Delete(E, W, F.off(.soft_delete)) {
+            return .{ .w = self.w };
+        }
+
+        /// 关掉一个过滤条件（`.without(.tenant)`）
+        pub fn without(self: Self, comptime f: orm.Filter) Delete(E, W, F.off(f)) {
+            return .{ .w = self.w };
+        }
+
+        /// 按主键删这一行；有乐观锁时带版本条件
+        pub fn entity(_: Self, row: E) EntityWrite(E, .delete, F) {
             return .{ .row = row };
         }
 
         const plan: WritePlan = blk: {
             var lw: orm.Lower = .{};
             const conds = lowerAll(W, &.{"w"}, &lw);
-            break :blk .{ .spec = .{ .kind = .delete, .table = orm.tableOf(E), .where = conds }, .srcs = lw.srcs };
+            break :blk .{ .spec = .{ .kind = .delete, .table = orm.tableOf(E), .where = conds, .filters = F }, .srcs = lw.srcs, .entity = E };
         };
 
-        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
-            return plan.render(d, self, arena);
+        pub fn render(self: Self, target: anytype, arena: std.mem.Allocator) !sql.Statement {
+            return renderTo(plan, target, self, arena);
         }
 
         /// 删除，返回删掉的行数；条件全被跳过时是 error.UnconditionalWrite，不发语句
@@ -1801,7 +1935,7 @@ test "链式：结果里的嵌套对象按多对一取，外键可空时对象�
         "SELECT t0.id AS id, t0.company_id AS __n_company, t1.city AS company__label FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
 }
 
-test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toList 的第二条查询，withDeleted 全都关掉" {
+test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toList 的第二条查询，without(.soft_delete) 全都关掉" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1812,7 +1946,7 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     try expectSql(q, "SELECT t0.id, t0.title, t0.author_id, t0.deleted_at FROM t_article t0" ++
         " WHERE EXISTS (SELECT 1 FROM t_reply t1 WHERE t1.article_id = t0.id AND t1.deleted_at IS NULL AND t1.body = $1)" ++
         " AND t0.deleted_at IS NULL", &.{.{ .text = "x" }});
-    try expectSql(q.withDeleted(), "SELECT t0.id, t0.title, t0.author_id, t0.deleted_at FROM t_article t0" ++
+    try expectSql(q.without(.soft_delete), "SELECT t0.id, t0.title, t0.author_id, t0.deleted_at FROM t_article t0" ++
         " WHERE EXISTS (SELECT 1 FROM t_reply t1 WHERE t1.article_id = t0.id AND t1.body = $1)", &.{.{ .text = "x" }});
     // JOIN：条件在 ON 里，关联不上的主表行不会被 WHERE 滤掉
     try expectSql(from(schema.Reply).where(.{refs.reply.article().title.eq("t")}), "SELECT t0.id, t0.article_id, t0.body, t0.deleted_at FROM t_reply t0" ++
@@ -1951,4 +2085,79 @@ test "链式：写入（insert / update 带算术 / delete），条件全被跳�
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     try std.testing.expectError(error.UnconditionalWrite, update(User).set(.{ .name = "x" }).where(.{if (id) |v| u.id.eq(v) else null}).render(.postgres, arena_state.allocator()));
+}
+
+/// 执行器的上下文：当前租户 7、当前用户 42
+const test_ctx = .{ .tenant_id = @as(i64, 7), .user_id = @as(i64, 42) };
+const note_cols = "SELECT t0.id, t0.tenant_id, t0.folder_id, t0.title, t0.version, t0.token, t0.created_by, t0.created_at, t0.updated_at, t0.deleted_at FROM t_note t0";
+const now_ms = "CAST(EXTRACT(EPOCH FROM now()) * 1000 AS bigint)";
+
+test "租户：条件加在根表、JOIN 的 ON、子查询，值取执行器的上下文；without 关掉；forUpdate" {
+    const n = refs.note;
+    const f = refs.folder;
+    const expectSqlWith = testing.expectSqlWith;
+    try expectSqlWith(from(schema.Note).where(.{n.title.eq("a")}), test_ctx, note_cols ++ " WHERE t0.title = $1 AND t0.deleted_at IS NULL AND t0.tenant_id = $2", &.{
+        .{ .text = "a" }, .{ .int = 7 },
+    });
+    try expectSqlWith(from(schema.Note).where(.{n.folder().name.eq("x")}), test_ctx, note_cols ++
+        " LEFT JOIN t_folder t1 ON t1.id = t0.folder_id AND t1.tenant_id = $1 WHERE t1.name = $2 AND t0.deleted_at IS NULL AND t0.tenant_id = $3", &.{
+        .{ .int = 7 }, .{ .text = "x" }, .{ .int = 7 },
+    });
+    const q = from(schema.Folder).where(.{f.notes().any(.{f.notes().it.title.eq("a")})});
+    try expectSqlWith(q, test_ctx, "SELECT t0.id, t0.tenant_id, t0.name FROM t_folder t0" ++
+        " WHERE EXISTS (SELECT 1 FROM t_note t1 WHERE t1.folder_id = t0.id AND t1.deleted_at IS NULL AND t1.tenant_id = $1 AND t1.title = $2) AND t0.tenant_id = $3", &.{
+        .{ .int = 7 }, .{ .text = "a" }, .{ .int = 7 },
+    });
+    // 单条语句关掉；执行器关掉（db.without）不用上下文
+    try expectSql(q.without(.tenant), "SELECT t0.id, t0.tenant_id, t0.name FROM t_folder t0" ++
+        " WHERE EXISTS (SELECT 1 FROM t_note t1 WHERE t1.folder_id = t0.id AND t1.deleted_at IS NULL AND t1.title = $1)", &.{.{ .text = "a" }});
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var fake: testing.FakeDb = .{};
+    try std.testing.expectEqualStrings("SELECT t0.id, t0.tenant_id, t0.name FROM t_folder t0", (try from(schema.Folder).render(fake.without(.tenant), arena)).sql);
+
+    try expectSqlWith(from(schema.Folder).where(.{f.id.eq(1)}).forUpdate(), test_ctx, "SELECT t0.id, t0.tenant_id, t0.name FROM t_folder t0 WHERE t0.id = $1 AND t0.tenant_id = $2 FOR UPDATE OF t0", &.{
+        .{ .int = 1 }, .{ .int = 7 },
+    });
+}
+
+test "自动填列、乐观锁、软删除的删除：规划器按实体声明改写增删改" {
+    const n = refs.note;
+    const expectSqlWith = testing.expectSqlWith;
+    // insert：租户从上下文、版本 0、on_insert（上下文的 user_id、库里的时间、实体上的函数）
+    try expectSqlWith(insert(schema.Note).values(.{ .folder_id = @as(i64, 1), .title = "a" }), test_ctx, "INSERT INTO t_note (folder_id, title, tenant_id, version, created_by, created_at, token)" ++
+        " VALUES ($1, $2, $3, 0, $4, " ++ now_ms ++ ", $5) RETURNING id", &.{
+        .{ .int = 1 }, .{ .text = "a" }, .{ .int = 7 }, .{ .int = 42 }, .{ .text = "tok-42" },
+    });
+    // 关掉租户过滤时可以自己写租户列
+    try expectSql(insert(schema.Folder).without(.tenant).values(.{ .tenant_id = @as(i64, 9), .name = "x" }), "INSERT INTO t_folder (tenant_id, name) VALUES ($1, $2) RETURNING id", &.{
+        .{ .int = 9 }, .{ .text = "x" },
+    });
+    // update：on_update、版本加一；过滤条件加在后面
+    try expectSqlWith(update(schema.Note).set(.{ .title = "b" }).where(.{n.id.eq(1)}), test_ctx, "UPDATE t_note AS t0 SET title = $1, updated_at = " ++ now_ms ++
+        ", version = version + 1 WHERE t0.id = $2 AND t0.deleted_at IS NULL AND t0.tenant_id = $3", &.{
+        .{ .text = "b" }, .{ .int = 1 }, .{ .int = 7 },
+    });
+    // 按主键整行更新：不碰租户、on_insert、软删除列，带版本条件
+    const row: schema.Note = .{ .id = 5, .tenant_id = 0, .folder_id = 1, .title = "c", .version = 3, .token = "", .created_by = 0, .created_at = 0, .updated_at = null, .deleted_at = null };
+    try expectSqlWith(update(schema.Note).entity(row), test_ctx, "UPDATE t_note AS t0 SET folder_id = $1, title = $2, updated_at = " ++ now_ms ++
+        ", version = version + 1 WHERE t0.id = $3 AND t0.version = $4 AND t0.deleted_at IS NULL AND t0.tenant_id = $5", &.{
+        .{ .int = 1 }, .{ .text = "c" }, .{ .int = 5 }, .{ .int = 3 }, .{ .int = 7 },
+    });
+    // 删除改写成软删除（版本一起换），hardDelete 是物理删除
+    try expectSqlWith(delete(schema.Note).where(.{n.id.eq(1)}), test_ctx, "UPDATE t_note AS t0 SET deleted_at = " ++ now_ms ++
+        ", version = version + 1 WHERE t0.id = $1 AND t0.deleted_at IS NULL AND t0.tenant_id = $2", &.{ .{ .int = 1 }, .{ .int = 7 } });
+    try expectSqlWith(delete(schema.Note).hardDelete().where(.{n.id.eq(1)}), test_ctx, "DELETE FROM t_note AS t0 WHERE t0.id = $1 AND t0.tenant_id = $2", &.{ .{ .int = 1 }, .{ .int = 7 } });
+    try expectSqlWith(delete(schema.Note).entity(row), test_ctx, "UPDATE t_note AS t0 SET deleted_at = " ++ now_ms ++
+        ", version = version + 1 WHERE t0.id = $1 AND t0.version = $2 AND t0.deleted_at IS NULL AND t0.tenant_id = $3", &.{ .{ .int = 5 }, .{ .int = 3 }, .{ .int = 7 } });
+
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var fake: testing.FakeDb = .{ .responses = &.{&.{}} };
+    // 只剩过滤条件不算有条件
+    try std.testing.expectError(error.UnconditionalWrite, update(schema.Note).set(.{ .title = "x" }).render(fake.with(test_ctx), arena));
+    // 带版本条件的写入改到 0 行
+    try std.testing.expectError(error.VersionConflict, update(schema.Note).entity(row).execute(fake.with(test_ctx), arena));
 }

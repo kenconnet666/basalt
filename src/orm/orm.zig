@@ -85,6 +85,31 @@ pub fn isKey(comptime E: type, comptime field: []const u8) bool {
     return contains(primaryKey(E), field);
 }
 
+// 用户 2026-12-03 定：规则写在实体上，运行期的值（当前租户、当前用户）来自执行器的上下文（`Scoped`）。
+// 规划器按元数据处理它们，所有写法（根表、JOIN、子查询、第二条查询、增删改）都生效：
+// - 租户 `pub const tenant = .tenant_id;`：读、改、删加 `tenant_id = 上下文里的 tenant_id`，insert 时从上下文填。
+// - 乐观锁 `pub const optimistic_lock = .version;`（整数列）：insert 写 0，update 加一；按主键的写入带版本条件。
+// - 写入时自动填 `pub const on_insert = .{ .created_at = orm.now, .created_by = orm.ctx(.user_id), .token = newToken };`，
+//   `on_update` 同样写。values / set 里显式给了的列用给的值。函数是 `fn () T` 或 `fn (ctx: anytype) T`（ctx 是执行器的上下文）。
+
+/// 写入时自动填的值。
+pub const Fill = union(enum) {
+    /// 库里的当前时间，Unix 毫秒（整数列；时间类型还没做）
+    now,
+    /// 规划器当成参数、渲染时由前端给值的名字：上下文的字段名，或实体上的函数（`@on_insert.字段`）
+    ext: []const u8,
+    /// 受信任的 SQL（版本的初值 0）
+    sql: []const u8,
+};
+
+/// `on_insert` / `on_update` 里的当前时间
+pub const now: Fill = .now;
+
+/// `on_insert` / `on_update` 里取执行器上下文的字段：`orm.ctx(.user_id)`
+pub fn ctx(comptime field: @EnumLiteral()) Fill {
+    return .{ .ext = @tagName(field) };
+}
+
 fn contains(comptime list: []const []const u8, comptime s: []const u8) bool {
     for (list) |x| if (std.mem.eql(u8, x, s)) return true;
     return false;
@@ -138,8 +163,14 @@ pub const Table = struct {
     entity: []const u8,
     fields: []const Field,
     relations: []const Rel,
-    /// 软删除列（列名）：这张表出现的地方都加 `列 IS NULL`
+    /// 软删除列（列名）：这张表出现的地方都加 `列 IS NULL`，delete 改写成把它设成当前时间
     soft_delete: ?[]const u8 = null,
+    /// 租户列：值取执行器上下文里同名（字段名）的字段
+    tenant: ?Field = null,
+    /// 乐观锁的版本列
+    version: ?Field = null,
+    on_insert: []const Auto = &.{},
+    on_update: []const Auto = &.{},
 
     /// 字段名 → 列名
     pub fn column(t: *const Table, field: []const u8) ?[]const u8 {
@@ -154,6 +185,9 @@ pub const Table = struct {
 };
 
 pub const Field = struct { name: []const u8, column: []const u8 };
+
+/// 写入时自动填的一列
+pub const Auto = struct { field: []const u8, column: []const u8, value: Fill };
 
 /// 关系：本表的 from 列 = 目标表的 to 列（都是列名）；多对多是本表.from = 中间表.through_from，中间表.through_to = 目标.to。
 pub const Rel = struct {
@@ -204,9 +238,50 @@ fn Meta(comptime E: type) type {
             .entity = @typeName(E),
             .fields = &fields,
             .relations = &rels,
-            .soft_delete = if (@hasDecl(E, "soft_delete")) columnName(E, E.soft_delete) else null,
+            .soft_delete = if (@hasDecl(E, "soft_delete")) softDelete(E) else null,
+            .tenant = if (@hasDecl(E, "tenant")) fieldMeta(E, E.tenant, "tenant") else null,
+            .version = if (@hasDecl(E, "optimistic_lock")) versionMeta(E) else null,
+            .on_insert = autoFills(E, "on_insert"),
+            .on_update = autoFills(E, "on_update"),
         };
     };
+}
+
+fn fieldMeta(comptime E: type, comptime v: @EnumLiteral(), comptime what: []const u8) Field {
+    const name = @tagName(v);
+    if (!@hasField(E, name)) @compileError(@typeName(E) ++ "." ++ what ++ ": no field '" ++ name ++ "'");
+    return .{ .name = name, .column = columnName(E, name) };
+}
+
+/// 删除时写当前时间（Unix 毫秒），所以要是可空的整数列
+fn softDelete(comptime E: type) []const u8 {
+    const c = columnName(E, E.soft_delete);
+    const F = @FieldType(E, E.soft_delete);
+    if (@typeInfo(F) != .optional or @typeInfo(Unwrap(F)) != .int) @compileError(@typeName(E) ++ ".soft_delete: '" ++ E.soft_delete ++ "' must be a nullable integer (NULL = not deleted, otherwise the deletion time in Unix milliseconds)");
+    return c;
+}
+
+fn versionMeta(comptime E: type) Field {
+    const f = fieldMeta(E, E.optimistic_lock, "optimistic_lock");
+    if (@typeInfo(@FieldType(E, f.name)) != .int) @compileError(@typeName(E) ++ ".optimistic_lock: '" ++ f.name ++ "' must be a non-null integer column");
+    return f;
+}
+
+/// `on_insert` / `on_update` 的声明 → 元数据。函数记成 `@on_insert.字段`，渲染时前端调用它
+fn autoFills(comptime E: type, comptime decl: []const u8) []const Auto {
+    comptime {
+        if (!@hasDecl(E, decl)) return &.{};
+        const rules = @field(E, decl);
+        var out: []const Auto = &.{};
+        for (@typeInfo(@TypeOf(rules)).@"struct".field_names) |f| {
+            const column = columnName(E, f);
+            const V = @TypeOf(@field(rules, f));
+            const fill: Fill = if (@typeInfo(V) == .@"fn") .{ .ext = "@" ++ decl ++ "." ++ f } else if (V == Fill) @field(rules, f) else @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": the value must be orm.now, orm.ctx(.field) or a function");
+            if (fill == .now and @typeInfo(Unwrap(@FieldType(E, f))) != .int) @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": orm.now fills Unix milliseconds and needs an integer column");
+            out = out ++ &[_]Auto{.{ .field = f, .column = column, .value = fill }};
+        }
+        return out;
+    }
 }
 
 // ───────── 值和类型检查 ─────────
@@ -416,8 +491,12 @@ pub const SelectSpec = struct {
     /// limit / offset 可以是 `.optional`：值为 null 就不写
     limit: ?Expr = null,
     offset: ?Expr = null,
-    /// 实体声明的全局过滤（软删除）生不生效：根表、JOIN、子查询都加；withDeleted() 关掉
-    filters: bool = true,
+    /// 实体声明的过滤条件（软删除、租户）开没开：根表、JOIN、子查询都加；`.without(.tenant)` 关掉
+    filters: Filters = .{},
+    /// FOR UPDATE（锁根表查到的行）
+    lock: bool = false,
+    /// 前端的参数个数：规划器加的上下文参数（Template.ctx）从这个序号往后排
+    params: u16 = 0,
 };
 
 /// 增删改。insert 的 set 是列和值，update 的 set 是 SET 子句；update / delete 没有条件时拒绝执行。
@@ -432,11 +511,93 @@ pub const WriteSpec = struct {
     returning: []const []const u8 = &.{},
     /// 多行 insert：VALUES 的那一组按行重复，set 里的参数是一行的（sql.renderRows 逐行取值）
     batch: bool = false,
+    /// 同 SelectSpec。软删除开着时 delete 改写成 UPDATE；过滤条件不算作 update / delete 的条件
+    filters: Filters = .{},
+    params: u16 = 0,
 
     pub const Assign = struct { field: []const u8, e: Expr };
     /// 冲突的列（字段名，主键或唯一约束）；update 是 null 时什么都不做，否则用这次要插入的值覆盖这几列
     pub const Conflict = struct { keys: []const []const u8, update: ?[]const []const u8 };
 };
+
+// ───────── 执行器的上下文 ─────────
+
+/// 实体声明的过滤条件，可以按名字关掉：单条语句 `.without(.tenant)`，整个执行器 `db.without(.tenant)`。
+/// 关掉软删除时 delete 是物理删除。
+pub const Filter = enum { soft_delete, tenant };
+
+pub const Filters = struct {
+    soft_delete: bool = true,
+    tenant: bool = true,
+
+    pub fn off(comptime f: Filters, comptime x: Filter) Filters {
+        var out = f;
+        @field(out, @tagName(x)) = false;
+        return out;
+    }
+
+    /// 语句的开关和执行器的开关合起来：都开着才开
+    pub fn both(comptime a: Filters, comptime b: Filters) Filters {
+        return .{ .soft_delete = a.soft_delete and b.soft_delete, .tenant = a.tenant and b.tenant };
+    }
+};
+
+/// 带上下文的执行器：`db.with(.{ .tenant_id = …, .user_id = … })`、`db.without(.tenant)`，查询和写入的写法不变。
+/// 租户条件、`orm.ctx(.f)` 填的列从 `ctx` 里按字段名取值；实体要的字段 ctx 里没有时编译报错（不会漏掉租户条件）。
+/// Inner 是指针（`*Db`、`*Tx`）时按值传；`begin()` 得到的带上下文的事务包着事务本身，和事务一样用：
+/// `var tx = try db.begin(); defer tx.end(); … .toList(&tx, arena) …; try tx.commit();`。
+pub fn Scoped(comptime Inner: type, comptime Ctx: type, comptime on: Filters) type {
+    return struct {
+        inner: Inner,
+        ctx: Ctx,
+
+        const Self = @This();
+        const by_ptr = @typeInfo(Inner) == .pointer;
+        const Base = if (by_ptr) @typeInfo(Inner).pointer.child else Inner;
+        /// Inner 是指针时方法收值；是事务本身时收指针（要改它的状态）
+        const Recv = if (by_ptr) Self else *Self;
+
+        pub const dialect = Base.dialect;
+        pub const filters = on;
+        pub const transactional = @hasDecl(Base, "transactional") and Base.transactional;
+
+        pub fn query(self: Recv, arena: std.mem.Allocator, text: []const u8, params: []const Value) ![]const []const Value {
+            return self.inner.query(arena, text, params);
+        }
+
+        pub fn exec(self: Recv, arena: std.mem.Allocator, text: []const u8, params: []const Value) !u64 {
+            return self.inner.exec(arena, text, params);
+        }
+
+        /// 事务 / 保存点，上下文和过滤开关跟着走
+        pub fn begin(self: Recv) !Scoped(TxOf(Base), Ctx, on) {
+            return .{ .inner = try self.inner.begin(), .ctx = self.ctx };
+        }
+
+        pub fn commit(self: Recv) !void {
+            return self.inner.commit();
+        }
+
+        pub fn rollback(self: Recv) !void {
+            return self.inner.rollback();
+        }
+
+        pub fn end(self: Recv) void {
+            self.inner.end();
+        }
+
+        /// 关掉一个过滤条件（后台任务、管理端整段不按租户过滤）
+        pub fn without(self: Recv, comptime f: Filter) Scoped(*Base, Ctx, on.off(f)) {
+            return .{ .inner = if (by_ptr) self.inner else &self.inner, .ctx = self.ctx };
+        }
+    };
+}
+
+/// 执行器 begin() 得到的事务类型
+fn TxOf(comptime Db: type) type {
+    const R = @typeInfo(@TypeOf(Db.begin)).@"fn".return_type.?;
+    return @typeInfo(R).error_union.payload;
+}
 
 test "元数据：关系互相指向，运行期也能顺着走" {
     const schema = @import("schema.zig");

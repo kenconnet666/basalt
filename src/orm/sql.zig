@@ -46,12 +46,17 @@ pub const Template = struct {
     param_count: u32 = 0,
     /// 没有带条件的部分时整条 SQL 的文字（编译期规划时算好）
     constant: ?[]const u8 = null,
+    /// 规划器加的参数（租户条件、自动填的列）要的值，序号是 spec.params + 下标：
+    /// 执行器上下文的字段名，或实体上的函数（`@on_insert.字段`）。前端渲染时把这些值接在自己的参数后面
+    ctx: []const []const u8 = &.{},
 
     pub const Part = struct {
         start: u32,
         end: u32,
         /// 顶层 AND 的一项：前面写 WHERE / AND
         where: bool = false,
+        /// 实体声明的过滤条件（软删除、租户）：不算作 update / delete 的条件
+        filter: bool = false,
         /// 参数值里这一项是 null 时不写
         when: ?u16 = null,
         /// 参数值里这一项不是 null 时不写
@@ -164,7 +169,7 @@ fn concat(gpa: Allocator, segs: []const Seg, len: usize) Allocator.Error![]const
 
 /// 运行期规划查询。gpa 要是 arena：模板和规划时的临时列表都在里面，和渲染结果一起释放。
 pub fn planSelect(gpa: Allocator, spec: orm.SelectSpec, d: Dialect, diag: *Diag) Error!Template {
-    var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .diag = diag };
+    var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .ctx_base = spec.params, .diag = diag };
     defer p.deinit();
     @setEvalBranchQuota(2_000_000);
     try noWindow(&p, spec.where, "where");
@@ -180,13 +185,14 @@ pub fn planSelect(gpa: Allocator, spec: orm.SelectSpec, d: Dialect, diag: *Diag)
     var out: SelectOut = .{};
     try selectPass(&p, &spec, &out);
     var t = try p.finishSelect(&spec, &out);
+    t.ctx = try p.ctx.finish(gpa);
     try finish(gpa, &t);
     return t;
 }
 
 /// 运行期规划增删改。
 pub fn planWrite(gpa: Allocator, spec: orm.WriteSpec, d: Dialect, diag: *Diag) Error!Template {
-    var p: Planner = .{ .gpa = gpa, .d = d, .filters = true, .diag = diag };
+    var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .ctx_base = spec.params, .diag = diag };
     defer p.deinit();
     _ = try p.addScope("", spec.table, null);
     var out: WriteOut = .{};
@@ -205,6 +211,7 @@ pub fn planWrite(gpa: Allocator, spec: orm.WriteSpec, d: Dialect, diag: *Diag) E
         .columns = if (d == .mysql) &.{} else spec.returning,
         .require_where = spec.kind != .insert,
         .expands = p.expands,
+        .ctx = try p.ctx.finish(gpa),
     };
     try finish(gpa, &t);
     return t;
@@ -238,12 +245,14 @@ fn renderParts(gpa: Allocator, t: Template, vals: []const Value, rows: ?[]const 
     var out: std.Io.Writer.Allocating = try .initCapacity(gpa, (t.text_len + 6 * t.param_count) * n_rows);
     const w = &out.writer;
     var first_where = true;
+    var conds = false;
     for (t.parts) |part| {
         if (part.when) |i| if (vals[i] == .null) continue;
         if (part.unless) |i| if (vals[i] != .null) continue;
         if (part.where) {
             try w.writeAll(if (first_where) " WHERE " else " AND ");
             first_where = false;
+            conds = conds or !part.filter;
         }
         const each = if (part.repeat) rows orelse &.{vals} else &.{vals};
         for (each, 0..) |row_vals, k| {
@@ -254,8 +263,8 @@ fn renderParts(gpa: Allocator, t: Template, vals: []const Value, rows: ?[]const 
             };
         }
     }
-    // update / delete 的条件全被跳过：等于改全表，拒绝（同 easy-query-ts）
-    if (t.require_where and first_where) return error.UnconditionalWrite;
+    // update / delete 的条件全被跳过：等于改全表（只剩过滤条件也是），拒绝（同 easy-query-ts）
+    if (t.require_where and !conds) return error.UnconditionalWrite;
     return .{ .sql = out.written(), .params = params.items };
 }
 
@@ -287,11 +296,13 @@ fn constantText(comptime t: Template) ?[]const u8 {
     var k: usize = 0;
     var n: u32 = 0;
     var first_where = true;
+    var conds = false;
     for (t.parts) |part| {
         if (part.where) {
             pieces[k] = if (first_where) " WHERE " else " AND ";
             k += 1;
             first_where = false;
+            conds = conds or !part.filter;
         }
         for (t.segs[part.start..part.end]) |seg| {
             pieces[k] = switch (seg) {
@@ -307,7 +318,7 @@ fn constantText(comptime t: Template) ?[]const u8 {
             k += 1;
         }
     }
-    if (t.require_where and first_where) return null;
+    if (t.require_where and !conds) return null;
     return join(pieces[0..k]);
 }
 
@@ -466,7 +477,9 @@ const WriteOut = struct {
 const Planner = struct {
     gpa: Allocator,
     d: Dialect,
-    filters: bool,
+    filters: orm.Filters,
+    /// 上下文参数从这个序号起（前端的参数个数）
+    ctx_base: u16 = 0,
     diag: *Diag,
     /// false：只登记（分配别名、记下 join 和子查询），不写片段。只在子查询写之前临时关掉（见 sub）
     emit: bool = true,
@@ -482,8 +495,11 @@ const Planner = struct {
     expands: bool = false,
     /// 编译期：还没放进 segs 的连续文字。放的时候一次拼成一段（`join`），免得每写一小段就复制一遍整个列表
     pending: []const []const u8 = &.{},
+    /// 用到的上下文参数（Template.ctx）
+    ctx: List([]const u8) = .{},
 
     fn deinit(p: *Planner) void {
+        p.ctx.deinit(p.gpa);
         p.scopes.deinit(p.gpa);
         p.joins.deinit(p.gpa);
         p.segs.deinit(p.gpa);
@@ -636,18 +652,62 @@ const Planner = struct {
             try p.qualified(j.alias, j.rel.to);
             try p.text(" = ");
             try p.qualified(j.parent_alias, j.rel.from);
-            // 软删除的条件放进 ON：放 WHERE 会把关联不上的主表行也滤掉
-            try p.softDelete(j.rel.target, j.alias, " AND ");
+            // 过滤条件放进 ON：放 WHERE 会把关联不上的主表行也滤掉
+            try p.filterConds(j.rel.target, j.alias, " AND ");
         };
     }
 
-    /// `前缀 别名.软删除列 IS NULL`
-    inline fn softDelete(p: *Planner, t: *const Table, a: u16, prefix: []const u8) Error!void {
-        if (!p.filters) return;
-        const c = t.soft_delete orelse return;
-        try p.text(prefix);
+    /// 实体声明的过滤条件，每项前面写 prefix：`别名.软删除列 IS NULL`、`别名.租户列 = $上下文`
+    fn filterConds(p: *Planner, t: *const Table, a: u16, prefix: []const u8) Error!void {
+        if (p.filters.soft_delete) if (t.soft_delete) |c| {
+            try p.text(prefix);
+            try p.softDeleted(a, c);
+        };
+        if (p.filters.tenant) if (t.tenant) |f| {
+            try p.text(prefix);
+            try p.tenantIs(a, f);
+        };
+    }
+
+    /// 根表的过滤条件：顶层 AND 的项，标成 filter（不算作 update / delete 的条件）
+    fn rootFilters(p: *Planner, t: *const Table, a: u16, out: *List(Template.Part)) Error!void {
+        if (p.filters.soft_delete) if (t.soft_delete) |c| {
+            const s = p.mark();
+            try p.softDeleted(a, c);
+            try out.append(p.gpa, .{ .start = s, .end = p.mark(), .where = true, .filter = true });
+        };
+        if (p.filters.tenant) if (t.tenant) |f| {
+            const s = p.mark();
+            try p.tenantIs(a, f);
+            try out.append(p.gpa, .{ .start = s, .end = p.mark(), .where = true, .filter = true });
+        };
+    }
+
+    inline fn softDeleted(p: *Planner, a: u16, c: []const u8) Error!void {
         try p.qualified(a, c);
         try p.text(" IS NULL");
+    }
+
+    inline fn tenantIs(p: *Planner, a: u16, f: orm.Field) Error!void {
+        try p.qualified(a, f.column);
+        try p.text(" = ");
+        try p.param(try p.ctxParam(f.name));
+    }
+
+    /// 上下文参数的序号（同一个名字只占一个）
+    fn ctxParam(p: *Planner, name: []const u8) Error!u16 {
+        for (p.ctx.items, 0..) |n, i| if (std.mem.eql(u8, n, name)) return p.ctx_base + @as(u16, @intCast(i));
+        try p.ctx.append(p.gpa, name);
+        return p.ctx_base + @as(u16, @intCast(p.ctx.items.len - 1));
+    }
+
+    /// 自动填的值
+    fn fill(p: *Planner, v: orm.Fill) Error!void {
+        switch (v) {
+            .now => try p.text(nowMillis(p.d)),
+            .ext => |name| try p.param(try p.ctxParam(name)),
+            .sql => |s| try p.text(s),
+        }
     }
 
     /// `表 别名`，多对多的元素再加 `INNER JOIN 中间表 ON 中间表.through_to = 元素.to`
@@ -662,6 +722,7 @@ const Planner = struct {
             try p.qualified(s.via_alias, rel.through_to);
             try p.text(" = ");
             try p.qualified(s.alias, rel.to);
+            try p.filterConds(rel.through.?, s.via_alias, " AND ");
         }
     }
 
@@ -856,7 +917,7 @@ const Planner = struct {
         if (sc.via != null) try p.qualified(sc.via_alias, rel.through_from) else try p.qualified(sc.alias, rel.to);
         try p.text(" = ");
         try p.qualified(outer_alias, rel.from);
-        try p.softDelete(rel.target, sc.alias, " AND ");
+        try p.filterConds(rel.target, sc.alias, " AND ");
         for (s.cond) |x| {
             try p.text(" AND ");
             try p.andItem(x);
@@ -912,7 +973,7 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         for (p.joins.items[before..]) |nj| if (nj.scope >= si) return p.fail(.{
             "the ON condition of join '", j.scope, "' navigates from '", p.scopes.items[nj.scope].key, "', which is not joined yet; compare foreign keys instead",
         });
-        try p.softDelete(j.table, p.scopes.items[si].alias, " AND ");
+        try p.filterConds(j.table, p.scopes.items[si].alias, " AND ");
         try out.ons.append(gpa, p.range(start));
     }
 
@@ -939,11 +1000,7 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try p.andItem(if (w == .optional) w.optional.e.* else w);
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
-    if (p.filters) if (spec.table.soft_delete != null) {
-        const s = p.mark();
-        try p.softDelete(spec.table, p.scopes.items[0].alias, "");
-        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true });
-    };
+    try p.rootFilters(spec.table, p.scopes.items[0].alias, &out.where);
 
     var tail_start = p.mark();
     for (spec.group_by, 0..) |g, i| {
@@ -996,6 +1053,8 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
             try p.expr(x);
         }
     }
+    // 只锁根表的行：PG 不允许锁 LEFT JOIN 可空的那一侧
+    if (spec.lock) try p.texts(.{ " FOR UPDATE OF ", alias_names[p.scopes.items[0].alias] });
     try out.tail.append(gpa, p.part(tail_start));
 }
 
@@ -1004,10 +1063,15 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
     const t = spec.table;
     const a = p.scopes.items[0].alias;
     var start = p.mark();
+    // 租户列由上下文决定：开着租户过滤时不许自己写
+    if (p.filters.tenant) if (t.tenant) |f| if (assigned(spec.set, f.name)) return p.fail(.{
+        t.entity, ".", f.name, " is the tenant column, filled from the executor context; use .without(.tenant) to write it yourself",
+    });
     switch (spec.kind) {
         .insert => {
             try p.texts(.{ "INSERT INTO ", t.name, " (" });
             for (spec.set, 0..) |s, i| try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field) });
+            try insertFills(p, spec, .columns);
             try p.text(") VALUES ");
             out.head = p.part(start);
             start = p.mark();
@@ -1016,6 +1080,7 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
                 if (i > 0) try p.text(", ");
                 try p.expr(s.e);
             }
+            try insertFills(p, spec, .values);
             try p.text(")");
             out.row = .{ .start = start, .end = p.mark(), .repeat = spec.batch };
             start = p.mark();
@@ -1029,8 +1094,19 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
                 try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field), " = " });
                 try p.expr(s.e);
             }
+            var n = spec.set.len;
+            for (t.on_update) |f| if (!assigned(spec.set, f.field)) try setItem(p, &n, f.column, f.value);
+            try bumpVersion(p, t, spec.set, &n);
+            if (n == 0) return p.fail(.{ "update(", t.entity, "): nothing to set" });
         },
-        .delete => {
+        // 软删除：改写成把标记列设成当前时间（版本一起换），条件不变；关掉软删除过滤时是物理删除
+        .delete => if (p.filters.soft_delete and t.soft_delete != null) {
+            try p.texts(.{ "UPDATE ", t.name, " AS " });
+            try p.alias(a);
+            try p.texts(.{ " SET ", t.soft_delete.?, " = ", nowMillis(p.d) });
+            var n: usize = 1;
+            try bumpVersion(p, t, &.{}, &n);
+        } else {
             try p.texts(.{ "DELETE FROM ", t.name, " AS " });
             try p.alias(a);
         },
@@ -1042,11 +1118,55 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
         try p.andItem(if (w == .optional) w.optional.e.* else w);
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
+    if (spec.kind != .insert) try p.rootFilters(t, a, &out.where);
     // 尾部：insert 的冲突子句（从上面的 start 起）、RETURNING
     if (spec.kind != .insert) start = p.mark();
     // MySQL 没有 RETURNING：自增主键由驱动从 OK 包里取
     if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
     out.tail = p.part(start);
+}
+
+fn assigned(set: []const orm.WriteSpec.Assign, field: []const u8) bool {
+    for (set) |s| if (std.mem.eql(u8, s.field, field)) return true;
+    return false;
+}
+
+/// insert 时由规则填的列（values 里没给的）：租户（上下文）、版本（0）、on_insert。写列名和写值各走一遍，顺序一致
+fn insertFills(p: *Planner, spec: *const orm.WriteSpec, comptime what: enum { columns, values }) Error!void {
+    const t = spec.table;
+    var n = spec.set.len;
+    if (p.filters.tenant) if (t.tenant) |f| if (!assigned(spec.set, f.name)) try fillItem(p, what, &n, f.column, .{ .ext = f.name });
+    if (t.version) |f| if (!assigned(spec.set, f.name)) try fillItem(p, what, &n, f.column, .{ .sql = "0" });
+    for (t.on_insert) |f| if (!assigned(spec.set, f.field)) try fillItem(p, what, &n, f.column, f.value);
+}
+
+fn fillItem(p: *Planner, comptime what: anytype, n: *usize, col_name: []const u8, v: orm.Fill) Error!void {
+    if (n.* > 0) try p.text(", ");
+    n.* += 1;
+    if (what == .columns) try p.text(col_name) else try p.fill(v);
+}
+
+/// update 的 SET 里加一项
+fn setItem(p: *Planner, n: *usize, col_name: []const u8, v: orm.Fill) Error!void {
+    try p.texts(.{ if (n.* > 0) ", " else "", col_name, " = " });
+    n.* += 1;
+    try p.fill(v);
+}
+
+/// 乐观锁：更新时版本加一（set 里显式给了就用给的）
+fn bumpVersion(p: *Planner, t: *const Table, set: []const orm.WriteSpec.Assign, n: *usize) Error!void {
+    const f = t.version orelse return;
+    if (assigned(set, f.name)) return;
+    try p.texts(.{ if (n.* > 0) ", " else "", f.column, " = ", f.column, " + 1" });
+    n.* += 1;
+}
+
+/// 库里的当前时间，Unix 毫秒（整数列）
+fn nowMillis(d: Dialect) []const u8 {
+    return switch (d) {
+        .postgres => "CAST(EXTRACT(EPOCH FROM now()) * 1000 AS bigint)",
+        .mysql => "CAST(UNIX_TIMESTAMP(NOW(3)) * 1000 AS SIGNED)",
+    };
 }
 
 fn column(p: *Planner, t: *const Table, field: []const u8) Error![]const u8 {

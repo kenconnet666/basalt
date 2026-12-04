@@ -160,7 +160,7 @@ test {
 }
 
 // case: 全是主键列的表按主键整行更新（没有可改的列）
-// error: every column is part of the primary key, nothing to update
+// error: no column to update (all are primary key, generated or filled by rules)
 test { sinkWrite(chain.update(s.UserRole).entity(.{ .user_id = 1, .role_id = 2 })); }
 
 // case: 多行 insert 用了 returnId
@@ -174,3 +174,46 @@ test {
 // case: update 里用多对一导航
 // error: to-one navigations are not allowed in update / delete
 test { sinkWrite(chain.update(s.User).set(.{ .name = "x" }).where(.{u.company().city.eq("a")})); }
+
+// case: 有租户列的实体，执行器没带上下文（不会漏掉租户条件）
+// error: the executor has no context field 'tenant_id' (a tenant column or orm.ctx needs it); pass it with db.with(.{ .tenant_id = … })
+test { sink(chain.from(s.Folder)); }
+
+// case: 上下文里缺 orm.ctx 要的字段
+// error: the executor has no context field 'user_id'
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.insert(s.Note).values(.{ .folder_id = @as(i64, 1), .title = "a" }).execute(db.with(.{ .tenant_id = @as(i64, 1) }), std.heap.page_allocator) catch {};
+}
+
+// case: insert 自己写租户列
+// error: schema.Folder.tenant_id is the tenant column, filled from the executor context; use .without(.tenant) to write it yourself
+test { sinkWrite(chain.insert(s.Folder).values(.{ .tenant_id = @as(i64, 1), .name = "a" })); }
+
+// case: forUpdate 不在事务里
+// error: forUpdate() locks rows until the transaction ends; run it on a transaction (db.begin())
+test { sink(chain.from(s.User).forUpdate()); }
+
+// case: on_insert 里写了常量
+// error: on_insert.n: the value must be orm.now, orm.ctx(.field) or a function
+test {
+    const Bad = struct {
+        id: i64,
+        n: i64,
+        pub const table = "t_bad";
+        pub const on_insert = .{ .n = 1 };
+    };
+    sinkWrite(chain.insert(Bad).values(.{ .id = @as(i64, 1) }));
+}
+
+// case: 乐观锁的版本列是可空的
+// error: optimistic_lock: 'v' must be a non-null integer column
+test {
+    const Bad = struct {
+        id: i64,
+        v: ?i64,
+        pub const table = "t_bad";
+        pub const optimistic_lock = .v;
+    };
+    sinkWrite(chain.insert(Bad).values(.{ .v = @as(i64, 1) }));
+}
