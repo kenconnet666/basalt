@@ -13,6 +13,21 @@ const Amount = fixture.Amount;
 const Post = fixture.Post;
 const p = refs.post;
 
+// suite.ts:4036 inserts many rows, splitting them into statements below the parameter limit
+test "插入 12000 行：达到 bulk_rows 行时是一条 UNNEST，没有参数个数的上限" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const arena = env.arena();
+    const Row = struct { user_id: i64, title: []const u8, amount: []const u8 };
+    const rows = try arena.alloc(Row, 12000);
+    for (rows, 0..) |*r, i| r.* = .{ .user_id = 1, .title = try arena.print("bulk {d}", .{i}), .amount = "1.00" };
+    var rec: fixture.Recorder = .{ .db = env.db };
+    try expectEqual(12000, try chain.insert(Post).values(@as([]const Row, rows)).execute(&rec, arena));
+    try expectEqual(1, rec.statements.items.len);
+    try expectEqual(3, rec.params.items[0].len);
+    try expectEqual(12000, try chain.from(Post).where(.{p.title.startsWith("bulk ")}).count(env.db, arena));
+}
+
 // suite.ts:3955 aggregates a whole query without groupBy
 test "整个查询的聚合：和、最大、最小、平均、不同值的个数，条件照常生效" {
     var env = try fixture.seeded();

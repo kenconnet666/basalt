@@ -174,8 +174,7 @@ pub const Secret = struct {
 
 pub const DocStatus = enum { draft, published };
 
-/// 用到全部列规则的实体：逻辑删除（布尔列）、乐观锁、插入时的默认值、更新时填值、库里的默认值、枚举、透明加密。
-/// 原版还有「只插入」的 created_by（P4）
+/// 用到全部列规则的实体：逻辑删除（布尔列）、乐观锁、插入时的默认值、更新时填值、库里的默认值、枚举、透明加密、只插入的列
 pub const Doc = struct {
     id: i64,
     title: []const u8,
@@ -190,6 +189,7 @@ pub const Doc = struct {
     pub const table = "t_doc";
     pub const soft_delete = "deleted";
     pub const optimistic_lock = .version;
+    pub const insert_only = .{.created_by};
     pub const db_defaults = .{ .status = "'draft'" };
     pub const on_insert = .{ .token = defaultToken };
     pub const on_update = .{ .updated_at = touchedAt };
@@ -490,6 +490,80 @@ pub const Shelf = struct {
     pub const generated = .{};
 };
 
+/// suite.ts「inserts from a query」：帖子的副本表（原版用 mapTables 把 Post 映射到副本表，这边是另一个实体）
+pub const PostCopy = struct {
+    id: i64,
+    user_id: i64,
+    title: []const u8,
+    amount: Amount,
+
+    pub const table = "t_post_copy";
+    pub const generated = .{};
+};
+
+/// guards.test.ts：库里生成的插入值、软删除时一并写删除人（加密列的 like 在 P5）
+pub const Ticket = struct {
+    id: i32,
+    code: []const u8,
+    title: []const u8,
+    deleted: bool,
+    deleted_by: ?[]const u8,
+
+    pub const table = "t_ticket";
+    pub const soft_delete = "deleted";
+    pub const on_insert = .{ .code = orm.raw("'T-' || floor(random() * 1000)::int") };
+    pub const on_delete = .{ .deleted_by = orm.ctx(.user) };
+};
+
+pub const Tag = struct {
+    id: i32,
+    name: []const u8,
+
+    pub const table = "t_tag";
+};
+
+/// changes.test.ts：自定义版本规则（文字版本 r0、r1 …）
+pub const VNote = struct {
+    id: i32,
+    body: []const u8,
+    rev: []const u8,
+
+    pub const table = "t_vnote";
+    pub const optimistic_lock = .{ .field = .rev, .initial = firstRev, .next = nextRev };
+
+    /// 下一个版本号（原版的 next: () => `r${++n}`）；测试是单线程跑的
+    pub var rev_counter: u32 = 0;
+    var rev_buf: [16]u8 = undefined;
+
+    fn firstRev() []const u8 {
+        return "r0";
+    }
+
+    fn nextRev() []const u8 {
+        rev_counter += 1;
+        return std.mem.print(&rev_buf, "r{d}", .{rev_counter}) catch unreachable;
+    }
+};
+
+/// write-regressions.test.ts：关联列不是主键的关系（书按作者名关联）
+pub const NamedAuthor = struct {
+    id: i32,
+    name: []const u8,
+
+    pub const table = "t_named_author";
+    pub const relations = .{
+        .books = orm.many(NamedBook, .name, .author_name),
+    };
+};
+
+pub const NamedBook = struct {
+    id: i32,
+    author_name: []const u8,
+    title: []const u8,
+
+    pub const table = "t_named_book";
+};
+
 // ───────── 实库环境 ─────────
 
 /// 一个用例的环境：连接池（search_path 是 basalt_port）和一个 arena（结果、字符串都在里面，用例结束一起释放）。
@@ -547,6 +621,7 @@ pub const Recorder = struct {
 
 /// 建的表：同一张表只建一次（变体实体共用表），按声明顺序
 const tables = blk: {
+    @setEvalBranchQuota(20_000);
     var out: []const type = &.{};
     for (@typeInfo(@This()).@"struct".decl_names) |name| {
         const E = @field(@This(), name);

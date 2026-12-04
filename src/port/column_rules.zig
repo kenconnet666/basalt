@@ -1,5 +1,5 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 column rules 组（提交 817d60b）。
-//! 枚举校验、加密列在 P5，ignoreVersion、只插入的列、batch 在 P4。
+//! 枚举校验、加密列在 P5。只插入的列是实体上的 `pub const insert_only = .{.created_by};`，set 里写它是编译错误。
 
 const std = @import("std");
 const orm = @import("../orm/orm.zig");
@@ -16,6 +16,50 @@ const NewDoc = struct { title: []const u8, created_by: []const u8, secret: fixtu
 
 fn doc(title: []const u8) NewDoc {
     return .{ .title = title, .created_by = "ann", .secret = .{ .text = "hello" } };
+}
+
+// suite.ts:3016 ignores the version when asked and guards deletes by version (official VersionTest)
+test "ignoreVersion；带版本的删除" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    _ = try chain.insert(Doc).values(@as([]const NewDoc, &.{ doc("a"), doc("b") })).execute(db, arena);
+    const rows = try chain.from(Doc).orderBy(.{d.id}).toList(db, arena);
+    const a = rows[0];
+    const b = rows[1];
+    // ignoreVersion：表达式更新不换版本，entity(row) 不要求、也不带版本条件
+    _ = try chain.update(Doc).set(.{ .title = "a1" }).where(.{d.id.eq(a.id)}).ignoreVersion().execute(db, arena);
+    var stale = a;
+    stale.title = "a2";
+    stale.version = 41;
+    _ = try chain.update(Doc).ignoreVersion().entity(stale).execute(db, arena);
+    const after = (try chain.from(Doc).find(db, arena, a.id)).?;
+    try expectEqualStrings("a2", after.title);
+    try expectEqual(0, after.version);
+    // 带版本的删除：版本不对报错，对了才删（逻辑删除顺带换版本）
+    var wrong = b;
+    wrong.version = 7;
+    try std.testing.expectError(error.VersionConflict, chain.delete(Doc).entity(wrong).execute(db, arena));
+    try expectEqual(1, try chain.delete(Doc).entity(b).execute(db, arena));
+    const removed = (try chain.from(Doc).without(.soft_delete).find(db, arena, b.id)).?;
+    try std.testing.expect(removed.deleted);
+    try expectEqual(1, removed.version);
+}
+
+// suite.ts:3055 never updates insert-only columns
+test "只插入的列不更新" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    _ = try chain.insert(Doc).values(doc("a")).execute(db, arena);
+    // set 里写它是编译错误（compile_errors.zig）；整行更新不写它
+    var row = try chain.from(Doc).single(db, arena);
+    row.title = "a2";
+    row.created_by = "bob";
+    _ = try chain.update(Doc).entity(row).execute(db, arena);
+    try expectEqualStrings("ann", (try chain.from(Doc).single(db, arena)).created_by);
 }
 
 // suite.ts:2828 turns delete into an update and hides soft-deleted rows

@@ -841,3 +841,134 @@ pub fn Shelf(comptime scope: []const u8, comptime path: []const u8, comptime nul
         floor: chain.NumCol(scope, path, "floor", i32, nullable) = .{},
     };
 }
+
+/// 根上的 PostCopy 引用
+pub const post_copy: PostCopy("", "", false) = .{};
+/// PostCopy 自己这张表：data_scope、关系的条件里指目标表
+pub const post_copy_self: PostCopy(chain.self_scope, "", false) = .{};
+/// 声明关系的 PostCopy：manyOn / oneOn 的条件里用
+pub const post_copy_owner: PostCopy(chain.owner_scope, "", false) = .{};
+
+/// PostCopy（t_post_copy）
+pub fn PostCopy(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.PostCopy;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.post_copy.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) PostCopy(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        user_id: chain.NumCol(scope, path, "user_id", i64, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        amount: chain.NumCol(scope, path, "amount", @FieldType(schema.PostCopy, "amount"), nullable) = .{},
+    };
+}
+
+/// 根上的 Ticket 引用
+pub const ticket: Ticket("", "", false) = .{};
+/// Ticket 自己这张表：data_scope、关系的条件里指目标表
+pub const ticket_self: Ticket(chain.self_scope, "", false) = .{};
+/// 声明关系的 Ticket：manyOn / oneOn 的条件里用
+pub const ticket_owner: Ticket(chain.owner_scope, "", false) = .{};
+
+/// Ticket（t_ticket）
+pub fn Ticket(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Ticket;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.ticket.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Ticket(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        code: chain.TextCol(scope, path, "code", []const u8, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+        deleted: chain.Col(scope, path, "deleted", bool, nullable) = .{},
+        deleted_by: chain.TextCol(scope, path, "deleted_by", ?[]const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 Tag 引用
+pub const tag: Tag("", "", false) = .{};
+/// Tag 自己这张表：data_scope、关系的条件里指目标表
+pub const tag_self: Tag(chain.self_scope, "", false) = .{};
+/// 声明关系的 Tag：manyOn / oneOn 的条件里用
+pub const tag_owner: Tag(chain.owner_scope, "", false) = .{};
+
+/// Tag（t_tag）
+pub fn Tag(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Tag;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.tag.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Tag(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 VNote 引用
+pub const v_note: VNote("", "", false) = .{};
+/// VNote 自己这张表：data_scope、关系的条件里指目标表
+pub const v_note_self: VNote(chain.self_scope, "", false) = .{};
+/// 声明关系的 VNote：manyOn / oneOn 的条件里用
+pub const v_note_owner: VNote(chain.owner_scope, "", false) = .{};
+
+/// VNote（t_vnote）
+pub fn VNote(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.VNote;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.v_note.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) VNote(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        body: chain.TextCol(scope, path, "body", []const u8, nullable) = .{},
+        rev: chain.TextCol(scope, path, "rev", []const u8, nullable) = .{},
+    };
+}
+
+/// 根上的 NamedAuthor 引用
+pub const named_author: NamedAuthor("", "", false) = .{};
+/// NamedAuthor 自己这张表：data_scope、关系的条件里指目标表
+pub const named_author_self: NamedAuthor(chain.self_scope, "", false) = .{};
+/// 声明关系的 NamedAuthor：manyOn / oneOn 的条件里用
+pub const named_author_owner: NamedAuthor(chain.owner_scope, "", false) = .{};
+
+/// NamedAuthor（t_named_author）
+pub fn NamedAuthor(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.NamedAuthor;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.named_author.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) NamedAuthor(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 一对多 → NamedBook
+        pub fn books(_: @This()) chain.ManyOf(schema.NamedAuthor, schema.NamedBook, scope, path, "books", NamedBook(chain.innerScope(scope, path, "books"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
+/// 根上的 NamedBook 引用
+pub const named_book: NamedBook("", "", false) = .{};
+/// NamedBook 自己这张表：data_scope、关系的条件里指目标表
+pub const named_book_self: NamedBook(chain.self_scope, "", false) = .{};
+/// 声明关系的 NamedBook：manyOn / oneOn 的条件里用
+pub const named_book_owner: NamedBook(chain.owner_scope, "", false) = .{};
+
+/// NamedBook（t_named_book）
+pub fn NamedBook(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.NamedBook;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.named_book.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) NamedBook(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        author_name: chain.TextCol(scope, path, "author_name", []const u8, nullable) = .{},
+        title: chain.TextCol(scope, path, "title", []const u8, nullable) = .{},
+    };
+}

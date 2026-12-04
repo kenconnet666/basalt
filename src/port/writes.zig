@@ -62,6 +62,47 @@ test "按主键整行更新：JSON 列一起写，没改的列不变" {
     try expectEqual(alice.created_at, after.created_at);
 }
 
+// suite.ts:447 updates and deletes in batches with orderBy().limit(n)
+test "分批改、分批删：orderBy + limit" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    // 只改 id 最大的一行
+    try expectEqual(1, try chain.update(Post).set(.{ .title = "last" }).where(.{p.id.gt(0)}).orderBy(.{p.id.desc()}).limit(1).execute(db, arena));
+    const rows = try chain.from(Post).orderBy(.{p.id}).select(struct { id: i64, title: []const u8 }, .{}).toList(db, arena);
+    try expectEqual(4, rows[3].id);
+    try expectEqualStrings("last", rows[3].title);
+    try expectEqualStrings("orm_v2", rows[2].title);
+    // 分批删：每批两行，直到删完
+    var batches: u32 = 0;
+    while (try chain.delete(Post).where(.{p.id.gt(0)}).orderBy(.{p.id}).limit(2).execute(db, arena) > 0) batches += 1;
+    try expectEqual(2, batches);
+    try expectEqual(0, try chain.from(Post).count(db, arena));
+}
+
+// suite.ts:591 expectRows throws its error and rolls back when the update hits another number of rows
+test "expectRows：改到的行数不对就返回给的错误，事务回滚" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    {
+        var tx = try db.begin();
+        defer tx.end();
+        _ = try chain.update(User).set(.{ .age = @as(?i32, 7) }).where(.{u.id.eq(1)}).expectRows(1, error.AlreadyHandled).execute(&tx, arena);
+        try tx.commit();
+    }
+    {
+        var tx = try db.begin();
+        defer tx.end();
+        _ = try chain.update(User).set(.{ .age = @as(?i32, 8) }).where(.{u.id.eq(1)}).execute(&tx, arena);
+        try std.testing.expectError(error.AlreadyHandled, chain.update(User).set(.{ .age = @as(?i32, 9) }).where(.{u.id.eq(-1)}).expectRows(1, error.AlreadyHandled).execute(&tx, arena));
+        // 不提交：end() 回滚
+    }
+    try expectEqual(7, (try userAge(&env, 1)).?);
+}
+
 // suite.ts:485 deletes everything only with all()
 test "写了 all() 才删整张表" {
     var env = try fixture.seeded();

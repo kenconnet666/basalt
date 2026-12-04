@@ -12,6 +12,38 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const Name = struct { name: []const u8 };
 
+// suite.ts:623 merges only when the condition on the current and incoming rows holds
+test "upsert 的 onlyIf：现有的行和要插入的值满足条件才覆盖" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const u = refs.user;
+    const alice = try chain.from(fixture.User).where(.{u.name.eq("alice")}).single(db, arena);
+    const Upsert = struct {
+        fn run(d: anytype, a: std.mem.Allocator, base: fixture.User, name: []const u8, age: i32) !u64 {
+            var row = base;
+            row.name = name;
+            row.age = age;
+            return chain.insert(fixture.User).values(.{ .id = row.id, .name = row.name, .age = row.age, .company_id = row.company_id, .attrs = row.attrs, .created_at = row.created_at })
+                .onConflict(.{u.id}).merge(.{ u.name, u.age }).onlyIf(.{u.age.lt(chain.excluded(u.age))}).execute(d, a);
+        }
+    };
+    // 新行的 age 不比现有的大：不更新
+    _ = try Upsert.run(db, arena, alice, "older", 20);
+    const same = (try chain.from(fixture.User).find(db, arena, alice.id)).?;
+    try std.testing.expectEqualStrings("alice", same.name);
+    try std.testing.expectEqual(30, same.age.?);
+    _ = try Upsert.run(db, arena, alice, "alice2", 31);
+    const after = (try chain.from(fixture.User).find(db, arena, alice.id)).?;
+    try std.testing.expectEqualStrings("alice2", after.name);
+    try std.testing.expectEqual(31, after.age.?);
+    const st = try chain.insert(fixture.User).values(.{ .id = @as(i64, 1), .name = "x", .age = @as(?i32, 1), .company_id = @as(?i64, null), .attrs = fixture.Attrs{}, .created_at = alice.created_at })
+        .onConflict(.{u.id}).merge(.{ u.name, u.age }).onlyIf(.{u.age.lt(chain.excluded(u.age))}).render(.postgres, arena);
+    try std.testing.expectEqualStrings("INSERT INTO t_user AS t0 (id, name, age, company_id, attrs, created_at) VALUES ($1, $2, $3, $4, $5, $6)" ++
+        " ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, age = EXCLUDED.age WHERE t0.age < EXCLUDED.age RETURNING id", st.sql);
+}
+
 // suite.ts:649 upserts by merging, defaulting the merged columns, and ignoring
 test "upsert：覆盖给出的列、不给列时覆盖插入的全部列、冲突时什么都不做" {
     var env = try fixture.seeded();

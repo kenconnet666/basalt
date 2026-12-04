@@ -31,4 +31,8 @@ test {
     _ = @import("subqueries.zig");
     _ = @import("group_join.zig");
     _ = @import("fill.zig");
+    _ = @import("changes.zig");
+    _ = @import("guards.zig");
+    _ = @import("write_events.zig");
+    _ = @import("bulk.zig");
 }

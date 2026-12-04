@@ -174,7 +174,7 @@ fn concat(gpa: Allocator, segs: []const Seg, len: usize) Allocator.Error![]const
 
 /// 运行期规划查询。gpa 要是 arena：模板和规划时的临时列表都在里面，和渲染结果一起释放。
 pub fn planSelect(gpa: Allocator, spec: orm.SelectSpec, d: Dialect, diag: *Diag) Error!Template {
-    var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .ctx_base = spec.params, .diag = diag };
+    var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .ctx_base = spec.params, .diag = diag, .kind = spec.scope_kind };
     defer p.deinit();
     @setEvalBranchQuota(2_000_000);
     var t = try selectTemplate(&p, &spec);
@@ -213,8 +213,6 @@ pub fn planWrite(gpa: Allocator, spec: orm.WriteSpec, d: Dialect, diag: *Diag) E
     _ = try p.addScope("", spec.table, null);
     var out: WriteOut = .{};
     try writePass(&p, &spec, &out);
-    // 更新、删除里不允许多对一导航（要 JOIN，各库写法不一，同 easy-query-ts）；一对多的 any 可以
-    for (p.joins.items) |j| if (j.scope == 0) return p.fail(.{"to-one navigations are not allowed in update / delete; use a to-many any() or compare the foreign key"});
     var parts: List(Template.Part) = .{};
     try parts.append(gpa, out.head);
     if (out.row) |r| try parts.append(gpa, r);
@@ -1078,6 +1076,10 @@ const Planner = struct {
             const t = p.self_table orelse return p.fail(.{"a column of the entity's own scope is only allowed in data_scope"});
             return p.qualified(p.self_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
         }
+        if (std.mem.eql(u8, r.scope, orm.excluded_scope)) {
+            const t = p.scopes.items[0].table;
+            return p.texts(.{ "EXCLUDED.", findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }) });
+        }
         if (std.mem.eql(u8, r.scope, orm.owner_scope)) {
             const t = p.owner_table orelse return p.fail(.{"a column of the relation's owner is only allowed in relation conditions"});
             return p.qualified(p.owner_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
@@ -1167,12 +1169,12 @@ const Planner = struct {
             .in_sub => |x| {
                 try p.expr(x.e.*);
                 try p.text(if (x.negated) " NOT IN (" else " IN (");
-                try p.nested(x.q);
+                try p.nestedSelect(x.q, true);
                 try p.text(")");
             },
             .scalar_sub => |q| {
                 try p.text("(");
-                try p.nested(q);
+                try p.nestedSelect(q, true);
                 try p.text(")");
             },
             .arith => |x| {
@@ -1371,9 +1373,9 @@ const Planner = struct {
     /// 不关联外层的子查询（in(子查询)、标量子查询）：另一个规划器从 t0 起编别名规划它，片段接在这里。
     /// 参数序号是整条语句共用的（前端降 IR 时就排好了），上下文参数共用一个列表。
     /// 过滤条件的开关是子查询自己的和外层的合起来（外层关掉的子查询里也关）
-    fn nested(p: *Planner, q: *const orm.SelectSpec) Error!void {
+    fn nestedSelect(p: *Planner, q: *const orm.SelectSpec, single: bool) Error!void {
         if (!p.emit) return;
-        if (q.columns == null or q.columns.?.len != 1) return p.fail(.{"a subquery must select exactly one column"});
+        if (single and (q.columns == null or q.columns.?.len != 1)) return p.fail(.{"a subquery must select exactly one column"});
         var n: Planner = .{ .gpa = p.gpa, .d = p.d, .filters = q.filters.both(p.filters), .ctx_base = p.ctx_base, .diag = p.diag, .ctx = p.ctx, .kind = .select };
         defer {
             n.ctx = .{};
@@ -1705,77 +1707,224 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
     try out.tail.append(gpa, p.part(tail_start));
 }
 
+/// 写入的样子：plain 是普通的一句；joined 是 set / 条件里有多对一导航（按主键自连接：update 是
+/// `UPDATE t AS t0_w … FROM t t0 LEFT JOIN … WHERE t0_w.主键 = t0.主键`，delete 是 `DELETE FROM t AS t0_w WHERE EXISTS (SELECT 1 FROM t t0 …)`）；
+/// limited 是 orderBy + limit（`WHERE t0.主键 IN (SELECT t0.主键 FROM t t0 … ORDER BY … LIMIT n)`）；unnest 是按主键的批量更新
+const WriteShape = enum { plain, joined, limited, unnest };
+
+/// 自连接时被写的那张表的别名
+const write_alias = "t0_w";
+
 fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void {
     const gpa = p.gpa;
     const t = spec.table;
     const a = p.scopes.items[0].alias;
-    var start = p.mark();
     // 租户列由上下文决定：开着租户过滤时不许自己写
     if (p.filters.tenant) if (t.tenant) |f| if (assigned(spec.set, f.name)) return p.fail(.{
         t.entity, ".", f.name, " is the tenant column, filled from the executor context; use .without(.tenant) to write it yourself",
     });
-    switch (spec.kind) {
-        .insert => {
-            try p.texts(.{ "INSERT INTO ", t.name, " (" });
-            for (spec.set, 0..) |s, i| try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field) });
-            try insertFills(p, spec, .columns);
-            try p.text(") VALUES ");
-            out.head = p.part(start);
-            start = p.mark();
-            try p.text("(");
-            for (spec.set, 0..) |s, i| {
-                if (i > 0) try p.text(", ");
-                try p.expr(s.e);
-            }
-            try insertFills(p, spec, .values);
-            try p.text(")");
-            out.row = .{ .start = start, .end = p.mark(), .repeat = spec.batch };
-            start = p.mark();
-            if (spec.conflict) |cf| try conflict(p, t, cf);
-        },
-        .update => {
-            try p.texts(.{ "UPDATE ", t.name, " AS " });
-            try p.alias(a);
-            try p.text(" SET ");
-            for (spec.set, 0..) |s, i| {
-                try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field), " = " });
-                try p.expr(s.e);
-            }
-            var n = spec.set.len;
-            for (t.on_update) |f| if (!assigned(spec.set, f.field)) try setItem(p, &n, f.column, f.value);
-            try bumpVersion(p, t, spec.set, &n);
-            if (n == 0) return p.fail(.{ "update(", t.entity, "): nothing to set" });
-        },
-        // 软删除：改写成把标记列设成「删了」（当前时间 / TRUE，版本一起换），条件不变；关掉软删除过滤时是物理删除
-        .delete => if (p.filters.soft_delete and t.soft_delete != null) {
+    if (spec.kind == .update) for (t.insert_only) |f| if (assigned(spec.set, f)) return p.fail(.{ t.entity, ".", f, " is insert-only; it cannot be updated" });
+    if (spec.kind == .insert) return insertPass(p, spec, out);
+
+    // 先只登记一遍：set、条件里用到的多对一 JOIN 和子查询（写的时候按同样的顺序取回），由此定下语句的样子
+    p.emit = false;
+    for (spec.set) |s| try p.expr(s.e);
+    const set_joins = p.joins.items.len;
+    for (spec.where) |w| try p.andItem(if (w == .optional) w.optional.e.* else w);
+    for (spec.order_by) |o| try p.expr(o.e);
+    p.emit = true;
+    p.next_sub = 1;
+    const joined = p.joins.items.len > 0;
+    const shape: WriteShape = if (spec.unnest) .unnest else if (spec.limit != null) .limited else if (joined) .joined else .plain;
+    if (shape == .limited) {
+        if (set_joins > 0) return p.fail(.{"orderBy / limit on a write cannot be combined with navigations in set(...)"});
+        if (t.key.len != 1) return p.fail(.{ "orderBy / limit on a write needs a single-column primary key (", t.entity, ")" });
+    }
+    if (shape == .joined) {
+        if (spec.returning.len > 0) return p.fail(.{"returning() cannot be used with navigations in a write"});
+        if (t.key.len == 0) return p.fail(.{ "a write through navigations needs a primary key (", t.entity, ")" });
+    }
+    // 被写的表在哪个名字下：自连接时是 t0_w，条件和 set 里的列是 t0
+    const target = if (shape == .joined) write_alias else alias_names[a];
+    const soft = spec.kind == .delete and p.filters.soft_delete and t.soft_delete != null;
+
+    var start = p.mark();
+    if (spec.kind == .update or soft) {
+        try p.texts(.{ "UPDATE ", t.name, " AS ", target, " SET " });
+        var n: usize = 0;
+        if (soft) {
             const sd = t.soft_delete.?;
-            try p.texts(.{ "UPDATE ", t.name, " AS " });
-            try p.alias(a);
-            try p.texts(.{ " SET ", sd.column, " = ", switch (sd.mark) {
+            try p.texts(.{ sd.column, " = ", switch (sd.mark) {
                 .millis => nowMillis(p.d),
                 .timestamp => "CURRENT_TIMESTAMP",
                 .flag => "TRUE",
             } });
-            var n: usize = 1;
-            try bumpVersion(p, t, &.{}, &n);
+            n = 1;
+            for (t.on_delete) |f| try setItem(p, &n, f.column, f.value);
         } else {
-            try p.texts(.{ "DELETE FROM ", t.name, " AS " });
+            for (spec.set) |s| {
+                try p.texts(.{ if (n > 0) ", " else "", try column(p, t, s.field), " = " });
+                n += 1;
+                if (shape == .unnest) try unnestValue(p, t, s.field) else try p.expr(s.e);
+            }
+            for (t.on_update) |f| if (!assigned(spec.set, f.field)) try setItem(p, &n, f.column, f.value);
+        }
+        if (spec.bump_version) try bumpVersion(p, t, if (soft) &.{} else spec.set, &n, if (shape == .plain or shape == .limited) null else alias_names[a]);
+        if (n == 0) return p.fail(.{ "update(", t.entity, "): nothing to set" });
+        switch (shape) {
+            .joined => {
+                try p.texts(.{ " FROM ", t.name, " " });
+                try p.alias(a);
+                try p.implicitJoins(0);
+            },
+            .unnest => {
+                try p.text(" FROM UNNEST(");
+                try unnestArrays(p, spec);
+                try p.text(") AS u(");
+                try unnestNames(p, t, spec);
+                try p.text(")");
+            },
+            else => {},
+        }
+    } else {
+        try p.texts(.{ "DELETE FROM ", t.name, " AS ", target });
+        if (shape == .joined) {
+            try p.texts(.{ " WHERE EXISTS (SELECT 1 FROM ", t.name, " " });
             try p.alias(a);
-        },
+            try p.implicitJoins(0);
+        }
     }
-    // insert 的头、VALUES 在上面已经分开记了，剩下的冲突子句归到尾部
-    if (spec.kind != .insert) out.head = p.part(start);
+    if (shape == .limited) {
+        // 分批：条件、排序、条数在子查询里（子查询的表也叫 t0，和外层一样）
+        try p.text(" WHERE ");
+        try p.qualified(a, t.key[0]);
+        try p.texts(.{ " IN (SELECT ", alias_dots[a], t.key[0], " FROM ", t.name, " " });
+        try p.alias(a);
+        try p.implicitJoins(0);
+    }
+    out.head = p.part(start);
+    // 自连接的主键相等、批量更新按主键对上：都写在 WHERE 里。自连接的不算作条件（仍要自己的条件或 all()）
+    if (shape == .joined) for (t.key) |k| {
+        const s = p.mark();
+        try p.texts(.{ write_alias, ".", k, " = " });
+        try p.qualified(a, k);
+        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .filter = true });
+    };
+    if (shape == .unnest) for (spec.unnest_keys) |k| {
+        const s = p.mark();
+        try p.qualified(a, try column(p, t, k.field));
+        try p.text(" = ");
+        try unnestValue(p, t, k.field);
+        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true });
+    };
     for (spec.where) |w| {
         const s = p.mark();
         try p.andItem(if (w == .optional) w.optional.e.* else w);
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
-    if (spec.kind != .insert) try p.rootFilters(t, a, &out.where);
-    // 尾部：insert 的冲突子句（从上面的 start 起）、RETURNING
-    if (spec.kind != .insert) start = p.mark();
+    try p.rootFilters(t, a, &out.where);
+    start = p.mark();
+    switch (shape) {
+        .joined => if (spec.kind == .delete and !soft) try p.text(")"),
+        .limited => {
+            for (spec.order_by, 0..) |o, i| {
+                try p.text(if (i == 0) " ORDER BY " else ", ");
+                try p.order(o);
+            }
+            try p.text(" LIMIT ");
+            try p.expr(spec.limit.?);
+            try p.text(")");
+        },
+        else => {},
+    }
     // MySQL 没有 RETURNING：自增主键由驱动从 OK 包里取
     if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
     out.tail = p.part(start);
+}
+
+/// insert：VALUES 的一组（多行时渲染重复）、UNNEST 的批量、或 INSERT … SELECT；冲突子句和 RETURNING 在尾部
+fn insertPass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void {
+    const t = spec.table;
+    var start = p.mark();
+    // onlyIf 的条件要用根表的列（现有的行）：给表起个别名
+    const aliased = if (spec.conflict) |cf| cf.where.len > 0 else false;
+    try p.texts(.{ "INSERT INTO ", t.name, if (aliased) " AS t0 (" else " (" });
+    for (spec.set, 0..) |s, i| try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field) });
+    if (spec.from_query) |q| {
+        // INSERT … SELECT：只写查询选出的列，不加规则填的列
+        try p.text(") ");
+        try p.nestedSelect(q, false);
+        out.head = p.part(start);
+    } else if (spec.unnest) {
+        try insertFills(p, spec, .columns);
+        try p.text(") SELECT ");
+        for (spec.set, 0..) |s, i| {
+            if (i > 0) try p.text(", ");
+            try unnestValue(p, t, s.field);
+        }
+        try insertFills(p, spec, .values);
+        try p.text(" FROM UNNEST(");
+        try unnestArrays(p, spec);
+        try p.text(") AS u(");
+        try unnestNames(p, t, spec);
+        try p.text(")");
+        out.head = p.part(start);
+    } else {
+        try insertFills(p, spec, .columns);
+        try p.text(") VALUES ");
+        out.head = p.part(start);
+        start = p.mark();
+        try p.text("(");
+        for (spec.set, 0..) |s, i| {
+            if (i > 0) try p.text(", ");
+            try p.expr(s.e);
+        }
+        try insertFills(p, spec, .values);
+        try p.text(")");
+        out.row = .{ .start = start, .end = p.mark(), .repeat = spec.batch };
+    }
+    start = p.mark();
+    if (spec.conflict) |cf| try conflict(p, t, cf);
+    if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
+    out.tail = p.part(start);
+}
+
+/// 批量写入里一列的值：文字数组展开出来的那一项转成列的类型
+fn unnestValue(p: *Planner, t: *const Table, field: []const u8) Error!void {
+    const f = fieldOf(t, field) orelse return p.fail(.{ t.entity, " has no column '", field, "'" });
+    try p.texts(.{ "CAST(u.", f.column, " AS ", f.pg_type, ")" });
+}
+
+/// UNNEST 的参数：主键、版本（批量更新）和 set 的每一列，都是文字数组
+fn unnestArrays(p: *Planner, spec: *const orm.WriteSpec) Error!void {
+    var n: usize = 0;
+    for (spec.unnest_keys) |k| try unnestArray(p, &n, k.e);
+    for (spec.set) |s| try unnestArray(p, &n, s.e);
+}
+
+fn unnestArray(p: *Planner, n: *usize, e: Expr) Error!void {
+    if (n.* > 0) try p.text(", ");
+    n.* += 1;
+    try p.text("CAST(");
+    try p.expr(e);
+    try p.text(" AS text[])");
+}
+
+fn unnestNames(p: *Planner, t: *const Table, spec: *const orm.WriteSpec) Error!void {
+    var n: usize = 0;
+    for (spec.unnest_keys) |k| {
+        try p.texts(.{ if (n > 0) ", " else "", try column(p, t, k.field) });
+        n += 1;
+    }
+    for (spec.set) |s| {
+        try p.texts(.{ if (n > 0) ", " else "", try column(p, t, s.field) });
+        n += 1;
+    }
+}
+
+fn fieldOf(t: *const Table, field: []const u8) ?orm.Field {
+    for (t.fields) |f| if (std.mem.eql(u8, f.name, field)) return f;
+    return null;
 }
 
 fn assigned(set: []const orm.WriteSpec.Assign, field: []const u8) bool {
@@ -1789,7 +1938,7 @@ fn insertFills(p: *Planner, spec: *const orm.WriteSpec, comptime what: enum { co
     const t = spec.table;
     var n = spec.set.len;
     if (p.filters.tenant) if (t.tenant) |f| if (!assigned(spec.set, f.name)) try fillItem(p, what, &n, f.column, .{ .ext = f.name });
-    if (t.version) |f| if (!assigned(spec.set, f.name)) try fillItem(p, what, &n, f.column, .{ .sql = "0" });
+    if (t.version) |f| if (!assigned(spec.set, f.name)) try fillItem(p, what, &n, f.column, if (t.version_rule) |r| r.initial else .{ .sql = "0" });
     if (t.soft_delete) |sd| if (sd.mark == .flag and !assigned(spec.set, sd.field)) try fillItem(p, what, &n, sd.column, .{ .sql = "FALSE" });
     for (t.on_insert) |f| if (!assigned(spec.set, f.field)) try fillItem(p, what, &n, f.column, f.value);
 }
@@ -1807,11 +1956,15 @@ fn setItem(p: *Planner, n: *usize, col_name: []const u8, v: orm.Fill) Error!void
     try p.fill(v);
 }
 
-/// 乐观锁：更新时版本加一（set 里显式给了就用给的）
-fn bumpVersion(p: *Planner, t: *const Table, set: []const orm.WriteSpec.Assign, n: *usize) Error!void {
+/// 乐观锁：更新时版本换成下一个（加一，或自定义规则的 next；set 里显式给了就用给的）。
+/// qualify：自连接、批量更新时列名前要写表的别名（否则和 FROM 里同名的列分不清）
+fn bumpVersion(p: *Planner, t: *const Table, set: []const orm.WriteSpec.Assign, n: *usize, qualify: ?[]const u8) Error!void {
     const f = t.version orelse return;
     if (assigned(set, f.name)) return;
-    try p.texts(.{ if (n.* > 0) ", " else "", f.column, " = ", f.column, " + 1" });
+    if (t.version_rule) |r| return setItem(p, n, f.column, r.next);
+    try p.texts(.{ if (n.* > 0) ", " else "", f.column, " = " });
+    if (qualify) |q| try p.texts(.{ q, "." });
+    try p.texts(.{ f.column, " + 1" });
     n.* += 1;
 }
 
@@ -1840,8 +1993,15 @@ fn conflict(p: *Planner, t: *const Table, cf: orm.WriteSpec.Conflict) Error!void
                 const c = try column(p, t, f);
                 try p.texts(.{ if (i > 0) ", " else " DO UPDATE SET ", c, " = EXCLUDED.", c });
             }
+            // onlyIf：条件成立才覆盖（t0 是现有的行，EXCLUDED 是要插入的）
+            for (cf.where, 0..) |w, i| {
+                try p.text(if (i == 0) " WHERE " else " AND ");
+                try p.andItem(w);
+            }
         },
-        .mysql => if (cf.update) |fields| {
+        .mysql => if (cf.where.len > 0) {
+            return p.fail(.{"upsert onlyIf(...) is only supported on PostgreSQL"});
+        } else if (cf.update) |fields| {
             try p.text(" AS excluded ON DUPLICATE KEY UPDATE ");
             for (fields, 0..) |f, i| {
                 const c = try column(p, t, f);

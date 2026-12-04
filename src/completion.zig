@@ -68,6 +68,25 @@ fn relationProbes(db: *testing.FakeDb) void {
     _ = db.with(.{}). // complete: use, without
 }
 
+/// P4 加的写法：写入语句的新方法、写列的策略、差异更新、聚合保存、写入事件
+fn writeProbes(row: port.User, ev: chain.WriteEvent) void {
+    const pu = port_refs.user;
+    _ = chain. // complete: save, remove, excluded, Columns, WriteOpts
+    _ = chain.update(port.User). // complete: orderBy, limit, expectRows, ignoreVersion, withVersion, changes, returning
+    _ = chain.update(port.User).set(.{ .name = "x" }).where(.{pu.id.eq(1)}). // complete: orderBy, limit, expectRows, returning, execute
+    _ = chain.delete(port.User). // complete: orderBy, limit, expectRows, withVersion, returning, hardDelete
+    _ = chain.insert(port.User). // complete: values, columns, fromQuery, returning
+    _ = chain.insert(port.User).values(row). // complete: columns, returning, onConflict, execute
+    _ = chain.insert(port.User).values(row).onConflict(.{pu.id}).merge(.{pu.name}). // complete: onlyIf, execute
+    _ = chain.update(port.User).entity(row). // complete: columns, execute, render
+    _ = chain.update(port.User).entities(&.{row}). // complete: batch, columns, execute
+    _ = chain.update(port.User).changes(row, .{ .name = "x" }). // complete: execute, render
+    _ = chain.save(port.User, .{ .name = "x" }, .{}). // complete-exact: value, execute
+    _ = chain.remove(port.User, @as(i64, 1), .{}). // complete-exact: key, execute
+    _ = ev. // complete: set, before, beforeRows
+    _ = chain.Columns. // complete-exact: all, not_null, null
+}
+
 const port = @import("port/fixture.zig");
 const port_refs = @import("port/refs.zig");
 

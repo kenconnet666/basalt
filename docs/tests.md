@@ -13,18 +13,18 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 
 | 类别 | 个数 | 说明 |
 |---|---|---|
-| 移植 | 308 | 照原用例的数据和断言写成 Zig 测试；原来在运行期报的错，basalt 能在编译期拦住的就写成报错用例 |
-| 不适合 | 118 | 理由见第 4 节：别的方言 67、缓存 20、afterCommit 5、分库分表 7、Standard Schema 7、TS 特有 7、其他 5 |
+| 移植 | 306 | 照原用例的数据和断言写成 Zig 测试；原来在运行期报的错，basalt 能在编译期拦住的就写成报错用例 |
+| 不适合 | 120 | 理由见第 4 节：别的方言 67、缓存 20、afterCommit 5、分库分表 7、Standard Schema 7、TS 特有 7、其他 7 |
 | 这边新增 | 开始时单元 56 + 探针 75 + 报错用例 54，随每批增加 | basalt 自己的测试：补全探针、编译报错、两库 PREPARE、HTTP、强类型 JSON 等（第 5 节） |
 
-要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」。做到哪一批时发现用例要的功能属于后面的批，就把它挪过去（P1 挪出了 4 个；P3 挪出 1 个：oneOfMany「不能保存」跟聚合保存去 P4）：
+要移植的 308 个按要用到的功能分成 8 批，外加一组「后做」。做到哪一批时发现用例要的功能属于后面的批，就把它挪过去（P1 挪出了 4 个；P3 挪出 1 个：oneOfMany「不能保存」跟聚合保存去 P4；P4 有 2 个改成不适合：SQLite 的参数个数上限）：
 
 | 批 | 主题 | 用例 | 已移植 | 这一批要做的新功能 |
 |---|---|---|---|---|
 | P1 | 测试夹具 + 已有功能的用例 | 74 | 74 | 移植 fixture（实体、种子数据）；列类型的编解码（时间、小数、JSON、枚举、布尔的软删除）；LIKE 参数转义；写入的 `all()`；录语句的执行器。做的时候顺带加了：`merge(.{})`、select 里归成一组的对象、时间列（比较 / 区间 / max）、`in(切片)`、树的 `.self = true`、data_scope 某种语句给空、`db_defaults`、和可空值比较的编译报错 |
 | P2 | 查询补全 | 42 | 42 | 根查询聚合、distinct / distinctOn、countDistinct、CASE、matches / ILIKE、NULL 安全相等、dateTrunc、joining、lag / lead / firstValue…、ROLLUP / CUBE、NOWAIT / SKIP LOCKED、firstOrThrow / single、explain、toTree、include、视图、原生 SQL 片段、函数库（字符串 / 数学 / 日期 / cast / greatest）、Pg.* 函数、whereKey(s) |
 | P3 | 关系、连接、子查询、拦截器开关 | 41 | 41 | right / cross join、in(子查询) / 标量子查询、groupJoin、oneOfMany、关系选项（required、固定条件、空键跳过、关系上的开关）、复合外键、直达关系、任意条件的关系、按键填充、只在一个导航上关拦截器、默认关着的拦截器 |
-| P4 | 写入 | 41 | 0 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
+| P4 | 写入 | 39 | 39 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
 | P5 | 列类型 | 44 | 0 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
 | P6 | 运行时 | 28 | 0 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 0 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
@@ -110,7 +110,37 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
   data_scope 写 `.opt_in = true` 是默认关着（原版 `enabled: false` 的拦截器）。
 - **按键填充**：`q.fillMany(q 里的键, 主查询里的值)` / `fillOne`，字段声明成 `[]const q 的行` / `?q 的行`；q 里的 toList 照常，
   q 带 limit 是编译错误。查询不绑定库，原版「查询来自另一个库」不适用。
-- **inCsv**：`列.inCsv(文本列或值)`（PG 的 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），任意条件的关系里用。## 3. 状态
+- **inCsv**：`列.inCsv(文本列或值)`（PG 的 `CAST(列 AS TEXT) = ANY(STRING_TO_ARRAY(串, ','))`），任意条件的关系里用。
+
+### P4 里新定的写法（自己定的）
+
+- **聚合保存**：`chain.save(User, 值, include).execute(db, arena)` 返回读回的根行，`chain.remove(Post, 主键, include)` 返回删没删到。
+  值是匿名结构体（只写给了的字段；对多的子项是元组或切片，对一是一个值或 null），带主键的是更新、不带的是插入；
+  include 是结构体字面量，每项可选 `.include`（下一层）、`.removed = .delete / .unlink / .keep`、`.key = .title`（业务键）。
+  移除的子项没说怎么办时：外键可空就置空，否则 `error.RemovedChildrenNeedPolicy`（不替调用方删）；多对多默认只删中间表的行。
+  值里的导航没列进 include、任意条件 / 直达 / oneOfMany 的关系、`.unlink` 用在不可空的外键上，都是编译错误。
+  整个保存在一个事务里（在事务里调用时是保存点）；每条语句都在编译期规划好，参数按位置拼。
+- **写入的样子**由规划器按用到的东西选：set / 条件里有多对一导航时按主键自连接（update 是 `UPDATE t AS t0_w … FROM t t0 LEFT JOIN …`，
+  delete 是 `DELETE … WHERE EXISTS (SELECT 1 FROM t t0 …)`），去掉了原来「写入里不许多对一导航」的编译错误；
+  `orderBy(…).limit(n)` 是分批（`WHERE 主键 IN (SELECT 主键 … ORDER BY … LIMIT n)`）。带导航的写入不能 returning，分批时 set 里不能有导航。
+- **批量写入走 UNNEST**：多行 insert 达到 100 行（`chain.bulk_rows`）、`entities(rows).batch()` 都是一条语句，每列一个文字数组参数，
+  库里 `CAST(u.列 AS 列的类型)`（时刻写 ISO 文字，NULL 元素照传）；PG 上因此没有参数个数的上限，原版按 SQLite 上限分块的两个用例不适合。
+  元数据的列上记下了 PG 的类型（`Field.pg_type`）。
+- **按值挑列的写入在运行期规划**：`columns(.not_null / .null)`（insert、entity、entities）、`changes(before, after)` 写哪几列要看值，
+  用同一个规划器在运行期规划；参数仍按编译期的 Src 取，规则和上下文的值按名字在运行期找。多行时按写的列分组，一组一条。
+  `changes` 按列的编码比较（时刻比微秒、JSON 比内容、小数比数值），没有变化时不发语句（render 是 `error.NothingChanged`），改主键是 `error.KeyChanged`。
+- **returning(T)**：insert / update / delete 都能接，T 的字段是列名（整行写实体本身），结果按列类型解码。
+- **INSERT … SELECT**：`insert(E).fromQuery(q)`，列是 q 的结果类型的字段（目标表没有的是编译错误），不加规则填的列。
+- **upsert 的条件**：`merge(…).onlyIf(.{u.age.lt(chain.excluded(u.age))})`，根表的列是现有的行，`chain.excluded(列)` 是要插入的值；
+  有条件时 insert 写成 `INSERT INTO t AS t0 …`。
+- **版本**：`ignoreVersion()`（不换也不比）、表达式更新的 `withVersion(v)`（条件带版本，改到 0 行是 VersionConflict）、
+  自定义版本规则 `pub const optimistic_lock = .{ .field = .rev, .initial = f, .next = g }`（两个实体上的函数）；delete 也能 withVersion。
+- **列的规则**：`pub const insert_only = .{.created_by}`（set 里写是编译错误，整行更新不写）、`pub const on_delete = .{ .deleted_by = orm.ctx(.user) }`
+  （软删除时一并写）、规则的值可以是库里算的 `orm.raw("…")`。
+- **护栏写在执行器上下文的类型上**（和 onWrite 钩子一处）：`pub const hard_delete = .forbid;`（没有软删除的实体要写 `hardDelete()`，否则编译错误）、
+  `pub const max_rows = n;`（没写 limit 的 toList 只取 n + 1 行，超了是 `error.TooManyRows`）、`pub const audit_before = true;`
+  （改 / 删之前按同样的条件读出整行放进事件，`ev.beforeRows(E)` 解码）。写入事件另带 `set`（写了哪些列，含规则填的）。
+- **expectRows(n, err)**：改 / 删到的行数不是 n 时 execute 返回 err（错误值作参数，在事务里由调用方回滚）。## 3. 状态
 
 | 标记 | 意思 |
 |---|---|
@@ -119,7 +149,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | ➖ | 不适合，理由见第 4 节 |
 | — | 占位，不是用例 |
 
-## 4. 不适合的（118 个）
+## 4. 不适合的（120 个）
 
 | 理由 | 个数 | 哪些 |
 |---|---|---|
@@ -131,6 +161,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | Zig 里实体就是类型，没有 schema 对象 | 4 | compose（合并 / 挂载 schema）、adhoc 的「不在 schema 里的实体」：这边本来就不登记 |
 | 表提示、跨库链接 | 2 | PG 没有表提示；跨库链接 easy-query-ts 自己也不对 PG 做 |
 | SQL 快照命令 | 2 | 这边直接在测试里断言 SQL，`test-sql` 拿到库里 PREPARE（parity.md 第 13 节） |
+| SQLite 的参数个数上限 | 2 | 大的 insert 分块、超长的 in 列表报错：PG 上多行 insert 达到 100 行是一条 UNNEST，`in(切片)` 是一个数组参数，都不受参数个数限制 |
 | 其他 | 4 | requestContext（没有 AsyncLocalStorage，上下文显式传 `db.with(ctx)`）；「没有 RETURNING 的库报不支持」（PG 有）；SQLite 的 lock()（这边是 forUpdate）；unsigned 只能用在数值列（Zig 的整数类型自带有无符号，PG 没有 UNSIGNED） |
 
 ## 5. 这边新增的
@@ -139,8 +170,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 类 | 现在 | 随移植增加的 |
 |---|---|---|
-| 补全探针（`src/completion.zig`） | 114 | 每个新的公开写法一条（用户定优先补全） |
-| 编译报错（`src/compile_errors.zig`） | 78（其中 15 个是移植的） | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
+| 补全探针（`src/completion.zig`） | 128 | 每个新的公开写法一条（用户定优先补全） |
+| 编译报错（`src/compile_errors.zig`） | 88（其中 24 个是移植的） | 原来运行期报的错、这边编译期拦住的；对应 `types.check.ts`（29 个负例）、`brand.check.ts`（4 个，P5）的负例也写在这里。`capabilities.check.ts`（方言能力，12 个）只留「不在事务里 forUpdate」这类 PG 上有意义的，其余不适合 |
 | 两库 PREPARE（`zig build test-sql`） | PG 80 / MySQL 68 句 | 移植的用例在 PG 上真的执行，不再另记 |
 | 编译期和运行期规划一致 | 1 | 动态查询用到的新写法各加一句 |
 | HTTP、强类型 JSON、动态查询的解析 | 3 + 10 + 2 | — |
@@ -175,14 +206,14 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 389 | writes | updates with expressions and conditions | P1 | ✅ | writes.zig |
 | 405 | writes | updates and deletes through many-navigation subqueries | P1 | ✅ | writes.zig |
 | 425 | writes | updates a whole row by primary key | P1 | ✅ | writes.zig |
-| 447 | writes | updates and deletes in batches with orderBy().limit(n) | P4 | 📐 |  |
+| 447 | writes | updates and deletes in batches with orderBy().limit(n) | P4 | ✅ | writes.zig |
 | 485 | writes | deletes everything only with all() | P1 | ✅ | writes.zig |
 | 490 | writes | commits and rolls back transactions | P1 | ✅ | writes.zig |
 | 521 | writes | serializes concurrent transactions that lock the same row | P1 | ✅ | writes.zig |
 | 549 | writes | lock() serializes read-modify-write on the same row and reports whether it exists | P1 | ✅ | writes.zig |
 | 567 | writes | afterCommit runs after commit only; afterRollback after rollback only | 不适合：afterCommit | ➖ |  |
-| 591 | writes | expectRows throws its error and rolls back when the update hits another number of rows | P4 | 📐 |  |
-| 623 | upsert and interceptors | merges only when the condition on the current and incoming rows holds | P4 | 📐 |  |
+| 591 | writes | expectRows throws its error and rolls back when the update hits another number of rows | P4 | ✅ | writes.zig（错误值是 expectRows 的第二个参数） |
+| 623 | upsert and interceptors | merges only when the condition on the current and incoming rows holds | P4 | ✅ | interceptors.zig（onlyIf + chain.excluded） |
 | 649 | upsert and interceptors | upserts by merging, defaulting the merged columns, and ignoring | P1 | ✅ | interceptors.zig |
 | 677 | upsert and interceptors | applies filters to the root, joins, subqueries, toList and writes | P1 | ✅ | interceptors.zig |
 | 718 | upsert and interceptors | fills values before insert and update | P1 | ✅ | interceptors.zig |
@@ -206,22 +237,22 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 1329 | many-to-many and composite relations | builds object trees through the junction table, with per-parent limits | P1 | ✅ | relations.zig |
 | 1347 | many-to-many and composite relations | works from the other side too | P1 | ✅ | relations.zig |
 | 1364 | many-to-many and composite relations | matches composite foreign keys on every column | P3 | ✅ | relations.zig |
-| 1434 | save, returnEntity, batch updates and write hooks | saves a new parent together with its children | P4 | 📐 |  |
-| 1460 | save, returnEntity, batch updates and write hooks | updates only the given columns of an existing parent and deletes removed children | P4 | 📐 |  |
-| 1500 | save, returnEntity, batch updates and write hooks | refuses to guess what to do with removed children and unknown navigations | P4 | 📐 |  |
-| 1519 | save, returnEntity, batch updates and write hooks | matches children by a business key and keeps the rest | P4 | 📐 |  |
-| 1548 | save, returnEntity, batch updates and write hooks | saves a many-to-one target first and nested children after the parent | P4 | 📐 |  |
-| 1587 | save, returnEntity, batch updates and write hooks | unlinks removed children whose foreign key is nullable | P4 | 📐 |  |
-| 1603 | save, returnEntity, batch updates and write hooks | rolls the whole save back when a child fails | P4 | 📐 |  |
-| 1622 | save, returnEntity, batch updates and write hooks | removes a row with the children it owns | P4 | 📐 |  |
-| 1630 | save, returnEntity, batch updates and write hooks | links many-to-many targets by key and saves the new ones | P4 | 📐 |  |
+| 1434 | save, returnEntity, batch updates and write hooks | saves a new parent together with its children | P4 | ✅ | saves.zig |
+| 1460 | save, returnEntity, batch updates and write hooks | updates only the given columns of an existing parent and deletes removed children | P4 | ✅ | saves.zig |
+| 1500 | save, returnEntity, batch updates and write hooks | refuses to guess what to do with removed children and unknown navigations | P4 | ✅ | saves.zig（另两条是报错用例） |
+| 1519 | save, returnEntity, batch updates and write hooks | matches children by a business key and keeps the rest | P4 | ✅ | saves.zig |
+| 1548 | save, returnEntity, batch updates and write hooks | saves a many-to-one target first and nested children after the parent | P4 | ✅ | saves.zig |
+| 1587 | save, returnEntity, batch updates and write hooks | unlinks removed children whose foreign key is nullable | P4 | ✅ | saves.zig |
+| 1603 | save, returnEntity, batch updates and write hooks | rolls the whole save back when a child fails | P4 | ✅ | saves.zig |
+| 1622 | save, returnEntity, batch updates and write hooks | removes a row with the children it owns | P4 | ✅ | saves.zig |
+| 1630 | save, returnEntity, batch updates and write hooks | links many-to-many targets by key and saves the new ones | P4 | ✅ | saves.zig |
 | 1666 | save, returnEntity, batch updates and write hooks | returns the whole inserted row | P1 | ✅ | saves.zig |
 | 1675 | save, returnEntity, batch updates and write hooks | returns database defaults and client defaults of an inserted row | P1 | ✅ | saves.zig |
 | 1692 | save, returnEntity, batch updates and write hooks | updates a batch of entities by primary key | P1 | ✅ | saves.zig |
-| 1716 | save, returnEntity, batch updates and write hooks | merges a batch of entity updates into one statement per written column set | P4 | 📐 |  |
-| 1746 | save, returnEntity, batch updates and write hooks | writes only the columns the strategy picks | P4 | 📐 |  |
-| 1763 | save, returnEntity, batch updates and write hooks | updates and deletes through many-to-one navigations | P4 | 📐 |  |
-| 1809 | save, returnEntity, batch updates and write hooks | hands the rows before an update to interceptors that ask for them | P4 | 📐 |  |
+| 1716 | save, returnEntity, batch updates and write hooks | merges a batch of entity updates into one statement per written column set | P4 | ✅ | saves.zig（一条 UPDATE … FROM UNNEST） |
+| 1746 | save, returnEntity, batch updates and write hooks | writes only the columns the strategy picks | P4 | ✅ | saves.zig |
+| 1763 | save, returnEntity, batch updates and write hooks | updates and deletes through many-to-one navigations | P4 | ✅ | saves.zig（returning 的那条是报错用例） |
+| 1809 | save, returnEntity, batch updates and write hooks | hands the rows before an update to interceptors that ask for them | P4 | ✅ | saves.zig（上下文类型上 audit_before = true） |
 | 1837 | save, returnEntity, batch updates and write hooks | notifies afterWrite interceptors after every write | P1 | ✅ | saves.zig |
 | 1895 | code-first DDL | creates a table from the entity definition and round-trips every column type | P7 | 📐 |  |
 | 1947 | generated columns and index kinds | computes generated columns in the database, refuses to write them, and builds expression / partial indexes where supported | P7 | 📐 |  |
@@ -235,8 +266,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 2374 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | locks rows with NOWAIT and SKIP LOCKED | P2 | ✅ | dialect.zig |
 | 2417 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | rolls up subtotals and a grand total | P2 | ✅ | dialect.zig |
 | 2440 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | cubes every combination of the keys | P2 | ✅ | dialect.zig |
-| 2453 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | inserts from a query without the data leaving the database | P4 | 📐 |  |
-| 2506 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | returns columns of inserted, updated and deleted rows | P4 | 📐 |  |
+| 2453 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | inserts from a query without the data leaving the database | P4 | ✅ | dialect.zig（副本表是 fixture 的 PostCopy） |
+| 2506 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | returns columns of inserted, updated and deleted rows | P4 | ✅ | dialect.zig（returning(结果类型)） |
 | 2546 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | reports returning as unsupported where the database has none | 不适合：PG 有 RETURNING | ➖ |  |
 | 2563 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | replaces tables for a whole query tree with mapTables | P8 | 📐 |  |
 | 2612 | streaming, cancellation and transactions | streams rows in batches without loading everything first | P6 | 📐 |  |
@@ -251,8 +282,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 2933 | column rules | validates enum values on write and read | P5 | 📐 |  |
 | 2954 | column rules | guards updates by version and bumps it on every update | P1 | ✅ | column_rules.zig |
 | 2983 | column rules | merges versioned updates and still encodes encrypted columns | P5 | 📐 |  |
-| 3016 | column rules | ignores the version when asked and guards deletes by version (official VersionTest) | P4 | 📐 |  |
-| 3055 | column rules | never updates insert-only columns | P4 | 📐 |  |
+| 3016 | column rules | ignores the version when asked and guards deletes by version (official VersionTest) | P4 | ✅ | column_rules.zig（没有版本列的 withVersion 是报错用例） |
+| 3055 | column rules | never updates insert-only columns | P4 | ✅ | column_rules.zig（set 里写只插入的列是报错用例） |
 | 3075 | column rules | encrypts transparently, including in equality conditions | P5 | 📐 |  |
 | 3092 | subqueries, derived tables, unions and CTEs | groupJoin: aggregates over a grouped LEFT JOIN match the correlated subqueries | P3 | ✅ | subqueries.zig（只数一部分是 groupJoin().countWhere） |
 | 3122 | subqueries, derived tables, unions and CTEs | implicit subqueries: all, at(i), countDistinct (official sub-query/README) | P3 | ✅ | subqueries.zig（at(i).列 写成 列.nth(导航, i)；导航上 limit 之后 count 是报错用例） |
@@ -290,7 +321,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3977 | root aggregates, decimal arithmetic and insert chunking | returns null for aggregates over no rows | P2 | ✅ | aggregates.zig |
 | 3985 | root aggregates, decimal arithmetic and insert chunking | refuses aggregates combined with limit | P2 | ✅ | aggregates.zig |
 | 3997 | root aggregates, decimal arithmetic and insert chunking | does arithmetic on decimal columns with numbers, decimal text and other columns | P5 | 📐 |  |
-| 4036 | root aggregates, decimal arithmetic and insert chunking | inserts many rows, splitting them into statements below the parameter limit | P4 | 📐 |  |
+| 4036 | root aggregates, decimal arithmetic and insert chunking | inserts many rows, splitting them into statements below the parameter limit | P4 | ✅ | aggregates.zig（PG 上是一条 UNNEST，不用分块） |
 
 ### test/test/adhoc.test.ts
 
@@ -355,10 +386,10 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 11 | sqlite: changes / withVersion | 只 set 变了的列；没有变化不发语句；按列的类型比较 | P4 | 📐 |  |
-| 37 | sqlite: changes / withVersion | 带版本列时按 before 的版本定位，写入下一个版本；旧的 before 再保存就抛错 | P4 | 📐 |  |
-| 51 | sqlite: changes / withVersion | 表达式更新 withVersion：条件带版本、写入下一个；版本对不上就抛错 | P4 | 📐 |  |
-| 79 | sqlite: changes / withVersion | 自定义版本规则：UUID 版本 | P4 | 📐 |  |
+| 11 | sqlite: changes / withVersion | 只 set 变了的列；没有变化不发语句；按列的类型比较 | P4 | ✅ | changes.zig |
+| 37 | sqlite: changes / withVersion | 带版本列时按 before 的版本定位，写入下一个版本；旧的 before 再保存就抛错 | P4 | ✅ | changes.zig |
+| 51 | sqlite: changes / withVersion | 表达式更新 withVersion：条件带版本、写入下一个；版本对不上就抛错 | P4 | ✅ | changes.zig |
+| 79 | sqlite: changes / withVersion | 自定义版本规则：UUID 版本 | P4 | ✅ | changes.zig（版本规则少了 next 是报错用例） |
 
 ### test/test/compose.test.ts
 
@@ -423,11 +454,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 34 | sqlite: column guards | $onDelete：逻辑删除时一并写入删除人 | P4 | 📐 |  |
-| 47 | sqlite: column guards | 插入值与 $default 可以是库里生成的 sql 片段 | P4 | 📐 |  |
+| 34 | sqlite: column guards | $onDelete：逻辑删除时一并写入删除人 | P4 | ✅ | guards.zig |
+| 47 | sqlite: column guards | 插入值与 $default 可以是库里生成的 sql 片段 | P4 | ✅ | guards.zig |
 | 65 | sqlite: column guards | 加密列上的 like：可分段的策略加密后匹配，不可分段的报错 | P5 | 📐 |  |
-| 85 | sqlite: column guards | hardDelete: 'forbid'：没有逻辑删除的实体要显式 hard() | P4 | 📐 |  |
-| 118 | sqlite: column guards | maxRows：没写 limit 的 toList 超了就报错；limit、toPage 不受限 | P4 | 📐 |  |
+| 85 | sqlite: column guards | hardDelete: 'forbid'：没有逻辑删除的实体要显式 hard() | P4 | ✅ | guards.zig（没写 hardDelete 是报错用例） |
+| 118 | sqlite: column guards | maxRows：没写 limit 的 toList 超了就报错；limit、toPage 不受限 | P4 | ✅ | guards.zig |
 
 ### test/test/interceptor-toggles.test.ts
 
@@ -501,7 +532,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 142 | sqlite: r.oneOfMany | include 带出整行，一条语句，不把父行乘出好几倍 | P3 | ✅ | one_of_many.zig（整行是同名的可空嵌套对象） |
 | 157 | sqlite: r.oneOfMany | 排序相同时按主键定下一条；已按主键排序时不重复写这一列 | P3 | ✅ | one_of_many.zig |
 | 166 | sqlite: r.oneOfMany | 定义时就报出写错的导航 | P3 | ✅ | compile_errors.zig |
-| 182 | sqlite: r.oneOfMany | 不能保存 | P4 | 📐 |  |
+| 182 | sqlite: r.oneOfMany | 不能保存 | P4 | ✅ | compile_errors.zig |
 
 ### test/test/path.test.ts
 
@@ -653,13 +684,13 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 55 | sqlite: SQL text | renders raw fragments with bound parameters | P2 | ✅ | sql_text.zig |
 | 65 | sqlite: SQL text | treats empty in-lists as constant conditions | P1 | ✅ | sql_text.zig |
 | 82 | sqlite: SQL text | rejects comparing with null | P1 | ✅ | compile_errors.zig |
-| 93 | sqlite: SQL text | inserts rows grouped by the columns they set | P4 | 📐 |  |
+| 93 | sqlite: SQL text | inserts rows grouped by the columns they set | P4 | ✅ | sql_text.zig（columns(.not_null) 按写的列分组） |
 | 112 | sqlite: SQL text | renders updates with expressions | P1 | ✅ | sql_text.zig |
 | 124 | sqlite: SQL text | refuses unconditional writes unless all() is called | P1 | ✅ | sql_text.zig |
-| 137 | sqlite: SQL text | joins navigations in writes through a self-join on the primary key | P4 | 📐 |  |
+| 137 | sqlite: SQL text | joins navigations in writes through a self-join on the primary key | P4 | ✅ | sql_text.zig |
 | 159 | sqlite: SQL text | renders explicit joins in call order with their ON conditions | P1 | ✅ | sql_text.zig |
-| 173 | sqlite: SQL text | splits big inserts into statements that stay below the bind-parameter limit | P4 | 📐 |  |
-| 186 | sqlite: SQL text | reports an over-long in-list before it reaches the database | P4 | 📐 |  |
+| 173 | sqlite: SQL text | splits big inserts into statements that stay below the bind-parameter limit | 不适合：PG 没有参数个数的问题 | ➖ |  |
+| 186 | sqlite: SQL text | reports an over-long in-list before it reaches the database | 不适合：PG 没有参数个数的问题 | ➖ |  |
 | 198 | sqlite: SQL text | drops ordering when aggregating the whole query | P2 | ✅ | aggregates.zig |
 | 212 | sqlite: native SQL | binds values, expands arrays and quotes identifiers | P6 | 📐 |  |
 | 220 | sqlite: native SQL | encodes dates and booleans like the builders do | P6 | 📐 |  |
@@ -742,17 +773,17 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 15 | sqlite: write events | 审计拦截器按 kind 拿到各自的字段 | P4 | 📐 |  |
-| 82 | sqlite: write events | 声明 before 的拦截器拿到改之前的整行 | P4 | 📐 |  |
+| 15 | sqlite: write events | 审计拦截器按 kind 拿到各自的字段 | P4 | ✅ | write_events.zig |
+| 82 | sqlite: write events | 声明 before 的拦截器拿到改之前的整行 | P4 | ✅ | write_events.zig |
 
 ### test/test/write-regressions.test.ts
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
 | 42 | sqlite: $onUpdate on rows read back | entity(row) 不把读出来的旧值写回去 | P1 | ✅ | write_regressions.zig |
-| 55 | sqlite: $onUpdate on rows read back | entities(rows).batch() 也一样 | P4 | 📐 |  |
+| 55 | sqlite: $onUpdate on rows read back | entities(rows).batch() 也一样 | P4 | ✅ | write_regressions.zig |
 | 70 | sqlite: $onUpdate on rows read back | set 明确给的值照用 | P1 | ✅ | write_regressions.zig |
-| 84 | sqlite: save with a relation not on the primary key | 父行只给主键时，子项的关联列从库里的行取 | P4 | 📐 |  |
+| 84 | sqlite: save with a relation not on the primary key | 父行只给主键时，子项的关联列从库里的行取 | P4 | ✅ | write_regressions.zig |
 
 ### pg/test/arrays.ts
 
@@ -764,7 +795,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 34 | bulk insert with unnest | inserts 150 rows of every column type in one statement and reads them back unchanged | P4 | 📐 |  |
+| 34 | bulk insert with unnest | inserts 150 rows of every column type in one statement and reads them back unchanged | P4 | ✅ | bulk.zig（User、Item 两张表代替原版的全类型表） |
 
 ### pg/test/compatible.test.ts
 
@@ -808,7 +839,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 37 | pglite: 参数的类型 | batch：小数、日期、时间列的 CASE 分支按列的类型转换 | P4 | 📐 |  |
+| 37 | pglite: 参数的类型 | batch：小数、日期、时间列的 CASE 分支按列的类型转换 | P4 | ✅ | pg_functions.zig |
 | 61 | pglite: 参数的类型 | GROUP BY 带参数的表达式：键选出来了就按序号分组 | P2 | ✅ | pg_functions.zig |
 | 74 | pglite: 参数的类型 | 键里没有参数时照常写表达式 | P2 | ✅ | pg_functions.zig |
 
@@ -820,7 +851,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 43 | postgres: JSON edits and jsonSome | renders jsonb_set with a JSONB parameter and jsonb_to_recordset for array elements | P5 | 📐 |  |
 | 67 | postgres: query forms | renders DISTINCT ON with its keys leading the ORDER BY, ILIKE, ~*, COLLATE and the lock strengths | P2 | ✅ | sql_text.zig |
 | 111 | postgres: generated columns and index kinds | renders GENERATED ALWAYS AS … STORED, USING gin, partial and expression indexes | P7 | 📐 |  |
-| 125 | postgres: batched writes | rewrites orderBy().limit(n) on a delete into a primary-key IN subquery | P4 | 📐 |  |
+| 125 | postgres: batched writes | rewrites orderBy().limit(n) on a delete into a primary-key IN subquery | P4 | ✅ | sql_text.zig |
 | 144 | postgres: code-first DDL | renders array columns as element type plus [] and array conditions with ANY, @> and && | P5 | 📐 |  |
 | 171 | postgres: code-first DDL | stores uuids in the UUID type, ignores unsigned and creates native enum types first | P7 | 📐 |  |
 | 183 | postgres: code-first DDL | renders CREATE TABLE with PG types and an identity column | P7 | 📐 |  |

@@ -62,6 +62,25 @@ fn stockItems() !fixture.Env {
     return env;
 }
 
+// pglite-types.test.ts:37 batch：小数、日期、时间列的 CASE 分支按列的类型转换
+test "批量更新：小数、日期、时刻列按列的类型转换" {
+    var env = try stockItems();
+    defer env.deinit();
+    const arena = env.arena();
+    const it = refs.item;
+    const rows = try chain.from(fixture.Item).where(.{it.id.in(.{ 1, 2 })}).orderBy(.{it.id}).toList(env.db, arena);
+    for (rows) |*r| {
+        r.price = try @TypeOf(r.price).parse("9.99");
+        r.day = try orm.Date.parse("2026-02-02");
+        r.at = try orm.DateTime.parse("2026-02-02T00:00:00Z");
+    }
+    try expectEqual(2, try chain.update(fixture.Item).entities(rows).batch().execute(env.db, arena));
+    const row = (try chain.from(fixture.Item).find(env.db, arena, @as(i32, 1))).?;
+    try expectEqualStrings("9.99", try arena.print("{f}", .{row.price}));
+    try expectEqualStrings("2026-02-02", try arena.print("{f}", .{row.day}));
+    try expectEqualStrings("2026-02-02T00:00:00.000Z", try arena.print("{f}", .{row.at}));
+}
+
 // pglite-types.test.ts:61 GROUP BY 带参数的表达式：键选出来了就按序号分组
 test "分组键里有参数时按序号分组、排序" {
     var env = try stockItems();

@@ -81,6 +81,38 @@ test "条件全被跳过的写入拒绝，写了 all() 才行" {
     try fixture.expectSql(chain.update(fixture.Post).set(.{ .title = "x" }).all(), none, "UPDATE t_post AS t0 SET title = $1 WHERE TRUE", &.{.{ .text = "x" }});
 }
 
+// sqlite.sql.test.ts:93 inserts rows grouped by the columns they set
+test "多行插入按写的列分组（columns(.not_null)）" {
+    var env = try fixture.open();
+    defer env.deinit();
+    const arena = env.arena();
+    const t = orm.DateTime.fromUnixMillis(0);
+    const Row = struct { name: []const u8, age: ?i32, created_at: orm.DateTime, attrs: fixture.Attrs };
+    const rows = [_]Row{ .{ .name = "a", .age = null, .created_at = t, .attrs = .{} }, .{ .name = "b", .age = 1, .created_at = t, .attrs = .{} }, .{ .name = "c", .age = null, .created_at = t, .attrs = .{} } };
+    var rec: fixture.Recorder = .{ .db = env.db };
+    try std.testing.expectEqual(3, try chain.insert(fixture.User).values(@as([]const Row, &rows)).columns(.not_null).execute(&rec, arena));
+    try std.testing.expectEqual(2, rec.statements.items.len);
+    try std.testing.expectEqualStrings("INSERT INTO t_user (name, created_at, attrs) VALUES ($1, $2, $3), ($4, $5, $6)", rec.statements.items[0]);
+    try std.testing.expectEqualStrings("INSERT INTO t_user (name, age, created_at, attrs) VALUES ($1, $2, $3, $4)", rec.statements.items[1]);
+}
+
+// sqlite.sql.test.ts:137 joins navigations in writes through a self-join on the primary key
+test "写入里的导航：按主键自连接" {
+    try fixture.expectSql(chain.update(fixture.User).set(.{ .name = u.company().name.orElse(u.name) }).where(.{u.company().name.startsWith("ac")}), .{},
+        "UPDATE t_user AS t0_w SET name = COALESCE(t1.name, t0.name) FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id" ++
+        " WHERE t0_w.id = t0.id AND t1.name LIKE $1", &.{.{ .text = "ac%" }});
+    try fixture.expectSql(chain.delete(fixture.User).where(.{u.company().name.eq("acme")}), .{},
+        "DELETE FROM t_user AS t0_w WHERE EXISTS (SELECT 1 FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id" ++
+        " WHERE t0_w.id = t0.id AND t1.name = $1)", &.{.{ .text = "acme" }});
+}
+
+// pg/test/sql.test.ts:125 rewrites orderBy().limit(n) on a delete into a primary-key IN subquery
+test "delete 的 orderBy + limit 写成主键 IN 子查询" {
+    const p = refs.post;
+    try fixture.expectSql(chain.delete(fixture.Post).where(.{p.user_id.eq(1)}).orderBy(.{p.id}).limit(500), .{},
+        "DELETE FROM t_post AS t0 WHERE t0.id IN (SELECT t0.id FROM t_post t0 WHERE t0.user_id = $1 ORDER BY t0.id LIMIT $2)", &.{ .{ .int = 1 }, .{ .int = 500 } });
+}
+
 // sqlite.sql.test.ts:159 renders explicit joins in call order with their ON conditions
 test "显式 join 按调用顺序写，带各自的 ON" {
     const jp = refs.post.as("p");

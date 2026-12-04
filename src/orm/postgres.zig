@@ -301,10 +301,26 @@ fn bind(stmt: *pg.Stmt, arena: Allocator, v: Value) !void {
             1005 => try stmt.bind(try listOf(i16, arena, items)),
             1007 => try stmt.bind(try listOf(i32, arena, items)),
             1016 => try stmt.bind(try listOf(i64, arena, items)),
-            1009, 1015 => try stmt.bind(try listOf([]const u8, arena, items)), // text[]、varchar[]
+            // text[]、varchar[]；批量写入的文字数组可以有 NULL 元素
+            1009, 1015 => if (hasNull(items)) try stmt.bind(try nullableText(arena, items)) else try stmt.bind(try listOf([]const u8, arena, items)),
             else => return error.BindWrongType,
         },
     }
+}
+
+fn hasNull(items: []const Value) bool {
+    for (items) |x| if (x == .null) return true;
+    return false;
+}
+
+fn nullableText(arena: Allocator, items: []const Value) ![]const ?[]const u8 {
+    const out = try arena.alloc(?[]const u8, items.len);
+    for (out, items) |*o, item| o.* = switch (item) {
+        .null => null,
+        .text => |s| s,
+        else => return error.BindWrongType,
+    };
+    return out;
 }
 
 fn listOf(comptime T: type, arena: Allocator, items: []const Value) ![]const T {

@@ -243,9 +243,87 @@ test {
     _ = chain.insert(s.Role).values(&rows).returnId(&db, std.heap.page_allocator) catch {};
 }
 
-// case: update 里用多对一导航
-// error: to-one navigations are not allowed in update / delete
-test { sinkWrite(chain.update(s.User).set(.{ .name = "x" }).where(.{u.company().city.eq("a")})); }
+// case: 分批更新（orderBy + limit）的 set 里用了导航
+// error: orderBy / limit on a write cannot be combined with navigations in set(...)
+test { sinkWrite(chain.update(s.User).set(.{ .name = u.company().name }).where(.{u.id.gt(0)}).orderBy(.{u.id}).limit(1)); }
+
+// case: 经导航的写入带 returning（自连接时返回的行对不上；移植自 easy-query-ts suite.ts:1763）
+// error: returning() cannot be used with navigations in a write
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.delete(s.User).where(.{u.company().city.eq("a")}).returning(struct { id: i64 }).execute(&db, std.heap.page_allocator) catch {};
+}
+
+// case: 只插入的列写进了 update 的 set（移植自 easy-query-ts suite.ts:3055）
+// error: is insert-only; it cannot be updated
+test {
+    const Bad = struct {
+        id: i64,
+        created_by: []const u8,
+        pub const table = "t_bad";
+        pub const insert_only = .{.created_by};
+    };
+    sinkWrite(chain.update(Bad).set(.{ .created_by = "bob" }).where(.{chain.sql(bool, "TRUE", .{})}));
+}
+
+// case: 没有版本列的实体用 withVersion（移植自 easy-query-ts suite.ts:3016）
+// error: has no version column
+test { sinkWrite(chain.delete(s.Comment).where(.{refs.comment.id.eq(1)}).withVersion(1)); }
+
+// case: 自定义版本规则少了 next（移植自 easy-query-ts changes.test.ts:79）
+// error: a custom version needs .{ .field, .initial, .next }
+test {
+    const Bad = struct {
+        id: i64,
+        rev: []const u8,
+        pub const table = "t_bad";
+        pub const optimistic_lock = .{ .field = .rev };
+    };
+    sinkWrite(chain.insert(Bad).values(.{ .id = @as(i64, 1) }));
+}
+
+// case: INSERT … SELECT 的查询选了目标表没有的列（移植自 easy-query-ts suite.ts:2453）
+// error: has no column 'nope' (it is selected by the query given to fromQuery)
+test { sinkWrite(chain.insert(s.Post).fromQuery(chain.from(s.User).select(struct { nope: []const u8 }, .{ .nope = u.name }))); }
+
+// case: returning 的结果类型里有表里没有的列
+// error: has no column 'nope'
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.update(s.User).set(.{ .name = "x" }).where(.{u.id.eq(1)}).returning(struct { nope: i64 }).execute(&db, std.heap.page_allocator) catch {};
+}
+
+// case: 执行器上下文禁止物理删除时删没有软删除的实体（移植自 easy-query-ts guards.test.ts:85）
+// error: physical delete of t_comment is forbidden
+test {
+    const Guarded = struct {
+        pub const hard_delete = .forbid;
+    };
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.delete(s.Comment).where(.{refs.comment.id.eq(1)}).execute(db.with(Guarded{}), std.heap.page_allocator) catch {};
+}
+
+// case: save 的值里有导航，include 里没列（移植自 easy-query-ts suite.ts:1500）
+// error: is a navigation; list it in include to save it
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.save(s.User, .{ .id = @as(i64, 1), .posts = .{} }, .{}).execute(&db, std.heap.page_allocator) catch {};
+}
+
+// case: save 任意条件 / 直达 / oneOfMany 的关系（移植自 easy-query-ts suite.ts:1500、one-of-many.test.ts:182）
+// error: is a path / on / oneOfMany relation; it cannot be saved
+test {
+    const port = @import("port/fixture.zig");
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.save(port.Author, .{ .id = @as(i32, 9), .name = "x", .latest_book = .{ .title = "t" } }, .{ .latest_book = .{} }).execute(&db, std.heap.page_allocator) catch {};
+}
+
+// case: 外键不可空却要把移除的子项 unlink
+// error: removed = .unlink needs a nullable foreign key
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.save(s.User, .{ .id = @as(i64, 1), .posts = .{} }, .{ .posts = .{ .removed = .unlink } }).execute(&db, std.heap.page_allocator) catch {};
+}
 
 // case: 有租户列的实体，执行器没带上下文（不会漏掉租户条件）
 // error: the executor has no context field 'tenant_id' (a tenant column or orm.ctx needs it); pass it with db.with(.{ .tenant_id = … })
@@ -267,7 +345,7 @@ test { sinkWrite(chain.insert(s.Folder).values(.{ .tenant_id = @as(i64, 1), .nam
 test { sink(chain.from(s.User).forUpdate()); }
 
 // case: on_insert 里写了常量
-// error: on_insert.n: the value must be orm.now, orm.ctx(.field) or a function
+// error: on_insert.n: the value must be orm.now, orm.ctx(.field), orm.raw("…") or a function
 test {
     const Bad = struct {
         id: i64,

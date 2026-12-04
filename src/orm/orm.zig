@@ -231,6 +231,11 @@ pub fn ctx(comptime field: @EnumLiteral()) Fill {
     return .{ .ext = @tagName(field) };
 }
 
+/// `on_insert` / `on_update` / `on_delete` 里由库算的值（受信任的 SQL）：`orm.raw("'T-' || floor(random() * 1000)")`
+pub fn raw(comptime sql_text: []const u8) Fill {
+    return .{ .sql = sql_text };
+}
+
 fn contains(comptime list: []const []const u8, comptime s: []const u8) bool {
     for (list) |x| if (std.mem.eql(u8, x, s)) return true;
     return false;
@@ -298,16 +303,22 @@ pub const Table = struct {
     soft_delete: ?SoftDelete = null,
     /// 租户列：值取执行器上下文里同名（字段名）的字段
     tenant: ?Field = null,
-    /// 乐观锁的版本列
+    /// 乐观锁的版本列；version_rule 不是 null 时初值和下一个版本由实体上的函数给（否则 0 和加一）
     version: ?Field = null,
+    version_rule: ?VersionRule = null,
     on_insert: []const Auto = &.{},
     on_update: []const Auto = &.{},
+    /// 软删除时一并写的列（删除人这类）
+    on_delete: []const Auto = &.{},
+    /// 只在插入时写的列（字段名）：update 的 set 里写它是编译错误，按主键整行更新不写它
+    insert_only: []const []const u8 = &.{},
     /// 数据权限（实体上的 `data_scope`）：按语句种类的条件，列的作用域是 self_scope
     data_scope: ?DataScope = null,
 
     /// 按语句种类的条件，null 是这种语句不加（如只给改、删加的条件：`.select = .{}`）；
     /// opt_in：默认不加，语句或执行器上 `use(.data_scope)` 才加
     pub const DataScope = struct { select: ?Expr, update: ?Expr, delete: ?Expr, opt_in: bool = false };
+    pub const VersionRule = struct { initial: Fill, next: Fill };
 
     /// 字段名 → 列名
     pub fn column(t: *const Table, field: []const u8) ?[]const u8 {
@@ -321,7 +332,8 @@ pub const Table = struct {
     }
 };
 
-pub const Field = struct { name: []const u8, column: []const u8 };
+/// pg_type：PG 里这一列的类型（批量写入把文字数组转成它）
+pub const Field = struct { name: []const u8, column: []const u8, pg_type: []const u8 = "" };
 
 /// 软删除列和它的写法：可空整数列写删除时间（Unix 毫秒）、可空时刻列写当前时刻（没删是 NULL），布尔列写 TRUE（没删是 FALSE）
 pub const SoftDelete = struct {
@@ -390,7 +402,7 @@ fn Meta(comptime E: type) type {
         };
         const fields: [field_names.len]Field = blk: {
             var out: [field_names.len]Field = undefined;
-            for (field_names, &out) |f, *o| o.* = .{ .name = f, .column = columnName(E, f) };
+            for (field_names, &out) |f, *o| o.* = .{ .name = f, .column = columnName(E, f), .pg_type = types.columnType(Unwrap(@FieldType(E, f)), "postgres") };
             break :blk out;
         };
         const key = columnNames(E, primaryKey(E));
@@ -408,8 +420,11 @@ fn Meta(comptime E: type) type {
             .soft_delete = if (@hasDecl(E, "soft_delete")) softDelete(E) else null,
             .tenant = if (@hasDecl(E, "tenant")) fieldMeta(E, E.tenant, "tenant") else null,
             .version = if (@hasDecl(E, "optimistic_lock")) versionMeta(E) else null,
+            .version_rule = if (@hasDecl(E, "optimistic_lock")) versionRule(E) else null,
             .on_insert = autoFills(E, "on_insert"),
             .on_update = autoFills(E, "on_update"),
+            .on_delete = autoFills(E, "on_delete"),
+            .insert_only = if (@hasDecl(E, "insert_only")) fieldList(E, E.insert_only, "insert_only") else &.{},
             .data_scope = if (@hasDecl(E, "data_scope")) dataScopeOf(E) else null,
         };
     };
@@ -576,10 +591,22 @@ fn softDelete(comptime E: type) SoftDelete {
     return .{ .field = E.soft_delete, .column = c, .mark = mark };
 }
 
+/// 乐观锁的版本列：`.version`（非空整数列，初值 0、每次加一），或自定义规则
+/// `.{ .field = .rev, .initial = firstRev, .next = nextRev }`（两个函数给初值和下一个版本，如 UUID）
 fn versionMeta(comptime E: type) Field {
-    const f = fieldMeta(E, E.optimistic_lock, "optimistic_lock");
-    if (@typeInfo(@FieldType(E, f.name)) != .int) @compileError(@typeName(E) ++ ".optimistic_lock: '" ++ f.name ++ "' must be a non-null integer column");
-    return f;
+    const v = E.optimistic_lock;
+    if (@TypeOf(v) == @EnumLiteral()) {
+        const f = fieldMeta(E, v, "optimistic_lock");
+        if (@typeInfo(@FieldType(E, f.name)) != .int) @compileError(@typeName(E) ++ ".optimistic_lock: '" ++ f.name ++ "' must be a non-null integer column");
+        return f;
+    }
+    if (!@hasField(@TypeOf(v), "field") or !@hasField(@TypeOf(v), "initial") or !@hasField(@TypeOf(v), "next")) @compileError(@typeName(E) ++ ".optimistic_lock: a custom version needs .{ .field, .initial, .next }");
+    return fieldMeta(E, v.field, "optimistic_lock");
+}
+
+fn versionRule(comptime E: type) ?Table.VersionRule {
+    if (@TypeOf(E.optimistic_lock) == @EnumLiteral()) return null;
+    return .{ .initial = .{ .ext = "@optimistic_lock.initial" }, .next = .{ .ext = "@optimistic_lock.next" } };
 }
 
 /// `on_insert` / `on_update` 的声明 → 元数据。函数记成 `@on_insert.字段`，渲染时前端调用它
@@ -591,7 +618,7 @@ fn autoFills(comptime E: type, comptime decl: []const u8) []const Auto {
         for (@typeInfo(@TypeOf(rules)).@"struct".field_names) |f| {
             const column = columnName(E, f);
             const V = @TypeOf(@field(rules, f));
-            const fill: Fill = if (@typeInfo(V) == .@"fn") .{ .ext = "@" ++ decl ++ "." ++ f } else if (V == Fill) @field(rules, f) else @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": the value must be orm.now, orm.ctx(.field) or a function");
+            const fill: Fill = if (@typeInfo(V) == .@"fn") .{ .ext = "@" ++ decl ++ "." ++ f } else if (V == Fill) @field(rules, f) else @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": the value must be orm.now, orm.ctx(.field), orm.raw(\"…\") or a function");
             const C = Unwrap(@FieldType(E, f));
             // orm.now：整数列写 Unix 毫秒，时刻列写库里的当前时刻
             const value: Fill = if (fill != .now or @typeInfo(C) == .int) fill else if (C == DateTime) .{ .sql = "CURRENT_TIMESTAMP" } else @compileError(@typeName(E) ++ "." ++ decl ++ "." ++ f ++ ": orm.now needs an integer (Unix milliseconds) or orm.DateTime column");
@@ -782,6 +809,9 @@ pub const self_scope = "~self";
 /// 关系的条件里「声明关系的表」的作用域名（manyOn / oneOn）
 pub const owner_scope = "~owner";
 
+/// upsert 的 onlyIf 里「这次要插入的值」（PG 的 EXCLUDED）
+pub const excluded_scope = "~excluded";
+
 /// 语句的种类（data_scope 可以按它给不同的条件）
 pub const StatementKind = enum { select, update, delete };
 
@@ -812,7 +842,8 @@ pub fn allOf(comptime items: []const Expr) Expr {
 /// SQL 里就是 `列 LIKE $n`（PG、MySQL 的 LIKE 默认转义符都是反斜杠）。
 /// list：路径尽头是切片，取值时每个元素各自编码，合成一个 `.list`（`in(切片)`：PG 一个数组参数）。
 /// elem：list 的元素是结构体时取它的这个字段（复合主键的 whereKeys 每列一个数组）。
-pub const Src = struct { path: []const []const u8, presence: bool = false, pattern: Pattern = .none, list: bool = false, elem: []const u8 = "" };
+/// text：list 的元素都写成文字（NULL 仍是 NULL），批量写入的 `CAST($n AS text[])` 用，库里再转成列的类型
+pub const Src = struct { path: []const []const u8, presence: bool = false, pattern: Pattern = .none, list: bool = false, elem: []const u8 = "", text: bool = false };
 
 pub const Pattern = enum { none, prefix, suffix, contains };
 
@@ -852,6 +883,11 @@ pub const Lower = struct {
     /// 同 list，取每个元素的字段 elem
     pub fn listOf(comptime self: *Lower, comptime path: []const []const u8, comptime elem: []const u8) Expr {
         return .{ .param = self.add(.{ .path = path, .list = true, .elem = elem }) };
+    }
+
+    /// 同 listOf，元素写成文字（见 Src.text）
+    pub fn textList(comptime self: *Lower, comptime path: []const []const u8, comptime elem: []const u8) Expr {
+        return .{ .param = self.add(.{ .path = path, .list = true, .elem = elem, .text = true }) };
     }
 
     /// LIKE 的模式参数：取值时转义、加 `%`（见 Src.pattern）
@@ -924,6 +960,8 @@ pub const SelectSpec = struct {
     sort_param: u16 = 0,
     /// 前端的参数个数：规划器加的上下文参数（Template.ctx）从这个序号往后排
     params: u16 = 0,
+    /// data_scope 按哪种语句取条件（写入前读「改之前的行」时和那条写入一致）
+    scope_kind: StatementKind = .select,
 
     pub const PerGroup = struct { partition: []const Expr, order: []const Order, limit: Expr };
     pub const Lock = enum { none, update, update_nowait, update_skip_locked, no_key_update, share };
@@ -947,10 +985,23 @@ pub const WriteSpec = struct {
     /// 同 SelectSpec。软删除开着时 delete 改写成 UPDATE；过滤条件不算作 update / delete 的条件
     filters: Filters = .{},
     params: u16 = 0,
+    /// update / delete 的 orderBy + limit：写成 `WHERE 主键 IN (SELECT 主键 … ORDER BY … LIMIT n)`（分批改 / 删）
+    order_by: []const Order = &.{},
+    limit: ?Expr = null,
+    /// INSERT … SELECT：列是 set 的字段（子查询按同样的顺序选），不加规则填的列
+    from_query: ?*const SelectSpec = null,
+    /// update 时版本列换成下一个（ignoreVersion 关掉）
+    bump_version: bool = true,
+    /// 批量：set 的每项是一个文字数组参数（每行一个元素），库里用 UNNEST 展开。
+    /// insert：`INSERT … SELECT CAST(u.列 AS 类型) … FROM UNNEST(…) AS u(…)`；
+    /// update：`UPDATE … SET 列 = CAST(u.列 AS 类型) FROM UNNEST(…) AS u(…) WHERE 主键 = u.主键`（unnest_keys 是主键、版本的数组参数）
+    unnest: bool = false,
+    unnest_keys: []const Assign = &.{},
 
     pub const Assign = struct { field: []const u8, e: Expr };
-    /// 冲突的列（字段名，主键或唯一约束）；update 是 null 时什么都不做，否则用这次要插入的值覆盖这几列
-    pub const Conflict = struct { keys: []const []const u8, update: ?[]const []const u8 };
+    /// 冲突的列（字段名，主键或唯一约束）；update 是 null 时什么都不做，否则用这次要插入的值覆盖这几列；
+    /// where：只在条件成立时覆盖（根表的列是现有的行，excluded_scope 的列是要插入的）
+    pub const Conflict = struct { keys: []const []const u8, update: ?[]const []const u8, where: []const Expr = &.{} };
 };
 
 // ───────── 执行器的上下文 ─────────

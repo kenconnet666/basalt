@@ -27,13 +27,13 @@
 | 投影与对象树 | 10 | 1 | 0 | 0 |
 | 分组、聚合、窗口 | 10 | 0 | 0 | 0 |
 | 连接、集合、子查询 | 3 | 3 | 0 | 0 |
-| 写入 | 8 | 7 | 0 | 0 |
-| 拦截器与全局行为 | 8 | 1 | 0 | 0 |
+| 写入 | 18 | 0 | 0 | 0 |
+| 拦截器与全局行为 | 9 | 0 | 0 | 0 |
 | 事务与运行时 | 3 | 5 | 0 | 1 |
 | 方言与驱动 | 4 | 2 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（143 项） | 103 | 33 | 0 | 7 |
+| 合计（146 项） | 114 | 25 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -179,15 +179,18 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 删除 | `delete(User).where(…)` | 同样 | ✅ | |
 | 没有条件就拒绝 | 是，`all()` 才改整张表 | 条件全被跳过时 `error.UnconditionalWrite`；`update(X).set(…).all()` / `delete(X).all()` | ✅ | 实体声明的过滤条件照样加。更新 / 删除里用多对一导航编译报错 |
 | 批量插入 | `values(rows)` | `values(rows)` 接切片，写成一条 `VALUES (…), (…)`；空切片不发语句 | ✅ | 参数个数受 PG 的 65535 限制；行很多时每列一个数组参数（unnest）是以后的优化 |
-| INSERT … SELECT | `fromQuery(q)` | `insert(X).fromQuery(q)` | 📐 | |
+| INSERT … SELECT | `fromQuery(q)` | `insert(X).fromQuery(q)` | ✅ | 列是 q 的结果类型的字段（目标表没有的是编译错误），不加规则填的列 |
+| RETURNING | `returning('id', 'title')` | `.returning(struct { id: i64, title: []const u8 })`，整行写实体 | ✅ | insert / update / delete 都能接，结果按列类型解码 |
 | 按主键整行更新 / 删除 | `update(X).entity(row)` / `entities(rows)`、`delete(X).entity(row)` | 同名，`.execute(db, arena)` | ✅ | 更新改主键以外的列（自增列不改）；`entities` 逐行一条语句，要原子性就放进事务；乐观锁的版本列等 `version` 声明 |
-| 差异更新 | `changes(before, after)` | 同名，按字段比较 | 📐 | |
-| 批量更新合成一条 | `.batch()`（CASE WHEN） | 同名 | 📐 | |
+| 差异更新 | `changes(before, after)` | `update(X).changes(before, after)`（after 是整行或表单的几项） | ✅ | 按列的编码比（时刻、JSON、小数），只写变了的；没变化不发语句；有版本列时按 before 的版本、写下一个 |
+| 批量更新合成一条 | `.batch()`（CASE WHEN） | `update(X).entities(rows).batch()` | ✅ | 一条 `UPDATE … FROM UNNEST(每列一个文字数组)`；配 `columns(.not_null)` 时按写的列分组；多行 insert 达到 100 行也是一条 UNNEST |
 | upsert | `onConflict(u => u.id).merge(…)` / `ignore()` | `.onConflict(.{c.name}).merge(.{c.city})` / `.ignore()`，`merge(.{})` 是插入的列除了冲突列都覆盖 | ✅ | 列都写成引用（能补全）；覆盖没插入的列、覆盖冲突列、冲突列写成导航都是编译错误；MySQL 写成 `AS excluded ON DUPLICATE KEY UPDATE`（按表上的唯一键判断冲突，ignore 是冲突列的空更新） |
-| 带 join 的更新 / 删除 | `update(X).join(…)` | 同名 | 📐 | PG 写成 UPDATE … FROM |
-| 写入时 orderBy + limit | `orderBy(…).limit(n)` | 同名 | 📐 | |
-| 写哪些列（notNull 等） | `{ columns: 'notNull' }` | `values(form)` 里的可空字段为 null 时不写 | 📐 | Zig 没有 undefined / null 之分，用「可选字段」标记类型 |
-| 聚合保存一棵对象树 | `db.save(User, tree, { include })` / `remove` | 同名，include 写成结构体字面量 | 📐 | 先查再比较，在事务里 |
+| 带 join 的更新 / 删除 | `update(X).join(…)` | set / 条件里直接写多对一导航 | ✅ | 按主键自连接：`UPDATE t AS t0_w … FROM t t0 LEFT JOIN …`、`DELETE … WHERE EXISTS (…)` |
+| 写入时 orderBy + limit | `orderBy(…).limit(n)` | 同名 | ✅ | `WHERE 主键 IN (SELECT 主键 … ORDER BY … LIMIT n)`，循环到 0 就是分批删完 |
+| 写哪些列（notNull 等） | `{ columns: 'notNull' }` | `.columns(.not_null)` / `.columns(.null)`（values、entity、entities） | ✅ | 写哪几列看值，语句在运行期规划（同一个规划器）；多行按写的列分组 |
+| 聚合保存一棵对象树 | `db.save(User, tree, { include })` / `remove` | `chain.save(User, 值, include)`、`chain.remove(Post, 主键, include)`，include 是结构体字面量 | ✅ | 多对一先存、子项外键取父行的列；`.removed` / `.key` 选项；多对多按主键连上；在一个事务里 |
+| 写入时改之前的整行 | 拦截器 `before: true` | 上下文类型上 `pub const audit_before = true;`，`ev.beforeRows(E)` | ✅ | 按同样的条件先读，和写入在同一个事务里；事件另带 set（写了哪些列） |
+| 乐观锁的开关 / 自定义版本 | `ignoreVersion()`、`withVersion(v)`、`version({ initial, next })` | 同名；自定义版本 `pub const optimistic_lock = .{ .field = .rev, .initial = f, .next = g }` | ✅ | 还有只插入的列 `insert_only`、软删除时一并写的 `on_delete`、`expectRows(n, err)`、upsert 的 `onlyIf` |
 
 ## 10. 拦截器与全局行为
 
@@ -201,7 +204,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 按名字开关 | `noInterceptor(name)` / `useInterceptor` | 语句上 `.without(.tenant)` / `.use(.tenant)` / `.withoutAll()`，整个执行器 `db.without(.tenant)` / `db.use(…)`，只在一个导航上 `u.posts().without(…)`、一张 join 的表上 `.joinWithout(…)`（枚举字面量，ZLS 能补全） | ✅ | 查询、insert、update、delete 都有；withoutAll 不关租户（受保护）；use 是另一层关了也开；data_scope 写 `.opt_in = true` 是默认关着、use 才加 |
 | 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()`（就是 `.without(.soft_delete)`）才是物理删除 | ✅ | 更新、删除的 WHERE 也加过滤，不算作「有条件」（只剩过滤条件仍是 `error.UnconditionalWrite`） |
 | 写入后的审计事件 | `afterWrite` | 上下文类型上的 `pub fn onWrite(ctx, db, ev: chain.WriteEvent) !void` | ✅ | 每次写入成功后调用，同一个事务里用不带上下文的执行器写审计表；事件带种类、表、SQL 和参数、行数、主键；钩子报错写入就失败。按类型的事件、改之前的值未做 |
-| 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 📐 | |
+| 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器上下文类型上 `pub const hard_delete = .forbid;`、`pub const max_rows = n;` | ✅ | 禁止物理删除是编译期检查（要写 hardDelete()）；max_rows 只取 n + 1 行 |
 
 ## 11. 事务与运行时（都要等驱动）
 

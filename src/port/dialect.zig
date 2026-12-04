@@ -1,5 +1,6 @@
 //! 移植自 easy-query-ts `packages/test/src/suite.ts` 的 dialect parity 组（提交 817d60b）：NULL 安全的相等、dateTrunc、
-//! 行锁的 NOWAIT / SKIP LOCKED、ROLLUP / CUBE。INSERT … SELECT、RETURNING 在 P4，mapTables 在 P8。
+//! 行锁的 NOWAIT / SKIP LOCKED、ROLLUP / CUBE、INSERT … SELECT、RETURNING。mapTables 在 P8（INSERT … SELECT 的副本表是
+//! fixture 里另一个实体 PostCopy）；RETURNING 的结果类型是声明的（`.returning(struct { id: i64, title: []const u8 })`）。
 //! 和原版的不同：ROLLUP 的结果用 orderBy 排（PG 升序时 NULL 排最后），不在内存里排。
 
 const std = @import("std");
@@ -18,6 +19,50 @@ const Name = struct { name: []const u8 };
 fn expectNames(expected: []const []const u8, rows: []const Name) !void {
     try expectEqual(expected.len, rows.len);
     for (expected, rows) |e, r| try expectEqualStrings(e, r.name);
+}
+
+// suite.ts:2453 inserts from a query without the data leaving the database
+test "INSERT … SELECT：数据不离开库" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    // 金额大于 5 的两篇（10.50、2000.00）搬到副本表，标题顺手转大写
+    const q = chain.from(fixture.Post).where(.{p.amount.gt("5")}).select(struct { id: i64, user_id: i64, title: []const u8, amount: fixture.Amount }, .{ .title = p.title.upper() });
+    try expectEqual(2, try chain.insert(fixture.PostCopy).fromQuery(q).execute(db, arena));
+    const c = refs.post_copy;
+    const rows = try chain.from(fixture.PostCopy).orderBy(.{c.id}).toList(db, arena);
+    try expectEqual(2, rows.len);
+    try expectEqual(1, rows[0].id);
+    try expectEqualStrings("ORM TIPS", rows[0].title);
+    try expectEqual(2, rows[1].id);
+    try expectEqualStrings("SQL 100%", rows[1].title);
+    try expectEqual(4, try chain.from(fixture.Post).count(db, arena));
+    // select 里写了目标表没有的列是编译错误（compile_errors.zig）
+}
+
+// suite.ts:2506 returns columns of inserted, updated and deleted rows
+test "RETURNING：插入、更新、删除的行的列" {
+    var env = try fixture.seeded();
+    defer env.deinit();
+    const db = env.db;
+    const arena = env.arena();
+    const IdTitle = struct { id: i64, title: []const u8 };
+    const inserted = try chain.insert(fixture.Post).values(.{ .user_id = @as(i64, 1), .title = "r", .amount = "9.00" }).returning(IdTitle).execute(db, arena);
+    try expectEqual(1, inserted.len);
+    try expectEqualStrings("r", inserted[0].title);
+    try expect(inserted[0].id > 4);
+    const updated = try chain.update(fixture.Post).set(.{ .title = "u" }).where(.{p.id.eq(1)}).returning(IdTitle).execute(db, arena);
+    try expectEqual(1, updated.len);
+    try expectEqual(1, updated[0].id);
+    try expectEqualStrings("u", updated[0].title);
+    const deleted = try chain.delete(fixture.Post).where(.{p.id.eq(4)}).returning(struct { title: []const u8 }).execute(db, arena);
+    try expectEqual(1, deleted.len);
+    try expectEqualStrings("hello", deleted[0].title);
+    // 整行：结果类型写实体本身，按列类型解码
+    const whole = try chain.update(fixture.Post).set(.{ .title = "w" }).where(.{p.id.eq(2)}).returning(fixture.Post).execute(db, arena);
+    try expectEqualStrings("w", whole[0].title);
+    try expect(whole[0].amount.eql(try fixture.Amount.parse("2000")));
 }
 
 // suite.ts:2317 compares null-safely

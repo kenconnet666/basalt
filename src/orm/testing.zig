@@ -66,6 +66,13 @@ pub fn Fake(comptime d: sql.Dialect) type {
         pub fn without(db: *Self, comptime f: orm.Filter) orm.Scoped(*Self, struct {}, (orm.Filters{}).off(f)) {
             return .{ .inner = db, .ctx = .{} };
         }
+
+        /// 事务：就是它自己（假执行器不分提交和回滚）
+        pub fn begin(db: *Self) !*Self {
+            return db;
+        }
+        pub fn commit(_: *Self) !void {}
+        pub fn end(_: *Self) void {}
     };
 }
 
