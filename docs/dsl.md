@@ -140,8 +140,7 @@ join 的别名和 ON、left join 的可空、upsert 的列、窗口放进 groupB
 按列类型的函数库（文本 / 数字 / 其他三个方法集）、`between` / `notIn` / `endsWith` / `contains`、窗口函数（`rowNumber().over(…)`、聚合 `.over(…)`）、
 upsert（`onConflict(.{列}).ignore()` / `merge(.{列})`）、MySQL 方言。测试里的每句 SQL 都拿 PG 17 和 MySQL 8.4 容器 PREPARE 过（`zig build test-sql`）。
 
-还没做的逐项列在 [parity.md](parity.md)（每父项 `limit`、派生表 / CTE、`caseWhen`、动态查询的公开写法……），
-每项都写了打算的写法；都是在同一个框架里加类型和 IR 节点，没有新的未知数。
+和 easy-query-ts 逐项的对照、还没做的几项列在 [parity.md](parity.md)。
 
 用户 2026-12-03 定：
 
@@ -436,7 +435,7 @@ PG 的错误（自己定的，接在 HTTP 后面做）：连接池上的执行�
 - 没有超时：慢请求和空闲连接靠前面的反向代理。HTTPS 也交给反向代理（std 只有 TLS 客户端）。
 - 示例应用借用测试用的 `Folder` / `Note` 实体。原因是 refgen 生成的引用按相对路径 import，做成包时再给示例单独的实体。
 
-## 9. 派生表、CTE（用户 2026-12-03 定：先做常见用途的专门写法）
+## 9. 派生表、CTE、UNION（用户 2026-12-03 定：先做常见用途的专门写法，通用的按代码生成做；都已做）
 
 easy-query-ts 把子查询的结果当作「合成的派生实体」，列名取 select 的键（`asTable()`、`union`、`db.with` / `withRecursive`）。
 basalt 的难点在补全：派生表的列引用要按结果类型造出来，而用真的 ZLS 0.17.0 实测：
@@ -452,10 +451,36 @@ basalt 的难点在补全：派生表的列引用要按结果类型造出来，�
 用户按推荐定了：
 
 - **先把常见用途做成专门写法**，都用实体自己的引用，有补全。
-- **通用的派生表 / CTE / union**，等用到时再按代码生成做：派生表的行类型声明在实体模块里，由 refgen 生成引用。
+- **通用的派生表 / CTE / union**，按代码生成做：派生表的行类型声明在实体模块里，由 refgen 生成引用。
 - **不做编译期造引用**（`t.col(.rn)`），因为没有补全。
 
-已做的三项：
+通用的写法（移植 easy-query-ts 「后做」那组用例时做的；具体写法是自己定的）：
+
+```zig
+// 实体模块里：派生实体。列名就是字段名，名字是当 CTE 时的名字；refgen 给它生成 refs.top_post（列 + as + of）
+pub const TopPost = struct { id: i64, user_id: i64, rn: i64, pub const derived = "top_post"; };
+
+const t = refs.top_post;
+const top = chain.from(Post).select(TopPost, .{ .rn = chain.rowNumber().over(.{p.user_id}, .{p.amount.desc()}) }).asTable();
+top.where(.{t.rn.eq(1)}).orderBy(.{t.id}).toList(db, arena)           // FROM (…) t0 WHERE t0.rn = $1
+
+adults.union_(minors).orderBy(.{na.name}).limit(10)                   // 两边选同一个派生实体；unionAll
+
+const totals = chain.from(Big).with(big_q).groupBy(.{b.user_id}).select(Totals, .{ .total = b.amount.sum() });
+chain.from(User).with(totals).innerJoin(refs.totals.as("t"), .{…})    // WITH big AS (…), totals AS (…) SELECT …
+chain.from(Seq).withRecursive(anchor_q, step_q)                        // WITH RECURSIVE seq (n) AS (anchor UNION ALL step)
+
+const s = refs.post_stats.as("s");
+chain.from(User).leftJoin(s.of(stats_q), .{s.user_id.eq(u.id)})        // LEFT JOIN (…) t1 ON …
+```
+
+- 外层根表上的条件能换成子查询里的表达式时推进去（条件穿透）；子查询有窗口 / 聚合 / 分组 / 分页 / DISTINCT / UNION 时一条都不推。
+- union_ 的两边结果类型不同、成员带 orderBy / limit，with 的查询不是选派生实体、CTE 读后面才定义的 CTE、读没有来源的派生实体、
+  给派生实体建表，都是编译错误。
+- CTE 写在查询上，不在执行器上（原版 `db.with('big', q)`）：查询不绑定库，哪条语句带哪些 CTE 在类型里。
+- 子查询里不能有可选条件和 sortBy（和 in(子查询) 一样）。
+
+先做的三项专门写法：
 
 | 写法 | SQL | 说明 |
 |---|---|---|

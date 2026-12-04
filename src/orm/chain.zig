@@ -6446,6 +6446,25 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     try std.testing.expectEqualStrings("SELECT t0.body AS body, t0.article_id AS __parent FROM t_reply t0 WHERE t0.article_id = ANY($1) AND t0.deleted_at IS NULL", db.sqls[1]);
 }
 
+test "内存里算的字段：结果类型上的方法、有默认值的字段不进 SQL" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const Card = struct {
+        name: []const u8,
+        age: ?i32,
+        /// 映射没给、表里也没有：取默认值，查完在内存里填
+        badge: []const u8 = "",
+        pub fn adult(c: @This()) bool {
+            return (c.age orelse 0) >= 18;
+        }
+    };
+    var db: testing.FakeDb = .{ .responses = &.{&.{&.{ .{ .text = "ann" }, .{ .int = 20 } }}} };
+    const rows = try from(User).select(Card, .{}).toList(&db, arena_state.allocator());
+    try std.testing.expectEqualStrings("SELECT t0.name AS name, t0.age AS age FROM t_user t0", db.sqls[0]);
+    try std.testing.expect(rows[0].adult());
+    try std.testing.expectEqualStrings("", rows[0].badge);
+}
+
 test "链式：按列类型的函数（文本 / 数字）、BETWEEN、NOT IN、LIKE 家族" {
     const u = refs.user;
     try expectSql(from(User).where(.{

@@ -24,16 +24,16 @@
 | 关系与导航 | 12 | 0 | 0 | 0 |
 | 条件 | 19 | 0 | 0 | 0 |
 | 查询与结果 | 18 | 1 | 0 | 0 |
-| 投影与对象树 | 10 | 1 | 0 | 0 |
+| 投影与对象树 | 11 | 0 | 0 | 0 |
 | 分组、聚合、窗口 | 10 | 0 | 0 | 0 |
-| 连接、集合、子查询 | 3 | 3 | 0 | 0 |
+| 连接、集合、子查询 | 6 | 0 | 0 | 0 |
 | 写入 | 18 | 0 | 0 | 0 |
 | 拦截器与全局行为 | 9 | 0 | 0 | 0 |
 | 事务与运行时 | 9 | 1 | 0 | 1 |
-| 方言与驱动 | 4 | 2 | 0 | 1 |
+| 方言与驱动 | 5 | 1 | 0 | 1 |
 | 建表、迁移、工具 | 6 | 0 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 4 | 0 | 0 | 4 |
-| 合计（152 项） | 137 | 8 | 0 | 7 |
+| 合计（152 项） | 142 | 3 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -143,7 +143,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 视图（可复用的投影） | `defineView(schema, Post, p => ({…}))` | 结果类型 + 一个返回映射的函数：`fn postCard(p: anytype) @TypeOf(.{ .owner = p.user().name })`，`toList(postCard(up))`、`select(PostCard, postCard(p))` | ✅ | 同名列不用写；Zig 没有 `...` 展开，多出的字段写在结果类型里、同名列自动取 |
 | include（整行 + 导航） | `include(u => ({ posts: … }))` | 声明 `struct { …要的列…, company: ?Company, posts: []const Post }`，映射只写 `.posts = u.posts().toList(.{})` | ✅ | 不做自动推出结果类型的写法糖：推出来的类型 ZLS 补全不了（第 15 节） |
 | 按键填充（非导航关联） | `fillMany` / `fillOne` | `.logs = logs.fillMany(l.order_no, o.no)`、`fillOne` | ✅ | 字段声明成 `[]const 那个查询的行` / `?行`；一批键一条查询，里面的 toList 照常；带 limit 编译报错 |
-| 内存里算的字段 | `defineComputed` | 结果类型上写方法即可 | 📐 | Zig 的结构体本来就能有方法 |
+| 内存里算的字段 | 视图里的内存计算 | 结果类型上写方法（`pub fn adult(c: @This()) bool`）；要存下来的写成有默认值的字段，查完填 | ✅ | 解码只看字段；有默认值、映射没给、表里没这列的字段不进 SQL。库里算的计算属性见第 2 节 |
 
 ## 7. 分组、聚合、窗口
 
@@ -166,9 +166,9 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 |---|---|---|---|---|
 | 显式 join | `innerJoin(Post, (u, p) => …)` / `leftJoin` | `const p = refs.post.as("p");` 再 `.innerJoin(p, .{p.user_id.eq(u.id)})` / `.leftJoin(…)` | ✅ | 带别名的引用和根上的同一个类型，补全不变，也能导航；left join 的列在结果里必须可空（编译期查）；软删除放进 ON |
 | 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | `.rightJoin(c, .{…})`、`.crossJoin(b)` | ✅ | right join 之前的表都可空（编译期查），根表的过滤条件移进它的 ON；cross join 的过滤条件在 WHERE；整行映射 `.post = jp` |
-| UNION | `union` / `unionAll` | 同名，两边的结果类型必须一样 | 📐 | |
-| CTE / 递归 CTE | `db.with` / `withRecursive` | 递归的用途是 `descendantsOf` / `ancestorsOf`（第 5 节）；通用 CTE 等用到时按代码生成做 | 📐 | 用户定（dsl.md 第 9 节）：先把常见用途做成专门写法 |
-| 派生表 | `asTable()` | 最常见的用途（按窗口结果过滤）是 `perGroup(.{p.user_id}, .{p.score.desc()}, n)`；通用派生表等用到时按代码生成做 | 📐 | 用户定（dsl.md 第 9 节）。实测：编译期造的列引用 ZLS 补全不出来，要补全只能代码生成 |
+| UNION | `union` / `unionAll` | `a.union_(b)` / `a.unionAll(b)`（union 是关键字），结果是以派生实体为根表的查询，接着 where / orderBy / limit / count | ✅ | 两边的结果类型必须一样、成员不带 orderBy / limit（都是编译错误）；接着并的展平 |
+| CTE / 递归 CTE | `db.with` / `withRecursive` | 查询上的 `.with(q)` / `.withRecursive(q, step)`，用 `chain.from(Big)` 或 `.innerJoin(refs.big.as("b"), …)` 读；树形的常用写法是 `descendantsOf` / `ancestorsOf`（第 5 节） | ✅ | 名字和列来自派生实体；q 自己的 with 提到外面、同名去重；读没给出来源的派生实体、CTE 读后面的 CTE 是编译错误（dsl.md 第 9 节） |
+| 派生表 | `asTable()` | `q.select(TopPost, …).asTable()`；join 子查询是 `.leftJoin(s.of(q), …)`；按窗口结果取每组前 n 条也可以用 `perGroup` | ✅ | 行类型是实体模块里的派生实体（`pub const derived = "名字";`），refgen 生成列的引用（用户定：按代码生成做）。外层的条件能推进子查询时推进去（子查询有窗口 / 聚合 / 分页时不推） |
 | 子查询当值 | 标量子查询 | 只选一列的查询直接当值：`p.amount.gt(avg_q)`、select 里 `.x = q` | ✅ | 不加 `chain.scalar`：查询本身就是操作数 |
 
 ## 9. 写入
@@ -233,7 +233,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | PG 驱动 | `pg` | pg.zig（纯 Zig，MIT，依赖）上的执行器 `postgres.Db`：连接池、SCRAM、二进制格式，参数运行期逐个绑定，结果按列类型解码；PG 的错误按 SQLSTATE 分成具名错误（`UniqueViolation` 等），细节在事务的 `tx.last_error` | ✅ | 用户定：用 pg.zig 当依赖。不开 TLS 时不链接任何 C；TLS 要 OpenSSL |
 | SQLite | 有 | 再加一个方言 | 📐 | SQLite 的 C 源码由 Zig 编 |
 | 方言专属函数 | `MySQL.` / `Pg.` 入口 | `chain.pg.jsonb(i.attrs).hasKey(…)` / `hasAnyKey(.{…})` / `hasAllKeys(.{…})` / `contains(json)` / `pathExists(jsonpath)` / `pathMatch`；`chain.pg.array(x).hasAll(.{…})` / `hasAny` / `length()`；`chain.pg.fulltext(p.title).matches(q)` / `rank(q)` | ✅ | 其余的用 `chain.sql` 片段；全文检索是 `simple` 配置 |
-| 方言能力进类型 | adapter 的能力标记 | 方言在编译期选定，没有的能力直接编译报错 | 📐 | 同 zig-world 的「编译期选定实现」 |
+| 方言能力进类型 | adapter 的能力标记 | 方言在执行器的类型上（`pub const dialect`），查询按它在编译期规划，没有的能力直接编译报错 | ✅ | 如 MySQL 上的 DISTINCT ON、ILIKE、explain、returning（compile_errors.zig）；同 zig-world 的「编译期选定实现」 |
 | 其余 10 种库（Oracle、SQL Server、达梦……） | 有 | — | ➖ | 先只做本机要用的，留接口 |
 
 ## 13. 建表、迁移、工具
@@ -316,4 +316,6 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. 还是 📐 的写法跟着移植 easy-query-ts 的单元测试一批批做（分批见 [tests.md](tests.md)）；按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）（数据权限、审计事件已做，dsl.md 第 10 节；每父项的 limit / first 已做）。
+easy-query-ts 的单元测试已经全部过完：要移植的 303 个都移植了（[tests.md](tests.md)）。
+
+还是 📐 的 3 项：解码时省掉中间的 `Value`、按 SQL 缓存 PG 的命名语句（两项都是优化，不改写法）、SQLite 方言（用户定目前只做 PG）。

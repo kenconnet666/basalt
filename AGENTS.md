@@ -31,6 +31,9 @@ Zig 写的后端服务器和 ORM。
   自己定的：直接移植 zig-world 的 `src/core/data/jsonc.zig`、`typed.zig`（同一作者、同一许可），放在 `src/`，文件头写明提交；不用 `std.json.Value`。
 - 把 easy-query-ts 的单元测试全部过一遍，分成移植的、不适合的、这边新增的三类，一边移植测试一边做新功能；规划完按推荐做（见 docs/tests.md）。
 
+2026-12-04：
+- 「把没做的做完」：通用的派生表 / CTE / union 按上面定的代码生成做了（派生实体 `pub const derived`，见 docs/dsl.md 第 9 节），后做的用例一起移植完。
+
 下面标“自己定的”是自己做的决定，理由写在旁边。
 
 ## 现状

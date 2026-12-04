@@ -29,7 +29,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | P6 | 运行时 | 25 | 25 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
 | P7 | 建表和工具 | 19 | 19 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
 | P8 | 其余 | 11 | 11 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
-| 后做 | 通用派生表、CTE、union | 8 | 0 | 用户定（dsl.md 第 9 节）：用到时按代码生成做；到时一起移植 |
+| 后做 | 通用派生表、CTE、union | 8 | 8 | 用户定（dsl.md 第 9 节）：按代码生成做。派生实体（`pub const derived`）、asTable、union_ / unionAll、with / withRecursive、join 子查询、条件穿透 |
 
 ## 2. 做法
 
@@ -175,6 +175,20 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
   替换表是编译期的 `(实体, 新名字)`，inSchema 要列出实体（没有「全部表」的清单）。
 - **深分页**的门槛是执行器上下文类型上的 `reverse_page_after`（和 max_rows 一处），倒过来的查询是另一个编译期的计划。
 - 顺带：按值传的执行器包装（不是事务的）可以再包一层（`orm.mapTables(orm.observe(&db, io, &hook), …)`）。
+
+### 后做那组里定的写法（用户定了做法：行类型声明在实体模块里、由 refgen 生成引用；具体写法是自己定的）
+
+- **派生实体**：实体模块里带 `pub const derived = "名字";` 的结构体，列名就是字段名，名字是当 CTE 时的名字。refgen 给它生成列的引用和 `as` / `of`，
+  外层的条件、排序、select 和普通实体一样写、都能补全。它不能声明 table / relations / 过滤条件 / 自动填列，给它建表是编译错误。
+- **派生表**：`q.select(TopPost, …).asTable()` 返回以它为根表的查询（`FROM (q) t0`）。外层根表上的条件能换成子查询里的表达式时推进去；
+  子查询有窗口 / 聚合 / 分组 / 分页 / DISTINCT / UNION 时一条都不推，可选条件、用到别的表的条件留在外层。
+- **UNION**：`a.union_(b)` / `a.unionAll(b)`（union 是关键字），两边选同一个结果类型，列按它的字段对齐；「列不一样」「成员带排序」
+  原版是运行期报错，这边是编译错误。接着并的展平成一串。
+- **CTE 写在查询上**：`.with(q)` / `.withRecursive(q, step)`，不在执行器上（原版 `db.with('big', q)`）：查询不绑定库，
+  哪条语句带哪些 CTE 在类型里。q 自己的 with 提到外面、排在前面、同名的只留一个；读没给出来源的派生实体、CTE 读后面的 CTE 都是编译错误。
+  和 descendantsOf 的 t_tree 合在一个 WITH 里。
+- **join 子查询**：`.leftJoin(s.of(q), .{…})`，s 是派生实体带别名的引用。原版没写 select 时子查询的行放在 derived 键下，这边是声明的结果类型里的整行字段。
+- 子查询里不能有可选条件（`?条件`）和 sortBy（和 in(子查询) 一样，模板在编译期定形）。
 
 ### P5 里新定的写法（自己定的）
 
@@ -362,11 +376,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3167 | subqueries, derived tables, unions and CTEs | oneOfMany: a to-many navigation picks one row and reads like a to-one | P3 | ✅ | subqueries.zig |
 | 3194 | subqueries, derived tables, unions and CTEs | uses a subquery in in(...) and as a scalar | P3 | ✅ | subqueries.zig |
 | 3241 | subqueries, derived tables, unions and CTEs | rejects subqueries that do not select exactly one column | P3 | ✅ | compile_errors.zig（子查询不是只选一列） |
-| 3254 | subqueries, derived tables, unions and CTEs | filters on window results through a derived table (QUALIFY) | 后做 | 📐 |  |
-| 3294 | subqueries, derived tables, unions and CTEs | unions and unionAlls queries, aligning columns by name | 后做 | 📐 |  |
-| 3330 | subqueries, derived tables, unions and CTEs | rejects unions whose members differ in columns or carry ordering | 后做 | 📐 |  |
-| 3349 | subqueries, derived tables, unions and CTEs | registers CTEs and joins them with real entities, chaining one on another | 后做 | 📐 |  |
-| 3383 | subqueries, derived tables, unions and CTEs | runs recursive CTEs | 后做 | 📐 |  |
+| 3254 | subqueries, derived tables, unions and CTEs | filters on window results through a derived table (QUALIFY) | 后做 | ✅ | subqueries.zig |
+| 3294 | subqueries, derived tables, unions and CTEs | unions and unionAlls queries, aligning columns by name | 后做 | ✅ | subqueries.zig |
+| 3330 | subqueries, derived tables, unions and CTEs | rejects unions whose members differ in columns or carry ordering | 后做 | ✅ | compile_errors.zig |
+| 3349 | subqueries, derived tables, unions and CTEs | registers CTEs and joins them with real entities, chaining one on another | 后做 | ✅ | subqueries.zig（CTE 写在查询上） |
+| 3383 | subqueries, derived tables, unions and CTEs | runs recursive CTEs | 后做 | ✅ | subqueries.zig |
 | 3419 | subqueries, derived tables, unions and CTEs | walks a self-referencing tree: descendantsOf, ancestorsOf and toTree | P2 | ✅ | tree.zig |
 | 3456 | function library (official func/*) | string functions: pad, trim, compare, notStartsWith, text template | P2 | ✅ | functions.zig |
 | 3488 | function library (official func/*) | math functions | P2 | ✅ | functions.zig |
@@ -379,7 +393,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 3697 | explicit joins | left joins and keeps rows without a match | P1 | ✅ | joins.zig |
 | 3709 | explicit joins | returns whole rows grouped by entity name when nothing is selected | P3 | ✅ | joins.zig（声明结果类型 struct { user: User, post: ?Post }） |
 | 3723 | explicit joins | right joins: keeps every row of the new table, earlier tables become nullable | P3 | ✅ | joins.zig |
-| 3748 | explicit joins | joins a subquery as a derived table (official sub-query/join-sub-query) | 后做 | 📐 |  |
+| 3748 | explicit joins | joins a subquery as a derived table (official sub-query/join-sub-query) | 后做 | ✅ | joins.zig（`.leftJoin(s.of(q), …)`） |
 | 3784 | explicit joins | cross joins: every pair, conditions in where | P3 | ✅ | joins.zig |
 | 3795 | explicit joins | joins three tables, filters on joined tables and pages | P1 | ✅ | joins.zig |
 | 3814 | explicit joins | uses navigations of a joined table | P1 | ✅ | joins.zig |
@@ -620,7 +634,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
 | 9 | sqlite: performance | 深分页：偏移量过了门槛且超过一半时倒序取再翻回来，结果与正序一致 | P8 | ✅ | filter_search.zig |
-| 39 | sqlite: performance | 派生表条件穿透：外层的条件换成子查询里的表达式推进去；子查询有窗口函数时一条都不推 | 后做 | 📐 |  |
+| 39 | sqlite: performance | 派生表条件穿透：外层的条件换成子查询里的表达式推进去；子查询有窗口函数时一条都不推 | 后做 | ✅ | filter_search.zig |
 
 ### test/test/prepare.test.ts
 
@@ -685,7 +699,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 38 | relations: definition checks | rejects unknown columns in any position of a composite key | P3 | ✅ | compile_errors.zig |
 | 49 | relations: definition checks | needs a primary key when many-to-many leaves from / to out | P3 | ✅ | compile_errors.zig |
 | 69 | relations: definition checks | makes the target nullable when any column of a composite key is nullable | P3 | ✅ | orm.zig（orm.relNullable） |
-| 81 | subqueries: SQL text | renders in(subquery), unions and CTEs in text order so bound parameters line up | P3 | ✅ | subqueries.zig（in(子查询)；union、CTE 后做） |
+| 81 | subqueries: SQL text | renders in(subquery), unions and CTEs in text order so bound parameters line up | P3 | ✅ | subqueries.zig（in(子查询)、UNION） |
 
 ### test/test/replicas.test.ts
 
@@ -767,7 +781,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 212 | sqlite: native SQL | binds values, expands arrays and quotes identifiers | P6 | ✅ | runtime.zig（按 PG 渲染） |
 | 220 | sqlite: native SQL | encodes dates and booleans like the builders do | P6 | ✅ | runtime.zig |
 | 229 | sqlite: code-first DDL | renders CREATE TABLE from the entity definition | P7 | ✅ | ddl.zig（按 PG 的写法） |
-| 238 | sqlite: code-first DDL | refuses to create derived tables | 后做 | 📐 |  |
+| 238 | sqlite: code-first DDL | refuses to create derived tables | 后做 | ✅ | compile_errors.zig |
 | 250 | sqlite: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | ✅ | ddl.zig（按 PG 的写法） |
 
 ### test/test/sqlite.tenant.test.ts

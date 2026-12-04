@@ -975,6 +975,13 @@ test {
     _ = orm.tableOf(Bad);
 }
 
+// case: MySQL 的执行器上用了 PG 才有的写法（方言在编译期选定，没有的能力是编译错误）
+// error: DISTINCT ON is only supported on PostgreSQL
+test {
+    var db: testing.Fake(.mysql) = .{};
+    _ = chain.from(s.Post).distinctOn(.{refs.post.user_id}).toList(&db, std.heap.page_allocator) catch {};
+}
+
 // case: sql_convert 的模板里没有 {}
 // error: the template needs one {} for the column
 test {
