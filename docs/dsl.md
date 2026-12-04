@@ -273,8 +273,7 @@ pub const User = struct {
 | 对象树 | include 第二条查询（实验）、JSON 聚合一条查询 | 第二条查询（easy-query-ts 里用户 2026-10-30 定过不做 JSON 聚合） |
 | 内存 | 结果里的字符串指向驱动的接收缓冲 / 复制进请求的 arena | 复制进请求 arena（寿命简单，驱动缓冲可以复用） |
 | I/O | `std.Io.Threaded` 现在就能用；zio（IOCP 协程）或以后的 `std.Io.Evented` | 写在 `std.Io` 接口上，先用 Threaded，压测后再决定要不要移植 zio |
-| HTTP | `std.http.Server` / 移植 http.zig / 自己写 | 先用 std，量过不够再换 |
-| 路由和注入 | 编译期路由表 + 签名注入（实验）、处理器结构体的声明名当路由（`pub fn @"GET /users/{id}"`）、tokamak 式的依赖注入容器 | 路由表 + 签名注入，上下文就是一个结构体 |
+| HTTP、路由和注入 | 见第 8 节 | 见第 8 节 |
 | 和 zig-world 的关系 | 包依赖（`build.zig.zon` 写路径）/ 另起进程走 HTTP | 先不定，等 zig-world 真要服务端时再说 |
 
 ## 5. 定下来以后的阶段（草案）
@@ -375,3 +374,97 @@ fn list(ctx: *Ctx, req: chain.TableRequest) !chain.Page(Card) {    // router 用
 | 执行 | 请求拼出的条件和排序加进编译期降好的 IR（参数排在前端参数后面），用运行期规划器规划主查询和 COUNT；租户等过滤条件照常加，上下文字段按名字取值（不带请求部分的模板要的字段仍在编译期检查）。toList 的第二条查询照常跑 |
 | 耗时 | sortBy 比不带它的同一条多约 120–150 ns（比方案里估的几十 ns 多：解析排序参数、按键写候选；没有其它带条件部分的查询还会因此不再是常量 SQL）；table 整条约 3–3.5 µs（见 1.2 节的表） |
 | 报错 | 请求不对是 `error.InvalidRequest`，原因写进 `diag`（`cannot sort by 'city' (allowed: id, name, age, company)`、`'age' expects an integer, got 'old'`）；`.strict = false` 时忽略不认识的键。router 遇到 `error.InvalidRequest` 回 400 |
+
+## 8. 待定：HTTP 服务（方案，2026-12-03）
+
+现在的 `src/router.zig` 是实验，已有的能力：
+
+- 编译期路由表，按处理函数的签名注入参数，返回值转 JSON；
+- `std.http.Server` + `std.Io.Threaded` 在回环地址上收发过一次。
+
+缺的：连接循环（keep-alive、并发、限额、优雅停机）、每个请求的上下文（arena、当前用户、带租户的 `db`）、中间件、统一的错误响应、和 ORM 连起来的示例应用。
+
+参考：
+
+- tokamak（`C:\code\refs\tokamak`，MIT，0.17.1）：http.zig 上的路由树，加按类型的运行期依赖注入。
+- http.zig（MIT）：Linux 上用 epoll、macOS 上用 kqueue，Windows 上一个连接一个线程（它的文档说这种模式更容易被 DoS，要放在反向代理后面）。
+- axum：提取器（参数类型自己从请求里取值）、`State`、tower 中间件、`IntoResponse`。
+
+### 8.1 HTTP 引擎
+
+| 选项 | 做法 | 好处 | 坏处 |
+|---|---|---|---|
+| **A `std.http.Server` + `std.Io`（推荐）** | 自己写连接循环：`accept` 之后每个连接交给 `io.concurrent`（现在是 Threaded 的线程，以后换 zio 或 Evented 就是协程）。请求头、请求体有上限，keep-alive 有每连接的请求数上限，停机时不再 accept、等在跑的请求结束 | 没有依赖。完全写在 `std.Io` 上，换 I/O 实现不改代码。std 自带 WebSocket | 连接循环、限额、超时都要自己写（约 200 行）；性能要量 |
+| B http.zig 当依赖 | 只用它的服务器，所有请求交给我们的编译期路由（tokamak 就是这么用的） | 成熟：限额、超时、指标、WebSocket 都有，Linux 上性能好 | 多一个依赖（要用户定）。它有自己的 Request / Response 和线程模型，绕开了 `std.Io` 的取消和以后的协程 |
+| C zio（IOCP / io_uring 协程）+ 自己的 HTTP | 直接上协程 | 并发连接多时省线程 | 现在没有证据说需要；A 写在 `std.Io` 上，以后换 zio 就是入口处一行 |
+
+### 8.2 处理函数拿到什么（上下文和依赖）
+
+| 选项 | 写法 | 好处 | 坏处 |
+|---|---|---|---|
+| **A 应用结构体 + 自己声明的请求上下文 + 提取器（推荐）** | `App` 是全局的（连接池、配置）。<br>`Ctx` 是每个请求一份，由 `pub fn init(app: *App, req: *http.Request) !Ctx` 造出来，鉴权、取租户、`app.db.with(.{ .tenant_id = … })` 都在这里。<br>处理函数的参数按类型注入：`*App`、`*Ctx`、`*http.Request`、`Path(T)`、`Query(T)`、`Json(T)`、`chain.TableRequest`，以及任何有 `fromRequest` 的类型 | 全在编译期解析，参数类型不认识就是编译错误；`Ctx` 是自己声明的结构体，ZLS 能补全；租户上下文天然一个请求一份 | 每个请求都调一次 `init`，路由不需要的东西也会造（可以在 `init` 里按需做，或交给中间件） |
+| B tokamak 式的依赖注入容器 | 按类型在运行期查找依赖，作用域可以嵌套（`provide`） | 灵活，可以给一组路由单独提供依赖 | 少了依赖是运行期错误；查找按类型 id，ZLS 看不出注入的是什么 |
+| C 只有一个上下文，什么都放在里面 | `fn h(ctx: *Ctx)`，参数自己从 `ctx.req` 里解析 | 最简单 | 路径参数、请求体的解析和校验每个处理函数都要手写，签名也不再说明这个接口要什么 |
+
+路径参数：
+
+- 现在按顺序对应（0.17 的 `@typeInfo` 拿不到参数名）。
+- 建议另加按名字的 `Path(struct { id: i64 })`：名字和路由里的 `{id}` 在编译期对上，写错是编译错误。只有一个参数时照样可以直接写 `id: i64`。
+
+### 8.3 中间件
+
+| 选项 | 写法 | 好处 | 坏处 |
+|---|---|---|---|
+| **A 分组上挂一串中间件，编译期展开（推荐）** | `.{ "/api", .{ cors, auth }, .{ 路由… } }`；中间件是 `fn (ctx: *Ctx, req: *Request, next: Next) !Response`，可以在 next 前后做事，也可以直接返回（401） | 公开 / 要登录的接口分开写在不同分组里；编译期展开成直接调用，没有虚调用。日志、CORS、计时、鉴权都是一个函数 | 中间件签名固定，要用 `Ctx` 的话不同应用的中间件不通用（通用的那些只用 `*Request`） |
+| B 只有钩子 | `Ctx.init`（请求前）、`App.onResponse`（响应后）、`App.onError` | 更少的概念 | 按分组区分鉴权要在 `init` 里自己判断路径 |
+
+### 8.4 响应和错误
+
+- **返回值**：
+  - 普通值转 JSON，状态 200；`[]const u8` 是纯文本。
+  - `Created(T)` 回 201，`NoContent` 回 204。
+  - 有 `pub fn respond(self, res: *Response)` 的类型自己写响应，文件下载、重定向都走这个。
+- **错误名对状态码**：
+
+  | 错误 | 状态码 |
+  |---|---|
+  | `NotFound` | 404 |
+  | `InvalidRequest`、`BadRequest`、请求体 / 参数解析失败 | 400 |
+  | `Unauthorized` | 401 |
+  | `Forbidden` | 403 |
+  | `VersionConflict`、唯一约束冲突（PG 的 23505） | 409 |
+  | 其余 | 500，记日志；响应里不带错误名 |
+
+  应用可以在 `App` 上声明 `pub fn errorStatus(err: anyerror) ?std.http.Status` 补充或覆盖。
+- **错误响应体**：
+
+  | 选项 | 样子 | 说明 |
+  |---|---|---|
+  | **A RFC 9457 problem+json（推荐）** | `{ "type": "about:blank", "title": "Bad Request", "status": 400, "detail": "cannot sort by 'city' (allowed: …)" }` | 标准格式，前端和网关都认 |
+  | B 自己的 JSON | `{ "error": "invalid_request", "message": "…" }` | 更短 |
+  | C 纯文本 | 现在的做法 | 前端不好统一处理 |
+
+  `detail` 的来源：每个请求带一个 `diag`（`req.diag`），`table(…, &req.diag)`、`sortBy`、`TableRequest.fromQuery` 把原因写进去，出错时它就是 `detail`。
+
+- **JSON 字段名**：照 Zig 的字段名原样输出，不自动改成 camelCase，这样少一层魔法；要改名的类型自己写 `jsonStringify`。请求体解析忽略不认识的字段。
+
+### 8.5 文件和示例应用
+
+- **文件**：`src/http/`，里面三个文件：
+  - `server.zig`：连接循环、限额、停机；
+  - `router.zig`：路由表、分组、中间件、参数注入；
+  - `response.zig`：返回值和错误怎么转成响应。
+  
+  现在的 `src/router.zig` 拆进去。
+- **示例应用**：`examples/notes/`，用上 ORM 的大部分能力：
+  - 租户来自请求头，在 `Ctx.init` 里取；
+  - `Note` 的增删改查，改的时候带乐观锁，冲突回 409；
+  - 列表接口用 `table`；
+  - 连 WSL 里的 PG 跑；
+  - 集成测试在回环地址上发真的 HTTP 请求，`zig build test-sql` 里一起跑。
+- **压测**：用 `oha` 或 `bombardier` 量吞吐和延迟，数字记进文档；达不到再考虑 8.1 的 B 或 C。
+
+### 8.6 推荐的组合
+
+- 8.1 选 A（`std.http.Server` + `std.Io`，不加依赖），8.2 选 A，8.3 选 A，错误体选 RFC 9457。
+- 顺序：先做连接循环和响应（含错误）、`Ctx` 和提取器，再做分组和中间件，最后做示例应用、集成测试和压测。
