@@ -79,6 +79,14 @@ fn runtimeProbes(pdb: *postgres.Db, ptx: *postgres.Tx, it: *chain.Stream(schema.
     _ = chain.from(schema.User). // complete: stream
 }
 
+/// P7：建表、同步、迁移、由库生成实体
+fn ddlProbes(plan: orm.ddl.Plan, s: orm.ddl.DbSchema) void {
+    _ = orm.ddl. // complete: createTable, createStatements, introspect, planSync, syncTables, createTables, dropTables, tableExists, migrate, migration, migrationSource, entitySource
+    _ = plan. // complete-exact: statements, differences
+    _ = s. // complete: tables, enums, table, enumOf
+    _ = s.tables[0]. // complete: name, comment, columns, primary_key, indexes, foreign_keys, column
+}
+
 /// P2 加的写法：函数、CASE、窗口、聚合、查询的形态
 fn queryProbes() void {
     const u = refs.user;

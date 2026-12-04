@@ -17,7 +17,7 @@ const Payment = fixture.Payment;
 
 // union.test.ts:56
 test "多态实体：建表是判别列和各子类型的列（表里都可空）" {
-    try std.testing.expect(std.mem.endsWith(u8, sql.createTable(Payment, .postgres), "kind text NOT NULL, card_no text, holder text, open_id text)"));
+    try std.testing.expect(std.mem.endsWith(u8, orm.ddl.createTable(Payment, .postgres), "kind text NOT NULL, card_no text, holder text, open_id text)"));
 }
 
 // union.test.ts:63
@@ -65,7 +65,7 @@ test "带品牌的主键、外键：库里是整数，结果、条件、导航�
     try expectEqual(1, try chain.from(O).where(.{o.customer_id.eq(cid)}).count(db, arena));
     try expectEqual(1, try chain.from(O).where(.{o.customer().id.eq(cid)}).count(db, arena));
     try expectEqual(cid, (try chain.from(O).find(db, arena, oid)).?.customer_id);
-    try std.testing.expect(std.mem.find(u8, sql.createTable(O, .postgres), "customer_id bigint NOT NULL") != null);
+    try std.testing.expect(std.mem.find(u8, orm.ddl.createTable(O, .postgres), "customer_id bigint NOT NULL") != null);
 }
 
 // computed.test.ts:22

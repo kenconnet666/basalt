@@ -21,6 +21,8 @@ pub const Array = types.Array;
 /// 列加密（AES / SM4、可分段搜索、密钥表），见 crypto.zig
 pub const crypto = @import("crypto.zig");
 pub const Encrypted = crypto.Encrypted;
+/// 建表、同步、迁移、由库生成实体，见 ddl.zig
+pub const ddl = @import("ddl.zig");
 /// 执行器的包装：观察、只读、读写分离，见 exec.zig
 pub const executors = @import("exec.zig");
 pub const observe = executors.observe;
@@ -391,8 +393,9 @@ pub fn generatedFields(comptime E: type) []const []const u8 {
     }
 }
 
+/// 库里生成的列：自增（generated）和库里算的（db_generated），传整个实体时不写
 pub fn isGenerated(comptime E: type, comptime field: []const u8) bool {
-    return contains(generatedFields(E), field);
+    return contains(generatedFields(E), field) or (@hasDecl(E, "db_generated") and @hasField(@TypeOf(E.db_generated), field));
 }
 
 pub fn isKey(comptime E: type, comptime field: []const u8) bool {

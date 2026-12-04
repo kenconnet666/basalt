@@ -1227,6 +1227,51 @@ pub fn ShopOrder(comptime scope: []const u8, comptime path: []const u8, comptime
     };
 }
 
+/// 根上的 Token 引用
+pub const token: Token("", "", false) = .{};
+/// Token 自己这张表：data_scope、关系的条件里指目标表
+pub const token_self: Token(chain.self_scope, "", false) = .{};
+/// 声明关系的 Token：manyOn / oneOn 的条件里用
+pub const token_owner: Token(chain.owner_scope, "", false) = .{};
+
+/// Token（t_token）
+pub fn Token(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Token;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.token.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Token(alias, "", false) {
+            return .{};
+        }
+        id: chain.Col(scope, path, "id", @FieldType(schema.Token, "id"), nullable) = .{},
+        owner: chain.Col(scope, path, "owner", @FieldType(schema.Token, "owner"), nullable) = .{},
+        hits: chain.NumCol(scope, path, "hits", i64, nullable) = .{},
+        level: chain.Col(scope, path, "level", @FieldType(schema.Token, "level"), nullable) = .{},
+    };
+}
+
+/// 根上的 Line 引用
+pub const line: Line("", "", false) = .{};
+/// Line 自己这张表：data_scope、关系的条件里指目标表
+pub const line_self: Line(chain.self_scope, "", false) = .{};
+/// 声明关系的 Line：manyOn / oneOn 的条件里用
+pub const line_owner: Line(chain.owner_scope, "", false) = .{};
+
+/// Line（t_gline）
+pub fn Line(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Line;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.line.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Line(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i32, nullable) = .{},
+        sku: chain.TextCol(scope, path, "sku", []const u8, nullable) = .{},
+        qty: chain.NumCol(scope, path, "qty", i32, nullable) = .{},
+        price: chain.NumCol(scope, path, "price", i32, nullable) = .{},
+        total: chain.NumCol(scope, path, "total", i32, nullable) = .{},
+    };
+}
+
 /// 根上的 BCustomer 引用
 pub const b_customer: BCustomer("", "", false) = .{};
 /// BCustomer 自己这张表：data_scope、关系的条件里指目标表

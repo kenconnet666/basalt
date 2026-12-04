@@ -118,8 +118,7 @@ pub fn openDb(io: std.Io, gpa: std.mem.Allocator, url: []const u8, fresh: bool) 
     if (fresh) _ = try db.pool.exec("DROP SCHEMA IF EXISTS basalt_notes CASCADE", .{});
     _ = try db.pool.exec("CREATE SCHEMA IF NOT EXISTS basalt_notes", .{});
     inline for (.{ Folder, Note }) |E| {
-        const ddl = comptime basalt.sql.createTable(E, .postgres);
-        _ = try db.pool.exec("CREATE TABLE IF NOT EXISTS" ++ ddl["CREATE TABLE".len..], .{});
+        _ = try db.pool.exec(comptime basalt.orm.ddl.createTable(E, .postgres), .{});
     }
     return db;
 }

@@ -678,7 +678,7 @@ fn testDb(gpa: Allocator) !Db {
     _ = try db.pool.exec("CREATE SCHEMA basalt_it", .{});
     inline for (@typeInfo(schema).@"struct".decl_names) |name| {
         const E = @field(schema, name);
-        if (@TypeOf(E) == type and @hasDecl(E, "table")) _ = try db.pool.exec(sql.createTable(E, .postgres), .{});
+        if (@TypeOf(E) == type and @hasDecl(E, "table")) _ = try db.pool.exec(orm.ddl.createTable(E, .postgres), .{});
     }
     return db;
 }

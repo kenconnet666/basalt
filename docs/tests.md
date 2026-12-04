@@ -27,7 +27,7 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 | P4 | 写入 | 39 | 39 | INSERT … SELECT、update / delete 的 RETURNING、写入的 orderBy + limit、经多对一导航的写入、changes / withVersion、batch、按策略写列、expectRows、聚合保存 / 删除、带改之前整行的写入事件、只插入列、按参数上限拆 insert、unnest 批量插入、防误删 / maxRows |
 | P5 | 列类型 | 44 | 44 | uuid（v7）、枚举校验、PG 数组、JSON 函数 / 编辑 / jsonSome、值对象、多态实体、计算属性、带品牌的主键、sqlConvert、加密列、小数运算、日期运算 |
 | P6 | 运行时 | 25 | 25 | 流式读取、只读事务 / 只读 Db、取消和超时（含服务器端取消）、读写分离、预编译、`db.sql` 原生语句、onExecute / 可观测性、advisory lock / NOTIFY |
-| P7 | 建表和工具 | 19 | 0 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
+| P7 | 建表和工具 | 19 | 19 | 代码优先建表、对比同步、索引 / 注释 / 外键、生成列和索引种类、原生枚举、迁移、由库生成实体 |
 | P8 | 其余 | 11 | 0 | filterBy、官方的 search 参数约定、深分页倒序、mapTables、按租户换 schema |
 | 后做 | 通用派生表、CTE、union | 8 | 0 | 用户定（dsl.md 第 9 节）：用到时按代码生成做；到时一起移植 |
 
@@ -153,6 +153,18 @@ easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是�
 - **原生 SQL** 是 `chain.native(fmt, args)`（`{}` 是参数，`chain.ident` 是标识符，切片展开），结果按列的顺序解码。
 - PG 解码认不得的类型（自己建的枚举、citext、void）按文字读，interval 写成 PG 的文字。
 - **prepare** 不做（3 个用例改成不适合）：查询在编译期规划好，渲染只是拼模板，没有要省的。
+
+### P7 里新定的写法（自己定的）
+
+- **DDL 都在 `src/orm/ddl.zig`**（原来 sql.zig 里实验用的 createTable 搬过来，改成 `CREATE TABLE IF NOT EXISTS`）。建表的声明写在实体上：
+  `comment` / `comments`、`lengths`（varchar(n)）、`unique`、`indexes`、`foreign_keys`（按多对一关系）、`db_defaults`、`db_generated`（写它是编译错误）、
+  `renamed_from`；枚举类型里写 `pg_type` 是原生枚举。语句的名字不加引号（和规划器一致）。
+- **同步**按 pg_catalog 读当前 schema（`introspect`）再比：只自动做不丢数据的（建表、加列、改列名、加索引 / 外键 / 枚举值、改注释），
+  类型、可空变了、库里多的列和枚举值只列在 differences 里。
+- **迁移**是代码里的一组 `orm.ddl.migration(id, .{ .up = &.{SQL} })` / `.run = 函数`：按 id 排序、每个一个事务、
+  历史表 basalt_migrations 记 SHA-256；`migrationSource` 把同步计划写成这样的 Zig 文件。
+- **由库生成实体**是 `entitySource`（Zig 源码；表名去掉 t_ 前缀转成 PascalCase，外键生成两边的导航）。命令行入口没做。
+- 顺带修了：多行 insert 时 on_insert 的函数规则每行算一次（以前每条语句一次，uuid 主键会重），有这种规则时不走 UNNEST 批量写入。
 
 ### P5 里新定的写法（自己定的）
 
@@ -304,11 +316,11 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 1763 | save, returnEntity, batch updates and write hooks | updates and deletes through many-to-one navigations | P4 | ✅ | saves.zig（returning 的那条是报错用例） |
 | 1809 | save, returnEntity, batch updates and write hooks | hands the rows before an update to interceptors that ask for them | P4 | ✅ | saves.zig（上下文类型上 audit_before = true） |
 | 1837 | save, returnEntity, batch updates and write hooks | notifies afterWrite interceptors after every write | P1 | ✅ | saves.zig |
-| 1895 | code-first DDL | creates a table from the entity definition and round-trips every column type | P7 | 📐 |  |
-| 1947 | generated columns and index kinds | computes generated columns in the database, refuses to write them, and builds expression / partial indexes where supported | P7 | 📐 |  |
-| 1991 | generated columns and index kinds | stores uuids and enums in the native types, finds and filters by them, and syncs to an empty plan | P7 | 📐 |  |
-| 2085 | code-first sync | creates tables with comments, indexes and foreign keys, then finds nothing left to do | P7 | 📐 |  |
-| 2141 | code-first sync | renames, adds and indexes columns of an existing table and lists what it will not change | P7 | 📐 |  |
+| 1895 | code-first DDL | creates a table from the entity definition and round-trips every column type | P7 | ✅ | ddl.zig |
+| 1947 | generated columns and index kinds | computes generated columns in the database, refuses to write them, and builds expression / partial indexes where supported | P7 | ✅ | ddl.zig、compile_errors.zig |
+| 1991 | generated columns and index kinds | stores uuids and enums in the native types, finds and filters by them, and syncs to an empty plan | P7 | ✅ | ddl.zig |
+| 2085 | code-first sync | creates tables with comments, indexes and foreign keys, then finds nothing left to do | P7 | ✅ | ddl.zig（生成的实体没法在测试里再编译一遍） |
+| 2141 | code-first sync | renames, adds and indexes columns of an existing table and lists what it will not change | P7 | ✅ | ddl.zig |
 | 2211 | table sharding | routes inserts by the sharding key and prunes the tables a query reads | 不适合：分库分表 | ➖ |  |
 | 2256 | table sharding | prunes month tables by range and updates or deletes table by table | 不适合：分库分表 | ➖ |  |
 | 2317 | dialect parity (null-safe equality, dateTrunc, row locks, rollup, table mapping) | compares null-safely | P2 | ✅ | dialect.zig |
@@ -559,9 +571,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 40 | migrate | 按 id 顺序执行（不看传入的顺序），记进历史表；再跑一遍什么都不做 | P7 | 📐 |  |
-| 54 | migrate | 已经执行过的迁移被改了：报错；id 重复：报错 | P7 | 📐 |  |
-| 67 | migrate | migrationSource：语句写成字符串，不会自动改的差异写成注释 | P7 | 📐 |  |
+| 40 | migrate | 按 id 顺序执行（不看传入的顺序），记进历史表；再跑一遍什么都不做 | P7 | ✅ | ddl.zig |
+| 54 | migrate | 已经执行过的迁移被改了：报错；id 重复：报错 | P7 | ✅ | ddl.zig、compile_errors.zig |
+| 67 | migrate | migrationSource：语句写成字符串，不会自动改的差异写成注释 | P7 | ✅ | ddl.zig |
 
 ### test/test/observe.test.ts
 
@@ -612,8 +624,8 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 18 | eqts pull: entity source | maps database types, nullability, names and comments to column builders | P7 | 📐 |  |
-| 55 | eqts pull: entity source | turns foreign keys into navigations on both sides without name clashes | P7 | 📐 |  |
+| 18 | eqts pull: entity source | maps database types, nullability, names and comments to column builders | P7 | ✅ | ddl.zig |
+| 55 | eqts pull: entity source | turns foreign keys into navigations on both sides without name clashes | P7 | ✅ | ddl.zig |
 
 ### test/test/readonly.test.ts
 
@@ -744,9 +756,9 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 198 | sqlite: SQL text | drops ordering when aggregating the whole query | P2 | ✅ | aggregates.zig |
 | 212 | sqlite: native SQL | binds values, expands arrays and quotes identifiers | P6 | ✅ | runtime.zig（按 PG 渲染） |
 | 220 | sqlite: native SQL | encodes dates and booleans like the builders do | P6 | ✅ | runtime.zig |
-| 229 | sqlite: code-first DDL | renders CREATE TABLE from the entity definition | P7 | 📐 |  |
+| 229 | sqlite: code-first DDL | renders CREATE TABLE from the entity definition | P7 | ✅ | ddl.zig（按 PG 的写法） |
 | 238 | sqlite: code-first DDL | refuses to create derived tables | 后做 | 📐 |  |
-| 250 | sqlite: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | 📐 |  |
+| 250 | sqlite: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | ✅ | ddl.zig（按 PG 的写法） |
 
 ### test/test/sqlite.tenant.test.ts
 
@@ -808,7 +820,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 10 | col.uuid | 读出：文字转小写，16 个字节（MySQL 的 BINARY(16)）转成标准写法；写入时检查格式 | P5 | ✅ | column_types.zig |
 | 21 | col.uuid | uuidv7：版本与变体位正确，连续生成的严格递增 | P5 | ✅ | column_types.zig |
 | 32 | col.uuid | unsigned 只能用在数值列上 | 不适合：unsigned | ➖ |  |
-| 37 | col.uuid | eqts pull：uuid、uniqueidentifier 生成 col.uuid()，带 unsigned 的整数加 .unsigned()，MySQL 的 enum 生成原生枚举 | P7 | 📐 |  |
+| 37 | col.uuid | eqts pull：uuid、uniqueidentifier 生成 col.uuid()，带 unsigned 的整数加 .unsigned()，MySQL 的 enum 生成原生枚举 | P7 | ✅ | ddl.zig |
 
 ### test/test/validators.test.ts
 
@@ -865,7 +877,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 
 | 行 | 组 | 原用例 | 归类 | 状态 | basalt |
 |---|---|---|---|---|---|
-| 24 | native enums and intervals | creates the enum type before the table, adds new values on sync and reports the ones it cannot drop | P7 | 📐 |  |
+| 24 | native enums and intervals | creates the enum type before the table, adds new values on sync and reports the ones it cannot drop | P7 | ✅ | ddl.zig |
 
 ### pg/test/functions.test.ts
 
@@ -900,13 +912,13 @@ easy-query-ts 没有、basalt 自己要的测试：
 | 18 | postgres: SQL text | numbers placeholders and keeps booleans | P1 | ✅ | sql_text.zig |
 | 43 | postgres: JSON edits and jsonSome | renders jsonb_set with a JSONB parameter and jsonb_to_recordset for array elements | P5 | ✅ | json.zig |
 | 67 | postgres: query forms | renders DISTINCT ON with its keys leading the ORDER BY, ILIKE, ~*, COLLATE and the lock strengths | P2 | ✅ | sql_text.zig |
-| 111 | postgres: generated columns and index kinds | renders GENERATED ALWAYS AS … STORED, USING gin, partial and expression indexes | P7 | 📐 |  |
+| 111 | postgres: generated columns and index kinds | renders GENERATED ALWAYS AS … STORED, USING gin, partial and expression indexes | P7 | ✅ | ddl.zig |
 | 125 | postgres: batched writes | rewrites orderBy().limit(n) on a delete into a primary-key IN subquery | P4 | ✅ | sql_text.zig |
 | 144 | postgres: code-first DDL | renders array columns as element type plus [] and array conditions with ANY, @> and && | P5 | ✅ | column_types.zig |
-| 171 | postgres: code-first DDL | stores uuids in the UUID type, ignores unsigned and creates native enum types first | P7 | 📐 |  |
-| 183 | postgres: code-first DDL | renders CREATE TABLE with PG types and an identity column | P7 | 📐 |  |
-| 195 | postgres: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | 📐 |  |
-| 206 | postgres: create statements with comments, indexes and foreign keys | renames and adds columns in standard syntax | P7 | 📐 |  |
+| 171 | postgres: code-first DDL | stores uuids in the UUID type, ignores unsigned and creates native enum types first | P7 | ✅ | ddl.zig |
+| 183 | postgres: code-first DDL | renders CREATE TABLE with PG types and an identity column | P7 | ✅ | ddl.zig |
+| 195 | postgres: create statements with comments, indexes and foreign keys | renders every statement in order | P7 | ✅ | ddl.zig |
+| 206 | postgres: create statements with comments, indexes and foreign keys | renames and adds columns in standard syntax | P7 | ✅ | ddl.zig |
 
 ### clickhouse/test/live.test.ts
 

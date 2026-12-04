@@ -75,7 +75,7 @@ test "数组列：各种元素类型往返，has / hasAll / hasAny / arrayLength
 
 // pg/test/sql.test.ts:144
 test "数组列：建表是元素类型加 []，条件是 ANY、@>、&&、cardinality" {
-    const ddl = sql.createTable(Article, .postgres);
+    const ddl = orm.ddl.createTable(Article, .postgres);
     try std.testing.expect(std.mem.find(u8, ddl, "tags text[] NOT NULL") != null);
     try std.testing.expect(std.mem.find(u8, ddl, "scores integer[] NOT NULL") != null);
     try std.testing.expect(std.mem.find(u8, ddl, "uuids uuid[],") != null or std.mem.endsWith(u8, ddl, "uuids uuid[])"));

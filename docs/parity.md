@@ -31,9 +31,9 @@
 | 拦截器与全局行为 | 9 | 0 | 0 | 0 |
 | 事务与运行时 | 9 | 1 | 0 | 1 |
 | 方言与驱动 | 4 | 2 | 0 | 1 |
-| 建表、迁移、工具 | 2 | 4 | 0 | 0 |
+| 建表、迁移、工具 | 6 | 0 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 2 | 1 | 0 | 4 |
-| 合计（149 项） | 129 | 13 | 0 | 7 |
+| 合计（149 项） | 133 | 9 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -239,10 +239,10 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
 | 由实体生成代码 | —（TS 不需要） | `zig build gen-refs` 生成引用（进仓库） | ✅ | `zig build test` 核对生成的文件和实体对得上 |
-| 对比库结构、建表 | `db.syncTables()` | 同名 | 📐 | |
-| 索引、注释、外键声明 | `index: [[…]]` | 实体声明 `pub const indexes = .{ .{ .tenant_id, .created_at } };` | 📐 | `pub const unique = .{.{.name}};` 已有（实验的建表语句 `orm.createTable` 用它） |
-| 迁移历史 | `eqts migrate` | 命令行 | 📐 | |
-| 由库生成实体 | `eqts pull` | 同一个生成器加一个入口 | 📐 | |
+| 对比库结构、建表 | `db.syncTables()`、`planSync`、`createTables` / `dropTables` / `tableExists` | `orm.ddl.syncTables(&db, arena, .{ A, B })`、`planSync`（语句 + 不自动改的差异）、`createStatements` / `createTables` / `dropTables` / `tableExists`、`introspect` | ✅ | 加列、改列名（`renamed_from`）、加索引 / 外键 / 枚举值、改注释；类型、可空变了、库里多的列和枚举值只列出来。只做 PG |
+| 索引、注释、外键声明 | `index: [[…]]`、`.comment()`、`foreignKey` | 实体上 `indexes`（列 / 表达式 / where / using）、`comment` / `comments`、`foreign_keys`（按多对一关系，on_delete）、`lengths`、`db_defaults`、`db_generated`、枚举的 `pg_type` | ✅ | 库里算的列写入是编译错误；原生枚举先建类型、能重复执行 |
+| 迁移历史 | `db.migrate([...])`、`migrationSource` | `orm.ddl.migrate(&db, arena, &.{ m1, m2 }, &diag)`，`orm.ddl.migration(id, .{ .up = &.{…} })` / `.run = 函数`；`migrationSource(arena, id, plan)` | ✅ | 按 id 顺序、每个一个事务、历史表记 SHA-256 校验和（改了报错）、咨询锁排队；id 写错是编译错误。命令行入口没做 |
+| 由库生成实体 | `eqts pull` | `orm.ddl.entitySource(arena, (try introspect(&db, arena)).tables, .{ .tables })` | ✅ | 类型、可空、列名、注释、长度、默认值、索引、外键两边的导航；认不得的类型按文字并注明。命令行入口没做 |
 | SQL 快照 / 实库校验 | `eqts snapshot` | 测试里直接断言 SQL 文字；`zig build test-sql` 拿到 PG 容器里逐句 PREPARE | ✅ | |
 
 ## 14. 扩展

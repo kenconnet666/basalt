@@ -758,6 +758,49 @@ pub const ShopOrder = struct {
     };
 };
 
+/// suite.ts「uuid, unsigned and native enum columns」：uuid 主键（插入时生成 v7）、原生枚举（建删表由用例自己做）
+pub const Level = enum {
+    low,
+    mid,
+    high,
+    pub const pg_type = "eqts_level";
+};
+
+pub const Token = struct {
+    id: orm.Uuid,
+    owner: ?orm.Uuid,
+    hits: i64,
+    level: Level,
+
+    pub const table = "t_token";
+    pub const on_insert = .{ .id = newId };
+
+    fn newId() orm.Uuid {
+        return orm.Uuid.v7(std.testing.io);
+    }
+};
+
+/// suite.ts「generated columns and index kinds」：库里算的列、表达式索引、部分索引（建删表由用例自己做）
+pub const Line = struct {
+    id: i32,
+    sku: []const u8,
+    qty: i32,
+    price: i32,
+    total: i32,
+
+    pub const table = "t_gline";
+    pub const generated = .{};
+    pub const lengths = .{ .sku = 40 };
+    pub const db_generated = .{ .total = "qty * price" };
+    pub const indexes = .{
+        .{ .name = "t_gline_lower_sku_idx", .expressions = .{"lower(sku)"} },
+        .{ .name = "t_gline_live_idx", .columns = .{.sku}, .where = "qty > 0" },
+    };
+};
+
+/// 建表 / 同步的用例自己建删的表：不在开头统一建、不在每个用例开头清空
+const manual_ddl = [_][]const u8{ "t_token", "t_gline" };
+
 /// brand.check.ts：带品牌的主键、外键（非穷尽的枚举就是新类型，库里是整数）
 pub const CustomerId = enum(i64) { _ };
 pub const OrderId = enum(i64) { _ };
@@ -867,6 +910,10 @@ const tables = blk: {
     for (@typeInfo(@This()).@"struct".decl_names) |name| {
         const E = @field(@This(), name);
         if (@TypeOf(E) != type or @typeInfo(E) != .@"struct" or !@hasDecl(E, "table")) continue;
+        const manual = for (manual_ddl) |m| {
+            if (std.mem.eql(u8, m, E.table)) break true;
+        } else false;
+        if (manual) continue;
         const seen = for (out) |T| {
             if (std.mem.eql(u8, T.table, E.table)) break true;
         } else false;
@@ -901,7 +948,7 @@ fn sharedDb() !*postgres.Db {
     errdefer db.deinit();
     _ = try db.pool.exec("DROP SCHEMA IF EXISTS basalt_port CASCADE", .{});
     _ = try db.pool.exec("CREATE SCHEMA basalt_port", .{});
-    inline for (tables) |E| _ = try db.pool.exec(sql.createTable(E, .postgres), .{});
+    inline for (tables) |E| _ = try db.pool.exec(orm.ddl.createTable(E, .postgres), .{});
     shared = db;
     return &shared.?;
 }

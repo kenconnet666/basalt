@@ -8,6 +8,7 @@ test {
     _ = @import("embed.zig");
     _ = @import("variants.zig");
     _ = @import("runtime.zig");
+    _ = @import("ddl.zig");
     _ = @import("queries.zig");
     _ = @import("writes.zig");
     _ = @import("interceptors.zig");

@@ -12,6 +12,7 @@ test {
     _ = @import("orm/types.zig");
     _ = @import("orm/crypto.zig");
     _ = @import("orm/exec.zig");
+    _ = @import("orm/ddl.zig");
     _ = @import("orm/sql.zig");
     _ = @import("orm/postgres.zig");
     _ = @import("orm/schema.zig");
