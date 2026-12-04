@@ -214,6 +214,31 @@ pub fn Note(comptime scope: []const u8, comptime path: []const u8, comptime null
     };
 }
 
+/// 根上的 Dept 引用
+pub const dept: Dept("", "", false) = .{};
+
+/// Dept（t_dept）
+pub fn Dept(comptime scope: []const u8, comptime path: []const u8, comptime nullable: bool) type {
+    return struct {
+        pub const Entity = schema.Dept;
+        /// 带别名的引用，显式 join 用：`.innerJoin(refs.dept.as("x"), .{…})`
+        pub fn as(_: @This(), comptime alias: []const u8) Dept(alias, "", false) {
+            return .{};
+        }
+        id: chain.NumCol(scope, path, "id", i64, nullable) = .{},
+        parent_id: chain.NumCol(scope, path, "parent_id", ?i64, nullable) = .{},
+        name: chain.TextCol(scope, path, "name", []const u8, nullable) = .{},
+        /// 多对一 → Dept
+        pub fn parent(_: @This()) Dept(scope, orm.joinPath(path, "parent"), true) {
+            return .{};
+        }
+        /// 一对多 → Dept
+        pub fn children(_: @This()) chain.ManyOf(schema.Dept, schema.Dept, scope, path, "children", Dept(chain.innerScope(scope, path, "children"), "", false)) {
+            return .empty;
+        }
+    };
+}
+
 /// 根上的 Comment 引用
 pub const comment: Comment("", "", false) = .{};
 

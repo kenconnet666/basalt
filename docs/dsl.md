@@ -436,19 +436,10 @@ PG 的错误（自己定的，接在 HTTP 后面做）：连接池上的执行�
 - 没有超时：慢请求和空闲连接靠前面的反向代理。HTTPS 也交给反向代理（std 只有 TLS 客户端）。
 - 示例应用借用测试用的 `Folder` / `Note` 实体。原因是 refgen 生成的引用按相对路径 import，做成包时再给示例单独的实体。
 
-## 9. 待定：派生表、CTE（方案，2026-12-03）
+## 9. 派生表、CTE（用户 2026-12-03 定：先做常见用途的专门写法）
 
-easy-query-ts 的做法：子查询的结果当作「合成的派生实体」，列名取 select 的键（`asTable()`、`union`、`db.with` / `withRecursive`）。
-它列的用途有：
-
-- 对窗口函数的结果过滤，比如每组前 n 条（QUALIFY）；
-- 对分组的结果再分页；
-- 先 limit 再排序；
-- union 之后继续查；
-- CTE 和真实的表 join；
-- 递归取子树。
-
-basalt 的难点在补全：派生表的列引用要按结果类型造出来。用真的 ZLS 0.17.0 实测（临时探针）：
+easy-query-ts 把子查询的结果当作「合成的派生实体」，列名取 select 的键（`asTable()`、`union`、`db.with` / `withRecursive`）。
+basalt 的难点在补全：派生表的列引用要按结果类型造出来，而用真的 ZLS 0.17.0 实测：
 
 | 写法 | 补全 |
 |---|---|
@@ -456,29 +447,18 @@ basalt 的难点在补全：派生表的列引用要按结果类型造出来。�
 | `@Struct` 造的类型，`t.` | 没有 |
 | 字段类型是调用方声明的结果类型 R，`t.row.` | 有（但字段的值是 i32 这类，不是能比较的列） |
 
-结论：派生表的列要有补全，只能代码生成，或者手写列引用。编译期造出来的引用没有补全。
+所以通用派生表的列要有补全，只能代码生成，或者手写列引用。
 
-### 9.1 选项
+用户按推荐定了：
 
-| 选项 | 写法 | 好处 | 坏处 |
-|---|---|---|---|
-| A 代码生成派生表的引用 | 行类型声明在实体模块里，带一个标记：`pub const TopPost = struct { id: i64, user_id: i64, rn: i64, pub const derived = true; };`<br>refgen 照实体一样为它生成 `refs.top_post`。用法：<br>`const ranked = chain.from(Post).select(schema.TopPost, .{ .rn = chain.rowNumber().over(.{p.user_id}, .{p.score.desc()}) });`<br>`const t = refs.top_post;`<br>`chain.fromQuery(ranked).where(.{t.rn.le(3)}).toList(db, arena)`<br>CTE、union 也走这个：`chain.with(ranked)` 以后 `refs.top_post.as("b")` 能 join | 和实体同一套补全、类型检查，通用 | 多一步生成；派生表的行类型要放进实体模块；规划器要支持「FROM (子查询) 别名」当作一张表 |
-| B 编译期造引用 | `const t = ranked.asTable(\"t\"); t.col(.rn).le(3)` | 不用准备，写错键是编译错误（报错里列出能用的键） | 没有补全（上面的实验），违反「优先补全」 |
-| **C 不做通用派生表，常见用途做成专门写法（推荐先做）** | 见 9.2 | 全部用实体自己的引用，有补全；不加「派生实体」这个概念；大部分能复用刚做的「每个父项前 n 条」 | 覆盖不到的（union 后再查、CTE 和表 join）要等 A |
+- **先把常见用途做成专门写法**，都用实体自己的引用，有补全。
+- **通用的派生表 / CTE / union**，等用到时再按代码生成做：派生表的行类型声明在实体模块里，由 refgen 生成引用。
+- **不做编译期造引用**（`t.col(.rn)`），因为没有补全。
 
-### 9.2 C 的具体写法
+已做的三项：
 
-- **每组前 n 条**：这是派生表最常见的用途，按窗口函数的结果过滤。
-  - 写法：`chain.from(Post).perGroup(.{p.user_id}, .{p.score.desc()}).limit(3)`，之后照常 where / select / toList。
-  - SQL：`SELECT * FROM (SELECT …, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY score DESC) AS __rn FROM …) t_rn WHERE t_rn.__rn <= $n`，和对象树里每个父项前 n 条是同一段规划器代码。
-- **递归取下级 / 上级**：WITH RECURSIVE。
-  - 实体上声明父子关系，比如 `pub const tree = .{ .parent = .parent_id }`。
-  - 写法：`chain.descendantsOf(Dept, root_id)`、`chain.ancestorsOf(Dept, id)`，返回普通的查询，能接 where / select / toList；可以带深度，`.maxDepth(n)`。
-- **对分组的结果再分页、数总数**：分组查询的 `count()` / `toPage` 现在编译报错，改成在内部包一层派生表数 `SELECT COUNT(*) FROM (分组查询) t`。用户看不到派生表，不需要列引用。
-- **先 limit 再排序**、**union**：先不做，等用到时走 A。
-
-### 9.3 推荐
-
-- 先做 C：每组前 n 条、递归取下级 / 上级、分组查询的 count / toPage。
-- 通用的派生表 / CTE / union 等真遇到 C 覆盖不了的需求，再按 A（代码生成）做。
-- B 不做：没有补全。
+| 写法 | SQL | 说明 |
+|---|---|---|
+| `chain.from(Post).perGroup(.{p.user_id}, .{p.score.desc()}, 3)` | 里层加 `ROW_NUMBER() OVER (PARTITION BY … ORDER BY …) AS __rn`，外层 `SELECT * FROM (…) t_rn WHERE t_rn.__rn <= $n` | 每组前 n 条（派生表最常见的用途：按窗口结果过滤）。<br>n 是第三个参数，没用方案里的 `.limit(n)`：查询自己的 limit / offset 还要用来分页。<br>查询自己的 orderBy 在外层：里层把它的表达式各加一列 `__o0`…，外层按这些列排。limit / offset / toPage 也在外层。<br>和 groupBy、sortBy 一起用是编译错误。<br>对象树里「每个父项前 n 条」是同一段规划器代码 |
+| `chain.descendantsOf(Dept, id, .{ .max_depth = 3 })`、`chain.ancestorsOf(Dept, id, .{})` | 前面加 `WITH RECURSIVE t_tree (node, depth) AS (起点 UNION ALL 递归的一步)`；根表照旧，条件里加 `t0.id IN (SELECT node FROM t_tree)` | 实体上声明 `pub const tree = .{ .parent = .parent_id };`，主键要是一列。<br>不含起点自己；最多 max_depth 层（默认 100，有环也会停）。<br>租户、软删除的条件在 CTE 里也加：走不到别的租户，也走不到删掉的节点下面。<br>返回普通的查询，where / select / 导航 / count / toPage 照常 |
+| 分组查询、perGroup 的 `count()` / `toPage` | `SELECT COUNT(*) AS v FROM (…) t_g` | 原来分组查询的 count 是编译错误。exists 不管 perGroup（每组至少一条） |

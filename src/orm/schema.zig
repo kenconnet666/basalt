@@ -135,6 +135,20 @@ pub const Note = struct {
     }
 };
 
+/// 树形：parent_id 指向上级（顶层是 null）。descendantsOf / ancestorsOf 用 WITH RECURSIVE 取下级 / 上级
+pub const Dept = struct {
+    id: i64,
+    parent_id: ?i64,
+    name: []const u8,
+
+    pub const table = "t_dept";
+    pub const tree = .{ .parent = .parent_id };
+    pub const relations = .{
+        .parent = orm.one(Dept, .parent_id, .id),
+        .children = orm.many(Dept, .id, .parent_id),
+    };
+};
+
 pub const Comment = struct {
     id: i64,
     post_id: i64,

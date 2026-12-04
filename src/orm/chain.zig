@@ -954,23 +954,18 @@ fn childPlan(comptime inc: IncludeInfo, comptime filters: orm.Filters) Plan {
     const key = if (m2m) orm.col(M.inner, orm.through_path, M.relation.through_from) else orm.col(M.inner, "", M.relation.to);
     const where = &[_]orm.Expr{orm.cmp(.eq_any, key, lw.param(&.{"__keys"}))} ++ lowerAll(M.Where, deeper(inc.src, &.{ "m", "w" }), &lw);
     const order = lowerOrder(M.Order, deeper(inc.src, &.{ "m", "o" }), &lw);
-    var columns: []const orm.Column = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }};
     // 每个父项前 n 条：按父键分组、按导航的 orderBy 编号，规划器外面包一层只留编号 <= n 的
-    var per_parent: ?orm.Expr = null;
-    if (M.Limit != void) {
-        const rn: orm.Expr = .{ .window = .{ .e = orm.box(orm.Expr, .{ .func = .{ .name = "ROW_NUMBER", .args = &.{} } }), .partition = &.{key}, .order = order } };
-        columns = columns ++ &[_]orm.Column{.{ .e = rn, .as = "__rn" }};
-        per_parent = lw.param(deeper(inc.src, &.{ "m", "lim" }));
-    }
+    const per_group: ?orm.SelectSpec.PerGroup = if (M.Limit != void) .{ .partition = &.{key}, .order = order, .limit = lw.param(deeper(inc.src, &.{ "m", "lim" })) } else null;
     return .{ .spec = .{
         .table = orm.tableOf(M.Element),
         .root_scope = M.inner,
         .via = if (m2m) M.meta else null,
-        .columns = columns,
+        .columns = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }},
         .where = where,
-        .order_by = order,
+        // 有每个父项前 n 条时顺序在编号里（外层按 __rn 排，每个父项内就是导航的 orderBy）
+        .order_by = if (per_group != null) &.{} else order,
         .filters = filters,
-        .per_parent_limit = per_parent,
+        .per_group = per_group,
     }, .srcs = lw.srcs, .includes = shape.includes };
 }
 
@@ -1192,8 +1187,56 @@ fn ctxByName(ctx: anytype, name: []const u8) ?orm.Value {
     return null;
 }
 
-/// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）
-const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void };
+/// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）、
+/// 每组前 n 条（perGroup 的参数类型，void 是没有）、递归取下级 / 上级（descendantsOf / ancestorsOf）
+const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void, group: type = void, tree: TreeDir = .none };
+
+const TreeDir = enum { none, descendants, ancestors };
+
+/// perGroup 的参数：分组的列、组内的顺序、每组几条
+fn PerGroup(comptime P: type, comptime O: type) type {
+    return struct {
+        p: P,
+        o: O,
+        n: u32,
+        pub const Part = P;
+        pub const Ord = O;
+    };
+}
+
+/// 树形的实体：`pub const tree = .{ .parent = .parent_id };`（指向父节点的列），主键要是一列
+fn treeParent(comptime E: type) []const u8 {
+    if (!@hasDecl(E, "tree")) @compileError(@typeName(E) ++ " is not a tree; declare `pub const tree = .{ .parent = .parent_id };` (the column pointing at the parent row)");
+    const parent = @tagName(E.tree.parent);
+    if (!@hasField(E, parent)) @compileError(@typeName(E) ++ ".tree.parent: no field '" ++ parent ++ "'");
+    if (keyOf(E).len != 1) @compileError(@typeName(E) ++ ": descendantsOf / ancestorsOf need a single-column primary key");
+    return parent;
+}
+
+/// 递归的起点和深度
+fn TreeArgs(comptime E: type) type {
+    return struct { start: orm.Unwrap(@FieldType(E, keyOf(E)[0])), max_depth: u32 };
+}
+
+fn treeQuery(comptime E: type, comptime dir: TreeDir, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = dir }) {
+    _ = comptime treeParent(E);
+    return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{}, .tree_args = .{
+        .start = start,
+        .max_depth = if (@hasField(@TypeOf(options), "max_depth")) options.max_depth else 100,
+    } };
+}
+
+/// 递归取下级：start 的子节点、子节点的子节点……（不含 start 自己），最多 max_depth 层（`.{ .max_depth = 3 }`，默认 100，有环也会停）。
+/// 实体上声明 `pub const tree = .{ .parent = .parent_id };`。返回普通的查询，能接 where / select / orderBy / toList / count；
+/// 租户、软删除在递归里也生效（走不到别的租户、删掉的节点下面）
+pub fn descendantsOf(comptime E: type, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = .descendants }) {
+    return treeQuery(E, .descendants, start, options);
+}
+
+/// 递归取上级：start 的父节点、祖父节点……直到根（不含 start 自己），其余同 descendantsOf
+pub fn ancestorsOf(comptime E: type, start: anytype, options: anytype) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{ .tree = .ancestors }) {
+    return treeQuery(E, .ancestors, start, options);
+}
 
 fn withOpts(comptime o: QueryOpts, comptime changes: anytype) QueryOpts {
     var out = o;
@@ -1272,17 +1315,41 @@ pub fn Query(
         off: ?u32 = null,
         /// sortBy 选中的键（sql.sortCode 打包）
         sort: ?i64 = null,
+        /// perGroup 的参数
+        grp: Group = if (opts.group == void) {} else undefined,
+        /// descendantsOf / ancestorsOf 的起点和深度
+        tree_args: TreeField = if (opts.tree == .none) {} else undefined,
 
         const Self = @This();
+        const Group = if (opts.group == void) void else opts.group;
+        const TreeField = if (opts.tree == .none) void else TreeArgs(E);
         pub const Row = R;
+
+        /// 主查询和 count / exists 共用的部分，按同样的顺序降：参数序号一致（table 用主查询的参数值执行 count 的模板）
+        fn lowerCommon(comptime lw: *orm.Lower, comptime spec: *orm.SelectSpec) void {
+            spec.joins = lowerJoins(J, &.{"j"}, lw);
+            spec.where = lowerAll(W, &.{"w"}, lw);
+            if (opts.tree != .none) spec.tree = .{
+                .dir = if (opts.tree == .descendants) .descendants else .ancestors,
+                .key = keyOf(E)[0],
+                .parent = treeParent(E),
+                .start = lw.param(&.{ "tree_args", "start" }),
+                .max_depth = lw.param(&.{ "tree_args", "max_depth" }),
+            };
+            if (opts.group != void) spec.per_group = .{
+                .partition = lowerOperands(opts.group.Part, &.{ "grp", "p" }, lw),
+                .order = lowerOrder(opts.group.Ord, &.{ "grp", "o" }, lw),
+                .limit = lw.param(&.{ "grp", "n" }),
+            };
+            spec.group_by = lowerOperands(G, &.{"g"}, lw);
+            spec.having = lowerAll(H, &.{"h"}, lw);
+        }
+
         const plan: Plan = blk: {
             var lw: orm.Lower = .{};
             var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters, .lock = opts.lock };
-            spec.joins = lowerJoins(J, &.{"j"}, &lw);
-            spec.where = lowerAll(W, &.{"w"}, &lw);
+            lowerCommon(&lw, &spec);
             spec.order_by = lowerOrder(O, &.{"o"}, &lw);
-            spec.group_by = lowerOperands(G, &.{"g"}, &lw);
-            spec.having = lowerAll(H, &.{"h"}, &lw);
             var includes: []const IncludeInfo = &.{};
             if (M != void) {
                 const shape = lowerDto(R, M, E, "", "", "", &.{"m"}, leftScopes(spec.joins), &lw);
@@ -1302,21 +1369,29 @@ pub fn Query(
             break :blk .{ .spec = spec, .srcs = lw.srcs, .includes = includes, .sort_keys = sort_keys };
         };
         /// count() / exists()：同样的条件，不要排序、分页和 include
-        const count_plan = scalarPlan("COUNT(*)", null);
-        const exists_plan = scalarPlan("1", .{ .lit = "1" });
+        const count_plan = scalarPlan(.count);
+        const exists_plan = scalarPlan(.exists);
 
-        fn scalarPlan(comptime sel: []const u8, comptime lim: ?orm.Expr) Plan {
-            if (@typeInfo(G).@"struct".field_names.len > 0) @compileError("count() / exists() on a grouped query is not supported yet");
+        /// 分组查询、perGroup 的 count 数里层查询的行数（`SELECT COUNT(*) FROM (…) t_g`）；exists 不管 perGroup（每组至少一条）
+        fn scalarPlan(comptime kind: enum { count, exists }) Plan {
             var lw: orm.Lower = .{};
-            const joins = lowerJoins(J, &.{"j"}, &lw);
-            const conds = lowerAll(W, &.{"w"}, &lw);
-            return .{ .spec = .{ .table = orm.tableOf(E), .filters = opts.filters, .joins = joins, .columns = &.{.{ .e = .{ .lit = sel }, .as = "v" }}, .where = conds, .limit = lim }, .srcs = lw.srcs };
+            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = opts.filters };
+            lowerCommon(&lw, &spec);
+            if (kind == .count) {
+                spec.count_rows = spec.group_by.len > 0 or spec.per_group != null;
+                spec.columns = &.{.{ .e = .{ .lit = if (spec.count_rows) "1" else "COUNT(*)" }, .as = "v" }};
+            } else {
+                spec.per_group = null;
+                spec.columns = &.{.{ .e = .{ .lit = "1" }, .as = "v" }};
+                spec.limit = .{ .lit = "1" };
+            }
+            return .{ .spec = spec, .srcs = lw.srcs };
         }
 
         /// 拷一份、换掉给出的字段，变成类型 Q
         fn rebuild(self: Self, comptime Q: type, over: anytype) Q {
             var out: Q = undefined;
-            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort" }) |f| {
+            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort", "grp", "tree_args" }) |f| {
                 @field(out, f) = if (@hasField(@TypeOf(over), f)) @field(over, f) else @field(self, f);
             }
             return out;
@@ -1382,6 +1457,15 @@ pub fn Query(
             var out = self.rebuild(Q, .{});
             out.sort = try dynamic.packSort(text, Q.plan.sort_keys, comptime dynamic.joinNames(Q.plan.sort_keys), diag);
             return out;
+        }
+
+        /// 每组前 n 条：按 partition 分组、组内按 order 排，每组只留前 n 条：`.perGroup(.{p.user_id}, .{p.score.desc()}, 3)`。
+        /// 之后照常 where / select / orderBy（结果的顺序）/ limit / toPage；SQL 是 ROW_NUMBER() 加一层派生表。
+        /// n 是参数而不是后面接 limit：查询自己的 limit / offset 还要用来分页
+        pub fn perGroup(self: Self, partition: anytype, order: anytype, n: u32) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group = PerGroup(@TypeOf(partition), @TypeOf(order)) })) {
+            if (opts.group != void) @compileError("perGroup(...) is already set on this query");
+            const Args = PerGroup(@TypeOf(partition), @TypeOf(order));
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .group = Args })), .{ .grp = Args{ .p = partition, .o = order, .n = n } });
         }
 
         /// SELECT … FOR UPDATE OF 根表：锁住查到的行直到事务结束。只能在事务里执行（toList / first / find），count / exists 不锁
@@ -2402,6 +2486,43 @@ test "每个父项前 n 条 / 第一条：第二条查询里 ROW_NUMBER() OVER (
         .top = u.posts().orderBy(.{p.score.desc()}).limit(2).toList(.{}),
         .best = u.posts().orderBy(.{p.score.desc()}).first(.{}),
     }).toList(&my, arena);
+}
+
+test "perGroup：每组前 n 条，查询自己的 orderBy / limit 在外层；分组查询和 perGroup 的 count 包一层数" {
+    const p = refs.post;
+    const top = from(schema.Post).perGroup(.{p.user_id}, .{p.score.desc()}, 2).orderBy(.{p.id}).limit(10);
+    try expectSql(top, "SELECT * FROM (SELECT t0.id, t0.user_id, t0.title, t0.score, ROW_NUMBER() OVER (PARTITION BY t0.user_id ORDER BY t0.score DESC) AS __rn," ++
+        " t0.id AS __o0 FROM t_post t0) t_rn WHERE t_rn.__rn <= $1 ORDER BY t_rn.__o0 LIMIT $2", &.{ .{ .int = 2 }, .{ .int = 10 } });
+
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var db: testing.FakeDb = .{ .responses = &.{ &.{&.{.{ .int = 3 }}}, &.{&.{.{ .int = 2 }}} } };
+    try std.testing.expectEqual(3, try top.count(&db, arena));
+    try std.testing.expectEqualStrings("SELECT COUNT(*) AS v FROM (SELECT * FROM (SELECT 1 AS v, ROW_NUMBER() OVER (PARTITION BY t0.user_id ORDER BY t0.score DESC) AS __rn" ++
+        " FROM t_post t0) t_rn WHERE t_rn.__rn <= $1 ORDER BY t_rn.__rn) t_g", db.sqls[0]);
+    try std.testing.expectEqual(2, try from(schema.Post).groupBy(.{p.user_id}).count(&db, arena));
+    try std.testing.expectEqualStrings("SELECT COUNT(*) AS v FROM (SELECT 1 AS v FROM t_post t0 GROUP BY t0.user_id) t_g", db.sqls[1]);
+    // MySQL 的写法记进日志（test-sql 拿去 PREPARE）
+    var my: testing.Fake(.mysql) = .{ .responses = &.{ &.{&.{.{ .int = 3 }}}, &.{&.{.{ .int = 2 }}} } };
+    _ = try top.count(&my, arena);
+    _ = try from(schema.Post).groupBy(.{p.user_id}).count(&my, arena);
+}
+
+test "descendantsOf / ancestorsOf：WITH RECURSIVE 取下级 / 上级，根表限定在找到的行里，其余写法不变" {
+    const d = refs.dept;
+    const cols = "SELECT t0.id, t0.parent_id, t0.name FROM t_dept t0";
+    try expectSql(descendantsOf(schema.Dept, 1, .{ .max_depth = 3 }).where(.{d.name.ne("x")}), "WITH RECURSIVE t_tree (node, depth) AS (SELECT t1.id, 1 FROM t_dept t1 WHERE t1.parent_id = $1" ++
+        " UNION ALL SELECT t2.id, t_tree.depth + 1 FROM t_dept t2 INNER JOIN t_tree ON t2.parent_id = t_tree.node WHERE t_tree.depth < $2) " ++ cols ++
+        " WHERE t0.name <> $3 AND t0.id IN (SELECT node FROM t_tree)", &.{ .{ .int = 1 }, .{ .int = 3 }, .{ .text = "x" } });
+    try expectSql(ancestorsOf(schema.Dept, 5, .{}), "WITH RECURSIVE t_tree (node, depth) AS (SELECT t1.parent_id, 1 FROM t_dept t1 WHERE t1.id = $1 AND t1.parent_id IS NOT NULL" ++
+        " UNION ALL SELECT t2.parent_id, t_tree.depth + 1 FROM t_dept t2 INNER JOIN t_tree ON t2.id = t_tree.node WHERE t_tree.depth < $2 AND t2.parent_id IS NOT NULL) " ++ cols ++
+        " WHERE t0.id IN (SELECT node FROM t_tree)", &.{ .{ .int = 5 }, .{ .int = 100 } });
+    // 导航、计数、分页照常能用
+    try expectSql(descendantsOf(schema.Dept, 1, .{}).select(struct { name: []const u8, parent: ?[]const u8 }, .{ .parent = d.parent().name }).orderBy(.{d.name}),
+        "WITH RECURSIVE t_tree (node, depth) AS (SELECT t2.id, 1 FROM t_dept t2 WHERE t2.parent_id = $1 UNION ALL SELECT t3.id, t_tree.depth + 1 FROM t_dept t3" ++
+        " INNER JOIN t_tree ON t3.parent_id = t_tree.node WHERE t_tree.depth < $2) SELECT t0.name AS name, t1.name AS parent FROM t_dept t0" ++
+        " LEFT JOIN t_dept t1 ON t1.id = t0.parent_id WHERE t0.id IN (SELECT node FROM t_tree) ORDER BY t0.name", &.{ .{ .int = 1 }, .{ .int = 100 } });
 }
 
 /// 执行器的上下文：当前租户 7、当前用户 42

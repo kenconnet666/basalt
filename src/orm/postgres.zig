@@ -781,6 +781,56 @@ test "实库：每个父项前 n 条 / 第一条（一对多和多对多）" {
     try std.testing.expectEqual(null, cards[2].first_role);
 }
 
+test "实库：递归取下级 / 上级、perGroup（含 count / toPage）、分组查询的 toPage" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+    const d = refs.dept;
+
+    // A → B → D → E，A → C
+    const a = try chain.insert(S.Dept).values(.{ .parent_id = null, .name = "A" }).returnId(&db, arena);
+    const b = try chain.insert(S.Dept).values(.{ .parent_id = a, .name = "B" }).returnId(&db, arena);
+    _ = try chain.insert(S.Dept).values(.{ .parent_id = a, .name = "C" }).returnId(&db, arena);
+    const dd = try chain.insert(S.Dept).values(.{ .parent_id = b, .name = "D" }).returnId(&db, arena);
+    const e = try chain.insert(S.Dept).values(.{ .parent_id = dd, .name = "E" }).returnId(&db, arena);
+    const Name = struct { name: []const u8 };
+    const names = struct {
+        fn of(rows: []const Name, arena_: std.mem.Allocator) ![]const u8 {
+            var out: std.ArrayList(u8) = .empty;
+            for (rows) |r| try out.appendSlice(arena_, r.name);
+            return out.items;
+        }
+    }.of;
+    try std.testing.expectEqualStrings("BCDE", try names(try chain.descendantsOf(S.Dept, a, .{}).select(Name, .{}).orderBy(.{d.name}).toList(&db, arena), arena));
+    try std.testing.expectEqualStrings("BC", try names(try chain.descendantsOf(S.Dept, a, .{ .max_depth = 1 }).select(Name, .{}).orderBy(.{d.name}).toList(&db, arena), arena));
+    try std.testing.expectEqualStrings("ABD", try names(try chain.ancestorsOf(S.Dept, e, .{}).select(Name, .{}).orderBy(.{d.name}).toList(&db, arena), arena));
+    try std.testing.expectEqual(2, try chain.descendantsOf(S.Dept, b, .{}).count(&db, arena));
+    try std.testing.expectEqual(0, try chain.ancestorsOf(S.Dept, a, .{}).count(&db, arena));
+
+    // perGroup：每个用户分数最高的 1 篇，结果按分数倒序、分页
+    const ann = try chain.insert(S.User).values(.{ .name = "ann", .age = null, .company_id = null, .created_at = @as(i64, 0) }).returnId(&db, arena);
+    const bob = try chain.insert(S.User).values(.{ .name = "bob", .age = null, .company_id = null, .created_at = @as(i64, 0) }).returnId(&db, arena);
+    for ([_]struct { i64, []const u8, i32 }{ .{ ann, "a1", 1 }, .{ ann, "a9", 9 }, .{ bob, "b5", 5 }, .{ bob, "b7", 7 } }) |x| {
+        _ = try chain.insert(S.Post).values(.{ .user_id = x[0], .title = x[1], .score = x[2] }).execute(&db, arena);
+    }
+    const p = refs.post;
+    const best = chain.from(S.Post).perGroup(.{p.user_id}, .{p.score.desc()}, 1).orderBy(.{p.score.desc()});
+    const page = try best.select(struct { title: []const u8 }, .{}).toPage(&db, arena, 1, 1);
+    try std.testing.expectEqual(2, page.total);
+    try std.testing.expectEqualStrings("a9", page.rows[0].title);
+    const second = try best.select(struct { title: []const u8 }, .{}).toPage(&db, arena, 2, 1);
+    try std.testing.expectEqualStrings("b7", second.rows[0].title);
+
+    // 分组查询的 toPage：总数是组数
+    const per_user = try chain.from(S.Post).groupBy(.{p.user_id}).select(struct { user_id: i64, n: i64 }, .{ .n = chain.count() }).orderBy(.{p.user_id}).toPage(&db, arena, 1, 10);
+    try std.testing.expectEqual(2, per_user.total);
+    try std.testing.expectEqual(2, per_user.rows[0].n);
+}
+
 test "PG 的错误按 SQLSTATE 分成具名错误，其余是 error.PG" {
     try std.testing.expectEqual(error.UniqueViolation, classify("23505"));
     try std.testing.expectEqual(error.DeadlockDetected, classify("40P01"));

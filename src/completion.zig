@@ -42,7 +42,7 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = u.posts().count(). // complete: eq, gt, ge, lt, asc, desc
 
     // 入口和构建器
-    _ = chain. // complete: from, insert, update, delete, or_, not_
+    _ = chain. // complete: from, insert, update, delete, or_, not_, descendantsOf, ancestorsOf
     _ = chain.from(schema.User). // complete: where, orderBy, select, limit, toList, render
     const q = chain.from(schema.User).where(.{if (min_age) |a| u.age.ge(a) else null}).orderBy(.{u.id});
     _ = q. // complete: where, orderBy, select, limit, toList, render
@@ -84,7 +84,10 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = chain.from(schema.Post).groupBy(.{p.user_id}). // complete: having, select, orderBy, toList
 
     // 终结方法和它们的结果
-    _ = q. // complete: groupBy, having, offset, without, forUpdate, sortBy, table, first, count, exists, toPage, find
+    _ = q. // complete: groupBy, having, offset, without, forUpdate, sortBy, table, perGroup, first, count, exists, toPage, find
+    _ = chain.descendantsOf(schema.Dept, 1, .{}). // complete: where, select, orderBy, toList, count, toPage
+    _ = chain.ancestorsOf(schema.Dept, 1, .{ .max_depth = 3 }). // complete: where, select, toList
+    _ = chain.from(schema.Post).perGroup(.{p.user_id}, .{p.score.desc()}, 3). // complete: where, select, orderBy, limit, toList, toPage
     var diag: chain.Diag = .{};
     const sorted = try q.sortBy("-age", .all, &diag);
     _ = sorted. // complete: where, select, limit, toList, first, toPage

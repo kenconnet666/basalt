@@ -495,15 +495,24 @@ pub const SelectSpec = struct {
     filters: Filters = .{},
     /// FOR UPDATE（锁根表查到的行）
     lock: bool = false,
-    /// 每个父项前 n 条（导航上的 limit / first）：columns 里有一列 `__rn`（ROW_NUMBER() OVER (PARTITION BY 父键 …)），
-    /// 规划器在外面包一层 `SELECT * FROM (…) t_rn WHERE t_rn.__rn <= n ORDER BY t_rn.__rn`，里面不写 ORDER BY
-    per_parent_limit: ?Expr = null,
+    /// 每组前 n 条（导航上的 limit / first、查询的 perGroup）：按 partition 分组、按 order 编号（加一列 `__rn`），
+    /// 规划器在外面包一层 `SELECT * FROM (…) t_rn WHERE t_rn.__rn <= n`。查询自己的 order_by、limit、offset 在外层
+    /// （order_by 的表达式在里层各加一列 `__o0`、`__o1`…，外层按它们排）
+    per_group: ?PerGroup = null,
+    /// 数里层查询的行数：`SELECT COUNT(*) AS v FROM (…) t_g`（分组查询、perGroup 的 count / toPage）
+    count_rows: bool = false,
+    /// 递归取下级 / 上级：前面加 `WITH RECURSIVE t_tree`，根表限定在它找到的行里（`主键 IN (SELECT node FROM t_tree)`）
+    tree: ?Tree = null,
     /// 动态排序的候选（sortBy）：选了哪些、倒不倒序在参数值的第 sort_param 个里（sql.sortCode 打包的整数，null 是没选），
     /// 排在 order_by 前面
     sorts: []const Expr = &.{},
     sort_param: u16 = 0,
     /// 前端的参数个数：规划器加的上下文参数（Template.ctx）从这个序号往后排
     params: u16 = 0,
+
+    pub const PerGroup = struct { partition: []const Expr, order: []const Order, limit: Expr };
+    /// key / parent 是字段名（主键和指向父节点的列）；start 是从哪个节点开始（不含它自己），max_depth 是最多几层
+    pub const Tree = struct { dir: enum { descendants, ancestors }, key: []const u8, parent: []const u8, start: Expr, max_depth: Expr };
 };
 
 /// 增删改。insert 的 set 是列和值，update 的 set 是 SET 子句；update / delete 没有条件时拒绝执行。

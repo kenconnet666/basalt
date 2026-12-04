@@ -293,6 +293,14 @@ test { sink(chain.from(s.User).where(.{u.posts().limit(2).any(.{})})); }
 // error: gets a first(...); declare it as ?SomeView (null when there is no child)
 test { sink(chain.from(s.User).select(struct { best: []const struct { title: []const u8 } }, .{ .best = u.posts().first(.{}) })); }
 
+// case: 不是树的实体用 descendantsOf
+// error: orm.schema.User is not a tree; declare `pub const tree = .{ .parent = .parent_id };`
+test { sink(chain.descendantsOf(s.User, 1, .{})); }
+
+// case: perGroup 设了两次
+// error: perGroup(...) is already set on this query
+test { sink(chain.from(s.Post).perGroup(.{refs.post.user_id}, .{}, 1).perGroup(.{refs.post.user_id}, .{}, 2)); }
+
 // case: 乐观锁的版本列是可空的
 // error: optimistic_lock: 'v' must be a non-null integer column
 test {

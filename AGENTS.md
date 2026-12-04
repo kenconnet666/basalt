@@ -23,6 +23,8 @@ Zig 写的后端服务器和 ORM。
   走运行期规划器）；严格模式、每页上限 2000（见 docs/dsl.md 第 7 节）。
 - HTTP 服务按推荐做：`std.http.Server` + `std.Io`（不加依赖）；`App` + 自己声明的请求上下文 `Ctx.init` + 按类型注入的提取器；
   分组上的中间件编译期展开；错误体用 RFC 9457 problem+json（见 docs/dsl.md 第 8 节）。
+- 派生表 / CTE：先把常见用途做成专门写法（perGroup、descendantsOf / ancestorsOf、分组查询的 count / toPage），
+  通用的派生表 / CTE / union 等用到时按代码生成做；不做没有补全的编译期造引用（见 docs/dsl.md 第 9 节）。
 - JSON 和 zig-world 一样用强类型的：按 Zig 类型严格解码（报错带路径和行列号）、写回、从类型生成 JSON Schema。
   自己定的：直接移植 zig-world 的 `src/core/data/jsonc.zig`、`typed.zig`（同一作者、同一许可），放在 `src/`，文件头写明提交；不用 `std.json.Value`。
 

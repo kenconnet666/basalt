@@ -23,7 +23,7 @@
 | 实体与列 | 8 | 6 | 0 | 1 |
 | 关系与导航 | 6 | 4 | 0 | 0 |
 | 条件 | 12 | 6 | 0 | 0 |
-| 查询与结果 | 9 | 7 | 0 | 0 |
+| 查询与结果 | 10 | 6 | 0 | 0 |
 | 投影与对象树 | 7 | 4 | 0 | 0 |
 | 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
 | 连接、集合、子查询 | 1 | 5 | 0 | 0 |
@@ -33,7 +33,7 @@
 | 方言与驱动 | 3 | 3 | 0 | 1 |
 | 建表、迁移、工具 | 2 | 4 | 0 | 0 |
 | 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
-| 合计（137 项） | 70 | 60 | 0 | 7 |
+| 合计（137 项） | 71 | 59 | 0 | 7 |
 
 影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除、
@@ -107,7 +107,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 |---|---|---|---|---|
 | 列表 | `toList()` | `toList(db, arena)` | ✅ | 字符串都在 arena 里 |
 | 第一行 | `first()` | `first(db, arena)` → `?T` | ✅ | `firstOrThrow` / `single` 📐 |
-| 行数 / 有没有 | `count()` / `any()` | `count(db, arena)` / `exists(db, arena)` | ✅ | 分组后的 count 📐 |
+| 行数 / 有没有 | `count()` / `any()` | `count(db, arena)` / `exists(db, arena)` | ✅ | 分组查询、perGroup 的 count / toPage 包一层数：`SELECT COUNT(*) FROM (…) t_g` |
 | 分页 | `toPage(page, size)` | `toPage(db, arena, page, size)` → `Page(T)` | ✅ | `Page(T)` 是声明的泛型，`page.rows[0].` 能补全 |
 | limit / offset | 同名 | 同名 | ✅ | 运行期的可空值，null 就不写 |
 | 看 SQL | `toSQL()` | `render(writer, params)` | ✅ | 没有可选条件时整条 SQL 是编译期常量 |
@@ -118,7 +118,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | DISTINCT / DISTINCT ON | `distinct()` / `distinctOn` | 同名 | 📐 | |
 | 行锁 | `forUpdate` / `forShare` / `nowait` / `skipLocked` | 同名 | 📐 | 只在事务里有意义 |
 | 拆成多层的对象树 | `toTree({ id, parent })` | `toTree(db, arena, .parent_id)` | 📐 | |
-| 递归取下级 / 上级 | `descendantsOf` / `ancestorsOf` | 同名（递归 CTE） | 📐 | |
+| 递归取下级 / 上级 | `descendantsOf` / `ancestorsOf` | `chain.descendantsOf(Dept, id, .{ .max_depth = 3 })` / `ancestorsOf`，实体上 `pub const tree = .{ .parent = .parent_id }` | ✅ | WITH RECURSIVE，不含起点自己；返回普通的查询（where / select / 导航 / count / toPage 照常）；最多 max_depth 层（默认 100，有环也停）；租户、软删除在递归里也生效 |
 | 流式读取 | `stream()` | `q.iterate(db)` 返回迭代器，`while (try it.next()) \|row\|` | 📐 | pg.zig 的 Result 就是逐行读的 |
 | 解码成驱动的二进制格式 | — | 结果直接解码进声明的类型 | 📐 | 现在是驱动的二进制值 → `Value` 行 → 声明的类型；省掉中间的 `Value` 是优化 |
 
@@ -148,7 +148,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 一对多上的聚合 | `u.posts.sum(p => p.amount)` | `u.posts().sum(p.score)` | ✅ | |
 | 去重计数 | `countDistinct` | `p.user_id.countDistinct()` | 📐 | |
 | ROLLUP / CUBE | `groupBy(…, 'rollup')` | `groupByRollup(.{…})` | 📐 | |
-| 窗口函数 | `win.rowNumber(w => w.partitionBy(…).orderBy(…))` | `chain.rowNumber().over(.{p.user_id}, .{p.id.desc()})`、`rank` / `denseRank`、`p.score.sum().over(…)` | ✅ | 只在 select / orderBy 里（窗口没有比较方法，放进 groupBy 编译报错）；按窗口结果过滤要派生表（第 8 节）；lag / lead 📐 |
+| 窗口函数 | `win.rowNumber(w => w.partitionBy(…).orderBy(…))` | `chain.rowNumber().over(.{p.user_id}, .{p.id.desc()})`、`rank` / `denseRank`、`p.score.sum().over(…)` | ✅ | 只在 select / orderBy 里（窗口没有比较方法，放进 groupBy 编译报错）；按窗口结果过滤的常见用法是每组前 n 条：`perGroup(分组列, 组内顺序, n)`（里层 ROW_NUMBER，外层过滤，查询自己的 orderBy / limit / toPage 在外层）；lag / lead 📐 |
 | 字符串聚合 | `joining(…)` | `p.title.joining(", ")` | 📐 | |
 | 分组 join（合并多个聚合子查询） | `u.posts.groupJoin()` | `u.posts().groupJoin().count()` | 📐 | 性能项 |
 
@@ -159,8 +159,8 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 显式 join | `innerJoin(Post, (u, p) => …)` / `leftJoin` | `const p = refs.post.as("p");` 再 `.innerJoin(p, .{p.user_id.eq(u.id)})` / `.leftJoin(…)` | ✅ | 带别名的引用和根上的同一个类型，补全不变，也能导航；left join 的列在结果里必须可空（编译期查）；软删除放进 ON |
 | 右连接 / 交叉连接 | `rightJoin` / `crossJoin` | 同名 | 📐 | right join 后左边的列变可空（作用域的 nullable 参数） |
 | UNION | `union` / `unionAll` | 同名，两边的结果类型必须一样 | 📐 | |
-| CTE / 递归 CTE | `db.with` / `withRecursive` | `chain.with("big", q)` 返回一个引用 | 📐 | |
-| 派生表 | `asTable()` | 方案见 [dsl.md](dsl.md) 第 9 节 | 📐 | 实测：编译期造的列引用 ZLS 补全不出来，要补全只能代码生成；建议先把常见用途做成专门写法 |
+| CTE / 递归 CTE | `db.with` / `withRecursive` | 递归的用途是 `descendantsOf` / `ancestorsOf`（第 5 节）；通用 CTE 等用到时按代码生成做 | 📐 | 用户定（dsl.md 第 9 节）：先把常见用途做成专门写法 |
+| 派生表 | `asTable()` | 最常见的用途（按窗口结果过滤）是 `perGroup(.{p.user_id}, .{p.score.desc()}, n)`；通用派生表等用到时按代码生成做 | 📐 | 用户定（dsl.md 第 9 节）。实测：编译期造的列引用 ZLS 补全不出来，要补全只能代码生成 |
 | 子查询当值 | 标量子查询 | `chain.scalar(q)` | 📐 | |
 
 ## 9. 写入
@@ -280,11 +280,11 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 42 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 7 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
-| 补全 | `src/completion.zig`，`zig build test-completion` | 69 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
-| 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 50 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
-| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 68 句、MySQL 57 句，各 10 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
-| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户；每个父项前 n 条 / 第一条（一对多和多对多）；示例应用经真的 HTTP 的增删改查） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
+| 单元测试 | 各文件末尾，`zig build test` | 44 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 8 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 补全 | `src/completion.zig`，`zig build test-completion` | 72 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
+| 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 52 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
+| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 74 句、MySQL 63 句，各 11 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
+| 实库执行 | `src/orm/postgres.zig` 末尾，`zig build test-sql`（没有连接串时跳过） | 4 个（写入、对象树、多对多、分页、聚合、upsert、更新、删除、软删除、约束冲突；事务和保存点；按主键读写、多行 insert、复合主键；租户隔离、自动填列、乐观锁冲突、软删除的删除、事务里的 forUpdate；sortBy、table 的筛选 / 关键字 / 条件树 / 分页和租户；每个父项前 n 条 / 第一条（一对多和多对多）；递归取下级 / 上级、perGroup 和分组查询的 toPage；示例应用经真的 HTTP 的增删改查） | 在 PG 17 的 `basalt_it` schema 里真的执行：用 `returnId` 写入数据，查回来解码成声明的类型再比对；约束冲突的 SQLSTATE、出错后连接还能用 |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
@@ -301,4 +301,4 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. 还是 📐 的写法按用到的顺序补：派生表和 CTE（方案见 dsl.md 第 9 节，等用户定）、自定义过滤（数据权限）、写入后的审计事件（每父项的 limit / first 已做）。
+1. 还是 📐 的写法按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）、自定义过滤（数据权限）、写入后的审计事件（每父项的 limit / first 已做）。

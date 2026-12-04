@@ -477,6 +477,8 @@ const Join = struct { scope: u16, path: []const u8, alias: u16, parent_alias: u1
 const Range = struct { start: u32, end: u32 };
 
 const max_aliases = 64;
+/// perGroup 外层排序用的隐藏列
+const order_names = [_][]const u8{ "__o0", "__o1", "__o2", "__o3", "__o4", "__o5", "__o6", "__o7" };
 const alias_names: [max_aliases][]const u8 = blk: {
     // 不用 comptimePrint：64 次格式化在编译期要 130 ms
     var out: [max_aliases][]const u8 = undefined;
@@ -959,17 +961,57 @@ const Planner = struct {
 
     // ── 语句 ──
 
+    /// `WITH RECURSIVE t_tree (node, depth) AS (起点 UNION ALL 递归的一步) `：起点是 start 的子节点（下级）或父节点（上级），
+    /// 不含 start 自己；最多 max_depth 层（有环也会停）。实体声明的过滤条件（租户、软删除）在 CTE 里也加，走不到别的租户、删掉的节点
+    fn treeCte(p: *Planner, t: *const Table, tree: orm.SelectSpec.Tree) Error!void {
+        const key = try column(p, t, tree.key);
+        const parent = try column(p, t, tree.parent);
+        const a = try p.newAlias();
+        const c = try p.newAlias();
+        const down = tree.dir == .descendants;
+        try p.text("WITH RECURSIVE t_tree (node, depth) AS (SELECT ");
+        try p.qualified(a, if (down) key else parent);
+        try p.texts(.{ ", 1 FROM ", t.name, " " });
+        try p.alias(a);
+        try p.text(" WHERE ");
+        try p.qualified(a, if (down) parent else key);
+        try p.text(" = ");
+        try p.expr(tree.start);
+        if (!down) {
+            try p.text(" AND ");
+            try p.qualified(a, parent);
+            try p.text(" IS NOT NULL");
+        }
+        try p.filterConds(t, a, " AND ");
+        try p.text(" UNION ALL SELECT ");
+        try p.qualified(c, if (down) key else parent);
+        try p.texts(.{ ", t_tree.depth + 1 FROM ", t.name, " " });
+        try p.alias(c);
+        try p.text(" INNER JOIN t_tree ON ");
+        try p.qualified(c, if (down) parent else key);
+        try p.text(" = t_tree.node WHERE t_tree.depth < ");
+        try p.expr(tree.max_depth);
+        if (!down) {
+            try p.text(" AND ");
+            try p.qualified(c, parent);
+            try p.text(" IS NOT NULL");
+        }
+        try p.filterConds(t, c, " AND ");
+        try p.text(") ");
+    }
 
     fn finishSelect(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!Template {
         const gpa = p.gpa;
         var parts: List(Template.Part) = .{};
-        if (spec.per_parent_limit != null) {
-            const s = p.mark();
-            try p.text("SELECT * FROM (");
-            try parts.append(gpa, p.part(s));
-        }
+        // 前面的部分：递归 CTE、数行数的外层、每组前 n 条的外层（从外到里）
+        var s = p.mark();
+        if (spec.tree) |t| try p.treeCte(spec.table, t);
+        if (spec.count_rows) try p.text("SELECT COUNT(*) AS v FROM (");
+        if (spec.per_group != null) try p.text("SELECT * FROM (");
+        try parts.append(gpa, p.part(s));
         try parts.append(gpa, .{ .start = out.cols.start, .end = out.cols.end });
-        var start = p.mark();
+        s = p.mark();
+        var start = s;
         try p.text(" FROM ");
         try p.tableRef(0);
         try p.implicitJoins(0);
@@ -1036,6 +1078,28 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
             try out.names.append(gpa, f.name);
         }
     }
+    // 每组前 n 条：编号列，和外层排序要用的隐藏列
+    if (spec.per_group) |g| {
+        if (spec.group_by.len > 0) return p.fail(.{"perGroup cannot be combined with groupBy"});
+        if (spec.order_by.len > order_names.len) return p.fail(.{"perGroup: at most 8 orderBy items"});
+        try p.text(", ROW_NUMBER() OVER (");
+        for (g.partition, 0..) |e, i| {
+            try p.text(if (i == 0) "PARTITION BY " else ", ");
+            try p.expr(e);
+        }
+        for (g.order, 0..) |o, i| {
+            try p.text(if (i > 0) ", " else if (g.partition.len > 0) " ORDER BY " else "ORDER BY ");
+            try p.order(o);
+        }
+        try p.text(") AS __rn");
+        try out.names.append(gpa, "__rn");
+        for (spec.order_by, 0..) |o, i| {
+            try p.text(", ");
+            try p.expr(o.e);
+            try p.texts(.{ " AS ", order_names[i] });
+            try out.names.append(gpa, order_names[i]);
+        }
+    }
     out.cols = p.range(start);
 
     for (spec.where) |w| {
@@ -1044,6 +1108,12 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
     try p.rootFilters(spec.table, p.scopes.items[0].alias, &out.where);
+    if (spec.tree) |t| {
+        const s = p.mark();
+        try p.qualified(p.scopes.items[0].alias, try column(p, spec.table, t.key));
+        try p.text(" IN (SELECT node FROM t_tree)");
+        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true });
+    }
 
     var tail_start = p.mark();
     for (spec.group_by, 0..) |g, i| {
@@ -1054,14 +1124,16 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try p.text(if (i == 0) " HAVING " else " AND ");
         try p.andItem(h);
     }
-    // 每个父项前 n 条：顺序在 __rn 的窗口里，里面不写 ORDER BY；外面包一层按编号过滤、排序
-    if (spec.per_parent_limit) |n| {
-        if (spec.sorts.len > 0 or spec.limit != null or spec.offset != null) return p.fail(.{"a per-parent limit cannot be combined with sortBy / limit / offset"});
+    // 每组前 n 条：里面不写 ORDER BY（顺序在 __rn 的窗口里），外面按编号过滤，再按隐藏列排（没有 orderBy 时按编号）
+    if (spec.per_group) |g| {
+        if (spec.sorts.len > 0) return p.fail(.{"perGroup cannot be combined with sortBy"});
         try p.text(") t_rn WHERE t_rn.__rn <= ");
-        try p.expr(n);
-        try p.text(" ORDER BY t_rn.__rn");
-        try out.tail.append(gpa, p.part(tail_start));
-        return;
+        try p.expr(g.limit);
+        if (spec.order_by.len == 0) try p.text(" ORDER BY t_rn.__rn");
+        for (spec.order_by, 0..) |o, i| {
+            try p.texts(.{ if (i == 0) " ORDER BY t_rn." else ", t_rn.", order_names[i] });
+            if (o.desc) try p.text(" DESC");
+        }
     }
     // 动态排序：候选各写成一个 choice 部分，渲染时按选中的键写；静态的 orderBy 排在它后面
     if (spec.sorts.len > 0) {
@@ -1077,7 +1149,7 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try out.tail.append(gpa, .{ .start = m, .end = m, .sort = first, .when = spec.sort_param });
         tail_start = m;
     }
-    for (spec.order_by, 0..) |o, i| {
+    if (spec.per_group == null) for (spec.order_by, 0..) |o, i| {
         if (i == 0 and spec.sorts.len > 0) {
             try out.tail.append(gpa, p.part(tail_start));
             var s = p.mark();
@@ -1089,7 +1161,7 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
             tail_start = p.mark();
         } else try p.text(if (i == 0) " ORDER BY " else ", ");
         try p.order(o);
-    }
+    };
     // LIMIT / OFFSET：可以是可选的（值为 null 不写）。MySQL 没有单独的 OFFSET，没有 LIMIT 时补一个最大值
     var limit_when: ?u16 = null;
     if (spec.limit) |x| switch (x) {
@@ -1130,6 +1202,7 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
     }
     // 只锁根表的行：PG 不允许锁 LEFT JOIN 可空的那一侧
     if (spec.lock) try p.texts(.{ " FOR UPDATE OF ", alias_names[p.scopes.items[0].alias] });
+    if (spec.count_rows) try p.text(") t_g");
     try out.tail.append(gpa, p.part(tail_start));
 }
 
