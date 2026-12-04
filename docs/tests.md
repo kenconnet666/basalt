@@ -7,6 +7,9 @@
 
 easy-query-ts 有 80 个测试文件，共 439 个 `it(…)`：其中 13 个是「没给连接串时跳过」的占位，真正的用例有 426 个。
 另有 4 个只给 tsc 检查的 `*.check.ts`（45 个 `@ts-expect-error`），算在第 5 节。
+不算在内的两个脚本：`apps/docs/test/site.mjs`（文档网站每页的示例在浏览器里跑一遍，basalt 没有文档网站）、
+`tests/consumer/run.mjs`（发布的 npm 包装到仓库外的项目里编译、运行）——后者在这边对应「别的项目经 build.zig.zon 引用 basalt 包能编过」，
+记在第 5 节。
 
 | 类别 | 个数 | 说明 |
 |---|---|---|
@@ -94,6 +97,7 @@ easy-query-ts 没有、basalt 自己要的测试：
 | PG 驱动（SQLSTATE 分类、行数） | 2 | 新列类型的编解码（时间、numeric、jsonb、date …） |
 | 列类型（`src/orm/types.zig`） | 2 | 时刻 / 日期的文字和数字互转、定点小数、JSON 列、枚举列 |
 | 编译时间压力（`gen_stress_*`） | 有 | 对应 `stress.check.ts` |
+| 当依赖用的包 | 没有 | 对应 easy-query-ts 的 `tests/consumer/run.mjs`：一个仓库外的小项目经 build.zig.zon 引用 basalt，编译、跑一遍（做成给 zig-world 用的包时加） |
 
 ## 6. 逐条清单
 
