@@ -35,8 +35,13 @@ ORM 的正式核心和 PG 驱动做完了，在 `src/orm/`：
 `postgres.zig`（pg.zig 上的执行器和事务 / 保存点，接口写在文件开头）、`testing.zig`（假执行器、SQL 断言）；工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`。结论和待用户定的选项见
 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
 
-测试的实体和生成的引用（`schema.zig`、`refs.zig`）和 ORM 放在一起（自己定的：生成的引用、补全探针和报错用例都按相对路径 import，
-等做成给 zig-world 用的包时再改成具名模块）。
+HTTP 服务在 `src/http/`：`server.zig`（连接循环、限额、停机）、`router.zig`（路由表、分组、中间件、参数注入）、`response.zig`（响应、problem+json）；
+强类型 JSON 是 `src/jsonc.zig`、`src/typed.zig`；给应用 import 的入口是 `src/basalt.zig`（模块名 `basalt`）。
+示例应用 `examples/notes/`：`zig build notes -- 端口` 跑，集成测试在 `zig build test-sql` 里。
+
+测试的实体和生成的引用（`schema.zig`、`refs.zig`）和 ORM 放在一起（自己定的：生成的引用按相对路径 import，
+等做成给 zig-world 用的包时再改成具名模块；示例应用暂时借用这里的 Folder / Note）。
+补全探针 `src/completion.zig`、报错用例 `src/compile_errors.zig` 放在 `src/` 下：用例单独编译时模块根是它所在的目录。
 
 数据库：`db.sh`（PG 17.11 在 45432、MySQL 8.4.11 在 43306，库名 `basalt`，密码和连接串在不提交的 `.local/db.env`）。
 启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。
