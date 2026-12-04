@@ -1,0 +1,1257 @@
+//! SQL 生成：规划（别名、多对一的隐式 LEFT JOIN、一对多的相关子查询、显式 join）和各库的写法（方言）。
+//!
+//! 规划器只看 IR 和元数据（orm.zig），同一份代码两个阶段都能跑：
+//! - 编译期（`compile` / `compileWrite`）：前端降出的 IR 规划成模板，没有可选部分时整条 SQL 是常量；写错是编译错误。
+//! - 运行期（`planSelect` / `planWrite`）：运行期拼出来的 IR（动态排序、条件树），写错是 `error.InvalidQuery` + `Diag`。
+//! 两者的差别只在 `List`：编译期用 `++` 拼常量，运行期用分配器。
+//!
+//! 每条语句按顺序走一遍，写出的片段分成若干部分；顶层的 FROM（含隐式 join）在最后拼，放在列后面。
+//! 子查询的 JOIN 要写在它的 WHERE 前面：第一次写子查询时先把它里面走一遍只登记，再写。
+//!
+//! 模板是一串片段（文字 / 参数位）和若干「部分」；可选条件（搜索表单没填的项）、可空的 limit 是带条件的部分，
+//! `render` 按参数值决定写不写，并按方言写参数位（PG 的 `$n`、MySQL 的 `?`）。
+
+const std = @import("std");
+const orm = @import("orm.zig");
+
+const Allocator = std.mem.Allocator;
+const Expr = orm.Expr;
+const Table = orm.Table;
+const Rel = orm.Rel;
+const Value = orm.Value;
+
+/// 方言在执行器的类型上声明（`pub const dialect: sql.Dialect = .postgres;`），编译期选定。
+pub const Dialect = enum {
+    /// PostgreSQL：`$n` 参数、`= ANY($1)`、`||` 拼接、RETURNING、ON CONFLICT
+    postgres,
+    /// MySQL 8.0.19+：`?` 参数、一组值展开成 `IN (?, ?)`、CONCAT、没有 RETURNING、ON DUPLICATE KEY UPDATE（行别名取新值）
+    mysql,
+};
+
+pub const Seg = union(enum) { text: []const u8, param: u16 };
+
+pub const Template = struct {
+    dialect: Dialect,
+    segs: []const Seg,
+    /// 按顺序写出的部分，每个是 segs 的一段
+    parts: []const Part,
+    /// 结果列（AS 后面的名字），解码时按它对字段
+    columns: []const []const u8,
+    /// update / delete：条件全被跳过时拒绝执行
+    require_where: bool = false,
+    /// 有要按个数展开的一组值（MySQL 的 IN (?, ?)），SQL 文字不固定
+    expands: bool = false,
+    /// 全部写出时的文字长度（不含参数位）和参数位个数：渲染时一次分配够
+    text_len: u32 = 0,
+    param_count: u32 = 0,
+    /// 没有带条件的部分时整条 SQL 的文字（编译期规划时算好）
+    constant: ?[]const u8 = null,
+
+    pub const Part = struct {
+        start: u32,
+        end: u32,
+        /// 顶层 AND 的一项：前面写 WHERE / AND
+        where: bool = false,
+        /// 参数值里这一项是 null 时不写
+        when: ?u16 = null,
+        /// 参数值里这一项不是 null 时不写
+        unless: ?u16 = null,
+    };
+};
+
+/// 规划失败的原因（编译期变成编译错误的文字）。
+pub const Diag = struct {
+    pieces: [6][]const u8 = @splat(""),
+    len: u8 = 0,
+
+    pub fn format(d: Diag, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (d.pieces[0..d.len]) |s| try w.writeAll(s);
+    }
+};
+
+pub const Error = error{ InvalidQuery, OutOfMemory };
+
+// ───────── 入口 ─────────
+
+/// 编译期规划查询；写错是编译错误。
+pub fn compile(comptime spec: orm.SelectSpec, comptime d: Dialect) Template {
+    return comptime atComptime(spec, d, planSelect);
+}
+
+pub fn compileWrite(comptime spec: orm.WriteSpec, comptime d: Dialect) Template {
+    return comptime atComptime(spec, d, planWrite);
+}
+
+fn atComptime(comptime spec: anytype, comptime d: Dialect, comptime plan: anytype) Template {
+    @setEvalBranchQuota(2_000_000);
+    var diag: Diag = .{};
+    var t = plan(Allocator.failing, spec, d, &diag) catch |err| switch (err) {
+        error.InvalidQuery => {
+            var msg: []const u8 = "";
+            for (diag.pieces[0..diag.len]) |s| msg = msg ++ s;
+            @compileError(msg);
+        },
+        error.OutOfMemory => unreachable,
+    };
+    t.constant = constantText(t);
+    return t;
+}
+
+/// 规划收尾：每个部分里相邻的文字合成一段（规划时一列是 `t0` `.` `name` 三段，合并后渲染少写很多次），
+/// 算出 text_len / param_count。编译期用 `++` 拼，运行期在 gpa 里拼。
+fn finish(gpa: Allocator, t: *Template) Allocator.Error!void {
+    if (@inComptime()) {
+        // 编译期写的时候已经按部分合好了（Planner.pending），只算长度
+        for (t.parts) |part| {
+            if (part.where) t.text_len += " WHERE ".len;
+            for (t.segs[part.start..part.end]) |s| switch (s) {
+                .text => |x| t.text_len += x.len,
+                .param => t.param_count += 1,
+            };
+        }
+        return;
+    }
+    var segs: List(Seg) = .{};
+    var parts: List(Template.Part) = .{};
+    var len: usize = 0;
+    var params: usize = 0;
+    for (t.parts) |part| {
+        if (part.where) len += " WHERE ".len;
+        var merged = part;
+        merged.start = @intCast(segs.items.len);
+        var i = part.start;
+        while (i < part.end) {
+            const s = t.segs[i];
+            if (s == .param) {
+                params += 1;
+                try segs.append(gpa, s);
+                i += 1;
+                continue;
+            }
+            var j = i;
+            var run: usize = 0;
+            while (j < part.end and t.segs[j] == .text) : (j += 1) run += t.segs[j].text.len;
+            len += run;
+            try segs.append(gpa, .{ .text = try concat(gpa, t.segs[i..j], run) });
+            i = j;
+        }
+        merged.end = @intCast(segs.items.len);
+        try parts.append(gpa, merged);
+    }
+    t.segs = try segs.finish(gpa);
+    t.parts = try parts.finish(gpa);
+    t.text_len = @intCast(len);
+    t.param_count = @intCast(params);
+}
+
+fn concat(gpa: Allocator, segs: []const Seg, len: usize) Allocator.Error![]const u8 {
+    if (segs.len == 1) return segs[0].text;
+    if (@inComptime()) {
+        var pieces: [segs.len][]const u8 = undefined;
+        for (segs, &pieces) |x, *s| s.* = x.text;
+        return join(&pieces);
+    }
+    const out = try gpa.alloc(u8, len);
+    var at: usize = 0;
+    for (segs) |x| {
+        @memcpy(out[at..][0..x.text.len], x.text);
+        at += x.text.len;
+    }
+    return out;
+}
+
+/// 运行期规划查询。gpa 要是 arena：模板和规划时的临时列表都在里面，和渲染结果一起释放。
+pub fn planSelect(gpa: Allocator, spec: orm.SelectSpec, d: Dialect, diag: *Diag) Error!Template {
+    var p: Planner = .{ .gpa = gpa, .d = d, .filters = spec.filters, .diag = diag };
+    defer p.deinit();
+    @setEvalBranchQuota(2_000_000);
+    try noWindow(&p, spec.where, "where");
+    try noWindow(&p, spec.having, "having");
+    try noWindow(&p, spec.group_by, "groupBy");
+    _ = try p.addScope(spec.root_scope, spec.table, spec.via);
+    for (spec.joins, 0..) |j, i| {
+        if (j.scope.len == 0 or j.scope[0] == '/') return p.fail(.{"a joined table needs its own name: refs.post.as(\"p\")"});
+        for (spec.joins[0..i]) |other| if (std.mem.eql(u8, other.scope, j.scope)) return p.fail(.{ "table name '", j.scope, "' is joined twice" });
+        if (j.on.len == 0) return p.fail(.{ "join '", j.scope, "' needs an ON condition" });
+        _ = try p.addScope(j.scope, j.table, null);
+    }
+    var out: SelectOut = .{};
+    try selectPass(&p, &spec, &out);
+    var t = try p.finishSelect(&spec, &out);
+    try finish(gpa, &t);
+    return t;
+}
+
+/// 运行期规划增删改。
+pub fn planWrite(gpa: Allocator, spec: orm.WriteSpec, d: Dialect, diag: *Diag) Error!Template {
+    var p: Planner = .{ .gpa = gpa, .d = d, .filters = true, .diag = diag };
+    defer p.deinit();
+    _ = try p.addScope("", spec.table, null);
+    var out: WriteOut = .{};
+    try writePass(&p, &spec, &out);
+    // 更新、删除里不允许多对一导航（要 JOIN，各库写法不一，同 easy-query-ts）；一对多的 any 可以
+    for (p.joins.items) |j| if (j.scope == 0) return p.fail(.{"to-one navigations are not allowed in update / delete; use a to-many any() or compare the foreign key"});
+    var parts: List(Template.Part) = .{};
+    try parts.append(gpa, out.head);
+    for (out.where.items) |w| try parts.append(gpa, w);
+    try parts.append(gpa, out.tail);
+    var t: Template = .{
+        .dialect = d,
+        .segs = try p.segs.finish(gpa),
+        .parts = try parts.finish(gpa),
+        .columns = if (d == .mysql) &.{} else spec.returning,
+        .require_where = spec.kind != .insert,
+        .expands = p.expands,
+    };
+    try finish(gpa, &t);
+    return t;
+}
+
+// ───────── 渲染 ─────────
+
+/// 一条渲染好的语句：SQL 文字和按顺序的参数。
+pub const Statement = struct { sql: []const u8, params: []const Value };
+
+/// 按模板写出 SQL：`vals` 是参数值（前端按 Src 取出来的，Expr 里的序号指它），带条件的部分按它决定写不写。
+/// 结果在 gpa 里（常量 SQL 不复制）。
+pub fn render(gpa: Allocator, t: Template, vals: []const Value) !Statement {
+    var params: std.ArrayList(Value) = try .initCapacity(gpa, t.param_count);
+    if (t.constant) |text| {
+        for (t.parts) |part| for (t.segs[part.start..part.end]) |s| if (s == .param) params.appendAssumeCapacity(vals[s.param]);
+        return .{ .sql = text, .params = params.items };
+    }
+    // 参数位按最长的 `$65535` 算；MySQL 展开的一组值超出时再增长
+    var out: std.Io.Writer.Allocating = try .initCapacity(gpa, t.text_len + 6 * t.param_count);
+    const w = &out.writer;
+    var first_where = true;
+    for (t.parts) |part| {
+        if (part.when) |i| if (vals[i] == .null) continue;
+        if (part.unless) |i| if (vals[i] != .null) continue;
+        if (part.where) {
+            try w.writeAll(if (first_where) " WHERE " else " AND ");
+            first_where = false;
+        }
+        for (t.segs[part.start..part.end]) |s| switch (s) {
+            .text => |x| try w.writeAll(x),
+            .param => |i| try writeParam(gpa, t.dialect, w, &params, vals[i]),
+        };
+    }
+    // update / delete 的条件全被跳过：等于改全表，拒绝（同 easy-query-ts）
+    if (t.require_where and first_where) return error.UnconditionalWrite;
+    return .{ .sql = out.written(), .params = params.items };
+}
+
+fn writeParam(gpa: Allocator, d: Dialect, w: *std.Io.Writer, params: *std.ArrayList(Value), v: Value) !void {
+    switch (d) {
+        .postgres => {
+            try params.append(gpa, v);
+            try w.print("${d}", .{params.items.len});
+        },
+        .mysql => if (v == .list) {
+            // 一组值展开成 ?, ?, …；空的是 NULL（IN (NULL) 什么都不匹配，IN () 是语法错误）
+            if (v.list.len == 0) try w.writeAll("NULL");
+            for (v.list, 0..) |x, i| {
+                try w.writeAll(if (i == 0) "?" else ", ?");
+                try params.append(gpa, x);
+            }
+        } else {
+            try w.writeAll("?");
+            try params.append(gpa, v);
+        },
+    }
+}
+
+/// 没有带条件的部分、也没有要展开的一组值时，整条 SQL 在编译期就定了。
+fn constantText(comptime t: Template) ?[]const u8 {
+    if (t.expands) return null;
+    for (t.parts) |part| if (part.when != null or part.unless != null) return null;
+    var pieces: [2 * t.parts.len + t.segs.len][]const u8 = undefined;
+    var k: usize = 0;
+    var n: u32 = 0;
+    var first_where = true;
+    for (t.parts) |part| {
+        if (part.where) {
+            pieces[k] = if (first_where) " WHERE " else " AND ";
+            k += 1;
+            first_where = false;
+        }
+        for (t.segs[part.start..part.end]) |seg| {
+            pieces[k] = switch (seg) {
+                .text => |x| x,
+                .param => blk: {
+                    n += 1;
+                    break :blk switch (t.dialect) {
+                        .postgres => "$" ++ digits(n),
+                        .mysql => "?",
+                    };
+                },
+            };
+            k += 1;
+        }
+    }
+    if (t.require_where and first_where) return null;
+    return join(pieces[0..k]);
+}
+
+/// 编译期把一组字符串拼成一个：先算总长度、在刚好那么大的数组里就地复制。
+/// 编译期的 `++` 每次都把已有的内容复制一遍（每个元素约 1 µs），逐段 `++` 是平方级的。
+fn join(comptime pieces: []const []const u8) []const u8 {
+    comptime {
+        var len: usize = 0;
+        for (pieces) |s| len += s.len;
+        var buf: [len]u8 = undefined;
+        var at: usize = 0;
+        for (pieces) |s| {
+            @memcpy(buf[at..][0..s.len], s);
+            at += s.len;
+        }
+        const out = buf;
+        return &out;
+    }
+}
+
+/// 编译期的十进制（std.fmt.comptimePrint 一次约 2 ms）
+fn digits(comptime n: u32) []const u8 {
+    comptime {
+        if (n < 10) return &[_]u8{'0' + n};
+        return digits(n / 10) ++ &[_]u8{'0' + n % 10};
+    }
+}
+
+// ───────── 规划器 ─────────
+
+/// 编译期和运行期都能用的增长列表：编译期用 `++` 拼出常量，运行期用分配器。
+fn List(comptime T: type) type {
+    return struct {
+        items: []const T = &.{},
+        buf: std.ArrayList(T) = .empty,
+
+        const Self = @This();
+
+        fn append(self: *Self, gpa: Allocator, x: T) Allocator.Error!void {
+            if (@inComptime()) {
+                self.items = self.items ++ &[_]T{x};
+            } else {
+                try self.buf.append(gpa, x);
+                self.items = self.buf.items;
+            }
+        }
+
+        /// 交出去的结果（运行期收缩到实际长度，之后这个列表不再用）
+        fn finish(self: *Self, gpa: Allocator) Allocator.Error![]const T {
+            if (@inComptime()) return self.items;
+            const out = try self.buf.toOwnedSlice(gpa);
+            self.items = &.{};
+            return out;
+        }
+
+        fn deinit(self: *Self, gpa: Allocator) void {
+            if (!@inComptime()) self.buf.deinit(gpa);
+        }
+    };
+}
+
+/// 一张表在语句里的一次出现：根表、显式 join 的表、一对多子查询的表。
+const Scope = struct {
+    key: []const u8,
+    table: *const Table,
+    alias: u16,
+    /// 多对多的元素：中间表经这个关系进来
+    via: ?*const Rel = null,
+    via_alias: u16 = 0,
+};
+
+// 元数据的查找。编译期交给只收编译期参数的函数：Zig 记住每组参数的结果，同样的查找只算一次
+// （编译期的函数调用很贵：逐个字段 std.mem.eql 的线性查找曾占掉规划耗时的一半以上）。运行期直接找。
+
+inline fn findColumn(t: *const Table, field: []const u8) ?[]const u8 {
+    if (@inComptime()) return columnMemo(t, field);
+    return t.column(field);
+}
+
+fn columnMemo(comptime t: *const Table, comptime field: []const u8) ?[]const u8 {
+    return t.column(field);
+}
+
+inline fn findRel(t: *const Table, name: []const u8) ?*const Rel {
+    if (@inComptime()) return relMemo(t, name);
+    return t.relation(name);
+}
+
+fn relMemo(comptime t: *const Table, comptime name: []const u8) ?*const Rel {
+    return t.relation(name);
+}
+
+/// 沿多对一路径走的结果：到达的表，或者在哪张表上哪个关系不存在 / 是一对多
+const Walk = union(enum) {
+    table: *const Table,
+    missing: struct { t: *const Table, name: []const u8 },
+    to_many: struct { t: *const Table, name: []const u8 },
+};
+
+inline fn walk(t: *const Table, path: []const u8) Walk {
+    if (@inComptime()) return walkMemo(t, path);
+    return walkPath(t, path);
+}
+
+fn walkMemo(comptime t: *const Table, comptime path: []const u8) Walk {
+    return walkPath(t, path);
+}
+
+fn walkPath(root: *const Table, path: []const u8) Walk {
+    var t = root;
+    var it = std.mem.splitScalar(u8, path, '.');
+    while (it.next()) |name| {
+        if (name.len == 0) continue;
+        const rel = t.relation(name) orelse return .{ .missing = .{ .t = t, .name = name } };
+        if (rel.kind != .one) return .{ .to_many = .{ .t = t, .name = name } };
+        t = rel.target;
+    }
+    return .{ .table = t };
+}
+
+/// 多对一路径的隐式 LEFT JOIN（不改变行数）。
+const Join = struct { scope: u16, path: []const u8, alias: u16, parent_alias: u16, rel: *const Rel };
+
+const Range = struct { start: u32, end: u32 };
+
+const max_aliases = 64;
+const alias_names: [max_aliases][]const u8 = blk: {
+    // 不用 comptimePrint：64 次格式化在编译期要 130 ms
+    var out: [max_aliases][]const u8 = undefined;
+    for (&out, 0..) |*a, i| a.* = if (i < 10) "t" ++ [_]u8{'0' + i} else "t" ++ [_]u8{ '0' + i / 10, '0' + i % 10 };
+    break :blk out;
+};
+/// `t0.`：列引用最多，少写一段（编译期每写一段都不便宜）
+const alias_dots: [max_aliases][]const u8 = blk: {
+    var out: [max_aliases][]const u8 = undefined;
+    for (&out, alias_names) |*a, n| a.* = n ++ ".";
+    break :blk out;
+};
+
+const SelectOut = struct {
+    ons: List(Range) = .{},
+    cols: Range = undefined,
+    names: List([]const u8) = .{},
+    where: List(Template.Part) = .{},
+    tail: List(Template.Part) = .{},
+};
+
+const WriteOut = struct {
+    head: Template.Part = undefined,
+    where: List(Template.Part) = .{},
+    tail: Template.Part = undefined,
+};
+
+const Planner = struct {
+    gpa: Allocator,
+    d: Dialect,
+    filters: bool,
+    diag: *Diag,
+    /// false：只登记（分配别名、记下 join 和子查询），不写片段。只在子查询写之前临时关掉（见 sub）
+    emit: bool = true,
+    segs: List(Seg) = .{},
+    scopes: List(Scope) = .{},
+    joins: List(Join) = .{},
+    /// 当前可见的作用域（scopes 的下标），内层在后
+    stack: [16]u16 = undefined,
+    depth: u8 = 0,
+    /// 下一个子查询取回 scopes 里的第几个（等于 scopes 的长度时新建）
+    next_sub: u16 = 0,
+    next_alias: u16 = 0,
+    expands: bool = false,
+    /// 编译期：还没放进 segs 的连续文字。放的时候一次拼成一段（`join`），免得每写一小段就复制一遍整个列表
+    pending: []const []const u8 = &.{},
+
+    fn deinit(p: *Planner) void {
+        p.scopes.deinit(p.gpa);
+        p.joins.deinit(p.gpa);
+        p.segs.deinit(p.gpa);
+    }
+
+    fn fail(p: *Planner, pieces: anytype) Error {
+        inline for (pieces, 0..) |s, i| p.diag.pieces[i] = s;
+        p.diag.len = pieces.len;
+        return error.InvalidQuery;
+    }
+
+    // ── 写片段（只登记时不写）──
+
+    inline fn text(p: *Planner, s: []const u8) Error!void {
+        if (!p.emit) return;
+        if (@inComptime()) {
+            p.pending = p.pending ++ &[_][]const u8{s};
+        } else {
+            try p.segs.append(p.gpa, .{ .text = s });
+        }
+    }
+
+    inline fn param(p: *Planner, i: u16) Error!void {
+        if (!p.emit) return;
+        p.flush();
+        try p.segs.append(p.gpa, .{ .param = i });
+    }
+
+    inline fn flush(p: *Planner) void {
+        if (@inComptime()) if (p.pending.len > 0) {
+            p.segs.items = p.segs.items ++ &[_]Seg{.{ .text = join(p.pending) }};
+            p.pending = &.{};
+        };
+    }
+
+    inline fn texts(p: *Planner, pieces: anytype) Error!void {
+        if (!p.emit) return;
+        inline for (pieces) |s| try p.text(s);
+    }
+
+    inline fn alias(p: *Planner, a: u16) Error!void {
+        if (p.emit) try p.text(alias_names[a]);
+    }
+
+    /// `别名.列`
+    inline fn qualified(p: *Planner, a: u16, col_name: []const u8) Error!void {
+        if (p.emit) try p.texts(.{ alias_dots[a], col_name });
+    }
+
+    inline fn mark(p: *Planner) u32 {
+        p.flush();
+        return @intCast(p.segs.items.len);
+    }
+
+    inline fn range(p: *Planner, start: u32) Range {
+        return .{ .start = start, .end = p.mark() };
+    }
+
+    inline fn part(p: *Planner, start: u32) Template.Part {
+        return .{ .start = start, .end = p.mark() };
+    }
+
+    // ── 作用域 ──
+
+    inline fn newAlias(p: *Planner) Error!u16 {
+        if (p.next_alias == max_aliases) return p.fail(.{"too many tables in one statement"});
+        p.next_alias += 1;
+        return p.next_alias - 1;
+    }
+
+    /// 新的作用域（并放进可见的栈）；via 是多对多关系时同时给中间表一个别名
+    fn addScope(p: *Planner, key: []const u8, table: *const Table, via: ?*const Rel) Error!u16 {
+        var s: Scope = .{ .key = key, .table = table, .alias = try p.newAlias(), .via = via };
+        if (via != null) s.via_alias = try p.newAlias();
+        try p.scopes.append(p.gpa, s);
+        const i: u16 = @intCast(p.scopes.items.len - 1);
+        try p.push(i);
+        p.next_sub = @intCast(p.scopes.items.len);
+        return i;
+    }
+
+    /// 子查询的作用域。写的时候，外层子查询先登记过的（见 sub）按出现的顺序取回（登记和写走的是同一段代码，顺序一致）；
+    /// 其余情况新建。fresh：新建的，写之前要先登记它里面的 JOIN。
+    fn openSub(p: *Planner, key: []const u8, table: *const Table, via: ?*const Rel) Error!struct { u16, bool } {
+        if (p.emit and p.next_sub < p.scopes.items.len) {
+            const i = p.next_sub;
+            p.next_sub += 1;
+            try p.push(i);
+            return .{ i, false };
+        }
+        var s: Scope = .{ .key = key, .table = table, .alias = try p.newAlias(), .via = via };
+        if (via != null) s.via_alias = try p.newAlias();
+        try p.scopes.append(p.gpa, s);
+        const i: u16 = @intCast(p.scopes.items.len - 1);
+        try p.push(i);
+        p.next_sub = @intCast(p.scopes.items.len);
+        return .{ i, true };
+    }
+
+    inline fn push(p: *Planner, i: u16) Error!void {
+        if (p.depth == p.stack.len) return p.fail(.{"subqueries are nested too deeply"});
+        p.stack[p.depth] = i;
+        p.depth += 1;
+    }
+
+    inline fn findScope(p: *Planner, key: []const u8) Error!u16 {
+        var i = p.depth;
+        while (i > 0) {
+            i -= 1;
+            const s = p.stack[i];
+            if (std.mem.eql(u8, p.scopes.items[s].key, key)) return s;
+        }
+        return p.fail(.{ "column refers to scope '", key, "' which is not part of this statement" });
+    }
+
+    /// 沿多对一路径走到的表
+    inline fn tableAt(p: *Planner, si: u16, path: []const u8) Error!*const Table {
+        return switch (walk(p.scopes.items[si].table, path)) {
+            .table => |t| t,
+            .missing => |m| p.fail(.{ m.t.entity, " has no relation '", m.name, "'" }),
+            .to_many => |m| p.fail(.{ "'", m.name, "' is a to-many relation of ", m.t.entity, "; use any / none / count" }),
+        };
+    }
+
+    inline fn relation(p: *Planner, t: *const Table, name: []const u8) Error!*const Rel {
+        return findRel(t, name) orelse p.fail(.{ t.entity, " has no relation '", name, "'" });
+    }
+
+    /// 多对一路径的别名；第一次用到时加一个 LEFT JOIN
+    fn pathAlias(p: *Planner, si: u16, path: []const u8) Error!u16 {
+        if (path.len == 0) return p.scopes.items[si].alias;
+        for (p.joins.items) |j| if (j.scope == si and std.mem.eql(u8, j.path, path)) return j.alias;
+        const dot = std.mem.findScalarLast(u8, path, '.');
+        const parent = if (dot) |d| path[0..d] else "";
+        const name = if (dot) |d| path[d + 1 ..] else path;
+        const parent_alias = try p.pathAlias(si, parent);
+        const rel = try p.relation(try p.tableAt(si, parent), name);
+        if (rel.kind != .one) return p.fail(.{ "'", name, "' is a to-many relation; use any / none / count" });
+        const a = try p.newAlias();
+        try p.joins.append(p.gpa, .{ .scope = si, .path = path, .alias = a, .parent_alias = parent_alias, .rel = rel });
+        return a;
+    }
+
+    /// 一个作用域的隐式 join（按加入的顺序，父路径在前）
+    fn implicitJoins(p: *Planner, si: u16) Error!void {
+        for (p.joins.items) |j| if (j.scope == si) {
+            try p.texts(.{ " LEFT JOIN ", j.rel.target.name, " " });
+            try p.alias(j.alias);
+            try p.text(" ON ");
+            try p.qualified(j.alias, j.rel.to);
+            try p.text(" = ");
+            try p.qualified(j.parent_alias, j.rel.from);
+            // 软删除的条件放进 ON：放 WHERE 会把关联不上的主表行也滤掉
+            try p.softDelete(j.rel.target, j.alias, " AND ");
+        };
+    }
+
+    /// `前缀 别名.软删除列 IS NULL`
+    inline fn softDelete(p: *Planner, t: *const Table, a: u16, prefix: []const u8) Error!void {
+        if (!p.filters) return;
+        const c = t.soft_delete orelse return;
+        try p.text(prefix);
+        try p.qualified(a, c);
+        try p.text(" IS NULL");
+    }
+
+    /// `表 别名`，多对多的元素再加 `INNER JOIN 中间表 ON 中间表.through_to = 元素.to`
+    inline fn tableRef(p: *Planner, si: u16) Error!void {
+        const s = p.scopes.items[si];
+        try p.texts(.{ s.table.name, " " });
+        try p.alias(s.alias);
+        if (s.via) |rel| {
+            try p.texts(.{ " INNER JOIN ", rel.through.?.name, " " });
+            try p.alias(s.via_alias);
+            try p.text(" ON ");
+            try p.qualified(s.via_alias, rel.through_to);
+            try p.text(" = ");
+            try p.qualified(s.alias, rel.to);
+        }
+    }
+
+    // ── 表达式 ──
+
+    inline fn colRef(p: *Planner, r: orm.ColRef) Error!void {
+        const si = try p.findScope(r.scope);
+        const s = p.scopes.items[si];
+        if (std.mem.eql(u8, r.path, orm.through_path)) {
+            const rel = s.via orelse return p.fail(.{ "scope '", r.scope, "' is not the element of a many-to-many relation" });
+            const t = rel.through.?;
+            return p.qualified(s.via_alias, findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" }));
+        }
+        const t = try p.tableAt(si, r.path);
+        const c = findColumn(t, r.field) orelse return p.fail(.{ t.entity, " has no column '", r.field, "'" });
+        try p.qualified(try p.pathAlias(si, r.path), c);
+    }
+
+    fn expr(p: *Planner, e: Expr) Error!void {
+        switch (e) {
+            .col => |r| try p.colRef(r),
+            .param => |i| try p.param(i),
+            .lit => |s| try p.text(s),
+            .cmp => |x| try p.comparison(x.op, x.l.*, x.r.*),
+            .all => |items| try p.list(items, " AND ", .any),
+            .any => |items| try p.list(items, " OR ", .all),
+            .not => |x| {
+                try p.text("NOT (");
+                try p.expr(x.*);
+                try p.text(")");
+            },
+            .is_null => |x| {
+                try p.expr(x.e.*);
+                try p.text(if (x.negated) " IS NOT NULL" else " IS NULL");
+            },
+            .in_list => |x| {
+                try p.expr(x.e.*);
+                try p.text(if (x.negated) " NOT IN (" else " IN (");
+                try p.commaList(x.items);
+                try p.text(")");
+            },
+            .between => |x| {
+                try p.expr(x.e.*);
+                try p.text(" BETWEEN ");
+                try p.expr(x.lo.*);
+                try p.text(" AND ");
+                try p.expr(x.hi.*);
+            },
+            .func => |x| {
+                try p.texts(.{ funcName(p.d, x.name), "(" });
+                try p.commaList(x.args);
+                try p.text(")");
+            },
+            .window => |x| {
+                try p.expr(x.e.*);
+                try p.text(" OVER (");
+                for (x.partition, 0..) |item, i| {
+                    try p.text(if (i == 0) "PARTITION BY " else ", ");
+                    try p.expr(item);
+                }
+                for (x.order, 0..) |o, i| {
+                    try p.text(if (i > 0) ", " else if (x.partition.len > 0) " ORDER BY " else "ORDER BY ");
+                    try p.order(o);
+                }
+                try p.text(")");
+            },
+            .exists => |x| {
+                try p.text(if (x.negated) "NOT EXISTS (" else "EXISTS (");
+                try p.sub(x.sub.*, .one);
+                try p.text(")");
+            },
+            .count => |s| {
+                try p.text("(");
+                try p.sub(s.*, .count);
+                try p.text(")");
+            },
+            .sub_agg => |x| {
+                try p.text("(");
+                try p.sub(x.sub.*, .{ .agg = .{ .op = x.op, .arg = x.arg } });
+                try p.text(")");
+            },
+            .arith => |x| {
+                try p.text("(");
+                try p.expr(x.l.*);
+                try p.text(switch (x.op) {
+                    .add => " + ",
+                    .sub => " - ",
+                    .mul => " * ",
+                    .div => " / ",
+                });
+                try p.expr(x.r.*);
+                try p.text(")");
+            },
+            .agg => |x| {
+                try p.texts(.{ aggName(x.op), "(" });
+                if (x.arg) |a| try p.expr(a.*) else try p.text("*");
+                try p.text(")");
+            },
+            .optional => return p.fail(.{"optional predicates (skipped when the parameter is null) are only allowed as top-level AND items"}),
+        }
+    }
+
+    inline fn comparison(p: *Planner, op: orm.CmpOp, l: Expr, r: Expr) Error!void {
+        try p.expr(l);
+        // LIKE 的拼接：PG 用 ||，MySQL 的 || 默认是 OR，要用 CONCAT
+        const pg = p.d == .postgres;
+        switch (op) {
+            .starts_with => try p.around(r, if (pg) " LIKE " else " LIKE CONCAT(", if (pg) " || '%'" else ", '%')"),
+            .ends_with => try p.around(r, if (pg) " LIKE '%' || " else " LIKE CONCAT('%', ", if (pg) "" else ")"),
+            .contains => try p.around(r, if (pg) " LIKE '%' || " else " LIKE CONCAT('%', ", if (pg) " || '%'" else ", '%')"),
+            // 一组值：PG 传一个数组参数；MySQL 渲染时展开成 ?, ?, …
+            .eq_any => {
+                p.expands = p.expands or !pg;
+                try p.around(r, if (pg) " = ANY(" else " IN (", ")");
+            },
+            else => try p.around(r, switch (op) {
+                .eq => " = ",
+                .ne => " <> ",
+                .lt => " < ",
+                .le => " <= ",
+                .gt => " > ",
+                .ge => " >= ",
+                else => " LIKE ",
+            }, ""),
+        }
+    }
+
+    inline fn around(p: *Planner, e: Expr, before: []const u8, after: []const u8) Error!void {
+        try p.text(before);
+        try p.expr(e);
+        if (after.len > 0) try p.text(after);
+    }
+
+    inline fn commaList(p: *Planner, items: []const Expr) Error!void {
+        for (items, 0..) |item, i| {
+            if (i > 0) try p.text(", ");
+            try p.expr(item);
+        }
+    }
+
+    inline fn order(p: *Planner, o: orm.Order) Error!void {
+        try p.expr(o.e);
+        if (o.desc) try p.text(" DESC");
+    }
+
+    /// 连接一组条件；`wrap` 种类的子项加括号（AND 里的 OR 必须加；OR 里的 AND 也加，读起来清楚）
+    inline fn list(p: *Planner, items: []const Expr, sep: []const u8, wrap: std.meta.Tag(Expr)) Error!void {
+        for (items, 0..) |item, i| {
+            if (i > 0) try p.text(sep);
+            if (item == wrap) try p.around(item, "(", ")") else try p.expr(item);
+        }
+    }
+
+    /// 顶层 AND 的一项：OR 要加括号
+    inline fn andItem(p: *Planner, e: Expr) Error!void {
+        if (e == .any) try p.around(e, "(", ")") else try p.expr(e);
+    }
+
+    const SubSelect = union(enum) { one, count, agg: struct { op: orm.AggOp, arg: *const Expr } };
+
+    /// 相关子查询：一对多是 元素.to = 外层.from；多对多 JOIN 中间表，中间表.through_from = 外层.from
+    fn sub(p: *Planner, s: orm.Sub, select: SubSelect) Error!void {
+        const oi = try p.findScope(s.outer_scope);
+        const outer_alias = try p.pathAlias(oi, s.outer_path);
+        const rel = try p.relation(try p.tableAt(oi, s.outer_path), s.relation);
+        if (rel.kind != .many) return p.fail(.{ "'", s.relation, "' is a to-one relation; compare its columns directly" });
+        const si, const fresh = try p.openSub(s.scope, rel.target, if (rel.through != null) rel else null);
+        const sc = p.scopes.items[si];
+        // 子查询的 JOIN 要写在它的 WHERE 前面：第一次写它时先把它里面走一遍只登记（别名、JOIN、更里层的子查询），再写。
+        // 只有子查询里的东西走两遍；登记的顺序和写的顺序一致，写的时候按顺序取回更里层的作用域。
+        if (fresh and p.emit) {
+            p.emit = false;
+            if (select == .agg) try p.expr(select.agg.arg.*);
+            for (s.cond) |x| try p.andItem(x);
+            p.emit = true;
+            p.next_sub = si + 1;
+        }
+        switch (select) {
+            .one => try p.text("SELECT 1"),
+            .count => try p.text("SELECT COUNT(*)"),
+            .agg => |a| {
+                try p.texts(.{ "SELECT ", aggName(a.op), "(" });
+                try p.expr(a.arg.*);
+                try p.text(")");
+            },
+        }
+        // 条件里用到的多对一 JOIN 上面登记过了，这里能先写出来
+        try p.text(" FROM ");
+        try p.tableRef(si);
+        try p.implicitJoins(si);
+        try p.text(" WHERE ");
+        if (sc.via != null) try p.qualified(sc.via_alias, rel.through_from) else try p.qualified(sc.alias, rel.to);
+        try p.text(" = ");
+        try p.qualified(outer_alias, rel.from);
+        try p.softDelete(rel.target, sc.alias, " AND ");
+        for (s.cond) |x| {
+            try p.text(" AND ");
+            try p.andItem(x);
+        }
+        p.depth -= 1;
+    }
+
+    // ── 语句 ──
+
+
+    fn finishSelect(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!Template {
+        const gpa = p.gpa;
+        var parts: List(Template.Part) = .{};
+        try parts.append(gpa, .{ .start = out.cols.start, .end = out.cols.end });
+        var start = p.mark();
+        try p.text(" FROM ");
+        try p.tableRef(0);
+        try p.implicitJoins(0);
+        try parts.append(gpa, p.part(start));
+        for (spec.joins, out.ons.items, 1..) |j, on, si| {
+            start = p.mark();
+            try p.texts(.{ if (j.kind == .inner) " INNER JOIN " else " LEFT JOIN ", j.table.name, " " });
+            try p.alias(p.scopes.items[si].alias);
+            try p.text(" ON ");
+            try parts.append(gpa, p.part(start));
+            try parts.append(gpa, .{ .start = on.start, .end = on.end });
+            start = p.mark();
+            try p.implicitJoins(@intCast(si));
+            try parts.append(gpa, p.part(start));
+        }
+        for (out.where.items) |w| try parts.append(gpa, w);
+        for (out.tail.items) |t| try parts.append(gpa, t);
+        return .{
+            .dialect = p.d,
+            .segs = try p.segs.finish(gpa),
+            .parts = try parts.finish(gpa),
+            .columns = try out.names.finish(gpa),
+            .expands = p.expands,
+        };
+    }
+};
+
+fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!void {
+    const gpa = p.gpa;
+    // 显式 join 的 ON：自己和后面的表的隐式 join 排在这个 ON 后面，ON 里用不了
+    for (spec.joins, 1..) |j, si| {
+        const before = p.joins.items.len;
+        const start = p.mark();
+        for (j.on, 0..) |x, i| {
+            if (i > 0) try p.text(" AND ");
+            try p.andItem(x);
+        }
+        for (p.joins.items[before..]) |nj| if (nj.scope >= si) return p.fail(.{
+            "the ON condition of join '", j.scope, "' navigates from '", p.scopes.items[nj.scope].key, "', which is not joined yet; compare foreign keys instead",
+        });
+        try p.softDelete(j.table, p.scopes.items[si].alias, " AND ");
+        try out.ons.append(gpa, p.range(start));
+    }
+
+    const start = p.mark();
+    try p.text("SELECT ");
+    if (spec.columns) |columns| {
+        for (columns, 0..) |c, i| {
+            if (i > 0) try p.text(", ");
+            try p.expr(c.e);
+            try p.texts(.{ " AS ", c.as });
+            try out.names.append(gpa, c.as);
+        }
+    } else {
+        for (spec.table.fields, 0..) |f, i| {
+            if (i > 0) try p.text(", ");
+            try p.qualified(p.scopes.items[0].alias, f.column);
+            try out.names.append(gpa, f.name);
+        }
+    }
+    out.cols = p.range(start);
+
+    for (spec.where) |w| {
+        const s = p.mark();
+        try p.andItem(if (w == .optional) w.optional.e.* else w);
+        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
+    }
+    if (p.filters) if (spec.table.soft_delete != null) {
+        const s = p.mark();
+        try p.softDelete(spec.table, p.scopes.items[0].alias, "");
+        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true });
+    };
+
+    var tail_start = p.mark();
+    for (spec.group_by, 0..) |g, i| {
+        try p.text(if (i == 0) " GROUP BY " else ", ");
+        try p.expr(g);
+    }
+    for (spec.having, 0..) |h, i| {
+        try p.text(if (i == 0) " HAVING " else " AND ");
+        try p.andItem(h);
+    }
+    for (spec.order_by, 0..) |o, i| {
+        try p.text(if (i == 0) " ORDER BY " else ", ");
+        try p.order(o);
+    }
+    // LIMIT / OFFSET：可以是可选的（值为 null 不写）。MySQL 没有单独的 OFFSET，没有 LIMIT 时补一个最大值
+    var limit_when: ?u16 = null;
+    if (spec.limit) |x| switch (x) {
+        .optional => |o| {
+            try out.tail.append(gpa, p.part(tail_start));
+            const s = p.mark();
+            try p.text(" LIMIT ");
+            try p.expr(o.e.*);
+            try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .when = o.when });
+            limit_when = o.when;
+            tail_start = p.mark();
+        },
+        else => {
+            try p.text(" LIMIT ");
+            try p.expr(x);
+        },
+    };
+    if (spec.offset) |x| {
+        const offset_when: ?u16 = if (x == .optional) x.optional.when else null;
+        if (p.d == .mysql and (spec.limit == null or limit_when != null)) {
+            try out.tail.append(gpa, p.part(tail_start));
+            const s = p.mark();
+            try p.text(" LIMIT 18446744073709551615");
+            try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .when = offset_when, .unless = limit_when });
+            tail_start = p.mark();
+        }
+        if (offset_when) |w| {
+            try out.tail.append(gpa, p.part(tail_start));
+            const s = p.mark();
+            try p.text(" OFFSET ");
+            try p.expr(x.optional.e.*);
+            try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .when = w });
+            tail_start = p.mark();
+        } else {
+            try p.text(" OFFSET ");
+            try p.expr(x);
+        }
+    }
+    try out.tail.append(gpa, p.part(tail_start));
+}
+
+fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void {
+    const gpa = p.gpa;
+    const t = spec.table;
+    const a = p.scopes.items[0].alias;
+    var start = p.mark();
+    switch (spec.kind) {
+        .insert => {
+            try p.texts(.{ "INSERT INTO ", t.name, " (" });
+            for (spec.set, 0..) |s, i| try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field) });
+            try p.text(") VALUES (");
+            for (spec.set, 0..) |s, i| {
+                if (i > 0) try p.text(", ");
+                try p.expr(s.e);
+            }
+            try p.text(")");
+            if (spec.conflict) |cf| try conflict(p, t, cf);
+        },
+        .update => {
+            try p.texts(.{ "UPDATE ", t.name, " AS " });
+            try p.alias(a);
+            try p.text(" SET ");
+            for (spec.set, 0..) |s, i| {
+                try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field), " = " });
+                try p.expr(s.e);
+            }
+        },
+        .delete => {
+            try p.texts(.{ "DELETE FROM ", t.name, " AS " });
+            try p.alias(a);
+        },
+    }
+    out.head = p.part(start);
+    for (spec.where) |w| {
+        const s = p.mark();
+        try p.andItem(if (w == .optional) w.optional.e.* else w);
+        try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
+    }
+    start = p.mark();
+    // MySQL 没有 RETURNING：自增主键由驱动从 OK 包里取
+    if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
+    out.tail = p.part(start);
+}
+
+fn column(p: *Planner, t: *const Table, field: []const u8) Error![]const u8 {
+    return findColumn(t, field) orelse p.fail(.{ t.entity, " has no column '", field, "'" });
+}
+
+/// upsert：PG 是 ON CONFLICT (冲突列) DO NOTHING / DO UPDATE SET 列 = EXCLUDED.列；
+/// MySQL 按表上的主键 / 唯一键判断冲突，用行别名取新值；ignore 写成冲突列的空更新（INSERT IGNORE 会吞掉其它错误，同 easy-query-ts）。
+fn conflict(p: *Planner, t: *const Table, cf: orm.WriteSpec.Conflict) Error!void {
+    switch (p.d) {
+        .postgres => {
+            try p.text(" ON CONFLICT (");
+            for (cf.keys, 0..) |k, i| try p.texts(.{ if (i > 0) ", " else "", try column(p, t, k) });
+            try p.text(")");
+            const fields = cf.update orelse return p.text(" DO NOTHING");
+            for (fields, 0..) |f, i| {
+                const c = try column(p, t, f);
+                try p.texts(.{ if (i > 0) ", " else " DO UPDATE SET ", c, " = EXCLUDED.", c });
+            }
+        },
+        .mysql => if (cf.update) |fields| {
+            try p.text(" AS excluded ON DUPLICATE KEY UPDATE ");
+            for (fields, 0..) |f, i| {
+                const c = try column(p, t, f);
+                try p.texts(.{ if (i > 0) ", " else "", c, " = excluded.", c });
+            }
+        } else {
+            const c = try column(p, t, cf.keys[0]);
+            try p.texts(.{ " ON DUPLICATE KEY UPDATE ", c, " = ", c });
+        },
+    }
+}
+
+fn aggName(op: orm.AggOp) []const u8 {
+    return switch (op) {
+        .count => "COUNT",
+        .sum => "SUM",
+        .avg => "AVG",
+        .max => "MAX",
+        .min => "MIN",
+    };
+}
+
+/// 标准函数名 → 方言的写法（只列不一样的）
+fn funcName(d: Dialect, name: []const u8) []const u8 {
+    if (d == .mysql and std.mem.eql(u8, name, "LENGTH")) return "CHAR_LENGTH"; // MySQL 的 LENGTH 是字节数
+    return name;
+}
+
+/// 表达式里有没有窗口函数（WHERE / HAVING / GROUP BY 里不许有）
+fn hasWindow(e: Expr) bool {
+    return switch (e) {
+        .window => true,
+        .cmp => |x| hasWindow(x.l.*) or hasWindow(x.r.*),
+        .arith => |x| hasWindow(x.l.*) or hasWindow(x.r.*),
+        .all, .any => |items| for (items) |i| {
+            if (hasWindow(i)) break true;
+        } else false,
+        .func => |x| for (x.args) |i| {
+            if (hasWindow(i)) break true;
+        } else false,
+        .not => |x| hasWindow(x.*),
+        .is_null => |x| hasWindow(x.e.*),
+        .in_list => |x| hasWindow(x.e.*),
+        .between => |x| hasWindow(x.e.*),
+        .optional => |x| hasWindow(x.e.*),
+        else => false,
+    };
+}
+
+fn noWindow(p: *Planner, items: []const Expr, where: []const u8) Error!void {
+    for (items) |e| if (hasWindow(e)) return p.fail(.{ "window functions are only allowed in select and orderBy, not in ", where });
+}
+
+// ───────── 建表 ─────────
+
+/// 建表语句：实库校验用。非可空字段 NOT NULL；整数的 id 是自增主键（insert 不写它）；
+/// `pub const unique = .{ .{ .name }, … };` 是唯一约束（upsert 的冲突列要有它）。
+/// 正式的建表 / 迁移等主键、索引声明做了再说（docs/parity.md 第 13 节）。
+pub fn createTable(comptime E: type, comptime d: Dialect) []const u8 {
+    return comptime blk: {
+        const info = @typeInfo(E).@"struct";
+        var s: []const u8 = "CREATE TABLE " ++ E.table ++ " (";
+        for (info.field_names, info.field_types, 0..) |f, T, i| {
+            const key = std.mem.eql(u8, f, "id") and @typeInfo(T) == .int;
+            s = s ++ (if (i > 0) ", " else "") ++ orm.columnName(E, f) ++ " " ++ columnType(orm.Unwrap(T), d) ++
+                (if (!key) (if (@typeInfo(T) == .optional) "" else " NOT NULL") else switch (d) {
+                    .postgres => " GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY",
+                    .mysql => " AUTO_INCREMENT PRIMARY KEY",
+                });
+        }
+        if (@hasDecl(E, "unique")) for (E.unique) |cols| {
+            s = s ++ ", UNIQUE (";
+            for (cols, 0..) |c, i| s = s ++ (if (i > 0) ", " else "") ++ orm.columnName(E, @tagName(c));
+            s = s ++ ")";
+        };
+        break :blk s ++ ")";
+    };
+}
+
+fn columnType(comptime T: type, comptime d: Dialect) []const u8 {
+    return switch (@typeInfo(T)) {
+        .int => |x| if (x.bits <= 16) "smallint" else if (x.bits <= 32) "integer" else "bigint",
+        .float => |x| if (x.bits <= 32) "real" else "double precision",
+        .bool => "boolean",
+        // MySQL 的 text 不能直接进唯一索引
+        .@"enum" => if (d == .mysql) "varchar(255)" else "text",
+        else => if (orm.isString(T)) (if (d == .mysql) "varchar(255)" else "text") else @compileError("no column type for " ++ @typeName(T)),
+    };
+}
+
+// ───────── 测试 ─────────
+
+const schema = @import("schema.zig");
+const logSql = @import("testing.zig").logSql;
+
+fn colExpr(scope: []const u8, path: []const u8, field: []const u8) Expr {
+    return .{ .col = .{ .scope = scope, .path = path, .field = field } };
+}
+
+const test_city = colExpr("", "company", "city");
+const test_posts: orm.Sub = .{ .scope = "/posts", .outer_scope = "", .outer_path = "", .relation = "posts", .cond = &.{orm.cmp(.gt, colExpr("/posts", "", "score"), .{ .param = 1 })} };
+const test_where = [_]Expr{ orm.cmp(.eq, test_city, .{ .param = 0 }), .{ .exists = .{ .sub = &test_posts, .negated = false } } };
+/// 子查询里有自己的多对一 JOIN，又套一层子查询
+const test_nested_comments: orm.Sub = .{ .scope = "/c", .outer_scope = "/posts", .outer_path = "", .relation = "comments", .cond = &.{orm.cmp(.like, colExpr("/c", "", "body"), .{ .param = 1 })} };
+const test_nested_posts: orm.Sub = .{ .scope = "/posts", .outer_scope = "", .outer_path = "", .relation = "posts", .cond = &.{
+    orm.cmp(.eq, colExpr("/posts", "user.company", "city"), .{ .param = 0 }),
+    .{ .exists = .{ .sub = &test_nested_comments, .negated = false } },
+} };
+const test_nested_where = [_]Expr{
+    .{ .exists = .{ .sub = &test_nested_posts, .negated = false } },
+    orm.cmp(.eq, colExpr("", "company", "name"), .{ .param = 2 }),
+};
+const test_values: []const orm.WriteSpec.Assign = &.{ .{ .field = "name", .e = .{ .param = 0 } }, .{ .field = "city", .e = .{ .param = 1 } } };
+
+test "运行期规划：和编译期同一份规划器，字段名可以来自运行期的字符串" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // 排序字段和方向来自请求（这里用一个运行期的数组代替）
+    var sort_field = "name".*;
+    const spec: orm.SelectSpec = .{
+        .table = orm.tableOf(schema.User),
+        .where = &test_where,
+        .order_by = &.{.{ .e = colExpr("", "", &sort_field), .desc = true }},
+    };
+    var diag: Diag = .{};
+    const t = try planSelect(arena, spec, .postgres, &diag);
+    const st = try render(arena, t, &.{ .{ .text = "Hangzhou" }, .{ .int = 10 } });
+    const expected = "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id" ++
+        " WHERE t1.city = $1 AND EXISTS (SELECT 1 FROM t_post t2 WHERE t2.user_id = t0.id AND t2.score > $2) ORDER BY t0.name DESC";
+    try std.testing.expectEqualStrings(expected, st.sql);
+    try std.testing.expectEqualDeep(&[_]Value{ .{ .text = "Hangzhou" }, .{ .int = 10 } }, st.params);
+    logSql("postgres", st.sql);
+
+    // 同样的 IR 在编译期规划：整条是常量
+    const ct = comptime compile(.{
+        .table = orm.tableOf(schema.User),
+        .where = &test_where,
+        .order_by = &.{.{ .e = colExpr("", "", "name"), .desc = true }},
+    }, .postgres);
+    try std.testing.expectEqualStrings(expected, ct.constant.?);
+
+    // 子查询里的多对一 JOIN 写在它的 WHERE 前面，里层子查询的别名接着分；运行期和编译期一致
+    const nested_spec: orm.SelectSpec = .{ .table = orm.tableOf(schema.User), .columns = &.{.{ .e = colExpr("", "", "id"), .as = "id" }}, .where = &test_nested_where };
+    const nested_rt = try planSelect(arena, nested_spec, .postgres, &diag);
+    const nested_ct = comptime compile(.{ .table = orm.tableOf(schema.User), .columns = &.{.{ .e = colExpr("", "", "id"), .as = "id" }}, .where = &test_nested_where }, .postgres);
+    const nested = "SELECT t0.id AS id FROM t_user t0 LEFT JOIN t_company t5 ON t5.id = t0.company_id" ++
+        " WHERE EXISTS (SELECT 1 FROM t_post t1 LEFT JOIN t_user t2 ON t2.id = t1.user_id LEFT JOIN t_company t3 ON t3.id = t2.company_id" ++
+        " WHERE t1.user_id = t0.id AND t3.city = $1 AND EXISTS (SELECT 1 FROM t_comment t4 WHERE t4.post_id = t1.id AND t4.content LIKE $2))" ++
+        " AND t5.name = $3";
+    try std.testing.expectEqualStrings(nested, nested_ct.constant.?);
+    try std.testing.expectEqualStrings(nested, (try render(arena, nested_rt, &.{ .null, .null, .null })).sql);
+    logSql("postgres", nested);
+
+    // 字段名写错：运行期是错误加原因（编译期是同一句话的编译错误）
+    sort_field = "nope".*;
+    try std.testing.expectError(error.InvalidQuery, planSelect(arena, spec, .postgres, &diag));
+    var buf: [128]u8 = undefined;
+    try std.testing.expectStringEndsWith(try std.mem.print(&buf, "{f}", .{diag}), "schema.User has no column 'nope'");
+}
+
+test "MySQL：? 参数、CONCAT、一组值展开、没有 LIMIT 时的 OFFSET、upsert" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const name = comptime colExpr("", "", "name");
+    const id = comptime colExpr("", "", "id");
+    const t = compile(.{
+        .table = orm.tableOf(schema.User),
+        .columns = &.{ .{ .e = id, .as = "id" }, .{ .e = .{ .func = .{ .name = "LENGTH", .args = &.{name} } }, .as = "n" } },
+        .where = &.{ orm.cmp(.starts_with, name, .{ .param = 0 }), orm.cmp(.eq_any, id, .{ .param = 1 }) },
+        .offset = .{ .param = 2 },
+    }, .mysql);
+    try std.testing.expect(t.constant == null);
+    const st = try render(arena, t, &.{ .{ .text = "li" }, .{ .list = &.{ .{ .int = 1 }, .{ .int = 2 } } }, .{ .int = 20 } });
+    try std.testing.expectEqualStrings("SELECT t0.id AS id, CHAR_LENGTH(t0.name) AS n FROM t_user t0" ++
+        " WHERE t0.name LIKE CONCAT(?, '%') AND t0.id IN (?, ?) LIMIT 18446744073709551615 OFFSET ?", st.sql);
+    try std.testing.expectEqualDeep(&[_]Value{ .{ .text = "li" }, .{ .int = 1 }, .{ .int = 2 }, .{ .int = 20 } }, st.params);
+    logSql("mysql", st.sql);
+    const empty = try render(arena, t, &.{ .{ .text = "li" }, .{ .list = &.{} }, .{ .int = 0 } });
+    try std.testing.expect(std.mem.find(u8, empty.sql, "t0.id IN (NULL)") != null);
+    logSql("mysql", empty.sql);
+
+    const company = comptime orm.tableOf(schema.Company);
+    const merge = compileWrite(.{ .kind = .insert, .table = company, .set = test_values, .conflict = .{ .keys = &.{"name"}, .update = &.{"city"} }, .returning = &.{"id"} }, .mysql);
+    try std.testing.expectEqualStrings("INSERT INTO t_company (name, city) VALUES (?, ?) AS excluded ON DUPLICATE KEY UPDATE city = excluded.city", merge.constant.?);
+    try std.testing.expectEqual(@as(usize, 0), merge.columns.len);
+    logSql("mysql", merge.constant.?);
+    const ignore = compileWrite(.{ .kind = .insert, .table = company, .set = test_values, .conflict = .{ .keys = &.{"name"}, .update = null } }, .mysql);
+    try std.testing.expectEqualStrings("INSERT INTO t_company (name, city) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = name", ignore.constant.?);
+    logSql("mysql", ignore.constant.?);
+}
+
+test "MySQL：可空的 limit / offset 组合" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const t = compile(.{
+        .table = orm.tableOf(schema.Role),
+        .limit = .{ .optional = .{ .when = 0, .e = &.{ .param = 0 } } },
+        .offset = .{ .optional = .{ .when = 1, .e = &.{ .param = 1 } } },
+    }, .mysql);
+    const head = "SELECT t0.id, t0.name FROM t_role t0";
+    const cases = [_]struct { [2]Value, []const u8 }{
+        .{ .{ .null, .null }, head },
+        .{ .{ .{ .int = 5 }, .null }, head ++ " LIMIT ?" },
+        .{ .{ .null, .{ .int = 5 } }, head ++ " LIMIT 18446744073709551615 OFFSET ?" },
+        .{ .{ .{ .int = 5 }, .{ .int = 10 } }, head ++ " LIMIT ? OFFSET ?" },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqualStrings(c[1], (try render(arena, t, &c[0])).sql);
+        logSql("mysql", c[1]);
+    }
+}

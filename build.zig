@@ -65,21 +65,30 @@ pub fn build(b: *std.Build) void {
     all.dependOn(&completion.step);
     all.dependOn(&errors.step);
 
-    // 实库校验：单元测试再跑一遍、把渲染出的 SQL 记到文件，再拿到 PG 上 PREPARE。要先起容器（db.sh）
+    // 实库校验：单元测试再跑一遍、把渲染出的 SQL（每条 PG 和 MySQL 各一份）记到文件，再拿到两个库上 PREPARE。
+    // 要先起容器（db.sh）
     const sql_log = ".zig-cache/basalt-sql.log";
     const log_run = b.addRunArtifact(dsl_tests);
     log_run.setCwd(b.path("."));
     log_run.setEnvironmentVariable("BASALT_SQL_LOG", sql_log);
     log_run.has_side_effects = true;
     const default_psql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-postgres-1", "psql", "-X", "-q", "-U", "postgres", "-d", "basalt", "-f", "-" };
-    const psql = b.option([]const []const u8, "psql", "跑 psql 的命令（脚本从标准输入进）") orelse default_psql;
-    const sql_check = b.addRunArtifact(checker);
-    sql_check.setCwd(b.path("."));
-    sql_check.addArgs(&.{ "sql", sql_log });
-    sql_check.addArgs(psql);
-    sql_check.has_side_effects = true;
-    sql_check.step.dependOn(&log_run.step);
-    b.step("test-sql", "单元测试里的 SQL 拿到 PostgreSQL 容器里校验").dependOn(&sql_check.step);
+    const default_mysql: []const []const u8 = &.{ "wsl", "-d", "Debian", "-e", "docker", "exec", "-i", "basalt-dev-mysql-1", "sh", "-c", "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot --force" };
+    const clients = [_]struct { []const u8, []const []const u8 }{
+        .{ "postgres", b.option([]const []const u8, "psql", "跑 psql 的命令（脚本从标准输入进）") orelse default_psql },
+        .{ "mysql", b.option([]const []const u8, "mysql", "跑 mysql 客户端的命令（脚本从标准输入进，要带 --force）") orelse default_mysql },
+    };
+    const test_sql = b.step("test-sql", "单元测试里的 SQL 拿到 PostgreSQL 和 MySQL 容器里校验");
+    for (clients) |c| {
+        const dialect, const cmd = c;
+        const sql_check = b.addRunArtifact(checker);
+        sql_check.setCwd(b.path("."));
+        sql_check.addArgs(&.{ "sql", dialect, sql_log });
+        sql_check.addArgs(cmd);
+        sql_check.has_side_effects = true;
+        sql_check.step.dependOn(&log_run.step);
+        test_sql.dependOn(&sql_check.step);
+    }
 }
 
 /// 本机的 ZLS 装在 %LOCALAPPDATA%\zls\<版本>\zls.exe（和 Zig 0.17 配套的 0.17.0），没有就找 PATH 里的 zls

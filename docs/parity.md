@@ -1,7 +1,7 @@
 # basalt 对照 easy-query-ts：功能清单、写法和现状（2026-12-03）
 
 对照的是 easy-query-ts（`C:\Users\lionheart\IdeaProjects\easy-query-ts`）：它自己的对照表 `docs/parity.md`（对 Java 版逐项核过）、
-`ROADMAP.md` 的 11b / 16 / 18 / 19 阶段和 `docs/features/` 的各特性说明。basalt 的原型在 `src/orm/`，写法的取舍见 [dsl.md](dsl.md)。
+`ROADMAP.md` 的 11b / 16 / 18 / 19 阶段和 `docs/features/` 的各特性说明。basalt 的 ORM 在 `src/orm/`，写法的取舍见 [dsl.md](dsl.md)。
 
 用户定的前提：查询 DSL 照 easy-query-ts 的语法；优先代码提示好的方案，只要是合法的 Zig 就行，必要时可以改 ZLS 或做插件。
 
@@ -9,7 +9,7 @@
 
 | 标记 | 意思 |
 |---|---|
-| ✅ | 原型里已经做了，有单元测试；公开写法都有补全探针，常见写错有报错用例 |
+| ✅ | 已经做了，有单元测试；公开写法都有补全探针，常见写错有报错用例 |
 | 📐 | 写法想好了（下面写的就是打算的样子，都按「能补全」的规律设计），还没做；没有新的未知数 |
 | 🔧 | 要等驱动 / 运行时（PG 协议、事务、连接池）做出来才能做 |
 | ➖ | 不做，或换一种写法（写了理由） |
@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | 实体与列 | 4 | 10 | 0 | 1 |
 | 关系与导航 | 5 | 5 | 0 | 0 |
-| 条件 | 11 | 6 | 1 | 0 |
+| 条件 | 11 | 7 | 0 | 0 |
 | 查询与结果 | 8 | 6 | 2 | 0 |
 | 投影与对象树 | 7 | 4 | 0 | 0 |
 | 分组、聚合、窗口 | 5 | 4 | 0 | 0 |
@@ -30,15 +30,16 @@
 | 写入 | 6 | 9 | 0 | 0 |
 | 拦截器与全局行为 | 2 | 5 | 2 | 0 |
 | 事务与运行时 | 0 | 0 | 9 | 0 |
-| 方言与驱动 | 1 | 3 | 1 | 1 |
+| 方言与驱动 | 2 | 3 | 1 | 1 |
 | 建表、迁移、工具 | 2 | 1 | 3 | 0 |
-| 扩展（缓存、分库分表……） | 0 | 1 | 1 | 4 |
-| 合计（136 项） | 52 | 59 | 19 | 6 |
+| 扩展（缓存、分库分表……） | 0 | 2 | 0 | 4 |
+| 合计（137 项） | 53 | 61 | 17 | 6 |
 
-影响写法（API 长什么样、能不能补全）的几大块已经在原型里验证：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
+影响写法（API 长什么样、能不能补全）的几大块已经做了：引用与导航（含多对多）、条件与可选条件、按列类型的函数库、
 `select(结果类型, 映射)`、对象树、嵌套对象、显式 join、分组聚合与窗口函数、终结方法和分页、写入与 upsert、软删除。
-剩下的 📐 都是在同一个框架里加类型和 IR 节点。🔧 集中在驱动和运行时，按 [dsl.md](dsl.md) 的阶段先做 PG 驱动。
-✅ 的项生成的 SQL 都在 PostgreSQL 17 上校验过（`zig build test-sql`，见第 17 节）。
+规划器只依赖元数据，编译期和运行期共用（运行期规划是动态查询的基础），SQL 按方言渲染（PostgreSQL、MySQL）。
+剩下的 📐 都是在同一个框架里加类型和 IR 节点。🔧 集中在驱动和运行时，下一步做 PG 驱动。
+✅ 的项生成的 SQL 都在 PostgreSQL 17 和 MySQL 8.4 上校验过（`zig build test-sql`，见第 17 节）。
 
 ## 2. 实体与列
 
@@ -67,7 +68,7 @@
 | 多对一 / 一对多 | `r.one` / `r.many` | `orm.one(Company, .company_id, .id)` / `orm.many(Post, .id, .user_id)` | ✅ | |
 | 隐式 join | `u.company.name` | `u.company().name`（导航是方法） | ✅ | 层数不限，只展开用到的路径 |
 | 隐式子查询 | `u.posts.any(p => …)` / `none` / `count` / `sum` | `u.posts().any(.{…})` / `none` / `count()` / `sum(p.score)` / `max` … | ✅ | 导航上可以先 `where` |
-| 对象树 | `u.posts.toList(p => ({…}))` | `u.posts().where(…).orderBy(…).toList(.{…})` | ✅ | 第二条查询按父键 `= ANY($1)` |
+| 对象树 | `u.posts.toList(p => ({…}))` | `u.posts().where(…).orderBy(…).toList(.{…})` | ✅ | 第二条查询按父键 `= ANY($1)`（MySQL 展开成 `IN (?, ?, …)`） |
 | 多对多 | `r.manyToMany(…, { through })` | `orm.manyToMany(Role, .{ .through = UserRole, .from = .id, .through_from = .user_id, .through_to = .role_id, .to = .id })` | ✅ | 写法和一对多一样（`u.roles().any(…)`、`count()`、`toList`），子查询和第二条查询都 JOIN 中间表 |
 | 复合外键 | `from` / `to` 写数组 | `.from = .{ .tenant_id, .id }` 元组 | 📐 | |
 | 必有的导航（INNER JOIN） | `{ required: true }` | 关系选项 `.required = true` | 📐 | 外键不可空时也可以自动用 INNER |
@@ -96,7 +97,7 @@
 | 原生 SQL 片段 | `` sql<T>`…${u.name}…` `` | `chain.sql(i64, "JSON_LENGTH({})", .{u.attrs})` | 📐 | 占位符个数编译期核对 |
 | in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.inQuery(chain.from(Post).select(…))` | 📐 | |
 | 三值逻辑的 NULL 安全相等 | `eq_ns` | `u.age.isNotDistinctFrom(x)` | 📐 | |
-| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))` | `q.table(request, .{ .filterable = .{ .name, .age } })` | 🔧 | 列和排序在运行期才知道：要用 [dsl.md](dsl.md) 第 3 节的「运行期规划器」 |
+| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))` | `q.table(request, .{ .filterable = .{ .name, .age } })` | 📐 | 列和排序在运行期才知道：编译期的部分降成 IR，运行期把请求里的字段名拼进去，用运行期规划器（`sql.planSelect`，已有）出 SQL；公开写法待定 |
 
 ## 5. 查询与结果
 
@@ -174,7 +175,7 @@
 | 按主键整行更新 | `update(X).entity(row)` / `entities(rows)` | 同名 | 📐 | 等主键声明 |
 | 差异更新 | `changes(before, after)` | 同名，按字段比较 | 📐 | |
 | 批量更新合成一条 | `.batch()`（CASE WHEN） | 同名 | 📐 | |
-| upsert | `onConflict(u => u.id).merge(…)` / `ignore()` | `.onConflict(.{c.name}).merge(.{c.city})` / `.ignore()` | ✅ | 列都写成引用（能补全）；覆盖没插入的列、覆盖冲突列、冲突列写成导航都是编译错误；MySQL 的 ON DUPLICATE KEY 跟方言做 |
+| upsert | `onConflict(u => u.id).merge(…)` / `ignore()` | `.onConflict(.{c.name}).merge(.{c.city})` / `.ignore()` | ✅ | 列都写成引用（能补全）；覆盖没插入的列、覆盖冲突列、冲突列写成导航都是编译错误；MySQL 写成 `AS excluded ON DUPLICATE KEY UPDATE`（按表上的唯一键判断冲突，ignore 是冲突列的空更新） |
 | 带 join 的更新 / 删除 | `update(X).join(…)` | 同名 | 📐 | PG 写成 UPDATE … FROM |
 | 写入时 orderBy + limit | `orderBy(…).limit(n)` | 同名 | 📐 | |
 | 写哪些列（notNull 等） | `{ columns: 'notNull' }` | `values(form)` 里的可空字段为 null 时不写 | 📐 | Zig 没有 undefined / null 之分，用「可选字段」标记类型 |
@@ -212,9 +213,10 @@
 
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
-| PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`RETURNING`、`UPDATE … AS t0`、`ON CONFLICT` | ✅ | 测试里的每句都拿 PG 17 容器 PREPARE 过 |
+| PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`\|\|` 拼接、`RETURNING`、`UPDATE … AS t0`、`ON CONFLICT` | ✅ | 测试里的每句都拿 PG 17 容器 PREPARE 过 |
+| MySQL 的 SQL 渲染 | 有 | `?` 参数、一组值展开成 `IN (?, ?)`（空的是 `IN (NULL)`）、`CONCAT`、`CHAR_LENGTH`、没有 LIMIT 时的 OFFSET 补最大值、没有 RETURNING、`ON DUPLICATE KEY UPDATE` | ✅ | 方言在执行器的类型上声明（`pub const dialect`），编译期选定；测试里的每句也渲染一份 MySQL 的，拿 MySQL 8.4 容器 PREPARE 过 |
 | PG 驱动 | `pg` | 纯 Zig 写协议（参考 pg.zig）：启动、SCRAM、扩展查询、二进制格式、连接池 | 🔧 | 下一阶段 |
-| MySQL / SQLite | 有 | 渲染差异放进方言（`?` 占位、LIMIT 写法、无 RETURNING） | 📐 | SQLite 的 C 源码由 Zig 编 |
+| SQLite | 有 | 再加一个方言 | 📐 | SQLite 的 C 源码由 Zig 编 |
 | 方言专属函数 | `MySQL.` / `Pg.` 入口 | `pg.jsonb(u.attrs).contains(…)` | 📐 | 用错方言编译报错（方言编译期选定） |
 | 方言能力进类型 | adapter 的能力标记 | 方言在编译期选定，没有的能力直接编译报错 | 📐 | 同 zig-world 的「编译期选定实现」 |
 | 其余 10 种库（Oracle、SQL Server、达梦……） | 有 | — | ➖ | 先只做本机要用的，留接口 |
@@ -235,7 +237,7 @@
 | 能力 | easy-query-ts | basalt | 状态 | 说明 |
 |---|---|---|---|---|
 | 加密列 | `encrypted({ searchable })` | 列类型的编解码 | 📐 | |
-| 动态搜索（search） | `table(request)` | 同第 4 节 | 🔧 | |
+| 动态搜索（search） | `table(request)` | 同第 4 节 | 📐 | 运行期规划器已有 |
 | 二级缓存 | `-cache` | — | ➖ | easy-query-ts 自己也是后加的可选包，等有热点读再说 |
 | 分表 / 分库 | `sharding` | — | ➖ | 先用库自己的分区 |
 | 读写分离之外的多库 | — | — | ➖ | |
@@ -276,17 +278,18 @@
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 16 个（每个里断言若干句） | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；生成的引用和实体对不对得上 |
+| 单元测试 | 各文件末尾，`zig build test` | 21 个（每个里断言若干句） | 生成的 SQL 和参数、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
 | 补全 | `src/orm/completion.zig`，`zig build test-completion` | 49 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
 | 编译报错 | `src/orm/compile_errors.zig`，`zig build test-errors` | 30 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
-| 实库校验 | 单元测试里渲染出的每句 SQL（`orm.logSql`），`zig build test-sql` | 35 句、8 张表 | 在 PG 17 容器的临时 schema 里按实体建表，每句 `PREPARE`（语法、列名、参数类型、ON CONFLICT 的唯一约束） |
+| 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 37 句、MySQL 31 句，各 8 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
 
 这几类测试抓到过的真问题：`.where(.{u.age})` 把一列放在条件位置居然编译通过（没有字段的列类型被当成了空的一组条件）；
 ZLS 在链式表达式上丢别名方法；报错用例曾经因为期望的话出现在后面的报错里而误判通过（改成只看第一条）。
 
 ## 18. 下一步
 
-1. 正式的核心：规划器改成只依赖元数据、编译期和运行期共用（[dsl.md](dsl.md) 第 3 节），`table(request)` 这类动态查询才做得了；
-   方言进渲染（MySQL 的 `?` 占位、`IN (…)` 代替 `= ANY`、`CONCAT`、没有 RETURNING、ON DUPLICATE KEY），`test-sql` 加上 MySQL 8.4 容器。
-2. PG 驱动 + 连接池，测试从 PREPARE 升级到真的执行和解码；然后是事务、写入的剩余部分、拦截器。
+正式的核心（规划器只依赖元数据、编译期和运行期共用，PG / MySQL 方言，`test-sql` 两个库都校验）已经做了。
+
+1. PG 驱动 + 连接池，测试从 PREPARE 升级到真的执行和解码；然后是事务、写入的剩余部分、拦截器。
+2. 动态查询的公开写法（`q.table(request, …)`）：规划器已经能在运行期跑，剩下的是 API 的取舍（哪些列允许筛选 / 排序、请求的格式），先给方案。
 3. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、主键声明和按主键的读写、租户。

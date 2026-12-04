@@ -18,8 +18,13 @@ Zig 写的后端服务器和 ORM。
 
 ## 现状
 
-设计讨论阶段。ORM 在 `src/orm/`（链式写法共用一套 IR 和渲染），工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`，结论和待用户定的选项见
+ORM 的正式核心做完了（用户 2026-12-03 定：先做正式核心，再做 PG 驱动），在 `src/orm/`：
+`orm.zig`（实体声明、元数据、值、IR）、`sql.zig`（编译期和运行期共用的规划器 + PG / MySQL 方言）、`chain.zig`（链式前端）、
+`testing.zig`（假执行器、SQL 断言）；工具（补全 / 报错 / 实库检查、生成引用）在 `tools/`。结论和待用户定的选项见
 [docs/dsl.md](docs/dsl.md)，和 easy-query-ts 逐项对照的功能清单见 [docs/parity.md](docs/parity.md)。
+
+测试的实体和生成的引用（`schema.zig`、`refs.zig`）和 ORM 放在一起（自己定的：生成的引用、补全探针和报错用例都按相对路径 import，
+等做成给 zig-world 用的包时再改成具名模块）。
 
 数据库：`db.sh`（PG 17.11 在 45432、MySQL 8.4.11 在 43306，库名 `basalt`，密码和连接串在不提交的 `.local/db.env`）。
 启动：`wsl -d Debian --cd C:\code\basalt -e bash db.sh up -d --wait`（容器 `restart: unless-stopped`，Docker 起来就起来）。

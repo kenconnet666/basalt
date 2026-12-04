@@ -6,8 +6,8 @@
 //! - errors：用例文件里每段以 `// case: 名字` 开头、带一行 `// error: 报错里的一段`，第一段之前的是公共开头；
 //!   每段拼上开头单独写成一个文件（放在用例文件旁边，相对 @import 才解析得到），`zig test -fno-emit-bin` 编译，
 //!   要求编译失败且第一条报错里有那一段。
-//! - sql：读单元测试记下的 SQL（orm.logSql），在一个临时 schema 里建表，每句 `PREPARE` 一次（PG 要解析、查列名、推参数类型，
-//!   但不执行），脚本从标准输入交给给定的 psql 命令，按报错的行号对回语句。
+//! - sql：读单元测试记下的某个方言的 SQL（testing.logSql），在一个临时 schema / 库里建表，每句 `PREPARE` 一次
+//!   （库要解析、查表名列名，PG 还推参数类型；都不执行），脚本从标准输入交给给定的 psql / mysql 命令，按报错的行号对回语句。
 //!
 //! zig build test-completion（-Dzls=<zls.exe>，默认 %LOCALAPPDATA%\zls\0.17.0\zls.exe）、zig build test-errors、zig build test-sql。
 
@@ -23,8 +23,11 @@ fn run(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     if (args.len == 5 and std.mem.eql(u8, args[1], "completion")) return completion(init.io, arena, args[2], args[3], args[4]);
     if (args.len == 4 and std.mem.eql(u8, args[1], "errors")) return compileErrors(init.io, init.gpa, arena, args[2], args[3]);
-    if (args.len >= 4 and std.mem.eql(u8, args[1], "sql")) return sqlCheck(init.io, arena, args[2], args[3..]);
-    std.debug.print("usage: check completion <zls> <probe.zig> <root> | check errors <zig> <cases.zig> | check sql <log> <psql command...>\n", .{});
+    if (args.len >= 5 and std.mem.eql(u8, args[1], "sql")) {
+        const db = std.meta.stringToEnum(Db, args[2]) orelse return error.Usage;
+        return sqlCheck(init.io, arena, db, args[3], args[4..]);
+    }
+    std.debug.print("usage: check completion <zls> <probe.zig> <root> | check errors <zig> <cases.zig> | check sql postgres|mysql <log> <client command...>\n", .{});
     return error.Usage;
 }
 
@@ -256,22 +259,59 @@ fn compileErrors(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, z
 
 const Stmt = struct { line: usize, sql: []const u8 };
 
-fn sqlCheck(io: std.Io, arena: std.mem.Allocator, log_path: []const u8, cmd: []const []const u8) !void {
+const Db = enum {
+    postgres,
+    mysql,
+
+    fn name(db: Db) []const u8 {
+        return switch (db) {
+            .postgres => "PostgreSQL",
+            .mysql => "MySQL",
+        };
+    }
+
+    /// 报错行 → 脚本行号和原因：PG 是 `psql:<stdin>:行号: ERROR:  …`，MySQL 是 `ERROR 1054 (42S22) at line 行号: …`
+    fn parseError(db: Db, l: []const u8) ?struct { usize, []const u8 } {
+        switch (db) {
+            .postgres => {
+                const at = std.mem.find(u8, l, ": ERROR:") orelse return null;
+                const colon = std.mem.findScalarLast(u8, l[0..at], ':') orelse return null;
+                const n = std.fmt.parseInt(usize, l[colon + 1 .. at], 10) catch return null;
+                return .{ n, std.mem.trim(u8, l[at + ": ERROR:".len ..], " ") };
+            },
+            .mysql => {
+                if (!std.mem.startsWith(u8, l, "ERROR ")) return null;
+                const at = std.mem.find(u8, l, " at line ") orelse return null;
+                const colon = std.mem.findScalarPos(u8, l, at, ':') orelse return null;
+                const n = std.fmt.parseInt(usize, l[at + " at line ".len .. colon], 10) catch return null;
+                return .{ n, std.mem.trim(u8, l[colon + 1 ..], " ") };
+            },
+        }
+    }
+};
+
+fn sqlCheck(io: std.Io, arena: std.mem.Allocator, db: Db, log_path: []const u8, cmd: []const []const u8) !void {
     const log = try std.Io.Dir.cwd().readFileAlloc(io, log_path, arena, .limited(64 << 20));
     var ddl: std.ArrayList([]const u8) = .empty;
     var sqls: std.ArrayList([]const u8) = .empty;
+    const ddl_kind = try arena.print("{t}-ddl", .{db});
     var it = std.mem.splitScalar(u8, log, '\n');
     while (it.next()) |line| {
         const tab = std.mem.findScalar(u8, line, '\t') orelse continue;
-        const list = if (std.mem.eql(u8, line[0..tab], "ddl")) &ddl else &sqls;
+        const kind = line[0..tab];
+        const list = if (std.mem.eql(u8, kind, ddl_kind)) &ddl else if (std.mem.eql(u8, kind, @tagName(db))) &sqls else continue;
         if (!contains(list.items, line[tab + 1 ..])) try list.append(arena, line[tab + 1 ..]);
     }
 
-    // 每句占一行：psql 的报错带脚本行号，按行号对回语句。不用事务：一句失败会让后面全部失败
+    // 每句占一行：客户端的报错带脚本行号，按行号对回语句。不用事务：一句失败会让后面全部失败
     var script: std.Io.Writer.Allocating = .init(arena);
     const w = &script.writer;
-    try w.writeAll("SET client_min_messages = warning;\nDROP SCHEMA IF EXISTS basalt_check CASCADE;\nCREATE SCHEMA basalt_check;\nSET search_path = basalt_check;\n");
-    var line_no: usize = 4;
+    const setup = switch (db) {
+        .postgres => "SET client_min_messages = warning;\nDROP SCHEMA IF EXISTS basalt_check CASCADE;\nCREATE SCHEMA basalt_check;\nSET search_path = basalt_check;\n",
+        .mysql => "DROP DATABASE IF EXISTS basalt_check;\nCREATE DATABASE basalt_check;\nUSE basalt_check;\n",
+    };
+    try w.writeAll(setup);
+    var line_no: usize = std.mem.countScalar(u8, setup, '\n');
     var stmts: std.ArrayList(Stmt) = .empty;
     for (ddl.items) |s| {
         line_no += 1;
@@ -280,12 +320,27 @@ fn sqlCheck(io: std.Io, arena: std.mem.Allocator, log_path: []const u8, cmd: []c
     }
     for (sqls.items, 1..) |s, i| {
         line_no += 1;
-        try w.print("PREPARE s{d} AS {s};\n", .{ i, s });
+        switch (db) {
+            .postgres => try w.print("PREPARE s{d} AS {s};\n", .{ i, s }),
+            // MySQL 的 PREPARE 收一个字符串：单引号和反斜杠要转义
+            .mysql => {
+                try w.print("PREPARE s{d} FROM '", .{i});
+                for (s) |c| switch (c) {
+                    '\'' => try w.writeAll("''"),
+                    '\\' => try w.writeAll("\\\\"),
+                    else => try w.writeByte(c),
+                };
+                try w.writeAll("';\n");
+            },
+        }
         try stmts.append(arena, .{ .line = line_no, .sql = s });
     }
-    try w.writeAll("DEALLOCATE ALL;\nDROP SCHEMA basalt_check CASCADE;\n");
+    try w.writeAll(switch (db) {
+        .postgres => "DEALLOCATE ALL;\nDROP SCHEMA basalt_check CASCADE;\n",
+        .mysql => "DROP DATABASE basalt_check;\n",
+    });
 
-    const script_path = try arena.print("{s}.psql", .{log_path});
+    const script_path = try arena.print("{s}.{t}.sql", .{ log_path, db });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = script_path, .data = script.written() });
     const input = try std.Io.Dir.cwd().openFile(io, script_path, .{});
     defer input.close(io);
@@ -298,31 +353,33 @@ fn sqlCheck(io: std.Io, arena: std.mem.Allocator, log_path: []const u8, cmd: []c
     const out = try reader.interface.allocRemaining(arena, .limited(16 << 20));
     const term = try child.wait(io);
 
-    // psql:<stdin>:行号: ERROR:  …，后面几行 LINE / DETAIL / HINT 属于同一条
+    // 后面几行（PG 的 LINE / DETAIL / HINT）属于上一条报错
     var failed: usize = 0;
     var other: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, out, '\n');
     while (lines.next()) |raw| {
         const l = std.mem.trimEnd(u8, raw, "\r");
         if (l.len == 0) continue;
-        const at = std.mem.find(u8, l, ": ERROR:") orelse {
+        const n, const why = db.parseError(l) orelse {
             if (failed > 0 and !std.mem.startsWith(u8, l, "psql:")) std.debug.print("     {s}\n", .{l}) else try other.append(arena, l);
             continue;
         };
-        const colon = std.mem.findScalarLast(u8, l[0..at], ':') orelse continue;
-        const n = std.fmt.parseInt(usize, l[colon + 1 .. at], 10) catch continue;
         failed += 1;
         const sql = for (stmts.items) |s| {
             if (s.line == n) break s.sql;
         } else "(setup)";
-        std.debug.print("FAIL {s}\n     {s}\n", .{ sql, std.mem.trim(u8, l[at + ": ERROR:".len ..], " ") });
+        std.debug.print("FAIL {s}\n     {s}\n", .{ sql, why });
     }
     const ok = switch (term) {
         .exited => |code| code == 0,
         else => false,
     };
     if (!ok or other.items.len > 0) for (other.items) |l| std.debug.print("{s}\n", .{l});
-    std.debug.print("sql: {d} statements prepared on PostgreSQL ({d} tables), {d} failed\n", .{ sqls.items.len, ddl.items.len, failed });
+    std.debug.print("sql: {d} statements prepared on {s} ({d} tables), {d} failed\n", .{ sqls.items.len, db.name(), ddl.items.len, failed });
+    if (sqls.items.len == 0) {
+        std.debug.print("no {t} statements in {s}\n", .{ db, log_path });
+        return error.CheckFailed;
+    }
     if (failed > 0 or !ok) return error.CheckFailed;
 }
 

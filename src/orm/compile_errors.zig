@@ -3,6 +3,7 @@
 const std = @import("std");
 const chain = @import("chain.zig");
 const orm = @import("orm.zig");
+const testing = @import("testing.zig");
 const refs = @import("refs.zig");
 const s = @import("schema.zig");
 const u = refs.user;
@@ -10,13 +11,13 @@ const p = u.posts().it;
 
 /// 查询：走一遍 toList（连 include 的第二条查询一起分析）
 fn sink(q: anytype) void {
-    var db: orm.FakeDb = .{ .arena = std.heap.page_allocator, .responses = &.{} };
+    var db: testing.FakeDb = .{ .arena = std.heap.page_allocator, .responses = &.{} };
     _ = q.toList(&db, std.heap.page_allocator) catch {};
 }
 
-/// 写入：分析模板
+/// 写入：渲染一遍（规划模板）
 fn sinkWrite(q: anytype) void {
-    _ = @TypeOf(q).template;
+    _ = q.render(.postgres, std.heap.page_allocator) catch {};
 }
 
 // case: 比较的类型不对

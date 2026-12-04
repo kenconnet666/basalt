@@ -4,13 +4,14 @@
 const std = @import("std");
 const chain = @import("chain.zig");
 const orm = @import("orm.zig");
+const testing = @import("testing.zig");
 const refs = @import("refs.zig");
 const schema = @import("schema.zig");
 
 const PostCard = struct { title: []const u8, author: []const u8 };
 const UserCard = struct { id: i64, company: ?[]const u8, posts: []const PostCard };
 
-fn probes(db: *orm.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
+fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     const u = refs.user;
     const p = u.posts().it;
 

@@ -22,10 +22,12 @@
 //!
 //! 引用是生成的普通泛型结构体（refs.zig）：列是零大小的字段（Col），多对一是返回下一层引用的方法，
 //! 一对多是返回 ManyQ 的方法（any / count / where / orderBy / toList，元素是 `it`）。引用的路径在类型里，
-//! 条件的结构编译期已知，降到 orm.zig 的 IR。方法的返回类型用到才分析：层数不限，ZLS 能补全。
+//! 条件的结构编译期已知，降到 orm.zig 的 IR，由 sql.zig 在编译期规划成模板（方言取自执行器的类型）。
+//! 方法的返回类型用到才分析：层数不限，ZLS 能补全。
 
 const std = @import("std");
 const orm = @import("orm.zig");
+const sql = @import("sql.zig");
 
 // ───────── 列和表达式 ─────────
 //
@@ -575,6 +577,7 @@ pub fn ManyQ(
         pub const empty: Self = .{ .w = .{}, .o = .{} };
         pub const Element = Target;
         pub const relation: orm.Relation = orm.relationOf(orm.EntityAt(Owner, ""), name).?;
+        pub const meta: *const orm.Rel = orm.relMeta(Owner, name);
         pub const inner = innerScope(scope, p, name);
         pub const outer_scope = scope;
         pub const outer_path = p;
@@ -714,8 +717,7 @@ pub fn Not(comptime X: type) type {
 fn lowerOne(comptime X: type, comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
     switch (@typeInfo(X)) {
         .optional => |o| {
-            const e = lowerOne(o.child, deeper(src, &.{"?"}), lw);
-            return .{ .optional = .{ .when = .{ .present = src }, .e = orm.box(orm.Expr, e) } };
+            return lw.optional(src, lowerOne(o.child, deeper(src, &.{"?"}), lw));
         },
         .@"struct" => if (isGroup(X)) return orm.allOf(lowerAll(X, src, lw)),
         else => {},
@@ -847,7 +849,7 @@ pub fn Join(comptime kind: orm.JoinKind, comptime R: type, comptime On: type) ty
             if (@typeInfo(R) != .@"struct" or !@hasDecl(R, "Entity")) @compileError("join needs a table reference such as refs.post.as(\"p\")");
             const c = @FieldType(R, @typeInfo(R).@"struct".field_names[0]).operand(&.{}, lw).col;
             if (c.path.len != 0) @compileError("join needs a table reference such as refs.post.as(\"p\"), not a navigation");
-            return .{ .kind = kind, .Entity = R.Entity, .scope = c.scope, .on = lowerAll(On, deeper(src, &.{"on"}), lw) };
+            return .{ .kind = kind, .table = orm.tableOf(R.Entity), .scope = c.scope, .on = lowerAll(On, deeper(src, &.{"on"}), lw) };
         }
     };
 }
@@ -899,8 +901,7 @@ fn lowerOperands(comptime T: type, comptime src: []const []const u8, comptime lw
 
 /// limit / offset：值是 null 就不写
 fn optionalParam(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
-    const p = lw.param(deeper(src, &.{"?"}));
-    return .{ .optional = .{ .when = .{ .present = src }, .e = orm.box(orm.Expr, p) } };
+    return lw.optional(src, lw.param(deeper(src, &.{"?"})));
 }
 
 /// 结果字段的类型和取出来的值对不对得上：一样就行；都是整数时宽度可以不同（count() 是 i64，字段写 u32 也行），可空性要一致。
@@ -918,7 +919,7 @@ fn checkField(comptime FT: type, comptime VT: type, comptime what: []const u8) v
 
 /// include 的第二条查询：根表是导航的元素（作用域名不变，形状里的引用照样解析），
 /// 条件是「关联列 = ANY(父键数组)」加导航上的 where，排序用导航上的 orderBy。
-fn childPlan(comptime inc: IncludeInfo, comptime filters: bool) struct { spec: orm.SelectSpec, includes: []const IncludeInfo } {
+fn childPlan(comptime inc: IncludeInfo, comptime filters: bool) Plan {
     const M = inc.Inc.Nav;
     var lw: orm.Lower = .{};
     const shape = lowerDto(inc.Child, inc.Inc.Shape, M.Element, M.inner, "", "", deeper(inc.src, &.{"shape"}), &.{}, &lw);
@@ -926,16 +927,54 @@ fn childPlan(comptime inc: IncludeInfo, comptime filters: bool) struct { spec: o
     const m2m = M.relation.Through != void;
     const key = if (m2m) orm.col(M.inner, orm.through_path, M.relation.through_from) else orm.col(M.inner, "", M.relation.to);
     const where = &[_]orm.Expr{orm.cmp(.eq_any, key, lw.param(&.{"__keys"}))} ++ lowerAll(M.Where, deeper(inc.src, &.{ "m", "w" }), &lw);
+    const order = lowerOrder(M.Order, deeper(inc.src, &.{ "m", "o" }), &lw);
     return .{ .spec = .{
-        .Entity = M.Element,
+        .table = orm.tableOf(M.Element),
         .root_scope = M.inner,
-        .via = if (m2m) M.relation else null,
+        .via = if (m2m) M.meta else null,
         .columns = shape.columns ++ &[_]orm.Column{.{ .e = key, .as = "__parent" }},
         .where = where,
-        .order_by = lowerOrder(M.Order, deeper(inc.src, &.{ "m", "o" }), &lw),
+        .order_by = order,
         .filters = filters,
-        .srcs = lw.srcs,
-    }, .includes = shape.includes };
+    }, .srcs = lw.srcs, .includes = shape.includes };
+}
+
+/// 一条查询的编译期产物：IR、参数从哪取、要另外跑的 toList（第二条查询）
+const Plan = struct { spec: orm.SelectSpec, srcs: []const orm.Src, includes: []const IncludeInfo = &.{} };
+
+/// 执行器的方言：类型上的 `pub const dialect`（编译期选定，模板按它规划）
+fn dialectOf(comptime Db: type) sql.Dialect {
+    const T = if (@typeInfo(Db) == .pointer) @typeInfo(Db).pointer.child else Db;
+    if (!@hasDecl(T, "dialect")) @compileError(@typeName(T) ++ " needs `pub const dialect: sql.Dialect` (.postgres / .mysql)");
+    return T.dialect;
+}
+
+/// 按 Src 从调用方的值里取出参数（可选条件的 Src 取「在不在」：不在是 null）
+fn values(comptime srcs: []const orm.Src, args: anytype) [srcs.len]orm.Value {
+    var out: [srcs.len]orm.Value = undefined;
+    inline for (srcs, 0..) |s, i| out[i] = if (s.presence) (if (presentAt(args, s.path)) .{ .boolean = true } else .null) else valueAt(args, s.path);
+    return out;
+}
+
+/// 按字段路径取参数并转成 Value。返回类型固定是 Value：路径尽头可能是匿名字面量里的编译期字段（comptime_int），
+/// 外层却是运行期的值，返回 comptime_int 会把整次调用拉到编译期。
+fn valueAt(v: anytype, comptime path: []const []const u8) orm.Value {
+    if (path.len == 0) return orm.toValue(v);
+    // "?"：穿过可空值（可选条件本身是 null 时，它的参数也当 null，反正不会用到）
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| valueAt(x, path[1..]) else .null;
+    return valueAt(@field(v, path[0]), path[1..]);
+}
+
+fn presentAt(v: anytype, comptime path: []const []const u8) bool {
+    if (path.len == 0) return v != null;
+    if (comptime std.mem.eql(u8, path[0], "?")) return if (v) |x| presentAt(x, path[1..]) else false;
+    return presentAt(@field(v, path[0]), path[1..]);
+}
+
+/// 按方言规划好的模板渲染一条语句
+fn renderPlan(comptime plan: Plan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+    const vals = values(plan.srcs, args);
+    return sql.render(arena, comptime sql.compile(plan.spec, d), &vals);
 }
 
 /// 第二条查询的参数：和根查询同一份值（形状、导航上的 where 都在里面），再加一个父键数组。
@@ -1004,9 +1043,9 @@ pub fn Query(
 
         const Self = @This();
         pub const Row = R;
-        const plan = blk: {
+        const plan: Plan = blk: {
             var lw: orm.Lower = .{};
-            var spec: orm.SelectSpec = .{ .Entity = E, .filters = filters };
+            var spec: orm.SelectSpec = .{ .table = orm.tableOf(E), .filters = filters };
             spec.joins = lowerJoins(J, &.{"j"}, &lw);
             spec.where = lowerAll(W, &.{"w"}, &lw);
             spec.order_by = lowerOrder(O, &.{"o"}, &lw);
@@ -1021,20 +1060,18 @@ pub fn Query(
             }
             spec.limit = optionalParam(&.{"lim"}, &lw);
             spec.offset = optionalParam(&.{"off"}, &lw);
-            spec.srcs = lw.srcs;
-            break :blk .{ .spec = spec, .includes = includes };
+            break :blk .{ .spec = spec, .srcs = lw.srcs, .includes = includes };
         };
-        pub const template = orm.compile(plan.spec);
         /// count() / exists()：同样的条件，不要排序、分页和 include
-        const count_template = orm.compile(scalarSpec("COUNT(*)", null));
-        const exists_template = orm.compile(scalarSpec("1", .{ .lit = "1" }));
+        const count_plan = scalarPlan("COUNT(*)", null);
+        const exists_plan = scalarPlan("1", .{ .lit = "1" });
 
-        fn scalarSpec(comptime sel: []const u8, comptime lim: ?orm.Expr) orm.SelectSpec {
+        fn scalarPlan(comptime sel: []const u8, comptime lim: ?orm.Expr) Plan {
             if (@typeInfo(G).@"struct".field_names.len > 0) @compileError("count() / exists() on a grouped query is not supported yet");
             var lw: orm.Lower = .{};
             const joins = lowerJoins(J, &.{"j"}, &lw);
             const conds = lowerAll(W, &.{"w"}, &lw);
-            return .{ .Entity = E, .filters = filters, .joins = joins, .columns = &.{.{ .e = .{ .lit = sel }, .as = "v" }}, .where = conds, .limit = lim, .srcs = lw.srcs };
+            return .{ .spec = .{ .table = orm.tableOf(E), .filters = filters, .joins = joins, .columns = &.{.{ .e = .{ .lit = sel }, .as = "v" }}, .where = conds, .limit = lim }, .srcs = lw.srcs };
         }
 
         /// 拷一份、换掉给出的字段，变成类型 Q
@@ -1095,13 +1132,13 @@ pub fn Query(
         }
 
         /// 只渲染主查询（测试、日志用）
-        pub fn render(self: Self, w: *std.Io.Writer, params: []orm.Value) !usize {
-            return orm.render(template, self, w, params);
+        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
+            return renderPlan(plan, d, self, arena);
         }
 
         /// 执行：主查询一条，每个 toList 再一条（按父键批量取，不是每行一条）。结果和字符串都在 arena 里。
         pub fn toList(self: Self, db: anytype, arena: std.mem.Allocator) ![]R {
-            return (try load(R, template, plan.includes, filters, self, self, db, arena)).items;
+            return (try load(R, plan, filters, self, self, db, arena)).items;
         }
 
         /// 第一行（LIMIT 1），没有就是 null
@@ -1112,13 +1149,13 @@ pub fn Query(
 
         /// 符合条件的行数（不管 select、orderBy、limit）
         pub fn count(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
-            const rows = try runRows(count_template, self, db, arena);
+            const rows = try runRows(count_plan, self, db, arena);
             return orm.fromValue(i64, rows[0][0]);
         }
 
         /// 有没有符合条件的行（SELECT 1 … LIMIT 1）
         pub fn exists(self: Self, db: anytype, arena: std.mem.Allocator) !bool {
-            return (try runRows(exists_template, self, db, arena)).len > 0;
+            return (try runRows(exists_plan, self, db, arena)).len > 0;
         }
 
         /// 第 page 页（从 1 起），每页 size 行，同时给出总行数
@@ -1130,30 +1167,28 @@ pub fn Query(
     };
 }
 
-fn runRows(comptime t: orm.Template, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
-    var sql: std.Io.Writer.Allocating = .init(arena);
-    var params: [64]orm.Value = undefined;
-    const n = try orm.render(t, args, &sql.writer, &params);
-    return db.query(sql.written(), params[0..n]);
+fn runRows(comptime plan: Plan, args: anytype, db: anytype, arena: std.mem.Allocator) ![]const []const orm.Value {
+    const st = try renderPlan(plan, comptime dialectOf(@TypeOf(db)), args, arena);
+    return db.query(st.sql, st.params);
 }
 
 fn Loaded(comptime Row: type) type {
     return struct { items: []Row, rows: []const []const orm.Value };
 }
 
-fn load(comptime Row: type, comptime t: orm.Template, comptime incs: []const IncludeInfo, comptime filters: bool, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
-    const rows = try runRows(t, args, db, arena);
+fn load(comptime Row: type, comptime plan: Plan, comptime filters: bool, root: anytype, args: anytype, db: anytype, arena: std.mem.Allocator) !Loaded(Row) {
+    const columns = comptime sql.compile(plan.spec, dialectOf(@TypeOf(db))).columns;
+    const rows = try runRows(plan, args, db, arena);
     const items = try arena.alloc(Row, rows.len);
-    for (rows, items) |row, *item| item.* = try decode(Row, t.columns, "", incs, row);
-    inline for (incs) |inc| {
-        const key_at = comptime orm.indexOf(t.columns, inc.key_as);
+    for (rows, items) |row, *item| item.* = try decode(Row, columns, "", plan.includes, row);
+    inline for (plan.includes) |inc| {
+        const key_at = comptime indexOf(columns, inc.key_as);
         var keys: std.ArrayList(orm.Value) = .empty;
         for (rows) |row| if (!contains(keys.items, row[key_at])) try keys.append(arena, row[key_at]);
         const child = comptime childPlan(inc, filters);
-        const ct = comptime orm.compile(child.spec);
         const Child = inc.Child;
-        const loaded = try load(Child, ct, child.includes, filters, root, withKeys(root, keys.items), db, arena);
-        const parent_at = comptime orm.indexOf(ct.columns, "__parent");
+        const loaded = try load(Child, child, filters, root, withKeys(root, keys.items), db, arena);
+        const parent_at = comptime indexOf(sql.compile(child.spec, dialectOf(@TypeOf(db))).columns, "__parent");
         for (rows, items) |row, *item| {
             var list: std.ArrayList(Child) = .empty;
             for (loaded.rows, loaded.items) |cr, c| if (std.meta.eql(cr[parent_at], row[key_at])) try list.append(arena, c);
@@ -1161,6 +1196,11 @@ fn load(comptime Row: type, comptime t: orm.Template, comptime incs: []const Inc
         }
     }
     return .{ .items = items, .rows = rows };
+}
+
+fn indexOf(comptime names: []const []const u8, comptime name: []const u8) usize {
+    for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    @compileError("no result column '" ++ name ++ "'");
 }
 
 fn contains(list: []const orm.Value, v: orm.Value) bool {
@@ -1179,13 +1219,13 @@ fn decode(comptime T: type, comptime columns: []const []const u8, comptime prefi
         } else if (comptime @typeInfo(Obj) == .@"struct") {
             const child_prefix = prefix ++ name ++ "__";
             if (@typeInfo(FT) == .optional) {
-                const null_at = comptime orm.indexOf(columns, "__n_" ++ prefix ++ name);
+                const null_at = comptime indexOf(columns, "__n_" ++ prefix ++ name);
                 @field(out, name) = if (row[null_at] == .null) null else try decode(Obj, columns, child_prefix, &.{}, row);
             } else {
                 @field(out, name) = try decode(Obj, columns, child_prefix, &.{}, row);
             }
         } else {
-            @field(out, name) = try orm.fromValue(FT, row[comptime orm.indexOf(columns, prefix ++ name)]);
+            @field(out, name) = try orm.fromValue(FT, row[comptime indexOf(columns, prefix ++ name)]);
         }
     }
     return out;
@@ -1199,6 +1239,16 @@ fn isIncluded(comptime incs: []const IncludeInfo, comptime name: []const u8) boo
 // ───────── 写入 ─────────
 
 /// set / values 的一项：普通值是参数，操作数（`u.age.plus(1)`）是表达式。列名、类型写错都是编译错误。
+const WritePlan = struct {
+    spec: orm.WriteSpec,
+    srcs: []const orm.Src,
+
+    fn render(comptime plan: WritePlan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+        const vals = values(plan.srcs, args);
+        return sql.render(arena, comptime sql.compileWrite(plan.spec, d), &vals);
+    }
+};
+
 fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.WriteSpec.Assign {
     var out: []const orm.WriteSpec.Assign = &.{};
     for (@typeInfo(V).@"struct".field_names) |f| {
@@ -1237,21 +1287,20 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
             return .{ .v = self.v, .keys = keys };
         }
 
-        pub const template = blk: {
+        const plan: WritePlan = blk: {
             var lw: orm.Lower = .{};
             const set = assigns(E, V, &.{"v"}, &lw);
-            break :blk orm.compileWrite(.{
+            break :blk .{ .spec = .{
                 .kind = .insert,
-                .Entity = E,
+                .table = orm.tableOf(E),
                 .set = set,
                 .conflict = if (C == void) null else C.spec(E, V),
                 .returning = if (@hasField(E, "id")) &.{"id"} else &.{},
-                .srcs = lw.srcs,
-            });
+            }, .srcs = lw.srcs };
         };
 
-        pub fn render(self: Self, w: *std.Io.Writer, params: []orm.Value) !usize {
-            return orm.render(template, self, w, params);
+        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
+            return plan.render(d, self, arena);
         }
     };
 }
@@ -1323,14 +1372,15 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
             return .{ .v = self.v, .w = .{ self.w, conds } };
         }
 
-        pub const template = blk: {
+        const plan: WritePlan = blk: {
             var lw: orm.Lower = .{};
             const set_ = assigns(E, V, &.{"v"}, &lw);
-            break :blk orm.compileWrite(.{ .kind = .update, .Entity = E, .set = set_, .where = lowerAll(W, &.{"w"}, &lw), .srcs = lw.srcs });
+            const conds = lowerAll(W, &.{"w"}, &lw);
+            break :blk .{ .spec = .{ .kind = .update, .table = orm.tableOf(E), .set = set_, .where = conds }, .srcs = lw.srcs };
         };
 
-        pub fn render(self: Self, w: *std.Io.Writer, params: []orm.Value) !usize {
-            return orm.render(template, self, w, params);
+        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
+            return plan.render(d, self, arena);
         }
     };
 }
@@ -1348,13 +1398,14 @@ pub fn Delete(comptime E: type, comptime W: type) type {
             return .{ .w = .{ self.w, conds } };
         }
 
-        pub const template = blk: {
+        const plan: WritePlan = blk: {
             var lw: orm.Lower = .{};
-            break :blk orm.compileWrite(.{ .kind = .delete, .Entity = E, .where = lowerAll(W, &.{"w"}, &lw), .srcs = lw.srcs });
+            const conds = lowerAll(W, &.{"w"}, &lw);
+            break :blk .{ .spec = .{ .kind = .delete, .table = orm.tableOf(E), .where = conds }, .srcs = lw.srcs };
         };
 
-        pub fn render(self: Self, w: *std.Io.Writer, params: []orm.Value) !usize {
-            return orm.render(template, self, w, params);
+        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
+            return plan.render(d, self, arena);
         }
     };
 }
@@ -1363,7 +1414,8 @@ pub fn Delete(comptime E: type, comptime W: type) type {
 
 const schema = @import("schema.zig");
 const User = schema.User;
-const expectSql = orm.expectSql;
+const testing = @import("testing.zig");
+const expectSql = testing.expectSql;
 const refs = @import("refs.zig");
 
 test "链式：多对一是 LEFT JOIN、一对多是 EXISTS，导航层数不限" {
@@ -1399,7 +1451,7 @@ test "链式：if … else null 的条件在运行期决定留不留，多次 wh
         .{ .{}, head ++ " WHERE t0.company_id IS NOT NULL ORDER BY t0.created_at DESC, t0.id LIMIT $1", &.{.{ .int = 20 }} },
     };
     for (cases) |c| {
-        const form, const sql, const params = c;
+        const form, const expected, const params = c;
         const q = from(User)
             .where(.{
                 if (form.name) |s| u.name.like(s) else null,
@@ -1408,7 +1460,7 @@ test "链式：if … else null 的条件在运行期决定留不留，多次 wh
             .where(.{u.company_id.isNotNull()})
             .orderBy(.{ u.created_at.desc(), u.id })
             .limit(20);
-        try expectSql(q, sql, params);
+        try expectSql(q, expected, params);
     }
 }
 
@@ -1437,7 +1489,7 @@ test "链式：select(结果类型, 映射)，同名列自动取，toList 用第
         });
     try std.testing.expectEqual(UserCard, @TypeOf(q).Row);
 
-    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{
+    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{
         // 用户：id, company, post_count, __k_posts
         &.{
             &.{ .{ .int = 1 }, .{ .text = "Acme" }, .{ .int = 2 }, .{ .int = 1 } },
@@ -1501,7 +1553,7 @@ test "链式：first / count / exists / toPage" {
     const arena = arena_state.allocator();
     const u = refs.user;
     const base = from(User).where(.{u.age.ge(18)}).orderBy(.{u.id});
-    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{
+    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{
         &.{&.{.{ .int = 42 }}}, // count
         &.{&.{.{ .int = 1 }}}, // exists
         &.{&.{ .{ .int = 7 }, .{ .text = "ann" }, .null, .null, .{ .int = 0 } }}, // first
@@ -1537,7 +1589,7 @@ test "链式：结果里的嵌套对象按多对一取，外键可空时对象�
     const q = from(User).select(UserWithCompany, .{});
     try expectSql(q, "SELECT t0.id AS id, t0.company_id AS __n_company, t1.name AS company__name, t1.city AS company__city" ++
         " FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id", &.{});
-    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{&.{
+    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{&.{
         &.{ .{ .int = 1 }, .{ .int = 5 }, .{ .text = "Acme" }, .null },
         &.{ .{ .int = 2 }, .null, .null, .null },
     }} };
@@ -1571,7 +1623,7 @@ test "链式：软删除的条件加在根表、JOIN 的 ON、子查询和 toLis
     try expectSql(from(schema.Reply).where(.{refs.reply.article().title.eq("t")}), "SELECT t0.id, t0.article_id, t0.body, t0.deleted_at FROM t_reply t0" ++
         " LEFT JOIN t_article t1 ON t1.id = t0.article_id AND t1.deleted_at IS NULL WHERE t1.title = $1 AND t0.deleted_at IS NULL", &.{.{ .text = "t" }});
     // toList 的第二条查询也加
-    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
+    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{ &.{&.{ .{ .int = 1 }, .{ .int = 1 } }}, &.{} } };
     _ = try from(schema.Article).select(struct { id: i64, replies: []const struct { body: []const u8 } }, .{ .replies = a.replies().toList(.{}) }).toList(&db, arena);
     try std.testing.expectEqualStrings("SELECT t0.body AS body, t0.article_id AS __parent FROM t_reply t0 WHERE t0.article_id = ANY($1) AND t0.deleted_at IS NULL", db.sqls[1]);
 }
@@ -1637,7 +1689,7 @@ test "链式：多对多和一对多写法一样，子查询和 toList 的第二
 
     const Row = struct { id: i64, n: u32, roles: []const struct { name: []const u8 } };
     const q = from(User).select(Row, .{ .n = u.roles().count(), .roles = u.roles().orderBy(.{r.name}).toList(.{}) });
-    var db: orm.FakeDb = .{ .arena = arena, .responses = &.{
+    var db: testing.FakeDb = .{ .arena = arena, .responses = &.{
         &.{ &.{ .{ .int = 1 }, .{ .int = 2 }, .{ .int = 1 } }, &.{ .{ .int = 2 }, .{ .int = 0 }, .{ .int = 2 } } },
         &.{ &.{ .{ .text = "admin" }, .{ .int = 1 } }, &.{ .{ .text = "dev" }, .{ .int = 1 } } },
     } };
@@ -1668,8 +1720,7 @@ test "链式：写入（insert / update 带算术 / delete），条件全被跳�
         "INSERT INTO t_company (name, city) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET city = EXCLUDED.city RETURNING id", &.{ .{ .text = "Acme" }, .{ .text = "Hangzhou" } });
 
     const id: ?i64 = null;
-    var buf: [256]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    var params: [4]orm.Value = undefined;
-    try std.testing.expectError(error.UnconditionalWrite, update(User).set(.{ .name = "x" }).where(.{if (id) |v| u.id.eq(v) else null}).render(&w, &params));
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    try std.testing.expectError(error.UnconditionalWrite, update(User).set(.{ .name = "x" }).where(.{if (id) |v| u.id.eq(v) else null}).render(.postgres, arena_state.allocator()));
 }

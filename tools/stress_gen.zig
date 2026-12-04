@@ -30,11 +30,8 @@ const header =
     \\const chain = @import("chain.zig");
     \\const s = @import("gen_stress_schema.zig");
     \\fn sink(q: anytype) !void {
-    \\    var buf: [4096]u8 = undefined;
-    \\    var w: std.Io.Writer = .fixed(&buf);
-    \\    var params: [16]orm.Value = undefined;
-    \\    const n = try q.render(&w, &params);
-    \\    std.mem.doNotOptimizeAway(n + w.end);
+    \\    const st = try q.render(.postgres, std.heap.page_allocator);
+    \\    std.mem.doNotOptimizeAway(st.sql.len + st.params.len);
     \\}
     \\
 ;
