@@ -217,7 +217,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 |---|---|---|---|---|
 | PG 的 SQL 渲染 | 有 | `$n` 参数、`= ANY($1)`、`\|\|` 拼接、`RETURNING`、`UPDATE … AS t0`、`ON CONFLICT` | ✅ | 测试里的每句都拿 PG 17 容器 PREPARE 过 |
 | MySQL 的 SQL 渲染 | 有 | `?` 参数、一组值展开成 `IN (?, ?)`（空的是 `IN (NULL)`）、`CONCAT`、`CHAR_LENGTH`、没有 LIMIT 时的 OFFSET 补最大值、没有 RETURNING、`ON DUPLICATE KEY UPDATE` | ✅ | 方言在执行器的类型上声明（`pub const dialect`），编译期选定；测试里的每句也渲染一份 MySQL 的，拿 MySQL 8.4 容器 PREPARE 过 |
-| PG 驱动 | `pg` | pg.zig（纯 Zig，MIT，依赖）上的执行器 `postgres.Db`：连接池、SCRAM、二进制格式，参数运行期逐个绑定，结果按列类型解码，PG 的错误在 `db.last_error` | ✅ | 用户定：用 pg.zig 当依赖。不开 TLS 时不链接任何 C；TLS 要 OpenSSL |
+| PG 驱动 | `pg` | pg.zig（纯 Zig，MIT，依赖）上的执行器 `postgres.Db`：连接池、SCRAM、二进制格式，参数运行期逐个绑定，结果按列类型解码；PG 的错误按 SQLSTATE 分成具名错误（`UniqueViolation` 等），细节在事务的 `tx.last_error` | ✅ | 用户定：用 pg.zig 当依赖。不开 TLS 时不链接任何 C；TLS 要 OpenSSL |
 | SQLite | 有 | 再加一个方言 | 📐 | SQLite 的 C 源码由 Zig 编 |
 | 方言专属函数 | `MySQL.` / `Pg.` 入口 | `pg.jsonb(u.attrs).contains(…)` | 📐 | 用错方言编译报错（方言编译期选定） |
 | 方言能力进类型 | adapter 的能力标记 | 方言在编译期选定，没有的能力直接编译报错 | 📐 | 同 zig-world 的「编译期选定实现」 |
@@ -280,7 +280,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 
 | 类 | 在哪 | 现在 | 在测什么 |
 |---|---|---|---|
-| 单元测试 | 各文件末尾，`zig build test` | 40 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 6 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
+| 单元测试 | 各文件末尾，`zig build test` | 41 个（每个里断言若干句，含 HTTP 的路由 / 响应 / 回环地址上的服务器、强类型 JSON；另有 6 个实库执行的，见下） | 生成的 SQL 和参数（含租户、自动填列、乐观锁、软删除的改写、sortBy、table 的运行期规划）、表格请求和排序参数的解析、假执行器跑对象树 / 分页 / 嵌套对象 / 软删除 / 多对多的解码；运行期规划和编译期结果一致、写错时的原因；MySQL 的写法；元数据；生成的引用和实体对不对得上 |
 | 补全 | `src/completion.zig`，`zig build test-completion` | 68 个探针 | 起真的 ZLS，每个公开写法的补全列表（必须有 / 不多不少 / 没有） |
 | 编译报错 | `src/compile_errors.zig`，`zig build test-errors` | 48 个用例 | 每个常见写错单独编译，要求失败且第一条报错里有期望的那句话 |
 | 实库校验 | 单元测试里渲染出的每句 SQL（`testing.logSql`，`expectSql` 同时渲染 PG 和 MySQL 两份），`zig build test-sql` | PG 66 句、MySQL 55 句，各 10 张表 | 在 PG 17 的临时 schema、MySQL 8.4 的临时库里按实体建表，每句 `PREPARE`（语法、表名列名；PG 还查参数类型、ON CONFLICT 的唯一约束） |
@@ -301,5 +301,4 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. `postgres.Db.last_error` 改成跟着连接 / 事务走（现在并发的请求会互相覆盖）；唯一约束冲突（23505）默认映射成 409。
-2. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件。
+1. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件。

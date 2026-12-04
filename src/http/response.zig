@@ -79,6 +79,9 @@ pub fn errorStatus(err: anyerror) std.http.Status {
         .{ "Forbidden", .forbidden },
         .{ "VersionConflict", .conflict },
         .{ "Conflict", .conflict },
+        // PG 的唯一约束 / 外键冲突（postgres.ServerError）：和库里已有的数据冲突
+        .{ "UniqueViolation", .conflict },
+        .{ "ForeignKeyViolation", .conflict },
         .{ "PayloadTooLarge", .payload_too_large },
     };
     for (table) |e| if (std.mem.eql(u8, e[0], @errorName(err))) return e[1];
@@ -109,6 +112,7 @@ test "响应：返回值的几种写法、problem+json、响应头检查" {
     try std.testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"cannot sort by 'x'\"}", res.body);
     try std.testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404}", problem(arena, .not_found, null).body);
     try std.testing.expectEqual(std.http.Status.conflict, errorStatus(error.VersionConflict));
+    try std.testing.expectEqual(std.http.Status.conflict, errorStatus(error.UniqueViolation));
     try std.testing.expectEqual(std.http.Status.internal_server_error, errorStatus(error.Boom));
     try std.testing.expect(!validHeader(.{ .name = "x", .value = "a\r\nset-cookie: y" }));
 }

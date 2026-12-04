@@ -17,15 +17,40 @@ const sql = @import("sql.zig");
 const Allocator = std.mem.Allocator;
 const Value = orm.Value;
 
+/// PG 报的错按 SQLSTATE 分出常用的几种，上层按名字处理（HTTP 把 UniqueViolation、ForeignKeyViolation 回成 409）；其余是 error.PG。
+/// 原因的细节（约束名、消息）在事务的 `tx.last_error` 里；连接池上直接执行的语句没地方放（执行器是并发共用的），要细节就放进事务。
+pub const ServerError = error{ PG, UniqueViolation, ForeignKeyViolation, NotNullViolation, CheckViolation, SerializationFailure, DeadlockDetected, QueryCanceled };
+
+const sqlstates = [_]struct { []const u8, ServerError }{
+    .{ "23505", error.UniqueViolation },
+    .{ "23503", error.ForeignKeyViolation },
+    .{ "23502", error.NotNullViolation },
+    .{ "23514", error.CheckViolation },
+    .{ "40001", error.SerializationFailure },
+    .{ "40P01", error.DeadlockDetected },
+    .{ "57014", error.QueryCanceled },
+};
+
+fn classify(code: []const u8) ServerError {
+    for (sqlstates) |s| if (std.mem.eql(u8, s[0], code)) return s[1];
+    return error.PG;
+}
+
+/// 这个错误是不是 PG 报的（事务里出了这种错只能回滚）
+fn isServerError(err: anyerror) bool {
+    if (err == error.PG) return true;
+    for (sqlstates) |s| if (err == s[1]) return true;
+    return false;
+}
+
+/// PG 的错误：code 是 SQLSTATE（如唯一约束冲突 23505）
+pub const PgError = struct { code: []const u8, message: []const u8, detail: ?[]const u8, constraint: ?[]const u8 };
+
+/// 连接池上的执行器。可以被多个请求同时用：除了连接池没有可变的状态。
 pub const Db = struct {
     pool: *pg.Pool,
-    /// 最近一次 PG 返回的错误（调用返回 error.PG 时），文字在那次调用给的 arena 里
-    last_error: ?PgError = null,
 
     pub const dialect: sql.Dialect = .postgres;
-
-    /// PG 的错误：code 是 SQLSTATE（如唯一约束冲突 23505）
-    pub const PgError = struct { code: []const u8, message: []const u8, detail: ?[]const u8, constraint: ?[]const u8 };
 
     pub const Opts = pg.Pool.Opts;
 
@@ -45,13 +70,13 @@ pub const Db = struct {
     pub fn query(db: *Db, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
         const conn = try db.pool.acquire();
         defer conn.release();
-        return db.queryOn(conn, arena, text, params);
+        return queryOn(conn, arena, text, params, null);
     }
 
     pub fn exec(db: *Db, arena: Allocator, text: []const u8, params: []const Value) !u64 {
         const conn = try db.pool.acquire();
         defer conn.release();
-        return db.execOn(conn, arena, text, params);
+        return execOn(conn, arena, text, params, null);
     }
 
     /// 带上下文的执行器：租户条件、`orm.ctx(.f)` 填的列从这里取值（`db.with(.{ .tenant_id = t, .user_id = u })`）
@@ -73,78 +98,88 @@ pub const Db = struct {
         return .{ .db = db, .conn = conn };
     }
 
-    fn queryOn(db: *Db, conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
-        const result = try db.start(conn, arena, text, params);
-        defer result.deinit();
-        var rows: std.ArrayList([]const Value) = .empty;
-        while (try db.check(conn, arena, result.next())) |row| {
-            const out = try arena.alloc(Value, row.values.len);
-            for (out, row.values, row.oids) |*o, v, oid| o.* = if (v.is_null) .null else try decode(arena, oid, v.data);
-            try rows.append(arena, out);
-        }
-        return rows.items;
-    }
-
-    fn execOn(db: *Db, conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value) !u64 {
-        const result = try db.start(conn, arena, text, params);
-        result.deinit();
-        // 同 pg.zig 的 Conn.execOpts：读到 CommandComplete，从它的标签（如 "UPDATE 3"）取影响的行数。
-        // pg.zig 的 exec 只收编译期的参数元组，这里的参数是运行期的，只好照着它写；升级 pg.zig 时实库测试会发现变化。
-        var affected: u64 = 0;
-        while (true) {
-            const msg = conn.read() catch |err| {
-                if (err == error.PG) {
-                    db.keepError(conn, arena);
-                    try conn.recoverFromError();
-                }
-                return err;
-            };
-            switch (msg.type) {
-                'C' => affected = rowsAffected(msg.data),
-                'D' => {},
-                'Z' => return affected,
-                else => return conn.unexpectedDBMessage(),
-            }
-        }
-    }
-
-    /// 解析、绑定参数、执行。返回的 Result 由调用方 deinit；出错时这里收拾好语句
-    fn start(db: *Db, conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value) !*pg.Result {
-        var stmt = try db.check(conn, arena, conn.prepare(text));
-        {
-            errdefer stmt.deinit();
-            if (params.len != stmt.param_count) return error.WrongNumberOfParameters;
-            for (params) |v| try bind(&stmt, arena, v);
-        }
-        return db.check(conn, arena, stmt.execute()) catch |err| {
-            stmt.deinit();
-            return err;
-        };
-    }
-
-    /// error.PG 时记下 PG 给的原因
-    fn check(db: *Db, conn: *pg.Conn, arena: Allocator, r: anytype) @TypeOf(r) {
-        return r catch |err| {
-            if (err == error.PG) db.keepError(conn, arena);
-            return err;
-        };
-    }
-
-    fn keepError(db: *Db, conn: *pg.Conn, arena: Allocator) void {
-        const e = conn.err orelse return;
-        // 复制进 arena 失败（内存不够）时只丢掉原因，原来的错误照样返回给调用方
-        db.last_error = copyError(arena, e) catch null;
-    }
-
-    fn copyError(arena: Allocator, e: pg.Error) !PgError {
-        return .{
-            .code = try arena.dupe(u8, e.code),
-            .message = try arena.dupe(u8, e.message),
-            .detail = if (e.detail) |d| try arena.dupe(u8, d) else null,
-            .constraint = if (e.constraint) |c| try arena.dupe(u8, c) else null,
-        };
-    }
 };
+
+// 一个连接上的执行（Db 用池里临时拿的连接，Tx 用自己的连接）。slot：PG 报错时把细节写到哪（null 是不记）。
+
+fn queryOn(conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value, slot: ?*?PgError) ![]const []const Value {
+    const result = try start(conn, arena, text, params, slot);
+    defer result.deinit();
+    var rows: std.ArrayList([]const Value) = .empty;
+    while (try check(conn, arena, slot, result.next())) |row| {
+        const out = try arena.alloc(Value, row.values.len);
+        for (out, row.values, row.oids) |*o, v, oid| o.* = if (v.is_null) .null else try decode(arena, oid, v.data);
+        try rows.append(arena, out);
+    }
+    return rows.items;
+}
+
+fn execOn(conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value, slot: ?*?PgError) !u64 {
+    const result = try start(conn, arena, text, params, slot);
+    result.deinit();
+    // 同 pg.zig 的 Conn.execOpts：读到 CommandComplete，从它的标签（如 "UPDATE 3"）取影响的行数。
+    // pg.zig 的 exec 只收编译期的参数元组，这里的参数是运行期的，只好照着它写；升级 pg.zig 时实库测试会发现变化。
+    var affected: u64 = 0;
+    while (true) {
+        const msg = conn.read() catch |err| {
+            if (err == error.PG) {
+                const mapped = serverError(conn, arena, slot);
+                try conn.recoverFromError();
+                return mapped;
+            }
+            return err;
+        };
+        switch (msg.type) {
+            'C' => affected = rowsAffected(msg.data),
+            'D' => {},
+            'Z' => return affected,
+            else => return conn.unexpectedDBMessage(),
+        }
+    }
+}
+
+/// 解析、绑定参数、执行。返回的 Result 由调用方 deinit；出错时这里收拾好语句
+fn start(conn: *pg.Conn, arena: Allocator, text: []const u8, params: []const Value, slot: ?*?PgError) !*pg.Result {
+    var stmt = try check(conn, arena, slot, conn.prepare(text));
+    {
+        errdefer stmt.deinit();
+        if (params.len != stmt.param_count) return error.WrongNumberOfParameters;
+        for (params) |v| try bind(&stmt, arena, v);
+    }
+    return check(conn, arena, slot, stmt.execute()) catch |err| {
+        stmt.deinit();
+        return err;
+    };
+}
+
+fn Checked(comptime R: type) type {
+    const info = @typeInfo(R).error_union;
+    return (info.error_set || ServerError)!info.payload;
+}
+
+/// error.PG 换成按 SQLSTATE 分的错误，细节写进 slot
+fn check(conn: *pg.Conn, arena: Allocator, slot: ?*?PgError, r: anytype) Checked(@TypeOf(r)) {
+    return r catch |err| {
+        if (err == error.PG) return serverError(conn, arena, slot);
+        return err;
+    };
+}
+
+fn serverError(conn: *pg.Conn, arena: Allocator, slot: ?*?PgError) ServerError {
+    const e = conn.err orelse return error.PG;
+    // 复制进 arena 失败（内存不够）时只丢掉细节，错误照样返回给调用方
+    if (slot) |s| s.* = copyError(arena, e) catch null;
+    return classify(e.code);
+}
+
+fn copyError(arena: Allocator, e: pg.Error) !PgError {
+    return .{
+        .code = try arena.dupe(u8, e.code),
+        .message = try arena.dupe(u8, e.message),
+        .detail = if (e.detail) |d| try arena.dupe(u8, d) else null,
+        .constraint = if (e.constraint) |c| try arena.dupe(u8, c) else null,
+    };
+}
 
 /// 事务（也是执行器）。level 0 是最外层的事务，n 是第 n 层保存点（`tx.begin()`）。
 /// 没有闭包，用 defer：`end()` 在没提交时回滚，所以 commit 失败也会被它回滚。
@@ -160,6 +195,8 @@ pub const Tx = struct {
     child_open: bool = false,
     /// 这一层里有语句失败了
     aborted: bool = false,
+    /// 这一层里最近一次 PG 报的错（约束名、消息），文字在那次调用给的 arena 里。事务只有一个使用者，放这里不会被别的请求覆盖
+    last_error: ?PgError = null,
 
     pub const dialect = Db.dialect;
     pub const transactional = true;
@@ -175,12 +212,12 @@ pub const Tx = struct {
 
     pub fn query(tx: *Tx, arena: Allocator, text: []const u8, params: []const Value) ![]const []const Value {
         try tx.usable();
-        return tx.db.queryOn(tx.conn, arena, text, params) catch |err| return tx.failed(err);
+        return queryOn(tx.conn, arena, text, params, &tx.last_error) catch |err| return tx.failed(err);
     }
 
     pub fn exec(tx: *Tx, arena: Allocator, text: []const u8, params: []const Value) !u64 {
         try tx.usable();
-        return tx.db.execOn(tx.conn, arena, text, params) catch |err| return tx.failed(err);
+        return execOn(tx.conn, arena, text, params, &tx.last_error) catch |err| return tx.failed(err);
     }
 
     /// 保存点：用法和外层一样（`var sp = try tx.begin(); defer sp.end(); …; try sp.commit();`），里层回滚不影响外层。
@@ -230,7 +267,7 @@ pub const Tx = struct {
 
     /// 语句失败：PG 报错时这一层就只能回滚了
     fn failed(tx: *Tx, err: anytype) @TypeOf(err) {
-        if (err == error.PG) tx.aborted = true;
+        if (isServerError(err)) tx.aborted = true;
         return err;
     }
 
@@ -296,9 +333,9 @@ fn decode(arena: Allocator, oid: i32, data: []const u8) !Value {
 /// CommandComplete 的标签（"INSERT 0 1"、"UPDATE 3"、"DELETE 0"，以 0 结尾）里最后一个数；没有数（建表等）是 0
 fn rowsAffected(data: []const u8) u64 {
     const tag = std.mem.sliceTo(data, 0);
-    var start = tag.len;
-    while (start > 0 and std.ascii.isDigit(tag[start - 1])) start -= 1;
-    return std.fmt.parseInt(u64, tag[start..], 10) catch 0;
+    var at = tag.len;
+    while (at > 0 and std.ascii.isDigit(tag[at - 1])) at -= 1;
+    return std.fmt.parseInt(u64, tag[at..], 10) catch 0;
 }
 
 // ───────── 实库测试 ─────────
@@ -422,10 +459,12 @@ test "实库：写入、对象树、多对多、分页、聚合、upsert、更�
     try std.testing.expectEqual(1, try chain.from(S.Article).count(&db, arena));
     try std.testing.expectEqual(2, try chain.from(S.Article).without(.soft_delete).count(&db, arena));
 
-    // 约束冲突：error.PG，原因在 last_error；连接之后照样能用
-    try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).execute(&db, arena));
-    try std.testing.expectEqualStrings("23505", db.last_error.?.code);
+    // 约束冲突：按 SQLSTATE 分出的错误；连接之后照样能用
+    try std.testing.expectError(error.UniqueViolation, chain.insert(S.Company).values(.{ .name = "Beta", .city = null }).execute(&db, arena));
     try std.testing.expectEqual(2, try chain.from(S.Company).count(&db, arena));
+    // 外键不存在、NOT NULL（建表时按非可空字段加的）
+    try std.testing.expectError(error.NotNullViolation, db.exec(arena, "INSERT INTO t_company (name) VALUES (NULL)", &.{}));
+    try std.testing.expectError(error.PG, db.exec(arena, "SELECT * FROM no_such_table", &.{}));
 }
 
 test "实库：事务提交 / 没提交就回滚、失败后只能回滚、保存点、用错的报错" {
@@ -464,8 +503,10 @@ test "实库：事务提交 / 没提交就回滚、失败后只能回滚、保�
         var tx = try db.begin();
         defer tx.end();
         _ = try chain.insert(S.Company).values(.{ .name = "lost", .city = null }).execute(&tx, arena);
-        try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "kept", .city = null }).execute(&tx, arena));
-        try std.testing.expectEqualStrings("23505", db.last_error.?.code);
+        try std.testing.expectError(error.UniqueViolation, chain.insert(S.Company).values(.{ .name = "kept", .city = null }).execute(&tx, arena));
+        // 细节跟着事务走
+        try std.testing.expectEqualStrings("23505", tx.last_error.?.code);
+        try std.testing.expect(tx.last_error.?.constraint != null);
         try std.testing.expectError(error.TransactionAborted, chain.from(S.Company).count(&tx, arena));
         try std.testing.expectError(error.TransactionAborted, tx.commit());
     }
@@ -482,7 +523,7 @@ test "实库：事务提交 / 没提交就回滚、失败后只能回滚、保�
             _ = try chain.insert(S.Company).values(.{ .name = "inner-rolled-back", .city = null }).execute(&sp, arena);
             // 里层没结束时外层不能用
             try std.testing.expectError(error.SavepointOpen, chain.from(S.Company).count(&tx, arena));
-            try std.testing.expectError(error.PG, chain.insert(S.Company).values(.{ .name = "outer", .city = null }).execute(&sp, arena));
+            try std.testing.expectError(error.UniqueViolation, chain.insert(S.Company).values(.{ .name = "outer", .city = null }).execute(&sp, arena));
         }
         {
             var sp = try tx.begin();
@@ -695,6 +736,14 @@ test "实库：sortBy、table（表头筛选、关键字按字面匹配、条件
     const folders = try chain.from(S.Folder).table(t2, arena, try chain.parseTableRequest(arena, "filter.name=inbox&filter.name=archive", &diag), allow, &diag);
     try std.testing.expectEqual(2, folders.total);
     try std.testing.expectEqual(2, folders.rows.len);
+}
+
+test "PG 的错误按 SQLSTATE 分成具名错误，其余是 error.PG" {
+    try std.testing.expectEqual(error.UniqueViolation, classify("23505"));
+    try std.testing.expectEqual(error.DeadlockDetected, classify("40P01"));
+    try std.testing.expectEqual(error.PG, classify("42P01"));
+    try std.testing.expect(isServerError(error.ForeignKeyViolation));
+    try std.testing.expect(!isServerError(error.OutOfMemory));
 }
 
 test "CommandComplete 的行数" {

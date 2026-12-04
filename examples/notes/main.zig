@@ -190,6 +190,9 @@ test "示例应用：经真的 HTTP 增删改查，租户隔离、乐观锁 409�
     try std.testing.expectEqual(std.http.Status.created, res.status);
     const folder = try decode(Folder, arena, res.body);
     try std.testing.expectEqual(1, folder.tenant_id);
+    // 同一个租户里重名：唯一约束冲突 → error.UniqueViolation → 409；别的租户可以用同一个名字
+    try std.testing.expectEqual(std.http.Status.conflict, (try c.send(.POST, "/api/folders", "{\"name\":\"inbox\"}", "1")).status);
+    try std.testing.expectEqual(std.http.Status.created, (try c.send(.POST, "/api/folders", "{\"name\":\"inbox\"}", "2")).status);
 
     res = try c.send(.POST, "/api/notes", try arena.print("{{\"folder_id\":{d},\"title\":\"first\"}}", .{folder.id}), "1");
     try std.testing.expectEqual(std.http.Status.created, res.status);

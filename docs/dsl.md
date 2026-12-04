@@ -412,7 +412,7 @@ http.serve(io, gpa, &listener, Api.handler(&app), .{});        // 放进 io.conc
 | 参数注入 | 能注入的参数：<br>• `*App`、`*Ctx`、`*Request`<br>• `Path(struct{ id: i64 })`：名字在编译期和路由里的 `{id}` 对上<br>• `Query(T)`<br>• `Json(T)`：按类型严格解码；不认识的键、缺的键、类型不对都是 400，原因带路径和行列号<br>• 有 `fromRequest` 或 `fromQuery` 的类型（如 `chain.TableRequest`）<br>• 其余标量按顺序对应路径参数<br>参数类型注入不了、路径参数没被接收、Path 的字段不在路由里，都是编译错误 |
 | 中间件 | `fn (ctx: *Ctx, req: *Request, next: anytype) !Response`，`try next.run()` 往下走。处理函数的错误在到达中间件前已经变成错误响应，日志类中间件看得到状态码 |
 | 响应 | 普通值 → 200 JSON（按类型写，字段名照 Zig 原样）；`[]const u8` → 纯文本；`Created(T)` → 201，可带 Location；`void` / `NoContent` → 204；`Response` 原样；有 `respond(self, arena)` 的类型自己写。响应头里有换行就回 500（std 只在安全构建里断言） |
-| 错误 | 错误名对应状态码：<br>• `NotFound` → 404<br>• `InvalidRequest`、`BadRequest` → 400<br>• `Unauthorized` → 401<br>• `Forbidden` → 403<br>• `VersionConflict`、`Conflict` → 409<br>• `PayloadTooLarge` → 413<br>• 其余 → 500，响应不带错误名，交给 `App.onError`（没有就记日志）<br>`App.errorStatus` 可以补充或覆盖。没有这条路由是 404，路径对但方法不对是 405。4xx 的 detail 来自 `req.diag`：`table(…, &req.diag)`、`sortBy`、提取器都往里写 |
+| 错误 | 错误名对应状态码：<br>• `NotFound` → 404<br>• `InvalidRequest`、`BadRequest` → 400<br>• `Unauthorized` → 401<br>• `Forbidden` → 403<br>• `VersionConflict`、`Conflict`、PG 的 `UniqueViolation` / `ForeignKeyViolation` → 409<br>• `PayloadTooLarge` → 413<br>• 其余 → 500，响应不带错误名，交给 `App.onError`（没有就记日志）<br>`App.errorStatus` 可以补充或覆盖。没有这条路由是 404，路径对但方法不对是 405。4xx 的 detail 来自 `req.diag`：`table(…, &req.diag)`、`sortBy`、提取器都往里写 |
 
 压测（2026-12-03，`oha -z 10s -c 50`，示例应用 ReleaseFast + LLVM，本机 Windows；PG 在 WSL2 的 Docker 里，连接池 8 个连接）：
 
@@ -424,9 +424,13 @@ http.serve(io, gpa, &listener, Api.handler(&app), .{});        // 放进 io.conc
 
 查库的两个接口卡在连接池（8 个连接）和 WSL2 的网络上，HTTP 层本身每秒能处理 9 万多个请求，现在不需要换引擎。
 
+PG 的错误（自己定的，接在 HTTP 后面做）：连接池上的执行器 `postgres.Db` 会被并发的请求共用，不再有可变的状态（原来的 `db.last_error`
+会被同时出错的请求互相覆盖）。PG 报的错按 SQLSTATE 分成具名错误（`postgres.ServerError`：`UniqueViolation` 23505、`ForeignKeyViolation` 23503、
+`NotNullViolation`、`CheckViolation`、`SerializationFailure`、`DeadlockDetected`、`QueryCanceled`，其余 `error.PG`），上层按名字处理；
+原因的细节（SQLSTATE、约束名、消息）在事务的 `tx.last_error` 里（事务只有一个使用者），要细节就把语句放进事务。
+
 已知的限制：
 
-- `postgres.Db.last_error` 是整个执行器共用的一个字段，多个请求同时出错时会互相覆盖。它只用来读 PG 错误的细节，不影响结果的正确性；以后改成跟着连接或事务走。
 - 请求体用 jsonc 解析，所以也接受注释和尾逗号，比标准 JSON 宽松。
 - 没有路由树：路由按顺序逐条比较。几十条够用，多了再在编译期建前缀树。
 - 没有超时：慢请求和空闲连接靠前面的反向代理。HTTPS 也交给反向代理（std 只有 TLS 客户端）。

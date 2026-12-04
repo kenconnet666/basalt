@@ -99,6 +99,8 @@ pub const Folder = struct {
 
     pub const table = "t_folder";
     pub const tenant = .tenant_id;
+    /// 同一个租户里文件夹不重名
+    pub const unique = .{.{ .tenant_id, .name }};
     pub const relations = .{
         .notes = orm.many(Note, .id, .folder_id),
     };
