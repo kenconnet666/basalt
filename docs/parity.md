@@ -191,10 +191,10 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 单条查询关掉 | `noInterceptor('softDelete')` | `.without(.soft_delete)` | ✅ | |
 | 租户 | `tenant('tenantId', () => id)` | `pub const tenant = .tenant_id;`，值来自执行器的上下文 `db.with(.{ .tenant_id = t })` | ✅ | 读、改、删都加（根表、JOIN 的 ON、子查询、第二条查询、多对多的中间表），insert 时从上下文填。执行器没带 `tenant_id` 时编译报错；自己写租户列也是编译错误（`.without(.tenant)` 以后可以） |
 | 更新时间等自动补值 | `touch('updatedAt')` | `pub const on_update`、`on_insert`（见第 2 节） | ✅ | |
-| 自定义过滤 | `filter(ref, entity, { kind })` | 实体声明 `pub fn filter(e: anytype) …` 返回条件 | 📐 | |
+| 自定义过滤 | `filter(ref, entity, { kind })` | 实体上 `pub fn dataScope(n: refs.NoteSelf) …` 返回条件，值用 `chain.ctxValue(.user_id)` | 📐 | 方案见 [dsl.md](dsl.md) 第 10 节，等用户定 |
 | 按名字开关 | `noInterceptor(name)` / `useInterceptor` | 语句上 `.without(.tenant)`，整个执行器 `db.without(.tenant)`（枚举字面量，ZLS 能补全） | ✅ | 查询、insert、update、delete 都有 |
 | 删除改写成软删除 | delete 自动改 UPDATE | 同样，`hardDelete()`（就是 `.without(.soft_delete)`）才是物理删除 | ✅ | 更新、删除的 WHERE 也加过滤，不算作「有条件」（只剩过滤条件仍是 `error.UnconditionalWrite`） |
-| 写入后的审计事件 | `afterWrite` | 执行器上的钩子 | 📐 | |
+| 写入后的审计事件 | `afterWrite` | 上下文类型上的 `pub fn onWrite(ctx, db, ev: chain.WriteEvent) !void` | 📐 | 方案见 [dsl.md](dsl.md) 第 10 节，等用户定 |
 | 防误删、防误拉整表 | `hardDelete: 'forbid'`、`maxRows` | 执行器选项 | 📐 | |
 
 ## 11. 事务与运行时（都要等驱动）
@@ -301,4 +301,4 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 HTTP 服务（`src/http/`）和示例应用（`examples/notes/`）也做了（[dsl.md](dsl.md) 第 8 节）。
 
-1. 还是 📐 的写法按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）、自定义过滤（数据权限）、写入后的审计事件（每父项的 limit / first 已做）。
+1. 还是 📐 的写法按用到的顺序补：通用的派生表和 CTE（等用到时按代码生成做，dsl.md 第 9 节）、自定义过滤（数据权限）、写入后的审计事件（这两项方案见 dsl.md 第 10 节，等用户定；每父项的 limit / first 已做）。
