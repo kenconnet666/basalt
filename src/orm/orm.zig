@@ -495,6 +495,10 @@ pub const SelectSpec = struct {
     filters: Filters = .{},
     /// FOR UPDATE（锁根表查到的行）
     lock: bool = false,
+    /// 动态排序的候选（sortBy）：选了哪些、倒不倒序在参数值的第 sort_param 个里（sql.sortCode 打包的整数，null 是没选），
+    /// 排在 order_by 前面
+    sorts: []const Expr = &.{},
+    sort_param: u16 = 0,
     /// 前端的参数个数：规划器加的上下文参数（Template.ctx）从这个序号往后排
     params: u16 = 0,
 };

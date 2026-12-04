@@ -28,6 +28,7 @@
 const std = @import("std");
 const orm = @import("orm.zig");
 const sql = @import("sql.zig");
+const table = @import("table.zig");
 
 // ───────── 列和表达式 ─────────
 //
@@ -944,6 +945,8 @@ const Plan = struct {
     spec: orm.SelectSpec,
     srcs: []const orm.Src,
     includes: []const IncludeInfo = &.{},
+    /// sortBy 的候选名（和 spec.sorts 一一对应）
+    sort_keys: []const []const u8 = &.{},
 
     /// 按方言和执行器的过滤开关规划好的模板
     fn template(comptime plan: Plan, comptime env: Env) sql.Template {
@@ -1093,8 +1096,45 @@ fn withKeys(root: anytype, keys: []const orm.Value) WithKeys(@TypeOf(root)) {
 
 // ───────── 查询 ─────────
 
-/// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）
-const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false };
+/// 请求不对（sortBy、table）和运行期规划失败的原因
+pub const Diag = sql.Diag;
+
+/// 查询的开关：关掉的过滤条件（without）、FOR UPDATE（forUpdate）、动态排序的候选（sortBy 的 keys 的类型，void 是没有）
+const QueryOpts = struct { filters: orm.Filters = .{}, lock: bool = false, sort: type = void };
+
+fn withOpts(comptime o: QueryOpts, comptime changes: anytype) QueryOpts {
+    var out = o;
+    inline for (@typeInfo(@TypeOf(changes)).@"struct".field_names) |f| @field(out, f) = @field(changes, f);
+    return out;
+}
+
+/// sortBy 的候选：`.all` 是结果里所有标量字段（有 select 时按列名排，没有时是实体的列），结构体是自己列的键 → 列或表达式
+fn sortCandidates(comptime E: type, comptime S: type, comptime columns: ?[]const orm.Column) struct { names: []const []const u8, exprs: []const orm.Expr } {
+    var names: []const []const u8 = &.{};
+    var exprs: []const orm.Expr = &.{};
+    if (S == @EnumLiteral()) {
+        if (columns) |cols| {
+            // 嵌套对象的列（company__name）、可空对象的标记（__n_）不算
+            for (cols) |c| if (std.mem.find(u8, c.as, "__") == null) {
+                names = names ++ &[_][]const u8{c.as};
+                exprs = exprs ++ &[_]orm.Expr{.{ .lit = c.as }};
+            };
+        } else for (@typeInfo(E).@"struct".field_names) |f| {
+            names = names ++ &[_][]const u8{f};
+            exprs = exprs ++ &[_]orm.Expr{orm.col("", "", f)};
+        }
+    } else for (@typeInfo(S).@"struct".field_names) |k| {
+        const F = @FieldType(S, k);
+        if (!isOperand(F)) @compileError("sortBy: '" ++ k ++ "' must be a column or expression, e.g. .{ ." ++ k ++ " = u.name }");
+        var tmp: orm.Lower = .{};
+        const e = F.operand(&.{}, &tmp);
+        if (tmp.srcs.len > 0) @compileError("sortBy: '" ++ k ++ "' carries a value; sort candidates must be columns or expressions without parameters");
+        names = names ++ &[_][]const u8{k};
+        exprs = exprs ++ &[_]orm.Expr{e};
+    }
+    if (names.len > sql.max_sort_choices) @compileError("sortBy takes at most 126 candidates");
+    return .{ .names = names, .exprs = exprs };
+}
 
 pub fn from(comptime E: type) Query(E, E, Empty, Empty, void, Empty, Empty, Empty, .{}) {
     return .{ .w = .{}, .o = .{}, .m = {}, .g = .{}, .h = .{}, .j = .{} };
@@ -1137,6 +1177,8 @@ pub fn Query(
         j: J,
         lim: ?u32 = null,
         off: ?u32 = null,
+        /// sortBy 选中的键（sql.sortCode 打包）
+        sort: ?i64 = null,
 
         const Self = @This();
         pub const Row = R;
@@ -1157,7 +1199,14 @@ pub fn Query(
             }
             spec.limit = optionalParam(&.{"lim"}, &lw);
             spec.offset = optionalParam(&.{"off"}, &lw);
-            break :blk .{ .spec = spec, .srcs = lw.srcs, .includes = includes };
+            var sort_keys: []const []const u8 = &.{};
+            if (opts.sort != void) {
+                const cands = sortCandidates(E, opts.sort, if (M != void) spec.columns else null);
+                spec.sorts = cands.exprs;
+                spec.sort_param = lw.param(&.{"sort"}).param;
+                sort_keys = cands.names;
+            }
+            break :blk .{ .spec = spec, .srcs = lw.srcs, .includes = includes, .sort_keys = sort_keys };
         };
         /// count() / exists()：同样的条件，不要排序、分页和 include
         const count_plan = scalarPlan("COUNT(*)", null);
@@ -1174,7 +1223,7 @@ pub fn Query(
         /// 拷一份、换掉给出的字段，变成类型 Q
         fn rebuild(self: Self, comptime Q: type, over: anytype) Q {
             var out: Q = undefined;
-            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off" }) |f| {
+            inline for (.{ "w", "o", "m", "g", "h", "j", "lim", "off", "sort" }) |f| {
                 @field(out, f) = if (@hasField(@TypeOf(over), f)) @field(over, f) else @field(self, f);
             }
             return out;
@@ -1225,13 +1274,24 @@ pub fn Query(
 
         /// 关掉实体声明的一个过滤条件：`.without(.soft_delete)` 软删除的行也查出来，`.without(.tenant)` 不按租户过滤。
         /// 根表、JOIN、子查询、toList 的第二条查询都不加
-        pub fn without(self: Self, comptime f: orm.Filter) Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters.off(f), .lock = opts.lock }) {
-            return self.rebuild(Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters.off(f), .lock = opts.lock }), .{});
+        pub fn without(self: Self, comptime f: orm.Filter) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.off(f) })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .filters = opts.filters.off(f) })), .{});
+        }
+
+        /// 按请求里的排序键排（`-amount,name` 或 `amount desc, name asc`），排在 orderBy 前面。
+        /// keys：`.all` 是结果里所有标量字段（键就是字段名），或自己列出能排的键 `.{ .name = u.name, .hot = u.posts().count() }`。
+        /// 候选在编译期规划好，运行期只挑；不认识的键是 error.InvalidRequest，原因（含能用的键）写进 diag
+        pub fn sortBy(self: Self, text: []const u8, keys: anytype, diag: *sql.Diag) table.Error!Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) })) {
+            if (@TypeOf(keys) == @EnumLiteral() and keys != .all) @compileError("sortBy keys: .all or a struct of columns, e.g. .{ .name = u.name }");
+            const Q = Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .sort = @TypeOf(keys) }));
+            var out = self.rebuild(Q, .{});
+            out.sort = try table.packSort(text, Q.plan.sort_keys, comptime table.joinNames(Q.plan.sort_keys), diag);
+            return out;
         }
 
         /// SELECT … FOR UPDATE OF 根表：锁住查到的行直到事务结束。只能在事务里执行（toList / first / find），count / exists 不锁
-        pub fn forUpdate(self: Self) Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters, .lock = true }) {
-            return self.rebuild(Query(E, R, W, O, M, G, H, J, .{ .filters = opts.filters, .lock = true }), .{});
+        pub fn forUpdate(self: Self) Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = true })) {
+            return self.rebuild(Query(E, R, W, O, M, G, H, J, withOpts(opts, .{ .lock = true })), .{});
         }
 
         /// 只渲染主查询（测试、日志用）。target 是方言（`.postgres`），或执行器（带上它的上下文和过滤开关）
@@ -2085,6 +2145,26 @@ test "链式：写入（insert / update 带算术 / delete），条件全被跳�
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     try std.testing.expectError(error.UnconditionalWrite, update(User).set(.{ .name = "x" }).where(.{if (id) |v| u.id.eq(v) else null}).render(.postgres, arena_state.allocator()));
+}
+
+test "sortBy：候选在编译期规划好，按请求里的键挑，排在静态 orderBy 前面；不认识的键报错" {
+    const u = refs.user;
+    var diag: Diag = .{};
+    const cols = "SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0";
+    // .all：实体的列
+    try expectSql(try from(User).sortBy("-age,name", .all, &diag), cols ++ " ORDER BY t0.age DESC, t0.name", &.{});
+    // 没给排序键：只有静态的；给了：动态的在前
+    const q = from(User).orderBy(.{u.id});
+    try expectSql(try q.sortBy("", .all, &diag), cols ++ " ORDER BY t0.id", &.{});
+    try expectSql(try q.sortBy("age desc", .all, &diag), cols ++ " ORDER BY t0.age DESC, t0.id", &.{});
+    // 自己列的候选：导航的列（多对一 JOIN 总在 FROM 里）、一对多的计数
+    try expectSql(try from(User).sortBy("-posts,company", .{ .company = u.company().name, .posts = u.posts().count() }, &diag), cols ++
+        " LEFT JOIN t_company t1 ON t1.id = t0.company_id ORDER BY (SELECT COUNT(*) FROM t_post t2 WHERE t2.user_id = t0.id) DESC, t1.name", &.{});
+    // select 的结果：按列名排（和前端看到的字段名一致），嵌套对象的列不算
+    const card = from(User).select(struct { id: i64, company: ?[]const u8 }, .{ .company = u.company().name }).limit(10);
+    try expectSql(try card.sortBy("company", .all, &diag), "SELECT t0.id AS id, t1.name AS company FROM t_user t0 LEFT JOIN t_company t1 ON t1.id = t0.company_id ORDER BY company LIMIT $1", &.{.{ .int = 10 }});
+    try std.testing.expectError(error.InvalidRequest, card.sortBy("name", .all, &diag));
+    try std.testing.expectFmt("cannot sort by 'name' (allowed: id, company)", "{f}", .{diag});
 }
 
 /// 执行器的上下文：当前租户 7、当前用户 42

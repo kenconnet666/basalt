@@ -82,7 +82,11 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = chain.from(schema.Post).groupBy(.{p.user_id}). // complete: having, select, orderBy, toList
 
     // 终结方法和它们的结果
-    _ = q. // complete: groupBy, having, offset, without, forUpdate, first, count, exists, toPage, find
+    _ = q. // complete: groupBy, having, offset, without, forUpdate, sortBy, first, count, exists, toPage, find
+    var diag: chain.Diag = .{};
+    const sorted = try q.sortBy("-age", .all, &diag);
+    _ = sorted. // complete: where, select, limit, toList, first, toPage
+    _ = (try q.sortBy("name", .{ .name = u.name }, &diag)). // complete: toList, toPage
     const found = try chain.from(schema.User).find(db, arena, 1);
     _ = found.?. // complete-exact: id, name, age, company_id, created_at
     const page = try q.select(UserCard, .{ .company = u.company().name, .posts = u.posts().toList(.{ .author = p.user().name }) }).toPage(db, arena, 1, 20);

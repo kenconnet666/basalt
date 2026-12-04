@@ -206,6 +206,20 @@ test {
     sinkWrite(chain.insert(Bad).values(.{ .id = @as(i64, 1) }));
 }
 
+// case: sortBy 的 keys 写成了一个字段名
+// error: sortBy keys: .all or a struct of columns, e.g. .{ .name = u.name }
+test {
+    var diag: chain.Diag = .{};
+    sink(chain.from(s.User).sortBy("name", .name, &diag) catch unreachable);
+}
+
+// case: sortBy 的候选带了值
+// error: sortBy: 'older' carries a value; sort candidates must be columns or expressions without parameters
+test {
+    var diag: chain.Diag = .{};
+    sink(chain.from(s.User).sortBy("older", .{ .older = u.age.plus(1) }, &diag) catch unreachable);
+}
+
 // case: 乐观锁的版本列是可空的
 // error: optimistic_lock: 'v' must be a non-null integer column
 test {

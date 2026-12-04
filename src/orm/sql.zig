@@ -63,6 +63,11 @@ pub const Template = struct {
         unless: ?u16 = null,
         /// 多行 insert 的 VALUES 那一组：每行写一次（逗号隔开），参数取那一行的值（renderRows）
         repeat: bool = false,
+        /// 排序的候选（sortBy）：不直接写，由 sort 部分按选中的顺序写
+        choice: bool = false,
+        /// 动态排序：写 ` ORDER BY ` 和选中的候选（值是第一个候选在 parts 里的下标）。
+        /// 选了哪些在参数值的第 `when` 个里：每个键一个字节，低字节在前，字节 = (候选序号 + 1) << 1 | 倒序（`sortCode`）
+        sort: ?u16 = null,
     };
 };
 
@@ -247,8 +252,26 @@ fn renderParts(gpa: Allocator, t: Template, vals: []const Value, rows: ?[]const 
     var first_where = true;
     var conds = false;
     for (t.parts) |part| {
+        if (part.choice) continue;
         if (part.when) |i| if (vals[i] == .null) continue;
         if (part.unless) |i| if (vals[i] != .null) continue;
+        if (part.sort) |first| {
+            try w.writeAll(" ORDER BY ");
+            var code: u64 = @bitCast(vals[part.when.?].int);
+            var k: usize = 0;
+            while (code != 0) : (code >>= 8) {
+                const b: u8 = @truncate(code);
+                if (k > 0) try w.writeAll(", ");
+                k += 1;
+                const c = t.parts[first + (b >> 1) - 1];
+                for (t.segs[c.start..c.end]) |s| switch (s) {
+                    .text => |x| try w.writeAll(x),
+                    .param => |i| try writeParam(gpa, t.dialect, w, &params, vals[i]),
+                };
+                if (b & 1 != 0) try w.writeAll(" DESC");
+            }
+            continue;
+        }
         if (part.where) {
             try w.writeAll(if (first_where) " WHERE " else " AND ");
             first_where = false;
@@ -266,6 +289,15 @@ fn renderParts(gpa: Allocator, t: Template, vals: []const Value, rows: ?[]const 
     // update / delete 的条件全被跳过：等于改全表（只剩过滤条件也是），拒绝（同 easy-query-ts）
     if (t.require_where and !conds) return error.UnconditionalWrite;
     return .{ .sql = out.written(), .params = params.items };
+}
+
+/// 动态排序选中的键打成一个整数（最多 8 个键、126 个候选）：第 k 个键在第 k 个字节
+pub const max_sort_choices = 126;
+pub const max_sort_keys = 8;
+
+pub fn sortCode(code: u64, k: u3, choice: u8, desc: bool) u64 {
+    const b: u64 = (@as(u64, choice) + 1) << 1 | @intFromBool(desc);
+    return code | b << (@as(u6, k) * 8);
 }
 
 fn writeParam(gpa: Allocator, d: Dialect, w: *std.Io.Writer, params: *std.ArrayList(Value), v: Value) !void {
@@ -949,7 +981,13 @@ const Planner = struct {
             try parts.append(gpa, p.part(start));
         }
         for (out.where.items) |w| try parts.append(gpa, w);
-        for (out.tail.items) |t| try parts.append(gpa, t);
+        // 动态排序记的是候选在 tail 里的下标，换成在整个 parts 里的
+        const base: u16 = @intCast(parts.items.len);
+        for (out.tail.items) |t| {
+            var x = t;
+            if (x.sort) |f| x.sort = f + base;
+            try parts.append(gpa, x);
+        }
         return .{
             .dialect = p.d,
             .segs = try p.segs.finish(gpa),
@@ -1011,8 +1049,31 @@ fn selectPass(p: *Planner, spec: *const orm.SelectSpec, out: *SelectOut) Error!v
         try p.text(if (i == 0) " HAVING " else " AND ");
         try p.andItem(h);
     }
+    // 动态排序：候选各写成一个 choice 部分，渲染时按选中的键写；静态的 orderBy 排在它后面
+    if (spec.sorts.len > 0) {
+        if (spec.sorts.len > max_sort_choices) return p.fail(.{"sortBy takes at most 126 candidates"});
+        try out.tail.append(gpa, p.part(tail_start));
+        const first: u16 = @intCast(out.tail.items.len);
+        for (spec.sorts) |e| {
+            const s = p.mark();
+            try p.expr(e);
+            try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .choice = true });
+        }
+        const m = p.mark();
+        try out.tail.append(gpa, .{ .start = m, .end = m, .sort = first, .when = spec.sort_param });
+        tail_start = m;
+    }
     for (spec.order_by, 0..) |o, i| {
-        try p.text(if (i == 0) " ORDER BY " else ", ");
+        if (i == 0 and spec.sorts.len > 0) {
+            try out.tail.append(gpa, p.part(tail_start));
+            var s = p.mark();
+            try p.text(" ORDER BY ");
+            try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .unless = spec.sort_param });
+            s = p.mark();
+            try p.text(", ");
+            try out.tail.append(gpa, .{ .start = s, .end = p.mark(), .when = spec.sort_param });
+            tail_start = p.mark();
+        } else try p.text(if (i == 0) " ORDER BY " else ", ");
         try p.order(o);
     }
     // LIMIT / OFFSET：可以是可选的（值为 null 不写）。MySQL 没有单独的 OFFSET，没有 LIMIT 时补一个最大值
