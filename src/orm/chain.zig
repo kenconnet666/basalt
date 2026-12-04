@@ -958,8 +958,18 @@ const WritePlan = struct {
     srcs: []const orm.Src,
 
     fn render(comptime plan: WritePlan, comptime d: sql.Dialect, args: anytype, arena: std.mem.Allocator) !sql.Statement {
+        const t = comptime sql.compileWrite(plan.spec, d);
+        if (plan.spec.batch) {
+            // 多行 insert：每行按同一组 Src 取值（Src 的路径从 `v` 起，这里的 v 是一行）
+            const rows = try arena.alloc([]const orm.Value, args.v.len);
+            for (rows, args.v) |*r, row| {
+                const vals = values(plan.srcs, .{ .v = row });
+                r.* = try arena.dupe(orm.Value, &vals);
+            }
+            return sql.renderRows(arena, t, rows);
+        }
         const vals = values(plan.srcs, args);
-        return sql.render(arena, comptime sql.compileWrite(plan.spec, d), &vals);
+        return sql.render(arena, t, &vals);
     }
 };
 
@@ -1162,6 +1172,12 @@ pub fn Query(
             return if (rows.len == 0) null else rows[0];
         }
 
+        /// 按主键取一行（之前的 where、select 照样生效），没有就是 null。
+        /// 主键一列时 key 是那一列的值；复合主键是带这几个字段的结构体 `.{ .user_id = 1, .role_id = 2 }`
+        pub fn find(self: Self, db: anytype, arena: std.mem.Allocator, key: anytype) !?R {
+            return self.where(.{ByKey(E, Norm(@TypeOf(key))){ .key = key }}).first(db, arena);
+        }
+
         /// 符合条件的行数（不管 select、orderBy、limit）
         pub fn count(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
             const rows = try runRows(count_plan, self, db, arena);
@@ -1260,10 +1276,89 @@ fn isIncluded(comptime incs: []const IncludeInfo, comptime name: []const u8) boo
 
 // ───────── 写入 ─────────
 
+/// 实体的主键（find、按主键的写入要用）
+fn keyOf(comptime E: type) []const []const u8 {
+    const pk = orm.primaryKey(E);
+    if (pk.len == 0) @compileError(@typeName(E) ++ " has no primary key; declare `pub const primary_key = .field` (or a tuple of fields)");
+    return pk;
+}
+
+/// 按主键的条件：主键一列时 key 是那一列的值，复合主键时是带这几个字段的结构体
+fn ByKey(comptime E: type, comptime K: type) type {
+    return struct {
+        key: K,
+
+        pub fn lower(comptime src: []const []const u8, comptime lw: *orm.Lower) orm.Expr {
+            const pk = keyOf(E);
+            if (pk.len > 1) {
+                if (@typeInfo(K) != .@"struct") @compileError(@typeName(E) ++ " has a composite primary key; pass a struct with its fields, e.g. .{ ." ++ pk[0] ++ " = …, ." ++ pk[1] ++ " = … }");
+                for (@typeInfo(K).@"struct".field_names) |f| if (!orm.isKey(E, f)) @compileError("key field '" ++ f ++ "' is not part of the primary key of " ++ @typeName(E));
+            }
+            var items: []const orm.Expr = &.{};
+            for (pk) |f| {
+                if (pk.len > 1 and !@hasField(K, f)) @compileError("the key of " ++ @typeName(E) ++ " needs field '" ++ f ++ "'");
+                const V = if (pk.len == 1) K else @FieldType(K, f);
+                orm.checkOperand(@FieldType(E, f), V, @typeName(E) ++ "." ++ f);
+                const path = if (pk.len == 1) deeper(src, &.{"key"}) else deeper(src, &.{ "key", f });
+                items = items ++ &[_]orm.Expr{orm.cmp(.eq, orm.col("", "", f), lw.param(path))};
+            }
+            return orm.allOf(items);
+        }
+    };
+}
+
+/// 按主键写一行：`update(E).entity(row)` 改主键以外的列（库生成的列不改），`delete(E).entity(row)` 删这一行。
+pub fn EntityWrite(comptime E: type, comptime kind: enum { update, delete }) type {
+    return struct {
+        row: E,
+        const Self = @This();
+
+        const plan: WritePlan = blk: {
+            var lw: orm.Lower = .{};
+            var set: []const orm.WriteSpec.Assign = &.{};
+            if (kind == .update) {
+                for (@typeInfo(E).@"struct".field_names) |f| {
+                    if (orm.isKey(E, f) or orm.isGenerated(E, f)) continue;
+                    set = set ++ &[_]orm.WriteSpec.Assign{.{ .field = f, .e = lw.param(&.{ "row", f }) }};
+                }
+                if (set.len == 0) @compileError("update(" ++ @typeName(E) ++ ").entity: every column is part of the primary key, nothing to update");
+            }
+            var where: []const orm.Expr = &.{};
+            for (keyOf(E)) |f| where = where ++ &[_]orm.Expr{orm.cmp(.eq, orm.col("", "", f), lw.param(&.{ "row", f }))};
+            break :blk .{ .spec = .{ .kind = if (kind == .update) .update else .delete, .table = orm.tableOf(E), .set = set, .where = where }, .srcs = lw.srcs };
+        };
+
+        pub fn render(self: Self, comptime d: sql.Dialect, arena: std.mem.Allocator) !sql.Statement {
+            return plan.render(d, self, arena);
+        }
+
+        /// 返回改到 / 删掉的行数（0 是这个主键的行已经不在了）
+        pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
+            return runExec(plan, self, db, arena);
+        }
+    };
+}
+
+/// `update(E).entities(rows)`：逐行按主键更新。每行一条语句，要么全成要么全不成时放在事务里（db.begin()）
+pub fn EntitiesUpdate(comptime E: type) type {
+    return struct {
+        rows: []const E,
+
+        /// 返回改到的总行数
+        pub fn execute(self: @This(), db: anytype, arena: std.mem.Allocator) !u64 {
+            var total: u64 = 0;
+            for (self.rows) |row| total += try (EntityWrite(E, .update){ .row = row }).execute(db, arena);
+            return total;
+        }
+    };
+}
+
 /// set / values 的一项：普通值是参数，操作数（`u.age.plus(1)`）是表达式。列名、类型写错都是编译错误。
 fn assigns(comptime E: type, comptime V: type, comptime src: []const []const u8, comptime lw: *orm.Lower) []const orm.WriteSpec.Assign {
     var out: []const orm.WriteSpec.Assign = &.{};
     for (@typeInfo(V).@"struct".field_names) |f| {
+        // 传整个实体时不写库生成的列（自增主键）
+        if (V == E and orm.isGenerated(E, f)) continue;
         _ = orm.columnName(E, f);
         const F = @FieldType(V, f);
         const s = deeper(src, &.{f});
@@ -1283,13 +1378,17 @@ pub fn insert(comptime E: type) Insert(E, struct {}, void) {
     return .{ .v = .{}, .c = {} };
 }
 
-/// C：ON CONFLICT 子句（void 是没有）
+/// V：values 给的值——一行（结构体，可以是整个实体）或多行（切片）；C：ON CONFLICT 子句（void 是没有）
 pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
     return struct {
         v: V,
         c: C,
         const Self = @This();
+        /// 一行的类型；多行时是切片的元素类型
+        const Row = RowOf(V);
+        const batch = Row != V;
 
+        /// 一行：`.{ .name = … }` 或整个实体（不写自增列）；多行：切片，写成一条 `VALUES (…), (…)`
         pub fn values(self: Self, v: anytype) Insert(E, @TypeOf(v), C) {
             return .{ .v = v, .c = self.c };
         }
@@ -1299,19 +1398,22 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
             return .{ .v = self.v, .keys = keys };
         }
 
-        /// 有 id 列时带 RETURNING id（returnId 和 render 用）；execute 用不带的
-        const plan = writePlan(@hasField(E, "id"));
-        const plain = writePlan(false);
+        /// 有 id 列时带 RETURNING id（returnId / returnIds 和 render 用）；execute 用不带的；returnEntity 返回整行
+        const plan = writePlan(if (@hasField(E, "id")) &.{"id"} else &.{});
+        const plain = writePlan(&.{});
+        const whole = writePlan(@typeInfo(E).@"struct".field_names);
 
-        fn writePlan(comptime returning: bool) WritePlan {
+        fn writePlan(comptime returning: []const []const u8) WritePlan {
             var lw: orm.Lower = .{};
-            const set = assigns(E, V, &.{"v"}, &lw);
+            const set = assigns(E, Row, &.{"v"}, &lw);
+            if (set.len == 0) @compileError("insert(" ++ @typeName(E) ++ "): values(...) sets no columns");
             return .{ .spec = .{
                 .kind = .insert,
                 .table = orm.tableOf(E),
                 .set = set,
-                .conflict = if (C == void) null else C.spec(E, V),
-                .returning = if (returning) &.{"id"} else &.{},
+                .conflict = if (C == void) null else C.spec(E, Row),
+                .returning = returning,
+                .batch = batch,
             }, .srcs = lw.srcs };
         }
 
@@ -1319,20 +1421,58 @@ pub fn Insert(comptime E: type, comptime V: type, comptime C: type) type {
             return plan.render(d, self, arena);
         }
 
-        /// 插入，返回插入的行数（upsert 的 ignore 撞上冲突时是 0）
+        /// 插入，返回插入的行数（upsert 的 ignore 撞上冲突时是 0；多行但切片是空的时不发语句，是 0）
         pub fn execute(self: Self, db: anytype, arena: std.mem.Allocator) !u64 {
+            if (batch and self.v.len == 0) return 0;
             return runExec(plain, self, db, arena);
         }
 
-        /// 插入，返回新行的 id（PG 用 RETURNING）。没有插入（upsert 的 ignore 撞上冲突）是 error.NotInserted
+        /// 插入一行，返回新行的 id（PG 用 RETURNING）。没有插入（upsert 的 ignore 撞上冲突）是 error.NotInserted
         pub fn returnId(self: Self, db: anytype, arena: std.mem.Allocator) !i64 {
-            if (!@hasField(E, "id")) @compileError("returnId: " ++ @typeName(E) ++ " has no id column");
-            if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("returnId is only supported on PostgreSQL for now (MySQL needs the driver's last insert id)");
+            if (batch) @compileError("returnId inserts one row; use returnIds for a slice of rows");
+            requireReturning(E, @TypeOf(db), "returnId");
             const rows = try runRows(plan, self, db, arena);
             if (rows.len == 0) return error.NotInserted;
             return orm.fromValue(i64, rows[0][0]);
         }
+
+        /// 插入多行，按顺序返回新行的 id（结果在 arena 里）。upsert 的 ignore 撞上冲突的行没有 id，结果会短一些
+        pub fn returnIds(self: Self, db: anytype, arena: std.mem.Allocator) ![]i64 {
+            if (!batch) @compileError("returnIds inserts a slice of rows; use returnId for one row");
+            requireReturning(E, @TypeOf(db), "returnIds");
+            if (self.v.len == 0) return &.{};
+            const rows = try runRows(plan, self, db, arena);
+            const ids = try arena.alloc(i64, rows.len);
+            for (ids, rows) |*id, row| id.* = try orm.fromValue(i64, row[0]);
+            return ids;
+        }
+
+        /// 插入一行，返回库里的整行（含自增主键和库里的默认值，PG 用 RETURNING）；字符串在 arena 里
+        pub fn returnEntity(self: Self, db: anytype, arena: std.mem.Allocator) !E {
+            if (batch) @compileError("returnEntity inserts one row");
+            if (comptime dialectOf(@TypeOf(db)) != .postgres) @compileError("returnEntity is only supported on PostgreSQL");
+            const rows = try runRows(whole, self, db, arena);
+            if (rows.len == 0) return error.NotInserted;
+            return decode(E, comptime sql.compileWrite(whole.spec, .postgres).columns, "", &.{}, rows[0]);
+        }
     };
+}
+
+/// values 给的是切片（或指向数组的指针）时是多行，一行的类型是元素
+fn RowOf(comptime V: type) type {
+    return switch (@typeInfo(V)) {
+        .pointer => |p| switch (p.size) {
+            .slice => p.child,
+            .one => if (@typeInfo(p.child) == .array) @typeInfo(p.child).array.child else V,
+            else => V,
+        },
+        else => V,
+    };
+}
+
+fn requireReturning(comptime E: type, comptime Db: type, comptime what: []const u8) void {
+    if (!@hasField(E, "id")) @compileError(what ++ ": " ++ @typeName(E) ++ " has no id column");
+    if (comptime dialectOf(Db) != .postgres) @compileError(what ++ " is only supported on PostgreSQL (MySQL needs the driver's last insert id)");
 }
 
 pub fn OnConflict(comptime E: type, comptime V: type, comptime K: type) type {
@@ -1402,6 +1542,16 @@ pub fn Update(comptime E: type, comptime V: type, comptime W: type) type {
             return .{ .v = self.v, .w = .{ self.w, conds } };
         }
 
+        /// 按主键整行更新：改主键以外的列（库生成的列不改）
+        pub fn entity(_: Self, row: E) EntityWrite(E, .update) {
+            return .{ .row = row };
+        }
+
+        /// 按主键逐行更新
+        pub fn entities(_: Self, rows: []const E) EntitiesUpdate(E) {
+            return .{ .rows = rows };
+        }
+
         const plan: WritePlan = blk: {
             var lw: orm.Lower = .{};
             const set_ = assigns(E, V, &.{"v"}, &lw);
@@ -1431,6 +1581,11 @@ pub fn Delete(comptime E: type, comptime W: type) type {
 
         pub fn where(self: Self, conds: anytype) Delete(E, struct { W, @TypeOf(conds) }) {
             return .{ .w = .{ self.w, conds } };
+        }
+
+        /// 按主键删这一行
+        pub fn entity(_: Self, row: E) EntityWrite(E, .delete) {
+            return .{ .row = row };
         }
 
         const plan: WritePlan = blk: {
@@ -1741,6 +1896,39 @@ test "链式：多对多和一对多写法一样，子查询和 toList 的第二
     try std.testing.expectEqual(2, rows[0].roles.len);
     try std.testing.expectEqualStrings("dev", rows[0].roles[1].name);
     try std.testing.expectEqual(0, rows[1].roles.len);
+}
+
+test "链式：主键——find、按主键整行更新 / 删除、传整个实体的 insert 不写自增列、多行 insert、复合主键" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const ann: User = .{ .id = 7, .name = "ann", .age = 30, .company_id = null, .created_at = 1 };
+    try expectSql(update(User).entity(ann), "UPDATE t_user AS t0 SET name = $1, age = $2, company_id = $3, created_at = $4 WHERE t0.id = $5", &.{
+        .{ .text = "ann" }, .{ .int = 30 }, .null, .{ .int = 1 }, .{ .int = 7 },
+    });
+    try expectSql(delete(User).entity(ann), "DELETE FROM t_user AS t0 WHERE t0.id = $1", &.{.{ .int = 7 }});
+    try expectSql(insert(User).values(ann), "INSERT INTO t_user (name, age, company_id, created_at) VALUES ($1, $2, $3, $4) RETURNING id", &.{
+        .{ .text = "ann" }, .{ .int = 30 }, .null, .{ .int = 1 },
+    });
+    const companies = [_]schema.Company{ .{ .id = 0, .name = "a", .city = null }, .{ .id = 0, .name = "b", .city = "x" } };
+    try expectSql(insert(schema.Company).values(&companies), "INSERT INTO t_company (name, city) VALUES ($1, $2), ($3, $4) RETURNING id", &.{
+        .{ .text = "a" }, .null, .{ .text = "b" }, .{ .text = "x" },
+    });
+    // 多行 + upsert：冲突子句在所有行后面
+    const c = refs.company;
+    try expectSql(insert(schema.Company).values(&companies).onConflict(.{c.name}).merge(.{c.city}),
+        "INSERT INTO t_company (name, city) VALUES ($1, $2), ($3, $4) ON CONFLICT (name) DO UPDATE SET city = EXCLUDED.city RETURNING id", &.{
+        .{ .text = "a" }, .null, .{ .text = "b" }, .{ .text = "x" },
+    });
+    try expectSql(delete(schema.UserRole).entity(.{ .user_id = 1, .role_id = 2 }), "DELETE FROM t_user_role AS t0 WHERE t0.user_id = $1 AND t0.role_id = $2", &.{
+        .{ .int = 1 }, .{ .int = 2 },
+    });
+
+    var db: testing.FakeDb = .{ .responses = &.{ &.{}, &.{} } };
+    try std.testing.expectEqual(null, try from(User).find(&db, arena, 7));
+    try std.testing.expectEqualStrings("SELECT t0.id, t0.name, t0.age, t0.company_id, t0.created_at FROM t_user t0 WHERE t0.id = $1 LIMIT $2", db.sqls[0]);
+    _ = try from(schema.UserRole).find(&db, arena, .{ .user_id = 1, .role_id = 2 });
+    try std.testing.expectEqualStrings("SELECT t0.user_id, t0.role_id FROM t_user_role t0 WHERE t0.user_id = $1 AND t0.role_id = $2 LIMIT $3", db.sqls[1]);
 }
 
 test "链式：写入（insert / update 带算术 / delete），条件全被跳过的 update 拒绝执行" {

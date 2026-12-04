@@ -15,6 +15,8 @@ Zig 写的后端服务器和 ORM。
 - 开发和实库测试的数据库建在 WSL 的 Docker 里：PostgreSQL 和 MySQL。
 - 先做正式核心（编译期和运行期共用的规划器 + MySQL 方言），再做驱动。
 - PG 驱动用 pg.zig（karlseguin/pg.zig，MIT），**当依赖用**（`build.zig.zon` 锁定提交），不复制进仓库。
+- **目前只做 PG**。将来要 MySQL 时走纯 Zig（myzql，MIT）；官方 C 驱动是 GPL / LGPL，不用。
+  自己定的：已有的 MySQL 方言代码和它的测试留着（现在不费事），新功能不再要求 MySQL；哪天维护它开始费事了就删掉。
 
 下面标“自己定的”是自己做的决定，理由写在旁边。
 

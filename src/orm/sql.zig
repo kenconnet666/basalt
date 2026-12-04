@@ -56,6 +56,8 @@ pub const Template = struct {
         when: ?u16 = null,
         /// 参数值里这一项不是 null 时不写
         unless: ?u16 = null,
+        /// 多行 insert 的 VALUES 那一组：每行写一次（逗号隔开），参数取那一行的值（renderRows）
+        repeat: bool = false,
     };
 };
 
@@ -193,6 +195,7 @@ pub fn planWrite(gpa: Allocator, spec: orm.WriteSpec, d: Dialect, diag: *Diag) E
     for (p.joins.items) |j| if (j.scope == 0) return p.fail(.{"to-one navigations are not allowed in update / delete; use a to-many any() or compare the foreign key"});
     var parts: List(Template.Part) = .{};
     try parts.append(gpa, out.head);
+    if (out.row) |r| try parts.append(gpa, r);
     for (out.where.items) |w| try parts.append(gpa, w);
     try parts.append(gpa, out.tail);
     var t: Template = .{
@@ -215,13 +218,24 @@ pub const Statement = struct { sql: []const u8, params: []const Value };
 /// 按模板写出 SQL：`vals` 是参数值（前端按 Src 取出来的，Expr 里的序号指它），带条件的部分按它决定写不写。
 /// 结果在 gpa 里（常量 SQL 不复制）。
 pub fn render(gpa: Allocator, t: Template, vals: []const Value) !Statement {
-    var params: std.ArrayList(Value) = try .initCapacity(gpa, t.param_count);
+    return renderParts(gpa, t, vals, null);
+}
+
+/// 多行 insert：`rows` 是每行的参数值（按同一组 Src 取的），VALUES 的那一组每行写一次。至少要有一行。
+pub fn renderRows(gpa: Allocator, t: Template, rows: []const []const Value) !Statement {
+    if (rows.len == 0) return error.NoRows;
+    return renderParts(gpa, t, rows[0], rows);
+}
+
+fn renderParts(gpa: Allocator, t: Template, vals: []const Value, rows: ?[]const []const Value) !Statement {
+    const n_rows = if (rows) |r| r.len else 1;
+    var params: std.ArrayList(Value) = try .initCapacity(gpa, t.param_count * n_rows);
     if (t.constant) |text| {
         for (t.parts) |part| for (t.segs[part.start..part.end]) |s| if (s == .param) params.appendAssumeCapacity(vals[s.param]);
         return .{ .sql = text, .params = params.items };
     }
     // 参数位按最长的 `$65535` 算；MySQL 展开的一组值超出时再增长
-    var out: std.Io.Writer.Allocating = try .initCapacity(gpa, t.text_len + 6 * t.param_count);
+    var out: std.Io.Writer.Allocating = try .initCapacity(gpa, (t.text_len + 6 * t.param_count) * n_rows);
     const w = &out.writer;
     var first_where = true;
     for (t.parts) |part| {
@@ -231,10 +245,14 @@ pub fn render(gpa: Allocator, t: Template, vals: []const Value) !Statement {
             try w.writeAll(if (first_where) " WHERE " else " AND ");
             first_where = false;
         }
-        for (t.segs[part.start..part.end]) |s| switch (s) {
-            .text => |x| try w.writeAll(x),
-            .param => |i| try writeParam(gpa, t.dialect, w, &params, vals[i]),
-        };
+        const each = if (part.repeat) rows orelse &.{vals} else &.{vals};
+        for (each, 0..) |row_vals, k| {
+            if (k > 0) try w.writeAll(", ");
+            for (t.segs[part.start..part.end]) |s| switch (s) {
+                .text => |x| try w.writeAll(x),
+                .param => |i| try writeParam(gpa, t.dialect, w, &params, row_vals[i]),
+            };
+        }
     }
     // update / delete 的条件全被跳过：等于改全表，拒绝（同 easy-query-ts）
     if (t.require_where and first_where) return error.UnconditionalWrite;
@@ -264,7 +282,7 @@ fn writeParam(gpa: Allocator, d: Dialect, w: *std.Io.Writer, params: *std.ArrayL
 /// 没有带条件的部分、也没有要展开的一组值时，整条 SQL 在编译期就定了。
 fn constantText(comptime t: Template) ?[]const u8 {
     if (t.expands) return null;
-    for (t.parts) |part| if (part.when != null or part.unless != null) return null;
+    for (t.parts) |part| if (part.when != null or part.unless != null or part.repeat) return null;
     var pieces: [2 * t.parts.len + t.segs.len][]const u8 = undefined;
     var k: usize = 0;
     var n: u32 = 0;
@@ -439,6 +457,8 @@ const SelectOut = struct {
 
 const WriteOut = struct {
     head: Template.Part = undefined,
+    /// insert 的 VALUES (…)
+    row: ?Template.Part = null,
     where: List(Template.Part) = .{},
     tail: Template.Part = undefined,
 };
@@ -988,12 +1008,17 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
         .insert => {
             try p.texts(.{ "INSERT INTO ", t.name, " (" });
             for (spec.set, 0..) |s, i| try p.texts(.{ if (i > 0) ", " else "", try column(p, t, s.field) });
-            try p.text(") VALUES (");
+            try p.text(") VALUES ");
+            out.head = p.part(start);
+            start = p.mark();
+            try p.text("(");
             for (spec.set, 0..) |s, i| {
                 if (i > 0) try p.text(", ");
                 try p.expr(s.e);
             }
             try p.text(")");
+            out.row = .{ .start = start, .end = p.mark(), .repeat = spec.batch };
+            start = p.mark();
             if (spec.conflict) |cf| try conflict(p, t, cf);
         },
         .update => {
@@ -1010,13 +1035,15 @@ fn writePass(p: *Planner, spec: *const orm.WriteSpec, out: *WriteOut) Error!void
             try p.alias(a);
         },
     }
-    out.head = p.part(start);
+    // insert 的头、VALUES 在上面已经分开记了，剩下的冲突子句归到尾部
+    if (spec.kind != .insert) out.head = p.part(start);
     for (spec.where) |w| {
         const s = p.mark();
         try p.andItem(if (w == .optional) w.optional.e.* else w);
         try out.where.append(gpa, .{ .start = s, .end = p.mark(), .where = true, .when = if (w == .optional) w.optional.when else null });
     }
-    start = p.mark();
+    // 尾部：insert 的冲突子句（从上面的 start 起）、RETURNING
+    if (spec.kind != .insert) start = p.mark();
     // MySQL 没有 RETURNING：自增主键由驱动从 OK 包里取
     if (p.d == .postgres) for (spec.returning, 0..) |f, i| try p.texts(.{ if (i == 0) " RETURNING " else ", ", try column(p, t, f) });
     out.tail = p.part(start);
@@ -1096,20 +1123,26 @@ fn noWindow(p: *Planner, items: []const Expr, where: []const u8) Error!void {
 
 // ───────── 建表 ─────────
 
-/// 建表语句：实库校验用。非可空字段 NOT NULL；整数的 id 是自增主键（insert 不写它）；
+/// 建表语句：实库测试用。非可空字段 NOT NULL；主键、自增列按实体声明（orm.primaryKey / generatedFields）；
 /// `pub const unique = .{ .{ .name }, … };` 是唯一约束（upsert 的冲突列要有它）。
-/// 正式的建表 / 迁移等主键、索引声明做了再说（docs/parity.md 第 13 节）。
+/// 正式的建表 / 迁移等索引声明做了再说（docs/parity.md 第 13 节）。
 pub fn createTable(comptime E: type, comptime d: Dialect) []const u8 {
     return comptime blk: {
         const info = @typeInfo(E).@"struct";
+        const pk = orm.primaryKey(E);
         var s: []const u8 = "CREATE TABLE " ++ E.table ++ " (";
         for (info.field_names, info.field_types, 0..) |f, T, i| {
-            const key = std.mem.eql(u8, f, "id") and @typeInfo(T) == .int;
-            s = s ++ (if (i > 0) ", " else "") ++ orm.columnName(E, f) ++ " " ++ columnType(orm.Unwrap(T), d) ++
-                (if (!key) (if (@typeInfo(T) == .optional) "" else " NOT NULL") else switch (d) {
-                    .postgres => " GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY",
-                    .mysql => " AUTO_INCREMENT PRIMARY KEY",
-                });
+            s = s ++ (if (i > 0) ", " else "") ++ orm.columnName(E, f) ++ " " ++ columnType(orm.Unwrap(T), d);
+            if (orm.isGenerated(E, f)) s = s ++ switch (d) {
+                .postgres => " GENERATED BY DEFAULT AS IDENTITY",
+                .mysql => " AUTO_INCREMENT",
+            } else if (@typeInfo(T) != .optional) s = s ++ " NOT NULL";
+            if (pk.len == 1 and std.mem.eql(u8, pk[0], f)) s = s ++ " PRIMARY KEY";
+        }
+        if (pk.len > 1) {
+            s = s ++ ", PRIMARY KEY (";
+            for (pk, 0..) |f, i| s = s ++ (if (i > 0) ", " else "") ++ orm.columnName(E, f);
+            s = s ++ ")";
         }
         if (@hasDecl(E, "unique")) for (E.unique) |cols| {
             s = s ++ ", UNIQUE (";

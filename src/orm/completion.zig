@@ -45,11 +45,16 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     const q = chain.from(schema.User).where(.{if (min_age) |a| u.age.ge(a) else null}).orderBy(.{u.id});
     _ = q. // complete: where, orderBy, select, limit, toList, render
     _ = chain.insert(schema.User). // complete: values
-    _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render, onConflict
+    _ = chain.insert(schema.User).values(.{ .name = "a" }). // complete: render, onConflict, execute, returnId, returnIds, returnEntity
     _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}). // complete: ignore, merge
-    _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}).ignore(). // complete: render
-    _ = chain.update(schema.User). // complete: set, where, render
-    _ = chain.delete(schema.User). // complete: where, render
+    _ = chain.insert(schema.User).values(.{ .name = "a" }).onConflict(.{u.id}).ignore(). // complete: render, execute
+    _ = chain.update(schema.User). // complete: set, where, render, execute, entity, entities
+    _ = chain.delete(schema.User). // complete: where, render, execute, entity
+    const user: schema.User = .{ .id = 1, .name = "a", .age = null, .company_id = null, .created_at = 0 };
+    _ = chain.update(schema.User).entity(user). // complete: execute, render
+    _ = chain.update(schema.User).entities(&.{user}). // complete: execute
+    const made = try chain.insert(schema.User).values(.{ .name = "a", .created_at = @as(i64, 0) }).returnEntity(db, arena);
+    _ = made. // complete-exact: id, name, age, company_id, created_at
 
     // 结果：select 给的类型，顺着 where / orderBy / select / toList 推下来，不写类型标注
     const rows = try q.select(UserCard, .{ .company = u.company().name, .posts = u.posts().toList(.{ .author = p.user().name }) }).toList(db, arena);
@@ -69,7 +74,9 @@ fn probes(db: *testing.FakeDb, arena: std.mem.Allocator, min_age: ?i32) !void {
     _ = chain.from(schema.Post).groupBy(.{p.user_id}). // complete: having, select, orderBy, toList
 
     // 终结方法和它们的结果
-    _ = q. // complete: groupBy, having, offset, withDeleted, first, count, exists, toPage
+    _ = q. // complete: groupBy, having, offset, withDeleted, first, count, exists, toPage, find
+    const found = try chain.from(schema.User).find(db, arena, 1);
+    _ = found.?. // complete-exact: id, name, age, company_id, created_at
     const page = try q.select(UserCard, .{ .company = u.company().name, .posts = u.posts().toList(.{ .author = p.user().name }) }).toPage(db, arena, 1, 20);
     _ = page. // complete-exact: rows, total, page, size
     _ = page.rows[0]. // complete-exact: id, company, posts

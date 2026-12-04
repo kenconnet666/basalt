@@ -485,6 +485,67 @@ test "实库：事务提交 / 没提交就回滚、失败后只能回滚、保�
     try std.testing.expectEqualStrings("outer", names[2].name);
 }
 
+test "实库：按主键读写、多行 insert、returnEntity、复合主键" {
+    const gpa = std.testing.allocator;
+    var db = try testDb(gpa);
+    defer db.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const S = schema;
+
+    // 多行 insert（传整个实体，id 由库生成），按顺序取回 id；空切片不发语句
+    var companies = [_]S.Company{ .{ .id = 0, .name = "Acme", .city = "Hangzhou" }, .{ .id = 0, .name = "Beta", .city = null } };
+    const ids = try chain.insert(S.Company).values(&companies).returnIds(&db, arena);
+    try std.testing.expectEqual(2, ids.len);
+    try std.testing.expectEqual(0, try chain.insert(S.Company).values(@as([]const S.Company, &.{})).execute(&db, arena));
+
+    // find：按主键取一行，前面的 select 照样生效
+    const acme = (try chain.from(S.Company).find(&db, arena, ids[0])).?;
+    try std.testing.expectEqualStrings("Acme", acme.name);
+    const beta_name = (try chain.from(S.Company).select(struct { name: []const u8 }, .{}).find(&db, arena, ids[1])).?;
+    try std.testing.expectEqualStrings("Beta", beta_name.name);
+
+    // returnEntity：库里的整行（含生成的 id）
+    const ann = try chain.insert(S.User).values(.{ .name = "ann", .age = @as(i32, 30), .company_id = ids[0], .created_at = @as(i64, 5) }).returnEntity(&db, arena);
+    try std.testing.expect(ann.id > 0);
+    try std.testing.expectEqualStrings("ann", ann.name);
+    try std.testing.expectEqual(ids[0], ann.company_id.?);
+
+    // 按主键整行更新：改了的列生效，主键不动
+    var changed = ann;
+    changed.age = 31;
+    changed.company_id = null;
+    try std.testing.expectEqual(1, try chain.update(S.User).entity(changed).execute(&db, arena));
+    const again = (try chain.from(S.User).find(&db, arena, ann.id)).?;
+    try std.testing.expectEqual(31, again.age.?);
+    try std.testing.expectEqual(null, again.company_id);
+
+    // 逐行更新：返回总行数
+    companies[0].id = ids[0];
+    companies[1].id = ids[1];
+    companies[0].city = "Shanghai";
+    companies[1].city = "Beijing";
+    try std.testing.expectEqual(2, try chain.update(S.Company).entities(&companies).execute(&db, arena));
+    try std.testing.expectEqualStrings("Beijing", (try chain.from(S.Company).find(&db, arena, ids[1])).?.city.?);
+
+    // 按主键删除；再删一次是 0 行
+    try std.testing.expectEqual(1, try chain.delete(S.User).entity(again).execute(&db, arena));
+    try std.testing.expectEqual(null, try chain.from(S.User).find(&db, arena, ann.id));
+    try std.testing.expectEqual(0, try chain.delete(S.User).entity(again).execute(&db, arena));
+
+    // 复合主键：多行 insert、按两列 find、按主键删除
+    const bob = try chain.insert(S.User).values(.{ .name = "bob", .age = null, .company_id = null, .created_at = @as(i64, 6) }).returnId(&db, arena);
+    const role = try chain.insert(S.Role).values(.{ .name = "dev" }).returnId(&db, arena);
+    const admin = try chain.insert(S.Role).values(.{ .name = "admin" }).returnId(&db, arena);
+    const links = [_]S.UserRole{ .{ .user_id = bob, .role_id = role }, .{ .user_id = bob, .role_id = admin } };
+    try std.testing.expectEqual(2, try chain.insert(S.UserRole).values(&links).execute(&db, arena));
+    try std.testing.expect(try chain.from(S.UserRole).find(&db, arena, .{ .user_id = bob, .role_id = admin }) != null);
+    try std.testing.expectEqual(1, try chain.delete(S.UserRole).entity(links[1]).execute(&db, arena));
+    try std.testing.expectEqual(null, try chain.from(S.UserRole).find(&db, arena, .{ .user_id = bob, .role_id = admin }));
+    try std.testing.expectEqual(1, try chain.from(S.UserRole).count(&db, arena));
+}
+
 test "CommandComplete 的行数" {
     try std.testing.expectEqual(@as(u64, 1), rowsAffected("INSERT 0 1\x00"));
     try std.testing.expectEqual(@as(u64, 12), rowsAffected("UPDATE 12\x00"));

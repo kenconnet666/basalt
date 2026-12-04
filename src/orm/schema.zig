@@ -46,6 +46,8 @@ pub const UserRole = struct {
     role_id: i64,
 
     pub const table = "t_user_role";
+    /// 复合主键
+    pub const primary_key = .{ .user_id, .role_id };
 };
 
 pub const Post = struct {

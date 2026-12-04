@@ -58,6 +58,49 @@ pub fn columnName(comptime E: type, comptime field: []const u8) []const u8 {
     return field;
 }
 
+/// 主键（字段名）：`pub const primary_key = .id;`，复合主键写元组 `.{ .user_id, .role_id }`；没写时有 id 字段就是 id。
+pub fn primaryKey(comptime E: type) []const []const u8 {
+    comptime {
+        if (!@hasDecl(E, "primary_key")) return if (@hasField(E, "id")) &.{"id"} else &.{};
+        return fieldList(E, E.primary_key, "primary_key");
+    }
+}
+
+/// 库生成的列（自增）：`pub const generated = .{.id};`；没写时只有一列的整数主键是自增的。
+/// insert 传整个实体时不写这些列，按主键更新时也不改。
+pub fn generatedFields(comptime E: type) []const []const u8 {
+    comptime {
+        if (@hasDecl(E, "generated")) return fieldList(E, E.generated, "generated");
+        const pk = primaryKey(E);
+        if (pk.len == 1 and @typeInfo(@FieldType(E, pk[0])) == .int) return pk;
+        return &.{};
+    }
+}
+
+pub fn isGenerated(comptime E: type, comptime field: []const u8) bool {
+    return contains(generatedFields(E), field);
+}
+
+pub fn isKey(comptime E: type, comptime field: []const u8) bool {
+    return contains(primaryKey(E), field);
+}
+
+fn contains(comptime list: []const []const u8, comptime s: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+    return false;
+}
+
+/// `.a` 或 `.{ .a, .b }` → 字段名列表（字段要存在）
+fn fieldList(comptime E: type, comptime v: anytype, comptime what: []const u8) []const []const u8 {
+    const names: []const []const u8 = if (@TypeOf(v) == @EnumLiteral()) &.{@tagName(v)} else blk: {
+        var out: []const []const u8 = &.{};
+        for (v) |f| out = out ++ &[_][]const u8{@tagName(f)};
+        break :blk out;
+    };
+    for (names) |n| if (!@hasField(E, n)) @compileError(@typeName(E) ++ "." ++ what ++ ": no field '" ++ n ++ "'");
+    return names;
+}
+
 pub fn relationOf(comptime E: type, comptime name: []const u8) ?Relation {
     if (!@hasDecl(E, "relations") or !@hasField(@TypeOf(E.relations), name)) return null;
     return @field(E.relations, name);
@@ -387,6 +430,8 @@ pub const WriteSpec = struct {
     conflict: ?Conflict = null,
     /// insert 返回的列（字段名）；MySQL 没有 RETURNING，自增主键由驱动从响应里取
     returning: []const []const u8 = &.{},
+    /// 多行 insert：VALUES 的那一组按行重复，set 里的参数是一行的（sql.renderRows 逐行取值）
+    batch: bool = false,
 
     pub const Assign = struct { field: []const u8, e: Expr };
     /// 冲突的列（字段名，主键或唯一约束）；update 是 null 时什么都不做，否则用这次要插入的值覆盖这几列

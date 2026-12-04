@@ -145,6 +145,32 @@ test { sinkWrite(chain.insert(s.Company).values(.{ .name = "a" }).onConflict(.{r
 // error: onConflict takes columns of schema.User, not navigations or expressions
 test { sinkWrite(chain.insert(s.User).values(.{ .name = "a" }).onConflict(.{u.company().name}).ignore()); }
 
+// case: find 的主键类型不对
+// error: schema.User.id: column type i64 is not comparable with
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(s.User).find(&db, std.heap.page_allocator, "x") catch {};
+}
+
+// case: 复合主键的 find 少了一个字段
+// error: the key of schema.UserRole needs field 'role_id'
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    _ = chain.from(s.UserRole).find(&db, std.heap.page_allocator, .{ .user_id = 1 }) catch {};
+}
+
+// case: 全是主键列的表按主键整行更新（没有可改的列）
+// error: every column is part of the primary key, nothing to update
+test { sinkWrite(chain.update(s.UserRole).entity(.{ .user_id = 1, .role_id = 2 })); }
+
+// case: 多行 insert 用了 returnId
+// error: returnId inserts one row; use returnIds for a slice of rows
+test {
+    var db: testing.FakeDb = .{ .responses = &.{} };
+    const rows = [_]s.Role{.{ .id = 0, .name = "a" }};
+    _ = chain.insert(s.Role).values(&rows).returnId(&db, std.heap.page_allocator) catch {};
+}
+
 // case: update 里用多对一导航
 // error: to-one navigations are not allowed in update / delete
 test { sinkWrite(chain.update(s.User).set(.{ .name = "x" }).where(.{u.company().city.eq("a")})); }
