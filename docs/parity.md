@@ -99,7 +99,7 @@ PG 驱动用 pg.zig（依赖），查询和写入在 PG 17 上真的执行、解
 | 原生 SQL 片段 | `` sql<T>`…${u.name}…` `` | `chain.sql(i64, "JSON_LENGTH({})", .{u.attrs})` | 📐 | 占位符个数编译期核对 |
 | in(子查询) / 标量子查询 | `u.id.in(query)` | `u.id.inQuery(chain.from(Post).select(…))` | 📐 | |
 | 三值逻辑的 NULL 安全相等 | `eq_ns` | `u.age.isNotDistinctFrom(x)` | 📐 | |
-| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))` | `q.table(request, .{ .filterable = .{ .name, .age } })` | 📐 | 列和排序在运行期才知道：编译期的部分降成 IR，运行期把请求里的字段名拼进去，用运行期规划器（`sql.planSelect`，已有）出 SQL；公开写法待定 |
+| 表格的动态筛选 / 排序 | `table(parseTableRequest(query))`、`sortBy` | `.sortBy(form.sort, .all)`、`.table(db, arena, request, .{ .filterable = .all, .sortable = .all }, &diag)` | 📐 | 方案见 [dsl.md](dsl.md) 第 7 节，等用户定。表单式的筛选用可选条件已经能做 |
 
 ## 5. 查询与结果
 
@@ -297,5 +297,5 @@ PG 驱动（pg.zig 上的执行器）和实库执行的测试已经有了。
 
 拦截器（租户、自动填列、按名字关掉）、乐观锁、`forUpdate()` 也做了（[dsl.md](dsl.md) 第 6 节）。
 
-1. 动态查询的公开写法（`q.table(request, …)`）：规划器已经能在运行期跑，剩下的是 API 的取舍（哪些列允许筛选 / 排序、请求的格式），先给方案。
+1. 动态查询（`sortBy`、`table(request)`）：方案见 [dsl.md](dsl.md) 第 7 节，等用户定。
 2. 还是 📐 的写法按用到的顺序补：每父项的 limit / first（ROW_NUMBER）、派生表和 CTE、自定义过滤（数据权限）、写入后的审计事件。
