@@ -1,4 +1,5 @@
 // 接口的编译期检查（syntax.md 第 12.1 节）：缺方法、签名对不上、where 用错、不能当运行时的接口值、指向 const 的不能调改自己的方法
+// #batch: 3
 const Shape = interface {
     fn area(self: *const Self) f32;
 };

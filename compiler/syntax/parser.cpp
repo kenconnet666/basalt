@@ -1,0 +1,1037 @@
+// 语法：记号 → 语法树。递归下降，表达式按优先级爬升（优先级表同存档 basalt-c 的 parser.c）。
+// 出错时报 P001、跳到这条语句 / 这个声明的结尾接着分析。认得但这一批还不做的写法（switch、闭包、错误联合……）
+// 跳过它们的记号，出一个 Unsupported 节点，由语义层报 S005（说明哪一批做），语法测试不受影响。
+#include "syntax/ast.h"
+
+#include "test.h"
+
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/ConvertUTF.h>
+
+namespace bs {
+
+namespace {
+
+// 字符串字面量、插值字符串的文字：解转义（词法已经查过转义是对的）；istring 时 {{ }} 变成一个
+std::string unescape(StringRef raw, bool istring) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); i++) {
+        char c = raw[i];
+        if (istring && (c == '{' || c == '}') && i + 1 < raw.size() && raw[i + 1] == c) {
+            out += c;
+            i++;
+            continue;
+        }
+        if (c != '\\' || i + 1 >= raw.size()) {
+            out += c;
+            continue;
+        }
+        char e = raw[++i];
+        switch (e) {
+        case 'n': out += '\n'; break;
+        case 'r': out += '\r'; break;
+        case 't': out += '\t'; break;
+        case '0': out += '\0'; break;
+        case 'x': {
+            unsigned v = 0;
+            for (int k = 0; k < 2 && i + 1 < raw.size(); k++) {
+                char d = raw[++i];
+                v = v * 16 + (unsigned)(d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10);
+            }
+            out += (char)v;
+            break;
+        }
+        case 'u': {
+            unsigned cp = 0;
+            i++; // {
+            while (i + 1 < raw.size() && raw[i + 1] != '}') {
+                char d = raw[++i];
+                cp = cp * 16 + (unsigned)(d <= '9' ? d - '0' : (d | 0x20) - 'a' + 10);
+            }
+            i++; // }
+            char buf[4];
+            char *p = buf;
+            llvm::ConvertCodePointToUTF8(cp, p);
+            out.append(buf, p);
+            break;
+        }
+        default: out += e; break; // \\ \' \"
+        }
+    }
+    return out;
+}
+
+u32 decode_char(StringRef raw) {
+    std::string s = unescape(raw.drop_front().drop_back(), false);
+    const llvm::UTF8 *p = (const llvm::UTF8 *)s.data();
+    llvm::UTF32 cp = 0;
+    llvm::UTF32 *out = &cp;
+    llvm::ConvertUTF8toUTF32(&p, p + s.size(), &out, out + 1, llvm::lenientConversion);
+    return cp;
+}
+
+enum : u32 {
+    EXPR_NO_INIT = 1,     // 类型的位置：后面的 { 不是 T{ … } 的初始化（fn f() Vec2 { 的函数体）
+    EXPR_NO_TRAILING = 2, // 后面的 { 不是尾随块
+};
+
+class Parser {
+public:
+    // 文档注释不进记号流：/// 记下它后面是哪个记号，声明、字段开头在那里就算挂上了（内容以后给 LSP 的悬停用）；
+    // //! 只能在文件开头（P002）
+    Parser(const SourceFile &src, const std::vector<Token> &tokens, AstArena &a, Diags &d) : src_(src), a_(a), d_(d) {
+        for (const Token &t : tokens) {
+            if (t.kind == Tok::doc_comment) docs_.push_back({t_.size(), t.begin, t.end});
+            else if (t.kind == Tok::module_doc) {
+                if (!t_.empty() || !docs_.empty())
+                    d_.error("P002", {src_.id, t.begin, t.end}, "'//!' module doc comments must come first in the file");
+            } else t_.push_back(t);
+        }
+    }
+
+    Module run() {
+        llvm::SmallVector<Node *, 32> decls;
+        while (cur() != Tok::eof) {
+            size_t before = pos_;
+            if (Node *n = top_decl()) decls.push_back(n);
+            if (pos_ == before) advance(); // 保底前进
+        }
+        for (const Doc &doc : docs_)
+            if (!doc.used)
+                d_.error("P003", {src_.id, doc.begin, doc.end},
+                         "'///' doc comment must be followed by a declaration, field or variant (use '//' for a plain comment)");
+        return {&src_, a_.copy(llvm::ArrayRef<Node *>(decls))};
+    }
+
+private:
+    // ------------------------------------------------------------ 记号
+
+    Tok cur() const { return t_[pos_].kind; }
+    Tok peek(size_t n) const { return pos_ + n < t_.size() ? t_[pos_ + n].kind : Tok::eof; }
+    const Token &tok() const { return t_[pos_]; }
+    StringRef text(size_t i) const { return StringRef(src_.text).slice(t_[i].begin, t_[i].end); }
+    StringRef cur_text() const { return text(pos_); }
+    Span span_of(size_t i) const { return {src_.id, t_[i].begin, t_[i].end}; }
+    Span cur_span() const { return span_of(pos_); }
+    // 从记号 start 到刚吃掉的那个记号
+    Span since(size_t start) const { return {src_.id, t_[start].begin, pos_ > start ? t_[pos_ - 1].end : t_[start].end}; }
+    bool newline_before() const { return t_[pos_].newline_before; }
+    bool is_ident(StringRef word) const { return cur() == Tok::identifier && cur_text() == word; }
+    bool is_ident_at(size_t n, StringRef word) const { return peek(n) == Tok::identifier && text(pos_ + n) == word; }
+
+    // 声明、字段从当前记号开始：紧挨在它前面的 /// 挂到它上
+    void attach_docs() {
+        auto it = std::lower_bound(docs_.begin(), docs_.end(), pos_, [](const Doc &d, size_t tok) { return d.tok < tok; });
+        for (; it != docs_.end() && it->tok == pos_; ++it) it->used = true;
+    }
+
+    size_t advance() {
+        size_t i = pos_;
+        if (cur() != Tok::eof) pos_++;
+        return i;
+    }
+    bool accept(Tok k) {
+        if (cur() != k) return false;
+        advance();
+        return true;
+    }
+    // 吃掉一个 k；不是的话报 P001（一条语句只报第一次）
+    bool expect(Tok k, const char *what = nullptr) {
+        if (accept(k)) return true;
+        error_expected(what ? what : (std::string("'") + tok_text(k) + "'").c_str());
+        return false;
+    }
+    void error_expected(const char *what) {
+        if (silenced_) return;
+        std::string found = cur() == Tok::eof ? "end of file" : ("'" + cur_text().str() + "'");
+        d_.error("P001", cur_span(), llvm::Twine("expected ") + what + ", found " + found);
+        silenced_ = true;
+    }
+    void error_at(Span s, const llvm::Twine &msg) {
+        if (silenced_) return;
+        d_.error("P001", s, msg);
+        silenced_ = true;
+    }
+    StringRef expect_ident(Span *span = nullptr) {
+        if (cur() == Tok::identifier) {
+            if (span) *span = cur_span();
+            StringRef name = cur_text();
+            advance();
+            if (name.starts_with("`")) name = name.drop_front().drop_back(); // `error` 这种带反引号的名字
+            return name;
+        }
+        error_expected("a name");
+        return {};
+    }
+
+    static int bracket_delta(Tok k) {
+        switch (k) {
+        case Tok::l_paren: case Tok::l_bracket: case Tok::l_brace: case Tok::dot_brace: case Tok::hole_begin: return 1;
+        case Tok::r_paren: case Tok::r_bracket: case Tok::r_brace: case Tok::hole_end: return -1;
+        default: return 0;
+        }
+    }
+    // 跳到这一层的 ; 之后（或者这一层的 } 之前）：语句出错以后接着分析下一条
+    void recover_stmt() {
+        int depth = 0;
+        while (cur() != Tok::eof) {
+            Tok k = cur();
+            if (depth == 0 && k == Tok::semicolon) {
+                advance();
+                break;
+            }
+            if (depth == 0 && k == Tok::r_brace) break;
+            depth += bracket_delta(k);
+            if (depth < 0) break;
+            advance();
+            if (depth == 0 && k == Tok::r_brace) break; // 刚跳过一个块：块后面不要 ;
+        }
+        silenced_ = false;
+    }
+    // 顶层：跳到下一个声明的开头
+    void recover_top() {
+        int depth = 0;
+        while (cur() != Tok::eof) {
+            Tok k = cur();
+            if (depth == 0 && (k == Tok::kw_const || k == Tok::kw_var || k == Tok::kw_fn || k == Tok::kw_pub || k == Tok::kw_import) &&
+                newline_before())
+                break;
+            depth += bracket_delta(k);
+            if (depth < 0) depth = 0;
+            advance();
+            if (depth == 0 && k == Tok::semicolon) break;
+        }
+        silenced_ = false;
+    }
+    // 认得但这一批不做的写法：跳过它的记号（到这一层的 ; , ) ] } 为止，不吃掉），出 Unsupported
+    Node *unsupported(size_t start, const char *what) {
+        int depth = 0;
+        while (cur() != Tok::eof) {
+            Tok k = cur();
+            if (depth == 0 && (k == Tok::semicolon || k == Tok::comma || k == Tok::r_paren || k == Tok::r_bracket || k == Tok::r_brace ||
+                               k == Tok::hole_end))
+                break;
+            depth += bracket_delta(k);
+            advance();
+            // 块形式的写法（switch (x) { … }、enum { … }）：合上的 } 就是结尾
+            if (depth == 0 && k == Tok::r_brace) break;
+        }
+        return a_.make<Unsupported>(since(start), what);
+    }
+
+    template <class T> llvm::ArrayRef<T> copy(llvm::SmallVectorImpl<T> &v) { return a_.copy(llvm::ArrayRef<T>(v)); }
+
+    // ------------------------------------------------------------ 声明
+
+    llvm::ArrayRef<Attr> attrs() {
+        llvm::SmallVector<Attr, 2> out;
+        while (cur() == Tok::annotation) {
+            Attr at;
+            at.span = cur_span();
+            at.name = cur_text().drop_front();
+            advance();
+            if (cur() == Tok::l_paren && !newline_before()) at.args = args();
+            out.push_back(at);
+        }
+        return copy(out);
+    }
+
+    Node *top_decl() {
+        size_t start = pos_;
+        attach_docs();
+        llvm::ArrayRef<Attr> at = attrs();
+        bool is_pub = accept(Tok::kw_pub);
+        Node *n = nullptr;
+        switch (cur()) {
+        case Tok::kw_import: n = import_decl(start, is_pub); break;
+        case Tok::kw_const: case Tok::kw_var: case Tok::kw_threadlocal: n = var_decl(start, is_pub, at, true); break;
+        case Tok::kw_fn: case Tok::kw_export: case Tok::kw_extern: case Tok::kw_inline: case Tok::kw_async:
+            n = fn_decl(start, is_pub, at);
+            break;
+        case Tok::kw_comptime: advance(); n = unsupported(start, "comptime blocks"); break;
+        case Tok::identifier:
+            if ((is_ident("test") || is_ident("bench") || is_ident("fuzz")) && peek(1) == Tok::string_lit) {
+                n = unsupported(start, "test / bench / fuzz blocks");
+                break;
+            }
+            [[fallthrough]];
+        default:
+            error_expected("a declaration (const, var, fn, import)");
+            recover_top();
+            return nullptr;
+        }
+        if (silenced_) recover_top();
+        return n;
+    }
+
+    Node *import_decl(size_t start, bool is_pub) {
+        advance(); // import
+        auto *d = a_.make<ImportDecl>(Span{});
+        d->is_pub = is_pub;
+        size_t path_start = pos_;
+        llvm::SmallVector<StringRef, 4> path;
+        if (cur() == Tok::dot || cur() == Tok::dot2) {
+            Node *u = unsupported(start, "relative imports");
+            accept(Tok::semicolon);
+            return u;
+        }
+        path.push_back(expect_ident());
+        while (accept(Tok::dot)) {
+            if (cur() == Tok::l_brace || cur() == Tok::star) {
+                Node *u = unsupported(start, "selective imports");
+                accept(Tok::semicolon);
+                return u;
+            }
+            path.push_back(expect_ident());
+        }
+        if (cur() == Tok::dot_brace) {
+            Node *u = unsupported(start, "selective imports");
+            accept(Tok::semicolon);
+            return u;
+        }
+        d->path = copy(path);
+        d->path_span = since(path_start);
+        expect(Tok::semicolon);
+        d->span = since(start);
+        return d;
+    }
+
+    Node *var_decl(size_t start, bool is_pub, llvm::ArrayRef<Attr> at, bool top) {
+        bool is_threadlocal = accept(Tok::kw_threadlocal);
+        bool is_const = cur() == Tok::kw_const;
+        if (!accept(Tok::kw_const) && !expect(Tok::kw_var, "'const' or 'var'")) return nullptr;
+        if (cur() == Tok::dot_brace) return unsupported(start, "destructuring");
+        Span name_span;
+        StringRef name = expect_ident(&name_span);
+        if (top && cur() == Tok::l_paren) return unsupported(start, "type constructors (generic types)");
+        auto *d = a_.make<VarDecl>(Span{}, name, name_span);
+        d->is_const = is_const;
+        d->is_pub = is_pub;
+        d->is_threadlocal = is_threadlocal;
+        d->attrs = at;
+        if (accept(Tok::colon)) d->type = type();
+        if (accept(Tok::eq)) d->value = expr();
+        expect(Tok::semicolon);
+        d->span = since(start);
+        return d;
+    }
+
+    Node *fn_decl(size_t start, bool is_pub, llvm::ArrayRef<Attr> at) {
+        bool is_export = false, is_extern = false, is_inline = false;
+        for (;;) {
+            if (accept(Tok::kw_export)) is_export = true;
+            else if (accept(Tok::kw_extern)) {
+                is_extern = true;
+                accept(Tok::string_lit); // extern "user32"
+            } else if (accept(Tok::kw_inline)) is_inline = true;
+            else if (cur() == Tok::kw_async) return unsupported(start, "async functions (coroutines)");
+            else break;
+        }
+        if (!expect(Tok::kw_fn)) return nullptr;
+        Span name_span = cur_span();
+        StringRef name;
+        if (is_ident("operator") && peek(1) != Tok::l_paren) {
+            advance();
+            return unsupported(start, "operator overloading");
+        }
+        name = expect_ident(&name_span);
+        auto *f = a_.make<FnDecl>(Span{}, name, name_span);
+        f->is_pub = is_pub;
+        f->is_export = is_export;
+        f->is_extern = is_extern;
+        f->is_inline = is_inline;
+        f->attrs = at;
+        llvm::SmallVector<Param, 4> params;
+        expect(Tok::l_paren);
+        while (cur() != Tok::r_paren && cur() != Tok::eof) {
+            Param p;
+            if (accept(Tok::kw_comptime)) p.is_comptime = true;
+            if (is_ident("noalias") && peek(1) == Tok::identifier) {
+                advance();
+                p.is_noalias = true;
+            }
+            if (cur() == Tok::dot3) {
+                f->body = unsupported(start, "variadic functions");
+                break;
+            }
+            p.name = expect_ident(&p.span);
+            expect(Tok::colon);
+            p.type = type();
+            if (cur() == Tok::eq) {
+                size_t s = pos_;
+                advance();
+                p.type = unsupported(s, "parameter default values");
+            }
+            params.push_back(p);
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_paren);
+        f->params = copy(params);
+        // 返回类型不能省（没有值写 void）：报一条，体照常解析（模糊测试找到过把体当成返回类型）
+        if (cur() == Tok::l_brace || cur() == Tok::semicolon || cur() == Tok::fat_arrow) error_expected("the return type ('void' if it returns nothing)");
+        else f->ret = type();
+        if (is_ident("where")) {
+            size_t s = pos_;
+            while (cur() != Tok::l_brace && cur() != Tok::semicolon && cur() != Tok::fat_arrow && cur() != Tok::eof) advance();
+            f->ret = a_.make<Unsupported>(since(s), "generic constraints");
+        }
+        if (accept(Tok::fat_arrow)) {
+            f->is_arrow = true;
+            f->body = expr();
+            expect(Tok::semicolon);
+        } else if (cur() == Tok::l_brace) {
+            f->body = block({});
+        } else {
+            expect(Tok::semicolon, "a function body or ';'");
+        }
+        f->span = since(start);
+        return f;
+    }
+
+    // ------------------------------------------------------------ 语句
+
+    Block *block(StringRef label) {
+        size_t start = pos_;
+        expect(Tok::l_brace);
+        llvm::SmallVector<Node *, 16> stmts;
+        while (cur() != Tok::r_brace && cur() != Tok::eof) {
+            size_t before = pos_;
+            Node *s = stmt();
+            if (s) stmts.push_back(s);
+            if (silenced_) recover_stmt();
+            if (pos_ == before) advance();
+        }
+        expect(Tok::r_brace);
+        return a_.make<Block>(since(start), copy(stmts), label);
+    }
+
+    static bool is_assign_op(Tok k) {
+        switch (k) {
+        case Tok::eq: case Tok::plus_eq: case Tok::minus_eq: case Tok::star_eq: case Tok::slash_eq: case Tok::percent_eq:
+        case Tok::plus_percent_eq: case Tok::minus_percent_eq: case Tok::star_percent_eq: case Tok::plus_pipe_eq: case Tok::minus_pipe_eq:
+        case Tok::star_pipe_eq: case Tok::shl_eq: case Tok::shr_eq: case Tok::shl_pipe_eq: case Tok::amp_eq: case Tok::pipe_eq: case Tok::caret_eq:
+            return true;
+        default: return false;
+        }
+    }
+
+    // 以块结尾的写法后面不要 ;
+    static bool ends_with_block(const Node *n) {
+        switch (n->kind) {
+        case NK::block: case NK::while_loop: case NK::for_loop: return true;
+        case NK::if_expr: {
+            auto *i = llvm::cast<If>(n);
+            return ends_with_block(i->otherwise ? i->otherwise : i->then);
+        }
+        case NK::unsupported: return true; // 跳过的写法自己处理过了结尾
+        default: return false;
+        }
+    }
+
+    Node *assign_expr() {
+        size_t start = pos_;
+        Node *lhs = expr();
+        if (is_assign_op(cur())) {
+            Tok op = cur();
+            advance();
+            Node *rhs = expr();
+            return a_.make<Assign>(since(start), op, lhs, rhs);
+        }
+        return lhs;
+    }
+
+    // 语句的体（if / while / for 的分支、defer 的体）：块，或者一条赋值 / 表达式
+    Node *branch() { return cur() == Tok::l_brace ? block({}) : assign_expr(); }
+
+    Node *stmt() {
+        size_t start = pos_;
+        switch (cur()) {
+        case Tok::kw_const: case Tok::kw_var: return var_decl(start, false, {}, false);
+        case Tok::kw_defer: {
+            advance();
+            Node *body = branch();
+            if (!ends_with_block(body)) expect(Tok::semicolon);
+            return a_.make<Defer>(since(start), body);
+        }
+        case Tok::kw_errdefer: {
+            advance();
+            Node *u = unsupported(start, "errdefer");
+            accept(Tok::semicolon);
+            return u;
+        }
+        case Tok::semicolon: advance(); return nullptr;
+        case Tok::identifier:
+            if (is_ident("scope") && (peek(1) == Tok::identifier || peek(1) == Tok::l_paren)) {
+                Node *u = unsupported(start, "scope variables");
+                accept(Tok::semicolon);
+                return u;
+            }
+            break;
+        default: break;
+        }
+        Node *e = assign_expr();
+        if (!ends_with_block(e)) expect(Tok::semicolon);
+        return e;
+    }
+
+    // ------------------------------------------------------------ 表达式
+
+    static int binary_prec(Tok k) {
+        switch (k) {
+        case Tok::kw_or: return 1;
+        case Tok::kw_and: return 2;
+        case Tok::eq_eq: case Tok::bang_eq: case Tok::lt: case Tok::gt: case Tok::lt_eq: case Tok::gt_eq: return 3;
+        case Tok::amp: case Tok::caret: case Tok::pipe: case Tok::kw_orelse: case Tok::kw_catch: return 4;
+        case Tok::shl: case Tok::shr: case Tok::shl_pipe: return 5;
+        case Tok::plus: case Tok::minus: case Tok::plus_percent: case Tok::minus_percent: case Tok::plus_pipe: case Tok::minus_pipe: return 6;
+        case Tok::star: case Tok::slash: case Tok::percent: case Tok::star_percent: case Tok::star_pipe: return 7;
+        default: return 0;
+        }
+    }
+
+    Node *expr(u32 flags = 0) { return binary(1, flags); }
+
+    Node *binary(int min_prec, u32 flags) {
+        size_t start = pos_;
+        Node *lhs = as_expr(flags);
+        for (;;) {
+            Tok k = cur();
+            int prec = binary_prec(k);
+            if (prec == 0 || prec < min_prec) return lhs;
+            if (k == Tok::kw_catch || k == Tok::kw_orelse) {
+                advance();
+                return unsupported(start, k == Tok::kw_catch ? "catch" : "orelse");
+            }
+            Span op_span = cur_span();
+            advance();
+            Node *rhs = binary(prec + 1, flags);
+            lhs = a_.make<Binary>(since(start), k, op_span, lhs, rhs);
+            if (prec == 3 && binary_prec(cur()) == 3) error_at(cur_span(), "comparison operators cannot be chained; use 'and'");
+        }
+    }
+
+    Node *as_expr(u32 flags) {
+        size_t start = pos_;
+        Node *e = prefix(flags);
+        while (cur() == Tok::kw_as) {
+            advance();
+            Node *t = type();
+            e = a_.make<AsExpr>(since(start), e, t);
+        }
+        return e;
+    }
+
+    Node *prefix(u32 flags) {
+        size_t start = pos_;
+        switch (cur()) {
+        case Tok::minus: case Tok::minus_percent: case Tok::bang: case Tok::tilde: case Tok::amp: {
+            Tok op = cur();
+            advance();
+            Node *e = prefix(flags);
+            return a_.make<Unary>(since(start), op, e);
+        }
+        case Tok::kw_try: advance(); return unsupported(start, "try");
+        case Tok::kw_await: case Tok::kw_yield: advance(); return unsupported(start, "await / yield (coroutines)");
+        case Tok::kw_comptime: advance(); return unsupported(start, "comptime");
+        case Tok::star: case Tok::l_bracket: case Tok::question: return type_prefix();
+        default: return postfix(primary(flags), flags);
+        }
+    }
+
+    // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径（std.mem.Allocator）
+    Node *type() {
+        switch (cur()) {
+        case Tok::star: case Tok::l_bracket: case Tok::question: case Tok::bang: case Tok::kw_fn: return type_prefix();
+        default: {
+            size_t start = pos_;
+            Node *t = postfix(primary(EXPR_NO_INIT), EXPR_NO_INIT);
+            if (cur() == Tok::bang && !newline_before()) {
+                advance();
+                type();
+                return a_.make<Unsupported>(since(start), "error unions");
+            }
+            return t;
+        }
+        }
+    }
+
+    Node *type_prefix() {
+        size_t start = pos_;
+        switch (cur()) {
+        case Tok::star: {
+            advance();
+            bool is_const = accept(Tok::kw_const);
+            Node *elem = type();
+            return a_.make<PtrTypeExpr>(since(start), elem, is_const, false);
+        }
+        case Tok::question: {
+            advance();
+            Node *elem = type();
+            return a_.make<OptionalTypeExpr>(since(start), elem);
+        }
+        case Tok::bang: advance(); type(); return a_.make<Unsupported>(since(start), "error unions");
+        case Tok::kw_fn: return unsupported(start, "function types");
+        case Tok::l_bracket: {
+            advance();
+            if (accept(Tok::star)) { // [*]T
+                if (cur() == Tok::colon) return unsupported(start, "sentinel-terminated pointers");
+                expect(Tok::r_bracket);
+                bool is_const = accept(Tok::kw_const);
+                Node *elem = type();
+                return a_.make<PtrTypeExpr>(since(start), elem, is_const, true);
+            }
+            if (accept(Tok::r_bracket)) { // []T
+                bool is_const = accept(Tok::kw_const);
+                Node *elem = type();
+                return a_.make<SliceTypeExpr>(since(start), elem, is_const);
+            }
+            if (cur() == Tok::colon) return unsupported(start, "sentinel-terminated slices");
+            Node *len = expr();
+            expect(Tok::r_bracket);
+            Node *elem = type();
+            return a_.make<ArrayTypeExpr>(since(start), len, elem);
+        }
+        default: return primary(EXPR_NO_INIT);
+        }
+    }
+
+    llvm::ArrayRef<Node *> args() {
+        llvm::SmallVector<Node *, 4> out;
+        expect(Tok::l_paren);
+        while (cur() != Tok::r_paren && cur() != Tok::eof) {
+            out.push_back(expr());
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_paren);
+        return copy(out);
+    }
+
+    // { .a = 1, .b = 2 } 或者 { 1, 2, 3 }；{ 已经吃掉
+    llvm::ArrayRef<InitItem> init_items() {
+        llvm::SmallVector<InitItem, 8> out;
+        while (cur() != Tok::r_brace && cur() != Tok::eof) {
+            InitItem it{};
+            if (cur() == Tok::dot && peek(1) == Tok::identifier && peek(2) == Tok::eq) {
+                advance();
+                it.name = expect_ident(&it.name_span);
+                advance(); // =
+            } else if (cur() == Tok::dot2) {
+                size_t s = pos_;
+                it.value = unsupported(s, "struct update (..x)");
+                out.push_back(it);
+                if (!accept(Tok::comma)) break;
+                continue;
+            }
+            it.value = expr();
+            out.push_back(it);
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_brace);
+        return copy(out);
+    }
+
+    bool init_brace_ahead() const {
+        return cur() == Tok::l_brace && ((peek(1) == Tok::dot && peek(2) == Tok::identifier && peek(3) == Tok::eq) || peek(1) == Tok::r_brace);
+    }
+
+    Node *postfix(Node *e, u32 flags) {
+        for (;;) {
+            size_t start = pos_;
+            Span from = e->span;
+            switch (cur()) {
+            case Tok::dot: {
+                advance();
+                Span ns = cur_span();
+                StringRef name;
+                if (cur() == Tok::int_lit) {
+                    name = cur_text();
+                    advance();
+                } else if (cur() == Tok::float_lit) { // t.0.1：词法把 0.1 认成了浮点数
+                    error_at(cur_span(), "write '(t.0).1' for an element of an element");
+                    advance();
+                    continue;
+                } else {
+                    name = expect_ident(&ns);
+                }
+                e = a_.make<Field>(from.to(ns), e, name, ns);
+                continue;
+            }
+            case Tok::dot_star: advance(); e = a_.make<Deref>(from.to(span_of(start)), e); continue;
+            case Tok::dot_question: case Tok::question_dot: advance(); e = unsupported(start, "optionals"); continue;
+            case Tok::l_bracket: {
+                if (newline_before()) return e; // 下一行开头的 [ 不是下标
+                advance();
+                Node *idx = expr();
+                if (cur() == Tok::dot2 || cur() == Tok::dot2_eq) {
+                    if (cur() == Tok::dot2_eq) error_at(cur_span(), "slices take lo..hi (hi excluded); '..=' is for loops");
+                    advance();
+                    Node *hi = cur() != Tok::r_bracket ? expr() : nullptr;
+                    expect(Tok::r_bracket);
+                    e = a_.make<SliceExpr>(from.to(span_of(pos_ - 1)), e, idx, hi);
+                } else {
+                    expect(Tok::r_bracket);
+                    e = a_.make<Index>(from.to(span_of(pos_ - 1)), e, idx);
+                }
+                continue;
+            }
+            case Tok::l_paren: {
+                if (newline_before()) return e;
+                llvm::ArrayRef<Node *> a = args();
+                Node *trailing = nullptr;
+                // 尾随块：调用的 ) 后面同一行的 { … } 或 |参数| 体（这一批不做）
+                if (!(flags & (EXPR_NO_TRAILING | EXPR_NO_INIT)) && !newline_before() && !init_brace_ahead() &&
+                    (cur() == Tok::l_brace || cur() == Tok::pipe)) {
+                    size_t s = pos_;
+                    if (cur() == Tok::pipe) {
+                        advance();
+                        while (cur() != Tok::pipe && cur() != Tok::eof) advance();
+                        advance();
+                    }
+                    if (cur() == Tok::l_brace) block({});
+                    trailing = a_.make<Unsupported>(since(s), "trailing blocks");
+                }
+                e = a_.make<Call>(from.to(span_of(pos_ - 1)), e, a, trailing);
+                continue;
+            }
+            case Tok::l_brace:
+                // T{ … }：只接在名字和成员路径后面、同一行；调用后面只接 { .名字 = … }
+                if ((flags & EXPR_NO_INIT) || newline_before()) return e;
+                if (e->kind != NK::ident && e->kind != NK::field && !(e->kind == NK::call && init_brace_ahead())) return e;
+                if (e->kind != NK::call && !init_brace_ahead() && !(peek(1) != Tok::r_brace && looks_like_positional_init())) return e;
+                advance();
+                {
+                    llvm::ArrayRef<InitItem> items = init_items();
+                    e = a_.make<TypedInit>(from.to(span_of(pos_ - 1)), e, items);
+                }
+                continue;
+            default: return e;
+            }
+        }
+    }
+
+    // T{ 1, 2 }：花括号里第一个东西后面跟着逗号或 }（按位置的初始化）。块 { f(); } 第一个后面是 ; 或者别的
+    bool looks_like_positional_init() const {
+        int depth = 0;
+        for (size_t i = pos_ + 1; i < t_.size(); i++) {
+            Tok k = t_[i].kind;
+            if (depth == 0 && (k == Tok::comma || k == Tok::r_brace)) return true;
+            if (depth == 0 && (k == Tok::semicolon || is_assign_op(k))) return false;
+            depth += bracket_delta(k);
+            if (depth < 0) return false;
+        }
+        return false;
+    }
+
+    Node *if_expr() {
+        size_t start = pos_;
+        advance(); // if
+        expect(Tok::l_paren);
+        Node *cond = expr();
+        expect(Tok::r_paren);
+        if (cur() == Tok::pipe) return unsupported(start, "if with a capture (optionals)");
+        Node *then = branch();
+        Node *otherwise = nullptr;
+        if (accept(Tok::kw_else)) {
+            if (cur() == Tok::pipe) return unsupported(start, "else with a capture (errors)");
+            otherwise = cur() == Tok::kw_if ? if_expr() : branch();
+        }
+        return a_.make<If>(since(start), cond, then, otherwise);
+    }
+
+    Node *while_loop(size_t start, StringRef label) {
+        advance(); // while
+        expect(Tok::l_paren);
+        Node *cond = expr();
+        expect(Tok::r_paren);
+        if (cur() == Tok::pipe) return unsupported(start, "while with a capture (optionals)");
+        Node *cont = nullptr;
+        if (accept(Tok::colon)) {
+            expect(Tok::l_paren);
+            cont = assign_expr();
+            expect(Tok::r_paren);
+        }
+        Node *body = branch();
+        if (cur() == Tok::kw_else) return unsupported(start, "while ... else");
+        return a_.make<While>(since(start), cond, cont, body, label);
+    }
+
+    Node *for_loop(size_t start, StringRef label) {
+        advance(); // for
+        expect(Tok::l_paren);
+        llvm::SmallVector<Node *, 2> operands;
+        while (cur() != Tok::r_paren && cur() != Tok::eof) {
+            size_t s = pos_;
+            if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) {
+                operands.push_back(unsupported(s, "query expressions"));
+                break;
+            }
+            Node *e = expr();
+            if (cur() == Tok::dot2 || cur() == Tok::dot2_eq) {
+                bool inclusive = cur() == Tok::dot2_eq;
+                advance();
+                Node *hi = (cur() != Tok::r_paren && cur() != Tok::comma) ? expr() : nullptr;
+                e = a_.make<Range>(since(s), e, hi, inclusive);
+            }
+            operands.push_back(e);
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_paren);
+        llvm::SmallVector<Capture, 2> caps;
+        if (accept(Tok::pipe)) {
+            while (cur() != Tok::pipe && cur() != Tok::eof) {
+                Capture c;
+                if (accept(Tok::star)) c.by_ref = true;
+                if (cur() == Tok::dot_brace) return unsupported(start, "destructuring captures");
+                c.name = expect_ident(&c.span);
+                caps.push_back(c);
+                if (!accept(Tok::comma)) break;
+            }
+            expect(Tok::pipe);
+        }
+        Node *body = branch();
+        if (cur() == Tok::kw_else) return unsupported(start, "for ... else");
+        return a_.make<For>(since(start), copy(operands), copy(caps), body, label);
+    }
+
+    Node *istring() {
+        size_t start = pos_;
+        advance(); // $"
+        llvm::SmallVector<IStringPart, 8> parts;
+        while (cur() != Tok::istring_end && cur() != Tok::eof) {
+            if (cur() == Tok::istring_text) {
+                IStringPart p;
+                p.span = cur_span();
+                p.text = a_.copy(StringRef(unescape(cur_text(), true)));
+                parts.push_back(p);
+                advance();
+            } else if (accept(Tok::hole_begin)) {
+                IStringPart p;
+                size_t s = pos_;
+                p.expr = expr();
+                if (cur() == Tok::format_spec) {
+                    p.spec = cur_text();
+                    advance();
+                }
+                p.span = since(s);
+                expect(Tok::hole_end);
+                parts.push_back(p);
+            } else {
+                error_expected("text or '{' in the interpolated string");
+                break;
+            }
+        }
+        accept(Tok::istring_end);
+        return a_.make<IString>(since(start), copy(parts));
+    }
+
+    Node *primary(u32 flags) {
+        size_t start = pos_;
+        Span s = cur_span();
+        switch (cur()) {
+        case Tok::identifier: {
+            // 标签：名字: { … } / while / for
+            if (peek(1) == Tok::colon && (peek(2) == Tok::l_brace || peek(2) == Tok::kw_while || peek(2) == Tok::kw_for)) {
+                StringRef label = cur_text();
+                advance();
+                advance();
+                if (cur() == Tok::kw_while) return while_loop(start, label);
+                if (cur() == Tok::kw_for) return for_loop(start, label);
+                return block(label);
+            }
+            if (is_ident("packed") && peek(1) == Tok::kw_struct) return unsupported(start, "packed struct");
+            if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) return unsupported(start, "query expressions");
+            StringRef name = cur_text();
+            advance();
+            if (name.starts_with("`")) name = name.drop_front().drop_back();
+            return a_.make<Ident>(s, name);
+        }
+        case Tok::int_lit: advance(); return a_.make<IntLit>(s, text(start));
+        case Tok::float_lit: advance(); return a_.make<FloatLit>(s, text(start));
+        case Tok::char_lit: advance(); return a_.make<CharLit>(s, decode_char(text(start)));
+        case Tok::string_lit: advance(); return a_.make<StringLit>(s, a_.copy(StringRef(unescape(text(start).drop_front().drop_back(), false))));
+        case Tok::ml_string_line: {
+            std::string value;
+            bool first = true;
+            while (cur() == Tok::ml_string_line) {
+                if (!first) value += '\n';
+                value += cur_text().drop_front(2).str();
+                first = false;
+                advance();
+            }
+            return a_.make<StringLit>(since(start), a_.copy(StringRef(value)));
+        }
+        case Tok::istring_begin: return istring();
+        case Tok::kw_true: case Tok::kw_false: advance(); return a_.make<BoolLit>(s, text(start) == "true");
+        case Tok::kw_null: advance(); return a_.make<NullLit>(s);
+        case Tok::kw_undefined: advance(); return a_.make<UndefinedLit>(s);
+        case Tok::kw_unreachable: advance(); return a_.make<UnreachableLit>(s);
+        case Tok::kw_self_type: advance(); return a_.make<SelfType>(s);
+        case Tok::l_paren: {
+            advance();
+            Node *e = expr();
+            expect(Tok::r_paren);
+            return e;
+        }
+        case Tok::dot_brace: {
+            advance();
+            llvm::ArrayRef<InitItem> items = init_items();
+            return a_.make<AnonInit>(since(start), items);
+        }
+        case Tok::dot: {
+            advance();
+            Span ns;
+            StringRef name = expect_ident(&ns);
+            return a_.make<EnumLit>(since(start), name);
+        }
+        case Tok::builtin: {
+            StringRef name = cur_text().drop_front();
+            advance();
+            llvm::ArrayRef<Node *> a = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
+            return a_.make<BuiltinCall>(since(start), name, a);
+        }
+        case Tok::kw_struct: return struct_type();
+        case Tok::kw_enum: return unsupported(start, "enums");
+        case Tok::kw_union: return unsupported(start, "unions");
+        case Tok::kw_interface: return unsupported(start, "interfaces");
+        case Tok::kw_opaque: return unsupported(start, "opaque types");
+        case Tok::kw_error: return unsupported(start, "errors");
+        case Tok::kw_distinct: return unsupported(start, "distinct types");
+        case Tok::kw_switch: return unsupported(start, "switch");
+        case Tok::kw_inline: return unsupported(start, "inline for / while");
+        case Tok::kw_fn: return unsupported(start, "function types");
+        case Tok::pipe: case Tok::pipe2: return unsupported(start, "lambdas");
+        case Tok::infer: return unsupported(start, "generics ($T)");
+        case Tok::kw_if: return if_expr();
+        case Tok::kw_while: return while_loop(start, {});
+        case Tok::kw_for: return for_loop(start, {});
+        case Tok::l_brace: return block({});
+        case Tok::kw_return: {
+            advance();
+            Node *v = can_start_expr() ? expr(flags) : nullptr;
+            return a_.make<Return>(since(start), v);
+        }
+        case Tok::kw_break: {
+            advance();
+            StringRef label;
+            if (accept(Tok::colon)) label = expect_ident();
+            Node *v = can_start_expr() ? expr(flags) : nullptr;
+            return a_.make<Break>(since(start), label, v);
+        }
+        case Tok::kw_continue: {
+            advance();
+            StringRef label;
+            if (accept(Tok::colon)) label = expect_ident();
+            return a_.make<Continue>(since(start), label);
+        }
+        default: break;
+        }
+        error_expected("an expression");
+        return a_.make<ErrorNode>(s);
+    }
+
+    bool can_start_expr() const {
+        switch (cur()) {
+        case Tok::semicolon: case Tok::r_paren: case Tok::r_brace: case Tok::r_bracket: case Tok::comma: case Tok::eof:
+        case Tok::kw_else: case Tok::hole_end:
+            return false;
+        default: return true;
+        }
+    }
+
+    Node *struct_type() {
+        size_t start = pos_;
+        advance(); // struct
+        if (cur() == Tok::l_paren) return unsupported(start, "struct with a backing integer");
+        expect(Tok::l_brace);
+        llvm::SmallVector<FieldDecl, 8> fields;
+        llvm::SmallVector<Node *, 8> decls;
+        while (cur() != Tok::r_brace && cur() != Tok::eof) {
+            size_t s = pos_;
+            attach_docs();
+            llvm::ArrayRef<Attr> at = attrs();
+            bool is_pub = accept(Tok::kw_pub);
+            if (cur() == Tok::kw_fn || cur() == Tok::kw_inline || cur() == Tok::kw_export || cur() == Tok::kw_extern) {
+                if (Node *f = fn_decl(s, is_pub, at)) decls.push_back(f);
+            } else if (cur() == Tok::kw_const || cur() == Tok::kw_var) {
+                if (Node *d = var_decl(s, is_pub, at, true)) decls.push_back(d);
+            } else if (cur() == Tok::identifier && peek(1) == Tok::colon) {
+                FieldDecl f{};
+                f.name = expect_ident(&f.span);
+                advance(); // :
+                f.type = type();
+                llvm::SmallVector<Attr, 2> fat(at.begin(), at.end());
+                if (cur() == Tok::annotation) for (const Attr &x : attrs()) fat.push_back(x); // 字段的属性写在类型后面
+                f.attrs = copy(fat);
+                if (accept(Tok::eq)) f.value = expr();
+                fields.push_back(f);
+                if (!accept(Tok::comma) && cur() != Tok::r_brace) expect(Tok::comma);
+            } else {
+                error_expected("a field, method or constant");
+            }
+            if (silenced_) recover_stmt();
+        }
+        expect(Tok::r_brace);
+        return a_.make<StructTypeExpr>(since(start), copy(fields), copy(decls));
+    }
+
+    const SourceFile &src_;
+    std::vector<Token> t_;
+    AstArena &a_;
+    Diags &d_;
+    size_t pos_ = 0;
+    bool silenced_ = false; // 这条语句已经报过语法错，别再接着报
+    struct Doc {
+        size_t tok; // 后面那个记号在 t_ 里的下标
+        u32 begin, end;
+        bool used = false;
+    };
+    std::vector<Doc> docs_; // 按 tok 排好（记号流的顺序）
+};
+
+} // namespace
+
+Module parse(const SourceFile &src, const std::vector<Token> &tokens, AstArena &arena, Diags &diags) {
+    return Parser(src, tokens, arena, diags).run();
+}
+
+// ---------------------------------------------------------------- 测试
+
+static unsigned parse_errors(StringRef text) {
+    Sources s;
+    const SourceFile &f = s.add("t.bsl", text.str());
+    Diags d(s);
+    AstArena a;
+    parse(f, lex(f, d), a, d);
+    return d.errors();
+}
+
+TEST("语法：第一批的写法都能分析") {
+    CHECK(parse_errors("import std.io;\n"
+                       "const Vec2 = struct { x: i32, y: i32 = 0, pub fn len2(self: Vec2) i32 => self.x * self.x + self.y * self.y; };\n"
+                       "var counter: u32 = 0;\n"
+                       "fn f(xs: []const i32, n: *u32) u64 {\n"
+                       "    var total: u64 = 0;\n"
+                       "    for (xs, 0..) |x, i| { total += x; }\n"
+                       "    while (n.* < 10) : (n.* += 1) total +%= 1;\n"
+                       "    if (total > 3) return total else total = 1;\n"
+                       "    defer counter += 1;\n"
+                       "    const v = Vec2{ .x = 1 };\n"
+                       "    const a: [3]u8 = .{ 1, 2, 3 };\n"
+                       "    io.println($\"{v.x} {a[0..2].len}\");\n"
+                       "    outer: for (0..3) |k| { if (k == 1) continue :outer; }\n"
+                       "    return total;\n"
+                       "}\n") == 0);
+}
+
+TEST("语法：缺返回类型、比较连写报错，出错后接着分析") {
+    CHECK(parse_errors("fn f() { }") == 1);
+    CHECK(parse_errors("fn f() bool { return 1 < 2 < 3; }") == 1);
+    CHECK(parse_errors("fn f() void { const = 1; }\nfn g() void { var = 2; }") == 2);
+}
+
+TEST("语法：这一批不做的写法不报语法错") {
+    CHECK(parse_errors("fn f() !void { try g(); switch (x) { .a => 1, else => 2 } const y = x orelse 0; }") == 0);
+}
+
+} // namespace bs

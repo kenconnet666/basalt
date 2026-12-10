@@ -3,6 +3,7 @@
 // #output: update acct set bal = bal - ? where id = ? <- 5, 7
 // #output: select ? <- 1
 // #output: plain text <-
+// #batch: 4
 import std.io;
 
 const Param = struct { name: []const u8, offset: u32 };

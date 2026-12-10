@@ -7,6 +7,7 @@
 // #output: open c
 // #output: close c (pool 9)
 // #output: failed: empty
+// #batch: 2
 import std.io;
 
 const File = struct {

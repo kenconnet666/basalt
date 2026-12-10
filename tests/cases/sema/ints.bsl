@@ -1,0 +1,41 @@
+// 整数的规则（syntax.md 第 2.2 节）：字面量落地和装不下、混符号、移位、常量里的除以 0 和溢出、取负、as
+import std.io;
+
+fn ints(a: i32, b: u32, n: u8) void {
+    const big: u8 = 256; // #error(S007): the constant 256 doesn't fit in u8
+    const neg: u32 = -1; // #error(S007): doesn't fit in u32
+    const odd: u7 = 127;
+    const wide: u128 = 1 << 100;
+    _ = big;
+    _ = neg;
+    _ = odd;
+    _ = wide;
+    _ = a < b; // #error(S008): signed and unsigned integers don't mix
+    _ = a + b; // #error(S008): don't mix
+    _ = a < (b as i32);
+    _ = b << n;
+    _ = b << a; // #error(S002): the shift amount must be an unsigned integer
+    _ = b << 32; // #error(S007): shifting u32 by 32 bits
+    _ = a / 0; // #error(S007): division by zero
+    _ = -b; // #error(S002): can't negate an unsigned integer
+    _ = 0 -% b;
+    var x = 1; // #error(S006): this literal has no type to land on
+    _ = 1 << n; // #error(S006): the shifted literal needs a type
+    const c: i8 = 100 + 100; // #error(S007): doesn't fit in i8
+    const d: i32 = 2147483647 * 2; // #error(S007): doesn't fit in i32
+    _ = x;
+    _ = c;
+    _ = d;
+    const m: u8 = ~0;
+    const k: u32 = 1 << n;
+    const w: u8 = 250 +% 10;
+    _ = .{ m, k, w }; // #error(S006): needs a type
+    _ = 3.5 as i32;
+    _ = 300 as u8; // #error(S007): the constant 300 doesn't fit in u8
+    _ = 1e40 as i32; // #error(S007): doesn't fit in i32
+    _ = a as f64;
+}
+
+pub fn main() void {
+    ints(1, 2, 3);
+}

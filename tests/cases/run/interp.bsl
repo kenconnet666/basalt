@@ -10,6 +10,7 @@
 // #output: buffer: n=7 ok=true
 // #output: holes: 5 a 7 b a err bad
 // #output: plain
+// #batch: 4
 import std.io;
 import std.fmt;
 

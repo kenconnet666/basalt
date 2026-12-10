@@ -7,6 +7,7 @@
 // #output: index: 20 99
 // #output: compound: 6 12 18 | 2 3 4
 // #output: dsl: age >= 18
+// #batch: 3
 import std.io;
 
 const Vec3 = struct {

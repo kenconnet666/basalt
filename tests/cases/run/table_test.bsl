@@ -14,6 +14,7 @@
 // #output: ok   指针[1]
 // #output: ok   普通的测试照旧
 // #output: 7 passed, 2 failed
+// #batch: 2
 const Case = struct { input: i32, want: i32 };
 
 const squares = [_]Case{

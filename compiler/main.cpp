@@ -1,0 +1,74 @@
+// basalt 命令行（第一批）：
+//   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
+//   basalt build <文件.bsl> [--release] [-o 产物]   编出可执行文件
+//   basalt dump tokens|llvm <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR
+//   basalt test-cases [路径里的一段 …]              跑 tests/cases 的用例语料
+//   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
+#include "build/driver.h"
+#include "test.h"
+
+#include <llvm/Support/InitLLVM.h>
+#include <llvm/Support/Program.h>
+
+using namespace bs;
+
+static int usage() {
+    llvm::errs() << "usage:\n"
+                    "  basalt run <file.bsl> [--release] [-- args...]\n"
+                    "  basalt build <file.bsl> [--release] [-o output]\n"
+                    "  basalt dump tokens|llvm <file.bsl> [--release]\n"
+                    "  basalt test-cases [path-part...]\n"
+                    "  basalt test-self [name-part]\n";
+    return 2;
+}
+
+int main(int argc, char **argv) {
+    llvm::InitLLVM init(argc, argv);
+    init_llvm();
+    if (argc < 2) return usage();
+    StringRef cmd = argv[1];
+    std::vector<std::string> args(argv + 2, argv + argc);
+
+    if (cmd == "test-self") return test::run_all(args.empty() ? "" : args[0]) ? 1 : 0;
+
+    Toolchain tc = find_toolchain(argv[0]);
+    if (!tc.ok()) {
+        llvm::errs() << "error: " << tc.error << "\n";
+        return 1;
+    }
+    if (cmd == "test-cases") {
+        std::string root = "tests/cases";
+        return run_cases(tc, root, args) ? 1 : 0;
+    }
+
+    BuildOptions o;
+    std::vector<std::string> rest; // run 的 -- 后面的参数
+    std::string what;
+    for (size_t i = 0; i < args.size(); i++) {
+        const std::string &a = args[i];
+        if (a == "--") {
+            rest.assign(args.begin() + (long)i + 1, args.end());
+            break;
+        }
+        if (a == "--release") o.release = true;
+        else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
+        else if (cmd == "dump" && what.empty()) what = a;
+        else if (o.input.empty()) o.input = a;
+        else return usage();
+    }
+    if (o.input.empty()) return usage();
+
+    if (cmd == "dump") return dump(tc, what, o);
+    if (cmd == "build" || cmd == "run") {
+        std::string exe;
+        if (!build(tc, o, exe, llvm::errs())) return 1;
+        if (cmd == "build") return 0;
+        std::vector<StringRef> argv2 = {exe};
+        for (const std::string &r : rest) argv2.push_back(r);
+        std::string err;
+        int rc = llvm::sys::ExecuteAndWait(exe, argv2, std::nullopt, {}, 0, 0, &err);
+        if (rc < 0) llvm::errs() << "error: running " << exe << " failed: " << err << "\n";
+        return rc;
+    }
+    return usage();
+}

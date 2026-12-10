@@ -7,6 +7,7 @@
 // #output: array: 5 6 end string: a-b-c
 // #output: copy: 4 2.5 b
 // #output: layout: 0 4 8 embed: // true
+// #batch: 4
 import std.io;
 
 const Point = struct { x: i32, y: f32, label: []const u8 };

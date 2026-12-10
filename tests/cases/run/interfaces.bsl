@@ -4,6 +4,7 @@
 // #output: circle 3.14 / rect 6 / rect 6
 // #output: described: circle 3.14
 // #output: count: 3 clicker
+// #batch: 3
 import std.io;
 
 const Shape = interface {

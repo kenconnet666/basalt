@@ -6,6 +6,7 @@
 // #output: same: true 5
 // #output: enum: bg fg radius 3 | radius=2
 // #output: union: num 7 | text hi | none
+// #batch: 4
 import std.io;
 
 const Style = struct { bg: u32, fg: u32, radius: f32 };

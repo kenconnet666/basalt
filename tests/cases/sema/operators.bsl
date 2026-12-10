@@ -1,4 +1,5 @@
 // 运算符重载的编译期检查（syntax.md 第 6 节）：没写的运算符、没写 operator== 的结构体用 ==、operator 函数要写在类型里
+// #batch: 3
 const Vec2 = struct {
     x: f32,
     y: f32,

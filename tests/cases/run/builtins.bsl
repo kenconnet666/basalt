@@ -10,6 +10,7 @@
 // #output: bit_cast: 3fc00000 3f800000 2 1.5
 // #output: layout: 56 56 8 16 16 5 5 32
 // #output: src: 28 where_am_i true
+// #batch: 4
 import std.io;
 import builtin;
 

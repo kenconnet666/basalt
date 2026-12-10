@@ -1,0 +1,81 @@
+// 源文件、位置、诊断。诊断是数据：命令行、用例、以后的 LSP 共用一份（docs/build.md 第 4.5 节）。
+// 编号按层分：L 词法、P 语法、S 语义（S1xx 是警告），和存档 basalt-c 的一样；文字用英文。
+#pragma once
+
+#include <llvm/ADT/StringRef.h>
+#include <llvm/ADT/Twine.h>
+#include <llvm/Support/raw_ostream.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace bs {
+
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using i64 = int64_t;
+using llvm::StringRef;
+
+// 一段源码：字节偏移 [begin, end)；file 是 Sources 里的编号（0 = 没有位置）
+struct Span {
+    u32 file = 0;
+    u32 begin = 0;
+    u32 end = 0;
+    Span to(Span other) const { return {file, begin, other.end > end ? other.end : end}; }
+};
+
+struct SourceFile {
+    u32 id = 0;
+    std::string path; // 显示用（命令行上怎么写就怎么显示）
+    std::string text;
+    std::vector<u32> line_starts;
+
+    u32 line_of(u32 offset) const; // 从 1 数
+    u32 col_of(u32 offset) const;  // 从 1 数，按码点（中文一个字一列）
+    StringRef line_text(u32 line) const; // 不含换行
+};
+
+class Sources {
+public:
+    const SourceFile &add(std::string path, std::string text);
+    const SourceFile *load(const std::string &path, std::string *error); // 读不到返回 nullptr
+    const SourceFile &get(u32 id) const { return *files_[id - 1]; }
+
+private:
+    std::vector<std::unique_ptr<SourceFile>> files_;
+};
+
+enum class Severity : u8 { error, warning, note };
+
+struct Diag {
+    Severity severity = Severity::error;
+    std::string code; // "S002"
+    Span span;
+    std::string message;
+    std::vector<Diag> notes;
+};
+
+class Diags {
+public:
+    explicit Diags(const Sources &sources) : sources_(sources) {}
+    Diag &error(StringRef code, Span span, const llvm::Twine &message);
+    Diag &warning(StringRef code, Span span, const llvm::Twine &message);
+    // 给刚报的那条加一条 note
+    void note(Span span, const llvm::Twine &message);
+    unsigned errors() const { return errors_; }
+    const std::vector<Diag> &all() const { return list_; }
+    // file:line:col: error[S002]: message，下面一行源码和指着位置的 ^；note 缩进跟在后面
+    void render(llvm::raw_ostream &os) const;
+    void render_one(llvm::raw_ostream &os, const Diag &d, bool is_note = false) const;
+
+private:
+    const Sources &sources_;
+    std::vector<Diag> list_;
+    unsigned errors_ = 0;
+};
+
+} // namespace bs

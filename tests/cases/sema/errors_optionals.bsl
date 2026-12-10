@@ -1,4 +1,5 @@
 // 可选和错误的编译期检查（syntax.md 第 9、10 节）：能静态查出来的都是编译错误
+// #batch: 2
 const E = error{ empty, too_long };
 
 fn parse(s: []const u8) E!u32 {

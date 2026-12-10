@@ -1,0 +1,141 @@
+// 类型。结构上一样的类型只有一个对象（TypeTable 里驻留），比较就是比指针；结构体按声明各是各的。
+#pragma once
+
+#include "syntax/ast.h"
+
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/StringMap.h>
+
+#include <map>
+#include <tuple>
+
+namespace bs {
+
+namespace hir {
+struct Function;
+struct Expr;
+} // namespace hir
+
+enum class TK : u8 {
+    void_,
+    noreturn,
+    bool_,
+    int_,
+    float_,
+    pointer,
+    slice,
+    array,
+    struct_,
+    function,
+    untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
+    untyped_float, // 还没落地的浮点字面量
+    error,         // 出过错的地方：和什么都兼容，不接着报
+};
+
+struct Type {
+    TK kind;
+    explicit Type(TK k) : kind(k) {}
+    bool is_int() const { return kind == TK::int_; }
+    bool is_float() const { return kind == TK::float_; }
+    bool is_numeric() const { return kind == TK::int_ || kind == TK::float_ || kind == TK::untyped_int || kind == TK::untyped_float; }
+    bool is_untyped() const { return kind == TK::untyped_int || kind == TK::untyped_float; }
+};
+
+struct IntType : Type {
+    u16 bits;
+    bool is_signed;
+    bool is_size; // usize / isize（显示用；表示和同宽的 u64 / i64 一样）
+    IntType(u16 b, bool s, bool z) : Type(TK::int_), bits(b), is_signed(s), is_size(z) {}
+    static bool classof(const Type *t) { return t->kind == TK::int_; }
+};
+struct FloatType : Type {
+    u16 bits;
+    explicit FloatType(u16 b) : Type(TK::float_), bits(b) {}
+    static bool classof(const Type *t) { return t->kind == TK::float_; }
+};
+struct PointerType : Type {
+    Type *elem;
+    bool is_const, many; // many：[*]T
+    PointerType(Type *e, bool c, bool m) : Type(TK::pointer), elem(e), is_const(c), many(m) {}
+    static bool classof(const Type *t) { return t->kind == TK::pointer; }
+};
+struct SliceType : Type {
+    Type *elem;
+    bool is_const;
+    SliceType(Type *e, bool c) : Type(TK::slice), elem(e), is_const(c) {}
+    static bool classof(const Type *t) { return t->kind == TK::slice; }
+};
+struct ArrayType : Type {
+    Type *elem;
+    u64 len;
+    ArrayType(Type *e, u64 n) : Type(TK::array), elem(e), len(n) {}
+    static bool classof(const Type *t) { return t->kind == TK::array; }
+};
+struct FnType : Type {
+    std::vector<Type *> params;
+    Type *ret;
+    FnType(std::vector<Type *> p, Type *r) : Type(TK::function), params(std::move(p)), ret(r) {}
+    static bool classof(const Type *t) { return t->kind == TK::function; }
+};
+
+struct StructField {
+    std::string name;
+    Type *type = nullptr;
+    hir::Expr *default_value = nullptr; // 常量；为空是没有默认值
+    Span span;
+};
+
+struct StructType : Type {
+    std::string name;    // 符号里的名字：geo.Vec2
+    std::string display; // 报错里的名字：Vec2
+    const StructTypeExpr *decl = nullptr;
+    Span span;
+    std::vector<StructField> fields;
+    llvm::StringMap<hir::Function *> methods; // 方法和不带 self 的函数
+    enum class State : u8 { unresolved, resolving, resolved } state = State::unresolved;
+    StructType() : Type(TK::struct_) {}
+    static bool classof(const Type *t) { return t->kind == TK::struct_; }
+    int field_index(StringRef n) const {
+        for (size_t i = 0; i < fields.size(); i++)
+            if (fields[i].name == n) return (int)i;
+        return -1;
+    }
+};
+
+class TypeTable {
+public:
+    TypeTable();
+    Type *void_t() { return &void_; }
+    Type *noreturn_t() { return &noreturn_; }
+    Type *bool_t() { return &bool_; }
+    Type *untyped_int() { return &untyped_int_; }
+    Type *untyped_float() { return &untyped_float_; }
+    Type *error() { return &error_; }
+    IntType *int_t(u16 bits, bool is_signed, bool is_size = false);
+    IntType *usize() { return int_t(64, false, true); }
+    IntType *u8_t() { return int_t(8, false); }
+    FloatType *float_t(u16 bits) { return bits == 32 ? &f32_ : &f64_; }
+    PointerType *pointer(Type *elem, bool is_const, bool many = false);
+    SliceType *slice(Type *elem, bool is_const);
+    ArrayType *array(Type *elem, u64 len);
+    FnType *function(const std::vector<Type *> &params, Type *ret);
+    StructType *new_struct();
+    // void / bool / i32 / usize / []const u8 这样的名字；不是基本类型返回 nullptr
+    Type *builtin(StringRef name);
+
+private:
+    Type void_{TK::void_}, noreturn_{TK::noreturn}, bool_{TK::bool_}, untyped_int_{TK::untyped_int}, untyped_float_{TK::untyped_float},
+        error_{TK::error};
+    FloatType f32_{32}, f64_{64};
+    std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;
+    std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<PointerType>> pointers_;
+    std::map<std::pair<Type *, bool>, std::unique_ptr<SliceType>> slices_;
+    std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;
+    std::map<std::vector<Type *>, std::unique_ptr<FnType>> functions_; // 最后一项是返回类型
+    std::vector<std::unique_ptr<StructType>> structs_;
+};
+
+std::string type_name(const Type *t);
+bool is_string(const Type *t); // []const u8 或 []u8
+
+} // namespace bs

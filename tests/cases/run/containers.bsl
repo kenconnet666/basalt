@@ -7,6 +7,7 @@
 // #output: ok   small list
 // #output: ok   slot map
 // #output: 5 passed
+// #batch: 3
 import std.{Deque, PriorityQueue, BitSet, SmallList, SlotMap};
 import std.collections.{Handle};
 import std.testing;

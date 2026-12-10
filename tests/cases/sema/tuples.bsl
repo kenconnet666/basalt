@@ -1,4 +1,5 @@
 // 位置元组、没写类型的结构体字面量的编译期检查（syntax.md 第 5.3 节）
+// #batch: 3
 fn use() void {
     const a = .{ 3, "x" }; // #error(S006): give the tuple element a type
     const b = .{ 1 as i32, 2 as i32 };

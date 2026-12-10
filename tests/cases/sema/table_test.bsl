@@ -1,5 +1,6 @@
 // 表测试的编译期检查（build.md 第 3 节）
 // #test
+// #batch: 2
 const xs = [_]i32{ 1, 2 };
 
 fn slice() []const i32 {

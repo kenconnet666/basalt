@@ -725,6 +725,39 @@ void bs_write_stderr(const uint8_t *ptr, size_t len) {
     fwrite(ptr, 1, len, stderr);
 }
 
+// io.print / println 的临时做法（第一批，编译器把插值字符串的每一段按类型调一个；第四批换成 std.fmt）：fd 1 是标准输出、2 是标准错误
+void bs_print_bytes(int fd, const uint8_t *ptr, size_t len) {
+    if (fd == 2) {
+        fflush(stdout); // 和标准输出交替着写时保持先后
+        bs_write_stderr(ptr, len);
+    } else {
+        bs_write_stdout(ptr, len);
+    }
+}
+
+void bs_print_i64(int fd, int64_t v) {
+    char buf[24];
+    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
+    bs_print_bytes(fd, (const uint8_t *)buf, (size_t)n);
+}
+
+void bs_print_u64(int fd, uint64_t v) {
+    char buf[24];
+    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
+    bs_print_bytes(fd, (const uint8_t *)buf, (size_t)n);
+}
+
+void bs_print_f64(int fd, double v, uint32_t bits) {
+    uint8_t buf[64];
+    size_t n = bs_format_float(buf, sizeof buf, v, bits, -1);
+    bs_print_bytes(fd, buf, n);
+}
+
+void bs_print_bool(int fd, uint8_t v) {
+    if (v) bs_print_bytes(fd, (const uint8_t *)"true", 4);
+    else bs_print_bytes(fd, (const uint8_t *)"false", 5);
+}
+
 // std.io 的标准输入：有多少给多少（终端是一行），0 是读完了，-1 是出错；不经 C 的 stdio（不多一层缓冲）
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len) {
 #ifdef _WIN32

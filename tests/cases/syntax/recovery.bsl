@@ -1,6 +1,6 @@
 // 出错后同步：一处错只报一次，后面的语句和声明照常分析
 fn a() void {
-    const = 1; // #error(P001): expected 'identifier'
+    const = 1; // #error(P001): expected a name
     const ok = 2;
 }
 

@@ -1,4 +1,5 @@
 // 编译期求值、反射、inline for 的编译期检查（syntax.md 第 16 节）
+// #batch: 4
 extern fn puts(s: [*]const u8) i32;
 
 const P = struct { x: i32 };

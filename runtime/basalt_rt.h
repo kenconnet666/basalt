@@ -111,6 +111,12 @@ void bs_write_stderr(const uint8_t *ptr, size_t len);
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 size_t bs_format_float(uint8_t *buf, size_t cap, double v, uint32_t bits, int32_t precision);
 bool bs_parse_f64(const uint8_t *s, size_t len, double *out);
+// io.print / println 的临时做法（第一批；第四批换成 std.fmt）
+void bs_print_bytes(int fd, const uint8_t *ptr, size_t len);
+void bs_print_i64(int fd, int64_t v);
+void bs_print_u64(int fd, uint64_t v);
+void bs_print_f64(int fd, double v, uint32_t bits);
+void bs_print_bool(int fd, uint8_t v);
 
 // ---------------------------------------------------------------- 下标和切片的检查
 

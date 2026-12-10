@@ -7,6 +7,7 @@
 // #output: hand: true
 // #output: generic: true false
 // #output: format: Named{ .name = "home", .at = Point{ .x = 1, .y = 2 }, .ok = true } Tag{ .c = .red, .n = 9 } Pair(u32){ .a = 1, .b = 2 }
+// #batch: 4
 import std.io;
 
 @derive(.eq, .hash, .order, .format)

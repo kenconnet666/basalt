@@ -1,0 +1,341 @@
+// 语法树。节点放在一个 BumpPtrAllocator 里（一个文件一块，文件改了整块扔，docs/compiler.md 第 4 节），
+// 用 LLVM 式的 classof / isa / dyn_cast，不用 RTTI。名字是指向源码的 StringRef；字符串字面量解完转义以后放在同一块内存里。
+// 语句和表达式不分家（if / while / for / 块 / return 都是表达式），声明也是节点（局部的 const / var 能出现在块里）。
+#pragma once
+
+#include "syntax/token.h"
+
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/Support/Allocator.h>
+#include <llvm/Support/Casting.h>
+
+namespace bs {
+
+enum class NK : u8 {
+    // 表达式
+    ident,
+    int_lit,
+    float_lit,
+    char_lit,
+    string_lit,
+    istring,
+    bool_lit,
+    null_lit,
+    undefined_lit,
+    unreachable_lit,
+    self_type,
+    enum_lit,
+    anon_init,
+    typed_init,
+    field,
+    index,
+    slice,
+    deref,
+    call,
+    builtin_call,
+    binary,
+    unary,
+    as_expr,
+    if_expr,
+    block,
+    while_loop,
+    for_loop,
+    range,
+    return_expr,
+    break_expr,
+    continue_expr,
+    // 类型
+    ptr_type,
+    slice_type,
+    array_type,
+    optional_type,
+    struct_type,
+    // 语句、声明
+    var_decl,
+    fn_decl,
+    import_decl,
+    defer_stmt,
+    assign,
+    // 认得但这一批还不做的写法（语义层报 S005）、出错的地方
+    unsupported,
+    error_node,
+};
+
+struct Node {
+    NK kind;
+    Span span;
+    Node(NK k, Span s) : kind(k), span(s) {}
+};
+
+template <NK K> struct NodeOf : Node {
+    explicit NodeOf(Span s) : Node(K, s) {}
+    static bool classof(const Node *n) { return n->kind == K; }
+};
+
+struct Attr {
+    StringRef name; // 不带 @
+    Span span;
+    llvm::ArrayRef<Node *> args;
+};
+
+// ---------------------------------------------------------------- 表达式
+
+struct Ident : NodeOf<NK::ident> {
+    StringRef name;
+    Ident(Span s, StringRef n) : NodeOf(s), name(n) {}
+};
+struct IntLit : NodeOf<NK::int_lit> {
+    StringRef text; // 原样（带 _ 和前缀），语义层按要落的类型解
+    IntLit(Span s, StringRef t) : NodeOf(s), text(t) {}
+};
+struct FloatLit : NodeOf<NK::float_lit> {
+    StringRef text;
+    FloatLit(Span s, StringRef t) : NodeOf(s), text(t) {}
+};
+struct CharLit : NodeOf<NK::char_lit> {
+    u32 codepoint;
+    CharLit(Span s, u32 cp) : NodeOf(s), codepoint(cp) {}
+};
+struct StringLit : NodeOf<NK::string_lit> {
+    StringRef value; // 解过转义的字节
+    StringLit(Span s, StringRef v) : NodeOf(s), value(v) {}
+};
+struct IStringPart {
+    StringRef text;      // 文字（解过转义）；expr 不为空时是洞
+    Node *expr = nullptr;
+    StringRef spec;      // {x:spec} 的格式
+    Span span;
+};
+struct IString : NodeOf<NK::istring> {
+    llvm::ArrayRef<IStringPart> parts;
+    IString(Span s, llvm::ArrayRef<IStringPart> p) : NodeOf(s), parts(p) {}
+};
+struct BoolLit : NodeOf<NK::bool_lit> {
+    bool value;
+    BoolLit(Span s, bool v) : NodeOf(s), value(v) {}
+};
+struct NullLit : NodeOf<NK::null_lit> { using NodeOf::NodeOf; };
+struct UndefinedLit : NodeOf<NK::undefined_lit> { using NodeOf::NodeOf; };
+struct UnreachableLit : NodeOf<NK::unreachable_lit> { using NodeOf::NodeOf; };
+struct SelfType : NodeOf<NK::self_type> { using NodeOf::NodeOf; };
+struct EnumLit : NodeOf<NK::enum_lit> {
+    StringRef name; // .name
+    EnumLit(Span s, StringRef n) : NodeOf(s), name(n) {}
+};
+struct InitItem {
+    StringRef name; // .name = value；按位置的元素是空的
+    Span name_span;
+    Node *value;
+};
+struct AnonInit : NodeOf<NK::anon_init> {
+    llvm::ArrayRef<InitItem> items;
+    AnonInit(Span s, llvm::ArrayRef<InitItem> i) : NodeOf(s), items(i) {}
+};
+struct TypedInit : NodeOf<NK::typed_init> {
+    Node *type;
+    llvm::ArrayRef<InitItem> items;
+    TypedInit(Span s, Node *t, llvm::ArrayRef<InitItem> i) : NodeOf(s), type(t), items(i) {}
+};
+struct Field : NodeOf<NK::field> {
+    Node *base;
+    StringRef name;
+    Span name_span;
+    Field(Span s, Node *b, StringRef n, Span ns) : NodeOf(s), base(b), name(n), name_span(ns) {}
+};
+struct Index : NodeOf<NK::index> {
+    Node *base, *index;
+    Index(Span s, Node *b, Node *i) : NodeOf(s), base(b), index(i) {}
+};
+struct SliceExpr : NodeOf<NK::slice> {
+    Node *base, *lo, *hi; // hi 为空：到末尾
+    SliceExpr(Span s, Node *b, Node *l, Node *h) : NodeOf(s), base(b), lo(l), hi(h) {}
+};
+struct Deref : NodeOf<NK::deref> {
+    Node *base;
+    Deref(Span s, Node *b) : NodeOf(s), base(b) {}
+};
+struct Call : NodeOf<NK::call> {
+    Node *callee;
+    llvm::ArrayRef<Node *> args;
+    Node *trailing; // 尾随块（这一批不做）
+    Call(Span s, Node *c, llvm::ArrayRef<Node *> a, Node *t) : NodeOf(s), callee(c), args(a), trailing(t) {}
+};
+struct BuiltinCall : NodeOf<NK::builtin_call> {
+    StringRef name; // 不带 #
+    llvm::ArrayRef<Node *> args;
+    BuiltinCall(Span s, StringRef n, llvm::ArrayRef<Node *> a) : NodeOf(s), name(n), args(a) {}
+};
+struct Binary : NodeOf<NK::binary> {
+    Tok op;
+    Span op_span;
+    Node *lhs, *rhs;
+    Binary(Span s, Tok o, Span os, Node *l, Node *r) : NodeOf(s), op(o), op_span(os), lhs(l), rhs(r) {}
+};
+struct Unary : NodeOf<NK::unary> {
+    Tok op; // - -% ! ~ &
+    Node *operand;
+    Unary(Span s, Tok o, Node *e) : NodeOf(s), op(o), operand(e) {}
+};
+struct AsExpr : NodeOf<NK::as_expr> {
+    Node *value, *type;
+    AsExpr(Span s, Node *v, Node *t) : NodeOf(s), value(v), type(t) {}
+};
+struct If : NodeOf<NK::if_expr> {
+    Node *cond, *then, *otherwise; // otherwise 可以为空
+    If(Span s, Node *c, Node *t, Node *o) : NodeOf(s), cond(c), then(t), otherwise(o) {}
+};
+struct Block : NodeOf<NK::block> {
+    llvm::ArrayRef<Node *> stmts;
+    StringRef label;
+    Block(Span s, llvm::ArrayRef<Node *> st, StringRef l) : NodeOf(s), stmts(st), label(l) {}
+};
+struct While : NodeOf<NK::while_loop> {
+    Node *cond, *cont, *body; // cont：while (c) : (i += 1) 的"下一轮"
+    StringRef label;
+    While(Span s, Node *c, Node *k, Node *b, StringRef l) : NodeOf(s), cond(c), cont(k), body(b), label(l) {}
+};
+struct Capture {
+    StringRef name; // _ 是不要
+    Span span;
+    bool by_ref = false; // |*x|
+};
+struct For : NodeOf<NK::for_loop> {
+    llvm::ArrayRef<Node *> operands; // 切片、数组、区间（Range）
+    llvm::ArrayRef<Capture> captures;
+    Node *body;
+    StringRef label;
+    For(Span s, llvm::ArrayRef<Node *> o, llvm::ArrayRef<Capture> c, Node *b, StringRef l)
+        : NodeOf(s), operands(o), captures(c), body(b), label(l) {}
+};
+struct Range : NodeOf<NK::range> {
+    Node *lo, *hi; // hi 为空：不封顶（for 里和别的序列一起用）
+    bool inclusive; // ..=
+    Range(Span s, Node *l, Node *h, bool inc) : NodeOf(s), lo(l), hi(h), inclusive(inc) {}
+};
+struct Return : NodeOf<NK::return_expr> {
+    Node *value;
+    Return(Span s, Node *v) : NodeOf(s), value(v) {}
+};
+struct Break : NodeOf<NK::break_expr> {
+    StringRef label;
+    Node *value;
+    Break(Span s, StringRef l, Node *v) : NodeOf(s), label(l), value(v) {}
+};
+struct Continue : NodeOf<NK::continue_expr> {
+    StringRef label;
+    Continue(Span s, StringRef l) : NodeOf(s), label(l) {}
+};
+
+// ---------------------------------------------------------------- 类型
+
+struct PtrTypeExpr : NodeOf<NK::ptr_type> {
+    Node *elem;
+    bool is_const, many; // many：[*]T
+    PtrTypeExpr(Span s, Node *e, bool c, bool m) : NodeOf(s), elem(e), is_const(c), many(m) {}
+};
+struct SliceTypeExpr : NodeOf<NK::slice_type> {
+    Node *elem;
+    bool is_const;
+    SliceTypeExpr(Span s, Node *e, bool c) : NodeOf(s), elem(e), is_const(c) {}
+};
+struct ArrayTypeExpr : NodeOf<NK::array_type> {
+    Node *len, *elem;
+    ArrayTypeExpr(Span s, Node *l, Node *e) : NodeOf(s), len(l), elem(e) {}
+};
+struct OptionalTypeExpr : NodeOf<NK::optional_type> {
+    Node *elem;
+    OptionalTypeExpr(Span s, Node *e) : NodeOf(s), elem(e) {}
+};
+struct VarDecl;
+struct FnDecl;
+struct FieldDecl {
+    StringRef name;
+    Span span;
+    Node *type;
+    Node *value; // 默认值
+    llvm::ArrayRef<Attr> attrs;
+};
+struct StructTypeExpr : NodeOf<NK::struct_type> {
+    llvm::ArrayRef<FieldDecl> fields;
+    llvm::ArrayRef<Node *> decls; // 方法、常量
+    StructTypeExpr(Span s, llvm::ArrayRef<FieldDecl> f, llvm::ArrayRef<Node *> d) : NodeOf(s), fields(f), decls(d) {}
+};
+
+// ---------------------------------------------------------------- 语句、声明
+
+struct VarDecl : NodeOf<NK::var_decl> {
+    StringRef name;
+    Span name_span;
+    Node *type = nullptr, *value = nullptr; // 都可以为空（var x: T; 没有初值）
+    bool is_const = false, is_pub = false, is_threadlocal = false, is_extern = false;
+    llvm::ArrayRef<Attr> attrs;
+    VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
+};
+struct Param {
+    StringRef name;
+    Span span;
+    Node *type = nullptr;
+    bool is_comptime = false;
+    bool is_noalias = false;
+};
+struct FnDecl : NodeOf<NK::fn_decl> {
+    StringRef name;
+    Span name_span;
+    llvm::ArrayRef<Param> params;
+    Node *ret = nullptr;  // 返回类型
+    Node *body = nullptr; // 块；=> 写的是一个表达式；extern 的为空
+    bool is_pub = false, is_export = false, is_extern = false, is_inline = false, is_arrow = false;
+    llvm::ArrayRef<Attr> attrs;
+    FnDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
+};
+struct ImportDecl : NodeOf<NK::import_decl> {
+    llvm::ArrayRef<StringRef> path; // import std.io; → { std, io }
+    Span path_span;
+    bool is_pub = false;
+    ImportDecl(Span s) : NodeOf(s) {}
+};
+struct Defer : NodeOf<NK::defer_stmt> {
+    Node *body;
+    Defer(Span s, Node *b) : NodeOf(s), body(b) {}
+};
+struct Assign : NodeOf<NK::assign> {
+    Tok op; // = += -= …
+    Node *lhs, *rhs;
+    Assign(Span s, Tok o, Node *l, Node *r) : NodeOf(s), op(o), lhs(l), rhs(r) {}
+};
+struct Unsupported : NodeOf<NK::unsupported> {
+    const char *what; // "switch"、"error unions"……（报错时说是什么）
+    Unsupported(Span s, const char *w) : NodeOf(s), what(w) {}
+};
+struct ErrorNode : NodeOf<NK::error_node> { using NodeOf::NodeOf; };
+
+// 一个文件
+struct Module {
+    const SourceFile *src = nullptr;
+    llvm::ArrayRef<Node *> decls;
+};
+
+// 一个文件的语法树的内存
+class AstArena {
+public:
+    template <class T, class... A> T *make(A &&...args) { return new (alloc_.Allocate<T>()) T(std::forward<A>(args)...); }
+    template <class T> llvm::ArrayRef<T> copy(llvm::ArrayRef<T> items) {
+        if (items.empty()) return {};
+        T *p = alloc_.Allocate<T>(items.size());
+        std::uninitialized_copy(items.begin(), items.end(), p);
+        return {p, items.size()};
+    }
+    StringRef copy(StringRef s) {
+        char *p = alloc_.Allocate<char>(s.size() + 1);
+        memcpy(p, s.data(), s.size());
+        p[s.size()] = 0;
+        return {p, s.size()};
+    }
+
+private:
+    llvm::BumpPtrAllocator alloc_;
+};
+
+Module parse(const SourceFile &src, const std::vector<Token> &tokens, AstArena &arena, Diags &diags);
+
+} // namespace bs

@@ -1,4 +1,5 @@
 // @derive 的编译期检查（syntax.md 第 5.2 节）：不认识的、.format 要 std.fmt、只用在结构体上、处理不了的字段
+// #batch: 3
 @derive(.eq, .copy) // #error(S025): takes .eq, .hash, .order, .format
 const A = struct { x: i32 };
 

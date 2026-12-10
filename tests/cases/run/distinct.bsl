@@ -4,6 +4,7 @@
 // #output: 3
 // #output: 2 1 true
 // #output: 44 -5
+// #batch: 3
 import std.io;
 
 pub const Meters = distinct f32;

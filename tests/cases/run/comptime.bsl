@@ -7,6 +7,7 @@
 // #output: parse: 42 bad none 7
 // #output: words: 3 sorted 1 2 5 9
 // #output: flow: 10 tail ran 2
+// #batch: 4
 import std.io;
 
 const n: usize = 4;

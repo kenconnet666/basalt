@@ -1,0 +1,297 @@
+// 检查过的中间表示（HIR）：语义层的产物、生成 IR 的输入。每个表达式带类型，名字都已经解析到 Local / Global / Function；
+// 隐式的转换、自动取地址、自动解引用都写成显式的节点；for 已经拆成 while + 隐藏的下标变量（syntax.md 第 11 节等价的 C 那样）。
+// 和写法基本一一对应（调试信息、报错位置都在节点的 span 上），不做优化。
+#pragma once
+
+#include "sema/types.h"
+
+#include <llvm/ADT/APInt.h>
+
+#include <functional>
+
+namespace bs::hir {
+
+struct Stmt;
+struct Block;
+
+struct Local {
+    std::string name;
+    Type *type;
+    Span span;
+    bool is_mut = false;   // var
+    bool is_param = false;
+    bool hidden = false;   // 编译器自己加的（for 的下标、长度）：不进调试信息
+    unsigned param_index = 0;
+};
+
+struct Global {
+    std::string symbol; // geo.counter
+    std::string name;
+    Type *type;
+    Expr *init = nullptr; // 常量；为空是全 0
+    bool is_mut = false;
+    bool is_threadlocal = false;
+    Span span;
+};
+
+struct Function {
+    std::string symbol;  // geo.Vec2.len2
+    std::string display; // Vec2.len2（调试器、调用栈里显示的也是 symbol）
+    FnType *type = nullptr;
+    std::vector<Local *> params;
+    Block *body = nullptr; // extern 的为空
+    bool is_extern = false, is_export = false, is_main = false;
+    Span span;
+    const FnDecl *decl = nullptr;
+    StructType *owner = nullptr; // 方法所在的结构体
+};
+
+// ---------------------------------------------------------------- 表达式
+
+enum class EK : u8 {
+    int_const,
+    float_const,
+    bool_const,
+    str_const,
+    undef,
+    local,
+    global,
+    field,
+    index,
+    slice,
+    len,
+    deref,
+    addr_of,
+    call,
+    binary,
+    unary,
+    compare,
+    logical,
+    cast,
+    struct_init,
+    array_init,
+    if_expr,
+};
+
+struct Expr {
+    EK kind;
+    Type *type;
+    Span span;
+    Expr(EK k, Type *t, Span s) : kind(k), type(t), span(s) {}
+};
+template <EK K> struct ExprOf : Expr {
+    ExprOf(Type *t, Span s) : Expr(K, t, s) {}
+    static bool classof(const Expr *e) { return e->kind == K; }
+};
+
+struct IntConst : ExprOf<EK::int_const> {
+    llvm::APInt value; // 有类型时按类型的位宽；没落地的按 128 位有符号
+    IntConst(Type *t, Span s, llvm::APInt v) : ExprOf(t, s), value(std::move(v)) {}
+};
+struct FloatConst : ExprOf<EK::float_const> {
+    double value;
+    FloatConst(Type *t, Span s, double v) : ExprOf(t, s), value(v) {}
+};
+struct BoolConst : ExprOf<EK::bool_const> {
+    bool value;
+    BoolConst(Type *t, Span s, bool v) : ExprOf(t, s), value(v) {}
+};
+struct StrConst : ExprOf<EK::str_const> {
+    std::string value;
+    StrConst(Type *t, Span s, std::string v) : ExprOf(t, s), value(std::move(v)) {}
+};
+struct Undef : ExprOf<EK::undef> { using ExprOf::ExprOf; };
+struct LocalRef : ExprOf<EK::local> {
+    Local *local;
+    LocalRef(Span s, Local *l) : ExprOf(l->type, s), local(l) {}
+};
+struct GlobalRef : ExprOf<EK::global> {
+    Global *global;
+    GlobalRef(Span s, Global *g) : ExprOf(g->type, s), global(g) {}
+};
+struct FieldRef : ExprOf<EK::field> {
+    Expr *base; // 结构体的值或位置（经指针的已经插了 Deref）
+    unsigned index;
+    FieldRef(Type *t, Span s, Expr *b, unsigned i) : ExprOf(t, s), base(b), index(i) {}
+};
+struct IndexRef : ExprOf<EK::index> {
+    Expr *base; // 数组（值或位置）、切片、[*]T
+    Expr *index; // usize
+    bool checked; // debug 档查越界（for 拆出来的下标不查）
+    IndexRef(Type *t, Span s, Expr *b, Expr *i, bool c) : ExprOf(t, s), base(b), index(i), checked(c) {}
+};
+struct SliceOf : ExprOf<EK::slice> {
+    Expr *base; // 数组的位置、切片、指向数组的指针
+    Expr *lo, *hi; // usize；hi 为空：到长度
+    SliceOf(Type *t, Span s, Expr *b, Expr *l, Expr *h) : ExprOf(t, s), base(b), lo(l), hi(h) {}
+};
+struct Len : ExprOf<EK::len> {
+    Expr *base; // 切片或数组
+    Len(Type *t, Span s, Expr *b) : ExprOf(t, s), base(b) {}
+};
+struct Deref : ExprOf<EK::deref> {
+    Expr *ptr;
+    Deref(Type *t, Span s, Expr *p) : ExprOf(t, s), ptr(p) {}
+};
+struct AddrOf : ExprOf<EK::addr_of> {
+    Expr *place;
+    AddrOf(Type *t, Span s, Expr *p) : ExprOf(t, s), place(p) {}
+};
+struct Call : ExprOf<EK::call> {
+    Function *callee;
+    std::vector<Expr *> args;
+    Call(Type *t, Span s, Function *f, std::vector<Expr *> a) : ExprOf(t, s), callee(f), args(std::move(a)) {}
+};
+
+enum class BinOp : u8 { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr };
+struct Binary : ExprOf<EK::binary> {
+    BinOp op;
+    Expr *lhs, *rhs;
+    Binary(Type *t, Span s, BinOp o, Expr *l, Expr *r) : ExprOf(t, s), op(o), lhs(l), rhs(r) {}
+};
+enum class UnOp : u8 { neg, neg_wrap, not_, bnot };
+struct Unary : ExprOf<EK::unary> {
+    UnOp op;
+    Expr *operand;
+    Unary(Type *t, Span s, UnOp o, Expr *e) : ExprOf(t, s), op(o), operand(e) {}
+};
+enum class CmpOp : u8 { eq, ne, lt, le, gt, ge };
+struct Compare : ExprOf<EK::compare> {
+    CmpOp op;
+    Expr *lhs, *rhs; // 两边类型一样
+    Compare(Type *t, Span s, CmpOp o, Expr *l, Expr *r) : ExprOf(t, s), op(o), lhs(l), rhs(r) {}
+};
+struct Logical : ExprOf<EK::logical> {
+    bool is_and;
+    Expr *lhs, *rhs;
+    Logical(Type *t, Span s, bool a, Expr *l, Expr *r) : ExprOf(t, s), is_and(a), lhs(l), rhs(r) {}
+};
+enum class CastKind : u8 {
+    int_resize,        // 整数之间：加宽（隐式）或 as；checked 时 debug 档查装不装得下
+    int_to_float,
+    float_to_int,      // 饱和、NaN 变 0（llvm.fptosi.sat）
+    float_resize,
+    bool_to_int,
+    array_ptr_to_slice, // *[N]T → []T
+    slice_to_const,     // []T → []const T、*T → *const T：表示一样
+    ptr_cast,
+};
+struct Cast : ExprOf<EK::cast> {
+    CastKind cast;
+    Expr *value;
+    bool checked;
+    Cast(Type *t, Span s, CastKind c, Expr *v, bool ch) : ExprOf(t, s), cast(c), value(v), checked(ch) {}
+};
+struct StructInit : ExprOf<EK::struct_init> {
+    std::vector<Expr *> fields; // 按声明的顺序，默认值已经补上
+    StructInit(Type *t, Span s, std::vector<Expr *> f) : ExprOf(t, s), fields(std::move(f)) {}
+};
+struct ArrayInit : ExprOf<EK::array_init> {
+    std::vector<Expr *> elems;
+    ArrayInit(Type *t, Span s, std::vector<Expr *> e) : ExprOf(t, s), elems(std::move(e)) {}
+};
+struct IfExpr : ExprOf<EK::if_expr> {
+    Expr *cond, *then, *otherwise;
+    IfExpr(Type *t, Span s, Expr *c, Expr *th, Expr *o) : ExprOf(t, s), cond(c), then(th), otherwise(o) {}
+};
+
+// ---------------------------------------------------------------- 语句
+
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable };
+
+struct Stmt {
+    SK kind;
+    Span span;
+    Stmt(SK k, Span s) : kind(k), span(s) {}
+};
+template <SK K> struct StmtOf : Stmt {
+    explicit StmtOf(Span s) : Stmt(K, s) {}
+    static bool classof(const Stmt *s) { return s->kind == K; }
+};
+
+struct ExprStmt : StmtOf<SK::expr> {
+    Expr *expr;
+    ExprStmt(Span s, Expr *e) : StmtOf(s), expr(e) {}
+};
+struct VarStmt : StmtOf<SK::var> {
+    Local *local;
+    Expr *init; // 为空：undefined（debug 档填 0xAA）
+    VarStmt(Span s, Local *l, Expr *i) : StmtOf(s), local(l), init(i) {}
+};
+struct AssignStmt : StmtOf<SK::assign> {
+    Expr *lhs, *rhs;
+    AssignStmt(Span s, Expr *l, Expr *r) : StmtOf(s), lhs(l), rhs(r) {}
+};
+// a op= b：左边的位置只算一次
+struct CompoundAssign : StmtOf<SK::compound_assign> {
+    BinOp op;
+    Expr *lhs, *rhs;
+    CompoundAssign(Span s, BinOp o, Expr *l, Expr *r) : StmtOf(s), op(o), lhs(l), rhs(r) {}
+};
+struct Block : StmtOf<SK::block> {
+    std::vector<Stmt *> stmts;
+    explicit Block(Span s) : StmtOf(s) {}
+};
+struct IfStmt : StmtOf<SK::if_> {
+    Expr *cond;
+    Stmt *then, *otherwise; // otherwise 可以为空
+    IfStmt(Span s, Expr *c, Stmt *t, Stmt *o) : StmtOf(s), cond(c), then(t), otherwise(o) {}
+};
+// while (cond) : (cont) body；带标签的块也是一个只转一圈的 While（cond 为空 + once）
+struct WhileStmt : StmtOf<SK::while_> {
+    Expr *cond = nullptr; // 为空：一直转（或者 once）
+    Stmt *cont = nullptr; // continue 先跳到这里
+    Stmt *body = nullptr;
+    bool once = false;    // 带标签的块：体走完就出来
+    explicit WhileStmt(Span s) : StmtOf(s) {}
+};
+struct BreakStmt : StmtOf<SK::break_> {
+    WhileStmt *target;
+    BreakStmt(Span s, WhileStmt *t) : StmtOf(s), target(t) {}
+};
+struct ContinueStmt : StmtOf<SK::continue_> {
+    WhileStmt *target;
+    ContinueStmt(Span s, WhileStmt *t) : StmtOf(s), target(t) {}
+};
+struct ReturnStmt : StmtOf<SK::return_> {
+    Expr *value;
+    ReturnStmt(Span s, Expr *v) : StmtOf(s), value(v) {}
+};
+struct DeferStmt : StmtOf<SK::defer> {
+    Stmt *body;
+    DeferStmt(Span s, Stmt *b) : StmtOf(s), body(b) {}
+};
+// io.print / println / eprint / eprintln（临时的写法：插值字符串的洞直接按类型打，第四批换成 std.fmt）
+struct PrintPart {
+    std::string text;
+    Expr *value = nullptr;
+};
+struct PrintStmt : StmtOf<SK::print> {
+    std::vector<PrintPart> parts;
+    bool newline = false, to_stderr = false;
+    explicit PrintStmt(Span s) : StmtOf(s) {}
+};
+struct UnreachableStmt : StmtOf<SK::unreachable> { using StmtOf::StmtOf; };
+
+// 整个程序（这一批：一个文件 + std 的临时部分）
+struct Program {
+    std::vector<Function *> functions;
+    std::vector<Global *> globals;
+    std::vector<StructType *> structs;
+    Function *main = nullptr;
+    const SourceFile *root = nullptr;
+
+    // 节点都在 alloc 里；带 std::vector / std::string / APInt 的要跑析构，登记一下
+    template <class T, class... A> T *make(A &&...args) {
+        T *p = new (alloc.Allocate<T>()) T(std::forward<A>(args)...);
+        if constexpr (!std::is_trivially_destructible_v<T>) dtors.push_back([p] { p->~T(); });
+        return p;
+    }
+    llvm::BumpPtrAllocator alloc;
+    std::vector<std::function<void()>> dtors;
+    ~Program() {
+        for (auto &d : dtors) d();
+    }
+};
+
+} // namespace bs::hir

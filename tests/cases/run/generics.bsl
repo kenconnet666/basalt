@@ -7,6 +7,7 @@
 // #output: stack: 3 2 1 empty
 // #output: members: 2 1 4 9 4
 // #output: defaults: 5 12 hi 7
+// #batch: 4
 import std.io;
 
 pub fn max(a: $T, b: T) T {

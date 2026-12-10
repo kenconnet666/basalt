@@ -1,5 +1,6 @@
 // 编译器认的属性（syntax.md 第 4.1 节）：位域（@bits）、@layout(.packed)、@export 的名字、@inline / @cold / @section / @align 生成的 C 属性
 // #output: 5 1 9 64 42
+// #batch: 3
 import std.io;
 
 @layout(.packed)

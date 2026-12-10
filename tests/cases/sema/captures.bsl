@@ -1,4 +1,5 @@
 // 捕获的编译期检查（syntax.md 第 7、11 节）：|*x| 要能指进去、指向 const 的不能改；解构只认结构体的载荷；for 的区间只能有一个 0..
+// #batch: 4
 const Vec2 = struct { x: i32, y: i32 };
 const Shape = union(enum) { circle: i32, rect: Vec2 };
 

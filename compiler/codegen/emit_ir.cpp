@@ -1,0 +1,1192 @@
+// HIR → LLVM IR。照 clang -O0 的样子生成（局部变量都在入口块的栈槽里，SROA / mem2reg 收拾），规矩见 docs/llvm.md 第 7 节：
+// alloca 都在入口块、不造聚合类型的值（结构体、数组按地址处理，切片是两个标量）、bool 和不整字节的整数在内存里扩成整字节、
+// 序言不带调试位置；debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic（cold、noreturn）。
+// basalt 之间的调用约定（syntax.md 第 4 节）：标量直接传；切片拆成指针 + 长度两个参数；结构体、数组传调用方拷贝的地址
+// （readonly noalias captures(none)）；返回值：标量直接返回，切片返回 { ptr, i64 }，结构体、数组写进调用方给的 sret。
+#include "codegen/codegen.h"
+
+#include <llvm/ADT/StringMap.h>
+#include <llvm/IR/DIBuilder.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Intrinsics.h>
+#include <llvm/IR/MDBuilder.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/ModRef.h>
+#include <llvm/Support/Path.h>
+
+#include <map>
+
+namespace bs {
+
+namespace {
+
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+namespace I = llvm::Intrinsic;
+
+enum class Cat : u8 { none, scalar, slice, aggregate };
+
+// 一个值：标量是 a；切片是 a = 指针、b = 长度；结构体 / 数组是 a = 地址
+struct Val {
+    llvm::Value *a = nullptr;
+    llvm::Value *b = nullptr;
+};
+
+struct FnInfo {
+    llvm::Function *fn = nullptr;
+    bool sret = false;
+    std::vector<unsigned> first; // 每个参数占的第一个 IR 参数
+};
+
+class Emitter {
+public:
+    Emitter(const hir::Program &p, const Sources &sources, llvm::Module &m, const CodegenOptions &o)
+        : P(p), sources_(sources), m_(m), ctx_(m.getContext()), b_(ctx_), dl_(m.getDataLayout()), o_(o), di_(m) {}
+
+    void run() {
+        if (o_.debug_info) {
+            cu_ = di_.createCompileUnit(llvm::dwarf::DW_LANG_C11, file(P.root ? P.root->id : 0), "basalt", o_.release, "", 0);
+#ifdef _WIN32
+            m_.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
+#else
+            m_.addModuleFlag(llvm::Module::Warning, "Dwarf Version", 5);
+#endif
+            m_.addModuleFlag(llvm::Module::Warning, "Debug Info Version", llvm::DEBUG_METADATA_VERSION);
+        }
+        m_.setUwtable(llvm::UWTableKind::Async);
+        for (hir::Global *g : P.globals) global(g);
+        for (hir::Function *f : P.functions) declare(f);
+        for (hir::Function *f : P.functions)
+            if (f->body) define(f);
+        if (P.main) main_wrapper();
+        if (o_.debug_info) di_.finalize();
+    }
+
+private:
+    // ------------------------------------------------------------ 类型
+
+    Cat cat(const Type *t) const {
+        switch (t->kind) {
+        case TK::void_: case TK::noreturn: case TK::error: return Cat::none;
+        case TK::slice: return Cat::slice;
+        case TK::array: case TK::struct_: return Cat::aggregate;
+        default: return Cat::scalar;
+        }
+    }
+
+    llvm::Type *ptr_t() { return b_.getPtrTy(); }
+    llvm::Type *usize_t() { return b_.getInt64Ty(); }
+    llvm::StructType *slice_t() {
+        if (!slice_ty_) slice_ty_ = llvm::StructType::get(ctx_, {ptr_t(), usize_t()});
+        return slice_ty_;
+    }
+
+    // 值的类型（标量）：iN、i1、float、ptr
+    llvm::Type *value_type(const Type *t) {
+        switch (t->kind) {
+        case TK::bool_: return b_.getInt1Ty();
+        case TK::int_: return b_.getIntNTy(cast<IntType>(t)->bits);
+        case TK::float_: return cast<FloatType>(t)->bits == 32 ? b_.getFloatTy() : b_.getDoubleTy();
+        case TK::pointer: return ptr_t();
+        default: return mem_type(t);
+        }
+    }
+
+    // 内存里的类型：bool 是 i8，u3 这种扩成整字节（同 clang 的 _BitInt）
+    llvm::Type *mem_type(const Type *t) {
+        switch (t->kind) {
+        case TK::bool_: return b_.getInt8Ty();
+        case TK::int_: {
+            unsigned bits = cast<IntType>(t)->bits;
+            return b_.getIntNTy((bits + 7) / 8 * 8);
+        }
+        case TK::float_: case TK::pointer: return value_type(t);
+        case TK::slice: return slice_t();
+        case TK::array: {
+            auto *a = cast<ArrayType>(t);
+            return llvm::ArrayType::get(mem_type(a->elem), a->len);
+        }
+        case TK::struct_: return struct_type(cast<StructType>(t));
+        default: return b_.getInt8Ty();
+        }
+    }
+
+    llvm::StructType *struct_type(const StructType *st) {
+        auto it = structs_.find(st);
+        if (it != structs_.end()) return it->second;
+        llvm::StructType *s = llvm::StructType::create(ctx_, st->name);
+        structs_[st] = s;
+        std::vector<llvm::Type *> fields;
+        for (const StructField &f : st->fields) fields.push_back(mem_type(f.type));
+        s->setBody(fields);
+        return s;
+    }
+
+    uint64_t size_of(const Type *t) { return dl_.getTypeAllocSize(mem_type(t)); }
+    llvm::Align align_of(const Type *t) { return dl_.getABITypeAlign(mem_type(t)); }
+
+    // ------------------------------------------------------------ 调试信息
+
+    llvm::DIFile *file(u32 id) {
+        auto it = files_.find(id);
+        if (it != files_.end()) return it->second;
+        std::string path = id ? sources_.get(id).path : "<builtin>";
+        llvm::SmallString<256> dir;
+        llvm::sys::fs::current_path(dir);
+        llvm::DIFile *f = di_.createFile(path, dir);
+        files_[id] = f;
+        return f;
+    }
+
+    unsigned line(Span s) const { return s.file ? sources_.get(s.file).line_of(s.begin) : 0; }
+    unsigned col(Span s) const { return s.file ? sources_.get(s.file).col_of(s.begin) : 0; }
+
+    void at(Span s) {
+        if (!o_.debug_info || !scope_ || !s.file) return;
+        b_.SetCurrentDebugLocation(llvm::DILocation::get(ctx_, line(s), col(s), scope_));
+    }
+
+    llvm::DIType *di_type(const Type *t) {
+        auto it = di_types_.find(t);
+        if (it != di_types_.end()) return it->second;
+        llvm::DIType *d = nullptr;
+        switch (t->kind) {
+        case TK::bool_: d = di_.createBasicType("bool", 8, llvm::dwarf::DW_ATE_boolean); break;
+        case TK::int_: {
+            auto *i = cast<IntType>(t);
+            d = di_.createBasicType(type_name(t), mem_type(t)->getIntegerBitWidth(), i->is_signed ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
+            break;
+        }
+        case TK::float_: d = di_.createBasicType(type_name(t), cast<FloatType>(t)->bits, llvm::dwarf::DW_ATE_float); break;
+        case TK::pointer: d = di_.createPointerType(di_type(cast<PointerType>(t)->elem), 64, 0, std::nullopt, type_name(t)); break;
+        case TK::slice: {
+            auto *s = cast<SliceType>(t);
+            llvm::DIFile *f = file(0);
+            llvm::DIType *p = di_.createPointerType(di_type(s->elem), 64);
+            llvm::Metadata *els[] = {di_.createMemberType(f, "ptr", f, 0, 64, 64, 0, llvm::DINode::FlagZero, p),
+                                     di_.createMemberType(f, "len", f, 0, 64, 64, 64, llvm::DINode::FlagZero, usize_di())};
+            d = di_.createStructType(f, type_name(t), f, 0, 128, 64, llvm::DINode::FlagZero, nullptr, di_.getOrCreateArray(els));
+            break;
+        }
+        case TK::array: {
+            auto *a = cast<ArrayType>(t);
+            llvm::Metadata *sub[] = {di_.getOrCreateSubrange(0, (int64_t)a->len)};
+            d = di_.createArrayType(size_of(t) * 8, align_of(t).value() * 8, di_type(a->elem), di_.getOrCreateArray(sub));
+            break;
+        }
+        case TK::struct_: {
+            auto *st = cast<StructType>(t);
+            llvm::DIFile *f = file(st->span.file);
+            // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
+            llvm::DICompositeType *fwd = di_.createReplaceableCompositeType(llvm::dwarf::DW_TAG_structure_type, st->name, f, f, line(st->span));
+            di_types_[t] = fwd;
+            const llvm::StructLayout *lay = dl_.getStructLayout(struct_type(st));
+            std::vector<llvm::Metadata *> els;
+            for (size_t i = 0; i < st->fields.size(); i++) {
+                const StructField &fd = st->fields[i];
+                els.push_back(di_.createMemberType(f, fd.name, file(fd.span.file), line(fd.span), size_of(fd.type) * 8, align_of(fd.type).value() * 8,
+                                                   lay->getElementOffsetInBits(i), llvm::DINode::FlagZero, di_type(fd.type)));
+            }
+            d = di_.createStructType(f, st->name, f, line(st->span), size_of(t) * 8, align_of(t).value() * 8, llvm::DINode::FlagZero, nullptr,
+                                     di_.getOrCreateArray(els));
+            di_.replaceTemporary(llvm::TempDIType(fwd), d);
+            break;
+        }
+        default: d = di_.createUnspecifiedType(type_name(t)); break;
+        }
+        di_types_[t] = d;
+        return d;
+    }
+    llvm::DIType *usize_di() {
+        if (!usize_di_) usize_di_ = di_.createBasicType("usize", 64, llvm::dwarf::DW_ATE_unsigned);
+        return usize_di_;
+    }
+
+    // ------------------------------------------------------------ 全局变量、常量
+
+    llvm::GlobalVariable *global(hir::Global *g) {
+        auto it = globals_.find(g);
+        if (it != globals_.end()) return it->second;
+        llvm::Type *t = mem_type(g->type);
+        llvm::Constant *init = g->init ? constant(g->init, g->type) : llvm::Constant::getNullValue(t);
+        auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, llvm::GlobalValue::InternalLinkage, init, g->symbol);
+        gv->setAlignment(align_of(g->type));
+        if (g->is_threadlocal) gv->setThreadLocal(true);
+        if (o_.debug_info) {
+            auto *ge = di_.createGlobalVariableExpression(cu_, g->symbol, g->symbol, file(g->span.file), line(g->span), di_type(g->type), true);
+            gv->addDebugInfo(ge);
+        }
+        globals_[g] = gv;
+        return gv;
+    }
+
+    // 编译期常量 → 内存里的样子（全局变量的初值）
+    llvm::Constant *constant(const hir::Expr *e, const Type *t) {
+        switch (e->kind) {
+        case hir::EK::int_const: {
+            llvm::APInt v = cast<hir::IntConst>(e)->value;
+            auto *it = cast<IntType>(t);
+            unsigned mem = mem_type(t)->getIntegerBitWidth();
+            v = v.zextOrTrunc(it->bits);
+            return b_.getInt(it->is_signed ? v.sext(mem) : v.zext(mem));
+        }
+        case hir::EK::float_const: return llvm::ConstantFP::get(mem_type(t), cast<hir::FloatConst>(e)->value);
+        case hir::EK::bool_const: return b_.getInt8(cast<hir::BoolConst>(e)->value);
+        case hir::EK::str_const: {
+            const std::string &s = cast<hir::StrConst>(e)->value;
+            return llvm::ConstantStruct::get(slice_t(), {string_global(s), b_.getInt64(s.size())});
+        }
+        case hir::EK::undef: return llvm::Constant::getNullValue(mem_type(t));
+        case hir::EK::cast: return constant(cast<hir::Cast>(e)->value, t);
+        case hir::EK::struct_init: {
+            auto *si = cast<hir::StructInit>(e);
+            auto *st = cast<StructType>(t);
+            std::vector<llvm::Constant *> fields;
+            for (size_t i = 0; i < si->fields.size(); i++) fields.push_back(constant(si->fields[i], st->fields[i].type));
+            return llvm::ConstantStruct::get(struct_type(st), fields);
+        }
+        case hir::EK::array_init: {
+            auto *ai = cast<hir::ArrayInit>(e);
+            auto *at = cast<ArrayType>(t);
+            std::vector<llvm::Constant *> elems;
+            for (auto *x : ai->elems) elems.push_back(constant(x, at->elem));
+            return llvm::ConstantArray::get(cast<llvm::ArrayType>(mem_type(t)), elems);
+        }
+        default: return llvm::Constant::getNullValue(mem_type(t));
+        }
+    }
+
+    llvm::Constant *string_global(const std::string &s) {
+        auto it = strings_.find(s);
+        if (it != strings_.end()) return it->second;
+        auto *gv = b_.CreateGlobalString(s, ".str", 0, &m_); // 末尾带 0：给 C 也能用
+        gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        strings_[s] = gv;
+        return gv;
+    }
+
+    // ------------------------------------------------------------ 函数
+
+    FnInfo &declare(hir::Function *f) {
+        FnInfo &info = fns_[f];
+        if (info.fn) return info;
+        std::vector<llvm::Type *> params;
+        llvm::Type *ret = b_.getVoidTy();
+        Type *rt = f->type->ret;
+        switch (cat(rt)) {
+        case Cat::scalar: ret = value_type(rt); break;
+        case Cat::slice: ret = slice_t(); break; // 两个值放寄存器返回（{ ptr, i64 }）
+        case Cat::aggregate: info.sret = true; params.push_back(ptr_t()); break;
+        case Cat::none: break;
+        }
+        for (Type *pt : f->type->params) {
+            info.first.push_back((unsigned)params.size());
+            switch (cat(pt)) {
+            case Cat::scalar: params.push_back(value_type(pt)); break;
+            case Cat::slice: params.push_back(ptr_t()), params.push_back(usize_t()); break;
+            case Cat::aggregate: params.push_back(ptr_t()); break;
+            case Cat::none: break;
+            }
+        }
+        auto *fty = llvm::FunctionType::get(ret, params, false);
+        bool external = f->is_extern || f->is_export;
+        auto *fn = llvm::Function::Create(fty, external ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, f->symbol, m_);
+        fn_attrs(fn);
+        if (rt->kind == TK::noreturn) fn->addFnAttr(llvm::Attribute::NoReturn);
+        if (info.sret) {
+            llvm::AttrBuilder ab(ctx_);
+            ab.addStructRetAttr(mem_type(rt));
+            ab.addAttribute(llvm::Attribute::NoAlias);
+            ab.addAlignmentAttr(align_of(rt));
+            fn->addParamAttrs(0, ab);
+        }
+        for (size_t i = 0; i < f->type->params.size(); i++) {
+            Type *pt = f->type->params[i];
+            unsigned k = info.first[i];
+            llvm::AttrBuilder ab(ctx_);
+            switch (cat(pt)) {
+            case Cat::scalar:
+                ab.addAttribute(llvm::Attribute::NoUndef);
+                if (auto *p = dyn_cast<PointerType>(pt); p && !p->many && cat(p->elem) != Cat::none) {
+                    ab.addAttribute(llvm::Attribute::NonNull);
+                    ab.addDereferenceableAttr(size_of(p->elem));
+                    ab.addAlignmentAttr(align_of(p->elem));
+                }
+                if (pt->kind == TK::bool_) ab.addAttribute(llvm::Attribute::ZExt);
+                fn->addParamAttrs(k, ab);
+                break;
+            case Cat::slice:
+                fn->addParamAttr(k, llvm::Attribute::NoUndef);
+                fn->addParamAttr(k + 1, llvm::Attribute::NoUndef);
+                break;
+            case Cat::aggregate:
+                // 参数不能改：调用方拷一份传地址
+                ab.addAttribute(llvm::Attribute::NoUndef);
+                ab.addAttribute(llvm::Attribute::NoAlias);
+                ab.addAttribute(llvm::Attribute::ReadOnly);
+                ab.addCapturesAttr(llvm::CaptureInfo::none());
+                ab.addAttribute(llvm::Attribute::NonNull);
+                ab.addDereferenceableAttr(size_of(pt));
+                ab.addAlignmentAttr(align_of(pt));
+                fn->addParamAttrs(k, ab);
+                break;
+            case Cat::none: break;
+            }
+        }
+        info.fn = fn;
+        return info;
+    }
+
+    void define(hir::Function *f) {
+        FnInfo &info = declare(f);
+        fn_ = info.fn;
+        cur_ = f;
+        auto *entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
+        b_.SetInsertPoint(entry);
+        b_.SetCurrentDebugLocation(llvm::DebugLoc()); // 序言不带位置（同 clang；daemon.md 第 2.2 节踩过）
+        alloca_point_ = b_.CreateAlloca(b_.getInt8Ty(), nullptr, "alloca.point"); // 栈槽都插在它前面，最后删掉
+        scope_ = nullptr;
+        llvm::DISubprogram *sp = nullptr;
+        if (o_.debug_info) {
+            std::vector<llvm::Metadata *> sig;
+            sig.push_back(cat(f->type->ret) == Cat::none ? nullptr : di_type(f->type->ret));
+            for (Type *pt : f->type->params) sig.push_back(di_type(pt));
+            auto *sty = di_.createSubroutineType(di_.getOrCreateTypeArray(sig));
+            llvm::DIFile *df = file(f->span.file);
+            sp = di_.createFunction(df, f->symbol, "", df, line(f->span), sty, line(f->span), llvm::DINode::FlagPrototyped,
+                                    llvm::DISubprogram::SPFlagDefinition | llvm::DISubprogram::SPFlagLocalToUnit);
+            fn_->setSubprogram(sp);
+            scope_ = sp;
+        }
+        sret_ = info.sret ? fn_->getArg(0) : nullptr;
+        // 参数：标量、切片存进栈槽（调试器能看、和局部变量一样处理）；结构体、数组直接用调用方给的地址
+        for (size_t i = 0; i < f->params.size(); i++) {
+            hir::Local *p = f->params[i];
+            unsigned k = info.first[i];
+            llvm::Value *slot = nullptr;
+            switch (cat(p->type)) {
+            case Cat::scalar:
+                slot = new_slot(p->type, p->name);
+                store(slot, p->type, {fn_->getArg(k)});
+                break;
+            case Cat::slice:
+                slot = new_slot(p->type, p->name);
+                store(slot, p->type, {fn_->getArg(k), fn_->getArg(k + 1)});
+                break;
+            case Cat::aggregate: slot = fn_->getArg(k); break;
+            case Cat::none: break;
+            }
+            if (!slot) continue;
+            fn_->getArg(k)->setName(p->name);
+            locals_[p] = slot;
+            if (o_.debug_info && p->name != "_") {
+                auto *var = di_.createParameterVariable(sp, p->name, (unsigned)i + 1, file(p->span.file), line(p->span), di_type(p->type), true);
+                di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(p->span), col(p->span), sp), b_.GetInsertBlock());
+            }
+        }
+        scopes_.clear();
+        loops_.clear();
+        block(f->body);
+        if (!terminated()) {
+            if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
+            else b_.CreateUnreachable();
+        }
+        alloca_point_->eraseFromParent();
+        alloca_point_ = nullptr;
+        if (o_.debug_info) di_.finalizeSubprogram(sp);
+        locals_.clear();
+        fn_ = nullptr;
+        cur_ = nullptr;
+    }
+
+    // C 的 main：初始化运行时，调 basalt 的 main
+    void main_wrapper() {
+        auto *fty = llvm::FunctionType::get(b_.getInt32Ty(), {b_.getInt32Ty(), ptr_t()}, false);
+        auto *fn = llvm::Function::Create(fty, llvm::GlobalValue::ExternalLinkage, "main", m_);
+        fn_attrs(fn);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        b_.CreateCall(rt("bs_rt_init", b_.getVoidTy(), {b_.getInt32Ty(), ptr_t()}), {fn->getArg(0), fn->getArg(1)});
+        b_.CreateCall(fns_[P.main].fn);
+        b_.CreateRet(b_.getInt32(0));
+    }
+
+    // 每个函数都有的属性：没有异常（nounwind）；带展开表（uwtable，同 clang：panic 的栈回溯、调试器靠它走栈；
+    // Windows 上没有它 .pdata 里没有这个函数，栈走到这里就断了）；debug 档留帧指针（同 clang -O0）
+    void fn_attrs(llvm::Function *fn) {
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        fn->setUWTableKind(llvm::UWTableKind::Async);
+        if (!o_.release) fn->addFnAttr("frame-pointer", "all");
+    }
+
+    llvm::Function *rt(StringRef name, llvm::Type *ret, llvm::ArrayRef<llvm::Type *> params, bool noreturn = false) {
+        llvm::Function *f = m_.getFunction(name);
+        if (f) return f;
+        f = llvm::Function::Create(llvm::FunctionType::get(ret, params, false), llvm::GlobalValue::ExternalLinkage, name, m_);
+        f->addFnAttr(llvm::Attribute::NoUnwind);
+        if (noreturn) {
+            f->addFnAttr(llvm::Attribute::NoReturn);
+            f->addFnAttr(llvm::Attribute::Cold);
+        }
+        return f;
+    }
+
+    // ------------------------------------------------------------ 栈槽、读写
+
+    llvm::Value *new_slot(const Type *t, StringRef name = "") {
+        llvm::IRBuilderBase::InsertPointGuard guard(b_);
+        b_.SetInsertPoint(alloca_point_);
+        b_.SetCurrentDebugLocation(llvm::DebugLoc()); // 栈槽不带位置（SetInsertPoint 会拿插入点那条指令的位置）
+        auto *a = b_.CreateAlloca(mem_type(t), nullptr, name);
+        a->setAlignment(align_of(t));
+        return a;
+    }
+
+    Val load(llvm::Value *addr, const Type *t) {
+        switch (cat(t)) {
+        case Cat::scalar: {
+            llvm::Type *mt = mem_type(t), *vt = value_type(t);
+            auto *l = b_.CreateAlignedLoad(mt, addr, align_of(t));
+            if (mt == vt) return {l};
+            if (t->kind == TK::bool_) {
+                l->setMetadata(llvm::LLVMContext::MD_range, llvm::MDBuilder(ctx_).createRange(llvm::APInt(8, 0), llvm::APInt(8, 2)));
+                return {b_.CreateTrunc(l, vt)};
+            }
+            return {b_.CreateTrunc(l, vt)};
+        }
+        case Cat::slice: {
+            llvm::Value *p = b_.CreateAlignedLoad(ptr_t(), b_.CreateStructGEP(slice_t(), addr, 0), llvm::Align(8));
+            llvm::Value *n = b_.CreateAlignedLoad(usize_t(), b_.CreateStructGEP(slice_t(), addr, 1), llvm::Align(8));
+            return {p, n};
+        }
+        case Cat::aggregate: return {addr};
+        case Cat::none: return {};
+        }
+        return {};
+    }
+
+    void store(llvm::Value *addr, const Type *t, Val v) {
+        switch (cat(t)) {
+        case Cat::scalar: {
+            llvm::Type *mt = mem_type(t);
+            llvm::Value *x = v.a;
+            if (x->getType() != mt) {
+                auto *it = dyn_cast<IntType>(t);
+                x = it && it->is_signed ? b_.CreateSExt(x, mt) : b_.CreateZExt(x, mt);
+            }
+            b_.CreateAlignedStore(x, addr, align_of(t));
+            break;
+        }
+        case Cat::slice:
+            b_.CreateAlignedStore(v.a, b_.CreateStructGEP(slice_t(), addr, 0), llvm::Align(8));
+            b_.CreateAlignedStore(v.b, b_.CreateStructGEP(slice_t(), addr, 1), llvm::Align(8));
+            break;
+        case Cat::aggregate:
+            if (v.a != addr) b_.CreateMemCpy(addr, align_of(t), v.a, align_of(t), size_of(t));
+            break;
+        case Cat::none: break;
+        }
+    }
+
+    bool terminated() const { return b_.GetInsertBlock()->hasTerminator(); }
+
+    // 走不到的代码（return / break 后面）：开一个没有前驱的块接着生成，LLVM 会删掉
+    void dead_block() { b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "dead", fn_)); }
+
+    llvm::BasicBlock *new_block(const char *name) { return llvm::BasicBlock::Create(ctx_, name, fn_); }
+
+    // ------------------------------------------------------------ 检查（debug 档）和 panic
+
+    llvm::Constant *file_name(Span s) { return string_global(s.file ? sources_.get(s.file).path : "?"); }
+
+    // cond 成立就继续；不成立的那路（冷的）调 fail 生成的 panic
+    template <class F> void require(llvm::Value *ok, F fail) {
+        llvm::BasicBlock *pass = new_block("check.ok"), *bad = new_block("check.fail");
+        b_.CreateCondBr(ok, pass, bad, llvm::MDBuilder(ctx_).createLikelyBranchWeights());
+        b_.SetInsertPoint(bad);
+        fail();
+        b_.CreateUnreachable();
+        b_.SetInsertPoint(pass);
+    }
+
+    void panic(const char *msg, Span s) {
+        llvm::Function *f = rt("bs_panic", b_.getVoidTy(), {ptr_t(), ptr_t(), b_.getInt32Ty()}, true);
+        b_.CreateCall(f, {string_global(msg), file_name(s), b_.getInt32(line(s))});
+    }
+
+    bool checks() const { return !o_.release; }
+
+    // ------------------------------------------------------------ 语句
+
+    void block(hir::Block *blk) {
+        llvm::DIScope *outer = scope_;
+        if (o_.debug_info && scope_ && blk->span.file && blk != cur_->body)
+            scope_ = di_.createLexicalBlock(scope_, file(blk->span.file), line(blk->span), col(blk->span));
+        scopes_.emplace_back();
+        for (hir::Stmt *s : blk->stmts) {
+            if (terminated()) dead_block();
+            stmt(s);
+        }
+        if (!terminated()) run_defers(scopes_.size() - 1);
+        scopes_.pop_back();
+        scope_ = outer;
+    }
+
+    // 倒序跑 [from, 末尾) 这几层作用域登记的 defer（每个出口各抄一份，syntax.md 第 10 节）
+    void run_defers(size_t from) {
+        for (size_t i = scopes_.size(); i-- > from;) {
+            std::vector<hir::Stmt *> defers = scopes_[i]; // 拷一份：跑 defer 的体时作用域栈会变
+            for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
+                if (terminated()) dead_block();
+                stmt(*it);
+            }
+        }
+    }
+
+    void stmt(hir::Stmt *s) {
+        at(s->span);
+        switch (s->kind) {
+        case hir::SK::expr: emit(cast<hir::ExprStmt>(s)->expr); break;
+        case hir::SK::var: {
+            auto *v = cast<hir::VarStmt>(s);
+            hir::Local *l = v->local;
+            llvm::Value *slot = new_slot(l->type, l->name);
+            locals_[l] = slot;
+            if (o_.debug_info && !l->hidden && l->name != "_") {
+                auto *var = di_.createAutoVariable(scope_, l->name, file(l->span.file), line(l->span), di_type(l->type), true);
+                di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(l->span), col(l->span), scope_), b_.GetInsertBlock());
+            }
+            if (v->init) emit_into(v->init, slot);
+            else if (checks()) b_.CreateMemSet(slot, b_.getInt8(0xAA), size_of(l->type), align_of(l->type)); // undefined：debug 档填 0xAA
+            break;
+        }
+        case hir::SK::assign: {
+            auto *a = cast<hir::AssignStmt>(s);
+            llvm::Value *dst = place(a->lhs);
+            if (cat(a->lhs->type) == Cat::aggregate) {
+                // 右边可能读左边（v = .{ .x = v.y, .y = v.x }）：先算进临时的，再拷过去
+                llvm::Value *tmp = new_slot(a->lhs->type, "tmp");
+                emit_into(a->rhs, tmp);
+                store(dst, a->lhs->type, {tmp});
+            } else {
+                store(dst, a->lhs->type, emit(a->rhs));
+            }
+            break;
+        }
+        case hir::SK::compound_assign: {
+            auto *a = cast<hir::CompoundAssign>(s);
+            llvm::Value *dst = place(a->lhs);
+            Val cur = load(dst, a->lhs->type);
+            Val rhs = emit(a->rhs);
+            at(s->span);
+            store(dst, a->lhs->type, {binop(a->op, a->lhs->type, cur.a, rhs.a, a->rhs->type, s->span)});
+            break;
+        }
+        case hir::SK::block: block(cast<hir::Block>(s)); break;
+        case hir::SK::if_: {
+            auto *i = cast<hir::IfStmt>(s);
+            llvm::Value *c = emit(i->cond).a;
+            llvm::BasicBlock *then = new_block("if.then"), *end = new_block("if.end");
+            llvm::BasicBlock *els = i->otherwise ? new_block("if.else") : end;
+            b_.CreateCondBr(c, then, els);
+            b_.SetInsertPoint(then);
+            stmt_scoped(i->then);
+            if (!terminated()) b_.CreateBr(end);
+            if (i->otherwise) {
+                b_.SetInsertPoint(els);
+                stmt_scoped(i->otherwise);
+                if (!terminated()) b_.CreateBr(end);
+            }
+            b_.SetInsertPoint(end);
+            break;
+        }
+        case hir::SK::while_: {
+            auto *w = cast<hir::WhileStmt>(s);
+            llvm::BasicBlock *cond = new_block(w->once ? "block" : "while.cond"), *body = new_block("while.body"),
+                             *cont = w->cont ? new_block("while.cont") : cond, *end = new_block("while.end");
+            b_.CreateBr(cond);
+            b_.SetInsertPoint(cond);
+            if (w->cond) {
+                at(w->cond->span);
+                b_.CreateCondBr(emit(w->cond).a, body, end);
+            } else {
+                b_.CreateBr(body);
+            }
+            b_.SetInsertPoint(body);
+            loops_.push_back({w, end, w->once ? end : cont, scopes_.size()});
+            stmt_scoped(w->body);
+            if (!terminated()) b_.CreateBr(w->once ? end : cont);
+            if (w->cont) {
+                b_.SetInsertPoint(cont);
+                at(w->cont->span);
+                stmt_scoped(w->cont);
+                if (!terminated()) b_.CreateBr(cond);
+            }
+            loops_.pop_back();
+            b_.SetInsertPoint(end);
+            break;
+        }
+        case hir::SK::break_: case hir::SK::continue_: {
+            const hir::WhileStmt *target = s->kind == hir::SK::break_ ? cast<hir::BreakStmt>(s)->target : cast<hir::ContinueStmt>(s)->target;
+            for (auto it = loops_.rbegin(); it != loops_.rend(); ++it) {
+                if (it->loop != target) continue;
+                run_defers(it->depth);
+                if (!terminated()) b_.CreateBr(s->kind == hir::SK::break_ ? it->brk : it->cont);
+                break;
+            }
+            break;
+        }
+        case hir::SK::return_: {
+            auto *r = cast<hir::ReturnStmt>(s);
+            // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）
+            Val v;
+            if (r->value) {
+                if (cat(r->value->type) == Cat::aggregate) emit_into(r->value, sret_);
+                else v = emit(r->value);
+            }
+            run_defers(0);
+            if (terminated()) break;
+            at(s->span);
+            Type *rt = cur_->type->ret;
+            switch (cat(rt)) {
+            case Cat::scalar: b_.CreateRet(v.a); break;
+            case Cat::slice: {
+                llvm::Value *agg = llvm::PoisonValue::get(slice_t());
+                agg = b_.CreateInsertValue(agg, v.a, 0);
+                agg = b_.CreateInsertValue(agg, v.b, 1);
+                b_.CreateRet(agg);
+                break;
+            }
+            default: b_.CreateRetVoid(); break;
+            }
+            break;
+        }
+        case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)->body); break;
+        case hir::SK::print: print(cast<hir::PrintStmt>(s)); break;
+        case hir::SK::unreachable:
+            if (checks()) panic("reached unreachable code", s->span);
+            b_.CreateUnreachable();
+            break;
+        }
+    }
+
+    // if / while 的体：自己一层作用域（体是一条语句时，它登记的 defer 在体结束时跑）
+    void stmt_scoped(hir::Stmt *s) {
+        if (isa<hir::Block>(s)) return stmt(s);
+        scopes_.emplace_back();
+        stmt(s);
+        if (!terminated()) run_defers(scopes_.size() - 1);
+        scopes_.pop_back();
+    }
+
+    void print(hir::PrintStmt *p) {
+        llvm::Value *fd = b_.getInt32(p->to_stderr ? 2 : 1);
+        llvm::Function *bytes = rt("bs_print_bytes", b_.getVoidTy(), {b_.getInt32Ty(), ptr_t(), usize_t()});
+        auto text = [&](const std::string &s) {
+            if (!s.empty()) b_.CreateCall(bytes, {fd, string_global(s), b_.getInt64(s.size())});
+        };
+        for (const hir::PrintPart &part : p->parts) {
+            if (!part.value) {
+                text(part.text);
+                continue;
+            }
+            Val v = emit(part.value);
+            at(p->span);
+            const Type *t = part.value->type;
+            if (auto *it = dyn_cast<IntType>(t)) {
+                llvm::Value *x = it->is_signed ? b_.CreateSExt(v.a, b_.getInt64Ty()) : b_.CreateZExt(v.a, b_.getInt64Ty());
+                b_.CreateCall(rt(it->is_signed ? "bs_print_i64" : "bs_print_u64", b_.getVoidTy(), {b_.getInt32Ty(), b_.getInt64Ty()}), {fd, x});
+            } else if (auto *ft = dyn_cast<FloatType>(t)) {
+                llvm::Value *x = ft->bits == 32 ? b_.CreateFPExt(v.a, b_.getDoubleTy()) : v.a;
+                b_.CreateCall(rt("bs_print_f64", b_.getVoidTy(), {b_.getInt32Ty(), b_.getDoubleTy(), b_.getInt32Ty()}), {fd, x, b_.getInt32(ft->bits)});
+            } else if (t->kind == TK::bool_) {
+                b_.CreateCall(rt("bs_print_bool", b_.getVoidTy(), {b_.getInt32Ty(), b_.getInt8Ty()}), {fd, b_.CreateZExt(v.a, b_.getInt8Ty())});
+            } else {
+                b_.CreateCall(bytes, {fd, v.a, v.b});
+            }
+        }
+        if (p->newline) text("\n");
+    }
+
+    // ------------------------------------------------------------ 表达式
+
+    // 表达式的值（结构体 / 数组：如果本来就是一个位置，直接给位置的地址，别改它；不是的话算进临时的）
+    Val emit(hir::Expr *e) {
+        switch (cat(e->type)) {
+        case Cat::aggregate: {
+            if (is_place(e)) return {place(e)};
+            llvm::Value *tmp = new_slot(e->type, "tmp");
+            emit_into(e, tmp);
+            return {tmp};
+        }
+        case Cat::none:
+            if (auto *c = dyn_cast<hir::Call>(e)) call(c, nullptr);
+            else if (!isa<hir::Undef>(e)) value(e);
+            return {};
+        default: return value(e);
+        }
+    }
+
+    // 把 e 的值写进 dst（结构体、数组按字段写，不经临时）
+    void emit_into(hir::Expr *e, llvm::Value *dst) {
+        if (cat(e->type) != Cat::aggregate) {
+            store(dst, e->type, emit(e));
+            return;
+        }
+        switch (e->kind) {
+        case hir::EK::struct_init: {
+            auto *si = cast<hir::StructInit>(e);
+            auto *st = cast<StructType>(e->type);
+            llvm::StructType *lt = struct_type(st);
+            for (size_t i = 0; i < si->fields.size(); i++) emit_into(si->fields[i], b_.CreateStructGEP(lt, dst, (unsigned)i));
+            return;
+        }
+        case hir::EK::array_init: {
+            auto *ai = cast<hir::ArrayInit>(e);
+            llvm::Type *lt = mem_type(e->type);
+            for (size_t i = 0; i < ai->elems.size(); i++) emit_into(ai->elems[i], b_.CreateConstInBoundsGEP2_64(lt, dst, 0, i));
+            return;
+        }
+        case hir::EK::call: call(cast<hir::Call>(e), dst); return;
+        case hir::EK::if_expr: {
+            auto *i = cast<hir::IfExpr>(e);
+            llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
+            b_.CreateCondBr(value(i->cond).a, then, els);
+            b_.SetInsertPoint(then);
+            emit_into(i->then, dst);
+            b_.CreateBr(end);
+            b_.SetInsertPoint(els);
+            emit_into(i->otherwise, dst);
+            b_.CreateBr(end);
+            b_.SetInsertPoint(end);
+            return;
+        }
+        default: store(dst, e->type, {place_or_temp(e)}); return;
+        }
+    }
+
+    static bool is_place(const hir::Expr *e) {
+        switch (e->kind) {
+        case hir::EK::local: case hir::EK::global: case hir::EK::deref: return true;
+        case hir::EK::field: return is_place(cast<hir::FieldRef>(e)->base);
+        case hir::EK::index: {
+            auto *i = cast<hir::IndexRef>(e);
+            return !isa<ArrayType>(i->base->type) || is_place(i->base);
+        }
+        default: return false;
+        }
+    }
+
+    // 结构体 / 数组的值的地址：位置直接给，别的算进临时的
+    llvm::Value *place_or_temp(hir::Expr *e) {
+        if (is_place(e)) return place(e);
+        llvm::Value *tmp = new_slot(e->type, "tmp");
+        emit_into(e, tmp);
+        return tmp;
+    }
+
+    // 位置的地址
+    llvm::Value *place(hir::Expr *e) {
+        switch (e->kind) {
+        case hir::EK::local: return locals_.at(cast<hir::LocalRef>(e)->local);
+        case hir::EK::global: return global(cast<hir::GlobalRef>(e)->global);
+        case hir::EK::deref: return value(cast<hir::Deref>(e)->ptr).a;
+        case hir::EK::field: {
+            auto *f = cast<hir::FieldRef>(e);
+            llvm::Value *base = place_or_temp(f->base);
+            at(e->span);
+            return b_.CreateStructGEP(struct_type(cast<StructType>(f->base->type)), base, f->index);
+        }
+        case hir::EK::index: {
+            auto *ix = cast<hir::IndexRef>(e);
+            const Type *bt = ix->base->type;
+            if (auto *a = dyn_cast<ArrayType>(bt)) {
+                llvm::Value *base = place_or_temp(ix->base);
+                llvm::Value *i = value(ix->index).a;
+                at(e->span);
+                if (ix->checked && checks()) bounds(i, b_.getInt64(a->len), e->span);
+                return b_.CreateInBoundsGEP(mem_type(bt), base, {b_.getInt64(0), i});
+            }
+            if (isa<SliceType>(bt)) {
+                Val s = value(ix->base);
+                llvm::Value *i = value(ix->index).a;
+                at(e->span);
+                if (ix->checked && checks()) bounds(i, s.b, e->span);
+                return b_.CreateInBoundsGEP(mem_type(ix->type), s.a, i);
+            }
+            llvm::Value *p = value(ix->base).a; // [*]T
+            llvm::Value *i = value(ix->index).a;
+            return b_.CreateInBoundsGEP(mem_type(ix->type), p, i);
+        }
+        default: {
+            // 不是位置的值（结构体的临时值上取字段时走到这里）
+            llvm::Value *tmp = new_slot(e->type, "tmp");
+            emit_into(e, tmp);
+            return tmp;
+        }
+        }
+    }
+
+    void bounds(llvm::Value *i, llvm::Value *len, Span s) {
+        require(b_.CreateICmpULT(i, len), [&] {
+            llvm::Function *f = rt("bs_panic_index", b_.getVoidTy(), {usize_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
+            b_.CreateCall(f, {i, len, file_name(s), b_.getInt32(line(s))});
+        });
+    }
+
+    // 标量 / 切片的值
+    Val value(hir::Expr *e) {
+        switch (e->kind) {
+        case hir::EK::int_const: {
+            auto *c = cast<hir::IntConst>(e);
+            return {b_.getInt(c->value.zextOrTrunc(cast<IntType>(e->type)->bits))};
+        }
+        case hir::EK::float_const: return {llvm::ConstantFP::get(value_type(e->type), cast<hir::FloatConst>(e)->value)};
+        case hir::EK::bool_const: return {b_.getInt1(cast<hir::BoolConst>(e)->value)};
+        case hir::EK::str_const: {
+            const std::string &s = cast<hir::StrConst>(e)->value;
+            return {string_global(s), b_.getInt64(s.size())};
+        }
+        case hir::EK::undef: return {llvm::PoisonValue::get(cat(e->type) == Cat::scalar ? value_type(e->type) : b_.getInt8Ty())};
+        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: {
+            llvm::Value *addr = place(e);
+            return load(addr, e->type);
+        }
+        case hir::EK::addr_of: return {place(cast<hir::AddrOf>(e)->place)};
+        case hir::EK::len: {
+            auto *l = cast<hir::Len>(e);
+            if (auto *a = dyn_cast<ArrayType>(l->base->type)) {
+                if (!is_place(l->base)) emit(l->base); // 有副作用的照算
+                return {b_.getInt64(a->len)};
+            }
+            return {value(l->base).b};
+        }
+        case hir::EK::slice: return slice(cast<hir::SliceOf>(e));
+        case hir::EK::call: return call(cast<hir::Call>(e), nullptr);
+        case hir::EK::binary: {
+            auto *bi = cast<hir::Binary>(e);
+            llvm::Value *a = value(bi->lhs).a;
+            llvm::Value *c = value(bi->rhs).a;
+            at(e->span);
+            return {binop(bi->op, e->type, a, c, bi->rhs->type, e->span)};
+        }
+        case hir::EK::unary: return {unop(cast<hir::Unary>(e))};
+        case hir::EK::compare: return {compare(cast<hir::Compare>(e))};
+        case hir::EK::logical: {
+            auto *l = cast<hir::Logical>(e);
+            llvm::Value *a = value(l->lhs).a;
+            llvm::BasicBlock *from = b_.GetInsertBlock(), *rhs = new_block(l->is_and ? "and.rhs" : "or.rhs"), *end = new_block("logic.end");
+            if (l->is_and) b_.CreateCondBr(a, rhs, end);
+            else b_.CreateCondBr(a, end, rhs);
+            b_.SetInsertPoint(rhs);
+            llvm::Value *c = value(l->rhs).a;
+            llvm::BasicBlock *rhs_end = b_.GetInsertBlock();
+            b_.CreateBr(end);
+            b_.SetInsertPoint(end);
+            llvm::PHINode *phi = b_.CreatePHI(b_.getInt1Ty(), 2);
+            phi->addIncoming(b_.getInt1(!l->is_and), from);
+            phi->addIncoming(c, rhs_end);
+            return {phi};
+        }
+        case hir::EK::cast: return cast_value(cast<hir::Cast>(e));
+        case hir::EK::if_expr: {
+            auto *i = cast<hir::IfExpr>(e);
+            llvm::Value *c = value(i->cond).a;
+            llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
+            b_.CreateCondBr(c, then, els);
+            b_.SetInsertPoint(then);
+            Val a = value(i->then);
+            llvm::BasicBlock *then_end = b_.GetInsertBlock();
+            b_.CreateBr(end);
+            b_.SetInsertPoint(els);
+            Val d = value(i->otherwise);
+            llvm::BasicBlock *els_end = b_.GetInsertBlock();
+            b_.CreateBr(end);
+            b_.SetInsertPoint(end);
+            Val out;
+            llvm::PHINode *pa = b_.CreatePHI(a.a->getType(), 2);
+            pa->addIncoming(a.a, then_end);
+            pa->addIncoming(d.a, els_end);
+            out.a = pa;
+            if (a.b) {
+                llvm::PHINode *pb = b_.CreatePHI(a.b->getType(), 2);
+                pb->addIncoming(a.b, then_end);
+                pb->addIncoming(d.b, els_end);
+                out.b = pb;
+            }
+            return out;
+        }
+        case hir::EK::struct_init: case hir::EK::array_init: return {place_or_temp(e)};
+        }
+        return {};
+    }
+
+    Val slice(hir::SliceOf *s) {
+        llvm::Value *ptr = nullptr, *len = nullptr;
+        const Type *bt = s->base->type;
+        llvm::Type *elem = nullptr;
+        if (auto *a = dyn_cast<ArrayType>(bt)) {
+            ptr = place(s->base);
+            len = b_.getInt64(a->len);
+            elem = mem_type(a->elem);
+        } else {
+            Val v = value(s->base);
+            ptr = v.a;
+            len = v.b;
+            elem = mem_type(cast<SliceType>(bt)->elem);
+        }
+        llvm::Value *lo = value(s->lo).a;
+        llvm::Value *hi = s->hi ? value(s->hi).a : len;
+        at(s->span);
+        if (checks()) {
+            require(b_.CreateAnd(b_.CreateICmpULE(lo, hi), b_.CreateICmpULE(hi, len)), [&] {
+                llvm::Function *f = rt("bs_panic_slice", b_.getVoidTy(), {usize_t(), usize_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
+                b_.CreateCall(f, {lo, hi, len, file_name(s->span), b_.getInt32(line(s->span))});
+            });
+        }
+        return {b_.CreateInBoundsGEP(elem, ptr, lo), b_.CreateSub(hi, lo, "", /*HasNUW=*/true)};
+    }
+
+    Val call(hir::Call *c, llvm::Value *dst) {
+        FnInfo &info = declare(c->callee);
+        std::vector<llvm::Value *> args;
+        llvm::Value *sret = nullptr;
+        if (info.sret) {
+            sret = dst ? dst : new_slot(c->type, "ret");
+            args.push_back(sret);
+        }
+        for (hir::Expr *a : c->args) {
+            switch (cat(a->type)) {
+            case Cat::scalar: args.push_back(value(a).a); break;
+            case Cat::slice: {
+                Val v = value(a);
+                args.push_back(v.a);
+                args.push_back(v.b);
+                break;
+            }
+            case Cat::aggregate: {
+                // 参数不能改：调用方拷一份传地址（LLVM 能证明原值没变时去掉拷贝）
+                llvm::Value *tmp = new_slot(a->type, "arg");
+                emit_into(a, tmp);
+                args.push_back(tmp);
+                break;
+            }
+            case Cat::none: break;
+            }
+        }
+        at(c->span);
+        llvm::CallInst *call = b_.CreateCall(info.fn, args);
+        call->setAttributes(info.fn->getAttributes());
+        if (c->type->kind == TK::noreturn) {
+            b_.CreateUnreachable();
+            dead_block();
+            return {};
+        }
+        switch (cat(c->type)) {
+        case Cat::scalar: return {call};
+        case Cat::slice: return {b_.CreateExtractValue(call, 0), b_.CreateExtractValue(call, 1)};
+        case Cat::aggregate:
+            if (dst && dst != sret) store(dst, c->type, {sret});
+            return {sret};
+        case Cat::none: return {};
+        }
+        return {};
+    }
+
+    // 整数运算（debug 档查溢出，release 档标 nsw / nuw）、浮点运算
+    llvm::Value *binop(hir::BinOp op, const Type *t, llvm::Value *a, llvm::Value *c, const Type *rhs_t, Span s) {
+        if (t->is_float()) {
+            switch (op) {
+            case hir::BinOp::add: return b_.CreateFAdd(a, c);
+            case hir::BinOp::sub: return b_.CreateFSub(a, c);
+            case hir::BinOp::mul: return b_.CreateFMul(a, c);
+            case hir::BinOp::div: return b_.CreateFDiv(a, c);
+            default: return a;
+            }
+        }
+        auto *it = cast<IntType>(t);
+        bool sg = it->is_signed;
+        switch (op) {
+        case hir::BinOp::add: case hir::BinOp::sub: case hir::BinOp::mul: {
+            if (checks()) {
+                I::ID id = op == hir::BinOp::add ? (sg ? I::sadd_with_overflow : I::uadd_with_overflow)
+                           : op == hir::BinOp::sub ? (sg ? I::ssub_with_overflow : I::usub_with_overflow)
+                                                   : (sg ? I::smul_with_overflow : I::umul_with_overflow);
+                llvm::Value *r = b_.CreateBinaryIntrinsic(id, a, c);
+                require(b_.CreateNot(b_.CreateExtractValue(r, 1)), [&] { panic("integer overflow", s); });
+                return b_.CreateExtractValue(r, 0);
+            }
+            if (op == hir::BinOp::add) return b_.CreateAdd(a, c, "", !sg, sg);
+            if (op == hir::BinOp::sub) return b_.CreateSub(a, c, "", !sg, sg);
+            return b_.CreateMul(a, c, "", !sg, sg);
+        }
+        case hir::BinOp::add_wrap: return b_.CreateAdd(a, c);
+        case hir::BinOp::sub_wrap: return b_.CreateSub(a, c);
+        case hir::BinOp::mul_wrap: return b_.CreateMul(a, c);
+        case hir::BinOp::div: case hir::BinOp::rem: {
+            // 除以 0 所有档都查；INT_MIN / -1 按回绕（商是 INT_MIN、余数是 0，syntax.md 第 2.2 节）
+            llvm::Value *zero = llvm::ConstantInt::get(a->getType(), 0);
+            require(b_.CreateICmpNE(c, zero), [&] { panic("division by zero", s); });
+            if (!sg) return op == hir::BinOp::div ? b_.CreateUDiv(a, c) : b_.CreateURem(a, c);
+            llvm::Value *m1 = b_.CreateICmpEQ(c, llvm::ConstantInt::getSigned(a->getType(), -1));
+            llvm::Value *safe = b_.CreateSelect(m1, llvm::ConstantInt::get(a->getType(), 1), c);
+            if (op == hir::BinOp::div) return b_.CreateSelect(m1, b_.CreateNeg(a), b_.CreateSDiv(a, safe));
+            return b_.CreateSelect(m1, zero, b_.CreateSRem(a, safe));
+        }
+        case hir::BinOp::band: return b_.CreateAnd(a, c);
+        case hir::BinOp::bor: return b_.CreateOr(a, c);
+        case hir::BinOp::bxor: return b_.CreateXor(a, c);
+        case hir::BinOp::shl: case hir::BinOp::shr: {
+            // 位数的类型可以和左边不一样；位数 >= 位宽：debug 档停，release 档取模
+            unsigned bits = it->bits;
+            llvm::Value *n = b_.CreateZExtOrTrunc(c, a->getType());
+            unsigned nbits = cast<IntType>(rhs_t)->bits;
+            if (checks()) {
+                llvm::Value *amount = nbits < 64 ? b_.CreateZExt(c, b_.getInt64Ty()) : c;
+                require(b_.CreateICmpULT(amount, llvm::ConstantInt::get(amount->getType(), bits)), [&] { panic("shift amount is too large", s); });
+            } else {
+                n = (bits & (bits - 1)) == 0 ? b_.CreateAnd(n, bits - 1) : b_.CreateURem(n, llvm::ConstantInt::get(a->getType(), bits));
+            }
+            if (op == hir::BinOp::shl) return b_.CreateShl(a, n);
+            return sg ? b_.CreateAShr(a, n) : b_.CreateLShr(a, n);
+        }
+        }
+        return a;
+    }
+
+    llvm::Value *unop(hir::Unary *u) {
+        llvm::Value *x = value(u->operand).a;
+        at(u->span);
+        switch (u->op) {
+        case hir::UnOp::not_: return b_.CreateNot(x);
+        case hir::UnOp::bnot: return b_.CreateNot(x);
+        case hir::UnOp::neg_wrap: return b_.CreateNeg(x);
+        case hir::UnOp::neg:
+            if (u->type->is_float()) return b_.CreateFNeg(x);
+            if (checks()) {
+                llvm::Value *r = b_.CreateBinaryIntrinsic(I::ssub_with_overflow, llvm::ConstantInt::get(x->getType(), 0), x);
+                require(b_.CreateNot(b_.CreateExtractValue(r, 1)), [&] { panic("integer overflow", u->span); });
+                return b_.CreateExtractValue(r, 0);
+            }
+            return b_.CreateNSWNeg(x);
+        }
+        return x;
+    }
+
+    llvm::Value *compare(hir::Compare *c) {
+        llvm::Value *a = value(c->lhs).a, *d = value(c->rhs).a;
+        at(c->span);
+        const Type *t = c->lhs->type;
+        if (t->is_float()) {
+            switch (c->op) {
+            case hir::CmpOp::eq: return b_.CreateFCmpOEQ(a, d);
+            case hir::CmpOp::ne: return b_.CreateFCmpUNE(a, d);
+            case hir::CmpOp::lt: return b_.CreateFCmpOLT(a, d);
+            case hir::CmpOp::le: return b_.CreateFCmpOLE(a, d);
+            case hir::CmpOp::gt: return b_.CreateFCmpOGT(a, d);
+            case hir::CmpOp::ge: return b_.CreateFCmpOGE(a, d);
+            }
+        }
+        bool sg = isa<IntType>(t) && cast<IntType>(t)->is_signed;
+        switch (c->op) {
+        case hir::CmpOp::eq: return b_.CreateICmpEQ(a, d);
+        case hir::CmpOp::ne: return b_.CreateICmpNE(a, d);
+        case hir::CmpOp::lt: return sg ? b_.CreateICmpSLT(a, d) : b_.CreateICmpULT(a, d);
+        case hir::CmpOp::le: return sg ? b_.CreateICmpSLE(a, d) : b_.CreateICmpULE(a, d);
+        case hir::CmpOp::gt: return sg ? b_.CreateICmpSGT(a, d) : b_.CreateICmpUGT(a, d);
+        case hir::CmpOp::ge: return sg ? b_.CreateICmpSGE(a, d) : b_.CreateICmpUGE(a, d);
+        }
+        return a;
+    }
+
+    Val cast_value(hir::Cast *c) {
+        Val v = value(c->value);
+        at(c->span);
+        const Type *from = c->value->type, *to = c->type;
+        switch (c->cast) {
+        case hir::CastKind::int_resize: {
+            auto *fi = cast<IntType>(from), *ti = cast<IntType>(to);
+            llvm::Value *x = v.a;
+            llvm::Type *tt = value_type(to);
+            llvm::Value *r = ti->bits < fi->bits ? b_.CreateTrunc(x, tt) : ti->bits > fi->bits ? (fi->is_signed ? b_.CreateSExt(x, tt) : b_.CreateZExt(x, tt)) : x;
+            if (c->checked && checks()) {
+                // 装不装得下：截断的看截完再扩回来是不是原值；同宽或变宽、符号变了的看是不是负数
+                llvm::Value *ok = nullptr;
+                if (ti->bits < fi->bits) {
+                    llvm::Value *back = ti->is_signed ? b_.CreateSExt(r, x->getType()) : b_.CreateZExt(r, x->getType());
+                    ok = b_.CreateICmpEQ(back, x);
+                } else if (fi->is_signed && !ti->is_signed) {
+                    ok = b_.CreateICmpSGE(x, llvm::ConstantInt::get(x->getType(), 0));
+                } else if (!fi->is_signed && ti->is_signed && ti->bits == fi->bits) {
+                    ok = b_.CreateICmpSGE(x, llvm::ConstantInt::get(x->getType(), 0));
+                }
+                if (ok) require(ok, [&] { panic("integer cast doesn't fit", c->span); });
+            }
+            return {r};
+        }
+        case hir::CastKind::int_to_float:
+            return {cast<IntType>(from)->is_signed ? b_.CreateSIToFP(v.a, value_type(to)) : b_.CreateUIToFP(v.a, value_type(to))};
+        case hir::CastKind::float_to_int: {
+            // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）
+            I::ID id = cast<IntType>(to)->is_signed ? I::fptosi_sat : I::fptoui_sat;
+            return {b_.CreateIntrinsic(id, {value_type(to), v.a->getType()}, {v.a})};
+        }
+        case hir::CastKind::float_resize:
+            return {cast<FloatType>(to)->bits > cast<FloatType>(from)->bits ? b_.CreateFPExt(v.a, value_type(to)) : b_.CreateFPTrunc(v.a, value_type(to))};
+        case hir::CastKind::bool_to_int: return {b_.CreateZExt(v.a, value_type(to))};
+        case hir::CastKind::array_ptr_to_slice: {
+            auto *arr = cast<ArrayType>(cast<PointerType>(from)->elem);
+            return {v.a, b_.getInt64(arr->len)};
+        }
+        case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: return v;
+        }
+        return v;
+    }
+
+    const hir::Program &P;
+    const Sources &sources_;
+    llvm::Module &m_;
+    llvm::LLVMContext &ctx_;
+    llvm::IRBuilder<> b_;
+    const llvm::DataLayout &dl_;
+    CodegenOptions o_;
+    llvm::DIBuilder di_;
+    llvm::DICompileUnit *cu_ = nullptr;
+    std::map<u32, llvm::DIFile *> files_;
+    llvm::DenseMap<const Type *, llvm::DIType *> di_types_;
+    llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
+    llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
+    std::map<const hir::Function *, FnInfo> fns_;
+    std::map<std::string, llvm::Constant *> strings_;
+    llvm::StructType *slice_ty_ = nullptr;
+    llvm::DIType *usize_di_ = nullptr;
+    // 正在生成的函数
+    llvm::Function *fn_ = nullptr;
+    hir::Function *cur_ = nullptr;
+    llvm::Instruction *alloca_point_ = nullptr;
+    llvm::Value *sret_ = nullptr;
+    llvm::DIScope *scope_ = nullptr;
+    llvm::DenseMap<const hir::Local *, llvm::Value *> locals_;
+    std::vector<std::vector<hir::Stmt *>> scopes_; // 每层作用域登记的 defer
+    struct LoopFrame {
+        const hir::WhileStmt *loop;
+        llvm::BasicBlock *brk, *cont;
+        size_t depth; // 循环外面那几层作用域的个数：break / continue 跑这一层以内的 defer
+    };
+    std::vector<LoopFrame> loops_;
+};
+
+} // namespace
+
+std::unique_ptr<llvm::Module> emit_module(const hir::Program &p, const Sources &sources, llvm::LLVMContext &ctx, llvm::TargetMachine &tm,
+                                          const CodegenOptions &o) {
+    std::string name = p.root ? llvm::sys::path::stem(p.root->path).str() : "basalt";
+    auto m = std::make_unique<llvm::Module>(name, ctx);
+    m->setTargetTriple(tm.getTargetTriple());
+    m->setDataLayout(tm.createDataLayout());
+    Emitter(p, sources, *m, o).run();
+    return m;
+}
+
+} // namespace bs

@@ -1,4 +1,5 @@
 // scope 的编译期检查（syntax.md 第 10.1 节）：要有 deinit、不能整个交出去
+// #batch: 2
 const File = struct {
     fd: i32,
     pub fn deinit(self: *File) void {

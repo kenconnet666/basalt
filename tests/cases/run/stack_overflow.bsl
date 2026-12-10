@@ -2,7 +2,8 @@
 // #exit: 102
 // #output: crash: stack overflow
 // #output: stack trace:
-// #output: stack_overflow_deeper  tests/cases/run/stack_overflow.bsl:8
+// #output: stack_overflow.deeper  
+// #output: stack_overflow.bsl:8
 fn deeper(n: u64) u64 {
     var pad: [64]u64 = undefined;
     pad[0] = deeper(n + 1);

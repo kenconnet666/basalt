@@ -1,0 +1,49 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "win-debug",
+      "displayName": "Windows debug（llvm-mingw）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/win-debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/llvm-mingw-20261202-ucrt-x86_64/bin/clang++.exe",
+        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/llvm-sdk-23.1.7"
+      }
+    },
+    {
+      "name": "win-release",
+      "displayName": "Windows release（llvm-mingw）",
+      "inherits": "win-debug",
+      "binaryDir": "${sourceDir}/build/win-release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Linux debug（apt.llvm.org 的 LLVM 23）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "/usr/lib/llvm-23/bin/clang++",
+        "BASALT_LLVM_SDK": "/usr/lib/llvm-23"
+      }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux release",
+      "inherits": "linux-debug",
+      "binaryDir": "${sourceDir}/build/linux-release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win-debug", "configurePreset": "win-debug" },
+    { "name": "win-release", "configurePreset": "win-release" },
+    { "name": "linux-debug", "configurePreset": "linux-debug" },
+    { "name": "linux-release", "configurePreset": "linux-release" }
+  ]
+}

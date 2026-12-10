@@ -1,4 +1,5 @@
 // switch 的编译期检查（syntax.md 第 7 节）：穷尽、重复的分支、捕获只在联合的变体上
+// #batch: 2
 const Color = enum { red, green, blue };
 const Shape = union(enum) { circle: f32, none };
 

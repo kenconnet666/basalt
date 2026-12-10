@@ -1,4 +1,5 @@
 // 插值字符串的编译期检查（syntax.md 第 15 节）：格式写错、洞的类型写不了报在洞上；fmt.Interp 只能交给 inline fn
+// #batch: 4
 import std.io;
 import std.fmt;
 

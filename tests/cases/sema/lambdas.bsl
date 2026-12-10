@@ -1,4 +1,5 @@
 // lambda 和函数类型的编译期检查（syntax.md 第 13 节）
+// #batch: 4
 fn apply(f: Fn(i32) i32, x: i32) i32 {
     return f(x);
 }

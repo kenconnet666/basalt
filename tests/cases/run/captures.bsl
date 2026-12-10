@@ -6,6 +6,7 @@
 // #output: cleanup after bad
 // #output: failed: bad
 // #output: patterns: 1=2 3=4 5:3 | 4x5 at (1,2) | 7 9 | 11 | 3-4
+// #batch: 4
 import std.io;
 
 const Vec2 = struct { x: i32, y: i32 };

@@ -1,4 +1,5 @@
 // 泛型的编译期检查（syntax.md 第 12 节）：推不出类型、没给参数就当值用、编译期参数要常量、实例里出错报在出错的地方（带 note）
+// #batch: 4
 const Box(T: type) = struct {
     value: T,
 

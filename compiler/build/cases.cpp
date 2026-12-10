@@ -1,0 +1,207 @@
+// 用例语料的运行器（docs/compiler.md 第 5 节）：tests/cases 下一个 .bsl 一个用例，按子目录分——
+//   lex/、syntax/  只词法 / 语法：诊断和 // #error 的期望一致；
+//   sema/          整个检查：同上；
+//   run/           编出来跑：诊断必须都有期望（一般是没有），退出码和输出对上 // #exit、// #output。
+// 期望写在注释里：
+//   // #error(S007): text   这一行要报一条诊断（警告也用它），代码可省，消息里要有 text
+//   // #exit: 101           退出码（默认 0）
+//   // #output: panic: …    标准输出 + 标准错误里要有这一段；可以写多行
+//   // #release             release 档也编一遍跑，期望一样
+//   // #batch: 3            要第三批的写法：编译器还没做到时跳过（做到哪一批是下面的 kBatch）
+// _ 开头的文件和目录是给别的用例 import 的模块，不单独跑。
+#include "build/driver.h"
+
+#include "sema/check.h"
+
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
+#include <llvm/Support/Program.h>
+
+#include <algorithm>
+
+namespace bs {
+
+namespace fs = llvm::sys::fs;
+namespace path = llvm::sys::path;
+
+static constexpr unsigned kBatch = 1; // 编译器做到第几批（docs/plan.md）
+
+namespace {
+
+struct Expect {
+    u32 line;
+    std::string code, text;
+    bool matched = false;
+};
+
+struct CaseSpec {
+    std::vector<Expect> errors;
+    std::vector<std::string> outputs;
+    int exit_code = 0;
+    bool release = false;
+    unsigned batch = 1;
+};
+
+CaseSpec parse_spec(const SourceFile &f) {
+    CaseSpec spec;
+    for (u32 line = 1; line <= f.line_starts.size(); line++) {
+        StringRef text = f.line_text(line);
+        size_t at = text.find("// #");
+        if (at == StringRef::npos) continue;
+        StringRef d = text.substr(at + 4).trim();
+        if (d.consume_front("error")) {
+            Expect e{line, "", ""};
+            if (d.consume_front("(")) {
+                size_t close = d.find(')');
+                e.code = d.substr(0, close).str();
+                d = d.substr(close + 1);
+            }
+            d.consume_front(":");
+            e.text = d.trim().str();
+            spec.errors.push_back(e);
+        } else if (d.consume_front("exit:")) {
+            d.trim().getAsInteger(10, spec.exit_code);
+        } else if (d.consume_front("output:")) {
+            spec.outputs.push_back(d.trim().str());
+        } else if (d == "release") {
+            spec.release = true;
+        } else if (d.consume_front("batch:")) {
+            d.trim().getAsInteger(10, spec.batch);
+        }
+    }
+    return spec;
+}
+
+// 诊断和期望对一遍；不对的写进 why
+bool match_diags(const Diags &d, const SourceFile &f, CaseSpec &spec, std::string &why) {
+    bool ok = true;
+    for (const Diag &x : d.all()) {
+        if (x.severity == Severity::note) continue;
+        u32 line = x.span.file == f.id ? f.line_of(x.span.begin) : 0;
+        bool found = false;
+        for (Expect &e : spec.errors) {
+            if (e.matched || e.line != line) continue;
+            if (!e.code.empty() && e.code != x.code) continue;
+            if (!e.text.empty() && x.message.find(e.text) == std::string::npos) continue;
+            e.matched = found = true;
+            break;
+        }
+        if (!found) {
+            ok = false;
+            why += "  unexpected: line " + std::to_string(line) + ": " + x.code + " " + x.message + "\n";
+        }
+    }
+    for (Expect &e : spec.errors)
+        if (!e.matched) {
+            ok = false;
+            why += "  missing: line " + std::to_string(e.line) + ": " + e.code + " " + e.text + "\n";
+        }
+    return ok;
+}
+
+std::string read_all(StringRef p) {
+    auto buf = llvm::MemoryBuffer::getFile(p);
+    return buf ? (*buf)->getBuffer().str() : std::string();
+}
+
+// 编出来跑，对退出码和输出
+bool run_one(const Toolchain &tc, const std::string &file, const std::string &out_dir, bool release, const CaseSpec &spec, std::string &why) {
+    BuildOptions o;
+    o.input = file;
+    o.release = release;
+    o.out_dir = out_dir;
+    std::string exe, diag;
+    llvm::raw_string_ostream ds(diag);
+    if (!build(tc, o, exe, ds)) {
+        why += std::string("  build failed (") + (release ? "release" : "debug") + "):\n" + diag;
+        return false;
+    }
+    llvm::SmallString<256> out = llvm::StringRef(exe), err = llvm::StringRef(exe);
+    out += ".stdout.txt";
+    err += ".stderr.txt";
+    std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(""), llvm::StringRef(out), llvm::StringRef(err)};
+    std::string exec_err;
+    int rc = llvm::sys::ExecuteAndWait(exe, {exe}, std::nullopt, redirects, 60, 0, &exec_err);
+    std::string text = read_all(out) + read_all(err);
+    bool ok = true;
+    const char *kind = release ? "release" : "debug";
+    if (rc != spec.exit_code) {
+        ok = false;
+        why += "  " + std::string(kind) + ": exit code " + std::to_string(rc) + ", want " + std::to_string(spec.exit_code) + "\n";
+    }
+    for (const std::string &want : spec.outputs)
+        if (text.find(want) == std::string::npos) {
+            ok = false;
+            why += "  " + std::string(kind) + ": output lacks: " + want + "\n";
+        }
+    if (!ok) why += "  --- output ---\n" + text + "  --------------\n";
+    return ok;
+}
+
+} // namespace
+
+int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters) {
+    std::vector<std::string> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, ec), end; it != end && !ec; it.increment(ec)) {
+        std::string p = display_path(it->path());
+        if (path::extension(p) != ".bsl") continue;
+        if (StringRef(p).contains("/_")) continue; // 给别的用例 import 的模块
+        if (!filters.empty() && std::none_of(filters.begin(), filters.end(), [&](const std::string &f) { return StringRef(p).contains(display_path(f)); }))
+            continue;
+        files.push_back(p);
+    }
+    std::sort(files.begin(), files.end());
+    unsigned passed = 0, failed = 0, skipped = 0;
+    for (const std::string &file : files) {
+        Sources sources;
+        Diags diags(sources);
+        std::string err;
+        const SourceFile *f = sources.load(file, &err);
+        if (!f) {
+            llvm::outs() << "FAIL " << file << ": can't read: " << err << "\n";
+            failed++;
+            continue;
+        }
+        const_cast<SourceFile *>(f)->path = file;
+        CaseSpec spec = parse_spec(*f);
+        if (spec.batch > kBatch) {
+            skipped++;
+            continue;
+        }
+        StringRef rel = StringRef(file).substr(display_path(root).size()).ltrim('/');
+        StringRef category = rel.split('/').first;
+        std::string why;
+        bool ok = true;
+        if (category == "lex" || category == "syntax" || category == "sema") {
+            AstArena arena;
+            TypeTable types;
+            std::vector<Token> toks = lex(*f, diags);
+            if (category != "lex") {
+                Module m = parse(*f, toks, arena, diags);
+                if (category == "sema") check(m, "t", types, diags);
+            }
+            ok = match_diags(diags, *f, spec, why);
+        } else if (category == "run") {
+            std::string out_dir = "basalt-out/cases";
+            ok = run_one(tc, file, out_dir, false, spec, why);
+            if (ok && spec.release) ok = run_one(tc, file, out_dir, true, spec, why);
+        } else {
+            ok = false;
+            why = "  unknown category '" + category.str() + "' (lex, syntax, sema, run)\n";
+        }
+        if (ok) {
+            passed++;
+            llvm::outs() << "ok   " << rel << "\n";
+        } else {
+            failed++;
+            llvm::outs() << "FAIL " << rel << "\n" << why;
+        }
+        llvm::outs().flush();
+    }
+    llvm::outs() << "test-cases: " << passed << " passed, " << failed << " failed, " << skipped << " skipped (need a later batch)\n";
+    return (int)failed;
+}
+
+} // namespace bs

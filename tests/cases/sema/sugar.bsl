@@ -1,4 +1,5 @@
 // 语法糖的编译期检查（syntax.md 第 3、4、5.1、5.4、11 节）：解构、默认值放最后、是常量；同类型更新；声明字面量找不到；字符串 switch 要 else、不能重复
+// #batch: 3
 const Color = enum {
     red, // #error(S003): both a member and a declaration
     green,

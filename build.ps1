@@ -1,0 +1,38 @@
+# 构建 basalt 编译器、跑测试（docs/compiler.md 第 3 节）：
+#   .\build.ps1                  debug 构建（build\win-debug\basalt.exe）
+#   .\build.ps1 release          优化构建
+#   .\build.ps1 -Test            构建后跑单元测试和用例（-Filter 子串：只跑名字 / 路径里有它的）
+#   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
+param(
+    [ValidateSet('debug', 'release')][string]$Config = 'debug',
+    [switch]$Test,
+    [string]$Filter = '',
+    [switch]$Linux
+)
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+
+if ($Linux) {
+    $a = @($Config)
+    if ($Test) { $a += '--test' }
+    if ($Filter) { $a += $Filter }
+    wsl -d Debian --cd $PSScriptRoot --exec bash build.sh @a
+    exit $LASTEXITCODE
+}
+
+& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Sdk | Out-Null # llvm-mingw 和开发用的头文件、导入库
+$Preset = "win-$Config"
+cmake --preset $Preset | Out-Null
+if ($LASTEXITCODE) { throw "cmake 配置失败" }
+cmake --build --preset $Preset
+if ($LASTEXITCODE) { throw "构建失败" }
+
+if ($Test) {
+    $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
+    $Failed = 0
+    & $Exe test-self $Filter
+    if ($LASTEXITCODE) { $Failed = 1 }
+    if ($Filter) { & $Exe test-cases $Filter } else { & $Exe test-cases }
+    if ($LASTEXITCODE) { $Failed = 1 }
+    exit $Failed
+}

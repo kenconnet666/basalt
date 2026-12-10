@@ -1,0 +1,50 @@
+// 后端：HIR → LLVM IR（emit_ir.cpp）、目标机器 / 优化 / 目标文件（target.cpp）、工具链：找 clang、进程内编 C、链接（toolchain.cpp）。
+// 等第五批读 C 头文件时，进程内编 C 的部分挪进 cinterop/；文件多了再把 codegen 和 backend 分开（docs/compiler.md 第 1 节）。
+#pragma once
+
+#include "sema/hir.h"
+
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Module.h>
+#include <llvm/Target/TargetMachine.h>
+
+namespace bs {
+
+struct CodegenOptions {
+    bool release = false;    // release 档：-O2、不留 debug 档的检查（除以 0 照查）、溢出标 nsw / nuw
+    bool debug_info = true;  // 调试信息指向 .bsl
+};
+
+// ---------------------------------------------------------------- emit_ir.cpp
+
+// 整个程序生成一个 LLVM 模块（这一批一个文件一个模块就是整个程序）；有 main 时加上 C 的 main 入口
+std::unique_ptr<llvm::Module> emit_module(const hir::Program &p, const Sources &sources, llvm::LLVMContext &ctx, llvm::TargetMachine &tm,
+                                          const CodegenOptions &o);
+
+// ---------------------------------------------------------------- target.cpp
+
+const char *target_triple();
+void init_llvm(); // 进程开头调一次：x86 目标
+std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::string *error);
+// 生成的 IR 先过校验：生成器的 bug 在这里变成一条报错，不会带进后端里崩
+bool verify_module(llvm::Module &m, std::string *why);
+void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release);
+bool emit_object(llvm::Module &m, llvm::TargetMachine &tm, llvm::SmallVectorImpl<char> &out);
+
+// ---------------------------------------------------------------- toolchain.cpp
+
+struct Toolchain {
+    std::string clang;   // 工具链里的 clang：进程内编 C 时 driver 按它的位置找 sysroot、资源目录；链接也用它
+    std::string runtime; // runtime/ 目录（basalt_rt.c）
+    std::string error;   // 找不到时的说明
+    bool ok() const { return error.empty(); }
+};
+Toolchain find_toolchain(const char *argv0);
+// 运行时编成目标文件（按内容缓存在 cache_dir）；返回目标文件的路径
+bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error);
+// clang driver + lld 链出可执行文件（Windows 出 PDB）
+bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output);
+std::string exe_suffix();
+
+} // namespace bs
