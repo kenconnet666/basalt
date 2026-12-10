@@ -360,8 +360,19 @@ c.resume();                                          // 跑到下一次让出或
 
 | 实现 | 做法 | 什么时候用 |
 |---|---|---|
-| `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring，老内核退回 epoll）+ 协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
+| `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring）+ 有栈协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
+
+第七批做了的（`std/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）：
+
+- 接口加了并发的两个原语（自己定的，照 Zig 0.17 的 `std.Io`）：`spawn(start, ctx)` 起一个并发单元（阻塞版一个线程、事件版一个协程）、`futex_wait` / `futex_wake`（阻塞版睡线程、事件版让出协程）；
+  `io.Group`（`spawn(f, args)` / `wait()`）搭在它们上面，同一段代码两边都跑；以后的 `io.Mutex` / `Semaphore` / `Queue` 也搭在 futex 上。
+- `io.Evented`：`init(a, .{ .stack_size })`、`run(f, args)`（f 在一个协程里跑到返回）、`io()`；一个线程上的就绪队列 + 计时器堆 + futex 的等待表，
+  协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
+  Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
+  改了做法（自己定的）：io_uring 起不来时不退回 epoll，在循环的线程上直接读写——epoll 对普通文件总是就绪，帮不上；网络那时再加 epoll 的后端。
+- 还没做：下面列的网络、进程、文件监视、终端、信号、`select` / 取消 / 超时、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
+  在循环的线程上直接做；别的线程叫醒循环里的协程；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：
 

@@ -1,0 +1,552 @@
+//! 事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环 + 有栈协程（std.co.Fiber）。
+//!
+//!     var ev = try io.Evented.init(a, .{});
+//!     defer ev.deinit();
+//!     ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程等 IO 时让出给循环
+//!
+//! 做法：Io 的 spawn（io.Group.spawn 经它）起一个协程放进就绪队列；协程等 IO、计时器、futex 时登记好叫醒它的东西再让出（co.park），
+//! 循环跑完就绪的协程以后等系统（带上最近的计时器做超时），完成的放回就绪队列。同一个时刻只有一个协程在跑，不用锁。
+//! 后端：Windows 是 IOCP——文件按 FILE_FLAG_OVERLAPPED 打开、接到完成端口上，这样的句柄没有文件位置，顺序读写的位置记在循环里；
+//! Linux 是 io_uring——读写提交 IORING_OP_READ / WRITE（顺序读写给偏移 -1 用文件自己的位置），等待带超时用 IORING_ENTER_EXT_ARG
+//! （5.11 以后的内核），起不来（老内核、容器里禁了）时退回在循环的线程上直接读写。
+//! 边界：run 在 f 返回时返回，还挂着的协程不管（用 Group 等它们做完）；还有协程没做完时 deinit 是错（panic）；
+//! 所有协程都在等、又没有计时器和在飞的 IO 时是死锁（panic）；不在这个循环的协程里调 sleep / futex_wait 时退回阻塞的做法，
+//! 循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上一次提交全部。
+//! 还没做：网络、进程、文件监视、select / 取消 / 超时；stat / 删除 / 改名 / 建目录 / 读目录在循环的线程上直接做（以后交给线程池或 io_uring）；
+//! 别的线程叫醒循环里的协程（PostQueuedCompletionStatus / eventfd）；Windows 的计时器是毫秒级的；Windows 的栈按需提交。
+
+import builtin;
+import std.mem;
+import std.time;
+import std.co;
+import std.sync;
+import std.collections.{Deque, PriorityQueue, List, HashMap};
+
+pub const InitError = error{ system_resources, out_of_memory };
+
+const Timer = struct { deadline: u64, seq: u64, fiber: *co.Fiber };
+
+fn timer_less(a: *const Timer, b: *const Timer) bool {
+    if (a.deadline != b.deadline) return a.deadline < b.deadline;
+    return a.seq < b.seq;
+}
+
+const Waiter = struct { addr: *const u32, fiber: *co.Fiber };
+
+// Windows：循环打开的文件（overlapped）的顺序读写位置
+const FilePos = struct { pos: u64, append: bool };
+
+// 正在跑的循环（run 里设）：它的方法只在它自己的协程里让出
+threadlocal var current_loop: ?*Evented = null;
+
+pub const Evented = struct {
+    a: mem.Allocator,
+    stack_size: usize,
+    ready: Deque(*co.Fiber),
+    timers: PriorityQueue(Timer),
+    waiters: List(Waiter),
+    files: HashMap(i64, FilePos),
+    live: usize, // spawn 起的还没做完的协程
+    in_flight: usize, // 等着系统完成的 IO
+    seq: u64,
+    port: ?*anyopaque, // Windows：完成端口
+    ring: Uring, // Linux：io_uring（fd < 0：没有，直接做）
+
+    pub const Options = struct {
+        stack_size: usize = 256 * 1024, // spawn 起的协程的栈
+    };
+
+    pub fn init(a: mem.Allocator, opts: Options) InitError!Evented {
+        var ev = Evented{
+            .a = a,
+            .stack_size = opts.stack_size,
+            .ready = .{},
+            .timers = PriorityQueue(Timer).init(timer_less),
+            .waiters = .{},
+            .files = .{},
+            .live = 0,
+            .in_flight = 0,
+            .seq = 0,
+            .port = null,
+            .ring = Uring.none(),
+        };
+        if (builtin.os == .windows) {
+            ev.port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
+        } else {
+            ev.ring = Uring.init();
+        }
+        return ev;
+    }
+
+    pub fn deinit(self: *Evented) void {
+        if (self.live != 0) #panic("io.Evented.deinit: coroutines are still running (wait for their group first)");
+        self.ready.deinit(self.a);
+        self.timers.deinit(self.a);
+        self.waiters.deinit(self.a);
+        self.files.deinit(self.a);
+        if (builtin.os == .windows) {
+            _ = CloseHandle(self.port);
+        } else {
+            self.ring.deinit();
+        }
+    }
+
+    pub fn io(self: *Evented) Io {
+        return self as Io;
+    }
+
+    /// 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
+    pub fn run(self: *Evented, f: $F, args: $A) #return_type(F) {
+        var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch #panic("io.Evented.run: out of memory for the main coroutine");
+        defer main.deinit();
+        const outer = current_loop;
+        current_loop = self;
+        defer current_loop = outer;
+        self.push_ready(main.fiber.?);
+        self.loop(main.fiber.?);
+        if (#return_type(F) == void) {
+            return;
+        } else {
+            return main.result();
+        }
+    }
+
+    // 跑就绪的协程、等系统，直到 main 做完
+    fn loop(self: *Evented, main: *co.Fiber) void {
+        while (!main.is_done()) {
+            while (self.ready.pop_front()) |f| {
+                f.resume();
+                if (f.is_done() and f != main) {
+                    self.live -= 1;
+                    f.destroy();
+                }
+            }
+            if (main.is_done()) return;
+            var timeout: ?u64 = null;
+            if (self.timers.peek()) |t| {
+                const now = time.Instant.now().ns;
+                timeout = if (t.deadline > now) t.deadline - now else 0;
+            }
+            if (timeout == null and self.in_flight == 0) #panic("io.Evented: every coroutine is waiting and nothing can wake them (a deadlock)");
+            self.wait_os(timeout);
+            const now = time.Instant.now().ns;
+            while (self.timers.peek()) |t| {
+                if (t.deadline > now) break;
+                _ = self.timers.pop();
+                self.push_ready(t.fiber);
+            }
+        }
+    }
+
+    fn push_ready(self: *Evented, f: *co.Fiber) void {
+        self.ready.push_back(self.a, f) catch #panic("io.Evented: out of memory");
+    }
+
+    // 在这个循环的协程里时是当前协程（调用方登记好叫醒它的东西再 co.park）；不在是空（退回阻塞的做法）
+    fn me(self: *Evented) ?*co.Fiber {
+        const cur = current_loop orelse return null;
+        if (cur != self) return null;
+        return co.current();
+    }
+
+    // 等系统的完成（最多 timeout 纳秒，空是一直等），完成的协程放回就绪队列
+    fn wait_os(self: *Evented, timeout: ?u64) void {
+        if (builtin.os == .windows) {
+            var entries: [64]OverlappedEntry = undefined;
+            var n: u32 = 0;
+            var ms: u32 = 0xFFFFFFFF; // INFINITE
+            if (timeout) |t| ms = #min((t + 999999) / 1000000, 0xFFFFFFFE) as u32;
+            if (GetQueuedCompletionStatusEx(self.port, &entries, 64, &n, ms, 0) == 0) {
+                if (GetLastError() == 258) return; // WAIT_TIMEOUT
+                #panic("io.Evented: GetQueuedCompletionStatusEx failed");
+            }
+            for (entries[0..(n as usize)]) |e| {
+                const op = e.overlapped.? as *WinOp;
+                op.status = e.internal as u32;
+                op.bytes = e.bytes;
+                self.in_flight -= 1;
+                self.push_ready(op.fiber);
+            }
+        } else if (self.ring.fd >= 0) {
+            self.ring.wait(self, timeout);
+        } else if (timeout) |t| {
+            var b: Blocking = .{};
+            b.sleep(.{ .ns = t });
+        }
+    }
+
+    // ---------------------------------------------------------------- Io 的方法
+
+    pub fn open(self: *Evented, path: []const u8, opts: OpenOptions) FsError!File {
+        if (builtin.os == .windows) {
+            const f = try open_file(path, opts, true);
+            const h = #ptr_from_int(*anyopaque, f.handle as usize);
+            if (CreateIoCompletionPort(h, self.port, 0, 0) == null) {
+                _ = CloseHandle(h);
+                return error.access_denied;
+            }
+            self.files.put(self.a, f.handle, .{ .pos = 0, .append = opts.append }) catch {
+                _ = CloseHandle(h);
+                return error.out_of_memory;
+            };
+            return f;
+        }
+        return open_file(path, opts, false);
+    }
+
+    pub fn close(self: *Evented, f: File) void {
+        if (builtin.os == .windows) _ = self.files.remove(f.handle);
+        var b: Blocking = .{};
+        b.close(f);
+    }
+
+    pub fn read(self: *Evented, f: File, buf: []u8) FsError!usize {
+        if (builtin.os == .windows) {
+            if (self.files.get(f.handle)) |at| {
+                const n = try self.win_rw(f, #int_from_ptr(buf.ptr), buf.len, at.pos, false);
+                if (self.files.get_ptr(f.handle)) |p| p.pos += n; // 等的时候表可能变过：重新找
+                return n;
+            }
+            var b: Blocking = .{};
+            return b.read(f, buf);
+        } else {
+            return self.uring_or_blocking(f, #int_from_ptr(buf.ptr), buf.len, 0xFFFFFFFFFFFFFFFF, false);
+        }
+    }
+
+    pub fn write(self: *Evented, f: File, data: []const u8) FsError!usize {
+        if (builtin.os == .windows) {
+            if (self.files.get(f.handle)) |at| {
+                const off: u64 = if (at.append) 0xFFFFFFFFFFFFFFFF else at.pos; // 两半都是 0xFFFFFFFF：接在末尾
+                const n = try self.win_rw(f, #int_from_ptr(data.ptr), data.len, off, true);
+                if (self.files.get_ptr(f.handle)) |p| p.pos += n;
+                return n;
+            }
+            var b: Blocking = .{};
+            return b.write(f, data);
+        } else {
+            return self.uring_or_blocking(f, #int_from_ptr(data.ptr), data.len, 0xFFFFFFFFFFFFFFFF, true);
+        }
+    }
+
+    pub fn read_at(self: *Evented, f: File, buf: []u8, offset: u64) FsError!usize {
+        if (builtin.os == .windows) {
+            if (!self.files.contains(f.handle)) {
+                var b: Blocking = .{};
+                return b.read_at(f, buf, offset);
+            }
+            return self.win_rw(f, #int_from_ptr(buf.ptr), buf.len, offset, false);
+        } else {
+            return self.uring_or_blocking(f, #int_from_ptr(buf.ptr), buf.len, offset, false);
+        }
+    }
+
+    pub fn write_at(self: *Evented, f: File, data: []const u8, offset: u64) FsError!usize {
+        if (builtin.os == .windows) {
+            if (!self.files.contains(f.handle)) {
+                var b: Blocking = .{};
+                return b.write_at(f, data, offset);
+            }
+            return self.win_rw(f, #int_from_ptr(data.ptr), data.len, offset, true);
+        } else {
+            return self.uring_or_blocking(f, #int_from_ptr(data.ptr), data.len, offset, true);
+        }
+    }
+
+    pub fn stat(self: *Evented, path: []const u8) FsError!Stat {
+        _ = self;
+        return stat_path(path);
+    }
+
+    pub fn delete(self: *Evented, path: []const u8) FsError!void {
+        _ = self;
+        return delete_path(path);
+    }
+
+    pub fn rename(self: *Evented, from: []const u8, to: []const u8) FsError!void {
+        _ = self;
+        return rename_path(from, to);
+    }
+
+    pub fn make_dir(self: *Evented, path: []const u8) FsError!void {
+        _ = self;
+        return make_dir_path(path);
+    }
+
+    pub fn read_dir(self: *Evented, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+        _ = self;
+        return read_dir_path(a, path);
+    }
+
+    pub fn sleep(self: *Evented, d: time.Duration) void {
+        if (self.me()) |fib| {
+            self.seq += 1;
+            self.timers.push(self.a, .{ .deadline = time.Instant.now().ns + d.ns, .seq = self.seq, .fiber = fib }) catch #panic("io.Evented: out of memory");
+            co.park();
+        } else {
+            var b: Blocking = .{};
+            b.sleep(d);
+        }
+    }
+
+    /// 一个协程（放进就绪队列，循环接着跑它）
+    pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!void {
+        const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
+        self.live += 1;
+        self.push_ready(f);
+    }
+
+    pub fn futex_wait(self: *Evented, addr: *const u32, expect: u32) void {
+        if (self.me()) |fib| {
+            if (#atomic_load(addr, .acquire) != expect) return;
+            self.waiters.push(self.a, .{ .addr = addr, .fiber = fib }) catch #panic("io.Evented: out of memory");
+            co.park();
+        } else {
+            _ = sync.futex_wait(addr, expect, null);
+        }
+    }
+
+    pub fn futex_wake(self: *Evented, addr: *const u32, all: bool) void {
+        var i: usize = 0;
+        while (i < self.waiters.items.len) {
+            if (self.waiters.items[i].addr != addr) {
+                i += 1;
+                continue;
+            }
+            const w = self.waiters.remove(i);
+            self.push_ready(w.fiber);
+            if (!all) break;
+        }
+        sync.futex_wake(addr, all); // 不在协程里等的（退回阻塞的做法）
+    }
+
+    // ---------------------------------------------------------------- 读写怎么交给系统
+
+    // Windows：overlapped 的 ReadFile / WriteFile 交给完成端口，等它的完成包（同步做完的也照样有一个）。
+    // 缓冲给地址（读写共用，写的那边是 const 的）
+    fn win_rw(self: *Evented, f: File, addr: usize, len: usize, offset: u64, is_write: bool) FsError!usize {
+        const fib = self.me() orelse #panic("io.Evented: a file the loop opened was read or written outside its coroutines");
+        var op = WinOp{ .ov = .{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null }, .fiber = fib, .status = 0, .bytes = 0 };
+        const h = #ptr_from_int(*anyopaque, f.handle as usize);
+        const n = #min(len, 0x40000000) as u32;
+        const ok = if (is_write) WriteFileEx(h, addr, n, null, &op.ov) else ReadFileEx(h, addr, n, null, &op.ov);
+        if (ok == 0) {
+            const e = GetLastError();
+            if (e == 38 and !is_write) return 0; // ERROR_HANDLE_EOF
+            if (e != 997) { // ERROR_IO_PENDING
+                if (e == 112) return error.no_space;
+                return if (is_write) error.write_failed else error.read_failed;
+            }
+        }
+        self.in_flight += 1;
+        co.park();
+        if (op.status == 0) return op.bytes as usize;
+        if (op.status == 0xC0000011) return 0; // STATUS_END_OF_FILE
+        if (op.status == 0xC000007F) return error.no_space; // STATUS_DISK_FULL
+        return if (is_write) error.write_failed else error.read_failed;
+    }
+
+    // Linux：在协程里、有 io_uring 时提交给它（offset 是 -1：用文件自己的位置）；不然直接做
+    fn uring_or_blocking(self: *Evented, f: File, addr: usize, len: usize, offset: u64, is_write: bool) FsError!usize {
+        if (self.ring.fd >= 0) {
+            if (self.me()) |fib| {
+                var op = UOp{ .fiber = fib, .res = 0 };
+                self.ring.submit(&op, if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset); // IORING_OP_WRITE / READ
+                self.in_flight += 1;
+                co.park();
+                if (op.res >= 0) return op.res as usize;
+                if (-op.res == 28) return error.no_space; // ENOSPC
+                return if (is_write) error.write_failed else error.read_failed;
+            }
+        }
+        var b: Blocking = .{};
+        const buf = #ptr_from_int([*]u8, addr)[0..len];
+        if (offset == 0xFFFFFFFFFFFFFFFF) {
+            if (is_write) return b.write(f, buf);
+            return b.read(f, buf);
+        }
+        if (is_write) return b.write_at(f, buf, offset);
+        return b.read_at(f, buf, offset);
+    }
+};
+
+// ---------------------------------------------------------------- Windows：IOCP
+
+// OVERLAPPED 在最前面：完成包里给的 OVERLAPPED 指针就是这一块
+const WinOverlapped = struct { internal: u64, internal_high: u64, offset: u32, offset_high: u32, event: ?*anyopaque };
+const WinOp = struct { ov: WinOverlapped, fiber: *co.Fiber, status: u32, bytes: u32 };
+const OverlappedEntry = struct { key: usize, overlapped: ?*WinOverlapped, internal: usize, bytes: u32 };
+
+extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
+extern fn GetQueuedCompletionStatusEx(port: ?*anyopaque, entries: [*]OverlappedEntry, n: u32, removed: *u32, ms: u32, alertable: i32) i32;
+extern fn CloseHandle(h: ?*anyopaque) i32;
+extern fn GetLastError() u32;
+// 同 fs.bsl 的 ReadFile / WriteFile，换了参数类型（OVERLAPPED 是这里的，读到几个不要）
+@link_name("ReadFile") extern fn ReadFileEx(h: ?*anyopaque, buf: usize, n: u32, got: ?*u32, ov: *WinOverlapped) i32;
+@link_name("WriteFile") extern fn WriteFileEx(h: ?*anyopaque, data: usize, n: u32, put: ?*u32, ov: *WinOverlapped) i32;
+
+// ---------------------------------------------------------------- Linux：io_uring（直接用系统调用，不靠 liburing）
+
+const Sqe = struct { // struct io_uring_sqe（64 字节）
+    opcode: u8,
+    flags: u8,
+    ioprio: u16,
+    fd: i32,
+    off: u64,
+    addr: u64,
+    len: u32,
+    rw_flags: u32,
+    user_data: u64,
+    buf_index: u16,
+    personality: u16,
+    splice_fd_in: i32,
+    addr3: u64,
+    pad: u64,
+};
+const Cqe = struct { user_data: u64, res: i32, flags: u32 };
+const SqOffsets = struct { head: u32, tail: u32, ring_mask: u32, ring_entries: u32, flags: u32, dropped: u32, array: u32, resv1: u32, user_addr: u64 };
+const CqOffsets = struct { head: u32, tail: u32, ring_mask: u32, ring_entries: u32, overflow: u32, cqes: u32, flags: u32, resv1: u32, user_addr: u64 };
+const UringParams = struct {
+    sq_entries: u32,
+    cq_entries: u32,
+    flags: u32,
+    sq_thread_cpu: u32,
+    sq_thread_idle: u32,
+    features: u32,
+    wq_fd: u32,
+    resv: [3]u32,
+    sq_off: SqOffsets,
+    cq_off: CqOffsets,
+};
+const GetEventsArg = struct { sigmask: u64, sigmask_sz: u32, pad: u32, ts: u64 };
+const KTimespec = struct { sec: i64, nsec: i64 };
+const UOp = struct { fiber: *co.Fiber, res: i32 };
+
+// 环都是共享映射：地址存成整数，用到时按偏移取（内核那边并发地读写头尾，按 acquire / release 读写）
+const Uring = struct {
+    fd: i32,
+    ring: usize,
+    ring_size: usize,
+    sqes: usize,
+    sqes_size: usize,
+    sq_off: SqOffsets,
+    cq_off: CqOffsets,
+    sq_entries: u32,
+    sq_mask: u32,
+    cq_mask: u32,
+    unsubmitted: u32,
+
+    fn none() Uring {
+        var u = #zero(Uring);
+        u.fd = -1;
+        return u;
+    }
+
+    fn init() Uring {
+        if (builtin.os == .windows) return none();
+        var p = #zero(UringParams);
+        const fd = syscall(425, 256 as u32, &p) as i32; // io_uring_setup
+        if (fd < 0) return none();
+        if (p.features & 1 == 0 or p.features & (1 << 8) == 0) { // IORING_FEAT_SINGLE_MMAP、IORING_FEAT_EXT_ARG
+            _ = close(fd);
+            return none();
+        }
+        const sq_size = (p.sq_off.array as usize) + (p.sq_entries as usize) * 4;
+        const cq_size = (p.cq_off.cqes as usize) + (p.cq_entries as usize) * 16;
+        const ring_size = #max(sq_size, cq_size);
+        const ring = mmap(null, ring_size, 3, 0x8001, fd, 0); // PROT_READ | PROT_WRITE、MAP_SHARED | MAP_POPULATE、IORING_OFF_SQ_RING
+        if (ring == 0xFFFFFFFFFFFFFFFF) { // MAP_FAILED
+            _ = close(fd);
+            return none();
+        }
+        const sqes_size = (p.sq_entries as usize) * 64;
+        const sqes = mmap(null, sqes_size, 3, 0x8001, fd, 0x10000000); // IORING_OFF_SQES
+        if (sqes == 0xFFFFFFFFFFFFFFFF) {
+            _ = munmap(ring, ring_size);
+            _ = close(fd);
+            return none();
+        }
+        var u = Uring{
+            .fd = fd,
+            .ring = ring,
+            .ring_size = ring_size,
+            .sqes = sqes,
+            .sqes_size = sqes_size,
+            .sq_off = p.sq_off,
+            .cq_off = p.cq_off,
+            .sq_entries = p.sq_entries,
+            .sq_mask = 0,
+            .cq_mask = 0,
+            .unsubmitted = 0,
+        };
+        u.sq_mask = u.word(p.sq_off.ring_mask).*;
+        u.cq_mask = u.word(p.cq_off.ring_mask).*;
+        return u;
+    }
+
+    fn deinit(self: *Uring) void {
+        if (self.fd < 0) return;
+        _ = munmap(self.sqes, self.sqes_size);
+        _ = munmap(self.ring, self.ring_size);
+        _ = close(self.fd);
+        self.fd = -1;
+    }
+
+    fn word(self: *const Uring, off: u32) *u32 {
+        return #ptr_from_int(*u32, self.ring + (off as usize));
+    }
+
+    // 填一个 SQE（交给内核留到下次 wait 一起）；环满了先交一次
+    fn submit(self: *Uring, op: *UOp, opcode: u8, fd: i32, addr: usize, len: u32, off: u64) void {
+        const tail = self.word(self.sq_off.tail).*;
+        if (tail -% #atomic_load(self.word(self.sq_off.head), .acquire) >= self.sq_entries) {
+            const r = syscall(426, self.fd, self.unsubmitted, 0 as u32, 0 as u32, 0 as usize, 0 as usize); // io_uring_enter
+            if (r > 0) self.unsubmitted -= r as u32;
+        }
+        const idx = tail & self.sq_mask;
+        const sqe = #ptr_from_int(*Sqe, self.sqes + (idx as usize) * 64);
+        sqe.* = #zero(Sqe);
+        sqe.opcode = opcode;
+        sqe.fd = fd;
+        sqe.addr = addr as u64;
+        sqe.len = len;
+        sqe.off = off;
+        sqe.user_data = #int_from_ptr(op) as u64;
+        #ptr_from_int(*u32, self.ring + (self.sq_off.array as usize) + (idx as usize) * 4).* = idx;
+        #atomic_store(self.word(self.sq_off.tail), tail +% 1, .release);
+        self.unsubmitted += 1;
+    }
+
+    // 交上攒着的 SQE、等至少一个完成（最多 timeout 纳秒），完成的协程放回就绪队列
+    fn wait(self: *Uring, ev: *Evented, timeout: ?u64) void {
+        var ts = KTimespec{ .sec = 0, .nsec = 0 };
+        var arg = GetEventsArg{ .sigmask = 0, .sigmask_sz = 8, .pad = 0, .ts = 0 };
+        if (timeout) |t| {
+            ts.sec = (t / 1000000000) as i64;
+            ts.nsec = (t % 1000000000) as i64;
+            arg.ts = #int_from_ptr(&ts) as u64;
+        }
+        const r = syscall(426, self.fd, self.unsubmitted, 1 as u32, (1 | 8) as u32, &arg, 24 as usize); // GETEVENTS | EXT_ARG
+        if (r >= 0) {
+            self.unsubmitted -= #min(r as u32, self.unsubmitted);
+        } else {
+            const e = errno();
+            if (e != 62 and e != 4 and e != 16) #panic("io.Evented: io_uring_enter failed"); // ETIME、EINTR、EBUSY
+        }
+        var head = self.word(self.cq_off.head).*;
+        const tail = #atomic_load(self.word(self.cq_off.tail), .acquire);
+        while (head != tail) : (head +%= 1) {
+            const cqe = #ptr_from_int(*Cqe, self.ring + (self.cq_off.cqes as usize) + ((head & self.cq_mask) as usize) * 16);
+            const op = #ptr_from_int(*UOp, cqe.user_data as usize);
+            op.res = cqe.res;
+            ev.in_flight -= 1;
+            ev.push_ready(op.fiber);
+        }
+        #atomic_store(self.word(self.cq_off.head), head, .release);
+    }
+};
+
+extern fn syscall(n: i64, ...) i64;
+extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 地址当整数：MAP_FAILED 是 -1
+extern fn munmap(addr: usize, len: usize) i32;
+extern fn close(fd: i32) i32;

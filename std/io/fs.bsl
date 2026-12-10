@@ -1,4 +1,5 @@
-//! 文件（std.md 第 3.3 节）：Io 接口的文件部分和阻塞版的实现。等 IO 的代码显式收一个 Io，同一段代码以后也能跑在事件版上（第七批）。
+//! Io 接口（std.md 第 3.3 节）和阻塞版的实现：文件、计时、并发的两个原语（spawn 起一个并发单元、futex 等 / 叫醒，
+//! io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同一段代码跑在阻塞版和事件版（evented.bsl）上。
 //!
 //!     const fs = io.blocking();
 //!     const text = try io.read_file(fs, a, "config.jsonc");
@@ -12,9 +13,14 @@
 import builtin;
 import std.mem;
 import std.time;
+import std.sync;
+import std.thread;
 import std.collections;
 
 pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory };
+
+/// 起不了新的并发单元（线程 / 协程）
+pub const SpawnError = error{ system_resources, out_of_memory };
 
 pub const OpenOptions = struct {
     read: bool = true,
@@ -54,7 +60,7 @@ pub const DirEntry = struct {
     is_dir: bool,
 };
 
-/// IO 的接口（文件部分）。阻塞版 io.blocking()；事件版第七批
+/// IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环 + 有栈协程）
 pub const Io = interface {
     fn open(self: *Self, path: []const u8, opts: OpenOptions) FsError!File;
     fn close(self: *Self, f: File) void;
@@ -73,6 +79,13 @@ pub const Io = interface {
     /// 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
     fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry;
     fn sleep(self: *Self, d: time.Duration) void;
+    /// 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个协程）；ctx 归调用方管，start 跑完以前别放。
+    /// 带类型的用 io.Group
+    fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!void;
+    /// 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；阻塞版睡线程、事件版让出协程
+    fn futex_wait(self: *Self, addr: *const u32, expect: u32) void;
+    /// 叫醒等 addr 的（1 个或者全部）
+    fn futex_wake(self: *Self, addr: *const u32, all: bool) void;
 };
 
 // ---------------------------------------------------------------- 在 Io 上的辅助
@@ -124,41 +137,7 @@ pub fn free_dir(a: mem.Allocator, entries: []DirEntry) void {
 pub const Blocking = struct {
     pub fn open(self: *Blocking, path: []const u8, opts: OpenOptions) FsError!File {
         _ = self;
-        if (builtin.os == .windows) {
-            var wide: WidePath = undefined;
-            const w = try wide_path(path, &wide);
-            var access: u32 = 0;
-            if (opts.read) access |= 0x80000000; // GENERIC_READ
-            if (opts.append) access |= 0x0004 else if (opts.write) access |= 0x40000000; // FILE_APPEND_DATA / GENERIC_WRITE
-            var disposition: u32 = 3; // OPEN_EXISTING
-            if (opts.create and opts.exclusive) {
-                disposition = 1; // CREATE_NEW
-            } else if (opts.create and opts.truncate) {
-                disposition = 2; // CREATE_ALWAYS
-            } else if (opts.create) {
-                disposition = 4; // OPEN_ALWAYS
-            } else if (opts.truncate) {
-                disposition = 5; // TRUNCATE_EXISTING
-            }
-            const h = CreateFileW(w, access, 7, null, disposition, 0x80 | 0x02000000, null) orelse return win_error(); // 共享读写删；NORMAL | BACKUP_SEMANTICS（目录也能开）
-            if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error(); // INVALID_HANDLE_VALUE
-            return File{ .handle = #int_from_ptr(h) as i64 };
-        } else {
-            var z: ZPath = undefined;
-            const p = try z_path(path, &z);
-            var flags: i32 = 0x80000; // O_CLOEXEC
-            if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1;
-            if (opts.create) flags |= 0x40;
-            if (opts.exclusive) flags |= 0x80;
-            if (opts.truncate) flags |= 0x200;
-            if (opts.append) flags |= 0x400;
-            while (true) {
-                const fd = open(p, flags, 0o666 as u32);
-                if (fd >= 0) return File{ .handle = fd as i64 };
-                const e = errno();
-                if (e != 4) return posix_error(e); // EINTR：重试
-            }
-        }
+        return open_file(path, opts, false);
     }
 
     pub fn close(self: *Blocking, f: File) void {
@@ -248,123 +227,27 @@ pub const Blocking = struct {
 
     pub fn stat(self: *Blocking, path: []const u8) FsError!Stat {
         _ = self;
-        if (builtin.os == .windows) {
-            var wide: WidePath = undefined;
-            const w = try wide_path(path, &wide);
-            var d: FileAttributeData = undefined;
-            if (GetFileAttributesExW(w, 0, &d) == 0) return win_error();
-            const ft = ((d.write_high as u64) << 32) | (d.write_low as u64); // 1601 年起的 100 纳秒
-            return Stat{ .size = ((d.size_high as u64) << 32) | (d.size_low as u64), .is_dir = d.attributes & 0x10 != 0, .modified_ns = ((ft as i64) - 116444736000000000) * 100 };
-        } else {
-            var z: ZPath = undefined;
-            const p = try z_path(path, &z);
-            var st: StatBuf = undefined;
-            if (fstatat(-100, p, &st, 0) != 0) return posix_error(errno()); // AT_FDCWD
-            return Stat{ .size = st.size as u64, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_sec * 1000000000 + st.mtime_nsec };
-        }
+        return stat_path(path);
     }
 
     pub fn delete(self: *Blocking, path: []const u8) FsError!void {
         _ = self;
-        if (builtin.os == .windows) {
-            var wide: WidePath = undefined;
-            const w = try wide_path(path, &wide);
-            if (DeleteFileW(w) != 0) return;
-            const e = GetLastError();
-            if (e == 5 and RemoveDirectoryW(w) != 0) return; // 目录：DeleteFileW 给 ACCESS_DENIED
-            return win_error_code(e);
-        } else {
-            var z: ZPath = undefined;
-            const p = try z_path(path, &z);
-            if (unlink(p) == 0) return;
-            const e = errno();
-            if (e == 21 and rmdir(p) == 0) return; // EISDIR：是目录
-            return posix_error(e);
-        }
+        return delete_path(path);
     }
 
     pub fn rename(self: *Blocking, from: []const u8, to: []const u8) FsError!void {
         _ = self;
-        if (builtin.os == .windows) {
-            var wf: WidePath = undefined;
-            var wt: WidePath = undefined;
-            const a = try wide_path(from, &wf);
-            const b = try wide_path(to, &wt);
-            if (MoveFileExW(a, b, 1 | 8) == 0) return win_error(); // REPLACE_EXISTING | WRITE_THROUGH
-        } else {
-            var zf: ZPath = undefined;
-            var zt: ZPath = undefined;
-            const a = try z_path(from, &zf);
-            const b = try z_path(to, &zt);
-            if (rename(a, b) != 0) return posix_error(errno());
-        }
+        return rename_path(from, to);
     }
 
     pub fn make_dir(self: *Blocking, path: []const u8) FsError!void {
         _ = self;
-        if (builtin.os == .windows) {
-            var wide: WidePath = undefined;
-            const w = try wide_path(path, &wide);
-            if (CreateDirectoryW(w, null) == 0) return win_error();
-        } else {
-            var z: ZPath = undefined;
-            const p = try z_path(path, &z);
-            if (mkdir(p, 0o777) != 0) return posix_error(errno());
-        }
+        return make_dir_path(path);
     }
 
     pub fn read_dir(self: *Blocking, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
         _ = self;
-        var out: collections.List(DirEntry) = .{};
-        errdefer {
-            for (out.items) |e| mem.free(a, e.name);
-            out.deinit(a);
-        }
-        if (builtin.os == .windows) {
-            var pat: [4096]u8 = undefined; // path\*
-            if (path.len + 2 > pat.len) return error.invalid_path;
-            mem.copy(pat[0..path.len], path);
-            pat[path.len] = '\\';
-            pat[path.len + 1] = '*';
-            var wide: WidePath = undefined;
-            const w = try wide_path(pat[0 .. path.len + 2], &wide);
-            var fd: FindData = undefined;
-            const h = FindFirstFileW(w, &fd) orelse return win_error();
-            if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-            defer _ = FindClose(h);
-            while (true) {
-                var name: [1040]u8 = undefined;
-                const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
-                if (n > 1) {
-                    const s = name[0 .. (n - 1) as usize];
-                    if (!mem.eql(s, ".") and !mem.eql(s, "..")) {
-                        const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-                        out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
-                            mem.free(a, copy);
-                            return error.out_of_memory;
-                        };
-                    }
-                }
-                if (FindNextFileW(h, &fd) == 0) break;
-            }
-        } else {
-            var z: ZPath = undefined;
-            const p = try z_path(path, &z);
-            const d = opendir(p) orelse return posix_error(errno());
-            defer _ = closedir(d);
-            while (readdir(d)) |e| {
-                var n: usize = 0;
-                while (e.name[n] != 0) n += 1;
-                const s = e.name[0..n];
-                if (mem.eql(s, ".") or mem.eql(s, "..")) continue;
-                const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-                out.push(a, .{ .name = copy, .is_dir = e.kind == 4 }) catch { // DT_DIR
-                    mem.free(a, copy);
-                    return error.out_of_memory;
-                };
-            }
-        }
-        return out.to_owned_slice(a) catch return error.out_of_memory;
+        return read_dir_path(a, path);
     }
 
     pub fn sleep(self: *Blocking, d: time.Duration) void {
@@ -376,13 +259,193 @@ pub const Blocking = struct {
             while (nanosleep(&ts, &ts) != 0) {}
         }
     }
+
+    /// 一个新线程（跑完自己收拾）
+    pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!void {
+        _ = self;
+        var t = try thread.spawn(mem.gpa(), .{}, call_start, .{ start, ctx });
+        t.detach();
+    }
+
+    pub fn futex_wait(self: *Blocking, addr: *const u32, expect: u32) void {
+        _ = self;
+        _ = sync.futex_wait(addr, expect, null);
+    }
+
+    pub fn futex_wake(self: *Blocking, addr: *const u32, all: bool) void {
+        _ = self;
+        sync.futex_wake(addr, all);
+    }
 };
+
+fn call_start(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
+    start(ctx);
+}
 
 var blocking_state: Blocking = .{};
 
 /// 阻塞版的 Io（读写直接阻塞调用的线程）
 pub fn blocking() Io {
     return &blocking_state as Io;
+}
+
+// ---------------------------------------------------------------- 两个版本共用的同步实现（事件版的元数据操作暂时也在循环的线程上直接做）
+
+/// 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
+pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
+    if (builtin.os == .windows) {
+        var wide: WidePath = undefined;
+        const w = try wide_path(path, &wide);
+        var access: u32 = 0;
+        if (opts.read) access |= 0x80000000; // GENERIC_READ
+        if (opts.append) access |= 0x0004 else if (opts.write) access |= 0x40000000; // FILE_APPEND_DATA / GENERIC_WRITE
+        var disposition: u32 = 3; // OPEN_EXISTING
+        if (opts.create and opts.exclusive) {
+            disposition = 1; // CREATE_NEW
+        } else if (opts.create and opts.truncate) {
+            disposition = 2; // CREATE_ALWAYS
+        } else if (opts.create) {
+            disposition = 4; // OPEN_ALWAYS
+        } else if (opts.truncate) {
+            disposition = 5; // TRUNCATE_EXISTING
+        }
+        var flags: u32 = 0x80 | 0x02000000; // NORMAL | BACKUP_SEMANTICS（目录也能开）
+        if (overlapped) flags |= 0x40000000; // FILE_FLAG_OVERLAPPED
+        const h = CreateFileW(w, access, 7, null, disposition, flags, null) orelse return win_error(); // 共享读写删
+        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error(); // INVALID_HANDLE_VALUE
+        return File{ .handle = #int_from_ptr(h) as i64 };
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        var flags: i32 = 0x80000; // O_CLOEXEC
+        if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1;
+        if (opts.create) flags |= 0x40;
+        if (opts.exclusive) flags |= 0x80;
+        if (opts.truncate) flags |= 0x200;
+        if (opts.append) flags |= 0x400;
+        while (true) {
+            const fd = open(p, flags, 0o666 as u32);
+            if (fd >= 0) return File{ .handle = fd as i64 };
+            const e = errno();
+            if (e != 4) return posix_error(e); // EINTR：重试
+        }
+    }
+}
+
+pub fn stat_path(path: []const u8) FsError!Stat {
+    if (builtin.os == .windows) {
+        var wide: WidePath = undefined;
+        const w = try wide_path(path, &wide);
+        var d: FileAttributeData = undefined;
+        if (GetFileAttributesExW(w, 0, &d) == 0) return win_error();
+        const ft = ((d.write_high as u64) << 32) | (d.write_low as u64); // 1601 年起的 100 纳秒
+        return Stat{ .size = ((d.size_high as u64) << 32) | (d.size_low as u64), .is_dir = d.attributes & 0x10 != 0, .modified_ns = ((ft as i64) - 116444736000000000) * 100 };
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        var st: StatBuf = undefined;
+        if (fstatat(-100, p, &st, 0) != 0) return posix_error(errno()); // AT_FDCWD
+        return Stat{ .size = st.size as u64, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_sec * 1000000000 + st.mtime_nsec };
+    }
+}
+
+pub fn delete_path(path: []const u8) FsError!void {
+    if (builtin.os == .windows) {
+        var wide: WidePath = undefined;
+        const w = try wide_path(path, &wide);
+        if (DeleteFileW(w) != 0) return;
+        const e = GetLastError();
+        if (e == 5 and RemoveDirectoryW(w) != 0) return; // 目录：DeleteFileW 给 ACCESS_DENIED
+        return win_error_code(e);
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        if (unlink(p) == 0) return;
+        const e = errno();
+        if (e == 21 and rmdir(p) == 0) return; // EISDIR：是目录
+        return posix_error(e);
+    }
+}
+
+pub fn rename_path(from: []const u8, to: []const u8) FsError!void {
+    if (builtin.os == .windows) {
+        var wf: WidePath = undefined;
+        var wt: WidePath = undefined;
+        const a = try wide_path(from, &wf);
+        const b = try wide_path(to, &wt);
+        if (MoveFileExW(a, b, 1 | 8) == 0) return win_error(); // REPLACE_EXISTING | WRITE_THROUGH
+    } else {
+        var zf: ZPath = undefined;
+        var zt: ZPath = undefined;
+        const a = try z_path(from, &zf);
+        const b = try z_path(to, &zt);
+        if (rename(a, b) != 0) return posix_error(errno());
+    }
+}
+
+pub fn make_dir_path(path: []const u8) FsError!void {
+    if (builtin.os == .windows) {
+        var wide: WidePath = undefined;
+        const w = try wide_path(path, &wide);
+        if (CreateDirectoryW(w, null) == 0) return win_error();
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        if (mkdir(p, 0o777) != 0) return posix_error(errno());
+    }
+}
+
+pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+    var out: collections.List(DirEntry) = .{};
+    errdefer {
+        for (out.items) |e| mem.free(a, e.name);
+        out.deinit(a);
+    }
+    if (builtin.os == .windows) {
+        var pat: [4096]u8 = undefined; // path\*
+        if (path.len + 2 > pat.len) return error.invalid_path;
+        mem.copy(pat[0..path.len], path);
+        pat[path.len] = '\\';
+        pat[path.len + 1] = '*';
+        var wide: WidePath = undefined;
+        const w = try wide_path(pat[0 .. path.len + 2], &wide);
+        var fd: FindData = undefined;
+        const h = FindFirstFileW(w, &fd) orelse return win_error();
+        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
+        defer _ = FindClose(h);
+        while (true) {
+            var name: [1040]u8 = undefined;
+            const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
+            if (n > 1) {
+                const s = name[0 .. (n - 1) as usize];
+                if (!mem.eql(s, ".") and !mem.eql(s, "..")) {
+                    const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
+                    out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
+                        mem.free(a, copy);
+                        return error.out_of_memory;
+                    };
+                }
+            }
+            if (FindNextFileW(h, &fd) == 0) break;
+        }
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        const d = opendir(p) orelse return posix_error(errno());
+        defer _ = closedir(d);
+        while (readdir(d)) |e| {
+            var n: usize = 0;
+            while (e.name[n] != 0) n += 1;
+            const s = e.name[0..n];
+            if (mem.eql(s, ".") or mem.eql(s, "..")) continue;
+            const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
+            out.push(a, .{ .name = copy, .is_dir = e.kind == 4 }) catch { // DT_DIR
+                mem.free(a, copy);
+                return error.out_of_memory;
+            };
+        }
+    }
+    return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
 // ---------------------------------------------------------------- 路径和错误
@@ -445,7 +508,7 @@ fn win_write_error() FsError {
     return error.write_failed;
 }
 
-fn errno() i32 {
+pub fn errno() i32 {
     if (builtin.os == .windows) {
         return 0; // 只在 Linux 的分支里用
     } else {

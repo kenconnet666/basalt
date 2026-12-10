@@ -122,8 +122,8 @@ pub const Options = struct {
 
 const State = enum(u8) { created, running, suspended, done };
 
-// 不分返回类型的部分：栈、两边的栈顶、状态（在交接的那一块的最前面）
-const Fiber = struct {
+/// 不分返回类型的有栈协程（在交接的那一块的最前面）：Coroutine(R) 包着它；调度器（事件版 Io）直接管一群它
+pub const Fiber = struct {
     sp: ?*anyopaque, // 它挂起时的栈顶
     back: ?*anyopaque, // resume 它的那边的栈顶
     outer: ?*Fiber, // resume 它之前的当前协程（协程里再 resume 别的）
@@ -131,6 +131,36 @@ const Fiber = struct {
     size: usize,
     state: State,
     canceled: bool,
+
+    /// 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
+    pub fn resume(self: *Fiber) void {
+        if (self.state == .done) #panic("co: resumed a finished coroutine");
+        if (self.state == .running) #panic("co: resumed a running coroutine (from inside itself?)");
+        switch_in(self);
+    }
+
+    pub fn is_done(self: *const Fiber) bool {
+        return self.state == .done;
+    }
+
+    /// 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
+    pub fn cancel(self: *Fiber) void {
+        if (self.state == .done) return;
+        self.canceled = true;
+        if (self.state == .created) {
+            self.state = .done;
+            return;
+        }
+        if (self.state == .suspended) switch_in(self);
+    }
+
+    /// 放掉栈（连着放在上面的交接的一块）：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
+    pub fn destroy(self: *Fiber) void {
+        if (self.state == .running) #panic("co: destroyed a running coroutine");
+        self.cancel();
+        if (self.state != .done) #panic("co: a coroutine was canceled but kept going (an error.canceled was swallowed?)");
+        bs_stack_free(self.lo, self.size);
+    }
 };
 
 threadlocal var current_fiber: ?*Fiber = null;
@@ -166,6 +196,17 @@ pub fn in_coroutine() bool {
     return current_fiber != null;
 }
 
+/// 现在跑着的有栈协程（不在协程里是空）
+pub fn current() ?*Fiber {
+    return current_fiber;
+}
+
+/// 给调度器用的让出：不看取消（等的 IO 还在飞时不能提前回来，不然内核往已经用作别的的栈上写）
+pub fn park() void {
+    const f = current_fiber orelse #panic("co.park: not inside a coroutine");
+    switch_out(f, .suspended);
+}
+
 // 交接的一块（放在栈的最上面）：Fiber 在最前面、结果、函数和参数
 const Block(F: type, A: type, R: type) = struct {
     fiber: Fiber,
@@ -194,14 +235,12 @@ pub const Coroutine(R: type) = struct {
     /// 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
     pub fn resume(self: *Self) void {
         const f = self.fiber orelse #panic("co.Coroutine.resume: already released");
-        if (f.state == .done) #panic("co.Coroutine.resume: it has finished");
-        if (f.state == .running) #panic("co.Coroutine.resume: it is running (resumed from inside itself?)");
-        switch_in(f);
+        f.resume();
     }
 
     pub fn is_done(self: *const Self) bool {
         const f = self.fiber orelse return true;
-        return f.state == .done;
+        return f.is_done();
     }
 
     /// 做完以后的返回值
@@ -212,24 +251,14 @@ pub const Coroutine(R: type) = struct {
 
     /// 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
     pub fn cancel(self: *Self) void {
-        const f = self.fiber orelse return;
-        if (f.state == .done) return;
-        f.canceled = true;
-        if (f.state == .created) {
-            f.state = .done;
-            return;
-        }
-        if (f.state == .suspended) switch_in(f);
+        if (self.fiber) |f| f.cancel();
     }
 
     /// 放掉栈：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
     pub fn deinit(self: *Self) void {
         const f = self.fiber orelse return;
-        if (f.state == .running) #panic("co.Coroutine.deinit: it is running");
-        self.cancel();
-        if (f.state != .done) #panic("co.Coroutine.deinit: it was canceled but kept going (an error.canceled was swallowed?)");
         self.fiber = null;
-        bs_stack_free(f.lo, f.size);
+        f.destroy();
     }
 };
 
@@ -246,4 +275,14 @@ pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)
     b.args = args;
     b.fiber.sp = bs_ctx_make(lo, at - #int_from_ptr(lo), Block(F, A, #return_type(F)).entry, b);
     return .{ .fiber = &b.fiber, .out = &b.result };
+}
+
+fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
+    start(ctx);
+}
+
+/// 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
+pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) mem.Error!*Fiber {
+    const c = try spawn(opts, call_raw, .{ start, ctx });
+    return c.fiber.?;
 }

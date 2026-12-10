@@ -19,8 +19,8 @@ import std.time;
 
 // ---------------------------------------------------------------- 等地址（WaitOnAddress / futex）
 
-// 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false
-fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
+/// 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false（阻塞版的 Io 也用）
+pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
     if (builtin.os == .windows) {
         var e = expect;
         var ms: u32 = 0xFFFFFFFF; // INFINITE
@@ -36,8 +36,8 @@ fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
     }
 }
 
-// 叫醒等 addr 的：n 个（1 或者全部）
-fn futex_wake(addr: *const u32, all: bool) void {
+/// 叫醒等 addr 的：n 个（1 或者全部）
+pub fn futex_wake(addr: *const u32, all: bool) void {
     if (builtin.os == .windows) {
         if (all) WakeByAddressAll(addr) else WakeByAddressSingle(addr);
     } else {
