@@ -609,6 +609,7 @@ private:
     hir::Expr *zero_value(Type *t, Span s);
     void loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs);
     hir::Stmt *tail_return(const BuiltinCall *b, Span span);
+    hir::Stmt *iter_for(const For *f, hir::Expr *src, hir::Block *outer);
     unsigned live_defers_ = 0; // 这里出去时要跑的 defer / scope 的释放有几个（#tail 要它是 0）
 
     // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）

@@ -1082,6 +1082,7 @@ for (0..n) |k| { … }                          // 区间（不包括 n）
 for (1..=n) |k| { … }                         // 闭区间（包括 n；用户 2026-12-09 按建议加）
 for (xs, ys) |x, y| { … }                     // 几个切片一起（等长）
 for (xs, 0..) |x, k| { … }                    // 带下标
+for (set) |k| { … }                           // 迭代器：有 next() ?T 的值、有 iter() 的容器、生成器（第 19.1 节）
 
 outer: for (rows) |row| {
     for (row) |cell| {
@@ -1129,6 +1130,9 @@ switch (cmd) {
 
 while (lex.next()) |tok| { … }       // next 返回 ?Token，没有值就停
 ```
+
+- `for (it) |x|`（第七批）：只有一个操作数、它的类型有 `next(self: *Self) ?T`（或者有 `iter()` 给出这样的迭代器）时，就是不停地 `next()` 到 `null`；
+  变量里的迭代器经它的地址走（循环完了接着用），临时的（`for (xs.iter())`、`for (count(10))`）归这个循环，有 `deinit` 的在循环结束时调（`break` / `return` 出去也调）；捕获按值。
 
 ```c
 if (bs_str_eq(cmd, BS_STR("build"))) {

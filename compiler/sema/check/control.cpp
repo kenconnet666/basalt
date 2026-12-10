@@ -132,6 +132,15 @@ hir::Stmt *Checker::for_loop(const For *f) {
         } else {
             hir::Expr *e = check(op, nullptr);
             Type *t = e->type;
+            if (f->operands.size() == 1) { // 迭代器、有 iter() 的容器、生成器
+                Type *base = t;
+                if (auto *p = dyn_cast<PointerType>(base); p && !p->many) base = p->elem;
+                if (auto *nt = dyn_cast<NamedType>(base); nt && (nt->methods.count("next") || nt->methods.count("iter"))) {
+                    hir::Stmt *st = iter_for(f, e, outer);
+                    scopes_.pop_back();
+                    return st;
+                }
+            }
             if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem)) {
                 e = P.make<hir::Deref>(p->elem, e->span, e);
                 t = p->elem;
@@ -237,6 +246,61 @@ hir::Stmt *Checker::for_loop(const For *f) {
     scopes_.pop_back();
     loop->body = body;
     scopes_.pop_back();
+    return outer;
+}
+
+// for (it) |x| body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
+//   { var __it = it; while (true) { const __next = __it.next(); if (__next == null) break; const x = __next.?; body } }
+// 临时的迭代器（count(10)、xs.iter()）归这个循环：有 deinit 的在循环结束时调（生成器的帧放掉）；
+// 变量里的经它的地址走，不动它的主人。只有一个操作数；捕获按值（迭代器给的是值）
+hir::Stmt *Checker::iter_for(const For *f, hir::Expr *src, hir::Block *outer) {
+    Span s = f->span;
+    Type *base = src->type;
+    if (auto *p = dyn_cast<PointerType>(base); p && !p->many) base = p->elem;
+    auto *nt = cast<NamedType>(base);
+    hir::Expr *recv = nullptr; // 调 next 的接收者
+    if (!nt->methods.count("next")) {
+        if (!is_place(src) && !isa<PointerType>(src->type)) src = hoist(src, outer, "__src");
+        src = method_call(src, "iter", {}, s);
+        if (!src) return outer;
+    }
+    if (isa<PointerType>(src->type) || (is_place(src) && is_mutable(src))) {
+        recv = isa<PointerType>(src->type) ? src : addr_of(src, s); // 变量里的：经地址
+    } else {
+        hir::Local *it = hidden_local("__it", src->type, s, true);
+        outer->stmts.push_back(P.make<hir::VarStmt>(s, it, src));
+        recv = P.make<hir::LocalRef>(s, it);
+        if (auto *it_t = dyn_cast<NamedType>(src->type); it_t && it_t->methods.count("deinit")) // 归这个循环：结束时放掉
+            if (hir::Expr *d = method_call(P.make<hir::LocalRef>(s, it), "deinit", {}, s)) outer->stmts.push_back(P.make<hir::DeferStmt>(s, P.make<hir::ExprStmt>(s, d)));
+    }
+    hir::Expr *nx = method_call(recv, "next", {}, s);
+    if (!nx) return outer;
+    auto *ot = dyn_cast<OptionalType>(nx->type);
+    if (!ot) {
+        D.error("S002", s, "'next' gives " + type_name(nx->type) + "; a for loop needs an iterator whose next() gives ?T");
+        return outer;
+    }
+    auto *loop = P.make<hir::WhileStmt>(s);
+    loop_attrs(loop, f->attrs);
+    auto *body = P.make<hir::Block>(f->body->span);
+    hir::Local *n = hidden_local("__next", ot, s, false);
+    body->stmts.push_back(P.make<hir::VarStmt>(s, n, nx));
+    hir::Expr *has = P.make<hir::OptHas>(T.bool_t(), s, P.make<hir::LocalRef>(s, n));
+    body->stmts.push_back(P.make<hir::IfStmt>(s, P.make<hir::Unary>(T.bool_t(), s, hir::UnOp::not_, has), P.make<hir::BreakStmt>(s, loop), nullptr));
+    scopes_.emplace_back();
+    if (f->captures.size() > 1) D.error("S010", f->span, "a for over an iterator has one capture: '|x|'");
+    if (!f->captures.empty()) {
+        const Capture &c = f->captures[0];
+        if (c.by_ref) D.error("S016", c.span, "an iterator gives values; '|*x|' needs a slice or an array");
+        bind_capture(c, P.make<hir::OptValue>(ot->elem, c.span, P.make<hir::LocalRef>(s, n), false), body);
+    }
+    loops_.push_back({f->label, loop, false});
+    hir::Stmt *inner = branch(f->body);
+    loops_.pop_back();
+    body->stmts.push_back(inner);
+    scopes_.pop_back();
+    loop->body = body;
+    outer->stmts.push_back(loop);
     return outer;
 }
 
