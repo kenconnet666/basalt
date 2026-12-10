@@ -420,7 +420,7 @@ private:
     // 以块结尾的写法后面不要 ;
     static bool ends_with_block(const Node *n) {
         switch (n->kind) {
-        case NK::block: case NK::while_loop: case NK::for_loop: return true;
+        case NK::block: case NK::while_loop: case NK::for_loop: case NK::switch_expr: return true;
         case NK::if_expr: {
             auto *i = llvm::cast<If>(n);
             return ends_with_block(i->otherwise ? i->otherwise : i->then);
@@ -535,7 +535,8 @@ private:
         case Tok::kw_try: advance(); return unsupported(start, "try");
         case Tok::kw_await: case Tok::kw_yield: advance(); return unsupported(start, "await / yield (coroutines)");
         case Tok::kw_comptime: advance(); return unsupported(start, "comptime");
-        case Tok::star: case Tok::l_bracket: case Tok::question: return type_prefix();
+        case Tok::star: case Tok::question: return type_prefix();
+        case Tok::l_bracket: return postfix(type_prefix(), flags); // [3]u8{ … }
         default: return postfix(primary(flags), flags);
         }
     }
@@ -696,9 +697,9 @@ private:
                 continue;
             }
             case Tok::l_brace:
-                // T{ … }：只接在名字和成员路径后面、同一行；调用后面只接 { .名字 = … }
+                // T{ … }：只接在名字、成员路径、数组类型（[3]u8{ … }）后面、同一行；调用后面只接 { .名字 = … }
                 if ((flags & EXPR_NO_INIT) || newline_before()) return e;
-                if (e->kind != NK::ident && e->kind != NK::field && !(e->kind == NK::call && init_brace_ahead())) return e;
+                if (e->kind != NK::ident && e->kind != NK::field && e->kind != NK::array_type && !(e->kind == NK::call && init_brace_ahead())) return e;
                 if (e->kind != NK::call && !init_brace_ahead() && !(peek(1) != Tok::r_brace && looks_like_positional_init())) return e;
                 advance();
                 {
@@ -891,14 +892,14 @@ private:
             llvm::ArrayRef<Node *> a = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
             return a_.make<BuiltinCall>(since(start), name, a);
         }
-        case Tok::kw_struct: return struct_type();
-        case Tok::kw_enum: return unsupported(start, "enums");
-        case Tok::kw_union: return unsupported(start, "unions");
+        case Tok::kw_struct: return container_type(ContainerKind::struct_);
+        case Tok::kw_enum: return container_type(ContainerKind::enum_);
+        case Tok::kw_union: return container_type(ContainerKind::union_);
         case Tok::kw_interface: return unsupported(start, "interfaces");
         case Tok::kw_opaque: return unsupported(start, "opaque types");
         case Tok::kw_error: return unsupported(start, "errors");
         case Tok::kw_distinct: return unsupported(start, "distinct types");
-        case Tok::kw_switch: return unsupported(start, "switch");
+        case Tok::kw_switch: return switch_expr();
         case Tok::kw_inline: return unsupported(start, "inline for / while");
         case Tok::kw_fn: return unsupported(start, "function types");
         case Tok::pipe: case Tok::pipe2: return unsupported(start, "lambdas");
@@ -940,10 +941,19 @@ private:
         }
     }
 
-    Node *struct_type() {
+    // struct { 字段 } / enum(u8) { 成员 } / union(enum) { 变体 }；成员和方法、常量可以混着写
+    Node *container_type(ContainerKind kind) {
         size_t start = pos_;
-        advance(); // struct
-        if (cur() == Tok::l_paren) return unsupported(start, "struct with a backing integer");
+        advance(); // struct / enum / union
+        Node *tag = nullptr;
+        bool tag_enum = false;
+        if (cur() == Tok::l_paren) {
+            if (kind == ContainerKind::struct_) return unsupported(start, "struct with a backing integer");
+            advance();
+            if (kind == ContainerKind::union_ && accept(Tok::kw_enum)) tag_enum = true;
+            else tag = type();
+            expect(Tok::r_paren);
+        }
         expect(Tok::l_brace);
         llvm::SmallVector<FieldDecl, 8> fields;
         llvm::SmallVector<Node *, 8> decls;
@@ -956,11 +966,11 @@ private:
                 if (Node *f = fn_decl(s, is_pub, at)) decls.push_back(f);
             } else if (cur() == Tok::kw_const || cur() == Tok::kw_var) {
                 if (Node *d = var_decl(s, is_pub, at, true)) decls.push_back(d);
-            } else if (cur() == Tok::identifier && peek(1) == Tok::colon) {
+            } else if (cur() == Tok::identifier && (peek(1) == Tok::colon || kind != ContainerKind::struct_)) {
+                // 字段 / 变体：名字 [: 类型] [= 值]；结构体的字段一定有类型，枚举的成员没有
                 FieldDecl f{};
                 f.name = expect_ident(&f.span);
-                advance(); // :
-                f.type = type();
+                if (accept(Tok::colon)) f.type = type();
                 llvm::SmallVector<Attr, 2> fat(at.begin(), at.end());
                 if (cur() == Tok::annotation) for (const Attr &x : attrs()) fat.push_back(x); // 字段的属性写在类型后面
                 f.attrs = copy(fat);
@@ -968,12 +978,84 @@ private:
                 fields.push_back(f);
                 if (!accept(Tok::comma) && cur() != Tok::r_brace) expect(Tok::comma);
             } else {
-                error_expected("a field, method or constant");
+                error_expected(kind == ContainerKind::struct_ ? "a field, method or constant" : "a member, method or constant");
             }
             if (silenced_) recover_stmt();
         }
         expect(Tok::r_brace);
-        return a_.make<StructTypeExpr>(since(start), copy(fields), copy(decls));
+        auto *c = a_.make<ContainerTypeExpr>(since(start), kind, copy(fields), copy(decls));
+        c->tag = tag;
+        c->tag_enum = tag_enum;
+        return c;
+    }
+
+    // switch (x) { 值, a...b => |捕获| where (守卫) 体, else => 体 }
+    Node *switch_expr() {
+        size_t start = pos_;
+        advance(); // switch
+        expect(Tok::l_paren);
+        Node *operand = expr();
+        expect(Tok::r_paren);
+        expect(Tok::l_brace);
+        llvm::SmallVector<Prong, 8> prongs;
+        while (cur() != Tok::r_brace && cur() != Tok::eof) {
+            size_t ps = pos_;
+            Prong pr;
+            if (accept(Tok::kw_else)) {
+                pr.is_else = true;
+            } else {
+                llvm::SmallVector<Node *, 4> items;
+                for (;;) {
+                    size_t is = pos_;
+                    Node *item = expr();
+                    if (accept(Tok::dot3)) item = a_.make<SwitchRange>(since(is), item, expr());
+                    items.push_back(item);
+                    if (cur() != Tok::comma || peek(1) == Tok::fat_arrow) break;
+                    advance();
+                }
+                pr.items = copy(items);
+            }
+            if (!expect(Tok::fat_arrow)) {
+                recover_stmt();
+                continue;
+            }
+            if (accept(Tok::pipe)) {
+                llvm::SmallVector<Capture, 1> caps;
+                while (cur() != Tok::pipe && cur() != Tok::eof) {
+                    Capture c;
+                    if (accept(Tok::star)) c.by_ref = true;
+                    if (cur() == Tok::dot_brace) { // 解构：跳过配对的 .{ … }
+                        size_t ds = pos_;
+                        int depth = 0;
+                        do {
+                            depth += bracket_delta(cur());
+                            advance();
+                        } while (depth > 0 && cur() != Tok::eof);
+                        c.destructure = true;
+                        c.span = since(ds);
+                    } else {
+                        c.name = expect_ident(&c.span);
+                    }
+                    caps.push_back(c);
+                    if (!accept(Tok::comma)) break;
+                }
+                expect(Tok::pipe);
+                pr.captures = copy(caps);
+            }
+            if (is_ident("where") && peek(1) == Tok::l_paren) { // 守卫；体要调叫 where 的函数时套一层括号
+                advance();
+                expect(Tok::l_paren);
+                pr.guard = expr();
+                expect(Tok::r_paren);
+            }
+            pr.body = assign_expr();
+            pr.span = since(ps);
+            prongs.push_back(pr);
+            if (silenced_) recover_stmt();
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_brace);
+        return a_.make<Switch>(since(start), operand, copy(prongs));
     }
 
     const SourceFile &src_;

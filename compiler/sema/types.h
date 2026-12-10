@@ -3,6 +3,7 @@
 
 #include "syntax/ast.h"
 
+#include <llvm/ADT/APInt.h>
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/StringMap.h>
 
@@ -26,6 +27,8 @@ enum class TK : u8 {
     slice,
     array,
     struct_,
+    enum_,
+    union_, // 带标签的联合
     function,
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
     untyped_float, // 还没落地的浮点字面量
@@ -85,19 +88,61 @@ struct StructField {
     Span span;
 };
 
-struct StructType : Type {
+// 按声明各是各的类型（结构体、枚举、联合）：有名字、有方法、先建对象再解析（能指回自己）
+struct NamedType : Type {
     std::string name;    // 符号里的名字：geo.Vec2
     std::string display; // 报错里的名字：Vec2
-    const StructTypeExpr *decl = nullptr;
+    const ContainerTypeExpr *decl = nullptr;
     Span span;
-    std::vector<StructField> fields;
     llvm::StringMap<hir::Function *> methods; // 方法和不带 self 的函数
     enum class State : u8 { unresolved, resolving, resolved } state = State::unresolved;
-    StructType() : Type(TK::struct_) {}
+    explicit NamedType(TK k) : Type(k) {}
+    static bool classof(const Type *t) { return t->kind == TK::struct_ || t->kind == TK::enum_ || t->kind == TK::union_; }
+};
+
+struct StructType : NamedType {
+    std::vector<StructField> fields;
+    StructType() : NamedType(TK::struct_) {}
     static bool classof(const Type *t) { return t->kind == TK::struct_; }
     int field_index(StringRef n) const {
         for (size_t i = 0; i < fields.size(); i++)
             if (fields[i].name == n) return (int)i;
+        return -1;
+    }
+};
+
+struct EnumMember {
+    std::string name;
+    llvm::APInt value; // 标签类型的位宽
+    Span span;
+};
+// enum(u8) { red, green = 5, blue }：值就是标签类型的整数
+struct EnumType : NamedType {
+    IntType *tag = nullptr;
+    std::vector<EnumMember> members;
+    EnumType() : NamedType(TK::enum_) {}
+    static bool classof(const Type *t) { return t->kind == TK::enum_; }
+    int member_index(StringRef n) const {
+        for (size_t i = 0; i < members.size(); i++)
+            if (members[i].name == n) return (int)i;
+        return -1;
+    }
+};
+
+struct UnionVariant {
+    std::string name;
+    Type *payload = nullptr; // 没有载荷的是 void
+    Span span;
+};
+// union(enum) { circle: f32, none }：标签是一个枚举（union(enum) 时是编译器造的，成员和变体一一对应）
+struct UnionType : NamedType {
+    EnumType *tag = nullptr;
+    std::vector<UnionVariant> variants; // 和 tag->members 同一个顺序
+    UnionType() : NamedType(TK::union_) {}
+    static bool classof(const Type *t) { return t->kind == TK::union_; }
+    int variant_index(StringRef n) const {
+        for (size_t i = 0; i < variants.size(); i++)
+            if (variants[i].name == n) return (int)i;
         return -1;
     }
 };
@@ -120,6 +165,8 @@ public:
     ArrayType *array(Type *elem, u64 len);
     FnType *function(const std::vector<Type *> &params, Type *ret);
     StructType *new_struct();
+    EnumType *new_enum();
+    UnionType *new_union();
     // void / bool / i32 / usize / []const u8 这样的名字；不是基本类型返回 nullptr
     Type *builtin(StringRef name);
 
@@ -133,9 +180,16 @@ private:
     std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;
     std::map<std::vector<Type *>, std::unique_ptr<FnType>> functions_; // 最后一项是返回类型
     std::vector<std::unique_ptr<StructType>> structs_;
+    std::vector<std::unique_ptr<EnumType>> enums_;
+    std::vector<std::unique_ptr<UnionType>> unions_;
 };
 
 std::string type_name(const Type *t);
+// 表示用的整数类型：整数就是它自己，枚举是它的标签类型；别的是 nullptr
+inline IntType *int_repr(const Type *t) {
+    if (auto *e = llvm::dyn_cast<EnumType>(t)) return e->tag;
+    return llvm::dyn_cast<IntType>(const_cast<Type *>(t));
+}
 bool is_string(const Type *t); // []const u8 或 []u8
 
 } // namespace bs

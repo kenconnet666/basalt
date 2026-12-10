@@ -43,6 +43,16 @@ StructType *TypeTable::new_struct() {
     return structs_.back().get();
 }
 
+EnumType *TypeTable::new_enum() {
+    enums_.push_back(std::make_unique<EnumType>());
+    return enums_.back().get();
+}
+
+UnionType *TypeTable::new_union() {
+    unions_.push_back(std::make_unique<UnionType>());
+    return unions_.back().get();
+}
+
 Type *TypeTable::builtin(StringRef name) {
     if (name == "void") return void_t();
     if (name == "noreturn") return noreturn_t();
@@ -87,7 +97,7 @@ std::string type_name(const Type *t) {
         auto *a = llvm::cast<ArrayType>(t);
         return "[" + std::to_string(a->len) + "]" + type_name(a->elem);
     }
-    case TK::struct_: return llvm::cast<StructType>(t)->display;
+    case TK::struct_: case TK::enum_: case TK::union_: return llvm::cast<NamedType>(t)->display;
     case TK::function: {
         auto *f = llvm::cast<FnType>(t);
         std::string s = "fn (";

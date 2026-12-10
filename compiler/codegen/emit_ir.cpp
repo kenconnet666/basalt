@@ -1,8 +1,9 @@
 // HIR → LLVM IR。照 clang -O0 的样子生成（局部变量都在入口块的栈槽里，SROA / mem2reg 收拾），规矩见 docs/llvm.md 第 7 节：
 // alloca 都在入口块、不造聚合类型的值（结构体、数组按地址处理，切片是两个标量）、bool 和不整字节的整数在内存里扩成整字节、
 // 序言不带调试位置；debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic（cold、noreturn）。
-// basalt 之间的调用约定（syntax.md 第 4 节）：标量直接传；切片拆成指针 + 长度两个参数；结构体、数组传调用方拷贝的地址
-// （readonly noalias captures(none)）；返回值：标量直接返回，切片返回 { ptr, i64 }，结构体、数组写进调用方给的 sret。
+// basalt 之间的调用约定（compiler.md 第 4 节）：标量（含枚举）直接传；切片拆成指针 + 长度两个参数；结构体、数组、联合传调用方拷贝的地址
+// （readonly noalias captures(none)）；返回值：标量直接返回，切片返回 { ptr, i64 }，结构体、数组、联合写进调用方给的 sret。
+// 联合是 { 标签, 载荷 }（union_type）；switch 是 LLVM 的 switch，穷尽过的默认分支是 unreachable（debug 档先 panic）。
 #include "codegen/codegen.h"
 
 #include <llvm/ADT/StringMap.h>
@@ -71,7 +72,7 @@ private:
         switch (t->kind) {
         case TK::void_: case TK::noreturn: case TK::error: return Cat::none;
         case TK::slice: return Cat::slice;
-        case TK::array: case TK::struct_: return Cat::aggregate;
+        case TK::array: case TK::struct_: case TK::union_: return Cat::aggregate;
         default: return Cat::scalar;
         }
     }
@@ -87,7 +88,7 @@ private:
     llvm::Type *value_type(const Type *t) {
         switch (t->kind) {
         case TK::bool_: return b_.getInt1Ty();
-        case TK::int_: return b_.getIntNTy(cast<IntType>(t)->bits);
+        case TK::int_: case TK::enum_: return b_.getIntNTy(int_repr(t)->bits);
         case TK::float_: return cast<FloatType>(t)->bits == 32 ? b_.getFloatTy() : b_.getDoubleTy();
         case TK::pointer: return ptr_t();
         default: return mem_type(t);
@@ -98,8 +99,8 @@ private:
     llvm::Type *mem_type(const Type *t) {
         switch (t->kind) {
         case TK::bool_: return b_.getInt8Ty();
-        case TK::int_: {
-            unsigned bits = cast<IntType>(t)->bits;
+        case TK::int_: case TK::enum_: {
+            unsigned bits = int_repr(t)->bits;
             return b_.getIntNTy((bits + 7) / 8 * 8);
         }
         case TK::float_: case TK::pointer: return value_type(t);
@@ -109,8 +110,45 @@ private:
             return llvm::ArrayType::get(mem_type(a->elem), a->len);
         }
         case TK::struct_: return struct_type(cast<StructType>(t));
+        case TK::union_: return union_type(cast<UnionType>(t));
         default: return b_.getInt8Ty();
         }
+    }
+
+    // 联合：{ 标签, 载荷 }。载荷放对齐要求最高的那个变体的类型（一样高的取大的），再补到最大的载荷那么大（同 clang 放 C 的 union）；
+    // 读写载荷都是在第 1 个字段的地址上按变体自己的类型读写
+    llvm::StructType *union_type(const UnionType *ut) {
+        auto it = unions_.find(ut);
+        if (it != unions_.end()) return it->second;
+        llvm::StructType *s = llvm::StructType::create(ctx_, ut->name);
+        unions_[ut] = s;
+        llvm::Type *best = nullptr;
+        uint64_t max_size = 0;
+        for (const UnionVariant &v : ut->variants) {
+            if (v.payload->kind == TK::void_ || v.payload->kind == TK::error) continue;
+            llvm::Type *pt = mem_type(v.payload);
+            uint64_t sz = dl_.getTypeAllocSize(pt);
+            max_size = std::max(max_size, sz);
+            if (!best || dl_.getABITypeAlign(pt) > dl_.getABITypeAlign(best) ||
+                (dl_.getABITypeAlign(pt) == dl_.getABITypeAlign(best) && sz > dl_.getTypeAllocSize(best)))
+                best = pt;
+        }
+        std::vector<llvm::Type *> body = {mem_type(ut->tag)};
+        if (best) {
+            body.push_back(best);
+            if (uint64_t extra = max_size - dl_.getTypeAllocSize(best)) body.push_back(llvm::ArrayType::get(b_.getInt8Ty(), extra));
+        }
+        s->setBody(body);
+        return s;
+    }
+
+    static bool contains_union(const Type *t) {
+        if (isa<UnionType>(t)) return true;
+        if (auto *a = dyn_cast<ArrayType>(t)) return contains_union(a->elem);
+        if (auto *s = dyn_cast<StructType>(t))
+            for (const StructField &f : s->fields)
+                if (contains_union(f.type)) return true;
+        return false;
     }
 
     llvm::StructType *struct_type(const StructType *st) {
@@ -157,6 +195,44 @@ private:
         case TK::int_: {
             auto *i = cast<IntType>(t);
             d = di_.createBasicType(type_name(t), mem_type(t)->getIntegerBitWidth(), i->is_signed ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
+            break;
+        }
+        case TK::enum_: {
+            auto *et = cast<EnumType>(t);
+            llvm::DIFile *f = file(et->span.file);
+            std::vector<llvm::Metadata *> els;
+            for (const EnumMember &m : et->members) els.push_back(di_.createEnumerator(m.name, llvm::APSInt(m.value, !et->tag->is_signed)));
+            d = di_.createEnumerationType(f, et->name, f, line(et->span), size_of(t) * 8, align_of(t).value() * 8, di_.getOrCreateArray(els), di_type(et->tag));
+            break;
+        }
+        case TK::union_: {
+            // { tag: 标签枚举, payload: 各个变体的 union }（CodeView 没有 DWARF 的 variant part，两个平台都用普通的 union）
+            auto *ut = cast<UnionType>(t);
+            llvm::DIFile *f = file(ut->span.file);
+            llvm::DICompositeType *fwd = di_.createReplaceableCompositeType(llvm::dwarf::DW_TAG_structure_type, ut->name, f, f, line(ut->span));
+            di_types_[t] = fwd;
+            llvm::StructType *lt = union_type(ut);
+            const llvm::StructLayout *lay = dl_.getStructLayout(lt);
+            std::vector<llvm::Metadata *> vars;
+            uint64_t payload_bits = 0, payload_align = 8;
+            for (const UnionVariant &v : ut->variants) {
+                if (v.payload->kind == TK::void_ || v.payload->kind == TK::error) continue;
+                payload_bits = std::max(payload_bits, size_of(v.payload) * 8);
+                payload_align = std::max<uint64_t>(payload_align, align_of(v.payload).value() * 8);
+                vars.push_back(di_.createMemberType(f, v.name, file(v.span.file), line(v.span), size_of(v.payload) * 8, align_of(v.payload).value() * 8, 0,
+                                                    llvm::DINode::FlagZero, di_type(v.payload)));
+            }
+            std::vector<llvm::Metadata *> els = {di_.createMemberType(f, "tag", f, line(ut->span), size_of(ut->tag) * 8, align_of(ut->tag).value() * 8, 0,
+                                                                      llvm::DINode::FlagZero, di_type(ut->tag))};
+            if (!vars.empty()) {
+                llvm::DICompositeType *pu = di_.createUnionType(f, ut->name + ".payload", f, line(ut->span), payload_bits, (uint32_t)payload_align,
+                                                                 llvm::DINode::FlagZero, di_.getOrCreateArray(vars));
+                els.push_back(di_.createMemberType(f, "payload", f, line(ut->span), payload_bits, (uint32_t)payload_align, lay->getElementOffsetInBits(1),
+                                                   llvm::DINode::FlagZero, pu));
+            }
+            d = di_.createStructType(f, ut->name, f, line(ut->span), size_of(t) * 8, align_of(t).value() * 8, llvm::DINode::FlagZero, nullptr,
+                                     di_.getOrCreateArray(els));
+            di_.replaceTemporary(llvm::TempDIType(fwd), d);
             break;
         }
         case TK::float_: d = di_.createBasicType(type_name(t), cast<FloatType>(t)->bits, llvm::dwarf::DW_ATE_float); break;
@@ -218,9 +294,9 @@ private:
             globals_[g] = gv;
             return gv;
         }
-        llvm::Constant *init = g->init ? constant(g->init, g->type) : llvm::Constant::getNullValue(t);
+        llvm::Constant *init = g->init ? laid_out(g->init, g->type) : llvm::Constant::getNullValue(t);
         auto linkage = g->used_outside ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
-        auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, linkage, init, g->symbol);
+        auto *gv = new llvm::GlobalVariable(m_, init->getType(), !g->is_mut, linkage, init, g->symbol); // 含联合的初值是 packed 的结构体，布局一样
         gv->setAlignment(align_of(g->type));
         if (g->is_threadlocal) gv->setThreadLocal(true);
         if (o_.debug_info) {
@@ -232,16 +308,47 @@ private:
         return gv;
     }
 
-    // 编译期常量 → 内存里的样子（全局变量的初值）
+    // 含联合的常量：变体的载荷类型各不一样，没法用联合的 LLVM 类型造常量，就按 DataLayout 的偏移拼成 packed 的结构体
+    // （大小和每个字节的位置都和类型一样；全局变量的对齐另外设）
+    llvm::Constant *laid_out(const hir::Expr *e, const Type *t) {
+        if (!contains_union(t) || isa<hir::Undef>(e)) return constant(e, t);
+        std::vector<llvm::Constant *> parts;
+        uint64_t at = 0;
+        auto put = [&](uint64_t off, llvm::Constant *c) {
+            if (off > at) parts.push_back(llvm::ConstantAggregateZero::get(llvm::ArrayType::get(b_.getInt8Ty(), off - at)));
+            parts.push_back(c);
+            at = off + dl_.getTypeStoreSize(c->getType());
+        };
+        if (auto *ut = dyn_cast<UnionType>(t)) {
+            auto *ui = cast<hir::UnionInit>(e);
+            put(0, mem_int(ut->tag, ut->tag->members[ui->variant].value));
+            if (ui->payload) put(dl_.getStructLayout(union_type(ut))->getElementOffset(1), laid_out(ui->payload, ut->variants[ui->variant].payload));
+        } else if (auto *st = dyn_cast<StructType>(t)) {
+            auto *si = cast<hir::StructInit>(e);
+            const llvm::StructLayout *lay = dl_.getStructLayout(struct_type(st));
+            for (size_t i = 0; i < si->fields.size(); i++) put(lay->getElementOffset((unsigned)i), laid_out(si->fields[i], st->fields[i].type));
+        } else {
+            auto *at_ = cast<ArrayType>(t);
+            auto *ai = cast<hir::ArrayInit>(e);
+            for (size_t i = 0; i < ai->elems.size(); i++) put(i * size_of(at_->elem), laid_out(ai->elems[i], at_->elem));
+        }
+        if (size_of(t) > at) parts.push_back(llvm::ConstantAggregateZero::get(llvm::ArrayType::get(b_.getInt8Ty(), size_of(t) - at)));
+        return llvm::ConstantStruct::getAnon(ctx_, parts, true);
+    }
+
+    // 整数 / 枚举的常量在内存里的样子（扩到整字节）
+    llvm::Constant *mem_int(const Type *t, llvm::APInt v) {
+        IntType *it = int_repr(t);
+        unsigned mem = mem_type(t)->getIntegerBitWidth();
+        v = v.zextOrTrunc(it->bits);
+        return b_.getInt(it->is_signed ? v.sext(mem) : v.zext(mem));
+    }
+
+    // 编译期常量 → 内存里的样子（全局变量的初值；含联合的走 laid_out）
     llvm::Constant *constant(const hir::Expr *e, const Type *t) {
         switch (e->kind) {
-        case hir::EK::int_const: {
-            llvm::APInt v = cast<hir::IntConst>(e)->value;
-            auto *it = cast<IntType>(t);
-            unsigned mem = mem_type(t)->getIntegerBitWidth();
-            v = v.zextOrTrunc(it->bits);
-            return b_.getInt(it->is_signed ? v.sext(mem) : v.zext(mem));
-        }
+        case hir::EK::int_const: return mem_int(t, cast<hir::IntConst>(e)->value);
+        case hir::EK::union_init: return laid_out(e, t);
         case hir::EK::float_const: return llvm::ConstantFP::get(mem_type(t), cast<hir::FloatConst>(e)->value);
         case hir::EK::bool_const: return b_.getInt8(cast<hir::BoolConst>(e)->value);
         case hir::EK::str_const: {
@@ -486,7 +593,7 @@ private:
             llvm::Type *mt = mem_type(t);
             llvm::Value *x = v.a;
             if (x->getType() != mt) {
-                auto *it = dyn_cast<IntType>(t);
+                IntType *it = int_repr(t);
                 x = it && it->is_signed ? b_.CreateSExt(x, mt) : b_.CreateZExt(x, mt);
             }
             b_.CreateAlignedStore(x, addr, align_of(t));
@@ -682,6 +789,7 @@ private:
             if (checks()) panic("reached unreachable code", s->span);
             b_.CreateUnreachable();
             break;
+        case hir::SK::switch_: switch_stmt(cast<hir::SwitchStmt>(s)); break;
         case hir::SK::same_len: {
             if (!checks()) break;
             auto *c = cast<hir::SameLenStmt>(s);
@@ -693,6 +801,52 @@ private:
             break;
         }
         }
+    }
+
+    // switch：LLVM 的 switch 指令；区间小的展开成一个个值，大的在默认分支里按顺序比；
+    // 没有 else 时穷尽过，默认分支是 unreachable（debug 档先 panic：枚举 / 联合里放了不是成员的值）
+    void switch_stmt(hir::SwitchStmt *sw) {
+        llvm::Value *key = value(sw->subject).a;
+        at(sw->span);
+        IntType *it = int_repr(sw->subject->type);
+        bool sg = it && it->is_signed;
+        llvm::BasicBlock *dflt = new_block("switch.default"), *end = new_block("switch.end");
+        llvm::SwitchInst *inst = b_.CreateSwitch(key, dflt, (unsigned)sw->cases.size());
+        std::vector<std::pair<llvm::BasicBlock *, const std::pair<llvm::APInt, llvm::APInt> *>> big;
+        for (const hir::SwitchCase &c : sw->cases) {
+            llvm::BasicBlock *bb = new_block("switch.case");
+            for (const llvm::APInt &v : c.values) inst->addCase(b_.getInt(v), bb);
+            for (const auto &r : c.ranges) {
+                llvm::APInt n = r.second - r.first;
+                if (n.ult(64)) {
+                    for (llvm::APInt v = r.first;; ++v) {
+                        inst->addCase(b_.getInt(v), bb);
+                        if (v == r.second) break;
+                    }
+                } else {
+                    big.push_back({bb, &r});
+                }
+            }
+            b_.SetInsertPoint(bb);
+            stmt_scoped(c.body);
+            if (!terminated()) b_.CreateBr(end);
+        }
+        b_.SetInsertPoint(dflt);
+        for (auto &[bb, r] : big) {
+            llvm::Value *lo = sg ? b_.CreateICmpSGE(key, b_.getInt(r->first)) : b_.CreateICmpUGE(key, b_.getInt(r->first));
+            llvm::Value *hi = sg ? b_.CreateICmpSLE(key, b_.getInt(r->second)) : b_.CreateICmpULE(key, b_.getInt(r->second));
+            llvm::BasicBlock *next = new_block("switch.range");
+            b_.CreateCondBr(b_.CreateAnd(lo, hi), bb, next);
+            b_.SetInsertPoint(next);
+        }
+        if (sw->otherwise) {
+            stmt_scoped(sw->otherwise);
+            if (!terminated()) b_.CreateBr(end);
+        } else {
+            if (checks()) panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", sw->span);
+            b_.CreateUnreachable();
+        }
+        b_.SetInsertPoint(end);
     }
 
     // if / while 的体：自己一层作用域（体是一条语句时，它登记的 defer 在体结束时跑）
@@ -777,6 +931,20 @@ private:
             return;
         }
         case hir::EK::call: call(cast<hir::Call>(e), dst); return;
+        case hir::EK::union_init: {
+            auto *ui = cast<hir::UnionInit>(e);
+            auto *ut = cast<UnionType>(e->type);
+            llvm::StructType *lt = union_type(ut);
+            b_.CreateAlignedStore(mem_int(ut->tag, ut->tag->members[ui->variant].value), b_.CreateStructGEP(lt, dst, 0), align_of(ut->tag));
+            if (ui->payload) emit_into(ui->payload, b_.CreateStructGEP(lt, dst, 1));
+            return;
+        }
+        case hir::EK::stmt_expr: {
+            auto *se = cast<hir::StmtExpr>(e);
+            stmt(se->body);
+            emit_into(se->value, dst);
+            return;
+        }
         case hir::EK::if_expr: {
             auto *i = cast<hir::IfExpr>(e);
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
@@ -798,6 +966,7 @@ private:
         switch (e->kind) {
         case hir::EK::local: case hir::EK::global: case hir::EK::deref: return true;
         case hir::EK::field: return is_place(cast<hir::FieldRef>(e)->base);
+        case hir::EK::payload: return is_place(cast<hir::PayloadRef>(e)->base);
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
             return !isa<ArrayType>(i->base->type) || is_place(i->base);
@@ -825,6 +994,25 @@ private:
             llvm::Value *base = place_or_temp(f->base);
             at(e->span);
             return b_.CreateStructGEP(struct_type(cast<StructType>(f->base->type)), base, f->index);
+        }
+        case hir::EK::payload: {
+            // 载荷在第 1 个字段的地址上；checked 时 debug 档先查标签
+            auto *pr = cast<hir::PayloadRef>(e);
+            auto *ut = cast<UnionType>(pr->base->type);
+            llvm::Value *base = place_or_temp(pr->base);
+            at(e->span);
+            llvm::StructType *lt = union_type(ut);
+            if (pr->checked && checks()) {
+                llvm::Value *tag = load(b_.CreateStructGEP(lt, base, 0), ut->tag).a;
+                llvm::Value *want = b_.getInt(ut->tag->members[pr->variant].value);
+                require(b_.CreateICmpEQ(tag, want), [&] { panic("read a union variant that isn't the active one", e->span); });
+            }
+            return b_.CreateStructGEP(lt, base, 1);
+        }
+        case hir::EK::stmt_expr: {
+            auto *se = cast<hir::StmtExpr>(e);
+            stmt(se->body);
+            return place(se->value);
         }
         case hir::EK::index: {
             auto *ix = cast<hir::IndexRef>(e);
@@ -868,7 +1056,7 @@ private:
         switch (e->kind) {
         case hir::EK::int_const: {
             auto *c = cast<hir::IntConst>(e);
-            return {b_.getInt(c->value.zextOrTrunc(cast<IntType>(e->type)->bits))};
+            return {b_.getInt(c->value.zextOrTrunc(int_repr(e->type)->bits))};
         }
         case hir::EK::float_const: return {llvm::ConstantFP::get(value_type(e->type), cast<hir::FloatConst>(e)->value)};
         case hir::EK::bool_const: return {b_.getInt1(cast<hir::BoolConst>(e)->value)};
@@ -877,10 +1065,22 @@ private:
             return {string_global(s), b_.getInt64(s.size())};
         }
         case hir::EK::undef: return {llvm::PoisonValue::get(cat(e->type) == Cat::scalar ? value_type(e->type) : b_.getInt8Ty())};
-        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: {
+        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: {
             llvm::Value *addr = place(e);
             return load(addr, e->type);
         }
+        case hir::EK::tag_of: {
+            auto *t = cast<hir::TagOf>(e);
+            auto *ut = cast<UnionType>(t->base->type);
+            llvm::Value *base = place_or_temp(t->base);
+            return load(b_.CreateStructGEP(union_type(ut), base, 0), ut->tag);
+        }
+        case hir::EK::stmt_expr: {
+            auto *se = cast<hir::StmtExpr>(e);
+            stmt(se->body);
+            return value(se->value);
+        }
+        case hir::EK::union_init: return {place_or_temp(e)};
         case hir::EK::addr_of: return {place(cast<hir::AddrOf>(e)->place)};
         case hir::EK::len: {
             auto *l = cast<hir::Len>(e);
@@ -1116,7 +1316,8 @@ private:
             case hir::CmpOp::ge: return b_.CreateFCmpOGE(a, d);
             }
         }
-        bool sg = isa<IntType>(t) && cast<IntType>(t)->is_signed;
+        IntType *it = int_repr(t);
+        bool sg = it && it->is_signed;
         switch (c->op) {
         case hir::CmpOp::eq: return b_.CreateICmpEQ(a, d);
         case hir::CmpOp::ne: return b_.CreateICmpNE(a, d);
@@ -1134,7 +1335,7 @@ private:
         const Type *from = c->value->type, *to = c->type;
         switch (c->cast) {
         case hir::CastKind::int_resize: {
-            auto *fi = cast<IntType>(from), *ti = cast<IntType>(to);
+            IntType *fi = int_repr(from), *ti = int_repr(to);
             llvm::Value *x = v.a;
             llvm::Type *tt = value_type(to);
             llvm::Value *r = ti->bits < fi->bits ? b_.CreateTrunc(x, tt) : ti->bits > fi->bits ? (fi->is_signed ? b_.CreateSExt(x, tt) : b_.CreateZExt(x, tt)) : x;
@@ -1168,6 +1369,25 @@ private:
             return {v.a, b_.getInt64(arr->len)};
         }
         case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: return v;
+        case hir::CastKind::int_to_enum: {
+            // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
+            IntType *fi = int_repr(from);
+            auto *et = cast<EnumType>(to);
+            llvm::Value *x = v.a;
+            if (c->checked && checks()) {
+                llvm::Value *ok = b_.getFalse();
+                for (const EnumMember &m : et->members) {
+                    llvm::APInt w = et->tag->is_signed ? m.value.sextOrTrunc(fi->bits) : m.value.zextOrTrunc(fi->bits);
+                    bool same = (et->tag->is_signed ? w.sextOrTrunc(et->tag->bits) : w.zextOrTrunc(et->tag->bits)) == m.value;
+                    if (same) ok = b_.CreateOr(ok, b_.CreateICmpEQ(x, b_.getInt(w)));
+                }
+                require(ok, [&] { panic("the integer is not a value of the enum ('as' to an enum)", c->span); });
+            }
+            llvm::Type *tt = value_type(to);
+            if (et->tag->bits < fi->bits) return {b_.CreateTrunc(x, tt)};
+            if (et->tag->bits > fi->bits) return {fi->is_signed ? b_.CreateSExt(x, tt) : b_.CreateZExt(x, tt)};
+            return {x};
+        }
         }
         return v;
     }
@@ -1184,6 +1404,7 @@ private:
     std::map<u32, llvm::DIFile *> files_;
     llvm::DenseMap<const Type *, llvm::DIType *> di_types_;
     llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
+    llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;
     std::map<std::string, llvm::Constant *> strings_;

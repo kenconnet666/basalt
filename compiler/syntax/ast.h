@@ -41,6 +41,8 @@ enum class NK : u8 {
     while_loop,
     for_loop,
     range,
+    switch_expr,
+    switch_range,
     return_expr,
     break_expr,
     continue_expr,
@@ -49,7 +51,7 @@ enum class NK : u8 {
     slice_type,
     array_type,
     optional_type,
-    struct_type,
+    container_type,
     // 语句、声明
     var_decl,
     fn_decl,
@@ -197,7 +199,27 @@ struct While : NodeOf<NK::while_loop> {
 struct Capture {
     StringRef name; // _ 是不要
     Span span;
-    bool by_ref = false; // |*x|
+    bool by_ref = false;      // |*x|
+    bool destructure = false; // |.{ .x, .y }|（第二批后面做；现在只跳过、检查时报 S005）
+};
+// switch 的一个分支：值, 值, a...b => |捕获| where (守卫) 体；else 分支没有值
+struct Prong {
+    llvm::ArrayRef<Node *> items; // 常量、.名字、SwitchRange
+    bool is_else = false;
+    llvm::ArrayRef<Capture> captures; // 联合的载荷（至多一个）
+    Node *guard = nullptr;            // where (条件)
+    Node *body = nullptr;
+    Span span;
+};
+struct Switch : NodeOf<NK::switch_expr> {
+    Node *operand;
+    llvm::ArrayRef<Prong> prongs;
+    Switch(Span s, Node *o, llvm::ArrayRef<Prong> p) : NodeOf(s), operand(o), prongs(p) {}
+};
+// switch 分支里的闭区间 1...5
+struct SwitchRange : NodeOf<NK::switch_range> {
+    Node *lo, *hi;
+    SwitchRange(Span s, Node *l, Node *h) : NodeOf(s), lo(l), hi(h) {}
 };
 struct For : NodeOf<NK::for_loop> {
     llvm::ArrayRef<Node *> operands; // 切片、数组、区间（Range）
@@ -248,17 +270,23 @@ struct OptionalTypeExpr : NodeOf<NK::optional_type> {
 };
 struct VarDecl;
 struct FnDecl;
+// 结构体的字段（名字: 类型 = 默认值）、枚举的成员（名字 = 值）、联合的变体（名字: 载荷的类型，没有载荷的只有名字）
 struct FieldDecl {
     StringRef name;
     Span span;
-    Node *type;
-    Node *value; // 默认值
+    Node *type = nullptr;
+    Node *value = nullptr;
     llvm::ArrayRef<Attr> attrs;
 };
-struct StructTypeExpr : NodeOf<NK::struct_type> {
+enum class ContainerKind : u8 { struct_, enum_, union_ };
+struct ContainerTypeExpr : NodeOf<NK::container_type> {
+    ContainerKind ckind;
+    Node *tag = nullptr;   // enum(u8) 的 u8、union(Color) 的 Color
+    bool tag_enum = false; // union(enum)：标签是编译器造的枚举
     llvm::ArrayRef<FieldDecl> fields;
     llvm::ArrayRef<Node *> decls; // 方法、常量
-    StructTypeExpr(Span s, llvm::ArrayRef<FieldDecl> f, llvm::ArrayRef<Node *> d) : NodeOf(s), fields(f), decls(d) {}
+    ContainerTypeExpr(Span s, ContainerKind k, llvm::ArrayRef<FieldDecl> f, llvm::ArrayRef<Node *> d) : NodeOf(s), ckind(k), fields(f), decls(d) {}
+    const char *kind_name() const { return ckind == ContainerKind::struct_ ? "struct" : ckind == ContainerKind::enum_ ? "enum" : "union"; }
 };
 
 // ---------------------------------------------------------------- 语句、声明

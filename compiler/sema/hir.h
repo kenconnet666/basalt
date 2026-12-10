@@ -47,7 +47,7 @@ struct Function {
     unsigned module = 0;       // Program::modules 的下标
     Span span;
     const FnDecl *decl = nullptr;
-    StructType *owner = nullptr; // 方法所在的结构体
+    NamedType *owner = nullptr; // 方法所在的类型（结构体、枚举、联合）
 };
 
 // ---------------------------------------------------------------- 表达式
@@ -75,6 +75,10 @@ enum class EK : u8 {
     struct_init,
     array_init,
     if_expr,
+    tag_of,
+    payload,
+    union_init,
+    stmt_expr,
 };
 
 struct Expr {
@@ -179,6 +183,7 @@ enum class CastKind : u8 {
     array_ptr_to_slice, // *[N]T → []T
     slice_to_const,     // []T → []const T、*T → *const T：表示一样
     ptr_cast,
+    int_to_enum,        // 整数 as 枚举：checked 时 debug 档查是不是一个成员的值（枚举 as 整数就是 int_resize）
 };
 struct Cast : ExprOf<EK::cast> {
     CastKind cast;
@@ -198,10 +203,34 @@ struct IfExpr : ExprOf<EK::if_expr> {
     Expr *cond, *then, *otherwise;
     IfExpr(Type *t, Span s, Expr *c, Expr *th, Expr *o) : ExprOf(t, s), cond(c), then(th), otherwise(o) {}
 };
+// 联合当前的标签（类型是标签枚举）
+struct TagOf : ExprOf<EK::tag_of> {
+    Expr *base; // 联合的值或位置
+    TagOf(Type *t, Span s, Expr *b) : ExprOf(t, s), base(b) {}
+};
+// 联合一个变体的载荷（位置）；checked：debug 档先查标签是不是它（switch 的捕获已经按标签分了，不查）
+struct PayloadRef : ExprOf<EK::payload> {
+    Expr *base;
+    unsigned variant;
+    bool checked;
+    PayloadRef(Type *t, Span s, Expr *b, unsigned v, bool c) : ExprOf(t, s), base(b), variant(v), checked(c) {}
+};
+// 造联合的值：标签 + 载荷（没有载荷的变体为空）
+struct UnionInit : ExprOf<EK::union_init> {
+    unsigned variant;
+    Expr *payload;
+    UnionInit(Type *t, Span s, unsigned v, Expr *p) : ExprOf(t, s), variant(v), payload(p) {}
+};
+// 先跑一段语句再取值：switch 当值时结果放进隐藏的局部变量，值就是它
+struct StmtExpr : ExprOf<EK::stmt_expr> {
+    Block *body;
+    Expr *value;
+    StmtExpr(Type *t, Span s, Block *b, Expr *v) : ExprOf(t, s), body(b), value(v) {}
+};
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len, switch_ };
 
 struct Stmt {
     SK kind;
@@ -276,6 +305,18 @@ struct PrintStmt : StmtOf<SK::print> {
     explicit PrintStmt(Span s) : StmtOf(s) {}
 };
 struct UnreachableStmt : StmtOf<SK::unreachable> { using StmtOf::StmtOf; };
+// switch：按整数（枚举、联合的标签）分支。没有 else 时覆盖了全部的值（检查过），默认分支是 unreachable（debug 档 panic）
+struct SwitchCase {
+    std::vector<llvm::APInt> values;                         // 各个值（被 switch 的类型的位宽）
+    std::vector<std::pair<llvm::APInt, llvm::APInt>> ranges; // 闭区间 a...b
+    Stmt *body = nullptr;
+};
+struct SwitchStmt : StmtOf<SK::switch_> {
+    Expr *subject;               // 整数、枚举的值；联合的是 TagOf
+    std::vector<SwitchCase> cases;
+    Stmt *otherwise = nullptr;   // else 分支
+    SwitchStmt(Span s, Expr *x) : StmtOf(s), subject(x) {}
+};
 // for (xs, ys) |x, y|：几个序列要一样长（syntax.md 第 11 节）。debug 档查，不一样就 panic；release 档不生成什么（不一样长是非法行为）
 struct SameLenStmt : StmtOf<SK::same_len> {
     Expr *a, *b; // usize，没有副作用
