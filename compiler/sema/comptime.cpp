@@ -759,6 +759,7 @@ private:
             if (v.kind == CK::int_) return mk_int(to, v.i);
             return v;
         case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: return v;
+        case hir::CastKind::closure_ctx: fail(c->span, "an 'Fn' only exists at run time"); return {};
         case hir::CastKind::slice_ptr: // s.ptr：指着第一个元素的格子（[*]T 的运算编译期不做）
             if (!need(v, CK::slice, c->span)) return {};
             v.kind = CK::ptr;

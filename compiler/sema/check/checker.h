@@ -120,8 +120,9 @@ private:
         size_t scope_base;
         hir::Function *fn;
         hir::Local *ctx;      // 上下文参数（*Ctx）；交给 *fn 的 lambda 没有
-        StructType *ctx_type; // 字段和 captured 一一对应：指向外层变量的指针
+        StructType *ctx_type; // 字段和 captured 一一对应：指向外层变量的指针（boxed 的是值本身）
         std::vector<hir::Local *> captured;
+        bool boxed = false; // #fn_box 的 lambda：只能用列出来的（captured 事先定好），上下文里放的是拷的值
     };
     // 查 lambda 的体时要换掉、查完要换回来的一个函数体的状态
     struct BodyState {
@@ -451,8 +452,9 @@ private:
     hir::Expr *index(const Index *n);
     hir::Expr *slice(const SliceExpr *n);
     hir::Expr *call(const Call *n, Type *expected = nullptr);
-    hir::Expr *try_expr(const Try *n);
-    hir::Expr *catch_expr(const Catch *n);
+    hir::Expr *try_expr(const Try *n, Type *expected = nullptr);
+    hir::Expr *catch_expr(const Catch *n, Type *expected = nullptr);
+    static bool is_fn_box(const Node *n) { return isa<BuiltinCall>(n) && cast<BuiltinCall>(n)->name == "fn_box"; }
     hir::Expr *orelse(const Binary *n);
     const Field *pending_opt_link(const Node *n) const;
     hir::Expr *opt_chain(const Node *n, const Field *link);
@@ -555,7 +557,7 @@ private:
     bool ensure_body(hir::Function *fn);
     Suspended suspend();
     void resume(Suspended &s);
-    hir::Expr *builtin(const BuiltinCall *b);
+    hir::Expr *builtin(const BuiltinCall *b, Type *expected = nullptr);
     hir::Expr *ir_builtin(const BuiltinCall *b);
 
     // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）
@@ -601,7 +603,9 @@ private:
     hir::Expr *place_in(hir::Local *l, unsigned frame, Span s);
     BodyState save_body();
     void restore_body(BodyState &s);
-    hir::Expr *lambda(const Lambda *n, Type *expected);
+    hir::Expr *lambda(const Lambda *n, Type *expected, const std::vector<hir::Local *> *keep = nullptr, hir::Function **out_fn = nullptr, StructType **out_ctx = nullptr);
+    hir::Expr *fn_box(const BuiltinCall *b, Type *expected);
+    hir::Expr *fn_free(const BuiltinCall *b);
     hir::Expr *fn_value(Symbol &s, const Ident *n, Type *expected);
     hir::Function *thunk_for(hir::Function *f);
     hir::Expr *call_value(hir::Expr *c, const Call *n);

@@ -46,6 +46,7 @@ enum class NK : u8 {
     lambda,
     fn_type,
     comptime_expr,
+    query,
     if_expr,
     block,
     while_loop,
@@ -184,6 +185,9 @@ struct Call : NodeOf<NK::call> {
 struct BuiltinCall : NodeOf<NK::builtin_call> {
     StringRef name; // 不带 #
     llvm::ArrayRef<Node *> args;
+    llvm::ArrayRef<StringRef> keep; // #fn_box(a, [x, y] |e| …) 的 [x, y]：按值拷进上下文的外层变量
+    llvm::ArrayRef<Span> keep_spans;
+    bool has_keep = false;
     BuiltinCall(Span s, StringRef n, llvm::ArrayRef<Node *> a) : NodeOf(s), name(n), args(a) {}
 };
 struct Binary : NodeOf<NK::binary> {
@@ -309,6 +313,30 @@ struct Switch : NodeOf<NK::switch_expr> {
 struct SwitchRange : NodeOf<NK::switch_range> {
     Node *lo, *hi;
     SwitchRange(Span s, Node *l, Node *h) : NodeOf(s), lo(l), hi(h) {}
+};
+// 查询写法（syntax.md 第 14 节）：from x in xs … select e [into list(a)]；子句按写的先后
+struct OrderKey {
+    Node *expr;
+    bool desc = false;
+};
+struct QueryClause {
+    enum class Kind : u8 { from, let, where, join, orderby, into } kind;
+    StringRef name; // from / let / join 的变量；into 续接的新变量
+    Span name_span;
+    Node *expr = nullptr;  // from / join 的数据源、let 的值、where 的条件、into 前面 select 的值
+    Node *key_l = nullptr; // join … on key_l equals key_r
+    Node *key_r = nullptr;
+    llvm::ArrayRef<OrderKey> keys; // orderby
+    Span span;
+};
+struct Query : NodeOf<NK::query> {
+    llvm::ArrayRef<QueryClause> clauses;
+    Node *select = nullptr;    // 最后的 select（group 时是放进组里的值）
+    Node *group_key = nullptr; // group e by k
+    enum class Into : u8 { none, list, map } into = Into::none;
+    Node *alloc = nullptr; // into list(a) / map(a) 的分配器
+    Span select_span, into_span;
+    Query(Span s, llvm::ArrayRef<QueryClause> c) : NodeOf(s), clauses(c) {}
 };
 struct For : NodeOf<NK::for_loop> {
     llvm::ArrayRef<Node *> operands; // 切片、数组、区间（Range）

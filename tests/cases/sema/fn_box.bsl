@@ -1,5 +1,4 @@
 // #fn_box 的编译期检查（syntax.md 第 13.3 节）：要 mem.Allocator，跟 std 接成包
-// #batch: 4
 import std.mem;
 
 fn boxes(a: mem.Allocator) !void {

@@ -2178,6 +2178,7 @@ private:
         }
         case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: case hir::CastKind::reinterpret: return v;
         case hir::CastKind::slice_ptr: return {v.a};
+        case hir::CastKind::closure_ctx: return {v.b};
         case hir::CastKind::int_to_enum: {
             // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
             IntType *fi = int_repr(from);

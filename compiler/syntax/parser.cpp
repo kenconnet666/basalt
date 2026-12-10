@@ -827,6 +827,35 @@ private:
         }
     }
 
+    // #fn_box(分配器, [x, y] |e| …)：第二个实参前面是捕获的列表（只写在 #fn_box 里，syntax.md 第 13.3 节）
+    Node *fn_box_call(size_t start, StringRef name) {
+        advance(); // (
+        llvm::SmallVector<Node *, 2> a;
+        llvm::SmallVector<StringRef, 4> keep;
+        llvm::SmallVector<Span, 4> spans;
+        bool has_keep = false;
+        if (cur() != Tok::r_paren) a.push_back(expr());
+        if (accept(Tok::comma)) {
+            if (accept(Tok::l_bracket)) {
+                has_keep = true;
+                while (cur() != Tok::r_bracket && cur() != Tok::eof) {
+                    Span sp;
+                    keep.push_back(expect_ident(&sp));
+                    spans.push_back(sp);
+                    if (!accept(Tok::comma)) break;
+                }
+                expect(Tok::r_bracket);
+            }
+            a.push_back(expr());
+        }
+        expect(Tok::r_paren);
+        auto *b = a_.make<BuiltinCall>(since(start), name, copy(a));
+        b->keep = copy(keep);
+        b->keep_spans = copy(spans);
+        b->has_keep = has_keep;
+        return b;
+    }
+
     llvm::ArrayRef<Node *> args() {
         llvm::SmallVector<Node *, 4> out;
         expect(Tok::l_paren);
@@ -1055,6 +1084,127 @@ private:
         c.span = since(ds);
     }
 
+    // 数据源：表达式或者 lo..hi / lo..=hi（同 for 的）
+    Node *range_or_expr() {
+        size_t s = pos_;
+        Node *e = expr();
+        if (cur() == Tok::dot2 || cur() == Tok::dot2_eq) {
+            bool inclusive = cur() == Tok::dot2_eq;
+            advance();
+            Node *hi = expr();
+            e = a_.make<Range>(since(s), e, hi, inclusive);
+        }
+        return e;
+    }
+
+    // from x in xs [from … | let v = e | where c | join y in ys on kx equals ky | orderby k [descending], … | select e into y]…
+    //   (select e [into list(a)] | group e by k [into map(a)])；子句的词是上下文关键字（只在查询里认）
+    Node *query(size_t start) {
+        llvm::SmallVector<QueryClause, 4> clauses;
+        Node *select = nullptr, *group_key = nullptr, *alloc = nullptr;
+        Query::Into into = Query::Into::none;
+        Span select_span{}, into_span{};
+        auto into_target = [&]() { // into list(a) / map(a)
+            into_span = cur_span();
+            StringRef what = cur_text();
+            if ((what == "list" || what == "map") && peek(1) == Tok::l_paren) {
+                into = what == "list" ? Query::Into::list : Query::Into::map;
+                advance();
+                llvm::ArrayRef<Node *> a = args();
+                alloc = a.empty() ? nullptr : a[0];
+                if (a.size() != 1) error_at(into_span, "'into list(a)' / 'into map(a)' takes the allocator");
+                return true;
+            }
+            return false;
+        };
+        for (;;) {
+            size_t cs = pos_;
+            QueryClause c{};
+            if (is_ident("from") || is_ident("join")) {
+                bool join = is_ident("join");
+                advance();
+                c.kind = join ? QueryClause::Kind::join : QueryClause::Kind::from;
+                c.name = expect_ident(&c.name_span);
+                if (!is_ident("in")) error_expected("'in'");
+                else advance();
+                c.expr = range_or_expr();
+                if (join) {
+                    if (!is_ident("on")) error_expected("'on'");
+                    else advance();
+                    c.key_l = expr();
+                    if (!is_ident("equals")) error_expected("'equals'");
+                    else advance();
+                    c.key_r = expr();
+                }
+            } else if (is_ident("let")) {
+                advance();
+                c.kind = QueryClause::Kind::let;
+                c.name = expect_ident(&c.name_span);
+                expect(Tok::eq);
+                c.expr = expr();
+            } else if (is_ident("where")) {
+                advance();
+                c.kind = QueryClause::Kind::where;
+                c.expr = expr();
+            } else if (is_ident("orderby")) {
+                advance();
+                c.kind = QueryClause::Kind::orderby;
+                llvm::SmallVector<OrderKey, 2> keys;
+                for (;;) {
+                    OrderKey k{expr()};
+                    if (is_ident("descending")) k.desc = true, advance();
+                    else if (is_ident("ascending")) advance();
+                    keys.push_back(k);
+                    if (!accept(Tok::comma)) break;
+                }
+                c.keys = copy(keys);
+            } else if (is_ident("select")) {
+                select_span = cur_span();
+                advance();
+                Node *e = expr();
+                if (is_ident("into")) {
+                    advance();
+                    if (into_target()) {
+                        select = e;
+                        break;
+                    }
+                    c.kind = QueryClause::Kind::into; // select e into y …：续接
+                    c.expr = e;
+                    c.name = expect_ident(&c.name_span);
+                } else {
+                    select = e;
+                    break;
+                }
+            } else if (is_ident("group")) {
+                select_span = cur_span();
+                advance();
+                select = expr();
+                if (!is_ident("by")) error_expected("'by'");
+                else advance();
+                group_key = expr();
+                if (is_ident("into")) {
+                    advance();
+                    if (!into_target()) error_expected("'map(a)'");
+                }
+                break;
+            } else {
+                error_expected("a query clause (from, let, where, join, orderby, select, group)");
+                break;
+            }
+            c.span = since(cs);
+            clauses.push_back(c);
+            if (pos_ == cs) break;
+        }
+        auto *q = a_.make<Query>(since(start), copy(clauses));
+        q->select = select;
+        q->group_key = group_key;
+        q->into = into;
+        q->alloc = alloc;
+        q->select_span = select_span;
+        q->into_span = into_span;
+        return q;
+    }
+
     Node *for_loop(size_t start, StringRef label) {
         advance(); // for
         expect(Tok::l_paren);
@@ -1062,7 +1212,7 @@ private:
         while (cur() != Tok::r_paren && cur() != Tok::eof) {
             size_t s = pos_;
             if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) {
-                operands.push_back(unsupported(s, "query expressions"));
+                operands.push_back(query(s));
                 break;
             }
             Node *e = expr();
@@ -1140,7 +1290,7 @@ private:
                 advance();
                 return container_type(ContainerKind::struct_, true);
             }
-            if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) return unsupported(start, "query expressions");
+            if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) return query(start);
             StringRef name = cur_text();
             advance();
             if (name.starts_with("`")) name = name.drop_front().drop_back();
@@ -1187,6 +1337,7 @@ private:
         case Tok::builtin: {
             StringRef name = cur_text().drop_front();
             advance();
+            if (name == "fn_box" && cur() == Tok::l_paren) return fn_box_call(start, name);
             llvm::ArrayRef<Node *> a = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
             return a_.make<BuiltinCall>(since(start), name, a);
         }

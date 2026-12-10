@@ -6,7 +6,6 @@
 // #output: ok   要不到内存
 // #output: ok   lambda 里的 #fn_box 和 lambda
 // #output: 4 passed, 0 failed
-// #batch: 4
 import std.mem;
 import std.testing;
 

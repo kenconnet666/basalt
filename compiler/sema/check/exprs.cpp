@@ -93,7 +93,7 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
         return P.make<hir::Deref>(pt->elem, n->span, p);
     }
     case NK::call: return call(cast<Call>(n), expected);
-    case NK::builtin_call: return builtin(cast<BuiltinCall>(n));
+    case NK::builtin_call: return builtin(cast<BuiltinCall>(n), expected);
     case NK::binary: return binary(cast<Binary>(n), expected);
     case NK::unary: return unary(cast<Unary>(n), expected);
     case NK::as_expr: return as_expr(cast<AsExpr>(n));
@@ -124,8 +124,8 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
         check_error_name(e->name, n->span);
         return P.make<hir::ErrorConst>(T.error_literal(e->name), n->span, e->name.str());
     }
-    case NK::try_expr: return try_expr(cast<Try>(n));
-    case NK::catch_expr: return catch_expr(cast<Catch>(n));
+    case NK::try_expr: return try_expr(cast<Try>(n), expected);
+    case NK::catch_expr: return catch_expr(cast<Catch>(n), expected);
     case NK::take_expr: return take_expr(cast<Take>(n));
     case NK::switch_expr: return switch_value(cast<Switch>(n), expected);
     case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return error_expr(n->span);
@@ -701,9 +701,9 @@ have_fn:
 }
 
 // try e：e 是错误时记一处追踪、原样往上交（函数要返回错误联合，错误集要装得下），不是时是它的值
-hir::Expr *Checker::try_expr(const Try *n) {
+hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
     size_t takes = pending_takes_.size();
-    hir::Expr *a = check(n->value, nullptr);
+    hir::Expr *a = check(n->value, is_fn_box(n->value) ? expected : nullptr); // try #fn_box(…)：它要知道是哪种 Fn
     auto *eu = dyn_cast<ErrorUnionType>(a->type);
     if (!eu) {
         if (a->type->kind != TK::error) D.error("S002", n->span, "'try' needs an error union, found " + type_name(a->type));
@@ -741,9 +741,9 @@ hir::Expr *Checker::try_expr(const Try *n) {
 }
 
 // e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
-hir::Expr *Checker::catch_expr(const Catch *n) {
+hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
     size_t takes = pending_takes_.size();
-    hir::Expr *a = check(n->lhs, nullptr);
+    hir::Expr *a = check(n->lhs, is_fn_box(n->lhs) ? expected : nullptr);
     // 左边 take 的：没出错就交出去了，出错时在处理的那段里交回来
     std::vector<hir::Local *> back(pending_takes_.begin() + takes, pending_takes_.end());
     pending_takes_.resize(takes);

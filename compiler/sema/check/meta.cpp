@@ -138,7 +138,7 @@ void Checker::resume(Suspended &s) {
     restore_body(s.body);
 }
 
-hir::Expr *Checker::builtin(const BuiltinCall *b) {
+hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
     Span s = b->span;
     StringRef name = b->name;
     llvm::ArrayRef<Node *> args = b->args;
@@ -150,6 +150,8 @@ hir::Expr *Checker::builtin(const BuiltinCall *b) {
     auto str = [&](std::string v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, std::move(v)); };
     if (name == "expect" && args.size() == 1) return expect(b); // 两三个参数的是 llvm.expect 的提示（内建第四批）
     if (name == "write") return write_interp(b);                 // #write(w, s)：插值字符串展开成一串写入
+    if (name == "fn_box") return fn_box(b, expected);           // #fn_box(a, [x] |e| …)：要存起来的 lambda
+    if (name == "fn_free") return fn_free(b);
     if (name == "expect_error") return expect_error(b);
     if (name == "error_name") { // #error_name(e)：错误的名字（[]const u8）
         if (!takes(1)) return error_expr(s);

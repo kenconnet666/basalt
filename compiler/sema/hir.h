@@ -224,6 +224,7 @@ enum class CastKind : u8 {
     array_ptr_to_slice, // *[N]T → []T
     slice_to_const,     // []T → []const T、*T → *const T：表示一样
     slice_ptr,          // s.ptr：切片的指针（[*]T）
+    closure_ctx,        // Fn 的上下文指针（#fn_free 用）
     ptr_cast,
     int_to_enum,        // 整数 as 枚举：checked 时 debug 档查是不是一个成员的值（枚举 as 整数就是 int_resize）
     error_set,          // 错误集 → 更大的错误集、E1!T → E2!T：表示一样

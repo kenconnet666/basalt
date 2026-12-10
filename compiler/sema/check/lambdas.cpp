@@ -28,6 +28,14 @@ hir::Expr *Checker::place_in(hir::Local *l, unsigned frame, Span s) {
         return error_expr(s);
     }
     size_t j = (size_t)(llvm::find(fr.captured, l) - fr.captured.begin());
+    if (fr.boxed) { // #fn_box：列出来的拷在上下文里（字段就是值，改不了），没列的用不了
+        if (j == fr.captured.size()) {
+            D.error("S002", s, "#fn_box keeps only the values it lists; add '" + l->name + "' to its list");
+            return error_expr(s);
+        }
+        hir::Expr *ctx = P.make<hir::Deref>(fr.ctx_type, s, P.make<hir::LocalRef>(s, fr.ctx));
+        return P.make<hir::FieldRef>(fr.ctx_type->fields[j].type, s, ctx, (unsigned)j);
+    }
     if (j == fr.captured.size()) {
         fr.captured.push_back(l);
         fr.ctx_type->fields.push_back({l->name, T.pointer(l->type, !l->is_mut), nullptr, l->span, nullptr});
@@ -60,8 +68,9 @@ void Checker::restore_body(BodyState &s) {
     has_scope_ = s.has_scope;
 }
 
-// |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获
-hir::Expr *Checker::lambda(const Lambda *n, Type *expected) {
+// |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获。
+// keep 不空是 #fn_box 的 lambda：只用列出来的外层变量，上下文的字段是它们的值；返回空，函数和上下文的类型放进 out_fn / out_ctx（上下文由调用方分配）
+hir::Expr *Checker::lambda(const Lambda *n, Type *expected, const std::vector<hir::Local *> *keep, hir::Function **out_fn, StructType **out_ctx) {
     if (expected && expected->kind == TK::error) return error_expr(n->span);
     if (auto *o = dyn_cast_or_null<OptionalType>(expected)) expected = o->elem; // ?Fn(…)：按 Fn 查、调用方再包上
     auto *ct = dyn_cast_or_null<ClosureType>(expected);
@@ -100,9 +109,11 @@ hir::Expr *Checker::lambda(const Lambda *n, Type *expected) {
         ctx->is_param = true;
         fn->params.push_back(ctx);
         ps.push_back(ctx->type);
+        if (keep)
+            for (hir::Local *l : *keep) ctx_type->fields.push_back({l->name, l->type, nullptr, l->span, nullptr});
     }
     BodyState saved = save_body();
-    frames_.push_back({scopes_.size(), fn, ctx, ctx_type, {}});
+    frames_.push_back({scopes_.size(), fn, ctx, ctx_type, keep ? *keep : std::vector<hir::Local *>{}, keep != nullptr});
     scopes_.emplace_back();
     cur_fn_ = fn;
     body_errors_ = D.errors();
@@ -143,6 +154,11 @@ hir::Expr *Checker::lambda(const Lambda *n, Type *expected) {
     frames_.pop_back();
     restore_body(saved);
     P.functions.push_back(fn);
+    if (keep) {
+        if (out_fn) *out_fn = fn;
+        if (out_ctx) *out_ctx = ctx_type;
+        return nullptr;
+    }
     if (c_ptr) return P.make<hir::FnRef>(expected, n->span, fn);
     if (fr.captured.empty()) return P.make<hir::MakeClosure>(ct, n->span, fn, nullptr);
     // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
@@ -154,6 +170,116 @@ hir::Expr *Checker::lambda(const Lambda *n, Type *expected) {
     pre->stmts.push_back(P.make<hir::VarStmt>(n->span, cl, P.make<hir::StructInit>(ctx_type, n->span, std::move(inits))));
     hir::Expr *addr = P.make<hir::AddrOf>(T.pointer(ctx_type, true), n->span, P.make<hir::LocalRef>(n->span, cl));
     return with_pre(pre, P.make<hir::MakeClosure>(ct, n->span, fn, addr));
+}
+
+// #fn_box(a, [x, y] |e| …)（syntax.md 第 13.3 节）：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，
+// 上下文前面 16 个字节的头记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；
+// 结果是 mem.Error!Fn(…)，要知道是哪种 Fn（变量的类型、try 前面的赋值）
+hir::Expr *Checker::fn_box(const BuiltinCall *b, Type *expected) {
+    Span s = b->span;
+    if (b->args.size() != 2 || !b->has_keep || !isa<Lambda>(b->args[1])) {
+        D.error("S010", s, "#fn_box takes an allocator and a lambda with the values it keeps: '#fn_box(a, [x, y] |e| …)'");
+        return error_expr(s);
+    }
+    ClosureType *ct = dyn_cast_or_null<ClosureType>(expected);
+    if (auto *eu = dyn_cast_or_null<ErrorUnionType>(expected)) ct = dyn_cast<ClosureType>(eu->payload);
+    Symbol *as = std_decl("std.mem", "Allocator"), *es = std_decl("std.mem", "Error");
+    auto *ai = as && as->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(as->type) : nullptr;
+    auto *err = es && es->kind == Symbol::Kind::type ? dyn_cast_or_null<ErrorSetType>(es->type) : nullptr;
+    hir::Expr *a = check(b->args[0], nullptr);
+    if (a->type->kind == TK::error) return error_expr(s);
+    if (!ai || !err || a->type != ai) {
+        D.error("S002", b->args[0]->span, "#fn_box needs a mem.Allocator first, found " + type_name(a->type) + (ai ? "" : " (import std.mem)"));
+        return error_expr(s);
+    }
+    if (!ct) {
+        D.error("S006", s, "#fn_box needs to know its function type here: give the variable a type ('Fn(…) R')");
+        return error_expr(s);
+    }
+    std::vector<hir::Local *> keep;
+    std::vector<hir::Expr *> vals;
+    for (size_t i = 0; i < b->keep.size(); i++) {
+        hir::Local *l = find_local(b->keep[i]);
+        if (!l) {
+            D.error("S001", b->keep_spans[i], "unknown local '" + b->keep[i] + "' in the list of #fn_box (it keeps values of local variables)");
+            return error_expr(s);
+        }
+        l->used = true;
+        keep.push_back(l);
+        vals.push_back(local_ref(l, b->keep_spans[i])); // 在这里算（lambda 里的 #fn_box 从外一层的上下文拿）
+    }
+    hir::Function *fn = nullptr;
+    StructType *ctx_type = nullptr;
+    lambda(cast<Lambda>(b->args[1]), ct, &keep, &fn, &ctx_type);
+    if (!fn || !ctx_type) return error_expr(s);
+    int alloc_slot = ai->method_index("alloc");
+    if (alloc_slot < 0) return error_expr(s);
+    FnType *alloc_sig = iface_sig(ai, ai->methods[(size_t)alloc_slot], T.u8_t());
+    ErrorUnionType *eut = T.error_union(err, ct);
+    u64 size = type_size(ctx_type), align = std::max<u64>(type_align(ctx_type), 16);
+    Type *bytes = T.pointer(T.u8_t(), false, true), *word = T.pointer(T.usize(), false);
+    auto num = [&](u64 v) { return P.make<hir::IntConst>(T.usize(), s, APInt(64, v)); };
+    auto *pre = P.make<hir::Block>(s);
+    hir::Expr *av = hoist(a, pre, "__alloc");
+    hir::Local *p = hidden_local("__box", alloc_sig->ret, s, false);
+    pre->stmts.push_back(P.make<hir::VarStmt>(s, p, P.make<hir::IfaceCall>(alloc_sig->ret, s, av, (unsigned)alloc_slot, alloc_sig, std::vector<hir::Expr *>{num(16 + size), num(align)})));
+    hir::Local *r = hidden_local("__boxed", eut, s, true);
+    pre->stmts.push_back(P.make<hir::VarStmt>(s, r, nullptr));
+    auto pref = [&] { return P.make<hir::LocalRef>(s, p); };
+    auto *none = P.make<hir::Block>(s); // 要不到：error.out_of_memory
+    note_error("out_of_memory");
+    none->stmts.push_back(P.make<hir::AssignStmt>(s, P.make<hir::LocalRef>(s, r), P.make<hir::ErrWrapErr>(eut, s, P.make<hir::ErrorConst>(err, s, "out_of_memory"))));
+    auto *got = P.make<hir::Block>(s); // 头：大小、对齐；上下文在头后面，放拷的值
+    hir::Expr *raw = P.make<hir::OptValue>(bytes, s, pref(), false);
+    got->stmts.push_back(P.make<hir::AssignStmt>(s, P.make<hir::Deref>(T.usize(), s, P.make<hir::Cast>(word, s, hir::CastKind::ptr_cast, raw, false)), num(size)));
+    hir::Expr *raw8 = P.make<hir::Binary>(bytes, s, hir::BinOp::add, P.make<hir::OptValue>(bytes, s, pref(), false), num(8));
+    got->stmts.push_back(P.make<hir::AssignStmt>(s, P.make<hir::Deref>(T.usize(), s, P.make<hir::Cast>(word, s, hir::CastKind::ptr_cast, raw8, false)), num(align)));
+    hir::Expr *ctx = P.make<hir::Cast>(T.pointer(ctx_type, false), s, hir::CastKind::ptr_cast, P.make<hir::Binary>(bytes, s, hir::BinOp::add, P.make<hir::OptValue>(bytes, s, pref(), false), num(16)), false);
+    hir::Local *cl = hidden_local("__ctx", ctx->type, s, false);
+    got->stmts.push_back(P.make<hir::VarStmt>(s, cl, ctx));
+    got->stmts.push_back(P.make<hir::AssignStmt>(s, P.make<hir::Deref>(ctx_type, s, P.make<hir::LocalRef>(s, cl)), P.make<hir::StructInit>(ctx_type, s, std::move(vals))));
+    hir::Expr *c = P.make<hir::Cast>(T.pointer(ctx_type, true), s, hir::CastKind::slice_to_const, P.make<hir::LocalRef>(s, cl), false);
+    got->stmts.push_back(P.make<hir::AssignStmt>(s, P.make<hir::LocalRef>(s, r), P.make<hir::ErrWrapOk>(eut, s, P.make<hir::MakeClosure>(ct, s, fn, c))));
+    pre->stmts.push_back(P.make<hir::IfStmt>(s, P.make<hir::OptHas>(T.bool_t(), s, pref()), got, none));
+    hir::Expr *res = P.make<hir::StmtExpr>(eut, s, pre, P.make<hir::LocalRef>(s, r));
+    return expected && isa<ErrorUnionType>(expected) ? coerce(res, expected) : res;
+}
+
+// #fn_free(a, f)：还回 #fn_box 分配的上下文（头里记着大小和对齐）
+hir::Expr *Checker::fn_free(const BuiltinCall *b) {
+    Span s = b->span;
+    if (b->args.size() != 2) {
+        D.error("S010", s, "#fn_free takes the allocator and the Fn from #fn_box: '#fn_free(a, f)'");
+        return error_expr(s);
+    }
+    Symbol *as = std_decl("std.mem", "Allocator");
+    auto *ai = as && as->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(as->type) : nullptr;
+    hir::Expr *a = check(b->args[0], nullptr), *f = check(b->args[1], nullptr);
+    if (a->type->kind == TK::error || f->type->kind == TK::error) return error_expr(s);
+    if (!ai || a->type != ai) {
+        D.error("S002", b->args[0]->span, "#fn_free needs the mem.Allocator the Fn was boxed with, found " + type_name(a->type));
+        return error_expr(s);
+    }
+    if (!isa<ClosureType>(f->type)) {
+        D.error("S002", b->args[1]->span, "#fn_free takes an Fn from #fn_box, found " + type_name(f->type));
+        return error_expr(s);
+    }
+    int free_slot = ai->method_index("free");
+    if (free_slot < 0) return error_expr(s);
+    FnType *free_sig = iface_sig(ai, ai->methods[(size_t)free_slot], T.u8_t());
+    Type *bytes = T.pointer(T.u8_t(), false, true), *word = T.pointer(T.usize(), false);
+    auto num = [&](u64 v) { return P.make<hir::IntConst>(T.usize(), s, APInt(64, v)); };
+    auto *pre = P.make<hir::Block>(s);
+    hir::Expr *av = hoist(a, pre, "__alloc");
+    hir::Local *raw = hidden_local("__box", bytes, s, false);
+    hir::Expr *ctx = P.make<hir::Cast>(bytes, s, hir::CastKind::closure_ctx, f, false);
+    pre->stmts.push_back(P.make<hir::VarStmt>(s, raw, P.make<hir::Binary>(bytes, s, hir::BinOp::sub, ctx, num(16))));
+    auto rref = [&] { return P.make<hir::LocalRef>(s, raw); };
+    hir::Expr *size = P.make<hir::Deref>(T.usize(), s, P.make<hir::Cast>(word, s, hir::CastKind::ptr_cast, rref(), false));
+    hir::Expr *align = P.make<hir::Deref>(T.usize(), s, P.make<hir::Cast>(word, s, hir::CastKind::ptr_cast, P.make<hir::Binary>(bytes, s, hir::BinOp::add, rref(), num(8)), false));
+    hir::Expr *total = P.make<hir::Binary>(T.usize(), s, hir::BinOp::add, size, num(16));
+    pre->stmts.push_back(P.make<hir::ExprStmt>(s, P.make<hir::IfaceCall>(free_sig->ret, s, av, (unsigned)free_slot, free_sig, std::vector<hir::Expr *>{rref(), total, align})));
+    return P.make<hir::StmtExpr>(T.void_t(), s, pre, P.make<hir::Undef>(T.void_t(), s));
 }
 
 // 具名函数当值：交给 Fn 的用一个转接函数（多一个不用的上下文参数），交给 *fn 的就是它的地址
