@@ -1,5 +1,6 @@
 // #Vector / #Matrix 的编译期检查（syntax.md 第 6.2、6.3 节）：长度、分量的类型；两边的类型、矩阵乘的尺寸；
-// 常量下标越界、矩阵要两个下标；#shuffle 的下标、#select 的长度、#reduce 的分量、#identity 要方阵；转换；编译期不算向量
+// 常量下标越界、矩阵要两个下标；#shuffle 的下标、#select 的长度、#reduce 的分量、#identity 要方阵；转换；编译期不算向量；
+// #masked_load / #gather 的分量（不收 bool 和不整字节的整数）、下标向量、mask 的长度
 const F4 = #Vector(4, f32);
 const I4 = #Vector(4, i32);
 const M23 = #Matrix(2, 3, f32);
@@ -52,6 +53,16 @@ fn compound(m: M33, v: F4) void {
     var y = v;
     y += 1.0;
     y <<= 1; // #error(S002): '<<' needs integers, found f32
+}
+
+fn masked(xs: []f32, bs: []bool, us: []u3) void {
+    const m = #Vector(4, bool){ true, true, false, false };
+    _ = #masked_load(F4, xs, m);
+    _ = #masked_load(#Vector(4, bool), bs, m); // #error(S002): '#masked_load' takes vectors of floats or whole-byte integers
+    _ = #masked_load(#Vector(4, u3), us, m); // #error(S002): '#masked_load' takes vectors of floats or whole-byte integers
+    _ = #gather(F4, xs, #Vector(2, u32){ 0, 1 }); // #error(S002): the indices of '#gather' are a #Vector(4, integer)
+    _ = #gather(F4, xs, F4{ 0, 1, 2, 3 }); // #error(S002): the indices of '#gather' are a #Vector(4, integer)
+    #masked_store(xs, F4{ 1, 2, 3, 4 }, #Vector(8, bool){ true, true, true, true, true, true, true, true }); // #error(S002): expected #Vector(4, bool)
 }
 
 fn runtime_only() void {

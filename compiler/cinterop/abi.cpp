@@ -74,7 +74,22 @@ public:
         case TK::slice: return def(t, "void *ptr; unsigned long long len;");
         case TK::interface_: case TK::closure: return def(t, "void *a; void *b;"); // 两个指针
         case TK::array: why = "an array goes to C by pointer (pass '&a')"; return "";
-        case TK::vector: why = "#Vector / #Matrix don't cross to C yet; pass a pointer to it (or to its elements)"; return "";
+        case TK::vector: { // clang 的 ext_vector_type：大小、对齐和 LLVM 的 <N x T> 一样（传法照 clang 算，SysV / Win64 各有各的）
+            auto *vt = cast<VectorType>(t);
+            if (vt->is_matrix()) {
+                why = "#Matrix doesn't cross to C by value; pass a pointer to it (column-major elements)";
+                return "";
+            }
+            if (vt->elem->kind == TK::bool_) {
+                why = "a bool vector has no C type (clang packs bool vectors into bits); use #Vector(N, u8)";
+                return "";
+            }
+            std::string e = of(vt->elem, why);
+            if (e.empty()) return "";
+            std::string name = "bs_vec" + std::to_string(vt->len) + "_" + type_name(vt->elem);
+            defs += guarded(name, "typedef " + e + " " + name + " __attribute__((ext_vector_type(" + std::to_string(vt->len) + ")));\n");
+            return named_[t] = name;
+        }
         default: break;
         }
         if (auto *ft = dyn_cast<FloatType>(t)) {
@@ -360,7 +375,8 @@ bool plan_c_calls(const Toolchain &tc, hir::Program &P, Diags &D) {
     llvm::LLVMContext lc;
     PlanAction act(lc, plans, bad);
     std::string err;
-    std::vector<std::string> args = {std::string("--target=") + target_triple(), "-x", "c", "-std=gnu23", "-w"};
+    // -march 和编包里的 C 源码、生成 basalt 的一样（x86-64-v3）：SysV 上 256 位的向量开了 AVX 才放寄存器，不一样就对不上
+    std::vector<std::string> args = {std::string("--target=") + target_triple(), "-x", "c", "-std=gnu23", "-w", "-march=x86-64-v3"};
     if (!run_clang(tc, args, "basalt-c-abi.c", &text, act, nullptr, &err)) {
         D.error("S030", Span{}, "working out the C calling convention failed (a compiler bug):\n" + err + "\n" + text);
         return false;

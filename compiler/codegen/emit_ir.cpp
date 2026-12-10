@@ -1985,6 +1985,41 @@ private:
             store_vector(p, vt, v[1].a, al);
             return {};
         }
+        case hir::Intr::masked_load: case hir::Intr::masked_store: case hir::Intr::gather: case hir::Intr::scatter: {
+            bool load = x->op == hir::Intr::masked_load || x->op == hir::Intr::gather;
+            bool scattered = x->op == hir::Intr::gather || x->op == hir::Intr::scatter;
+            auto *vt = cast<VectorType>(load ? x->type : x->args[scattered ? 2 : 1]->type);
+            llvm::Type *lt = value_type(vt), *et = mem_type(vt->elem); // 检查时只收内存和值一样的分量（不用截 / 扩）
+            // {内存, mask, 补} / {内存, 下标, mask, 补} / {内存, v, mask} / {内存, 下标, v, mask}
+            llvm::Value *p = v[0].a, *mask = v[(scattered ? 1 : 0) + (load ? 1 : 2)].a;
+            llvm::Align al = align_of(vt->elem);
+            llvm::Value *ptrs = nullptr, *lanes = nullptr; // 散着的：每个分量的地址、下标（i64）
+            if (scattered) {
+                auto *it = cast<VectorType>(x->args[1]->type);
+                llvm::Type *iv = llvm::VectorType::get(b_.getInt64Ty(), vt->len, false);
+                auto *ie = cast<IntType>(it->elem);
+                lanes = ie->is_signed ? b_.CreateSExtOrTrunc(v[1].a, iv) : b_.CreateZExtOrTrunc(v[1].a, iv);
+                ptrs = b_.CreateGEP(et, p, lanes);
+            }
+            // 切片：debug 档查 mask 是的分量没越界（连着的看分量的编号、散着的看下标；负的下标当无符号数也越界）
+            if (isa<SliceType>(x->args[0]->type) && checks()) {
+                llvm::Value *at = lanes;
+                if (!at) {
+                    llvm::SmallVector<llvm::Constant *, 16> iota;
+                    for (u32 i = 0; i < vt->len; i++) iota.push_back(b_.getInt64(i));
+                    at = llvm::ConstantVector::get(iota);
+                }
+                llvm::Value *oob = b_.CreateICmpUGE(at, b_.CreateVectorSplat(vt->len, v[0].b));
+                llvm::Value *bad = b_.CreateOrReduce(b_.CreateAnd(oob, mask));
+                require(b_.CreateNot(bad), [&] { panic(load ? "#masked_load / #gather: an enabled element is past the end of the slice" : "#masked_store / #scatter: an enabled element is past the end of the slice", x->span); });
+            }
+            switch (x->op) {
+            case hir::Intr::masked_load: return {b_.CreateMaskedLoad(lt, p, al, mask, v[2].a)};
+            case hir::Intr::masked_store: b_.CreateMaskedStore(v[1].a, p, al, mask); return {};
+            case hir::Intr::gather: return {b_.CreateMaskedGather(lt, ptrs, al, mask, v[3].a)};
+            default: b_.CreateMaskedScatter(v[2].a, ptrs, al, mask); return {};
+            }
+        }
         case hir::Intr::shuffle: {
             llvm::SmallVector<int, 16> mask;
             for (hir::Expr *e : cast<hir::ArrayInit>(x->args.back())->elems) mask.push_back((int)cast<hir::IntConst>(e)->value.getZExtValue());
@@ -2105,6 +2140,7 @@ private:
             return {};
         }
         case hir::Intr::splat: case hir::Intr::vec_load: case hir::Intr::vec_store: case hir::Intr::shuffle: case hir::Intr::select: case hir::Intr::reduce_add:
+        case hir::Intr::masked_load: case hir::Intr::masked_store: case hir::Intr::gather: case hir::Intr::scatter:
         case hir::Intr::reduce_mul: case hir::Intr::reduce_min: case hir::Intr::reduce_max: case hir::Intr::reduce_and: case hir::Intr::reduce_or: case hir::Intr::reduce_xor:
         case hir::Intr::transpose: case hir::Intr::mat_mul:
             return vector_intrinsic(x, v);

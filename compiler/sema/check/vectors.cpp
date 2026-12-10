@@ -255,6 +255,49 @@ hir::Expr *Checker::vector_builtin(const BuiltinCall *b) {
         if (!dst) return error_expr(s);
         return make(T.void_t(), hir::Intr::vec_store, {dst, v, aligned(name == "store_aligned")});
     }
+    // 带 mask 的读写、按下标散着读写（第七批）：mask 是 #Vector(N, bool)，是的分量才碰内存；读的时候不是的分量取补的值（不写是 0）。
+    // 切片的 debug 档只查 mask 是的分量没越界（尾巴上不满一个向量的读写就是这么用的）；分量是 bool 的向量不收（内存里是字节）
+    if (name == "masked_load" || name == "masked_store" || name == "gather" || name == "scatter") {
+        bool load = name == "masked_load" || name == "gather", scattered = name == "gather" || name == "scatter";
+        // 参数：masked_load(V, xs, mask[, 补]) / masked_store(ys, v, mask) / gather(V, xs, idx[, mask[, 补]]) / scatter(ys, idx, v[, mask])
+        size_t lo = load ? 3 : 3, hi = name == "masked_load" ? 4 : name == "masked_store" ? 3 : name == "gather" ? 5 : 4;
+        if (!takes(lo, hi)) return error_expr(s);
+        VectorType *vt = nullptr;
+        hir::Expr *val = nullptr;
+        size_t mem_at = load ? 1 : 0;
+        if (load) {
+            vt = vec_type(args[0], 0);
+        } else {
+            val = vec_arg(args[scattered ? 2 : 1], 0);
+            vt = val ? cast<VectorType>(val->type) : nullptr;
+        }
+        if (!vt) return error_expr(s);
+        if (auto *it = dyn_cast<IntType>(vt->elem); vt->elem->kind == TK::bool_ || (it && it->bits % 8 != 0)) {
+            D.error("S002", s, "'#" + name.str() + "' takes vectors of floats or whole-byte integers, found " + type_name(vt));
+            return error_expr(s);
+        }
+        hir::Expr *mem = memory(args[mem_at], vt->elem, !load);
+        if (!mem) return error_expr(s);
+        hir::Expr *idx = nullptr;
+        if (scattered) {
+            idx = vec_arg(args[load ? 2 : 1], 0);
+            if (!idx) return error_expr(s);
+            auto *it = cast<VectorType>(idx->type);
+            if (!it->elem->is_int() || it->len != vt->len) {
+                D.error("S002", args[load ? 2 : 1]->span, "the indices of '#" + name.str() + "' are a #Vector(" + std::to_string(vt->len) + ", integer), found " + type_name(idx->type));
+                return error_expr(s);
+            }
+        }
+        size_t mask_at = name == "masked_load" ? 2 : name == "masked_store" ? 2 : name == "gather" ? 3 : 3;
+        Type *mt = T.vector(T.bool_t(), vt->len);
+        hir::Expr *mask = mask_at < args.size() ? expr(args[mask_at], mt) : splat(P.make<hir::BoolConst>(T.bool_t(), s, true), cast<VectorType>(mt), s);
+        if (mask->type->kind == TK::error) return error_expr(s);
+        if (!load) return scattered ? make(T.void_t(), hir::Intr::scatter, {mem, idx, val, mask}) : make(T.void_t(), hir::Intr::masked_store, {mem, val, mask});
+        size_t fill_at = mask_at + 1;
+        hir::Expr *fill = fill_at < args.size() ? expr(args[fill_at], vt) : zero_value(vt, s);
+        if (fill->type->kind == TK::error) return error_expr(s);
+        return scattered ? make(vt, hir::Intr::gather, {mem, idx, mask, fill}) : make(vt, hir::Intr::masked_load, {mem, mask, fill});
+    }
     if (name == "shuffle") { // #shuffle(a, .{ 3, 2, 1, 0 }) / #shuffle(a, b, mask)：b 的分量接在 a 后面编号（同 LLVM 的 shufflevector）
         if (!takes(2, 3)) return error_expr(s);
         hir::Expr *a = vec_arg(args[0], 0);

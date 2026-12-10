@@ -408,6 +408,8 @@ enum class Intr : u8 {
     // 向量 / 矩阵（第六批，check/vectors.cpp）：结果的类型就是 Intrinsic 的类型
     splat,                                 // {x}：广播到每个分量
     vec_load, vec_store,                   // {切片或 [*]T, 对齐}、{切片或 [*]T, v, 对齐}：对齐是 u8 的 IntConst（0 按分量、 1 按向量）
+    masked_load, masked_store,             // {内存, mask, 补的值}、{内存, v, mask}：mask 是的分量才读写（llvm.masked.load / store）
+    gather, scatter,                       // {内存, 下标向量, mask, 补的值}、{内存, 下标向量, v, mask}：按下标散着读写（llvm.masked.gather / scatter）
     shuffle,                               // {a, mask} / {a, b, mask}：mask 是 u32 常量的 ArrayInit
     select,                                // {mask, a, b}
     reduce_add, reduce_mul, reduce_min, reduce_max, reduce_and, reduce_or, reduce_xor, // {v}：结果是分量的类型

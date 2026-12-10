@@ -603,7 +603,8 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转；标量不能 `as` 成向量（写 `#splat`） |
 | `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
 | `#load_aligned` / `#store_aligned` | 按向量的大小取 2 的幂对齐（debug 档查地址） |
-| `#masked_load(F8, p, mask, fill)` / `#masked_store` / `#gather` / `#scatter` | `llvm.masked.load` / `store` / `gather` / `scatter`（AVX2 有对应的指令；以后做，plan.md 第六批记着） |
+| `#masked_load(F8, xs, mask[, fill])` / `#masked_store(ys, v, mask)` | `llvm.masked.load` / `store`：mask（`#Vector(N, bool)`）是的分量才读写，读时不是的取 fill（不写是 0）；处理尾巴上不满一个向量的部分；切片 debug 档只查 mask 是的分量没越界（第七批） |
+| `#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` | `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批） |
 | `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量） |
 | `#shuffle(v, .{ 3, 2, 1, 0 })`、`#shuffle(a, b, .{ 0, 4, 1, 5 })` | `shufflevector`：下标是编译期的常量，两个向量时 b 的分量接在 a 后面编号；结果的长度是下标的个数 |
 | `#select(mask, a, b)` | 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播 |
@@ -613,7 +614,9 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 
 - 第六批做了上表除 masked / gather / scatter 以外的。自己定的几条：编译期不算向量（解释器碰到报 S028；全局常量只能写字面量、常量的 `#splat` / `#zero` / `#identity`）；
-  bool 向量在内存里是一个分量一字节（同标量的 bool，不是 clang 的按位压）；向量暂不过 C 的接口（以后按 clang 的 `ext_vector_type` 传）。
+  bool 向量在内存里是一个分量一字节（同标量的 bool，不是 clang 的按位压）。
+  向量按值过 C 的接口（第七批）：`extern` / `export` 的参数、返回值可以是 `#Vector`，翻成 clang 的 `ext_vector_type`（生成的头文件里叫 `bs_vec4_f32` 这样），
+  传法照 clang 算（和编 C 源码一样用 `-march=x86-64-v3`，SysV 上 256 位的向量放 YMM）；bool 向量（clang 按位压）和 `#Matrix` 不按值过，传指针。
 - 按向量宽度切循环、传 NaN 的 `minimum`、运行时按 CPU 分派、非规格化浮点、对齐这些在 `std.simd`，见 [std.md](std.md) 第 4 节。
 - 平台专用的指令把 `immintrin.h` 当 C 模块 import：`x86._mm256_fmadd_ps(…)`（`static inline` 的由 clang 生成定义，内联进来）；`@target("avx512f")` 的函数里能用 AVX-512。
 - 循环里的 `sin` / `exp` 这类数学函数要向量化，靠 LLVM 的向量库映射（SLEEF 这类，[llvm.md](llvm.md) 第 3 节，以后做）。

@@ -7,6 +7,7 @@
 // #output: fnptr 2.0 4.0 -1.0 -2.0
 // #output: fields 7 1 9 719 12 2 1.5
 // #output: cxx 7012 -1
+// #output: vectors 2.0 32.0 36 5.0
 import std.io;
 import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
 
@@ -33,8 +34,15 @@ pub export fn cpkg_small(a: u8) u8 {
     return a +% 1;
 }
 
+pub export fn cpkg_vscale(v: #Vector(4, f32), k: f32) #Vector(4, f32) {
+    return v * k;
+}
+
 extern fn shim_twice(v: Vec2) Vec2;
 extern fn shim_sum() i32;
+extern fn shim_vmix(a: #Vector(4, f32), b: #Vector(4, f32), t: f32) #Vector(4, f32);
+extern fn shim_vdot8(a: #Vector(8, i32), b: #Vector(8, i32)) i32;
+extern fn shim_vcall() f32;
 extern fn cxx_words(n: i32) i32; // cxx.cpp：C++ 的源文件，经 extern "C" 的接口
 
 pub fn main() void {
@@ -64,4 +72,8 @@ pub fn main() void {
     num.set_f(1.5);
     io.println($"fields {fl.kind()} {fl.level()} {fl.rest()} {geo.flags_sum(&fl)} {geo.tight_size(t)} {t.c()} {num.f():.1}");
     io.println($"cxx {cxx_words(4)} {cxx_words(-1)}");
+    const mix = shim_vmix(#Vector(4, f32){ 0, 10, 20, 30 }, #Vector(4, f32){ 4, 14, 24, 34 }, 0.5);
+    const ones = #splat(#Vector(8, i32), 1);
+    const iota = #Vector(8, i32){ 1, 2, 3, 4, 5, 6, 7, 8 };
+    io.println($"vectors {mix[0]:.1} {mix[3]:.1} {shim_vdot8(ones, iota)} {shim_vcall():.1}");
 }
