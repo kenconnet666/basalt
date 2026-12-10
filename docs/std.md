@@ -560,17 +560,22 @@ simd.each(8, xs, ys) |x, y| {
 
 ### 9.1 `basalt_std.h`
 
-std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_std.h`（带 `extern "C"`；类型是 syntax.md 第 17.7 节那张表里的）：
+包的 package.jsonc 写 `"c": { "hooks": true }` 时，编译器把 `std/hooks/index.bsl`（`std.hooks`，里面是 `export fn bs_*`）编进来，
+生成 `basalt-out/include/basalt_std.h`（带 `extern "C"`），把 `basalt_std.hpp` / `basalt_new_delete.hpp` 放在旁边；包里的 C / C++ 源文件直接 include。
+不写就不编（export 的函数 GlobalDCE 删不掉，不让每个程序都带着）。第六批做了下表里分配、锁、线程、任务、日志这几组（用例 `run/hooks`）：
 
 | 一组 | 函数 | 说明 |
 |---|---|---|
-| 分配 | `bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size)`；`bs_c_malloc` / `bs_c_realloc` / `bs_c_free`、`bs_c_aligned_alloc` / `bs_c_aligned_free` | 后几个给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走进程的通用分配器 |
-| 日志、断言 | `bs_log(level, module, fmt, …)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | 断言失败打出调用栈（C 的行和 `.bsl` 的行都有） |
-| 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach()` | `attach`：C 库自己开的线程第一次进 basalt 时登记（线程名、错误追踪、锁检查），运行时的转接函数会自动调 |
-| 任务 | `bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_parallel_for(pool, n, grain, fn, ctx)`、`bs_tasks_default()`、`bs_tasks_concurrency(pool)` | 进程只有一个任务池，C / C++ 库的线程池改成往这里投；等待的线程帮着跑别的任务（不死等） |
-| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `signal` / `broadcast`、`bs_rwlock_*` | 就是 `std.sync` 的锁：`bs_mutex` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里），带锁顺序检查和 Tracy |
-| IO | `bs_io_current()`、`bs_io_open` / `read` / `write` / `close`、`bs_io_sleep`、`bs_io_poll(fd, events, timeout)` | 在协程里调时等待会让出（有栈协程上跑的 C 代码不用改结构）；不在协程里时阻塞 |
-| 错误追踪、性能分析 | `bs_err_trace(file, line)`、`BS_ZONE("name")` | 库返回错误的地方记进错误返回追踪；热点加 Tracy 区段（不开 `--profile` 时是空的） |
+| 分配 | `bs_gpa()`、`bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size, align)`；`bs_c_malloc` / `bs_c_calloc` / `bs_c_realloc` / `bs_c_free`、`bs_c_aligned_alloc` / `bs_c_aligned_free` | `bs_Allocator` 就是 `mem.Allocator` 的接口值（basalt 那边 export 出来的分配器也是它）；`bs_c_*` 给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走 `mem.Gpa`，对齐最多 4096 |
+| 日志、断言 | `bs_log(level, module, msg)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | `bs_log` 写到标准错误（"级别: [模块] 消息"，照 `log.level` 过滤）；printf 式的格式化在 C++ 的 `bs::log` 里（C 先自己格式化）。还没做：`BS_C_ASSERT` |
+| 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach()` | 就是 `std.thread`（名字在调试器里看得到）。还没做：`attach`（C 库自己开的线程第一次进 basalt 时登记） |
+| 任务 | `bs_tasks_default()`、`bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_parallel_for(pool, n, grain, fn, ctx)`、`bs_tasks_concurrency(pool)` | 进程只有一个任务池（第一次用时建，`cpu_count - 1` 个线程），C / C++ 库的线程池改成往这里投；等待的线程帮着跑别的任务（不死等） |
+| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `timedwait` / `signal` / `broadcast`、`bs_rwlock_lock` / `unlock` / `trylock` / `lock_shared` / `unlock_shared` / `trylock_shared` | 就是 `std.sync` 的锁：`bs_Mutex` / `bs_Condition` / `bs_RwLock` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里）。还没做：锁顺序检查、Tracy |
+| IO | `bs_io_current()`、`bs_io_open` / `read` / `write` / `close`、`bs_io_sleep`、`bs_io_poll(fd, events, timeout)` | 在协程里调时等待会让出（有栈协程上跑的 C 代码不用改结构）；不在协程里时阻塞。跟第七批的事件版 `Io` |
+| 错误追踪、性能分析 | `bs_err_trace(file, line)`、`BS_ZONE("name")` | 库返回错误的地方记进错误返回追踪；热点加 Tracy 区段（不开 `--profile` 时是空的）。跟第八批的 Tracy |
+
+- 生成的头文件里 std 的类型叫 `bs_` 加名字（`std.mem.Allocator` → `bs_Allocator`、`std.sync.Mutex` → `bs_Mutex`），包自己的头文件里也一样；
+  每个类型的定义包一层 `#ifndef`，`basalt_std.h` 和包的头文件一起 include 不重复定义；`[*:0]const u8` 写成 `const char *`、`*fn` 写成按签名起名的函数指针 typedef（自己定的）。
 
 ### 9.2 `basalt_std.hpp`：给 C++ 的适配器
 
@@ -583,7 +588,10 @@ std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_st
 | `basalt_new_delete.hpp`：全局 `operator new` / `delete`（含对齐、`nothrow`、带大小的）换成 `bs_c_*` | 没留分配器钩子的 C++ 库也走我们的分配器；整个程序只能有一份（同 mimalloc 的 `mimalloc-new-delete.h`） |
 | `bs::mutex` / `bs::shared_mutex`（满足 Lockable / SharedLockable） | `std::lock_guard`、`std::scoped_lock`、`std::unique_lock`、`std::shared_lock`、`std::condition_variable_any` 照用；给留了锁宏的库（VMA 的 `VMA_MUTEX`）填它 |
 | `bs::parallel_for(n, grain, f)` / `bs::task_group` | 库自己的并行循环、任务组投到进程的任务池 |
-| `bs::log(level, module, fmt, …)` | 库的日志接到 `bs_log` |
+| `bs::log(bs::level::info, module, fmt, …)` | 库的日志接到 `bs_log`（printf 式的格式化） |
+
+- 第六批做了上表全部（`std/hooks/basalt_std.hpp`、`basalt_new_delete.hpp`）。用例 `run/hooks`：一个只认自己钩子的假 C++ 库（分配的函数指针、作业系统的虚接口、锁的模板参数）经接线文件跑在 basalt 的分配器、任务池、锁上，
+  STL 容器和 pmr 走 basalt 那边 export 的数分配的分配器（回来数得出分配过、都放回了），纯 C 的线程 + 锁 + 条件变量。真的大库（VMA / Jolt）接上来在 L7 移植引擎用到时做。
 
 - 钩子里不许抛 C++ 异常：适配器的函数都是 `noexcept`，分配失败时 `bs::allocator` / `operator new` 照 C++ 的规矩抛 `std::bad_alloc`（抛在 C++ 的帧里，不穿过 basalt）。
 
@@ -596,7 +604,7 @@ std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_st
 |---|---|---|
 | 分配器 | `malloc` / `free` 改成 `bs_alloc` / `bs_free`，用调用方传进来的 `bs_Allocator`（加一个上下文参数）；只能全局换的用 `bs_c_malloc` 这组；C++ 库实在没有钩子就用 `basalt_new_delete.hpp` | C：yyjson（`yyjson_alc`）✓、zstd（`ZSTD_customMem`）、FreeType（`FT_Memory`）、miniaudio、PCRE2（general context）✓、SQLite（`SQLITE_CONFIG_MALLOC`）、stb（`STBI_MALLOC` 宏）、libuv（`uv_replace_allocator`）、meshoptimizer（`meshopt_setAllocator`）✓、HarfBuzz（`hb_malloc_impl` 这组宏）✓、flecs（`ecs_os_api_t` 的 `malloc_` 这组）✓；C++：Jolt（`JPH::Allocate` / `AlignedAllocate` 这几个全局函数指针）✓、enkiTS（`CustomAllocator`）✓、Recast / Detour（`rcAllocSetCustom` / `dtAllocSetCustom`）✓、ozz-animation（`SetDefaulAllocator`）✓、VMA（`VMA_SYSTEM_ALIGNED_MALLOC` 宏、`VkAllocationCallbacks`）✓ |
 | 线程、线程池 | 开线程改成 `bs_thread_spawn`；自带的线程池改成 `bs_tasks_spawn` / `bs::parallel_for`（整个进程一个池子，不会几个库各开一堆线程抢 CPU） | Jolt（继承 `JobSystemWithBarrier`，`QueueJob` / `QueueJobs` 投到 `bs_tasks`，例子在 syntax.md 第 17.5 节）✓、flecs（`ecs_os_api_t` 的 `thread_new_` / `task_new_`）✓ |
-| 锁 | 换成 `bs_mutex` / `bs_cond` / `bs_rwlock`；C++ 的 `std::mutex` 换成 `bs::mutex` | SQLite（`SQLITE_CONFIG_MUTEX`）、libcurl（share 接口的锁回调）、flecs（`mutex_new_` / `cond_new_` 这组）✓、VMA（`VMA_MUTEX` / `VMA_RW_MUTEX` 宏）✓ |
+| 锁 | 换成 `bs_Mutex` / `bs_Condition` / `bs_RwLock`；C++ 的 `std::mutex` 换成 `bs::mutex` | SQLite（`SQLITE_CONFIG_MUTEX`）、libcurl（share 接口的锁回调）、flecs（`mutex_new_` / `cond_new_` 这组）✓、VMA（`VMA_MUTEX` / `VMA_RW_MUTEX` 宏）✓ |
 | 文件、网络 | 读写改成 `bs_io_*`：在事件版的 `Io` 里，C 库的"阻塞"读写自动变成协程让出；测试用阻塞版；资源打包成包文件时所有库都能读 | SQLite 的 VFS 直接接 `Io`；stb_image 用回调读；libcurl 的 multi socket 接口、c-ares、libpq 的异步接口接 `bs_io_poll` |
 | 日志、断言 | 日志宏指到 `bs_log`（带模块名），`assert` 指到 `BS_C_ASSERT` | SQLite 的日志回调 |
 | 全局状态 | 改成显式的上下文对象（多个实例、测试隔离、热重载都靠它） | — |

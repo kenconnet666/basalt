@@ -1,0 +1,11 @@
+// 钩子（std.md 第 9 节）："hooks": true 时 std.hooks 编进来，包里的 C / C++ 经 basalt_std.h / basalt_std.hpp 用 std 的分配器、锁、任务池
+{
+  "name": "hookpkg",
+  "c": {
+    "sources": ["minilib.cpp", "wire.cpp", "use.c"],
+    "hooks": true,
+    "modules": {
+      "wire": { "headers": ["wire.h"] }
+    }
+  }
+}

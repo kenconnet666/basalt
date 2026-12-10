@@ -18,6 +18,7 @@ struct CModule {
 struct CConfig {
     std::vector<std::string> sources, include, libs, defines;
     std::vector<CModule> modules;
+    bool hooks = false; // "hooks": true：包里的 C / C++ 经 basalt_std.h 用 std 的分配器、锁、任务池（std.hooks 编进来，std.md 第 9 节）
 };
 
 struct Package {
@@ -54,6 +55,7 @@ struct Frontend {
     bool tests = false;   // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
     bool release = false; // release 档（CheckOptions::release，builtin.mode）
     int std_package = -1; // packages 里标准库的下标（找不到 std/ 时是 -1，import std.… 报错）
+    bool hooks = false;   // 有包写了 "c": { "hooks": true }：std.hooks 读进来了，生成 basalt_std.h
     const Toolchain *tc = nullptr; // 读 C 头文件要它（build / dump 在 load 前设上）
     std::set<u32> c_files;         // 读 C 头文件生成的源码：它们的警告不报
     struct CWrap {                 // static inline 函数的 C 包装：和程序一起编

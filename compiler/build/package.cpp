@@ -496,7 +496,7 @@ private:
         }
     }
 
-    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }
+    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "hooks": true, "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }
     void c_config(Package &pk, u32 file, const Json &c) {
         if (!c.is_object()) {
             D.error("B001", span(file, c), "\"c\" must be an object");
@@ -532,6 +532,10 @@ private:
         strings(c, "include", pk.c.include, true);
         strings(c, "libs", pk.c.libs, false);
         defines(c, pk.c.defines);
+        if (const Json *h = c.get("hooks")) {
+            if (h->kind != Json::Kind::boolean) D.error("B001", span(file, *h), "\"hooks\" must be true or false");
+            else pk.c.hooks = h->b;
+        }
         const Json *ms = c.get("modules");
         if (!ms) return;
         if (!ms->is_object()) {

@@ -1334,7 +1334,8 @@ static const app_Shape_VTable app_Shape_for_app_Square = { …, app_Shape_for_ap
   ```
 
   带关联类型的接口只能当约束（转成接口值时类型已经确定，`Iterator(Item = u32)` 这种写法以后用到再加）。`for` 和查询写法照旧按名字找 `next`，不要求写这个接口。
-- `mem.Allocator`、`io.Io`、`io.Reader` / `io.Writer` 都是接口。`Allocator`（`alloc` / `resize` / `free` 三个槽）在 C 里就是运行时的 `bs_Allocator` 和 `bs_Allocator_VTable`（编译器认，不生成定义；槽 `free` 在 C 里叫 `free_`，避开 C 库的名字），C 库的 `*_bs` 入口、运行时的分配器直接用它。
+- `mem.Allocator`、`io.Io`、`io.Reader` / `io.Writer` 都是接口。`Allocator`（`alloc` / `resize` / `free` 三个槽）在生成给 C 的头文件里是 `bs_Allocator`（两个指针：上下文、函数表），
+  C / C++ 经 `basalt_std.h` 的 `bs_alloc` / `bs_resize` / `bs_free` 调它的槽（std.md 第 9 节；第六批把生成 C 那版留在运行时里的 `bs_Allocator_VTable` 这套删了）。
 
 ### 12.2 组合：`@delegate` 生成转发方法
 
@@ -1927,6 +1928,7 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
     "include": ["vendor", "shim"],
     "defines": { "SQLITE_THREADSAFE": "1" },
     "libs": ["z"],                                         // 系统库、预编译好的库（.lib / .so）
+    "hooks": true,                                         // 包里的 C / C++ 经 basalt_std.h / .hpp 用 std 的分配器、锁、任务池（std.md 第 9 节）
     "modules": {                                           // 头文件起名成模块
       "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] },
       "win":    { "headers": ["windows.h"], "defines": { "WIN32_LEAN_AND_MEAN": 1 }, "link": ["user32"] },

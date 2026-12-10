@@ -32,30 +32,13 @@ typedef uint16_t bs_err;
 BS_BASIC_TYPES(BS_DEF_SLICES_)
 #undef BS_DEF_SLICES_
 
-// 分配器（std.md 第 9 节）：std.mem.Allocator 接口在 C 里就是它（syntax.md 第 12.1、17.7 节，编译器认）：接口值 { ctx, vt }，
-// 函数表的槽按接口里写的顺序（free 是 C 库的名字，生成的 C 里叫 free_）；释放时给回大小和对齐
-typedef struct bs_Allocator_VTable {
-    uint8_t *(*alloc)(void *ctx, size_t size, size_t align);
-    bool (*resize)(void *ctx, uint8_t *p, size_t old_size, size_t new_size, size_t align);
-    void (*free_)(void *ctx, uint8_t *p, size_t size, size_t align);
-} bs_Allocator_VTable;
-typedef struct bs_Allocator {
-    void *ctx;
-    const bs_Allocator_VTable *vt;
-} bs_Allocator;
-uint8_t *bs_alloc(bs_Allocator a, size_t size, size_t align); // 失败返回 nullptr
-void bs_free(bs_Allocator a, uint8_t *p, size_t size, size_t align);
-bs_Allocator bs_c_allocator(void);    // 系统的 malloc（以后换 mimalloc）
-bs_Allocator bs_test_allocator(void); // 调试分配器：测试之间查泄漏（打出分配处的 .bsl 行）、重复释放、大小对不上
-// std.mem / std.testing 的分配器调的（标量的参数；std 里用接口包起来）
+// 分配：std.mem 的 c_allocator / mem.Gpa（系统分配）、std.testing.allocator（调试分配器：测试之间查泄漏、重复释放、大小对不上）调的，
+// 参数都是标量（std 里用接口包起来）。给 C / C++ 库的分配器钩子在 std.hooks 生成的 basalt_std.h 里（std.md 第 9 节）
 uint8_t *bs_sys_alloc(size_t size, size_t align);
 void bs_sys_free(uint8_t *p, size_t size, size_t align);
 uint8_t *bs_test_alloc(size_t size, size_t align);
 bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align);
 void bs_test_free(uint8_t *p, size_t size, size_t align);
-// #fn_box 的上下文（syntax.md 第 13.3 节）：前面放 16 个字节的头（大小、对齐），#fn_free 只拿到 ctx 也知道放多少；要不到是 nullptr
-void *bs_fn_box(bs_Allocator a, size_t size, size_t align);
-void bs_fn_free(bs_Allocator a, void *ctx);
 
 // []const u8 的 ==：比内容（syntax.md 第 8 节）
 static inline bool bs_str_eq(bs_slice_const_u8 a, bs_slice_const_u8 b) {

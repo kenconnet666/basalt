@@ -11,8 +11,10 @@
 #include <clang/CodeGen/ModuleBuilder.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/MultiplexConsumer.h>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/LLVMContext.h>
+#include <llvm/Support/xxhash.h>
 
 #include <cctype>
 #include <map>
@@ -39,8 +41,14 @@ public:
         if (auto it = named_.find(t); it != named_.end()) return it->second;
         if (readable_) {
             if (auto *pt = dyn_cast<PointerType>(t)) { // 带类型的指针（指向数组、函数、anyopaque 的写 void *）
-                std::string ignored, e = isa<ArrayType>(pt->elem) || isa<FnType>(pt->elem) ? "" : of(pt->elem, ignored);
-                if (e.empty() || e == "void" || type_name(pt->elem) == "anyopaque") return pt->is_const ? "const void *" : "void *";
+                if (pt->zero_end && type_name(pt->elem) == "u8") return pt->is_const ? "const char *" : "char *"; // [*:0]const u8：C 的字符串（和读 C 头文件反过来）
+                if (auto *ft = dyn_cast<FnType>(pt->elem)) {
+                    std::string fp = fn_ptr(ft, why);
+                    return fp.empty() ? fp : named_[t] = fp;
+                }
+                bool opaque = isa<ArrayType>(pt->elem) || type_name(pt->elem) == "anyopaque"; // 先看：不翻 anyopaque（会定义出一个空结构体）
+                std::string ignored, e = opaque ? "" : of(pt->elem, ignored);
+                if (e.empty() || e == "void") return pt->is_const ? "const void *" : "void *";
                 return (pt->is_const ? "const " : "") + e + " *";
             }
             if (auto *o = dyn_cast<OptionalType>(t); o && o->is_pointer()) return of(o->elem, why);
@@ -53,8 +61,8 @@ public:
             if (auto *et = dyn_cast<EnumType>(t)) { // 枚举：标签整数的 typedef
                 std::string tag = of(et->tag, why);
                 if (tag.empty()) return "";
-                std::string name = c_name(et->name);
-                defs += "typedef " + tag + " " + name + ";\n";
+                std::string name = c_type_name(et->name);
+                defs += guarded(name, "typedef " + tag + " " + name + ";\n");
                 return named_[t] = name;
             }
         }
@@ -135,10 +143,11 @@ private:
     }
     std::string def(const Type *t, const std::string &body, bool packed = false) {
         const char *pk = packed ? " __attribute__((packed))" : "";
-        if (readable_) { // typedef struct 名字 { … } 名字;（声明的结构体按符号名，编译器造的叫 bs_tN）
+        if (readable_) { // typedef struct 名字 { … } 名字;（声明的结构体 / 联合 / 接口按符号名，编译器造的叫 bs_tN）
             auto *st = dyn_cast<StructType>(t);
-            std::string name = st && !st->structural() ? c_name(st->name) : isa<UnionType>(t) ? c_name(cast<UnionType>(t)->name) : "bs_t" + std::to_string(++n_);
-            defs += "typedef struct" + std::string(pk) + " " + name + " { " + body + "} " + name + ";\n";
+            std::string sym = st && !st->structural() ? st->name : isa<UnionType>(t) ? cast<UnionType>(t)->name : isa<InterfaceType>(t) ? cast<InterfaceType>(t)->name : "";
+            std::string name = sym.empty() ? "bs_t" + std::to_string(++n_) : c_type_name(sym);
+            defs += guarded(name, "typedef struct" + std::string(pk) + " " + name + " { " + body + "} " + name + ";\n");
             return named_[t] = name;
         }
         std::string name = "struct bs_t" + std::to_string(++n_);
@@ -151,6 +160,32 @@ private:
         for (char &c : s)
             if (!std::isalnum((unsigned char)c)) c = '_';
         return s;
+    }
+    // 生成的头文件里类型的名字：std 的叫 bs_ 加最后一段（std.mem.Allocator → bs_Allocator、std.sync.Mutex → bs_Mutex，
+    // basalt_std.h 和各包的头文件里一样，std.md 第 9.1 节），别的照符号名；泛型实例的实参里的 . 不算段
+    static std::string c_type_name(const std::string &sym) {
+        if (!llvm::StringRef(sym).starts_with("std.")) return c_name(sym);
+        size_t open = sym.find('('), dot = sym.rfind('.', open == std::string::npos ? std::string::npos : open);
+        return "bs_" + c_name(sym.substr(dot + 1));
+    }
+    // 函数指针（*fn）：按签名起个 typedef，名字是签名的哈希（几个生成的头文件里一样）；C++ 不把函数指针隐式转成 void *
+    std::string fn_ptr(const FnType *ft, std::string &why) {
+        std::string ps;
+        for (size_t i = 0; i < ft->params.size(); i++) {
+            std::string p = of(ft->params[i], why);
+            if (p.empty()) return "";
+            ps += (i ? ", " : "") + p;
+        }
+        std::string r = of(ft->ret, why);
+        if (r.empty()) return "";
+        if (ft->params.empty()) ps = "void";
+        std::string name = "bs_fn_" + llvm::utohexstr(llvm::xxh3_64bits(r + "(*)(" + ps + ")") & 0xffffffffu, true);
+        defs += guarded(name, "typedef " + r + " (*" + name + ")(" + ps + ");\n");
+        return name;
+    }
+    // 类型的定义包一层 #ifndef：同一个类型在几个生成的头文件里都有（basalt_std.h 和包的头文件都用 bs_Allocator）时一起 include 不重复定义
+    static std::string guarded(const std::string &name, const std::string &def) {
+        return "#ifndef BS_DEF_" + name + "\n#define BS_DEF_" + name + "\n" + def + "#endif\n";
     }
     bool readable_;
     std::map<const Type *, std::string> named_;
@@ -246,14 +281,25 @@ private:
 
 } // namespace
 
-std::string export_header(const hir::Program &P, const std::string &name) {
+// 参数名是 C / C++ 的关键字时后面加 _（basalt 里 new、class 这些是普通的名字）
+static std::string c_param_name(std::string n) {
+    static const char *const kw[] = {"alignas", "alignof", "auto", "bool", "catch", "char", "class", "const", "constexpr", "default", "delete", "do", "double",
+                                     "explicit", "export", "extern", "float", "friend", "goto", "inline", "int", "long", "mutable", "namespace", "new",
+                                     "operator", "private", "protected", "public", "register", "restrict", "short", "signed", "sizeof", "static", "template",
+                                     "this", "throw", "typedef", "typename", "typeof", "union", "unsigned", "using", "virtual", "volatile", "wchar_t"};
+    for (const char *k : kw)
+        if (n == k) return n + "_";
+    return n;
+}
+
+std::string export_header(const hir::Program &P, const std::string &name, llvm::function_ref<bool(const hir::Function &)> pick) {
     CTypes ct(true);
     std::string protos;
     for (const hir::Function *f : P.functions) {
-        if (!f->is_export || !f->type || !f->body) continue;
+        if (!f->is_export || !f->type || !f->body || !pick(*f)) continue;
         std::string why, line = ct.of(f->type->ret, why) + " " + f->symbol + "(";
         for (size_t i = 0; i < f->type->params.size(); i++) {
-            std::string pn = f->decl && i < f->decl->params.size() ? f->decl->params[i].name.str() : "p" + std::to_string(i);
+            std::string pn = f->decl && i < f->decl->params.size() ? c_param_name(f->decl->params[i].name.str()) : "p" + std::to_string(i);
             line += (i ? ", " : "") + ct.of(f->type->params[i], why) + " " + pn;
         }
         if (f->type->params.empty()) line += "void";

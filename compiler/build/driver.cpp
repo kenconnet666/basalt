@@ -96,6 +96,11 @@ public:
         // 测试构建把根包的文件都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
         if (fe_.tests && !fe_.packages[0].implicit)
             for (const std::string &f : package_files(fe_.packages[0].dir)) module(f, Span{}, 0);
+        // 有包写了 "c": { "hooks": true }：把 std.hooks 读进来（没有 basalt 代码 import 它，是包里的 C / C++ 经 basalt_std.h 调）
+        if (fe_.std_package >= 0 && llvm::any_of(fe_.packages, [](const Package &p) { return p.c.hooks; })) {
+            const Package &sp = fe_.packages[(size_t)fe_.std_package];
+            fe_.hooks = module(path_join(path_join(sp.source, "hooks"), "index.bsl"), Span{}, (unsigned)fe_.std_package) != kNoUnit;
+        }
         // 一层层往下读：units 会变长，按下标走、不拿引用
         for (size_t i = 0; i < fe_.units.size(); i++) {
             for (Node *n : fe_.units[i].ast.decls)
@@ -507,14 +512,31 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
-    // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）
+    // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）；
+    // std 的（"hooks": true 时读进来的 std.hooks）写进 basalt_std.h，旁边放 C++ 的适配器（std/hooks/ 里的 .hpp，std.md 第 9 节）
     llvm::SmallString<256> inc_dir(o.out_dir);
     path::append(inc_dir, "include");
     const std::string &pkg_name = fe.packages[fe.unit_package[0]].prefix;
-    if (std::string h = export_header(*fe.program, pkg_name); !h.empty()) {
+    auto in_std = [&](const hir::Function &f) { return fe.std_package >= 0 && fe.unit_package[f.module] == (unsigned)fe.std_package; };
+    std::vector<std::pair<std::string, std::string>> headers = {
+        {pkg_name + ".h", export_header(*fe.program, pkg_name, [&](const hir::Function &f) { return !in_std(f); })}};
+    if (fe.hooks) {
+        headers.push_back({"basalt_std.h", export_header(*fe.program, "basalt_std", in_std)});
+        std::string src = path_join(fe.packages[(size_t)fe.std_package].source, "hooks");
+        for (const char *f : {"basalt_std.hpp", "basalt_new_delete.hpp"}) {
+            auto buf = llvm::MemoryBuffer::getFile(path_join(src, f));
+            if (!buf) {
+                diag << "error: can't read " << path_join(src, f) << " (the std hooks)\n";
+                return false;
+            }
+            headers.push_back({f, (*buf)->getBuffer().str()});
+        }
+    }
+    for (const auto &[file, text] : headers) {
+        if (text.empty()) continue;
         llvm::SmallString<256> hp(inc_dir);
-        path::append(hp, pkg_name + ".h");
-        if (!write_file_atomic(std::string(hp), llvm::ArrayRef<char>(h.data(), h.size()))) {
+        path::append(hp, file);
+        if (!write_file_atomic(std::string(hp), llvm::ArrayRef<char>(text.data(), text.size()))) {
             diag << "error: can't write " << hp << "\n";
             return false;
         }

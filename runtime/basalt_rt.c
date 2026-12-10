@@ -327,35 +327,11 @@ static void bs_install_crash_handler(void) {
 }
 #endif
 
-// ---------------------------------------------------------------- 分配器（std.mem.Allocator 就是 bs_Allocator，syntax.md 第 17.7 节）
+// ---------------------------------------------------------------- 系统分配
+// std.mem 的 c_allocator、mem.Gpa 的页和大块调的（参数都是标量，basalt 那边不用按 C 的规矩传结构体）。
+// 给 C / C++ 库的分配器钩子在 std.hooks（basalt_std.h 的 bs_alloc / bs_c_malloc……，std.md 第 9 节）
 
-uint8_t *bs_alloc(bs_Allocator a, size_t size, size_t align) {
-    return a.vt->alloc(a.ctx, size, align);
-}
-
-void bs_free(bs_Allocator a, uint8_t *p, size_t size, size_t align) {
-    if (p) a.vt->free_(a.ctx, p, size, align);
-}
-
-void *bs_fn_box(bs_Allocator a, size_t size, size_t align) {
-    if (align < 16) align = 16;
-    uint8_t *p = a.vt->alloc(a.ctx, size + align, align);
-    if (!p) return nullptr;
-    size_t *head = (size_t *)(p + align - 16);
-    head[0] = size, head[1] = align;
-    return p + align;
-}
-
-void bs_fn_free(bs_Allocator a, void *ctx) {
-    if (!ctx) return;
-    size_t *head = (size_t *)((uint8_t *)ctx - 16);
-    size_t size = head[0], align = head[1];
-    a.vt->free_(a.ctx, (uint8_t *)ctx - align, size + align, align);
-}
-
-// C 的分配器：系统的 malloc（以后换成 mimalloc，std.md 第 5 节）
-static uint8_t *bs_c_alloc(void *ctx, size_t size, size_t align) {
-    (void)ctx;
+uint8_t *bs_sys_alloc(size_t size, size_t align) {
     if (align < 16) align = 16;
     size = (size + align - 1) / align * align;
 #ifdef _WIN32
@@ -365,30 +341,14 @@ static uint8_t *bs_c_alloc(void *ctx, size_t size, size_t align) {
 #endif
 }
 
-static void bs_c_free(void *ctx, uint8_t *p, size_t size, size_t align) {
-    (void)ctx, (void)size, (void)align;
+void bs_sys_free(uint8_t *p, size_t size, size_t align) {
+    (void)size, (void)align;
 #ifdef _WIN32
     _aligned_free(p);
 #else
     free(p);
 #endif
 }
-
-// 原地改大小：系统的分配器做不到（_aligned_realloc 会挪地方），调用方自己拷
-static bool bs_no_resize(void *ctx, uint8_t *p, size_t old_size, size_t new_size, size_t align) {
-    (void)ctx, (void)p, (void)old_size, (void)new_size, (void)align;
-    return false;
-}
-
-static const bs_Allocator_VTable bs_c_vtable = { bs_c_alloc, bs_no_resize, bs_c_free };
-
-bs_Allocator bs_c_allocator(void) {
-    return (bs_Allocator){ nullptr, &bs_c_vtable };
-}
-
-// std.mem 的 c_allocator 调的（参数都是标量，basalt 那边不用按 C 的规矩传结构体）
-uint8_t *bs_sys_alloc(size_t size, size_t align) { return bs_c_alloc(nullptr, size, align); }
-void bs_sys_free(uint8_t *p, size_t size, size_t align) { bs_c_free(nullptr, p, size, align); }
 
 // 调试分配器（测试里用）：记下每块的大小和分配处（几层返回地址），查泄漏、重复释放、大小对不上
 #define BS_DEBUG_PCS 8
@@ -406,9 +366,8 @@ typedef struct BsDebugAlloc {
     size_t bytes; // 现在还没放的字节数
 } BsDebugAlloc;
 
-static uint8_t *bs_debug_alloc_fn(void *ctx, size_t size, size_t align) {
-    BsDebugAlloc *d = ctx;
-    uint8_t *p = bs_c_alloc(nullptr, size, align);
+static uint8_t *bs_debug_alloc(BsDebugAlloc *d, size_t size, size_t align) {
+    uint8_t *p = bs_sys_alloc(size, align);
     if (!p) return nullptr;
     if (d->count == d->cap) {
         uint32_t cap = d->cap ? d->cap * 2 : 64;
@@ -423,8 +382,7 @@ static uint8_t *bs_debug_alloc_fn(void *ctx, size_t size, size_t align) {
     return p;
 }
 
-static void bs_debug_free_fn(void *ctx, uint8_t *p, size_t size, size_t align) {
-    BsDebugAlloc *d = ctx;
+static void bs_debug_free(BsDebugAlloc *d, uint8_t *p, size_t size, size_t align) {
     for (uint32_t i = d->count; i > 0; i--) {
         BsDebugBlock *b = &d->blocks[i - 1];
         if (b->ptr != p) continue;
@@ -435,13 +393,11 @@ static void bs_debug_free_fn(void *ctx, uint8_t *p, size_t size, size_t align) {
         }
         d->bytes -= b->size;
         *b = d->blocks[--d->count];
-        bs_c_free(nullptr, p, size, align);
+        bs_sys_free(p, size, align);
         return;
     }
     bs_panic("freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)", "?", 0);
 }
-
-static const bs_Allocator_VTable bs_debug_vtable = { bs_debug_alloc_fn, bs_no_resize, bs_debug_free_fn };
 
 // 一块的分配处：跳过运行时和 std 的帧，第一个用户的帧
 static void bs_debug_where(const BsDebugBlock *b, BsFrameInfo *out) {
@@ -456,7 +412,7 @@ static void bs_debug_where(const BsDebugBlock *b, BsFrameInfo *out) {
 static bool bs_debug_report_leaks(BsDebugAlloc *d, bool quiet) {
     if (!d->count) return false;
     if (quiet) {
-        for (uint32_t i = 0; i < d->count; i++) bs_c_free(nullptr, d->blocks[i].ptr, d->blocks[i].size, 16);
+        for (uint32_t i = 0; i < d->count; i++) bs_sys_free(d->blocks[i].ptr, d->blocks[i].size, 16);
         d->count = 0, d->bytes = 0;
         return false;
     }
@@ -469,7 +425,7 @@ static bool bs_debug_report_leaks(BsDebugAlloc *d, bool quiet) {
             if (f.line) printf("  %zu bytes allocated at %s:%d (%s)\n", d->blocks[i].size, f.file, f.line, f.func);
             else printf("  %zu bytes allocated in %s\n", d->blocks[i].size, f.func);
         }
-        bs_c_free(nullptr, d->blocks[i].ptr, d->blocks[i].size, 16);
+        bs_sys_free(d->blocks[i].ptr, d->blocks[i].size, 16);
     }
     if (d->count > 10) printf("  … and %u more\n", d->count - 10);
     fflush(stdout);
@@ -479,14 +435,13 @@ static bool bs_debug_report_leaks(BsDebugAlloc *d, bool quiet) {
 
 static BsDebugAlloc bs_test_alloc_state; // 每个测试一份（bs_test_main 在测试之间查泄漏、清空）
 
-bs_Allocator bs_test_allocator(void) {
-    return (bs_Allocator){ &bs_test_alloc_state, &bs_debug_vtable };
+// std.testing.allocator 调的（同上：标量的参数）；原地改大小做不到（_aligned_realloc 会挪地方），调用方自己拷
+uint8_t *bs_test_alloc(size_t size, size_t align) { return bs_debug_alloc(&bs_test_alloc_state, size, align); }
+bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align) {
+    (void)p, (void)old_size, (void)new_size, (void)align;
+    return false;
 }
-
-// std.testing.allocator 调的（同上：标量的参数；状态是每个测试一份的 bs_test_alloc_state）
-uint8_t *bs_test_alloc(size_t size, size_t align) { return bs_debug_vtable.alloc(&bs_test_alloc_state, size, align); }
-bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align) { return bs_debug_vtable.resize(&bs_test_alloc_state, p, old_size, new_size, align); }
-void bs_test_free(uint8_t *p, size_t size, size_t align) { bs_debug_vtable.free_(&bs_test_alloc_state, p, size, align); }
+void bs_test_free(uint8_t *p, size_t size, size_t align) { bs_debug_free(&bs_test_alloc_state, p, size, align); }
 
 static jmp_buf bs_test_jmp;
 static bool bs_test_active; // 正在跑一个测试：panic 时跳回 bs_test_main，这个测试算失败、后面的照跑
