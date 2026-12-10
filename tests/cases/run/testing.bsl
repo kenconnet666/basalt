@@ -15,7 +15,6 @@
 // #output: ok   panic 之后的测试照跑
 // #output: FAIL 字符串的比较
 // #output: 4 passed, 4 failed
-// #batch: 2
 const E = error{ empty, bad };
 
 fn add(a: i32, b: i32) i32 {

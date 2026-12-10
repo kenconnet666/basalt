@@ -251,8 +251,12 @@ private:
             break;
         case Tok::kw_comptime: advance(); n = unsupported(start, "comptime blocks"); break;
         case Tok::identifier:
-            if ((is_ident("test") || is_ident("bench") || is_ident("fuzz")) && peek(1) == Tok::string_lit) {
-                n = unsupported(start, "test / bench / fuzz blocks");
+            if ((is_ident("test") || is_ident("bench")) && peek(1) == Tok::string_lit) {
+                n = test_decl(start);
+                break;
+            }
+            if (is_ident("fuzz") && peek(1) == Tok::string_lit) {
+                n = unsupported(start, "fuzz blocks");
                 break;
             }
             [[fallthrough]];
@@ -263,6 +267,30 @@ private:
         }
         if (silenced_) recover_top();
         return n;
+    }
+
+    Node *test_decl(size_t start) {
+        bool is_bench = is_ident("bench");
+        advance(); // test / bench
+        size_t ns = pos_;
+        advance();
+        auto *t = a_.make<TestDecl>(Span{}, a_.copy(StringRef(unescape(text(ns).drop_front().drop_back(), false))), since(ns));
+        t->is_bench = is_bench;
+        if (cur() == Tok::kw_for && !is_bench) {
+            Node *loop = for_loop(pos_, "");
+            auto *f = llvm::dyn_cast<For>(loop);
+            if (!f) return loop; // for … else 这类还不做的写法
+            t->table = f;
+            t->body = f->body;
+        } else if (cur() == Tok::l_brace) {
+            t->body = block({});
+        } else {
+            error_expected(is_bench ? "'{' after the bench's name" : "'{' or 'for' after the test's name");
+            recover_top();
+            return nullptr;
+        }
+        t->span = since(start);
+        return t;
     }
 
     Node *import_decl(size_t start, bool is_pub) {

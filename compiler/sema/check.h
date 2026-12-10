@@ -15,9 +15,13 @@ struct ModuleUnit {
     llvm::DenseMap<const ImportDecl *, unsigned> imports{}; // import .x; → units 里的下标；找不到的不在里面（加载时报过了）
 };
 
+struct CheckOptions {
+    bool tests = false; // 测试构建：查 test / bench 块、登记进 Program::tests，不找 main（普通构建里跳过它们）
+};
+
 // 检查一个程序：units[0] 是入口（main 在它里面），模块之间按名字互相引用、可以互相 import。
 // 出错时 diags 里有错误，返回的 Program 不完整，不能拿去生成。
-std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags);
+std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts = {});
 
 // 只有一个文件的程序（单元测试用）
 std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags);

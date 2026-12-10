@@ -748,6 +748,7 @@ static void app_on_key(app_Mods m) {
 | `[*]T`（多元素、没有长度） | `T *` |
 | `[]T` / `[]const T` | `bs_slice_T` / `bs_slice_const_T`：`struct { T *ptr; size_t len; }` |
 | `[N]T` | `bs_arr_N_T`：`struct { T items[N]; }`（按值：能整个赋值、返回） |
+| `[_]T{ a, b, c }` | 长度是元素的个数（`[3]T`）；`_` 只在数组字面量里用（自己定的，同 Zig） |
 | `"abc"` | `BS_STR("abc")` → `(bs_slice_const_u8){ (const uint8_t *)"abc", 3 }` |
 | `[:0]const u8`（C 字符串） | `const char *` 加长度 |
 

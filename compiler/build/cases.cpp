@@ -7,6 +7,7 @@
 //   // #exit: 101           退出码（默认 0）
 //   // #output: panic: …    标准输出 + 标准错误里要有这一段；可以写多行
 //   // #release             release 档也编一遍跑，期望一样
+//   // #test                按测试构建查 / 编（basalt test：查 test 块，run/ 的跑的是生成的测试 main）
 //   // #batch: 3            要第三批的写法：编译器还没做到时跳过（做到哪一批是下面的 kBatch）
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 // _ 开头的文件和目录是给别的用例 import 的模块，不单独跑。
@@ -41,6 +42,7 @@ struct CaseSpec {
     std::vector<std::string> outputs;
     int exit_code = 0;
     bool release = false;
+    bool test = false;
     unsigned batch = 1;
     std::string o2_skip; // 不为空：自查跳过，这是原因
 };
@@ -68,6 +70,8 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.outputs.push_back(d.trim().str());
         } else if (d == "release") {
             spec.release = true;
+        } else if (d == "test") {
+            spec.test = true;
         } else if (d.consume_front("batch:")) {
             d.trim().getAsInteger(10, spec.batch);
         } else if (d.consume_front("o2-again:")) {
@@ -122,6 +126,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     o.input = file;
     o.release = release;
     o.out_dir = out_dir;
+    if (spec.test) o.entry = Entry::tests;
     std::string exe, diag;
     llvm::raw_string_ostream ds(diag);
     if (!build(tc, o, exe, ds)) {
@@ -197,6 +202,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
             o.input = file;
             o.release = true;
             o.o2_again = true;
+            if (spec.test) o.entry = Entry::tests;
             o.out_dir = "basalt-out/cases";
             std::string exe, diag;
             llvm::raw_string_ostream ds(diag);
@@ -210,6 +216,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         } else if (category == "sema") {
             // 和 basalt build 同一个前端：顺着 import .x; 读进用例旁边的模块
             Frontend fe;
+            fe.tests = spec.test;
             std::string rendered;
             llvm::raw_string_ostream rs(rendered);
             if (fe.load(file, rs)) {

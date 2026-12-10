@@ -706,15 +706,32 @@ BS_EXPECT_FMT_(u64, uint64_t, "%llu", (unsigned long long))
 BS_EXPECT_FMT_(f64, double, "%.17g", BS_SAME_)
 BS_EXPECT_FMT_(bool, bool, "%s", BS_BOOL_TEXT_)
 BS_EXPECT_FMT_(ptr, const void *, "%p", BS_SAME_)
-BS_EXPECT_FMT_(err, bs_err, "%u", (unsigned))
 #undef BS_EXPECT_FMT_
 
-bs_err bs_expect_str(bool ok, bs_err code, const char *text, bs_slice_const_u8 l, const char *op, bs_slice_const_u8 r, const char *file, int line) {
+bs_err bs_expect_str(bool ok, bs_err code, const char *text, const uint8_t *lp, size_t ll, const char *op, const uint8_t *rp, size_t rl, const char *file, int line) {
     if (ok) return 0;
     char a[160], b[160];
-    snprintf(a, sizeof a, "\"%.*s\"", (int)(l.len > 120 ? 120 : l.len), (const char *)l.ptr);
-    snprintf(b, sizeof b, "\"%.*s\"", (int)(r.len > 120 ? 120 : r.len), (const char *)r.ptr);
+    snprintf(a, sizeof a, "\"%.*s\"", (int)(ll > 120 ? 120 : ll), (const char *)lp);
+    snprintf(b, sizeof b, "\"%.*s\"", (int)(rl > 120 ? 120 : rl), (const char *)rp);
     return bs_expect_failed(code, file, line, text, a, op, b);
+}
+
+bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, const char *op, bs_err r, const char *const *names, const char *file, int line) {
+    if (ok) return 0;
+    char a[96], b[96];
+    snprintf(a, sizeof a, "error.%s", names[l]);
+    snprintf(b, sizeof b, "error.%s", names[r]);
+    return bs_expect_failed(code, file, line, text, a, op, b);
+}
+
+bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line) {
+    if (ok) return 0;
+    if (got) printf("%s:%d: #expect_error(%s) failed: got error.%s, want error.%s\n", file, line, text, names[got], names[want]);
+    else printf("%s:%d: #expect_error(%s) failed: got no error, want error.%s\n", file, line, text, names[want]);
+    fflush(stdout);
+    bs_stop_in_debugger();
+    bs_err_trace(true, file, line, "#expect_error");
+    return code;
 }
 
 void bs_write_stdout(const uint8_t *ptr, size_t len) {

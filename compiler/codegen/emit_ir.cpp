@@ -63,7 +63,11 @@ public:
             if (g->module == k_) global(g);
         for (hir::Function *f : P.functions)
             if (f->module == k_ && f->body) define(f);
-        if (P.main && P.main->module == k_) main_wrapper();
+        if (o_.entry != Entry::program) {
+            if (k_ == 0) test_main();
+        } else if (P.main && P.main->module == k_) {
+            main_wrapper();
+        }
         if (o_.debug_info) di_.finalize();
     }
 
@@ -664,8 +668,35 @@ private:
         b_.CreateRet(c);
     }
 
-    // 错误名字表：按编号排的 C 字符串（[0] 空着），给运行时打错误名
+    // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数）
+    // 交给 bs_test_main / bs_bench_main：筛选、接住 panic、报泄漏、打结果都在运行时里
+    void test_main() {
+        bool bench = o_.entry == Entry::benches;
+        llvm::Type *p = ptr_t(), *i32 = b_.getInt32Ty();
+        auto *row_t = llvm::StructType::get(ctx_, {p, p, p, i32, p, i32});
+        llvm::Constant *null = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+        std::vector<llvm::Constant *> rows;
+        for (const hir::Test &t : P.tests) {
+            if (t.is_bench != bench) continue;
+            llvm::Constant *fn = declare(t.fn).fn;
+            rows.push_back(llvm::ConstantStruct::get(row_t, {string_global(t.name), t.table ? null : fn, file_name(t.span), b_.getInt32(line(t.span)),
+                                                             t.table ? fn : null, b_.getInt32(t.cases)}));
+        }
+        auto *at = llvm::ArrayType::get(row_t, rows.size());
+        auto *table = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, rows), "bs.tests");
+        auto *fty = llvm::FunctionType::get(i32, {i32, p}, false);
+        auto *fn = llvm::Function::Create(fty, llvm::GlobalValue::ExternalLinkage, "main", m_);
+        fn_attrs(fn);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        b_.CreateCall(rt("bs_rt_init", b_.getVoidTy(), {i32, p}), {fn->getArg(0), fn->getArg(1)});
+        llvm::Function *run = rt(bench ? "bs_bench_main" : "bs_test_main", i32, {p, i32, i32, p, p});
+        b_.CreateRet(b_.CreateCall(run, {table, b_.getInt32((u32)rows.size()), fn->getArg(0), fn->getArg(1), error_names()}));
+    }
+
+    // 错误名字表：按编号排的 C 字符串（[0] 空着），给运行时打错误名；一个模块一份
     llvm::Constant *error_names() {
+        if (llvm::GlobalVariable *g = m_.getNamedGlobal("bs.error_names")) return g;
         std::vector<llvm::Constant *> names;
         for (const std::string &n : P.error_names) names.push_back(string_global(n));
         auto *at = llvm::ArrayType::get(ptr_t(), names.size());
@@ -1343,6 +1374,61 @@ private:
         });
     }
 
+    // #expect / #expect_error（build.md 第 3 节）：调运行时的 bs_expect_*，不成立时它打出原文和两边的值、返回 error.expect_failed 的编号；
+    // 值就是 E!void（错误编号）。C 的 bool、uint16_t 参数同 clang 标 zeroext
+    llvm::Value *expect(hir::Expect *x) {
+        llvm::Value *ok = value(x->ok).a;
+        llvm::Value *code = b_.getInt16(P.error_code("expect_failed"));
+        llvm::Value *text = string_global(x->text), *file = file_name(x->span), *ln = b_.getInt32(line(x->span));
+        static const char *const ops[] = {"==", "!=", "<", "<=", ">", ">="};
+        llvm::Value *op = string_global(ops[(int)x->op]);
+        llvm::Type *p = ptr_t(), *i1 = b_.getInt1Ty(), *i16 = b_.getInt16Ty(), *i32 = b_.getInt32Ty(), *i64 = b_.getInt64Ty();
+        const char *name = "bs_expect";
+        std::vector<llvm::Type *> ps = {i1, i16, p, p, i32};
+        std::vector<llvm::Value *> as = {ok, code, text, file, ln};
+        auto two = [&](const char *fn, llvm::Type *t, llvm::Value *l, llvm::Value *r) {
+            name = fn;
+            ps = {i1, i16, p, t, p, t, p, i32};
+            as = {ok, code, text, l, op, r, file, ln};
+        };
+        switch (x->kind) {
+        case hir::ExpectKind::plain: break;
+        case hir::ExpectKind::i64: case hir::ExpectKind::u64: {
+            bool sg = x->kind == hir::ExpectKind::i64;
+            two(sg ? "bs_expect_i64" : "bs_expect_u64", i64, b_.CreateIntCast(value(x->lhs).a, i64, sg), b_.CreateIntCast(value(x->rhs).a, i64, sg));
+            break;
+        }
+        case hir::ExpectKind::f64: two("bs_expect_f64", b_.getDoubleTy(), b_.CreateFPCast(value(x->lhs).a, b_.getDoubleTy()), b_.CreateFPCast(value(x->rhs).a, b_.getDoubleTy())); break;
+        case hir::ExpectKind::bool_: two("bs_expect_bool", i1, value(x->lhs).a, value(x->rhs).a); break;
+        case hir::ExpectKind::ptr: two("bs_expect_ptr", p, value(x->lhs).a, value(x->rhs).a); break;
+        case hir::ExpectKind::str: {
+            Val l = value(x->lhs), r = value(x->rhs);
+            name = "bs_expect_str";
+            ps = {i1, i16, p, p, i64, p, p, i64, p, i32};
+            as = {ok, code, text, l.a, l.b, op, r.a, r.b, file, ln};
+            break;
+        }
+        case hir::ExpectKind::error:
+            name = "bs_expect_error_cmp";
+            ps = {i1, i16, p, i16, p, i16, p, p, i32};
+            as = {ok, code, text, value(x->lhs).a, op, value(x->rhs).a, error_names(), file, ln};
+            break;
+        case hir::ExpectKind::error_union:
+            name = "bs_expect_error";
+            ps = {i1, i16, p, i16, i16, p, p, i32};
+            as = {ok, code, text, value(x->lhs).a, value(x->rhs).a, error_names(), file, ln};
+            break;
+        }
+        at(x->span);
+        llvm::Function *f = rt(name, i16, ps);
+        llvm::CallInst *c = b_.CreateCall(f, as);
+        for (unsigned k = 0; k < ps.size(); k++)
+            if (ps[k] == i1 || ps[k] == i16) f->addParamAttr(k, llvm::Attribute::ZExt), c->addParamAttr(k, llvm::Attribute::ZExt);
+        f->addRetAttr(llvm::Attribute::ZExt);
+        c->addRetAttr(llvm::Attribute::ZExt);
+        return c;
+    }
+
     // E!T 的错误编号（0 是没错）
     llvm::Value *err_code_of(hir::Expr *eu) {
         auto *u = cast<ErrorUnionType>(eu->type);
@@ -1503,6 +1589,7 @@ private:
             return {phi};
         }
         case hir::EK::cast: return cast_value(cast<hir::Cast>(e));
+        case hir::EK::expect: return {expect(cast<hir::Expect>(e))};
         case hir::EK::if_expr: {
             auto *i = cast<hir::IfExpr>(e);
             llvm::Value *c = value(i->cond).a;

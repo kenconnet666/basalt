@@ -60,7 +60,7 @@ const char *batch_of(StringRef what) {
         {"distinct types", "batch 3"}, {"packed struct", "batch 3"}, {"destructuring", "batch 3"}, {"lambdas", "batch 4"},
         {"trailing blocks", "batch 4"}, {"comptime", "batch 4"}, {"comptime blocks", "batch 4"}, {"query expressions", "batch 4"},
         {"inline for / while", "batch 4"}, {"function types", "batch 4"}, {"async functions (coroutines)", "batch 7"},
-        {"await / yield (coroutines)", "batch 7"}, {"test / bench / fuzz blocks", "batch 2"}, {"parent-folder imports (..)", "batch 2"},
+        {"await / yield (coroutines)", "batch 7"}, {"fuzz blocks", "batch 8"}, {"parent-folder imports (..)", "batch 2"},
         {"selective imports", "batch 2"}, {"variadic functions", "batch 5"}, {"switch guards", "batch 2"},
         {"destructuring captures", "batch 2"}, {"untagged unions", "batch 5"},
     };
@@ -79,6 +79,7 @@ struct World {
     hir::Program &P;
     std::vector<std::unique_ptr<Checker>> mods; // 和 units 一一对应
     std::set<std::string> errors;               // 程序里出现过的错误名字（检查完按名字编号）
+    CheckOptions opts;
 };
 
 class Checker {
@@ -90,13 +91,16 @@ public:
     void collect_names() { collect(); }
     void resolve_decls() {
         for (auto &entry : order_) resolve(*entry);
+        for (const TestDecl *t : test_decls_) new_test(t);
     }
     // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）
     void check_bodies() {
         for (size_t i = 0; i < bodies_.size(); i++) check_body(bodies_[i]);
+        for (auto &[fn, decl, index] : tests_) check_test(fn, decl, index);
     }
     // 入口模块的 main
     void find_main() {
+        if (W.opts.tests) return; // 测试构建的 main 是生成的，用户的 main 只是一个普通的函数
         if (Symbol *m = lookup_symbol("main"); m && m->kind == Symbol::Kind::fn && m->fn && m->fn->type) {
             FnType *t = m->fn->type;
             auto *eu = dyn_cast<ErrorUnionType>(t->ret);
@@ -148,10 +152,37 @@ private:
                 s.decl = n;
                 s.is_pub = f->is_pub;
                 add_symbol(f->name, f->name_span, s);
+            } else if (auto *t = dyn_cast<TestDecl>(n)) {
+                if (W.opts.tests) test_decls_.push_back(t); // 普通构建里没有测试的代码，也不查
             } else if (auto *u = dyn_cast<Unsupported>(n)) {
                 unsupported(u->span, u->what);
             }
         }
+    }
+
+    // test / bench 块：一个返回 anyerror!void 的函数（表测试多一个 usize 参数：第几组），登记进测试表；
+    // 表在入口模块里，所以是外部链接
+    void new_test(const TestDecl *t) {
+        auto *fn = P.make<hir::Function>();
+        fn->span = t->span;
+        fn->module = unit_;
+        fn->used_outside = true;
+        fn->display = std::string(t->is_bench ? "bench" : "test") + " \"" + t->name.str() + "\"";
+        fn->symbol = prefix_ + (t->is_bench ? ".bench." : ".test.") + std::to_string(tests_.size() + 1);
+        std::vector<Type *> params;
+        if (t->table) {
+            auto *l = P.make<hir::Local>();
+            l->name = "case_index";
+            l->type = T.usize();
+            l->span = t->table->span;
+            l->is_param = true;
+            fn->params.push_back(l);
+            params.push_back(T.usize());
+        }
+        fn->type = T.function(params, T.error_union(T.any_error(), T.void_t()));
+        P.functions.push_back(fn);
+        P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->span});
+        tests_.push_back({fn, t, P.tests.size() - 1});
     }
 
     void add_symbol(StringRef name, Span span, Symbol s) {
@@ -612,7 +643,7 @@ private:
             auto *a = cast<ArrayTypeExpr>(n);
             Type *elem = resolve_type(a->elem);
             if (auto *id = dyn_cast<Ident>(a->len); id && id->name == "_") {
-                unsupported(a->len->span, "inferred array lengths ([_]T)");
+                D.error("S002", a->len->span, "'[_]T' takes its length from an array literal: write '[_]T{ … }', or give the length");
                 return T.error();
             }
             hir::Expr *len = expr(a->len, T.usize());
@@ -1006,19 +1037,73 @@ private:
             for (Node *s : cast<Block>(f->body)->stmts) push_stmt(body, s);
         }
         fn->body = body;
-        // !void 走到末尾就是没错
+        finish_body(fn, f->body->span, f->name);
+    }
+
+    // test "名字" { … } / 表测试：体前面绑上 cases[第几组] 的捕获
+    void check_test(hir::Function *fn, const TestDecl *t, size_t index) {
+        cur_fn_ = fn;
+        cur_struct_ = nullptr;
+        scopes_.clear();
+        scopes_.emplace_back();
+        auto *body = P.make<hir::Block>(t->body->span);
+        if (t->table) P.tests[index].cases = table_case(fn, t->table, body);
+        if (auto *b = dyn_cast<Block>(t->body)) {
+            for (Node *s : b->stmts) push_stmt(body, s);
+        } else {
+            push_stmt(body, t->body);
+        }
+        fn->body = body;
+        finish_body(fn, t->body->span, fn->display);
+    }
+
+    // 表测试的头 for (cases) |c|：cases 是数组或者指向数组的指针（组数编译期就知道，build.md 第 3 节），
+    // 捕获同 for 的（|c|、|*c|、解构）；返回组数
+    u32 table_case(hir::Function *fn, const For *f, hir::Block *body) {
+        auto fail = [&] {
+            for (const Capture &c : f->captures) declare_failed(c);
+            return 0u;
+        };
+        if (f->operands.size() != 1 || f->captures.size() != 1 || isa<Range>(f->operands[0])) {
+            D.error("S002", f->span, "a table test takes one array of cases and one capture: 'test \"…\" for (cases) |c| { … }'");
+            return fail();
+        }
+        hir::Expr *xs = check(f->operands[0], nullptr);
+        Type *t = xs->type;
+        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem)) {
+            xs = P.make<hir::Deref>(p->elem, xs->span, xs);
+            t = p->elem;
+        }
+        auto *at = dyn_cast<ArrayType>(t);
+        if (!at) {
+            if (t->kind != TK::error)
+                D.error("S002", f->operands[0]->span, "a table test needs an array of cases (its length is known when compiling), found " + type_name(xs->type));
+            return fail();
+        }
+        if (!is_place(xs)) {
+            hir::Local *tmp = hidden_local("__cases", at, xs->span, false);
+            body->stmts.push_back(P.make<hir::VarStmt>(xs->span, tmp, xs));
+            xs = P.make<hir::LocalRef>(xs->span, tmp);
+        }
+        const Capture &c = f->captures[0];
+        hir::Expr *v = P.make<hir::IndexRef>(at->elem, c.span, xs, P.make<hir::LocalRef>(c.span, fn->params[0]), false); // 运行时只给 0..组数
+        if (c.by_ref && !c.destructure) v = addr_of(v, c.span);
+        bind_capture(c, v, body);
+        return (u32)at->len;
+    }
+
+    // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；有 scope 变量的查交出去的路径
+    void finish_body(hir::Function *fn, Span body_span, StringRef name) {
+        hir::Block *body = fn->body;
+        Type *ret = fn->type->ret;
         auto *reu = dyn_cast<ErrorUnionType>(ret);
         bool void_err = reu && reu->payload->kind == TK::void_;
-        if (void_err && !terminates(body)) {
-            Span end = f->body->span;
-            end.begin = end.end > 0 ? end.end - 1 : end.end;
-            body->stmts.push_back(P.make<hir::ReturnStmt>(end, P.make<hir::ErrWrapOk>(reu, end, nullptr)));
-        }
+        Span end = body_span;
+        end.begin = end.end > 0 ? end.end - 1 : end.end;
+        if (void_err && !terminates(body)) body->stmts.push_back(P.make<hir::ReturnStmt>(end, P.make<hir::ErrWrapOk>(reu, end, nullptr)));
         if (ret->kind != TK::void_ && ret->kind != TK::error && !void_err && !terminates(body)) {
-            Span end = f->body->span;
-            end.begin = end.end > 0 ? end.end - 1 : end.end;
             if (ret->kind == TK::noreturn) D.error("S014", end, "a noreturn function must not reach its end");
-            else D.error("S014", end, "'" + f->name + "' returns " + type_name(ret) + " but this path reaches the end without 'return'");
+            else D.error("S014", end, "'" + name + "' returns " + type_name(ret) + " but this path reaches the end without 'return'");
         }
         if (has_scope_) check_handover(P, *fn, D);
         has_scope_ = false;
@@ -1104,6 +1189,85 @@ private:
             return error_expr(n->span);
         }
         return take_of(l, n->span);
+    }
+
+    // ------------------------------------------------------------ #expect（build.md 第 3 节）
+
+    std::string source_text(Span s) const { return StringRef(mod_.src->text).slice(s.begin, s.end).str(); }
+
+    Type *expect_type() {
+        note_error("expect_failed");
+        return T.error_union(T.error_literal("expect_failed"), T.void_t());
+    }
+
+    // 打值用哪个运行时函数：整数（枚举按标签）、浮点、bool、字符串、错误、指针；别的只打原文
+    static hir::ExpectKind expect_kind(const Type *t) {
+        if (IntType *it = int_repr(t); it && it->bits <= 64) return it->is_signed ? hir::ExpectKind::i64 : hir::ExpectKind::u64;
+        if (t->is_float()) return hir::ExpectKind::f64;
+        if (t->kind == TK::bool_) return hir::ExpectKind::bool_;
+        if (is_string(t)) return hir::ExpectKind::str;
+        if (isa<ErrorSetType>(t)) return hir::ExpectKind::error;
+        if (isa<PointerType>(t)) return hir::ExpectKind::ptr;
+        return hir::ExpectKind::plain;
+    }
+
+    // #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值（syntax.md 第 18 节）
+    hir::Expr *expect(const BuiltinCall *b) {
+        Type *rt = expect_type();
+        const Node *arg = b->args[0];
+        hir::Expr *c = expr(arg, T.bool_t());
+        if (c->type->kind == TK::error) return error_expr(b->span);
+        auto *pre = P.make<hir::Block>(b->span);
+        auto *x = P.make<hir::Expect>(rt, b->span, c, source_text(arg->span));
+        if (auto *cmp = dyn_cast<hir::Compare>(c); cmp && expect_kind(cmp->lhs->type) != hir::ExpectKind::plain) {
+            auto hoist = [&](hir::Expr *&side) {
+                hir::Local *l = hidden_local("__expect", side->type, side->span, false);
+                pre->stmts.push_back(P.make<hir::VarStmt>(side->span, l, side));
+                side = P.make<hir::LocalRef>(side->span, l);
+                return side;
+            };
+            x->kind = expect_kind(cmp->lhs->type);
+            x->lhs = hoist(cmp->lhs);
+            x->rhs = hoist(cmp->rhs);
+            x->op = cmp->op;
+        }
+        return P.make<hir::StmtExpr>(rt, b->span, pre, x);
+    }
+
+    // #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）
+    hir::Expr *expect_error(const BuiltinCall *b) {
+        if (b->args.size() != 2) {
+            D.error("S010", b->span, "#expect_error takes the expected error and an error union: '#expect_error(error.x, f())'");
+            return error_expr(b->span);
+        }
+        auto *want = dyn_cast<ErrorLit>(b->args[0]);
+        if (!want) {
+            D.error("S002", b->args[0]->span, "the first argument of #expect_error is the expected error: 'error.x'");
+            return error_expr(b->span);
+        }
+        Type *rt = expect_type();
+        note_error(want->name);
+        hir::Expr *e = check(b->args[1], nullptr);
+        auto *eu = dyn_cast<ErrorUnionType>(e->type);
+        if (!eu) {
+            if (e->type->kind != TK::error) D.error("S002", b->args[1]->span, "#expect_error needs an error union, found " + type_name(e->type));
+            return error_expr(b->span);
+        }
+        if (!eu->set->any && !eu->set->has(want->name)) {
+            D.error("S002", want->span, type_name(eu) + " can't be error." + want->name + ", so this always fails");
+            return error_expr(b->span);
+        }
+        auto *pre = P.make<hir::Block>(b->span);
+        hir::Local *tmp = hidden_local("__res", eu, e->span, false);
+        pre->stmts.push_back(P.make<hir::VarStmt>(e->span, tmp, e));
+        hir::Expr *got = coerce(P.make<hir::ErrCode>(eu->set, e->span, P.make<hir::LocalRef>(e->span, tmp)), T.any_error()); // 没出错是 0
+        hir::Expr *w = coerce(P.make<hir::ErrorConst>(T.error_literal(want->name), want->span, want->name.str()), T.any_error());
+        auto *x = P.make<hir::Expect>(rt, b->span, P.make<hir::Compare>(T.bool_t(), b->span, hir::CmpOp::eq, got, w),
+                                      source_text(b->args[0]->span.to(b->args[1]->span)));
+        x->kind = hir::ExpectKind::error_union;
+        x->lhs = got;
+        x->rhs = w;
+        return P.make<hir::StmtExpr>(rt, b->span, pre, x);
     }
 
     hir::Expr *take_of(hir::Local *l, Span span) {
@@ -2168,7 +2332,13 @@ private:
             return P.make<hir::Deref>(pt->elem, n->span, p);
         }
         case NK::call: return call(cast<Call>(n));
-        case NK::builtin_call: unsupported(n->span, "#" + cast<BuiltinCall>(n)->name.str()); return error_expr(n->span);
+        case NK::builtin_call: {
+            auto *b = cast<BuiltinCall>(n);
+            if (b->name == "expect" && b->args.size() == 1) return expect(b); // 两三个参数的是 llvm.expect 的提示（内建第四批）
+            if (b->name == "expect_error") return expect_error(b);
+            unsupported(n->span, "#" + b->name.str());
+            return error_expr(n->span);
+        }
         case NK::binary: return binary(cast<Binary>(n), expected);
         case NK::unary: return unary(cast<Unary>(n), expected);
         case NK::as_expr: return as_expr(cast<AsExpr>(n));
@@ -2183,7 +2353,13 @@ private:
         }
         case NK::typed_init: {
             auto *t = cast<TypedInit>(n);
-            Type *ty = resolve_type(t->type);
+            Type *ty = nullptr;
+            if (auto *a = dyn_cast<ArrayTypeExpr>(t->type); a && isa<Ident>(a->len) && cast<Ident>(a->len)->name == "_") {
+                Type *elem = resolve_type(a->elem); // [_]T{ … }：长度是元素的个数
+                ty = elem->kind == TK::error ? elem : T.array(elem, t->items.size());
+            } else {
+                ty = resolve_type(t->type);
+            }
             if (ty->kind == TK::error) return error_expr(n->span);
             return init(ty, t->items, n->span);
         }
@@ -3156,15 +3332,22 @@ private:
     llvm::DenseMap<const Field *, hir::Expr *> chain_base_; // ?. 链里已经处理的那一环：它左边取出来的值
     unsigned defer_depth_ = 0;
     unsigned anon_count_ = 0;
+    std::vector<const TestDecl *> test_decls_; // 测试构建里这个模块的 test / bench 块
+    struct TestFn {
+        hir::Function *fn;
+        const TestDecl *decl;
+        size_t index; // 在 Program::tests 里
+    };
+    std::vector<TestFn> tests_;
     std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
     bool has_scope_ = false;                  // 这个函数有 scope 变量：查完要跑 check_handover
 };
 
 } // namespace
 
-std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags) {
+std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}};
+    World w{units, types, diags, *prog, {}, {}, opts};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));

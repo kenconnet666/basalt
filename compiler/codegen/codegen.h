@@ -11,9 +11,13 @@
 
 namespace bs {
 
+// 生成的 C main 跑什么：程序的 main、测试表（basalt test）、基准表（basalt bench）
+enum class Entry : u8 { program, tests, benches };
+
 struct CodegenOptions {
     bool release = false;    // release 档：-O2、不留 debug 档的检查（除以 0 照查）、溢出标 nsw / nuw
     bool debug_info = true;  // 调试信息指向 .bsl
+    Entry entry = Entry::program;
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp

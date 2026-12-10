@@ -88,15 +88,18 @@ typedef struct BsTest {
 int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names);
 // basalt bench：每个先跑一遍预热，再重复到约 0.5 秒（BASALT_BENCH_TIME 改，单位秒），打每次的平均时间
 int bs_bench_main(const BsTest *benches, uint32_t count, int argc, char **argv, const char *const *error_names);
-// #expect：失败时打出原文（和两边的值），返回 code（error.expect_failed）
+// #expect：失败时打出原文（和两边的值），返回 code（error.expect_failed）。编译器直接调：切片拆成指针和长度（不按 C 的结构体传），
+// 错误按名字表打名字
 bs_err bs_expect(bool ok, bs_err code, const char *text, const char *file, int line);
 bs_err bs_expect_i64(bool ok, bs_err code, const char *text, int64_t l, const char *op, int64_t r, const char *file, int line);
 bs_err bs_expect_u64(bool ok, bs_err code, const char *text, uint64_t l, const char *op, uint64_t r, const char *file, int line);
 bs_err bs_expect_f64(bool ok, bs_err code, const char *text, double l, const char *op, double r, const char *file, int line);
 bs_err bs_expect_bool(bool ok, bs_err code, const char *text, bool l, const char *op, bool r, const char *file, int line);
-bs_err bs_expect_str(bool ok, bs_err code, const char *text, bs_slice_const_u8 l, const char *op, bs_slice_const_u8 r, const char *file, int line);
-bs_err bs_expect_err(bool ok, bs_err code, const char *text, bs_err l, const char *op, bs_err r, const char *file, int line);
+bs_err bs_expect_str(bool ok, bs_err code, const char *text, const uint8_t *lp, size_t ll, const char *op, const uint8_t *rp, size_t rl, const char *file, int line);
 bs_err bs_expect_ptr(bool ok, bs_err code, const char *text, const void *l, const char *op, const void *r, const char *file, int line);
+bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, const char *op, bs_err r, const char *const *names, const char *file, int line);
+// #expect_error(error.x, e)：got 是 e 的错误编号（0 是没出错），want 是 x 的
+bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line);
 #if BS_CHECKS
 #define BS_ERR_TRACE(begin, func) bs_err_trace((begin), BS_HERE, (func))
 #define BS_UNREACHABLE() bs_panic("reached unreachable code", BS_HERE)

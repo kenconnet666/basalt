@@ -20,7 +20,7 @@ compiler/      编译器（C++）
                找工具链、进程内编运行时、链接（toolchain）；读 C 头文件（第五批）、补丁链接器（第八批）来了再分出 cinterop/、backend/
   build/       驱动（driver：顺着 import 读模块、一个模块一个目标文件并行生成、链接）、用例语料的运行器（cases）；以后的包、按内容缓存
   test.h / test.cpp  单元测试的登记和运行（basalt test-self）
-  main.cpp     命令行（run / build / dump / test-cases / test-self）
+  main.cpp     命令行（run / build / test / bench / dump / test-cases / test-self）
   （daemon/ 第二批：常驻进程、和命令行的协议、文件监视、热重载；以后 LSP、MCP）
 runtime/       运行时（C，进程内编；panic、栈回溯、哈希）和它带的第三方库（libbacktrace、rapidhash）
 std/           标准库（.bsl）
@@ -95,7 +95,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | 种类 | 在哪 | 怎么写 | 怎么跑 |
 |---|---|---|---|
 | 编译器的单元测试 | 各 `.cpp` 的末尾 | `TEST("…") { … }` | `build.ps1 -Test` |
-| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例；期望写在注释里：`// #error(S007): 消息里的一段`、`// #exit: 101`、`// #output: 55`、`// #release` | `build.ps1 -Test`；`basalt test-cases [路径里的一段]` |
+| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编） | `build.ps1 -Test`；`basalt test-cases [路径里的一段]` |
 | 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |
 | 两个平台 | — | — | `ci.ps1` 跑 Windows，`-Linux` 在 WSL 里跑同一套 |
 | 模糊测试 | `tests/fuzz/`（第二批起） | 随机程序 → 编译器不崩、生成的 IR 过校验 | 单独跑，不进回归 |

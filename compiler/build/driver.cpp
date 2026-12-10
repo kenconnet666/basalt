@@ -117,7 +117,7 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 }
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
-    program = check(units, types, diags);
+    program = check(units, types, diags, CheckOptions{tests});
     diags.render(diag);
     return diags.errors() == 0;
 }
@@ -136,6 +136,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
     }
     CodegenOptions co;
     co.release = o.release;
+    co.entry = o.entry;
     module = emit_module(*fe.program, fe.sources, ctx, *tm, co, k);
     std::string verr;
     if (!verify_module(*module, &verr)) {
@@ -161,8 +162,9 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
 
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag) {
     Frontend fe;
+    fe.tests = o.entry != Entry::program;
     if (!fe.load(o.input, diag) || !fe.check_all(diag)) return false;
-    if (!fe.program->main) {
+    if (o.entry == Entry::program && !fe.program->main) {
         diag << "error: " << fe.root()->path << " has no 'pub fn main() void'\n";
         return false;
     }
@@ -188,7 +190,9 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         if (!ok[k]) diag << errs[k], all_ok = false;
     if (!all_ok) return false;
 
-    std::string kind = o.release ? "release" : "debug";
+    // 测试构建的目标文件里多了测试：和普通构建的分开放
+    const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : "";
+    std::string kind = std::string(o.release ? "release" : "debug") + suffix;
     std::vector<std::string> obj_paths;
     for (size_t k = 0; k < n; k++) {
         llvm::SmallString<256> p(o.out_dir);
@@ -212,7 +216,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     if (o.exe.empty()) {
         llvm::SmallString<256> e(o.out_dir);
-        path::append(e, "bin", kind, fe.program->modules[0].prefix + exe_suffix());
+        path::append(e, "bin", kind, fe.program->modules[0].prefix + suffix + exe_suffix());
         exe = std::string(e);
     } else {
         exe = o.exe;

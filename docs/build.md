@@ -129,6 +129,10 @@ bench "解析一万个数" {
   捕获同 `switch` 分支的（`|c|`、`|*c|`、`|.{ .input, .want }|`）。`cases` 要是数组（或指向数组的指针）：组数编译期就知道，测试表按组列出（自己定的，编译期求值第四批才有）。
   C 里测试函数多一个参数（第几组）：`bs_err app_test_1(size_t t1) { const app_Case c = app_parse_cases.items[BS_CHECK_INDEX(t1, 2)]; … }`，表里是 `{ "名字", nullptr, 文件, 行, app_test_1, 组数 }`。
 - `basalt test [文件或目录…] [-- 名字片段…]`：跑根包里的测试（不跑依赖的），名字里含任一个片段的才跑；单进程、按顺序。
+  测试块只在测试构建里检查和生成（自己定的，同 Zig：普通构建不为测试花时间）；测试是返回 `anyerror!void` 的函数，表测试多一个 `usize` 参数（第几组）；
+  入口模块里生成测试表和 C 的 `main`，跑法、筛选、接 panic、打结果在运行时的 `bs_test_main` 里。
+- `#expect(条件)` 的值是 `error{expect_failed}!void`（配 `try` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
+  `#expect_error(error.x, e)`：`e` 要是错误 `x`，失败时打出拿到的（`got error.y` / `got no error`）；`e` 的错误集里没有 `x` 时是编译错误（反正一定失败）。
 - 每个测试有自己的测试分配器：结束时没释放的报泄漏（打出分配处的 `.bsl` 行）。
 - `panic`（越界、`.?` 没值、`#expect` 以外的断言……）用 `longjmp` 跳回测试表，这个测试算失败、后面的照跑；
   真崩溃（访问违例、栈溢出）不接：先打出正在跑的测试名、退出，用 `basalt test --debug 名字` 在调试器里单跑那一个（看的是 `.bsl`）。

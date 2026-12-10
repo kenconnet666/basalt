@@ -92,6 +92,7 @@ enum class EK : u8 {
     err_value,
     current_error,
     take,
+    expect,
 };
 
 struct Expr {
@@ -277,6 +278,18 @@ struct ErrValue : ExprOf<EK::err_value> {
     ErrValue(Type *t, Span s, Expr *e) : ExprOf(t, s), eu(e) {}
 };
 struct CurrentError : ExprOf<EK::current_error> { using ExprOf::ExprOf; };
+// #expect(cond) / #expect_error(error.x, e)（测试，build.md 第 3 节）：值是 error{expect_failed}!void，不成立时运行时打出原文和两边的值。
+// cond 是一个比较时 lhs / rhs 是两边（已经存进隐藏变量、各算一次），kind 选运行时打值的函数；
+// error_union 是 #expect_error：lhs 是拿到的错误（没出错是 0），rhs 是要的
+enum class ExpectKind : u8 { plain, i64, u64, f64, bool_, str, error, ptr, error_union };
+struct Expect : ExprOf<EK::expect> {
+    Expr *ok; // bool
+    ExpectKind kind = ExpectKind::plain;
+    Expr *lhs = nullptr, *rhs = nullptr;
+    CmpOp op = CmpOp::eq;
+    std::string text; // 原文
+    Expect(Type *t, Span s, Expr *o, std::string x) : ExprOf(t, s), ok(o), text(std::move(x)) {}
+};
 // take x（return x 也是）：值就是 x；从这里起这条路上 x 交出去了，出口不再 deinit（交给的函数返回错误时由 TakeState 交回来）
 struct Take : ExprOf<EK::take> {
     Local *local;
@@ -409,6 +422,16 @@ struct ModuleInfo {
     u32 file = 0;       // Sources 里的编号
 };
 
+// test / bench 块（只在测试构建里有）：生成的 main 按这张表跑（运行时的 BsTest）
+struct Test {
+    std::string name;
+    Function *fn;
+    u32 cases = 0;         // 表测试的组数（fn 多一个 usize 参数：第几组）；0 是普通的
+    bool table = false;
+    bool is_bench = false;
+    Span span;
+};
+
 // 整个程序：入口文件和它 import 的同文件夹的模块（modules[0] 是入口）、std 的临时部分
 struct Program {
     std::vector<ModuleInfo> modules;
@@ -420,6 +443,7 @@ struct Program {
     std::vector<Global *> globals;
     std::vector<StructType *> structs;
     Function *main = nullptr;
+    std::vector<Test> tests; // 入口模块的在前，各模块里按声明的先后
 
     // 节点都在 alloc 里；带 std::vector / std::string / APInt 的要跑析构，登记一下
     template <class T, class... A> T *make(A &&...args) {

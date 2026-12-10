@@ -62,6 +62,7 @@ enum class NK : u8 {
     // 语句、声明
     var_decl,
     fn_decl,
+    test_decl,
     import_decl,
     defer_stmt,
     assign,
@@ -272,6 +273,15 @@ struct For : NodeOf<NK::for_loop> {
     StringRef label;
     For(Span s, llvm::ArrayRef<Node *> o, llvm::ArrayRef<Capture> c, Node *b, StringRef l)
         : NodeOf(s), operands(o), captures(c), body(b), label(l) {}
+};
+// test "名字" { … } / test "名字" for (cases) |c| { … }（build.md 第 3 节）：表测试的头照 for 循环的写法，table 的 body 就是测试的体
+struct TestDecl : NodeOf<NK::test_decl> {
+    StringRef name; // 解过转义的
+    Span name_span;
+    bool is_bench = false; // bench "名字" { … }：basalt bench 跑，没有表的写法
+    const For *table = nullptr;
+    Node *body = nullptr;
+    TestDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 struct Range : NodeOf<NK::range> {
     Node *lo, *hi; // hi 为空：不封顶（for 里和别的序列一起用）

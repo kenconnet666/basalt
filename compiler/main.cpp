@@ -1,6 +1,8 @@
 // basalt 命令行（第一批）：
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
 //   basalt build <文件.bsl> [--release] [-o 产物]   编出可执行文件
+//   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
+//   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt dump tokens|llvm <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
@@ -16,6 +18,8 @@ static int usage() {
     llvm::errs() << "usage:\n"
                     "  basalt run <file.bsl> [--release] [-- args...]\n"
                     "  basalt build <file.bsl> [--release] [-o output]\n"
+                    "  basalt test <file.bsl> [--release] [-- name-part...]\n"
+                    "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt dump tokens|llvm <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n";
@@ -61,7 +65,9 @@ int main(int argc, char **argv) {
     if (o.input.empty()) return usage();
 
     if (cmd == "dump") return dump(tc, what, o);
-    if (cmd == "build" || cmd == "run") {
+    if (cmd == "test") o.entry = Entry::tests;
+    if (cmd == "bench") o.entry = Entry::benches, o.release = true;
+    if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench") {
         std::string exe;
         if (!build(tc, o, exe, llvm::errs())) return 1;
         if (cmd == "build") {
