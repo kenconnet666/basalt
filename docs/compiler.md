@@ -57,6 +57,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 .\build.ps1 release         # 优化构建
 .\build.ps1 -Linux -Test    # 在 WSL 里构建、测试
 .\ci.ps1                    # 提交前：两个平台的构建、单元测试、用例、调试信息测试、文档检查
+.\ci.ps1 -Worktree -Snapshot -Platform windows   # 长测试不占主目录（用户 2026-12-10 定）：没提交的改动做成快照提交（refs/ci/snapshot），
+.\ci.ps1 -Worktree -Snapshot -Platform linux     #   Windows 在工作树 ..\basalt-ci 跑，Linux 在 WSL 自己磁盘上的克隆 ~/basalt-ci 跑（不走 /mnt/c）；主目录接着改
 ```
 
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08）。

@@ -1,5 +1,4 @@
 // 查询写法的编译期检查（syntax.md 第 14 节）
-// #batch: 4
 import std.mem;
 
 const P = struct { x: u32 };

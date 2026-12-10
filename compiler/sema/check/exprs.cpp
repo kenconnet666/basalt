@@ -94,6 +94,7 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
     }
     case NK::call: return call(cast<Call>(n), expected);
     case NK::builtin_call: return builtin(cast<BuiltinCall>(n), expected);
+    case NK::query: return query_value(cast<Query>(n));
     case NK::binary: return binary(cast<Binary>(n), expected);
     case NK::unary: return unary(cast<Unary>(n), expected);
     case NK::as_expr: return as_expr(cast<AsExpr>(n));

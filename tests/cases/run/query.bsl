@@ -13,7 +13,6 @@
 // #output: sorted: ada cy / cy ada bob
 // #output: join: ada:tea ada:pen cy:map
 // #output: group: london 2 ada cy / paris 1 bob
-// #batch: 4
 import std.io;
 import std.mem;
 import std.collections;

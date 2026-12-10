@@ -71,6 +71,7 @@ struct LoopEntry {
     // inline for 的一遍：continue 跳出这一遍（iter 是只转一圈的循环），break 跳出整个（loop）；用到了才包这两层
     hir::WhileStmt *iter = nullptr;
     bool used_break = false, used_cont = false;
+    hir::WhileStmt *cont = nullptr; // for (查询) |x|：break 跳出整个（loop），continue 到最里层的这一个循环
 };
 
 class Checker;
@@ -179,6 +180,14 @@ private:
         hir::WhileStmt *loop = nullptr;
         hir::Expr *writer = nullptr;
         Span at, w_span;
+    };
+    // 展开一个查询（check/query.cpp）：包住整个查询的只转一圈的循环、最里层的循环、看得见的范围变量、最后一步
+    struct QueryRun {
+        const Query *q;
+        hir::WhileStmt *all;
+        hir::WhileStmt *inner;
+        std::vector<hir::Local *> vars;
+        std::function<void(hir::Block *)> tail;
     };
     // 调用处分好的实参：算好的对上参数，交给 Fn 参数的块等体里调到时贴，交给 fmt.Interp 参数的等 #write 展开
     struct PasteArgs {
@@ -578,6 +587,18 @@ private:
     void chain_hole(WriteChain &c, hir::Expr *v, const FmtSpec &ps, Span at);
     hir::Expr *close_chain(WriteChain &c);
     void derive_format(StructType *st, Span decl_span);
+
+    // ------------------------------------------------------------ 查询写法：展开成循环、into list / map、orderby（check/query.cpp）
+
+    Checker *std_mod(StringRef prefix);
+    NamedType *std_instance(StringRef module, StringRef name, std::vector<Type *> args, Span at);
+    hir::Expr *method_call(hir::Expr *recv, StringRef name, std::vector<hir::Expr *> args, Span at);
+    bool query_source(QueryRun &r, const QueryClause &c, hir::Block *out, llvm::function_ref<void(hir::Block *)> inner);
+    void query_clauses(QueryRun &r, size_t i, size_t last, hir::Block *out);
+    hir::Expr *query_select(const Query *q);
+    hir::Stmt *query_for(const For *f, const Query *q);
+    hir::Expr *query_value(const Query *q);
+    hir::Function *order_fn(const QueryClause &oc, StructType *rec_t, const std::vector<std::string> &names, const std::vector<Span> &spans);
     hir::Expr *type_value(Type *t, Span s);
     Type *type_of_value(hir::Expr *e, Span at);
     Type *value_type(const Node *n);

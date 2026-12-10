@@ -377,7 +377,13 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         return P.make<hir::IfStmt>(n->span, cond, then, otherwise);
     }
     case NK::while_loop: return while_loop(cast<While>(n));
-    case NK::for_loop: return cast<For>(n)->is_inline ? inline_for(cast<For>(n)) : for_loop(cast<For>(n));
+    case NK::for_loop: {
+        auto *f = cast<For>(n);
+        if (f->is_inline) return inline_for(f);
+        if (f->operands.size() == 1)
+            if (auto *q = dyn_cast<Query>(f->operands[0])) return query_for(f, q);
+        return for_loop(f);
+    }
     case NK::switch_expr: return switch_lower(cast<Switch>(n), nullptr);
     case NK::return_expr: {
         auto *r = cast<Return>(n);
@@ -438,6 +444,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             l->used_cont = true;
             return P.make<hir::BreakStmt>(n->span, l->iter);
         }
+        if (l && l->cont) return P.make<hir::ContinueStmt>(n->span, l->cont); // for (查询)：最里层的下一个
         return l ? P.make<hir::ContinueStmt>(n->span, l->loop) : nullptr;
     }
     case NK::unreachable_lit: return P.make<hir::UnreachableStmt>(n->span);
