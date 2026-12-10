@@ -1627,9 +1627,10 @@ private:
     }
 
     llvm::Value *compare(hir::Compare *c) {
+        const Type *t = c->lhs->type;
+        if (isa<SliceType>(t)) return str_equal(c); // 字符串：比内容
         llvm::Value *a = value(c->lhs).a, *d = value(c->rhs).a;
         at(c->span);
-        const Type *t = c->lhs->type;
         if (t->is_float()) {
             switch (c->op) {
             case hir::CmpOp::eq: return b_.CreateFCmpOEQ(a, d);
@@ -1651,6 +1652,24 @@ private:
         case hir::CmpOp::ge: return sg ? b_.CreateICmpSGE(a, d) : b_.CreateICmpUGE(a, d);
         }
         return a;
+    }
+
+    // []const u8 的 == / !=：长度一样再按字节比（memcmp）
+    llvm::Value *str_equal(hir::Compare *c) {
+        Val a = value(c->lhs), d = value(c->rhs);
+        at(c->span);
+        llvm::BasicBlock *from = b_.GetInsertBlock(), *bytes = new_block("str.bytes"), *end = new_block("str.end");
+        b_.CreateCondBr(b_.CreateICmpEQ(a.b, d.b), bytes, end);
+        b_.SetInsertPoint(bytes);
+        llvm::Function *memcmp = rt("memcmp", b_.getInt32Ty(), {ptr_t(), ptr_t(), usize_t()});
+        llvm::Value *same = b_.CreateICmpEQ(b_.CreateCall(memcmp, {a.a, d.a, a.b}), b_.getInt32(0));
+        llvm::BasicBlock *bytes_end = b_.GetInsertBlock();
+        b_.CreateBr(end);
+        b_.SetInsertPoint(end);
+        llvm::PHINode *phi = b_.CreatePHI(b_.getInt1Ty(), 2);
+        phi->addIncoming(b_.getFalse(), from);
+        phi->addIncoming(same, bytes_end);
+        return c->op == hir::CmpOp::eq ? (llvm::Value *)phi : b_.CreateNot(phi);
     }
 
     Val cast_value(hir::Cast *c) {

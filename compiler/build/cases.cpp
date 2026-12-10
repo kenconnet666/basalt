@@ -8,6 +8,7 @@
 //   // #output: panic: …    标准输出 + 标准错误里要有这一段；可以写多行
 //   // #release             release 档也编一遍跑，期望一样
 //   // #batch: 3            要第三批的写法：编译器还没做到时跳过（做到哪一批是下面的 kBatch）
+//   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 // _ 开头的文件和目录是给别的用例 import 的模块，不单独跑。
 #include "build/driver.h"
 
@@ -41,6 +42,7 @@ struct CaseSpec {
     int exit_code = 0;
     bool release = false;
     unsigned batch = 1;
+    std::string o2_skip; // 不为空：自查跳过，这是原因
 };
 
 CaseSpec parse_spec(const SourceFile &f) {
@@ -68,6 +70,9 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.release = true;
         } else if (d.consume_front("batch:")) {
             d.trim().getAsInteger(10, spec.batch);
+        } else if (d.consume_front("o2-again:")) {
+            d = d.trim();
+            if (d.consume_front("skip")) spec.o2_skip = d.trim().empty() ? "(no reason given)" : d.trim().str();
         }
     }
     return spec;
@@ -183,6 +188,11 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         if (o2_again) {
             // 自查：run/ 的用例按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
             if (category != "run") continue;
+            if (!spec.o2_skip.empty()) {
+                skipped++;
+                llvm::outs() << "skip " << rel << ": " << spec.o2_skip << "\n";
+                continue;
+            }
             BuildOptions o;
             o.input = file;
             o.release = true;
@@ -226,7 +236,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         }
         llvm::outs().flush();
     }
-    llvm::outs() << "test-cases: " << passed << " passed, " << failed << " failed, " << skipped << " skipped (need a later batch)\n";
+    llvm::outs() << "test-cases: " << passed << " passed, " << failed << " failed, " << skipped << " skipped\n";
     return (int)failed;
 }
 

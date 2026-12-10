@@ -793,25 +793,48 @@ private:
         return w;
     }
 
-    // |x| / |*x|（if、while、catch 的捕获；解构的跳过、检查时报）
+    // |x|（if、while、catch、errdefer 的捕获）
     const Capture *capture() {
         expect(Tok::pipe);
         auto *c = a_.make<Capture>();
-        if (accept(Tok::star)) c->by_ref = true;
-        if (cur() == Tok::dot_brace) {
-            size_t ds = pos_;
-            int depth = 0;
-            do {
-                depth += bracket_delta(cur());
-                advance();
-            } while (depth > 0 && cur() != Tok::eof);
-            c->destructure = true;
-            c->span = since(ds);
-        } else {
-            c->name = expect_ident(&c->span);
-        }
+        capture_item(*c);
         expect(Tok::pipe);
         return c;
+    }
+
+    // 一个捕获（不含两边的 |）：*x、x、_、.{ .a, .b = c, .d = .{ … } }（按字段）、.{ a, b }（按位置，元组）
+    void capture_item(Capture &c) {
+        if (accept(Tok::star)) c.by_ref = true;
+        if (cur() != Tok::dot_brace) {
+            c.name = expect_ident(&c.span);
+            return;
+        }
+        size_t ds = pos_;
+        advance(); // .{
+        c.destructure = true;
+        llvm::SmallVector<PatField, 4> fields;
+        while (cur() != Tok::r_brace && cur() != Tok::eof) {
+            PatField f;
+            if (accept(Tok::dot)) {
+                f.name = expect_ident(&f.span);
+                if (accept(Tok::eq)) {
+                    auto *sub = a_.make<Capture>();
+                    capture_item(*sub);
+                    f.sub = sub;
+                }
+            } else {
+                c.positional = true;
+                auto *sub = a_.make<Capture>();
+                capture_item(*sub);
+                f.sub = sub;
+                f.span = sub->span;
+            }
+            fields.push_back(f);
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_brace);
+        c.fields = copy(fields);
+        c.span = since(ds);
     }
 
     Node *for_loop(size_t start, StringRef label) {
@@ -839,9 +862,7 @@ private:
         if (accept(Tok::pipe)) {
             while (cur() != Tok::pipe && cur() != Tok::eof) {
                 Capture c;
-                if (accept(Tok::star)) c.by_ref = true;
-                if (cur() == Tok::dot_brace) return unsupported(start, "destructuring captures");
-                c.name = expect_ident(&c.span);
+                capture_item(c);
                 caps.push_back(c);
                 if (!accept(Tok::comma)) break;
             }
@@ -1099,19 +1120,7 @@ private:
                 llvm::SmallVector<Capture, 1> caps;
                 while (cur() != Tok::pipe && cur() != Tok::eof) {
                     Capture c;
-                    if (accept(Tok::star)) c.by_ref = true;
-                    if (cur() == Tok::dot_brace) { // 解构：跳过配对的 .{ … }
-                        size_t ds = pos_;
-                        int depth = 0;
-                        do {
-                            depth += bracket_delta(cur());
-                            advance();
-                        } while (depth > 0 && cur() != Tok::eof);
-                        c.destructure = true;
-                        c.span = since(ds);
-                    } else {
-                        c.name = expect_ident(&c.span);
-                    }
+                    capture_item(c);
                     caps.push_back(c);
                     if (!accept(Tok::comma)) break;
                 }

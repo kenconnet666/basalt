@@ -44,7 +44,9 @@ struct Symbol {
 struct LoopEntry {
     StringRef label;
     hir::WhileStmt *loop;
-    bool is_block; // 带标签的块：只能 break
+    bool is_block;                // 带标签的块：只能 break
+    hir::Local *result = nullptr; // 块当值用时：break :标签 值 写进它
+    bool infer = false;           // result 的类型还没定（由第一个 break 的值定）
 };
 
 const char *batch_of(StringRef what) {
@@ -859,6 +861,26 @@ private:
             b = coerce(b, ta);
             return b->type->kind != TK::error;
         }
+        if (auto *sa = dyn_cast<SliceType>(ta), *sb = dyn_cast<SliceType>(tb); sa && sb && sa->elem == sb->elem) {
+            // []u8 和 []const u8：落到 const 的上
+            if (sa->is_const) b = coerce(b, ta);
+            else a = coerce(a, tb);
+            return true;
+        }
+        // 切片和指向数组的指针（word == &buf）：指针转成切片（同传参）
+        auto array_ptr_of = [](Type *p, SliceType *s) {
+            auto *pt = dyn_cast<PointerType>(p);
+            auto *at = pt && !pt->many ? dyn_cast<ArrayType>(pt->elem) : nullptr;
+            return at && at->elem == s->elem;
+        };
+        if (auto *sa = dyn_cast<SliceType>(ta); sa && array_ptr_of(tb, sa)) {
+            b = coerce(b, ta);
+            return b->type->kind != TK::error;
+        }
+        if (auto *sb = dyn_cast<SliceType>(tb); sb && array_ptr_of(ta, sb)) {
+            a = coerce(a, tb);
+            return a->type->kind != TK::error;
+        }
         auto *ia = dyn_cast<IntType>(ta), *ib = dyn_cast<IntType>(tb);
         if (ia && ib) {
             if (ia->is_signed != ib->is_signed) {
@@ -1092,9 +1114,33 @@ private:
         }
         case NK::break_expr: {
             auto *b = cast<Break>(n);
-            if (b->value) unsupported(b->value->span, "break with a value");
             LoopEntry *l = find_loop(b->label, n->span, true);
-            return l ? P.make<hir::BreakStmt>(n->span, l->loop) : nullptr;
+            if (!l) return nullptr;
+            if (!b->value) {
+                if (l->result) {
+                    D.error("S002", n->span, "this block gives a value: write 'break :" + l->label + " value'");
+                    if (l->infer) l->result->type = T.error(), l->infer = false; // 不连着报
+                }
+                return P.make<hir::BreakStmt>(n->span, l->loop);
+            }
+            if (!l->result) {
+                D.error("S002", b->value->span, "'break' with a value leaves a labeled block used as a value ('const v = blk: { … break :blk x; };')");
+                return P.make<hir::BreakStmt>(n->span, l->loop);
+            }
+            // break :blk x：值写进块的结果（类型还没定时由它定）
+            hir::Expr *v = l->infer ? check(b->value, nullptr) : expr(b->value, l->result->type);
+            if (l->infer && v->type->kind != TK::noreturn) {
+                if (v->type->is_untyped()) {
+                    D.error("S006", b->value->span, "the block gives a literal; it needs a type to land on: 'const x: T = blk: { … }'");
+                    v = error_expr(b->value->span);
+                }
+                l->result->type = v->type;
+                l->infer = false;
+            }
+            auto *out = P.make<hir::Block>(n->span);
+            out->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, l->result), v));
+            out->stmts.push_back(P.make<hir::BreakStmt>(n->span, l->loop));
+            return out;
         }
         case NK::continue_expr: {
             auto *c = cast<Continue>(n);
@@ -1288,12 +1334,72 @@ private:
     // 捕获登记成当前作用域的局部变量（出错时照样登记，类型是出过错的）
     void bind_capture(const Capture &c, hir::Expr *payload, hir::Block *into) {
         if (c.destructure) {
-            unsupported(c.span, "destructuring captures");
+            destructure(c, payload, into);
             return;
         }
         if (c.name == "_") return;
-        hir::Local *l = declare_local(c.name, c.span, payload ? payload->type : T.error(), false);
-        if (payload) into->stmts.push_back(P.make<hir::VarStmt>(c.span, l, payload));
+        bool ok = payload && payload->type->kind != TK::error;
+        hir::Local *l = declare_local(c.name, c.span, ok ? payload->type : T.error(), false);
+        if (ok) into->stmts.push_back(P.make<hir::VarStmt>(c.span, l, payload));
+    }
+
+    // 模式里的名字都登记成出过错的（报过错以后，体里用到它们不接着报）
+    void declare_failed(const Capture &c) {
+        if (!c.destructure) {
+            if (c.name != "_" && !c.name.empty()) declare_local(c.name, c.span, T.error(), false);
+            return;
+        }
+        for (const PatField &f : c.fields) {
+            if (f.sub) declare_failed(*f.sub);
+            else declare_local(f.name, f.span, T.error(), false);
+        }
+    }
+
+    // .{ .x, .y = w, .z = .{ … } }：值先存进隐藏变量（只算一次），再按字段一个个绑；经指针的也能拆
+    void destructure(const Capture &c, hir::Expr *v, hir::Block *into) {
+        if (c.positional) {
+            unsupported(c.span, "tuples");
+            declare_failed(c);
+            return;
+        }
+        if (c.by_ref) D.error("S002", c.span, "'*' can't take a destructuring '.{ … }'; take '|*x|' and use 'x.field'");
+        if (!v || v->type->kind == TK::error || c.by_ref) {
+            declare_failed(c);
+            return;
+        }
+        hir::Expr *base = v;
+        Type *t = v->type;
+        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<StructType>(p->elem)) {
+            base = P.make<hir::Deref>(p->elem, v->span, v);
+            t = p->elem;
+        }
+        auto *st = dyn_cast<StructType>(t);
+        if (!st) {
+            D.error("S002", c.span, "only a struct can be destructured with '.{ .field }', found " + type_name(t));
+            declare_failed(c);
+            return;
+        }
+        if (!is_place(base)) {
+            hir::Local *tmp = hidden_local("__pat", st, c.span, false);
+            into->stmts.push_back(P.make<hir::VarStmt>(c.span, tmp, base));
+            base = P.make<hir::LocalRef>(c.span, tmp);
+        }
+        for (const PatField &f : c.fields) {
+            int i = st->field_index(f.name);
+            if (i < 0) {
+                D.error("S012", f.span, "'" + st->display + "' has no field '" + f.name + "'");
+                if (f.sub) declare_failed(*f.sub);
+                else declare_local(f.name, f.span, T.error(), false);
+                continue;
+            }
+            hir::Expr *fv = P.make<hir::FieldRef>(st->fields[(size_t)i].type, f.span, base, (unsigned)i);
+            if (f.sub) {
+                bind_capture(*f.sub, fv, into);
+            } else {
+                hir::Local *l = declare_local(f.name, f.span, fv->type, false);
+                into->stmts.push_back(P.make<hir::VarStmt>(f.span, l, fv));
+            }
+        }
     }
 
     // 带捕获的体：捕获在体的作用域里
@@ -1468,14 +1574,12 @@ private:
             if (s.seq) {
                 Type *elem = isa<SliceType>(s.seq->type) ? cast<SliceType>(s.seq->type)->elem : cast<ArrayType>(s.seq->type)->elem;
                 v = P.make<hir::IndexRef>(elem, c.span, s.seq, idx, false);
-                if (c.by_ref) v = addr_of(v, c.span);
+                if (c.by_ref && !c.destructure) v = addr_of(v, c.span);
             } else {
                 if (c.by_ref) D.error("S016", c.span, "a range element has no address");
                 v = single_range ? idx : P.make<hir::Binary>(T.usize(), c.span, hir::BinOp::add_wrap, s.lo, idx);
             }
-            if (c.name == "_") continue;
-            hir::Local *l = declare_local(c.name, c.span, v->type, false);
-            body->stmts.push_back(P.make<hir::VarStmt>(c.span, l, v));
+            bind_capture(c, v, body); // |x|、|*x|、|.{ .a, .b }|
         }
         loops_.push_back({f->label, loop, false});
         hir::Stmt *inner = branch(f->body);
@@ -1567,14 +1671,16 @@ private:
         auto *es = dyn_cast<ErrorSetType>(st);
         IntType *it = int_repr(st);
         bool is_bool = st->kind == TK::bool_;
-        bool usable = ut || it || is_bool || es;
+        bool is_str = is_string(st);
+        bool usable = ut || it || is_bool || es || is_str;
         if (!usable && st->kind != TK::error)
-            D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors and bool)");
-        std::set<std::string> seen_errors; // 在错误上 switch：已经处理的错误名字
+            D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors, strings and bool)");
         // |*x| 改的是被 switch 的东西：它得是能改的位置
-        bool by_ref = false;
-        for (const Prong &pr : sw->prongs)
+        bool by_ref = false, guarded_any = false;
+        for (const Prong &pr : sw->prongs) {
             for (const Capture &c : pr.captures) by_ref = by_ref || c.by_ref;
+            guarded_any = guarded_any || pr.guard;
+        }
         if (by_ref && usable && (!is_place(subj) || !is_mutable(subj)))
             D.error(is_place(subj) ? "S009" : "S016", sw->operand->span,
                     "'|*x|' changes the switched value: switch on a variable declared with 'var' (or on 'p.*')");
@@ -1586,24 +1692,47 @@ private:
         }
         unsigned bits = ut ? ut->tag->tag->bits : it ? it->bits : es ? 16 : 1;
         bool sg = !ut && it && it->is_signed;
-        auto *out = P.make<hir::SwitchStmt>(sw->span, ut ? P.make<hir::TagOf>(ut->tag, subj->span, subj) : subj);
-        std::vector<std::pair<APInt, APInt>> seen; // 已经处理的值（闭区间）
+        Type *key_t = ut ? (Type *)ut->tag : st;
+        auto key = [&] { return ut ? (hir::Expr *)P.make<hir::TagOf>(ut->tag, subj->span, subj) : subj; };
+        // 有守卫、或者按字符串分支：按顺序展开成一串 if（每个分支的匹配条件 + 守卫），不然是 LLVM 的 switch
+        bool chain = guarded_any || is_str;
+        auto *out = P.make<hir::SwitchStmt>(sw->span, key());
+        auto *once = P.make<hir::WhileStmt>(sw->span); // 展开时：命中的分支跑完 break 出这个块
+        once->once = true;
+        auto *chain_body = P.make<hir::Block>(sw->span);
+        hir::Block *else_block = nullptr;
+        // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
+        std::vector<std::pair<APInt, APInt>> seen;
+        std::set<std::string> seen_names; // 错误名字、字符串
         auto lt = [&](const APInt &x, const APInt &y) { return sg ? x.slt(y) : x.ult(y); };
-        auto mark = [&](const APInt &lo, const APInt &hi, Span span, const std::string &what) {
+        auto mark = [&](const APInt &lo, const APInt &hi, Span span, const std::string &what, bool guarded) {
             for (auto &[a, b] : seen)
                 if (!lt(hi, a) && !lt(b, lo)) {
                     D.error("S003", span, what + " is already handled");
                     return false;
                 }
-            seen.push_back({lo, hi});
+            if (!guarded) seen.push_back({lo, hi});
             return true;
         };
+        auto mark_name = [&](const std::string &n, Span span, const std::string &what, bool guarded) {
+            if (seen_names.count(n)) {
+                D.error("S003", span, what + " is already handled");
+                return false;
+            }
+            if (!guarded) seen_names.insert(n);
+            return true;
+        };
+        auto eq = [&](hir::Expr *v, Span s) { return (hir::Expr *)P.make<hir::Compare>(T.bool_t(), s, hir::CmpOp::eq, key(), v); };
+        auto any_of = [&](hir::Expr *a, hir::Expr *b) { return a ? (hir::Expr *)P.make<hir::Logical>(T.bool_t(), b->span, false, a, b) : b; };
         bool has_else = false, typed = !infer;
         for (const Prong &pr : sw->prongs) {
+            bool guarded = pr.guard != nullptr;
             hir::SwitchCase cs;
+            hir::Expr *match = nullptr; // 展开时这个分支的匹配条件
             std::vector<unsigned> variants;
             if (pr.is_else) {
                 if (has_else) D.error("S003", pr.span, "a switch has only one 'else' prong");
+                if (guarded) D.error("S002", pr.guard->span, "the 'else' prong can't have a guard");
                 has_else = true;
             }
             for (Node *item : pr.items) {
@@ -1620,11 +1749,19 @@ private:
                         D.error("S002", item->span, "error." + lit->name + " is not in " + type_name(es));
                         continue;
                     }
-                    if (!seen_errors.insert(lit->name.str()).second) {
-                        D.error("S003", item->span, "'error." + lit->name + "' is already handled");
+                    if (!mark_name(lit->name.str(), item->span, "'error." + lit->name.str() + "'", guarded)) continue;
+                    cs.errors.push_back(lit->name.str());
+                    match = any_of(match, eq(P.make<hir::ErrorConst>(es, item->span, lit->name.str()), item->span));
+                    continue;
+                }
+                if (is_str) {
+                    hir::Expr *e = expr(item, st);
+                    auto *s = dyn_cast<hir::StrConst>(e);
+                    if (!s) {
+                        if (e->type->kind != TK::error) D.error("S019", item->span, "a switch prong needs a compile-time constant (a string literal)");
                         continue;
                     }
-                    cs.errors.push_back(lit->name.str());
+                    if (mark_name(s->value, item->span, "\"" + s->value + "\"", guarded)) match = any_of(match, eq(e, item->span));
                     continue;
                 }
                 if (auto *r = dyn_cast<SwitchRange>(item)) {
@@ -1638,7 +1775,11 @@ private:
                         D.error("S002", item->span, "the range is empty (its start is bigger than its end)");
                         continue;
                     }
-                    if (mark(*lo, *hi, item->span, "part of this range")) cs.ranges.push_back({*lo, *hi});
+                    if (!mark(*lo, *hi, item->span, "part of this range", guarded)) continue;
+                    cs.ranges.push_back({*lo, *hi});
+                    hir::Expr *ge = P.make<hir::Compare>(T.bool_t(), item->span, hir::CmpOp::ge, key(), P.make<hir::IntConst>(key_t, item->span, *lo));
+                    hir::Expr *le = P.make<hir::Compare>(T.bool_t(), item->span, hir::CmpOp::le, key(), P.make<hir::IntConst>(key_t, item->span, *hi));
+                    match = any_of(match, P.make<hir::Logical>(T.bool_t(), item->span, true, ge, le));
                     continue;
                 }
                 APInt v;
@@ -1664,22 +1805,18 @@ private:
                     if (auto *lit = dyn_cast<EnumLit>(item)) what = "'." + lit->name.str() + "'";
                     else what = is_bool ? (v.isZero() ? "false" : "true") : llvm::toString(v, 10, sg);
                 }
-                if (mark(v, v, item->span, what)) cs.values.push_back(v);
+                if (!mark(v, v, item->span, what, guarded)) continue;
+                cs.values.push_back(v);
+                hir::Expr *k = is_bool ? (hir::Expr *)P.make<hir::BoolConst>(T.bool_t(), item->span, !v.isZero())
+                                       : P.make<hir::IntConst>(key_t, item->span, v);
+                match = any_of(match, eq(k, item->span));
             }
+            // 分支：先绑捕获（守卫里能用），再判守卫，再是体
             auto *body = P.make<hir::Block>(pr.body ? pr.body->span : pr.span);
             scopes_.emplace_back();
-            // 捕获：联合变体的载荷（|*x| 是它的地址）；出错时名字照样登记（类型是出过错的），体里用到它不接着报
-            for (const Capture &c : pr.captures) {
-                if (c.destructure) {
-                    unsupported(c.span, "destructuring captures");
-                    continue;
-                }
-                hir::Expr *v = capture_payload(c, ut, usable, variants, subj);
-                if (c.name == "_") continue;
-                hir::Local *l = declare_local(c.name, c.span, v->type, false);
-                if (v->type->kind != TK::error) body->stmts.push_back(P.make<hir::VarStmt>(c.span, l, v));
-            }
-            if (pr.guard) unsupported(pr.guard->span, "switch guards");
+            for (const Capture &c : pr.captures) bind_capture(c, capture_payload(c, ut, usable, variants, subj), body);
+            hir::Expr *guard = pr.guard ? expr(pr.guard, T.bool_t()) : nullptr;
+            auto *inner = guard ? P.make<hir::Block>(pr.body ? pr.body->span : pr.span) : body;
             if (pr.body && result && !ends_flow(pr.body)) {
                 hir::Expr *v = typed ? expr(pr.body, result->type) : check(pr.body, nullptr);
                 if (!typed && v->type->kind != TK::noreturn) {
@@ -1690,13 +1827,18 @@ private:
                     result->type = v->type;
                     typed = true;
                 }
-                if (v->type->kind == TK::noreturn) body->stmts.push_back(P.make<hir::ExprStmt>(pr.body->span, v));
-                else body->stmts.push_back(P.make<hir::AssignStmt>(pr.body->span, P.make<hir::LocalRef>(pr.body->span, result), v));
+                if (v->type->kind == TK::noreturn) inner->stmts.push_back(P.make<hir::ExprStmt>(pr.body->span, v));
+                else inner->stmts.push_back(P.make<hir::AssignStmt>(pr.body->span, P.make<hir::LocalRef>(pr.body->span, result), v));
             } else if (pr.body) {
-                push_stmt(body, pr.body);
+                push_stmt(inner, pr.body);
             }
             scopes_.pop_back();
-            if (pr.is_else) {
+            if (chain) {
+                inner->stmts.push_back(P.make<hir::BreakStmt>(pr.span, once));
+                if (guard) body->stmts.push_back(P.make<hir::IfStmt>(pr.guard->span, guard, inner, nullptr));
+                if (pr.is_else) else_block = body; // else 放到最后
+                else if (match) chain_body->stmts.push_back(P.make<hir::IfStmt>(pr.span, match, body, nullptr));
+            } else if (pr.is_else) {
                 out->otherwise = body;
             } else {
                 cs.body = body;
@@ -1704,12 +1846,14 @@ private:
             }
         }
         if (result && !typed) result->type = T.noreturn_t(); // 每个分支都走不到后面
-        // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；不然要有 else
+        // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；错误集的每个错误；字符串要有 else
         if (usable && !has_else) {
-            if (es) {
+            if (is_str) {
+                D.error("S021", sw->span, "a switch on strings needs an 'else' prong");
+            } else if (es) {
                 std::string missing;
                 for (const std::string &nm : es->names)
-                    if (!seen_errors.count(nm)) missing += (missing.empty() ? "" : ", ") + std::string("error.") + nm;
+                    if (!seen_names.count(nm)) missing += (missing.empty() ? "" : ", ") + std::string("error.") + nm;
                 if (es->any) D.error("S021", sw->span, "switch on any error needs an 'else' prong");
                 else if (!missing.empty()) D.error("S021", sw->span, "switch doesn't handle " + missing + " (or add an 'else' prong)");
             } else if (ut || et) {
@@ -1720,12 +1864,20 @@ private:
                     for (auto &[a, b] : seen) hit = hit || (!lt(m.value, a) && !lt(b, m.value));
                     if (!hit) missing += (missing.empty() ? "" : ", ") + m.name;
                 }
-                if (!missing.empty()) D.error("S021", sw->span, "switch doesn't handle " + missing + " (or add an 'else' prong)");
+                if (!missing.empty()) D.error("S021", sw->span, "switch doesn't handle " + missing + " (or add an 'else' prong; guarded prongs don't count)");
             } else if (!covers_all(seen, bits, sg)) {
                 D.error("S021", sw->span, "switch on " + type_name(st) + " needs an 'else' prong: not every value is handled");
             }
         }
-        outer->stmts.push_back(out);
+        if (chain) {
+            // 没有 else 时前面的分支盖住了全部的值（检查过）：走到这里是 bug
+            if (else_block) chain_body->stmts.push_back(else_block);
+            else chain_body->stmts.push_back(P.make<hir::UnreachableStmt>(sw->span));
+            once->body = chain_body;
+            outer->stmts.push_back(once);
+        } else {
+            outer->stmts.push_back(out);
+        }
         scopes_.pop_back();
         return outer;
     }
@@ -1933,8 +2085,29 @@ private:
         case NK::switch_expr: return switch_value(cast<Switch>(n), expected);
         case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return error_expr(n->span);
         case NK::error_node: return error_expr(n->span);
-        case NK::block: case NK::while_loop: case NK::for_loop:
-            unsupported(n->span, "blocks and loops as values");
+        case NK::block: {
+            // blk: { …; break :blk x; }：结果放进隐藏的局部变量
+            auto *b = cast<Block>(n);
+            if (b->label.empty()) {
+                D.error("S002", n->span, "a block used as a value needs a label: 'blk: { …; break :blk x; }'");
+                return error_expr(n->span);
+            }
+            bool infer = !expected || expected->kind == TK::error;
+            hir::Local *res = hidden_local("__block", infer ? T.error() : expected, n->span, true);
+            auto *w = P.make<hir::WhileStmt>(n->span);
+            w->once = true;
+            loops_.push_back({b->label, w, true, res, infer});
+            w->body = block(b);
+            bool unset = loops_.back().infer;
+            loops_.pop_back();
+            if (unset) res->type = T.noreturn_t(); // 没有 break 给值：走不到后面
+            auto *pre = P.make<hir::Block>(n->span);
+            pre->stmts.push_back(P.make<hir::VarStmt>(n->span, res, nullptr));
+            pre->stmts.push_back(w);
+            return P.make<hir::StmtExpr>(res->type, n->span, pre, P.make<hir::LocalRef>(n->span, res));
+        }
+        case NK::while_loop: case NK::for_loop:
+            unsupported(n->span, "loops as values");
             return error_expr(n->span);
         case NK::return_expr: case NK::break_expr: case NK::continue_expr: case NK::unreachable_lit: {
             // 当表达式用（x orelse return 0、if (c) x else continue）：跑这条语句，值是 noreturn
@@ -2562,7 +2735,7 @@ private:
             if (swapped) std::swap(a, b);
             if (!unify(a, b, n->op_span)) return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
             Type *t = a->type;
-            bool ok = t->is_numeric() || (eq_ne && (t->kind == TK::bool_ || isa<PointerType>(t) || isa<EnumType>(t) || isa<ErrorSetType>(t)));
+            bool ok = t->is_numeric() || (eq_ne && (t->kind == TK::bool_ || isa<PointerType>(t) || isa<EnumType>(t) || isa<ErrorSetType>(t) || is_string(t)));
             if (!ok) {
                 D.error("S002", n->op_span, "can't compare " + type_name(t) + " with '" + tok_text(k) + "'");
                 return P.make<hir::BoolConst>(T.bool_t(), n->span, false);

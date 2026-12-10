@@ -229,11 +229,21 @@ struct While : NodeOf<NK::while_loop> {
     const Capture *capture = nullptr; // while (opt) |v|：没有值就停
     While(Span s, Node *c, Node *k, Node *b, StringRef l) : NodeOf(s), cond(c), cont(k), body(b), label(l) {}
 };
+struct Capture;
+// 解构里的一个字段：.x（绑到同名的 x）、.x = name（改名）、.x = .{ … }（再套一层）
+struct PatField {
+    StringRef name;
+    Span span;
+    const Capture *sub = nullptr; // 为空：绑到同名的变量
+};
+// 捕获（也是模式）：|x|、|*x|、|_|、|.{ .x, .y = w, .z = .{ .a } }|
 struct Capture {
     StringRef name; // _ 是不要
     Span span;
     bool by_ref = false;      // |*x|
-    bool destructure = false; // |.{ .x, .y }|（第二批后面做；现在只跳过、检查时报 S005）
+    bool destructure = false; // |.{ … }|：按字段拆开
+    bool positional = false;  // |.{ a, b }|：按位置拆开（元组，第三批）
+    llvm::ArrayRef<PatField> fields;
 };
 // switch 的一个分支：值, 值, a...b => |捕获| where (守卫) 体；else 分支没有值
 struct Prong {
