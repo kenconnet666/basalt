@@ -1,0 +1,539 @@
+// 语义检查器的内部：一次检查里各模块共用的 World，一个模块一个 Checker（自己的名字表、函数体的状态）。
+// 先全部模块收名字、再全部解析声明（类型、签名、全局变量）、最后查函数体：互相 import 不用管先后。
+// 成员函数按领域分在 check/ 下的几个 .cpp 里（下面每节的注释写着是哪个文件）；对外的接口在 sema/check.h。
+// 报错编号同存档 basalt-c（S001 未知名字、S002 类型不对……，explain 里有说明）。还没做的写法报 S005，说明哪一批做。
+#pragma once
+
+#include "sema/check.h"
+#include "sema/comptime.h"
+
+#include <llvm/ADT/APFloat.h>
+#include <llvm/ADT/APSInt.h>
+#include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/Error.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
+
+#include <cmath>
+#include <deque>
+#include <map>
+#include <optional>
+#include <set>
+
+namespace bs::sema {
+
+using llvm::APInt;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::dyn_cast_or_null;
+using llvm::isa;
+
+// 模块里的一个名字：声明（类型、函数、全局变量），或者 import 绑的（模块、std 的模块、别的模块里的一个声明）
+struct Symbol {
+    enum class Kind : u8 { type, fn, global, std_module, module, alias, ctor } kind; // ctor：类型构造器 const List(T: type) = …
+    const Node *decl = nullptr;
+    bool is_pub = false;
+    Type *type = nullptr; // Kind::type
+    hir::Function *fn = nullptr;
+    hir::Global *global = nullptr;
+    StringRef module; // Kind::std_module："io"
+    enum class State : u8 { unresolved, resolving, done } state = State::unresolved;
+    unsigned unit = kNoUnit; // Kind::module / alias：哪个模块（找不到的是 kNoUnit，用到时不再报）
+    std::string member;      // Kind::alias：那个模块里的名字（import .geo.{Vec2}、import .geo.Vec2）
+    Symbol *target = nullptr; // Kind::alias 解析以后：真正的声明（在它自己的模块里解析过）
+    Span span;                // 名字写在哪（import 的那一项：S102 指到这里）
+    bool is_import = false, used = false; // import 绑的名字：用到过没有（S102）
+    bool generic = false;     // Kind::fn：泛型函数的模板（用到时按实参展开，自己不生成）
+    unsigned owner = kNoUnit; // 哪个模块的（解析、实例化在它的 Checker 里）
+};
+
+// 泛型的绑定（syntax.md 第 12 节）：类型参数是类型，comptime 参数是编译期的值（IntConst / BoolConst / StrConst）
+struct Binding {
+    Type *type = nullptr;
+    hir::Expr *value = nullptr;
+    std::vector<InterfaceType *> ifaces; // where T: Shape：T 要满足的接口（它没有的方法用接口的默认实现）
+};
+using Env = llvm::StringMap<Binding>;
+
+// 类型里的常量、变量、类型别名（pub const capacity、pub var made、pub const Item = T）：泛型类型里每个实例一份
+struct TypeMembers {
+    unsigned unit = kNoUnit; // 类型所在的模块（在它的 Checker 里解析）
+    llvm::StringMap<Symbol> syms;
+};
+
+struct LoopEntry {
+    StringRef label;
+    hir::WhileStmt *loop;
+    bool is_block;                // 带标签的块：只能 break
+    hir::Local *result = nullptr; // 块当值用时：break :标签 值 写进它
+    bool infer = false;           // result 的类型还没定（由第一个 break 的值定）
+    // inline for 的一遍：continue 跳出这一遍（iter 是只转一圈的循环），break 跳出整个（loop）；用到了才包这两层
+    hir::WhileStmt *iter = nullptr;
+    bool used_break = false, used_cont = false;
+};
+
+class Checker;
+
+// 一次检查里所有模块共用的
+struct World {
+    llvm::ArrayRef<ModuleUnit> units;
+    TypeTable &T;
+    Diags &D;
+    hir::Program &P;
+    std::vector<std::unique_ptr<Checker>> mods; // 和 units 一一对应
+    std::set<std::string> errors;               // 程序里出现过的错误名字（检查完按名字编号）
+    CheckOptions opts;
+    std::set<std::string> named_errors;         // 查过命名的错误名字（一个名字只报一次）
+    std::map<const NamedType *, TypeMembers> members; // 类型里的常量、变量、类型别名
+    // @deprecated：说明的存放；声明（FnDecl、VarDecl、NamedType）→ 说明（用的地方可能在别的模块）
+    std::vector<std::unique_ptr<std::string>> deprecations;
+    std::map<const void *, const std::string *> deprecated;
+};
+
+class Checker {
+public:
+    Checker(World &w, unsigned unit)
+        : W(w), unit_(unit), mod_(w.units[unit].ast), prefix_(w.units[unit].prefix), T(w.T), D(w.D), P(w.P) {}
+    // 三步，每一步所有模块都做完再做下一步（check() 里）
+    void collect_names();
+    void resolve_decls();
+    // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）。查的时候会展开新的泛型实例（可能在别的模块里），
+    // 所以 check() 反复调到哪个模块都没有新的；返回这次查了没有
+    bool check_bodies();
+    void finish();
+    // 入口模块的 main
+    void find_main();
+
+private:
+    // ------------------------------------------------------------ 嵌套的类型和状态
+
+    // packed struct 的字段、@flags 的一位：读出来的值记下它从哪来（赋值、取地址要认出它）
+    struct BitField {
+        hir::Expr *base; // packed struct / @flags 的值或位置（经指针的已经解了引用）
+        Type *type;      // 字段的类型（一位是 bool）
+        unsigned off;    // 从第几位起
+        bool is_flag;
+    };
+    // 一层 lambda：它在 scopes_ 里从哪一层起、它的上下文（抓到的外层变量的地址）
+    struct LambdaFrame {
+        size_t scope_base;
+        hir::Function *fn;
+        hir::Local *ctx;      // 上下文参数（*Ctx）；交给 *fn 的 lambda 没有
+        StructType *ctx_type; // 字段和 captured 一一对应：指向外层变量的指针
+        std::vector<hir::Local *> captured;
+    };
+    // 查 lambda 的体时要换掉、查完要换回来的一个函数体的状态
+    struct BodyState {
+        hir::Function *fn;
+        std::vector<llvm::StringMap<hir::Local *>> scopes;
+        std::deque<LoopEntry> loops;
+        unsigned defer_depth, body_errors;
+        std::vector<hir::Local *> fn_locals, owned_locals, pending_takes;
+        bool has_scope;
+    };
+    // 贴一次：inline fn 的体按它自己的作用域查、贴在调用处（一个只转一圈的循环）；它的 return / try 是写结果、跳出；
+    // 它调 Fn 参数的地方贴上尾随块（按调用处的作用域、循环查：块里的 return / break / try 是外层的）
+    struct PastedBody {
+        const Lambda *lambda;
+        FnType *sig; // 那个 Fn 参数的签名
+    };
+    struct PasteFrame {
+        hir::WhileStmt *exit; // inline fn 的 return：跳出它
+        hir::Local *result;   // 结果（void 的没有）
+        Type *ret;
+        std::string name;
+        llvm::StringMap<PastedBody> bodies; // Fn 参数名 → 贴进来的块
+        std::vector<llvm::StringMap<hir::Local *>> caller_scopes;
+        std::deque<LoopEntry> caller_loops;
+        Env *caller_env;
+        NamedType *caller_struct;
+        bool in_block = false; // 正在贴调用处的块
+    };
+    World &W;
+    unsigned unit_; // 这个模块在 W.units 里的下标
+    const Module &mod_;
+    std::string prefix_;
+    TypeTable &T;
+    Diags &D;
+    hir::Program &P;
+    llvm::StringMap<Symbol> syms_;
+    std::vector<Symbol *> order_;
+    std::vector<hir::Function *> bodies_;
+    std::vector<llvm::StringMap<hir::Local *>> scopes_;
+    std::deque<LoopEntry> loops_; // deque：查 break 的值时又压进来的不让拿着的指针失效
+    hir::Function *cur_fn_ = nullptr;
+    NamedType *cur_struct_ = nullptr; // 正在解析的类型（Self 指它）
+    llvm::DenseMap<const Field *, hir::Expr *> chain_base_; // ?. 链里已经处理的那一环：它左边取出来的值
+    unsigned defer_depth_ = 0;
+    std::vector<const TestDecl *> test_decls_; // 测试构建里这个模块的 test / bench 块
+    struct TestFn {
+        hir::Function *fn;
+        const TestDecl *decl;
+        size_t index; // 在 Program::tests 里
+    };
+    std::vector<TestFn> tests_;
+    unsigned body_errors_ = 0;                // 查这个函数体之前的错误数
+    size_t next_body_ = 0;                    // bodies_ 里查到哪了（实例的体会接着加进来）
+    bool tests_checked_ = false;
+    bool quiet_warnings_ = false;             // 同一个模板的第二个起的实例：不重复报警告
+    // 泛型（syntax.md 第 12 节）
+    Env *env_ = nullptr;                      // 正在查的实例的绑定
+    std::deque<Env> envs_;                    // 实例的绑定（地址不变）
+    llvm::DenseMap<const hir::Function *, Env *> fn_env_;
+    llvm::DenseMap<const NamedType *, Env *> type_env_;
+    std::map<std::pair<const Node *, std::string>, NamedType *> type_instances_;
+    std::map<std::tuple<const Node *, NamedType *, std::string>, hir::Function *> fn_instances_;
+    llvm::DenseMap<const hir::Function *, Span> instance_site_; // 在哪里实例化的（实例里的报错带 note）
+    llvm::DenseMap<const NamedType *, Span> type_site_;
+    std::set<const Node *> warned_templates_;
+    // 接口（syntax.md 第 12.1 节）
+    Type *self_type_ = nullptr;            // 接口的签名、默认实现的实例里 Self 是谁
+    InterfaceType *iface_ctx_ = nullptr;   // 正在查的默认实现属于哪个接口
+    llvm::DenseMap<const hir::Function *, Type *> fn_self_;
+    llvm::DenseMap<const hir::Function *, InterfaceType *> fn_iface_;
+    std::map<std::tuple<const Node *, InterfaceType *, Type *>, hir::Function *> defaults_;
+    // 类型声明上的属性（@derive……）：解析完这个类型时用；at 是报"用在不对的类型上"的位置（类型的名字）
+    struct TypeAttrs {
+        llvm::ArrayRef<Attr> attrs;
+        Span at;
+    };
+    llvm::DenseMap<const NamedType *, TypeAttrs> type_attrs_;
+    llvm::DenseMap<const hir::Expr *, BitField> bit_fields_; // 读 packed struct 的字段、@flags 的一位得到的值 → 它从哪来
+    llvm::DenseMap<const StructType *, std::vector<std::pair<size_t, const Attr *>>> delegates_; // 字段上的 @delegate：第几个字段
+    std::vector<LambdaFrame> frames_;                           // 正在查的 lambda（一层套一层）
+    llvm::DenseMap<const hir::Local *, unsigned> local_frames_; // 局部变量在第几层声明的（0 是函数本身）
+    llvm::DenseMap<const hir::Function *, hir::Function *> thunks_; // 具名函数交给 Fn 的转接函数
+    unsigned lambda_count_ = 0;
+    std::vector<PasteFrame> pastes_; // 正在贴的 inline fn（一层套一层）
+    llvm::DenseMap<const hir::Local *, hir::Expr *> const_inits_; // 初值是常量的 const 局部变量（编译期也能读）
+    llvm::DenseMap<const hir::Local *, hir::Expr *> ct_values_;   // inline for 的编译期捕获：用到的地方直接是这个常量
+    llvm::DenseMap<hir::Function *, Type *> type_fn_results_;     // 类型函数的实例→造出的类型（在实例所在的模块里记）
+    llvm::DenseSet<hir::Function *> making_types_;                  // 正在跑的类型函数（自己用到自己时报）
+    llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
+    struct Glob {
+        unsigned unit;
+        const ImportDecl *decl;
+        bool used;
+    };
+    std::vector<Glob> globs_;                 // import x.*
+    std::set<std::string> ambiguous_;         // 报过歧义的名字
+    std::vector<hir::Local *> fn_locals_;     // 这个函数里有名字的局部变量和捕获（S103）
+    std::vector<hir::Local *> owned_locals_;  // 类型有 deinit 的局部变量（S106）
+    std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
+    bool has_scope_ = false;                  // 这个函数有 scope 变量：查完要跑 check_handover
+
+    // ------------------------------------------------------------ 模块：收集名字、import、别的模块的名字、命名约定（S107）、对外的入口和单元测试（check/module.cpp）
+
+    void collect();
+    void new_test(const TestDecl *t);
+    void import(const ImportDecl *imp);
+    void add_symbol(StringRef name, Span span, Symbol s);
+    void add_symbol(llvm::StringMap<Symbol> &space, StringRef name, Span span, Symbol s);
+    Symbol *own_symbol(StringRef name);
+    Symbol *lookup_symbol(StringRef name, Span at = {});
+    Symbol *pick_exported(llvm::ArrayRef<unsigned> units, StringRef name, Span at, const char *verb);
+    std::string display_of(unsigned unit) const;
+    Symbol *export_symbol(StringRef name, Span at, bool quiet, StringRef shown = {});
+    Symbol *auto_symbol(StringRef name);
+    void warn_imports();
+    void unsupported(Span span, StringRef what);
+    void resolve(Symbol &s);
+    void resolve_symbol(Symbol &s);
+    Symbol *module_named(const Node *n);
+    Symbol *module_member(const Symbol &m, const Node *path, StringRef name, Span span, bool quiet = false);
+    hir::Function *use(hir::Function *fn);
+    hir::Global *use(hir::Global *g);
+    std::string symbol_name(StringRef name, NamedType *owner) const;
+    void note_error(StringRef name);
+    void check_name(StringRef name, Span span, const char *what, bool pascal);
+    void warn(StringRef code, Span span, const llvm::Twine &message);
+    void check_error_name(StringRef name, Span span);
+
+    // ------------------------------------------------------------ 声明的解析：类型的字段 / 枚举成员 / 联合变体、类型里的声明、函数的签名、全局变量（check/resolve.cpp）
+
+    ErrorSetType *error_set(const ErrorSetExpr *es, std::string display);
+    NamedType *new_named(const ContainerTypeExpr *decl, StringRef name);
+    void resolve_named(NamedType *t);
+    static bool has_member(const NamedType *t, StringRef n);
+    void resolve_decls(NamedType *t);
+    Symbol *type_member(NamedType *t, StringRef name);
+    void resolve_member(NamedType *t, Symbol &s);
+    Type *alias_type(const Node *n);
+    static APInt to128(const APInt &v, const Type *t);
+    void resolve_members(EnumType *et);
+    void resolve_variants(UnionType *ut);
+    void resolve_fields(StructType *st);
+    void packed_layout(StructType *st);
+    static unsigned packed_bits(const Type *t);
+    bool contains_by_value(Type *t, NamedType *self);
+    hir::Function *new_function(const FnDecl *f, NamedType *owner);
+    void resolve_signature(hir::Function *fn);
+    void resolve_global(Symbol &s, NamedType *owner);
+
+    // ------------------------------------------------------------ 泛型和接口：实例化、按实参推断、where 约束，接口的满足、接口值和函数表、默认实现（syntax.md 第 12 节）（check/generics.cpp）
+
+    InterfaceType *new_interface(const InterfaceExpr *ie, StringRef name);
+    FnType *iface_sig(InterfaceType *it, const InterfaceMethod &m, Type *t);
+    FnType *sig_with_self(InterfaceType *it, const FnDecl *f, Type *t);
+    Symbol *member_here(StringRef name);
+    static bool same_sig(const FnType *have, const FnType *want);
+    bool satisfies(Type *t, InterfaceType *it, std::string &why);
+    static bool mentions_self(const Node *n);
+    static std::string runtime_problem(const InterfaceType *it);
+    hir::Expr *make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n);
+    hir::Function *iface_default(InterfaceType *it, size_t index, Type *t);
+    hir::Function *default_for(Type *t, StringRef name);
+    hir::Function *iface_static_call(InterfaceType *it, const Field *f, const Call *n, std::vector<hir::Expr *> &args);
+    hir::Expr *iface_method_call(InterfaceType *it, hir::Expr *v, const Field *f, const Call *n);
+    Binding *bound(StringRef name);
+    static bool is_type_kw(const Node *n);
+    static bool has_infer(const Node *n);
+    static bool is_generic_fn(const FnDecl *f);
+    static bool compile_time_param(const Param &p);
+    static std::string binding_text(const Binding &b, bool key);
+    static std::string args_text(const std::vector<Binding> &args, bool key);
+    hir::Expr *comptime_value(hir::Expr *e, Span at);
+    Type *instantiate_type(Symbol &s, llvm::ArrayRef<Node *> args, Span at);
+    Type *type_instance(const VarDecl *v, std::vector<Binding> given, Span at);
+    void infer(const Node *pat, Type *t, Env &env, const std::set<std::string> &vars);
+    static void infer_vars(const Node *n, std::vector<std::string> &out);
+    Env *lookup_type_env(const NamedType *t) const;
+    const VarDecl *instance_ctor(const NamedType *t) const;
+    hir::Expr *generic_call(Symbol &s, const Call *n, std::vector<hir::Expr *> self_args);
+    hir::Function *fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at);
+    hir::Expr *default_arg(hir::Function *fn, size_t index, Type *type);
+
+    // ------------------------------------------------------------ 类型表达式、常量、隐式转换（coerce / unify）、能赋值能取地址的位置（check/types.cpp）
+
+    Type *resolve_type(const Node *n);
+    static bool is_constant(const hir::Expr *e);
+    std::optional<APInt> const_int(const hir::Expr *e);
+    static APInt min_of(const IntType *t);
+    static APInt max_of(const IntType *t);
+    static bool fits(const APInt &v128, const IntType *t);
+    static bool int_widens(const IntType *from, const IntType *to);
+    static bool int_fits_float(const IntType *from, const FloatType *to);
+    hir::Expr *coerce(hir::Expr *e, Type *to);
+    bool unify(hir::Expr *&a, hir::Expr *&b, Span op_span);
+    static Type *unified_type(const hir::Expr *a, const hir::Expr *b);
+    static bool is_place(const hir::Expr *e);
+    static bool is_mutable(const hir::Expr *e);
+    hir::Expr *addr_of(hir::Expr *place, Span span);
+
+    // ------------------------------------------------------------ 函数体和语句：作用域和局部变量、赋值、解构、捕获、scope 变量和 take、io.print（check/stmts.cpp）
+
+    hir::Local *find_local(StringRef name);
+    hir::Local *declare_local(StringRef name, Span span, Type *type, bool is_mut);
+    hir::Local *hidden_local(StringRef name, Type *type, Span span, bool is_mut);
+    void check_body(hir::Function *fn);
+    void check_body_inner(hir::Function *fn);
+    void check_test(hir::Function *fn, const TestDecl *t, size_t index);
+    u32 table_case(hir::Function *fn, const For *f, hir::Block *body);
+    void finish_body(hir::Function *fn, Span body_span, StringRef name);
+    void warn_locals(hir::Function *fn);
+    void push_stmts(hir::Block *b, llvm::ArrayRef<Node *> stmts);
+    void push_stmt(hir::Block *b, const Node *n);
+    void scope_var(hir::Block *out, const VarDecl *v);
+    hir::Expr *take_expr(const Take *n);
+    hir::Expr *take_of(hir::Local *l, Span span);
+    void give_back(hir::Block *b, llvm::ArrayRef<hir::Local *> ls, Span span);
+    hir::Block *block(const Block *n);
+    hir::Stmt *branch(const Node *n);
+    hir::Stmt *stmt(const Node *n);
+    hir::Stmt *one_stmt(const Node *n);
+    hir::Stmt *make_return(Span span, hir::Expr *v);
+    hir::Stmt *expr_stmt(hir::Expr *e, Span span);
+    hir::Stmt *local_var(const VarDecl *v);
+    static std::optional<hir::BinOp> compound_op(Tok k);
+    hir::Stmt *assign(const Assign *a);
+    hir::Expr *capture_subject(hir::Expr *o, const Node *cond, const Capture &c, hir::Block *pre, hir::Expr *&payload);
+    hir::Expr *cond_capture(const Node *cond, const Capture *c, const Capture *else_c, hir::Block *pre, hir::Expr *&payload, hir::Expr *&err);
+    void bind_capture(const Capture &c, hir::Expr *payload, hir::Block *into, bool mut = false);
+    void declare_failed(const Capture &c);
+    void destructure(const Capture &c, hir::Expr *v, hir::Block *into, bool mut = false);
+    void destructure_var(hir::Block *out, const VarDecl *v);
+    hir::Stmt *destructure_assign(const AnonInit *pat, const Assign *a);
+    hir::Block *capture_body(const Node *body, const Capture &c, hir::Expr *payload);
+    hir::Stmt *print(const Call *c, const Field *f);
+    static bool printable(const Type *t);
+
+    // ------------------------------------------------------------ 控制流：while / for、switch（syntax.md 第 7、11 节）、break / continue 的去处、走不走得到（check/control.cpp）
+
+    LoopEntry *find_loop(StringRef label, Span span, bool is_break);
+    hir::Stmt *while_loop(const While *w);
+    hir::Stmt *for_loop(const For *f);
+    static bool ends_flow(const Node *n);
+    hir::Expr *switch_value(const Switch *sw, Type *expected);
+    std::optional<APInt> switch_const(const Node *n, Type *st, unsigned bits);
+    static bool covers_all(std::vector<std::pair<APInt, APInt>> v, unsigned bits, bool sg);
+    hir::Expr *capture_payload(const Capture &c, UnionType *ut, bool usable, const std::vector<unsigned> &variants, hir::Expr *subj);
+    hir::Stmt *switch_lower(const Switch *sw, hir::Local *result, bool infer = false);
+    bool diverges(const hir::Stmt *s);
+    bool terminates(const hir::Stmt *s);
+    bool has_break_in(const hir::Expr *e, const hir::WhileStmt *target);
+    bool has_break(const hir::Stmt *s, const hir::WhileStmt *target);
+
+    // ------------------------------------------------------------ 表达式：名字、字段、下标和切片、调用、try / catch / orelse、?. 链（第 9 节）、if 当值、字面量初始化（check/exprs.cpp）
+
+    hir::Expr *expr(const Node *n, Type *expected);
+    hir::Expr *error_expr(Span s);
+    hir::Expr *check(const Node *n, Type *expected);
+    hir::Expr *int_lit(const IntLit *n, Type *expected);
+    hir::Expr *ident(const Ident *n, Type *expected = nullptr);
+    Type *as_type_name(const Node *n);
+    Symbol *ctor_symbol(const Node *n);
+    hir::Expr *field(const Field *n);
+    hir::Expr *member_of(hir::Expr *base, StringRef name, Span span, Span name_span);
+    hir::Expr *enum_lit(const EnumLit *n, Type *expected);
+    static NamedType *decl_target(Type *expected);
+    static bool yields(Type *r, NamedType *nt);
+    hir::Expr *decl_const(NamedType *nt, const EnumLit *n);
+    hir::Function *decl_fn(const EnumLit *el, Type *expected);
+    static std::string flag_names(const EnumType *et);
+    hir::Expr *enum_member(EnumType *et, StringRef name, Span span);
+    hir::Expr *union_void(UnionType *ut, StringRef name, Span span);
+    hir::Expr *usize_index(const Node *n);
+    hir::Expr *index(const Index *n);
+    hir::Expr *slice(const SliceExpr *n);
+    hir::Expr *call(const Call *n, Type *expected = nullptr);
+    hir::Expr *try_expr(const Try *n);
+    hir::Expr *catch_expr(const Catch *n);
+    hir::Expr *orelse(const Binary *n);
+    const Field *pending_opt_link(const Node *n) const;
+    hir::Expr *opt_chain(const Node *n, const Field *link);
+    hir::Expr *field_base(const Field *f);
+    hir::Expr *if_expr(const If *n, Type *expected);
+    hir::Expr *init(Type *t, llvm::ArrayRef<InitItem> items, Span span);
+
+    // ------------------------------------------------------------ 运算符：算术、比较、移位、as、in，和运算符重载（syntax.md 第 6 节）（check/operators.cpp）
+
+    static std::optional<hir::BinOp> arith_op(Tok k);
+    static std::optional<hir::CmpOp> cmp_op(Tok k);
+    bool arith_ok(hir::BinOp op, Type *t, Span span);
+    hir::Expr *shift_amount(hir::Expr *e, Type *lhs);
+    hir::Expr *fold_untyped(hir::BinOp op, hir::IntConst *a, hir::IntConst *b, Span span);
+    static bool is_operator_name(StringRef name);
+    static StringRef op_word(StringRef op, size_t nparams);
+    void add_operator(NamedType *t, const FnDecl *f);
+    void name_overloads(NamedType *t);
+    bool converts(hir::Expr *e, Type *to);
+    hir::Expr *self_arg(hir::Expr *base, Type *self_t, NamedType *st, Span at, StringRef what, bool *no_self);
+    static NamedType *op_type(Type *t, std::initializer_list<StringRef> names);
+    static bool ptr_to(Type *p, Type *t);
+    hir::Function *pick_op(NamedType *t, StringRef name, llvm::ArrayRef<hir::Expr *> args);
+    static Type *only_param(NamedType *t, StringRef name, size_t n, size_t i);
+    static bool needs_type(const Node *n);
+    hir::Expr *op_operand(const Node *n, NamedType *t, StringRef name, size_t nargs, size_t i);
+    hir::Expr *call_op(hir::Function *f, llvm::ArrayRef<hir::Expr *> args, Span span);
+    hir::Expr *no_op(NamedType *t, StringRef name, Span at, hir::Expr *other);
+    hir::Expr *op_binary(StringRef name, hir::Expr *a, const Node *rhs, hir::Expr *b, Span span, Span op_span);
+    hir::Expr *op_compare(Tok k, hir::Expr *a, const Node *rhs, Span span, Span op_span);
+    hir::Expr *op_unary(StringRef name, NamedType *t, hir::Expr *e, Span span);
+    hir::Expr *op_index(NamedType *t, hir::Expr *base, const Index *n);
+    hir::Expr *op_slice(NamedType *t, hir::Expr *base, const SliceExpr *n);
+    hir::Stmt *op_assign(const Assign *a, hir::Expr *lhs, NamedType *t);
+    hir::Expr *in_expr(const InExpr *n);
+    hir::Expr *binary(const Binary *n, Type *expected);
+    hir::Expr *unary(const Unary *n, Type *expected);
+    hir::Expr *as_expr(const AsExpr *n);
+
+    // ------------------------------------------------------------ 属性和按字段生成（syntax.md 第 4.1、5.2、5.3、12.2 节）：@derive、@delegate、@flags、packed struct、@layout，元组和编译器造的结构体（check/attrs.cpp）
+
+    static bool pure(const hir::Expr *e);
+    hir::Expr *hoist(hir::Expr *e, hir::Block *pre, const char *name = "__tmp");
+    hir::Expr *with_pre(hir::Block *pre, hir::Expr *e);
+    hir::Expr *anon_literal(const AnonInit *a);
+    hir::Expr *struct_eq(Tok k, hir::Expr *a, const Node *rhs, Span span, Span op_span);
+    hir::Expr *value_eq(hir::Expr *x, hir::Expr *y, Span span);
+    hir::Expr *fields_eq(StructType *st, hir::Expr *a, hir::Expr *b, Span span, llvm::function_ref<void(size_t)> bad);
+    hir::Expr *value_lt(hir::Expr *x, hir::Expr *y, Span span);
+    hir::Expr *fields_lt(StructType *st, hir::Expr *a, hir::Expr *b, Span span, llvm::function_ref<void(size_t)> bad);
+    hir::Expr *hash_of(hir::Expr *x, Span span, hir::Block *pre);
+    hir::Expr *fields_hash(StructType *st, hir::Expr *x, Span span, hir::Block *pre, llvm::function_ref<void(size_t)> bad);
+    static bool known_attr(StringRef n);
+    void attr_misplaced(const Attr &a, const char *site);
+    std::optional<std::string> attr_string(const Attr &a);
+    unsigned attr_align(const Attr &a);
+    const std::string *deprecation(const Attr &a);
+    void deprecated_use(const std::string *why, StringRef name, Span at);
+    const std::string *deprecated_decl(const void *decl) const;
+    const std::string *member_attrs(llvm::ArrayRef<Attr> attrs, const char *site);
+    void fn_attrs(hir::Function *fn, const FnDecl *f);
+    void global_attrs(hir::Global *g, const VarDecl *v);
+    bool has_type_attr(const NamedType *t, StringRef name) const;
+    void apply_type_attrs(NamedType *t);
+    void derive(NamedType *t, const Attr &a, Span decl_span);
+    void derive_deinit(StructType *st);
+    void apply_delegates(StructType *st);
+    void forward_fn(StructType *st, size_t fi, const std::string &name, hir::Function *target);
+    hir::Function *synth_fn(NamedType *t, StringRef name, StringRef word, llvm::ArrayRef<std::pair<const char *, Type *>> params, Type *ret);
+    hir::Expr *param_ref(hir::Function *fn, size_t i);
+    void set_body(hir::Function *fn, hir::Block *pre, hir::Expr *value);
+    static EnumType *flags_enum(Type *t);
+    static StructType *packed_struct(Type *t);
+    IntType *bits_type(Type *t);
+    hir::Expr *uconst(IntType *w, const APInt &v, Span s);
+    hir::Expr *uconst(IntType *w, u64 v, Span s);
+    hir::Expr *bin(IntType *w, hir::BinOp op, hir::Expr *a, hir::Expr *b, Span s);
+    hir::Expr *to_bits(hir::Expr *v, IntType *w);
+    hir::Expr *from_bits(hir::Expr *x, Type *ft, unsigned off, Span s);
+    hir::Expr *bits_back(hir::Expr *x, Type *t, Span s);
+    hir::Expr *bit_read(hir::Expr *base, Type *ft, unsigned off, bool is_flag, Span s);
+    hir::Stmt *bit_assign(const Assign *a, const BitField &bf);
+    hir::Expr *packed_value(StructType *st, const std::vector<hir::Expr *> &fields, Span s);
+    hir::Expr *flags_value(EnumType *et, llvm::ArrayRef<InitItem> items, Span s);
+    void layout_attr(NamedType *t, const Attr &a, Span at);
+    static bool byte_packable(const Type *t);
+    static bool unaligned_place(const hir::Expr *e);
+
+    // ------------------------------------------------------------ 编译期（syntax.md 第 16 节）：comptime 求值（comptime.cpp 解释 HIR）、内建、反射、inline for、类型函数、#expect（check/meta.cpp）
+
+    std::string source_text(Span s) const;
+    Type *expect_type();
+    static hir::ExpectKind expect_kind(const Type *t);
+    hir::Expr *expect(const BuiltinCall *b);
+    hir::Expr *expect_error(const BuiltinCall *b);
+    ComptimeHooks hooks();
+    hir::Expr *fold(hir::Expr *e, Span at);
+    static bool calls_function(const hir::Expr *e);
+    bool ensure_body(hir::Function *fn);
+    hir::Expr *builtin(const BuiltinCall *b);
+    hir::Expr *type_value(Type *t, Span s);
+    Type *type_of_value(hir::Expr *e, Span at);
+    Type *value_type(const Node *n);
+    bool in_type_fn() const;
+    hir::Expr *ct_known(hir::Expr *e);
+    bool ct_leaves(const hir::Expr *e);
+    const hir::StrConst *ct_string(const Node *n, StringRef what);
+    StructType *struct_field_type();
+    hir::Expr *fields_of(Type *t, Span s, Span arg);
+    hir::Stmt *inline_for(const For *f);
+    bool elements_of(hir::Expr *e, Span at, hir::Block *pre, std::vector<hir::Expr *> &out);
+    hir::Local *bind_inline_capture(const Capture &c, hir::Expr *v, hir::Block *into);
+    Symbol *type_fn_symbol(const Node *n);
+    hir::Expr *type_fn_result(hir::Function *inst, Span at);
+    hir::Expr *make_type(const BuiltinCall *b, hir::MakeKind k);
+
+    // ------------------------------------------------------------ 函数值（syntax.md 第 13 节）：Fn 和 lambda、函数的 thunk，inline fn 和尾随块（check/lambdas.cpp）
+
+    FnType *fn_sig(const FnTypeExpr *ft);
+    FnType *with_ctx(FnType *sig);
+    hir::Expr *local_ref(hir::Local *l, Span s);
+    hir::Expr *place_in(hir::Local *l, unsigned frame, Span s);
+    BodyState save_body();
+    void restore_body(BodyState &s);
+    hir::Expr *lambda(const Lambda *n, Type *expected);
+    hir::Expr *fn_value(Symbol &s, const Ident *n, Type *expected);
+    hir::Function *thunk_for(hir::Function *f);
+    hir::Expr *call_value(hir::Expr *c, const Call *n);
+    PasteFrame *paste_target();
+    static bool wants_paste(const hir::Function *fn, const Call *n, size_t self_n);
+    hir::Expr *paste_call(hir::Function *fn, const Call *n, std::vector<hir::Expr *> self_args, const std::vector<hir::Expr *> *pre = nullptr);
+    hir::Expr *paste_body(PasteFrame &pf, const PastedBody &pb, const Call *n);
+    hir::Stmt *paste_return(PasteFrame &pf, const Return *r, Span span);
+    static bool stack_closure(const hir::Expr *e);
+    static bool in_frame(const hir::Expr *p);
+};
+
+} // namespace bs::sema

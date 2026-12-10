@@ -1,0 +1,430 @@
+// 类型表达式、常量、隐式转换（coerce / unify）、能赋值能取地址的位置
+#include "sema/check/checker.h"
+
+namespace bs::sema {
+
+Type *Checker::resolve_type(const Node *n) {
+    if (!n) return T.error();
+    switch (n->kind) {
+    case NK::ident: {
+        StringRef name = cast<Ident>(n)->name;
+        if (find_local(name)) return value_type(n); // inline for 的捕获、类型函数里的 type 变量
+        if (Binding *b = bound(name)) { // 泛型实例里的 T
+            if (b->type) return b->type;
+            D.error("S018", n->span, "'" + name + "' is a compile-time value, not a type");
+            return T.error();
+        }
+        if (Type *b = T.builtin(name)) return b;
+        if (Symbol *m = member_here(name); m && m->kind == Symbol::Kind::type) return m->type; // const Item = T;
+        if (Symbol *s = lookup_symbol(name, n->span)) {
+            if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
+            if (s->kind == Symbol::Kind::type) {
+                resolve(*s);
+                if (s->type) deprecated_use(deprecated_decl(s->type), name, n->span);
+                return s->type ? s->type : T.error();
+            }
+            if (s->kind == Symbol::Kind::alias) return T.error(); // 指不到的 import（报过了）
+            if (s->kind == Symbol::Kind::ctor) {
+                D.error("S026", n->span, "'" + name + "' is generic: give its parameters, e.g. '" + name + "(…)'");
+                return T.error();
+            }
+            D.error("S018", n->span, "'" + name + "' is not a type");
+            return T.error();
+        }
+        D.error("S001", n->span, "unknown type '" + name + "'");
+        return T.error();
+    }
+    case NK::infer_type: {
+        if (Binding *b = bound(cast<InferTypeExpr>(n)->name); b && b->type) return b->type;
+        D.error("S026", n->span, "'$" + cast<InferTypeExpr>(n)->name + "' only goes in a generic function's parameter types");
+        return T.error();
+    }
+    case NK::call: { // List(u32)：类型构造器的实例
+        auto *c = cast<Call>(n);
+        if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
+        if (Symbol *s = type_fn_symbol(c->callee)) return type_of_value(generic_call(*s, c, {}), n->span); // Partial(Style)：类型函数
+        D.error("S018", n->span, "a type was expected here");
+        return T.error();
+    }
+    case NK::builtin_call: {
+        auto *b = cast<BuiltinCall>(n);
+        if (b->args.empty() && b->name == "StructField") return struct_field_type();
+        if (b->args.empty() && b->name == "EnumField") return T.enum_field_t();
+        return value_type(n);
+    }
+    case NK::self_type:
+        if (self_type_) return self_type_; // 接口的签名、默认实现里：具体的类型
+        if (cur_struct_) return cur_struct_;
+        D.error("S018", n->span, "'Self' is only valid inside a struct");
+        return T.error();
+    case NK::ptr_type: {
+        auto *p = cast<PtrTypeExpr>(n);
+        if (auto *ft = dyn_cast<FnTypeExpr>(p->elem); ft && !ft->closure) return T.pointer(fn_sig(ft), false, false); // *fn (A) R：C 的函数指针
+        return T.pointer(resolve_type(p->elem), p->is_const, p->many);
+    }
+    case NK::fn_type: {
+        auto *ft = cast<FnTypeExpr>(n);
+        if (!ft->closure) {
+            D.error("S018", n->span, "a function type is written '*fn (…) R' (a C function pointer) or 'Fn(…) R' (a function with its context)");
+            return T.error();
+        }
+        return T.closure(fn_sig(ft));
+    }
+    case NK::slice_type: {
+        auto *s = cast<SliceTypeExpr>(n);
+        return T.slice(resolve_type(s->elem), s->is_const);
+    }
+    case NK::array_type: {
+        auto *a = cast<ArrayTypeExpr>(n);
+        Type *elem = resolve_type(a->elem);
+        if (auto *id = dyn_cast<Ident>(a->len); id && id->name == "_") {
+            D.error("S002", a->len->span, "'[_]T' takes its length from an array literal: write '[_]T{ … }', or give the length");
+            return T.error();
+        }
+        hir::Expr *len = expr(a->len, T.usize());
+        std::optional<APInt> v = const_int(len);
+        if (!v && len->type->kind != TK::error && !calls_function(len))
+            if (hir::Expr *folded = fold(len, a->len->span)) v = const_int(folded); // [m]u8：m 是常量算出来的
+        if (!v) {
+            D.error("S019", a->len->span, "an array length must be a compile-time constant");
+            return T.error();
+        }
+        return T.array(elem, v->getZExtValue());
+    }
+    case NK::optional_type: {
+        Type *e = resolve_type(cast<OptionalTypeExpr>(n)->elem);
+        if (e->kind == TK::error) return e;
+        if (e->kind == TK::void_ || e->kind == TK::noreturn) {
+            D.error("S002", n->span, "'?" + type_name(e) + "' isn't a type: an optional needs a value type");
+            return T.error();
+        }
+        return T.optional(e);
+    }
+    case NK::container_type:
+        D.error("S005", n->span, "an anonymous struct type is only allowed as a function's return type (or a union variant's payload); declare it: 'const Name = struct { … };'");
+        return T.error();
+    case NK::distinct_type: D.error("S005", n->span, "'distinct' declares a type: write 'const Name = distinct T;'"); return T.error();
+    case NK::error_set_type: {
+        auto *es = cast<ErrorSetExpr>(n);
+        std::string display = "error{";
+        for (size_t i = 0; i < es->names.size(); i++) display += (i ? ", " : "") + es->names[i].str();
+        return error_set(es, display + "}");
+    }
+    case NK::error_union_type: {
+        // E!T；!T 是"任何错误"
+        auto *u = cast<ErrorUnionTypeExpr>(n);
+        ErrorSetType *set = T.any_error();
+        if (u->set) {
+            Type *s = resolve_type(u->set);
+            if (auto *es = dyn_cast<ErrorSetType>(s)) set = es;
+            else if (s->kind != TK::error) D.error("S002", u->set->span, "'E!T' needs an error set before '!', found " + type_name(s));
+        }
+        Type *p = resolve_type(u->payload);
+        if (p->kind == TK::error) return p;
+        if (p->kind == TK::noreturn || isa<ErrorUnionType>(p) || isa<ErrorSetType>(p)) {
+            D.error("S002", u->payload->span, "'!" + type_name(p) + "' isn't a type: an error union carries a value (or void)");
+            return T.error();
+        }
+        return T.error_union(set, p);
+    }
+    case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return T.error();
+    case NK::error_node: return T.error();
+    case NK::field: {
+        // geo.Vec2：别的模块 pub 的类型；Pool(u8).Item：类型里的类型别名
+        auto *f = cast<Field>(n);
+        if (Symbol *m = module_named(f->base)) {
+            Symbol *s = module_member(*m, f->base, f->name, f->name_span);
+            if (!s) return T.error();
+            if (s->kind == Symbol::Kind::type && s->type) return s->type;
+            if (s->kind == Symbol::Kind::ctor) {
+                D.error("S026", n->span, "'" + f->name + "' is generic: give its parameters, e.g. '" + f->name + "(…)'");
+                return T.error();
+            }
+            D.error("S018", n->span, "'" + f->name + "' is not a type");
+            return T.error();
+        }
+        if (Type *bt = as_type_name(f->base)) {
+            auto *nt = dyn_cast<NamedType>(bt);
+            if (Symbol *m = nt ? type_member(nt, f->name) : nullptr; m && m->kind == Symbol::Kind::type) return m->type;
+            if (bt->kind != TK::error) D.error("S018", n->span, "'" + type_name(bt) + "' has no type named '" + f->name + "'");
+            return T.error();
+        }
+        return value_type(n); // f.type：编译期的类型值
+    }
+    default: D.error("S018", n->span, "a type was expected here"); return T.error();
+    }
+}
+
+bool Checker::is_constant(const hir::Expr *e) {
+    switch (e->kind) {
+    case hir::EK::int_const: case hir::EK::float_const: case hir::EK::bool_const: case hir::EK::str_const: case hir::EK::undef: case hir::EK::type_value: return true;
+    case hir::EK::struct_init:
+        for (auto *f : cast<hir::StructInit>(e)->fields)
+            if (!is_constant(f)) return false;
+        return true;
+    case hir::EK::array_init:
+        for (auto *f : cast<hir::ArrayInit>(e)->elems)
+            if (!is_constant(f)) return false;
+        return true;
+    case hir::EK::union_init: {
+        auto *u = cast<hir::UnionInit>(e);
+        return !u->payload || is_constant(u->payload);
+    }
+    case hir::EK::opt_none: case hir::EK::error_const: return true;
+    case hir::EK::opt_wrap: return is_constant(cast<hir::OptWrap>(e)->value);
+    case hir::EK::cast: {
+        auto *c = cast<hir::Cast>(e);
+        return c->cast == hir::CastKind::int_resize && is_constant(c->value) && c->value->kind == hir::EK::int_const;
+    }
+    default: return false;
+    }
+}
+
+std::optional<APInt> Checker::const_int(const hir::Expr *e) {
+    if (auto *c = dyn_cast<hir::IntConst>(e)) return c->value;
+    if (auto *g = dyn_cast<hir::GlobalRef>(e))
+        if (!g->global->is_mut && g->global->init) return const_int(g->global->init);
+    if (auto *c = dyn_cast<hir::Cast>(e))
+        if (c->cast == hir::CastKind::int_resize) {
+            if (auto v = const_int(c->value)) {
+                auto *it = cast<IntType>(c->type);
+                return it->is_signed ? v->sextOrTrunc(it->bits) : v->zextOrTrunc(it->bits);
+            }
+        }
+    return std::nullopt;
+}
+
+// 没落地的整数常量是 128 位有符号的；比较放到 129 位上做（u128 的最大值在 128 位有符号里放不下）
+APInt Checker::min_of(const IntType *t) {
+    return t->is_signed ? APInt::getSignedMinValue(t->bits).sext(129) : APInt(129, 0);
+}
+
+APInt Checker::max_of(const IntType *t) {
+    return t->is_signed ? APInt::getSignedMaxValue(t->bits).sext(129) : APInt::getMaxValue(t->bits).zext(129);
+}
+
+bool Checker::fits(const APInt &v128, const IntType *t) {
+    APInt v = v128.sext(129);
+    return v.sge(min_of(t)) && v.sle(max_of(t));
+}
+
+// 不丢信息的整数加宽（syntax.md 第 2.2 节）：同符号变宽；无符号到更宽的有符号
+bool Checker::int_widens(const IntType *from, const IntType *to) {
+    if (from->is_signed == to->is_signed) return to->bits >= from->bits;
+    return !from->is_signed && to->is_signed && to->bits > from->bits;
+}
+
+// 整数到浮点不丢精度：数值的位数放得进尾数（f32 24 位、f64 53 位）
+bool Checker::int_fits_float(const IntType *from, const FloatType *to) {
+    unsigned magnitude = from->is_signed ? from->bits - 1u : from->bits;
+    return magnitude <= (to->bits == 32 ? 24u : 53u);
+}
+
+hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
+    if (!to || e->type == to || to->kind == TK::error || e->type->kind == TK::error) return e;
+    if (to->kind == TK::anyval) return e; // #StructField 的 .default：什么值都行（造类型时落到字段的类型上）
+    Type *from = e->type;
+    if (from->kind == TK::noreturn) return e;
+    if ((from->distinct || to->distinct) && !from->is_untyped()) { // distinct 类型不和别的混（字面量能落上去）
+        D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from) + ": a distinct type doesn't mix with others (convert with 'as')");
+        return P.make<hir::Undef>(T.error(), e->span);
+    }
+    if (auto *ts = dyn_cast<ErrorSetType>(to); ts && isa<ErrorSetType>(from)) {
+        // 错误集 → 装得下它的错误集
+        auto *fs = cast<ErrorSetType>(from);
+        if (fs->subset_of(ts)) return P.make<hir::Cast>(to, e->span, hir::CastKind::error_set, e, false);
+        std::string missing;
+        unsigned n = 0;
+        for (const std::string &nm : fs->names)
+            if (!ts->has(nm)) missing += (n++ ? ", " : "") + std::string("error.") + nm;
+        if (fs->any) missing = "any error", n = 1;
+        D.error("S002", e->span, missing + (n == 1 ? " is" : " are") + " not in " + type_name(to));
+        return P.make<hir::Undef>(T.error(), e->span);
+    }
+    if (auto *tu = dyn_cast<ErrorUnionType>(to)) {
+        if (auto *fu = dyn_cast<ErrorUnionType>(from)) {
+            // E1!T → E2!T：值一样、错误装得下
+            if (fu->payload == tu->payload) {
+                hir::Expr *c = coerce(P.make<hir::Undef>(fu->set, e->span), tu->set); // 只为了照错误集的说法报
+                if (c->type->kind == TK::error) return c;
+                return P.make<hir::Cast>(to, e->span, hir::CastKind::error_set, e, false);
+            }
+            D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from));
+            return P.make<hir::Undef>(T.error(), e->span);
+        }
+        if (isa<ErrorSetType>(from)) { // return error.x
+            hir::Expr *c = coerce(e, tu->set);
+            if (c->type->kind == TK::error) return c;
+            return P.make<hir::ErrWrapErr>(to, e->span, c);
+        }
+        hir::Expr *inner = coerce(e, tu->payload); // T → E!T
+        if (inner->type->kind == TK::error) return inner;
+        return P.make<hir::ErrWrapOk>(to, e->span, inner);
+    }
+    if (auto *ot = dyn_cast<OptionalType>(to)) {
+        if (auto *fo = dyn_cast<OptionalType>(from)) {
+            // ?*T → ?*const T
+            auto *fp = dyn_cast<PointerType>(fo->elem), *tp = dyn_cast<PointerType>(ot->elem);
+            if (fp && tp && fp->elem == tp->elem && fp->many == tp->many && tp->is_const && !fp->is_const)
+                return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+            D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from));
+            return P.make<hir::Undef>(T.error(), e->span);
+        }
+        hir::Expr *inner = coerce(e, ot->elem); // T → ?T：先落到 T 上再包
+        if (inner->type->kind == TK::error) return inner;
+        return P.make<hir::OptWrap>(to, e->span, inner);
+    }
+    if (from->kind == TK::untyped_int) {
+        APInt v = cast<hir::IntConst>(e)->value;
+        if (auto *it = dyn_cast<IntType>(to)) {
+            if (!fits(v, it)) {
+                D.error("S007", e->span, "the constant " + llvm::toString(v, 10, true) + " doesn't fit in " + type_name(to));
+                return P.make<hir::IntConst>(T.error(), e->span, v);
+            }
+            return P.make<hir::IntConst>(to, e->span, v.sextOrTrunc(it->bits));
+        }
+        if (auto *ft = dyn_cast<FloatType>(to)) return P.make<hir::FloatConst>(ft, e->span, (double)v.getSExtValue());
+    }
+    if (from->kind == TK::untyped_float) {
+        if (auto *ft = dyn_cast<FloatType>(to)) return P.make<hir::FloatConst>(ft, e->span, cast<hir::FloatConst>(e)->value);
+    }
+    if (auto *fi = dyn_cast<IntType>(from)) {
+        if (auto *ti = dyn_cast<IntType>(to); ti && int_widens(fi, ti))
+            return P.make<hir::Cast>(to, e->span, hir::CastKind::int_resize, e, false);
+        if (auto *tf = dyn_cast<FloatType>(to); tf && int_fits_float(fi, tf))
+            return P.make<hir::Cast>(to, e->span, hir::CastKind::int_to_float, e, false);
+    }
+    if (auto *ff = dyn_cast<FloatType>(from))
+        if (auto *tf = dyn_cast<FloatType>(to); tf && tf->bits > ff->bits)
+            return P.make<hir::Cast>(to, e->span, hir::CastKind::float_resize, e, false);
+    if (auto *fp = dyn_cast<PointerType>(from)) {
+        // *T → *const T
+        if (auto *tp = dyn_cast<PointerType>(to); tp && tp->elem == fp->elem && tp->many == fp->many && tp->is_const && !fp->is_const)
+            return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+        // *[N]T → []T / []const T
+        if (auto *ts = dyn_cast<SliceType>(to); ts && !fp->many)
+            if (auto *arr = dyn_cast<ArrayType>(fp->elem); arr && arr->elem == ts->elem && (ts->is_const || !fp->is_const))
+                return P.make<hir::Cast>(to, e->span, hir::CastKind::array_ptr_to_slice, e, false);
+    }
+    if (auto *fs = dyn_cast<SliceType>(from))
+        if (auto *ts = dyn_cast<SliceType>(to); ts && ts->elem == fs->elem && ts->is_const && !fs->is_const)
+            return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+    std::string hint;
+    if (from->is_int() && to->is_int()) hint = " (narrowing or changing the sign needs 'as')";
+    else if (from->is_numeric() && to->is_numeric()) hint = " (convert with 'as')";
+    D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from) + hint);
+    return P.make<hir::Undef>(T.error(), e->span);
+}
+
+// 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
+bool Checker::unify(hir::Expr *&a, hir::Expr *&b, Span op_span) {
+    Type *ta = a->type, *tb = b->type;
+    if (ta->kind == TK::error || tb->kind == TK::error) return false;
+    if (ta == tb) return true;
+    if (ta->kind == TK::noreturn || tb->kind == TK::noreturn) return true; // 走不到后面的一边不给值：类型是另一边的（unified_type）
+    if ((ta->distinct || tb->distinct) && !ta->is_untyped() && !tb->is_untyped()) {
+        D.error("S002", op_span, "this mixes " + type_name(ta) + " and " + type_name(tb) + " (a distinct type doesn't mix with others; convert one with 'as')");
+        return false;
+    }
+    if (auto *sa = dyn_cast<ErrorSetType>(ta), *sb = dyn_cast<ErrorSetType>(tb); sa && sb) {
+        // e == error.x：小的落到大的上（不在里面的由 coerce 报）
+        if (sa->subset_of(sb) && !sb->subset_of(sa)) a = coerce(a, tb);
+        else b = coerce(b, ta);
+        return a->type->kind != TK::error && b->type->kind != TK::error;
+    }
+    if (ta->is_untyped() && tb->is_untyped()) {
+        if (ta->kind == TK::untyped_int) a = P.make<hir::FloatConst>(T.untyped_float(), a->span, (double)cast<hir::IntConst>(a)->value.getSExtValue());
+        else b = P.make<hir::FloatConst>(T.untyped_float(), b->span, (double)cast<hir::IntConst>(b)->value.getSExtValue());
+        return true;
+    }
+    if (ta->is_untyped()) {
+        a = coerce(a, tb);
+        return a->type->kind != TK::error;
+    }
+    if (tb->is_untyped()) {
+        b = coerce(b, ta);
+        return b->type->kind != TK::error;
+    }
+    if (auto *sa = dyn_cast<SliceType>(ta), *sb = dyn_cast<SliceType>(tb); sa && sb && sa->elem == sb->elem) {
+        // []u8 和 []const u8：落到 const 的上
+        if (sa->is_const) b = coerce(b, ta);
+        else a = coerce(a, tb);
+        return true;
+    }
+    // 切片和指向数组的指针（word == &buf）：指针转成切片（同传参）
+    auto array_ptr_of = [](Type *p, SliceType *s) {
+        auto *pt = dyn_cast<PointerType>(p);
+        auto *at = pt && !pt->many ? dyn_cast<ArrayType>(pt->elem) : nullptr;
+        return at && at->elem == s->elem;
+    };
+    if (auto *sa = dyn_cast<SliceType>(ta); sa && array_ptr_of(tb, sa)) {
+        b = coerce(b, ta);
+        return b->type->kind != TK::error;
+    }
+    if (auto *sb = dyn_cast<SliceType>(tb); sb && array_ptr_of(ta, sb)) {
+        a = coerce(a, tb);
+        return a->type->kind != TK::error;
+    }
+    auto *ia = dyn_cast<IntType>(ta), *ib = dyn_cast<IntType>(tb);
+    if (ia && ib) {
+        if (ia->is_signed != ib->is_signed) {
+            D.error("S008", op_span, "signed and unsigned integers don't mix (" + type_name(ta) + " and " + type_name(tb) + "); convert one side with 'as'");
+            return false;
+        }
+        if (ia->bits >= ib->bits) b = coerce(b, ta);
+        else a = coerce(a, tb);
+        return true;
+    }
+    auto *fa = dyn_cast<FloatType>(ta), *fb = dyn_cast<FloatType>(tb);
+    if (fa && fb) {
+        if (fa->bits >= fb->bits) b = coerce(b, ta);
+        else a = coerce(a, tb);
+        return true;
+    }
+    D.error("S002", op_span, "the two sides have different types: " + type_name(ta) + " and " + type_name(tb));
+    return false;
+}
+
+// 两边 unify 过以后的类型：一边走不到后面（noreturn）时是另一边的
+Type *Checker::unified_type(const hir::Expr *a, const hir::Expr *b) { return a->type->kind == TK::noreturn ? b->type : a->type; }
+
+bool Checker::is_place(const hir::Expr *e) {
+    switch (e->kind) {
+    case hir::EK::local: case hir::EK::global: case hir::EK::deref: return true;
+    case hir::EK::field: return is_place(cast<hir::FieldRef>(e)->base);
+    case hir::EK::payload: return is_place(cast<hir::PayloadRef>(e)->base);
+    case hir::EK::opt_value: {
+        auto *ov = cast<hir::OptValue>(e);
+        return !cast<OptionalType>(ov->opt->type)->is_pointer() && is_place(ov->opt);
+    }
+    case hir::EK::index: {
+        auto *i = cast<hir::IndexRef>(e);
+        return !isa<ArrayType>(i->base->type) || is_place(i->base);
+    }
+    default: return false;
+    }
+}
+
+bool Checker::is_mutable(const hir::Expr *e) {
+    switch (e->kind) {
+    case hir::EK::local: return cast<hir::LocalRef>(e)->local->is_mut;
+    case hir::EK::global: return cast<hir::GlobalRef>(e)->global->is_mut;
+    case hir::EK::deref: return !cast<PointerType>(cast<hir::Deref>(e)->ptr->type)->is_const;
+    case hir::EK::field: return is_mutable(cast<hir::FieldRef>(e)->base);
+    case hir::EK::payload: return is_mutable(cast<hir::PayloadRef>(e)->base);
+    case hir::EK::opt_value: return is_mutable(cast<hir::OptValue>(e)->opt);
+    case hir::EK::index: {
+        auto *i = cast<hir::IndexRef>(e);
+        if (auto *s = dyn_cast<SliceType>(i->base->type)) return !s->is_const;
+        if (auto *p = dyn_cast<PointerType>(i->base->type)) return !p->is_const;
+        return is_mutable(i->base);
+    }
+    default: return false;
+    }
+}
+
+hir::Expr *Checker::addr_of(hir::Expr *place, Span span) {
+    return P.make<hir::AddrOf>(T.pointer(place->type, !is_mutable(place)), span, place);
+}
+
+} // namespace bs::sema

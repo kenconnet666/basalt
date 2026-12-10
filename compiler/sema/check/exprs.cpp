@@ -1,0 +1,1004 @@
+// 表达式：名字、字段、下标和切片、调用、try / catch / orelse、?. 链（第 9 节）、if 当值、字面量初始化
+#include "sema/check/checker.h"
+
+namespace bs::sema {
+
+// 查表达式并落到 expected 上（expected 为空：不落，字面量保持没落地）
+hir::Expr *Checker::expr(const Node *n, Type *expected) {
+    hir::Expr *e = check(n, expected);
+    if (auto *r = dyn_cast<hir::LocalRef>(e)) {
+        r->local->released = true; // 整个当值交出去了（赋给别的、当实参、返回、放进结构体）：S106 不管它了
+        if (r->local->is_scope) {
+            const std::string &x = r->local->name;
+            D.error("S022", n->span, "'" + x + "' is a scope variable and can't be copied: hand it over with 'take " + x + "', or pass '&" + x + "'");
+        }
+    }
+    return coerce(e, expected);
+}
+
+hir::Expr *Checker::error_expr(Span s) { return P.make<hir::Undef>(T.error(), s); }
+
+hir::Expr *Checker::check(const Node *n, Type *expected) {
+    switch (n->kind) {
+    case NK::int_lit: return int_lit(cast<IntLit>(n), expected);
+    case NK::float_lit: {
+        std::string text = cast<FloatLit>(n)->text.str();
+        llvm::erase(text, '_');
+        llvm::APFloat f(llvm::APFloat::IEEEdouble());
+        auto r = f.convertFromString(text, llvm::APFloat::rmNearestTiesToEven);
+        if (!r) {
+            llvm::consumeError(r.takeError());
+            D.error("L003", n->span, "malformed float literal");
+            return error_expr(n->span);
+        }
+        Type *t = expected && expected->is_float() ? expected : T.untyped_float();
+        return P.make<hir::FloatConst>(t, n->span, f.convertToDouble());
+    }
+    case NK::char_lit: return P.make<hir::IntConst>(T.untyped_int(), n->span, APInt(128, cast<CharLit>(n)->codepoint));
+    case NK::string_lit: return P.make<hir::StrConst>(T.slice(T.u8_t(), true), n->span, cast<StringLit>(n)->value.str());
+    case NK::istring: unsupported(n->span, "interpolated strings outside io.print"); return error_expr(n->span);
+    case NK::bool_lit: return P.make<hir::BoolConst>(T.bool_t(), n->span, cast<BoolLit>(n)->value);
+    case NK::null_lit:
+        if (auto *ot = dyn_cast_or_null<OptionalType>(expected)) return P.make<hir::OptNone>(ot, n->span);
+        if (expected && expected->kind == TK::anyval) return P.make<hir::OptNone>(T.optional(T.anyval_t()), n->span); // #StructField 的 .default：落到 .type 上时再定
+        if (expected && expected->kind == TK::error) return error_expr(n->span);
+        if (expected) D.error("S002", n->span, "'null' needs an optional type ('?T'), but " + type_name(expected) + " is expected");
+        else D.error("S006", n->span, "'null' needs a type to land on: give the variable an optional type ('?T')");
+        return error_expr(n->span);
+    case NK::undefined_lit:
+        // 有期望的类型就行（变量的初值另在 local_var 里认）：字段的值、字段的默认值、实参，不写（同 Zig）
+        if (expected && expected->kind != TK::error && !expected->is_untyped()) return P.make<hir::Undef>(expected, n->span);
+        D.error("S002", n->span, "'undefined' needs a type to land on: a variable's initial value, a field, or an argument");
+        return error_expr(n->span);
+    case NK::ident: return ident(cast<Ident>(n), expected);
+    case NK::lambda: return lambda(cast<Lambda>(n), expected);
+    case NK::comptime_expr: { // comptime e：检查时就算，结果是常量
+        auto *c = cast<Comptime>(n);
+        hir::Expr *e = check(c->value, expected);
+        if (e->type->kind == TK::error) return e;
+        if (e->type->is_untyped() || is_constant(e)) return e;
+        hir::Expr *r = comptime_eval(P, T, D, hooks(), e, n->span);
+        return r ? r : error_expr(n->span);
+    }
+    case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::call:
+        if (const Field *link = pending_opt_link(n)) return opt_chain(n, link);
+        break;
+    default: break;
+    }
+    switch (n->kind) {
+    case NK::field: return field(cast<Field>(n));
+    case NK::index: return index(cast<Index>(n));
+    case NK::slice: return slice(cast<SliceExpr>(n));
+    case NK::unwrap: {
+        hir::Expr *o = check(cast<Unwrap>(n)->base, nullptr);
+        auto *ot = dyn_cast<OptionalType>(o->type);
+        if (!ot) {
+            if (o->type->kind != TK::error) D.error("S002", n->span, "'.?' needs an optional, found " + type_name(o->type));
+            return error_expr(n->span);
+        }
+        return P.make<hir::OptValue>(ot->elem, n->span, o, true);
+    }
+    case NK::deref: {
+        hir::Expr *p = check(cast<Deref>(n)->base, nullptr);
+        auto *pt = dyn_cast<PointerType>(p->type);
+        if (!pt || pt->many) {
+            if (p->type->kind != TK::error) D.error("S002", n->span, "'.*' needs a single-item pointer, found " + type_name(p->type));
+            return error_expr(n->span);
+        }
+        return P.make<hir::Deref>(pt->elem, n->span, p);
+    }
+    case NK::call: return call(cast<Call>(n), expected);
+    case NK::builtin_call: return builtin(cast<BuiltinCall>(n));
+    case NK::binary: return binary(cast<Binary>(n), expected);
+    case NK::unary: return unary(cast<Unary>(n), expected);
+    case NK::as_expr: return as_expr(cast<AsExpr>(n));
+    case NK::in_expr: return in_expr(cast<InExpr>(n));
+    case NK::if_expr: return if_expr(cast<If>(n), expected);
+    case NK::anon_init: {
+        auto *a = cast<AnonInit>(n);
+        if (expected && expected->kind == TK::error) return error_expr(n->span);
+        if (!expected || expected->is_untyped()) return anon_literal(a); // 元组 / 编译器造的结构体
+        return init(expected, a->items, n->span);
+    }
+    case NK::typed_init: {
+        auto *t = cast<TypedInit>(n);
+        Type *ty = nullptr;
+        if (auto *a = dyn_cast<ArrayTypeExpr>(t->type); a && isa<Ident>(a->len) && cast<Ident>(a->len)->name == "_") {
+            Type *elem = resolve_type(a->elem); // [_]T{ … }：长度是元素的个数
+            ty = elem->kind == TK::error ? elem : T.array(elem, t->items.size());
+        } else {
+            ty = resolve_type(t->type);
+        }
+        if (ty->kind == TK::error) return error_expr(n->span);
+        return init(ty, t->items, n->span);
+    }
+    case NK::enum_lit: return enum_lit(cast<EnumLit>(n), expected);
+    case NK::error_lit: {
+        auto *e = cast<ErrorLit>(n);
+        note_error(e->name);
+        check_error_name(e->name, n->span);
+        return P.make<hir::ErrorConst>(T.error_literal(e->name), n->span, e->name.str());
+    }
+    case NK::try_expr: return try_expr(cast<Try>(n));
+    case NK::catch_expr: return catch_expr(cast<Catch>(n));
+    case NK::take_expr: return take_expr(cast<Take>(n));
+    case NK::switch_expr: return switch_value(cast<Switch>(n), expected);
+    case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return error_expr(n->span);
+    case NK::error_node: return error_expr(n->span);
+    case NK::block: {
+        // blk: { …; break :blk x; }：结果放进隐藏的局部变量
+        auto *b = cast<Block>(n);
+        if (b->label.empty()) {
+            D.error("S002", n->span, "a block used as a value needs a label: 'blk: { …; break :blk x; }'");
+            return error_expr(n->span);
+        }
+        bool infer = !expected || expected->kind == TK::error;
+        hir::Local *res = hidden_local("__block", infer ? T.error() : expected, n->span, true);
+        auto *w = P.make<hir::WhileStmt>(n->span);
+        w->once = true;
+        loops_.push_back({b->label, w, true, res, infer});
+        w->body = block(b);
+        bool unset = loops_.back().infer;
+        loops_.pop_back();
+        if (unset) res->type = T.noreturn_t(); // 没有 break 给值：走不到后面
+        auto *pre = P.make<hir::Block>(n->span);
+        pre->stmts.push_back(P.make<hir::VarStmt>(n->span, res, nullptr));
+        pre->stmts.push_back(w);
+        return P.make<hir::StmtExpr>(res->type, n->span, pre, P.make<hir::LocalRef>(n->span, res));
+    }
+    case NK::while_loop: case NK::for_loop:
+        unsupported(n->span, "loops as values");
+        return error_expr(n->span);
+    case NK::return_expr: case NK::break_expr: case NK::continue_expr: case NK::unreachable_lit: {
+        // 当表达式用（x orelse return 0、if (c) x else continue）：跑这条语句，值是 noreturn
+        auto *b = P.make<hir::Block>(n->span);
+        if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
+        return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, b, P.make<hir::Undef>(T.noreturn_t(), n->span));
+    }
+    case NK::self_type: case NK::ptr_type: case NK::slice_type: case NK::array_type: case NK::optional_type:
+    case NK::error_set_type: case NK::error_union_type: case NK::fn_type:
+        return type_value(resolve_type(n), n->span); // ?f.type、[]T：类型当值（只在编译期有）
+    case NK::container_type:
+        D.error("S002", n->span, "a type can't be used as a value here");
+        return error_expr(n->span);
+    default: D.error("S002", n->span, "this can't be used as a value"); return error_expr(n->span);
+    }
+}
+
+hir::Expr *Checker::int_lit(const IntLit *n, Type *expected) {
+    StringRef text = n->text;
+    unsigned radix = 10;
+    if (text.starts_with("0x")) radix = 16, text = text.drop_front(2);
+    else if (text.starts_with("0o")) radix = 8, text = text.drop_front(2);
+    else if (text.starts_with("0b")) radix = 2, text = text.drop_front(2);
+    std::string digits = text.str();
+    llvm::erase(digits, '_');
+    APInt v;
+    if (StringRef(digits).getAsInteger(radix, v) || v.getActiveBits() > 127) {
+        D.error("S007", n->span, "the integer literal is too large (more than 127 bits)");
+        return error_expr(n->span);
+    }
+    // 不在这里落到期望的类型上：常量表达式整个按 128 位算完再落地（const c: i8 = 100 + 100 编译期就报），落地在调用方的 coerce
+    return P.make<hir::IntConst>(T.untyped_int(), n->span, v.zextOrTrunc(128));
+}
+
+hir::Expr *Checker::ident(const Ident *n, Type *expected) {
+    if (hir::Local *l = find_local(n->name)) {
+        l->used = true;
+        if (hir::Expr *v = ct_values_.lookup(l)) return v; // inline for 的捕获：编译期的常量
+        return local_ref(l, n->span); // lambda 里用外层的：经上下文
+    }
+    if (PasteFrame *pf = paste_target(); pf && pf->bodies.count(n->name)) {
+        D.error("S002", n->span, "'" + n->name + "' is the pasted block: it can only be called here (not stored or passed on)");
+        return error_expr(n->span);
+    }
+    if (n->name == "_") {
+        D.error("S001", n->span, "'_' discards a value: it can only be assigned to ('_ = f();')");
+        return error_expr(n->span);
+    }
+    if (Binding *b = bound(n->name)) { // 泛型实例里的编译期参数
+        if (b->value) return b->value;
+        return type_value(b->type, n->span); // T：类型当值（f.type == T、类型函数里 return T）
+    }
+    if (Symbol *m = member_here(n->name)) { // 方法里直接写类型里的常量、变量
+        if (m->kind == Symbol::Kind::type) return type_value(m->type, n->span);
+        return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
+    }
+    if (Symbol *s = lookup_symbol(n->name, n->span)) {
+        if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
+        switch (s->kind) {
+        case Symbol::Kind::global:
+            if (!s->global) return error_expr(n->span);
+            deprecated_use(deprecated_decl(s->decl), n->name, n->span);
+            return P.make<hir::GlobalRef>(n->span, use(s->global)); // 同文件夹别的文件的：外部链接
+        case Symbol::Kind::ctor:
+            D.error("S026", n->span, "'" + n->name + "' is generic: give its parameters, e.g. '" + n->name + "(…)'");
+            return error_expr(n->span);
+        case Symbol::Kind::fn:
+            if (s->generic) {
+                D.error("S026", n->span, "'" + n->name + "' is generic and can't be used as a value; call it");
+                return error_expr(n->span);
+            }
+            return fn_value(*s, n, expected);
+        case Symbol::Kind::type:
+            resolve(*s);
+            return type_value(s->type, n->span);
+        case Symbol::Kind::std_module: case Symbol::Kind::module:
+            D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
+            return error_expr(n->span);
+        case Symbol::Kind::alias: return error_expr(n->span); // lookup_symbol 已经跟着走了；到这里是报过的
+        }
+    }
+    if (Type *t = T.builtin(n->name)) return type_value(t, n->span);
+    D.error("S001", n->span, "unknown name '" + n->name + "'");
+    return error_expr(n->span);
+}
+
+// 名字或者成员路径指的是不是一个类型（Vec2.add(…) 里的 Vec2、Pool(u8).init() 里的 Pool(u8)、实例里的 T）
+Type *Checker::as_type_name(const Node *n) {
+    if (auto *id = dyn_cast<Ident>(n)) {
+        if (find_local(id->name)) return nullptr;
+        if (Binding *b = bound(id->name)) return b->type;
+        if (Symbol *m = member_here(id->name)) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+        Symbol *s = lookup_symbol(id->name, id->span);
+        if (s && s->kind == Symbol::Kind::global) resolve(*s);
+        if (s && s->kind == Symbol::Kind::type) {
+            resolve(*s);
+            return s->type;
+        }
+        if (!s) return T.builtin(id->name);
+    }
+    if (auto *f = dyn_cast<Field>(n)) {
+        if (Symbol *m = module_named(f->base)) {
+            if (Symbol *s = module_member(*m, f->base, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type) return s->type;
+        } else if (Type *bt = as_type_name(f->base)) {
+            auto *nt = dyn_cast<NamedType>(bt);
+            if (Symbol *s = nt ? type_member(nt, f->name) : nullptr; s && s->kind == Symbol::Kind::type) return s->type;
+        }
+    }
+    if (auto *c = dyn_cast<Call>(n))
+        if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
+    if (isa<SelfType>(n)) return cur_struct_;
+    return nullptr;
+}
+
+// List / geo.List：类型构造器（不是返回空，不报错）
+Symbol *Checker::ctor_symbol(const Node *n) {
+    if (auto *id = dyn_cast<Ident>(n)) {
+        if (find_local(id->name) || bound(id->name)) return nullptr;
+        Symbol *s = lookup_symbol(id->name, id->span);
+        return s && s->kind == Symbol::Kind::ctor ? s : nullptr;
+    }
+    if (auto *f = dyn_cast<Field>(n))
+        if (Symbol *m = module_named(f->base)) {
+            Symbol *s = module_member(*m, f->base, f->name, f->name_span, true);
+            return s && s->kind == Symbol::Kind::ctor ? s : nullptr;
+        }
+    return nullptr;
+}
+
+hir::Expr *Checker::field(const Field *n) {
+    if (Symbol *m = module_named(n->base)) {
+        // geo.counter：别的模块 pub 的全局变量
+        Symbol *s = module_member(*m, n->base, n->name, n->name_span);
+        if (!s) return error_expr(n->span);
+        switch (s->kind) {
+        case Symbol::Kind::global:
+            if (!s->global) return error_expr(n->span);
+            deprecated_use(deprecated_decl(s->decl), n->name, n->span);
+            return P.make<hir::GlobalRef>(n->span, use(s->global));
+        case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
+        case Symbol::Kind::module: case Symbol::Kind::std_module:
+            D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
+            return error_expr(n->span);
+        default: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
+        }
+    }
+    if (Type *t = as_type_name(n->base)) {
+        // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量
+        if (auto *nt = dyn_cast<NamedType>(t))
+            if (Symbol *m = type_member(nt, n->name)) {
+                if (m->kind == Symbol::Kind::type) {
+                    D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
+                    return error_expr(n->span);
+                }
+                return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
+            }
+        if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(n->name) >= 0) return enum_member(et, n->name, n->span);
+        if (auto *ut = dyn_cast<UnionType>(t); ut && ut->variant_index(n->name) >= 0) return union_void(ut, n->name, n->span);
+        if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count(n->name))
+            unsupported(n->span, "functions as values");
+        else D.error("S012", n->name_span, "'" + type_name(t) + "' has no member '" + n->name + "'");
+        return error_expr(n->span);
+    }
+    return member_of(field_base(n), n->name, n->span, n->name_span);
+}
+
+// v.name（字段、变体的载荷、位、len）；#field(v, "name") 也走这里。常量的结构体、数组直接折成字段、长度（#fields 的项只在编译期有）
+hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span name_span) {
+    Type *t = base->type;
+    if (t->kind == TK::error) return error_expr(span);
+    if (isa<OptionalType>(t)) {
+        D.error("S002", name_span, "this is " + type_name(t) + ": write '?." + name + "' (null when it's empty) or '.?." + name + "'");
+        return error_expr(span);
+    }
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<StructType>(p->elem) || isa<UnionType>(p->elem) || isa<ArrayType>(p->elem) || flags_enum(p->elem))) {
+        base = P.make<hir::Deref>(p->elem, base->span, base); // 经指针取字段：自动解引用
+        t = p->elem;
+    }
+    if (auto *et = flags_enum(t)) { // m.ctrl：读一位
+        int i = et->member_index(name);
+        if (i < 0) {
+            D.error("S012", name_span, "'" + et->display + "' has no field '" + name + "' (its flags: " + flag_names(et) + ")");
+            return error_expr(span);
+        }
+        return bit_read(base, T.bool_t(), et->members[(size_t)i].value.countr_zero(), true, span);
+    }
+    if (auto *st = packed_struct(t)) { // f.level：取出那几位
+        int i = st->field_index(name);
+        if (i >= 0) {
+            deprecated_use(st->fields[(size_t)i].deprecated, name, name_span);
+            return bit_read(base, st->fields[(size_t)i].type, st->bit_offset[(size_t)i], false, span);
+        }
+    }
+    if (auto *ut = dyn_cast<UnionType>(t)) {
+        // s.circle：读载荷，debug 档先查标签
+        int i = ut->variant_index(name);
+        if (i >= 0) {
+            Type *pt = ut->variants[(size_t)i].payload;
+            if (pt->kind == TK::void_) {
+                D.error("S002", name_span, "'." + name + "' carries no value");
+                return error_expr(span);
+            }
+            return P.make<hir::PayloadRef>(pt, span, base, (unsigned)i, true);
+        }
+        if (ut->methods.count(name)) {
+            D.error("S012", name_span, "'" + name + "' is a method; call it: '" + name + "(…)'");
+            return error_expr(span);
+        }
+        D.error("S012", name_span, "'" + ut->display + "' has no variant '" + name + "'");
+        return error_expr(span);
+    }
+    if (auto *st = dyn_cast<StructType>(t)) {
+        int i = st->field_index(name);
+        if (i >= 0 && !st->backing) {
+            deprecated_use(st->fields[(size_t)i].deprecated, name, name_span);
+            if (auto *si = dyn_cast<hir::StructInit>(base); si && is_constant(si) && (size_t)i < si->fields.size()) return si->fields[(size_t)i]; // f.name：编译期就知道
+            return P.make<hir::FieldRef>(st->fields[(size_t)i].type, span, base, (unsigned)i);
+        }
+        if (st->methods.count(name)) {
+            D.error("S012", name_span, "'" + name + "' is a method; call it: '" + name + "(…)'");
+            return error_expr(span);
+        }
+        D.error("S012", name_span, "'" + st->display + "' has no field '" + name + "'");
+        return error_expr(span);
+    }
+    if (isa<SliceType>(t) || isa<ArrayType>(t)) {
+        if (name == "len") {
+            // 数组的长度、字符串常量的长度编译期就知道（[#fields(T).len]#StructField）；底下要算的（调用）照旧算
+            bool no_effect = is_constant(base) || isa<hir::LocalRef>(base) || isa<hir::GlobalRef>(base);
+            if (auto *at = dyn_cast<ArrayType>(t); at && no_effect) return P.make<hir::IntConst>(T.usize(), span, APInt(64, at->len));
+            if (auto *s = dyn_cast<hir::StrConst>(base)) return P.make<hir::IntConst>(T.usize(), span, APInt(64, s->value.size()));
+            return P.make<hir::Len>(T.usize(), span, base);
+        }
+        if (name == "ptr" && isa<SliceType>(t)) unsupported(name_span, "'.ptr' of a slice");
+        else D.error("S012", name_span, type_name(t) + " has no field '" + name + "' (slices and arrays have 'len')");
+        return error_expr(span);
+    }
+    D.error("S012", name_span, type_name(t) + " has no field '" + name + "'");
+    return error_expr(span);
+}
+
+// .red：按期望的类型找（枚举的成员、联合里没有载荷的变体）；都不是时是声明字面量：那个类型的常量（syntax.md 第 5.4 节）
+hir::Expr *Checker::enum_lit(const EnumLit *n, Type *expected) {
+    if (auto *et = dyn_cast_or_null<EnumType>(expected)) {
+        if (et->member_index(n->name) < 0 && type_member(et, n->name)) return decl_const(et, n);
+        return enum_member(et, n->name, n->span);
+    }
+    if (auto *ut = dyn_cast_or_null<UnionType>(expected)) {
+        if (ut->variant_index(n->name) < 0 && type_member(ut, n->name)) return decl_const(ut, n);
+        return union_void(ut, n->name, n->span);
+    }
+    if (NamedType *nt = decl_target(expected); nt && isa<StructType>(nt)) return coerce(decl_const(nt, n), expected);
+    if (expected && expected->kind == TK::error) return error_expr(n->span);
+    if (!expected) D.error("S006", n->span, "'." + n->name + "' needs a type to land on: write 'Type." + n->name + "' or give the variable a type");
+    else D.error("S002", n->span, "'." + n->name + "' is an enum member, but " + type_name(expected) + " is expected");
+    return error_expr(n->span);
+}
+
+// 声明字面量找的类型：期望的类型（?T / E!T 看 T）
+NamedType *Checker::decl_target(Type *expected) {
+    if (!expected) return nullptr;
+    if (auto *o = dyn_cast<OptionalType>(expected)) expected = o->elem;
+    if (auto *u = dyn_cast<ErrorUnionType>(expected)) expected = u->payload;
+    return dyn_cast<NamedType>(expected);
+}
+
+// 返回（或者就是）这个类型：T、?T、E!T
+bool Checker::yields(Type *r, NamedType *nt) {
+    if (r == nt) return true;
+    if (auto *o = dyn_cast<OptionalType>(r)) return o->elem == nt;
+    if (auto *u = dyn_cast<ErrorUnionType>(r)) return u->payload == nt;
+    return false;
+}
+
+// .compact：类型里这个类型的常量
+hir::Expr *Checker::decl_const(NamedType *nt, const EnumLit *n) {
+    Symbol *m = type_member(nt, n->name);
+    if (m && m->kind == Symbol::Kind::global && m->global && m->global->type == nt && (m->is_pub || m->owner == unit_))
+        return P.make<hir::GlobalRef>(n->span, use(m->global));
+    D.error("S012", n->span, "'" + nt->display + "' has no pub constant '" + n->name + "' of type " + nt->display);
+    return error_expr(n->span);
+}
+
+// .make(…)：类型里返回这个类型的函数
+hir::Function *Checker::decl_fn(const EnumLit *el, Type *expected) {
+    NamedType *nt = decl_target(expected);
+    if (!nt) {
+        if (!expected) D.error("S006", el->span, "'." + el->name + "(…)' needs a type to land on: write 'Type." + el->name + "(…)' or give the variable a type");
+        else if (expected->kind != TK::error) D.error("S002", el->span, "'." + el->name + "(…)' calls a function of the expected type, and " + type_name(expected) + " has none");
+        return nullptr;
+    }
+    auto it = nt->methods.find(el->name);
+    hir::Function *f = it != nt->methods.end() ? it->second : nullptr;
+    if (!f || !f->type || !yields(f->type->ret, nt) || (f->module != unit_ && f->decl && !f->decl->is_pub)) {
+        D.error("S012", el->span, "'" + nt->display + "' has no pub function '" + el->name + "' returning " + nt->display);
+        return nullptr;
+    }
+    return f;
+}
+
+std::string Checker::flag_names(const EnumType *et) {
+    std::string s;
+    for (const EnumMember &m : et->members) s += (s.empty() ? "." : ", .") + m.name;
+    return s;
+}
+
+hir::Expr *Checker::enum_member(EnumType *et, StringRef name, Span span) {
+    int i = et->member_index(name);
+    if (i < 0) {
+        D.error("S012", span, "'" + et->display + "' has no member '" + name + "'");
+        return error_expr(span);
+    }
+    deprecated_use(et->members[(size_t)i].deprecated, name, span);
+    return P.make<hir::IntConst>(et, span, et->members[(size_t)i].value);
+}
+
+hir::Expr *Checker::union_void(UnionType *ut, StringRef name, Span span) {
+    int i = ut->variant_index(name);
+    if (i < 0) {
+        D.error("S012", span, "'" + ut->display + "' has no variant '" + name + "'");
+        return error_expr(span);
+    }
+    Type *pt = ut->variants[(size_t)i].payload;
+    if (pt->kind != TK::void_) {
+        D.error("S002", span, "'." + name + "' carries " + type_name(pt) + ": write '" + ut->display + "{ ." + name + " = … }'");
+        return error_expr(span);
+    }
+    return P.make<hir::UnionInit>(ut, span, (unsigned)i, nullptr);
+}
+
+hir::Expr *Checker::usize_index(const Node *n) {
+    hir::Expr *e = check(n, T.usize());
+    if (auto *it = dyn_cast<IntType>(e->type); it && it->is_signed) {
+        D.error("S008", n->span, "an index is unsigned (usize); convert " + type_name(e->type) + " with 'as'");
+        return error_expr(n->span);
+    }
+    return coerce(e, T.usize());
+}
+
+hir::Expr *Checker::index(const Index *n) {
+    hir::Expr *base = check(n->base, nullptr);
+    Type *t = base->type;
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<ArrayType>(p->elem) || isa<NamedType>(p->elem))) {
+        base = P.make<hir::Deref>(p->elem, base->span, base);
+        t = p->elem;
+    }
+    if (auto *nt = dyn_cast<NamedType>(t)) return op_index(nt, base, n); // operator[]
+    if (!n->more.empty() && t->kind != TK::error) {
+        D.error("S002", n->more[0]->span, "only types with 'operator[]' take several indices");
+        return error_expr(n->span);
+    }
+    hir::Expr *idx = usize_index(n->index);
+    if (t->kind == TK::error) return error_expr(n->span);
+    Type *elem = nullptr;
+    bool checked = true;
+    if (auto *a = dyn_cast<ArrayType>(t)) elem = a->elem;
+    else if (auto *s = dyn_cast<SliceType>(t)) elem = s->elem;
+    else if (auto *p = dyn_cast<PointerType>(t); p && p->many) elem = p->elem, checked = false;
+    if (!elem) {
+        D.error("S002", n->span, "can't index " + type_name(t) + " (only arrays, slices and [*]T)");
+        return error_expr(n->span);
+    }
+    // 常量下标越界：编译期就报
+    if (auto *a = dyn_cast<ArrayType>(t))
+        if (auto v = const_int(idx); v && v->uge(a->len)) {
+            D.error("S007", n->index->span, "index " + llvm::toString(*v, 10, false) + " is out of bounds for " + type_name(t));
+            return error_expr(n->span);
+        }
+    return P.make<hir::IndexRef>(elem, n->span, base, idx, checked);
+}
+
+hir::Expr *Checker::slice(const SliceExpr *n) {
+    hir::Expr *base = check(n->base, nullptr);
+    Type *t = base->type;
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<NamedType>(p->elem)) base = P.make<hir::Deref>(p->elem, base->span, base), t = p->elem;
+    if (auto *nt = dyn_cast<NamedType>(t)) return op_slice(nt, base, n); // operator[..]
+    hir::Expr *lo = usize_index(n->lo);
+    hir::Expr *hi = n->hi ? usize_index(n->hi) : nullptr;
+    if (t->kind == TK::error) return error_expr(n->span);
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem)) {
+        base = P.make<hir::Deref>(p->elem, base->span, base);
+        t = p->elem;
+    }
+    Type *result = nullptr;
+    if (auto *a = dyn_cast<ArrayType>(t)) {
+        if (!is_place(base)) {
+            D.error("S016", n->base->span, "can't slice an array value; store it in a variable first");
+            return error_expr(n->span);
+        }
+        result = T.slice(a->elem, !is_mutable(base));
+    } else if (auto *s = dyn_cast<SliceType>(t)) {
+        result = s;
+    } else {
+        D.error("S002", n->span, "can't slice " + type_name(t) + " (only arrays and slices)");
+        return error_expr(n->span);
+    }
+    return P.make<hir::SliceOf>(result, n->span, base, lo, hi);
+}
+
+hir::Expr *Checker::call(const Call *n, Type *expected) {
+    size_t takes = pending_takes_.size();
+    // List(u8){}：类型构造器后面的空 {} 是空的字面量（语法上和空的尾随块一样）
+    if (auto *tl = dyn_cast_or_null<Lambda>(n->trailing); tl && tl->params.empty() && isa<Block>(tl->body) && cast<Block>(tl->body)->stmts.empty())
+        if (Symbol *cs = ctor_symbol(n->callee)) {
+            Type *t = instantiate_type(*cs, n->args, n->callee->span.to(n->span));
+            return t->kind == TK::error ? error_expr(n->span) : init(t, {}, n->span);
+        }
+    if (auto *id = dyn_cast<Ident>(n->callee))
+        if (PasteFrame *pf = paste_target())
+            if (auto it = pf->bodies.find(id->name); it != pf->bodies.end()) return paste_body(*pf, it->second, n); // body(x)：贴上尾随块
+    hir::Function *fn = nullptr;
+    std::vector<hir::Expr *> args;
+    size_t skip = 0; // n->args 里前面已经查过、放进 args 的个数
+    const Node *callee = n->callee;
+    if (auto *el = dyn_cast<EnumLit>(callee)) { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
+        fn = decl_fn(el, expected);
+        if (!fn) return error_expr(n->span);
+        goto have_fn;
+    }
+    if (auto *id = dyn_cast<Ident>(callee); id && !find_local(id->name)) {
+        Symbol *s = lookup_symbol(id->name, id->span);
+        if (s && s->kind == Symbol::Kind::fn && s->generic) return generic_call(*s, n, {});
+        if (s && s->kind == Symbol::Kind::fn) {
+            resolve(*s);
+            fn = s->fn;
+        } else if (s && s->kind == Symbol::Kind::type) {
+            D.error("S011", callee->span, "'" + id->name + "' is a type; initialize it with '" + id->name + "{ … }'");
+            return error_expr(n->span);
+        } else if (!s) {
+            D.error("S001", callee->span, "unknown function '" + id->name + "'");
+            return error_expr(n->span);
+        }
+    } else if (auto *f = dyn_cast<Field>(callee)) {
+        if (auto *mid = dyn_cast<Ident>(f->base); mid && !find_local(mid->name))
+            if (Symbol *s = lookup_symbol(mid->name); s && s->kind == Symbol::Kind::std_module) {
+                D.error("S005", n->span, "io." + f->name + " can only be used as a statement in this batch");
+                return error_expr(n->span);
+            }
+        if (Symbol *m = module_named(f->base)) {
+            // geo.dot(…)：别的模块 pub 的函数
+            Symbol *s = module_member(*m, f->base, f->name, f->name_span);
+            if (!s) return error_expr(n->span);
+            if (s->kind == Symbol::Kind::type) {
+                D.error("S011", callee->span, "'" + f->name + "' is a type; initialize it with '" + source_text(f->base->span) + "." + f->name + "{ … }'");
+                return error_expr(n->span);
+            }
+            if (s->kind != Symbol::Kind::fn) {
+                D.error("S011", callee->span, "this is not a function, so it can't be called");
+                return error_expr(n->span);
+            }
+            if (s->generic) return generic_call(*s, n, {});
+            fn = s->fn;
+        } else if (Type *t = as_type_name(f->base)) {
+            if (auto *iv = dyn_cast<InterfaceType>(t)) {
+                fn = iface_static_call(iv, f, n, args);
+                if (!fn) return error_expr(n->span);
+                skip = 1;
+                goto have_fn;
+            }
+            // Type.function(…)：类型上的函数，参数全写
+            auto *st = dyn_cast<NamedType>(t);
+            auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
+            if (!st || it == st->methods.end()) {
+                D.error("S012", f->name_span, "'" + type_name(t) + "' has no function '" + f->name + "'");
+                return error_expr(n->span);
+            }
+            fn = it->second;
+        } else {
+            // x.method(…)：第一个参数是 self，要指针时自动取地址
+            hir::Expr *base = field_base(f);
+            Type *bt = base->type;
+            if (bt->kind == TK::error) return error_expr(n->span);
+            // 接口值：经函数表调
+            if (auto *iv = dyn_cast<InterfaceType>(bt)) return iface_method_call(iv, base, f, n);
+            if (auto *p = dyn_cast<PointerType>(bt); p && !p->many)
+                if (auto *iv = dyn_cast<InterfaceType>(p->elem)) return iface_method_call(iv, P.make<hir::Deref>(iv, base->span, base), f, n);
+            NamedType *st = dyn_cast<NamedType>(bt);
+            Type *recv_t = bt;
+            if (auto *p = dyn_cast<PointerType>(bt); p && !p->many) st = dyn_cast<NamedType>(p->elem), recv_t = p->elem;
+            auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
+            if (st && it != st->methods.end()) fn = it->second;
+            else fn = default_for(recv_t, f->name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
+            if (!fn) {
+                if (auto *sst = dyn_cast_or_null<StructType>(st); sst && has_member(sst, f->name)) { // self.on_tick(n)：字段里的 Fn / *fn
+                    int i = sst->field_index(f->name);
+                    hir::Expr *b = isa<PointerType>(bt) ? (hir::Expr *)P.make<hir::Deref>(sst, base->span, base) : base;
+                    return call_value(P.make<hir::FieldRef>(sst->fields[(size_t)i].type, f->span, b, (unsigned)i), n);
+                }
+                D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'");
+                return error_expr(n->span);
+            }
+            if (f->name == "deinit")
+                if (auto *r = dyn_cast<hir::LocalRef>(base)) r->local->released = true; // x.deinit()（常在 defer 里）：S106 不管它了
+            if (fn->type->params.empty()) {
+                D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
+                return error_expr(n->span);
+            }
+            bool no_self = false;
+            hir::Expr *self = self_arg(base, fn->type->params[0], st, f->base->span, f->name, &no_self);
+            if (no_self) D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
+            if (!self) return error_expr(n->span);
+            args.push_back(self);
+        }
+    } else {
+        return call_value(check(callee, nullptr), n); // f(x)：Fn / *fn 的值
+    }
+have_fn:
+    if (!fn || !fn->type) return error_expr(n->span);
+    if (fn->decl) deprecated_use(deprecated_decl(fn->decl), fn->decl->name, callee->span);
+    if (skip == 0 && wants_paste(fn, n, args.size())) return paste_call(fn, n, args); // inline fn + 尾随块 / 表达式 lambda：贴进来
+    if (n->trailing) {
+        D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + fn->display + "' isn't one");
+        return error_expr(n->span);
+    }
+    if (fn->owner && fn->module != unit_ && fn->decl && !fn->decl->is_pub) {
+        D.error("S017", callee->span, "'" + fn->display + "' is not pub");
+        D.note(fn->decl->name_span, "declared here");
+        return error_expr(n->span);
+    }
+    use(fn);
+    const std::vector<Type *> &params = fn->type->params;
+    size_t want = params.size() - args.size();
+    size_t self_n = args.size();
+    size_t given = n->args.size() - skip;
+    // 少给的尾巴上的参数用默认值（在函数所在的模块里算，syntax.md 第 4 节）
+    size_t need = want;
+    while (need > 0 && fn->decl && need + self_n - 1 < fn->decl->params.size() && fn->decl->params[need + self_n - 1].value) need--;
+    if (given > want || given < need) {
+        std::string range = need == want ? std::to_string(want + skip) : std::to_string(need + skip) + " to " + std::to_string(want + skip);
+        D.error("S010", n->span, "'" + fn->display + "' takes " + range + " argument" + (want + skip == 1 ? "" : "s") + ", got " + std::to_string(n->args.size()));
+        return error_expr(n->span);
+    }
+    for (size_t k = skip; k < n->args.size(); k++) args.push_back(expr(n->args[k], params[args.size()]));
+    while (args.size() < params.size()) args.push_back(W.mods[fn->module]->default_arg(fn, args.size(), params[args.size()]));
+    // 实参里 take 的：调用回来就交出去了；返回错误联合的等 try / catch 看结果
+    if (!isa<ErrorUnionType>(fn->type->ret)) pending_takes_.resize(takes);
+    return P.make<hir::Call>(fn->type->ret, n->span, fn, std::move(args));
+}
+
+// try e：e 是错误时记一处追踪、原样往上交（函数要返回错误联合，错误集要装得下），不是时是它的值
+hir::Expr *Checker::try_expr(const Try *n) {
+    size_t takes = pending_takes_.size();
+    hir::Expr *a = check(n->value, nullptr);
+    auto *eu = dyn_cast<ErrorUnionType>(a->type);
+    if (!eu) {
+        if (a->type->kind != TK::error) D.error("S002", n->span, "'try' needs an error union, found " + type_name(a->type));
+        return error_expr(n->span);
+    }
+    PasteFrame *pf = paste_target(); // inline fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
+    Type *ret_t = pf ? pf->ret : cur_fn_->type->ret;
+    auto *fu = dyn_cast<ErrorUnionType>(ret_t);
+    if (!fu && ret_t->kind != TK::error)
+        D.error("S020", n->span, std::string("'try' passes the error on: the ") + (pf ? "inline " : "") + "function must return an error union ('!T')");
+    if (defer_depth_) D.error("S013", n->span, "'try' can't leave a defer block");
+    hir::Local *tmp = hidden_local("__res", eu, n->value->span, false);
+    auto ref = [&] { return P.make<hir::LocalRef>(n->value->span, tmp); };
+    auto *pre = P.make<hir::Block>(n->span);
+    pre->stmts.push_back(P.make<hir::VarStmt>(n->value->span, tmp, a));
+    if (fu) {
+        hir::Expr *code = coerce(P.make<hir::ErrCode>(eu->set, n->span, ref()), fu->set);
+        auto *up = P.make<hir::Block>(n->span);
+        give_back(up, pending_takes_, n->span); // 出错往上交：这句里 take 的都没交成，照样 deinit
+        up->stmts.push_back(P.make<hir::ErrTraceStmt>(n->span, false));
+        if (pf && pf->result) {
+            up->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, pf->result), P.make<hir::ErrWrapErr>(fu, n->span, code)));
+            auto *br = P.make<hir::BreakStmt>(n->span, pf->exit);
+            br->path = hir::ErrPath::err;
+            br->code = P.make<hir::ErrCode>(fu->set, n->span, P.make<hir::LocalRef>(n->span, pf->result));
+            up->stmts.push_back(br);
+        } else {
+            up->stmts.push_back(P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapErr>(fu, n->span, code), hir::ErrPath::err));
+        }
+        pre->stmts.push_back(P.make<hir::IfStmt>(n->span, P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref()), up, nullptr));
+    }
+    hir::Expr *v = eu->payload->kind == TK::void_ ? (hir::Expr *)P.make<hir::Undef>(T.void_t(), n->span) : P.make<hir::ErrValue>(eu->payload, n->span, ref());
+    pending_takes_.resize(takes); // 没出错：交出去了
+    return P.make<hir::StmtExpr>(eu->payload, n->span, pre, v);
+}
+
+// e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
+hir::Expr *Checker::catch_expr(const Catch *n) {
+    size_t takes = pending_takes_.size();
+    hir::Expr *a = check(n->lhs, nullptr);
+    // 左边 take 的：没出错就交出去了，出错时在处理的那段里交回来
+    std::vector<hir::Local *> back(pending_takes_.begin() + takes, pending_takes_.end());
+    pending_takes_.resize(takes);
+    auto *eu = dyn_cast<ErrorUnionType>(a->type);
+    if (!eu) {
+        if (a->type->kind != TK::error) D.error("S002", n->op_span, "'catch' needs an error union on the left, found " + type_name(a->type));
+        return error_expr(n->span);
+    }
+    hir::Local *tmp = hidden_local("__res", eu, n->lhs->span, false);
+    auto ref = [&] { return P.make<hir::LocalRef>(n->lhs->span, tmp); };
+    auto *pre = P.make<hir::Block>(n->span);
+    pre->stmts.push_back(P.make<hir::VarStmt>(n->lhs->span, tmp, a));
+    hir::Expr *is_err = P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref());
+    auto code = [&] { return P.make<hir::ErrCode>(eu->set, n->span, ref()); };
+    if (eu->payload->kind == TK::void_) {
+        hir::Stmt *eb = n->capture ? capture_body(n->rhs, *n->capture, code()) : branch(n->rhs);
+        if (!back.empty()) {
+            auto *w = P.make<hir::Block>(n->rhs->span);
+            give_back(w, back, n->span);
+            w->stmts.push_back(eb);
+            eb = w;
+        }
+        pre->stmts.push_back(P.make<hir::IfStmt>(n->span, is_err, eb, nullptr));
+        return P.make<hir::StmtExpr>(T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
+    }
+    scopes_.emplace_back();
+    auto *eb = P.make<hir::Block>(n->rhs->span);
+    give_back(eb, back, n->span);
+    if (n->capture) bind_capture(*n->capture, code(), eb);
+    hir::Expr *b = coerce(check(n->rhs, eu->payload), eu->payload);
+    scopes_.pop_back();
+    if (!eb->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->rhs->span, eb, b);
+    hir::Expr *res = P.make<hir::IfExpr>(eu->payload, n->span, is_err, b, P.make<hir::ErrValue>(eu->payload, n->span, ref()));
+    return P.make<hir::StmtExpr>(eu->payload, n->span, pre, res);
+}
+
+// a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
+hir::Expr *Checker::orelse(const Binary *n) {
+    hir::Expr *a = check(n->lhs, nullptr);
+    auto *ot = dyn_cast<OptionalType>(a->type);
+    if (!ot) {
+        if (a->type->kind != TK::error) D.error("S002", n->op_span, "'orelse' needs an optional on the left, found " + type_name(a->type));
+        return error_expr(n->span);
+    }
+    hir::Local *tmp = hidden_local("__opt", ot, n->lhs->span, false);
+    auto *pre = P.make<hir::Block>(n->span);
+    pre->stmts.push_back(P.make<hir::VarStmt>(n->lhs->span, tmp, a));
+    auto ref = [&] { return P.make<hir::LocalRef>(n->lhs->span, tmp); };
+    hir::Expr *b = check(n->rhs, ot->elem);
+    hir::Expr *has = P.make<hir::OptHas>(T.bool_t(), n->span, ref());
+    hir::Expr *res = nullptr;
+    if (b->type == ot) {
+        res = P.make<hir::IfExpr>(ot, n->span, has, ref(), b);
+    } else {
+        b = coerce(b, ot->elem);
+        res = P.make<hir::IfExpr>(ot->elem, n->span, has, P.make<hir::OptValue>(ot->elem, n->span, ref(), false), b);
+    }
+    return P.make<hir::StmtExpr>(res->type, n->span, pre, res);
+}
+
+// n 的成员链里最里面（最左边）那一环还没处理的 ?.
+const Field *Checker::pending_opt_link(const Node *n) const {
+    const Field *found = nullptr;
+    for (;;) {
+        if (auto *f = dyn_cast<Field>(n)) {
+            if (f->opt && !chain_base_.count(f)) found = f;
+            n = f->base;
+        } else if (auto *c = dyn_cast<Call>(n)) n = c->callee;
+        else if (auto *i = dyn_cast<Index>(n)) n = i->base;
+        else if (auto *s = dyn_cast<SliceExpr>(n)) n = s->base;
+        else if (auto *u = dyn_cast<Unwrap>(n)) n = u->base;
+        else if (auto *d = dyn_cast<Deref>(n)) n = d->base;
+        else return found;
+    }
+}
+
+// a?.b.c：a 先算、存进隐藏变量，有值时链接着在它的值上走，没有值时整条是 null；
+// 链的末尾本来就是可选的不再包一层，是 void 的（w?.flush()）整条是一句语句
+hir::Expr *Checker::opt_chain(const Node *n, const Field *link) {
+    hir::Expr *o = check(link->base, nullptr);
+    auto *ot = dyn_cast<OptionalType>(o->type);
+    if (!ot) {
+        if (o->type->kind != TK::error) D.error("S002", link->name_span, "'?.' needs an optional on the left, found " + type_name(o->type) + " (write '.')");
+        chain_base_[link] = error_expr(link->base->span); // 报过了：链接着查、不连着报
+        hir::Expr *r = check(n, nullptr);
+        chain_base_.erase(link);
+        return r;
+    }
+    hir::Local *tmp = hidden_local("__opt", ot, link->base->span, false);
+    auto ref = [&] { return P.make<hir::LocalRef>(link->base->span, tmp); };
+    chain_base_[link] = P.make<hir::OptValue>(ot->elem, link->base->span, ref(), false);
+    hir::Expr *r = check(n, nullptr);
+    chain_base_.erase(link);
+    auto *pre = P.make<hir::Block>(n->span);
+    pre->stmts.push_back(P.make<hir::VarStmt>(link->base->span, tmp, o));
+    hir::Expr *has = P.make<hir::OptHas>(T.bool_t(), n->span, ref());
+    if (r->type->kind == TK::void_ || r->type->kind == TK::noreturn || r->type->kind == TK::error) {
+        pre->stmts.push_back(P.make<hir::IfStmt>(n->span, has, P.make<hir::ExprStmt>(n->span, r), nullptr));
+        return P.make<hir::StmtExpr>(r->type->kind == TK::error ? r->type : T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
+    }
+    if (r->type->is_untyped()) r = coerce(r, r->type->kind == TK::untyped_int ? (Type *)T.int_t(64, true) : T.float_t(64));
+    auto *rt = isa<OptionalType>(r->type) ? cast<OptionalType>(r->type) : T.optional(r->type);
+    hir::Expr *some = r->type == rt ? r : P.make<hir::OptWrap>(rt, n->span, r);
+    hir::Expr *res = P.make<hir::IfExpr>(rt, n->span, has, some, P.make<hir::OptNone>(rt, n->span));
+    return P.make<hir::StmtExpr>(rt, n->span, pre, res);
+}
+
+// f.name 的左边：?. 链里已经取出来的值，或者照常查
+hir::Expr *Checker::field_base(const Field *f) {
+    auto it = chain_base_.find(f);
+    return it != chain_base_.end() ? it->second : check(f->base, nullptr);
+}
+
+hir::Expr *Checker::if_expr(const If *n, Type *expected) {
+    if (!n->otherwise) {
+        D.error("S002", n->span, "'if' used as a value needs an 'else'");
+        return error_expr(n->span);
+    }
+    auto *pre = P.make<hir::Block>(n->span);
+    hir::Expr *cond = nullptr, *payload = nullptr, *err = nullptr;
+    if (n->capture || n->else_capture) {
+        cond = cond_capture(n->cond, n->capture, n->else_capture, pre, payload, err);
+        if (!cond) cond = P.make<hir::BoolConst>(T.bool_t(), n->span, false);
+    } else {
+        cond = expr(n->cond, T.bool_t());
+    }
+    // then 的捕获只在 then 里
+    scopes_.emplace_back();
+    auto *tb = P.make<hir::Block>(n->then->span);
+    if (n->capture) bind_capture(*n->capture, payload, tb);
+    hir::Expr *a = check(n->then, expected);
+    scopes_.pop_back();
+    bool a_open = a->type->is_untyped() || a->type->kind == TK::noreturn;
+    scopes_.emplace_back();
+    auto *ebk = P.make<hir::Block>(n->otherwise->span);
+    if (n->else_capture) bind_capture(*n->else_capture, err, ebk);
+    hir::Expr *b = check(n->otherwise, expected ? expected : (a_open ? nullptr : a->type));
+    scopes_.pop_back();
+    if (expected) {
+        a = coerce(a, expected);
+        b = coerce(b, expected);
+    } else if (!unify(a, b, n->span)) {
+        return error_expr(n->span);
+    }
+    Type *t = unified_type(a, b);
+    if (t->is_untyped()) {
+        D.error("S006", n->span, "both branches are literals; the 'if' needs a type to land on");
+        return error_expr(n->span);
+    }
+    if (!tb->stmts.empty()) a = P.make<hir::StmtExpr>(a->type, n->then->span, tb, a);
+    if (!ebk->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->otherwise->span, ebk, b);
+    hir::Expr *res = P.make<hir::IfExpr>(t, n->span, cond, a, b);
+    return pre->stmts.empty() ? res : P.make<hir::StmtExpr>(t, n->span, pre, res);
+}
+
+hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
+    if (auto *ut = dyn_cast<UnionType>(t)) {
+        // Shape{ .circle = 2 }：一个变体和它的载荷
+        if (items.size() != 1 || items[0].name.empty()) {
+            D.error("S002", span, "a union is initialized with one variant: '" + ut->display + "{ .name = … }'");
+            return error_expr(span);
+        }
+        const InitItem &it = items[0];
+        int i = ut->variant_index(it.name);
+        if (i < 0) {
+            D.error("S012", it.name_span, "'" + ut->display + "' has no variant '" + it.name + "'");
+            return error_expr(span);
+        }
+        Type *pt = ut->variants[(size_t)i].payload;
+        if (pt->kind == TK::void_) {
+            D.error("S002", it.name_span, "'." + it.name + "' carries no value; write '." + it.name + "'");
+            return error_expr(span);
+        }
+        return P.make<hir::UnionInit>(ut, span, (unsigned)i, expr(it.value, pt));
+    }
+    // 期望 ?T / E!T：按 T 查再包上（return .{ .x = 1 }; 在返回 ?Point 的函数里）
+    if (auto *ot = dyn_cast<OptionalType>(t); ot && !ot->is_pointer()) return coerce(init(ot->elem, items, span), t);
+    if (auto *eu = dyn_cast<ErrorUnionType>(t)) return coerce(init(eu->payload, items, span), t);
+    if (auto *et = flags_enum(t)) return flags_value(et, items, span);
+    if (auto *st = dyn_cast<StructType>(t); st && st->is_tuple()) {
+        // 元组：按位置，个数要对上，元素按它的类型查
+        for (const InitItem &it : items)
+            if (!it.name.empty() || it.spread) {
+                D.error("S002", it.name_span, "a tuple is initialized by position: '.{ a, b }'");
+                return error_expr(span);
+            }
+        if (items.size() != st->fields.size()) {
+            D.error("S002", span, type_name(st) + " has " + std::to_string(st->fields.size()) + " elements, the literal has " + std::to_string(items.size()));
+            return error_expr(span);
+        }
+        std::vector<hir::Expr *> elems;
+        for (size_t i = 0; i < items.size(); i++) elems.push_back(expr(items[i].value, st->fields[i].type));
+        return P.make<hir::StructInit>(st, span, std::move(elems));
+    }
+    if (auto *st = dyn_cast<StructType>(t)) {
+        resolve_named(st);
+        std::vector<hir::Expr *> fields(st->fields.size(), nullptr);
+        auto *pre = P.make<hir::Block>(span);
+        hir::Expr *base = nullptr;                    // ..x：没写的字段照它的（它先算，存进隐藏变量）
+        const hir::StructInit *const_base = nullptr; // x 是常量结构体：直接拿它的字段（全局变量的初值要合成一个常量）
+        bool had_spread = false;
+        for (size_t k = 0; k < items.size(); k++) {
+            const InitItem &it = items[k];
+            if (it.spread) {
+                had_spread = true;
+                if (k != 0) D.error("S002", it.name_span, "'..x' goes first in the literal");
+                hir::Expr *b = check(it.value, nullptr);
+                if (b->type->kind == TK::error) continue;
+                if (b->type != st) {
+                    D.error("S002", it.value->span, "'..x' must be the same type as the literal (" + type_name(st) + "), found " + type_name(b->type));
+                    continue;
+                }
+                if (auto *g = dyn_cast<hir::GlobalRef>(b); g && !g->global->is_mut && g->global->init && is_constant(g->global->init))
+                    const_base = dyn_cast<hir::StructInit>(g->global->init);
+                else if (auto *si = dyn_cast<hir::StructInit>(b); si && is_constant(si))
+                    const_base = si;
+                if (!base && !const_base) base = hoist(b, pre, "__base");
+                continue;
+            }
+            if (it.name.empty()) {
+                D.error("S002", it.value->span, "'" + st->display + "' is initialized by field name: '.{ .x = … }'");
+                return error_expr(span);
+            }
+            int i = st->field_index(it.name);
+            if (i < 0) {
+                D.error("S012", it.name_span, "'" + st->display + "' has no field '" + it.name + "'");
+                continue;
+            }
+            if (fields[(size_t)i]) {
+                D.error("S003", it.name_span, "field '" + it.name + "' is initialized twice");
+                continue;
+            }
+            Type *ft = st->fields[(size_t)i].type;
+            if (st == T.struct_field_t() && i == 2) // #StructField 的 .default：.type 检查时就知道的话按它查
+                if (auto *tv = dyn_cast_or_null<hir::TypeValue>(fields[1])) ft = tv->of;
+            fields[(size_t)i] = expr(it.value, ft);
+        }
+        for (size_t i = 0; i < fields.size(); i++) {
+            if (fields[i]) continue;
+            if (const_base && i < const_base->fields.size()) fields[i] = const_base->fields[i];
+            else if (base && st->backing) fields[i] = from_bits(to_bits(base, bits_type(st)), st->fields[i].type, st->bit_offset[i], span);
+            else if (base) fields[i] = P.make<hir::FieldRef>(st->fields[i].type, span, base, (unsigned)i);
+            else if (st->fields[i].default_value) fields[i] = st->fields[i].default_value;
+            else {
+                if (!had_spread) D.error("S002", span, "missing field '" + st->fields[i].name + "' of '" + st->display + "'");
+                fields[i] = error_expr(span);
+            }
+        }
+        if (st->backing) return with_pre(pre, packed_value(st, fields, span)); // packed struct：一个整数
+        return with_pre(pre, P.make<hir::StructInit>(st, span, std::move(fields)));
+    }
+    if (auto *at = dyn_cast<ArrayType>(t)) {
+        std::vector<hir::Expr *> elems;
+        for (const InitItem &it : items) {
+            if (!it.name.empty()) {
+                D.error("S002", it.name_span, "an array is initialized by position: '.{ 1, 2, 3 }'");
+                return error_expr(span);
+            }
+            elems.push_back(expr(it.value, at->elem));
+        }
+        if (elems.size() != at->len) {
+            D.error("S002", span, type_name(t) + " needs " + std::to_string(at->len) + " elements, got " + std::to_string(elems.size()));
+            return error_expr(span);
+        }
+        return P.make<hir::ArrayInit>(at, span, std::move(elems));
+    }
+    D.error("S002", span, "'.{ … }' can't initialize " + type_name(t));
+    return error_expr(span);
+}
+
+} // namespace bs::sema

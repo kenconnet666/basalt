@@ -1,0 +1,523 @@
+// 声明的解析：类型的字段 / 枚举成员 / 联合变体、类型里的声明、函数的签名、全局变量
+#include "sema/check/checker.h"
+
+namespace bs::sema {
+
+// error { a, b }：每个名字登记进全程序的错误表
+ErrorSetType *Checker::error_set(const ErrorSetExpr *es, std::string display) {
+    std::vector<std::string> names;
+    for (size_t i = 0; i < es->names.size(); i++) {
+        StringRef nm = es->names[i];
+        if (nm.empty()) continue;
+        if (std::find(names.begin(), names.end(), nm.str()) != names.end()) {
+            D.error("S003", es->spans[i], "'" + nm + "' is listed twice in the error set");
+            continue;
+        }
+        names.push_back(nm.str());
+        note_error(nm);
+        check_error_name(nm, es->spans[i]);
+    }
+    return T.new_error_set(std::move(names), std::move(display));
+}
+
+NamedType *Checker::new_named(const ContainerTypeExpr *decl, StringRef name) {
+    NamedType *t = nullptr;
+    switch (decl->ckind) {
+    case ContainerKind::struct_: t = T.new_struct(); break;
+    case ContainerKind::enum_: t = T.new_enum(); break;
+    case ContainerKind::union_: t = T.new_union(); break;
+    }
+    t->decl = decl;
+    t->display = name.str();
+    t->name = prefix_ + "." + name.str();
+    t->span = decl->span;
+    if (auto *st = dyn_cast<StructType>(t)) P.structs.push_back(st);
+    return t;
+}
+
+// 先定字段 / 成员 / 变体，再定方法的签名（方法里可能用到这个类型自己）
+void Checker::resolve_named(NamedType *t) {
+    if (t->state != NamedType::State::unresolved) return;
+    t->state = NamedType::State::resolving;
+    NamedType *outer = cur_struct_;
+    Env *outer_env = env_;
+    cur_struct_ = t;
+    env_ = type_env_.lookup(t); // 泛型类型的实例：它的绑定；别的是空
+    if (auto *st = dyn_cast<StructType>(t)) resolve_fields(st);
+    else if (auto *et = dyn_cast<EnumType>(t)) resolve_members(et);
+    else resolve_variants(cast<UnionType>(t));
+    resolve_decls(t);
+    cur_struct_ = outer;
+    env_ = outer_env;
+    t->state = NamedType::State::resolved;
+    if (auto *st = dyn_cast<StructType>(t)) apply_delegates(st); // 自己写了的方法都登记了：它们不生成
+    apply_type_attrs(t); // @derive 要字段的类型都定了、手写的方法都登记了
+}
+
+bool Checker::has_member(const NamedType *t, StringRef n) {
+    if (auto *st = dyn_cast<StructType>(t)) return st->field_index(n) >= 0;
+    if (auto *et = dyn_cast<EnumType>(t)) return et->member_index(n) >= 0;
+    return cast<UnionType>(t)->variant_index(n) >= 0;
+}
+
+void Checker::resolve_decls(NamedType *t) {
+    for (Node *d : t->decl->decls) {
+        if (auto *f = dyn_cast<FnDecl>(d); f && is_operator_name(f->name)) {
+            add_operator(t, f);
+        } else if (auto *f = dyn_cast<FnDecl>(d)) {
+            if (t->methods.count(f->name) || has_member(t, f->name)) {
+                D.error("S003", f->name_span, "'" + f->name + "' is declared twice in '" + t->display + "'");
+                continue;
+            }
+            hir::Function *fn = new_function(f, t);
+            t->methods[f->name] = fn;
+            resolve_signature(fn);
+        } else if (auto *v = dyn_cast<VarDecl>(d)) {
+            // pub const capacity: usize = 4; pub var made: u32 = 0; pub const Item = T;：用到时解析
+            TypeMembers &m = W.members[t];
+            m.unit = unit_;
+            if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(v->name) >= 0) { // .red 就含糊了
+                D.error("S003", et->members[(size_t)et->member_index(v->name)].span,
+                        "'" + v->name + "' is both a member and a declaration of '" + t->display + "' ('." + v->name + "' would be ambiguous)");
+                continue;
+            }
+            if (m.syms.count(v->name) || t->methods.count(v->name) || has_member(t, v->name)) {
+                D.error("S003", v->name_span, "'" + v->name + "' is declared twice in '" + t->display + "'");
+                continue;
+            }
+            Symbol s{};
+            s.kind = Symbol::Kind::global;
+            s.decl = v;
+            s.is_pub = v->is_pub;
+            s.owner = unit_;
+            s.span = v->name_span;
+            m.syms[v->name] = s;
+        } else if (isa<UseDecl>(d)) {
+            D.error("S027", d->span, "'use' goes inside an interface (it brings in another interface's methods)");
+        } else if (auto *u = dyn_cast<Unsupported>(d)) {
+            unsupported(u->span, u->what);
+        } else {
+            unsupported(d->span, std::string("this declaration inside a ") + t->decl->kind_name());
+        }
+    }
+    name_overloads(t);
+}
+
+// 类型里的常量、变量、类型别名：在类型所在模块的 Checker 里、带着实例的绑定解析；没有是空
+Symbol *Checker::type_member(NamedType *t, StringRef name) {
+    auto it = W.members.find(t);
+    if (it == W.members.end()) return nullptr;
+    auto s = it->second.syms.find(name);
+    if (s == it->second.syms.end()) return nullptr;
+    W.mods[it->second.unit]->resolve_member(t, s->second);
+    return &s->second;
+}
+
+void Checker::resolve_member(NamedType *t, Symbol &s) {
+    if (s.state == Symbol::State::done) return;
+    if (s.state == Symbol::State::resolving) {
+        D.error("S015", s.decl->span, "this declaration depends on itself");
+        return;
+    }
+    s.state = Symbol::State::resolving;
+    NamedType *outer = cur_struct_;
+    Env *outer_env = env_;
+    cur_struct_ = t;
+    env_ = type_env_.lookup(t);
+    auto *v = cast<VarDecl>(s.decl);
+    if (Type *at = v->is_const && !v->type ? alias_type(v->value) : nullptr) {
+        s.kind = Symbol::Kind::type;
+        s.type = at;
+    } else {
+        resolve_global(s, t);
+    }
+    cur_struct_ = outer;
+    env_ = outer_env;
+    s.state = Symbol::State::done;
+}
+
+// 一个表达式写的是不是类型（类型别名 const Item = T; 的右边）：是就给出类型，不是给空（不报错）
+Type *Checker::alias_type(const Node *n) {
+    if (!n) return nullptr;
+    switch (n->kind) {
+    case NK::ptr_type: case NK::slice_type: case NK::array_type: case NK::optional_type: case NK::error_union_type: case NK::self_type:
+        return resolve_type(n);
+    case NK::ident: {
+        StringRef name = cast<Ident>(n)->name;
+        if (Binding *b = bound(name)) return b->type;
+        if (Type *t = T.builtin(name)) return t;
+        if (find_local(name)) return nullptr;
+        if (Symbol *m = member_here(name)) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+        Symbol *s = lookup_symbol(name, n->span);
+        if (s && s->kind == Symbol::Kind::global) resolve(*s);
+        return s && s->kind == Symbol::Kind::type ? resolve_type(n) : nullptr;
+    }
+    case NK::field: case NK::call: return as_type_name(n);
+    default: return nullptr;
+    }
+}
+
+// 没落地的常量按 128 位有符号；有类型的按它的符号扩到 128 位
+APInt Checker::to128(const APInt &v, const Type *t) {
+    if (IntType *it = int_repr(t); it && !it->is_signed) return v.zextOrTrunc(128);
+    return v.sextOrTrunc(128);
+}
+
+// enum(u8) { red, green = 5, blue }：写了值的按写的（编译期常量），没写的是上一个加一；不写标签类型时按值的范围选最小的
+void Checker::resolve_members(EnumType *et) {
+    const ContainerTypeExpr *d = et->decl;
+    et->flags = has_type_attr(et, "flags"); // @flags：每个成员是一位（syntax.md 第 7.1 节）
+    IntType *tag = nullptr;
+    if (d->tag) {
+        Type *t = resolve_type(d->tag);
+        tag = dyn_cast<IntType>(t);
+        if (!tag && t->kind != TK::error) D.error("S002", d->tag->span, "an enum's tag type must be an integer, found " + type_name(t));
+        if (tag && et->flags && tag->is_signed) {
+            D.error("S018", d->tag->span, "a '@flags' enum's tag must be unsigned, found " + type_name(tag));
+            tag = nullptr;
+        }
+    }
+    APInt next(128, 0);
+    for (const FieldDecl &f : d->fields) {
+        check_name(f.name, f.span, "enum member", false);
+        if (f.type) D.error("S002", f.type->span, "an enum member has no type (a union's variants carry values)");
+        const std::string *dep = member_attrs(f.attrs, "an enum member");
+        APInt v = next;
+        if (et->flags) { // 第几个成员就是第几位，不能写值
+            if (f.value) D.error("S002", f.value->span, "a '@flags' member has no value: its position is its bit");
+            v = APInt(128, 1).shl((unsigned)std::min<size_t>(et->members.size(), 127));
+        } else if (f.value) {
+            hir::Expr *e = check(f.value, nullptr);
+            if (auto c = const_int(e)) v = to128(*c, e->type);
+            else if (e->type->kind != TK::error) D.error("S019", f.value->span, "an enum member's value must be a compile-time integer");
+        }
+        if (et->member_index(f.name) >= 0) {
+            D.error("S003", f.span, "'" + f.name + "' is declared twice in '" + et->display + "'");
+            continue;
+        }
+        for (const EnumMember &m : et->members)
+            if (m.value == v) {
+                D.error("S003", f.span, "'" + f.name + "' has the same value (" + llvm::toString(v, 10, true) + ") as '" + m.name + "'");
+                break;
+            }
+        et->members.push_back({f.name.str(), v, f.span, dep});
+        next = v + 1;
+    }
+    if (et->flags) { // 成员最多是标签的位数；不写标签时按个数选
+        size_t n = et->members.size();
+        if (tag && n > tag->bits) {
+            D.error("S007", d->tag->span, "'" + et->display + "' has " + std::to_string(n) + " flags, more than the " + std::to_string(tag->bits) + " bits of " + type_name(tag));
+            tag = nullptr;
+        }
+        if (!tag) {
+            if (n > 64) D.error("S007", d->span, "'" + et->display + "' has " + std::to_string(n) + " flags, more than 64");
+            tag = T.int_t(n <= 8 ? 8 : n <= 16 ? 16 : n <= 32 ? 32 : 64, false);
+        }
+        for (EnumMember &m : et->members) m.value = m.value.trunc(tag->bits);
+        et->tag = tag;
+        return;
+    }
+    if (!tag) {
+        APInt lo(128, 0), hi(128, 0);
+        for (const EnumMember &m : et->members) {
+            if (m.value.slt(lo)) lo = m.value;
+            if (m.value.sgt(hi)) hi = m.value;
+        }
+        bool sg = lo.isNegative();
+        for (u16 bits : {8, 16, 32, 64}) {
+            tag = T.int_t(bits, sg);
+            if (fits(lo, tag) && fits(hi, tag)) break;
+        }
+    }
+    et->tag = tag ? tag : T.u8_t();
+    for (EnumMember &m : et->members) {
+        if (tag && !fits(m.value, tag))
+            D.error("S007", m.span, "'" + m.name + "' = " + llvm::toString(m.value, 10, true) + " doesn't fit in " + type_name(tag));
+        m.value = m.value.trunc(et->tag->bits);
+    }
+}
+
+// union(enum) { circle: f32, none }：变体的载荷类型（没有的是 void）；标签是编译器造的枚举，或者 union(E) 给的枚举（变体和成员一一对应）
+void Checker::resolve_variants(UnionType *ut) {
+    const ContainerTypeExpr *d = ut->decl;
+    EnumType *tag = nullptr;
+    if (d->tag) {
+        Type *t = resolve_type(d->tag);
+        tag = dyn_cast<EnumType>(t);
+        if (!tag && t->kind != TK::error) D.error("S002", d->tag->span, "a union's tag must be an enum ('union(enum)' makes one), found " + type_name(t));
+    } else if (!d->tag_enum) {
+        unsupported(d->span, "untagged unions");
+    }
+    std::vector<UnionVariant> vars;
+    for (const FieldDecl &f : d->fields) {
+        check_name(f.name, f.span, "union variant", false);
+        bool dup = false;
+        for (const UnionVariant &v : vars) dup = dup || v.name == f.name;
+        if (dup) {
+            D.error("S003", f.span, "'" + f.name + "' is declared twice in '" + ut->display + "'");
+            continue;
+        }
+        if (f.value) D.error("S002", f.value->span, "a union variant has no value; write its payload type: '" + f.name + ": T'");
+        for (const Attr &a : f.attrs) attr_misplaced(a, "a union variant");
+        Type *pt = T.void_t();
+        if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(f.type)) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
+            NamedType *pn = new_named(ce, ut->display + "." + f.name.str());
+            resolve_named(pn);
+            pt = pn;
+        } else if (f.type) {
+            pt = resolve_type(f.type);
+        }
+        if (contains_by_value(pt, ut)) {
+            D.error("S015", f.span, "'" + ut->display + "' contains itself by value through variant '" + f.name + "'; use a pointer");
+            pt = T.error();
+        }
+        vars.push_back({f.name.str(), pt, f.span});
+    }
+    if (tag) {
+        // 按枚举成员的顺序排；对不上的报
+        std::vector<UnionVariant> ordered;
+        for (const EnumMember &m : tag->members) {
+            auto it = std::find_if(vars.begin(), vars.end(), [&](const UnionVariant &v) { return v.name == m.name; });
+            if (it == vars.end()) {
+                D.error("S021", d->span, "union(" + tag->display + ") doesn't have a variant for '" + m.name + "'");
+                ordered.push_back({m.name, T.void_t(), m.span});
+            } else {
+                ordered.push_back(*it);
+            }
+        }
+        for (const UnionVariant &v : vars)
+            if (tag->member_index(v.name) < 0) D.error("S012", v.span, "'" + tag->display + "' has no member '" + v.name + "'");
+        vars = std::move(ordered);
+    } else {
+        // 编译器造的标签枚举：成员就是变体，值从 0 起
+        tag = T.new_enum();
+        tag->display = ut->display + ".Tag";
+        tag->name = ut->name + ".Tag";
+        tag->span = ut->span;
+        tag->state = NamedType::State::resolved;
+        size_t n = vars.size();
+        tag->tag = T.int_t(n <= 0x100 ? 8 : n <= 0x10000 ? 16 : 32, false);
+        for (size_t i = 0; i < n; i++) tag->members.push_back({vars[i].name, APInt(tag->tag->bits, i), vars[i].span});
+    }
+    ut->tag = tag;
+    ut->variants = std::move(vars);
+}
+
+void Checker::resolve_fields(StructType *st) {
+    for (const FieldDecl &f : st->decl->fields) {
+        if (st->field_index(f.name) >= 0) {
+            D.error("S003", f.span, "field '" + f.name + "' is declared twice");
+            continue;
+        }
+        check_name(f.name, f.span, "field", false);
+        StructField sf;
+        sf.name = f.name.str();
+        sf.span = f.span;
+        sf.type = resolve_type(f.type);
+        if (contains_by_value(sf.type, st)) {
+            D.error("S015", f.span, "'" + st->display + "' contains itself by value through field '" + f.name + "'; use a pointer");
+            sf.type = T.error();
+        }
+        for (const Attr &a : f.attrs) {
+            if (a.name == "deprecated") sf.deprecated = deprecation(a);
+            else if (a.name == "bits") D.error("S025", a.span, "'@bits' was removed: lay bits out with a 'packed struct(u8) { kind: u3, … }'");
+            else if (a.name == "align") unsupported(a.span, "'@align' on a field (comes with explicit struct layout)");
+            else if (a.name == "delegate") delegates_[st].push_back({st->fields.size(), &a}); // 方法都登记了再生成
+            else attr_misplaced(a, "a field");
+        }
+        st->fields.push_back(sf);
+    }
+    if (st->decl->packed) packed_layout(st);
+    // 默认值：类型都定了再查（默认值里可能用到别的结构体）
+    for (size_t i = 0; i < st->decl->fields.size() && i < st->fields.size(); i++) {
+        const FieldDecl &f = st->decl->fields[i];
+        if (!f.value) continue;
+        hir::Expr *e = expr(f.value, st->fields[i].type);
+        if (!is_constant(e)) {
+            D.error("S019", f.value->span, "a field's default value must be a compile-time constant");
+            continue;
+        }
+        st->fields[i].default_value = e;
+    }
+}
+
+// packed struct(u8)：字段从低位往高位排、一位不差，位数加起来等于底下整数的位数（syntax.md 第 5 节）
+void Checker::packed_layout(StructType *st) {
+    Type *bt = resolve_type(st->decl->tag);
+    auto *it = dyn_cast<IntType>(bt);
+    if (!it) {
+        if (bt->kind != TK::error) D.error("S002", st->decl->tag->span, "a packed struct's backing type is an integer: 'packed struct(u8)', found " + type_name(bt));
+        return;
+    }
+    unsigned off = 0;
+    bool ok = true;
+    for (StructField &f : st->fields) {
+        unsigned n = packed_bits(f.type);
+        if (!n) {
+            if (f.type->kind != TK::error) D.error("S002", f.span, "a packed struct's field is an integer, bool, enum or another packed struct; '" + f.name + "' is " + type_name(f.type));
+            ok = false;
+            continue;
+        }
+        st->bit_offset.push_back((u16)off);
+        off += n;
+    }
+    if (ok && off != it->bits) {
+        D.error("S002", st->decl->tag->span, "the fields of '" + st->display + "' take " + std::to_string(off) + " bits, but its backing " + type_name(it) + " has " + std::to_string(it->bits));
+        ok = false;
+    }
+    if (ok) st->backing = it;
+}
+
+unsigned Checker::packed_bits(const Type *t) {
+    if (auto *i = dyn_cast<IntType>(t)) return i->bits;
+    if (t->kind == TK::bool_) return 1;
+    if (auto *e = dyn_cast<EnumType>(t)) return e->tag ? e->tag->bits : 0;
+    if (auto *s = dyn_cast<StructType>(t); s && s->backing) return s->backing->bits;
+    return 0;
+}
+
+bool Checker::contains_by_value(Type *t, NamedType *self) {
+    if (t == self) return true;
+    if (auto *a = dyn_cast<ArrayType>(t)) return contains_by_value(a->elem, self);
+    if (auto *s = dyn_cast<StructType>(t)) {
+        if (s->state == NamedType::State::resolving) return false; // 外层正在排的那个：在它自己那里查
+        for (auto &f : s->fields)
+            if (contains_by_value(f.type, self)) return true;
+    }
+    if (auto *u = dyn_cast<UnionType>(t)) {
+        if (u->state == NamedType::State::resolving) return false;
+        for (auto &v : u->variants)
+            if (contains_by_value(v.payload, self)) return true;
+    }
+    return false;
+}
+
+hir::Function *Checker::new_function(const FnDecl *f, NamedType *owner) {
+    auto *fn = P.make<hir::Function>();
+    fn->decl = f;
+    fn->owner = owner;
+    fn->span = f->span;
+    fn->is_extern = f->is_extern;
+    fn->is_export = f->is_export;
+    fn->display = owner ? owner->display + "." + f->name.str() : f->name.str();
+    fn->symbol = (f->is_extern || f->is_export) ? f->name.str() : symbol_name(f->name, owner);
+    fn->module = unit_;
+    if (env_) fn_env_[fn] = env_; // 泛型类型实例的方法：查体时要它的绑定
+    if (owner)
+        if (auto it = type_site_.find(owner); it != type_site_.end()) instance_site_[fn] = it->second;
+    if (!f->is_extern && !f->is_export && !is_operator_name(f->name)) // 类型函数（返回 type）和类型一样用 PascalCase
+        check_name(f->name, f->name_span, is_type_kw(f->ret) ? "type function" : owner ? "method" : "function", is_type_kw(f->ret));
+    P.functions.push_back(fn);
+    return fn;
+}
+
+void Checker::resolve_signature(hir::Function *fn) {
+    const FnDecl *f = fn->decl;
+    NamedType *outer = cur_struct_;
+    Env *outer_env = env_;
+    cur_struct_ = fn->owner;
+    env_ = fn_env_.lookup(fn);
+    Type *outer_self = self_type_;
+    self_type_ = fn_self_.lookup(fn); // 接口默认实现的实例：Self 是具体的类型
+    std::vector<Type *> params;
+    bool seen_default = false;
+    for (const Param &p : f->params) {
+        for (const Attr &a : p.attrs) D.error("S025", a.span, "attributes don't go on parameters");
+        if (compile_time_param(p)) continue; // 编译期的参数在实例的绑定里，不传
+        if (isa<ContainerTypeExpr>(p.type)) D.error("S005", p.type->span, "an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct { … };'");
+        Type *t = isa<ContainerTypeExpr>(p.type) ? T.error() : resolve_type(p.type);
+        if (p.value) {
+            seen_default = true;
+            // 默认值在调用处补上，要是编译期常量（syntax.md 第 4 节）；它自己报过错的不再报
+            size_t before = D.count();
+            hir::Expr *dv = expr(p.value, t);
+            if (D.count() == before && dv->type->kind != TK::error && !is_constant(dv))
+                D.error("S024", p.value->span, "a default value must be a compile-time constant (it's filled in at each call)");
+        } else if (seen_default) {
+            D.error("S024", p.span, "parameters with default values must come last; '" + p.name + "' comes after one");
+        }
+        if (!f->is_extern && !fn_env_.count(fn)) check_name(p.name, p.span, "parameter", false);
+        auto *l = P.make<hir::Local>();
+        l->name = p.name.str();
+        l->type = t;
+        l->span = p.span;
+        l->is_param = true;
+        l->param_index = (unsigned)params.size();
+        fn->params.push_back(l);
+        params.push_back(t);
+    }
+    Type *ret = T.error();
+    if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(f->ret)) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
+        NamedType *rt = new_named(ce, fn->display + ".Result");
+        resolve_named(rt);
+        ret = rt;
+    } else if (f->ret) {
+        ret = resolve_type(f->ret);
+    }
+    fn->type = T.function(params, ret);
+    cur_struct_ = outer;
+    env_ = outer_env;
+    self_type_ = outer_self;
+    fn_attrs(fn, f);
+    if (f->is_inline) fn->inline_ = hir::Function::Inline::always; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
+    if (f->is_extern || fn->is_export) {
+        // C 的调用约定：这一批只有标量（结构体、切片怎么传要按 clang 算，第五批）
+        auto scalar = [](Type *t) { return t->is_int() || t->is_float() || t->kind == TK::bool_ || t->kind == TK::pointer || t->kind == TK::void_ || t->kind == TK::error; };
+        bool ok = scalar(ret);
+        for (Type *t : params) ok = ok && scalar(t);
+        if (!ok) D.error("S005", f->name_span, "passing structs or slices to / from C is not supported yet (comes in batch 5)");
+    }
+    if (f->is_extern) {
+        if (f->body && !isa<Unsupported>(f->body)) D.error("S002", f->body->span, "an extern function has no body");
+    } else if (!f->body) {
+        D.error("P001", f->name_span, "the function '" + f->name + "' needs a body");
+    } else {
+        bodies_.push_back(fn);
+    }
+}
+
+// 全局变量；owner 不为空时是类型里的（符号名是 类型.名字，泛型类型每个实例一份）
+void Checker::resolve_global(Symbol &s, NamedType *owner) {
+    auto *v = cast<VarDecl>(s.decl);
+    auto *g = P.make<hir::Global>();
+    g->name = v->name.str();
+    g->symbol = v->is_extern ? v->name.str() : symbol_name(v->name, owner);
+    g->is_mut = !v->is_const;
+    g->is_threadlocal = v->is_threadlocal;
+    g->span = v->span;
+    g->module = unit_;
+    s.global = g;
+    global_attrs(g, v);
+    Type *t = v->type ? resolve_type(v->type) : nullptr;
+    if (!v->value) {
+        D.error("S019", v->name_span, "a global needs an initial value (write '= undefined' to leave it zeroed)");
+        g->type = t ? t : T.error();
+        P.globals.push_back(g);
+        return;
+    }
+    if (isa<UndefinedLit>(v->value)) {
+        if (!t) D.error("S006", v->value->span, "'undefined' needs a type: write 'var x: T = undefined;'");
+        g->type = t ? t : T.error();
+        P.globals.push_back(g);
+        return;
+    }
+    hir::Expr *e = expr(v->value, t);
+    if (!t) {
+        t = e->type;
+        if (t->is_untyped()) {
+            D.error("S006", v->value->span, "this literal has no type to land on; write it: 'const " + v->name + ": i32 = …'");
+            t = T.error();
+        }
+    }
+    if (!is_constant(e) && e->type->kind != TK::error) {
+        // 别的常量算出来的（const m = n * 2）编译期直接算；要调函数的得写 comptime（显式，看代码就知道哪里在编译时跑）
+        if (calls_function(e)) D.error("S019", v->value->span, "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'");
+        else if (hir::Expr *folded = fold(e, v->value->span)) e = folded;
+        else D.error("S019", v->value->span, "a global's initial value must be a compile-time constant");
+    }
+    g->type = t;
+    g->init = e;
+    P.globals.push_back(g);
+}
+
+} // namespace bs::sema

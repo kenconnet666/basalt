@@ -1,0 +1,445 @@
+// 函数值（syntax.md 第 13 节）：Fn 和 lambda、函数的 thunk，inline fn 和尾随块
+#include "sema/check/checker.h"
+
+namespace bs::sema {
+
+FnType *Checker::fn_sig(const FnTypeExpr *ft) {
+    std::vector<Type *> ps;
+    for (const Node *p : ft->params) ps.push_back(resolve_type(p));
+    return T.function(ps, ft->ret ? resolve_type(ft->ret) : T.void_t());
+}
+
+// Fn 的函数真正的签名：前面多一个上下文（不透明的指针）
+FnType *Checker::with_ctx(FnType *sig) {
+    std::vector<Type *> ps{T.pointer(T.u8_t(), true)};
+    ps.insert(ps.end(), sig->params.begin(), sig->params.end());
+    return T.function(ps, sig->ret);
+}
+
+// 一个局部变量在当前这层里怎么拿：本层的就是它，外层的经上下文（捕获一律取地址，改了外面看得见）
+hir::Expr *Checker::local_ref(hir::Local *l, Span s) { return place_in(l, (unsigned)frames_.size(), s); }
+
+hir::Expr *Checker::place_in(hir::Local *l, unsigned frame, Span s) {
+    unsigned home = local_frames_.lookup(l);
+    if (home >= frame) return P.make<hir::LocalRef>(s, l);
+    LambdaFrame &fr = frames_[frame - 1];
+    if (!fr.ctx) {
+        D.error("S002", s, "this lambda is passed as a '*fn' (a C function pointer, no context), so it can't use '" + l->name + "'");
+        return error_expr(s);
+    }
+    size_t j = (size_t)(llvm::find(fr.captured, l) - fr.captured.begin());
+    if (j == fr.captured.size()) {
+        fr.captured.push_back(l);
+        fr.ctx_type->fields.push_back({l->name, T.pointer(l->type, !l->is_mut), nullptr, l->span, nullptr});
+    }
+    Type *pt = fr.ctx_type->fields[j].type;
+    hir::Expr *ctx = P.make<hir::Deref>(fr.ctx_type, s, P.make<hir::LocalRef>(s, fr.ctx));
+    return P.make<hir::Deref>(l->type, s, P.make<hir::FieldRef>(pt, s, ctx, (unsigned)j));
+}
+
+Checker::BodyState Checker::save_body() {
+    BodyState s{cur_fn_, scopes_, std::move(loops_), defer_depth_, body_errors_, std::move(fn_locals_), std::move(owned_locals_), std::move(pending_takes_), has_scope_};
+    loops_.clear();
+    fn_locals_.clear();
+    owned_locals_.clear();
+    pending_takes_.clear();
+    defer_depth_ = 0;
+    has_scope_ = false;
+    return s;
+}
+
+void Checker::restore_body(BodyState &s) {
+    cur_fn_ = s.fn;
+    scopes_ = std::move(s.scopes);
+    loops_ = std::move(s.loops);
+    defer_depth_ = s.defer_depth;
+    body_errors_ = s.body_errors;
+    fn_locals_ = std::move(s.fn_locals);
+    owned_locals_ = std::move(s.owned_locals);
+    pending_takes_ = std::move(s.pending_takes);
+    has_scope_ = s.has_scope;
+}
+
+// |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获
+hir::Expr *Checker::lambda(const Lambda *n, Type *expected) {
+    if (expected && expected->kind == TK::error) return error_expr(n->span);
+    if (auto *o = dyn_cast_or_null<OptionalType>(expected)) expected = o->elem; // ?Fn(…)：按 Fn 查、调用方再包上
+    auto *ct = dyn_cast_or_null<ClosureType>(expected);
+    auto *pt = dyn_cast_or_null<PointerType>(expected);
+    FnType *sig = ct ? ct->sig : (pt && isa<FnType>(pt->elem)) ? cast<FnType>(pt->elem) : nullptr;
+    if (!cur_fn_) {
+        D.error("S005", n->span, "a lambda goes inside a function");
+        return error_expr(n->span);
+    }
+    if (!sig) {
+        D.error("S006", n->span, "a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
+        return error_expr(n->span);
+    }
+    if (n->params.size() != sig->params.size()) {
+        D.error("S010", n->span, "this lambda takes " + std::to_string(n->params.size()) + " parameter" + (n->params.size() == 1 ? "" : "s") + ", but here it must take " +
+                                     std::to_string(sig->params.size()));
+        return error_expr(n->span);
+    }
+    bool c_ptr = !ct;
+    auto *fn = P.make<hir::Function>();
+    unsigned id = ++lambda_count_;
+    fn->symbol = cur_fn_->symbol + ".l" + std::to_string(id);
+    fn->display = cur_fn_->display + ".l" + std::to_string(id);
+    fn->module = unit_;
+    fn->span = n->span;
+    StructType *ctx_type = nullptr;
+    hir::Local *ctx = nullptr;
+    std::vector<Type *> ps;
+    if (!c_ptr) {
+        ctx_type = T.new_struct();
+        ctx_type->name = fn->symbol + ".ctx";
+        ctx_type->display = fn->display + " context";
+        ctx_type->span = n->span;
+        ctx_type->state = NamedType::State::resolved;
+        ctx = hidden_local("__ctx", T.pointer(ctx_type, true), n->span, false);
+        ctx->is_param = true;
+        fn->params.push_back(ctx);
+        ps.push_back(ctx->type);
+    }
+    BodyState saved = save_body();
+    frames_.push_back({scopes_.size(), fn, ctx, ctx_type, {}});
+    scopes_.emplace_back();
+    cur_fn_ = fn;
+    body_errors_ = D.errors();
+    auto *body = P.make<hir::Block>(n->span);
+    for (size_t i = 0; i < n->params.size(); i++) {
+        const LambdaParam &lp = n->params[i];
+        Type *t = sig->params[i];
+        if (lp.type) {
+            Type *w = resolve_type(lp.type);
+            if (w != t && w->kind != TK::error && t->kind != TK::error)
+                D.error("S002", lp.type->span, "this parameter is " + type_name(t) + " here, not " + type_name(w));
+        }
+        const Capture &c = *lp.pattern;
+        if (c.by_ref) D.error("S005", c.span, "a lambda parameter is a name or a pattern ('|*x|' is for captures of 'for', 'if' and 'switch')");
+        auto *l = P.make<hir::Local>();
+        l->name = c.destructure ? "__arg" + std::to_string(i) : c.name.str();
+        l->type = t;
+        l->span = c.span;
+        l->is_param = true;
+        l->param_index = (unsigned)ps.size();
+        local_frames_[l] = (unsigned)frames_.size();
+        if (!c.destructure && c.name != "_") scopes_.back()[c.name] = l;
+        fn->params.push_back(l);
+        ps.push_back(t);
+        if (c.destructure) destructure(c, P.make<hir::LocalRef>(c.span, l), body); // |.{ .x, .y }|
+    }
+    fn->type = T.function(ps, sig->ret);
+    if (auto *blk = dyn_cast<Block>(n->body)) {
+        push_stmts(body, blk->stmts);
+    } else if (sig->ret->kind == TK::void_) {
+        push_stmt(body, n->body); // |x| io.print(…)：当语句
+    } else {
+        body->stmts.push_back(make_return(n->body->span, expr(n->body, sig->ret)));
+    }
+    fn->body = body;
+    finish_body(fn, n->span, fn->display);
+    LambdaFrame fr = std::move(frames_.back());
+    frames_.pop_back();
+    restore_body(saved);
+    P.functions.push_back(fn);
+    if (c_ptr) return P.make<hir::FnRef>(expected, n->span, fn);
+    if (fr.captured.empty()) return P.make<hir::MakeClosure>(ct, n->span, fn, nullptr);
+    // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
+    auto *pre = P.make<hir::Block>(n->span);
+    std::vector<hir::Expr *> inits;
+    for (size_t j = 0; j < fr.captured.size(); j++)
+        inits.push_back(coerce(addr_of(place_in(fr.captured[j], (unsigned)frames_.size(), n->span), n->span), ctx_type->fields[j].type));
+    hir::Local *cl = hidden_local("__ctx", ctx_type, n->span, false);
+    pre->stmts.push_back(P.make<hir::VarStmt>(n->span, cl, P.make<hir::StructInit>(ctx_type, n->span, std::move(inits))));
+    hir::Expr *addr = P.make<hir::AddrOf>(T.pointer(ctx_type, true), n->span, P.make<hir::LocalRef>(n->span, cl));
+    return with_pre(pre, P.make<hir::MakeClosure>(ct, n->span, fn, addr));
+}
+
+// 具名函数当值：交给 Fn 的用一个转接函数（多一个不用的上下文参数），交给 *fn 的就是它的地址
+hir::Expr *Checker::fn_value(Symbol &s, const Ident *n, Type *expected) {
+    resolve(s);
+    hir::Function *f = s.fn;
+    if (!f || !f->type) return error_expr(n->span);
+    if (auto *ct = dyn_cast_or_null<ClosureType>(expected)) {
+        if (ct->sig != f->type) {
+            D.error("S002", n->span, "expected " + type_name(ct) + ", found '" + n->name + "' of type " + type_name(f->type));
+            return error_expr(n->span);
+        }
+        use(f);
+        return P.make<hir::MakeClosure>(ct, n->span, thunk_for(f), nullptr);
+    }
+    if (auto *pt = dyn_cast_or_null<PointerType>(expected); pt && isa<FnType>(pt->elem)) {
+        if (pt->elem != f->type) {
+            D.error("S002", n->span, "expected " + type_name(pt) + ", found '" + n->name + "' of type " + type_name(f->type));
+            return error_expr(n->span);
+        }
+        use(f);
+        return P.make<hir::FnRef>(pt, n->span, f);
+    }
+    if (expected && expected->kind == TK::error) return error_expr(n->span);
+    D.error("S006", n->span, "'" + n->name + "' used as a value needs a function type: 'Fn(…) R' or '*fn (…) R'");
+    return error_expr(n->span);
+}
+
+// 具名函数交给 Fn：在用到的模块里生成 f.fn(ctx, …) { return f(…); }
+hir::Function *Checker::thunk_for(hir::Function *f) {
+    if (auto it = thunks_.find(f); it != thunks_.end()) return it->second;
+    auto *fn = P.make<hir::Function>();
+    fn->symbol = f->symbol + ".fn";
+    fn->display = f->display;
+    fn->module = unit_;
+    fn->span = f->span;
+    std::vector<Type *> ps{T.pointer(T.u8_t(), true)};
+    auto *ctx = hidden_local("__ctx", ps[0], f->span, false);
+    ctx->is_param = true;
+    fn->params.push_back(ctx);
+    std::vector<hir::Expr *> args;
+    for (size_t i = 0; i < f->type->params.size(); i++) {
+        auto *l = hidden_local("a" + std::to_string(i), f->type->params[i], f->span, false);
+        l->is_param = true;
+        l->param_index = (unsigned)ps.size();
+        fn->params.push_back(l);
+        ps.push_back(l->type);
+        args.push_back(P.make<hir::LocalRef>(f->span, l));
+    }
+    fn->type = T.function(ps, f->type->ret);
+    hir::Expr *call = P.make<hir::Call>(f->type->ret, f->span, use(f), std::move(args));
+    auto *body = P.make<hir::Block>(f->span);
+    if (f->type->ret->kind == TK::void_) body->stmts.push_back(P.make<hir::ExprStmt>(f->span, call));
+    else body->stmts.push_back(P.make<hir::ReturnStmt>(f->span, call));
+    fn->body = body;
+    P.functions.push_back(fn);
+    thunks_[f] = fn;
+    return fn;
+}
+
+// 调一个值：Fn（上下文排在实参前面）或者 *fn（C 的函数指针）
+hir::Expr *Checker::call_value(hir::Expr *c, const Call *n) {
+    if (c->type->kind == TK::error) return error_expr(n->span);
+    FnType *sig = nullptr;
+    bool closure = false;
+    if (auto *ct = dyn_cast<ClosureType>(c->type)) sig = ct->sig, closure = true;
+    else if (auto *pt = dyn_cast<PointerType>(c->type); pt && isa<FnType>(pt->elem)) sig = cast<FnType>(pt->elem);
+    if (!sig) {
+        D.error("S011", n->callee->span, "this is " + type_name(c->type) + ", not a function, so it can't be called");
+        return error_expr(n->span);
+    }
+    if (n->args.size() != sig->params.size()) {
+        D.error("S010", n->span, "this " + type_name(c->type) + " takes " + std::to_string(sig->params.size()) + " argument" + (sig->params.size() == 1 ? "" : "s") +
+                                     ", got " + std::to_string(n->args.size()));
+        return error_expr(n->span);
+    }
+    std::vector<hir::Expr *> args;
+    for (size_t i = 0; i < n->args.size(); i++) args.push_back(expr(n->args[i], sig->params[i]));
+    return P.make<hir::CallValue>(sig->ret, n->span, c, closure ? with_ctx(sig) : sig, closure, std::move(args));
+}
+
+// 现在在哪个 inline fn 的体里（贴块时块是写在调用处的，往外找）；不在是空
+Checker::PasteFrame *Checker::paste_target() {
+    for (size_t i = pastes_.size(); i-- > 0;)
+        if (!pastes_[i].in_block) return &pastes_[i];
+    return nullptr;
+}
+
+// 要不要贴：有尾随块，或者有表达式 lambda 交给 Fn 参数（体是块的 lambda 照普通的交）
+bool Checker::wants_paste(const hir::Function *fn, const Call *n, size_t self_n) {
+    if (!fn->decl || !fn->decl->is_inline || !fn->type) return false;
+    if (n->trailing) return true;
+    for (size_t k = 0; k < n->args.size(); k++) {
+        auto *l = dyn_cast<Lambda>(n->args[k]);
+        if (l && !isa<Block>(l->body) && k + self_n < fn->type->params.size() && isa<ClosureType>(fn->type->params[k + self_n])) return true;
+    }
+    return false;
+}
+
+// inline fn 的调用贴进来：参数先算好存进局部变量（名字就是参数名，作用域只有 inline fn 的体），
+// 尾随块和表达式 lambda 记下来等体里调到时贴；self_args 是 x.f() 的 x
+hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir::Expr *> self_args, const std::vector<hir::Expr *> *pre) {
+    const FnDecl *f = fn->decl;
+    if (fn->module != unit_) {
+        unsupported(n->span, "pasting an inline fn from another module");
+        return error_expr(n->span);
+    }
+    std::vector<const Param *> rparams; // 运行时的参数（和 fn->type->params 一一对应）
+    for (const Param &p : f->params)
+        if (!compile_time_param(p)) rparams.push_back(&p);
+    size_t total = self_args.size() + n->args.size() + (n->trailing ? 1 : 0);
+    if (n->trailing && (fn->type->params.empty() || !isa<ClosureType>(fn->type->params.back()))) {
+        D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + fn->display + "' has none");
+        return error_expr(n->span);
+    }
+    if (total != fn->type->params.size()) {
+        D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(fn->type->params.size() - self_args.size()) + " arguments" +
+                                     (n->trailing ? " (the trailing block is the last)" : "") + ", got " + std::to_string(total - self_args.size()));
+        return error_expr(n->span);
+    }
+    PasteFrame pf{nullptr, nullptr, fn->type->ret, fn->display, {}, {}, {}, env_, cur_struct_};
+    std::vector<std::pair<const Param *, hir::Expr *>> binds;
+    for (size_t i = 0; i < fn->type->params.size(); i++) {
+        Type *pt = fn->type->params[i];
+        const Node *arg = i < self_args.size() ? nullptr : i - self_args.size() < n->args.size() ? n->args[i - self_args.size()] : n->trailing;
+        auto *lam = dyn_cast_or_null<Lambda>(arg);
+        if (auto *ct = dyn_cast<ClosureType>(pt); ct && lam && (arg == n->trailing || !isa<Block>(lam->body))) {
+            if (isa<Block>(lam->body) && ct->sig->ret->kind != TK::void_) { // 块里的 return 是外层的，块没有值
+                D.error("S010", lam->span, "a trailing block gives no value, and '" + rparams[i]->name + "' needs " + type_name(ct->sig->ret) + "; pass a lambda '|…| value' in the parentheses");
+                return error_expr(n->span);
+            }
+            pf.bodies[rparams[i]->name] = {lam, ct->sig};
+            continue;
+        }
+        if (arg == n->trailing) {
+            D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + rparams[i]->name + "' is " + type_name(pt));
+            return error_expr(n->span);
+        }
+        hir::Expr *given = pre && i < pre->size() ? (*pre)[i] : nullptr; // 泛型调用里已经查过的实参
+        binds.push_back({rparams[i], i < self_args.size() ? coerce(self_args[i], pt) : given ? coerce(given, pt) : expr(arg, pt)});
+    }
+    auto *blk = P.make<hir::Block>(n->span);
+    std::vector<hir::Local *> param_locals;
+    for (auto &[p, v] : binds) {
+        auto *l = P.make<hir::Local>();
+        l->name = p->name.str();
+        l->type = v->type;
+        l->span = p->span;
+        if (!frames_.empty()) local_frames_[l] = (unsigned)frames_.size();
+        blk->stmts.push_back(P.make<hir::VarStmt>(p->span, l, v));
+        param_locals.push_back(l);
+    }
+    Type *ret = fn->type->ret;
+    if (ret->kind != TK::void_ && ret->kind != TK::noreturn && ret->kind != TK::error) {
+        pf.result = hidden_local("__inline", ret, n->span, true);
+        blk->stmts.push_back(P.make<hir::VarStmt>(n->span, pf.result, nullptr));
+    }
+    auto *exit = P.make<hir::WhileStmt>(n->span);
+    exit->once = true;
+    pf.exit = exit;
+    // 换成 inline fn 自己的作用域（只有参数）、没有循环、它的绑定
+    pf.caller_scopes = std::move(scopes_);
+    pf.caller_loops = std::move(loops_);
+    scopes_.clear();
+    loops_.clear();
+    scopes_.emplace_back();
+    for (hir::Local *l : param_locals) scopes_.back()[l->name] = l;
+    env_ = fn_env_.lookup(fn);
+    cur_struct_ = fn->owner;
+    pastes_.push_back(std::move(pf));
+    size_t first_diag = D.count();
+    auto *ib = P.make<hir::Block>(f->body->span);
+    if (f->is_arrow) {
+        hir::Expr *v = expr(f->body, ret->kind == TK::void_ ? nullptr : ret);
+        if (pastes_.back().result) ib->stmts.push_back(P.make<hir::AssignStmt>(f->body->span, P.make<hir::LocalRef>(f->body->span, pastes_.back().result), v));
+        else ib->stmts.push_back(P.make<hir::ExprStmt>(f->body->span, v));
+    } else {
+        push_stmts(ib, cast<Block>(f->body)->stmts);
+    }
+    // !void 走到末尾：结果是没错
+    if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_ && !terminates(ib))
+        ib->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, pastes_.back().result), P.make<hir::ErrWrapOk>(eu, n->span, nullptr)));
+    exit->body = ib;
+    // inline fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
+    D.retarget(first_diag, f->span, n->span, "'" + fn->display + "' can't be pasted here: ");
+    PasteFrame done = std::move(pastes_.back());
+    pastes_.pop_back();
+    scopes_ = std::move(done.caller_scopes);
+    loops_ = std::move(done.caller_loops);
+    env_ = done.caller_env;
+    cur_struct_ = done.caller_struct;
+    blk->stmts.push_back(exit);
+    hir::Expr *value = done.result ? (hir::Expr *)P.make<hir::LocalRef>(n->span, done.result) : P.make<hir::Undef>(ret->kind == TK::error ? T.error() : ret, n->span);
+    return P.make<hir::StmtExpr>(value->type, n->span, blk, value);
+}
+
+// inline fn 的体里调了贴进来的 Fn 参数：实参在这里算，块按调用处的作用域、循环查（参数绑上实参）
+hir::Expr *Checker::paste_body(PasteFrame &pf, const PastedBody &pb, const Call *n) {
+    const Lambda *lam = pb.lambda;
+    FnType *sig = pb.sig;
+    if (n->args.size() != sig->params.size()) {
+        D.error("S010", n->span, "this takes " + std::to_string(sig->params.size()) + " arguments, got " + std::to_string(n->args.size()));
+        return error_expr(n->span);
+    }
+    if (lam->params.size() != sig->params.size()) {
+        D.error("S010", lam->span, "this trailing block takes " + std::to_string(lam->params.size()) + " value" + (lam->params.size() == 1 ? "" : "s") + ", and the inline fn passes " +
+                                       std::to_string(sig->params.size()));
+        return error_expr(n->span);
+    }
+    std::vector<hir::Expr *> vals;
+    for (size_t i = 0; i < n->args.size(); i++) vals.push_back(expr(n->args[i], sig->params[i]));
+    // 换到调用处：它的作用域（加一层放块的参数）、它的循环、它的绑定
+    auto inner_scopes = std::move(scopes_);
+    auto inner_loops = std::move(loops_);
+    Env *inner_env = env_;
+    NamedType *inner_struct = cur_struct_;
+    scopes_ = pf.caller_scopes;
+    loops_ = pf.caller_loops;
+    env_ = pf.caller_env;
+    cur_struct_ = pf.caller_struct;
+    pf.in_block = true;
+    scopes_.emplace_back();
+    auto *blk = P.make<hir::Block>(lam->span);
+    for (size_t i = 0; i < lam->params.size(); i++) {
+        const LambdaParam &lp = lam->params[i];
+        if (lp.type) {
+            Type *w = resolve_type(lp.type);
+            if (w != sig->params[i] && w->kind != TK::error) D.error("S002", lp.type->span, "this parameter is " + type_name(sig->params[i]) + " here, not " + type_name(w));
+        }
+        bind_capture(*lp.pattern, vals[i], blk);
+    }
+    hir::Expr *value = nullptr;
+    if (auto *b = dyn_cast<Block>(lam->body)) {
+        push_stmts(blk, b->stmts);
+    } else if (sig->ret->kind == TK::void_) {
+        push_stmt(blk, lam->body); // |x| io.print(…)：当语句
+    } else {
+        value = expr(lam->body, sig->ret);
+    }
+    pf.in_block = false;
+    scopes_ = std::move(inner_scopes);
+    loops_ = std::move(inner_loops);
+    env_ = inner_env;
+    cur_struct_ = inner_struct;
+    if (!value) value = P.make<hir::Undef>(sig->ret, n->span);
+    return P.make<hir::StmtExpr>(value->type, n->span, blk, value);
+}
+
+// inline fn 的体里的 return：写结果、跳出贴进来的代码（返回错误时 errdefer 要跑）
+hir::Stmt *Checker::paste_return(PasteFrame &pf, const Return *r, Span span) {
+    auto *b = P.make<hir::Block>(span);
+    auto *br = P.make<hir::BreakStmt>(span, pf.exit);
+    Type *ret = pf.ret;
+    hir::Expr *v = nullptr;
+    if (r->value) {
+        if (ret->kind == TK::void_) D.error("S002", r->value->span, "'" + pf.name + "' returns void; remove the value");
+        else v = expr(r->value, ret);
+    } else if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_) {
+        v = P.make<hir::ErrWrapOk>(eu, span, nullptr);
+    } else if (ret->kind != TK::void_ && ret->kind != TK::error) {
+        D.error("S002", span, "'" + pf.name + "' returns " + type_name(ret) + "; 'return' needs a value");
+    }
+    if (v && pf.result) {
+        b->stmts.push_back(P.make<hir::AssignStmt>(span, P.make<hir::LocalRef>(span, pf.result), v));
+        if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && !isa<hir::ErrWrapOk>(v)) {
+            br->path = isa<hir::ErrWrapErr>(v) ? hir::ErrPath::err : hir::ErrPath::unknown;
+            br->code = P.make<hir::ErrCode>(eu->set, span, P.make<hir::LocalRef>(span, pf.result));
+        }
+    }
+    b->stmts.push_back(br);
+    return b;
+}
+
+// 带捕获的 lambda（上下文在这一帧的栈上）：不能返回、不能存到这一帧外面（只挡最明显的，syntax.md 第 13.2 节）
+bool Checker::stack_closure(const hir::Expr *e) {
+    if (auto *x = dyn_cast<hir::StmtExpr>(e)) return stack_closure(x->value);
+    if (auto *w = dyn_cast<hir::OptWrap>(e)) return stack_closure(w->value);
+    if (auto *m = dyn_cast<hir::MakeClosure>(e)) return m->ctx != nullptr;
+    return false;
+}
+
+bool Checker::in_frame(const hir::Expr *p) {
+    if (isa<hir::LocalRef>(p)) return true;
+    if (auto *f = dyn_cast<hir::FieldRef>(p)) return in_frame(f->base);
+    if (auto *i = dyn_cast<hir::IndexRef>(p)) return isa<ArrayType>(i->base->type) && in_frame(i->base);
+    return false;
+}
+
+} // namespace bs::sema

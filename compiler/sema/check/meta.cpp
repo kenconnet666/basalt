@@ -1,0 +1,533 @@
+// 编译期（syntax.md 第 16 节）：comptime 求值（comptime.cpp 解释 HIR）、内建、反射、inline for、类型函数、#expect
+#include "sema/check/checker.h"
+
+namespace bs::sema {
+
+std::string Checker::source_text(Span s) const { return StringRef(mod_.src->text).slice(s.begin, s.end).str(); }
+
+Type *Checker::expect_type() {
+    note_error("expect_failed");
+    return T.error_union(T.error_literal("expect_failed"), T.void_t());
+}
+
+// 打值用哪个运行时函数：整数（枚举按标签）、浮点、bool、字符串、错误、指针；别的只打原文
+hir::ExpectKind Checker::expect_kind(const Type *t) {
+    if (IntType *it = int_repr(t); it && it->bits <= 64) return it->is_signed ? hir::ExpectKind::i64 : hir::ExpectKind::u64;
+    if (t->is_float()) return hir::ExpectKind::f64;
+    if (t->kind == TK::bool_) return hir::ExpectKind::bool_;
+    if (is_string(t)) return hir::ExpectKind::str;
+    if (isa<ErrorSetType>(t)) return hir::ExpectKind::error;
+    if (isa<PointerType>(t)) return hir::ExpectKind::ptr;
+    return hir::ExpectKind::plain;
+}
+
+// #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值（syntax.md 第 18 节）
+hir::Expr *Checker::expect(const BuiltinCall *b) {
+    Type *rt = expect_type();
+    const Node *arg = b->args[0];
+    hir::Expr *c = expr(arg, T.bool_t());
+    if (c->type->kind == TK::error) return error_expr(b->span);
+    auto *pre = P.make<hir::Block>(b->span);
+    auto *x = P.make<hir::Expect>(rt, b->span, c, source_text(arg->span));
+    if (auto *cmp = dyn_cast<hir::Compare>(c); cmp && expect_kind(cmp->lhs->type) != hir::ExpectKind::plain) {
+        auto hoist = [&](hir::Expr *&side) {
+            hir::Local *l = hidden_local("__expect", side->type, side->span, false);
+            pre->stmts.push_back(P.make<hir::VarStmt>(side->span, l, side));
+            side = P.make<hir::LocalRef>(side->span, l);
+            return side;
+        };
+        x->kind = expect_kind(cmp->lhs->type);
+        x->lhs = hoist(cmp->lhs);
+        x->rhs = hoist(cmp->rhs);
+        x->op = cmp->op;
+    }
+    return P.make<hir::StmtExpr>(rt, b->span, pre, x);
+}
+
+// #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）
+hir::Expr *Checker::expect_error(const BuiltinCall *b) {
+    if (b->args.size() != 2) {
+        D.error("S010", b->span, "#expect_error takes the expected error and an error union: '#expect_error(error.x, f())'");
+        return error_expr(b->span);
+    }
+    auto *want = dyn_cast<ErrorLit>(b->args[0]);
+    if (!want) {
+        D.error("S002", b->args[0]->span, "the first argument of #expect_error is the expected error: 'error.x'");
+        return error_expr(b->span);
+    }
+    Type *rt = expect_type();
+    note_error(want->name);
+    hir::Expr *e = check(b->args[1], nullptr);
+    auto *eu = dyn_cast<ErrorUnionType>(e->type);
+    if (!eu) {
+        if (e->type->kind != TK::error) D.error("S002", b->args[1]->span, "#expect_error needs an error union, found " + type_name(e->type));
+        return error_expr(b->span);
+    }
+    if (!eu->set->any && !eu->set->has(want->name)) {
+        D.error("S002", want->span, type_name(eu) + " can't be error." + want->name + ", so this always fails");
+        return error_expr(b->span);
+    }
+    auto *pre = P.make<hir::Block>(b->span);
+    hir::Local *tmp = hidden_local("__res", eu, e->span, false);
+    pre->stmts.push_back(P.make<hir::VarStmt>(e->span, tmp, e));
+    hir::Expr *got = coerce(P.make<hir::ErrCode>(eu->set, e->span, P.make<hir::LocalRef>(e->span, tmp)), T.any_error()); // 没出错是 0
+    hir::Expr *w = coerce(P.make<hir::ErrorConst>(T.error_literal(want->name), want->span, want->name.str()), T.any_error());
+    auto *x = P.make<hir::Expect>(rt, b->span, P.make<hir::Compare>(T.bool_t(), b->span, hir::CmpOp::eq, got, w),
+                                  source_text(b->args[0]->span.to(b->args[1]->span)));
+    x->kind = hir::ExpectKind::error_union;
+    x->lhs = got;
+    x->rhs = w;
+    return P.make<hir::StmtExpr>(rt, b->span, pre, x);
+}
+
+ComptimeHooks Checker::hooks() {
+    ComptimeHooks h;
+    h.ensure_body = [this](hir::Function *fn) { return ensure_body(fn); };
+    h.const_local = [this](const hir::Local *l) -> hir::Expr * { return const_inits_.lookup(l); };
+    return h;
+}
+
+// 不写 comptime 也在编译期算的（全局常量的初值、数组的长度）：算不了不报错，给空
+hir::Expr *Checker::fold(hir::Expr *e, Span at) { return comptime_eval(P, T, D, hooks(), e, at, /*quiet=*/true); }
+
+// 表达式里有没有调函数（全局常量的初值要调函数得写 comptime）
+bool Checker::calls_function(const hir::Expr *e) {
+    if (isa<hir::Call>(e)) return true;
+    if (auto *b = dyn_cast<hir::Binary>(e)) return calls_function(b->lhs) || calls_function(b->rhs);
+    if (auto *u = dyn_cast<hir::Unary>(e)) return calls_function(u->operand);
+    if (auto *c = dyn_cast<hir::Cast>(e)) return calls_function(c->value);
+    if (auto *c = dyn_cast<hir::Compare>(e)) return calls_function(c->lhs) || calls_function(c->rhs);
+    if (auto *s = dyn_cast<hir::StructInit>(e)) return llvm::any_of(s->fields, [](const hir::Expr *f) { return calls_function(f); });
+    if (auto *a = dyn_cast<hir::ArrayInit>(e)) return llvm::any_of(a->elems, [](const hir::Expr *f) { return calls_function(f); });
+    if (auto *f = dyn_cast<hir::FieldRef>(e)) return calls_function(f->base);
+    if (auto *i = dyn_cast<hir::IndexRef>(e)) return calls_function(i->base) || calls_function(i->index);
+    return false;
+}
+
+// 编译期调到的函数：还没查函数体的先查（存下、查完换回正在查的东西）
+bool Checker::ensure_body(hir::Function *fn) {
+    if (fn->body) return true;
+    if (!fn->decl || !fn->decl->body || fn->is_extern) return false;
+    if (fn->module != unit_) return W.mods[fn->module]->ensure_body(fn);
+    BodyState saved = save_body();
+    Env *e = env_;
+    NamedType *cs = cur_struct_;
+    Type *st = self_type_;
+    InterfaceType *ic = iface_ctx_;
+    bool qw = quiet_warnings_;
+    auto frames = std::move(frames_);
+    auto pastes = std::move(pastes_);
+    frames_.clear();
+    pastes_.clear();
+    check_body(fn);
+    frames_ = std::move(frames);
+    pastes_ = std::move(pastes);
+    env_ = e, cur_struct_ = cs, self_type_ = st, iface_ctx_ = ic, quiet_warnings_ = qw;
+    restore_body(saved);
+    return fn->body != nullptr;
+}
+
+hir::Expr *Checker::builtin(const BuiltinCall *b) {
+    Span s = b->span;
+    StringRef name = b->name;
+    llvm::ArrayRef<Node *> args = b->args;
+    auto takes = [&](size_t n) {
+        if (args.size() == n) return true;
+        D.error("S010", s, "'#" + name + "' takes " + std::to_string(n) + (n == 1 ? " argument" : " arguments") + ", got " + std::to_string(args.size()));
+        return false;
+    };
+    auto str = [&](std::string v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, std::move(v)); };
+    if (name == "expect" && args.size() == 1) return expect(b); // 两三个参数的是 llvm.expect 的提示（内建第四批）
+    if (name == "expect_error") return expect_error(b);
+    if (name == "error_name") { // #error_name(e)：错误的名字（[]const u8）
+        if (!takes(1)) return error_expr(s);
+        hir::Expr *e = check(args[0], nullptr);
+        if (e->type->kind == TK::error) return error_expr(s);
+        if (!isa<ErrorSetType>(e->type)) {
+            D.error("S002", args[0]->span, "'#error_name' takes an error, found " + type_name(e->type));
+            return error_expr(s);
+        }
+        return P.make<hir::ErrorName>(T.slice(T.u8_t(), true), s, e);
+    }
+    if (name == "hash") { // #hash(x)：u64（syntax.md 第 5.2 节）
+        if (!takes(1)) return error_expr(s);
+        hir::Expr *x = check(args[0], nullptr);
+        if (x->type->kind == TK::error) return error_expr(s);
+        if (x->type->is_untyped()) {
+            D.error("S006", args[0]->span, "'#hash' needs a typed value: write '" + source_text(args[0]->span) + " as u64'");
+            return error_expr(s);
+        }
+        auto *pre = P.make<hir::Block>(s);
+        hir::Expr *h = hash_of(x, s, pre);
+        if (!h) {
+            D.error("S002", args[0]->span, "'#hash' can't hash " + type_name(x->type) + " (give it a 'hash' method or '@derive(.hash)')");
+            return error_expr(s);
+        }
+        return with_pre(pre, h);
+    }
+    if (name == "size_of" || name == "align_of") { // #size_of(T)：生成时照 DataLayout 填常量
+        if (!takes(1)) return error_expr(s);
+        return P.make<hir::SizeOf>(T.usize(), s, resolve_type(args[0]), name == "align_of");
+    }
+    if (args.empty() && name == "StructField") return type_value(struct_field_type(), s);
+    if (args.empty() && name == "EnumField") return type_value(T.enum_field_t(), s);
+    if (name == "fields") return takes(1) ? fields_of(resolve_type(args[0]), s, args[0]->span) : error_expr(s);
+    if (name == "type_name") { // #type_name(T)：报错里的那个名字（Point、Partial(Style)、?u32）
+        if (!takes(1)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        return t->kind == TK::error ? error_expr(s) : (hir::Expr *)str(type_name(t));
+    }
+    if (name == "field") { // #field(v, 名字)：v.名字，能读能写
+        if (!takes(2)) return error_expr(s);
+        hir::Expr *base = check(args[0], nullptr);
+        const hir::StrConst *nm = ct_string(args[1], "the name");
+        return nm ? member_of(base, nm->value, s, args[1]->span) : error_expr(s);
+    }
+    if (name == "has_field") { // #has_field(T, 名字)：结构体的字段、联合的变体
+        if (!takes(2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        const hir::StrConst *nm = ct_string(args[1], "the name");
+        if (t->kind == TK::error || !nm) return error_expr(s);
+        bool has = false;
+        if (auto *st = dyn_cast<StructType>(t)) has = st->field_index(nm->value) >= 0;
+        else if (auto *ut = dyn_cast<UnionType>(t)) has = ut->variant_index(nm->value) >= 0;
+        else D.error("S002", args[0]->span, "#has_field takes a struct or a tagged union type, found " + type_name(t));
+        return P.make<hir::BoolConst>(T.bool_t(), s, has);
+    }
+    if (name == "offset_of") { // #offset_of(T, "字段")：C 的 offsetof（照生成时的布局算）
+        if (!takes(2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        const hir::StrConst *nm = ct_string(args[1], "the field name");
+        if (t->kind == TK::error || !nm) return error_expr(s);
+        auto *st = dyn_cast<StructType>(t);
+        int i = st && !st->backing ? st->field_index(nm->value) : -1;
+        if (i < 0) {
+            D.error("S012", s, "#offset_of takes a struct type and the name of one of its fields (" + type_name(t) + " has no field '" + nm->value + "')");
+            return error_expr(s);
+        }
+        return P.make<hir::IntConst>(T.usize(), s, APInt(64, field_offset(st, (size_t)i)));
+    }
+    if (name == "embed_file") { // #embed_file("路径")：文件的内容当字符串常量（相对这个 .bsl 所在的文件夹）
+        if (!takes(1)) return error_expr(s);
+        const hir::StrConst *p = ct_string(args[0], "the path");
+        if (!p) return error_expr(s);
+        llvm::SmallString<256> path(p->value);
+        if (!llvm::sys::path::is_absolute(path)) {
+            path = llvm::sys::path::parent_path(D.sources().get(s.file).path);
+            llvm::sys::path::append(path, p->value);
+        }
+        auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
+        if (!buf) {
+            D.error("S004", args[0]->span, "cannot read '" + std::string(path) + "': " + buf.getError().message());
+            return error_expr(s);
+        }
+        return str((*buf)->getBuffer().str());
+    }
+    if (name == "Struct" || name == "Union" || name == "Enum") {
+        if (!takes(1)) return error_expr(s);
+        return make_type(b, name == "Struct" ? hir::MakeKind::struct_ : name == "Union" ? hir::MakeKind::union_ : hir::MakeKind::enum_);
+    }
+    unsupported(s, "#" + name.str());
+    return error_expr(s);
+}
+
+// 类型当值（类型是 type，只在编译期有）
+hir::Expr *Checker::type_value(Type *t, Span s) {
+    if (!t || t->kind == TK::error) return error_expr(s);
+    return P.make<hir::TypeValue>(T.meta_t(), s, t);
+}
+
+// 当类型用的值（f.type、inline for 的捕获、类型函数的结果）：要检查时就知道
+Type *Checker::type_of_value(hir::Expr *e, Span at) {
+    e = ct_known(e);
+    if (e->type->kind == TK::error) return T.error();
+    if (auto *tv = dyn_cast<hir::TypeValue>(e)) return tv->of;
+    if (e->type->kind == TK::meta) D.error("S019", at, "this type must be known while checking (a 'type' variable of a type function can't be used as a type)");
+    else D.error("S018", at, "a type was expected here, found a value of type " + type_name(e->type));
+    return T.error();
+}
+
+Type *Checker::value_type(const Node *n) { return type_of_value(check(n, nullptr), n->span); }
+
+bool Checker::in_type_fn() const { return cur_fn_ && cur_fn_->type && cur_fn_->type->ret->kind == TK::meta; }
+
+// 编译期就知道的值折成常量（常量、类型、inline for 的捕获、初值是常量的 const 局部变量、常量的全局、它们不调函数算出来的）；
+// 不知道的原样返回，不报错
+hir::Expr *Checker::ct_known(hir::Expr *e) {
+    if (is_constant(e) || !ct_leaves(e)) return e;
+    hir::Expr *r = fold(e, e->span);
+    return r ? r : e;
+}
+
+bool Checker::ct_leaves(const hir::Expr *e) {
+    switch (e->kind) {
+    case hir::EK::local: return const_inits_.count(cast<hir::LocalRef>(e)->local);
+    case hir::EK::global: {
+        const hir::Global *g = cast<hir::GlobalRef>(e)->global;
+        return !g->is_mut && g->init && is_constant(g->init);
+    }
+    case hir::EK::binary: return ct_leaves(cast<hir::Binary>(e)->lhs) && ct_leaves(cast<hir::Binary>(e)->rhs);
+    case hir::EK::compare: return ct_leaves(cast<hir::Compare>(e)->lhs) && ct_leaves(cast<hir::Compare>(e)->rhs);
+    case hir::EK::logical: return ct_leaves(cast<hir::Logical>(e)->lhs) && ct_leaves(cast<hir::Logical>(e)->rhs);
+    case hir::EK::unary: return ct_leaves(cast<hir::Unary>(e)->operand);
+    case hir::EK::cast: return ct_leaves(cast<hir::Cast>(e)->value);
+    case hir::EK::field: return ct_leaves(cast<hir::FieldRef>(e)->base);
+    case hir::EK::index: return ct_leaves(cast<hir::IndexRef>(e)->base) && ct_leaves(cast<hir::IndexRef>(e)->index);
+    case hir::EK::len: return ct_leaves(cast<hir::Len>(e)->base);
+    default: return is_constant(e);
+    }
+}
+
+// 编译期就知道的字符串（字面量、常量、f.name）；不知道时报 S019
+const hir::StrConst *Checker::ct_string(const Node *n, StringRef what) {
+    hir::Expr *e = ct_known(check(n, nullptr));
+    if (auto *sc = dyn_cast<hir::StrConst>(e)) return sc;
+    if (e->type->kind == TK::error) return nullptr;
+    if (!is_string(e->type)) D.error("S002", n->span, what + " is a string ([]const u8), found " + type_name(e->type));
+    else D.error("S019", n->span, what + " must be known at compile time");
+    return nullptr;
+}
+
+// #StructField：.default 不写就是没有默认值（反射的记录在 TypeTable 里，默认值是 HIR，在这里补）
+StructType *Checker::struct_field_type() {
+    StructType *sf = T.struct_field_t();
+    if (!sf->fields[2].default_value) sf->fields[2].default_value = P.make<hir::Undef>(T.anyval_t(), Span{});
+    return sf;
+}
+
+// #fields(T)：结构体的字段、联合的变体、元组的元素是 [N]#StructField，枚举的成员是 [N]#EnumField；都是常量
+hir::Expr *Checker::fields_of(Type *t, Span s, Span arg) {
+    if (t->kind == TK::error) return error_expr(s);
+    auto str = [&](const std::string &v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, v); };
+    std::vector<hir::Expr *> items;
+    if (auto *et = dyn_cast<EnumType>(t)) {
+        StructType *ef = T.enum_field_t();
+        for (const EnumMember &m : et->members) {
+            APInt v = et->tag->is_signed ? m.value.sextOrTrunc(64) : m.value.zextOrTrunc(64);
+            items.push_back(P.make<hir::StructInit>(ef, s, std::vector<hir::Expr *>{str(m.name), P.make<hir::IntConst>(T.int_t(64, true), s, v)}));
+        }
+        return P.make<hir::ArrayInit>(T.array(ef, items.size()), s, std::move(items));
+    }
+    StructType *sf = struct_field_type();
+    auto item = [&](const std::string &name, Type *ft) {
+        return P.make<hir::StructInit>(sf, s, std::vector<hir::Expr *>{str(name), type_value(ft, s), P.make<hir::Undef>(T.anyval_t(), s)});
+    };
+    if (auto *st = dyn_cast<StructType>(t)) {
+        if (auto *nt = dyn_cast<NamedType>(st)) resolve_named(nt);
+        for (const StructField &f : st->fields) items.push_back(item(f.name, f.type));
+    } else if (auto *ut = dyn_cast<UnionType>(t)) {
+        resolve_named(ut);
+        for (const UnionVariant &v : ut->variants) items.push_back(item(v.name, v.payload));
+    } else {
+        D.error("S002", arg, "#fields takes a struct, a tagged union, an enum or a tuple type, found " + type_name(t));
+        return error_expr(s);
+    }
+    return P.make<hir::ArrayInit>(T.array(sf, items.size()), s, std::move(items));
+}
+
+// 序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；常量的元素捕获成编译期的常量，
+// 不是常量的（长度知道的数组、元组的变量）捕获成取那个元素。break 跳出整个、continue 到下一个（用到时才包只转一圈的循环）
+hir::Stmt *Checker::inline_for(const For *f) {
+    auto *outer = P.make<hir::Block>(f->span);
+    if (f->captures.size() != f->operands.size() && !f->captures.empty())
+        D.error("S010", f->span, "for has " + std::to_string(f->operands.size()) + " sequences but " + std::to_string(f->captures.size()) + " captures");
+    std::vector<std::vector<hir::Expr *>> seqs(f->operands.size());
+    std::vector<std::optional<APInt>> open(f->operands.size()); // lo..：长度跟着别的
+    std::optional<size_t> n;
+    bool ok = true;
+    for (size_t k = 0; k < f->operands.size(); k++) {
+        const Node *op = f->operands[k];
+        if (auto *r = dyn_cast<Range>(op)) {
+            hir::Expr *lo = ct_known(check(r->lo, nullptr)), *hi = r->hi ? ct_known(check(r->hi, nullptr)) : nullptr;
+            std::optional<APInt> a = const_int(lo), z = hi ? const_int(hi) : std::nullopt;
+            if (!a || (hi && !z)) {
+                if (lo->type->kind != TK::error && (!hi || hi->type->kind != TK::error))
+                    D.error("S019", r->span, "an 'inline for' range must be known at compile time");
+                ok = false;
+                continue;
+            }
+            Type *t = f->operands.size() == 1 && !lo->type->is_untyped() ? lo->type : T.usize();
+            auto *it = dyn_cast<IntType>(t);
+            if (!it) {
+                D.error("S002", r->span, "a range needs integers, found " + type_name(t));
+                ok = false;
+                continue;
+            }
+            APInt from = to128(*a, lo->type);
+            if (!hi) {
+                open[k] = from;
+                continue;
+            }
+            APInt to = to128(*z, hi->type) + (r->inclusive ? 1 : 0);
+            for (APInt v = from; v.slt(to); ++v) seqs[k].push_back(P.make<hir::IntConst>(t, r->span, v.trunc(it->bits)));
+        } else {
+            hir::Expr *e = check(op, nullptr);
+            if (e->type->kind == TK::error || !elements_of(e, op->span, outer, seqs[k])) {
+                ok = false;
+                continue;
+            }
+        }
+        if (!n) n = seqs[k].size();
+        else if (*n != seqs[k].size()) {
+            D.error("S010", op->span, "the sequences of this 'inline for' have different lengths (" + std::to_string(*n) + " and " + std::to_string(seqs[k].size()) + ")");
+            ok = false;
+        }
+    }
+    if (ok && !n) {
+        D.error("S002", f->span, "an unbounded range (lo..) needs a sequence beside it for the length");
+        ok = false;
+    }
+    if (!ok) return outer;
+    for (size_t k = 0; k < open.size(); k++)
+        if (open[k])
+            for (size_t i = 0; i < *n; i++) seqs[k].push_back(P.make<hir::IntConst>(T.usize(), f->operands[k]->span, (*open[k] + i).trunc(64)));
+    auto *all = P.make<hir::WhileStmt>(f->span); // break 的去处
+    all->once = true;
+    auto *group = P.make<hir::Block>(f->span);
+    bool used_break = false;
+    std::vector<std::vector<hir::Local *>> caps(f->captures.size());
+    size_t first_diag = D.count();
+    for (size_t i = 0; i < *n; i++) {
+        auto *iter = P.make<hir::WhileStmt>(f->body->span); // continue 的去处
+        iter->once = true;
+        auto *body = P.make<hir::Block>(f->body->span);
+        scopes_.emplace_back();
+        for (size_t k = 0; k < f->captures.size() && k < seqs.size(); k++)
+            if (hir::Local *l = bind_inline_capture(f->captures[k], seqs[k][i], body)) caps[k].push_back(l);
+        loops_.push_back({f->label, all, false});
+        loops_.back().iter = iter;
+        hir::Stmt *inner = branch(f->body);
+        LoopEntry e = loops_.back();
+        loops_.pop_back();
+        scopes_.pop_back();
+        if (inner) body->stmts.push_back(inner);
+        used_break = used_break || e.used_break;
+        if (e.used_cont) {
+            iter->body = body;
+            group->stmts.push_back(iter);
+        } else {
+            group->stmts.push_back(body);
+        }
+    }
+    D.dedupe(first_diag); // 同一个错每遍都报的只留一条
+    for (auto &ls : caps) { // 捕获在哪一遍用到就算用到了（S103；编译期的 if 可能只在有的一遍里用）
+        bool used = llvm::any_of(ls, [](const hir::Local *l) { return l->used; });
+        for (hir::Local *l : ls) l->used = used;
+    }
+    if (used_break) {
+        all->body = group;
+        outer->stmts.push_back(all);
+    } else {
+        outer->stmts.push_back(group);
+    }
+    return outer;
+}
+
+// inline for 的一个序列拆成元素：常量的数组 / 元组 / 字符串取出各个常量；变量的数组 / 元组（长度知道）存进隐藏变量、按下标取
+bool Checker::elements_of(hir::Expr *e, Span at, hir::Block *pre, std::vector<hir::Expr *> &out) {
+    Type *t = e->type;
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem)) {
+        e = P.make<hir::Deref>(p->elem, e->span, e);
+        t = p->elem;
+    }
+    e = ct_known(e);
+    if (auto *s = dyn_cast<hir::StrConst>(e)) {
+        for (char c : s->value) out.push_back(P.make<hir::IntConst>(T.u8_t(), at, APInt(8, (u8)c)));
+        return true;
+    }
+    if (auto *a = dyn_cast<hir::ArrayInit>(e); a && is_constant(a)) {
+        out = a->elems;
+        return true;
+    }
+    if (auto *si = dyn_cast<hir::StructInit>(e); si && cast<StructType>(si->type)->is_tuple() && is_constant(si)) {
+        out = si->fields;
+        return true;
+    }
+    if (auto *arr = dyn_cast<ArrayType>(t)) {
+        hir::Expr *base = hoist(e, pre, "__seq");
+        for (u64 i = 0; i < arr->len; i++) out.push_back(P.make<hir::IndexRef>(arr->elem, at, base, P.make<hir::IntConst>(T.usize(), at, APInt(64, i)), false));
+        return true;
+    }
+    if (auto *st = dyn_cast<StructType>(t); st && st->is_tuple()) {
+        hir::Expr *base = hoist(e, pre, "__seq");
+        for (size_t i = 0; i < st->fields.size(); i++) out.push_back(P.make<hir::FieldRef>(st->fields[i].type, at, base, (unsigned)i));
+        return true;
+    }
+    D.error("S019", at, "'inline for' needs a sequence known at compile time (an array, a tuple, a string constant, #fields(T) or lo..hi), found " + type_name(t));
+    return false;
+}
+
+// 一遍的捕获：常量登记成编译期的值（用到的地方直接是它，不生成变量），别的照普通的捕获；返回登记的变量（S103 要合并看）
+hir::Local *Checker::bind_inline_capture(const Capture &c, hir::Expr *v, hir::Block *into) {
+    if (c.by_ref) {
+        if (!is_place(v)) {
+            D.error("S016", c.span, "this element has no address (it's a compile-time constant)");
+            declare_failed(c);
+            return nullptr;
+        }
+        v = addr_of(v, c.span);
+    }
+    if (c.destructure || c.name == "_" || !(is_constant(v) && !c.by_ref)) {
+        bind_capture(c, v, into);
+        return c.destructure || c.name == "_" ? nullptr : find_local(c.name);
+    }
+    hir::Local *l = declare_local(c.name, c.span, v->type, false);
+    ct_values_[l] = v;
+    return l;
+}
+
+// Partial / geo.Partial：类型函数（返回 type 的函数）；不是返回空，不报错
+Symbol *Checker::type_fn_symbol(const Node *n) {
+    Symbol *s = nullptr;
+    if (auto *id = dyn_cast<Ident>(n)) {
+        if (find_local(id->name) || bound(id->name)) return nullptr;
+        s = lookup_symbol(id->name, id->span);
+    } else if (auto *f = dyn_cast<Field>(n)) {
+        if (Symbol *m = module_named(f->base)) s = module_member(*m, f->base, f->name, f->name_span, true);
+    }
+    return s && s->kind == Symbol::Kind::fn && s->generic && is_type_kw(cast<FnDecl>(s->decl)->ret) ? s : nullptr;
+}
+
+// 类型函数的实例在检查时跑一遍（comptime.cpp），得到类型；同一个实例只跑一次（记在实例所在的模块里，各模块拿到同一个类型）；
+// 类型函数自己不生成
+hir::Expr *Checker::type_fn_result(hir::Function *inst, Span at) {
+    auto &home = *W.mods[inst->module];
+    if (auto it = home.type_fn_results_.find(inst); it != home.type_fn_results_.end()) return type_value(it->second, at);
+    if (!inst->type->params.empty()) {
+        D.error("S005", at, "a type function runs at compile time, so its parameters must be too: write 'T: type' or 'comptime n: usize' ('" + inst->display + "')");
+        return error_expr(at);
+    }
+    if (!home.making_types_.insert(inst).second) {
+        D.error("S028", at, "'" + inst->display + "' needs its own result while making it (a type function can't use itself)");
+        return error_expr(at);
+    }
+    inst->comptime_only = true;
+    hir::Expr *r = comptime_eval(P, T, D, hooks(), P.make<hir::Call>(T.meta_t(), at, inst, std::vector<hir::Expr *>{}), at);
+    home.making_types_.erase(inst);
+    auto *tv = dyn_cast_or_null<hir::TypeValue>(r);
+    Type *t = tv ? tv->of : T.error();
+    home.type_fn_results_[inst] = t;
+    return type_value(t, at);
+}
+
+// #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），
+// 解释器跑到时造（名字是类型函数的实例名）
+hir::Expr *Checker::make_type(const BuiltinCall *b, hir::MakeKind k) {
+    if (!in_type_fn()) {
+        D.error("S019", b->span, "#" + b->name + " only works in type functions (functions that return 'type'): the type is named after the function's instance");
+        return error_expr(b->span);
+    }
+    hir::Expr *list = check(b->args[0], nullptr);
+    if (list->type->kind == TK::error) return error_expr(b->span);
+    Type *want = k == hir::MakeKind::enum_ ? (Type *)T.enum_field_t() : struct_field_type();
+    Type *elem = nullptr;
+    if (auto *sl = dyn_cast<SliceType>(list->type)) elem = sl->elem;
+    else if (auto *p = dyn_cast<PointerType>(list->type); p && !p->many && isa<ArrayType>(p->elem)) elem = cast<ArrayType>(p->elem)->elem;
+    if (elem != want) {
+        D.error("S002", b->args[0]->span, "#" + b->name + " takes a slice of " + type_name(want) + " (or a pointer to an array of them), found " + type_name(list->type));
+        return error_expr(b->span);
+    }
+    return P.make<hir::MakeType>(T.meta_t(), b->span, k, list, cur_fn_->symbol, cur_fn_->display);
+}
+
+} // namespace bs::sema
