@@ -2334,7 +2334,10 @@ async fn watch(io: Io) co.Task(!void) {
 - **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
   提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer` / `scope` 的释放。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
-  `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。帧的内存暂时直接走系统分配（运行时的 `bs_co_alloc`，按大小分块的池以后做）。
+  `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
+  帧的内存从 `std.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `mem.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
+  还的时候带着 `llvm.coro.size`（同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
+  一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
   编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
   紧跟着调用的 `await f(x)` 标 `coro_elide_safe`；整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
@@ -2346,7 +2349,7 @@ async fn watch(io: Io) co.Task(!void) {
 - 有栈协程（`std.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
 
 IR 要点（[llvm.md](llvm.md) 第 2 节，验证过）：
-- 用 switch 降级（clang 的 C++20 协程用的那种）：`presplitcoroutine` 的函数里 `coro.id` / `coro.begin` / `coro.suspend` / `coro.end`，帧的内存从我们的帧分配器来（按大小分块的池）；
+- 用 switch 降级（clang 的 C++20 协程用的那种）：`presplitcoroutine` 的函数里 `coro.id` / `coro.begin` / `coro.suspend` / `coro.end`，帧的内存从我们的帧分配器来（`std.co.frame_alloc`，`mem.Gpa` 的线程堆）；
   `-O0` 也跑协程那几个 pass（`buildO0DefaultPipeline` 里本来就有）。
 - 帧的大小到优化管线里才定：`#size_of` 拿不到帧的大小（原设计的"帧大小编译期知道、放在调用方的栈上"改成由 LLVM 消掉分配）。
 - `await f()` 紧跟着调用时，调用处标 `coro_elide_safe`，子任务的帧放进自己的帧（每次 0 个分配）；**让出点的 switch 标分支权重**（恢复那路重），不然这道频率门槛过不去。

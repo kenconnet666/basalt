@@ -96,6 +96,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 3. LLVM 23 的 `coro.end` 不再有返回值（要问是不是在 ramp 里用 `coro.is_in_ramp`）；帧还回去以后 clang 加一句 `coro.dead`，照加。
 4. 调试信息的规矩和普通函数一样（序言不带位置、局部变量的栏位挂 `dbg.declare`）；CoroSplit 把跨让出的变量挪进帧时把调试信息一起改好。
 5. Windows 的堆分配比 Linux 慢（每次 await 差 40～60 ns），帧的分配器要用我们自己的（按大小分块的池），不直接走 `malloc`。
+   第七批做了：`std.co.frame_alloc` / `frame_free` 走 `mem.Gpa` 的线程堆（syntax.md 第 19.1 节；Windows 上一个生成器从建到放 88 ns → 25 ns）。
 - 热重载：挂起的帧指着旧代码的 resume 函数；旧代码不卸载（照旧），它们回旧代码跑完。
 - 跨让出访问 `threadlocal` 靠 `llvm.threadlocal.address`（第 1 节）。
 

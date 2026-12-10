@@ -613,6 +613,7 @@ private:
     hir::Stmt *tail_return(const BuiltinCall *b, Span span);
     hir::Stmt *iter_for(const For *f, hir::Expr *src, hir::Block *outer);
     void async_fn(hir::Function *fn);
+    void need_frames(Span at);
     static Type *body_ret(const hir::Function *fn);
     hir::Expr *await_expr(const Await *n);
     hir::Expr *query_gen(const Query *q);

@@ -82,6 +82,7 @@ hir::Expr *Checker::query_gen(const Query *q) {
     restore_body(saved);
     NamedType *gen = yt ? std_instance("std.co", "Gen", {yt}, s) : nullptr;
     if (!gen) return error_expr(s);
+    need_frames(s);
     fn->yields = yt;
     fn->type = T.function({ctx_type}, gen);
     fn->body = body;

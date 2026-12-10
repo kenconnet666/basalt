@@ -790,7 +790,7 @@ private:
     }
 
     // ------------------------------------------------------------ 生成器（async fn 返回 co.Gen(T)，syntax.md 第 19.1 节）
-    // LLVM 的协程 pass、switch 降级（llvm.md 第 2 节，照 spikes/coro.cpp 验证过的样子）：帧的内存从运行时的 bs_co_alloc 来；
+    // LLVM 的协程 pass、switch 降级（llvm.md 第 2 节，照 spikes/coro.cpp 验证过的样子）：帧的内存从 std.co 的 frame_alloc / frame_free 来；
     // promise 是放 yield 出的值的栈槽，消费方经 #coro_promise 读
 
     void coro_begin(const hir::Function *f) {
@@ -806,7 +806,7 @@ private:
         b_.CreateCondBr(b_.CreateIntrinsic(I::coro_alloc, {}, {c.id}), alloc, start);
         b_.SetInsertPoint(alloc);
         llvm::Value *size = b_.CreateIntrinsic(I::coro_size, {usize_t()}, llvm::ArrayRef<llvm::Value *>());
-        llvm::Value *mem = b_.CreateCall(rt("bs_co_alloc", ptr_t(), {usize_t()}), {size});
+        llvm::Value *mem = b_.CreateCall(declare(P.frame_alloc).fn, {size});
         b_.CreateBr(start);
         b_.SetInsertPoint(start);
         llvm::PHINode *phi = b_.CreatePHI(ptr_t(), 2);
@@ -823,7 +823,8 @@ private:
             llvm::Value *fm = b_.CreateIntrinsic(I::coro_free, {}, {c.id, c.hdl});
             b_.CreateCondBr(b_.CreateIsNotNull(fm), do_free, dead);
             b_.SetInsertPoint(do_free);
-            b_.CreateCall(rt("bs_co_free", b_.getVoidTy(), {ptr_t()}), {fm});
+            // 带着大小还（同 clang 的 operator delete(p, size)；coro.size 在拆出来的每个函数里都换成帧的大小）
+            b_.CreateCall(declare(P.frame_free).fn, {fm, b_.CreateIntrinsic(I::coro_size, {usize_t()}, llvm::ArrayRef<llvm::Value *>())});
             b_.CreateBr(dead);
             b_.SetInsertPoint(dead);
             b_.CreateIntrinsic(I::coro_dead, {}, {c.hdl}); // 帧还回去了（同 clang）

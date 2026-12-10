@@ -631,6 +631,8 @@ struct Program {
     std::vector<StructType *> structs;
     Function *main = nullptr;
     std::vector<Test> tests; // 入口模块的在前，各模块里按声明的先后
+    // 协程的帧：std.co 的 frame_alloc(size) / frame_free(p, size)（mem.Gpa 的线程堆）；第一次碰到协程时检查里找到
+    Function *frame_alloc = nullptr, *frame_free = nullptr;
 
     // 节点都在 alloc 里；带 std::vector / std::string / APInt 的要跑析构，登记一下
     template <class T, class... A> T *make(A &&...args) {

@@ -147,6 +147,22 @@ u32 Checker::table_case(hir::Function *fn, const For *f, hir::Block *body) {
     return (u32)at->len;
 }
 
+// 协程的帧从 std.co 的 frame_alloc / frame_free 来（mem.Gpa 的线程堆）：第一次碰到协程时找到记进 P，
+// 每个有协程的模块都标一下用到了（外部链接）
+void Checker::need_frames(Span at) {
+    if (!P.frame_alloc) {
+        Symbol *a = std_decl("std.co", "frame_alloc"), *f = std_decl("std.co", "frame_free");
+        if (!a || !f || a->kind != Symbol::Kind::fn || f->kind != Symbol::Kind::fn || !a->fn || !f->fn || !a->fn->type || !f->fn->type) {
+            D.error("S004", at, "coroutines need std.co (import std.co)");
+            return;
+        }
+        P.frame_alloc = a->fn;
+        P.frame_free = f->fn;
+    }
+    use(P.frame_alloc);
+    use(P.frame_free);
+}
+
 // async fn（syntax.md 第 19.1 节）：返回类型决定是哪种协程。第七批先做生成器：返回类型里有 pub const Yield = T（co.Gen(T)），
 // 体里 yield 出 T、return; 结束。编译器只认这个约定（自己定的：不写死 std 的名字，以后自己的生成器类型也能用）；
 // 返回类型的第一个字段放协程的句柄（*anyopaque）
@@ -156,6 +172,7 @@ void Checker::async_fn(hir::Function *fn) {
         D.error("S002", f->name_span, "an async fn has a block body and can't be inline, extern or export");
         if (f->is_extern || f->is_arrow) return; // 别的照生成器查体（报过错了，不会生成），不连着报
     }
+    need_frames(f->name_span);
     auto *st = dyn_cast<StructType>(fn->type->ret);
     bool handle = st && !st->fields.empty() && isa<PointerType>(st->fields[0].type);
     if (Symbol *y = handle ? type_member(st, "Yield") : nullptr; y && y->kind == Symbol::Kind::type) {
