@@ -548,38 +548,61 @@ simd.each(8, xs, ys) |x, y| {
 | 文档注释 `///`、`//!` | 第 1 节 |
 | 类型转换的规则 | 第 2.1 节 |
 
-## 9. 给 C 用的接口和 fork 的接入点（用户 2026-12-09 定）
+## 9. 钩子：给 C / C++ 库用的接口和 fork 的接入点（用户 2026-12-09 定）
 
-第三方 C / C++ 库尽量 fork、接进我们的系统（规矩见 [build.md](build.md) 第 5.1 节）。接的办法是 std 出一套给 C 调的接口，fork 过的库只调它、不直接碰系统调用。
+第三方 C / C++ 库尽量 fork、接进我们的系统（规矩见 [build.md](build.md) 第 5.1 节）。同一天用户又定：和 C++ 只经 C 接口互通，
+**C++ 库也经钩子共用我们的线程池、内存、锁**：basalt 把这些操作导出成 C 的钩子，库用它们自己留的钩子接上，钩子不够就适当 fork 改（[syntax.md](syntax.md) 第 17.5 节）。
+两层：
+- **basalt 这边的钩子**：std 导出的 C 函数和函数表（`basalt_std.h`，第 9.1 节），加上给 C++ 的几个只有头文件的适配器（`basalt_std.hpp`，第 9.2 节）。
+- **每个库的接线**：把库自己的钩子（函数指针、回调结构体、虚接口、宏）填上我们的函数，几十行 C / C++，放在 fork 或包里（第 9.3 节）。手写，不生成。
 
 ### 9.1 `basalt_std.h`
 
-std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_std.h`（类型都是 `basalt_rt.h` 里的）：
+std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_std.h`（带 `extern "C"`；类型是 syntax.md 第 17.7 节那张表里的）：
 
 | 一组 | 函数 | 说明 |
 |---|---|---|
-| 分配 | `bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size)`；`bs_c_malloc` / `bs_c_realloc` / `bs_c_free` | 后三个给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走进程的通用分配器 |
+| 分配 | `bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size)`；`bs_c_malloc` / `bs_c_realloc` / `bs_c_free`、`bs_c_aligned_alloc` / `bs_c_aligned_free` | 后几个给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走进程的通用分配器 |
 | 日志、断言 | `bs_log(level, module, fmt, …)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | 断言失败打出调用栈（C 的行和 `.bsl` 的行都有） |
 | 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach()` | `attach`：C 库自己开的线程第一次进 basalt 时登记（线程名、错误追踪、锁检查），运行时的转接函数会自动调 |
-| 任务 | `bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_default()` | 进程只有一个任务池，C 库的线程池改成往这里投 |
-| 锁 | `bs_mutex_lock` / `unlock`、`bs_cond_wait` / `signal`、`bs_rwlock_*` | 就是 `std.sync` 的锁（全 0 能用），带锁顺序检查和 Tracy |
+| 任务 | `bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_parallel_for(pool, n, grain, fn, ctx)`、`bs_tasks_default()`、`bs_tasks_concurrency(pool)` | 进程只有一个任务池，C / C++ 库的线程池改成往这里投；等待的线程帮着跑别的任务（不死等） |
+| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `signal` / `broadcast`、`bs_rwlock_*` | 就是 `std.sync` 的锁：`bs_mutex` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里），带锁顺序检查和 Tracy |
 | IO | `bs_io_current()`、`bs_io_open` / `read` / `write` / `close`、`bs_io_sleep`、`bs_io_poll(fd, events, timeout)` | 在协程里调时等待会让出（有栈协程上跑的 C 代码不用改结构）；不在协程里时阻塞 |
 | 错误追踪、性能分析 | `bs_err_trace(file, line)`、`BS_ZONE("name")` | 库返回错误的地方记进错误返回追踪；热点加 Tracy 区段（不开 `--profile` 时是空的） |
 
-### 9.2 每一类接入点在 fork 里改什么
+### 9.2 `basalt_std.hpp`：给 C++ 的适配器
+
+只有头文件，只调 `basalt_std.h` 的 C 函数；fork 的 C++ 库用它换掉自己的 `std::mutex`、`new`、线程池：
+
+| 适配器 | C++ 那边得到什么 |
+|---|---|
+| `bs::memory_resource`（继承 `std::pmr::memory_resource`，包一个 `bs_Allocator`） | `std::pmr::vector` 这类容器走 basalt 的分配器（可以是调用方传进来的 arena） |
+| `bs::allocator<T>` | 普通 STL 容器的分配器参数、库自己的 `Allocator` 模板参数 |
+| `basalt_new_delete.hpp`：全局 `operator new` / `delete`（含对齐、`nothrow`、带大小的）换成 `bs_c_*` | 没留分配器钩子的 C++ 库也走我们的分配器；整个程序只能有一份（同 mimalloc 的 `mimalloc-new-delete.h`） |
+| `bs::mutex` / `bs::shared_mutex`（满足 Lockable / SharedLockable） | `std::lock_guard`、`std::scoped_lock`、`std::unique_lock`、`std::shared_lock`、`std::condition_variable_any` 照用；fork 时把 `std::mutex` 换成它 |
+| `bs::parallel_for(n, grain, f)` / `bs::task_group` | 库自己的并行循环、任务组投到进程的任务池 |
+| `bs::log(level, module, fmt, …)` | 库的日志接到 `bs_log` |
+
+- 钩子里不许抛 C++ 异常：适配器的函数都是 `noexcept`，分配失败时 `bs::allocator` / `operator new` 照 C++ 的规矩抛 `std::bad_alloc`（抛在 C++ 的帧里，不穿过 basalt）。
+
+### 9.3 每一类接入点在 fork 里改什么
+
+"有现成钩子的"一栏里，标了✓的是 2026-12-09 对着 `C:\code\refs` 里的源码核实过的。
 
 | 接入点 | 改什么 | 有现成钩子、不用改源码的 |
 |---|---|---|
-| 分配器 | `malloc` / `free` 改成 `bs_alloc` / `bs_free`，用调用方传进来的 `bs_Allocator`（加一个上下文参数）；只能全局换的用 `bs_c_malloc` 这组 | yyjson（`yyjson_alc`）、zstd（`ZSTD_customMem`）、FreeType（`FT_Memory`）、miniaudio、PCRE2（general context）、SQLite（`SQLITE_CONFIG_MALLOC`）；stb（`STBI_MALLOC` 宏）、libuv（`uv_replace_allocator`） |
-| 线程、线程池 | 开线程改成 `bs_thread_spawn`；自带的线程池改成 `bs_tasks_spawn`（整个进程一个池子，不会几个库各开一堆线程抢 CPU） | Jolt 物理：自己实现它的 `JobSystem` 接口接 `std.tasks` |
-| 锁 | 换成 `bs_mutex` / `bs_cond` / `bs_rwlock` | SQLite（`SQLITE_CONFIG_MUTEX`）、libcurl（share 接口的锁回调） |
+| 分配器 | `malloc` / `free` 改成 `bs_alloc` / `bs_free`，用调用方传进来的 `bs_Allocator`（加一个上下文参数）；只能全局换的用 `bs_c_malloc` 这组；C++ 库实在没有钩子就用 `basalt_new_delete.hpp` | C：yyjson（`yyjson_alc`）✓、zstd（`ZSTD_customMem`）、FreeType（`FT_Memory`）、miniaudio、PCRE2（general context）✓、SQLite（`SQLITE_CONFIG_MALLOC`）、stb（`STBI_MALLOC` 宏）、libuv（`uv_replace_allocator`）、meshoptimizer（`meshopt_setAllocator`）✓、HarfBuzz（`hb_malloc_impl` 这组宏）✓、flecs（`ecs_os_api_t` 的 `malloc_` 这组）✓；C++：Jolt（`JPH::Allocate` / `AlignedAllocate` 这几个全局函数指针）✓、enkiTS（`CustomAllocator`）✓、Recast / Detour（`rcAllocSetCustom` / `dtAllocSetCustom`）✓、ozz-animation（`SetDefaulAllocator`）✓、VMA（`VMA_SYSTEM_ALIGNED_MALLOC` 宏、`VkAllocationCallbacks`）✓ |
+| 线程、线程池 | 开线程改成 `bs_thread_spawn`；自带的线程池改成 `bs_tasks_spawn` / `bs::parallel_for`（整个进程一个池子，不会几个库各开一堆线程抢 CPU） | Jolt（继承 `JobSystemWithBarrier`，`QueueJob` / `QueueJobs` 投到 `bs_tasks`，例子在 syntax.md 第 17.5 节）✓、flecs（`ecs_os_api_t` 的 `thread_new_` / `task_new_`）✓ |
+| 锁 | 换成 `bs_mutex` / `bs_cond` / `bs_rwlock`；C++ 的 `std::mutex` 换成 `bs::mutex` | SQLite（`SQLITE_CONFIG_MUTEX`）、libcurl（share 接口的锁回调）、flecs（`mutex_new_` / `cond_new_` 这组）✓、VMA（`VMA_MUTEX` / `VMA_RW_MUTEX` 宏）✓ |
 | 文件、网络 | 读写改成 `bs_io_*`：在事件版的 `Io` 里，C 库的"阻塞"读写自动变成协程让出；测试用阻塞版；资源打包成包文件时所有库都能读 | SQLite 的 VFS 直接接 `Io`；stb_image 用回调读；libcurl 的 multi socket 接口、c-ares、libpq 的异步接口接 `bs_io_poll` |
 | 日志、断言 | 日志宏指到 `bs_log`（带模块名），`assert` 指到 `BS_C_ASSERT` | SQLite 的日志回调 |
 | 全局状态 | 改成显式的上下文对象（多个实例、测试隔离、热重载都靠它） | — |
-| 错误 | 加 `*_bs` 入口返回 `bs_res_*`（第 9.3 节）；出错的地方调 `bs_err_trace` | — |
+| 错误 | 加 `*_bs` 入口返回 `bs_res_*`（第 9.4 节）；出错的地方调 `bs_err_trace` | — |
 | 性能分析、调试 | 热点加 `BS_ZONE`；库的类型写 natvis | — |
 
-### 9.3 `*_bs` 入口：C 里用我们的类型
+- 钩子在 IR 里怎么标（分配器标 `allockind` 这组、锁什么都不能标、函数表的槽标 `!invariant.load`）实测过，见 [llvm.md](llvm.md) 第 6 节。
+
+### 9.4 `*_bs` 入口：C 里用我们的类型
 
 ```c
 /* zstd 的 fork 里加的 zstd_bs.h */
@@ -605,7 +628,7 @@ const size_t n = t1.value;
 - 读头文件时 `bs_slice_*`、`bs_res_*`、`bs_opt_*`、`bs_err`、`bs_Allocator`、`bs_Io` 这些运行时类型映射回 basalt 的切片、错误联合、可选、`Allocator`、`Io`（[syntax.md](syntax.md) 第 17.7 节），所以 `*_bs` 入口在 basalt 里就是原生的签名，不要封装层。
 - 构建顺序：先跑前端、生成 `bs_errors.h` 和 `basalt_std.h`，再编 C 源码（[build.md](build.md) 第 4.1 节的第 3、4 步本来就是这个顺序）。
 
-### 9.4 先 fork 哪些
+### 9.5 先 fork 哪些
 
 | 库 | 接哪些 |
 |---|---|
@@ -615,6 +638,8 @@ const size_t n = t1.value;
 | yyjson | 分配器（`yyjson_alc`）、`*_bs` 入口（切片进、错误值出） |
 | PCRE2 | 分配器（general context）、`*_bs` 入口 |
 | Tracy | 分配器、线程名、和 `std.prof` 对上 |
+| VMA、HarfBuzz（C++ 引擎在用） | VMA：分配宏、`VMA_MUTEX` / `VMA_RW_MUTEX` 换成 `bs::mutex` / `bs::shared_mutex`；HarfBuzz：`hb_malloc_impl` 这组宏 |
+| Jolt、meshoptimizer、Recast（用到时） | Jolt：分配的函数指针 + `JobSystem`；meshoptimizer、Recast：分配器钩子（不用改源码） |
 
 - 跟着用它的 std 模块走（[plan.md](plan.md)）：yyjson、PCRE2（还有 utf8proc、Ryu）第五批，enkiTS、Tracy 第六批，minicoro、libuv 第七批。
 

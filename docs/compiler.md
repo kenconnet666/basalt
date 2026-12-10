@@ -16,7 +16,7 @@ compiler/      编译器（C++）
   syntax/      源文件和诊断、词法、语法树、语法
   sema/        名字和 import、类型、检查 → 检查过的中间表示（basalt 自己的，带类型、和写法一一对应）、泛型、编译期求值、lambda、查询写法……
   codegen/     中间表示 → LLVM IR（IRBuilder）、调试信息（DIBuilder，直接指向 .bsl）、按 clang 算的 C 调用约定传参
-  cinterop/    clang 进程内读 C / C++ 头文件（函数、类型和布局、宏、全局变量、调用计划）、生成 C++ 转接层、进程内编 C（运行时、fork 的 C 库）、预编译开头
+  cinterop/    clang 进程内读 C 头文件（函数、类型和布局、宏、全局变量、调用计划）、生成导出的 C 头文件、进程内编 C / C++（运行时、fork 的库）、预编译开头
   backend/     TargetMachine、优化管线、出目标文件、链接（完整链接起 lld，热补丁用补丁链接器）
   build/       包和模块图、调度（线程池）、按内容缓存、测试运行器
   daemon/      常驻进程、和命令行的协议、文件监视、热重载；以后 LSP、MCP
@@ -27,7 +27,7 @@ tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
 tools/         toolchain.ps1（下载、校验固定版本的 llvm-mingw）、check_docs.py（文档检查）
-spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）：inproc_clang、ir_route、coro、cpp_interop
+spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）：inproc_clang、ir_route、coro、hooks（`.ll` + FileCheck）
 editors/       VS Code 和 JetBrains 插件（第九批）
 ```
 
@@ -65,6 +65,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - **内存**：语法树、类型、中间表示按模块放在一块 arena（`BumpPtrAllocator`）里，文件改了整块扔——LSP、热重载、增量编译都按这个粒度；不单个释放。
 - **错误**：编译器内部的不变量用 `assert` / `report_fatal_error`（失败就是编译器的 bug，带位置报）；用户代码的错误走诊断（build.md 第 4.5 节：编号、片段、改法、JSON），不用异常。
 - **生成的 IR 先过 `verifyModule`**：生成器的 bug 变成一条报错，不带进后端里崩（daemon.md 第 2.2 节）。
+- **生成 IR 照 [llvm.md](llvm.md) 第 7 节的规矩**（LLVM 给前端作者的建议逐条对照）：alloca 都在入口块、不造聚合类型的值、不整字节的类型在内存里扩成整字节、
+  属性能说的不发 `assume`、参数 `noundef`、冷路径标权重；钩子调用按第 6 节标（分配器标 `allockind`，带同步的不标）。
 - **输出确定**：同样的输入产物一字不差（顺序、名字、编号都稳定），不带时间戳和路径以外的环境信息（并行编也一样，验证过）。
 - **平台相关的只在 `*_win32.cpp` / `*_linux.cpp`**，CMake 按后缀只编本机的；能用 LLVM `Support` 的就不自己分平台。
 - **命名**：类型 `PascalCase`，函数和变量 `snake_case`，文件 `snake_case.cpp` / `.h`，常量也是 `snake_case`。
@@ -114,7 +116,7 @@ C23 那版整个在 `C:\code\basalt-c`（标签 `c-final`；常驻进程和直�
 **做完的标准**：
 - `tests/cases/run/` 里至少有：斐波那契、结构体和方法、切片循环、`defer` 在多个出口、整数除以 0 和溢出的 panic、`+%` 的回绕，两个平台输出都对；
 - 在 `hello.bsl` 上用 lldb 下断点能停，单步按 `.bsl` 的行走，局部变量照原名能看；
-- `ci.ps1` 两个平台全过。
+- `ci.ps1` 两个平台全过；用例优化完的 IR 再过一遍 O2 不再变小（llvm.md 第 7 节的自查）。
 
 **不在第一批**（后面按批加，记在 plan.md）：错误和可选的全套、`scope`、枚举 / 联合 / `switch`、泛型、接口、lambda 和尾随块、查询写法、插值字符串、编译期、
-`@derive`、包和依赖、读 C / C++ 头文件、std 的其余部分、协程、热重载、常驻进程、LSP。
+`@derive`、包和依赖、读 C 头文件和导出给 C、钩子、std 的其余部分、协程、热重载、常驻进程、LSP。

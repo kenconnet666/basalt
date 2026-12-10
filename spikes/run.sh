@@ -3,7 +3,7 @@
 #   bash spikes/run.sh inproc_clang            进程内编 C：bench / leak / hot / robust
 #   bash spikes/run.sh ir_route                直接出 LLVM IR：codegen / debug / interop / lto / hot
 #   bash spikes/run.sh coro                    无栈协程走 LLVM 的协程 pass：run / debug
-#   bash spikes/run.sh cpp_interop             C++ 互通（生成转接层 / 反向的 C++ 头）：run / lto / debug
+#   bash spikes/run.sh hooks                   钩子在 IR 里怎么标：spikes/hooks/*.ll 过 O2 再 FileCheck（只有 Linux 的 LLVM 带 opt、FileCheck）
 #   bash spikes/run.sh ir_route interop lto    只跑这几组
 # 要 apt.llvm.org 的 clang-23、llvm-23-dev 和 libclang-23-dev（头文件、libLLVM.so）、libclang-cpp23；产物放在 ~/.cache/basalt-spikes（不放 /mnt/c 上，快）。
 set -euo pipefail
@@ -15,8 +15,17 @@ mkdir -p "$work/run"
 
 # libclang-cpp 没装 -dev 包时只有带版本号的 .so，直接按路径链
 clang_cpp=$(ls "$llvm"/lib/libclang-cpp.so* | head -1)
-spike="${1:?usage: run.sh inproc_clang|ir_route|coro|cpp_interop [commands...]}"
+spike="${1:?usage: run.sh inproc_clang|ir_route|coro|hooks [commands...]}"
 shift
+
+if [ "$spike" = hooks ]; then
+    status=0
+    for f in "$here"/hooks/*.ll; do
+        if "$llvm/bin/opt" -passes='default<O2>' -S "$f" | "$llvm/bin/FileCheck" "$f"; then echo "ok   $(basename "$f")"
+        else echo "FAIL $(basename "$f")"; status=1; fi
+    done
+    exit $status
+fi
 "$llvm/bin/clang++" -std=c++17 -O1 -fno-rtti -I"$llvm/include" "$here/$spike.cpp" \
     "$clang_cpp" -L"$llvm/lib" -lLLVM -Wl,-rpath,"$llvm/lib" -o "$work/$spike"
 
@@ -26,7 +35,6 @@ if [ ${#cmds[@]} -eq 0 ]; then
         inproc_clang) cmds=(bench leak hot robust) ;;
         ir_route) cmds=(codegen debug interop lto hot) ;;
         coro) cmds=(run debug) ;;
-        cpp_interop) cmds=(run lto debug) ;;
     esac
 fi
 status=0

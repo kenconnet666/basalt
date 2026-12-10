@@ -21,6 +21,10 @@
   9. 第 1 节表里标"加"的写法。
 - 接着又定（原话"加 #Matrix 类型，建议加的几个也加，其他按照建议"）：**加 `#Matrix(R, C, T)` 类型**；第 1 节标"加"的写法都加；第 3 节标"做"的照做；
   先做第 5 节的协程和 JITLink 两个验证（它们会改 syntax.md 第 19、20 节的写法），其余的并着改 syntax.md。
+- 再定（原话"目标改为能调用 c，能导出给 c 用就可以，但是不保证对应很多东西都能完全对应，至于 c++ 那边也是一样"）：
+  **互通只要能调 C、能导出给 C**，对不上的不保证；C++ 只经 C 接口。之前做的"编译器生成 C++ 转接层、反向生成 C++ 头"不做了（第 6 节）。
+  C++ 库这样用：basalt 把一些操作导出成符合钩子的 C 操作，C++ 库用钩子，适当 fork 以适配，**共用同一套线程池、内存、锁**（[std.md](std.md) 第 9 节）。
+  其它方面也适当贴合 LLVM 的 IR：钩子怎么标实测在第 6 节，对照 LLVM 给前端作者的建议在第 7 节。
 
 ## 1. 写法直接对上 LLVM 的指令、内建函数、属性
 
@@ -49,7 +53,7 @@
 | 枚举、`bool` 的值 | `range`、`noundef` | |
 | `undefined` | 不写初始值；debug 档填 `0xAA` | 帮着查读了没初始化的值 |
 | 块里的局部变量 | `llvm.lifetime.start` / `end` | 栈槽能复用 |
-| 语言没有异常 | 所有函数 `nounwind` | 不生成展开表；C++ 的异常不许穿过 basalt 的帧（syntax.md 第 17.5 节的转接层接住） |
+| 语言没有异常 | 所有函数 `nounwind` | 不生成展开表；C++ 的异常不许穿过 basalt 的帧（在 C++ 的转接文件、钩子里接住，syntax.md 第 17.5 节） |
 | `@float_mode(.fast)` 块（加） | 这块里的浮点运算带 fast-math 标志（`nnan` `ninf` `nsz` `arcp` `contract` `afn` `reassoc` 能分开开） | 默认严格 IEEE |
 | `@unroll(n)` / `@vectorize`（以后加） | `llvm.loop` 元数据 | 同 clang 的 `#pragma clang loop` |
 | `#Vector(N, T)` 和它的内建（这些内建加） | LLVM 的向量类型；`#reduce_add` 这类 → `llvm.vector.reduce.*`；`#masked_load` / `#gather` → `llvm.masked.*` | AVX2 有对应的指令 |
@@ -137,53 +141,66 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
    - 在跑的程序里要有 ORC 的执行端（`SimpleRemoteEPCServer` 或者整个进程内的 ORC），它在 libLLVM 里（llvm-mingw 只带 DLL）：开发档的程序得链上 74 MB 的 DLL。
    - 所以 JITLink 至多是 Linux 上的一个选项；倒向两个平台都用存档的补丁链接器，要不要再实测 Linux 上的链接时间和 lldb 的 JIT 登记等用户定。
 3. 覆盖率映射指向 `.bsl`；ASan 的动态运行时在 Windows 上跑 basalt 的程序。
-4. ~~C++ 互通~~（用户提的，排在 JITLink 前面先做）：做完了，结论在第 6 节。
+4. ~~C++ 互通~~：做过（生成转接层那版），之后用户把目标改成只经 C 接口 + 钩子，结论在第 6 节。
+5. 钩子的端到端验证（做 std 的钩子那批时）：一个 fork 的 C++ 库（Jolt 或 VMA）接 `basalt_std.h` / `.hpp`，数分配走没走我们的分配器、作业跑没跑在进程的任务池上。
 
-## 6. 和 C++ 互通：编译器生成转接层
+## 6. 和 C、C++：只调 C、导出给 C；C++ 库经钩子（用户定）
 
-用户 2026-12-09 提：C++ 的东西两边导出 C 接口，各自转成符合自己写法的强类型调用。做法（自己定的，验证见下）：C 接口照样当中间层，但由编译器生成，不手写。
-取代 [syntax.md](syntax.md) 第 17.5 节"自动生成转接层现在不做、手写更可控"，改写 syntax.md 时改。
+- **互通的范围**：调 C（clang 进程内读头文件、按它算的调用约定和布局，[daemon.md](daemon.md) 第 2.2 节验证过）、导出给 C（生成 C 头文件，调用约定同样让 clang 算）。
+  对不上的（`va_list`、`long double`、复杂的宏……）跳过、报出来，手写几行 C 包一下（[syntax.md](syntax.md) 第 17 节）。
+- **C++**：只经 C 接口。只有 C++ 接口的库在包或 fork 里手写 `extern "C"` 的转接文件；C++ 调 basalt 就 `#include` 生成的 C 头文件。
+  2026-12-09 验证过"编译器自动生成 C++ 转接层、反向生成 C++ 头"（两个平台都通，release 档转接层内联掉），用户随后定不做：
+  覆盖不全（按值传的非平凡对象、迭代器、运算符、模板元编程……）又要一直维护，而实际要的是"C++ 库和我们共用资源"，钩子就够。
+  那个验证程序已删（新仓库的提交 c018369 里还有 `spikes/cpp_interop.cpp`），踩到的两条留着：
+  clang 生成的模块在 `-O0` 也要跑 O0 的管线（libstdc++ 靠 AlwaysInliner，daemon.md 第 2.2 节第 7 条；进程内编 fork 的 C++ 库照样要）；
+  Windows 上 lldb 碰到被调试的程序抛 C++ 异常偶尔卡住（5 次里 1 次，调试信息测试要带超时、卡住重跑；做 `basalt debug` 时查根因）。
+- **钩子**：basalt 把分配器、任务池、锁、日志、IO 导出成 C 函数和函数表（`basalt_std.h`），C++ 那边有只有头文件的适配器（`basalt_std.hpp`），
+  各库用自己留的钩子接上，不够就 fork 改（[std.md](std.md) 第 9 节；核实过 Jolt、flecs、enkiTS、VMA、meshoptimizer、Recast、HarfBuzz、ozz、yyjson、PCRE2 的钩子）。
 
-**basalt 调 C++**：`import cpp "physics.hpp" { 点名的类、函数、模板实例 }`，常驻进程里两趟 clang。
-1. 读头文件（加上模板实例的点名，让 clang 实例化）→ 按点名的东西生成 `extern "C"` 的转接层（C++ 源码）：
-   - 构造 `bs_X_init(self, …)`：在 basalt 给的内存上 placement new，C++ 对象按 clang 给的大小、对齐放在 basalt 的栈上、结构体里；析构 `bs_X_deinit`，对上 `scope` / `deinit`。
-   - 方法：`this` 当第一个参数（const 方法是 `const void *`）；同名的重载按参数类型起后缀（`move__Vec3`、`move__f32_f32_f32`）。
-   - 类型：标量、平凡的结构体按值过；`std::string` / `const std::string&` 参数 ← `[]const u8`（指针 + 长度）；返回的 `const std::string&` → `[]const u8` 视图；对象的引用 / 指针 → 指针。
-   - 不是 `noexcept` 的：转接层里接住异常，返回错误码（0 是成功），结果写进最后一个参数，消息存着（`bs_cpp_last_error`）→ basalt 的 `E!T`；`noexcept` 的直接返回。
-   - 虚函数接口由 basalt 实现：生成一个子类，每个纯虚函数转发到 basalt 给的函数指针 + 上下文；交给 C++ 的是经 C++ 转过的基类指针（多继承时地址要调整）。
-   - 模板：basalt 写出具体类型（`Stack(i32)`、`clamp_to(f32)`），点名成 `using … = phys::Stack<int>`、`constexpr auto … = &phys::clamp_to<float>`。
-   - 不支持的写法跳过、报出来，不硬转。
-2. 编转接层（也在进程内，IR 和 basalt 的放在同一个 LLVMContext）→ 每个转接函数的 C 调用约定、C++ 对象的布局（第 2.2 节那套，`spikes/cimport.h`）。
-- 不经转接层也能调：不抛异常的方法按 clang 算的 C++ 调用约定、修饰过的名字直接调（`arrangeCXXMethodType` + `GetAddrOfGlobal`）；C++ 的全局变量、公开字段按修饰名和 clang 的布局直接读写。
-  llvm-mingw 在 Windows 上也用 Itanium C++ ABI，两个平台同一套。
+钩子在 IR 里怎么标（2026-12-09 实测：`spikes/hooks/*.ll` 过 LLVM 23 的 `opt -passes='default<O2>'` 再 FileCheck，`bash spikes/run.sh hooks`；
+不优化的 IR 过不了这些检查，说明检查有效）：
 
-**C++ 调 basalt**：basalt 导出 C 接口，同时生成一个 C++ 头文件——带 `init` / `deinit` 的类型包成类（构造 / 析构，不许拷贝）、切片 → `std::span`、`E!T` → `std::expected<T, Error>`、错误集 → `enum class`。
-basalt 导出函数的调用约定也按这份头文件让 clang 算（和转接层同一趟）。
-
-**release 档**：C++ 编成 IR 和 basalt 的链成一个模块一起优化，转接层内联掉，没有运行时开销。
-
-验证（2026-12-09，`spikes/cpp_interop.cpp`）：
-
-| 做什么 | Windows | Linux |
+| 钩子 | 怎么标 | 实测 |
 |---|---|---|
-| run（O0）：basalt 调 C++ 的构造、析构、方法、两个重载、`std::string` 进出、异常转错误、basalt 实现虚函数接口、两个模板实例、C++ 全局变量和字段、直接调的方法；C++ 经生成的头文件调 basalt（`std::span`、`std::expected`、析构跑 basalt 的 `deinit`） | 25 项全对（libc++） | 25 项全对（libstdc++，`Body` 56 字节，Windows 上 48） |
-| 第一趟（读头文件、生成转接层）/ 第二趟（编转接层、拿调用约定和布局） | 各 0.8～1.1 s | 各 2.1～2.2 s（libstdc++ 的头文件更重） |
-| lto（O2）：basalt → 转接层 → 模板 / 另一个 C++ 文件里的方法、直接调的 C++ 方法、C++ → 包装 → basalt | 都内联掉；`geo::dist({0,0,0},{3,4,0})` 折成 `ret float 5.0` | 同左 |
-| debug（lldb）：调用栈 basalt → 转接层 → C++、C++ → 生成的包装 → basalt，各带各的源码行 | 都对；5 次里 1 次 lldb 卡住（见下） | 都对 |
+| 分配、释放（`Allocator` 的 `alloc` / `resize` / `free`，直接调和经接口值调都一样） | 调用处标 `allockind("alloc,uninitialized,aligned")` + `allocsize(1)` + `"alloc-family"="bs.Allocator"`；释放标 `allockind("free")`、指针参数 `allocptr`；不收窄 `memory(...)` | 没用上的分配连同释放整个删掉：直接调、经参数传进来的接口值调（属性标在间接调用上也认）、函数表是常量的都删；不标的对照组留着；块逃出去的留着，还多推出了 `dereferenceable_or_null(64)` |
+| 接口的函数表 | 读槽的 load 标 `!invariant.load`（表是常量、建好不改） | 循环里经接口值调：标了读槽提到循环外，不标每次都重读 |
+| 锁、条件变量、等任务 | **什么都不标**（默认的内存效果）：不能标 `memory(...)`、`readonly`、`nosync` | 锁的调用标了 `memory(argmem: readwrite, inaccessiblemem: readwrite)` 以后，LLVM 把加锁前、加锁后两次读共享变量合成一次（`shl %a, 1`）——锁就白加了；默认的两次都读 |
+| 日志、性能分析区段、panic | 出错、断言失败的路径上的调用标 `cold`，panic 标 `noreturn` | — |
+| 所有钩子 | `nounwind`（C++ 那边的实现是 `noexcept`） | — |
 
-- 两趟的时间几乎都在解析 C++ 标准库的头文件（`<string>`、`<vector>`、`<memory>`、`<expected>`、`<span>`）：常驻进程里用内存里的预编译开头（[daemon.md](daemon.md) 第 2 节），只在点名的东西变了时重新生成。
+- 分配器这条意味着：`Allocator` 照旧是接口值（胖指针），没用上的临时分配照样消掉，不用为了优化把分配器做成泛型参数。
+- 锁这条是反过来的教训：给外部函数补内存效果属性时，带同步语义的一律不标。
 
-照做的几条（踩过的）：
-1. 读头文件时为了对照调用约定，`GetAddrOfGlobal` 会把 basalt 导出的函数也声明一遍：basalt 这边在那个声明上补定义，不新建（新建的会被改名成 `xxx.2`）。
-2. 第二趟按 `-O2` 读时（release 档），转接层才能内联；`-O0` 时 clang 给函数加 `optnone` / `noinline`（同第 2.2 节的 lto）。
-3. clang 生成的模块在 `-O0` 也要跑 O0 的管线（AlwaysInliner）：libstdc++ 的 `allocator<char>::allocate` 是 `always_inline` + `extern template`，不跑就链接不上（Linux 上踩到的）。
-4. **已知问题**：Windows 上 lldb 调试时，被调试的程序抛 C++ 异常（转接层里接住的那种）偶尔会把 lldb 卡住（5 次里 1 次，重跑就过；lldb 没有不在异常上停的设置）。
-   调试信息测试要带超时、卡住就重跑；做 `basalt debug` 时再查根因（lldb 的 Windows 进程插件处理 `0x20474343` 这类异常）。
+## 7. 对照 LLVM 给前端作者的建议
 
-还没做的（要用时再做）：
-- 按值传、按值返回的非平凡 C++ 对象：要放进 basalt 给的内存（参数传地址、返回走 sret 一样的写法）；按值返回的 `std::string` 要拷进 basalt 的分配器。
-- 迭代器（生成 basalt 的迭代适配，`for (vec.iter()) |x|`）、运算符重载（映射到 basalt 的运算符重载）、静态方法、枚举类。
+LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/PerformanceTips.html)（2026-12-09 读的）逐条对照：
 
-自动转不了的：很深的模板元编程（只能实例化 basalt 写出来的具体类型）、宏形式的 API、移动语义（basalt 没有：显式 `take` 或传指针）、
-多继承的虚基类（只经转接层，不映射布局）、C++ 异常穿过 basalt 的帧（不许，转接层接住）。
+| 建议 | basalt 怎么做 |
+|---|---|
+| 照 clang 生成的 IR 写；用和库同一版本的 clang | 已经这样：协程、调用约定都是先看 clang 的输出；clang 和库都是 LLVM 23.1.7 |
+| 模块要有 data layout 和 triple | 有（`new_module` 里设） |
+| 链接属性尽量私有（`internal` / `private` / `linkonce_odr`） | 不 `pub` 的 `internal`，泛型实例和函数表 `linkonce_odr`；开发档为了热补丁留外部名字（只在开发档） |
+| 别有前驱几十上百个的基本块（统一的返回块除外） | `try` 的各个出错出口跳到统一的返回块（允许的例外）；`defer` 每个出口各抄一份，不做一个大家共用的清理块 |
+| alloca 放入口块开头、在任何调用之前 | 序言里建所有局部变量的槽（块里的也提上来），配 `lifetime.start` / `end` |
+| 别造聚合类型的值（整个 load / store 结构体、`insertvalue` / `extractvalue`） | 切片、`?T`、`E!T` 的 LLVM 结构体类型只用来排布局和 GEP，值拆成单独的标量（切片就是两个 SSA 值）；例外照用：多个返回值放寄存器返回（`{ T, i16 }`）、`with.overflow` 的结果 |
+| 别 load / store 不整字节的类型 | `bool` 在内存里是 `i8`；`u3` 这类任意位宽在内存里扩成整字节（同 clang 的 `_BitInt`）；`packed struct` 的字段在底下的整数上移位、掩码 |
+| 编辑原始内存用字节类型（保留指针来源） | LLVM 23 有了（`ByteType`）；以后 `mem.copy`、可能装指针的无标签联合用它，clang 用起来以后跟进 |
+| 能用 `zext` 就别用 `sext`；GEP 的下标自己扩到寄存器宽度 | 下标是 `usize`，本来就是寄存器宽；窄的无符号下标 `zext` |
+| 对齐都写上；原子操作必须写 | 每个 load / store 带类型的对齐 |
+| 别用特别宽的整数 | 任意位宽到 64 位为止（另有 `i128`） |
+| 少用 `ptrtoint` / `inttoptr` | 只在用户写了指针和整数互转时生成 |
+| 用分支权重标冷路径 | 出错路径、检查失败、`@cold`、`#unlikely`、协程让出点的 switch（第 2 节踩过） |
+| 少直接发算术内建（含溢出内建），除非语言要求 | release 档溢出就是 `add nsw`（不发内建）；debug 档的溢出检查用 `with.overflow`（不优化的档）；`#checked_add`、`+\|` 是语言要求的语义（InstCombine 自己也会把比较 + 选择合成 `.sat`） |
+| 少用 `llvm.assume` | 编译器自己不发 `assume`：能用属性 / 元数据说的（`nonnull`、`dereferenceable`、`range`、`align`）都用属性；`#assume` 只是给用户的口子，文档里写"少用" |
+| 加 `nsw` / `nuw`；合法时加 fast-math | 溢出是非法行为 → `nsw` / `nuw`；fast-math 只在 `@float_mode(.fast)` 里 |
+| 参数、返回值加 `noalias` / `align` / `dereferenceable` / `nonnull` | `*T` 参数都加；`noalias` 是语言里的修饰；大结构体传拷贝的地址加 `readonly noalias captures(none)` |
+| 用 TBAA | **不用**（用户定，第 0 节第 2 条）：靠显式的 `noalias` 补 |
+| GEP 加 `inbounds` | 字段、下标、指针运算都加（越出对象是非法行为） |
+| 用 `poison` 不用 `undef`；参数加 `noundef` | 所有参数 `noundef`（把 `undefined` 的值传进函数是非法行为，同 C）；`undefined` 的局部变量在 release 档就是不写初值 |
+| 标函数的内存效果，尤其外部函数 | C 库的声明拿 clang 标好的；basalt 自己的函数交给 LLVM 推；钩子按第 6 节（带同步的不标） |
+| 用 `lifetime.*`、`invariant.*`、`!invariant.load` | 块里的局部变量标 lifetime；接口函数表的槽标 `!invariant.load`（第 6 节实测） |
+| 别原样用 -O2 的管线，它是给 C / C++ 调的；检查多的语言加 LoopUnswitch / LICM，有范围检查的加 IRCE；优化完再过一遍 -O2 看还能不能变好 | 先用标准的 O2（release 档没有检查，和 C 差不多），第一批起在用例上做"再过一遍 O2"的自查；以后要是加"优化 + 保留检查"的档（同 Zig 的 ReleaseSafe），再加 IRCE 和多一遍 LoopUnswitch / LICM |
+| 别太深的循环嵌套；循环头别太早结束；与常量比较用一致的形式 | 生成循环时照做（`while` / `for` 的条件放在循环头，比较统一写 `icmp` + 常量在右） |
+| 算好的异常 `invoke` | 不适用：语言没有异常，也不调会抛的 C++（在 C++ 那边接住） |
 
+- 这些规矩归到 [compiler.md](compiler.md) 第 4 节的"生成 IR"那一条里，写生成器时照做。

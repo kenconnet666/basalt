@@ -1,4 +1,4 @@
-// 进程内用 clang 读 C / C++ 头文件、按 clang 算的调用约定调过去（ir_route 的 interop / lto、cpp_interop 共用）：
+// 进程内用 clang 读 C 头文件、按 clang 算的 C 调用约定调过去（ir_route 的 interop / lto 用；和 C++ 只经 C 接口，用户 2026-12-09 定）：
 // 一趟 clang 前端里 MultiplexConsumer 串起 [自己的、CodeGenerator、自己的]——前面那个在 clang 收尾之前算调用约定、记布局、
 // 让 clang 生成要用的 static inline 和声明；后面那个把 clang 生成的模块拿走。basalt 这边的代码由 Emitter 按计划生成。
 #pragma once
@@ -8,7 +8,6 @@
 #include <clang/AST/ASTConsumer.h>
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/Decl.h>
-#include <clang/AST/DeclCXX.h>
 #include <clang/AST/GlobalDecl.h>
 #include <clang/AST/RecordLayout.h>
 #include <clang/CodeGen/CGFunctionInfo.h>
@@ -42,11 +41,10 @@ struct CallPlan {
     ArgPlan ret;
     std::vector<ArgPlan> args;
     bool variadic = false, sret = false;
-    bool sret_after_this = false; // C++ 方法：有的 ABI 把返回值的指针排在 this 后面（clang 的 isSRetAfterThis）
     unsigned sret_index = 0;
     llvm::FunctionType *fty = nullptr;
     llvm::AttributeList attrs;
-    std::string symbol;      // 链接用的名字（C 的就是原名，C++ 的是修饰过的）
+    std::string symbol;      // 链接用的名字（clang 生成的声明里的）
     std::string unsupported; // 不为空：有这里没实现的传法
 };
 
@@ -85,15 +83,11 @@ inline void lay_out(CallPlan &p, llvm::LLVMContext &lc) {
     llvm::Type *ret = llvm::Type::getVoidTy(lc);
     if (p.ret.kind == Kind::Direct || p.ret.kind == Kind::Extend) ret = p.ret.coerce;
     p.sret = p.ret.kind == Kind::Indirect;
-    if (p.sret && !p.sret_after_this) {
+    if (p.sret) {
         p.sret_index = 0;
         params.push_back(ptr);
     }
     for (ArgPlan &a : p.args) {
-        if (p.sret && p.sret_after_this && &a == &p.args[1]) {
-            p.sret_index = (unsigned)params.size();
-            params.push_back(ptr);
-        }
         a.first = (unsigned)params.size();
         if (a.kind == Kind::Direct && a.flatten)
             for (llvm::Type *e : llvm::cast<llvm::StructType>(a.coerce)->elements()) params.push_back(e);
@@ -146,10 +140,9 @@ struct Record {
     std::map<std::string, uint64_t> offsets; // 字段 → 字节偏移（clang 的布局）
 };
 
-// 要从头文件里拿的东西；名字可以带命名空间（phys::World），记录可以写 typedef / using 的名字（模板的实例就这样点名）
+// 要从头文件里拿的东西；记录可以写 typedef 的名字，也可以写 struct 的名字
 struct ImportRequest {
-    std::vector<std::string> fns;      // 函数（C 的，或 extern "C" 的）
-    std::vector<std::string> methods;  // C++ 的方法：不经转接层，按 clang 算的 C++ 调用约定、修饰过的名字直接调
+    std::vector<std::string> fns;      // 函数
     std::vector<std::string> fn_types; // 函数指针的 typedef（basalt 实现、对面来调）
     std::vector<std::string> records;
     std::vector<std::string> macros;
@@ -158,25 +151,23 @@ struct ImportRequest {
 
 // 读头文件那一趟拿到的东西
 struct Imported {
-    std::map<std::string, CallPlan> fns; // 函数和直接调的 C++ 方法
+    std::map<std::string, CallPlan> fns;
     std::map<std::string, CallPlan> fn_types;
     std::map<std::string, Record> records;
     std::map<std::string, std::string> macros;
     std::map<std::string, std::string> globals; // 名字 → 链接用的名字
     std::vector<std::string> notes;             // 布局对照、和 clang 自己的声明对不上的地方
     int abi_mismatch = 0, layout_diff = 0;
-    std::unique_ptr<llvm::Module> module; // clang 生成的：函数声明（按对面的调用约定）、static inline / 转接层的定义、全局变量
+    std::unique_ptr<llvm::Module> module; // clang 生成的：函数声明（按 C 的调用约定）、static inline 的定义、全局变量
     double ms = 0;
 };
 
-// 按带命名空间的名字收集声明（命名空间、extern "C" 块、类的成员都往里找；同名的重载留第一个）
+// 按名字收集顶层的声明（`extern "C" { }` 块里的也算；同名的留第一个）
 inline void collect_decls(clang::DeclContext *dc, std::map<std::string, clang::NamedDecl *> &out) {
     for (clang::Decl *d : dc->decls()) {
         if (auto *nd = llvm::dyn_cast<clang::NamedDecl>(d))
-            if (nd->getDeclName().isIdentifier()) out.emplace(nd->getQualifiedNameAsString(), nd);
-        if (llvm::isa<clang::NamespaceDecl, clang::LinkageSpecDecl>(d)) collect_decls(llvm::cast<clang::DeclContext>(d), out);
-        if (auto *rd = llvm::dyn_cast<clang::CXXRecordDecl>(d))
-            if (rd->isThisDeclarationADefinition()) collect_decls(rd, out);
+            if (nd->getDeclName().isIdentifier()) out.emplace(nd->getName().str(), nd);
+        if (llvm::isa<clang::LinkageSpecDecl>(d)) collect_decls(llvm::cast<clang::DeclContext>(d), out);
     }
 }
 
@@ -207,19 +198,6 @@ public:
             compare(name, plan, decl);
             out_.fns[name] = std::move(plan);
         }
-        for (const std::string &name : req_.methods) {
-            auto *md = llvm::dyn_cast_or_null<clang::CXXMethodDecl>(by_name[name]);
-            if (!md || md->isStatic()) {
-                missing("method", name);
-                continue;
-            }
-            CallPlan plan = make_plan(clang::CodeGen::arrangeCXXMethodType(
-                cgm, md->getParent(), md->getType()->castAs<clang::FunctionProtoType>(), md));
-            auto *decl = llvm::dyn_cast<llvm::Function>(cg_.GetAddrOfGlobal(clang::GlobalDecl(md), false));
-            plan.symbol = decl ? decl->getName().str() : name;
-            compare(name, plan, decl);
-            out_.fns[name] = std::move(plan);
-        }
         for (const std::string &name : req_.fn_types) {
             auto *td = llvm::dyn_cast_or_null<clang::TypedefNameDecl>(by_name[name]);
             if (!td) {
@@ -245,7 +223,7 @@ public:
                 missing("global", name);
                 continue;
             }
-            // 生成 extern 的全局变量声明；C++ 的名字是修饰过的
+            // 生成 extern 的全局变量声明
             out_.globals[name] = cg_.GetAddrOfGlobal(clang::GlobalDecl(vd), false)->getName().str();
         }
     }
@@ -277,13 +255,10 @@ private:
             r.offsets[f->getName().str()] = lay.getFieldOffset(f->getFieldIndex()) / 8;
             fields.push_back(clang::CodeGen::convertTypeForMemory(cgm, f->getType()));
         }
-        // 对照：basalt 自己排布局（字段类型按顺序拼成普通的 LLVM 结构体）和 clang 的差在哪；有基类、虚函数的 C++ 类不比
-        auto *cxx = llvm::dyn_cast<clang::CXXRecordDecl>(rd);
+        // 对照：basalt 自己排布局（字段类型按顺序拼成普通的 LLVM 结构体）和 clang 的差在哪
         std::string note = std::string("layout ") + name + " (size " + std::to_string(r.size) + ", align " +
                            std::to_string(r.align) + ")";
-        if (cxx && (cxx->getNumBases() || cxx->isPolymorphic())) {
-            out_.notes.push_back(note + ": C++ class with bases / virtuals, clang's layout taken as is");
-        } else {
+        {
             const llvm::StructLayout *own = cg_.GetModule()->getDataLayout().getStructLayout(llvm::StructType::get(lc_, fields));
             std::string diff;
             unsigned i = 0;
@@ -309,7 +284,6 @@ private:
         };
         CallPlan p;
         p.variadic = fi.isVariadic();
-        p.sret_after_this = fi.getReturnInfo().isIndirect() && fi.getReturnInfo().isSRetAfterThis();
         p.ret = plan_arg(fi.getReturnInfo(), mem_of(fi.getReturnType()), p.unsupported);
         p.ret.flatten = false; // 只有参数会拆开；返回值的 coerce 结构体整个返回
         for (const auto &a : fi.arguments()) p.args.push_back(plan_arg(a.info, mem_of(a.type), p.unsupported));
@@ -379,7 +353,7 @@ private:
     Imported &out_;
 };
 
-// 读一个文件（C 的或 C++ 的，按扩展名）：拿到计划、布局，还有 clang 生成的模块（在 lc 里，和 basalt 的代码放一起）
+// 读一个 C 文件：拿到计划、布局，还有 clang 生成的模块（在 lc 里，和 basalt 的代码放一起）
 inline bool import_file(llvm::LLVMContext &lc, const std::string &path, const std::vector<std::string> &flags,
                         const ImportRequest &req, Imported &out) {
     double t0 = now_ms();
@@ -418,7 +392,7 @@ struct Emitter {
     llvm::Value *field(const std::string &rec, llvm::Value *addr, const char *name) {
         return b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), addr, im.records.at(rec).offsets.at(name));
     }
-    // 按 clang 给的大小和对齐在栈上留一块（C++ 的对象也能按值放在 basalt 这边）
+    // 按 clang 给的大小和对齐在栈上留一块
     llvm::Value *record(const std::string &rec) {
         const Record &r = im.records.at(rec);
         return slot(r.mem, (unsigned)r.align);

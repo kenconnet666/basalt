@@ -2,14 +2,13 @@
 #   .\spikes\run.ps1 inproc_clang              进程内编 C：bench / leak / hot / robust
 #   .\spikes\run.ps1 ir_route                  直接出 LLVM IR：codegen / debug / interop / lto / hot
 #   .\spikes\run.ps1 coro                      无栈协程走 LLVM 的协程 pass：run / debug
-#   .\spikes\run.ps1 cpp_interop               C++ 互通（生成转接层 / 反向的 C++ 头）：run / lto / debug
 #   .\spikes\run.ps1 ir_route interop lto      只跑这几组
 # llvm-mingw 不带开发用的头文件和导入库，第一次跑时补上，缓存在 %LOCALAPPDATA%\basalt\toolchain\llvm-sdk-<版本>：
 #   头文件：同版本官方包（和 tools\toolchain.ps1 共用 downloads\，没有就下载）里的 include\llvm、llvm-c、clang、clang-c，llvm-config.h 改成 mingw 的三元组；
 #   导入库：gendef + llvm-dlltool 从两个 DLL 的导出表生成。
 # 产物和测试源码在 build\spikes\。
 param(
-    [Parameter(Mandatory)][ValidateSet('inproc_clang', 'ir_route', 'coro', 'cpp_interop')][string]$Spike,
+    [Parameter(Mandatory)][ValidateSet('inproc_clang', 'ir_route', 'coro')][string]$Spike,
     [Parameter(ValueFromRemainingArguments)][string[]]$Commands
 )
 $ErrorActionPreference = 'Stop'
@@ -17,7 +16,6 @@ $Defaults = @{
     inproc_clang = 'bench', 'leak', 'hot', 'robust'
     ir_route     = 'codegen', 'debug', 'interop', 'lto', 'hot'
     coro         = 'run', 'debug'
-    cpp_interop  = 'run', 'lto', 'debug'
 }
 if (-not $Commands) { $Commands = $Defaults[$Spike] }
 

@@ -251,6 +251,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 引用 | fork 做成包（`package.jsonc` 里记上游地址和版本），和别的外部包一样用链接 + 哈希引用 |
 | 热重载 | 默认编进不热重载的 `deps` DLL（第 4.4 节）；要能热重载的，fork 时把全局状态改成显式的上下文 |
 
+- C++ 库一样（用户 2026-12-09 定）：用它们自己留的钩子（Jolt 的 `JPH::Allocate` / `JobSystem`、VMA 的分配和锁宏……）接上 `basalt_std.h` / `basalt_std.hpp`，
+  共用进程的线程池、内存、锁；没有钩子的地方 fork 改（`std::mutex` 换 `bs::mutex`、自己的线程池换 `bs::parallel_for`）。和 basalt 只经 C 接口互通，不生成 C++ 转接层。
 - 大库（SQLite、FreeType、HarfBuzz、libuv、mbedTLS）以钩子为主，只在钩子不够的地方动源码；libuv 本身就是 `Io` 的底层，不改它的 IO，只改分配、线程、日志。
 - 先 fork 的是 std 底下的：libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy（mimalloc 本身就是分配器，不用改），跟着用它的 std 模块按 plan.md 的批次做；官方包里的等用到时再 fork。
 

@@ -19,7 +19,7 @@
 | 第二批 | 常驻进程（进程内编运行时、预编译开头、按内容缓存）、错误和可选、`scope` / `defer` / `errdefer`、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc`、`basalt test` |
 | 第三批 | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`；容器和哈希 |
 | 第四批 | `inline fn` 和尾随块、lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含查询当值、`into` 聚合、方法链） |
-| 第五批 | 读 C / C++ 头文件（clang 进程内、生成 C++ 转接层、反向的 C++ 头）、fork 第一批 C 库、靠 C 库的 std；做完开始 L7（挑引擎的一个小模块移植） |
+| 第五批 | 读 C 头文件（clang 进程内）、导出给 C（生成 C 头文件）、钩子（`basalt_std.h` / `.hpp`）、fork 第一批库、靠 C 库的 std；做完开始 L7（挑引擎的一个小模块移植） |
 | 第六批 | 线程、锁、原子、任务、`#Vector` / `#Matrix`、阻塞版 `Io` |
 | 第七批 | 协程（LLVM 的协程 pass，生成器 / 任务 / 异步序列；有栈的照留）、事件版 `Io`、`for await`、结构化并发 |
 | 第八批 | 热重载（按函数打补丁）、`basalt debug`、覆盖率和消毒器、模糊测试块 |
@@ -36,8 +36,11 @@
 | 验证 | 常驻进程里调 clang / LLVM 的库编 C（`spikes/inproc_clang`） | ✅ | 两个平台：进程内编、并行、预编译开头、内存不涨、出错和崩溃后接着用，daemon.md 第 2 节 |
 | | 直接出 LLVM IR（`spikes/ir_route`） | ✅ | 两个平台：生成 IR 出目标文件、调试信息指向 `.bsl`、按 clang 算的 C 调用约定、C 和 basalt 一起 LTO、热补丁，daemon.md 第 2.2 节 |
 | | 无栈协程走 LLVM 的协程 pass（`spikes/coro`） | ✅ | 两个平台：生成器、20 万层 await、帧放进调用方的帧（要标分支权重）、lldb，llvm.md 第 2 节 |
-| | C++ 互通（`spikes/cpp_interop`） | ✅ | 两个平台：生成转接层、反向 C++ 头、O2 内联掉、lldb 两个方向（Windows 上 lldb 遇到 C++ 异常偶尔卡住，已知问题），llvm.md 第 6 节 |
-| | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；用户说先做 C++ 互通，这个暂不实测 |
+| | C++ 互通：编译器生成转接层 | 🔄 | 验证过（两个平台都通），用户 2026-12-09 改目标：只经 C 接口互通，C++ 库经钩子共用资源；验证程序删了（在提交 c018369 里），llvm.md 第 6 节 |
+| | 钩子怎么贴 IR | ✅ | `opt` 实测：分配器调用标 `allockind` 这组后没用上的分配会被删（经接口值也行）、函数表的槽标 `!invariant.load` 能提出循环、锁不能标内存效果，llvm.md 第 6 节 |
+| | 对照 LLVM 给前端作者的建议 | ✅ | llvm.md 第 7 节；规矩归到 compiler.md 第 4 节 |
+| | 钩子的端到端验证 | ⬜ | 第五批：一个 fork 的 C++ 库（Jolt 或 VMA）接 `basalt_std.h` / `.hpp`，数分配、看作业跑在进程的任务池上 |
+| | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；暂不实测 |
 | | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |
 | 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ⬜ | 第一批；存档的脚本照着重写成编 C++ 的 |
 | | 工具链：Windows 的 llvm-mingw | 🟡 | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；开发用的头文件和导入库现在在 `spikes/run.ps1` 里补，第一批并进来 |
@@ -66,9 +69,10 @@
 | | `basalt test` / `bench`、警告和 `--deny-warnings` | ⬜ | 第二批 |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
 | | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⬜ | 第二批起；命令行连它，它不在就一次性跑同一套代码 |
-| C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套） |
-| | C++：生成转接层、反向的 C++ 头 | ⬜ | 第五批；llvm.md 第 6 节 |
-| | fork 的规矩和第一批 fork（libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy） | ⬜ | 用户 2026-12-09 定照旧尽量 fork；跟着用它的 std 模块走 |
+| C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt、对不上的跳过并报出来 | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套）；用户 2026-12-09 定不保证什么都对得上 |
+| | 导出给 C：`export` / `@export`、生成 C 头文件、导不出去的报错 | ⬜ | 第五批；syntax.md 第 17.6 节 |
+| | 钩子：`basalt_std.h`（C）、`basalt_std.hpp`（C++ 适配器）、IR 里的标注 | ⬜ | 第五批；std.md 第 9 节、llvm.md 第 6 节；C++ 只经 C 接口和钩子（用户 2026-12-09 定） |
+| | fork 的规矩和第一批 fork（libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy；C++ 引擎在用的 VMA、HarfBuzz） | ⬜ | 用户 2026-12-09 定照旧尽量 fork、C++ 库也接钩子；跟着用它的 std 模块走 |
 | 标准库 | `io`、`fmt`、`mem`、`collections`、`hash`、`testing` | ⬜ | `std/` 从存档带过来（.bsl），第一批起按新语法改、跟着编译器的进度接上 |
 | | `text`、`json`、`regex`、`time`、`log`、`c` | ⬜ | 第五批（靠 utf8proc、yyjson、PCRE2） |
 | | `thread`、`sync`、`atomic`、`tasks`、`simd`、`math`（矩阵）、阻塞版 `Io` | ⬜ | 第六批 |

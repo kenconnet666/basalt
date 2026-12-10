@@ -193,7 +193,8 @@ float h = size.h;
 - 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
 - 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| x + y`、尾随块的 `|.{ k, v }|`（要拆开的参数先进临时变量，体前面拆）。
 - 解构也能赋给已有的变量（自己提的，用户 2026-12-09 同意）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边先整个算出来放进临时变量，再逐个赋。
-- `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
+- `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。把没初始化的值传进函数是非法行为
+  （自己定的，同 C；IR 里参数都标 `noundef`，[llvm.md](llvm.md) 第 7 节）。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
 - 线程局部变量：`threadlocal var depth: u32 = 0;` → `thread_local uint32_t app_depth = 0;`（只能在顶层；热重载时原地保留，按函数打补丁不换模块，第 20 节）。
   IR 要点：每次访问都经 `llvm.threadlocal.address`（协程可能在别的线程恢复，不能把地址缓存过让出点）。
 
@@ -1776,6 +1777,9 @@ const bad = UserSchema.check(u);                     // 哪些字段不对（字
 
 ## 17. 和 C、C++
 
+**目标**（用户 2026-12-09 改）：能调 C、能导出给 C 用就够；**不保证 C 的每样东西都对得上**，对不上的跳过、报出来，要用就手写几行 C 包成对得上的函数。
+C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程池、锁时，经钩子（第 17.5 节、[std.md](std.md) 第 9 节），不生成 C++ 的转接层。
+
 常驻进程里 clang 读头文件（C++ AST），把声明翻成一个 basalt 模块做类型检查；调用按 clang 算的 C 调用约定生成（结构体怎么拆、传地址还是按值），
 结构体布局一律拿 clang 算的，`static inline` 由 clang 生成定义（[daemon.md](daemon.md) 第 2.2 节验证过）。下面的等价的 C 就是"照原名调用"。
 
@@ -1812,10 +1816,13 @@ const bad = UserSchema.check(u);                     // 哪些字段不对（字
 | `void *` | `?*anyopaque` |
 | `int (*)(void *, int)` | `?*fn (?*anyopaque, i32) i32` |
 | `T[N]` | `[N]T` |
-| `struct` / `union` / `enum` | 同名；位域、`#pragma pack` 的字段也能直接读写（布局交给 C 编译器，生成 C 以后才做得到） |
+| `struct` / `union` / `enum` | 同名；字段按 clang 算的偏移读写（`_Alignas`、`#pragma pack` 也对）；位域按 clang 的位布局读写 |
 | 常量宏 `#define N 4` | 编译期常量 |
-| 函数式宏 | 简单的翻出签名做类型检查；调用时生成一个包着宏的小 C 函数（clang 进程内编，release 档内联掉） |
+| 函数式宏 | 只翻简单的（像函数那样用、参数和结果都对得上）：调用时生成一个包着它的小 C 函数（进程内编）；别的不翻 |
 | `static inline` 函数、变参函数（`printf`） | 直接调（`static inline` 由 clang 生成定义；变参按 C 的调用约定传，都验证过） |
+
+对不上的（不保证；读头文件时跳过，`basalt dump c-import` 列出跳过了哪些、为什么）：`va_list` 参数、`long double`、`_Complex`、
+`setjmp` / `longjmp`（会跳过 basalt 的 `defer`）、语句宏和拼名字（`##`）的宏、没有原型的旧式函数。要用就在包里写几行 C，把它包成参数、结果都对得上的函数。
 
 ```zig
 import sqlite;
@@ -1906,23 +1913,10 @@ fn demo(x: i64) !void {
 typedef struct app_Db { sqlite3 *raw; } app_Db;   /* 和一个指针一样大，放寄存器里传 */
 ```
 
-### 17.5 C++
+### 17.5 C++：经 C 接口；C++ 库经钩子共用我们的资源
 
-- **有 C 接口的 C++ 库**（`extern "C"` 的头文件，各家 SDK 的 C API、cimgui 这类）：和 C 一样登记、`import`；C++ 源文件进 `"sources"` 用 clang++ 编，自动链 libc++（Windows 上是 llvm-mingw 的）。
-- **只认 MSVC 的 C++ 库**：fork 一份改成能用 llvm-mingw 编，或者只用它的 C / COM 接口（[build.md](build.md) 第 5 节）。
-- **只有 C++ 接口的**：编译器生成 `extern "C"` 的转接层（用户 2026-12-09 提的做法，[llvm.md](llvm.md) 第 6 节验证过），不用手写：
-
-```zig
-const phys = import cpp "physics/World.hpp" { World, Body, Listener, Stack(i32), clamp_to(f32) };
-
-scope w = try phys.World.init(9.8);              // 构造：对象按 clang 给的大小放在 basalt 的栈上；块结束调析构
-const ball = try w.add("ball", .{ .x = 0, .y = 10, .z = 0 });   // []const u8 → std::string；会抛的方法是 !T
-ball.move__f32_f32_f32(1, 1, 1);                 // 重载按参数类型起后缀
-try w.step(1.0 / 60.0) catch |e| log.warn($"{e}：{phys.last_error()}");
-```
-
-- 生成的转接层、类型怎么过 C 这一层、虚函数接口由 basalt 实现、模板实例、直接按修饰名调的方法、还没做和做不到的，都在 llvm.md 第 6 节；release 档转接层内联掉。
-- 以前手写转接文件的做法（下面这样）照样可以，生成的转接层就是这个样子：
+- **有 C 接口的 C++ 库**（`extern "C"` 的头文件，各家 SDK 的 C API、cimgui 这类）：和 C 一样登记、`import`；C++ 源文件进 `"sources"`，进程内用 clang++ 编，自动链 C++ 标准库。
+- **只有 C++ 接口的**：在包里（或 fork 里）手写一个 `extern "C"` 的转接文件，只包要用的那几个，几十行：
 
 ```cpp
 // shim/physics_c.h
@@ -1954,22 +1948,60 @@ defer phys.world_free(w);
 if (phys.world_step(w, 1.0 / 60.0) != 0) return error.step_failed;
 ```
 
-- C++ 的异常不能穿过 basalt 的栈帧（basalt 的 `defer` 不会跑）：转接层里接住，转成返回值。
-- **反过来 C++ 调 basalt**：`export` 的声明生成一个 C++ 头文件——C 的那层 + 强类型的包装（带 `init` / `deinit` 的类型包成类、切片 → `std::span`、`E!T` → `std::expected`、错误集 → `enum class`）；
-  迁移 C++ 引擎时一个模块一个模块地挪（C++ 引擎也改用 llvm-mingw 编）。
+- C++ 的异常不能穿过 basalt 的栈帧（basalt 的函数都是 `nounwind`，`defer` 不会跑）：转接文件里接住，转成返回值。
+- **C++ 调 basalt**：`#include` 生成的 C 头文件（第 17.6 节，带 `extern "C"`），要包成类就在 C++ 那边自己包。
+- **只认 MSVC 的 C++ 库**：fork 一份改成能用 llvm-mingw 编，或者只用它的 C / COM 接口（[build.md](build.md) 第 5 节）。
 
-### 17.6 调试和编译速度
+**钩子**（用户 2026-12-09 定）：basalt 把分配器、任务池、锁、日志、IO 导出成 C 的钩子（`basalt_std.h`），C / C++ 库按自己留的钩子接上，
+钩子不够就 fork 改——整个进程一个分配器、一个任务池、一套带顺序检查和 Tracy 的锁，不会几个库各开一堆线程抢 CPU。C++ 那边有几个只有头文件的适配器（`basalt_std.hpp`：
+`std::pmr::memory_resource`、满足 Lockable 的 `bs::mutex`、并行循环……）。每个库怎么接、IR 里怎么标见 [std.md](std.md) 第 9 节、[llvm.md](llvm.md) 第 6 节。
 
-- basalt、C 库、C++ 库的调试信息同一种（Windows 的 CodeView / PDB、Linux 的 DWARF）：调用栈从 basalt 一路进到 C、C++ 和 DLL，反过来也一样，一个调试器里单步；
-  basalt 的帧显示 `.bsl` 的行，C、C++ 的帧显示它们自己的源码（llvm.md 第 6 节验证过两个方向）。
-- 调试器格式化：运行时带 natvis（VS、VS Code）、lldb 和 gdb 的格式化脚本——切片显示成元素、可选显示值或 null、错误联合显示值或错误名、位标志显示名字。
-- 读头文件的结果按头文件内容和宏缓存；`windows.h`、C++ 标准库这类大头文件用常驻进程内存里的预编译开头（[daemon.md](daemon.md) 第 2 节）；
-  `"sources"` 里的第三方源码按内容缓存，改 basalt 代码不重编它们。
+```cpp
+// fork 的 Jolt 里加的 basalt_glue.cpp（进 "sources"）：内存走 basalt 的分配器，作业投到进程的任务池
+#include "basalt_std.hpp"
+#include <Jolt/Jolt.h>
+#include <Jolt/Core/JobSystemWithBarrier.h>
+
+extern "C" void jolt_use_basalt(void) {
+    JPH::Allocate = bs_c_malloc;                          // Jolt 留的钩子就是几个全局函数指针
+    JPH::Reallocate = [](void *p, size_t, size_t n) { return bs_c_realloc(p, n); };
+    JPH::Free = bs_c_free;
+    JPH::AlignedAllocate = [](size_t n, size_t a) { return bs_c_aligned_alloc(n, a); };
+    JPH::AlignedFree = bs_c_aligned_free;
+}
+
+class BasaltJobSystem final : public JPH::JobSystemWithBarrier {   // Jolt 的作业接口：队列换成 basalt 的任务池
+    void QueueJob(Job *job) override {
+        job->AddRef();
+        bs_tasks_spawn(bs_tasks_default(), [](void *j) { static_cast<Job *>(j)->Execute(); static_cast<Job *>(j)->Release(); }, job);
+    }
+    // QueueJobs / FreeJob / GetMaxConcurrency（= bs_tasks_concurrency()）……
+};
+```
+
+### 17.6 导出给 C
+
+```zig
+pub export fn geo_dist(a: Vec3, b: Vec3) f32 { … }          // C 名字就是 geo_dist，走 C 的调用约定
+@export("geo_list_push") pub fn push(l: *List, x: u32) !void { … }
+```
+
+```c
+/* 生成的 geo.h（C；带 extern "C"，C++ 直接 include） */
+typedef struct geo_Vec3 { float x; float y; float z; } geo_Vec3;
+float geo_dist(geo_Vec3 a, geo_Vec3 b);
+bs_err geo_list_push(geo_List *l, uint32_t x);          /* !void → 错误码，0 是成功；错误的编号在生成的 bs_errors.h */
+```
+
+- 导出的签名只能用对得上 C 的类型：整数（8 / 16 / 32 / 64 位）、浮点、`bool`、指针、结构体（布局本来就同 C）、带标签类型的枚举、位标志；
+  切片、`?T`、`E!T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`bs_res_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
+- 导不出去的是编译错误（指到那个参数）：泛型和 `comptime` 参数（写一个具体类型的包装再导出）、`async fn`、带标签的联合、其它位宽的整数、`packed struct`（按它的整数导出）。
+- IR 要点：导出函数的调用约定也让 clang 算——先生成头文件，再照读 C 头文件的那套算出参数怎么传（和给 C 的回调是同一条路，[daemon.md](daemon.md) 第 2.2 节验证过）。
 
 ### 17.7 头文件里的运行时类型映射回 basalt 的类型
 
 fork 过的 C 库在原来的 API 旁边加一组用我们运行时类型的入口（`*_bs`，用户 2026-12-09 定，[build.md](build.md) 第 5.1 节、[std.md](std.md) 第 9 节）。
-读 C 头文件时认出这些类型，映射回 basalt 的类型，所以这些入口在 basalt 里就是原生的签名：
+读 C 头文件时认出这些类型，映射回 basalt 的类型，所以这些入口在 basalt 里就是原生的签名（和第 17.6 节导出时是同一张表；只认这几个名字，别的照 C 的类型）：
 
 | C 头文件里 | basalt 看到的 |
 |---|---|
@@ -1988,6 +2020,15 @@ fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize    
 ```
 
 - 没 fork 的库照第 17.1～17.4 节直接调、包一层薄的。
+
+
+### 17.8 调试和编译速度
+
+- basalt、C 库、C++ 库的调试信息同一种（Windows 的 CodeView / PDB、Linux 的 DWARF）：调用栈从 basalt 一路进到 C、C++ 和 DLL，反过来也一样，一个调试器里单步；
+  basalt 的帧显示 `.bsl` 的行，C、C++ 的帧显示它们自己的源码（2026-12-09 验证过两个方向）。
+- 调试器格式化：运行时带 natvis（VS、VS Code）、lldb 和 gdb 的格式化脚本——切片显示成元素、可选显示值或 null、错误联合显示值或错误名、位标志显示名字。
+- 读头文件的结果按头文件内容和宏缓存；`windows.h`、C++ 标准库这类大头文件用常驻进程内存里的预编译开头（[daemon.md](daemon.md) 第 2 节）；
+  `"sources"` 里的第三方源码按内容缓存，改 basalt 代码不重编它们。
 
 ## 18. 测试和基准
 

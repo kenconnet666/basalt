@@ -142,7 +142,7 @@ Windows：这台机器（Xeon E5-2686 v4，36 个逻辑核），llvm-mingw 20261
 
 - [build.md](build.md) 第 4.1 节"构建不经常驻进程"、第 6 节"不在进程里跑 clang"：已改成本篇的做法。
 - 生成 C 那条路线的调研和取舍（`c-route.md`，存档里有）里"不常驻、不在进程里跑 clang、不为速度另做优化"的结论被本篇取代；重新 init 时那篇没带过来。
-- 读 C / C++ 头文件：直接用 clang 的 C++ AST 和 CodeGen 的 ABI 接口（第 2.2 节、[llvm.md](llvm.md) 第 6 节验证过），不用 C 接口的 `libclang.dll`。
+- 读 C 头文件：直接用 clang 的 C++ AST 和 CodeGen 的 ABI 接口（第 2.2 节验证过），不用 C 接口的 `libclang.dll`。
 - 直接出 IR 以后：[syntax.md](syntax.md) 的右边改成"等价的 C"；[compiler.md](compiler.md) 重写成 C++ 的工程约定；[plan.md](plan.md) 按新的起点重排了批次。
 
 ## 4. 要用户定的
