@@ -88,7 +88,7 @@ struct BuildOptions {
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag);
 
-// basalt dump tokens|llvm <file>
+// basalt dump tokens|llvm|c-import <file>
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o);
 
 // basalt test-cases [--o2-again] [路径里的一段 …]：跑 tests/cases 的用例，返回失败的个数。

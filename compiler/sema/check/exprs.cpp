@@ -388,8 +388,8 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
             if (auto *s = dyn_cast<hir::StrConst>(base)) return P.make<hir::IntConst>(T.usize(), span, APInt(64, s->value.size()));
             return P.make<hir::Len>(T.usize(), span, base);
         }
-        if (auto *st = dyn_cast<SliceType>(t); st && name == "ptr") // s.ptr：[*]T（[*]const T）
-            return P.make<hir::Cast>(T.pointer(st->elem, st->is_const, true), span, hir::CastKind::slice_ptr, base, false);
+        if (auto *st = dyn_cast<SliceType>(t); st && name == "ptr") // s.ptr：[*]T（[*]const T）；[:0]T 的是 [*:0]T
+            return P.make<hir::Cast>(T.pointer(st->elem, st->is_const, true, st->zero_end), span, hir::CastKind::slice_ptr, base, false);
         D.error("S012", name_span, type_name(t) + " has no field '" + name + "' (slices have 'len' and 'ptr', arrays have 'len')");
         return error_expr(span);
     }

@@ -7,7 +7,8 @@
 //   只有前置声明的是空结构体（只当指针用）
 // - 枚举类型是整数类型的别名，枚举常量是同名的编译期常量（C 里它们就是整数，常拿来按位或）
 // - 对象式的宏：让 clang 求值（static const __auto_type __bs_m_X = (X);），整数、浮点、字符串的成了常量，别的不翻
-// - static inline 函数：生成一个 C 包装（__bs_w_名字），编进程序；basalt 调包装
+// - static inline 函数：生成一个 C 包装（__bs_w_名字，weak），编进程序；basalt 调包装
+// - 布局不自然的结构体（packed、aligned、位域）和联合：大小对齐对的一块，字段经 C 包装读写（x() / set_x(v)，偏移和位域由 clang 算）
 // - strip_prefix 去掉 basalt 这边名字的前缀，链接用的名字照旧（@link_name）；和 basalt 的关键字、基本类型名撞的后面加 _
 // - 翻不了的（va_list、long double、_Complex、函数式的宏……）跳过，写在生成的源码末尾（名字 + 原因）
 #include "cinterop/cinterop.h"
@@ -85,6 +86,7 @@ public:
 
     void run() {
         for (clang::Decl *d : ctx_.getTranslationUnitDecl()->decls()) top(d);
+        out_.source += extern_fns_; // 字段的 C 包装（不 pub，只给结构体的方法调）
     }
     bool in_module(clang::SourceLocation loc) const {
         if (loc.isInvalid()) return false;
@@ -142,8 +144,11 @@ public:
             const clang::Type *pc = pe.getCanonicalType().getTypePtr();
             if (pc->isVoidType()) return "?*" + c + "anyopaque";
             if (auto *b = dyn_cast<clang::BuiltinType>(pc); b && (b->getKind() == clang::BuiltinType::Char_S || b->getKind() == clang::BuiltinType::Char_U ||
-                                                                   b->getKind() == clang::BuiltinType::SChar || b->getKind() == clang::BuiltinType::UChar))
-                return "?[*]" + c + "u8";
+                                                                   b->getKind() == clang::BuiltinType::SChar || b->getKind() == clang::BuiltinType::UChar)) {
+                // const char * 是 C 的字符串（以 0 结尾）；不带 const 的和 signed / unsigned char 的多半是缓冲区
+                bool plain = b->getKind() == clang::BuiltinType::Char_S || b->getKind() == clang::BuiltinType::Char_U;
+                return std::string(plain && !c.empty() ? "?[*:0]" : "?[*]") + c + "u8";
+            }
             if (auto *fp = dyn_cast<clang::FunctionProtoType>(pc)) return fn_ptr(fp, why);
             if (isa<clang::FunctionType>(pc)) {
                 why = "a function pointer without a prototype";
@@ -229,19 +234,23 @@ public:
         }
         const clang::ASTRecordLayout &lay = ctx_.getASTRecordLayout(rd);
         uint64_t size = (uint64_t)lay.getSize().getQuantity(), align = (uint64_t)lay.getAlignment().getQuantity();
-        std::string body, why;
+        struct Field {
+            const clang::FieldDecl *decl;
+            std::string name, type; // basalt 里的名字、类型（翻不了是空）
+        };
+        std::vector<Field> fields;
+        std::string why;
         bool natural = !rd->isUnion();
         uint64_t at = 0, max_align = 1;
         for (const clang::FieldDecl *f : rd->fields()) {
-            if (!natural) break;
-            if (f->isBitField() || f->getName().empty()) {
+            std::string fname = f->getName().str();
+            if (reserved(fname)) fname += "_";
+            std::string ft = fname.empty() ? "" : type(f->getType(), why);
+            fields.push_back({f, fname, ft});
+            if (!natural) continue;
+            if (f->isBitField() || ft.empty()) {
                 natural = false;
-                break;
-            }
-            std::string ft = type(f->getType(), why);
-            if (ft.empty()) {
-                natural = false;
-                break;
+                continue;
             }
             clang::TypeInfo ti = ctx_.getTypeInfo(f->getType());
             uint64_t fa = std::max<uint64_t>(1, ti.Align / 8), fs = ti.Width / 8;
@@ -249,21 +258,51 @@ public:
             if (at * 8 != lay.getFieldOffset(f->getFieldIndex())) natural = false;
             at += fs;
             max_align = std::max(max_align, fa);
-            std::string fname = f->getName().str();
-            if (reserved(fname)) fname += "_";
-            body += " " + fname + ": " + ft + ",";
         }
         at = (at + max_align - 1) / max_align * max_align;
         if (natural && (at != size || max_align != align)) natural = false;
         if (natural) {
+            std::string body;
+            for (const Field &f : fields) body += " " + f.name + ": " + f.type + ",";
             if (!body.empty()) body.back() = ' ';
             emit("pub const " + name + " = struct {" + body + "};");
-        } else { // 大小、对齐都对的一块：按值传、当指针用都行，字段看不到
-            const char *unit = align >= 16 ? "u128" : align >= 8 ? "u64" : align >= 4 ? "u32" : align >= 2 ? "u16" : "u8";
-            uint64_t ua = align >= 16 ? 16 : align >= 8 ? 8 : align >= 4 ? 4 : align >= 2 ? 2 : 1;
-            emit("pub const " + name + " = struct { _opaque: [" + std::to_string(size / ua) + "]" + unit + " }; // " +
-                 (rd->isUnion() ? "a union" : "its layout isn't the plain C one (packed, aligned, bit fields or nested records)") + ": fields aren't visible");
+            return name;
         }
+        // 布局不自然的（packed、aligned、位域、联合）：大小、对齐都对的一块，字段经 C 包装读写（x() / set_x(v)）：偏移、位域由 clang 算，
+        // 这边不重新推布局；按值进出 C 函数时也经 C 包装（by_value_unsafe）
+        blobs_.insert(key);
+        const char *unit = align >= 16 ? "u128" : align >= 8 ? "u64" : align >= 4 ? "u32" : align >= 2 ? "u16" : "u8";
+        uint64_t ua = align >= 16 ? 16 : align >= 8 ? 8 : align >= 4 ? 4 : align >= 2 ? 2 : 1;
+        std::string body = " _opaque: [" + std::to_string(size / ua) + "]" + unit + ",";
+        std::string ctype = !rd->getName().empty() ? std::string(rd->isUnion() ? "union " : "struct ") + rd->getName().str()
+                            : rd->getTypedefNameForAnonDecl()   ? rd->getTypedefNameForAnonDecl()->getName().str()
+                                                                : "";
+        std::string skipped;
+        std::set<std::string> methods;
+        for (const Field &f : fields) {
+            if (f.name.empty()) continue; // 匿名的嵌套结构体 / 联合
+            if (f.type.empty() || ctype.empty() || f.decl->getType()->isArrayType() || !methods.insert(f.name).second || !methods.insert("set_" + f.name).second) {
+                skipped += (skipped.empty() ? "" : ", ") + f.name;
+                continue;
+            }
+            std::string cfield = f.decl->getName().str(), stem = cname.empty() ? name : cname;
+            std::string get = "__bs_get_" + stem + "_" + cfield, set = "__bs_set_" + stem + "_" + cfield;
+            clang::QualType ft = f.decl->getType();
+            std::string gdecl, vdecl;
+            llvm::raw_string_ostream gs(gdecl), vs(vdecl);
+            ft.getUnqualifiedType().print(gs, ctx_.getPrintingPolicy(), get + "(const " + ctype + " *p)");
+            out_.wrappers += "__attribute__((weak)) " + gdecl + " { return p->" + cfield + "; }\n";
+            body += "\n    pub fn " + f.name + "(self: *const " + name + ") " + f.type + " { return " + get + "(self); }";
+            extern_fns_ += "extern fn " + get + "(p: *const " + name + ") " + f.type + ";\n";
+            if (ft.isConstQualified()) continue;
+            ft.getUnqualifiedType().print(vs, ctx_.getPrintingPolicy(), "v");
+            out_.wrappers += "__attribute__((weak)) void " + set + "(" + ctype + " *p, " + vdecl + ") { p->" + cfield + " = v; }\n";
+            body += "\n    pub fn set_" + f.name + "(self: *" + name + ", v: " + f.type + ") void { " + set + "(self, v); }";
+            extern_fns_ += "extern fn " + set + "(p: *" + name + ", v: " + f.type + ") void;\n";
+        }
+        std::string note = std::string(" // ") + (rd->isUnion() ? "a union" : "its layout isn't the plain C one (packed, aligned or bit fields)") +
+                           ": fields are read and written through C (x() / set_x(v))" + (skipped.empty() ? "" : "; not accessible: " + skipped);
+        emit("pub const " + name + " = struct {" + body + (body.back() == ',' ? " };" : "\n};") + note);
         return name;
     }
 
@@ -329,12 +368,27 @@ public:
         return name;
     }
 
+    // 按值传时调用约定照我们这边的翻译算会不对的类型：翻成一块的结构体 / 联合，和含着它们的（SysV 按字段分类：
+    // packed 里没对齐的字段让整个走栈、只有浮点的走 SSE，一块字节的分类不一样）
+    bool by_value_unsafe(clang::QualType qt) {
+        const clang::Type *t = qt.getCanonicalType().getTypePtr();
+        if (auto *at = dyn_cast<clang::ConstantArrayType>(t)) return by_value_unsafe(at->getElementType());
+        auto *rt = dyn_cast<clang::RecordType>(t);
+        if (!rt) return false;
+        const clang::RecordDecl *rd = rt->getDecl()->getDefinition();
+        if (!rd) return false;
+        if (blobs_.count(cast<clang::RecordDecl>(rd->getCanonicalDecl()))) return true;
+        for (const clang::FieldDecl *f : rd->fields())
+            if (by_value_unsafe(f->getType())) return true;
+        return false;
+    }
+
     void function(const clang::FunctionDecl *fd) {
         fd = fd->getFirstDecl();
         if (!fns_.insert(fd).second) return;
         const clang::FunctionDecl *def = fd->getDefinition();
-        bool wrap = def && (def->isInlined() || def->getStorageClass() == clang::SC_Static); // static inline → C 包装
-        if (!wrap && fd->getStorageClass() == clang::SC_Static) {
+        bool inline_def = def && (def->isInlined() || def->getStorageClass() == clang::SC_Static); // static inline → C 包装
+        if (!inline_def && fd->getStorageClass() == clang::SC_Static) {
             skip(fd->getName(), "a static function without a body");
             return;
         }
@@ -343,12 +397,16 @@ public:
             skip(fd->getName(), "a function without a prototype");
             return;
         }
-        if (wrap && fp->isVariadic()) {
-            skip(fd->getName(), "a variadic inline function");
+        std::string why, ret = type(fd->getReturnType(), why);
+        if (ret.empty()) {
+            skip(fd->getName(), why);
             return;
         }
-        std::string why, params;
-        std::string cparams, cargs; // 包装的 C 参数表、转交的实参
+        struct P {
+            std::string name, type;
+            bool by_ptr; // 经 C 包装按指针传（by_value_unsafe）
+        };
+        std::vector<P> ps;
         std::set<std::string> pnames;
         for (unsigned i = 0; i < fd->getNumParams(); i++) {
             const clang::ParmVarDecl *p = fd->getParamDecl(i);
@@ -360,19 +418,12 @@ public:
             std::string pn = p->getName().empty() ? "p" + std::to_string(i) : p->getName().str();
             if (reserved(pn)) pn += "_";
             while (!pnames.insert(pn).second) pn += "_";
-            params += (i ? ", " : "") + pn + ": " + t;
-            if (wrap) {
-                std::string cp;
-                llvm::raw_string_ostream os(cp);
-                p->getType().print(os, ctx_.getPrintingPolicy(), "a" + std::to_string(i));
-                cparams += (i ? ", " : "") + cp;
-                cargs += (i ? ", " : "") + std::string("a") + std::to_string(i);
-            }
+            ps.push_back({pn, t, by_value_unsafe(p->getType())});
         }
-        if (fp->isVariadic()) params += fd->getNumParams() ? ", ..." : "...";
-        std::string ret = type(fd->getReturnType(), why);
-        if (ret.empty()) {
-            skip(fd->getName(), why);
+        bool ret_by_ptr = by_value_unsafe(fd->getReturnType());
+        bool by_ptr = ret_by_ptr || llvm::any_of(ps, [](const P &p) { return p.by_ptr; });
+        if ((inline_def || by_ptr) && fp->isVariadic()) {
+            skip(fd->getName(), inline_def ? "a variadic inline function" : "a variadic function passing a packed / aligned struct by value");
             return;
         }
         std::string name = name_of(fd->getName());
@@ -380,16 +431,57 @@ public:
             skip(fd->getName(), "the name '" + name + "' is taken");
             return;
         }
-        std::string sym = fd->getName().str();
-        if (wrap) { // static inline：C 包装给它一个外部的名字
-            sym = "__bs_w_" + sym;
-            std::string rs;
-            llvm::raw_string_ostream os(rs);
-            fd->getReturnType().print(os, ctx_.getPrintingPolicy(), sym + "(" + (cparams.empty() ? std::string("void") : cparams) + ")");
-            out_.wrappers += rs + " { " + (fd->getReturnType()->isVoidType() ? "" : "return ") + fd->getName().str() + "(" + cargs + "); }\n";
+        std::string cname = fd->getName().str();
+        if (!inline_def && !by_ptr) { // 直接调
+            std::string params;
+            for (size_t i = 0; i < ps.size(); i++) params += (i ? ", " : "") + ps[i].name + ": " + ps[i].type;
+            if (fp->isVariadic()) params += ps.empty() ? "..." : ", ...";
+            emit((cname != name ? "@link_name(\"" + cname + "\") " : "") + "pub extern fn " + name + "(" + params + ") " + ret + ";");
+            return;
         }
-        std::string attr = sym != name ? "@link_name(\"" + sym + "\") " : "";
-        emit(attr + "pub extern fn " + name + "(" + params + ") " + ret + ";");
+        // C 包装（weak：两个包读同一个头文件时各有一份，链接时留一份）：static inline 的给它一个外部的名字（__bs_w_）；
+        // 按值传布局不自然的结构体的，包装按指针收、由 clang 照真的声明按值转交（__bs_v_），basalt 这边再包一层按值的签名
+        std::string sym = (by_ptr ? "__bs_v_" : "__bs_w_") + cname;
+        auto cprint = [&](clang::QualType t, const std::string &id) {
+            std::string s;
+            llvm::raw_string_ostream os(s);
+            t.print(os, ctx_.getPrintingPolicy(), id);
+            return s;
+        };
+        std::string cparams, cargs, xparams, xargs, pre;
+        if (ret_by_ptr) cparams = cprint(ctx_.getPointerType(fd->getReturnType().getUnqualifiedType()), "out");
+        if (ret_by_ptr) xparams = "out: *" + ret, xargs = "&out";
+        for (unsigned i = 0; i < ps.size(); i++) {
+            clang::QualType pt = fd->getParamDecl(i)->getType();
+            std::string a = "a" + std::to_string(i), sep = cparams.empty() ? "" : ", ", xsep = xparams.empty() ? "" : ", ";
+            if (ps[i].by_ptr) {
+                cparams += sep + cprint(ctx_.getPointerType(pt.getUnqualifiedType().withConst()), a);
+                cargs += (i ? ", *" : "*") + a;
+                xparams += xsep + ps[i].name + ": *const " + ps[i].type;
+                pre += " var v" + std::to_string(i) + " = " + ps[i].name + ";";
+                xargs += xsep + "&v" + std::to_string(i);
+            } else {
+                cparams += sep + cprint(pt, a);
+                cargs += (i ? ", " : "") + a;
+                xparams += xsep + ps[i].name + ": " + ps[i].type;
+                xargs += xsep + ps[i].name;
+            }
+        }
+        bool void_ret = fd->getReturnType()->isVoidType();
+        std::string call = cname + "(" + cargs + ")";
+        std::string cbody = ret_by_ptr ? "*out = " + call + ";" : (void_ret ? "" : "return ") + call + ";";
+        std::string crt = ret_by_ptr ? "void " + sym + "(" + cparams + ")" : cprint(fd->getReturnType(), sym + "(" + (cparams.empty() ? std::string("void") : cparams) + ")");
+        out_.wrappers += "__attribute__((weak)) " + crt + " { " + cbody + " }\n";
+        if (!by_ptr) { // static inline：包装的签名和原来的一样
+            emit("@link_name(\"" + sym + "\") pub extern fn " + name + "(" + xparams + ") " + ret + ";");
+            return;
+        }
+        extern_fns_ += "extern fn " + sym + "(" + xparams + ") " + (ret_by_ptr ? "void" : ret) + ";\n";
+        std::string params;
+        for (size_t i = 0; i < ps.size(); i++) params += (i ? ", " : "") + ps[i].name + ": " + ps[i].type;
+        std::string body = ret_by_ptr ? pre + " var out: " + ret + " = undefined; " + sym + "(" + xargs + "); return out;"
+                                      : pre + " " + (void_ret ? "" : "return ") + sym + "(" + xargs + ");";
+        emit("pub fn " + name + "(" + params + ") " + ret + " {" + body + " }");
     }
 
     void variable(const clang::VarDecl *vd) {
@@ -441,6 +533,8 @@ private:
     std::map<const clang::EnumDecl *, std::string> enums_;
     std::set<const clang::FunctionDecl *> fns_;
     std::set<const clang::VarDecl *> vars_;
+    std::string extern_fns_; // 字段读写、按指针转交的 C 包装的声明（不 pub）
+    std::set<const clang::RecordDecl *> blobs_; // 翻成一块的结构体 / 联合
     unsigned anon_ = 0;
 };
 

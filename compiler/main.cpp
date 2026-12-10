@@ -4,7 +4,7 @@
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
-//   basalt dump tokens|llvm <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR
+//   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
 #include "build/driver.h"
@@ -22,7 +22,7 @@ static int usage() {
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt add <url> [name]\n"
-                    "  basalt dump tokens|llvm <file.bsl> [--release]\n"
+                    "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n";
     return 2;

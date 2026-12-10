@@ -61,7 +61,7 @@ Type *Checker::resolve_type(const Node *n) {
     case NK::ptr_type: {
         auto *p = cast<PtrTypeExpr>(n);
         if (auto *ft = dyn_cast<FnTypeExpr>(p->elem); ft && !ft->closure) return T.pointer(fn_sig(ft), false, false); // *fn (A) R：C 的函数指针
-        return T.pointer(resolve_type(p->elem), p->is_const, p->many);
+        return T.pointer(resolve_type(p->elem), p->is_const, p->many, p->zero_end);
     }
     case NK::fn_type: {
         auto *ft = cast<FnTypeExpr>(n);
@@ -73,7 +73,7 @@ Type *Checker::resolve_type(const Node *n) {
     }
     case NK::slice_type: {
         auto *s = cast<SliceTypeExpr>(n);
-        return T.slice(resolve_type(s->elem), s->is_const);
+        return T.slice(resolve_type(s->elem), s->is_const, s->zero_end);
     }
     case NK::array_type: {
         auto *a = cast<ArrayTypeExpr>(n);
@@ -227,6 +227,15 @@ bool Checker::int_fits_float(const IntType *from, const FloatType *to) {
     return magnitude <= (to->bits == 32 ? 24u : 53u);
 }
 
+// 指针 / 切片之间不用写 as 的转换（表示一样）：元素一样，只能加 const、只能去掉结束符（[*:0]T → [*]T、[:0]T → []T；反过来要自己保证，写 as）
+static bool ptr_ok(const PointerType *from, const PointerType *to) {
+    return from->elem == to->elem && from->many == to->many && (to->is_const || !from->is_const) && (from->zero_end || !to->zero_end);
+}
+
+static bool slice_ok(const SliceType *from, const SliceType *to) {
+    return from->elem == to->elem && (to->is_const || !from->is_const) && (from->zero_end || !to->zero_end);
+}
+
 hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
     if (!to || e->type == to || to->kind == TK::error || e->type->kind == TK::error) return e;
     if (to->kind == TK::anyval) return e; // #StructField 的 .default：什么值都行（造类型时落到字段的类型上）
@@ -253,9 +262,9 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
             // E1!T → E2!T：值一样、错误装得下；值只差一个 const 的（E![]u8 → E![]const u8、E!*T → E!*const T）表示一样，也行
             auto const_only = [](Type *a, Type *b) {
                 if (auto *sa = dyn_cast<SliceType>(a))
-                    if (auto *sb = dyn_cast<SliceType>(b)) return sa->elem == sb->elem && sb->is_const;
+                    if (auto *sb = dyn_cast<SliceType>(b)) return slice_ok(sa, sb);
                 if (auto *pa = dyn_cast<PointerType>(a))
-                    if (auto *pb = dyn_cast<PointerType>(b)) return pa->elem == pb->elem && pa->many == pb->many && pb->is_const;
+                    if (auto *pb = dyn_cast<PointerType>(b)) return ptr_ok(pa, pb);
                 return false;
             };
             if (fu->payload == tu->payload || const_only(fu->payload, tu->payload)) {
@@ -279,8 +288,7 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
         if (auto *fo = dyn_cast<OptionalType>(from)) {
             // ?*T → ?*const T
             auto *fp = dyn_cast<PointerType>(fo->elem), *tp = dyn_cast<PointerType>(ot->elem);
-            if (fp && tp && fp->elem == tp->elem && fp->many == tp->many && tp->is_const && !fp->is_const)
-                return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+            if (fp && tp && ptr_ok(fp, tp)) return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
             D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from));
             return P.make<hir::Undef>(T.error(), e->span);
         }
@@ -288,8 +296,11 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
         if (inner->type->kind == TK::error) return inner;
         return P.make<hir::OptWrap>(to, e->span, inner);
     }
+    // "…" 给 [*]const u8 / [*:0]const u8 / [:0]const u8：字面量本来就以 0 结尾（syntax.md 第 17.2 节）
     if (auto *tp = dyn_cast<PointerType>(to); tp && tp->many && tp->is_const && tp->elem == T.u8_t() && isa<hir::StrConst>(e))
-        return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_ptr, e, false); // "…" 给 [*]const u8：字面量本来就以 0 结尾（syntax.md 第 17.2 节）
+        return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_ptr, e, false);
+    if (auto *ts = dyn_cast<SliceType>(to); ts && ts->zero_end && ts->is_const && ts->elem == T.u8_t() && isa<hir::StrConst>(e))
+        return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
     if (from->kind == TK::untyped_int) {
         APInt v = cast<hir::IntConst>(e)->value;
         if (auto *it = dyn_cast<IntType>(to)) {
@@ -318,17 +329,15 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
         if (auto *tp = dyn_cast<PointerType>(to); tp && tp->many && !fp->many)
             if (auto *arr = dyn_cast<ArrayType>(fp->elem); arr && arr->elem == tp->elem && (tp->is_const || !fp->is_const))
                 return P.make<hir::Cast>(to, e->span, hir::CastKind::ptr_cast, e, false);
-        // *T → *const T
-        if (auto *tp = dyn_cast<PointerType>(to); tp && tp->elem == fp->elem && tp->many == fp->many && tp->is_const && !fp->is_const)
-            return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+        // *T → *const T、[*:0]T → [*]T（表示一样）
+        if (auto *tp = dyn_cast<PointerType>(to); tp && ptr_ok(fp, tp)) return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
         // *[N]T → []T / []const T
         if (auto *ts = dyn_cast<SliceType>(to); ts && !fp->many)
             if (auto *arr = dyn_cast<ArrayType>(fp->elem); arr && arr->elem == ts->elem && (ts->is_const || !fp->is_const))
                 return P.make<hir::Cast>(to, e->span, hir::CastKind::array_ptr_to_slice, e, false);
     }
-    if (auto *fs = dyn_cast<SliceType>(from))
-        if (auto *ts = dyn_cast<SliceType>(to); ts && ts->elem == fs->elem && ts->is_const && !fs->is_const)
-            return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+    if (auto *fs = dyn_cast<SliceType>(from)) // []T → []const T、[:0]T → []T
+        if (auto *ts = dyn_cast<SliceType>(to); ts && slice_ok(fs, ts)) return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
     std::string hint;
     if (from->is_int() && to->is_int()) hint = " (narrowing or changing the sign needs 'as')";
     else if (from->is_numeric() && to->is_numeric()) hint = " (convert with 'as')";

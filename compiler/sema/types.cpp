@@ -12,15 +12,16 @@ IntType *TypeTable::int_t(u16 bits, bool is_signed, bool is_size) {
     return slot.get();
 }
 
-PointerType *TypeTable::pointer(Type *elem, bool is_const, bool many) {
-    auto &slot = pointers_[{elem, is_const, many}];
-    if (!slot) slot = std::make_unique<PointerType>(elem, is_const, many);
+PointerType *TypeTable::pointer(Type *elem, bool is_const, bool many, bool zero_end) {
+    zero_end = zero_end && many; // 只有 [*]T 能带结束符
+    auto &slot = pointers_[{elem, is_const, many, zero_end}];
+    if (!slot) slot = std::make_unique<PointerType>(elem, is_const, many, zero_end);
     return slot.get();
 }
 
-SliceType *TypeTable::slice(Type *elem, bool is_const) {
-    auto &slot = slices_[{elem, is_const}];
-    if (!slot) slot = std::make_unique<SliceType>(elem, is_const);
+SliceType *TypeTable::slice(Type *elem, bool is_const, bool zero_end) {
+    auto &slot = slices_[{elem, is_const, zero_end}];
+    if (!slot) slot = std::make_unique<SliceType>(elem, is_const, zero_end);
     return slot.get();
 }
 
@@ -234,11 +235,11 @@ std::string type_name(const Type *t) {
     case TK::float_: return "f" + std::to_string(llvm::cast<FloatType>(t)->bits);
     case TK::pointer: {
         auto *p = llvm::cast<PointerType>(t);
-        return std::string(p->many ? "[*]" : "*") + (p->is_const ? "const " : "") + type_name(p->elem);
+        return std::string(p->zero_end ? "[*:0]" : p->many ? "[*]" : "*") + (p->is_const ? "const " : "") + type_name(p->elem);
     }
     case TK::slice: {
         auto *s = llvm::cast<SliceType>(t);
-        return std::string("[]") + (s->is_const ? "const " : "") + type_name(s->elem);
+        return std::string(s->zero_end ? "[:0]" : "[]") + (s->is_const ? "const " : "") + type_name(s->elem);
     }
     case TK::array: {
         auto *a = llvm::cast<ArrayType>(t);
@@ -274,9 +275,12 @@ std::string type_key(const Type *t) {
     switch (t->kind) {
     case TK::pointer: {
         auto *p = llvm::cast<PointerType>(t);
-        return std::string(p->many ? "[*]" : "*") + (p->is_const ? "const " : "") + type_key(p->elem);
+        return std::string(p->zero_end ? "[*:0]" : p->many ? "[*]" : "*") + (p->is_const ? "const " : "") + type_key(p->elem);
     }
-    case TK::slice: return std::string("[]") + (llvm::cast<SliceType>(t)->is_const ? "const " : "") + type_key(llvm::cast<SliceType>(t)->elem);
+    case TK::slice: {
+        auto *s = llvm::cast<SliceType>(t);
+        return std::string(s->zero_end ? "[:0]" : "[]") + (s->is_const ? "const " : "") + type_key(s->elem);
+    }
     case TK::array: return "[" + std::to_string(llvm::cast<ArrayType>(t)->len) + "]" + type_key(llvm::cast<ArrayType>(t)->elem);
     case TK::optional: return "?" + type_key(llvm::cast<OptionalType>(t)->elem);
     case TK::interface_: return llvm::cast<InterfaceType>(t)->name;

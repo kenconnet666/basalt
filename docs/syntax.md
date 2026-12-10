@@ -756,7 +756,12 @@ static void app_on_key(app_Mods m) {
 | `[N]T` | `bs_arr_N_T`：`struct { T items[N]; }`（按值：能整个赋值、返回） |
 | `[_]T{ a, b, c }` | 长度是元素的个数（`[3]T`）；`_` 只在数组字面量里用（自己定的，同 Zig） |
 | `"abc"` | `BS_STR("abc")` → `(bs_slice_const_u8){ (const uint8_t *)"abc", 3 }` |
-| `[:0]const u8`（C 字符串） | `const char *` 加长度 |
+| `[:0]const u8`（C 字符串） | `const char *` 加长度（`ptr[len]` 是 0，长度不算它） |
+| `[*:0]const u8` | `const char *`（以 0 结尾、没有长度） |
+
+以 0 结尾的（第五批做了；自己定的：结束符只认 0，就是 C 的字符串，`[*:1]u8` 报 P001）：`[*:0]T` / `[:0]T` 和 `[*]T` / `[]T` 表示一样，
+去掉结束符、加 `const` 不用写 `as`，加上结束符要写 `as`（`p as [*:0]u8`、`s as [:0]const u8`，自己保证那里是 0）；
+`[:0]T` 的 `.ptr` 是 `[*:0]T`；字符串字面量本来就以 0 结尾，能直接给 `[:0]const u8` 和 `[*:0]const u8`。
 
 ```zig
 fn sum(xs: []const i32) i64 {
@@ -1922,9 +1927,9 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 | `void *` | `?*anyopaque` |
 | `int (*)(void *, int)` | `?*fn (?*anyopaque, i32) i32` |
 | `T[N]` | `[N]T` |
-| `struct` / `union` / `enum` | 同名；字段按 clang 算的偏移读写（`_Alignas`、`#pragma pack` 也对）；位域按 clang 的位布局读写 |
+| `struct` / `union` / `enum` | 同名；自然布局的结构体照字段翻；`_Alignas`、`#pragma pack`、位域、`union` 的字段经 C 包装读写（`x()` / `set_x(v)`，偏移和位布局由 clang 算） |
 | 常量宏 `#define N 4` | 编译期常量 |
-| 函数式宏 | 只翻简单的（像函数那样用、参数和结果都对得上）：调用时生成一个包着它的小 C 函数（进程内编）；别的不翻 |
+| 函数式宏 | 不翻（见下）；在包里写几行 C 包成函数 |
 | `static inline` 函数、变参函数（`printf`） | 直接调（`static inline` 由 clang 生成定义；变参按 C 的调用约定传，都验证过） |
 
 对不上的（不保证；读头文件时跳过，`basalt dump c-import` 列出跳过了哪些、为什么）：`va_list` 参数、`long double`、`_Complex`、
@@ -1935,16 +1940,25 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
   只翻模块写的那几个头文件里的声明，它们用到的别处的结构体跟着翻，`size_t` / `int32_t` 这类常见的 typedef 直接对上。生成的模块的警告不报。
 - 函数是 `extern fn`，`strip_prefix` 去掉的名字用 `@link_name("sqlite3_open")` 记着链接用的名字；全局变量是 `extern var`；
   `static inline` 函数生成一个 C 包装（`__bs_w_名字`，和包里的 C 源文件一起编），basalt 调包装；变参函数写 `...`。
-- `void *` 是 `?*anyopaque`（新加的内建类型：没有字段的一块内存，只经指针用、`as` 转成别的指针）；`char *` 暂时是 `?[*]u8`（带结束符的 `[*:0]` 还没做）；
+- `void *` 是 `?*anyopaque`（新加的内建类型：没有字段的一块内存，只经指针用、`as` 转成别的指针）；`const char *` 是 `?[*:0]const u8`（C 的字符串），
+  不带 `const` 的 `char *` 和 `signed` / `unsigned char *` 是 `?[*]u8`（多半是缓冲区；自己定的）；
   只有前置声明的结构体是空结构体（只当指针用）。
-- 结构体的布局和按顺序排的自然布局一样时照字段翻；不一样的（`#pragma pack`、`alignas`、位域、匿名的嵌套）和 C 的 `union` 翻成大小、对齐都对的一块（看不到字段，
-  按值传、当指针用都对）——上面表里“字段按 clang 算的偏移读写、位域按位布局读写”还没做，要 basalt 的结构体能写显式的偏移（和 `@align` 一起）。
+- 结构体的布局和按顺序排的自然布局一样时照字段翻；不一样的（`#pragma pack`、`alignas`、位域）和 C 的 `union` 翻成大小、对齐都对的一块（按值传、当指针用都对），
+  字段经 C 包装读写：每个字段一对 `__bs_get_结构体_字段` / `__bs_set_…`（和 `static inline` 的包装一起编），结构体上是 `x()` / `set_x(v)` 方法（第五批做了）。
+  自己定的：不给 basalt 加显式偏移的结构体——偏移、位域的布局交给 clang 算最不会错（位域在不同的 ABI 里排法不一样），多一次调用可以接受；
+  数组字段、翻不了类型的字段、匿名的嵌套结构体没有方法（生成的注释里列着）。包装都是 `weak`：两个包读同一个头文件时链接只留一份。
+  这样的结构体（和含着它的）按值进出 C 函数时不直接调：SysV 按字段分类（packed 里没对齐的字段让整个走栈、只有浮点的走 SSE），
+  一块字节的分类不一样——生成一个按指针收的 C 包装（`__bs_v_名字`，clang 照真的声明按值转交），basalt 这边的签名照旧是按值的。
 - 枚举类型是整数类型的别名，枚举常量是同名的编译期常量（C 里它们就是整数，常拿来按位或）。
-- 对象式的宏让 clang 求值（另跑一趟，每个宏一个 `static const __auto_type __bs_m_X = (X);`），整数、浮点、字符串的成了常量，类型照 C 的；函数式的宏还没做。
+- 对象式的宏让 clang 求值（另跑一趟，每个宏一个 `static const __auto_type __bs_m_X = (X);`），整数、浮点、字符串的成了常量，类型照 C 的。
+  函数式的宏不翻（自己定的，取代上面表里原来的“只翻简单的”）：宏没有类型、展开是记号序列，翻成 basalt 要自己解析 C 的表达式、猜参数的类型，
+  常猜错（Zig 的 translate-c 也只认一部分）；在包里写几行 C 包成有类型的函数最可靠。它们列在跳过的里。
 - C 的标签和普通的名字撞上时（`struct stat` 和 `stat()`）标签叫 `struct_stat`；和 basalt 的关键字、基本类型名撞的后面加 `_`。
-- 翻不了的写在生成的源码末尾（名字 + 原因）；`basalt dump c-import` 还没做。
-- `"sources"` 里的 C 源文件进程内编、按内容缓存（键里暂时粗略地算上 include 目录和源文件旁边的全部头文件，以后改成 clang 的依赖输出），
-  编的参数和读头文件的 `-I` / `-D` 一样；`"libs"` 和模块的 `"link"` 交给链接。C++ 源文件还没做（要链 libc++）。
+- 翻不了的写在生成的源码末尾（名字 + 原因）；`basalt dump c-import 入口.bsl` 打出程序 import 到的 C 模块翻成的源码和 C 包装。
+- `"sources"` 里的 C / C++ 源文件进程内编、按内容缓存（同 ccache 的 direct 模式：键里有参数、源文件和它实际读到的头文件的内容，clang 的依赖收集给出的清单；运行时也走这套），
+  编的参数和读头文件的 `-I` / `-D` 一样，C++ 的（`.cpp` / `.cc` / `.cxx`）按 `gnu++23`；`"libs"` 和模块的 `"link"` 交给链接。
+  有 C++ 源文件时按 C++ 链，C++ 的运行时静态链进去（Windows 是 llvm-mingw 的 libc++ / libunwind，Linux 是 libstdc++），产物只依赖系统的 C 运行时；
+  C++ 只经 `extern "C"` 的接口互通，异常不能穿过 basalt 的栈帧（在 C++ 那边 catch）。
 
 ```zig
 import sqlite;
@@ -1974,8 +1988,8 @@ bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[le
 
 字符串：
 - 字面量直接能给 `[*:0]const u8`（字面量本来就以 0 结尾）：`sqlite.exec(db, "begin", …)` → `sqlite3_exec(db, "begin", …)`；
-- 切片给 C：`const z = try mem.dupe_z(a, s); defer a.free(z);`，或者 `mem.cstr_buf(&buf, s)` 用栈上的缓冲；
-- C 给回来的：`mem.span(p)` → `(bs_slice_const_u8){ p, strlen(p) }`。
+- 切片给 C：`const z = try c.dupe_z(a, s); defer c.free_z(a, z);`（`z` 是 `[:0]u8`，`z.ptr` 是 `[*:0]u8`）；
+- C 给回来的：`c.span(p)` 给 `[:0]const u8`（不拷贝，长度是 `strlen(p)`）。还没做：栈上缓冲的 `c.buf_z(&buf, s)`。
 
 指针之间的转换也写 `as`：`ud as *u32` → `(uint32_t *)ud`。
 

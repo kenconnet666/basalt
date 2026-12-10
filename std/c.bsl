@@ -23,22 +23,22 @@ fn CULong() type {
     return u64;
 }
 
-/// C 的字符串 → 切片（不含结尾的 0，不拷贝）
-pub fn span(p: [*]const u8) []const u8 {
+/// C 的字符串 → 切片（长度不含结尾的 0，不拷贝；结果还能当 [:0]const u8 交回给 C）
+pub fn span(p: [*:0]const u8) [:0]const u8 {
     var n: usize = 0;
     while (p[n] != 0) n += 1;
-    return p[0..n];
+    return p[0..n] as [:0]const u8;
 }
 
-/// 切片 → 新分配的、后面跟着 0 的一份（.ptr 交给 C）；用完 free_z
-pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+/// 切片 → 新分配的、后面跟着 0 的一份（.ptr 是 [*:0]u8，交给 C）；用完 free_z
+pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![:0]u8 {
     const buf = try mem.alloc(a, u8, s.len + 1);
     mem.copy(buf[0..s.len], s);
     buf[s.len] = 0;
-    return buf[0..s.len];
+    return buf[0..s.len] as [:0]u8;
 }
 
 /// 放掉 dupe_z 给的（连结尾的 0）
-pub fn free_z(a: mem.Allocator, s: []u8) void {
+pub fn free_z(a: mem.Allocator, s: [:0]const u8) void {
     mem.free(a, s.ptr[0 .. s.len + 1]);
 }

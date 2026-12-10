@@ -2,7 +2,7 @@
 {
   "name": "cpkg",
   "c": {
-    "sources": ["shim.c", "geo.c"],
+    "sources": ["shim.c", "cxx.cpp", "geo.c"],
     "defines": { "SHIM_FACTOR": 2 },
     "modules": {
       "geo": { "headers": ["geo.h"], "strip_prefix": ["geo_", "GEO_"] }

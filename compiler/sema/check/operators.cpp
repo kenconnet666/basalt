@@ -814,6 +814,10 @@ hir::Expr *Checker::as_expr(const AsExpr *n) {
             }
             return P.make<hir::Cast>(to, n->span, hir::CastKind::ptr_cast, e, false);
         }
+    // []T as [:0]T：调用方保证 ptr[len] 是 0（同 [*]T as [*:0]T；表示一样）
+    if (auto *fs = dyn_cast<SliceType>(from))
+        if (auto *ts = dyn_cast<SliceType>(to); ts && ts->elem == fs->elem && (ts->is_const || !fs->is_const))
+            return P.make<hir::Cast>(to, n->span, hir::CastKind::slice_to_const, e, false);
     hir::Expr *c = coerce(e, to); // 隐式能转的（数组的指针 → 切片）也能写 as
     if (c->type == to) return c;
     return error_expr(n->span);

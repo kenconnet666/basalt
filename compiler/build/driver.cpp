@@ -440,20 +440,14 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
     return true;
 }
 
-// 包里的 C 源文件（"c" 的 "sources"）进程内编、按内容缓存（键里有 include 目录和源文件旁边的头文件）；"libs" 和各模块的 "link" 交给链接。
-// 自己定的：缓存的键暂时粗略地算上这些目录里全部的头文件，以后改成 clang 的依赖输出（-MD）只算用到的
+// 包里的 C / C++ 源文件（"c" 的 "sources"）进程内编、按内容缓存（键里有它用到的头文件，含生成的 export 头文件）；"libs" 和各模块的 "link" 交给链接。
+// 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（Windows 是 llvm-mingw 的 libc++ / libunwind，Linux 是 libstdc++）：产物只依赖系统的 C 运行时
 bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std::string &cache, const std::string &gen_include, std::vector<std::string> &objs,
                std::vector<std::string> &link, std::string &err) {
-    auto headers = [](const std::string &dir, std::vector<std::string> &out) {
-        std::error_code ec;
-        for (fs::recursive_directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
-            StringRef ext = path::extension(it->path());
-            if (it->type() == fs::file_type::regular_file && (ext == ".h" || ext == ".hpp" || ext == ".inc")) out.push_back(it->path());
-        }
-    };
+    bool cxx = false;
     for (const Package &pk : fe.packages) {
         if (pk.c.sources.empty() && pk.c.libs.empty() && pk.c.modules.empty()) continue;
-        // 包里的 C 源文件照下面的参数编（和读头文件的 -I / -D 一样）
+        // 包里的源文件照下面的参数编（和读头文件的 -I / -D 一样）；第二个参数是语言的标准，C++ 的源文件换成 gnu++23
         std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu23", "-g", release ? "-O2" : "-O0", "-march=x86-64-v3", "-fms-extensions"};
 #ifdef _WIN32
         flags.push_back("-gcodeview");
@@ -463,16 +457,14 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std:
         flags.push_back("-I" + gen_include); // 生成的 export 头文件
         for (const std::string &inc : pk.c.include) flags.push_back("-I" + inc);
         for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
-        std::vector<std::string> deps;
-        for (const std::string &inc : pk.c.include) headers(inc, deps);
-        headers(gen_include, deps);
         for (const std::string &src : pk.c.sources) {
-            std::vector<std::string> mine = deps;
-            headers(std::string(path::parent_path(src)), mine);
-            std::sort(mine.begin(), mine.end());
-            mine.erase(std::unique(mine.begin(), mine.end()), mine.end());
+            StringRef ext = path::extension(src);
+            bool is_cxx = ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c++";
+            std::vector<std::string> mine = flags;
+            if (is_cxx) mine[1] = "-std=gnu++23";
+            cxx |= is_cxx;
             std::string obj, why;
-            if (!compile_cached(tc, src, flags, mine, cache, obj, &why)) {
+            if (!compile_cached(tc, src, mine, cache, obj, &why)) {
                 err = "compiling " + display_path(src) + " failed:\n" + why;
                 return false;
             }
@@ -482,6 +474,7 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std:
         for (const CModule &m : pk.c.modules)
             for (const std::string &l : m.link) link.push_back("-l" + l);
     }
+    if (cxx) link.insert(link.end(), {"--driver-mode=g++", "-static-libstdc++", "-static-libgcc"});
     for (const Frontend::CWrap &w : fe.c_wraps) { // static inline 的包装：写进缓存目录再编
         std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu23", "-g", release ? "-O2" : "-O0", "-march=x86-64-v3", "-fms-extensions", "-w"};
 #ifdef _WIN32
@@ -497,7 +490,7 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std:
             return false;
         }
         std::string obj, why;
-        if (!compile_cached(tc, std::string(src), flags, {}, cache, obj, &why)) {
+        if (!compile_cached(tc, std::string(src), flags, cache, obj, &why)) {
             err = "compiling the wrappers of C module '" + w.name + "' failed (a compiler bug):\n" + why;
             return false;
         }
@@ -631,7 +624,16 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
         }
         return 0;
     }
-    llvm::errs() << "error: basalt dump takes 'tokens' or 'llvm'\n";
+    if (what == "c-import") { // 程序 import 到的 C 模块：头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装
+        for (u32 id : fe.c_files) {
+            const SourceFile &f = fe.sources.get(id);
+            llvm::outs() << "// ---- " << f.path << "\n" << f.text << "\n";
+        }
+        for (const Frontend::CWrap &w : fe.c_wraps) llvm::outs() << "// ---- C wrappers of '" << w.name << "' (compiled with the program)\n" << w.text << "\n";
+        if (fe.c_files.empty()) llvm::errs() << "note: the program imports no C module (package.jsonc \"c\".\"modules\")\n";
+        return 0;
+    }
+    llvm::errs() << "error: basalt dump takes 'tokens', 'llvm' or 'c-import'\n";
     return 2;
 }
 

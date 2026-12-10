@@ -381,11 +381,13 @@ struct Continue : NodeOf<NK::continue_expr> {
 struct PtrTypeExpr : NodeOf<NK::ptr_type> {
     Node *elem;
     bool is_const, many; // many：[*]T
+    bool zero_end = false; // [*:0]T
     PtrTypeExpr(Span s, Node *e, bool c, bool m) : NodeOf(s), elem(e), is_const(c), many(m) {}
 };
 struct SliceTypeExpr : NodeOf<NK::slice_type> {
     Node *elem;
     bool is_const;
+    bool zero_end = false; // [:0]T
     SliceTypeExpr(Span s, Node *e, bool c) : NodeOf(s), elem(e), is_const(c) {}
 };
 struct ArrayTypeExpr : NodeOf<NK::array_type> {

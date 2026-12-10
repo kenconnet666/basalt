@@ -92,31 +92,12 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
 #else
     flags.push_back("-fPIC");
 #endif
-    // 缓存的键：运行时目录里所有文件的内容 + 参数 + 工具链的位置（改了哪个头文件都重编）
-    std::vector<std::string> files;
-    std::error_code ec;
-    for (fs::recursive_directory_iterator it(tc.runtime, ec), end; it != end && !ec; it.increment(ec))
-        if (it->type() == fs::file_type::regular_file) files.push_back(it->path());
-    std::sort(files.begin(), files.end());
-    uint64_t key = llvm::xxh3_64bits(llvm::StringRef(tc.clang));
-    for (const std::string &f : flags) key ^= llvm::xxh3_64bits(llvm::StringRef(f)) * 31;
-    for (const std::string &f : files) {
-        auto buf = llvm::MemoryBuffer::getFile(f);
-        if (!buf) continue;
-        key = llvm::xxh3_64bits((*buf)->getBuffer()) ^ (key * 1099511628211ull);
-    }
-    char hex[17];
-    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+    // 按内容缓存（键里有每个源文件用到的头文件，cinterop/clang.cpp 的 compile_cached）
     for (const std::string &s : sources) {
-        std::string stem = std::string(path::stem(s));
-        std::string obj = join(cache_dir, "rt", stem + "-" + hex + ".o");
-        if (!exists(obj)) {
-            llvm::SmallVector<char, 0> buf;
-            std::string err;
-            if (!compile_c(tc, join(tc.runtime, s), flags, buf, &err) || !write_file_atomic(obj, buf)) {
-                if (error) *error = "compiling the runtime (" + s + ") failed:\n" + err;
-                return false;
-            }
+        std::string obj, err;
+        if (!compile_cached(tc, join(tc.runtime, s), flags, cache_dir, obj, &err)) {
+            if (error) *error = "compiling the runtime (" + s + ") failed:\n" + err;
+            return false;
         }
         out.push_back(obj);
     }

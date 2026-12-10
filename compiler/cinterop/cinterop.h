@@ -13,13 +13,15 @@ namespace bs {
 // 源文件是磁盘上的 src，或者 text 不为空时是内存里的这段（名字仍叫 src）。out 不为空时输出（目标文件）写进它；
 // 失败时 error 是 clang 的报错
 bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const std::string &src, const std::string *text, clang::FrontendAction &act,
-               llvm::SmallVectorImpl<char> *out, std::string *error);
+               llvm::SmallVectorImpl<char> *out, std::string *error, std::vector<std::string> *deps = nullptr);
 
 // C 源文件进程内编成目标文件
-bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out, std::string *error);
-// 同上，按内容缓存在 cache_dir（键：源文件和 deps 里各文件的内容、参数、clang 的位置）；obj 是目标文件的路径
-bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::vector<std::string> &deps,
-                    const std::string &cache_dir, std::string &obj, std::string *error);
+// deps 不空时收集编的时候读到的头文件（绝对路径，不含系统头文件和源文件自己）
+bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out, std::string *error,
+               std::vector<std::string> *deps = nullptr);
+// 同上，按内容缓存在 cache_dir/c（键：clang 的位置、参数、源文件和它用到的头文件的内容）；obj 是目标文件的路径
+bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::string &cache_dir, std::string &obj,
+                    std::string *error);
 // 先写临时文件再改名：几个构建同时跑也不会读到半个文件
 bool write_file_atomic(const std::string &path, llvm::ArrayRef<char> data);
 

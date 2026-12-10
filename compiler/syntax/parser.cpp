@@ -153,6 +153,16 @@ private:
         d_.error("P001", s, msg);
         silenced_ = true;
     }
+    // [*:0] / [:0] 里的 :0（结束符只认 0：C 的字符串，自己定的）；没写是 false
+    bool zero_terminator() {
+        if (!accept(Tok::colon)) return false;
+        if (cur() != Tok::int_lit || cur_text() != "0") {
+            error_at(cur_span(), "only 0 can end a pointer or slice ('[*:0]T', '[:0]T')");
+            return false;
+        }
+        advance();
+        return true;
+    }
     StringRef expect_ident(Span *span = nullptr) {
         if (cur() == Tok::identifier) {
             if (span) *span = cur_span();
@@ -831,19 +841,24 @@ private:
         case Tok::kw_fn: return fn_type(false); // fn (A) R：只在 *fn 里（检查报）
         case Tok::l_bracket: {
             advance();
-            if (accept(Tok::star)) { // [*]T
-                if (cur() == Tok::colon) return unsupported(start, "sentinel-terminated pointers");
+            if (accept(Tok::star)) { // [*]T、[*:0]T
+                bool zero_end = zero_terminator();
                 expect(Tok::r_bracket);
                 bool is_const = accept(Tok::kw_const);
                 Node *elem = type();
-                return a_.make<PtrTypeExpr>(since(start), elem, is_const, true);
+                auto *p = a_.make<PtrTypeExpr>(since(start), elem, is_const, true);
+                p->zero_end = zero_end;
+                return p;
             }
-            if (accept(Tok::r_bracket)) { // []T
+            if (cur() == Tok::colon || cur() == Tok::r_bracket) { // []T、[:0]T
+                bool zero_end = zero_terminator();
+                expect(Tok::r_bracket);
                 bool is_const = accept(Tok::kw_const);
                 Node *elem = type();
-                return a_.make<SliceTypeExpr>(since(start), elem, is_const);
+                auto *s = a_.make<SliceTypeExpr>(since(start), elem, is_const);
+                s->zero_end = zero_end;
+                return s;
             }
-            if (cur() == Tok::colon) return unsupported(start, "sentinel-terminated slices");
             Node *len = expr();
             expect(Tok::r_bracket);
             Node *elem = type();

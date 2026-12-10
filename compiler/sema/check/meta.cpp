@@ -380,8 +380,8 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         if (!takes(1, 1)) return error_expr(s);
         a = check(args[0], nullptr);
         if (a->type->kind == TK::error) return error_expr(s);
-        if (auto *p = dyn_cast<PointerType>(a->type)) return P.make<hir::Cast>(T.pointer(p->elem, false, p->many), s, hir::CastKind::ptr_cast, a, false);
-        if (auto *sl = dyn_cast<SliceType>(a->type)) return P.make<hir::Cast>(T.slice(sl->elem, false), s, hir::CastKind::ptr_cast, a, false);
+        if (auto *p = dyn_cast<PointerType>(a->type)) return P.make<hir::Cast>(T.pointer(p->elem, false, p->many, p->zero_end), s, hir::CastKind::ptr_cast, a, false);
+        if (auto *sl = dyn_cast<SliceType>(a->type)) return P.make<hir::Cast>(T.slice(sl->elem, false, sl->zero_end), s, hir::CastKind::ptr_cast, a, false);
         D.error("S002", args[0]->span, "'#const_cast' takes a pointer or a slice, found " + type_name(a->type));
         return error_expr(s);
     }

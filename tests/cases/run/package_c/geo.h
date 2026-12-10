@@ -11,6 +11,9 @@ typedef struct geo_vec { double x, y; } geo_vec;
 typedef enum { GEO_RED, GEO_GREEN = 5, GEO_BLUE } geo_color;
 typedef struct geo_world geo_world;
 struct geo_tight { char c; int i; } __attribute__((packed));
+typedef struct { unsigned kind : 3; unsigned level : 5; int rest; } geo_flags;
+typedef union { int i; float f; } geo_num;
+int geo_flags_sum(const geo_flags *f);
 typedef int (*geo_cb)(int);
 typedef geo_vec (*geo_vmap)(geo_vec);
 

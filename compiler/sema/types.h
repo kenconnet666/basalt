@@ -73,13 +73,15 @@ struct FloatType : Type {
 struct PointerType : Type {
     Type *elem;
     bool is_const, many; // many：[*]T
-    PointerType(Type *e, bool c, bool m) : Type(TK::pointer), elem(e), is_const(c), many(m) {}
+    bool zero_end;       // [*:0]T：后面跟着 0（C 的字符串；只认 0）
+    PointerType(Type *e, bool c, bool m, bool z) : Type(TK::pointer), elem(e), is_const(c), many(m), zero_end(z) {}
     static bool classof(const Type *t) { return t->kind == TK::pointer; }
 };
 struct SliceType : Type {
     Type *elem;
     bool is_const;
-    SliceType(Type *e, bool c) : Type(TK::slice), elem(e), is_const(c) {}
+    bool zero_end; // [:0]T：ptr[len] 是 0（长度不算它）
+    SliceType(Type *e, bool c, bool z) : Type(TK::slice), elem(e), is_const(c), zero_end(z) {}
     static bool classof(const Type *t) { return t->kind == TK::slice; }
 };
 struct ArrayType : Type {
@@ -255,8 +257,8 @@ public:
     IntType *usize() { return int_t(64, false, true); }
     IntType *u8_t() { return int_t(8, false); }
     FloatType *float_t(u16 bits) { return bits == 32 ? &f32_ : &f64_; }
-    PointerType *pointer(Type *elem, bool is_const, bool many = false);
-    SliceType *slice(Type *elem, bool is_const);
+    PointerType *pointer(Type *elem, bool is_const, bool many = false, bool zero_end = false);
+    SliceType *slice(Type *elem, bool is_const, bool zero_end = false);
     ArrayType *array(Type *elem, u64 len);
     OptionalType *optional(Type *elem);
     ErrorSetType *new_error_set(std::vector<std::string> names, std::string display); // 声明的错误集（按声明各是各的）
@@ -288,8 +290,8 @@ private:
     EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);
     FloatType f32_{32}, f64_{64};
     std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;
-    std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<PointerType>> pointers_;
-    std::map<std::pair<Type *, bool>, std::unique_ptr<SliceType>> slices_;
+    std::map<std::tuple<Type *, bool, bool, bool>, std::unique_ptr<PointerType>> pointers_;
+    std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<SliceType>> slices_;
     std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;
     std::map<Type *, std::unique_ptr<OptionalType>> optionals_;
     std::vector<std::unique_ptr<ErrorSetType>> error_sets_;

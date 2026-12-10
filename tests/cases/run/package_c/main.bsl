@@ -5,6 +5,8 @@
 // #output: geo 1.50 2.25 3 2.5 geo 5 42
 // #output: world 7 11 4 6 15
 // #output: fnptr 2.0 4.0 -1.0 -2.0
+// #output: fields 7 1 9 719 12 2 1.5
+// #output: cxx 7012 -1
 import std.io;
 import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
 
@@ -33,6 +35,7 @@ pub export fn cpkg_small(a: u8) u8 {
 
 extern fn shim_twice(v: Vec2) Vec2;
 extern fn shim_sum() i32;
+extern fn cxx_words(n: i32) i32; // cxx.cpp：C++ 的源文件，经 extern "C" 的接口
 
 pub fn main() void {
     const r = shim_twice(.{ .x = 1.5, .y = 4 });
@@ -48,4 +51,17 @@ pub fn main() void {
     const neg = geo.negator() orelse return; // C 给的函数指针：按 C 的约定调
     const n = neg(.{ .x = 1, .y = 2 });
     io.println($"fnptr {m.x:.1} {m.y:.1} {n.x:.1} {n.y:.1}");
+    // 布局不自然的（位域、packed、联合）：字段经 C 包装读写
+    var fl: geo.flags = undefined;
+    fl.set_kind(13); // 3 位：剩 5（C 的位域截断）
+    fl.set_kind(7);
+    fl.set_level(1);
+    fl.set_rest(9);
+    var t: geo.tight = undefined;
+    t.set_c(2);
+    t.set_i(7);
+    var num: geo.num = undefined;
+    num.set_f(1.5);
+    io.println($"fields {fl.kind()} {fl.level()} {fl.rest()} {geo.flags_sum(&fl)} {geo.tight_size(t)} {t.c()} {num.f():.1}");
+    io.println($"cxx {cxx_words(4)} {cxx_words(-1)}");
 }

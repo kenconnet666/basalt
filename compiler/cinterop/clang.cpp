@@ -9,6 +9,7 @@
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
+#include <clang/Frontend/Utils.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
@@ -19,7 +20,7 @@
 namespace bs {
 
 bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const std::string &src_name, const std::string *text, clang::FrontendAction &act,
-               llvm::SmallVectorImpl<char> *out, std::string *error) {
+               llvm::SmallVectorImpl<char> *out, std::string *error, std::vector<std::string> *deps) {
     llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> vfs = llvm::vfs::getRealFileSystem();
     std::string src = src_name;
     if (text) { // 内存里的源文件：叠在真的文件系统上（#include 照常找磁盘上的）；内存里的文件要用绝对路径
@@ -58,14 +59,30 @@ bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const 
         out->clear();
         ci.setOutputStream(std::make_unique<llvm::raw_svector_ostream>(*out));
     }
+    // 读到的头文件（同 -MD，默认不含系统头文件）：预处理器建好时挂上
+    auto collector = deps ? std::make_shared<clang::DependencyCollector>() : nullptr;
+    if (collector) ci.addDependencyCollector(collector);
     bool ok = ci.ExecuteAction(act) && !engine->hasErrorOccurred() && (!out || !out->empty());
     if (!ok && error) *error = diag_text;
+    if (ok && collector) {
+        auto norm = [](llvm::StringRef p) { // 绝对路径、本机的分隔符（clang 记的和传进来的写法不一定一样）
+            llvm::SmallString<256> a(p);
+            llvm::sys::fs::make_absolute(a);
+            llvm::sys::path::remove_dots(a, true);
+            llvm::sys::path::native(a);
+            return std::string(a);
+        };
+        std::string self = norm(src);
+        for (const std::string &d : collector->getDependencies())
+            if (std::string n = norm(d); n != self) deps->push_back(n);
+    }
     return ok;
 }
 
-bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out, std::string *error) {
+bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out, std::string *error,
+               std::vector<std::string> *deps) {
     clang::EmitObjAction act;
-    return run_clang(tc, flags, src, nullptr, act, &out, error);
+    return run_clang(tc, flags, src, nullptr, act, &out, error, deps);
 }
 
 bool write_file_atomic(const std::string &p, llvm::ArrayRef<char> data) {
@@ -80,29 +97,56 @@ bool write_file_atomic(const std::string &p, llvm::ArrayRef<char> data) {
     return !llvm::sys::fs::rename(tmp, p);
 }
 
-bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::vector<std::string> &deps,
-                    const std::string &cache_dir, std::string &obj, std::string *error) {
-    uint64_t key = llvm::xxh3_64bits(llvm::StringRef(tc.clang));
-    for (const std::string &f : flags) key = llvm::xxh3_64bits(llvm::StringRef(f)) ^ (key * 1099511628211ull);
-    std::vector<std::string> files = {src};
-    files.insert(files.end(), deps.begin(), deps.end());
-    for (const std::string &f : files) {
-        auto buf = llvm::MemoryBuffer::getFile(f);
-        if (!buf) {
-            if (error) *error = "can't read " + f;
-            return false;
-        }
-        key = llvm::xxh3_64bits((*buf)->getBuffer()) ^ (key * 1099511628211ull);
+// 按内容缓存（同 ccache 的 direct 模式）：一级键是 clang 的位置、参数、源文件的内容，指到一份清单——上次编的时候实际读到的头文件；
+// 二级键再加上清单里每个头文件的路径和内容，指到目标文件。改了哪个用到的头文件二级键就变，重编、重写清单；没用到的头文件改了不重编。
+// 系统头文件不在清单里：它们跟工具链走，工具链的版本在 clang 的路径里
+bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::string &cache_dir, std::string &obj,
+                    std::string *error) {
+    auto mix = [](uint64_t k, llvm::StringRef s) { return llvm::xxh3_64bits(s) ^ (k * 1099511628211ull); };
+    auto source = llvm::MemoryBuffer::getFile(src);
+    if (!source) {
+        if (error) *error = "can't read " + src;
+        return false;
     }
-    char hex[17];
-    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
-    llvm::SmallString<256> p(cache_dir);
-    llvm::sys::path::append(p, "c", std::string(llvm::sys::path::stem(src)) + "-" + hex + ".o");
-    obj = std::string(p);
-    if (llvm::sys::fs::exists(obj)) return true;
+    uint64_t k1 = llvm::xxh3_64bits(llvm::StringRef(tc.clang));
+    for (const std::string &f : flags) k1 = mix(k1, f);
+    k1 = mix(k1, (*source)->getBuffer());
+    std::string stem(llvm::sys::path::stem(src));
+    auto at = [&](uint64_t k, const char *ext) {
+        char hex[17];
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)k);
+        llvm::SmallString<256> p(cache_dir);
+        llvm::sys::path::append(p, "c", stem + "-" + hex + ext);
+        return std::string(p);
+    };
+    // 二级键；清单里的头文件读不到（删了、改名了）时算不出，当没缓存
+    auto with_headers = [&](llvm::ArrayRef<std::string> hs, uint64_t &k) {
+        k = k1;
+        for (const std::string &h : hs) {
+            auto b = llvm::MemoryBuffer::getFile(h);
+            if (!b) return false;
+            k = mix(mix(k, h), (*b)->getBuffer());
+        }
+        return true;
+    };
+    std::string manifest = at(k1, ".deps");
+    if (auto m = llvm::MemoryBuffer::getFile(manifest)) {
+        llvm::SmallVector<llvm::StringRef, 16> lines;
+        (*m)->getBuffer().split(lines, '\n', -1, false);
+        std::vector<std::string> hs(lines.begin(), lines.end());
+        uint64_t k2;
+        if (with_headers(hs, k2) && llvm::sys::fs::exists(obj = at(k2, ".o"))) return true;
+    }
     llvm::SmallVector<char, 0> out;
-    if (!compile_c(tc, src, flags, out, error)) return false;
-    if (!write_file_atomic(obj, out)) {
+    std::vector<std::string> hs;
+    if (!compile_c(tc, src, flags, out, error, &hs)) return false;
+    std::sort(hs.begin(), hs.end());
+    hs.erase(std::unique(hs.begin(), hs.end()), hs.end());
+    uint64_t k2;
+    if (!with_headers(hs, k2)) k2 = k1;
+    obj = at(k2, ".o");
+    std::string list = llvm::join(hs, "\n");
+    if (!write_file_atomic(obj, out) || !write_file_atomic(manifest, llvm::ArrayRef<char>(list.data(), list.size()))) {
         if (error) *error = "can't write " + obj;
         return false;
     }

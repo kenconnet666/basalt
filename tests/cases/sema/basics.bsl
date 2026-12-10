@@ -50,8 +50,25 @@ fn names(p: P, xs: []const i32) void {
     }
 }
 
+// 以 0 结尾的指针 / 切片：去掉结束符不用写 as，加上要写（自己保证）
+fn zero_ends(p: [*]const u8, s: []const u8, z: [:0]const u8) void {
+    const a: [*:0]const u8 = p; // #error(S002): expected [*:0]const u8, found [*]const u8
+    const b: [:0]const u8 = s; // #error(S002): expected [:0]const u8, found []const u8
+    const c: [*:0]const u8 = p as [*:0]const u8;
+    const d: []const u8 = z;
+    const e: [*]const u8 = z.ptr;
+    const f: [:0]u8 = z; // #error(S002): expected [:0]u8, found [:0]const u8
+    _ = a;
+    _ = b;
+    _ = c;
+    _ = d;
+    _ = e;
+    _ = f;
+}
+
 pub fn main() void {
     const xs: [2]i32 = .{ 1, 2 };
     names(.{ .x = 1 }, &xs);
     _ = ok_paths(1) + missing(1);
+    zero_ends("a", "b", "c");
 }
