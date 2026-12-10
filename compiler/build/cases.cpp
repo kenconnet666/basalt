@@ -80,6 +80,12 @@ bool match_diags(const Diags &d, const SourceFile &f, CaseSpec &spec, std::strin
         if (x.severity == Severity::note) continue;
         u32 line = x.span.file == f.id ? f.line_of(x.span.begin) : 0;
         bool found = false;
+        if (x.span.file && x.span.file != f.id) { // import 进来的模块里的：期望只写在用例文件里，算意外的
+            const SourceFile &other = d.sources().get(x.span.file);
+            ok = false;
+            why += "  unexpected: " + other.path + ":" + std::to_string(other.line_of(x.span.begin)) + ": " + x.code + " " + x.message + "\n";
+            continue;
+        }
         for (Expect &e : spec.errors) {
             if (e.matched || e.line != line) continue;
             if (!e.code.empty() && e.code != x.code) continue;
@@ -174,15 +180,23 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         StringRef category = rel.split('/').first;
         std::string why;
         bool ok = true;
-        if (category == "lex" || category == "syntax" || category == "sema") {
+        if (category == "lex" || category == "syntax") {
             AstArena arena;
-            TypeTable types;
             std::vector<Token> toks = lex(*f, diags);
-            if (category != "lex") {
-                Module m = parse(*f, toks, arena, diags);
-                if (category == "sema") check(m, "t", types, diags);
-            }
+            if (category == "syntax") parse(*f, toks, arena, diags);
             ok = match_diags(diags, *f, spec, why);
+        } else if (category == "sema") {
+            // 和 basalt build 同一个前端：顺着 import .x; 读进用例旁边的模块
+            Frontend fe;
+            std::string rendered;
+            llvm::raw_string_ostream rs(rendered);
+            if (fe.load(file, rs)) {
+                fe.check_all(rs);
+                ok = match_diags(fe.diags, *fe.root(), spec, why);
+            } else {
+                ok = false;
+                why = "  " + rendered;
+            }
         } else if (category == "run") {
             std::string out_dir = "basalt-out/cases";
             ok = run_one(tc, file, out_dir, false, spec, why);

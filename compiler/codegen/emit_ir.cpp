@@ -41,12 +41,13 @@ struct FnInfo {
 
 class Emitter {
 public:
-    Emitter(const hir::Program &p, const Sources &sources, llvm::Module &m, const CodegenOptions &o)
-        : P(p), sources_(sources), m_(m), ctx_(m.getContext()), b_(ctx_), dl_(m.getDataLayout()), o_(o), di_(m) {}
+    Emitter(const hir::Program &p, const Sources &sources, llvm::Module &m, const CodegenOptions &o, unsigned module)
+        : P(p), sources_(sources), m_(m), ctx_(m.getContext()), b_(ctx_), dl_(m.getDataLayout()), o_(o), di_(m), k_(module) {}
 
+    // 只定义模块 k_ 的函数和全局变量；用到的别的模块的在用到时声明成外部的（declare / global）
     void run() {
         if (o_.debug_info) {
-            cu_ = di_.createCompileUnit(llvm::dwarf::DW_LANG_C11, file(P.root ? P.root->id : 0), "basalt", o_.release, "", 0);
+            cu_ = di_.createCompileUnit(llvm::dwarf::DW_LANG_C11, file(P.modules[k_].file), "basalt", o_.release, "", 0);
 #ifdef _WIN32
             m_.addModuleFlag(llvm::Module::Warning, "CodeView", 1);
 #else
@@ -55,11 +56,11 @@ public:
             m_.addModuleFlag(llvm::Module::Warning, "Debug Info Version", llvm::DEBUG_METADATA_VERSION);
         }
         m_.setUwtable(llvm::UWTableKind::Async);
-        for (hir::Global *g : P.globals) global(g);
-        for (hir::Function *f : P.functions) declare(f);
+        for (hir::Global *g : P.globals)
+            if (g->module == k_) global(g);
         for (hir::Function *f : P.functions)
-            if (f->body) define(f);
-        if (P.main) main_wrapper();
+            if (f->module == k_ && f->body) define(f);
+        if (P.main && P.main->module == k_) main_wrapper();
         if (o_.debug_info) di_.finalize();
     }
 
@@ -209,12 +210,22 @@ private:
         auto it = globals_.find(g);
         if (it != globals_.end()) return it->second;
         llvm::Type *t = mem_type(g->type);
+        if (g->module != k_) {
+            // 别的模块的：只声明
+            auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, llvm::GlobalValue::ExternalLinkage, nullptr, g->symbol);
+            gv->setAlignment(align_of(g->type));
+            if (g->is_threadlocal) gv->setThreadLocal(true);
+            globals_[g] = gv;
+            return gv;
+        }
         llvm::Constant *init = g->init ? constant(g->init, g->type) : llvm::Constant::getNullValue(t);
-        auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, llvm::GlobalValue::InternalLinkage, init, g->symbol);
+        auto linkage = g->used_outside ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+        auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, linkage, init, g->symbol);
         gv->setAlignment(align_of(g->type));
         if (g->is_threadlocal) gv->setThreadLocal(true);
         if (o_.debug_info) {
-            auto *ge = di_.createGlobalVariableExpression(cu_, g->symbol, g->symbol, file(g->span.file), line(g->span), di_type(g->type), true);
+            auto *ge = di_.createGlobalVariableExpression(cu_, g->symbol, g->symbol, file(g->span.file), line(g->span), di_type(g->type),
+                                                          !g->used_outside);
             gv->addDebugInfo(ge);
         }
         globals_[g] = gv;
@@ -290,8 +301,7 @@ private:
             }
         }
         auto *fty = llvm::FunctionType::get(ret, params, false);
-        bool external = f->is_extern || f->is_export;
-        auto *fn = llvm::Function::Create(fty, external ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, f->symbol, m_);
+        auto *fn = llvm::Function::Create(fty, external(f) ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, f->symbol, m_);
         fn_attrs(fn);
         if (rt->kind == TK::noreturn) fn->addFnAttr(llvm::Attribute::NoReturn);
         if (info.sret) {
@@ -338,6 +348,9 @@ private:
         return info;
     }
 
+    // 外部链接：C 的（extern / export）、别的模块的（这里只声明）、别的模块调到的；其余是 internal（优化器能内联、删掉）
+    bool external(const hir::Function *f) const { return f->is_extern || f->is_export || f->module != k_ || f->used_outside; }
+
     void define(hir::Function *f) {
         FnInfo &info = declare(f);
         fn_ = info.fn;
@@ -354,8 +367,9 @@ private:
             for (Type *pt : f->type->params) sig.push_back(di_type(pt));
             auto *sty = di_.createSubroutineType(di_.getOrCreateTypeArray(sig));
             llvm::DIFile *df = file(f->span.file);
-            sp = di_.createFunction(df, f->symbol, "", df, line(f->span), sty, line(f->span), llvm::DINode::FlagPrototyped,
-                                    llvm::DISubprogram::SPFlagDefinition | llvm::DISubprogram::SPFlagLocalToUnit);
+            auto flags = llvm::DISubprogram::SPFlagDefinition;
+            if (!external(f)) flags |= llvm::DISubprogram::SPFlagLocalToUnit;
+            sp = di_.createFunction(df, f->symbol, "", df, line(f->span), sty, line(f->span), llvm::DINode::FlagPrototyped, flags);
             fn_->setSubprogram(sp);
             scope_ = sp;
         }
@@ -1175,17 +1189,19 @@ private:
         size_t depth; // 循环外面那几层作用域的个数：break / continue 跑这一层以内的 defer
     };
     std::vector<LoopFrame> loops_;
+    unsigned k_; // 生成哪个模块（Program::modules 的下标）
 };
 
 } // namespace
 
 std::unique_ptr<llvm::Module> emit_module(const hir::Program &p, const Sources &sources, llvm::LLVMContext &ctx, llvm::TargetMachine &tm,
-                                          const CodegenOptions &o) {
-    std::string name = p.root ? llvm::sys::path::stem(p.root->path).str() : "basalt";
-    auto m = std::make_unique<llvm::Module>(name, ctx);
+                                          const CodegenOptions &o, unsigned module) {
+    const hir::ModuleInfo &info = p.modules[module];
+    auto m = std::make_unique<llvm::Module>(info.prefix, ctx);
+    if (info.file) m->setSourceFileName(sources.get(info.file).path);
     m->setTargetTriple(tm.getTargetTriple());
     m->setDataLayout(tm.createDataLayout());
-    Emitter(p, sources, *m, o).run();
+    Emitter(p, sources, *m, o, module).run();
     return m;
 }
 

@@ -68,6 +68,7 @@ public:
     void note(Span span, const llvm::Twine &message);
     unsigned errors() const { return errors_; }
     const std::vector<Diag> &all() const { return list_; }
+    const Sources &sources() const { return sources_; }
     // file:line:col: error[S002]: message，下面一行源码和指着位置的 ^；note 缩进跟在后面
     void render(llvm::raw_ostream &os) const;
     void render_one(llvm::raw_ostream &os, const Diag &d, bool is_note = false) const;

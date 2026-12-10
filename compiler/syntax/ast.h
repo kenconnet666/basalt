@@ -289,8 +289,9 @@ struct FnDecl : NodeOf<NK::fn_decl> {
     FnDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 struct ImportDecl : NodeOf<NK::import_decl> {
-    llvm::ArrayRef<StringRef> path; // import std.io; → { std, io }
+    llvm::ArrayRef<StringRef> path; // import std.io; → { std, io }；import .geo; → { geo }
     Span path_span;
+    unsigned dots = 0; // 0：包名开头（std.io）；1：这个文件所在的文件夹（import .geo;）
     bool is_pub = false;
     ImportDecl(Span s) : NodeOf(s) {}
 };

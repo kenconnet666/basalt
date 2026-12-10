@@ -18,9 +18,10 @@ struct CodegenOptions {
 
 // ---------------------------------------------------------------- emit_ir.cpp
 
-// 整个程序生成一个 LLVM 模块（这一批一个文件一个模块就是整个程序）；有 main 时加上 C 的 main 入口
+// 程序里的一个模块（p.modules[module]，一个 .bsl 文件）生成一个 LLVM 模块：定义它自己的函数和全局变量，
+// 用到的别的模块的声明成外部的；main 在它里面时加上 C 的 main 入口。只读 p 和 sources：不同的模块可以在不同的线程里生成
 std::unique_ptr<llvm::Module> emit_module(const hir::Program &p, const Sources &sources, llvm::LLVMContext &ctx, llvm::TargetMachine &tm,
-                                          const CodegenOptions &o);
+                                          const CodegenOptions &o, unsigned module);
 
 // ---------------------------------------------------------------- target.cpp
 

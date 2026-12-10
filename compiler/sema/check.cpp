@@ -1,4 +1,6 @@
-// 语义检查（第一批的子集）：模块里的名字、类型、整数规则、结构体和方法、局部变量、控制流、for 拆成 while。
+// 语义检查（第一批的子集）：模块里的名字和同文件夹的 import、类型、整数规则、结构体和方法、局部变量、控制流、for 拆成 while。
+// 一个模块一个 Checker（自己的名字表、函数体的状态），类型表、诊断、HIR 共用（World）；别的模块的声明在它自己的 Checker 里解析。
+// 先全部模块收名字、再全部解析声明（类型、签名、全局变量）、最后查函数体：互相 import 不用管先后。
 // 报错编号同存档 basalt-c（S001 未知名字、S002 类型不对……，explain 里有说明）。这一批不做的写法报 S005，说明哪一批做。
 #include "sema/check.h"
 
@@ -24,8 +26,10 @@ using llvm::dyn_cast;
 using llvm::dyn_cast_or_null;
 using llvm::isa;
 
+constexpr unsigned kNoUnit = ~0u;
+
 struct Symbol {
-    enum class Kind : u8 { type, fn, global, std_module } kind;
+    enum class Kind : u8 { type, fn, global, std_module, module } kind;
     const Node *decl = nullptr;
     bool is_pub = false;
     Type *type = nullptr; // Kind::type
@@ -33,6 +37,7 @@ struct Symbol {
     hir::Global *global = nullptr;
     StringRef module; // Kind::std_module："io"
     enum class State : u8 { unresolved, resolving, done } state = State::unresolved;
+    unsigned unit = kNoUnit; // Kind::module：哪个模块（找不到的是 kNoUnit，用到时不再报）
 };
 
 struct LoopEntry {
@@ -52,7 +57,7 @@ const char *batch_of(StringRef what) {
         {"distinct types", "batch 3"}, {"packed struct", "batch 3"}, {"destructuring", "batch 3"}, {"lambdas", "batch 4"},
         {"trailing blocks", "batch 4"}, {"comptime", "batch 4"}, {"comptime blocks", "batch 4"}, {"query expressions", "batch 4"},
         {"inline for / while", "batch 4"}, {"function types", "batch 4"}, {"async functions (coroutines)", "batch 7"},
-        {"await / yield (coroutines)", "batch 7"}, {"test / bench / fuzz blocks", "batch 2"}, {"relative imports", "batch 2"},
+        {"await / yield (coroutines)", "batch 7"}, {"test / bench / fuzz blocks", "batch 2"}, {"parent-folder imports (..)", "batch 2"},
         {"selective imports", "batch 2"}, {"variadic functions", "batch 5"},
     };
     for (auto &[w, b] : table)
@@ -60,16 +65,33 @@ const char *batch_of(StringRef what) {
     return "a later batch";
 }
 
+class Checker;
+
+// 一次检查里所有模块共用的
+struct World {
+    llvm::ArrayRef<ModuleUnit> units;
+    TypeTable &T;
+    Diags &D;
+    hir::Program &P;
+    std::vector<std::unique_ptr<Checker>> mods; // 和 units 一一对应
+};
+
 class Checker {
 public:
-    Checker(const Module &mod, StringRef module_name, TypeTable &types, Diags &diags, hir::Program &prog)
-        : mod_(mod), prefix_(module_name.str()), T(types), D(diags), P(prog) {}
+    Checker(World &w, unsigned unit)
+        : W(w), unit_(unit), mod_(w.units[unit].ast), prefix_(w.units[unit].prefix), T(w.T), D(w.D), P(w.P) {}
 
-    void run() {
-        collect();
+    // 三步，每一步所有模块都做完再做下一步（check() 里）
+    void collect_names() { collect(); }
+    void resolve_decls() {
         for (auto &entry : order_) resolve(*entry);
-        // 函数体：签名都定了再查（方法互相调用不用管先后）
+    }
+    // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）
+    void check_bodies() {
         for (size_t i = 0; i < bodies_.size(); i++) check_body(bodies_[i]);
+    }
+    // 入口模块的 main
+    void find_main() {
         if (Symbol *m = lookup_symbol("main"); m && m->kind == Symbol::Kind::fn && m->fn && m->fn->type) {
             FnType *t = m->fn->type;
             if (!t->params.empty() || (t->ret->kind != TK::void_ && t->ret->kind != TK::noreturn && t->ret->kind != TK::error)) {
@@ -87,12 +109,24 @@ private:
     void collect() {
         for (Node *n : mod_.decls) {
             if (auto *imp = dyn_cast<ImportDecl>(n)) {
-                if (imp->path.size() == 2 && imp->path[0] == "std" && imp->path[1] == "io") {
+                if (imp->path.empty() || imp->path.back().empty()) continue; // 语法错，报过了
+                if (imp->dots == 1) {
+                    // import .geo;：加载时已经找好文件（找不到的报过 S004），名字是最后一段
+                    Symbol s{};
+                    s.kind = Symbol::Kind::module;
+                    s.decl = n;
+                    s.is_pub = imp->is_pub;
+                    s.state = Symbol::State::done;
+                    auto it = W.units[unit_].imports.find(imp);
+                    if (it != W.units[unit_].imports.end()) s.unit = it->second;
+                    add_symbol(imp->path.back(), imp->path_span, s);
+                } else if (imp->path.size() == 2 && imp->path[0] == "std" && imp->path[1] == "io") {
                     add_symbol(imp->path.back(), imp->path_span, Symbol{Symbol::Kind::std_module, n, imp->is_pub, nullptr, nullptr, nullptr, "io"});
                 } else {
                     std::string path;
                     for (StringRef s : imp->path) path += (path.empty() ? "" : ".") + s.str();
-                    D.error("S004", imp->path_span, "can't resolve import '" + path + "' (this batch only has std.io)");
+                    D.error("S004", imp->path_span,
+                            "can't resolve import '" + path + "' (this batch has std.io and files next to this one: 'import .name;')");
                 }
             } else if (auto *v = dyn_cast<VarDecl>(n)) {
                 Symbol s{};
@@ -156,9 +190,50 @@ private:
             break;
         }
         case Symbol::Kind::global: resolve_global(s); break;
-        case Symbol::Kind::std_module: break;
+        case Symbol::Kind::std_module: case Symbol::Kind::module: break;
         }
         s.state = Symbol::State::done;
+    }
+
+    // ------------------------------------------------------------ 别的模块
+
+    // 名字是不是 import 进来的模块（局部变量优先）
+    Symbol *module_named(const Node *n) {
+        auto *id = dyn_cast<Ident>(n);
+        if (!id || find_local(id->name)) return nullptr;
+        Symbol *s = lookup_symbol(id->name);
+        return s && s->kind == Symbol::Kind::module ? s : nullptr;
+    }
+
+    // geo.name：模块 pub 的声明，在它自己的 Checker 里解析。quiet 时不报错（只是看看是不是类型）
+    Symbol *module_member(const Symbol &m, StringRef mod_name, StringRef name, Span span, bool quiet = false) {
+        if (m.unit == kNoUnit) return nullptr; // 加载时报过了
+        Checker &c = *W.mods[m.unit];
+        Symbol *s = c.lookup_symbol(name);
+        if (s && (s->kind == Symbol::Kind::module || s->kind == Symbol::Kind::std_module)) s = nullptr; // 转出别的模块（pub import）以后做
+        if (!s) {
+            if (!quiet) D.error("S012", span, "module '" + mod_name + "' has no '" + name + "'");
+            return nullptr;
+        }
+        if (!s->is_pub) {
+            if (!quiet) {
+                D.error("S017", span, "'" + name + "' is not pub in module '" + mod_name + "'");
+                D.note(s->decl->span, "declared here");
+            }
+            return nullptr;
+        }
+        c.resolve(*s);
+        return s;
+    }
+
+    // 引用了别的模块的函数 / 全局变量：它要外部链接
+    hir::Function *use(hir::Function *fn) {
+        if (fn && fn->module != unit_) fn->used_outside = true;
+        return fn;
+    }
+    hir::Global *use(hir::Global *g) {
+        if (g && g->module != unit_) g->used_outside = true;
+        return g;
     }
 
     std::string symbol_name(StringRef name, StructType *owner) const {
@@ -247,6 +322,7 @@ private:
         fn->is_export = f->is_export;
         fn->display = owner ? owner->display + "." + f->name.str() : f->name.str();
         fn->symbol = (f->is_extern || f->is_export) ? f->name.str() : symbol_name(f->name, owner);
+        fn->module = unit_;
         P.functions.push_back(fn);
         return fn;
     }
@@ -297,6 +373,7 @@ private:
         g->is_mut = !v->is_const;
         g->is_threadlocal = v->is_threadlocal;
         g->span = v->span;
+        g->module = unit_;
         s.global = g;
         for (const Attr &a : v->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
         Type *t = v->type ? resolve_type(v->type) : nullptr;
@@ -380,9 +457,19 @@ private:
         }
         case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return T.error();
         case NK::error_node: return T.error();
-        case NK::field:
-            D.error("S005", n->span, "types from other modules are not supported yet (comes in batch 2)");
+        case NK::field: {
+            // geo.Vec2：别的模块 pub 的类型
+            auto *f = cast<Field>(n);
+            if (Symbol *m = module_named(f->base)) {
+                Symbol *s = module_member(*m, cast<Ident>(f->base)->name, f->name, f->name_span);
+                if (!s) return T.error();
+                if (s->kind == Symbol::Kind::type && s->type) return s->type;
+                D.error("S018", n->span, "'" + f->name + "' is not a type");
+                return T.error();
+            }
+            D.error("S018", n->span, "a type was expected here");
             return T.error();
+        }
         default: D.error("S018", n->span, "a type was expected here"); return T.error();
         }
     }
@@ -1199,7 +1286,9 @@ private:
                 return P.make<hir::GlobalRef>(n->span, s->global);
             case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
             case Symbol::Kind::type: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
-            case Symbol::Kind::std_module: D.error("S002", n->span, "'" + n->name + "' is a module, not a value"); return error_expr(n->span);
+            case Symbol::Kind::std_module: case Symbol::Kind::module:
+                D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
+                return error_expr(n->span);
             }
         }
         if (T.builtin(n->name)) {
@@ -1220,11 +1309,27 @@ private:
             }
             if (!lookup_symbol(id->name)) return T.builtin(id->name);
         }
+        if (auto *f = dyn_cast<Field>(n))
+            if (Symbol *m = module_named(f->base))
+                if (Symbol *s = module_member(*m, cast<Ident>(f->base)->name, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type)
+                    return s->type;
         if (isa<SelfType>(n)) return cur_struct_;
         return nullptr;
     }
 
     hir::Expr *field(const Field *n) {
+        if (Symbol *m = module_named(n->base)) {
+            // geo.counter：别的模块 pub 的全局变量
+            Symbol *s = module_member(*m, cast<Ident>(n->base)->name, n->name, n->name_span);
+            if (!s) return error_expr(n->span);
+            switch (s->kind) {
+            case Symbol::Kind::global:
+                if (!s->global) return error_expr(n->span);
+                return P.make<hir::GlobalRef>(n->span, use(s->global));
+            case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
+            default: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
+            }
+        }
         if (Type *t = as_type_name(n->base)) {
             if (auto *st = dyn_cast<StructType>(t); st && st->methods.count(n->name))
                 unsupported(n->span, "functions as values");
@@ -1343,7 +1448,20 @@ private:
                     D.error("S005", n->span, "io." + f->name + " can only be used as a statement in this batch");
                     return error_expr(n->span);
                 }
-            if (Type *t = as_type_name(f->base)) {
+            if (Symbol *m = module_named(f->base)) {
+                // geo.dot(…)：别的模块 pub 的函数
+                Symbol *s = module_member(*m, cast<Ident>(f->base)->name, f->name, f->name_span);
+                if (!s) return error_expr(n->span);
+                if (s->kind == Symbol::Kind::type) {
+                    D.error("S011", callee->span, "'" + f->name + "' is a type; initialize it with '" + cast<Ident>(f->base)->name + "." + f->name + "{ … }'");
+                    return error_expr(n->span);
+                }
+                if (s->kind != Symbol::Kind::fn) {
+                    D.error("S011", callee->span, "this is not a function, so it can't be called");
+                    return error_expr(n->span);
+                }
+                fn = s->fn;
+            } else if (Type *t = as_type_name(f->base)) {
                 // Type.function(…)：类型上的函数，参数全写
                 auto *st = dyn_cast<StructType>(t);
                 auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
@@ -1402,6 +1520,12 @@ private:
             return error_expr(n->span);
         }
         if (!fn || !fn->type) return error_expr(n->span);
+        if (fn->owner && fn->module != unit_ && fn->decl && !fn->decl->is_pub) {
+            D.error("S017", callee->span, "'" + fn->display + "' is not pub");
+            D.note(fn->decl->name_span, "declared here");
+            return error_expr(n->span);
+        }
+        use(fn);
         const std::vector<Type *> &params = fn->type->params;
         size_t want = params.size() - args.size();
         if (n->args.size() != want) {
@@ -1739,6 +1863,8 @@ private:
         return error_expr(span);
     }
 
+    World &W;
+    unsigned unit_; // 这个模块在 W.units 里的下标
     const Module &mod_;
     std::string prefix_;
     TypeTable &T;
@@ -1757,11 +1883,23 @@ private:
 
 } // namespace
 
-std::unique_ptr<hir::Program> check(const Module &root, StringRef module_name, TypeTable &types, Diags &diags) {
+std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags) {
     auto prog = std::make_unique<hir::Program>();
-    prog->root = root.src;
-    Checker(root, module_name, types, diags, *prog).run();
+    World w{units, types, diags, *prog, {}};
+    for (unsigned i = 0; i < units.size(); i++) {
+        prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
+        w.mods.push_back(std::make_unique<Checker>(w, i));
+    }
+    for (auto &m : w.mods) m->collect_names();
+    for (auto &m : w.mods) m->resolve_decls();
+    for (auto &m : w.mods) m->check_bodies();
+    if (!w.mods.empty()) w.mods[0]->find_main();
     return prog;
+}
+
+std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags) {
+    ModuleUnit u{root, prefix.str()};
+    return check(llvm::ArrayRef<ModuleUnit>(u), types, diags);
 }
 
 // ---------------------------------------------------------------- 测试

@@ -31,6 +31,8 @@ struct Global {
     Expr *init = nullptr; // 常量；为空是全 0
     bool is_mut = false;
     bool is_threadlocal = false;
+    bool used_outside = false; // 别的模块用到了：外部链接
+    unsigned module = 0;       // Program::modules 的下标：定义在哪个模块（哪个目标文件）里
     Span span;
 };
 
@@ -41,6 +43,8 @@ struct Function {
     std::vector<Local *> params;
     Block *body = nullptr; // extern 的为空
     bool is_extern = false, is_export = false, is_main = false;
+    bool used_outside = false; // 别的模块调了：外部链接（没有的是 internal，优化器能内联、删掉）
+    unsigned module = 0;       // Program::modules 的下标
     Span span;
     const FnDecl *decl = nullptr;
     StructType *owner = nullptr; // 方法所在的结构体
@@ -273,13 +277,19 @@ struct PrintStmt : StmtOf<SK::print> {
 };
 struct UnreachableStmt : StmtOf<SK::unreachable> { using StmtOf::StmtOf; };
 
-// 整个程序（这一批：一个文件 + std 的临时部分）
+// 一个模块（一个 .bsl 文件）：生成时一个模块一个 LLVM 模块、一个目标文件
+struct ModuleInfo {
+    std::string prefix; // 符号名前缀：hello、hello.geo
+    u32 file = 0;       // Sources 里的编号
+};
+
+// 整个程序：入口文件和它 import 的同文件夹的模块（modules[0] 是入口）、std 的临时部分
 struct Program {
+    std::vector<ModuleInfo> modules;
     std::vector<Function *> functions;
     std::vector<Global *> globals;
     std::vector<StructType *> structs;
     Function *main = nullptr;
-    const SourceFile *root = nullptr;
 
     // 节点都在 alloc 里；带 std::vector / std::string / APInt 的要跑析构，登记一下
     template <class T, class... A> T *make(A &&...args) {

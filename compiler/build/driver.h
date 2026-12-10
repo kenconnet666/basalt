@@ -1,10 +1,28 @@
-// 驱动：一个 .bsl 文件 → 词法 → 语法 → 检查 → IR → 目标文件 → 链接（第一批：一个文件就是整个程序）；用例语料的运行器。
-// 先由命令行一次性跑；常驻进程（第二批）用的是同一套代码。
+// 驱动：入口 .bsl 和它 import 的同文件夹的模块 → 词法 → 语法 → 检查 → 一个模块一个 LLVM 模块（线程并行）→ 目标文件 → 链接；
+// 用例语料的运行器。先由命令行一次性跑；常驻进程（第二批）用的是同一套代码。
 #pragma once
 
 #include "codegen/codegen.h"
+#include "sema/check.h"
 
 namespace bs {
+
+// 一次编译的前端：源文件、诊断、语法树、类型、HIR（命令行、用例、以后的常驻进程共用）
+struct Frontend {
+    Sources sources;
+    Diags diags{sources};
+    AstArena arena;
+    TypeTable types;
+    std::vector<ModuleUnit> units; // [0] 是入口
+    std::unique_ptr<hir::Program> program;
+
+    // 读入口文件，顺着 import .x; 读进它所在文件夹（和子文件夹）里的模块、都解析好；
+    // 入口读不了时返回 false（错误写进 diag），别的错误在 diags 里
+    bool load(const std::string &input, llvm::raw_ostream &diag);
+    // 检查整个程序，诊断写进 diag；没有错误时返回 true
+    bool check_all(llvm::raw_ostream &diag);
+    const SourceFile *root() const { return units.empty() ? nullptr : units[0].ast.src; }
+};
 
 struct BuildOptions {
     std::string input;

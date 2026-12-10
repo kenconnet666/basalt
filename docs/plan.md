@@ -46,7 +46,7 @@
 | | 工具链：Windows 的 llvm-mingw | ✅ | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；`-Sdk` 补开发用的头文件（同版本官方包）和导入库（gendef + llvm-dlltool） |
 | | 工具链：Linux | 🟡 | 临时用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`），以后换成下载官方发布 |
 | 前端 | 词法、语法 | 🟡 | 词法做全了（存档搬成 C++，含插值字符串的模式、文档注释）；语法做了第一批的子集，后面批次的写法认得、跳过成 `Unsupported`（检查时报 S005 说哪一批）；`///` 挂不上报 P003、`//!` 不在开头报 P002 |
-| | 名字和 import | 🟡 | 第一批；规则在 build.md 第 1 节；`std.io` 有了（临时的 print），同文件夹的 `import .x;` 在做；包里的兄弟文件免写 import、`auto import` 跟 `package.jsonc` 第二批 |
+| | 名字和 import | 🟡 | 规则在 build.md 第 1 节。第一批做了：`std.io`（临时的 print）、`import .x;` / `import .文件夹.x;`（这个文件旁边的、文件夹的 `index.bsl`）、互相 import、`pub` 才看得见（S017），用例 `run/modules.bsl`、`sema/modules.bsl`；第二批：`..`、带名字的 import（`.{List}`、`as`、`.*`）、`pub import` 转出、包里的兄弟文件免写 import、`auto import`（跟 `package.jsonc`）、没用到的 import 警告 |
 | | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；多个序列的 `for` 等长的检查还没做（debug 档要在循环前查长度） |
 | | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
 | | 错误和可选、`scope`（含交出去）、`errdefer` | ⬜ | 第二批 |
@@ -58,13 +58,13 @@
 | | 插值字符串 | ⬜ | 第四批 |
 | | 查询写法（LINQ）：展开成循环、查询当值（生成器）、`into` 聚合、方法链 | ⬜ | 第四批；翻成 SQL（编译期把表达式树交给库）放到 ORM 那批 |
 | | 报错：编号、片段、改法、`--format=json` | 🟡 | 编号（照存档，S001～）、源码行和 `^`、报错里带改法做了；`--format=json`、`basalt explain` 跟常驻进程（第二批） |
-| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | 🟡 | 符号名（`模块.函数`）、调用约定（compiler.md 第 4 节）、`defer` 在每个出口做了；一个源文件一个 LLVM 模块在做；函数都带 `uwtable`（Windows 的 `.pdata`，栈回溯要它）、debug 档留帧指针 |
+| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | 🟡 | 符号名（`入口.路径.函数`）、调用约定（compiler.md 第 4 节）、`defer` 在每个出口、一个源文件一个 LLVM 模块（别的模块用到的才是外部链接）做了；`scope` 第二批；函数都带 `uwtable`（Windows 的 `.pdata`，栈回溯要它）、debug 档留帧指针 |
 | | 调试信息（指向 `.bsl`）、debug 档的检查（溢出、下标、除以 0） | ✅ | 第一批；序言、栈槽不带位置；整数在 lldb 里显示成 C 的名字（`int`）：lldb 用 clang 的类型系统，基本类型按编码和位宽认；Windows 的 CodeView 本来就没有基本类型的名字和 typedef 记录（Rust 一样），以后靠 natvis / lldb 脚本 |
 | | 泛型实例（`linkonce_odr`）、接口的函数表（`!type` 元数据） | ⬜ | 第三批 |
 | | `#Vector` / `#Matrix`、新加的内建（`#assume`、`#tail`……） | ⬜ | 第六批（内建跟着用到它的批做） |
 | | 协程（switch 降级、让出点标分支权重、await 标 `coro_elide_safe`） | ⬜ | 第七批 |
 | 运行时 | panic、栈回溯、哈希 | 🟡 | `runtime/` 从生成 C 那版带过来（C，进程内编、按内容缓存；libbacktrace、rapidhash），给生成 C 用的宏还没删减；**临时**：`bs_print_*` 是 `io.print` 的临时实现（洞按类型直接打），第四批换成 std.fmt |
-| 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | 🟡 | `build` / `run` / `dump tokens\|llvm` 做了；一个模块一个目标文件、线程并行在做；**临时**：链接起 clang 驱动（子进程）调 lld，常驻进程那批换成进程内的 lld |
+| 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | 🟡 | `build` / `run` / `dump tokens\|llvm` 做了，一个模块一个目标文件、线程并行（LLVM 的线程池）；模块的目标文件按内容缓存第二批（运行时已经按内容缓存）；**临时**：链接起 clang 驱动（子进程）调 lld，常驻进程那批换成进程内的 lld |
 | | 按内容缓存、`package.jsonc`、依赖 | ⬜ | 第二批；存档 `compiler/driver/` 的包和哈希照搬 |
 | | `basalt test` / `bench`、警告和 `--deny-warnings` | ⬜ | 第二批 |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
@@ -85,7 +85,7 @@
 | 测试 | 用例语料 | 🟡 | `tests/cases/` 从存档带过来（lex / syntax / sema / run），`basalt test-cases` 跑；第一批的都过，要后面批次写法的标了 `// #batch: N`（做到那一批把运行器的 `kBatch` 加一，按新规则改期望）；编译器自己的单元测试 `basalt test-self` |
 | | 调试信息测试（lldb 按 `.bsl` 的行单步） | ✅ | 第一批；`tests/debug/debug.py` 两个平台全过（断点、按行单步、局部变量的原名、step-in 跳过检查、调用栈、panic 的栈），`ci.ps1` 里跑 |
 | | 两个平台的 CI（`ci.ps1`） | ⬜ | 第一批 |
-| | 模糊测试、覆盖率、消毒器 | ⬜ | 编译器的模糊测试第二批；`fuzz` 测试块、覆盖率、ASan / TSan 第八批 |
+| | 模糊测试、覆盖率、消毒器 | ⬜ | 编译器的模糊测试第二批；编译器自己的 ASan（CMake 的 `BASALT_ASAN`）暂时默认关，要在两个平台上验证和 libLLVM 的动态库一起用；`fuzz` 测试块、覆盖率、ASan / TSan 第八批 |
 | L7 对照 | C++ 引擎改用 llvm-mingw 编 | ⬜ | 第五批：先确认 WRL 的 `ComPtr` 能编 |
 | | 用 basalt 重写引擎的模块 | ⬜ | 第五批做完开始：先挑一个小模块，用真实代码检验语言和 std（用户 2026-12-09 定） |
 | 以后再讨论 | 界面库 | ⬜ | 用户定：先语言和标准库 |

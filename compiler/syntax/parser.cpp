@@ -271,11 +271,12 @@ private:
         d->is_pub = is_pub;
         size_t path_start = pos_;
         llvm::SmallVector<StringRef, 4> path;
-        if (cur() == Tok::dot || cur() == Tok::dot2) {
-            Node *u = unsupported(start, "relative imports");
+        if (cur() == Tok::dot2) {
+            Node *u = unsupported(start, "parent-folder imports (..)");
             accept(Tok::semicolon);
             return u;
         }
+        if (accept(Tok::dot)) d->dots = 1; // import .lexer; 这个文件所在的文件夹里的
         path.push_back(expect_ident());
         while (accept(Tok::dot)) {
             if (cur() == Tok::l_brace || cur() == Tok::star) {

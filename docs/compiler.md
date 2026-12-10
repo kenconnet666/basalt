@@ -13,14 +13,15 @@ build.ps1  build.sh  ci.ps1         构建编译器、跑测试；提交前两�
 
 docs/          plan（进度）、syntax、llvm、build、std、daemon、compiler（这一篇）
 compiler/      编译器（C++）
-  syntax/      源文件和诊断、词法、语法树、语法
-  sema/        名字和 import、类型、检查 → 检查过的中间表示（basalt 自己的，带类型、和写法一一对应）、泛型、编译期求值、lambda、查询写法……
-  codegen/     中间表示 → LLVM IR（IRBuilder）、调试信息（DIBuilder，直接指向 .bsl）、按 clang 算的 C 调用约定传参
-  cinterop/    clang 进程内读 C 头文件（函数、类型和布局、宏、全局变量、调用计划）、生成导出的 C 头文件、进程内编 C / C++（运行时、fork 的库）、预编译开头
-  backend/     TargetMachine、优化管线、出目标文件、链接（完整链接起 lld，热补丁用补丁链接器）
-  build/       包和模块图、调度（线程池）、按内容缓存、测试运行器
-  daemon/      常驻进程、和命令行的协议、文件监视、热重载；以后 LSP、MCP
-  main.cpp
+  syntax/      源文件和诊断（source）、记号（token.h）、词法（lexer）、语法树（ast.h）、语法（parser）
+  sema/        类型表（types）、检查过的中间表示（hir.h：basalt 自己的，带类型、和写法一一对应）、检查（check：名字和 import、类型、语句）；
+               以后的泛型、编译期求值、lambda、查询写法大了就各成一个文件
+  codegen/     中间表示 → LLVM IR 和调试信息（emit_ir，IRBuilder / DIBuilder，直接指向 .bsl）、TargetMachine 和优化管线、出目标文件（target）、
+               找工具链、进程内编运行时、链接（toolchain）；读 C 头文件（第五批）、补丁链接器（第八批）来了再分出 cinterop/、backend/
+  build/       驱动（driver：顺着 import 读模块、一个模块一个目标文件并行生成、链接）、用例语料的运行器（cases）；以后的包、按内容缓存
+  test.h / test.cpp  单元测试的登记和运行（basalt test-self）
+  main.cpp     命令行（run / build / dump / test-cases / test-self）
+  （daemon/ 第二批：常驻进程、和命令行的协议、文件监视、热重载；以后 LSP、MCP）
 runtime/       运行时（C，进程内编；panic、栈回溯、哈希）和它带的第三方库（libbacktrace、rapidhash）
 std/           标准库（.bsl）
 tests/
@@ -38,7 +39,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 ## 2. 工具链
 
 - **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
-  编译器链它带的 `libLLVM-23.dll` / `libclang-cpp.dll`；开发用的头文件、导入库按 `spikes/run.ps1` 的做法补（同版本官方包的头文件、`gendef` + `llvm-dlltool` 生成导入库），第一批并进 `toolchain.ps1`。
+  编译器链它带的 `libLLVM-23.dll` / `libclang-cpp.dll`；开发用的头文件、导入库由 `toolchain.ps1 -Sdk` 补（同版本官方包的头文件、`gendef` + `llvm-dlltool` 生成导入库），`build.ps1` 会自己调。
   **编译器自己也用它编**，和用户的程序是同一套工具链。
 - **Linux**：现在用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`：clang、lld、lldb、`libLLVM`、`libclang-cpp`、`libclang-rt`），以后换成下载官方发布（`tools/toolchain.sh`）。
 - cmake、ninja 用本机装的；它们只用来编编译器自己，用户的程序不经过它们。
@@ -48,7 +49,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 ```powershell
 .\build.ps1                 # debug 构建编译器
-.\build.ps1 -Test           # 构建后跑单元测试和用例（-Filter 子串 按名字筛）
+.\build.ps1 -Test           # 构建后跑单元测试、用例、调试信息测试（-Filter 子串：只跑名字 / 路径里有它的单元测试和用例）
 .\build.ps1 release         # 优化构建
 .\build.ps1 -Linux -Test    # 在 WSL 里构建、测试
 .\ci.ps1                    # 提交前：两个平台的构建、单元测试、用例、调试信息测试、文档检查
@@ -58,13 +59,16 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 ## 4. 编码约定（C++23）
 
-- **语言和开关**：C++23，clang 23（Windows 是 llvm-mingw 的），`-fno-rtti -fno-exceptions`（和 LLVM 一致）；`-Wall -Wextra -Werror`；debug 档开 ASan（两个平台）/ UBSan。
+- **语言和开关**：C++23，clang 23（Windows 是 llvm-mingw 的），`-fno-rtti -fno-exceptions`（和 LLVM 一致）；`-Wall -Wextra -Werror`；
+  ASan 是 CMake 的 `BASALT_ASAN` 开关，暂时默认关（和 libLLVM / libclang-cpp 的动态库一起用还没在两个平台上验证，记在 plan.md）。
 - **基础设施直接用 LLVM 的 `ADT` / `Support`**：`SmallVector`、`DenseMap`、`StringMap`、`BumpPtrAllocator`、`raw_ostream`、`vfs`、`sys::path`、线程池、`Error` / `Expected`——
   反正链着 libLLVM、成熟、不花钱，不再自己写 base 库；LLVM 没有的（诊断的格式、内容哈希的缓存、JSONC）才自己写。
 - **节点类型**（语法树、类型、检查过的中间表示）用 LLVM 式的 `isa` / `dyn_cast`（`classof`），不用 RTTI。
 - **内存**：语法树、类型、中间表示按模块放在一块 arena（`BumpPtrAllocator`）里，文件改了整块扔——LSP、热重载、增量编译都按这个粒度；不单个释放。
 - **错误**：编译器内部的不变量用 `assert` / `report_fatal_error`（失败就是编译器的 bug，带位置报）；用户代码的错误走诊断（build.md 第 4.5 节：编号、片段、改法、JSON），不用异常。
 - **生成的 IR 先过 `verifyModule`**：生成器的 bug 变成一条报错，不带进后端里崩（daemon.md 第 2.2 节）。
+- **一个模块一个 LLVM 模块、一个目标文件**，线程并行生成（各自的 `LLVMContext` 和 `TargetMachine`，HIR 只读）。链接（自己定的）：只有别的模块用到的（检查时标 `used_outside`）、
+  `extern` / `export` 的是外部链接，其余 internal，优化器能内联、删掉没用到的；跨模块的内联以后靠 release 档的 ThinLTO（有了按内容缓存再做）。
 - **生成 IR 照 [llvm.md](llvm.md) 第 7 节的规矩**（LLVM 给前端作者的建议逐条对照）：alloca 都在入口块、不造聚合类型的值、不整字节的类型在内存里扩成整字节、
   属性能说的不发 `assume`、参数 `noundef`、冷路径标权重；钩子调用按第 6 节标（分配器标 `allockind`，带同步的不标）。
 - **输出确定**：同样的输入产物一字不差（顺序、名字、编号都稳定），不带时间戳和路径以外的环境信息（并行编也一样，验证过）。

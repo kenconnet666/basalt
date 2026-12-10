@@ -2,11 +2,24 @@
 #pragma once
 
 #include "sema/hir.h"
+#include "syntax/ast.h"
+
+#include <llvm/ADT/DenseMap.h>
 
 namespace bs {
 
-// 检查一个程序（这一批：一个入口文件 + std.io 的临时部分）。module_name 是符号名的前缀（文件名去掉 .bsl）。
+// 一个模块（一个 .bsl 文件）的输入：语法树、符号名前缀、它的 import .x; 各指向哪个模块
+struct ModuleUnit {
+    Module ast;
+    std::string prefix; // 入口是文件名（hello），别的是 入口.路径（hello.geo、hello._lib.geo；build.md 第 1.1 节）
+    llvm::DenseMap<const ImportDecl *, unsigned> imports{}; // import .x; → units 里的下标；找不到的不在里面（加载时报过了）
+};
+
+// 检查一个程序：units[0] 是入口（main 在它里面），模块之间按名字互相引用、可以互相 import。
 // 出错时 diags 里有错误，返回的 Program 不完整，不能拿去生成。
-std::unique_ptr<hir::Program> check(const Module &root, StringRef module_name, TypeTable &types, Diags &diags);
+std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags);
+
+// 只有一个文件的程序（单元测试用）
+std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags);
 
 } // namespace bs
