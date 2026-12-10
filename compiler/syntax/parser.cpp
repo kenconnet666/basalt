@@ -484,14 +484,14 @@ private:
     }
 
     Node *fn_decl(size_t start, bool is_pub, llvm::ArrayRef<Attr> at) {
-        bool is_export = false, is_extern = false, is_inline = false;
+        bool is_export = false, is_extern = false, is_inline = false, is_async = false;
         for (;;) {
             if (accept(Tok::kw_export)) is_export = true;
             else if (accept(Tok::kw_extern)) {
                 is_extern = true;
                 accept(Tok::string_lit); // extern "user32"
             } else if (accept(Tok::kw_inline)) is_inline = true;
-            else if (cur() == Tok::kw_async) return unsupported(start, "async functions (coroutines)");
+            else if (accept(Tok::kw_async)) is_async = true;
             else break;
         }
         if (!expect(Tok::kw_fn)) return nullptr;
@@ -515,6 +515,7 @@ private:
         f->is_export = is_export;
         f->is_extern = is_extern;
         f->is_inline = is_inline;
+        f->is_async = is_async;
         f->attrs = at;
         bool variadic = false;
         f->params = params(&variadic);
@@ -761,7 +762,12 @@ private:
                 return a_.make<Take>(since(start), name, ns);
             }
             return postfix(primary(flags), flags);
-        case Tok::kw_await: case Tok::kw_yield: advance(); return unsupported(start, "await / yield (coroutines)");
+        case Tok::kw_yield: { // yield x（生成器给出一个值）
+            advance();
+            Node *v = expr(flags);
+            return a_.make<Yield>(since(start), v);
+        }
+        case Tok::kw_await: advance(); return unsupported(start, "await (coroutine tasks come later in the seventh batch)");
         case Tok::star: case Tok::question: return type_prefix();
         case Tok::l_bracket: return postfix(type_prefix(), flags); // [3]u8{ … }
         default: return postfix(primary(flags), flags);

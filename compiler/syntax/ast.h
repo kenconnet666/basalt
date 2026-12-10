@@ -57,6 +57,7 @@ enum class NK : u8 {
     return_expr,
     break_expr,
     continue_expr,
+    yield_expr,
     // 类型
     ptr_type,
     slice_type,
@@ -368,6 +369,11 @@ struct Return : NodeOf<NK::return_expr> {
     Node *value;
     Return(Span s, Node *v) : NodeOf(s), value(v) {}
 };
+// yield x：生成器（async fn 返回 co.Gen(T)）给出一个值、挂起（syntax.md 第 19.1 节）
+struct Yield : NodeOf<NK::yield_expr> {
+    Node *value;
+    Yield(Span s, Node *v) : NodeOf(s), value(v) {}
+};
 struct Break : NodeOf<NK::break_expr> {
     StringRef label;
     Node *value;
@@ -494,6 +500,7 @@ struct FnDecl : NodeOf<NK::fn_decl> {
     Node *ret = nullptr;  // 返回类型
     Node *body = nullptr; // 块；=> 写的是一个表达式；extern 的为空
     bool is_pub = false, is_export = false, is_extern = false, is_inline = false, is_arrow = false;
+    bool is_async = false;    // async fn：协程（返回类型决定是哪种，syntax.md 第 19.1 节）
     bool is_test = false;     // test fn …：只在测试构建里有（build.md 第 3 节）
     bool is_variadic = false; // extern fn printf(fmt: [*]const u8, ...) i32
     llvm::ArrayRef<Attr> attrs;

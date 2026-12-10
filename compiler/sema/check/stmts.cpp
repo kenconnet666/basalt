@@ -81,6 +81,7 @@ void Checker::check_body_inner(hir::Function *fn) {
     }
     const FnDecl *f = fn->decl;
     Type *ret = fn->type->ret;
+    if (f->is_async) async_fn(fn);
     auto *body = P.make<hir::Block>(f->body->span);
     if (f->is_arrow) {
         hir::Expr *v = expr(f->body, ret->kind == TK::void_ ? nullptr : ret);
@@ -146,6 +147,26 @@ u32 Checker::table_case(hir::Function *fn, const For *f, hir::Block *body) {
     return (u32)at->len;
 }
 
+// async fn（syntax.md 第 19.1 节）：返回类型决定是哪种协程。第七批先做生成器：返回类型里有 pub const Yield = T（co.Gen(T)），
+// 体里 yield 出 T、return; 结束。编译器只认这个约定（自己定的：不写死 std 的名字，以后自己的生成器类型也能用）；
+// 返回类型的第一个字段放协程的句柄（*anyopaque）
+void Checker::async_fn(hir::Function *fn) {
+    const FnDecl *f = fn->decl;
+    if (f->is_inline || f->is_extern || f->is_export || f->is_arrow) {
+        D.error("S002", f->name_span, "an async fn has a block body and can't be inline, extern or export");
+        if (f->is_extern || f->is_arrow) return; // 别的照生成器查体（报过错了，不会生成），不连着报
+    }
+    auto *st = dyn_cast<StructType>(fn->type->ret);
+    Symbol *y = st ? type_member(st, "Yield") : nullptr;
+    bool handle = st && !st->fields.empty() && isa<PointerType>(st->fields[0].type);
+    if (!y || y->kind != Symbol::Kind::type || !handle) {
+        if (fn->type->ret->kind != TK::error)
+            D.error("S002", f->ret ? f->ret->span : f->name_span, "an async fn returns a generator 'co.Gen(T)' (tasks and streams come later), found " + type_name(fn->type->ret));
+        return;
+    }
+    fn->yields = y->type;
+}
+
 // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；有 scope 变量的查交出去的路径
 void Checker::finish_body(hir::Function *fn, Span body_span, StringRef name) {
     hir::Block *body = fn->body;
@@ -155,7 +176,9 @@ void Checker::finish_body(hir::Function *fn, Span body_span, StringRef name) {
     Span end = body_span;
     end.begin = end.end > 0 ? end.end - 1 : end.end;
     if (void_err && !terminates(body)) body->stmts.push_back(P.make<hir::ReturnStmt>(end, P.make<hir::ErrWrapOk>(reu, end, nullptr)));
-    if (ret->kind != TK::void_ && ret->kind != TK::error && !void_err && !terminates(body)) {
+    if (fn->yields) {
+        // 生成器：走到末尾就是结束（生成时是最后一次挂起），不要 return
+    } else if (ret->kind != TK::void_ && ret->kind != TK::error && !void_err && !terminates(body)) {
         if (ret->kind == TK::noreturn) D.error("S014", end, "a noreturn function must not reach its end");
         else D.error("S014", end, "'" + name + "' returns " + type_name(ret) + " but this path reaches the end without 'return'");
     }
@@ -445,6 +468,10 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         if (defer_depth_) D.error("S013", n->span, "'return' can't leave a defer block");
         if (ct_block_depth_) D.error("S013", n->span, "'return' can't leave a 'comptime { … }' block");
         if (PasteFrame *pf = paste_target()) return paste_return(*pf, r, n->span); // inline fn 里的 return：跳出贴进来的代码
+        if (cur_fn_->yields) { // 生成器：return; 是结束（值都是 yield 出来的）
+            if (r->value) D.error("S002", r->value->span, "a generator gives its values with 'yield'; 'return;' (no value) ends it");
+            return P.make<hir::ReturnStmt>(n->span, nullptr);
+        }
         Type *ret = cur_fn_->type->ret;
         if (!r->value) {
             if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_)
@@ -462,6 +489,17 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             if (hir::Local *l = find_local(id->name); l && l->is_scope && !defer_depth_)
                 return make_return(n->span, coerce(take_of(l, r->value->span), ret)); // return x：交出去
         return make_return(n->span, expr(r->value, ret));
+    }
+    case NK::yield_expr: { // yield x：只在生成器里（不在 defer、comptime、inline fn 贴进来的体、lambda 里）
+        auto *y = cast<Yield>(n);
+        if (!cur_fn_ || !cur_fn_->yields) {
+            D.error("S013", n->span, "'yield' is only inside an async fn that returns a generator 'co.Gen(T)'");
+            return nullptr;
+        }
+        if (defer_depth_) D.error("S013", n->span, "'yield' can't be inside a defer block");
+        if (ct_block_depth_) D.error("S013", n->span, "'yield' can't be inside a 'comptime { … }' block");
+        if (paste_target()) D.error("S013", n->span, "'yield' can't be inside an inline fn's body (it would suspend the caller)");
+        return P.make<hir::YieldStmt>(n->span, expr(y->value, cur_fn_->yields));
     }
     case NK::break_expr: {
         auto *b = cast<Break>(n);

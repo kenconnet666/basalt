@@ -132,6 +132,7 @@ private:
         StructType *ctx_type; // 字段和 captured 一一对应：指向外层变量的指针（boxed 的是值本身）
         std::vector<hir::Local *> captured;
         bool boxed = false; // #fn_box 的 lambda：只能用列出来的（captured 事先定好），上下文里放的是拷的值
+        bool by_value = false; // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
     };
     // 查 lambda 的体时要换掉、查完要换回来的一个函数体的状态
     struct BodyState {
@@ -610,6 +611,8 @@ private:
     void loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs);
     hir::Stmt *tail_return(const BuiltinCall *b, Span span);
     hir::Stmt *iter_for(const For *f, hir::Expr *src, hir::Block *outer);
+    void async_fn(hir::Function *fn);
+    hir::Expr *query_gen(const Query *q);
     unsigned live_defers_ = 0; // 这里出去时要跑的 defer / scope 的释放有几个（#tail 要它是 0）
 
     // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）

@@ -28,6 +28,13 @@ hir::Expr *Checker::place_in(hir::Local *l, unsigned frame, Span s) {
         return error_expr(s);
     }
     size_t j = (size_t)(llvm::find(fr.captured, l) - fr.captured.begin());
+    if (fr.by_value) { // 查询当值的生成器：第一次用到时加一个字段，字段就是拷过来的值
+        if (j == fr.captured.size()) {
+            fr.captured.push_back(l);
+            fr.ctx_type->fields.push_back({l->name, l->type, nullptr, l->span, nullptr});
+        }
+        return P.make<hir::FieldRef>(l->type, s, P.make<hir::LocalRef>(s, fr.ctx), (unsigned)j);
+    }
     if (fr.boxed) { // #fn_box：列出来的拷在上下文里（字段就是值，改不了），没列的用不了
         if (j == fr.captured.size()) {
             D.error("S002", s, "#fn_box keeps only the values it lists; add '" + l->name + "' to its list");

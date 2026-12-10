@@ -5,10 +5,13 @@
 #       长测试不占主目录（用户 2026-12-10 定）：要测的状态做成一个提交（默认 HEAD；-Snapshot 把没提交的改动也做成一个
 #       不挪分支的快照提交），记成 refs/ci/snapshot；Windows 检出到工作树 ..\basalt-ci 里跑，Linux 在 WSL 自己的磁盘上的
 #       克隆 ~/basalt-ci 里 fetch 它再跑（不从 /mnt/c 跑：9p 读文件慢）。主目录接着改；两个平台分开放后台时用 -Platform
+# 每个平台的完整输出也写进 basalt-out/ci-windows.log / ci-linux.log（后台跑时只看摘要，偶发的失败去这里查是哪个用例）
 param([switch]$NoLinux, [switch]$Worktree, [switch]$Snapshot, [ValidateSet('all', 'windows', 'linux')][string]$Platform = 'all')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $Failed = @()
+$LogDir = Join-Path $PSScriptRoot 'basalt-out'
+New-Item -ItemType Directory -Force $LogDir | Out-Null
 
 if ($Worktree) {
     if ($Snapshot) { # 用一份临时的索引：不动主目录的暂存区
@@ -35,7 +38,7 @@ if ($Worktree) {
         python (Join-Path $wt 'tools/check_docs.py')
         if ($LASTEXITCODE) { $Failed += 'docs' }
         Write-Host '==== Windows（工作树）'
-        & (Join-Path $wt 'build.ps1') -Test
+        & (Join-Path $wt 'build.ps1') -Test 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-windows.log')
         if ($LASTEXITCODE) { $Failed += 'windows' }
     }
     if ($Platform -ne 'windows') {
@@ -43,7 +46,7 @@ if ($Worktree) {
         $src = (wsl -d Debian --exec wslpath -a ($PSScriptRoot -replace '\\', '/')).Trim()
         $script = "set -e; if [ ! -d ~/basalt-ci ]; then git clone -q '$src' ~/basalt-ci; fi; cd ~/basalt-ci; " +
                   "git fetch -q origin refs/ci/snapshot; git checkout -q --detach --force FETCH_HEAD; bash build.sh debug --test"
-        wsl -d Debian --exec bash -c $script
+        wsl -d Debian --exec bash -c $script 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-linux.log')
         if ($LASTEXITCODE) { $Failed += 'linux' }
     }
 } else {

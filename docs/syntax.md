@@ -1684,6 +1684,8 @@ const rows = try from u in db.users
 
 - **查询当值**：编译器把展开出来的循环包成一个生成器（`co.Gen(T)`，`select` 的地方就是 `yield`）。调用方当场消费、内联得进来时，LLVM 把帧的分配消掉、和手写循环一样（llvm.md 第 2 节的验证）；
   直接接 `for` 的查询照旧展开成循环（O0 单步更直观、编译更快）。捕获的外层变量按值拷进生成器的帧（它可能活得比这一帧久）。
+  第七批做了：生成器是编译器造的 `所在函数.q序号`，用到的外层变量放进一个按值传的上下文结构体（调用时拷，造好以后外层改了不影响它）；
+  `group … by` 和 `orderby` 只在 `into` 的查询里。
 - **聚合**：`into count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`into` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
   做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `mem.Error!Set(T)`。
   自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
@@ -2320,6 +2322,10 @@ async fn watch(io: Io) co.Task(!void) {
 ```
 
 - **三种**：返回类型决定——`co.Gen(T)` 生成器（`yield`）、`co.Task(T)` 任务（`await`）、`co.Stream(T)` 异步序列（两样都有，`for await` 消费，第 14.1 节）。都写 `async fn`，看得出哪里会挂起。
+- **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
+  提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer` / `scope` 的释放。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
+  返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
+  `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起。帧的内存暂时直接走系统分配（运行时的 `bs_co_alloc`，按大小分块的池跟任务一起做）。
 - **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await co.all(.{ … })` 等全部（结果是元组）、`await co.any(.{ … })` 等先完成的（结果是带标签的联合，其余的取消）。只能写在 `async fn` 里。
 - **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。

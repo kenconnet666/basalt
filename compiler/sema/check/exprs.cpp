@@ -161,6 +161,11 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
         if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
         return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, b, P.make<hir::Undef>(T.noreturn_t(), n->span));
     }
+    case NK::yield_expr: { // 当表达式用：跑这条语句（恢复以后接着往下），值是 void
+        auto *b = P.make<hir::Block>(n->span);
+        if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
+        return P.make<hir::StmtExpr>(T.void_t(), n->span, b, P.make<hir::Undef>(T.void_t(), n->span));
+    }
     case NK::self_type: case NK::ptr_type: case NK::slice_type: case NK::array_type: case NK::optional_type:
     case NK::error_set_type: case NK::error_union_type: case NK::fn_type:
         return type_value(resolve_type(n), n->span); // ?f.type、[]T：类型当值（只在编译期有）

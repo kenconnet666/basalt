@@ -1098,6 +1098,7 @@ private:
         }
         case hir::SK::defer: frame().defers.push_back(cast<hir::DeferStmt>(s)); return Flow::normal;
         case hir::SK::unreachable: fail(s->span, "it reaches 'unreachable'"); return Flow::normal;
+        case hir::SK::yield: fail(s->span, "generators only run at run time"); return Flow::normal;
         case hir::SK::same_len: {
             auto *x = cast<hir::SameLenStmt>(s);
             CtVal a = eval(x->a), b = eval(x->b);

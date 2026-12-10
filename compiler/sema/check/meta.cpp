@@ -391,6 +391,21 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         hir::Expr *call = P.make<hir::CallValue>(sig->ret, s, f, closure ? with_ctx(sig) : sig, closure, std::move(xs));
         return P.make<hir::StmtExpr>(call->type, s, pre, call);
     }
+    // 协程句柄的底层内建（给 std.co 的 Gen(T) 用，syntax.md 第 19.1 节）：#coro_resume(h)、#coro_done(h)、#coro_destroy(h)、
+    // #coro_promise(h, T)（*T：生成器 yield 出的值放的地方）；h 是 async fn 给的句柄
+    if (name == "coro_resume" || name == "coro_done" || name == "coro_destroy" || name == "coro_promise") {
+        bool promise = name == "coro_promise";
+        if (!takes(promise ? 2 : 1, promise ? 2 : 1)) return error_expr(s);
+        hir::Expr *h = expr(args[0], T.pointer(T.anyopaque(), false));
+        if (h->type->kind == TK::error) return error_expr(s);
+        if (promise) {
+            Type *pt = resolve_type(args[1]);
+            if (pt->kind == TK::error) return error_expr(s);
+            return make(T.pointer(pt, false), hir::Intr::coro_promise, {h});
+        }
+        hir::Intr op = name == "coro_resume" ? hir::Intr::coro_resume : name == "coro_done" ? hir::Intr::coro_done : hir::Intr::coro_destroy;
+        return make(op == hir::Intr::coro_done ? T.bool_t() : T.void_t(), op, {h});
+    }
     // #prefetch(p) / #prefetch(p, .{ .rw = .write, .locality = 1 })：提示 CPU 先把 p 所在的缓存行读进来（llvm.prefetch，只是提示）；
     // locality 0～3：越大越往离 CPU 近的缓存放（默认 3）
     if (name == "prefetch") {

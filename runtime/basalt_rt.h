@@ -39,6 +39,9 @@ void bs_sys_free(uint8_t *p, size_t size, size_t align);
 uint8_t *bs_test_alloc(size_t size, size_t align);
 bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align);
 void bs_test_free(uint8_t *p, size_t size, size_t align);
+// 协程的帧（async fn）：要不到是 nullptr
+void *bs_co_alloc(size_t size);
+void bs_co_free(void *frame);
 
 // []const u8 的 ==：比内容（syntax.md 第 8 节）
 static inline bool bs_str_eq(bs_slice_const_u8 a, bs_slice_const_u8 b) {

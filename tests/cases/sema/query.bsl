@@ -4,8 +4,8 @@ import std.mem;
 const P = struct { x: u32 };
 
 fn uses(a: mem.Allocator, xs: []const u32) void {
-    const v = from x in xs select x; // #error(S002): a query is used in 'for (…) |x|' or ends with 'into list(a)'
-    _ = v;
+    var v = from x in xs select x; // 查询当值：惰性的序列 co.Gen(u32)
+    v.deinit();
     for (from x in xs select x into list(a)) |y| { // #error(S002): a loop takes the query itself
         _ = y;
     }

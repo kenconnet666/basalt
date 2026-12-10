@@ -180,6 +180,7 @@ struct Handover {
             expr(a->rhs);
             break;
         }
+        case hir::SK::yield: expr(cast<hir::YieldStmt>(s)->value); break; // 恢复以后接着往下；被销毁时跑 defer 的那条路和 return 一样
         case hir::SK::block: {
             size_t mark = declared.size();
             for (hir::Stmt *&x : cast<hir::Block>(s)->stmts) stmt(x);

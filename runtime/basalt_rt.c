@@ -350,6 +350,11 @@ void bs_sys_free(uint8_t *p, size_t size, size_t align) {
 #endif
 }
 
+// 协程的帧（生成的 async fn 调的；大小在 LLVM 的 CoroSplit 里才定）。临时的：直接走系统分配，
+// 以后换成按大小分块的池（llvm.md 第 2 节：Windows 的堆分配每次 await 要多 40～60 ns；plan.md 第七批记着）
+void *bs_co_alloc(size_t size) { return bs_sys_alloc(size, 16); }
+void bs_co_free(void *frame) { bs_sys_free(frame, 0, 16); }
+
 // 调试分配器（测试里用）：记下每块的大小和分配处（几层返回地址），查泄漏、重复释放、大小对不上
 #define BS_DEBUG_PCS 8
 

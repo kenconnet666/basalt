@@ -25,6 +25,72 @@ NamedType *Checker::std_instance(StringRef module, StringRef name, std::vector<T
     return dyn_cast_or_null<NamedType>(home->type_instance(cast<VarDecl>(s->decl), given, at));
 }
 
+// 查询当值（syntax.md 第 14.1 节）：没有 into、不在 for 里的查询是一个惰性的序列——展开的循环包成一个生成器
+// （所在函数.q序号，select 的地方 yield），用到的外层变量按值拷进它的上下文（一个按值传的结构体参数，生成器把它拷进帧）：
+// 它可能活得比这一帧久（能返回、能先存着）。结果是 co.Gen(T)，T 是 select 的值的类型
+hir::Expr *Checker::query_gen(const Query *q) {
+    Span s = q->span;
+    if (q->group_key) {
+        D.error("S002", q->select_span, "'group … by …' ends the query with 'into map(a)'");
+        return error_expr(s);
+    }
+    if (!cur_fn_) {
+        D.error("S005", s, "a query as a lazy sequence goes inside a function");
+        return error_expr(s);
+    }
+    auto *fn = P.make<hir::Function>();
+    unsigned id = ++lambda_count_;
+    fn->symbol = cur_fn_->symbol + ".q" + std::to_string(id);
+    fn->display = cur_fn_->display + ".q" + std::to_string(id);
+    fn->module = unit_;
+    fn->span = s;
+    StructType *ctx_type = T.new_struct();
+    ctx_type->name = fn->symbol + ".ctx";
+    ctx_type->display = fn->display + " context";
+    ctx_type->span = s;
+    ctx_type->state = NamedType::State::resolved;
+    hir::Local *ctx = hidden_local("__ctx", ctx_type, s, false);
+    ctx->is_param = true;
+    fn->params.push_back(ctx);
+    BodyState saved = save_body();
+    DepthGuard rt(runtime_depth_);
+    LambdaFrame lf{scopes_.size(), fn, ctx, ctx_type, {}, false};
+    lf.by_value = true;
+    frames_.push_back(std::move(lf));
+    scopes_.emplace_back();
+    cur_fn_ = fn;
+    body_errors_ = D.errors();
+    auto *all = P.make<hir::WhileStmt>(s);
+    all->once = true;
+    auto *outer = P.make<hir::Block>(s);
+    Type *yt = nullptr;
+    QueryRun r{q, all, nullptr, {}, nullptr};
+    auto tail = [&](hir::Block *body) {
+        hir::Expr *v = query_select(q);
+        if (v->type->kind == TK::error) return;
+        if (!yt) yt = v->type;
+        body->stmts.push_back(P.make<hir::YieldStmt>(q->select->span, coerce(v, yt)));
+    };
+    r.tail = tail;
+    query_clauses(r, 0, q->clauses.size(), outer);
+    all->body = outer;
+    auto *body = P.make<hir::Block>(s);
+    body->stmts.push_back(all);
+    scopes_.pop_back();
+    LambdaFrame fr = std::move(frames_.back());
+    frames_.pop_back();
+    restore_body(saved);
+    NamedType *gen = yt ? std_instance("std.co", "Gen", {yt}, s) : nullptr;
+    if (!gen) return error_expr(s);
+    fn->yields = yt;
+    fn->type = T.function({ctx_type}, gen);
+    fn->body = body;
+    P.functions.push_back(fn);
+    std::vector<hir::Expr *> inits; // 外层这一帧里去拿（外层也是 lambda / 生成器时经它的上下文）
+    for (hir::Local *l : fr.captured) inits.push_back(place_in(l, (unsigned)frames_.size(), s));
+    return P.make<hir::Call>(gen, s, fn, std::vector<hir::Expr *>{P.make<hir::StructInit>(ctx_type, s, std::move(inits))});
+}
+
 // 调一个方法（self 按它要的取地址 / 解引用）；没有这个方法时报错返回空
 hir::Expr *Checker::method_call(hir::Expr *recv, StringRef name, std::vector<hir::Expr *> args, Span at) {
     Type *t = recv->type;
@@ -363,10 +429,7 @@ hir::Expr *Checker::query_value(const Query *q) {
         }
         return query_aggregate(q);
     }
-    if (q->into == Query::Into::none) {
-        D.error("S002", q->span, "a query is used in 'for (…) |x|' or ends with 'into list(a)' / 'into map(a)' (a query as a lazy sequence comes with generators)");
-        return error_expr(q->span);
-    }
+    if (q->into == Query::Into::none) return query_gen(q);
     if (q->group_key && q->into != Query::Into::map) {
         D.error("S002", q->into_span, "'group … by …' collects 'into map(a)'");
         return error_expr(q->span);

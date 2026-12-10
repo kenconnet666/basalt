@@ -51,6 +51,7 @@ struct Function {
     FnType *type = nullptr;
     std::vector<Local *> params;
     Block *body = nullptr; // extern 的为空
+    Type *yields = nullptr; // 生成器（async fn 返回 co.Gen(T)）：yield 出的 T；返回值里只放协程的句柄
     bool is_extern = false, is_export = false, is_main = false;
     bool used_outside = false; // 别的模块调了：外部链接（没有的是 internal，优化器能内联、删掉）
     unsigned module = 0;       // Program::modules 的下标
@@ -397,6 +398,8 @@ enum class Intr : u8 {
     compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
     bounds,                                // {i, n}：debug 档查 i < n，值就是 i（矩阵 m[r, c] 的行、列各查各的）
     prefetch,                              // {p, 写不写, 局部性}：llvm.prefetch（后两个是 u8 的 IntConst）
+    // 协程的句柄（给 std.co 用的底层内建）：{h}；coro_promise 的结果是 *T（promise 的类型看结果的类型）
+    coro_resume, coro_done, coro_destroy, coro_promise,
     // 向量 / 矩阵（第六批，check/vectors.cpp）：结果的类型就是 Intrinsic 的类型
     splat,                                 // {x}：广播到每个分量
     vec_load, vec_store,                   // {切片或 [*]T, 对齐}、{切片或 [*]T, v, 对齐}：对齐是 u8 的 IntConst（0 按分量、 1 按向量）
@@ -460,7 +463,7 @@ struct StmtExpr : ExprOf<EK::stmt_expr> {
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, unreachable, same_len, switch_, err_trace, take_state };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, unreachable, same_len, switch_, err_trace, take_state, yield };
 
 struct Stmt {
     SK kind;
@@ -529,6 +532,11 @@ struct ReturnStmt : StmtOf<SK::return_> {
     Expr *value;
     ErrPath path = ErrPath::ok;
     ReturnStmt(Span s, Expr *v, ErrPath p = ErrPath::ok) : StmtOf(s), value(v), path(p) {}
+};
+// 生成器的 yield x：值写进 promise、挂起（被销毁时跑这里登记着的 defer）
+struct YieldStmt : StmtOf<SK::yield> {
+    Expr *value;
+    YieldStmt(Span s, Expr *v) : StmtOf(s), value(v) {}
 };
 struct DeferStmt : StmtOf<SK::defer> {
     Stmt *body;

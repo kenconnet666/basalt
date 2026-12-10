@@ -734,6 +734,7 @@ private:
             scope_ = sp;
         }
         sret_ = info.sret ? fn_->getArg(0) : nullptr;
+        if (f->yields) coro_begin(f); // 生成器：coro.id / 分配帧 / coro.begin，句柄写进返回值（参数存进栈槽在这之后）
         // 参数：标量、切片存进栈槽（调试器能看、和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for (size_t i = 0; i < f->params.size(); i++) {
             hir::Local *p = f->params[i];
@@ -748,7 +749,14 @@ private:
                 slot = new_slot(p->type, p->name);
                 store(slot, p->type, {fn_->getArg(k), fn_->getArg(k + 1)});
                 break;
-            case Cat::aggregate: slot = fn_->getArg(k); break;
+            case Cat::aggregate:
+                if (f->yields) { // 生成器：调用方给的地址只在这次调用里有效，拷进自己的栈槽（CoroSplit 挪进帧）
+                    slot = new_slot(p->type, p->name);
+                    store(slot, p->type, {fn_->getArg(k)});
+                } else {
+                    slot = fn_->getArg(k);
+                }
+                break;
             case Cat::none: break;
             }
             if (!slot) continue;
@@ -763,19 +771,87 @@ private:
         scopes_.clear();
         loops_.clear();
         taken_.clear();
+        if (f->yields) coro_suspend(false); // 调用不跑体：先挂起，第一次 next() 才开始
         b_.setFastMathFlags(f->fast_math ? llvm::FastMathFlags::getFast() : llvm::FastMathFlags()); // @float_mode(.fast)
         block(f->body);
         b_.setFastMathFlags(llvm::FastMathFlags());
         if (!terminated()) {
-            if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
+            if (f->yields) coro_suspend(true); // 体走完：最后一次挂起（done 了）
+            else if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
             else b_.CreateUnreachable();
         }
+        coro_.reset();
         alloca_point_->eraseFromParent();
         alloca_point_ = nullptr;
         if (o_.debug_info) di_.finalizeSubprogram(sp);
         locals_.clear();
         fn_ = nullptr;
         cur_ = nullptr;
+    }
+
+    // ------------------------------------------------------------ 生成器（async fn 返回 co.Gen(T)，syntax.md 第 19.1 节）
+    // LLVM 的协程 pass、switch 降级（llvm.md 第 2 节，照 spikes/coro.cpp 验证过的样子）：帧的内存从运行时的 bs_co_alloc 来；
+    // promise 是放 yield 出的值的栈槽，消费方经 #coro_promise 读
+
+    void coro_begin(const hir::Function *f) {
+        fn_->addFnAttr(llvm::Attribute::PresplitCoroutine);
+        CoroState c;
+        llvm::Value *null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+        c.promise = new_slot(f->yields, "promise");
+        llvm::BasicBlock *entry = b_.GetInsertBlock(), *alloc = new_block("coro.alloc"), *start = new_block("coro.begin");
+        c.cleanup = new_block("coro.cleanup");
+        c.ret = new_block("coro.ret");
+        c.id = b_.CreateIntrinsic(I::coro_id, {}, {b_.getInt32(16), c.promise, null, null}); // 分配器给的对齐（16，同 clang）
+        b_.CreateCondBr(b_.CreateIntrinsic(I::coro_alloc, {}, {c.id}), alloc, start);
+        b_.SetInsertPoint(alloc);
+        llvm::Value *size = b_.CreateIntrinsic(I::coro_size, {usize_t()}, llvm::ArrayRef<llvm::Value *>());
+        llvm::Value *mem = b_.CreateCall(rt("bs_co_alloc", ptr_t(), {usize_t()}), {size});
+        b_.CreateBr(start);
+        b_.SetInsertPoint(start);
+        llvm::PHINode *phi = b_.CreatePHI(ptr_t(), 2);
+        phi->addIncoming(null, entry);
+        phi->addIncoming(mem, alloc);
+        c.hdl = b_.CreateIntrinsic(I::coro_begin, {}, {c.id, phi});
+        auto *gt = cast<StructType>(f->type->ret); // co.Gen(T)：第一个字段放句柄（检查时查过），经 sret 返回
+        if (sret_) b_.CreateStore(c.hdl, b_.CreateStructGEP(struct_type(gt), sret_, field_slot(gt, 0)));
+        {
+            llvm::IRBuilderBase::InsertPointGuard guard(b_);
+            llvm::BasicBlock *do_free = new_block("coro.free"), *dead = new_block("coro.dead");
+            b_.SetInsertPoint(c.cleanup);
+            llvm::Value *fm = b_.CreateIntrinsic(I::coro_free, {}, {c.id, c.hdl});
+            b_.CreateCondBr(b_.CreateIsNotNull(fm), do_free, dead);
+            b_.SetInsertPoint(do_free);
+            b_.CreateCall(rt("bs_co_free", b_.getVoidTy(), {ptr_t()}), {fm});
+            b_.CreateBr(dead);
+            b_.SetInsertPoint(dead);
+            b_.CreateIntrinsic(I::coro_dead, {}, {c.hdl}); // 帧还回去了（同 clang）
+            b_.CreateBr(c.ret);
+            b_.SetInsertPoint(c.ret);
+            b_.CreateIntrinsic(I::coro_end, {}, {null, b_.getFalse(), llvm::ConstantTokenNone::get(ctx_)});
+            if (sret_) b_.CreateRetVoid();
+            else b_.CreateRet(c.hdl);
+        }
+        coro_ = c;
+    }
+
+    // 让出：coro.suspend 的结果 0 → 接着跑，1 → 被销毁（先跑这里登记着的 defer / scope 的释放，再还帧），别的 → 挂起（回调用方）。
+    // 恢复那路标成热的（1 : 1000 : 1，llvm.md 第 2 节踩过：不标的话让出点后面都算冷代码）。
+    // 最后一次（final）：体里的 defer 已经跑过，被销毁时直接还帧；再恢复是错的（co.Gen 先问 done）
+    void coro_suspend(bool final) {
+        CoroState &c = *coro_;
+        llvm::Value *save = b_.CreateIntrinsic(I::coro_save, {}, {llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))});
+        llvm::Value *s = b_.CreateIntrinsic(I::coro_suspend, {}, {save, b_.getInt1(final)});
+        llvm::BasicBlock *resume = final ? c.cleanup : new_block("coro.resume");
+        llvm::BasicBlock *destroy = final ? c.cleanup : new_block("coro.destroy");
+        llvm::SwitchInst *sw = b_.CreateSwitch(s, c.ret, 2);
+        sw->addCase(b_.getInt8(0), resume);
+        sw->addCase(b_.getInt8(1), destroy);
+        sw->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights({1, 1000, 1}));
+        if (final) return;
+        b_.SetInsertPoint(destroy);
+        run_defers(0);
+        if (!terminated()) b_.CreateBr(c.cleanup);
+        b_.SetInsertPoint(resume);
     }
 
     // C 的 main：初始化运行时，调 basalt 的 main
@@ -1453,6 +1529,11 @@ private:
             }
             run_defers(0, r->path, code);
             if (terminated()) break;
+            if (coro_) { // 生成器的 return;：最后一次挂起
+                at(s->span);
+                coro_suspend(true);
+                break;
+            }
             at(s->span);
             Type *rt = cur_->type->ret;
             switch (cat(rt)) {
@@ -1469,6 +1550,14 @@ private:
             break;
         }
         case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)); break;
+        case hir::SK::yield: { // 值写进 promise、挂起
+            auto *y = cast<hir::YieldStmt>(s);
+            if (cat(y->value->type) == Cat::aggregate) emit_into(y->value, coro_->promise);
+            else store(coro_->promise, y->value->type, emit(y->value));
+            at(s->span);
+            coro_suspend(false);
+            break;
+        }
         case hir::SK::take_state: {
             auto *t = cast<hir::TakeState>(s);
             if (t->taken) taken_.insert(t->local);
@@ -1922,6 +2011,13 @@ private:
         case hir::Intr::bounds:
             if (checks()) bounds(v[0].a, v[1].a, x->span);
             return v[0];
+        case hir::Intr::coro_resume: b_.CreateIntrinsic(I::coro_resume, {}, {v[0].a}); return {};
+        case hir::Intr::coro_destroy: b_.CreateIntrinsic(I::coro_destroy, {}, {v[0].a}); return {};
+        case hir::Intr::coro_done: return {b_.CreateIntrinsic(I::coro_done, {}, {v[0].a})};
+        case hir::Intr::coro_promise: { // promise 的对齐和协程里 promise 的栈槽一样（都是 T 的）
+            const Type *pt = cast<PointerType>(x->type)->elem;
+            return {b_.CreateIntrinsic(I::coro_promise, {}, {v[0].a, b_.getInt32((uint32_t)align_of(pt).value()), b_.getFalse()})};
+        }
         case hir::Intr::prefetch: { // 第四个参数 1：数据缓存
             unsigned rw = (unsigned)cast<hir::IntConst>(x->args[1])->value.getZExtValue(), loc = (unsigned)cast<hir::IntConst>(x->args[2])->value.getZExtValue();
             b_.CreateIntrinsic(I::prefetch, {ptr_t()}, {v[0].a, b_.getInt32(rw), b_.getInt32(loc), b_.getInt32(1)});
@@ -2853,6 +2949,11 @@ private:
     llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
     llvm::DenseMap<const StructType *, std::vector<unsigned>> slots_; // 有 @align 的结构体：字段 → IR 里的元素下标
     llvm::CallInst *last_call_ = nullptr; // 刚生成的调用（return #tail 要给它标 musttail）
+    struct CoroState {                    // 正在生成的生成器
+        llvm::Value *id = nullptr, *hdl = nullptr, *promise = nullptr;
+        llvm::BasicBlock *cleanup = nullptr, *ret = nullptr;
+    };
+    std::optional<CoroState> coro_;
     llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
     llvm::DenseSet<llvm::Value *> unaligned_; // @layout(.packed) 的字段的地址：读写按 1 字节对齐
     llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素
