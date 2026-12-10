@@ -41,7 +41,7 @@
 | | 对照 LLVM 给前端作者的建议 | ✅ | llvm.md 第 7 节；规矩归到 compiler.md 第 4 节；"再过一遍 O2"的自查是 `basalt test-cases --o2-again`，CI 里跑 |
 | | 钩子的端到端验证 | 🟡 | 第六批用一个只认自己钩子的假 C++ 库验了（`run/hooks`：分配的函数指针、作业系统的虚接口、锁的模板参数经接线文件跑在 basalt 的分配器、任务池、锁上，STL 容器走 basalt 传过来的数分配的分配器，数得出、都放回了）；真的 VMA / Jolt 挪到 L7 移植引擎用到它们时（自己定的：测试里不放大库的源码，引擎的包本来就要接） |
 | | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；暂不实测 |
-| | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |
+| | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | 🟡 | llvm.md 第 5 节。ASan 在 Windows 上跑通了（第八批：动态运行时连同 libc++ / libunwind 拷到 exe 旁边；`bs_sys_alloc` 对齐不超过 16 的改走 malloc，ASan 不拦 `_aligned_malloc`）；覆盖率还没做 |
 | 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ✅ | 第一批；预设 win-debug / win-release（llvm-mingw 的 clang++）、linux-debug / linux-release；`ci.ps1` 跑文档检查、两个平台的单元测试 + 用例 + 调试信息测试 |
 | | 工具链：Windows 的 llvm-mingw | ✅ | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；`-Sdk` 补开发用的头文件（同版本官方包）和导入库（gendef + llvm-dlltool） |
 | | 工具链：Linux | 🟡 | 临时用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`），以后换成下载官方发布 |
@@ -86,7 +86,7 @@
 | 测试 | 用例语料 | 🟡 | `tests/cases/` 从存档带过来（lex / syntax / sema / run），`basalt test-cases` 跑；前三批的都过（运行器的 `kBatch` 是 3），要后面批次写法的标了 `// #batch: N`（做到那一批把运行器的 `kBatch` 加一，按新规则改期望）；编译器自己的单元测试 `basalt test-self` |
 | | 调试信息测试（lldb 按 `.bsl` 的行单步） | ✅ | 第一批；`tests/debug/debug.py` 两个平台全过（断点、按行单步、局部变量的原名、step-in 跳过检查、调用栈、panic 的栈），`ci.ps1` 里跑 |
 | | 两个平台的 CI（`ci.ps1`） | ✅ | `ci.ps1` 跑文档检查、编译器自测、用例（debug / release / O2 再过一遍）、调试信息；`-Worktree -Snapshot -Platform windows\|linux` 在独立的工作树里测当前的改动（Windows 是 `..\basalt-ci`，Linux 是 WSL 磁盘上的 `~/basalt-ci`，用户 2026-12-10 定），测过的快照直接提交（compiler.md） |
-| | 模糊测试、覆盖率、消毒器 | ⬜ | 编译器的模糊测试第二批；编译器自己的 ASan（CMake 的 `BASALT_ASAN`）暂时默认关，要在两个平台上验证和 libLLVM 的动态库一起用；`fuzz` 测试块、覆盖率、ASan / TSan 第八批 |
+| | 模糊测试、覆盖率、消毒器 | 🟡 | 编译器的模糊测试第二批；编译器自己的 ASan（CMake 的 `BASALT_ASAN`）暂时默认关，要在两个平台上验证和 libLLVM 的动态库一起用。第八批做了 basalt 程序的消毒器（`--sanitize=address` 两个平台、`thread` Linux；`builtin.sanitize`、`mem.Gpa` 消毒时找系统；用例 `run/asan`、`run/tsan`，syntax.md 第 18 节）。还没做：`fuzz` 测试块、覆盖率、有栈协程切栈时告诉 ASan |
 | L7 对照 | C++ 引擎改用 llvm-mingw 编 | ✅ | 第五批：WRL 的 `ComPtr` + D3D12 / DXGI 用 llvm-mingw 编得过、跑得起；引擎在工作树 `C:\code\basalt-cpp-worktrees\llvm-mingw`（分支 `l7-llvm-mingw`，提交 e943502，存档的 master 没动）改成能用 llvm-mingw 编：GNU 式的参数、`-gcodeview` 照旧出 PDB、libc++ 的硬化模式、DLL 不加 lib 前缀；libclang / 系统 ICU 的导入库从 DLL / .def 生成（mingw-w64 没有 SDK 的 icu.h，只声明用到的）；libc++ 没有的 `std::stacktrace`、时区库换成直接问系统。Debug 构建的 basalt_tests 601 个用例全过。没做：发布时把 libc++.dll / libunwind.dll 放到程序旁边（模块是 DLL，要共用一份 C++ 运行时；整体链接的 ship 可以静态链）、clang-cl 那套改完没再编一遍（MINGW 以外走原来的分支） |
 | | 用 basalt 重写引擎的模块 | 🟡 | 第一个做了：`src/text/buffer/diff`（Myers 的中间蛇分治 + 代价上限、git 的 histogram、按行去公共头尾和入表、换成字节的编辑）移植成仓库根下的 `engine/` 包（`engine/diff.bsl`），C++ 的三个测试照搬（用例 `run/engine_diff`，随机序列上 Myers 和动态规划的最短编辑距离对得上）。移植查出来的：缺 `#sqrt` 这类标量的数学内建（补了）；结构体的 `==` 要 `@derive(.eq)`、void 函数不能 `return f()`、参数不能和模块的声明重名——这三条是定好的显式规矩，照改代码。接下来：`patch`、`rope` / `sum_tree`（泛型的 B 树，压一压泛型和分配器） |
 | 以后再讨论 | 界面库 | ⬜ | 用户定：先语言和标准库 |

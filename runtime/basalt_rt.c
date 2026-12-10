@@ -51,7 +51,11 @@ static uint64_t random_seed(void) {
 void bs_rt_init(int argc, char **argv) {
     (void)argc, (void)argv;
     bs_hash_seed = random_seed();
-    bs_install_crash_handler(); // 访问违例、栈溢出时打出调用栈（下面）
+#if !defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
+    bs_install_crash_handler(); // 访问违例、栈溢出时打出调用栈（下面）；开了消毒器时让给它的处理（报告更全）
+#else
+    setvbuf(stdout, nullptr, _IONBF, 0); // 消毒器报了错直接中止进程，不刷 stdio 的缓冲：不缓冲，中止前写的都在
+#endif
 #ifdef _WIN32
     // 输出按字节原样写（\n 不变成 \r\n，测试的输出两个平台一样）；控制台按 UTF-8 显示
     _setmode(_fileno(stdout), _O_BINARY);
@@ -332,8 +336,10 @@ static void bs_install_crash_handler(void) {
 // std.mem 的 c_allocator、mem.Gpa 的页和大块调的（参数都是标量，basalt 那边不用按 C 的规矩传结构体）。
 // 给 C / C++ 库的分配器钩子在 std.hooks（basalt_std.h 的 bs_alloc / bs_c_malloc……，std.md 第 9 节）
 
+// 对齐不超过 16 的走 malloc（x64 上本来就按 16 对齐；ASan 也只拦 malloc 这一族，Windows 的 _aligned_malloc 不拦），
+// 更大的走对齐的版本；free 按同样的 align 分得清是哪一种
 uint8_t *bs_sys_alloc(size_t size, size_t align) {
-    if (align < 16) align = 16;
+    if (align <= 16) return malloc(size ? size : 1);
     size = (size + align - 1) / align * align;
 #ifdef _WIN32
     return _aligned_malloc(size ? size : align, align);
@@ -343,12 +349,16 @@ uint8_t *bs_sys_alloc(size_t size, size_t align) {
 }
 
 void bs_sys_free(uint8_t *p, size_t size, size_t align) {
-    (void)size, (void)align;
+    (void)size;
 #ifdef _WIN32
-    _aligned_free(p);
+    if (align > 16) {
+        _aligned_free(p);
+        return;
+    }
 #else
-    free(p);
+    (void)align;
 #endif
+    free(p);
 }
 
 // ---------------------------------------------------------------- 有栈协程的栈和切换（std.co.Coroutine，std.md 第 3.2 节）

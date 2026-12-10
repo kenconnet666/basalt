@@ -18,6 +18,7 @@ struct CodegenOptions {
     bool release = false;    // release 档：-O2、不留 debug 档的检查（除以 0 照查）、溢出标 nsw / nuw
     bool debug_info = true;  // 调试信息指向 .bsl
     Entry entry = Entry::program;
+    Sanitizer sanitize = Sanitizer::none; // 定义的函数标 sanitize_address / sanitize_thread，管线末尾加对应的 pass
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp
@@ -34,7 +35,7 @@ void init_llvm(); // 进程开头调一次：x86 目标
 std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::string *error);
 // 生成的 IR 先过校验：生成器的 bug 在这里变成一条报错，不会带进后端里崩
 bool verify_module(llvm::Module &m, std::string *why);
-void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release);
+void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOptions &o);
 // “优化完再过一遍 -O2”的自查（llvm.md 第 7 节）：在一份拷贝上再跑 O2，还能再省 10% 以上的函数列出来（前后的指令数），没有时为空。
 // 变小说明生成的 IR 有 O2 一遍收拾不完的写法，要查生成器
 std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm);
@@ -50,7 +51,10 @@ struct Toolchain {
 };
 Toolchain find_toolchain(const char *argv0);
 // 运行时编成目标文件（按内容缓存在 cache_dir）；返回目标文件的路径
-bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error);
+bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error,
+                     Sanitizer sanitize = Sanitizer::none);
+// 消毒器给 clang 的参数（编 C 和链接都加）；没有是空
+const char *sanitize_flag(Sanitizer s);
 // clang driver + lld 链出可执行文件（Windows 出 PDB）
 bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output, const std::vector<std::string> &extra = {});
 std::string exe_suffix();

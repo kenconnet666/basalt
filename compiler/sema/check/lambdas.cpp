@@ -507,6 +507,8 @@ hir::Expr *Checker::paste_in(hir::Function *fn, const Call *n, PasteArgs args, C
     PasteFrame pf{nullptr, nullptr, fn->type->ret, fn->display, std::move(args.bodies), std::move(args.interps), {}, {}, env_, cur_struct_};
     pf.caller = caller;
     auto *blk = P.make<hir::Block>(n->span);
+    blk->inlined = fn; // 调试信息记成内联到调用处（调用方的行表里只有它自己的文件，调试器看得到内联的帧）
+    blk->call_site = n->span;
     std::vector<hir::Local *> param_locals;
     for (auto &[p, v] : args.binds) {
         auto *l = P.make<hir::Local>();
@@ -590,6 +592,7 @@ hir::Expr *Checker::paste_block(const PastedBody &pb, const std::vector<hir::Exp
     FnType *sig = pb.sig;
     scopes_.emplace_back();
     auto *blk = P.make<hir::Block>(lam->span);
+    blk->back_to_caller = true; // 调用方的代码：调试信息回到调用方的作用域
     for (size_t i = 0; i < lam->params.size(); i++) {
         const LambdaParam &lp = lam->params[i];
         if (lp.type) {

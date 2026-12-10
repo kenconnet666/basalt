@@ -45,6 +45,7 @@ struct CaseSpec {
     bool test = false;
     unsigned batch = 1;
     std::string o2_skip; // 不为空：自查跳过，这是原因
+    Sanitizer sanitize = Sanitizer::none; // // #sanitize: address / thread（thread 只在 Linux 跑）
 };
 
 CaseSpec parse_spec(const SourceFile &f) {
@@ -77,6 +78,9 @@ CaseSpec parse_spec(const SourceFile &f) {
         } else if (d.consume_front("o2-again:")) {
             d = d.trim();
             if (d.consume_front("skip")) spec.o2_skip = d.trim().empty() ? "(no reason given)" : d.trim().str();
+        } else if (d.consume_front("sanitize:")) {
+            d = d.trim();
+            spec.sanitize = d == "address" ? Sanitizer::address : d == "thread" ? Sanitizer::thread : Sanitizer::none;
         }
     }
     return spec;
@@ -142,6 +146,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     o.input = file;
     o.release = release;
     o.out_dir = out_dir;
+    o.sanitize = spec.sanitize;
     if (spec.test) o.entry = Entry::tests;
     std::string exe, diag;
     llvm::raw_string_ostream ds(diag);
@@ -220,6 +225,12 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
             skipped++;
             continue;
         }
+#ifdef _WIN32
+        if (spec.sanitize == Sanitizer::thread) { // ThreadSanitizer 没有 Windows 的运行时
+            skipped++;
+            continue;
+        }
+#endif
         StringRef rel = StringRef(file).substr(display_path(root).size()).ltrim('/');
         StringRef category = rel.split('/').first;
         std::string why;
@@ -227,6 +238,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         if (o2_again) {
             // 自查：run/ 的用例按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
             if (category != "run") continue;
+            if (spec.sanitize != Sanitizer::none) continue; // 消毒器的用例查的是插桩后的程序，不做自查
             if (!spec.o2_skip.empty()) {
                 skipped++;
                 llvm::outs() << "skip " << rel << ": " << spec.o2_skip << "\n";

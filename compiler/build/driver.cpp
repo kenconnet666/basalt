@@ -380,7 +380,7 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 }
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
-    program = check(units, types, diags, CheckOptions{tests, release});
+    program = check(units, types, diags, CheckOptions{tests, release, sanitize});
     // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
     llvm::DenseMap<u32, unsigned> file_package;
     for (size_t i = 0; i < units.size(); i++)
@@ -424,13 +424,14 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
     CodegenOptions co;
     co.release = o.release;
     co.entry = o.entry;
+    co.sanitize = o.sanitize;
     module = emit_module(*fe.program, fe.sources, ctx, *tm, co, k);
     std::string verr;
     if (!verify_module(*module, &verr)) {
         err = "internal error: the generated IR of " + fe.program->modules[k].prefix + " is invalid (a compiler bug):\n" + verr + "\n";
         return false;
     }
-    optimize_module(*module, *tm, o.release);
+    optimize_module(*module, *tm, co);
     if (o.o2_again && o.release) {
         std::string shrunk = o2_again(*module, *tm);
         if (!shrunk.empty()) {
@@ -447,8 +448,8 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
 
 // 包里的 C / C++ 源文件（"c" 的 "sources"）进程内编、按内容缓存（键里有它用到的头文件，含生成的 export 头文件）；"libs" 和各模块的 "link" 交给链接。
 // 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（Windows 是 llvm-mingw 的 libc++ / libunwind，Linux 是 libstdc++）：产物只依赖系统的 C 运行时
-bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std::string &cache, const std::string &gen_include, std::vector<std::string> &objs,
-               std::vector<std::string> &link, std::string &err) {
+bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer sanitize, const std::string &cache, const std::string &gen_include,
+               std::vector<std::string> &objs, std::vector<std::string> &link, std::string &err) {
     bool cxx = false;
     for (const Package &pk : fe.packages) {
         if (pk.c.sources.empty() && pk.c.libs.empty() && pk.c.modules.empty()) continue;
@@ -459,6 +460,7 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std:
 #else
         flags.push_back("-fPIC");
 #endif
+        if (const char *sf = sanitize_flag(sanitize)) flags.push_back(sf); // 消毒时包里的 C 也插桩
         flags.push_back("-I" + gen_include); // 生成的 export 头文件
         for (const std::string &inc : pk.c.include) flags.push_back("-I" + inc);
         for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
@@ -511,6 +513,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     fe.tc = &tc;
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
+    fe.sanitize = o.sanitize;
     if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
     // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）；
     // std 的（"hooks": true 时读进来的 std.hooks）写进 basalt_std.h，旁边放 C++ 的适配器（std/hooks/ 里的 .hpp，std.md 第 9 节）
@@ -573,7 +576,8 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 
     // 测试构建的目标文件里多了测试：和普通构建的分开放
     const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : "";
-    std::string kind = std::string(o.release ? "release" : "debug") + suffix;
+    const char *san = o.sanitize == Sanitizer::address ? "_asan" : o.sanitize == Sanitizer::thread ? "_tsan" : ""; // 插桩的和不插桩的分开放
+    std::string kind = std::string(o.release ? "release" : "debug") + san + suffix;
     std::vector<std::string> obj_paths;
     for (size_t k = 0; k < n; k++) {
         llvm::SmallString<256> p(o.out_dir);
@@ -591,12 +595,12 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     std::string err;
     llvm::SmallString<256> cache(o.out_dir);
     path::append(cache, "cache");
-    if (!runtime_objects(tc, o.release, std::string(cache), obj_paths, &err)) {
+    if (!runtime_objects(tc, o.release, std::string(cache), obj_paths, &err, o.sanitize)) {
         diag << "error: " << err << "\n";
         return false;
     }
     std::vector<std::string> link_args;
-    if (!c_sources(tc, fe, o.release, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
+    if (!c_sources(tc, fe, o.release, o.sanitize, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
         diag << "error: " << err << "\n";
         return false;
     }
@@ -607,11 +611,25 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     } else {
         exe = o.exe;
     }
+    if (const char *sf = sanitize_flag(o.sanitize)) link_args.push_back(sf); // clang 驱动链上消毒器的运行时
     std::string link_output;
     if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
         diag << "error: linking failed:\n" << link_output;
         return false;
     }
+#ifdef _WIN32
+    // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑）
+    if (o.sanitize == Sanitizer::address) {
+        for (const char *name : {"libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll"}) {
+            std::string dll = path_join(path::parent_path(tc.clang).str(), name);
+            std::string to = path_join(path::parent_path(exe).str(), name);
+            if (!fs::exists(to) && fs::copy_file(dll, to)) {
+                diag << "error: can't copy " << dll << " next to the program\n";
+                return false;
+            }
+        }
+    }
+#endif
     return true;
 }
 

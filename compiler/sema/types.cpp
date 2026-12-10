@@ -112,6 +112,8 @@ EnumType *TypeTable::builtin_enum(const char *name, std::initializer_list<const 
 // 只列了做了的两个平台（别的平台留接口，用户 2026-12-07 定）
 EnumType *TypeTable::os_t() { return os_ ? os_ : (os_ = builtin_enum("builtin.Os", {"windows", "linux"})); }
 EnumType *TypeTable::mode_t() { return mode_ ? mode_ : (mode_ = builtin_enum("builtin.Mode", {"debug", "release"})); }
+// 顺序和 bs::Sanitizer 一样
+EnumType *TypeTable::sanitize_t() { return sanitize_ ? sanitize_ : (sanitize_ = builtin_enum("builtin.Sanitize", {"none", "address", "thread"})); }
 // #type_kind(T) 的结果：和关键字同名的后面加 _（.struct_、.enum_、.union_、.interface_）
 EnumType *TypeTable::type_kind_t() {
     if (!type_kind_)

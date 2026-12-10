@@ -147,7 +147,15 @@ Toolchain find_toolchain(const char *argv0) {
     return tc;
 }
 
-bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error) {
+const char *sanitize_flag(Sanitizer s) {
+    switch (s) {
+    case Sanitizer::address: return "-fsanitize=address";
+    case Sanitizer::thread: return "-fsanitize=thread";
+    default: return nullptr;
+    }
+}
+
+bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error, Sanitizer sanitize) {
     std::vector<std::string> sources = {"basalt_rt.c"};
 #ifndef _WIN32
     // Linux 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）
@@ -162,6 +170,7 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
 #else
     flags.push_back("-fPIC");
 #endif
+    if (const char *sf = sanitize_flag(sanitize)) flags.push_back(sf); // 消毒时运行时也插桩（它自己的崩溃处理让给消毒器）
     // 按内容缓存（键里有每个源文件用到的头文件，cinterop/clang.cpp 的 compile_cached）
     for (const std::string &s : sources) {
         std::string obj, err;

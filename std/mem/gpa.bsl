@@ -9,8 +9,11 @@
 //! 页的主人自己的空闲块用完时一次收回来。32 档：16..128 每 16 一档，往上每翻一倍分四档，到 8 KB；
 //! 更大的、对齐要求超过 16 的直接找系统（接口的 free 带着大小，分得清走的哪条路）。
 //! 边界：线程退出后它的页留着（别的线程放回的块照样挂上去，只是没人再用）；空页留在堆里下次用，不还给系统。
+//! 开了消毒器（--sanitize）时全都找系统（消毒器拦 malloc 这一族，看得见每块的边界）。
 //! 还没做：线程退出时把页交给后来的线程（mimalloc 的 abandoned 页）、空页还给系统、一次要一大段地址再切页、
 //! 调试档的越界 / 重复放回检查、统计。
+
+import builtin;
 
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8; // 运行时的系统分配（按 align 对齐）
 extern fn bs_sys_free(p: [*]u8, size: usize, align: usize) void;
@@ -145,8 +148,9 @@ fn free_small(p: [*]u8) void {
     }
 }
 
+// 开了消毒器（--sanitize）时一律找系统：自己切的页里的越界、用已经放掉的，消毒器看不见
 fn small(size: usize, align: usize) bool {
-    return size <= small_max and align <= 16;
+    return size <= small_max and align <= 16 and builtin.sanitize == .none;
 }
 
 /// 通用分配器：用 mem.gpa() 拿接口值（全局一个，线程安全）

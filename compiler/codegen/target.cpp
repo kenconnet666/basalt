@@ -14,6 +14,8 @@
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
+#include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
+#include <llvm/Transforms/Instrumentation/ThreadSanitizer.h>
 
 namespace bs {
 
@@ -34,7 +36,9 @@ void init_llvm() {
 }
 
 std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::string *error) {
-    llvm::Triple tt(target_triple());
+    // 先 normalize：Triple 按位置解析，x86_64-linux-gnu 的第二段当成 vendor、OS 成了 unknown
+    // （ASan 因此没用 Linux 的影子偏移，第八批踩过）；clang 驱动的 --target 自己会 normalize
+    llvm::Triple tt(llvm::Triple::normalize(target_triple()));
     std::string err;
     const llvm::Target *t = llvm::TargetRegistry::lookupTarget(tt, err);
     if (!t) {
@@ -56,7 +60,8 @@ bool verify_module(llvm::Module &m, std::string *why) {
 }
 
 // O0 也跑 O0 的管线：AlwaysInliner、协程的 pass 在里面（daemon.md 第 2.2 节第 7 条）
-void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release) {
+void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOptions &o) {
+    bool release = o.release;
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
     llvm::CGSCCAnalysisManager cgam;
@@ -67,8 +72,19 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release) {
     pb.registerFunctionAnalyses(fam);
     pb.registerLoopAnalyses(lam);
     pb.crossRegisterProxies(lam, fam, cgam, mam);
+    // 消毒器（--sanitize=address / thread）：同 clang，放在优化管线的最后（O2 在 OptimizerLast，O0 接在管线后面）；只插标了 sanitize_* 的函数
+    auto add_sanitizer = [&](llvm::ModulePassManager &p) {
+        if (o.sanitize == Sanitizer::address) p.addPass(llvm::AddressSanitizerPass(llvm::AddressSanitizerOptions{}));
+        if (o.sanitize == Sanitizer::thread) {
+            p.addPass(llvm::ModuleThreadSanitizerPass());
+            p.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::ThreadSanitizerPass()));
+        }
+    };
+    if (release && o.sanitize != Sanitizer::none)
+        pb.registerOptimizerLastEPCallback([&](llvm::ModulePassManager &p, llvm::OptimizationLevel, llvm::ThinOrFullLTOPhase) { add_sanitizer(p); });
     llvm::ModulePassManager mpm = release ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)
                                           : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
+    if (!release) add_sanitizer(mpm);
     // 最后再去一次没人用的内部函数和全局变量（很便宜）：
     // - debug 档：只在另一个平台的分支里用的辅助函数（std.io 的 wide_path）引用着那个平台的符号，留着就链接不上；不影响调试（删的都是没人调的）
     // - release 档：协程的帧放进调用方以后（调用处换成 .noalloc 的版本），原来的 ramp / resume 没人用了，
@@ -79,7 +95,9 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release) {
 
 std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
     std::unique_ptr<llvm::Module> twice = llvm::CloneModule(m);
-    optimize_module(*twice, tm, true);
+    CodegenOptions o2;
+    o2.release = true;
+    optimize_module(*twice, tm, o2);
     std::string report;
     for (const llvm::Function &f : m) {
         if (f.isDeclaration()) continue;
@@ -121,7 +139,9 @@ TEST("生成：再过一遍 O2 的自查报得出没优化完的函数") {
     CHECK(tm != nullptr);
     if (!m || !tm) return;
     CHECK_EQ(o2_again(*m, *tm), std::string("    f: 2 -> 1 instructions\n"));
-    optimize_module(*m, *tm, true);
+    CodegenOptions o2;
+    o2.release = true;
+    optimize_module(*m, *tm, o2);
     CHECK_EQ(o2_again(*m, *tm), std::string(""));
 }
 

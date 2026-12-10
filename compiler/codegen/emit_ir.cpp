@@ -298,9 +298,44 @@ private:
     unsigned line(Span s) const { return s.file ? sources_.get(s.file).line_of(s.begin) : 0; }
     unsigned col(Span s) const { return s.file ? sources_.get(s.file).col_of(s.begin) : 0; }
 
+    // 位置不在这一层（函数本身或者贴进来的 inline fn）的文件里时，是调用方的代码（实参、fmt.Interp 的洞）：
+    // 记在内联栈里同一个文件的那一层，不然调用栈里出事的是内联的 print、不是写这行的函数（同一个文件的分不出来，记在当前层）
     void at(Span s) {
         if (!o_.debug_info || !scope_ || !s.file) return;
-        b_.SetCurrentDebugLocation(llvm::DILocation::get(ctx_, line(s), col(s), scope_));
+        llvm::DIScope *sc = scope_;
+        llvm::DILocation *ia = inlined_at_;
+        if (s.file != ctx_file_)
+            for (auto it = inline_stack_.rbegin(); it != inline_stack_.rend(); ++it)
+                if (it->file == s.file) {
+                    sc = it->scope;
+                    ia = it->inlined_at;
+                    break;
+                }
+        b_.SetCurrentDebugLocation(llvm::DILocation::get(ctx_, line(s), col(s), scope_for(sc, s.file), ia));
+    }
+
+    // 位置所在的文件和作用域的不一样时（内联进来的代码里的实参、贴回来的块）套一层 DILexicalBlockFile：
+    // 不然行号记在作用域的文件上，是错的
+    llvm::DIScope *scope_for(u32 file_id) { return scope_for(scope_, file_id); }
+    llvm::DIScope *scope_for(llvm::DIScope *sc, u32 file_id) {
+        llvm::DIFile *f = file(file_id);
+        if (sc->getFile() == f) return sc;
+        auto *local = dyn_cast<llvm::DILocalScope>(sc);
+        if (!local) return sc;
+        llvm::DILexicalBlockFile *&bf = file_scopes_[{sc, file_id}];
+        if (!bf) bf = di_.createLexicalBlockFile(local, f);
+        return bf;
+    }
+
+    // 贴进来的 inline fn 在调试信息里的函数（不对应哪个生成的函数，只给内联的位置当作用域）
+    llvm::DISubprogram *inline_subprogram(const hir::Function *fn) {
+        llvm::DISubprogram *&sp = inline_sps_[fn];
+        if (sp) return sp;
+        llvm::DIFile *df = file(fn->span.file);
+        auto *sty = di_.createSubroutineType(di_.getOrCreateTypeArray({}));
+        sp = di_.createFunction(df, fn->display, "", df, line(fn->span), sty, line(fn->span), llvm::DINode::FlagPrototyped,
+                                llvm::DISubprogram::SPFlagDefinition | llvm::DISubprogram::SPFlagLocalToUnit);
+        return sp;
     }
 
     llvm::DIType *di_type(const Type *t) {
@@ -720,6 +755,9 @@ private:
         b_.SetCurrentDebugLocation(llvm::DebugLoc()); // 序言不带位置（同 clang；daemon.md 第 2.2 节踩过）
         alloca_point_ = b_.CreateAlloca(b_.getInt8Ty(), nullptr, "alloca.point"); // 栈槽都插在它前面，最后删掉
         scope_ = nullptr;
+        inlined_at_ = nullptr;
+        inline_stack_.clear();
+        ctx_file_ = f->span.file;
         llvm::DISubprogram *sp = nullptr;
         if (o_.debug_info) {
             std::vector<llvm::Metadata *> sig;
@@ -1005,6 +1043,9 @@ private:
         fn->addFnAttr(llvm::Attribute::NoUnwind);
         fn->setUWTableKind(llvm::UWTableKind::Async);
         if (!o_.release) fn->addFnAttr("frame-pointer", "all");
+        // --sanitize=address / thread：消毒器的 pass 只插标了它的函数
+        if (o_.sanitize == Sanitizer::address) fn->addFnAttr(llvm::Attribute::SanitizeAddress);
+        if (o_.sanitize == Sanitizer::thread) fn->addFnAttr(llvm::Attribute::SanitizeThread);
     }
 
     llvm::Function *rt(StringRef name, llvm::Type *ret, llvm::ArrayRef<llvm::Type *> params, bool noreturn = false) {
@@ -1399,8 +1440,28 @@ private:
 
     void block(hir::Block *blk) {
         llvm::DIScope *outer = scope_;
-        if (o_.debug_info && scope_ && blk->span.file && blk != cur_->body)
-            scope_ = di_.createLexicalBlock(scope_, file(blk->span.file), line(blk->span), col(blk->span));
+        llvm::DILocation *outer_at = inlined_at_;
+        u32 outer_file = ctx_file_;
+        bool pushed = false, popped = false;
+        InlineCtx saved{};
+        if (o_.debug_info && scope_) {
+            if (blk->inlined) { // 贴进来的 inline fn：作用域换成它的函数，位置带 inlinedAt（调用处）
+                inline_stack_.push_back({scope_, inlined_at_, ctx_file_});
+                pushed = true;
+                inlined_at_ = llvm::DILocation::get(ctx_, line(blk->call_site), col(blk->call_site), scope_for(blk->call_site.file), inlined_at_);
+                scope_ = inline_subprogram(blk->inlined);
+                ctx_file_ = blk->inlined->span.file;
+            } else if (blk->back_to_caller && !inline_stack_.empty()) { // 体里贴回来的尾随块：回到调用方
+                saved = inline_stack_.back();
+                inline_stack_.pop_back();
+                popped = true;
+                scope_ = saved.scope;
+                inlined_at_ = saved.inlined_at;
+                ctx_file_ = saved.file;
+            }
+            if (!blk->inlined && blk->span.file && blk != cur_->body)
+                scope_ = di_.createLexicalBlock(cast<llvm::DIScope>(scope_), file(blk->span.file), line(blk->span), col(blk->span));
+        }
         scopes_.emplace_back();
         for (hir::Stmt *s : blk->stmts) {
             if (terminated()) dead_block();
@@ -1408,7 +1469,11 @@ private:
         }
         if (!terminated()) run_defers(scopes_.size() - 1);
         scopes_.pop_back();
+        if (pushed) inline_stack_.pop_back();
+        if (popped) inline_stack_.push_back(saved);
         scope_ = outer;
+        inlined_at_ = outer_at;
+        ctx_file_ = outer_file;
     }
 
     // 倒序跑 [from, 末尾) 这几层作用域登记的 defer（每个出口各抄一份，syntax.md 第 10 节）。
@@ -1451,8 +1516,8 @@ private:
             locals_[l] = slot;
             if (l->is_scope) taken_.erase(l); // 循环里每一圈是新的一个
             if (o_.debug_info && !l->hidden && l->name != "_") {
-                auto *var = di_.createAutoVariable(scope_, l->name, file(l->span.file), line(l->span), di_type(l->type), true);
-                di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(l->span), col(l->span), scope_), b_.GetInsertBlock());
+                auto *var = di_.createAutoVariable(cast<llvm::DIScope>(scope_), l->name, file(l->span.file), line(l->span), di_type(l->type), true);
+                di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(l->span), col(l->span), scope_, inlined_at_), b_.GetInsertBlock());
             }
             if (v->init) emit_into(v->init, slot);
             else if (checks()) b_.CreateMemSet(slot, b_.getInt8(0xAA), size_of(l->type), align_of(l->type)); // undefined：debug 档填 0xAA
@@ -3093,6 +3158,17 @@ private:
     llvm::Instruction *alloca_point_ = nullptr;
     llvm::Value *sret_ = nullptr;
     llvm::DIScope *scope_ = nullptr;
+    // 贴进来的 inline fn 的调试信息：现在的 inlinedAt、进每一层内联前的作用域（贴回来的块回到它）
+    struct InlineCtx {
+        llvm::DIScope *scope;
+        llvm::DILocation *inlined_at;
+        u32 file; // 这一层的文件（函数或者 inline fn 写在哪个文件里）
+    };
+    llvm::DILocation *inlined_at_ = nullptr;
+    u32 ctx_file_ = 0; // 当前这一层的文件
+    std::vector<InlineCtx> inline_stack_;
+    llvm::DenseMap<const hir::Function *, llvm::DISubprogram *> inline_sps_;
+    llvm::DenseMap<std::pair<llvm::DIScope *, u32>, llvm::DILexicalBlockFile *> file_scopes_;
     llvm::DenseMap<const hir::Local *, llvm::Value *> locals_;
     std::vector<std::vector<hir::DeferStmt *>> scopes_; // 每层作用域登记的 defer / errdefer
     llvm::Value *cur_err_ = nullptr;                     // 正在生成的 errdefer 的错误编号（errdefer |e| 的 e）

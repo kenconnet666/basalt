@@ -1,0 +1,22 @@
+// ThreadSanitizer（--sanitize=thread，第八批，只在 Linux）：两个线程不加锁地改同一个全局变量，TSan 报 data race（指到 .bsl 的行），
+// 进程照常跑完、退出码 66（TSan 的默认）
+// #sanitize: thread
+// #exit: 66
+// #output: ThreadSanitizer: data race
+// #output: tsan.bsl:13
+import std.thread;
+import std.mem;
+
+var counter: u32 = 0;
+
+fn bump() void {
+    for (0..1000) |_| counter += 1;
+}
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    var t1 = try thread.spawn(a, .{}, bump, .{});
+    var t2 = try thread.spawn(a, .{}, bump, .{});
+    t1.join();
+    t2.join();
+}

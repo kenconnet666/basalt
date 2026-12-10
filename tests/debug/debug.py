@@ -91,6 +91,11 @@ def main():
     check('vectors show their lanes: m = 1 9 1 3, iv = 1 2 3 4', t, lanes('m', [1, 9, 1, 3]) + '.*' + lanes('iv', [1, 2, 3, 4]))
     check('a matrix shows column by column: a[0] = 1 4 7', t, r'\) a = \{\s*\[0\] = [({](\[0\] = )?1, (\[1\] = )?4, (\[2\] = )?7[)}]')
 
+    # inline.bsl：8 行是贴进来的 io.print（记成内联），它后面 10 行的断点落在 10 行
+    inl = build(basalt, 'tests/debug/inline.bsl')
+    t = lldb(tool, inl, 'inline', ['b inline.bsl:10', 'run', 'frame variable total', 'kill'])
+    check('a line after a pasted inline fn keeps its own line (inline.bsl:10)', t, r'Breakpoint 1: where = \S+`inline\.main .*?at inline\.bsl:10.*\) total = 0')
+
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
     sys.exit(1 if failed else 0)
 

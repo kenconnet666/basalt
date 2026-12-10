@@ -1490,7 +1490,11 @@ static bs_err app_transfer(db_Conn *conn, uint32_t from, uint32_t to, int64_t n)
 - `inline fn` 的参数先算好存进局部变量；实参是不会变的位置（不可变的局部变量、`&w` 取局部变量或全局变量的地址）时直接用它，不另存（自己定的：C 少一个变量；别的照样存，尾随块可能改调用处的变量，按值传的参数不能跟着变）。局部变量展开时加序号（`open1`、`tx1`），和调用处的名字不撞；`inline fn` 里的 lambda 是自己的函数，它的局部变量不加。
 - `inline fn` 自己的 `return`：值存进结果的临时变量、跳出贴进来的代码；有提前 `return` 时整段包在一个只转一圈的循环里（`while (true) { …; break; }`），`return` 是跳出它（先跑贴进来的 `defer`）。
 - 返回错误联合的 `inline fn` 在调用处直接 `try`（`try db.transaction(conn) |tx| { … }`）：它里面出错就从外层函数返回，先跑它登记的 `errdefer`。不在 `try` 后面的（`f() { … } catch 0`、`if (f() { … }) |v| …`）：结果是整个错误联合（存在临时变量里），出错时跑着 `errdefer` 跳出贴进来的代码。尾随块的参数要是 `Fn(…) void`。
-- `inline fn` 的函数体按它自己查一遍（报错报在那里），贴的时候不再重复报；它自己没错、贴到这里才出错的（实参的类型让里面的代码不对），报在调用处：`'f' can't be pasted here: …`。别的模块的 `inline fn` 贴进来的代码，调试位置指着调用处（同一个文件的照常指着 `inline fn` 里的行）。泛型的 `inline fn`（`each(xs: []const $T, f: Fn(T) void)`、泛型结构体的方法）先推出参数、查好实参，再带着绑上的参数贴。
+- `inline fn` 的函数体按它自己查一遍（报错报在那里），贴的时候不再重复报；它自己没错、贴到这里才出错的（实参的类型让里面的代码不对），报在调用处：`'f' can't be pasted here: …`。
+  调试信息（第八批改的，自己定的）：贴进来的体记成内联到调用处——作用域是 `inline fn` 自己的 DISubprogram、位置带 `inlinedAt`（CodeView 出 S_INLINESITE、DWARF 出
+  DW_TAG_inlined_subroutine），体里贴回来的尾随块回到调用方的作用域；位置和作用域不在同一个文件时套 DILexicalBlockFile。
+  以前贴进来的代码直接记在调用方的函数里、换了文件，调用方的行表里同一个文件出现几段，DbgHelp 和 LLVM 的 PDB 读取跳过了后面的段
+  （贴进来的 `io.print` 后面的断点、ASan 的报告都落到了前面的行上；调试信息测试 `tests/debug/inline.bsl`）。泛型的 `inline fn`（`each(xs: []const $T, f: Fn(T) void)`、泛型结构体的方法）先推出参数、查好实参，再带着绑上的参数贴。
 - 不带尾随块调 `inline fn` 就是调 `static inline` 的普通函数；参数有 `fmt.Interp` 的除外（贴进来，第 15 节）。
 - `T(…){ .x = … }`（花括号里是 `.字段 =`）是结构体字面量，不是尾随块。
 
@@ -2245,8 +2249,13 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   ```
 
   `basalt fuzz [名字片段]` 跑（语料放在 `包/fuzz/<名字>/`）；`basalt test` 只拿已有的语料跑一遍。
-- `basalt test --coverage`：编译器写指向 `.bsl` 的覆盖映射，按行和分支出报告、LSP 里标没跑到的行；`--sanitize=address`（两个平台）/ `thread`（Linux）；
-  std 的分配器给 ASan 标出空闲的块（[llvm.md](llvm.md) 第 3 节）。
+- `basalt test --coverage`：编译器写指向 `.bsl` 的覆盖映射，按行和分支出报告、LSP 里标没跑到的行。
+- 消毒器（第八批做了）：`basalt build / run / test --sanitize=address`（两个平台）/ `--sanitize=thread`（Linux；Windows 上报错）。
+  定义的函数标 `sanitize_address` / `sanitize_thread`、优化管线最后加 LLVM 的插桩 pass（同 clang），运行时和包里的 C 也带 `-fsanitize` 编，链接交给 clang 驱动；
+  Windows 的 ASan 是动态库，连同它用的 libc++ / libunwind 拷到 exe 旁边。`builtin.sanitize`（`.none` / `.address` / `.thread`）让 std 换做法：
+  改了做法（自己定的）：`mem.Gpa` 在消毒时不自己切页、全都找系统（消毒器拦 malloc 这一族，每块的边界都准），不再手工给 ASan 标空闲的块；
+  运行时让出自己的崩溃处理、标准输出不缓冲（消毒器报了错直接中止进程）。用例写 `// #sanitize: address`（`run/asan`、`run/tsan`）。
+  还没做：有栈协程切栈时告诉 ASan（`__sanitizer_start_switch_fiber`，现在可能误报）、UBSan（basalt 自己的 debug 档检查已经盖了大半）。
 
 - `#expect(比较)` 失败时打印原文和两边的值：`geo.bsl:43: dot(…) == 0 不成立：左边 0.5，右边 0`；两边各算一次。参数不是一个比较（`== != < <= > >=`）时只打印原文。
 

@@ -29,6 +29,7 @@ struct ModuleUnit {
 struct CheckOptions {
     bool tests = false;   // 测试构建：查 test / bench 块、登记进 Program::tests，不找 main（普通构建里跳过它们）
     bool release = false; // release 档（builtin.mode）
+    Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
 };
 
 // 检查一个程序：units[0] 是入口（main 在它里面），模块之间按名字互相引用、可以互相 import。

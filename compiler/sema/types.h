@@ -276,6 +276,7 @@ public:
     EnumType *os_t();
     EnumType *type_kind_t(); // #TypeKind（#type_kind(T) 的结果）
     EnumType *mode_t();
+    EnumType *sanitize_t(); // builtin.Sanitize（顺序同 bs::Sanitizer）
     IntType *int_t(u16 bits, bool is_signed, bool is_size = false);
     IntType *usize() { return int_t(64, false, true); }
     IntType *u8_t() { return int_t(8, false); }
@@ -308,7 +309,7 @@ private:
     Type void_{TK::void_}, noreturn_{TK::noreturn}, bool_{TK::bool_}, untyped_int_{TK::untyped_int}, untyped_float_{TK::untyped_float},
         error_{TK::error}, meta_{TK::meta}, anyval_{TK::anyval};
     StructType *struct_field_ = nullptr, *enum_field_ = nullptr, *src_ = nullptr;
-    EnumType *os_ = nullptr, *mode_ = nullptr;
+    EnumType *os_ = nullptr, *mode_ = nullptr, *sanitize_ = nullptr;
     StructType *anyopaque_ = nullptr;
     EnumType *type_kind_ = nullptr;
     EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);

@@ -9,6 +9,11 @@
 
 #include <functional>
 
+namespace bs {
+// --sanitize=address / thread（第八批）：生成时加消毒器的 pass、链它的运行时；builtin.sanitize 让 std 按它换做法（mem.Gpa 直接走系统分配）
+enum class Sanitizer : u8 { none, address, thread };
+} // namespace bs
+
 namespace bs::hir {
 
 struct Stmt;
@@ -511,6 +516,11 @@ struct CompoundAssign : StmtOf<SK::compound_assign> {
 };
 struct Block : StmtOf<SK::block> {
     std::vector<Stmt *> stmts;
+    // 调试信息：贴进来的 inline fn（inlined 是它，call_site 是调用处）记成内联（inlinedAt）；
+    // back_to_caller 是它的体里贴回来的尾随块 / lambda（调用方的代码，回到调用方的作用域）
+    Function *inlined = nullptr;
+    Span call_site{};
+    bool back_to_caller = false;
     explicit Block(Span s) : StmtOf(s) {}
 };
 struct IfStmt : StmtOf<SK::if_> {

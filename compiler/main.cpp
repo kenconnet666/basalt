@@ -1,6 +1,7 @@
 // basalt 命令行（第一批）：
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
-//   basalt build <文件.bsl> [--release] [--deny-warnings] [-o 产物]   编出可执行文件（--deny-warnings：有警告就失败）
+//   basalt build <文件.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o 产物]   编出可执行文件
+//                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；run / test 也收）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
@@ -18,7 +19,7 @@ using namespace bs;
 static int usage() {
     llvm::errs() << "usage:\n"
                     "  basalt run <file.bsl> [--release] [-- args...]\n"
-                    "  basalt build <file.bsl> [--release] [--deny-warnings] [-o output]\n"
+                    "  basalt build <file.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt add <url> [name]\n"
@@ -64,6 +65,15 @@ int main(int argc, char **argv) {
         }
         if (a == "--release") o.release = true;
         else if (a == "--deny-warnings") o.deny_warnings = true;
+        else if (a == "--sanitize=address") o.sanitize = Sanitizer::address;
+        else if (a == "--sanitize=thread") {
+#ifdef _WIN32
+            llvm::errs() << "error: --sanitize=thread only works on Linux (ThreadSanitizer has no Windows runtime)\n";
+            return 1;
+#else
+            o.sanitize = Sanitizer::thread;
+#endif
+        }
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;
