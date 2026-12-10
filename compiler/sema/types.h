@@ -265,6 +265,7 @@ public:
     FnType *function(const std::vector<Type *> &params, Type *ret);
     ClosureType *closure(FnType *sig);
     StructType *new_struct();
+    StructType *anyopaque(); // C 的 void * 指着的东西
     // 编译器造的结构体（syntax.md 第 5.3 节）：元素 / 字段的类型一样就是同一个对象
     StructType *tuple(const std::vector<Type *> &elems);
     StructType *anon_struct(const std::vector<std::string> &names, const std::vector<Type *> &types);
@@ -281,6 +282,7 @@ private:
         error_{TK::error}, meta_{TK::meta}, anyval_{TK::anyval};
     StructType *struct_field_ = nullptr, *enum_field_ = nullptr, *src_ = nullptr;
     EnumType *os_ = nullptr, *mode_ = nullptr;
+    StructType *anyopaque_ = nullptr;
     EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);
     FloatType f32_{32}, f64_{64};
     std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;

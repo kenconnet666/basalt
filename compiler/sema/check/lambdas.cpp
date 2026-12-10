@@ -318,6 +318,7 @@ hir::Expr *Checker::fn_value(Symbol &s, const Ident *n, Type *expected) {
     resolve(s);
     hir::Function *f = s.fn;
     if (!f || !f->type) return error_expr(n->span);
+    if (auto *o = dyn_cast_or_null<OptionalType>(expected)) expected = o->elem; // ?*fn / ?Fn（C 的函数指针可能为空）：按里面的查、调用方再包上
     if (auto *ct = dyn_cast_or_null<ClosureType>(expected)) {
         if (ct->sig != f->type) {
             D.error("S002", n->span, "expected " + type_name(ct) + ", found '" + n->name + "' of type " + type_name(f->type));

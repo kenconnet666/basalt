@@ -425,8 +425,8 @@ private:
         auto it = globals_.find(g);
         if (it != globals_.end()) return it->second;
         llvm::Type *t = mem_type(g->type);
-        if (g->module != k_) {
-            // 别的模块的：只声明
+        if (g->module != k_ || g->is_extern) {
+            // 别的模块的、C 里定义的：只声明
             auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, llvm::GlobalValue::ExternalLinkage, nullptr, g->symbol);
             gv->setAlignment(std::max(align_of(g->type), llvm::Align(std::max(1u, g->align))));
             if (g->is_threadlocal) gv->setThreadLocal(true);

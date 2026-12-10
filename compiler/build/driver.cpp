@@ -7,6 +7,7 @@
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/xxhash.h>
 
 #include <map>
 
@@ -102,7 +103,7 @@ public:
                     ImportTarget t = resolve((unsigned)i, imp);
                     fe_.units[i].imports[imp] = std::move(t);
                 }
-            if (!fe_.packages[fe_.unit_package[i]].implicit) folder((unsigned)i);
+            if (!fe_.packages[fe_.unit_package[i]].implicit && !disk_[i].empty()) folder((unsigned)i); // 读 C 头文件生成的没有兄弟文件
         }
         return true;
     }
@@ -170,6 +171,41 @@ private:
         return it->second;
     }
 
+    // 包里起了名字的 C 头文件模块：头文件翻成 basalt 源码（cinterop/cimport.cpp），当一个模块读进来（同一个只翻一次）；
+    // static inline 的包装记进 Frontend::c_wraps（生成时和包里的 C 源文件一起编）
+    unsigned c_module(unsigned pkg, const CModule &m, Span span) {
+        const Package &pk = fe_.packages[pkg];
+        std::string key = "<c>" + pk.dir + "/" + m.name;
+        if (auto it = by_key_.find(key); it != by_key_.end()) return it->second;
+        if (!fe_.tc) {
+            D.error("C001", span, "reading C headers needs the toolchain (this command doesn't set it up)");
+            return kNoUnit;
+        }
+        std::vector<std::string> flags = {"-I" + pk.dir};
+        for (const std::string &inc : pk.c.include) flags.push_back("-I" + inc);
+        for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
+        for (const std::string &d : m.defines) flags.push_back("-D" + d);
+        CImport ci;
+        std::string err;
+        if (!import_c_module(*fe_.tc, m.headers, flags, m.strip_prefix, ci, &err)) {
+            D.error("C001", span, "reading the headers of C module '" + m.name + "' failed:\n" + err);
+            return kNoUnit;
+        }
+        const SourceFile &f = fe_.sources.add("<c:" + m.name + ">", ci.source);
+        unsigned u = (unsigned)fe_.units.size();
+        by_key_[key] = u;
+        fe_.units.push_back(ModuleUnit{parse(f, lex(f, D), fe_.arena, D), pk.prefix + ".c." + m.name});
+        fe_.unit_package.push_back(pkg);
+        disk_.push_back("");
+        fe_.c_files.insert(f.id);
+        if (!ci.wrappers.empty()) {
+            std::string text;
+            for (const std::string &h : m.headers) text += "#include \"" + h + "\"\n";
+            fe_.c_wraps.push_back({m.name, text + ci.wrappers, flags});
+        }
+        return u;
+    }
+
     // 包里的模块：同文件夹的别的 .bsl（按名字排，输出确定）、这个文件夹往上到包根各层的 index.bsl（近的先）
     void folder(unsigned i) {
         unsigned pkg = fe_.unit_package[i];
@@ -220,6 +256,12 @@ private:
                 else exports((unsigned)fe_.std_package, imp->path.drop_front(1), span, t);
                 return t;
             }
+            for (const CModule &cm : pk.c.modules) // 包里起了名字的 C 头文件模块（package.jsonc 的 "c" 的 "modules"）
+                if (head == cm.name) {
+                    if (imp->path.size() > 1) D.error("S004", span, "a C module is imported whole: 'import " + head + ";'");
+                    else t.unit = c_module(pkg, cm, span);
+                    return t;
+                }
             for (auto &[name, dep] : pk.deps) // 依赖的包：只看得见它的 index.bsl 导出的
                 if (head == name) {
                     exports(dep, imp->path.drop_front(1), span, t);
@@ -340,6 +382,7 @@ bool Frontend::check_all(llvm::raw_ostream &diag) {
         if (units[i].ast.src) file_package[units[i].ast.src->id] = unit_package[i];
     diags.adjust([&](const Diag &d) {
         if (d.severity != Severity::warning) return Diags::Keep;
+        if (c_files.count(d.span.file)) return Diags::Drop; // 读 C 头文件生成的（C 的名字不照 basalt 的命名习惯）
         auto it = file_package.find(d.span.file);
         if (it == file_package.end()) return Diags::Keep;
         const Package &p = packages[it->second];
@@ -397,10 +440,75 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
     return true;
 }
 
+// 包里的 C 源文件（"c" 的 "sources"）进程内编、按内容缓存（键里有 include 目录和源文件旁边的头文件）；"libs" 和各模块的 "link" 交给链接。
+// 自己定的：缓存的键暂时粗略地算上这些目录里全部的头文件，以后改成 clang 的依赖输出（-MD）只算用到的
+bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std::string &cache, std::vector<std::string> &objs, std::vector<std::string> &link,
+               std::string &err) {
+    auto headers = [](const std::string &dir, std::vector<std::string> &out) {
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
+            StringRef ext = path::extension(it->path());
+            if (it->type() == fs::file_type::regular_file && (ext == ".h" || ext == ".hpp" || ext == ".inc")) out.push_back(it->path());
+        }
+    };
+    for (const Package &pk : fe.packages) {
+        if (pk.c.sources.empty() && pk.c.libs.empty() && pk.c.modules.empty()) continue;
+        // 包里的 C 源文件照下面的参数编（和读头文件的 -I / -D 一样）
+        std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu23", "-g", release ? "-O2" : "-O0", "-march=x86-64-v3", "-fms-extensions"};
+#ifdef _WIN32
+        flags.push_back("-gcodeview");
+#else
+        flags.push_back("-fPIC");
+#endif
+        for (const std::string &inc : pk.c.include) flags.push_back("-I" + inc);
+        for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
+        std::vector<std::string> deps;
+        for (const std::string &inc : pk.c.include) headers(inc, deps);
+        for (const std::string &src : pk.c.sources) {
+            std::vector<std::string> mine = deps;
+            headers(std::string(path::parent_path(src)), mine);
+            std::sort(mine.begin(), mine.end());
+            mine.erase(std::unique(mine.begin(), mine.end()), mine.end());
+            std::string obj, why;
+            if (!compile_cached(tc, src, flags, mine, cache, obj, &why)) {
+                err = "compiling " + display_path(src) + " failed:\n" + why;
+                return false;
+            }
+            objs.push_back(obj);
+        }
+        for (const std::string &l : pk.c.libs) link.push_back("-l" + l);
+        for (const CModule &m : pk.c.modules)
+            for (const std::string &l : m.link) link.push_back("-l" + l);
+    }
+    for (const Frontend::CWrap &w : fe.c_wraps) { // static inline 的包装：写进缓存目录再编
+        std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu23", "-g", release ? "-O2" : "-O0", "-march=x86-64-v3", "-fms-extensions", "-w"};
+#ifdef _WIN32
+        flags.push_back("-gcodeview");
+#endif
+        flags.insert(flags.end(), w.flags.begin(), w.flags.end());
+        char hex[17];
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)llvm::xxh3_64bits(llvm::StringRef(w.text)));
+        llvm::SmallString<256> src(cache);
+        path::append(src, "cwrap", w.name + "-" + hex + ".c");
+        if (!fs::exists(src) && !write_file_atomic(std::string(src), llvm::ArrayRef<char>(w.text.data(), w.text.size()))) {
+            err = "can't write " + std::string(src);
+            return false;
+        }
+        std::string obj, why;
+        if (!compile_cached(tc, std::string(src), flags, {}, cache, obj, &why)) {
+            err = "compiling the wrappers of C module '" + w.name + "' failed (a compiler bug):\n" + why;
+            return false;
+        }
+        objs.push_back(obj);
+    }
+    return true;
+}
+
 } // namespace
 
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag) {
     Frontend fe;
+    fe.tc = &tc;
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
@@ -458,6 +566,11 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         diag << "error: " << err << "\n";
         return false;
     }
+    std::vector<std::string> link_args;
+    if (!c_sources(tc, fe, o.release, std::string(cache), obj_paths, link_args, err)) {
+        diag << "error: " << err << "\n";
+        return false;
+    }
     if (o.exe.empty()) {
         llvm::SmallString<256> e(o.out_dir);
         path::append(e, "bin", kind, fe.program->modules[0].prefix + suffix + exe_suffix());
@@ -466,7 +579,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         exe = o.exe;
     }
     std::string link_output;
-    if (!link_exe(tc, obj_paths, exe, &link_output)) {
+    if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
         diag << "error: linking failed:\n" << link_output;
         return false;
     }
@@ -475,6 +588,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
     Frontend fe;
+    fe.tc = &tc;
     if (!fe.load(o.input, llvm::errs())) return 1;
     if (what == "tokens") {
         const SourceFile &f = *fe.root();

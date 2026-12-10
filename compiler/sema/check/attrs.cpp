@@ -250,6 +250,11 @@ void Checker::fn_attrs(hir::Function *fn, const FnDecl *f) {
         } else if (n == "cold" || n == "hot") {
             if (!a.args.empty()) D.error("S025", a.span, "'@" + n + "' takes no arguments");
             (n == "cold" ? fn->cold : fn->hot) = true;
+        } else if (n == "link_name") { // extern fn 链接用的名字（读 C 头文件时 strip_prefix 去掉了 basalt 这边名字的前缀）
+            if (auto s = attr_string(a)) {
+                if (!fn->is_extern) D.error("S025", a.span, "'@link_name' names a C function: it goes on an 'extern fn'");
+                fn->symbol = *s;
+            }
         } else if (n == "export") { // 给 C 调：外部名字就是它（同 export fn）
             if (auto s = attr_string(a)) {
                 fn->is_export = true;
@@ -283,6 +288,11 @@ void Checker::global_attrs(hir::Global *g, const VarDecl *v) {
             g->align = attr_align(a);
         } else if (a.name == "section") {
             if (auto s = attr_string(a)) g->section = *s;
+        } else if (a.name == "link_name") { // extern var 链接用的名字
+            if (auto s = attr_string(a)) {
+                if (!v->is_extern) D.error("S025", a.span, "'@link_name' names a C variable: it goes on an 'extern var'");
+                g->symbol = *s;
+            }
         } else if (a.name == "export") {
             if (auto s = attr_string(a)) {
                 g->is_export = true;

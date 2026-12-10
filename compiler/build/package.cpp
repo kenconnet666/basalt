@@ -477,6 +477,7 @@ private:
                     fe_.packages[id].warn[k - std::begin(kWarningKinds)] = (u8)v;
             }
         }
+        if (const Json *c = j.get("c")) c_config(fe_.packages[id], f.id, *c);
         if (root) {
             if (const Json *ov = j.get("overrides"); ov && !ov->is_object()) D.error("B001", span(f.id, *ov), "\"overrides\" must be an object");
             else overrides_ = ov, overrides_dir_ = fe_.packages[id].dir, overrides_file_ = f.id;
@@ -492,6 +493,64 @@ private:
             const Json *ov = overrides_ ? overrides_->get(dname) : nullptr; // 根包选定的那个
             unsigned d = ov ? dep(id, dname, *ov, overrides_dir_, overrides_file_) : dep(id, dname, deps->items[i], fe_.packages[id].dir, f.id);
             if (d != kNoUnit) fe_.packages[id].deps.push_back({dname, d});
+        }
+    }
+
+    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }
+    void c_config(Package &pk, u32 file, const Json &c) {
+        if (!c.is_object()) {
+            D.error("B001", span(file, c), "\"c\" must be an object");
+            return;
+        }
+        auto strings = [&](const Json &obj, const char *key, std::vector<std::string> &out, bool path) {
+            const Json *a = obj.get(key);
+            if (!a) return;
+            if (a->kind != Json::Kind::array) {
+                D.error("B001", span(file, *a), std::string("\"") + key + "\" must be a list of strings");
+                return;
+            }
+            for (const Json &s : a->items) {
+                if (!s.is_string()) D.error("B001", span(file, s), std::string("\"") + key + "\" must be a list of strings");
+                else out.push_back(path ? file_key(path_join(pk.dir, s.str)) : s.str);
+            }
+        };
+        auto defines = [&](const Json &obj, std::vector<std::string> &out) {
+            const Json *d = obj.get("defines");
+            if (!d) return;
+            if (!d->is_object()) {
+                D.error("B001", span(file, *d), "\"defines\" must be an object: { \"NAME\": \"value\" }");
+                return;
+            }
+            for (size_t i = 0; i < d->keys.size(); i++) {
+                const Json &v = d->items[i];
+                std::string val = v.is_string() ? v.str : v.kind == Json::Kind::boolean ? (v.b ? "1" : "0") : "";
+                if (v.kind == Json::Kind::number) val = v.num == (double)(long long)v.num ? std::to_string((long long)v.num) : std::to_string(v.num);
+                out.push_back(d->keys[i] + "=" + val);
+            }
+        };
+        strings(c, "sources", pk.c.sources, true);
+        strings(c, "include", pk.c.include, true);
+        strings(c, "libs", pk.c.libs, false);
+        defines(c, pk.c.defines);
+        const Json *ms = c.get("modules");
+        if (!ms) return;
+        if (!ms->is_object()) {
+            D.error("B001", span(file, *ms), "\"modules\" must be an object: { \"name\": { \"headers\": […] } }");
+            return;
+        }
+        for (size_t i = 0; i < ms->keys.size(); i++) {
+            const Json &m = ms->items[i];
+            if (!m.is_object() || !good_name(ms->keys[i])) {
+                D.error("B001", span(file, m), "a C module is \"name\": { \"headers\": […] } with a name usable in code");
+                continue;
+            }
+            CModule cm;
+            cm.name = ms->keys[i];
+            strings(m, "headers", cm.headers, false);
+            strings(m, "strip_prefix", cm.strip_prefix, false);
+            strings(m, "link", cm.link, false);
+            defines(m, cm.defines);
+            pk.c.modules.push_back(std::move(cm));
         }
     }
 

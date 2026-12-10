@@ -77,22 +77,6 @@ Toolchain find_toolchain(const char *argv0) {
     return tc;
 }
 
-namespace {
-
-bool write_file(const std::string &p, llvm::ArrayRef<char> data) {
-    fs::create_directories(path::parent_path(p));
-    std::string tmp = p + ".tmp" + std::to_string(llvm::sys::Process::getProcessId());
-    std::error_code ec;
-    {
-        llvm::raw_fd_ostream os(tmp, ec, fs::OF_None);
-        if (ec) return false;
-        os.write(data.data(), data.size());
-    }
-    return !fs::rename(tmp, p); // 先写临时文件再改名：几个构建同时跑也不会读到半个文件
-}
-
-} // namespace
-
 bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error) {
     std::vector<std::string> sources = {"basalt_rt.c"};
 #ifndef _WIN32
@@ -129,7 +113,7 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
         if (!exists(obj)) {
             llvm::SmallVector<char, 0> buf;
             std::string err;
-            if (!compile_c(tc, join(tc.runtime, s), flags, buf, &err) || !write_file(obj, buf)) {
+            if (!compile_c(tc, join(tc.runtime, s), flags, buf, &err) || !write_file_atomic(obj, buf)) {
                 if (error) *error = "compiling the runtime (" + s + ") failed:\n" + err;
                 return false;
             }
@@ -139,9 +123,10 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
     return true;
 }
 
-bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output) {
+bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output, const std::vector<std::string> &extra) {
     std::vector<std::string> args = {tc.clang, std::string("--target=") + target_triple(), "-g", "-o", exe};
     args.insert(args.end(), objs.begin(), objs.end());
+    args.insert(args.end(), extra.begin(), extra.end()); // 包里的 "libs" / "link"：-lz 这样
 #ifdef _WIN32
     // 调试信息全在 PDB 里。mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB：--strip-debug 去掉
     args.push_back("-Wl,--pdb=" + exe.substr(0, exe.size() - 4) + ".pdb");

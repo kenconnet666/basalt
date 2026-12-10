@@ -40,6 +40,7 @@ struct Global {
     Span span;
     // 属性（syntax.md 第 4.1 节）：@export("name") 的符号就是 name、外部链接
     bool is_export = false;
+    bool is_extern = false; // extern var：C 里定义的，这里只声明
     unsigned align = 0; // @align(64)；0 是类型自己的
     std::string section;
 };

@@ -1,0 +1,27 @@
+// 读 C 头文件的用例（syntax.md 第 17.2 节）：结构体、不透明的句柄、枚举、packed、函数指针、extern 变量、static inline、变参、宏
+#pragma once
+#include <stddef.h>
+
+#define GEO_VERSION 3
+#define GEO_SCALE 2.5
+#define GEO_NAME "geo"
+#define GEO_MAX(a, b) ((a) > (b) ? (a) : (b))
+
+typedef struct geo_vec { double x, y; } geo_vec;
+typedef enum { GEO_RED, GEO_GREEN = 5, GEO_BLUE } geo_color;
+typedef struct geo_world geo_world;
+struct geo_tight { char c; int i; } __attribute__((packed));
+typedef int (*geo_cb)(int);
+
+extern int geo_counter;
+
+geo_vec geo_add(geo_vec a, geo_vec b);
+size_t geo_len(const char *s);
+int geo_apply(geo_cb f, int x);
+geo_world *geo_world_new(void);
+int geo_world_count(const geo_world *w);
+void geo_world_free(geo_world *w);
+int geo_sum(int n, ...);
+int geo_tight_size(struct geo_tight t);
+
+static inline int geo_twice(int x) { return x * 2; }

@@ -1912,6 +1912,22 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 对不上的（不保证；读头文件时跳过，`basalt dump c-import` 列出跳过了哪些、为什么）：`va_list` 参数、`long double`、`_Complex`、
 `setjmp` / `longjmp`（会跳过 basalt 的 `defer`）、语句宏和拼名字（`##`）的宏、没有原型的旧式函数。要用就在包里写几行 C，把它包成参数、结果都对得上的函数。
 
+做法（自己定的，第五批，`compiler/cinterop/`）：
+- `import sqlite;` 时进程内的 clang 读模块的头文件，把声明翻成一段 basalt 源码当一个模块（照 Zig 的 translate-c），之后和别的模块一样检查、生成；
+  只翻模块写的那几个头文件里的声明，它们用到的别处的结构体跟着翻，`size_t` / `int32_t` 这类常见的 typedef 直接对上。生成的模块的警告不报。
+- 函数是 `extern fn`，`strip_prefix` 去掉的名字用 `@link_name("sqlite3_open")` 记着链接用的名字；全局变量是 `extern var`；
+  `static inline` 函数生成一个 C 包装（`__bs_w_名字`，和包里的 C 源文件一起编），basalt 调包装；变参函数写 `...`。
+- `void *` 是 `?*anyopaque`（新加的内建类型：没有字段的一块内存，只经指针用、`as` 转成别的指针）；`char *` 暂时是 `?[*]u8`（带结束符的 `[*:0]` 还没做）；
+  只有前置声明的结构体是空结构体（只当指针用）。
+- 结构体的布局和按顺序排的自然布局一样时照字段翻；不一样的（`#pragma pack`、`alignas`、位域、匿名的嵌套）和 C 的 `union` 翻成大小、对齐都对的一块（看不到字段，
+  按值传、当指针用都对）——上面表里“字段按 clang 算的偏移读写、位域按位布局读写”还没做，要 basalt 的结构体能写显式的偏移（和 `@align` 一起）。
+- 枚举类型是整数类型的别名，枚举常量是同名的编译期常量（C 里它们就是整数，常拿来按位或）。
+- 对象式的宏让 clang 求值（另跑一趟，每个宏一个 `static const __auto_type __bs_m_X = (X);`），整数、浮点、字符串的成了常量，类型照 C 的；函数式的宏还没做。
+- C 的标签和普通的名字撞上时（`struct stat` 和 `stat()`）标签叫 `struct_stat`；和 basalt 的关键字、基本类型名撞的后面加 `_`。
+- 翻不了的写在生成的源码末尾（名字 + 原因）；`basalt dump c-import` 还没做。
+- `"sources"` 里的 C 源文件进程内编、按内容缓存（键里暂时粗略地算上 include 目录和源文件旁边的全部头文件，以后改成 clang 的依赖输出），
+  编的参数和读头文件的 `-I` / `-D` 一样；`"libs"` 和模块的 `"link"` 交给链接。C++ 源文件还没做（要链 libc++）。
+
 ```zig
 import sqlite;
 

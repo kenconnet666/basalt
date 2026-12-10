@@ -1,0 +1,11 @@
+// 包里的 C 源文件（syntax.md 第 17.1 节）：和程序一起进程内编、按内容缓存
+{
+  "name": "cpkg",
+  "c": {
+    "sources": ["shim.c", "geo.c"],
+    "defines": { "SHIM_FACTOR": 2 },
+    "modules": {
+      "geo": { "headers": ["geo.h"], "strip_prefix": ["geo_", "GEO_"] }
+    }
+  }
+}

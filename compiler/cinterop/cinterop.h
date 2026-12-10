@@ -17,6 +17,21 @@ bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const 
 
 // C 源文件进程内编成目标文件
 bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out, std::string *error);
+// 同上，按内容缓存在 cache_dir（键：源文件和 deps 里各文件的内容、参数、clang 的位置）；obj 是目标文件的路径
+bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::vector<std::string> &deps,
+                    const std::string &cache_dir, std::string &obj, std::string *error);
+// 先写临时文件再改名：几个构建同时跑也不会读到半个文件
+bool write_file_atomic(const std::string &path, llvm::ArrayRef<char> data);
+
+// 读一个 C 头文件模块（package.jsonc 的 "c" 的 "modules"，syntax.md 第 17.1、17.2 节，cimport.cpp）：clang 读头文件，
+// 声明翻成一段 basalt 源码（之后和别的模块一样检查、生成）；static inline 的函数要的 C 包装放在 wrappers（编进程序）；
+// 翻不了的记进 skipped（也写在生成的源码末尾）。flags 是 -I / -D；头文件读不了时返回 false、error 是 clang 的报错
+struct CImport {
+    std::string source, wrappers;
+    std::vector<std::string> skipped; // "名字: 原因"
+};
+bool import_c_module(const Toolchain &tc, const std::vector<std::string> &headers, const std::vector<std::string> &flags, const std::vector<std::string> &strip_prefix,
+                     CImport &out, std::string *error);
 
 // 检查完、生成前：extern / export 的函数按 C 的调用约定传参——签名翻成一段 C 原型交给 clang，照它算的记下每个参数怎么传
 // （Function::c_plan）；签名里有 C 里没有的类型时报 S030。没有这样的函数时什么也不做

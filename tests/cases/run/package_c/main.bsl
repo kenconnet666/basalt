@@ -1,0 +1,41 @@
+// export 给 C（syntax.md 第 17.6 节）：C 调 basalt 的 export fn 走按 C 约定的转接函数；basalt 调 C 按 clang 算的传法；
+// import 包里起名的 C 头文件模块（声明翻成 basalt，static inline 经 C 包装，宏成了常量）
+// #output: twice 3.0 8.0
+// #output: sum 257
+// #output: geo 1.50 2.25 3 2.5 geo 5 42
+// #output: world 7 11 4 6 15
+import std.io;
+import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
+
+fn triple(x: i32) i32 {
+    return x * 3;
+}
+
+const Vec2 = struct { x: f64, y: f64 };
+
+pub export fn cpkg_scale(v: Vec2, k: f32) Vec2 {
+    return .{ .x = v.x * (k as f64), .y = v.y * (k as f64) };
+}
+
+pub export fn cpkg_sum3(a: i32, b: i32, c: i32) i32 {
+    return a + b + c;
+}
+
+pub export fn cpkg_small(a: u8) u8 {
+    return a +% 1;
+}
+
+extern fn shim_twice(v: Vec2) Vec2;
+extern fn shim_sum() i32;
+
+pub fn main() void {
+    const r = shim_twice(.{ .x = 1.5, .y = 4 });
+    io.println($"twice {r.x:.1} {r.y:.1}");
+    io.println($"sum {shim_sum()}");
+    const v = geo.add(.{ .x = 1, .y = 2 }, .{ .x = 0.5, .y = 0.25 });
+    io.println($"geo {v.x:.2} {v.y:.2} {geo.VERSION} {geo.SCALE:.1} {geo.NAME} {geo.GREEN} {geo.twice(21)}");
+    const w = geo.world_new() orelse return;
+    defer geo.world_free(w);
+    geo.counter += 1;
+    io.println($"world {geo.world_count(w)} {geo.counter} {geo.len("abcd")} {geo.sum(3, 1, 2, 3)} {geo.apply(triple, 5)}");
+}

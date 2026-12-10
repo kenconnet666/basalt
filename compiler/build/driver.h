@@ -5,9 +5,21 @@
 #include "codegen/codegen.h"
 #include "sema/check.h"
 
+#include <set>
+
 namespace bs {
 
 // 包（build.md 第 2 节，package.cpp）：有 package.jsonc 的目录；不在包里的散文件是只有它自己的隐式包
+// package.jsonc 的 "c"（syntax.md 第 17.1 节）：和程序一起编的 C 源文件、头文件起名成模块。路径已经按包的目录变成绝对的；defines 是 NAME=VALUE
+struct CModule {
+    std::string name;
+    std::vector<std::string> headers, strip_prefix, link, defines;
+};
+struct CConfig {
+    std::vector<std::string> sources, include, libs, defines;
+    std::vector<CModule> modules;
+};
+
 struct Package {
     std::string name, prefix; // prefix：符号名的前缀（package.jsonc 的 "prefix"，默认是 name）
     std::string dir;          // 包的目录（file_key 规整过）；隐式包是文件所在的目录
@@ -18,6 +30,7 @@ struct Package {
     std::vector<std::pair<std::string, unsigned>> deps; // "deps"：名字 → Frontend::packages 里的下标
     // "warnings"：每种警告的级别（下标是 S101～S107 的最后一位减一；0 warn、1 error、2 off），只管这个包自己的代码
     u8 warn[7] = {};
+    CConfig c;     // "c"：C 源文件、头文件模块
     int state = 0; // 读依赖图时用：1 在读、2 读完（有环报 B003）
 };
 
@@ -41,6 +54,13 @@ struct Frontend {
     bool tests = false;   // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
     bool release = false; // release 档（CheckOptions::release，builtin.mode）
     int std_package = -1; // packages 里标准库的下标（找不到 std/ 时是 -1，import std.… 报错）
+    const Toolchain *tc = nullptr; // 读 C 头文件要它（build / dump 在 load 前设上）
+    std::set<u32> c_files;         // 读 C 头文件生成的源码：它们的警告不报
+    struct CWrap {                 // static inline 函数的 C 包装：和程序一起编
+        std::string name, text;
+        std::vector<std::string> flags;
+    };
+    std::vector<CWrap> c_wraps;
     std::string store;  // 外部包的仓库（为空：package_store()）
 
     // 读入口所在的包和它的依赖图（package.cpp）：缺的外部包下载进仓库；错误报进 diags

@@ -488,6 +488,14 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
     s.global = g;
     global_attrs(g, v);
     Type *t = v->type ? resolve_type(v->type) : nullptr;
+    if (v->is_extern) { // extern var x: T;：C 里定义的，只声明
+        g->is_extern = true;
+        if (!t) D.error("S006", v->name_span, "an extern variable needs a type: 'extern var " + v->name + ": T;'");
+        if (v->value) D.error("S002", v->value->span, "an extern variable is defined in C; it has no value here");
+        g->type = t ? t : T.error();
+        P.globals.push_back(g);
+        return;
+    }
     if (!v->value) {
         D.error("S019", v->name_span, "a global needs an initial value (write '= undefined' to leave it zeroed)");
         g->type = t ? t : T.error();

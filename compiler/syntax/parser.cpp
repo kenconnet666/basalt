@@ -267,7 +267,16 @@ private:
         switch (cur()) {
         case Tok::kw_import: n = import_decl(start, is_pub, false); break;
         case Tok::kw_const: case Tok::kw_var: case Tok::kw_threadlocal: n = var_decl(start, is_pub, at, true); break;
-        case Tok::kw_fn: case Tok::kw_export: case Tok::kw_extern: case Tok::kw_inline: case Tok::kw_async:
+        case Tok::kw_extern:
+            if (peek(1) == Tok::kw_var || peek(1) == Tok::kw_const || peek(1) == Tok::kw_threadlocal) { // extern var x: T;：C 里定义的全局变量
+                advance();
+                n = var_decl(start, is_pub, at, true);
+                if (auto *v = llvm::dyn_cast_or_null<VarDecl>(n)) v->is_extern = true;
+                break;
+            }
+            n = fn_decl(start, is_pub, at);
+            break;
+        case Tok::kw_fn: case Tok::kw_export: case Tok::kw_inline: case Tok::kw_async:
             n = fn_decl(start, is_pub, at);
             break;
         case Tok::kw_comptime: // comptime { … }：编译期跑一次的块（syntax.md 第 16 节）

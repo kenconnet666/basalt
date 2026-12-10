@@ -52,7 +52,7 @@ Toolchain find_toolchain(const char *argv0);
 // 运行时编成目标文件（按内容缓存在 cache_dir）；返回目标文件的路径
 bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error);
 // clang driver + lld 链出可执行文件（Windows 出 PDB）
-bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output);
+bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output, const std::vector<std::string> &extra = {});
 std::string exe_suffix();
 
 } // namespace bs

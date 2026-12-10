@@ -112,6 +112,15 @@ ClosureType *TypeTable::closure(FnType *sig) {
     return slot.get();
 }
 
+// 不知道是什么的一块内存（C 的 void * 指着的，syntax.md 第 17.2 节）：没有字段的结构体，只经指针用、用 as 转成别的指针
+StructType *TypeTable::anyopaque() {
+    if (anyopaque_) return anyopaque_;
+    anyopaque_ = new_struct();
+    anyopaque_->name = anyopaque_->display = "anyopaque";
+    anyopaque_->state = NamedType::State::resolved;
+    return anyopaque_;
+}
+
 StructType *TypeTable::new_struct() {
     structs_.push_back(std::make_unique<StructType>());
     return structs_.back().get();
@@ -184,6 +193,7 @@ Type *TypeTable::builtin(StringRef name) {
     if (name == "bool") return bool_t();
     if (name == "anyerror") return any_error();
     if (name == "type") return meta_t(); // 类型函数的返回类型、const T: type = …
+    if (name == "anyopaque") return anyopaque(); // C 的 void * 指着的东西：?*anyopaque
     if (name == "f32") return float_t(32);
     if (name == "f64") return float_t(64);
     if (name == "usize") return int_t(64, false, true);
