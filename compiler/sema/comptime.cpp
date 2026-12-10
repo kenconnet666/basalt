@@ -759,6 +759,10 @@ private:
             if (v.kind == CK::int_) return mk_int(to, v.i);
             return v;
         case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: return v;
+        case hir::CastKind::slice_ptr: // s.ptr：指着第一个元素的格子（[*]T 的运算编译期不做）
+            if (!need(v, CK::slice, c->span)) return {};
+            v.kind = CK::ptr;
+            return v;
         }
         return v;
     }
@@ -1053,7 +1057,6 @@ private:
             return Flow::ret;
         }
         case hir::SK::defer: frame().defers.push_back(cast<hir::DeferStmt>(s)); return Flow::normal;
-        case hir::SK::print: fail(s->span, "it prints (io.print), which only happens at run time"); return Flow::normal;
         case hir::SK::unreachable: fail(s->span, "it reaches 'unreachable'"); return Flow::normal;
         case hir::SK::same_len: {
             auto *x = cast<hir::SameLenStmt>(s);

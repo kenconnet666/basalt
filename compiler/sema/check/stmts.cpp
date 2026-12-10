@@ -24,7 +24,7 @@ hir::Local *Checker::declare_local(StringRef name, Span span, Type *type, bool i
     if (hir::Local *prev = find_local(name)) {
         D.error("S003", span, "'" + name + "' shadows another local; give it another name");
         D.note(prev->span, "the other one is here");
-    } else if (Symbol *s = own_symbol(name); s && s->kind != Symbol::Kind::std_module) {
+    } else if (Symbol *s = own_symbol(name); s && s->kind != Symbol::Kind::builtin_module) {
         D.error("S003", span, "'" + name + "' shadows a declaration of this module; give it another name");
     }
     scopes_.back()[name] = l;
@@ -73,7 +73,7 @@ void Checker::check_body_inner(hir::Function *fn) {
     for (hir::Local *p : fn->params) {
         if (p->name == "_") continue;
         if (scopes_.back().count(p->name)) D.error("S003", p->span, "parameter '" + p->name + "' is declared twice");
-        else if (Symbol *s = own_symbol(p->name); s && s->kind != Symbol::Kind::std_module)
+        else if (Symbol *s = own_symbol(p->name); s && s->kind != Symbol::Kind::builtin_module)
             D.error("S003", p->span, "parameter '" + p->name + "' shadows a declaration of this module; give it another name");
         scopes_.back()[p->name] = p;
     }
@@ -442,10 +442,6 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
     }
     case NK::unreachable_lit: return P.make<hir::UnreachableStmt>(n->span);
     case NK::call: {
-        auto *c = cast<Call>(n);
-        if (auto *f = dyn_cast<Field>(c->callee))
-            if (auto *id = dyn_cast<Ident>(f->base); id && !find_local(id->name))
-                if (Symbol *s = lookup_symbol(id->name); s && s->kind == Symbol::Kind::std_module) return print(c, f);
         hir::Expr *e = check(n, nullptr);
         return expr_stmt(e, n->span);
     }
@@ -808,99 +804,6 @@ hir::Block *Checker::capture_body(const Node *body, const Capture &c, hir::Expr 
         push_stmt(b, body);
     scopes_.pop_back();
     return b;
-}
-
-// io.print / println / eprint / eprintln（临时：插值字符串的洞按类型直接打，第四批换成 std.fmt）
-hir::Stmt *Checker::print(const Call *c, const Field *f) {
-    auto *p = P.make<hir::PrintStmt>(c->span);
-    StringRef name = f->name;
-    if (name == "print") {
-    } else if (name == "println") p->newline = true;
-    else if (name == "eprint") p->to_stderr = true;
-    else if (name == "eprintln") p->to_stderr = p->newline = true;
-    else {
-        D.error("S012", f->name_span, "std.io has no '" + name + "' yet (this batch has print, println, eprint, eprintln)");
-        return nullptr;
-    }
-    if (c->args.size() != 1) {
-        D.error("S010", c->span, "io." + name + " takes one argument");
-        return nullptr;
-    }
-    const Node *arg = c->args[0];
-    if (auto *s = dyn_cast<StringLit>(arg)) {
-        p->parts.push_back({s->value.str(), nullptr, {}});
-    } else if (auto *is = dyn_cast<IString>(arg)) {
-        for (const IStringPart &part : is->parts) {
-            if (!part.expr) {
-                p->parts.push_back({part.text.str(), nullptr, {}});
-                continue;
-            }
-            hir::Expr *e = check(part.expr, nullptr);
-            if (e->type->kind == TK::untyped_int) e = coerce(e, T.int_t(64, true));
-            else if (e->type->kind == TK::untyped_float) e = coerce(e, T.float_t(64));
-            if (isa<ErrorSetType>(e->type)) e = P.make<hir::ErrorName>(T.slice(T.u8_t(), true), e->span, e); // 错误：打它的名字
-            else if (auto *et = dyn_cast<EnumType>(e->type); et && !et->flags) e = P.make<hir::EnumName>(T.slice(T.u8_t(), true), e->span, e); // 枚举：成员名
-            else if (auto *tv = dyn_cast<hir::TypeValue>(e)) e = P.make<hir::StrConst>(T.slice(T.u8_t(), true), e->span, type_name(tv->of)); // {f.type}：类型名
-            if (!printable(e->type)) {
-                if (e->type->kind != TK::error)
-                    D.error("S005", part.expr->span, "printing " + type_name(e->type) + " is not supported yet (std.fmt comes in batch 4)");
-                continue;
-            }
-            hir::PrintPart out{"", e, {}};
-            if (!part.spec.empty() && !print_spec(part.spec, part.span, e->type, out.spec)) continue;
-            p->parts.push_back(out);
-        }
-    } else {
-        hir::Expr *e = check(arg, nullptr);
-        if (auto *p = dyn_cast<PointerType>(e->type); p && !p->many && isa<ArrayType>(p->elem))
-            e = coerce(e, T.slice(cast<ArrayType>(p->elem)->elem, true)); // &buf：*[N]u8 → []const u8，同传参
-        if (!is_string(e->type)) {
-            if (e->type->kind != TK::error)
-                D.error("S002", arg->span, "io." + name + " takes a string or an interpolated string, found " + type_name(e->type));
-            return nullptr;
-        }
-        p->parts.push_back({"", e, {}});
-    }
-    return p;
-}
-
-// 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o]（自己定的，同 Rust / Python 的写法）；进制只给整数、精度给浮点和字符串
-bool Checker::print_spec(StringRef s, Span at, const Type *t, hir::PrintSpec &out) {
-    std::string bad;
-    size_t i = 0;
-    auto is_align = [](char c) { return c == '<' || c == '>' || c == '^'; };
-    // 第一个字符（UTF-8 的一个码点）后面跟着对齐的话它是填充
-    size_t cl = s.empty() ? 0 : (u8)s[0] < 0x80 ? 1 : (u8)s[0] < 0xe0 ? 2 : (u8)s[0] < 0xf0 ? 3 : 4;
-    if (cl && cl < s.size() && is_align(s[cl])) {
-        u32 c = cl == 1 ? (u8)s[0] : (u8)s[0] & (0xff >> (cl + 1));
-        for (size_t k = 1; k < cl; k++) c = c << 6 | ((u8)s[k] & 0x3f);
-        out.fill = c;
-        out.align = s[cl];
-        i = cl + 1;
-    } else if (!s.empty() && is_align(s[0])) {
-        out.align = s[0];
-        i = 1;
-    }
-    if (i < s.size() && s[i] == '+') out.plus = true, i++;
-    if (i < s.size() && s[i] == '0') out.zero = true, i++;
-    while (i < s.size() && llvm::isDigit(s[i]) && out.width < 100000) out.width = out.width * 10 + (s[i++] - '0');
-    if (i < s.size() && s[i] == '.') {
-        out.precision = 0;
-        i++;
-        while (i < s.size() && llvm::isDigit(s[i]) && out.precision < 100000) out.precision = out.precision * 10 + (s[i++] - '0');
-    }
-    if (i < s.size() && (s[i] == 'x' || s[i] == 'X' || s[i] == 'b' || s[i] == 'o')) out.radix = s[i++];
-    if (i != s.size()) bad = "'" + s.str() + "' isn't a format: write [[fill]align][+][0][width][.precision][x X b o], e.g. '{n:>8}', '{n:08}', '{n:x}', '{avg:.2}'";
-    else if (out.radix && !isa<IntType>(t)) bad = "'" + std::string(1, out.radix) + "' prints an integer in another base; this is " + type_name(t);
-    else if (out.precision >= 0 && !t->is_float() && !is_string(t)) bad = "'." + std::to_string(out.precision) + "' is for floats (decimals) and strings (bytes at most); this is " + type_name(t);
-    if (bad.empty()) return true;
-    D.error("S002", at, bad);
-    return false;
-}
-
-bool Checker::printable(const Type *t) {
-    if (auto *i = dyn_cast<IntType>(t)) return i->bits <= 64;
-    return t->kind == TK::float_ || t->kind == TK::bool_ || is_string(t);
 }
 
 } // namespace bs::sema

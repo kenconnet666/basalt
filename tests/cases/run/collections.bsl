@@ -13,7 +13,6 @@
 // #output: panic: the map changed while iterating it
 // #output: FAIL 遍历时改了会 panic
 // #output: 7 passed, 1 failed
-// #batch: 4
 import std.{List, HashMap, Set, ArrayHashMap};
 import std.hash;
 import std.testing;

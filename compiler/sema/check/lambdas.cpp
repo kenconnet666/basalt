@@ -246,6 +246,8 @@ Checker::PasteFrame *Checker::paste_target() {
 bool Checker::wants_paste(const hir::Function *fn, const Call *n, size_t self_n) {
     if (!fn->decl || !fn->decl->is_inline || !fn->type) return false;
     if (n->trailing) return true;
+    for (Type *p : fn->type->params) // 收 fmt.Interp 的一定贴（插值字符串在这里展开）
+        if (is_interp(p)) return true;
     for (size_t k = 0; k < n->args.size(); k++) {
         auto *l = dyn_cast<Lambda>(n->args[k]);
         if (l && !isa<Block>(l->body) && k + self_n < fn->type->params.size() && isa<ClosureType>(fn->type->params[k + self_n])) return true;
@@ -253,14 +255,11 @@ bool Checker::wants_paste(const hir::Function *fn, const Call *n, size_t self_n)
     return false;
 }
 
-// inline fn 的调用贴进来：参数先算好存进局部变量（名字就是参数名，作用域只有 inline fn 的体），
-// 尾随块和表达式 lambda 记下来等体里调到时贴；self_args 是 x.f() 的 x
+// inline fn 的调用贴进来（syntax.md 第 13.1 节）：在调用处把实参分好——交给 Fn 参数的尾随块和表达式 lambda 记下来，
+// 等体里调到时贴；别的实参在这里算好。体在 inline fn 所在的模块里查（别的模块的交给它的 Checker，块再回到这里查）；
+// self_args 是 x.f() 的 x，pre 是泛型调用里已经查过的实参
 hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir::Expr *> self_args, const std::vector<hir::Expr *> *pre) {
     const FnDecl *f = fn->decl;
-    if (fn->module != unit_) {
-        unsupported(n->span, "pasting an inline fn from another module");
-        return error_expr(n->span);
-    }
     std::vector<const Param *> rparams; // 运行时的参数（和 fn->type->params 一一对应）
     for (const Param &p : f->params)
         if (!compile_time_param(p)) rparams.push_back(&p);
@@ -274,8 +273,7 @@ hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir
                                      (n->trailing ? " (the trailing block is the last)" : "") + ", got " + std::to_string(total - self_args.size()));
         return error_expr(n->span);
     }
-    PasteFrame pf{nullptr, nullptr, fn->type->ret, fn->display, {}, {}, {}, env_, cur_struct_};
-    std::vector<std::pair<const Param *, hir::Expr *>> binds;
+    PasteArgs args;
     for (size_t i = 0; i < fn->type->params.size(); i++) {
         Type *pt = fn->type->params[i];
         const Node *arg = i < self_args.size() ? nullptr : i - self_args.size() < n->args.size() ? n->args[i - self_args.size()] : n->trailing;
@@ -285,24 +283,55 @@ hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir
                 D.error("S010", lam->span, "a trailing block gives no value, and '" + rparams[i]->name + "' needs " + type_name(ct->sig->ret) + "; pass a lambda '|…| value' in the parentheses");
                 return error_expr(n->span);
             }
-            pf.bodies[rparams[i]->name] = {lam, ct->sig};
+            args.bodies[rparams[i]->name] = {lam, ct->sig};
             continue;
         }
-        if (arg == n->trailing) {
+        if (arg && arg == n->trailing) { // self 的 arg 是空的，没有尾随块时也是空的
             D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + rparams[i]->name + "' is " + type_name(pt));
             return error_expr(n->span);
         }
-        hir::Expr *given = pre && i < pre->size() ? (*pre)[i] : nullptr; // 泛型调用里已经查过的实参
-        binds.push_back({rparams[i], i < self_args.size() ? coerce(self_args[i], pt) : given ? coerce(given, pt) : expr(arg, pt)});
+        if (is_interp(pt) && arg) { // fmt.Interp：插值字符串留着等 #write 展开（洞到时候回到这里查），别的要是一个字符串
+            if (auto *is = dyn_cast<IString>(arg)) {
+                args.interps[rparams[i]->name] = {is, nullptr};
+                continue;
+            }
+            hir::Expr *v = check(arg, nullptr);
+            if (auto *p = dyn_cast<PointerType>(v->type); p && !p->many && isa<ArrayType>(p->elem)) v = coerce(v, T.slice(cast<ArrayType>(p->elem)->elem, true)); // &buf
+            if (v->type->kind == TK::error) return error_expr(n->span);
+            if (!is_string(v->type)) {
+                D.error("S002", arg->span, "this takes a string or an interpolated string, found " + type_name(v->type));
+                return error_expr(n->span);
+            }
+            args.interps[rparams[i]->name] = {nullptr, coerce(v, T.slice(T.u8_t(), true))};
+            continue;
+        }
+        hir::Expr *given = pre && i < pre->size() ? (*pre)[i] : nullptr;
+        args.binds.push_back({rparams[i], i < self_args.size() ? coerce(self_args[i], pt) : given ? coerce(given, pt) : expr(arg, pt)});
     }
+    Checker &home = *W.mods[fn->module];
+    return home.paste_in(fn, n, std::move(args), &home == this ? nullptr : this);
+}
+
+// 在 inline fn 所在的模块里贴它的体：参数存进局部变量（名字就是参数名，作用域只有它的体），它的 return / try 写结果、跳出；
+// caller 不空时是别的模块的调用（这个 Checker 正在干的先存起来，查完换回去）
+hir::Expr *Checker::paste_in(hir::Function *fn, const Call *n, PasteArgs args, Checker *caller) {
+    const FnDecl *f = fn->decl;
+    std::optional<Suspended> away;
+    if (caller) {
+        away = suspend();
+        cur_fn_ = caller->cur_fn_;       // 贴进的是调用方的函数（return 的去处另有 PasteFrame）
+        emit_unit_ = caller->emit_unit_; // 代码生成在调用方的模块里：用到这里的私有函数要外部链接
+    }
+    PasteFrame pf{nullptr, nullptr, fn->type->ret, fn->display, std::move(args.bodies), std::move(args.interps), {}, {}, env_, cur_struct_};
+    pf.caller = caller;
     auto *blk = P.make<hir::Block>(n->span);
     std::vector<hir::Local *> param_locals;
-    for (auto &[p, v] : binds) {
+    for (auto &[p, v] : args.binds) {
         auto *l = P.make<hir::Local>();
         l->name = p->name.str();
         l->type = v->type;
         l->span = p->span;
-        if (!frames_.empty()) local_frames_[l] = (unsigned)frames_.size();
+        if (!caller && !frames_.empty()) local_frames_[l] = (unsigned)frames_.size();
         blk->stmts.push_back(P.make<hir::VarStmt>(p->span, l, v));
         param_locals.push_back(l);
     }
@@ -314,9 +343,11 @@ hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir
     auto *exit = P.make<hir::WhileStmt>(n->span);
     exit->once = true;
     pf.exit = exit;
-    // 换成 inline fn 自己的作用域（只有参数）、没有循环、它的绑定
-    pf.caller_scopes = std::move(scopes_);
-    pf.caller_loops = std::move(loops_);
+    // 换成 inline fn 自己的作用域（只有参数）、没有循环、它的绑定；同一个模块的把调用处的存进 PasteFrame（贴块时换回去）
+    if (!caller) {
+        pf.caller_scopes = std::move(scopes_);
+        pf.caller_loops = std::move(loops_);
+    }
     scopes_.clear();
     loops_.clear();
     scopes_.emplace_back();
@@ -341,40 +372,40 @@ hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir
     D.retarget(first_diag, f->span, n->span, "'" + fn->display + "' can't be pasted here: ");
     PasteFrame done = std::move(pastes_.back());
     pastes_.pop_back();
-    scopes_ = std::move(done.caller_scopes);
-    loops_ = std::move(done.caller_loops);
-    env_ = done.caller_env;
-    cur_struct_ = done.caller_struct;
+    if (caller) {
+        resume(*away);
+    } else {
+        scopes_ = std::move(done.caller_scopes);
+        loops_ = std::move(done.caller_loops);
+        env_ = done.caller_env;
+        cur_struct_ = done.caller_struct;
+    }
     blk->stmts.push_back(exit);
     hir::Expr *value = done.result ? (hir::Expr *)P.make<hir::LocalRef>(n->span, done.result) : P.make<hir::Undef>(ret->kind == TK::error ? T.error() : ret, n->span);
     return P.make<hir::StmtExpr>(value->type, n->span, blk, value);
 }
 
-// inline fn 的体里调了贴进来的 Fn 参数：实参在这里算，块按调用处的作用域、循环查（参数绑上实参）
+// inline fn 的体里调了贴进来的 Fn 参数：实参在这里（inline fn 的体里）算，块回到调用处查
 hir::Expr *Checker::paste_body(PasteFrame &pf, const PastedBody &pb, const Call *n) {
-    const Lambda *lam = pb.lambda;
     FnType *sig = pb.sig;
     if (n->args.size() != sig->params.size()) {
         D.error("S010", n->span, "this takes " + std::to_string(sig->params.size()) + " arguments, got " + std::to_string(n->args.size()));
         return error_expr(n->span);
     }
-    if (lam->params.size() != sig->params.size()) {
-        D.error("S010", lam->span, "this trailing block takes " + std::to_string(lam->params.size()) + " value" + (lam->params.size() == 1 ? "" : "s") + ", and the inline fn passes " +
-                                       std::to_string(sig->params.size()));
+    if (pb.lambda->params.size() != sig->params.size()) {
+        D.error("S010", pb.lambda->span, "this trailing block takes " + std::to_string(pb.lambda->params.size()) + " value" + (pb.lambda->params.size() == 1 ? "" : "s") +
+                                             ", and the inline fn passes " + std::to_string(sig->params.size()));
         return error_expr(n->span);
     }
     std::vector<hir::Expr *> vals;
     for (size_t i = 0; i < n->args.size(); i++) vals.push_back(expr(n->args[i], sig->params[i]));
-    // 换到调用处：它的作用域（加一层放块的参数）、它的循环、它的绑定
-    auto inner_scopes = std::move(scopes_);
-    auto inner_loops = std::move(loops_);
-    Env *inner_env = env_;
-    NamedType *inner_struct = cur_struct_;
-    scopes_ = pf.caller_scopes;
-    loops_ = pf.caller_loops;
-    env_ = pf.caller_env;
-    cur_struct_ = pf.caller_struct;
-    pf.in_block = true;
+    return in_caller(pf, [&](Checker &c) { return c.paste_block(pb, vals, n->span); });
+}
+
+// 在调用处查一个贴进来的块（作用域、循环、绑定已经是调用处的）：参数绑上实参，体是语句或者给值的表达式
+hir::Expr *Checker::paste_block(const PastedBody &pb, const std::vector<hir::Expr *> &vals, Span at) {
+    const Lambda *lam = pb.lambda;
+    FnType *sig = pb.sig;
     scopes_.emplace_back();
     auto *blk = P.make<hir::Block>(lam->span);
     for (size_t i = 0; i < lam->params.size(); i++) {
@@ -393,13 +424,9 @@ hir::Expr *Checker::paste_body(PasteFrame &pf, const PastedBody &pb, const Call 
     } else {
         value = expr(lam->body, sig->ret);
     }
-    pf.in_block = false;
-    scopes_ = std::move(inner_scopes);
-    loops_ = std::move(inner_loops);
-    env_ = inner_env;
-    cur_struct_ = inner_struct;
-    if (!value) value = P.make<hir::Undef>(sig->ret, n->span);
-    return P.make<hir::StmtExpr>(value->type, n->span, blk, value);
+    scopes_.pop_back();
+    if (!value) value = P.make<hir::Undef>(sig->ret, at);
+    return P.make<hir::StmtExpr>(value->type, at, blk, value);
 }
 
 // inline fn 的体里的 return：写结果、跳出贴进来的代码（返回错误时 errdefer 要跑）

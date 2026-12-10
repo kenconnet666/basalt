@@ -437,6 +437,10 @@ void Checker::resolve_signature(hir::Function *fn) {
             D.error("S024", p.span, "parameters with default values must come last; '" + p.name + "' comes after one");
         }
         if (!f->is_extern && !fn_env_.count(fn)) check_name(p.name, p.span, "parameter", false);
+        if (is_interp(t)) { // 插值字符串在调用处展开：只有贴进去的 inline fn 收得了，它自己不生成
+            if (!f->is_inline) D.error("S002", p.span, "a parameter of type fmt.Interp needs an 'inline fn' (the string is expanded where it's called)");
+            fn->comptime_only = true;
+        }
         auto *l = P.make<hir::Local>();
         l->name = p.name.str();
         l->type = t;
@@ -462,7 +466,10 @@ void Checker::resolve_signature(hir::Function *fn) {
     if (f->is_inline) fn->inline_ = hir::Function::Inline::always; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
     if (f->is_extern || fn->is_export) {
         // C 的调用约定：这一批只有标量（结构体、切片怎么传要按 clang 算，第五批）
-        auto scalar = [](Type *t) { return t->is_int() || t->is_float() || t->kind == TK::bool_ || t->kind == TK::pointer || t->kind == TK::void_ || t->kind == TK::error; };
+        auto scalar = [](Type *t) {
+            if (auto *o = dyn_cast<OptionalType>(t)) return o->is_pointer(); // ?*T / ?[*]T：C 里可以是空的指针
+            return t->is_int() || t->is_float() || t->kind == TK::bool_ || t->kind == TK::pointer || t->kind == TK::void_ || t->kind == TK::error;
+        };
         bool ok = scalar(ret);
         for (Type *t : params) ok = ok && scalar(t);
         if (!ok) D.error("S005", f->name_span, "passing structs or slices to / from C is not supported yet (comes in batch 5)");

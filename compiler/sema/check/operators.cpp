@@ -631,6 +631,14 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         if (b->type->kind == TK::error) return error_expr(n->span);
         return P.make<hir::Binary>(et, n->span, *op, a, b);
     }
+    if (auto *pt = dyn_cast<PointerType>(a->type); pt && pt->many && (*op == hir::BinOp::add || *op == hir::BinOp::sub)) {
+        // [*]T + n / [*]T - n：按元素挪（不查越界，同 C）
+        hir::Expr *b = check(n->rhs, nullptr);
+        if (b->type->is_untyped() || (isa<IntType>(b->type) && !cast<IntType>(b->type)->is_signed)) b = coerce(b, T.usize());
+        else if (b->type->kind != TK::error) D.error("S002", n->rhs->span, "a [*]T moves by an unsigned integer (usize), found " + type_name(b->type));
+        if (b->type->kind == TK::error) return error_expr(n->span);
+        return P.make<hir::Binary>(pt, n->span, *op, a, b);
+    }
     bool wrap = *op == hir::BinOp::add_wrap || *op == hir::BinOp::sub_wrap || *op == hir::BinOp::mul_wrap;
     if (wrap && a->type->kind == TK::untyped_int && hint && hint->is_int()) a = coerce(a, hint);
     if (!a->type->is_untyped() && !arith_ok(*op, a->type, n->op_span)) return error_expr(n->span); // 先报左边不能算（不是右边落不到它上面）
@@ -659,9 +667,26 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
     return P.make<hir::Binary>(a->type, n->span, *op, a, b);
 }
 
+// &.{ … } 落到切片上：元素是常量时做成常量数组再切（生成时是一个私有的常量全局）；可改的切片只接空的（不能写常量）
+hir::Expr *Checker::slice_literal(const AnonInit *ai, SliceType *st, Span at) {
+    hir::Expr *arr = init(T.array(st->elem, ai->items.size()), ai->items, ai->span);
+    if (arr->type->kind == TK::error) return arr;
+    if (!is_constant(arr)) {
+        D.error("S016", ai->span, "'&.{ … }' as a slice needs constant elements; store the array in a variable and slice it");
+        return error_expr(at);
+    }
+    if (!st->is_const && !ai->items.empty()) {
+        D.error("S016", ai->span, "'&.{ … }' is constant, so it only becomes a []const " + type_name(st->elem) + " (or an empty " + type_name(st) + ")");
+        return error_expr(at);
+    }
+    return P.make<hir::ConstSlice>(st, at, arr);
+}
+
 hir::Expr *Checker::unary(const Unary *n, Type *expected) {
     switch (n->op) {
     case Tok::amp: {
+        if (auto *ai = dyn_cast<AnonInit>(n->operand))
+            if (auto *st = dyn_cast_or_null<SliceType>(expected)) return slice_literal(ai, st, n->span); // &.{} / &.{ 1, 2 }：常量的切片
         hir::Expr *place = check(n->operand, nullptr);
         if (place->type->kind == TK::error) return error_expr(n->span);
         if (auto it = bit_fields_.find(place); it != bit_fields_.end()) {

@@ -1288,7 +1288,7 @@ private:
             attach_docs();
             llvm::ArrayRef<Attr> at = attrs();
             bool is_pub = accept(Tok::kw_pub);
-            if (cur() == Tok::kw_fn) {
+            if (cur() == Tok::kw_fn || cur() == Tok::kw_inline) { // inline 的默认实现：w.print($"…") 这种贴在调用处的
                 if (auto *f = llvm::dyn_cast_or_null<FnDecl>(fn_decl(s, is_pub, at))) methods.push_back(f);
             } else if (is_ident("use")) {
                 advance();

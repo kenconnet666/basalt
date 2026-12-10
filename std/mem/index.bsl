@@ -19,11 +19,32 @@ pub const Allocator = interface {
     fn free(self: *Self, p: [*]u8, size: usize, align: usize) void;
 };
 
-extern fn bs_c_allocator() Allocator;
+extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
+extern fn bs_sys_free(p: [*]u8, size: usize, align: usize) void;
+
+// 系统的分配器：调运行时的 bs_sys_*（原地改不了大小：_aligned_realloc 会挪地方）
+const CAllocator = struct {
+    pub fn alloc(self: *CAllocator, size: usize, align: usize) ?[*]u8 {
+        _ = self;
+        return bs_sys_alloc(size, align);
+    }
+    pub fn resize(self: *CAllocator, p: [*]u8, old: usize, new: usize, align: usize) bool {
+        _ = self;
+        _ = p;
+        _ = align;
+        return new <= old;
+    }
+    pub fn free(self: *CAllocator, p: [*]u8, size: usize, align: usize) void {
+        _ = self;
+        bs_sys_free(p, size, align);
+    }
+};
+
+var c_state: CAllocator = .{};
 
 /// 系统的分配器（以后换成 mimalloc，线程安全）
 pub fn c_allocator() Allocator {
-    return bs_c_allocator();
+    return &c_state as Allocator;
 }
 
 /// 0 个字节的分配：不调分配器，给一个按 align 对齐、不能解引用的非空指针（std.md 第 5 节的边界）

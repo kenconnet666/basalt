@@ -80,7 +80,9 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
         unsigned before = f.getInstructionCount();
         const llvm::Function *g = twice->getFunction(f.getName());
         unsigned after = g && !g->isDeclaration() ? g->getInstructionCount() : 0;
-        if (after < before)
+        // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、
+        // 阶段先后的小便宜（std.hash.crc32 再省 6%）；漏了 pass 的会省一大截
+        if (after < before && (u64)(before - after) * 10 > before)
             report += "    " + f.getName().str() + ": " + std::to_string(before) + " -> " + std::to_string(after) + " instructions\n";
     }
     return report;

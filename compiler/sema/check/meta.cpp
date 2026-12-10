@@ -3,7 +3,11 @@
 
 namespace bs::sema {
 
-std::string Checker::source_text(Span s) const { return StringRef(mod_.src->text).slice(s.begin, s.end).str(); }
+// 一段源码的原文（按位置所在的文件：别的模块贴进来的 inline fn 里也对）
+std::string Checker::source_text(Span s) const {
+    StringRef text = s.file ? StringRef(D.sources().get(s.file).text) : StringRef(mod_.src->text);
+    return text.slice(s.begin, s.end).str();
+}
 
 Type *Checker::expect_type() {
     note_error("expect_failed");
@@ -109,22 +113,29 @@ bool Checker::ensure_body(hir::Function *fn) {
     if (fn->body) return true;
     if (!fn->decl || !fn->decl->body || fn->is_extern) return false;
     if (fn->module != unit_) return W.mods[fn->module]->ensure_body(fn);
-    BodyState saved = save_body();
-    Env *e = env_;
-    NamedType *cs = cur_struct_;
-    Type *st = self_type_;
-    InterfaceType *ic = iface_ctx_;
-    bool qw = quiet_warnings_;
-    auto frames = std::move(frames_);
-    auto pastes = std::move(pastes_);
+    Suspended away = suspend();
+    check_body(fn);
+    resume(away);
+    return fn->body != nullptr;
+}
+
+// 把正在干的（一个函数体的状态、绑定、lambda 和贴入的层）存起来、清空；resume 换回去
+Checker::Suspended Checker::suspend() {
+    Suspended s{save_body(), env_, cur_struct_, self_type_, iface_ctx_, quiet_warnings_, ct_error_mark_, emit_unit_, std::move(frames_), std::move(pastes_)};
     frames_.clear();
     pastes_.clear();
-    check_body(fn);
-    frames_ = std::move(frames);
-    pastes_ = std::move(pastes);
-    env_ = e, cur_struct_ = cs, self_type_ = st, iface_ctx_ = ic, quiet_warnings_ = qw;
-    restore_body(saved);
-    return fn->body != nullptr;
+    ct_error_mark_ = SIZE_MAX;
+    emit_unit_ = unit_;
+    return s;
+}
+
+void Checker::resume(Suspended &s) {
+    frames_ = std::move(s.frames);
+    pastes_ = std::move(s.pastes);
+    env_ = s.env, cur_struct_ = s.cur_struct, self_type_ = s.self_type, iface_ctx_ = s.iface_ctx, quiet_warnings_ = s.quiet_warnings;
+    ct_error_mark_ = s.ct_error_mark;
+    emit_unit_ = s.emit_unit;
+    restore_body(s.body);
 }
 
 hir::Expr *Checker::builtin(const BuiltinCall *b) {
@@ -138,6 +149,7 @@ hir::Expr *Checker::builtin(const BuiltinCall *b) {
     };
     auto str = [&](std::string v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, std::move(v)); };
     if (name == "expect" && args.size() == 1) return expect(b); // 两三个参数的是 llvm.expect 的提示（内建第四批）
+    if (name == "write") return write_interp(b);                 // #write(w, s)：插值字符串展开成一串写入
     if (name == "expect_error") return expect_error(b);
     if (name == "error_name") { // #error_name(e)：错误的名字（[]const u8）
         if (!takes(1)) return error_expr(s);
@@ -339,6 +351,15 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
             xs.push_back(p);
         }
         return make(a->type, hir::Intr::expect, std::move(xs));
+    }
+    if (name == "const_cast") { // 去掉指针、切片的 const（表示一样）
+        if (!takes(1, 1)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (auto *p = dyn_cast<PointerType>(a->type)) return P.make<hir::Cast>(T.pointer(p->elem, false, p->many), s, hir::CastKind::ptr_cast, a, false);
+        if (auto *sl = dyn_cast<SliceType>(a->type)) return P.make<hir::Cast>(T.slice(sl->elem, false), s, hir::CastKind::ptr_cast, a, false);
+        D.error("S002", args[0]->span, "'#const_cast' takes a pointer or a slice, found " + type_name(a->type));
+        return error_expr(s);
     }
     if (name == "int_from_ptr") {
         if (!takes(1, 1)) return error_expr(s);

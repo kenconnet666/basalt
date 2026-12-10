@@ -353,9 +353,7 @@ void Checker::derive(NamedType *t, const Attr &a, Span decl_span) {
         } else if (what == "deinit") {
             derive_deinit(st);
         } else if (what == "format") {
-            Symbol *io = own_symbol("io");
-            if (!io || io->kind != Symbol::Kind::std_module) D.error("S004", decl_span, "@derive(.format) needs std.fmt: import std.io");
-            else unsupported(arg->span, "@derive(.format) (comes with std.fmt in batch 4)");
+            derive_format(st, decl_span);
         } else {
             D.error("S025", arg->span, "'@derive' takes .eq, .hash, .order, .format, .deinit");
         }

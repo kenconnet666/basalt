@@ -44,6 +44,8 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
     case NK::null_lit:
         if (auto *ot = dyn_cast_or_null<OptionalType>(expected)) return P.make<hir::OptNone>(ot, n->span);
         if (expected && expected->kind == TK::anyval) return P.make<hir::OptNone>(T.optional(T.anyval_t()), n->span); // #StructField 的 .default：落到 .type 上时再定
+        if (auto *eu = dyn_cast_or_null<ErrorUnionType>(expected)) // E!?T：没错、是 null
+            if (auto *ot = dyn_cast<OptionalType>(eu->payload)) return P.make<hir::ErrWrapOk>(eu, n->span, P.make<hir::OptNone>(ot, n->span));
         if (expected && expected->kind == TK::error) return error_expr(n->span);
         if (expected) D.error("S002", n->span, "'null' needs an optional type ('?T'), but " + type_name(expected) + " is expected");
         else D.error("S006", n->span, "'null' needs a type to land on: give the variable an optional type ('?T')");
@@ -226,7 +228,7 @@ hir::Expr *Checker::ident(const Ident *n, Type *expected) {
         case Symbol::Kind::type:
             resolve(*s);
             return type_value(s->type, n->span);
-        case Symbol::Kind::std_module: case Symbol::Kind::module:
+        case Symbol::Kind::builtin_module: case Symbol::Kind::module:
             D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
             return error_expr(n->span);
         case Symbol::Kind::alias: return error_expr(n->span); // lookup_symbol 已经跟着走了；到这里是报过的
@@ -292,7 +294,7 @@ hir::Expr *Checker::field(const Field *n) {
             deprecated_use(deprecated_decl(s->decl), n->name, n->span);
             return P.make<hir::GlobalRef>(n->span, use(s->global));
         case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
-        case Symbol::Kind::module: case Symbol::Kind::std_module:
+        case Symbol::Kind::module: case Symbol::Kind::builtin_module:
             D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
             return error_expr(n->span);
         default: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
@@ -385,8 +387,9 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
             if (auto *s = dyn_cast<hir::StrConst>(base)) return P.make<hir::IntConst>(T.usize(), span, APInt(64, s->value.size()));
             return P.make<hir::Len>(T.usize(), span, base);
         }
-        if (name == "ptr" && isa<SliceType>(t)) unsupported(name_span, "'.ptr' of a slice");
-        else D.error("S012", name_span, type_name(t) + " has no field '" + name + "' (slices and arrays have 'len')");
+        if (auto *st = dyn_cast<SliceType>(t); st && name == "ptr") // s.ptr：[*]T（[*]const T）
+            return P.make<hir::Cast>(T.pointer(st->elem, st->is_const, true), span, hir::CastKind::slice_ptr, base, false);
+        D.error("S012", name_span, type_name(t) + " has no field '" + name + "' (slices have 'len' and 'ptr', arrays have 'len')");
         return error_expr(span);
     }
     D.error("S012", name_span, type_name(t) + " has no field '" + name + "'");
@@ -544,8 +547,14 @@ hir::Expr *Checker::slice(const SliceExpr *n) {
         result = T.slice(a->elem, !is_mutable(base));
     } else if (auto *s = dyn_cast<SliceType>(t)) {
         result = s;
+    } else if (auto *p = dyn_cast<PointerType>(t); p && p->many) { // p[lo..hi]：[*]T 不知道长度，要写 hi
+        if (!hi) {
+            D.error("S002", n->span, "slicing a [*]T needs the end: 'p[lo..hi]' (its length isn't known)");
+            return error_expr(n->span);
+        }
+        result = T.slice(p->elem, p->is_const);
     } else {
-        D.error("S002", n->span, "can't slice " + type_name(t) + " (only arrays and slices)");
+        D.error("S002", n->span, "can't slice " + type_name(t) + " (only arrays, slices and [*]T)");
         return error_expr(n->span);
     }
     return P.make<hir::SliceOf>(result, n->span, base, lo, hi);
@@ -581,15 +590,15 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             D.error("S011", callee->span, "'" + id->name + "' is a type; initialize it with '" + id->name + "{ … }'");
             return error_expr(n->span);
         } else if (!s) {
+            // 类型里的函数：在它的方法里直接写名字（同 Self.mask(i)，参数全写）
+            if (auto it = cur_struct_ ? cur_struct_->methods.find(id->name) : llvm::StringMap<hir::Function *>::iterator(); cur_struct_ && it != cur_struct_->methods.end()) {
+                fn = it->second;
+                goto have_fn;
+            }
             D.error("S001", callee->span, "unknown function '" + id->name + "'");
             return error_expr(n->span);
         }
     } else if (auto *f = dyn_cast<Field>(callee)) {
-        if (auto *mid = dyn_cast<Ident>(f->base); mid && !find_local(mid->name))
-            if (Symbol *s = lookup_symbol(mid->name); s && s->kind == Symbol::Kind::std_module) {
-                D.error("S005", n->span, "io." + f->name + " can only be used as a statement in this batch");
-                return error_expr(n->span);
-            }
         if (Symbol *m = module_named(f->base)) {
             // geo.dot(…)：别的模块 pub 的函数
             Symbol *s = module_member(*m, f->base, f->name, f->name_span);

@@ -1108,7 +1108,6 @@ private:
             call->addParamAttr(0, llvm::Attribute::ZExt);
             break;
         }
-        case hir::SK::print: print(cast<hir::PrintStmt>(s)); break;
         case hir::SK::unreachable:
             if (checks()) panic("reached unreachable code", s->span);
             b_.CreateUnreachable();
@@ -1192,67 +1191,6 @@ private:
         stmt(s);
         if (!terminated()) run_defers(scopes_.size() - 1);
         scopes_.pop_back();
-    }
-
-    void print(hir::PrintStmt *p) {
-        llvm::Value *fd = b_.getInt32(p->to_stderr ? 2 : 1);
-        llvm::Function *bytes = rt("bs_print_bytes", b_.getVoidTy(), {b_.getInt32Ty(), ptr_t(), usize_t()});
-        auto text = [&](const std::string &s) {
-            if (!s.empty()) b_.CreateCall(bytes, {fd, string_global(s), b_.getInt64(s.size())});
-        };
-        // 先算完所有的洞再打（同格式化函数的参数：洞里的调用 panic 或者自己也打东西时，前面的文字还没出去）
-        std::vector<Val> vals;
-        for (const hir::PrintPart &part : p->parts) vals.push_back(part.value ? emit(part.value) : Val{});
-        at(p->span);
-        for (size_t k = 0; k < p->parts.size(); k++) {
-            const hir::PrintPart &part = p->parts[k];
-            if (!part.value) {
-                text(part.text);
-                continue;
-            }
-            Val v = vals[k];
-            const Type *t = part.value->type;
-            if (part.spec.any()) {
-                print_spec(fd, v, t, part.spec);
-                continue;
-            }
-            if (auto *it = dyn_cast<IntType>(t)) {
-                llvm::Value *x = it->is_signed ? b_.CreateSExt(v.a, b_.getInt64Ty()) : b_.CreateZExt(v.a, b_.getInt64Ty());
-                b_.CreateCall(rt(it->is_signed ? "bs_print_i64" : "bs_print_u64", b_.getVoidTy(), {b_.getInt32Ty(), b_.getInt64Ty()}), {fd, x});
-            } else if (auto *ft = dyn_cast<FloatType>(t)) {
-                llvm::Value *x = ft->bits == 32 ? b_.CreateFPExt(v.a, b_.getDoubleTy()) : v.a;
-                b_.CreateCall(rt("bs_print_f64", b_.getVoidTy(), {b_.getInt32Ty(), b_.getDoubleTy(), b_.getInt32Ty()}), {fd, x, b_.getInt32(ft->bits)});
-            } else if (t->kind == TK::bool_) {
-                b_.CreateCall(rt("bs_print_bool", b_.getVoidTy(), {b_.getInt32Ty(), b_.getInt8Ty()}), {fd, b_.CreateZExt(v.a, b_.getInt8Ty())});
-            } else {
-                b_.CreateCall(bytes, {fd, v.a, v.b});
-            }
-        }
-        if (p->newline) text("\n");
-    }
-
-    // 写了格式的洞：格式做成常量的 BsSpec（运行时的 basalt_rt.h），按类型调 bs_print_fmt_*
-    void print_spec(llvm::Value *fd, Val v, const Type *t, const hir::PrintSpec &s) {
-        llvm::Type *i8 = b_.getInt8Ty(), *i32 = b_.getInt32Ty();
-        auto *st = llvm::StructType::get(ctx_, {i32, i32, i32, i8, i8, i8, i8});
-        llvm::Constant *init = llvm::ConstantStruct::get(st, {b_.getInt32(s.fill), b_.getInt32((u32)s.width), b_.getInt32((u32)s.precision), b_.getInt8((u8)s.align),
-                                                             b_.getInt8(s.plus), b_.getInt8(s.zero), b_.getInt8((u8)s.radix)});
-        auto *g = new llvm::GlobalVariable(m_, st, true, llvm::GlobalValue::PrivateLinkage, init, "spec");
-        g->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-        if (auto *it = dyn_cast<IntType>(t)) {
-            llvm::Value *x = it->is_signed ? b_.CreateSExt(v.a, b_.getInt64Ty()) : b_.CreateZExt(v.a, b_.getInt64Ty());
-            b_.CreateCall(rt("bs_print_fmt_int", b_.getVoidTy(), {i32, b_.getInt64Ty(), i8, ptr_t()}), {fd, x, b_.getInt8(it->is_signed), g});
-        } else if (auto *ft = dyn_cast<FloatType>(t)) {
-            llvm::Value *x = ft->bits == 32 ? b_.CreateFPExt(v.a, b_.getDoubleTy()) : v.a;
-            b_.CreateCall(rt("bs_print_fmt_f64", b_.getVoidTy(), {i32, b_.getDoubleTy(), i32, ptr_t()}), {fd, x, b_.getInt32(ft->bits), g});
-        } else {
-            llvm::Value *p = v.a, *n = v.b;
-            if (t->kind == TK::bool_) { // "true" / "false" 当字符串打
-                p = b_.CreateSelect(v.a, string_global("true"), string_global("false"));
-                n = b_.CreateSelect(v.a, b_.getInt64(4), b_.getInt64(5));
-            }
-            b_.CreateCall(rt("bs_print_fmt_str", b_.getVoidTy(), {i32, ptr_t(), usize_t(), ptr_t()}), {fd, p, n, g});
-        }
     }
 
     // ------------------------------------------------------------ 表达式
@@ -1769,6 +1707,8 @@ private:
             llvm::Value *a = value(bi->lhs).a;
             llvm::Value *c = value(bi->rhs).a;
             at(e->span);
+            if (auto *pt = dyn_cast<PointerType>(e->type)) // [*]T ± n：按元素挪
+                return {b_.CreateGEP(mem_type(pt->elem), a, bi->op == hir::BinOp::sub ? b_.CreateNeg(c) : c)};
             return {binop(bi->op, e->type, a, c, bi->rhs->type, e->span)};
         }
         case hir::EK::unary: return {unop(cast<hir::Unary>(e))};
@@ -1848,7 +1788,8 @@ private:
             llvm::GlobalVariable *table = m_.getNamedGlobal(m->table);
             if (!table) {
                 std::vector<llvm::Constant *> slots;
-                for (hir::Function *f : m->slots) slots.push_back(declare(f).fn);
+                for (hir::Function *f : m->slots) // 空的槽：只贴在调用处的方法（收 fmt.Interp 的）
+                    slots.push_back(f ? (llvm::Constant *)declare(f).fn : llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)));
                 auto *at = llvm::ArrayType::get(ptr_t(), slots.size());
                 table = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::LinkOnceODRLinkage, llvm::ConstantArray::get(at, slots), m->table);
                 table->setComdat(m_.getOrInsertComdat(m->table));
@@ -1908,6 +1849,9 @@ private:
             ptr = place(s->base);
             len = b_.getInt64(a->len);
             elem = mem_type(a->elem);
+        } else if (auto *p = dyn_cast<PointerType>(bt)) { // [*]T：长度不知道，只查 lo <= hi
+            ptr = value(s->base).a;
+            elem = mem_type(p->elem);
         } else {
             Val v = value(s->base);
             ptr = v.a;
@@ -1917,7 +1861,12 @@ private:
         llvm::Value *lo = value(s->lo).a;
         llvm::Value *hi = s->hi ? value(s->hi).a : len;
         at(s->span);
-        if (checks()) {
+        if (checks() && !len) {
+            require(b_.CreateICmpULE(lo, hi), [&] {
+                llvm::Function *f = rt("bs_panic_slice", b_.getVoidTy(), {usize_t(), usize_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
+                b_.CreateCall(f, {lo, hi, hi, file_name(s->span), b_.getInt32(line(s->span))});
+            });
+        } else if (checks()) {
             require(b_.CreateAnd(b_.CreateICmpULE(lo, hi), b_.CreateICmpULE(hi, len)), [&] {
                 llvm::Function *f = rt("bs_panic_slice", b_.getVoidTy(), {usize_t(), usize_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
                 b_.CreateCall(f, {lo, hi, len, file_name(s->span), b_.getInt32(line(s->span))});
@@ -2228,6 +2177,7 @@ private:
             return {v.a, b_.getInt64(arr->len)};
         }
         case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: case hir::CastKind::reinterpret: return v;
+        case hir::CastKind::slice_ptr: return {v.a};
         case hir::CastKind::int_to_enum: {
             // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
             IntType *fi = int_repr(from);

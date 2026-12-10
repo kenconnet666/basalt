@@ -47,6 +47,12 @@ uint8_t *bs_alloc(bs_Allocator a, size_t size, size_t align); // 失败返回 nu
 void bs_free(bs_Allocator a, uint8_t *p, size_t size, size_t align);
 bs_Allocator bs_c_allocator(void);    // 系统的 malloc（以后换 mimalloc）
 bs_Allocator bs_test_allocator(void); // 调试分配器：测试之间查泄漏（打出分配处的 .bsl 行）、重复释放、大小对不上
+// std.mem / std.testing 的分配器调的（标量的参数；std 里用接口包起来）
+uint8_t *bs_sys_alloc(size_t size, size_t align);
+void bs_sys_free(uint8_t *p, size_t size, size_t align);
+uint8_t *bs_test_alloc(size_t size, size_t align);
+bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align);
+void bs_test_free(uint8_t *p, size_t size, size_t align);
 // #fn_box 的上下文（syntax.md 第 13.3 节）：前面放 16 个字节的头（大小、对齐），#fn_free 只拿到 ctx 也知道放多少；要不到是 nullptr
 void *bs_fn_box(bs_Allocator a, size_t size, size_t align);
 void bs_fn_free(bs_Allocator a, void *ctx);
@@ -114,26 +120,6 @@ void bs_write_stderr(const uint8_t *ptr, size_t len);
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 size_t bs_format_float(uint8_t *buf, size_t cap, double v, uint32_t bits, int32_t precision);
 bool bs_parse_f64(const uint8_t *s, size_t len, double *out);
-// io.print / println 的临时做法（第一批；第四批换成 std.fmt）
-void bs_print_bytes(int fd, const uint8_t *ptr, size_t len);
-void bs_print_i64(int fd, int64_t v);
-void bs_print_u64(int fd, uint64_t v);
-void bs_print_f64(int fd, double v, uint32_t bits);
-void bs_print_bool(int fd, uint8_t v);
-// 插值里写了格式的洞（{n:>8}、{n:08}、{n:x}、{avg:.2}、{s:.3}，syntax.md 第 15 节）：编译器把格式拆成常量的 BsSpec 传指针
-typedef struct BsSpec {
-    uint32_t fill;     // 填充的字符（码点），没写是空格
-    int32_t width;     // 最少宽度（按字节计）
-    int32_t precision; // 浮点的小数位、字符串最多写几个字节；-1 是没写
-    uint8_t align;     // '<' '>' '^'，0 是没写（数靠右、字符串靠左）
-    uint8_t plus;      // 正数也写 +
-    uint8_t zero;      // 宽度不够时在符号后面补 0
-    uint8_t radix;     // 'x' 'X' 'b' 'o'，0 是十进制
-} BsSpec;
-void bs_print_fmt_int(int fd, uint64_t v, uint8_t is_signed, const BsSpec *spec);
-void bs_print_fmt_f64(int fd, double v, uint32_t bits, const BsSpec *spec);
-void bs_print_fmt_str(int fd, const uint8_t *ptr, size_t len, const BsSpec *spec);
-
 // ---------------------------------------------------------------- 下标和切片的检查
 
 BS_HELPER size_t bs_check_index(size_t i, size_t len, const char *file, int line) {

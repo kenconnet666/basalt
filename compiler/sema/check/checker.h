@@ -29,15 +29,15 @@ using llvm::dyn_cast;
 using llvm::dyn_cast_or_null;
 using llvm::isa;
 
-// 模块里的一个名字：声明（类型、函数、全局变量），或者 import 绑的（模块、std 的模块、别的模块里的一个声明）
+// 模块里的一个名字：声明（类型、函数、全局变量），或者 import 绑的（模块、import builtin、别的模块里的一个声明）
 struct Symbol {
-    enum class Kind : u8 { type, fn, global, std_module, module, alias, ctor } kind; // ctor：类型构造器 const List(T: type) = …
+    enum class Kind : u8 { type, fn, global, builtin_module, module, alias, ctor } kind; // ctor：类型构造器 const List(T: type) = …
     const Node *decl = nullptr;
     bool is_pub = false;
     Type *type = nullptr; // Kind::type
     hir::Function *fn = nullptr;
     hir::Global *global = nullptr;
-    StringRef module; // Kind::std_module："io"
+    StringRef module; // Kind::builtin_module："builtin"
     enum class State : u8 { unresolved, resolving, done } state = State::unresolved;
     unsigned unit = kNoUnit; // Kind::module / alias：哪个模块（找不到的是 kNoUnit，用到时不再报）
     std::string member;      // Kind::alias：那个模块里的名字（import .geo.{Vec2}、import .geo.Vec2）
@@ -94,7 +94,7 @@ struct World {
 class Checker {
 public:
     Checker(World &w, unsigned unit)
-        : W(w), unit_(unit), mod_(w.units[unit].ast), prefix_(w.units[unit].prefix), T(w.T), D(w.D), P(w.P) {}
+        : W(w), unit_(unit), emit_unit_(unit), mod_(w.units[unit].ast), prefix_(w.units[unit].prefix), T(w.T), D(w.D), P(w.P) {}
     // 三步，每一步所有模块都做完再做下一步（check() 里）
     void collect_names();
     void resolve_decls();
@@ -138,20 +138,69 @@ private:
         const Lambda *lambda;
         FnType *sig; // 那个 Fn 参数的签名
     };
+    // 交给 fmt.Interp 参数的：插值字符串（洞在 #write 展开时回到调用处查），或者在调用处算好的一个字符串
+    struct InterpArg {
+        const IString *istr = nullptr;
+        hir::Expr *value = nullptr;
+    };
     struct PasteFrame {
         hir::WhileStmt *exit; // inline fn 的 return：跳出它
         hir::Local *result;   // 结果（void 的没有）
         Type *ret;
         std::string name;
         llvm::StringMap<PastedBody> bodies; // Fn 参数名 → 贴进来的块
+        llvm::StringMap<InterpArg> interps; // fmt.Interp 参数名 → 交进来的插值字符串
         std::vector<llvm::StringMap<hir::Local *>> caller_scopes;
         std::deque<LoopEntry> caller_loops;
         Env *caller_env;
         NamedType *caller_struct;
-        bool in_block = false; // 正在贴调用处的块
+        bool in_block = false;     // 正在贴调用处的块
+        Checker *caller = nullptr; // 别的模块的调用：块交给它查（它停在调用处）；同一个模块的用上面存的作用域
+    };
+    // 洞的格式（syntax.md 第 15 节）：[[填充]对齐][+][0][宽度][.精度][x X b o]，落成 std.fmt.Spec 的值
+    struct FmtSpec {
+        u32 fill = 0;
+        i32 width = 0, precision = -1;
+        char align = 0, radix = 0;
+        bool plus = false, zero = false;
+    };
+    // 一串写入（#write、@derive(.format)）：写进 w（接口值或者指向有 write 方法的值的指针），结果放进 E!void 的隐藏变量，
+    // 每写一段查一次错、出错就跳出只转一圈的循环；洞的写入要 io.Writer 的接口值（用到时造）
+    struct WriteChain {
+        hir::Expr *w = nullptr;
+        InterfaceType *iface = nullptr; // w 是接口值时
+        hir::Function *wfn = nullptr;   // w 是指针时：它的 write
+        FnType *sig = nullptr;
+        int slot = -1;
+        ErrorUnionType *eu = nullptr;
+        hir::Block *pre = nullptr, *body = nullptr;
+        hir::Local *result = nullptr;
+        hir::WhileStmt *loop = nullptr;
+        hir::Expr *writer = nullptr;
+        Span at, w_span;
+    };
+    // 调用处分好的实参：算好的对上参数，交给 Fn 参数的块等体里调到时贴，交给 fmt.Interp 参数的等 #write 展开
+    struct PasteArgs {
+        std::vector<std::pair<const Param *, hir::Expr *>> binds;
+        llvm::StringMap<PastedBody> bodies;
+        llvm::StringMap<InterpArg> interps;
+    };
+    // 这个 Checker 正在干的（一个函数体的状态和绑定）：编译期求值调到、别的模块贴它的 inline fn 时先存起来
+    struct Suspended {
+        BodyState body;
+        Env *env;
+        NamedType *cur_struct;
+        Type *self_type;
+        InterfaceType *iface_ctx;
+        bool quiet_warnings;
+        size_t ct_error_mark;
+        unsigned emit_unit;
+        std::vector<LambdaFrame> frames;
+        std::deque<PasteFrame> pastes;
     };
     World &W;
-    unsigned unit_; // 这个模块在 W.units 里的下标
+    unsigned unit_;      // 这个模块在 W.units 里的下标
+    unsigned emit_unit_; // 正在查的代码生成在哪个模块（贴到别的模块的 inline fn 是那个模块）
     const Module &mod_;
     std::string prefix_;
     TypeTable &T;
@@ -205,7 +254,7 @@ private:
     llvm::DenseMap<const hir::Local *, unsigned> local_frames_; // 局部变量在第几层声明的（0 是函数本身）
     llvm::DenseMap<const hir::Function *, hir::Function *> thunks_; // 具名函数交给 Fn 的转接函数
     unsigned lambda_count_ = 0;
-    std::vector<PasteFrame> pastes_; // 正在贴的 inline fn（一层套一层）
+    std::deque<PasteFrame> pastes_; // 正在贴的 inline fn（一层套一层；deque：块里又贴的不让拿着的引用失效）
     llvm::DenseMap<const hir::Local *, hir::Expr *> const_inits_; // 初值是常量的 const 局部变量（编译期也能读）
     llvm::DenseMap<const hir::Local *, hir::Expr *> ct_values_;   // inline for 的编译期捕获：用到的地方直接是这个常量
     llvm::DenseMap<hir::Function *, Type *> type_fn_results_;     // 类型函数的实例→造出的类型（在实例所在的模块里记）
@@ -287,6 +336,7 @@ private:
     static bool mentions_self(const Node *n);
     static std::string runtime_problem(const InterfaceType *it);
     hir::Expr *make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n);
+    hir::Expr *make_iface_at(hir::Expr *e, InterfaceType *it, Span at, StringRef shown);
     hir::Function *iface_default(InterfaceType *it, size_t index, Type *t);
     hir::Function *default_for(Type *t, StringRef name);
     hir::Function *iface_static_call(InterfaceType *it, const Field *f, const Call *n, std::vector<hir::Expr *> &args);
@@ -361,8 +411,6 @@ private:
     hir::Stmt *destructure_assign(const AnonInit *pat, const Assign *a);
     hir::Block *capture_body(const Node *body, const Capture &c, hir::Expr *payload);
     hir::Stmt *print(const Call *c, const Field *f);
-    static bool printable(const Type *t);
-    bool print_spec(StringRef s, Span at, const Type *t, hir::PrintSpec &out);
 
     // ------------------------------------------------------------ 控制流：while / for、switch（syntax.md 第 7、11 节）、break / continue 的去处、走不走得到（check/control.cpp）
 
@@ -442,6 +490,7 @@ private:
     hir::Expr *in_expr(const InExpr *n);
     hir::Expr *binary(const Binary *n, Type *expected);
     hir::Expr *unary(const Unary *n, Type *expected);
+    hir::Expr *slice_literal(const AnonInit *ai, SliceType *st, Span at);
     hir::Expr *as_expr(const AsExpr *n);
 
     // ------------------------------------------------------------ 属性和按字段生成（syntax.md 第 4.1、5.2、5.3、12.2 节）：@derive、@delegate、@flags、packed struct、@layout，元组和编译器造的结构体（check/attrs.cpp）
@@ -504,8 +553,29 @@ private:
     hir::Expr *fold(hir::Expr *e, Span at);
     static bool calls_function(const hir::Expr *e);
     bool ensure_body(hir::Function *fn);
+    Suspended suspend();
+    void resume(Suspended &s);
     hir::Expr *builtin(const BuiltinCall *b);
     hir::Expr *ir_builtin(const BuiltinCall *b);
+
+    // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）
+
+    static bool is_interp(const Type *t);
+    static bool takes_interp(const FnDecl *f);
+    Symbol *std_decl(StringRef module, StringRef name);
+    bool parse_spec(StringRef s, Span at, FmtSpec &out);
+    hir::Expr *spec_value(const FmtSpec &ps, Span at);
+    hir::Expr *format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::function_ref<hir::Expr *()> writer);
+    hir::Expr *write_interp(const BuiltinCall *b);
+    bool resolve_writer(hir::Expr *w, Span w_span, WriteChain &c);
+    void open_chain(WriteChain &c, Span at);
+    void chain_step(WriteChain &c, hir::Expr *call);
+    void chain_text(WriteChain &c, StringRef text, Span s);
+    void chain_bytes(WriteChain &c, hir::Expr *bytes);
+    hir::Expr *chain_writer(WriteChain &c);
+    void chain_hole(WriteChain &c, hir::Expr *v, const FmtSpec &ps, Span at);
+    hir::Expr *close_chain(WriteChain &c);
+    void derive_format(StructType *st, Span decl_span);
     hir::Expr *type_value(Type *t, Span s);
     Type *type_of_value(hir::Expr *e, Span at);
     Type *value_type(const Node *n);
@@ -538,7 +608,29 @@ private:
     PasteFrame *paste_target();
     static bool wants_paste(const hir::Function *fn, const Call *n, size_t self_n);
     hir::Expr *paste_call(hir::Function *fn, const Call *n, std::vector<hir::Expr *> self_args, const std::vector<hir::Expr *> *pre = nullptr);
+    hir::Expr *paste_in(hir::Function *fn, const Call *n, PasteArgs args, Checker *caller);
     hir::Expr *paste_body(PasteFrame &pf, const PastedBody &pb, const Call *n);
+    hir::Expr *paste_block(const PastedBody &pb, const std::vector<hir::Expr *> &vals, Span at);
+    // 在调用处查（贴进来的块、插值的洞）：同一个模块时换回调用处的作用域、循环、绑定；别的模块时交给调用处的 Checker（它停在调用处）
+    template <class F> auto in_caller(PasteFrame &pf, F f) -> decltype(f(*this)) {
+        if (pf.caller) return f(*pf.caller);
+        auto inner_scopes = std::move(scopes_);
+        auto inner_loops = std::move(loops_);
+        Env *inner_env = env_;
+        NamedType *inner_struct = cur_struct_;
+        scopes_ = pf.caller_scopes;
+        loops_ = pf.caller_loops;
+        env_ = pf.caller_env;
+        cur_struct_ = pf.caller_struct;
+        pf.in_block = true;
+        auto r = f(*this);
+        pf.in_block = false;
+        scopes_ = std::move(inner_scopes);
+        loops_ = std::move(inner_loops);
+        env_ = inner_env;
+        cur_struct_ = inner_struct;
+        return r;
+    }
     hir::Stmt *paste_return(PasteFrame &pf, const Return *r, Span span);
     static bool stack_closure(const hir::Expr *e);
     static bool in_frame(const hir::Expr *p);

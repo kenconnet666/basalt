@@ -8,7 +8,6 @@
 // #output: ok   parse_int
 // #output: ok   parse_f64
 // #output: 6 passed
-// #batch: 4
 import std.io;
 import std.fmt;
 import std.mem;

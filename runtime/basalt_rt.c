@@ -18,8 +18,10 @@
 
 #ifndef _WIN32
 #include <sys/random.h>
+#include <unistd.h>
 #endif
 #ifdef _WIN32
+#include <direct.h>
 #include <fcntl.h>
 #include <io.h>
 #define WIN32_LEAN_AND_MEAN
@@ -87,7 +89,7 @@ static bool bs_symbols_ready(void) {
 }
 
 // 一个返回地址 → 函数、文件、行（取返回地址的前一个字节：落在调用的那一行）
-static void bs_symbolize(void *pc, BsFrameInfo *out) {
+static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
     *out = (BsFrameInfo){ .func = "?" };
     if (!bs_symbols_ready()) return;
     HANDLE proc = GetCurrentProcess();
@@ -157,7 +159,7 @@ static void bs_symname(void *data, uintptr_t pc, const char *name, uintptr_t val
     if (name && out->func[0] == '?') snprintf(out->func, sizeof out->func, "%s", name);
 }
 
-static void bs_symbolize(void *pc, BsFrameInfo *out) {
+static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
     *out = (BsFrameInfo){ .func = "?" };
     struct backtrace_state *s = bs_bt_state();
     if (!s) return;
@@ -167,6 +169,28 @@ static void bs_symbolize(void *pc, BsFrameInfo *out) {
 }
 #endif
 
+// 调试信息里的路径是绝对的（CodeView 拼上了目录）：在当前目录下面的显示成相对的，同 panic 报的位置（编译时怎么写就怎么显示）
+static void bs_symbolize(void *pc, BsFrameInfo *out) {
+    bs_symbolize_raw(pc, out);
+    static char cwd[512];
+    static size_t cwd_len;
+    if (!cwd_len) {
+#ifdef _WIN32
+        if (!_getcwd(cwd, sizeof cwd - 1)) return;
+#else
+        if (!getcwd(cwd, sizeof cwd - 1)) return;
+#endif
+        for (char *c = cwd; *c; c++)
+            if (*c == '\\') *c = '/';
+        cwd_len = strlen(cwd);
+    }
+#ifdef _WIN32
+    bool same = _strnicmp(out->file, cwd, cwd_len) == 0;
+#else
+    bool same = strncmp(out->file, cwd, cwd_len) == 0;
+#endif
+    if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
+}
 [[gnu::noinline]] static void bs_print_stack(void) {
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 1);
@@ -362,6 +386,10 @@ bs_Allocator bs_c_allocator(void) {
     return (bs_Allocator){ nullptr, &bs_c_vtable };
 }
 
+// std.mem 的 c_allocator 调的（参数都是标量，basalt 那边不用按 C 的规矩传结构体）
+uint8_t *bs_sys_alloc(size_t size, size_t align) { return bs_c_alloc(nullptr, size, align); }
+void bs_sys_free(uint8_t *p, size_t size, size_t align) { bs_c_free(nullptr, p, size, align); }
+
 // 调试分配器（测试里用）：记下每块的大小和分配处（几层返回地址），查泄漏、重复释放、大小对不上
 #define BS_DEBUG_PCS 8
 
@@ -420,7 +448,7 @@ static void bs_debug_where(const BsDebugBlock *b, BsFrameInfo *out) {
     *out = (BsFrameInfo){ .func = "?" };
     for (uint32_t i = 0; i < b->pc_count; i++) {
         bs_symbolize(b->pcs[i], out);
-        if (strncmp(out->func, "bs_", 3) != 0 && strncmp(out->func, "std_", 4) != 0) return;
+        if (strncmp(out->func, "bs_", 3) != 0 && strncmp(out->func, "std.", 4) != 0) return; // std 的符号名是 std.模块.名字
     }
 }
 
@@ -454,6 +482,11 @@ static BsDebugAlloc bs_test_alloc_state; // 每个测试一份（bs_test_main �
 bs_Allocator bs_test_allocator(void) {
     return (bs_Allocator){ &bs_test_alloc_state, &bs_debug_vtable };
 }
+
+// std.testing.allocator 调的（同上：标量的参数；状态是每个测试一份的 bs_test_alloc_state）
+uint8_t *bs_test_alloc(size_t size, size_t align) { return bs_debug_vtable.alloc(&bs_test_alloc_state, size, align); }
+bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align) { return bs_debug_vtable.resize(&bs_test_alloc_state, p, old_size, new_size, align); }
+void bs_test_free(uint8_t *p, size_t size, size_t align) { bs_debug_vtable.free_(&bs_test_alloc_state, p, size, align); }
 
 static jmp_buf bs_test_jmp;
 static bool bs_test_active; // 正在跑一个测试：panic 时跳回 bs_test_main，这个测试算失败、后面的照跑
@@ -739,101 +772,8 @@ void bs_write_stdout(const uint8_t *ptr, size_t len) {
 }
 
 void bs_write_stderr(const uint8_t *ptr, size_t len) {
+    fflush(stdout); // 和标准输出交替着写时保持先后（标准输出带缓冲）
     fwrite(ptr, 1, len, stderr);
-}
-
-// io.print / println 的临时做法（第一批，编译器把插值字符串的每一段按类型调一个；第四批换成 std.fmt）：fd 1 是标准输出、2 是标准错误
-void bs_print_bytes(int fd, const uint8_t *ptr, size_t len) {
-    if (fd == 2) {
-        fflush(stdout); // 和标准输出交替着写时保持先后
-        bs_write_stderr(ptr, len);
-    } else {
-        bs_write_stdout(ptr, len);
-    }
-}
-
-void bs_print_i64(int fd, int64_t v) {
-    char buf[24];
-    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    bs_print_bytes(fd, (const uint8_t *)buf, (size_t)n);
-}
-
-void bs_print_u64(int fd, uint64_t v) {
-    char buf[24];
-    int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)v);
-    bs_print_bytes(fd, (const uint8_t *)buf, (size_t)n);
-}
-
-void bs_print_f64(int fd, double v, uint32_t bits) {
-    uint8_t buf[64];
-    size_t n = bs_format_float(buf, sizeof buf, v, bits, -1);
-    bs_print_bytes(fd, buf, n);
-}
-
-void bs_print_bool(int fd, uint8_t v) {
-    if (v) bs_print_bytes(fd, (const uint8_t *)"true", 4);
-    else bs_print_bytes(fd, (const uint8_t *)"false", 5);
-}
-
-// 写了格式的洞：按宽度、对齐补填充的字符（sign 是符号邨分的长度：补 0 时 0 补在它后面）
-static void bs_print_padded(int fd, const uint8_t *s, size_t n, size_t sign, const BsSpec *spec, uint8_t default_align) {
-    size_t width = spec->width > 0 ? (size_t)spec->width : 0;
-    if (n >= width) {
-        bs_print_bytes(fd, s, n);
-        return;
-    }
-    size_t pad = width - n;
-    if (spec->zero && !spec->align) { // {n:08}：符号、补 0、数字
-        bs_print_bytes(fd, s, sign);
-        for (size_t i = 0; i < pad; i++) bs_print_bytes(fd, (const uint8_t *)"0", 1);
-        bs_print_bytes(fd, s + sign, n - sign);
-        return;
-    }
-    uint8_t fill[4];
-    size_t fn = 0;
-    uint32_t c = spec->fill ? spec->fill : ' ';
-    if (c < 0x80) fill[fn++] = (uint8_t)c;
-    else if (c < 0x800) fill[fn++] = (uint8_t)(0xc0 | c >> 6), fill[fn++] = (uint8_t)(0x80 | (c & 0x3f));
-    else if (c < 0x10000) fill[fn++] = (uint8_t)(0xe0 | c >> 12), fill[fn++] = (uint8_t)(0x80 | (c >> 6 & 0x3f)), fill[fn++] = (uint8_t)(0x80 | (c & 0x3f));
-    else fill[fn++] = (uint8_t)(0xf0 | c >> 18), fill[fn++] = (uint8_t)(0x80 | (c >> 12 & 0x3f)), fill[fn++] = (uint8_t)(0x80 | (c >> 6 & 0x3f)), fill[fn++] = (uint8_t)(0x80 | (c & 0x3f));
-    uint8_t align = spec->align ? spec->align : default_align;
-    size_t before = align == '<' ? 0 : align == '^' ? pad / 2 : pad;
-    for (size_t i = 0; i < before; i++) bs_print_bytes(fd, fill, fn);
-    bs_print_bytes(fd, s, n);
-    for (size_t i = before; i < pad; i++) bs_print_bytes(fd, fill, fn);
-}
-
-void bs_print_fmt_int(int fd, uint64_t v, uint8_t is_signed, const BsSpec *spec) {
-    char buf[80];
-    size_t n = 0;
-    bool neg = is_signed && (int64_t)v < 0;
-    uint64_t mag = neg ? 0 - v : v;
-    if (neg) buf[n++] = '-';
-    else if (spec->plus) buf[n++] = '+';
-    size_t sign = n;
-    unsigned base = spec->radix == 'x' || spec->radix == 'X' ? 16 : spec->radix == 'b' ? 2 : spec->radix == 'o' ? 8 : 10;
-    const char *digits = spec->radix == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
-    char rev[72];
-    size_t k = 0;
-    do {
-        rev[k++] = digits[mag % base];
-        mag /= base;
-    } while (mag);
-    while (k) buf[n++] = rev[--k];
-    bs_print_padded(fd, (const uint8_t *)buf, n, sign, spec, '>');
-}
-
-void bs_print_fmt_f64(int fd, double v, uint32_t bits, const BsSpec *spec) {
-    uint8_t buf[400];
-    size_t n = 0;
-    if (spec->plus && !signbit(v) && !isnan(v)) buf[n++] = '+';
-    n += bs_format_float(buf + n, sizeof buf - n, v, bits, spec->precision > 300 ? 300 : spec->precision);
-    bs_print_padded(fd, buf, n, buf[0] == '-' || buf[0] == '+' ? 1 : 0, spec, '>');
-}
-
-void bs_print_fmt_str(int fd, const uint8_t *ptr, size_t len, const BsSpec *spec) {
-    if (spec->precision >= 0 && (size_t)spec->precision < len) len = (size_t)spec->precision; // {s:.3}：最多写几个字节
-    bs_print_padded(fd, ptr, len, 0, spec, '<');
 }
 
 // std.io 的标准输入：有多少给多少（终端是一行），0 是读完了，-1 是出错；不经 C 的 stdio（不多一层缓冲）

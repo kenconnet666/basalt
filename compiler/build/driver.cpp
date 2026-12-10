@@ -205,13 +205,18 @@ private:
         Span span = imp->path_span;
         if (imp->dots == 0) {
             StringRef head = imp->path[0];
-            if (head == "std" || (head == "builtin" && imp->path.size() == 1)) return t; // 编译器认的（不是文件）
-            if (!pk.implicit && head == pk.name) { // 自己的包名：从包的根目录按文件走
+            if (head == "builtin" && imp->path.size() == 1) return t; // 编译器给的（不是文件）
+            if (!pk.implicit && head == pk.name) { // 自己的包名：从包的根目录按文件走（std 里的 import std.mem 也是）
                 if (imp->path.size() < 2) {
                     D.error("S004", span, "import a module of the package, e.g. 'import " + head + ".util;'");
                     return t;
                 }
                 walk(pk.dir, imp->path.drop_front(1), span, pkg, t);
+                return t;
+            }
+            if (head == "std") { // 标准库：只看得见 std/index.bsl 导出的
+                if (fe_.std_package < 0) D.error("S004", span, "can't find the standard library: set BASALT_STD to its folder (the one with index.bsl)");
+                else exports((unsigned)fe_.std_package, imp->path.drop_front(1), span, t);
                 return t;
             }
             for (auto &[name, dep] : pk.deps) // 依赖的包：只看得见它的 index.bsl 导出的

@@ -22,7 +22,7 @@ const msbs: u64 = 0x8080808080808080; // 一组全空
 /// 一组里控制字节等于 b 的（对上的字节最高位是 1）；可能有误报，调用方还要比键
 fn match_byte(group: u64, b: u8) u64 {
     const x = group ^ (lsbs * (b as u64));
-    return (x - lsbs) & ~x & msbs;
+    return (x -% lsbs) & ~x & msbs; // SWAR：借位就是要的（回绕的减）
 }
 
 /// 一组里空着的（0x80：最高位是 1、第 1 位是 0）

@@ -261,10 +261,6 @@ struct Handover {
             if (d->owner) cleanup[d->owner] = d; // defer 的体在出口处跑，不在这里走
             break;
         }
-        case hir::SK::print:
-            for (hir::PrintPart &p : cast<hir::PrintStmt>(s)->parts)
-                if (p.value) expr(p.value);
-            break;
         case hir::SK::unreachable: live = false; break;
         case hir::SK::same_len: {
             auto *l = cast<hir::SameLenStmt>(s);

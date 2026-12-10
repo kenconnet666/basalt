@@ -223,6 +223,7 @@ enum class CastKind : u8 {
     bool_to_int,
     array_ptr_to_slice, // *[N]T → []T
     slice_to_const,     // []T → []const T、*T → *const T：表示一样
+    slice_ptr,          // s.ptr：切片的指针（[*]T）
     ptr_cast,
     int_to_enum,        // 整数 as 枚举：checked 时 debug 档查是不是一个成员的值（枚举 as 整数就是 int_resize）
     error_set,          // 错误集 → 更大的错误集、E1!T → E2!T：表示一样
@@ -432,7 +433,7 @@ struct StmtExpr : ExprOf<EK::stmt_expr> {
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len, switch_, err_trace, take_state };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, unreachable, same_len, switch_, err_trace, take_state };
 
 struct Stmt {
     SK kind;
@@ -515,25 +516,6 @@ struct TakeState : StmtOf<SK::take_state> {
 struct ErrTraceStmt : StmtOf<SK::err_trace> {
     bool begin;
     ErrTraceStmt(Span s, bool b) : StmtOf(s), begin(b) {}
-};
-// io.print / println / eprint / eprintln（临时的写法：插值字符串的洞直接按类型打，第四批换成 std.fmt）
-// 洞的格式（syntax.md 第 15 节）：[[填充]对齐][+][0][宽度][.精度][x X b o]，和运行时的 BsSpec 一一对应
-struct PrintSpec {
-    u32 fill = 0;
-    i32 width = 0, precision = -1;
-    char align = 0, radix = 0;
-    bool plus = false, zero = false;
-    bool any() const { return fill || width || precision >= 0 || align || radix || plus || zero; }
-};
-struct PrintPart {
-    std::string text;
-    Expr *value = nullptr;
-    PrintSpec spec;
-};
-struct PrintStmt : StmtOf<SK::print> {
-    std::vector<PrintPart> parts;
-    bool newline = false, to_stderr = false;
-    explicit PrintStmt(Span s) : StmtOf(s) {}
 };
 struct UnreachableStmt : StmtOf<SK::unreachable> { using StmtOf::StmtOf; };
 // switch：按整数（枚举、联合的标签）分支。没有 else 时覆盖了全部的值（检查过），默认分支是 unreachable（debug 档 panic）

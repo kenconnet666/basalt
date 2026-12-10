@@ -28,7 +28,7 @@ pub const Reader = interface {
     fn read(self: *Self, buf: []u8) Error!usize;
 
     /// 读满 buf；没读满就完了是 error.end_of_stream
-    pub fn read_exact(self: *const Self, buf: []u8) Error!void {
+    pub fn read_exact(self: *Self, buf: []u8) Error!void {
         var got: usize = 0;
         while (got < buf.len) {
             const n = try self.read(buf[got..]);

@@ -12,7 +12,6 @@
 // #output: ok   对象池
 // #output: ok   自己写的分配器
 // #output: 6 passed, 1 failed
-// #batch: 4
 import std.mem;
 import std.testing;
 

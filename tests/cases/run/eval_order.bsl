@@ -5,10 +5,10 @@
 // #output: or: calls=0
 // #output: cond: 10 20 v=30 calls=2
 // #output: slice: two calls=1
-// #output: [noisy]print: 7
+// #output: print: [noisy]7
 import std.io;
 
-// io.print 先算完所有的洞再打（洞里的调用自己也打东西时，它的输出在前面）
+// io.print 的洞在写它的时候才算（syntax.md 第 15 节：前面的字先出去，洞里的调用自己打的跟在后面）
 fn noisy() i32 {
     io.print("[noisy]");
     return 7;

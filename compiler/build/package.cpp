@@ -547,17 +547,42 @@ std::string package_store() {
     return "basalt-pkgs";
 }
 
+// 标准库的文件夹：BASALT_STD；不然从编译器的可执行文件往上找有 std/index.bsl 的那层（装好的工具链是它的根下面的 std/，
+// 开发时是仓库的 std/）；都没有是空
+std::string std_dir() {
+    if (auto env = llvm::sys::Process::GetEnv("BASALT_STD"); env && !env->empty()) return *env;
+    static int anchor;
+    std::string exe = fs::getMainExecutable(nullptr, &anchor);
+    for (std::string d = std::string(path::parent_path(exe)); !d.empty();) {
+        if (fs::is_regular_file(path_join(d, "std", "index.bsl"))) return path_join(d, "std");
+        std::string up = std::string(path::parent_path(d));
+        if (up == d) break;
+        d = up;
+    }
+    return {};
+}
+
 void Frontend::load_packages(StringRef entry) {
     std::string dir = package_dir_of(entry);
     if (!dir.empty()) {
         Graph(*this).load(dir, true, Span{});
-        return;
+    } else {
+        Package p; // 散文件：只有它自己的隐式包（名字是文件名）
+        p.implicit = true;
+        p.dir = std::string(path::parent_path(file_key(entry)));
+        p.name = p.prefix = name_part(path::stem(entry));
+        packages.push_back(std::move(p));
     }
-    Package p; // 散文件：只有它自己的隐式包（名字是文件名）
-    p.implicit = true;
-    p.dir = std::string(path::parent_path(file_key(entry)));
-    p.name = p.prefix = name_part(path::stem(entry));
-    packages.push_back(std::move(p));
+    // 标准库：每个包都能 import std.…（只看得见 std/index.bsl 导出的）；它里面的警告不报（同下载的包）
+    if (std::string sd = std_dir(); !sd.empty()) {
+        Package p;
+        p.name = p.prefix = "std";
+        p.dir = file_key(sd);
+        p.source = sd;
+        p.external = true;
+        std_package = (int)packages.size();
+        packages.push_back(std::move(p));
+    }
 }
 
 int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out) {

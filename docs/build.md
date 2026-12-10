@@ -44,6 +44,7 @@ pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块
   包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。
 - std 也照这个规矩：别的包（你的程序）只看得见 `std/index.bsl` 导出的，`import std.io` 的 `io` 就是那里 `pub import .io;` 转出的。
+- std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；std 里的警告不报（同下载的包）。
 - `builtin` 是编译器生成的模块（`import builtin;`）：`builtin.os`（`.windows` / `.linux`）、`builtin.arch`（`.x86_64`）、`builtin.mode`（`.debug` / `.release`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）；C 里是模块 `builtin` 的常量 `builtin_mode`。
 
 ### 1.1 落到 C 上

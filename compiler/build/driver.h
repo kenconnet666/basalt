@@ -23,6 +23,8 @@ struct Package {
 
 // 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
 std::string package_store();
+// 标准库的文件夹（BASALT_STD，不然从可执行文件往上找 std/index.bsl）；找不到是空
+std::string std_dir();
 // basalt add <url> [名字]：下载、算哈希、写进当前目录所在包的 package.jsonc 的 "deps"（别的文字、注释照原样）；返回退出码
 int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out);
 
@@ -38,6 +40,7 @@ struct Frontend {
     std::vector<unsigned> unit_package; // units[i] 属于哪个包
     bool tests = false;   // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
     bool release = false; // release 档（CheckOptions::release，builtin.mode）
+    int std_package = -1; // packages 里标准库的下标（找不到 std/ 时是 -1，import std.… 报错）
     std::string store;  // 外部包的仓库（为空：package_store()）
 
     // 读入口所在的包和它的依赖图（package.cpp）：缺的外部包下载进仓库；错误报进 diags

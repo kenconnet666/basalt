@@ -133,29 +133,36 @@ std::string Checker::runtime_problem(const InterfaceType *it) {
 }
 
 // &x as Shape：从指针造接口值；函数表里类型有自己的方法就放自己的，没有放默认实现按它展开的那份
-hir::Expr *Checker::make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n) {
+hir::Expr *Checker::make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n) { return make_iface_at(e, it, n->span, source_text(n->value->span)); }
+
+// 造接口值（shown 是报错里那个指针的写法）；收 fmt.Interp 的方法只会贴在调用处、不经函数表调，它的槽是空的
+hir::Expr *Checker::make_iface_at(hir::Expr *e, InterfaceType *it, Span at, StringRef shown) {
     auto *pt = dyn_cast<PointerType>(e->type);
     if (!pt || pt->many || isa<InterfaceType>(pt->elem)) {
-        D.error("S027", n->span, "an interface value is made from a pointer: write '&" + source_text(n->value->span) + " as " + it->display + "'");
-        return error_expr(n->span);
+        D.error("S027", at, "an interface value is made from a pointer: write '&" + shown + " as " + it->display + "'");
+        return error_expr(at);
     }
     if (std::string p = runtime_problem(it); !p.empty()) {
-        D.error("S027", n->span, p);
-        return error_expr(n->span);
+        D.error("S027", at, p);
+        return error_expr(at);
     }
     Type *t = pt->elem;
     std::string why;
     if (!satisfies(t, it, why)) {
-        D.error("S027", n->span, why);
-        return error_expr(n->span);
+        D.error("S027", at, why);
+        return error_expr(at);
     }
     auto *nt = dyn_cast<NamedType>(t);
     std::vector<hir::Function *> slots;
     for (size_t i = 0; i < it->methods.size(); i++) {
         const InterfaceMethod &m = it->methods[i];
         if (pt->is_const && !cast<PtrTypeExpr>(m.decl->params[0].type)->is_const) {
-            D.error("S027", n->span, "a pointer to const can't become " + it->display + ": its method '" + m.name + "' changes self");
-            return error_expr(n->span);
+            D.error("S027", at, "a pointer to const can't become " + it->display + ": its method '" + m.name + "' changes self");
+            return error_expr(at);
+        }
+        if (takes_interp(m.decl)) { // w.print($"…")：贴在调用处，不进函数表
+            slots.push_back(nullptr);
+            continue;
         }
         hir::Function *f = nullptr;
         if (nt)
@@ -164,7 +171,7 @@ hir::Expr *Checker::make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n)
         f->used_outside = true; // 函数表可能放在别的模块里
         slots.push_back(f);
     }
-    return P.make<hir::MakeIface>(it, n->span, e, it->name + ".for(" + type_key(t) + ")", std::move(slots));
+    return P.make<hir::MakeIface>(it, at, e, it->name + ".for(" + type_key(t) + ")", std::move(slots));
 }
 
 // 接口的默认实现按具体的类型展开的一份（Self 换成 t，里面对 self 的调用都是直接调用，和经函数表调结果一样）
@@ -246,6 +253,20 @@ hir::Expr *Checker::iface_method_call(InterfaceType *it, hir::Expr *v, const Fie
     if (i < 0) {
         D.error("S012", f->name_span, "'" + it->display + "' has no method '" + f->name + "'");
         return error_expr(n->span);
+    }
+    if (const InterfaceMethod &m = it->methods[(size_t)i]; m.decl->is_inline && m.decl->body) {
+        // inline 的默认实现（w.print($"…")）：不经函数表，按 Self = 接口本身展开、贴在这里（self 是这个接口值的地址）
+        hir::Function *inst = W.mods[m.owner_unit]->iface_default(it, (size_t)i, it);
+        if (!inst->type || inst->type->params.empty()) return error_expr(n->span);
+        auto *pre = P.make<hir::Block>(n->span);
+        hir::Expr *place = is_place(v) ? v : nullptr;
+        if (!place) {
+            hir::Local *tmp = hidden_local("__iface", it, v->span, false);
+            pre->stmts.push_back(P.make<hir::VarStmt>(v->span, tmp, v));
+            place = P.make<hir::LocalRef>(v->span, tmp);
+        }
+        hir::Expr *self = coerce(addr_of(place, v->span), inst->type->params[0]);
+        return with_pre(pre, paste_call(inst, n, {self}));
     }
     FnType *sig = iface_sig(it, it->methods[(size_t)i], T.u8_t());
     if (n->args.size() + 1 != sig->params.size()) {

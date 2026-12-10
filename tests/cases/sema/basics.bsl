@@ -1,6 +1,6 @@
 // 第一批的检查：名字和 import、结构体和方法、赋值、控制流、调用
 import std.io;
-import std.fs; // #error(S004): std has only io
+import std.fs; // #error(S012): module 'std' has no 'fs'
 
 const P = struct {
     x: i32,
@@ -35,7 +35,7 @@ fn names(p: P, xs: []const i32) void {
     p.x = 3; // #error(S009): can't assign
     break; // #error(S013): 'break' outside a loop
     io.println(1); // #error(S002): takes a string
-    io.flush(); // #error(S012): std.io has no 'flush'
+    io.flush(); // #error(S012): module 'io' has no 'flush'
     names(p, xs, xs); // #error(S010): takes 2 arguments, got 3
     a + 1; // #error(S001): unknown name 'a'
     p.get(); // #error(S101): is not used

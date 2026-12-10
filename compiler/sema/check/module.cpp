@@ -176,26 +176,10 @@ void Checker::import(const ImportDecl *imp) {
     base.is_pub = imp->is_pub;
     base.is_import = !imp->is_auto && !imp->is_pub; // 转出的、自动导入的是给别人用的，不报没用到
     base.span = imp->alias.empty() ? imp->path_span : imp->alias_span;
-    if (imp->dots == 0 && imp->path[0] == "std") {
-        // std：这一批只有编译器认的 io（标准库是 std/ 里的包，第四批）
-        bool io = imp->path.size() == 2 && imp->path[1] == "io" && !imp->glob && imp->items.empty();
-        bool picked = imp->path.size() == 1 && imp->items.size() == 1 && imp->items[0].name == "io";
-        if (!io && !picked) {
-            D.error("S004", imp->path_span, "this batch's std has only io ('import std.io;'); the standard library comes in batch 4");
-            return;
-        }
-        Symbol s = base;
-        s.kind = Symbol::Kind::std_module;
-        s.module = "io";
-        s.state = Symbol::State::done;
-        if (picked) s.span = imp->items[0].span;
-        add_symbol(space, picked ? StringRef("io") : imp->bound_name(), s.span, s);
-        return;
-    }
     if (imp->dots == 0 && imp->path.size() == 1 && imp->path[0] == "builtin" && !imp->glob && imp->items.empty()) {
         // import builtin;：编译器给的编译期常量（arch、os、mode、is_test）和类型（Src、Os、Mode）
         Symbol s = base;
-        s.kind = Symbol::Kind::std_module;
+        s.kind = Symbol::Kind::builtin_module;
         s.module = "builtin";
         s.state = Symbol::State::done;
         add_symbol(space, imp->bound_name(), s.span, s);
@@ -410,7 +394,7 @@ void Checker::resolve_symbol(Symbol &s) {
         resolve_global(s, nullptr);
         break;
     }
-    case Symbol::Kind::std_module: case Symbol::Kind::module: case Symbol::Kind::ctor: break;
+    case Symbol::Kind::builtin_module: case Symbol::Kind::module: case Symbol::Kind::ctor: break;
     case Symbol::Kind::alias:
         // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
         if (s.unit != kNoUnit) s.target = W.mods[s.unit]->export_symbol(s.member, s.span, false, W.units[s.unit].prefix);
@@ -439,7 +423,7 @@ bool Checker::is_builtin_module(const Node *n) {
     auto *id = dyn_cast<Ident>(n);
     if (!id || find_local(id->name)) return false;
     Symbol *s = lookup_symbol(id->name, id->span);
-    return s && s->kind == Symbol::Kind::std_module && s->module == "builtin";
+    return s && s->kind == Symbol::Kind::builtin_module && s->module == "builtin";
 }
 
 // builtin.名字：编译期常量和类型（类型当值是 TypeValue）
@@ -470,14 +454,14 @@ Symbol *Checker::module_member(const Symbol &m, const Node *path, StringRef name
     return W.mods[m.unit]->export_symbol(name, span, quiet, source_text(path->span));
 }
 
-// 引用了别的模块的函数 / 全局变量：它要外部链接
+// 引用了别的模块的函数 / 全局变量：它要外部链接（按代码生成在哪个模块算：别的模块贴进去的 inline fn 是调用方的）
 hir::Function *Checker::use(hir::Function *fn) {
-    if (fn && fn->module != unit_) fn->used_outside = true;
+    if (fn && fn->module != emit_unit_) fn->used_outside = true;
     return fn;
 }
 
 hir::Global *Checker::use(hir::Global *g) {
-    if (g && g->module != unit_) g->used_outside = true;
+    if (g && g->module != emit_unit_) g->used_outside = true;
     return g;
 }
 

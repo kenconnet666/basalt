@@ -304,6 +304,10 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
         if (auto *tf = dyn_cast<FloatType>(to); tf && tf->bits > ff->bits)
             return P.make<hir::Cast>(to, e->span, hir::CastKind::float_resize, e, false);
     if (auto *fp = dyn_cast<PointerType>(from)) {
+        // *[N]T → [*]T / [*]const T：指向数组的指针当成指向一串的（交给 C 的缓冲区）
+        if (auto *tp = dyn_cast<PointerType>(to); tp && tp->many && !fp->many)
+            if (auto *arr = dyn_cast<ArrayType>(fp->elem); arr && arr->elem == tp->elem && (tp->is_const || !fp->is_const))
+                return P.make<hir::Cast>(to, e->span, hir::CastKind::ptr_cast, e, false);
         // *T → *const T
         if (auto *tp = dyn_cast<PointerType>(to); tp && tp->elem == fp->elem && tp->many == fp->many && tp->is_const && !fp->is_const)
             return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
