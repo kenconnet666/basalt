@@ -66,7 +66,7 @@ static inline bs_slice_const_u8 bs_cstr(const char *s) {
 // ---------------------------------------------------------------- panic 和初始化（basalt_rt.c）
 
 [[noreturn]] void bs_panic(const char *msg, const char *file, int line);
-[[noreturn]] void bs_panic_str(bs_slice_const_u8 msg, const char *file, int line); // #panic(msg)
+[[noreturn]] void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line); // #panic(msg)
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
@@ -120,6 +120,19 @@ void bs_print_i64(int fd, int64_t v);
 void bs_print_u64(int fd, uint64_t v);
 void bs_print_f64(int fd, double v, uint32_t bits);
 void bs_print_bool(int fd, uint8_t v);
+// 插值里写了格式的洞（{n:>8}、{n:08}、{n:x}、{avg:.2}、{s:.3}，syntax.md 第 15 节）：编译器把格式拆成常量的 BsSpec 传指针
+typedef struct BsSpec {
+    uint32_t fill;     // 填充的字符（码点），没写是空格
+    int32_t width;     // 最少宽度（按字节计）
+    int32_t precision; // 浮点的小数位、字符串最多写几个字节；-1 是没写
+    uint8_t align;     // '<' '>' '^'，0 是没写（数靠右、字符串靠左）
+    uint8_t plus;      // 正数也写 +
+    uint8_t zero;      // 宽度不够时在符号后面补 0
+    uint8_t radix;     // 'x' 'X' 'b' 'o'，0 是十进制
+} BsSpec;
+void bs_print_fmt_int(int fd, uint64_t v, uint8_t is_signed, const BsSpec *spec);
+void bs_print_fmt_f64(int fd, double v, uint32_t bits, const BsSpec *spec);
+void bs_print_fmt_str(int fd, const uint8_t *ptr, size_t len, const BsSpec *spec);
 
 // ---------------------------------------------------------------- 下标和切片的检查
 

@@ -93,6 +93,21 @@ void Diags::truncate(size_t n) {
     }
 }
 
+void Diags::drop_since(size_t first, Span within) {
+    if (first >= list_.size()) return;
+    std::vector<Diag> kept;
+    errors_ = warnings_ = 0;
+    for (size_t i = 0; i < list_.size(); i++) {
+        Diag &d = list_[i];
+        bool inside = d.span.file == within.file && d.span.begin >= within.begin && d.span.end <= within.end;
+        if (i >= first && inside) continue;
+        if (d.severity == Severity::error) errors_++;
+        if (d.severity == Severity::warning) warnings_++;
+        kept.push_back(std::move(d));
+    }
+    list_ = std::move(kept);
+}
+
 void Diags::dedupe(size_t first) {
     if (first >= list_.size()) return;
     std::set<std::tuple<int, std::string, u32, u32, u32, std::string>> seen;

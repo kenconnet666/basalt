@@ -132,6 +132,11 @@ Type *Checker::resolve_type(const Node *n) {
     case NK::field: {
         // geo.Vec2：别的模块 pub 的类型；Pool(u8).Item：类型里的类型别名
         auto *f = cast<Field>(n);
+        if (is_builtin_module(f->base)) { // builtin.Src
+            if (Type *t = builtin_type(f->name)) return t;
+            D.error("S018", n->span, "builtin has no type '" + f->name + "' (it has Src, Os, Mode)");
+            return T.error();
+        }
         if (Symbol *m = module_named(f->base)) {
             Symbol *s = module_member(*m, f->base, f->name, f->name_span);
             if (!s) return T.error();
@@ -171,6 +176,7 @@ bool Checker::is_constant(const hir::Expr *e) {
         return !u->payload || is_constant(u->payload);
     }
     case hir::EK::opt_none: case hir::EK::error_const: return true;
+    case hir::EK::const_slice: return is_constant(cast<hir::ConstSlice>(e)->array);
     case hir::EK::opt_wrap: return is_constant(cast<hir::OptWrap>(e)->value);
     case hir::EK::cast: {
         auto *c = cast<hir::Cast>(e);

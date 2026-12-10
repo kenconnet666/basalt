@@ -55,8 +55,8 @@ bool Checker::arith_ok(hir::BinOp op, Type *t, Span span) {
     return false;
 }
 
-// 移位的位数：无符号整数（字面量落成 u32）
-hir::Expr *Checker::shift_amount(hir::Expr *e, Type *lhs) {
+// 移位的位数：无符号整数（字面量落成 u32）；常量的不能超过位宽（饱和的 <<| 超过了就是饱和，不查）
+hir::Expr *Checker::shift_amount(hir::Expr *e, Type *lhs, bool saturating) {
     Span s = e->span;
     if (e->type->kind == TK::untyped_int) e = coerce(e, T.int_t(32, false));
     auto *it = dyn_cast<IntType>(e->type);
@@ -64,7 +64,7 @@ hir::Expr *Checker::shift_amount(hir::Expr *e, Type *lhs) {
         if (e->type->kind != TK::error) D.error("S002", s, "the shift amount must be an unsigned integer, found " + type_name(e->type));
         return error_expr(s);
     }
-    if (auto *lt = dyn_cast<IntType>(lhs))
+    if (auto *lt = dyn_cast<IntType>(lhs); lt && !saturating)
         if (auto v = const_int(e); v && v->uge(lt->bits)) {
             D.error("S007", s, "shifting " + type_name(lhs) + " by " + llvm::toString(*v, 10, false) + " bits (must be less than " + std::to_string(lt->bits) + ")");
             return error_expr(s);
@@ -608,7 +608,7 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
             if (a->type->kind == TK::error) return error_expr(n->span);
         }
         if (!arith_ok(sop, a->type, n->op_span)) return error_expr(n->span);
-        b = shift_amount(b, a->type);
+        b = shift_amount(b, a->type, sop == hir::BinOp::shl_sat);
         return P.make<hir::Binary>(a->type, n->span, sop, a, b);
     }
     std::optional<hir::BinOp> op = arith_op(k);

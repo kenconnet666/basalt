@@ -51,7 +51,11 @@ void Checker::check_body(hir::Function *fn) {
     // 同一个模板的别的实例不再报警告（第一个实例报过了）
     quiet_warnings_ = (env_ || self_type_) && !warned_templates_.insert(fn->decl).second;
     unsigned errs = D.errors();
+    size_t mark = ct_error_mark_;
+    ct_error_mark_ = SIZE_MAX;
     check_body_inner(fn);
+    if (ct_error_mark_ != SIZE_MAX && fn->decl) D.drop_since(ct_error_mark_, fn->decl->span); // #compile_error 以后连带的错不报（同 Zig）
+    ct_error_mark_ = mark;
     fn->has_errors = D.errors() > errs;
     quiet_warnings_ = false;
     env_ = nullptr;
@@ -585,7 +589,7 @@ hir::Stmt *Checker::assign(const Assign *a) {
         }
         return P.make<hir::CompoundAssign>(a->span, *op, lhs, expr(a->rhs, lhs->type));
     }
-    if (*op == hir::BinOp::shl || *op == hir::BinOp::shr || *op == hir::BinOp::shl_sat) rhs = shift_amount(check(a->rhs, nullptr), lhs->type);
+    if (*op == hir::BinOp::shl || *op == hir::BinOp::shr || *op == hir::BinOp::shl_sat) rhs = shift_amount(check(a->rhs, nullptr), lhs->type, *op == hir::BinOp::shl_sat);
     else {
         rhs = expr(a->rhs, lhs->type);
         if (!arith_ok(*op, lhs->type, a->span)) return nullptr;
@@ -824,14 +828,13 @@ hir::Stmt *Checker::print(const Call *c, const Field *f) {
     }
     const Node *arg = c->args[0];
     if (auto *s = dyn_cast<StringLit>(arg)) {
-        p->parts.push_back({s->value.str(), nullptr});
+        p->parts.push_back({s->value.str(), nullptr, {}});
     } else if (auto *is = dyn_cast<IString>(arg)) {
         for (const IStringPart &part : is->parts) {
             if (!part.expr) {
-                p->parts.push_back({part.text.str(), nullptr});
+                p->parts.push_back({part.text.str(), nullptr, {}});
                 continue;
             }
-            if (!part.spec.empty()) unsupported(part.span, "format specs");
             hir::Expr *e = check(part.expr, nullptr);
             if (e->type->kind == TK::untyped_int) e = coerce(e, T.int_t(64, true));
             else if (e->type->kind == TK::untyped_float) e = coerce(e, T.float_t(64));
@@ -843,7 +846,9 @@ hir::Stmt *Checker::print(const Call *c, const Field *f) {
                     D.error("S005", part.expr->span, "printing " + type_name(e->type) + " is not supported yet (std.fmt comes in batch 4)");
                 continue;
             }
-            p->parts.push_back({"", e});
+            hir::PrintPart out{"", e, {}};
+            if (!part.spec.empty() && !print_spec(part.spec, part.span, e->type, out.spec)) continue;
+            p->parts.push_back(out);
         }
     } else {
         hir::Expr *e = check(arg, nullptr);
@@ -854,9 +859,43 @@ hir::Stmt *Checker::print(const Call *c, const Field *f) {
                 D.error("S002", arg->span, "io." + name + " takes a string or an interpolated string, found " + type_name(e->type));
             return nullptr;
         }
-        p->parts.push_back({"", e});
+        p->parts.push_back({"", e, {}});
     }
     return p;
+}
+
+// 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o]（自己定的，同 Rust / Python 的写法）；进制只给整数、精度给浮点和字符串
+bool Checker::print_spec(StringRef s, Span at, const Type *t, hir::PrintSpec &out) {
+    std::string bad;
+    size_t i = 0;
+    auto is_align = [](char c) { return c == '<' || c == '>' || c == '^'; };
+    // 第一个字符（UTF-8 的一个码点）后面跟着对齐的话它是填充
+    size_t cl = s.empty() ? 0 : (u8)s[0] < 0x80 ? 1 : (u8)s[0] < 0xe0 ? 2 : (u8)s[0] < 0xf0 ? 3 : 4;
+    if (cl && cl < s.size() && is_align(s[cl])) {
+        u32 c = cl == 1 ? (u8)s[0] : (u8)s[0] & (0xff >> (cl + 1));
+        for (size_t k = 1; k < cl; k++) c = c << 6 | ((u8)s[k] & 0x3f);
+        out.fill = c;
+        out.align = s[cl];
+        i = cl + 1;
+    } else if (!s.empty() && is_align(s[0])) {
+        out.align = s[0];
+        i = 1;
+    }
+    if (i < s.size() && s[i] == '+') out.plus = true, i++;
+    if (i < s.size() && s[i] == '0') out.zero = true, i++;
+    while (i < s.size() && llvm::isDigit(s[i]) && out.width < 100000) out.width = out.width * 10 + (s[i++] - '0');
+    if (i < s.size() && s[i] == '.') {
+        out.precision = 0;
+        i++;
+        while (i < s.size() && llvm::isDigit(s[i]) && out.precision < 100000) out.precision = out.precision * 10 + (s[i++] - '0');
+    }
+    if (i < s.size() && (s[i] == 'x' || s[i] == 'X' || s[i] == 'b' || s[i] == 'o')) out.radix = s[i++];
+    if (i != s.size()) bad = "'" + s.str() + "' isn't a format: write [[fill]align][+][0][width][.precision][x X b o], e.g. '{n:>8}', '{n:08}', '{n:x}', '{avg:.2}'";
+    else if (out.radix && !isa<IntType>(t)) bad = "'" + std::string(1, out.radix) + "' prints an integer in another base; this is " + type_name(t);
+    else if (out.precision >= 0 && !t->is_float() && !is_string(t)) bad = "'." + std::to_string(out.precision) + "' is for floats (decimals) and strings (bytes at most); this is " + type_name(t);
+    if (bad.empty()) return true;
+    D.error("S002", at, bad);
+    return false;
 }
 
 bool Checker::printable(const Type *t) {

@@ -292,7 +292,8 @@ std::string Checker::binding_text(const Binding &b, bool key) {
     if (b.type) return key ? type_key(b.type) : type_name(b.type);
     if (auto *c = dyn_cast<hir::IntConst>(b.value)) return llvm::toString(c->value, 10, int_repr(c->type) ? int_repr(c->type)->is_signed : true);
     if (auto *c = dyn_cast<hir::BoolConst>(b.value)) return c->value ? "true" : "false";
-    if (auto *c = dyn_cast<hir::StrConst>(b.value)) return "\"" + c->value + "\"";
+    if (auto *c = dyn_cast<hir::StrConst>(b.value)) // 显示时太长的字符串截短
+        return "\"" + (key || c->value.size() <= 24 ? c->value : c->value.substr(0, 21) + "…") + "\"";
     return "?";
 }
 
@@ -561,7 +562,14 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     hir::Function *fn = new_function(f, owner);
     env_ = saved;
     if (!key_args.empty()) {
-        fn->symbol += args_text(key_args, true);
+        // 符号名里字符串实参换成序号（s1、s2，按检查的先后；名字短、产物稳定，syntax.md 第 16.1 节）
+        std::string sym = "(";
+        for (size_t i = 0; i < key_args.size(); i++) {
+            sym += i ? ", " : "";
+            if (key_args[i].value && isa<hir::StrConst>(key_args[i].value)) sym += "s" + std::to_string(++string_args_[f]);
+            else sym += binding_text(key_args[i], true);
+        }
+        fn->symbol += sym + ")";
         fn->display += args_text(key_args, false);
     }
     fn_env_[fn] = e;

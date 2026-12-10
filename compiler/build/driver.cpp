@@ -205,7 +205,7 @@ private:
         Span span = imp->path_span;
         if (imp->dots == 0) {
             StringRef head = imp->path[0];
-            if (head == "std") return t;
+            if (head == "std" || (head == "builtin" && imp->path.size() == 1)) return t; // 编译器认的（不是文件）
             if (!pk.implicit && head == pk.name) { // 自己的包名：从包的根目录按文件走
                 if (imp->path.size() < 2) {
                     D.error("S004", span, "import a module of the package, e.g. 'import " + head + ".util;'");
@@ -327,7 +327,7 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 }
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
-    program = check(units, types, diags, CheckOptions{tests});
+    program = check(units, types, diags, CheckOptions{tests, release});
     // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
     llvm::DenseMap<u32, unsigned> file_package;
     for (size_t i = 0; i < units.size(); i++)
@@ -388,6 +388,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag) {
     Frontend fe;
     fe.tests = o.entry != Entry::program;
+    fe.release = o.release;
     if (!fe.load(o.input, diag) || !fe.check_all(diag)) return false;
     if (o.deny_warnings && fe.diags.warnings()) {
         diag << "error: " << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors\n";

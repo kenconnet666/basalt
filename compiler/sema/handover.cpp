@@ -432,7 +432,10 @@ struct Handover {
         case hir::EK::fn_ref: break;
         case hir::EK::error_name: expr(cast<hir::ErrorName>(e)->code); break;
         case hir::EK::enum_name: expr(cast<hir::EnumName>(e)->value); break;
-        case hir::EK::type_value: case hir::EK::make_type: break; // 只在编译期有
+        case hir::EK::intrinsic:
+            for (hir::Expr *a : cast<hir::Intrinsic>(e)->args) expr(a);
+            break;
+        case hir::EK::type_value: case hir::EK::make_type: case hir::EK::const_slice: break; // 只在编译期有、常量
         case hir::EK::call_value: {
             auto *c = cast<hir::CallValue>(e);
             expr(c->callee);

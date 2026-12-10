@@ -1,6 +1,5 @@
 // 编译期求值、反射、inline for 的编译期检查（syntax.md 第 16 节）
-// #batch: 4
-extern fn puts(s: [*]const u8) i32;
+extern fn abs(x: i32) i32;
 
 const P = struct { x: i32 };
 
@@ -37,7 +36,7 @@ fn uses(rt: u32) void {
     const c = comptime forever(); // #error(S028): takes more than
     const d = comptime oob(); // #error(S028): index 3 is out of bounds (length 3)
     const e = comptime counter; // #error(S028): 'counter' is a 'var'
-    const f = comptime puts("x"); // #error(S028): calls the extern (C) function 'puts'
+    const f = comptime abs(-1); // #error(S028): calls the extern (C) function 'abs'
     const g = comptime deep(0); // #error(S028): calls nest deeper than
     const h = comptime (rt + 300) as u8; // #error(S028): 'rt' is only known at run time
     _ = a + b + c + d + e + h;
@@ -107,18 +106,16 @@ fn types() void {
     _ = wl;
 }
 
-const Bits = struct {
-    @bits(3) kind: u8,
-    @bits(5) level: u8,
-};
+const Bits = packed struct(u8) { kind: u3, level: u5 };
 
 fn layouts() void {
     _ = #bit_cast(u64, 1 as u32); // #error(S012): #bit_cast needs the same size: u32 is 4 bytes, u64 is 8
-    _ = #bit_cast(u8, Bits{ .kind = 1, .level = 2 }); // #error(S012): needs types with a known size
+    _ = #bit_cast(u8, Bits{ .kind = 1, .level = 2 }); // packed struct 就是它的整数，能转
+    _ = #bit_cast(u64, #fields(P)); // #error(S012): needs types with a known size
     _ = #bit_cast(u32, 7); // #error(S006): give the literal a type before #bit_cast
     _ = #offset_of(P, "y"); // #error(S012): #offset_of takes a struct type and the name of one of its fields
     _ = #embed_file("no_such_file.txt"); // #error(S004): cannot read
-    const n = comptime #size_of(Bits); // #error(S028): isn't known at compile time (bit fields)
+    const n = comptime #bit_cast(u32, P{ .x = 1 }); // #error(S028): only runs at run time
     _ = n;
 }
 

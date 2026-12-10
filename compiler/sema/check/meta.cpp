@@ -227,8 +227,246 @@ hir::Expr *Checker::builtin(const BuiltinCall *b) {
         if (!takes(1)) return error_expr(s);
         return make_type(b, name == "Struct" ? hir::MakeKind::struct_ : name == "Union" ? hir::MakeKind::union_ : hir::MakeKind::enum_);
     }
+    if (hir::Expr *e = ir_builtin(b)) return e;
     unsupported(s, "#" + name.str());
     return error_expr(s);
+}
+
+// 要生成特别的 IR 的内建（syntax.md 第 11 节的表）：查好参数，做成 Intrinsic（生成在 emit_ir、编译期在 comptime.cpp）；不认识的返回空
+hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
+    Span s = b->span;
+    StringRef name = b->name;
+    llvm::ArrayRef<Node *> args = b->args;
+    auto takes = [&](size_t lo, size_t hi) {
+        if (args.size() >= lo && args.size() <= hi) return true;
+        std::string n = lo == hi ? std::to_string(lo) : std::to_string(lo) + " or " + std::to_string(hi);
+        D.error("S010", s, "'#" + name + "' takes " + n + (hi == 1 ? " argument" : " arguments") + ", got " + std::to_string(args.size()));
+        return false;
+    };
+    auto make = [&](Type *t, hir::Intr op, std::vector<hir::Expr *> xs) -> hir::Expr * { return P.make<hir::Intrinsic>(t, s, op, std::move(xs)); };
+    // 整数的实参：要有类型（结果的位宽看它）
+    auto int_arg = [&](const Node *n) -> hir::Expr * {
+        hir::Expr *e = check(n, nullptr);
+        if (e->type->kind == TK::error) return nullptr;
+        if (e->type->is_untyped()) {
+            D.error("S006", n->span, "give the literal a type before '#" + name + "': '" + source_text(n->span) + " as u32'");
+            return nullptr;
+        }
+        if (!isa<IntType>(e->type)) {
+            D.error("S002", n->span, "'#" + name + "' takes an integer, found " + type_name(e->type));
+            return nullptr;
+        }
+        return e;
+    };
+    // 两个数落到同一个类型上（#min、#checked_add）
+    auto pair = [&](hir::Expr *&a, hir::Expr *&c, bool floats) {
+        if (!takes(2, 2)) return false;
+        a = check(args[0], nullptr);
+        c = check(args[1], nullptr);
+        if (!unify(a, c, s)) return false;
+        if (a->type->is_untyped()) {
+            D.error("S006", s, "give one of the literals a type before '#" + name + "': '" + source_text(args[0]->span) + " as i32'");
+            return false;
+        }
+        if (!isa<IntType>(a->type) && !(floats && a->type->is_float())) {
+            D.error("S002", s, "'#" + name + "' takes " + (floats ? "numbers" : "integers") + ", found " + type_name(a->type));
+            return false;
+        }
+        return true;
+    };
+    hir::Expr *a = nullptr, *c = nullptr;
+    if (name == "checked_add" || name == "checked_sub" || name == "checked_mul") { // ?T：溢出时是 null
+        if (!pair(a, c, false)) return error_expr(s);
+        hir::Intr op = name == "checked_add" ? hir::Intr::checked_add : name == "checked_sub" ? hir::Intr::checked_sub : hir::Intr::checked_mul;
+        return make(T.optional(a->type), op, {a, c});
+    }
+    if (name == "min" || name == "max") {
+        if (!pair(a, c, true)) return error_expr(s);
+        return make(a->type, name == "min" ? hir::Intr::min : hir::Intr::max, {a, c});
+    }
+    if (name == "ctz" || name == "clz" || name == "pop_count") { // 结果是 u32
+        if (!takes(1, 1) || !(a = int_arg(args[0]))) return error_expr(s);
+        return make(T.int_t(32, false), name == "ctz" ? hir::Intr::ctz : name == "clz" ? hir::Intr::clz : hir::Intr::pop_count, {a});
+    }
+    if (name == "bit_reverse" || name == "byte_swap") {
+        if (!takes(1, 1) || !(a = int_arg(args[0]))) return error_expr(s);
+        unsigned bits = cast<IntType>(a->type)->bits;
+        if (name == "byte_swap" && (bits % 8 || bits < 16)) {
+            D.error("S002", args[0]->span, "'#byte_swap' takes whole bytes (16, 32, 64 bits …), found " + type_name(a->type));
+            return error_expr(s);
+        }
+        return make(a->type, name == "bit_reverse" ? hir::Intr::bit_reverse : hir::Intr::byte_swap, {a});
+    }
+    if (name == "rotl" || name == "rotr") { // 位数按 x 的位宽取模
+        if (!takes(2, 2) || !(a = int_arg(args[0]))) return error_expr(s);
+        c = check(args[1], nullptr);
+        if (c->type->is_untyped()) c = coerce(c, a->type);
+        else if (isa<IntType>(c->type)) c = P.make<hir::Cast>(a->type, c->span, hir::CastKind::int_resize, c, false);
+        else if (c->type->kind != TK::error) D.error("S002", args[1]->span, "the amount of '#" + name + "' is an integer, found " + type_name(c->type));
+        if (c->type->kind == TK::error) return error_expr(s);
+        return make(a->type, name == "rotl" ? hir::Intr::rotl : hir::Intr::rotr, {a, c});
+    }
+    if (name == "abs") {
+        if (!takes(1, 1)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (a->type->is_untyped() || !a->type->is_numeric()) {
+            D.error(a->type->is_untyped() ? "S006" : "S002", args[0]->span, a->type->is_untyped() ? "give the literal a type before '#abs'" : "'#abs' takes a number, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        return make(a->type, hir::Intr::abs, {a});
+    }
+    if (name == "likely" || name == "unlikely") { // #expect(c, true / false) 的简写
+        if (!takes(1, 1)) return error_expr(s);
+        a = expr(args[0], T.bool_t());
+        return make(T.bool_t(), hir::Intr::expect, {a, P.make<hir::BoolConst>(T.bool_t(), s, name == "likely")});
+    }
+    if (name == "expect") { // #expect(x, v)、#expect(x, v, p)：x 多半是 v（一个参数的是测试里的 #expect）
+        if (!takes(2, 3)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (a->type->kind != TK::bool_ && !isa<IntType>(a->type)) {
+            D.error("S002", args[0]->span, "'#expect' hints a bool or an integer, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        c = ct_known(expr(args[1], a->type));
+        if (!is_constant(c) && c->type->kind != TK::error) D.error("S019", args[1]->span, "the expected value must be known at compile time");
+        std::vector<hir::Expr *> xs{a, c};
+        if (args.size() == 3) {
+            hir::Expr *p = ct_known(expr(args[2], T.float_t(64)));
+            auto *f = dyn_cast<hir::FloatConst>(p);
+            if (!f || f->value < 0 || f->value > 1) D.error("S019", args[2]->span, "the probability is a compile-time number between 0 and 1");
+            xs.push_back(p);
+        }
+        return make(a->type, hir::Intr::expect, std::move(xs));
+    }
+    if (name == "int_from_ptr") {
+        if (!takes(1, 1)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (!isa<PointerType>(a->type)) {
+            D.error("S002", args[0]->span, "'#int_from_ptr' takes a pointer, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        return make(T.usize(), hir::Intr::int_from_ptr, {a});
+    }
+    if (name == "ptr_from_int") {
+        if (!takes(2, 2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        a = expr(args[1], T.usize());
+        if (t->kind == TK::error || a->type->kind == TK::error) return error_expr(s);
+        if (!isa<PointerType>(t)) {
+            D.error("S002", args[0]->span, "'#ptr_from_int' makes a pointer type, found " + type_name(t));
+            return error_expr(s);
+        }
+        return make(t, hir::Intr::ptr_from_int, {a});
+    }
+    if (name == "trunc") { // #trunc(T, x)：截掉高位，不查
+        if (!takes(2, 2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        a = check(args[1], nullptr);
+        if (t->kind == TK::error || a->type->kind == TK::error) return error_expr(s);
+        auto *to = dyn_cast<IntType>(t);
+        if (!to) {
+            D.error("S002", args[0]->span, "'#trunc' makes an integer type, found " + type_name(t));
+            return error_expr(s);
+        }
+        if (auto *k = dyn_cast<hir::IntConst>(a); k && a->type->is_untyped()) return P.make<hir::IntConst>(t, s, k->value.trunc(to->bits));
+        auto *from = dyn_cast<IntType>(a->type);
+        if (!from || from->bits < to->bits) {
+            D.error("S002", args[1]->span, from ? "'#trunc' makes an integer narrower; " + type_name(a->type) + " is already narrower than " + type_name(t) + " (widen with 'as')"
+                                                : "'#trunc' takes an integer, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        return P.make<hir::Cast>(t, s, hir::CastKind::int_resize, a, false);
+    }
+    if (name == "bit_cast") { // 按位重新解释：大小要一样
+        if (!takes(2, 2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        a = check(args[1], nullptr);
+        if (t->kind == TK::error || a->type->kind == TK::error) return error_expr(s);
+        if (a->type->is_untyped()) {
+            D.error("S006", args[1]->span, "give the literal a type before #bit_cast: '" + source_text(args[1]->span) + " as u32'");
+            return error_expr(s);
+        }
+        if (comptime_only(t) || comptime_only(a->type) || t->kind == TK::void_ || t->kind == TK::noreturn) {
+            D.error("S012", s, "#bit_cast needs types with a known size, found " + type_name(a->type) + " → " + type_name(t));
+            return error_expr(s);
+        }
+        u64 from = type_size(a->type), to = type_size(t);
+        if (from != to) {
+            D.error("S012", s, "#bit_cast needs the same size: " + type_name(a->type) + " is " + std::to_string(from) + " bytes, " + type_name(t) + " is " + std::to_string(to));
+            return error_expr(s);
+        }
+        if (a->type == t) return a;
+        return make(t, hir::Intr::bit_cast, {a});
+    }
+    if (name == "assume") { // 告诉优化器 c 成立（debug 档查）
+        if (!takes(1, 1)) return error_expr(s);
+        return make(T.void_t(), hir::Intr::assume, {expr(args[0], T.bool_t())});
+    }
+    if (name == "trap" || name == "breakpoint") {
+        if (!takes(0, 0)) return error_expr(s);
+        return name == "trap" ? make(T.noreturn_t(), hir::Intr::trap, {}) : make(T.void_t(), hir::Intr::breakpoint, {});
+    }
+    if (name == "return_address" || name == "frame_address") {
+        if (!takes(0, 0)) return error_expr(s);
+        return make(T.usize(), name == "return_address" ? hir::Intr::return_address : hir::Intr::frame_address, {});
+    }
+    if (name == "is_constant") { // 优化以后 x 是不是常量
+        if (!takes(1, 1)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (is_constant(a)) return P.make<hir::BoolConst>(T.bool_t(), s, true);
+        if (!isa<IntType>(a->type) && !a->type->is_float() && a->type->kind != TK::bool_ && !isa<PointerType>(a->type)) {
+            D.error("S002", args[0]->span, "'#is_constant' takes a number, a bool or a pointer, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        return make(T.bool_t(), hir::Intr::is_constant, {a});
+    }
+    if (name == "panic") { // 打消息和调用栈、结束
+        if (!takes(1, 1)) return error_expr(s);
+        return make(T.noreturn_t(), hir::Intr::panic, {expr(args[0], T.slice(T.u8_t(), true))});
+    }
+    if (name == "tag_name") { // 枚举成员、联合标签的名字
+        if (!takes(1, 1)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (auto *ut = dyn_cast<UnionType>(a->type)) a = P.make<hir::TagOf>(ut->tag, a->span, a);
+        if (auto *et = dyn_cast<EnumType>(a->type); et && !et->flags) return P.make<hir::EnumName>(T.slice(T.u8_t(), true), s, a);
+        D.error("S002", args[0]->span, "'#tag_name' takes an enum or a tagged union, found " + type_name(a->type));
+        return error_expr(s);
+    }
+    if (name == "src") { // 写它的地方：builtin.Src{ .file, .line, .func }
+        if (!takes(0, 0)) return error_expr(s);
+        const SourceFile &f = D.sources().get(s.file);
+        auto str = [&](std::string v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, std::move(v)); };
+        return P.make<hir::StructInit>(T.src_t(), s, std::vector<hir::Expr *>{str(f.path), P.make<hir::IntConst>(T.int_t(32, false), s, APInt(32, f.line_of(s.begin))), str(cur_fn_ ? cur_fn_->display : "")});
+    }
+    if (name == "compile_error" || name == "compile_error_at") {
+        // 查到就报（放在编译期就知道条件的 if 里，走不到的那支不查）；_at 报在字符串参数在调用处的那个字面量里的第几个字节
+        // （中间有转义时会偏）。报了以后这个函数后面连带的错不再报（check_body 里去掉）
+        bool at = name == "compile_error_at";
+        if (!takes(at ? 3 : 1, at ? 3 : 1)) return error_expr(s);
+        Span where = s;
+        if (at) {
+            auto *lit = dyn_cast<hir::StrConst>(ct_known(check(args[0], nullptr)));
+            std::optional<APInt> off = const_int(ct_known(check(args[1], nullptr)));
+            if (!lit || !off) {
+                D.error("S019", args[!lit ? 0 : 1]->span, !lit ? "'#compile_error_at' points into a compile-time string (a 'comptime' string parameter)" : "the offset must be known at compile time");
+                return P.make<hir::Undef>(T.error(), s);
+            }
+            u32 b = lit->span.begin + 1 + (u32)off->getZExtValue(); // 跳过开头的引号
+            where = lit->span;
+            if (b < lit->span.end) where = Span{lit->span.file, b, b + 1};
+        }
+        if (const hir::StrConst *m = ct_string(args[at ? 2 : 0], "the message")) {
+            D.error("S029", where, m->value);
+            if (ct_error_mark_ == SIZE_MAX) ct_error_mark_ = D.count();
+        }
+        return P.make<hir::Undef>(T.error(), s);
+    }
+    return nullptr;
 }
 
 // 类型当值（类型是 type，只在编译期有）
@@ -280,12 +518,35 @@ bool Checker::ct_leaves(const hir::Expr *e) {
 
 // 编译期就知道的字符串（字面量、常量、f.name）；不知道时报 S019
 const hir::StrConst *Checker::ct_string(const Node *n, StringRef what) {
+    if (auto *is = dyn_cast<IString>(n)) return ct_istring(is, what);
     hir::Expr *e = ct_known(check(n, nullptr));
     if (auto *sc = dyn_cast<hir::StrConst>(e)) return sc;
     if (e->type->kind == TK::error) return nullptr;
     if (!is_string(e->type)) D.error("S002", n->span, what + " is a string ([]const u8), found " + type_name(e->type));
     else D.error("S019", n->span, what + " must be known at compile time");
     return nullptr;
+}
+
+// 洞都是编译期就知道的插值字符串（$"no argument named '{p.name}'"）：拼成一个字符串常量；有不知道的洞时报 S019
+const hir::StrConst *Checker::ct_istring(const IString *is, StringRef what) {
+    std::string out;
+    for (const IStringPart &part : is->parts) {
+        if (!part.expr) {
+            out += part.text.str();
+            continue;
+        }
+        hir::Expr *e = ct_known(check(part.expr, nullptr));
+        if (e->type->kind == TK::error) return nullptr;
+        if (auto *sc = dyn_cast<hir::StrConst>(e)) out += sc->value;
+        else if (auto *ic = dyn_cast<hir::IntConst>(e)) out += llvm::toString(ic->value, 10, !int_repr(e->type) || int_repr(e->type)->is_signed);
+        else if (auto *bc = dyn_cast<hir::BoolConst>(e)) out += bc->value ? "true" : "false";
+        else if (auto *tv = dyn_cast<hir::TypeValue>(e)) out += type_name(tv->of);
+        else {
+            D.error("S019", part.expr->span, what + " must be known at compile time, and this hole isn't");
+            return nullptr;
+        }
+    }
+    return P.make<hir::StrConst>(T.slice(T.u8_t(), true), is->span, std::move(out));
 }
 
 // #StructField：.default 不写就是没有默认值（反射的记录在 TypeTable 里，默认值是 HIR，在这里补）
@@ -437,6 +698,10 @@ bool Checker::elements_of(hir::Expr *e, Span at, hir::Block *pre, std::vector<hi
     }
     if (auto *a = dyn_cast<hir::ArrayInit>(e); a && is_constant(a)) {
         out = a->elems;
+        return true;
+    }
+    if (auto *cs = dyn_cast<hir::ConstSlice>(e)) { // 编译期算出来的切片（plan.params）
+        out = cast<hir::ArrayInit>(cs->array)->elems;
         return true;
     }
     if (auto *si = dyn_cast<hir::StructInit>(e); si && cast<StructType>(si->type)->is_tuple() && is_constant(si)) {

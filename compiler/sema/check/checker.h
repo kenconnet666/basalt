@@ -210,6 +210,8 @@ private:
     llvm::DenseMap<const hir::Local *, hir::Expr *> ct_values_;   // inline for 的编译期捕获：用到的地方直接是这个常量
     llvm::DenseMap<hir::Function *, Type *> type_fn_results_;     // 类型函数的实例→造出的类型（在实例所在的模块里记）
     llvm::DenseSet<hir::Function *> making_types_;                  // 正在跑的类型函数（自己用到自己时报）
+    size_t ct_error_mark_ = SIZE_MAX;                               // 这个函数体里 #compile_error 报完时的诊断条数（后面连带的去掉）
+    std::map<const Node *, unsigned> string_args_;                  // 泛型模板 → 实例的字符串实参编到第几个（符号名里的 s1、s2）
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
         unsigned unit;
@@ -241,6 +243,9 @@ private:
     void resolve(Symbol &s);
     void resolve_symbol(Symbol &s);
     Symbol *module_named(const Node *n);
+    bool is_builtin_module(const Node *n);
+    hir::Expr *builtin_member(StringRef name, Span span, Span name_span);
+    Type *builtin_type(StringRef name);
     Symbol *module_member(const Symbol &m, const Node *path, StringRef name, Span span, bool quiet = false);
     hir::Function *use(hir::Function *fn);
     hir::Global *use(hir::Global *g);
@@ -357,6 +362,7 @@ private:
     hir::Block *capture_body(const Node *body, const Capture &c, hir::Expr *payload);
     hir::Stmt *print(const Call *c, const Field *f);
     static bool printable(const Type *t);
+    bool print_spec(StringRef s, Span at, const Type *t, hir::PrintSpec &out);
 
     // ------------------------------------------------------------ 控制流：while / for、switch（syntax.md 第 7、11 节）、break / continue 的去处、走不走得到（check/control.cpp）
 
@@ -411,7 +417,7 @@ private:
     static std::optional<hir::BinOp> arith_op(Tok k);
     static std::optional<hir::CmpOp> cmp_op(Tok k);
     bool arith_ok(hir::BinOp op, Type *t, Span span);
-    hir::Expr *shift_amount(hir::Expr *e, Type *lhs);
+    hir::Expr *shift_amount(hir::Expr *e, Type *lhs, bool saturating = false);
     hir::Expr *fold_untyped(hir::BinOp op, hir::IntConst *a, hir::IntConst *b, Span span);
     static bool is_operator_name(StringRef name);
     static StringRef op_word(StringRef op, size_t nparams);
@@ -499,6 +505,7 @@ private:
     static bool calls_function(const hir::Expr *e);
     bool ensure_body(hir::Function *fn);
     hir::Expr *builtin(const BuiltinCall *b);
+    hir::Expr *ir_builtin(const BuiltinCall *b);
     hir::Expr *type_value(Type *t, Span s);
     Type *type_of_value(hir::Expr *e, Span at);
     Type *value_type(const Node *n);
@@ -506,6 +513,7 @@ private:
     hir::Expr *ct_known(hir::Expr *e);
     bool ct_leaves(const hir::Expr *e);
     const hir::StrConst *ct_string(const Node *n, StringRef what);
+    const hir::StrConst *ct_istring(const IString *is, StringRef what);
     StructType *struct_field_type();
     hir::Expr *fields_of(Type *t, Span s, Span arg);
     hir::Stmt *inline_for(const For *f);

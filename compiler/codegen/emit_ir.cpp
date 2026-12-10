@@ -479,6 +479,17 @@ private:
         return b_.getInt(it->is_signed ? v.sext(mem) : v.zext(mem));
     }
 
+    // 编译期算出来的切片的元素：一个私有的常量全局（同一个节点只生成一份）
+    llvm::Constant *const_array(const hir::ConstSlice *cs) {
+        auto [it, fresh] = const_arrays_.try_emplace(cs, nullptr);
+        if (!fresh) return it->second;
+        const Type *at = cs->array->type;
+        auto *g = new llvm::GlobalVariable(m_, mem_type(at), true, llvm::GlobalValue::PrivateLinkage, constant(cs->array, at), "slice");
+        g->setAlignment(align_of(at));
+        g->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        return it->second = g;
+    }
+
     // 编译期常量 → 内存里的样子（全局变量的初值；含联合的走 laid_out）
     llvm::Constant *constant(const hir::Expr *e, const Type *t) {
         switch (e->kind) {
@@ -497,6 +508,10 @@ private:
         case hir::EK::str_const: {
             const std::string &s = cast<hir::StrConst>(e)->value;
             return llvm::ConstantStruct::get(slice_t(), {string_global(s), b_.getInt64(s.size())});
+        }
+        case hir::EK::const_slice: {
+            auto *cs = cast<hir::ConstSlice>(e);
+            return llvm::ConstantStruct::get(slice_t(), {const_array(cs), b_.getInt64(cast<ArrayType>(cs->array->type)->len)});
         }
         case hir::EK::undef: return llvm::Constant::getNullValue(mem_type(t));
         case hir::EK::cast: return constant(cast<hir::Cast>(e)->value, t);
@@ -1197,6 +1212,10 @@ private:
             }
             Val v = vals[k];
             const Type *t = part.value->type;
+            if (part.spec.any()) {
+                print_spec(fd, v, t, part.spec);
+                continue;
+            }
             if (auto *it = dyn_cast<IntType>(t)) {
                 llvm::Value *x = it->is_signed ? b_.CreateSExt(v.a, b_.getInt64Ty()) : b_.CreateZExt(v.a, b_.getInt64Ty());
                 b_.CreateCall(rt(it->is_signed ? "bs_print_i64" : "bs_print_u64", b_.getVoidTy(), {b_.getInt32Ty(), b_.getInt64Ty()}), {fd, x});
@@ -1210,6 +1229,30 @@ private:
             }
         }
         if (p->newline) text("\n");
+    }
+
+    // 写了格式的洞：格式做成常量的 BsSpec（运行时的 basalt_rt.h），按类型调 bs_print_fmt_*
+    void print_spec(llvm::Value *fd, Val v, const Type *t, const hir::PrintSpec &s) {
+        llvm::Type *i8 = b_.getInt8Ty(), *i32 = b_.getInt32Ty();
+        auto *st = llvm::StructType::get(ctx_, {i32, i32, i32, i8, i8, i8, i8});
+        llvm::Constant *init = llvm::ConstantStruct::get(st, {b_.getInt32(s.fill), b_.getInt32((u32)s.width), b_.getInt32((u32)s.precision), b_.getInt8((u8)s.align),
+                                                             b_.getInt8(s.plus), b_.getInt8(s.zero), b_.getInt8((u8)s.radix)});
+        auto *g = new llvm::GlobalVariable(m_, st, true, llvm::GlobalValue::PrivateLinkage, init, "spec");
+        g->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        if (auto *it = dyn_cast<IntType>(t)) {
+            llvm::Value *x = it->is_signed ? b_.CreateSExt(v.a, b_.getInt64Ty()) : b_.CreateZExt(v.a, b_.getInt64Ty());
+            b_.CreateCall(rt("bs_print_fmt_int", b_.getVoidTy(), {i32, b_.getInt64Ty(), i8, ptr_t()}), {fd, x, b_.getInt8(it->is_signed), g});
+        } else if (auto *ft = dyn_cast<FloatType>(t)) {
+            llvm::Value *x = ft->bits == 32 ? b_.CreateFPExt(v.a, b_.getDoubleTy()) : v.a;
+            b_.CreateCall(rt("bs_print_fmt_f64", b_.getVoidTy(), {i32, b_.getDoubleTy(), i32, ptr_t()}), {fd, x, b_.getInt32(ft->bits), g});
+        } else {
+            llvm::Value *p = v.a, *n = v.b;
+            if (t->kind == TK::bool_) { // "true" / "false" 当字符串打
+                p = b_.CreateSelect(v.a, string_global("true"), string_global("false"));
+                n = b_.CreateSelect(v.a, b_.getInt64(4), b_.getInt64(5));
+            }
+            b_.CreateCall(rt("bs_print_fmt_str", b_.getVoidTy(), {i32, ptr_t(), usize_t(), ptr_t()}), {fd, p, n, g});
+        }
     }
 
     // ------------------------------------------------------------ 表达式
@@ -1316,6 +1359,7 @@ private:
             return;
         }
         case hir::EK::undef: return; // 不写：内存里是什么就是什么
+        case hir::EK::intrinsic: store(dst, e->type, intrinsic(cast<hir::Intrinsic>(e))); return; // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
         // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place() 自己会把不是位置的左边算进临时的
         default: store(dst, e->type, {place(e)}); return;
         }
@@ -1339,6 +1383,87 @@ private:
         }
     }
 
+    // ------------------------------------------------------------ 内建（hir::Intrinsic，syntax.md 第 11 节的表）
+
+    Val intrinsic(hir::Intrinsic *x) {
+        std::vector<Val> v;
+        for (hir::Expr *a : x->args) v.push_back(emit(a)); // 结构体的实参（#bit_cast）是地址
+        at(x->span);
+        const Type *t0 = x->args.empty() ? nullptr : x->args[0]->type;
+        auto signed_int = [&](const Type *t) { return int_repr(t) && int_repr(t)->is_signed; };
+        switch (x->op) {
+        case hir::Intr::checked_add: case hir::Intr::checked_sub: case hir::Intr::checked_mul: {
+            bool sg = signed_int(t0);
+            I::ID id = x->op == hir::Intr::checked_add ? (sg ? I::sadd_with_overflow : I::uadd_with_overflow)
+                       : x->op == hir::Intr::checked_sub ? (sg ? I::ssub_with_overflow : I::usub_with_overflow)
+                                                          : (sg ? I::smul_with_overflow : I::umul_with_overflow);
+            llvm::Value *r = b_.CreateBinaryIntrinsic(id, v[0].a, v[1].a);
+            llvm::Value *val = b_.CreateExtractValue(r, 0), *has = b_.CreateNot(b_.CreateExtractValue(r, 1));
+            auto *ot = cast<OptionalType>(x->type);
+            if (cat(ot) == Cat::pair) return {val, has};
+            llvm::Value *slot = new_slot(ot, "checked"); // 放在内存里的 ?T：值写第 0 个字段、有没有写第 1 个
+            store(b_.CreateStructGEP(opt_mem_t(ot), slot, 0), ot->elem, {val});
+            b_.CreateStore(b_.CreateZExt(has, b_.getInt8Ty()), b_.CreateStructGEP(opt_mem_t(ot), slot, 1));
+            return {slot};
+        }
+        case hir::Intr::ctz: case hir::Intr::clz: case hir::Intr::pop_count: {
+            llvm::Value *r = x->op == hir::Intr::pop_count ? b_.CreateUnaryIntrinsic(I::ctpop, v[0].a)
+                                                            : b_.CreateIntrinsic(x->op == hir::Intr::ctz ? I::cttz : I::ctlz, {v[0].a->getType()}, {v[0].a, b_.getFalse()});
+            return {b_.CreateZExtOrTrunc(r, b_.getInt32Ty())};
+        }
+        case hir::Intr::min: case hir::Intr::max: {
+            bool mn = x->op == hir::Intr::min;
+            if (t0->is_float()) return {b_.CreateBinaryIntrinsic(mn ? I::minimumnum : I::maximumnum, v[0].a, v[1].a)}; // 有 NaN 时取不是 NaN 的那个
+            bool sg = signed_int(t0);
+            return {b_.CreateBinaryIntrinsic(mn ? (sg ? I::smin : I::umin) : (sg ? I::smax : I::umax), v[0].a, v[1].a)};
+        }
+        case hir::Intr::abs:
+            if (t0->is_float()) return {b_.CreateUnaryIntrinsic(I::fabs, v[0].a)};
+            if (!signed_int(t0)) return v[0];
+            return {b_.CreateIntrinsic(I::abs, {v[0].a->getType()}, {v[0].a, b_.getFalse()})}; // 最小值的绝对值回绕成它自己
+        case hir::Intr::bit_reverse: return {b_.CreateUnaryIntrinsic(I::bitreverse, v[0].a)};
+        case hir::Intr::byte_swap: return {b_.CreateUnaryIntrinsic(I::bswap, v[0].a)};
+        case hir::Intr::rotl: case hir::Intr::rotr:
+            return {b_.CreateIntrinsic(x->op == hir::Intr::rotl ? I::fshl : I::fshr, {v[0].a->getType()}, {v[0].a, v[0].a, v[1].a})};
+        case hir::Intr::expect:
+            if (x->args.size() == 3) {
+                double p = cast<hir::FloatConst>(x->args[2])->value;
+                return {b_.CreateIntrinsic(I::expect_with_probability, {v[0].a->getType()}, {v[0].a, v[1].a, llvm::ConstantFP::get(b_.getDoubleTy(), p)})};
+            }
+            return {b_.CreateIntrinsic(I::expect, {v[0].a->getType()}, {v[0].a, v[1].a})};
+        case hir::Intr::int_from_ptr: return {b_.CreatePtrToInt(v[0].a, usize_t())};
+        case hir::Intr::ptr_from_int: return {b_.CreateIntToPtr(v[0].a, ptr_t())};
+        case hir::Intr::bit_cast: {
+            // 经一个临时的内存：按原来的类型写、按新的类型读（大小一样，检查过；LLVM 会把标量之间的折成 bitcast）
+            const Type *big = align_of(t0).value() >= align_of(x->type).value() ? t0 : x->type;
+            llvm::Value *slot = new_slot(big, "bits");
+            store(slot, t0, v[0]);
+            return cat(x->type) == Cat::aggregate ? Val{slot} : load(slot, x->type);
+        }
+        case hir::Intr::assume:
+            if (checks()) require(v[0].a, [&] { panic("an '#assume' doesn't hold", x->span); });
+            b_.CreateAssumption(v[0].a);
+            return {};
+        case hir::Intr::trap:
+            b_.CreateIntrinsic(I::trap, llvm::ArrayRef<llvm::Type *>{}, llvm::ArrayRef<llvm::Value *>{});
+            b_.CreateUnreachable();
+            dead_block();
+            return {};
+        case hir::Intr::breakpoint: b_.CreateIntrinsic(I::debugtrap, llvm::ArrayRef<llvm::Type *>{}, llvm::ArrayRef<llvm::Value *>{}); return {};
+        case hir::Intr::is_constant: return {b_.CreateIntrinsic(I::is_constant, {v[0].a->getType()}, {v[0].a})};
+        case hir::Intr::return_address: return {b_.CreatePtrToInt(b_.CreateIntrinsic(I::returnaddress, {}, {b_.getInt32(0)}), usize_t())};
+        case hir::Intr::frame_address: return {b_.CreatePtrToInt(b_.CreateIntrinsic(I::frameaddress, {ptr_t()}, {b_.getInt32(0)}), usize_t())};
+        case hir::Intr::panic: {
+            llvm::Function *f = rt("bs_panic_bytes", b_.getVoidTy(), {ptr_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
+            b_.CreateCall(f, {v[0].a, v[0].b, file_name(x->span), b_.getInt32(line(x->span))});
+            b_.CreateUnreachable();
+            dead_block();
+            return {};
+        }
+        }
+        return {};
+    }
+
     // 结构体 / 数组的值的地址：位置直接给，别的算进临时的
     llvm::Value *place_or_temp(hir::Expr *e) {
         if (is_place(e)) return place(e);
@@ -1351,6 +1476,7 @@ private:
     llvm::Value *place(hir::Expr *e) {
         switch (e->kind) {
         case hir::EK::local: return locals_.at(cast<hir::LocalRef>(e)->local);
+        case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e)).a; // 放在内存里的结果：临时的地址
         case hir::EK::take: {
             auto *t = cast<hir::Take>(e);
             taken_.insert(t->local);
@@ -1535,6 +1661,10 @@ private:
             const std::string &s = cast<hir::StrConst>(e)->value;
             return {string_global(s), b_.getInt64(s.size())};
         }
+        case hir::EK::const_slice: {
+            auto *cs = cast<hir::ConstSlice>(e);
+            return {const_array(cs), b_.getInt64(cast<ArrayType>(cs->array->type)->len)};
+        }
         case hir::EK::undef: return poison(e->type);
         case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: case hir::EK::take: {
             llvm::Value *addr = place(e);
@@ -1670,6 +1800,7 @@ private:
             return {f, c};
         }
         case hir::EK::fn_ref: return {declare(cast<hir::FnRef>(e)->fn).fn};
+        case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e));
         case hir::EK::enum_name: {
             // 枚举的成员名：按值 switch 到各个名字（不是哪个成员的，比如 @flags 的组合，是 "?"）
             auto *en = cast<hir::EnumName>(e);
@@ -2134,6 +2265,7 @@ private:
     llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
     llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
     llvm::DenseSet<llvm::Value *> unaligned_; // @layout(.packed) 的字段的地址：读写按 1 字节对齐
+    llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;
     std::map<std::string, llvm::Constant *> strings_;

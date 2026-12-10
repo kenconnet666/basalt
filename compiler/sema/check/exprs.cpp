@@ -36,7 +36,10 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
     }
     case NK::char_lit: return P.make<hir::IntConst>(T.untyped_int(), n->span, APInt(128, cast<CharLit>(n)->codepoint));
     case NK::string_lit: return P.make<hir::StrConst>(T.slice(T.u8_t(), true), n->span, cast<StringLit>(n)->value.str());
-    case NK::istring: unsupported(n->span, "interpolated strings outside io.print"); return error_expr(n->span);
+    case NK::istring: // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的当值要 std.fmt 和分配器，还没做）
+        if (const hir::StrConst *s = ct_istring(cast<IString>(n), "an interpolated string used as a value (outside io.print; run-time holes need std.fmt, not done yet)"))
+            return const_cast<hir::StrConst *>(s);
+        return error_expr(n->span);
     case NK::bool_lit: return P.make<hir::BoolConst>(T.bool_t(), n->span, cast<BoolLit>(n)->value);
     case NK::null_lit:
         if (auto *ot = dyn_cast_or_null<OptionalType>(expected)) return P.make<hir::OptNone>(ot, n->span);
@@ -278,6 +281,7 @@ Symbol *Checker::ctor_symbol(const Node *n) {
 }
 
 hir::Expr *Checker::field(const Field *n) {
+    if (is_builtin_module(n->base)) return builtin_member(n->name, n->span, n->name_span); // builtin.os
     if (Symbol *m = module_named(n->base)) {
         // geo.counter：别的模块 pub 的全局变量
         Symbol *s = module_member(*m, n->base, n->name, n->name_span);

@@ -117,6 +117,8 @@ enum class EK : u8 {
     type_value,
     make_type,
     enum_name,
+    intrinsic,
+    const_slice,
 };
 
 struct Expr {
@@ -364,6 +366,28 @@ struct MakeType : ExprOf<EK::make_type> {
     std::string name, display;
     MakeType(Type *t, Span s, MakeKind k, Expr *l, std::string n, std::string d) : ExprOf(t, s), make(k), list(l), name(std::move(n)), display(std::move(d)) {}
 };
+// 要生成特别的 IR 的内建（syntax.md 第 11 节的表）：参数都查好了、落到了该有的类型上
+enum class Intr : u8 {
+    checked_add, checked_sub, checked_mul, // ?T：llvm.{s,u}{add,sub,mul}.with.overflow
+    ctz, clz, pop_count,                   // u32：llvm.cttz / ctlz（0 时是位宽）/ ctpop
+    min, max, abs,                         // 整数 llvm.smin / umin / abs；浮点 llvm.minimumnum / maximumnum / fabs
+    bit_reverse, byte_swap, rotl, rotr,    // llvm.bitreverse / bswap / fshl / fshr
+    expect,                                // llvm.expect；第三个参数是概率时 expect.with.probability
+    int_from_ptr, ptr_from_int, bit_cast,  // 指针和整数互转、按位重新解释（大小一样，检查过）
+    assume, trap, breakpoint,              // llvm.assume（debug 档查）/ trap / debugtrap
+    is_constant, return_address, frame_address,
+    panic,                                 // #panic(msg)：noreturn
+};
+struct Intrinsic : ExprOf<EK::intrinsic> {
+    Intr op;
+    std::vector<Expr *> args;
+    Intrinsic(Type *t, Span s, Intr o, std::vector<Expr *> a) : ExprOf(t, s), op(o), args(std::move(a)) {}
+};
+// 编译期算出来的切片（字符串以外的，比如 []const Param）：元素做成常量数组（生成时是一个私有的常量全局）、切片指着它
+struct ConstSlice : ExprOf<EK::const_slice> {
+    Expr *array; // ArrayInit（常量）
+    ConstSlice(Type *t, Span s, Expr *a) : ExprOf(t, s), array(a) {}
+};
 // 枚举的成员名（插值字符串里打枚举）
 struct EnumName : ExprOf<EK::enum_name> {
     Expr *value;
@@ -493,9 +517,18 @@ struct ErrTraceStmt : StmtOf<SK::err_trace> {
     ErrTraceStmt(Span s, bool b) : StmtOf(s), begin(b) {}
 };
 // io.print / println / eprint / eprintln（临时的写法：插值字符串的洞直接按类型打，第四批换成 std.fmt）
+// 洞的格式（syntax.md 第 15 节）：[[填充]对齐][+][0][宽度][.精度][x X b o]，和运行时的 BsSpec 一一对应
+struct PrintSpec {
+    u32 fill = 0;
+    i32 width = 0, precision = -1;
+    char align = 0, radix = 0;
+    bool plus = false, zero = false;
+    bool any() const { return fill || width || precision >= 0 || align || radix || plus || zero; }
+};
 struct PrintPart {
     std::string text;
     Expr *value = nullptr;
+    PrintSpec spec;
 };
 struct PrintStmt : StmtOf<SK::print> {
     std::vector<PrintPart> parts;

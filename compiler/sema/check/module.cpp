@@ -192,6 +192,15 @@ void Checker::import(const ImportDecl *imp) {
         add_symbol(space, picked ? StringRef("io") : imp->bound_name(), s.span, s);
         return;
     }
+    if (imp->dots == 0 && imp->path.size() == 1 && imp->path[0] == "builtin" && !imp->glob && imp->items.empty()) {
+        // import builtin;：编译器给的编译期常量（arch、os、mode、is_test）和类型（Src、Os、Mode）
+        Symbol s = base;
+        s.kind = Symbol::Kind::std_module;
+        s.module = "builtin";
+        s.state = Symbol::State::done;
+        add_symbol(space, imp->bound_name(), s.span, s);
+        return;
+    }
     auto it = u.imports.find(imp);
     unsigned target = it == u.imports.end() ? kNoUnit : it->second.unit;
     std::string member = it == u.imports.end() ? std::string() : it->second.member;
@@ -422,6 +431,36 @@ Symbol *Checker::module_named(const Node *n) {
             Symbol *s = module_member(*m, f->base, f->name, f->name_span, true);
             return s && s->kind == Symbol::Kind::module ? s : nullptr;
         }
+    return nullptr;
+}
+
+// 名字是不是 import builtin 绑的（局部变量优先）
+bool Checker::is_builtin_module(const Node *n) {
+    auto *id = dyn_cast<Ident>(n);
+    if (!id || find_local(id->name)) return false;
+    Symbol *s = lookup_symbol(id->name, id->span);
+    return s && s->kind == Symbol::Kind::std_module && s->module == "builtin";
+}
+
+// builtin.名字：编译期常量和类型（类型当值是 TypeValue）
+hir::Expr *Checker::builtin_member(StringRef name, Span span, Span name_span) {
+    if (name == "arch") return P.make<hir::StrConst>(T.slice(T.u8_t(), true), span, "x86_64");
+#ifdef _WIN32
+    unsigned os = 0;
+#else
+    unsigned os = 1;
+#endif
+    if (name == "os") return P.make<hir::IntConst>(T.os_t(), span, APInt(8, os));
+    if (name == "mode") return P.make<hir::IntConst>(T.mode_t(), span, APInt(8, W.opts.release ? 1 : 0));
+    if (name == "is_test") return P.make<hir::BoolConst>(T.bool_t(), span, W.opts.tests);
+    if (Type *t = builtin_type(name)) return type_value(t, span);
+    D.error("S012", name_span, "builtin has no '" + name + "' (it has arch, os, mode, is_test and the types Src, Os, Mode)");
+    return error_expr(span);
+}
+Type *Checker::builtin_type(StringRef name) {
+    if (name == "Src") return T.src_t();
+    if (name == "Os") return T.os_t();
+    if (name == "Mode") return T.mode_t();
     return nullptr;
 }
 

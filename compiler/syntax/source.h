@@ -18,6 +18,7 @@ using u8 = uint8_t;
 using u16 = uint16_t;
 using u32 = uint32_t;
 using u64 = uint64_t;
+using i32 = int32_t;
 using i64 = int64_t;
 using llvm::StringRef;
 
@@ -76,6 +77,8 @@ public:
     void truncate(size_t n);
     // 第 first 条起报的里一模一样的（级别、编号、位置、说明）只留第一条（inline for 每遍都查一次体，同一个错只报一次）
     void dedupe(size_t first);
+    // 第 first 条起报的、位置在 within 里的去掉（#compile_error 报了以后这个函数里连带的错）
+    void drop_since(size_t first, Span within);
     // 按包的设置调报过的：留着、变成错误、去掉（计数跟着改）
     enum Action { Keep, ToError, Drop };
     void adjust(llvm::function_ref<Action(const Diag &)> f);

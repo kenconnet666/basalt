@@ -502,9 +502,9 @@ void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line
     bs_panic(msg, file, line);
 }
 
-void bs_panic_str(bs_slice_const_u8 msg, const char *file, int line) {
+void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line) {
     char buf[512];
-    snprintf(buf, sizeof buf, "%.*s", (int)(msg.len < sizeof buf ? msg.len : sizeof buf - 1), (const char *)msg.ptr);
+    snprintf(buf, sizeof buf, "%.*s", (int)(len < sizeof buf ? len : sizeof buf - 1), (const char *)ptr);
     bs_panic(buf, file, line);
 }
 
@@ -773,6 +773,67 @@ void bs_print_f64(int fd, double v, uint32_t bits) {
 void bs_print_bool(int fd, uint8_t v) {
     if (v) bs_print_bytes(fd, (const uint8_t *)"true", 4);
     else bs_print_bytes(fd, (const uint8_t *)"false", 5);
+}
+
+// 写了格式的洞：按宽度、对齐补填充的字符（sign 是符号邨分的长度：补 0 时 0 补在它后面）
+static void bs_print_padded(int fd, const uint8_t *s, size_t n, size_t sign, const BsSpec *spec, uint8_t default_align) {
+    size_t width = spec->width > 0 ? (size_t)spec->width : 0;
+    if (n >= width) {
+        bs_print_bytes(fd, s, n);
+        return;
+    }
+    size_t pad = width - n;
+    if (spec->zero && !spec->align) { // {n:08}：符号、补 0、数字
+        bs_print_bytes(fd, s, sign);
+        for (size_t i = 0; i < pad; i++) bs_print_bytes(fd, (const uint8_t *)"0", 1);
+        bs_print_bytes(fd, s + sign, n - sign);
+        return;
+    }
+    uint8_t fill[4];
+    size_t fn = 0;
+    uint32_t c = spec->fill ? spec->fill : ' ';
+    if (c < 0x80) fill[fn++] = (uint8_t)c;
+    else if (c < 0x800) fill[fn++] = (uint8_t)(0xc0 | c >> 6), fill[fn++] = (uint8_t)(0x80 | (c & 0x3f));
+    else if (c < 0x10000) fill[fn++] = (uint8_t)(0xe0 | c >> 12), fill[fn++] = (uint8_t)(0x80 | (c >> 6 & 0x3f)), fill[fn++] = (uint8_t)(0x80 | (c & 0x3f));
+    else fill[fn++] = (uint8_t)(0xf0 | c >> 18), fill[fn++] = (uint8_t)(0x80 | (c >> 12 & 0x3f)), fill[fn++] = (uint8_t)(0x80 | (c >> 6 & 0x3f)), fill[fn++] = (uint8_t)(0x80 | (c & 0x3f));
+    uint8_t align = spec->align ? spec->align : default_align;
+    size_t before = align == '<' ? 0 : align == '^' ? pad / 2 : pad;
+    for (size_t i = 0; i < before; i++) bs_print_bytes(fd, fill, fn);
+    bs_print_bytes(fd, s, n);
+    for (size_t i = before; i < pad; i++) bs_print_bytes(fd, fill, fn);
+}
+
+void bs_print_fmt_int(int fd, uint64_t v, uint8_t is_signed, const BsSpec *spec) {
+    char buf[80];
+    size_t n = 0;
+    bool neg = is_signed && (int64_t)v < 0;
+    uint64_t mag = neg ? 0 - v : v;
+    if (neg) buf[n++] = '-';
+    else if (spec->plus) buf[n++] = '+';
+    size_t sign = n;
+    unsigned base = spec->radix == 'x' || spec->radix == 'X' ? 16 : spec->radix == 'b' ? 2 : spec->radix == 'o' ? 8 : 10;
+    const char *digits = spec->radix == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+    char rev[72];
+    size_t k = 0;
+    do {
+        rev[k++] = digits[mag % base];
+        mag /= base;
+    } while (mag);
+    while (k) buf[n++] = rev[--k];
+    bs_print_padded(fd, (const uint8_t *)buf, n, sign, spec, '>');
+}
+
+void bs_print_fmt_f64(int fd, double v, uint32_t bits, const BsSpec *spec) {
+    uint8_t buf[400];
+    size_t n = 0;
+    if (spec->plus && !signbit(v) && !isnan(v)) buf[n++] = '+';
+    n += bs_format_float(buf + n, sizeof buf - n, v, bits, spec->precision > 300 ? 300 : spec->precision);
+    bs_print_padded(fd, buf, n, buf[0] == '-' || buf[0] == '+' ? 1 : 0, spec, '>');
+}
+
+void bs_print_fmt_str(int fd, const uint8_t *ptr, size_t len, const BsSpec *spec) {
+    if (spec->precision >= 0 && (size_t)spec->precision < len) len = (size_t)spec->precision; // {s:.3}：最多写几个字节
+    bs_print_padded(fd, ptr, len, 0, spec, '<');
 }
 
 // std.io 的标准输入：有多少给多少（终端是一行），0 是读完了，-1 是出错；不经 C 的 stdio（不多一层缓冲）

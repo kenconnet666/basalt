@@ -118,7 +118,7 @@ app_walk((app_Meters)3.5f);
 | `x as T`：`distinct` | 进出 `distinct` 类型（第 2 节） | `(T)x`（都是同一个底下的类型） |
 | `&x as I`：接口 | 转成运行时的接口值（第 12.1 节） | `(app_I){ &x, &app_I_for_app_T }` |
 | `#trunc(T, x)` | 明确要截掉高位，不查 | `(T)x` |
-| `#bit_cast(T, x)` | 按位重新解释（大小必须一样，编译期按 C 的布局查；有位域的结构体算不了大小，不能用） | `__builtin_bit_cast(T, x)`（clang 在 C 里也有） |
+| `#bit_cast(T, x)` | 按位重新解释（大小必须一样，检查时按生成时的布局查；编译期只算标量之间的） | `__builtin_bit_cast(T, x)`（clang 在 C 里也有） |
 | `#int_from_ptr(p)` / `#ptr_from_int(T, n)` | 指针和整数互转 | `(uintptr_t)p` / `(T *)n` |
 | `x.?`、`orelse`、`try`、`catch` | 解开可选值和错误（第 9、10 节） | 判 `.has` / `.err` |
 
@@ -1145,12 +1145,12 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 
 | basalt | 意思 | C |
 |---|---|---|
-| `#panic(msg)` | 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn` | `bs_panic_str(msg, BS_HERE)` |
+| `#panic(msg)` | 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn` | `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)` |
 | `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
 | `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
-| `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算，有位域的结构体算不了 | `sizeof(T)` / `alignof(T)` |
+| `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 | `sizeof(T)` / `alignof(T)` |
 | `#src()` | 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） | 见上 |
 
 直接出 IR 以后加的内建（用户 2026-12-09 定，[llvm.md](llvm.md) 第 1 节）：

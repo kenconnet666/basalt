@@ -36,7 +36,8 @@ struct Frontend {
     std::unique_ptr<hir::Program> program;
     std::vector<Package> packages; // [0] 是入口所在的包，后面是它（递归）的依赖
     std::vector<unsigned> unit_package; // units[i] 属于哪个包
-    bool tests = false; // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
+    bool tests = false;   // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
+    bool release = false; // release 档（CheckOptions::release，builtin.mode）
     std::string store;  // 外部包的仓库（为空：package_store()）
 
     // 读入口所在的包和它的依赖图（package.cpp）：缺的外部包下载进仓库；错误报进 diags

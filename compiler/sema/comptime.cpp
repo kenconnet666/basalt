@@ -7,6 +7,7 @@
 #include "sema/comptime.h"
 
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/ProgramStack.h>
 
 #include <cmath>
 #include <deque>
@@ -493,6 +494,17 @@ private:
             return str(v.err ? *v.err : "");
         }
         case hir::EK::type_value: return mk_type(cast<hir::TypeValue>(e)->of);
+        case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e));
+        case hir::EK::const_slice: { // 常量数组放进格子、切片指着它
+            CtVal *arr = cells(1);
+            *arr = copy(eval(cast<hir::ConstSlice>(e)->array));
+            if (stop()) return {};
+            CtVal x;
+            x.kind = CK::slice;
+            x.items = arr->items;
+            x.len = arr->len;
+            return x;
+        }
         case hir::EK::make_type: return make_type(cast<hir::MakeType>(e));
         case hir::EK::enum_name: {
             auto *en = cast<hir::EnumName>(e);
@@ -751,6 +763,82 @@ private:
         return v;
     }
 
+    // ------------------------------------------------------------ 内建（hir::Intrinsic）：算得了的照生成时的意思算，碰外部的（指针、地址、trap）报 S028
+
+    CtVal intrinsic(hir::Intrinsic *x) {
+        std::vector<CtVal> v;
+        for (hir::Expr *a : x->args) {
+            v.push_back(eval(a));
+            if (stop()) return {};
+        }
+        const Type *t0 = x->args.empty() ? nullptr : x->args[0]->type;
+        auto ints = [&] {
+            for (const CtVal &c : v)
+                if (!need(c, CK::int_, x->span)) return false;
+            return true;
+        };
+        switch (x->op) {
+        case hir::Intr::checked_add: case hir::Intr::checked_sub: case hir::Intr::checked_mul: {
+            if (!ints()) return {};
+            APInt a = fit(v[0].i, t0), b = fit(v[1].i, t0), r;
+            bool sg = is_signed(t0), ov = false;
+            if (x->op == hir::Intr::checked_add) r = sg ? a.sadd_ov(b, ov) : a.uadd_ov(b, ov);
+            else if (x->op == hir::Intr::checked_sub) r = sg ? a.ssub_ov(b, ov) : a.usub_ov(b, ov);
+            else r = sg ? a.smul_ov(b, ov) : a.umul_ov(b, ov);
+            return ov ? agg2(mk_bool(false), CtVal{}) : agg2(mk_bool(true), mk_int(t0, r));
+        }
+        case hir::Intr::ctz: case hir::Intr::clz: case hir::Intr::pop_count: {
+            if (!ints()) return {};
+            APInt a = fit(v[0].i, t0);
+            unsigned n = x->op == hir::Intr::ctz ? a.countr_zero() : x->op == hir::Intr::clz ? a.countl_zero() : a.popcount();
+            return mk_int(x->type, APInt(32, n));
+        }
+        case hir::Intr::min: case hir::Intr::max: {
+            bool mn = x->op == hir::Intr::min;
+            if (v[0].kind == CK::float_ && v[1].kind == CK::float_) {
+                double a = v[0].f, b = v[1].f;
+                if (std::isnan(a)) return mk_float(b);
+                if (std::isnan(b)) return mk_float(a);
+                return mk_float(mn ? std::min(a, b) : std::max(a, b));
+            }
+            if (!ints()) return {};
+            APInt a = fit(v[0].i, t0), b = fit(v[1].i, t0);
+            bool lt = is_signed(t0) ? a.slt(b) : a.ult(b);
+            return mk_int(t0, lt == mn ? a : b);
+        }
+        case hir::Intr::abs:
+            if (v[0].kind == CK::float_) return mk_float(std::fabs(v[0].f));
+            if (!ints()) return {};
+            return mk_int(t0, is_signed(t0) ? fit(v[0].i, t0).abs() : fit(v[0].i, t0));
+        case hir::Intr::bit_reverse: return ints() ? mk_int(t0, fit(v[0].i, t0).reverseBits()) : CtVal{};
+        case hir::Intr::byte_swap: return ints() ? mk_int(t0, fit(v[0].i, t0).byteSwap()) : CtVal{};
+        case hir::Intr::rotl: case hir::Intr::rotr: {
+            if (!ints()) return {};
+            APInt a = fit(v[0].i, t0);
+            unsigned n = (unsigned)(fit(v[1].i, t0).getZExtValue() % a.getBitWidth());
+            return mk_int(t0, x->op == hir::Intr::rotl ? a.rotl(n) : a.rotr(n));
+        }
+        case hir::Intr::expect: return v[0]; // 提示不改值
+        case hir::Intr::bit_cast: {
+            // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
+            const Type *to = x->type;
+            APInt bits;
+            if (v[0].kind == CK::float_) bits = cast<FloatType>(t0)->bits == 32 ? APInt::floatToBits((float)v[0].f) : APInt::doubleToBits(v[0].f);
+            else if (v[0].kind == CK::int_ && int_repr(t0)) bits = fit(v[0].i, t0);
+            else break;
+            if (auto *ft = dyn_cast<FloatType>(to)) return mk_float(ft->bits == 32 ? (double)bits.bitsToFloat() : bits.bitsToDouble());
+            if (int_repr(to)) return mk_int(to, bits);
+            break;
+        }
+        case hir::Intr::panic:
+            fail(x->span, "it panics: " + (v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?")));
+            return {};
+        default: break;
+        }
+        fail(x->span, "this builtin touches the machine (pointers, addresses, traps or a layout in memory), so it only runs at run time");
+        return {};
+    }
+
     // ------------------------------------------------------------ 类型函数里造类型（syntax.md 第 16.2 节）
 
     // #Struct / #Union / #Enum：照 #StructField / #EnumField 的列表造；名字是类型函数的实例名
@@ -878,12 +966,29 @@ private:
             *cell = std::move(args[i]);
             fr.locals[fn->params[i]] = cell;
         }
-        Flow f = exec(fn->body);
+        Flow f = exec_body(fn->body);
         CtVal r = frames_.back().ret;
         frames_.pop_back();
         if (failed_) return {};
         (void)f;
         return r;
+    }
+
+    // 函数体：调用套得深、这段栈快用完时换一个新的栈接着跑（同 clang 的 runWithSufficientStackSpace；
+    // Windows 主线程的栈只有 1 MB，debug 版的解释器一层调用就要几十 KB）
+    Flow exec_body(hir::Stmt *body) {
+        intptr_t used = (intptr_t)(stack_base_ - llvm::getStackPointer());
+        if (used < (intptr_t)stack_room_) return exec(body);
+        uintptr_t base = stack_base_;
+        size_t room = stack_room_;
+        Flow f = Flow::normal;
+        llvm::runOnNewStack(kNewStack, [&] {
+            stack_base_ = llvm::getStackPointer();
+            stack_room_ = kNewStack - (1u << 20);
+            f = exec(body);
+        });
+        stack_base_ = base, stack_room_ = room;
+        return f;
     }
 
     // ------------------------------------------------------------ 语句
@@ -1058,9 +1163,12 @@ private:
         case CK::err: return P.make<hir::ErrorConst>(t, s, v.err ? *v.err : "");
         case CK::type: return P.make<hir::TypeValue>(T.meta_t(), s, v.ty);
         case CK::slice: {
-            if (!is_string(t)) {
-                fail(s, "the result holds a slice (only strings can be kept from compile time)");
-                return nullptr;
+            if (!is_string(t)) { // 元素做成常量数组，切片指着它（生成时是一个私有的常量全局）
+                Type *elem = cast<SliceType>(t)->elem;
+                std::vector<hir::Expr *> es;
+                for (u64 i = 0; i < v.len && !failed_; i++) es.push_back(to_hir(v.items[i], elem, s));
+                if (failed_) return nullptr;
+                return P.make<hir::ConstSlice>(t, s, P.make<hir::ArrayInit>(T.array(elem, v.len), s, std::move(es)));
             }
             std::string bytes;
             for (u64 i = 0; i < v.len; i++) bytes.push_back((char)v.items[i].i.getZExtValue());
@@ -1117,6 +1225,9 @@ private:
     const hir::WhileStmt *target_ = nullptr; // break / continue 去哪个循环
     bool break_err_ = false;                 // 这次 break 是贴进来的 inline fn 出错跳出（errdefer 要跑）
     u64 steps_ = 0;
+    static constexpr unsigned kNewStack = 64u << 20;     // 换的新栈的大小
+    uintptr_t stack_base_ = llvm::getStackPointer();      // 这段栈从哪里起算（往低地址长）
+    size_t stack_room_ = 128u << 10;                      // 这段栈还能用多少（调用方的栈只用 128 KB）
     std::deque<Frame> frames_;
     std::deque<std::vector<CtVal>> blocks_;
     std::set<std::string> names_;

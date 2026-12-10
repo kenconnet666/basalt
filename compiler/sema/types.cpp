@@ -84,6 +84,28 @@ StructType *TypeTable::enum_field_t() {
     return enum_field_;
 }
 
+StructType *TypeTable::src_t() {
+    if (src_) return src_;
+    src_ = new_struct();
+    src_->name = src_->display = "builtin.Src";
+    src_->state = NamedType::State::resolved;
+    src_->fields = {{"file", slice(u8_t(), true), nullptr, {}, nullptr}, {"line", int_t(32, false), nullptr, {}, nullptr}, {"func", slice(u8_t(), true), nullptr, {}, nullptr}};
+    return src_;
+}
+
+EnumType *TypeTable::builtin_enum(const char *name, std::initializer_list<const char *> members) {
+    EnumType *e = new_enum();
+    e->name = e->display = name;
+    e->tag = int_t(8, false);
+    for (const char *m : members) e->members.push_back({m, llvm::APInt(8, e->members.size()), {}, nullptr});
+    e->state = NamedType::State::resolved;
+    return e;
+}
+
+// 只列了做了的两个平台（别的平台留接口，用户 2026-12-07 定）
+EnumType *TypeTable::os_t() { return os_ ? os_ : (os_ = builtin_enum("builtin.Os", {"windows", "linux"})); }
+EnumType *TypeTable::mode_t() { return mode_ ? mode_ : (mode_ = builtin_enum("builtin.Mode", {"debug", "release"})); }
+
 ClosureType *TypeTable::closure(FnType *sig) {
     auto &slot = closures_[sig];
     if (!slot) slot = std::make_unique<ClosureType>(sig);

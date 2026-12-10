@@ -246,6 +246,10 @@ public:
     // 反射的记录（syntax.md 第 16 节）：#StructField .{ .name, .type, .default }、#EnumField .{ .name, .value }
     StructType *struct_field_t();
     StructType *enum_field_t();
+    // import builtin 里的类型：Src .{ .file, .line, .func }（#src() 的结果）、Os、Mode
+    StructType *src_t();
+    EnumType *os_t();
+    EnumType *mode_t();
     IntType *int_t(u16 bits, bool is_signed, bool is_size = false);
     IntType *usize() { return int_t(64, false, true); }
     IntType *u8_t() { return int_t(8, false); }
@@ -275,7 +279,9 @@ public:
 private:
     Type void_{TK::void_}, noreturn_{TK::noreturn}, bool_{TK::bool_}, untyped_int_{TK::untyped_int}, untyped_float_{TK::untyped_float},
         error_{TK::error}, meta_{TK::meta}, anyval_{TK::anyval};
-    StructType *struct_field_ = nullptr, *enum_field_ = nullptr;
+    StructType *struct_field_ = nullptr, *enum_field_ = nullptr, *src_ = nullptr;
+    EnumType *os_ = nullptr, *mode_ = nullptr;
+    EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);
     FloatType f32_{32}, f64_{64};
     std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;
     std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<PointerType>> pointers_;
