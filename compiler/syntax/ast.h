@@ -42,6 +42,7 @@ enum class NK : u8 {
     unary,
     as_expr,
     in_expr,
+    distinct_type,
     if_expr,
     block,
     while_loop,
@@ -140,6 +141,7 @@ struct InitItem {
     StringRef name; // .name = value；按位置的元素是空的
     Span name_span;
     Node *value;
+    bool spread = false; // ..x：没写的字段照 x 的（syntax.md 第 5.1 节）
 };
 struct AnonInit : NodeOf<NK::anon_init> {
     llvm::ArrayRef<InitItem> items;
@@ -191,6 +193,11 @@ struct Unary : NodeOf<NK::unary> {
     Tok op; // - -% ! ~ &
     Node *operand;
     Unary(Span s, Tok o, Node *e) : NodeOf(s), op(o), operand(e) {}
+};
+// distinct f32：和底下的类型一样表示、不和别的混的新类型（只在 const X = distinct T; 里）
+struct DistinctExpr : NodeOf<NK::distinct_type> {
+    Node *base;
+    DistinctExpr(Span s, Node *b) : NodeOf(s), base(b) {}
 };
 struct AsExpr : NodeOf<NK::as_expr> {
     Node *value, *type;
@@ -401,6 +408,8 @@ struct VarDecl : NodeOf<NK::var_decl> {
     llvm::ArrayRef<Attr> attrs;
     llvm::ArrayRef<Param> params;        // 类型构造器 const List(T: type) = struct { … }（syntax.md 第 12 节）的参数
     bool is_ctor = false;
+    const Capture *pattern = nullptr;    // const .{ .x, .y } = p; / const .{ a, b } = pair;：解构（没有 name，syntax.md 第 3 节）
+    bool is_test = false;                // test const x = …;：只在测试构建里有（build.md 第 3 节）
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）
@@ -422,6 +431,7 @@ struct FnDecl : NodeOf<NK::fn_decl> {
     Node *ret = nullptr;  // 返回类型
     Node *body = nullptr; // 块；=> 写的是一个表达式；extern 的为空
     bool is_pub = false, is_export = false, is_extern = false, is_inline = false, is_arrow = false;
+    bool is_test = false; // test fn …：只在测试构建里有（build.md 第 3 节）
     llvm::ArrayRef<Attr> attrs;
     llvm::ArrayRef<WhereItem> where;
     FnDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}

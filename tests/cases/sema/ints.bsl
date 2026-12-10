@@ -29,7 +29,7 @@ fn ints(a: i32, b: u32, n: u8) void {
     const m: u8 = ~0;
     const k: u32 = 1 << n;
     const w: u8 = 250 +% 10;
-    _ = .{ m, k, w }; // #error(S006): needs a type
+    _ = .{ m, k, w }; // 元组（第三批起）：元素都有类型
     _ = 3.5 as i32;
     _ = 300 as u8; // #error(S007): the constant 300 doesn't fit in u8
     _ = 1e40 as i32; // #error(S007): doesn't fit in i32

@@ -40,8 +40,14 @@ enum class TK : u8 {
     error,         // 出过错的地方：和什么都兼容，不接着报
 };
 
+// distinct 类型（syntax.md 第 2 节）：和底下的类型一样表示、另一个类型对象（比较是比指针，所以不和别的混）
+struct DistinctName {
+    std::string name, display; // geo.Meters / Meters
+};
+
 struct Type {
     TK kind;
+    const DistinctName *distinct = nullptr;
     explicit Type(TK k) : kind(k) {}
     bool is_int() const { return kind == TK::int_; }
     bool is_float() const { return kind == TK::float_; }
@@ -161,7 +167,11 @@ struct NamedType : Type {
 
 struct StructType : NamedType {
     std::vector<StructField> fields;
+    // 声明的；编译器造的（结构一样就是同一个类型，不属于哪个模块）：位置元组（字段名 0、1……）、没写类型的结构体字面量
+    enum class Shape : u8 { declared, tuple, anon } shape = Shape::declared;
     StructType() : NamedType(TK::struct_) {}
+    bool is_tuple() const { return shape == Shape::tuple; }
+    bool structural() const { return shape != Shape::declared; }
     static bool classof(const Type *t) { return t->kind == TK::struct_; }
     int field_index(StringRef n) const {
         for (size_t i = 0; i < fields.size(); i++)
@@ -229,9 +239,14 @@ public:
     ErrorUnionType *error_union(ErrorSetType *set, Type *payload);
     FnType *function(const std::vector<Type *> &params, Type *ret);
     StructType *new_struct();
+    // 编译器造的结构体（syntax.md 第 5.3 节）：元素 / 字段的类型一样就是同一个对象
+    StructType *tuple(const std::vector<Type *> &elems);
+    StructType *anon_struct(const std::vector<std::string> &names, const std::vector<Type *> &types);
     EnumType *new_enum();
     UnionType *new_union();
     InterfaceType *new_interface();
+    // const Meters = distinct f32;：底下的类型的一份拷贝（数、bool、指针），每次都是新的类型
+    Type *distinct(Type *base, std::string name, std::string display);
     // void / bool / i32 / usize / []const u8 这样的名字；不是基本类型返回 nullptr
     Type *builtin(StringRef name);
 
@@ -255,12 +270,18 @@ private:
     }();
     std::map<std::vector<Type *>, std::unique_ptr<FnType>> functions_; // 最后一项是返回类型
     std::vector<std::unique_ptr<StructType>> structs_;
+    std::map<std::vector<Type *>, StructType *> tuples_;
+    std::map<std::pair<std::vector<std::string>, std::vector<Type *>>, StructType *> anon_structs_;
     std::vector<std::unique_ptr<EnumType>> enums_;
     std::vector<std::unique_ptr<UnionType>> unions_;
     std::vector<std::unique_ptr<InterfaceType>> interfaces_;
+    std::vector<std::unique_ptr<Type>> distincts_;
+    std::vector<std::unique_ptr<DistinctName>> distinct_names_;
 };
 
 std::string type_name(const Type *t);
+// 符号里用的名字：不会撞（结构体按它的符号名）；泛型实例、元组、重载的符号名用
+std::string type_key(const Type *t);
 // 表示用的整数类型：整数就是它自己，枚举是它的标签类型；别的是 nullptr
 inline IntType *int_repr(const Type *t) {
     if (auto *e = llvm::dyn_cast<EnumType>(t)) return e->tag;

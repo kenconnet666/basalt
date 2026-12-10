@@ -6,7 +6,6 @@
 // #output: hash: same diff
 // #output: generic: 7 seven
 // #output: nested: 1 2 ok
-// #batch: 3
 import std.io;
 
 fn first(t: $T) T {

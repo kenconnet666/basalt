@@ -1609,6 +1609,7 @@ private:
         case hir::EK::cast: return cast_value(cast<hir::Cast>(e));
         case hir::EK::expect: return {expect(cast<hir::Expect>(e))};
         case hir::EK::iface_call: return iface_call(cast<hir::IfaceCall>(e), nullptr);
+        case hir::EK::hash: return {hash(cast<hir::Hash>(e))};
         case hir::EK::make_iface: {
             // 接口值：（指针, 函数表）。函数表 linkonce_odr + COMDAT：哪个模块转换就在哪个模块里放一份，链接时只留一份
             auto *m = cast<hir::MakeIface>(e);
@@ -1836,6 +1837,51 @@ private:
             return b_.CreateNSWNeg(x);
         }
         return x;
+    }
+
+    // #hash：照运行时 basalt_rt.h 的 bs_hash_*（乘法折叠、同一套常数，种子是运行时的 bs_hash_seed），小函数直接出 IR
+    llvm::Value *mix64(llvm::Value *a, uint64_t k) {
+        llvm::Type *i128 = b_.getInt128Ty(), *i64 = b_.getInt64Ty();
+        llvm::Value *r = b_.CreateMul(b_.CreateZExt(a, i128), llvm::ConstantInt::get(i128, k));
+        return b_.CreateXor(b_.CreateTrunc(r, i64), b_.CreateTrunc(b_.CreateLShr(r, 64), i64));
+    }
+    llvm::Value *hash_u64(llvm::Value *x) {
+        llvm::Type *i64 = b_.getInt64Ty();
+        llvm::Value *seed = b_.CreateLoad(i64, m_.getOrInsertGlobal("bs_hash_seed", i64));
+        return mix64(b_.CreateXor(x, seed), 0x8bb84b93962eacc9ull);
+    }
+    llvm::Value *hash(hir::Hash *h) {
+        llvm::Type *i64 = b_.getInt64Ty();
+        switch (h->kind) {
+        case hir::HashKind::u64: {
+            llvm::Value *v = value(h->a).a;
+            at(h->span);
+            if (v->getType()->isPointerTy()) v = b_.CreatePtrToInt(v, i64);
+            unsigned bits = v->getType()->getIntegerBitWidth();
+            if (bits > 64) v = b_.CreateXor(b_.CreateTrunc(v, i64), b_.CreateTrunc(b_.CreateLShr(v, 64), i64)); // u128：高低两半异或
+            else if (bits < 64) v = b_.CreateZExt(v, i64);
+            return hash_u64(v);
+        }
+        case hir::HashKind::f64: {
+            llvm::Value *v = value(h->a).a;
+            at(h->span);
+            if (v->getType()->isFloatTy()) v = b_.CreateFPExt(v, b_.getDoubleTy());
+            llvm::Value *zero = llvm::ConstantFP::get(b_.getDoubleTy(), 0.0);
+            v = b_.CreateSelect(b_.CreateFCmpOEQ(v, zero), zero, v); // -0.0 和 0.0 相等，哈希也要一样
+            return hash_u64(b_.CreateBitCast(v, i64));
+        }
+        case hir::HashKind::bytes: {
+            Val s = value(h->a);
+            at(h->span);
+            return b_.CreateCall(rt("bs_hash_bytes", i64, {ptr_t(), i64}), {s.a, s.b});
+        }
+        case hir::HashKind::mix: {
+            llvm::Value *x = value(h->a).a, *y = value(h->b).a;
+            at(h->span);
+            return mix64(b_.CreateXor(x, y), 0x4b33a62ed433d4a3ull);
+        }
+        }
+        return nullptr;
     }
 
     llvm::Value *compare(hir::Compare *c) {

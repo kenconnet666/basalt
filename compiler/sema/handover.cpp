@@ -426,6 +426,12 @@ struct Handover {
             break;
         }
         case hir::EK::make_iface: expr(cast<hir::MakeIface>(e)->ptr); break;
+        case hir::EK::hash: {
+            auto *h = cast<hir::Hash>(e);
+            expr(h->a);
+            if (h->b) expr(h->b);
+            break;
+        }
         case hir::EK::iface_call: {
             auto *c = cast<hir::IfaceCall>(e);
             expr(c->iface);

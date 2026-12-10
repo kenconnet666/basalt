@@ -71,6 +71,40 @@ StructType *TypeTable::new_struct() {
     return structs_.back().get();
 }
 
+StructType *TypeTable::tuple(const std::vector<Type *> &elems) {
+    StructType *&slot = tuples_[elems];
+    if (slot) return slot;
+    slot = new_struct();
+    slot->shape = StructType::Shape::tuple;
+    slot->state = NamedType::State::resolved;
+    std::string key, shown;
+    for (size_t i = 0; i < elems.size(); i++) {
+        slot->fields.push_back({std::to_string(i), elems[i], nullptr, {}});
+        key += (i ? "," : "") + type_key(elems[i]);
+        shown += (i ? ", " : "") + type_name(elems[i]);
+    }
+    slot->name = "tuple(" + key + ")";
+    slot->display = elems.empty() ? ".{}" : ".{ " + shown + " }";
+    return slot;
+}
+
+StructType *TypeTable::anon_struct(const std::vector<std::string> &names, const std::vector<Type *> &types) {
+    StructType *&slot = anon_structs_[{names, types}];
+    if (slot) return slot;
+    slot = new_struct();
+    slot->shape = StructType::Shape::anon;
+    slot->state = NamedType::State::resolved;
+    std::string key, shown;
+    for (size_t i = 0; i < names.size(); i++) {
+        slot->fields.push_back({names[i], types[i], nullptr, {}});
+        key += (i ? "," : "") + names[i] + ":" + type_key(types[i]);
+        shown += (i ? ", ." : ".") + names[i] + ": " + type_name(types[i]);
+    }
+    slot->name = "struct(" + key + ")";
+    slot->display = names.empty() ? ".{}" : ".{ " + shown + " }";
+    return slot;
+}
+
 EnumType *TypeTable::new_enum() {
     enums_.push_back(std::make_unique<EnumType>());
     return enums_.back().get();
@@ -84,6 +118,18 @@ UnionType *TypeTable::new_union() {
 InterfaceType *TypeTable::new_interface() {
     interfaces_.push_back(std::make_unique<InterfaceType>());
     return interfaces_.back().get();
+}
+
+Type *TypeTable::distinct(Type *base, std::string name, std::string display) {
+    std::unique_ptr<Type> t;
+    if (auto *i = llvm::dyn_cast<IntType>(base)) t = std::make_unique<IntType>(*i);
+    else if (auto *f = llvm::dyn_cast<FloatType>(base)) t = std::make_unique<FloatType>(*f);
+    else if (auto *p = llvm::dyn_cast<PointerType>(base)) t = std::make_unique<PointerType>(*p);
+    else t = std::make_unique<Type>(*base); // bool
+    distinct_names_.push_back(std::make_unique<DistinctName>(DistinctName{std::move(name), std::move(display)}));
+    t->distinct = distinct_names_.back().get();
+    distincts_.push_back(std::move(t));
+    return distincts_.back().get();
 }
 
 Type *TypeTable::builtin(StringRef name) {
@@ -106,6 +152,7 @@ Type *TypeTable::builtin(StringRef name) {
 }
 
 std::string type_name(const Type *t) {
+    if (t->distinct) return t->distinct->display;
     switch (t->kind) {
     case TK::void_: return "void";
     case TK::noreturn: return "noreturn";
@@ -147,6 +194,22 @@ std::string type_name(const Type *t) {
     }
     }
     return "?";
+}
+
+std::string type_key(const Type *t) {
+    if (t->distinct) return t->distinct->name;
+    if (auto *nt = llvm::dyn_cast<NamedType>(t)) return nt->name;
+    switch (t->kind) {
+    case TK::pointer: {
+        auto *p = llvm::cast<PointerType>(t);
+        return std::string(p->many ? "[*]" : "*") + (p->is_const ? "const " : "") + type_key(p->elem);
+    }
+    case TK::slice: return std::string("[]") + (llvm::cast<SliceType>(t)->is_const ? "const " : "") + type_key(llvm::cast<SliceType>(t)->elem);
+    case TK::array: return "[" + std::to_string(llvm::cast<ArrayType>(t)->len) + "]" + type_key(llvm::cast<ArrayType>(t)->elem);
+    case TK::optional: return "?" + type_key(llvm::cast<OptionalType>(t)->elem);
+    case TK::interface_: return llvm::cast<InterfaceType>(t)->name;
+    default: return type_name(t);
+    }
 }
 
 bool is_string(const Type *t) {

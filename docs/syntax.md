@@ -103,7 +103,7 @@ typedef uint32_t app_UserId;
 app_walk((app_Meters)3.5f);
 ```
 
-- C 里就是 `typedef`，没有运行时代价；不能混用只在 basalt 这边查。同一个 distinct 类型之间的运算照底下的类型（窄整数照样回绕），结果还是它，比较的结果是 `bool`。
+- 没有运行时代价（IR 里就是底下的类型）；不能混用只在检查时查（混了报 S002 "doesn't mix with others" / "mixes Meters and Feet"）。同一个 distinct 类型之间的运算照底下的类型（整数的溢出照第 2.2 节是非法行为，要回绕写 `+%`），结果还是它，比较的结果是 `bool`。
 - 底下的类型是数、`bool` 或指针。字面量没有类型，照样落到 distinct 上（`var b: Meters = 2;`、`d * 2`，同 Go 的无类型常量，自己定的）；有类型的值进出都写 `as`（按底下的类型转，`m as f64` 也行）。
 - 自己的方法（`Meters.to_feet`）的写法还没定（`distinct f32 { … }` 还是别的），用到时再定。
 
@@ -398,7 +398,7 @@ const bool same = geo_Point_eq(a, b);
 - `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.fmt`（用了 `std.io` 就有）。
 - `.deinit`（用户 2026-12-09 按建议加）：生成 `deinit`，按声明的倒序调那些按值放着、自己有 `deinit` 的字段（指针、切片不调——它们不归这个结构体管）；
   字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。配第 10.1 节的 `scope`，组合出来的类型不用手写释放。
-- `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`，`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
+- `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
   结构体 → 调它的 `hash` 方法（`geo_Point_hash(p)`）；`@derive(.hash)` 生成的函数就是 `bs_hash_mix(…, #hash(p.x))` 一路混下来。
 
 ### 5.3 位置元组

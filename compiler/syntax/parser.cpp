@@ -240,10 +240,28 @@ private:
         return copy(out);
     }
 
+    // test const / test var / test fn：只在测试构建里有的声明（build.md 第 3 节）
+    bool test_only_ahead() const {
+        Tok k = peek(1);
+        return is_ident("test") && (k == Tok::kw_const || k == Tok::kw_var || k == Tok::kw_fn || k == Tok::kw_pub);
+    }
+
     Node *top_decl() {
         size_t start = pos_;
         attach_docs();
         llvm::ArrayRef<Attr> at = attrs();
+        if (test_only_ahead()) {
+            advance(); // test
+            if (cur() == Tok::kw_pub) {
+                error_at(cur_span(), "a 'test' declaration is only for the tests in this file: it can't be 'pub'");
+                advance();
+            }
+            Node *d = cur() == Tok::kw_fn ? fn_decl(start, false, at) : var_decl(start, false, at, true);
+            if (auto *v = llvm::dyn_cast_or_null<VarDecl>(d)) v->is_test = true;
+            else if (auto *f = llvm::dyn_cast_or_null<FnDecl>(d)) f->is_test = true;
+            if (silenced_) recover_top();
+            return d;
+        }
         bool is_pub = accept(Tok::kw_pub);
         Node *n = nullptr;
         switch (cur()) {
@@ -375,7 +393,20 @@ private:
         bool is_threadlocal = accept(Tok::kw_threadlocal);
         bool is_const = cur() == Tok::kw_const;
         if (!accept(Tok::kw_const) && !expect(Tok::kw_var, "'const' or 'var'")) return nullptr;
-        if (cur() == Tok::dot_brace) return unsupported(start, "destructuring");
+        if (cur() == Tok::dot_brace) { // const .{ .x, .y } = p;：解构
+            auto *pat = a_.make<Capture>();
+            capture_item(*pat);
+            auto *d = a_.make<VarDecl>(Span{}, StringRef(), pat->span);
+            d->pattern = pat;
+            d->is_const = is_const;
+            d->is_pub = is_pub;
+            d->attrs = at;
+            if (accept(Tok::colon)) d->type = type(); // 检查报：类型从值来
+            if (expect(Tok::eq)) d->value = expr();
+            expect(Tok::semicolon);
+            d->span = since(start);
+            return d;
+        }
         Span name_span;
         StringRef name = expect_ident(&name_span);
         auto *d = a_.make<VarDecl>(Span{}, name, name_span);
@@ -678,6 +709,18 @@ private:
 
     // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径（std.mem.Allocator）
     Node *type() {
+        if (is_ident("Fn") && peek(1) == Tok::l_paren) { // Fn(A, B) R：函数 + 上下文的类型（syntax.md 第 13 节，第四批）：先认出写法
+            size_t start = pos_;
+            advance();
+            expect(Tok::l_paren);
+            while (cur() != Tok::r_paren && cur() != Tok::eof) {
+                type();
+                if (!accept(Tok::comma)) break;
+            }
+            expect(Tok::r_paren);
+            type();
+            return a_.make<Unsupported>(since(start), "function types 'Fn(…) R'");
+        }
         switch (cur()) {
         case Tok::star: case Tok::l_bracket: case Tok::question: case Tok::bang: case Tok::kw_fn: return type_prefix();
         default: {
@@ -757,9 +800,11 @@ private:
                 advance();
                 it.name = expect_ident(&it.name_span);
                 advance(); // =
-            } else if (cur() == Tok::dot2) {
-                size_t s = pos_;
-                it.value = unsupported(s, "struct update (..x)");
+            } else if (cur() == Tok::dot2) { // ..x：没写的字段照 x 的
+                it.name_span = cur_span();
+                advance();
+                it.spread = true;
+                it.value = expr();
                 out.push_back(it);
                 if (!accept(Tok::comma)) break;
                 continue;
@@ -1118,7 +1163,11 @@ private:
             expect(Tok::r_brace);
             return a_.make<ErrorSetExpr>(since(start), copy(names), copy(spans));
         }
-        case Tok::kw_distinct: return unsupported(start, "distinct types");
+        case Tok::kw_distinct: {
+            advance();
+            Node *base = type();
+            return a_.make<DistinctExpr>(since(start), base);
+        }
         case Tok::kw_switch: return switch_expr();
         case Tok::kw_inline: return unsupported(start, "inline for / while");
         case Tok::kw_fn: return unsupported(start, "function types");
@@ -1226,6 +1275,10 @@ private:
             size_t s = pos_;
             attach_docs();
             llvm::ArrayRef<Attr> at = attrs();
+            if (test_only_ahead()) { // 只在文件顶层：报了以后当普通的声明分析
+                error_at(cur_span(), "'test' declarations go at the top level of a file");
+                advance();
+            }
             bool is_pub = accept(Tok::kw_pub);
             if (cur() == Tok::kw_fn || cur() == Tok::kw_inline || cur() == Tok::kw_export || cur() == Tok::kw_extern) {
                 if (Node *f = fn_decl(s, is_pub, at)) decls.push_back(f);

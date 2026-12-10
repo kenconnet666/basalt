@@ -98,6 +98,7 @@ enum class EK : u8 {
     size_of,
     make_iface,
     iface_call,
+    hash,
 };
 
 struct Expr {
@@ -322,6 +323,18 @@ struct Take : ExprOf<EK::take> {
     Local *local;
     Expr *ref; // x 的 LocalRef：生成时照它取值、取位置
     Take(Span s, Local *l, Expr *r) : ExprOf(l->type, s), local(l), ref(r) {}
+};
+// #hash、@derive(.hash)（syntax.md 第 5.2 节）：u64。生成时照运行时 basalt_rt.h 的 bs_hash_*（同一套常数和种子）
+enum class HashKind : u8 {
+    u64,   // 整数、bool、枚举、指针、错误：bs_hash_u64
+    f64,   // 浮点：bs_hash_f64（-0.0 和 0.0 一样）
+    bytes, // []const u8：bs_hash_bytes（运行时的函数）
+    mix,   // 两个哈希混起来：bs_hash_mix(a, b)
+};
+struct Hash : ExprOf<EK::hash> {
+    HashKind kind;
+    Expr *a, *b; // b 只在 mix 时有
+    Hash(Type *t, Span s, HashKind k, Expr *x, Expr *y) : ExprOf(t, s), kind(k), a(x), b(y) {}
 };
 // 先跑一段语句再取值：switch 当值时结果放进隐藏的局部变量，值就是它；return / break / continue 当表达式时值是 noreturn 的 Undef
 struct StmtExpr : ExprOf<EK::stmt_expr> {

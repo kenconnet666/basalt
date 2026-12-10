@@ -1,5 +1,4 @@
 // 语法糖的编译期检查（syntax.md 第 3、4、5.1、5.4、11 节）：解构、默认值放最后、是常量；同类型更新；声明字面量找不到；字符串 switch 要 else、不能重复
-// #batch: 3
 const Color = enum {
     red, // #error(S003): both a member and a declaration
     green,
@@ -34,7 +33,7 @@ fn two(a: u32, b: u32 = 2) u32 {
 }
 
 fn f(cmd: []const u8) u32 {
-    _ = two(); // #error(S010): expected 2 arguments, found 0
+    _ = two(); // #error(S010): takes 1 to 2 arguments, got 0
     const o: Opts = .make(3);
     const p: Opts = .count(); // #error(S012): no pub function 'count' returning Opts
     const q: Opts = .nothing; // #error(S012): no pub constant 'nothing'
@@ -76,12 +75,12 @@ fn walk(d: Meters) Meters {
     return d;
 }
 
-fn h(m: Meters, f: Feet, x: f32) void {
+fn h(m: Meters, ft: Feet, x: f32) void {
     _ = walk(x); // #error(S002): doesn't mix with others
-    _ = m + f; // #error(S002): mixes Meters and Feet
+    _ = m + ft; // #error(S002): mixes Meters and Feet
     _ = m * x; // #error(S002): mixes Meters and f32
     const y: f32 = m; // #error(S002): doesn't mix with others
-    _ = walk(f as Meters);
+    _ = walk(ft as Meters);
     _ = walk(2.5);
     _ = y;
 }
