@@ -86,6 +86,15 @@ pub const Io = interface {
     fn futex_wait(self: *Self, addr: *const u32, expect: u32) void;
     /// 叫醒等 addr 的（1 个或者全部）
     fn futex_wake(self: *Self, addr: *const u32, all: bool) void;
+    // 网络（net.bsl 的 TcpListener / TcpStream 经它们）
+    fn tcp_listen(self: *Self, addr: Address) NetError!Socket;
+    fn tcp_accept(self: *Self, l: Socket) NetError!Socket;
+    fn tcp_connect(self: *Self, addr: Address) NetError!Socket;
+    /// 收进 buf，返回收了几个（0 是对方关了）
+    fn sock_recv(self: *Self, s: Socket, buf: []u8) NetError!usize;
+    /// 发一些，返回发了几个
+    fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize;
+    fn close_socket(self: *Self, s: Socket) void;
 };
 
 // ---------------------------------------------------------------- 在 Io 上的辅助
@@ -275,6 +284,36 @@ pub const Blocking = struct {
     pub fn futex_wake(self: *Blocking, addr: *const u32, all: bool) void {
         _ = self;
         sync.futex_wake(addr, all);
+    }
+
+    pub fn tcp_listen(self: *Blocking, addr: Address) NetError!Socket {
+        _ = self;
+        return tcp_listen_sync(addr);
+    }
+
+    pub fn tcp_accept(self: *Blocking, l: Socket) NetError!Socket {
+        _ = self;
+        return tcp_accept_sync(l);
+    }
+
+    pub fn tcp_connect(self: *Blocking, addr: Address) NetError!Socket {
+        _ = self;
+        return tcp_connect_sync(addr);
+    }
+
+    pub fn sock_recv(self: *Blocking, s: Socket, buf: []u8) NetError!usize {
+        _ = self;
+        return recv_sync(s, buf);
+    }
+
+    pub fn sock_send(self: *Blocking, s: Socket, data: []const u8) NetError!usize {
+        _ = self;
+        return send_sync(s, data);
+    }
+
+    pub fn close_socket(self: *Blocking, s: Socket) void {
+        _ = self;
+        close_sock(s);
     }
 };
 

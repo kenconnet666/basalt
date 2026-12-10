@@ -46,6 +46,9 @@ pub const Evented = struct {
     timers: PriorityQueue(Timer),
     waiters: List(Waiter),
     files: HashMap(i64, FilePos),
+    socks: HashMap(i64, bool), // Windows：循环建的、接到完成端口上的套接字（值是不是 IPv6）
+    accept_ex: usize, // Windows：AcceptEx / ConnectEx 的地址（第一次用时经 WSAIoctl 拿）
+    connect_ex: usize,
     live: usize, // spawn 起的还没做完的协程
     in_flight: usize, // 等着系统完成的 IO
     seq: u64,
@@ -64,6 +67,9 @@ pub const Evented = struct {
             .timers = PriorityQueue(Timer).init(timer_less),
             .waiters = .{},
             .files = .{},
+            .socks = .{},
+            .accept_ex = 0,
+            .connect_ex = 0,
             .live = 0,
             .in_flight = 0,
             .seq = 0,
@@ -84,6 +90,7 @@ pub const Evented = struct {
         self.timers.deinit(self.a);
         self.waiters.deinit(self.a);
         self.files.deinit(self.a);
+        self.socks.deinit(self.a);
         if (builtin.os == .windows) {
             _ = CloseHandle(self.port);
         } else {
@@ -320,6 +327,158 @@ pub const Evented = struct {
         sync.futex_wake(addr, all); // 不在协程里等的（退回阻塞的做法）
     }
 
+    // ---------------------------------------------------------------- 网络
+
+    pub fn tcp_listen(self: *Evented, addr: Address) NetError!Socket {
+        const s = try tcp_listen_sync(addr);
+        if (builtin.os == .windows) try self.adopt_socket(s, addr.v6);
+        return s;
+    }
+
+    pub fn tcp_accept(self: *Evented, l: Socket) NetError!Socket {
+        const fib = self.me() orelse return tcp_accept_sync(l);
+        if (builtin.os == .windows) {
+            const v6 = self.socks.get(l.handle) orelse return tcp_accept_sync(l);
+            if (self.accept_ex == 0) self.accept_ex = load_ext(l, &wsaid_acceptex);
+            if (self.accept_ex == 0) return tcp_accept_sync(l);
+            const s = try new_socket(v6);
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            var addrs = #zero([88]u8); // AcceptEx 放两个地址（各 sockaddr_in6 + 16）
+            const accept_ex = #ptr_from_int(*fn (u64, u64, usize, u32, u32, u32, ?*u32, *WinOverlapped) i32, self.accept_ex);
+            if (accept_ex(l.handle as u64, s.handle as u64, #int_from_ptr(&addrs), 0, 44, 44, null, &op.ov) == 0) {
+                const e = WSAGetLastError();
+                if (e != 997) { // WSA_IO_PENDING
+                    close_sock(s);
+                    return net_error_code(e);
+                }
+            }
+            self.in_flight += 1;
+            co.park();
+            if (op.status != 0) {
+                const e = overlapped_error(l, &op);
+                close_sock(s);
+                return e;
+            }
+            var lh: u64 = l.handle as u64;
+            _ = win_setsockopt_ev(s.handle as u64, 0xFFFF, 0x700B, &lh, 8); // SOL_SOCKET、SO_UPDATE_ACCEPT_CONTEXT
+            set_nodelay(s);
+            self.adopt_socket(s, v6) catch |e| {
+                close_sock(s);
+                return e;
+            };
+            return s;
+        } else {
+            if (self.ring.fd < 0) return tcp_accept_sync(l);
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(&op, 13, l.handle as i32, 0, 0, 0, 0x80000); // IORING_OP_ACCEPT，accept_flags = SOCK_CLOEXEC
+            self.in_flight += 1;
+            co.park();
+            if (op.res < 0) return net_error_code(-op.res);
+            const s = Socket{ .handle = op.res as i64 };
+            set_nodelay(s);
+            return s;
+        }
+    }
+
+    pub fn tcp_connect(self: *Evented, addr: Address) NetError!Socket {
+        const fib = self.me() orelse return tcp_connect_sync(addr);
+        if (builtin.os == .windows) {
+            const s = try new_socket(addr.v6);
+            errdefer close_sock(s);
+            try bind_sock(s, Address{ .v6 = addr.v6, .ip = #zero([16]u8), .port = 0 }); // ConnectEx 要先绑一个地址
+            if (self.connect_ex == 0) self.connect_ex = load_ext(s, &wsaid_connectex);
+            if (self.connect_ex == 0) return error.net_failed;
+            try self.adopt_socket(s, addr.v6);
+            errdefer _ = self.socks.remove(s.handle);
+            var sa = to_sockaddr(addr);
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            const connect_ex = #ptr_from_int(*fn (u64, *const [28]u8, i32, usize, u32, ?*u32, *WinOverlapped) i32, self.connect_ex);
+            if (connect_ex(s.handle as u64, &sa.bytes, sa.len, 0, 0, null, &op.ov) == 0) {
+                const e = WSAGetLastError();
+                if (e != 997) return net_error_code(e);
+            }
+            self.in_flight += 1;
+            co.park();
+            if (op.status != 0) return overlapped_error(s, &op);
+            _ = win_setsockopt_ev(s.handle as u64, 0xFFFF, 0x7010, null, 0); // SO_UPDATE_CONNECT_CONTEXT
+            set_nodelay(s);
+            return s;
+        } else {
+            if (self.ring.fd < 0) return tcp_connect_sync(addr);
+            const s = try new_socket(addr.v6);
+            var sa = to_sockaddr(addr);
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(&op, 16, s.handle as i32, #int_from_ptr(&sa.bytes), 0, sa.len as u64, 0); // IORING_OP_CONNECT：off 放地址的长度
+            self.in_flight += 1;
+            co.park();
+            if (op.res < 0) {
+                close_sock(s);
+                return net_error_code(-op.res);
+            }
+            set_nodelay(s);
+            return s;
+        }
+    }
+
+    pub fn sock_recv(self: *Evented, s: Socket, buf: []u8) NetError!usize {
+        return self.sock_rw(s, #int_from_ptr(buf.ptr), buf.len, false);
+    }
+
+    pub fn sock_send(self: *Evented, s: Socket, data: []const u8) NetError!usize {
+        return self.sock_rw(s, #int_from_ptr(data.ptr), data.len, true);
+    }
+
+    pub fn close_socket(self: *Evented, s: Socket) void {
+        if (builtin.os == .windows) _ = self.socks.remove(s.handle);
+        close_sock(s); // 还在等的操作带着错完成，它们的协程照常醒
+    }
+
+    // Windows：套接字接到完成端口上、记下
+    fn adopt_socket(self: *Evented, s: Socket, v6: bool) NetError!void {
+        if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), self.port, 0, 0) == null) return error.system_resources;
+        self.socks.put(self.a, s.handle, v6) catch return error.system_resources;
+    }
+
+    // 收发：Windows 是 overlapped 的 WSARecv / WSASend，Linux 是 io_uring 的 RECV / SEND（MSG_NOSIGNAL）；不在协程里、不是循环建的直接做
+    fn sock_rw(self: *Evented, s: Socket, addr: usize, len: usize, is_send: bool) NetError!usize {
+        const buf = #ptr_from_int([*]u8, addr)[0..len];
+        const in_fiber = self.me();
+        if (in_fiber == null) {
+            if (is_send) return send_sync(s, buf);
+            return recv_sync(s, buf);
+        }
+        const fib = in_fiber.?;
+        if (builtin.os == .windows) {
+            if (!self.socks.contains(s.handle)) {
+                if (is_send) return send_sync(s, buf);
+                return recv_sync(s, buf);
+            }
+            var wb = WsaBuf{ .len = #min(len, 0x40000000) as u32, .buf = addr };
+            var flags: u32 = 0;
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            const r = if (is_send) WSASend(s.handle as u64, &wb, 1, null, 0, &op.ov, null) else WSARecv(s.handle as u64, &wb, 1, null, &flags, &op.ov, null);
+            if (r != 0) {
+                const e = WSAGetLastError();
+                if (e != 997) return net_error_code(e);
+            }
+            self.in_flight += 1;
+            co.park();
+            if (op.status != 0) return overlapped_error(s, &op);
+            return op.bytes as usize;
+        } else {
+            if (self.ring.fd < 0) {
+                if (is_send) return send_sync(s, buf);
+                return recv_sync(s, buf);
+            }
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(&op, if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0, if (is_send) 0x4000 else 0); // IORING_OP_SEND / RECV
+            self.in_flight += 1;
+            co.park();
+            if (op.res < 0) return net_error_code(-op.res);
+            return op.res as usize;
+        }
+    }
+
     // ---------------------------------------------------------------- 读写怎么交给系统
 
     // Windows：overlapped 的 ReadFile / WriteFile 交给完成端口，等它的完成包（同步做完的也照样有一个）。
@@ -351,7 +510,7 @@ pub const Evented = struct {
         if (self.ring.fd >= 0) {
             if (self.me()) |fib| {
                 var op = UOp{ .fiber = fib, .res = 0 };
-                self.ring.submit(&op, if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset); // IORING_OP_WRITE / READ
+                self.ring.submit(&op, if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0); // IORING_OP_WRITE / READ
                 self.in_flight += 1;
                 co.park();
                 if (op.res >= 0) return op.res as usize;
@@ -377,6 +536,38 @@ const WinOverlapped = struct { internal: u64, internal_high: u64, offset: u32, o
 const WinOp = struct { ov: WinOverlapped, fiber: *co.Fiber, status: u32, bytes: u32 };
 const OverlappedEntry = struct { key: usize, overlapped: ?*WinOverlapped, internal: usize, bytes: u32 };
 
+fn zero_ov(offset: u64) WinOverlapped {
+    return .{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
+}
+
+// 套接字的 overlapped 操作带着错完成：经 WSAGetOverlappedResult 拿 WSA 的错误号
+fn overlapped_error(s: Socket, op: *WinOp) NetError {
+    var bytes: u32 = 0;
+    var flags: u32 = 0;
+    if (WSAGetOverlappedResult(s.handle as u64, &op.ov, &bytes, 0, &flags) != 0) return error.net_failed;
+    return net_error_code(WSAGetLastError());
+}
+
+// AcceptEx / ConnectEx 不在 ws2_32 里直接导出：经 WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER) 拿地址
+const Guid = struct { a: u32, b: u16, c: u16, d: [8]u8 };
+const wsaid_acceptex = Guid{ .a = 0xb5367df1, .b = 0xcbac, .c = 0x11cf, .d = .{ 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92 } };
+const wsaid_connectex = Guid{ .a = 0x25a207b9, .b = 0xddf3, .c = 0x4660, .d = .{ 0x8e, 0xe9, 0x76, 0xe5, 0x8c, 0x74, 0x06, 0x3e } };
+
+fn load_ext(s: Socket, id: *const Guid) usize {
+    var out: usize = 0;
+    var bytes: u32 = 0;
+    if (WSAIoctl(s.handle as u64, 0xC8000006, id, 16, &out, 8, &bytes, null, null) != 0) return 0;
+    return out;
+}
+
+const WsaBuf = struct { len: u32, buf: usize };
+
+extern fn WSAIoctl(s: u64, code: u32, input: *const Guid, in_len: u32, output: *usize, out_len: u32, bytes: *u32, ov: ?*WinOverlapped, done: ?*anyopaque) i32;
+extern fn WSARecv(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
+extern fn WSASend(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
+extern fn WSAGetOverlappedResult(s: u64, ov: *WinOverlapped, bytes: *u32, wait: i32, flags: *u32) i32;
+extern fn WSAGetLastError() i32;
+@link_name("setsockopt") extern fn win_setsockopt_ev(s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32) i32;
 extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
 extern fn GetQueuedCompletionStatusEx(port: ?*anyopaque, entries: [*]OverlappedEntry, n: u32, removed: *u32, ms: u32, alertable: i32) i32;
 extern fn CloseHandle(h: ?*anyopaque) i32;
@@ -496,8 +687,8 @@ const Uring = struct {
         return #ptr_from_int(*u32, self.ring + (off as usize));
     }
 
-    // 填一个 SQE（交给内核留到下次 wait 一起）；环满了先交一次
-    fn submit(self: *Uring, op: *UOp, opcode: u8, fd: i32, addr: usize, len: u32, off: u64) void {
+    // 填一个 SQE（交给内核留到下次 wait 一起）；环满了先交一次。flags 放在 rw_flags 那个联合里（accept_flags / msg_flags）
+    fn submit(self: *Uring, op: *UOp, opcode: u8, fd: i32, addr: usize, len: u32, off: u64, flags: u32) void {
         const tail = self.word(self.sq_off.tail).*;
         if (tail -% #atomic_load(self.word(self.sq_off.head), .acquire) >= self.sq_entries) {
             const r = syscall(426, self.fd, self.unsubmitted, 0 as u32, 0 as u32, 0 as usize, 0 as usize); // io_uring_enter
@@ -511,6 +702,7 @@ const Uring = struct {
         sqe.addr = addr as u64;
         sqe.len = len;
         sqe.off = off;
+        sqe.rw_flags = flags;
         sqe.user_data = #int_from_ptr(op) as u64;
         #ptr_from_int(*u32, self.ring + (self.sq_off.array as usize) + (idx as usize) * 4).* = idx;
         #atomic_store(self.word(self.sq_off.tail), tail +% 1, .release);

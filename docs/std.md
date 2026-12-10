@@ -371,7 +371,10 @@ c.resume();                                          // 跑到下一次让出或
   协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
   Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
   改了做法（自己定的）：io_uring 起不来时不退回 epoll，在循环的线程上直接读写——epoll 对普通文件总是就绪，帮不上；网络那时再加 epoll 的后端。
-- 还没做：下面列的网络、进程、文件监视、终端、信号、`select` / 取消 / 超时、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
+- 网络的 TCP（`std/io/net.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
+  `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
+  事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
+- 还没做：DNS、UDP、本地管道、双栈监听、shutdown、进程、文件监视、终端、信号、`select` / 取消 / 超时、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
   在循环的线程上直接做；别的线程叫醒循环里的协程；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：
