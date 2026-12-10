@@ -352,6 +352,30 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         }
         return make(a->type, hir::Intr::abs, {a});
     }
+    // 浮点的 #sqrt / #floor / #ceil / #trunc / #round（远离 0 的四舍五入）/ #fma(a, b, c)（a * b + c 只舍入一次）：
+    // 没写类型的字面量是 f64；整数要先 as 成浮点（不偷偷转）。#trunc(T, x) 两个参数的是整数截断（另一个内建）
+    if (name == "sqrt" || name == "floor" || name == "ceil" || (name == "trunc" && args.size() == 1) || name == "round" || name == "fma") {
+        size_t n = name == "fma" ? 3 : 1;
+        if (!takes(n, n)) return error_expr(s);
+        std::vector<hir::Expr *> xs;
+        Type *ft = nullptr;
+        for (size_t i = 0; i < n; i++) {
+            hir::Expr *x = check(args[i], ft);
+            if (x->type->kind == TK::error) return error_expr(s);
+            if (!ft && (x->type->kind == TK::untyped_float || x->type->kind == TK::untyped_int)) x = coerce(x, T.float_t(64));
+            if (!ft && !x->type->is_float()) {
+                D.error("S002", args[i]->span, "'#" + name + "' takes a float, found " + type_name(x->type) + " (convert with 'as f64')");
+                return error_expr(s);
+            }
+            if (!ft) ft = x->type;
+            x = coerce(x, ft);
+            if (x->type->kind == TK::error) return error_expr(s);
+            xs.push_back(x);
+        }
+        hir::Intr op = name == "sqrt" ? hir::Intr::sqrt : name == "floor" ? hir::Intr::floor : name == "ceil" ? hir::Intr::ceil
+                     : name == "trunc" ? hir::Intr::trunc : name == "round" ? hir::Intr::round : hir::Intr::fma;
+        return make(ft, op, std::move(xs));
+    }
     if (name == "likely" || name == "unlikely") { // #expect(c, true / false) 的简写
         if (!takes(1, 1)) return error_expr(s);
         a = expr(args[0], T.bool_t());

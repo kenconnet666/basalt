@@ -9,7 +9,8 @@
 // #output: builtin: x86_64 true
 // #output: bit_cast: 3fc00000 3f800000 2 1.5
 // #output: layout: 56 56 8 16 16 5 5 32
-// #output: src: 28 where_am_i true
+// #output: src: 29 where_am_i true
+// #output: math: 1.4142 3 -3 -2 3 7.00 1.5 2.0 -2 2.5
 import std.io;
 import builtin;
 
@@ -76,4 +77,10 @@ pub fn main() void {
     io.println($"layout: {#size_of(Big)} {comptime #size_of(Big)} {comptime #align_of(Big)} {#size_of(U)} {comptime #size_of(U)} {#size_of(Packed)} {comptime #size_of(Packed)} {buf.len}");
     const here = where_am_i();
     io.println($"src: {here.line} {here.func} {here.file.len > 0}");
+    // 浮点的数学内建：运行时和编译期算的一样
+    var fx: f64 = 2.0;
+    const fy: f32 = -2.5;
+    const ct = comptime #fma(2.0, 3.0, 1.0);
+    io.println($"math: {#sqrt(fx):.4} {#ceil(2.5)} {#floor(fy)} {#trunc(fy)} {#round(2.5)} {ct:.2} {#fma(fx, 0.5, 0.5)} {comptime #sqrt(4.0):.1} {#round(-1.5)} {#sqrt(6.25 as f32)}");
+    fx += 1;
 }

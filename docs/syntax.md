@@ -605,7 +605,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#reduce_add(v)`、`#reduce_min(v)` | `llvm.vector.reduce.fadd` / `fmin` 这类 |
 | 整数的 `#min` / `#max` / `#abs`、`#add_sat` / `#sub_sat` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组） |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
-| `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)` | `llvm.sqrt` / `fma` / `floor` |
+| `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 
 - 按向量宽度切循环、传 NaN 的 `minimum`、运行时按 CPU 分派、非规格化浮点、对齐这些在 `std.simd`，见 [std.md](std.md) 第 4 节。
 - 平台专用的指令把 `immintrin.h` 当 C 模块 import：`x86._mm256_fmadd_ps(…)`（`static inline` 的由 clang 生成定义，内联进来）；`@target("avx512f")` 的函数里能用 AVX-512。

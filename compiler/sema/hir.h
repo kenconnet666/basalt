@@ -380,6 +380,7 @@ enum class Intr : u8 {
     checked_add, checked_sub, checked_mul, // ?T：llvm.{s,u}{add,sub,mul}.with.overflow
     ctz, clz, pop_count,                   // u32：llvm.cttz / ctlz（0 时是位宽）/ ctpop
     min, max, abs,                         // 整数 llvm.smin / umin / abs；浮点 llvm.minimumnum / maximumnum / fabs
+    sqrt, floor, ceil, trunc, round, fma,  // 浮点：llvm.sqrt / floor / ceil / trunc / round（远离 0）/ fma（一次舍入）
     bit_reverse, byte_swap, rotl, rotr,    // llvm.bitreverse / bswap / fshl / fshr
     expect,                                // llvm.expect；第三个参数是概率时 expect.with.probability
     int_from_ptr, ptr_from_int, bit_cast,  // 指针和整数互转、按位重新解释（大小一样，检查过）

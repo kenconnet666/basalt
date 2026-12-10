@@ -1650,6 +1650,12 @@ private:
             if (t0->is_float()) return {b_.CreateUnaryIntrinsic(I::fabs, v[0].a)};
             if (!signed_int(t0)) return v[0];
             return {b_.CreateIntrinsic(I::abs, {v[0].a->getType()}, {v[0].a, b_.getFalse()})}; // 最小值的绝对值回绕成它自己
+        case hir::Intr::sqrt: return {b_.CreateUnaryIntrinsic(I::sqrt, v[0].a)};
+        case hir::Intr::floor: return {b_.CreateUnaryIntrinsic(I::floor, v[0].a)};
+        case hir::Intr::ceil: return {b_.CreateUnaryIntrinsic(I::ceil, v[0].a)};
+        case hir::Intr::trunc: return {b_.CreateUnaryIntrinsic(I::trunc, v[0].a)};
+        case hir::Intr::round: return {b_.CreateUnaryIntrinsic(I::round, v[0].a)};
+        case hir::Intr::fma: return {b_.CreateIntrinsic(I::fma, {v[0].a->getType()}, {v[0].a, v[1].a, v[2].a})};
         case hir::Intr::bit_reverse: return {b_.CreateUnaryIntrinsic(I::bitreverse, v[0].a)};
         case hir::Intr::byte_swap: return {b_.CreateUnaryIntrinsic(I::bswap, v[0].a)};
         case hir::Intr::rotl: case hir::Intr::rotr:

@@ -817,6 +817,21 @@ private:
             if (v[0].kind == CK::float_) return mk_float(std::fabs(v[0].f));
             if (!ints()) return {};
             return mk_int(t0, is_signed(t0) ? fit(v[0].i, t0).abs() : fit(v[0].i, t0));
+        case hir::Intr::sqrt: case hir::Intr::floor: case hir::Intr::ceil: case hir::Intr::trunc: case hir::Intr::round: case hir::Intr::fma: {
+            if (v[0].kind != CK::float_) return {};
+            bool f32 = t0->kind == TK::float_ && cast<FloatType>(t0)->bits == 32; // f32 按 f32 算（fma 在 f64 里算再舍入会差一点）
+            double a = v[0].f;
+            switch (x->op) {
+            case hir::Intr::sqrt: return mk_float(f32 ? (double)std::sqrt((float)a) : std::sqrt(a));
+            case hir::Intr::floor: return mk_float(std::floor(a));
+            case hir::Intr::ceil: return mk_float(std::ceil(a));
+            case hir::Intr::trunc: return mk_float(std::trunc(a));
+            case hir::Intr::round: return mk_float(std::round(a));
+            default:
+                if (v[1].kind != CK::float_ || v[2].kind != CK::float_) return {};
+                return mk_float(f32 ? (double)std::fma((float)a, (float)v[1].f, (float)v[2].f) : std::fma(a, v[1].f, v[2].f));
+            }
+        }
         case hir::Intr::bit_reverse: return ints() ? mk_int(t0, fit(v[0].i, t0).reverseBits()) : CtVal{};
         case hir::Intr::byte_swap: return ints() ? mk_int(t0, fit(v[0].i, t0).byteSwap()) : CtVal{};
         case hir::Intr::rotl: case hir::Intr::rotr: {

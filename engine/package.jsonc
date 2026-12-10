@@ -1,0 +1,4 @@
+// 用 basalt 重写的 C++ 引擎模块（L7，docs/plan.md）：用真实的代码检验语言和 std。原来的 C++ 在 C:\code\basalt-cpp（标签 cpp-final）
+{
+  "name": "engine",
+}

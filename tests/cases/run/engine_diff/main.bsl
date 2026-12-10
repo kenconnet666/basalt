@@ -1,0 +1,161 @@
+// L7：engine.diff（移植自 C++ 引擎的 src/text/buffer/diff.cpp），测试也照那边的三个搬：
+// 随机序列上 Myers 最短、histogram 正确；按行的改动集中在真正改了的行；重复很多、改动很多也正确
+// #test
+// #output: ok   随机序列上 Myers 最短、histogram 正确
+// #output: ok   按行：改动集中在真正改了的行
+// #output: ok   重复很多的行和改动很多也正确
+// #output: 3 passed, 0 failed
+import std.mem;
+import std.testing;
+import std.{List};
+import engine.diff;
+
+// 按段把 a 改成 b，查段确实把一边变成另一边；返回改动的记号数
+fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize {
+    const al = testing.allocator();
+    var out: List(u32) = .{};
+    defer out.deinit(al);
+    var pos: usize = 0;
+    var changed: usize = 0;
+    for (hunks) |h| {
+        try #expect(h.old_start as usize >= pos);
+        try #expect((h.old_start as usize) - pos == (h.new_start as usize) - out.len());
+        try out.append_slice(al, a[pos..h.old_start]);
+        try out.append_slice(al, b[h.new_start..h.new_end]);
+        changed += ((h.old_end - h.old_start) + (h.new_end - h.new_start)) as usize;
+        pos = h.old_end;
+    }
+    try out.append_slice(al, a[pos..]);
+    try #expect(out.len() == b.len);
+    for (b, 0..) |t, i| try #expect(out.items[i] == t);
+    return changed;
+}
+
+// 最短编辑距离（只有插入删除），O(nm) 的动态规划，给小例子对照 Myers 是不是最短
+fn edit_distance(a: []const u32, b: []const u32) !usize {
+    const al = testing.allocator();
+    var prev = try mem.alloc(al, usize, b.len + 1);
+    defer mem.free(al, prev);
+    var cur = try mem.alloc(al, usize, b.len + 1);
+    defer mem.free(al, cur);
+    for (0..b.len + 1) |j| prev[j] = j;
+    for (1..a.len + 1) |i| {
+        cur[0] = i;
+        for (1..b.len + 1) |j| cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] else #min(prev[j], cur[j - 1]) + 1;
+        const t = prev;
+        prev = cur;
+        cur = t;
+    }
+    return prev[b.len];
+}
+
+// 固定种子的伪随机数（xorshift64*）：结果和平台无关
+const Rng = struct {
+    s: u64,
+
+    fn next(self: *Rng) u32 {
+        self.s ^= self.s >> 12;
+        self.s ^= self.s << 25;
+        self.s ^= self.s >> 27;
+        return ((self.s *% 2685821657736338717) >> 32) as u32;
+    }
+};
+
+test "随机序列上 Myers 最短、histogram 正确" {
+    const al = testing.allocator();
+    var rng = Rng{ .s = 17 };
+    for (0..400) |_| {
+        var a: List(u32) = .{};
+        defer a.deinit(al);
+        for (0..rng.next() % 60) |_| try a.push(al, rng.next() % 8);
+        var b = try a.clone(al);
+        defer b.deinit(al);
+        for (0..rng.next() % 6) |_| { // 在 a 上做几处增删改
+            const at: usize = if (b.len() == 0) 0 else rng.next() % (b.len() as u32);
+            const op = rng.next() % 3;
+            if (op == 0) {
+                try b.insert(al, at, rng.next() % 8);
+            } else if (op == 1) {
+                if (b.len() > 0) _ = b.remove(at);
+            } else if (b.len() > 0) {
+                b.items[at] = rng.next() % 8;
+            }
+        }
+        const hm = try diff.tokens(al, a.items, b.items, .myers);
+        defer mem.free(al, hm);
+        try #expect(try check_hunks(a.items, b.items, hm) == try edit_distance(a.items, b.items));
+        const hh = try diff.tokens(al, a.items, b.items, .histogram);
+        defer mem.free(al, hh);
+        _ = try check_hunks(a.items, b.items, hh);
+    }
+}
+
+test "按行：改动集中在真正改了的行" {
+    const al = testing.allocator();
+    const a = "int main() {\n    int x = 1;\n    return x;\n}\n";
+    const b = "int main() {\n    int x = 2;\n    int y = 3;\n    return x;\n}\n";
+    const hunks = try diff.lines(al, a, b, .histogram);
+    defer mem.free(al, hunks);
+    try #expect(hunks.len == 1);
+    try #expect(hunks[0] == diff.Hunk{ .old_start = 1, .old_end = 2, .new_start = 1, .new_end = 3 });
+    const p = try diff.edits(al, a, b, .histogram);
+    defer mem.free(al, p);
+    try #expect(p.len == 1);
+    try #expect(mem.eql(a[p[0].old_start..p[0].old_end], "    int x = 1;\n"));
+    try #expect(mem.eql(b[p[0].new_start..p[0].new_end], "    int x = 2;\n    int y = 3;\n"));
+    // 末行没有换行、一边是空的
+    const e1 = try diff.edits(al, "", "abc", .histogram);
+    defer mem.free(al, e1);
+    try #expect(e1.len == 1);
+    const e2 = try diff.edits(al, "a\nb", "a\nc", .histogram);
+    defer mem.free(al, e2);
+    try #expect(e2[0] == diff.Edit{ .old_start = 2, .old_end = 3, .new_start = 2, .new_end = 3 });
+    const e3 = try diff.edits(al, "same\n", "same\n", .histogram);
+    defer mem.free(al, e3);
+    try #expect(e3.len == 0);
+    // 公共头尾按字节去掉后行号、偏移照样对
+    var head: List(u8) = .{};
+    defer head.deinit(al);
+    for (0..1000) |_| try head.push(al, 'h');
+    try head.push(al, '\n');
+    var tail: List(u8) = .{};
+    defer tail.deinit(al);
+    for (0..1000) |_| try tail.push(al, 't');
+    var x: List(u8) = .{};
+    defer x.deinit(al);
+    var y: List(u8) = .{};
+    defer y.deinit(al);
+    for ([_][]const u8{ head.items, head.items, "old\n", tail.items }) |part| try x.append_slice(al, part);
+    for ([_][]const u8{ head.items, head.items, "new\n", tail.items }) |part| try y.append_slice(al, part);
+    const big = try diff.lines(al, x.items, y.items, .histogram);
+    defer mem.free(al, big);
+    try #expect(big.len == 1);
+    try #expect(big[0] == diff.Hunk{ .old_start = 2, .old_end = 3, .new_start = 2, .new_end = 3 });
+    x.clear();
+    y.clear();
+    for ([_][]const u8{ head.items, "abc", tail.items }) |part| try x.append_slice(al, part);
+    for ([_][]const u8{ head.items, "abd", tail.items }) |part| try y.append_slice(al, part);
+    const bp = try diff.edits(al, x.items, y.items, .histogram); // 同一行里的改动：整行换
+    defer mem.free(al, bp);
+    try #expect(bp.len == 1);
+    try #expect(bp[0] == diff.Edit{ .old_start = 1001, .old_end = 2004, .new_start = 1001, .new_end = 2004 });
+}
+
+test "重复很多的行和改动很多也正确" {
+    const al = testing.allocator();
+    const a = try mem.alloc(al, u32, 5000);
+    defer mem.free(al, a);
+    const b = try mem.alloc(al, u32, 5000);
+    defer mem.free(al, b);
+    var rng = Rng{ .s = 23 };
+    for (0..a.len) |i| {
+        a[i] = rng.next() % 3; // 每个记号出现上千次：histogram 退回 Myers，Myers 碰到代价上限
+        b[i] = rng.next() % 3;
+    }
+    const hh = try diff.tokens(al, a, b, .histogram);
+    defer mem.free(al, hh);
+    _ = try check_hunks(a, b, hh);
+    const hm = try diff.tokens(al, a, b, .myers);
+    defer mem.free(al, hm);
+    _ = try check_hunks(a, b, hm);
+}
