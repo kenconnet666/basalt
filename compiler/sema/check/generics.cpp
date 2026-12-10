@@ -587,11 +587,26 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
                 }
             }
             if (!(fixed[i].value = comptime_value(check(a, want), a->span))) return error_expr(n->span);
-        } else if ((!isa<AnonInit>(a) || isa<InferTypeExpr>(p.type)) && !isa<EnumLit>(a) && !isa<NullLit>(a) && !isa<Lambda>(a)) {
-            checked[i] = check(a, nullptr); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
-            // 具名函数交给函数类型的参数（less: *fn (*const T, *const T) bool）：没有期望的类型时它是 Fn，只拿来推断，
-            // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
-            if (isa<hir::MakeClosure>(checked[i]) && (isa<Ident>(a) || isa<Field>(a)) && !isa<InferTypeExpr>(p.type)) recheck[i] = true;
+        } else {
+            // 参数的类型不靠推断（d: time.Duration）：照它查实参，.from_ms(30)、.{ … }、null 这样的要它落地；
+            // 类型里用到别的编译期参数解析不了时不给（报的错去掉），照下面推断的做法
+            Type *want = nullptr;
+            if (!has_infer(p.type) && !isa<Lambda>(a)) {
+                size_t before = D.count();
+                want = W.mods[unit]->type_in(owner, p.type);
+                if (D.count() != before || want->kind == TK::error) {
+                    D.truncate(before);
+                    want = nullptr;
+                }
+            }
+            if (want) {
+                checked[i] = check(a, want);
+            } else if ((!isa<AnonInit>(a) || isa<InferTypeExpr>(p.type)) && !isa<EnumLit>(a) && !isa<NullLit>(a) && !isa<Lambda>(a)) {
+                checked[i] = check(a, nullptr); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
+                // 具名函数交给函数类型的参数（less: *fn (*const T, *const T) bool）：没有期望的类型时它是 Fn，只拿来推断，
+                // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
+                if (isa<hir::MakeClosure>(checked[i]) && (isa<Ident>(a) || isa<Field>(a)) && !isa<InferTypeExpr>(p.type)) recheck[i] = true;
+            }
         }
     }
     // lambda 实参：参数类型推出来以后在这里试着查它的体，推 Fn(T) $R 的 $R

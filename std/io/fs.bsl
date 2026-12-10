@@ -17,10 +17,13 @@ import std.sync;
 import std.thread;
 import std.collections;
 
-pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory };
+pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };
 
 /// 起不了新的并发单元（线程 / 协程）
 pub const SpawnError = error{ system_resources, out_of_memory };
+
+/// 所在的并发单元被取消了（组被取消、超时）：正在等 / 以后要等的操作返回它，try 一路退出去
+pub const Canceled = error{canceled};
 
 pub const OpenOptions = struct {
     read: bool = true,
@@ -78,10 +81,13 @@ pub const Io = interface {
     fn make_dir(self: *Self, path: []const u8) FsError!void;
     /// 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
     fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry;
-    fn sleep(self: *Self, d: time.Duration) void;
+    /// 睡 d（被取消时提前醒、返回 error.canceled）
+    fn sleep(self: *Self, d: time.Duration) Canceled!void;
     /// 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个协程）；ctx 归调用方管，start 跑完以前别放。
-    /// 带类型的用 io.Group
-    fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!void;
+    /// 返回取消它用的句柄（事件版是协程，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
+    fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque;
+    /// 取消 spawn 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
+    fn cancel(self: *Self, unit: *anyopaque) void;
     /// 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；阻塞版睡线程、事件版让出协程
     fn futex_wait(self: *Self, addr: *const u32, expect: u32) void;
     /// 叫醒等 addr 的（1 个或者全部）
@@ -259,21 +265,23 @@ pub const Blocking = struct {
         return read_dir_path(a, path);
     }
 
-    pub fn sleep(self: *Blocking, d: time.Duration) void {
+    pub fn sleep(self: *Blocking, d: time.Duration) Canceled!void {
         _ = self;
-        if (builtin.os == .windows) {
-            Sleep(((d.ns + 999999) / 1000000) as u32);
-        } else {
-            var ts = Timespec{ .sec = (d.ns / 1000000000) as i64, .nsec = (d.ns % 1000000000) as i64 };
-            while (nanosleep(&ts, &ts) != 0) {}
-        }
+        sleep_thread(d);
     }
 
-    /// 一个新线程（跑完自己收拾）
-    pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!void {
+    /// 一个新线程（跑完自己收拾）；没有取消用的句柄
+    pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
         var t = try thread.spawn(mem.gpa(), .{}, call_start, .{ start, ctx });
         t.detach();
+        return null;
+    }
+
+    /// 阻塞版不会拿到句柄（spawn 给的是空）
+    pub fn cancel(self: *Blocking, unit: *anyopaque) void {
+        _ = self;
+        _ = unit;
     }
 
     pub fn futex_wait(self: *Blocking, addr: *const u32, expect: u32) void {
@@ -319,6 +327,16 @@ pub const Blocking = struct {
 
 fn call_start(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
     start(ctx);
+}
+
+/// 让当前线程睡 d（阻塞版的 sleep；事件版在协程外面时也用）
+pub fn sleep_thread(d: time.Duration) void {
+    if (builtin.os == .windows) {
+        Sleep(((d.ns + 999999) / 1000000) as u32);
+    } else {
+        var ts = Timespec{ .sec = (d.ns / 1000000000) as i64, .nsec = (d.ns % 1000000000) as i64 };
+        while (nanosleep(&ts, &ts) != 0) {}
+    }
 }
 
 var blocking_state: Blocking = .{};

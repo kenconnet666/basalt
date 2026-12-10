@@ -13,7 +13,7 @@ const Log = struct {
 };
 
 fn sleeper(fs: io.Io, ms: u64, id: u32, log: *Log) void {
-    fs.sleep(.from_ms(ms));
+    fs.sleep(.from_ms(ms)) catch return;
     log.order[log.n] = id;
     log.n += 1;
 }
@@ -49,7 +49,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
 }
 
 fn nap(fs: io.Io, count: *u32) void {
-    fs.sleep(.from_ms(20));
+    fs.sleep(.from_ms(20)) catch return;
     count.* += 1;
 }
 

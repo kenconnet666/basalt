@@ -1,0 +1,90 @@
+// 取消和超时（事件版 Io，std.md 第 3.3 节）：Group.cancel 叫醒在睡的、撤掉在等的 accept（IOCP 的 CancelIoEx / io_uring 的 ASYNC_CANCEL），
+// 它们拿到 error.canceled、defer 照跑，wait 等它们退出；取消以后再等的操作直接返回 error.canceled；
+// with_timeout：超时取消、返回 timed_out；先做完的马上返回（不等计时器）
+// #output: sleep canceled cleanup | accept canceled | again canceled
+// #output: timeout: slow timed_out | fast ok 1
+import std.io;
+import std.mem;
+import std.time;
+
+const Log = struct {
+    text: [128]u8 = undefined,
+    n: usize = 0,
+
+    fn add(self: *Log, s: []const u8) void {
+        for (s) |c| {
+            self.text[self.n] = c;
+            self.n += 1;
+        }
+    }
+};
+
+fn long_sleep(fs: io.Io, log: *Log) void {
+    defer log.add(" cleanup");
+    fs.sleep(.from_secs(30)) catch |e| {
+        if (e == error.canceled) log.add("sleep canceled");
+        return;
+    };
+    log.add("sleep finished?");
+}
+
+fn waits_accept(fs: io.Io, l: io.TcpListener, log: *Log) void {
+    if (l.accept(fs)) |c| {
+        c.close(fs);
+        log.add(" | accepted?");
+    } else |e| {
+        if (e == error.canceled) log.add(" | accept canceled");
+        // 取消以后再等：直接返回 error.canceled，不停下来
+        fs.sleep(.from_secs(30)) catch |e2| {
+            if (e2 == error.canceled) log.add(" | again canceled");
+        };
+    }
+}
+
+fn canceller(fs: io.Io, g: *io.Group) void {
+    fs.sleep(.from_ms(30)) catch return;
+    g.cancel();
+}
+
+fn slow(fs: io.Io) void {
+    fs.sleep(.from_secs(30)) catch return;
+}
+
+fn fast(fs: io.Io, hits: *u32) void {
+    fs.sleep(.from_ms(5)) catch return;
+    hits.* += 1;
+}
+
+fn exercise(fs: io.Io, a: mem.Allocator) !void {
+    var log = Log{};
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    {
+        var g = io.Group.init(fs, a);
+        try g.spawn(long_sleep, .{ fs, &log });
+        try g.spawn(waits_accept, .{ fs, l, &log });
+        // 取消的那个不在组里（不然它把自己也取消了）：自己再起一个组
+        var killer = io.Group.init(fs, a);
+        try killer.spawn(canceller, .{ fs, &g });
+        g.wait();
+        killer.wait();
+    }
+    io.print($"{log.text[0..log.n]}\n");
+
+    const t0 = time.Instant.now();
+    var slow_result: []const u8 = "ok";
+    io.with_timeout(fs, a, .from_ms(30), slow, .{fs}) catch |e| {
+        slow_result = if (e == error.timed_out) "timed_out" else "error?";
+    };
+    var hits: u32 = 0;
+    try io.with_timeout(fs, a, .from_secs(30), fast, .{ fs, &hits });
+    const took = t0.elapsed().ms();
+    io.print($"timeout: slow {slow_result} | fast ok {hits}{if (took > 10000) " (waited for the timer?)" else ""}\n");
+}
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
+    try ev.run(exercise, .{ ev.io(), a });
+}

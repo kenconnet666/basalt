@@ -374,7 +374,11 @@ c.resume();                                          // 跑到下一次让出或
 - 网络的 TCP（`std/io/net.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
-- 还没做：DNS、UDP、本地管道、双栈监听、shutdown、进程、文件监视、终端、信号、`select` / 取消 / 超时、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
+- 取消和超时（用例 `run/cancel`）：`Io.spawn` 返回句柄（事件版是协程、阻塞版是空），`Io.cancel(unit)`；事件版取消时在睡的作废计时器、马上叫醒，
+  在等系统的撤掉操作（Windows `CancelIoEx`、Linux `IORING_OP_ASYNC_CANCEL`），等的操作返回 `error.canceled`（`FsError` / `NetError` 加了它，`sleep` 返回 `Canceled!void`），
+  已经做完的照常返回；取消以后再等的操作直接返回 `error.canceled`；等 futex（`Group.wait`）不算。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
+  先做完的马上返回）。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
+- 还没做：DNS、UDP、本地管道、双栈监听、shutdown、进程、文件监视、终端、信号、`select`、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
   在循环的线程上直接做；别的线程叫醒循环里的协程；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：

@@ -13,7 +13,7 @@
 
 import builtin;
 
-pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed };
+pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed, canceled };
 
 /// IPv4 / IPv6 地址 + 端口（不查 DNS）
 pub const Address = struct {

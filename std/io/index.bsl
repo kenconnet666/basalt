@@ -6,10 +6,10 @@ import std.fmt;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, FixedWriter, ListWriter};
-pub import .fs.{Io, File, Stat, DirEntry, OpenOptions, FsError, SpawnError, Blocking, blocking, read_file, write_file, write_atomic, free_dir};
+pub import .fs.{Io, File, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, free_dir};
 pub import .evented.{Evented};
 pub import .net.{Address, Socket, TcpListener, TcpStream, NetError};
-pub import .group.{Group};
+pub import .group.{Group, with_timeout, TimeoutError};
 
 /// write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；
 /// out_of_memory：写进要分配的地方（ListWriter）要不到内存

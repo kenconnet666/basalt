@@ -33,6 +33,21 @@ fn timer_less(a: *const Timer, b: *const Timer) bool {
 
 const Waiter = struct { addr: *const u32, fiber: *co.Fiber };
 
+// 停下来的协程在等什么（放在它自己的栈上，fiber.sched 指着）：取消时照它撤
+const WaitKind = enum(u8) { timer, futex, os };
+const Wait = struct {
+    kind: WaitKind,
+    seq: u64, // 计时器的序号
+    handle: usize, // Windows：发起操作的句柄
+    op: usize, // Windows：OVERLAPPED 的地址；Linux：SQE 的 user_data
+};
+
+fn park_on(fib: *co.Fiber, w: *Wait) void {
+    fib.sched = w;
+    co.park();
+    fib.sched = null;
+}
+
 // Windows：循环打开的文件（overlapped）的顺序读写位置
 const FilePos = struct { pos: u64, append: bool };
 
@@ -47,6 +62,7 @@ pub const Evented = struct {
     waiters: List(Waiter),
     files: HashMap(i64, FilePos),
     socks: HashMap(i64, bool), // Windows：循环建的、接到完成端口上的套接字（值是不是 IPv6）
+    dead_timers: HashMap(u64, bool), // 它的协程被取消了的计时器（按序号；到期弹出来时丢掉，不碰它的协程）
     accept_ex: usize, // Windows：AcceptEx / ConnectEx 的地址（第一次用时经 WSAIoctl 拿）
     connect_ex: usize,
     live: usize, // spawn 起的还没做完的协程
@@ -68,6 +84,7 @@ pub const Evented = struct {
             .waiters = .{},
             .files = .{},
             .socks = .{},
+            .dead_timers = .{},
             .accept_ex = 0,
             .connect_ex = 0,
             .live = 0,
@@ -91,6 +108,7 @@ pub const Evented = struct {
         self.waiters.deinit(self.a);
         self.files.deinit(self.a);
         self.socks.deinit(self.a);
+        self.dead_timers.deinit(self.a);
         if (builtin.os == .windows) {
             _ = CloseHandle(self.port);
         } else {
@@ -134,12 +152,14 @@ pub const Evented = struct {
                 const now = time.Instant.now().ns;
                 timeout = if (t.deadline > now) t.deadline - now else 0;
             }
-            if (timeout == null and self.in_flight == 0) #panic("io.Evented: every coroutine is waiting and nothing can wake them (a deadlock)");
+            if (timeout == null and self.in_flight == 0 and self.ready.is_empty()) #panic("io.Evented: every coroutine is waiting and nothing can wake them (a deadlock)");
+            if (!self.ready.is_empty()) timeout = 0; // 取消时叫醒的：只收一下已经完成的，不等
             self.wait_os(timeout);
             const now = time.Instant.now().ns;
             while (self.timers.peek()) |t| {
                 if (t.deadline > now) break;
                 _ = self.timers.pop();
+                if (self.dead_timers.remove(t.seq) != null) continue; // 协程被取消时已经叫醒了（可能都做完了）
                 self.push_ready(t.fiber);
             }
         }
@@ -177,8 +197,7 @@ pub const Evented = struct {
         } else if (self.ring.fd >= 0) {
             self.ring.wait(self, timeout);
         } else if (timeout) |t| {
-            var b: Blocking = .{};
-            b.sleep(.{ .ns = t });
+            sleep_thread(.{ .ns = t });
         }
     }
 
@@ -285,32 +304,66 @@ pub const Evented = struct {
         return read_dir_path(a, path);
     }
 
-    pub fn sleep(self: *Evented, d: time.Duration) void {
+    pub fn sleep(self: *Evented, d: time.Duration) Canceled!void {
         if (self.me()) |fib| {
+            if (fib.canceled) return error.canceled;
             self.seq += 1;
-            self.timers.push(self.a, .{ .deadline = time.Instant.now().ns + d.ns, .seq = self.seq, .fiber = fib }) catch #panic("io.Evented: out of memory");
-            co.park();
+            const seq = self.seq;
+            self.timers.push(self.a, .{ .deadline = time.Instant.now().ns + d.ns, .seq = seq, .fiber = fib }) catch #panic("io.Evented: out of memory");
+            var w = Wait{ .kind = .timer, .seq = seq, .handle = 0, .op = 0 };
+            park_on(fib, &w);
+            if (fib.canceled) return error.canceled;
         } else {
-            var b: Blocking = .{};
-            b.sleep(d);
+            sleep_thread(d);
         }
     }
 
-    /// 一个协程（放进就绪队列，循环接着跑它）
-    pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!void {
+    /// 一个协程（放进就绪队列，循环接着跑它）；句柄就是它（做完以前有效）
+    pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
         self.live += 1;
         self.push_ready(f);
+        return f;
+    }
+
+    /// 取消一个协程：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
+    /// Linux IORING_OP_ASYNC_CANCEL），完成时它拿到 error.canceled；没在等的，下一个要等的操作直接返回 error.canceled。
+    /// 等 futex（Group.wait）不算：组里的还没做完就不能走
+    pub fn cancel(self: *Evented, unit: *anyopaque) void {
+        const f = unit as *co.Fiber;
+        if (f.canceled or f.is_done()) return;
+        f.canceled = true;
+        const p = f.sched orelse return;
+        const w = p as *Wait;
+        if (w.kind == .timer) {
+            self.dead_timers.put(self.a, w.seq, true) catch #panic("io.Evented: out of memory");
+            f.sched = null;
+            self.push_ready(f);
+        } else if (w.kind == .os) {
+            if (builtin.os == .windows) {
+                _ = CancelIoEx(#ptr_from_int(*anyopaque, w.handle), #ptr_from_int(*WinOverlapped, w.op));
+            } else {
+                self.ring.cancel(w.op);
+            }
+        }
     }
 
     pub fn futex_wait(self: *Evented, addr: *const u32, expect: u32) void {
         if (self.me()) |fib| {
             if (#atomic_load(addr, .acquire) != expect) return;
             self.waiters.push(self.a, .{ .addr = addr, .fiber = fib }) catch #panic("io.Evented: out of memory");
-            co.park();
+            var w = Wait{ .kind = .futex, .seq = 0, .handle = 0, .op = 0 };
+            park_on(fib, &w);
         } else {
             _ = sync.futex_wait(addr, expect, null);
         }
+    }
+
+    // 等一个交给系统的操作做完：handle / op 是取消时要的（Windows：句柄和 OVERLAPPED；Linux：SQE 的 user_data）
+    fn wait_op(self: *Evented, fib: *co.Fiber, handle: usize, op: usize) void {
+        self.in_flight += 1;
+        var w = Wait{ .kind = .os, .seq = 0, .handle = handle, .op = op };
+        park_on(fib, &w);
     }
 
     pub fn futex_wake(self: *Evented, addr: *const u32, all: bool) void {
@@ -337,6 +390,7 @@ pub const Evented = struct {
 
     pub fn tcp_accept(self: *Evented, l: Socket) NetError!Socket {
         const fib = self.me() orelse return tcp_accept_sync(l);
+        if (fib.canceled) return error.canceled;
         if (builtin.os == .windows) {
             const v6 = self.socks.get(l.handle) orelse return tcp_accept_sync(l);
             if (self.accept_ex == 0) self.accept_ex = load_ext(l, &wsaid_acceptex);
@@ -352,10 +406,9 @@ pub const Evented = struct {
                     return net_error_code(e);
                 }
             }
-            self.in_flight += 1;
-            co.park();
+            self.wait_op(fib, l.handle as usize, #int_from_ptr(&op.ov));
             if (op.status != 0) {
-                const e = overlapped_error(l, &op);
+                const e = if (op.status == 0xC0000120) error.canceled else overlapped_error(l, &op); // STATUS_CANCELLED
                 close_sock(s);
                 return e;
             }
@@ -370,10 +423,9 @@ pub const Evented = struct {
         } else {
             if (self.ring.fd < 0) return tcp_accept_sync(l);
             var op = UOp{ .fiber = fib, .res = 0 };
-            self.ring.submit(&op, 13, l.handle as i32, 0, 0, 0, 0x80000); // IORING_OP_ACCEPT，accept_flags = SOCK_CLOEXEC
-            self.in_flight += 1;
-            co.park();
-            if (op.res < 0) return net_error_code(-op.res);
+            self.ring.submit(#int_from_ptr(&op), 13, l.handle as i32, 0, 0, 0, 0x80000); // IORING_OP_ACCEPT，accept_flags = SOCK_CLOEXEC
+            self.wait_op(fib, 0, #int_from_ptr(&op));
+            if (op.res < 0) return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res); // ECANCELED
             const s = Socket{ .handle = op.res as i64 };
             set_nodelay(s);
             return s;
@@ -382,6 +434,7 @@ pub const Evented = struct {
 
     pub fn tcp_connect(self: *Evented, addr: Address) NetError!Socket {
         const fib = self.me() orelse return tcp_connect_sync(addr);
+        if (fib.canceled) return error.canceled;
         if (builtin.os == .windows) {
             const s = try new_socket(addr.v6);
             errdefer close_sock(s);
@@ -397,9 +450,8 @@ pub const Evented = struct {
                 const e = WSAGetLastError();
                 if (e != 997) return net_error_code(e);
             }
-            self.in_flight += 1;
-            co.park();
-            if (op.status != 0) return overlapped_error(s, &op);
+            self.wait_op(fib, s.handle as usize, #int_from_ptr(&op.ov));
+            if (op.status != 0) return if (op.status == 0xC0000120) error.canceled else overlapped_error(s, &op);
             _ = win_setsockopt_ev(s.handle as u64, 0xFFFF, 0x7010, null, 0); // SO_UPDATE_CONNECT_CONTEXT
             set_nodelay(s);
             return s;
@@ -408,12 +460,11 @@ pub const Evented = struct {
             const s = try new_socket(addr.v6);
             var sa = to_sockaddr(addr);
             var op = UOp{ .fiber = fib, .res = 0 };
-            self.ring.submit(&op, 16, s.handle as i32, #int_from_ptr(&sa.bytes), 0, sa.len as u64, 0); // IORING_OP_CONNECT：off 放地址的长度
-            self.in_flight += 1;
-            co.park();
+            self.ring.submit(#int_from_ptr(&op), 16, s.handle as i32, #int_from_ptr(&sa.bytes), 0, sa.len as u64, 0); // IORING_OP_CONNECT：off 放地址的长度
+            self.wait_op(fib, 0, #int_from_ptr(&op));
             if (op.res < 0) {
                 close_sock(s);
-                return net_error_code(-op.res);
+                return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res);
             }
             set_nodelay(s);
             return s;
@@ -448,6 +499,7 @@ pub const Evented = struct {
             return recv_sync(s, buf);
         }
         const fib = in_fiber.?;
+        if (fib.canceled) return error.canceled;
         if (builtin.os == .windows) {
             if (!self.socks.contains(s.handle)) {
                 if (is_send) return send_sync(s, buf);
@@ -461,9 +513,8 @@ pub const Evented = struct {
                 const e = WSAGetLastError();
                 if (e != 997) return net_error_code(e);
             }
-            self.in_flight += 1;
-            co.park();
-            if (op.status != 0) return overlapped_error(s, &op);
+            self.wait_op(fib, s.handle as usize, #int_from_ptr(&op.ov));
+            if (op.status != 0) return if (op.status == 0xC0000120) error.canceled else overlapped_error(s, &op);
             return op.bytes as usize;
         } else {
             if (self.ring.fd < 0) {
@@ -471,10 +522,9 @@ pub const Evented = struct {
                 return recv_sync(s, buf);
             }
             var op = UOp{ .fiber = fib, .res = 0 };
-            self.ring.submit(&op, if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0, if (is_send) 0x4000 else 0); // IORING_OP_SEND / RECV
-            self.in_flight += 1;
-            co.park();
-            if (op.res < 0) return net_error_code(-op.res);
+            self.ring.submit(#int_from_ptr(&op), if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0, if (is_send) 0x4000 else 0); // IORING_OP_SEND / RECV
+            self.wait_op(fib, 0, #int_from_ptr(&op));
+            if (op.res < 0) return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res);
             return op.res as usize;
         }
     }
@@ -485,6 +535,7 @@ pub const Evented = struct {
     // 缓冲给地址（读写共用，写的那边是 const 的）
     fn win_rw(self: *Evented, f: File, addr: usize, len: usize, offset: u64, is_write: bool) FsError!usize {
         const fib = self.me() orelse #panic("io.Evented: a file the loop opened was read or written outside its coroutines");
+        if (fib.canceled) return error.canceled;
         var op = WinOp{ .ov = .{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null }, .fiber = fib, .status = 0, .bytes = 0 };
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         const n = #min(len, 0x40000000) as u32;
@@ -497,9 +548,9 @@ pub const Evented = struct {
                 return if (is_write) error.write_failed else error.read_failed;
             }
         }
-        self.in_flight += 1;
-        co.park();
+        self.wait_op(fib, f.handle as usize, #int_from_ptr(&op.ov));
         if (op.status == 0) return op.bytes as usize;
+        if (op.status == 0xC0000120) return error.canceled; // STATUS_CANCELLED
         if (op.status == 0xC0000011) return 0; // STATUS_END_OF_FILE
         if (op.status == 0xC000007F) return error.no_space; // STATUS_DISK_FULL
         return if (is_write) error.write_failed else error.read_failed;
@@ -509,11 +560,12 @@ pub const Evented = struct {
     fn uring_or_blocking(self: *Evented, f: File, addr: usize, len: usize, offset: u64, is_write: bool) FsError!usize {
         if (self.ring.fd >= 0) {
             if (self.me()) |fib| {
+                if (fib.canceled) return error.canceled;
                 var op = UOp{ .fiber = fib, .res = 0 };
-                self.ring.submit(&op, if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0); // IORING_OP_WRITE / READ
-                self.in_flight += 1;
-                co.park();
+                self.ring.submit(#int_from_ptr(&op), if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0); // IORING_OP_WRITE / READ
+                self.wait_op(fib, 0, #int_from_ptr(&op));
                 if (op.res >= 0) return op.res as usize;
+                if (op.res == -125 or fib.canceled) return error.canceled;
                 if (-op.res == 28) return error.no_space; // ENOSPC
                 return if (is_write) error.write_failed else error.read_failed;
             }
@@ -569,6 +621,7 @@ extern fn WSAGetOverlappedResult(s: u64, ov: *WinOverlapped, bytes: *u32, wait: 
 extern fn WSAGetLastError() i32;
 @link_name("setsockopt") extern fn win_setsockopt_ev(s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32) i32;
 extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
+extern fn CancelIoEx(h: ?*anyopaque, ov: ?*WinOverlapped) i32;
 extern fn GetQueuedCompletionStatusEx(port: ?*anyopaque, entries: [*]OverlappedEntry, n: u32, removed: *u32, ms: u32, alertable: i32) i32;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetLastError() u32;
@@ -687,8 +740,9 @@ const Uring = struct {
         return #ptr_from_int(*u32, self.ring + (off as usize));
     }
 
-    // 填一个 SQE（交给内核留到下次 wait 一起）；环满了先交一次。flags 放在 rw_flags 那个联合里（accept_flags / msg_flags）
-    fn submit(self: *Uring, op: *UOp, opcode: u8, fd: i32, addr: usize, len: u32, off: u64, flags: u32) void {
+    // 填一个 SQE（交给内核留到下次 wait 一起）；环满了先交一次。user 是完成时认它用的（UOp 的地址；取消请求是 0）、
+    // flags 放在 rw_flags 那个联合里（accept_flags / msg_flags）
+    fn submit(self: *Uring, user: usize, opcode: u8, fd: i32, addr: usize, len: u32, off: u64, flags: u32) void {
         const tail = self.word(self.sq_off.tail).*;
         if (tail -% #atomic_load(self.word(self.sq_off.head), .acquire) >= self.sq_entries) {
             const r = syscall(426, self.fd, self.unsubmitted, 0 as u32, 0 as u32, 0 as usize, 0 as usize); // io_uring_enter
@@ -703,10 +757,15 @@ const Uring = struct {
         sqe.len = len;
         sqe.off = off;
         sqe.rw_flags = flags;
-        sqe.user_data = #int_from_ptr(op) as u64;
+        sqe.user_data = user as u64;
         #ptr_from_int(*u32, self.ring + (self.sq_off.array as usize) + (idx as usize) * 4).* = idx;
         #atomic_store(self.word(self.sq_off.tail), tail +% 1, .release);
         self.unsubmitted += 1;
+    }
+
+    // 撤掉 user_data 是 target 的那个操作（IORING_OP_ASYNC_CANCEL）：它带着 -ECANCELED 完成；这个请求自己的 user_data 是 0
+    fn cancel(self: *Uring, target: usize) void {
+        self.submit(0, 14, -1, target, 0, 0, 0);
     }
 
     // 交上攒着的 SQE、等至少一个完成（最多 timeout 纳秒），完成的协程放回就绪队列
@@ -729,6 +788,7 @@ const Uring = struct {
         const tail = #atomic_load(self.word(self.cq_off.tail), .acquire);
         while (head != tail) : (head +%= 1) {
             const cqe = #ptr_from_int(*Cqe, self.ring + (self.cq_off.cqes as usize) + ((head & self.cq_mask) as usize) * 16);
+            if (cqe.user_data == 0) continue; // 取消请求自己的完成（被取消的那个另有一个）
             const op = #ptr_from_int(*UOp, cqe.user_data as usize);
             op.res = cqe.res;
             ev.in_flight -= 1;

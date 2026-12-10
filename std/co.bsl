@@ -156,6 +156,7 @@ pub const Fiber = struct {
     size: usize,
     state: State,
     canceled: bool,
+    sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
 
     /// 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
     pub fn resume(self: *Fiber) void {
@@ -295,7 +296,7 @@ pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)
     // 交接的一块放在最上面（按 64 对齐），下面是栈
     const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);
     const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);
-    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo = lo, .size = size, .state = .created, .canceled = false };
+    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo = lo, .size = size, .state = .created, .canceled = false, .sched = null };
     b.f = f;
     b.args = args;
     b.fiber.sp = bs_ctx_make(lo, at - #int_from_ptr(lo), Block(F, A, #return_type(F)).entry, b);
