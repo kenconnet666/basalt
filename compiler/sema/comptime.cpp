@@ -501,6 +501,7 @@ private:
         }
         case hir::EK::type_value: return mk_type(cast<hir::TypeValue>(e)->of);
         case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e));
+        case hir::EK::await_: fail(e->span, "tasks only run at run time"); return {};
         case hir::EK::const_slice: { // 常量数组放进格子、切片指着它
             CtVal *arr = cells(1);
             *arr = copy(eval(cast<hir::ConstSlice>(e)->array));

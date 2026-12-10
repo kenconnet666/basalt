@@ -161,6 +161,7 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
         if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
         return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, b, P.make<hir::Undef>(T.noreturn_t(), n->span));
     }
+    case NK::await_expr: return await_expr(cast<Await>(n));
     case NK::yield_expr: { // 当表达式用：跑这条语句（恢复以后接着往下），值是 void
         auto *b = P.make<hir::Block>(n->span);
         if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
@@ -763,7 +764,7 @@ hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
         return error_expr(n->span);
     }
     PasteFrame *pf = paste_target(); // inline fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
-    Type *ret_t = pf ? pf->ret : cur_fn_->type->ret;
+    Type *ret_t = pf ? pf->ret : body_ret(cur_fn_);
     auto *fu = dyn_cast<ErrorUnionType>(ret_t);
     if (!fu && ret_t->kind != TK::error)
         D.error("S020", n->span, std::string("'try' passes the error on: the ") + (pf ? "inline " : "") + "function must return an error union ('!T')");

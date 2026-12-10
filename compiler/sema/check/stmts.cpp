@@ -157,20 +157,54 @@ void Checker::async_fn(hir::Function *fn) {
         if (f->is_extern || f->is_arrow) return; // 别的照生成器查体（报过错了，不会生成），不连着报
     }
     auto *st = dyn_cast<StructType>(fn->type->ret);
-    Symbol *y = st ? type_member(st, "Yield") : nullptr;
     bool handle = st && !st->fields.empty() && isa<PointerType>(st->fields[0].type);
-    if (!y || y->kind != Symbol::Kind::type || !handle) {
-        if (fn->type->ret->kind != TK::error)
-            D.error("S002", f->ret ? f->ret->span : f->name_span, "an async fn returns a generator 'co.Gen(T)' (tasks and streams come later), found " + type_name(fn->type->ret));
+    if (Symbol *y = handle ? type_member(st, "Yield") : nullptr; y && y->kind == Symbol::Kind::type) {
+        fn->yields = y->type; // 生成器
         return;
     }
-    fn->yields = y->type;
+    // 任务：pub const Output = T、pub const Promise = P（P 的字段 0 是 T、字段 1 是等它的协程 ?*anyopaque）
+    Symbol *o = handle ? type_member(st, "Output") : nullptr, *pr = handle ? type_member(st, "Promise") : nullptr;
+    auto *ps = pr && pr->kind == Symbol::Kind::type ? dyn_cast<StructType>(pr->type) : nullptr;
+    if (o && o->kind == Symbol::Kind::type && ps && ps->fields.size() >= 2 && ps->fields[0].type == o->type) {
+        fn->output = o->type;
+        fn->promise = ps;
+        return;
+    }
+    if (fn->type->ret->kind != TK::error)
+        D.error("S002", f->ret ? f->ret->span : f->name_span, "an async fn returns a generator 'co.Gen(T)' or a task 'co.Task(T)' (streams come later), found " + type_name(fn->type->ret));
 }
+
+// await t（syntax.md 第 19.1 节）：只在任务里（不在 defer、comptime、lambda、inline fn 的体里）；t 是任务（有 Output / Promise 的约定），
+// 值是它的结果；await 以后 t 的帧就放掉了（任务只有一个主人）
+hir::Expr *Checker::await_expr(const Await *n) {
+    if (!cur_fn_ || !cur_fn_->promise) {
+        D.error("S013", n->span, "'await' is only inside an async fn that returns a task 'co.Task(T)'");
+        return error_expr(n->span);
+    }
+    if (defer_depth_) D.error("S013", n->span, "'await' can't be inside a defer block");
+    if (ct_block_depth_) D.error("S013", n->span, "'await' can't be inside a 'comptime { … }' block");
+    if (paste_target()) D.error("S013", n->span, "'await' can't be inside an inline fn's body (it would suspend the caller)");
+    hir::Expr *t = check(n->value, nullptr);
+    if (t->type->kind == TK::error) return error_expr(n->span);
+    auto *st = dyn_cast<StructType>(t->type);
+    bool handle = st && !st->fields.empty() && isa<PointerType>(st->fields[0].type);
+    Symbol *o = handle ? type_member(st, "Output") : nullptr, *pr = handle ? type_member(st, "Promise") : nullptr;
+    auto *ps = pr && pr->kind == Symbol::Kind::type ? dyn_cast<StructType>(pr->type) : nullptr;
+    if (!o || o->kind != Symbol::Kind::type || !ps || ps->fields.size() < 2) {
+        D.error("S002", n->value->span, "'await' waits for a task 'co.Task(T)', found " + type_name(t->type));
+        return error_expr(n->span);
+    }
+    if (auto *r = dyn_cast<hir::LocalRef>(t)) r->local->released = true; // 交给 await 了：帧在它里面放掉
+    return P.make<hir::Await>(o->type, n->span, t, ps);
+}
+
+// 函数体里 return / try / errdefer 看的类型：任务是它的结果（返回类型 co.Task(T) 里只放句柄），别的就是返回类型
+Type *Checker::body_ret(const hir::Function *fn) { return fn->promise ? fn->output : fn->type->ret; }
 
 // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；有 scope 变量的查交出去的路径
 void Checker::finish_body(hir::Function *fn, Span body_span, StringRef name) {
     hir::Block *body = fn->body;
-    Type *ret = fn->type->ret;
+    Type *ret = body_ret(fn);
     auto *reu = dyn_cast<ErrorUnionType>(ret);
     bool void_err = reu && reu->payload->kind == TK::void_;
     Span end = body_span;
@@ -395,7 +429,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
     }
     case NK::defer_stmt: {
         auto *d = cast<Defer>(n);
-        Type *fret = paste_target() ? paste_target()->ret : cur_fn_->type->ret; // inline fn 里的：看它自己的返回类型
+        Type *fret = paste_target() ? paste_target()->ret : body_ret(cur_fn_); // inline fn 里的：看它自己的返回类型
         auto *eu = dyn_cast<ErrorUnionType>(fret);
         if (d->on_error && !eu && fret->kind != TK::error)
             D.error("S002", n->span, "'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
@@ -472,7 +506,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             if (r->value) D.error("S002", r->value->span, "a generator gives its values with 'yield'; 'return;' (no value) ends it");
             return P.make<hir::ReturnStmt>(n->span, nullptr);
         }
-        Type *ret = cur_fn_->type->ret;
+        Type *ret = body_ret(cur_fn_);
         if (!r->value) {
             if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_)
                 return P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapOk>(eu, n->span, nullptr)); // !void 的 return;：没错

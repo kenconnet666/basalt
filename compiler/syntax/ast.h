@@ -58,6 +58,7 @@ enum class NK : u8 {
     break_expr,
     continue_expr,
     yield_expr,
+    await_expr,
     // 类型
     ptr_type,
     slice_type,
@@ -373,6 +374,11 @@ struct Return : NodeOf<NK::return_expr> {
 struct Yield : NodeOf<NK::yield_expr> {
     Node *value;
     Yield(Span s, Node *v) : NodeOf(s), value(v) {}
+};
+// await t：等任务做完、拿它的结果（只在返回 co.Task(T) 的 async fn 里）
+struct Await : NodeOf<NK::await_expr> {
+    Node *value;
+    Await(Span s, Node *v) : NodeOf(s), value(v) {}
 };
 struct Break : NodeOf<NK::break_expr> {
     StringRef label;

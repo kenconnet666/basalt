@@ -1,0 +1,91 @@
+// 协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T) 或 co.Task(T)；yield 只在生成器里、值落到 T 上、
+// 不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务；任务要 return 结果
+import std.co;
+
+async fn not_gen() u32 { // #error(S002): an async fn returns a generator 'co.Gen(T)' or a task 'co.Task(T)'
+    return 1;
+}
+
+fn plain() void {
+    yield 1; // #error(S013): 'yield' is only inside an async fn that returns a generator
+}
+
+async fn returns_value() co.Gen(u32) {
+    yield 1;
+    return 2; // #error(S002): 'return;' (no value) ends it
+}
+
+async fn wrong_type() co.Gen(u32) {
+    yield "text"; // #error(S002): expected u32
+}
+
+async fn in_defer() co.Gen(u32) {
+    defer yield 1; // #error(S013): 'yield' can't be inside a defer block
+    yield 2;
+}
+
+inline async fn inlined() co.Gen(u32) { // #error(S002): can't be inline
+    yield 1;
+}
+
+async fn ok() co.Gen(u32) {
+    yield 1;
+    return;
+}
+
+async fn task() co.Task(u32) {
+    return 1;
+}
+
+fn not_async() u32 {
+    var t = task();
+    return await t; // #error(S013): 'await' is only inside an async fn that returns a task
+}
+
+async fn gen_awaits() co.Gen(u32) {
+    yield await task(); // #error(S013): 'await' is only inside an async fn that returns a task
+}
+
+async fn awaits_number() co.Task(u32) {
+    const n: u32 = 3;
+    return await n; // #error(S002): 'await' waits for a task 'co.Task(T)', found u32
+}
+
+async fn task_yields() co.Task(u32) {
+    yield 1; // #error(S013): 'yield' is only inside an async fn that returns a generator
+    return 2;
+}
+
+async fn no_result(x: u32) co.Task(u32) {
+    if (x > 1) return x;
+} // #error(S014): returns u32 but this path reaches the end without 'return'
+
+async fn good() co.Task(u32) {
+    return 1 + await task();
+}
+
+fn use() void {
+    var a = not_gen();
+    _ = a;
+    for (ok()) |x| _ = x;
+    plain();
+    var b = returns_value();
+    b.deinit();
+    var c = wrong_type();
+    c.deinit();
+    var d = in_defer();
+    d.deinit();
+    var e = inlined();
+    e.deinit();
+    _ = not_async();
+    var f = gen_awaits();
+    f.deinit();
+    var g = awaits_number();
+    g.deinit();
+    var h = task_yields();
+    h.deinit();
+    var i = no_result(1);
+    i.deinit();
+    var j = good();
+    _ = j.run();
+}

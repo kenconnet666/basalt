@@ -612,6 +612,8 @@ private:
     hir::Stmt *tail_return(const BuiltinCall *b, Span span);
     hir::Stmt *iter_for(const For *f, hir::Expr *src, hir::Block *outer);
     void async_fn(hir::Function *fn);
+    static Type *body_ret(const hir::Function *fn);
+    hir::Expr *await_expr(const Await *n);
     hir::Expr *query_gen(const Query *q);
     unsigned live_defers_ = 0; // 这里出去时要跑的 defer / scope 的释放有几个（#tail 要它是 0）
 

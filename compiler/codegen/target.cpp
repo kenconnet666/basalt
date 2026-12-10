@@ -69,9 +69,11 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release) {
     pb.crossRegisterProxies(lam, fam, cgam, mam);
     llvm::ModulePassManager mpm = release ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)
                                           : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
-    // debug 档也去掉没人用的内部函数和全局变量：只在另一个平台的分支里用的辅助函数（std.io 的 wide_path）引用着那个平台的符号，
-    // 留着就链接不上；很便宜，不影响调试（删的都是没人调的）
-    if (!release) mpm.addPass(llvm::GlobalDCEPass());
+    // 最后再去一次没人用的内部函数和全局变量（很便宜）：
+    // - debug 档：只在另一个平台的分支里用的辅助函数（std.io 的 wide_path）引用着那个平台的符号，留着就链接不上；不影响调试（删的都是没人调的）
+    // - release 档：协程的帧放进调用方以后（调用处换成 .noalloc 的版本），原来的 ramp / resume 没人用了，
+    //   O2 管线里的 GlobalDCE 在那之前跑过，留着就是白占地方（“再过一遍 O2”的自查报的）
+    mpm.addPass(llvm::GlobalDCEPass());
     mpm.run(m, mam);
 }
 
@@ -81,6 +83,12 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
     std::string report;
     for (const llvm::Function &f : m) {
         if (f.isDeclaration()) continue;
+        // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
+        // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
+        llvm::StringRef name = f.getName();
+        if (name.ends_with(".resume") || name.ends_with(".destroy") || name.ends_with(".cleanup") || name.ends_with(".noalloc") ||
+            m.getFunction((name + ".resume").str()))
+            continue;
         unsigned before = f.getInstructionCount();
         const llvm::Function *g = twice->getFunction(f.getName());
         unsigned after = g && !g->isDeclaration() ? g->getInstructionCount() : 0;

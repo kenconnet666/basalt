@@ -52,6 +52,9 @@ struct Function {
     std::vector<Local *> params;
     Block *body = nullptr; // extern 的为空
     Type *yields = nullptr; // 生成器（async fn 返回 co.Gen(T)）：yield 出的 T；返回值里只放协程的句柄
+    Type *output = nullptr;           // 任务（async fn 返回 co.Task(T)）：体里 return 的 T
+    StructType *promise = nullptr;    // 任务的 promise：字段 0 是结果、字段 1 是等它的协程
+    bool is_coro() const { return yields || promise; }
     bool is_extern = false, is_export = false, is_main = false;
     bool used_outside = false; // 别的模块调了：外部链接（没有的是 internal，优化器能内联、删掉）
     unsigned module = 0;       // Program::modules 的下标
@@ -128,6 +131,7 @@ enum class EK : u8 {
     enum_name,
     intrinsic,
     const_slice,
+    await_,
 };
 
 struct Expr {
@@ -408,6 +412,12 @@ enum class Intr : u8 {
     reduce_add, reduce_mul, reduce_min, reduce_max, reduce_and, reduce_or, reduce_xor, // {v}：结果是分量的类型
     transpose,                             // {m}
     mat_mul,                               // {a, b}：矩阵 × 矩阵 / 向量，向量 × 矩阵（形状看两边的类型）
+};
+// await t（在任务里）：对称转移去跑 t、t 做完时转回来，取 t 的 promise 的第 0 个字段（结果）、放掉 t 的帧；类型是结果的类型
+struct Await : ExprOf<EK::await_> {
+    Expr *task;          // co.Task(T) 的值（第一个字段是句柄）
+    StructType *promise; // 它的 promise 的类型
+    Await(Type *t, Span s, Expr *k, StructType *p) : ExprOf(t, s), task(k), promise(p) {}
 };
 struct Intrinsic : ExprOf<EK::intrinsic> {
     Intr op;

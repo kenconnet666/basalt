@@ -330,6 +330,7 @@ struct Handover {
             break;
         }
         case hir::EK::take: take(cast<hir::Take>(e)); break;
+        case hir::EK::await_: expr(cast<hir::Await>(e)->task); break;
         case hir::EK::expect: expr(cast<hir::Expect>(e)->ok); break; // 两边是隐藏变量，在外面的 StmtExpr 里算过
         case hir::EK::field: expr(cast<hir::FieldRef>(e)->base); break;
         case hir::EK::index: {

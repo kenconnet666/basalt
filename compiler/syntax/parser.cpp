@@ -682,6 +682,11 @@ private:
     Node *binary(int min_prec, u32 flags) {
         size_t start = pos_;
         Node *lhs = as_expr(flags);
+        if (cur() == Tok::bang && !newline_before()) { // E!T 当值（类型实参 co.Task(E!T)、List(E!T)）：表达式里没有中缀的 !
+            advance();
+            Node *payload = type();
+            lhs = a_.make<ErrorUnionTypeExpr>(since(start), lhs, payload);
+        }
         for (;;) {
             Tok k = cur();
             if (k == Tok::identifier && cur_text() == "in" && min_prec <= 3) {
@@ -767,7 +772,11 @@ private:
             Node *v = expr(flags);
             return a_.make<Yield>(since(start), v);
         }
-        case Tok::kw_await: advance(); return unsupported(start, "await (coroutine tasks come later in the seventh batch)");
+        case Tok::kw_await: { // await t（同 try 一样是前缀：try await f()、await t catch …）
+            advance();
+            Node *e = prefix(flags);
+            return a_.make<Await>(since(start), e);
+        }
         case Tok::star: case Tok::question: return type_prefix();
         case Tok::l_bracket: return postfix(type_prefix(), flags); // [3]u8{ … }
         default: return postfix(primary(flags), flags);

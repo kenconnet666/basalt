@@ -734,7 +734,7 @@ private:
             scope_ = sp;
         }
         sret_ = info.sret ? fn_->getArg(0) : nullptr;
-        if (f->yields) coro_begin(f); // 生成器：coro.id / 分配帧 / coro.begin，句柄写进返回值（参数存进栈槽在这之后）
+        if (f->is_coro()) coro_begin(f); // 生成器 / 任务：coro.id / 分配帧 / coro.begin，句柄写进返回值（参数存进栈槽在这之后）
         // 参数：标量、切片存进栈槽（调试器能看、和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for (size_t i = 0; i < f->params.size(); i++) {
             hir::Local *p = f->params[i];
@@ -750,7 +750,7 @@ private:
                 store(slot, p->type, {fn_->getArg(k), fn_->getArg(k + 1)});
                 break;
             case Cat::aggregate:
-                if (f->yields) { // 生成器：调用方给的地址只在这次调用里有效，拷进自己的栈槽（CoroSplit 挪进帧）
+                if (f->is_coro()) { // 协程：调用方给的地址只在这次调用里有效，拷进自己的栈槽（CoroSplit 挪进帧）
                     slot = new_slot(p->type, p->name);
                     store(slot, p->type, {fn_->getArg(k)});
                 } else {
@@ -771,12 +771,12 @@ private:
         scopes_.clear();
         loops_.clear();
         taken_.clear();
-        if (f->yields) coro_suspend(false); // 调用不跑体：先挂起，第一次 next() 才开始
+        if (f->is_coro()) coro_suspend(false); // 调用不跑体：先挂起，第一次 next() / await / run 才开始
         b_.setFastMathFlags(f->fast_math ? llvm::FastMathFlags::getFast() : llvm::FastMathFlags()); // @float_mode(.fast)
         block(f->body);
         b_.setFastMathFlags(llvm::FastMathFlags());
         if (!terminated()) {
-            if (f->yields) coro_suspend(true); // 体走完：最后一次挂起（done 了）
+            if (f->is_coro()) coro_final(); // 体走完：最后一次挂起（done 了）
             else if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
             else b_.CreateUnreachable();
         }
@@ -797,7 +797,8 @@ private:
         fn_->addFnAttr(llvm::Attribute::PresplitCoroutine);
         CoroState c;
         llvm::Value *null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-        c.promise = new_slot(f->yields, "promise");
+        c.task = f->promise;
+        c.promise = new_slot(f->yields ? f->yields : (Type *)f->promise, "promise");
         llvm::BasicBlock *entry = b_.GetInsertBlock(), *alloc = new_block("coro.alloc"), *start = new_block("coro.begin");
         c.cleanup = new_block("coro.cleanup");
         c.ret = new_block("coro.ret");
@@ -812,8 +813,9 @@ private:
         phi->addIncoming(null, entry);
         phi->addIncoming(mem, alloc);
         c.hdl = b_.CreateIntrinsic(I::coro_begin, {}, {c.id, phi});
-        auto *gt = cast<StructType>(f->type->ret); // co.Gen(T)：第一个字段放句柄（检查时查过），经 sret 返回
+        auto *gt = cast<StructType>(f->type->ret); // co.Gen(T) / co.Task(T)：第一个字段放句柄（检查时查过），经 sret 返回
         if (sret_) b_.CreateStore(c.hdl, b_.CreateStructGEP(struct_type(gt), sret_, field_slot(gt, 0)));
+        if (c.task) b_.CreateStore(null, b_.CreateStructGEP(struct_type(c.task), c.promise, field_slot(c.task, 1))); // 还没人等它
         {
             llvm::IRBuilderBase::InsertPointGuard guard(b_);
             llvm::BasicBlock *do_free = new_block("coro.free"), *dead = new_block("coro.dead");
@@ -837,9 +839,11 @@ private:
     // 让出：coro.suspend 的结果 0 → 接着跑，1 → 被销毁（先跑这里登记着的 defer / scope 的释放，再还帧），别的 → 挂起（回调用方）。
     // 恢复那路标成热的（1 : 1000 : 1，llvm.md 第 2 节踩过：不标的话让出点后面都算冷代码）。
     // 最后一次（final）：体里的 defer 已经跑过，被销毁时直接还帧；再恢复是错的（co.Gen 先问 done）
-    void coro_suspend(bool final) {
+    // wrapper 不为空时是对称转移：挂起以后调 wrapper(awaiter, 自己)，再尾调它返回的那个协程的 resume（一个接一个不会越调越深）
+    void coro_suspend(bool final, llvm::Function *wrapper = nullptr, llvm::Value *awaiter = nullptr) {
         CoroState &c = *coro_;
         llvm::Value *save = b_.CreateIntrinsic(I::coro_save, {}, {llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))});
+        if (wrapper) b_.CreateIntrinsic(I::coro_await_suspend_handle, {}, {awaiter, c.hdl, wrapper});
         llvm::Value *s = b_.CreateIntrinsic(I::coro_suspend, {}, {save, b_.getInt1(final)});
         llvm::BasicBlock *resume = final ? c.cleanup : new_block("coro.resume");
         llvm::BasicBlock *destroy = final ? c.cleanup : new_block("coro.destroy");
@@ -852,6 +856,74 @@ private:
         run_defers(0);
         if (!terminated()) b_.CreateBr(c.cleanup);
         b_.SetInsertPoint(resume);
+    }
+
+    // 最后一次挂起：任务转去跑等它的协程（没人等就回到 resume 它的人），生成器直接挂起。
+    // LLVM 要整个协程只有一个 final 的让出点：各处的 return 和走到末尾都跳到同一个块（第一次用到时造）
+    void coro_final() {
+        CoroState &c = *coro_;
+        if (!c.final_bb) {
+            llvm::IRBuilderBase::InsertPointGuard guard(b_);
+            c.final_bb = new_block("coro.final");
+            b_.SetInsertPoint(c.final_bb);
+            if (c.task) coro_suspend(true, coro_wrapper(c.task, true), c.promise);
+            else coro_suspend(true);
+        }
+        b_.CreateBr(c.final_bb);
+    }
+
+    // 对称转移用的两个小函数（每种 promise 一对，内联掉）：
+    //   await(子任务, 自己)：把自己记进子任务的 promise（做完转回来），返回子任务（马上转去跑它）
+    //   final(_, 自己)：返回等自己的协程，没有就返回 noop 协程
+    llvm::Function *coro_wrapper(const StructType *pt, bool final) {
+        llvm::Function *&slot = final ? final_wrappers_[pt] : await_wrappers_[pt];
+        if (slot) return slot;
+        auto *fty = llvm::FunctionType::get(ptr_t(), {ptr_t(), ptr_t()}, false);
+        slot = llvm::Function::Create(fty, llvm::Function::InternalLinkage, std::string(final ? "co.final." : "co.await.") + pt->name, m_);
+        slot->addFnAttr(llvm::Attribute::AlwaysInline);
+        slot->addFnAttr(llvm::Attribute::NoUnwind);
+        llvm::IRBuilderBase::InsertPointGuard guard(b_);
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", slot));
+        llvm::StructType *lt = struct_type(pt);
+        auto promise_of = [&](llvm::Value *h) { return b_.CreateIntrinsic(I::coro_promise, {}, {h, b_.getInt32((uint32_t)align_of(pt).value()), b_.getFalse()}); };
+        if (!final) {
+            llvm::Value *child = slot->getArg(0), *self = slot->getArg(1);
+            b_.CreateStore(self, b_.CreateStructGEP(lt, promise_of(child), field_slot(pt, 1)));
+            b_.CreateRet(child);
+        } else {
+            llvm::Value *waiter = b_.CreateLoad(ptr_t(), b_.CreateStructGEP(lt, promise_of(slot->getArg(1)), field_slot(pt, 1)));
+            llvm::Value *noop = b_.CreateIntrinsic(I::coro_noop, llvm::ArrayRef<llvm::Type *>(), llvm::ArrayRef<llvm::Value *>());
+            b_.CreateRet(b_.CreateSelect(b_.CreateIsNotNull(waiter), waiter, noop));
+        }
+        return slot;
+    }
+
+    // await t：对称转移去跑 t，t 做完时转回来；取结果、放掉 t 的帧。紧跟着调用就 await 的（await f(x)），
+    // 调用处标 coro_elide_safe：t 的帧放进自己的帧（llvm.md 第 2 节验证过：每次 0 个分配）
+    Val await_task(hir::Await *aw) {
+        last_call_ = nullptr;
+        Val t = emit(aw->task);
+        if (auto *c = dyn_cast<hir::Call>(aw->task); c && c->callee->is_coro() && last_call_) last_call_->addFnAttr(llvm::Attribute::CoroElideSafe);
+        auto *tt = cast<StructType>(aw->task->type);
+        llvm::Value *child = b_.CreateLoad(ptr_t(), b_.CreateStructGEP(struct_type(tt), t.a, field_slot(tt, 0)));
+        at(aw->span);
+        coro_suspend(false, coro_wrapper(aw->promise, false), child);
+        llvm::Value *p = b_.CreateIntrinsic(I::coro_promise, {}, {child, b_.getInt32((uint32_t)align_of(aw->promise).value()), b_.getFalse()});
+        llvm::Value *res = b_.CreateStructGEP(struct_type(aw->promise), p, field_slot(aw->promise, 0));
+        Val r;
+        switch (cat(aw->type)) {
+        case Cat::aggregate: { // 放掉帧之前拷出来
+            llvm::Value *slot = new_slot(aw->type, "await");
+            store(slot, aw->type, {res});
+            r = {slot};
+            break;
+        }
+        case Cat::none: break;
+        default: r = load(res, aw->type); break;
+        }
+        b_.CreateIntrinsic(I::coro_destroy, {}, {child});
+        return r;
     }
 
     // C 的 main：初始化运行时，调 basalt 的 main
@@ -1512,26 +1584,29 @@ private:
                 else b_.CreateRet(ci);
                 break;
             }
-            // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）
+            // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）。任务的结果写进 promise 的第 0 个字段
+            const StructType *task = coro_ ? coro_->task : nullptr;
+            llvm::Value *out = task ? b_.CreateStructGEP(struct_type(task), coro_->promise, field_slot(task, 0)) : sret_;
             Val v;
             if (r->value) {
-                if (cat(r->value->type) == Cat::aggregate) emit_into(r->value, sret_);
+                if (cat(r->value->type) == Cat::aggregate) emit_into(r->value, out);
                 else v = emit(r->value);
+                if (task && cat(r->value->type) != Cat::aggregate) store(out, r->value->type, v);
             }
             // 返回错误联合：错误编号给 errdefer 用（不知道是不是错误的按它判）
             llvm::Value *code = nullptr;
-            if (auto *u = dyn_cast<ErrorUnionType>(cur_->type->ret); u && r->path != hir::ErrPath::ok) {
+            if (auto *u = dyn_cast<ErrorUnionType>(task ? cur_->output : cur_->type->ret); u && r->path != hir::ErrPath::ok) {
                 switch (cat(u)) {
                 case Cat::scalar: code = v.a; break;
                 case Cat::pair: code = v.b; break;
-                default: code = b_.CreateAlignedLoad(b_.getInt16Ty(), b_.CreateStructGEP(eu_mem_t(u), sret_, 1), llvm::Align(2)); break;
+                default: code = b_.CreateAlignedLoad(b_.getInt16Ty(), b_.CreateStructGEP(eu_mem_t(u), out, 1), llvm::Align(2)); break;
                 }
             }
             run_defers(0, r->path, code);
             if (terminated()) break;
-            if (coro_) { // 生成器的 return;：最后一次挂起
+            if (coro_) { // 协程的 return：最后一次挂起（任务转去跑等它的）
                 at(s->span);
-                coro_suspend(true);
+                coro_final();
                 break;
             }
             at(s->span);
@@ -2090,6 +2165,7 @@ private:
         switch (e->kind) {
         case hir::EK::local: return locals_.at(cast<hir::LocalRef>(e)->local);
         case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e)).a; // 放在内存里的结果：临时的地址
+        case hir::EK::await_: return await_task(cast<hir::Await>(e)).a;      // 同上（放掉帧之前拷出来的临时）
         case hir::EK::take: {
             auto *t = cast<hir::Take>(e);
             taken_.insert(t->local);
@@ -2439,6 +2515,7 @@ private:
             return {declare(r->fn).fn};
         }
         case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e));
+        case hir::EK::await_: return await_task(cast<hir::Await>(e));
         case hir::EK::enum_name: {
             // 枚举的成员名：按值 switch 到各个名字（不是哪个成员的，比如 @flags 的组合，是 "?"）
             auto *en = cast<hir::EnumName>(e);
@@ -2949,11 +3026,14 @@ private:
     llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
     llvm::DenseMap<const StructType *, std::vector<unsigned>> slots_; // 有 @align 的结构体：字段 → IR 里的元素下标
     llvm::CallInst *last_call_ = nullptr; // 刚生成的调用（return #tail 要给它标 musttail）
-    struct CoroState {                    // 正在生成的生成器
+    struct CoroState {                    // 正在生成的协程
         llvm::Value *id = nullptr, *hdl = nullptr, *promise = nullptr;
         llvm::BasicBlock *cleanup = nullptr, *ret = nullptr;
+        const StructType *task = nullptr; // 任务：promise 的类型（生成器是空）
+        llvm::BasicBlock *final_bb = nullptr; // 唯一的 final 让出点所在的块
     };
     std::optional<CoroState> coro_;
+    llvm::DenseMap<const StructType *, llvm::Function *> await_wrappers_, final_wrappers_;
     llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
     llvm::DenseSet<llvm::Value *> unaligned_; // @layout(.packed) 的字段的地址：读写按 1 字节对齐
     llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素
