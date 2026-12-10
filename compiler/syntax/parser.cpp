@@ -1115,6 +1115,26 @@ private:
 
     // from x in xs [from … | let v = e | where c | join y in ys on kx equals ky | orderby k [descending], … | select e into y]…
     //   (select e [into list(a)] | group e by k [into map(a)])；子句的词是上下文关键字（只在查询里认）
+    // switch 的一个分支项：常量、.名字、区间 a...b，或者元组的模式 .{ p0, p1, … }（每个位置又是一个分支项，区间也行，syntax.md 第 7 节）
+    Node *prong_item() {
+        size_t is = pos_;
+        if (cur() == Tok::dot_brace) {
+            advance();
+            llvm::SmallVector<InitItem, 4> elems;
+            while (cur() != Tok::r_brace && cur() != Tok::eof) {
+                InitItem it{};
+                it.value = prong_item();
+                elems.push_back(it);
+                if (!accept(Tok::comma)) break;
+            }
+            expect(Tok::r_brace);
+            return a_.make<AnonInit>(since(is), copy(elems));
+        }
+        Node *item = expr();
+        if (accept(Tok::dot3)) item = a_.make<SwitchRange>(since(is), item, expr());
+        return item;
+    }
+
     Node *query(size_t start) {
         llvm::SmallVector<QueryClause, 4> clauses;
         Node *select = nullptr, *group_key = nullptr, *alloc = nullptr;
@@ -1575,9 +1595,7 @@ private:
             } else {
                 llvm::SmallVector<Node *, 4> items;
                 for (;;) {
-                    size_t is = pos_;
-                    Node *item = expr();
-                    if (accept(Tok::dot3)) item = a_.make<SwitchRange>(since(is), item, expr());
+                    Node *item = prong_item();
                     items.push_back(item);
                     if (cur() != Tok::comma || peek(1) == Tok::fat_arrow) break;
                     advance();

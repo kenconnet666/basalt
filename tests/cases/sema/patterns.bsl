@@ -43,6 +43,16 @@ fn f(s: Shape, name: []const u8, n: u32) void {
     };
     _ = w;
     if (name == 3) {} // #error(S002): expected []const u8
+    switch (.{ s, n }) { // #error(S021): a switch on a tuple needs an 'else' prong
+        .{ .rect, 1 } => {},
+        .{ .none, _ } => {},
+    }
+    switch (.{ s, n }) {
+        .{ .rect } => {}, // #error(S002): a prong on a tuple of 2 is '.{ p0, p1, … }'
+        .{ .circle, _ } => {}, // #error(S012): 'Shape' has no variant 'circle'
+        .{ _, n } => {}, // #error(S019): a switch prong needs a compile-time constant
+        else => {},
+    }
 }
 
 pub fn main() void {

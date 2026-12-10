@@ -315,11 +315,9 @@ bool Checker::compile_time_param(const Param &p) { return p.is_comptime || is_ty
 // 实例的名字：符号里用 type_key（不会撞），显示用 basalt 的写法
 std::string Checker::binding_text(const Binding &b, bool key) {
     if (b.type) return key ? type_key(b.type) : type_name(b.type);
-    if (auto *c = dyn_cast<hir::IntConst>(b.value)) return llvm::toString(c->value, 10, int_repr(c->type) ? int_repr(c->type)->is_signed : true);
-    if (auto *c = dyn_cast<hir::BoolConst>(b.value)) return c->value ? "true" : "false";
     if (auto *c = dyn_cast<hir::StrConst>(b.value)) // 显示时太长的字符串截短
         return "\"" + (key || c->value.size() <= 24 ? c->value : c->value.substr(0, 21) + "…") + "\"";
-    return "?";
+    return b.value ? const_text(b.value, key) : "?";
 }
 
 std::string Checker::args_text(const std::vector<Binding> &args, bool key) {
@@ -328,13 +326,50 @@ std::string Checker::args_text(const std::vector<Binding> &args, bool key) {
     return s + ")";
 }
 
-// 编译期的实参：整数、bool、字符串常量（不是时报 S019）
+// 编译期的实参：整数、bool、字符串，或者由它们组成的结构体 / 数组 / 可选（schema.object(.{ … })，syntax.md 第 16.3 节）。
+// 要调函数的在这里就在编译期算（参数写了 comptime，看签名就知道，自己定的）；算不了报 S019
 hir::Expr *Checker::comptime_value(hir::Expr *e, Span at) {
     if (e->type->kind == TK::error) return nullptr;
     if (auto v = const_int(e)) return P.make<hir::IntConst>(e->type, e->span, *v);
     if (isa<hir::BoolConst>(e) || isa<hir::StrConst>(e)) return e;
-    D.error("S019", at, "a comptime argument must be a compile-time integer, bool or string");
+    if (!e->type->is_untyped()) {
+        hir::Expr *k = ct_known(e);
+        if (!is_constant(k)) k = fold(e, at);
+        if (k && is_constant(k) && !isa<hir::Undef>(k)) return k;
+    }
+    D.error("S019", at, "a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
     return nullptr;
+}
+
+// 编译期常量的文字形式：key 时是完整、唯一的（实例的键），显示时太长的截短
+std::string Checker::const_text(const hir::Expr *e, bool key) {
+    std::string s;
+    if (auto *c = dyn_cast<hir::IntConst>(e)) s = llvm::toString(c->value, 10, int_repr(c->type) ? int_repr(c->type)->is_signed : true);
+    else if (auto *c = dyn_cast<hir::BoolConst>(e)) s = c->value ? "true" : "false";
+    else if (auto *c = dyn_cast<hir::FloatConst>(e)) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%.17g", c->value);
+        s = buf;
+    }
+    else if (auto *c = dyn_cast<hir::StrConst>(e)) s = "\"" + llvm::StringRef(c->value).str() + "\"";
+    else if (auto *c = dyn_cast<hir::TypeValue>(e)) s = key ? type_key(c->of) : type_name(c->of);
+    else if (isa<hir::OptNone>(e)) s = "null";
+    else if (auto *c = dyn_cast<hir::OptWrap>(e)) s = const_text(c->value, key);
+    else if (auto *c = dyn_cast<hir::UnionInit>(e)) s = "." + std::to_string(c->variant) + (c->payload ? "(" + const_text(c->payload, key) + ")" : "");
+    else if (isa<hir::Undef>(e)) s = "undefined";
+    else if (auto *c = dyn_cast<hir::StructInit>(e)) {
+        s = (key ? type_key(e->type) : std::string()) + ".{";
+        for (size_t i = 0; i < c->fields.size(); i++) s += (i ? ", " : "") + const_text(c->fields[i], key);
+        s += "}";
+    } else if (auto *c = dyn_cast<hir::ArrayInit>(e)) {
+        s = "[";
+        for (size_t i = 0; i < c->elems.size(); i++) s += (i ? ", " : "") + const_text(c->elems[i], key);
+        s += "]";
+    } else {
+        s = "?";
+    }
+    if (!key && s.size() > 24) s = s.substr(0, 21) + "…";
+    return s;
 }
 
 // List(u32)、geo.Pair(i32, u8)：类型构造器的实参在调用方这里算，实例在模板所在的模块里造
@@ -550,7 +585,10 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     for (size_t i = 0; i < f->params.size(); i++) {
         const Param &p = f->params[i];
         if (fixed[i].type) env[p.name].type = fixed[i].type;
-        else if (fixed[i].value) env[p.name].value = coerce(fixed[i].value, resolve_type(p.type));
+        else if (fixed[i].value) {
+            if (has_infer(p.type)) infer(p.type, fixed[i].value->type, env, var_set); // comptime s: $S：S 是实参的类型
+            env[p.name].value = coerce(fixed[i].value, resolve_type(p.type));
+        }
     }
     for (size_t i = 0; i < f->params.size(); i++) // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         if (i < args.size() && args[i]) infer(f->params[i].type, args[i]->type, env, var_set);
@@ -629,7 +667,10 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
         std::string sym = "(";
         for (size_t i = 0; i < key_args.size(); i++) {
             sym += i ? ", " : "";
-            if (key_args[i].value && isa<hir::StrConst>(key_args[i].value)) sym += "s" + std::to_string(++string_args_[f]);
+            hir::Expr *v = key_args[i].value;
+            if (v && isa<hir::StrConst>(v)) sym += "s" + std::to_string(++string_args_[f]);
+            else if (v && (isa<hir::StructInit>(v) || isa<hir::ArrayInit>(v) || isa<hir::UnionInit>(v) || isa<hir::OptWrap>(v)))
+                sym += "v" + std::to_string(++string_args_[f]); // 结构体这些值也编序号（同字符串）
             else sym += binding_text(key_args[i], true);
         }
         fn->symbol += sym + ")";

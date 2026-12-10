@@ -19,6 +19,7 @@ import .lexer;                      // 这个文件所在的文件夹里的 lexe
 import ..util.text;                 // 往上一层
 import engine.render.{Mesh};        // 依赖的包
 pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块时也看得见
+pub import .shapes.*;               // 转出 shapes 导出的全部
 ```
 
 - 用户 2026-12-10 讨论过改成命名空间（路径用 `::`、文件开头声明属于哪个命名空间、`import std::io` 只带进短名字），最后定**保留这一套**：
@@ -39,7 +40,10 @@ pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块
 - 路径里文件夹后面的最后一段：先找它里面的文件（大小写要对上）、子文件夹，都不是就是文件夹 `index.bsl` 里的声明（`import .collections.{List}`，自己定的）。
   `index.bsl` 转出兄弟文件的声明（`pub import .list.{List};`）和那个文件自己的 `pub` 算同一个，不报歧义。
 - 名字查找的顺序：局部变量 → 这个文件的声明和 import 的名字 → 同文件夹别的文件 `pub` 的 → 本文件夹和往上各层 `index.bsl` 的 `auto import`（近的先）→ `import 路径.*` 带进来的 → 包名（基本类型 `i32`、`bool`……是保留的名字，不能重新声明）。两个 `.*` 都有的名字用到时报错。
-- 没用到的 import 是警告（S102；`pub import` 转出的、`auto import` 不报，它们是给别的文件用的；文件里有错时不报）。
+- `pub import .x.*`：x 导出的全部也由这个模块转出（自己的声明和具名的 `pub import` 优先；几个 `pub import .*` 都有、又不是同一个声明的名字用到时报歧义）。
+  自己定的：包的根、std 的根这种对外的接口建议列名字（`std/index.bsl` 的 `pub import .collections.{List, HashMap, …}`）：`collections` 还导出 `Entry`、`MapIter`、`Handle`、`Slot` 这些配套的类型，
+  全转出到根上会把短名字占掉（以后 `os`、`fs` 也有 `Handle` 时 `import std.*` 就歧义了）；配套的类型留在 `std.collections` 里。
+- 没用到的 import 是警告（S102；`pub import` 转出的（包括 `pub import .x.*`）、`auto import` 不报，它们是给别的文件用的；文件里有错时不报）。
 - 自己定的实现细节：`auto import` 写在别的文件里、写成 `pub auto import` 都是错误 S023；`..` 只往上一层（更远的用包名开头从包根找：`import app.util.text;`）；
   包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。

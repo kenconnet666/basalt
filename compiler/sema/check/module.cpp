@@ -116,7 +116,14 @@ void Checker::collect() {
                            (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value) || isa<InterfaceExpr>(v->value) || isa<DistinctExpr>(v->value));
             s.kind = v->is_ctor ? Symbol::Kind::ctor : is_type ? Symbol::Kind::type : Symbol::Kind::global;
             if (v->is_ctor) s.state = Symbol::State::done; // 模板：用到时按实参展开
-            if (!v->is_extern) check_name(v->name, v->name_span, is_type || v->is_ctor ? "type" : v->is_const ? "constant" : "variable", is_type || v->is_ctor);
+            // const User = schema.Infer(s); / const L = List(u32);：调的是 PascalCase 的（类型函数、类型构造器）就是类型的别名，按类型名查
+            bool type_call = false;
+            if (auto *c = v->is_const ? dyn_cast_or_null<Call>(v->value) : nullptr) {
+                StringRef callee = isa<Ident>(c->callee) ? cast<Ident>(c->callee)->name : isa<Field>(c->callee) ? cast<Field>(c->callee)->name : StringRef();
+                type_call = !callee.empty() && llvm::isUpper(callee[0]);
+            }
+            bool type_name = is_type || v->is_ctor || type_call;
+            if (!v->is_extern) check_name(v->name, v->name_span, type_name ? "type" : v->is_const ? "constant" : "variable", type_name);
             add_symbol(v->name, v->name_span, s);
         } else if (auto *f = dyn_cast<FnDecl>(n)) {
             Symbol s{};
@@ -296,6 +303,7 @@ Symbol *Checker::export_symbol(StringRef name, Span at, bool quiet, StringRef sh
     std::string mod = shown.empty() ? prefix_ : shown.str();
     Symbol *s = own_symbol(name);
     if (!s) {
+        if (Symbol *g = glob_export(name, at)) return g; // pub import .x.*：x 导出的也转出
         if (!quiet) D.error("S012", at, "module '" + mod + "' has no '" + name + "'");
         return nullptr;
     }
@@ -308,6 +316,20 @@ Symbol *Checker::export_symbol(StringRef name, Span at, bool quiet, StringRef sh
     }
     resolve(*s);
     return s->kind == Symbol::Kind::alias ? s->target : s;
+}
+
+// pub import .x.*：x 导出的全部也由这个模块转出（自己的声明和具名的 import 优先；几个都有、又不是同一个声明时报歧义）。
+// 两个模块互相 pub import 对方的 .* 时不绕圈
+Symbol *Checker::glob_export(StringRef name, Span at) {
+    if (exporting_globs_) return nullptr;
+    std::vector<unsigned> units;
+    for (const Glob &g : globs_)
+        if (g.decl->is_pub) units.push_back(g.unit);
+    if (units.empty()) return nullptr;
+    exporting_globs_ = true;
+    Symbol *s = pick_exported(units, name, at, "export");
+    exporting_globs_ = false;
+    return s;
 }
 
 // 这个文件夹的自动导入（这个模块是 index.bsl 时）
@@ -328,7 +350,8 @@ void Checker::warn_imports() {
     for (Symbol *s : order_)
         if (s->is_import && !s->used) D.warning("S102", s->span, "'" + source_text(s->span) + "' is imported but never used");
     for (const Glob &g : globs_)
-        if (!g.used) D.warning("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used");
+        if (!g.used && !g.decl->is_pub) // pub import .x.* 是转出给别人用的，不报
+            D.warning("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used");
 }
 
 void Checker::unsupported(Span span, StringRef what) {

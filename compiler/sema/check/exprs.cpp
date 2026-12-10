@@ -36,8 +36,8 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
     }
     case NK::char_lit: return P.make<hir::IntConst>(T.untyped_int(), n->span, APInt(128, cast<CharLit>(n)->codepoint));
     case NK::string_lit: return P.make<hir::StrConst>(T.slice(T.u8_t(), true), n->span, cast<StringLit>(n)->value.str());
-    case NK::istring: // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的当值要 std.fmt 和分配器，还没做）
-        if (const hir::StrConst *s = ct_istring(cast<IString>(n), "an interpolated string used as a value (outside io.print; run-time holes need std.fmt, not done yet)"))
+    case NK::istring: // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
+        if (const hir::StrConst *s = ct_istring(cast<IString>(n), "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"))
             return const_cast<hir::StrConst *>(s);
         return error_expr(n->span);
     case NK::bool_lit: return P.make<hir::BoolConst>(T.bool_t(), n->span, cast<BoolLit>(n)->value);
@@ -262,8 +262,10 @@ Type *Checker::as_type_name(const Node *n) {
             if (Symbol *s = nt ? type_member(nt, f->name) : nullptr; s && s->kind == Symbol::Kind::type) return s->type;
         }
     }
-    if (auto *c = dyn_cast<Call>(n))
+    if (auto *c = dyn_cast<Call>(n)) {
         if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
+        if (Symbol *s = type_fn_symbol(c->callee)) return type_of_value(generic_call(*s, c, {}), n->span); // const User = schema.Infer(s);
+    }
     if (isa<SelfType>(n)) return cur_struct_;
     return nullptr;
 }
@@ -298,6 +300,7 @@ hir::Expr *Checker::field(const Field *n) {
         case Symbol::Kind::module: case Symbol::Kind::builtin_module:
             D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
             return error_expr(n->span);
+        case Symbol::Kind::type: resolve(*s); return type_value(s->type, n->span); // geo.Vec2：类型当值（只在编译期有）
         default: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
         }
     }
@@ -305,10 +308,7 @@ hir::Expr *Checker::field(const Field *n) {
         // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量
         if (auto *nt = dyn_cast<NamedType>(t))
             if (Symbol *m = type_member(nt, n->name)) {
-                if (m->kind == Symbol::Kind::type) {
-                    D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
-                    return error_expr(n->span);
-                }
+                if (m->kind == Symbol::Kind::type) return type_value(m->type, n->span); // S.Out：类型里的类型别名当值
                 return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
             }
         if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(n->name) >= 0) return enum_member(et, n->name, n->span);

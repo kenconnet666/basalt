@@ -290,6 +290,7 @@ private:
         bool used;
     };
     std::vector<Glob> globs_;                 // import x.*
+    bool exporting_globs_ = false;            // 正在经 pub import x.* 找转出的名字（互相转出时不绕圈）
     std::set<std::string> ambiguous_;         // 报过歧义的名字
     std::vector<hir::Local *> fn_locals_;     // 这个函数里有名字的局部变量和捕获（S103）
     std::vector<hir::Local *> owned_locals_;  // 类型有 deinit 的局部变量（S106）
@@ -368,9 +369,10 @@ private:
     static bool has_infer(const Node *n);
     static bool is_generic_fn(const FnDecl *f);
     static bool compile_time_param(const Param &p);
-    static std::string binding_text(const Binding &b, bool key);
-    static std::string args_text(const std::vector<Binding> &args, bool key);
+    std::string binding_text(const Binding &b, bool key);
+    std::string args_text(const std::vector<Binding> &args, bool key);
     hir::Expr *comptime_value(hir::Expr *e, Span at);
+    std::string const_text(const hir::Expr *e, bool key);
     Type *instantiate_type(Symbol &s, llvm::ArrayRef<Node *> args, Span at);
     Type *type_instance(const VarDecl *v, std::vector<Binding> given, Span at);
     void infer(const Node *pat, Type *t, Env &env, const std::set<std::string> &vars);
@@ -615,6 +617,9 @@ private:
     hir::Stmt *query_for(const For *f, const Query *q);
     hir::Expr *query_value(const Query *q);
     hir::Expr *query_aggregate(const Query *q);
+    Symbol *glob_export(StringRef name, Span at);
+    hir::Expr *tuple_match(const Node *item, StructType *tt, hir::Expr *subj, std::vector<int> &variants);
+    hir::Expr *tuple_capture(const Capture &c, StructType *tt, hir::Expr *subj, const std::vector<int> &variants);
     hir::Stmt *comptime_local(const VarDecl *v);
     hir::Stmt *comptime_assign(const Assign *a, hir::Local *l);
     hir::Stmt *comptime_block(const Block *b, Span at);

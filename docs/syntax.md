@@ -698,6 +698,8 @@ static float geo_area(geo_Shape s) {
   ```
 
   守卫写在捕获后面、分支体前面（`where (条件)`，和 `if (条件) 表达式` 一个样子；`where` 在这里是上下文关键字）；带守卫的分支不算穷尽，后面还得有不带守卫的同一个变体或者 `else`。
+  元组上 switch：分支写 `.{ p0, p1, … }`，每个位置是 `_`、`.名字`（枚举成员、联合的变体）、编译期的常量或者整数的区间 `a...b`，按顺序展开成一串 `if`；
+  捕获 `|.{ x, _ }|` 按位置拿，匹配了变体的位置是它的载荷、别的是那个元素（`|*x|` 不行）。自己定的：不查组合的穷尽（组合数会爆），要有 `else` 或者全是 `_` 的分支（S021）。
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不是变量时是编译错误。
@@ -1691,6 +1693,8 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。没写格式的是 `(std_fmt_Spec){ 0 }`，写了的只列不是 0 的字段。
 - `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `try w.print($"…")`。
+- 当值用（存进变量、交给普通的函数）：洞都是编译期就知道的时候就是一个字符串常量；有运行时的洞的不能当值——要一块内存放结果，不偷偷分配（自己定的，显式的行为），
+  写 `try fmt.alloc_print(a, $"…")`（从分配器要）或者 `try fmt.buf_print(&buf, $"…")`（写进调用方的缓冲），它们也是收 `fmt.Interp` 的 `inline fn`。
 ## 16. 编译期
 
 ```zig
@@ -1837,20 +1841,27 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 类型函数能收编译期的结构体值（用户 2026-12-09 按建议定，zod 的做法）：一份定义同时得到类型、校验、解析和序列化，不用注解：
 
 ```zig
-const UserSchema = schema.object(.{
+const user_schema = comptime schema.object(.{
     .name = schema.str().min(1).max(32),
     .age = schema.int(u8).range(0, 150),
     .email = schema.str().email().optional(),
 });
-pub const User = schema.Infer(UserSchema);          // struct { name: []const u8, age: u8, email: ?[]const u8 }
+pub const User = schema.Infer(user_schema);         // struct { name: []const u8, age: u8, email: ?[]const u8 }
 
-const u = try UserSchema.parse(a, json_text);       // 解析 + 校验，按 schema 在编译期展开成直线的代码
-const bad = UserSchema.check(u);                     // 哪些字段不对（字段名 + 原因）
+var issues: [4]schema.Issue = undefined;
+const n = user_schema.check(&u, &issues);           // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
+const u2 = try user_schema.parse(a, json_text);     // 解析 + 校验（等 std.json）
 ```
 
-- `schema.object(…)` 这些是普通的函数，在编译期跑，结果是描述结构的常量值；`schema.Infer` 是类型函数，按它用 `#Struct` 造类型。
-- `parse` / `check` 是泛型函数，`inline for` 走 schema 的字段，展开成一个字段一段的代码（没有运行时的反射）。
-- 反过来从已有的结构体推 schema 也行：`schema.of(User)`（字段的限制只能写在 schema 那边，语言里没有库定义的注解）。
+- `schema.object(…)` 这些是普通的函数，在编译期跑（全局常量的初值要调函数得写 `comptime`，第 16 节），结果是描述结构的常量值；
+  `schema.Infer(comptime s: $S) type` 是类型函数，收编译期的结构体值，给出用 `#Struct` 造的类型。
+- 做法（自己定的，`std/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Int(T)`、`Bool`、`Optional(S)`、`Object(F)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
+  限制的方法（`min`、`range`、`email`、`optional`……）返回改过的一份。`check` 用 `inline for` 走字段，展开成一个字段一段的代码（没有运行时的反射），
+  不分配：不对的写进调用方给的 `[]Issue`、返回个数。
+- 要的语言能力：`comptime` 参数收编译期的结构体 / 数组 / 可选（实参要调函数的就在编译期算，参数写了 `comptime`，看签名就知道；实例的符号名里编序号 `v1`、`v2`，同字符串的 `s1`）；
+  `comptime s: $S` 从实参推 `S`；类型里的类型别名当值（`return S.Out;`）；`const User = schema.Infer(s);` 是类型的别名（调的是 PascalCase 的类型函数 / 构造器时按类型名查命名）。
+- 还没做：`parse`（等 `std.json`，第五批）、反过来从已有的结构体推 schema 的 `schema.of(User)`（要按字段的类型挑 schema，缺按类型分类的反射，和 `std.json` 一起做）。
+  字段的限制只能写在 schema 那边（语言里没有库定义的注解）。
 
 ## 17. 和 C、C++
 

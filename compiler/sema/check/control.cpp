@@ -285,13 +285,15 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
     IntType *it = int_repr(st);
     bool is_bool = st->kind == TK::bool_;
     bool is_str = is_string(st);
-    bool usable = ut || it || is_bool || es || is_str;
+    auto *tt = dyn_cast<StructType>(st); // switch (.{ a, b })：元组上逐个元素匹配
+    if (tt && !tt->is_tuple()) tt = nullptr;
+    bool usable = ut || it || is_bool || es || is_str || tt;
     if (flags_enum(st)) { // 值是成员的组合，不是一个成员
         D.error("S002", sw->operand->span, "can't switch on flags (" + type_name(st) + " is a set of members); test them with '." + cast<EnumType>(st)->members[0].name + "'");
         usable = false;
         st = T.error();
     } else if (!usable && st->kind != TK::error)
-        D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors, strings and bool)");
+        D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
     // |*x| 改的是被 switch 的东西：它得是能改的位置
     bool by_ref = false, guarded_any = false;
     for (const Prong &pr : sw->prongs) {
@@ -311,8 +313,9 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
     bool sg = !ut && it && it->is_signed;
     Type *key_t = ut ? (Type *)ut->tag : st;
     auto key = [&] { return ut ? (hir::Expr *)P.make<hir::TagOf>(ut->tag, subj->span, subj) : subj; };
-    // 有守卫、或者按字符串分支：按顺序展开成一串 if（每个分支的匹配条件 + 守卫），不然是 LLVM 的 switch
-    bool chain = guarded_any || is_str;
+    // 有守卫、按字符串或者元组分支：按顺序展开成一串 if（每个分支的匹配条件 + 守卫），不然是 LLVM 的 switch
+    bool chain = guarded_any || is_str || tt;
+    bool tuple_all = false; // 元组：有没有全是 _ 、不带守卫的分支（算穷尽）
     auto *out = P.make<hir::SwitchStmt>(sw->span, key());
     auto *once = P.make<hir::WhileStmt>(sw->span); // 展开时：命中的分支跑完 break 出这个块
     once->once = true;
@@ -347,6 +350,7 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
         hir::SwitchCase cs;
         hir::Expr *match = nullptr; // 展开时这个分支的匹配条件
         std::vector<unsigned> variants;
+        std::vector<int> tuple_variants; // 元组：每个位置匹配的联合变体（没有是 -1）
         if (pr.is_else) {
             if (has_else) D.error("S003", pr.span, "a switch has only one 'else' prong");
             if (guarded) D.error("S002", pr.guard->span, "the 'else' prong can't have a guard");
@@ -354,6 +358,15 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
         }
         for (Node *item : pr.items) {
             if (!usable) break;
+            if (tt) {
+                std::vector<int> vs;
+                hir::Expr *m = tuple_match(item, tt, subj, vs);
+                if (!m) continue;
+                if (pr.items.size() == 1) tuple_variants = std::move(vs);
+                if (isa<hir::BoolConst>(m) && !guarded) tuple_all = true;
+                match = any_of(match, m);
+                continue;
+            }
             if (es) {
                 // error.name：按名字记，编号生成时查
                 auto *lit = dyn_cast<ErrorLit>(item);
@@ -431,7 +444,14 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
         // 分支：先绑捕获（守卫里能用），再判守卫，再是体
         auto *body = P.make<hir::Block>(pr.body ? pr.body->span : pr.span);
         scopes_.emplace_back();
-        for (const Capture &c : pr.captures) bind_capture(c, capture_payload(c, ut, usable, variants, subj), body);
+        for (const Capture &c : pr.captures) {
+            if (tt && pr.items.size() != 1) {
+                D.error("S002", c.span, "a capture on a tuple's switch goes with a prong of one pattern");
+                bind_capture(c, error_expr(c.span), body);
+                continue;
+            }
+            bind_capture(c, tt ? tuple_capture(c, tt, subj, tuple_variants) : capture_payload(c, ut, usable, variants, subj), body);
+        }
         hir::Expr *guard = pr.guard ? expr(pr.guard, T.bool_t()) : nullptr;
         auto *inner = guard ? P.make<hir::Block>(pr.body ? pr.body->span : pr.span) : body;
         if (pr.body && result && !ends_flow(pr.body)) {
@@ -465,7 +485,9 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
     if (result && !typed) result->type = T.noreturn_t(); // 每个分支都走不到后面
     // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；错误集的每个错误；字符串要有 else
     if (usable && !has_else) {
-        if (is_str) {
+        if (tt) {
+            if (!tuple_all) D.error("S021", sw->span, "a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked");
+        } else if (is_str) {
             D.error("S021", sw->span, "a switch on strings needs an 'else' prong");
         } else if (es) {
             std::string missing;
@@ -497,6 +519,78 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
     }
     scopes_.pop_back();
     return outer;
+}
+
+// 元组上 switch 的一个分支 .{ p0, p1, … }（syntax.md 第 7 节）：每个位置是 _（不加条件）、联合的变体 / 枚举成员（.name）、
+// 编译期的常量、整数的区间；条件 and 起来（全是 _ 时是 true）。variants[i] 是第 i 个位置匹配的变体（捕获拿它的载荷），不是的为 -1
+hir::Expr *Checker::tuple_match(const Node *item, StructType *tt, hir::Expr *subj, std::vector<int> &variants) {
+    auto *ai = dyn_cast<AnonInit>(item);
+    if (!ai || ai->items.size() != tt->fields.size() || llvm::any_of(ai->items, [](const InitItem &x) { return !x.name.empty() || x.spread; })) {
+        D.error("S002", item->span, "a prong on a tuple of " + std::to_string(tt->fields.size()) + " is '.{ p0, p1, … }', one pattern per element ('_' matches anything)");
+        return nullptr;
+    }
+    variants.assign(tt->fields.size(), -1);
+    hir::Expr *all = nullptr;
+    for (size_t i = 0; i < ai->items.size(); i++) {
+        Node *p = ai->items[i].value;
+        if (auto *id = dyn_cast<Ident>(p); id && id->name == "_") continue;
+        Type *et = tt->fields[i].type;
+        hir::Expr *elem = P.make<hir::FieldRef>(et, p->span, subj, (unsigned)i);
+        hir::Expr *cond = nullptr;
+        if (auto *ut = dyn_cast<UnionType>(et)) {
+            auto *lit = dyn_cast<EnumLit>(p);
+            int k = lit ? ut->variant_index(lit->name) : -1;
+            if (k < 0) {
+                if (lit) D.error("S012", p->span, "'" + ut->display + "' has no variant '" + lit->name + "'");
+                else D.error("S002", p->span, "a union's position names a variant: '.name' (or '_')");
+                return nullptr;
+            }
+            variants[i] = k;
+            APInt tag = ut->tag->members[(size_t)k].value.sextOrTrunc(ut->tag->tag->bits);
+            cond = P.make<hir::Compare>(T.bool_t(), p->span, hir::CmpOp::eq, P.make<hir::TagOf>(ut->tag, p->span, elem), P.make<hir::IntConst>(ut->tag, p->span, tag));
+        } else if (auto *r = dyn_cast<SwitchRange>(p)) {
+            hir::Expr *lo = ct_known(expr(r->lo, et)), *hi = ct_known(expr(r->hi, et));
+            if (lo->type->kind == TK::error || hi->type->kind == TK::error) return nullptr;
+            if (!int_repr(et) || !const_int(lo) || !const_int(hi)) {
+                D.error("S002", p->span, "a range ('a...b') works on integers known at compile time");
+                return nullptr;
+            }
+            hir::Expr *ge = P.make<hir::Compare>(T.bool_t(), p->span, hir::CmpOp::ge, elem, lo);
+            hir::Expr *le = P.make<hir::Compare>(T.bool_t(), p->span, hir::CmpOp::le, P.make<hir::FieldRef>(et, p->span, subj, (unsigned)i), hi);
+            cond = P.make<hir::Logical>(T.bool_t(), p->span, true, ge, le);
+        } else {
+            hir::Expr *v = ct_known(expr(p, et));
+            if (v->type->kind == TK::error) return nullptr;
+            if (!is_constant(v)) {
+                D.error("S019", p->span, "a switch prong needs a compile-time constant (or '_')");
+                return nullptr;
+            }
+            cond = P.make<hir::Compare>(T.bool_t(), p->span, hir::CmpOp::eq, elem, v);
+        }
+        all = all ? P.make<hir::Logical>(T.bool_t(), item->span, true, all, cond) : cond;
+    }
+    return all ? all : P.make<hir::BoolConst>(T.bool_t(), item->span, true);
+}
+
+// 元组上 switch 的捕获 |.{ x, _ }|：按位置拿，匹配了变体的位置是它的载荷（没有载荷的是那个元素），别的是那个元素
+hir::Expr *Checker::tuple_capture(const Capture &c, StructType *tt, hir::Expr *subj, const std::vector<int> &variants) {
+    if (c.by_ref) {
+        D.error("S002", c.span, "'|*x|' doesn't work on a tuple's switch; capture by value");
+        return error_expr(c.span);
+    }
+    std::vector<Type *> ts;
+    std::vector<hir::Expr *> vs;
+    for (size_t i = 0; i < tt->fields.size(); i++) {
+        hir::Expr *elem = P.make<hir::FieldRef>(tt->fields[i].type, c.span, subj, (unsigned)i);
+        if (int k = i < variants.size() ? variants[i] : -1; k >= 0) {
+            Type *pt = cast<UnionType>(tt->fields[i].type)->variants[(size_t)k].payload;
+            if (pt->kind != TK::void_) elem = P.make<hir::PayloadRef>(pt, c.span, elem, (unsigned)k, false);
+        }
+        ts.push_back(elem->type);
+        vs.push_back(elem);
+    }
+    StructType *ct = T.tuple(ts);
+    return P.make<hir::StructInit>(ct, c.span, std::move(vs));
 }
 
 // 走不到下一句：terminates 的那些，加上 break / continue（和两边 / 每个分支都这样的 if、switch）

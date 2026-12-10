@@ -8,3 +8,4 @@ pub import .collections;
 pub import .collections.{List, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap};
 pub import .hash;
 pub import .testing;
+pub import .schema;
