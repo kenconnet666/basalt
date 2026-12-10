@@ -57,12 +57,14 @@ enum class NK : u8 {
     array_type,
     optional_type,
     container_type,
+    interface_type,   // interface { … }
     infer_type,       // $T
     error_set_type,   // error { a, b }
     error_union_type, // E!T、!T
     // 语句、声明
     var_decl,
     fn_decl,
+    use_decl,  // 接口里的 use Other;
     test_decl,
     import_decl,
     defer_stmt,
@@ -357,6 +359,18 @@ struct ContainerTypeExpr : NodeOf<NK::container_type> {
     llvm::ArrayRef<Node *> decls; // 方法、常量
     ContainerTypeExpr(Span s, ContainerKind k, llvm::ArrayRef<FieldDecl> f, llvm::ArrayRef<Node *> d) : NodeOf(s), ckind(k), fields(f), decls(d) {}
     const char *kind_name() const { return ckind == ContainerKind::struct_ ? "struct" : ckind == ContainerKind::enum_ ? "enum" : "union"; }
+};
+// interface { fn area(self: *const Self) f32; fn describe(…) void { … }; use Other; const Item: type; }（syntax.md 第 12.1 节）
+struct InterfaceExpr : NodeOf<NK::interface_type> {
+    llvm::ArrayRef<FnDecl *> methods; // 带体的是默认实现
+    llvm::ArrayRef<Node *> uses;      // use Other; 带进它的方法
+    llvm::ArrayRef<FieldDecl> assoc;  // 关联的类型和常量：const Item: type;
+    InterfaceExpr(Span s) : NodeOf(s) {}
+};
+// use Other;（只在接口里；写在结构体里时检查报错）
+struct UseDecl : NodeOf<NK::use_decl> {
+    Node *target;
+    UseDecl(Span s, Node *t) : NodeOf(s), target(t) {}
 };
 
 // ---------------------------------------------------------------- 语句、声明

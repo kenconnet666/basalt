@@ -4,7 +4,9 @@
 // #output: circle 3.14 / rect 6 / rect 6
 // #output: described: circle 3.14
 // #output: count: 3 clicker
-// #batch: 3
+// #output: via where: rect 6
+// #output: explicit: circle 3.14 | [sq 4] | sq 4
+// #output: sum: 10
 import std.io;
 
 const Shape = interface {
@@ -52,6 +54,48 @@ const Rect = struct {
     }
 };
 
+// 自己写了 describe（覆盖默认实现），里面调被覆盖的那个
+const Square = struct {
+    side: f32,
+
+    pub fn area(self: *const Square) f32 {
+        return self.side * self.side;
+    }
+    pub fn name(self: *const Square) []const u8 {
+        _ = self;
+        return "sq";
+    }
+    pub fn describe(self: *const Square) void {
+        io.print("[");
+        Shape.describe_default(self);
+        io.print("]");
+    }
+};
+
+// 关联类型：满足它的类型写同名的 pub const，约束里用 I.Item
+const Iter = interface {
+    const Item: type;
+    fn next(self: *Self) ?Item;
+};
+
+const Countdown = struct {
+    pub const Item = u32;
+    n: u32,
+
+    pub fn next(self: *Countdown) ?u32 {
+        if (self.n == 0) return null;
+        self.n -= 1;
+        return self.n;
+    }
+};
+
+fn sum(it: $I) I.Item where I: Iter {
+    var s: I.Item = 0;
+    var x = it;
+    while (x.next()) |v| s += v;
+    return s;
+}
+
 const Clicker = struct {
     n: u32 = 0,
 
@@ -71,6 +115,11 @@ fn total_area(xs: []const $T) f32 where T: Shape {
     var s: f32 = 0;
     for (xs) |*x| s += x.area();
     return s;
+}
+
+// T 自己没有 describe：约束的接口有（默认实现按 T 展开一份，直接调）
+fn show(x: *const $T) void where T: Shape {
+    x.describe();
 }
 
 fn draw_all(shapes: []const Shape) void {
@@ -108,4 +157,20 @@ pub fn main() void {
     const t = &k as Thing;
     io.print($"count: {bump3(t)} ");
     io.println(t.label());
+
+    io.print("via where: ");
+    show(&r);
+    io.println("");
+
+    // 对具体的类型调接口的默认实现要写明是哪个接口的；经接口值调走到覆盖的
+    const q = Square{ .side = 2 };
+    io.print("explicit: ");
+    Shape.describe(&c);
+    io.print(" | ");
+    Shape.describe(&q);
+    io.print(" | ");
+    Shape.describe_default(&q);
+    io.println("");
+
+    io.println($"sum: {sum(Countdown{ .n = 5 })}");
 }

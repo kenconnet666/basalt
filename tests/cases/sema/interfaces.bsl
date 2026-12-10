@@ -1,5 +1,4 @@
 // 接口的编译期检查（syntax.md 第 12.1 节）：缺方法、签名对不上、where 用错、不能当运行时的接口值、指向 const 的不能调改自己的方法
-// #batch: 3
 const Shape = interface {
     fn area(self: *const Self) f32;
 };
@@ -53,6 +52,47 @@ fn use(c: Circle, s: Square) void {
     _ = &c as Ord; // #error(S027): Ord can't be a runtime interface value
     _ = &c as Counter; // #error(S027): a pointer to const can't become Counter
     _ = c as Shape; // #error(S027): an interface value is made from a pointer
+}
+
+const Named = interface {
+    fn name(self: *const Self) []const u8;
+    fn shout(self: *const Self) []const u8 {
+        return self.name();
+    }
+};
+
+const Loud = struct {
+    pub fn name(self: *const Loud) []const u8 {
+        _ = self;
+        return "x";
+    }
+    pub fn shout(self: *const Loud) i32 {
+        _ = self;
+        return 1;
+    }
+};
+
+const Iter = interface {
+    const Item: type;
+    fn next(self: *Self) ?Item;
+};
+
+const NoItem = struct {
+    pub fn next(self: *NoItem) ?u32 {
+        _ = self;
+        return null;
+    }
+};
+
+fn first(it: *$I) void where I: Iter {
+    _ = it.next();
+}
+
+fn more(l: Loud, n: *NoItem, c: Circle) void {
+    _ = &l as Named; // #error(S027): Loud.shout doesn't match the default in Named: it should be fn (*const Loud) []const u8
+    first(n); // #error(S027): NoItem doesn't satisfy Iter: it has no 'pub const Item'
+    _ = Shape.area_default(&c); // #error(S012): 'Shape.area' has no default implementation
+    _ = Shape.perimeter(&c); // #error(S012): 'Shape' has no method 'perimeter'
 }
 
 const Holder = struct {

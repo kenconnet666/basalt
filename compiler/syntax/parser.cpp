@@ -432,11 +432,17 @@ private:
         if (!expect(Tok::kw_fn)) return nullptr;
         Span name_span = cur_span();
         StringRef name;
-        if (is_ident("operator") && peek(1) != Tok::l_paren) {
+        if (is_ident("operator") && peek(1) != Tok::l_paren) { // operator+、operator==、operator[]、operator+=（syntax.md 第 6 节）
+            size_t s = pos_;
             advance();
-            return unsupported(start, "operator overloading");
+            std::string op = cur_text().str();
+            advance();
+            if (op == "[" && accept(Tok::r_bracket)) op = "[]";
+            name = a_.copy(StringRef("operator" + op));
+            name_span = since(s);
+        } else {
+            name = expect_ident(&name_span);
         }
-        name = expect_ident(&name_span);
         auto *f = a_.make<FnDecl>(Span{}, name, name_span);
         f->is_pub = is_pub;
         f->is_export = is_export;
@@ -1062,7 +1068,7 @@ private:
         case Tok::kw_struct: return container_type(ContainerKind::struct_);
         case Tok::kw_enum: return container_type(ContainerKind::enum_);
         case Tok::kw_union: return container_type(ContainerKind::union_);
-        case Tok::kw_interface: return unsupported(start, "interfaces");
+        case Tok::kw_interface: return interface_type();
         case Tok::kw_opaque: return unsupported(start, "opaque types");
         case Tok::kw_error: {
             advance();
@@ -1132,6 +1138,46 @@ private:
         }
     }
 
+    // interface { 方法（带体的是默认实现）、use Other;、const Item: type; }
+    Node *interface_type() {
+        size_t start = pos_;
+        advance(); // interface
+        auto *t = a_.make<InterfaceExpr>(Span{});
+        expect(Tok::l_brace);
+        llvm::SmallVector<FnDecl *, 8> methods;
+        llvm::SmallVector<Node *, 2> uses;
+        llvm::SmallVector<FieldDecl, 2> assoc;
+        while (cur() != Tok::r_brace && cur() != Tok::eof) {
+            size_t s = pos_;
+            attach_docs();
+            llvm::ArrayRef<Attr> at = attrs();
+            bool is_pub = accept(Tok::kw_pub);
+            if (cur() == Tok::kw_fn) {
+                if (auto *f = llvm::dyn_cast_or_null<FnDecl>(fn_decl(s, is_pub, at))) methods.push_back(f);
+            } else if (is_ident("use")) {
+                advance();
+                uses.push_back(type());
+                expect(Tok::semicolon);
+            } else if (accept(Tok::kw_const)) {
+                FieldDecl f{};
+                f.name = expect_ident(&f.span);
+                expect(Tok::colon);
+                f.type = type();
+                expect(Tok::semicolon);
+                assoc.push_back(f);
+            } else {
+                error_expected("a method, 'use' or 'const' in the interface");
+            }
+            if (silenced_) recover_stmt();
+        }
+        expect(Tok::r_brace);
+        t->methods = copy(methods);
+        t->uses = copy(uses);
+        t->assoc = copy(assoc);
+        t->span = since(start);
+        return t;
+    }
+
     // struct { 字段 } / enum(u8) { 成员 } / union(enum) { 变体 }；成员和方法、常量可以混着写
     Node *container_type(ContainerKind kind) {
         size_t start = pos_;
@@ -1157,6 +1203,11 @@ private:
                 if (Node *f = fn_decl(s, is_pub, at)) decls.push_back(f);
             } else if (cur() == Tok::kw_const || cur() == Tok::kw_var) {
                 if (Node *d = var_decl(s, is_pub, at, true)) decls.push_back(d);
+            } else if (is_ident("use") && peek(1) == Tok::identifier && peek(2) != Tok::colon) { // 只在接口里，检查报
+                advance();
+                Node *target = type();
+                expect(Tok::semicolon);
+                decls.push_back(a_.make<UseDecl>(since(s), target));
             } else if (cur() == Tok::identifier && (peek(1) == Tok::colon || kind != ContainerKind::struct_)) {
                 // 字段 / 变体：名字 [: 类型] [= 值]；结构体的字段一定有类型，枚举的成员没有
                 FieldDecl f{};

@@ -425,6 +425,13 @@ struct Handover {
             expr(x->value);
             break;
         }
+        case hir::EK::make_iface: expr(cast<hir::MakeIface>(e)->ptr); break;
+        case hir::EK::iface_call: {
+            auto *c = cast<hir::IfaceCall>(e);
+            expr(c->iface);
+            for (hir::Expr *&a : c->args) expr(a);
+            break;
+        }
         case hir::EK::size_of:
         case hir::EK::int_const: case hir::EK::float_const: case hir::EK::bool_const: case hir::EK::str_const: case hir::EK::undef:
         case hir::EK::global: case hir::EK::opt_none: case hir::EK::error_const: case hir::EK::current_error: break;

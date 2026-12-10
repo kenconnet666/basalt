@@ -51,6 +51,7 @@ struct Symbol {
 struct Binding {
     Type *type = nullptr;
     hir::Expr *value = nullptr;
+    std::vector<InterfaceType *> ifaces; // where T: Shape：T 要满足的接口（它没有的方法用接口的默认实现）
 };
 using Env = llvm::StringMap<Binding>;
 
@@ -187,7 +188,7 @@ private:
                 Symbol s{};
                 s.decl = n;
                 s.is_pub = v->is_pub;
-                bool is_type = v->is_const && v->value && (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value));
+                bool is_type = v->is_const && v->value && (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value) || isa<InterfaceExpr>(v->value));
                 s.kind = v->is_ctor ? Symbol::Kind::ctor : is_type ? Symbol::Kind::type : Symbol::Kind::global;
                 if (v->is_ctor) s.state = Symbol::State::done; // 模板：用到时按实参展开
                 if (!v->is_extern) check_name(v->name, v->name_span, is_type || v->is_ctor ? "type" : v->is_const ? "constant" : "variable", is_type || v->is_ctor);
@@ -437,14 +438,20 @@ private:
                 s.type = error_set(es, v->name.str());
                 break;
             }
+            if (auto *ie = dyn_cast<InterfaceExpr>(v->value)) {
+                s.type = new_interface(ie, v->name);
+                break;
+            }
             NamedType *t = new_named(cast<ContainerTypeExpr>(v->value), v->name);
             s.type = t;
             resolve_named(t);
             break;
         }
         case Symbol::Kind::fn: {
-            if (s.generic) break; // 模板：用到时按实参展开
             auto *f = cast<FnDecl>(s.decl);
+            if (!s.generic && !f->where.empty())
+                D.error("S027", f->where[0].span, "a 'where' clause constrains the type parameters of a generic function; '" + f->name + "' has none");
+            if (s.generic) break; // 模板：用到时按实参展开
             s.fn = new_function(f, nullptr);
             resolve_signature(s.fn);
             break;
@@ -604,12 +611,262 @@ private:
                 s.owner = unit_;
                 s.span = v->name_span;
                 m.syms[v->name] = s;
+            } else if (isa<UseDecl>(d)) {
+                D.error("S027", d->span, "'use' goes inside an interface (it brings in another interface's methods)");
             } else if (auto *u = dyn_cast<Unsupported>(d)) {
                 unsupported(u->span, u->what);
             } else {
                 unsupported(d->span, std::string("this declaration inside a ") + t->decl->kind_name());
             }
         }
+    }
+
+    // ------------------------------------------------------------ 接口（syntax.md 第 12.1 节）
+
+    // interface { … }：方法表（use 带进来的在前），默认实现留着语法树、用到时按具体的类型展开
+    InterfaceType *new_interface(const InterfaceExpr *ie, StringRef name) {
+        InterfaceType *it = T.new_interface();
+        it->display = name.str();
+        it->name = prefix_ + "." + name.str();
+        it->span = ie->span;
+        auto add = [&](InterfaceMethod m, Span at) {
+            if (it->method_index(m.name) >= 0) D.error("S003", at, "'" + m.name + "' is declared twice in '" + it->display + "'");
+            else it->methods.push_back(std::move(m));
+        };
+        for (Node *u : ie->uses) {
+            Type *ut = resolve_type(u);
+            auto *ui = dyn_cast<InterfaceType>(ut);
+            if (!ui) {
+                if (ut->kind != TK::error) D.error("S027", u->span, "'use' takes an interface, found " + type_name(ut));
+                continue;
+            }
+            for (const InterfaceMethod &m : ui->methods) add(m, u->span);
+            for (const std::string &a : ui->assoc) it->assoc.push_back(a);
+        }
+        for (FnDecl *f : ie->methods) add({f->name.str(), f, unit_}, f->name_span);
+        for (const FieldDecl &a : ie->assoc) it->assoc.push_back(a.name.str());
+        return it;
+    }
+
+    // 接口方法的签名，Self 换成 t、关联类型换成 t 里同名的（在声明它的模块里查名字）
+    FnType *iface_sig(InterfaceType *it, const InterfaceMethod &m, Type *t) { return W.mods[m.owner_unit]->sig_with_self(it, m.decl, t); }
+    FnType *sig_with_self(InterfaceType *it, const FnDecl *f, Type *t) {
+        Type *outer_self = self_type_;
+        InterfaceType *outer_iface = iface_ctx_;
+        NamedType *outer_struct = cur_struct_;
+        Env *outer_env = env_;
+        self_type_ = t, iface_ctx_ = it, cur_struct_ = nullptr, env_ = nullptr;
+        std::vector<Type *> ps;
+        for (const Param &p : f->params) ps.push_back(resolve_type(p.type));
+        Type *ret = f->ret ? resolve_type(f->ret) : T.void_t();
+        self_type_ = outer_self, iface_ctx_ = outer_iface, cur_struct_ = outer_struct, env_ = outer_env;
+        return T.function(ps, ret);
+    }
+
+    // 直接写的名字是不是类型里的常量 / 变量 / 类型别名：方法里查所属的类型；
+    // 接口的签名、默认实现里的关联类型和常量查满足它的那个类型
+    Symbol *member_here(StringRef name) {
+        if (cur_struct_)
+            if (Symbol *m = type_member(cur_struct_, name)) return m;
+        if (iface_ctx_ && llvm::is_contained(iface_ctx_->assoc, name))
+            if (auto *nt = dyn_cast_or_null<NamedType>(self_type_)) return type_member(nt, name);
+        return nullptr;
+    }
+
+    // 两个签名对不对得上：接口写 *Self 时，收 *const T 的方法也算（不改自己的方法哪里都能调）
+    static bool same_sig(const FnType *have, const FnType *want) {
+        if (have->params.size() != want->params.size() || have->ret != want->ret) return false;
+        for (size_t i = 0; i < have->params.size(); i++) {
+            if (have->params[i] == want->params[i]) continue;
+            auto *hp = dyn_cast<PointerType>(have->params[i]), *wp = dyn_cast<PointerType>(want->params[i]);
+            if (i == 0 && hp && wp && hp->elem == wp->elem && hp->is_const && !wp->is_const) continue;
+            return false;
+        }
+        return true;
+    }
+
+    // t 满不满足 it（按结构，不写 impl）：方法名、self 的形式、参数和返回类型都对上；有默认实现的可以没有；
+    // 基本类型的数满足只有运算符的接口。不满足时 why 是说明
+    bool satisfies(Type *t, InterfaceType *it, std::string &why) {
+        auto *nt = dyn_cast<NamedType>(t);
+        for (const std::string &a : it->assoc) // 先查关联的：方法的签名里要用
+            if (!nt || !type_member(nt, a)) {
+                why = type_name(t) + " doesn't satisfy " + it->display + ": it has no 'pub const " + a + "'";
+                return false;
+            }
+        for (const InterfaceMethod &m : it->methods) {
+            hir::Function *f = nullptr;
+            if (nt)
+                if (auto x = nt->methods.find(m.name); x != nt->methods.end()) f = x->second;
+            FnType *want = iface_sig(it, m, t);
+            if (!f) {
+                if (m.decl->body) continue;
+                if (StringRef(m.name).starts_with("operator") && t->is_numeric()) continue;
+            } else if (f->type && same_sig(f->type, want)) {
+                continue;
+            } else if (m.decl->body) {
+                why = f->display + " doesn't match the default in " + it->display + ": it should be " + type_name(want);
+                return false;
+            }
+            why = type_name(t) + " doesn't satisfy " + it->display + ": it has no method '" + m.name + "' of type " + type_name(want);
+            return false;
+        }
+        return true;
+    }
+
+    static bool mentions_self(const Node *n) {
+        if (!n) return false;
+        switch (n->kind) {
+        case NK::self_type: return true;
+        case NK::ptr_type: return mentions_self(cast<PtrTypeExpr>(n)->elem);
+        case NK::slice_type: return mentions_self(cast<SliceTypeExpr>(n)->elem);
+        case NK::array_type: return mentions_self(cast<ArrayTypeExpr>(n)->elem);
+        case NK::optional_type: return mentions_self(cast<OptionalTypeExpr>(n)->elem);
+        case NK::error_union_type: return mentions_self(cast<ErrorUnionTypeExpr>(n)->payload);
+        case NK::call: return llvm::any_of(cast<Call>(n)->args, [](const Node *a) { return mentions_self(a); });
+        default: return false;
+        }
+    }
+
+    // 能不能当运行时的接口值：方法只能收 *Self / *const Self，别处不能有 Self，不能是泛型的，不带关联类型；不能时返回说明
+    static std::string runtime_problem(const InterfaceType *it) {
+        std::string head = it->display + " can't be a runtime interface value: ";
+        if (!it->assoc.empty()) return head + "it has associated types or constants";
+        for (const InterfaceMethod &m : it->methods) {
+            const FnDecl *f = m.decl;
+            auto *p0 = f->params.empty() ? nullptr : dyn_cast<PtrTypeExpr>(f->params[0].type);
+            bool other = mentions_self(f->ret);
+            for (size_t i = 1; i < f->params.size(); i++) other = other || mentions_self(f->params[i].type);
+            if (!p0 || !isa<SelfType>(p0->elem)) return head + "its method '" + m.name + "' doesn't take self as '*Self' or '*const Self'";
+            if (other) return head + "its method '" + m.name + "' uses Self outside self";
+            if (is_generic_fn(f)) return head + "its method '" + m.name + "' is generic";
+        }
+        return {};
+    }
+
+    // &x as Shape：从指针造接口值；函数表里类型有自己的方法就放自己的，没有放默认实现按它展开的那份
+    hir::Expr *make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n) {
+        auto *pt = dyn_cast<PointerType>(e->type);
+        if (!pt || pt->many || isa<InterfaceType>(pt->elem)) {
+            D.error("S027", n->span, "an interface value is made from a pointer: write '&" + source_text(n->value->span) + " as " + it->display + "'");
+            return error_expr(n->span);
+        }
+        if (std::string p = runtime_problem(it); !p.empty()) {
+            D.error("S027", n->span, p);
+            return error_expr(n->span);
+        }
+        Type *t = pt->elem;
+        std::string why;
+        if (!satisfies(t, it, why)) {
+            D.error("S027", n->span, why);
+            return error_expr(n->span);
+        }
+        auto *nt = dyn_cast<NamedType>(t);
+        std::vector<hir::Function *> slots;
+        for (size_t i = 0; i < it->methods.size(); i++) {
+            const InterfaceMethod &m = it->methods[i];
+            if (pt->is_const && !cast<PtrTypeExpr>(m.decl->params[0].type)->is_const) {
+                D.error("S027", n->span, "a pointer to const can't become " + it->display + ": its method '" + m.name + "' changes self");
+                return error_expr(n->span);
+            }
+            hir::Function *f = nullptr;
+            if (nt)
+                if (auto x = nt->methods.find(m.name); x != nt->methods.end()) f = x->second;
+            if (!f) f = W.mods[m.owner_unit]->iface_default(it, i, t);
+            f->used_outside = true; // 函数表可能放在别的模块里
+            slots.push_back(f);
+        }
+        return P.make<hir::MakeIface>(it, n->span, e, it->name + ".for(" + type_key(t) + ")", std::move(slots));
+    }
+
+    // 接口的默认实现按具体的类型展开的一份（Self 换成 t，里面对 self 的调用都是直接调用，和经函数表调结果一样）
+    hir::Function *iface_default(InterfaceType *it, size_t index, Type *t) {
+        const InterfaceMethod &m = it->methods[index];
+        auto key = std::make_tuple(static_cast<const Node *>(m.decl), it, t);
+        if (auto x = defaults_.find(key); x != defaults_.end()) return x->second;
+        Type *outer_self = self_type_;
+        InterfaceType *outer_iface = iface_ctx_;
+        self_type_ = t, iface_ctx_ = it;
+        hir::Function *fn = new_function(m.decl, nullptr);
+        fn->symbol = it->name + "." + m.name + "(" + type_key(t) + ")";
+        fn->display = it->display + "." + m.name + "(" + type_name(t) + ")";
+        fn_self_[fn] = t;
+        fn_iface_[fn] = it;
+        defaults_[key] = fn;
+        resolve_signature(fn);
+        self_type_ = outer_self, iface_ctx_ = outer_iface;
+        return fn;
+    }
+
+    // t 没有的方法：在接口的默认实现里（Self 是 t）、或者泛型里 where 约束了 t 的接口有默认实现时用它
+    hir::Function *default_for(Type *t, StringRef name) {
+        auto try_iface = [&](InterfaceType *it) -> hir::Function * {
+            int i = it->method_index(name);
+            if (i < 0 || !it->methods[(size_t)i].decl->body) return nullptr;
+            return W.mods[it->methods[(size_t)i].owner_unit]->iface_default(it, (size_t)i, t);
+        };
+        if (iface_ctx_ && self_type_ == t)
+            if (hir::Function *f = try_iface(iface_ctx_)) return f;
+        if (env_)
+            for (auto &e : *env_)
+                if (e.second.type == t)
+                    for (InterfaceType *it : e.second.ifaces)
+                        if (hir::Function *f = try_iface(it)) return f;
+        return nullptr;
+    }
+
+    // Shape.describe(&x, …)：对具体的类型调接口的方法（类型自己有就调自己的，没有调默认实现）；
+    // Shape.describe_default(self, …)：总是调默认实现（在覆盖里调被覆盖的）。第一个实参查完放进 args
+    hir::Function *iface_static_call(InterfaceType *it, const Field *f, const Call *n, std::vector<hir::Expr *> &args) {
+        StringRef name = f->name;
+        bool only_default = name.consume_back("_default");
+        int i = it->method_index(name);
+        if (i < 0) {
+            D.error("S012", f->name_span, "'" + it->display + "' has no method '" + name.str() + "'");
+            return nullptr;
+        }
+        const InterfaceMethod &m = it->methods[(size_t)i];
+        if (only_default && !m.decl->body) {
+            D.error("S012", f->name_span, "'" + it->display + "." + m.name + "' has no default implementation");
+            return nullptr;
+        }
+        if (n->args.empty()) {
+            D.error("S010", n->span, "'" + it->display + "." + f->name + "' takes self as its first argument");
+            return nullptr;
+        }
+        hir::Expr *self = expr(n->args[0], nullptr);
+        if (self->type->kind == TK::error) return nullptr;
+        Type *recv = self->type;
+        if (auto *p = dyn_cast<PointerType>(recv); p && !p->many) recv = p->elem;
+        std::string why;
+        if (!satisfies(recv, it, why)) {
+            D.error("S027", n->args[0]->span, why);
+            return nullptr;
+        }
+        hir::Function *fn = nullptr;
+        if (auto *nt = dyn_cast<NamedType>(recv); nt && !only_default)
+            if (auto x = nt->methods.find(m.name); x != nt->methods.end()) fn = x->second;
+        if (!fn) fn = W.mods[m.owner_unit]->iface_default(it, (size_t)i, recv);
+        if (!fn->type || fn->type->params.empty()) return nullptr;
+        args.push_back(coerce(self, fn->type->params[0]));
+        return fn;
+    }
+
+    // s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
+    hir::Expr *iface_method_call(InterfaceType *it, hir::Expr *v, const Field *f, const Call *n) {
+        int i = it->method_index(f->name);
+        if (i < 0) {
+            D.error("S012", f->name_span, "'" + it->display + "' has no method '" + f->name + "'");
+            return error_expr(n->span);
+        }
+        FnType *sig = iface_sig(it, it->methods[(size_t)i], T.u8_t());
+        if (n->args.size() + 1 != sig->params.size()) {
+            D.error("S010", n->span, "'" + it->display + "." + f->name + "' takes " + std::to_string(sig->params.size() - 1) + " arguments, got " + std::to_string(n->args.size()));
+            return error_expr(n->span);
+        }
+        std::vector<hir::Expr *> args;
+        for (size_t k = 0; k < n->args.size(); k++) args.push_back(expr(n->args[k], sig->params[k + 1]));
+        return P.make<hir::IfaceCall>(sig->ret, n->span, v, (unsigned)i, sig, std::move(args));
     }
 
     // ------------------------------------------------------------ 泛型（syntax.md 第 12 节）
@@ -860,6 +1117,26 @@ private:
         }
         for (size_t i = 0; i < f->params.size(); i++) // 按位置推；第一个实参推不出时后面写 T 的实参也能推
             if (i < args.size() && args[i]) infer(f->params[i].type, args[i]->type, env, var_set);
+        // where T: Shape：在调用处查满足没有；记在绑定上（T 没有的方法用接口的默认实现）
+        bool unbound = llvm::any_of(vars, [&](const std::string &v) { return !env.count(v); });
+        for (const WhereItem &w : f->where) {
+            if (unbound) break;
+            Type *st = resolve_type(w.subject);
+            Type *iface = resolve_type(w.iface);
+            auto *it = dyn_cast<InterfaceType>(iface);
+            if (!it) {
+                if (iface->kind != TK::error) D.error("S027", w.iface->span, "'where' needs an interface, found " + type_name(iface));
+                continue;
+            }
+            std::string why;
+            if (st->kind != TK::error && !satisfies(st, it, why)) {
+                env_ = outer;
+                cur_struct_ = outer_struct;
+                D.error("S027", at, why);
+                return nullptr;
+            }
+            if (auto *id = dyn_cast<Ident>(w.subject)) env[id->name].ifaces.push_back(it);
+        }
         env_ = outer;
         cur_struct_ = outer_struct;
         std::vector<Binding> key_args;
@@ -958,7 +1235,7 @@ private:
             if (Binding *b = bound(name)) return b->type;
             if (Type *t = T.builtin(name)) return t;
             if (find_local(name)) return nullptr;
-            if (Symbol *m = cur_struct_ ? type_member(cur_struct_, name) : nullptr) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+            if (Symbol *m = member_here(name)) return m->kind == Symbol::Kind::type ? m->type : nullptr;
             Symbol *s = lookup_symbol(name, n->span);
             if (s && s->kind == Symbol::Kind::global) resolve(*s);
             return s && s->kind == Symbol::Kind::type ? resolve_type(n) : nullptr;
@@ -1156,6 +1433,8 @@ private:
         Env *outer_env = env_;
         cur_struct_ = fn->owner;
         env_ = fn_env_.lookup(fn);
+        Type *outer_self = self_type_;
+        self_type_ = fn_self_.lookup(fn); // 接口默认实现的实例：Self 是具体的类型
         std::vector<Type *> params;
         bool seen_default = false;
         for (const Param &p : f->params) {
@@ -1177,6 +1456,7 @@ private:
         fn->type = T.function(params, ret);
         cur_struct_ = outer;
         env_ = outer_env;
+        self_type_ = outer_self;
         for (const Attr &a : f->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
         if (f->is_inline) unsupported(f->span, "inline functions");
         if (f->is_extern || f->is_export) {
@@ -1247,7 +1527,7 @@ private:
                 return T.error();
             }
             if (Type *b = T.builtin(name)) return b;
-            if (Symbol *m = cur_struct_ ? type_member(cur_struct_, name) : nullptr; m && m->kind == Symbol::Kind::type) return m->type; // const Item = T;
+            if (Symbol *m = member_here(name); m && m->kind == Symbol::Kind::type) return m->type; // const Item = T;
             if (Symbol *s = lookup_symbol(name, n->span)) {
                 if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
                 if (s->kind == Symbol::Kind::type) {
@@ -1277,6 +1557,7 @@ private:
             return T.error();
         }
         case NK::self_type:
+            if (self_type_) return self_type_; // 接口的签名、默认实现里：具体的类型
             if (cur_struct_) return cur_struct_;
             D.error("S018", n->span, "'Self' is only valid inside a struct");
             return T.error();
@@ -1679,11 +1960,15 @@ private:
         body_errors_ = D.errors();
         size_t first_diag = D.count();
         env_ = fn_env_.lookup(fn);
+        self_type_ = fn_self_.lookup(fn);
+        iface_ctx_ = fn_iface_.lookup(fn);
         // 同一个模板的别的实例不再报警告（第一个实例报过了）
-        quiet_warnings_ = env_ && !warned_templates_.insert(fn->decl).second;
+        quiet_warnings_ = (env_ || self_type_) && !warned_templates_.insert(fn->decl).second;
         check_body_inner(fn);
         quiet_warnings_ = false;
         env_ = nullptr;
+        self_type_ = nullptr;
+        iface_ctx_ = nullptr;
         if (auto it = instance_site_.find(fn); it != instance_site_.end() && D.count() > first_diag)
             D.note_since(first_diag, it->second, "in the instance '" + fn->display + "' made here");
     }
@@ -3194,7 +3479,7 @@ private:
             D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
             return error_expr(n->span);
         }
-        if (Symbol *m = cur_struct_ ? type_member(cur_struct_, n->name) : nullptr) { // 方法里直接写类型里的常量、变量
+        if (Symbol *m = member_here(n->name)) { // 方法里直接写类型里的常量、变量
             if (m->kind == Symbol::Kind::type) {
                 D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
                 return error_expr(n->span);
@@ -3234,7 +3519,7 @@ private:
         if (auto *id = dyn_cast<Ident>(n)) {
             if (find_local(id->name)) return nullptr;
             if (Binding *b = bound(id->name)) return b->type;
-            if (Symbol *m = cur_struct_ ? type_member(cur_struct_, id->name) : nullptr) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+            if (Symbol *m = member_here(id->name)) return m->kind == Symbol::Kind::type ? m->type : nullptr;
             Symbol *s = lookup_symbol(id->name, id->span);
             if (s && s->kind == Symbol::Kind::global) resolve(*s);
             if (s && s->kind == Symbol::Kind::type) {
@@ -3454,6 +3739,7 @@ private:
         size_t takes = pending_takes_.size();
         hir::Function *fn = nullptr;
         std::vector<hir::Expr *> args;
+        size_t skip = 0; // n->args 里前面已经查过、放进 args 的个数
         const Node *callee = n->callee;
         if (auto *id = dyn_cast<Ident>(callee); id && !find_local(id->name)) {
             Symbol *s = lookup_symbol(id->name, id->span);
@@ -3489,6 +3775,12 @@ private:
                 if (s->generic) return generic_call(*s, n, {});
                 fn = s->fn;
             } else if (Type *t = as_type_name(f->base)) {
+                if (auto *iv = dyn_cast<InterfaceType>(t)) {
+                    fn = iface_static_call(iv, f, n, args);
+                    if (!fn) return error_expr(n->span);
+                    skip = 1;
+                    goto have_fn;
+                }
                 // Type.function(…)：类型上的函数，参数全写
                 auto *st = dyn_cast<NamedType>(t);
                 auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
@@ -3502,15 +3794,21 @@ private:
                 hir::Expr *base = field_base(f);
                 Type *bt = base->type;
                 if (bt->kind == TK::error) return error_expr(n->span);
+                // 接口值：经函数表调
+                if (auto *iv = dyn_cast<InterfaceType>(bt)) return iface_method_call(iv, base, f, n);
+                if (auto *p = dyn_cast<PointerType>(bt); p && !p->many)
+                    if (auto *iv = dyn_cast<InterfaceType>(p->elem)) return iface_method_call(iv, P.make<hir::Deref>(iv, base->span, base), f, n);
                 NamedType *st = dyn_cast<NamedType>(bt);
-                if (auto *p = dyn_cast<PointerType>(bt); p && !p->many) st = dyn_cast<NamedType>(p->elem);
+                Type *recv_t = bt;
+                if (auto *p = dyn_cast<PointerType>(bt); p && !p->many) st = dyn_cast<NamedType>(p->elem), recv_t = p->elem;
                 auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
-                if (!st || it == st->methods.end()) {
+                if (st && it != st->methods.end()) fn = it->second;
+                else fn = default_for(recv_t, f->name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
+                if (!fn) {
                     if (st && isa<StructType>(st) && has_member(st, f->name)) unsupported(f->span, "calling a function stored in a field");
                     else D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'");
                     return error_expr(n->span);
                 }
-                fn = it->second;
                 if (f->name == "deinit")
                     if (auto *r = dyn_cast<hir::LocalRef>(base)) r->local->released = true; // x.deinit()（常在 defer 里）：S106 不管它了
                 if (fn->type->params.empty()) {
@@ -3548,6 +3846,7 @@ private:
             if (c->type->kind != TK::error) D.error("S011", callee->span, "this is not a function, so it can't be called");
             return error_expr(n->span);
         }
+    have_fn:
         if (!fn || !fn->type) return error_expr(n->span);
         if (fn->owner && fn->module != unit_ && fn->decl && !fn->decl->is_pub) {
             D.error("S017", callee->span, "'" + fn->display + "' is not pub");
@@ -3558,15 +3857,16 @@ private:
         const std::vector<Type *> &params = fn->type->params;
         size_t want = params.size() - args.size();
         size_t self_n = args.size();
+        size_t given = n->args.size() - skip;
         // 少给的尾巴上的参数用默认值（在函数所在的模块里算，syntax.md 第 4 节）
         size_t need = want;
         while (need > 0 && fn->decl && need + self_n - 1 < fn->decl->params.size() && fn->decl->params[need + self_n - 1].value) need--;
-        if (n->args.size() > want || n->args.size() < need) {
-            D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(want) + " argument" + (want == 1 ? "" : "s") + ", got " +
+        if (given > want || given < need) {
+            D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(want + skip) + " argument" + (want + skip == 1 ? "" : "s") + ", got " +
                                          std::to_string(n->args.size()));
             return error_expr(n->span);
         }
-        for (const Node *a : n->args) args.push_back(expr(a, params[args.size()]));
+        for (size_t k = skip; k < n->args.size(); k++) args.push_back(expr(n->args[k], params[args.size()]));
         while (args.size() < params.size()) args.push_back(W.mods[fn->module]->default_arg(fn, args.size(), params[args.size()]));
         // 实参里 take 的：调用回来就交出去了；返回错误联合的等 try / catch 看结果
         if (!isa<ErrorUnionType>(fn->type->ret)) pending_takes_.resize(takes);
@@ -3978,6 +4278,7 @@ private:
         Type *from = e->type;
         if (to->kind == TK::error || from->kind == TK::error) return error_expr(n->span);
         if (from == to) return e;
+        if (auto *it = dyn_cast<InterfaceType>(to)) return make_iface(e, it, n);
         // 浮点常量转整数：编译期向 0 取整（同运行时的 fptosi），装不下报 S007
         if (from->kind == TK::untyped_float && to->is_int()) {
             double v = std::trunc(cast<hir::FloatConst>(e)->value);
@@ -4173,6 +4474,12 @@ private:
     llvm::DenseMap<const hir::Function *, Span> instance_site_; // 在哪里实例化的（实例里的报错带 note）
     llvm::DenseMap<const NamedType *, Span> type_site_;
     std::set<const Node *> warned_templates_;
+    // 接口（syntax.md 第 12.1 节）
+    Type *self_type_ = nullptr;            // 接口的签名、默认实现的实例里 Self 是谁
+    InterfaceType *iface_ctx_ = nullptr;   // 正在查的默认实现属于哪个接口
+    llvm::DenseMap<const hir::Function *, Type *> fn_self_;
+    llvm::DenseMap<const hir::Function *, InterfaceType *> fn_iface_;
+    std::map<std::tuple<const Node *, InterfaceType *, Type *>, hir::Function *> defaults_;
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
         unsigned unit;

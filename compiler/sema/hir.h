@@ -96,6 +96,8 @@ enum class EK : u8 {
     take,
     expect,
     size_of,
+    make_iface,
+    iface_call,
 };
 
 struct Expr {
@@ -292,6 +294,22 @@ struct Expect : ExprOf<EK::expect> {
     CmpOp op = CmpOp::eq;
     std::string text; // 原文
     Expect(Type *t, Span s, Expr *o, std::string x) : ExprOf(t, s), ok(o), text(std::move(x)) {}
+};
+// &x as Shape：接口值（上下文指针, 函数表）；slots 是函数表的每一项（类型自己的方法，没有的用默认实现按这个类型展开的那份），
+// table 是函数表的名字（接口.for(类型)，全程序一份）
+struct MakeIface : ExprOf<EK::make_iface> {
+    Expr *ptr;
+    std::string table;
+    std::vector<Function *> slots;
+    MakeIface(Type *t, Span s, Expr *p, std::string tb, std::vector<Function *> sl) : ExprOf(t, s), ptr(p), table(std::move(tb)), slots(std::move(sl)) {}
+};
+// s.name()：经函数表调。sig 的第一个参数是上下文（指针），args 不含它
+struct IfaceCall : ExprOf<EK::iface_call> {
+    Expr *iface;
+    unsigned slot;
+    FnType *sig;
+    std::vector<Expr *> args;
+    IfaceCall(Type *t, Span s, Expr *i, unsigned sl, FnType *g, std::vector<Expr *> a) : ExprOf(t, s), iface(i), slot(sl), sig(g), args(std::move(a)) {}
 };
 // #size_of(T) / #align_of(T)：生成时照 DataLayout 填成 usize 常量
 struct SizeOf : ExprOf<EK::size_of> {

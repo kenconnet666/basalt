@@ -81,6 +81,11 @@ UnionType *TypeTable::new_union() {
     return unions_.back().get();
 }
 
+InterfaceType *TypeTable::new_interface() {
+    interfaces_.push_back(std::make_unique<InterfaceType>());
+    return interfaces_.back().get();
+}
+
 Type *TypeTable::builtin(StringRef name) {
     if (name == "void") return void_t();
     if (name == "noreturn") return noreturn_t();
@@ -127,6 +132,7 @@ std::string type_name(const Type *t) {
         return "[" + std::to_string(a->len) + "]" + type_name(a->elem);
     }
     case TK::struct_: case TK::enum_: case TK::union_: return llvm::cast<NamedType>(t)->display;
+    case TK::interface_: return llvm::cast<InterfaceType>(t)->display;
     case TK::optional: return "?" + type_name(llvm::cast<OptionalType>(t)->elem);
     case TK::error_set: return llvm::cast<ErrorSetType>(t)->display;
     case TK::error_union: {

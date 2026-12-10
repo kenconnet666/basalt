@@ -1276,13 +1276,13 @@ static const app_Shape_VTable app_Shape_for_app_Square = { …, app_Shape_for_ap
 - 约束能写几个：`where T: Shape, W: io.Writer`（一个参数一个接口；要几个就写一个 `use` 它们的接口）；接口能包含别的接口：`interface { use io.Reader; use io.Writer; }`，带进来的方法签名里的 `Self` 换成外面的接口。
 - 运行时用的接口里，方法只能收 `*Self` / `*const Self`，别处不能出现 `Self`、不能是泛型的、不能有 `comptime` 参数（转成接口值、经接口值调的时候报，指出是哪个方法）；只当约束用的接口没有这个限制（C 里它的函数表只声明不定义）。
 - **默认实现能覆盖**（用户 2026-12-09 定，同 Java 的 `default` 方法）：接口里写了函数体的方法是默认实现，类型自己写了同名、同签名的方法就用它自己的：
-  - 经接口值调：默认实现也占函数表的一个槽，`&x as Shape` 时类型有自己的就填自己的，没有就填默认的；默认实现里调的其它方法也经函数表，所以也会走到覆盖的。
+  - 经接口值调：默认实现也占函数表的一个槽，`&x as Shape` 时类型有自己的就填自己的，没有就填默认实现按这个类型展开的那份（和下一条同一份；里面对 `self` 的调用是直接调用，调到的就是这个类型自己的、包括覆盖的，结果和经函数表一样；2026-12-10 实现时自己定的，上面 C 里的 `app_Shape_describe` 只是样子）。
   - 在 `where T: Shape` 的泛型函数里：`T` 有自己的就直接调（能内联），没有就调默认实现——按 `T` 展开一份（和普通泛型一样，里面对 `self` 的调用都是直接调用）。
   - 直接对具体类型调（`circle.describe(w)`）：有自己的调自己的；没有而又满足这个接口时，要写明是哪个接口的：`Shape.describe(&circle, w)`（不自动去所有接口里找，看代码就知道调的是谁）。
   - 同名但签名对不上是编译错误（转成接口值、当约束用的时候报）："`Square.describe` doesn't match the default in `Shape`: …"。覆盖不用写关键字；要在覆盖里调默认的，写 `Shape.describe_default(self, w)`。
 - 接口值不拥有 `ctx` 指向的东西（就是借来的指针，被指的东西谁管照 C 的规矩）；转接函数 clang 会内联掉。
 - `ctx` 是 `void *`（`Allocator`、`Writer`、`Io` 的方法都要改自己的状态）；把 `*const T` 转成接口值时，接口里的方法都得收 `*const Self`，不然是编译错误（自己定的）。
-- 函数表和泛型实例一样是 `linkonce_odr`（第 12 节），全程序一份。IR 要点：release 档给函数表挂 `!type` 元数据，全程序优化时 WholeProgramDevirt 把只有一个实现的接口调用改成直接调用。
+- 函数表是 `linkonce_odr` + COMDAT（名字 `接口.for(类型)`），在哪个模块转换就在哪放一份，链接时留一份；槽里直接放方法本身（IR 的指针不分类型，用不着 C 里的转接函数），读槽标 `!invariant.load`。IR 要点：release 档给函数表挂 `!type` 元数据，全程序优化时 WholeProgramDevirt 把只有一个实现的接口调用改成直接调用（跟 release 档的 ThinLTO 一起做，plan.md）。
 - **关联类型和常量**（用户 2026-12-09 按建议加）：接口里写 `const Item: type;` / `const max_len: usize;`，满足它的类型写同名的 `pub const`；在约束里用 `I.Item`：
 
   ```zig

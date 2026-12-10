@@ -77,7 +77,7 @@ private:
     Cat cat(const Type *t) const {
         switch (t->kind) {
         case TK::void_: case TK::noreturn: case TK::error: return Cat::none;
-        case TK::slice: return Cat::pair;
+        case TK::slice: case TK::interface_: return Cat::pair; // 接口值：（上下文, 函数表）
         case TK::optional: {
             auto *o = cast<OptionalType>(t);
             if (o->is_pointer()) return Cat::scalar; // 可以为空的指针
@@ -105,6 +105,7 @@ private:
     // 切片是（指针, 长度），标量的 ?T 是（值, 有没有），标量的 E!T 是（值, 错误编号）
     std::pair<Part, Part> pair_parts(const Type *t) {
         if (t->kind == TK::slice) return {{ptr_t(), ptr_t(), false, false}, {usize_t(), usize_t(), false, false}};
+        if (t->kind == TK::interface_) return {{ptr_t(), ptr_t(), false, false}, {ptr_t(), ptr_t(), false, false}};
         if (auto *u = dyn_cast<ErrorUnionType>(t)) return {part_of(u->payload), {b_.getInt16Ty(), b_.getInt16Ty(), false, false}};
         return {part_of(cast<OptionalType>(t)->elem), {b_.getInt8Ty(), b_.getInt1Ty(), false, true}};
     }
@@ -161,6 +162,7 @@ private:
         }
         case TK::float_: case TK::pointer: return value_type(t);
         case TK::slice: return slice_t();
+        case TK::interface_: return pair_mem_t(t);
         case TK::array: {
             auto *a = cast<ArrayType>(t);
             return llvm::ArrayType::get(mem_type(a->elem), a->len);
@@ -334,6 +336,14 @@ private:
         }
         case TK::float_: d = di_.createBasicType(type_name(t), cast<FloatType>(t)->bits, llvm::dwarf::DW_ATE_float); break;
         case TK::pointer: d = di_.createPointerType(di_type(cast<PointerType>(t)->elem), 64, 0, std::nullopt, type_name(t)); break;
+        case TK::interface_: {
+            llvm::DIFile *f = file(0);
+            llvm::DIType *p = di_.createPointerType(nullptr, 64);
+            llvm::Metadata *els[] = {di_.createMemberType(f, "ctx", f, 0, 64, 64, 0, llvm::DINode::FlagZero, p),
+                                     di_.createMemberType(f, "vtable", f, 0, 64, 64, 64, llvm::DINode::FlagZero, p)};
+            d = di_.createStructType(f, type_name(t), f, 0, 128, 64, llvm::DINode::FlagZero, nullptr, di_.getOrCreateArray(els));
+            break;
+        }
         case TK::slice: {
             auto *s = cast<SliceType>(t);
             llvm::DIFile *f = file(0);
@@ -497,20 +507,20 @@ private:
 
     // ------------------------------------------------------------ 函数
 
-    FnInfo &declare(hir::Function *f) {
-        FnInfo &info = fns_[f];
-        if (info.fn) return info;
+    // basalt 之间的调用约定（compiler.md 第 4 节）：标量直接传、成对的拆成两个、结构体等传地址、返回大的走 sret
+    llvm::FunctionType *lower_fn(const FnType *ft, bool &sret, std::vector<unsigned> *first) {
         std::vector<llvm::Type *> params;
         llvm::Type *ret = b_.getVoidTy();
-        Type *rt = f->type->ret;
+        Type *rt = ft->ret;
+        sret = false;
         switch (cat(rt)) {
         case Cat::scalar: ret = value_type(rt); break;
         case Cat::pair: ret = pair_val_t(rt); break; // 两个值放寄存器返回（{ ptr, i64 }、{ T, i1 }）
-        case Cat::aggregate: info.sret = true; params.push_back(ptr_t()); break;
+        case Cat::aggregate: sret = true; params.push_back(ptr_t()); break;
         case Cat::none: break;
         }
-        for (Type *pt : f->type->params) {
-            info.first.push_back((unsigned)params.size());
+        for (Type *pt : ft->params) {
+            if (first) first->push_back((unsigned)params.size());
             switch (cat(pt)) {
             case Cat::scalar: params.push_back(value_type(pt)); break;
             case Cat::pair: {
@@ -522,7 +532,14 @@ private:
             case Cat::none: break;
             }
         }
-        auto *fty = llvm::FunctionType::get(ret, params, false);
+        return llvm::FunctionType::get(ret, params, false);
+    }
+
+    FnInfo &declare(hir::Function *f) {
+        FnInfo &info = fns_[f];
+        if (info.fn) return info;
+        Type *rt = f->type->ret;
+        auto *fty = lower_fn(f->type, info.sret, &info.first);
         auto *fn = llvm::Function::Create(fty, external(f) ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, f->symbol, m_);
         fn_attrs(fn);
         if (rt->kind == TK::noreturn) fn->addFnAttr(llvm::Attribute::NoReturn);
@@ -1188,6 +1205,7 @@ private:
             return;
         }
         case hir::EK::call: call(cast<hir::Call>(e), dst); return;
+        case hir::EK::iface_call: iface_call(cast<hir::IfaceCall>(e), dst); return;
         case hir::EK::union_init: {
             auto *ui = cast<hir::UnionInit>(e);
             auto *ut = cast<UnionType>(e->type);
@@ -1590,6 +1608,22 @@ private:
         }
         case hir::EK::cast: return cast_value(cast<hir::Cast>(e));
         case hir::EK::expect: return {expect(cast<hir::Expect>(e))};
+        case hir::EK::iface_call: return iface_call(cast<hir::IfaceCall>(e), nullptr);
+        case hir::EK::make_iface: {
+            // 接口值：（指针, 函数表）。函数表 linkonce_odr + COMDAT：哪个模块转换就在哪个模块里放一份，链接时只留一份
+            auto *m = cast<hir::MakeIface>(e);
+            llvm::Value *p = value(m->ptr).a;
+            llvm::GlobalVariable *table = m_.getNamedGlobal(m->table);
+            if (!table) {
+                std::vector<llvm::Constant *> slots;
+                for (hir::Function *f : m->slots) slots.push_back(declare(f).fn);
+                auto *at = llvm::ArrayType::get(ptr_t(), slots.size());
+                table = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::LinkOnceODRLinkage, llvm::ConstantArray::get(at, slots), m->table);
+                table->setComdat(m_.getOrInsertComdat(m->table));
+                table->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+            }
+            return {p, table};
+        }
         case hir::EK::size_of: {
             auto *s = cast<hir::SizeOf>(e);
             if (cat(s->of) == Cat::none) return {b_.getInt64(0)};
@@ -1662,13 +1696,31 @@ private:
 
     Val call(hir::Call *c, llvm::Value *dst) {
         FnInfo &info = declare(c->callee);
+        return call_with(info.fn->getFunctionType(), info.fn, info.sret, info.fn->getAttributes(), c->type, c->args, nullptr, c->span, dst);
+    }
+
+    // s.name()：从函数表里取出槽，第一个实参是接口值的上下文
+    Val iface_call(hir::IfaceCall *c, llvm::Value *dst) {
+        Val v = value(c->iface);
+        bool sret = false;
+        llvm::FunctionType *fty = lower_fn(c->sig, sret, nullptr);
+        llvm::Value *slot = b_.CreateInBoundsGEP(ptr_t(), v.b, b_.getInt64(c->slot));
+        auto *fp = b_.CreateAlignedLoad(ptr_t(), slot, dl_.getPointerABIAlignment(0));
+        fp->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {})); // 函数表不变（llvm.md 第 6 节）
+        return call_with(fty, fp, sret, llvm::AttributeList(), c->type, c->args, v.a, c->span, dst);
+    }
+
+    // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值的上下文）
+    Val call_with(llvm::FunctionType *fty, llvm::Value *callee, bool has_sret, llvm::AttributeList attrs, Type *ret_type, llvm::ArrayRef<hir::Expr *> call_args,
+                  llvm::Value *leading, Span span, llvm::Value *dst) {
         std::vector<llvm::Value *> args;
         llvm::Value *sret = nullptr;
-        if (info.sret) {
-            sret = dst ? dst : new_slot(c->type, "ret");
+        if (has_sret) {
+            sret = dst ? dst : new_slot(ret_type, "ret");
             args.push_back(sret);
         }
-        for (hir::Expr *a : c->args) {
+        if (leading) args.push_back(leading);
+        for (hir::Expr *a : call_args) {
             switch (cat(a->type)) {
             case Cat::scalar: args.push_back(value(a).a); break;
             case Cat::pair: {
@@ -1687,19 +1739,19 @@ private:
             case Cat::none: break;
             }
         }
-        at(c->span);
-        llvm::CallInst *call = b_.CreateCall(info.fn, args);
-        call->setAttributes(info.fn->getAttributes());
-        if (c->type->kind == TK::noreturn) {
+        at(span);
+        llvm::CallInst *call = b_.CreateCall(fty, callee, args);
+        call->setAttributes(attrs);
+        if (ret_type->kind == TK::noreturn) {
             b_.CreateUnreachable();
             dead_block();
             return {};
         }
-        switch (cat(c->type)) {
+        switch (cat(ret_type)) {
         case Cat::scalar: return {call};
         case Cat::pair: return {b_.CreateExtractValue(call, 0), b_.CreateExtractValue(call, 1)};
         case Cat::aggregate:
-            if (dst && dst != sret) store(dst, c->type, {sret});
+            if (dst && dst != sret) store(dst, ret_type, {sret});
             return {sret};
         case Cat::none: return {};
         }

@@ -34,6 +34,7 @@ enum class TK : u8 {
     error_set,   // error { a, b }；值是全程序的错误编号
     error_union, // E!T
     function,
+    interface_,  // 接口：约束里只是一个名字；当值是胖指针（上下文, 函数表）
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
     untyped_float, // 还没落地的浮点字面量
     error,         // 出过错的地方：和什么都兼容，不接着报
@@ -114,6 +115,28 @@ struct FnType : Type {
     Type *ret;
     FnType(std::vector<Type *> p, Type *r) : Type(TK::function), params(std::move(p)), ret(r) {}
     static bool classof(const Type *t) { return t->kind == TK::function; }
+};
+
+// 接口（syntax.md 第 12.1 节）：方法按声明的先后排（use 带进来的在前），下标就是函数表的槽；
+// 签名留着语法树（里面的 Self 在查满不满足、调用时换成具体的类型）
+struct InterfaceMethod {
+    std::string name;
+    const FnDecl *decl;
+    unsigned owner_unit = 0; // 声明它的模块（签名里的名字在那里查）
+};
+struct InterfaceType : Type {
+    std::string name, display;
+    Span span;
+    std::vector<InterfaceMethod> methods;
+    std::vector<std::string> assoc; // 关联的类型和常量：满足它的类型要有同名的 pub const
+    bool resolving = false, resolved = false;
+    InterfaceType() : Type(TK::interface_) {}
+    static bool classof(const Type *t) { return t->kind == TK::interface_; }
+    int method_index(StringRef n) const {
+        for (size_t i = 0; i < methods.size(); i++)
+            if (methods[i].name == n) return (int)i;
+        return -1;
+    }
 };
 
 struct StructField {
@@ -207,6 +230,7 @@ public:
     StructType *new_struct();
     EnumType *new_enum();
     UnionType *new_union();
+    InterfaceType *new_interface();
     // void / bool / i32 / usize / []const u8 这样的名字；不是基本类型返回 nullptr
     Type *builtin(StringRef name);
 
@@ -232,6 +256,7 @@ private:
     std::vector<std::unique_ptr<StructType>> structs_;
     std::vector<std::unique_ptr<EnumType>> enums_;
     std::vector<std::unique_ptr<UnionType>> unions_;
+    std::vector<std::unique_ptr<InterfaceType>> interfaces_;
 };
 
 std::string type_name(const Type *t);
