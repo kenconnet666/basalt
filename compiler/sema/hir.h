@@ -59,6 +59,8 @@ struct Function {
     // 属性（syntax.md 第 4.1 节）
     enum class Inline : u8 { auto_, always, never } inline_ = Inline::auto_;
     bool cold = false, hot = false, fast_math = false;
+    bool comptime_only = false; // 类型函数：只在检查时解释着跑，不生成
+    bool has_errors = false;    // 查函数体时报过错（编译期不跑它，免得连带再报）
     std::string section, target_features; // @section(".x")、@target("avx512f")（已经是 +avx512f 的样子）
 };
 

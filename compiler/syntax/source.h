@@ -74,6 +74,8 @@ public:
     size_t count() const { return list_.size(); }
     // 去掉第 n 条起报的（试一种写法行不行时用，比如重载的实参能不能落到参数上）
     void truncate(size_t n);
+    // 第 first 条起报的里一模一样的（级别、编号、位置、说明）只留第一条（inline for 每遍都查一次体，同一个错只报一次）
+    void dedupe(size_t first);
     // 按包的设置调报过的：留着、变成错误、去掉（计数跟着改）
     enum Action { Keep, ToError, Drop };
     void adjust(llvm::function_ref<Action(const Diag &)> f);

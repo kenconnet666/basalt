@@ -161,6 +161,7 @@ Type *TypeTable::builtin(StringRef name) {
     if (name == "noreturn") return noreturn_t();
     if (name == "bool") return bool_t();
     if (name == "anyerror") return any_error();
+    if (name == "type") return meta_t(); // 类型函数的返回类型、const T: type = …
     if (name == "f32") return float_t(32);
     if (name == "f64") return float_t(64);
     if (name == "usize") return int_t(64, false, true);

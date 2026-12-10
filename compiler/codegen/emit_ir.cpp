@@ -62,7 +62,7 @@ public:
         for (hir::Global *g : P.globals)
             if (g->module == k_) global(g);
         for (hir::Function *f : P.functions)
-            if (f->module == k_ && f->body) define(f);
+            if (f->module == k_ && f->body && !f->comptime_only) define(f);
         if (o_.entry != Entry::program) {
             if (k_ == 0) test_main();
         } else if (P.main && P.main->module == k_) {

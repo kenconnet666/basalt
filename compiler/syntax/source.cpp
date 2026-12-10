@@ -5,6 +5,8 @@
 #include <llvm/Support/MemoryBuffer.h>
 
 #include <algorithm>
+#include <set>
+#include <tuple>
 
 namespace bs {
 
@@ -84,6 +86,23 @@ void Diags::retarget(size_t first, Span within, Span at, const std::string &pref
 void Diags::truncate(size_t n) {
     if (n >= list_.size()) return;
     list_.resize(n);
+    errors_ = warnings_ = 0;
+    for (const Diag &d : list_) {
+        if (d.severity == Severity::error) errors_++;
+        if (d.severity == Severity::warning) warnings_++;
+    }
+}
+
+void Diags::dedupe(size_t first) {
+    if (first >= list_.size()) return;
+    std::set<std::tuple<int, std::string, u32, u32, u32, std::string>> seen;
+    std::vector<Diag> kept(std::make_move_iterator(list_.begin()), std::make_move_iterator(list_.begin() + (std::ptrdiff_t)first));
+    for (size_t i = first; i < list_.size(); i++) {
+        Diag &d = list_[i];
+        if (!seen.insert({(int)d.severity, d.code, d.span.file, d.span.begin, d.span.end, d.message}).second) continue;
+        kept.push_back(std::move(d));
+    }
+    list_ = std::move(kept);
     errors_ = warnings_ = 0;
     for (const Diag &d : list_) {
         if (d.severity == Severity::error) errors_++;

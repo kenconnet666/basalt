@@ -860,6 +860,10 @@ private:
             fail(c->span, "'" + fn->display + "' has no body that can run (it has errors, or it's external)");
             return {};
         }
+        if (fn->has_errors) { // 查函数体时报过错：不跑，也不连带再报
+            failed_ = true;
+            return {};
+        }
         if (frames_.size() > kDepthLimit) {
             fail(c->span, "calls nest deeper than " + std::to_string(kDepthLimit) + " levels (endless recursion?)");
             return {};

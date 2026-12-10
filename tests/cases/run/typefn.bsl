@@ -6,7 +6,6 @@
 // #output: same: true 5
 // #output: enum: bg fg radius 3 | radius=2
 // #output: union: num 7 | text hi | none
-// #batch: 4
 import std.io;
 
 const Style = struct { bg: u32, fg: u32, radius: f32 };
@@ -83,7 +82,7 @@ pub fn main() void {
     io.println($"same: {Partial(Style) == Partial(Style)} {x}");
 
     io.print("enum:");
-    inline for (#fields(FieldEnum(Style))) |m| io.print($" {m.name}");
+    inline for (#fields(FieldEnum(Style))) |e| io.print($" {e.name}");
     const which: FieldEnum(Style) = .radius;
     io.println($" {#fields(FieldEnum(Style)).len} | {which}={which as i64}");
 
