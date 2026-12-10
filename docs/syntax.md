@@ -268,6 +268,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@float_mode(.fast)` | 函数、块 | 这里的浮点运算带 fast-math 标志（也能只开几个：`.{ .contract, .reassoc }`）；默认严格 IEEE |
 | `@unroll(4)` / `@vectorize` | 循环 | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`；以后加） |
 | `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
+| `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |
 | `@flags` | 枚举 | 位标志，第 7.1 节 |
 
 ```zig
@@ -1218,7 +1219,7 @@ static bs_err geo_demo(bs_Allocator a) {
 pub const Shape = interface {
     fn area(self: *const Self) f32;
     fn name(self: *const Self) []const u8;
-    fn describe(self: *const Self, w: io.Writer) !void {        // 写了函数体的是附带方法，用上面两个实现
+    fn describe(self: *const Self, w: io.Writer) !void {        // 写了函数体的是默认实现（类型能覆盖），用上面两个实现
         try w.print($"{self.name()}：{self.area()}");
     }
 };
@@ -1255,16 +1256,23 @@ static const app_Shape_VTable app_Shape_for_app_Circle = { app_Shape_for_app_Cir
 
 const app_Shape s = (app_Shape){ (void *)&circle, &app_Shape_for_app_Circle };
 /* s.name() → */ s.vt->name(s.ctx)              /* 经指针（self: *const Self 里的 self.name()）：self->vt->name(self->ctx) */
-/* 附带方法：Self 就是接口自己的普通方法，经接口值调 */
+/* 默认实现：接口自己的普通函数，经接口值调其它方法；它也占函数表的一个槽 */
 bs_err app_Shape_describe(const app_Shape *self, std_io_Writer w) { … self->vt->name(self->ctx) … }
-/* s.describe(w) → */ app_Shape_describe(&s, w)
+/* Circle 没写 describe：槽里放默认实现；Square 自己写了：槽里放 Square 的（覆盖） */
+static const app_Shape_VTable app_Shape_for_app_Circle = { …, app_Shape_describe_default_thunk };
+static const app_Shape_VTable app_Shape_for_app_Square = { …, app_Shape_for_app_Square_describe };
+/* s.describe(w) → */ s.vt->describe(&s, w)
 ```
 
 - 满足的条件（S027）：方法名、`self` 的形式（`*Self` / `*const Self` / 按值）、参数和返回类型（`Self` 换成那个类型）都对上；接口写 `*Self` 时，收 `*const T` 的方法也算（不改自己的方法哪里都能调）。
   不满足时报"`Square` doesn't satisfy `Shape`: it has no method 'area' of type fn (*const Square) f32"。基本类型的数满足只有比较、算术运算符的接口（`where T: Ord` 收 `i32`）。
 - 约束能写几个：`where T: Shape, W: io.Writer`（一个参数一个接口；要几个就写一个 `use` 它们的接口）；接口能包含别的接口：`interface { use io.Reader; use io.Writer; }`，带进来的方法签名里的 `Self` 换成外面的接口。
 - 运行时用的接口里，方法只能收 `*Self` / `*const Self`，别处不能出现 `Self`、不能是泛型的、不能有 `comptime` 参数（转成接口值、经接口值调的时候报，指出是哪个方法）；只当约束用的接口没有这个限制（C 里它的函数表只声明不定义）。
-- 附带方法（写了函数体的）经接口值调（`s.describe(w)`）；在 `where T: Shape` 的泛型函数里对 `T` 的值（或指针）调附带方法时，先转成接口值再调（`w.print($"…")`，`W: io.Writer`；自己定的：附带方法是照接口值写的，不按具体类型再展开一份）。
+- **默认实现能覆盖**（用户 2026-12-09 定，同 Java 的 `default` 方法）：接口里写了函数体的方法是默认实现，类型自己写了同名、同签名的方法就用它自己的：
+  - 经接口值调：默认实现也占函数表的一个槽，`&x as Shape` 时类型有自己的就填自己的，没有就填默认的；默认实现里调的其它方法也经函数表，所以也会走到覆盖的。
+  - 在 `where T: Shape` 的泛型函数里：`T` 有自己的就直接调（能内联），没有就调默认实现——按 `T` 展开一份（和普通泛型一样，里面对 `self` 的调用都是直接调用）。
+  - 直接对具体类型调（`circle.describe(w)`）：有自己的调自己的；没有而又满足这个接口时，要写明是哪个接口的：`Shape.describe(&circle, w)`（不自动去所有接口里找，看代码就知道调的是谁）。
+  - 同名但签名对不上是编译错误（转成接口值、当约束用的时候报）："`Square.describe` doesn't match the default in `Shape`: …"。覆盖不用写关键字；要在覆盖里调默认的，写 `Shape.describe_default(self, w)`。
 - 接口值不拥有 `ctx` 指向的东西（就是借来的指针，被指的东西谁管照 C 的规矩）；转接函数 clang 会内联掉。
 - `ctx` 是 `void *`（`Allocator`、`Writer`、`Io` 的方法都要改自己的状态）；把 `*const T` 转成接口值时，接口里的方法都得收 `*const Self`，不然是编译错误（自己定的）。
 - 函数表和泛型实例一样是 `linkonce_odr`（第 12 节），全程序一份。IR 要点：release 档给函数表挂 `!type` 元数据，全程序优化时 WholeProgramDevirt 把只有一个实现的接口调用改成直接调用。
@@ -1285,6 +1293,55 @@ bs_err app_Shape_describe(const app_Shape *self, std_io_Writer w) { … self->vt
 
   带关联类型的接口只能当约束（转成接口值时类型已经确定，`Iterator(Item = u32)` 这种写法以后用到再加）。`for` 和查询写法照旧按名字找 `next`，不要求写这个接口。
 - `mem.Allocator`、`io.Io`、`io.Reader` / `io.Writer` 都是接口。`Allocator`（`alloc` / `resize` / `free` 三个槽）在 C 里就是运行时的 `bs_Allocator` 和 `bs_Allocator_VTable`（编译器认，不生成定义；槽 `free` 在 C 里叫 `free_`，避开 C 库的名字），C 库的 `*_bs` 入口、运行时的分配器直接用它。
+
+### 12.2 组合：`@delegate` 生成转发方法
+
+没有继承；复用状态和代码靠组合——把另一个类型放成字段。要把它的方法露出来时，在字段上写 `@delegate`，编译器生成转发方法（用户 2026-12-09 定）：
+
+```zig
+pub const Widget = struct {
+    bounds: Rect,
+    dirty: bool = true,
+    pub fn invalidate(self: *Widget) void { self.dirty = true; }
+    pub fn resize(self: *Widget, w: f32, h: f32) void { … }
+    pub fn rect(self: *const Widget) Rect => self.bounds;
+};
+
+pub const Layoutable = interface {
+    fn invalidate(self: *Self) void;
+    fn resize(self: *Self, w: f32, h: f32) void;
+    fn rect(self: *const Self) Rect;
+};
+
+pub const Button = struct {
+    base: Widget @delegate(Layoutable),         // 按接口转发：接口里的方法都转给 base
+    icon: Icon @delegate(.{ .set_tint }),       // 按名字转发几个
+    label: []const u8,
+
+    pub fn resize(self: *Button, w: f32, h: f32) void {   // 自己写了的不生成（覆盖）
+        self.base.resize(w, @max(h, 24));
+    }
+};
+
+var b = Button{ … };
+b.invalidate();                                 // 转发到 b.base.invalidate()
+const v = &b as Layoutable;                     // Button 满足 Layoutable（转发的方法就是它自己的方法）
+```
+
+```c
+/* 生成的转发方法：普通的方法，名字是 Button 的；IR 里 alwaysinline、不带调试位置（单步直接进 Widget 的） */
+void ui_Button_invalidate(ui_Button *self) { ui_Widget_invalidate(&self->base); }
+ui_Rect ui_Button_rect(const ui_Button *self) { return ui_Widget_rect(&self->base); }
+void ui_Button_set_tint(ui_Button *self, ui_Color c) { ui_Icon_set_tint(&self->icon, c); }
+/* resize：Button 自己写了，不生成 */
+```
+
+- `@delegate(接口)` 转发接口里的全部方法（包括默认实现：字段的类型覆盖了就转到它的，没覆盖就是默认的）；`@delegate(.{ .名字, … })` 只转发点名的。字段的类型要有这些方法，没有是编译错误。
+- 转发出来的就是这个类型自己的普通方法：`b.invalidate()` 直接调、满足接口、能转成接口值、LSP 里跳到字段上的 `@delegate`。
+- 自己写了同名方法的不生成（覆盖）；要调被覆盖的那个就直接写 `self.base.resize(…)`（没有 `super`，也用不着）。
+- 两个字段转发了同一个名字、类型自己又没写是编译错误（指出两个 `@delegate`，要么去掉一个，要么自己写一个决定转给谁）。
+- 方法的 `self` 形式跟着字段的方法（`*Self` / `*const Self` / 按值）；参数、返回类型里出现字段自己的类型（比如返回 `Widget`）的方法照样转发，不替换成 `Button`（看签名就知道）。
+- 只转发方法，不平铺字段：`b.base.dirty` 照写（字段平铺以前去掉过，理由是看不出字段在哪、布局不好猜）。
 
 ## 13. 函数、lambda 和 DSL
 
@@ -2251,3 +2308,4 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
     `comptime` 块（第 16 节）；模糊测试块、覆盖率、消毒器（第 18 节）。仍不加：UFCS、管道运算符、具名参数、契约、函数重载、隐式转换、高阶类型。
 17. **运算符重载和语法糖**（用户 2026-12-09 让"适当考虑"，自己提的这几条用户同意："都按你加的"）：左边是标量（`2 * v`）、复合赋值单独重载、多个下标 `g[x, y]`、切片 `operator[..]`、成员判断 `in`（第 6 节）；
     只有一个表达式的函数写 `=>`（第 4 节）；解构赋给已有的变量 `.{ a, b } = .{ b, a };`（第 3 节）。不加 `operator()`、`operator.`、`<=>`、赋值重载。
+18. **组合代替继承的两处补充**（用户 2026-12-09）：字段上写 `@delegate` 生成转发方法（第 12.2 节）；接口的默认实现能被类型覆盖（第 12.1 节）。仍不做继承、抽象类、字段平铺。
