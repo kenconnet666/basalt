@@ -614,6 +614,9 @@ private:
     hir::Stmt *iter_for(const For *f, hir::Expr *src, hir::Block *outer);
     void async_fn(hir::Function *fn);
     void need_frames(Span at);
+    StructType *stream_promise(Type *t, Type **item);
+    hir::Stmt *await_for(const For *f, hir::Block *outer);
+    Type *error_union_type(const Node *set_node, const Node *payload);
     static Type *body_ret(const hir::Function *fn);
     hir::Expr *await_expr(const Await *n);
     hir::Expr *query_gen(const Query *q);

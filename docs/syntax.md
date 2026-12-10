@@ -1698,7 +1698,8 @@ const rows = try from u in db.users
   跑完的方法走内部迭代：每一节有 `each(f)`，循环在源头里（同 Rust 的 `try_fold`），`filter` 不再是循环套循环。同一个模块里量过：`items(xs).filter(…).map(…).sum()` 和手写的循环
   release 档生成得一样（都向量化，88 条指令）；只用 `next()`（不走 `each`）时是 30 条、不向量化。跨模块（用户的代码 → std）内联要等 release 档的 ThinLTO。
   边界：`Seq` 拿走它包的迭代器（生成器归链管，跑完、`for` 结束或 `break`、`deinit` 时放掉）；带捕获的 lambda 的上下文在写它的函数的栈上，链要在这个函数里用完。
-- **异步序列**：`for await (s) |x|`，`s` 是 `co.Stream(T)`（里面既 `yield` 又 `await` 的 `async fn`），只能写在 `async fn` 里；查询写法的数据源也可以是它。
+- **异步序列（第七批做了，第 19.1 节）**：`for await (s) |x|`，`s` 是 `co.Stream(T)`（里面既 `yield` 又 `await` 的 `async fn`），只能写在任务 / 流里；
+  不在 async fn 里用 `s.next()` / `for`。还没做：查询写法的数据源是流。
 - **翻成 SQL**：数据源的类型提供一个编译期的翻译函数 `pub fn translate(comptime q: #QueryExpr) #QueryPlan`（名字和形状做时再定）时，查询不展开成循环，
   而是把整个查询的表达式树在编译期交给它（像 C# 的 IQueryable，但在编译期）：库用 `comptime` 翻成 SQL 和绑定参数，`select` 推出结果的类型，写错列名是编译错误。放到 ORM 那批做。
 
@@ -2331,6 +2332,10 @@ async fn watch(io: Io) co.Task(!void) {
 ```
 
 - **三种**：返回类型决定——`co.Gen(T)` 生成器（`yield`）、`co.Task(T)` 任务（`await`）、`co.Stream(T)` 异步序列（两样都有，`for await` 消费，第 14.1 节）。都写 `async fn`，看得出哪里会挂起。
+- **流（第七批做了）**：编译器认的约定是 `pub const Item = T` 加和任务一样的 `Promise`（字段 0 放最近 yield 的值、字段 1 是等它的协程）；
+  体里 `yield x` 写进 promise 再对称转移回等它的（没人等就回到 resume 它的），`await` 同任务，`return;` 走唯一的 final。
+  `for await (s) |x| body` 在检查时展开：流存进隐藏变量、`defer` 里放帧；每圈“只恢复的 await”（把自己记进流的 promise、转去跑它，不取结果、不放帧），
+  做完了就跳出，不然从 promise 取值。`break` / `return` 提前离开时流的帧放掉、它登记的 `defer` 照跑。
 - **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
   提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer` / `scope` 的释放。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
@@ -2341,7 +2346,7 @@ async fn watch(io: Io) co.Task(!void) {
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
   编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
   紧跟着调用的 `await f(x)` 标 `coro_elide_safe`；整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
-  现在没有事件循环，`run()` 一次 resume 就跑完；推断的错误集 `co.Task(!T)` 还不行（要写出错误集）。
+  现在没有事件循环，`run()` 一次 resume 就跑完。`co.Task(!T)`（任何错误）也行：类型实参里的 `!T` 解析成逻辑非，按类型解析时当 `!T`。
 - **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await co.all(.{ … })` 等全部（结果是元组）、`await co.any(.{ … })` 等先完成的（结果是带标签的联合，其余的取消）。只能写在 `async fn` 里。
 - **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。

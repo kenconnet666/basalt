@@ -179,23 +179,98 @@ void Checker::async_fn(hir::Function *fn) {
         fn->yields = y->type; // 生成器
         return;
     }
-    // 任务：pub const Output = T、pub const Promise = P（P 的字段 0 是 T、字段 1 是等它的协程 ?*anyopaque）
-    Symbol *o = handle ? type_member(st, "Output") : nullptr, *pr = handle ? type_member(st, "Promise") : nullptr;
+    // 任务：pub const Output = T、pub const Promise = P（P 的字段 0 是 T、字段 1 是等它的协程 ?*anyopaque）；
+    // 流：pub const Item = T、同样的 Promise（字段 0 放最近 yield 的值），体里既 yield 又 await、return; 结束
+    Symbol *pr = handle ? type_member(st, "Promise") : nullptr;
     auto *ps = pr && pr->kind == Symbol::Kind::type ? dyn_cast<StructType>(pr->type) : nullptr;
-    if (o && o->kind == Symbol::Kind::type && ps && ps->fields.size() >= 2 && ps->fields[0].type == o->type) {
+    auto promise_of = [&](Symbol *v) { return v && v->kind == Symbol::Kind::type && ps && ps->fields.size() >= 2 && ps->fields[0].type == v->type; };
+    if (Symbol *o = handle ? type_member(st, "Output") : nullptr; promise_of(o)) {
         fn->output = o->type;
         fn->promise = ps;
         return;
     }
+    if (Symbol *it = handle ? type_member(st, "Item") : nullptr; promise_of(it)) {
+        fn->yields = it->type;
+        fn->output = T.void_t();
+        fn->promise = ps;
+        return;
+    }
     if (fn->type->ret->kind != TK::error)
-        D.error("S002", f->ret ? f->ret->span : f->name_span, "an async fn returns a generator 'co.Gen(T)' or a task 'co.Task(T)' (streams come later), found " + type_name(fn->type->ret));
+        D.error("S002", f->ret ? f->ret->span : f->name_span, "an async fn returns a generator 'co.Gen(T)', a task 'co.Task(T)' or a stream 'co.Stream(T)', found " + type_name(fn->type->ret));
+}
+
+// 流的约定（有 pub const Item = T 和 Promise）：是就给出 promise 和 T
+StructType *Checker::stream_promise(Type *t, Type **item) {
+    auto *st = dyn_cast<StructType>(t);
+    if (!st || st->fields.empty() || !isa<PointerType>(st->fields[0].type)) return nullptr;
+    Symbol *it = type_member(st, "Item"), *pr = type_member(st, "Promise");
+    auto *ps = pr && pr->kind == Symbol::Kind::type ? dyn_cast<StructType>(pr->type) : nullptr;
+    if (!it || it->kind != Symbol::Kind::type || !ps || ps->fields.size() < 2 || ps->fields[0].type != it->type) return nullptr;
+    *item = it->type;
+    return ps;
+}
+
+// for await (s) |x| body（只在任务 / 流里）：s 是流，展开成
+//   { var __s = s; defer #coro_destroy(__s.handle);
+//     while (true) { await 只恢复 __s; if (#coro_done(__s.handle)) break; const x = #coro_promise(__s.handle, P).value; body } }
+// 流归这个循环（结束、break、return 时放掉它的帧）
+hir::Stmt *Checker::await_for(const For *f, hir::Block *outer) {
+    Span s = f->span;
+    if (!cur_fn_ || !cur_fn_->promise) {
+        D.error("S013", s, "'for await' is only inside an async fn that returns a task or a stream");
+        return outer;
+    }
+    if (defer_depth_ || paste_target()) D.error("S013", s, "'for await' can't be inside a defer block or an inline fn's body");
+    if (f->operands.size() != 1) {
+        D.error("S010", s, "'for await' takes one stream");
+        return outer;
+    }
+    hir::Expr *src = check(f->operands[0], nullptr);
+    if (src->type->kind == TK::error) return outer;
+    Type *item = nullptr;
+    StructType *ps = stream_promise(src->type, &item);
+    if (!ps) {
+        D.error("S002", f->operands[0]->span, "'for await' takes a stream 'co.Stream(T)', found " + type_name(src->type));
+        return outer;
+    }
+    if (auto *r = dyn_cast<hir::LocalRef>(src)) r->local->released = true; // 交给循环了
+    auto *st = cast<StructType>(src->type);
+    hir::Local *sl = hidden_local("__stream", st, s, true);
+    outer->stmts.push_back(P.make<hir::VarStmt>(s, sl, src));
+    auto ref = [&] { return P.make<hir::LocalRef>(s, sl); };
+    auto handle = [&] { return P.make<hir::FieldRef>(st->fields[0].type, s, ref(), 0u); };
+    auto intr = [&](Type *t, hir::Intr op) { return P.make<hir::Intrinsic>(t, s, op, std::vector<hir::Expr *>{handle()}); };
+    outer->stmts.push_back(P.make<hir::DeferStmt>(s, P.make<hir::ExprStmt>(s, intr(T.void_t(), hir::Intr::coro_destroy))));
+    auto *loop = P.make<hir::WhileStmt>(s);
+    loop_attrs(loop, f->attrs);
+    auto *body = P.make<hir::Block>(f->body->span);
+    auto *resume = P.make<hir::Await>(T.void_t(), s, ref(), ps);
+    resume->resume_only = true;
+    body->stmts.push_back(P.make<hir::ExprStmt>(s, resume));
+    body->stmts.push_back(P.make<hir::IfStmt>(s, intr(T.bool_t(), hir::Intr::coro_done), P.make<hir::BreakStmt>(s, loop), nullptr));
+    scopes_.emplace_back();
+    if (f->captures.size() > 1) D.error("S010", s, "a for await has one capture: '|x|'");
+    if (!f->captures.empty()) {
+        const Capture &c = f->captures[0];
+        if (c.by_ref) D.error("S016", c.span, "a stream gives values; '|*x|' needs a slice or an array");
+        hir::Expr *pp = intr(T.pointer(ps, false), hir::Intr::coro_promise);
+        bind_capture(c, P.make<hir::FieldRef>(item, c.span, P.make<hir::Deref>(ps, c.span, pp), 0u), body);
+    }
+    loops_.push_back({f->label, loop, false});
+    hir::Stmt *inner = branch(f->body);
+    loops_.pop_back();
+    body->stmts.push_back(inner);
+    scopes_.pop_back();
+    loop->body = body;
+    outer->stmts.push_back(loop);
+    return outer;
 }
 
 // await t（syntax.md 第 19.1 节）：只在任务里（不在 defer、comptime、lambda、inline fn 的体里）；t 是任务（有 Output / Promise 的约定），
 // 值是它的结果；await 以后 t 的帧就放掉了（任务只有一个主人）
 hir::Expr *Checker::await_expr(const Await *n) {
     if (!cur_fn_ || !cur_fn_->promise) {
-        D.error("S013", n->span, "'await' is only inside an async fn that returns a task 'co.Task(T)'");
+        D.error("S013", n->span, "'await' is only inside an async fn that returns a task 'co.Task(T)' or a stream 'co.Stream(T)'");
         return error_expr(n->span);
     }
     if (defer_depth_) D.error("S013", n->span, "'await' can't be inside a defer block");
@@ -543,7 +618,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
     case NK::yield_expr: { // yield x：只在生成器里（不在 defer、comptime、inline fn 贴进来的体、lambda 里）
         auto *y = cast<Yield>(n);
         if (!cur_fn_ || !cur_fn_->yields) {
-            D.error("S013", n->span, "'yield' is only inside an async fn that returns a generator 'co.Gen(T)'");
+            D.error("S013", n->span, "'yield' is only inside an async fn that returns a generator 'co.Gen(T)' or a stream 'co.Stream(T)'");
             return nullptr;
         }
         if (defer_depth_) D.error("S013", n->span, "'yield' can't be inside a defer block");

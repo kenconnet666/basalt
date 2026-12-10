@@ -348,6 +348,7 @@ struct For : NodeOf<NK::for_loop> {
     Node *body;
     StringRef label;
     bool is_inline = false; // inline for：序列编译期就知道，每个元素把体查一遍、排开（syntax.md 第 16 节）
+    bool is_await = false;  // for await (s) |x|：异步序列 co.Stream(T)，只在任务 / 流里
     llvm::ArrayRef<Attr> attrs; // @unroll(4) / @vectorize(false) for (…)
     For(Span s, llvm::ArrayRef<Node *> o, llvm::ArrayRef<Capture> c, Node *b, StringRef l)
         : NodeOf(s), operands(o), captures(c), body(b), label(l) {}

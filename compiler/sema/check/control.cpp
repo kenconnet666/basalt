@@ -94,6 +94,7 @@ hir::Stmt *Checker::while_loop(const While *w) {
 hir::Stmt *Checker::for_loop(const For *f) {
     DepthGuard rt(runtime_depth_);
     auto *outer = P.make<hir::Block>(f->span);
+    if (f->is_await) return await_for(f, outer); // for await (s) |x|：异步序列
     scopes_.emplace_back();
     if (f->captures.size() != f->operands.size() && !f->captures.empty())
         D.error("S010", f->span, "for has " + std::to_string(f->operands.size()) + " sequences but " + std::to_string(f->captures.size()) + " captures");

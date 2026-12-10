@@ -798,7 +798,7 @@ private:
         CoroState c;
         llvm::Value *null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
         c.task = f->promise;
-        c.promise = new_slot(f->yields ? f->yields : (Type *)f->promise, "promise");
+        c.promise = new_slot(f->promise ? (Type *)f->promise : f->yields, "promise"); // 任务、流：Promise 结构体；生成器：yield 的值
         llvm::BasicBlock *entry = b_.GetInsertBlock(), *alloc = new_block("coro.alloc"), *start = new_block("coro.begin");
         c.cleanup = new_block("coro.cleanup");
         c.ret = new_block("coro.ret");
@@ -910,6 +910,7 @@ private:
         llvm::Value *child = b_.CreateLoad(ptr_t(), b_.CreateStructGEP(struct_type(tt), t.a, field_slot(tt, 0)));
         at(aw->span);
         coro_suspend(false, coro_wrapper(aw->promise, false), child);
+        if (aw->resume_only) return {}; // for await：流 yield 了或者做完了，接下来的由展开的代码看
         llvm::Value *p = b_.CreateIntrinsic(I::coro_promise, {}, {child, b_.getInt32((uint32_t)align_of(aw->promise).value()), b_.getFalse()});
         llvm::Value *res = b_.CreateStructGEP(struct_type(aw->promise), p, field_slot(aw->promise, 0));
         Val r;
@@ -1628,10 +1629,14 @@ private:
         case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)); break;
         case hir::SK::yield: { // 值写进 promise、挂起
             auto *y = cast<hir::YieldStmt>(s);
-            if (cat(y->value->type) == Cat::aggregate) emit_into(y->value, coro_->promise);
-            else store(coro_->promise, y->value->type, emit(y->value));
+            const StructType *task = coro_->task;
+            // 流：写进 promise 的第 0 个字段，对称转移回等它的（和 final 一样的小函数）；生成器：写进 promise、回到 resume 它的
+            llvm::Value *out = task ? b_.CreateStructGEP(struct_type(task), coro_->promise, field_slot(task, 0)) : coro_->promise;
+            if (cat(y->value->type) == Cat::aggregate) emit_into(y->value, out);
+            else store(out, y->value->type, emit(y->value));
             at(s->span);
-            coro_suspend(false);
+            if (task) coro_suspend(false, coro_wrapper(task, true), coro_->promise);
+            else coro_suspend(false);
             break;
         }
         case hir::SK::take_state: {

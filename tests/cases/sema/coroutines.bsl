@@ -1,8 +1,9 @@
-// 协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T) 或 co.Task(T)；yield 只在生成器里、值落到 T 上、
+// 协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T)、co.Task(T) 或 co.Stream(T)；for await 只在任务 / 流里、接的是流；
+// 流用 return; 结束；yield 只在生成器 / 流里、值落到 T 上、
 // 不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务；任务要 return 结果
 import std.co;
 
-async fn not_gen() u32 { // #error(S002): an async fn returns a generator 'co.Gen(T)' or a task 'co.Task(T)'
+async fn not_gen() u32 { // #error(S002): an async fn returns a generator 'co.Gen(T)', a task 'co.Task(T)' or a stream 'co.Stream(T)'
     return 1;
 }
 
@@ -64,6 +65,24 @@ async fn good() co.Task(u32) {
     return 1 + await task();
 }
 
+async fn stream() co.Stream(u32) {
+    yield await task();
+}
+
+fn sync_for_await() void {
+    for await (stream()) |x| _ = x; // #error(S013): 'for await' is only inside an async fn that returns a task or a stream
+}
+
+async fn await_not_stream() co.Task(u32) {
+    const xs = [_]u32{1};
+    for await (xs) |x| _ = x; // #error(S002): 'for await' takes a stream 'co.Stream(T)', found [1]u32
+    return 0;
+}
+
+async fn stream_returns() co.Stream(u32) {
+    return 1; // #error(S002): a generator gives its values with 'yield'; 'return;' (no value) ends it
+}
+
 fn use() void {
     var a = not_gen();
     _ = a;
@@ -88,4 +107,9 @@ fn use() void {
     i.deinit();
     var j = good();
     _ = j.run();
+    sync_for_await();
+    var k = await_not_stream();
+    k.deinit();
+    var l = stream_returns();
+    l.deinit();
 }

@@ -35,7 +35,9 @@
 //! 只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
 //! 边界：协程绑在创建它的线程上（换线程 resume 不查）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
 //! 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
-//! 还没做：事件版 Io 和它的事件循环、co.Stream(T) / for await、co.all / any、结构化并发和取消（第七批接着做）。
+//!     async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
+//!     for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
+//! 还没做：任务交给事件版 Io 的循环（任务里等 IO）、co.all / any、结构化并发和取消（第七批接着做）。
 
 import std.mem;
 
@@ -101,6 +103,29 @@ pub const Task(T: type) = struct {
     }
 
     /// 不要它的结果了：放掉帧（没开始的就不跑了）
+    pub fn deinit(self: *Self) void {
+        #coro_destroy(self.handle);
+    }
+};
+
+/// 异步序列：async fn 返回它、体里既 yield 出 T 又 await 别的任务、return; 结束。在任务 / 流里用 for await (s) |x| 接
+/// （yield 时对称转移回等它的），不在 async fn 里用 next() / for 一个个拿。编译器认的约定：第一个字段是句柄、
+/// 有 pub const Item = T 和 pub const Promise（字段 0 放最近 yield 的值、字段 1 是等它的协程）
+pub const Stream(T: type) = struct {
+    handle: *anyopaque,
+
+    pub const Item = T;
+    pub const Promise = TaskPromise(T);
+
+    /// 不在 async fn 里：跑到下一个 yield、给出那个值；做完了是 null（现在没有事件循环：里面的 await 一个接一个跑）
+    pub fn next(self: *Self) ?T {
+        if (#coro_done(self.handle)) return null;
+        #coro_resume(self.handle);
+        if (#coro_done(self.handle)) return null;
+        return #coro_promise(self.handle, TaskPromise(T)).result;
+    }
+
+    /// 放掉帧（挂起着的先跑它登记的 defer）
     pub fn deinit(self: *Self) void {
         #coro_destroy(self.handle);
     }

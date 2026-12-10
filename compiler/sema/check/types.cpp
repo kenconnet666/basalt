@@ -3,6 +3,23 @@
 
 namespace bs::sema {
 
+// E!T 的类型（set 是空：!T，任何错误）：值的类型不能是 noreturn、错误联合、错误集
+Type *Checker::error_union_type(const Node *set_node, const Node *payload) {
+    ErrorSetType *set = T.any_error();
+    if (set_node) {
+        Type *s = resolve_type(set_node);
+        if (auto *es = dyn_cast<ErrorSetType>(s)) set = es;
+        else if (s->kind != TK::error) D.error("S002", set_node->span, "'E!T' needs an error set before '!', found " + type_name(s));
+    }
+    Type *p = resolve_type(payload);
+    if (p->kind == TK::error) return p;
+    if (p->kind == TK::noreturn || isa<ErrorUnionType>(p) || isa<ErrorSetType>(p)) {
+        D.error("S002", payload->span, "'!" + type_name(p) + "' isn't a type: an error union carries a value (or void)");
+        return T.error();
+    }
+    return T.error_union(set, p);
+}
+
 Type *Checker::resolve_type(const Node *n) {
     if (!n) return T.error();
     switch (n->kind) {
@@ -112,23 +129,13 @@ Type *Checker::resolve_type(const Node *n) {
         for (size_t i = 0; i < es->names.size(); i++) display += (i ? ", " : "") + es->names[i].str();
         return error_set(es, display + "}");
     }
-    case NK::error_union_type: {
-        // E!T；!T 是"任何错误"
+    case NK::error_union_type: { // E!T；!T 是"任何错误"
         auto *u = cast<ErrorUnionTypeExpr>(n);
-        ErrorSetType *set = T.any_error();
-        if (u->set) {
-            Type *s = resolve_type(u->set);
-            if (auto *es = dyn_cast<ErrorSetType>(s)) set = es;
-            else if (s->kind != TK::error) D.error("S002", u->set->span, "'E!T' needs an error set before '!', found " + type_name(s));
-        }
-        Type *p = resolve_type(u->payload);
-        if (p->kind == TK::error) return p;
-        if (p->kind == TK::noreturn || isa<ErrorUnionType>(p) || isa<ErrorSetType>(p)) {
-            D.error("S002", u->payload->span, "'!" + type_name(p) + "' isn't a type: an error union carries a value (or void)");
-            return T.error();
-        }
-        return T.error_union(set, p);
+        return error_union_type(u->set, u->payload);
     }
+    case NK::unary: // 表达式位置上的 !T（类型实参 co.Task(!u32)）：解析成了逻辑非，这里要的是类型
+        if (auto *u = cast<Unary>(n); u->op == Tok::bang) return error_union_type(nullptr, u->operand);
+        return value_type(n);
     case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return T.error();
     case NK::error_node: return T.error();
     case NK::field: {

@@ -1315,6 +1315,7 @@ private:
 
     Node *for_loop(size_t start, StringRef label) {
         advance(); // for
+        bool is_await = accept(Tok::kw_await); // for await (s) |x|：异步序列（syntax.md 第 19.1 节）
         expect(Tok::l_paren);
         llvm::SmallVector<Node *, 2> operands;
         while (cur() != Tok::r_paren && cur() != Tok::eof) {
@@ -1346,7 +1347,9 @@ private:
         }
         Node *body = branch();
         if (cur() == Tok::kw_else) return unsupported(start, "for ... else");
-        return a_.make<For>(since(start), copy(operands), copy(caps), body, label);
+        auto *f = a_.make<For>(since(start), copy(operands), copy(caps), body, label);
+        f->is_await = is_await;
+        return f;
     }
 
     Node *istring() {
