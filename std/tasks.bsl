@@ -1,0 +1,367 @@
+//! 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
+//!
+//!     var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
+//!     defer pool.deinit();
+//!     try tasks.group(&pool) |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
+//!         const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
+//!         lv.mesh = try mesh.wait();
+//!     };
+//!     tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
+//!         for (r.start..r.end) |i| pixels[i] = shade(i);
+//!     });
+//!
+//! 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
+//! 公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
+//! threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（可重复、好查问题）。
+//! 边界：Future 归组管，组结束后再用是错的；任务里 panic 结束进程；数据竞争不查。
+//! 还没做（std.md 第 3.1 节）：优先级、run_on(.main)、取消向里面的组传、没人 await 的 Future 的错误算组的错误、
+//! debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
+
+import std.mem;
+import std.thread;
+import std.atomic;
+import std.sync;
+import std.collections;
+
+pub const Error = error{ out_of_memory, system_resources };
+
+pub const Options = struct {
+    threads: usize = 0, // 池子自己的线程数（调用 await / 等组的线程另外也干活）
+    queue_size: usize = 1024, // 每个线程的队列能放几个（满了就在 spawn 的线程上直接跑）
+};
+
+// 队列里放的：一个任务（Future 的开头就是它）
+const Task = struct {
+    run: *fn (?*anyopaque) void,
+    data: ?*anyopaque,
+};
+
+// ---------------------------------------------------------------- Chase-Lev 双端队列
+
+const Deque = struct {
+    top: i64 = 0, // 偷的一头（别的线程）
+    bottom: i64 = 0, // 自己的一头
+    buf: []?*Task,
+    mask: i64,
+
+    // 自己推：满了返回 false
+    fn push(self: *Deque, t: *Task) bool {
+        const b = #atomic_load(&self.bottom, .relaxed);
+        const tp = #atomic_load(&self.top, .acquire);
+        if (b - tp > self.mask) return false;
+        #atomic_store(&self.buf[(b & self.mask) as usize], t, .relaxed);
+        #fence(.release);
+        #atomic_store(&self.bottom, b + 1, .relaxed);
+        return true;
+    }
+
+    // 自己取（后进先出：刚推的还在缓存里）
+    fn pop(self: *Deque) ?*Task {
+        const b = #atomic_load(&self.bottom, .relaxed) - 1;
+        #atomic_store(&self.bottom, b, .relaxed);
+        #fence(.seq_cst);
+        const tp = #atomic_load(&self.top, .relaxed);
+        if (tp > b) { // 空的
+            #atomic_store(&self.bottom, b + 1, .relaxed);
+            return null;
+        }
+        var t = #atomic_load(&self.buf[(b & self.mask) as usize], .relaxed);
+        if (tp == b) { // 最后一个：和偷的抢
+            if (#atomic_cmpxchg(&self.top, tp, tp + 1, .seq_cst, .relaxed) != null) t = null;
+            #atomic_store(&self.bottom, b + 1, .relaxed);
+        }
+        return t;
+    }
+
+    // 别的线程偷（先进先出）；抢输了返回 null（调用方换一个再试）
+    fn steal(self: *Deque) ?*Task {
+        const tp = #atomic_load(&self.top, .acquire);
+        #fence(.seq_cst);
+        const b = #atomic_load(&self.bottom, .acquire);
+        if (tp >= b) return null;
+        const t = #atomic_load(&self.buf[(tp & self.mask) as usize], .relaxed);
+        if (#atomic_cmpxchg(&self.top, tp, tp + 1, .seq_cst, .relaxed) != null) return null;
+        return t;
+    }
+};
+
+// ---------------------------------------------------------------- 池子
+
+const Worker = struct {
+    pool: *Pool,
+    index: usize,
+    deque: Deque,
+};
+
+threadlocal var current: ?*Worker = null; // 这个线程是池子的哪个线程（不是池子的是 null）
+
+pub const Pool = struct {
+    a: mem.Allocator,
+    workers: []Worker,
+    threads: []thread.Thread(void),
+    inject: sync.Locked(collections.List(*Task)), // 不是池子线程的 spawn 进这里
+    wake: sync.Semaphore = .{},
+    sleepers: atomic.Atomic(u32) = .{},
+    stopping: atomic.Atomic(bool) = .{},
+    rr: atomic.Atomic(u32) = .{}, // 偷的时候从哪个开始（轮着来）
+
+    pub fn init(a: mem.Allocator, opts: Options) Error!*Pool {
+        const self = try mem.create(a, Pool);
+        errdefer mem.destroy(a, self);
+        var cap: usize = 16;
+        while (cap < opts.queue_size) cap *= 2;
+        self.* = .{ .a = a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} } };
+        for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = try mem.alloc(a, ?*Task, cap), .mask = (cap - 1) as i64 } };
+        for (self.threads, 0..) |*t, i| t.* = try thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]});
+        return self;
+    }
+
+    /// 等正在跑的做完、停掉线程（排着队的不跑了）
+    pub fn deinit(self: *Pool) void {
+        self.stopping.store(true, .release);
+        self.wake.release(self.threads.len as u32 + 1);
+        for (self.threads) |*t| t.join();
+        for (self.workers) |*w| mem.free(self.a, w.deque.buf);
+        mem.free(self.a, self.workers);
+        mem.free(self.a, self.threads);
+        var g = self.inject.lock();
+        g.value.deinit(self.a);
+        g.deinit();
+        mem.destroy(self.a, self);
+    }
+
+    // 放进队列：池子的线程放自己的队列，别的放公共队列；满了返回 false（调用方直接跑）
+    fn submit(self: *Pool, t: *Task) bool {
+        if (current) |w| {
+            if (w.pool == self) {
+                if (!w.deque.push(t)) return false;
+                self.notify();
+                return true;
+            }
+        }
+        {
+            var g = self.inject.lock();
+            defer g.deinit();
+            g.value.push(self.a, t) catch return false;
+        }
+        self.notify();
+        return true;
+    }
+
+    fn notify(self: *Pool) void {
+        if (self.sleepers.load(.acquire) > 0) self.wake.release(1);
+    }
+
+    // 找一个任务：自己的队列、公共队列、偷别人的
+    fn find(self: *Pool) ?*Task {
+        if (current) |w| {
+            if (w.pool == self) {
+                if (w.deque.pop()) |t| return t;
+            }
+        }
+        {
+            var g = self.inject.lock();
+            defer g.deinit();
+            if (g.value.pop()) |t| return t;
+        }
+        const n = self.workers.len;
+        if (n == 0) return null;
+        const start = self.rr.fetch_add(1, .relaxed) as usize;
+        for (0..n) |k| {
+            const w = &self.workers[(start + k) % n];
+            if (w.deque.steal()) |t| return t;
+        }
+        return null;
+    }
+
+    // 干一个任务（等的时候调）；没有可干的返回 false
+    fn help(self: *Pool) bool {
+        const t = self.find() orelse return false;
+        t.run(t.data);
+        return true;
+    }
+};
+
+fn worker_main(w: *Worker) void {
+    current = w;
+    const pool = w.pool;
+    while (!pool.stopping.load(.acquire)) {
+        if (pool.help()) continue;
+        // 没活：登记成睡着的，再看一眼（免得错过刚放进来的），睡
+        _ = pool.sleepers.fetch_add(1, .acq_rel);
+        if (pool.help()) {
+            _ = pool.sleepers.fetch_sub(1, .acq_rel);
+            continue;
+        }
+        if (!pool.stopping.load(.acquire)) pool.wake.acquire();
+        _ = pool.sleepers.fetch_sub(1, .acq_rel);
+    }
+}
+
+// ---------------------------------------------------------------- 任务组和 Future
+
+/// 一个任务的结果；wait 拿结果（等的时候这个线程去干别的任务），wait 几次都是同一个结果（await 是关键字，留给第七批的协程）
+pub const Future(F: type, A: type) = struct {
+    task: Task,
+    f: F,
+    args: A,
+    result: #return_type(F),
+    done: u32 = 0,
+    group: *Group,
+
+    fn exec(p: ?*anyopaque) void {
+        const self = p.? as *Self;
+        if (#return_type(F) == void) {
+            #call(self.f, self.args);
+        } else {
+            self.result = #call(self.f, self.args);
+        }
+        #atomic_store(&self.done, 1, .release);
+        self.group.pending.done();
+    }
+
+    fn destroy(p: ?*anyopaque, a: mem.Allocator) void {
+        mem.destroy(a, p.? as *Self);
+    }
+
+    pub fn wait(self: *Self) #return_type(F) {
+        const pool = self.group.pool;
+        var idle: u32 = 0;
+        while (#atomic_load(&self.done, .acquire) == 0) {
+            if (pool.help()) {
+                idle = 0;
+            } else {
+                idle += 1;
+                if (idle < 64) #spin_hint() else thread.yield_now();
+            }
+        }
+        if (#return_type(F) == void) {
+            return;
+        } else {
+            return self.result;
+        }
+    }
+
+    pub fn is_done(self: *const Self) bool {
+        return #atomic_load(&self.done, .acquire) != 0;
+    }
+};
+
+const Owned = struct {
+    p: ?*anyopaque,
+    free: *fn (?*anyopaque, mem.Allocator) void,
+};
+
+/// 结构化的任务组：group(&pool) |g| { … } 结束时等组里的全部做完、放掉它们的 Future
+pub const Group = struct {
+    pool: *Pool,
+    pending: sync.WaitGroup = .{},
+    canceled: atomic.Atomic(bool) = .{},
+    owned: sync.Locked(collections.List(Owned)) = .{ .value = .{} },
+
+    /// 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
+    pub fn spawn(self: *Group, f: $F, args: $A) mem.Error!*Future(F, A) {
+        const a = self.pool.a;
+        const fut = try mem.create(a, Future(F, A));
+        fut.task = .{ .run = Future(F, A).exec, .data = fut };
+        fut.f = f;
+        fut.args = args;
+        fut.done = 0;
+        fut.group = self;
+        {
+            var g = self.owned.lock();
+            defer g.deinit();
+            g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy }) catch |e| {
+                mem.destroy(a, fut);
+                return e;
+            };
+        }
+        if (self.canceled.load(.acquire)) {
+            #atomic_store(&fut.done, 1, .release);
+            return fut;
+        }
+        self.pending.add(1);
+        if (self.pool.workers.len == 0 or !self.pool.submit(&fut.task)) Future(F, A).exec(fut); // 没有线程、队列满了：就地跑
+        return fut;
+    }
+
+    /// 没开始的任务不跑了（已经在跑的照跑完）
+    pub fn cancel(self: *Group) void {
+        self.canceled.store(true, .release);
+    }
+
+    pub fn is_canceled(self: *const Group) bool {
+        return self.canceled.load(.acquire);
+    }
+
+    /// 等组里的全部做完（等的时候这个线程也干活），放掉 Future
+    pub fn wait(self: *Group) void {
+        while (#atomic_load(&self.pending.pending, .acquire) != 0) {
+            if (!self.pool.help()) thread.yield_now();
+        }
+        var g = self.owned.lock();
+        const owned = g.value.items;
+        for (owned) |o| o.free(o.p, self.pool.a);
+        g.value.deinit(self.pool.a);
+        g.deinit();
+    }
+};
+
+/// 任务组：块里起的任务在块结束时全部做完；块里 try 出错时取消还没开始的、等在跑的跑完，再把错误交出去
+///（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer）
+pub inline fn group(pool: *Pool, body: Fn(*Group) void) !void {
+    var g = Group{ .pool = pool };
+    defer g.wait();
+    errdefer g.cancel();
+    body(&g);
+}
+
+// ---------------------------------------------------------------- parallel_for
+
+pub const Range = struct { start: usize, end: usize };
+
+pub const ForOptions = struct {
+    min_range: usize = 1, // 一块至少这么多（太碎的话排队的开销比干活还大）
+};
+
+const Chunk = struct {
+    task: Task,
+    body: Fn(Range) void,
+    r: Range,
+    left: *sync.WaitGroup,
+
+    fn exec(p: ?*anyopaque) void {
+        const self = p.? as *Chunk;
+        self.body(self.r);
+        self.left.done();
+    }
+};
+
+/// 把 [0, n) 切块并行跑 body（切块放进队列，空了的线程去偷）；全部做完才返回，等的时候调用的线程也干活。
+/// body 写在括号里的 lambda（要交给别的线程，不能是贴进来的尾随块）：它的上下文在调用方的栈上，这里等全部做完才返回，没问题
+pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) void) void {
+    const threads = pool.workers.len + 1;
+    const step = #max(opts.min_range, (n + threads * 4 - 1) / (threads * 4)); // 每个线程大约四块，偷起来均匀
+    if (n <= step or pool.workers.len == 0) {
+        body(.{ .start = 0, .end = n });
+        return;
+    }
+    const chunks = (n + step - 1) / step;
+    const got = mem.alloc(pool.a, Chunk, chunks);
+    if (got) |_| {} else |_| {
+        body(.{ .start = 0, .end = n }); // 分配不到：就在这里整段跑
+        return;
+    }
+    const cs = got catch unreachable;
+    defer mem.free(pool.a, cs);
+    var left = sync.WaitGroup{};
+    left.add(chunks as u32);
+    for (cs, 0..) |*c, i| {
+        c.* = .{ .task = .{ .run = Chunk.exec, .data = c }, .body = body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
+        if (i > 0 and !pool.submit(&c.task)) Chunk.exec(c); // 第一块留给自己
+    }
+    Chunk.exec(&cs[0]);
+    while (#atomic_load(&left.pending, .acquire) != 0) {
+        if (!pool.help()) thread.yield_now();
+    }
+}

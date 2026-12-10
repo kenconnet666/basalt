@@ -47,8 +47,8 @@ FnType *Checker::sig_with_self(InterfaceType *it, const FnDecl *f, Type *t) {
 // 直接写的名字是不是类型里的常量 / 变量 / 类型别名：方法里查所属的类型；
 // 接口的签名、默认实现里的关联类型和常量查满足它的那个类型
 Symbol *Checker::member_here(StringRef name) {
-    if (cur_struct_)
-        if (Symbol *m = type_member(cur_struct_, name)) return m;
+    for (NamedType *t = cur_struct_; t; t = outer_types_.lookup(t)) // 套在类型里的类型：一层层往外查
+        if (Symbol *m = type_member(t, name)) return m;
     if (iface_ctx_ && llvm::is_contained(iface_ctx_->assoc, name))
         if (auto *nt = dyn_cast_or_null<NamedType>(self_type_)) return type_member(nt, name);
     return nullptr;
@@ -576,7 +576,18 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
         if (is_type_kw(p.type)) {
             fixed[i].type = resolve_type(a);
         } else if (p.is_comptime) {
-            if (!(fixed[i].value = comptime_value(check(a, nullptr), a->span))) return error_expr(n->span);
+            // 参数的类型不靠推断（comptime order: Order）：照它查实参，.relaxed 这样的字面量要它；
+            // 类型里用到别的编译期参数（[n]u8）解析不了时不给（报的错去掉）
+            Type *want = nullptr;
+            if (!has_infer(p.type)) {
+                size_t before = D.count();
+                want = W.mods[unit]->type_in(owner, p.type);
+                if (D.count() != before || want->kind == TK::error) {
+                    D.truncate(before);
+                    want = nullptr;
+                }
+            }
+            if (!(fixed[i].value = comptime_value(check(a, want), a->span))) return error_expr(n->span);
         } else if ((!isa<AnonInit>(a) || isa<InferTypeExpr>(p.type)) && !isa<EnumLit>(a) && !isa<NullLit>(a) && !isa<Lambda>(a)) {
             checked[i] = check(a, nullptr); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
         }

@@ -295,6 +295,7 @@ private:
     std::set<std::string> ambiguous_;         // 报过歧义的名字
     std::vector<hir::Local *> fn_locals_;     // 这个函数里有名字的局部变量和捕获（S103）
     std::vector<hir::Local *> owned_locals_;  // 类型有 deinit 的局部变量（S106）
+    llvm::DenseMap<const NamedType *, NamedType *> outer_types_; // 套在类型里的类型 → 外面那个（Mutex.Guard → Mutex）
     std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
     bool has_scope_ = false;                  // 这个函数有 scope 变量：查完要跑 check_handover
 
@@ -471,7 +472,7 @@ private:
     hir::Expr *ident(const Ident *n, Type *expected = nullptr);
     Type *as_type_name(const Node *n);
     Symbol *ctor_symbol(const Node *n);
-    hir::Expr *field(const Field *n);
+    hir::Expr *field(const Field *n, Type *expected = nullptr);
     hir::Expr *member_of(hir::Expr *base, StringRef name, Span span, Span name_span);
     hir::Expr *enum_lit(const EnumLit *n, Type *expected);
     static NamedType *decl_target(Type *expected);
@@ -592,6 +593,8 @@ private:
     void resume(Suspended &s);
     hir::Expr *builtin(const BuiltinCall *b, Type *expected = nullptr);
     hir::Expr *ir_builtin(const BuiltinCall *b);
+    hir::Expr *atomic_builtin(const BuiltinCall *b);
+    hir::Expr *zero_value(Type *t, Span s);
 
     // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）
 
@@ -662,6 +665,7 @@ private:
     hir::Expr *fn_box(const BuiltinCall *b, Type *expected);
     hir::Expr *fn_free(const BuiltinCall *b);
     hir::Expr *fn_value(Symbol &s, const Ident *n, Type *expected);
+    hir::Expr *fn_value_of(hir::Function *f, StringRef name, Span span, Type *expected);
     hir::Function *thunk_for(hir::Function *f);
     hir::Expr *call_value(hir::Expr *c, const Call *n);
     PasteFrame *paste_target();

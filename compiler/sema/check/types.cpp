@@ -331,6 +331,9 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
                 return P.make<hir::Cast>(to, e->span, hir::CastKind::ptr_cast, e, false);
         // *T → *const T、[*:0]T → [*]T（表示一样）
         if (auto *tp = dyn_cast<PointerType>(to); tp && ptr_ok(fp, tp)) return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+        // 任何单个的指针 → *anyopaque（同 C 的 void *；只能加 const，回去要写 as）
+        if (auto *tp = dyn_cast<PointerType>(to); tp && !tp->many && !fp->many && tp->elem == T.anyopaque() && (tp->is_const || !fp->is_const) && !isa<FnType>(fp->elem))
+            return P.make<hir::Cast>(to, e->span, hir::CastKind::ptr_cast, e, false);
         // *[N]T → []T / []const T
         if (auto *ts = dyn_cast<SliceType>(to); ts && !fp->many)
             if (auto *arr = dyn_cast<ArrayType>(fp->elem); arr && arr->elem == ts->elem && (ts->is_const || !fp->is_const))

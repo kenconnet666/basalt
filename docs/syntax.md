@@ -262,7 +262,8 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
 | `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |
-| `@align(64)` | 结构体、字段、变量 | `align 64`（字段的对齐由编译器插显式的填充，LLVM 的结构体类型表达不了） |
+| `@align(64)` | 结构体、字段、变量 | `align 64`（字段的对齐由编译器插显式的填充，LLVM 的结构体类型表达不了；变量的做了，字段、类型的还没做） |
+| `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
 | `@float_mode(.fast)` | 函数、块 | 这里的浮点运算带 fast-math 标志（也能只开几个：`.{ .contract, .reassoc }`）；默认严格 IEEE |
@@ -751,6 +752,7 @@ static void app_on_key(app_Mods m) {
 |---|---|
 | `*T` / `*const T`（非空） | `T *` / `const T *` |
 | `?*T`（可以为空） | `T *`（`null` 是 `nullptr`） |
+| `*anyopaque` | `void *`：任何单个的指针不用写 `as` 就能给它（只能加 `const`），回去要写 `as`（第六批） |
 | `[*]T`（多元素、没有长度） | `T *` |
 | `[]T` / `[]const T` | `bs_slice_T` / `bs_slice_const_T`：`struct { T *ptr; size_t len; }` |
 | `[N]T` | `bs_arr_N_T`：`struct { T items[N]; }`（按值：能整个赋值、返回） |
@@ -1159,6 +1161,10 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
 | `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
+| `#call(f, args)` | 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） | 元组放进一个局部变量、各字段当实参的一次调用（第六批） |
+| `#return_type(F)` | 函数类型（`Fn(…) R`、`*fn (…) R`）的 `R` | 编译期的类型（第六批） |
+| `#zero(T)` | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批） |
+| `#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)`（和 `_weak`）/ `#fence(序)` / `#spin_hint()` | 原子操作（第 19 节） | `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause` |
 | `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 | `sizeof(T)` / `alignof(T)` |
 | `#src()` | 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） | 见上 |
 
@@ -1231,6 +1237,9 @@ static bs_err geo_demo(bs_Allocator a) {
   （普通类型和泛型类型的都行；`x` 是 self，自动取地址同普通方法；签名里能用实参推出来的类型造新的类型，如 `fn with(self: Self, o: $G) Object(Merged(F, G), T)`——先解析的话每个实例的这个签名又造一个实例，没完没了）。
   实例名同泛型函数：`app.Scale.apply(u32)`。泛型的方法不算实现接口的方法（接口要确定的签名）。
 - 类型构造器写在值的位置上（`return Int(T);`、`.type = List(u8)`）是它造出的类型当值（只在编译期有，同写一个类型名）。
+- 类型里能套类型（第六批）：`pub const Guard = struct { … };` 写在 `Mutex` 里就是 `Mutex.Guard`，泛型实例里的跟着实例（`Locked(u64, Mutex).Guard`，能用 `T`）；
+  外面类型的方法和它自己的方法里直接写 `Guard`（一层层往外查）。字段的默认值能写常量的名字（`state: u32 = unlocked`）。
+- 泛型函数 / 方法的 `comptime` 参数的类型不靠推断时（`comptime order: Order`），实参照它查：`.acquire` 这样的字面量有地方落（第六批）。
 - 泛型类型里的 `var` / `const` 每个实例一份（`Pool(u8).made`、`pub const empty: Self = .{}`、`pub const Item = T;`）：用到时按实例的参数实例化，C 名字 `app_Pool_u8_made`，定义在模板所在模块的 `.c` 里（只一份，`pub` 的进头文件做 `extern`；自己定的：整个程序一起编、实例都知道，不用以前打算的弱符号）；方法里直接写 `made` 就是这个实例的那份。
 
 ### 12.1 接口：编译期当约束，运行时当胖指针
@@ -1506,6 +1515,8 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - 上下文的参数和指向它的局部变量是临时变量（`t1`、`t2`，自己定的：叫 `ctx` 会和用户的参数撞名）；上下文结构体只写在用到它的 `.c` 里（带守卫）；改不了的外层变量（`const`、参数）抓成 `const` 的指针。
 - 没有捕获的 lambda：上下文是 `nullptr`；交给 `*fn` 参数（比如 C 的 `qsort`）时直接生成签名对得上的 `static` 函数，用到外层的变量是编译错误。
 - 普通函数交给 `Fn` 参数：在用到的文件里生成一个转接函数 `__attribute__((nodebug)) static … geo_foo_fn(void *ctx, …)`，里面调 `geo_foo(…)`；`*fn` 的值不能直接当 `Fn`（没有地方放它）。
+  函数当值时没有期望的类型（`f: $F` 的实参、`const g = add;`）就是 `Fn(…) R`（第六批，自己定的：空的上下文、basalt 的约定，什么类型都能传）；
+  别的模块的函数（`geo.dot`）、类型上的方法（`Vec2.add`、`Box(u64).run`，self 是第一个参数）也能当值，规矩一样；泛型函数不能（要先定下实例）。
 - 调 `Fn`：`f(x)` → `f.call(f.ctx, x)`（`f` 不简单时先存临时变量）；字段里的 `Fn` 照样调（`self.on_tick(n)`）。
 - 交给 `inline fn` 的 `Fn` 参数的 `|x| 表达式`（体不是块）也贴进去：`count_if(xs, |x| x > limit)` 生成的就是一个循环，`f(x)` 的地方是 `{ const x = …; t = x > limit; }`，不造 `Fn` 值、不用上下文；有值的 lambda 的值存进临时变量。一次调用贴一个（第一个这样的实参）；体是块的 lambda 照普通的交（自己定的：块里的 `return` 在贴进来的代码里不好说是退出谁）。
 - `Fn` 的 C 类型每种签名生成一次（用到的文件里带守卫）：`Fn(*Node) void` → `bs_fn_app_Node_ptr_void`，`Fn() void` → `bs_fn_void`；`*fn (i32, i32) i32` → `typedef int32_t (*bs_fnptr_i32_i32_i32)(int32_t, int32_t);`。光写 `fn (A) R` 不是值的类型（编译错误）。
@@ -2249,8 +2260,11 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
 /* std.co 的有栈协程是运行时里的切栈 + basalt 写的调度；std.tasks 是 basalt 写的工作窃取（std.md 第 3 节） */
 ```
 
-- `#Atomic(T)` → `_Atomic(T)`；`#atomic_load` / `#atomic_store` / `#atomic_rmw` / `#atomic_cmpxchg` / `#fence` → `atomic_*_explicit` / `atomic_thread_fence`，内存序写全名（`.relaxed` … `.seq_cst`），
-  不合法的组合（`load` 用 `.release`）编译期报错。
+- 原子（第六批做了）：`#atomic_load` / `#atomic_store` / `#atomic_rmw` / `#atomic_cmpxchg`（和 `_weak`）/ `#fence` / `#spin_hint` 收 `*T`，
+  内存序写全名（`.relaxed` … `.seq_cst`，枚举字面量或者编译期就知道的枚举值），运算是 `.xchg .add .sub .and_ .or_ .xor .nand .min .max`（`and` / `or` 是关键字，同 `#TypeKind` 加 `_`）；
+  不合法的组合（`load` 用 `.release`、`store` 用 `.acquire`、cmpxchg 失败的序带 release、`fence` 用 `.relaxed`）编译期报错；`cmpxchg` 给 `?T`：成功是 `null`、失败是当前的值（同 Zig）。
+  改了做法（自己定的）：不做 `#Atomic(T)` 类型——生成 C 时它对着 `_Atomic`，直接出 IR 以后原子是读写指令上的、不是类型上的，
+  少一种类型；`std.atomic.Atomic(T)` 包一层（方法收 `comptime order: Order`）。`threadlocal` 的每次访问经 `llvm.threadlocal.address`（第六批补上）。
 - `spawn` 收"函数 + 参数元组"（第 5.3 节），参数按值拷：循环里 spawn 也安全；不拷的场景（`parallel_for`）照常用 lambda。
 - 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（自己写的 IOCP / io_uring 事件循环 + 协程）和阻塞版上；要很多个轻量的、生成器、按帧推进的脚本时用无栈协程（第 19.1 节）。
 

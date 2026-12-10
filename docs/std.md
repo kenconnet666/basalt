@@ -274,8 +274,8 @@ defer pool.deinit();
 try tasks.group(&pool) |g| {
     const mesh = g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
     const tex  = g.spawn(load_texture, .{ a, "level.png" });
-    lv.mesh = try mesh.await();
-    lv.tex  = try tex.await();
+    lv.mesh = try mesh.wait();                                // await 是协程的关键字，Future 取结果叫 wait（第六批改的）
+    lv.tex  = try tex.wait();
 };
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
@@ -295,7 +295,8 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 ```
 
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
-- 任务里 `await` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
+- 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
+- `group` 的块是贴进来的尾随块（块里的 `try` 带着错误跳出、先取消组）；`parallel_for` 的体要交给别的线程，写括号里的 lambda。
 - 优先级 `.high` / `.normal` / `.low`（每个优先级一组队列）；取消是协作的：长任务里时不时看 `g.canceled()`。
 
 边界情况：

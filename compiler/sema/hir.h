@@ -60,6 +60,7 @@ struct Function {
     // 属性（syntax.md 第 4.1 节）
     enum class Inline : u8 { auto_, always, never } inline_ = Inline::auto_;
     bool cold = false, hot = false, fast_math = false;
+    bool releases = false;      // @releases：调它就算放掉了接收者（thread 的 join / detach；deinit 本来就算），S106 不再报
     bool comptime_only = false; // 类型函数：只在检查时解释着跑，不生成
     bool has_errors = false;    // 查函数体时报过错（编译期不跑它，免得连带再报）
     // lambda 抓到的外层变量：上下文（params[0]）的第 j 个字段是 captured[j] 的地址（#fn_box 的是值）；调试信息按原名记
@@ -381,6 +382,10 @@ enum class Intr : u8 {
     ctz, clz, pop_count,                   // u32：llvm.cttz / ctlz（0 时是位宽）/ ctpop
     min, max, abs,                         // 整数 llvm.smin / umin / abs；浮点 llvm.minimumnum / maximumnum / fabs
     sqrt, floor, ceil, trunc, round, fma,  // 浮点：llvm.sqrt / floor / ceil / trunc / round（远离 0）/ fma（一次舍入）
+    // 原子（第六批）：第一个实参是 *T；内存序、运算是 u8 的 IntConst（atomic_order / atomic_op 的值）
+    atomic_load, atomic_store, atomic_rmw, // {p, 序}、{p, v, 序}、{p, 运算, v, 序}；load / rmw 给旧值
+    cmpxchg,                               // {p, 期望, 新, 成功的序, 失败的序, weak}：?T，成功是 null、失败是当前的值
+    fence, spin_hint,                      // fence {序}；spin_hint 是 x86 的 pause
     bit_reverse, byte_swap, rotl, rotr,    // llvm.bitreverse / bswap / fshl / fshr
     expect,                                // llvm.expect；第三个参数是概率时 expect.with.probability
     int_from_ptr, ptr_from_int, bit_cast,  // 指针和整数互转、按位重新解释（大小一样，检查过）

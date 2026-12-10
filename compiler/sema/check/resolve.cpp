@@ -132,7 +132,17 @@ void Checker::resolve_member(NamedType *t, Symbol &s) {
     cur_struct_ = t;
     env_ = type_env_.lookup(t);
     auto *v = cast<VarDecl>(s.decl);
-    if (Type *at = v->is_const && !v->type ? alias_type(v->value) : nullptr) {
+    if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(v->value); ce && v->is_const && !v->type) {
+        // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定（能用 T），名字跟着实例
+        NamedType *nt = new_named(ce, t->display + "." + v->name.str());
+        nt->name = t->name + "." + v->name.str();
+        if (env_) type_env_[nt] = env_;
+        outer_types_[nt] = t; // 它的方法里直接写的名字也查外面的类型（self: *Guard）
+        s.kind = Symbol::Kind::type;
+        s.type = nt;
+        s.state = Symbol::State::done; // 它的方法里又写到它自己（Guard{ … }）：先登记好
+        resolve_named(nt);
+    } else if (Type *at = v->is_const && !v->type ? alias_type(v->value) : nullptr) {
         s.kind = Symbol::Kind::type;
         s.type = at;
     } else {
@@ -339,7 +349,7 @@ void Checker::resolve_fields(StructType *st) {
     for (size_t i = 0; i < st->decl->fields.size() && i < st->fields.size(); i++) {
         const FieldDecl &f = st->decl->fields[i];
         if (!f.value) continue;
-        hir::Expr *e = expr(f.value, st->fields[i].type);
+        hir::Expr *e = ct_known(expr(f.value, st->fields[i].type)); // 写常量的名字（state: u32 = unlocked）也行：折成它的值
         if (!is_constant(e)) {
             D.error("S019", f.value->span, "a field's default value must be a compile-time constant");
             continue;

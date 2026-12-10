@@ -187,7 +187,8 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
     if (args.empty() && name == "StructField") return type_value(struct_field_type(), s);
     if (args.empty() && name == "EnumField") return type_value(T.enum_field_t(), s);
     if (name == "fields") return takes(1) ? fields_of(resolve_type(args[0]), s, args[0]->span) : error_expr(s);
-    if (name == "type_kind" || name == "elem" || name == "bits" || name == "is_signed") { // 类型自省：编译期常量
+    if (name == "zero") return takes(1) ? zero_value(resolve_type(args[0]), s) : error_expr(s);
+    if (name == "type_kind" || name == "elem" || name == "bits" || name == "is_signed" || name == "return_type") { // 类型自省：编译期常量
         if (!takes(1)) return error_expr(s);
         Type *t = resolve_type(args[0]);
         if (t->kind == TK::error) return error_expr(s);
@@ -351,6 +352,39 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
             return error_expr(s);
         }
         return make(a->type, hir::Intr::abs, {a});
+    }
+    if (name.starts_with("atomic_") || name == "fence" || name == "spin_hint") return atomic_builtin(b);
+    if (name == "call") { // #call(f, args)：f 是 Fn / *fn 的值，args 是元组（或没写类型的结构体），按字段的顺序展开成实参（同 Zig 的 @call）
+        if (!takes(2, 2)) return error_expr(s);
+        hir::Expr *f = check(args[0], nullptr);
+        hir::Expr *t = check(args[1], nullptr);
+        if (f->type->kind == TK::error || t->type->kind == TK::error) return error_expr(s);
+        FnType *sig = nullptr;
+        bool closure = false;
+        if (auto *ct = dyn_cast<ClosureType>(f->type)) sig = ct->sig, closure = true;
+        else if (auto *pt = dyn_cast<PointerType>(f->type); pt && isa<FnType>(pt->elem)) sig = cast<FnType>(pt->elem);
+        if (!sig) {
+            D.error("S011", args[0]->span, "'#call' calls a function value ('Fn(…) R' or '*fn (…) R'), found " + type_name(f->type));
+            return error_expr(s);
+        }
+        auto *st = dyn_cast<StructType>(t->type);
+        if (!st || st->fields.size() != sig->params.size()) {
+            D.error("S010", args[1]->span, "'#call' needs a tuple of " + std::to_string(sig->params.size()) + " argument" + (sig->params.size() == 1 ? "" : "s") + ", found " + type_name(t->type));
+            return error_expr(s);
+        }
+        auto *pre = P.make<hir::Block>(s); // 元组只算一次
+        hir::Local *tmp = hidden_local("__args", t->type, t->span, false);
+        pre->stmts.push_back(P.make<hir::VarStmt>(t->span, tmp, t));
+        std::vector<hir::Expr *> xs;
+        for (size_t i = 0; i < st->fields.size(); i++) {
+            hir::Expr *field = P.make<hir::FieldRef>(st->fields[i].type, t->span, P.make<hir::LocalRef>(t->span, tmp), (unsigned)i);
+            hir::Expr *c = coerce(field, sig->params[i]);
+            if (c->type->kind == TK::error) return error_expr(s);
+            xs.push_back(c);
+        }
+        if (!closure) P.c_fn_plans.try_emplace(sig, nullptr);
+        hir::Expr *call = P.make<hir::CallValue>(sig->ret, s, f, closure ? with_ctx(sig) : sig, closure, std::move(xs));
+        return P.make<hir::StmtExpr>(call->type, s, pre, call);
     }
     // 浮点的 #sqrt / #floor / #ceil / #trunc / #round（远离 0 的四舍五入）/ #fma(a, b, c)（a * b + c 只舍入一次）：
     // 没写类型的字面量是 f64；整数要先 as 成浮点（不偷偷转）。#trunc(T, x) 两个参数的是整数截断（另一个内建）
@@ -602,6 +636,16 @@ hir::Expr *Checker::type_query(StringRef name, Type *t, Span s) {
         }
         return type_value(e, s);
     }
+    if (name == "return_type") { // #return_type(F)：函数类型（Fn(…) R、*fn (…) R）的 R
+        FnType *sig = dyn_cast<FnType>(t);
+        if (auto *ct = dyn_cast<ClosureType>(t)) sig = ct->sig;
+        if (auto *p = dyn_cast<PointerType>(t)) sig = dyn_cast<FnType>(p->elem);
+        if (!sig) {
+            D.error("S002", s, "#return_type takes a function type ('Fn(…) R' or '*fn (…) R'), found " + type_name(t));
+            return error_expr(s);
+        }
+        return type_value(sig->ret, s);
+    }
     if (name == "bits") {
         unsigned bits = 0;
         if (IntType *it = int_repr(t)) bits = it->bits;
@@ -621,6 +665,42 @@ hir::Expr *Checker::type_query(StringRef name, Type *t, Span s) {
     return P.make<hir::BoolConst>(T.bool_t(), s, it->is_signed);
 }
 
+// #zero(T)：全 0 的值（自己定的，第六批；泛型的字段默认值要它，std.atomic.Atomic(T) 的 .{}）——整数、浮点的 0，false，null，
+// 有 0 这个成员的枚举，这些组成的结构体 / 数组；非空的指针、切片、联合、Fn 这些全 0 不是合法的值（或者还没有常量的写法），报错
+hir::Expr *Checker::zero_value(Type *t, Span s) {
+    if (t->kind == TK::error) return error_expr(s);
+    if (auto *it = dyn_cast<IntType>(t)) return P.make<hir::IntConst>(t, s, APInt(it->bits, 0));
+    if (t->is_float()) return P.make<hir::FloatConst>(t, s, 0.0);
+    if (t->kind == TK::bool_) return P.make<hir::BoolConst>(t, s, false);
+    if (auto *ot = dyn_cast<OptionalType>(t)) return P.make<hir::OptNone>(ot, s);
+    if (auto *et = dyn_cast<EnumType>(t)) {
+        for (const EnumMember &m : et->members)
+            if (m.value.isZero()) return P.make<hir::IntConst>(et, s, m.value);
+        D.error("S002", s, "#zero(" + type_name(t) + "): the enum has no member with the value 0");
+        return error_expr(s);
+    }
+    if (auto *st = dyn_cast<StructType>(t); st && !st->backing) {
+        std::vector<hir::Expr *> fs;
+        for (const StructField &f : st->fields) {
+            hir::Expr *z = zero_value(f.type, s);
+            if (z->type->kind == TK::error) return z;
+            fs.push_back(z);
+        }
+        return P.make<hir::StructInit>(t, s, std::move(fs));
+    }
+    if (auto *at = dyn_cast<ArrayType>(t)) {
+        std::vector<hir::Expr *> es;
+        for (u64 i = 0; i < at->len; i++) {
+            hir::Expr *z = zero_value(at->elem, s);
+            if (z->type->kind == TK::error) return z;
+            es.push_back(z);
+        }
+        return P.make<hir::ArrayInit>(t, s, std::move(es));
+    }
+    D.error("S002", s, "#zero(" + type_name(t) + "): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
+    return error_expr(s);
+}
+
 // 类型当值（类型是 type，只在编译期有）
 hir::Expr *Checker::type_value(Type *t, Span s) {
     if (!t || t->kind == TK::error) return error_expr(s);
@@ -635,6 +715,124 @@ Type *Checker::type_of_value(hir::Expr *e, Span at) {
     if (e->type->kind == TK::meta) D.error("S019", at, "this type must be known while checking (a 'type' variable of a type function can't be used as a type)");
     else D.error("S018", at, "a type was expected here, found a value of type " + type_name(e->type));
     return T.error();
+}
+
+// 原子操作（std.md 第 2.3 节）。自己定的：收 *T（同 Zig），不做 #Atomic(T) 类型——IR 里原子是读写指令上的、不是类型上的，
+// std.atomic.Atomic(T) 包一层。内存序写全名（.relaxed .acquire .release .acq_rel .seq_cst），不合法的组合编译期报：
+// load 不能 .release / .acq_rel，store 不能 .acquire / .acq_rel，cmpxchg 失败的序不能带 release，fence 不能 .relaxed
+hir::Expr *Checker::atomic_builtin(const BuiltinCall *b) {
+    Span s = b->span;
+    StringRef name = b->name;
+    llvm::ArrayRef<Node *> args = b->args;
+    auto argc = [&](size_t n) {
+        if (args.size() == n) return true;
+        D.error("S010", s, "'#" + name + "' takes " + std::to_string(n) + (n == 1 ? " argument" : " arguments") + ", got " + std::to_string(args.size()));
+        return false;
+    };
+    auto u8c = [&](unsigned v) -> hir::Expr * { return P.make<hir::IntConst>(T.int_t(8, false), s, APInt(8, v)); };
+    enum { relaxed, acquire, release, acq_rel, seq_cst };
+    // 内存序、运算的名字：枚举字面量（.acquire），或者编译期就知道的枚举值（std.atomic.Atomic 的方法收 comptime order: Order 转交进来）
+    auto member_name = [&](const Node *n) -> std::string {
+        if (auto *el = dyn_cast<EnumLit>(n)) return el->name.str();
+        if (auto *c = dyn_cast<hir::IntConst>(ct_known(check(n, nullptr))))
+            if (auto *et = dyn_cast<EnumType>(c->type))
+                for (const EnumMember &m : et->members)
+                    if (m.value == c->value) return m.name;
+        return "";
+    };
+    auto order = [&](const Node *n, int &out) {
+        static const char *names[] = {"relaxed", "acquire", "release", "acq_rel", "seq_cst"};
+        std::string nm = member_name(n);
+        for (int i = 0; i < 5; i++)
+            if (nm == names[i]) return out = i, true;
+        D.error("S002", n->span, "a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)");
+        return false;
+    };
+    auto bad_order = [&](const Node *n, const char *why) {
+        D.error("S002", n->span, std::string("'#") + name.str() + "' " + why);
+        return error_expr(s);
+    };
+    // *T：T 是 8 / 16 / 32 / 64 / 128 位的整数、bool、指针、枚举、浮点
+    auto target = [&](const Node *n, bool write, Type *&elem) -> hir::Expr * {
+        hir::Expr *p = check(n, nullptr);
+        if (p->type->kind == TK::error) return nullptr;
+        auto *pt = dyn_cast<PointerType>(p->type);
+        if (!pt || pt->many) {
+            D.error("S002", n->span, "'#" + name + "' takes a pointer to the value ('&x'), found " + type_name(p->type));
+            return nullptr;
+        }
+        if (write && pt->is_const) {
+            D.error("S009", n->span, "'#" + name + "' writes through a const pointer");
+            return nullptr;
+        }
+        Type *t = pt->elem;
+        bool ok = t->kind == TK::bool_ || isa<PointerType>(t) || isa<EnumType>(t) || t->is_float() || (isa<OptionalType>(t) && cast<OptionalType>(t)->is_pointer());
+        if (auto *it = dyn_cast<IntType>(t)) ok = it->bits == 8 || it->bits == 16 || it->bits == 32 || it->bits == 64 || it->bits == 128;
+        if (!ok) {
+            D.error("S002", n->span, "atomics take integers of 8 / 16 / 32 / 64 / 128 bits, bool, pointers, enums and floats, found " + type_name(t));
+            return nullptr;
+        }
+        elem = t;
+        return p;
+    };
+    Type *t = nullptr;
+    int o1 = 0, o2 = 0;
+    if (name == "spin_hint") return argc(0) ? P.make<hir::Intrinsic>(T.void_t(), s, hir::Intr::spin_hint, std::vector<hir::Expr *>{}) : error_expr(s);
+    if (name == "fence") {
+        if (!argc(1) || !order(args[0], o1)) return error_expr(s);
+        if (o1 == relaxed) return bad_order(args[0], "can't be .relaxed (it would order nothing)");
+        return P.make<hir::Intrinsic>(T.void_t(), s, hir::Intr::fence, std::vector<hir::Expr *>{u8c((unsigned)o1)});
+    }
+    if (name == "atomic_load") {
+        if (!argc(2)) return error_expr(s);
+        hir::Expr *p = target(args[0], false, t);
+        if (!p || !order(args[1], o1)) return error_expr(s);
+        if (o1 == release || o1 == acq_rel) return bad_order(args[1], "can't be .release or .acq_rel (a load only acquires)");
+        return P.make<hir::Intrinsic>(t, s, hir::Intr::atomic_load, std::vector<hir::Expr *>{p, u8c((unsigned)o1)});
+    }
+    if (name == "atomic_store") {
+        if (!argc(3)) return error_expr(s);
+        hir::Expr *p = target(args[0], true, t);
+        if (!p) return error_expr(s);
+        hir::Expr *v = expr(args[1], t);
+        if (v->type->kind == TK::error || !order(args[2], o1)) return error_expr(s);
+        if (o1 == acquire || o1 == acq_rel) return bad_order(args[2], "can't be .acquire or .acq_rel (a store only releases)");
+        return P.make<hir::Intrinsic>(T.void_t(), s, hir::Intr::atomic_store, std::vector<hir::Expr *>{p, v, u8c((unsigned)o1)});
+    }
+    if (name == "atomic_rmw") {
+        if (!argc(4)) return error_expr(s);
+        hir::Expr *p = target(args[0], true, t);
+        if (!p) return error_expr(s);
+        static const char *ops[] = {"xchg", "add", "sub", "and_", "or_", "xor", "nand", "min", "max"}; // and / or 是关键字，同 #TypeKind 的 struct_ 加 _
+        int op = -1;
+        std::string opn = member_name(args[1]);
+        for (int i = 0; i < 9; i++)
+            if (opn == ops[i]) op = i;
+        if (op < 0) {
+            D.error("S002", args[1]->span, "the operation is one of .xchg, .add, .sub, .and_, .or_, .xor, .nand, .min, .max");
+            return error_expr(s);
+        }
+        bool numeric = isa<IntType>(t) || t->is_float();
+        bool bits = isa<IntType>(t) || t->kind == TK::bool_;
+        if ((op == 1 || op == 2 || op == 7 || op == 8) && !numeric) return bad_order(args[1], ("can't ." + std::string(ops[op]) + " a " + type_name(t)).c_str());
+        if (op >= 3 && op <= 6 && !bits) return bad_order(args[1], ("can't ." + std::string(ops[op]) + " a " + type_name(t) + " (bit operations take integers and bool)").c_str());
+        hir::Expr *v = expr(args[2], t);
+        if (v->type->kind == TK::error || !order(args[3], o1)) return error_expr(s);
+        return P.make<hir::Intrinsic>(t, s, hir::Intr::atomic_rmw, std::vector<hir::Expr *>{p, u8c((unsigned)op), v, u8c((unsigned)o1)});
+    }
+    if (name == "atomic_cmpxchg" || name == "atomic_cmpxchg_weak") {
+        if (!argc(5)) return error_expr(s);
+        hir::Expr *p = target(args[0], true, t);
+        if (!p) return error_expr(s);
+        if (t->is_float()) return bad_order(args[0], "compares bits: use an integer of the same size (#bit_cast) for floats");
+        hir::Expr *e = expr(args[1], t), *n = expr(args[2], t);
+        if (e->type->kind == TK::error || n->type->kind == TK::error || !order(args[3], o1) || !order(args[4], o2)) return error_expr(s);
+        if (o2 == release || o2 == acq_rel) return bad_order(args[4], "failure order can't be .release or .acq_rel (a failed compare only loads)");
+        return P.make<hir::Intrinsic>(T.optional(t), s, hir::Intr::cmpxchg,
+                                      std::vector<hir::Expr *>{p, e, n, u8c((unsigned)o1), u8c((unsigned)o2), P.make<hir::BoolConst>(T.bool_t(), s, name == "atomic_cmpxchg_weak")});
+    }
+    unsupported(s, "#" + name.str());
+    return error_expr(s);
 }
 
 Type *Checker::value_type(const Node *n) { return type_of_value(check(n, nullptr), n->span); }

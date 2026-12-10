@@ -182,7 +182,7 @@ hir::Expr *Checker::fields_hash(StructType *st, hir::Expr *x, Span span, hir::Bl
 }
 
 bool Checker::known_attr(StringRef n) {
-    static const StringRef all[] = {"inline", "cold", "hot", "export", "section", "deprecated", "align", "layout",
+    static const StringRef all[] = {"inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
                                     "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags"};
     return llvm::is_contained(all, n);
 }
@@ -247,6 +247,10 @@ void Checker::fn_attrs(hir::Function *fn, const FnDecl *f) {
             if (el && el->name == "always") fn->inline_ = hir::Function::Inline::always;
             else if (el && el->name == "never") fn->inline_ = hir::Function::Inline::never;
             else D.error("S025", a.span, "'@inline' takes .always or .never");
+        } else if (n == "releases") {
+            if (!a.args.empty()) D.error("S025", a.span, "'@releases' takes no arguments");
+            if (!fn->owner) D.error("S025", a.span, "'@releases' goes on a method (calling it releases the receiver)");
+            fn->releases = true;
         } else if (n == "cold" || n == "hot") {
             if (!a.args.empty()) D.error("S025", a.span, "'@" + n + "' takes no arguments");
             (n == "cold" ? fn->cold : fn->hot) = true;

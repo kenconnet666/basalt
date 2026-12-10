@@ -112,7 +112,8 @@ bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const s
     // 调试信息全在 PDB 里。mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB：--strip-debug 去掉
     args.push_back("-Wl,--pdb=" + exe.substr(0, exe.size() - 4) + ".pdb");
     args.push_back("-Wl,--strip-debug");
-    args.push_back("-ldbghelp"); // panic 的栈回溯：DbgHelp 读 PDB（系统自带）
+    args.push_back("-ldbghelp");        // panic 的栈回溯：DbgHelp 读 PDB（系统自带）
+    args.push_back("-lsynchronization"); // std.sync 的 WaitOnAddress / WakeByAddress*（Windows 8 起系统自带）
 #else
     args.push_back("-fuse-ld=lld");
     args.push_back("-lm");

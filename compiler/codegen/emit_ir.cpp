@@ -9,6 +9,7 @@
 
 #include <llvm/ADT/StringMap.h>
 #include <llvm/AsmParser/Parser.h>
+#include <llvm/IR/IntrinsicsX86.h>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
@@ -1614,6 +1615,77 @@ private:
 
     // ------------------------------------------------------------ 内建（hir::Intrinsic，syntax.md 第 11 节的表）
 
+    // 原子：内存序、运算是检查时定好的 u8 常量（check/meta.cpp 的 atomic_builtin）
+    static llvm::AtomicOrdering atomic_order(const hir::Expr *e) {
+        switch (cast<hir::IntConst>(e)->value.getZExtValue()) {
+        case 0: return llvm::AtomicOrdering::Monotonic;
+        case 1: return llvm::AtomicOrdering::Acquire;
+        case 2: return llvm::AtomicOrdering::Release;
+        case 3: return llvm::AtomicOrdering::AcquireRelease;
+        default: return llvm::AtomicOrdering::SequentiallyConsistent;
+        }
+    }
+
+    // 在内存里的表示上做（bool 是 i8），对齐按大小（原子操作要自然对齐）
+    Val atomic(hir::Intrinsic *x, const std::vector<Val> &v) {
+        if (x->op == hir::Intr::fence) {
+            b_.CreateFence(atomic_order(x->args[0]));
+            return {};
+        }
+        if (x->op == hir::Intr::spin_hint) {
+            b_.CreateIntrinsic(llvm::Intrinsic::x86_sse2_pause, llvm::ArrayRef<llvm::Type *>{}, llvm::ArrayRef<llvm::Value *>{});
+            return {};
+        }
+        const Type *t = cast<PointerType>(x->args[0]->type)->elem;
+        llvm::Type *mt = mem_type(t), *vt = value_type(t);
+        llvm::Align al(type_size(t));
+        llvm::Value *p = v[0].a;
+        IntType *it = int_repr(t);
+        auto to_mem = [&](llvm::Value *a) { return a->getType() == mt ? a : it && it->is_signed ? b_.CreateSExt(a, mt) : b_.CreateZExt(a, mt); };
+        auto from_mem = [&](llvm::Value *m) { return mt == vt ? m : b_.CreateTrunc(m, vt); };
+        switch (x->op) {
+        case hir::Intr::atomic_load: {
+            auto *l = b_.CreateAlignedLoad(mt, p, al);
+            l->setAtomic(atomic_order(x->args[1]));
+            return {from_mem(l)};
+        }
+        case hir::Intr::atomic_store: {
+            auto *st = b_.CreateAlignedStore(to_mem(v[1].a), p, al);
+            st->setAtomic(atomic_order(x->args[2]));
+            return {};
+        }
+        case hir::Intr::atomic_rmw: {
+            using B = llvm::AtomicRMWInst::BinOp;
+            bool fl = t->is_float(), sg = it && it->is_signed;
+            B op = B::Xchg;
+            switch (cast<hir::IntConst>(x->args[1])->value.getZExtValue()) {
+            case 1: op = fl ? B::FAdd : B::Add; break;
+            case 2: op = fl ? B::FSub : B::Sub; break;
+            case 3: op = B::And; break;
+            case 4: op = B::Or; break;
+            case 5: op = B::Xor; break;
+            case 6: op = B::Nand; break;
+            case 7: op = fl ? B::FMin : sg ? B::Min : B::UMin; break;
+            case 8: op = fl ? B::FMax : sg ? B::Max : B::UMax; break;
+            default: break;
+            }
+            return {from_mem(b_.CreateAtomicRMW(op, p, to_mem(v[2].a), al, atomic_order(x->args[3])))};
+        }
+        default: { // cmpxchg：?T，成功时 null、失败时是当前的值
+            auto *c = b_.CreateAtomicCmpXchg(p, to_mem(v[1].a), to_mem(v[2].a), al, atomic_order(x->args[3]), atomic_order(x->args[4]));
+            c->setWeak(cast<hir::BoolConst>(x->args[5])->value);
+            llvm::Value *old = from_mem(b_.CreateExtractValue(c, 0)), *failed = b_.CreateNot(b_.CreateExtractValue(c, 1));
+            auto *ot = cast<OptionalType>(x->type);
+            if (cat(ot) == Cat::pair) return {old, failed};
+            if (ot->is_pointer()) return {b_.CreateSelect(failed, old, llvm::Constant::getNullValue(old->getType()))};
+            llvm::Value *slot = new_slot(ot, "cmpxchg"); // 放在内存里的 ?T：值写第 0 个字段、有没有写第 1 个
+            store(b_.CreateStructGEP(opt_mem_t(ot), slot, 0), ot->elem, {old});
+            b_.CreateStore(b_.CreateZExt(failed, b_.getInt8Ty()), b_.CreateStructGEP(opt_mem_t(ot), slot, 1));
+            return {slot};
+        }
+        }
+    }
+
     Val intrinsic(hir::Intrinsic *x) {
         std::vector<Val> v;
         for (hir::Expr *a : x->args) v.push_back(emit(a)); // 结构体的实参（#bit_cast）是地址
@@ -1650,6 +1722,8 @@ private:
             if (t0->is_float()) return {b_.CreateUnaryIntrinsic(I::fabs, v[0].a)};
             if (!signed_int(t0)) return v[0];
             return {b_.CreateIntrinsic(I::abs, {v[0].a->getType()}, {v[0].a, b_.getFalse()})}; // 最小值的绝对值回绕成它自己
+        case hir::Intr::atomic_load: case hir::Intr::atomic_store: case hir::Intr::atomic_rmw: case hir::Intr::cmpxchg: case hir::Intr::fence: case hir::Intr::spin_hint:
+            return atomic(x, v);
         case hir::Intr::sqrt: return {b_.CreateUnaryIntrinsic(I::sqrt, v[0].a)};
         case hir::Intr::floor: return {b_.CreateUnaryIntrinsic(I::floor, v[0].a)};
         case hir::Intr::ceil: return {b_.CreateUnaryIntrinsic(I::ceil, v[0].a)};
@@ -1718,7 +1792,11 @@ private:
             taken_.insert(t->local);
             return place(t->ref);
         }
-        case hir::EK::global: return global(cast<hir::GlobalRef>(e)->global);
+        case hir::EK::global: { // threadlocal 的每次都经 llvm.threadlocal.address（协程可能在别的线程恢复，地址不能缓存过让出点，llvm.md 第 1 节）
+            auto *g = cast<hir::GlobalRef>(e)->global;
+            llvm::Value *gv = global(g);
+            return g->is_threadlocal ? b_.CreateThreadLocalAddress(gv) : gv;
+        }
         case hir::EK::deref: return value(cast<hir::Deref>(e)->ptr).a;
         case hir::EK::field: {
             auto *f = cast<hir::FieldRef>(e);

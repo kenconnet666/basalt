@@ -71,7 +71,7 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
     default: break;
     }
     switch (n->kind) {
-    case NK::field: return field(cast<Field>(n));
+    case NK::field: return field(cast<Field>(n), expected);
     case NK::index: return index(cast<Index>(n));
     case NK::slice: return slice(cast<SliceExpr>(n));
     case NK::unwrap: {
@@ -285,7 +285,7 @@ Symbol *Checker::ctor_symbol(const Node *n) {
     return nullptr;
 }
 
-hir::Expr *Checker::field(const Field *n) {
+hir::Expr *Checker::field(const Field *n, Type *expected) {
     if (is_builtin_module(n->base)) return builtin_member(n->name, n->span, n->name_span); // builtin.os
     if (Symbol *m = module_named(n->base)) {
         // geo.counter：别的模块 pub 的全局变量
@@ -296,7 +296,13 @@ hir::Expr *Checker::field(const Field *n) {
             if (!s->global) return error_expr(n->span);
             deprecated_use(deprecated_decl(s->decl), n->name, n->span);
             return P.make<hir::GlobalRef>(n->span, use(s->global));
-        case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
+        case Symbol::Kind::fn: // geo.dot 当值
+            if (s->generic) {
+                D.error("S026", n->span, "'" + n->name + "' is generic; it can't be used as a value (call it, or wrap the call in a lambda)");
+                return error_expr(n->span);
+            }
+            resolve(*s);
+            return s->fn ? fn_value_of(s->fn, n->name, n->span, expected) : error_expr(n->span);
         case Symbol::Kind::module: case Symbol::Kind::builtin_module:
             D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
             return error_expr(n->span);
@@ -313,9 +319,9 @@ hir::Expr *Checker::field(const Field *n) {
             }
         if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(n->name) >= 0) return enum_member(et, n->name, n->span);
         if (auto *ut = dyn_cast<UnionType>(t); ut && ut->variant_index(n->name) >= 0) return union_void(ut, n->name, n->span);
-        if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count(n->name))
-            unsupported(n->span, "functions as values");
-        else D.error("S012", n->name_span, "'" + type_name(t) + "' has no member '" + n->name + "'");
+        if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count(n->name)) // Box(u64).run、Vec2.add 当值（self 是第一个参数）
+            return fn_value_of(nt->methods[n->name], n->name, n->span, expected);
+        D.error("S012", n->name_span, "'" + type_name(t) + "' has no member '" + n->name + "'");
         return error_expr(n->span);
     }
     return member_of(field_base(n), n->name, n->span, n->name_span);
@@ -663,8 +669,8 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
                 D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'");
                 return error_expr(n->span);
             }
-            if (f->name == "deinit")
-                if (auto *r = dyn_cast<hir::LocalRef>(base)) r->local->released = true; // x.deinit()（常在 defer 里）：S106 不管它了
+            if (f->name == "deinit" || fn->releases) // x.deinit()（常在 defer 里）、@releases 的方法（t.join()）：S106 不管它了
+                if (auto *r = dyn_cast<hir::LocalRef>(base)) r->local->released = true;
             if (fn->type->params.empty()) {
                 D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
                 return error_expr(n->span);

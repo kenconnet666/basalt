@@ -319,29 +319,39 @@ void Checker::drop_trial_fns(size_t from) {
 // 具名函数当值：交给 Fn 的用一个转接函数（多一个不用的上下文参数），交给 *fn 的就是它的地址
 hir::Expr *Checker::fn_value(Symbol &s, const Ident *n, Type *expected) {
     resolve(s);
-    hir::Function *f = s.fn;
-    if (!f || !f->type) return error_expr(n->span);
+    if (!s.fn) return error_expr(n->span);
+    return fn_value_of(s.fn, n->name, n->span, expected);
+}
+
+// 一个函数（具名的、别的模块的、类型上的方法）当值：交给 Fn 的用转接函数，交给 *fn 的是它的地址（按 C 的约定），
+// 没有期望的类型时是 Fn(…) R
+hir::Expr *Checker::fn_value_of(hir::Function *f, StringRef name, Span span, Type *expected) {
+    if (!f || !f->type) return error_expr(span);
     if (auto *o = dyn_cast_or_null<OptionalType>(expected)) expected = o->elem; // ?*fn / ?Fn（C 的函数指针可能为空）：按里面的查、调用方再包上
     if (auto *ct = dyn_cast_or_null<ClosureType>(expected)) {
         if (ct->sig != f->type) {
-            D.error("S002", n->span, "expected " + type_name(ct) + ", found '" + n->name + "' of type " + type_name(f->type));
-            return error_expr(n->span);
+            D.error("S002", span, "expected " + type_name(ct) + ", found '" + name + "' of type " + type_name(f->type));
+            return error_expr(span);
         }
         use(f);
-        return P.make<hir::MakeClosure>(ct, n->span, thunk_for(f), nullptr);
+        return P.make<hir::MakeClosure>(ct, span, thunk_for(f), nullptr);
     }
     if (auto *pt = dyn_cast_or_null<PointerType>(expected); pt && isa<FnType>(pt->elem)) {
         if (pt->elem != f->type) {
-            D.error("S002", n->span, "expected " + type_name(pt) + ", found '" + n->name + "' of type " + type_name(f->type));
-            return error_expr(n->span);
+            D.error("S002", span, "expected " + type_name(pt) + ", found '" + name + "' of type " + type_name(f->type));
+            return error_expr(span);
         }
         use(f);
         P.c_fn_plans.try_emplace(cast<FnType>(pt->elem), nullptr);
-        return P.make<hir::FnRef>(pt, n->span, f);
+        return P.make<hir::FnRef>(pt, span, f);
     }
-    if (expected && expected->kind == TK::error) return error_expr(n->span);
-    D.error("S006", n->span, "'" + n->name + "' used as a value needs a function type: 'Fn(…) R' or '*fn (…) R'");
-    return error_expr(n->span);
+    if (expected && expected->kind == TK::error) return error_expr(span);
+    if (!expected || expected->kind == TK::anyval) { // 没有期望的类型（f: $F、const g = f;）：就是 Fn(…) R（自己定的，空的上下文、basalt 的约定，什么类型都能传）
+        use(f);
+        return P.make<hir::MakeClosure>(T.closure(f->type), span, thunk_for(f), nullptr);
+    }
+    D.error("S006", span, "'" + name + "' used as a value needs a function type: 'Fn(…) R' or '*fn (…) R'");
+    return error_expr(span);
 }
 
 // 具名函数交给 Fn：在用到的模块里生成 f.fn(ctx, …) { return f(…); }

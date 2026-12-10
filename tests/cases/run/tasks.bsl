@@ -1,0 +1,91 @@
+// 任务池（std.md 第 3.1 节）：结构化的任务组（函数 + 参数元组、await 拿结果、块结束时全部做完）、任务里再起任务、
+// parallel_for 切块并行；threads = 0 时就地按顺序跑；块里出错时取消、把错误交出去
+// #output: group 55 832040 fib 832040
+// #output: parallel 1000000 499999500000
+// #output: inline 1+2+3
+// #output: error boom
+import std.io;
+import std.mem;
+import std.tasks;
+import std.atomic;
+
+fn sum_to(n: u64) u64 {
+    var s: u64 = 0;
+    for (0..n + 1) |i| s += i;
+    return s;
+}
+
+fn fib_seq(n: u32) u64 {
+    return if (n < 2) n else fib_seq(n - 1) + fib_seq(n - 2);
+}
+
+// 任务里再起任务（嵌套的组）
+fn fib_par(pool: *tasks.Pool, n: u32) u64 {
+    if (n < 20) return fib_seq(n);
+    var r: u64 = 0;
+    tasks.group(pool) |g| {
+        const x = g.spawn(fib_par, .{ pool, n - 1 }) catch return 0; // 贴进来的块里 return 是从 fib_par 返回
+        const y = fib_par(pool, n - 2);
+        r = x.wait() + y;
+    } catch {};
+    return r;
+}
+
+var order: [3]u8 = .{ 0, 0, 0 };
+var next: usize = 0;
+
+fn note(c: u8) void {
+    order[next] = c;
+    next += 1;
+}
+
+fn fails(x: u32) !u32 {
+    if (x == 2) return error.boom;
+    return x;
+}
+
+fn run_failing(pool: *tasks.Pool) !void {
+    try tasks.group(pool) |g| {
+        const a = try g.spawn(fails, .{1 as u32});
+        const b = try g.spawn(fails, .{2 as u32});
+        _ = try a.wait();
+        _ = try b.wait();
+    };
+}
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    var pool = try tasks.Pool.init(a, .{ .threads = 3 });
+    defer pool.deinit();
+    var r1: u64 = 0;
+    var r2: u64 = 0;
+    try tasks.group(pool) |g| {
+        const x = try g.spawn(sum_to, .{10 as u64});
+        const y = try g.spawn(fib_seq, .{30 as u32});
+        r1 = x.wait();
+        r2 = y.wait();
+    };
+    io.println($"group {r1} {r2} fib {fib_par(pool, 30)}");
+
+    const n: usize = 1000000;
+    var total: atomic.Atomic(u64) = .{};
+    var touched: atomic.Atomic(u64) = .{};
+    tasks.parallel_for(pool, n, .{ .min_range = 1000 }, |r| {
+        var s: u64 = 0;
+        for (r.start..r.end) |i| s += i as u64;
+        _ = total.fetch_add(s, .relaxed);
+        _ = touched.fetch_add((r.end - r.start) as u64, .relaxed);
+    });
+    io.println($"parallel {touched.load(.seq_cst)} {total.load(.seq_cst)}");
+
+    var solo = try tasks.Pool.init(a, .{ .threads = 0 }); // 就地按 spawn 的顺序跑
+    defer solo.deinit();
+    try tasks.group(solo) |g| {
+        _ = try g.spawn(note, .{'1' as u8});
+        _ = try g.spawn(note, .{'2' as u8});
+        _ = try g.spawn(note, .{'3' as u8});
+    };
+    io.println($"inline {order[0..1]}+{order[1..2]}+{order[2..3]}");
+
+    if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
+}
