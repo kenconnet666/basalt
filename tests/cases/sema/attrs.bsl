@@ -78,3 +78,14 @@ fn types(a: Bad, b: Short, c: Bits, d: BadWire, e: Loose, x: Placed) void {
 fn h(@cold x: u32) void { // #error(S025): don't go on parameters
     _ = x;
 }
+
+// 循环的属性：@unroll / @unroll(n) / @vectorize / @vectorize(false) / @vectorize(n)
+fn loops(xs: []u32) void {
+    @unroll(4) for (xs) |*x| x.* += 1;
+    @vectorize(false) @unroll(1) for (xs) |*x| x.* *= 2;
+    @vectorize(8) for (xs) |*x| x.* -= 1;
+    var i: usize = 0;
+    @unroll while (i < 4) : (i += 1) xs[i] = 0;
+    @unroll(0) for (xs) |*x| x.* = 1; // #error(S025): '@unroll' takes nothing
+    @cold for (xs) |*x| x.* = 2; // #error(S025): '@cold' doesn't apply to a loop
+}

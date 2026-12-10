@@ -277,6 +277,7 @@ struct While : NodeOf<NK::while_loop> {
     Node *cond, *cont, *body; // cont：while (c) : (i += 1) 的"下一轮"
     StringRef label;
     const Capture *capture = nullptr; // while (opt) |v|：没有值就停
+    llvm::ArrayRef<Attr> attrs;       // @unroll(4) / @vectorize(false) while (…)
     While(Span s, Node *c, Node *k, Node *b, StringRef l) : NodeOf(s), cond(c), cont(k), body(b), label(l) {}
 };
 struct Capture;
@@ -345,6 +346,7 @@ struct For : NodeOf<NK::for_loop> {
     Node *body;
     StringRef label;
     bool is_inline = false; // inline for：序列编译期就知道，每个元素把体查一遍、排开（syntax.md 第 16 节）
+    llvm::ArrayRef<Attr> attrs; // @unroll(4) / @vectorize(false) for (…)
     For(Span s, llvm::ArrayRef<Node *> o, llvm::ArrayRef<Capture> c, Node *b, StringRef l)
         : NodeOf(s), operands(o), captures(c), body(b), label(l) {}
 };

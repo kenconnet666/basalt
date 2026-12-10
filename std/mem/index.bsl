@@ -1,10 +1,12 @@
 //! 内存（docs/std.md 第 5 节）：分配器接口、按类型的分配、按字节的操作。
 //! Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，syntax.md 第 12.1、17.7 节，编译器认），C 库的 *_bs 入口直接收它。
-//! 分配器：Arena（arena.bsl）、FixedBuffer（fixed_buffer.bsl）；按类型的对象池 Pool(T)（pool.bsl）；系统的、测试的在运行时里。
+//! 分配器：通用的 Gpa（gpa.bsl，线程安全、每个线程自己的堆）、Arena（arena.bsl）、FixedBuffer（fixed_buffer.bsl）；按类型的对象池 Pool(T)（pool.bsl）；
+//! 系统的（c_allocator）、测试的在运行时里。
 
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
+pub import .gpa.{Gpa, gpa};
 
 pub const Error = error{out_of_memory};
 

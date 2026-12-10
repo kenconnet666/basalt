@@ -444,6 +444,7 @@ void Checker::infer(const Node *pat, Type *t, Env &env, const std::set<std::stri
     case NK::ident: bind(cast<Ident>(pat)->name); break;
     case NK::ptr_type:
         if (auto *p = dyn_cast<PointerType>(t)) infer(cast<PtrTypeExpr>(pat)->elem, p->elem, env, vars);
+        else if (isa<ClosureType>(t) && isa<FnTypeExpr>(cast<PtrTypeExpr>(pat)->elem)) infer(cast<PtrTypeExpr>(pat)->elem, t, env, vars); // *fn (…) 对上具名函数（先当 Fn 查的）
         break;
     case NK::slice_type:
         if (auto *s = dyn_cast<SliceType>(t)) infer(cast<SliceTypeExpr>(pat)->elem, s->elem, env, vars);
@@ -567,6 +568,7 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
         return error_expr(n->span);
     }
     std::vector<hir::Expr *> checked(f->params.size(), nullptr);
+    std::vector<bool> recheck(f->params.size(), false); // 只拿来推断、实例定了再照参数的类型重新查的实参
     std::vector<Binding> fixed(f->params.size());
     for (size_t i = 0; i < first; i++) checked[i] = self_args[i];
     for (size_t k = 0; k < n->args.size(); k++) {
@@ -590,6 +592,9 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
             if (!(fixed[i].value = comptime_value(check(a, want), a->span))) return error_expr(n->span);
         } else if ((!isa<AnonInit>(a) || isa<InferTypeExpr>(p.type)) && !isa<EnumLit>(a) && !isa<NullLit>(a) && !isa<Lambda>(a)) {
             checked[i] = check(a, nullptr); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
+            // 具名函数交给函数类型的参数（less: *fn (*const T, *const T) bool）：没有期望的类型时它是 Fn，只拿来推断，
+            // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
+            if (isa<hir::MakeClosure>(checked[i]) && (isa<Ident>(a) || isa<Field>(a)) && !isa<InferTypeExpr>(p.type)) recheck[i] = true;
         }
     }
     // lambda 实参：参数类型推出来以后在这里试着查它的体，推 Fn(T) $R 的 $R
@@ -605,7 +610,7 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
     if (wants_paste(inst, n, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）
         std::vector<hir::Expr *> pre;
         for (size_t i = 0; i < f->params.size(); i++)
-            if (!compile_time_param(f->params[i])) pre.push_back(i < first ? nullptr : checked[i]);
+            if (!compile_time_param(f->params[i])) pre.push_back(i < first || recheck[i] ? nullptr : checked[i]);
         return paste_call(inst, n, self_args, &pre);
     }
     if (n->trailing) {
@@ -618,7 +623,7 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
     for (size_t i = 0; i < f->params.size(); i++) {
         if (compile_time_param(f->params[i])) continue;
         Type *pt = inst->type->params[rt++];
-        if (checked[i]) args.push_back(coerce(checked[i], pt));
+        if (checked[i] && !recheck[i]) args.push_back(coerce(checked[i], pt));
         else if (i - first < n->args.size()) args.push_back(expr(n->args[i - first], pt));
         else if (f->params[i].value) args.push_back(W.mods[inst->module]->default_arg(inst, i, pt));
         else {

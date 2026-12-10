@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
         std::vector<StringRef> argv2 = {exe};
         for (const std::string &r : rest) argv2.push_back(r);
         std::string err;
-        int rc = llvm::sys::ExecuteAndWait(exe, argv2, std::nullopt, {}, 0, 0, &err);
+        int rc = run_process(exe, argv2, {}, 0, &err);
         if (rc < 0) llvm::errs() << "error: running " << exe << " failed: " << err << "\n";
         return rc;
     }

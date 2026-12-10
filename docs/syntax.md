@@ -267,7 +267,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
 | `@float_mode(.fast)` | 函数、块 | 这里的浮点运算带 fast-math 标志（也能只开几个：`.{ .contract, .reassoc }`）；默认严格 IEEE |
-| `@unroll(4)` / `@vectorize` | 循环 | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`；以后加） |
+| `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了） |
 | `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
 | `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |
 | `@flags` | 枚举 | 位标志，第 7.1 节 |

@@ -1316,16 +1316,21 @@ private:
             b_.SetInsertPoint(body);
             loops_.push_back({w, end, w->once ? end : cont, scopes_.size(), std::nullopt});
             stmt_scoped(w->body);
+            llvm::MDNode *md = loop_md(w);
             if (!terminated()) {
                 if (w->once && !out) out = taken_;
-                b_.CreateBr(w->once ? end : cont);
+                auto *br = b_.CreateBr(w->once ? end : cont);
+                if (md && !w->cont && !w->once) br->setMetadata(llvm::LLVMContext::MD_loop, md); // 回到开头的那条边
             }
             if (w->cont) {
                 b_.SetInsertPoint(cont);
                 at(w->cont->span);
                 taken_ = s0; // 转回开头的路和进来时一样（handover.cpp 查过）
                 stmt_scoped(w->cont);
-                if (!terminated()) b_.CreateBr(cond);
+                if (!terminated()) {
+                    auto *br = b_.CreateBr(cond);
+                    if (md) br->setMetadata(llvm::LLVMContext::MD_loop, md);
+                }
             }
             if (!out) out = loops_.back().exit;
             loops_.pop_back();
@@ -1611,6 +1616,27 @@ private:
         }
         default: return false;
         }
+    }
+
+    // 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空
+    llvm::MDNode *loop_md(const hir::WhileStmt *w) {
+        if (w->unroll == 0 && w->vectorize < 0) return nullptr;
+        auto str = [&](const char *s) { return (llvm::Metadata *)llvm::MDString::get(ctx_, s); };
+        auto num = [&](llvm::Constant *c) { return (llvm::Metadata *)llvm::ConstantAsMetadata::get(c); };
+        llvm::SmallVector<llvm::Metadata *, 4> ops{nullptr}; // 第 0 个指回自己
+        if (w->unroll == -1) ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.unroll.full")}));
+        else if (w->unroll == 1) ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.unroll.disable")}));
+        else if (w->unroll > 1) ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.unroll.count"), num(b_.getInt32(w->unroll))}));
+        if (w->vectorize == 0) {
+            ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.vectorize.width"), num(b_.getInt32(1))}));
+            ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.interleave.count"), num(b_.getInt32(1))}));
+        } else if (w->vectorize == 1) {
+            ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.vectorize.enable"), num(b_.getTrue())}));
+            if (w->vector_width) ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.vectorize.width"), num(b_.getInt32(w->vector_width))}));
+        }
+        llvm::MDNode *md = llvm::MDNode::getDistinct(ctx_, ops);
+        md->replaceOperandWith(0, md);
+        return md;
     }
 
     // ------------------------------------------------------------ 内建（hir::Intrinsic，syntax.md 第 11 节的表）

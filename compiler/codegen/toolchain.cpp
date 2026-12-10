@@ -1,6 +1,7 @@
-// 工具链：找 clang 和运行时、运行时的 C 编成目标文件（进程内，cinterop/clang.cpp；按内容缓存）、链接。
+// 工具链：找 clang 和运行时、运行时的 C 编成目标文件（进程内，cinterop/clang.cpp；按内容缓存）、链接、起子进程。
 // 链接现在起 clang driver（它再起 lld）；以后常驻进程里直接调 lld 的库（docs/plan.md 记着）。
 #include "cinterop/cinterop.h"
+#include "test.h"
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -11,11 +12,80 @@
 #include <llvm/Support/xxhash.h>
 
 #include <algorithm>
+#include <thread>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <llvm/ADT/StringExtras.h>
+#include <windows.h>
+#else
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstring>
+#include <sys/wait.h>
+#endif
 
 namespace bs {
 
 namespace fs = llvm::sys::fs;
 namespace path = llvm::sys::path;
+
+// 起一个程序、等它结束，返回退出码；起不来是 -1，超时（被杀掉）、崩溃是 -2，err 里是原因。
+// 不用 ExecuteAndWait 的超时（自己定的）：它在 Unix 上靠进程级的 alarm / SIGALRM，超时那条路还用 wait() 收“随便哪个”子进程，
+// 几个线程同时跑用例时会收走别的线程的子进程（那边 wait4 得到 ECHILD、报 -1：程序其实跑完了），CI 在负载下偶发。
+// Unix 自己按 pid 轮询 waitpid；Windows 直接等进程的句柄（LLVM 的 Wait 超时杀掉以后给的是退出码 1，分不出是超时）
+int run_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects,
+                unsigned timeout_s, std::string *err) {
+    bool failed = false;
+    llvm::sys::ProcessInfo pi = llvm::sys::ExecuteNoWait(program, args, std::nullopt, redirects, 0, err, &failed);
+    if (failed || pi.Pid == llvm::sys::ProcessInfo::InvalidPid) return -1;
+#ifdef _WIN32
+    HANDLE h = pi.Process;
+    DWORD wait = WaitForSingleObject(h, timeout_s ? timeout_s * 1000 : INFINITE), code = 0;
+    int rc;
+    if (wait == WAIT_TIMEOUT) {
+        TerminateProcess(h, 1);
+        WaitForSingleObject(h, INFINITE);
+        if (err) *err = "timed out after " + std::to_string(timeout_s) + " s";
+        rc = -2;
+    } else if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(h, &code)) {
+        if (err) *err = "can't wait for the child (error " + std::to_string(GetLastError()) + ")";
+        rc = -1;
+    } else if ((code & 0xC0000000u) == 0xC0000000u) { // NTSTATUS 的错误（0xC0000005 访问违例……）：崩了
+        if (err) *err = "crashed (exception 0x" + llvm::utohexstr(code) + ")";
+        rc = -2;
+    } else {
+        rc = (int)code;
+    }
+    CloseHandle(h);
+    return rc;
+#else
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+    auto nap = std::chrono::microseconds(500);
+    int status = 0;
+    for (;;) {
+        pid_t r = ::waitpid(pi.Pid, &status, timeout_s ? WNOHANG : 0);
+        if (r == pi.Pid) break;
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            if (err) *err = std::string("can't wait for the child: ") + std::strerror(errno);
+            return -1;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            ::kill(pi.Pid, SIGKILL);
+            while (::waitpid(pi.Pid, &status, 0) < 0 && errno == EINTR) {}
+            if (err) *err = "timed out after " + std::to_string(timeout_s) + " s";
+            return -2;
+        }
+        std::this_thread::sleep_for(nap);
+        nap = std::min(nap * 2, std::chrono::microseconds(20000));
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (err) *err = WIFSIGNALED(status) ? std::string("killed by signal: ") + strsignal(WTERMSIG(status)) : "stopped";
+    return -2;
+#endif
+}
 
 std::string exe_suffix() {
 #ifdef _WIN32
@@ -124,13 +194,43 @@ bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const s
     std::vector<llvm::StringRef> argv(args.begin(), args.end());
     std::optional<llvm::StringRef> redirects[] = {std::nullopt, llvm::StringRef(log), llvm::StringRef(log)};
     std::string err;
-    int rc = llvm::sys::ExecuteAndWait(tc.clang, argv, std::nullopt, redirects, 0, 0, &err);
+    int rc = run_process(tc.clang, argv, redirects, 0, &err);
     if (auto buf = llvm::MemoryBuffer::getFile(log)) {
         if (output) *output = (*buf)->getBuffer().str();
     }
     fs::remove(log);
     if (rc != 0 && output && output->empty()) *output = err;
     return rc == 0;
+}
+
+// ---------------------------------------------------------------- 测试
+
+TEST("工具链：run_process 拿到退出码、超时会杀掉、几个线程同时等互不干扰") {
+    // 快的：自己带不认识的命令（打用法、退出码 2）；慢的：ping 五秒 / sleep 5
+    std::string self = fs::getMainExecutable(nullptr, nullptr);
+#ifdef _WIN32
+    auto sp = llvm::sys::findProgramByName("ping");
+    if (!sp) return;
+    std::vector<StringRef> slow = {*sp, "-n", "6", "127.0.0.1"};
+#else
+    auto sp = llvm::sys::findProgramByName("sh");
+    if (!sp) return;
+    std::vector<StringRef> slow = {*sp, "-c", "sleep 5"};
+#endif
+    std::vector<StringRef> quick = {self, "no-such-command"};
+    std::optional<StringRef> quiet[] = {StringRef(""), StringRef(""), StringRef("")};
+    std::string err;
+    CHECK_EQ(run_process(quick[0], quick, quiet, 30, &err), 2);
+    CHECK_EQ(run_process(slow[0], slow, quiet, 1, &err), -2);
+    CHECK_EQ(err, std::string("timed out after 1 s"));
+    // 一个线程超时的同时，别的线程的子进程照样拿得到自己的退出码（ExecuteAndWait 带超时时会被收走）
+    std::vector<int> rcs(4, -100);
+    std::vector<std::thread> ts;
+    for (int i = 0; i < 4; i++)
+        ts.emplace_back([&, i] { rcs[i] = i == 0 ? run_process(slow[0], slow, quiet, 1, nullptr) : run_process(quick[0], quick, quiet, 30, nullptr); });
+    for (std::thread &t : ts) t.join();
+    CHECK_EQ(rcs[0], -2);
+    for (int i = 1; i < 4; i++) CHECK_EQ(rcs[i], 2);
 }
 
 } // namespace bs

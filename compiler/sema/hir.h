@@ -495,6 +495,9 @@ struct WhileStmt : StmtOf<SK::while_> {
     Stmt *body = nullptr;
     Stmt *on_exit = nullptr; // 条件不成立、出循环的那条路上先跑的（只在 break 的路上交出去时，这条路上释放，handover.cpp 补的）
     bool once = false;    // 带标签的块：体走完就出来
+    // 循环的属性（llvm.loop 元数据）：unroll 0 不管、-1 整个展开、n 展开 n 次（1 是不展开）；vectorize -1 不管、0 不要、1 要（宽度 vector_width，0 是自己挑）
+    int unroll = 0, vectorize = -1;
+    unsigned vector_width = 0;
     explicit WhileStmt(Span s) : StmtOf(s) {}
 };
 // 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）

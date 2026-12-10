@@ -304,7 +304,7 @@ bool run_tool(const std::vector<std::string> &argv, const char *what, std::strin
     std::vector<StringRef> args(argv.begin(), argv.end());
     std::optional<StringRef> redirects[] = {StringRef(""), StringRef(""), StringRef(log)};
     std::string exec_err;
-    int rc = llvm::sys::ExecuteAndWait(argv[0], args, std::nullopt, redirects, 600, 0, &exec_err);
+    int rc = run_process(argv[0], args, redirects, 600, &exec_err);
     std::string out;
     if (!log.empty()) {
         if (auto buf = llvm::MemoryBuffer::getFile(log)) out = (*buf)->getBuffer().rtrim().str();

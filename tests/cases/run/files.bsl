@@ -1,0 +1,76 @@
+// 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、原子替换、列目录、改名、删除；
+// 错误映射到 FsError（不存在、已经有了）；路径是 UTF-8（中文文件名）
+// #output: read hello world 11
+// #output: at world! 12
+// #output: append hello world! more 17
+// #output: stat 17 false true
+// #output: atomic new contents
+// #output: dir 3 a.txt b.txt 文件.txt
+// #output: errors not_found already_exists not_found
+// #output: cleaned not_found
+import std.io;
+import std.mem;
+import std.sort;
+
+fn less(x: *const io.DirEntry, y: *const io.DirEntry) bool {
+    return mem.less(x.name, y.name);
+}
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    const fs = io.blocking();
+    const dir = "basalt-files-test";
+    fs.delete("basalt-files-test/a.txt") catch {};
+    fs.delete("basalt-files-test/b.txt") catch {};
+    fs.delete("basalt-files-test/文件.txt") catch {};
+    fs.delete(dir) catch {};
+    try fs.make_dir(dir);
+
+    try io.write_file(fs, "basalt-files-test/a.txt", "hello world");
+    const text = try io.read_file(fs, a, "basalt-files-test/a.txt");
+    defer mem.free(a, text);
+    io.println($"read {text} {text.len}");
+
+    const f = try fs.open("basalt-files-test/a.txt", .{ .write = true });
+    _ = try fs.write_at(f, "!", 11);
+    var buf: [32]u8 = undefined;
+    const n = try fs.read_at(f, &buf, 6);
+    fs.close(f);
+    io.println($"at {buf[0..n]} 12");
+
+    const g = try fs.open("basalt-files-test/a.txt", .{ .read = false, .append = true });
+    try g.write_all(fs, " more");
+    g.close(fs);
+    const t2 = try io.read_file(fs, a, "basalt-files-test/a.txt");
+    defer mem.free(a, t2);
+    io.println($"append {t2} {t2.len}");
+
+    const st = try fs.stat("basalt-files-test/a.txt");
+    const ds = try fs.stat(dir);
+    io.println($"stat {st.size} {st.is_dir} {ds.is_dir and st.modified_ns > 0}");
+
+    try io.write_file(fs, "basalt-files-test/b.txt", "old");
+    try io.write_atomic(fs, a, "basalt-files-test/b.txt", "new contents");
+    const t3 = try io.read_file(fs, a, "basalt-files-test/b.txt");
+    defer mem.free(a, t3);
+    io.println($"atomic {t3}");
+
+    try io.write_file(fs, "basalt-files-test/文件.txt", "中文");
+    const entries = try fs.read_dir(a, dir);
+    defer io.free_dir(a, entries);
+    try sort.sort_by(a, entries, less);
+    io.println($"dir {entries.len} {entries[0].name} {entries[1].name} {entries[2].name}");
+
+    const e1 = if (fs.open("basalt-files-test/none.txt", .{})) |_| "opened" else |e| #error_name(e);
+    const e2 = if (fs.open("basalt-files-test/a.txt", .{ .write = true, .create = true, .exclusive = true })) |_| "opened" else |e| #error_name(e);
+    const e3 = if (fs.stat("basalt-files-test/none.txt")) |_| "found" else |e| #error_name(e);
+    io.println($"errors {e1} {e2} {e3}");
+
+    try fs.rename("basalt-files-test/文件.txt", "basalt-files-test/c.txt");
+    try fs.delete("basalt-files-test/a.txt");
+    try fs.delete("basalt-files-test/b.txt");
+    try fs.delete("basalt-files-test/c.txt");
+    try fs.delete(dir);
+    const gone = if (fs.stat(dir)) |_| "still there" else |e| #error_name(e);
+    io.println($"cleaned {gone}");
+}

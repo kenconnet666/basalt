@@ -595,6 +595,7 @@ private:
     hir::Expr *ir_builtin(const BuiltinCall *b);
     hir::Expr *atomic_builtin(const BuiltinCall *b);
     hir::Expr *zero_value(Type *t, Span s);
+    void loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs);
 
     // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）
 

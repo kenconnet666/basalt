@@ -22,9 +22,42 @@ LoopEntry *Checker::find_loop(StringRef label, Span span, bool is_break) {
     return nullptr;
 }
 
+// 循环的属性（syntax.md 第 4.1 节，同 clang 的 #pragma clang loop）：@unroll（整个展开）/ @unroll(n)（展开 n 次，1 是不展开）、
+// @vectorize / @vectorize(false) / @vectorize(n)（向量宽度）。只是建议：LLVM 做不到时照旧（开了优化备注会说）
+void Checker::loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs) {
+    for (const Attr &a : attrs) {
+        if (a.name == "unroll" || a.name == "vectorize") {
+            bool unroll = a.name == "unroll";
+            if (a.args.empty()) {
+                (unroll ? w->unroll : w->vectorize) = unroll ? -1 : 1;
+                continue;
+            }
+            if (auto *bl = dyn_cast<BoolLit>(a.args[0]); bl && !unroll) {
+                w->vectorize = bl->value ? 1 : 0;
+                continue;
+            }
+            auto v = const_int(ct_known(check(a.args[0], T.int_t(32, false))));
+            if (a.args.size() != 1 || !v || v->isZero() || v->getZExtValue() > 1024) {
+                D.error("S025", a.span, unroll ? "'@unroll' takes nothing (unroll fully) or a count (1 means don't unroll)"
+                                               : "'@vectorize' takes nothing, true / false, or a vector width");
+                continue;
+            }
+            if (unroll) {
+                w->unroll = (int)v->getZExtValue();
+            } else {
+                w->vectorize = 1;
+                w->vector_width = (unsigned)v->getZExtValue();
+            }
+        } else {
+            attr_misplaced(a, "a loop");
+        }
+    }
+}
+
 hir::Stmt *Checker::while_loop(const While *w) {
     DepthGuard rt(runtime_depth_);
     auto *s = P.make<hir::WhileStmt>(w->span);
+    loop_attrs(s, w->attrs);
     if (w->capture) {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
         loops_.push_back({w->label, s, false});
@@ -71,6 +104,7 @@ hir::Stmt *Checker::for_loop(const For *f) {
         bool inclusive = false;
     };
     std::vector<Source> srcs;
+    bool broken = false; // 有一个操作数是错的
     size_t open_ranges = 0;
     for (Node *op : f->operands)
         if (auto *r = dyn_cast<Range>(op); r && !r->hi && ++open_ranges == 2)
@@ -104,6 +138,7 @@ hir::Stmt *Checker::for_loop(const For *f) {
             }
             if (!isa<SliceType>(t) && !isa<ArrayType>(t)) {
                 if (t->kind != TK::error) D.error("S002", op->span, "for needs a slice, an array or a range, found " + type_name(t));
+                broken = true; // 报过了（或者前面报过）：后面不再报连带的“没有长度”
                 e = nullptr;
             } else if (!is_place(e)) {
                 // 值（函数的结果）先存进隐藏变量，只算一次
@@ -116,6 +151,7 @@ hir::Stmt *Checker::for_loop(const For *f) {
         srcs.push_back(s);
     }
     auto *loop = P.make<hir::WhileStmt>(f->span);
+    loop_attrs(loop, f->attrs);
     // 只有一个区间：下标就是区间的类型
     bool single_range = srcs.size() == 1 && !srcs[0].seq && srcs[0].hi;
     hir::Local *counter = nullptr;
@@ -160,7 +196,7 @@ hir::Stmt *Checker::for_loop(const For *f) {
         }
         hir::Expr *len = lens.empty() ? nullptr : lens[0];
         if (!len) {
-            D.error("S002", f->span, "an unbounded range (lo..) needs a slice or array beside it for the length");
+            if (!broken) D.error("S002", f->span, "an unbounded range (lo..) needs a slice or array beside it for the length");
             scopes_.pop_back();
             return nullptr;
         }

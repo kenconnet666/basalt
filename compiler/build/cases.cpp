@@ -149,13 +149,14 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     err += ".stderr.txt";
     std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(""), llvm::StringRef(out), llvm::StringRef(err)};
     std::string exec_err;
-    int rc = llvm::sys::ExecuteAndWait(exe, {exe}, std::nullopt, redirects, 60, 0, &exec_err);
+    int rc = run_process(exe, {exe}, redirects, 60, &exec_err);
     std::string text = read_all(out) + read_all(err);
     bool ok = true;
     const char *kind = release ? "release" : "debug";
     if (rc != spec.exit_code) {
         ok = false;
-        why += "  " + std::string(kind) + ": exit code " + std::to_string(rc) + ", want " + std::to_string(spec.exit_code) + "\n";
+        why += "  " + std::string(kind) + ": exit code " + std::to_string(rc) + ", want " + std::to_string(spec.exit_code) +
+               (exec_err.empty() ? "" : " (" + exec_err + ")") + "\n";
     }
     for (const std::string &want : spec.outputs)
         if (text.find(want) == std::string::npos) {

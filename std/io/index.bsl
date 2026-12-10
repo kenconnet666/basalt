@@ -1,11 +1,12 @@
 //! 输入输出（docs/std.md 第 3.3 节）：Writer / Reader 接口，标准输出 / 错误 / 输入，print。
 //! 带缓冲的在 buffered.bsl，读写内存的在 bytes.bsl；插值字符串 $"…" 交给 print / w.print 贴进来展开（syntax.md 第 15 节）。
-//! Io 接口（文件、网络……）第六批以后。
+//! Io 接口和文件在 fs.bsl（第六批的阻塞版；网络、进程、事件版以后）。
 
 import std.fmt;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, FixedWriter, ListWriter};
+pub import .fs.{Io, File, Stat, DirEntry, OpenOptions, FsError, Blocking, blocking, read_file, write_file, write_atomic, free_dir};
 
 /// write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；
 /// out_of_memory：写进要分配的地方（ListWriter）要不到内存

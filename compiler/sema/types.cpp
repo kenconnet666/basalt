@@ -31,6 +31,12 @@ ArrayType *TypeTable::array(Type *elem, u64 len) {
     return slot.get();
 }
 
+VectorType *TypeTable::vector(Type *elem, u32 len, u32 rows) {
+    auto &slot = vectors_[{elem, len, rows}];
+    if (!slot) slot = std::make_unique<VectorType>(elem, len, rows);
+    return slot.get();
+}
+
 OptionalType *TypeTable::optional(Type *elem) {
     auto &slot = optionals_[elem];
     if (!slot) slot = std::make_unique<OptionalType>(elem);
@@ -245,6 +251,11 @@ std::string type_name(const Type *t) {
         auto *a = llvm::cast<ArrayType>(t);
         return "[" + std::to_string(a->len) + "]" + type_name(a->elem);
     }
+    case TK::vector: {
+        auto *v = llvm::cast<VectorType>(t);
+        if (v->is_matrix()) return "#Matrix(" + std::to_string(v->rows) + ", " + std::to_string(v->cols()) + ", " + type_name(v->elem) + ")";
+        return "#Vector(" + std::to_string(v->len) + ", " + type_name(v->elem) + ")";
+    }
     case TK::struct_: case TK::enum_: case TK::union_: return llvm::cast<NamedType>(t)->display;
     case TK::interface_: return llvm::cast<InterfaceType>(t)->display;
     case TK::optional: return "?" + type_name(llvm::cast<OptionalType>(t)->elem);
@@ -282,6 +293,11 @@ std::string type_key(const Type *t) {
         return std::string(s->zero_end ? "[:0]" : "[]") + (s->is_const ? "const " : "") + type_key(s->elem);
     }
     case TK::array: return "[" + std::to_string(llvm::cast<ArrayType>(t)->len) + "]" + type_key(llvm::cast<ArrayType>(t)->elem);
+    case TK::vector: {
+        auto *v = llvm::cast<VectorType>(t);
+        if (v->is_matrix()) return "#Matrix(" + std::to_string(v->rows) + "," + std::to_string(v->cols()) + "," + type_key(v->elem) + ")";
+        return "#Vector(" + std::to_string(v->len) + "," + type_key(v->elem) + ")";
+    }
     case TK::optional: return "?" + type_key(llvm::cast<OptionalType>(t)->elem);
     case TK::interface_: return llvm::cast<InterfaceType>(t)->name;
     case TK::function: case TK::closure: {
@@ -313,6 +329,7 @@ u64 type_size(const Type *t) {
     case TK::pointer: return 8;
     case TK::slice: case TK::closure: return 16;
     case TK::array: return type_size(cast<ArrayType>(t)->elem) * cast<ArrayType>(t)->len;
+    case TK::vector: return round_up(type_size(cast<VectorType>(t)->elem) * cast<VectorType>(t)->len, type_align(t)); // <3 x float> 占 16
     case TK::enum_: return type_size(cast<EnumType>(t)->tag);
     case TK::error_set: return 2;
     case TK::struct_: {
@@ -383,6 +400,11 @@ u64 type_align(const Type *t) {
     case TK::float_: return cast<FloatType>(t)->bits / 8;
     case TK::pointer: case TK::slice: case TK::closure: case TK::interface_: return 8;
     case TK::array: return type_align(cast<ArrayType>(t)->elem);
+    case TK::vector: { // 同 LLVM：对齐是大小往上取 2 的幂
+        u64 raw = type_size(cast<VectorType>(t)->elem) * cast<VectorType>(t)->len, a = 1;
+        while (a < raw) a *= 2;
+        return a;
+    }
     case TK::enum_: return type_align(cast<EnumType>(t)->tag);
     case TK::error_set: return 2;
     case TK::struct_: {

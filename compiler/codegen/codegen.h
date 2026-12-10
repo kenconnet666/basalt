@@ -54,5 +54,9 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
 // clang driver + lld 链出可执行文件（Windows 出 PDB）
 bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output, const std::vector<std::string> &extra = {});
 std::string exe_suffix();
+// 起一个程序、等它结束（timeout_s > 0 时超时就杀掉），返回退出码；起不来 -1，超时 / 崩溃 -2，err 里是原因。
+// 几个线程同时用是安全的（ExecuteAndWait 带超时时不是：Unix 上靠进程级的 alarm）
+int run_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects,
+                unsigned timeout_s, std::string *err);
 
 } // namespace bs

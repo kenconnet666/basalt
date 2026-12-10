@@ -13,6 +13,7 @@
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/IPO/GlobalDCE.h>
 
 namespace bs {
 
@@ -68,6 +69,9 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release) {
     pb.crossRegisterProxies(lam, fam, cgam, mam);
     llvm::ModulePassManager mpm = release ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)
                                           : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
+    // debug 档也去掉没人用的内部函数和全局变量：只在另一个平台的分支里用的辅助函数（std.io 的 wide_path）引用着那个平台的符号，
+    // 留着就链接不上；很便宜，不影响调试（删的都是没人调的）
+    if (!release) mpm.addPass(llvm::GlobalDCEPass());
     mpm.run(m, mam);
 }
 

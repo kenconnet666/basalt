@@ -36,6 +36,7 @@ enum class TK : u8 {
     function,
     interface_,  // 接口：约束里只是一个名字；当值是胖指针（上下文, 函数表）
     closure,     // Fn(A) R：（函数, 上下文），调的时候上下文排在实参前面
+    vector,      // #Vector(N, T) / #Matrix(R, C, T)：IR 里的 <N x T>（矩阵按列主序放）
     meta,        // type：值是类型（只在编译期有，类型函数、反射用）
     anyval,      // #StructField 的 .default：什么类型的值都行（只在编译期有）
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
@@ -76,6 +77,15 @@ struct PointerType : Type {
     bool zero_end;       // [*:0]T：后面跟着 0（C 的字符串；只认 0）
     PointerType(Type *e, bool c, bool m, bool z) : Type(TK::pointer), elem(e), is_const(c), many(m), zero_end(z) {}
     static bool classof(const Type *t) { return t->kind == TK::pointer; }
+};
+struct VectorType : Type {
+    Type *elem;
+    u32 len;  // 分量的个数（矩阵是 rows * cols）
+    u32 rows; // 0：#Vector；> 0：#Matrix(rows, len / rows, T)
+    VectorType(Type *e, u32 n, u32 r) : Type(TK::vector), elem(e), len(n), rows(r) {}
+    bool is_matrix() const { return rows != 0; }
+    u32 cols() const { return rows ? len / rows : 0; }
+    static bool classof(const Type *t) { return t->kind == TK::vector; }
 };
 struct SliceType : Type {
     Type *elem;
@@ -260,6 +270,7 @@ public:
     PointerType *pointer(Type *elem, bool is_const, bool many = false, bool zero_end = false);
     SliceType *slice(Type *elem, bool is_const, bool zero_end = false);
     ArrayType *array(Type *elem, u64 len);
+    VectorType *vector(Type *elem, u32 len, u32 rows = 0); // rows > 0 是矩阵
     OptionalType *optional(Type *elem);
     ErrorSetType *new_error_set(std::vector<std::string> names, std::string display); // 声明的错误集（按声明各是各的）
     ErrorSetType *error_literal(StringRef name);                                     // error.x 的类型：只有 x
@@ -293,6 +304,7 @@ private:
     std::map<std::tuple<Type *, bool, bool, bool>, std::unique_ptr<PointerType>> pointers_;
     std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<SliceType>> slices_;
     std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;
+    std::map<std::tuple<Type *, u32, u32>, std::unique_ptr<VectorType>> vectors_;
     std::map<Type *, std::unique_ptr<OptionalType>> optionals_;
     std::vector<std::unique_ptr<ErrorSetType>> error_sets_;
     llvm::StringMap<ErrorSetType *> error_literals_;

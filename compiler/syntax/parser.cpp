@@ -644,6 +644,16 @@ private:
         case Tok::identifier:
             if (is_ident("scope") && scope_decl_ahead()) return scope_decl(start);
             break;
+        case Tok::annotation: { // 局部变量、循环的属性：@align(64) var buf、@unroll(4) for (…)
+            llvm::ArrayRef<Attr> at = attrs();
+            if (cur() == Tok::kw_const || cur() == Tok::kw_var) return var_decl(start, false, at, false);
+            Node *e = assign_expr();
+            if (auto *w = llvm::dyn_cast_or_null<While>(e)) w->attrs = at;
+            else if (auto *f = llvm::dyn_cast_or_null<For>(e)) f->attrs = at;
+            else if (!at.empty()) error_at(at.front().span, "attributes go on declarations and loops");
+            if (!ends_with_block(e)) expect(Tok::semicolon);
+            return e;
+        }
         default: break;
         }
         Node *e = assign_expr();
