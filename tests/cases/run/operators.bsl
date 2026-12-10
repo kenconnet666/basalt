@@ -1,4 +1,5 @@
-// 运算符重载（syntax.md 第 6 节）：+ * 一元 -、按右边的类型选哪一份、== 推出 !=、< 推出 > <= >=、operator[] 返回指针当左值、+=、返回别的类型（表达式 DSL）
+// 运算符重载（syntax.md 第 6 节）：+ * 一元 -、按右边的类型选哪一份、== 推出 !=、< 推出 > <= >=、operator[] 返回指针当左值、+=、返回别的类型（表达式 DSL）、
+// 左边是标量、operator+= 原地改、多个下标、operator[..]、operator~、枚举的 operator<
 // #output: add: 5 7 9
 // #output: scale: 2 4 6 | 4 10 18
 // #output: neg: -1 -2 -3
@@ -7,7 +8,10 @@
 // #output: index: 20 99
 // #output: compound: 6 12 18 | 2 3 4
 // #output: dsl: age >= 18
-// #batch: 3
+// #output: scalar left: 2 4 6 | acc 3 (in place)
+// #output: grid: 7 5 | slice 3 [2 3 7]
+// #output: bits: 245 | prio: true false
+// #output: in: true false true | true false
 import std.io;
 
 const Vec3 = struct {
@@ -23,6 +27,9 @@ const Vec3 = struct {
     }
     pub fn operator*(a: Vec3, b: Vec3) Vec3 {
         return .{ .x = a.x * b.x, .y = a.y * b.y, .z = a.z * b.z };
+    }
+    pub fn operator*(k: f32, a: Vec3) Vec3 {
+        return a * k;
     }
     pub fn operator-(a: Vec3) Vec3 {
         return .{ .x = -a.x, .y = -a.y, .z = -a.z };
@@ -55,6 +62,60 @@ const Col = struct {
 
     pub fn operator>=(c: Col, v: i32) Cond {
         return .{ .col = c.name, .min = v };
+    }
+};
+
+// 复合赋值单独重载（原地改）
+const Acc = struct {
+    n: i32,
+    adds: i32 = 0,
+
+    pub fn operator+=(a: *Acc, b: i32) void {
+        a.n += b;
+        a.adds += 1;
+    }
+};
+
+// 多个下标、切片（缺的上界用 len()）
+const Mat = struct {
+    cells: [6]i32,
+    w: usize,
+
+    pub fn operator[](m: *Mat, x: usize, y: usize) *i32 {
+        return &m.cells[y * m.w + x];
+    }
+    pub fn operator[..](m: *Mat, lo: usize, hi: usize) []i32 {
+        return m.cells[lo..hi];
+    }
+    pub fn len(m: *const Mat) usize {
+        _ = m;
+        return 6;
+    }
+};
+
+const Bits = struct {
+    v: u8,
+
+    pub fn operator~(b: Bits) Bits {
+        return .{ .v = ~b.v };
+    }
+};
+
+// 枚举写了 operator< 就能比大小（== 照旧是枚举自己的）
+const Prio = enum {
+    low,
+    high,
+
+    pub fn operator<(a: Prio, b: Prio) bool {
+        return (a as u8) < (b as u8);
+    }
+};
+
+// x in xs 调 xs.contains(x)
+const Evens = struct {
+    pub fn contains(self: *const Evens, x: i32) bool {
+        _ = self;
+        return x % 2 == 0;
     }
 };
 
@@ -114,4 +175,34 @@ pub fn main() void {
     const age = Col{ .name = "age" };
     const c = age >= 18;
     io.println($"dsl: {c.col} >= {c.min}");
+
+    io.print("scalar left: ");
+    show(2 * a);
+    var acc = Acc{ .n = 1 };
+    acc += 2;
+    io.println($" | acc {acc.n} (in place)");
+
+    var m = Mat{ .cells = .{ 0, 1, 2, 3, 4, 5 }, .w = 3 };
+    m[1, 1] = 7;
+    const part = m[2..5];
+    const tail = m[3..];
+    io.println($"grid: {m[1, 1]} {m[2, 1]} | slice {tail.len} [{part[0]} {part[1]} {part[2]}]");
+
+    const bits = ~Bits{ .v = 10 };
+    const hi = Prio.high;
+    io.print($"bits: {bits.v} | prio:");
+    yes(hi > .low);
+    yes(hi <= .low);
+    io.println("");
+
+    const n: i32 = 7;
+    const evens = Evens{};
+    io.print("in:");
+    yes(n in 0..10);
+    yes(n in 0..7);
+    yes(n in 0..=7);
+    io.print(" |");
+    yes(n + 1 in evens);
+    yes(n in evens);
+    io.println("");
 }

@@ -72,6 +72,16 @@ void Diags::note_since(size_t first, Span span, const llvm::Twine &message) {
     for (size_t i = first; i < list_.size(); i++) list_[i].notes.push_back({Severity::note, "", span, m, {}});
 }
 
+void Diags::truncate(size_t n) {
+    if (n >= list_.size()) return;
+    list_.resize(n);
+    errors_ = warnings_ = 0;
+    for (const Diag &d : list_) {
+        if (d.severity == Severity::error) errors_++;
+        if (d.severity == Severity::warning) warnings_++;
+    }
+}
+
 void Diags::adjust(llvm::function_ref<Action(const Diag &)> f) {
     std::vector<Diag> kept;
     errors_ = warnings_ = 0;

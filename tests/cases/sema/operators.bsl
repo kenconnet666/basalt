@@ -1,5 +1,4 @@
 // 运算符重载的编译期检查（syntax.md 第 6 节）：没写的运算符、没写 operator== 的结构体用 ==、operator 函数要写在类型里
-// #batch: 3
 const Vec2 = struct {
     x: f32,
     y: f32,
@@ -8,6 +7,34 @@ const Vec2 = struct {
         return .{ .x = a.x + b.x, .y = a.y + b.y };
     }
 };
+
+const Odd = struct {
+    n: i32,
+
+    pub fn operator*(a: Odd, k: i32) Odd {
+        return .{ .n = a.n * k };
+    }
+    pub fn operator*(a: Odd, k: i32) Odd { // #error(S003): with these parameter types is declared twice
+        return .{ .n = a.n * k };
+    }
+    pub fn operator()(a: Odd) i32 { // #error(S005): can't be overloaded
+        return a.n;
+    }
+    pub fn operator+=(a: Odd, b: i32) Odd { // #error(S002): changes the value in place
+        return .{ .n = a.n + b };
+    }
+    pub fn operator<(a: Odd, b: Odd) i32 {
+        return a.n - b.n;
+    }
+};
+
+fn odd(a: Odd, b: Odd) void {
+    _ = a > b; // #error(S012): '>' is derived only from an 'operator<' that returns bool
+    _ = a * 1.5; // #error(S012): has no 'operator*' taking float literal
+    _ = a[0]; // #error(S002): can't index Odd
+    _ = 3 in a; // #error(S012): 'in' calls 'contains'
+    _ = 3 in 0..; // #error(S002): 'in' needs both ends of the range
+}
 
 fn operator+(a: i32, b: i32) i32 { // #error(S005): goes inside a struct
     return a + b;

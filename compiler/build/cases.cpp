@@ -166,6 +166,17 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     return ok;
 }
 
+// 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录）、--o2-again 和普通的同时跑时各用各的，
+// 不然一边写一半的目标文件会被另一边拿去链接（自己定的）
+std::string cases_out(bool o2_again) {
+#ifdef _WIN32
+    std::string dir = "basalt-out/cases-windows";
+#else
+    std::string dir = "basalt-out/cases-linux";
+#endif
+    return o2_again ? dir + "-o2" : dir;
+}
+
 } // namespace
 
 int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again) {
@@ -216,7 +227,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
             o.release = true;
             o.o2_again = true;
             if (spec.test) o.entry = Entry::tests;
-            o.out_dir = "basalt-out/cases";
+            o.out_dir = cases_out(true);
             std::string exe, diag;
             llvm::raw_string_ostream ds(diag);
             ok = build(tc, o, exe, ds);
@@ -240,7 +251,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
                 why = "  " + rendered;
             }
         } else if (category == "run") {
-            std::string out_dir = "basalt-out/cases";
+            std::string out_dir = cases_out(false);
             ok = run_one(tc, file, out_dir, false, spec, why);
             if (ok && spec.release) ok = run_one(tc, file, out_dir, true, spec, why);
         } else {

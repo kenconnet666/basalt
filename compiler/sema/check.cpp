@@ -449,6 +449,7 @@ private:
         }
         case Symbol::Kind::fn: {
             auto *f = cast<FnDecl>(s.decl);
+            if (is_operator_name(f->name)) D.error("S005", f->name_span, "'" + f->name + "' goes inside a struct, union or enum (an operator belongs to the type on its left)");
             if (!s.generic && !f->where.empty())
                 D.error("S027", f->where[0].span, "a 'where' clause constrains the type parameters of a generic function; '" + f->name + "' has none");
             if (s.generic) break; // 模板：用到时按实参展开
@@ -588,7 +589,9 @@ private:
 
     void resolve_decls(NamedType *t) {
         for (Node *d : t->decl->decls) {
-            if (auto *f = dyn_cast<FnDecl>(d)) {
+            if (auto *f = dyn_cast<FnDecl>(d); f && is_operator_name(f->name)) {
+                add_operator(t, f);
+            } else if (auto *f = dyn_cast<FnDecl>(d)) {
                 if (t->methods.count(f->name) || has_member(t, f->name)) {
                     D.error("S003", f->name_span, "'" + f->name + "' is declared twice in '" + t->display + "'");
                     continue;
@@ -619,6 +622,7 @@ private:
                 unsupported(d->span, std::string("this declaration inside a ") + t->decl->kind_name());
             }
         }
+        name_overloads(t);
     }
 
     // ------------------------------------------------------------ 接口（syntax.md 第 12.1 节）
@@ -696,9 +700,16 @@ private:
             }
         for (const InterfaceMethod &m : it->methods) {
             hir::Function *f = nullptr;
-            if (nt)
-                if (auto x = nt->methods.find(m.name); x != nt->methods.end()) f = x->second;
             FnType *want = iface_sig(it, m, t);
+            if (nt && is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
+                if (auto x = nt->ops.find(m.name); x != nt->ops.end()) {
+                    f = x->second.front();
+                    for (hir::Function *g : x->second)
+                        if (g->type && same_sig(g->type, want)) f = g;
+                }
+            } else if (nt) {
+                if (auto x = nt->methods.find(m.name); x != nt->methods.end()) f = x->second;
+            }
             if (!f) {
                 if (m.decl->body) continue;
                 if (StringRef(m.name).starts_with("operator") && t->is_numeric()) continue;
@@ -1422,7 +1433,7 @@ private:
         if (env_) fn_env_[fn] = env_; // 泛型类型实例的方法：查体时要它的绑定
         if (owner)
             if (auto it = type_site_.find(owner); it != type_site_.end()) instance_site_[fn] = it->second;
-        if (!f->is_extern && !f->is_export) check_name(f->name, f->name_span, owner ? "method" : "function", false);
+        if (!f->is_extern && !f->is_export && !is_operator_name(f->name)) check_name(f->name, f->name_span, owner ? "method" : "function", false);
         P.functions.push_back(fn);
         return fn;
     }
@@ -2542,6 +2553,10 @@ private:
             }
         }
         if (a->op == Tok::eq) return P.make<hir::AssignStmt>(a->span, lhs, expr(a->rhs, lhs->type));
+        {
+            std::string tok = tok_text(a->op);
+            if (NamedType *nt = op_type(lhs->type, {"operator" + tok, "operator" + tok.substr(0, tok.size() - 1)})) return op_assign(a, lhs, nt);
+        }
         std::optional<hir::BinOp> op = compound_op(a->op);
         if (!op) {
             unsupported(a->span, "saturating operators");
@@ -3376,6 +3391,7 @@ private:
         case NK::binary: return binary(cast<Binary>(n), expected);
         case NK::unary: return unary(cast<Unary>(n), expected);
         case NK::as_expr: return as_expr(cast<AsExpr>(n));
+        case NK::in_expr: return in_expr(cast<InExpr>(n));
         case NK::if_expr: return if_expr(cast<If>(n), expected);
         case NK::anon_init: {
             auto *a = cast<AnonInit>(n);
@@ -3684,9 +3700,14 @@ private:
     hir::Expr *index(const Index *n) {
         hir::Expr *base = check(n->base, nullptr);
         Type *t = base->type;
-        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem)) {
+        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<ArrayType>(p->elem) || isa<NamedType>(p->elem))) {
             base = P.make<hir::Deref>(p->elem, base->span, base);
             t = p->elem;
+        }
+        if (auto *nt = dyn_cast<NamedType>(t)) return op_index(nt, base, n); // operator[]
+        if (!n->more.empty() && t->kind != TK::error) {
+            D.error("S002", n->more[0]->span, "only types with 'operator[]' take several indices");
+            return error_expr(n->span);
         }
         hir::Expr *idx = usize_index(n->index);
         if (t->kind == TK::error) return error_expr(n->span);
@@ -3711,6 +3732,8 @@ private:
     hir::Expr *slice(const SliceExpr *n) {
         hir::Expr *base = check(n->base, nullptr);
         Type *t = base->type;
+        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<NamedType>(p->elem)) base = P.make<hir::Deref>(p->elem, base->span, base), t = p->elem;
+        if (auto *nt = dyn_cast<NamedType>(t)) return op_slice(nt, base, n); // operator[..]
         hir::Expr *lo = usize_index(n->lo);
         hir::Expr *hi = n->hi ? usize_index(n->hi) : nullptr;
         if (t->kind == TK::error) return error_expr(n->span);
@@ -3815,30 +3838,10 @@ private:
                     D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
                     return error_expr(n->span);
                 }
-                Type *self_t = fn->type->params[0];
-                hir::Expr *self = nullptr;
-                if (self_t == st) {
-                    self = isa<PointerType>(bt) ? P.make<hir::Deref>(st, base->span, base) : base;
-                } else if (auto *sp = dyn_cast<PointerType>(self_t); sp && sp->elem == st && !sp->many) {
-                    if (auto *bp = dyn_cast<PointerType>(bt)) {
-                        if (bp->is_const && !sp->is_const) {
-                            D.error("S009", f->base->span, "'" + f->name + "' takes *" + st->display + " but this is a *const pointer");
-                            return error_expr(n->span);
-                        }
-                        self = coerce(base, self_t);
-                    } else if (!is_place(base)) {
-                        D.error("S016", f->base->span, "'" + f->name + "' takes a pointer to self; store the value in a variable first");
-                        return error_expr(n->span);
-                    } else if (!sp->is_const && !is_mutable(base)) {
-                        D.error("S009", f->base->span, "'" + f->name + "' changes self (takes *" + st->display + "); declare the variable with 'var'");
-                        return error_expr(n->span);
-                    } else {
-                        self = coerce(addr_of(base, f->base->span), self_t);
-                    }
-                } else {
-                    D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
-                    return error_expr(n->span);
-                }
+                bool no_self = false;
+                hir::Expr *self = self_arg(base, fn->type->params[0], st, f->base->span, f->name, &no_self);
+                if (no_self) D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
+                if (!self) return error_expr(n->span);
                 args.push_back(self);
             }
         } else {
@@ -4119,6 +4122,406 @@ private:
         return it != chain_base_.end() ? it->second : check(f->base, nullptr);
     }
 
+    // ------------------------------------------------------------ 运算符重载（syntax.md 第 6 节）
+
+    static bool is_operator_name(StringRef name) {
+        return name.size() > 8 && name.starts_with("operator") && !llvm::isAlnum(name[8]) && name[8] != '_';
+    }
+    // operator 后面的写法 → 符号名里的词（同 C 那版的后缀）；不能重载的返回空
+    static StringRef op_word(StringRef op, size_t nparams) {
+        static const std::pair<StringRef, StringRef> table[] = {
+            {"+", "add"},   {"-", "sub"},   {"*", "mul"},    {"/", "div"},    {"%", "rem"},    {"==", "eq"},    {"!=", "ne"},
+            {"<", "lt"},    {"<=", "le"},   {">", "gt"},     {">=", "ge"},   {"&", "band"},   {"|", "bor"},   {"^", "bxor"},
+            {"~", "bnot"},  {"<<", "shl"},  {">>", "shr"},   {"[]", "index"}, {"[..]", "slice"}, {"+=", "add_assign"},
+            {"-=", "sub_assign"}, {"*=", "mul_assign"}, {"/=", "div_assign"}, {"%=", "rem_assign"}, {"&=", "band_assign"},
+            {"|=", "bor_assign"}, {"^=", "bxor_assign"}, {"<<=", "shl_assign"}, {">>=", "shr_assign"}};
+        if (op == "-" && nparams == 1) return "neg";
+        for (auto &[k, v] : table)
+            if (k == op) return v;
+        return {};
+    }
+
+    // 类型里的 operator 函数：查写法和参数个数、登记进 ops（同一个运算符按参数的类型能写几份，一样的参数写两次报 S003）
+    void add_operator(NamedType *t, const FnDecl *f) {
+        StringRef op = f->name.drop_front(8);
+        size_t np = f->params.size();
+        StringRef word = op_word(op, np);
+        if (word.empty()) {
+            D.error("S005", f->name_span, "'" + f->name + "' can't be overloaded (only arithmetic, bitwise, comparison, '[]', '[..]' and compound assignment operators); write a method");
+            return;
+        }
+        bool compound = word.ends_with("_assign");
+        size_t want = op == "~" ? 1 : op == "[..]" ? 3 : 2;
+        bool count_ok = op == "-" ? (np == 1 || np == 2) : op == "[]" ? np >= 2 : np == want;
+        if (!count_ok) {
+            D.error("S010", f->name_span, "'" + f->name + "' takes " + (op == "[]" ? std::string("self and at least one index") : op == "-" ? std::string("one or two parameters") : std::to_string(want) + " parameter" + (want == 1 ? "" : "s")));
+            return;
+        }
+        hir::Function *fn = new_function(f, t);
+        fn->symbol = t->name + "." + word.str();
+        resolve_signature(fn);
+        if (!fn->type) return;
+        if (compound) {
+            auto *p0 = dyn_cast<PointerType>(fn->type->params[0]);
+            if (!p0 || p0->elem != t || p0->is_const || fn->type->ret->kind != TK::void_) {
+                D.error("S002", f->name_span, "'" + f->name + "' changes the value in place: it takes '*" + t->display + "' first and returns void");
+                return;
+            }
+        }
+        auto &list = t->ops[f->name];
+        for (hir::Function *g : list)
+            if (g->type && g->type->params == fn->type->params) {
+                D.error("S003", f->name_span, "'" + f->name + "' with these parameter types is declared twice in '" + t->display + "'");
+                D.note(g->decl->name_span, "the other one is here");
+                return;
+            }
+        list.push_back(fn);
+    }
+    // 同一个运算符写了几份时符号名带参数的类型：Vec3.mul(Vec3,f32)（只有一份的不带）
+    void name_overloads(NamedType *t) {
+        for (auto &e : t->ops) {
+            if (e.second.size() < 2) continue;
+            for (hir::Function *fn : e.second) {
+                std::string k;
+                for (Type *p : fn->type->params) k += (k.empty() ? "" : ",") + type_key(p);
+                fn->symbol += "(" + k + ")";
+            }
+        }
+    }
+
+    // 能不能落到 to 上（不报错：试着落一下，再把报的去掉）
+    bool converts(hir::Expr *e, Type *to) {
+        if (e->type == to) return true;
+        size_t n = D.count();
+        hir::Expr *c = coerce(e, to);
+        bool ok = D.count() == n && c->type->kind != TK::error;
+        D.truncate(n);
+        return ok;
+    }
+
+    // 方法、运算符的 self：要 T 给值（经指针的解一层），要 *T / *const T 自动取地址（要能取、要改时要能改）；
+    // 参数不是 self 的形式时 *no_self = true、返回空（调用处报）；取不了地址、不能改报错返回空
+    hir::Expr *self_arg(hir::Expr *base, Type *self_t, NamedType *st, Span at, StringRef what, bool *no_self) {
+        *no_self = false;
+        Type *bt = base->type;
+        if (self_t == st) return isa<PointerType>(bt) ? P.make<hir::Deref>(st, base->span, base) : base;
+        auto *sp = dyn_cast<PointerType>(self_t);
+        if (!sp || sp->elem != st || sp->many) {
+            *no_self = true;
+            return nullptr;
+        }
+        if (auto *bp = dyn_cast<PointerType>(bt)) {
+            if (bp->is_const && !sp->is_const) {
+                D.error("S009", at, "'" + what + "' takes *" + st->display + " but this is a *const pointer");
+                return nullptr;
+            }
+            return coerce(base, self_t);
+        }
+        if (!is_place(base)) {
+            D.error("S016", at, "'" + what + "' takes a pointer to self; store the value in a variable first");
+            return nullptr;
+        }
+        if (!sp->is_const && !is_mutable(base)) {
+            D.error("S009", at, "'" + what + "' changes self (takes *" + st->display + "); declare the variable with 'var'");
+            return nullptr;
+        }
+        return coerce(addr_of(base, at), self_t);
+    }
+
+    // 运算符要找重载的类型：结构体、联合；枚举只在写了 names 里的运算符时（== 、< 这些枚举本来就有）
+    static NamedType *op_type(Type *t, std::initializer_list<StringRef> names) {
+        auto *nt = dyn_cast<NamedType>(t);
+        if (!nt) return nullptr;
+        if (isa<EnumType>(nt) && llvm::none_of(names, [&](StringRef s) { return nt->ops.count(s) > 0; })) return nullptr;
+        return nt;
+    }
+    static bool ptr_to(Type *p, Type *t) {
+        auto *pp = dyn_cast<PointerType>(p);
+        return pp && !pp->many && pp->elem == t;
+    }
+    // 在 t 的重载里按实参挑：先找每个实参的类型都一模一样的（参数是 *T、实参是 T 也算，自动取地址），再找都能不丢信息落过去的
+    hir::Function *pick_op(NamedType *t, StringRef name, llvm::ArrayRef<hir::Expr *> args) {
+        auto it = t->ops.find(name);
+        if (it == t->ops.end()) return nullptr;
+        for (int pass = 0; pass < 2; pass++)
+            for (hir::Function *f : it->second) {
+                if (!f->type || f->type->params.size() != args.size()) continue;
+                bool ok = true;
+                for (size_t i = 0; ok && i < args.size(); i++) {
+                    Type *p = f->type->params[i];
+                    bool exact = p == args[i]->type || ptr_to(p, args[i]->type);
+                    ok = exact || (pass == 1 && converts(args[i], p));
+                }
+                if (ok) return f;
+            }
+        return nullptr;
+    }
+    // 只有一份 n 个参数的重载时它第 i 个参数的类型（.{ … }、.名字 这种要类型的实参按它查）
+    static Type *only_param(NamedType *t, StringRef name, size_t n, size_t i) {
+        auto it = t->ops.find(name);
+        if (it == t->ops.end()) return nullptr;
+        Type *r = nullptr;
+        for (hir::Function *f : it->second) {
+            if (!f->type || f->type->params.size() != n) continue;
+            if (r) return nullptr;
+            r = f->type->params[i];
+        }
+        return r;
+    }
+    static bool needs_type(const Node *n) { return isa<AnonInit>(n) || isa<EnumLit>(n) || isa<NullLit>(n); }
+    hir::Expr *op_operand(const Node *n, NamedType *t, StringRef name, size_t nargs, size_t i) {
+        Type *want = needs_type(n) ? only_param(t, name, nargs, i) : nullptr;
+        return want ? expr(n, want) : check(n, nullptr);
+    }
+    hir::Expr *call_op(hir::Function *f, llvm::ArrayRef<hir::Expr *> args, Span span) {
+        std::vector<hir::Expr *> xs;
+        for (size_t i = 0; i < args.size(); i++) {
+            Type *p = f->type->params[i];
+            hir::Expr *x = nullptr;
+            if (ptr_to(p, args[i]->type) || (ptr_to(p, f->owner) && isa<PointerType>(args[i]->type))) {
+                bool no_self = false;
+                x = self_arg(args[i], p, f->owner, args[i]->span, f->display, &no_self);
+                if (!x) return error_expr(span);
+            } else {
+                x = coerce(args[i], p);
+            }
+            if (x->type->kind == TK::error) return error_expr(span);
+            xs.push_back(x);
+        }
+        use(f);
+        return P.make<hir::Call>(f->type->ret, span, f, std::move(xs));
+    }
+    // 没有这个重载时的报错：整个运算符都没写、写了但收不了这个类型
+    hir::Expr *no_op(NamedType *t, StringRef name, Span at, hir::Expr *other) {
+        std::string head = t->display + " has no '" + name.str() + "'";
+        if (t->ops.count(name) && other) D.error("S012", at, head + " taking " + type_name(other->type));
+        else if (name == "operator==" || name == "operator!=") D.error("S012", at, head + "; add '@derive(.eq)' or write 'operator=='");
+        else if (name == "operator<" || name == "operator>" || name == "operator<=" || name == "operator>=") D.error("S012", at, head + "; add '@derive(.order)' or write 'operator<'");
+        else D.error("S012", at, head);
+        return error_expr(at);
+    }
+
+    // a op b 的重载：先在左边的类型里找；左边是基本类型（或者左边的类型没有收这两个的）时到右边的类型里找（2 * v，不自动交换两边）。
+    // b 为空时按左边的重载查右边
+    hir::Expr *op_binary(StringRef name, hir::Expr *a, const Node *rhs, hir::Expr *b, Span span, Span op_span) {
+        NamedType *lt = op_type(a->type, {name});
+        if (!b) b = lt ? op_operand(rhs, lt, name, 2, 1) : check(rhs, nullptr);
+        if (b->type->kind == TK::error) return error_expr(span);
+        if (lt)
+            if (hir::Function *f = pick_op(lt, name, {a, b})) return call_op(f, {a, b}, span);
+        NamedType *rt = op_type(b->type, {name});
+        if (rt)
+            if (hir::Function *f = pick_op(rt, name, {a, b}); f && (f->type->params[1] == rt || ptr_to(f->type->params[1], rt))) return call_op(f, {a, b}, span);
+        if (!lt && !rt) {
+            D.error("S002", op_span, "can't use '" + name.drop_front(8) + "' on " + type_name(a->type) + " and " + type_name(b->type));
+            return error_expr(span);
+        }
+        return no_op(lt ? lt : rt, name, op_span, lt ? b : a);
+    }
+
+    // 只写了返回 bool 的 == / < 时推出别的比较：!= 是 !(==)，> 是 < 两边换，<= 是 !(两边换的 <)，>= 是 !(<)。
+    // 两边换时先按从左到右存进临时变量（变量、常量本身不用存），求值顺序照旧
+    hir::Expr *op_compare(Tok k, hir::Expr *a, const Node *rhs, Span span, Span op_span) {
+        std::string name = "operator" + std::string(tok_text(k));
+        NamedType *lt = op_type(a->type, {name, "operator==", "operator<"});
+        if (!lt || lt->ops.count(name)) return op_binary(name, a, rhs, nullptr, span, op_span);
+        bool ne = k == Tok::bang_eq;
+        StringRef base = ne ? "operator==" : k == Tok::eq_eq ? "" : "operator<";
+        if (base.empty() || !lt->ops.count(base)) return no_op(lt, name, op_span, nullptr);
+        hir::Expr *b = op_operand(rhs, lt, base, 2, 1);
+        if (b->type->kind == TK::error) return error_expr(span);
+        bool swap = k == Tok::gt || k == Tok::lt_eq, negate = ne || k == Tok::lt_eq || k == Tok::gt_eq;
+        auto *pre = P.make<hir::Block>(span);
+        if (swap) { // 两边都先算好
+            auto hoist = [&](hir::Expr *&side) {
+                if (isa<hir::LocalRef>(side) || isa<hir::GlobalRef>(side) || side->type->is_untyped() || isa<hir::IntConst>(side) || isa<hir::FloatConst>(side)) return;
+                hir::Local *l = hidden_local("__op", side->type, side->span, false);
+                pre->stmts.push_back(P.make<hir::VarStmt>(side->span, l, side));
+                side = P.make<hir::LocalRef>(side->span, l);
+            };
+            hoist(a);
+            hoist(b);
+            std::swap(a, b);
+        }
+        hir::Function *f = pick_op(lt, base, {a, b});
+        if (!f || f->type->ret->kind != TK::bool_) {
+            if (f) D.error("S012", op_span, "'" + std::string(tok_text(k)) + "' is derived only from an '" + base.str() + "' that returns bool; write '" + name + "'");
+            else D.error("S012", op_span, lt->display + " has no '" + name + "', and its '" + base.str() + "' doesn't take " + type_name(a->type) + " and " + type_name(b->type) + " to derive it");
+            return error_expr(span);
+        }
+        hir::Expr *r = call_op(f, {a, b}, span);
+        if (r->type->kind == TK::error) return r;
+        if (negate) r = P.make<hir::Unary>(T.bool_t(), span, hir::UnOp::not_, r);
+        return pre->stmts.empty() ? r : P.make<hir::StmtExpr>(r->type, span, pre, r);
+    }
+
+    // -a、~a
+    hir::Expr *op_unary(StringRef name, NamedType *t, hir::Expr *e, Span span) {
+        if (hir::Function *f = pick_op(t, name, {e})) return call_op(f, {e}, span);
+        D.error("S012", span, t->display + " has no '" + name.str() + "' with one parameter");
+        return error_expr(span);
+    }
+
+    // a[i] / g[x, y]：operator[]，返回指针时解一层（能赋值、取地址）
+    hir::Expr *op_index(NamedType *t, hir::Expr *base, const Index *n) {
+        std::vector<hir::Expr *> args{base};
+        size_t nargs = 2 + n->more.size();
+        args.push_back(op_operand(n->index, t, "operator[]", nargs, 1));
+        for (size_t i = 0; i < n->more.size(); i++) args.push_back(op_operand(n->more[i], t, "operator[]", nargs, i + 2));
+        for (hir::Expr *x : args)
+            if (x->type->kind == TK::error) return error_expr(n->span);
+        hir::Function *f = pick_op(t, "operator[]", args);
+        if (!f) {
+            if (t->ops.count("operator[]")) D.error("S012", n->span, t->display + " has no 'operator[]' taking these indices");
+            else D.error("S002", n->span, "can't index " + t->display + " (only arrays, slices, [*]T and types with 'operator[]')");
+            return error_expr(n->span);
+        }
+        hir::Expr *r = call_op(f, args, n->span);
+        if (auto *p = dyn_cast<PointerType>(r->type); p && !p->many) return P.make<hir::Deref>(p->elem, n->span, r);
+        return r;
+    }
+
+    // a[lo..hi] / a[lo..]：operator[..]，缺的上界是 a.len()
+    hir::Expr *op_slice(NamedType *t, hir::Expr *base, const SliceExpr *n) {
+        auto lenf = t->methods.find("len");
+        if (!n->hi && lenf == t->methods.end()) {
+            D.error("S012", n->span, "'" + source_text(n->base->span) + "[lo..]' needs '" + t->display + ".len()' for the upper bound");
+            return error_expr(n->span);
+        }
+        auto *pre = P.make<hir::Block>(n->span);
+        if (!n->hi && !isa<hir::LocalRef>(base) && !isa<hir::GlobalRef>(base)) {
+            // a 要用两次（a.len() 和 operator[..]）：先存起来，位置存地址、值存值
+            if (is_place(base)) {
+                hir::Expr *addr = addr_of(base, base->span);
+                hir::Local *l = hidden_local("__base", addr->type, base->span, false);
+                pre->stmts.push_back(P.make<hir::VarStmt>(base->span, l, addr));
+                base = P.make<hir::Deref>(t, base->span, P.make<hir::LocalRef>(base->span, l));
+            } else {
+                hir::Local *l = hidden_local("__base", base->type, base->span, true);
+                pre->stmts.push_back(P.make<hir::VarStmt>(base->span, l, base));
+                base = P.make<hir::LocalRef>(base->span, l);
+            }
+        }
+        hir::Expr *lo = check(n->lo, nullptr);
+        hir::Expr *hi = n->hi ? check(n->hi, nullptr) : nullptr;
+        if (!hi) {
+            // 上界用 a.len()：a 要算两次时先存起来（变量本身不用存）
+            hir::Function *lf = lenf->second;
+            bool no_self = false;
+            if (!lf->type || lf->type->params.size() != 1) {
+                D.error("S012", n->span, "'" + t->display + ".len' should take only self");
+                return error_expr(n->span);
+            }
+            hir::Expr *self = self_arg(base, lf->type->params[0], t, n->base->span, lf->display, &no_self);
+            if (!self) return error_expr(n->span);
+            hi = P.make<hir::Call>(lf->type->ret, n->span, use(lf), std::vector<hir::Expr *>{self});
+        }
+        if (lo->type->kind == TK::error || hi->type->kind == TK::error) return error_expr(n->span);
+        hir::Function *f = pick_op(t, "operator[..]", {base, lo, hi});
+        if (!f) {
+            if (t->ops.count("operator[..]")) D.error("S012", n->span, t->display + " has no 'operator[..]' taking these bounds");
+            else D.error("S002", n->span, "can't slice " + t->display + " (only arrays, slices and types with 'operator[..]')");
+            return error_expr(n->span);
+        }
+        hir::Expr *r = call_op(f, {base, lo, hi}, n->span);
+        return pre->stmts.empty() || r->type->kind == TK::error ? r : P.make<hir::StmtExpr>(r->type, n->span, pre, r);
+    }
+
+    // a op= b：写了 operator+= 就用它（原地改）；没写就是 a = a + b，a 的位置只算一次
+    hir::Stmt *op_assign(const Assign *a, hir::Expr *lhs, NamedType *t) {
+        std::string tok = tok_text(a->op);
+        std::string in_place = "operator" + tok, bin = "operator" + tok.substr(0, tok.size() - 1);
+        if (t->ops.count(in_place)) {
+            hir::Expr *b = op_operand(a->rhs, t, in_place, 2, 1);
+            if (b->type->kind == TK::error) return nullptr;
+            hir::Function *f = pick_op(t, in_place, {lhs, b});
+            if (!f) {
+                no_op(t, in_place, a->span, b);
+                return nullptr;
+            }
+            return P.make<hir::ExprStmt>(a->span, call_op(f, {lhs, b}, a->span));
+        }
+        auto *blk = P.make<hir::Block>(a->span);
+        hir::Expr *place = lhs;
+        if (!isa<hir::LocalRef>(lhs) && !isa<hir::GlobalRef>(lhs)) {
+            hir::Expr *addr = addr_of(lhs, lhs->span);
+            hir::Local *l = hidden_local("__lhs", addr->type, lhs->span, false);
+            blk->stmts.push_back(P.make<hir::VarStmt>(lhs->span, l, addr));
+            place = P.make<hir::Deref>(lhs->type, lhs->span, P.make<hir::LocalRef>(lhs->span, l));
+        }
+        hir::Expr *v = op_binary(bin, place, a->rhs, nullptr, a->span, a->span);
+        if (v->type->kind == TK::error) return nullptr;
+        hir::Stmt *s = P.make<hir::AssignStmt>(a->span, place, coerce(v, lhs->type));
+        if (blk->stmts.empty()) return s;
+        blk->stmts.push_back(s);
+        return blk;
+    }
+
+    // x in lo..hi → lo <= x and x < hi（x 只算一次）；x in xs → xs.contains(x)
+    hir::Expr *in_expr(const InExpr *n) {
+        if (auto *r = dyn_cast<Range>(n->set)) {
+            if (!r->hi) {
+                D.error("S002", r->span, "'in' needs both ends of the range: 'lo..hi'");
+                return error_expr(n->span);
+            }
+            hir::Expr *x = check(n->value, nullptr);
+            hir::Expr *lo = check(r->lo, x->type->is_untyped() ? nullptr : x->type);
+            hir::Expr *hi = check(r->hi, x->type->is_untyped() ? nullptr : x->type);
+            if (x->type->kind == TK::error || lo->type->kind == TK::error || hi->type->kind == TK::error) return error_expr(n->span);
+            // 三个落到同一个类型上（x 可能在第二次才落地，所以 lo 再跟一次）
+            if (!unify(x, lo, n->op_span) || !unify(x, hi, n->op_span) || !unify(x, lo, n->op_span)) return error_expr(n->span);
+            if (!x->type->is_numeric()) {
+                D.error("S002", n->op_span, "'in' with a range needs numbers, found " + type_name(x->type));
+                return error_expr(n->span);
+            }
+            if (x->type->is_untyped()) { // 都是字面量：落到最宽的类型上（LLVM 会折掉）
+                Type *to = x->type->kind == TK::untyped_int ? (Type *)T.int_t(64, true) : T.float_t(64);
+                x = coerce(x, to), lo = coerce(lo, to), hi = coerce(hi, to);
+            }
+            auto *pre = P.make<hir::Block>(n->span);
+            if (!isa<hir::LocalRef>(x) && !isa<hir::GlobalRef>(x) && !isa<hir::IntConst>(x) && !isa<hir::FloatConst>(x)) {
+                hir::Local *l = hidden_local("__in", x->type, x->span, false);
+                pre->stmts.push_back(P.make<hir::VarStmt>(x->span, l, x));
+                x = P.make<hir::LocalRef>(x->span, l);
+            }
+            hir::Expr *ge = P.make<hir::Compare>(T.bool_t(), n->span, hir::CmpOp::le, lo, x);
+            hir::Expr *lt = P.make<hir::Compare>(T.bool_t(), n->span, r->inclusive ? hir::CmpOp::le : hir::CmpOp::lt, x, hi);
+            hir::Expr *both = P.make<hir::Logical>(T.bool_t(), n->span, true, ge, lt);
+            return pre->stmts.empty() ? both : P.make<hir::StmtExpr>(T.bool_t(), n->span, pre, both);
+        }
+        hir::Expr *x = check(n->value, nullptr);
+        hir::Expr *set = check(n->set, nullptr);
+        if (x->type->kind == TK::error || set->type->kind == TK::error) return error_expr(n->span);
+        Type *st = set->type;
+        if (auto *p = dyn_cast<PointerType>(st); p && !p->many) st = p->elem;
+        auto *nt = dyn_cast<NamedType>(st);
+        auto it = nt ? nt->methods.find("contains") : llvm::StringMap<hir::Function *>::iterator();
+        if (!nt || it == nt->methods.end()) {
+            D.error("S012", n->op_span, "'in' calls 'contains', and " + type_name(set->type) + " has no method 'contains'");
+            return error_expr(n->span);
+        }
+        hir::Function *fn = it->second;
+        if (!fn->type || fn->type->params.size() != 2) {
+            D.error("S012", n->op_span, "'" + fn->display + "' should take self and the value for 'in'");
+            return error_expr(n->span);
+        }
+        bool no_self = false;
+        hir::Expr *self = self_arg(set, fn->type->params[0], nt, n->set->span, fn->display, &no_self);
+        if (no_self) D.error("S012", n->op_span, "'" + fn->display + "' has no self parameter");
+        if (!self) return error_expr(n->span);
+        hir::Expr *arg = coerce(x, fn->type->params[1]);
+        if (arg->type->kind == TK::error) return error_expr(n->span);
+        // 求值顺序：x 先于 xs（写在前面的先算）
+        auto *pre = P.make<hir::Block>(n->span);
+        if (!isa<hir::LocalRef>(arg) && !isa<hir::GlobalRef>(arg) && !isa<hir::IntConst>(arg) && !isa<hir::FloatConst>(arg) && !isa<hir::StrConst>(arg)) {
+            hir::Local *l = hidden_local("__in", arg->type, arg->span, false);
+            pre->stmts.push_back(P.make<hir::VarStmt>(arg->span, l, arg));
+            arg = P.make<hir::LocalRef>(arg->span, l);
+        }
+        hir::Expr *call = P.make<hir::Call>(fn->type->ret, n->span, use(fn), std::vector<hir::Expr *>{self, arg});
+        return pre->stmts.empty() ? call : P.make<hir::StmtExpr>(call->type, n->span, pre, call);
+    }
+
     hir::Expr *binary(const Binary *n, Type *expected) {
         Tok k = n->op;
         if (k == Tok::kw_orelse) return orelse(n);
@@ -4157,7 +4560,12 @@ private:
                 hir::Expr *v = P.make<hir::IntConst>(ut->tag, second->span, ut->tag->members[(size_t)i].value);
                 return P.make<hir::Compare>(T.bool_t(), n->span, *c, tag, v);
             }
+            // 重载的比较（写了的，或者从返回 bool 的 == / < 推出来的）
+            std::string opname = "operator" + std::string(tok_text(k));
+            StringRef derive_from = k == Tok::eq_eq || k == Tok::bang_eq ? "operator==" : "operator<";
+            if (!swapped && op_type(a->type, {opname, derive_from})) return op_compare(k, a, second, n->span, n->op_span);
             hir::Expr *b = check(second, a->type->is_untyped() ? nullptr : a->type);
+            if (!swapped && op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span);
             if (swapped) std::swap(a, b);
             if (!unify(a, b, n->op_span)) return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
             Type *t = a->type;
@@ -4176,8 +4584,11 @@ private:
         }
         if (k == Tok::shl || k == Tok::shr) {
             hir::BinOp sop = k == Tok::shl ? hir::BinOp::shl : hir::BinOp::shr;
+            std::string opname = "operator" + std::string(tok_text(k));
             hir::Expr *a = check(n->lhs, nullptr);
+            if (op_type(a->type, {opname})) return op_binary(opname, a, n->rhs, nullptr, n->span, n->op_span);
             hir::Expr *b = check(n->rhs, nullptr);
+            if (op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span);
             if (a->type->kind == TK::untyped_int) {
                 // 两边都是常量：按 128 位算（const m: u128 = 1 << 100）；位数不是常量时左边落到期望的类型上（const m: u32 = 1 << n）
                 if (auto *bc = dyn_cast<hir::IntConst>(b); bc && b->type->kind == TK::untyped_int) return fold_untyped(sop, cast<hir::IntConst>(a), bc, n->span);
@@ -4200,11 +4611,14 @@ private:
         // 期望的类型往下传（浮点字面量、~、移位用）；整数常量照样按 128 位算完再落地。
         // 回绕要位宽：左边是字面量时先落到期望的整数类型上（const x: u8 = 250 +% 10 是 4）
         Type *hint = expected && (expected->is_int() || expected->is_float()) ? expected : nullptr;
+        std::string opname = "operator" + std::string(tok_text(k));
         hir::Expr *a = check(n->lhs, hint);
+        if (op_type(a->type, {opname})) return op_binary(opname, a, n->rhs, nullptr, n->span, n->op_span);
         bool wrap = *op == hir::BinOp::add_wrap || *op == hir::BinOp::sub_wrap || *op == hir::BinOp::mul_wrap;
         if (wrap && a->type->kind == TK::untyped_int && hint && hint->is_int()) a = coerce(a, hint);
         if (!a->type->is_untyped() && !arith_ok(*op, a->type, n->op_span)) return error_expr(n->span); // 先报左边不能算（不是右边落不到它上面）
         hir::Expr *b = check(n->rhs, a->type->is_untyped() ? hint : a->type);
+        if (op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span); // 2 * v
         if (!unify(a, b, n->op_span)) return error_expr(n->span);
         if (!arith_ok(*op, a->type, n->op_span)) return error_expr(n->span);
         if (a->type->kind == TK::untyped_int) return fold_untyped(*op, cast<hir::IntConst>(a), cast<hir::IntConst>(b), n->span);
@@ -4244,6 +4658,7 @@ private:
             hir::Expr *e = check(n->operand, expected && expected->is_numeric() ? expected : nullptr);
             Type *t = e->type;
             if (t->kind == TK::error) return e;
+            if (NamedType *nt = op_type(t, {"operator-"}); nt && n->op == Tok::minus) return op_unary("operator-", nt, e, n->span);
             if (auto *c = dyn_cast<hir::IntConst>(e); c && t->kind == TK::untyped_int) return P.make<hir::IntConst>(t, n->span, -c->value);
             if (auto *c = dyn_cast<hir::FloatConst>(e); c && t->kind == TK::untyped_float) return P.make<hir::FloatConst>(t, n->span, -c->value);
             bool wrap = n->op == Tok::minus_percent;
@@ -4261,6 +4676,7 @@ private:
         case Tok::tilde: {
             hir::Expr *e = check(n->operand, expected && expected->is_int() ? expected : nullptr);
             if (e->type->kind == TK::untyped_int && expected && expected->is_int()) e = coerce(e, expected); // const m: u8 = ~0
+            if (NamedType *nt = op_type(e->type, {"operator~"})) return op_unary("operator~", nt, e, n->span);
             if (!e->type->is_int()) {
                 if (e->type->kind == TK::untyped_int) D.error("S006", n->span, "'~' on a literal needs a type: write '~(x as u8)'");
                 else if (e->type->kind != TK::error) D.error("S002", n->span, "'~' needs an integer, found " + type_name(e->type));

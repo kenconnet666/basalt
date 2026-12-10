@@ -70,6 +70,8 @@ public:
     // 给第 first 条起报的每一条加一条 note（泛型实例里的报错：在哪里实例化的）
     void note_since(size_t first, Span span, const llvm::Twine &message);
     size_t count() const { return list_.size(); }
+    // 去掉第 n 条起报的（试一种写法行不行时用，比如重载的实参能不能落到参数上）
+    void truncate(size_t n);
     // 按包的设置调报过的：留着、变成错误、去掉（计数跟着改）
     enum Action { Keep, ToError, Drop };
     void adjust(llvm::function_ref<Action(const Diag &)> f);

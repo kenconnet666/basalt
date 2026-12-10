@@ -153,6 +153,7 @@ struct NamedType : Type {
     const ContainerTypeExpr *decl = nullptr;
     Span span;
     llvm::StringMap<hir::Function *> methods; // 方法和不带 self 的函数
+    llvm::StringMap<llvm::SmallVector<hir::Function *, 1>> ops; // operator+ …：同一个运算符按参数的类型能写几份
     enum class State : u8 { unresolved, resolving, resolved } state = State::unresolved;
     explicit NamedType(TK k) : Type(k) {}
     static bool classof(const Type *t) { return t->kind == TK::struct_ || t->kind == TK::enum_ || t->kind == TK::union_; }

@@ -41,6 +41,7 @@ enum class NK : u8 {
     binary,
     unary,
     as_expr,
+    in_expr,
     if_expr,
     block,
     while_loop,
@@ -158,6 +159,7 @@ struct Field : NodeOf<NK::field> {
 };
 struct Index : NodeOf<NK::index> {
     Node *base, *index;
+    llvm::ArrayRef<Node *> more; // g[x, y] 里 x 后面的
     Index(Span s, Node *b, Node *i) : NodeOf(s), base(b), index(i) {}
 };
 struct SliceExpr : NodeOf<NK::slice> {
@@ -193,6 +195,12 @@ struct Unary : NodeOf<NK::unary> {
 struct AsExpr : NodeOf<NK::as_expr> {
     Node *value, *type;
     AsExpr(Span s, Node *v, Node *t) : NodeOf(s), value(v), type(t) {}
+};
+// x in xs（xs.contains(x)）、x in lo..hi（lo <= x and x < hi）：syntax.md 第 6 节
+struct InExpr : NodeOf<NK::in_expr> {
+    Node *value, *set; // set 是 Range 时是区间
+    Span op_span;
+    InExpr(Span s, Node *v, Node *st, Span op) : NodeOf(s), value(v), set(st), op_span(op) {}
 };
 struct Capture;
 struct If : NodeOf<NK::if_expr> {

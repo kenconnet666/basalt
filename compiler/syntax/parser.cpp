@@ -183,7 +183,10 @@ private:
             }
             if (depth == 0 && k == Tok::r_brace) break;
             depth += bracket_delta(k);
-            if (depth < 0) break;
+            if (depth < 0) {
+                if (k == Tok::hole_end) break;
+                depth = 0; // 多出来的 ) ]：跳过（停在它上面会让调用方原地打转）
+            }
             advance();
             if (depth == 0 && k == Tok::r_brace) break; // 刚跳过一个块：块后面不要 ;
         }
@@ -432,12 +435,14 @@ private:
         if (!expect(Tok::kw_fn)) return nullptr;
         Span name_span = cur_span();
         StringRef name;
-        if (is_ident("operator") && peek(1) != Tok::l_paren) { // operator+、operator==、operator[]、operator+=（syntax.md 第 6 节）
+        if (is_ident("operator") && (peek(1) != Tok::l_paren || (peek(2) == Tok::r_paren && peek(3) == Tok::l_paren))) { // operator+、operator==、operator[]、operator+=（syntax.md 第 6 节）；operator() 认出来交给检查报
             size_t s = pos_;
             advance();
             std::string op = cur_text().str();
             advance();
             if (op == "[" && accept(Tok::r_bracket)) op = "[]";
+            else if (op == "[" && accept(Tok::dot2) && expect(Tok::r_bracket)) op = "[..]";
+            else if (op == "(" && accept(Tok::r_paren)) op = "()";
             name = a_.copy(StringRef("operator" + op));
             name_span = since(s);
         } else {
@@ -590,6 +595,24 @@ private:
         Node *lhs = as_expr(flags);
         for (;;) {
             Tok k = cur();
+            if (k == Tok::identifier && cur_text() == "in" && min_prec <= 3) {
+                // x in xs / x in lo..hi：和比较同一级（in 只在这里当关键字）
+                Span op_span = cur_span();
+                advance();
+                size_t rs = pos_;
+                Node *set = binary(4, flags);
+                if (cur() == Tok::dot2 || cur() == Tok::dot2_eq) {
+                    bool inclusive = cur() == Tok::dot2_eq;
+                    advance();
+                    Tok nk = cur();
+                    bool open = nk == Tok::semicolon || nk == Tok::r_paren || nk == Tok::comma || nk == Tok::r_bracket || nk == Tok::r_brace;
+                    Node *hi = open ? nullptr : binary(4, flags); // lo..：检查报要两头
+                    set = a_.make<Range>(since(rs), set, hi, inclusive);
+                }
+                lhs = a_.make<InExpr>(since(start), lhs, set, op_span);
+                if (binary_prec(cur()) == 3) error_at(cur_span(), "comparison operators cannot be chained; use 'and'");
+                continue;
+            }
             int prec = binary_prec(k);
             if (prec == 0 || prec < min_prec) return lhs;
             if (k == Tok::kw_catch) {
@@ -797,8 +820,12 @@ private:
                     expect(Tok::r_bracket);
                     e = a_.make<SliceExpr>(from.to(span_of(pos_ - 1)), e, idx, hi);
                 } else {
+                    llvm::SmallVector<Node *, 2> more; // g[x, y]：多个下标（只给 operator[]）
+                    while (accept(Tok::comma) && cur() != Tok::r_bracket) more.push_back(expr());
                     expect(Tok::r_bracket);
-                    e = a_.make<Index>(from.to(span_of(pos_ - 1)), e, idx);
+                    auto *ix = a_.make<Index>(from.to(span_of(pos_ - 1)), e, idx);
+                    ix->more = copy(more);
+                    e = ix;
                 }
                 continue;
             }
@@ -1169,6 +1196,7 @@ private:
                 error_expected("a method, 'use' or 'const' in the interface");
             }
             if (silenced_) recover_stmt();
+            if (pos_ == s) advance();
         }
         expect(Tok::r_brace);
         t->methods = copy(methods);
@@ -1223,6 +1251,7 @@ private:
                 error_expected(kind == ContainerKind::struct_ ? "a field, method or constant" : "a member, method or constant");
             }
             if (silenced_) recover_stmt();
+            if (pos_ == s) advance(); // 一个记号都没吃：跳过它，免得原地打转
         }
         expect(Tok::r_brace);
         auto *c = a_.make<ContainerTypeExpr>(since(start), kind, copy(fields), copy(decls));
