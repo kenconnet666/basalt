@@ -442,8 +442,8 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
 
 // 包里的 C 源文件（"c" 的 "sources"）进程内编、按内容缓存（键里有 include 目录和源文件旁边的头文件）；"libs" 和各模块的 "link" 交给链接。
 // 自己定的：缓存的键暂时粗略地算上这些目录里全部的头文件，以后改成 clang 的依赖输出（-MD）只算用到的
-bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std::string &cache, std::vector<std::string> &objs, std::vector<std::string> &link,
-               std::string &err) {
+bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std::string &cache, const std::string &gen_include, std::vector<std::string> &objs,
+               std::vector<std::string> &link, std::string &err) {
     auto headers = [](const std::string &dir, std::vector<std::string> &out) {
         std::error_code ec;
         for (fs::recursive_directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
@@ -460,10 +460,12 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, const std:
 #else
         flags.push_back("-fPIC");
 #endif
+        flags.push_back("-I" + gen_include); // 生成的 export 头文件
         for (const std::string &inc : pk.c.include) flags.push_back("-I" + inc);
         for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
         std::vector<std::string> deps;
         for (const std::string &inc : pk.c.include) headers(inc, deps);
+        headers(gen_include, deps);
         for (const std::string &src : pk.c.sources) {
             std::vector<std::string> mine = deps;
             headers(std::string(path::parent_path(src)), mine);
@@ -512,6 +514,18 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
+    // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）
+    llvm::SmallString<256> inc_dir(o.out_dir);
+    path::append(inc_dir, "include");
+    const std::string &pkg_name = fe.packages[fe.unit_package[0]].prefix;
+    if (std::string h = export_header(*fe.program, pkg_name); !h.empty()) {
+        llvm::SmallString<256> hp(inc_dir);
+        path::append(hp, pkg_name + ".h");
+        if (!write_file_atomic(std::string(hp), llvm::ArrayRef<char>(h.data(), h.size()))) {
+            diag << "error: can't write " << hp << "\n";
+            return false;
+        }
+    }
     if (o.deny_warnings && fe.diags.warnings()) {
         diag << "error: " << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors\n";
         return false;
@@ -567,7 +581,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         return false;
     }
     std::vector<std::string> link_args;
-    if (!c_sources(tc, fe, o.release, std::string(cache), obj_paths, link_args, err)) {
+    if (!c_sources(tc, fe, o.release, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
         diag << "error: " << err << "\n";
         return false;
     }

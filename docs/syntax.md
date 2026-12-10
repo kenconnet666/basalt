@@ -2101,6 +2101,9 @@ bs_err geo_list_push(geo_List *l, uint32_t x);          /* !void → 错误码�
   切片、`?T`、`E!T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`bs_res_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
 - 导不出去的是编译错误（指到那个参数）：泛型和 `comptime` 参数（写一个具体类型的包装再导出）、`async fn`、带标签的联合、其它位宽的整数、`packed struct`（按它的整数导出）。
 - IR 要点：导出函数的调用约定也让 clang 算——先生成头文件，再照读 C 头文件的那套算出参数怎么传（和给 C 的回调是同一条路，[daemon.md](daemon.md) 第 2.2 节验证过）。
+- 做法（自己定的，第五批）：签名翻成 C 原型交给进程内的 clang 算传法（`cinterop/abi.cpp`）；export 的函数体按 basalt 之间的约定叫 `名字.impl`，
+  导出的名字是一个按 C 约定的转接函数（内联后就没了）；头文件生成在 `basalt-out/include/包名.h`，结构体的 C 名字是 basalt 的符号名（`.` 换 `_`，如 `cpkg_main_Vec2`），
+  错误的编号写成 `#define BS_ERR_名字 编号`（和头文件在一起，不另生成 `bs_errors.h`）；包里的 C 源文件的 include 路径里自动有它。
 
 ### 17.7 头文件里的运行时类型映射回 basalt 的类型
 

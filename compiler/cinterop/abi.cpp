@@ -14,6 +14,7 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/LLVMContext.h>
 
+#include <cctype>
 #include <map>
 
 namespace bs {
@@ -25,14 +26,38 @@ using llvm::cast;
 using llvm::dyn_cast;
 using llvm::isa;
 
-// basalt 的类型 → C 的写法（同 basalt 的内存布局，compiler.md 第 4 节）；结构体这些第一次用到时在 defs 里定义
+// basalt 的类型 → C 的写法（同 basalt 的内存布局，compiler.md 第 4 节）；结构体这些第一次用到时在 defs 里定义。
+// 算调用约定时只管内存里的样子（指针一律 void *、字段叫 f0……）；readable 时是生成给人看的头文件（stdint 的名字、带类型的指针、
+// 字段的原名、结构体按 basalt 的符号名起名，第 17.6 节）
 class CTypes {
 public:
     std::string defs;
+    explicit CTypes(bool readable = false) : readable_(readable) {}
 
     // 参数 / 返回值的类型；C 里没有的给空，why 说原因
     std::string of(const Type *t, std::string &why) {
         if (auto it = named_.find(t); it != named_.end()) return it->second;
+        if (readable_) {
+            if (auto *pt = dyn_cast<PointerType>(t)) { // 带类型的指针（指向数组、函数、anyopaque 的写 void *）
+                std::string ignored, e = isa<ArrayType>(pt->elem) || isa<FnType>(pt->elem) ? "" : of(pt->elem, ignored);
+                if (e.empty() || e == "void" || type_name(pt->elem) == "anyopaque") return pt->is_const ? "const void *" : "void *";
+                return (pt->is_const ? "const " : "") + e + " *";
+            }
+            if (auto *o = dyn_cast<OptionalType>(t); o && o->is_pointer()) return of(o->elem, why);
+            if (t->kind == TK::bool_) return "bool";
+            if (t->kind == TK::error_set) return "bs_err";
+            if (type_name(t) == "usize") return "size_t";
+            if (type_name(t) == "isize") return "ptrdiff_t";
+            if (auto *it = dyn_cast<IntType>(t); it && it->bits >= 8 && it->bits <= 64 && (it->bits & (it->bits - 1)) == 0)
+                return std::string(it->is_signed ? "int" : "uint") + std::to_string(it->bits) + "_t";
+            if (auto *et = dyn_cast<EnumType>(t)) { // 枚举：标签整数的 typedef
+                std::string tag = of(et->tag, why);
+                if (tag.empty()) return "";
+                std::string name = c_name(et->name);
+                defs += "typedef " + tag + " " + name + ";\n";
+                return named_[t] = name;
+            }
+        }
         switch (t->kind) {
         case TK::void_: case TK::noreturn: return "void";
         case TK::bool_: return "_Bool";
@@ -74,7 +99,8 @@ public:
             if (st->backing) return of(st->backing, why); // packed struct：就是它底下的整数
             std::string body;
             for (size_t i = 0; i < st->fields.size(); i++) {
-                std::string f = field(st->fields[i].type, "f" + std::to_string(i), why);
+                std::string fname = readable_ && !st->is_tuple() ? st->fields[i].name : "f" + std::to_string(i);
+                std::string f = field(st->fields[i].type, fname, why);
                 if (f.empty()) return "";
                 body += f + "; ";
             }
@@ -107,11 +133,25 @@ private:
         return c.empty() ? "" : c + " " + name + dims;
     }
     std::string def(const Type *t, const std::string &body, bool packed = false) {
+        const char *pk = packed ? " __attribute__((packed))" : "";
+        if (readable_) { // typedef struct 名字 { … } 名字;（声明的结构体按符号名，编译器造的叫 bs_tN）
+            auto *st = dyn_cast<StructType>(t);
+            std::string name = st && !st->structural() ? c_name(st->name) : isa<UnionType>(t) ? c_name(cast<UnionType>(t)->name) : "bs_t" + std::to_string(++n_);
+            defs += "typedef struct" + std::string(pk) + " " + name + " { " + body + "} " + name + ";\n";
+            return named_[t] = name;
+        }
         std::string name = "struct bs_t" + std::to_string(++n_);
-        defs += name + " { " + body + "}" + (packed ? " __attribute__((packed))" : "") + ";\n";
+        defs += name + " { " + body + "}" + pk + ";\n";
         named_[t] = name;
         return name;
     }
+    // basalt 的符号名→C 的名字：不是字母数字的换成 _（cpkg.main.Vec2 → cpkg_main_Vec2）
+    static std::string c_name(std::string s) {
+        for (char &c : s)
+            if (!std::isalnum((unsigned char)c)) c = '_';
+        return s;
+    }
+    bool readable_;
     std::map<const Type *, std::string> named_;
     unsigned n_ = 0;
 };
@@ -204,6 +244,31 @@ private:
 };
 
 } // namespace
+
+std::string export_header(const hir::Program &P, const std::string &name) {
+    CTypes ct(true);
+    std::string protos;
+    for (const hir::Function *f : P.functions) {
+        if (!f->is_export || !f->type || !f->body) continue;
+        std::string why, line = ct.of(f->type->ret, why) + " " + f->symbol + "(";
+        for (size_t i = 0; i < f->type->params.size(); i++) {
+            std::string pn = f->decl && i < f->decl->params.size() ? f->decl->params[i].name.str() : "p" + std::to_string(i);
+            line += (i ? ", " : "") + ct.of(f->type->params[i], why) + " " + pn;
+        }
+        if (f->type->params.empty()) line += "void";
+        if (why.empty()) protos += line + ");\n"; // C 里没有的类型在 plan_c_calls 报过了
+    }
+    if (protos.empty()) return "";
+    std::string guard = name;
+    for (char &c : guard) c = std::isalnum((unsigned char)c) ? (char)std::toupper((unsigned char)c) : '_';
+    std::string h = "// 生成的（basalt build）：" + name + " 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n";
+    h += "#ifndef " + guard + "_H\n#define " + guard + "_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n";
+    h += "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n";
+    h += "typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n";
+    for (size_t i = 1; i < P.error_names.size(); i++) h += "#define BS_ERR_" + P.error_names[i] + " " + std::to_string(i) + "\n";
+    h += "\n" + ct.defs + "\n" + protos + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
+    return h;
+}
 
 bool plan_c_calls(const Toolchain &tc, hir::Program &P, Diags &D) {
     std::vector<hir::Function *> fns;

@@ -37,4 +37,8 @@ bool import_c_module(const Toolchain &tc, const std::vector<std::string> &header
 // （Function::c_plan）；签名里有 C 里没有的类型时报 S030。没有这样的函数时什么也不做
 bool plan_c_calls(const Toolchain &tc, hir::Program &P, Diags &D);
 
+// export 的函数给 C / C++ 用的头文件（syntax.md 第 17.6 节）：原型、用到的结构体这些的定义（名字照 basalt 的符号名）、错误的编号；
+// 带 extern "C"，C++ 直接 include。没有 export 的函数时是空的
+std::string export_header(const hir::Program &P, const std::string &name);
+
 } // namespace bs
