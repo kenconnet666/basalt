@@ -509,9 +509,58 @@ const VarDecl *Checker::instance_ctor(const NamedType *t) const {
     return nullptr;
 }
 
-// 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 等实例的参数类型定了再查），推断和实例在模板所在的模块里
 hir::Expr *Checker::generic_call(Symbol &s, const Call *n, std::vector<hir::Expr *> self_args) {
-    auto *f = cast<FnDecl>(s.decl);
+    return generic_call(cast<FnDecl>(s.decl), s.owner, nullptr, n, std::move(self_args));
+}
+
+// 类型里的泛型方法（resolve_decls 记下的）
+const FnDecl *Checker::generic_method(const NamedType *t, StringRef name) {
+    if (!t) return nullptr;
+    auto mt = W.members.find(t);
+    if (mt == W.members.end()) return nullptr;
+    auto it = mt->second.generic_fns.find(name);
+    return it == mt->second.generic_fns.end() ? nullptr : it->second;
+}
+
+// 在类型 owner 里（它的绑定、Self）解析一个类型表达式；在 owner 所在的模块的 Checker 上调
+Type *Checker::type_in(NamedType *owner, const Node *n) {
+    Env *outer = env_;
+    NamedType *outer_struct = cur_struct_;
+    env_ = type_env_.lookup(owner);
+    cur_struct_ = owner;
+    Type *t = resolve_type(n);
+    env_ = outer;
+    cur_struct_ = outer_struct;
+    return t;
+}
+
+// 泛型的方法（syntax.md 第 12 节）：x.f(…) 的 x 是 self（自动取地址同普通方法），Type.f(…) 没有；
+// 实例在类型所在的模块里、带着类型的绑定造（签名里能用实参推出来的类型，如 Object(Merged(F, G), T)）
+hir::Expr *Checker::generic_method_call(NamedType *st, const FnDecl *f, const Call *n, hir::Expr *base, Span recv_span) {
+    unsigned unit = W.members[st].unit;
+    if (unit != unit_ && !f->is_pub) {
+        D.error("S017", n->callee->span, "'" + st->display + "." + f->name + "' is not pub");
+        D.note(f->name_span, "declared here");
+        return error_expr(n->span);
+    }
+    std::vector<hir::Expr *> self_args;
+    if (base) {
+        bool no_self = f->params.empty() || compile_time_param(f->params[0]) || has_infer(f->params[0].type);
+        hir::Expr *self = nullptr;
+        if (!no_self) self = self_arg(base, W.mods[unit]->type_in(st, f->params[0].type), st, recv_span, f->name, &no_self);
+        if (no_self) {
+            D.error("S012", n->callee->span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
+            return error_expr(n->span);
+        }
+        if (!self) return error_expr(n->span);
+        self_args.push_back(self);
+    }
+    return generic_call(f, unit, st, n, std::move(self_args));
+}
+
+// 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 等实例的参数类型定了再查），推断和实例在模板所在的模块里；
+// owner 是泛型方法所在的类型（普通的泛型函数是空），self_args 是 x.f() 的 x
+hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owner, const Call *n, std::vector<hir::Expr *> self_args) {
     size_t first = self_args.size();
     if (n->args.size() + first > f->params.size()) {
         D.error("S010", n->span, "'" + f->name + "' takes " + std::to_string(f->params.size() - first) + " arguments, got " + std::to_string(n->args.size()));
@@ -539,7 +588,7 @@ hir::Expr *Checker::generic_call(Symbol &s, const Call *n, std::vector<hir::Expr
         if (!lam || isa<Block>(lam->body) || lam->params.size() != ps.size()) return nullptr;
         return lambda_body_type(lam, ps);
     };
-    hir::Function *inst = W.mods[s.owner]->fn_instance(f, nullptr, fixed, checked, n->span, lambda_ret);
+    hir::Function *inst = W.mods[unit]->fn_instance(f, owner, fixed, checked, n->span, lambda_ret);
     if (!inst) return error_expr(n->span);
     if (inst->type && inst->type->ret->kind == TK::meta) return type_fn_result(inst, n->span); // 类型函数：检查时就跑完
     if (wants_paste(inst, n, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）

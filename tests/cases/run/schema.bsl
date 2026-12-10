@@ -3,6 +3,8 @@
 // #output: bad: 3 name too short / age too large / email not an email address
 // #output: type: []const u8 u8 ?[]const u8
 // #output: parse: bob 41 null / invalid age too large
+// #output: of: 0 2 title too long / pages too small
+// #output: of parse: dune 412 tags=2 / invalid author.name too short
 import std.io;
 import std.mem;
 import std.json;
@@ -14,6 +16,16 @@ const user_schema = comptime schema.object(.{
     .email = schema.str().email().optional(),
 });
 pub const User = schema.Infer(user_schema);
+
+// 已有的结构体推 schema，再给几个字段加限制
+const Author = struct { name: []const u8, born: ?u16 };
+const Book = struct { title: []const u8, pages: u32, author: Author, tags: ?[]const []const u8 = null, draft: bool = false };
+const book_schema = comptime schema.of(Book).with(.{
+    .title = schema.str().max(8),
+    .pages = schema.int(u32).range(1, 5000),
+    .author = schema.of(Author).with(.{ .name = schema.str().min(2) }),
+    .tags = schema.array(schema.str().min(1)).max(3).optional(),
+});
 
 pub fn main() !void {
     var issues: [4]schema.Issue = undefined;
@@ -33,4 +45,14 @@ pub fn main() !void {
     const email: []const u8 = if (p.email) |_| "set" else "null";
     io.print($"parse: {p.name} {p.age} {email} / ");
     if (user_schema.parse(a, "{\"name\": \"x\", \"age\": 200}", &issues)) |_| io.println("ok") else |e| io.println($"{#error_name(e)} {issues[0].field} {issues[0].reason}");
+    // of / with
+    const b1 = Book{ .title = "dune", .pages = 412, .author = .{ .name = "frank", .born = 1920 } };
+    const b2 = Book{ .title = "a very long title", .pages = 0, .author = .{ .name = "fh", .born = null } };
+    const nb = book_schema.check(&b2, &issues);
+    io.println($"of: {book_schema.check(&b1, &issues)} {nb} {issues[0].field} {issues[0].reason} / {issues[1].field} {issues[1].reason}");
+    const b3 = try book_schema.parse(a, "{\"title\": \"dune\", \"pages\": 412, \"author\": {\"name\": \"frank\", \"born\": null}, \"tags\": [\"sf\", \"classic\"]}", &issues);
+    defer json.free(Book, a, b3);
+    const ntags = if (b3.tags) |t| t.len else 0;
+    io.print($"of parse: {b3.title} {b3.pages} tags={ntags} / ");
+    if (book_schema.parse(a, "{\"title\": \"x\", \"pages\": 1, \"author\": {\"name\": \"f\", \"born\": 1}}", &issues)) |_| io.println("ok") else |e| io.println($"{#error_name(e)} {issues[0].field}.name {issues[0].reason}");
 }

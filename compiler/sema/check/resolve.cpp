@@ -65,8 +65,15 @@ void Checker::resolve_decls(NamedType *t) {
         if (auto *f = dyn_cast<FnDecl>(d); f && is_operator_name(f->name)) {
             add_operator(t, f);
         } else if (auto *f = dyn_cast<FnDecl>(d)) {
-            if (t->methods.count(f->name) || has_member(t, f->name)) {
+            if (t->methods.count(f->name) || has_member(t, f->name) || generic_method(t, f->name)) {
                 D.error("S003", f->name_span, "'" + f->name + "' is declared twice in '" + t->display + "'");
+                continue;
+            }
+            // 泛型的方法：签名里的类型要等实参（先解析的话 Object(Merged(F, G), T) 这样的会一直造新的实例），调用时造
+            if (llvm::any_of(f->params, [&](const Param &p) { return compile_time_param(p) || has_infer(p.type); })) {
+                TypeMembers &m = W.members[t];
+                m.unit = unit_;
+                m.generic_fns[f->name] = f;
                 continue;
             }
             hir::Function *fn = new_function(f, t);
@@ -81,7 +88,7 @@ void Checker::resolve_decls(NamedType *t) {
                         "'" + v->name + "' is both a member and a declaration of '" + t->display + "' ('." + v->name + "' would be ambiguous)");
                 continue;
             }
-            if (m.syms.count(v->name) || t->methods.count(v->name) || has_member(t, v->name)) {
+            if (m.syms.count(v->name) || t->methods.count(v->name) || has_member(t, v->name) || m.generic_fns.count(v->name)) {
                 D.error("S003", v->name_span, "'" + v->name + "' is declared twice in '" + t->display + "'");
                 continue;
             }

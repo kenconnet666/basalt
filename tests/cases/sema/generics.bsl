@@ -29,4 +29,21 @@ fn use(k: usize) void {
     const bb: Box(bool) = .{ .value = true };
     _ = bb.half();
     _ = max(1 as u8, 2 as i64); // #error(S002): expected u8, found i64
+    // 泛型的方法：调用时造实例；没有 self 的要经类型调
+    const g = Gen{ .n = 2 };
+    _ = g.times(3 as u8);
+    _ = g.make(u8); // #error(S012): 'Gen.make' has no self parameter
+    _ = Gen.make(u8);
+    _ = g.times(true); // 实例里的错报在方法体里（note 指到这里）
 }
+
+const Gen = struct {
+    n: u8,
+
+    pub fn times(self: Gen, x: $T) T {
+        return x * (self.n as T); // #error(S002): '*' needs numbers, found bool
+    }
+    pub fn make(T: type) T {
+        return 0;
+    }
+};

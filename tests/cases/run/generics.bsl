@@ -7,6 +7,7 @@
 // #output: stack: 3 2 1 empty
 // #output: members: 2 1 4 9 4
 // #output: defaults: 5 12
+// #output: generic methods: 12 2.5 3 [u8] kinds=int,bool short=ok
 import std.io;
 
 pub fn max(a: $T, b: T) T {
@@ -117,4 +118,46 @@ pub fn main() void {
     io.println($"members: {Pool(u8).made} {Pool(f32).made} {Pool(u8).capacity} {item} {#size_of(Pool(f32).Item)}");
 
     io.println($"defaults: {bump(4 as i32)} {bump(10 as u8, 2)}");
+
+    // 泛型的方法：参数里有 $T / comptime / T: type 的方法调用时造实例（普通类型和泛型类型的都行）
+    var sc = Scale{ .k = 3 };
+    const wb = Wrap(u8){ .v = 4 };
+    io.println($"generic methods: {sc.apply(4 as u32)} {sc.apply_f(5.0 as f32)} {Scale.zero(u16) + 3} {wb.tag()} kinds={kind_name(u8)},{kind_name(bool)} short={short(u8)}");
+}
+
+const Scale = struct {
+    k: u32,
+
+    pub fn apply(self: *const Scale, x: $T) T {
+        return x * (self.k as T);
+    }
+    pub fn apply_f(self: Scale, x: $F) F {
+        return x / 2.0 + (self.k as F) * 0.0;
+    }
+    pub fn zero(T: type) T {
+        return 0;
+    }
+};
+
+const Wrap(T: type) = struct {
+    v: T,
+
+    pub fn tag(self: Self) []const u8 {
+        return self.with_name("[");
+    }
+    fn with_name(self: Self, comptime open: []const u8) []const u8 {
+        _ = self;
+        return $"{open}{#type_name(T)}]";
+    }
+};
+
+// 编译期就知道的 and / or：左边定了结果时右边不查（u8 没有 #elem）
+fn short(T: type) []const u8 {
+    if (#type_kind(T) == .slice and #elem(T) == u8) return "string";
+    if (#type_kind(T) == .int or #elem(T) == u8) return "ok";
+    return "bad";
+}
+
+fn kind_name(T: type) []const u8 {
+    return #tag_name(#type_kind(T));
 }

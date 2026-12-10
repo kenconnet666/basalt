@@ -11,7 +11,11 @@
 //!     const n = user_schema.check(&u, &issues);       // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
 //!
 //! 每种 schema 是一个结构体：`Out` 是它描述的类型，`reason(v)` 给不对的原因（对的给 null），限制的方法返回改过的一份（在编译期跑）。
-//! parse 是 std.json 按描述的类型解析、再 check。还没做：从已有的结构体推 schema 的 of(T)。
+//! parse 是 std.json 按描述的类型解析、再 check。
+//!
+//! 反过来，已经有结构体时从类型推 schema（Out 就是那个结构体），要加限制的字段用 with 换掉：
+//!
+//!     const s = comptime schema.of(User).with(.{ .name = schema.str().min(1) });
 
 import std.mem;
 import std.json;
@@ -57,8 +61,8 @@ pub const Str = struct {
     }
 };
 
-/// 整数：取值范围
-pub const Int(T: type) = struct {
+/// 数（整数、浮点）：取值范围
+pub const Num(T: type) = struct {
     lo: ?T = null,
     hi: ?T = null,
 
@@ -78,6 +82,53 @@ pub const Int(T: type) = struct {
     pub fn reason(self: *const Self, v: T) ?[]const u8 {
         if (self.lo) |lo| if (v < lo) return "too small";
         if (self.hi) |hi| if (v > hi) return "too large";
+        return null;
+    }
+};
+
+/// 切片：长度范围，每个元素按 inner 查（原因是第一个不对的元素的）
+pub const Array(S: type) = struct {
+    inner: S,
+    min_len: usize = 0,
+    max_len: ?usize = null,
+
+    pub const Out = []const S.Out;
+
+    pub fn min(self: Self, n: usize) Self {
+        var s = self;
+        s.min_len = n;
+        return s;
+    }
+
+    pub fn max(self: Self, n: usize) Self {
+        var s = self;
+        s.max_len = n;
+        return s;
+    }
+
+    pub fn optional(self: Self) Optional(Self) {
+        return .{ .inner = self };
+    }
+
+    pub fn reason(self: *const Self, v: []const S.Out) ?[]const u8 {
+        if (v.len < self.min_len) return "too few items";
+        if (self.max_len) |m| if (v.len > m) return "too many items";
+        for (v) |x| if (self.inner.reason(x)) |why| return why;
+        return null;
+    }
+};
+
+/// 没有限制的任何类型（of 里枚举这样的字段用它）
+pub const Any(T: type) = struct {
+    pub const Out = T;
+
+    pub fn optional(self: Self) Optional(Self) {
+        return .{ .inner = self };
+    }
+
+    pub fn reason(self: *const Self, v: T) ?[]const u8 {
+        _ = self;
+        _ = v;
         return null;
     }
 };
@@ -109,14 +160,28 @@ pub const Optional(S: type) = struct {
     }
 };
 
-/// 对象：每个字段一个 schema（F 是传给 object 的那个没写类型的结构体的类型）
-pub const Object(F: type) = struct {
+/// 对象：每个字段一个 schema。F 是字段的 schema 做成的结构体（object 时是传进来的那个没写类型的结构体的类型），
+/// T 是描述的类型（object 时按 F 做一个，of 时就是已有的结构体）
+pub const Object(F: type, T: type) = struct {
     fields: F,
 
-    pub const Out = Shape(F);
+    pub const Out = T;
+
+    /// 换掉几个字段的 schema（.{ .name = str().min(1) }）；换上的描述的类型要和原来的一样
+    pub fn with(self: Self, overrides: $G) Object(Merged(F, G), T) {
+        var fs: Merged(F, G) = undefined;
+        inline for (#fields(F)) |f| {
+            if (#has_field(G, f.name)) {
+                #field(fs, f.name) = #field(overrides, f.name);
+            } else {
+                #field(fs, f.name) = #field(self.fields, f.name);
+            }
+        }
+        return .{ .fields = fs };
+    }
 
     /// 不对的字段有几个；前 out.len 个记进 out
-    pub fn check(self: *const Self, v: *const Shape(F), out: []Issue) usize {
+    pub fn check(self: *const Self, v: *const T, out: []Issue) usize {
         var n: usize = 0;
         inline for (#fields(F)) |f| {
             if (#field(self.fields, f.name).reason(#field(v, f.name))) |why| {
@@ -128,18 +193,18 @@ pub const Object(F: type) = struct {
     }
 
     /// 解析 JSON（std.json，按描述的类型直接解析）再校验：有不对的字段时返回 error.invalid，前 out.len 个记进 out；
-    /// 结果里的字符串、切片从 a 分配，用完 json.free(Shape, a, v)
-    pub fn parse(self: *const Self, a: mem.Allocator, text: []const u8, out: []Issue) !Shape(F) {
-        const v = try json.parse(Shape(F), a, text, .{});
+    /// 结果里的字符串、切片从 a 分配，用完 json.free(T, a, v)
+    pub fn parse(self: *const Self, a: mem.Allocator, text: []const u8, out: []Issue) !T {
+        const v = try json.parse(T, a, text, .{});
         if (self.check(&v, out) > 0) {
-            json.free(Shape(F), a, v);
+            json.free(T, a, v);
             return error.invalid;
         }
         return v;
     }
 
     /// 嵌套在别的对象里：第一个不对的字段的原因
-    pub fn reason(self: *const Self, v: Shape(F)) ?[]const u8 {
+    pub fn reason(self: *const Self, v: T) ?[]const u8 {
         var one: [1]Issue = undefined;
         if (self.check(&v, &one) > 0) return one[0].reason;
         return null;
@@ -150,8 +215,17 @@ pub fn str() Str {
     return .{};
 }
 
-pub fn int(T: type) Int(T) {
+pub fn int(T: type) Num(T) {
     return .{};
+}
+
+pub fn float(T: type) Num(T) {
+    return .{};
+}
+
+/// array(str().min(1)).max(8)：元素按 inner 查
+pub fn array(inner: $S) Array(S) {
+    return .{ .inner = inner };
 }
 
 pub fn boolean() Bool {
@@ -159,8 +233,72 @@ pub fn boolean() Bool {
 }
 
 /// object(.{ .name = str(), … })：字段和它们的 schema（在编译期跑：const S = comptime schema.object(…)）
-pub fn object(fields: $F) Object(F) {
+pub fn object(fields: $F) Object(F, Shape(F)) {
     return .{ .fields = fields };
+}
+
+/// 已有的结构体 T 的 schema：字段按类型挑没有限制的——[]const u8 是 str()、整数 / 浮点 int / float、bool 是 boolean()、
+/// 别的切片 array、枚举 Any、?X 是 X 的 optional、嵌套的结构体递归 of；别的类型编译错。加限制用 with
+pub fn of(comptime T: type) Object(SchemasOf(T), T) {
+    var fs: SchemasOf(T) = undefined;
+    inline for (#fields(T)) |f| #field(fs, f.name) = default_for(f.type);
+    return .{ .fields = fs };
+}
+
+// of 里一个字段的类型对应的 schema 类型
+fn SchemaFor(T: type) type {
+    if (#type_kind(T) == .slice and #elem(T) == u8) {
+        return Str;
+    } else if (#type_kind(T) == .bool) {
+        return Bool;
+    } else if (#type_kind(T) == .int or #type_kind(T) == .float) {
+        return Num(T);
+    } else if (#type_kind(T) == .slice) {
+        return Array(SchemaFor(#elem(T)));
+    } else if (#type_kind(T) == .enum_) {
+        return Any(T);
+    } else if (#type_kind(T) == .optional) {
+        return Optional(SchemaFor(#elem(T)));
+    } else if (#type_kind(T) == .struct_) {
+        return Object(SchemasOf(T), T);
+    } else {
+        #compile_error("schema.of: no schema for this field type (supported: strings, numbers, bool, enums, slices, ?T, structs)");
+    }
+}
+
+fn default_for(T: type) SchemaFor(T) {
+    if (#type_kind(T) == .optional or (#type_kind(T) == .slice and #elem(T) != u8)) {
+        return .{ .inner = default_for(#elem(T)) };
+    } else if (#type_kind(T) == .struct_) {
+        return of(T);
+    } else {
+        return .{};
+    }
+}
+
+// T 的字段换成各自的 schema 类型
+fn SchemasOf(T: type) type {
+    comptime var fs: [#fields(T).len]#StructField = undefined;
+    inline for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = SchemaFor(f.type) };
+    return #Struct(&fs);
+}
+
+// with 之后的字段：G 里有的用 G 的（描述的类型要一样），没有的照旧；G 里多出来的字段报错
+fn Merged(F: type, G: type) type {
+    inline for (#fields(G)) |g| {
+        if (!#has_field(F, g.name)) #compile_error("schema.with: no such field");
+    }
+    comptime var fs: [#fields(F).len]#StructField = undefined;
+    inline for (#fields(F), 0..) |f, i| {
+        fs[i] = .{ .name = f.name, .type = f.type };
+        inline for (#fields(G)) |g| {
+            if (mem.eql(g.name, f.name)) {
+                if (OutOf(g.type) != OutOf(f.type)) #compile_error("schema.with: the new schema describes a different type than the field");
+                fs[i] = .{ .name = f.name, .type = g.type };
+            }
+        }
+    }
+    return #Struct(&fs);
 }
 
 /// schema 描述的类型

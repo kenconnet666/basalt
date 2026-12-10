@@ -569,6 +569,12 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             Type *t = instantiate_type(*cs, n->args, n->callee->span.to(n->span));
             return t->kind == TK::error ? error_expr(n->span) : init(t, {}, n->span);
         }
+    // 写在值的位置上的 Int(T)、schema.Object(F, T)：类型构造器造出的类型当值（类型函数里 return Int(T)、.type = List(u8)）
+    if (!n->trailing)
+        if (Symbol *cs = ctor_symbol(n->callee)) {
+            Type *t = instantiate_type(*cs, n->args, n->callee->span.to(n->span));
+            return t->kind == TK::error ? error_expr(n->span) : type_value(t, n->span);
+        }
     if (auto *id = dyn_cast<Ident>(n->callee))
         if (PasteFrame *pf = paste_target())
             if (auto it = pf->bodies.find(id->name); it != pf->bodies.end()) return paste_body(*pf, it->second, n); // body(x)：贴上尾随块
@@ -596,6 +602,7 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
                 fn = it->second;
                 goto have_fn;
             }
+            if (const FnDecl *gf = generic_method(cur_struct_, id->name)) return generic_method_call(cur_struct_, gf, n, nullptr, id->span);
             D.error("S001", callee->span, "unknown function '" + id->name + "'");
             return error_expr(n->span);
         }
@@ -624,6 +631,8 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             // Type.function(…)：类型上的函数，参数全写
             auto *st = dyn_cast<NamedType>(t);
             auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
+            if (st && it == st->methods.end())
+                if (const FnDecl *gf = generic_method(st, f->name)) return generic_method_call(st, gf, n, nullptr, f->base->span);
             if (!st || it == st->methods.end()) {
                 D.error("S012", f->name_span, "'" + type_name(t) + "' has no function '" + f->name + "'");
                 return error_expr(n->span);
@@ -643,6 +652,7 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             if (auto *p = dyn_cast<PointerType>(bt); p && !p->many) st = dyn_cast<NamedType>(p->elem), recv_t = p->elem;
             auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
             if (st && it != st->methods.end()) fn = it->second;
+            else if (const FnDecl *gf = generic_method(st, f->name)) return generic_method_call(st, gf, n, base, f->base->span);
             else fn = default_for(recv_t, f->name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
             if (!fn) {
                 if (auto *sst = dyn_cast_or_null<StructType>(st); sst && has_member(sst, f->name)) { // self.on_tick(n)：字段里的 Fn / *fn

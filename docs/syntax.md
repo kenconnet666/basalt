@@ -497,6 +497,8 @@ static geo_Vec3 geo_step(geo_Vec3 p, geo_Vec3 v, float dt) {
 - `a[i]` → `geo_Grid_index(&a, i)`（自己定的）：`operator[]` 返回指针时解一层，`a[i]` 能赋值、取地址（`*geo_Grid_index(&g, 2) = 99;`）；返回值时是右值。
 - `a += b` → `a = geo_Vec3_add(a, b);`；左边不是变量、字段这样写两遍也没事的（`vs[i()]`），先取地址存进临时变量，只算一次。
 - `and` / `or` / `!` 不能重载（短路、只认 `bool`）；`if`、`while` 的条件必须是 `bool`。
+  左边编译期就知道、已经定了结果时（`false and …`、`true or …`）右边不查也不生成（第五批，自己定的，同 Zig；和编译期就知道条件的 `if` 只查走得到的那支一样）：
+  `#type_kind(T) == .slice and #elem(T) == u8` 在 `T` 不是切片时不查 `#elem`。
 - SIMD 的 `#Vector(N, T)`、矩阵 `#Matrix(R, C, T)` 见第 6.2、6.3 节：运算符原样就是向量 / 矩阵运算，不经重载。
 
 下面几条是直接出 IR 以后加的（用户 2026-12-09 让运算符重载和语法糖适当考虑，自己提的这几条用户同意）：
@@ -1220,6 +1222,10 @@ static bs_err geo_demo(bs_Allocator a) {
   以前实测的"clang 不内联弱函数"说的是 `weak`（不保证各份一样），`linkonce_odr` 保证一样、能内联。调试信息指回模板的 `.bsl`。
   要省体积时，调用处写 `&x as I` 转成接口值走函数表（第 12.1 节），不再按类型展开。
 - 实例的函数体用到模板所在模块**不 `pub`** 的函数、全局变量时（自己定的）：它们在自己的 `.c` 里不写 `static`，用到的文件里补一条声明——不进头文件，别的模块的代码照样看不见它们。
+- **泛型的方法**（第五批，自己定的，同 Zig 的 `anytype` 方法）：方法的参数里有 `$T`、`comptime`、`T: type` 时不先解析签名，`x.f(…)` / `Type.f(…)` 调用时按实参造实例
+  （普通类型和泛型类型的都行；`x` 是 self，自动取地址同普通方法；签名里能用实参推出来的类型造新的类型，如 `fn with(self: Self, o: $G) Object(Merged(F, G), T)`——先解析的话每个实例的这个签名又造一个实例，没完没了）。
+  实例名同泛型函数：`app.Scale.apply(u32)`。泛型的方法不算实现接口的方法（接口要确定的签名）。
+- 类型构造器写在值的位置上（`return Int(T);`、`.type = List(u8)`）是它造出的类型当值（只在编译期有，同写一个类型名）。
 - 泛型类型里的 `var` / `const` 每个实例一份（`Pool(u8).made`、`pub const empty: Self = .{}`、`pub const Item = T;`）：用到时按实例的参数实例化，C 名字 `app_Pool_u8_made`，定义在模板所在模块的 `.c` 里（只一份，`pub` 的进头文件做 `extern`；自己定的：整个程序一起编、实例都知道，不用以前打算的弱符号）；方法里直接写 `made` 就是这个实例的那份。
 
 ### 12.1 接口：编译期当约束，运行时当胖指针
@@ -1790,7 +1796,8 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 
 - `comptime` 参数收字符串：每个不同的字符串一个实例，名字带序号（`_s1`），按检查的先后编号（同源码顺序；产物稳定、缓存命中）。整数、bool 的 `comptime` 实参也可以是常量算出来的。
 - 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `inline for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
-- 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
+- 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和类型函数里的 `#compile_error` 是编译期跑到才报，
+  条件要调函数才知道的 `if (mem.eql(a, b)) #compile_error(…)` 也能写），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
 - 只产生值和展开的调用，不造类型。
 
 ### 16.2 类型函数里造类型：`#Struct` / `#Union` / `#Enum`
@@ -1853,18 +1860,25 @@ pub const User = schema.Infer(user_schema);         // struct { name: []const u8
 
 var issues: [4]schema.Issue = undefined;
 const n = user_schema.check(&u, &issues);           // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
-const u2 = try user_schema.parse(a, json_text);     // 解析 + 校验（等 std.json）
+const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.json）+ 校验
+
+// 已经有结构体时反过来：从类型推 schema，要加限制的字段用 with 换掉
+const book_schema = comptime schema.of(Book).with(.{
+    .title = schema.str().max(80),
+    .tags = schema.array(schema.str().min(1)).max(8).optional(),
+});
 ```
 
 - `schema.object(…)` 这些是普通的函数，在编译期跑（全局常量的初值要调函数得写 `comptime`，第 16 节），结果是描述结构的常量值；
   `schema.Infer(comptime s: $S) type` 是类型函数，收编译期的结构体值，给出用 `#Struct` 造的类型。
-- 做法（自己定的，`std/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Int(T)`、`Bool`、`Optional(S)`、`Object(F)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
+- 做法（自己定的，`std/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Num(T)`（整数、浮点，`int(T)` / `float(T)`）、`Bool`、`Array(S)`、`Any(T)`、`Optional(S)`、`Object(F, T)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
   限制的方法（`min`、`range`、`email`、`optional`……）返回改过的一份。`check` 用 `inline for` 走字段，展开成一个字段一段的代码（没有运行时的反射），
   不分配：不对的写进调用方给的 `[]Issue`、返回个数。
 - 要的语言能力：`comptime` 参数收编译期的结构体 / 数组 / 可选（实参要调函数的就在编译期算，参数写了 `comptime`，看签名就知道；实例的符号名里编序号 `v1`、`v2`，同字符串的 `s1`）；
   `comptime s: $S` 从实参推 `S`；类型里的类型别名当值（`return S.Out;`）；`const User = schema.Infer(s);` 是类型的别名（调的是 PascalCase 的类型函数 / 构造器时按类型名查命名）。
 - `parse(a, text, &issues)` 是 `std.json` 按描述的类型解析、再 `check`，有不对的字段时返回 `error.invalid`（第五批做了）。
-  还没做：反过来从已有的结构体推 schema 的 `schema.of(User)`（按字段的类型挑 schema，类型自省 `#type_kind` 已经有了）。
+- `schema.of(T)`（第五批做了）：按字段的类型挑没有限制的 schema（字符串 `str`、数 `int` / `float`、`bool`、别的切片 `array`、枚举 `Any`、`?X`、嵌套的结构体递归 `of`，别的编译错），
+  `Out` 就是 `T` 本身；`with(.{ … })` 换掉几个字段的 schema（换上的描述的类型要和字段一样、字段要有，不然编译错）。`with` 是泛型的方法（第 12 节）。
   字段的限制只能写在 schema 那边（语言里没有库定义的注解）。
 
 ## 17. 和 C、C++

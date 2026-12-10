@@ -493,7 +493,9 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         // （中间有转义时会偏）。报了以后这个函数后面连带的错不再报（check_body 里去掉）
         bool at = name == "compile_error_at";
         if (!takes(at ? 3 : 1, at ? 3 : 1)) return error_expr(s);
-        if (ct_block_depth_ && !at) { // comptime { … } 里：编译期跑到才报（消息可以是块里算的字符串）
+        // comptime { … } 和类型函数里：编译期跑到才报（消息可以是算出来的字符串；类型函数里条件要调函数才知道的 if，
+        // 比如 if (mem.eql(a, b)) #compile_error(…)，查的时候剪不掉）
+        if ((ct_block_depth_ || in_type_fn()) && !at) {
             hir::Expr *m = isa<IString>(args[0]) ? (hir::Expr *)ct_string(args[0], "the message") : expr(args[0], T.slice(T.u8_t(), true));
             if (!m) return P.make<hir::Undef>(T.error(), s);
             return P.make<hir::Intrinsic>(T.noreturn_t(), s, hir::Intr::compile_error, std::vector<hir::Expr *>{m});

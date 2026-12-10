@@ -60,6 +60,7 @@ using Env = llvm::StringMap<Binding>;
 struct TypeMembers {
     unsigned unit = kNoUnit; // 类型所在的模块（在它的 Checker 里解析）
     llvm::StringMap<Symbol> syms;
+    llvm::StringMap<const FnDecl *> generic_fns; // 泛型的方法（参数里有 $T、comptime、T: type）：不先解析签名，调用时按实参造实例
 };
 
 struct LoopEntry {
@@ -380,6 +381,10 @@ private:
     Env *lookup_type_env(const NamedType *t) const;
     const VarDecl *instance_ctor(const NamedType *t) const;
     hir::Expr *generic_call(Symbol &s, const Call *n, std::vector<hir::Expr *> self_args);
+    hir::Expr *generic_call(const FnDecl *f, unsigned unit, NamedType *owner, const Call *n, std::vector<hir::Expr *> self_args);
+    const FnDecl *generic_method(const NamedType *t, StringRef name);
+    hir::Expr *generic_method_call(NamedType *st, const FnDecl *f, const Call *n, hir::Expr *base, Span recv_span);
+    Type *type_in(NamedType *owner, const Node *n);
     hir::Function *fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at,
                                llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret = nullptr);
     Type *lambda_body_type(const Lambda *lam, const std::vector<Type *> &ps);

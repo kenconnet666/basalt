@@ -117,8 +117,29 @@ fn layouts() void {
     _ = n;
 }
 
+// 类型函数里的 #compile_error：编译期跑到才报（条件要调函数才知道，查的时候剪不掉）
+fn is_even(n: usize) bool {
+    return n % 2 == 0;
+}
+
+fn OddBuf(comptime n: usize) type {
+    if (is_even(n)) #compile_error("odd sizes only"); // #error(S029): odd sizes only
+    return [n]u8;
+}
+
+fn sizes() void {
+    const a: OddBuf(3) = undefined; // 3 是奇数：跑不到 #compile_error
+    _ = a;
+    const b: OddBuf(4) = undefined;
+    _ = b;
+    // 编译期就知道的 and / or 左边定了结果时右边不查；没定时照查
+    _ = #type_kind(u8) == .slice and #elem(u8) == u8;
+    _ = #type_kind(u8) == .int and #elem(u8) == u8; // #error(S002): #elem takes a pointer
+}
+
 pub fn main() void {
     uses(1);
     types();
     layouts();
+    sizes();
 }

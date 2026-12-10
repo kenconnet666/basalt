@@ -14,3 +14,4 @@ pub import .time;
 pub import .log;
 pub import .c;
 pub import .text;
+pub import .regex;
