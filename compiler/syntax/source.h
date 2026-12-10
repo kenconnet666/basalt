@@ -2,6 +2,7 @@
 // 编号按层分：L 词法、P 语法、S 语义（S1xx 是警告），和存档 basalt-c 的一样；文字用英文。
 #pragma once
 
+#include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/ADT/Twine.h>
 #include <llvm/Support/raw_ostream.h>
@@ -66,6 +67,9 @@ public:
     Diag &warning(StringRef code, Span span, const llvm::Twine &message);
     // 给刚报的那条加一条 note
     void note(Span span, const llvm::Twine &message);
+    // 按包的设置调报过的：留着、变成错误、去掉（计数跟着改）
+    enum Action { Keep, ToError, Drop };
+    void adjust(llvm::function_ref<Action(const Diag &)> f);
     unsigned errors() const { return errors_; }
     unsigned warnings() const { return warnings_; }
     const std::vector<Diag> &all() const { return list_; }

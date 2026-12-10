@@ -12,11 +12,19 @@ struct Package {
     std::string name, prefix; // prefix：符号名的前缀（package.jsonc 的 "prefix"，默认是 name）
     std::string dir;          // 包的目录（file_key 规整过）；隐式包是文件所在的目录
     bool implicit = false;
-    u32 config = 0; // package.jsonc 在 Sources 里的编号（隐式包是 0）
+    bool external = false;    // 下载的包（url + hash）：它里面的警告不报（用户改不了它）
+    std::string source;       // 来源：下载的是 url，本地的是目录（一个包两个版本时报出来）
+    u32 config = 0;           // package.jsonc 在 Sources 里的编号（隐式包是 0）
+    std::vector<std::pair<std::string, unsigned>> deps; // "deps"：名字 → Frontend::packages 里的下标
+    // "warnings"：每种警告的级别（下标是 S101～S107 的最后一位减一；0 warn、1 error、2 off），只管这个包自己的代码
+    u8 warn[7] = {};
+    int state = 0; // 读依赖图时用：1 在读、2 读完（有环报 B003）
 };
-// file 所在的包：往上找第一个有 package.jsonc 的目录并读它（错误报进 diags，指到 package.jsonc 的行列）；
-// 一个也没有就是隐式包（名字是文件名）
-Package find_package(StringRef file, Sources &sources, Diags &diags);
+
+// 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
+std::string package_store();
+// basalt add <url> [名字]：下载、算哈希、写进当前目录所在包的 package.jsonc 的 "deps"（别的文字、注释照原样）；返回退出码
+int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out);
 
 // 一次编译的前端：源文件、诊断、语法树、类型、HIR（命令行、用例、以后的常驻进程共用）
 struct Frontend {
@@ -26,13 +34,18 @@ struct Frontend {
     TypeTable types;
     std::vector<ModuleUnit> units; // [0] 是入口
     std::unique_ptr<hir::Program> program;
-    Package package; // 入口所在的包
-    bool tests = false; // 测试构建：查 test / bench 块（CheckOptions::tests）
+    std::vector<Package> packages; // [0] 是入口所在的包，后面是它（递归）的依赖
+    std::vector<unsigned> unit_package; // units[i] 属于哪个包
+    bool tests = false; // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
+    std::string store;  // 外部包的仓库（为空：package_store()）
+
+    // 读入口所在的包和它的依赖图（package.cpp）：缺的外部包下载进仓库；错误报进 diags
+    void load_packages(StringRef entry);
 
     // 读入口文件和它的包，顺着 import 读进用到的模块；在包里时还要读同文件夹的文件（它们 pub 的不写 import 就能用）
     // 和往上各层的 index.bsl（auto import），都解析好。入口读不了时返回 false（错误写进 diag），别的错误在 diags 里
     bool load(const std::string &input, llvm::raw_ostream &diag);
-    // 检查整个程序，诊断写进 diag；没有错误时返回 true
+    // 检查整个程序，诊断写进 diag（按包的 "warnings" 调警告的级别、外部包的警告不报）；没有错误时返回 true
     bool check_all(llvm::raw_ostream &diag);
     const SourceFile *root() const { return units.empty() ? nullptr : units[0].ast.src; }
 };

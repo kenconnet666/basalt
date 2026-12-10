@@ -67,6 +67,20 @@ Diag &Diags::warning(StringRef code, Span span, const llvm::Twine &message) {
     return list_.back();
 }
 
+void Diags::adjust(llvm::function_ref<Action(const Diag &)> f) {
+    std::vector<Diag> kept;
+    errors_ = warnings_ = 0;
+    for (Diag &d : list_) {
+        Action a = d.severity == Severity::note ? Keep : f(d);
+        if (a == Drop) continue;
+        if (a == ToError) d.severity = Severity::error;
+        if (d.severity == Severity::error) errors_++;
+        if (d.severity == Severity::warning) warnings_++;
+        kept.push_back(std::move(d));
+    }
+    list_ = std::move(kept);
+}
+
 void Diags::note(Span span, const llvm::Twine &message) {
     if (list_.empty()) return;
     list_.back().notes.push_back({Severity::note, "", span, message.str(), {}});

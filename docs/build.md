@@ -93,6 +93,7 @@ pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块
     缺的在 `basalt build` / `run` / `test` 读依赖图时下载（打一行 `basalt: fetching …`），哈希对不上报错；
   - 下载和构建都不执行包里的代码（构建描述是 jsonc）；私有仓库的令牌 `BASALT_GITHUB_TOKEN`（只发给 github 的地址）、镜像 `BASALT_PACKAGE_MIRROR`（换掉 `https://github.com/` 这个前缀）从环境变量读；
   - 下载用 curl、解压用 tar（Windows 用 System32 里自带的；Linux 上 `.zip` 用 unzip）（自己定的：两个系统都自带，不用再编一个 HTTP 客户端）。
+  内容哈希：文件按相对路径（`/` 分隔）的字节序排，每个依次喂 路径、0、8 字节小端的长度、内容给 SHA-256（自己定的，同存档）。
 - **一个包在一次构建里只有一个版本**（用户 2026-12-09 定）：依赖图里同一个名字的依赖来源（链接 + 哈希，或者本地目录）不一样时报错（B004），列出谁要哪个，提示在根包的 `overrides` 里选一个。
   - `overrides` 换掉整个依赖图里同名的依赖，根包自己 `deps` 里的也算；可以写 `"url"` + `"hash"`，也可以写本地的 `"path"`（试自己改过的 fork）（自己定的）；
   - 两个包的 C 名字前缀一样时报错（B005：生成的 C 会撞名），在其中一个的 `package.jsonc` 里写 `"prefix"`；

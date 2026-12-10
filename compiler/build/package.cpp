@@ -3,9 +3,16 @@
 #include "build/driver.h"
 #include "test.h"
 
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/Process.h>
+#include <llvm/Support/Program.h>
+#include <llvm/Support/SHA256.h>
+
+#include <chrono>
+#include <deque>
 
 namespace bs {
 
@@ -207,59 +214,409 @@ bool good_name(StringRef s) {
     return llvm::all_of(s, [](char c) { return llvm::isAlnum(c) || c == '_'; });
 }
 
-// 读 dir/package.jsonc：name（要能当名字）、prefix（可选，默认 name）；报错指到 package.jsonc 的行列（B001）
-void read_config(Package &pkg, const std::string &config, Sources &sources, Diags &diags) {
-    auto buf = llvm::MemoryBuffer::getFile(config);
-    if (!buf) {
-        diags.error("B001", Span{}, "can't read " + display_path(config) + ": " + buf.getError().message());
-        return;
-    }
-    const SourceFile &f = sources.add(display_path(config), (*buf)->getBuffer().str());
-    pkg.config = f.id;
-    auto span = [&](const Json &j) { return Span{f.id, j.offset, j.offset + j.length()}; };
-    Json root;
-    JsonParser p(f.text);
-    if (!p.parse(root)) {
-        diags.error("B001", Span{f.id, p.err_at, p.err_at + 1}, "package.jsonc: " + p.err);
-        return;
-    }
-    if (!root.is_object()) {
-        diags.error("B001", span(root), "package.jsonc holds an object: { \"name\": \"…\" }");
-        return;
-    }
-    const Json *name = root.get("name"), *prefix = root.get("prefix");
-    if (!name || !name->is_string() || !good_name(name->str))
-        diags.error("B001", span(name ? *name : root), "\"name\" must be a name usable in code (letters, digits and _, not starting with a digit)");
-    else
-        pkg.name = pkg.prefix = name->str;
-    if (prefix && (!prefix->is_string() || !good_name(prefix->str)))
-        diags.error("B001", span(*prefix), "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)");
-    else if (prefix)
-        pkg.prefix = prefix->str;
+std::string path_join(StringRef a, StringRef b) {
+    llvm::SmallString<256> s(a);
+    path::append(s, b);
+    return std::string(s);
 }
+std::string path_join(StringRef a, StringRef b, StringRef c) { return path_join(path_join(a, b), c); } // 空的一段会留下结尾的斜杠，不要默认参数
+
+// 写 JSON 的字符串（basalt add 写进 package.jsonc）
+std::string json_string(StringRef s) {
+    std::string out = "\"";
+    for (char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\t': out += "\\t"; break;
+        default: out += c;
+        }
+    }
+    return out + "\"";
+}
+
+// 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
+std::string package_dir_of(StringRef start) {
+    std::string dir = file_key(start);
+    if (!fs::is_directory(dir)) dir = path::parent_path(dir).str();
+    for (;;) {
+        if (fs::is_regular_file(path_join(dir, "package.jsonc"))) return dir;
+        std::string up = path::parent_path(dir).str(); // 先拷出来：它指着 dir 自己的内存
+        if (up.empty() || up == dir) return {};
+        dir = up;
+    }
+}
+
+// ---------------------------------------------------------------- 外部包的仓库（照存档 driver/pkgs.c）
+// 用户定的：链接 + 哈希就是钉死的版本，下载一次解进全机器一份的 pkgs/<哈希>/，之后离线也能编。自己定的：
+// - 哈希算解开后的文件（相对路径 + 内容），不算压缩包；只有一个顶层目录时去掉它（GitHub 的源码包是 仓库-版本/ 一层）；
+// - 下载用 curl、解压用 tar（Windows 用 System32 里自带的；Linux 上 .zip 用 unzip），下载和构建都不执行包里的代码；
+// - 镜像 BASALT_PACKAGE_MIRROR 换掉 https://github.com/ 这个前缀，私有仓库的令牌 BASALT_GITHUB_TOKEN 只发给 github 的地址。
+
+constexpr StringRef kHashPrefix = "sha256-";
+
+// 目录树的内容哈希：文件按相对路径（/ 分隔）的字节序排，每个依次喂 路径、0、8 字节小端的长度、内容；空目录不算
+std::string tree_hash(StringRef dir) {
+    std::vector<std::string> rel;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
+        if (it->type() != fs::file_type::regular_file) continue;
+        std::string r = StringRef(it->path()).drop_front(dir.size() + 1).str();
+        std::replace(r.begin(), r.end(), '\\', '/');
+        rel.push_back(r);
+    }
+    std::sort(rel.begin(), rel.end());
+    llvm::SHA256 h;
+    for (const std::string &r : rel) {
+        auto buf = llvm::MemoryBuffer::getFile(path_join(dir, r), /*IsText=*/false);
+        StringRef text = buf ? (*buf)->getBuffer() : StringRef();
+        uint8_t head[9] = {0};
+        for (int k = 0; k < 8; k++) head[1 + k] = (uint8_t)((uint64_t)text.size() >> (8 * k));
+        h.update(r);
+        h.update(llvm::ArrayRef<uint8_t>(head));
+        h.update(text);
+    }
+    return (kHashPrefix + llvm::toHex(h.final(), /*LowerCase=*/true)).str();
+}
+
+// 哈希 → 仓库里的目录；哈希的样子不对是空串
+std::string hash_dir(StringRef store, StringRef hash) {
+    if (!hash.starts_with(kHashPrefix) || hash.size() != kHashPrefix.size() + 64) return {};
+    StringRef hex = hash.drop_front(kHashPrefix.size());
+    if (!llvm::all_of(hex, [](char c) { return llvm::isDigit(c) || (c >= 'a' && c <= 'f'); })) return {};
+    return path_join(store, hex);
+}
+
+// Windows：系统自带的 curl / tar（System32 里的：Git 带的 GNU tar 不认盘符、不解 zip）；Linux：PATH 里的
+std::string tool(StringRef name) {
+#ifdef _WIN32
+    if (auto root = llvm::sys::Process::GetEnv("SystemRoot")) return path_join(*root, "System32", (name + ".exe").str());
+#endif
+    if (auto p = llvm::sys::findProgramByName(name)) return *p;
+    return name.str();
+}
+
+// 跑一个工具（只防卡死：大包慢慢下）；失败时 err 是它的标准错误
+bool run_tool(const std::vector<std::string> &argv, const char *what, std::string &err) {
+    llvm::SmallString<128> log;
+    if (fs::createTemporaryFile("basalt-tool", "txt", log)) log.clear();
+    std::vector<StringRef> args(argv.begin(), argv.end());
+    std::optional<StringRef> redirects[] = {StringRef(""), StringRef(""), StringRef(log)};
+    std::string exec_err;
+    int rc = llvm::sys::ExecuteAndWait(argv[0], args, std::nullopt, redirects, 600, 0, &exec_err);
+    std::string out;
+    if (!log.empty()) {
+        if (auto buf = llvm::MemoryBuffer::getFile(log)) out = (*buf)->getBuffer().rtrim().str();
+        fs::remove(log);
+    }
+    if (rc == 0) return true;
+    err = rc < 0 ? std::string(what) + ": can't run '" + argv[0] + "'" + (exec_err.empty() ? "" : " (" + exec_err + ")") : std::string(what) + " failed: " + out;
+    return false;
+}
+
+bool download(std::string url, StringRef file, std::string &err) {
+    auto mirror = llvm::sys::Process::GetEnv("BASALT_PACKAGE_MIRROR");
+    if (mirror && !mirror->empty() && StringRef(url).starts_with("https://github.com/"))
+        url = StringRef(*mirror).rtrim('/').str() + "/" + url.substr(19);
+    std::vector<std::string> argv = {tool("curl"), "-fsSL", "-o", file.str()};
+    auto token = llvm::sys::Process::GetEnv("BASALT_GITHUB_TOKEN");
+    if (token && !token->empty() && StringRef(url).contains("github")) argv.insert(argv.end(), {"-H", "Authorization: Bearer " + *token});
+    argv.push_back(url);
+    return run_tool(argv, "downloading the package", err);
+}
+
+bool extract(StringRef archive, StringRef dir, std::string &err) {
+#ifndef _WIN32
+    if (archive.ends_with(".zip")) return run_tool({"unzip", "-q", archive.str(), "-d", dir.str()}, "unpacking the package (unzip)", err);
+#endif
+    return run_tool({tool("tar"), "-xf", archive.str(), "-C", dir.str()}, "unpacking the package (tar)", err);
+}
+
+// 下载 url、解开、算哈希、放进仓库（want 非空时要对得上；已经在仓库里就不下载）；hash 是解开后的内容哈希
+bool fetch_package(StringRef store, StringRef url, StringRef want, std::string &hash, std::string &err) {
+    if (!want.empty()) {
+        std::string dest = hash_dir(store, want);
+        if (dest.empty()) {
+            err = "'" + want.str() + "' is not a package hash (sha256- and 64 hex digits)";
+            return false;
+        }
+        if (fs::is_directory(dest)) {
+            hash = want.str();
+            return true;
+        }
+    }
+    std::string tmp = path_join(store, "tmp-" + std::to_string(llvm::sys::Process::getProcessId()) + "-" +
+                                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::string unpacked = path_join(tmp, "x");
+    if (fs::create_directories(unpacked)) {
+        err = "can't create " + unpacked;
+        return false;
+    }
+    StringRef name = path::filename(StringRef(url).split('?').first);
+    std::string archive = path_join(tmp, name.empty() ? StringRef("package.tar.gz") : name);
+    bool ok = download(url.str(), archive, err) && extract(archive, unpacked, err);
+    if (ok) {
+        std::string root = unpacked;
+        std::vector<std::string> dirs;
+        size_t files = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(unpacked, ec), end; it != end && !ec; it.increment(ec))
+            it->type() == fs::file_type::directory_file ? dirs.push_back(it->path()) : (void)++files;
+        if (dirs.size() == 1 && files == 0) root = dirs[0];
+        std::string got = tree_hash(root);
+        if (!want.empty() && got != want) {
+            err = "the content hash of " + url.str() + " is " + got + ", but package.jsonc says " + want.str() + " (the package changed: check it, then update the hash)";
+            ok = false;
+        } else {
+            // 同时跑的另一个构建可能已经放好了同样的内容：在了就用它的
+            std::string dest = hash_dir(store, got);
+            if (fs::rename(root, dest) && !fs::is_directory(dest)) {
+                err = "can't move the package into " + dest;
+                ok = false;
+            }
+            hash = got;
+        }
+    }
+    fs::remove_directories(tmp);
+    return ok;
+}
+
+// ---------------------------------------------------------------- 依赖图
+
+const char *const kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming"}; // S101～S107
+
+// 读入口所在的包和它（递归）的依赖（照存档 sema/resolve.c 的 load_package / load_dep）：
+// 一次构建里一个包只有一个版本（B004，用户 2026-12-09 定）、根包的 overrides 换掉整个依赖图里同名的、环（B003）、前缀撞了（B005）
+class Graph {
+public:
+    explicit Graph(Frontend &fe) : fe_(fe), D(fe.diags), store_(fe.store.empty() ? package_store() : fe.store) {}
+
+    // dir 里的包（dir 要有 package.jsonc）；同一个目录只读一次。from：要它的那个依赖（根包是空的）
+    unsigned load(const std::string &dir, bool root, Span from) {
+        for (unsigned i = 0; i < fe_.packages.size(); i++) {
+            const Package &p = fe_.packages[i];
+            if (p.implicit || p.dir != dir) continue;
+            if (p.state == 1) {
+                D.error("B003", from, "packages depend on each other in a cycle (through " + display_path(dir) + ")");
+                return kNoUnit;
+            }
+            return i;
+        }
+        std::string config = path_join(dir, "package.jsonc");
+        if (!fs::is_regular_file(config)) {
+            D.error("B001", from, "no package.jsonc in " + display_path(dir));
+            return kNoUnit;
+        }
+        Package p;
+        p.dir = p.source = dir;
+        p.name = p.prefix = name_part(path::filename(dir)); // package.jsonc 读坏时用目录名，免得后面连着报
+        p.state = 1;
+        fe_.packages.push_back(std::move(p));
+        unsigned id = (unsigned)fe_.packages.size() - 1;
+        read(id, config, root);
+        fe_.packages[id].state = 2;
+        return id;
+    }
+
+private:
+    Frontend &fe_;
+    Diags &D;
+    std::string store_;
+    std::deque<Json> configs_; // 留着：根包的 overrides 读依赖的依赖时还要用
+    const Json *overrides_ = nullptr;
+    std::string overrides_dir_;
+    u32 overrides_file_ = 0;
+
+    static Span span(u32 file, const Json &j) { return Span{file, j.offset, j.offset + j.length()}; }
+
+    // package.jsonc：name、prefix、warnings、deps；根包还有 overrides。报错指到它的行列（B001）
+    void read(unsigned id, const std::string &config, bool root) {
+        auto buf = llvm::MemoryBuffer::getFile(config);
+        if (!buf) {
+            D.error("B001", Span{}, "can't read " + display_path(config) + ": " + buf.getError().message());
+            return;
+        }
+        const SourceFile &f = fe_.sources.add(display_path(config), (*buf)->getBuffer().str());
+        fe_.packages[id].config = f.id;
+        configs_.emplace_back();
+        Json &j = configs_.back();
+        JsonParser p(f.text);
+        if (!p.parse(j)) {
+            D.error("B001", Span{f.id, p.err_at, p.err_at + 1}, "package.jsonc: " + p.err);
+            return;
+        }
+        if (!j.is_object()) {
+            D.error("B001", span(f.id, j), "package.jsonc holds an object: { \"name\": \"…\" }");
+            return;
+        }
+        const Json *name = j.get("name"), *prefix = j.get("prefix");
+        if (!name || !name->is_string() || !good_name(name->str))
+            D.error("B001", span(f.id, name ? *name : j), "\"name\" must be a name usable in code (letters, digits and _, not starting with a digit)");
+        else
+            fe_.packages[id].name = fe_.packages[id].prefix = name->str;
+        if (prefix && (!prefix->is_string() || !good_name(prefix->str)))
+            D.error("B001", span(f.id, *prefix), "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)");
+        else if (prefix)
+            fe_.packages[id].prefix = prefix->str;
+        for (unsigned q = 0; q < fe_.packages.size(); q++) // 符号名靠前缀分开：两个包撞了就撞名
+            if (q != id && fe_.packages[q].prefix == fe_.packages[id].prefix)
+                D.error("B005", span(f.id, prefix ? *prefix : name ? *name : j), "this package and the one in " + display_path(fe_.packages[q].dir) +
+                                                                                     " both use the prefix '" + fe_.packages[id].prefix + "'; set a different \"prefix\" in one's package.jsonc");
+        if (const Json *w = j.get("warnings")) { // { "unused": "error", "naming": "off" }：只管这个包自己的代码
+            if (!w->is_object()) D.error("B001", span(f.id, *w), "\"warnings\" must be an object");
+            for (size_t i = 0; w->is_object() && i < w->keys.size(); i++) {
+                const Json &level = w->items[i];
+                auto k = llvm::find_if(kWarningKinds, [&](const char *s) { return w->keys[i] == s; });
+                int v = !level.is_string() ? -1 : level.str == "warn" ? 0 : level.str == "error" ? 1 : level.str == "off" ? 2 : -1;
+                if (k == std::end(kWarningKinds))
+                    D.error("B001", span(f.id, level), "unknown kind of warning '" + w->keys[i] + "' (unused_result, unused_import, unused, unreachable, deprecated, deinit, naming)");
+                else if (v < 0)
+                    D.error("B001", span(f.id, level), "a warning's level is \"warn\", \"error\" or \"off\"");
+                else
+                    fe_.packages[id].warn[k - std::begin(kWarningKinds)] = (u8)v;
+            }
+        }
+        if (root) {
+            if (const Json *ov = j.get("overrides"); ov && !ov->is_object()) D.error("B001", span(f.id, *ov), "\"overrides\" must be an object");
+            else overrides_ = ov, overrides_dir_ = fe_.packages[id].dir, overrides_file_ = f.id;
+        }
+        const Json *deps = j.get("deps");
+        if (!deps) return;
+        if (!deps->is_object()) {
+            D.error("B001", span(f.id, *deps), "\"deps\" must be an object");
+            return;
+        }
+        for (size_t i = 0; i < deps->keys.size(); i++) {
+            const std::string &dname = deps->keys[i];
+            const Json *ov = overrides_ ? overrides_->get(dname) : nullptr; // 根包选定的那个
+            unsigned d = ov ? dep(id, dname, *ov, overrides_dir_, overrides_file_) : dep(id, dname, deps->items[i], fe_.packages[id].dir, f.id);
+            if (d != kNoUnit) fe_.packages[id].deps.push_back({dname, d});
+        }
+    }
+
+    // 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（缺的下载进仓库）。同名的依赖来源不一样时报错、列出谁要哪个，
+    // 报了以后照样用先读进来的那个（免得后面一串"名字没定义"）
+    unsigned dep(unsigned owner, const std::string &dname, const Json &spec, const std::string &base, u32 file) {
+        const Json *p = spec.get("path"), *url = spec.get("url"), *hash = spec.get("hash");
+        if (!spec.is_object() || (p != nullptr) == (url != nullptr) || (p && !p->is_string()) || (url && !url->is_string())) {
+            D.error("B001", span(file, spec), "dependency '" + dname + "' needs either \"path\" or \"url\" and \"hash\"");
+            return kNoUnit;
+        }
+        if (url && (!hash || !hash->is_string())) {
+            D.error("B001", span(file, spec), "dependency '" + dname + "' has a \"url\" but no \"hash\" (basalt add writes both)");
+            return kNoUnit;
+        }
+        std::string ddir = p ? file_key(path_join(base, p->str)) : std::string();
+        for (const Package &q : fe_.packages)
+            for (auto &[n, di] : q.deps) {
+                const Package &d = fe_.packages[di];
+                if (n != dname || (url ? d.external && d.source == url->str : !d.external && d.dir == ddir)) continue;
+                D.error("B004", span(file, spec), "package '" + dname + "' is required in two versions: '" + q.name + "' wants " + display_path(d.source) + ", '" +
+                                                      fe_.packages[owner].name + "' wants " + (url ? url->str : display_path(ddir)) +
+                                                      "; pick one in the root package's \"overrides\"");
+                return di;
+            }
+        if (url) {
+            ddir = hash_dir(store_, hash->str);
+            if (ddir.empty() || !fs::is_directory(ddir)) {
+                llvm::errs() << "basalt: fetching '" << dname << "' from " << url->str << "\n";
+                std::string got, why;
+                if (!fetch_package(store_, url->str, hash->str, got, why)) {
+                    D.error("B002", span(file, *url), "dependency '" + dname + "': " + why);
+                    return kNoUnit;
+                }
+                ddir = hash_dir(store_, got);
+            }
+        }
+        unsigned d = load(ddir, false, span(file, spec));
+        if (d != kNoUnit && url) fe_.packages[d].external = true, fe_.packages[d].source = url->str;
+        return d;
+    }
+};
 
 } // namespace
 
-Package find_package(StringRef file, Sources &sources, Diags &diags) {
-    Package pkg;
-    llvm::SmallString<256> dir(path::parent_path(file_key(file)));
-    for (;;) {
-        llvm::SmallString<256> config(dir);
-        path::append(config, "package.jsonc");
-        if (fs::is_regular_file(config)) {
-            pkg.dir = std::string(dir);
-            pkg.name = pkg.prefix = name_part(path::filename(dir)); // package.jsonc 读坏时用目录名，免得后面连着报
-            read_config(pkg, std::string(config), sources, diags);
-            return pkg;
-        }
-        std::string up = path::parent_path(dir).str(); // 先拷出来：它指着 dir 自己的内存
-        if (up.empty() || up == dir) break;
-        dir = up;
+std::string package_store() {
+    if (auto env = llvm::sys::Process::GetEnv("BASALT_PKGS_DIR"); env && !env->empty()) return *env;
+#ifdef _WIN32
+    if (auto local = llvm::sys::Process::GetEnv("LOCALAPPDATA")) return path_join(*local, "basalt", "pkgs");
+#else
+    if (auto home = llvm::sys::Process::GetEnv("HOME")) return path_join(*home, ".local/share/basalt", "pkgs");
+#endif
+    return "basalt-pkgs";
+}
+
+void Frontend::load_packages(StringRef entry) {
+    std::string dir = package_dir_of(entry);
+    if (!dir.empty()) {
+        Graph(*this).load(dir, true, Span{});
+        return;
     }
-    pkg.implicit = true;
-    pkg.dir = std::string(path::parent_path(file_key(file)));
-    pkg.name = pkg.prefix = name_part(path::stem(file));
-    return pkg;
+    Package p; // 散文件：只有它自己的隐式包（名字是文件名）
+    p.implicit = true;
+    p.dir = std::string(path::parent_path(file_key(entry)));
+    p.name = p.prefix = name_part(path::stem(entry));
+    packages.push_back(std::move(p));
+}
+
+int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out) {
+    std::string dir = package_dir_of(".");
+    if (dir.empty()) {
+        out << "error: basalt add runs in a package (a folder with package.jsonc, or below one)\n";
+        return 1;
+    }
+    std::string file = path_join(dir, "package.jsonc");
+    auto buf = llvm::MemoryBuffer::getFile(file);
+    std::string text = buf ? (*buf)->getBuffer().str() : std::string();
+    Json j;
+    JsonParser p(text);
+    if (!buf || !p.parse(j) || !j.is_object()) {
+        out << "error: " << display_path(file) << ": " << (!buf ? "can't read it" : p.err.empty() ? "it holds no object" : p.err) << "\n";
+        return 1;
+    }
+    std::string hash, err;
+    if (!fetch_package(store, url, "", hash, err)) {
+        out << "error: " << err << "\n";
+        return 1;
+    }
+    std::string dname = name.str();
+    if (dname.empty()) { // 名字默认是包自己 package.jsonc 的 name
+        auto pbuf = llvm::MemoryBuffer::getFile(path_join(hash_dir(store, hash), "package.jsonc"));
+        Json pj;
+        JsonParser pp(pbuf ? (*pbuf)->getBuffer() : StringRef());
+        if (pbuf && pp.parse(pj) && pj.get("name") && pj.get("name")->is_string()) dname = pj.get("name")->str;
+        if (dname.empty()) {
+            out << "error: the package at " << url << " has no package.jsonc with a \"name\": give the name yourself (basalt add <url> <name>)\n";
+            return 1;
+        }
+    }
+    const Json *deps = j.get("deps");
+    if (deps && deps->get(dname)) {
+        out << "error: " << display_path(file) << " already has a dependency named '" << dname << "' (remove it first to replace it)\n";
+        return 1;
+    }
+    std::string entry = json_string(dname) + ": { \"url\": " + json_string(url) + ", \"hash\": " + json_string(hash) + " }";
+    // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
+    std::string updated;
+    if (deps && deps->is_object()) {
+        size_t at = deps->offset + 1;
+        updated = text.substr(0, at) + "\n        " + entry + (deps->keys.empty() ? "" : ",") + text.substr(at);
+    } else {
+        size_t end = StringRef(text).rfind('}');
+        size_t prev = StringRef(text).substr(0, end).find_last_not_of(" \t\r\n");
+        bool comma = prev != StringRef::npos && text[prev] != ',' && text[prev] != '{';
+        updated = text.substr(0, prev + 1) + (comma ? "," : "") + "\n    \"deps\": { " + entry + " }" + text.substr(prev + 1);
+    }
+    std::error_code ec;
+    llvm::raw_fd_ostream os(file, ec);
+    if (ec) {
+        out << "error: can't write " << display_path(file) << ": " << ec.message() << "\n";
+        return 1;
+    }
+    os << updated;
+    out << "added '" << dname << "' (" << hash << ")\n";
+    return 0;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -283,6 +640,77 @@ TEST("JSONC：注释、结尾的逗号、转义和代理对、位置") {
     CHECK_EQ(jsonc_error("{\n  \"a\": 1\n  \"b\": 2\n}"), std::string("expected ',' or '}'"));
     CHECK_EQ(jsonc_error("{} x"), std::string("unexpected text after the value"));
     CHECK_EQ(jsonc_error("{\"a\": }"), std::string("unexpected character"));
+}
+
+static void write_file(const std::string &p, StringRef text) {
+    fs::create_directories(path::parent_path(p));
+    std::error_code ec;
+    llvm::raw_fd_ostream os(p, ec);
+    os << text;
+}
+
+// 在 dir 里放一个小包（名字 name、index.bsl 的 value() 返回 value），打成 dir/<name>-<value>.tar.gz，返回它的 file:// 地址
+static std::string make_archive(const std::string &dir, const std::string &name, int value) {
+    std::string src = path_join(dir, "src-" + name + "-" + std::to_string(value), name + "-1.0");
+    write_file(path_join(src, "package.jsonc"), "{ \"name\": \"" + name + "\" }\n");
+    write_file(path_join(src, "index.bsl"), "pub fn value() u32 {\n    return " + std::to_string(value) + ";\n}\n");
+    std::string archive = path_join(dir, name + "-" + std::to_string(value) + ".tar.gz");
+    std::string err;
+    run_tool({tool("tar"), "-czf", archive, "-C", path::parent_path(src).str(), path::filename(src).str()}, "tar", err);
+    std::string url = archive;
+    std::replace(url.begin(), url.end(), '\\', '/');
+    return url[0] == '/' ? "file://" + url : "file:///" + url;
+}
+
+TEST("外部包：内容哈希只看相对路径和内容；file:// 下载、解开、去掉顶层目录、进仓库；在了就不下载；哈希对不上报错；basalt add 写进 package.jsonc") {
+    llvm::SmallString<256> tmp;
+    CHECK(!fs::createUniqueDirectory("basalt-pkgs", tmp));
+    std::string dir = file_key(tmp), store = path_join(dir, "store");
+    write_file(path_join(dir, "one", "a.txt"), "A");
+    write_file(path_join(dir, "one", "sub/b.txt"), "B");
+    write_file(path_join(dir, "two", "sub/b.txt"), "B");
+    write_file(path_join(dir, "two", "a.txt"), "A");
+    std::string h1 = tree_hash(path_join(dir, "one"));
+    CHECK(StringRef(h1).starts_with("sha256-") && h1.size() == 71);
+    CHECK_EQ(h1, tree_hash(path_join(dir, "two")));
+    write_file(path_join(dir, "two", "a.txt"), "a");
+    CHECK(h1 != tree_hash(path_join(dir, "two")));
+    CHECK(hash_dir(store, "sha256-xyz").empty() && hash_dir(store, "md5-0").empty());
+
+    std::string url = make_archive(dir, "mathx", 7), hash, err;
+    CHECK(fetch_package(store, url, "", hash, err));
+    CHECK_EQ(err, std::string());
+    std::string pd = hash_dir(store, hash);
+    CHECK(fs::is_regular_file(path_join(pd, "index.bsl"))); // 顶层的 mathx-1.0/ 去掉了
+    CHECK_EQ(tree_hash(pd), hash);
+    std::string again;
+    CHECK(fetch_package(store, "file:///nowhere", hash, again, err) && again == hash); // 已经在仓库里：不下载
+    std::string wrong = "sha256-" + std::string(64, '0');
+    CHECK(!fetch_package(store, url, wrong, again, err) && StringRef(err).contains("but package.jsonc says"));
+    CHECK(!fetch_package(store, "file:///nowhere/x.tar.gz", "", again, err) && StringRef(err).contains("downloading the package failed"));
+
+    std::string app = path_join(dir, "app");
+    write_file(path_join(app, "package.jsonc"), "// 应用\n{\n    \"name\": \"app\"\n}\n");
+    CHECK_EQ(package_dir_of(path_join(app, "sub/x.bsl")), app);
+    llvm::SmallString<256> cwd;
+    fs::current_path(cwd);
+    fs::set_current_path(app);
+    std::string out;
+    llvm::raw_string_ostream os(out);
+    CHECK_EQ(add_dependency(url, "", store, os), 0);
+    CHECK(StringRef(out).contains("added 'mathx'"));
+    auto text = [&] { return llvm::MemoryBuffer::getFile(path_join(app, "package.jsonc")).get()->getBuffer().str(); };
+    CHECK(StringRef(text()).starts_with("// 应用") && StringRef(text()).contains("\"hash\": \"" + hash + "\""));
+    CHECK_EQ(add_dependency(url, "", store, os), 1);
+    CHECK(StringRef(out).contains("already has a dependency"));
+    std::string url2 = make_archive(dir, "geo", 3); // 已经有 deps：插进它的 { 后面
+    CHECK_EQ(add_dependency(url2, "", store, os), 0);
+    Json j;
+    std::string updated = text(); // JsonParser 只拿 StringRef：文字要活到解析完
+    JsonParser p(updated);
+    CHECK(p.parse(j) && j.get("deps")->get("geo") && j.get("deps")->get("mathx"));
+    fs::set_current_path(cwd);
+    fs::remove_directories(dir);
 }
 
 TEST("包：名字要能当代码里的名字") {

@@ -1,0 +1,1 @@
+{ "name": "user", "deps": { "lib": { "path": "../_deps/lib" } } }

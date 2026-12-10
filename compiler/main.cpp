@@ -3,6 +3,7 @@
 //   basalt build <文件.bsl> [--release] [--deny-warnings] [-o 产物]   编出可执行文件（--deny-warnings：有警告就失败）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
+//   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt dump tokens|llvm <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
@@ -20,6 +21,7 @@ static int usage() {
                     "  basalt build <file.bsl> [--release] [--deny-warnings] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
+                    "  basalt add <url> [name]\n"
                     "  basalt dump tokens|llvm <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n";
@@ -34,6 +36,10 @@ int main(int argc, char **argv) {
     std::vector<std::string> args(argv + 2, argv + argc);
 
     if (cmd == "test-self") return test::run_all(args.empty() ? "" : args[0]) ? 1 : 0;
+    if (cmd == "add") { // basalt add <url> [名字]：不要工具链
+        if (args.empty() || args.size() > 2) return usage();
+        return add_dependency(args[0], args.size() > 1 ? args[1] : "", package_store(), llvm::outs());
+    }
 
     Toolchain tc = find_toolchain(argv[0]);
     if (!tc.ok()) {

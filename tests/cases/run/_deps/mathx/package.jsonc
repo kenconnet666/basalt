@@ -1,0 +1,2 @@
+// run/package_deps 用的依赖：它自己又依赖 geo（和应用要的是同一个目录，不算两个版本）
+{ "name": "mathx", "deps": { "geo": { "path": "../geo" } } }

@@ -1,0 +1,2 @@
+// "warnings" 按种类改级别（build.md 第 4.5 节）：没用到的变量当错误、命名不查
+{ "name": "warns", "warnings": { "unused": "error", "naming": "off" } }

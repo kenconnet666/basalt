@@ -71,12 +71,29 @@ public:
     explicit Loader(Frontend &fe) : fe_(fe), D(fe.diags) {}
 
     bool run(const std::string &input, llvm::raw_ostream &diag) {
-        const Package &pk = fe_.package;
-        base_ = pk.implicit ? std::string(path::parent_path(file_key(input))) : pk.dir;
-        if (module(input, Span{}, true) == kNoUnit) {
-            diag << "error: can't read " << input << ": " << read_error_ << "\n";
+        std::string entry = input;
+        if (fs::is_directory(input)) { // basalt test 目录：根包的文件下面都读进来，入口取 index.bsl（没有就是第一个文件）
+            if (fe_.packages[0].implicit) {
+                diag << "error: " << input << " isn't in a package (a folder with package.jsonc, or below one)\n";
+                return false;
+            }
+            entry = path_join(input, "index.bsl");
+            if (!fs::is_regular_file(entry)) {
+                std::vector<std::string> all = package_files(fe_.packages[0].dir);
+                if (all.empty()) {
+                    diag << "error: " << input << " has no .bsl files\n";
+                    return false;
+                }
+                entry = all[0];
+            }
+        }
+        if (module(entry, Span{}, 0, true) == kNoUnit) {
+            diag << "error: can't read " << entry << ": " << read_error_ << "\n";
             return false;
         }
+        // 测试构建把根包的文件都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
+        if (fe_.tests && !fe_.packages[0].implicit)
+            for (const std::string &f : package_files(fe_.packages[0].dir)) module(f, Span{}, 0);
         // 一层层往下读：units 会变长，按下标走、不拿引用
         for (size_t i = 0; i < fe_.units.size(); i++) {
             for (Node *n : fe_.units[i].ast.decls)
@@ -84,7 +101,7 @@ public:
                     ImportTarget t = resolve((unsigned)i, imp);
                     fe_.units[i].imports[imp] = std::move(t);
                 }
-            if (!pk.implicit) folder((unsigned)i);
+            if (!fe_.packages[fe_.unit_package[i]].implicit) folder((unsigned)i);
         }
         return true;
     }
@@ -92,18 +109,35 @@ public:
 private:
     Frontend &fe_;
     Diags &D;
-    std::string base_;               // 模块路径从这里算：包的目录，散文件是入口所在的目录（file_key）
+    std::string entry_dir_;          // 散文件的模块路径从入口所在的目录算（file_key）
     std::vector<std::string> disk_;  // 每个模块的路径（照入口的写法拼的，显示和找文件用）
     std::map<std::string, unsigned> by_key_;
     std::string read_error_;
 
+    // 包里的全部 .bsl（按路径排；不进别的包、. 开头的目录、basalt-out）
+    static std::vector<std::string> package_files(StringRef dir) {
+        std::vector<std::string> out;
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec)) {
+            StringRef p = it->path(), name = path::filename(p);
+            if (it->type() == fs::file_type::directory_file) {
+                if (name.starts_with(".") || name == "basalt-out" || fs::exists(path_join(p, "package.jsonc"))) it.no_push();
+                continue;
+            }
+            if (path::extension(p) == ".bsl") out.push_back(p.str());
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
     // 符号名前缀（build.md 第 1.1 节）：包的 prefix + 包里的路径（index.bsl 是它的文件夹）；散文件是 入口的文件名 + 相对它的路径
-    std::string prefix_of(StringRef key, bool entry) const {
-        const Package &pk = fe_.package;
+    std::string prefix_of(StringRef key, unsigned pkg, bool entry) const {
+        const Package &pk = fe_.packages[pkg];
         if (pk.implicit && entry) return pk.prefix;
+        StringRef base = pk.implicit ? StringRef(entry_dir_) : StringRef(pk.dir);
         StringRef rel = key;
-        if (!inside(key, base_) || key.size() == base_.size()) return pk.prefix + "." + name_part(path::stem(key));
-        rel = rel.drop_front(base_.size() + 1);
+        if (!inside(key, base) || key.size() == base.size()) return pk.prefix + "." + name_part(path::stem(key));
+        rel = rel.drop_front(base.size() + 1);
         llvm::SmallVector<StringRef, 4> parts;
         for (auto it = path::begin(rel), end = path::end(rel); it != end; ++it)
             if (*it != "/" && *it != "\\") parts.push_back(*it);
@@ -114,9 +148,10 @@ private:
         return out;
     }
 
-    // 读进一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 kNoUnit
-    unsigned module(const std::string &file, Span from, bool entry = false) {
+    // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 kNoUnit
+    unsigned module(const std::string &file, Span from, unsigned pkg, bool entry = false) {
         std::string key = file_key(file);
+        if (entry) entry_dir_ = path::parent_path(key).str();
         auto [it, inserted] = by_key_.try_emplace(key, (unsigned)fe_.units.size());
         if (!inserted) return it->second;
         const SourceFile *f = fe_.sources.load(file, &read_error_);
@@ -126,15 +161,18 @@ private:
             return kNoUnit;
         }
         const_cast<SourceFile *>(f)->path = display_path(file); // 显示的路径统一成 /
-        ModuleUnit u{parse(*f, lex(*f, D), fe_.arena, D), prefix_of(key, entry)};
+        ModuleUnit u{parse(*f, lex(*f, D), fe_.arena, D), prefix_of(key, pkg, entry)};
         u.is_index = path::filename(file) == "index.bsl";
         fe_.units.push_back(std::move(u));
+        fe_.unit_package.push_back(pkg);
         disk_.push_back(file);
         return it->second;
     }
 
     // 包里的模块：同文件夹的别的 .bsl（按名字排，输出确定）、这个文件夹往上到包根各层的 index.bsl（近的先）
     void folder(unsigned i) {
+        unsigned pkg = fe_.unit_package[i];
+        const std::string &pkg_dir = fe_.packages[pkg].dir;
         std::string dir = std::string(path::parent_path(disk_[i]));
         std::vector<std::string> names;
         std::error_code ec;
@@ -143,14 +181,14 @@ private:
         std::sort(names.begin(), names.end());
         std::vector<unsigned> sibs;
         for (const std::string &n : names)
-            if (unsigned u = module(path_join(dir, n), Span{}); u != kNoUnit && u != i) sibs.push_back(u);
+            if (unsigned u = module(path_join(dir, n), Span{}, pkg); u != kNoUnit && u != i) sibs.push_back(u);
         std::vector<unsigned> chain;
         for (std::string d = dir;;) {
             std::string idx = path_join(d, "index.bsl");
             if (fs::is_regular_file(idx))
-                if (unsigned u = module(idx, Span{}); u != kNoUnit) chain.push_back(u);
+                if (unsigned u = module(idx, Span{}, pkg); u != kNoUnit) chain.push_back(u);
             std::string key = file_key(d.empty() ? "." : d);
-            if (key == fe_.package.dir || !inside(key, fe_.package.dir)) break;
+            if (key == pkg_dir || !inside(key, pkg_dir)) break;
             std::string up = std::string(path::parent_path(d));
             d = up.empty() ? std::string(path::parent_path(key)) : up;
         }
@@ -160,7 +198,8 @@ private:
 
     // import 的路径 → 模块（和最后一段的声明）。std 的交给检查（这一批编译器只认 std.io）
     ImportTarget resolve(unsigned i, const ImportDecl *imp) {
-        const Package &pk = fe_.package;
+        unsigned pkg = fe_.unit_package[i];
+        const Package &pk = fe_.packages[pkg];
         ImportTarget t;
         if (imp->path.empty() || imp->path.back().empty()) return t; // 语法错，报过了
         Span span = imp->path_span;
@@ -172,9 +211,14 @@ private:
                     D.error("S004", span, "import a module of the package, e.g. 'import " + head + ".util;'");
                     return t;
                 }
-                walk(pk.dir, imp->path.drop_front(1), span, t);
+                walk(pk.dir, imp->path.drop_front(1), span, pkg, t);
                 return t;
             }
+            for (auto &[name, dep] : pk.deps) // 依赖的包：只看得见它的 index.bsl 导出的
+                if (head == name) {
+                    exports(dep, imp->path.drop_front(1), span, t);
+                    return t;
+                }
             D.error("S004", span, "unknown package '" + head + "' (a module next to this file is 'import ." + head + ";'; other packages go in \"deps\" of package.jsonc)");
             return t;
         }
@@ -188,13 +232,44 @@ private:
             D.error("S004", span, "this import goes outside the package (its top is the folder with package.jsonc)");
             return t;
         }
-        walk(dir, imp->path, span, t);
+        walk(dir, imp->path, span, pkg, t);
         return t;
+    }
+
+    // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明（是不是 pub 检查时查）
+    bool exports(unsigned pkg, llvm::ArrayRef<StringRef> parts, Span span, ImportTarget &out) {
+        std::string idx = path_join(fe_.packages[pkg].dir, "index.bsl");
+        if (!fs::is_regular_file(idx)) {
+            D.error("S004", span, "package '" + fe_.packages[pkg].name + "' has no index.bsl to import from");
+            return false;
+        }
+        unsigned m = module(idx, span, pkg);
+        if (m == kNoUnit) return false;
+        for (size_t i = 0; i < parts.size(); i++) {
+            const ImportDecl *hit = nullptr;
+            for (Node *n : fe_.units[m].ast.decls)
+                if (auto *imp = llvm::dyn_cast<ImportDecl>(n); imp && imp->is_pub && !imp->glob && imp->items.empty() && imp->bound_name() == parts[i]) hit = imp;
+            if (hit) {
+                ImportTarget t = resolve(m, hit);
+                if (t.unit != kNoUnit && t.member.empty()) {
+                    m = t.unit;
+                    continue;
+                }
+            }
+            if (i + 1 == parts.size()) {
+                out = {m, parts[i].str()};
+                return true;
+            }
+            D.error("S004", span, "'" + fe_.units[m].prefix + "' doesn't export a module '" + parts[i] + "' (other packages only see what its index.bsl exports)");
+            return false;
+        }
+        out = {m, {}};
+        return true;
     }
 
     // 从 dir 起按文件走（照存档 resolve.c 的 walk_files）：一段段是文件夹、文件（.bsl 或者文件夹的 index.bsl）；
     // 文件后面最多还有一段，是它里面的声明；文件夹后面的最后一段不是文件、子文件夹时，是文件夹 index.bsl 里的声明
-    bool walk(std::string dir, llvm::ArrayRef<StringRef> parts, Span span, ImportTarget &out) {
+    bool walk(std::string dir, llvm::ArrayRef<StringRef> parts, Span span, unsigned pkg, ImportTarget &out) {
         for (size_t i = 0; i < parts.size(); i++) {
             std::string name = (parts[i] + ".bsl").str();
             std::string file = path_join(dir, name), sub = path_join(dir, parts[i]);
@@ -203,7 +278,7 @@ private:
             bool exact_file = has_file && exact_name(dir, name), exact_dir = has_dir && exact_name(dir, parts[i]);
             std::string index = path_join(dir, "index.bsl");
             if (last && i > 0 && !exact_file && !exact_dir && fs::is_regular_file(index)) { // import .collections.List
-                out = {module(index, span), parts[i].str()};
+                out = {module(index, span, pkg), parts[i].str()};
                 return out.unit != kNoUnit;
             }
             if (has_file && (last || i + 2 == parts.size() || !has_dir)) {
@@ -215,12 +290,12 @@ private:
                     D.error("S004", span, "'" + parts[i] + "' is a file: after it comes at most one name");
                     return false;
                 }
-                out = {module(file, span), last ? std::string() : parts[i + 1].str()};
+                out = {module(file, span, pkg), last ? std::string() : parts[i + 1].str()};
                 return out.unit != kNoUnit;
             }
             std::string sub_index = path_join(sub, "index.bsl");
             if (last && exact_dir && fs::is_regular_file(sub_index)) { // 文件夹：它的 index.bsl
-                out = {module(sub_index, span), {}};
+                out = {module(sub_index, span, pkg), {}};
                 return out.unit != kNoUnit;
             }
             if (!last && exact_dir) {
@@ -237,13 +312,13 @@ private:
 } // namespace
 
 bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
-    if (!fs::is_regular_file(input)) {
+    if (!fs::is_regular_file(input) && !(tests && fs::is_directory(input))) {
         diag << "error: can't read " << input << ": no such file\n";
         return false;
     }
     // 包和依赖有错时不查代码（build.md 第 2 节：不然后面一串"名字没定义"）
     unsigned before = diags.errors();
-    package = find_package(input, sources, diags);
+    load_packages(input);
     if (diags.errors() > before) {
         diags.render(diag);
         return false;
@@ -253,6 +328,21 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
     program = check(units, types, diags, CheckOptions{tests});
+    // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
+    llvm::DenseMap<u32, unsigned> file_package;
+    for (size_t i = 0; i < units.size(); i++)
+        if (units[i].ast.src) file_package[units[i].ast.src->id] = unit_package[i];
+    diags.adjust([&](const Diag &d) {
+        if (d.severity != Severity::warning) return Diags::Keep;
+        auto it = file_package.find(d.span.file);
+        if (it == file_package.end()) return Diags::Keep;
+        const Package &p = packages[it->second];
+        if (p.external) return Diags::Drop;
+        StringRef code = d.code;
+        unsigned k = 0;
+        if (!code.consume_front("S10") || code.getAsInteger(10, k) || k < 1 || k > 7) return Diags::Keep;
+        return p.warn[k - 1] == 1 ? Diags::ToError : p.warn[k - 1] == 2 ? Diags::Drop : Diags::Keep;
+    });
     diags.render(diag);
     return diags.errors() == 0;
 }
