@@ -53,7 +53,9 @@ void Checker::check_body(hir::Function *fn) {
     unsigned errs = D.errors();
     size_t mark = ct_error_mark_;
     ct_error_mark_ = SIZE_MAX;
+    live_defers_ = 0; // 函数体最外层的 defer 不经 block()：每个函数从 0 起
     check_body_inner(fn);
+    live_defers_ = 0;
     if (ct_error_mark_ != SIZE_MAX && fn->decl) D.drop_since(ct_error_mark_, fn->decl->span); // #compile_error 以后连带的错不报（同 Zig）
     ct_error_mark_ = mark;
     fn->has_errors = D.errors() > errs;
@@ -259,6 +261,7 @@ void Checker::scope_var(hir::Block *out, const VarDecl *v) {
     auto *d = P.make<hir::DeferStmt>(v->span, P.make<hir::ExprStmt>(v->span, call));
     d->owner = l;
     out->stmts.push_back(d);
+    ++live_defers_;
 }
 
 // take x：把 scope 变量交出去（syntax.md 第 10.1 节）。交给不返回错误的调用时调用回来就算交了，
@@ -295,7 +298,9 @@ void Checker::give_back(hir::Block *b, llvm::ArrayRef<hir::Local *> ls, Span spa
 hir::Block *Checker::block(const Block *n) {
     auto *b = P.make<hir::Block>(n->span);
     scopes_.emplace_back();
+    unsigned defers = live_defers_; // 块里的 defer 出了块就跑完了
     push_stmts(b, n->stmts);
+    live_defers_ = defers;
     scopes_.pop_back();
     return b;
 }
@@ -304,9 +309,49 @@ hir::Block *Checker::block(const Block *n) {
 hir::Stmt *Checker::branch(const Node *n) {
     if (auto *b = dyn_cast<Block>(n); b && b->label.empty()) return block(b);
     scopes_.emplace_back();
+    unsigned defers = live_defers_;
     hir::Stmt *s = stmt(n);
+    live_defers_ = defers;
     scopes_.pop_back();
     return s ? s : P.make<hir::Block>(n->span);
+}
+
+// return #tail f(x)（syntax.md 第 11 节，llvm.md 第 1 节）：保证尾调用，生成 musttail。LLVM 要调用方和被调的原型一样、被调的不碰调用方的栈，
+// 所以（自己定的）：直接调一个函数、参数和返回值的类型和这个函数的一样、都不是放在内存里传的（结构体、数组按地址传，地址指着调用方的栈）、
+// 这时没有要跑的 defer / scope 的释放、不在 inline fn 贴进来的体里。对不上都是编译错误（S011）；实参里取局部变量的地址是错的（查不全，文档写着）
+hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
+    if (b->args.size() != 1 || !isa<Call>(b->args[0])) {
+        D.error("S010", b->span, "'#tail' takes a call: 'return #tail f(x);'");
+        return P.make<hir::ReturnStmt>(span, error_expr(b->span));
+    }
+    FnType *me = cur_fn_->type;
+    hir::Expr *e = check(b->args[0], me->ret);
+    auto fail = [&](const std::string &why) {
+        D.error("S011", b->span, "'#tail' " + why);
+        return P.make<hir::ReturnStmt>(span, error_expr(b->span));
+    };
+    if (e->type->kind == TK::error) return P.make<hir::ReturnStmt>(span, e);
+    auto *call = dyn_cast<hir::Call>(e);
+    if (!call || call->callee->is_extern) return fail("calls a basalt function directly (not a C function, a function value or an interface method)");
+    FnType *it = call->callee->type;
+    bool same = it->ret == me->ret && it->params.size() == me->params.size();
+    for (size_t i = 0; same && i < me->params.size(); i++) same = it->params[i] == me->params[i];
+    if (!same) return fail("needs the callee to take and return the same types as '" + cur_fn_->display + "' (" + type_name(me) + "), found " + type_name(it));
+    // 放在内存里传的：结构体（packed struct 是整数）、数组、联合、里面不是标量的 ?T / E!T
+    auto in_memory = [&](Type *t) {
+        if (auto *st = dyn_cast<StructType>(t)) return st->backing == nullptr;
+        if (isa<ArrayType>(t) || isa<UnionType>(t)) return true;
+        if (auto *o = dyn_cast<OptionalType>(t)) return !o->is_pointer() && (isa<StructType>(o->elem) || isa<ArrayType>(o->elem) || isa<UnionType>(o->elem));
+        if (auto *u = dyn_cast<ErrorUnionType>(t)) return isa<StructType>(u->payload) || isa<ArrayType>(u->payload) || isa<UnionType>(u->payload);
+        return false;
+    };
+    for (Type *p : me->params)
+        if (in_memory(p)) return fail("can't pass " + type_name(p) + ": it goes by address into the caller's frame; pass a pointer");
+    if (in_memory(me->ret)) return fail("can't return " + type_name(me->ret) + ": it goes through the caller's memory");
+    if (live_defers_) return fail("can't run while a defer or a scope release is pending (they run after the call)");
+    if (paste_target()) return fail("doesn't apply inside an inline fn's pasted body");
+    call->tail = true;
+    return P.make<hir::ReturnStmt>(span, call);
 }
 
 hir::Stmt *Checker::stmt(const Node *n) {
@@ -339,6 +384,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         else
             body = branch(d->body);
         --defer_depth_;
+        ++live_defers_; // 这个块后面的 return 要先跑它
         return P.make<hir::DeferStmt>(n->span, body, d->on_error);
     }
     case NK::assign: return assign(cast<Assign>(n));
@@ -411,6 +457,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             D.error("S002", r->value->span, "'" + cur_fn_->display + "' returns void; remove the value");
             return P.make<hir::ReturnStmt>(n->span, nullptr);
         }
+        if (auto *b = dyn_cast<BuiltinCall>(r->value); b && b->name == "tail") return tail_return(b, n->span);
         if (auto *id = dyn_cast<Ident>(r->value))
             if (hir::Local *l = find_local(id->name); l && l->is_scope && !defer_depth_)
                 return make_return(n->span, coerce(take_of(l, r->value->span), ret)); // return x：交出去

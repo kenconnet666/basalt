@@ -326,7 +326,9 @@ void Checker::apply_type_attrs(NamedType *t) {
             if (!isa<EnumType>(t)) D.error("S025", it->second.at, "'@flags' applies to enums");
         } else if (a.name == "layout") layout_attr(t, a, it->second.at);
         else if (a.name == "deprecated") W.deprecated[t] = deprecation(a);
-        else if (a.name == "align") unsupported(a.span, "'@align' on a type (comes with explicit struct layout)");
+        else if (a.name == "align") { // 结构体的在 resolve_fields 里就读了
+            if (!isa<StructType>(t)) D.error("S025", a.span, "'@align' on a type applies to structs");
+        }
         else attr_misplaced(a, "a type");
     }
 }
@@ -708,6 +710,10 @@ void Checker::layout_attr(NamedType *t, const Attr &a, Span at) {
         return;
     }
     bool ok = true;
+    if (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })) {
+        D.error("S025", at, "'@layout(.packed)' packs bytes without padding; '@align' doesn't apply to it or its fields");
+        ok = false;
+    }
     for (const StructField &f : st->fields)
         if (!byte_packable(f.type)) {
             D.error("S002", f.span, "a '@layout(.packed)' struct's field is a number, bool, enum, pointer, array or another packed struct; '" + f.name + "' is " + type_name(f.type));

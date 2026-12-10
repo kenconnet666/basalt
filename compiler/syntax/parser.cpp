@@ -1431,6 +1431,10 @@ private:
             StringRef name = cur_text().drop_front();
             advance();
             if (name == "fn_box" && cur() == Tok::l_paren) return fn_box_call(start, name);
+            if (name == "tail" && cur() != Tok::l_paren) { // return #tail f(x);：后面是一个调用（不带括号）
+                llvm::SmallVector<Node *, 1> one{postfix(primary(flags), flags)};
+                return a_.make<BuiltinCall>(since(start), name, copy(one));
+            }
             llvm::ArrayRef<Node *> a = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
             return a_.make<BuiltinCall>(since(start), name, a);
         }

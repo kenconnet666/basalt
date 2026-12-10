@@ -1,0 +1,44 @@
+// return #tail f(x) 的编译期检查（syntax.md 第 11 节）：直接调 basalt 的函数、签名和调用方一样、不按地址传、没有要跑的 defer；
+// #prefetch 收指针和 .{ .rw, .locality }
+import std.io;
+
+const P = struct { x: i32, y: i32 };
+
+fn a(x: u32) u32 {
+    return #tail b(x as u64); // #error(S011): needs the callee to take and return the same types
+}
+
+fn b(x: u64) u32 {
+    return x as u32;
+}
+
+fn s(p: P) i32 {
+    return #tail s(p); // #error(S011): it goes by address into the caller's frame
+}
+
+fn d(n: u32) u32 {
+    defer io.print("");
+    return #tail d(n); // #error(S011): a defer or a scope release is pending
+}
+
+fn ok(n: u32) u32 {
+    {
+        defer io.print("");
+    }
+    if (n == 0) return 0;
+    return #tail ok(n - 1); // 块里的 defer 出块就跑完了
+}
+
+fn w(f: Fn(u32) u32, x: u32) u32 {
+    return #tail f(x); // #error(S011): calls a basalt function directly
+}
+
+fn lit() u32 {
+    return #tail 5; // #error(S010): '#tail' takes a call
+}
+
+fn pf(x: u32) void {
+    #prefetch(x); // #error(S002): '#prefetch' takes a pointer
+    #prefetch(&x, .{ .locality = 7 }); // #error(S010): options are
+    #prefetch(&x, .{ .rw = .write });
+}

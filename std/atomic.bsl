@@ -78,12 +78,8 @@ pub inline fn spin_hint() void {
     #spin_hint();
 }
 
-/// 独占一条缓存行（64 字节）：高频的锁、计数包一层，免得假共享。
-/// 还没做：字段的 @align(64)（要显式的结构体布局）——现在是补齐到 64 字节，数组里相邻的两个不会落在同一条缓存行的同一个值上，
-/// 但起点不保证对齐
-const cache_line: usize = 64;
-
+/// 独占缓存行（64 字节）：高频的锁、计数包一层，免得假共享。按 64 对齐、大小补到 64 的倍数（字段的 @align），
+/// 数组里相邻的两个不会在同一条缓存行上
 pub const CachePadded(T: type) = struct {
-    value: T,
-    _pad: [cache_line - #size_of(T) % cache_line]u8 = undefined,
+    value: T @align(64),
 };

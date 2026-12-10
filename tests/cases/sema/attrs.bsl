@@ -50,6 +50,18 @@ const Loose = struct { x: u8 };
 @section(".x") // #error(S025): doesn't apply to a type
 const Placed = struct { x: u8 };
 
+// @align 和按位 / 按字节紧排的布局不混；类型上的只用在结构体上
+const AlignedBits = packed struct(u8) { // #error(S025): '@align' doesn't apply to it or its fields
+    a: u4 @align(2),
+    b: u4,
+};
+
+@layout(.packed)
+const AlignedWire = struct { tag: u8, len: u16 @align(4) }; // #error(S025): packs bytes without padding
+
+@align(8) // #error(S025): '@align' on a type applies to structs
+const Mode = enum { a, b };
+
 @derive(.eq, .hash)
 const P = struct { x: i32 };
 
@@ -66,7 +78,10 @@ fn user(s: *S, o: Old, p: P, w: *Wire) void {
     _ = v;
 }
 
-fn types(a: Bad, b: Short, c: Bits, d: BadWire, e: Loose, x: Placed) void {
+fn types(a: Bad, b: Short, c: Bits, d: BadWire, e: Loose, x: Placed, ab: AlignedBits, aw: AlignedWire, md: Mode) void {
+    _ = ab;
+    _ = aw;
+    _ = md;
     _ = a;
     _ = b;
     _ = c;

@@ -46,12 +46,13 @@ hir::Expr *Checker::place_in(hir::Local *l, unsigned frame, Span s) {
 }
 
 Checker::BodyState Checker::save_body() {
-    BodyState s{cur_fn_, scopes_, std::move(loops_), defer_depth_, body_errors_, std::move(fn_locals_), std::move(owned_locals_), std::move(pending_takes_), has_scope_};
+    BodyState s{cur_fn_, scopes_, std::move(loops_), defer_depth_, body_errors_, live_defers_, std::move(fn_locals_), std::move(owned_locals_), std::move(pending_takes_), has_scope_};
     loops_.clear();
     fn_locals_.clear();
     owned_locals_.clear();
     pending_takes_.clear();
     defer_depth_ = 0;
+    live_defers_ = 0;
     has_scope_ = false;
     return s;
 }
@@ -62,6 +63,7 @@ void Checker::restore_body(BodyState &s) {
     loops_ = std::move(s.loops);
     defer_depth_ = s.defer_depth;
     body_errors_ = s.body_errors;
+    live_defers_ = s.live_defers;
     fn_locals_ = std::move(s.fn_locals);
     owned_locals_ = std::move(s.owned_locals);
     pending_takes_ = std::move(s.pending_takes);

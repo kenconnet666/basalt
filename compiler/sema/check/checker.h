@@ -138,7 +138,7 @@ private:
         hir::Function *fn;
         std::vector<llvm::StringMap<hir::Local *>> scopes;
         std::deque<LoopEntry> loops;
-        unsigned defer_depth, body_errors;
+        unsigned defer_depth, body_errors, live_defers;
         std::vector<hir::Local *> fn_locals, owned_locals, pending_takes;
         bool has_scope;
     };
@@ -608,6 +608,8 @@ private:
     hir::Expr *atomic_builtin(const BuiltinCall *b);
     hir::Expr *zero_value(Type *t, Span s);
     void loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs);
+    hir::Stmt *tail_return(const BuiltinCall *b, Span span);
+    unsigned live_defers_ = 0; // 这里出去时要跑的 defer / scope 的释放有几个（#tail 要它是 0）
 
     // ------------------------------------------------------------ 插值字符串：fmt.Interp、#write 展开、洞的格式（check/format.cpp）
 

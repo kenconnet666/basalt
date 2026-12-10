@@ -339,13 +339,9 @@ u64 type_size(const Type *t) {
     case TK::struct_: {
         auto *s = cast<StructType>(t);
         if (s->backing) return type_size(s->backing);
-        u64 off = 0, al = 1;
-        for (const StructField &f : s->fields) {
-            u64 a = s->byte_packed ? 1 : type_align(f.type);
-            off = round_up(off, a) + type_size(f.type);
-            al = std::max(al, a);
-        }
-        return round_up(off, al);
+        u64 off = 0;
+        for (size_t i = 0; i < s->fields.size(); i++) off = round_up(off, field_align(s, i)) + type_size(s->fields[i].type);
+        return round_up(off, type_align(t));
     }
     case TK::union_: {
         auto *u = cast<UnionType>(t);
@@ -369,11 +365,15 @@ u64 type_size(const Type *t) {
     return 0;
 }
 
+u64 field_align(const StructType *s, size_t index) {
+    if (s->byte_packed) return 1;
+    return std::max<u64>(type_align(s->fields[index].type), s->fields[index].align);
+}
+
 u64 field_offset(const StructType *s, size_t index) {
     u64 off = 0;
     for (size_t i = 0; i < s->fields.size(); i++) {
-        u64 a = s->byte_packed ? 1 : type_align(s->fields[i].type);
-        off = round_up(off, a);
+        off = round_up(off, field_align(s, i));
         if (i == index) return off;
         off += type_size(s->fields[i].type);
     }
@@ -417,8 +417,8 @@ u64 type_align(const Type *t) {
         auto *s = cast<StructType>(t);
         if (s->backing) return type_align(s->backing);
         if (s->byte_packed) return 1;
-        u64 al = 1;
-        for (const StructField &f : s->fields) al = std::max(al, type_align(f.type));
+        u64 al = std::max<u64>(1, s->align);
+        for (size_t i = 0; i < s->fields.size(); i++) al = std::max(al, field_align(s, i));
         return al;
     }
     case TK::union_: {

@@ -252,15 +252,31 @@ private:
         return false;
     }
 
+    // @align：在要对齐的字段前面（类型上的写在最前面）放一个零长的 [0 x <n x i8>]——大小是 0、对齐是 n（LLVM 默认按大小对齐向量），
+    // LLVM 自己的布局（字段的偏移、整体的对齐和大小、放进 ?T / 数组 / 联合里）就和 types.cpp 算的一样；字段在 IR 里的下标跟着挪（field_slot）
     llvm::StructType *struct_type(const StructType *st) {
         auto it = structs_.find(st);
         if (it != structs_.end()) return it->second;
         llvm::StructType *s = llvm::StructType::create(ctx_, st->name);
         structs_[st] = s;
+        auto aligner = [&](u32 n) { return llvm::ArrayType::get(llvm::FixedVectorType::get(b_.getInt8Ty(), n), 0); };
         std::vector<llvm::Type *> fields;
-        for (const StructField &f : st->fields) fields.push_back(mem_type(f.type));
+        std::vector<unsigned> slots;
+        if (st->align > 1) fields.push_back(aligner(st->align));
+        for (const StructField &f : st->fields) {
+            if (f.align > 1) fields.push_back(aligner(f.align));
+            slots.push_back((unsigned)fields.size());
+            fields.push_back(mem_type(f.type));
+        }
+        if (fields.size() != st->fields.size()) slots_[st] = std::move(slots);
         s->setBody(fields, st->byte_packed); // @layout(.packed)：按字节紧排（对齐是 1）
         return s;
+    }
+    // 第 i 个字段在 IR 的结构体里是第几个元素（有 @align 的前面多了对齐用的元素）
+    unsigned field_slot(const StructType *st, size_t i) {
+        struct_type(st);
+        auto it = slots_.find(st);
+        return it == slots_.end() ? (unsigned)i : it->second[i];
     }
 
     uint64_t size_of(const Type *t) { return dl_.getTypeAllocSize(mem_type(t)); }
@@ -426,7 +442,7 @@ private:
             for (size_t i = 0; i < st->fields.size(); i++) {
                 const StructField &fd = st->fields[i];
                 els.push_back(di_.createMemberType(f, fd.name, file(fd.span.file), line(fd.span), size_of(fd.type) * 8, align_of(fd.type).value() * 8,
-                                                   lay->getElementOffsetInBits(i), llvm::DINode::FlagZero, di_type(fd.type)));
+                                                   lay->getElementOffsetInBits(field_slot(st, i)), llvm::DINode::FlagZero, di_type(fd.type)));
             }
             d = di_.createStructType(f, st->name, f, line(st->span), size_of(t) * 8, align_of(t).value() * 8, llvm::DINode::FlagZero, nullptr,
                                      di_.getOrCreateArray(els));
@@ -496,7 +512,7 @@ private:
         } else if (auto *st = dyn_cast<StructType>(t)) {
             auto *si = cast<hir::StructInit>(e);
             const llvm::StructLayout *lay = dl_.getStructLayout(struct_type(st));
-            for (size_t i = 0; i < si->fields.size(); i++) put(lay->getElementOffset((unsigned)i), laid_out(si->fields[i], st->fields[i].type));
+            for (size_t i = 0; i < si->fields.size(); i++) put(lay->getElementOffset(field_slot(st, i)), laid_out(si->fields[i], st->fields[i].type));
         } else {
             auto *at_ = cast<ArrayType>(t);
             auto *ai = cast<hir::ArrayInit>(e);
@@ -559,8 +575,12 @@ private:
             auto *si = cast<hir::StructInit>(e);
             auto *st = cast<StructType>(t);
             std::vector<llvm::Constant *> fields;
-            for (size_t i = 0; i < si->fields.size(); i++) fields.push_back(constant(si->fields[i], st->fields[i].type));
-            return llvm::ConstantStruct::get(struct_type(st), fields);
+            llvm::StructType *lt = struct_type(st);
+            std::vector<llvm::Constant *> elems(lt->getNumElements(), nullptr);
+            for (size_t i = 0; i < si->fields.size(); i++) elems[field_slot(st, i)] = constant(si->fields[i], st->fields[i].type);
+            for (unsigned j = 0; j < elems.size(); j++)
+                if (!elems[j]) elems[j] = llvm::Constant::getNullValue(lt->getElementType(j)); // @align 的对齐元素
+            return llvm::ConstantStruct::get(lt, elems);
         }
         case hir::EK::array_init: {
             auto *ai = cast<hir::ArrayInit>(e);
@@ -863,7 +883,7 @@ private:
         llvm::StructType *lt = struct_type(ct);
         for (size_t j = 0; j < f->captured.size() && j < ct->fields.size(); j++) {
             hir::Local *l = f->captured[j];
-            llvm::Value *field = b_.CreateStructGEP(lt, ctx, (unsigned)j);
+            llvm::Value *field = b_.CreateStructGEP(lt, ctx, field_slot(ct, j));
             llvm::Value *addr = f->captured_by_value ? field : b_.CreateLoad(ptr_t(), field);
             llvm::Value *slot = new_slot(cp->type, l->name + ".ref");
             b_.CreateStore(addr, slot);
@@ -1403,6 +1423,19 @@ private:
         }
         case hir::SK::return_: {
             auto *r = cast<hir::ReturnStmt>(s);
+            if (auto *c = llvm::dyn_cast_or_null<hir::Call>(r->value); c && c->tail) {
+                // return #tail f(x)：musttail，调用后面紧跟 ret 它的结果（原型一样、没有 defer 是检查时查过的）；
+                // 成对的结果拆开的那几条（extractvalue）删掉：直接把调用的结果原样返回
+                emit(c);
+                llvm::CallInst *ci = last_call_;
+                ci->setTailCallKind(llvm::CallInst::TCK_MustTail);
+                llvm::BasicBlock *bb = ci->getParent();
+                while (&bb->back() != ci) bb->back().eraseFromParent();
+                b_.SetInsertPoint(bb);
+                if (ci->getType()->isVoidTy()) b_.CreateRetVoid();
+                else b_.CreateRet(ci);
+                break;
+            }
             // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）
             Val v;
             if (r->value) {
@@ -1566,7 +1599,7 @@ private:
             auto *si = cast<hir::StructInit>(e);
             auto *st = cast<StructType>(e->type);
             llvm::StructType *lt = struct_type(st);
-            for (size_t i = 0; i < si->fields.size(); i++) emit_into(si->fields[i], b_.CreateStructGEP(lt, dst, (unsigned)i));
+            for (size_t i = 0; i < si->fields.size(); i++) emit_into(si->fields[i], b_.CreateStructGEP(lt, dst, field_slot(st, i)));
             return;
         }
         case hir::EK::array_init: {
@@ -1889,6 +1922,11 @@ private:
         case hir::Intr::bounds:
             if (checks()) bounds(v[0].a, v[1].a, x->span);
             return v[0];
+        case hir::Intr::prefetch: { // 第四个参数 1：数据缓存
+            unsigned rw = (unsigned)cast<hir::IntConst>(x->args[1])->value.getZExtValue(), loc = (unsigned)cast<hir::IntConst>(x->args[2])->value.getZExtValue();
+            b_.CreateIntrinsic(I::prefetch, {ptr_t()}, {v[0].a, b_.getInt32(rw), b_.getInt32(loc), b_.getInt32(1)});
+            return {};
+        }
         case hir::Intr::splat: case hir::Intr::vec_load: case hir::Intr::vec_store: case hir::Intr::shuffle: case hir::Intr::select: case hir::Intr::reduce_add:
         case hir::Intr::reduce_mul: case hir::Intr::reduce_min: case hir::Intr::reduce_max: case hir::Intr::reduce_and: case hir::Intr::reduce_or: case hir::Intr::reduce_xor:
         case hir::Intr::transpose: case hir::Intr::mat_mul:
@@ -1972,7 +2010,7 @@ private:
             auto *st = cast<StructType>(f->base->type);
             llvm::Value *base = place_or_temp(f->base);
             at(e->span);
-            llvm::Value *p = b_.CreateStructGEP(struct_type(st), base, f->index);
+            llvm::Value *p = b_.CreateStructGEP(struct_type(st), base, field_slot(st, f->index));
             if (st->byte_packed || unaligned_.count(base)) unaligned_.insert(p); // @layout(.packed) 的字段：地址可能没对齐
             return p;
         }
@@ -2524,6 +2562,7 @@ private:
         at(span);
         llvm::CallInst *call = b_.CreateCall(fty, callee, args);
         call->setAttributes(attrs);
+        last_call_ = call;
         if (ret_type->kind == TK::noreturn) {
             b_.CreateUnreachable();
             dead_block();
@@ -2812,6 +2851,8 @@ private:
     std::map<u32, llvm::DIFile *> files_;
     llvm::DenseMap<const Type *, llvm::DIType *> di_types_;
     llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
+    llvm::DenseMap<const StructType *, std::vector<unsigned>> slots_; // 有 @align 的结构体：字段 → IR 里的元素下标
+    llvm::CallInst *last_call_ = nullptr; // 刚生成的调用（return #tail 要给它标 musttail）
     llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
     llvm::DenseSet<llvm::Value *> unaligned_; // @layout(.packed) 的字段的地址：读写按 1 字节对齐
     llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素

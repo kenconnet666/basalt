@@ -325,6 +325,10 @@ void Checker::resolve_variants(UnionType *ut) {
 }
 
 void Checker::resolve_fields(StructType *st) {
+    // 类型上的 @align(n)：布局算大小时就要，在这里读（别的类型属性在 apply_type_attrs 里）
+    if (auto it = type_attrs_.find(st); it != type_attrs_.end())
+        for (const Attr &a : it->second.attrs)
+            if (a.name == "align") st->align = attr_align(a);
     for (const FieldDecl &f : st->decl->fields) {
         if (st->field_index(f.name) >= 0) {
             D.error("S003", f.span, "field '" + f.name + "' is declared twice");
@@ -342,12 +346,14 @@ void Checker::resolve_fields(StructType *st) {
         for (const Attr &a : f.attrs) {
             if (a.name == "deprecated") sf.deprecated = deprecation(a);
             else if (a.name == "bits") D.error("S025", a.span, "'@bits' was removed: lay bits out with a 'packed struct(u8) { kind: u3, … }'");
-            else if (a.name == "align") unsupported(a.span, "'@align' on a field (comes with explicit struct layout)");
+            else if (a.name == "align") sf.align = attr_align(a); // 生成时在它前面放一个零长、按 n 对齐的元素
             else if (a.name == "delegate") delegates_[st].push_back({st->fields.size(), &a}); // 方法都登记了再生成
             else attr_misplaced(a, "a field");
         }
         st->fields.push_back(sf);
     }
+    if (st->decl->packed && (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })))
+        D.error("S025", st->span, "a 'packed struct(…)' is laid out by bits; '@align' doesn't apply to it or its fields");
     if (st->decl->packed) packed_layout(st);
     // 默认值：类型都定了再查（默认值里可能用到别的结构体）
     for (size_t i = 0; i < st->decl->fields.size() && i < st->fields.size(); i++) {

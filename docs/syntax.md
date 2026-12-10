@@ -262,7 +262,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
 | `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |
-| `@align(64)` | 结构体、字段、变量 | `align 64`（字段的对齐由编译器插显式的填充，LLVM 的结构体类型表达不了；变量的做了，字段、类型的还没做） |
+| `@align(64)` | 结构体、字段（写在类型后面：`b: u32 @align(64)`）、变量 | 变量是 `align 64`；字段、结构体同 C 的 `alignas`（前面补到对齐、整个按它对齐、大小补到它的倍数），IR 里在那个字段（或结构体的最前面）放一个零长的 `[0 x <64 x i8>]`——大小 0、对齐 64，LLVM 自己的布局就对上了（第六批，自己定的）；和 packed struct、`@layout(.packed)` 不混 |
 | `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
@@ -282,7 +282,7 @@ fn dot8(a: []const f32, b: []const f32) f32 { … }       // 整个函数允许�
 
 - 以前的 `@bits(n)`（照 C 的位域排，两个平台排法不完全一样）去掉了，换成任意位宽的整数 + `packed struct`（用户 2026-12-09 按建议定）。C 头文件里的位域照 clang 的布局读写。
 - 实现的边界（2026-12-10 自己定的）：`@layout(.packed)` 的字段只收数、`bool`、枚举、指针、数组和别的紧排的结构体（读写按 1 字节对齐），字段不能取地址、不能当要指针的 `self`（地址可能没对齐，指针类型里又没有对齐）；
-  `@align` 现在只用在全局和局部变量上，用在结构体和字段上要自己排布局（插显式的填充），跟和 C 对布局的第五批；`@float_mode` 现在只认 `.fast` / `.strict`、只用在函数上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。
+  `@align` 用在全局和局部变量、结构体和字段上（类型上的只用在结构体上）；`@float_mode` 现在只认 `.fast` / `.strict`、只用在函数上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。
 
 ## 5. 结构体和方法
 
@@ -1186,8 +1186,8 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#assume(c)` | 告诉优化器 `c` 成立（debug 档查，不成立就 panic） | `llvm.assume` |
 | `#expect(x, v)` / `#expect(x, v, p)` | `x` 多半是 `v`（可以给概率）；`#likely` / `#unlikely` 是它的简写 | `llvm.expect` / `expect.with.probability` |
 | `#is_constant(x)` | 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） | `llvm.is.constant` |
-| `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取 | `llvm.prefetch` |
-| `return #tail f(x);` | 保证尾调用（调用方和被调的参数、返回类型要对得上，对不上是编译错误）；解释器的分派、状态机用 | `musttail`（C 保证不了） |
+| `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取（只是提示；p 是指针，选项都可以不写：默认读、locality 3） | `llvm.prefetch` |
+| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer / scope 的释放；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了） | `musttail`（C 保证不了） |
 | `#return_address()` / `#frame_address()` | 返回地址 / 帧地址 | `llvm.returnaddress` / `frameaddress` |
 | `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
 | `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |

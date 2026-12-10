@@ -184,6 +184,7 @@ struct StructField {
     hir::Expr *default_value = nullptr; // 常量；为空是没有默认值
     Span span;
     const std::string *deprecated = nullptr; // @deprecated("…")：用到时警告 S105
+    u32 align = 0; // @align(n)：至少按 n 对齐（0 是按类型自己的）
 };
 
 // 按声明各是各的类型（结构体、枚举、联合）：有名字、有方法、先建对象再解析（能指回自己）
@@ -206,6 +207,7 @@ struct StructType : NamedType {
     IntType *backing = nullptr;  // packed struct(u8)：按位排，整个就是这个整数（syntax.md 第 5 节）
     std::vector<u16> bit_offset; // packed struct：每个字段从第几位起
     bool byte_packed = false;    // @layout(.packed)：按字节紧排、没有填充
+    u32 align = 0;               // 类型上的 @align(n)：整个至少按 n 对齐（大小跟着补齐）
     StructType() : NamedType(TK::struct_) {}
     bool is_tuple() const { return shape == Shape::tuple; }
     bool structural() const { return shape != Shape::declared; }
@@ -351,6 +353,7 @@ bool is_string(const Type *t); // []const u8 或 []u8
 u64 type_size(const Type *t);
 u64 type_align(const Type *t);
 u64 field_offset(const StructType *s, size_t index); // #offset_of
+u64 field_align(const StructType *s, size_t index);  // 字段实际的对齐（类型的和 @align 取大的；@layout(.packed) 是 1）
 // 只在编译期有的（类型、反射的记录、里面放着它们的）：不能留到运行时
 bool comptime_only(const Type *t);
 

@@ -391,6 +391,40 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         hir::Expr *call = P.make<hir::CallValue>(sig->ret, s, f, closure ? with_ctx(sig) : sig, closure, std::move(xs));
         return P.make<hir::StmtExpr>(call->type, s, pre, call);
     }
+    // #prefetch(p) / #prefetch(p, .{ .rw = .write, .locality = 1 })：提示 CPU 先把 p 所在的缓存行读进来（llvm.prefetch，只是提示）；
+    // locality 0～3：越大越往离 CPU 近的缓存放（默认 3）
+    if (name == "prefetch") {
+        if (!takes(1, 2)) return error_expr(s);
+        hir::Expr *p = check(args[0], nullptr);
+        if (p->type->kind == TK::error) return error_expr(s);
+        Type *pt = p->type;
+        if (auto *o = dyn_cast<OptionalType>(pt); o && o->is_pointer()) pt = o->elem;
+        if (!isa<PointerType>(pt)) {
+            D.error("S002", args[0]->span, "'#prefetch' takes a pointer, found " + type_name(p->type));
+            return error_expr(s);
+        }
+        unsigned rw = 0, locality = 3;
+        if (args.size() == 2) {
+            auto *ai = dyn_cast<AnonInit>(args[1]);
+            const char *usage = "'#prefetch' options are '.{ .rw = .read or .write, .locality = 0 to 3 }'";
+            if (!ai) {
+                D.error("S010", args[1]->span, usage);
+                return error_expr(s);
+            }
+            for (const InitItem &it : ai->items) {
+                auto *el = dyn_cast<EnumLit>(it.value);
+                std::optional<APInt> v = it.name == "locality" ? const_int(ct_known(check(it.value, T.u8_t()))) : std::nullopt;
+                if (it.name == "rw" && el && (el->name == "read" || el->name == "write")) rw = el->name == "write";
+                else if (it.name == "locality" && v && v->ule(3)) locality = (unsigned)v->getZExtValue();
+                else {
+                    D.error("S010", it.value->span, usage);
+                    return error_expr(s);
+                }
+            }
+        }
+        auto u8c = [&](unsigned v) { return P.make<hir::IntConst>(T.u8_t(), s, APInt(8, v)); };
+        return make(T.void_t(), hir::Intr::prefetch, {p, u8c(rw), u8c(locality)});
+    }
     // 浮点的 #sqrt / #floor / #ceil / #trunc / #round（远离 0 的四舍五入）/ #fma(a, b, c)（a * b + c 只舍入一次）：
     // 没写类型的字面量是 f64；整数要先 as 成浮点（不偷偷转）。#trunc(T, x) 两个参数的是整数截断（另一个内建）
     if (name == "sqrt" || name == "floor" || name == "ceil" || (name == "trunc" && args.size() == 1) || name == "round" || name == "fma") {

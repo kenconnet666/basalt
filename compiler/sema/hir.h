@@ -196,6 +196,7 @@ struct AddrOf : ExprOf<EK::addr_of> {
 struct Call : ExprOf<EK::call> {
     Function *callee;
     std::vector<Expr *> args;
+    bool tail = false; // return #tail f(x)：保证尾调用（musttail；检查时查过签名一样、没有要跑的 defer）
     Call(Type *t, Span s, Function *f, std::vector<Expr *> a) : ExprOf(t, s), callee(f), args(std::move(a)) {}
 };
 
@@ -395,6 +396,7 @@ enum class Intr : u8 {
     panic,                                 // #panic(msg)：noreturn
     compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
     bounds,                                // {i, n}：debug 档查 i < n，值就是 i（矩阵 m[r, c] 的行、列各查各的）
+    prefetch,                              // {p, 写不写, 局部性}：llvm.prefetch（后两个是 u8 的 IntConst）
     // 向量 / 矩阵（第六批，check/vectors.cpp）：结果的类型就是 Intrinsic 的类型
     splat,                                 // {x}：广播到每个分量
     vec_load, vec_store,                   // {切片或 [*]T, 对齐}、{切片或 [*]T, v, 对齐}：对齐是 u8 的 IntConst（0 按分量、 1 按向量）
