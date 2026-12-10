@@ -40,6 +40,13 @@ uint8_t *bs_test_alloc(size_t size, size_t align);
 bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align);
 void bs_test_free(uint8_t *p, size_t size, size_t align);
 
+// 有栈协程（std.co.Coroutine）：按页要栈（*size 取整后写回、下面带保护页，返回能用的最低地址）、还栈；
+// 在 [lo, lo + size) 上排好第一次切进去的样子（从 fn(arg) 开始，fn 不返回）；切换：寄存器压在当前栈上、栈顶存进 *from，换到 to
+uint8_t *bs_stack_alloc(size_t *size);
+void bs_stack_free(uint8_t *lo, size_t size);
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg);
+void bs_ctx_switch(void **from, void *to);
+
 // []const u8 的 ==：比内容（syntax.md 第 8 节）
 static inline bool bs_str_eq(bs_slice_const_u8 a, bs_slice_const_u8 b) {
     return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, a.len) == 0);

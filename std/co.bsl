@@ -1,4 +1,6 @@
-//! 无栈协程（syntax.md 第 19.1 节，LLVM 的协程 pass）：async fn 的返回类型决定是哪种。
+//! 协程（std.md 第 3.2 节）：无栈的（async fn，syntax.md 第 19.1 节，LLVM 的协程 pass）和有栈的（Coroutine，文件后半）。
+//!
+//! 无栈的：async fn 的返回类型决定是哪种。
 //!
 //!     async fn count(n: u32) co.Gen(u32) {          // 生成器：yield 出值
 //!         for (0..n) |i| yield i as u32;
@@ -16,6 +18,23 @@
 //! 边界：一个生成器 / 任务只有一个主人（不要复制以后两边都用）；await / run() 以后任务就放掉了；next() 到 null 以后再 next() 还是 null；
 //! 销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 defer / scope 的释放。
 //! 现在没有事件循环：任务里没有真正要等的东西，run() 一次 resume 就跑完（里面的 await 一个接一个跑）。
+//!
+//! 有栈的：普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；C 回调里挂起）。
+//!
+//!     fn patrol(e: *Enemy) co.Error!void {
+//!         while (true) {
+//!             e.walk_to(0);  try co.wait_frames(60);       // 让出 60 次；被取消时返回 error.canceled
+//!             e.walk_to(10); try co.wait_frames(60);
+//!         }
+//!     }
+//!     scope c = try co.spawn(.{}, patrol, .{ &enemy });
+//!     c.resume();                                        // 每帧一次；跑到下一次让出或者做完
+//!     // scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑）再放掉栈
+//!
+//! 做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
+//! 只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
+//! 边界：协程绑在创建它的线程上（换线程 resume 不查）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
+//! 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
 //! 还没做：事件版 Io 和它的事件循环、co.Stream(T) / for await、co.all / any、结构化并发和取消（第七批接着做）。
 
 import std.mem;
@@ -86,3 +105,145 @@ pub const Task(T: type) = struct {
         #coro_destroy(self.handle);
     }
 };
+
+// ---------------------------------------------------------------- 有栈协程
+
+extern fn bs_stack_alloc(size: *usize) ?[*]u8;
+extern fn bs_stack_free(lo: [*]u8, size: usize) void;
+extern fn bs_ctx_make(lo: [*]u8, size: usize, f: *fn (?*anyopaque) void, arg: ?*anyopaque) ?*anyopaque;
+extern fn bs_ctx_switch(from: *?*anyopaque, to: ?*anyopaque) void;
+
+/// 让出的函数都返回它：协程被取消时是 error.canceled，一路 try 出去
+pub const Error = error{canceled};
+
+pub const Options = struct {
+    stack_size: usize = 56 * 1024, // 能用的栈（取整到页；另外有一页保护页）
+};
+
+const State = enum(u8) { created, running, suspended, done };
+
+// 不分返回类型的部分：栈、两边的栈顶、状态（在交接的那一块的最前面）
+const Fiber = struct {
+    sp: ?*anyopaque, // 它挂起时的栈顶
+    back: ?*anyopaque, // resume 它的那边的栈顶
+    outer: ?*Fiber, // resume 它之前的当前协程（协程里再 resume 别的）
+    lo: [*]u8, // 栈（bs_stack_alloc 给的）
+    size: usize,
+    state: State,
+    canceled: bool,
+};
+
+threadlocal var current_fiber: ?*Fiber = null;
+
+fn switch_in(f: *Fiber) void {
+    f.outer = current_fiber;
+    current_fiber = f;
+    f.state = .running;
+    bs_ctx_switch(&f.back, f.sp);
+}
+
+fn switch_out(f: *Fiber, to: State) void {
+    f.state = to;
+    current_fiber = f.outer;
+    bs_ctx_switch(&f.sp, f.back);
+}
+
+/// 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
+pub fn yield_now() Error!void {
+    const f = current_fiber orelse #panic("co.yield_now: not inside a coroutine");
+    if (f.canceled) return error.canceled;
+    switch_out(f, .suspended);
+    if (f.canceled) return error.canceled;
+}
+
+/// 让出 n 次（按帧推进的脚本：每帧 resume 一次）
+pub fn wait_frames(n: u32) Error!void {
+    for (0..n) |_| try yield_now();
+}
+
+/// 现在在不在有栈协程里
+pub fn in_coroutine() bool {
+    return current_fiber != null;
+}
+
+// 交接的一块（放在栈的最上面）：Fiber 在最前面、结果、函数和参数
+const Block(F: type, A: type, R: type) = struct {
+    fiber: Fiber,
+    result: R,
+    f: F,
+    args: A,
+
+    // 协程的入口（运行时的跳板调的，不返回）：跑完就切回去、不再回来
+    fn entry(p: ?*anyopaque) void {
+        const self = p.? as *Self;
+        if (R == void) {
+            #call(self.f, self.args);
+        } else {
+            self.result = #call(self.f, self.args);
+        }
+        switch_out(&self.fiber, .done);
+        #panic("co: a finished coroutine was resumed");
+    }
+};
+
+/// 有栈协程；R 是函数的返回值（让出的函数一般是 co.Error!void）
+pub const Coroutine(R: type) = struct {
+    fiber: ?*Fiber, // deinit 以后是 null
+    out: *R,
+
+    /// 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
+    pub fn resume(self: *Self) void {
+        const f = self.fiber orelse #panic("co.Coroutine.resume: already released");
+        if (f.state == .done) #panic("co.Coroutine.resume: it has finished");
+        if (f.state == .running) #panic("co.Coroutine.resume: it is running (resumed from inside itself?)");
+        switch_in(f);
+    }
+
+    pub fn is_done(self: *const Self) bool {
+        const f = self.fiber orelse return true;
+        return f.state == .done;
+    }
+
+    /// 做完以后的返回值
+    pub fn result(self: *const Self) R {
+        if (!self.is_done()) #panic("co.Coroutine.result: it hasn't finished");
+        return self.out.*;
+    }
+
+    /// 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
+    pub fn cancel(self: *Self) void {
+        const f = self.fiber orelse return;
+        if (f.state == .done) return;
+        f.canceled = true;
+        if (f.state == .created) {
+            f.state = .done;
+            return;
+        }
+        if (f.state == .suspended) switch_in(f);
+    }
+
+    /// 放掉栈：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
+    pub fn deinit(self: *Self) void {
+        const f = self.fiber orelse return;
+        if (f.state == .running) #panic("co.Coroutine.deinit: it is running");
+        self.cancel();
+        if (f.state != .done) #panic("co.Coroutine.deinit: it was canceled but kept going (an error.canceled was swallowed?)");
+        self.fiber = null;
+        bs_stack_free(f.lo, f.size);
+    }
+};
+
+/// 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
+pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)) {
+    const block_size = #size_of(Block(F, A, #return_type(F)));
+    var size = opts.stack_size + block_size + 64;
+    const lo = bs_stack_alloc(&size) orelse return error.out_of_memory;
+    // 交接的一块放在最上面（按 64 对齐），下面是栈
+    const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);
+    const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);
+    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo = lo, .size = size, .state = .created, .canceled = false };
+    b.f = f;
+    b.args = args;
+    b.fiber.sp = bs_ctx_make(lo, at - #int_from_ptr(lo), Block(F, A, #return_type(F)).entry, b);
+    return .{ .fiber = &b.fiber, .out = &b.result };
+}

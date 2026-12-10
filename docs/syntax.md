@@ -2261,10 +2261,10 @@ fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) !void {
     };
 }
 
-fn patrol(c: *co.Coroutine, e: *Enemy) !void {                    // 按帧推进的脚本（有栈协程）
+fn patrol(e: *Enemy) co.Error!void {                              // 按帧推进的脚本（有栈协程，co.spawn 起）
     while (true) {
-        e.walk_to(.{ .x = 0 });  try co.wait_frames(c, 60);       // 被取消时返回 error.canceled
-        e.walk_to(.{ .x = 10 }); try co.wait_frames(c, 60);
+        e.walk_to(.{ .x = 0 });  try co.wait_frames(60);          // 被取消时返回 error.canceled
+        e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
     }
 }
 ```

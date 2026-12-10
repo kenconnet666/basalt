@@ -318,37 +318,40 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 ### 3.2 协程 `std.co`（自己写；有栈的切栈在运行时，参考 minicoro）
 
 ```zig
-// 按帧推进的脚本：每帧 resume 一次
-fn patrol(c: *co.Coroutine, e: *Enemy) !void {
+// 按帧推进的脚本：每帧 resume 一次；让出写在多深的普通函数里都行
+fn patrol(e: *Enemy) co.Error!void {
     while (true) {
-        e.walk_to(.{ .x = 0 });  try co.wait_frames(c, 60);   // 让出；被取消时返回 error.canceled
-        e.walk_to(.{ .x = 10 }); try co.wait_frames(c, 60);
+        e.walk_to(.{ .x = 0 });  try co.wait_frames(60);   // 让出 60 次；被取消时返回 error.canceled
+        e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
     }
 }
+scope c = try co.spawn(.{}, patrol, .{ &enemy });   // 函数 + 参数元组（同 thread.spawn），先不跑
+c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
+// scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑），再放掉栈
 
-// 生成器
-fn count_to(c: *co.Coroutine, n: u32) !void {
-    for (0..n) |i| try co.yield_value(c, i as u32);
-}
-scope g = try co.Gen(u32).init(a, count_to, .{ 10 });
-while (g.next()) |x| io.print($"{x}\n");     // 中途 break：scope 结束时取消它，它的 defer 照跑
+// 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }
 ```
 
-- 栈大小可配（默认 56 KB，同 minicoro 的默认），栈从分配器拿；调试器里每个协程是一段独立的栈。
-- 切栈是运行时里的一小段汇编（Win64 和 SysV 各一份，存取该保存的寄存器，Windows 上连 TIB 里的栈范围一起换），别的都是 basalt。
+- 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
+  协程里可以再 resume 别的协程（它让出时回到 resume 它的地方）；`co.Coroutine(R)` 的 R 是函数的返回值。
+- 栈大小可配（`.stack_size`，默认 56 KB，同 minicoro 的默认）。改了做法（自己定的）：栈不从分配器拿，按页向系统要（`VirtualAlloc` / `mmap`），
+  最下面一页是保护页（两个档都有，只占地址空间；保护页要按页的内存），函数、参数、结果放在栈的最上面，一个协程一次系统调用；调试器里每个协程是一段独立的栈。
+- 切栈是运行时里的一小段汇编（`bs_ctx_switch`，Win64 和 SysV 各一份）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
+  Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）和 FiberData 一起换（C++ 异常、SEH 展开看它们）；
+  入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。别的都是 basalt。
 - 无栈的也在这里（用户 2026-12-09 定加回 `async` / `yield`，和有栈的同一批做）：`async fn` 的帧由编译器生成（syntax.md 第 19.1 节），`co.Gen(T)` 的 `next()`、
-  `co.Task(T)` 交给 `Io` 的事件循环推；一个协程只占一个帧，适合几十万个轻量任务。上面的生成器写成无栈的就是 `async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }`。
+  `co.Task(T)` 交给 `Io` 的事件循环推；一个协程只占一个帧，适合几十万个轻量任务。
 
 边界情况：
 
 | 情况 | 怎么办 |
 |---|---|
-| 销毁一个挂着的协程 | 先 `co.cancel(c)`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` / `scope` 都跑；直接销毁挂着的协程 debug 档 panic（它的 `defer` 不会跑） |
+| 销毁一个挂着的协程 | `c.deinit()`（`scope` 结束）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` / `scope` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`scope` 就够） |
 | 让出的函数 | 都返回 `error{canceled}!void`，所以要 `try`：取消靠它一路退出来 |
-| 协程栈溢出 | debug 档栈的末尾放一页保护页（按页分配栈），溢出时崩溃处理打出"协程栈溢出"和是哪个协程；release 档按配的大小，文档建议按用途配 |
-| 在别的线程 `resume` | 默认协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的），换线程 debug 档 panic；要能换的创建时写 `.migratable = true` |
+| 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
+| 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；还没做：换线程 debug 档 panic、`.migratable = true` |
 | 拿着线程锁让出 | debug 档 panic |
-| 生成器做完了还 `next` | 返回 `null` |
+| 生成器做完了还 `next` | 返回 `null`；有栈协程做完了还 `resume` panic（先看 `is_done()`） |
 | 协程里调 C 库 | 可以（C 代码就跑在协程的栈上）；C 库要是自己拿锁、存线程局部状态，跨让出时照 C 库的规矩 |
 
 ### 3.3 IO `std.io`
