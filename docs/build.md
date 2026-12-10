@@ -1,0 +1,266 @@
+# 模块、包、测试和构建
+
+写法见 [syntax.md](syntax.md)（第 1 节模块、第 17 节 C 互通、第 18 节测试、第 20 节热重载），常驻进程和直接出 IR 见 [daemon.md](daemon.md)、[llvm.md](llvm.md)。
+（本篇是生成 C 那版写的，里面"生成的 `.h` / `.c`""调 clang 编"这类说法按新路线理解成"一个模块一个 LLVM 模块""进程内出目标文件"；做到哪改哪。）
+这一篇讲规则：import 怎么找名字、包怎么描述和下载、测试怎么跑、构建怎么编和缓存、工具链里有什么。用户 2026-12-09 定了"能简单就简单"，
+第 6 节列了明确不做的。
+
+## 1. 模块和 import
+
+一个 `.bsl` 文件是一个模块，生成一对 `.h` / `.c`。
+
+```zig
+import std.mem;                     // 名字是最后一段：mem.copy(…)
+import std.{List, HashMap};         // 带进具体的名字
+import std.mem.{copy, eql};         // 模块里的具体函数
+import std.fmt as f;                // 起别名
+import std.*;                       // 带进 std/index.bsl 导出的全部（用到才解析）
+import .lexer;                      // 这个文件所在的文件夹里的 lexer.bsl
+import ..util.text;                 // 往上一层
+import engine.render.{Mesh};        // 依赖的包
+pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块时也看得见
+```
+
+- **哪些不用手写 import**（用户 2026-12-09 定，取代"同文件夹 `index.bsl` 导出的免写"）：
+  1. **同一个文件夹里，别的文件 `pub` 的声明直接用名字**（`render/draw.bsl` 里直接写 `Mesh`，它是 `render/mesh.bsl` 的 `pub const Mesh`）；`index.bsl` 也是这个文件夹的一个文件；
+  2. **`index.bsl` 里写的自动导入**：和导出是两部分——`pub …` / `pub import …` 是**导出**（别的文件夹、别的包看得见的）；`auto import …;` 是**这个文件夹的自动导入**
+     （这个文件夹的每个文件不写 import 就有这些名字，写法同 `import`：`auto import std.io;`、`auto import std.{List, HashMap};`；`auto import` 这个写法是自己定的）；
+  3. **父目录的自动导入对子文件夹也生效**：一个文件能用的自动导入 = 它所在文件夹往上一直到包根，每一层 `index.bsl` 的 `auto import`；
+  4. 别的都要写 import：子文件夹里的、父目录里的普通文件、别的包。编辑器补全时自动加 import。
+  - 冲突：近的盖远的——这个文件自己的声明、import、局部变量 > 同文件夹别的文件的 `pub` > 本文件夹的 `auto import` > 父目录的 `auto import`；
+    同一层里两处给了同一个名字（两个兄弟文件都 `pub` 了 `Mesh`、两条 `auto import` 绑了同一个名字）用到时报错，提示写 `import .mesh.{Mesh};` 选一个；
+  - 只在包里（有 `package.jsonc` 的目录往下）生效：散文件的隐式包只有它自己，同目录的别的 `.bsl` 不算兄弟；
+  - 代价：要知道兄弟文件 `pub` 了什么，同文件夹的文件都要解析（只解析、不检查没用到的）；
+  - C 里：用到了才 `#include` 那个模块的头文件，名字照常带前缀，生成的 C 和写了 import 一样。
+- 只能写在文件顶层；包里的文件出不了包的目录（`..` 到包根为止）。
+- 路径里文件夹后面的最后一段：先找它里面的文件（大小写要对上）、子文件夹，都不是就是文件夹 `index.bsl` 里的声明（`import .collections.{List}`，自己定的）。
+  `index.bsl` 转出兄弟文件的声明（`pub import .list.{List};`）和那个文件自己的 `pub` 算同一个，不报歧义。
+- 名字查找的顺序：局部变量 → 这个文件的声明和 import 的名字 → 同文件夹别的文件 `pub` 的 → 本文件夹和往上各层 `index.bsl` 的 `auto import`（近的先）→ `import 路径.*` 带进来的 → 包名（基本类型 `i32`、`bool`……是保留的名字，不能重新声明）。两个 `.*` 都有的名字用到时报错。
+- 没用到的 import 是警告。
+- 包内的模块可以互相 import；包之间单向依赖，有环报错。
+- std 也照这个规矩：别的包（你的程序）只看得见 `std/index.bsl` 导出的，`import std.io` 的 `io` 就是那里 `pub import .io;` 转出的。
+- `builtin` 是编译器生成的模块（`import builtin;`）：`builtin.os`（`.windows` / `.linux`）、`builtin.arch`（`.x86_64`）、`builtin.mode`（`.debug` / `.release`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）；C 里是模块 `builtin` 的常量 `builtin_mode`。
+
+### 1.1 落到 C 上
+
+| basalt | C |
+|---|---|
+| 不写 `pub` | `static`，只在本模块的 `.c` 里 |
+| `pub`（包内可见） | 外部链接，声明在本模块的 `.h` 里 |
+| 包的根 `index.bsl` 导出的 | 进包的公开头文件 `include/<包名>.h`，C / C++ 直接 include |
+| `import engine.render;` | `#include "engine_render.h"` |
+| `render.Mesh`、`render.draw(…)` | `engine_render_Mesh`、`engine_render_draw(…)` |
+
+- **生成的文件平铺**在 `basalt-out/c/` 里，文件名就是名字前缀（`engine_render.h` / `.c`；自己定的：和 C 里的名字一一对应、不用建目录、名字前缀不撞文件就不撞）。
+- **名字前缀**：包名 + 模块的路径，用 `_` 连起来（`std/mem.bsl` 的 `copy` → `std_mem_copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"` → `eng_render_Mesh`。
+- **头文件只放声明**（类型、函数签名、`extern` 的全局变量），不放函数体：只改函数体时头文件不变，依赖它的模块不用重编。`inline fn`、泛型实例在使用方展开，改了它们使用方要重编。
+- 包内模块互相 import 时，生成的头文件靠前置声明（`typedef struct X X;`）解环；按值包含的结构体按依赖顺序排（按值互相包含本来就不可能）。
+- 编译加 `-ffunction-sections -fdata-sections`，链接时 `--gc-sections` / `/OPT:REF` 删掉没用到的函数：import 了整个 std 也只链用到的。
+- C 头文件当模块：`package.jsonc` 的 `"c"` 的 `"modules"` 起名，`import sqlite;` 照样写（syntax.md 第 17 节）。
+
+## 2. 包
+
+有 `package.jsonc` 的目录是一个包：可见性、发布、编译参数的单位。
+
+```jsonc
+{
+  "name": "game",
+  "prefix": "game",                                 // 可选：生成的 C 名字的前缀，默认就是 name
+  "deps": {
+    "engine": { "path": "../engine" },              // 本地的包
+    "json":   { "url": "https://github.com/someone/json/releases/download/v1.2.0/json.tar.gz", "hash": "…" }
+  },
+  "overrides": {                                    // 依赖的依赖里所有 json 都用这一个
+    "json": { "url": "https://github.com/someone/json/releases/download/v1.3.0/json.tar.gz", "hash": "…" }
+  },
+  "optimize": { "engine": "O0" },                   // 可选：按包改编译档（默认见第 4.2 节），比如要单步进 engine
+  "c": {                                            // C / C++ 的部分，见 syntax.md 第 17.1 节
+    "sources": ["vendor/sqlite3.c"],
+    "modules": { "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] } }
+  }
+}
+```
+
+- **外部包**（用户 2026-12-07 定）：没有官方仓库，依赖写 GitHub release 产物的链接 + 哈希，链接 + 哈希就是钉死的版本，不做版本求解、不要锁文件（同 Zig 的 `build.zig.zon`）。
+  - `basalt add <链接> [名字]`：下载、算哈希、写进 `package.jsonc` 的 `deps`（别的文字、注释照原样；名字默认是包自己 `package.jsonc` 的 `name`）；
+  - 哈希算解开后的文件（相对路径 + 内容，`sha256-` 开头），不算压缩包（压缩方式变了不影响）；只有一个顶层目录时去掉它（GitHub 的源码包是 `仓库-版本/` 一层）；
+  - 下载的包解进全机器一份的 `pkgs/<哈希>/`（Windows `%LOCALAPPDATA%\basalt\pkgs`，Linux `~/.local/share/basalt/pkgs`，`BASALT_PKGS_DIR` 改），只读，之后离线也能编；
+    缺的在 `basalt build` / `run` / `test` 读依赖图时下载（打一行 `basalt: fetching …`），哈希对不上报错；
+  - 下载和构建都不执行包里的代码（构建描述是 jsonc）；私有仓库的令牌 `BASALT_GITHUB_TOKEN`（只发给 github 的地址）、镜像 `BASALT_PACKAGE_MIRROR`（换掉 `https://github.com/` 这个前缀）从环境变量读；
+  - 下载用 curl、解压用 tar（Windows 用 System32 里自带的；Linux 上 `.zip` 用 unzip）（自己定的：两个系统都自带，不用再编一个 HTTP 客户端）。
+- **一个包在一次构建里只有一个版本**（用户 2026-12-09 定）：依赖图里同一个名字的依赖来源（链接 + 哈希，或者本地目录）不一样时报错（B004），列出谁要哪个，提示在根包的 `overrides` 里选一个。
+  - `overrides` 换掉整个依赖图里同名的依赖，根包自己 `deps` 里的也算；可以写 `"url"` + `"hash"`，也可以写本地的 `"path"`（试自己改过的 fork）（自己定的）；
+  - 两个包的 C 名字前缀一样时报错（B005：生成的 C 会撞名），在其中一个的 `package.jsonc` 里写 `"prefix"`；
+  - 包的报错指到 `package.jsonc` 的行列；包和依赖有错时不检查代码（不然后面一串"名字没定义"）；
+  - 外部包里的警告不报（自己定的：用户改不了它，同 Cargo 对 crates.io 依赖的做法）；本地 `"path"` 的包是自己的代码，照报。
+- **只发源码，不发预编译的产物**（用户 2026-12-07 定）：用户在本机编，进本项目的缓存（第 4.3 节）。
+- **纯 C 的包**：只有 `"c"` 那一节的包（比如 sqlite 的合并源码 + 头文件），别人照样 `deps` 引用、`import sqlite;`。
+- **怎么拆**：文件 = 模块，一个职责，类型、实现、测试写在一起；包按职责和发布边界拆，不为编译速度拆；按层单向依赖：`std` → 基础（数学、容器）→ 引擎 → 界面库 → 应用 / 插件。
+- **散文件**：不在任何包里的 `.bsl` 也能 `basalt run x.bsl` / `basalt test x.bsl`，算一个只依赖 std 的隐式包。
+
+## 3. 测试和基准
+
+```zig
+test "解析数字" {
+    try #expect(parse("42") == 42);              // 失败时打印原文和两边的值
+}
+
+test "空字符串报错" {
+    try #expect_error(error.empty, parse(""));
+}
+
+const parse_cases = [_]Case{ .{ .text = "1", .want = 1 }, .{ .text = "42", .want = 42 } };
+
+test "解析几组" for (parse_cases) |.{ .text, .want }| {   // 表测试：每组单独跑、单独报（"解析几组[1]"）
+    try #expect(try parse(text) == want);
+}
+
+bench "解析一万个数" {
+    for (0..10_000) |i| _ = parse(nums[i]);
+}
+```
+
+- 测试写在源文件里，名字用中文；只在测试构建里编：测试块生成在**同一个模块 `.c` 的末尾**，能调本模块的 `static` 函数；普通构建里没有测试代码。
+- 测试程序的 `main` 是生成的：一张表列出全部测试（名字、函数、所在的 `.bsl` 和行），运行时按表跑、筛选、打结果（syntax.md 第 18 节）；测试构建会把根包的文件都读进来（测试块写在哪个文件里都跑），可执行文件叫 `<名字>_test`。
+- 表测试 `test "名字" for (cases) |c| { … }`（用户 2026-12-08 定）：每一组是单独的一个测试，名字后面带它在 `cases` 里的下标（`名字[2]`，从 0 起），单独报、按名字筛得到单个；
+  捕获同 `switch` 分支的（`|c|`、`|*c|`、`|.{ .input, .want }|`）。`cases` 要是数组（或指向数组的指针）：组数编译期就知道，测试表按组列出（自己定的，编译期求值第四批才有）。
+  C 里测试函数多一个参数（第几组）：`bs_err app_test_1(size_t t1) { const app_Case c = app_parse_cases.items[BS_CHECK_INDEX(t1, 2)]; … }`，表里是 `{ "名字", nullptr, 文件, 行, app_test_1, 组数 }`。
+- `basalt test [文件或目录…] [-- 名字片段…]`：跑根包里的测试（不跑依赖的），名字里含任一个片段的才跑；单进程、按顺序。
+- 每个测试有自己的测试分配器：结束时没释放的报泄漏（打出分配处的 `.bsl` 行）。
+- `panic`（越界、`.?` 没值、`#expect` 以外的断言……）用 `longjmp` 跳回测试表，这个测试算失败、后面的照跑；
+  真崩溃（访问违例、栈溢出）不接：先打出正在跑的测试名、退出，用 `basalt test --debug 名字` 在调试器里单跑那一个（看的是 `.bsl`）。
+- `basalt bench [-- 名字片段…]`：`-O2` 编，每个 `bench` 块先跑一遍预热，再重复到约 0.5 s，打每次的平均时间；不进回归测试。
+- 编译器自己的测试：生成的 C 做快照（`tests/snapshots/`，编译器一改、C 变了一眼看到，`--bless` 更新）；`tests/cases/` 里的程序编了跑、比输出。
+
+## 4. 构建
+
+### 4.1 命令和流程
+
+| 命令 | 做什么 |
+|---|---|
+| `basalt build` | 编根包，出可执行文件或库 |
+| `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 用 cr.h 热重载（syntax.md 第 20 节） |
+| `basalt test` / `basalt bench` | 第 3 节 |
+| `basalt add <链接>` | 加外部依赖 |
+| `basalt fmt [--check]` | 格式化 |
+| `basalt clean` | 删 `basalt-out/` |
+| `basalt lsp` | 语言服务器（常驻进程的一部分） |
+
+命令行连常驻进程（用户 2026-12-09 定，[daemon.md](daemon.md)），由它来编、跑测试、打包；它没在跑时命令行在自己的进程里一次性跑同一套流程（CI、干净构建走这条），结果一样。流程：
+
+1. 读 `package.jsonc`，找齐依赖（缺的下载）；
+2. 前端：解析、检查整个程序（检查用到的那些声明）；
+3. 每个模块生成 `.c` / `.h`，写到 `basalt-out/c/`（**生成的 C 留在磁盘上，随时能看**），内容是确定的（顺序、名字稳定，不带时间戳）；
+4. clang 并行编每个 `.c`（按第 4.3 节的键查缓存，命中的不编；常驻时 clang 在进程里跑，头文件的预编译开头放内存，daemon.md 第 1 节）；包里的 C / C++ 源文件一起编；
+5. lld 链接，出 `basalt-out/bin/`。
+
+### 4.2 编译档
+
+| 档 | 根包 | std 和依赖 | 检查宏 `BS_CHECKS` | 其他 |
+|---|---|---|---|---|
+| 开发（默认） | `-O0 -g` | `-O2 -g` | 开 | 带 `#line`（调试器看 `.bsl`） |
+| `--release` | `-O2 -g` | `-O2 -g` | 关 | ThinLTO（`-flto=thin`） |
+
+- 编译参数按包给（每个 `.c` 用它所在包的档），根包 `package.jsonc` 的 `"optimize"` 能改开发档里某个包（`{ "engine": "O0", "game": "O2" }`，只认 `"O0"` / `"O2"`，名字要是这次构建里的包）；泛型实例跟着使用方的档。
+- ThinLTO：编和链都加 `-flto=thin`，链接时的后端按文件并行，结果缓存在 `basalt-out/cache/lto`（`--thinlto-cache-dir`，再链接时没变的不重编）。
+- 都加 `-std=gnu23 -fwrapv -fno-strict-aliasing -ffunction-sections -fdata-sections`，链接加 `--gc-sections`，release 档再加 `--icf=all`（泛型实例每个用到的文件一份 `static`，一样的机器码合成一份；开发档不合，调用栈里的名字才不乱，syntax.md 第 12 节）；Windows 只用 llvm-mingw 的 `x86_64-w64-windows-gnu` 目标（UCRT），加 `-gcodeview` 和 `-Wl,--pdb=` 出 PDB，链接时 `-Wl,--strip-debug` 去掉 exe 里 mingw 的 CRT 带进来的 DWARF（留着的话 lldb 只读它、不看 PDB，断点落不到 `.bsl` 上）；Linux 出 DWARF。
+- `--debug-c`：不写 `#line`，在生成的 C 上调试。
+
+### 4.3 缓存
+
+- 每个项目自己一份：`basalt-out/cache/`（用户 2026-12-09 定，不做全机器共享的目标文件缓存），`basalt clean` 删掉。
+- 目标文件的键：生成的 `.c` 的内容 + 它 include 的生成头文件的内容哈希 + clang 的版本 + 编译参数；包里的 C / C++ 源文件同样按内容算。
+- libclang 读 C 头文件的结果按（头文件内容、宏定义）缓存，`windows.h` 在一个项目里只读一次。
+- 下载的包是全机器一份（第 2 节），那是源码，不算这里的缓存。
+
+### 4.4 热重载（`basalt run --hot`）
+
+写法见 [syntax.md](syntax.md) 第 20 节。用 cr.h（MIT，用户 2026-12-08 定），vendored 一份放在运行时里（有了常驻进程以后，要不要改成按函数打补丁待用户定，daemon.md 第 4 节）：
+
+- 编译器生成一个小宿主（循环里调 `cr_plugin_update`），用户的程序编成插件 DLL / `.so`；全局变量放进宿主分配的一块状态里（`bs_state`）。
+- 存盘后：重编改了的模块 → 重新链插件 → cr.h 发现文件变了就换。cr.h 自己会把 DLL 和 PDB 拷成带版本号的副本、改写 DLL 里记的 PDB 路径（调试器锁着旧文件也不影响），
+  新版本一跑就崩自动退回上一版。
+- 状态的布局（全局变量的类型、顺序）按哈希比：没变就留着状态、调 `on_reload()`；变了就重新分配、调 `init()`，打一行提示。
+  不做按字段搬（用户 2026-12-09 定；subsecond、Nim 的热重载、Handmade Hero 也都不搬，cr.h 自己遇到状态段变了报 `CR_STATE_INVALIDATED`）。
+- **旧版本不卸载**（用户 2026-12-09 定，同 Live++）：vendored 的 cr.h 改一处——重载时不 `FreeLibrary` / `dlclose` 旧版本，关程序时统一卸载、删掉带版本号的副本。
+  这样状态里存着的函数指针、字符串字面量不会变成野指针（跑的是旧代码）；每次重载多占一份 DLL 的内存。
+- 后台线程、协程照样跑旧版本的代码，直到它们经新取的函数指针进到新代码（在 `on_reload()` 里通知它们）；`threadlocal` 变量会重置（[std.md](std.md) 第 7 节）。
+- **第三方 C / C++ 库编进一个不热重载的 `deps` DLL**（自己定的，用户 2026-12-09 同意）：宿主和插件都链它。C 库要是编进插件，每次重载都多出一份新的全局变量，状态分成新旧两半；放进 `deps` 就只有一份。真要热重载 C 库本身的，靠 fork 把它的全局状态改成显式的上下文、放进 `bs_state`（第 5.1 节）。
+- 没有帧循环的命令行程序用不上 `--hot`，改了重跑就行。
+
+### 4.5 报错和警告（用户 2026-12-09 定）
+
+```
+error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
+  --> src/app.bsl:12:20
+   |
+12 |     const n: u32 = total;
+   |                    ^^^^^ 这里是 i64
+   = 改法：total as u32（装不下时 debug 档会停）
+```
+
+- **编号**：每种报错有固定的编号（`S` 语义、`P` 语法、`L` 词法、`C` C 头文件、`B` 构建），`basalt explain S0123` 打出详细说明和例子；编号不复用。
+- **一次报完**：出错后接着检查（语法错从下一个语句、声明接着来），同一个根因只报一次（比如一个类型写错，用到它的地方不再连环报），最多报 50 条。
+- **位置**：泛型实例里出错带"从哪里实例化"的整条链；C 头文件里的错指到头文件的那一行；`try` 出错的路径在运行时另有错误返回追踪（syntax.md 第 10.2 节）。
+- **改法**：能确定怎么改的带上改法（加 `as`、补 import、改名字的拼写……）；编辑器里一键应用，命令行 `basalt fix` 全部应用。
+- **机器读的格式**：`--format=json`（一行一个对象：`code`、`severity`、`file`、`line` / `col`、`end_line` / `end_col`、`message`，以后加改法），给编辑器和 AI 代理用；构建自己的报错（没有这个文件、找不到工具链……）也是同样的对象，`file` 是 `null`。
+- **生成的 C 编不过**：是编译器的 bug，不是用户的错——报"内部错误"，附上生成的 `.c` 的路径和 clang 的原话，请求报告。
+
+警告：
+
+| 警告（编号，`"warnings"` 里的种类） | 故意这样时怎么写 |
+|---|---|
+| 没用到的局部变量、参数（S103，`unused`） | `_ = x;`；参数名前加 `_`（`_ctx`） |
+| 没用到的 import（S102，`unused_import`） | 删掉（编辑器一键删） |
+| 走不到的代码（S104，`unreachable`） | — |
+| 用了 `@deprecated` 的声明（S105，`deprecated`） | 换成它说的那个 |
+| 类型有 `deinit`，局部变量却没 `scope` / `defer` / 交出去（S106，`deinit`） | 加 `scope`，或者交出去（return、赋给别的、按值当实参、放进结构体） |
+| 命名不合约定（S107，`naming`，syntax.md 第 1.1 节） | 包里关掉这一种 |
+| 函数的返回值没用（S101，`unused_result`） | `_ = f();` |
+
+- 警告不挡本地的 `basalt run` / `basalt test`；CI 和发布构建加 `--deny-warnings`，警告当错误。
+- `package.jsonc` 的 `"warnings"` 能按种类改：`{ "unused": "error", "naming": "off" }`（级别是 `"warn"` / `"error"` / `"off"`，种类见上表）；只管这个包自己的代码；外部包（`"url"` 依赖）里的警告不显示，本地 `"path"` 的包照报。
+- `basalt explain S106`：打出编号的说明和例子。
+
+## 5. 工具链
+
+- 装一份 basalt 就能编（用户 2026-12-08 定的目标）；工具链都打包现成的发布版，不从源码编（用户 2026-12-09 定）：
+  - **Windows 只用 llvm-mingw**（用户 2026-12-09 定，唯一的目标，不做 MSVC 目标）：clang、lld、libc++、mingw-w64 的头文件和 UCRT 的导入库，全部能再分发；
+    `windows.h`、DirectX、C 标准库的头文件和系统 DLL 的导入库都在里面，不用装 Visual Studio 和 Windows SDK；
+  - **Linux**：LLVM 官方发布的 clang、lld，链系统的 glibc；
+  - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
+  - 运行时（`basalt_rt.h`、cr.h、minicoro）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
+- **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
+  fork 一份改成能用 llvm-mingw 编（第 5.1 节）。只给了 MSVC 预编译的 C++ 库的，只用它的 C / COM 接口。
+- 和 MSVC 编的东西在同一个进程里（别人的 DLL）：只经 C 接口 / COM 接口交互（这两种的调用约定和虚表布局两边一样）；内存谁分配谁释放，C++ 异常不跨边界。
+- 第三方 C / C++ 源码编的时候加 `-fms-extensions`：`__try` / `__except`、`#pragma comment(lib, …)`（lld 先找 `x.lib`、再找 `libx.a`）这些 MSVC 的写法照样能用。
+
+### 5.1 第三方 C / C++ 库：尽量 fork、接进我们的系统（用户 2026-12-09 定）
+
+用到的第三方 C / C++ 库**尽量 fork 一份**，改到接上我们的分配器、线程、锁、`Io`、日志、断言、错误追踪和性能分析（每一类改什么见 [std.md](std.md) 第 9 节），
+再在原来的 API 旁边加一组用我们运行时类型的入口（`*_bs`），basalt 这边看到的就是原生的写法（[syntax.md](syntax.md) 第 17.7 节）。
+
+| 规矩 | 做法 |
+|---|---|
+| 只加不改 | 上游的 C 接口和行为一个字不改（别人照上游的文档用照样对）；新东西都放在 `*_bs` 入口、钩子和编译开关里 |
+| 先用钩子和宏 | 库本来就留了换分配器、换锁、换文件读写的钩子或编译期开关的，先用它们，钩子不够的地方再动源码 |
+| 改动做成小提交 | fork 仓库里是"上游某个版本 + 几个小提交"；根目录放一份 `BASALT.md`：基于哪个上游版本、改了什么、每处为什么 |
+| 跟上游 | 上游发新版时把这几个提交重放上去；安全相关的库（TLS、SQLite……）只接钩子、改动最少，上游一出安全修复就跟进 |
+| 回馈上游 | 通用的改动（补 llvm-mingw 的分支、补 `userdata`、补分配器钩子）提 PR 给上游，合进去了就从 fork 里去掉 |
+| 许可 | 保留原始的署名和许可声明，fork 照上游的许可发布 |
+| 引用 | fork 做成包（`package.jsonc` 里记上游地址和版本），和别的外部包一样用链接 + 哈希引用 |
+| 热重载 | 默认编进不热重载的 `deps` DLL（第 4.4 节）；要能热重载的，fork 时把全局状态改成显式的上下文 |
+
+- 大库（SQLite、FreeType、HarfBuzz、libuv、mbedTLS）以钩子为主，只在钩子不够的地方动源码；libuv 本身就是 `Io` 的底层，不改它的 IO，只改分配、线程、日志。
+- 先 fork 的是 std 底下的：libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy（mimalloc 本身就是分配器，不用改），跟着用它的 std 模块按 plan.md 的批次做；官方包里的等用到时再 fork。
+
+## 6. 明确不做的（用户 2026-12-09 定）
+
+- 测试结果缓存（"代码没变、上次通过了就不跑"）；测试的多进程分片并行；接住真崩溃（Windows SEH、Linux 信号）。
+- 全机器共享的目标文件缓存和它的清理策略；依赖的泛型实例按编译档挪到单独的文件；发布构建合成一个大文件编（只留 ThinLTO）。
+- 热重载里结构体布局变了按字段搬状态（布局一变就重新 `init`）、跨重载的函数表（`#fn_id`；旧版本不卸载以后也用不着）。
+- 同一个包几个版本并存（改成一个版本 + `overrides`）。
+- 从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）；常驻进程链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`（daemon.md 第 1.1 节）。
+- 同一个文件夹别的文件**不是 `pub`** 的声明也直接看得见（只放开 `pub` 的；第 1 节）。
+- MSVC 目标（`windows-msvc`）：Windows 只用 llvm-mingw；只认 MSVC 的库 fork 改（第 5 节）。
+- 以前就不做的：不做签名摘要、不发布预编译产物（用户 2026-12-07）；不做在常驻测试进程里打补丁的 `test --watch`（用户 2026-12-08）。

@@ -1,0 +1,107 @@
+//! 输入输出（docs/std.md 第 3.3 节）：Writer / Reader 接口，标准输出 / 错误 / 输入，print。
+//! 带缓冲的在 buffered.bsl，读写内存的在 bytes.bsl；插值字符串 $"…" 交给 print / w.print 贴进来展开（syntax.md 第 15 节）。
+//! Io 接口（文件、网络……）第六批以后。
+
+import std.fmt;
+
+pub import .buffered.{BufferedWriter, BufferedReader};
+pub import .bytes.{BytesReader, FixedWriter, ListWriter};
+
+/// write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；
+/// out_of_memory：写进要分配的地方（ListWriter）要不到内存
+pub const Error = error{ write_failed, read_failed, end_of_stream, no_space, out_of_memory };
+
+/// 能往里写字节的东西：有这个方法的类型都算（按结构满足），&x as Writer 转成接口值
+pub const Writer = interface {
+    /// 全写进去
+    fn write(self: *Self, bytes: []const u8) Error!void;
+
+    /// w.print($"…")：插值字符串展开成一串写入（贴进调用处）
+    pub inline fn print(self: *const Self, s: fmt.Interp) Error!void {
+        return #write(self.*, s);
+    }
+};
+
+/// 能从里面读字节的东西：有这个方法的类型都算，&x as Reader 转成接口值
+pub const Reader = interface {
+    /// 读进 buf，返回读了几个；0 是读完了（buf 不空时）。读到的可能比 buf 少
+    fn read(self: *Self, buf: []u8) Error!usize;
+
+    /// 读满 buf；没读满就完了是 error.end_of_stream
+    pub fn read_exact(self: *const Self, buf: []u8) Error!void {
+        var got: usize = 0;
+        while (got < buf.len) {
+            const n = try self.read(buf[got..]);
+            if (n == 0) return error.end_of_stream;
+            got += n;
+        }
+    }
+};
+
+extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
+extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
+extern fn bs_read_stdin(ptr: [*]u8, len: usize) isize;
+
+const Stdout = struct {
+    pub fn write(self: *Stdout, bytes: []const u8) Error!void {
+        _ = self;
+        bs_write_stdout(bytes.ptr, bytes.len);
+    }
+};
+
+const Stderr = struct {
+    pub fn write(self: *Stderr, bytes: []const u8) Error!void {
+        _ = self;
+        bs_write_stderr(bytes.ptr, bytes.len);
+    }
+};
+
+const Stdin = struct {
+    pub fn read(self: *Stdin, buf: []u8) Error!usize {
+        _ = self;
+        const n = bs_read_stdin(buf.ptr, buf.len);
+        if (n < 0) return error.read_failed;
+        return n as usize;
+    }
+};
+
+var stdout_state: Stdout = .{};
+var stderr_state: Stderr = .{};
+var stdin_state: Stdin = .{};
+
+/// 标准输出（不带缓冲：要快就包一层 BufferedWriter）
+pub fn stdout() Writer {
+    return &stdout_state as Writer;
+}
+
+/// 标准错误（不带缓冲）
+pub fn stderr() Writer {
+    return &stderr_state as Writer;
+}
+
+/// 标准输入（终端是一行一行来；要按行读包一层 BufferedReader）
+pub fn stdin() Reader {
+    return &stdin_state as Reader;
+}
+
+/// 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）
+pub inline fn print(s: fmt.Interp) void {
+    #write(&stdout_state, s) catch {};
+}
+
+/// 打到标准输出再换行
+pub inline fn println(s: fmt.Interp) void {
+    #write(&stdout_state, s) catch {};
+    stdout_state.write("\n") catch {};
+}
+
+/// 打到标准错误，不换行
+pub inline fn eprint(s: fmt.Interp) void {
+    #write(&stderr_state, s) catch {};
+}
+
+/// 打到标准错误再换行
+pub inline fn eprintln(s: fmt.Interp) void {
+    #write(&stderr_state, s) catch {};
+    stderr_state.write("\n") catch {};
+}

@@ -1,0 +1,76 @@
+// 警告（build.md 第 4.5 节）：没用到的局部变量和参数（_ 开头的、_ = x; 的不算）、走不到的代码、返回值没用、while (true) 里的 break
+fn helper(x: u32, unused: u32, _ctx: u32) u32 { // #error(S103): 'unused' is never used
+    const y: u32 = 1; // #error(S103): 'y' is never used
+    const z: u32 = 2;
+    _ = z;
+    return x;
+    _ = x; // #error(S104): never reached
+}
+
+fn caller() void {
+    helper(1, 2, 3); // #error(S101): the return value
+}
+
+fn loops() u32 {
+    var i: u32 = 0;
+    while (true) {
+        i += 1;
+        if (i > 3) break;
+    }
+    return i;
+}
+
+fn forever() u32 {
+    while (true) {}
+}
+
+// 有 deinit 的局部变量：没 scope、没 defer x.deinit()、也没交出去时警告（S106）
+const Buffer = struct {
+    len: u32,
+
+    pub fn init() Buffer {
+        return .{ .len = 0 };
+    }
+
+    pub fn deinit(self: *Buffer) void {
+        self.len = 0;
+    }
+
+    pub fn push(self: *Buffer) void {
+        self.len += 1;
+    }
+};
+
+fn keep(b: Buffer) u32 {
+    return b.len;
+}
+
+fn buffers() Buffer {
+    var leaked = Buffer.init(); // #error(S106): 'leaked' has a 'deinit' but is never released
+    leaked.push();
+    var freed = Buffer.init();
+    defer freed.deinit();
+    freed.push();
+    scope scoped = Buffer.init();
+    _ = scoped.len;
+    const passed = Buffer.init();
+    _ = keep(passed);
+    const returned = Buffer.init();
+    return returned;
+}
+
+// 命名约定（syntax.md 第 1.1 节，S107）
+const bad_type = struct { x: u32 }; // #error(S107): type 'bad_type' should be PascalCase: 'BadType'
+const HTTPServer = struct { // #error(S107): type 'HTTPServer' should be PascalCase: 'HttpServer'
+    maxDepth: u32, // #error(S107): field 'maxDepth' should be snake_case: 'max_depth'
+};
+const Mode = enum { fastMode, slow }; // #error(S107): enum member 'fastMode' should be snake_case: 'fast_mode'
+
+fn parseJson( // #error(S107): function 'parseJson' should be snake_case: 'parse_json'
+    inputText: u32, // #error(S107): parameter 'inputText' should be snake_case: 'input_text'
+) u32 {
+    const totalCount: u32 = inputText; // #error(S107): variable 'totalCount' should be snake_case: 'total_count'
+    return totalCount;
+}
+
+extern fn GetTickCount() u32; // C 的名字照原样

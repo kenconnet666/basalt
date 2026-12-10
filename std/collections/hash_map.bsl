@@ -1,0 +1,275 @@
+//! 哈希表（docs/std.md 第 1、5 节）：Swiss table。每个格子一个控制字节（空 0x80、删过 0xfe，有东西的是哈希的低 7 位），
+//! 8 个一组放进一个 u64、一次比完一组（SWAR；第六批有了 SIMD 换成一次 16 个）；按组探查（第 k 次跳 k 组）。
+//! 键的哈希是 #hash（整数、字符串按内容、@derive(.hash) 的结构体、元组……），比较是 ==。最多装到 7/8，满了容量翻倍。
+//! 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用；一边遍历一边增删 debug 档会 panic（靠修改计数）。
+//! 哈希的种子每个进程随机（防碰撞攻击，运行时的 bs_hash_seed），测试里固定：遍历的顺序每次运行不一样。Set(K) 是只有键的。
+//!
+//!     var ages: HashMap([]const u8, u32) = .{};
+//!     defer ages.deinit(a);
+//!     try ages.put(a, "ada", 36);
+//!     if (ages.get("ada")) |n| …
+//!     var it = ages.iter();
+//!     while (it.next()) |e| … e.key … e.value …
+
+import std.mem;
+import builtin;
+
+const empty: u8 = 0x80;
+const deleted: u8 = 0xfe;
+const lsbs: u64 = 0x0101010101010101;
+const msbs: u64 = 0x8080808080808080; // 一组全空
+
+/// 一组里控制字节等于 b 的（对上的字节最高位是 1）；可能有误报，调用方还要比键
+fn match_byte(group: u64, b: u8) u64 {
+    const x = group ^ (lsbs * (b as u64));
+    return (x - lsbs) & ~x & msbs;
+}
+
+/// 一组里空着的（0x80：最高位是 1、第 1 位是 0）
+fn match_empty(group: u64) u64 {
+    return group & ~(group << 6) & msbs;
+}
+
+/// 一组里空着或删过的（最高位是 1）
+fn match_free(group: u64) u64 {
+    return group & msbs;
+}
+
+/// 掩码里最低的那个字节是第几个
+fn first(mask: u64) usize {
+    return (#ctz(mask) >> 3) as usize;
+}
+
+/// 装了 cap 个格子最多放几个（7/8）
+fn max_load(cap: usize) usize {
+    return cap - (cap >> 3);
+}
+
+pub const Entry(K: type, V: type) = struct {
+    key: K,
+    value: V,
+};
+
+pub const HashMap(K: type, V: type) = struct {
+    ctrl: []u64 = &.{},         // 每组 8 个控制字节
+    slots: []Entry(K, V) = &.{}, // 格子（个数是 2 的幂，至少 8）
+    count: usize = 0,
+    growth_left: usize = 0,     // 还能放几个（删过的格子也占着）
+    version: u32 = 0,           // 增删一次加一（遍历时查）
+
+    pub fn deinit(self: *Self, a: mem.Allocator) void {
+        mem.free(a, self.ctrl);
+        mem.free(a, self.slots);
+        self.* = .{};
+    }
+
+    pub fn len(self: *const Self) usize {
+        return self.count;
+    }
+
+    pub fn is_empty(self: *const Self) bool {
+        return self.count == 0;
+    }
+
+    /// 键对应的值（拷一份）；没有是 null
+    pub fn get(self: *const Self, k: K) ?V {
+        const i = self.find(k, #hash(k)) orelse return null;
+        return self.slots[i].value;
+    }
+
+    /// 键对应的值的指针（能改）；没有是 null。增删以后不能再用
+    pub fn get_ptr(self: *const Self, k: K) ?*V {
+        const i = self.find(k, #hash(k)) orelse return null;
+        return &self.slots[i].value;
+    }
+
+    pub fn contains(self: *const Self, k: K) bool {
+        return self.find(k, #hash(k)) != null;
+    }
+
+    /// 放进去；已经有这个键就换掉值
+    pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) mem.Error!void {
+        const h = #hash(k);
+        if (self.find(k, h)) |i| {
+            self.slots[i].value = v;
+            return;
+        }
+        if (self.growth_left == 0) try self.grow(a);
+        self.insert_new(k, v, h);
+        self.version +%= 1;
+    }
+
+    /// 拿掉键，返回它的值；没有是 null
+    pub fn remove(self: *Self, k: K) ?V {
+        const i = self.find(k, #hash(k)) orelse return null;
+        const v = self.slots[i].value;
+        // 这组里还有空的：探查到这组本来就会停，直接设成空；不然设成删过（后面的探查要接着往下走）
+        if (match_empty(self.ctrl[i >> 3]) != 0) {
+            self.set_ctrl(i, empty);
+            self.growth_left += 1;
+        } else {
+            self.set_ctrl(i, deleted);
+        }
+        self.count -= 1;
+        self.version +%= 1;
+        return v;
+    }
+
+    /// 清空（留着分配的）
+    pub fn clear(self: *Self) void {
+        for (0..self.ctrl.len) |g| self.ctrl[g] = msbs;
+        self.count = 0;
+        self.growth_left = max_load(self.slots.len);
+        self.version +%= 1;
+    }
+
+    /// 遍历（顺序不定）：while (it.next()) |e| …；遍历时增删会 panic
+    pub fn iter(self: *const Self) MapIter(K, V) {
+        return .{ .map = self, .version = self.version };
+    }
+
+    fn find(self: *const Self, k: K, h: u64) ?usize {
+        if (self.slots.len == 0) return null;
+        const mask = self.ctrl.len - 1;
+        const h2 = #trunc(u8, h & 0x7f);
+        var g = ((h >> 7) as usize) & mask;
+        var step: usize = 0;
+        while (true) {
+            const group = self.ctrl[g];
+            var m = match_byte(group, h2);
+            while (m != 0) : (m &= m - 1) {
+                const i = (g << 3) + first(m);
+                if (self.slots[i].key == k) return i;
+            }
+            if (match_empty(group) != 0) return null;
+            step += 1;
+            g = (g + step) & mask;
+        }
+    }
+
+    // 键还不在里面、有地方（growth_left > 0）
+    fn insert_new(self: *Self, k: K, v: V, h: u64) void {
+        const i = self.free_slot(h);
+        if (self.ctrl_at(i) == empty) self.growth_left -= 1;
+        self.set_ctrl(i, #trunc(u8, h & 0x7f));
+        self.slots[i] = .{ .key = k, .value = v };
+        self.count += 1;
+    }
+
+    // 探查路上第一个空着或删过的格子（总有：最多装到 7/8）
+    fn free_slot(self: *const Self, h: u64) usize {
+        const mask = self.ctrl.len - 1;
+        var g = ((h >> 7) as usize) & mask;
+        var step: usize = 0;
+        while (true) {
+            const m = match_free(self.ctrl[g]);
+            if (m != 0) return (g << 3) + first(m);
+            step += 1;
+            g = (g + step) & mask;
+        }
+    }
+
+    fn ctrl_at(self: *const Self, i: usize) u8 {
+        return #trunc(u8, self.ctrl[i >> 3] >> ((i & 7) << 3));
+    }
+
+    fn set_ctrl(self: *Self, i: usize, b: u8) void {
+        const shift = (i & 7) << 3;
+        const g = self.ctrl[i >> 3] & ~((0xff as u64) << shift);
+        self.ctrl[i >> 3] = g | ((b as u64) << shift);
+    }
+
+    // 满了：删过的多（东西不到一半）就原样大小重排，不然容量翻倍
+    fn grow(self: *Self, a: mem.Allocator) mem.Error!void {
+        const cap = self.slots.len;
+        var want: usize = 8;
+        if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
+        const ctrl = try mem.alloc(a, u64, want >> 3);
+        errdefer mem.free(a, ctrl);
+        const slots = try mem.alloc(a, Entry(K, V), want);
+        for (0..ctrl.len) |g| ctrl[g] = msbs;
+        const old_ctrl = self.ctrl;
+        const old_slots = self.slots;
+        self.ctrl = ctrl;
+        self.slots = slots;
+        self.count = 0;
+        self.growth_left = max_load(want);
+        for (old_slots, 0..) |*e, i| {
+            if (old_ctrl[i >> 3] >> ((i & 7) << 3) & 0x80 == 0) self.insert_new(e.key, e.value, #hash(e.key));
+        }
+        mem.free(a, old_ctrl);
+        mem.free(a, old_slots);
+    }
+};
+
+pub const MapIter(K: type, V: type) = struct {
+    map: *const HashMap(K, V),
+    version: u32,
+    next_slot: usize = 0,
+
+    /// 下一个（键别改）；完了是 null
+    pub fn next(self: *Self) ?*Entry(K, V) {
+        if (builtin.mode == .debug) { // release 档不查（编译期就去掉）
+            if (self.version != self.map.version) #panic("the map changed while iterating it");
+        }
+        while (self.next_slot < self.map.slots.len) {
+            const i = self.next_slot;
+            self.next_slot += 1;
+            if (self.map.ctrl_at(i) & 0x80 == 0) return &self.map.slots[i];
+        }
+        return null;
+    }
+};
+
+/// 集合：只有键的哈希表（值是空的）
+pub const Set(K: type) = struct {
+    map: HashMap(K, Nothing) = .{},
+
+    pub fn deinit(self: *Self, a: mem.Allocator) void {
+        self.map.deinit(a);
+    }
+
+    pub fn len(self: *const Self) usize {
+        return self.map.count;
+    }
+
+    pub fn is_empty(self: *const Self) bool {
+        return self.map.count == 0;
+    }
+
+    pub fn contains(self: *const Self, k: K) bool {
+        return self.map.contains(k);
+    }
+
+    /// 放进去；返回原来有没有
+    pub fn put(self: *Self, a: mem.Allocator, k: K) mem.Error!bool {
+        if (self.map.contains(k)) return true;
+        try self.map.put(a, k, .{});
+        return false;
+    }
+
+    /// 拿掉；返回原来有没有
+    pub fn remove(self: *Self, k: K) bool {
+        return self.map.remove(k) != null;
+    }
+
+    pub fn clear(self: *Self) void {
+        self.map.clear();
+    }
+
+    pub fn iter(self: *const Self) SetIter(K) {
+        return .{ .inner = self.map.iter() };
+    }
+};
+
+pub const SetIter(K: type) = struct {
+    inner: MapIter(K, Nothing),
+
+    pub fn next(self: *Self) ?K {
+        const e = self.inner.next() orelse return null;
+        return e.key;
+    }
+};
+
+/// 集合的值：什么也没有（C 里是空的结构体，不占地方）
+pub const Nothing = struct {};

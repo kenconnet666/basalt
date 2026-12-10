@@ -1,0 +1,143 @@
+// 容器（std.md 第 1、5 节）：List、HashMap、Set、ArrayHashMap；键可以是整数、字符串、@derive(.eq, .hash) 的结构体；遍历时改了会 panic；
+// 测试分配器查没放的；std.hash 的 rapidhash、CRC32
+// #test
+// #exit: 1
+// #no-snapshot
+// #output: ok   list
+// #output: ok   hash map
+// #output: ok   很多键
+// #output: ok   结构体当键
+// #output: ok   set
+// #output: ok   保序的
+// #output: ok   哈希
+// #output: panic: the map changed while iterating it
+// #output: FAIL 遍历时改了会 panic
+// #output: 7 passed, 1 failed
+import std.{List, HashMap, Set, ArrayHashMap};
+import std.hash;
+import std.testing;
+
+test "list" {
+    const a = testing.allocator();
+    var xs: List(u32) = .{};
+    defer xs.deinit(a);
+    for (0..100) |i| try xs.push(a, i as u32);
+    try #expect(xs.len() == 100);
+    try #expect(xs.items[42] == 42);
+    try #expect(xs.pop().? == 99);
+    try xs.insert(a, 0, 1000);
+    try #expect(xs.items[0] == 1000 and xs.items[1] == 0);
+    try #expect(xs.remove(0) == 1000);
+    try #expect(xs.swap_remove(0) == 0 and xs.items[0] == 98);
+    try xs.append_slice(a, &.{});
+    const extra = [_]u32{ 7, 8 };
+    try xs.append_slice(a, extra[0..]);
+    try #expect(xs.last().? == 8);
+    var copy = try xs.clone(a);
+    defer copy.deinit(a);
+    try #expect(copy.len() == xs.len());
+    xs.clear();
+    try #expect(xs.is_empty() and xs.pop() == null);
+}
+
+test "hash map" {
+    const a = testing.allocator();
+    var ages: HashMap([]const u8, u32) = .{};
+    defer ages.deinit(a);
+    try ages.put(a, "ada", 36);
+    try ages.put(a, "linus", 54);
+    try ages.put(a, "ada", 37); // 换掉值
+    try #expect(ages.len() == 2);
+    try #expect(ages.get("ada").? == 37);
+    try #expect(ages.get("grace") == null);
+    ages.get_ptr("linus").?.* += 1;
+    try #expect(ages.get("linus").? == 55);
+    try #expect(ages.remove("ada").? == 37);
+    try #expect(!ages.contains("ada") and ages.len() == 1);
+    var sum: u32 = 0;
+    var it = ages.iter();
+    while (it.next()) |e| sum += e.value;
+    try #expect(sum == 55);
+}
+
+test "很多键" {
+    const a = testing.allocator();
+    var m: HashMap(u64, u64) = .{};
+    defer m.deinit(a);
+    for (0..10_000) |i| try m.put(a, i * 7, i);
+    try #expect(m.len() == 10_000);
+    for (0..10_000) |i| try #expect(m.get(i * 7).? == i);
+    for (0..10_000) |i| {
+        if (i % 3 == 0) _ = m.remove(i * 7);
+    }
+    try #expect(m.len() == 6666);
+    try #expect(m.get(3 * 7) == null and m.get(4 * 7).? == 4);
+    for (0..5000) |i| try m.put(a, i * 7, i + 1); // 删过的格子再用
+    try #expect(m.len() == 8333);
+    m.clear();
+    try #expect(m.is_empty() and m.get(7) == null);
+}
+
+@derive(.eq, .hash)
+const Cell = struct { x: i32, y: i32 };
+
+test "结构体当键" {
+    const a = testing.allocator();
+    var grid: HashMap(Cell, []const u8) = .{};
+    defer grid.deinit(a);
+    try grid.put(a, .{ .x = 1, .y = 2 }, "tree");
+    try #expect(grid.get(.{ .x = 1, .y = 2 }).? == "tree");
+    try #expect(grid.get(.{ .x = 2, .y = 1 }) == null);
+}
+
+test "set" {
+    const a = testing.allocator();
+    var seen: Set([]const u8) = .{};
+    defer seen.deinit(a);
+    try #expect(!try seen.put(a, "a"));
+    try #expect(try seen.put(a, "a"));
+    _ = try seen.put(a, "b");
+    try #expect(seen.len() == 2 and seen.contains("b"));
+    try #expect(seen.remove("a") and !seen.contains("a"));
+    var n: usize = 0;
+    var it = seen.iter();
+    while (it.next()) |k| n += k.len;
+    try #expect(n == 1);
+}
+
+test "保序的" {
+    const a = testing.allocator();
+    var m: ArrayHashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
+    try m.put(a, "c", 3);
+    try m.put(a, "a", 1);
+    try m.put(a, "b", 2);
+    try m.put(a, "a", 10);
+    try #expect(m.items()[1].value == 10);
+    try #expect(m.remove("c").? == 3);
+    try #expect(m.items()[0].key == "a" and m.get("b").? == 2);
+    try m.put(a, "d", 4);
+    try #expect(m.swap_remove("a").? == 10);
+    try #expect(m.items()[0].key == "d" and m.get("d").? == 4 and m.len() == 2);
+}
+
+test "哈希" {
+    try #expect(hash.crc32("123456789") == 0xcbf43926);
+    try #expect(hash.crc32_update(hash.crc32("1234"), "56789") == 0xcbf43926);
+    try #expect(hash.rapidhash("abc", 0) == hash.rapidhash("abc", 0));
+    try #expect(hash.rapidhash("abc", 0) != hash.rapidhash("abc", 1));
+}
+
+test "遍历时改了会 panic" {
+    const a = testing.allocator();
+    var m: HashMap(u32, u32) = .{};
+    defer m.deinit(a);
+    try m.put(a, 1, 1);
+    var it = m.iter();
+    while (it.next()) |e| e.value += 1;
+    try #expect(m.get(1).? == 2);
+    it = m.iter();
+    _ = it.next();
+    try m.put(a, 2, 2);
+    _ = it.next();
+}

@@ -1,0 +1,86 @@
+// 语法糖的编译期检查（syntax.md 第 3、4、5.1、5.4、11 节）：解构、默认值放最后、是常量；同类型更新；声明字面量找不到；字符串 switch 要 else、不能重复
+const Color = enum {
+    red, // #error(S003): both a member and a declaration
+    green,
+
+    pub const red: Color = .green;
+};
+
+const Opts = struct {
+    gap: u32 = 4,
+
+    pub fn make(gap: u32) Opts {
+        return .{ .gap = gap };
+    }
+
+    pub fn count() u32 {
+        return 1;
+    }
+};
+
+var counter: u32 = 0;
+
+fn bad_order(a: u32 = 1, b: u32) u32 { // #error(S024): must come last
+    return a + b;
+}
+
+fn not_constant(a: u32 = counter) u32 { // #error(S024): compile-time constant
+    return a;
+}
+
+fn two(a: u32, b: u32 = 2) u32 {
+    return a + b;
+}
+
+fn f(cmd: []const u8) u32 {
+    _ = two(); // #error(S010): expected 2 arguments, found 0
+    const o: Opts = .make(3);
+    const p: Opts = .count(); // #error(S012): no pub function 'count' returning Opts
+    const q: Opts = .nothing; // #error(S012): no pub constant 'nothing'
+    _ = o;
+    _ = p;
+    _ = q;
+    switch (cmd) { // #error(S021): needs an 'else' prong
+        "a" => {},
+    }
+    return switch (cmd) {
+        "a", "b" => 1,
+        "a" => 2, // #error(S003): already handled
+        else => 3,
+    };
+}
+
+const P = struct { x: i32, y: i32 };
+
+fn takes(p: struct { x: i32 }) void { // #error(S005): only allowed as a function's return type
+    _ = p;
+}
+
+fn g(p: P, o: Opts, n: u32) void {
+    const .{ .x, .z } = p; // #error(S012): has no field 'z'
+    const .{ a, b } = p; // #error(S002): destructures a tuple, found P
+    const .{ .gap } = n; // #error(S002): only a struct can be destructured
+    const q: P = .{ .x = 1, ..p }; // #error(S002): goes first
+    const r: P = .{ ..o, .x = 1 }; // #error(S002): must be the same type
+    _ = x;
+    _ = q;
+    _ = r;
+}
+
+const Meters = distinct f32;
+const Feet = distinct f32;
+const Bad = distinct P; // #error(S002): needs a number, bool or pointer type
+
+fn walk(d: Meters) Meters {
+    return d;
+}
+
+fn h(m: Meters, f: Feet, x: f32) void {
+    _ = walk(x); // #error(S002): doesn't mix with others
+    _ = m + f; // #error(S002): mixes Meters and Feet
+    _ = m * x; // #error(S002): mixes Meters and f32
+    const y: f32 = m; // #error(S002): doesn't mix with others
+    _ = walk(f as Meters);
+    _ = walk(2.5);
+    _ = y;
+}

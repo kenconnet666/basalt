@@ -1,0 +1,112 @@
+// 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
+// where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for (查询) |y| 的 break 跳出整个、continue 到最里层的下一个；
+// into list(a) 收进 List（mem.Error!List(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
+// join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, List(V))
+// #output: adults: ada cy
+// #output: pairs: 20 40
+// #output: list: 2 36 70
+// #output: again: 37 71
+// #output: set: 3 sum 12
+// #output: into: 2 4 more 6
+// #output: labeled: 0-0 0-1 1-0
+// #output: full: error.out_of_memory
+// #output: sorted: ada cy / cy ada bob
+// #output: join: ada:tea ada:pen cy:map
+// #output: group: london 2 ada cy / paris 1 bob
+import std.io;
+import std.mem;
+import std.collections;
+
+const User = struct { name: []const u8, age: u32, city: []const u8 };
+const Order = struct { user: []const u8, item: []const u8 };
+
+// 只认 next() 的迭代器
+const Countdown = struct {
+    n: u32,
+
+    pub fn next(self: *Countdown) ?u32 {
+        if (self.n == 0) return null;
+        self.n -= 1;
+        return self.n;
+    }
+};
+
+fn collect_big(a: mem.Allocator, xs: []const u32) mem.Error!collections.List(u32) {
+    return from x in xs where x > 1 select x into list(a);
+}
+
+pub fn main() !void {
+    const users = [_]User{
+        .{ .name = "ada", .age = 36, .city = "london" },
+        .{ .name = "bob", .age = 12, .city = "paris" },
+        .{ .name = "cy", .age = 70, .city = "london" },
+    };
+    io.print("adults:");
+    for (from u in users where u.age >= 18 select u.name) |name| io.print($" {name}");
+    io.println("");
+
+    io.print("pairs:");
+    for (from i in 0..4 from j in 0..i let s = i + j where s % 2 == 0 select s * 10) |v| {
+        if (v > 40) break;
+        io.print($" {v}");
+    }
+    io.println("");
+
+    const a = mem.c_allocator();
+    var adults = try from u in users where u.age >= 18 select u.age into list(a);
+    defer adults.deinit(a);
+    io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
+    io.print("again:");
+    for (from n in adults select n + 1) |x| io.print($" {x}");
+    io.println("");
+
+    var seen: collections.Set(u32) = .{};
+    defer seen.deinit(a);
+    for (from c in Countdown{ .n = 4 } where c > 0 select c) |left| _ = try seen.put(a, left);
+    var total: u32 = 0;
+    for (from k in seen select k * 2) |d| total += d;
+    io.println($"set: {seen.len()} sum {total}");
+
+    io.print("into:");
+    for (from x in [_]u32{ 1, 2, 3 } select x * 2 into y where y != 6 or true select y) |z| {
+        if (z == 6) {
+            io.print(" more");
+        }
+        io.print($" {z}");
+    }
+    io.println("");
+
+    io.print("labeled:");
+    outer: for (from i in 0..3 from j in 0..2 select .{ i, j }) |p| {
+        if (p.0 == 1 and p.1 == 1) break :outer;
+        if (p.0 == 2) continue;
+        io.print($" {p.0}-{p.1}");
+    }
+    io.println("");
+
+    var buf: [8]u8 = undefined;
+    var fb = mem.FixedBuffer.init(&buf);
+    const many = [_]u32{ 5, 6, 7, 8, 9 };
+    if (collect_big(fb.allocator(), &many)) |_| io.println("full: fits") else |e| io.println($"full: error.{e}");
+
+    var names = try from u in users where u.age >= 18 orderby u.name select u.name into list(a);
+    defer names.deinit(a);
+    var old_first = try from u in users let years = u.age orderby years descending, u.name select u.name into list(a);
+    defer old_first.deinit(a);
+    io.println($"sorted: {names.items[0]} {names.items[1]} / {old_first.items[0]} {old_first.items[1]} {old_first.items[2]}");
+
+    const orders = [_]Order{ .{ .user = "ada", .item = "tea" }, .{ .user = "cy", .item = "map" }, .{ .user = "ada", .item = "pen" } };
+    io.print("join:");
+    for (from u in users join o in orders on u.name equals o.user select .{ u.name, o.item }) |p| io.print($" {p.0}:{p.1}");
+    io.println("");
+
+    var by_city = try from u in users group u.name by u.city into map(a);
+    defer {
+        var it = by_city.iter();
+        while (it.next()) |e| e.value.deinit(a);
+        by_city.deinit(a);
+    }
+    const london = by_city.get_ptr("london").?;
+    const paris = by_city.get_ptr("paris").?;
+    io.println($"group: london {london.items.len} {london.items[0]} {london.items[1]} / paris {paris.items.len} {paris.items[0]}");
+}

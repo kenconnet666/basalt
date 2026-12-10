@@ -1,0 +1,78 @@
+"""调试信息测试（docs/compiler.md 第 5 节）：lldb 脚本化地在 .bsl 的行上下断点、单步、看局部变量和调用栈。
+两个平台共用这一份：Windows 读 PDB（llvm-mingw 的 lldb），Linux 读 DWARF（apt 的 lldb-23）。
+
+    python tests/debug/debug.py <basalt 可执行文件> <lldb 可执行文件>
+
+每一项打 ok / FAIL，最后一行汇总；有 FAIL 时退出码 1。lldb 的完整输出写在 build/debug-info/ 里。
+"""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+OUT = os.path.join(ROOT, 'build', 'debug-info', sys.platform)
+failed = 0
+
+
+def build(basalt, rel):
+    out = os.path.join(OUT, os.path.splitext(os.path.basename(rel))[0])
+    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '--out', out], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'build of {rel} failed:\n{r.stderr}')
+    return r.stdout.strip()
+
+
+def lldb(tool, exe, name, commands, crash=()):
+    args = [tool, '-b']
+    for c in commands:
+        args += ['-o', c]
+    for c in crash:  # 停在异常 / 信号上算崩溃：批处理模式下接着跑的命令要用 -k 给
+        args += ['-k', c]
+    r = subprocess.run(args + [exe], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    text = r.stdout + r.stderr
+    with open(os.path.join(OUT, f'lldb_{name}.txt'), 'w', encoding='utf-8') as f:
+        f.write(text)
+    return text
+
+
+def check(what, text, pattern):
+    global failed
+    if re.search(pattern, text, re.S):
+        print(f'ok   {what}')
+    else:
+        print(f'FAIL {what}  (pattern: {pattern})')
+        failed += 1
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    basalt, tool = os.path.abspath(sys.argv[1]), sys.argv[2]
+    os.makedirs(OUT, exist_ok=True)
+
+    # hello.bsl：12 行在循环里调 add；5 行是 add 的体
+    hello = build(basalt, 'examples/hello.bsl')
+    t = lldb(tool, hello, 'hello', [
+        # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
+        'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
+        'thread step-in', 'frame variable a b', 'bt', 'kill'])
+    check('breakpoint resolves to hello.bsl:12 in hello_main', t, r'Breakpoint 1: where = \S+`hello_main .*?at hello\.bsl:12')
+    check('stops at hello.bsl:12 with the source line shown', t, r'stop reason = breakpoint 1\.1.*hello_main at hello\.bsl:12.*-> 12\s+total = add\(total, i as i32\);')
+    check('locals keep their .bsl names: name, total, i', t, r'\) name = .*len = 6.*\) total = 0.*\) i = 0')
+    check('next steps by .bsl lines (loop header, then the body again)', t, r'step over.*hello_main at hello\.bsl:11.*step over.*hello_main at hello\.bsl:12')
+    check('second iteration sees i = 1', t, r'\) total = 0\s+\(\w[^)]*\) i = 1')
+    check('step-in skips the runtime check and lands in add (hello.bsl:5)', t, r'step in.*hello_add\(a=0, b=1\) at hello\.bsl:5')
+    check('call stack: hello_add <- hello_main (hello.bsl:12) <- main', t, r'frame #0: [^\n]*`hello_add\(a=0, b=1\) at hello\.bsl:5.*frame #1: [^\n]*`hello_main at hello\.bsl:12.*frame #2: [^\n]*`main')
+
+    # div_zero.bsl：panic 时在 bs_panic 上停住，调用栈回到 .bsl 里出事的那一行
+    dz = build(basalt, 'tests/cases/run/div_zero.bsl')
+    t = lldb(tool, dz, 'div_zero', ['b bs_panic', 'run', 'bt', 'kill'])
+    check('panic stack: bs_panic <- div (div_zero.bsl:9) <- main (div_zero.bsl:13)', t,
+          r'frame #0: [^\n]*`bs_panic\(.*frame #1: [^\n]*`div_zero_div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero_main at div_zero\.bsl:13')
+
+    print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
+    sys.exit(1 if failed else 0)
+
+
+main()

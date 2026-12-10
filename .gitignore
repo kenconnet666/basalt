@@ -1,0 +1,13 @@
+/build/
+# basalt build / run 的默认输出
+basalt-out/
+# 截图、对照图、转储等大文件不进 git（用户 2026-12-06 定）
+/shots/
+*.dmp
+*.rgp
+*.trace
+/cmake-build-*/
+/.idea/workspace.xml
+/.idea/shelf/
+/.idea/dataSources*
+/.idea/

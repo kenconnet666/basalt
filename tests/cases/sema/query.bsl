@@ -1,0 +1,40 @@
+// 查询写法的编译期检查（syntax.md 第 14 节）
+import std.mem;
+
+const P = struct { x: u32 };
+
+fn uses(a: mem.Allocator, xs: []const u32) void {
+    const v = from x in xs select x; // #error(S002): a query is used in 'for (…) |x|' or ends with 'into list(a)'
+    _ = v;
+    for (from x in xs select x into list(a)) |y| { // #error(S002): a loop takes the query itself
+        _ = y;
+    }
+    for (from x in xs orderby x select x) |y| { // #error(S002): 'orderby' collects and sorts first: end the query with 'into list(a)'
+        _ = y;
+    }
+    for (from p in P{ .x = 1 } select p) |y| { // #error(S002): a query takes an array, a slice
+        _ = y;
+    }
+    for (from x in xs select 1) |y| { // #error(S006): give the selected value a type
+        _ = y;
+        _ = x;
+    }
+    for (from x in xs select x) |x| { // #error(S003): 'x' shadows a local
+        _ = x;
+    }
+    const g = from x in xs group x by x into list(a); // #error(S002): 'group … by …' collects 'into map(a)'
+    _ = g;
+    const o = from p in [_]P{} orderby p select p.x into list(a); // #error(S012): P has no 'operator<'
+    _ = o;
+    for (from x in xs group x by x) |y| { // #error(S002): 'group … by …' ends the query with 'into map(a)'
+        _ = y;
+    }
+    for (from x in xs join p in [_]P{} on x equals p select x) |y| { // #error(S002): operands don't match: u32 and P
+        _ = y;
+    }
+}
+
+pub fn main() void {
+    const xs = [_]u32{1};
+    uses(mem.c_allocator(), &xs);
+}

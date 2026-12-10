@@ -1,0 +1,88 @@
+// 读写（std.md 第 3.3、5 节）：Reader / 带缓冲的读写 / 读写内存，fmt.buf_print / alloc_print / parse_int / parse_f64
+// #test
+// #no-snapshot
+// #output: ok   buffered writer
+// #output: ok   buffered reader lines
+// #output: ok   read exact
+// #output: ok   buf_print and alloc_print
+// #output: ok   parse_int
+// #output: ok   parse_f64
+// #output: 6 passed
+import std.io;
+import std.fmt;
+import std.mem;
+import std.testing;
+
+test "buffered writer" {
+    var out_buf: [64]u8 = undefined;
+    var sink = io.FixedWriter.init(&out_buf);
+    var small: [8]u8 = undefined;
+    var bw = io.BufferedWriter.init(sink.writer(), &small);
+    const w = bw.writer();
+    try w.print($"abc{12}");
+    try #expect(sink.written().len == 0); // 还在缓冲里
+    try w.print($"-{"0123456789"}-");
+    try bw.flush();
+    try #expect(mem.eql(sink.written(), "abc12-0123456789-"));
+}
+
+test "buffered reader lines" {
+    var src = io.BytesReader.init("one\r\ntwo\n\nlast");
+    var buf: [4]u8 = undefined;
+    var br = io.BufferedReader.init(src.reader(), &buf);
+    var line: [16]u8 = undefined;
+    try #expect(mem.eql((try br.read_line(&line)).?, "one"));
+    try #expect(mem.eql((try br.read_line(&line)).?, "two"));
+    try #expect((try br.read_line(&line)).?.len == 0);
+    try #expect(mem.eql((try br.read_line(&line)).?, "last"));
+    try #expect((try br.read_line(&line)) == null);
+    var tiny: [2]u8 = undefined;
+    var src2 = io.BytesReader.init("toolong\n");
+    var br2 = io.BufferedReader.init(src2.reader(), &buf);
+    try #expect_error(error.no_space, br2.read_line(&tiny));
+}
+
+test "read exact" {
+    var src = io.BytesReader.init("hello");
+    const r = src.reader();
+    var four: [4]u8 = undefined;
+    try r.read_exact(&four);
+    try #expect(mem.eql(&four, "hell"));
+    try #expect_error(error.end_of_stream, r.read_exact(&four));
+}
+
+test "buf_print and alloc_print" {
+    var buf: [32]u8 = undefined;
+    const s = try fmt.buf_print(&buf, $"{3}+{4}={3 + 4}");
+    try #expect(mem.eql(s, "3+4=7"));
+    var tiny: [3]u8 = undefined;
+    try #expect_error(error.no_space, fmt.buf_print(&tiny, $"{12345}"));
+    const a = testing.allocator();
+    const name = try fmt.alloc_print(a, $"frame_{7:03}.png");
+    defer mem.free(a, name);
+    try #expect(mem.eql(name, "frame_007.png"));
+}
+
+test "parse_int" {
+    try #expect((try fmt.parse_int(i32, "-123", 10)) == -123);
+    try #expect((try fmt.parse_int(u8, "255", 10)) == 255);
+    try #expect((try fmt.parse_int(i8, "-128", 10)) == -128);
+    try #expect((try fmt.parse_int(u32, "ff", 16)) == 255);
+    try #expect((try fmt.parse_int(u64, "1_000_000", 10)) == 1000000);
+    try #expect_error(error.overflow, fmt.parse_int(u8, "256", 10));
+    try #expect_error(error.overflow, fmt.parse_int(i8, "128", 10));
+    try #expect_error(error.invalid_number, fmt.parse_int(u32, "-5", 10));
+    try #expect_error(error.invalid_number, fmt.parse_int(i32, "12a", 10));
+    try #expect_error(error.invalid_number, fmt.parse_int(i32, "1__0", 10));
+    try #expect_error(error.invalid_number, fmt.parse_int(i32, "", 10));
+}
+
+test "parse_f64" {
+    try #expect((try fmt.parse_f64("3.25")) == 3.25);
+    try #expect((try fmt.parse_f64("-1e3")) == -1000);
+    try #expect((try fmt.parse_f32("0.1")) == 0.1);
+    try #expect((try fmt.parse_f64("inf")) > 1e308);
+    try #expect_error(error.invalid_number, fmt.parse_f64(" 1"));
+    try #expect_error(error.invalid_number, fmt.parse_f64("0x10"));
+    try #expect_error(error.invalid_number, fmt.parse_f64("1e"));
+}

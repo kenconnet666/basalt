@@ -1,0 +1,130 @@
+//! 动态数组（docs/std.md 第 1、5 节）：items 是装着的那些（直接下标、for），cap 是分配了多少。
+//! 全 0（.{}）就是空的；要分配的方法收分配器（不存在里面：同一个 List 一直用同一个分配器）。只给一个线程用。
+//!
+//!     var xs: List(u32) = .{};
+//!     defer xs.deinit(a);
+//!     try xs.push(a, 5);
+//!     for (xs.items) |x| …
+
+import std.mem;
+
+pub const List(T: type) = struct {
+    items: []T = &.{},
+    cap: usize = 0,
+
+    /// 先分配好 n 个的地方
+    pub fn init_capacity(a: mem.Allocator, n: usize) mem.Error!Self {
+        var self: Self = .{};
+        try self.ensure_capacity(a, n);
+        return self;
+    }
+
+    /// 放掉分配的（之后又是空的）
+    pub fn deinit(self: *Self, a: mem.Allocator) void {
+        mem.free(a, self.items.ptr[0..self.cap]);
+        self.* = .{};
+    }
+
+    pub fn len(self: *const Self) usize {
+        return self.items.len;
+    }
+
+    pub fn is_empty(self: *const Self) bool {
+        return self.items.len == 0;
+    }
+
+    /// 交出装着的那些（按长度重新分配，调用方 mem.free）；之后 List 是空的
+    pub fn to_owned_slice(self: *Self, a: mem.Allocator) mem.Error![]T {
+        const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
+        self.* = .{};
+        return out;
+    }
+
+    /// 不拷贝的视图（同 items）
+    pub fn as_slice(self: *const Self) []T {
+        return self.items;
+    }
+
+    /// 最后一个；空的是 null
+    pub fn last(self: *const Self) ?T {
+        if (self.items.len == 0) return null;
+        return self.items[self.items.len - 1];
+    }
+
+    /// 至少能放 n 个（不够时按两倍长）
+    pub fn ensure_capacity(self: *Self, a: mem.Allocator, n: usize) mem.Error!void {
+        if (n <= self.cap) return;
+        var cap = if (self.cap < 8) 8 else self.cap * 2;
+        if (cap < n) cap = n;
+        const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
+        self.items = grown[0..self.items.len];
+        self.cap = cap;
+    }
+
+    /// 放到最后
+    pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void {
+        const n = self.items.len;
+        if (n == self.cap) try self.ensure_capacity(a, n + 1);
+        self.items = self.items.ptr[0 .. n + 1];
+        self.items[n] = x;
+    }
+
+    /// 一串都放到最后
+    pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) mem.Error!void {
+        const n = self.items.len;
+        try self.ensure_capacity(a, n + xs.len);
+        self.items = self.items.ptr[0 .. n + xs.len];
+        for (xs, 0..) |x, i| self.items[n + i] = x;
+    }
+
+    /// 拿掉最后一个；空的是 null
+    pub fn pop(self: *Self) ?T {
+        const n = self.items.len;
+        if (n == 0) return null;
+        const x = self.items[n - 1];
+        self.items = self.items[0 .. n - 1];
+        return x;
+    }
+
+    /// 插在第 i 个前面（i 可以等于长度：放到最后），后面的往后挪
+    pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) mem.Error!void {
+        const n = self.items.len;
+        _ = self.items.ptr[0..n][i..]; // i ≤ 长度（debug 档查）
+        try self.ensure_capacity(a, n + 1);
+        self.items = self.items.ptr[0 .. n + 1];
+        var k = n;
+        while (k > i) : (k -= 1) self.items[k] = self.items[k - 1];
+        self.items[i] = x;
+    }
+
+    /// 拿掉第 i 个，后面的往前挪（保序，O(n)）
+    pub fn remove(self: *Self, i: usize) T {
+        const x = self.items[i];
+        const n = self.items.len;
+        for (i..n - 1) |k| self.items[k] = self.items[k + 1];
+        self.items = self.items[0 .. n - 1];
+        return x;
+    }
+
+    /// 拿掉第 i 个，最后一个填过来（不保序，O(1)）
+    pub fn swap_remove(self: *Self, i: usize) T {
+        const x = self.items[i];
+        const n = self.items.len;
+        self.items[i] = self.items[n - 1];
+        self.items = self.items[0 .. n - 1];
+        return x;
+    }
+
+    /// 清空（留着分配的）
+    pub fn clear(self: *Self) void {
+        self.items = self.items[0..0];
+    }
+
+    /// 拷一份（元素按值拷）
+    pub fn clone(self: *const Self, a: mem.Allocator) mem.Error!Self {
+        var out = try Self.init_capacity(a, self.items.len);
+        out.items = out.items.ptr[0..self.items.len];
+        for (self.items, 0..) |x, i| out.items[i] = x;
+        return out;
+    }
+};

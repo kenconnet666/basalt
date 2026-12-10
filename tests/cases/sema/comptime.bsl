@@ -1,0 +1,128 @@
+// 编译期求值、反射、inline for 的编译期检查（syntax.md 第 16 节）
+extern fn puts(s: [*]const u8) i32;
+
+const P = struct { x: i32 };
+
+fn div(a: u32, b: u32) u32 {
+    return a / b;
+}
+
+fn forever() u32 {
+    var i: u32 = 0;
+    while (true) i +%= 1;
+}
+
+fn oob() u8 {
+    const a = [_]u8{ 1, 2, 3 };
+    var i: usize = 3;
+    i += 0;
+    return a[i];
+}
+
+fn deep(x: u32) u32 {
+    return deep(x + 1);
+}
+
+fn make() u32 {
+    return 1;
+}
+
+var counter: u32 = 0;
+const from_call: u32 = make(); // #error(S019): to run a function then, write 'comptime f(…)'
+
+fn uses(rt: u32) void {
+    const a = comptime div(10, 0); // #error(S028): division by zero
+    const b = comptime rt + 1; // #error(S028): 'rt' is only known at run time
+    const c = comptime forever(); // #error(S028): takes more than
+    const d = comptime oob(); // #error(S028): index 3 is out of bounds (length 3)
+    const e = comptime counter; // #error(S028): 'counter' is a 'var'
+    const f = comptime puts("x"); // #error(S028): calls the extern (C) function 'puts'
+    const g = comptime deep(0); // #error(S028): calls nest deeper than
+    const h = comptime (rt + 300) as u8; // #error(S028): 'rt' is only known at run time
+    _ = a + b + c + d + e + h;
+    _ = f;
+    _ = g;
+    const p = P{ .x = 1 };
+    _ = #field(p, "y"); // #error(S012): has no field 'y'
+    var name: []const u8 = "x";
+    name = "x";
+    _ = #field(p, name); // #error(S019): the name must be known at compile time
+    inline for (name) |ch| { // #error(S019): 'inline for' needs a sequence known at compile time
+        _ = ch;
+    }
+    inline for (0..rt) |i| { // #error(S019): an 'inline for' range must be known at compile time
+        _ = i;
+    }
+    const fs = #fields(P); // #error(S019): only exists at compile time
+    _ = fs;
+    _ = #fields(u32); // #error(S002): #fields takes a struct, a tagged union, an enum or a tuple type
+}
+
+fn Twice(T: type) type {
+    comptime var fs: [2]#StructField = undefined;
+    inline for (0..2) |i| fs[i] = .{ .name = "x", .type = T };
+    return #Struct(&fs);
+}
+
+fn BadDefault(T: type) type {
+    comptime var fs: [1]#StructField = undefined;
+    fs[0] = .{ .name = "x", .type = T, .default = "no" }; // #error(S002): expected u8
+    return #Struct(&fs);
+}
+
+fn SameValues(T: type) type {
+    comptime var ms: [2]#EnumField = undefined;
+    ms[0] = .{ .name = "a", .value = 1 };
+    ms[1] = .{ .name = "b", .value = 1 };
+    _ = T;
+    return #Enum(&ms);
+}
+
+fn WrongList(T: type) type {
+    comptime var fs: [1]#StructField = undefined;
+    fs[0] = .{ .name = "a", .type = T };
+    return #Enum(&fs); // #error(S002): #Enum takes a slice of #EnumField
+}
+
+fn NotFields(T: type) type {
+    const xs = [_]u32{ 1, 2 };
+    return #Struct(&xs); // #error(S002): #Struct takes a slice of #StructField
+}
+
+fn types() void {
+    comptime var n: u32 = 0; // #error(S005): 'comptime var' / 'comptime const' only work in type functions
+    _ = n;
+    const fs = [_]u32{};
+    _ = #Struct(&fs); // #error(S019): #Struct only works in type functions
+    const t: Twice(u8) = undefined; // #error(S028): field name 'x' is used twice
+    _ = t;
+    const u: NotFields(u8) = undefined;
+    _ = u;
+    const bd: BadDefault(u8) = undefined;
+    _ = bd;
+    const sv: SameValues(u8) = undefined; // #error(S028): members 'a' and 'b' have the same value
+    _ = sv;
+    const wl: WrongList(u8) = undefined;
+    _ = wl;
+}
+
+const Bits = struct {
+    @bits(3) kind: u8,
+    @bits(5) level: u8,
+};
+
+fn layouts() void {
+    _ = #bit_cast(u64, 1 as u32); // #error(S012): #bit_cast needs the same size: u32 is 4 bytes, u64 is 8
+    _ = #bit_cast(u8, Bits{ .kind = 1, .level = 2 }); // #error(S012): needs types with a known size
+    _ = #bit_cast(u32, 7); // #error(S006): give the literal a type before #bit_cast
+    _ = #offset_of(P, "y"); // #error(S012): #offset_of takes a struct type and the name of one of its fields
+    _ = #embed_file("no_such_file.txt"); // #error(S004): cannot read
+    const n = comptime #size_of(Bits); // #error(S028): isn't known at compile time (bit fields)
+    _ = n;
+}
+
+pub fn main() void {
+    uses(1);
+    types();
+    layouts();
+}

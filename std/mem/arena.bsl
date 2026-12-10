@@ -1,0 +1,96 @@
+//! Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍），按顺序切给调用方。
+//! 单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、留着最大的那块下次用；deinit 都还给后备分配器。只给一个线程用。
+//!
+//!     var arena = mem.Arena.init(mem.c_allocator());
+//!     defer arena.deinit();
+//!     const a = arena.allocator();
+
+/// 块的头：放在每块的开头，块串成链表（最新的在前）
+const Chunk = struct {
+    next: ?*Chunk,
+    size: usize, // 整块的大小（含头）
+};
+
+const first_chunk: usize = 4096;
+
+pub const Arena = struct {
+    backing: Allocator,
+    chunks: ?*Chunk = null,
+    end: usize = 0, // 最新那块用到哪（从块的开头算，含头）
+
+    pub fn init(backing: Allocator) Arena {
+        return .{ .backing = backing };
+    }
+
+    /// 全还给后备分配器（之前切出去的都不能再用）
+    pub fn deinit(self: *Arena) void {
+        var it = self.chunks;
+        while (it) |chunk| {
+            it = chunk.next;
+            self.backing.free(chunk as [*]u8, chunk.size, 16);
+        }
+        self.chunks = null;
+        self.end = 0;
+    }
+
+    /// 全部收回，留着最新（最大）的那块
+    pub fn reset(self: *Arena) void {
+        const keep = self.chunks orelse return;
+        var it = keep.next;
+        while (it) |chunk| {
+            it = chunk.next;
+            self.backing.free(chunk as [*]u8, chunk.size, 16);
+        }
+        keep.next = null;
+        self.end = #size_of(Chunk);
+    }
+
+    /// 接口值：借着 self，self 要比用它的东西活得久
+    pub fn allocator(self: *Arena) Allocator {
+        return self as Allocator;
+    }
+
+    pub fn alloc(self: *Arena, size: usize, align: usize) ?[*]u8 {
+        if (self.chunks) |chunk| {
+            const base = #int_from_ptr(chunk);
+            const start = align_forward(base + self.end, align) - base;
+            if (start <= chunk.size and chunk.size - start >= size) {
+                self.end = start + size;
+                return (chunk as [*]u8) + start;
+            }
+        }
+        // 新的一块：放得下这次的（连头、对齐），至少是上一块的两倍
+        var want = #size_of(Chunk) + size + align;
+        if (self.chunks) |chunk| {
+            if (want < chunk.size * 2) want = chunk.size * 2;
+        } else if (want < first_chunk) {
+            want = first_chunk;
+        }
+        const p = self.backing.alloc(want, 16) orelse return null;
+        const chunk = p as *Chunk;
+        chunk.* = .{ .next = self.chunks, .size = want };
+        self.chunks = chunk;
+        self.end = #size_of(Chunk);
+        return self.alloc(size, align);
+    }
+
+    pub fn resize(self: *Arena, p: [*]u8, old: usize, new: usize, align: usize) bool {
+        _ = align;
+        const chunk = self.chunks orelse return false;
+        if (!self.is_last(p, old)) return new <= old; // 中间的块：变小就当变了（多出来的不收回）
+        const start = self.end - old;
+        if (chunk.size - start < new) return false;
+        self.end = start + new;
+        return true;
+    }
+
+    pub fn free(self: *Arena, p: [*]u8, size: usize, align: usize) void {
+        _ = align;
+        if (self.is_last(p, size)) self.end -= size;
+    }
+
+    fn is_last(self: *const Arena, p: [*]u8, size: usize) bool {
+        const chunk = self.chunks orelse return false;
+        return size <= self.end and p == (chunk as [*]u8) + (self.end - size);
+    }
+};

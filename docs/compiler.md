@@ -1,0 +1,120 @@
+# 编译器工程：目录、构建、编码、测试（C++，2026-12-09 从头开始）
+
+用户 2026-12-09 定：编译器用 **C++ 从头写**，**直接出 LLVM IR**（不经 C），仓库**重新 `git init`**。下面的目录、约定、第一批是自己拟的
+（[daemon.md](daemon.md) 第 5 节的方案，用户回复时只定了仓库重新 init，别的没提异议），做的时候不合适就改这里。
+语言的写法见 [syntax.md](syntax.md)，贴着 LLVM 的取舍见 [llvm.md](llvm.md)，常驻进程见 [daemon.md](daemon.md)，模块 / 包 / 构建的规则见 [build.md](build.md)。
+
+## 1. 目录
+
+```
+AGENTS.md  README.md  LICENSE  .gitignore  .gitattributes
+CMakeLists.txt  CMakePresets.json   编译器自己的构建（第一批写）
+build.ps1  build.sh  ci.ps1         构建编译器、跑测试；提交前两个平台一起查（第一批写）
+
+docs/          plan（进度）、syntax、llvm、build、std、daemon、compiler（这一篇）
+compiler/      编译器（C++）
+  syntax/      源文件和诊断、词法、语法树、语法
+  sema/        名字和 import、类型、检查 → 检查过的中间表示（basalt 自己的，带类型、和写法一一对应）、泛型、编译期求值、lambda、查询写法……
+  codegen/     中间表示 → LLVM IR（IRBuilder）、调试信息（DIBuilder，直接指向 .bsl）、按 clang 算的 C 调用约定传参
+  cinterop/    clang 进程内读 C / C++ 头文件（函数、类型和布局、宏、全局变量、调用计划）、生成 C++ 转接层、进程内编 C（运行时、fork 的 C 库）、预编译开头
+  backend/     TargetMachine、优化管线、出目标文件、链接（完整链接起 lld，热补丁用补丁链接器）
+  build/       包和模块图、调度（线程池）、按内容缓存、测试运行器
+  daemon/      常驻进程、和命令行的协议、文件监视、热重载；以后 LSP、MCP
+  main.cpp
+runtime/       运行时（C，进程内编；panic、栈回溯、哈希）和它带的第三方库（libbacktrace、rapidhash）
+std/           标准库（.bsl）
+tests/
+  cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
+  debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
+tools/         toolchain.ps1（下载、校验固定版本的 llvm-mingw）、check_docs.py（文档检查）
+spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）：inproc_clang、ir_route、coro、cpp_interop
+editors/       VS Code 和 JetBrains 插件（第九批）
+```
+
+- 只有 `codegen/`、`cinterop/`、`backend/` 引 LLVM IR / clang 的头文件（daemon.md 第 1.2 节）：前端改得最勤，不该每次背十几秒的头文件；这几个用预编译头。
+- 每个项目的输出在 `basalt-out/`（不进 git）：`obj/`、`bin/`、`cache/`；`basalt dump tokens|ast|ir|llvm` 把每一层转成文字。
+- 文件夹少于 3 个文件时合并或上提；一个组件在一个文件里讲完，单元测试写在被测文件的末尾（第 4 节）。
+
+## 2. 工具链
+
+- **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
+  编译器链它带的 `libLLVM-23.dll` / `libclang-cpp.dll`；开发用的头文件、导入库按 `spikes/run.ps1` 的做法补（同版本官方包的头文件、`gendef` + `llvm-dlltool` 生成导入库），第一批并进 `toolchain.ps1`。
+  **编译器自己也用它编**，和用户的程序是同一套工具链。
+- **Linux**：现在用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`：clang、lld、lldb、`libLLVM`、`libclang-cpp`、`libclang-rt`），以后换成下载官方发布（`tools/toolchain.sh`）。
+- cmake、ninja 用本机装的；它们只用来编编译器自己，用户的程序不经过它们。
+- basalt 找工具链的顺序：可执行文件旁边的 `toolchain/`（发布出去的布局）→ 本机缓存 → 报错并提示跑 `tools/toolchain.ps1`。
+
+## 3. 构建和检查
+
+```powershell
+.\build.ps1                 # debug 构建编译器
+.\build.ps1 -Test           # 构建后跑单元测试和用例（-Filter 子串 按名字筛）
+.\build.ps1 release         # 优化构建
+.\build.ps1 -Linux -Test    # 在 WSL 里构建、测试
+.\ci.ps1                    # 提交前：两个平台的构建、单元测试、用例、调试信息测试、文档检查
+```
+
+- 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08）。
+
+## 4. 编码约定（C++23）
+
+- **语言和开关**：C++23，clang 23（Windows 是 llvm-mingw 的），`-fno-rtti -fno-exceptions`（和 LLVM 一致）；`-Wall -Wextra -Werror`；debug 档开 ASan（两个平台）/ UBSan。
+- **基础设施直接用 LLVM 的 `ADT` / `Support`**：`SmallVector`、`DenseMap`、`StringMap`、`BumpPtrAllocator`、`raw_ostream`、`vfs`、`sys::path`、线程池、`Error` / `Expected`——
+  反正链着 libLLVM、成熟、不花钱，不再自己写 base 库；LLVM 没有的（诊断的格式、内容哈希的缓存、JSONC）才自己写。
+- **节点类型**（语法树、类型、检查过的中间表示）用 LLVM 式的 `isa` / `dyn_cast`（`classof`），不用 RTTI。
+- **内存**：语法树、类型、中间表示按模块放在一块 arena（`BumpPtrAllocator`）里，文件改了整块扔——LSP、热重载、增量编译都按这个粒度；不单个释放。
+- **错误**：编译器内部的不变量用 `assert` / `report_fatal_error`（失败就是编译器的 bug，带位置报）；用户代码的错误走诊断（build.md 第 4.5 节：编号、片段、改法、JSON），不用异常。
+- **生成的 IR 先过 `verifyModule`**：生成器的 bug 变成一条报错，不带进后端里崩（daemon.md 第 2.2 节）。
+- **输出确定**：同样的输入产物一字不差（顺序、名字、编号都稳定），不带时间戳和路径以外的环境信息（并行编也一样，验证过）。
+- **平台相关的只在 `*_win32.cpp` / `*_linux.cpp`**，CMake 按后缀只编本机的；能用 LLVM `Support` 的就不自己分平台。
+- **命名**：类型 `PascalCase`，函数和变量 `snake_case`，文件 `snake_case.cpp` / `.h`，常量也是 `snake_case`。
+- **单元测试写在被测文件的末尾**（只在测试构建里编），用中文起名；注释、测试名用中文，标识符、文件名、运行时的报错和日志用英文（AGENTS.md）。
+
+## 5. 测试
+
+| 种类 | 在哪 | 怎么写 | 怎么跑 |
+|---|---|---|---|
+| 编译器的单元测试 | 各 `.cpp` 的末尾 | `TEST("…") { … }` | `build.ps1 -Test` |
+| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例；期望写在注释里：`// #error(S007): 消息里的一段`、`// #exit: 101`、`// #output: 55`、`// #release` | `build.ps1 -Test`；`basalt test-cases [路径里的一段]` |
+| 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |
+| 两个平台 | — | — | `ci.ps1` 跑 Windows，`-Linux` 在 WSL 里跑同一套 |
+| 模糊测试 | `tests/fuzz/`（第二批起） | 随机程序 → 编译器不崩、生成的 IR 过校验 | 单独跑，不进回归 |
+
+- 不做生成的 IR 的快照（太脆，LLVM 一升级就全变）；要看的时候 `basalt dump llvm`。
+
+## 6. 从存档拿什么
+
+C23 那版整个在 `C:\code\basalt-c`（标签 `c-final`；常驻进程和直接出 IR 的验证在 `after-c-final` 分支，标签 `pre-reinit`）。逻辑照着搬，不逐行翻：
+
+| 存档里的 | 怎么用 |
+|---|---|
+| `compiler/syntax/`（词法、语法、语法树） | 结构和处理的边界情况照搬成 C++；新加的写法按 syntax.md |
+| `compiler/sema/`（约 1.4 万行：名字和 import、类型、检查、泛型、接口、lambda、查询、编译期、插值……） | 结构照搬，中间表示改成为生成 IR 设计；报错编号（S001～）照用 |
+| `compiler/cgen/` | 不要了，换成 `codegen/`（生成 IR）；各个写法该生成什么照 syntax.md 的"等价的 C" |
+| `compiler/driver/`（构建、包、缓存、用例的运行器） | 流程照搬：包的下载和内容哈希、用例语料的格式 |
+| `compiler/base/` | 不要：换成 LLVM 的 `ADT` / `Support` |
+| `build.ps1`、`build.sh`、`ci.ps1`、`CMakePresets.json` | 照着重写成编 C++ 的 |
+| `tests/snapshots/` | 不要（生成 C 的快照） |
+
+## 7. 第一批：打通 `.bsl` → IR → exe
+
+目标：用一个小子集，把整条链路（解析 → 检查 → 生成 IR + 调试信息 → 进程内出目标文件 → lld → 跑）在两个平台上走通，能在调试器里按 `.bsl` 的行单步。
+做法是"每层都先做窄、整条先打通"，后面一批批往宽里加。先由命令行一次性跑（和以后常驻进程用的是同一套代码）。
+
+| 步 | 内容 |
+|---|---|
+| 1 工程 | 目录（第 1 节）、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1`、`toolchain.ps1` 补上开发用的头文件和导入库 |
+| 2 词法、语法 | 子集：文件即模块、`import`（std 和同一个文件夹）、`pub`、`const` / `var`、函数（含 `=>`）、结构体和方法、整数 / 浮点 / `bool` / 字符串字面量、算术和比较（含 `+%`）、`if` / `while` / `for`（区间、切片）、`break` / `continue`、`return`、`defer`、调用、下标和切片；报错按 build.md 第 4.5 节的格式 |
+| 3 语义 | 名字和 import、类型（整数含任意位宽、浮点、`bool`、结构体、指针、切片、数组）、方法的自动取址、整数规则（syntax.md 第 2.2 节：溢出是非法行为、混符号比较报错、除以 0、移位）、产出中间表示 |
+| 4 生成 IR | 每个模块一个 LLVM 模块、符号名用 basalt 的写法、`defer` 在每个出口、调试信息（序言不带位置，daemon.md 第 2.2 节）、debug 档的检查（溢出、下标、除以 0）、basalt 之间的调用约定（第 4 节） |
+| 5 运行时和 std 的一小块 | 运行时：panic（打消息和 `.bsl` 的位置、栈回溯）；`std/io` 的 `print` |
+| 6 驱动 | `basalt build` / `basalt run x.bsl`（散文件当隐式包）、线程并行出目标文件、lld 链接出 exe（Windows 带 PDB）、跑；按内容缓存 |
+| 7 测试 | 用例语料（lex / syntax / sema / run）、调试信息测试；Windows 和 WSL 都过 |
+
+**做完的标准**：
+- `tests/cases/run/` 里至少有：斐波那契、结构体和方法、切片循环、`defer` 在多个出口、整数除以 0 和溢出的 panic、`+%` 的回绕，两个平台输出都对；
+- 在 `hello.bsl` 上用 lldb 下断点能停，单步按 `.bsl` 的行走，局部变量照原名能看；
+- `ci.ps1` 两个平台全过。
+
+**不在第一批**（后面按批加，记在 plan.md）：错误和可选的全套、`scope`、枚举 / 联合 / `switch`、泛型、接口、lambda 和尾随块、查询写法、插值字符串、编译期、
+`@derive`、包和依赖、读 C / C++ 头文件、std 的其余部分、协程、热重载、常驻进程、LSP。

@@ -1,0 +1,157 @@
+# 常驻进程和进程内的 clang / LLVM（方向用户 2026-12-09 定）
+
+## 0. 用户定的（2026-12-09）
+
+- 生成 C 的这一版整个存档到 `C:\code\basalt-c`（标签 `c-final`；存档时两个平台的 CI 全过，工作区里 7 个没提交的改动原样带过去）。
+- 做一个**常驻进程**：编译、测试、打包、lint 和格式化、LSP 这一串工具都由它管。
+- **优化指标不卡死**，只做合适的处理；**可以大幅重构、可以 fork 改代码，但要合适**，不为指标丢掉重要的东西。
+- 同一天先问过"fork clang / LLVM 组自己的流水线、常驻进程带着它们"，用户要先验证；验证结论在第 2 节，第 1 节的做法是按它自己定的。
+- 看完验证接着定（原话"用 c++ 重头做，不需要 c 语言的中间产物，继续多做一些测试"）：**编译器用 C++ 从头写，直接出 LLVM IR**。
+  这条路的验证在第 2.2 节；从头做的具体方案在第 5 节（自己拟的，等用户定）。
+
+## 1. 做法（自己定的，依据是第 2 节的验证）
+
+### 1.1 不 fork clang / LLVM，链现成的库
+
+- Windows 链 llvm-mingw 自带的 `libLLVM-23.dll`（74 MB）和 `libclang-cpp.dll`（47 MB），它自己的 clang 就是链这两个的；Linux 链 apt.llvm.org 的 `libLLVM` / `libclang-cpp`。
+  不从源码编 LLVM（[build.md](build.md) 第 6 节照旧）。
+- llvm-mingw 不带开发用的头文件和导入库：头文件取同版本官方包里的（`llvm-config.h` 改三元组、关 DIA SDK），导入库用 `gendef` + `llvm-dlltool` 从 DLL 生成
+  （`spikes/run.ps1`）。正式做时配置头照 llvm-mingw 的构建选项对齐（TableGen 生成的 `.inc` 和平台无关）。
+- 理由：常驻、增量、热重载要的口子上游都有——头文件的预编译开头放内存（`PrecompiledPreamble`）、崩溃恢复（`CrashRecoveryContext`）、借 clang 算 C 的调用约定
+  （`CodeGenABITypes.h`）、lld 当库反复调（`lldMain` 返回 `canRunAgain`）；挡路的都能在外面绕开（下一条）。fork 的代价是每次升版本都要重合补丁。
+  真碰到绕不开的，再用"钉版本 + 一小串补丁"。
+- 热重载、增量编译碰到的障碍和绕法（存档 `C:\code\basalt-llvm` 的 docs/compiler.md 第 268～330 行走过一遍）：
+  - 只编改了的函数：给它们单出一个小模块（一个函数的模块编成目标文件约 1 ms，第 2.2 节）；完整构建按模块或按块编（一个函数一个模块的话，每个有约 0.7 ms 的固定开销，
+    调试信息里的类型重复几千份，release 也内联不了）。
+  - 入口留补丁位（函数属性 `patchable-function-entry`，同 clang 的 `-fpatchable-function-entry=18,16`）、开发档不内联、关 `--icf`（几个函数共用地址时改一个等于改几个）、`static` 函数在热重载构建里换成外部可见的名字。
+  - lld 没有真正的增量链接（`/incremental` 只是兼容开关）：热重载不重链 exe，只出补丁。
+  - Windows 上补丁访问 exe 的线程局部变量要跨模块的 SECREL，lld 做不了：用存档的补丁专用链接器，或者开发档用 `-femulated-tls`。
+- **lld 不进常驻进程**：完整链接照样起 lld 进程（一次约 0.3 s，不常有）；热补丁用存档的补丁专用链接器（`patchlink_win32.c`、`patchlink_linux.c`、`pdb_win32.c`，链一个补丁约 10 ms，起 lld 是 0.27～0.3 s）。
+
+### 1.2 分层：平时改代码不重编工具链
+
+| 层 | 是什么 | 多久变一次 |
+|---|---|---|
+| 工具链的库 | 上面那两个 DLL / `.so` | 升 llvm-mingw 版本时（碰 LLVM 的那几个文件跟着改几处） |
+| 编译器里碰 LLVM / clang 的部分 | 生成 IR 和调试信息、读 C 头文件、进程内编 C、优化和出目标文件 | 偶尔；LLVM / clang 的头文件重，一个文件编 10～13 s，用预编译头 |
+| 编译器的其余部分和常驻进程 | 前端、调度、缓存、测试、打包、lint、LSP | 经常；不引 LLVM IR / clang 的头文件，几秒编完 |
+
+- 整个编译器都是 C++（用户 2026-12-09 定）。把 LLVM IR / clang 的头文件关在后端那几个文件里是自己定的：前端改得最勤，不该每次背十几秒的头文件；
+  `llvm/ADT`、`llvm/Support` 里的容器和工具轻，哪里都能用（第 5 节）。
+- `basalt` 换了以后，命令行连上常驻进程发现版本不一样就让它重起；磁盘上的缓存都留着，只有内存里的预编译开头要重建。
+
+### 1.3 常驻进程管什么
+
+- 一个进程（就是 LSP 那个）管：构建（进程内编、线程并行、按内容缓存、预编译开头放内存）、测试、热重载（看文件变化、编补丁、装进去）、打包、lint 和格式化、LSP，以后加 MCP。
+- 命令行（`basalt build` / `test` / `run` …）连它；它没在跑，命令行就在自己的进程里一次性跑同一套代码（CI、干净构建走这条），结果要和常驻时一样。
+- 时间、内存的数字是方向（用户定的不卡死）：挑合适的做，不为数字丢掉可读的产物、调试、稳定这些。
+
+## 2. 验证（2026-12-09，`spikes/inproc_clang.cpp`）
+
+Windows：这台机器（Xeon E5-2686 v4，36 个逻辑核），llvm-mingw 20261202（LLVM 23.1.7）；Linux：WSL 的 Debian 13，apt.llvm.org 的 LLVM 23.1.8。都是 `-O0 -g`。
+
+| 做什么 | Windows | Linux |
+|---|---|---|
+| hello.c（十几行），进程内 | 42～44 ms | 17～20 ms |
+| big.c（3605 行，照生成的 C 的样子造的），每次起 clang 进程 | 400～458 ms | — |
+| big.c，进程内 | 248～291 ms | 336～440 ms |
+| 头文件重的两行（Windows `windows.h`，Linux 14 个系统头文件），每次起进程 / 进程内 | 813～855 / 672～755 ms | — / 50～83 ms |
+| 同上，用内存里的预编译开头 | **72～83 ms**（建一次 0.95～1.1 s） | **6～7 ms**（建一次约 80 ms） |
+| big.c 并行，8 / 32 个线程，每个摊下来 | 36～37 / 16～20 ms | 47 / 19～21 ms |
+| 预编译开头，8 个线程共用一份，每个摊下来 | 11.5～11.8 ms | 1.1～1.2 ms |
+| 热重载整条路：存盘 → 进程内编 → 链成 DLL / `.so` → 装进在跑的进程 → 调到新代码 | 433～456 ms（编 77～100、链 344～383、装 1～4） | 50～83 ms（编 7～12、链 42～74、装 0.2） |
+| 长跑 300 次混着编，内存 | 稳在约 40 MB | 稳在约 23 MB |
+
+- 产物链接、运行都对，带 CodeView / DWARF，lld 出的 PDB 里有这个模块；并行编的产物逐字节一样（哈希比过）。
+- 热重载那行的链接还是起 clang driver + lld 两个进程；换成补丁专用链接器（约 10 ms），Windows 整条路估计约 0.1 s（推算，没实测）。
+- 一个函数一个小文件、带预编译开头时，编补丁本身在 Windows 约 80 ms、Linux 约 10 ms：预编译开头是常驻进程最值的一项。
+- Windows 的热重载慢在两处，都不是编译本身慢：
+  - 头文件：`windows.h` + `stdio.h` 预处理完 91,900 行 / 4.0 MB，Linux 那 14 个头文件 6,515 行 / 177 KB（行数约 14 倍、字节约 23 倍）；
+    用预编译开头时 72～83 对 6～7 ms，大致成正比。同一个 big.c Windows 反倒快。
+  - 链接：慢在起进程。PowerShell 里量的（PowerShell 起进程本身约 50 ms）：Windows `cmd /c exit` 约 50、`clang --version` 约 115、`ld.lld --version` 约 185、
+    driver 链 DLL 约 390、直接调 lld 链约 255 ms；Linux `true` 约 4、`clang --version` 约 30、`ld.lld --version` 约 20、driver 链约 55、直接链约 25 ms。
+    llvm-mingw 的 `clang.exe` 是个启动器，再起 `clang-23.exe`；它和 `ld.lld.exe` 都要装 74 MB 的 `libLLVM-23.dll`（clang 还要 47 MB 的 `libclang-cpp.dll`），
+    这样一个进程 Windows 起一次 100 多 ms（装 DLL、重定位、静态构造；推测，没做性能分析），Linux 20～30 ms。链接本身 Windows 约 70 ms
+    （mingw 的 DLL 要带 `dllcrt2.o`、crtbegin / end 和 mingwex、msvcrt、kernel32 这些导入库），Linux 约 20 ms。Defender 的实时保护是关的，不是它。
+  - 常驻进程里两样都去掉了：进程内编，补丁用补丁专用链接器（约 10 ms）。Windows 剩下编（不引 `windows.h` 的 basalt 代码几 ms）+ 约 10 ms 链接 + 约 3 ms 装。
+- hello.c 这样的小文件 Windows 进程内也要 40 ms 上下（Linux 不到 20 ms），固定开销大，没细查（可能是文件系统和分配器），做的时候用性能分析工具看一遍。
+
+照做的几条（踩过的）：
+1. driver 给 cc1 的参数里有 `-disable-free`（`FrontendOpts` 和 `CodeGenOpts` 各一个开关）：一次性进程靠退出回收内存，故意不释放。常驻时**两个都关**，
+   不然每编一次漏 0.2～3.5 MB（实测，对照组 `--keep-disable-free`）。关掉以后 Linux 每次 0～2 KB；Windows 每次 −21～+28 KB 来回浮，
+   长跑 300 次稳在约 40 MB，像是堆的碎片不是泄漏（没细查）。
+2. `createInvocation` 自己加 `-fsyntax-only` 取 cc1 参数，不要再写 `-c` / `-o`；做什么由 `EmitObjAction` 定，目标文件经 `setOutputStream` 写进内存。
+3. 预编译开头：`PrecompiledPreamble::Build(…, StoreInMemory = true, …)`，每次先 `CanReuse` 再 `AddImplicitPreamble`；主文件的内存块由编译器实例接管，每次给一份拷贝。
+4. 桥按 `-fno-rtti` 编（LLVM 没开 RTTI）；要 `clang-c` 的头文件（`ASTUnit.h` 引了它）。
+
+### 2.1 崩溃恢复只能尽力
+
+- `CrashRecoveryContext::RunSafely` 接得住编译器里的崩溃（`#pragma clang __debug crash`）和 `report_fatal_error`（`__debug llvm_fatal_error`），之后接着编都对。
+- 但崩掉的那次不析构，它的内存漏掉（Windows 每次约 1.7 MB，Linux 约 7 MB）；而且同时有别的线程在编时，偶尔把别的线程的编译也报成崩溃：
+  每轮 32 线程 × 40 次、其中 64 次故意崩，Windows 三轮分别连带 0、1、1 个，Linux 一轮 5 个。不崩的高并发全对（Windows 6 轮 7680 次，Linux 2 轮 2560 次）。
+- 对策（自己定的，做的时候细化）：编译器崩是 clang 的 bug，我们生成的 C 很规整，实际少见；崩了就把那次和同时在编的任务重跑，常驻进程记成"崩过"，空闲时自己重起（缓存在磁盘上）。
+  要更稳再把编译挪进子进程（Bazel 的 persistent worker 那样），代价是每个子进程一份预编译开头。
+
+### 2.2 直接出 LLVM IR（2026-12-09，`spikes/ir_route.cpp`）
+
+用户定了直接出 IR 以后补的验证：常驻进程里用 IRBuilder / DIBuilder 生成 IR、进程内出目标文件，按 clang 算的 C 调用约定调 C，C 和 basalt 的 IR 合成一个模块一起优化。
+机器、版本同上；五组两个平台都过（`spikes/run.ps1 ir_route`、`bash spikes/run.sh ir_route`）。
+
+| 做什么 | Windows | Linux |
+|---|---|---|
+| 和 big.c 一样的 400 个函数直接生成 IR 出目标文件，`-O0` / `-O0 -g` | 96～101 / 140～156 ms | 120～135 / 159～191 ms |
+| 其中生成 IR + 校验 | 约 8 / 16 ms | 约 6 / 12 ms |
+| 对照：clang 进程内编 big.c，`-O0` / `-O0 -g` | 255～283 / 261～299 ms | 255～315 / 341～392 ms |
+| `-O2 -g`（优化 + 后端）；对照 clang 编 big.c | 1.79～1.94 s；2.02～2.03 s | 2.25～2.41 s；2.57～2.73 s |
+| 一个函数一个模块，400 个各编一次；对照一个模块装 400 个 | 422～434 ms；约 150 ms | 405～411 ms；约 165 ms |
+| 一个函数的模块（热补丁那么大）出目标文件 | 1.0～1.2 ms | 0.9～1.2 ms |
+| 并行 8 / 32 个线程，每个任务摊下来（单线程 149～153 / 约 176 ms） | 22～24 / 12～13 ms | 24～25 / 9.7～10.8 ms |
+| 长跑 300 次，内存 | 稳在 42～43 MB | 稳在 33～35 MB |
+| 进程内读 `interop.h`（函数、调用约定、布局、宏） | 22 ms | 12 ms |
+| C 编成 IR 和 basalt 的模块链成一个，再 O2 | 0.8 + 16.5 ms | 0.3 + 17.4 ms |
+| 热补丁整条路：一个函数的模块 → 目标文件 → 链成 DLL / `.so` → 装进在跑的进程 | 341～411 ms（编 1.6～4.2、链 336～406、装 1～4） | 52～72 ms（编 0.9～2.4、链 49～70、装 0.2） |
+
+- 直接出 IR 比生成 C 再进程内编快 1.8～2.7 倍，时间几乎都在后端（指令选择、出目标文件），生成 IR 和校验只占约十分之一；目标文件也小一些（Windows 322 KB 对 404 KB）。
+- 一个函数一个模块，每个有约 0.7 ms 固定开销（合起来是一个模块的 2.5～3 倍）：完整构建按模块编，只有热补丁一个函数一个模块（约 1 ms）。
+- 32 个线程并行产物逐字节一样；坏 IR（返回类型对不上）被 `verifyModule` 挡住、报一条错，之后接着编都对。
+- 调试信息：DIBuilder 直接指向 `main.bsl`，两个平台的 lldb 断点落在 `.bsl` 的行、按行单步、看结构体和局部变量、step-in 跳过序言、调用栈都对
+  （Windows 是 CodeView + lld 出的 PDB，Linux 是 DWARF 5）。
+- 调 C（29 项检查两个平台都过）：clang 进程内读头文件（`ASTFrontendAction` 里 `MultiplexConsumer` 串起 [自己的、`CodeGenerator`、自己的]），
+  按 `CodeGen::arrangeFreeFunctionType` 给的 `ABIArgInfo` 排参数——Direct（按 coerce 类型传，结构体可拆成几个参数）、Extend（zext / sext）、
+  Indirect（SysV 是 byval，Win64 是传调用方拷贝的地址；返回走 sret）。20 个函数排出来的类型和 ABI 属性和 clang 自己生成的声明一模一样。
+  结构体按值传进传出、变参、函数指针回调（basalt 定义按 C 调用约定的函数给 C 调，含结构体参数和 sret 返回）、`static inline`（`GetAddrOfGlobal` 让 clang 生成定义）、
+  宏（取记号）、extern 全局变量都对。两个平台的传法差得很多（`Vec3` SysV 是 `{<2 x float>, float}` 拆成两个参数，Win64 传地址），全交给 clang 算。
+- 结构体布局一律拿 clang 的：9 个里 8 个和"按字段顺序拼普通 LLVM 结构体"一样，带 `_Alignas(16)` 字段的那个不一样（LLVM 的结构体类型表达不了字段的对齐，clang 插了显式的填充）。
+- LTO：C 源码进程内编成 IR（`EmitLLVMOnlyAction(&ctx)`，同一个 `LLVMContext`）、`Linker::linkModules` 和 basalt 的模块合成一个再 O2：
+  basalt 调的 C 函数 `vec3_dot` 内联后折成常量 `ret float 32.0`；basalt → C 的 `apply_int` → 经函数指针回 basalt 的回调，整个内联成一条 `shl`。
+- 热补丁那行的链接还是起 clang driver + lld 进程（Windows 慢在起进程，见第 2 节），换成补丁专用链接器以后 Windows 整条路估计十几 ms（推算）。
+
+照做的几条（踩过的）：
+1. 序言（alloca、参数存进栈槽）不带调试位置，同 clang：LLVM 把 `prologue_end` 放在第一条带位置的指令上；参数存栈也标成函数那一行的话，
+   Linux 的 lldb step-in 停在参数存进去之前，读出来全是 0（CodeView 没有这个标记，Windows 上碰巧对）。
+2. 一个任务一个 `LLVMContext`（类型、常量都挂在它上面，不能跨线程共用）；`TargetMachine` 每个线程一个（建一个 0.2～0.3 ms）。
+3. 读头文件时，算调用约定、让 clang 生成 static inline 要在 `CodeGenerator` 收尾（`HandleTranslationUnit`）之前，放在它前面的消费者里；
+   `ReleaseModule` 要在它收尾之后、`CompilerInstance` 销毁消费者之前，放在它后面的消费者里。
+4. 读头文件也要按 `-O2`（`-O0` 时 clang 给 static inline 加 optnone / noinline，LTO 就内联不进来）。
+5. 要 `clang/AST/GlobalDecl.h`（`ASTContext.h` 里只有前置声明）；llvm-mingw 的两个 DLL 把这些接口（CodeGen 的 ABI、DIBuilder、PassBuilder、Linker）都导出了。
+
+## 3. 连带要改的
+
+- [build.md](build.md) 第 4.1 节"构建不经常驻进程"、第 6 节"不在进程里跑 clang"：已改成本篇的做法。
+- 生成 C 那条路线的调研和取舍（`c-route.md`，存档里有）里"不常驻、不在进程里跑 clang、不为速度另做优化"的结论被本篇取代；重新 init 时那篇没带过来。
+- 读 C / C++ 头文件：直接用 clang 的 C++ AST 和 CodeGen 的 ABI 接口（第 2.2 节、[llvm.md](llvm.md) 第 6 节验证过），不用 C 接口的 `libclang.dll`。
+- 直接出 IR 以后：[syntax.md](syntax.md) 的右边改成"等价的 C"；[compiler.md](compiler.md) 重写成 C++ 的工程约定；[plan.md](plan.md) 按新的起点重排了批次。
+
+## 4. 要用户定的
+
+中间层（直接出 IR）和从头做（C++）用户 2026-12-09 定了（第 0 节）；热重载按函数打补丁是用户"大概按建议"里的一条（[llvm.md](llvm.md) 第 0 节第 7 条；
+补丁链接器用存档的还是 LLVM 的 JITLink 待验证，同篇第 5 节）。还剩：
+
+1. **崩溃隔离**：先在进程里编 + 崩了重起（建议），还是一开始就把编译放进子进程。
+   直接出 IR 以后，进 clang 的只剩读 C 头文件和编运行时 / fork 的 C 库，崩的机会更少；我们自己生成的 IR 先过校验器（第 2.2 节），生成器的 bug 变成一条报错，不进后端。
+
+## 5. 从头做（用户 2026-12-09 定）
+
+- 编译器用 C++ 从头写、直接出 LLVM IR；语法和特性先重新讨论、贴合 IR 的优化（结论在 [llvm.md](llvm.md)、[syntax.md](syntax.md)）；仓库重新 `git init`，删掉 C23 那版的实现。
+- 目录、C++ 的约定、第一批在 [compiler.md](compiler.md)。
+- 存档 `C:\code\basalt-c`：标签 `c-final` 是生成 C 那版的最后一版；`after-c-final` 分支（标签 `pre-reinit`）是重新 init 之前这个仓库的全部历史（常驻进程和直接出 IR 的验证、文档）。

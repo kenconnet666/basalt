@@ -1,0 +1,88 @@
+# basalt 进度表
+
+**唯一记"做到哪了"的地方**（用户 2026-12-09 定的格式）：一行一件事，第一列大章节、第二列小章节、第三列进度、第四列备注。
+目标不是死的：做的时候发现写法不合适、换了做法、要改目标、不做了、要加新的，都改这张表（备注里写清楚为什么、谁定的），和用户商量着来。
+写法在 [syntax.md](syntax.md)，贴着 LLVM 的取舍在 [llvm.md](llvm.md)，常驻进程在 [daemon.md](daemon.md)，模块 / 包 / 测试 / 构建在 [build.md](build.md)，标准库在 [std.md](std.md)，工程约定在 [compiler.md](compiler.md)。
+
+**2026-12-09 重新开始**（用户定）：编译器用 C++ 从头写、直接出 LLVM IR、常驻进程里带着 clang / LLVM；仓库重新 `git init`。
+生成 C 的那版在 `C:\code\basalt-c`（标签 `c-final`，那时做到第四批的大半：前端、语义、生成 C、std 的 io / fmt / mem / collections，两个平台 CI 全过），
+逻辑照着搬（compiler.md 第 6 节），所以每批会比第一次快。
+
+进度：✅ 完成 · 🟡 在做 / 临时（缺什么写在备注） · ⬜ 还没做 · 🔄 改了做法 / 改了目标（备注写改成什么） · ❌ 不做了（备注写为什么）。
+备注里的"第 N 批"是打算在哪一批做（每批都把 解析 → 检查 → 生成 IR → 编 → 跑 → 调试 整条走一遍，子集一批比一批宽）。
+
+批次（顺序照用户 2026-12-09 审过的那份，按新路线调整内容，自己定的；做的时候可以按依赖自己调，调了在备注里写理由）：
+
+| 批 | 内容 |
+|---|---|
+| 第一批 | 竖着打通：词法 + 语法 + 检查的子集 → IR + 调试信息 → 进程内出目标文件 → lld → 跑；用例和调试信息测试、两个平台的 CI（compiler.md 第 7 节） |
+| 第二批 | 常驻进程（进程内编运行时、预编译开头、按内容缓存）、错误和可选、`scope` / `defer` / `errdefer`、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc`、`basalt test` |
+| 第三批 | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`；容器和哈希 |
+| 第四批 | `inline fn` 和尾随块、lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含查询当值、`into` 聚合、方法链） |
+| 第五批 | 读 C / C++ 头文件（clang 进程内、生成 C++ 转接层、反向的 C++ 头）、fork 第一批 C 库、靠 C 库的 std；做完开始 L7（挑引擎的一个小模块移植） |
+| 第六批 | 线程、锁、原子、任务、`#Vector` / `#Matrix`、阻塞版 `Io` |
+| 第七批 | 协程（LLVM 的协程 pass，生成器 / 任务 / 异步序列；有栈的照留）、事件版 `Io`、`for await`、结构化并发 |
+| 第八批 | 热重载（按函数打补丁）、`basalt debug`、覆盖率和消毒器、模糊测试块 |
+| 第九批 | LSP、编辑器插件、`basalt fmt` / `fix`、优化备注进 LSP |
+
+| 大章节 | 小章节 | 进度 | 备注 |
+|---|---|---|---|
+| 语言设计 | 写法和等价的 C（syntax.md） | 🟡 | 用户 2026-12-08、12-09 定稿；12-09 直接出 IR 以后按建议改（溢出、参数、泛型实例、符号名、位宽和 `packed struct`、`scope` 交出去、协程、热重载、运算符和语法糖），正在改写剩下的几节 |
+| | 贴着 LLVM 的取舍（llvm.md） | ✅ | 用户 2026-12-09 定：协程用 LLVM 的 pass、加 `#Matrix`、建议加的写法都加、其余按建议；LLVM 现成的内建 / 属性 / pass / 运行时逐项核实 |
+| | 模块、包、测试、构建（build.md） | ✅ | 用户 2026-12-09 定；里面"生成的 `.h` / `.c`"这类说法按新路线理解，做到哪改哪 |
+| | 标准库和底层库（std.md） | ✅ | 用户 2026-12-09 定；第三方库照旧尽量 fork |
+| | 编译器工程（compiler.md） | ✅ | C++ 的目录、约定、第一批；自己拟的，用户回复时只定了仓库重新 init，别的没提异议 |
+| | 规格条款（spec/） | ⬜ | 语言稳定以后再写（用户 2026-12-09 定）；在那之前 syntax.md、用例语料、`basalt explain` 就是规格 |
+| 验证 | 常驻进程里调 clang / LLVM 的库编 C（`spikes/inproc_clang`） | ✅ | 两个平台：进程内编、并行、预编译开头、内存不涨、出错和崩溃后接着用，daemon.md 第 2 节 |
+| | 直接出 LLVM IR（`spikes/ir_route`） | ✅ | 两个平台：生成 IR 出目标文件、调试信息指向 `.bsl`、按 clang 算的 C 调用约定、C 和 basalt 一起 LTO、热补丁，daemon.md 第 2.2 节 |
+| | 无栈协程走 LLVM 的协程 pass（`spikes/coro`） | ✅ | 两个平台：生成器、20 万层 await、帧放进调用方的帧（要标分支权重）、lldb，llvm.md 第 2 节 |
+| | C++ 互通（`spikes/cpp_interop`） | 🟡 | Windows 三组都过（生成转接层、反向 C++ 头、O2 内联掉、lldb 两个方向）；Linux 的数在补，llvm.md 第 6 节 |
+| | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；用户说先做 C++ 互通，这个暂不实测 |
+| | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |
+| 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ⬜ | 第一批；存档的脚本照着重写成编 C++ 的 |
+| | 工具链：Windows 的 llvm-mingw | 🟡 | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；开发用的头文件和导入库现在在 `spikes/run.ps1` 里补，第一批并进来 |
+| | 工具链：Linux | 🟡 | 临时用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`），以后换成下载官方发布 |
+| 前端 | 词法、语法 | ⬜ | 第一批起；存档 `compiler/syntax/` 的结构和边界情况照搬成 C++，新写法按 syntax.md（`=>`、`+%`、`..=`、`where` 守卫、`take`……） |
+| | 名字和 import | ⬜ | 第一批；规则在 build.md 第 1 节，存档 `compiler/sema/resolve.c` 照搬 |
+| | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ⬜ | 第一批 |
+| | 整数运算的规则（syntax.md 第 2.2 节） | ⬜ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕 |
+| | 错误和可选、`scope`（含交出去）、`errdefer` | ⬜ | 第二批 |
+| | 枚举、带标签的联合、`switch`（守卫、嵌套模式、元组） | ⬜ | 第二批 |
+| | 泛型、接口（关联类型、默认类型参数）、运算符重载 | ⬜ | 第三批 |
+| | `@derive`、元组、位标志、`packed struct`、声明字面量、解构赋值 | ⬜ | 第三批 |
+| | lambda、尾随块、`#fn_box` | ⬜ | 第四批 |
+| | 编译期、类型函数、从值推类型（schema）、字符串 DSL | ⬜ | 第四批 |
+| | 插值字符串 | ⬜ | 第四批 |
+| | 查询写法（LINQ）：展开成循环、查询当值（生成器）、`into` 聚合、方法链 | ⬜ | 第四批；翻成 SQL（编译期把表达式树交给库）放到 ORM 那批 |
+| | 报错：编号、片段、改法、`--format=json` | ⬜ | 第一批起；编号照存档（S001～） |
+| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | ⬜ | 第一批 |
+| | 调试信息（指向 `.bsl`）、debug 档的检查（溢出、下标、除以 0） | ⬜ | 第一批；序言不带位置（daemon.md 第 2.2 节） |
+| | 泛型实例（`linkonce_odr`）、接口的函数表（`!type` 元数据） | ⬜ | 第三批 |
+| | `#Vector` / `#Matrix`、新加的内建（`#assume`、`#tail`……） | ⬜ | 第六批（内建跟着用到它的批做） |
+| | 协程（switch 降级、让出点标分支权重、await 标 `coro_elide_safe`） | ⬜ | 第七批 |
+| 运行时 | panic、栈回溯、哈希 | 🟡 | `runtime/` 从生成 C 那版带过来（C，进程内编；libbacktrace、rapidhash），给生成 C 用的宏第一批删减 |
+| 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | ⬜ | 第一批 |
+| | 按内容缓存、`package.jsonc`、依赖 | ⬜ | 第二批；存档 `compiler/driver/` 的包和哈希照搬 |
+| | `basalt test` / `bench`、警告和 `--deny-warnings` | ⬜ | 第二批 |
+| 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
+| | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⬜ | 第二批起；命令行连它，它不在就一次性跑同一套代码 |
+| C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套） |
+| | C++：生成转接层、反向的 C++ 头 | ⬜ | 第五批；llvm.md 第 6 节 |
+| | fork 的规矩和第一批 fork（libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy） | ⬜ | 用户 2026-12-09 定照旧尽量 fork；跟着用它的 std 模块走 |
+| 标准库 | `io`、`fmt`、`mem`、`collections`、`hash`、`testing` | ⬜ | `std/` 从存档带过来（.bsl），第一批起按新语法改、跟着编译器的进度接上 |
+| | `text`、`json`、`regex`、`time`、`log`、`c` | ⬜ | 第五批（靠 utf8proc、yyjson、PCRE2） |
+| | `thread`、`sync`、`atomic`、`tasks`、`simd`、`math`（矩阵）、阻塞版 `Io` | ⬜ | 第六批 |
+| | `co`、事件版 `Io`（网络、计时器、文件监视、`select`、取消、超时） | ⬜ | 第七批 |
+| 热重载 | 按函数打补丁、`on_reload` | ⬜ | 第八批；用户 2026-12-09 按建议定，取代 cr.h；补丁链接器用存档的（`patchlink_*`、`pdb_win32.c`，在 `C:\code\basalt-llvm`） |
+| 工具 | LSP、VS Code 和 JetBrains 插件 | ⬜ | 第九批；从存档 `C:\code\basalt-llvm` 的 `daemon/lsp`、`editors/` 拷 |
+| | `basalt fmt` / `explain` / `fix`、优化备注 | ⬜ | 第九批（`explain` 跟报错一起早做） |
+| | 调试器集成（`basalt debug`、启动项） | ⬜ | 第八批 |
+| | MCP（给 AI 代理） | ⬜ | 以后再定 |
+| 测试 | 用例语料 | 🟡 | `tests/cases/` 从存档带过来（lex / syntax / sema / run）；期望按新规则改（`u8` 回绕的改成 `+%`、溢出改成 panic），跟着第一批接上 |
+| | 调试信息测试（lldb 按 `.bsl` 的行单步） | 🟡 | `tests/debug/debug.py` 带过来，第一批改成新编译器的命令行 |
+| | 两个平台的 CI（`ci.ps1`） | ⬜ | 第一批 |
+| | 模糊测试、覆盖率、消毒器 | ⬜ | 编译器的模糊测试第二批；`fuzz` 测试块、覆盖率、ASan / TSan 第八批 |
+| L7 对照 | C++ 引擎改用 llvm-mingw 编 | ⬜ | 第五批：先确认 WRL 的 `ComPtr` 能编 |
+| | 用 basalt 重写引擎的模块 | ⬜ | 第五批做完开始：先挑一个小模块，用真实代码检验语言和 std（用户 2026-12-09 定） |
+| 以后再讨论 | 界面库 | ⬜ | 用户定：先语言和标准库 |
+| | ORM 和校验 | ⬜ | 查询翻成 SQL（llvm.md、syntax.md 第 14 节）、从值推类型的 schema |

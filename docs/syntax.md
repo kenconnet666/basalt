@@ -1,0 +1,2114 @@
+# basalt 的写法和等价的 C（用户 2026-12-08 定稿，12-09 改成直接出 LLVM IR）
+
+编译器（C++）直接生成 LLVM IR，不经过 C（用户 2026-12-09 定，[daemon.md](daemon.md)、[llvm.md](llvm.md)）。每一节左边是 basalt，右边是**等价的 C**——
+它讲的是语义和调用约定（IR 照它生成），不是产物。影响优化的写法另写一行"IR 要点"。这一篇仍是转译手册：**看 basalt 代码能大概猜出等价的 C 和大致的机器码**，
+猜不出的写法不进语言。条款式的规格等语言稳定以后写在 `spec/`（用户 2026-12-09 定，见 [plan.md](plan.md)），在那之前这一篇和用例语料就是规格。
+
+约定：等价的 C 里用 `geo_dot` 这样的名字（C 的标识符不能带点），真正的符号名是 basalt 的写法 `geo.dot`（第 1 节）；`bs_` 开头的是运行时的东西；
+`BS_CHECK_INDEX` 这类宏表示 debug 档的检查（IR 里是内联的分支，失败时 panic 并报 `.bsl` 的位置；release 档没有）；`bs_arr_N_T` 这种包一层的结构体只是为了在 C 里写出"数组按值传"，
+在 IR 里就是 LLVM 的数组。调试信息由编译器直接指向 `.bsl`（每条指令一个位置），没有 `#line`；要看生成了什么，用 `basalt dump ir`。
+
+## 1. 文件、模块、包
+
+一个 `.bsl` 文件是一个模块（编成一个或几个 LLVM 模块）。符号名就是 basalt 的写法：包名和模块的路径用 `.` 连（`geo.dot`、`std.List(u32).push`），
+调试器、调用栈、性能分析里看到的就是源码里的名字，也不会和 C 的宏撞（用户 2026-12-09 按建议定，[llvm.md](llvm.md) 第 0 节）；给 C 用的照 `export` / `@export` 起名。编译器查撞名。import 的规则、可见性、包和名字前缀见 [build.md](build.md) 第 1、2 节：同一个文件夹里别的文件 `pub` 的直接用，`index.bsl` 里 `auto import` 的（父目录的也算）直接用，别的都写 import。
+
+```zig
+// geo.bsl
+import std.mem;
+
+pub const Vec2 = struct { x: f32, y: f32 };
+
+pub fn dot(a: Vec2, b: Vec2) f32 {
+    return a.x * b.x + a.y * b.y;
+}
+
+fn helper() void {}            // 没有 pub：只在这个文件里
+```
+
+```c
+/* geo.h */
+#pragma once
+#include "basalt_rt.h"
+typedef struct geo_Vec2 { float x; float y; } geo_Vec2;
+float geo_dot(geo_Vec2 a, geo_Vec2 b);
+
+/* geo.c */
+#include "geo.h"
+#include "std_mem.h"
+
+float geo_dot(geo_Vec2 a, geo_Vec2 b) { /* geo.bsl:6 */
+    return a.x * b.x + a.y * b.y;
+}
+
+static void geo_helper(void) { /* geo.bsl:10 */
+}
+```
+
+- 包：有 `package.jsonc` 的目录（[build.md](build.md) 第 2 节）；`import std.mem;` 以后代码里写 `mem.copy(…)`，调的是符号 `std.mem.copy`（等价的 C 里写成 `#include "std_mem.h"` + `std_mem_copy(…)`）。
+- 别的包只看得见它根 `index.bsl` 导出的。
+- 选择性导入：`import std.mem.{copy, eql};` 以后直接写 `copy(…)` → `std_mem_copy(…)`（只是 basalt 这边的名字，生成的 C 不变；和本文件的名字撞了是编译错误）。
+- 文档注释：`///` 写在声明前、`//!` 写在文件开头（模块的说明）；LSP 悬停时显示，`basalt doc` 生成文档；生成的 C 里不带。
+
+### 1.1 命名约定（用户 2026-12-09 定）
+
+| 东西 | 写法 | 例子 |
+|---|---|---|
+| 类型（结构体、枚举、联合、接口、返回类型的函数） | `PascalCase` | `Vec2`、`HashMap`、`Partial` |
+| 函数、变量、字段、参数、常量 | `snake_case`（常量也不全大写） | `parse_json`、`max_depth` |
+| 枚举标签、错误名 | `snake_case` | `.red`、`error.bad_digit` |
+| 文件、模块、包名 | `snake_case`（包名就是 C 的前缀，得是合法的标识符） | `hash_map.bsl`、`my_game` |
+| 缩写 | 当一个普通的词 | `HttpServer`、`parse_url`（不写 `HTTPServer`） |
+| 布尔 | `is_` / `has_` / `can_` 开头 | `is_empty`、`has_children` |
+| 类型参数 | 一个大写字母或者 `PascalCase` | `T`、`Key` |
+
+- 不合约定时编译器给警告 S107，带改好的名字（能按包关掉，[build.md](build.md) 第 4.5 节）；`basalt fmt` 只管排版，不改名字。
+  布尔的 `is_` / `has_` / `can_` 前缀是约定，编译器不查（自己定的：`dirty`、`ok` 这样的名字很常见，查了全是噪音）。
+- C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；标准库的动词约定在 [std.md](std.md) 第 0.2 节。
+
+## 2. 基本类型
+
+| basalt | C |
+|---|---|
+| `i8` `i16` `i32` `i64` / `u8` … `u64` | `int8_t` … / `uint8_t` … |
+| `i128` / `u128` | `__int128` / `unsigned __int128` |
+| `u1` … `u64`、`i2` … `i64` 任意位宽（`u3`、`i24`） | C23 的 `_BitInt(3)` / `unsigned _BitInt(24)`；IR 里就是 `i3`、`i24`（用户 2026-12-09 按建议加回来，放进 `packed struct` 里按位排，第 5 节） |
+| `isize` / `usize` | `ptrdiff_t` / `size_t` |
+| `f32` / `f64` | `float` / `double` |
+| `bool`、`true` / `false` | `bool`、`true` / `false`（C23 的关键字） |
+| 字符 `'a'`、`'中'` | 整数字面量（码点），按用的地方落地：`c < '0'` 里是 `uint8_t` |
+| `void` | `void` |
+
+- 整数字面量按用的地方的类型落地；没有类型可落的（`var n = 1;`）要写类型：`var n: i32 = 1;`。
+- 数字字面量：`1_000_000` → `1000000`，`0xff`、`0b1010`（C23 也有）原样，`0o755` → `0755`，`1.5e-3` 原样（`f32` 加 `f` 后缀）。
+- 转换写 `as`，隐式的只有不丢信息的那几种，规则见第 2.1 节。
+- 整数溢出是非法行为：debug 档查、release 档当成不会发生；要回绕写 `a +% b`，要查写 `#checked_add(a, b)`（`?T`），要饱和写 `a +| b`；窄整数、混符号、移位、除法的规则见第 2.2 节。
+
+`distinct` 造一个"同样的表示、不能混用"的类型（单位、编号）：
+
+```zig
+pub const Meters = distinct f32;
+pub const UserId = distinct u32;
+
+fn walk(d: Meters) void { … }
+
+walk(3.5 as Meters);          // 要显式转；Meters 和 f32、别的 distinct 不能混着用
+const total = a + b;          // a、b 都是 Meters：结果还是 Meters
+```
+
+```c
+typedef float app_Meters;
+typedef uint32_t app_UserId;
+
+app_walk((app_Meters)3.5f);
+```
+
+- C 里就是 `typedef`，没有运行时代价；不能混用只在 basalt 这边查。同一个 distinct 类型之间的运算照底下的类型（窄整数照样回绕），结果还是它，比较的结果是 `bool`。
+- 底下的类型是数、`bool` 或指针。字面量没有类型，照样落到 distinct 上（`var b: Meters = 2;`、`d * 2`，同 Go 的无类型常量，自己定的）；有类型的值进出都写 `as`（按底下的类型转，`m as f64` 也行）。
+- 自己的方法（`Meters.to_feet`）的写法还没定（`distinct f32 { … }` 还是别的），用到时再定。
+
+### 2.1 类型转换
+
+| 写法 | 什么时候 | 生成的 C |
+|---|---|---|
+| 隐式 | 只有不丢信息的：整数、浮点加宽（`i32` → `i64`、`f32` → `f64`）；`*T` → `?*T`、`*T` → `*const T`；数组的指针 → 切片、→ `[*]T`（首元素）；`&.{}` → 空切片；字面量按期望的类型落地 | 直接赋值；数组转切片时生成切片，转 `[*]T` 是 `a.items`；空切片是 `(bs_slice_u32){ 0 }` |
+| `x as T`：数值 | 整数之间、整数和浮点之间 | `(T)x`；debug 档装不下停：`BS_CHECK_FIT(x, T)` |
+| `x as T`：浮点 → 整数 | 越界时饱和到最大 / 最小值、NaN 变 0（C 里直接转是未定义行为） | `bs_f32_to_i32(x)`；IR 要点：就是 `llvm.fptosi.sat` / `fptoui.sat`，语义一样；debug 档越界就停 |
+| `x as T`：指针 | 指针之间、`?*anyopaque` 和别的指针之间 | `(T *)p` |
+| `x as T`：`distinct` | 进出 `distinct` 类型（第 2 节） | `(T)x`（都是同一个底下的类型） |
+| `&x as I`：接口 | 转成运行时的接口值（第 12.1 节） | `(app_I){ &x, &app_I_for_app_T }` |
+| `#trunc(T, x)` | 明确要截掉高位，不查 | `(T)x` |
+| `#bit_cast(T, x)` | 按位重新解释（大小必须一样，编译期按 C 的布局查；有位域的结构体算不了大小，不能用） | `__builtin_bit_cast(T, x)`（clang 在 C 里也有） |
+| `#int_from_ptr(p)` / `#ptr_from_int(T, n)` | 指针和整数互转 | `(uintptr_t)p` / `(T *)n` |
+| `x.?`、`orelse`、`try`、`catch` | 解开可选值和错误（第 9、10 节） | 判 `.has` / `.err` |
+
+- 没有用户定义的隐式转换（没有 `From` / `Into` 那一套）：要转换就写普通函数，`Meters.from_feet(f)`、`Color.from_hex(0xff8800)`，或者第 5.4 节的声明字面量 `.from_hex(0xff8800)`。
+- 指针和整数、不同大小之间的转换都要显式写；`as` 不能把 `*const T` 转成 `*T`（去掉 const 要写 `#const_cast(p)`，C 里是 `(T *)p`）。
+
+### 2.2 整数运算的规则（用户 2026-12-09 定）
+
+目标：每种情况都有定义的结果，或者是 debug 档能查出来的非法行为（C 的整数提升、有符号溢出、移位、除法都有坑）。
+溢出那一条用户 2026-12-09 按建议改了（[llvm.md](llvm.md) 第 0 节）：以前是回绕（`-fwrapv`），回绕时 LLVM 不能假设下标不溢出，拓宽下标、算循环次数、向量化都受影响。
+
+| 情况 | C 的坑 | 规则 | 生成的 C |
+|---|---|---|---|
+| `u8 + u8`、`i16 * i16` | C 先提升成 `int` 再算，比较、再参与运算时结果不对 | 按原来的位宽算，结果还是那个类型；装不下同下一行 | IR 要点：直接在 `i8` / `i16` 上算，没有提升 |
+| `+ - *` 溢出 | 有符号溢出是未定义行为 | **非法行为**：debug 档停在 `.bsl` 那一行；release 档当成不会发生。要回绕写 `+%` `-%` `*%`（和 `+%=`），要查的写 `#checked_add`，要饱和的写 `+\|` | IR 要点：debug 是 `llvm.sadd.with.overflow` 这类 + 分支；release 是 `add nsw` / `nuw`；`+%` 是不带标志的 `add`；`+\|` 是 `llvm.sadd.sat` 这类 |
+| 有符号和无符号比较 | `-1 < 1u` 是 false | 编译错误，先显式转换 | — |
+| 有符号和无符号一起算 | 悄悄变成无符号 | 不隐式转，写 `as` | — |
+| 隐式加宽 | — | 只有不丢信息的：`u8` → `i16` 行、`i32` → `u32` 不行；`i32` → `f64` 行、`i64` → `f64` 会丢精度要写 `as` | 直接赋值 |
+| 移位的位数 ≥ 位宽 | 未定义行为 | 常量越界编译错误；运行时 debug 档停、release 档按位宽取模；位数的类型要是无符号的 | `x << (n & 31)` |
+| 有符号数左移 | 负数左移是未定义行为 | 按无符号算再转回来 | `(int32_t)((uint32_t)x << n)` |
+| 右移 | 有符号右移在 C 里是实现定义 | 有符号是算术右移、无符号是逻辑右移（clang 在两个平台上都是这样，写进规格） | 原样 |
+| 除以 0（`/`、`%`） | 未定义行为（会崩） | **所有档都查**：panic "除以 0"（一个分支，代价很小，release 档也不留未定义行为） | `bs_div_i32(a, b)`（`static inline`） |
+| `INT_MIN / -1`、`INT_MIN % -1` | 未定义行为（x86 上直接崩） | 按回绕：商是 `INT_MIN`、余数是 0 | 同上，在 `bs_div_i32` / `bs_rem_i32` 里处理 |
+| 浮点转整数 | 越界是未定义行为 | 饱和、NaN 变 0（第 2.1 节） | `bs_f32_to_i32(x)` |
+| `bool`、枚举和整数 | — | 不隐式转，写 `as`；整数转枚举 debug 档查是不是合法的值 | `(uint8_t)b`、`(app_Color)n` |
+| 指针加减 | 越出对象是未定义行为 | 只有 `[*]T` 能加减整数（`p + n`、`p - n`、`p += n`，`n` 落成 `usize`；切片用下标、切片）；越界不查（不追求安全） | `p + n` |
+
+## 3. 变量和常量
+
+```zig
+const limit: i32 = 100;          // 顶层
+var counter: u32 = 0;
+
+fn f() void {
+    const x: f32 = 1.5;
+    var buf: [64]u8 = undefined; // 不初始化
+    var n = limit * 2;           // 类型从右边来：i32
+}
+```
+
+```c
+static const int32_t geo_limit = 100;
+static uint32_t geo_counter = 0;     /* pub var 在 .h 里是 extern */
+
+static void geo_f(void) {
+    const float x = 1.5f;
+    bs_arr_64_u8 buf;                /* undefined：不写初始值 */
+    int32_t n = geo_limit * 2;
+}
+```
+
+解构（用户 2026-12-06 定的 `.{ }` 写法，不带 `..rest`）：
+
+```zig
+const .{ .lo, .hi } = bounds(xs);
+const .{ .x, .y = py } = p;           // 起别名
+var .{ .w, .h } = size;               // var 也行
+```
+
+```c
+geo_bounds_Result t1 = geo_bounds(xs);   /* 右边只算一次 */
+const float lo = t1.lo;
+const float hi = t1.hi;
+const float x = p.x;
+const float py = p.y;
+float w = size.w;
+float h = size.h;
+```
+
+- 只解构结构体的具名字段；没写的字段不管。`..rest`（剩下的字段成一个新类型）要在解构的地方造类型，不做；真要那个类型，写类型函数 `Omit(T, …)`（第 16.2 节）。
+- 位置元组按位置解构：`const .{ n, name } = pair;`（不带点，第 5.3 节）。
+- 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
+- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| x + y`、尾随块的 `|.{ k, v }|`（要拆开的参数先进临时变量，体前面拆）。
+- 解构也能赋给已有的变量（自己定的，用户 2026-12-09 让语法糖适当考虑）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边先整个算出来放进临时变量，再逐个赋。
+- `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
+- 线程局部变量：`threadlocal var depth: u32 = 0;` → `thread_local uint32_t app_depth = 0;`（只能在顶层；热重载后会重置，[std.md](std.md) 第 2.1 节）。
+  IR 要点：每次访问都经 `llvm.threadlocal.address`（协程可能在别的线程恢复，不能把地址缓存过让出点）。
+
+## 4. 函数
+
+```zig
+pub fn add(a: i32, b: i32) i32 {
+    return a + b;
+}
+
+inline fn sq(x: f32) f32 { return x * x; }
+
+extern fn puts(s: [*:0]const u8) c_int;     // C 的函数：原名，不加前缀
+export fn basalt_version() u32 { return 1; } // 给 C 调：原名
+```
+
+```c
+int32_t geo_add(int32_t a, int32_t b) {
+    return a + b;
+}
+
+static inline float geo_sq(float x) { return x * x; }
+
+int puts(const char *s);
+uint32_t basalt_version(void) { return 1; }
+```
+
+- **参数不能改**（用户 2026-12-09 按建议定）；要改调用方的东西传指针，要在函数里改一份就先 `var x = p;`。语义上还是按值传：
+  IR 要点：basalt 之间调用时，大结构体传"调用方拷贝的地址"（`readonly noalias captures(none)`），LLVM 能证明原值在调用期间没变时去掉拷贝——
+  拿到 Zig "编译器决定按值还是按引用"的好处，没有它直接传原值地址的别名坑。
+- **basalt 之间的调用不守 C 的调用约定**：切片拆成两个参数，`E!T` / `?T` 用两个寄存器返回，大返回值直接写进目标位置（`var x = make();` 不经临时）；
+  `export` / `extern`、`*fn` 函数指针、给 C 的回调走 C 的调用约定（按 clang 算的，[daemon.md](daemon.md) 第 2.2 节）。语言没有异常：所有函数都是 `nounwind`。
+- `noalias` 参数：`fn axpy(noalias dst: []f32, src: []const f32, a: f32) void`，调用方保证不重叠（不查）；IR 里就是 `noalias`。语言不按类型假设不重叠（没有 TBAA）。
+- 多个返回值用结构体：`fn bounds(xs: []const f32) struct { lo: f32, hi: f32 }` → 返回一个生成的结构体 `geo_bounds_Result`，配第 3 节的解构用。
+- 只有一个表达式的函数可以写 `=>`（自己定的，语法糖）：`pub fn len2(self: Vec2) f32 => self.x * self.x + self.y * self.y;`，就是 `{ return …; }`。
+
+参数默认值：**在调用处补上**，函数本身还是全部参数：
+
+```zig
+pub fn button(label: []const u8, opts: ButtonOpts = .{}) bool { … }
+pub fn draw_text(s: []const u8, x: f32, y: f32, size: f32 = 16, color: Color = .white) void { … }
+
+_ = button("OK");
+draw_text("hi", 10, 20);
+draw_text("hi", 10, 20, 24);
+```
+
+```c
+(void)ui_button(BS_STR("OK"), (ui_ButtonOpts){ .size = 14, .flat = false });   /* .{} 按字段默认值填满 */
+ui_draw_text(BS_STR("hi"), 10, 20, 16, ui_Color_white);
+ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
+```
+
+- 默认值必须是编译期常量（补进 C 里就是字面量）；有默认值的参数放最后——只有一个例外：尾随块的参数（`inline fn` 最后一个 `Fn` 参数）前面的参数也能有默认值，`io.group(.{}) |g|`、`tasks.group(&pool) |g|`（第 13.1 节）。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
+- 不返回的函数写返回类型 `noreturn`（`pub fn fail(msg: []const u8) noreturn`）→ `[[noreturn]] void app_fail(…)`；调用它之后的代码编译器知道走不到。
+
+### 4.1 编译器认的属性
+
+只有下面这几个，都是编译器认的（不做库定义的注解）；写在声明前（字段的写在类型后）：
+
+| 属性 | 用在 | 等价的 C / IR |
+|---|---|---|
+| `@inline(.always)` / `@inline(.never)` | 函数 | `alwaysinline` / `noinline` |
+| `@cold` / `@hot` | 很少走 / 很热的函数 | `cold` / `hot`（调它的分支跟着标权重） |
+| `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
+| `@section(".x")` | 函数、全局变量 | `section ".x"` |
+| `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |
+| `@align(64)` | 结构体、字段、变量 | `align 64`（字段的对齐由编译器插显式的填充，LLVM 的结构体类型表达不了） |
+| `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
+| `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
+| `@float_mode(.fast)` | 函数、块 | 这里的浮点运算带 fast-math 标志（也能只开几个：`.{ .contract, .reassoc }`）；默认严格 IEEE |
+| `@unroll(4)` / `@vectorize` | 循环 | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`；以后加） |
+| `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
+| `@flags` | 枚举 | 位标志，第 7.1 节 |
+
+```zig
+@cold
+fn report(e: anyerror) void { … }
+
+@float_mode(.fast)
+fn dot8(a: []const f32, b: []const f32) f32 { … }       // 整个函数允许重排加法：求和能向量化
+```
+
+- 以前的 `@bits(n)`（照 C 的位域排，两个平台排法不完全一样）去掉了，换成任意位宽的整数 + `packed struct`（用户 2026-12-09 按建议定）。C 头文件里的位域照 clang 的布局读写。
+
+## 5. 结构体和方法
+
+```zig
+pub const Vec2 = struct {
+    x: f32,
+    y: f32 = 0,                          // 默认值
+
+    pub fn len2(self: Vec2) f32 {
+        return self.x * self.x + self.y * self.y;
+    }
+
+    pub fn scale(self: *Vec2, k: f32) void {
+        self.x *= k;
+        self.y *= k;
+    }
+};
+
+fn use() void {
+    var v = Vec2{ .x = 3 };              // y 用默认值
+    v.scale(2);                          // 方法要指针：自动取 &v
+    const l = v.len2();
+}
+```
+
+```c
+typedef struct geo_Vec2 { float x; float y; } geo_Vec2;
+
+float geo_Vec2_len2(geo_Vec2 self) {
+    return self.x * self.x + self.y * self.y;
+}
+
+void geo_Vec2_scale(geo_Vec2 *self, float k) {
+    self->x *= k;
+    self->y *= k;
+}
+
+static void geo_use(void) {
+    geo_Vec2 v = (geo_Vec2){ .x = 3, .y = 0 };
+    geo_Vec2_scale(&v, 2);
+    const float l = geo_Vec2_len2(v);
+}
+```
+
+- 方法就是 `类型_名字` 的普通函数；`x.f(…)` 第一个参数要指针时自动取地址（唯一的自动取址，规则固定）。
+- 布局同 C（声明顺序、C 的对齐）；`@layout(.packed)` 按字节紧排，`@align(64)` 对齐。
+
+按位排的结构体写 `packed struct(底下的整数)`（用户 2026-12-09 按建议加，同 Zig）：字段从低位往高位排、一位不差，两个平台一样，整个就是那个整数：
+
+```zig
+pub const Flags = packed struct(u8) {
+    kind: u3,
+    dirty: bool,
+    level: u4,
+};
+var f: Flags = .{ .kind = 5, .dirty = true, .level = 0 };
+f.level = 3;
+const raw = f as u8;                      // 整个当整数（寄存器、协议头、文件格式）
+```
+
+```c
+typedef uint8_t geo_Flags;                /* kind 在第 0～2 位，dirty 第 3 位，level 第 4～7 位 */
+geo_Flags f = (geo_Flags)(5u | 1u << 3 | 0u << 4);
+f = (geo_Flags)((f & ~(0xFu << 4)) | (3u << 4));
+const uint8_t raw = f;
+```
+
+- 字段的位数加起来要等于底下整数的位数；字段只能是整数、`bool`、枚举、别的 `packed struct`；字段没有地址（`&f.level` 是编译错误）。IR 里就是在 `i8` 上移位、掩码。
+
+### 5.1 改几个字段的拷贝
+
+```zig
+const base = Style{ .bg = .SURFACE, .fg = .TEXT, .radius = 4 };
+const hover: Style = .{ ..base, .bg = .ACCENT };
+```
+
+```c
+const ui_Style base = (ui_Style){ .bg = ui_Token_SURFACE, .fg = ui_Token_TEXT, .radius = 4 };
+ui_Style t1 = base;
+t1.bg = ui_Token_ACCENT;
+const ui_Style hover = t1;
+```
+
+- `..x` 只能写一个、写在最前面，类型必须和字面量的类型一样（不做字段平铺、不在编译期合成类型）。
+- 全局变量的初值里 `x` 要是常量结构体，直接合成一个初值（`static const ui_Style app_hover = { .bg = …, .fg = … };`）。
+
+### 5.2 `@derive`：按字段生成比较、哈希、打印、释放
+
+```zig
+@derive(.eq, .hash, .order, .format)
+pub const Point = struct { x: i32, y: i32 };
+
+const same = a == b;                 // 有了 .eq 才能写；没写 @derive 也没写 operator== 的结构体用 == 是编译错误
+var seen: HashMap(Point, void) = .{}; // 用 .hash
+io.print($"{p}\n");                  // 用 .format：Point{ .x = 1, .y = 2 }
+```
+
+```c
+bool geo_Point_eq(geo_Point a, geo_Point b) { return a.x == b.x && a.y == b.y; }
+uint64_t geo_Point_hash(geo_Point p) { return bs_hash_mix(bs_hash_i32(p.x), bs_hash_i32(p.y)); }
+bool geo_Point_lt(geo_Point a, geo_Point b) { return a.x != b.x ? a.x < b.x : a.y < b.y; }   /* .order：按字段顺序比 */
+bs_err geo_Point_format(geo_Point self, std_io_Writer w, std_fmt_Spec spec) {   /* 同插值字符串的展开（第 15 节）；w 是接口值（第 12.1 节） */
+    bs_err t1 = w.vt->write(w.ctx, BS_STR("Point{ .x = "));
+    if (!t1) t1 = std_fmt_write_int(w, self.x, (std_fmt_Spec){ 0 });
+    if (!t1) t1 = w.vt->write(w.ctx, BS_STR(", .y = "));
+    /* … */
+    return t1;
+}
+
+const bool same = geo_Point_eq(a, b);
+```
+
+- 生成的就是普通函数，名字同第 6 节的运算符（`_eq`、`_lt`），手写了的就用手写的；`.hash` 生成的方法叫 `hash`（`p.hash()` 也能调）。泛型类型的实例也能 derive（方法跟实例一样在用到的文件里生成）。
+- 每个字段用它自己的 `==` / 哈希 / 打印：数、`bool`、枚举、指针照 C（`.order` 里 `bool` 和枚举按整数比），`[]const u8` 比内容（`.order` 不收），结构体字段用它的 `operator==` / `hash` / `operator<`（也可以是 derive 的）；
+  别的切片、数组、可选（不是指针的）现在报错（要自己写）；字段不支持时编译错误，指到那个字段。`@derive` 现在只用在结构体上（联合以后）。
+- `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.fmt`（用了 `std.io` 就有）。
+- `.deinit`（用户 2026-12-09 按建议加）：生成 `deinit`，按声明的倒序调那些按值放着、自己有 `deinit` 的字段（指针、切片不调——它们不归这个结构体管）；
+  字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。配第 10.1 节的 `scope`，组合出来的类型不用手写释放。
+- `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`，`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
+  结构体 → 调它的 `hash` 方法（`geo_Point_hash(p)`）；`@derive(.hash)` 生成的函数就是 `bs_hash_mix(…, #hash(p.x))` 一路混下来。
+
+### 5.3 位置元组
+
+```zig
+const pair = .{ 3 as i32, "three" };       // 元素要有类型（字面量写 as 或者有期望的类型）
+const n = pair.0;
+const .{ k, name } = pair;                 // 按位置解构（不带点）
+
+_ = g.spawn(load_mesh, .{ a, "level.mesh" });   // 交给"函数 + 参数"的地方：按位置对上 load_mesh 的参数
+```
+
+```c
+typedef struct bs_tuple_i32_bs_slice_const_u8 { int32_t f0; bs_slice_const_u8 f1; } bs_tuple_i32_bs_slice_const_u8;   /* 字段名 f0、f1…… */
+const bs_tuple_i32_bs_slice_const_u8 pair = (bs_tuple_i32_bs_slice_const_u8){ .f0 = 3, .f1 = BS_STR("three") };
+const int32_t n = pair.f0;
+const int32_t k = pair.f0;
+const bs_slice_const_u8 name = pair.f1;
+
+/* spawn(load_mesh, .{ … })：按 load_mesh 的参数生成，字段名就是参数名 */
+typedef struct app_load_mesh_Args { bs_Allocator a; bs_slice_const_u8 path; } app_load_mesh_Args;
+```
+
+- 同样的元素类型是同一个元组类型（结构一样就相等，不分在哪个模块写的）：C 名字是 `bs_tuple_` 加各元素的类型（同泛型实例的写法），不属于哪个模块，用到它的文件各写一份、带守卫（自己定的：每个模块各起名字的话，两个模块的同一个元组在 C 里是两个类型，传不过去）。
+- 期望的类型已知时（`t = .{ 4, "x" }`、`t == .{ 4, "x" }`）元素按它查；不知道时元素要自己有类型（字面量写 `as`）。元组的类型没有写法（自己定的，现在用不着）：局部变量推出来、泛型的 `$T` 推出来；签名里要写的用具名的结构体。
+- `t.0` 拿元素（能赋值）；元素的元素写 `(t.0).1`（`t.0.1` 词法上是浮点数 `0.1`）。按位置解构个数要对上，`_` 不要那一个；可以套（第 3 节）。
+- 元组能 `==` / `!=`（逐个元素，规则同 `@derive(.eq)`：`(a.f0 == b.f0 && bs_str_eq(a.f1, b.f1))`）、能 `#hash`（逐个元素混，同 `@derive(.hash)`），所以能当 `HashMap` 的键。
+- 没有期望的类型时，带名字的 `.{ .n = 5 as i64, .id = x }`（和空的 `.{}`）是编译器造的结构体，规则同元组（自己定的，交给 `args: $A` 这种参数用，第 16.1 节）：字段名和类型一样的是同一个类型，C 名字 `bs_struct_n_i64_id_u32`（`.{}` 是 `bs_struct`），用到的文件各写一份、带守卫；字段要自己有类型、不能重名，名字要么都写要么都不写。
+- 期望的类型是 `?T` / `E!T` 时 `.{ … }` 按 `T` 查再包上（`return .{ .x = 1 };` 在返回 `?Point` / `!Point` 的函数里，同 Zig）。
+
+### 5.4 声明字面量
+
+期望的类型已知时，`.名字` 找那个类型的常量，`.名字(…)` 调那个类型的函数（同 Zig 的 decl literal）：
+
+```zig
+thread.sleep(.ms(16));                     // 期望 Duration：Duration.ms(16)
+const c: Color = .rgb(255, 128, 0);        // Color.rgb(255, 128, 0)
+var opts: ButtonOpts = .compact;           // ButtonOpts.compact（一个 pub const）
+```
+
+```c
+std_thread_sleep(std_time_Duration_ms(16));
+const ui_Color c = ui_Color_rgb(255, 128, 0);
+ui_ButtonOpts opts = ui_ButtonOpts_compact;
+```
+
+- 只找那个类型里 `pub` 的、返回（或者就是）那个类型的声明；枚举的标签和同名的声明不能并存（定义类型时报错），所以 `.red` 永远不含糊。
+
+## 6. 运算符重载
+
+在类型里写 `operator` 函数；生成的 C 是固定名字的调用：
+
+| 运算符 | 函数名后缀 | 运算符 | 函数名后缀 |
+|---|---|---|---|
+| `+ - * / %` | `_add _sub _mul _div _rem` | 一元 `-` | `_neg` |
+| `== !=` | `_eq _ne` | `< <= > >=` | `_lt _le _gt _ge` |
+| `& \| ^` | `_band _bor _bxor` | `~` | `_bnot` |
+| `<< >>` | `_shl _shr` | `[]` | `_index` |
+
+返回类型随便（用户 2026-12-08 定）：比较可以返回 `bool`，也可以返回表达式之类的别的类型（写 DSL 用，第 6.1 节）。
+
+```zig
+pub const Vec3 = struct {
+    x: f32, y: f32, z: f32,
+
+    pub fn operator+(a: Vec3, b: Vec3) Vec3 { return .{ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z }; }
+    pub fn operator*(a: Vec3, k: f32) Vec3 { return .{ .x = a.x * k, .y = a.y * k, .z = a.z * k }; }
+    pub fn operator==(a: Vec3, b: Vec3) bool { return a.x == b.x and a.y == b.y and a.z == b.z; }
+};
+
+fn step(p: Vec3, v: Vec3, dt: f32) Vec3 {
+    const q = p + v * dt;
+    if (q != p) { … }
+    return q;
+}
+```
+
+```c
+geo_Vec3 geo_Vec3_add(geo_Vec3 a, geo_Vec3 b) { return (geo_Vec3){ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z }; }
+geo_Vec3 geo_Vec3_mul(geo_Vec3 a, float k) { return (geo_Vec3){ .x = a.x * k, .y = a.y * k, .z = a.z * k }; }
+bool geo_Vec3_eq(geo_Vec3 a, geo_Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+static geo_Vec3 geo_step(geo_Vec3 p, geo_Vec3 v, float dt) {
+    const geo_Vec3 q = geo_Vec3_add(p, geo_Vec3_mul(v, dt));
+    if (!geo_Vec3_eq(q, p)) { … }
+    return q;
+}
+```
+
+- 同一个运算符按右边的类型写几份时，名字带右边的类型：`operator*(a: Mat4, b: Vec4)` → `geo_Mat4_mul_geo_Vec4`（只有一份的不带）；按右边的类型选，先找一模一样的、再找不丢信息能转过去的。
+- 只写了返回 `bool` 的 `==` / `<` 时，别的比较由它们推出：`!=` 是 `!_eq`，`>` 是 `_lt` 两边换，`<=` / `>=` 同理；写了的就用写了的。返回别的类型的不推，用到哪个写哪个。
+  两边换的时候先按从左到右把两边存进临时变量（变量本身不用存），求值顺序照旧。
+- 运算符看左边的类型；`operator` 函数要写在结构体、联合、枚举里（写在外面是 S005）。第一个参数是指针（`self: *Grid`）时自动取地址，同方法。
+- `a[i]` → `geo_Grid_index(&a, i)`（自己定的）：`operator[]` 返回指针时解一层，`a[i]` 能赋值、取地址（`*geo_Grid_index(&g, 2) = 99;`）；返回值时是右值。
+- `a += b` → `a = geo_Vec3_add(a, b);`；左边不是变量、字段这样写两遍也没事的（`vs[i()]`），先取地址存进临时变量，只算一次。
+- `and` / `or` / `!` 不能重载（短路、只认 `bool`）；`if`、`while` 的条件必须是 `bool`。
+- SIMD 的 `#Vector(N, T)`、矩阵 `#Matrix(R, C, T)` 见第 6.2、6.3 节：运算符原样就是向量 / 矩阵运算，不经重载。
+
+下面几条是直接出 IR 以后加的（自己定的，用户 2026-12-09 让运算符重载和语法糖适当考虑）：
+
+```zig
+pub const Vec3 = struct {
+    x: f32, y: f32, z: f32,
+    pub fn operator*(a: Vec3, k: f32) Vec3 => .{ .x = a.x * k, .y = a.y * k, .z = a.z * k };
+    pub fn operator*(k: f32, a: Vec3) Vec3 => a * k;              // 左边是标量：2 * v
+    pub fn operator+=(a: *Vec3, b: Vec3) void { a.x += b.x; a.y += b.y; a.z += b.z; }   // 原地改，不拷
+};
+
+pub const Grid = struct {
+    cells: []f32, w: usize,
+    pub fn operator[](g: *Grid, x: usize, y: usize) *f32 => &g.cells[y * g.w + x];   // g[x, y]
+    pub fn operator[..](g: *Grid, lo: usize, hi: usize) []f32 => g.cells[lo..hi];    // g[lo..hi]
+};
+
+const p = 2 * v + w;
+g[3, 4] = 1;
+acc += v;
+```
+
+- **左边是基本类型**（`2 * v`）：左边的类型没有这个运算符时，到右边的类型里找第二个参数是它自己的 `operator`（不自动交换两边，要交换就写一行转过去）。
+- **复合赋值单独重载**：写了 `operator+=`（第一个参数是指针、返回 `void`）就用它，矩阵、大向量、字符串拼接不用拷；没写就照旧 `a = a + b`。
+- **多个下标**：`operator[]` 可以收几个参数，`g[x, y]`（图像、网格、矩阵）；返回指针时能赋值、取地址，同一个下标。
+- **切片**：`operator[..]` 让容器也能写 `xs[lo..hi]`、`xs[lo..]`（缺的那一边传 `0` / 长度，长度取容器的 `len()`）。
+- **成员判断 `in`**：`x in xs` 调 `xs.contains(x)`；对区间 `x in 0..10` 就是 `0 <= x and x < 10`。只在表达式里认（查询的 `from u in` 是另一回事，第 14 节）。
+- 不加的：`operator()`（看不出调了什么，用方法）、`operator.`（同理）、三路比较 `<=>`（`==` + `<` 和 `@derive(.order)` 够用）、赋值 `=` 重载、隐式转换运算符。
+
+### 6.1 表达式式的 DSL
+
+运算符返回表达式节点，就能把 `u.age >= 18 & u.name.like("张%")` 这样的写法搭成一棵树（ORM、符号数学、约束、着色器）：
+
+```zig
+pub const Expr = struct {
+    node: u32,                                   // 表达式树在查询的 arena 里的下标
+    pub fn operator&(a: Expr, b: Expr) Expr { … }
+    pub fn operator|(a: Expr, b: Expr) Expr { … }
+};
+
+pub const Col(T: type) = struct {
+    name: []const u8,
+    pub fn operator>=(c: Self, v: T) Expr { … }
+    pub fn operator==(c: Self, v: T) Expr { … }
+};
+
+pub const Text = struct {
+    name: []const u8,
+    pub fn like(c: Text, pattern: []const u8) Expr { … }
+};
+```
+
+```c
+orm_Expr orm_Expr_band(orm_Expr a, orm_Expr b) { … }
+static orm_Expr orm_Col_i32_ge(orm_Col_i32 c, int32_t v) { … }   /* 泛型实例：用到它的文件里一份（第 12 节） */
+orm_Expr orm_Text_like(orm_Text c, bs_slice_const_u8 pattern) { … }
+/* u.age >= min_age & u.name.like("张%") 就是： */
+orm_Expr_band(orm_Col_i32_ge(u.age, min_age), orm_Text_like(u.name, BS_STR("张%")))
+```
+
+列代理结构体（`UserCols { age: Col(i32), name: Text, … }`）每个实体一份，手写或者构建时由工具从表结构生成 `.bsl`（不在编译期造类型）；配合 lambda 的写法见第 13.2 节。
+
+### 6.2 SIMD
+
+```zig
+const F8 = #Vector(8, f32);
+
+fn saxpy(a: f32, xs: []const f32, ys: []f32) void {
+    var i: usize = 0;
+    while (i + 8 <= xs.len) : (i += 8) {
+        const x = #load(F8, xs[i..]);
+        const y = #load(F8, ys[i..]);
+        #store(ys[i..], x * a + y);        // 标量自动广播到每个分量
+    }
+    while (i < xs.len) : (i += 1) ys[i] += a * xs[i];
+}
+```
+
+```c
+typedef float bs_f32x8 __attribute__((ext_vector_type(8)));
+
+static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
+    size_t i = 0;
+    for (; i + 8 <= xs.len; i += 8) {
+        const bs_f32x8 x = bs_load_f32x8(xs.ptr + i);     /* memcpy，不要求对齐 */
+        const bs_f32x8 y = bs_load_f32x8(ys.ptr + i);
+        bs_store_f32x8(ys.ptr + i, x * a + y);
+    }
+    for (; i < xs.len; i += 1) ys.ptr[i] += a * xs.ptr[i];
+}
+```
+
+| basalt | IR |
+|---|---|
+| `#Vector(8, f32)` | `<8 x float>`（等价的 C 是 `float __attribute__((ext_vector_type(8)))`） |
+| `a * b + c`、`v * 2.0`、`a < b`（得到掩码向量） | 向量的 `fmul` / `fadd` / `fcmp`（标量自动广播） |
+| `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>, align 1` / `store`（不要求对齐） |
+| `#load_aligned` / `#store_aligned` | 按向量的对齐读写（debug 档查对齐） |
+| `#masked_load(F8, p, mask, fill)` / `#masked_store` / `#gather` / `#scatter`（加） | `llvm.masked.load` / `store` / `gather` / `scatter`（AVX2 有对应的指令） |
+| `#splat(F8, 1.0)` | 广播（`insertelement` + `shufflevector`） |
+| `#shuffle(v, .{ 3, 2, 1, 0 })` | `shufflevector` |
+| `#select(mask, a, b)` | 向量的 `select` |
+| `#reduce_add(v)`、`#reduce_min(v)` | `llvm.vector.reduce.fadd` / `fmin` 这类 |
+| 整数的 `#min` / `#max` / `#abs`、`#add_sat` / `#sub_sat` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组） |
+| 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
+| `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)` | `llvm.sqrt` / `fma` / `floor` |
+
+- 按向量宽度切循环、传 NaN 的 `minimum`、运行时按 CPU 分派、非规格化浮点、对齐这些在 `std.simd`，见 [std.md](std.md) 第 4 节。
+- 平台专用的指令把 `immintrin.h` 当 C 模块 import：`x86._mm256_fmadd_ps(…)`（`static inline` 的由 clang 生成定义，内联进来）；`@target("avx512f")` 的函数里能用 AVX-512。
+- 循环里的 `sin` / `exp` 这类数学函数要向量化，靠 LLVM 的向量库映射（SLEEF 这类，[llvm.md](llvm.md) 第 3 节，以后做）。
+
+### 6.3 矩阵：`#Matrix(R, C, T)`
+
+用户 2026-12-09 定加。和 `#Vector` 一样是编译器认的类型，运算符原样就是矩阵运算；引擎的 4×4 变换直接出 SIMD（clang 的 `matrix_type` 扩展走的是同一套）。
+
+```zig
+const M4 = #Matrix(4, 4, f32);
+const V4 = #Vector(4, f32);
+
+fn transform(model: M4, view: M4, proj: M4, p: V4) V4 {
+    const mvp = proj * view * model;           // 矩阵乘
+    return mvp * p;                            // 矩阵 × 向量
+}
+
+var m: M4 = #identity(M4);
+m[0, 3] = 5;                                   // 第 0 行第 3 列
+const t = #transpose(m);
+const n = #load(M4, buf, .{ .stride = 4 });    // 按列主序、带步长读
+```
+
+| basalt | IR |
+|---|---|
+| `#Matrix(4, 4, f32)` | 按列主序放的 `<16 x float>`（和 Vulkan / GLSL 的矩阵布局一致） |
+| `a * b`（矩阵 × 矩阵、矩阵 × `#Vector`） | `llvm.matrix.multiply` |
+| `a + b`、`a - b`、`m * 2.0` | 逐个元素的向量运算 |
+| `#transpose(m)` | `llvm.matrix.transpose` |
+| `#load(M, ptr, .{ .stride = n })` / `#store` | `llvm.matrix.column.major.load` / `store` |
+| `m[r, c]` | 取 / 改一个元素（`extractelement` / `insertelement`） |
+
+- 行数、列数是编译期的整数；乘法的尺寸对不上是编译错误。LLVM 的 LowerMatrixIntrinsics 按目标的 SIMD 宽度拆成向量指令。
+- 求逆、行列式、投影矩阵这些在 `std.math` 里（普通函数）。
+
+## 7. 枚举和带标签的联合
+
+```zig
+pub const Color = enum(u8) { red, green, blue };
+
+pub const Shape = union(enum) {
+    circle: f32,
+    rect: Vec2,
+    none,
+};
+
+fn area(s: Shape) f32 {
+    return switch (s) {
+        .circle => |r| 3.14159 * r * r,
+        .rect => |r| r.x * r.y,
+        .none => 0,
+    };
+}
+```
+
+```c
+typedef enum geo_Color : uint8_t { geo_Color_red, geo_Color_green, geo_Color_blue } geo_Color;
+
+typedef enum geo_Shape_Tag : uint8_t { geo_Shape_circle, geo_Shape_rect, geo_Shape_none } geo_Shape_Tag;
+typedef struct geo_Shape {
+    geo_Shape_Tag tag;
+    union { float circle; geo_Vec2 rect; };
+} geo_Shape;
+
+static float geo_area(geo_Shape s) {
+    float t1;
+    switch (s.tag) {
+    case geo_Shape_circle: { float r = s.circle; t1 = 3.14159f * r * r; break; }
+    case geo_Shape_rect: { geo_Vec2 r = s.rect; t1 = r.x * r.y; break; }
+    case geo_Shape_none: t1 = 0; break;
+    }
+    return t1;
+}
+```
+
+- `switch` 必须穷尽（编译期查），没有贯穿；区间 `1...5 =>` → `case 1 ... 5:`（clang 的扩展）。IR 要点：穷尽过的 `switch` 的默认分支是 `unreachable`（debug 档 panic）。
+- 守卫、嵌套模式、元组（用户 2026-12-09 按建议加）：
+
+  ```zig
+  const label = switch (s) {
+      .circle => |r| if (r > 10) "大圆" else "小圆",            // 分支里照旧能写 if
+      .rect => |.{ .x, .y }| where (x == y) "正方形",            // 守卫：不满足就落到下一个分支
+      .rect => "长方形",
+      .none => "空",
+  };
+  switch (.{ a, b }) {                                           // 元组上 switch：逐个元素匹配
+      .{ .none, .none } => {},
+      .{ .some, _ } => |.{ x, _ }| use(x),
+      else => {},
+  }
+  ```
+
+  守卫写在捕获后面、分支体前面（`where (条件)`，和 `if (条件) 表达式` 一个样子；`where` 在这里是上下文关键字）；带守卫的分支不算穷尽，后面还得有不带守卫的同一个变体或者 `else`。
+  捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
+- 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
+- `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不是变量时是编译错误。
+- 字面量 `.red` 按期望的类型找：`geo_Color_red`；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
+- 读错变体：debug 档 `s.circle` 前查 `tag`（`BS_CHECK_TAG`）。
+
+### 7.1 位标志
+
+枚举前面写 `@flags`（用户 2026-12-09 定：属性放在声明前，和 `@derive` 一样；不加关键字）：每个成员是一位，值是这些位的组合：
+
+```zig
+@flags
+pub const Mods = enum(u8) { shift, ctrl, alt };
+
+fn on_key(m: Mods) void {
+    if (m.ctrl and !m.shift) { … }
+    const both: Mods = .{ .shift, .ctrl };
+    var x = m;
+    x.alt = true;
+    x.shift = false;
+}
+```
+
+```c
+typedef uint8_t app_Mods;
+enum { app_Mods_shift = 1u << 0, app_Mods_ctrl = 1u << 1, app_Mods_alt = 1u << 2 };
+
+static void app_on_key(app_Mods m) {
+    if ((m & app_Mods_ctrl) != 0 && !((m & app_Mods_shift) != 0)) { … }
+    const app_Mods both = app_Mods_shift | app_Mods_ctrl;
+    app_Mods x = m;
+    x |= app_Mods_alt;
+    x &= (app_Mods)~app_Mods_shift;
+}
+```
+
+- `m.ctrl` 读一位（`bool`，`(m & app_Mods_ctrl) != 0`）、`x.alt = true` / `false` 改一位；值不是字面量时 `if (v) x |= app_Mods_alt; else x &= (app_Mods)~app_Mods_alt;`（左边不简单的先取地址）；
+  经指针也行（`p.alt = true` → `*p |= app_Mods_alt`）；一位没有地址（`&m.ctrl` 报错）。
+- 还能 `a | b`、`a & b`、`a ^ b`、`|=` `&=` `^=`、`==`；`~a` 只留定义了的位：`(app_Mods)(~a & 0x7)`（紧跟着又 `&` 的 `a & ~b`、`x &= ~b` 不用截：`(app_Mods)~b`）；
+  `Mods{}` 和 `.{}` 是全不选（`0`）；`switch` 不收位标志（值是组合，不是一个成员）；`m as u8` 拿到整数。
+- 成员最多是标签类型的位数（`u8` 的 8 个；不写标签时按个数选 `u8` / `u16` / `u32` / `u64`），标签要是无符号的；成员不能写值（位置就是第几位，第 32 位起写 `1ull << i`）。
+  C 头文件里的标志照旧是整数常量。
+
+## 8. 指针、切片、数组、字符串
+
+| basalt | C |
+|---|---|
+| `*T` / `*const T`（非空） | `T *` / `const T *` |
+| `?*T`（可以为空） | `T *`（`null` 是 `nullptr`） |
+| `[*]T`（多元素、没有长度） | `T *` |
+| `[]T` / `[]const T` | `bs_slice_T` / `bs_slice_const_T`：`struct { T *ptr; size_t len; }` |
+| `[N]T` | `bs_arr_N_T`：`struct { T items[N]; }`（按值：能整个赋值、返回） |
+| `"abc"` | `BS_STR("abc")` → `(bs_slice_const_u8){ (const uint8_t *)"abc", 3 }` |
+| `[:0]const u8`（C 字符串） | `const char *` 加长度 |
+
+```zig
+fn sum(xs: []const i32) i64 {
+    var total: i64 = 0;
+    for (xs) |x| total += x;
+    return total;
+}
+
+fn demo() void {
+    var a: [4]i32 = .{ 1, 2, 3, 4 };
+    const s = sum(a[1..3]);          // 切片
+    a[0] = 9;
+    const name: []const u8 = "basalt";
+    const first = name[0];
+}
+```
+
+```c
+static int64_t geo_sum(bs_slice_const_i32 xs) {
+    int64_t total = 0;
+    for (size_t i = 0; i < xs.len; i++) {
+        int32_t x = xs.ptr[i];
+        total += x;
+    }
+    return total;
+}
+
+static void geo_demo(void) {
+    bs_arr_4_i32 a = { { 1, 2, 3, 4 } };
+    const int64_t s = geo_sum(BS_SLICE(bs_slice_const_i32, a.items, 4, 1, 3)); /* 查 1 <= 3 <= 4 */
+    a.items[BS_CHECK_INDEX(0, 4)] = 9;
+    const bs_slice_const_u8 name = BS_STR("basalt");
+    const uint8_t first = name.ptr[BS_CHECK_INDEX(0, name.len)];
+}
+```
+
+- 切片的类型按元素生成一次（`bs_slice_geo_Vec2`），基本类型的运行时里都有。
+- `[]const u8` 的 `==` 比内容：`a == b` → `bs_str_eq(a, b)`。
+- 原样字符串 `r"C:\dir\n.txt"`：不认转义，生成的 C 把反斜杠写成转义：`BS_STR("C:\\dir\\n.txt")`。
+- 多行字符串（Zig 的写法）：每行 `\\` 开头、不认转义，行之间是 `\n`，最后一行后面没有：
+
+```zig
+const usage =
+    \\用法：basalt <命令>
+    \\  build   编译
+    \\  run     编译并运行
+;
+```
+
+```c
+static const bs_slice_const_u8 app_usage = BS_STR("用法：basalt <命令>\n  build   编译\n  run     编译并运行");
+```
+
+## 9. 可选
+
+```zig
+fn find(xs: []const i32, want: i32) ?usize {
+    for (xs, 0..) |x, i| {
+        if (x == want) return i;
+    }
+    return null;
+}
+
+fn use(xs: []const i32) usize {
+    if (find(xs, 7)) |at| return at;
+    const k = find(xs, 9) orelse 0;
+    return k;
+}
+```
+
+```c
+static bs_opt_usize geo_find(bs_slice_const_i32 xs, int32_t want) {
+    for (size_t i = 0; i < xs.len; i++) {
+        int32_t x = xs.ptr[i];
+        if (x == want) return (bs_opt_usize){ .has = true, .value = i };
+    }
+    return (bs_opt_usize){ 0 };
+}
+
+static size_t geo_use(bs_slice_const_i32 xs) {
+    bs_opt_usize t1 = geo_find(xs, 7);
+    if (t1.has) { size_t at = t1.value; return at; }
+    bs_opt_usize t2 = geo_find(xs, 9);
+    const size_t k = t2.has ? t2.value : 0;
+    return k;
+}
+```
+
+- `?T`（不是指针的）→ `bs_opt_T { bool has; T value; }`；`?*T` 就是可以为空的指针。
+- `x.?` → 取值（debug 档没有就停）。
+- 可选链 `?.`：左边没有值时整条链就是没有值（结果是可选的），每一段只算一次：
+
+```zig
+const city = user?.address?.city orelse "未知";    // user: ?*User，address: ?*Address
+const n = maybe_list?.items.len;                     // ?usize
+```
+
+```c
+bs_opt_bs_slice_const_u8 t3;                 /* 整条链的结果 */
+if (user != nullptr) {
+    app_Address *t1 = user->address;         /* 每一段只算一次 */
+    bs_opt_bs_slice_const_u8 t2;
+    if (t1 != nullptr) {
+        t2 = (bs_opt_bs_slice_const_u8){ .has = true, .value = t1->city };
+    } else {
+        t2 = (bs_opt_bs_slice_const_u8){ 0 };
+    }
+    t3 = t2;
+} else {
+    t3 = (bs_opt_bs_slice_const_u8){ 0 };
+}
+const bs_slice_const_u8 city = t3.has ? t3.value : BS_STR("未知");
+```
+
+- 链的末尾本来就是可选的就不再包一层（`user?.address` 是 `?*Address`，不是 `??*Address`）；末尾是不返回值的调用（`w?.flush()`）时整条是一句语句。
+
+## 10. 错误
+
+错误是全程序一张表里的编号（`uint16_t`，0 是没错）；错误不带载荷，要细节写进调用方给的诊断结构体。
+
+```zig
+const ParseError = error { empty, bad_digit };
+
+fn parse(s: []const u8) ParseError!u32 {
+    if (s.len == 0) return error.empty;
+    var n: u32 = 0;
+    for (s) |c| {
+        if (c < '0' or c > '9') return error.bad_digit;
+        n = n * 10 + (c - '0');
+    }
+    return n;
+}
+
+fn total(a: []const u8, b: []const u8) !u32 {
+    const x = try parse(a);
+    const y = parse(b) catch 0;
+    return x + y;
+}
+
+fn save(path: []const u8) !void {
+    var f = try fs.create(path);
+    errdefer fs.delete(path);          // 只在出错离开时
+    defer f.close();                   // 一定跑
+    try f.write("hello");
+}
+```
+
+```c
+/* basalt_rt.h 里（生成的错误表）：BS_ERR_empty = 1, BS_ERR_bad_digit = 2, … */
+
+static bs_res_u32 geo_parse(bs_slice_const_u8 s) {
+    if (s.len == 0) return (bs_res_u32){ .err = BS_ERR_empty };
+    uint32_t n = 0;
+    for (size_t i = 0; i < s.len; i++) {
+        uint8_t c = s.ptr[i];
+        if (c < '0' || c > '9') return (bs_res_u32){ .err = BS_ERR_bad_digit };
+        n = n * 10 + (c - '0');
+    }
+    return (bs_res_u32){ .value = n };
+}
+
+static bs_res_u32 geo_total(bs_slice_const_u8 a, bs_slice_const_u8 b) {
+    bs_res_u32 t1 = geo_parse(a);
+    if (t1.err) return (bs_res_u32){ .err = t1.err };   /* try：原样往上交 */
+    const uint32_t x = t1.value;
+    bs_res_u32 t2 = geo_parse(b);
+    const uint32_t y = t2.err ? 0 : t2.value;           /* catch 0 */
+    return (bs_res_u32){ .value = x + y };
+}
+
+static bs_err geo_save(bs_slice_const_u8 path) {        /* !void 就是错误码 */
+    bs_res_std_fs_File t1 = std_fs_create(path);
+    if (t1.err) return t1.err;
+    std_fs_File f = t1.value;
+    bs_err t2 = std_fs_File_write(&f, BS_STR("hello"));
+    if (t2) {                                           /* try：出错离开——倒序跑 defer、errdefer */
+        std_fs_File_close(&f);
+        std_fs_delete(path);
+        return t2;
+    }
+    std_fs_File_close(&f);                              /* 正常离开：只跑 defer */
+    return 0;
+}
+```
+
+- `E!T` → `bs_res_T { T value; bs_err err; }`；`!void` → `bs_err`。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`，名字表在根模块的 `.c` 里。
+- `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。
+- 丢掉错误联合的结果（`parse(s);` 单独一句）是编译错误：要么 `try`、要么 `catch`、要么 `_ = …;`；`f() catch {}` 是明着不管，生成 `(void)f();`。
+- **`defer` / `errdefer` 在每个出口前按倒序抄一遍**（不用 `goto`，看 C 就知道哪里跑了什么）；出口多、defer 长时也照抄。
+- `catch |e| …`、`if (f()) |v| … else |e| …` → 判 `t.err`；`#error_name(e)` 查运行时的名字表。
+- `errdefer |e| { … }`：`e` 是这次离开时的错误，抄过去的 errdefer 里先写 `bs_err e = BS_ERR_bad;`（返回 `error.x` 时就是那个常量，`try` 往上交的是 `t.err`）。
+
+### 10.1 `scope`：声明时绑定释放
+
+变量声明前写 `scope`，所在的块结束时自动调它的 `deinit()`（用户 2026-12-09 定；D 的 `scope`、C# 8 的 `using var` 同样的做法）：
+
+```zig
+fn copy_file(src: [:0]const u8, dst: [:0]const u8) !void {
+    scope r = try fs.open(src);
+    scope w = try fs.create(dst);
+    try io.copy(&w, &r);
+}
+
+fn unique_count(a: mem.Allocator, words: []const []const u8) !usize {
+    scope(a) seen: HashMap([]const u8, void) = .{};       // deinit 要的参数写在 scope 后面的括号里
+    for (words) |w| try seen.put(a, w, {});
+    return seen.count();
+}
+```
+
+```c
+static bs_err app_copy_file(bs_slice_const_u8 src, bs_slice_const_u8 dst) {
+    bs_res_std_fs_File t1 = std_fs_open(src);
+    if (t1.err) return t1.err;
+    std_fs_File r = t1.value;
+    bs_res_std_fs_File t2 = std_fs_create(dst);
+    if (t2.err) { std_fs_File_deinit(&r); return t2.err; }   /* 第二个打开失败：只释放第一个 */
+    std_fs_File w = t2.value;
+    bs_err t3 = std_io_copy(&w, &r);
+    std_fs_File_deinit(&w);                                  /* 倒序 */
+    std_fs_File_deinit(&r);
+    return t3;
+}
+
+static bs_res_usize app_unique_count(bs_Allocator a, bs_slice_const_bs_slice_const_u8 words) {
+    std_HashMap_bs_slice_const_u8_void seen = { 0 };
+    for (size_t i = 0; i < words.len; i++) {
+        bs_slice_const_u8 w = words.ptr[i];
+        bs_err t1 = std_HashMap_bs_slice_const_u8_void_put(&seen, a, w);
+        if (t1) { std_HashMap_bs_slice_const_u8_void_deinit(&seen, a); return (bs_res_usize){ .err = t1 }; }
+    }
+    const size_t t2 = std_HashMap_bs_slice_const_u8_void_count(&seen);   /* 返回值先算好，再释放 */
+    std_HashMap_bs_slice_const_u8_void_deinit(&seen, a);
+    return (bs_res_usize){ .value = t2 };
+}
+```
+
+- 就是声明时绑定的 `defer x.deinit(…)`：和 `defer` / `errdefer` 排在同一个次序里，每个出口前倒序抄一遍，生成的 C 一样。
+- `deinit` 要返回 `void`（释放时的错误没地方交）；任务组"等全部做完、返回第一个错误"这类显式调：`try grp.wait();`。
+- **交出去**（用户 2026-12-09 按建议定）：`return x` 或 `take x`（表达式，值是 `x`）把 `scope` 变量交出去，交出去的那条路上不再 `deinit`，
+  别的出口（出错、提前返回）照样 `deinit`——等于自动的 `errdefer`。"造好再交出去"不用再写 `var` + `errdefer`：
+
+  ```zig
+  fn load(a: mem.Allocator, path: []const u8) !Model {
+      scope(a) m = try Model.init(a);
+      try m.read(path);              // 出错：m.deinit(a) 照跑
+      return m;                      // 交出去：这条路上不 deinit
+  }
+  fn adopt(list: *List(Conn), a: mem.Allocator) !void {
+      scope c = try Conn.open(a);
+      try list.push(a, take c);      // 交给容器；push 失败时还算没交出去，c 照样 deinit
+  }
+  ```
+
+  按路径查：交出去以后再用是编译错误（同 Rust 的 move，但只管整个变量、只管 `scope` 变量）；只在某些分支上交出去时，汇合以后那个变量就不能再用。
+  `take x` 作为实参时，被调的函数返回错误就算没交出去（照样 `deinit`）——容器的 `push` 失败时东西还在调用方手里，不会漏也不会两次释放。
+  IR 要点：每个出口要不要清理由编译器按路径生成，不用运行时的标志位。
+- `scope` 变量不能重新赋值、不能整个赋给别的变量（要交就写 `take`）；取地址交给函数可以。
+- 协程里的 `scope`：挂起的协程被销毁（取消）时，跑它已经登记的 `scope` / `defer`（LLVM 协程的销毁路径带着这些清理块，第 19.1 节）。
+- 想早点释放就套一个普通的块：`{ scope f = try fs.open(p); … }`——所以不另做块式的写法（Java 的 try-with-resources、Python 的 `with`、以前的 `scope` 块都要多一层缩进）。
+- 警告：类型有 `deinit`、局部变量既没 `scope`、也没 `defer`、也没交出去时，编译器提醒（只是提示，C 不变）。
+- `defer` 照留：解锁、打日志、恢复状态也靠它；`scope` 只是"声明时绑定 `deinit`"的简写。
+
+### 10.2 错误返回追踪
+
+debug 档里 `try` 往上交错误时记下位置（同 Zig 的 error return trace）；错误最后没人接（`main` 返回了错误）、或者 panic 时打出整条路径：
+
+```zig
+fn load(a: mem.Allocator, path: []const u8) !Config {
+    const text = try fs.read_all(a, path);
+    return try parse(text);
+}
+```
+
+```c
+bs_res_app_Config t2 = app_parse(text);
+if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
+/* BS_ERR_TRACE：把 __FILE__ / __LINE__（带 #line 时就是 .bsl 的）记进线程局部的环形缓冲；release 档是空的 */
+```
+
+```
+error.bad_digit
+  config.bsl:31  parse
+  config.bsl:12  load
+  main.bsl:8     main
+```
+
+- 每个线程一个环形缓冲（默认记 32 处）；错误被 `catch` 接住时清掉；`#error_trace()` 能在任何地方把当前的路径打出来（日志用）。
+
+## 11. 控制流
+
+```zig
+const sign: i32 = if (x < 0) -1 else 1;      // if 是表达式（字面量没有类型可落，要写类型）
+
+var i: usize = 0;
+while (i < n) : (i += 1) { … }               // 带继续表达式
+
+for (0..n) |k| { … }                          // 区间（不包括 n）
+for (1..=n) |k| { … }                         // 闭区间（包括 n；用户 2026-12-09 按建议加）
+for (xs, ys) |x, y| { … }                     // 几个切片一起（等长）
+for (xs, 0..) |x, k| { … }                    // 带下标
+
+outer: for (rows) |row| {
+    for (row) |cell| {
+        if (cell == 0) continue :outer;
+        if (cell < 0) break :outer;
+    }
+}
+```
+
+```c
+const int32_t sign = x < 0 ? -1 : 1;
+
+size_t i = 0;
+for (; i < n; i += 1) { … }
+
+for (size_t k = 0; k < n; k++) { … }
+BS_CHECK_SAME_LEN(xs.len, ys.len);
+for (size_t i1 = 0; i1 < xs.len; i1++) { T x = xs.ptr[i1]; U y = ys.ptr[i1]; … }
+for (size_t k = 0; k < xs.len; k++) { T x = xs.ptr[k]; … }
+
+for (size_t i2 = 0; i2 < rows.len; i2++) {
+    bs_slice_i32 row = rows.ptr[i2];
+    for (size_t i3 = 0; i3 < row.len; i3++) {
+        int32_t cell = row.ptr[i3];
+        if (cell == 0) goto outer_continue;
+        if (cell < 0) goto outer_break;
+    }
+outer_continue:;
+}
+outer_break:;
+```
+
+- 几个序列一起的 `for` 先查一样长（`BS_CHECK_SAME_LEN`，debug 档）；`0..` 放在哪都行、只能有一个；`|*x|` 拿元素的指针（`T *x = &xs.ptr[i];`，切片看它的 `const`，数组要是变量）。
+- 带标签的 `break` / `continue` 是生成的 C 里唯一的 `goto`（同 C 程序员手写的那样）。
+- 块的值 `const v = blk: { …; break :blk x; };` → 一个临时变量加 `goto`。
+
+字符串 `switch`（必须有 `else`，按写的顺序比，重复的分支是编译错误）和带捕获的 `while`：
+
+```zig
+switch (cmd) {
+    "build" => try build(args),
+    "run", "r" => try run(args),
+    else => return error.unknown_command,
+}
+
+while (lex.next()) |tok| { … }       // next 返回 ?Token，没有值就停
+```
+
+```c
+if (bs_str_eq(cmd, BS_STR("build"))) {
+    bs_err t1 = app_build(args);
+    if (t1) return t1;
+} else if (bs_str_eq(cmd, BS_STR("run")) || bs_str_eq(cmd, BS_STR("r"))) {
+    bs_err t2 = app_run(args);
+    if (t2) return t2;
+} else {
+    return BS_ERR_unknown_command;
+}
+
+for (;;) {
+    bs_opt_app_Token t3 = app_Lexer_next(&lex);
+    if (!t3.has) break;
+    app_Token tok = t3.value;
+    …
+}
+```
+
+`unreachable`、`#likely` / `#unlikely`、`#src()`：
+
+```zig
+const w: u32 = switch (k) { .small => 1, .large => 4, .none => unreachable };   // 走到就是 bug
+if (#unlikely(err_count > 0)) report();
+log.debug($"{#src().file}:{#src().line} 进了 {#src().func}");
+```
+
+```c
+case app_Kind_none: BS_UNREACHABLE();      /* debug 档 panic 打位置；release 档是 IR 的 unreachable，LLVM 据此删分支 */
+if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + 分支权重 */
+/* #src() → (builtin_Src){ "main.bsl", 3, "main" }：编译器直接填 .bsl 的位置和 basalt 的函数名 */
+```
+
+别的内建（自己定的，std 要用；名字同 Zig 的 `@ctz` 这些）：
+
+| basalt | 意思 | C |
+|---|---|---|
+| `#panic(msg)` | 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn` | `bs_panic_str(msg, BS_HERE)` |
+| `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
+| `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
+| `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
+| `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
+| `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算，有位域的结构体算不了 | `sizeof(T)` / `alignof(T)` |
+| `#src()` | 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） | 见上 |
+
+直接出 IR 以后加的内建（用户 2026-12-09 定，[llvm.md](llvm.md) 第 1 节）：
+
+| basalt | 意思 | IR |
+|---|---|---|
+| `#assume(c)` | 告诉优化器 `c` 成立（debug 档查，不成立就 panic） | `llvm.assume` |
+| `#expect(x, v)` / `#expect(x, v, p)` | `x` 多半是 `v`（可以给概率）；`#likely` / `#unlikely` 是它的简写 | `llvm.expect` / `expect.with.probability` |
+| `#is_constant(x)` | 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） | `llvm.is.constant` |
+| `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取 | `llvm.prefetch` |
+| `return #tail f(x);` | 保证尾调用（调用方和被调的参数、返回类型要对得上，对不上是编译错误）；解释器的分派、状态机用 | `musttail`（C 保证不了） |
+| `#return_address()` / `#frame_address()` | 返回地址 / 帧地址 | `llvm.returnaddress` / `frameaddress` |
+| `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
+| `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |
+
+## 12. 泛型
+
+参数前写 `$` 是从实参推出来的类型，`comptime` 是调用方显式给的编译期值；类型构造器是返回类型的函数。**每个用到的组合展开一份**，名字带上类型。
+约束可选：不写就像模板一样按实例检查（同 Zig），实例里出错时报在出错的那一行，后面跟着"在哪里实例化"的 note（实例套实例时一层层往上列）；
+写 `where T: 接口`（第 12.1 节）时先在调用处查，报错更清楚。
+
+```zig
+pub fn max(a: $T, b: T) T {
+    return if (a > b) a else b;
+}
+
+pub const List(T: type) = struct {
+    items: []T,
+    cap: usize,
+
+    pub fn push(self: *Self, a: mem.Allocator, x: T) !void { … }
+};
+
+fn demo(a: mem.Allocator) !void {
+    const m = max(3 as i32, 7);
+    var xs: List(u32) = .{ .items = &.{}, .cap = 0 };
+    try xs.push(a, 5);
+}
+```
+
+```c
+/* 用到的实例在用它的模块里生成：IR 里是 linkonce_odr + COMDAT（能内联、链接时去重）；等价的 C 里没有这种链接属性，写成 static */
+static int32_t geo_max_i32(int32_t a, int32_t b) { return a > b ? a : b; }
+
+typedef struct std_List_u32 { bs_slice_u32 items; size_t cap; } std_List_u32;
+static bs_err std_List_u32_push(std_List_u32 *self, bs_Allocator a, uint32_t x) { … }
+
+static bs_err geo_demo(bs_Allocator a) {
+    const int32_t m = geo_max_i32(3, 7);
+    std_List_u32 xs = (std_List_u32){ .items = { 0 }, .cap = 0 };
+    bs_err t1 = std_List_u32_push(&xs, a, 5);
+    if (t1) return t1;
+    return 0;
+}
+```
+
+- 实例名：`模块_名字_类型参数…`（`std_HashMap_bs_slice_const_u8_u32` 这种长名字照写，调试器里认得出来）。
+- `comptime n: usize` 的参数也展开：`fill(4, …)` → `geo_fill_4(…)`。
+- 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认），
+  第一个实参推不出时后面写 `T` 的实参也能推（`max(3, x)`）；只有没类型的字面量、哪个实参都推不出时报 S026（写 `3 as i32`）。`comptime` 的实参要是编译期的整数、`bool`、字符串（第 16.1 节）或者类型，可以是常量算出来的。
+  类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type` 也就是 `comptime T: type`（类型只能在编译期给）。泛型函数的参数能有默认值（`fn bump(x: $T, by: T = 1)`，实例化以后按实例的类型查；`comptime` 参数的默认值还不支持）。
+- **实例是 `linkonce_odr` + COMDAT**（用户 2026-12-09 按建议定，取代生成 C 时定的"每个文件一份 `static` + `--icf=all`"）：C++ 模板的做法，
+  每个用到它的模块各生成一份、能内联，链接时只留一份；不用 `--icf=all`（它会把碰巧一样的不同函数合成一个，调用栈里显示成别的名字）。
+  以前实测的"clang 不内联弱函数"说的是 `weak`（不保证各份一样），`linkonce_odr` 保证一样、能内联。调试信息指回模板的 `.bsl`。
+  要省体积时，调用处写 `&x as I` 转成接口值走函数表（第 12.1 节），不再按类型展开。
+- 实例的函数体用到模板所在模块**不 `pub`** 的函数、全局变量时（自己定的）：它们在自己的 `.c` 里不写 `static`，用到的文件里补一条声明——不进头文件，别的模块的代码照样看不见它们。
+- 泛型类型里的 `var` / `const` 每个实例一份（`Pool(u8).made`、`pub const empty: Self = .{}`、`pub const Item = T;`）：用到时按实例的参数实例化，C 名字 `app_Pool_u8_made`，定义在模板所在模块的 `.c` 里（只一份，`pub` 的进头文件做 `extern`；自己定的：整个程序一起编、实例都知道，不用以前打算的弱符号）；方法里直接写 `made` 就是这个实例的那份。
+
+### 12.1 接口：编译期当约束，运行时当胖指针
+
+一种声明，两种用法（用户 2026-12-09 定，取代以前去掉的 trait / `dyn`）。**按结构满足**：一个类型有这些方法就算满足（同 Go），不写 `impl`。
+
+```zig
+pub const Shape = interface {
+    fn area(self: *const Self) f32;
+    fn name(self: *const Self) []const u8;
+    fn describe(self: *const Self, w: io.Writer) !void {        // 写了函数体的是附带方法，用上面两个实现
+        try w.print($"{self.name()}：{self.area()}");
+    }
+};
+
+// 编译期：泛型约束，只检查、不生成东西
+fn total_area(xs: []const $T) f32 where T: Shape {
+    var s: f32 = 0;
+    for (xs) |*x| s += x.area();
+    return s;
+}
+
+// 运行时：接口值是胖指针，转换要显式写 as
+fn draw_all(shapes: []const Shape) void {
+    for (shapes) |s| io.print($"{s.name()}\n");
+}
+const s = &circle as Shape;
+```
+
+```c
+/* total_area(circles)：普通的实例，和没写 where 时一样 */
+float app_total_area_app_Circle(bs_slice_const_app_Circle xs) { … app_Circle_area(&xs.ptr[i]) … }
+
+/* 接口值：和运行时的 bs_Allocator 同一个样子（上下文 + 函数表） */
+typedef struct app_Shape_VTable {
+    float (*area)(void *ctx);
+    bs_slice_const_u8 (*name)(void *ctx);
+} app_Shape_VTable;
+typedef struct app_Shape { void *ctx; const app_Shape_VTable *vt; } app_Shape;
+
+/* &circle as Shape：每对（类型，接口）一张表，static，放在做转换的文件里；转接函数标 nodebug（单步不进去） */
+__attribute__((nodebug)) static float app_Shape_for_app_Circle_area(void *ctx) { return app_Circle_area(ctx); }   /* void * → 具体类型，避开函数指针类型不符的未定义行为 */
+__attribute__((nodebug)) static bs_slice_const_u8 app_Shape_for_app_Circle_name(void *ctx) { return app_Circle_name(ctx); }
+static const app_Shape_VTable app_Shape_for_app_Circle = { app_Shape_for_app_Circle_area, app_Shape_for_app_Circle_name };
+
+const app_Shape s = (app_Shape){ (void *)&circle, &app_Shape_for_app_Circle };
+/* s.name() → */ s.vt->name(s.ctx)              /* 经指针（self: *const Self 里的 self.name()）：self->vt->name(self->ctx) */
+/* 附带方法：Self 就是接口自己的普通方法，经接口值调 */
+bs_err app_Shape_describe(const app_Shape *self, std_io_Writer w) { … self->vt->name(self->ctx) … }
+/* s.describe(w) → */ app_Shape_describe(&s, w)
+```
+
+- 满足的条件（S027）：方法名、`self` 的形式（`*Self` / `*const Self` / 按值）、参数和返回类型（`Self` 换成那个类型）都对上；接口写 `*Self` 时，收 `*const T` 的方法也算（不改自己的方法哪里都能调）。
+  不满足时报"`Square` doesn't satisfy `Shape`: it has no method 'area' of type fn (*const Square) f32"。基本类型的数满足只有比较、算术运算符的接口（`where T: Ord` 收 `i32`）。
+- 约束能写几个：`where T: Shape, W: io.Writer`（一个参数一个接口；要几个就写一个 `use` 它们的接口）；接口能包含别的接口：`interface { use io.Reader; use io.Writer; }`，带进来的方法签名里的 `Self` 换成外面的接口。
+- 运行时用的接口里，方法只能收 `*Self` / `*const Self`，别处不能出现 `Self`、不能是泛型的、不能有 `comptime` 参数（转成接口值、经接口值调的时候报，指出是哪个方法）；只当约束用的接口没有这个限制（C 里它的函数表只声明不定义）。
+- 附带方法（写了函数体的）经接口值调（`s.describe(w)`）；在 `where T: Shape` 的泛型函数里对 `T` 的值（或指针）调附带方法时，先转成接口值再调（`w.print($"…")`，`W: io.Writer`；自己定的：附带方法是照接口值写的，不按具体类型再展开一份）。
+- 接口值不拥有 `ctx` 指向的东西（就是借来的指针，被指的东西谁管照 C 的规矩）；转接函数 clang 会内联掉。
+- `ctx` 是 `void *`（`Allocator`、`Writer`、`Io` 的方法都要改自己的状态）；把 `*const T` 转成接口值时，接口里的方法都得收 `*const Self`，不然是编译错误（自己定的）。
+- 函数表是 `static const`，每个做转换的文件一份（同泛型实例，第 12 节），所以不同文件里同一对（类型，接口）的函数表地址可能不同——别拿它比较。
+- `mem.Allocator`、`io.Io`、`io.Reader` / `io.Writer` 都是接口。`Allocator`（`alloc` / `resize` / `free` 三个槽）在 C 里就是运行时的 `bs_Allocator` 和 `bs_Allocator_VTable`（编译器认，不生成定义；槽 `free` 在 C 里叫 `free_`，避开 C 库的名字），C 库的 `*_bs` 入口、运行时的分配器直接用它。
+
+## 13. 函数、lambda 和 DSL
+
+函数类型两种（用户 2026-12-08 定：lambda 的几种用法全加）：
+
+| basalt | C | 用在哪 |
+|---|---|---|
+| `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给 |
+| `Fn(A, B) R` | `bs_fn_A_B_R { R (*call)(void *ctx, A, B); void *ctx; }`：函数 + 上下文 | basalt 里交出去的行为；`f(x)` → `f.call(f.ctx, x)` |
+
+lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从要它的地方推（也能写 `|x: i32|`）。它生成什么看交给谁，下面四种：尾随块和 `#fn_box` 从调用处的写法就分得出来；
+括号里的 lambda 是贴进去还是生成单独的函数，要看被调的是不是 `inline fn`（两种的 `return` 都只退出 lambda，跑出来一样，只是 C 的样子不同）：
+
+| 写法 | 交给 | 生成的 C | `return` / `try` 作用在 |
+|---|---|---|---|
+| 尾随块 `f(…) \|x\| { … }` | `inline fn` 的最后一个 `Fn` 参数 | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
+| 括号里的 lambda `f(\|x\| …)` | `inline fn` 的 `Fn` 参数 | 也贴进去 | lambda 自己 |
+| 括号里的 lambda `f(\|x\| …)` | 普通函数的 `Fn` / `*fn` 参数 | 一个 `static` 函数 + 栈上的上下文结构体 | lambda 自己 |
+| `#fn_box(a, [x, y] \|e\| …)` | 要存起来的地方 | 分配的上下文，按值拷进 `x`、`y` | lambda 自己 |
+
+### 13.1 尾随块：贴进去的代码
+
+`inline fn` 的最后一个参数是 `Fn` 时，调用处能在括号后面接一个块（C3 的 `@body` 宏、Kotlin 的 inline 函数同样的做法）。界面、事务、计时、加锁、测试表格这类 DSL 靠它：
+
+```zig
+pub inline fn window(title: []const u8, body: Fn() void) void {
+    const open = begin(title);
+    defer end();
+    if (open) body();
+}
+
+fn settings_panel() void {
+    ui.window("设置") {
+        ui.slider("速度", &speed, 0, 10);
+        if (ui.button("重置")) speed = 1;
+    }
+}
+```
+
+```c
+static void app_settings_panel(void) {
+    {   /* ui.window("设置") { … } 展开：参数先存进局部变量，局部变量的名字带上第几次贴 */
+        const bs_slice_const_u8 title1 = BS_STR("设置");
+        const bool open1 = ui_begin(title1);
+        if (open1) {
+            ui_slider(BS_STR("速度"), &app_speed, 0, 10);
+            if (ui_button(BS_STR("重置"))) app_speed = 1;
+        }
+        ui_end();
+    }
+}
+```
+
+块里的 `try` / `return` / `break` 作用在外层函数；离开时先倒序跑 `inline fn` 里已经登记的 `defer` / `errdefer`，再跑外层的：
+
+```zig
+pub inline fn transaction(conn: *Conn, body: Fn(*Tx) void) !void {
+    var tx = try conn.begin();
+    errdefer tx.rollback();
+    body(&tx);
+    try tx.commit();
+}
+
+fn transfer(conn: *db.Conn, from: u32, to: u32, n: i64) !void {
+    try db.transaction(conn) |tx| {
+        try tx.exec("update acct set bal = bal - {n} where id = {from}", .{ .n = n, .from = from });
+        try tx.exec("update acct set bal = bal + {n} where id = {to}", .{ .n = n, .to = to });
+    };
+}
+```
+
+```c
+static bs_err app_transfer(db_Conn *conn, uint32_t from, uint32_t to, int64_t n) {
+    {   /* try db.transaction(conn) |tx| { … } 展开： */
+        bs_res_db_Tx t1 = db_Conn_begin(conn);                         /* conn 是不变的参数：直接用，不另存 */
+        if (t1.err) return t1.err;                                     /* inline fn 里的 try：直接从外层返回 */
+        db_Tx tx1 = t1.value;
+        {   /* body(&tx1)：贴上尾随块，捕获绑上实参 */
+            db_Tx *const tx = &tx1;
+            bs_err t2 = db_Tx_exec_s1(tx, (app_anon_1){ .n = n, .from = from }); /* exec 的 SQL 编译期拆好，第 16.1 节 */
+            if (t2) { db_Tx_rollback(&tx1); return t2; }                       /* 块里的 try：先跑登记了的 errdefer */
+            bs_err t3 = db_Tx_exec_s2(tx, (app_anon_2){ .n = n, .to = to });
+            if (t3) { db_Tx_rollback(&tx1); return t3; }
+        }
+        bs_err t4 = db_Tx_commit(&tx1);
+        if (t4) { db_Tx_rollback(&tx1); return t4; }
+    }
+    return 0;
+}
+```
+
+- `inline fn` 里 `body(…)` 调几次就贴几次，所以要写得小；尾随块只能被调用，存起来或者再交给别的函数是编译错误（贴的时候报：`'body' is the pasted block`）。尾随块没有值（块里的 `return` 是外层函数的）：`Fn(…) R` 的参数要值时在括号里写 `|x| 表达式`（第 13.2 节，同样贴进来）。
+- `inline fn` 的参数先算好存进局部变量；实参是不会变的位置（不可变的局部变量、`&w` 取局部变量或全局变量的地址）时直接用它，不另存（自己定的：C 少一个变量；别的照样存，尾随块可能改调用处的变量，按值传的参数不能跟着变）。局部变量展开时加序号（`open1`、`tx1`），和调用处的名字不撞；`inline fn` 里的 lambda 是自己的函数，它的局部变量不加。
+- `inline fn` 自己的 `return`：值存进结果的临时变量、跳出贴进来的代码；有提前 `return` 时整段包在一个只转一圈的循环里（`while (true) { …; break; }`），`return` 是跳出它（先跑贴进来的 `defer`）。
+- 返回错误联合的 `inline fn` 在调用处直接 `try`（`try db.transaction(conn) |tx| { … }`）：它里面出错就从外层函数返回，先跑它登记的 `errdefer`。不在 `try` 后面的（`f() { … } catch 0`、`if (f() { … }) |v| …`）：结果是整个错误联合（存在临时变量里），出错时跑着 `errdefer` 跳出贴进来的代码。尾随块的参数要是 `Fn(…) void`。
+- `inline fn` 的函数体按它自己查一遍（报错报在那里），贴的时候不再重复报；它自己没错、贴到这里才出错的（实参的类型让里面的代码不对），报在调用处：`'f' can't be pasted here: …`。别的模块的 `inline fn` 贴进来的代码，`#line` 指着调用处（同一个文件的照常指着 `inline fn` 里的行）。泛型的 `inline fn`（`each(xs: []const $T, f: Fn(T) void)`、泛型结构体的方法）先推出参数、查好实参，再带着绑上的参数贴。
+- 不带尾随块调 `inline fn` 就是调 `static inline` 的普通函数；参数有 `fmt.Interp` 的除外（贴进来，第 15 节）。
+- `T(…){ .x = … }`（花括号里是 `.字段 =`）是结构体字面量，不是尾随块。
+
+### 13.2 括号里的 lambda：单独的函数 + 上下文
+
+交给普通函数的 lambda 生成一个 `static` 函数（名字是"所在函数_l序号"）和一个栈上的上下文结构体；**捕获一律取地址**，所以改外面的变量看得见：
+
+```zig
+fn count_big(tree: *Node, limit: i32) usize {
+    var n: usize = 0;
+    tree.walk(|node| { if (node.value > limit) n += 1; });   // walk(self: *Node, f: Fn(*Node) void) 是普通函数
+    return n;
+}
+
+fn adults(q: *orm.Query(User, UserCols), min_age: i32) void {
+    q.where(|u| u.age >= min_age & u.name.like("张%"));       // 第 6.1 节的表达式 DSL
+}
+```
+
+```c
+typedef struct app_count_big_l1_ctx { size_t *n; const int32_t *limit; } app_count_big_l1_ctx;
+static void app_count_big_l1(void *t1, app_Node *node) {
+    app_count_big_l1_ctx *t2 = (app_count_big_l1_ctx *)t1;
+    if (node->value > (*t2->limit)) *t2->n += 1;
+}
+static size_t app_count_big(app_Node *tree, int32_t limit) {
+    size_t n = 0;
+    app_count_big_l1_ctx t1 = (app_count_big_l1_ctx){ .n = &n, .limit = &limit };
+    app_Node_walk(tree, (bs_fn_app_Node_ptr_void){ app_count_big_l1, &t1 });
+    return n;
+}
+
+typedef struct app_adults_l1_ctx { const int32_t *min_age; } app_adults_l1_ctx;
+static orm_Expr app_adults_l1(void *t1, app_UserCols u) {
+    app_adults_l1_ctx *t2 = (app_adults_l1_ctx *)t1;
+    return orm_Expr_band(orm_Col_i32_ge(u.age, (*t2->min_age)), orm_Text_like(u.name, BS_STR("张%")));
+}
+static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
+    app_adults_l1_ctx t1 = (app_adults_l1_ctx){ .min_age = &min_age };
+    orm_Query_app_User_app_UserCols_where(q, (bs_fn_app_UserCols_orm_Expr){ app_adults_l1, &t1 });
+}
+```
+
+- 上下文的参数和指向它的局部变量是临时变量（`t1`、`t2`，自己定的：叫 `ctx` 会和用户的参数撞名）；上下文结构体只写在用到它的 `.c` 里（带守卫）；改不了的外层变量（`const`、参数）抓成 `const` 的指针。
+- 没有捕获的 lambda：上下文是 `nullptr`；交给 `*fn` 参数（比如 C 的 `qsort`）时直接生成签名对得上的 `static` 函数，用到外层的变量是编译错误。
+- 普通函数交给 `Fn` 参数：在用到的文件里生成一个转接函数 `__attribute__((nodebug)) static … geo_foo_fn(void *ctx, …)`，里面调 `geo_foo(…)`；`*fn` 的值不能直接当 `Fn`（没有地方放它）。
+- 调 `Fn`：`f(x)` → `f.call(f.ctx, x)`（`f` 不简单时先存临时变量）；字段里的 `Fn` 照样调（`self.on_tick(n)`）。
+- 交给 `inline fn` 的 `Fn` 参数的 `|x| 表达式`（体不是块）也贴进去：`count_if(xs, |x| x > limit)` 生成的就是一个循环，`f(x)` 的地方是 `{ const x = …; t = x > limit; }`，不造 `Fn` 值、不用上下文；有值的 lambda 的值存进临时变量。一次调用贴一个（第一个这样的实参）；体是块的 lambda 照普通的交（自己定的：块里的 `return` 在贴进来的代码里不好说是退出谁）。
+- `Fn` 的 C 类型每种签名生成一次（用到的文件里带守卫）：`Fn(*Node) void` → `bs_fn_app_Node_ptr_void`，`Fn() void` → `bs_fn_void`；`*fn (i32, i32) i32` → `typedef int32_t (*bs_fnptr_i32_i32_i32)(int32_t, int32_t);`。光写 `fn (A) R` 不是值的类型（编译错误）。
+- lambda 里的 lambda 用到最外层函数的变量：中间每层的上下文都抓它（里层的字段从外一层的上下文拿指针，`{ .k = t2->k, .x = &x }`）；`#fn_box` 里的 lambda 抓的是 box 里拷的值（`*const`，改不了）。lambda 的参数能解构（第 3 节）。
+- 不查逃逸（不追求内存安全）；编译器只挡最明显的：带捕获的 lambda 直接返回出去、直接存进经指针的字段或全局变量（这一帧外面），报错要改用 `#fn_box`；存进局部变量（和它按值的字段）的、经局部变量转手的不管。
+
+### 13.3 要存起来的：`#fn_box`
+
+事件回调、任务队列这类要活得比当前函数长的，显式列出捕获（按值拷贝）、显式给分配器（V 的闭包也要显式写捕获列表）：
+
+```zig
+fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) !void {
+    button.on_click = try #fn_box(a, [label, id] |e| log.info($"{label} #{id} at {e.x}"));
+}
+// 不要了：#fn_free(a, button.on_click);
+```
+
+```c
+typedef struct app_setup_l1_ctx { bs_slice_const_u8 label; uint32_t id; } app_setup_l1_ctx;
+static void app_setup_l1(void *t1, ui_Event e) {
+    const app_setup_l1_ctx *t2 = (const app_setup_l1_ctx *)t1;
+    /* log.info($"…") 的展开同第 15 节，用 t2->label、t2->id */
+}
+static bs_err app_setup(bs_Allocator a, ui_Button *button, bs_slice_const_u8 label, uint32_t id) {
+    app_setup_l1_ctx *t1 = (app_setup_l1_ctx *)bs_fn_box(a, sizeof(app_setup_l1_ctx), alignof(app_setup_l1_ctx));
+    bs_res_bs_fn_ui_Event_void t2;
+    if (t1 != nullptr) {
+        *t1 = (app_setup_l1_ctx){ .label = label, .id = id };
+        t2 = (bs_res_bs_fn_ui_Event_void){ .value = (bs_fn_ui_Event_void){ app_setup_l1, t1 } };
+    } else {
+        t2 = (bs_res_bs_fn_ui_Event_void){ .err = BS_ERR_out_of_memory };
+    }
+    if (t2.err) return t2.err;
+    button->on_click = t2.value;
+    return 0;
+}
+/* #fn_free(a, button.on_click) → bs_fn_free(a, button->on_click.ctx) */
+```
+
+- `#fn_box(…)` 的结果是 `mem.Error!Fn(…)`；它要知道是哪种 `Fn`（`try` 前面的赋值、变量的类型）。
+- 上下文前面放 16 个字节的头（大小、对齐，运行时的 `bs_fn_box`）：`#fn_free` 只拿到 `ctx` 也知道还多少（自己定的：分配器要给回大小）。
+- 拷的是值本身：`label` 是切片，拷的是指针和长度，指向的字符串谁管照 C 的规矩（要拷内容就先 `mem.dupe`）；拷进去的值在 lambda 里改不了（上下文是 `const` 的）。
+- 捕获列表只写在 `#fn_box` 里；没列的外层变量在 `#fn_box` 的 lambda 里用不了（编译错误）。
+
+## 14. 查询写法（LINQ）
+
+14 个词（`from in where select orderby ascending descending group by into join on equals let`）是**上下文关键字**（用户 2026-12-09 定，同 C#）：只有表达式以 `from 名字 in` 开头时按查询解析，
+子句里的词只在查询里面认；别的地方都是普通的名字（`tasks.group`、`io.select`、`t.join()`、参数 `from`、ORM 的 `q.where(…)`）。`where` 在泛型约束（第 12.1 节）里也是这样，只在函数签名后面认。查询**直接展开成循环**。
+
+```zig
+// 1) 接 for：一个循环，什么都不分配
+for (from u in users where u.age >= 18 select u.name) |name| {
+    io.print($"{name}\n");
+}
+
+// 2) 要结果：into list(a) 收进 List；orderby 先收再排
+const adults = try from u in users
+    where u.age >= 18
+    orderby u.name
+    select u
+    into list(a);
+
+// 3) group by：按键分组（运行时的哈希表）
+const by_city = try from u in users group u by u.city into map(a);
+```
+
+```c
+/* 1) */
+for (size_t i1 = 0; i1 < users.len; i1++) {
+    app_User u = users.ptr[i1];
+    if (u.age >= 18) {
+        const bs_slice_const_u8 name = u.name;
+        /* io.print($"{name}\n")：展开同第 15 节 */
+    }
+}
+
+/* 2)（orderby 还没做；不带它的样子） */
+std_collections_list_List_app_User t1 = (std_collections_list_List_app_User){ 0 };
+bs_err t2 = 0;
+for (size_t i2 = 0; i2 < users.len; i2++) {
+    app_User u = users.ptr[i2];
+    if (u.age >= 18) {
+        t2 = std_collections_list_List_app_User_push(&t1, a, u);
+        if (t2) break;                                   /* 几层 from 时跳出最外层 */
+    }
+}
+bs_res_std_collections_list_List_app_User t3;
+if (t2) { std_collections_list_List_app_User_deinit(&t1, a); t3 = (…){ .err = t2 }; }   /* 放掉收了的，交出错误 */
+else t3 = (…){ .value = t1 };
+if (t3.err) return t3.err;                               /* try */
+std_collections_list_List_app_User adults = t3.value;
+
+/* 3) */
+std_HashMap_bs_slice_const_u8_std_List_app_User t4 = { 0 };
+for (size_t i3 = 0; i3 < users.len; i3++) {
+    app_User u = users.ptr[i3];
+    bs_slice_const_u8 t5 = u.city;
+    bs_opt_std_List_app_User_ptr t6 = std_HashMap_…_get_ptr(&t4, t5);
+    if (!t6.has) { t7 = std_HashMap_…_put(&t4, a, t5, (std_List_app_User){ 0 }); if (t7) break; t6 = std_HashMap_…_get_ptr(&t4, t5); }
+    t7 = std_List_app_User_push(t6.value, a, u);
+    if (t7) break;
+}
+/* 出错：每组的 List 和表都放掉，交出错误 */
+```
+
+- 数据源：数组、切片、`lo..hi`、`List`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
+- `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
+- `for (查询) |y|` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
+- `into list(a)` 的结果是 `mem.Error!List(T)`（`T` 是 `select` 的值的类型）：`push` 出错时跳出、放掉已经收的、交出错误。`List` 来自 `std.collections`（用了 std 就有）。
+- `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
+- `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
+- `group e by k into map(a)`：结果是 `mem.Error!HashMap(K, List(V))`——按键找组（没有就放一个空的 `List`），`push` 进去；出错时每组的 `List` 和表都放掉。`group` 只能在查询的最后（接着 `into map(a)`）。
+
+## 15. 插值字符串
+
+```zig
+io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
+```
+
+```c
+{   /* io.print 是 inline fn，贴进来：#write(&stdout_state, s) 写进 io 模块里的 Stdout（直接调它的 write） */
+    std_io_Writer t1 = (std_io_Writer){ (void *)&std_io_stdout_state, &std_io_Writer_for_std_io_Stdout }; /* 洞交给 std.fmt，要 io.Writer */
+    bs_err t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("共 "));       /* 字面的一段 */
+    if (!t2) {
+        t2 = std_fmt_write_uint(t1, n, (std_fmt_Spec){ 0 });                    /* 洞：按类型调 std.fmt */
+    }
+    if (!t2) {
+        t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR(" 项，平均 "));
+    }
+    if (!t2) {
+        t2 = std_fmt_write_f64(t1, avg, (std_fmt_Spec){ .precision = 2, .has_precision = true });
+    }
+    if (!t2) {
+        t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("，"));
+    }
+    if (!t2) {
+        t2 = std_io_Stdout_write(&std_io_stdout_state, name);                   /* 不带格式的字符串：直接写 */
+    }
+    if (!t2) {
+        t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("\n"));
+    }
+}   /* io.print 不往上交错误（#write(…) catch {}） */
+```
+
+`io.print("abc")` 是一句 `(void)std_io_Stdout_write(&std_io_stdout_state, BS_STR("abc"));`。
+
+- `$"…"` 的类型是 `std.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `inline fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `inline fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
+- `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
+- 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`E!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `try`、`orelse` 这类要的前置语句也跟着它放在那一句的前面。
+- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
+- 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。没写格式的是 `(std_fmt_Spec){ 0 }`，写了的只列不是 0 的字段。
+- `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `try w.print($"…")`。
+## 16. 编译期
+
+```zig
+const crc_table = comptime make_table();     // 编译期跑函数，结果是常量
+
+fn make_table() [256]u32 { … }
+
+fn print_fields(p: Point) void {
+    inline for (#fields(Point)) |f| {         // 编译期展开
+        io.print($"{f.name} = {#field(p, f.name)}\n");
+    }
+}
+```
+
+```c
+static const bs_arr_256_u32 geo_crc_table = { { 0, 1996959894, 3993919788u, /* … 256 个，编译期算好 */ } };
+
+static void geo_print_fields(geo_Point p) {
+    /* inline for 展开：每个字段一段；f.name 编译期就知道，和字面的字合成一段（io.print 的展开同第 15 节） */
+    bs_err t1 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("x = "));
+    if (!t1) {
+        t1 = std_fmt_write_f32((std_io_Writer){ (void *)&std_io_stdout_state, &std_io_Writer_for_std_io_Stdout }, p.x, (std_fmt_Spec){ 0 });
+    }
+    if (!t1) {
+        t1 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("\n"));
+    }
+    bs_err t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("y = "));
+    /* … */
+}
+```
+
+- `comptime 表达式`：检查时就算（编译器直接解释检查好的 IR，`compiler/sema/comptime.c`），结果做成常量写进 C；函数里、全局常量的初值里都能写。能用的：字面量、全局常量、`comptime` 参数、`inline for` 的捕获，和它们调的任何不碰外部的函数（循环、`defer`、`switch`、错误联合、可选、结构体、方法、泛型函数、递归都行）。读局部变量、`var`、调 `extern` 函数、经接口值或 `Fn` 调用是编译错误（S028，note 指出在哪、经过哪些调用）。运行时的规则照旧：整数回绕、除以 0 是错、`as` 装不下是错、越界是错。
+- 全局常量的初值是别的常量算出来的（`const m: usize = n * 2;`）编译期直接算；要调函数的得写 `comptime`（自己定的：显式，看代码就知道哪里在编译时跑）。数组的长度可以是常量（`[m]u8`）。
+- 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
+- `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；捕获是编译期的常量。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
+- `if` 的条件编译期就知道时（`f.type == i32`、常量）只查走得到的那支，另一支不进 C（同 Zig，自己定的：`inline for` 里按字段的类型分开写要它）。
+- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value }`；只在编译期有，不能存进变量）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写）、`#has_field(T, 名字)`、`#type_name(T)`。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
+- 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
+- `#offset_of(T, "字段")` → `offsetof(geo_T, 字段)`（值靠 C 的布局，留给 C 算）；`#embed_file("路径")`：文件的内容当 `[]const u8` 常量，C 里是字符串字面量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；生成的 C 变了目标文件才重编，所以文件改了会跟着重编）。
+- 还没做：类型函数以外的 `comptime var`、`comptime` 块。
+- 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
+### 16.1 编译期解析字符串 DSL
+
+参数写 `comptime s: []const u8` 的函数在编译期拿到字面量，可以拆它、查它、按它展开代码——格式字符串就是这么做的，库也能用同一套写 SQL、正则、路径模板
+（Zig 的 `std.fmt` 同样的做法）：
+
+```zig
+pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) !void {
+    const plan = comptime parse_sql(sql);        // 编译期拆成文本和 {名字} 占位符（写错的返回出错的位置）
+    if (plan.bad_at != none) #compile_error_at(sql, plan.bad_at, plan.message);
+    inline for (plan.params) |p| {
+        if (!#has_field(A, p.name)) #compile_error_at(sql, p.offset, $"参数 {p.name} 没给");
+    }
+    var stmt = try tx.prepare(plan.text);         // "update acct set bal = bal - ? where id = ?"
+    defer stmt.finish();
+    inline for (plan.params, 0..) |p, i| try stmt.bind(i, #field(args, p.name));
+    try stmt.run();
+}
+
+const re = comptime regex.compile("[a-z]+[0-9]*");   // 编译期编成状态表
+```
+
+```c
+/* tx.exec("update acct set bal = bal - {n} where id = {from}", .{ .n = n, .from = from }) 的实例（实参是没写类型的结构体，第 5.3 节） */
+typedef struct bs_struct_n_i64_from_u32 { int64_t n; uint32_t from; } bs_struct_n_i64_from_u32;
+static bs_err db_Tx_exec_s1_bs_struct_n_i64_from_u32(db_Tx *tx, bs_struct_n_i64_from_u32 args) {
+    const db_Plan plan = (db_Plan){ .text = BS_STR("update acct set bal = bal - ? where id = ?"), .params = /* 编译期算好的切片 */ };
+    bs_res_db_Stmt t1 = db_Tx_prepare(tx, BS_STR("update acct set bal = bal - ? where id = ?"));
+    if (t1.err) return t1.err;
+    db_Stmt stmt = t1.value;
+    bs_err t2 = db_Stmt_bind_i64(&stmt, 0, args.n);
+    if (t2) { db_Stmt_finish(&stmt); return t2; }
+    bs_err t3 = db_Stmt_bind_u32(&stmt, 1, args.from);
+    if (t3) { db_Stmt_finish(&stmt); return t3; }
+    bs_err t4 = db_Stmt_run(&stmt);
+    db_Stmt_finish(&stmt);
+    return t4;
+}
+
+static const std_regex_State app_re_states[] = { /* 编译期算好的状态表 */ };
+static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
+```
+
+- `comptime` 参数收字符串：每个不同的字符串一个实例，名字带序号（`_s1`），按检查的先后编号（同源码顺序；生成的 C 稳定、缓存命中）。整数、bool 的 `comptime` 实参也可以是常量算出来的。
+- 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `inline for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
+- 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
+- 只产生值和展开的调用，不造类型。
+
+### 16.2 类型函数里造类型：`#Struct` / `#Union` / `#Enum`
+
+只能在返回 `type` 的函数里用（用户 2026-12-09 定）：生成的类型名就是类型函数的实例名，每个造出来的类型在 C 里都有确定、好猜的名字。
+
+```zig
+pub fn Partial(T: type) type {
+    comptime var fs: [#fields(T).len]#StructField = undefined;
+    inline for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = ?f.type, .default = null };
+    return #Struct(&fs);
+}
+
+pub fn apply(base: $T, patch: Partial(T)) T {                  // 只覆盖写了的字段
+    var out = base;
+    inline for (#fields(T)) |f| {
+        if (#field(patch, f.name)) |v| #field(out, f.name) = v;
+    }
+    return out;
+}
+
+const hover = apply(style, .{ .bg = .ACCENT });
+const merged = apply(apply(base, theme_patch), user_patch);     // 层层合并（vue-tsx-pro 那种）
+```
+
+```c
+typedef struct ui_Partial_ui_Style { bs_opt_ui_Token bg; bs_opt_ui_Token fg; bs_opt_f32 radius; } ui_Partial_ui_Style;
+
+/* apply(style, …) 的实例：inline for 展开成每个字段一句 */
+static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
+    ui_Style out = base;
+    if (patch.bg.has) out.bg = patch.bg.value;
+    if (patch.fg.has) out.fg = patch.fg.value;
+    if (patch.radius.has) out.radius = patch.radius.value;
+    return out;
+}
+```
+
+- 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type` 就是 `comptime T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
+- `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
+- `#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。
+- `#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。
+- 只造数据（字段、变体），不造方法：要方法就让类型函数返回一个写好方法的 `struct { … }`（普通的泛型），或者写对它们通用的函数（上面的 `apply`）。
+- 字段的顺序就是列表的顺序（C 的布局确定）；重名、不合法的名字是编译错误。同样的参数得到同一个类型（按"类型函数 + 参数"缓存）。
+- 能做的：`Partial(T)`、`Pick(T, …)`、`Omit(T, …)`、ORM 的列代理 `Cols(User)`、`io.select` 的结果联合、从结构体推出校验和序列化。
+
+## 17. 和 C、C++
+
+C 是生成目标，所以调 C 库没有中间层：basalt 这边用 libclang 读头文件做类型检查（现在 `cimport.c` 的做法：把声明翻成一个 basalt 模块），
+生成的 C 直接 `#include` 那个头文件、照原名调用。
+
+### 17.1 在包里登记
+
+```jsonc
+// package.jsonc
+{
+  "name": "app",
+  "c": {
+    "sources": ["vendor/sqlite3.c", "shim/physics_c.cpp"],  // C / C++ 源文件：同一个 clang 编，和程序一起链，按内容缓存
+    "include": ["vendor", "shim"],
+    "defines": { "SQLITE_THREADSAFE": "1" },
+    "libs": ["z"],                                         // 系统库、预编译好的库（.lib / .so）
+    "modules": {                                           // 头文件起名成模块
+      "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] },
+      "win":    { "headers": ["windows.h"], "defines": { "WIN32_LEAN_AND_MEAN": 1 }, "link": ["user32"] },
+      "phys":   { "headers": ["physics_c.h"], "strip_prefix": ["phys_"] }
+    }
+  }
+}
+```
+
+- `strip_prefix`：basalt 里写 `sqlite.open`、`sqlite.OK`，生成的 C 还是 `sqlite3_open`、`SQLITE_OK`（只是 basalt 这边的名字，C 一个字不改）。
+- 第三方库优先把源码放进 `"sources"`：只要我们的工具链就能编，调试信息齐全，按内容缓存只编一次。
+
+### 17.2 调用：名字和类型照 C
+
+| C | basalt |
+|---|---|
+| `int` / `unsigned` / `long` / `size_t` | `i32` / `u32` / Windows 上 `i32`、Linux 上 `i64` / `usize` |
+| `T *` | `?*T`（C 的指针可能为空） |
+| `const char *` | `?[*:0]const u8` |
+| `void *` | `?*anyopaque` |
+| `int (*)(void *, int)` | `?*fn (?*anyopaque, i32) i32` |
+| `T[N]` | `[N]T` |
+| `struct` / `union` / `enum` | 同名；位域、`#pragma pack` 的字段也能直接读写（布局交给 C 编译器，生成 C 以后才做得到） |
+| 常量宏 `#define N 4` | 编译期常量 |
+| 函数式宏 | 简单的翻出签名做类型检查，生成的 C 里还是原样写宏调用 |
+| `static inline` 函数、变参函数（`printf`） | 直接调（头文件就在生成的 C 里，不用包装） |
+
+```zig
+import sqlite;
+
+pub fn open(path: [:0]const u8) !*sqlite.sqlite3 {
+    var db: ?*sqlite.sqlite3 = null;
+    if (sqlite.open(path.ptr, &db) != sqlite.OK) {
+        _ = sqlite.close(db);
+        return error.open_failed;
+    }
+    return db.?;
+}
+```
+
+```c
+#include "sqlite3.h"
+
+bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[len] 是 0 */
+    sqlite3 *db = nullptr;
+    if (sqlite3_open((const char *)path.ptr, &db) != SQLITE_OK) {
+        (void)sqlite3_close(db);
+        return (bs_res_sqlite3_ptr){ .err = BS_ERR_open_failed };
+    }
+    return (bs_res_sqlite3_ptr){ .value = BS_CHECK_NONNULL(db) };
+}
+```
+
+字符串：
+- 字面量直接能给 `[*:0]const u8`（字面量本来就以 0 结尾）：`sqlite.exec(db, "begin", …)` → `sqlite3_exec(db, "begin", …)`；
+- 切片给 C：`const z = try mem.dupe_z(a, s); defer a.free(z);`，或者 `mem.cstr_buf(&buf, s)` 用栈上的缓冲；
+- C 给回来的：`mem.span(p)` → `(bs_slice_const_u8){ p, strlen(p) }`。
+
+指针之间的转换也写 `as`：`ud as *u32` → `(uint32_t *)ud`。
+
+### 17.3 回调
+
+- 没有捕获的 lambda 直接给 C 的函数指针参数，生成签名对得上的 `static` 函数（第 13.2 节）。
+- 带捕获的：`Fn` 的布局是 `{ call(void *ctx, …), ctx }`，**上下文在第一个参数**，和 C 里"回调 + `void *userdata`"的惯例对得上，`.call`、`.ctx` 分开传就行：
+
+```zig
+fn count_rows(db: *sqlite.sqlite3) !u32 {
+    var n: u32 = 0;
+    const each: Fn(i32, ?[*]?[*:0]u8, ?[*]?[*:0]u8) i32 = |cols, vals, names| { n += 1; return 0; };
+    if (sqlite.exec(db, "select * from t", each.call, each.ctx, null) != sqlite.OK) return error.query_failed;
+    return n;
+}
+```
+
+```c
+typedef struct { uint32_t *n; } app_count_rows_l1_ctx;
+static int32_t app_count_rows_l1(void *ctx_, int32_t cols, char **vals, char **names) {
+    app_count_rows_l1_ctx *ctx = ctx_;
+    *ctx->n += 1;
+    return 0;
+}
+static bs_res_u32 app_count_rows(sqlite3 *db) {
+    uint32_t n = 0;
+    app_count_rows_l1_ctx l1 = { &n };
+    const bs_fn_i32_u8_ptr_ptr_u8_ptr_ptr_i32 each = { app_count_rows_l1, &l1 };
+    if (sqlite3_exec(db, "select * from t", each.call, each.ctx, nullptr) != SQLITE_OK) return (bs_res_u32){ .err = BS_ERR_query_failed };
+    return (bs_res_u32){ .value = n };
+}
+```
+
+- `userdata` 在最后一个参数的 API：写没有捕获的 lambda，自己把 `userdata` 转回去（`ud as *State`）。
+
+### 17.4 包一层：好用的接口
+
+直接调 C 是第一层；常用的库在 basalt 里包一层薄的（结构体 + 方法 + 错误 + 切片 + `defer`），不花运行时代价，生成的 C 也一眼看懂：
+
+```zig
+pub const Db = struct {
+    raw: *sqlite.sqlite3,
+
+    pub fn open(path: [:0]const u8) !Db { … }
+    pub fn close(self: Db) void { _ = sqlite.close(self.raw); }
+    pub fn exec(self: Db, comptime sql: []const u8, args: $A) !void { … }   // 第 16.1 节：编译期拆 SQL、查参数
+};
+
+fn demo(x: i64) !void {
+    var db = try Db.open("app.db");
+    defer db.close();
+    try db.exec("insert into t values ({x})", .{ .x = x });
+}
+```
+
+```c
+typedef struct app_Db { sqlite3 *raw; } app_Db;   /* 和一个指针一样大，放寄存器里传 */
+```
+
+### 17.5 C++
+
+- **有 C 接口的 C++ 库**（`extern "C"` 的头文件，各家 SDK 的 C API、cimgui 这类）：和 C 一样登记、`import`；C++ 源文件进 `"sources"` 用 clang++ 编，自动链 libc++（Windows 上是 llvm-mingw 的）。
+- **只认 MSVC 的 C++ 库**：fork 一份改成能用 llvm-mingw 编，或者只用它的 C / COM 接口（[build.md](build.md) 第 5 节）。
+- **只有 C++ 接口的**：包里写一个 `extern "C"` 的转接文件，几十行，再 `import` 它的头文件：
+
+```cpp
+// shim/physics_c.h
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct PhysWorld PhysWorld;
+PhysWorld *phys_world_new(float gravity);
+int phys_world_step(PhysWorld *w, float dt);      // 0 = 成功
+void phys_world_free(PhysWorld *w);
+#ifdef __cplusplus
+}
+#endif
+
+// shim/physics_c.cpp
+#include "physics_c.h"
+#include <physics/World.hpp>
+extern "C" PhysWorld *phys_world_new(float g) { return reinterpret_cast<PhysWorld *>(new physics::World(g)); }
+extern "C" int phys_world_step(PhysWorld *w, float dt) {
+    try { reinterpret_cast<physics::World *>(w)->step(dt); return 0; } catch (...) { return 1; }   // 异常在这里接住
+}
+extern "C" void phys_world_free(PhysWorld *w) { delete reinterpret_cast<physics::World *>(w); }
+```
+
+```zig
+import phys;
+const w = phys.world_new(9.8) orelse return error.out_of_memory;
+defer phys.world_free(w);
+if (phys.world_step(w, 1.0 / 60.0) != 0) return error.step_failed;
+```
+
+- C++ 的异常不能穿过 basalt 的栈帧（basalt 的 `defer` 不会跑）：转接层里接住，转成返回值。
+- **反过来 C++ 调 basalt**：生成的 `.h` 带 `extern "C"`，C++ 直接 include、直接调（迁移 C++ 引擎时一个模块一个模块地挪；C++ 引擎也改用 llvm-mingw 编）。
+- 自动给 C++ 头文件生成转接层（类、重载、模板、`std::` 类型）现在不做：坑多（SWIG 那一类），手写转接层更可控；以后简单的类可以加个生成工具。
+
+### 17.6 调试和编译速度
+
+- 生成的 C、C 库、C++ 库都是同一个 clang 编的，调试信息同一种（Windows 的 PDB、Linux 的 DWARF）：调用栈从 basalt 一路进到 C、C++ 和 DLL，一个调试器里单步；basalt 的帧显示 `.bsl` 的行（`#line`），C、C++ 的帧显示它们自己的源码。
+- 调试器格式化：运行时带 natvis（VS、VS Code）、lldb 和 gdb 的格式化脚本——切片显示成元素、可选显示值或 null、错误联合显示值或错误名、位标志显示名字。
+- 只有 `import` 了某个 C 模块的 basalt 模块，生成的 C 才 include 它的头文件；`windows.h` 这类大头文件用预编译头。
+- libclang 读头文件的结果按头文件内容和宏缓存；`"sources"` 里的第三方源码按内容缓存，改 basalt 代码不重编它们。
+
+### 17.7 头文件里的运行时类型映射回 basalt 的类型
+
+fork 过的 C 库在原来的 API 旁边加一组用我们运行时类型的入口（`*_bs`，用户 2026-12-09 定，[build.md](build.md) 第 5.1 节、[std.md](std.md) 第 9 节）。
+读 C 头文件时认出这些类型，映射回 basalt 的类型，所以这些入口在 basalt 里就是原生的签名：
+
+| C 头文件里 | basalt 看到的 |
+|---|---|
+| `bs_slice_T` / `bs_slice_const_T` | `[]T` / `[]const T` |
+| `bs_opt_T` | `?T` |
+| `bs_res_T` / `bs_err` | `!T` / `!void`（错误集是 fork 里 `errors.bsl` 声明的） |
+| `bs_Allocator`、`bs_Io` | `mem.Allocator`、`io.Io` |
+| `bs_fn_…` | `Fn(…)` |
+
+```c
+bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8 src, int level);
+```
+
+```zig
+fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize     // basalt 看到的（strip_prefix 去掉 ZSTD_bs_）
+```
+
+- 没 fork 的库照第 17.1～17.4 节直接调、包一层薄的。
+
+## 18. 测试和基准
+
+```zig
+test "geo：dot 垂直的是 0" {
+    try #expect(dot(.{ .x = 1, .y = 0 }, .{ .x = 0, .y = 1 }) == 0);
+}
+```
+
+```c
+static bs_err geo_test_1(void) { /* geo.bsl:42 "geo：dot 垂直的是 0" */
+    const float l1 = geo_dot((geo_Vec2){ .x = 1, .y = 0 }, (geo_Vec2){ .x = 0, .y = 1 });
+    const float r1 = 0;
+    if (!(l1 == r1))
+        return std_testing_fail_cmp_f32("dot(.{ .x = 1, .y = 0 }, .{ .x = 0, .y = 1 }) == 0", l1, "==", r1, "geo.bsl", 43);
+    return 0;
+}
+/* basalt test 生成一个跑测试的 main：一张表列出全部测试（名字、函数），运行时里的跑法筛选、接住崩溃、打结果 */
+BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
+```
+
+- 测试块只在测试构建里生成，放在同一个模块 `.c` 的末尾（能调 `static` 函数）；怎么跑、筛选、泄漏和 panic 的处理、`bench` 见 [build.md](build.md) 第 3 节。
+
+- `#expect(比较)` 失败时打印原文和两边的值：`geo.bsl:43: dot(…) == 0 不成立：左边 0.5，右边 0`；两边各算一次。参数不是一个比较（`== != < <= > >=`）时只打印原文。
+
+## 19. 并发（库）
+
+语言只给 `threadlocal`（第 3 节）、`#Atomic` 和 `#Vector`（第 6.2 节）；线程、锁、任务、协程、IO 都是库，完整的设计、各种锁、边界情况见 [std.md](std.md) 第 2、3 节。
+
+```zig
+var hits: #Atomic(u64) = 0;               // 平时用 std.atomic.Atomic(u64)，它包着这个
+_ = #atomic_rmw(&hits, .add, 1, .relaxed);
+
+fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) !void {
+    try tasks.group(pool) |g| {           // 结构化：块结束时全部做完；一个出错就取消其余的、返回第一个错误
+        const mesh = g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
+        lv.mesh = try mesh.await();
+    };
+}
+
+fn patrol(c: *co.Coroutine, e: *Enemy) !void {                    // 按帧推进的脚本（minicoro）
+    while (true) {
+        e.walk_to(.{ .x = 0 });  try co.wait_frames(c, 60);       // 被取消时返回 error.canceled
+        e.walk_to(.{ .x = 10 }); try co.wait_frames(c, 60);
+    }
+}
+```
+
+```c
+static _Atomic(uint64_t) app_hits = 0;
+(void)atomic_fetch_add_explicit(&app_hits, 1, memory_order_relaxed);
+
+static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv) {
+    /* tasks.group(pool) |g| { … } 展开 */
+    std_tasks_Group g1;
+    std_tasks_Group_init(&g1, pool);
+    std_tasks_Future_app_Mesh *mesh = std_tasks_Group_spawn_app_load_mesh(&g1, (app_load_mesh_Args){ a, BS_STR("level.mesh") });
+    bs_res_app_Mesh t1 = std_tasks_Future_app_Mesh_await(mesh);
+    if (t1.err) { std_tasks_Group_cancel(&g1); return t1.err; }   /* 块里 try 出错：先取消、等其余的退出 */
+    lv->mesh = t1.value;
+    bs_err t2 = std_tasks_Group_wait(&g1);
+    if (t2) return t2;
+    return 0;
+}
+/* std.co 里面是 mco_create / mco_resume / mco_yield；std.tasks 里面是 enkiTS */
+```
+
+- `#Atomic(T)` → `_Atomic(T)`；`#atomic_load` / `#atomic_store` / `#atomic_rmw` / `#atomic_cmpxchg` / `#fence` → `atomic_*_explicit` / `atomic_thread_fence`，内存序写全名（`.relaxed` … `.seq_cst`），
+  不合法的组合（`load` 用 `.release`）编译期报错。
+- `spawn` 收"函数 + 参数元组"（第 5.3 节），参数按值拷：循环里 spawn 也安全；不拷的场景（`parallel_for`）照常用 lambda。
+- 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（libuv + 协程）和阻塞版上；要很多个轻量的、生成器、按帧推进的脚本时用无栈协程（第 19.1 节）。
+
+### 19.1 无栈协程：`async` / `await` / `yield`
+
+用户 2026-12-09 定：`async` / `yield` 关键字加回来，编译器把 `async fn` 变成"帧结构体 + 恢复函数"（状态机），和 `std.co` 的有栈协程放同一批（第七批，[plan.md](plan.md)）做；
+`await` 跟着加是自己定的（等另一个协程、等 IO 要一个写法）。关键字现在已经保留（词法、语法认，语义第七批做）；下面是草图，帧的类型名、`co.Gen` / `co.Task` 的接口、
+`await` 和 `Io` 调度器的接口这些细节做时再和用户定。
+
+```zig
+async fn count(n: u32) co.Gen(u32) {           // 生成器：yield 出 u32
+    for (0..n) |i| yield i as u32;
+}
+
+fn total() u64 {
+    var g = count(10);                         // 调用不跑：得到它的帧（大小编译期知道，就在调用方的栈上）
+    var sum: u64 = 0;
+    while (g.next()) |x| sum += x;             // next() 跑到下一个 yield；跑完了是 null
+    return sum;
+}
+
+async fn fetch(io: Io, url: []const u8) co.Task(![]u8) {    // 任务：await 时让出
+    const resp = try await io.get(url);        // 等的时候让出，Io 的事件循环好了再接着跑它
+    return resp.body;
+}
+```
+
+```c
+typedef struct app_count_Frame {
+    uint32_t state;   /* 0 没开始、1 停在 yield、2 跑完了 */
+    uint32_t n;       /* 参数 */
+    size_t i;         /* 跨让出还活着的局部变量 */
+    uint32_t value;   /* yield 出来的值 */
+} app_count_Frame;
+
+static app_count_Frame app_count(uint32_t n) { return (app_count_Frame){ .n = n }; }
+
+static bool app_count_resume(app_count_Frame *f) {    /* false：跑完了 */
+    uint32_t *const n = &f->n;                          /* 同名的指针：调试器里照原名看（同 lambda 的捕获，第 21.1 节） */
+    size_t *const i = &f->i;
+    switch (f->state) { case 0: break; case 1: goto s1; default: return false; }
+    for (*i = 0; *i < *n; (*i)++) {
+        f->value = (uint32_t)*i;                        /* yield i */
+        f->state = 1;
+        return true;
+s1:;
+    }
+    f->state = 2;
+    return false;
+}
+```
+
+- 只有跨让出还活着的局部变量放进帧，别的照样是 C 的局部变量；帧不挪（取局部变量的地址没问题）；递归要显式装箱。
+- `await x`：x 是另一个 `async fn` 的帧或者 `Io` 的一个操作；挂起时把自己登记成 x 做完后要接着跑的，x 好了调度器 resume 它。
+- 取消：销毁没跑完的帧时跑它挂着的 `defer` / `scope`（同有栈协程的 `co.cancel`，std.md 第 3.2 节）。
+- 热重载：挂着的帧里的 `state` 编号属于旧代码；旧 DLL 不卸载（第 20 节），它们回旧函数跑完。
+- 和有栈协程的分工：有栈的跑任意代码（C 的回调、会阻塞的 C 库、深的调用链），每个一块栈；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的游戏脚本。C 库做不了无栈（protothreads 那种宏跨让出丢局部变量），所以要编译器做。
+
+## 20. 热重载（cr.h）
+
+`basalt run --hot` 时程序写一个每帧调的入口；编译器生成宿主（带 cr.h），程序编成插件 DLL。
+
+```zig
+pub fn init() void { … }               // 第一次装上时（状态的布局变了也会再调）
+pub fn update() bool { … return true; } // 每帧；返回 false 退出
+pub fn on_reload() void { … }          // 可选：每次换完代码、状态留着时调（重建缓存、重新登记回调）
+```
+
+```c
+/* 插件里生成的：全局变量都在宿主分配的一块状态里 */
+typedef struct bs_State { uint32_t geo_counter; /* …全部全局变量… */ } bs_State;
+static bs_State *bs_state;
+#define geo_counter (bs_state->geo_counter)   /* 代码里照写 geo_counter */
+
+CR_EXPORT int cr_main(struct cr_plugin *ctx, enum cr_op op) {
+    if (op == CR_LOAD) {
+        bool fresh = bs_state_load(ctx);       /* 第一次、或者状态的布局变了：重新分配、初始化 */
+        if (fresh) app_init();
+        else app_on_reload();                  /* 布局没变：状态原样留着，只换了代码（没写 on_reload 就不生成这行） */
+        return 0;
+    }
+    if (op == CR_STEP) return app_update() ? 0 : 1;
+    return 0;
+}
+```
+
+- 不开 `--hot` 时全局变量就是普通的 C 全局变量（没有 `bs_state`）。
+- 状态的布局（全局变量的类型、顺序）一变就重新 `init`、旧状态丢掉，打一行提示（用户 2026-12-09 定先不做按字段搬）；只改函数体（最常见）时状态原样留着。
+- **旧版本的 DLL 不卸载**（用户 2026-12-09 定，同 Live++）：vendored 的 cr.h 改成关程序时才统一卸载，所以状态里存着的函数指针、字符串字面量重载后照样能用，只是跑的、指的是旧版本的代码和数据；代价是每次重载多占一份 DLL 的内存（开发时无所谓）。
+- `on_reload()`（用户 2026-12-09 定）：cr.h 的 `CR_LOAD`、Live++ 的补丁后钩子、subsecond 的"重新实例化"同一个思路；要让存着的函数指针换到新代码上，就在这里重新取一遍。
+
+## 21. 运行时 `basalt_rt.h` 里有什么
+
+```c
+typedef uint16_t bs_err;                                    /* 0 = 没错 */
+typedef struct { const uint8_t *ptr; size_t len; } bs_slice_const_u8;   /* 每个基本类型一组：slice / slice_const / opt / res */
+typedef struct { bool has; int32_t value; } bs_opt_i32;
+typedef struct { int32_t value; bs_err err; } bs_res_i32;
+typedef struct bs_Allocator { void *ctx; const struct bs_Allocator_VTable *vt; } bs_Allocator;
+void *bs_alloc(bs_Allocator a, size_t size, size_t align);          /* #fn_box、容器用；失败返回 nullptr */
+
+#define BS_STR(lit) ((bs_slice_const_u8){ (const uint8_t *)(lit), sizeof(lit) - 1 })
+#define BS_HELPER static inline __attribute__((nodebug, always_inline))   /* 检查、除法这些小函数 */
+BS_HELPER size_t bs_check_index(size_t i, size_t len, const char *file, int line);  /* BS_CHECKS 关掉时只返回 i */
+#define BS_CHECK_INDEX(i, len) bs_check_index((i), (len), __FILE__, __LINE__)
+#define BS_SLICE(T, base, len, lo, hi) ((T){ (base) + bs_check_slice((lo), (hi), (len), __FILE__, __LINE__), (size_t)(hi) - (size_t)(lo) })
+
+[[noreturn]] void bs_panic(const char *msg, const char *file, int line);   /* 打消息、栈回溯（Windows 读 PDB、Linux 读 DWARF） */
+bool bs_str_eq(bs_slice_const_u8 a, bs_slice_const_u8 b);
+void bs_sort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
+```
+
+### 21.1 生成的 C 的通用规矩（自己定的，为了转得对、调得顺）
+
+| 规矩 | 为什么 | 做法 |
+|---|---|---|
+| **求值顺序** | C 不规定函数实参的求值顺序（`f(g(), h())` 谁先算都行） | basalt 规定从左到右：有副作用的实参先存进临时变量再调 |
+| **临时变量的名字** | 调试器的局部变量里会看到它们 | 统一 `t1`、`t2`……（只在需要时生成），常见的给有意思的名字（`try_1`、`q1` 查询结果） |
+| **和 C 的关键字、宏撞名** | C 的关键字（`int`、`auto`、`typeof`、`constexpr`……）不能当名字；`windows.h` 里有 `min`、`max`、`small`、`interface`、`near`、`far`、`IN`、`OUT`、`DELETE` 这些宏，会把同名的局部变量改坏 | 带模块前缀的名字（全局的）不会撞；局部变量、字段、参数撞上编译器的一张表（C 关键字 + 常见系统头文件的宏）时加 `_` 后缀（`small` → `small_`）；import 了 `windows.h` 的模块默认定义 `WIN32_LEAN_AND_MEAN`、`NOMINMAX` |
+| **编译器生成的转接代码不让单步进去** | 接口的转接函数、普通函数交给 `Fn` 的转接函数、运行时的检查和除法这些小函数，单步时进去只会让人困惑 | 标 `__attribute__((nodebug))`（没有调试信息，调试器单步时直接跨过去）；运行时的小函数再加 `always_inline`：-O0 也内联进调用的地方，调用栈里没有它们这一层，panic 时停在 `.bsl` 出事的那一行（不加的话 lldb 把这一层算到旁边的函数头上） |
+| **lambda 里捕获的变量照原名看得到** | 捕获经上下文结构体，调试器里只看到 `ctx` | lambda 函数开头给每个捕获生成同名的指针：`size_t *const n = ctx->n;`，函数体里用 `*n`，调试器里能直接看 `n` |
+| **生成出来的代码的 `#line`** | `defer` 抄到各个出口、尾随块贴进来、`@derive` 生成的函数、查询展开的循环，都不是一行对一行；`#line` 只管紧跟着的那一行，后面的行 C 自己往下数 | 每一行生成的代码都对得上：照上一个 `#line`，C 推算的行号和这一行该指的 `.bsl` 行对不上时才写（一句生成好几行 C 时每行都对）；指回引起它的那一行：抄过去的 `defer` 指回 `defer` 那行（单步时出口处会跳回去看到它，同 Zig、Go）；贴进来的块指回块里的行；`@derive` 生成的指回 `@derive` 那行；多行的查询每个子句一行 |
+| **泛型实例跨文件去重** | 同一个实例在几个文件里都生成了，链接时要合成一份 | 每个文件一份 `static`，release 档链接加 `--icf=all` 把一样的机器码合并（用户 2026-12-09 定；开发档不合，见第 12 节）；不用弱符号：2026-12-09 实测 clang 不内联弱函数（`-O2`、ThinLTO 都是 `jmp`），COFF 上 lld 倒是能链多个弱定义 |
+| **生成的 C 必须编得过** | 编不过是编译器的 bug（[build.md](build.md) 第 4.5 节） | 生成的 C 做快照测试；对生成器做模糊测试（随机程序生成 C 再编）；debug 档加 UBSan 跑一遍用例 |
+
+## 22. 去掉的（和 2026-12-08 以前的语法比）
+
+trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）、`OwnedFn`（改成 `#fn_box`）、`scope` 块（改成 `scope` 声明，第 10.1 节）、界面写法（`ctx` / `state` / `memo` / 组件调用；界面改用尾随块）、
+带载荷的错误、借用检查和它的注解、字面量协议、`operator.` / `operator()`、
+`distinct` 的 `@niche` / `@check` / `@inherit`（`distinct` 本身留着，第 2 节）、字段平铺、带 `..rest` 的解构、多个类型的展开（解构和同类型更新留着，第 3、5.1 节）、在类型函数以外造类型（类型函数里的 `#Struct` 留着，第 16.2 节）、库定义的注解、任意位宽整数（位域用 `@bits`，第 4.1 节）。
+
+## 23. 定下来的几个取舍（用户 2026-12-08 都同意）
+
+1. **名字**：`模块_名字`（`geo_dot`、`std_List_u32_push`）——前缀长但一眼知道来自哪个模块。
+2. **`defer` 在每个出口前抄一遍**（不用 `goto`）——C 长一点，但读的时候不用跳。
+3. **数组包一层结构体** `bs_arr_4_i32 { items[4] }`——能按值传、返回；代价是 C 里写 `a.items[i]`。
+4. **方法自动取地址**（`v.scale(2)` → `geo_Vec2_scale(&v, 2)`）——唯一的自动取址。
+5. **没有类型可落的字面量要写类型**（`var n: i32 = 1;`）。
+6. **C23**（`enum : uint8_t`、`nullptr`、`bool` 关键字、`[[noreturn]]`）——clang 都支持。
+7. **函数类型两种**：`*fn (…) T` 是 C 的函数指针，`Fn(…) T` 是函数 + 上下文（用户 2026-12-08 先定了 `*fn` / `fn` 分开，同天改成 lambda 全套加回，见第 13 节）。
+8. **lambda 和 DSL 全加**（用户 2026-12-08）：尾随块（贴进去）、括号里的 lambda（单独的函数 + 栈上的上下文）、`#fn_box`（显式捕获、显式分配）、
+   运算符返回任意类型（第 6.1 节）、编译期解析字符串 DSL（第 16.1 节）。
+9. **自动释放用 `scope` 声明**（用户 2026-12-09）：`scope f = try fs.open(p);`，块结束调 `deinit()`；不做块式的、不用 `try (…)`（`try` 已经是"出错往上交"）。
+10. **语法糖按推荐加**（用户 2026-12-09）：数字字面量、原样和多行字符串、带捕获的 `while`、选择性导入；参数默认值（调用处补）、解构（第 3 节）、同类型更新（第 5.1 节）、可选链 `?.`、字符串 `switch`、`@derive`（第 5.2 节）、位标志（第 7.1 节）、`distinct`、`#expect` 打印两边的值。不加：扩展方法（第 17.4 节的薄封装够用）、按参数类型的函数重载（C 的名字猜不出）、属性 getter / setter（看不出调了函数）、隐式的 `it`、隐式转换、宏。
+11. **import 的规则**（用户 2026-12-09）：同一个文件夹里别的文件 `pub` 的声明直接用；`index.bsl` 里导出（`pub`）和这个文件夹的自动导入（`auto import`）分开写，父目录的自动导入对子文件夹也生效；别的都写 import。规则和冲突怎么办在 [build.md](build.md) 第 1 节。
+12. **标准库要的语言特性按 [std.md](std.md) 定**（用户 2026-12-09）：`interface` + `where`（第 12.1 节）、类型函数里的 `#Struct` / `#Union` / `#Enum`（第 16.2 节）、位置元组（第 5.3 节）、`threadlocal`（第 3 节）、`#Atomic`（第 19 节）、SIMD 的内建（第 6.2 节）、声明字面量（第 5.4 节）、尾随块前的默认值（第 4 节）、错误返回追踪（第 10.2 节）、编译器认的属性和位域（第 4.1 节）、`unreachable` / `noreturn` / `#likely` / `#src`（第 4、11 节）、`switch` 捕获解构（第 7 节）、文档注释（第 1 节）；类型转换的规则在第 2.1 节。
+13. **报错和警告、整数运算、命名按推荐定**（用户 2026-12-09）：报错带编号、一次报完、带改法、`--format=json`，警告不挡本地运行、CI 当错误（[build.md](build.md) 第 4.5 节）；整数运算的规则（第 2.2 节：窄整数截断、混符号比较报错、移位取模、除以 0 所有档都查）；命名约定（第 1.1 节）和标准库的动词（[std.md](std.md) 第 0.2 节）。
+14. **无栈协程用关键字**（用户 2026-12-09）：`async` / `yield` 加回来（`await` 跟着加是自己定的），编译器生成帧结构体 + 恢复函数，和有栈协程同一批（第七批，plan.md）做（第 19.1 节）；以前定的"协程关键字去掉、只用 C 库的有栈协程"改成两种都有。
+15. **审计划时改的几处**（用户 2026-12-09）：查询写法的 14 个词和 `where` 是上下文关键字（第 14 节）；泛型实例、接口的函数表是每个文件一份 `static` + 链接 `--icf=all`（第 12、21.1 节）；位标志写成 `@flags` 加枚举（第 7.1 节）。
