@@ -2,7 +2,7 @@
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
 //   basalt build <文件.bsl> [--release] [-o 产物]   编出可执行文件
 //   basalt dump tokens|llvm <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR
-//   basalt test-cases [路径里的一段 …]              跑 tests/cases 的用例语料
+//   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
 #include "build/driver.h"
 #include "test.h"
@@ -17,7 +17,7 @@ static int usage() {
                     "  basalt run <file.bsl> [--release] [-- args...]\n"
                     "  basalt build <file.bsl> [--release] [-o output]\n"
                     "  basalt dump tokens|llvm <file.bsl> [--release]\n"
-                    "  basalt test-cases [path-part...]\n"
+                    "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n";
     return 2;
 }
@@ -38,7 +38,9 @@ int main(int argc, char **argv) {
     }
     if (cmd == "test-cases") {
         std::string root = "tests/cases";
-        return run_cases(tc, root, args) ? 1 : 0;
+        bool o2 = !args.empty() && args[0] == "--o2-again";
+        if (o2) args.erase(args.begin());
+        return run_cases(tc, root, args, o2) ? 1 : 0;
     }
 
     BuildOptions o;

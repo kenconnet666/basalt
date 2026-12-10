@@ -147,7 +147,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
 
 } // namespace
 
-int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters) {
+int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again) {
     std::vector<std::string> files;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(root, ec), end; it != end && !ec; it.increment(ec)) {
@@ -180,7 +180,19 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         StringRef category = rel.split('/').first;
         std::string why;
         bool ok = true;
-        if (category == "lex" || category == "syntax") {
+        if (o2_again) {
+            // 自查：run/ 的用例按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
+            if (category != "run") continue;
+            BuildOptions o;
+            o.input = file;
+            o.release = true;
+            o.o2_again = true;
+            o.out_dir = "basalt-out/cases";
+            std::string exe, diag;
+            llvm::raw_string_ostream ds(diag);
+            ok = build(tc, o, exe, ds);
+            why = diag;
+        } else if (category == "lex" || category == "syntax") {
             AstArena arena;
             std::vector<Token> toks = lex(*f, diags);
             if (category == "syntax") parse(*f, toks, arena, diags);

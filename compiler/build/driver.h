@@ -29,6 +29,7 @@ struct BuildOptions {
     bool release = false;
     std::string out_dir = "basalt-out";
     std::string exe; // 为空：out_dir/bin/<文件名>
+    bool o2_again = false; // release 档优化完再过一遍 O2，还能变小就算失败（test-cases --o2-again）
 };
 
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径
@@ -37,8 +38,9 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 // basalt dump tokens|llvm <file>
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o);
 
-// basalt test-cases [路径里的一段 …]：跑 tests/cases 的用例，返回失败的个数
-int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters);
+// basalt test-cases [--o2-again] [路径里的一段 …]：跑 tests/cases 的用例，返回失败的个数。
+// o2_again：只把 run/ 的用例按 release 编一遍、做“再过一遍 O2”的自查，不跑
+int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again = false);
 
 // 显示用的路径：斜杠统一成 /（panic 报的位置、调试信息里的文件名两个平台一样）
 std::string display_path(StringRef p);

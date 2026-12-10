@@ -1,7 +1,12 @@
 // 目标机器、优化管线、出目标文件（做法和数字见 docs/daemon.md 第 2.2 节）。
 #include "codegen/codegen.h"
 
+#include "test.h"
+
+#include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/LegacyPassManager.h>
+#include <llvm/Support/SourceMgr.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -66,6 +71,21 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, bool release) {
     mpm.run(m, mam);
 }
 
+std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
+    std::unique_ptr<llvm::Module> twice = llvm::CloneModule(m);
+    optimize_module(*twice, tm, true);
+    std::string report;
+    for (const llvm::Function &f : m) {
+        if (f.isDeclaration()) continue;
+        unsigned before = f.getInstructionCount();
+        const llvm::Function *g = twice->getFunction(f.getName());
+        unsigned after = g && !g->isDeclaration() ? g->getInstructionCount() : 0;
+        if (after < before)
+            report += "    " + f.getName().str() + ": " + std::to_string(before) + " -> " + std::to_string(after) + " instructions\n";
+    }
+    return report;
+}
+
 bool emit_object(llvm::Module &m, llvm::TargetMachine &tm, llvm::SmallVectorImpl<char> &out) {
     out.clear();
     llvm::raw_svector_ostream os(out);
@@ -73,6 +93,22 @@ bool emit_object(llvm::Module &m, llvm::TargetMachine &tm, llvm::SmallVectorImpl
     if (tm.addPassesToEmitFile(pm, os, nullptr, llvm::CodeGenFileType::ObjectFile)) return false;
     pm.run(m);
     return !out.empty();
+}
+
+// ---------------------------------------------------------------- 测试
+
+TEST("生成：再过一遍 O2 的自查报得出没优化完的函数") {
+    llvm::LLVMContext ctx;
+    llvm::SMDiagnostic err;
+    std::unique_ptr<llvm::Module> m = llvm::parseAssemblyString("define i32 @f(i32 %x) {\n  %a = add i32 %x, 0\n  ret i32 %a\n}\n", err, ctx);
+    CHECK(m != nullptr);
+    std::string why;
+    std::unique_ptr<llvm::TargetMachine> tm = make_target_machine(true, &why);
+    CHECK(tm != nullptr);
+    if (!m || !tm) return;
+    CHECK_EQ(o2_again(*m, *tm), std::string("    f: 2 -> 1 instructions\n"));
+    optimize_module(*m, *tm, true);
+    CHECK_EQ(o2_again(*m, *tm), std::string(""));
 }
 
 } // namespace bs

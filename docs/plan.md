@@ -38,7 +38,7 @@
 | | 无栈协程走 LLVM 的协程 pass（`spikes/coro`） | ✅ | 两个平台：生成器、20 万层 await、帧放进调用方的帧（要标分支权重）、lldb，llvm.md 第 2 节 |
 | | C++ 互通：编译器生成转接层 | 🔄 | 验证过（两个平台都通），用户 2026-12-09 改目标：只经 C 接口互通，C++ 库经钩子共用资源；验证程序删了（在提交 c018369 里），llvm.md 第 6 节 |
 | | 钩子怎么贴 IR | ✅ | `opt` 实测：分配器调用标 `allockind` 这组后没用上的分配会被删（经接口值也行）、函数表的槽标 `!invariant.load` 能提出循环、锁不能标内存效果，llvm.md 第 6 节 |
-| | 对照 LLVM 给前端作者的建议 | ✅ | llvm.md 第 7 节；规矩归到 compiler.md 第 4 节 |
+| | 对照 LLVM 给前端作者的建议 | ✅ | llvm.md 第 7 节；规矩归到 compiler.md 第 4 节；"再过一遍 O2"的自查是 `basalt test-cases --o2-again`，CI 里跑 |
 | | 钩子的端到端验证 | ⬜ | 第五批：一个 fork 的 C++ 库（Jolt 或 VMA）接 `basalt_std.h` / `.hpp`，数分配、看作业跑在进程的任务池上 |
 | | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；暂不实测 |
 | | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |

@@ -143,6 +143,13 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm:
         return false;
     }
     optimize_module(*module, *tm, o.release);
+    if (o.o2_again && o.release) {
+        std::string shrunk = o2_again(*module, *tm);
+        if (!shrunk.empty()) {
+            err = "o2-again: a second -O2 still shrinks " + fe.program->modules[k].prefix + ":\n" + shrunk;
+            return false;
+        }
+    }
     if (obj && !emit_object(*module, *tm, *obj)) {
         err = "internal error: emitting the object file of " + fe.program->modules[k].prefix + " failed\n";
         return false;

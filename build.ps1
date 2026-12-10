@@ -35,6 +35,8 @@ if ($Test) {
     if ($Filter) { & $Exe test-cases $Filter } else { & $Exe test-cases }
     if ($LASTEXITCODE) { $Failed = 1 }
     if (-not $Filter) {
+        & $Exe test-cases --o2-again | Select-Object -Last 1 # “再过一遍 O2”的自查（llvm.md 第 7 节）
+        if ($LASTEXITCODE) { $Failed = 1 }
         $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb
         if ($LASTEXITCODE) { $Failed = 1 }
