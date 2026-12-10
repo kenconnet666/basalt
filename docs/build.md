@@ -21,6 +21,9 @@ import engine.render.{Mesh};        // 依赖的包
 pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块时也看得见
 ```
 
+- 用户 2026-12-10 讨论过改成命名空间（路径用 `::`、文件开头声明属于哪个命名空间、`import std::io` 只带进短名字），最后定**保留这一套**：
+  `import std.io.{a, b, c}`、`import std.io.*`；`index.bsl` 安排整个文件夹的导入导出、把下层的转发上来——`List`、`HashMap` 这类常用的类型建议转发到比较高的层级，
+  `import std.{List, HashMap};` 就能用。
 - **哪些不用手写 import**（用户 2026-12-09 定，取代"同文件夹 `index.bsl` 导出的免写"）：
   1. **同一个文件夹里，别的文件 `pub` 的声明直接用名字**（`render/draw.bsl` 里直接写 `Mesh`，它是 `render/mesh.bsl` 的 `pub const Mesh`）；`index.bsl` 也是这个文件夹的一个文件；
   2. **`index.bsl` 里写的自动导入**：和导出是两部分——`pub …` / `pub import …` 是**导出**（别的文件夹、别的包看得见的）；`auto import …;` 是**这个文件夹的自动导入**
