@@ -32,6 +32,12 @@ fn uses(a: mem.Allocator, xs: []const u32) void {
     for (from x in xs join p in [_]P{} on x equals p select x) |y| { // #error(S002): operands don't match: u32 and P
         _ = y;
     }
+    const s = from p in [_]P{} select p into sum; // #error(S002): 'into sum' adds numbers, found P
+    _ = s;
+    const m = from p in [_]P{} select p into max; // #error(S012): P has no 'operator<'
+    _ = m;
+    const c = from x in xs orderby x select x into count; // #error(S002): 'orderby' collects and sorts first
+    _ = c;
 }
 
 pub fn main() void {

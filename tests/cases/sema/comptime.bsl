@@ -90,8 +90,6 @@ fn NotFields(T: type) type {
 }
 
 fn types() void {
-    comptime var n: u32 = 0; // #error(S005): 'comptime var' / 'comptime const' only work in type functions
-    _ = n;
     const fs = [_]u32{};
     _ = #Struct(&fs); // #error(S019): #Struct only works in type functions
     const t: Twice(u8) = undefined; // #error(S028): field name 'x' is used twice

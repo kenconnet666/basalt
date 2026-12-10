@@ -297,6 +297,10 @@ bool Checker::has_infer(const Node *n) {
     case NK::optional_type: return has_infer(cast<OptionalTypeExpr>(n)->elem);
     case NK::error_union_type: return has_infer(cast<ErrorUnionTypeExpr>(n)->payload);
     case NK::call: return llvm::any_of(cast<Call>(n)->args, [](const Node *a) { return has_infer(a); });
+    case NK::fn_type: { // Fn(T) $R
+        auto *ft = cast<FnTypeExpr>(n);
+        return has_infer(ft->ret) || llvm::any_of(ft->params, [](const Node *p) { return has_infer(p); });
+    }
     default: return false;
     }
 }
@@ -417,6 +421,13 @@ void Checker::infer(const Node *pat, Type *t, Env &env, const std::set<std::stri
     case NK::optional_type:
         infer(cast<OptionalTypeExpr>(pat)->elem, isa<OptionalType>(t) ? cast<OptionalType>(t)->elem : t, env, vars);
         break;
+    case NK::fn_type: // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
+        if (auto *ct = dyn_cast<ClosureType>(t)) {
+            auto *ft = cast<FnTypeExpr>(pat);
+            for (size_t i = 0; i < ft->params.size() && i < ct->sig->params.size(); i++) infer(ft->params[i], ct->sig->params[i], env, vars);
+            if (ft->ret) infer(ft->ret, ct->sig->ret, env, vars);
+        }
+        break;
     case NK::call: { // List($T)：实参是同一个构造器的实例，按位置对它的绑定
         auto *c = cast<Call>(pat);
         auto *nt = dyn_cast<NamedType>(t);
@@ -444,6 +455,10 @@ void Checker::infer_vars(const Node *n, std::vector<std::string> &out) {
     if (auto *e = dyn_cast<ErrorUnionTypeExpr>(n)) return infer_vars(e->payload, out);
     if (auto *c = dyn_cast<Call>(n))
         for (const Node *a : c->args) infer_vars(a, out);
+    if (auto *ft = dyn_cast<FnTypeExpr>(n)) {
+        for (const Node *p : ft->params) infer_vars(p, out);
+        infer_vars(ft->ret, out);
+    }
 }
 
 Env *Checker::lookup_type_env(const NamedType *t) const {
@@ -482,7 +497,14 @@ hir::Expr *Checker::generic_call(Symbol &s, const Call *n, std::vector<hir::Expr
             checked[i] = check(a, nullptr); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
         }
     }
-    hir::Function *inst = W.mods[s.owner]->fn_instance(f, nullptr, fixed, checked, n->span);
+    // lambda 实参：参数类型推出来以后在这里试着查它的体，推 Fn(T) $R 的 $R
+    auto lambda_ret = [&](size_t i, const std::vector<Type *> &ps) -> Type * {
+        if (i < first || i - first >= n->args.size()) return nullptr;
+        auto *lam = dyn_cast<Lambda>(n->args[i - first]);
+        if (!lam || isa<Block>(lam->body) || lam->params.size() != ps.size()) return nullptr;
+        return lambda_body_type(lam, ps);
+    };
+    hir::Function *inst = W.mods[s.owner]->fn_instance(f, nullptr, fixed, checked, n->span, lambda_ret);
     if (!inst) return error_expr(n->span);
     if (inst->type && inst->type->ret->kind == TK::meta) return type_fn_result(inst, n->span); // 类型函数：检查时就跑完
     if (wants_paste(inst, n, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）
@@ -513,7 +535,8 @@ hir::Expr *Checker::generic_call(Symbol &s, const Call *n, std::vector<hir::Expr
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；owner 是泛型类型的实例时是它的方法
-hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at) {
+hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at,
+                                    llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret) {
     Env env;
     if (owner)
         if (Env *te = type_env_.lookup(owner)) env = *te;
@@ -531,6 +554,25 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     }
     for (size_t i = 0; i < f->params.size(); i++) // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         if (i < args.size() && args[i]) infer(f->params[i].type, args[i]->type, env, var_set);
+    // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型（lambda_ret）
+    if (lambda_ret)
+        for (size_t i = 0; i < f->params.size(); i++) {
+            auto *ft = dyn_cast_or_null<FnTypeExpr>(f->params[i].type);
+            if (!ft || !ft->closure || !ft->ret) continue;
+            std::vector<std::string> rv;
+            infer_vars(ft->ret, rv);
+            if (llvm::all_of(rv, [&](const std::string &v) { return env.count(v) > 0; })) continue;
+            Env *outer_env = env_;
+            env_ = &env;
+            std::vector<Type *> ps;
+            size_t before = D.count();
+            for (const Node *p : ft->params) ps.push_back(resolve_type(p));
+            bool ok = D.count() == before && llvm::none_of(ps, [](Type *t) { return t->kind == TK::error; });
+            D.truncate(before);
+            env_ = outer_env;
+            if (!ok) continue;
+            if (Type *rt = lambda_ret(i, ps)) infer(ft->ret, rt, env, var_set);
+        }
     // where T: Shape：在调用处查满足没有；记在绑定上（T 没有的方法用接口的默认实现）
     bool unbound = llvm::any_of(vars, [&](const std::string &v) { return !env.count(v); });
     for (const WhereItem &w : f->where) {

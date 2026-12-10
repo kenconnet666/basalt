@@ -687,6 +687,7 @@ private:
                 di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(p->span), col(p->span), sp), b_.GetInsertBlock());
             }
         }
+        if (o_.debug_info && !f->captured.empty()) captured_vars(f, sp);
         scopes_.clear();
         loops_.clear();
         taken_.clear();
@@ -794,6 +795,30 @@ private:
             f->addFnAttr(llvm::Attribute::Cold);
         }
         return f;
+    }
+
+    // lambda 抓到的外层变量在调试器里按原名看：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，#fn_box 的字段就是值就取字段的地址），
+    // 变量记成“在这个地址指着的地方”（DW_OP_deref）。不直接在上下文参数上写 deref + 偏移 + deref：CodeView 对栈上的变量只认一层 deref 或一个偏移
+    // （CodeViewDebug::collectVariableInfoFromMFTable）；看到的是外层变量本身，改了外层也变
+    void captured_vars(const hir::Function *f, llvm::DISubprogram *sp) {
+        if (f->params.empty() || !sp) return;
+        hir::Local *cp = f->params[0];
+        auto *pt = dyn_cast<PointerType>(cp->type);
+        auto *ct = pt ? dyn_cast<StructType>(pt->elem) : nullptr;
+        llvm::Value *cslot = locals_.lookup(cp);
+        if (!ct || !cslot) return;
+        llvm::Value *ctx = b_.CreateLoad(ptr_t(), cslot);
+        llvm::StructType *lt = struct_type(ct);
+        for (size_t j = 0; j < f->captured.size() && j < ct->fields.size(); j++) {
+            hir::Local *l = f->captured[j];
+            llvm::Value *field = b_.CreateStructGEP(lt, ctx, (unsigned)j);
+            llvm::Value *addr = f->captured_by_value ? field : b_.CreateLoad(ptr_t(), field);
+            llvm::Value *slot = new_slot(cp->type, l->name + ".ref");
+            b_.CreateStore(addr, slot);
+            auto *var = di_.createAutoVariable(sp, l->name, file(l->span.file), line(l->span), di_type(l->type), true);
+            di_.insertDeclare(slot, var, di_.createExpression(llvm::ArrayRef<uint64_t>{llvm::dwarf::DW_OP_deref}),
+                              llvm::DILocation::get(ctx_, line(f->span), col(f->span), sp), b_.GetInsertBlock());
+        }
     }
 
     // ------------------------------------------------------------ 栈槽、读写
@@ -1398,6 +1423,7 @@ private:
             dead_block();
             return {};
         }
+        case hir::Intr::compile_error: break; // 只在 comptime { … } 里，那里不生成
         }
         return {};
     }

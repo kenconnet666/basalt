@@ -110,6 +110,14 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     }
     if (t->kind == TK::untyped_int) v = coerce(v, fits(cast<hir::IntConst>(v)->value, T.int_t(64, true)) ? T.int_t(64, true) : T.int_t(64, false));
     else if (t->kind == TK::untyped_float) v = coerce(v, T.float_t(64));
+    if (t->kind == TK::meta) { // {f.type}、{#TypeOf(x)}：写类型名（编译期就知道，是一个字符串常量）
+        auto *tv = dyn_cast<hir::TypeValue>(ct_known(v));
+        if (!tv) {
+            D.error("S019", at, "a type in a string must be known at compile time");
+            return error_expr(at);
+        }
+        v = P.make<hir::StrConst>(T.slice(T.u8_t(), true), at, type_name(tv->of));
+    }
     if (isa<ErrorSetType>(v->type)) v = P.make<hir::ErrorName>(T.slice(T.u8_t(), true), at, v);
     else if (auto *et = dyn_cast<EnumType>(v->type); et && !et->flags) v = P.make<hir::EnumName>(T.slice(T.u8_t(), true), at, v);
     else if (auto *p = dyn_cast<PointerType>(v->type); p && !p->many && isa<ArrayType>(p->elem) && cast<ArrayType>(p->elem)->elem == T.u8_t())
@@ -232,7 +240,7 @@ hir::Expr *Checker::chain_writer(WriteChain &c) {
 // 洞：值先存进隐藏变量（按写的先后算；format 要能取地址），按类型写
 void Checker::chain_hole(WriteChain &c, hir::Expr *v, const FmtSpec &ps, Span at) {
     if (v->type->kind == TK::error) return;
-    if (!v->type->is_untyped() && !is_place(v)) {
+    if (!v->type->is_untyped() && !is_place(v) && !comptime_only(v->type)) { // 类型这些只在编译期有的不存（format_hole 写成字符串常量）
         hir::Local *h = hidden_local("__hole", v->type, at, false);
         c.body->stmts.push_back(P.make<hir::VarStmt>(at, h, v));
         v = P.make<hir::LocalRef>(at, h);

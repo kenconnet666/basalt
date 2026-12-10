@@ -76,6 +76,13 @@ struct LoopEntry {
 
 class Checker;
 
+// 进一层就加一、出来减一（运行时的循环 / 分支套了几层：comptime var 只在编译期跑的代码里改）
+struct DepthGuard {
+    unsigned &d;
+    explicit DepthGuard(unsigned &x) : d(x) { ++d; }
+    ~DepthGuard() { --d; }
+};
+
 // 一次检查里所有模块共用的
 struct World {
     llvm::ArrayRef<ModuleUnit> units;
@@ -232,6 +239,9 @@ private:
         size_t index; // 在 Program::tests 里
     };
     std::vector<TestFn> tests_;
+    std::vector<const Comptime *> ct_decls_;                                  // 顶层的 comptime { … }
+    std::vector<std::pair<hir::Function *, const Comptime *>> ct_blocks_; // ……做成编译期跑一次的函数（不生成）
+    unsigned ct_block_depth_ = 0; // 正在查 comptime { … } 块：return 不能跳出，里面的 comptime var 就是普通的变量
     unsigned body_errors_ = 0;                // 查这个函数体之前的错误数
     size_t next_body_ = 0;                    // bodies_ 里查到哪了（实例的体会接着加进来）
     bool tests_checked_ = false;
@@ -270,6 +280,8 @@ private:
     llvm::DenseMap<hir::Function *, Type *> type_fn_results_;     // 类型函数的实例→造出的类型（在实例所在的模块里记）
     llvm::DenseSet<hir::Function *> making_types_;                  // 正在跑的类型函数（自己用到自己时报）
     size_t ct_error_mark_ = SIZE_MAX;                               // 这个函数体里 #compile_error 报完时的诊断条数（后面连带的去掉）
+    llvm::DenseMap<hir::Local *, unsigned> ct_vars_;                // 类型函数以外的 comptime var → 声明在几层运行时的循环 / 分支里（值在 ct_values_）
+    unsigned runtime_depth_ = 0;                                    // 正在查的代码套在几层运行时的循环 / 分支里
     std::map<const Node *, unsigned> string_args_;                  // 泛型模板 → 实例的字符串实参编到第几个（符号名里的 s1、s2）
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
@@ -366,7 +378,11 @@ private:
     Env *lookup_type_env(const NamedType *t) const;
     const VarDecl *instance_ctor(const NamedType *t) const;
     hir::Expr *generic_call(Symbol &s, const Call *n, std::vector<hir::Expr *> self_args);
-    hir::Function *fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at);
+    hir::Function *fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at,
+                               llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret = nullptr);
+    Type *lambda_body_type(const Lambda *lam, const std::vector<Type *> &ps);
+    void drop_trial_fns(size_t from);
+    Type *type_of_expr(const BuiltinCall *b);
     hir::Expr *default_arg(hir::Function *fn, size_t index, Type *type);
 
     // ------------------------------------------------------------ 类型表达式、常量、隐式转换（coerce / unify）、能赋值能取地址的位置（check/types.cpp）
@@ -598,6 +614,12 @@ private:
     hir::Expr *query_select(const Query *q);
     hir::Stmt *query_for(const For *f, const Query *q);
     hir::Expr *query_value(const Query *q);
+    hir::Expr *query_aggregate(const Query *q);
+    hir::Stmt *comptime_local(const VarDecl *v);
+    hir::Stmt *comptime_assign(const Assign *a, hir::Local *l);
+    hir::Stmt *comptime_block(const Block *b, Span at);
+    void new_comptime_block(const Comptime *c);
+    void run_comptime_block(hir::Function *fn, const Comptime *c);
     hir::Function *order_fn(const QueryClause &oc, StructType *rec_t, const std::vector<std::string> &names, const std::vector<Span> &spans);
     hir::Expr *type_value(Type *t, Span s);
     Type *type_of_value(hir::Expr *e, Span at);
@@ -638,7 +660,11 @@ private:
     hir::Expr *paste_block(const PastedBody &pb, const std::vector<hir::Expr *> &vals, Span at);
     // 在调用处查（贴进来的块、插值的洞）：同一个模块时换回调用处的作用域、循环、绑定；别的模块时交给调用处的 Checker（它停在调用处）
     template <class F> auto in_caller(PasteFrame &pf, F f) -> decltype(f(*this)) {
-        if (pf.caller) return f(*pf.caller);
+        if (pf.caller) {
+            DepthGuard rt(pf.caller->runtime_depth_); // 贴进来的块跑几次要看 inline fn，当运行时的
+            return f(*pf.caller);
+        }
+        DepthGuard rt(runtime_depth_);
         auto inner_scopes = std::move(scopes_);
         auto inner_loops = std::move(loops_);
         Env *inner_env = env_;

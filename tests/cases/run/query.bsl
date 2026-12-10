@@ -1,7 +1,8 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
 // where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for (查询) |y| 的 break 跳出整个、continue 到最里层的下一个；
 // into list(a) 收进 List（mem.Error!List(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
-// join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, List(V))
+// join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, List(V))；into set(a) 收成 Set(T)；
+// 聚合 into count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
 // #output: adults: ada cy
 // #output: pairs: 20 40
 // #output: list: 2 36 70
@@ -13,6 +14,7 @@
 // #output: sorted: ada cy / cy ada bob
 // #output: join: ada:tea ada:pen cy:map
 // #output: group: london 2 ada cy / paris 1 bob
+// #output: agg: 2 118 12 70 true ada cy true false 39.3 2
 import std.io;
 import std.mem;
 import std.collections;
@@ -109,4 +111,18 @@ pub fn main() !void {
     const london = by_city.get_ptr("london").?;
     const paris = by_city.get_ptr("paris").?;
     io.println($"group: london {london.items.len} {london.items[0]} {london.items[1]} / paris {paris.items.len} {paris.items[0]}");
+
+    const n_adults = from u in users where u.age >= 18 select u into count;
+    const age_sum = from u in users select u.age into sum;
+    const youngest = from u in users select u.age into min;
+    const oldest = from u in users select u.age into max;
+    const nobody = from u in users where u.age > 100 select u.age into max;
+    const first_l = from u in users where u.city.len == 6 select u.name into first;
+    const last_l = from u in users select u.name into last;
+    const any_kid = from u in users select u.age < 18 into any;
+    const all_kids = from u in users select u.age < 18 into all;
+    const mean = from u in users select u.age into avg;
+    var cities = try from u in users select u.city into set(a);
+    defer cities.deinit(a);
+    io.println($"agg: {n_adults} {age_sum} {youngest.?} {oldest.?} {nobody == null} {first_l.?} {last_l.?} {any_kid} {all_kids} {mean.?:.1} {cities.len()}");
 }

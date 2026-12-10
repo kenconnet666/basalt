@@ -79,6 +79,11 @@ def main():
     check('panic stack: bs_panic <- div (div_zero.bsl:9) <- main (div_zero.bsl:13)', t,
           r'frame #0: [^\n]*`bs_panic\(.*frame #1: [^\n]*`div_zero\.div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero\.main at div_zero\.bsl:13')
 
+    # lambdas.bsl：71 行在交给 each 的 lambda 里；抓到的 sum、big 按原名看（经上下文指到 main 里的变量）
+    lam = build(basalt, 'tests/cases/run/lambdas.bsl')
+    t = lldb(tool, lam, 'lambdas', ['b lambdas.bsl:71', 'run', 'frame variable x sum big', 'kill'])
+    check('captured variables keep their names in a lambda: x, sum, big', t, r'\) x = 1.*\) sum = 1.*\) big = 0')
+
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
     sys.exit(1 if failed else 0)
 

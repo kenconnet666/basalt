@@ -743,6 +743,7 @@ hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
 
 // e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
 hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
+    DepthGuard rt(runtime_depth_);
     size_t takes = pending_takes_.size();
     hir::Expr *a = check(n->lhs, is_fn_box(n->lhs) ? expected : nullptr);
     // 左边 take 的：没出错就交出去了，出错时在处理的那段里交回来
@@ -783,6 +784,7 @@ hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
 
 // a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
 hir::Expr *Checker::orelse(const Binary *n) {
+    DepthGuard rt(runtime_depth_);
     hir::Expr *a = check(n->lhs, nullptr);
     auto *ot = dyn_cast<OptionalType>(a->type);
     if (!ot) {
@@ -859,6 +861,7 @@ hir::Expr *Checker::field_base(const Field *f) {
 }
 
 hir::Expr *Checker::if_expr(const If *n, Type *expected) {
+    DepthGuard rt(runtime_depth_);
     if (!n->otherwise) {
         D.error("S002", n->span, "'if' used as a value needs an 'else'");
         return error_expr(n->span);

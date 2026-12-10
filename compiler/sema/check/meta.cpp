@@ -153,6 +153,7 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
     if (name == "fn_box") return fn_box(b, expected);           // #fn_box(a, [x] |e| …)：要存起来的 lambda
     if (name == "fn_free") return fn_free(b);
     if (name == "expect_error") return expect_error(b);
+    if (name == "TypeOf") return type_value(type_of_expr(b), s); // 类型当值（类型函数、f.type == #TypeOf(x)）
     if (name == "error_name") { // #error_name(e)：错误的名字（[]const u8）
         if (!takes(1)) return error_expr(s);
         hir::Expr *e = check(args[0], nullptr);
@@ -471,6 +472,11 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         // （中间有转义时会偏）。报了以后这个函数后面连带的错不再报（check_body 里去掉）
         bool at = name == "compile_error_at";
         if (!takes(at ? 3 : 1, at ? 3 : 1)) return error_expr(s);
+        if (ct_block_depth_ && !at) { // comptime { … } 里：编译期跑到才报（消息可以是块里算的字符串）
+            hir::Expr *m = isa<IString>(args[0]) ? (hir::Expr *)ct_string(args[0], "the message") : expr(args[0], T.slice(T.u8_t(), true));
+            if (!m) return P.make<hir::Undef>(T.error(), s);
+            return P.make<hir::Intrinsic>(T.noreturn_t(), s, hir::Intr::compile_error, std::vector<hir::Expr *>{m});
+        }
         Span where = s;
         if (at) {
             auto *lit = dyn_cast<hir::StrConst>(ct_known(check(args[0], nullptr)));
@@ -490,6 +496,22 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         return P.make<hir::Undef>(T.error(), s);
     }
     return nullptr;
+}
+
+// #TypeOf(e)：e 的类型，不求值（查一遍只拿类型，生成的东西丢掉；里面写错的照报）。没有自己类型的字面量是错
+Type *Checker::type_of_expr(const BuiltinCall *b) {
+    if (b->args.size() != 1) {
+        D.error("S010", b->span, "'#TypeOf' takes one expression");
+        return T.error();
+    }
+    size_t fns = P.functions.size();
+    hir::Expr *e = check(b->args[0], nullptr);
+    drop_trial_fns(fns);
+    if (e->type->is_untyped()) {
+        D.error("S006", b->args[0]->span, "this literal has no type of its own; write one, e.g. '1 as i32'");
+        return T.error();
+    }
+    return e->type;
 }
 
 // 类型当值（类型是 type，只在编译期有）
@@ -535,6 +557,7 @@ bool Checker::ct_leaves(const hir::Expr *e) {
     case hir::EK::field: return ct_leaves(cast<hir::FieldRef>(e)->base);
     case hir::EK::index: return ct_leaves(cast<hir::IndexRef>(e)->base) && ct_leaves(cast<hir::IndexRef>(e)->index);
     case hir::EK::len: return ct_leaves(cast<hir::Len>(e)->base);
+    case hir::EK::size_of: return true; // #size_of / #align_of：照生成时的布局算（comptime { if (#size_of(T) != 16) #compile_error(…); }）
     default: return is_constant(e);
     }
 }
@@ -816,6 +839,126 @@ hir::Expr *Checker::make_type(const BuiltinCall *b, hir::MakeKind k) {
         return error_expr(b->span);
     }
     return P.make<hir::MakeType>(T.meta_t(), b->span, k, list, cur_fn_->symbol, cur_fn_->display);
+}
+
+// ------------------------------------------------------------ comptime var、comptime { … }
+
+// 类型函数以外的 comptime var / comptime const：只在编译期有，值记在 ct_values_（读到的地方直接是常量），不生成；
+// 改它的地方在检查时就算（comptime_assign）。类型、#fields 的项这些只在编译期有的值也能放
+hir::Stmt *Checker::comptime_local(const VarDecl *v) {
+    Type *t = v->type ? resolve_type(v->type) : nullptr;
+    hir::Expr *init = nullptr;
+    if (!v->value) {
+        D.error("S019", v->name_span, "a comptime var needs an initial value (write '= undefined' to fill it in later)");
+    } else if (isa<UndefinedLit>(v->value)) {
+        if (!t) D.error("S006", v->value->span, "'undefined' needs a type: write 'comptime var x: T = undefined;'");
+        else init = P.make<hir::Undef>(t, v->value->span);
+    } else {
+        init = expr(v->value, t);
+        if (!t) {
+            t = init->type;
+            if (t->is_untyped()) {
+                D.error("S006", v->value->span, "this literal has no type to land on; write it: 'comptime var " + v->name.str() + ": usize = …'");
+                t = T.error();
+            }
+        }
+    }
+    if (!t) t = T.error();
+    hir::Local *l = declare_local(v->name, v->name_span, t, !v->is_const);
+    hir::Expr *c = nullptr;
+    if (init && t->kind != TK::error && init->type->kind != TK::error)
+        c = is_constant(init) ? init : comptime_eval(P, T, D, hooks(), init, v->value->span);
+    ct_values_[l] = c ? c : error_expr(v->span); // 算不了：读到的地方不再连带报错
+    if (l->is_mut) ct_vars_[l] = runtime_depth_;
+    return P.make<hir::Block>(v->span);
+}
+
+// 改 comptime var（x = …、x += …、x.f = …、x[i] = …）：照常查这句（x 当普通的局部变量），和 x 现在的值一起交给 comptime.cpp 跑，
+// 结果记回去。运行时的循环 / 分支 / lambda 里改是错：跑几次、走不走运行时才知道（inline for、编译期就知道的 if 不算）
+hir::Stmt *Checker::comptime_assign(const Assign *a, hir::Local *l) {
+    if (runtime_depth_ > ct_vars_.lookup(l)) {
+        D.error("S028", a->span, "'" + l->name + "' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda "
+                                 "(use 'inline for', an 'if' known at compile time, or a 'comptime { … }' block)");
+        return P.make<hir::Block>(a->span);
+    }
+    hir::Expr *old = ct_values_.lookup(l);
+    ct_values_.erase(l);
+    size_t errs = D.errors();
+    hir::Stmt *s = assign(a);
+    hir::Expr *now = nullptr;
+    if (D.errors() == errs && old->type->kind != TK::error) {
+        auto *pre = P.make<hir::Block>(a->span);
+        pre->stmts.push_back(P.make<hir::VarStmt>(a->span, l, old));
+        pre->stmts.push_back(s);
+        now = comptime_eval(P, T, D, hooks(), P.make<hir::StmtExpr>(l->type, a->span, pre, P.make<hir::LocalRef>(a->span, l)), a->span);
+    }
+    ct_values_[l] = now ? now : old;
+    return P.make<hir::Block>(a->span);
+}
+
+// comptime { … }（函数里）：块里的代码全在编译期跑（循环、分支在这里也是编译期跑），不生成代码。看得见的 comptime var
+// 在块里是普通的变量：求值时先按现在的值声明，跑完把新值记回去；读运行时的局部变量是错（S028）；return / 外面的 break 不能跳出
+hir::Stmt *Checker::comptime_block(const Block *b, Span at) {
+    std::vector<std::pair<hir::Local *, hir::Expr *>> vars;
+    for (auto &[l, depth] : ct_vars_)
+        if (hir::Expr *v = ct_values_.lookup(l); v && find_local(l->name) == l) vars.push_back({l, v});
+    for (auto &[l, v] : vars) ct_values_.erase(l);
+    auto outer_loops = std::move(loops_);
+    loops_.clear();
+    ++ct_block_depth_;
+    size_t errs = D.errors();
+    hir::Block *body = block(b);
+    --ct_block_depth_;
+    loops_ = std::move(outer_loops);
+    hir::Expr *r = nullptr;
+    if (D.errors() == errs && llvm::none_of(vars, [](auto &x) { return x.second->type->kind == TK::error; })) {
+        auto *pre = P.make<hir::Block>(at);
+        std::vector<Type *> ts;
+        std::vector<hir::Expr *> outs;
+        for (auto &[l, v] : vars) {
+            pre->stmts.push_back(P.make<hir::VarStmt>(at, l, v));
+            ts.push_back(l->type);
+            outs.push_back(P.make<hir::LocalRef>(at, l));
+        }
+        pre->stmts.push_back(body);
+        hir::Expr *e = nullptr;
+        if (vars.empty()) e = P.make<hir::StmtExpr>(T.void_t(), at, pre, P.make<hir::Undef>(T.void_t(), at));
+        else e = P.make<hir::StmtExpr>(T.tuple(ts), at, pre, P.make<hir::StructInit>(T.tuple(ts), at, std::move(outs)));
+        r = comptime_eval(P, T, D, hooks(), e, at);
+    }
+    auto *si = dyn_cast_or_null<hir::StructInit>(r);
+    for (size_t i = 0; i < vars.size(); i++) ct_values_[vars[i].first] = si && i < si->fields.size() ? si->fields[i] : vars[i].second;
+    return P.make<hir::Block>(at);
+}
+
+// 顶层的 comptime { … }：一个编译期跑一次的函数（不生成；断言布局、查编译期算的表对不对用），模块的函数体都查完以后跑
+void Checker::new_comptime_block(const Comptime *c) {
+    auto *fn = P.make<hir::Function>();
+    fn->span = c->span;
+    fn->module = unit_;
+    fn->comptime_only = true;
+    fn->display = "comptime block";
+    fn->symbol = prefix_ + ".comptime." + std::to_string(ct_blocks_.size() + 1);
+    fn->type = T.function(std::vector<Type *>{}, T.void_t());
+    P.functions.push_back(fn);
+    ct_blocks_.push_back({fn, c});
+}
+
+void Checker::run_comptime_block(hir::Function *fn, const Comptime *c) {
+    body_errors_ = D.errors();
+    cur_fn_ = fn;
+    cur_struct_ = nullptr;
+    scopes_.clear();
+    scopes_.emplace_back();
+    auto *b = cast<Block>(c->value);
+    auto *body = P.make<hir::Block>(b->span);
+    ++ct_block_depth_;
+    push_stmts(body, b->stmts);
+    --ct_block_depth_;
+    fn->body = body;
+    finish_body(fn, b->span, fn->display);
+    if (D.errors() != body_errors_) return;
+    comptime_eval(P, T, D, hooks(), P.make<hir::StmtExpr>(T.void_t(), c->span, body, P.make<hir::Undef>(T.void_t(), c->span)), c->span);
 }
 
 } // namespace bs::sema

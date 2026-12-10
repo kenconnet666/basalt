@@ -202,6 +202,7 @@ hir::Expr *Checker::query_select(const Query *q) {
 
 // for (查询) |y| 体：查询展开成循环、体在最里层；break（带标签的同样）跳出整个，continue 到最里层的下一个
 hir::Stmt *Checker::query_for(const For *f, const Query *q) {
+    DepthGuard rt(runtime_depth_);
     if (q->into != Query::Into::none) {
         D.error("S002", q->into_span, "a loop takes the query itself: drop 'into …' (or store the list and loop over it)");
         return nullptr;
@@ -240,8 +241,128 @@ hir::Stmt *Checker::query_for(const For *f, const Query *q) {
     return all;
 }
 
-// 查询当值：只有 into list(a) / group … into map(a)（查询当惰性的序列是第七批，跟生成器）
+// 聚合（into count / sum / min / max / first / last / any / all / avg，syntax.md 第 14.1 节）：不分配，展开成循环里的累加；
+// min / max / first / last / avg 的结果是 ?T（没有元素时是 null）；first / any / all 知道结果就跳出
+hir::Expr *Checker::query_aggregate(const Query *q) {
+    Span s = q->span;
+    for (const QueryClause &c : q->clauses)
+        if (c.kind == QueryClause::Kind::orderby) {
+            D.error("S002", c.span, "'orderby' collects and sorts first: it goes with 'into list(a)'");
+            return error_expr(s);
+        }
+    auto *pre = P.make<hir::Block>(s);
+    auto *all = P.make<hir::WhileStmt>(s);
+    all->once = true;
+    auto *top = P.make<hir::Block>(s);
+    auto ref = [&](hir::Local *l) { return P.make<hir::LocalRef>(s, l); };
+    hir::Local *acc = nullptr, *cnt = nullptr; // 结果、个数（avg）
+    Type *elem = nullptr;
+    auto start = [&](Type *t, hir::Expr *init) { // 结果的变量：类型在最里层查出值才知道，放在最前面
+        acc = hidden_local("__agg", t, s, true);
+        pre->stmts.insert(pre->stmts.begin(), P.make<hir::VarStmt>(s, acc, init));
+    };
+    auto zero = [&](Type *t) -> hir::Expr * {
+        if (t->is_float()) return P.make<hir::FloatConst>(t, s, 0.0);
+        return P.make<hir::IntConst>(t, s, APInt(cast<IntType>(t)->bits, 0));
+    };
+    QueryRun r{q, all, nullptr, {}, nullptr};
+    r.tail = [&](hir::Block *body) {
+        hir::Expr *v = q->into == Query::Into::count ? nullptr : query_select(q);
+        if (v && v->type->kind == TK::error) return;
+        if (v && !elem) elem = v->type;
+        switch (q->into) {
+        case Query::Into::count:
+            if (q->select) check(q->select, nullptr); // 照样查（有没有写错）
+            if (!acc) start(T.usize(), zero(T.usize()));
+            body->stmts.push_back(P.make<hir::CompoundAssign>(s, hir::BinOp::add, ref(acc), P.make<hir::IntConst>(T.usize(), s, APInt(64, 1))));
+            return;
+        case Query::Into::sum:
+            if (!v->type->is_numeric()) {
+                D.error("S002", q->select->span, "'into sum' adds numbers, found " + type_name(v->type));
+                return;
+            }
+            if (!acc) start(v->type, zero(v->type));
+            body->stmts.push_back(P.make<hir::CompoundAssign>(s, hir::BinOp::add, ref(acc), coerce(v, acc->type)));
+            return;
+        case Query::Into::avg: {
+            if (!v->type->is_numeric()) {
+                D.error("S002", q->select->span, "'into avg' averages numbers, found " + type_name(v->type));
+                return;
+            }
+            Type *f64 = T.float_t(64);
+            if (!acc) {
+                start(f64, zero(f64));
+                cnt = hidden_local("__count", T.usize(), s, true);
+                pre->stmts.insert(pre->stmts.begin(), P.make<hir::VarStmt>(s, cnt, zero(T.usize())));
+            }
+            hir::Expr *x = isa<IntType>(v->type) ? P.make<hir::Cast>(f64, s, hir::CastKind::int_to_float, v, false) : coerce(v, f64);
+            body->stmts.push_back(P.make<hir::CompoundAssign>(s, hir::BinOp::add, ref(acc), x));
+            body->stmts.push_back(P.make<hir::CompoundAssign>(s, hir::BinOp::add, ref(cnt), P.make<hir::IntConst>(T.usize(), s, APInt(64, 1))));
+            return;
+        }
+        case Query::Into::any: case Query::Into::all: {
+            bool any = q->into == Query::Into::any;
+            hir::Expr *b = coerce(v, T.bool_t());
+            if (b->type->kind == TK::error) return;
+            if (!acc) start(T.bool_t(), P.make<hir::BoolConst>(T.bool_t(), s, !any));
+            auto *hit = P.make<hir::Block>(s); // any 碰到 true、all 碰到 false：结果定了，跳出
+            hit->stmts.push_back(P.make<hir::AssignStmt>(s, ref(acc), P.make<hir::BoolConst>(T.bool_t(), s, any)));
+            hit->stmts.push_back(P.make<hir::BreakStmt>(s, all));
+            hir::Expr *cond = any ? b : P.make<hir::Unary>(T.bool_t(), s, hir::UnOp::not_, b);
+            body->stmts.push_back(P.make<hir::IfStmt>(s, cond, hit, nullptr));
+            return;
+        }
+        default: { // min / max / first / last：?T
+            auto *ot = T.optional(v->type);
+            if (!acc) start(ot, P.make<hir::OptNone>(ot, s));
+            hir::Expr *x = hoist(v, body, "__val");
+            auto set = [&] { return P.make<hir::AssignStmt>(s, ref(acc), P.make<hir::OptWrap>(ot, s, x)); };
+            if (q->into == Query::Into::last) {
+                body->stmts.push_back(set());
+                return;
+            }
+            if (q->into == Query::Into::first) {
+                auto *b = P.make<hir::Block>(s);
+                b->stmts.push_back(set());
+                b->stmts.push_back(P.make<hir::BreakStmt>(s, all));
+                body->stmts.push_back(b);
+                return;
+            }
+            hir::Expr *cur = P.make<hir::OptValue>(v->type, s, ref(acc), false);
+            hir::Expr *better = q->into == Query::Into::min ? value_lt(x, cur, s) : value_lt(cur, x, s);
+            if (!better) {
+                D.error("S012", q->select->span, type_name(v->type) + " has no 'operator<' ('into min' / 'into max' compare with <)");
+                return;
+            }
+            hir::Expr *empty = P.make<hir::Unary>(T.bool_t(), s, hir::UnOp::not_, P.make<hir::OptHas>(T.bool_t(), s, ref(acc)));
+            body->stmts.push_back(P.make<hir::IfStmt>(s, P.make<hir::Logical>(T.bool_t(), s, false, empty, better), set(), nullptr));
+            return;
+        }
+        }
+    };
+    query_clauses(r, 0, q->clauses.size(), top);
+    all->body = top;
+    pre->stmts.push_back(all);
+    if (!acc) return error_expr(s);
+    if (q->into == Query::Into::avg) { // 没有元素时是 null
+        auto *ot = T.optional(acc->type);
+        hir::Expr *none = P.make<hir::Compare>(T.bool_t(), s, hir::CmpOp::eq, ref(cnt), zero(T.usize()));
+        hir::Expr *mean = P.make<hir::Binary>(acc->type, s, hir::BinOp::div, ref(acc), P.make<hir::Cast>(acc->type, s, hir::CastKind::int_to_float, ref(cnt), false));
+        return P.make<hir::StmtExpr>(ot, s, pre, P.make<hir::IfExpr>(ot, s, none, P.make<hir::OptNone>(ot, s), P.make<hir::OptWrap>(ot, s, mean)));
+    }
+    return P.make<hir::StmtExpr>(acc->type, s, pre, ref(acc));
+}
+
+// 查询当值：into list(a) / set(a) / group … into map(a)，或者聚合（查询当惰性的序列是第七批，跟生成器）
 hir::Expr *Checker::query_value(const Query *q) {
+    DepthGuard rt(runtime_depth_);
+    if (q->into >= Query::Into::count) {
+        if (q->group_key) {
+            D.error("S002", q->into_span, "'group … by …' collects 'into map(a)'");
+            return error_expr(q->span);
+        }
+        return query_aggregate(q);
+    }
     if (q->into == Query::Into::none) {
         D.error("S002", q->span, "a query is used in 'for (…) |x|' or ends with 'into list(a)' / 'into map(a)' (a query as a lazy sequence comes with generators)");
         return error_expr(q->span);
@@ -273,10 +394,16 @@ hir::Expr *Checker::query_value(const Query *q) {
     all->once = true;
     auto *top = P.make<hir::Block>(s);
     auto ref = [&](hir::Local *l) { return P.make<hir::LocalRef>(s, l); };
-    auto step = [&](hir::Block *into, hir::Expr *call) { // res = call；出错就跳出整个查询
+    auto step = [&](hir::Block *into, hir::Expr *call) { // 算 call；出错时错误记进 res、跳出整个查询（Set.put 是 E!bool，只看错）
         if (!call || call->type->kind == TK::error) return;
-        into->stmts.push_back(P.make<hir::AssignStmt>(s, ref(res), coerce(call, step_t)));
-        into->stmts.push_back(P.make<hir::IfStmt>(s, P.make<hir::ErrIsErr>(T.bool_t(), s, ref(res)), P.make<hir::BreakStmt>(s, all), nullptr));
+        auto *ceu = dyn_cast<ErrorUnionType>(call->type);
+        if (!ceu) return;
+        hir::Local *t = hidden_local("__r", ceu, s, false);
+        into->stmts.push_back(P.make<hir::VarStmt>(s, t, call));
+        auto *bad = P.make<hir::Block>(s);
+        bad->stmts.push_back(P.make<hir::AssignStmt>(s, ref(res), P.make<hir::ErrWrapErr>(step_t, s, coerce(P.make<hir::ErrCode>(ceu->set, s, ref(t)), step_t->set))));
+        bad->stmts.push_back(P.make<hir::BreakStmt>(s, all));
+        into->stmts.push_back(P.make<hir::IfStmt>(s, P.make<hir::ErrIsErr>(T.bool_t(), s, ref(t)), bad, nullptr));
     };
     hir::Local *coll = nullptr; // 收进去的 List(T) / HashMap(K, List(V))：类型在最里层查出值才知道，变量放在最前面
     NamedType *coll_t = nullptr, *group_list = nullptr;
@@ -316,12 +443,13 @@ hir::Expr *Checker::query_value(const Query *q) {
         }
         hir::Expr *v = query_select(q);
         if (v->type->kind == TK::error) return;
+        bool set = q->into == Query::Into::set; // into set(a)：Set(T)，重复的只留一个
         if (!coll) {
-            NamedType *lt = std_instance("std.collections.list", "List", {v->type}, s);
+            NamedType *lt = set ? std_instance("std.collections.hash_map", "Set", {v->type}, s) : std_instance("std.collections.list", "List", {v->type}, s);
             if (!lt) return;
             make_coll(lt);
         }
-        step(body, method_call(ref(coll), "push", {av, v}, s));
+        step(body, method_call(ref(coll), set ? "put" : "push", {av, v}, s));
     };
     size_t order_at = q->clauses.size();
     for (size_t i = 0; i < q->clauses.size(); i++)

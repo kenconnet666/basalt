@@ -23,6 +23,7 @@ LoopEntry *Checker::find_loop(StringRef label, Span span, bool is_break) {
 }
 
 hir::Stmt *Checker::while_loop(const While *w) {
+    DepthGuard rt(runtime_depth_);
     auto *s = P.make<hir::WhileStmt>(w->span);
     if (w->capture) {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
@@ -58,6 +59,7 @@ hir::Stmt *Checker::while_loop(const While *w) {
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for (lo..hi) |k| → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 hir::Stmt *Checker::for_loop(const For *f) {
+    DepthGuard rt(runtime_depth_);
     auto *outer = P.make<hir::Block>(f->span);
     scopes_.emplace_back();
     if (f->captures.size() != f->operands.size() && !f->captures.empty())
@@ -207,6 +209,7 @@ bool Checker::ends_flow(const Node *n) { return isa<Return>(n) || isa<Break>(n) 
 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
 hir::Expr *Checker::switch_value(const Switch *sw, Type *expected) {
+    DepthGuard rt(runtime_depth_);
     bool infer = !expected || expected->kind == TK::error;
     hir::Local *res = hidden_local("__switch", infer ? T.error() : expected, sw->span, true);
     auto *b = P.make<hir::Block>(sw->span);
@@ -270,6 +273,7 @@ hir::Expr *Checker::capture_payload(const Capture &c, UnionType *ut, bool usable
 
 // switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；infer 时 result 的类型由第一个给值的分支定）
 hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infer) {
+    DepthGuard rt(runtime_depth_);
     auto *outer = P.make<hir::Block>(sw->span);
     scopes_.emplace_back();
     hir::Expr *subj = check(sw->operand, nullptr);

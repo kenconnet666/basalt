@@ -1499,8 +1499,10 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - lambda 里的 lambda 用到最外层函数的变量：中间每层的上下文都抓它（里层的字段从外一层的上下文拿指针，`{ .k = t2->k, .x = &x }`）；`#fn_box` 里的 lambda 抓的是 box 里拷的值（`*const`，改不了）。lambda 的参数能解构（第 3 节）。
 - 不查逃逸（不追求内存安全）；编译器只挡最明显的：带捕获的 lambda 直接返回出去、直接存进经指针的字段或全局变量（这一帧外面），报错要改用 `#fn_box`；存进局部变量（和它按值的字段）的、经局部变量转手的不管。
 - **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| .{ u.id, u.name })` 的结果是那个编译器造的结构体）；
-  ORM、查询、方法链都靠它。`#TypeOf(表达式)` 拿任意表达式的类型（不求值）。
-- IR 要点：捕获的变量在调试器里照原名看得到（调试信息的变量直接指到上下文里的那个字段，不用生成 C 时那种同名指针）。
+  ORM、查询、方法链都靠它。做法（自己定的）：别的参数先推，推出 `T` 以后在调用处按 `T` 试着查一遍 lambda 的体得到 `R`（试查报的错不留，之后按 `Fn(T) R` 再正式查）；
+  只对表达式体的 lambda，块体的（`|x| { … return y; }`）不推，给变量写上 `Fn(…) R`。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
+- IR 要点：捕获的变量在调试器里照原名看得到：lambda 的入口给每个捕获一个放它地址的栈槽，调试信息的变量记成“在这个地址指着的地方”（`DW_OP_deref`），看到、改到的是外层的变量本身。
+  （自己定的：不在上下文参数上直接写 deref + 偏移 + deref，CodeView 对栈上的变量只认一层 deref 或一个偏移，Windows 的 PDB 里会看不到。）
 
 ### 13.3 要存起来的：`#fn_box`
 
@@ -1643,6 +1645,8 @@ const rows = try from u in db.users
 - **查询当值**：编译器把展开出来的循环包成一个生成器（`co.Gen(T)`，`select` 的地方就是 `yield`）。调用方当场消费、内联得进来时，LLVM 把帧的分配消掉、和手写循环一样（llvm.md 第 2 节的验证）；
   直接接 `for` 的查询照旧展开成循环（O0 单步更直观、编译更快）。捕获的外层变量按值拷进生成器的帧（它可能活得比这一帧久）。
 - **聚合**：`into count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`into` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
+  做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `mem.Error!Set(T)`。
+  自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
 - **方法链**：std 里的序列适配器（`filter`、`map`、`take`、`skip`、`zip`、`enumerate`、`chain`、`collect`……）是带 `next()` 的泛型结构体，lambda 参数是 `inline fn` 的，内联以后和循环一样。
 - **异步序列**：`for await (s) |x|`，`s` 是 `co.Stream(T)`（里面既 `yield` 又 `await` 的 `async fn`），只能写在 `async fn` 里；查询写法的数据源也可以是它。
 - **翻成 SQL**：数据源的类型提供一个编译期的翻译函数 `pub fn translate(comptime q: #QueryExpr) #QueryPlan`（名字和形状做时再定）时，查询不展开成循环，
@@ -1727,6 +1731,13 @@ static void geo_print_fields(geo_Point p) {
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
 - `#offset_of(T, "字段")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file("路径")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。
 - `comptime { … }` 块和类型函数以外的 `comptime var`（用户 2026-12-09 按建议要做）：块里的代码全在编译期跑，`comptime var` 只在编译期有（循环里算表、拼字段列表用）。
+  - `comptime var x: T = …;`（`comptime const` 同理）：不进 IR，读到的地方直接是它当时的值（常量）；类型、`#fields` 的项这些只在编译期有的值也能放。
+    改它（`x = …`、`x += …`、`x.f = …`、`x[i] = …`）在检查时就算：只能在编译期跑的代码里改——`inline for` 的体、条件编译期就知道的 `if`、`comptime { … }`；
+    声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `orelse`、`defer`、lambda、贴进 inline fn 的块时改它是错（S028：跑几次、走不走运行时才知道）。
+  - 函数里的 `comptime { … }`：块里的循环、分支也在编译期跑；看得见的 `comptime var` 在块里是普通的变量，跑完把新值记回去；读运行时的局部变量是错（S028）；
+    `return`、跳到块外面的 `break` / `continue` 不行。不生成代码。
+  - 顶层的 `comptime { … }`：模块的函数体都查完以后在编译期跑一次（断言布局、查编译期算的表用，`if (#size_of(T) != 16) #compile_error("…")`）。
+  - 块里的 `#compile_error(消息)` 跑到才报（同 Zig；块外照旧是查到就报），消息可以是块里算的字符串。
 - 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
 ### 16.1 编译期解析字符串 DSL
 

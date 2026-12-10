@@ -113,6 +113,7 @@ hir::Expr *Checker::lambda(const Lambda *n, Type *expected, const std::vector<hi
             for (hir::Local *l : *keep) ctx_type->fields.push_back({l->name, l->type, nullptr, l->span, nullptr});
     }
     BodyState saved = save_body();
+    DepthGuard rt(runtime_depth_); // lambda 跑几次运行时才知道
     frames_.push_back({scopes_.size(), fn, ctx, ctx_type, keep ? *keep : std::vector<hir::Local *>{}, keep != nullptr});
     scopes_.emplace_back();
     cur_fn_ = fn;
@@ -153,6 +154,8 @@ hir::Expr *Checker::lambda(const Lambda *n, Type *expected, const std::vector<hi
     LambdaFrame fr = std::move(frames_.back());
     frames_.pop_back();
     restore_body(saved);
+    fn->captured = fr.captured;
+    fn->captured_by_value = fr.boxed;
     P.functions.push_back(fn);
     if (keep) {
         if (out_fn) *out_fn = fn;
@@ -280,6 +283,34 @@ hir::Expr *Checker::fn_free(const BuiltinCall *b) {
     hir::Expr *total = P.make<hir::Binary>(T.usize(), s, hir::BinOp::add, size, num(16));
     pre->stmts.push_back(P.make<hir::ExprStmt>(s, P.make<hir::IfaceCall>(free_sig->ret, s, av, (unsigned)free_slot, free_sig, std::vector<hir::Expr *>{rref(), total, align})));
     return P.make<hir::StmtExpr>(T.void_t(), s, pre, P.make<hir::Undef>(T.void_t(), s));
+}
+
+// lambda 的体试着查一遍得到它的类型（推 Fn(T) $R 的 $R）：参数按推出来的类型绑上；查完把报的、造的函数、
+// 登记的局部变量都去掉（之后按 Fn(T) R 再正式查一遍）；类型定不下来（出错、没类型的字面量）是空
+Type *Checker::lambda_body_type(const Lambda *lam, const std::vector<Type *> &ps) {
+    size_t diags = D.count(), fns = P.functions.size(), locals = fn_locals_.size();
+    scopes_.emplace_back();
+    for (size_t i = 0; i < ps.size(); i++) {
+        const Capture &c = *lam->params[i].pattern;
+        if (c.destructure || c.name == "_") continue;
+        scopes_.back()[c.name] = hidden_local(c.name, ps[i], c.span, false);
+    }
+    hir::Expr *v = check(lam->body, nullptr);
+    scopes_.pop_back();
+    D.truncate(diags);
+    drop_trial_fns(fns);
+    fn_locals_.resize(locals);
+    if (v->type->kind == TK::error || v->type->is_untyped()) return nullptr;
+    return v->type;
+}
+
+// 只拿类型的试查（lambda_body_type、#TypeOf）里造的 lambda / 比较函数（名字以正在查的函数开头）去掉；
+// 顺带造出来的泛型实例留着（实例的缓存记着它，后面用到时要生成）
+void Checker::drop_trial_fns(size_t from) {
+    if (!cur_fn_ || from >= P.functions.size()) return;
+    std::string pre = cur_fn_->symbol + ".";
+    auto it = std::remove_if(P.functions.begin() + (ptrdiff_t)from, P.functions.end(), [&](hir::Function *f) { return StringRef(f->symbol).starts_with(pre); });
+    P.functions.erase(it, P.functions.end());
 }
 
 // 具名函数当值：交给 Fn 的用一个转接函数（多一个不用的上下文参数），交给 *fn 的就是它的地址

@@ -50,6 +50,7 @@ Type *Checker::resolve_type(const Node *n) {
         auto *b = cast<BuiltinCall>(n);
         if (b->args.empty() && b->name == "StructField") return struct_field_type();
         if (b->args.empty() && b->name == "EnumField") return T.enum_field_t();
+        if (b->name == "TypeOf") return type_of_expr(b); // var y: #TypeOf(x) = …
         return value_type(n);
     }
     case NK::self_type:

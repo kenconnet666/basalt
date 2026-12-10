@@ -73,8 +73,10 @@ private:
         if (failed_) return;
         failed_ = true;
         if (quiet_) return;
-        D.error("S028", at_, "this can't be computed at compile time: " + msg);
-        if (where.file != at_.file || where.begin != at_.begin) D.note(where, "here");
+        // 出事的地方在求值的这段里（comptime rt + 1 的 rt、comptime { … } 里的一句）：直接报在那里
+        bool inside = where.file == at_.file && where.begin >= at_.begin && where.end <= at_.end && where.end > where.begin;
+        D.error("S028", inside ? where : at_, "this can't be computed at compile time: " + msg);
+        if (!inside && (where.file != at_.file || where.begin != at_.begin)) D.note(where, "here");
         for (auto it = frames_.rbegin(); it != frames_.rend(); ++it)
             if (it->fn) D.note(it->call, "in the call to '" + it->fn->display + "'");
     }
@@ -837,6 +839,14 @@ private:
         }
         case hir::Intr::panic:
             fail(x->span, "it panics: " + (v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?")));
+            return {};
+        case hir::Intr::compile_error: // comptime { … } 里跑到的 #compile_error：报在它那里（S029）
+            if (!failed_ && !quiet_) {
+                D.error("S029", x->span, v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?"));
+                for (auto it = frames_.rbegin(); it != frames_.rend(); ++it)
+                    if (it->fn) D.note(it->call, "in the call to '" + it->fn->display + "'");
+            }
+            failed_ = true;
             return {};
         default: break;
         }

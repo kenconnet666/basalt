@@ -246,7 +246,7 @@ struct ErrorLit : NodeOf<NK::error_lit> {
     StringRef name;
     ErrorLit(Span s, StringRef n) : NodeOf(s), name(n) {}
 };
-// comptime e：编译期算，结果是常量（syntax.md 第 16 节）
+// comptime e：编译期算，结果是常量；value 是 Block 的是 comptime { … } 块（语句或者顶层的声明，syntax.md 第 16 节）
 struct Comptime : NodeOf<NK::comptime_expr> {
     Node *value;
     Comptime(Span s, Node *v) : NodeOf(s), value(v) {}
@@ -333,8 +333,9 @@ struct Query : NodeOf<NK::query> {
     llvm::ArrayRef<QueryClause> clauses;
     Node *select = nullptr;    // 最后的 select（group 时是放进组里的值）
     Node *group_key = nullptr; // group e by k
-    enum class Into : u8 { none, list, map } into = Into::none;
-    Node *alloc = nullptr; // into list(a) / map(a) 的分配器
+    // into 什么：收进容器（list(a) / map(a) / set(a)），或者聚合（不分配，syntax.md 第 14.1 节）
+    enum class Into : u8 { none, list, map, set, count, sum, min, max, first, last, any, all, avg } into = Into::none;
+    Node *alloc = nullptr; // into list(a) / map(a) / set(a) 的分配器
     Span select_span, into_span;
     Query(Span s, llvm::ArrayRef<QueryClause> c) : NodeOf(s), clauses(c) {}
 };
@@ -467,7 +468,7 @@ struct VarDecl : NodeOf<NK::var_decl> {
     bool is_ctor = false;
     const Capture *pattern = nullptr;    // const .{ .x, .y } = p; / const .{ a, b } = pair;：解构（没有 name，syntax.md 第 3 节）
     bool is_test = false;                // test const x = …;：只在测试构建里有（build.md 第 3 节）
-    bool is_comptime = false;            // comptime var / comptime const：只在类型函数里（整个函数在编译期跑）
+    bool is_comptime = false;            // comptime var / comptime const：只在编译期有（类型函数、comptime { … } 里就是普通的变量）
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）

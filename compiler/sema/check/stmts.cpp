@@ -332,6 +332,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         if (d->on_error && !eu && fret->kind != TK::error)
             D.error("S002", n->span, "'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
         ++defer_depth_;
+        DepthGuard rt(runtime_depth_); // errdefer 走不走运行时才知道
         hir::Stmt *body = nullptr;
         if (d->on_error && d->capture && eu)
             body = capture_body(d->body, *d->capture, P.make<hir::CurrentError>(eu->set, d->capture->span)); // errdefer |e|
@@ -357,6 +358,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             // if (opt) |v| A else B、if (res) |v| A else |e| B
             auto *outer = P.make<hir::Block>(n->span);
             hir::Expr *payload = nullptr, *err = nullptr;
+            DepthGuard rt(runtime_depth_);
             hir::Expr *has = cond_capture(i->cond, i->capture, i->else_capture, outer, payload, err);
             hir::Stmt *then = i->capture ? capture_body(i->then, *i->capture, payload) : branch(i->then);
             hir::Stmt *otherwise = !i->otherwise ? nullptr
@@ -372,6 +374,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             hir::Stmt *s = taken ? branch(taken) : nullptr;
             return P.make<hir::IfStmt>(n->span, P.make<hir::BoolConst>(T.bool_t(), n->span, true), s ? s : P.make<hir::Block>(n->span), nullptr);
         }
+        DepthGuard rt(runtime_depth_); // 运行时才知道走哪支
         hir::Stmt *then = branch(i->then);
         hir::Stmt *otherwise = i->otherwise ? branch(i->otherwise) : nullptr;
         return P.make<hir::IfStmt>(n->span, cond, then, otherwise);
@@ -385,9 +388,16 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         return for_loop(f);
     }
     case NK::switch_expr: return switch_lower(cast<Switch>(n), nullptr);
+    case NK::comptime_expr:
+        if (auto *b = dyn_cast<Block>(cast<Comptime>(n)->value)) {
+            if (ct_block_depth_ || in_type_fn()) return block(b); // 已经在编译期跑了
+            return comptime_block(b, n->span);
+        }
+        return expr_stmt(check(n, nullptr), n->span); // comptime f(…);
     case NK::return_expr: {
         auto *r = cast<Return>(n);
         if (defer_depth_) D.error("S013", n->span, "'return' can't leave a defer block");
+        if (ct_block_depth_) D.error("S013", n->span, "'return' can't leave a 'comptime { … }' block");
         if (PasteFrame *pf = paste_target()) return paste_return(*pf, r, n->span); // inline fn 里的 return：跳出贴进来的代码
         Type *ret = cur_fn_->type->ret;
         if (!r->value) {
@@ -490,8 +500,7 @@ hir::Stmt *Checker::expr_stmt(hir::Expr *e, Span span) {
 }
 
 hir::Stmt *Checker::local_var(const VarDecl *v) {
-    if (v->is_comptime && !in_type_fn())
-        D.error("S005", v->span, "'comptime var' / 'comptime const' only work in type functions for now (the whole function runs at compile time there)");
+    if (v->is_comptime && !in_type_fn() && !ct_block_depth_) return comptime_local(v); // 类型函数、comptime { … } 里就是普通的变量（都在编译期跑）
     Type *t = v->type ? resolve_type(v->type) : nullptr;
     hir::Expr *init = nullptr;
     if (!v->value) {
@@ -553,6 +562,16 @@ std::optional<hir::BinOp> Checker::compound_op(Tok k) {
 
 hir::Stmt *Checker::assign(const Assign *a) {
     if (auto *pat = dyn_cast<AnonInit>(a->lhs); pat && a->op == Tok::eq) return destructure_assign(pat, a);
+    { // 改 comptime var（整个、字段、元素）：在检查时就算，不生成
+        const Node *root = a->lhs;
+        for (;;) {
+            if (auto *f = dyn_cast<Field>(root)) root = f->base;
+            else if (auto *ix = dyn_cast<Index>(root)) root = ix->base;
+            else break;
+        }
+        if (auto *id = dyn_cast<Ident>(root))
+            if (hir::Local *l = find_local(id->name); l && ct_vars_.count(l) && ct_values_.count(l)) return comptime_assign(a, l);
+    }
     if (auto *id = dyn_cast<Ident>(a->lhs); id && id->name == "_" && a->op == Tok::eq) {
         hir::Expr *e = check(a->rhs, nullptr);
         if (e->type->is_untyped()) e = P.make<hir::Undef>(T.void_t(), e->span); // 丢掉一个字面量：什么都不用算

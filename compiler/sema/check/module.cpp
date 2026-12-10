@@ -14,7 +14,7 @@ static const char *batch_of(StringRef what) {
         {"else with a capture (errors)", "batch 2"}, {"generics ($T)", "batch 3"}, {"generic constraints", "batch 3"},
         {"type constructors (generic types)", "batch 3"}, {"interfaces", "batch 3"}, {"operator overloading", "batch 3"},
         {"distinct types", "batch 3"}, {"packed struct", "batch 3"}, {"destructuring", "batch 3"}, {"lambdas", "batch 4"},
-        {"trailing blocks", "batch 4"}, {"comptime", "batch 4"}, {"comptime blocks", "batch 4"}, {"query expressions", "batch 4"},
+        {"trailing blocks", "batch 4"}, {"comptime", "batch 4"}, {"query expressions", "batch 4"},
         {"inline for / while", "batch 4"}, {"function types", "batch 4"}, {"async functions (coroutines)", "batch 7"},
         {"await / yield (coroutines)", "batch 7"}, {"fuzz blocks", "batch 8"}, {"parent-folder imports (..)", "batch 2"},
         {"selective imports", "batch 2"}, {"variadic functions", "batch 5"}, {"switch guards", "batch 2"},
@@ -64,6 +64,7 @@ void Checker::collect_names() { collect(); }
 void Checker::resolve_decls() {
     for (auto &entry : order_) resolve(*entry);
     for (const TestDecl *t : test_decls_) new_test(t);
+    for (const Comptime *c : ct_decls_) new_comptime_block(c);
 }
 
 // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）。查的时候会展开新的泛型实例（可能在别的模块里），
@@ -74,6 +75,7 @@ bool Checker::check_bodies() {
     if (!tests_checked_) {
         tests_checked_ = true;
         for (auto &[fn, decl, index] : tests_) check_test(fn, decl, index);
+        for (auto &[fn, decl] : ct_blocks_) run_comptime_block(fn, decl);
         for (; next_body_ < bodies_.size(); next_body_++) check_body(bodies_[next_body_]);
     }
     return any;
@@ -123,6 +125,8 @@ void Checker::collect() {
             s.is_pub = f->is_pub;
             s.generic = is_generic_fn(f);
             add_symbol(f->name, f->name_span, s);
+        } else if (auto *c = dyn_cast<Comptime>(n)) {
+            ct_decls_.push_back(c);
         } else if (auto *t = dyn_cast<TestDecl>(n)) {
             if (W.opts.tests) test_decls_.push_back(t); // 普通构建里没有测试的代码，也不查
         } else if (auto *u = dyn_cast<Unsupported>(n)) {

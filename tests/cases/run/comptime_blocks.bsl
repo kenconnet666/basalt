@@ -1,0 +1,37 @@
+// comptime var、comptime { … }（syntax.md 第 16 节）：只在编译期有的变量，块里的循环在编译期跑；运行时读到的是常量
+// #output: 9 49 2 140 ab3
+import std.io;
+
+const Point = struct { x: i32, y: i64, z: i32 };
+
+comptime { // 顶层的：断言布局
+    if (#size_of(Point) != 24) #compile_error("Point is no longer 24 bytes");
+    var total: usize = 0;
+    for (0..4) |i| total += i;
+    if (total != 6) #compile_error("never");
+}
+
+fn tag(comptime n: usize) []const u8 {
+    comptime var s: [3]u8 = undefined;
+    comptime {
+        s[0] = 'a';
+        s[1] = 'b';
+        s[2] = '0' + (n as u8);
+    }
+    return if (n == 3) "ab3" else "?";
+}
+
+pub fn main() void {
+    comptime var squares: [8]u32 = undefined;
+    comptime {
+        var i: usize = 0;
+        while (i < 8) : (i += 1) squares[i] = (i * i) as u32;
+    }
+    comptime var ints: usize = 0;
+    inline for (#fields(Point)) |f| {
+        if (f.type == i32) ints += 1;
+    }
+    var sum: u32 = 0;
+    for (squares) |q| sum += q;
+    io.println($"{squares[3]} {squares[7]} {ints} {sum} {tag(3)}");
+}

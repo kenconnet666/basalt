@@ -61,6 +61,9 @@ struct Function {
     bool cold = false, hot = false, fast_math = false;
     bool comptime_only = false; // 类型函数：只在检查时解释着跑，不生成
     bool has_errors = false;    // 查函数体时报过错（编译期不跑它，免得连带再报）
+    // lambda 抓到的外层变量：上下文（params[0]）的第 j 个字段是 captured[j] 的地址（#fn_box 的是值）；调试信息按原名记
+    std::vector<Local *> captured;
+    bool captured_by_value = false;
     std::string section, target_features; // @section(".x")、@target("avx512f")（已经是 +avx512f 的样子）
 };
 
@@ -379,6 +382,7 @@ enum class Intr : u8 {
     assume, trap, breakpoint,              // llvm.assume（debug 档查）/ trap / debugtrap
     is_constant, return_address, frame_address,
     panic,                                 // #panic(msg)：noreturn
+    compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
 };
 struct Intrinsic : ExprOf<EK::intrinsic> {
     Intr op;

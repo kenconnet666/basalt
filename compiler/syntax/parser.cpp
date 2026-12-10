@@ -270,7 +270,18 @@ private:
         case Tok::kw_fn: case Tok::kw_export: case Tok::kw_extern: case Tok::kw_inline: case Tok::kw_async:
             n = fn_decl(start, is_pub, at);
             break;
-        case Tok::kw_comptime: advance(); n = unsupported(start, "comptime blocks"); break;
+        case Tok::kw_comptime: // comptime { … }：编译期跑一次的块（syntax.md 第 16 节）
+            advance();
+            if (cur() != Tok::l_brace) {
+                error_expected("'{' after 'comptime' (a 'comptime { … }' block)");
+                recover_top();
+                return nullptr;
+            }
+            {
+                Node *b = block({});
+                n = a_.make<Comptime>(since(start), b);
+            }
+            break;
         case Tok::identifier:
             if ((is_ident("test") || is_ident("bench")) && peek(1) == Tok::string_lit) {
                 n = test_decl(start);
@@ -603,6 +614,11 @@ private:
                 Node *d = var_decl(start, false, {}, false);
                 if (auto *v = llvm::dyn_cast_or_null<VarDecl>(d)) v->is_comptime = true;
                 return d;
+            }
+            if (peek(1) == Tok::l_brace) { // comptime { … }：块里的代码全在编译期跑
+                advance();
+                Node *b = block({});
+                return a_.make<Comptime>(since(start), b);
             }
             break;
         case Tok::identifier:
@@ -1104,17 +1120,33 @@ private:
         Node *select = nullptr, *group_key = nullptr, *alloc = nullptr;
         Query::Into into = Query::Into::none;
         Span select_span{}, into_span{};
-        auto into_target = [&]() { // into list(a) / map(a)
+        // 下一个词是不是查询的子句（into 后面的名字后面跟着子句时是续接，不是聚合）
+        auto clause_next = [&]() {
+            for (const char *w : {"from", "let", "where", "join", "orderby", "select", "group"})
+                if (is_ident_at(1, w)) return true;
+            return false;
+        };
+        auto into_target = [&]() { // into list(a) / map(a) / set(a) / count / sum / …
             into_span = cur_span();
             StringRef what = cur_text();
-            if ((what == "list" || what == "map") && peek(1) == Tok::l_paren) {
-                into = what == "list" ? Query::Into::list : Query::Into::map;
+            if ((what == "list" || what == "map" || what == "set") && peek(1) == Tok::l_paren) {
+                into = what == "list" ? Query::Into::list : what == "map" ? Query::Into::map : Query::Into::set;
                 advance();
                 llvm::ArrayRef<Node *> a = args();
                 alloc = a.empty() ? nullptr : a[0];
-                if (a.size() != 1) error_at(into_span, "'into list(a)' / 'into map(a)' takes the allocator");
+                if (a.size() != 1) error_at(into_span, "'into list(a)' / 'into map(a)' / 'into set(a)' takes the allocator");
                 return true;
             }
+            static const std::pair<const char *, Query::Into> aggs[] = {{"count", Query::Into::count}, {"sum", Query::Into::sum}, {"min", Query::Into::min},
+                                                                        {"max", Query::Into::max},     {"first", Query::Into::first}, {"last", Query::Into::last},
+                                                                        {"any", Query::Into::any},     {"all", Query::Into::all},     {"avg", Query::Into::avg}};
+            if (cur() == Tok::identifier && !clause_next())
+                for (auto &[w, k] : aggs)
+                    if (what == w) {
+                        into = k;
+                        advance();
+                        return true;
+                    }
             return false;
         };
         for (;;) {
