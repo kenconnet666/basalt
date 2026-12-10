@@ -62,6 +62,7 @@ Diag &Diags::error(StringRef code, Span span, const llvm::Twine &message) {
 }
 
 Diag &Diags::warning(StringRef code, Span span, const llvm::Twine &message) {
+    warnings_++;
     list_.push_back({Severity::warning, code.str(), span, message.str(), {}});
     return list_.back();
 }

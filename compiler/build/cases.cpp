@@ -133,6 +133,10 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
         why += std::string("  build failed (") + (release ? "release" : "debug") + "):\n" + diag;
         return false;
     }
+    if (diag.find("warning[") != std::string::npos) { // run/ 的用例不该有警告（要查警告的放 sema/）
+        why += "  unexpected warnings:\n" + diag;
+        return false;
+    }
     llvm::SmallString<256> out = llvm::StringRef(exe), err = llvm::StringRef(exe);
     out += ".stdout.txt";
     err += ".stderr.txt";

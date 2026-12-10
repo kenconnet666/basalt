@@ -1,6 +1,6 @@
 // basalt 命令行（第一批）：
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
-//   basalt build <文件.bsl> [--release] [-o 产物]   编出可执行文件
+//   basalt build <文件.bsl> [--release] [--deny-warnings] [-o 产物]   编出可执行文件（--deny-warnings：有警告就失败）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt dump tokens|llvm <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR
@@ -17,8 +17,8 @@ using namespace bs;
 static int usage() {
     llvm::errs() << "usage:\n"
                     "  basalt run <file.bsl> [--release] [-- args...]\n"
-                    "  basalt build <file.bsl> [--release] [-o output]\n"
-                    "  basalt test <file.bsl> [--release] [-- name-part...]\n"
+                    "  basalt build <file.bsl> [--release] [--deny-warnings] [-o output]\n"
+                    "  basalt test <file.bsl> [--release] [--deny-warnings] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt dump tokens|llvm <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
@@ -57,6 +57,7 @@ int main(int argc, char **argv) {
             break;
         }
         if (a == "--release") o.release = true;
+        else if (a == "--deny-warnings") o.deny_warnings = true;
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;

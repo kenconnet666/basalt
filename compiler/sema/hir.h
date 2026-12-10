@@ -22,6 +22,8 @@ struct Local {
     bool is_param = false;
     bool hidden = false;   // 编译器自己加的（for 的下标、长度）：不进调试信息
     bool is_scope = false; // scope 变量：块结束时调 deinit，能交出去（syntax.md 第 10.1 节）
+    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）
+    bool used = false, released = false;
     unsigned param_index = 0;
 };
 

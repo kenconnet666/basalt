@@ -40,9 +40,11 @@
 // #output: loaded m
 // #output: open m
 // #output: close m
+// #output: close m
 // #output: load failed
 // #output: open p
 // #output: picked p
+// #output: close p
 import std.io;
 
 const File = struct {
@@ -149,9 +151,9 @@ fn load(ok: bool) !File {
 }
 
 fn loads() !void {
-    const m = try load(true);
+    scope m = try load(true); // 交过来的东西接着由这里管
     io.println($"loaded {m.name}");
-    _ = try load(false);
+    _ = try load(false); // 出错往上交：上面的 m 照样 close
 }
 
 fn pick() File {
@@ -179,6 +181,6 @@ pub fn main() void {
     loads() catch |e| {
         if (e == error.empty) io.println("load failed");
     };
-    const p = pick();
+    scope p = pick();
     io.println($"picked {p.name}");
 }

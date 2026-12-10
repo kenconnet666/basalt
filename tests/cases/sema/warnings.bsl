@@ -1,5 +1,4 @@
 // 警告（build.md 第 4.5 节）：没用到的局部变量和参数（_ 开头的、_ = x; 的不算）、走不到的代码、返回值没用、while (true) 里的 break
-// #batch: 2
 fn helper(x: u32, unused: u32, _ctx: u32) u32 { // #error(S103): 'unused' is never used
     const y: u32 = 1; // #error(S103): 'y' is never used
     const z: u32 = 2;

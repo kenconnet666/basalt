@@ -67,6 +67,7 @@ public:
     // 给刚报的那条加一条 note
     void note(Span span, const llvm::Twine &message);
     unsigned errors() const { return errors_; }
+    unsigned warnings() const { return warnings_; }
     const std::vector<Diag> &all() const { return list_; }
     const Sources &sources() const { return sources_; }
     // file:line:col: error[S002]: message，下面一行源码和指着位置的 ^；note 缩进跟在后面
@@ -76,7 +77,7 @@ public:
 private:
     const Sources &sources_;
     std::vector<Diag> list_;
-    unsigned errors_ = 0;
+    unsigned errors_ = 0, warnings_ = 0;
 };
 
 } // namespace bs

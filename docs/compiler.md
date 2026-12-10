@@ -95,7 +95,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | 种类 | 在哪 | 怎么写 | 怎么跑 |
 |---|---|---|---|
 | 编译器的单元测试 | 各 `.cpp` 的末尾 | `TEST("…") { … }` | `build.ps1 -Test` |
-| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编） | `build.ps1 -Test`；`basalt test-cases [路径里的一段]` |
+| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编） | `build.ps1 -Test`；`basalt test-cases [路径里的一段]` |
 | 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |
 | 两个平台 | — | — | `ci.ps1` 跑 Windows，`-Linux` 在 WSL 里跑同一套 |
 | 模糊测试 | `tests/fuzz/`（第二批起） | 随机程序 → 编译器不崩、生成的 IR 过校验 | 单独跑，不进回归 |

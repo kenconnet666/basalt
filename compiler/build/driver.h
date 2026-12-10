@@ -32,6 +32,7 @@ struct BuildOptions {
     std::string exe; // 为空：out_dir/bin/<文件名>（测试是 <文件名>_test、基准是 <文件名>_bench）
     bool o2_again = false; // release 档优化完再过一遍 O2，还能变小就算失败（test-cases --o2-again）
     Entry entry = Entry::program;
+    bool deny_warnings = false; // CI 和发布构建：有警告就算失败（build.md 第 4.5 节）
 };
 
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径

@@ -38,7 +38,7 @@ fn names(p: P, xs: []const i32) void {
     io.flush(); // #error(S012): std.io has no 'flush'
     names(p, xs, xs); // #error(S010): takes 2 arguments, got 3
     a + 1; // #error(S001): unknown name 'a'
-    p.get(); // #error(S002): is not used
+    p.get(); // #error(S101): is not used
     for (xs, xs) |x| { _ = x; } // #error(S010): 2 sequences but 1 capture
     for (xs, 0..) |x, i| {
         _ = x;

@@ -164,6 +164,10 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     Frontend fe;
     fe.tests = o.entry != Entry::program;
     if (!fe.load(o.input, diag) || !fe.check_all(diag)) return false;
+    if (o.deny_warnings && fe.diags.warnings()) {
+        diag << "error: " << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors\n";
+        return false;
+    }
     if (o.entry == Entry::program && !fe.program->main) {
         diag << "error: " << fe.root()->path << " has no 'pub fn main() void'\n";
         return false;

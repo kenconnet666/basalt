@@ -66,7 +66,7 @@
 | 运行时 | panic、栈回溯、哈希 | 🟡 | `runtime/` 从生成 C 那版带过来（C，进程内编、按内容缓存；libbacktrace、rapidhash），给生成 C 用的宏还没删减；**临时**：`bs_print_*` 是 `io.print` 的临时实现（洞按类型直接打），第四批换成 std.fmt |
 | 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | 🟡 | `build` / `run` / `dump tokens\|llvm` 做了，一个模块一个目标文件、线程并行（LLVM 的线程池）；模块的目标文件按内容缓存第二批（运行时已经按内容缓存）；**临时**：链接起 clang 驱动（子进程）调 lld，常驻进程那批换成进程内的 lld |
 | | 按内容缓存、`package.jsonc`、依赖 | ⬜ | 第二批；存档 `compiler/driver/` 的包和哈希照搬 |
-| | `basalt test` / `bench`、警告和 `--deny-warnings` | 🟡 | 第二批：`test` 块、表测试、`bench` 块、`#expect` / `#expect_error`、`basalt test 文件 [-- 名字片段]` / `basalt bench` 做了（用例 `run/testing`、`run/table_test`、`sema/table_test`）；`basalt test 目录` 和读进根包的所有文件跟 `package.jsonc`；`--debug 名字` 跟常驻进程；警告在做 |
+| | `basalt test` / `bench`、警告和 `--deny-warnings` | 🟡 | 第二批：`test` 块、表测试、`bench` 块、`#expect` / `#expect_error`、`basalt test 文件 [-- 名字片段]` / `basalt bench` 做了（用例 `run/testing`、`run/table_test`、`sema/table_test`）；`basalt test 目录` 和读进根包的所有文件跟 `package.jsonc`；`--debug 名字` 跟常驻进程；警告 S101、S103、S104、S106、S107 和 `--deny-warnings` 做了（用例 `sema/warnings`；run/ 的用例不许有警告），S102 跟 import 的重写、`package.jsonc` 的 `"warnings"` 跟包，S105 跟属性第三批 |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
 | | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⬜ | 第二批起；命令行连它，它不在就一次性跑同一套代码 |
 | C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt、对不上的跳过并报出来 | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套）；用户 2026-12-09 定不保证什么都对得上 |

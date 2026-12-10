@@ -69,6 +69,39 @@ const char *batch_of(StringRef what) {
     return "a later batch";
 }
 
+// ---------------------------------------------------------------- 命名约定（syntax.md 第 1.1 节，S107）
+
+// 名字拆成词：下划线分开，小写 / 数字后面的大写开新词（parseJson），连着的大写后面跟小写时最后一个大写开新词（HTTPServer → HTTP Server）；
+// 数字跟着前面的词（Vec2、utf8）
+static std::vector<std::string> name_words(StringRef s) {
+    std::vector<std::string> words;
+    std::string cur;
+    for (size_t i = 0; i < s.size(); i++) {
+        char c = s[i];
+        if (c == '_') {
+            if (!cur.empty()) words.push_back(std::move(cur)), cur.clear();
+            continue;
+        }
+        if (llvm::isUpper(c) && !cur.empty() && (!llvm::isUpper(s[i - 1]) || (i + 1 < s.size() && llvm::isLower(s[i + 1]))))
+            words.push_back(std::move(cur)), cur.clear();
+        cur += c;
+    }
+    if (!cur.empty()) words.push_back(std::move(cur));
+    return words;
+}
+
+// 按约定改好的名字（开头的下划线照留：_ctx 是故意不用的）
+static std::string conventional_name(StringRef name, bool pascal) {
+    size_t lead = name.find_first_not_of('_');
+    if (lead == StringRef::npos) return name.str();
+    std::string out(lead, '_');
+    for (const std::string &w : name_words(name.drop_front(lead))) {
+        if (!pascal && out.size() > lead) out += '_';
+        for (size_t i = 0; i < w.size(); i++) out += pascal && i == 0 ? llvm::toUpper(w[i]) : llvm::toLower(w[i]);
+    }
+    return out;
+}
+
 class Checker;
 
 // 一次检查里所有模块共用的
@@ -80,6 +113,7 @@ struct World {
     std::vector<std::unique_ptr<Checker>> mods; // 和 units 一一对应
     std::set<std::string> errors;               // 程序里出现过的错误名字（检查完按名字编号）
     CheckOptions opts;
+    std::set<std::string> named_errors;         // 查过命名的错误名字（一个名字只报一次）
 };
 
 class Checker {
@@ -145,6 +179,7 @@ private:
                 s.is_pub = v->is_pub;
                 bool is_type = v->is_const && v->value && (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value));
                 s.kind = is_type ? Symbol::Kind::type : Symbol::Kind::global;
+                if (!v->is_extern) check_name(v->name, v->name_span, is_type ? "type" : v->is_const ? "constant" : "variable", is_type);
                 add_symbol(v->name, v->name_span, s);
             } else if (auto *f = dyn_cast<FnDecl>(n)) {
                 Symbol s{};
@@ -176,6 +211,7 @@ private:
             l->type = T.usize();
             l->span = t->table->span;
             l->is_param = true;
+            l->used = true; // 表头绑捕获时用
             fn->params.push_back(l);
             params.push_back(T.usize());
         }
@@ -288,6 +324,16 @@ private:
         if (!name.empty()) W.errors.insert(name.str());
     }
 
+    // 不合命名约定时警告，带改好的名字；C 的名字（extern）不查，不是 ASCII 的名字不查
+    void check_name(StringRef name, Span span, const char *what, bool pascal) {
+        if (name.empty() || name == "_" || llvm::any_of(name, [](char c) { return (unsigned char)c >= 0x80; })) return;
+        std::string want = conventional_name(name, pascal);
+        if (want != name) D.warning("S107", span, std::string(what) + " '" + name + "' should be " + (pascal ? "PascalCase" : "snake_case") + ": '" + want + "'");
+    }
+    void check_error_name(StringRef name, Span span) {
+        if (W.named_errors.insert(name.str()).second) check_name(name, span, "error", false);
+    }
+
     // error { a, b }：每个名字登记进全程序的错误表
     ErrorSetType *error_set(const ErrorSetExpr *es, std::string display) {
         std::vector<std::string> names;
@@ -300,6 +346,7 @@ private:
             }
             names.push_back(nm.str());
             note_error(nm);
+            check_error_name(nm, es->spans[i]);
         }
         return T.new_error_set(std::move(names), std::move(display));
     }
@@ -374,6 +421,7 @@ private:
         }
         APInt next(128, 0);
         for (const FieldDecl &f : d->fields) {
+            check_name(f.name, f.span, "enum member", false);
             if (f.type) D.error("S002", f.type->span, "an enum member has no type (a union's variants carry values)");
             if (!f.attrs.empty()) D.error("S005", f.attrs[0].span, "member attributes are not supported yet (comes in batch 3)");
             APInt v = next;
@@ -427,6 +475,7 @@ private:
         }
         std::vector<UnionVariant> vars;
         for (const FieldDecl &f : d->fields) {
+            check_name(f.name, f.span, "union variant", false);
             bool dup = false;
             for (const UnionVariant &v : vars) dup = dup || v.name == f.name;
             if (dup) {
@@ -478,6 +527,7 @@ private:
                 D.error("S003", f.span, "field '" + f.name + "' is declared twice");
                 continue;
             }
+            check_name(f.name, f.span, "field", false);
             StructField sf;
             sf.name = f.name.str();
             sf.span = f.span;
@@ -528,6 +578,7 @@ private:
         fn->display = owner ? owner->display + "." + f->name.str() : f->name.str();
         fn->symbol = (f->is_extern || f->is_export) ? f->name.str() : symbol_name(f->name, owner);
         fn->module = unit_;
+        if (!f->is_extern && !f->is_export) check_name(f->name, f->name_span, owner ? "method" : "function", false);
         P.functions.push_back(fn);
         return fn;
     }
@@ -540,6 +591,7 @@ private:
         for (const Param &p : f->params) {
             Type *t = resolve_type(p.type);
             if (p.is_comptime) unsupported(p.span, "comptime");
+            if (!f->is_extern) check_name(p.name, p.span, "parameter", false);
             auto *l = P.make<hir::Local>();
             l->name = p.name.str();
             l->type = t;
@@ -992,6 +1044,8 @@ private:
         l->type = type;
         l->is_mut = is_mut;
         if (name == "_") return l;
+        check_name(name, span, "variable", false);
+        fn_locals_.push_back(l);
         if (hir::Local *prev = find_local(name)) {
             D.error("S003", span, "'" + name + "' shadows another local; give it another name");
             D.note(prev->span, "the other one is here");
@@ -1015,6 +1069,7 @@ private:
     // ------------------------------------------------------------ 函数体和语句
 
     void check_body(hir::Function *fn) {
+        body_errors_ = D.errors();
         cur_fn_ = fn;
         cur_struct_ = fn->owner;
         scopes_.clear();
@@ -1034,7 +1089,7 @@ private:
             if (ret->kind == TK::void_) body->stmts.push_back(P.make<hir::ExprStmt>(f->body->span, v));
             else body->stmts.push_back(make_return(f->body->span, v));
         } else {
-            for (Node *s : cast<Block>(f->body)->stmts) push_stmt(body, s);
+            push_stmts(body, cast<Block>(f->body)->stmts);
         }
         fn->body = body;
         finish_body(fn, f->body->span, f->name);
@@ -1042,6 +1097,7 @@ private:
 
     // test "名字" { … } / 表测试：体前面绑上 cases[第几组] 的捕获
     void check_test(hir::Function *fn, const TestDecl *t, size_t index) {
+        body_errors_ = D.errors();
         cur_fn_ = fn;
         cur_struct_ = nullptr;
         scopes_.clear();
@@ -1049,7 +1105,7 @@ private:
         auto *body = P.make<hir::Block>(t->body->span);
         if (t->table) P.tests[index].cases = table_case(fn, t->table, body);
         if (auto *b = dyn_cast<Block>(t->body)) {
-            for (Node *s : b->stmts) push_stmt(body, s);
+            push_stmts(body, b->stmts);
         } else {
             push_stmt(body, t->body);
         }
@@ -1106,10 +1162,46 @@ private:
             else D.error("S014", end, "'" + name + "' returns " + type_name(ret) + " but this path reaches the end without 'return'");
         }
         if (has_scope_) check_handover(P, *fn, D);
+        warn_locals(fn);
         has_scope_ = false;
         pending_takes_.clear();
         scopes_.clear();
         cur_fn_ = nullptr;
+    }
+
+    // 没用到的局部变量和参数（S103；_ 开头的、_ = x; 过的不算）、有 deinit 却没释放也没交出去的局部变量（S106）
+    void warn_locals(hir::Function *fn) {
+        if (D.errors() > body_errors_) { // 有错的函数不报：出错的表达式里用到的变量没记上，报了是连着的假警告
+            fn_locals_.clear();
+            owned_locals_.clear();
+            return;
+        }
+        auto unused = [&](hir::Local *l, const char *what) {
+            // scope 变量块结束时 deinit 就是它的用处（scope lock = m.lock(); 这样的守卫）
+            if (l->used || l->is_scope || l->hidden || l->name.empty() || l->name[0] == '_' || l->type->kind == TK::error) return;
+            D.warning("S103", l->span, std::string(what) + "'" + l->name + "' is never used (write '_ = " + l->name + ";', or name it '_" + l->name + "' if that's on purpose)");
+        };
+        for (hir::Local *p : fn->params) unused(p, "parameter ");
+        for (hir::Local *l : fn_locals_) unused(l, "");
+        for (hir::Local *l : owned_locals_) {
+            if (!l->used || l->released || l->is_scope) continue;
+            D.warning("S106", l->span, "'" + l->name + "' has a 'deinit' but is never released: declare it with 'scope', add 'defer " + l->name +
+                                          ".deinit()', or hand it over");
+        }
+        fn_locals_.clear();
+        owned_locals_.clear();
+    }
+
+    // 一串语句：走不到的（return / break / continue / unreachable 后面的）警告一次（S104），照样查
+    void push_stmts(hir::Block *b, llvm::ArrayRef<Node *> stmts) {
+        bool dead = false;
+        for (Node *s : stmts) {
+            if (!dead && !b->stmts.empty() && diverges(b->stmts.back())) {
+                D.warning("S104", s->span, "this code is never reached");
+                dead = true;
+            }
+            push_stmt(b, s);
+        }
     }
 
     void push_stmt(hir::Block *b, const Node *n) {
@@ -1180,6 +1272,7 @@ private:
             D.error("S001", n->name_span, "unknown name '" + n->name + "'");
             return error_expr(n->span);
         }
+        l->used = true;
         if (!l->is_scope) {
             D.error("S022", n->name_span, "'" + n->name + "' is not a scope variable; 'take' hands over scope variables (others are just copied: write '" + n->name + "')");
             return error_expr(n->span);
@@ -1271,6 +1364,7 @@ private:
     }
 
     hir::Expr *take_of(hir::Local *l, Span span) {
+        l->used = true;
         pending_takes_.push_back(l);
         return P.make<hir::Take>(span, l, P.make<hir::LocalRef>(span, l));
     }
@@ -1283,7 +1377,7 @@ private:
     hir::Block *block(const Block *n) {
         auto *b = P.make<hir::Block>(n->span);
         scopes_.emplace_back();
-        for (Node *s : n->stmts) push_stmt(b, s);
+        push_stmts(b, n->stmts);
         scopes_.pop_back();
         return b;
     }
@@ -1451,7 +1545,11 @@ private:
         TK k = e->type->kind;
         if (k == TK::error_union)
             D.error("S002", span, "the error of this call is ignored: handle it with 'try' or 'catch', or discard it with '_ = …'");
-        else if (k != TK::void_ && k != TK::noreturn && k != TK::error)
+        else if (k == TK::void_ || k == TK::noreturn || k == TK::error)
+            ;
+        else if (auto *c = dyn_cast<hir::Call>(e))
+            D.warning("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
+        else
             D.error("S002", span, "the value (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
         return P.make<hir::ExprStmt>(span, e);
     }
@@ -1500,6 +1598,7 @@ private:
         }
         for (const Attr &a : v->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
         hir::Local *l = declare_local(v->name, v->name_span, t, !v->is_const);
+        if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count("deinit")) owned_locals_.push_back(l); // S106 要看它释放了没有
         return P.make<hir::VarStmt>(v->span, l, init);
     }
 
@@ -2207,6 +2306,28 @@ private:
         return t->kind == TK::float_ || t->kind == TK::bool_ || is_string(t);
     }
 
+    // 走不到下一句：terminates 的那些，加上 break / continue（和两边 / 每个分支都这样的 if、switch）
+    bool diverges(const hir::Stmt *s) {
+        switch (s->kind) {
+        case hir::SK::break_: case hir::SK::continue_: return true;
+        case hir::SK::block:
+            for (auto *x : cast<hir::Block>(s)->stmts)
+                if (diverges(x)) return true;
+            return false;
+        case hir::SK::if_: {
+            auto *i = cast<hir::IfStmt>(s);
+            return i->otherwise && diverges(i->then) && diverges(i->otherwise);
+        }
+        case hir::SK::switch_: {
+            auto *w = cast<hir::SwitchStmt>(s);
+            for (const hir::SwitchCase &c : w->cases)
+                if (!diverges(c.body)) return false;
+            return !w->otherwise || diverges(w->otherwise);
+        }
+        default: return terminates(s);
+        }
+    }
+
     // 函数一定走不到末尾：return、unreachable、调 noreturn、两边都走不到末尾的 if、一直转又不 break 的 while
     bool terminates(const hir::Stmt *s) {
         switch (s->kind) {
@@ -2265,9 +2386,12 @@ private:
     // 查表达式并落到 expected 上（expected 为空：不落，字面量保持没落地）
     hir::Expr *expr(const Node *n, Type *expected) {
         hir::Expr *e = check(n, expected);
-        if (auto *r = dyn_cast<hir::LocalRef>(e); r && r->local->is_scope) {
-            const std::string &x = r->local->name;
-            D.error("S022", n->span, "'" + x + "' is a scope variable and can't be copied: hand it over with 'take " + x + "', or pass '&" + x + "'");
+        if (auto *r = dyn_cast<hir::LocalRef>(e)) {
+            r->local->released = true; // 整个当值交出去了（赋给别的、当实参、返回、放进结构体）：S106 不管它了
+            if (r->local->is_scope) {
+                const std::string &x = r->local->name;
+                D.error("S022", n->span, "'" + x + "' is a scope variable and can't be copied: hand it over with 'take " + x + "', or pass '&" + x + "'");
+            }
         }
         return coerce(e, expected);
     }
@@ -2367,6 +2491,7 @@ private:
         case NK::error_lit: {
             auto *e = cast<ErrorLit>(n);
             note_error(e->name);
+            check_error_name(e->name, n->span);
             return P.make<hir::ErrorConst>(T.error_literal(e->name), n->span, e->name.str());
         }
         case NK::try_expr: return try_expr(cast<Try>(n));
@@ -2431,7 +2556,10 @@ private:
     }
 
     hir::Expr *ident(const Ident *n) {
-        if (hir::Local *l = find_local(n->name)) return P.make<hir::LocalRef>(n->span, l);
+        if (hir::Local *l = find_local(n->name)) {
+            l->used = true;
+            return P.make<hir::LocalRef>(n->span, l);
+        }
         if (n->name == "_") {
             D.error("S001", n->span, "'_' discards a value: it can only be assigned to ('_ = f();')");
             return error_expr(n->span);
@@ -2701,6 +2829,8 @@ private:
                     return error_expr(n->span);
                 }
                 fn = it->second;
+                if (f->name == "deinit")
+                    if (auto *r = dyn_cast<hir::LocalRef>(base)) r->local->released = true; // x.deinit()（常在 defer 里）：S106 不管它了
                 if (fn->type->params.empty()) {
                     D.error("S012", f->name_span, "'" + st->display + "." + f->name + "' has no self parameter; call it as '" + st->display + "." + f->name + "(…)'");
                     return error_expr(n->span);
@@ -3339,6 +3469,9 @@ private:
         size_t index; // 在 Program::tests 里
     };
     std::vector<TestFn> tests_;
+    unsigned body_errors_ = 0;                // 查这个函数体之前的错误数
+    std::vector<hir::Local *> fn_locals_;     // 这个函数里有名字的局部变量和捕获（S103）
+    std::vector<hir::Local *> owned_locals_;  // 类型有 deinit 的局部变量（S106）
     std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
     bool has_scope_ = false;                  // 这个函数有 scope 变量：查完要跑 check_handover
 };
@@ -3347,7 +3480,7 @@ private:
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts};
+    World w{units, types, diags, *prog, {}, {}, opts, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
@@ -3380,8 +3513,22 @@ static std::string check_errors(StringRef text) {
     TypeTable t;
     auto p = check(m, "t", t, d);
     std::string out;
-    for (const Diag &x : d.all()) out += (out.empty() ? "" : " ") + x.code;
+    for (const Diag &x : d.all())
+        if (x.severity == Severity::error) out += (out.empty() ? "" : " ") + x.code;
     return out;
+}
+
+TEST("警告：命名约定改好的名字") {
+    CHECK_EQ(conventional_name("bad_type", true), std::string("BadType"));
+    CHECK_EQ(conventional_name("HTTPServer", true), std::string("HttpServer"));
+    CHECK_EQ(conventional_name("Vec2", true), std::string("Vec2"));
+    CHECK_EQ(conventional_name("T", true), std::string("T"));
+    CHECK_EQ(conventional_name("maxDepth", false), std::string("max_depth"));
+    CHECK_EQ(conventional_name("parseURL", false), std::string("parse_url"));
+    CHECK_EQ(conventional_name("utf8Decode", false), std::string("utf8_decode"));
+    CHECK_EQ(conventional_name("value_2", false), std::string("value_2"));
+    CHECK_EQ(conventional_name("_ctx", false), std::string("_ctx"));
+    CHECK_EQ(conventional_name("__initValue", false), std::string("__init_value"));
 }
 
 TEST("语义：整数字面量落地、装不下、混符号") {
