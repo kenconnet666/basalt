@@ -1,0 +1,44 @@
+// std.text（std.md 第 5 节）：字素（UAX #29）、规范化（UAX #15）、完整的大小写映射和折叠、终端宽度（表从 UCD 17.0 生成）。
+// 官方的 GraphemeBreakTest（766 条）和 NormalizationTest（20034 条）这版全过；这里只留各种规则的代表
+// #output: graphemes 7: é | 👨‍👩‍👧 | 🇨🇳 | 🇺🇸 | क्ष | CRLF | a
+// #output: nfc 2 3 nfd 18 6 hangul true
+// #output: case STRASSE İ→i̇ 3 fold true true false
+// #output: width 4 1 2
+import std.io;
+import std.mem;
+import std.text;
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    const s = "e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{1F1E8}\u{1F1F3}\u{1F1FA}\u{1F1F8}\u{915}\u{94D}\u{937}\r\na";
+    var g = text.graphemes(s);
+    io.print($"graphemes {text.count_graphemes(s)}:");
+    var first = true;
+    while (g.next()) |c| {
+        const shown: []const u8 = if (mem.eql(c, "\r\n")) "CRLF" else c;
+        io.print($"{if (first) " " else " | "}{shown}");
+        first = false;
+    }
+    io.println("");
+
+    const nfc = try text.normalize(a, "e\u{301}", .nfc); // → é（U+00E9）
+    defer mem.free(a, nfc);
+    const nfd = try text.normalize(a, "\u{E9}", .nfd); // → e + U+0301
+    defer mem.free(a, nfd);
+    const jamo = try text.normalize(a, "\u{D55C}\u{AE00}", .nfd); // 한글 → 六个字母
+    defer mem.free(a, jamo);
+    const back = try text.normalize(a, jamo, .nfc);
+    defer mem.free(a, back);
+    io.println($"nfc {nfc.len} {nfd.len} nfd {jamo.len} {text.count(jamo)} hangul {mem.eql(back, "\u{D55C}\u{AE00}")}");
+
+    const up = try text.to_upper(a, "stra\u{DF}e");
+    defer mem.free(a, up);
+    const low = try text.to_lower(a, "\u{130}");
+    defer mem.free(a, low);
+    const f1 = text.eql_fold("Stra\u{DF}e", "STRASSE");
+    const f2 = text.eql_fold("\u{3A3}\u{391}\u{3A3}", "\u{3C3}\u{3B1}\u{3C2}"); // ΣΑΣ / σας
+    const f3 = text.eql_fold("abc", "abd");
+    io.println($"case {up} \u{130}→{low} {low.len} fold {f1} {f2} {f3}");
+
+    io.println($"width {text.width("\u{4E2D}a\u{301}b")} {text.char_width(0x301) + 1} {text.char_width(0x1F600)}");
+}
