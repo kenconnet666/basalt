@@ -23,7 +23,7 @@
   先做第 5 节的协程和 JITLink 两个验证（它们会改 syntax.md 第 19、20 节的写法），其余的并着改 syntax.md。
 - 再定（原话"目标改为能调用 c，能导出给 c 用就可以，但是不保证对应很多东西都能完全对应，至于 c++ 那边也是一样"）：
   **互通只要能调 C、能导出给 C**，对不上的不保证；C++ 只经 C 接口。之前做的"编译器生成 C++ 转接层、反向生成 C++ 头"不做了（第 6 节）。
-  C++ 库这样用：basalt 把一些操作导出成符合钩子的 C 操作，C++ 库用钩子，适当 fork 以适配，**共用同一套线程池、内存、锁**（[std.md](std.md) 第 9 节）。
+  C++ 库这样用：basalt 把一些操作导出成符合钩子的 C 操作，C++ 库用它们自己留的钩子接上，**共用同一套线程池、内存、锁**（[std.md](std.md) 第 9 节；用户 2026-12-10 定中小的库自己写、大的直接调，不再 fork，build.md 第 5.1 节）。
   其它方面也适当贴合 LLVM 的 IR：钩子怎么标实测在第 6 节，对照 LLVM 给前端作者的建议在第 7 节。
 
 ## 1. 写法直接对上 LLVM 的指令、内建函数、属性
@@ -142,20 +142,20 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
    - 所以 JITLink 至多是 Linux 上的一个选项；倒向两个平台都用存档的补丁链接器，要不要再实测 Linux 上的链接时间和 lldb 的 JIT 登记等用户定。
 3. 覆盖率映射指向 `.bsl`；ASan 的动态运行时在 Windows 上跑 basalt 的程序。
 4. ~~C++ 互通~~：做过（生成转接层那版），之后用户把目标改成只经 C 接口 + 钩子，结论在第 6 节。
-5. 钩子的端到端验证（做 std 的钩子那批时）：一个 fork 的 C++ 库（Jolt 或 VMA）接 `basalt_std.h` / `.hpp`，数分配走没走我们的分配器、作业跑没跑在进程的任务池上。
+5. 钩子的端到端验证（做 std 的钩子那批时）：一个直接调的 C++ 库（VMA 或 Jolt）经它自己的钩子接 `basalt_std.h` / `.hpp`，数分配走没走我们的分配器、作业跑没跑在进程的任务池上。
 
 ## 6. 和 C、C++：只调 C、导出给 C；C++ 库经钩子（用户定）
 
 - **互通的范围**：调 C（clang 进程内读头文件、按它算的调用约定和布局，[daemon.md](daemon.md) 第 2.2 节验证过）、导出给 C（生成 C 头文件，调用约定同样让 clang 算）。
   对不上的（`va_list`、`long double`、复杂的宏……）跳过、报出来，手写几行 C 包一下（[syntax.md](syntax.md) 第 17 节）。
-- **C++**：只经 C 接口。只有 C++ 接口的库在包或 fork 里手写 `extern "C"` 的转接文件；C++ 调 basalt 就 `#include` 生成的 C 头文件。
+- **C++**：只经 C 接口。只有 C++ 接口的库在包里手写 `extern "C"` 的转接文件；C++ 调 basalt 就 `#include` 生成的 C 头文件。
   2026-12-09 验证过"编译器自动生成 C++ 转接层、反向生成 C++ 头"（两个平台都通，release 档转接层内联掉），用户随后定不做：
   覆盖不全（按值传的非平凡对象、迭代器、运算符、模板元编程……）又要一直维护，而实际要的是"C++ 库和我们共用资源"，钩子就够。
   那个验证程序已删（新仓库的提交 c018369 里还有 `spikes/cpp_interop.cpp`），踩到的两条留着：
-  clang 生成的模块在 `-O0` 也要跑 O0 的管线（libstdc++ 靠 AlwaysInliner，daemon.md 第 2.2 节第 7 条；进程内编 fork 的 C++ 库照样要）；
+  clang 生成的模块在 `-O0` 也要跑 O0 的管线（libstdc++ 靠 AlwaysInliner，daemon.md 第 2.2 节第 7 条；进程内编直接调的 C++ 库照样要）；
   Windows 上 lldb 碰到被调试的程序抛 C++ 异常偶尔卡住（5 次里 1 次，调试信息测试要带超时、卡住重跑；做 `basalt debug` 时查根因）。
 - **钩子**：basalt 把分配器、任务池、锁、日志、IO 导出成 C 函数和函数表（`basalt_std.h`），C++ 那边有只有头文件的适配器（`basalt_std.hpp`），
-  各库用自己留的钩子接上，不够就 fork 改（[std.md](std.md) 第 9 节；核实过 Jolt、flecs、enkiTS、VMA、meshoptimizer、Recast、HarfBuzz、ozz、yyjson、PCRE2 的钩子）。
+  直接调的库用自己留的钩子接上（[std.md](std.md) 第 9 节；核实过 Jolt、flecs、enkiTS、VMA、meshoptimizer、Recast、HarfBuzz、ozz、yyjson、PCRE2 的钩子）。
 
 钩子在 IR 里怎么标（2026-12-09 实测：`spikes/hooks/*.ll` 过 LLVM 23 的 `opt -passes='default<O2>'` 再 FileCheck，`bash spikes/run.sh hooks`；
 不优化的 IR 过不了这些检查，说明检查有效）：

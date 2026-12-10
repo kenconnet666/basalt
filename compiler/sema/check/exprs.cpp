@@ -689,16 +689,46 @@ have_fn:
     // 少给的尾巴上的参数用默认值（在函数所在的模块里算，syntax.md 第 4 节）
     size_t need = want;
     while (need > 0 && fn->decl && need + self_n - 1 < fn->decl->params.size() && fn->decl->params[need + self_n - 1].value) need--;
-    if (given > want || given < need) {
+    if ((given > want && !fn->variadic) || given < need) {
         std::string range = need == want ? std::to_string(want + skip) : std::to_string(need + skip) + " to " + std::to_string(want + skip);
-        D.error("S010", n->span, "'" + fn->display + "' takes " + range + " argument" + (want + skip == 1 ? "" : "s") + ", got " + std::to_string(n->args.size()));
+        D.error("S010", n->span, "'" + fn->display + "' takes " + range + (fn->variadic ? " or more" : "") + " argument" + (want + skip == 1 ? "" : "s") + ", got " + std::to_string(n->args.size()));
         return error_expr(n->span);
     }
-    for (size_t k = skip; k < n->args.size(); k++) args.push_back(expr(n->args[k], params[args.size()]));
+    for (size_t k = skip; k < n->args.size(); k++) {
+        if (args.size() >= params.size()) { // extern fn 的 ... 部分
+            args.push_back(c_vararg(n->args[k]));
+            continue;
+        }
+        args.push_back(expr(n->args[k], params[args.size()]));
+    }
     while (args.size() < params.size()) args.push_back(W.mods[fn->module]->default_arg(fn, args.size(), params[args.size()]));
     // 实参里 take 的：调用回来就交出去了；返回错误联合的等 try / catch 看结果
     if (!isa<ErrorUnionType>(fn->type->ret)) pending_takes_.resize(takes);
     return P.make<hir::Call>(fn->type->ret, n->span, fn, std::move(args));
+}
+
+// 交给 C 的 ... 的实参：照 C 的默认提升（不到 32 位的整数和 bool 变 i32 / u32、f32 变 f64、没写类型的整数是 i32、浮点是 f64）；
+// 只收数和指针（结构体、切片这些经 ... 传不对，syntax.md 第 17.2 节）
+hir::Expr *Checker::c_vararg(const Node *n) {
+    hir::Expr *e = check(n, nullptr);
+    Type *t = e->type;
+    if (t->kind == TK::error) return e;
+    if (t->kind == TK::untyped_int) return coerce(e, T.int_t(32, true));
+    if (t->kind == TK::untyped_float) return coerce(e, T.float_t(64));
+    if (t->kind == TK::bool_) return P.make<hir::Cast>(T.int_t(32, true), e->span, hir::CastKind::bool_to_int, e, false);
+    if (auto *ft = dyn_cast<FloatType>(t)) return ft->bits >= 64 ? e : P.make<hir::Cast>(T.float_t(64), e->span, hir::CastKind::float_resize, e, false);
+    if (IntType *it = int_repr(t)) {
+        if (it->bits < 32) return P.make<hir::Cast>(T.int_t(32, it->is_signed), e->span, hir::CastKind::int_resize, e, false);
+        if (it->bits == 32 || it->bits == 64) return e;
+    }
+    if (isa<PointerType>(t) || (isa<OptionalType>(t) && cast<OptionalType>(t)->is_pointer())) return e;
+    if (is_string(t)) { // "…" 给 %s：字面量本来就以 0 结尾，传它的指针
+        if (isa<hir::StrConst>(e)) return P.make<hir::Cast>(T.pointer(T.u8_t(), true, true), e->span, hir::CastKind::slice_ptr, e, false);
+        D.error("S002", n->span, "a slice can't go through '...'; pass a 0-terminated pointer (a string literal, or 'mem.dupe_z(a, s)')");
+        return error_expr(n->span);
+    }
+    D.error("S002", n->span, "only numbers and pointers go through a C function's '...', found " + type_name(t));
+    return error_expr(n->span);
 }
 
 // try e：e 是错误时记一处追踪、原样往上交（函数要返回错误联合，错误集要装得下），不是时是它的值

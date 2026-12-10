@@ -618,6 +618,7 @@ private:
     hir::Expr *query_value(const Query *q);
     hir::Expr *query_aggregate(const Query *q);
     Symbol *glob_export(StringRef name, Span at);
+    hir::Expr *c_vararg(const Node *n);
     hir::Expr *tuple_match(const Node *item, StructType *tt, hir::Expr *subj, std::vector<int> &variants);
     hir::Expr *tuple_capture(const Capture &c, StructType *tt, hir::Expr *subj, const std::vector<int> &variants);
     hir::Stmt *comptime_local(const VarDecl *v);

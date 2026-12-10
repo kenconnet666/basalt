@@ -2088,7 +2088,7 @@ bs_err geo_list_push(geo_List *l, uint32_t x);          /* !void → 错误码�
 
 ### 17.7 头文件里的运行时类型映射回 basalt 的类型
 
-fork 过的 C 库在原来的 API 旁边加一组用我们运行时类型的入口（`*_bs`，用户 2026-12-09 定，[build.md](build.md) 第 5.1 节、[std.md](std.md) 第 9 节）。
+给直接调的 C 库写的垫片（少数不得不 fork 的库也一样）可以加一组用我们运行时类型的入口（`*_bs`，用户 2026-12-09 定，[build.md](build.md) 第 5.1 节、[std.md](std.md) 第 9.4 节）。
 读 C 头文件时认出这些类型，映射回 basalt 的类型，所以这些入口在 basalt 里就是原生的签名（和第 17.6 节导出时是同一张表；只认这几个名字，别的照 C 的类型）：
 
 | C 头文件里 | basalt 看到的 |
@@ -2107,7 +2107,7 @@ bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8
 fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize     // basalt 看到的（strip_prefix 去掉 ZSTD_bs_）
 ```
 
-- 没 fork 的库照第 17.1～17.4 节直接调、包一层薄的。
+- 没有垫片的库照第 17.1～17.4 节直接调、包一层薄的。
 
 
 ### 17.8 调试和编译速度
@@ -2169,7 +2169,7 @@ fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) !void {
     };
 }
 
-fn patrol(c: *co.Coroutine, e: *Enemy) !void {                    // 按帧推进的脚本（minicoro）
+fn patrol(c: *co.Coroutine, e: *Enemy) !void {                    // 按帧推进的脚本（有栈协程）
     while (true) {
         e.walk_to(.{ .x = 0 });  try co.wait_frames(c, 60);       // 被取消时返回 error.canceled
         e.walk_to(.{ .x = 10 }); try co.wait_frames(c, 60);
@@ -2193,13 +2193,13 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
     if (t2) return t2;
     return 0;
 }
-/* std.co 里面是 mco_create / mco_resume / mco_yield；std.tasks 里面是 enkiTS */
+/* std.co 的有栈协程是运行时里的切栈 + basalt 写的调度；std.tasks 是 basalt 写的工作窃取（std.md 第 3 节） */
 ```
 
 - `#Atomic(T)` → `_Atomic(T)`；`#atomic_load` / `#atomic_store` / `#atomic_rmw` / `#atomic_cmpxchg` / `#fence` → `atomic_*_explicit` / `atomic_thread_fence`，内存序写全名（`.relaxed` … `.seq_cst`），
   不合法的组合（`load` 用 `.release`）编译期报错。
 - `spawn` 收"函数 + 参数元组"（第 5.3 节），参数按值拷：循环里 spawn 也安全；不拷的场景（`parallel_for`）照常用 lambda。
-- 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（libuv + 协程）和阻塞版上；要很多个轻量的、生成器、按帧推进的脚本时用无栈协程（第 19.1 节）。
+- 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（自己写的 IOCP / io_uring 事件循环 + 协程）和阻塞版上；要很多个轻量的、生成器、按帧推进的脚本时用无栈协程（第 19.1 节）。
 
 ### 19.1 无栈协程：`async` / `await` / `yield`
 
@@ -2240,7 +2240,7 @@ async fn watch(io: Io) co.Task(!void) {
 - **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
-- 有栈协程（`std.co` 的，minicoro）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
+- 有栈协程（`std.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
 
 IR 要点（[llvm.md](llvm.md) 第 2 节，验证过）：
 - 用 switch 降级（clang 的 C++20 协程用的那种）：`presplitcoroutine` 的函数里 `coro.id` / `coro.begin` / `coro.suspend` / `coro.end`，帧的内存从我们的帧分配器来（按大小分块的池）；

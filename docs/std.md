@@ -1,15 +1,16 @@
 # 标准库和底层库（用户 2026-12-09 定稿）
 
 写法见 [syntax.md](syntax.md)，模块、包、测试、构建见 [build.md](build.md)。这一篇讲标准库怎么组织：哪些是语言给的原语、哪些是我们写的上层、
-上层下面垫哪个成熟的 C 库、生成的 C 长什么样，以及每一块的边界情况怎么处理。第 8 节列出要语言配合的东西，写法和生成的 C 在 syntax.md。
-这里写的都要做（用户 2026-12-09 审计划时定），先后按 [plan.md](plan.md) 的批次：容器和哈希 → `fmt` → 靠 C 库的（`text`、`json`、`regex`……）→ 线程、锁、任务、阻塞版 `Io` → 协程、事件版 `Io`。
+哪些自己写、哪些直接调成熟的 C 库（用户 2026-12-10 定，build.md 第 5.1 节）、等价的 C 长什么样，以及每一块的边界情况怎么处理。第 8 节列出要语言配合的东西，写法和生成的 C 在 syntax.md。
+这里写的都要做（用户 2026-12-09 审计划时定），先后按 [plan.md](plan.md) 的批次：容器和哈希 → `fmt` → `text`、`json`、`regex`…… → 线程、锁、任务、通用分配器、阻塞版 `Io` → 协程、事件版 `Io`。
 
 ## 0. 原则
 
 - **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、`scope` 释放、
-  按 basalt 的习惯起名）→ **底下是系统调用和成熟的 C 库**（尽量 fork 一份接进我们的分配器、线程、锁、`Io`、日志，第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
+  按 basalt 的习惯起名）→ **底下是系统调用**；中小的、重要的底层（任务池、协程、事件循环、通用分配器、JSON、正则、Unicode）自己用 basalt 写（参考成熟的库），
+  大的（Tracy、官方包里的 SQLite、FreeType……）直接调 C，经它们自己留的钩子接上我们的分配器、锁、日志（第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
 - **std 只放语言和系统离不开的**；大块的（HTTP、TLS、数据库、图片、字体、音频）做成**官方包**，和别的外部包一样按需引用（build.md 第 2 节）。
-- **选 C 库的标准**：C 接口（C++ 实现的有 C 接口也行，比如 enkiTS、Tracy）；许可宽松（MIT / BSD / zlib / 公有领域 / Apache-2.0）；Windows 和 Linux 都支持；
+- **选直接调的 C 库的标准**：C 接口（C++ 实现的有 C 接口也行，比如 Tracy、VMA）；许可宽松（MIT / BSD / zlib / 公有领域 / Apache-2.0）；Windows 和 Linux 都支持；
   还在维护；能用我们的 clang 从源码编。
 - **上层的规矩**：
   - 要分配内存的显式收 `Allocator`，要等 IO 的显式收 `Io`（Zig 0.17 的 `std.Io` 同样的做法），没有全局的隐式状态；
@@ -49,25 +50,25 @@
 
 | 模块 | 内容 | 底层 | 许可 |
 |---|---|---|---|
-| `std.mem` | `Allocator` 接口、arena、对象池、固定缓冲、调试分配器、通用分配器 | 通用分配器用 mimalloc | MIT |
+| `std.mem` | `Allocator` 接口、arena、对象池、固定缓冲、调试分配器、通用分配器 | 自己写（通用分配器参考 mimalloc） | — |
 | `std.thread` | 线程、线程名、优先级、亲和性、`park` / `unpark`、`sleep`、CPU 个数（第 2.1 节） | `CreateThread` / `pthread_create` | — |
 | `std.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
 | `std.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |
-| `std.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | enkiTS | zlib |
-| `std.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | minicoro（有栈的） | MIT-0 / 公有领域 |
-| `std.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：libuv + minicoro；阻塞版：系统调用 | MIT |
+| `std.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
+| `std.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
+| `std.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
 | `std.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
-| `std.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | utf8proc | MIT |
-| `std.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 浮点打印用 Ryu | Apache-2.0 / Boost |
-| `std.hash` | rapidhash（默认）、CRC32、BLAKE3 | rapidhash、BLAKE3 的 C 实现 | MIT、CC0 / Apache-2.0 |
-| `std.regex` | 正则（编译期检查写法，JIT） | PCRE2 | BSD-3 |
-| `std.json` | 解析、生成；靠编译期反射直接对上结构体 | yyjson | MIT |
+| `std.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
+| `std.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点打印参考 Ryu） | — |
+| `std.hash` | rapidhash（默认）、CRC32、BLAKE3 | 自己写 | — |
+| `std.regex` | 正则（编译期检查写法、编成状态表；线性时间，不做反向引用和环视） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
+| `std.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
-| `std.fs` / `std.path` / `std.process` / `std.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统、libuv | — |
+| `std.fs` / `std.path` / `std.process` / `std.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统 | — |
 | `std.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
-| `std.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | Tracy（`TracyC.h`） | BSD-3 |
+| `std.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
 | `std.c` | C 的基本类型（`c_int`……）、C 字符串互转 | — | — |
 
@@ -263,7 +264,7 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 
 ## 3. 任务、协程、IO
 
-### 3.1 任务池 `std.tasks`（底下是 enkiTS）
+### 3.1 任务池 `std.tasks`（自己写的工作窃取，参考 enkiTS）
 
 ```zig
 var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 主线程也干活
@@ -277,7 +278,7 @@ try tasks.group(&pool) |g| {
     lv.tex  = try tex.await();
 };
 
-// 按范围切开并行算：切块交给 enkiTS
+// 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
 try tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
     for (r.start..r.end) |i| pixels[i] = shade(i);
 });
@@ -290,12 +291,12 @@ const f = pool.run_on(.main, upload_texture, .{ &tex });
 /* parallel_for：lambda 生成 static 函数 + 栈上的上下文（parallel_for 等全部做完才返回，所以放栈上没问题） */
 static void app_render_l1(void *ctx_, std_tasks_Range r) { /* for (i = r.start; i < r.end; i++) … */ }
 std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1024 }, (bs_fn_std_tasks_Range_void){ app_render_l1, &l1 });
-/* 里面：enkiCreateTaskSet / enkiAddTaskSetMinRange / enkiWaitForTaskSet */
+/* 里面：按 min_range 切块、推进当前线程的双端队列、等待时自己也跑 */
 ```
 
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
-- 任务里 `await` 别的任务时，这个线程先去干别的任务（enkiTS 的 `WaitForTask` 会帮着跑），不会因为等待把池子占死。
-- 优先级 `.high` / `.normal` / `.low`（对上 enkiTS 的优先级）；取消是协作的：长任务里时不时看 `g.canceled()`。
+- 任务里 `await` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
+- 优先级 `.high` / `.normal` / `.low`（每个优先级一组队列）；取消是协作的：长任务里时不时看 `g.canceled()`。
 
 边界情况：
 
@@ -312,7 +313,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 | 要可重复的顺序（测试、查问题） | `Pool.init(.{ .threads = 0 })`：所有任务按 `spawn` 的顺序在调用的线程上跑 |
 | 数据竞争 | 不查（不追求安全）；`--tsan` 打开 clang 的 ThreadSanitizer（只在 Linux） |
 
-### 3.2 协程 `std.co`（底下是 minicoro）
+### 3.2 协程 `std.co`（自己写；有栈的切栈在运行时，参考 minicoro）
 
 ```zig
 // 按帧推进的脚本：每帧 resume 一次
@@ -331,8 +332,8 @@ scope g = try co.Gen(u32).init(a, count_to, .{ 10 });
 while (g.next()) |x| io.print($"{x}\n");     // 中途 break：scope 结束时取消它，它的 defer 照跑
 ```
 
-- 栈大小可配（默认 56 KB，minicoro 的默认），栈从分配器拿；调试器里每个协程是一段独立的栈。
-- 生成的 C 就是 `mco_create` / `mco_resume` / `mco_yield` / `mco_push` / `mco_pop`。
+- 栈大小可配（默认 56 KB，同 minicoro 的默认），栈从分配器拿；调试器里每个协程是一段独立的栈。
+- 切栈是运行时里的一小段汇编（Win64 和 SysV 各一份，存取该保存的寄存器，Windows 上连 TIB 里的栈范围一起换），别的都是 basalt。
 - 无栈的也在这里（用户 2026-12-09 定加回 `async` / `yield`，和有栈的同一批做）：`async fn` 的帧由编译器生成（syntax.md 第 19.1 节），`co.Gen(T)` 的 `next()`、
   `co.Task(T)` 交给 `Io` 的事件循环推；一个协程只占一个帧，适合几十万个轻量任务。上面的生成器写成无栈的就是 `async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }`。
 
@@ -342,8 +343,8 @@ while (g.next()) |x| io.print($"{x}\n");     // 中途 break：scope 结束时�
 |---|---|
 | 销毁一个挂着的协程 | 先 `co.cancel(c)`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` / `scope` 都跑；直接销毁挂着的协程 debug 档 panic（它的 `defer` 不会跑） |
 | 让出的函数 | 都返回 `error{canceled}!void`，所以要 `try`：取消靠它一路退出来 |
-| 协程栈溢出 | debug 档栈的末尾放一页保护页（minicoro 的虚拟内存分配），溢出时崩溃处理打出"协程栈溢出"和是哪个协程；release 档按配的大小，文档建议按用途配 |
-| 在别的线程 `resume` | 默认协程绑在创建它的线程上（线程局部变量、minicoro 的"当前协程"都是按线程的），换线程 debug 档 panic；要能换的创建时写 `.migratable = true` |
+| 协程栈溢出 | debug 档栈的末尾放一页保护页（按页分配栈），溢出时崩溃处理打出"协程栈溢出"和是哪个协程；release 档按配的大小，文档建议按用途配 |
+| 在别的线程 `resume` | 默认协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的），换线程 debug 档 panic；要能换的创建时写 `.migratable = true` |
 | 拿着线程锁让出 | debug 档 panic |
 | 生成器做完了还 `next` | 返回 `null` |
 | 协程里调 C 库 | 可以（C 代码就跑在协程的栈上）；C 库要是自己拿锁、存线程局部状态，跨让出时照 C 库的规矩 |
@@ -354,18 +355,18 @@ while (g.next()) |x| io.print($"{x}\n");     // 中途 break：scope 结束时�
 
 | 实现 | 做法 | 什么时候用 |
 |---|---|---|
-| `io.Evented` | libuv 的事件循环 + minicoro：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
+| `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring，老内核退回 epoll）+ 协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
 
 能做的：
 
-- **文件**：打开、读写（含按偏移）、`stat`、改名、删除、遍历目录、建目录、文件锁、原子替换、**监视文件变化**（libuv 的 `fs_event`：热重载、资源热加载用）；
+- **文件**：打开、读写（含按偏移）、`stat`、改名、删除、遍历目录、建目录、文件锁、原子替换、**监视文件变化**（`ReadDirectoryChangesW` / inotify：热重载、资源热加载用）；
 - **网络**：`TcpListener` / `TcpStream`、`UdpSocket`、DNS 解析、本地管道（Windows 命名管道、Unix 域套接字）；
 - **进程**：起子进程（带管道）、等待、结束整棵进程树；
 - **时间**：`sleep`、计时器、截止时间；**终端**：标准输入输出、原始模式；**信号**：Ctrl-C；
 - **并发**：任务组、`Future.await` / `cancel`、超时、`select`；协程之间用的 `Queue(T)`（有界、能关）、`Mutex`、`RwLock`、`Semaphore`（限制同时几个，比如最多 8 个下载）、
   `Condition`、`Event`、`Barrier`——和 `std.sync` 同名同用法，只是等待时让出协程而不是让线程睡；
-- **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 libuv 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.tasks` 的任务。
+- **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.tasks` 的任务。
 
 ```zig
 fn serve(io: Io, a: mem.Allocator) !void {
@@ -486,7 +487,7 @@ simd.each(8, xs, ys) |x, y| {
 
 ## 5. 其他模块和它们的边界
 
-- **`std.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，底下 mimalloc，线程安全）、
+- **`std.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc 的设计：线程本地的堆、按大小分页、跨线程的释放延后归还）、
   `Debug`（查泄漏、打分配处的 `.bsl` 行、释放后隔离一段时间查"用了已释放的"、查重复释放和"用错分配器释放"）；测试里默认用 `Debug`。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。
@@ -496,11 +497,11 @@ simd.each(8, xs, ys) |x, y| {
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希默认带随机种子（防碰撞攻击），测试里固定种子。
 - **`std.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
-- **`std.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，按 utf8proc）、`text.width(s)`（终端显示宽度）、大小写、规范化。
+- **`std.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写、规范化。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
-- **`std.fmt`**：插值字符串的实现；整数自己写、浮点打印用 Ryu（最短、往返不丢）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
+- **`std.fmt`**：插值字符串的实现；整数自己写、浮点打印自己写（照 Ryu 的算法：最短、往返不丢）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
-- **`std.json`**：yyjson 解析成它的 DOM，再按编译期反射直接对上结构体（`json.parse(User, a, text, .{})`）；生成同理。
+- **`std.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 和本地）、格式化。
@@ -548,13 +549,13 @@ simd.each(8, xs, ys) |x, y| {
 | 文档注释 `///`、`//!` | 第 1 节 |
 | 类型转换的规则 | 第 2.1 节 |
 
-## 9. 钩子：给 C / C++ 库用的接口和 fork 的接入点（用户 2026-12-09 定）
+## 9. 钩子：给直接调的 C / C++ 库用的接口（用户 2026-12-09 定；12-10 改成不 fork）
 
-第三方 C / C++ 库尽量 fork、接进我们的系统（规矩见 [build.md](build.md) 第 5.1 节）。同一天用户又定：和 C++ 只经 C 接口互通，
-**C++ 库也经钩子共用我们的线程池、内存、锁**：basalt 把这些操作导出成 C 的钩子，库用它们自己留的钩子接上，钩子不够就适当 fork 改（[syntax.md](syntax.md) 第 17.5 节）。
-两层：
+中小的底层自己用 basalt 写，大的 C / C++ 库直接调（[build.md](build.md) 第 5.1 节，用户 2026-12-10 定）。和 C++ 只经 C 接口互通，
+**直接调的库经钩子共用我们的线程池、内存、锁**：basalt 把这些操作导出成 C 的钩子，库用它们自己留的钩子接上（[syntax.md](syntax.md) 第 17.5 节）；
+钩子不够的地方先忍着用，只有缺了非要不可的才 fork。两层：
 - **basalt 这边的钩子**：std 导出的 C 函数和函数表（`basalt_std.h`，第 9.1 节），加上给 C++ 的几个只有头文件的适配器（`basalt_std.hpp`，第 9.2 节）。
-- **每个库的接线**：把库自己的钩子（函数指针、回调结构体、虚接口、宏）填上我们的函数，几十行 C / C++，放在 fork 或包里（第 9.3 节）。手写，不生成。
+- **每个库的接线**：把库自己的钩子（函数指针、回调结构体、虚接口、宏）填上我们的函数，几十行 C / C++，放在包里（第 9.3 节）。手写，不生成。
 
 ### 9.1 `basalt_std.h`
 
@@ -572,24 +573,25 @@ std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_st
 
 ### 9.2 `basalt_std.hpp`：给 C++ 的适配器
 
-只有头文件，只调 `basalt_std.h` 的 C 函数；fork 的 C++ 库用它换掉自己的 `std::mutex`、`new`、线程池：
+只有头文件，只调 `basalt_std.h` 的 C 函数；C++ 库的接线文件用它填上库的分配、锁、作业的钩子：
 
 | 适配器 | C++ 那边得到什么 |
 |---|---|
 | `bs::memory_resource`（继承 `std::pmr::memory_resource`，包一个 `bs_Allocator`） | `std::pmr::vector` 这类容器走 basalt 的分配器（可以是调用方传进来的 arena） |
 | `bs::allocator<T>` | 普通 STL 容器的分配器参数、库自己的 `Allocator` 模板参数 |
 | `basalt_new_delete.hpp`：全局 `operator new` / `delete`（含对齐、`nothrow`、带大小的）换成 `bs_c_*` | 没留分配器钩子的 C++ 库也走我们的分配器；整个程序只能有一份（同 mimalloc 的 `mimalloc-new-delete.h`） |
-| `bs::mutex` / `bs::shared_mutex`（满足 Lockable / SharedLockable） | `std::lock_guard`、`std::scoped_lock`、`std::unique_lock`、`std::shared_lock`、`std::condition_variable_any` 照用；fork 时把 `std::mutex` 换成它 |
+| `bs::mutex` / `bs::shared_mutex`（满足 Lockable / SharedLockable） | `std::lock_guard`、`std::scoped_lock`、`std::unique_lock`、`std::shared_lock`、`std::condition_variable_any` 照用；给留了锁宏的库（VMA 的 `VMA_MUTEX`）填它 |
 | `bs::parallel_for(n, grain, f)` / `bs::task_group` | 库自己的并行循环、任务组投到进程的任务池 |
 | `bs::log(level, module, fmt, …)` | 库的日志接到 `bs_log` |
 
 - 钩子里不许抛 C++ 异常：适配器的函数都是 `noexcept`，分配失败时 `bs::allocator` / `operator new` 照 C++ 的规矩抛 `std::bad_alloc`（抛在 C++ 的帧里，不穿过 basalt）。
 
-### 9.3 每一类接入点在 fork 里改什么
+### 9.3 每一类接入点怎么接
 
-"有现成钩子的"一栏里，标了✓的是 2026-12-09 对着 `C:\code\refs` 里的源码核实过的。
+"有现成钩子的"一栏里，标了✓的是 2026-12-09 对着 `C:\code\refs` 里的源码核实过的；表里列的 yyjson、PCRE2、libuv、enkiTS 现在自己写（第 1 节），留着当钩子写法的参考。
+"改什么"一栏只在不得不 fork 时用。
 
-| 接入点 | 改什么 | 有现成钩子、不用改源码的 |
+| 接入点 | 改什么（fork 时） | 有现成钩子、不用改源码的 |
 |---|---|---|
 | 分配器 | `malloc` / `free` 改成 `bs_alloc` / `bs_free`，用调用方传进来的 `bs_Allocator`（加一个上下文参数）；只能全局换的用 `bs_c_malloc` 这组；C++ 库实在没有钩子就用 `basalt_new_delete.hpp` | C：yyjson（`yyjson_alc`）✓、zstd（`ZSTD_customMem`）、FreeType（`FT_Memory`）、miniaudio、PCRE2（general context）✓、SQLite（`SQLITE_CONFIG_MALLOC`）、stb（`STBI_MALLOC` 宏）、libuv（`uv_replace_allocator`）、meshoptimizer（`meshopt_setAllocator`）✓、HarfBuzz（`hb_malloc_impl` 这组宏）✓、flecs（`ecs_os_api_t` 的 `malloc_` 这组）✓；C++：Jolt（`JPH::Allocate` / `AlignedAllocate` 这几个全局函数指针）✓、enkiTS（`CustomAllocator`）✓、Recast / Detour（`rcAllocSetCustom` / `dtAllocSetCustom`）✓、ozz-animation（`SetDefaulAllocator`）✓、VMA（`VMA_SYSTEM_ALIGNED_MALLOC` 宏、`VkAllocationCallbacks`）✓ |
 | 线程、线程池 | 开线程改成 `bs_thread_spawn`；自带的线程池改成 `bs_tasks_spawn` / `bs::parallel_for`（整个进程一个池子，不会几个库各开一堆线程抢 CPU） | Jolt（继承 `JobSystemWithBarrier`，`QueueJob` / `QueueJobs` 投到 `bs_tasks`，例子在 syntax.md 第 17.5 节）✓、flecs（`ecs_os_api_t` 的 `thread_new_` / `task_new_`）✓ |
@@ -604,15 +606,17 @@ std 里用 `@export` 导出一组 C 函数，编译器生成头文件 `basalt_st
 
 ### 9.4 `*_bs` 入口：C 里用我们的类型
 
+给直接调的库写的 C 垫片（放在包的 `"sources"` 里，几十行）可以用我们运行时的类型当入口，basalt 那边看到的就是原生的签名（不必再包一层）：
+
 ```c
-/* zstd 的 fork 里加的 zstd_bs.h */
+/* compress 包里的 zstd_bs.h：垫在 zstd 的 C 接口上 */
 #include "basalt_rt.h"
 #include "bs_errors.h"          /* 编译器生成：BS_ERR_dst_too_small …… */
 bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8 src, int level);
 ```
 
 ```zig
-// fork 里另放一个 errors.bsl，声明这个库会返回的错误（编译器统一编号、生成 bs_errors.h）
+// 包里另放一个 errors.bsl，声明这个库会返回的错误（编译器统一编号、生成 bs_errors.h）
 pub const ZstdError = error { dst_too_small, corrupted, out_of_memory };
 
 // 用的地方（package.jsonc 里 strip_prefix: ["ZSTD_bs_"]）
@@ -628,19 +632,13 @@ const size_t n = t1.value;
 - 读头文件时 `bs_slice_*`、`bs_res_*`、`bs_opt_*`、`bs_err`、`bs_Allocator`、`bs_Io` 这些运行时类型映射回 basalt 的切片、错误联合、可选、`Allocator`、`Io`（[syntax.md](syntax.md) 第 17.7 节），所以 `*_bs` 入口在 basalt 里就是原生的签名，不要封装层。
 - 构建顺序：先跑前端、生成 `bs_errors.h` 和 `basalt_std.h`，再编 C 源码（[build.md](build.md) 第 4.1 节的第 3、4 步本来就是这个顺序）。
 
-### 9.5 先 fork 哪些
+### 9.5 直接调的库怎么接
 
-| 库 | 接哪些 |
+| 库 | 接哪些（都用它自己的钩子，不改源码） |
 |---|---|
-| libuv | 分配器、`bs_thread_spawn`、它的文件线程池改成 `bs_tasks`、日志 |
-| enkiTS | 它就是 `std.tasks` 的底：分配器、线程名、Tracy；`bs_tasks_*` 由它实现 |
-| minicoro | 分配器（栈从 `Allocator` 拿）、debug 档的栈保护页、协程名给调试器和 Tracy |
-| yyjson | 分配器（`yyjson_alc`）、`*_bs` 入口（切片进、错误值出） |
-| PCRE2 | 分配器（general context）、`*_bs` 入口 |
-| Tracy | 分配器、线程名、和 `std.prof` 对上 |
-| VMA、HarfBuzz（C++ 引擎在用） | VMA：分配宏、`VMA_MUTEX` / `VMA_RW_MUTEX` 换成 `bs::mutex` / `bs::shared_mutex`；HarfBuzz：`hb_malloc_impl` 这组宏 |
-| Jolt、meshoptimizer、Recast（用到时） | Jolt：分配的函数指针 + `JobSystem`；meshoptimizer、Recast：分配器钩子（不用改源码） |
+| Tracy | 客户端从源码编进 `deps`，`std.prof` 包 `TracyC.h`；线程名、锁、分配从 std 报过去（第六批） |
+| VMA、HarfBuzz（C++ 引擎在用） | VMA：`VkAllocationCallbacks` / `VMA_SYSTEM_ALIGNED_MALLOC`、`VMA_MUTEX` / `VMA_RW_MUTEX` 填 `bs::mutex` / `bs::shared_mutex`；HarfBuzz：`hb_malloc_impl` 这组宏 |
+| Jolt、meshoptimizer、Recast（用到时） | Jolt：分配的函数指针 + `JobSystem`；meshoptimizer、Recast：分配器钩子 |
+| 官方包里的（SQLite、mbedTLS、FreeType、zstd、miniaudio……） | 用到时接各自的分配、锁、日志钩子（SQLite 的 `SQLITE_CONFIG_MALLOC` / `MUTEX` / VFS 接 `Io`） |
 
-- 跟着用它的 std 模块走（[plan.md](plan.md)）：yyjson、PCRE2（还有 utf8proc、Ryu）第五批，enkiTS、Tracy 第六批，minicoro、libuv 第七批。
-
-官方包里的（SQLite、mbedTLS、FreeType、HarfBuzz、zstd、miniaudio……）用到时再 fork；SQLite、mbedTLS 这类大的、安全相关的以钩子为主。
+原来列在这里先 fork 的 libuv、enkiTS、minicoro、yyjson、PCRE2（还有 mimalloc、utf8proc、Ryu）改成自己写（用户 2026-12-10 定，第 1 节、build.md 第 5.1 节）。

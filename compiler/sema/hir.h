@@ -64,6 +64,9 @@ struct Function {
     // lambda 抓到的外层变量：上下文（params[0]）的第 j 个字段是 captured[j] 的地址（#fn_box 的是值）；调试信息按原名记
     std::vector<Local *> captured;
     bool captured_by_value = false;
+    // extern / export：按 C 的调用约定传参（检查完由 cinterop/abi.cpp 让 clang 算）；variadic：extern fn f(a: T, ...)
+    const struct CPlan *c_plan = nullptr;
+    bool variadic = false;
     std::string section, target_features; // @section(".x")、@target("avx512f")（已经是 +avx512f 的样子）
 };
 
@@ -559,6 +562,21 @@ struct Test {
 };
 
 // 整个程序：入口文件和它 import 的同文件夹的模块（modules[0] 是入口）、std 的临时部分
+// 按 C 的调用约定传的一个参数 / 返回值（cinterop/abi.cpp 照 clang 的 ABIArgInfo 记的，spikes/cimport.h 验证过）。和 LLVMContext 无关：
+// 类型写成 IR 的文字（"i64"、"{ double, double }"、"<2 x float>"），生成时各自解析
+struct CArg {
+    enum class Kind : u8 { direct, extend, indirect, ignore } kind = Kind::ignore;
+    std::string coerce;           // direct / extend：按什么类型传
+    bool flatten = false;         // direct 且 coerce 是结构体：拆成几个参数
+    bool byval = false;           // indirect：SysV 上按值压栈；Win64 上传调用方拷贝的地址
+    bool sext = false, zext = false;
+    unsigned align = 0; // indirect 的对齐
+};
+struct CPlan {
+    CArg ret;
+    std::vector<CArg> args; // 固定的参数；变参部分按 C 的默认提升（检查时做好）直接传
+};
+
 struct Program {
     std::vector<ModuleInfo> modules;
     // 错误的编号：程序里出现过的错误名字排好序从 1 起（检查完定）；error_names[编号] 是名字，[0] 空着

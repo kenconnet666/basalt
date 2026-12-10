@@ -8,6 +8,7 @@
 #include "codegen/codegen.h"
 
 #include <llvm/ADT/StringMap.h>
+#include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
@@ -15,6 +16,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/ModRef.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/SourceMgr.h>
 
 #include <map>
 
@@ -39,7 +41,18 @@ struct Val {
 struct FnInfo {
     llvm::Function *fn = nullptr;
     bool sret = false;
+    bool c = false;              // extern 的 C 函数：按 C 的调用约定（CLower）
     std::vector<unsigned> first; // 每个参数占的第一个 IR 参数
+};
+
+// hir::CPlan 在这个 LLVMContext 里排出的函数类型和 ABI 属性（同 spikes/cimport.h 的 lay_out）
+struct CLower {
+    llvm::FunctionType *fty = nullptr;
+    llvm::AttributeList attrs;
+    bool sret = false;
+    llvm::Type *ret = nullptr;          // direct / extend 的返回值按什么类型
+    std::vector<llvm::Type *> coerce;   // 每个参数的 coerce 类型（indirect / ignore 的为空）
+    std::vector<unsigned> first, count; // 每个参数占的第一个 IR 参数、几个
 };
 
 class Emitter {
@@ -62,7 +75,10 @@ public:
         for (hir::Global *g : P.globals)
             if (g->module == k_) global(g);
         for (hir::Function *f : P.functions)
-            if (f->module == k_ && f->body && !f->comptime_only) define(f);
+            if (f->module == k_ && f->body && !f->comptime_only) {
+                define(f);
+                if (f->is_export && f->c_plan) c_thunk(f);
+            }
         if (o_.entry != Entry::program) {
             if (k_ == 0) test_main();
         } else if (P.main && P.main->module == k_) {
@@ -576,8 +592,19 @@ private:
         FnInfo &info = fns_[f];
         if (info.fn) return info;
         Type *rt = f->type->ret;
+        if (f->is_extern && f->c_plan) { // C 的函数：照 clang 算的传法声明
+            const CLower &L = c_lower(f);
+            info.fn = llvm::Function::Create(L.fty, llvm::GlobalValue::ExternalLinkage, f->symbol, m_);
+            info.fn->setAttributes(L.attrs);
+            fn_attrs(info.fn);
+            if (rt->kind == TK::noreturn) info.fn->addFnAttr(llvm::Attribute::NoReturn);
+            info.c = true;
+            return info;
+        }
         auto *fty = lower_fn(f->type, info.sret, &info.first);
-        auto *fn = llvm::Function::Create(fty, external(f) ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, f->symbol, m_);
+        // export 的函数：体按 basalt 之间的约定叫 名字.impl，导出的名字给按 C 约定的转接函数（c_thunk）
+        std::string name = f->is_export && f->c_plan ? f->symbol + ".impl" : f->symbol;
+        auto *fn = llvm::Function::Create(fty, external(f) ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, name, m_);
         fn_attrs(fn);
         if (rt->kind == TK::noreturn) fn->addFnAttr(llvm::Attribute::NoReturn);
         // 属性（syntax.md 第 4.1 节）
@@ -890,6 +917,230 @@ private:
     void dead_block() { b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "dead", fn_)); }
 
     llvm::BasicBlock *new_block(const char *name) { return llvm::BasicBlock::Create(ctx_, name, fn_); }
+
+    // ------------------------------------------------------------ C 的调用约定（syntax.md 第 17 节；传法是 cinterop/abi.cpp 让 clang 算的）
+
+    llvm::Type *ir_type(const std::string &text) {
+        llvm::SMDiagnostic err;
+        llvm::Type *t = llvm::parseType(text, err, m_);
+        if (!t) llvm::report_fatal_error(llvm::Twine("bad C ABI type '") + text + "' (a compiler bug)");
+        return t;
+    }
+
+    const CLower &c_lower(const hir::Function *f) {
+        auto [it, fresh] = c_lowered_.try_emplace(f);
+        CLower &L = it->second;
+        if (!fresh) return L;
+        const hir::CPlan &p = *f->c_plan;
+        using K = hir::CArg::Kind;
+        std::vector<llvm::Type *> params;
+        llvm::Type *ret = b_.getVoidTy();
+        if (p.ret.kind == K::direct || p.ret.kind == K::extend) ret = L.ret = ir_type(p.ret.coerce);
+        L.sret = p.ret.kind == K::indirect;
+        if (L.sret) params.push_back(ptr_t());
+        for (const hir::CArg &a : p.args) {
+            L.first.push_back((unsigned)params.size());
+            llvm::Type *ct = a.kind == K::direct || a.kind == K::extend ? ir_type(a.coerce) : nullptr;
+            L.coerce.push_back(ct);
+            if (ct && a.flatten)
+                for (llvm::Type *e : cast<llvm::StructType>(ct)->elements()) params.push_back(e);
+            else if (ct) params.push_back(ct);
+            else if (a.kind == K::indirect) params.push_back(ptr_t());
+            L.count.push_back((unsigned)params.size() - L.first.back());
+        }
+        L.fty = llvm::FunctionType::get(ret, params, f->variadic);
+        llvm::AttributeList al;
+        if (p.ret.sext) al = al.addRetAttribute(ctx_, llvm::Attribute::SExt);
+        if (p.ret.zext) al = al.addRetAttribute(ctx_, llvm::Attribute::ZExt);
+        if (L.sret) {
+            llvm::AttrBuilder ab(ctx_);
+            ab.addStructRetAttr(mem_type(f->type->ret));
+            ab.addAttribute(llvm::Attribute::NoAlias);
+            ab.addAlignmentAttr(llvm::Align(std::max(1u, p.ret.align)));
+            al = al.addParamAttributes(ctx_, 0, ab);
+        }
+        for (size_t i = 0; i < p.args.size(); i++) {
+            const hir::CArg &a = p.args[i];
+            if (a.sext) al = al.addParamAttribute(ctx_, L.first[i], llvm::Attribute::SExt);
+            if (a.zext) al = al.addParamAttribute(ctx_, L.first[i], llvm::Attribute::ZExt);
+            if (a.kind == K::indirect && a.byval) {
+                llvm::AttrBuilder ab(ctx_);
+                ab.addByValAttr(mem_type(f->type->params[i]));
+                ab.addAlignmentAttr(llvm::Align(std::max(1u, a.align)));
+                al = al.addParamAttributes(ctx_, L.first[i], ab);
+            }
+        }
+        L.attrs = al;
+        return L;
+    }
+
+    // 内存里的值（addr，类型 t）按 coerce 的样子取出来（同 clang 的 CreateCoercedLoad）：coerce 比它大时经一块临时内存；结构体拆开时一个一个取
+    void c_load(llvm::Type *ct, bool flatten, llvm::Value *addr, const Type *t, std::vector<llvm::Value *> &out) {
+        uint64_t mem = size_of(t), cs = dl_.getTypeAllocSize(ct);
+        llvm::Align al = std::min(align_of(t), dl_.getABITypeAlign(ct));
+        if (cs > mem) {
+            llvm::Value *tmp = c_temp(ct);
+            b_.CreateMemCpy(tmp, dl_.getABITypeAlign(ct), addr, align_of(t), mem);
+            addr = tmp;
+            al = dl_.getABITypeAlign(ct);
+        }
+        if (flatten) {
+            auto *st = cast<llvm::StructType>(ct);
+            const llvm::StructLayout *lay = dl_.getStructLayout(st);
+            for (unsigned j = 0; j < st->getNumElements(); j++)
+                out.push_back(b_.CreateAlignedLoad(st->getElementType(j), b_.CreateStructGEP(st, addr, j), llvm::commonAlignment(al, lay->getElementOffset(j))));
+        } else {
+            out.push_back(b_.CreateAlignedLoad(ct, addr, al));
+        }
+    }
+    // 反过来：按 coerce 传进来 / 返回来的值放进内存（addr，类型 t）
+    void c_store(llvm::Type *ct, bool flatten, llvm::ArrayRef<llvm::Value *> vals, llvm::Value *addr, const Type *t) {
+        uint64_t mem = size_of(t), cs = dl_.getTypeAllocSize(ct);
+        bool via = cs > mem;
+        llvm::Value *dst = via ? c_temp(ct) : addr;
+        llvm::Align al = via ? dl_.getABITypeAlign(ct) : std::min(align_of(t), dl_.getABITypeAlign(ct));
+        if (flatten) {
+            auto *st = cast<llvm::StructType>(ct);
+            const llvm::StructLayout *lay = dl_.getStructLayout(st);
+            for (unsigned j = 0; j < vals.size(); j++)
+                b_.CreateAlignedStore(vals[j], b_.CreateStructGEP(st, dst, j), llvm::commonAlignment(al, lay->getElementOffset(j)));
+        } else {
+            b_.CreateAlignedStore(vals[0], dst, al);
+        }
+        if (via) b_.CreateMemCpy(addr, align_of(t), dst, dl_.getABITypeAlign(ct), mem);
+    }
+    llvm::Value *c_temp(llvm::Type *ct) {
+        llvm::IRBuilderBase::InsertPointGuard guard(b_);
+        b_.SetInsertPoint(alloca_point_);
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        auto *a = b_.CreateAlloca(ct, nullptr, "coerce");
+        a->setAlignment(dl_.getABITypeAlign(ct));
+        return a;
+    }
+
+    // 调 C 的函数：每个实参先放进一块内存，再按传法取出来（SROA 会消掉这层）；变参的部分检查时提升好了，直接传
+    Val c_call(hir::Function *f, llvm::Function *callee, llvm::ArrayRef<hir::Expr *> call_args, Type *ret_type, Span span, llvm::Value *dst) {
+        const CLower &L = c_lower(f);
+        const hir::CPlan &p = *f->c_plan;
+        using K = hir::CArg::Kind;
+        std::vector<llvm::Value *> args(L.fty->getNumParams(), nullptr);
+        llvm::Value *sret = nullptr;
+        if (L.sret) args[0] = sret = dst && cat(ret_type) == Cat::aggregate ? dst : new_slot(ret_type, "ret");
+        for (size_t i = 0; i < call_args.size(); i++) {
+            hir::Expr *a = call_args[i];
+            if (i >= p.args.size()) {
+                args.push_back(value(a).a);
+                continue;
+            }
+            const hir::CArg &ca = p.args[i];
+            if (cat(a->type) == Cat::none) {
+                emit(a);
+                continue;
+            }
+            llvm::Value *tmp = new_slot(a->type, "carg");
+            emit_into(a, tmp);
+            if (ca.kind == K::direct || ca.kind == K::extend) {
+                std::vector<llvm::Value *> vals;
+                c_load(L.coerce[i], ca.flatten, tmp, a->type, vals);
+                for (unsigned j = 0; j < vals.size(); j++) args[L.first[i] + j] = vals[j];
+            } else if (ca.kind == K::indirect) {
+                args[L.first[i]] = tmp; // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
+            }
+        }
+        at(span);
+        llvm::CallInst *call = b_.CreateCall(L.fty, callee, args);
+        call->setAttributes(L.attrs);
+        if (ret_type->kind == TK::noreturn) {
+            b_.CreateUnreachable();
+            dead_block();
+            return {};
+        }
+        if (cat(ret_type) == Cat::none) return {};
+        llvm::Value *res = sret;
+        if (p.ret.kind == K::direct || p.ret.kind == K::extend) {
+            res = dst && cat(ret_type) == Cat::aggregate ? dst : new_slot(ret_type, "cret");
+            c_store(L.ret, false, {call}, res, ret_type);
+        }
+        if (!res) return {};
+        if (cat(ret_type) == Cat::aggregate) {
+            if (dst && dst != res) store(dst, ret_type, {res});
+            return {res};
+        }
+        return load(res, ret_type);
+    }
+
+    // export 的函数给 C 调的入口：按 C 的约定收参数，转成 basalt 之间的约定调 名字.impl（只是转接，内联以后就没了）
+    void c_thunk(hir::Function *f) {
+        const CLower &L = c_lower(f);
+        const hir::CPlan &p = *f->c_plan;
+        using K = hir::CArg::Kind;
+        FnInfo &impl = declare(f);
+        auto *cf = llvm::Function::Create(L.fty, llvm::GlobalValue::ExternalLinkage, f->symbol, m_);
+        cf->setAttributes(L.attrs);
+        fn_attrs(cf);
+        llvm::Function *outer_fn = fn_;
+        llvm::Instruction *outer_point = alloca_point_;
+        fn_ = cf;
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", cf));
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        alloca_point_ = b_.CreateAlloca(b_.getInt8Ty(), nullptr, "alloca.point");
+        Type *rt = f->type->ret;
+        std::vector<llvm::Value *> args;
+        llvm::Value *ret_slot = nullptr;
+        if (impl.sret) {
+            ret_slot = L.sret ? cf->getArg(0) : new_slot(rt, "ret");
+            args.push_back(ret_slot);
+        }
+        for (size_t i = 0; i < f->type->params.size(); i++) {
+            Type *pt = f->type->params[i];
+            const hir::CArg &ca = p.args[i];
+            llvm::Value *slot = nullptr;
+            if (ca.kind == K::indirect) {
+                slot = cf->getArg(L.first[i]);
+            } else {
+                slot = new_slot(pt, "cparam");
+                if (ca.kind != K::ignore) {
+                    std::vector<llvm::Value *> vals;
+                    for (unsigned j = 0; j < L.count[i]; j++) vals.push_back(cf->getArg(L.first[i] + j));
+                    c_store(L.coerce[i], ca.flatten, vals, slot, pt);
+                }
+            }
+            switch (cat(pt)) {
+            case Cat::scalar: args.push_back(load(slot, pt).a); break;
+            case Cat::pair: {
+                Val v = load(slot, pt);
+                args.push_back(v.a);
+                args.push_back(v.b);
+                break;
+            }
+            case Cat::aggregate: args.push_back(slot); break;
+            case Cat::none: break;
+            }
+        }
+        llvm::CallInst *call = b_.CreateCall(impl.fn->getFunctionType(), impl.fn, args);
+        call->setAttributes(impl.fn->getAttributes());
+        if (rt->kind == TK::noreturn) {
+            b_.CreateUnreachable();
+        } else if (cat(rt) == Cat::none || p.ret.kind == K::ignore) {
+            b_.CreateRetVoid();
+        } else {
+            if (!ret_slot) { // 结果是标量 / 成对的：先放进内存
+                ret_slot = L.sret ? cf->getArg(0) : new_slot(rt, "ret");
+                store(ret_slot, rt, cat(rt) == Cat::pair ? Val{b_.CreateExtractValue(call, 0), b_.CreateExtractValue(call, 1)} : Val{call});
+            }
+            if (L.sret) {
+                if (ret_slot != cf->getArg(0)) store(cf->getArg(0), rt, {ret_slot});
+                b_.CreateRetVoid();
+            } else {
+                std::vector<llvm::Value *> vals;
+                c_load(L.ret, false, ret_slot, rt, vals);
+                b_.CreateRet(vals[0]);
+            }
+        }
+        alloca_point_->eraseFromParent();
+        alloca_point_ = outer_point;
+        fn_ = outer_fn;
+    }
 
     // ------------------------------------------------------------ 检查（debug 档）和 panic
 
@@ -1903,6 +2154,7 @@ private:
 
     Val call(hir::Call *c, llvm::Value *dst) {
         FnInfo &info = declare(c->callee);
+        if (info.c) return c_call(c->callee, info.fn, c->args, c->type, c->span, dst);
         return call_with(info.fn->getFunctionType(), info.fn, info.sret, info.fn->getAttributes(), c->type, c->args, nullptr, c->span, dst);
     }
 
@@ -2245,6 +2497,7 @@ private:
     llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;
+    std::map<const hir::Function *, CLower> c_lowered_; // extern / export 的 C 传法在这个模块里排出来的样子
     std::map<std::string, llvm::Constant *> strings_;
     llvm::StructType *slice_ty_ = nullptr;
     llvm::DIType *usize_di_ = nullptr;

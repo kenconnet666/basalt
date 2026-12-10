@@ -19,9 +19,9 @@
 | 第二批 ✅ | 错误和可选、`scope` / `defer` / `errdefer`、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc` 和依赖、`basalt test`、警告。常驻进程挪到第九批（自己定的，见常驻进程那行）。2026-12-10 做完 |
 | 第三批 ✅ | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`。2026-12-10 做完（另外做了：属性、`@delegate`、`distinct`、解构和声明字面量这些语法糖、`#hash`）；容器和哈希挪到第四批和 std 一起（自己定的：它们是 std 里用 basalt 写的模块，要 std 先接成真的包、分配器接口和测试分配器；它们要的语言特性这批都做了） |
 | 第四批 | `inline fn` 和尾随块、lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含查询当值、`into` 聚合、方法链）；std 接成真的包（io / fmt / mem / collections / hash / testing，容器和哈希从第三批挪来）、`@derive(.format)` |
-| 第五批 | 读 C 头文件（clang 进程内）、导出给 C（生成 C 头文件）、钩子（`basalt_std.h` / `.hpp`）、fork 第一批库、靠 C 库的 std；做完开始 L7（挑引擎的一个小模块移植） |
-| 第六批 | 线程、锁、原子、任务、`#Vector` / `#Matrix`、阻塞版 `Io` |
-| 第七批 | 协程（LLVM 的协程 pass，生成器 / 任务 / 异步序列；有栈的照留）、事件版 `Io`、`for await`、结构化并发；从第四批挪来的：查询当值、序列适配器的方法链 |
+| 第五批 | C 的调用约定、读 C 头文件（clang 进程内）、导出给 C（生成 C 头文件）、编包里的 C / C++ 源文件、钩子（`basalt_std.h` / `.hpp`）、自己写的 `text` / `json` / `regex`、直接调的大库（Tracy）；做完开始 L7（挑引擎的一个小模块移植） |
+| 第六批 | 线程、锁、原子、任务（自己写的工作窃取调度）、通用分配器 `mem.Gpa`（自己写）、`#Vector` / `#Matrix`、阻塞版 `Io` |
+| 第七批 | 协程（LLVM 的协程 pass，生成器 / 任务 / 异步序列；有栈的照留，自己写）、事件版 `Io`（自己写：IOCP、io_uring / epoll）、`for await`、结构化并发；从第四批挪来的：查询当值、序列适配器的方法链 |
 | 第八批 | 热重载（按函数打补丁）、`basalt debug`、覆盖率和消毒器、模糊测试块 |
 | 第九批 | 常驻进程（从第二批挪来）、LSP、编辑器插件、`basalt fmt` / `fix`、优化备注进 LSP |
 
@@ -30,7 +30,7 @@
 | 语言设计 | 写法和等价的 C（syntax.md） | ✅ | 用户 2026-12-08、12-09 定稿；12-09 直接出 IR 以后按建议改完（溢出、参数、泛型实例、符号名、位宽和 `packed struct`、`scope` 交出去、LINQ、协程、热重载、类型函数、`switch` 守卫……，第 23 节第 16 条）；运算符和语法糖（第 23 节第 17 条）是自己提的，用户 2026-12-09 同意（"都按你加的"） |
 | | 贴着 LLVM 的取舍（llvm.md） | ✅ | 用户 2026-12-09 定：协程用 LLVM 的 pass、加 `#Matrix`、建议加的写法都加、其余按建议；LLVM 现成的内建 / 属性 / pass / 运行时逐项核实 |
 | | 模块、包、测试、构建（build.md） | ✅ | 用户 2026-12-09 定；里面"生成的 `.h` / `.c`"这类说法按新路线理解，做到哪改哪 |
-| | 标准库和底层库（std.md） | ✅ | 用户 2026-12-09 定；第三方库照旧尽量 fork |
+| | 标准库和底层库（std.md） | ✅ | 用户 2026-12-09 定；2026-12-10 改了第三方库的做法：直接出 IR 以后不再“尽量 fork”，中小的、std 底下重要的自己用 basalt 写（参考原库），太大的直接调 C（build.md 第 5.1 节） |
 | | 编译器工程（compiler.md） | ✅ | C++ 的目录、约定、第一批；自己拟的，用户回复时只定了仓库重新 init，别的没提异议 |
 | | 规格条款（spec/） | ⬜ | 语言稳定以后再写（用户 2026-12-09 定）；在那之前 syntax.md、用例语料、`basalt explain` 就是规格 |
 | 验证 | 常驻进程里调 clang / LLVM 的库编 C（`spikes/inproc_clang`） | ✅ | 两个平台：进程内编、并行、预编译开头、内存不涨、出错和崩溃后接着用，daemon.md 第 2 节 |
@@ -39,7 +39,7 @@
 | | C++ 互通：编译器生成转接层 | 🔄 | 验证过（两个平台都通），用户 2026-12-09 改目标：只经 C 接口互通，C++ 库经钩子共用资源；验证程序删了（在提交 c018369 里），llvm.md 第 6 节 |
 | | 钩子怎么贴 IR | ✅ | `opt` 实测：分配器调用标 `allockind` 这组后没用上的分配会被删（经接口值也行）、函数表的槽标 `!invariant.load` 能提出循环、锁不能标内存效果，llvm.md 第 6 节 |
 | | 对照 LLVM 给前端作者的建议 | ✅ | llvm.md 第 7 节；规矩归到 compiler.md 第 4 节；"再过一遍 O2"的自查是 `basalt test-cases --o2-again`，CI 里跑 |
-| | 钩子的端到端验证 | ⬜ | 第五批：一个 fork 的 C++ 库（Jolt 或 VMA）接 `basalt_std.h` / `.hpp`，数分配、看作业跑在进程的任务池上 |
+| | 钩子的端到端验证 | ⬜ | 第五批：一个直接调的 C++ 库（VMA 或 Jolt）经它自己留的钩子接 `basalt_std.h` / `.hpp`，数分配、看作业跑在进程的任务池上 |
 | | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；暂不实测 |
 | | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |
 | 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ✅ | 第一批；预设 win-debug / win-release（llvm-mingw 的 clang++）、linux-debug / linux-release；`ci.ps1` 跑文档检查、两个平台的单元测试 + 用例 + 调试信息测试 |
@@ -69,14 +69,15 @@
 | | `basalt test` / `bench`、警告和 `--deny-warnings` | ✅ | 第二批：`test` 块、表测试、`bench` 块、`#expect` / `#expect_error`、`basalt test 文件 [-- 名字片段]` / `basalt bench` 做了（用例 `run/testing`、`run/table_test`、`sema/table_test`）；`basalt test 目录`、测试构建读进根包的所有文件做了；`--debug 名字` 跟常驻进程；警告 S101～S104、S106、S107 和 `--deny-warnings` 做了（用例 `sema/warnings`、`sema/imports_unused`；run/ 的用例不许有警告），`package.jsonc` 的 `"warnings"` 做了，S105（`@deprecated`）第三批做了 |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | 🔄 | 原定第二批，2026-12-10 挪到第九批和 LSP 一起（自己定的）：它主要服务 LSP、热重载、增量检查，现在命令行一次性跑已经够快，先把语言做全；崩溃隔离按建议做进程内 + 崩了重起（daemon.md 第 4 节）；运行时已经进程内编、按内容缓存 |
 | | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | 🔄 | 同上，第九批；命令行连它，它不在就一次性跑同一套代码 |
-| C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt、对不上的跳过并报出来 | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套）；用户 2026-12-09 定不保证什么都对得上 |
+| C / C++ 互通 | C 的调用约定 | 🟡 | 第五批做了（`compiler/cinterop/`）：检查完把 extern / export 的签名翻成 C 原型（basalt 的结构体、切片、可选、错误联合、带标签的联合翻成同样布局的 C 结构体），进程内交给 clang 的 CodeGen 算传法（ABIArgInfo），记成和 LLVMContext 无关的 `hir::CPlan`（类型写成 IR 的文字），生成时调 C 函数按它拆参数、export 的函数生成按 C 约定的转接函数（体叫 `名字.impl`）；变参的 `extern fn`（`...`，实参照 C 的默认提升，只收数和指针）；字符串字面量能给 `[*]const u8`；C 里没有的类型报 S030（用例 `run/c_abi`：结构体按值返回、`snprintf`）。还没做：`*fn` 的值和回调按 C 约定（转接函数）、export 的端到端用例（等包里的 C 源文件）、带结束符的指针 `[*:0]T` |
+| | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt、对不上的跳过并报出来、包里的 C / C++ 源文件 | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套）；用户 2026-12-09 定不保证什么都对得上 |
 | | 导出给 C：`export` / `@export`、生成 C 头文件、导不出去的报错 | ⬜ | 第五批；syntax.md 第 17.6 节 |
 | | 钩子：`basalt_std.h`（C）、`basalt_std.hpp`（C++ 适配器）、IR 里的标注 | ⬜ | 第五批；std.md 第 9 节、llvm.md 第 6 节；C++ 只经 C 接口和钩子（用户 2026-12-09 定） |
-| | fork 的规矩和第一批 fork（libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy；C++ 引擎在用的 VMA、HarfBuzz） | ⬜ | 用户 2026-12-09 定照旧尽量 fork、C++ 库也接钩子；跟着用它的 std 模块走 |
+| | 第三方库：自己写还是直接调（用户 2026-12-10 按建议定，取代 12-09 的“尽量 fork”） | 🟡 | 自己写（参考原库）：minicoro → `std.co` 的有栈协程（第七批）、enkiTS → `std.tasks`（第六批）、libuv → 事件版 `Io` 的 IOCP / io_uring / epoll 后端（第七批）、yyjson → `std.json`、PCRE2 → RE2 那样的 `std.regex`、utf8proc → `std.text`（表从 UCD 生成）、Ryu / rapidhash / CRC32 / BLAKE3（第五批起）。直接调 C（经它们自己留的钩子接上，不 fork）：Tracy、VMA、HarfBuzz，官方包里的 SQLite、mbedTLS、FreeType、zstd、miniaudio……；mimalloc 也自己写（用户 2026-12-10 定：`std.mem.Gpa`，参考它的设计，跟第六批的线程和原子）。理由和标准见 build.md 第 5.1 节 |
 | 标准库 | `io`、`fmt`、`mem`、`collections`、`hash`、`testing` | 🟡 | 第四批接成真的包：`import std.x` 按包的规矩找（只看得见 `std/index.bsl` 导出的；std 里的 `import std.mem` 从 std 的根按文件走），std 的文件夹是 `BASALT_STD`、不然从编译器的可执行文件往上找有 `std/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）；std 里的警告不报（同下载的包）。读进来的 std 模块都查（`io`、`fmt`、`mem`、`collections`、`hash`、`sort`、`testing` 都过了检查；`run/io` 跑了 buffered / bytes / `fmt.buf_print` / `alloc_print` / `parse_int` / `parse_f64` 和测试分配器）。为 std 补的写法：切片的 `.ptr`、`[*]T` 的切片（要写上界）和 `± n`、`*[N]T` → `[*]T`、`#const_cast`、`&.{ … }` 当常量切片（可改的切片只接空的）、`null` 落到 `E!?T`、extern 的参数和返回值能是 `?*T` / `?[*]T`、类型的方法里直接调它的别的函数（`mask(i)`）、接口里写 `inline fn` 的默认实现。改了 std（自己定的）：`c_allocator` / `testing.allocator` 用 basalt 写的结构体包运行时的标量函数（不用 extern 返回接口值，那要第五批的 C 调用约定）；`Reader.read_exact` 的 self 改成 `*Self`（它调的 `read` 要改 self）。容器、内存的用例也跑了（`run/collections`：List / HashMap / Set / ArrayHashMap / 哈希；`run/containers`；`run/memory`：Arena / FixedBuffer / Pool / 自己写的分配器、测试分配器报泄漏的位置）；运行时打调用栈、泄漏处时在当前目录下面的路径显示成相对的（同 panic 的位置）。 |
-| | `text`、`json`、`regex`、`time`、`log`、`c` | ⬜ | 第五批（靠 utf8proc、yyjson、PCRE2）；`json` 做了接上 `schema.parse` 和 `schema.of(T)`（第四批挪来的） |
-| | `thread`、`sync`、`atomic`、`tasks`、`simd`、`math`（矩阵）、阻塞版 `Io` | ⬜ | 第六批 |
-| | `co`、事件版 `Io`（网络、计时器、文件监视、`select`、取消、超时） | ⬜ | 第七批 |
+| | `text`、`json`、`regex`、`time`、`log`、`c` | ⬜ | 第五批，自己写（参考 utf8proc、yyjson / simdjson、RE2）；`json` 做了接上 `schema.parse` 和 `schema.of(T)`（第四批挪来的） |
+| | `thread`、`sync`、`atomic`、`tasks`、`simd`、`math`（矩阵）、阻塞版 `Io` | ⬜ | 第六批；`tasks` 自己写（工作窃取，参考 enkiTS、Zig、Rayon）；`mem.Gpa` 自己写（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc），做好以前用 `mem.CAllocator` |
+| | `co`、事件版 `Io`（网络、计时器、文件监视、`select`、取消、超时） | ⬜ | 第七批；自己写（有栈协程的切栈放运行时，参考 minicoro；事件循环参考 libuv、Zig 的 `std.Io`、mio） |
 | 热重载 | 按函数打补丁、`on_reload` | ⬜ | 第八批；用户 2026-12-09 按建议定，取代 cr.h；补丁链接器用存档的（`patchlink_*`、`pdb_win32.c`，在 `C:\code\basalt-llvm`） |
 | 工具 | LSP、VS Code 和 JetBrains 插件 | ⬜ | 第九批；从存档 `C:\code\basalt-llvm` 的 `daemon/lsp`、`editors/` 拷 |
 | | `basalt fmt` / `explain` / `fix`、优化备注 | ⬜ | 第九批（`explain` 跟报错一起早做） |

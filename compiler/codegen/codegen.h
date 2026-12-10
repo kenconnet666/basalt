@@ -1,5 +1,5 @@
-// 后端：HIR → LLVM IR（emit_ir.cpp）、目标机器 / 优化 / 目标文件（target.cpp）、工具链：找 clang、进程内编 C、链接（toolchain.cpp）。
-// 等第五批读 C 头文件时，进程内编 C 的部分挪进 cinterop/；文件多了再把 codegen 和 backend 分开（docs/compiler.md 第 1 节）。
+// 后端：HIR → LLVM IR（emit_ir.cpp）、目标机器 / 优化 / 目标文件（target.cpp）、工具链：找 clang、编运行时、链接（toolchain.cpp）。
+// 进程内跑 clang、和 C 互通在 cinterop/；文件多了再把 codegen 和 backend 分开（docs/compiler.md 第 1 节）。
 #pragma once
 
 #include "sema/hir.h"

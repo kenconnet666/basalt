@@ -399,6 +399,7 @@ hir::Function *Checker::new_function(const FnDecl *f, NamedType *owner) {
     fn->span = f->span;
     fn->is_extern = f->is_extern;
     fn->is_export = f->is_export;
+    fn->variadic = f->is_variadic;
     fn->display = owner ? owner->display + "." + f->name.str() : f->name.str();
     fn->symbol = (f->is_extern || f->is_export) ? f->name.str() : symbol_name(f->name, owner);
     fn->module = unit_;
@@ -464,16 +465,7 @@ void Checker::resolve_signature(hir::Function *fn) {
     self_type_ = outer_self;
     fn_attrs(fn, f);
     if (f->is_inline) fn->inline_ = hir::Function::Inline::always; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
-    if (f->is_extern || fn->is_export) {
-        // C 的调用约定：这一批只有标量（结构体、切片怎么传要按 clang 算，第五批）
-        auto scalar = [](Type *t) {
-            if (auto *o = dyn_cast<OptionalType>(t)) return o->is_pointer(); // ?*T / ?[*]T：C 里可以是空的指针
-            return t->is_int() || t->is_float() || t->kind == TK::bool_ || t->kind == TK::pointer || t->kind == TK::void_ || t->kind == TK::error;
-        };
-        bool ok = scalar(ret);
-        for (Type *t : params) ok = ok && scalar(t);
-        if (!ok) D.error("S005", f->name_span, "passing structs or slices to / from C is not supported yet (comes in batch 5)");
-    }
+    // extern / export 的按 C 的调用约定传：检查完由 cinterop/abi.cpp 让 clang 算（C 里没有的类型在那里报 S030）
     if (f->is_extern) {
         if (f->body && !isa<Unsupported>(f->body)) D.error("S002", f->body->span, "an extern function has no body");
     } else if (!f->body) {

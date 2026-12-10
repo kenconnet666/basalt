@@ -1,4 +1,5 @@
 #include "build/driver.h"
+#include "cinterop/cinterop.h"
 
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/Support/FileSystem.h>
@@ -352,6 +353,14 @@ bool Frontend::check_all(llvm::raw_ostream &diag) {
     return diags.errors() == 0;
 }
 
+// 检查完：extern / export 的函数按 C 的调用约定传参，让 clang 算传法（cinterop/abi.cpp）；只报这一步新加的诊断
+bool Frontend::plan_c(const Toolchain &tc, llvm::raw_ostream &diag) {
+    size_t before = diags.count();
+    bool ok = plan_c_calls(tc, *program, diags);
+    for (size_t i = before; i < diags.count(); i++) diags.render_one(diag, diags.all()[i]);
+    return ok;
+}
+
 // ---------------------------------------------------------------- 生成
 
 namespace {
@@ -394,7 +403,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     Frontend fe;
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
-    if (!fe.load(o.input, diag) || !fe.check_all(diag)) return false;
+    if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
     if (o.deny_warnings && fe.diags.warnings()) {
         diag << "error: " << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors\n";
         return false;
@@ -465,7 +474,6 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 }
 
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
-    (void)tc;
     Frontend fe;
     if (!fe.load(o.input, llvm::errs())) return 1;
     if (what == "tokens") {
@@ -481,7 +489,7 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
         return diags.errors() ? 1 : 0;
     }
     if (what == "llvm") {
-        if (!fe.check_all(llvm::errs())) return 1;
+        if (!fe.check_all(llvm::errs()) || !fe.plan_c(tc, llvm::errs())) return 1;
         for (unsigned k = 0; k < fe.program->modules.size(); k++) {
             llvm::LLVMContext ctx;
             std::unique_ptr<llvm::Module> m;

@@ -1,0 +1,257 @@
+// extern / export 的函数按 C 的调用约定传参（syntax.md 第 17 节）。做法（自己定的，spikes/cimport.h 验证过）：每个函数的签名翻成一条 C 原型
+// （basalt 的结构体这些翻成同样内存布局的 C 结构体），整段交给进程内的 clang，用它的 CodeGen 算出每个参数、返回值怎么传（ABIArgInfo），
+// 记成和 LLVMContext 无关的 hir::CPlan；生成时（emit_ir.cpp）照着拆参数。类型只管内存里的样子（大小、对齐、字段的种类），指针一律是 void *。
+#include "cinterop/cinterop.h"
+
+#include <clang/AST/ASTConsumer.h>
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/Decl.h>
+#include <clang/CodeGen/CGFunctionInfo.h>
+#include <clang/CodeGen/CodeGenABITypes.h>
+#include <clang/CodeGen/ModuleBuilder.h>
+#include <clang/Frontend/CompilerInstance.h>
+#include <clang/Frontend/MultiplexConsumer.h>
+#include <llvm/IR/DerivedTypes.h>
+#include <llvm/IR/LLVMContext.h>
+
+#include <map>
+
+namespace bs {
+
+namespace {
+
+using Kind = clang::CodeGen::ABIArgInfo::Kind;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+// basalt 的类型 → C 的写法（同 basalt 的内存布局，compiler.md 第 4 节）；结构体这些第一次用到时在 defs 里定义
+class CTypes {
+public:
+    std::string defs;
+
+    // 参数 / 返回值的类型；C 里没有的给空，why 说原因
+    std::string of(const Type *t, std::string &why) {
+        if (auto it = named_.find(t); it != named_.end()) return it->second;
+        switch (t->kind) {
+        case TK::void_: case TK::noreturn: return "void";
+        case TK::bool_: return "_Bool";
+        case TK::pointer: return "void *";
+        case TK::error_set: return "unsigned short"; // 错误的编号
+        case TK::slice: return def(t, "void *ptr; unsigned long long len;");
+        case TK::interface_: case TK::closure: return def(t, "void *a; void *b;"); // 两个指针
+        case TK::array: why = "an array goes to C by pointer (pass '&a')"; return "";
+        default: break;
+        }
+        if (auto *ft = dyn_cast<FloatType>(t)) {
+            if (ft->bits == 32) return "float";
+            if (ft->bits == 64) return "double";
+            why = "f" + std::to_string(ft->bits) + " has no C type";
+            return "";
+        }
+        if (IntType *it = int_repr(t)) { // 整数、枚举（标签的整数）
+            const char *u = it->is_signed ? "" : "unsigned ";
+            switch (it->bits) {
+            case 8: return it->is_signed ? "signed char" : "unsigned char";
+            case 16: return std::string(u) + "short";
+            case 32: return std::string(u) + "int";
+            case 64: return std::string(u) + "long long";
+            case 128: return std::string(u) + "__int128";
+            default: why = "a " + std::to_string(it->bits) + "-bit integer has no C type (C has 8, 16, 32, 64 and 128)"; return "";
+            }
+        }
+        if (auto *o = dyn_cast<OptionalType>(t)) {
+            if (o->is_pointer()) return "void *";
+            std::string v = field(o->elem, "value", why);
+            return v.empty() ? "" : def(t, v + "; unsigned char has;"); // 内存里的 { T, i8 }
+        }
+        if (auto *eu = dyn_cast<ErrorUnionType>(t)) {
+            if (eu->payload->kind == TK::void_) return "unsigned short";
+            std::string v = field(eu->payload, "value", why);
+            return v.empty() ? "" : def(t, v + "; unsigned short err;"); // { T, i16 }
+        }
+        if (auto *st = dyn_cast<StructType>(t)) {
+            if (st->backing) return of(st->backing, why); // packed struct：就是它底下的整数
+            std::string body;
+            for (size_t i = 0; i < st->fields.size(); i++) {
+                std::string f = field(st->fields[i].type, "f" + std::to_string(i), why);
+                if (f.empty()) return "";
+                body += f + "; ";
+            }
+            return def(t, body, st->byte_packed);
+        }
+        if (auto *ut = dyn_cast<UnionType>(t)) { // { 标签, 载荷 }：载荷是各变体的 union（大小、对齐和 basalt 的一样）
+            std::string tag = of(ut->tag, why), vs;
+            if (tag.empty()) return "";
+            for (size_t i = 0; i < ut->variants.size(); i++) {
+                if (ut->variants[i].payload->kind == TK::void_) continue;
+                std::string f = field(ut->variants[i].payload, "v" + std::to_string(i), why);
+                if (f.empty()) return "";
+                vs += f + "; ";
+            }
+            return def(t, tag + " tag; " + (vs.empty() ? "" : "union { " + vs + "} payload;"));
+        }
+        why = type_name(t) + " only exists in basalt";
+        return "";
+    }
+
+private:
+    // 结构体里的一个字段：数组写成 T name[N][M]
+    std::string field(const Type *t, const std::string &name, std::string &why) {
+        std::string dims;
+        while (auto *at = dyn_cast<ArrayType>(t)) {
+            dims += "[" + std::to_string(at->len) + "]";
+            t = at->elem;
+        }
+        std::string c = of(t, why);
+        return c.empty() ? "" : c + " " + name + dims;
+    }
+    std::string def(const Type *t, const std::string &body, bool packed = false) {
+        std::string name = "struct bs_t" + std::to_string(++n_);
+        defs += name + " { " + body + "}" + (packed ? " __attribute__((packed))" : "") + ";\n";
+        named_[t] = name;
+        return name;
+    }
+    std::map<const Type *, std::string> named_;
+    unsigned n_ = 0;
+};
+
+// IR 类型的文字：有名字的结构体展开成字面的 { … }（生成时在别的 LLVMContext 里解析，那里没有这个名字）
+std::string ir_text(llvm::Type *t) {
+    if (auto *st = dyn_cast<llvm::StructType>(t); st && st->hasName()) {
+        std::string s = st->isPacked() ? "<{ " : "{ ";
+        for (unsigned i = 0; i < st->getNumElements(); i++) s += (i ? ", " : "") + ir_text(st->getElementType(i));
+        return s + (st->isPacked() ? " }>" : " }");
+    }
+    if (auto *at = dyn_cast<llvm::ArrayType>(t)) return "[" + std::to_string(at->getNumElements()) + " x " + ir_text(at->getElementType()) + "]";
+    std::string s;
+    llvm::raw_string_ostream os(s);
+    t->print(os);
+    return s;
+}
+
+// clang 的 ABIArgInfo → hir::CArg；这里不处理的传法记进 unsupported
+hir::CArg to_arg(const clang::CodeGen::ABIArgInfo &ai, std::string &unsupported) {
+    hir::CArg a;
+    switch (ai.getKind()) {
+    case Kind::Direct: case Kind::Extend:
+        a.kind = ai.isExtend() ? hir::CArg::Kind::extend : hir::CArg::Kind::direct;
+        a.coerce = ir_text(ai.getCoerceToType());
+        if (ai.getDirectOffset() != 0 || ai.getPaddingType()) unsupported = "a direct argument with an offset or padding";
+        a.flatten = ai.isDirect() && ai.getCanBeFlattened() && isa<llvm::StructType>(ai.getCoerceToType());
+        if (ai.isExtend()) {
+            a.sext = ai.isSignExt();
+            a.zext = ai.isZeroExt();
+        }
+        break;
+    case Kind::Indirect:
+        a.kind = hir::CArg::Kind::indirect;
+        a.byval = ai.getIndirectByVal();
+        a.align = (unsigned)ai.getIndirectAlign().getQuantity();
+        if (ai.getIndirectRealign()) unsupported = "an indirect argument that needs realigning";
+        break;
+    case Kind::Ignore: a.kind = hir::CArg::Kind::ignore; break;
+    default: unsupported = "ABI kind " + std::to_string((int)ai.getKind()); break;
+    }
+    return a;
+}
+
+// CodeGenerator 前面的消费者：在 clang 收尾之前按名字（bs_c0、bs_c1……）找到原型，算出传法
+class PlanConsumer : public clang::ASTConsumer {
+public:
+    PlanConsumer(clang::CodeGenerator &cg, std::vector<hir::CPlan> &plans, std::vector<std::string> &bad) : cg_(cg), plans_(plans), bad_(bad) {}
+    void HandleTranslationUnit(clang::ASTContext &ctx) override {
+        std::map<std::string, clang::FunctionDecl *> fns;
+        for (clang::Decl *d : ctx.getTranslationUnitDecl()->decls())
+            if (auto *fd = dyn_cast<clang::FunctionDecl>(d); fd && fd->getDeclName().isIdentifier()) fns[fd->getName().str()] = fd;
+        for (size_t k = 0; k < plans_.size(); k++) {
+            clang::FunctionDecl *fd = fns["bs_c" + std::to_string(k)];
+            if (!fd) {
+                bad_[k] = "clang didn't see the prototype";
+                continue;
+            }
+            auto fpt = clang::CanQual<clang::FunctionProtoType>::CreateUnsafe(ctx.getCanonicalType(fd->getType()));
+            const clang::CodeGen::CGFunctionInfo &fi = clang::CodeGen::arrangeFreeFunctionType(cg_.CGM(), fpt);
+            hir::CPlan &p = plans_[k];
+            p.ret = to_arg(fi.getReturnInfo(), bad_[k]);
+            p.ret.flatten = false; // 只有参数会拆开；返回值的 coerce 结构体整个返回
+            for (const auto &a : fi.arguments()) p.args.push_back(to_arg(a.info, bad_[k]));
+        }
+    }
+
+private:
+    clang::CodeGenerator &cg_;
+    std::vector<hir::CPlan> &plans_;
+    std::vector<std::string> &bad_;
+};
+
+class PlanAction : public clang::ASTFrontendAction {
+public:
+    PlanAction(llvm::LLVMContext &lc, std::vector<hir::CPlan> &plans, std::vector<std::string> &bad) : lc_(lc), plans_(plans), bad_(bad) {}
+    std::unique_ptr<clang::ASTConsumer> CreateASTConsumer(clang::CompilerInstance &ci, llvm::StringRef) override {
+        std::unique_ptr<clang::CodeGenerator> cg = clang::CreateLLVMCodeGen(ci, "abi", lc_);
+        clang::CodeGenerator &ref = *cg;
+        std::vector<std::unique_ptr<clang::ASTConsumer>> cs;
+        cs.push_back(std::make_unique<PlanConsumer>(ref, plans_, bad_));
+        cs.push_back(std::move(cg));
+        return std::make_unique<clang::MultiplexConsumer>(std::move(cs));
+    }
+
+private:
+    llvm::LLVMContext &lc_;
+    std::vector<hir::CPlan> &plans_;
+    std::vector<std::string> &bad_;
+};
+
+} // namespace
+
+bool plan_c_calls(const Toolchain &tc, hir::Program &P, Diags &D) {
+    std::vector<hir::Function *> fns;
+    for (hir::Function *f : P.functions)
+        if ((f->is_extern || f->is_export) && f->type && !f->comptime_only) fns.push_back(f);
+    if (fns.empty()) return true;
+    CTypes ct;
+    std::string protos;
+    bool ok = true;
+    for (size_t k = 0; k < fns.size(); k++) {
+        hir::Function *f = fns[k];
+        std::string why;
+        auto c = [&](const Type *t, const char *what) {
+            std::string s = ct.of(t, why);
+            if (s.empty() && t->kind != TK::error) {
+                D.error("S030", f->decl ? f->decl->name_span : f->span, "'" + f->display + "' is called the C way, but its " + what + " is " + type_name(t) + ": " + why);
+                ok = false;
+            }
+            return s;
+        };
+        std::string line = c(f->type->ret, "result");
+        line += " bs_c" + std::to_string(k) + "(";
+        for (size_t i = 0; i < f->type->params.size(); i++) line += (i ? ", " : "") + c(f->type->params[i], "parameter");
+        if (f->variadic) line += f->type->params.empty() ? "..." : ", ...";
+        else if (f->type->params.empty()) line += "void";
+        protos += line + ");\n";
+    }
+    if (!ok) return false;
+    std::string text = ct.defs + protos;
+    std::vector<hir::CPlan> plans(fns.size());
+    std::vector<std::string> bad(fns.size());
+    llvm::LLVMContext lc;
+    PlanAction act(lc, plans, bad);
+    std::string err;
+    std::vector<std::string> args = {std::string("--target=") + target_triple(), "-x", "c", "-std=gnu23", "-w"};
+    if (!run_clang(tc, args, "basalt-c-abi.c", &text, act, nullptr, &err)) {
+        D.error("S030", fns[0]->span, "working out the C calling convention failed (a compiler bug):\n" + err + "\n" + text);
+        return false;
+    }
+    for (size_t k = 0; k < fns.size(); k++) {
+        if (!bad[k].empty()) {
+            D.error("S030", fns[k]->span, "'" + fns[k]->display + "' can't be called the C way yet: " + bad[k]);
+            ok = false;
+            continue;
+        }
+        fns[k]->c_plan = P.make<hir::CPlan>(std::move(plans[k]));
+    }
+    return ok;
+}
+
+} // namespace bs

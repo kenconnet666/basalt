@@ -1,14 +1,7 @@
-// 工具链：找 clang 和运行时、进程内把运行时的 C 编成目标文件（按内容缓存）、链接。
+// 工具链：找 clang 和运行时、运行时的 C 编成目标文件（进程内，cinterop/clang.cpp；按内容缓存）、链接。
 // 链接现在起 clang driver（它再起 lld）；以后常驻进程里直接调 lld 的库（docs/plan.md 记着）。
-#include "codegen/codegen.h"
+#include "cinterop/cinterop.h"
 
-#include <clang/Basic/Diagnostic.h>
-#include <clang/Basic/DiagnosticOptions.h>
-#include <clang/CodeGen/CodeGenAction.h>
-#include <clang/Driver/CreateInvocationFromArgs.h>
-#include <clang/Frontend/CompilerInstance.h>
-#include <clang/Frontend/CompilerInvocation.h>
-#include <clang/Frontend/TextDiagnosticPrinter.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
@@ -84,48 +77,7 @@ Toolchain find_toolchain(const char *argv0) {
     return tc;
 }
 
-// ---------------------------------------------------------------- 进程内编 C
-
 namespace {
-
-struct CDiags {
-    clang::DiagnosticOptions opts;
-    std::string text;
-    llvm::raw_string_ostream os{text};
-    llvm::IntrusiveRefCntPtr<clang::DiagnosticsEngine> engine;
-    explicit CDiags(llvm::vfs::FileSystem &vfs)
-        : engine(clang::CompilerInstance::createDiagnostics(vfs, opts, new clang::TextDiagnosticPrinter(os, opts), true)) {}
-};
-
-bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out,
-               std::string *error) {
-    auto vfs = llvm::vfs::getRealFileSystem();
-    CDiags d(*vfs);
-    std::vector<const char *> args = {tc.clang.c_str()};
-    for (const std::string &f : flags) args.push_back(f.c_str());
-    args.push_back(src.c_str());
-    clang::CreateInvocationOptions o;
-    o.Diags = d.engine;
-    o.VFS = vfs;
-    std::shared_ptr<clang::CompilerInvocation> inv = clang::createInvocation(args, o);
-    if (!inv) {
-        if (error) *error = d.text;
-        return false;
-    }
-    // driver 给 cc1 加了 -disable-free（一次性的进程靠退出回收内存）；常驻进程里必须关掉（daemon.md 第 2 节）
-    inv->getFrontendOpts().DisableFree = false;
-    inv->getCodeGenOpts().DisableFree = false;
-    clang::CompilerInstance ci(std::move(inv));
-    ci.setDiagnostics(d.engine);
-    ci.setVirtualFileSystem(vfs);
-    ci.createFileManager();
-    out.clear();
-    ci.setOutputStream(std::make_unique<llvm::raw_svector_ostream>(out));
-    clang::EmitObjAction act;
-    bool ok = ci.ExecuteAction(act) && !d.engine->hasErrorOccurred() && !out.empty();
-    if (!ok && error) *error = d.text;
-    return ok;
-}
 
 bool write_file(const std::string &p, llvm::ArrayRef<char> data) {
     fs::create_directories(path::parent_path(p));

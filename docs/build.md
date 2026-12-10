@@ -201,7 +201,7 @@ bench "解析一万个数" {
 - **旧版本不卸载**（用户 2026-12-09 定，同 Live++）：vendored 的 cr.h 改一处——重载时不 `FreeLibrary` / `dlclose` 旧版本，关程序时统一卸载、删掉带版本号的副本。
   这样状态里存着的函数指针、字符串字面量不会变成野指针（跑的是旧代码）；每次重载多占一份 DLL 的内存。
 - 后台线程、协程照样跑旧版本的代码，直到它们经新取的函数指针进到新代码（在 `on_reload()` 里通知它们）；`threadlocal` 变量会重置（[std.md](std.md) 第 7 节）。
-- **第三方 C / C++ 库编进一个不热重载的 `deps` DLL**（自己定的，用户 2026-12-09 同意）：宿主和插件都链它。C 库要是编进插件，每次重载都多出一份新的全局变量，状态分成新旧两半；放进 `deps` 就只有一份。真要热重载 C 库本身的，靠 fork 把它的全局状态改成显式的上下文、放进 `bs_state`（第 5.1 节）。
+- **第三方 C / C++ 库编进一个不热重载的 `deps` DLL**（自己定的，用户 2026-12-09 同意）：宿主和插件都链它。C 库要是编进插件，每次重载都多出一份新的全局变量，状态分成新旧两半；放进 `deps` 就只有一份。要热重载的底层代码自己用 basalt 写（第 5.1 节），全局状态跟着程序的放进状态块。
 - 没有帧循环的命令行程序用不上 `--hot`，改了重跑就行。
 
 ### 4.5 报错和警告（用户 2026-12-09 定）
@@ -249,32 +249,51 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
     `windows.h`、DirectX、C 标准库的头文件和系统 DLL 的导入库都在里面，不用装 Visual Studio 和 Windows SDK；
   - **Linux**：LLVM 官方发布的 clang、lld，链系统的 glibc；
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
-  - 运行时（`basalt_rt.h`、cr.h、minicoro）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
+  - 运行时（`basalt_rt.c` / `.h` 和它带的 libbacktrace、有栈协程的切栈）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
 - **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
   fork 一份改成能用 llvm-mingw 编（第 5.1 节）。只给了 MSVC 预编译的 C++ 库的，只用它的 C / COM 接口。
 - 和 MSVC 编的东西在同一个进程里（别人的 DLL）：只经 C 接口 / COM 接口交互（这两种的调用约定和虚表布局两边一样）；内存谁分配谁释放，C++ 异常不跨边界。
 - 第三方 C / C++ 源码编的时候加 `-fms-extensions`：`__try` / `__except`、`#pragma comment(lib, …)`（lld 先找 `x.lib`、再找 `libx.a`）这些 MSVC 的写法照样能用。
 
-### 5.1 第三方 C / C++ 库：尽量 fork、接进我们的系统（用户 2026-12-09 定）
+### 5.1 第三方 C / C++ 库：中小的和重要的自己写，大的直接调（用户 2026-12-10 定）
 
-用到的第三方 C / C++ 库**尽量 fork 一份**，改到接上我们的分配器、线程、锁、`Io`、日志、断言、错误追踪和性能分析（每一类改什么见 [std.md](std.md) 第 9 节），
-再在原来的 API 旁边加一组用我们运行时类型的入口（`*_bs`），basalt 这边看到的就是原生的写法（[syntax.md](syntax.md) 第 17.7 节）。
+取代 12-09 的“尽量 fork、接进我们的系统”：那时产物是 C，C 库顺手一起编、改几处接上就行；直接出 IR 以后，用 C 库要过一道接缝
+（C 的类型和切片、错误、`Allocator`、`Io` 对不上，回调、自带线程池、全局状态和我们的任务池、无栈协程、结构化取消接不顺，用不上 comptime，热重载要放进 `deps`）。所以：
+
+- **自己用 basalt 写**（参考原库，不照抄）：std 底下的、和语言特性（comptime、显式的分配器和 `Io`、错误值、协程）结合紧的、几千到一两万行写得完的。
+- **直接调 C**（[syntax.md](syntax.md) 第 17 节）：几万行以上的、安全相关要跟上游修漏洞的（TLS、SQLite）、格式复杂的（字体、图片、音频）、协议跟着别人的工具走的（Tracy）；
+  经它们自己留的钩子接上我们的分配器、锁、日志（[std.md](std.md) 第 9 节），不 fork。
+
+| 原来要 fork 的 | 现在 | 理由 |
+|---|---|---|
+| minicoro | 自己写 `std.co` 的有栈协程，切栈的几十行汇编放运行时（参考 minicoro、boost.context） | 小；主力是无栈协程（LLVM 的协程 pass），有栈的只是在 C 回调、阻塞的 C 库里挂起的兜底 |
+| enkiTS | 自己写 `std.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和无栈任务 / `Io` 配合、取消、锁检查都要贴着我们的设计 |
+| libuv | 自己写事件版 `Io` 的后端：Windows IOCP、Linux io_uring（老内核退回 epoll）；Windows 的管道、子进程、控制台、文件监视照 libuv 的代码来 | 它的回调模型、自带线程池和“等 IO 就让出协程 + 结构化取消”不合；只要两个平台；Zig 的 `std.Io` 也是自己做的 |
+| yyjson | 自己写 `std.json`（编译期反射直接解析成结构体；速度参考 yyjson、simdjson，SIMD 第六批） | 不经 DOM；显式分配器、错误带路径、接 `schema.parse` |
+| PCRE2 | 自己写 RE2 那样的 `std.regex`（自动机、线性时间，编译期编成状态表；不做反向引用和环视）；要 PCRE 特性的另做直接调的官方包 | PCRE2 太大；编译期编正则是我们的长处 |
+| utf8proc | 自己写 `std.text`，Unicode 的表用脚本从 UCD 生成 | 表 + 几个算法 |
+| mimalloc | 自己写 `std.mem.Gpa`（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc） | 用户 2026-12-10 定；std 的根基 |
+| Ryu、rapidhash、CRC32、BLAKE3 | 自己写 | 小 |
+| Tracy | 直接调 `TracyC.h`（客户端从源码编进 `deps`），`std.prof` 包一层 | 大；协议跟着 Tracy 界面的版本走，重写就得一直追上游 |
+| VMA、HarfBuzz（C++ 引擎在用） | 直接调它们的 C 接口，经分配回调、锁宏、`hb_malloc_impl` 这些钩子接上 | 大；细节多（驱动的坑、文字整形） |
+| SQLite、mbedTLS、FreeType、zstd、miniaudio、Jolt……（官方包、用到时） | 直接调，经各自的钩子接上 | 大 / 安全相关 / 格式复杂 |
+
+- 运行时（`basalt_rt.c`、libbacktrace）照旧是 C。
+- 还要 fork 的只有两种：只认 MSVC 的（第 5 节），和缺了非要不可的钩子的。fork 时照下表的规矩：
 
 | 规矩 | 做法 |
 |---|---|
-| 只加不改 | 上游的 C 接口和行为一个字不改（别人照上游的文档用照样对）；新东西都放在 `*_bs` 入口、钩子和编译开关里 |
+| 只加不改 | 上游的 C 接口和行为一个字不改（别人照上游的文档用照样对）；新东西都放在钩子、编译开关和 `*_bs` 入口里（syntax.md 第 17.7 节） |
 | 先用钩子和宏 | 库本来就留了换分配器、换锁、换文件读写的钩子或编译期开关的，先用它们，钩子不够的地方再动源码 |
 | 改动做成小提交 | fork 仓库里是"上游某个版本 + 几个小提交"；根目录放一份 `BASALT.md`：基于哪个上游版本、改了什么、每处为什么 |
 | 跟上游 | 上游发新版时把这几个提交重放上去；安全相关的库（TLS、SQLite……）只接钩子、改动最少，上游一出安全修复就跟进 |
 | 回馈上游 | 通用的改动（补 llvm-mingw 的分支、补 `userdata`、补分配器钩子）提 PR 给上游，合进去了就从 fork 里去掉 |
 | 许可 | 保留原始的署名和许可声明，fork 照上游的许可发布 |
 | 引用 | fork 做成包（`package.jsonc` 里记上游地址和版本），和别的外部包一样用链接 + 哈希引用 |
-| 热重载 | 默认编进不热重载的 `deps` DLL（第 4.4 节）；要能热重载的，fork 时把全局状态改成显式的上下文 |
+| 热重载 | 编进不热重载的 `deps` DLL（第 4.4 节） |
 
-- C++ 库一样（用户 2026-12-09 定）：用它们自己留的钩子（Jolt 的 `JPH::Allocate` / `JobSystem`、VMA 的分配和锁宏……）接上 `basalt_std.h` / `basalt_std.hpp`，
-  共用进程的线程池、内存、锁；没有钩子的地方 fork 改（`std::mutex` 换 `bs::mutex`、自己的线程池换 `bs::parallel_for`）。和 basalt 只经 C 接口互通，不生成 C++ 转接层。
-- 大库（SQLite、FreeType、HarfBuzz、libuv、mbedTLS）以钩子为主，只在钩子不够的地方动源码；libuv 本身就是 `Io` 的底层，不改它的 IO，只改分配、线程、日志。
-- 先 fork 的是 std 底下的：libuv、enkiTS、minicoro、yyjson、PCRE2、Tracy（mimalloc 本身就是分配器，不用改），跟着用它的 std 模块按 plan.md 的批次做；官方包里的等用到时再 fork。
+- C++ 库（用户 2026-12-09 定）：用它们自己留的钩子（Jolt 的 `JPH::Allocate` / `JobSystem`、VMA 的分配和锁宏……）接上 `basalt_std.h` / `basalt_std.hpp`，
+  共用进程的线程池、内存、锁。和 basalt 只经 C 接口互通，不生成 C++ 转接层；C++ 的源文件进程内用 clang++ 编、链 libc++（第五批）。
 
 ## 6. 明确不做的（用户 2026-12-09 定）
 
@@ -285,4 +304,5 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 - 从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）；常驻进程链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`（daemon.md 第 1.1 节）。
 - 同一个文件夹别的文件**不是 `pub`** 的声明也直接看得见（只放开 `pub` 的；第 1 节）。
 - MSVC 目标（`windows-msvc`）：Windows 只用 llvm-mingw；只认 MSVC 的库 fork 改（第 5 节）。
+- 把第三方 C 库尽量 fork 进来接上我们的系统（用户 2026-12-10 改：中小的自己写、大的经钩子直接调，第 5.1 节）。
 - 以前就不做的：不做签名摘要、不发布预编译产物（用户 2026-12-07）；不做在常驻测试进程里打补丁的 `test --watch`（用户 2026-12-08）。

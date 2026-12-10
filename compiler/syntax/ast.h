@@ -490,7 +490,8 @@ struct FnDecl : NodeOf<NK::fn_decl> {
     Node *ret = nullptr;  // 返回类型
     Node *body = nullptr; // 块；=> 写的是一个表达式；extern 的为空
     bool is_pub = false, is_export = false, is_extern = false, is_inline = false, is_arrow = false;
-    bool is_test = false; // test fn …：只在测试构建里有（build.md 第 3 节）
+    bool is_test = false;     // test fn …：只在测试构建里有（build.md 第 3 节）
+    bool is_variadic = false; // extern fn printf(fmt: [*]const u8, ...) i32
     llvm::ArrayRef<Attr> attrs;
     llvm::ArrayRef<WhereItem> where;
     FnDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}

@@ -499,7 +499,8 @@ private:
         f->attrs = at;
         bool variadic = false;
         f->params = params(&variadic);
-        if (variadic) f->body = unsupported(start, "variadic functions");
+        if (variadic && is_extern) f->is_variadic = true; // 变参只用来调 C（printf）
+        else if (variadic) f->body = unsupported(start, "variadic functions (only 'extern fn' takes '...')");
         // 返回类型不能省（没有值写 void）：报一条，体照常解析（模糊测试找到过把体当成返回类型）
         if (cur() == Tok::l_brace || cur() == Tok::semicolon || cur() == Tok::fat_arrow) error_expected("the return type ('void' if it returns nothing)");
         else f->ret = type();

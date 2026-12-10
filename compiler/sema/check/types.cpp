@@ -281,6 +281,8 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
         if (inner->type->kind == TK::error) return inner;
         return P.make<hir::OptWrap>(to, e->span, inner);
     }
+    if (auto *tp = dyn_cast<PointerType>(to); tp && tp->many && tp->is_const && tp->elem == T.u8_t() && isa<hir::StrConst>(e))
+        return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_ptr, e, false); // "…" 给 [*]const u8：字面量本来就以 0 结尾（syntax.md 第 17.2 节）
     if (from->kind == TK::untyped_int) {
         APInt v = cast<hir::IntConst>(e)->value;
         if (auto *it = dyn_cast<IntType>(to)) {

@@ -51,6 +51,7 @@ struct Frontend {
     bool load(const std::string &input, llvm::raw_ostream &diag);
     // 检查整个程序，诊断写进 diag（按包的 "warnings" 调警告的级别、外部包的警告不报）；没有错误时返回 true
     bool check_all(llvm::raw_ostream &diag);
+    bool plan_c(const Toolchain &tc, llvm::raw_ostream &diag); // extern / export 的 C 传法（检查完、生成前）
     const SourceFile *root() const { return units.empty() ? nullptr : units[0].ast.src; }
 };
 
