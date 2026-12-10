@@ -1,0 +1,44 @@
+//! 和 C 打交道的小工具（std.md 第 5 节、syntax.md 第 17 节）：C 的基本类型、C 字符串（以 0 结尾）和切片互转。
+
+import builtin;
+import std.mem;
+
+pub const c_char = u8;
+pub const c_short = i16;
+pub const c_ushort = u16;
+pub const c_int = i32;
+pub const c_uint = u32;
+pub const c_longlong = i64;
+pub const c_ulonglong = u64;
+pub const c_long = CLong(); // Windows 是 32 位、Linux 是 64 位
+pub const c_ulong = CULong();
+
+fn CLong() type {
+    if (builtin.os == .windows) return i32;
+    return i64;
+}
+
+fn CULong() type {
+    if (builtin.os == .windows) return u32;
+    return u64;
+}
+
+/// C 的字符串 → 切片（不含结尾的 0，不拷贝）
+pub fn span(p: [*]const u8) []const u8 {
+    var n: usize = 0;
+    while (p[n] != 0) n += 1;
+    return p[0..n];
+}
+
+/// 切片 → 新分配的、后面跟着 0 的一份（.ptr 交给 C）；用完 free_z
+pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+    const buf = try mem.alloc(a, u8, s.len + 1);
+    mem.copy(buf[0..s.len], s);
+    buf[s.len] = 0;
+    return buf[0..s.len];
+}
+
+/// 放掉 dupe_z 给的（连结尾的 0）
+pub fn free_z(a: mem.Allocator, s: []u8) void {
+    mem.free(a, s.ptr[0 .. s.len + 1]);
+}
