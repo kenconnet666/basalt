@@ -13,6 +13,7 @@
 #include <llvm/Support/Path.h>
 
 #include <cmath>
+#include <deque>
 #include <set>
 
 #include <optional>
@@ -29,7 +30,7 @@ using llvm::isa;
 
 // 模块里的一个名字：声明（类型、函数、全局变量），或者 import 绑的（模块、std 的模块、别的模块里的一个声明）
 struct Symbol {
-    enum class Kind : u8 { type, fn, global, std_module, module, alias } kind;
+    enum class Kind : u8 { type, fn, global, std_module, module, alias, ctor } kind; // ctor：类型构造器 const List(T: type) = …
     const Node *decl = nullptr;
     bool is_pub = false;
     Type *type = nullptr; // Kind::type
@@ -42,6 +43,21 @@ struct Symbol {
     Symbol *target = nullptr; // Kind::alias 解析以后：真正的声明（在它自己的模块里解析过）
     Span span;                // 名字写在哪（import 的那一项：S102 指到这里）
     bool is_import = false, used = false; // import 绑的名字：用到过没有（S102）
+    bool generic = false;     // Kind::fn：泛型函数的模板（用到时按实参展开，自己不生成）
+    unsigned owner = kNoUnit; // 哪个模块的（解析、实例化在它的 Checker 里）
+};
+
+// 泛型的绑定（syntax.md 第 12 节）：类型参数是类型，comptime 参数是编译期的值（IntConst / BoolConst / StrConst）
+struct Binding {
+    Type *type = nullptr;
+    hir::Expr *value = nullptr;
+};
+using Env = llvm::StringMap<Binding>;
+
+// 类型里的常量、变量、类型别名（pub const capacity、pub var made、pub const Item = T）：泛型类型里每个实例一份
+struct TypeMembers {
+    unsigned unit = kNoUnit; // 类型所在的模块（在它的 Checker 里解析）
+    llvm::StringMap<Symbol> syms;
 };
 
 struct LoopEntry {
@@ -117,6 +133,7 @@ struct World {
     std::set<std::string> errors;               // 程序里出现过的错误名字（检查完按名字编号）
     CheckOptions opts;
     std::set<std::string> named_errors;         // 查过命名的错误名字（一个名字只报一次）
+    std::map<const NamedType *, TypeMembers> members; // 类型里的常量、变量、类型别名
 };
 
 class Checker {
@@ -130,12 +147,19 @@ public:
         for (auto &entry : order_) resolve(*entry);
         for (const TestDecl *t : test_decls_) new_test(t);
     }
-    // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）
-    void check_bodies() {
-        for (size_t i = 0; i < bodies_.size(); i++) check_body(bodies_[i]);
-        for (auto &[fn, decl, index] : tests_) check_test(fn, decl, index);
-        warn_imports();
+    // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）。查的时候会展开新的泛型实例（可能在别的模块里），
+    // 所以 check() 反复调到哪个模块都没有新的；返回这次查了没有
+    bool check_bodies() {
+        bool any = next_body_ < bodies_.size() || !tests_checked_;
+        for (; next_body_ < bodies_.size(); next_body_++) check_body(bodies_[next_body_]);
+        if (!tests_checked_) {
+            tests_checked_ = true;
+            for (auto &[fn, decl, index] : tests_) check_test(fn, decl, index);
+            for (; next_body_ < bodies_.size(); next_body_++) check_body(bodies_[next_body_]);
+        }
+        return any;
     }
+    void finish() { warn_imports(); }
     // 入口模块的 main
     void find_main() {
         if (W.opts.tests) return; // 测试构建的 main 是生成的，用户的 main 只是一个普通的函数
@@ -164,14 +188,16 @@ private:
                 s.decl = n;
                 s.is_pub = v->is_pub;
                 bool is_type = v->is_const && v->value && (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value));
-                s.kind = is_type ? Symbol::Kind::type : Symbol::Kind::global;
-                if (!v->is_extern) check_name(v->name, v->name_span, is_type ? "type" : v->is_const ? "constant" : "variable", is_type);
+                s.kind = v->is_ctor ? Symbol::Kind::ctor : is_type ? Symbol::Kind::type : Symbol::Kind::global;
+                if (v->is_ctor) s.state = Symbol::State::done; // 模板：用到时按实参展开
+                if (!v->is_extern) check_name(v->name, v->name_span, is_type || v->is_ctor ? "type" : v->is_const ? "constant" : "variable", is_type || v->is_ctor);
                 add_symbol(v->name, v->name_span, s);
             } else if (auto *f = dyn_cast<FnDecl>(n)) {
                 Symbol s{};
                 s.kind = Symbol::Kind::fn;
                 s.decl = n;
                 s.is_pub = f->is_pub;
+                s.generic = is_generic_fn(f);
                 add_symbol(f->name, f->name_span, s);
             } else if (auto *t = dyn_cast<TestDecl>(n)) {
                 if (W.opts.tests) test_decls_.push_back(t); // 普通构建里没有测试的代码，也不查
@@ -281,6 +307,7 @@ private:
     void add_symbol(llvm::StringMap<Symbol> &space, StringRef name, Span span, Symbol s) {
         if (name.empty()) return;
         if (!s.span.file) s.span = span;
+        s.owner = unit_;
         auto [it, inserted] = space.try_emplace(name, s);
         if (!inserted) {
             D.error("S003", span, "'" + name + "' is declared twice in this module");
@@ -388,6 +415,14 @@ private:
 
     void resolve(Symbol &s) {
         if (s.state == Symbol::State::done) return;
+        if (s.owner != kNoUnit && s.owner != unit_) return W.mods[s.owner]->resolve(s); // 别的模块的：在它自己的 Checker 里
+        Env *outer_env = env_;
+        env_ = nullptr; // 模块里的声明不带谁的泛型绑定
+        resolve_symbol(s);
+        env_ = outer_env;
+    }
+
+    void resolve_symbol(Symbol &s) {
         if (s.state == Symbol::State::resolving) {
             // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
             if (s.kind == Symbol::Kind::type && s.type) return;
@@ -408,13 +443,23 @@ private:
             break;
         }
         case Symbol::Kind::fn: {
+            if (s.generic) break; // 模板：用到时按实参展开
             auto *f = cast<FnDecl>(s.decl);
             s.fn = new_function(f, nullptr);
             resolve_signature(s.fn);
             break;
         }
-        case Symbol::Kind::global: resolve_global(s); break;
-        case Symbol::Kind::std_module: case Symbol::Kind::module: break;
+        case Symbol::Kind::global: {
+            auto *v = cast<VarDecl>(s.decl);
+            if (Type *t = v->is_const && !v->type ? alias_type(v->value) : nullptr) { // const V = geo.Vec2;：类型的别名
+                s.kind = Symbol::Kind::type;
+                s.type = t;
+                break;
+            }
+            resolve_global(s, nullptr);
+            break;
+        }
+        case Symbol::Kind::std_module: case Symbol::Kind::module: case Symbol::Kind::ctor: break;
         case Symbol::Kind::alias:
             // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
             if (s.unit != kNoUnit) s.target = W.mods[s.unit]->export_symbol(s.member, s.span, false, W.units[s.unit].prefix);
@@ -469,7 +514,11 @@ private:
     void check_name(StringRef name, Span span, const char *what, bool pascal) {
         if (name.empty() || name == "_" || llvm::any_of(name, [](char c) { return (unsigned char)c >= 0x80; })) return;
         std::string want = conventional_name(name, pascal);
-        if (want != name) D.warning("S107", span, std::string(what) + " '" + name + "' should be " + (pascal ? "PascalCase" : "snake_case") + ": '" + want + "'");
+        if (want != name) warn("S107", span, std::string(what) + " '" + name + "' should be " + (pascal ? "PascalCase" : "snake_case") + ": '" + want + "'");
+    }
+    // 警告：同一个模板的第二个起的实例里不重复报
+    void warn(StringRef code, Span span, const llvm::Twine &message) {
+        if (!quiet_warnings_) D.warning(code, span, message);
     }
     void check_error_name(StringRef name, Span span) {
         if (W.named_errors.insert(name.str()).second) check_name(name, span, "error", false);
@@ -512,12 +561,15 @@ private:
         if (t->state != NamedType::State::unresolved) return;
         t->state = NamedType::State::resolving;
         NamedType *outer = cur_struct_;
+        Env *outer_env = env_;
         cur_struct_ = t;
+        env_ = type_env_.lookup(t); // 泛型类型的实例：它的绑定；别的是空
         if (auto *st = dyn_cast<StructType>(t)) resolve_fields(st);
         else if (auto *et = dyn_cast<EnumType>(t)) resolve_members(et);
         else resolve_variants(cast<UnionType>(t));
         resolve_decls(t);
         cur_struct_ = outer;
+        env_ = outer_env;
         t->state = NamedType::State::resolved;
     }
 
@@ -537,11 +589,382 @@ private:
                 hir::Function *fn = new_function(f, t);
                 t->methods[f->name] = fn;
                 resolve_signature(fn);
+            } else if (auto *v = dyn_cast<VarDecl>(d)) {
+                // pub const capacity: usize = 4; pub var made: u32 = 0; pub const Item = T;：用到时解析
+                TypeMembers &m = W.members[t];
+                m.unit = unit_;
+                if (m.syms.count(v->name) || t->methods.count(v->name) || has_member(t, v->name)) {
+                    D.error("S003", v->name_span, "'" + v->name + "' is declared twice in '" + t->display + "'");
+                    continue;
+                }
+                Symbol s{};
+                s.kind = Symbol::Kind::global;
+                s.decl = v;
+                s.is_pub = v->is_pub;
+                s.owner = unit_;
+                s.span = v->name_span;
+                m.syms[v->name] = s;
             } else if (auto *u = dyn_cast<Unsupported>(d)) {
                 unsupported(u->span, u->what);
             } else {
-                unsupported(d->span, std::string("constants inside a ") + t->decl->kind_name());
+                unsupported(d->span, std::string("this declaration inside a ") + t->decl->kind_name());
             }
+        }
+    }
+
+    // ------------------------------------------------------------ 泛型（syntax.md 第 12 节）
+
+    // 正在查的泛型实例里绑的名字（T、n）
+    Binding *bound(StringRef name) {
+        if (!env_) return nullptr;
+        auto it = env_->find(name);
+        return it == env_->end() ? nullptr : &it->second;
+    }
+
+    static bool is_type_kw(const Node *n) { return n && isa<Ident>(n) && cast<Ident>(n)->name == "type"; }
+    static bool has_infer(const Node *n) {
+        if (!n) return false;
+        switch (n->kind) {
+        case NK::infer_type: return true;
+        case NK::ptr_type: return has_infer(cast<PtrTypeExpr>(n)->elem);
+        case NK::slice_type: return has_infer(cast<SliceTypeExpr>(n)->elem);
+        case NK::array_type: return has_infer(cast<ArrayTypeExpr>(n)->elem);
+        case NK::optional_type: return has_infer(cast<OptionalTypeExpr>(n)->elem);
+        case NK::error_union_type: return has_infer(cast<ErrorUnionTypeExpr>(n)->payload);
+        case NK::call: return llvm::any_of(cast<Call>(n)->args, [](const Node *a) { return has_infer(a); });
+        default: return false;
+        }
+    }
+    // 泛型函数：有 $T、comptime 参数或者类型参数（T: type）
+    static bool is_generic_fn(const FnDecl *f) {
+        return llvm::any_of(f->params, [](const Param &p) { return p.is_comptime || is_type_kw(p.type) || has_infer(p.type); });
+    }
+    static bool compile_time_param(const Param &p) { return p.is_comptime || is_type_kw(p.type); }
+
+    // 实例的名字：符号里用不会撞的（结构体按它的符号名），显示用 basalt 的写法
+    static std::string type_key(const Type *t) {
+        if (auto *nt = dyn_cast<NamedType>(t)) return nt->name;
+        switch (t->kind) {
+        case TK::pointer: {
+            auto *p = cast<PointerType>(t);
+            return std::string(p->many ? "[*]" : "*") + (p->is_const ? "const " : "") + type_key(p->elem);
+        }
+        case TK::slice: return std::string("[]") + (cast<SliceType>(t)->is_const ? "const " : "") + type_key(cast<SliceType>(t)->elem);
+        case TK::array: return "[" + std::to_string(cast<ArrayType>(t)->len) + "]" + type_key(cast<ArrayType>(t)->elem);
+        case TK::optional: return "?" + type_key(cast<OptionalType>(t)->elem);
+        default: return type_name(t);
+        }
+    }
+    static std::string binding_text(const Binding &b, bool key) {
+        if (b.type) return key ? type_key(b.type) : type_name(b.type);
+        if (auto *c = dyn_cast<hir::IntConst>(b.value)) return llvm::toString(c->value, 10, int_repr(c->type) ? int_repr(c->type)->is_signed : true);
+        if (auto *c = dyn_cast<hir::BoolConst>(b.value)) return c->value ? "true" : "false";
+        if (auto *c = dyn_cast<hir::StrConst>(b.value)) return "\"" + c->value + "\"";
+        return "?";
+    }
+    static std::string args_text(const std::vector<Binding> &args, bool key) {
+        std::string s = "(";
+        for (size_t i = 0; i < args.size(); i++) s += (i ? ", " : "") + binding_text(args[i], key);
+        return s + ")";
+    }
+
+    // 编译期的实参：整数、bool、字符串常量（不是时报 S019）
+    hir::Expr *comptime_value(hir::Expr *e, Span at) {
+        if (e->type->kind == TK::error) return nullptr;
+        if (auto v = const_int(e)) return P.make<hir::IntConst>(e->type, e->span, *v);
+        if (isa<hir::BoolConst>(e) || isa<hir::StrConst>(e)) return e;
+        D.error("S019", at, "a comptime argument must be a compile-time integer, bool or string");
+        return nullptr;
+    }
+
+    // List(u32)、geo.Pair(i32, u8)：类型构造器的实参在调用方这里算，实例在模板所在的模块里造
+    Type *instantiate_type(Symbol &s, llvm::ArrayRef<Node *> args, Span at) {
+        auto *v = cast<VarDecl>(s.decl);
+        if (args.size() > v->params.size()) {
+            D.error("S010", at, "'" + v->name + "' takes " + std::to_string(v->params.size()) + " parameters, got " + std::to_string(args.size()));
+            return T.error();
+        }
+        std::vector<Binding> given;
+        for (size_t i = 0; i < args.size(); i++) {
+            Binding b;
+            if (is_type_kw(v->params[i].type)) {
+                b.type = resolve_type(args[i]);
+                if (b.type->kind == TK::error) return T.error();
+            } else if (!(b.value = comptime_value(check(args[i], nullptr), args[i]->span))) {
+                return T.error();
+            }
+            given.push_back(b);
+        }
+        return W.mods[s.owner]->type_instance(v, given, at);
+    }
+
+    // 按实参造（或者找到已经造过的）类型的实例：少了的参数用默认值（能用前面的参数）
+    Type *type_instance(const VarDecl *v, std::vector<Binding> given, Span at) {
+        auto *decl = dyn_cast_or_null<ContainerTypeExpr>(v->value);
+        if (!decl) {
+            D.error("S005", v->name_span, "a type constructor makes a struct, a union or an enum: 'const List(T: type) = struct { … };' (type functions come with comptime)");
+            return T.error();
+        }
+        Env env;
+        Env *outer = env_;
+        env_ = &env;
+        for (size_t i = 0; i < v->params.size(); i++) {
+            const Param &p = v->params[i];
+            Binding b = i < given.size() ? given[i] : Binding{};
+            if (i >= given.size()) {
+                if (!p.value) {
+                    env_ = outer;
+                    D.error("S010", at, "'" + v->name + "' takes " + std::to_string(v->params.size()) + " parameters, got " + std::to_string(given.size()));
+                    return T.error();
+                }
+                if (is_type_kw(p.type)) b.type = resolve_type(p.value);
+                else b.value = comptime_value(check(p.value, nullptr), p.value->span);
+                given.push_back(b);
+            }
+            if (b.value && !is_type_kw(p.type)) b.value = coerce(b.value, resolve_type(p.type));
+            env[p.name] = b;
+        }
+        env_ = outer;
+        auto key = std::make_pair(static_cast<const Node *>(v), args_text(given, true));
+        if (auto it = type_instances_.find(key); it != type_instances_.end()) return it->second;
+        NamedType *t = new_named(decl, v->name.str() + args_text(given, false));
+        t->name = prefix_ + "." + v->name.str() + args_text(given, true);
+        envs_.push_back(std::move(env));
+        type_env_[t] = &envs_.back();
+        type_site_[t] = at;
+        type_instances_[key] = t;
+        resolve_named(t);
+        return t;
+    }
+
+    // 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、List($T)）对上实参的类型，绑还没绑的推断变量
+    void infer(const Node *pat, Type *t, Env &env, const std::set<std::string> &vars) {
+        if (!pat || !t || t->kind == TK::error || t->is_untyped()) return;
+        auto bind = [&](StringRef name) {
+            if (vars.count(name.str()) && !env.count(name)) env[name].type = t;
+        };
+        switch (pat->kind) {
+        case NK::infer_type: bind(cast<InferTypeExpr>(pat)->name); break;
+        case NK::ident: bind(cast<Ident>(pat)->name); break;
+        case NK::ptr_type:
+            if (auto *p = dyn_cast<PointerType>(t)) infer(cast<PtrTypeExpr>(pat)->elem, p->elem, env, vars);
+            break;
+        case NK::slice_type:
+            if (auto *s = dyn_cast<SliceType>(t)) infer(cast<SliceTypeExpr>(pat)->elem, s->elem, env, vars);
+            else if (auto *p = dyn_cast<PointerType>(t); p && isa<ArrayType>(p->elem)) infer(cast<SliceTypeExpr>(pat)->elem, cast<ArrayType>(p->elem)->elem, env, vars);
+            else if (auto *a = dyn_cast<ArrayType>(t)) infer(cast<SliceTypeExpr>(pat)->elem, a->elem, env, vars);
+            break;
+        case NK::array_type:
+            if (auto *a = dyn_cast<ArrayType>(t)) infer(cast<ArrayTypeExpr>(pat)->elem, a->elem, env, vars);
+            break;
+        case NK::optional_type:
+            infer(cast<OptionalTypeExpr>(pat)->elem, isa<OptionalType>(t) ? cast<OptionalType>(t)->elem : t, env, vars);
+            break;
+        case NK::call: { // List($T)：实参是同一个构造器的实例，按位置对它的绑定
+            auto *c = cast<Call>(pat);
+            auto *nt = dyn_cast<NamedType>(t);
+            Env *te = nt ? lookup_type_env(nt) : nullptr;
+            auto *ctor = te ? instance_ctor(nt) : nullptr;
+            if (!ctor) break;
+            for (size_t i = 0; i < c->args.size() && i < ctor->params.size(); i++)
+                if (auto it = te->find(ctor->params[i].name); it != te->end() && it->second.type) infer(c->args[i], it->second.type, env, vars);
+            break;
+        }
+        default: break;
+        }
+    }
+    static void infer_vars(const Node *n, std::vector<std::string> &out) {
+        if (!n) return;
+        if (auto *i = dyn_cast<InferTypeExpr>(n)) {
+            if (llvm::find(out, i->name.str()) == out.end()) out.push_back(i->name.str());
+            return;
+        }
+        if (auto *p = dyn_cast<PtrTypeExpr>(n)) return infer_vars(p->elem, out);
+        if (auto *s = dyn_cast<SliceTypeExpr>(n)) return infer_vars(s->elem, out);
+        if (auto *a = dyn_cast<ArrayTypeExpr>(n)) return infer_vars(a->elem, out);
+        if (auto *o = dyn_cast<OptionalTypeExpr>(n)) return infer_vars(o->elem, out);
+        if (auto *e = dyn_cast<ErrorUnionTypeExpr>(n)) return infer_vars(e->payload, out);
+        if (auto *c = dyn_cast<Call>(n))
+            for (const Node *a : c->args) infer_vars(a, out);
+    }
+    Env *lookup_type_env(const NamedType *t) const {
+        for (auto &m : W.mods)
+            if (Env *e = m->type_env_.lookup(t)) return e;
+        return nullptr;
+    }
+    const VarDecl *instance_ctor(const NamedType *t) const {
+        for (auto &m : W.mods)
+            for (auto &[k, inst] : m->type_instances_)
+                if (inst == t) return cast<VarDecl>(k.first);
+        return nullptr;
+    }
+
+    // 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 等实例的参数类型定了再查），推断和实例在模板所在的模块里
+    hir::Expr *generic_call(Symbol &s, const Call *n, std::vector<hir::Expr *> self_args) {
+        auto *f = cast<FnDecl>(s.decl);
+        size_t first = self_args.size();
+        if (n->args.size() + first > f->params.size()) {
+            D.error("S010", n->span, "'" + f->name + "' takes " + std::to_string(f->params.size() - first) + " arguments, got " + std::to_string(n->args.size()));
+            return error_expr(n->span);
+        }
+        std::vector<hir::Expr *> checked(f->params.size(), nullptr);
+        std::vector<Binding> fixed(f->params.size());
+        for (size_t i = 0; i < first; i++) checked[i] = self_args[i];
+        for (size_t k = 0; k < n->args.size(); k++) {
+            size_t i = k + first;
+            const Param &p = f->params[i];
+            const Node *a = n->args[k];
+            if (is_type_kw(p.type)) {
+                fixed[i].type = resolve_type(a);
+            } else if (p.is_comptime) {
+                if (!(fixed[i].value = comptime_value(check(a, nullptr), a->span))) return error_expr(n->span);
+            } else if (!isa<AnonInit>(a) && !isa<EnumLit>(a) && !isa<NullLit>(a)) {
+                checked[i] = check(a, nullptr);
+            }
+        }
+        hir::Function *inst = W.mods[s.owner]->fn_instance(f, nullptr, fixed, checked, n->span);
+        if (!inst) return error_expr(n->span);
+        use(inst);
+        std::vector<hir::Expr *> args;
+        size_t rt = 0; // 实例里第几个运行时参数（编译期的不传）
+        for (size_t i = 0; i < f->params.size(); i++) {
+            if (compile_time_param(f->params[i])) continue;
+            Type *pt = inst->type->params[rt++];
+            if (checked[i]) args.push_back(coerce(checked[i], pt));
+            else if (i - first < n->args.size()) args.push_back(expr(n->args[i - first], pt));
+            else if (f->params[i].value) args.push_back(W.mods[inst->module]->default_arg(inst, i, pt));
+            else {
+                D.error("S010", n->span, "'" + f->name + "' needs an argument for '" + f->params[i].name + "'");
+                return error_expr(n->span);
+            }
+        }
+        return P.make<hir::Call>(inst->type->ret, n->span, inst, std::move(args));
+    }
+
+    // 按绑定造（或者找到已经造过的）泛型函数的实例；owner 是泛型类型的实例时是它的方法
+    hir::Function *fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at) {
+        Env env;
+        if (owner)
+            if (Env *te = type_env_.lookup(owner)) env = *te;
+        std::vector<std::string> vars;
+        for (const Param &p : f->params) infer_vars(p.type, vars);
+        std::set<std::string> var_set(vars.begin(), vars.end());
+        Env *outer = env_;
+        NamedType *outer_struct = cur_struct_;
+        cur_struct_ = owner;
+        env_ = &env;
+        for (size_t i = 0; i < f->params.size(); i++) {
+            const Param &p = f->params[i];
+            if (fixed[i].type) env[p.name].type = fixed[i].type;
+            else if (fixed[i].value) env[p.name].value = coerce(fixed[i].value, resolve_type(p.type));
+        }
+        for (size_t i = 0; i < f->params.size(); i++) // 按位置推；第一个实参推不出时后面写 T 的实参也能推
+            if (i < args.size() && args[i]) infer(f->params[i].type, args[i]->type, env, var_set);
+        env_ = outer;
+        cur_struct_ = outer_struct;
+        std::vector<Binding> key_args;
+        for (const std::string &v : vars) {
+            if (!env.count(v)) {
+                const Param *who = nullptr;
+                for (const Param &p : f->params)
+                    if (!who && has_infer(p.type)) who = &p;
+                for (const Param &p : f->params) {
+                    std::vector<std::string> mine;
+                    infer_vars(p.type, mine);
+                    if (llvm::is_contained(mine, v)) {
+                        who = &p;
+                        break;
+                    }
+                }
+                D.error("S026", at, "can't infer the type of '" + (who ? who->name.str() : v) + "': give the literal a type, e.g. '3 as i32'");
+                return nullptr;
+            }
+            key_args.push_back(env[v]);
+        }
+        for (size_t i = 0; i < f->params.size(); i++)
+            if (compile_time_param(f->params[i])) key_args.push_back(env[f->params[i].name]);
+        auto key = std::make_tuple(static_cast<const Node *>(f), owner, args_text(key_args, true));
+        if (auto it = fn_instances_.find(key); it != fn_instances_.end()) return it->second;
+        envs_.push_back(std::move(env));
+        Env *e = &envs_.back();
+        Env *saved = env_;
+        env_ = e;
+        hir::Function *fn = new_function(f, owner);
+        env_ = saved;
+        if (!key_args.empty()) {
+            fn->symbol += args_text(key_args, true);
+            fn->display += args_text(key_args, false);
+        }
+        fn_env_[fn] = e;
+        instance_site_[fn] = at;
+        fn_instances_[key] = fn;
+        resolve_signature(fn);
+        return fn;
+    }
+
+    // 参数的默认值：在函数所在的模块里、带着实例的绑定查（syntax.md 第 4 节：调用处补上）
+    hir::Expr *default_arg(hir::Function *fn, size_t index, Type *type) {
+        Env *outer = env_;
+        NamedType *outer_struct = cur_struct_;
+        env_ = fn_env_.lookup(fn);
+        cur_struct_ = fn->owner;
+        hir::Expr *e = expr(fn->decl->params[index].value, type);
+        env_ = outer;
+        cur_struct_ = outer_struct;
+        return e;
+    }
+
+    // 类型里的常量、变量、类型别名：在类型所在模块的 Checker 里、带着实例的绑定解析；没有是空
+    Symbol *type_member(NamedType *t, StringRef name) {
+        auto it = W.members.find(t);
+        if (it == W.members.end()) return nullptr;
+        auto s = it->second.syms.find(name);
+        if (s == it->second.syms.end()) return nullptr;
+        W.mods[it->second.unit]->resolve_member(t, s->second);
+        return &s->second;
+    }
+
+    void resolve_member(NamedType *t, Symbol &s) {
+        if (s.state == Symbol::State::done) return;
+        if (s.state == Symbol::State::resolving) {
+            D.error("S015", s.decl->span, "this declaration depends on itself");
+            return;
+        }
+        s.state = Symbol::State::resolving;
+        NamedType *outer = cur_struct_;
+        Env *outer_env = env_;
+        cur_struct_ = t;
+        env_ = type_env_.lookup(t);
+        auto *v = cast<VarDecl>(s.decl);
+        if (Type *at = v->is_const && !v->type ? alias_type(v->value) : nullptr) {
+            s.kind = Symbol::Kind::type;
+            s.type = at;
+        } else {
+            resolve_global(s, t);
+        }
+        cur_struct_ = outer;
+        env_ = outer_env;
+        s.state = Symbol::State::done;
+    }
+
+    // 一个表达式写的是不是类型（类型别名 const Item = T; 的右边）：是就给出类型，不是给空（不报错）
+    Type *alias_type(const Node *n) {
+        if (!n) return nullptr;
+        switch (n->kind) {
+        case NK::ptr_type: case NK::slice_type: case NK::array_type: case NK::optional_type: case NK::error_union_type: case NK::self_type:
+            return resolve_type(n);
+        case NK::ident: {
+            StringRef name = cast<Ident>(n)->name;
+            if (Binding *b = bound(name)) return b->type;
+            if (Type *t = T.builtin(name)) return t;
+            if (find_local(name)) return nullptr;
+            if (Symbol *m = cur_struct_ ? type_member(cur_struct_, name) : nullptr) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+            Symbol *s = lookup_symbol(name, n->span);
+            if (s && s->kind == Symbol::Kind::global) resolve(*s);
+            return s && s->kind == Symbol::Kind::type ? resolve_type(n) : nullptr;
+        }
+        case NK::field: case NK::call: return as_type_name(n);
+        default: return nullptr;
         }
     }
 
@@ -719,6 +1142,9 @@ private:
         fn->display = owner ? owner->display + "." + f->name.str() : f->name.str();
         fn->symbol = (f->is_extern || f->is_export) ? f->name.str() : symbol_name(f->name, owner);
         fn->module = unit_;
+        if (env_) fn_env_[fn] = env_; // 泛型类型实例的方法：查体时要它的绑定
+        if (owner)
+            if (auto it = type_site_.find(owner); it != type_site_.end()) instance_site_[fn] = it->second;
         if (!f->is_extern && !f->is_export) check_name(f->name, f->name_span, owner ? "method" : "function", false);
         P.functions.push_back(fn);
         return fn;
@@ -727,12 +1153,17 @@ private:
     void resolve_signature(hir::Function *fn) {
         const FnDecl *f = fn->decl;
         NamedType *outer = cur_struct_;
+        Env *outer_env = env_;
         cur_struct_ = fn->owner;
+        env_ = fn_env_.lookup(fn);
         std::vector<Type *> params;
+        bool seen_default = false;
         for (const Param &p : f->params) {
+            if (compile_time_param(p)) continue; // 编译期的参数在实例的绑定里，不传
             Type *t = resolve_type(p.type);
-            if (p.is_comptime) unsupported(p.span, "comptime");
-            if (!f->is_extern) check_name(p.name, p.span, "parameter", false);
+            if (p.value) seen_default = true;
+            else if (seen_default) D.error("S002", p.span, "parameters with default values go last; '" + p.name + "' comes after one");
+            if (!f->is_extern && !fn_env_.count(fn)) check_name(p.name, p.span, "parameter", false);
             auto *l = P.make<hir::Local>();
             l->name = p.name.str();
             l->type = t;
@@ -745,6 +1176,7 @@ private:
         Type *ret = f->ret ? resolve_type(f->ret) : T.error();
         fn->type = T.function(params, ret);
         cur_struct_ = outer;
+        env_ = outer_env;
         for (const Attr &a : f->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
         if (f->is_inline) unsupported(f->span, "inline functions");
         if (f->is_extern || f->is_export) {
@@ -763,11 +1195,12 @@ private:
         }
     }
 
-    void resolve_global(Symbol &s) {
+    // 全局变量；owner 不为空时是类型里的（符号名是 类型.名字，泛型类型每个实例一份）
+    void resolve_global(Symbol &s, NamedType *owner) {
         auto *v = cast<VarDecl>(s.decl);
         auto *g = P.make<hir::Global>();
         g->name = v->name.str();
-        g->symbol = v->is_extern ? v->name.str() : symbol_name(v->name, nullptr);
+        g->symbol = v->is_extern ? v->name.str() : symbol_name(v->name, owner);
         g->is_mut = !v->is_const;
         g->is_threadlocal = v->is_threadlocal;
         g->span = v->span;
@@ -808,17 +1241,39 @@ private:
         switch (n->kind) {
         case NK::ident: {
             StringRef name = cast<Ident>(n)->name;
+            if (Binding *b = bound(name)) { // 泛型实例里的 T
+                if (b->type) return b->type;
+                D.error("S018", n->span, "'" + name + "' is a compile-time value, not a type");
+                return T.error();
+            }
             if (Type *b = T.builtin(name)) return b;
+            if (Symbol *m = cur_struct_ ? type_member(cur_struct_, name) : nullptr; m && m->kind == Symbol::Kind::type) return m->type; // const Item = T;
             if (Symbol *s = lookup_symbol(name, n->span)) {
+                if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
                 if (s->kind == Symbol::Kind::type) {
                     resolve(*s);
                     return s->type ? s->type : T.error();
                 }
                 if (s->kind == Symbol::Kind::alias) return T.error(); // 指不到的 import（报过了）
+                if (s->kind == Symbol::Kind::ctor) {
+                    D.error("S026", n->span, "'" + name + "' is generic: give its parameters, e.g. '" + name + "(…)'");
+                    return T.error();
+                }
                 D.error("S018", n->span, "'" + name + "' is not a type");
                 return T.error();
             }
             D.error("S001", n->span, "unknown type '" + name + "'");
+            return T.error();
+        }
+        case NK::infer_type: {
+            if (Binding *b = bound(cast<InferTypeExpr>(n)->name); b && b->type) return b->type;
+            D.error("S026", n->span, "'$" + cast<InferTypeExpr>(n)->name + "' only goes in a generic function's parameter types");
+            return T.error();
+        }
+        case NK::call: { // List(u32)：类型构造器的实例
+            auto *c = cast<Call>(n);
+            if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
+            D.error("S018", n->span, "a type was expected here");
             return T.error();
         }
         case NK::self_type:
@@ -888,13 +1343,23 @@ private:
         case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return T.error();
         case NK::error_node: return T.error();
         case NK::field: {
-            // geo.Vec2：别的模块 pub 的类型
+            // geo.Vec2：别的模块 pub 的类型；Pool(u8).Item：类型里的类型别名
             auto *f = cast<Field>(n);
             if (Symbol *m = module_named(f->base)) {
                 Symbol *s = module_member(*m, f->base, f->name, f->name_span);
                 if (!s) return T.error();
                 if (s->kind == Symbol::Kind::type && s->type) return s->type;
+                if (s->kind == Symbol::Kind::ctor) {
+                    D.error("S026", n->span, "'" + f->name + "' is generic: give its parameters, e.g. '" + f->name + "(…)'");
+                    return T.error();
+                }
                 D.error("S018", n->span, "'" + f->name + "' is not a type");
+                return T.error();
+            }
+            if (Type *bt = as_type_name(f->base)) {
+                auto *nt = dyn_cast<NamedType>(bt);
+                if (Symbol *m = nt ? type_member(nt, f->name) : nullptr; m && m->kind == Symbol::Kind::type) return m->type;
+                if (bt->kind != TK::error) D.error("S018", n->span, "'" + type_name(bt) + "' has no type named '" + f->name + "'");
                 return T.error();
             }
             D.error("S018", n->span, "a type was expected here");
@@ -1212,6 +1677,18 @@ private:
 
     void check_body(hir::Function *fn) {
         body_errors_ = D.errors();
+        size_t first_diag = D.count();
+        env_ = fn_env_.lookup(fn);
+        // 同一个模板的别的实例不再报警告（第一个实例报过了）
+        quiet_warnings_ = env_ && !warned_templates_.insert(fn->decl).second;
+        check_body_inner(fn);
+        quiet_warnings_ = false;
+        env_ = nullptr;
+        if (auto it = instance_site_.find(fn); it != instance_site_.end() && D.count() > first_diag)
+            D.note_since(first_diag, it->second, "in the instance '" + fn->display + "' made here");
+    }
+
+    void check_body_inner(hir::Function *fn) {
         cur_fn_ = fn;
         cur_struct_ = fn->owner;
         scopes_.clear();
@@ -1321,13 +1798,13 @@ private:
         auto unused = [&](hir::Local *l, const char *what) {
             // scope 变量块结束时 deinit 就是它的用处（scope lock = m.lock(); 这样的守卫）
             if (l->used || l->is_scope || l->hidden || l->name.empty() || l->name[0] == '_' || l->type->kind == TK::error) return;
-            D.warning("S103", l->span, std::string(what) + "'" + l->name + "' is never used (write '_ = " + l->name + ";', or name it '_" + l->name + "' if that's on purpose)");
+            warn("S103", l->span, std::string(what) + "'" + l->name + "' is never used (write '_ = " + l->name + ";', or name it '_" + l->name + "' if that's on purpose)");
         };
         for (hir::Local *p : fn->params) unused(p, "parameter ");
         for (hir::Local *l : fn_locals_) unused(l, "");
         for (hir::Local *l : owned_locals_) {
             if (!l->used || l->released || l->is_scope) continue;
-            D.warning("S106", l->span, "'" + l->name + "' has a 'deinit' but is never released: declare it with 'scope', add 'defer " + l->name +
+            warn("S106", l->span, "'" + l->name + "' has a 'deinit' but is never released: declare it with 'scope', add 'defer " + l->name +
                                           ".deinit()', or hand it over");
         }
         fn_locals_.clear();
@@ -1339,7 +1816,7 @@ private:
         bool dead = false;
         for (Node *s : stmts) {
             if (!dead && !b->stmts.empty() && diverges(b->stmts.back())) {
-                D.warning("S104", s->span, "this code is never reached");
+                warn("S104", s->span, "this code is never reached");
                 dead = true;
             }
             push_stmt(b, s);
@@ -1690,7 +2167,7 @@ private:
         else if (k == TK::void_ || k == TK::noreturn || k == TK::error)
             ;
         else if (auto *c = dyn_cast<hir::Call>(e))
-            D.warning("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
+            warn("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
         else
             D.error("S002", span, "the value (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
         return P.make<hir::ExprStmt>(span, e);
@@ -2567,7 +3044,9 @@ private:
             else D.error("S006", n->span, "'null' needs a type to land on: give the variable an optional type ('?T')");
             return error_expr(n->span);
         case NK::undefined_lit:
-            D.error("S002", n->span, "'undefined' is only allowed as a variable's initial value");
+            // 有期望的类型就行（变量的初值另在 local_var 里认）：字段的值、字段的默认值、实参，不写（同 Zig）
+            if (expected && expected->kind != TK::error && !expected->is_untyped()) return P.make<hir::Undef>(expected, n->span);
+            D.error("S002", n->span, "'undefined' needs a type to land on: a variable's initial value, a field, or an argument");
             return error_expr(n->span);
         case NK::ident: return ident(cast<Ident>(n));
         case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::call:
@@ -2602,6 +3081,10 @@ private:
             auto *b = cast<BuiltinCall>(n);
             if (b->name == "expect" && b->args.size() == 1) return expect(b); // 两三个参数的是 llvm.expect 的提示（内建第四批）
             if (b->name == "expect_error") return expect_error(b);
+            if ((b->name == "size_of" || b->name == "align_of") && b->args.size() == 1) { // #size_of(T)：生成时照 DataLayout 填常量
+                Type *t = resolve_type(b->args[0]);
+                return P.make<hir::SizeOf>(T.usize(), n->span, t, b->name == "align_of");
+            }
             unsupported(n->span, "#" + b->name.str());
             return error_expr(n->span);
         }
@@ -2706,13 +3189,31 @@ private:
             D.error("S001", n->span, "'_' discards a value: it can only be assigned to ('_ = f();')");
             return error_expr(n->span);
         }
+        if (Binding *b = bound(n->name)) { // 泛型实例里的编译期参数
+            if (b->value) return b->value;
+            D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
+            return error_expr(n->span);
+        }
+        if (Symbol *m = cur_struct_ ? type_member(cur_struct_, n->name) : nullptr) { // 方法里直接写类型里的常量、变量
+            if (m->kind == Symbol::Kind::type) {
+                D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
+                return error_expr(n->span);
+            }
+            return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
+        }
         if (Symbol *s = lookup_symbol(n->name, n->span)) {
+            if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
             switch (s->kind) {
             case Symbol::Kind::global:
-                resolve(*s);
                 if (!s->global) return error_expr(n->span);
                 return P.make<hir::GlobalRef>(n->span, use(s->global)); // 同文件夹别的文件的：外部链接
-            case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
+            case Symbol::Kind::ctor:
+                D.error("S026", n->span, "'" + n->name + "' is generic: give its parameters, e.g. '" + n->name + "(…)'");
+                return error_expr(n->span);
+            case Symbol::Kind::fn:
+                if (s->generic) D.error("S026", n->span, "'" + n->name + "' is generic and can't be used as a value; call it");
+                else unsupported(n->span, "functions as values");
+                return error_expr(n->span);
             case Symbol::Kind::type: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
             case Symbol::Kind::std_module: case Symbol::Kind::module:
                 D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
@@ -2728,22 +3229,46 @@ private:
         return error_expr(n->span);
     }
 
-    // 名字或者成员路径指的是不是一个类型（Vec2.add(…) 里的 Vec2）
+    // 名字或者成员路径指的是不是一个类型（Vec2.add(…) 里的 Vec2、Pool(u8).init() 里的 Pool(u8)、实例里的 T）
     Type *as_type_name(const Node *n) {
         if (auto *id = dyn_cast<Ident>(n)) {
             if (find_local(id->name)) return nullptr;
+            if (Binding *b = bound(id->name)) return b->type;
+            if (Symbol *m = cur_struct_ ? type_member(cur_struct_, id->name) : nullptr) return m->kind == Symbol::Kind::type ? m->type : nullptr;
             Symbol *s = lookup_symbol(id->name, id->span);
+            if (s && s->kind == Symbol::Kind::global) resolve(*s);
             if (s && s->kind == Symbol::Kind::type) {
                 resolve(*s);
                 return s->type;
             }
             if (!s) return T.builtin(id->name);
         }
-        if (auto *f = dyn_cast<Field>(n))
-            if (Symbol *m = module_named(f->base))
-                if (Symbol *s = module_member(*m, f->base, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type)
-                    return s->type;
+        if (auto *f = dyn_cast<Field>(n)) {
+            if (Symbol *m = module_named(f->base)) {
+                if (Symbol *s = module_member(*m, f->base, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type) return s->type;
+            } else if (Type *bt = as_type_name(f->base)) {
+                auto *nt = dyn_cast<NamedType>(bt);
+                if (Symbol *s = nt ? type_member(nt, f->name) : nullptr; s && s->kind == Symbol::Kind::type) return s->type;
+            }
+        }
+        if (auto *c = dyn_cast<Call>(n))
+            if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
         if (isa<SelfType>(n)) return cur_struct_;
+        return nullptr;
+    }
+
+    // List / geo.List：类型构造器（不是返回空，不报错）
+    Symbol *ctor_symbol(const Node *n) {
+        if (auto *id = dyn_cast<Ident>(n)) {
+            if (find_local(id->name) || bound(id->name)) return nullptr;
+            Symbol *s = lookup_symbol(id->name, id->span);
+            return s && s->kind == Symbol::Kind::ctor ? s : nullptr;
+        }
+        if (auto *f = dyn_cast<Field>(n))
+            if (Symbol *m = module_named(f->base)) {
+                Symbol *s = module_member(*m, f->base, f->name, f->name_span, true);
+                return s && s->kind == Symbol::Kind::ctor ? s : nullptr;
+            }
         return nullptr;
     }
 
@@ -2764,7 +3289,15 @@ private:
             }
         }
         if (Type *t = as_type_name(n->base)) {
-            // Color.green、Shape.none：类型上取成员
+            // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量
+            if (auto *nt = dyn_cast<NamedType>(t))
+                if (Symbol *m = type_member(nt, n->name)) {
+                    if (m->kind == Symbol::Kind::type) {
+                        D.error("S002", n->span, "'" + n->name + "' is a type, not a value");
+                        return error_expr(n->span);
+                    }
+                    return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
+                }
             if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(n->name) >= 0) return enum_member(et, n->name, n->span);
             if (auto *ut = dyn_cast<UnionType>(t); ut && ut->variant_index(n->name) >= 0) return union_void(ut, n->name, n->span);
             if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count(n->name))
@@ -2924,6 +3457,7 @@ private:
         const Node *callee = n->callee;
         if (auto *id = dyn_cast<Ident>(callee); id && !find_local(id->name)) {
             Symbol *s = lookup_symbol(id->name, id->span);
+            if (s && s->kind == Symbol::Kind::fn && s->generic) return generic_call(*s, n, {});
             if (s && s->kind == Symbol::Kind::fn) {
                 resolve(*s);
                 fn = s->fn;
@@ -2952,6 +3486,7 @@ private:
                     D.error("S011", callee->span, "this is not a function, so it can't be called");
                     return error_expr(n->span);
                 }
+                if (s->generic) return generic_call(*s, n, {});
                 fn = s->fn;
             } else if (Type *t = as_type_name(f->base)) {
                 // Type.function(…)：类型上的函数，参数全写
@@ -3022,12 +3557,17 @@ private:
         use(fn);
         const std::vector<Type *> &params = fn->type->params;
         size_t want = params.size() - args.size();
-        if (n->args.size() != want) {
+        size_t self_n = args.size();
+        // 少给的尾巴上的参数用默认值（在函数所在的模块里算，syntax.md 第 4 节）
+        size_t need = want;
+        while (need > 0 && fn->decl && need + self_n - 1 < fn->decl->params.size() && fn->decl->params[need + self_n - 1].value) need--;
+        if (n->args.size() > want || n->args.size() < need) {
             D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(want) + " argument" + (want == 1 ? "" : "s") + ", got " +
                                          std::to_string(n->args.size()));
             return error_expr(n->span);
         }
         for (const Node *a : n->args) args.push_back(expr(a, params[args.size()]));
+        while (args.size() < params.size()) args.push_back(W.mods[fn->module]->default_arg(fn, args.size(), params[args.size()]));
         // 实参里 take 的：调用回来就交出去了；返回错误联合的等 try / catch 看结果
         if (!isa<ErrorUnionType>(fn->type->ret)) pending_takes_.resize(takes);
         return P.make<hir::Call>(fn->type->ret, n->span, fn, std::move(args));
@@ -3074,7 +3614,9 @@ private:
             if (is_int) return true;
             break;
         }
-        D.error("S002", span, "this operator doesn't work on " + type_name(t));
+        static const char *const names[] = {"+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "<<", ">>"};
+        bool float_ok = op == hir::BinOp::add || op == hir::BinOp::sub || op == hir::BinOp::mul || op == hir::BinOp::div;
+        D.error("S002", span, std::string("'") + names[(int)op] + "' needs " + (float_ok ? "numbers" : "integers") + ", found " + type_name(t));
         return false;
     }
 
@@ -3361,6 +3903,7 @@ private:
         hir::Expr *a = check(n->lhs, hint);
         bool wrap = *op == hir::BinOp::add_wrap || *op == hir::BinOp::sub_wrap || *op == hir::BinOp::mul_wrap;
         if (wrap && a->type->kind == TK::untyped_int && hint && hint->is_int()) a = coerce(a, hint);
+        if (!a->type->is_untyped() && !arith_ok(*op, a->type, n->op_span)) return error_expr(n->span); // 先报左边不能算（不是右边落不到它上面）
         hir::Expr *b = check(n->rhs, a->type->is_untyped() ? hint : a->type);
         if (!unify(a, b, n->op_span)) return error_expr(n->span);
         if (!arith_ok(*op, a->type, n->op_span)) return error_expr(n->span);
@@ -3617,6 +4160,19 @@ private:
     };
     std::vector<TestFn> tests_;
     unsigned body_errors_ = 0;                // 查这个函数体之前的错误数
+    size_t next_body_ = 0;                    // bodies_ 里查到哪了（实例的体会接着加进来）
+    bool tests_checked_ = false;
+    bool quiet_warnings_ = false;             // 同一个模板的第二个起的实例：不重复报警告
+    // 泛型（syntax.md 第 12 节）
+    Env *env_ = nullptr;                      // 正在查的实例的绑定
+    std::deque<Env> envs_;                    // 实例的绑定（地址不变）
+    llvm::DenseMap<const hir::Function *, Env *> fn_env_;
+    llvm::DenseMap<const NamedType *, Env *> type_env_;
+    std::map<std::pair<const Node *, std::string>, NamedType *> type_instances_;
+    std::map<std::tuple<const Node *, NamedType *, std::string>, hir::Function *> fn_instances_;
+    llvm::DenseMap<const hir::Function *, Span> instance_site_; // 在哪里实例化的（实例里的报错带 note）
+    llvm::DenseMap<const NamedType *, Span> type_site_;
+    std::set<const Node *> warned_templates_;
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
         unsigned unit;
@@ -3635,14 +4191,19 @@ private:
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts, {}};
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
     }
     for (auto &m : w.mods) m->collect_names();
     for (auto &m : w.mods) m->resolve_decls();
-    for (auto &m : w.mods) m->check_bodies();
+    // 查函数体会展开新的泛型实例（可能在别的模块里）：反复跑到哪个模块都没有新的
+    for (bool more = true; more;) {
+        more = false;
+        for (auto &m : w.mods) more |= m->check_bodies();
+    }
+    for (auto &m : w.mods) m->finish();
     if (!w.mods.empty()) w.mods[0]->find_main();
     // 错误的编号：名字排好序从 1 起（std::set 本来就是排好的）
     for (const std::string &e : w.errors) {

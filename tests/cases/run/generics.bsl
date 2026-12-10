@@ -1,13 +1,12 @@
 // 泛型（syntax.md 第 12 节）：$T 从实参推、comptime 参数、类型构造器、泛型结构体的方法；同样的参数只有一个实例；
-// 泛型类型里的常量、变量（每个实例一份）、泛型函数的默认参数、where 约束的接口的附带方法
+// 泛型类型里的常量、变量（每个实例一份）、泛型函数的默认参数（where 约束的接口的附带方法在 run/interfaces.bsl）
 // #output: max: 7 2.5 9 -4
 // #output: sum: 10 7.5
 // #output: fill: 4 4 4 sum=12
 // #output: pair: three 3
 // #output: stack: 3 2 1 empty
 // #output: members: 2 1 4 9 4
-// #output: defaults: 5 12 hi 7
-// #batch: 4
+// #output: defaults: 5 12
 import std.io;
 
 pub fn max(a: $T, b: T) T {
@@ -79,12 +78,6 @@ fn bump(x: $T, by: T = 1) T {
     return x + by;
 }
 
-// W 自己没有 print：约束的接口有（附带方法），转成接口值再调
-fn greet(w: *$W, n: u32) io.Error!void where W: io.Writer {
-    try w.write("hi ");
-    try w.print($"{n}");
-}
-
 pub fn main() void {
     io.print($"max: {max(3 as i32, 7)} {max(2.5 as f64, 1.0)} {max(9 as u8, 4)} ");
     io.print($"{max(-4 as i32, -9)}"); // 同一个实例（max_i32）
@@ -123,8 +116,5 @@ pub fn main() void {
     const item: Pool(u8).Item = 9;
     io.println($"members: {Pool(u8).made} {Pool(f32).made} {Pool(u8).capacity} {item} {#size_of(Pool(f32).Item)}");
 
-    var buf: [16]u8 = undefined;
-    var fw = io.FixedWriter.init(&buf);
-    greet(&fw, 7) catch {};
-    io.println($"defaults: {bump(4 as i32)} {bump(10 as u8, 2)} {fw.written()}");
+    io.println($"defaults: {bump(4 as i32)} {bump(10 as u8, 2)}");
 }

@@ -425,6 +425,7 @@ struct Handover {
             expr(x->value);
             break;
         }
+        case hir::EK::size_of:
         case hir::EK::int_const: case hir::EK::float_const: case hir::EK::bool_const: case hir::EK::str_const: case hir::EK::undef:
         case hir::EK::global: case hir::EK::opt_none: case hir::EK::error_const: case hir::EK::current_error: break;
         }

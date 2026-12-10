@@ -1590,6 +1590,12 @@ private:
         }
         case hir::EK::cast: return cast_value(cast<hir::Cast>(e));
         case hir::EK::expect: return {expect(cast<hir::Expect>(e))};
+        case hir::EK::size_of: {
+            auto *s = cast<hir::SizeOf>(e);
+            if (cat(s->of) == Cat::none) return {b_.getInt64(0)};
+            llvm::Type *lt = mem_type(s->of);
+            return {b_.getInt64(s->align ? dl_.getABITypeAlign(lt).value() : dl_.getTypeAllocSize(lt).getFixedValue())};
+        }
         case hir::EK::if_expr: {
             auto *i = cast<hir::IfExpr>(e);
             llvm::Value *c = value(i->cond).a;

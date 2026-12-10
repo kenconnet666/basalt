@@ -16,14 +16,14 @@
 | 批 | 内容 |
 |---|---|
 | 第一批 ✅ | 竖着打通：词法 + 语法 + 检查的子集 → IR + 调试信息 → 进程内出目标文件 → lld → 跑；用例和调试信息测试、两个平台的 CI（compiler.md 第 7 节）。2026-12-10 做完：做完的标准都过了，两个平台的 `ci.ps1` 全过 |
-| 第二批 | 常驻进程（进程内编运行时、预编译开头、按内容缓存）、错误和可选、`scope` / `defer` / `errdefer`、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc`、`basalt test` |
+| 第二批 ✅ | 错误和可选、`scope` / `defer` / `errdefer`、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc` 和依赖、`basalt test`、警告。常驻进程挪到第九批（自己定的，见常驻进程那行）。2026-12-10 做完 |
 | 第三批 | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`；容器和哈希 |
 | 第四批 | `inline fn` 和尾随块、lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含查询当值、`into` 聚合、方法链） |
 | 第五批 | 读 C 头文件（clang 进程内）、导出给 C（生成 C 头文件）、钩子（`basalt_std.h` / `.hpp`）、fork 第一批库、靠 C 库的 std；做完开始 L7（挑引擎的一个小模块移植） |
 | 第六批 | 线程、锁、原子、任务、`#Vector` / `#Matrix`、阻塞版 `Io` |
 | 第七批 | 协程（LLVM 的协程 pass，生成器 / 任务 / 异步序列；有栈的照留）、事件版 `Io`、`for await`、结构化并发 |
 | 第八批 | 热重载（按函数打补丁）、`basalt debug`、覆盖率和消毒器、模糊测试块 |
-| 第九批 | LSP、编辑器插件、`basalt fmt` / `fix`、优化备注进 LSP |
+| 第九批 | 常驻进程（从第二批挪来）、LSP、编辑器插件、`basalt fmt` / `fix`、优化备注进 LSP |
 
 | 大章节 | 小章节 | 进度 | 备注 |
 |---|---|---|---|
@@ -51,7 +51,7 @@
 | | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
 | | 错误和可选、`scope`（含交出去）、`errdefer` | ✅ | 第二批：可选做了（`?T`、`null`、`orelse`、`.?`、`== null`、`if` / `while` 的捕获和 `\|*v\|`、`?.` 链；`return` / `break` / `continue` / `unreachable` 当表达式）；错误做了（错误集、`anyerror`、`E!T` / `!T`、`try`、`catch` 和 `\|e\|`、`if … else \|e\|`、`errdefer` 和 `errdefer \|e\|`、在错误上 `switch`、丢掉错误联合报错、`main` 返回错误时打错误名和错误返回追踪）；`scope` 做了（`scope(…)` 的实参、`return x` / `take x` 交出去、交给的函数出错时交回来、按路径查用了交出去的 / 循环里交外面的、汇合处补释放，用例 `run/scope.bsl`、`sema/scope.bsl`）；`#error_name` 跟内建第四批 |
 | | 枚举、带标签的联合、`switch`（守卫、嵌套模式、元组） | 🟡 | 第二批：枚举（写值、按范围选标签类型、和整数 `as` 互转、debug 档查）、带标签的联合（`union(enum)` / `union(E)`、读变体 debug 档查标签、和 `.名字` 比）、`switch`（当语句和当值、区间、捕获和 `\|*x\|`、穷尽和重复的编译期检查）、枚举和联合的方法和调试信息做了；守卫（不满足就落到下一个分支、不算穷尽）、解构的捕获（按字段、改名、嵌套；switch / if / for 都能用）、字符串 switch 和字符串的 `==`、块的值（`break :blk x`）做了；元组上 switch 和按位置的解构跟元组第三批 |
-| | 泛型、接口（关联类型、默认类型参数、默认实现能覆盖）、`@delegate` 转发、运算符重载 | ⬜ | 第三批；覆盖和 `@delegate` 用户 2026-12-09 定 |
+| | 泛型、接口（关联类型、默认类型参数、默认实现能覆盖）、`@delegate` 转发、运算符重载 | 🟡 | 第三批；覆盖和 `@delegate` 用户 2026-12-09 定。泛型做了：`$T` 从实参推（`*T` / `[]T` / `?T` / `[N]T` / `List($T)`，第一个推不出时后面的也能推，推不出报 S026）、`comptime` 参数和 `T: type` 参数、类型构造器（默认类型参数、方法、类型里的常量 / 变量 / 类型别名每个实例一份）、同样的实参一个实例、实例里的报错带"在哪实例化"的 note、模板不实例化不查（同 Zig）、参数默认值（调用处补）、类型别名 `const V = T;`、`#size_of` / `#align_of`（用例 `run/generics`、`sema/generics`）。改了做法（自己定的）：实例只在模板所在的模块里生成一份（别的模块用到时外部链接），不是每个用到的模块一份 `linkonce_odr`：整个程序一起编，跨模块的内联交给 release 档合成一个模块再优化；接口、运算符在做 |
 | | `@derive`、元组、位标志、`packed struct`、声明字面量、解构赋值 | ⬜ | 第三批 |
 | | lambda、尾随块、`#fn_box` | ⬜ | 第四批 |
 | | 编译期、类型函数、从值推类型（schema）、字符串 DSL | ⬜ | 第四批 |
@@ -67,8 +67,8 @@
 | 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | 🟡 | `build` / `run` / `dump tokens\|llvm` 做了，一个模块一个目标文件、线程并行（LLVM 的线程池）；模块的目标文件按内容缓存第二批（运行时已经按内容缓存）；**临时**：链接起 clang 驱动（子进程）调 lld，常驻进程那批换成进程内的 lld |
 | | 按内容缓存、`package.jsonc`、依赖 | 🟡 | 第二批：`package.jsonc`（JSONC、`name`、`prefix`、`warnings`、`deps`、`overrides`，报错指到行列 B001）、往上找包、散文件的隐式包、模块的符号名（`包.路径`）、依赖（本地 `path`、下载的 `url` + `hash` 进全机器一份的仓库、内容哈希、镜像和令牌的环境变量）、只看得见依赖的 `index.bsl` 导出的、一个包一个版本 B004、环 B003、前缀撞了 B005、下载失败 B002、外部包的警告不报、`basalt add` 做了（`build/package.cpp`，用例 `run/package_deps`、`sema/package_deps`、`sema/package_warnings`，单元测试用 file:// 试下载和 `basalt add`）；根包的 `"optimize"`（按包改编译档，第 4.2 节）跟按包分编译档一起；按内容缓存跟常驻进程 |
 | | `basalt test` / `bench`、警告和 `--deny-warnings` | ✅ | 第二批：`test` 块、表测试、`bench` 块、`#expect` / `#expect_error`、`basalt test 文件 [-- 名字片段]` / `basalt bench` 做了（用例 `run/testing`、`run/table_test`、`sema/table_test`）；`basalt test 目录`、测试构建读进根包的所有文件做了；`--debug 名字` 跟常驻进程；警告 S101～S104、S106、S107 和 `--deny-warnings` 做了（用例 `sema/warnings`、`sema/imports_unused`；run/ 的用例不许有警告），`package.jsonc` 的 `"warnings"` 做了，S105 跟属性第三批 |
-| 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
-| | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⬜ | 第二批起；命令行连它，它不在就一次性跑同一套代码 |
+| 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | 🔄 | 原定第二批，2026-12-10 挪到第九批和 LSP 一起（自己定的）：它主要服务 LSP、热重载、增量检查，现在命令行一次性跑已经够快，先把语言做全；崩溃隔离按建议做进程内 + 崩了重起（daemon.md 第 4 节）；运行时已经进程内编、按内容缓存 |
+| | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | 🔄 | 同上，第九批；命令行连它，它不在就一次性跑同一套代码 |
 | C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt、对不上的跳过并报出来 | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套）；用户 2026-12-09 定不保证什么都对得上 |
 | | 导出给 C：`export` / `@export`、生成 C 头文件、导不出去的报错 | ⬜ | 第五批；syntax.md 第 17.6 节 |
 | | 钩子：`basalt_std.h`（C）、`basalt_std.hpp`（C++ 适配器）、IR 里的标注 | ⬜ | 第五批；std.md 第 9 节、llvm.md 第 6 节；C++ 只经 C 接口和钩子（用户 2026-12-09 定） |

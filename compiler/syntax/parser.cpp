@@ -375,8 +375,11 @@ private:
         if (cur() == Tok::dot_brace) return unsupported(start, "destructuring");
         Span name_span;
         StringRef name = expect_ident(&name_span);
-        if (top && cur() == Tok::l_paren) return unsupported(start, "type constructors (generic types)");
         auto *d = a_.make<VarDecl>(Span{}, name, name_span);
+        if (top && cur() == Tok::l_paren) { // 类型构造器 const List(T: type) = struct { … }
+            d->params = params();
+            d->is_ctor = true;
+        }
         d->is_const = is_const;
         d->is_pub = is_pub;
         d->is_threadlocal = is_threadlocal;
@@ -386,6 +389,33 @@ private:
         expect(Tok::semicolon);
         d->span = since(start);
         return d;
+    }
+
+    // (a: T, comptime n: usize, b: T = 1)：函数和类型构造器的参数
+    llvm::ArrayRef<Param> params(bool *variadic = nullptr) {
+        llvm::SmallVector<Param, 4> out;
+        expect(Tok::l_paren);
+        while (cur() != Tok::r_paren && cur() != Tok::eof) {
+            Param p;
+            if (accept(Tok::kw_comptime)) p.is_comptime = true;
+            if (is_ident("noalias") && peek(1) == Tok::identifier) {
+                advance();
+                p.is_noalias = true;
+            }
+            if (cur() == Tok::dot3) { // 变参：调用方报不支持
+                while (cur() != Tok::r_paren && cur() != Tok::eof) advance();
+                if (variadic) *variadic = true;
+                break;
+            }
+            p.name = expect_ident(&p.span);
+            expect(Tok::colon);
+            p.type = type();
+            if (accept(Tok::eq)) p.value = expr();
+            out.push_back(p);
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_paren);
+        return copy(out);
     }
 
     Node *fn_decl(size_t start, bool is_pub, llvm::ArrayRef<Attr> at) {
@@ -413,39 +443,25 @@ private:
         f->is_extern = is_extern;
         f->is_inline = is_inline;
         f->attrs = at;
-        llvm::SmallVector<Param, 4> params;
-        expect(Tok::l_paren);
-        while (cur() != Tok::r_paren && cur() != Tok::eof) {
-            Param p;
-            if (accept(Tok::kw_comptime)) p.is_comptime = true;
-            if (is_ident("noalias") && peek(1) == Tok::identifier) {
-                advance();
-                p.is_noalias = true;
-            }
-            if (cur() == Tok::dot3) {
-                f->body = unsupported(start, "variadic functions");
-                break;
-            }
-            p.name = expect_ident(&p.span);
-            expect(Tok::colon);
-            p.type = type();
-            if (cur() == Tok::eq) {
-                size_t s = pos_;
-                advance();
-                p.type = unsupported(s, "parameter default values");
-            }
-            params.push_back(p);
-            if (!accept(Tok::comma)) break;
-        }
-        expect(Tok::r_paren);
-        f->params = copy(params);
+        bool variadic = false;
+        f->params = params(&variadic);
+        if (variadic) f->body = unsupported(start, "variadic functions");
         // 返回类型不能省（没有值写 void）：报一条，体照常解析（模糊测试找到过把体当成返回类型）
         if (cur() == Tok::l_brace || cur() == Tok::semicolon || cur() == Tok::fat_arrow) error_expected("the return type ('void' if it returns nothing)");
         else f->ret = type();
-        if (is_ident("where")) {
-            size_t s = pos_;
-            while (cur() != Tok::l_brace && cur() != Tok::semicolon && cur() != Tok::fat_arrow && cur() != Tok::eof) advance();
-            f->ret = a_.make<Unsupported>(since(s), "generic constraints");
+        if (is_ident("where")) { // where T: Shape, W: io.Writer
+            advance();
+            llvm::SmallVector<WhereItem, 2> items;
+            do {
+                size_t s = pos_;
+                WhereItem w;
+                w.subject = postfix(primary(EXPR_NO_INIT), EXPR_NO_INIT);
+                expect(Tok::colon);
+                w.iface = type();
+                w.span = since(s);
+                items.push_back(w);
+            } while (accept(Tok::comma));
+            f->where = copy(items);
         }
         if (accept(Tok::fat_arrow)) {
             f->is_arrow = true;
@@ -1074,7 +1090,11 @@ private:
         case Tok::kw_inline: return unsupported(start, "inline for / while");
         case Tok::kw_fn: return unsupported(start, "function types");
         case Tok::pipe: case Tok::pipe2: return unsupported(start, "lambdas");
-        case Tok::infer: return unsupported(start, "generics ($T)");
+        case Tok::infer: { // $T
+            StringRef name = cur_text().drop_front();
+            advance();
+            return a_.make<InferTypeExpr>(since(start), name);
+        }
         case Tok::kw_if: return if_expr();
         case Tok::kw_while: return while_loop(start, {});
         case Tok::kw_for: return for_loop(start, {});

@@ -95,6 +95,7 @@ enum class EK : u8 {
     current_error,
     take,
     expect,
+    size_of,
 };
 
 struct Expr {
@@ -291,6 +292,12 @@ struct Expect : ExprOf<EK::expect> {
     CmpOp op = CmpOp::eq;
     std::string text; // 原文
     Expect(Type *t, Span s, Expr *o, std::string x) : ExprOf(t, s), ok(o), text(std::move(x)) {}
+};
+// #size_of(T) / #align_of(T)：生成时照 DataLayout 填成 usize 常量
+struct SizeOf : ExprOf<EK::size_of> {
+    Type *of;
+    bool align;
+    SizeOf(Type *t, Span s, Type *o, bool a) : ExprOf(t, s), of(o), align(a) {}
 };
 // take x（return x 也是）：值就是 x；从这里起这条路上 x 交出去了，出口不再 deinit（交给的函数返回错误时由 TakeState 交回来）
 struct Take : ExprOf<EK::take> {

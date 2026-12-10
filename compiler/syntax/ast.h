@@ -57,6 +57,7 @@ enum class NK : u8 {
     array_type,
     optional_type,
     container_type,
+    infer_type,       // $T
     error_set_type,   // error { a, b }
     error_union_type, // E!T、!T
     // 语句、声明
@@ -318,6 +319,11 @@ struct ArrayTypeExpr : NodeOf<NK::array_type> {
     Node *len, *elem;
     ArrayTypeExpr(Span s, Node *l, Node *e) : NodeOf(s), len(l), elem(e) {}
 };
+// $T：从实参推出来的类型参数（只在泛型函数的参数类型里，第一次出现就是声明）
+struct InferTypeExpr : NodeOf<NK::infer_type> {
+    StringRef name; // 不带 $
+    InferTypeExpr(Span s, StringRef n) : NodeOf(s), name(n) {}
+};
 struct OptionalTypeExpr : NodeOf<NK::optional_type> {
     Node *elem;
     OptionalTypeExpr(Span s, Node *e) : NodeOf(s), elem(e) {}
@@ -355,6 +361,14 @@ struct ContainerTypeExpr : NodeOf<NK::container_type> {
 
 // ---------------------------------------------------------------- 语句、声明
 
+struct Param {
+    StringRef name;
+    Span span;
+    Node *type = nullptr;
+    Node *value = nullptr; // 默认值（调用处补，syntax.md 第 4 节）
+    bool is_comptime = false;
+    bool is_noalias = false;
+};
 struct VarDecl : NodeOf<NK::var_decl> {
     StringRef name;
     Span name_span;
@@ -363,6 +377,8 @@ struct VarDecl : NodeOf<NK::var_decl> {
     bool is_scope = false;               // scope x = …：块结束时调 x.deinit(…)
     llvm::ArrayRef<Node *> scope_args;   // scope(a, b) x = … 的 a, b：deinit 的实参
     llvm::ArrayRef<Attr> attrs;
+    llvm::ArrayRef<Param> params;        // 类型构造器 const List(T: type) = struct { … }（syntax.md 第 12 节）的参数
+    bool is_ctor = false;
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）
@@ -371,12 +387,11 @@ struct Take : NodeOf<NK::take_expr> {
     Span name_span;
     Take(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
-struct Param {
-    StringRef name;
+// where T: Shape（syntax.md 第 12.1 节）：subject 是类型参数（或 I.Item），iface 是接口
+struct WhereItem {
+    Node *subject = nullptr;
+    Node *iface = nullptr;
     Span span;
-    Node *type = nullptr;
-    bool is_comptime = false;
-    bool is_noalias = false;
 };
 struct FnDecl : NodeOf<NK::fn_decl> {
     StringRef name;
@@ -386,6 +401,7 @@ struct FnDecl : NodeOf<NK::fn_decl> {
     Node *body = nullptr; // 块；=> 写的是一个表达式；extern 的为空
     bool is_pub = false, is_export = false, is_extern = false, is_inline = false, is_arrow = false;
     llvm::ArrayRef<Attr> attrs;
+    llvm::ArrayRef<WhereItem> where;
     FnDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // import 的写法（build.md 第 1 节）：import std.io; / import .geo; / import ..util.text; / import .geo.{Vec2, dot}; / import .geo.*; /

@@ -67,6 +67,11 @@ Diag &Diags::warning(StringRef code, Span span, const llvm::Twine &message) {
     return list_.back();
 }
 
+void Diags::note_since(size_t first, Span span, const llvm::Twine &message) {
+    std::string m = message.str();
+    for (size_t i = first; i < list_.size(); i++) list_[i].notes.push_back({Severity::note, "", span, m, {}});
+}
+
 void Diags::adjust(llvm::function_ref<Action(const Diag &)> f) {
     std::vector<Diag> kept;
     errors_ = warnings_ = 0;
