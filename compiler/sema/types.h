@@ -36,6 +36,8 @@ enum class TK : u8 {
     function,
     interface_,  // 接口：约束里只是一个名字；当值是胖指针（上下文, 函数表）
     closure,     // Fn(A) R：（函数, 上下文），调的时候上下文排在实参前面
+    meta,        // type：值是类型（只在编译期有，类型函数、反射用）
+    anyval,      // #StructField 的 .default：什么类型的值都行（只在编译期有）
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
     untyped_float, // 还没落地的浮点字面量
     error,         // 出过错的地方：和什么都兼容，不接着报
@@ -239,6 +241,11 @@ public:
     Type *untyped_int() { return &untyped_int_; }
     Type *untyped_float() { return &untyped_float_; }
     Type *error() { return &error_; }
+    Type *meta_t() { return &meta_; }
+    Type *anyval_t() { return &anyval_; }
+    // 反射的记录（syntax.md 第 16 节）：#StructField .{ .name, .type, .default }、#EnumField .{ .name, .value }
+    StructType *struct_field_t();
+    StructType *enum_field_t();
     IntType *int_t(u16 bits, bool is_signed, bool is_size = false);
     IntType *usize() { return int_t(64, false, true); }
     IntType *u8_t() { return int_t(8, false); }
@@ -267,7 +274,8 @@ public:
 
 private:
     Type void_{TK::void_}, noreturn_{TK::noreturn}, bool_{TK::bool_}, untyped_int_{TK::untyped_int}, untyped_float_{TK::untyped_float},
-        error_{TK::error};
+        error_{TK::error}, meta_{TK::meta}, anyval_{TK::anyval};
+    StructType *struct_field_ = nullptr, *enum_field_ = nullptr;
     FloatType f32_{32}, f64_{64};
     std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;
     std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<PointerType>> pointers_;
@@ -304,5 +312,11 @@ inline IntType *int_repr(const Type *t) {
     return llvm::dyn_cast<IntType>(const_cast<Type *>(t));
 }
 bool is_string(const Type *t); // []const u8 或 []u8
+// 检查时的布局（编译期求值里的 #size_of 用）：照生成时的 LLVM 类型和 x86-64 的 DataLayout 算，和生成的一致
+u64 type_size(const Type *t);
+u64 type_align(const Type *t);
+u64 field_offset(const StructType *s, size_t index); // #offset_of
+// 只在编译期有的（类型、反射的记录、里面放着它们的）：不能留到运行时
+bool comptime_only(const Type *t);
 
 } // namespace bs

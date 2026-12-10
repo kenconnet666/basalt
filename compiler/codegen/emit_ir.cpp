@@ -1670,6 +1670,37 @@ private:
             return {f, c};
         }
         case hir::EK::fn_ref: return {declare(cast<hir::FnRef>(e)->fn).fn};
+        case hir::EK::enum_name: {
+            // 枚举的成员名：按值 switch 到各个名字（不是哪个成员的，比如 @flags 的组合，是 "?"）
+            auto *en = cast<hir::EnumName>(e);
+            auto *et = cast<EnumType>(en->value->type);
+            llvm::Value *v = value(en->value).a;
+            at(e->span);
+            llvm::BasicBlock *end = new_block("enum.name.end"), *other = new_block("enum.name.other");
+            llvm::SwitchInst *sw = b_.CreateSwitch(v, other, (unsigned)et->members.size());
+            std::vector<std::tuple<llvm::BasicBlock *, llvm::Constant *, size_t>> ins;
+            llvm::DenseSet<u64> seen;
+            for (const EnumMember &m : et->members) {
+                if (!seen.insert(m.value.getZExtValue()).second) continue;
+                llvm::BasicBlock *bb = new_block("enum.name");
+                sw->addCase(llvm::ConstantInt::get(ctx_, m.value.zextOrTrunc(v->getType()->getIntegerBitWidth())), bb);
+                b_.SetInsertPoint(bb);
+                ins.push_back({bb, string_global(m.name), m.name.size()});
+                b_.CreateBr(end);
+            }
+            b_.SetInsertPoint(other);
+            ins.push_back({other, string_global("?"), 1});
+            b_.CreateBr(end);
+            b_.SetInsertPoint(end);
+            llvm::PHINode *ptr = b_.CreatePHI(ptr_t(), (unsigned)ins.size()), *len = b_.CreatePHI(usize_t(), (unsigned)ins.size());
+            for (auto &[bb, s, n] : ins) {
+                ptr->addIncoming(s, bb);
+                len->addIncoming(b_.getInt64(n), bb);
+            }
+            return {ptr, len};
+        }
+        case hir::EK::type_value: case hir::EK::make_type: // 只在编译期有：检查挡住了，走不到这里
+            return {llvm::PoisonValue::get(ptr_t())};
         case hir::EK::error_name: {
             // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）
             llvm::Value *code = value(cast<hir::ErrorName>(e)->code).a;

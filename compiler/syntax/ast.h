@@ -45,6 +45,7 @@ enum class NK : u8 {
     distinct_type,
     lambda,
     fn_type,
+    comptime_expr,
     if_expr,
     block,
     while_loop,
@@ -241,6 +242,11 @@ struct ErrorLit : NodeOf<NK::error_lit> {
     StringRef name;
     ErrorLit(Span s, StringRef n) : NodeOf(s), name(n) {}
 };
+// comptime e：编译期算，结果是常量（syntax.md 第 16 节）
+struct Comptime : NodeOf<NK::comptime_expr> {
+    Node *value;
+    Comptime(Span s, Node *v) : NodeOf(s), value(v) {}
+};
 // try e：e 是错误时原样往上交
 struct Try : NodeOf<NK::try_expr> {
     Node *value;
@@ -309,6 +315,7 @@ struct For : NodeOf<NK::for_loop> {
     llvm::ArrayRef<Capture> captures;
     Node *body;
     StringRef label;
+    bool is_inline = false; // inline for：序列编译期就知道，每个元素把体查一遍、排开（syntax.md 第 16 节）
     For(Span s, llvm::ArrayRef<Node *> o, llvm::ArrayRef<Capture> c, Node *b, StringRef l)
         : NodeOf(s), operands(o), captures(c), body(b), label(l) {}
 };
@@ -432,6 +439,7 @@ struct VarDecl : NodeOf<NK::var_decl> {
     bool is_ctor = false;
     const Capture *pattern = nullptr;    // const .{ .x, .y } = p; / const .{ a, b } = pair;：解构（没有 name，syntax.md 第 3 节）
     bool is_test = false;                // test const x = …;：只在测试构建里有（build.md 第 3 节）
+    bool is_comptime = false;            // comptime var / comptime const：只在类型函数里（整个函数在编译期跑）
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）

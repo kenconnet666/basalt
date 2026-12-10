@@ -3,6 +3,7 @@
 // 先全部模块收名字、再全部解析声明（类型、签名、全局变量）、最后查函数体：互相 import 不用管先后。
 // 报错编号同存档 basalt-c（S001 未知名字、S002 类型不对……，explain 里有说明）。这一批不做的写法报 S005，说明哪一批做。
 #include "sema/check.h"
+#include "sema/comptime.h"
 
 #include "test.h"
 
@@ -1630,7 +1631,12 @@ private:
                 t = T.error();
             }
         }
-        if (!is_constant(e)) D.error("S019", v->value->span, "a global's initial value must be a compile-time constant");
+        if (!is_constant(e) && e->type->kind != TK::error) {
+            // 别的常量算出来的（const m = n * 2）编译期直接算；要调函数的得写 comptime（显式，看代码就知道哪里在编译时跑）
+            if (calls_function(e)) D.error("S019", v->value->span, "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'");
+            else if (hir::Expr *folded = fold(e, v->value->span)) e = folded;
+            else D.error("S019", v->value->span, "a global's initial value must be a compile-time constant");
+        }
         g->type = t;
         g->init = e;
         P.globals.push_back(g);
@@ -1710,6 +1716,8 @@ private:
             }
             hir::Expr *len = expr(a->len, T.usize());
             std::optional<APInt> v = const_int(len);
+            if (!v && len->type->kind != TK::error && !calls_function(len))
+                if (hir::Expr *folded = fold(len, a->len->span)) v = const_int(folded); // [m]u8：m 是常量算出来的
             if (!v) {
                 D.error("S019", a->len->span, "an array length must be a compile-time constant");
                 return T.error();
@@ -2097,6 +2105,7 @@ private:
     // ------------------------------------------------------------ 函数体和语句
 
     void check_body(hir::Function *fn) {
+        if (fn->body) return; // 编译期求值调到时已经查过了
         body_errors_ = D.errors();
         size_t first_diag = D.count();
         env_ = fn_env_.lookup(fn);
@@ -2645,6 +2654,7 @@ private:
             t = T.error();
         }
         hir::Local *l = declare_local(v->name, v->name_span, t, !v->is_const);
+        if (v->is_const && init && is_constant(init)) const_inits_[l] = init; // const plan = comptime …：编译期也能读
         for (const Attr &a : v->attrs) {
             if (a.name == "align") l->align = attr_align(a);
             else attr_misplaced(a, "a local variable");
@@ -3442,6 +3452,7 @@ private:
                 hir::Expr *e = check(part.expr, nullptr);
                 if (e->type->kind == TK::untyped_int) e = coerce(e, T.int_t(64, true));
                 else if (e->type->kind == TK::untyped_float) e = coerce(e, T.float_t(64));
+                if (isa<ErrorSetType>(e->type)) e = P.make<hir::ErrorName>(T.slice(T.u8_t(), true), e->span, e); // 错误：打它的名字
                 if (!printable(e->type)) {
                     if (e->type->kind != TK::error)
                         D.error("S005", part.expr->span, "printing " + type_name(e->type) + " is not supported yet (std.fmt comes in batch 4)");
@@ -3601,6 +3612,14 @@ private:
             return error_expr(n->span);
         case NK::ident: return ident(cast<Ident>(n), expected);
         case NK::lambda: return lambda(cast<Lambda>(n), expected);
+        case NK::comptime_expr: { // comptime e：检查时就算，结果是常量
+            auto *c = cast<Comptime>(n);
+            hir::Expr *e = check(c->value, expected);
+            if (e->type->kind == TK::error) return e;
+            if (e->type->is_untyped() || is_constant(e)) return e;
+            hir::Expr *r = comptime_eval(P, T, D, hooks(), e, n->span);
+            return r ? r : error_expr(n->span);
+        }
         case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::call:
             if (const Field *link = pending_opt_link(n)) return opt_chain(n, link);
             break;
@@ -5557,6 +5576,52 @@ private:
         return false;
     }
 
+    // ------------------------------------------------------------ 编译期求值（syntax.md 第 16 节，comptime.cpp 解释 HIR）
+
+    ComptimeHooks hooks() {
+        ComptimeHooks h;
+        h.ensure_body = [this](hir::Function *fn) { return ensure_body(fn); };
+        h.const_local = [this](const hir::Local *l) -> hir::Expr * { return const_inits_.lookup(l); };
+        return h;
+    }
+    // 不写 comptime 也在编译期算的（全局常量的初值、数组的长度）：算不了不报错，给空
+    hir::Expr *fold(hir::Expr *e, Span at) { return comptime_eval(P, T, D, hooks(), e, at, /*quiet=*/true); }
+    // 表达式里有没有调函数（全局常量的初值要调函数得写 comptime）
+    static bool calls_function(const hir::Expr *e) {
+        if (isa<hir::Call>(e)) return true;
+        if (auto *b = dyn_cast<hir::Binary>(e)) return calls_function(b->lhs) || calls_function(b->rhs);
+        if (auto *u = dyn_cast<hir::Unary>(e)) return calls_function(u->operand);
+        if (auto *c = dyn_cast<hir::Cast>(e)) return calls_function(c->value);
+        if (auto *c = dyn_cast<hir::Compare>(e)) return calls_function(c->lhs) || calls_function(c->rhs);
+        if (auto *s = dyn_cast<hir::StructInit>(e)) return llvm::any_of(s->fields, [](const hir::Expr *f) { return calls_function(f); });
+        if (auto *a = dyn_cast<hir::ArrayInit>(e)) return llvm::any_of(a->elems, [](const hir::Expr *f) { return calls_function(f); });
+        if (auto *f = dyn_cast<hir::FieldRef>(e)) return calls_function(f->base);
+        if (auto *i = dyn_cast<hir::IndexRef>(e)) return calls_function(i->base) || calls_function(i->index);
+        return false;
+    }
+    // 编译期调到的函数：还没查函数体的先查（存下、查完换回正在查的东西）
+    bool ensure_body(hir::Function *fn) {
+        if (fn->body) return true;
+        if (!fn->decl || !fn->decl->body || fn->is_extern) return false;
+        if (fn->module != unit_) return W.mods[fn->module]->ensure_body(fn);
+        BodyState saved = save_body();
+        Env *e = env_;
+        NamedType *cs = cur_struct_;
+        Type *st = self_type_;
+        InterfaceType *ic = iface_ctx_;
+        bool qw = quiet_warnings_;
+        auto frames = std::move(frames_);
+        auto pastes = std::move(pastes_);
+        frames_.clear();
+        pastes_.clear();
+        check_body(fn);
+        frames_ = std::move(frames);
+        pastes_ = std::move(pastes);
+        env_ = e, cur_struct_ = cs, self_type_ = st, iface_ctx_ = ic, quiet_warnings_ = qw;
+        restore_body(saved);
+        return fn->body != nullptr;
+    }
+
     // ------------------------------------------------------------ 函数类型、lambda（syntax.md 第 13 节）
 
     FnType *fn_sig(const FnTypeExpr *ft) {
@@ -6575,6 +6640,7 @@ private:
     llvm::DenseMap<const hir::Function *, hir::Function *> thunks_; // 具名函数交给 Fn 的转接函数
     unsigned lambda_count_ = 0;
     std::vector<PasteFrame> pastes_; // 正在贴的 inline fn（一层套一层）
+    llvm::DenseMap<const hir::Local *, hir::Expr *> const_inits_; // 初值是常量的 const 局部变量（编译期也能读）
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
         unsigned unit;

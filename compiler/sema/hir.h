@@ -112,6 +112,9 @@ enum class EK : u8 {
     fn_ref,
     call_value,
     error_name,
+    type_value,
+    make_type,
+    enum_name,
 };
 
 struct Expr {
@@ -344,6 +347,25 @@ struct MakeClosure : ExprOf<EK::make_closure> {
     Function *fn;
     Expr *ctx;
     MakeClosure(Type *t, Span s, Function *f, Expr *c) : ExprOf(t, s), fn(f), ctx(c) {}
+};
+// 类型当值（类型是 type，只在编译期有：类型函数、反射、f.type == i32）
+struct TypeValue : ExprOf<EK::type_value> {
+    Type *of;
+    TypeValue(Type *t, Span s, Type *o) : ExprOf(t, s), of(o) {}
+};
+// #Struct / #Union / #Enum（只在类型函数里，编译期求值时造）：list 是 #StructField / #EnumField 的切片或指向数组的指针；
+// 造出来的类型名字是类型函数的实例名（name 是符号里的，display 是显示的）
+enum class MakeKind : u8 { struct_, union_, enum_ };
+struct MakeType : ExprOf<EK::make_type> {
+    MakeKind make;
+    Expr *list;
+    std::string name, display;
+    MakeType(Type *t, Span s, MakeKind k, Expr *l, std::string n, std::string d) : ExprOf(t, s), make(k), list(l), name(std::move(n)), display(std::move(d)) {}
+};
+// 枚举的成员名（插值字符串里打枚举）
+struct EnumName : ExprOf<EK::enum_name> {
+    Expr *value;
+    EnumName(Type *t, Span s, Expr *v) : ExprOf(t, s), value(v) {}
 };
 // #error_name(e)：错误的名字（按编号查这个模块里的名字表）
 struct ErrorName : ExprOf<EK::error_name> {

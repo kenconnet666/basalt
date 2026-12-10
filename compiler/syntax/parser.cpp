@@ -597,6 +597,14 @@ private:
             return d;
         }
         case Tok::semicolon: advance(); return nullptr;
+        case Tok::kw_comptime:
+            if (peek(1) == Tok::kw_var || peek(1) == Tok::kw_const) { // comptime var / comptime const
+                advance();
+                Node *d = var_decl(start, false, {}, false);
+                if (auto *v = llvm::dyn_cast_or_null<VarDecl>(d)) v->is_comptime = true;
+                return d;
+            }
+            break;
         case Tok::identifier:
             if (is_ident("scope") && scope_decl_ahead()) return scope_decl(start);
             break;
@@ -694,6 +702,11 @@ private:
             Node *e = prefix(flags);
             return a_.make<Try>(since(start), e);
         }
+        case Tok::kw_comptime: { // comptime f(…)：编译期算（syntax.md 第 16 节）
+            advance();
+            Node *e = prefix(flags);
+            return a_.make<Comptime>(since(start), e);
+        }
         case Tok::identifier:
             if (is_ident("take") && peek(1) == Tok::identifier) { // take x
                 advance();
@@ -703,7 +716,6 @@ private:
             }
             return postfix(primary(flags), flags);
         case Tok::kw_await: case Tok::kw_yield: advance(); return unsupported(start, "await / yield (coroutines)");
-        case Tok::kw_comptime: advance(); return unsupported(start, "comptime");
         case Tok::star: case Tok::question: return type_prefix();
         case Tok::l_bracket: return postfix(type_prefix(), flags); // [3]u8{ … }
         default: return postfix(primary(flags), flags);
@@ -1210,7 +1222,14 @@ private:
             return a_.make<DistinctExpr>(since(start), base);
         }
         case Tok::kw_switch: return switch_expr();
-        case Tok::kw_inline: return unsupported(start, "inline for / while");
+        case Tok::kw_inline:
+            if (peek(1) == Tok::kw_for) { // inline for (序列) |x| 体
+                advance();
+                Node *f = for_loop(start, {});
+                if (auto *fl = llvm::dyn_cast_or_null<For>(f)) fl->is_inline = true;
+                return f;
+            }
+            return unsupported(start, "inline while");
         case Tok::kw_fn: return fn_type(false);
         case Tok::pipe: case Tok::pipe2: return lambda();
         case Tok::infer: { // $T

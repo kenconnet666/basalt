@@ -66,6 +66,24 @@ FnType *TypeTable::function(const std::vector<Type *> &params, Type *ret) {
     return slot.get();
 }
 
+StructType *TypeTable::struct_field_t() {
+    if (struct_field_) return struct_field_;
+    struct_field_ = new_struct();
+    struct_field_->name = struct_field_->display = "#StructField";
+    struct_field_->state = NamedType::State::resolved;
+    struct_field_->fields = {{"name", slice(u8_t(), true), nullptr, {}, nullptr}, {"type", meta_t(), nullptr, {}, nullptr}, {"default", anyval_t(), nullptr, {}, nullptr}};
+    return struct_field_;
+}
+
+StructType *TypeTable::enum_field_t() {
+    if (enum_field_) return enum_field_;
+    enum_field_ = new_struct();
+    enum_field_->name = enum_field_->display = "#EnumField";
+    enum_field_->state = NamedType::State::resolved;
+    enum_field_->fields = {{"name", slice(u8_t(), true), nullptr, {}, nullptr}, {"value", int_t(64, true), nullptr, {}, nullptr}};
+    return enum_field_;
+}
+
 ClosureType *TypeTable::closure(FnType *sig) {
     auto &slot = closures_[sig];
     if (!slot) slot = std::make_unique<ClosureType>(sig);
@@ -166,6 +184,8 @@ std::string type_name(const Type *t) {
     case TK::untyped_int: return "integer literal";
     case TK::untyped_float: return "float literal";
     case TK::error: return "<error>";
+    case TK::meta: return "type";
+    case TK::anyval: return "anyval";
     case TK::int_: {
         auto *i = llvm::cast<IntType>(t);
         if (i->is_size) return i->is_signed ? "isize" : "usize";
@@ -227,6 +247,123 @@ std::string type_key(const Type *t) {
         return s + ")" + type_key(f->ret);
     }
     default: return type_name(t);
+    }
+}
+
+// 整数在内存里：扩到整字节（iN，N 是 8 的倍数），LLVM 按不小于它的 2 的幂对齐（最多 16），大小取到对齐的倍数
+static u64 int_align(u64 bits) {
+    u64 bytes = (bits + 7) / 8, a = 1;
+    while (a < bytes && a < 16) a *= 2;
+    return a;
+}
+static u64 round_up(u64 v, u64 a) { return a ? (v + a - 1) / a * a : v; }
+
+u64 type_size(const Type *t) {
+    using namespace llvm;
+    switch (t->kind) {
+    case TK::void_: case TK::noreturn: case TK::error: case TK::untyped_int: case TK::untyped_float: case TK::function: case TK::meta: case TK::anyval: return 0;
+    case TK::interface_: return 16;
+    case TK::bool_: return 1;
+    case TK::int_: return round_up((cast<IntType>(t)->bits + 7) / 8, int_align(cast<IntType>(t)->bits));
+    case TK::float_: return cast<FloatType>(t)->bits / 8;
+    case TK::pointer: return 8;
+    case TK::slice: case TK::closure: return 16;
+    case TK::array: return type_size(cast<ArrayType>(t)->elem) * cast<ArrayType>(t)->len;
+    case TK::enum_: return type_size(cast<EnumType>(t)->tag);
+    case TK::error_set: return 2;
+    case TK::struct_: {
+        auto *s = cast<StructType>(t);
+        if (s->backing) return type_size(s->backing);
+        u64 off = 0, al = 1;
+        for (const StructField &f : s->fields) {
+            u64 a = s->byte_packed ? 1 : type_align(f.type);
+            off = round_up(off, a) + type_size(f.type);
+            al = std::max(al, a);
+        }
+        return round_up(off, al);
+    }
+    case TK::union_: {
+        auto *u = cast<UnionType>(t);
+        u64 payload = 0, pa = 1;
+        for (const UnionVariant &v : u->variants) payload = std::max(payload, type_size(v.payload)), pa = std::max(pa, type_align(v.payload));
+        u64 tag = type_size(u->tag), al = std::max(type_align(u->tag), pa);
+        return round_up(round_up(tag, pa) + payload, al);
+    }
+    case TK::optional: {
+        auto *o = cast<OptionalType>(t);
+        if (o->is_pointer()) return 8;
+        return round_up(type_size(o->elem) + 1, type_align(o->elem)); // { T, i8 }
+    }
+    case TK::error_union: {
+        auto *e = cast<ErrorUnionType>(t);
+        if (e->payload->kind == TK::void_) return 2;
+        u64 a = std::max<u64>(type_align(e->payload), 2);
+        return round_up(round_up(type_size(e->payload), 2) + 2, a);
+    }
+    }
+    return 0;
+}
+
+u64 field_offset(const StructType *s, size_t index) {
+    u64 off = 0;
+    for (size_t i = 0; i < s->fields.size(); i++) {
+        u64 a = s->byte_packed ? 1 : type_align(s->fields[i].type);
+        off = round_up(off, a);
+        if (i == index) return off;
+        off += type_size(s->fields[i].type);
+    }
+    return off;
+}
+
+bool comptime_only(const Type *t) {
+    using namespace llvm;
+    switch (t->kind) {
+    case TK::meta: case TK::anyval: return true;
+    case TK::array: return comptime_only(cast<ArrayType>(t)->elem);
+    case TK::slice: return comptime_only(cast<SliceType>(t)->elem);
+    case TK::pointer: return comptime_only(cast<PointerType>(t)->elem);
+    case TK::optional: return comptime_only(cast<OptionalType>(t)->elem);
+    case TK::struct_:
+        for (const StructField &f : cast<StructType>(t)->fields)
+            if (f.type->kind == TK::meta || f.type->kind == TK::anyval) return true;
+        return false;
+    default: return false;
+    }
+}
+
+u64 type_align(const Type *t) {
+    using namespace llvm;
+    switch (t->kind) {
+    case TK::bool_: return 1;
+    case TK::int_: return int_align(cast<IntType>(t)->bits);
+    case TK::float_: return cast<FloatType>(t)->bits / 8;
+    case TK::pointer: case TK::slice: case TK::closure: case TK::interface_: return 8;
+    case TK::array: return type_align(cast<ArrayType>(t)->elem);
+    case TK::enum_: return type_align(cast<EnumType>(t)->tag);
+    case TK::error_set: return 2;
+    case TK::struct_: {
+        auto *s = cast<StructType>(t);
+        if (s->backing) return type_align(s->backing);
+        if (s->byte_packed) return 1;
+        u64 al = 1;
+        for (const StructField &f : s->fields) al = std::max(al, type_align(f.type));
+        return al;
+    }
+    case TK::union_: {
+        auto *u = cast<UnionType>(t);
+        u64 al = type_align(u->tag);
+        for (const UnionVariant &v : u->variants) al = std::max(al, type_align(v.payload));
+        return al;
+    }
+    case TK::optional: {
+        auto *o = cast<OptionalType>(t);
+        return o->is_pointer() ? 8 : type_align(o->elem);
+    }
+    case TK::error_union: {
+        auto *e = cast<ErrorUnionType>(t);
+        return e->payload->kind == TK::void_ ? 2 : std::max<u64>(type_align(e->payload), 2);
+    }
+    default: return 1;
     }
 }
 

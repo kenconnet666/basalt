@@ -1,0 +1,1129 @@
+// 编译期求值（syntax.md 第 16 节）：检查时直接解释查好的 HIR（树形的，和生成 IR 用的是同一份）。
+//   值：整数（APInt，按类型的位宽；枚举是成员的值、联合的标签是标签枚举的值）、浮点、bool、错误（按名字：编号检查完才定）、
+//   复合值（结构体、数组、元组；可选、错误联合、联合都是两项：有没有 / 错误 / 标签，和载荷）、指针 / 切片（指着某个格子）。
+//   格子都在 arena 上不挪；复合值只有一个主人：存进格子、放进别的复合值时整个拷一份，读出来可以共用。
+//   出错（除以 0、越界、调 extern、读运行时的变量、步数超限……）报在 comptime 那里，note 指出在哪、经过哪些调用。
+//   整数运算同运行时（第 2.2 节：溢出是错、+% 回绕、除以 0 是错），as 装不下是错。
+#include "sema/comptime.h"
+
+#include <llvm/ADT/StringExtras.h>
+
+#include <cmath>
+#include <deque>
+#include <set>
+
+namespace bs {
+namespace {
+
+using llvm::APInt;
+using llvm::cast;
+using llvm::dyn_cast;
+using llvm::isa;
+
+constexpr u64 kStepLimit = 5'000'000;
+constexpr unsigned kDepthLimit = 200;
+
+enum class CK : u8 { undef, void_, int_, float_, bool_, err, agg, ptr, slice, type };
+
+struct CtVal {
+    CtVal() {} // APInt 的默认构造是 explicit：要一个普通的，{} 才能用
+    CK kind = CK::undef;
+    APInt i;                          // int_
+    double f = 0;                     // float_
+    bool b = false;                   // bool_
+    const std::string *err = nullptr; // err：错误的名字；为空是"没错"（错误联合的第 0 项）
+    CtVal *items = nullptr;           // agg：items[len]；ptr：指着的格子；slice：第一个元素
+    u64 len = 0;
+    Type *ty = nullptr;               // type：这个值就是一个类型
+};
+
+enum class Flow : u8 { normal, brk, cont, ret };
+
+class Interp {
+public:
+    Interp(hir::Program &P, TypeTable &T, Diags &D, const ComptimeHooks &h, Span at, bool quiet) : P(P), T(T), D(D), hooks_(h), at_(at), quiet_(quiet) {
+        frames_.emplace_back(); // 最外面：comptime 表达式自己的隐藏变量放这里
+    }
+
+    hir::Expr *run(hir::Expr *e) {
+        CtVal v = eval(e);
+        if (failed_) return nullptr;
+        if (flow_ != Flow::normal) {
+            fail(e->span, "it leaves the expression with 'return', 'break' or 'continue'");
+            return nullptr;
+        }
+        hir::Expr *r = to_hir(v, e->type, at_);
+        return failed_ ? nullptr : r;
+    }
+
+private:
+    struct Frame {
+        const hir::Function *fn = nullptr;
+        Span call;
+        llvm::DenseMap<const hir::Local *, CtVal *> locals;
+        std::vector<const hir::DeferStmt *> defers;
+        CtVal ret;
+        CtVal cur_err; // errdefer |e| 的 e
+    };
+
+    // ------------------------------------------------------------ 出错、步数
+
+    void fail(Span where, const std::string &msg) {
+        if (failed_) return;
+        failed_ = true;
+        if (quiet_) return;
+        D.error("S028", at_, "this can't be computed at compile time: " + msg);
+        if (where.file != at_.file || where.begin != at_.begin) D.note(where, "here");
+        for (auto it = frames_.rbegin(); it != frames_.rend(); ++it)
+            if (it->fn) D.note(it->call, "in the call to '" + it->fn->display + "'");
+    }
+    bool tick(Span s) {
+        if (++steps_ <= kStepLimit) return true;
+        fail(s, "it takes more than " + std::to_string(kStepLimit) + " steps (an endless loop?)");
+        return false;
+    }
+    bool stop() const { return failed_ || flow_ != Flow::normal; }
+    Flow take_flow() {
+        Flow f = flow_;
+        flow_ = Flow::normal;
+        return f;
+    }
+    Frame &frame() { return frames_.back(); }
+
+    // ------------------------------------------------------------ 值
+
+    CtVal *cells(u64 n) {
+        blocks_.emplace_back(n ? n : 1);
+        return blocks_.back().data();
+    }
+    const std::string *name(StringRef s) { return &*names_.insert(s.str()).first; }
+
+    static unsigned width(const Type *t) {
+        if (IntType *it = int_repr(t)) return it->bits;
+        if (auto *s = dyn_cast<StructType>(t); s && s->backing) return s->backing->bits;
+        return 128;
+    }
+    static bool is_signed(const Type *t) {
+        if (IntType *it = int_repr(t)) return it->is_signed;
+        if (auto *s = dyn_cast<StructType>(t); s && s->backing) return false;
+        return true; // 没落地的
+    }
+    static APInt fit(const APInt &v, const Type *t) {
+        unsigned w = width(t);
+        if (v.getBitWidth() == w) return v;
+        return is_signed(t) ? v.sextOrTrunc(w) : v.zextOrTrunc(w);
+    }
+    CtVal mk_int(const Type *t, const APInt &v) {
+        CtVal x;
+        x.kind = CK::int_;
+        x.i = fit(v, t);
+        return x;
+    }
+    static CtVal mk_bool(bool b) {
+        CtVal x;
+        x.kind = CK::bool_;
+        x.b = b;
+        return x;
+    }
+    static CtVal mk_float(double f) {
+        CtVal x;
+        x.kind = CK::float_;
+        x.f = f;
+        return x;
+    }
+    static CtVal mk_void() {
+        CtVal x;
+        x.kind = CK::void_;
+        return x;
+    }
+    static CtVal mk_type(Type *t) {
+        CtVal x;
+        x.kind = CK::type;
+        x.ty = t;
+        return x;
+    }
+    static std::string bytes_of(const CtVal &v) {
+        std::string s;
+        for (u64 i = 0; i < v.len; i++) s.push_back((char)v.items[i].i.getZExtValue());
+        return s;
+    }
+    CtVal mk_err(const std::string *n) {
+        CtVal x;
+        x.kind = CK::err;
+        x.err = n;
+        return x;
+    }
+    CtVal agg(u64 n) {
+        CtVal x;
+        x.kind = CK::agg;
+        x.items = cells(n);
+        x.len = n;
+        return x;
+    }
+    CtVal agg2(CtVal a, CtVal b) {
+        CtVal x = agg(2);
+        x.items[0] = std::move(a);
+        x.items[1] = std::move(b);
+        return x;
+    }
+    CtVal str(StringRef s) {
+        CtVal x;
+        x.kind = CK::slice;
+        x.items = cells(s.size());
+        x.len = s.size();
+        for (size_t i = 0; i < s.size(); i++) {
+            x.items[i].kind = CK::int_;
+            x.items[i].i = APInt(8, (u8)s[i]);
+        }
+        return x;
+    }
+    // 复合值整个拷一份（存进格子、放进别的复合值时）
+    CtVal copy(const CtVal &v) {
+        if (v.kind != CK::agg) return v;
+        CtVal x = agg(v.len);
+        for (u64 i = 0; i < v.len; i++) x.items[i] = copy(v.items[i]);
+        return x;
+    }
+    // 没初始化的值：复合值也要有样子（之后按字段、元素写）
+    CtVal undef_of(const Type *t) {
+        if (auto *s = dyn_cast<StructType>(t); s && !s->backing) {
+            CtVal x = agg(s->fields.size());
+            for (size_t i = 0; i < s->fields.size(); i++) x.items[i] = undef_of(s->fields[i].type);
+            return x;
+        }
+        if (auto *a = dyn_cast<ArrayType>(t)) {
+            CtVal x = agg(a->len);
+            for (u64 i = 0; i < a->len; i++) x.items[i] = undef_of(a->elem);
+            return x;
+        }
+        if ((isa<OptionalType>(t) && !cast<OptionalType>(t)->is_pointer()) || isa<ErrorUnionType>(t) || isa<UnionType>(t)) return agg2(CtVal{}, CtVal{});
+        return CtVal{};
+    }
+    bool need(const CtVal &v, CK k, Span s) {
+        if (v.kind == k) return true;
+        if (v.kind == CK::undef) fail(s, "it uses a value that was never set ('undefined')");
+        else fail(s, "unexpected value (a compiler bug)");
+        return false;
+    }
+
+    // ------------------------------------------------------------ 位置
+
+    CtVal *place(hir::Expr *e) {
+        if (stop() || !tick(e->span)) return nullptr;
+        switch (e->kind) {
+        case hir::EK::local: {
+            auto *l = cast<hir::LocalRef>(e)->local;
+            if (auto it = frame().locals.find(l); it != frame().locals.end()) return it->second;
+            if (frames_.size() == 1 || frame().fn == nullptr)
+                if (hir::Expr *init = hooks_.const_local(l)) { // 外层函数里初值是常量的 const
+                    CtVal *c = cells(1);
+                    *c = copy(eval(init));
+                    return stop() ? nullptr : c;
+                }
+            fail(e->span, "'" + l->name + "' is only known at run time");
+            return nullptr;
+        }
+        case hir::EK::global: {
+            hir::Global *g = cast<hir::GlobalRef>(e)->global;
+            if (g->is_mut) {
+                fail(e->span, "'" + g->name + "' is a 'var' (only known at run time)");
+                return nullptr;
+            }
+            if (auto it = globals_.find(g); it != globals_.end()) return it->second;
+            if (!g->init) {
+                fail(e->span, "'" + g->name + "' isn't known at compile time");
+                return nullptr;
+            }
+            CtVal *c = cells(1);
+            *c = copy(eval(g->init));
+            if (stop()) return nullptr;
+            globals_[g] = c;
+            return c;
+        }
+        case hir::EK::field: {
+            auto *f = cast<hir::FieldRef>(e);
+            CtVal *b = place(f->base);
+            if (!b || !need(*b, CK::agg, e->span)) return nullptr;
+            return &b->items[f->index];
+        }
+        case hir::EK::index: {
+            auto *x = cast<hir::IndexRef>(e);
+            CtVal *base = nullptr;
+            u64 len = 0;
+            bool bounded = true;
+            if (isa<ArrayType>(x->base->type)) {
+                CtVal *b = place(x->base);
+                if (!b || !need(*b, CK::agg, e->span)) return nullptr;
+                base = b->items, len = b->len;
+            } else {
+                CtVal v = eval(x->base);
+                if (stop()) return nullptr;
+                if (v.kind == CK::slice) base = v.items, len = v.len;
+                else if (v.kind == CK::ptr) base = v.items, bounded = false; // [*]T：不知道多长
+                else if (!need(v, CK::slice, e->span)) return nullptr;
+            }
+            CtVal i = eval(x->index);
+            if (stop() || !need(i, CK::int_, e->span)) return nullptr;
+            u64 k = i.i.getLimitedValue();
+            if (bounded && k >= len) {
+                fail(e->span, "index " + std::to_string(k) + " is out of bounds (length " + std::to_string(len) + ")");
+                return nullptr;
+            }
+            if (!base) {
+                fail(e->span, "it indexes a null pointer");
+                return nullptr;
+            }
+            return &base[k];
+        }
+        case hir::EK::deref: {
+            CtVal p = eval(cast<hir::Deref>(e)->ptr);
+            if (stop() || !need(p, CK::ptr, e->span)) return nullptr;
+            if (!p.items) fail(e->span, "it dereferences a null pointer");
+            return p.items;
+        }
+        case hir::EK::payload: {
+            auto *pr = cast<hir::PayloadRef>(e);
+            CtVal *b = place(pr->base);
+            if (!b || !need(*b, CK::agg, e->span)) return nullptr;
+            auto *ut = cast<UnionType>(pr->base->type);
+            if (pr->checked && b->items[0].kind == CK::int_ && b->items[0].i != fit(ut->tag->members[pr->variant].value, ut->tag)) {
+                fail(e->span, "it reads the union variant '" + ut->variants[pr->variant].name + "', which isn't the active one");
+                return nullptr;
+            }
+            return &b->items[1];
+        }
+        case hir::EK::opt_value: {
+            auto *ov = cast<hir::OptValue>(e);
+            if (cast<OptionalType>(ov->opt->type)->is_pointer()) break; // 可以为空的指针：值就是它
+            CtVal *b = place(ov->opt);
+            if (!b || !need(*b, CK::agg, e->span)) return nullptr;
+            if (ov->checked && !(b->items[0].kind == CK::bool_ && b->items[0].b)) {
+                fail(e->span, "it unwraps an empty optional ('.?')");
+                return nullptr;
+            }
+            return &b->items[1];
+        }
+        case hir::EK::err_value: {
+            CtVal *b = place(cast<hir::ErrValue>(e)->eu);
+            if (!b || !need(*b, CK::agg, e->span)) return nullptr;
+            return &b->items[1];
+        }
+        case hir::EK::stmt_expr: {
+            auto *x = cast<hir::StmtExpr>(e);
+            Flow f = exec(x->body);
+            if (failed_) return nullptr;
+            if (f != Flow::normal) {
+                flow_ = f;
+                return nullptr;
+            }
+            return place(x->value);
+        }
+        case hir::EK::take: return place(cast<hir::Take>(e)->ref);
+        default: break;
+        }
+        // 不是位置的值（字段、下标取在临时值上）：算进一个临时的格子
+        CtVal v = eval(e);
+        if (stop()) return nullptr;
+        CtVal *c = cells(1);
+        *c = copy(v);
+        return c;
+    }
+
+    // ------------------------------------------------------------ 表达式
+
+    CtVal eval(hir::Expr *e) {
+        if (stop() || !tick(e->span)) return {};
+        switch (e->kind) {
+        case hir::EK::int_const: return mk_int(e->type, cast<hir::IntConst>(e)->value);
+        case hir::EK::float_const: return mk_float(cast<hir::FloatConst>(e)->value);
+        case hir::EK::bool_const: return mk_bool(cast<hir::BoolConst>(e)->value);
+        case hir::EK::str_const: return str(cast<hir::StrConst>(e)->value);
+        case hir::EK::undef: return e->type->kind == TK::void_ || e->type->kind == TK::noreturn ? mk_void() : undef_of(e->type);
+        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload:
+        case hir::EK::err_value: case hir::EK::take: {
+            CtVal *p = place(e);
+            return p ? *p : CtVal{};
+        }
+        case hir::EK::opt_value: {
+            auto *ov = cast<hir::OptValue>(e);
+            if (cast<OptionalType>(ov->opt->type)->is_pointer()) {
+                CtVal p = eval(ov->opt);
+                if (!stop() && ov->checked && !p.items) fail(e->span, "it unwraps a null pointer ('.?')");
+                return p;
+            }
+            CtVal *p = place(e);
+            return p ? *p : CtVal{};
+        }
+        case hir::EK::slice: return slice(cast<hir::SliceOf>(e));
+        case hir::EK::len: {
+            auto *l = cast<hir::Len>(e);
+            if (auto *a = dyn_cast<ArrayType>(l->base->type)) return mk_int(e->type, APInt(64, a->len));
+            CtVal v = eval(l->base);
+            if (stop() || !need(v, CK::slice, e->span)) return {};
+            return mk_int(e->type, APInt(64, v.len));
+        }
+        case hir::EK::addr_of: {
+            CtVal *p = place(cast<hir::AddrOf>(e)->place);
+            if (!p) return {};
+            CtVal x;
+            x.kind = CK::ptr;
+            x.items = p;
+            return x;
+        }
+        case hir::EK::call: return call(cast<hir::Call>(e));
+        case hir::EK::binary: {
+            auto *b = cast<hir::Binary>(e);
+            CtVal l = eval(b->lhs);
+            CtVal r = eval(b->rhs);
+            if (stop()) return {};
+            return binop(b->op, e->type, l, r, e->span);
+        }
+        case hir::EK::unary: return unary(cast<hir::Unary>(e));
+        case hir::EK::compare: return compare(cast<hir::Compare>(e));
+        case hir::EK::logical: {
+            auto *l = cast<hir::Logical>(e);
+            CtVal a = eval(l->lhs);
+            if (stop() || !need(a, CK::bool_, e->span)) return {};
+            if (l->is_and ? !a.b : a.b) return a; // 短路
+            CtVal b = eval(l->rhs);
+            if (stop() || !need(b, CK::bool_, e->span)) return {};
+            return b;
+        }
+        case hir::EK::cast: return cast_value(cast<hir::Cast>(e));
+        case hir::EK::struct_init: {
+            auto *s = cast<hir::StructInit>(e);
+            if (auto *st = dyn_cast<StructType>(e->type); st && st->backing) break; // packed struct 的字面量检查时就展开了
+            CtVal x = agg(s->fields.size());
+            for (size_t i = 0; i < s->fields.size(); i++) {
+                x.items[i] = copy(eval(s->fields[i]));
+                if (stop()) return {};
+            }
+            return x;
+        }
+        case hir::EK::array_init: {
+            auto *a = cast<hir::ArrayInit>(e);
+            CtVal x = agg(a->elems.size());
+            for (size_t i = 0; i < a->elems.size(); i++) {
+                x.items[i] = copy(eval(a->elems[i]));
+                if (stop()) return {};
+            }
+            return x;
+        }
+        case hir::EK::if_expr: {
+            auto *i = cast<hir::IfExpr>(e);
+            CtVal c = eval(i->cond);
+            if (stop() || !need(c, CK::bool_, e->span)) return {};
+            return eval(c.b ? i->then : i->otherwise);
+        }
+        case hir::EK::tag_of: {
+            CtVal *b = place(cast<hir::TagOf>(e)->base);
+            if (!b || !need(*b, CK::agg, e->span)) return {};
+            return b->items[0];
+        }
+        case hir::EK::union_init: {
+            auto *u = cast<hir::UnionInit>(e);
+            auto *ut = cast<UnionType>(e->type);
+            CtVal tag = mk_int(ut->tag, ut->tag->members[u->variant].value);
+            CtVal payload = u->payload ? copy(eval(u->payload)) : mk_void();
+            if (stop()) return {};
+            return agg2(tag, payload);
+        }
+        case hir::EK::stmt_expr: {
+            auto *x = cast<hir::StmtExpr>(e);
+            Flow f = exec(x->body);
+            if (failed_) return {};
+            if (f != Flow::normal) {
+                flow_ = f; // 表达式里的 return / break：交给外面的语句
+                return {};
+            }
+            return eval(x->value);
+        }
+        case hir::EK::opt_wrap: {
+            CtVal v = eval(cast<hir::OptWrap>(e)->value);
+            if (stop()) return {};
+            if (cast<OptionalType>(e->type)->is_pointer()) return v;
+            return agg2(mk_bool(true), copy(v));
+        }
+        case hir::EK::opt_none: {
+            if (cast<OptionalType>(e->type)->is_pointer()) {
+                CtVal x;
+                x.kind = CK::ptr;
+                return x;
+            }
+            return agg2(mk_bool(false), CtVal{});
+        }
+        case hir::EK::opt_has: {
+            auto *h = cast<hir::OptHas>(e);
+            CtVal o = eval(h->opt);
+            if (stop()) return {};
+            if (cast<OptionalType>(h->opt->type)->is_pointer()) return mk_bool(o.items != nullptr);
+            if (!need(o, CK::agg, e->span)) return {};
+            return mk_bool(o.items[0].kind == CK::bool_ && o.items[0].b);
+        }
+        case hir::EK::error_const: return mk_err(name(cast<hir::ErrorConst>(e)->name));
+        case hir::EK::err_wrap_ok: {
+            auto *w = cast<hir::ErrWrapOk>(e);
+            CtVal v = w->value ? copy(eval(w->value)) : mk_void();
+            if (stop()) return {};
+            return agg2(mk_err(nullptr), v);
+        }
+        case hir::EK::err_wrap_err: {
+            CtVal c = eval(cast<hir::ErrWrapErr>(e)->code);
+            if (stop() || !need(c, CK::err, e->span)) return {};
+            return agg2(c, CtVal{});
+        }
+        case hir::EK::err_is_err: {
+            CtVal v = eval(cast<hir::ErrIsErr>(e)->eu);
+            if (stop() || !need(v, CK::agg, e->span)) return {};
+            return mk_bool(v.items[0].err != nullptr);
+        }
+        case hir::EK::err_code: {
+            CtVal v = eval(cast<hir::ErrCode>(e)->eu);
+            if (stop() || !need(v, CK::agg, e->span)) return {};
+            return v.items[0];
+        }
+        case hir::EK::current_error: return frame().cur_err;
+        case hir::EK::size_of: {
+            auto *s = cast<hir::SizeOf>(e);
+            return mk_int(e->type, APInt(64, s->align ? type_align(s->of) : type_size(s->of)));
+        }
+        case hir::EK::error_name: {
+            CtVal v = eval(cast<hir::ErrorName>(e)->code);
+            if (stop() || !need(v, CK::err, e->span)) return {};
+            return str(v.err ? *v.err : "");
+        }
+        case hir::EK::type_value: return mk_type(cast<hir::TypeValue>(e)->of);
+        case hir::EK::make_type: return make_type(cast<hir::MakeType>(e));
+        case hir::EK::enum_name: {
+            auto *en = cast<hir::EnumName>(e);
+            CtVal v = eval(en->value);
+            if (stop() || !need(v, CK::int_, e->span)) return {};
+            auto *et = cast<EnumType>(en->value->type);
+            for (const EnumMember &m : et->members)
+                if (fit(m.value, et) == fit(v.i, et)) return str(m.name);
+            return str("?");
+        }
+        case hir::EK::expect: fail(e->span, "'#expect' only runs in tests"); return {};
+        case hir::EK::make_iface: case hir::EK::iface_call: fail(e->span, "it calls through an interface value"); return {};
+        case hir::EK::make_closure: case hir::EK::call_value: case hir::EK::fn_ref: fail(e->span, "it calls through an 'Fn' or a function pointer"); return {};
+        case hir::EK::hash: fail(e->span, "'#hash' depends on the hash seed of the running program"); return {};
+        }
+        fail(e->span, "this kind of expression isn't supported at compile time yet");
+        return {};
+    }
+
+    CtVal slice(hir::SliceOf *s) {
+        CtVal *base = nullptr;
+        u64 len = 0;
+        const Type *bt = s->base->type;
+        if (isa<ArrayType>(bt)) {
+            CtVal *b = place(s->base);
+            if (!b || !need(*b, CK::agg, s->span)) return {};
+            base = b->items, len = b->len;
+        } else {
+            CtVal v = eval(s->base);
+            if (stop()) return {};
+            if (v.kind == CK::slice) base = v.items, len = v.len;
+            else if (v.kind == CK::ptr && v.items && v.items->kind == CK::agg) base = v.items->items, len = v.items->len; // *[N]T
+            else if (!need(v, CK::slice, s->span)) return {};
+        }
+        CtVal lo = eval(s->lo);
+        CtVal hi = s->hi ? eval(s->hi) : mk_int(T.usize(), APInt(64, len));
+        if (stop() || !need(lo, CK::int_, s->span) || !need(hi, CK::int_, s->span)) return {};
+        u64 a = lo.i.getLimitedValue(), b = hi.i.getLimitedValue();
+        if (a > b || b > len) {
+            fail(s->span, "the slice [" + std::to_string(a) + ".." + std::to_string(b) + "] is out of bounds (length " + std::to_string(len) + ")");
+            return {};
+        }
+        CtVal x;
+        x.kind = CK::slice;
+        x.items = base ? base + a : nullptr;
+        x.len = b - a;
+        return x;
+    }
+
+    CtVal binop(hir::BinOp op, const Type *t, const CtVal &l, const CtVal &r, Span s) {
+        if (l.kind == CK::undef || r.kind == CK::undef) {
+            fail(s, "it uses a value that was never set ('undefined')");
+            return {};
+        }
+        if (l.kind == CK::float_) {
+            double x = l.f, y = r.f, z = 0;
+            switch (op) {
+            case hir::BinOp::add: z = x + y; break;
+            case hir::BinOp::sub: z = x - y; break;
+            case hir::BinOp::mul: z = x * y; break;
+            case hir::BinOp::div: z = x / y; break;
+            default: fail(s, "unsupported float operation"); return {};
+            }
+            if (auto *ft = dyn_cast<FloatType>(t); ft && ft->bits == 32) z = (float)z;
+            return mk_float(z);
+        }
+        if (!need(l, CK::int_, s) || !need(r, CK::int_, s)) return {};
+        bool sg = is_signed(t);
+        unsigned w = width(t);
+        APInt x = fit(l.i, t);
+        bool ov = false;
+        APInt z;
+        // 移位的位数是另一个类型：按它的数值算
+        if (op == hir::BinOp::shl || op == hir::BinOp::shr || op == hir::BinOp::shl_sat) {
+            u64 n = r.i.getLimitedValue();
+            if (op == hir::BinOp::shl_sat) {
+                if (n >= w) z = x.isZero() ? x : sg ? (x.isNegative() ? APInt::getSignedMinValue(w) : APInt::getSignedMaxValue(w)) : APInt::getMaxValue(w);
+                else z = sg ? x.sshl_sat((unsigned)n) : x.ushl_sat((unsigned)n);
+                return mk_int(t, z);
+            }
+            if (n >= w) {
+                fail(s, "the shift amount " + std::to_string(n) + " is too large for " + type_name(t));
+                return {};
+            }
+            z = op == hir::BinOp::shl ? x.shl((unsigned)n) : sg ? x.ashr((unsigned)n) : x.lshr((unsigned)n);
+            return mk_int(t, z);
+        }
+        APInt y = fit(r.i, t);
+        switch (op) {
+        case hir::BinOp::add: z = sg ? x.sadd_ov(y, ov) : x.uadd_ov(y, ov); break;
+        case hir::BinOp::sub: z = sg ? x.ssub_ov(y, ov) : x.usub_ov(y, ov); break;
+        case hir::BinOp::mul: z = sg ? x.smul_ov(y, ov) : x.umul_ov(y, ov); break;
+        case hir::BinOp::add_wrap: z = x + y; break;
+        case hir::BinOp::sub_wrap: z = x - y; break;
+        case hir::BinOp::mul_wrap: z = x * y; break;
+        case hir::BinOp::add_sat: z = sg ? x.sadd_sat(y) : x.uadd_sat(y); break;
+        case hir::BinOp::sub_sat: z = sg ? x.ssub_sat(y) : x.usub_sat(y); break;
+        case hir::BinOp::mul_sat: z = sg ? x.smul_sat(y) : x.umul_sat(y); break;
+        case hir::BinOp::div: case hir::BinOp::rem:
+            if (y.isZero()) {
+                fail(s, "division by zero");
+                return {};
+            }
+            if (sg && x.isMinSignedValue() && y.isAllOnes()) z = op == hir::BinOp::div ? x : APInt(w, 0); // INT_MIN / -1 回绕（第 2.2 节）
+            else if (op == hir::BinOp::div) z = sg ? x.sdiv(y) : x.udiv(y);
+            else z = sg ? x.srem(y) : x.urem(y);
+            break;
+        case hir::BinOp::band: z = x & y; break;
+        case hir::BinOp::bor: z = x | y; break;
+        case hir::BinOp::bxor: z = x ^ y; break;
+        default: break;
+        }
+        if (ov) {
+            fail(s, "integer overflow in " + type_name(t));
+            return {};
+        }
+        return mk_int(t, z);
+    }
+
+    CtVal unary(hir::Unary *u) {
+        CtVal v = eval(u->operand);
+        if (stop()) return {};
+        switch (u->op) {
+        case hir::UnOp::not_:
+            if (!need(v, CK::bool_, u->span)) return {};
+            return mk_bool(!v.b);
+        case hir::UnOp::bnot:
+            if (!need(v, CK::int_, u->span)) return {};
+            return mk_int(u->type, ~fit(v.i, u->type));
+        case hir::UnOp::neg: case hir::UnOp::neg_wrap:
+            if (v.kind == CK::float_) return mk_float(-v.f);
+            if (!need(v, CK::int_, u->span)) return {};
+            if (u->op == hir::UnOp::neg && is_signed(u->type) && fit(v.i, u->type).isMinSignedValue()) {
+                fail(u->span, "integer overflow in " + type_name(u->type));
+                return {};
+            }
+            return mk_int(u->type, -fit(v.i, u->type));
+        }
+        return {};
+    }
+
+    static bool bytes_equal(const CtVal &a, const CtVal &b) {
+        if (a.len != b.len) return false;
+        for (u64 i = 0; i < a.len; i++)
+            if (a.items[i].i != b.items[i].i) return false;
+        return true;
+    }
+    CtVal compare(hir::Compare *c) {
+        CtVal l = eval(c->lhs);
+        CtVal r = eval(c->rhs);
+        if (stop()) return {};
+        if (l.kind == CK::undef || r.kind == CK::undef) {
+            fail(c->span, "it uses a value that was never set ('undefined')");
+            return {};
+        }
+        bool eq = c->op == hir::CmpOp::eq, ne = c->op == hir::CmpOp::ne;
+        if (l.kind == CK::type) return mk_bool((l.ty == r.ty) == eq); // f.type == i32
+        if (l.kind == CK::bool_ && (eq || ne)) return mk_bool((l.b == r.b) == eq);
+        if (l.kind == CK::err) return mk_bool((l.err == r.err) == eq);
+        if (l.kind == CK::ptr) return mk_bool((l.items == r.items) == eq);
+        if (l.kind == CK::slice) return mk_bool(bytes_equal(l, r) == eq); // 字符串比内容
+        if (l.kind == CK::float_) {
+            double x = l.f, y = r.f;
+            switch (c->op) {
+            case hir::CmpOp::eq: return mk_bool(x == y);
+            case hir::CmpOp::ne: return mk_bool(x != y);
+            case hir::CmpOp::lt: return mk_bool(x < y);
+            case hir::CmpOp::le: return mk_bool(x <= y);
+            case hir::CmpOp::gt: return mk_bool(x > y);
+            case hir::CmpOp::ge: return mk_bool(x >= y);
+            }
+        }
+        if (l.kind == CK::bool_) { // 按整数比（@derive(.order) 的 bool）
+            l = mk_int(T.u8_t(), APInt(8, l.b)), r = mk_int(T.u8_t(), APInt(8, r.b));
+            return compare_ints(c->op, l.i, r.i, false);
+        }
+        if (!need(l, CK::int_, c->span) || !need(r, CK::int_, c->span)) return {};
+        const Type *t = c->lhs->type;
+        return compare_ints(c->op, fit(l.i, t), fit(r.i, t), is_signed(t));
+    }
+    static CtVal compare_ints(hir::CmpOp op, const APInt &x, const APInt &y, bool sg) {
+        switch (op) {
+        case hir::CmpOp::eq: return mk_bool(x == y);
+        case hir::CmpOp::ne: return mk_bool(x != y);
+        case hir::CmpOp::lt: return mk_bool(sg ? x.slt(y) : x.ult(y));
+        case hir::CmpOp::le: return mk_bool(sg ? x.sle(y) : x.ule(y));
+        case hir::CmpOp::gt: return mk_bool(sg ? x.sgt(y) : x.ugt(y));
+        case hir::CmpOp::ge: return mk_bool(sg ? x.sge(y) : x.uge(y));
+        }
+        return {};
+    }
+
+    CtVal cast_value(hir::Cast *c) {
+        CtVal v = eval(c->value);
+        if (stop()) return {};
+        const Type *from = c->value->type, *to = c->type;
+        switch (c->cast) {
+        case hir::CastKind::int_resize: case hir::CastKind::int_to_enum: {
+            if (!need(v, CK::int_, c->span)) return {};
+            // 先得到准确的数值（129 位有符号），再看装不装得下
+            APInt exact = is_signed(from) ? fit(v.i, from).sext(129) : fit(v.i, from).zext(129);
+            unsigned w = width(to);
+            bool sg = is_signed(to);
+            APInt lo = sg ? APInt::getSignedMinValue(w).sext(129) : APInt(129, 0), hi = sg ? APInt::getSignedMaxValue(w).sext(129) : APInt::getMaxValue(w).zext(129);
+            if (c->checked && (exact.slt(lo) || exact.sgt(hi))) {
+                fail(c->span, "the value " + llvm::toString(exact, 10, true) + " doesn't fit in " + type_name(to));
+                return {};
+            }
+            if (c->cast == hir::CastKind::int_to_enum && c->checked)
+                if (auto *et = dyn_cast<EnumType>(to)) {
+                    APInt t = exact.trunc(w);
+                    if (llvm::none_of(et->members, [&](const EnumMember &m) { return m.value == t; })) {
+                        fail(c->span, llvm::toString(exact, 10, true) + " isn't a value of a member of " + type_name(to));
+                        return {};
+                    }
+                }
+            return mk_int(to, exact.trunc(w));
+        }
+        case hir::CastKind::int_to_float: {
+            if (!need(v, CK::int_, c->span)) return {};
+            double d = is_signed(from) ? fit(v.i, from).signedRoundToDouble() : fit(v.i, from).roundToDouble();
+            if (cast<FloatType>(to)->bits == 32) d = (float)d;
+            return mk_float(d);
+        }
+        case hir::CastKind::float_to_int: {
+            if (!need(v, CK::float_, c->span)) return {};
+            unsigned w = width(to);
+            bool sg = is_signed(to);
+            double d = std::trunc(v.f);
+            if (std::isnan(d)) return mk_int(to, APInt(w, 0)); // 饱和、NaN 变 0（同 llvm.fptosi.sat）
+            APInt lo = sg ? APInt::getSignedMinValue(w) : APInt(w, 0), hi = sg ? APInt::getSignedMaxValue(w) : APInt::getMaxValue(w);
+            double dlo = sg ? lo.signedRoundToDouble() : lo.roundToDouble(), dhi = sg ? hi.signedRoundToDouble() : hi.roundToDouble();
+            if (d <= dlo) return mk_int(to, lo);
+            if (d >= dhi) return mk_int(to, hi);
+            return mk_int(to, APInt(w, (u64)(sg ? (u64)(int64_t)d : (u64)d), sg));
+        }
+        case hir::CastKind::float_resize: {
+            if (!need(v, CK::float_, c->span)) return {};
+            return mk_float(cast<FloatType>(to)->bits == 32 ? (double)(float)v.f : v.f);
+        }
+        case hir::CastKind::bool_to_int:
+            if (!need(v, CK::bool_, c->span)) return {};
+            return mk_int(to, APInt(width(to), v.b));
+        case hir::CastKind::array_ptr_to_slice: {
+            if (!need(v, CK::ptr, c->span)) return {};
+            CtVal x;
+            x.kind = CK::slice;
+            if (v.items) x.items = v.items->items, x.len = v.items->len;
+            return x;
+        }
+        case hir::CastKind::reinterpret:
+            if (v.kind == CK::int_) return mk_int(to, v.i);
+            return v;
+        case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: return v;
+        }
+        return v;
+    }
+
+    // ------------------------------------------------------------ 类型函数里造类型（syntax.md 第 16.2 节）
+
+    // #Struct / #Union / #Enum：照 #StructField / #EnumField 的列表造；名字是类型函数的实例名
+    CtVal make_type(hir::MakeType *m) {
+        CtVal list = eval(m->list);
+        if (stop()) return {};
+        CtVal *items = nullptr;
+        u64 n = 0;
+        if (list.kind == CK::slice) items = list.items, n = list.len;
+        else if (list.kind == CK::ptr && list.items && list.items->kind == CK::agg) items = list.items->items, n = list.items->len;
+        else if (!need(list, CK::slice, m->span)) return {};
+        std::set<std::string> seen;
+        auto field_name = [&](const CtVal &f, const char *what) -> std::string {
+            std::string nm = f.items[0].kind == CK::slice ? bytes_of(f.items[0]) : "";
+            if (nm.empty()) fail(m->span, std::string("a ") + what + " has no name");
+            else if (!seen.insert(nm).second) fail(m->span, std::string(what) + " name '" + nm + "' is used twice");
+            return nm;
+        };
+        switch (m->make) {
+        case hir::MakeKind::struct_: {
+            StructType *st = T.new_struct();
+            st->name = m->name, st->display = m->display, st->span = m->span;
+            for (u64 i = 0; i < n && !failed_; i++) {
+                const CtVal &f = items[i];
+                if (!need(f, CK::agg, m->span)) return {};
+                std::string nm = field_name(f, "field");
+                if (failed_) return {};
+                if (f.items[1].kind != CK::type) {
+                    fail(m->span, "field '" + nm + "' has no type");
+                    return {};
+                }
+                Type *ft = f.items[1].ty;
+                hir::Expr *def = f.len > 2 && f.items[2].kind != CK::undef ? to_hir(f.items[2], ft, m->span) : nullptr; // .default
+                st->fields.push_back({nm, ft, def, m->span, nullptr});
+            }
+            st->state = NamedType::State::resolved;
+            P.structs.push_back(st);
+            return mk_type(st);
+        }
+        case hir::MakeKind::enum_: {
+            EnumType *et = T.new_enum();
+            et->name = m->name, et->display = m->display, et->span = m->span;
+            APInt lo(128, 0), hi(128, 0);
+            for (u64 i = 0; i < n && !failed_; i++) {
+                const CtVal &f = items[i];
+                if (!need(f, CK::agg, m->span)) return {};
+                std::string nm = field_name(f, "member");
+                if (failed_ || !need(f.items[1], CK::int_, m->span)) return {};
+                APInt v = f.items[1].i.sextOrTrunc(128);
+                for (const EnumMember &x : et->members)
+                    if (x.value == v) {
+                        fail(m->span, "members '" + x.name + "' and '" + nm + "' have the same value (" + llvm::toString(v, 10, true) + ")");
+                        return {};
+                    }
+                et->members.push_back({nm, v, m->span, nullptr});
+                if (v.slt(lo)) lo = v;
+                if (v.sgt(hi)) hi = v;
+            }
+            bool sg = lo.isNegative();
+            for (u16 bits : {8, 16, 32, 64}) {
+                et->tag = T.int_t(bits, sg);
+                APInt mn = sg ? APInt::getSignedMinValue(bits).sext(128) : APInt(128, 0), mx = sg ? APInt::getSignedMaxValue(bits).sext(128) : APInt::getMaxValue(bits).zext(128);
+                if (lo.sge(mn) && hi.sle(mx)) break;
+            }
+            for (EnumMember &x : et->members) x.value = x.value.trunc(et->tag->bits);
+            et->state = NamedType::State::resolved;
+            return mk_type(et);
+        }
+        case hir::MakeKind::union_: {
+            UnionType *ut = T.new_union();
+            ut->name = m->name, ut->display = m->display, ut->span = m->span;
+            EnumType *tag = T.new_enum();
+            tag->name = m->name + ".Tag", tag->display = m->display + ".Tag", tag->span = m->span;
+            tag->tag = T.int_t(n <= 0x100 ? 8 : n <= 0x10000 ? 16 : 32, false);
+            for (u64 i = 0; i < n && !failed_; i++) {
+                const CtVal &f = items[i];
+                if (!need(f, CK::agg, m->span)) return {};
+                std::string nm = field_name(f, "variant");
+                if (failed_) return {};
+                Type *pt = f.items[1].kind == CK::type ? f.items[1].ty : T.void_t();
+                ut->variants.push_back({nm, pt, m->span});
+                tag->members.push_back({nm, APInt(tag->tag->bits, i), m->span, nullptr});
+            }
+            tag->state = NamedType::State::resolved;
+            ut->tag = tag;
+            ut->state = NamedType::State::resolved;
+            return mk_type(ut);
+        }
+        }
+        return {};
+    }
+
+    // ------------------------------------------------------------ 调用
+
+    CtVal call(hir::Call *c) {
+        hir::Function *fn = c->callee;
+        if (fn->is_extern) {
+            fail(c->span, "it calls the extern (C) function '" + fn->display + "'");
+            return {};
+        }
+        std::vector<CtVal> args;
+        for (hir::Expr *a : c->args) {
+            args.push_back(copy(eval(a)));
+            if (stop()) return {};
+        }
+        if (!hooks_.ensure_body(fn) || !fn->body) {
+            fail(c->span, "'" + fn->display + "' has no body that can run (it has errors, or it's external)");
+            return {};
+        }
+        if (frames_.size() > kDepthLimit) {
+            fail(c->span, "calls nest deeper than " + std::to_string(kDepthLimit) + " levels (endless recursion?)");
+            return {};
+        }
+        frames_.emplace_back();
+        Frame &fr = frames_.back();
+        fr.fn = fn;
+        fr.call = c->span;
+        fr.ret = mk_void();
+        for (size_t i = 0; i < fn->params.size() && i < args.size(); i++) {
+            CtVal *cell = cells(1);
+            *cell = std::move(args[i]);
+            fr.locals[fn->params[i]] = cell;
+        }
+        Flow f = exec(fn->body);
+        CtVal r = frames_.back().ret;
+        frames_.pop_back();
+        if (failed_) return {};
+        (void)f;
+        return r;
+    }
+
+    // ------------------------------------------------------------ 语句
+
+    Flow exec(hir::Stmt *s) {
+        if (failed_ || !tick(s->span)) return Flow::normal;
+        switch (s->kind) {
+        case hir::SK::expr:
+            eval(cast<hir::ExprStmt>(s)->expr);
+            return take_flow();
+        case hir::SK::var: {
+            auto *v = cast<hir::VarStmt>(s);
+            CtVal init = v->init ? copy(eval(v->init)) : undef_of(v->local->type);
+            if (stop()) return take_flow();
+            CtVal *cell = cells(1);
+            *cell = std::move(init);
+            frame().locals[v->local] = cell;
+            return Flow::normal;
+        }
+        case hir::SK::assign: {
+            auto *a = cast<hir::AssignStmt>(s);
+            CtVal r = eval(a->rhs);
+            CtVal *p = stop() ? nullptr : place(a->lhs);
+            if (!p) return take_flow();
+            *p = copy(r);
+            return Flow::normal;
+        }
+        case hir::SK::compound_assign: {
+            auto *a = cast<hir::CompoundAssign>(s);
+            CtVal *p = place(a->lhs);
+            if (!p) return take_flow();
+            CtVal r = eval(a->rhs);
+            if (stop()) return take_flow();
+            CtVal z = binop(a->op, a->lhs->type, *p, r, s->span);
+            if (failed_) return Flow::normal;
+            *p = z;
+            return Flow::normal;
+        }
+        case hir::SK::block: return block(cast<hir::Block>(s));
+        case hir::SK::if_: {
+            auto *i = cast<hir::IfStmt>(s);
+            CtVal c = eval(i->cond);
+            if (stop()) return take_flow();
+            if (!need(c, CK::bool_, s->span)) return Flow::normal;
+            if (c.b) return exec(i->then);
+            return i->otherwise ? exec(i->otherwise) : Flow::normal;
+        }
+        case hir::SK::while_: return loop(cast<hir::WhileStmt>(s));
+        case hir::SK::break_: {
+            auto *b = cast<hir::BreakStmt>(s);
+            target_ = b->target;
+            break_err_ = b->path != hir::ErrPath::ok;
+            if (b->code) frame().cur_err = eval(b->code);
+            return Flow::brk;
+        }
+        case hir::SK::continue_: target_ = cast<hir::ContinueStmt>(s)->target; return Flow::cont;
+        case hir::SK::return_: {
+            auto *r = cast<hir::ReturnStmt>(s);
+            CtVal v = r->value ? copy(eval(r->value)) : mk_void();
+            if (stop()) return take_flow(); // 值里面又 return 了（x orelse return 0）
+            frame().ret = std::move(v);
+            return Flow::ret;
+        }
+        case hir::SK::defer: frame().defers.push_back(cast<hir::DeferStmt>(s)); return Flow::normal;
+        case hir::SK::print: fail(s->span, "it prints (io.print), which only happens at run time"); return Flow::normal;
+        case hir::SK::unreachable: fail(s->span, "it reaches 'unreachable'"); return Flow::normal;
+        case hir::SK::same_len: {
+            auto *x = cast<hir::SameLenStmt>(s);
+            CtVal a = eval(x->a), b = eval(x->b);
+            if (stop()) return take_flow();
+            if (a.kind == CK::int_ && b.kind == CK::int_ && a.i.getLimitedValue() != b.i.getLimitedValue()) fail(s->span, "the sequences of the 'for' have different lengths");
+            return Flow::normal;
+        }
+        case hir::SK::switch_: return switch_stmt(cast<hir::SwitchStmt>(s));
+        case hir::SK::err_trace: case hir::SK::take_state: return Flow::normal;
+        }
+        return Flow::normal;
+    }
+
+    Flow block(hir::Block *b) {
+        size_t mark = frame().defers.size();
+        Flow f = Flow::normal;
+        for (hir::Stmt *s : b->stmts) {
+            f = exec(s);
+            if (failed_ || f != Flow::normal) break;
+        }
+        return run_defers(mark, f);
+    }
+
+    // 倒序跑这一层登记的 defer；errdefer 只在出错离开时跑（返回了错误，或者贴进来的 inline fn 出错跳出）
+    Flow run_defers(size_t mark, Flow f) {
+        Frame &fr = frame();
+        bool err_exit = false;
+        if (f == Flow::ret && fr.ret.kind == CK::agg && fr.fn && isa<ErrorUnionType>(fr.fn->type->ret) && fr.ret.items[0].err) {
+            err_exit = true;
+            fr.cur_err = fr.ret.items[0];
+        }
+        if (f == Flow::brk && break_err_) err_exit = true;
+        const hir::WhileStmt *saved_target = target_;
+        while (frame().defers.size() > mark && !failed_) {
+            const hir::DeferStmt *d = frame().defers.back();
+            frame().defers.pop_back();
+            if (d->on_error && !err_exit) continue;
+            CtVal saved_ret = frame().ret;
+            exec(d->body);
+            frame().ret = saved_ret;
+        }
+        frame().defers.resize(std::min(frame().defers.size(), mark));
+        target_ = saved_target;
+        return f;
+    }
+
+    Flow loop(hir::WhileStmt *w) {
+        for (;;) {
+            if (w->cond) {
+                CtVal c = eval(w->cond);
+                if (stop()) return take_flow();
+                if (!need(c, CK::bool_, w->span)) return Flow::normal;
+                if (!c.b) break;
+            }
+            Flow f = exec(w->body);
+            if (failed_) return Flow::normal;
+            if (f == Flow::brk) {
+                if (target_ == w) break;
+                return f;
+            }
+            if (f == Flow::cont && target_ != w) return f;
+            if (f == Flow::ret) return f;
+            if (w->once) break;
+            if (w->cont) {
+                Flow cf = exec(w->cont);
+                if (failed_) return Flow::normal;
+                if (cf != Flow::normal) return cf;
+            }
+            if (!tick(w->span)) return Flow::normal;
+        }
+        if (w->on_exit) return exec(w->on_exit);
+        return Flow::normal;
+    }
+
+    Flow switch_stmt(hir::SwitchStmt *sw) {
+        CtVal v = eval(sw->subject);
+        if (stop()) return take_flow();
+        const Type *st = sw->subject->type;
+        bool sg = is_signed(st);
+        for (const hir::SwitchCase &c : sw->cases) {
+            bool hit = false;
+            if (v.kind == CK::err) {
+                for (const std::string &n : c.errors) hit = hit || (v.err && *v.err == n);
+            } else {
+                APInt x = v.kind == CK::bool_ ? APInt(1, v.b) : v.i;
+                for (const APInt &k : c.values) hit = hit || (k.getBitWidth() == x.getBitWidth() && k == x);
+                for (auto &[lo, hi] : c.ranges)
+                    if (lo.getBitWidth() == x.getBitWidth()) hit = hit || (sg ? lo.sle(x) && x.sle(hi) : lo.ule(x) && x.ule(hi));
+            }
+            if (hit) return exec(c.body);
+        }
+        if (sw->otherwise) return exec(sw->otherwise);
+        fail(sw->span, "no prong of the switch matches");
+        return Flow::normal;
+    }
+
+    // ------------------------------------------------------------ 结果做成常量
+
+    hir::Expr *to_hir(const CtVal &v, Type *t, Span s) {
+        if (t->kind == TK::error) return P.make<hir::Undef>(t, s);
+        switch (v.kind) {
+        case CK::undef: case CK::void_: return P.make<hir::Undef>(t, s);
+        case CK::int_: return P.make<hir::IntConst>(t, s, fit(v.i, t));
+        case CK::float_: return P.make<hir::FloatConst>(t, s, v.f);
+        case CK::bool_: return P.make<hir::BoolConst>(t, s, v.b);
+        case CK::err: return P.make<hir::ErrorConst>(t, s, v.err ? *v.err : "");
+        case CK::type: return P.make<hir::TypeValue>(T.meta_t(), s, v.ty);
+        case CK::slice: {
+            if (!is_string(t)) {
+                fail(s, "the result holds a slice (only strings can be kept from compile time)");
+                return nullptr;
+            }
+            std::string bytes;
+            for (u64 i = 0; i < v.len; i++) bytes.push_back((char)v.items[i].i.getZExtValue());
+            return P.make<hir::StrConst>(t, s, std::move(bytes));
+        }
+        case CK::ptr:
+            if (auto *o = dyn_cast<OptionalType>(t); o && o->is_pointer() && !v.items) return P.make<hir::OptNone>(t, s);
+            fail(s, "the result holds a pointer (only values can be kept from compile time)");
+            return nullptr;
+        case CK::agg: break;
+        }
+        if (auto *st = dyn_cast<StructType>(t)) {
+            std::vector<hir::Expr *> fs;
+            for (size_t i = 0; i < st->fields.size() && i < v.len; i++) fs.push_back(to_hir(v.items[i], st->fields[i].type, s));
+            return failed_ ? nullptr : P.make<hir::StructInit>(st, s, std::move(fs));
+        }
+        if (auto *at = dyn_cast<ArrayType>(t)) {
+            std::vector<hir::Expr *> es;
+            for (u64 i = 0; i < v.len; i++) es.push_back(to_hir(v.items[i], at->elem, s));
+            return failed_ ? nullptr : P.make<hir::ArrayInit>(at, s, std::move(es));
+        }
+        if (auto *ot = dyn_cast<OptionalType>(t)) {
+            if (!(v.items[0].kind == CK::bool_ && v.items[0].b)) return P.make<hir::OptNone>(t, s);
+            hir::Expr *x = to_hir(v.items[1], ot->elem, s);
+            return x ? P.make<hir::OptWrap>(t, s, x) : nullptr;
+        }
+        if (auto *eu = dyn_cast<ErrorUnionType>(t)) {
+            if (v.items[0].err) return P.make<hir::ErrWrapErr>(t, s, P.make<hir::ErrorConst>(eu->set, s, *v.items[0].err));
+            if (eu->payload->kind == TK::void_) return P.make<hir::ErrWrapOk>(t, s, nullptr);
+            hir::Expr *x = to_hir(v.items[1], eu->payload, s);
+            return x ? P.make<hir::ErrWrapOk>(t, s, x) : nullptr;
+        }
+        if (auto *ut = dyn_cast<UnionType>(t)) {
+            for (size_t k = 0; k < ut->variants.size(); k++)
+                if (v.items[0].kind == CK::int_ && fit(ut->tag->members[k].value, ut->tag) == fit(v.items[0].i, ut->tag)) {
+                    Type *pt = ut->variants[k].payload;
+                    hir::Expr *x = pt->kind == TK::void_ ? nullptr : to_hir(v.items[1], pt, s);
+                    if (failed_) return nullptr;
+                    return P.make<hir::UnionInit>(t, s, (unsigned)k, x);
+                }
+        }
+        fail(s, "the result has a shape that can't be kept from compile time (" + type_name(t) + ")");
+        return nullptr;
+    }
+
+    hir::Program &P;
+    TypeTable &T;
+    Diags &D;
+    const ComptimeHooks &hooks_;
+    Span at_;
+    bool quiet_;
+    bool failed_ = false;
+    Flow flow_ = Flow::normal;               // 表达式里的 return / break / continue 交给外面的语句
+    const hir::WhileStmt *target_ = nullptr; // break / continue 去哪个循环
+    bool break_err_ = false;                 // 这次 break 是贴进来的 inline fn 出错跳出（errdefer 要跑）
+    u64 steps_ = 0;
+    std::deque<Frame> frames_;
+    std::deque<std::vector<CtVal>> blocks_;
+    std::set<std::string> names_;
+    llvm::DenseMap<const hir::Global *, CtVal *> globals_;
+};
+
+} // namespace
+
+hir::Expr *comptime_eval(hir::Program &P, TypeTable &T, Diags &D, const ComptimeHooks &hooks, hir::Expr *e, Span at, bool quiet) {
+    Interp in(P, T, D, hooks, at, quiet);
+    return in.run(e);
+}
+
+} // namespace bs
