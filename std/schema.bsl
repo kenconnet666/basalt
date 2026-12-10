@@ -11,7 +11,10 @@
 //!     const n = user_schema.check(&u, &issues);       // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
 //!
 //! 每种 schema 是一个结构体：`Out` 是它描述的类型，`reason(v)` 给不对的原因（对的给 null），限制的方法返回改过的一份（在编译期跑）。
-//! 还没做：parse（等 std.json）、从已有的结构体推 schema 的 of(T)。
+//! parse 是 std.json 按描述的类型解析、再 check。还没做：从已有的结构体推 schema 的 of(T)。
+
+import std.mem;
+import std.json;
 
 /// 一个不对的字段
 pub const Issue = struct { field: []const u8, reason: []const u8 };
@@ -122,6 +125,17 @@ pub const Object(F: type) = struct {
             }
         }
         return n;
+    }
+
+    /// 解析 JSON（std.json，按描述的类型直接解析）再校验：有不对的字段时返回 error.invalid，前 out.len 个记进 out；
+    /// 结果里的字符串、切片从 a 分配，用完 json.free(Shape, a, v)
+    pub fn parse(self: *const Self, a: mem.Allocator, text: []const u8, out: []Issue) !Shape(F) {
+        const v = try json.parse(Shape(F), a, text, .{});
+        if (self.check(&v, out) > 0) {
+            json.free(Shape(F), a, v);
+            return error.invalid;
+        }
+        return v;
     }
 
     /// 嵌套在别的对象里：第一个不对的字段的原因

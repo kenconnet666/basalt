@@ -1731,7 +1731,10 @@ static void geo_print_fields(geo_Point p) {
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
 - `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；常量的元素捕获是编译期的常量（用到的地方直接是它），长度知道的数组 / 元组的变量也能走，捕获是取那个元素。同一个错每遍都报的只留一条。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
 - `if` 的条件编译期就知道时（`f.type == i32`、常量）只查走得到的那支，另一支不进 C（同 Zig，自己定的：`inline for` 里按字段的类型分开写要它）。
-- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value }`；只在编译期有，不能存进变量）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写）、`#has_field(T, 名字)`、`#type_name(T)`。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
+- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value }`；只在编译期有，不能存进变量）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写）、`#has_field(T, 名字)`、`#type_name(T)`。
+  类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
+  `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 可选的元素、错误联合的值的类型，
+  `#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
 - `#offset_of(T, "字段")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file("路径")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。
 - `comptime { … }` 块和类型函数以外的 `comptime var`（用户 2026-12-09 按建议要做）：块里的代码全在编译期跑，`comptime var` 只在编译期有（循环里算表、拼字段列表用）。
@@ -1860,7 +1863,8 @@ const u2 = try user_schema.parse(a, json_text);     // 解析 + 校验（等 std
   不分配：不对的写进调用方给的 `[]Issue`、返回个数。
 - 要的语言能力：`comptime` 参数收编译期的结构体 / 数组 / 可选（实参要调函数的就在编译期算，参数写了 `comptime`，看签名就知道；实例的符号名里编序号 `v1`、`v2`，同字符串的 `s1`）；
   `comptime s: $S` 从实参推 `S`；类型里的类型别名当值（`return S.Out;`）；`const User = schema.Infer(s);` 是类型的别名（调的是 PascalCase 的类型函数 / 构造器时按类型名查命名）。
-- 还没做：`parse`（等 `std.json`，第五批）、反过来从已有的结构体推 schema 的 `schema.of(User)`（要按字段的类型挑 schema，缺按类型分类的反射，和 `std.json` 一起做）。
+- `parse(a, text, &issues)` 是 `std.json` 按描述的类型解析、再 `check`，有不对的字段时返回 `error.invalid`（第五批做了）。
+  还没做：反过来从已有的结构体推 schema 的 `schema.of(User)`（按字段的类型挑 schema，类型自省 `#type_kind` 已经有了）。
   字段的限制只能写在 schema 那边（语言里没有库定义的注解）。
 
 ## 17. 和 C、C++

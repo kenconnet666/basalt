@@ -9,3 +9,4 @@ pub import .collections.{List, HashMap, Set, ArrayHashMap, Deque, PriorityQueue,
 pub import .hash;
 pub import .testing;
 pub import .schema;
+pub import .json;

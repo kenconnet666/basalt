@@ -7,7 +7,17 @@
 // #output: array: 5 6 end string: a-b-c
 // #output: copy: 4 2.5 b
 // #output: layout: 0 4 8 embed: // true
+// #output: kinds: signed int / unsigned int / slice / optional / struct / other / 32 64 u8 []const u8
 import std.io;
+
+// 类型自省：按类型分开写（编译期就知道，只查走得到的那支）
+fn describe(T: type) []const u8 {
+    if (#type_kind(T) == .int) return if (#is_signed(T)) "signed int" else "unsigned int";
+    if (#type_kind(T) == .slice) return "slice";
+    if (#type_kind(T) == .optional) return "optional";
+    if (#type_kind(T) == .struct_) return "struct";
+    return "other";
+}
 
 const Point = struct { x: i32, y: f32, label: []const u8 };
 
@@ -41,6 +51,7 @@ fn copy_from(dst: *Point, src: Point) void {
 }
 
 pub fn main() void {
+    io.println($"kinds: {describe(i32)} / {describe(u8)} / {describe([]const u8)} / {describe(?u8)} / {describe(Point)} / {describe(bool)} / {#bits(i32)} {#bits(f64)} {#elem(?u8)} {#elem(*[]const u8)}");
     const p = Point{ .x = 3, .y = 1.5, .label = "a" };
     print_fields(p);
     var q = p;

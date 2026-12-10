@@ -249,6 +249,7 @@ public:
     // import builtin 里的类型：Src .{ .file, .line, .func }（#src() 的结果）、Os、Mode
     StructType *src_t();
     EnumType *os_t();
+    EnumType *type_kind_t(); // #TypeKind（#type_kind(T) 的结果）
     EnumType *mode_t();
     IntType *int_t(u16 bits, bool is_signed, bool is_size = false);
     IntType *usize() { return int_t(64, false, true); }
@@ -283,6 +284,7 @@ private:
     StructType *struct_field_ = nullptr, *enum_field_ = nullptr, *src_ = nullptr;
     EnumType *os_ = nullptr, *mode_ = nullptr;
     StructType *anyopaque_ = nullptr;
+    EnumType *type_kind_ = nullptr;
     EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);
     FloatType f32_{32}, f64_{64};
     std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;

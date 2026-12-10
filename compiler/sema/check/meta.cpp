@@ -187,6 +187,27 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
     if (args.empty() && name == "StructField") return type_value(struct_field_type(), s);
     if (args.empty() && name == "EnumField") return type_value(T.enum_field_t(), s);
     if (name == "fields") return takes(1) ? fields_of(resolve_type(args[0]), s, args[0]->span) : error_expr(s);
+    if (name == "type_kind" || name == "elem" || name == "bits" || name == "is_signed") { // 类型自省：编译期常量
+        if (!takes(1)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        if (t->kind == TK::error) return error_expr(s);
+        return type_query(name, t, s);
+    }
+    if (name == "has_default") { // #has_default(T, 名字)：结构体的这个字段写了默认值没有（编译期常量）
+        if (!takes(2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        const hir::StrConst *nm = ct_string(args[1], "the name");
+        auto *st = dyn_cast<StructType>(t);
+        if (!nm || t->kind == TK::error) return error_expr(s);
+        if (st)
+            if (auto *nt = dyn_cast<NamedType>(st)) resolve_named(nt);
+        int i = st ? st->field_index(nm->value) : -1;
+        if (i < 0) {
+            D.error("S012", args[1]->span, type_name(t) + " has no field '" + nm->value + "'");
+            return error_expr(s);
+        }
+        return P.make<hir::BoolConst>(T.bool_t(), s, st->fields[(size_t)i].default_value != nullptr);
+    }
     if (name == "type_name") { // #type_name(T)：报错里的那个名字（Point、Partial(Style)、?u32）
         if (!takes(1)) return error_expr(s);
         Type *t = resolve_type(args[0]);
@@ -514,6 +535,66 @@ Type *Checker::type_of_expr(const BuiltinCall *b) {
     return e->type;
 }
 
+// 类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，std.json、schema.of(T)），都是检查时就知道的常量：
+// #type_kind(T) 是 #TypeKind 的成员（if (#type_kind(T) == .int) 只查走得到的那支）；#elem(T) 是指针、切片、数组、可选的元素 /
+// 错误联合的值的类型；#bits(T) 是整数、浮点、枚举（标签）的位宽；#is_signed(T) 是整数有没有符号
+hir::Expr *Checker::type_query(StringRef name, Type *t, Span s) {
+    if (name == "type_kind") {
+        const char *k = "type";
+        switch (t->kind) {
+        case TK::void_: k = "void"; break;
+        case TK::noreturn: k = "noreturn"; break;
+        case TK::bool_: k = "bool"; break;
+        case TK::int_: k = "int"; break;
+        case TK::float_: k = "float"; break;
+        case TK::pointer: k = "pointer"; break;
+        case TK::slice: k = "slice"; break;
+        case TK::array: k = "array"; break;
+        case TK::struct_: k = "struct_"; break;
+        case TK::enum_: k = "enum_"; break;
+        case TK::union_: k = "union_"; break;
+        case TK::optional: k = "optional"; break;
+        case TK::error_set: k = "error_set"; break;
+        case TK::error_union: k = "error_union"; break;
+        case TK::function: k = "function"; break;
+        case TK::interface_: k = "interface_"; break;
+        case TK::closure: k = "closure"; break;
+        default: break;
+        }
+        return enum_member(T.type_kind_t(), k, s);
+    }
+    if (name == "elem") {
+        Type *e = nullptr;
+        if (auto *p = dyn_cast<PointerType>(t)) e = p->elem;
+        else if (auto *sl = dyn_cast<SliceType>(t)) e = sl->elem;
+        else if (auto *a = dyn_cast<ArrayType>(t)) e = a->elem;
+        else if (auto *o = dyn_cast<OptionalType>(t)) e = o->elem;
+        else if (auto *eu = dyn_cast<ErrorUnionType>(t)) e = eu->payload;
+        if (!e) {
+            D.error("S002", s, "#elem takes a pointer, slice, array, optional or error union, found " + type_name(t));
+            return error_expr(s);
+        }
+        return type_value(e, s);
+    }
+    if (name == "bits") {
+        unsigned bits = 0;
+        if (IntType *it = int_repr(t)) bits = it->bits;
+        else if (auto *ft = dyn_cast<FloatType>(t)) bits = ft->bits;
+        else if (t->kind == TK::bool_) bits = 1;
+        else {
+            D.error("S002", s, "#bits takes an integer, float, bool or enum, found " + type_name(t));
+            return error_expr(s);
+        }
+        return P.make<hir::IntConst>(T.untyped_int(), s, APInt(128, bits));
+    }
+    IntType *it = int_repr(t); // is_signed
+    if (!it) {
+        D.error("S002", s, "#is_signed takes an integer, found " + type_name(t));
+        return error_expr(s);
+    }
+    return P.make<hir::BoolConst>(T.bool_t(), s, it->is_signed);
+}
+
 // 类型当值（类型是 type，只在编译期有）
 hir::Expr *Checker::type_value(Type *t, Span s) {
     if (!t || t->kind == TK::error) return error_expr(s);
@@ -616,15 +697,16 @@ hir::Expr *Checker::fields_of(Type *t, Span s, Span arg) {
         return P.make<hir::ArrayInit>(T.array(ef, items.size()), s, std::move(items));
     }
     StructType *sf = struct_field_type();
-    auto item = [&](const std::string &name, Type *ft) {
-        return P.make<hir::StructInit>(sf, s, std::vector<hir::Expr *>{str(name), type_value(ft, s), P.make<hir::Undef>(T.anyval_t(), s)});
+    // .default：字段写了默认值时就是它（按字段的类型，#field(v, f.name) = f.default 能用；有没有用 #has_default 问）
+    auto item = [&](const std::string &name, Type *ft, hir::Expr *def) {
+        return P.make<hir::StructInit>(sf, s, std::vector<hir::Expr *>{str(name), type_value(ft, s), def ? def : P.make<hir::Undef>(T.anyval_t(), s)});
     };
     if (auto *st = dyn_cast<StructType>(t)) {
         if (auto *nt = dyn_cast<NamedType>(st)) resolve_named(nt);
-        for (const StructField &f : st->fields) items.push_back(item(f.name, f.type));
+        for (const StructField &f : st->fields) items.push_back(item(f.name, f.type, f.default_value));
     } else if (auto *ut = dyn_cast<UnionType>(t)) {
         resolve_named(ut);
-        for (const UnionVariant &v : ut->variants) items.push_back(item(v.name, v.payload));
+        for (const UnionVariant &v : ut->variants) items.push_back(item(v.name, v.payload, nullptr));
     } else {
         D.error("S002", arg, "#fields takes a struct, a tagged union, an enum or a tuple type, found " + type_name(t));
         return error_expr(s);

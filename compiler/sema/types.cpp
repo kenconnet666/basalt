@@ -105,6 +105,13 @@ EnumType *TypeTable::builtin_enum(const char *name, std::initializer_list<const 
 // 只列了做了的两个平台（别的平台留接口，用户 2026-12-07 定）
 EnumType *TypeTable::os_t() { return os_ ? os_ : (os_ = builtin_enum("builtin.Os", {"windows", "linux"})); }
 EnumType *TypeTable::mode_t() { return mode_ ? mode_ : (mode_ = builtin_enum("builtin.Mode", {"debug", "release"})); }
+// #type_kind(T) 的结果：和关键字同名的后面加 _（.struct_、.enum_、.union_、.interface_）
+EnumType *TypeTable::type_kind_t() {
+    if (!type_kind_)
+        type_kind_ = builtin_enum("#TypeKind", {"void", "noreturn", "bool", "int", "float", "pointer", "slice", "array", "struct_", "enum_", "union_", "optional",
+                                                "error_set", "error_union", "function", "interface_", "closure", "type"});
+    return type_kind_;
+}
 
 ClosureType *TypeTable::closure(FnType *sig) {
     auto &slot = closures_[sig];

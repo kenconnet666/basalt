@@ -1584,6 +1584,9 @@ private:
             emit_into(t->ref, dst);
             return;
         }
+        case hir::EK::cast: // 放在内存里的值换个类型（E![]u8 → E![]const u8、E1!T → E2!T……）：表示一样，照写进去
+            emit_into(cast<hir::Cast>(e)->value, dst);
+            return;
         case hir::EK::undef: return; // 不写：内存里是什么就是什么
         case hir::EK::intrinsic: store(dst, e->type, intrinsic(cast<hir::Intrinsic>(e))); return; // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
         // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place() 自己会把不是位置的左边算进临时的
@@ -1783,9 +1786,14 @@ private:
             return b_.CreateInBoundsGEP(mem_type(ix->type), p, i);
         }
         default: {
-            // 不是位置的值（结构体的临时值上取字段时走到这里）
+            // 不是位置的值（结构体的临时值上取字段时走到这里）；同一个表达式又回到这里说明 emit_into 和 place 都不认它，
+            // 直接报内部错误（不然两边互相调到栈溢出）
+            if (materializing_ == e) llvm::report_fatal_error("internal error: no way to emit this aggregate expression (a compiler bug)");
+            const hir::Expr *outer = materializing_;
+            materializing_ = e;
             llvm::Value *tmp = new_slot(e->type, "tmp");
             emit_into(e, tmp);
+            materializing_ = outer;
             return tmp;
         }
         }
@@ -2519,6 +2527,7 @@ private:
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;
     std::map<const hir::CPlan *, CLower> c_lowered_;            // C 的传法在这个模块里排出来的样子
+    const hir::Expr *materializing_ = nullptr;                    // place() 正把哪个不是位置的值算进临时的（查互相递归）
     std::map<const hir::Function *, llvm::Function *> cfn_thunks_; // *fn 取地址时的转接函数
     std::map<std::string, llvm::Constant *> strings_;
     llvm::StructType *slice_ty_ = nullptr;

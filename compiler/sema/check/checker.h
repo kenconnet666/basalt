@@ -385,6 +385,7 @@ private:
     Type *lambda_body_type(const Lambda *lam, const std::vector<Type *> &ps);
     void drop_trial_fns(size_t from);
     Type *type_of_expr(const BuiltinCall *b);
+    hir::Expr *type_query(StringRef name, Type *t, Span s);
     hir::Expr *default_arg(hir::Function *fn, size_t index, Type *type);
 
     // ------------------------------------------------------------ 类型表达式、常量、隐式转换（coerce / unify）、能赋值能取地址的位置（check/types.cpp）

@@ -625,6 +625,8 @@ bool Checker::terminates(const hir::Stmt *s) {
         return false;
     case hir::SK::if_: {
         auto *i = cast<hir::IfStmt>(s);
+        // 条件编译期就知道、只查了走得到的那支的 if（包成 if (true)）：那支走不到末尾就走不到（只管缺 return；S104 看 diverges，不把后面的语句算走不到）
+        if (auto *b = dyn_cast<hir::BoolConst>(i->cond); b && b->value) return terminates(i->then);
         return i->otherwise && terminates(i->then) && terminates(i->otherwise);
     }
     case hir::SK::while_: {

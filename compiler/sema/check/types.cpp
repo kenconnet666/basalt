@@ -250,8 +250,15 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
     }
     if (auto *tu = dyn_cast<ErrorUnionType>(to)) {
         if (auto *fu = dyn_cast<ErrorUnionType>(from)) {
-            // E1!T → E2!T：值一样、错误装得下
-            if (fu->payload == tu->payload) {
+            // E1!T → E2!T：值一样、错误装得下；值只差一个 const 的（E![]u8 → E![]const u8、E!*T → E!*const T）表示一样，也行
+            auto const_only = [](Type *a, Type *b) {
+                if (auto *sa = dyn_cast<SliceType>(a))
+                    if (auto *sb = dyn_cast<SliceType>(b)) return sa->elem == sb->elem && sb->is_const;
+                if (auto *pa = dyn_cast<PointerType>(a))
+                    if (auto *pb = dyn_cast<PointerType>(b)) return pa->elem == pb->elem && pa->many == pb->many && pb->is_const;
+                return false;
+            };
+            if (fu->payload == tu->payload || const_only(fu->payload, tu->payload)) {
                 hir::Expr *c = coerce(P.make<hir::Undef>(fu->set, e->span), tu->set); // 只为了照错误集的说法报
                 if (c->type->kind == TK::error) return c;
                 return P.make<hir::Cast>(to, e->span, hir::CastKind::error_set, e, false);
