@@ -96,12 +96,11 @@ hir::Expr *Checker::method_call(hir::Expr *recv, StringRef name, std::vector<hir
     Type *t = recv->type;
     if (auto *p = dyn_cast<PointerType>(t); p && !p->many) t = p->elem;
     auto *nt = dyn_cast<NamedType>(t);
-    auto m = nt ? nt->methods.find(name) : llvm::StringMap<hir::Function *>::iterator();
-    if (!nt || m == nt->methods.end() || !m->second->type || m->second->type->params.empty()) {
+    hir::Function *fn = method_of(nt, name);
+    if (!fn || !fn->type || fn->type->params.empty()) {
         D.error("S012", at, type_name(recv->type) + " has no method '" + name + "'");
         return nullptr;
     }
-    hir::Function *fn = m->second;
     bool no_self = false;
     hir::Expr *self = self_arg(recv, fn->type->params[0], nt, at, name, &no_self);
     if (!self) return nullptr;

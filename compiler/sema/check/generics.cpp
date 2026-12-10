@@ -85,7 +85,7 @@ bool Checker::satisfies(Type *t, InterfaceType *it, std::string &why) {
                     if (g->type && same_sig(g->type, want)) f = g;
             }
         } else if (nt) {
-            if (auto x = nt->methods.find(m.name); x != nt->methods.end()) f = x->second;
+            f = method_of(nt, m.name);
         }
         if (!f) {
             if (m.decl->body) continue;
@@ -164,9 +164,7 @@ hir::Expr *Checker::make_iface_at(hir::Expr *e, InterfaceType *it, Span at, Stri
             slots.push_back(nullptr);
             continue;
         }
-        hir::Function *f = nullptr;
-        if (nt)
-            if (auto x = nt->methods.find(m.name); x != nt->methods.end()) f = x->second;
+        hir::Function *f = method_of(nt, m.name);
         if (!f) f = W.mods[m.owner_unit]->iface_default(it, i, t);
         f->used_outside = true; // 函数表可能放在别的模块里
         slots.push_back(f);
@@ -239,8 +237,7 @@ hir::Function *Checker::iface_static_call(InterfaceType *it, const Field *f, con
         return nullptr;
     }
     hir::Function *fn = nullptr;
-    if (auto *nt = dyn_cast<NamedType>(recv); nt && !only_default)
-        if (auto x = nt->methods.find(m.name); x != nt->methods.end()) fn = x->second;
+    if (auto *nt = dyn_cast<NamedType>(recv); nt && !only_default) fn = method_of(nt, m.name);
     if (!fn) fn = W.mods[m.owner_unit]->iface_default(it, (size_t)i, recv);
     if (!fn->type || fn->type->params.empty()) return nullptr;
     args.push_back(coerce(self, fn->type->params[0]));
@@ -744,7 +741,9 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     fn_env_[fn] = e;
     instance_site_[fn] = at;
     fn_instances_[key] = fn;
+    size_t first_diag = D.count();
     resolve_signature(fn);
+    if (D.count() > first_diag) D.note_since(first_diag, at, "in the instance '" + fn->display + "' made here"); // 签名里的错（类型函数里的 #compile_error）也指到调用处
     return fn;
 }
 

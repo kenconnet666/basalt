@@ -89,11 +89,20 @@ bool match_diags(const Diags &d, const SourceFile &f, CaseSpec &spec, std::strin
         if (x.severity == Severity::note) continue;
         u32 line = x.span.file == f.id ? f.line_of(x.span.begin) : 0;
         bool found = false;
-        if (x.span.file && x.span.file != f.id) { // import 进来的模块里的：期望只写在用例文件里，算意外的
-            const SourceFile &other = d.sources().get(x.span.file);
-            ok = false;
-            why += "  unexpected: " + other.path + ":" + std::to_string(other.line_of(x.span.begin)) + ": " + x.code + " " + x.message + "\n";
-            continue;
+        if (x.span.file && x.span.file != f.id) {
+            // import 进来的模块里的（std 的泛型实例里报的）：算在它的附注里第一个落在用例文件里的那行（“在这里造的实例”，
+            // 用的人看的就是那里）；没有就算意外的（期望只写在用例文件里）
+            for (const Diag &n : x.notes)
+                if (n.span.file == f.id) {
+                    line = f.line_of(n.span.begin);
+                    break;
+                }
+            if (!line) {
+                const SourceFile &other = d.sources().get(x.span.file);
+                ok = false;
+                why += "  unexpected: " + other.path + ":" + std::to_string(other.line_of(x.span.begin)) + ": " + x.code + " " + x.message + "\n";
+                continue;
+            }
         }
         for (Expect &e : spec.errors) {
             if (e.matched || e.line != line) continue;

@@ -153,12 +153,12 @@ hir::Expr *Checker::hash_of(hir::Expr *x, Span span, hir::Block *pre) {
     if (is_string(t)) return mk(hir::HashKind::bytes, x);
     if (auto *st = dyn_cast<StructType>(t); st && st->structural()) return fields_hash(st, hoist(x, pre), span, pre, [](size_t) {});
     if (auto *nt = dyn_cast<NamedType>(t)) {
-        auto it = nt->methods.find("hash");
-        if (it == nt->methods.end() || !it->second->type || it->second->type->params.size() != 1 || it->second->type->ret != u64) return nullptr;
+        hir::Function *hf = method_of(nt, "hash");
+        if (!hf || !hf->type || hf->type->params.size() != 1 || hf->type->ret != u64) return nullptr;
         bool no_self = false;
-        hir::Expr *self = self_arg(x, it->second->type->params[0], nt, span, it->second->display, &no_self);
+        hir::Expr *self = self_arg(x, hf->type->params[0], nt, span, hf->display, &no_self);
         if (!self) return nullptr;
-        return P.make<hir::Call>(u64, span, use(it->second), std::vector<hir::Expr *>{self});
+        return P.make<hir::Call>(u64, span, use(hf), std::vector<hir::Expr *>{self});
     }
     return nullptr;
 }
@@ -384,8 +384,8 @@ void Checker::derive_deinit(StructType *st) {
     for (size_t i = st->fields.size(); i-- > 0;) {
         auto *nt = dyn_cast<NamedType>(st->fields[i].type);
         if (!nt) continue;
-        auto it = nt->methods.find("deinit");
-        if (it != nt->methods.end() && it->second->type && !it->second->type->params.empty()) owned.push_back({i, it->second});
+        hir::Function *df = method_of(nt, "deinit");
+        if (df && df->type && !df->type->params.empty()) owned.push_back({i, df});
     }
     std::vector<std::pair<const char *, Type *>> params{{"self", T.pointer(st, false)}};
     std::vector<std::string> names; // 参数名照第一个字段的 deinit
@@ -440,16 +440,15 @@ void Checker::apply_delegates(StructType *st) {
                     D.error("S025", item.value->span, "'@delegate(.{ … })' lists method names: '.{ .name, … }'");
                     continue;
                 }
-                auto m = nt->methods.find(el->name);
-                if (m == nt->methods.end()) D.error("S012", el->span, "'" + nt->display + "' has no method '" + el->name + "' to delegate");
-                else names.push_back({el->name.str(), m->second});
+                hir::Function *m = method_of(nt, el->name);
+                if (!m) D.error("S012", el->span, "'" + nt->display + "' has no method '" + el->name + "' to delegate");
+                else names.push_back({el->name.str(), m});
             }
         } else if (InterfaceType *iface = a->args.size() == 1 ? dyn_cast<InterfaceType>(alias_type(a->args[0]) ? alias_type(a->args[0]) : T.error()) : nullptr) {
             // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
             for (size_t k = 0; k < iface->methods.size(); k++) {
                 const InterfaceMethod &im = iface->methods[k];
-                auto m = nt->methods.find(im.name);
-                if (m != nt->methods.end()) names.push_back({im.name, m->second});
+                if (hir::Function *m = method_of(nt, im.name)) names.push_back({im.name, m});
                 else if (im.decl->body) names.push_back({im.name, W.mods[im.owner_unit]->iface_default(iface, k, nt)});
                 else D.error("S012", a->span, "'" + nt->display + "' has no method '" + im.name + "' that '" + iface->display + "' needs");
             }

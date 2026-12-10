@@ -232,6 +232,18 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
         else D.error("S002", args[0]->span, "#has_field takes a struct or a tagged union type, found " + type_name(t));
         return P.make<hir::BoolConst>(T.bool_t(), s, has);
     }
+    if (name == "has_method") { // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false（泛型代码里什么类型都可能传进来）
+        if (!takes(2)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        const hir::StrConst *nm = ct_string(args[1], "the name");
+        if (t->kind == TK::error || !nm) return error_expr(s);
+        bool has = false;
+        if (auto *nt = dyn_cast<NamedType>(t)) {
+            resolve_named(nt);
+            has = nt->methods.count(nm->value) || generic_method(nt, nm->value);
+        }
+        return P.make<hir::BoolConst>(T.bool_t(), s, has);
+    }
     if (name == "offset_of") { // #offset_of(T, "字段")：C 的 offsetof（照生成时的布局算）
         if (!takes(2)) return error_expr(s);
         Type *t = resolve_type(args[0]);

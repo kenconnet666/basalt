@@ -8,7 +8,9 @@
 // #output: copy: 4 2.5 b
 // #output: layout: 0 4 8 embed: // true
 // #output: kinds: signed int / unsigned int / slice / optional / struct / other / 32 64 u8 []const u8
+// #output: methods: true true false false false
 import std.io;
+import std.collections.{List};
 
 // 类型自省：按类型分开写（编译期就知道，只查走得到的那支）
 fn describe(T: type) []const u8 {
@@ -57,6 +59,8 @@ pub fn main() void {
     var q = p;
     #field(q, "x") = 9;
     io.println($"ints: {sum_ints(q)} {#has_field(Point, "y")} {#has_field(Point, "z")} {#type_name(Point)}");
+    // #has_method：类型上的函数（泛型实例的也算）；不是具名类型就是 false
+    io.println($"methods: {#has_method(List(u8), "push")} {#has_method(List(u8), "deinit")} {#has_method(List(u8), "x")} {#has_method(Point, "x")} {#has_method(u32, "deinit")}");
 
     io.print("shape:");
     inline for (#fields(Shape), 0..) |f, i| {

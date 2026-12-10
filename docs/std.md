@@ -60,6 +60,7 @@
 | `std.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
 | `std.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
+| `std.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
 | `std.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点打印参考 Ryu） | — |
 | `std.hash` | rapidhash（默认）、CRC32、BLAKE3 | 自己写 | — |

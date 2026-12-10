@@ -282,12 +282,11 @@ void Checker::scope_var(hir::Block *out, const VarDecl *v) {
     }
     if (l->type->kind == TK::error) return;
     auto *nt = dyn_cast<NamedType>(l->type);
-    auto it = nt ? nt->methods.find("deinit") : llvm::StringMap<hir::Function *>::iterator();
-    if (!nt || it == nt->methods.end()) {
+    hir::Function *fn = method_of(nt, "deinit");
+    if (!fn) {
         D.error("S012", v->name_span, type_name(l->type) + " has no 'deinit' method (scope calls it at the end of the block)");
         return;
     }
-    hir::Function *fn = it->second;
     if (!fn->type) return;
     const std::vector<Type *> &ps = fn->type->params;
     auto *ref = P.make<hir::LocalRef>(v->name_span, l);

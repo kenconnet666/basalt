@@ -20,3 +20,4 @@ pub import .thread;
 pub import .sync;
 pub import .tasks;
 pub import .co;
+pub import .seq;

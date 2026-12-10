@@ -326,7 +326,7 @@ hir::Expr *Checker::field(const Field *n, Type *expected) {
         if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(n->name) >= 0) return enum_member(et, n->name, n->span);
         if (auto *ut = dyn_cast<UnionType>(t); ut && ut->variant_index(n->name) >= 0) return union_void(ut, n->name, n->span);
         if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count(n->name)) // Box(u64).run、Vec2.add 当值（self 是第一个参数）
-            return fn_value_of(nt->methods[n->name], n->name, n->span, expected);
+            return fn_value_of(method_of(nt, n->name), n->name, n->span, expected);
         D.error("S012", n->name_span, "'" + type_name(t) + "' has no member '" + n->name + "'");
         return error_expr(n->span);
     }
@@ -459,8 +459,7 @@ hir::Function *Checker::decl_fn(const EnumLit *el, Type *expected) {
         else if (expected->kind != TK::error) D.error("S002", el->span, "'." + el->name + "(…)' calls a function of the expected type, and " + type_name(expected) + " has none");
         return nullptr;
     }
-    auto it = nt->methods.find(el->name);
-    hir::Function *f = it != nt->methods.end() ? it->second : nullptr;
+    hir::Function *f = method_of(nt, el->name);
     if (!f || !f->type || !yields(f->type->ret, nt) || (f->module != unit_ && f->decl && !f->decl->is_pub)) {
         D.error("S012", el->span, "'" + nt->display + "' has no pub function '" + el->name + "' returning " + nt->display);
         return nullptr;
@@ -611,10 +610,7 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             return error_expr(n->span);
         } else if (!s) {
             // 类型里的函数：在它的方法里直接写名字（同 Self.mask(i)，参数全写）
-            if (auto it = cur_struct_ ? cur_struct_->methods.find(id->name) : llvm::StringMap<hir::Function *>::iterator(); cur_struct_ && it != cur_struct_->methods.end()) {
-                fn = it->second;
-                goto have_fn;
-            }
+            if ((fn = method_of(cur_struct_, id->name))) goto have_fn;
             if (const FnDecl *gf = generic_method(cur_struct_, id->name)) return generic_method_call(cur_struct_, gf, n, nullptr, id->span);
             D.error("S001", callee->span, "unknown function '" + id->name + "'");
             return error_expr(n->span);
@@ -643,14 +639,13 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             }
             // Type.function(…)：类型上的函数，参数全写
             auto *st = dyn_cast<NamedType>(t);
-            auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
-            if (st && it == st->methods.end())
+            fn = method_of(st, f->name);
+            if (st && !fn)
                 if (const FnDecl *gf = generic_method(st, f->name)) return generic_method_call(st, gf, n, nullptr, f->base->span);
-            if (!st || it == st->methods.end()) {
+            if (!fn) {
                 D.error("S012", f->name_span, "'" + type_name(t) + "' has no function '" + f->name + "'");
                 return error_expr(n->span);
             }
-            fn = it->second;
         } else {
             // x.method(…)：第一个参数是 self，要指针时自动取地址
             hir::Expr *base = field_base(f);
@@ -663,9 +658,8 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             NamedType *st = dyn_cast<NamedType>(bt);
             Type *recv_t = bt;
             if (auto *p = dyn_cast<PointerType>(bt); p && !p->many) st = dyn_cast<NamedType>(p->elem), recv_t = p->elem;
-            auto it = st ? st->methods.find(f->name) : llvm::StringMap<hir::Function *>::iterator();
-            if (st && it != st->methods.end()) fn = it->second;
-            else if (const FnDecl *gf = generic_method(st, f->name)) return generic_method_call(st, gf, n, base, f->base->span);
+            if ((fn = method_of(st, f->name))) {
+            } else if (const FnDecl *gf = generic_method(st, f->name)) return generic_method_call(st, gf, n, base, f->base->span);
             else fn = default_for(recv_t, f->name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
             if (!fn) {
                 if (auto *sst = dyn_cast_or_null<StructType>(st); sst && has_member(sst, f->name)) { // self.on_tick(n)：字段里的 Fn / *fn

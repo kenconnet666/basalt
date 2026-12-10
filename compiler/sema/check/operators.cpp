@@ -377,8 +377,8 @@ hir::Expr *Checker::op_index(NamedType *t, hir::Expr *base, const Index *n) {
 
 // a[lo..hi] / a[lo..]：operator[..]，缺的上界是 a.len()
 hir::Expr *Checker::op_slice(NamedType *t, hir::Expr *base, const SliceExpr *n) {
-    auto lenf = t->methods.find("len");
-    if (!n->hi && lenf == t->methods.end()) {
+    hir::Function *lenf = method_of(t, "len");
+    if (!n->hi && !lenf) {
         D.error("S012", n->span, "'" + source_text(n->base->span) + "[lo..]' needs '" + t->display + ".len()' for the upper bound");
         return error_expr(n->span);
     }
@@ -400,7 +400,7 @@ hir::Expr *Checker::op_slice(NamedType *t, hir::Expr *base, const SliceExpr *n) 
     hir::Expr *hi = n->hi ? check(n->hi, nullptr) : nullptr;
     if (!hi) {
         // 上界用 a.len()：a 要算两次时先存起来（变量本身不用存）
-        hir::Function *lf = lenf->second;
+        hir::Function *lf = lenf;
         bool no_self = false;
         if (!lf->type || lf->type->params.size() != 1) {
             D.error("S012", n->span, "'" + t->display + ".len' should take only self");
@@ -489,12 +489,11 @@ hir::Expr *Checker::in_expr(const InExpr *n) {
     Type *st = set->type;
     if (auto *p = dyn_cast<PointerType>(st); p && !p->many) st = p->elem;
     auto *nt = dyn_cast<NamedType>(st);
-    auto it = nt ? nt->methods.find("contains") : llvm::StringMap<hir::Function *>::iterator();
-    if (!nt || it == nt->methods.end()) {
+    hir::Function *fn = method_of(nt, "contains");
+    if (!fn) {
         D.error("S012", n->op_span, "'in' calls 'contains', and " + type_name(set->type) + " has no method 'contains'");
         return error_expr(n->span);
     }
-    hir::Function *fn = it->second;
     if (!fn->type || fn->type->params.size() != 2) {
         D.error("S012", n->op_span, "'" + fn->display + "' should take self and the value for 'in'");
         return error_expr(n->span);

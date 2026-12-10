@@ -1604,7 +1604,7 @@ private:
                 advance();
             }
             bool is_pub = accept(Tok::kw_pub);
-            if (cur() == Tok::kw_fn || cur() == Tok::kw_inline || cur() == Tok::kw_export || cur() == Tok::kw_extern) {
+            if (cur() == Tok::kw_fn || cur() == Tok::kw_inline || cur() == Tok::kw_export || cur() == Tok::kw_extern || cur() == Tok::kw_async) {
                 if (Node *f = fn_decl(s, is_pub, at)) decls.push_back(f);
             } else if (cur() == Tok::kw_const || cur() == Tok::kw_var) {
                 if (Node *d = var_decl(s, is_pub, at, true)) decls.push_back(d);

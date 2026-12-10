@@ -347,7 +347,8 @@ private:
     void packed_layout(StructType *st);
     static unsigned packed_bits(const Type *t);
     bool contains_by_value(Type *t, NamedType *self);
-    hir::Function *new_function(const FnDecl *f, NamedType *owner);
+    hir::Function *new_function(const FnDecl *f, NamedType *owner, bool listed = true);
+    hir::Function *method_of(const NamedType *t, StringRef name);
     void resolve_signature(hir::Function *fn);
     void resolve_global(Symbol &s, NamedType *owner);
 

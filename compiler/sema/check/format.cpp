@@ -142,12 +142,11 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     }
     // 写了 format 的类型：p.format(w, spec)
     auto *nt = dyn_cast<NamedType>(t);
-    auto m = nt ? nt->methods.find("format") : llvm::StringMap<hir::Function *>::iterator();
-    if (!nt || m == nt->methods.end()) {
+    hir::Function *fn = method_of(nt, "format");
+    if (!fn) {
         D.error("S002", at, "can't format " + type_name(t) + " in a string (give it 'pub fn format(self: " + type_name(t) + ", w: io.Writer, spec: fmt.Spec) io.Error!void')");
         return error_expr(at);
     }
-    hir::Function *fn = m->second;
     if (!fn->type || fn->type->params.size() != 3) {
         D.error("S002", at, "'" + fn->display + "' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) io.Error!void'");
         return error_expr(at);
@@ -173,7 +172,7 @@ bool Checker::resolve_writer(hir::Expr *w, Span w_span, WriteChain &c) {
         c.slot = iface->method_index("write");
         if (c.slot >= 0) c.sig = iface_sig(iface, iface->methods[(size_t)c.slot], T.u8_t());
     } else if (wt) {
-        if (auto m = wt->methods.find("write"); m != wt->methods.end() && m->second->type) c.wfn = m->second, c.sig = m->second->type;
+        if (hir::Function *m = method_of(wt, "write"); m && m->type) c.wfn = m, c.sig = m->type;
     }
     c.eu = c.sig ? dyn_cast<ErrorUnionType>(c.sig->ret) : nullptr;
     if (!c.sig || !c.eu || c.eu->payload->kind != TK::void_) {

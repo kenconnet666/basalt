@@ -76,9 +76,13 @@ void Checker::resolve_decls(NamedType *t) {
                 m.generic_fns[f->name] = f;
                 continue;
             }
-            hir::Function *fn = new_function(f, t);
+            // 泛型类型实例的方法用到才定签名、查体（同 C++ 类模板的成员函数）：签名里会造新的实例
+            // （Seq(I).filter 返回 Seq(Filter(I))），一造实例就定全部签名的话会一直造下去；用不到的也不白查、白生成
+            bool lazy = env_ != nullptr;
+            hir::Function *fn = new_function(f, t, !lazy);
             t->methods[f->name] = fn;
-            resolve_signature(fn);
+            if (lazy) fn->sig_pending = true;
+            else resolve_signature(fn);
         } else if (auto *v = dyn_cast<VarDecl>(d)) {
             // pub const capacity: usize = 4; pub var made: u32 = 0; pub const Item = T;：用到时解析
             TypeMembers &m = W.members[t];
@@ -419,7 +423,7 @@ bool Checker::contains_by_value(Type *t, NamedType *self) {
     return false;
 }
 
-hir::Function *Checker::new_function(const FnDecl *f, NamedType *owner) {
+hir::Function *Checker::new_function(const FnDecl *f, NamedType *owner, bool listed) {
     auto *fn = P.make<hir::Function>();
     fn->decl = f;
     fn->owner = owner;
@@ -435,7 +439,23 @@ hir::Function *Checker::new_function(const FnDecl *f, NamedType *owner) {
         if (auto it = type_site_.find(owner); it != type_site_.end()) instance_site_[fn] = it->second;
     if (!f->is_extern && !f->is_export && !is_operator_name(f->name)) // 类型函数（返回 type）和类型一样用 PascalCase
         check_name(f->name, f->name_span, is_type_kw(f->ret) ? "type function" : owner ? "method" : "function", is_type_kw(f->ret));
-    P.functions.push_back(fn);
+    if (listed) P.functions.push_back(fn);
+    return fn;
+}
+
+// 类型上的函数（没有是空）；泛型类型实例的还没定签名的这时定（在它所在的模块里、带着实例的绑定），之后查体、生成。
+// 取方法都经这里；只问有没有的直接 methods.count
+hir::Function *Checker::method_of(const NamedType *t, StringRef name) {
+    if (!t) return nullptr;
+    auto it = t->methods.find(name);
+    if (it == t->methods.end()) return nullptr;
+    hir::Function *fn = it->second;
+    if (fn->sig_pending) {
+        fn->sig_pending = false;
+        Checker &owner = *W.mods[fn->module];
+        owner.resolve_signature(fn);
+        P.functions.push_back(fn);
+    }
     return fn;
 }
 
