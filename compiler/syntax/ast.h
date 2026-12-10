@@ -388,12 +388,24 @@ struct FnDecl : NodeOf<NK::fn_decl> {
     llvm::ArrayRef<Attr> attrs;
     FnDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
+// import 的写法（build.md 第 1 节）：import std.io; / import .geo; / import ..util.text; / import .geo.{Vec2, dot}; / import .geo.*; /
+// import std.fmt as f; / pub import …（转出）/ auto import …（写在文件夹的 index.bsl 里：这个文件夹的自动导入）
+struct ImportItem {
+    StringRef name;
+    Span span;
+};
 struct ImportDecl : NodeOf<NK::import_decl> {
     llvm::ArrayRef<StringRef> path; // import std.io; → { std, io }；import .geo; → { geo }
     Span path_span;
-    unsigned dots = 0; // 0：包名开头（std.io）；1：这个文件所在的文件夹（import .geo;）
-    bool is_pub = false;
+    unsigned dots = 0; // 0：包名开头（std.io）；1：这个文件所在的文件夹（.geo）；2：往上一层（..util）
+    bool is_pub = false, is_auto = false;
+    bool glob = false;                // import .geo.*;
+    llvm::ArrayRef<ImportItem> items; // import .geo.{Vec2, dot};
+    StringRef alias;                  // import std.fmt as f;
+    Span alias_span;
     ImportDecl(Span s) : NodeOf(s) {}
+    // 没有 {…}、* 时绑的名字：别名，或者路径的最后一段
+    StringRef bound_name() const { return !alias.empty() ? alias : path.empty() ? StringRef() : path.back(); }
 };
 struct Defer : NodeOf<NK::defer_stmt> {
     Node *body;

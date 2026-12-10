@@ -46,7 +46,7 @@
 | | 工具链：Windows 的 llvm-mingw | ✅ | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；`-Sdk` 补开发用的头文件（同版本官方包）和导入库（gendef + llvm-dlltool） |
 | | 工具链：Linux | 🟡 | 临时用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`），以后换成下载官方发布 |
 | 前端 | 词法、语法 | 🟡 | 词法做全了（存档搬成 C++，含插值字符串的模式、文档注释）；语法做了第一批的子集，后面批次的写法认得、跳过成 `Unsupported`（检查时报 S005 说哪一批）；`///` 挂不上报 P003、`//!` 不在开头报 P002 |
-| | 名字和 import | 🟡 | 规则在 build.md 第 1 节。第一批做了：`std.io`（临时的 print）、`import .x;` / `import .文件夹.x;`（这个文件旁边的、文件夹的 `index.bsl`）、互相 import、`pub` 才看得见（S017），用例 `run/modules.bsl`、`sema/modules.bsl`；第二批：`..`、带名字的 import（`.{List}`、`as`、`.*`）、`pub import` 转出、包里的兄弟文件免写 import、`auto import`（跟 `package.jsonc`）、没用到的 import 警告 |
+| | 名字和 import | ✅ | 规则在 build.md 第 1 节。第一批：`std.io`（临时的 print）、`import .x;`、互相 import、`pub` 才看得见（S017）；第二批做了：`..`、包名开头从包根找、`.{a, b}`、`as`、`.*`、路径最后一段是声明（`import .geo.Vec2;`、文件夹 `index.bsl` 里的）、`pub import` 转出（链式的 `app.shapes.Circle`）、包里的兄弟文件免写 import（撞名用到时报歧义）、`auto import`（只在 `index.bsl` 里，子文件夹也生效）、出不了包、大小写要对上、没用到的 import 警告 S102（用例 `run/package_app`、`sema/package_errors`、`sema/imports_unused`、`sema/modules`）。临时：包里读进来的文件（兄弟文件、各层 `index.bsl`）都检查，按用到的查跟常驻进程的增量检查；`std` 还是编译器认的 `std.io`，`std/` 里的包第四批接上 |
 | | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；几个序列一起的 `for` 在循环前查一样长（debug 档，`run/for_len.bsl`） |
 | | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
 | | 错误和可选、`scope`（含交出去）、`errdefer` | ✅ | 第二批：可选做了（`?T`、`null`、`orelse`、`.?`、`== null`、`if` / `while` 的捕获和 `\|*v\|`、`?.` 链；`return` / `break` / `continue` / `unreachable` 当表达式）；错误做了（错误集、`anyerror`、`E!T` / `!T`、`try`、`catch` 和 `\|e\|`、`if … else \|e\|`、`errdefer` 和 `errdefer \|e\|`、在错误上 `switch`、丢掉错误联合报错、`main` 返回错误时打错误名和错误返回追踪）；`scope` 做了（`scope(…)` 的实参、`return x` / `take x` 交出去、交给的函数出错时交回来、按路径查用了交出去的 / 循环里交外面的、汇合处补释放，用例 `run/scope.bsl`、`sema/scope.bsl`）；`#error_name` 跟内建第四批 |
@@ -65,8 +65,8 @@
 | | 协程（switch 降级、让出点标分支权重、await 标 `coro_elide_safe`） | ⬜ | 第七批 |
 | 运行时 | panic、栈回溯、哈希 | 🟡 | `runtime/` 从生成 C 那版带过来（C，进程内编、按内容缓存；libbacktrace、rapidhash），给生成 C 用的宏还没删减；**临时**：`bs_print_*` 是 `io.print` 的临时实现（洞按类型直接打），第四批换成 std.fmt |
 | 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | 🟡 | `build` / `run` / `dump tokens\|llvm` 做了，一个模块一个目标文件、线程并行（LLVM 的线程池）；模块的目标文件按内容缓存第二批（运行时已经按内容缓存）；**临时**：链接起 clang 驱动（子进程）调 lld，常驻进程那批换成进程内的 lld |
-| | 按内容缓存、`package.jsonc`、依赖 | ⬜ | 第二批；存档 `compiler/driver/` 的包和哈希照搬 |
-| | `basalt test` / `bench`、警告和 `--deny-warnings` | 🟡 | 第二批：`test` 块、表测试、`bench` 块、`#expect` / `#expect_error`、`basalt test 文件 [-- 名字片段]` / `basalt bench` 做了（用例 `run/testing`、`run/table_test`、`sema/table_test`）；`basalt test 目录` 和读进根包的所有文件跟 `package.jsonc`；`--debug 名字` 跟常驻进程；警告 S101、S103、S104、S106、S107 和 `--deny-warnings` 做了（用例 `sema/warnings`；run/ 的用例不许有警告），S102 跟 import 的重写、`package.jsonc` 的 `"warnings"` 跟包，S105 跟属性第三批 |
+| | 按内容缓存、`package.jsonc`、依赖 | 🟡 | 第二批：`package.jsonc`（JSONC、`name`、`prefix`、报错指到行列 B001）、往上找包、散文件的隐式包、模块的符号名（`包.路径`）做了（`build/package.cpp`）；依赖（本地 `path`、下载的 `url` + `hash`、`overrides`、B002～B005）、`"warnings"` 在做；按内容缓存跟常驻进程；存档 `compiler/driver/` 的包和哈希照搬 |
+| | `basalt test` / `bench`、警告和 `--deny-warnings` | 🟡 | 第二批：`test` 块、表测试、`bench` 块、`#expect` / `#expect_error`、`basalt test 文件 [-- 名字片段]` / `basalt bench` 做了（用例 `run/testing`、`run/table_test`、`sema/table_test`）；`basalt test 目录` 和读进根包的所有文件跟 `package.jsonc`；`--debug 名字` 跟常驻进程；警告 S101～S104、S106、S107 和 `--deny-warnings` 做了（用例 `sema/warnings`、`sema/imports_unused`；run/ 的用例不许有警告），`package.jsonc` 的 `"warnings"` 跟依赖一起，S105 跟属性第三批 |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
 | | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⬜ | 第二批起；命令行连它，它不在就一次性跑同一套代码 |
 | C / C++ 互通 | 读 C 头文件、`strip_prefix`、回调、头文件里的 `bs_*` 类型映射回 basalt、对不上的跳过并报出来 | ⬜ | 第五批；clang 进程内（`spikes/cimport.h` 那套）；用户 2026-12-09 定不保证什么都对得上 |

@@ -8,11 +8,22 @@
 
 namespace bs {
 
-// 一个模块（一个 .bsl 文件）的输入：语法树、符号名前缀、它的 import .x; 各指向哪个模块
+constexpr unsigned kNoUnit = ~0u;
+
+// import 的路径落到哪：一个模块，最后一段也可以是它里面的一个声明（import .geo.Vec2;、文件夹 index.bsl 里的）
+struct ImportTarget {
+    unsigned unit = kNoUnit; // 找不到的（加载时报过了）、std 的是 kNoUnit
+    std::string member;      // 为空：就是模块
+};
+
+// 一个模块（一个 .bsl 文件）的输入：语法树、符号名前缀、它的 import 各指向哪里、不写 import 也看得见的（build.md 第 1 节）
 struct ModuleUnit {
     Module ast;
-    std::string prefix; // 入口是文件名（hello），别的是 入口.路径（hello.geo、hello._lib.geo；build.md 第 1.1 节）
-    llvm::DenseMap<const ImportDecl *, unsigned> imports{}; // import .x; → units 里的下标；找不到的不在里面（加载时报过了）
+    std::string prefix; // 包里的是 包名.路径（app.shapes.circle，index.bsl 是它的文件夹）；散文件是 文件名.路径（hello、hello.geo）
+    llvm::DenseMap<const ImportDecl *, ImportTarget> imports{}; // 每条 import 的路径；std 的和找不到的 unit 是 kNoUnit
+    bool is_index = false;                                      // 文件夹的 index.bsl：能写 auto import
+    std::vector<unsigned> siblings{};    // 同文件夹的别的模块（只在包里）：它们 pub 的不写 import 就能用
+    std::vector<unsigned> index_chain{}; // 这个文件夹往上到包根各层的 index.bsl（近的先）：它们的 auto import 能用
 };
 
 struct CheckOptions {

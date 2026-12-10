@@ -1,0 +1,4 @@
+// run/package_app/main.bsl 用的包（build.md 第 2 节）
+{
+  "name": "app",
+}

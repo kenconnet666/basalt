@@ -1,7 +1,7 @@
 // import 同文件夹的模块：找不到、不是 pub、没有这个名字、模块不是值
 import ._modules.lib;
-import .nothing_here; // #error(S004): can't find module '.nothing_here'
-import ..up; // #error(S005): parent-folder imports
+import .nothing_here; // #error(S004): can't find module 'nothing_here'
+import ..up; // #error(S004): can't find module 'up'
 
 fn f() lib.Point {
     var p = lib.Point{ .x = 1 };

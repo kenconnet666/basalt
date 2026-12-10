@@ -244,7 +244,7 @@ private:
         bool is_pub = accept(Tok::kw_pub);
         Node *n = nullptr;
         switch (cur()) {
-        case Tok::kw_import: n = import_decl(start, is_pub); break;
+        case Tok::kw_import: n = import_decl(start, is_pub, false); break;
         case Tok::kw_const: case Tok::kw_var: case Tok::kw_threadlocal: n = var_decl(start, is_pub, at, true); break;
         case Tok::kw_fn: case Tok::kw_export: case Tok::kw_extern: case Tok::kw_inline: case Tok::kw_async:
             n = fn_decl(start, is_pub, at);
@@ -253,6 +253,11 @@ private:
         case Tok::identifier:
             if ((is_ident("test") || is_ident("bench")) && peek(1) == Tok::string_lit) {
                 n = test_decl(start);
+                break;
+            }
+            if (is_ident("auto") && peek(1) == Tok::kw_import) { // auto import …;：文件夹的自动导入（只在 index.bsl 里，检查时查）
+                advance();
+                n = import_decl(start, is_pub, true);
                 break;
             }
             if (is_ident("fuzz") && peek(1) == Tok::string_lit) {
@@ -293,34 +298,42 @@ private:
         return t;
     }
 
-    Node *import_decl(size_t start, bool is_pub) {
+    Node *import_decl(size_t start, bool is_pub, bool is_auto) {
         advance(); // import
         auto *d = a_.make<ImportDecl>(Span{});
         d->is_pub = is_pub;
+        d->is_auto = is_auto;
         size_t path_start = pos_;
         llvm::SmallVector<StringRef, 4> path;
-        if (cur() == Tok::dot2) {
-            Node *u = unsupported(start, "parent-folder imports (..)");
-            accept(Tok::semicolon);
-            return u;
-        }
-        if (accept(Tok::dot)) d->dots = 1; // import .lexer; 这个文件所在的文件夹里的
+        if (accept(Tok::dot)) d->dots = 1;       // import .lexer;：这个文件所在的文件夹里的
+        else if (accept(Tok::dot2)) d->dots = 2; // import ..util;：往上一层
         path.push_back(expect_ident());
-        while (accept(Tok::dot)) {
-            if (cur() == Tok::l_brace || cur() == Tok::star) {
-                Node *u = unsupported(start, "selective imports");
-                accept(Tok::semicolon);
-                return u;
+        for (;;) {
+            if (accept(Tok::dot_star)) { // import .geo.*;
+                d->glob = true;
+                break;
             }
+            if (accept(Tok::dot_brace)) { // import .geo.{Vec2, dot};
+                llvm::SmallVector<ImportItem, 4> items;
+                while (cur() != Tok::r_brace && cur() != Tok::eof) {
+                    ImportItem it;
+                    it.name = expect_ident(&it.span);
+                    items.push_back(it);
+                    if (!accept(Tok::comma)) break;
+                }
+                expect(Tok::r_brace);
+                d->items = copy(items);
+                break;
+            }
+            if (!accept(Tok::dot)) break;
             path.push_back(expect_ident());
-        }
-        if (cur() == Tok::dot_brace) {
-            Node *u = unsupported(start, "selective imports");
-            accept(Tok::semicolon);
-            return u;
         }
         d->path = copy(path);
         d->path_span = since(path_start);
+        if (accept(Tok::kw_as)) { // import std.fmt as f;
+            d->alias = expect_ident(&d->alias_span);
+            if (d->glob || !d->items.empty()) error_at(d->alias_span, "'as' renames one module or name; it doesn't go after '.*' or '.{ … }'");
+        }
         expect(Tok::semicolon);
         d->span = since(start);
         return d;

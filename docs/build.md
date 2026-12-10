@@ -39,7 +39,9 @@ pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块
 - 路径里文件夹后面的最后一段：先找它里面的文件（大小写要对上）、子文件夹，都不是就是文件夹 `index.bsl` 里的声明（`import .collections.{List}`，自己定的）。
   `index.bsl` 转出兄弟文件的声明（`pub import .list.{List};`）和那个文件自己的 `pub` 算同一个，不报歧义。
 - 名字查找的顺序：局部变量 → 这个文件的声明和 import 的名字 → 同文件夹别的文件 `pub` 的 → 本文件夹和往上各层 `index.bsl` 的 `auto import`（近的先）→ `import 路径.*` 带进来的 → 包名（基本类型 `i32`、`bool`……是保留的名字，不能重新声明）。两个 `.*` 都有的名字用到时报错。
-- 没用到的 import 是警告。
+- 没用到的 import 是警告（S102；`pub import` 转出的、`auto import` 不报，它们是给别的文件用的；文件里有错时不报）。
+- 自己定的实现细节：`auto import` 写在别的文件里、写成 `pub auto import` 都是错误 S023；`..` 只往上一层（更远的用包名开头从包根找：`import app.util.text;`）；
+  包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。
 - std 也照这个规矩：别的包（你的程序）只看得见 `std/index.bsl` 导出的，`import std.io` 的 `io` 就是那里 `pub import .io;` 转出的。
 - `builtin` 是编译器生成的模块（`import builtin;`）：`builtin.os`（`.windows` / `.linux`）、`builtin.arch`（`.x86_64`）、`builtin.mode`（`.debug` / `.release`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）；C 里是模块 `builtin` 的常量 `builtin_mode`。

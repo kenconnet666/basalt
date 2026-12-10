@@ -1,6 +1,6 @@
 // 第一批的检查：名字和 import、结构体和方法、赋值、控制流、调用
 import std.io;
-import std.fs; // #error(S004): can't resolve import 'std.fs'
+import std.fs; // #error(S004): std has only io
 
 const P = struct {
     x: i32,

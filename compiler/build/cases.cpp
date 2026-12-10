@@ -10,7 +10,7 @@
 //   // #test                按测试构建查 / 编（basalt test：查 test 块，run/ 的跑的是生成的测试 main）
 //   // #batch: 3            要第三批的写法：编译器还没做到时跳过（做到哪一批是下面的 kBatch）
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
-// _ 开头的文件和目录是给别的用例 import 的模块，不单独跑。
+// _ 开头的文件和目录是给别的用例 import 的模块，不单独跑；有 package.jsonc 的目录是一个包，只有它的 main.bsl 是用例（别的是包里的模块）。
 #include "build/driver.h"
 
 #include "sema/check.h"
@@ -115,6 +115,13 @@ bool match_diags(const Diags &d, const SourceFile &f, CaseSpec &spec, std::strin
     return ok;
 }
 
+// p 在不在用例目录里的一个包里（往上到 root 为止，有没有 package.jsonc）
+bool in_package(StringRef p, StringRef root) {
+    for (StringRef d = path::parent_path(p); !d.empty() && d.size() > root.size(); d = path::parent_path(d))
+        if (fs::exists(d + "/package.jsonc")) return true;
+    return false;
+}
+
 std::string read_all(StringRef p) {
     auto buf = llvm::MemoryBuffer::getFile(p);
     return buf ? (*buf)->getBuffer().str() : std::string();
@@ -168,6 +175,8 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         std::string p = display_path(it->path());
         if (path::extension(p) != ".bsl") continue;
         if (StringRef(p).contains("/_")) continue; // 给别的用例 import 的模块
+        bool package_main = path::filename(p) == "main.bsl" && fs::exists(path::parent_path(p) + "/package.jsonc");
+        if (in_package(p, root) && !package_main) continue; // 包里的模块
         if (!filters.empty() && std::none_of(filters.begin(), filters.end(), [&](const std::string &f) { return StringRef(p).contains(display_path(f)); }))
             continue;
         files.push_back(p);

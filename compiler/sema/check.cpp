@@ -27,10 +27,9 @@ using llvm::dyn_cast;
 using llvm::dyn_cast_or_null;
 using llvm::isa;
 
-constexpr unsigned kNoUnit = ~0u;
-
+// 模块里的一个名字：声明（类型、函数、全局变量），或者 import 绑的（模块、std 的模块、别的模块里的一个声明）
 struct Symbol {
-    enum class Kind : u8 { type, fn, global, std_module, module } kind;
+    enum class Kind : u8 { type, fn, global, std_module, module, alias } kind;
     const Node *decl = nullptr;
     bool is_pub = false;
     Type *type = nullptr; // Kind::type
@@ -38,7 +37,11 @@ struct Symbol {
     hir::Global *global = nullptr;
     StringRef module; // Kind::std_module："io"
     enum class State : u8 { unresolved, resolving, done } state = State::unresolved;
-    unsigned unit = kNoUnit; // Kind::module：哪个模块（找不到的是 kNoUnit，用到时不再报）
+    unsigned unit = kNoUnit; // Kind::module / alias：哪个模块（找不到的是 kNoUnit，用到时不再报）
+    std::string member;      // Kind::alias：那个模块里的名字（import .geo.{Vec2}、import .geo.Vec2）
+    Symbol *target = nullptr; // Kind::alias 解析以后：真正的声明（在它自己的模块里解析过）
+    Span span;                // 名字写在哪（import 的那一项：S102 指到这里）
+    bool is_import = false, used = false; // import 绑的名字：用到过没有（S102）
 };
 
 struct LoopEntry {
@@ -131,11 +134,12 @@ public:
     void check_bodies() {
         for (size_t i = 0; i < bodies_.size(); i++) check_body(bodies_[i]);
         for (auto &[fn, decl, index] : tests_) check_test(fn, decl, index);
+        warn_imports();
     }
     // 入口模块的 main
     void find_main() {
         if (W.opts.tests) return; // 测试构建的 main 是生成的，用户的 main 只是一个普通的函数
-        if (Symbol *m = lookup_symbol("main"); m && m->kind == Symbol::Kind::fn && m->fn && m->fn->type) {
+        if (Symbol *m = own_symbol("main"); m && m->kind == Symbol::Kind::fn && m->fn && m->fn->type) {
             FnType *t = m->fn->type;
             auto *eu = dyn_cast<ErrorUnionType>(t->ret);
             bool ok_ret = t->ret->kind == TK::void_ || t->ret->kind == TK::noreturn || t->ret->kind == TK::error || (eu && eu->payload->kind == TK::void_);
@@ -154,25 +158,7 @@ private:
     void collect() {
         for (Node *n : mod_.decls) {
             if (auto *imp = dyn_cast<ImportDecl>(n)) {
-                if (imp->path.empty() || imp->path.back().empty()) continue; // 语法错，报过了
-                if (imp->dots == 1) {
-                    // import .geo;：加载时已经找好文件（找不到的报过 S004），名字是最后一段
-                    Symbol s{};
-                    s.kind = Symbol::Kind::module;
-                    s.decl = n;
-                    s.is_pub = imp->is_pub;
-                    s.state = Symbol::State::done;
-                    auto it = W.units[unit_].imports.find(imp);
-                    if (it != W.units[unit_].imports.end()) s.unit = it->second;
-                    add_symbol(imp->path.back(), imp->path_span, s);
-                } else if (imp->path.size() == 2 && imp->path[0] == "std" && imp->path[1] == "io") {
-                    add_symbol(imp->path.back(), imp->path_span, Symbol{Symbol::Kind::std_module, n, imp->is_pub, nullptr, nullptr, nullptr, "io"});
-                } else {
-                    std::string path;
-                    for (StringRef s : imp->path) path += (path.empty() ? "" : ".") + s.str();
-                    D.error("S004", imp->path_span,
-                            "can't resolve import '" + path + "' (this batch has std.io and files next to this one: 'import .name;')");
-                }
+                import(imp);
             } else if (auto *v = dyn_cast<VarDecl>(n)) {
                 Symbol s{};
                 s.decl = n;
@@ -221,20 +207,179 @@ private:
         tests_.push_back({fn, t, P.tests.size() - 1});
     }
 
-    void add_symbol(StringRef name, Span span, Symbol s) {
+    // import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；
+    // auto import 绑进这个文件夹的自动导入（只在 index.bsl 里），pub import 是转出
+    void import(const ImportDecl *imp) {
+        if (imp->path.empty() || imp->path.back().empty()) return; // 语法错，报过了
+        const ModuleUnit &u = W.units[unit_];
+        if (imp->is_auto && !u.is_index) {
+            D.error("S023", imp->span, "'auto import' goes in a folder's index.bsl (it applies to every file in the folder)");
+            return;
+        }
+        if (imp->is_auto && imp->is_pub) {
+            D.error("S023", imp->span, "'auto import' is for this folder's files; to export, write 'pub import'");
+            return;
+        }
+        llvm::StringMap<Symbol> &space = imp->is_auto ? auto_syms_ : syms_;
+        Symbol base{};
+        base.decl = imp;
+        base.is_pub = imp->is_pub;
+        base.is_import = !imp->is_auto && !imp->is_pub; // 转出的、自动导入的是给别人用的，不报没用到
+        base.span = imp->alias.empty() ? imp->path_span : imp->alias_span;
+        if (imp->dots == 0 && imp->path[0] == "std") {
+            // std：这一批只有编译器认的 io（标准库是 std/ 里的包，第四批）
+            bool io = imp->path.size() == 2 && imp->path[1] == "io" && !imp->glob && imp->items.empty();
+            bool picked = imp->path.size() == 1 && imp->items.size() == 1 && imp->items[0].name == "io";
+            if (!io && !picked) {
+                D.error("S004", imp->path_span, "this batch's std has only io ('import std.io;'); the standard library comes in batch 4");
+                return;
+            }
+            Symbol s = base;
+            s.kind = Symbol::Kind::std_module;
+            s.module = "io";
+            s.state = Symbol::State::done;
+            if (picked) s.span = imp->items[0].span;
+            add_symbol(space, picked ? StringRef("io") : imp->bound_name(), s.span, s);
+            return;
+        }
+        auto it = u.imports.find(imp);
+        unsigned target = it == u.imports.end() ? kNoUnit : it->second.unit;
+        std::string member = it == u.imports.end() ? std::string() : it->second.member;
+        if (imp->glob) {
+            if (!member.empty()) D.error("S004", imp->path_span, "'.*' brings in what a module exports; '" + member + "' is a declaration");
+            else globs_.push_back({target, imp, false});
+            return;
+        }
+        if (!imp->items.empty()) {
+            if (!member.empty()) {
+                D.error("S004", imp->path_span, "'" + member + "' is a declaration; '.{ … }' picks names from a module");
+                return;
+            }
+            for (const ImportItem &item : imp->items) {
+                Symbol s = base;
+                s.kind = Symbol::Kind::alias;
+                s.unit = target;
+                s.member = item.name.str();
+                s.span = item.span;
+                add_symbol(space, item.name, item.span, s);
+            }
+            return;
+        }
+        Symbol s = base;
+        s.unit = target;
+        if (member.empty()) {
+            s.kind = Symbol::Kind::module;
+            s.state = Symbol::State::done;
+        } else {
+            s.kind = Symbol::Kind::alias;
+            s.member = member;
+        }
+        add_symbol(space, imp->bound_name(), s.span, s);
+    }
+
+    void add_symbol(StringRef name, Span span, Symbol s) { add_symbol(syms_, name, span, s); }
+    void add_symbol(llvm::StringMap<Symbol> &space, StringRef name, Span span, Symbol s) {
         if (name.empty()) return;
-        auto [it, inserted] = syms_.try_emplace(name, s);
+        if (!s.span.file) s.span = span;
+        auto [it, inserted] = space.try_emplace(name, s);
         if (!inserted) {
             D.error("S003", span, "'" + name + "' is declared twice in this module");
-            if (it->second.decl) D.note(it->second.decl->span, "the other declaration is here");
+            if (it->second.decl) D.note(it->second.span.file ? it->second.span : it->second.decl->span, "the other declaration is here");
             return;
         }
         order_.push_back(&it->second);
     }
 
-    Symbol *lookup_symbol(StringRef name) {
+    // 这个模块自己的声明和 import 的名字（不带兄弟文件、自动导入；局部变量是不是遮蔽了声明看这个）
+    Symbol *own_symbol(StringRef name) {
         auto it = syms_.find(name);
         return it == syms_.end() ? nullptr : &it->second;
+    }
+
+    // 名字查找（build.md 第 1 节）：这个文件的声明和 import → 同文件夹别的文件 pub 的 → 各层 index.bsl 的 auto import（近的先）→ import x.* 带进来的。
+    // 别名跟着走到真正的声明；别的模块的声明在它自己的 Checker 里解析过了，这个模块自己的由用的地方解析
+    Symbol *lookup_symbol(StringRef name, Span at = {}) {
+        if (Symbol *s = own_symbol(name)) {
+            s->used = true;
+            if (s->kind != Symbol::Kind::alias) return s;
+            resolve(*s);
+            return s->target ? s->target : s; // 指不到的别名（报过了）：给它自己，用的地方不再连着报
+        }
+        const ModuleUnit &u = W.units[unit_];
+        if (Symbol *s = pick_exported(u.siblings, name, at, "declare")) return s;
+        for (unsigned idx : u.index_chain)
+            if (Symbol *s = W.mods[idx]->auto_symbol(name)) return s;
+        std::vector<unsigned> globs;
+        for (const Glob &g : globs_) globs.push_back(g.unit);
+        if (Symbol *s = pick_exported(globs, name, at, "export")) {
+            for (Glob &g : globs_)
+                if (g.unit != kNoUnit && W.mods[g.unit]->export_symbol(name, at, true) == s) g.used = true;
+            return s;
+        }
+        return nullptr;
+    }
+
+    // 几个模块里找导出的 name：都有、又不是同一个声明时报歧义（index.bsl 转出兄弟文件的声明和那个声明算一个）
+    Symbol *pick_exported(llvm::ArrayRef<unsigned> units, StringRef name, Span at, const char *verb) {
+        Symbol *hit = nullptr;
+        unsigned hit_unit = kNoUnit;
+        for (unsigned u : units) {
+            if (u == kNoUnit) continue;
+            Symbol *s = W.mods[u]->export_symbol(name, at, true);
+            if (!s || s == hit) continue;
+            if (hit) {
+                if (ambiguous_.insert(name.str()).second) {
+                    D.error("S003", at, "'" + name + "' is ambiguous: both " + display_of(hit_unit) + " and " + display_of(u) + " " + verb +
+                                            " it; import the one you mean (e.g. 'import ." + llvm::sys::path::stem(display_of(u)) + ".{" + name + "};')");
+                }
+                return hit;
+            }
+            hit = s, hit_unit = u;
+        }
+        return hit;
+    }
+
+    std::string display_of(unsigned unit) const { return W.units[unit].ast.src ? W.units[unit].ast.src->path : W.units[unit].prefix; }
+
+    // 别的模块要这个模块的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在这里解析；
+    // quiet 时不报错（只是看看有没有）
+    Symbol *export_symbol(StringRef name, Span at, bool quiet, StringRef shown = {}) {
+        std::string mod = shown.empty() ? prefix_ : shown.str();
+        Symbol *s = own_symbol(name);
+        if (!s) {
+            if (!quiet) D.error("S012", at, "module '" + mod + "' has no '" + name + "'");
+            return nullptr;
+        }
+        if (!s->is_pub) {
+            if (!quiet) {
+                D.error("S017", at, "'" + name + "' is not pub in module '" + mod + "'");
+                D.note(s->span.file ? s->span : s->decl->span, "declared here");
+            }
+            return nullptr;
+        }
+        resolve(*s);
+        return s->kind == Symbol::Kind::alias ? s->target : s;
+    }
+
+    // 这个文件夹的自动导入（这个模块是 index.bsl 时）
+    Symbol *auto_symbol(StringRef name) {
+        auto it = auto_syms_.find(name);
+        if (it == auto_syms_.end()) return nullptr;
+        Symbol &s = it->second;
+        if (s.kind != Symbol::Kind::alias) return &s;
+        resolve(s);
+        return s.target ? s.target : &s;
+    }
+
+    // 没用到的 import（S102）：这个模块查完以后；这个模块有错时不报（出错的地方用到的没记上）
+    void warn_imports() {
+        u32 file = mod_.src ? mod_.src->id : 0;
+        for (const Diag &d : D.all())
+            if (d.severity == Severity::error && d.span.file == file) return;
+        for (Symbol *s : order_)
+            if (s->is_import && !s->used) D.warning("S102", s->span, "'" + source_text(s->span) + "' is imported but never used");
+        for (const Glob &g : globs_)
+            if (!g.used) D.warning("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used");
     }
 
     void unsupported(Span span, StringRef what) {
@@ -270,39 +415,35 @@ private:
         }
         case Symbol::Kind::global: resolve_global(s); break;
         case Symbol::Kind::std_module: case Symbol::Kind::module: break;
+        case Symbol::Kind::alias:
+            // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
+            if (s.unit != kNoUnit) s.target = W.mods[s.unit]->export_symbol(s.member, s.span, false, W.units[s.unit].prefix);
+            break;
         }
         s.state = Symbol::State::done;
     }
 
     // ------------------------------------------------------------ 别的模块
 
-    // 名字是不是 import 进来的模块（局部变量优先）
+    // 名字（或者模块的成员路径：app.shapes）是不是一个模块（局部变量优先）
     Symbol *module_named(const Node *n) {
-        auto *id = dyn_cast<Ident>(n);
-        if (!id || find_local(id->name)) return nullptr;
-        Symbol *s = lookup_symbol(id->name);
-        return s && s->kind == Symbol::Kind::module ? s : nullptr;
+        if (auto *id = dyn_cast<Ident>(n)) {
+            if (find_local(id->name)) return nullptr;
+            Symbol *s = lookup_symbol(id->name, id->span);
+            return s && s->kind == Symbol::Kind::module ? s : nullptr;
+        }
+        if (auto *f = dyn_cast<Field>(n))
+            if (Symbol *m = module_named(f->base)) {
+                Symbol *s = module_member(*m, f->base, f->name, f->name_span, true);
+                return s && s->kind == Symbol::Kind::module ? s : nullptr;
+            }
+        return nullptr;
     }
 
-    // geo.name：模块 pub 的声明，在它自己的 Checker 里解析。quiet 时不报错（只是看看是不是类型）
-    Symbol *module_member(const Symbol &m, StringRef mod_name, StringRef name, Span span, bool quiet = false) {
+    // geo.name：模块 pub 的声明（转出的跟着走），在它自己的 Checker 里解析。quiet 时不报错（只是看看是不是类型）
+    Symbol *module_member(const Symbol &m, const Node *path, StringRef name, Span span, bool quiet = false) {
         if (m.unit == kNoUnit) return nullptr; // 加载时报过了
-        Checker &c = *W.mods[m.unit];
-        Symbol *s = c.lookup_symbol(name);
-        if (s && (s->kind == Symbol::Kind::module || s->kind == Symbol::Kind::std_module)) s = nullptr; // 转出别的模块（pub import）以后做
-        if (!s) {
-            if (!quiet) D.error("S012", span, "module '" + mod_name + "' has no '" + name + "'");
-            return nullptr;
-        }
-        if (!s->is_pub) {
-            if (!quiet) {
-                D.error("S017", span, "'" + name + "' is not pub in module '" + mod_name + "'");
-                D.note(s->decl->span, "declared here");
-            }
-            return nullptr;
-        }
-        c.resolve(*s);
-        return s;
+        return W.mods[m.unit]->export_symbol(name, span, quiet, source_text(path->span));
     }
 
     // 引用了别的模块的函数 / 全局变量：它要外部链接
@@ -668,11 +809,12 @@ private:
         case NK::ident: {
             StringRef name = cast<Ident>(n)->name;
             if (Type *b = T.builtin(name)) return b;
-            if (Symbol *s = lookup_symbol(name)) {
+            if (Symbol *s = lookup_symbol(name, n->span)) {
                 if (s->kind == Symbol::Kind::type) {
                     resolve(*s);
                     return s->type ? s->type : T.error();
                 }
+                if (s->kind == Symbol::Kind::alias) return T.error(); // 指不到的 import（报过了）
                 D.error("S018", n->span, "'" + name + "' is not a type");
                 return T.error();
             }
@@ -749,7 +891,7 @@ private:
             // geo.Vec2：别的模块 pub 的类型
             auto *f = cast<Field>(n);
             if (Symbol *m = module_named(f->base)) {
-                Symbol *s = module_member(*m, cast<Ident>(f->base)->name, f->name, f->name_span);
+                Symbol *s = module_member(*m, f->base, f->name, f->name_span);
                 if (!s) return T.error();
                 if (s->kind == Symbol::Kind::type && s->type) return s->type;
                 D.error("S018", n->span, "'" + f->name + "' is not a type");
@@ -1049,7 +1191,7 @@ private:
         if (hir::Local *prev = find_local(name)) {
             D.error("S003", span, "'" + name + "' shadows another local; give it another name");
             D.note(prev->span, "the other one is here");
-        } else if (Symbol *s = lookup_symbol(name); s && s->kind != Symbol::Kind::std_module) {
+        } else if (Symbol *s = own_symbol(name); s && s->kind != Symbol::Kind::std_module) {
             D.error("S003", span, "'" + name + "' shadows a declaration of this module; give it another name");
         }
         scopes_.back()[name] = l;
@@ -1077,7 +1219,7 @@ private:
         for (hir::Local *p : fn->params) {
             if (p->name == "_") continue;
             if (scopes_.back().count(p->name)) D.error("S003", p->span, "parameter '" + p->name + "' is declared twice");
-            else if (Symbol *s = lookup_symbol(p->name); s && s->kind != Symbol::Kind::std_module)
+            else if (Symbol *s = own_symbol(p->name); s && s->kind != Symbol::Kind::std_module)
                 D.error("S003", p->span, "parameter '" + p->name + "' shadows a declaration of this module; give it another name");
             scopes_.back()[p->name] = p;
         }
@@ -2564,17 +2706,18 @@ private:
             D.error("S001", n->span, "'_' discards a value: it can only be assigned to ('_ = f();')");
             return error_expr(n->span);
         }
-        if (Symbol *s = lookup_symbol(n->name)) {
+        if (Symbol *s = lookup_symbol(n->name, n->span)) {
             switch (s->kind) {
             case Symbol::Kind::global:
                 resolve(*s);
                 if (!s->global) return error_expr(n->span);
-                return P.make<hir::GlobalRef>(n->span, s->global);
+                return P.make<hir::GlobalRef>(n->span, use(s->global)); // 同文件夹别的文件的：外部链接
             case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
             case Symbol::Kind::type: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
             case Symbol::Kind::std_module: case Symbol::Kind::module:
                 D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
                 return error_expr(n->span);
+            case Symbol::Kind::alias: return error_expr(n->span); // lookup_symbol 已经跟着走了；到这里是报过的
             }
         }
         if (T.builtin(n->name)) {
@@ -2589,15 +2732,16 @@ private:
     Type *as_type_name(const Node *n) {
         if (auto *id = dyn_cast<Ident>(n)) {
             if (find_local(id->name)) return nullptr;
-            if (Symbol *s = lookup_symbol(id->name); s && s->kind == Symbol::Kind::type) {
+            Symbol *s = lookup_symbol(id->name, id->span);
+            if (s && s->kind == Symbol::Kind::type) {
                 resolve(*s);
                 return s->type;
             }
-            if (!lookup_symbol(id->name)) return T.builtin(id->name);
+            if (!s) return T.builtin(id->name);
         }
         if (auto *f = dyn_cast<Field>(n))
             if (Symbol *m = module_named(f->base))
-                if (Symbol *s = module_member(*m, cast<Ident>(f->base)->name, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type)
+                if (Symbol *s = module_member(*m, f->base, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type)
                     return s->type;
         if (isa<SelfType>(n)) return cur_struct_;
         return nullptr;
@@ -2606,13 +2750,16 @@ private:
     hir::Expr *field(const Field *n) {
         if (Symbol *m = module_named(n->base)) {
             // geo.counter：别的模块 pub 的全局变量
-            Symbol *s = module_member(*m, cast<Ident>(n->base)->name, n->name, n->name_span);
+            Symbol *s = module_member(*m, n->base, n->name, n->name_span);
             if (!s) return error_expr(n->span);
             switch (s->kind) {
             case Symbol::Kind::global:
                 if (!s->global) return error_expr(n->span);
                 return P.make<hir::GlobalRef>(n->span, use(s->global));
             case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
+            case Symbol::Kind::module: case Symbol::Kind::std_module:
+                D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
+                return error_expr(n->span);
             default: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
             }
         }
@@ -2776,7 +2923,7 @@ private:
         std::vector<hir::Expr *> args;
         const Node *callee = n->callee;
         if (auto *id = dyn_cast<Ident>(callee); id && !find_local(id->name)) {
-            Symbol *s = lookup_symbol(id->name);
+            Symbol *s = lookup_symbol(id->name, id->span);
             if (s && s->kind == Symbol::Kind::fn) {
                 resolve(*s);
                 fn = s->fn;
@@ -2795,10 +2942,10 @@ private:
                 }
             if (Symbol *m = module_named(f->base)) {
                 // geo.dot(…)：别的模块 pub 的函数
-                Symbol *s = module_member(*m, cast<Ident>(f->base)->name, f->name, f->name_span);
+                Symbol *s = module_member(*m, f->base, f->name, f->name_span);
                 if (!s) return error_expr(n->span);
                 if (s->kind == Symbol::Kind::type) {
-                    D.error("S011", callee->span, "'" + f->name + "' is a type; initialize it with '" + cast<Ident>(f->base)->name + "." + f->name + "{ … }'");
+                    D.error("S011", callee->span, "'" + f->name + "' is a type; initialize it with '" + source_text(f->base->span) + "." + f->name + "{ … }'");
                     return error_expr(n->span);
                 }
                 if (s->kind != Symbol::Kind::fn) {
@@ -3470,6 +3617,14 @@ private:
     };
     std::vector<TestFn> tests_;
     unsigned body_errors_ = 0;                // 查这个函数体之前的错误数
+    llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
+    struct Glob {
+        unsigned unit;
+        const ImportDecl *decl;
+        bool used;
+    };
+    std::vector<Glob> globs_;                 // import x.*
+    std::set<std::string> ambiguous_;         // 报过歧义的名字
     std::vector<hir::Local *> fn_locals_;     // 这个函数里有名字的局部变量和捕获（S103）
     std::vector<hir::Local *> owned_locals_;  // 类型有 deinit 的局部变量（S106）
     std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
