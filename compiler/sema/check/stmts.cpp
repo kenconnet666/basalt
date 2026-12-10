@@ -611,6 +611,15 @@ hir::Stmt *Checker::assign(const Assign *a) {
         }
         return P.make<hir::CompoundAssign>(a->span, *op, lhs, expr(a->rhs, lhs->type));
     }
+    if (auto *vt = dyn_cast<VectorType>(lhs->type)) { // v += w、v *= 2.0：同 v = v + w（标量广播）；矩阵乘矩阵要写 m = m * n
+        hir::Expr *bin = vector_binary(*op, lhs, check(a->rhs, vt), a->span, a->span);
+        auto *b = dyn_cast<hir::Binary>(bin);
+        if (!b) {
+            if (bin->type->kind != TK::error) D.error("S002", a->span, "'*=' on a matrix only scales it; write 'm = m * n' for a matrix product");
+            return nullptr;
+        }
+        return P.make<hir::CompoundAssign>(a->span, *op, lhs, b->rhs);
+    }
     if (*op == hir::BinOp::shl || *op == hir::BinOp::shr || *op == hir::BinOp::shl_sat) rhs = shift_amount(check(a->rhs, nullptr), lhs->type, *op == hir::BinOp::shl_sat);
     else {
         rhs = expr(a->rhs, lhs->type);

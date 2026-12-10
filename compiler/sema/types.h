@@ -87,6 +87,17 @@ struct VectorType : Type {
     u32 cols() const { return rows ? len / rows : 0; }
     static bool classof(const Type *t) { return t->kind == TK::vector; }
 };
+// 向量 / 矩阵的分量类型，别的就是它自己：算术、比较、转换按分量的类型做（LLVM 的指令对向量逐个分量做）
+inline Type *scalar_of(Type *t) {
+    auto *v = llvm::dyn_cast<VectorType>(t);
+    return v ? v->elem : t;
+}
+inline const Type *scalar_of(const Type *t) {
+    auto *v = llvm::dyn_cast<VectorType>(t);
+    return v ? v->elem : t;
+}
+// 元素就在值里的（数组、向量）：下标取出来的位置跟着底下的值走（底下是变量才能改、取地址）
+inline bool elems_inline(const Type *t) { return t->kind == TK::array || t->kind == TK::vector; }
 struct SliceType : Type {
     Type *elem;
     bool is_const;

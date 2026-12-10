@@ -1024,9 +1024,9 @@ private:
                 continue;
             }
             case Tok::l_brace:
-                // T{ … }：只接在名字、成员路径、数组类型（[3]u8{ … }）后面、同一行；调用后面只接 { .名字 = … }
+                // T{ … }：只接在名字、成员路径、数组类型（[3]u8{ … }）、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
                 if ((flags & EXPR_NO_INIT) || newline_before()) return e;
-                if (e->kind != NK::ident && e->kind != NK::field && e->kind != NK::array_type && !(e->kind == NK::call && init_brace_ahead())) return e;
+                if (e->kind != NK::ident && e->kind != NK::field && e->kind != NK::array_type && !is_vector_type(e) && !(e->kind == NK::call && init_brace_ahead())) return e;
                 if (e->kind != NK::call && !init_brace_ahead() && !(peek(1) != Tok::r_brace && looks_like_positional_init())) return e;
                 advance();
                 {
@@ -1040,6 +1040,12 @@ private:
     }
 
     // T{ 1, 2 }：花括号里第一个东西后面跟着逗号或 }（按位置的初始化）。块 { f(); } 第一个后面是 ; 或者别的
+    // #Vector(4, f32) / #Matrix(4, 4, f32)：编译器认的类型，后面能接 { 1, 2, 3, 4 }
+    static bool is_vector_type(const Node *e) {
+        auto *b = llvm::dyn_cast<BuiltinCall>(e);
+        return b && (b->name == "Vector" || b->name == "Matrix");
+    }
+
     bool looks_like_positional_init() const {
         int depth = 0;
         for (size_t i = pos_ + 1; i < t_.size(); i++) {

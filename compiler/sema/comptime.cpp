@@ -336,6 +336,10 @@ private:
 
     CtVal eval(hir::Expr *e) {
         if (stop() || !tick(e->span)) return {};
+        if (e->type && e->type->kind == TK::vector) { // 向量的运算都有向量类型的操作数或结果：在这里一处拦住
+            fail(e->span, "#Vector / #Matrix values only exist at run time (the compile-time interpreter doesn't do SIMD)");
+            return {};
+        }
         switch (e->kind) {
         case hir::EK::int_const: return mk_int(e->type, cast<hir::IntConst>(e)->value);
         case hir::EK::float_const: return mk_float(cast<hir::FloatConst>(e)->value);
@@ -750,6 +754,9 @@ private:
         case hir::CastKind::bool_to_int:
             if (!need(v, CK::bool_, c->span)) return {};
             return mk_int(to, APInt(width(to), v.b));
+        case hir::CastKind::array_vector: // 一边是向量：eval 入口已经拦了，这里只是把分支写全
+            fail(c->span, "#Vector / #Matrix values only exist at run time");
+            return {};
         case hir::CastKind::array_ptr_to_slice: {
             if (!need(v, CK::ptr, c->span)) return {};
             CtVal x;
@@ -785,6 +792,13 @@ private:
             return true;
         };
         switch (x->op) {
+        case hir::Intr::bounds: // 矩阵 m[r, c] 的行、列
+            if (!ints()) return {};
+            if (v[0].i.zextOrTrunc(64).uge(v[1].i.zextOrTrunc(64))) {
+                fail(x->span, "index out of bounds");
+                return {};
+            }
+            return v[0];
         case hir::Intr::checked_add: case hir::Intr::checked_sub: case hir::Intr::checked_mul: {
             if (!ints()) return {};
             APInt a = fit(v[0].i, t0), b = fit(v[1].i, t0), r;

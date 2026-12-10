@@ -729,7 +729,7 @@ bool Checker::unaligned_place(const hir::Expr *e) {
         auto *st = dyn_cast<StructType>(f->base->type);
         return (st && st->byte_packed) || unaligned_place(f->base);
     }
-    if (auto *i = dyn_cast<hir::IndexRef>(e); i && isa<ArrayType>(i->base->type)) return unaligned_place(i->base);
+    if (auto *i = dyn_cast<hir::IndexRef>(e); i && elems_inline(i->base->type)) return unaligned_place(i->base);
     return false;
 }
 

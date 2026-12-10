@@ -638,7 +638,7 @@ bool Checker::stack_closure(const hir::Expr *e) {
 bool Checker::in_frame(const hir::Expr *p) {
     if (isa<hir::LocalRef>(p)) return true;
     if (auto *f = dyn_cast<hir::FieldRef>(p)) return in_frame(f->base);
-    if (auto *i = dyn_cast<hir::IndexRef>(p)) return isa<ArrayType>(i->base->type) && in_frame(i->base);
+    if (auto *i = dyn_cast<hir::IndexRef>(p)) return elems_inline(i->base->type) && in_frame(i->base);
     return false;
 }
 

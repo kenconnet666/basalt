@@ -236,7 +236,8 @@ enum class CastKind : u8 {
     ptr_cast,
     int_to_enum,        // 整数 as 枚举：checked 时 debug 档查是不是一个成员的值（枚举 as 整数就是 int_resize）
     error_set,          // 错误集 → 更大的错误集、E1!T → E2!T：表示一样
-    reinterpret,        // packed struct 和它底下的整数之间：表示一样
+    reinterpret,        // packed struct 和它底下的整数之间、分量一样的向量和矩阵之间：表示一样
+    array_vector,       // [N]T 和 #Vector(N, T) / #Matrix 互转：按内存里的样子读写
 };
 struct Cast : ExprOf<EK::cast> {
     CastKind cast;
@@ -393,6 +394,15 @@ enum class Intr : u8 {
     is_constant, return_address, frame_address,
     panic,                                 // #panic(msg)：noreturn
     compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
+    bounds,                                // {i, n}：debug 档查 i < n，值就是 i（矩阵 m[r, c] 的行、列各查各的）
+    // 向量 / 矩阵（第六批，check/vectors.cpp）：结果的类型就是 Intrinsic 的类型
+    splat,                                 // {x}：广播到每个分量
+    vec_load, vec_store,                   // {切片或 [*]T, 对齐}、{切片或 [*]T, v, 对齐}：对齐是 u8 的 IntConst（0 按分量、 1 按向量）
+    shuffle,                               // {a, mask} / {a, b, mask}：mask 是 u32 常量的 ArrayInit
+    select,                                // {mask, a, b}
+    reduce_add, reduce_mul, reduce_min, reduce_max, reduce_and, reduce_or, reduce_xor, // {v}：结果是分量的类型
+    transpose,                             // {m}
+    mat_mul,                               // {a, b}：矩阵 × 矩阵 / 向量，向量 × 矩阵（形状看两边的类型）
 };
 struct Intrinsic : ExprOf<EK::intrinsic> {
     Intr op;

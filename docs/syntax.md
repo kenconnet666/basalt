@@ -595,19 +595,25 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 
 | basalt | IR |
 |---|---|
-| `#Vector(8, f32)` | `<8 x float>`（等价的 C 是 `float __attribute__((ext_vector_type(8)))`） |
-| `a * b + c`、`v * 2.0`、`a < b`（得到掩码向量） | 向量的 `fmul` / `fadd` / `fcmp`（标量自动广播） |
-| `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>, align 1` / `store`（不要求对齐） |
-| `#load_aligned` / `#store_aligned` | 按向量的对齐读写（debug 档查对齐） |
-| `#masked_load(F8, p, mask, fill)` / `#masked_store` / `#gather` / `#scatter`（加） | `llvm.masked.load` / `store` / `gather` / `scatter`（AVX2 有对应的指令） |
-| `#splat(F8, 1.0)` | 广播（`insertelement` + `shufflevector`） |
-| `#shuffle(v, .{ 3, 2, 1, 0 })` | `shufflevector` |
-| `#select(mask, a, b)` | 向量的 `select` |
-| `#reduce_add(v)`、`#reduce_min(v)` | `llvm.vector.reduce.fadd` / `fmin` 这类 |
-| 整数的 `#min` / `#max` / `#abs`、`#add_sat` / `#sub_sat` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组） |
+| `#Vector(8, f32)` | `<8 x float>`（等价的 C 是 `float __attribute__((ext_vector_type(8)))`）；大小、对齐同 LLVM（`#Vector(3, f32)` 占 16、按 16 对齐）；分量是整数、浮点或 bool，1～256 个 |
+| `const F8 = #Vector(8, f32);`、`F8{ 1, 2, … }`、`#Vector(4, i32){ … }`、`.{ … }` | 类型的别名、按位置初始化（常量的是常量向量，别的是一串 `insertelement`） |
+| `a * b + c`、`v * 2.0`、`2.0 * v`、`v +% w`、`v << 3`、`-v`、`v += w` | 逐个分量的 `fmul` / `fadd` / `add` / `shl`……（另一边是标量时广播）；规则和标量一样：整数 `+ - *` debug 档查溢出（哪个分量溢出都停）、除以 0 都查；移位的位数是和分量一样宽的无符号数（或这样的向量） |
+| `a < b`、`v == w` | 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \| ^ !` |
+| `v[i]`、`v[i] = x` | 一个分量（按分量的大小算地址，SROA 换成 `extractelement` / `insertelement`）；常量下标编译期查，运行时的 debug 档查 |
+| `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转；标量不能 `as` 成向量（写 `#splat`） |
+| `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
+| `#load_aligned` / `#store_aligned` | 按向量的大小取 2 的幂对齐（debug 档查地址） |
+| `#masked_load(F8, p, mask, fill)` / `#masked_store` / `#gather` / `#scatter` | `llvm.masked.load` / `store` / `gather` / `scatter`（AVX2 有对应的指令；以后做，plan.md 第六批记着） |
+| `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量） |
+| `#shuffle(v, .{ 3, 2, 1, 0 })`、`#shuffle(a, b, .{ 0, 4, 1, 5 })` | `shufflevector`：下标是编译期的常量，两个向量时 b 的分量接在 a 后面编号；结果的长度是下标的个数 |
+| `#select(mask, a, b)` | 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播 |
+| `#reduce_add` / `_mul` / `_min` / `_max` / `_and` / `_or` / `_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
+| 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播 |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 
+- 第六批做了上表除 masked / gather / scatter 以外的。自己定的几条：编译期不算向量（解释器碰到报 S028；全局常量只能写字面量、常量的 `#splat` / `#zero` / `#identity`）；
+  bool 向量在内存里是一个分量一字节（同标量的 bool，不是 clang 的按位压）；向量暂不过 C 的接口（以后按 clang 的 `ext_vector_type` 传）。
 - 按向量宽度切循环、传 NaN 的 `minimum`、运行时按 CPU 分派、非规格化浮点、对齐这些在 `std.simd`，见 [std.md](std.md) 第 4 节。
 - 平台专用的指令把 `immintrin.h` 当 C 模块 import：`x86._mm256_fmadd_ps(…)`（`static inline` 的由 clang 生成定义，内联进来）；`@target("avx512f")` 的函数里能用 AVX-512。
 - 循环里的 `sin` / `exp` 这类数学函数要向量化，靠 LLVM 的向量库映射（SLEEF 这类，[llvm.md](llvm.md) 第 3 节，以后做）。
@@ -628,19 +634,24 @@ fn transform(model: M4, view: M4, proj: M4, p: V4) V4 {
 var m: M4 = #identity(M4);
 m[0, 3] = 5;                                   // 第 0 行第 3 列
 const t = #transpose(m);
-const n = #load(M4, buf, .{ .stride = 4 });    // 按列主序、带步长读
+const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
 ```
 
 | basalt | IR |
 |---|---|
-| `#Matrix(4, 4, f32)` | 按列主序放的 `<16 x float>`（和 Vulkan / GLSL 的矩阵布局一致） |
-| `a * b`（矩阵 × 矩阵、矩阵 × `#Vector`） | `llvm.matrix.multiply` |
-| `a + b`、`a - b`、`m * 2.0` | 逐个元素的向量运算 |
-| `#transpose(m)` | `llvm.matrix.transpose` |
-| `#load(M, ptr, .{ .stride = n })` / `#store` | `llvm.matrix.column.major.load` / `store` |
-| `m[r, c]` | 取 / 改一个元素（`extractelement` / `insertelement`） |
+| `#Matrix(4, 4, f32)` | 内存里是按列主序的 `[16 x float]`（按分量对齐，放进结构体里和 C / GLSL 的布局一样）、值是 `<16 x float>`（同 clang 的 `matrix_type`）；分量是整数或浮点，最多 256 个 |
+| `M4{ … }`、`.{ … }` | 按列主序写（一列一列，和内存里的样子一样） |
+| `a * b`（矩阵 × 矩阵、矩阵 × `#Vector`、`#Vector` × 矩阵） | 按列展开：结果的第 j 列 = Σ a 的第 k 列 × b[k, j]（`shufflevector` + `llvm.fmuladd`，整数回绕）；向量在右边当一列、在左边当一行 |
+| `a + b`、`a - b`、`m * 2.0`、`m *= 2.0` | 逐个元素的向量运算（`*=` 只接标量，矩阵乘写 `m = m * n`） |
+| `#transpose(m)` | `shufflevector` |
+| `#identity(M4)` | 常量 |
+| `#load(M, xs)` / `#store(ys, m)` | 同向量的 `#load` / `#store`（按列主序连着的） |
+| `m[r, c]` | 取 / 改一个元素（第 `c * R + r` 个分量）；常量编译期查，运行时的行、列 debug 档各查各的 |
+| `m as #Vector(16, f32)` | 分量一样、个数一样的矩阵和向量互转（表示一样） |
 
-- 行数、列数是编译期的整数；乘法的尺寸对不上是编译错误。LLVM 的 LowerMatrixIntrinsics 按目标的 SIMD 宽度拆成向量指令。
+- 行数、列数是编译期的整数；乘法的尺寸对不上是编译错误；矩阵不比较（转成 `#Vector` 再比）。调试器里矩阵是 `[C][R]` 的数组（一列一组）。
+- 自己定的（第六批）：不生成 `llvm.matrix.*`，乘法和转置在生成时就拆成向量指令（同 LowerMatrixIntrinsics 的拆法）——那个 pass 只在进程级的 `-enable-matrix` 开着时进流水线，
+  常驻进程里不动全局的开关；4×4 以内的矩阵 SLP / instcombine 收拾得很干净。带步长的读写（`.{ .stride = n }`）以后做。
 - 求逆、行列式、投影矩阵这些在 `std.math` 里（普通函数）。
 
 ## 7. 枚举和带标签的联合

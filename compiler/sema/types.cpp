@@ -329,7 +329,11 @@ u64 type_size(const Type *t) {
     case TK::pointer: return 8;
     case TK::slice: case TK::closure: return 16;
     case TK::array: return type_size(cast<ArrayType>(t)->elem) * cast<ArrayType>(t)->len;
-    case TK::vector: return round_up(type_size(cast<VectorType>(t)->elem) * cast<VectorType>(t)->len, type_align(t)); // <3 x float> 占 16
+    case TK::vector: { // 向量同 LLVM（<3 x float> 占 16）；矩阵同 clang 的 matrix_type：内存里就是按列主序的数组
+        auto *v = cast<VectorType>(t);
+        u64 raw = type_size(v->elem) * v->len;
+        return v->is_matrix() ? raw : round_up(raw, type_align(t));
+    }
     case TK::enum_: return type_size(cast<EnumType>(t)->tag);
     case TK::error_set: return 2;
     case TK::struct_: {
@@ -400,8 +404,10 @@ u64 type_align(const Type *t) {
     case TK::float_: return cast<FloatType>(t)->bits / 8;
     case TK::pointer: case TK::slice: case TK::closure: case TK::interface_: return 8;
     case TK::array: return type_align(cast<ArrayType>(t)->elem);
-    case TK::vector: { // 同 LLVM：对齐是大小往上取 2 的幂
-        u64 raw = type_size(cast<VectorType>(t)->elem) * cast<VectorType>(t)->len, a = 1;
+    case TK::vector: { // 向量同 LLVM：对齐是大小往上取 2 的幂；矩阵按分量对齐（同 clang 的 matrix_type，放进结构体里和 C / GLSL 的布局一样）
+        auto *v = cast<VectorType>(t);
+        if (v->is_matrix()) return type_align(v->elem);
+        u64 raw = type_size(v->elem) * v->len, a = 1;
         while (a < raw) a *= 2;
         return a;
     }

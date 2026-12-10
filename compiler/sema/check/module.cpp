@@ -122,6 +122,8 @@ void Checker::collect() {
                 StringRef callee = isa<Ident>(c->callee) ? cast<Ident>(c->callee)->name : isa<Field>(c->callee) ? cast<Field>(c->callee)->name : StringRef();
                 type_call = !callee.empty() && llvm::isUpper(callee[0]);
             }
+            if (auto *b = v->is_const ? dyn_cast_or_null<BuiltinCall>(v->value) : nullptr) // const F8 = #Vector(8, f32);
+                type_call |= b->name == "Vector" || b->name == "Matrix";
             bool type_name = is_type || v->is_ctor || type_call;
             if (!v->is_extern) check_name(v->name, v->name_span, type_name ? "type" : v->is_const ? "constant" : "variable", type_name);
             add_symbol(v->name, v->name_span, s);

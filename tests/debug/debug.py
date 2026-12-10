@@ -84,6 +84,13 @@ def main():
     t = lldb(tool, lam, 'lambdas', ['b lambdas.bsl:71', 'run', 'frame variable x sum big', 'kill'])
     check('captured variables keep their names in a lambda: x, sum, big', t, r'\) x = 1.*\) sum = 1.*\) big = 0')
 
+    # simd.bsl：96 行时向量按分量看、矩阵按列看（[列][行]，和内存里的列主序一样）
+    simd = build(basalt, 'tests/cases/run/simd.bsl')
+    t = lldb(tool, simd, 'simd', ['b simd.bsl:96', 'run', 'frame variable m iv a', 'kill'])
+    lanes = lambda name, xs: r'\) ' + name + r' = \(' + ', '.join(rf'(\[{i}\] = )?{x}' for i, x in enumerate(xs)) + r'\)'
+    check('vectors show their lanes: m = 1 9 1 3, iv = 1 2 3 4', t, lanes('m', [1, 9, 1, 3]) + '.*' + lanes('iv', [1, 2, 3, 4]))
+    check('a matrix shows column by column: a[0] = 1 4 7', t, r'\) a = \{\s*\[0\] = [({](\[0\] = )?1, (\[1\] = )?4, (\[2\] = )?7[)}]')
+
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
     sys.exit(1 if failed else 0)
 

@@ -504,11 +504,12 @@ hir::Expr *Checker::usize_index(const Node *n) {
 hir::Expr *Checker::index(const Index *n) {
     hir::Expr *base = check(n->base, nullptr);
     Type *t = base->type;
-    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<ArrayType>(p->elem) || isa<NamedType>(p->elem))) {
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (elems_inline(p->elem) || isa<NamedType>(p->elem))) {
         base = P.make<hir::Deref>(p->elem, base->span, base);
         t = p->elem;
     }
     if (auto *nt = dyn_cast<NamedType>(t)) return op_index(nt, base, n); // operator[]
+    if (isa<VectorType>(t)) return vector_index(base, n);               // v[i]、m[r, c]
     if (!n->more.empty() && t->kind != TK::error) {
         D.error("S002", n->more[0]->span, "only types with 'operator[]' take several indices");
         return error_expr(n->span);
@@ -1045,20 +1046,23 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
         if (st->backing) return with_pre(pre, packed_value(st, fields, span)); // packed struct：一个整数
         return with_pre(pre, P.make<hir::StructInit>(st, span, std::move(fields)));
     }
-    if (auto *at = dyn_cast<ArrayType>(t)) {
+    if (elems_inline(t)) { // 数组、向量；矩阵按列主序写（一列一列，和内存里的样子一样）
+        auto *vt = dyn_cast<VectorType>(t);
+        Type *elem = vt ? vt->elem : cast<ArrayType>(t)->elem;
+        u64 len = vt ? vt->len : cast<ArrayType>(t)->len;
         std::vector<hir::Expr *> elems;
         for (const InitItem &it : items) {
             if (!it.name.empty()) {
-                D.error("S002", it.name_span, "an array is initialized by position: '.{ 1, 2, 3 }'");
+                D.error("S002", it.name_span, std::string(vt ? "a vector" : "an array") + " is initialized by position: '.{ 1, 2, 3 }'");
                 return error_expr(span);
             }
-            elems.push_back(expr(it.value, at->elem));
+            elems.push_back(expr(it.value, elem));
         }
-        if (elems.size() != at->len) {
-            D.error("S002", span, type_name(t) + " needs " + std::to_string(at->len) + " elements, got " + std::to_string(elems.size()));
+        if (elems.size() != len) {
+            D.error("S002", span, type_name(t) + " needs " + std::to_string(len) + " elements, got " + std::to_string(elems.size()));
             return error_expr(span);
         }
-        return P.make<hir::ArrayInit>(at, span, std::move(elems));
+        return P.make<hir::ArrayInit>(t, span, std::move(elems));
     }
     D.error("S002", span, "'.{ … }' can't initialize " + type_name(t));
     return error_expr(span);

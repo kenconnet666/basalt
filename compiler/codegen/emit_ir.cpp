@@ -8,11 +8,12 @@
 #include "codegen/codegen.h"
 
 #include <llvm/ADT/StringMap.h>
+#include <llvm/Analysis/VectorUtils.h>
 #include <llvm/AsmParser/Parser.h>
-#include <llvm/IR/IntrinsicsX86.h>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Intrinsics.h>
+#include <llvm/IR/IntrinsicsX86.h>
 #include <llvm/IR/MDBuilder.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/ModRef.h>
@@ -153,6 +154,11 @@ private:
 
     llvm::Type *ptr_t() { return b_.getPtrTy(); }
     llvm::Type *usize_t() { return b_.getInt64Ty(); }
+    // 和 like 一样的形状：like 是向量时分量换成 scalar，不是就是 scalar（向量的检查、转换用）
+    static llvm::Type *same_shape(llvm::Type *like, llvm::Type *scalar) {
+        if (auto *v = dyn_cast<llvm::FixedVectorType>(like)) return llvm::FixedVectorType::get(scalar, v->getNumElements());
+        return scalar;
+    }
     llvm::StructType *slice_t() {
         if (!slice_ty_) slice_ty_ = llvm::StructType::get(ctx_, {ptr_t(), usize_t()});
         return slice_ty_;
@@ -167,6 +173,7 @@ private:
         case TK::pointer: return ptr_t();
         case TK::optional: if (cast<OptionalType>(t)->is_pointer()) return ptr_t(); return mem_type(t);
         case TK::struct_: if (IntType *bt = cast<StructType>(t)->backing) return value_type(bt); return mem_type(t);
+        case TK::vector: return llvm::FixedVectorType::get(value_type(cast<VectorType>(t)->elem), cast<VectorType>(t)->len); // 矩阵也是 <R*C x T>
         default: return mem_type(t);
         }
     }
@@ -185,6 +192,11 @@ private:
         case TK::array: {
             auto *a = cast<ArrayType>(t);
             return llvm::ArrayType::get(mem_type(a->elem), a->len);
+        }
+        case TK::vector: { // 向量是 <N x T>（bool 在内存里是 <N x i8>）；矩阵在内存里是按列主序的数组（同 clang 的 matrix_type）
+            auto *v = cast<VectorType>(t);
+            if (v->is_matrix()) return llvm::ArrayType::get(mem_type(v->elem), v->len);
+            return llvm::FixedVectorType::get(mem_type(v->elem), v->len);
         }
         case TK::struct_: if (IntType *bt = cast<StructType>(t)->backing) return mem_type(bt); return struct_type(cast<StructType>(t));
         case TK::union_: return union_type(cast<UnionType>(t));
@@ -379,6 +391,17 @@ private:
             d = di_.createArrayType(size_of(t) * 8, align_of(t).value() * 8, di_type(a->elem), di_.getOrCreateArray(sub));
             break;
         }
+        case TK::vector: {
+            auto *v = cast<VectorType>(t);
+            if (v->is_matrix()) { // 按列：调试器里是 [C][R] 的数组（m[c][r] 是第 r 行第 c 列）
+                llvm::Metadata *sub[] = {di_.getOrCreateSubrange(0, (int64_t)v->cols()), di_.getOrCreateSubrange(0, (int64_t)v->rows)};
+                d = di_.createArrayType(size_of(t) * 8, align_of(t).value() * 8, di_type(v->elem), di_.getOrCreateArray(sub));
+            } else {
+                llvm::Metadata *sub[] = {di_.getOrCreateSubrange(0, (int64_t)v->len)};
+                d = di_.createVectorType(size_of(t) * 8, (uint32_t)(align_of(t).value() * 8), di_type(v->elem), di_.getOrCreateArray(sub));
+            }
+            break;
+        }
         case TK::struct_: {
             auto *st = cast<StructType>(t);
             llvm::DIFile *f = file(st->span.file);
@@ -541,9 +564,10 @@ private:
         }
         case hir::EK::array_init: {
             auto *ai = cast<hir::ArrayInit>(e);
-            auto *at = cast<ArrayType>(t);
+            const Type *et = isa<VectorType>(t) ? cast<VectorType>(t)->elem : cast<ArrayType>(t)->elem;
             std::vector<llvm::Constant *> elems;
-            for (auto *x : ai->elems) elems.push_back(constant(x, at->elem));
+            for (auto *x : ai->elems) elems.push_back(constant(x, et));
+            if (isa<llvm::FixedVectorType>(mem_type(t))) return llvm::ConstantVector::get(elems); // 向量（矩阵在内存里是数组）
             return llvm::ConstantArray::get(cast<llvm::ArrayType>(mem_type(t)), elems);
         }
         default: return llvm::Constant::getNullValue(mem_type(t));
@@ -863,9 +887,29 @@ private:
     // 一个位置上读写用的对齐：@layout(.packed) 的字段（和它里面的元素）按 1 字节，别的照类型
     llvm::Align align_at(llvm::Value *addr, const Type *t) { return unaligned_.count(addr) ? llvm::Align(1) : align_of(t); }
 
+    // 向量按 <N x 内存里的分量> 读写（矩阵在内存里是数组，也按向量整个读写）；bool、不整字节的整数再截 / 扩成值的类型
+    llvm::Type *access_type(const Type *t) {
+        if (auto *v = dyn_cast<VectorType>(t)) return llvm::FixedVectorType::get(mem_type(v->elem), v->len);
+        return mem_type(t);
+    }
+    llvm::Value *load_vector(llvm::Value *addr, const VectorType *t, llvm::Align al) {
+        llvm::Value *l = b_.CreateAlignedLoad(access_type(t), addr, al);
+        llvm::Type *vt = value_type(t);
+        return l->getType() == vt ? l : b_.CreateTrunc(l, vt);
+    }
+    void store_vector(llvm::Value *addr, const VectorType *t, llvm::Value *x, llvm::Align al) {
+        llvm::Type *mt = access_type(t);
+        if (x->getType() != mt) {
+            IntType *it = int_repr(t->elem);
+            x = it && it->is_signed ? b_.CreateSExt(x, mt) : b_.CreateZExt(x, mt);
+        }
+        b_.CreateAlignedStore(x, addr, al);
+    }
+
     Val load(llvm::Value *addr, const Type *t) {
         switch (cat(t)) {
         case Cat::scalar: {
+            if (auto *v = dyn_cast<VectorType>(t)) return {load_vector(addr, v, align_at(addr, t))};
             llvm::Type *mt = mem_type(t), *vt = value_type(t);
             auto *l = b_.CreateAlignedLoad(mt, addr, align_at(addr, t));
             if (mt == vt) return {l};
@@ -889,6 +933,10 @@ private:
     void store(llvm::Value *addr, const Type *t, Val v) {
         switch (cat(t)) {
         case Cat::scalar: {
+            if (auto *vt = dyn_cast<VectorType>(t)) {
+                store_vector(addr, vt, v.a, align_at(addr, t));
+                break;
+            }
             llvm::Type *mt = mem_type(t);
             llvm::Value *x = v.a;
             if (x->getType() != mt) {
@@ -1159,8 +1207,9 @@ private:
 
     llvm::Constant *file_name(Span s) { return string_global(s.file ? sources_.get(s.file).path : "?"); }
 
-    // cond 成立就继续；不成立的那路（冷的）调 fail 生成的 panic
+    // cond 成立就继续；不成立的那路（冷的）调 fail 生成的 panic。向量的检查（溢出、除以 0……）是每个分量都要成立
     template <class F> void require(llvm::Value *ok, F fail) {
+        if (ok->getType()->isVectorTy()) ok = b_.CreateAndReduce(ok);
         llvm::BasicBlock *pass = new_block("check.ok"), *bad = new_block("check.fail");
         b_.CreateCondBr(ok, pass, bad, llvm::MDBuilder(ctx_).createLikelyBranchWeights());
         b_.SetInsertPoint(bad);
@@ -1612,7 +1661,7 @@ private:
         case hir::EK::err_value: return is_place(cast<hir::ErrValue>(e)->eu);
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
-            return !isa<ArrayType>(i->base->type) || is_place(i->base);
+            return !elems_inline(i->base->type) || is_place(i->base);
         }
         default: return false;
         }
@@ -1712,11 +1761,98 @@ private:
         }
     }
 
+    // 向量 / 矩阵的内建（check/vectors.cpp）
+    Val vector_intrinsic(hir::Intrinsic *x, std::vector<Val> &v) {
+        switch (x->op) {
+        case hir::Intr::splat: return {b_.CreateVectorSplat(cast<VectorType>(x->type)->len, v[0].a)};
+        case hir::Intr::vec_load: case hir::Intr::vec_store: {
+            // 切片 debug 档查长度够不够；按分量的对齐读写（不要求按向量对齐），_aligned 的按向量的大小取 2 的幂（debug 档查地址）
+            bool load = x->op == hir::Intr::vec_load;
+            auto *vt = cast<VectorType>(load ? x->type : x->args[1]->type);
+            bool aligned = !cast<hir::IntConst>(x->args.back())->value.isZero();
+            llvm::Value *p = v[0].a;
+            if (isa<SliceType>(x->args[0]->type) && checks())
+                require(b_.CreateICmpUGE(v[0].b, b_.getInt64(vt->len)), [&] { panic(load ? "#load: the slice is shorter than the vector" : "#store: the slice is shorter than the vector", x->span); });
+            llvm::Align al = aligned ? llvm::Align(llvm::PowerOf2Ceil(size_of(vt->elem) * vt->len)) : align_of(vt->elem);
+            if (aligned && checks()) {
+                llvm::Value *low = b_.CreateAnd(b_.CreatePtrToInt(p, usize_t()), al.value() - 1);
+                require(b_.CreateICmpEQ(low, b_.getInt64(0)), [&] { panic("the address isn't aligned for the vector (#load_aligned / #store_aligned)", x->span); });
+            }
+            if (load) return {load_vector(p, vt, al)};
+            store_vector(p, vt, v[1].a, al);
+            return {};
+        }
+        case hir::Intr::shuffle: {
+            llvm::SmallVector<int, 16> mask;
+            for (hir::Expr *e : cast<hir::ArrayInit>(x->args.back())->elems) mask.push_back((int)cast<hir::IntConst>(e)->value.getZExtValue());
+            llvm::Value *a = v[0].a, *b = x->args.size() == 3 ? v[1].a : llvm::PoisonValue::get(a->getType());
+            return {b_.CreateShuffleVector(a, b, mask)};
+        }
+        case hir::Intr::select: return {b_.CreateSelect(v[0].a, v[1].a, v[2].a)};
+        case hir::Intr::transpose: {
+            // R × C → C × R：结果的第 r * C + c 个（按列主序是第 c 行第 r 列）取原来的第 c * R + r 个
+            auto *mt = cast<VectorType>(x->args[0]->type);
+            llvm::SmallVector<int, 16> mask;
+            for (u32 r = 0; r < mt->rows; r++)
+                for (u32 c = 0; c < mt->cols(); c++) mask.push_back((int)(c * mt->rows + r));
+            return {b_.CreateShuffleVector(v[0].a, mask)};
+        }
+        case hir::Intr::mat_mul: {
+            auto *va = cast<VectorType>(x->args[0]->type), *vb = cast<VectorType>(x->args[1]->type);
+            u32 r = va->is_matrix() ? va->rows : 1, k = va->is_matrix() ? va->cols() : va->len, c = vb->is_matrix() ? vb->cols() : 1;
+            return {mat_multiply(v[0].a, v[1].a, r, k, c, va->elem->is_float())};
+        }
+        default: break;
+        }
+        // #reduce_*：llvm.vector.reduce.*；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 #min：有 NaN 时取不是 NaN 的
+        const Type *et = cast<VectorType>(x->args[0]->type)->elem;
+        llvm::Value *a = v[0].a;
+        bool fl = et->is_float(), sg = int_repr(et) && int_repr(et)->is_signed;
+        auto reassoc = [](llvm::Value *r) {
+            cast<llvm::Instruction>(r)->setHasAllowReassoc(true);
+            return r;
+        };
+        llvm::Type *st = a->getType()->getScalarType();
+        switch (x->op) {
+        case hir::Intr::reduce_add: return {fl ? reassoc(b_.CreateFAddReduce(llvm::ConstantFP::getNegativeZero(st), a)) : b_.CreateAddReduce(a)};
+        case hir::Intr::reduce_mul: return {fl ? reassoc(b_.CreateFMulReduce(llvm::ConstantFP::get(st, 1.0), a)) : b_.CreateMulReduce(a)};
+        case hir::Intr::reduce_min: return {fl ? b_.CreateFPMinReduce(a) : b_.CreateIntMinReduce(a, sg)};
+        case hir::Intr::reduce_max: return {fl ? b_.CreateFPMaxReduce(a) : b_.CreateIntMaxReduce(a, sg)};
+        case hir::Intr::reduce_and: return {b_.CreateAndReduce(a)};
+        case hir::Intr::reduce_or: return {b_.CreateOrReduce(a)};
+        default: return {b_.CreateXorReduce(a)};
+        }
+    }
+
+    // 矩阵乘（按列主序）：R × K 乘 K × C，结果的第 j 列 = Σ A 的第 k 列 × B[k, j]（广播），浮点用 fmuladd 累加、整数回绕。
+    // 同 LLVM 的 LowerMatrixIntrinsics 的拆法（自己定的：那个 pass 只在全局的 -enable-matrix 开着时进流水线，直接拆开 O0 / O2 一样）；
+    // 向量当一列（C = 1）或一行（R = 1）
+    llvm::Value *mat_multiply(llvm::Value *a, llvm::Value *b, u32 r, u32 k, u32 c, bool fl) {
+        auto column = [&](llvm::Value *m, u32 rows, u32 j) {
+            llvm::SmallVector<int, 16> idx;
+            for (u32 i = 0; i < rows; i++) idx.push_back((int)(j * rows + i));
+            return b_.CreateShuffleVector(m, idx);
+        };
+        llvm::SmallVector<llvm::Value *, 4> cols;
+        for (u32 j = 0; j < c; j++) {
+            llvm::Value *acc = nullptr;
+            for (u32 q = 0; q < k; q++) {
+                llvm::Value *aq = column(a, r, q);
+                llvm::Value *bqj = b_.CreateVectorSplat(r, b_.CreateExtractElement(b, (uint64_t)(j * k + q)));
+                if (!acc) acc = fl ? b_.CreateFMul(aq, bqj) : b_.CreateMul(aq, bqj);
+                else acc = fl ? b_.CreateIntrinsic(I::fmuladd, {aq->getType()}, {aq, bqj, acc}) : b_.CreateAdd(b_.CreateMul(aq, bqj), acc);
+            }
+            cols.push_back(acc);
+        }
+        return llvm::concatenateVectors(b_, cols);
+    }
+
     Val intrinsic(hir::Intrinsic *x) {
         std::vector<Val> v;
-        for (hir::Expr *a : x->args) v.push_back(emit(a)); // 结构体的实参（#bit_cast）是地址
+        for (hir::Expr *a : x->args) // 结构体的实参（#bit_cast）是地址；#shuffle 的掩码是常量，直接拿来用、不生成
+            v.push_back(x->op == hir::Intr::shuffle && a == x->args.back() ? Val{} : emit(a));
         at(x->span);
-        const Type *t0 = x->args.empty() ? nullptr : x->args[0]->type;
+        const Type *t0 = x->args.empty() ? nullptr : scalar_of(x->args[0]->type); // #min / #abs / #sqrt ……对向量逐个分量
         auto signed_int = [&](const Type *t) { return int_repr(t) && int_repr(t)->is_signed; };
         switch (x->op) {
         case hir::Intr::checked_add: case hir::Intr::checked_sub: case hir::Intr::checked_mul: {
@@ -1750,6 +1886,13 @@ private:
             return {b_.CreateIntrinsic(I::abs, {v[0].a->getType()}, {v[0].a, b_.getFalse()})}; // 最小值的绝对值回绕成它自己
         case hir::Intr::atomic_load: case hir::Intr::atomic_store: case hir::Intr::atomic_rmw: case hir::Intr::cmpxchg: case hir::Intr::fence: case hir::Intr::spin_hint:
             return atomic(x, v);
+        case hir::Intr::bounds:
+            if (checks()) bounds(v[0].a, v[1].a, x->span);
+            return v[0];
+        case hir::Intr::splat: case hir::Intr::vec_load: case hir::Intr::vec_store: case hir::Intr::shuffle: case hir::Intr::select: case hir::Intr::reduce_add:
+        case hir::Intr::reduce_mul: case hir::Intr::reduce_min: case hir::Intr::reduce_max: case hir::Intr::reduce_and: case hir::Intr::reduce_or: case hir::Intr::reduce_xor:
+        case hir::Intr::transpose: case hir::Intr::mat_mul:
+            return vector_intrinsic(x, v);
         case hir::Intr::sqrt: return {b_.CreateUnaryIntrinsic(I::sqrt, v[0].a)};
         case hir::Intr::floor: return {b_.CreateUnaryIntrinsic(I::floor, v[0].a)};
         case hir::Intr::ceil: return {b_.CreateUnaryIntrinsic(I::ceil, v[0].a)};
@@ -1875,6 +2018,14 @@ private:
         case hir::EK::index: {
             auto *ix = cast<hir::IndexRef>(e);
             const Type *bt = ix->base->type;
+            if (auto *vt = dyn_cast<VectorType>(bt)) {
+                // 向量的一个分量：第 i 个在 i 倍分量大小的地方（bool 在内存里是 i8）；底下不是变量的先放进临时的，
+                // SROA 会换成 extractelement / insertelement。下标在检查时查过了（常量编译期、运行时的 Intr::bounds）
+                llvm::Value *base = place_or_temp(ix->base);
+                llvm::Value *i = value(ix->index).a;
+                at(e->span);
+                return b_.CreateInBoundsGEP(mem_type(vt->elem), base, {i});
+            }
             if (auto *a = dyn_cast<ArrayType>(bt)) {
                 llvm::Value *base = place_or_temp(ix->base);
                 llvm::Value *i = value(ix->index).a;
@@ -2249,9 +2400,32 @@ private:
             }
             return out;
         }
-        case hir::EK::struct_init: case hir::EK::array_init: return {place_or_temp(e)};
+        case hir::EK::array_init:
+            if (auto *vt = dyn_cast<VectorType>(e->type)) return {vector_init(cast<hir::ArrayInit>(e), vt)};
+            return {place_or_temp(e)};
+        case hir::EK::struct_init: return {place_or_temp(e)};
         }
         return {};
+    }
+
+    // .{ … } 当向量：全是常量就是一个常量向量（用值的类型，bool 是 i1），别的一个个 insertelement
+    llvm::Value *vector_init(const hir::ArrayInit *ai, const VectorType *vt) {
+        llvm::Type *lt = value_type(vt);
+        llvm::Value *v = llvm::PoisonValue::get(lt);
+        std::vector<llvm::Value *> xs;
+        bool all_const = true;
+        for (hir::Expr *x : ai->elems) {
+            xs.push_back(value(x).a);
+            all_const &= isa<llvm::Constant>(xs.back());
+        }
+        at(ai->span);
+        if (all_const) {
+            std::vector<llvm::Constant *> cs;
+            for (llvm::Value *x : xs) cs.push_back(cast<llvm::Constant>(x));
+            return llvm::ConstantVector::get(cs);
+        }
+        for (size_t i = 0; i < xs.size(); i++) v = b_.CreateInsertElement(v, xs[i], (uint64_t)i);
+        return v;
     }
 
     Val slice(hir::SliceOf *s) {
@@ -2366,8 +2540,9 @@ private:
         return {};
     }
 
-    // 整数运算（debug 档查溢出，release 档标 nsw / nuw）、浮点运算
-    llvm::Value *binop(hir::BinOp op, const Type *t, llvm::Value *a, llvm::Value *c, const Type *rhs_t, Span s) {
+    // 整数运算（debug 档查溢出，release 档标 nsw / nuw）、浮点运算；向量按分量的类型做（LLVM 的指令逐个分量）
+    llvm::Value *binop(hir::BinOp op, const Type *vt, llvm::Value *a, llvm::Value *c, const Type *rhs_t, Span s) {
+        const Type *t = scalar_of(vt);
         if (t->is_float()) {
             switch (op) {
             case hir::BinOp::add: return b_.CreateFAdd(a, c);
@@ -2377,8 +2552,8 @@ private:
             default: return a;
             }
         }
-        IntType *it = int_repr(t); // 整数；@flags 的枚举按它的标签做 | & ^
-        bool sg = it->is_signed;
+        IntType *it = int_repr(t); // 整数；@flags 的枚举按它的标签做 | & ^；bool 向量只有 & | ^（没有 it）
+        bool sg = it && it->is_signed;
         switch (op) {
         case hir::BinOp::add: case hir::BinOp::sub: case hir::BinOp::mul: {
             if (checks()) {
@@ -2413,9 +2588,9 @@ private:
             // 位数的类型可以和左边不一样；位数 >= 位宽：debug 档停，release 档取模
             unsigned bits = it->bits;
             llvm::Value *n = b_.CreateZExtOrTrunc(c, a->getType());
-            unsigned nbits = cast<IntType>(rhs_t)->bits;
+            unsigned nbits = cast<IntType>(scalar_of(rhs_t))->bits;
             if (checks()) {
-                llvm::Value *amount = nbits < 64 ? b_.CreateZExt(c, b_.getInt64Ty()) : c;
+                llvm::Value *amount = nbits < 64 ? b_.CreateZExt(c, same_shape(c->getType(), b_.getInt64Ty())) : c;
                 require(b_.CreateICmpULT(amount, llvm::ConstantInt::get(amount->getType(), bits)), [&] { panic("shift amount is too large", s); });
             } else {
                 n = (bits & (bits - 1)) == 0 ? b_.CreateAnd(n, bits - 1) : b_.CreateURem(n, llvm::ConstantInt::get(a->getType(), bits));
@@ -2452,7 +2627,7 @@ private:
         case hir::UnOp::bnot: return b_.CreateNot(x);
         case hir::UnOp::neg_wrap: return b_.CreateNeg(x);
         case hir::UnOp::neg:
-            if (u->type->is_float()) return b_.CreateFNeg(x);
+            if (scalar_of(u->type)->is_float()) return b_.CreateFNeg(x);
             if (checks()) {
                 llvm::Value *r = b_.CreateBinaryIntrinsic(I::ssub_with_overflow, llvm::ConstantInt::get(x->getType(), 0), x);
                 require(b_.CreateNot(b_.CreateExtractValue(r, 1)), [&] { panic("integer overflow", u->span); });
@@ -2509,7 +2684,7 @@ private:
     }
 
     llvm::Value *compare(hir::Compare *c) {
-        const Type *t = c->lhs->type;
+        const Type *t = scalar_of(c->lhs->type); // 向量逐个分量比，得到 <N x i1>
         if (isa<SliceType>(t)) return str_equal(c); // 字符串：比内容
         llvm::Value *a = value(c->lhs).a, *d = value(c->rhs).a;
         at(c->span);
@@ -2557,12 +2732,12 @@ private:
     Val cast_value(hir::Cast *c) {
         Val v = value(c->value);
         at(c->span);
-        const Type *from = c->value->type, *to = c->type;
+        const Type *from = scalar_of(c->value->type), *to = scalar_of(c->type); // 向量按分量的类型转（转换指令逐个分量）
+        llvm::Type *tt = value_type(c->type);
         switch (c->cast) {
         case hir::CastKind::int_resize: {
             IntType *fi = int_repr(from), *ti = int_repr(to);
             llvm::Value *x = v.a;
-            llvm::Type *tt = value_type(to);
             llvm::Value *r = ti->bits < fi->bits ? b_.CreateTrunc(x, tt) : ti->bits > fi->bits ? (fi->is_signed ? b_.CreateSExt(x, tt) : b_.CreateZExt(x, tt)) : x;
             if (c->checked && checks()) {
                 // 装不装得下：截断的看截完再扩回来是不是原值；同宽或变宽、符号变了的看是不是负数
@@ -2580,15 +2755,22 @@ private:
             return {r};
         }
         case hir::CastKind::int_to_float:
-            return {cast<IntType>(from)->is_signed ? b_.CreateSIToFP(v.a, value_type(to)) : b_.CreateUIToFP(v.a, value_type(to))};
+            return {cast<IntType>(from)->is_signed ? b_.CreateSIToFP(v.a, tt) : b_.CreateUIToFP(v.a, tt)};
         case hir::CastKind::float_to_int: {
             // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）
             I::ID id = cast<IntType>(to)->is_signed ? I::fptosi_sat : I::fptoui_sat;
-            return {b_.CreateIntrinsic(id, {value_type(to), v.a->getType()}, {v.a})};
+            return {b_.CreateIntrinsic(id, {tt, v.a->getType()}, {v.a})};
         }
         case hir::CastKind::float_resize:
-            return {cast<FloatType>(to)->bits > cast<FloatType>(from)->bits ? b_.CreateFPExt(v.a, value_type(to)) : b_.CreateFPTrunc(v.a, value_type(to))};
-        case hir::CastKind::bool_to_int: return {b_.CreateZExt(v.a, value_type(to))};
+            return {cast<FloatType>(to)->bits > cast<FloatType>(from)->bits ? b_.CreateFPExt(v.a, tt) : b_.CreateFPTrunc(v.a, tt)};
+        case hir::CastKind::bool_to_int: return {b_.CreateZExt(v.a, tt)};
+        case hir::CastKind::array_vector: { // 按内存里的样子：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽
+            if (auto *vt = dyn_cast<VectorType>(c->type)) return {load_vector(v.a, vt, align_of(vt->elem))};
+            auto *vf = cast<VectorType>(c->value->type);
+            llvm::Value *slot = new_slot(c->type, "arr");
+            store_vector(slot, vf, v.a, align_of(vf->elem));
+            return {slot};
+        }
         case hir::CastKind::array_ptr_to_slice: {
             auto *arr = cast<ArrayType>(cast<PointerType>(from)->elem);
             return {v.a, b_.getInt64(arr->len)};
@@ -2610,7 +2792,6 @@ private:
                 }
                 require(ok, [&] { panic("the integer is not a value of the enum ('as' to an enum)", c->span); });
             }
-            llvm::Type *tt = value_type(to);
             if (et->tag->bits < fi->bits) return {b_.CreateTrunc(x, tt)};
             if (et->tag->bits > fi->bits) return {fi->is_signed ? b_.CreateSExt(x, tt) : b_.CreateZExt(x, tt)};
             return {x};

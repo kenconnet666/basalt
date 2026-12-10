@@ -51,6 +51,7 @@ Type *Checker::resolve_type(const Node *n) {
         if (b->args.empty() && b->name == "StructField") return struct_field_type();
         if (b->args.empty() && b->name == "EnumField") return T.enum_field_t();
         if (b->name == "TypeOf") return type_of_expr(b); // var y: #TypeOf(x) = …
+        if (b->name == "Vector" || b->name == "Matrix") return vector_type(b);
         return value_type(n);
     }
     case NK::self_type:
@@ -431,7 +432,7 @@ bool Checker::is_place(const hir::Expr *e) {
     }
     case hir::EK::index: {
         auto *i = cast<hir::IndexRef>(e);
-        return !isa<ArrayType>(i->base->type) || is_place(i->base);
+        return !elems_inline(i->base->type) || is_place(i->base);
     }
     default: return false;
     }

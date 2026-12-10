@@ -573,6 +573,7 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         hir::Expr *b = check(second, a->type->is_untyped() ? nullptr : a->type);
         if (!swapped && op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span);
         if (swapped) std::swap(a, b);
+        if (isa<VectorType>(a->type) || isa<VectorType>(b->type)) return vector_compare(*c, a, b, n->span, n->op_span); // 得到 bool 向量
         if (!unify(a, b, n->op_span)) return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
         Type *t = a->type;
         if (eq_ne && t->kind == TK::meta) { // f.type == i32：类型在编译期比
@@ -600,6 +601,7 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         if (op_type(a->type, {opname})) return op_binary(opname, a, n->rhs, nullptr, n->span, n->op_span);
         hir::Expr *b = check(n->rhs, nullptr);
         if (op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span);
+        if (isa<VectorType>(a->type) || isa<VectorType>(b->type)) return vector_binary(sop, a, b, n->span, n->op_span);
         if (a->type->kind == TK::untyped_int) {
             // 两边都是常量：按 128 位算（const m: u128 = 1 << 100）；位数不是常量时左边落到期望的类型上（const m: u32 = 1 << n）
             if (auto *bc = dyn_cast<hir::IntConst>(b); bc && b->type->kind == TK::untyped_int) return fold_untyped(sop, cast<hir::IntConst>(a), bc, n->span);
@@ -642,10 +644,12 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         if (b->type->kind == TK::error) return error_expr(n->span);
         return P.make<hir::Binary>(pt, n->span, *op, a, b);
     }
+    if (isa<VectorType>(a->type)) return vector_binary(*op, a, check(n->rhs, a->type), n->span, n->op_span); // 向量 / 矩阵：另一边是标量时广播
     bool wrap = *op == hir::BinOp::add_wrap || *op == hir::BinOp::sub_wrap || *op == hir::BinOp::mul_wrap;
     if (wrap && a->type->kind == TK::untyped_int && hint && hint->is_int()) a = coerce(a, hint);
     if (!a->type->is_untyped() && !arith_ok(*op, a->type, n->op_span)) return error_expr(n->span); // 先报左边不能算（不是右边落不到它上面）
     hir::Expr *b = check(n->rhs, a->type->is_untyped() ? hint : a->type);
+    if (isa<VectorType>(b->type)) return vector_binary(*op, a, b, n->span, n->op_span); // 2.0 * v
     if (op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span); // 2 * v
     if (!unify(a, b, n->op_span)) return error_expr(n->span);
     if (!arith_ok(*op, a->type, n->op_span)) return error_expr(n->span);
@@ -706,23 +710,27 @@ hir::Expr *Checker::unary(const Unary *n, Type *expected) {
         }
         return addr_of(place, n->span);
     }
-    case Tok::bang: return P.make<hir::Unary>(T.bool_t(), n->span, hir::UnOp::not_, expr(n->operand, T.bool_t()));
+    case Tok::bang: {
+        hir::Expr *e = check(n->operand, llvm::isa_and_nonnull<VectorType>(expected) ? expected : T.bool_t());
+        if (auto *vt = dyn_cast<VectorType>(e->type); vt && vt->elem->kind == TK::bool_) return P.make<hir::Unary>(vt, n->span, hir::UnOp::not_, e); // 掩码取反
+        return P.make<hir::Unary>(T.bool_t(), n->span, hir::UnOp::not_, coerce(e, T.bool_t()));
+    }
     case Tok::minus: case Tok::minus_percent: {
-        hir::Expr *e = check(n->operand, expected && expected->is_numeric() ? expected : nullptr);
+        hir::Expr *e = check(n->operand, expected && (expected->is_numeric() || isa<VectorType>(expected)) ? expected : nullptr);
         Type *t = e->type;
         if (t->kind == TK::error) return e;
         if (NamedType *nt = op_type(t, {"operator-"}); nt && n->op == Tok::minus) return op_unary("operator-", nt, e, n->span);
         if (auto *c = dyn_cast<hir::IntConst>(e); c && t->kind == TK::untyped_int) return P.make<hir::IntConst>(t, n->span, -c->value);
         if (auto *c = dyn_cast<hir::FloatConst>(e); c && t->kind == TK::untyped_float) return P.make<hir::FloatConst>(t, n->span, -c->value);
         bool wrap = n->op == Tok::minus_percent;
-        if (auto *it = dyn_cast<IntType>(t)) {
+        if (auto *it = dyn_cast<IntType>(scalar_of(t))) { // 向量按分量取负
             if (!it->is_signed && !wrap) {
                 D.error("S002", n->span, "can't negate an unsigned integer (" + type_name(t) + "); use '0 -% x' or convert with 'as'");
                 return error_expr(n->span);
             }
             return P.make<hir::Unary>(t, n->span, wrap ? hir::UnOp::neg_wrap : hir::UnOp::neg, e);
         }
-        if (t->is_float() && !wrap) return P.make<hir::Unary>(t, n->span, hir::UnOp::neg, e);
+        if (scalar_of(t)->is_float() && !wrap) return P.make<hir::Unary>(t, n->span, hir::UnOp::neg, e);
         D.error("S002", n->span, "can't negate " + type_name(t));
         return error_expr(n->span);
     }
@@ -736,7 +744,7 @@ hir::Expr *Checker::unary(const Unary *n, Type *expected) {
             hir::Expr *inv = P.make<hir::Unary>(et, n->span, hir::UnOp::bnot, e);
             return P.make<hir::Binary>(et, n->span, hir::BinOp::band, inv, P.make<hir::IntConst>(et, n->span, all));
         }
-        if (!e->type->is_int()) {
+        if (!scalar_of(e->type)->is_int()) {
             if (e->type->kind == TK::untyped_int) D.error("S006", n->span, "'~' on a literal needs a type: write '~(x as u8)'");
             else if (e->type->kind != TK::error) D.error("S002", n->span, "'~' needs an integer, found " + type_name(e->type));
             return error_expr(n->span);
@@ -749,7 +757,7 @@ hir::Expr *Checker::unary(const Unary *n, Type *expected) {
 
 hir::Expr *Checker::as_expr(const AsExpr *n) {
     Type *to = resolve_type(n->type);
-    hir::Expr *e = check(n->value, to->is_numeric() ? to : nullptr);
+    hir::Expr *e = check(n->value, to->is_numeric() || isa<VectorType>(to) ? to : nullptr);
     Type *from = e->type;
     if (to->kind == TK::error || from->kind == TK::error) return error_expr(n->span);
     if (from == to) return e;
@@ -798,6 +806,7 @@ hir::Expr *Checker::as_expr(const AsExpr *n) {
     // 枚举 → 整数：就是它的标签
     if (auto *ef = dyn_cast<EnumType>(from); ef && to->is_int())
         return P.make<hir::Cast>(to, n->span, hir::CastKind::int_resize, e, !int_widens(ef->tag, cast<IntType>(to)));
+    if (isa<VectorType>(from) || isa<VectorType>(to)) return vector_cast(e, to, n->span);
     if (from->is_untyped()) return coerce(e, to);
     auto *fi = dyn_cast<IntType>(from);
     auto *ti = dyn_cast<IntType>(to);

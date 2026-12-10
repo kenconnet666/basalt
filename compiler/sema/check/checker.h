@@ -529,6 +529,18 @@ private:
     hir::Expr *slice_literal(const AnonInit *ai, SliceType *st, Span at);
     hir::Expr *as_expr(const AsExpr *n);
 
+    // ------------------------------------------------------------ 向量和矩阵（syntax.md 第 6.2、6.3 节，check/vectors.cpp）
+
+    Type *vector_type(const BuiltinCall *b);
+    hir::Expr *splat(hir::Expr *x, VectorType *vt, Span s);
+    hir::Expr *broadcast(hir::Expr *x, VectorType *vt);
+    hir::Expr *vector_binary(hir::BinOp op, hir::Expr *a, hir::Expr *b, Span s, Span op_span);
+    hir::Expr *mat_mul(hir::Expr *a, hir::Expr *b, Span s, Span op_span);
+    hir::Expr *vector_compare(hir::CmpOp op, hir::Expr *a, hir::Expr *b, Span s, Span op_span);
+    hir::Expr *vector_cast(hir::Expr *e, Type *to, Span s);
+    hir::Expr *vector_index(hir::Expr *base, const Index *n);
+    hir::Expr *vector_builtin(const BuiltinCall *b);
+
     // ------------------------------------------------------------ 属性和按字段生成（syntax.md 第 4.1、5.2、5.3、12.2 节）：@derive、@delegate、@flags、packed struct、@layout，元组和编译器造的结构体（check/attrs.cpp）
 
     static bool pure(const hir::Expr *e);

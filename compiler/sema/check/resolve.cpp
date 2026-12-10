@@ -170,6 +170,10 @@ Type *Checker::alias_type(const Node *n) {
         return s && s->kind == Symbol::Kind::type ? resolve_type(n) : nullptr;
     }
     case NK::field: case NK::call: return as_type_name(n);
+    case NK::builtin_call: { // const F8 = #Vector(8, f32); / const M4 = #Matrix(4, 4, f32);
+        StringRef b = cast<BuiltinCall>(n)->name;
+        return b == "Vector" || b == "Matrix" ? resolve_type(n) : nullptr;
+    }
     default: return nullptr;
     }
 }

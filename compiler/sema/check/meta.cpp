@@ -154,6 +154,7 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
     if (name == "fn_free") return fn_free(b);
     if (name == "expect_error") return expect_error(b);
     if (name == "TypeOf") return type_value(type_of_expr(b), s); // 类型当值（类型函数、f.type == #TypeOf(x)）
+    if (name == "Vector" || name == "Matrix") return type_value(vector_type(b), s); // const F8 = #Vector(8, f32);
     if (name == "error_name") { // #error_name(e)：错误的名字（[]const u8）
         if (!takes(1)) return error_expr(s);
         hir::Expr *e = check(args[0], nullptr);
@@ -280,6 +281,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         D.error("S010", s, "'#" + name + "' takes " + n + (hi == 1 ? " argument" : " arguments") + ", got " + std::to_string(args.size()));
         return false;
     };
+    if (hir::Expr *v = vector_builtin(b)) return v; // #splat / #load / #shuffle / #reduce_* …
     auto make = [&](Type *t, hir::Intr op, std::vector<hir::Expr *> xs) -> hir::Expr * { return P.make<hir::Intrinsic>(t, s, op, std::move(xs)); };
     // 整数的实参：要有类型（结果的位宽看它）
     auto int_arg = [&](const Node *n) -> hir::Expr * {
@@ -295,17 +297,20 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         }
         return e;
     };
-    // 两个数落到同一个类型上（#min、#checked_add）
+    // 两个数落到同一个类型上（#min、#checked_add）；#min / #max 也接向量（逐个分量，另一边是标量时广播）
     auto pair = [&](hir::Expr *&a, hir::Expr *&c, bool floats) {
         if (!takes(2, 2)) return false;
         a = check(args[0], nullptr);
         c = check(args[1], nullptr);
+        if (auto *vt = dyn_cast<VectorType>(a->type); vt && floats) c = broadcast(c, vt);
+        else if (auto *vt = dyn_cast<VectorType>(c->type); vt && floats) a = broadcast(a, vt);
         if (!unify(a, c, s)) return false;
         if (a->type->is_untyped()) {
             D.error("S006", s, "give one of the literals a type before '#" + name + "': '" + source_text(args[0]->span) + " as i32'");
             return false;
         }
-        if (!isa<IntType>(a->type) && !(floats && a->type->is_float())) {
+        Type *et = floats ? scalar_of(a->type) : a->type; // #checked_* 给 ?T，只接标量
+        if (!isa<IntType>(et) && !(floats && et->is_float())) {
             D.error("S002", s, "'#" + name + "' takes " + (floats ? "numbers" : "integers") + ", found " + type_name(a->type));
             return false;
         }
@@ -347,7 +352,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         if (!takes(1, 1)) return error_expr(s);
         a = check(args[0], nullptr);
         if (a->type->kind == TK::error) return error_expr(s);
-        if (a->type->is_untyped() || !a->type->is_numeric()) {
+        if (a->type->is_untyped() || !scalar_of(a->type)->is_numeric()) {
             D.error(a->type->is_untyped() ? "S006" : "S002", args[0]->span, a->type->is_untyped() ? "give the literal a type before '#abs'" : "'#abs' takes a number, found " + type_name(a->type));
             return error_expr(s);
         }
@@ -397,12 +402,12 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
             hir::Expr *x = check(args[i], ft);
             if (x->type->kind == TK::error) return error_expr(s);
             if (!ft && (x->type->kind == TK::untyped_float || x->type->kind == TK::untyped_int)) x = coerce(x, T.float_t(64));
-            if (!ft && !x->type->is_float()) {
+            if (!ft && !scalar_of(x->type)->is_float()) {
                 D.error("S002", args[i]->span, "'#" + name + "' takes a float, found " + type_name(x->type) + " (convert with 'as f64')");
                 return error_expr(s);
             }
             if (!ft) ft = x->type;
-            x = coerce(x, ft);
+            x = isa<VectorType>(ft) ? broadcast(x, cast<VectorType>(ft)) : coerce(x, ft); // 向量：逐个分量，标量广播
             if (x->type->kind == TK::error) return error_expr(s);
             xs.push_back(x);
         }
@@ -696,6 +701,10 @@ hir::Expr *Checker::zero_value(Type *t, Span s) {
             es.push_back(z);
         }
         return P.make<hir::ArrayInit>(t, s, std::move(es));
+    }
+    if (auto *vt = dyn_cast<VectorType>(t)) {
+        hir::Expr *z = zero_value(vt->elem, s);
+        return z->type->kind == TK::error ? z : splat(z, vt, s);
     }
     D.error("S002", s, "#zero(" + type_name(t) + "): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
     return error_expr(s);

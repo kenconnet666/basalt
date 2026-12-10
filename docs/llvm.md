@@ -56,8 +56,8 @@
 | 语言没有异常 | 所有函数 `nounwind` | 不生成展开表；C++ 的异常不许穿过 basalt 的帧（在 C++ 的转接文件、钩子里接住，syntax.md 第 17.5 节） |
 | `@float_mode(.fast)` 块（加） | 这块里的浮点运算带 fast-math 标志（`nnan` `ninf` `nsz` `arcp` `contract` `afn` `reassoc` 能分开开） | 默认严格 IEEE |
 | `@unroll(n)` / `@vectorize`（以后加） | `llvm.loop` 元数据 | 同 clang 的 `#pragma clang loop` |
-| `#Vector(N, T)` 和它的内建（这些内建加） | LLVM 的向量类型；`#reduce_add` 这类 → `llvm.vector.reduce.*`；`#masked_load` / `#gather` → `llvm.masked.*` | AVX2 有对应的指令 |
-| `#Matrix(R, C, T)`（加，用户定） | 按列主序的向量放；`*` → `llvm.matrix.multiply`，转置 → `transpose`，带步长的读写 → `column_major_load` / `store` | clang 的 `matrix_type` 扩展用的就是它（LowerMatrixIntrinsics 按目标的 SIMD 拆），引擎的 4×4 运算直接出 SIMD |
+| `#Vector(N, T)` 和它的内建（这些内建加） | LLVM 的向量类型；`#reduce_add` 这类 → `llvm.vector.reduce.*`；`#masked_load` / `#gather` → `llvm.masked.*`（第六批做了类型、运算符和除 masked / gather 以外的内建，syntax.md 第 6.2 节） | AVX2 有对应的指令 |
+| `#Matrix(R, C, T)`（加，用户定） | 按列主序放（内存里是数组、值是向量，同 clang 的 `matrix_type`）；`*` 和转置在生成时拆成 `shufflevector` + `fmuladd`（同 LowerMatrixIntrinsics 的拆法；不出 `llvm.matrix.*`，因为那个 pass 只在进程级的 `-enable-matrix` 开着时进流水线，第六批自己定的）；带步长的读写以后做 | 引擎的 4×4 运算直接出 SIMD |
 | 接口的函数表 | release 档挂 `!type` 元数据，全程序优化时 WholeProgramDevirt 把只有一个实现的接口调用改成直接调用 | 同 C++ 的 `-fwhole-program-vtables` |
 | 泛型实例 | `linkonce_odr` + COMDAT | 第 0 节第 4 条 |
 | `async` / `await` / `yield` | `llvm.coro.*` | 第 2 节 |

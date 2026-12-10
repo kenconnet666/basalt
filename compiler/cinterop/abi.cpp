@@ -66,6 +66,7 @@ public:
         case TK::slice: return def(t, "void *ptr; unsigned long long len;");
         case TK::interface_: case TK::closure: return def(t, "void *a; void *b;"); // 两个指针
         case TK::array: why = "an array goes to C by pointer (pass '&a')"; return "";
+        case TK::vector: why = "#Vector / #Matrix don't cross to C yet; pass a pointer to it (or to its elements)"; return "";
         default: break;
         }
         if (auto *ft = dyn_cast<FloatType>(t)) {
