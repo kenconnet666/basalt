@@ -1,5 +1,4 @@
 // 位标志的编译期检查（syntax.md 第 7.1 节）
-// #batch: 3
 @flags
 const Mods = enum(u8) { shift, ctrl, alt };
 

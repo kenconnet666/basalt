@@ -27,7 +27,7 @@ namespace bs {
 namespace fs = llvm::sys::fs;
 namespace path = llvm::sys::path;
 
-static constexpr unsigned kBatch = 1; // 编译器做到第几批（docs/plan.md）
+static constexpr unsigned kBatch = 3; // 编译器做到第几批（docs/plan.md）
 
 namespace {
 

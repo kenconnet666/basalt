@@ -441,6 +441,7 @@ private:
                 if (variadic) *variadic = true;
                 break;
             }
+            p.attrs = attrs();
             p.name = expect_ident(&p.span);
             expect(Tok::colon);
             p.type = type();
@@ -1086,7 +1087,10 @@ private:
                 if (cur() == Tok::kw_for) return for_loop(start, label);
                 return block(label);
             }
-            if (is_ident("packed") && peek(1) == Tok::kw_struct) return unsupported(start, "packed struct");
+            if (is_ident("packed") && peek(1) == Tok::kw_struct) { // packed struct(u8) { … }：按位排
+                advance();
+                return container_type(ContainerKind::struct_, true);
+            }
             if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) return unsupported(start, "query expressions");
             StringRef name = cur_text();
             advance();
@@ -1256,13 +1260,14 @@ private:
     }
 
     // struct { 字段 } / enum(u8) { 成员 } / union(enum) { 变体 }；成员和方法、常量可以混着写
-    Node *container_type(ContainerKind kind) {
+    Node *container_type(ContainerKind kind, bool packed = false) {
         size_t start = pos_;
         advance(); // struct / enum / union
         Node *tag = nullptr;
         bool tag_enum = false;
+        if (packed && cur() != Tok::l_paren) error_at(cur_span(), "a packed struct names its backing integer: 'packed struct(u8)'");
         if (cur() == Tok::l_paren) {
-            if (kind == ContainerKind::struct_) return unsupported(start, "struct with a backing integer");
+            if (kind == ContainerKind::struct_ && !packed) error_at(cur_span(), "only a 'packed struct(u8)' takes a backing integer");
             advance();
             if (kind == ContainerKind::union_ && accept(Tok::kw_enum)) tag_enum = true;
             else tag = type();
@@ -1310,6 +1315,7 @@ private:
         auto *c = a_.make<ContainerTypeExpr>(since(start), kind, copy(fields), copy(decls));
         c->tag = tag;
         c->tag_enum = tag_enum;
+        c->packed = packed;
         return c;
     }
 

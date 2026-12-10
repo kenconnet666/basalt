@@ -374,6 +374,7 @@ struct ContainerTypeExpr : NodeOf<NK::container_type> {
     llvm::ArrayRef<Node *> decls; // 方法、常量
     ContainerTypeExpr(Span s, ContainerKind k, llvm::ArrayRef<FieldDecl> f, llvm::ArrayRef<Node *> d) : NodeOf(s), ckind(k), fields(f), decls(d) {}
     const char *kind_name() const { return ckind == ContainerKind::struct_ ? "struct" : ckind == ContainerKind::enum_ ? "enum" : "union"; }
+    bool packed = false; // packed struct(u8)：tag 是底下的整数
 };
 // interface { fn area(self: *const Self) f32; fn describe(…) void { … }; use Other; const Item: type; }（syntax.md 第 12.1 节）
 struct InterfaceExpr : NodeOf<NK::interface_type> {
@@ -393,6 +394,7 @@ struct UseDecl : NodeOf<NK::use_decl> {
 struct Param {
     StringRef name;
     Span span;
+    llvm::ArrayRef<Attr> attrs; // 参数上没有属性：写了检查报 S025
     Node *type = nullptr;
     Node *value = nullptr; // 默认值（调用处补，syntax.md 第 4 节）
     bool is_comptime = false;

@@ -135,6 +135,9 @@ struct World {
     CheckOptions opts;
     std::set<std::string> named_errors;         // 查过命名的错误名字（一个名字只报一次）
     std::map<const NamedType *, TypeMembers> members; // 类型里的常量、变量、类型别名
+    // @deprecated：说明的存放；声明（FnDecl、VarDecl、NamedType）→ 说明（用的地方可能在别的模块）
+    std::vector<std::unique_ptr<std::string>> deprecations;
+    std::map<const void *, const std::string *> deprecated;
 };
 
 class Checker {
@@ -595,6 +598,7 @@ private:
         cur_struct_ = outer;
         env_ = outer_env;
         t->state = NamedType::State::resolved;
+        if (auto *st = dyn_cast<StructType>(t)) apply_delegates(st); // 自己写了的方法都登记了：它们不生成
         apply_type_attrs(t); // @derive 要字段的类型都定了、手写的方法都登记了
     }
 
@@ -1275,19 +1279,27 @@ private:
     // enum(u8) { red, green = 5, blue }：写了值的按写的（编译期常量），没写的是上一个加一；不写标签类型时按值的范围选最小的
     void resolve_members(EnumType *et) {
         const ContainerTypeExpr *d = et->decl;
+        et->flags = has_type_attr(et, "flags"); // @flags：每个成员是一位（syntax.md 第 7.1 节）
         IntType *tag = nullptr;
         if (d->tag) {
             Type *t = resolve_type(d->tag);
             tag = dyn_cast<IntType>(t);
             if (!tag && t->kind != TK::error) D.error("S002", d->tag->span, "an enum's tag type must be an integer, found " + type_name(t));
+            if (tag && et->flags && tag->is_signed) {
+                D.error("S018", d->tag->span, "a '@flags' enum's tag must be unsigned, found " + type_name(tag));
+                tag = nullptr;
+            }
         }
         APInt next(128, 0);
         for (const FieldDecl &f : d->fields) {
             check_name(f.name, f.span, "enum member", false);
             if (f.type) D.error("S002", f.type->span, "an enum member has no type (a union's variants carry values)");
-            if (!f.attrs.empty()) D.error("S005", f.attrs[0].span, "member attributes are not supported yet (comes in batch 3)");
+            const std::string *dep = member_attrs(f.attrs, "an enum member");
             APInt v = next;
-            if (f.value) {
+            if (et->flags) { // 第几个成员就是第几位，不能写值
+                if (f.value) D.error("S002", f.value->span, "a '@flags' member has no value: its position is its bit");
+                v = APInt(128, 1).shl((unsigned)std::min<size_t>(et->members.size(), 127));
+            } else if (f.value) {
                 hir::Expr *e = check(f.value, nullptr);
                 if (auto c = const_int(e)) v = to128(*c, e->type);
                 else if (e->type->kind != TK::error) D.error("S019", f.value->span, "an enum member's value must be a compile-time integer");
@@ -1301,8 +1313,22 @@ private:
                     D.error("S003", f.span, "'" + f.name + "' has the same value (" + llvm::toString(v, 10, true) + ") as '" + m.name + "'");
                     break;
                 }
-            et->members.push_back({f.name.str(), v, f.span});
+            et->members.push_back({f.name.str(), v, f.span, dep});
             next = v + 1;
+        }
+        if (et->flags) { // 成员最多是标签的位数；不写标签时按个数选
+            size_t n = et->members.size();
+            if (tag && n > tag->bits) {
+                D.error("S007", d->tag->span, "'" + et->display + "' has " + std::to_string(n) + " flags, more than the " + std::to_string(tag->bits) + " bits of " + type_name(tag));
+                tag = nullptr;
+            }
+            if (!tag) {
+                if (n > 64) D.error("S007", d->span, "'" + et->display + "' has " + std::to_string(n) + " flags, more than 64");
+                tag = T.int_t(n <= 8 ? 8 : n <= 16 ? 16 : n <= 32 ? 32 : 64, false);
+            }
+            for (EnumMember &m : et->members) m.value = m.value.trunc(tag->bits);
+            et->tag = tag;
+            return;
         }
         if (!tag) {
             APInt lo(128, 0), hi(128, 0);
@@ -1345,7 +1371,7 @@ private:
                 continue;
             }
             if (f.value) D.error("S002", f.value->span, "a union variant has no value; write its payload type: '" + f.name + ": T'");
-            if (!f.attrs.empty()) D.error("S005", f.attrs[0].span, "variant attributes are not supported yet (comes in batch 3)");
+            for (const Attr &a : f.attrs) attr_misplaced(a, "a union variant");
             Type *pt = T.void_t();
             if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(f.type)) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
                 NamedType *pn = new_named(ce, ut->display + "." + f.name.str());
@@ -1405,9 +1431,16 @@ private:
                 D.error("S015", f.span, "'" + st->display + "' contains itself by value through field '" + f.name + "'; use a pointer");
                 sf.type = T.error();
             }
-            if (!f.attrs.empty()) D.error("S005", f.attrs[0].span, "field attributes are not supported yet (comes in batch 3)");
+            for (const Attr &a : f.attrs) {
+                if (a.name == "deprecated") sf.deprecated = deprecation(a);
+                else if (a.name == "bits") D.error("S025", a.span, "'@bits' was removed: lay bits out with a 'packed struct(u8) { kind: u3, … }'");
+                else if (a.name == "align") unsupported(a.span, "'@align' on a field (comes with explicit struct layout)");
+                else if (a.name == "delegate") delegates_[st].push_back({st->fields.size(), &a}); // 方法都登记了再生成
+                else attr_misplaced(a, "a field");
+            }
             st->fields.push_back(sf);
         }
+        if (st->decl->packed) packed_layout(st);
         // 默认值：类型都定了再查（默认值里可能用到别的结构体）
         for (size_t i = 0; i < st->decl->fields.size() && i < st->fields.size(); i++) {
             const FieldDecl &f = st->decl->fields[i];
@@ -1419,6 +1452,40 @@ private:
             }
             st->fields[i].default_value = e;
         }
+    }
+
+    // packed struct(u8)：字段从低位往高位排、一位不差，位数加起来等于底下整数的位数（syntax.md 第 5 节）
+    void packed_layout(StructType *st) {
+        Type *bt = resolve_type(st->decl->tag);
+        auto *it = dyn_cast<IntType>(bt);
+        if (!it) {
+            if (bt->kind != TK::error) D.error("S002", st->decl->tag->span, "a packed struct's backing type is an integer: 'packed struct(u8)', found " + type_name(bt));
+            return;
+        }
+        unsigned off = 0;
+        bool ok = true;
+        for (StructField &f : st->fields) {
+            unsigned n = packed_bits(f.type);
+            if (!n) {
+                if (f.type->kind != TK::error) D.error("S002", f.span, "a packed struct's field is an integer, bool, enum or another packed struct; '" + f.name + "' is " + type_name(f.type));
+                ok = false;
+                continue;
+            }
+            st->bit_offset.push_back((u16)off);
+            off += n;
+        }
+        if (ok && off != it->bits) {
+            D.error("S002", st->decl->tag->span, "the fields of '" + st->display + "' take " + std::to_string(off) + " bits, but its backing " + type_name(it) + " has " + std::to_string(it->bits));
+            ok = false;
+        }
+        if (ok) st->backing = it;
+    }
+    static unsigned packed_bits(const Type *t) {
+        if (auto *i = dyn_cast<IntType>(t)) return i->bits;
+        if (t->kind == TK::bool_) return 1;
+        if (auto *e = dyn_cast<EnumType>(t)) return e->tag ? e->tag->bits : 0;
+        if (auto *s = dyn_cast<StructType>(t); s && s->backing) return s->backing->bits;
+        return 0;
     }
 
     bool contains_by_value(Type *t, NamedType *self) {
@@ -1466,6 +1533,7 @@ private:
         std::vector<Type *> params;
         bool seen_default = false;
         for (const Param &p : f->params) {
+            for (const Attr &a : p.attrs) D.error("S025", a.span, "attributes don't go on parameters");
             if (compile_time_param(p)) continue; // 编译期的参数在实例的绑定里，不传
             if (isa<ContainerTypeExpr>(p.type)) D.error("S005", p.type->span, "an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct { … };'");
             Type *t = isa<ContainerTypeExpr>(p.type) ? T.error() : resolve_type(p.type);
@@ -1501,9 +1569,9 @@ private:
         cur_struct_ = outer;
         env_ = outer_env;
         self_type_ = outer_self;
-        for (const Attr &a : f->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
+        fn_attrs(fn, f);
         if (f->is_inline) unsupported(f->span, "inline functions");
-        if (f->is_extern || f->is_export) {
+        if (f->is_extern || fn->is_export) {
             // C 的调用约定：这一批只有标量（结构体、切片怎么传要按 clang 算，第五批）
             auto scalar = [](Type *t) { return t->is_int() || t->is_float() || t->kind == TK::bool_ || t->kind == TK::pointer || t->kind == TK::void_ || t->kind == TK::error; };
             bool ok = scalar(ret);
@@ -1530,7 +1598,7 @@ private:
         g->span = v->span;
         g->module = unit_;
         s.global = g;
-        for (const Attr &a : v->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
+        global_attrs(g, v);
         Type *t = v->type ? resolve_type(v->type) : nullptr;
         if (!v->value) {
             D.error("S019", v->name_span, "a global needs an initial value (write '= undefined' to leave it zeroed)");
@@ -1576,6 +1644,7 @@ private:
                 if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
                 if (s->kind == Symbol::Kind::type) {
                     resolve(*s);
+                    if (s->type) deprecated_use(deprecated_decl(s->type), name, n->span);
                     return s->type ? s->type : T.error();
                 }
                 if (s->kind == Symbol::Kind::alias) return T.error(); // 指不到的 import（报过了）
@@ -2552,8 +2621,11 @@ private:
             D.error("S002", v->name_span, "a variable can't have type " + type_name(t));
             t = T.error();
         }
-        for (const Attr &a : v->attrs) D.error("S005", a.span, "attributes are not supported yet (comes in batch 3)");
         hir::Local *l = declare_local(v->name, v->name_span, t, !v->is_const);
+        for (const Attr &a : v->attrs) {
+            if (a.name == "align") l->align = attr_align(a);
+            else attr_misplaced(a, "a local variable");
+        }
         if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count("deinit")) owned_locals_.push_back(l); // S106 要看它释放了没有
         return P.make<hir::VarStmt>(v->span, l, init);
     }
@@ -2585,6 +2657,7 @@ private:
             return P.make<hir::ExprStmt>(a->span, e);
         }
         hir::Expr *lhs = check(a->lhs, nullptr);
+        if (auto it = bit_fields_.find(lhs); it != bit_fields_.end()) return bit_assign(a, it->second); // f.level = 3、m.alt = true
         if (auto *r = dyn_cast<hir::LocalRef>(lhs); r && r->local->is_scope)
             D.error("S022", a->lhs->span, "a scope variable can't be reassigned: '" + r->local->name + "' is released at the end of its block (declare another one)");
         else if (lhs->type->kind != TK::error) {
@@ -2605,6 +2678,13 @@ private:
             return nullptr;
         }
         hir::Expr *rhs = nullptr;
+        if (flags_enum(lhs->type)) { // x |= .ctrl：位标志只有 | & ^
+            if (*op != hir::BinOp::bor && *op != hir::BinOp::band && *op != hir::BinOp::bxor) {
+                D.error("S002", a->span, "'" + std::string(tok_text(a->op)) + "' doesn't apply to flags (use |= &= ^=)");
+                return nullptr;
+            }
+            return P.make<hir::CompoundAssign>(a->span, *op, lhs, expr(a->rhs, lhs->type));
+        }
         if (*op == hir::BinOp::shl || *op == hir::BinOp::shr) rhs = shift_amount(check(a->rhs, nullptr), lhs->type);
         else {
             rhs = expr(a->rhs, lhs->type);
@@ -3084,7 +3164,11 @@ private:
         bool is_bool = st->kind == TK::bool_;
         bool is_str = is_string(st);
         bool usable = ut || it || is_bool || es || is_str;
-        if (!usable && st->kind != TK::error)
+        if (flags_enum(st)) { // 值是成员的组合，不是一个成员
+            D.error("S002", sw->operand->span, "can't switch on flags (" + type_name(st) + " is a set of members); test them with '." + cast<EnumType>(st)->members[0].name + "'");
+            usable = false;
+            st = T.error();
+        } else if (!usable && st->kind != TK::error)
             D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors, strings and bool)");
         // |*x| 改的是被 switch 的东西：它得是能改的位置
         bool by_ref = false, guarded_any = false;
@@ -3643,6 +3727,7 @@ private:
             switch (s->kind) {
             case Symbol::Kind::global:
                 if (!s->global) return error_expr(n->span);
+                deprecated_use(deprecated_decl(s->decl), n->name, n->span);
                 return P.make<hir::GlobalRef>(n->span, use(s->global)); // 同文件夹别的文件的：外部链接
             case Symbol::Kind::ctor:
                 D.error("S026", n->span, "'" + n->name + "' is generic: give its parameters, e.g. '" + n->name + "(…)'");
@@ -3717,6 +3802,7 @@ private:
             switch (s->kind) {
             case Symbol::Kind::global:
                 if (!s->global) return error_expr(n->span);
+                deprecated_use(deprecated_decl(s->decl), n->name, n->span);
                 return P.make<hir::GlobalRef>(n->span, use(s->global));
             case Symbol::Kind::fn: unsupported(n->span, "functions as values"); return error_expr(n->span);
             case Symbol::Kind::module: case Symbol::Kind::std_module:
@@ -3749,9 +3835,24 @@ private:
             D.error("S002", n->name_span, "this is " + type_name(t) + ": write '?." + n->name + "' (null when it's empty) or '.?." + n->name + "'");
             return error_expr(n->span);
         }
-        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<StructType>(p->elem) || isa<UnionType>(p->elem) || isa<ArrayType>(p->elem))) {
+        if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<StructType>(p->elem) || isa<UnionType>(p->elem) || isa<ArrayType>(p->elem) || flags_enum(p->elem))) {
             base = P.make<hir::Deref>(p->elem, base->span, base); // 经指针取字段：自动解引用
             t = p->elem;
+        }
+        if (auto *et = flags_enum(t)) { // m.ctrl：读一位
+            int i = et->member_index(n->name);
+            if (i < 0) {
+                D.error("S012", n->name_span, "'" + et->display + "' has no field '" + n->name + "' (its flags: " + flag_names(et) + ")");
+                return error_expr(n->span);
+            }
+            return bit_read(base, T.bool_t(), et->members[(size_t)i].value.countr_zero(), true, n->span);
+        }
+        if (auto *st = packed_struct(t)) { // f.level：取出那几位
+            int i = st->field_index(n->name);
+            if (i >= 0) {
+                deprecated_use(st->fields[(size_t)i].deprecated, n->name, n->name_span);
+                return bit_read(base, st->fields[(size_t)i].type, st->bit_offset[(size_t)i], false, n->span);
+            }
         }
         if (auto *ut = dyn_cast<UnionType>(t)) {
             // s.circle：读载荷，debug 档先查标签
@@ -3773,7 +3874,10 @@ private:
         }
         if (auto *st = dyn_cast<StructType>(t)) {
             int i = st->field_index(n->name);
-            if (i >= 0) return P.make<hir::FieldRef>(st->fields[(size_t)i].type, n->span, base, (unsigned)i);
+            if (i >= 0 && !st->backing) {
+                deprecated_use(st->fields[(size_t)i].deprecated, n->name, n->name_span);
+                return P.make<hir::FieldRef>(st->fields[(size_t)i].type, n->span, base, (unsigned)i);
+            }
             if (st->methods.count(n->name)) {
                 D.error("S012", n->name_span, "'" + n->name + "' is a method; call it: '" + n->name + "(…)'");
                 return error_expr(n->span);
@@ -3847,12 +3951,19 @@ private:
         return f;
     }
 
+    static std::string flag_names(const EnumType *et) {
+        std::string s;
+        for (const EnumMember &m : et->members) s += (s.empty() ? "." : ", .") + m.name;
+        return s;
+    }
+
     hir::Expr *enum_member(EnumType *et, StringRef name, Span span) {
         int i = et->member_index(name);
         if (i < 0) {
             D.error("S012", span, "'" + et->display + "' has no member '" + name + "'");
             return error_expr(span);
         }
+        deprecated_use(et->members[(size_t)i].deprecated, name, span);
         return P.make<hir::IntConst>(et, span, et->members[(size_t)i].value);
     }
 
@@ -4038,6 +4149,7 @@ private:
         }
     have_fn:
         if (!fn || !fn->type) return error_expr(n->span);
+        if (fn->decl) deprecated_use(deprecated_decl(fn->decl), fn->decl->name, callee->span);
         if (fn->owner && fn->module != unit_ && fn->decl && !fn->decl->is_pub) {
             D.error("S017", callee->span, "'" + fn->display + "' is not pub");
             D.note(fn->decl->name_span, "declared here");
@@ -4410,6 +4522,10 @@ private:
         }
         if (!sp->is_const && !is_mutable(base)) {
             D.error("S009", at, "'" + what + "' changes self (takes *" + st->display + "); declare the variable with 'var'");
+            return nullptr;
+        }
+        if (unaligned_place(base)) {
+            D.error("S016", at, "'" + what + "' takes a pointer to self, and a field of a '@layout(.packed)' struct may be unaligned; copy it into a variable first");
             return nullptr;
         }
         return coerce(addr_of(base, at), self_t);
@@ -4819,14 +4935,134 @@ private:
         return h ? h : P.make<hir::Hash>(u64, span, hir::HashKind::u64, P.make<hir::IntConst>(u64, span, APInt(64, 0)), nullptr);
     }
 
-    // 类型声明上的属性（类型解析完、方法都登记了以后）：@derive、@flags、@layout、@align
+    // ------------------------------------------------------------ 属性（syntax.md 第 4.1 节）
+
+    static bool known_attr(StringRef n) {
+        static const StringRef all[] = {"inline", "cold", "hot", "export", "section", "deprecated", "align", "layout",
+                                        "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags"};
+        return llvm::is_contained(all, n);
+    }
+    // 用错了地方的、不认识的：S025
+    void attr_misplaced(const Attr &a, const char *site) {
+        if (known_attr(a.name)) D.error("S025", a.span, "'@" + a.name + "' doesn't apply to " + site);
+        else D.error("S025", a.span, "unknown attribute '@" + a.name + "'");
+    }
+    // 一个字符串实参：@section(".x")
+    std::optional<std::string> attr_string(const Attr &a) {
+        if (a.args.size() == 1)
+            if (auto *s = dyn_cast<StringLit>(a.args[0])) return s->value.str();
+        D.error("S025", a.span, "'@" + a.name + "' takes one string: '@" + a.name + "(\"…\")'");
+        return std::nullopt;
+    }
+    // @align(64)：2 的幂，不对时报错给 0
+    unsigned attr_align(const Attr &a) {
+        if (a.args.size() == 1 && isa<IntLit>(a.args[0]))
+            if (auto v = const_int(check(a.args[0], nullptr)); v && v->ule(1u << 16) && v->isPowerOf2()) return (unsigned)v->getZExtValue();
+        D.error("S025", a.span, "'@align' takes a power of two from 1 to 65536: '@align(64)'");
+        return 0;
+    }
+    // @deprecated / @deprecated("改用 xxx")：说明存进 World（用的地方可能在别的模块）
+    const std::string *deprecation(const Attr &a) {
+        std::string why;
+        if (!a.args.empty()) {
+            if (auto s = attr_string(a)) why = *s;
+        }
+        W.deprecations.push_back(std::make_unique<std::string>(why));
+        return W.deprecations.back().get();
+    }
+    // 用到了 @deprecated 的声明：警告 S105
+    void deprecated_use(const std::string *why, StringRef name, Span at) {
+        if (why) warn("S105", at, "'" + name + "' is deprecated" + (why->empty() ? std::string() : ": " + *why));
+    }
+    const std::string *deprecated_decl(const void *decl) const {
+        auto it = W.deprecated.find(decl);
+        return it == W.deprecated.end() ? nullptr : it->second;
+    }
+    // 枚举成员的属性：只有 @deprecated
+    const std::string *member_attrs(llvm::ArrayRef<Attr> attrs, const char *site) {
+        const std::string *dep = nullptr;
+        for (const Attr &a : attrs) {
+            if (a.name == "deprecated") dep = deprecation(a);
+            else attr_misplaced(a, site);
+        }
+        return dep;
+    }
+
+    void fn_attrs(hir::Function *fn, const FnDecl *f) {
+        for (const Attr &a : f->attrs) {
+            StringRef n = a.name;
+            auto *el = a.args.size() == 1 ? dyn_cast<EnumLit>(a.args[0]) : nullptr;
+            if (n == "inline") {
+                if (el && el->name == "always") fn->inline_ = hir::Function::Inline::always;
+                else if (el && el->name == "never") fn->inline_ = hir::Function::Inline::never;
+                else D.error("S025", a.span, "'@inline' takes .always or .never");
+            } else if (n == "cold" || n == "hot") {
+                if (!a.args.empty()) D.error("S025", a.span, "'@" + n + "' takes no arguments");
+                (n == "cold" ? fn->cold : fn->hot) = true;
+            } else if (n == "export") { // 给 C 调：外部名字就是它（同 export fn）
+                if (auto s = attr_string(a)) {
+                    fn->is_export = true;
+                    fn->symbol = *s;
+                    fn->used_outside = true;
+                }
+            } else if (n == "section") {
+                if (auto s = attr_string(a)) fn->section = *s;
+            } else if (n == "target") { // @target("avx512f,bmi2") → "+avx512f,+bmi2"
+                if (auto s = attr_string(a)) {
+                    llvm::SmallVector<StringRef, 4> feats;
+                    StringRef(*s).split(feats, ',', -1, false);
+                    for (StringRef x : feats) fn->target_features += (fn->target_features.empty() ? "+" : ",+") + x.trim().str();
+                }
+            } else if (n == "float_mode") {
+                if (el && el->name == "fast") fn->fast_math = true;
+                else if (el && el->name == "strict") fn->fast_math = false;
+                else if (!el && a.args.size() == 1 && isa<AnonInit>(a.args[0])) unsupported(a.span, "'@float_mode' with a set of flags (only .fast / .strict for now)");
+                else D.error("S025", a.span, "'@float_mode' takes .fast or .strict");
+            } else if (n == "deprecated") {
+                W.deprecated[f] = deprecation(a);
+            } else {
+                attr_misplaced(a, "a function");
+            }
+        }
+    }
+
+    void global_attrs(hir::Global *g, const VarDecl *v) {
+        for (const Attr &a : v->attrs) {
+            if (a.name == "align") {
+                g->align = attr_align(a);
+            } else if (a.name == "section") {
+                if (auto s = attr_string(a)) g->section = *s;
+            } else if (a.name == "export") {
+                if (auto s = attr_string(a)) {
+                    g->is_export = true;
+                    g->symbol = *s;
+                    g->used_outside = true;
+                }
+            } else if (a.name == "deprecated") {
+                W.deprecated[v] = deprecation(a);
+            } else {
+                attr_misplaced(a, "a global variable");
+            }
+        }
+    }
+
+    bool has_type_attr(const NamedType *t, StringRef name) const {
+        auto it = type_attrs_.find(t);
+        return it != type_attrs_.end() && llvm::any_of(it->second.attrs, [&](const Attr &a) { return a.name == name; });
+    }
+
+    // 类型声明上的属性（类型解析完、方法都登记了以后）：@derive、@layout、@deprecated（@flags 在排成员时就用了）
     void apply_type_attrs(NamedType *t) {
         auto it = type_attrs_.find(t);
         if (it == type_attrs_.end()) return;
         for (const Attr &a : it->second.attrs) {
             if (a.name == "derive") derive(t, a, it->second.at);
-            else if (a.name == "flags" && !isa<EnumType>(t)) D.error("S025", it->second.at, "'@flags' applies to enums");
-            else unsupported(a.span, "the attribute '@" + a.name.str() + "' on a type");
+            else if (a.name == "flags") {
+                if (!isa<EnumType>(t)) D.error("S025", it->second.at, "'@flags' applies to enums");
+            } else if (a.name == "layout") layout_attr(t, a, it->second.at);
+            else if (a.name == "deprecated") W.deprecated[t] = deprecation(a);
+            else if (a.name == "align") unsupported(a.span, "'@align' on a type (comes with explicit struct layout)");
+            else attr_misplaced(a, "a type");
         }
     }
 
@@ -4909,7 +5145,110 @@ private:
         st->methods["deinit"] = fn;
     }
 
-    // 编译器生成的方法（@derive）：没有语法树，体直接用 HIR 搭（不进查体的队列）
+    // ------------------------------------------------------------ 组合：@delegate（syntax.md 第 12.2 节）
+
+    // 字段上写 @delegate(接口) / @delegate(.{ .名字, … })：生成转发到这个字段的方法（普通的方法，内联）；
+    // 自己写了同名方法的不生成；两个字段转发同一个名字、自己又没写是 S003
+    void apply_delegates(StructType *st) {
+        auto it = delegates_.find(st);
+        if (it == delegates_.end()) return;
+        struct Plan {
+            std::string name;
+            size_t field;
+            hir::Function *target;
+            const Attr *attr;
+        };
+        std::vector<Plan> plans;
+        std::set<std::string> conflicted;
+        for (auto &[fi, a] : it->second) {
+            if (fi >= st->fields.size()) continue;
+            Type *ft = st->fields[fi].type;
+            if (auto *p = dyn_cast<PointerType>(ft); p && !p->many) ft = p->elem;
+            auto *nt = dyn_cast<NamedType>(ft);
+            if (!nt) {
+                if (ft->kind != TK::error) D.error("S025", a->span, "'@delegate' delegates to a field whose type is a struct, union or enum, found " + type_name(st->fields[fi].type));
+                continue;
+            }
+            std::vector<std::pair<std::string, hir::Function *>> names;
+            if (a->args.size() == 1 && isa<AnonInit>(a->args[0])) { // .{ .set_tint }：只转发点名的
+                for (const InitItem &item : cast<AnonInit>(a->args[0])->items) {
+                    auto *el = item.name.empty() ? dyn_cast<EnumLit>(item.value) : nullptr;
+                    if (!el) {
+                        D.error("S025", item.value->span, "'@delegate(.{ … })' lists method names: '.{ .name, … }'");
+                        continue;
+                    }
+                    auto m = nt->methods.find(el->name);
+                    if (m == nt->methods.end()) D.error("S012", el->span, "'" + nt->display + "' has no method '" + el->name + "' to delegate");
+                    else names.push_back({el->name.str(), m->second});
+                }
+            } else if (InterfaceType *iface = a->args.size() == 1 ? dyn_cast<InterfaceType>(alias_type(a->args[0]) ? alias_type(a->args[0]) : T.error()) : nullptr) {
+                // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
+                for (size_t k = 0; k < iface->methods.size(); k++) {
+                    const InterfaceMethod &im = iface->methods[k];
+                    auto m = nt->methods.find(im.name);
+                    if (m != nt->methods.end()) names.push_back({im.name, m->second});
+                    else if (im.decl->body) names.push_back({im.name, W.mods[im.owner_unit]->iface_default(iface, k, nt)});
+                    else D.error("S012", a->span, "'" + nt->display + "' has no method '" + im.name + "' that '" + iface->display + "' needs");
+                }
+            } else {
+                D.error("S025", a->span, "'@delegate' takes an interface or '.{ .name, … }'");
+                continue;
+            }
+            for (auto &[name, target] : names) {
+                if (st->methods.count(name) || conflicted.count(name)) continue; // 自己写了：不生成
+                auto other = llvm::find_if(plans, [&](const Plan &p) { return p.name == name; });
+                if (other != plans.end()) {
+                    D.error("S003", a->span, "'" + st->fields[other->field].name + "' and '" + st->fields[fi].name + "' both delegate '" + name +
+                                                 "'; remove one, or write '" + name + "' in '" + st->display + "' to choose");
+                    D.note(other->attr->span, "the other '@delegate' is here");
+                    conflicted.insert(name);
+                    continue;
+                }
+                plans.push_back({name, fi, target, a});
+            }
+        }
+        for (const Plan &p : plans)
+            if (!conflicted.count(p.name)) forward_fn(st, p.field, p.name, p.target);
+    }
+
+    // 转发方法：self 的形式跟着字段的方法（T / *T / *const T），参数、返回类型照抄；体就是 self.field.name(…)
+    void forward_fn(StructType *st, size_t fi, const std::string &name, hir::Function *target) {
+        FnType *tt = target->type;
+        Type *ft = st->fields[fi].type;
+        auto *fp = dyn_cast<PointerType>(ft);
+        NamedType *nt = cast<NamedType>(fp ? fp->elem : ft);
+        Type *self0 = tt && !tt->params.empty() ? tt->params[0] : nullptr;
+        auto *sp = dyn_cast_or_null<PointerType>(self0);
+        if (!self0 || (self0 != nt && !(sp && sp->elem == nt && !sp->many))) {
+            D.error("S012", st->fields[fi].span, "'" + nt->display + "." + name + "' has no self parameter; only methods are delegated");
+            return;
+        }
+        Type *gself = sp ? (Type *)T.pointer(st, sp->is_const) : st;
+        std::vector<std::string> names{"self"};
+        for (size_t k = 1; k < tt->params.size(); k++) names.push_back(k < target->params.size() ? target->params[k]->name : "arg" + std::to_string(k));
+        std::vector<std::pair<const char *, Type *>> params{{"self", gself}};
+        for (size_t k = 1; k < tt->params.size(); k++) params.push_back({names[k].c_str(), tt->params[k]});
+        hir::Function *fn = synth_fn(st, name, name, params, tt->ret);
+        fn->inline_ = hir::Function::Inline::always;
+        Span s = st->fields[fi].span;
+        hir::Expr *self = param_ref(fn, 0);
+        hir::Expr *base = sp ? (hir::Expr *)P.make<hir::Deref>(st, s, self) : self;
+        hir::Expr *field = P.make<hir::FieldRef>(ft, s, base, (unsigned)fi);
+        hir::Expr *arg0 = nullptr;
+        if (!sp) arg0 = fp ? (hir::Expr *)P.make<hir::Deref>(nt, s, field) : field;       // 方法收值
+        else if (fp) arg0 = coerce(field, self0);                                        // 字段本来就是指针
+        else arg0 = coerce(addr_of(field, s), self0);                                    // 取字段的地址
+        std::vector<hir::Expr *> args{arg0};
+        for (size_t k = 1; k < fn->params.size(); k++) args.push_back(param_ref(fn, k));
+        hir::Expr *call = P.make<hir::Call>(tt->ret, s, use(target), std::move(args));
+        auto *body = P.make<hir::Block>(s);
+        if (tt->ret->kind == TK::void_) body->stmts.push_back(P.make<hir::ExprStmt>(s, call));
+        else body->stmts.push_back(P.make<hir::ReturnStmt>(s, call));
+        fn->body = body;
+        st->methods[name] = fn;
+    }
+
+    // 编译器生成的方法（@derive、@delegate）：没有语法树，体直接用 HIR 搭（不进查体的队列）
     hir::Function *synth_fn(NamedType *t, StringRef name, StringRef word, llvm::ArrayRef<std::pair<const char *, Type *>> params, Type *ret) {
         auto *fn = P.make<hir::Function>();
         fn->owner = t;
@@ -4939,6 +5278,194 @@ private:
         auto *b = pre ? pre : P.make<hir::Block>(fn->span);
         b->stmts.push_back(P.make<hir::ReturnStmt>(fn->span, value ? value : error_expr(fn->span)));
         fn->body = b;
+    }
+
+    // ------------------------------------------------------------ 按位排：packed struct、@flags（syntax.md 第 5、7.1 节）
+    // 字段 / 一位的读写在这里就展开成整数的移位、掩码；生成时 packed struct 就是它底下的整数
+
+    static EnumType *flags_enum(Type *t) {
+        auto *e = dyn_cast<EnumType>(t);
+        return e && e->flags ? e : nullptr;
+    }
+    static StructType *packed_struct(Type *t) {
+        auto *s = dyn_cast<StructType>(t);
+        return s && s->backing ? s : nullptr;
+    }
+    // 按位运算用的无符号整数：packed struct 的底下整数、@flags 的标签
+    IntType *bits_type(Type *t) {
+        if (auto *s = packed_struct(t)) return T.int_t(s->backing->bits, false);
+        if (auto *e = flags_enum(t)) return e->tag;
+        return nullptr;
+    }
+    hir::Expr *uconst(IntType *w, const APInt &v, Span s) { return P.make<hir::IntConst>(w, s, v.zextOrTrunc(w->bits)); }
+    hir::Expr *uconst(IntType *w, u64 v, Span s) { return P.make<hir::IntConst>(w, s, APInt(w->bits, v)); }
+    hir::Expr *bin(IntType *w, hir::BinOp op, hir::Expr *a, hir::Expr *b, Span s) { return P.make<hir::Binary>(w, s, op, a, b); }
+    // 一个值的位，放大 / 截到 w：packed struct → 它的整数、bool → 0 / 1、枚举和有符号的整数按无符号的位
+    hir::Expr *to_bits(hir::Expr *v, IntType *w) {
+        Span s = v->span;
+        Type *t = v->type;
+        if (t->kind == TK::bool_) return P.make<hir::Cast>(w, s, hir::CastKind::bool_to_int, v, false);
+        unsigned bits = packed_bits(t);
+        IntType *u = T.int_t(bits, false);
+        if (packed_struct(t)) v = P.make<hir::Cast>(u, s, hir::CastKind::reinterpret, v, false);
+        else if (t != u) v = P.make<hir::Cast>(u, s, hir::CastKind::int_resize, v, false); // 同宽：只是换个看法
+        if (u != w) v = P.make<hir::Cast>(w, s, hir::CastKind::int_resize, v, false);     // 无符号：零扩展或截断
+        return v;
+    }
+    // 从 w 位的整数里取出第 off 位起的 n 位，变成 ft
+    hir::Expr *from_bits(hir::Expr *x, Type *ft, unsigned off, Span s) {
+        auto *w = cast<IntType>(x->type);
+        unsigned n = packed_bits(ft);
+        if (off) x = bin(w, hir::BinOp::shr, x, uconst(w, off, s), s);
+        if (n < w->bits) x = bin(w, hir::BinOp::band, x, uconst(w, APInt::getLowBitsSet(w->bits, n), s), s);
+        if (ft->kind == TK::bool_) return P.make<hir::Compare>(T.bool_t(), s, hir::CmpOp::ne, x, uconst(w, 0, s));
+        IntType *u = T.int_t(n, false);
+        if (u != w) x = P.make<hir::Cast>(u, s, hir::CastKind::int_resize, x, false);
+        if (packed_struct(ft)) return P.make<hir::Cast>(ft, s, hir::CastKind::reinterpret, x, false);
+        if (isa<EnumType>(ft)) return P.make<hir::Cast>(ft, s, hir::CastKind::int_to_enum, x, false);
+        return ft == u ? x : P.make<hir::Cast>(ft, s, hir::CastKind::int_resize, x, false);
+    }
+    // w 位的整数变回 packed struct / @flags 枚举
+    hir::Expr *bits_back(hir::Expr *x, Type *t, Span s) {
+        return P.make<hir::Cast>(t, s, packed_struct(t) ? hir::CastKind::reinterpret : hir::CastKind::int_to_enum, x, false);
+    }
+
+    // packed struct 的字段、@flags 的一位：读出来的值记下它从哪来（赋值、取地址要认出它）
+    struct BitField {
+        hir::Expr *base; // packed struct / @flags 的值或位置（经指针的已经解了引用）
+        Type *type;      // 字段的类型（一位是 bool）
+        unsigned off;    // 从第几位起
+        bool is_flag;
+    };
+    hir::Expr *bit_read(hir::Expr *base, Type *ft, unsigned off, bool is_flag, Span s) {
+        hir::Expr *r = from_bits(to_bits(base, bits_type(base->type)), ft, off, s);
+        bit_fields_[r] = {base, ft, off, is_flag};
+        return r;
+    }
+    // 给一个字段 / 一位赋值：旧的位清掉、新的放进去，整个写回去（位置不简单时先取地址存起来）
+    hir::Stmt *bit_assign(const Assign *a, const BitField &bf) {
+        hir::Expr *base = bf.base;
+        std::string what = bf.is_flag ? "a flag" : "a field of a packed struct";
+        if (!is_place(base)) {
+            D.error("S016", a->lhs->span, "can't assign to " + what + " of a temporary value; store it in a variable first");
+            return nullptr;
+        }
+        if (!is_mutable(base)) {
+            D.error("S009", a->lhs->span, "can't assign to a constant (declare it with 'var', or reach it through a *T pointer)");
+            return nullptr;
+        }
+        if (a->op != Tok::eq && bf.is_flag) {
+            D.error("S002", a->span, "a flag is a bool: set it with '='");
+            return nullptr;
+        }
+        auto *blk = P.make<hir::Block>(a->span);
+        hir::Expr *place = base;
+        if (!pure(base)) {
+            hir::Expr *addr = addr_of(base, base->span);
+            hir::Local *l = hidden_local("__bits", addr->type, base->span, false);
+            blk->stmts.push_back(P.make<hir::VarStmt>(base->span, l, addr));
+            place = P.make<hir::Deref>(base->type, base->span, P.make<hir::LocalRef>(base->span, l));
+        }
+        IntType *w = bits_type(base->type);
+        Span s = a->span;
+        hir::Expr *v = nullptr;
+        if (a->op == Tok::eq) {
+            v = expr(a->rhs, bf.type);
+        } else { // f.level += 1：读出来算完再写
+            std::optional<hir::BinOp> op = compound_op(a->op);
+            hir::Expr *old = from_bits(to_bits(place, w), bf.type, bf.off, s);
+            hir::Expr *rhs = expr(a->rhs, bf.type);
+            if (!op || !arith_ok(*op, bf.type, s)) return nullptr;
+            v = P.make<hir::Binary>(bf.type, s, *op, old, rhs);
+        }
+        if (v->type->kind == TK::error) return nullptr;
+        unsigned n = packed_bits(bf.type);
+        APInt mask = APInt::getBitsSet(w->bits, bf.off, bf.off + n);
+        hir::Expr *cleared = bin(w, hir::BinOp::band, to_bits(place, w), uconst(w, ~mask, s), s);
+        hir::Expr *set = to_bits(v, w);
+        if (bf.off) set = bin(w, hir::BinOp::shl, set, uconst(w, bf.off, s), s);
+        hir::Expr *joined = bin(w, hir::BinOp::bor, cleared, set, s);
+        blk->stmts.push_back(P.make<hir::AssignStmt>(s, place, bits_back(joined, base->type, s)));
+        return blk->stmts.size() == 1 ? blk->stmts[0] : blk;
+    }
+
+    // packed struct 的字面量：字段按位或起来；都是常量时直接算成一个常量（全局变量的初值要它）
+    hir::Expr *packed_value(StructType *st, const std::vector<hir::Expr *> &fields, Span s) {
+        IntType *w = bits_type(st);
+        APInt folded(w->bits, 0);
+        bool all_const = true;
+        hir::Expr *acc = nullptr;
+        for (size_t i = 0; i < fields.size(); i++) {
+            hir::Expr *f = fields[i];
+            if (f->type->kind == TK::error) return error_expr(s);
+            unsigned off = st->bit_offset[i], n = packed_bits(st->fields[i].type);
+            std::optional<APInt> c;
+            if (auto *b = dyn_cast<hir::BoolConst>(f)) c = APInt(64, b->value);
+            else c = const_int(f);
+            if (c) folded |= (c->zextOrTrunc(w->bits) & APInt::getLowBitsSet(w->bits, n)) << off;
+            else all_const = false;
+            hir::Expr *x = to_bits(f, w);
+            if (off) x = bin(w, hir::BinOp::shl, x, uconst(w, off, s), s);
+            acc = acc ? bin(w, hir::BinOp::bor, acc, x, s) : x;
+        }
+        if (all_const) return P.make<hir::IntConst>(st, s, folded);
+        return bits_back(acc ? acc : uconst(w, 0, s), st, s);
+    }
+
+    // .{ .shift, .alt }：列出来的成员的位或起来；.{} 是全不选
+    hir::Expr *flags_value(EnumType *et, llvm::ArrayRef<InitItem> items, Span s) {
+        APInt v(et->tag->bits, 0);
+        for (const InitItem &it : items) {
+            auto *el = it.name.empty() && !it.spread ? dyn_cast<EnumLit>(it.value) : nullptr;
+            if (!el) {
+                D.error("S002", it.value->span, "a flags literal lists members: '.{ ." + (et->members.empty() ? std::string("a") : et->members[0].name) + ", … }'");
+                return error_expr(s);
+            }
+            int i = et->member_index(el->name);
+            if (i < 0) {
+                D.error("S012", el->span, "'" + et->display + "' has no member '" + el->name + "'");
+                return error_expr(s);
+            }
+            v |= et->members[(size_t)i].value;
+        }
+        return P.make<hir::IntConst>(et, s, v);
+    }
+
+    // @layout(.packed)：按字节紧排（LLVM 的 packed 结构体）；字段只收标量、数组和别的紧排的结构体
+    //（生成时字段的读写按 1 字节对齐；字段不能取地址，地址可能没对齐）
+    void layout_attr(NamedType *t, const Attr &a, Span at) {
+        auto *el = a.args.size() == 1 ? dyn_cast<EnumLit>(a.args[0]) : nullptr;
+        if (!el || el->name != "packed") {
+            D.error("S025", a.span, "'@layout' takes .packed");
+            return;
+        }
+        auto *st = dyn_cast<StructType>(t);
+        if (!st || st->decl->packed) {
+            D.error("S025", at, st ? "a 'packed struct(…)' is laid out by bits already; '@layout(.packed)' is for byte layout" : "'@layout' applies to structs");
+            return;
+        }
+        bool ok = true;
+        for (const StructField &f : st->fields)
+            if (!byte_packable(f.type)) {
+                D.error("S002", f.span, "a '@layout(.packed)' struct's field is a number, bool, enum, pointer, array or another packed struct; '" + f.name + "' is " + type_name(f.type));
+                ok = false;
+            }
+        st->byte_packed = ok;
+    }
+    static bool byte_packable(const Type *t) {
+        if (t->is_int() || t->is_float() || t->kind == TK::bool_ || isa<EnumType>(t) || isa<PointerType>(t)) return true;
+        if (auto *a = dyn_cast<ArrayType>(t)) return byte_packable(a->elem);
+        if (auto *s = dyn_cast<StructType>(t)) return s->byte_packed || s->backing;
+        return false;
+    }
+    // 地址可能没对齐的位置：@layout(.packed) 结构体的字段（和它里面的元素）
+    static bool unaligned_place(const hir::Expr *e) {
+        if (auto *f = dyn_cast<hir::FieldRef>(e)) {
+            auto *st = dyn_cast<StructType>(f->base->type);
+            return (st && st->byte_packed) || unaligned_place(f->base);
+        }
+        if (auto *i = dyn_cast<hir::IndexRef>(e); i && isa<ArrayType>(i->base->type)) return unaligned_place(i->base);
+        return false;
     }
 
     // x in lo..hi → lo <= x and x < hi（x 只算一次）；x in xs → xs.contains(x)
@@ -5044,9 +5571,15 @@ private:
                 hir::Expr *v = P.make<hir::IntConst>(ut->tag, second->span, ut->tag->members[(size_t)i].value);
                 return P.make<hir::Compare>(T.bool_t(), n->span, *c, tag, v);
             }
-            // 元组、编译器造的结构体：逐个元素比
+            // 元组、编译器造的结构体：逐个元素比；packed struct：整个整数比
             if (eq_ne && !swapped)
                 if (auto *st = dyn_cast<StructType>(a->type); st && st->structural()) return struct_eq(k, a, second, n->span, n->op_span);
+            if (eq_ne && !swapped)
+                if (auto *st = packed_struct(a->type); st && !st->ops.count("operator==")) {
+                    hir::Expr *b = expr(second, st);
+                    if (b->type->kind == TK::error) return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
+                    return P.make<hir::Compare>(T.bool_t(), n->span, *c, to_bits(a, bits_type(st)), to_bits(b, bits_type(st)));
+                }
             // 重载的比较（写了的，或者从返回 bool 的 == / < 推出来的）
             std::string opname = "operator" + std::string(tok_text(k));
             StringRef derive_from = k == Tok::eq_eq || k == Tok::bang_eq ? "operator==" : "operator<";
@@ -5097,10 +5630,19 @@ private:
         }
         // 期望的类型往下传（浮点字面量、~、移位用）；整数常量照样按 128 位算完再落地。
         // 回绕要位宽：左边是字面量时先落到期望的整数类型上（const x: u8 = 250 +% 10 是 4）
-        Type *hint = expected && (expected->is_int() || expected->is_float()) ? expected : nullptr;
+        Type *hint = expected && (expected->is_int() || expected->is_float() || flags_enum(expected)) ? expected : nullptr;
         std::string opname = "operator" + std::string(tok_text(k));
         hir::Expr *a = check(n->lhs, hint);
         if (op_type(a->type, {opname})) return op_binary(opname, a, n->rhs, nullptr, n->span, n->op_span);
+        if (auto *et = flags_enum(a->type)) { // 位标志：| & ^
+            if (*op != hir::BinOp::bor && *op != hir::BinOp::band && *op != hir::BinOp::bxor) {
+                D.error("S002", n->op_span, "'" + std::string(tok_text(k)) + "' doesn't apply to flags (use | & ^)");
+                return error_expr(n->span);
+            }
+            hir::Expr *b = expr(n->rhs, et);
+            if (b->type->kind == TK::error) return error_expr(n->span);
+            return P.make<hir::Binary>(et, n->span, *op, a, b);
+        }
         bool wrap = *op == hir::BinOp::add_wrap || *op == hir::BinOp::sub_wrap || *op == hir::BinOp::mul_wrap;
         if (wrap && a->type->kind == TK::untyped_int && hint && hint->is_int()) a = coerce(a, hint);
         if (!a->type->is_untyped() && !arith_ok(*op, a->type, n->op_span)) return error_expr(n->span); // 先报左边不能算（不是右边落不到它上面）
@@ -5134,6 +5676,14 @@ private:
         case Tok::amp: {
             hir::Expr *place = check(n->operand, nullptr);
             if (place->type->kind == TK::error) return error_expr(n->span);
+            if (auto it = bit_fields_.find(place); it != bit_fields_.end()) {
+                D.error("S016", n->span, std::string("can't take the address of ") + (it->second.is_flag ? "a flag" : "a bit field of a packed struct") + ": it's a few bits of an integer");
+                return error_expr(n->span);
+            }
+            if (unaligned_place(place)) {
+                D.error("S016", n->span, "can't take the address of a field of a '@layout(.packed)' struct: it may be unaligned");
+                return error_expr(n->span);
+            }
             if (!is_place(place)) {
                 D.error("S016", n->operand->span, "can't take the address of this value: only of variables, fields and elements");
                 return error_expr(n->span);
@@ -5164,6 +5714,12 @@ private:
             hir::Expr *e = check(n->operand, expected && expected->is_int() ? expected : nullptr);
             if (e->type->kind == TK::untyped_int && expected && expected->is_int()) e = coerce(e, expected); // const m: u8 = ~0
             if (NamedType *nt = op_type(e->type, {"operator~"})) return op_unary("operator~", nt, e, n->span);
+            if (auto *et = flags_enum(e->type)) { // ~a：只留定义了的位
+                APInt all(et->tag->bits, 0);
+                for (const EnumMember &m : et->members) all |= m.value;
+                hir::Expr *inv = P.make<hir::Unary>(et, n->span, hir::UnOp::bnot, e);
+                return P.make<hir::Binary>(et, n->span, hir::BinOp::band, inv, P.make<hir::IntConst>(et, n->span, all));
+            }
             if (!e->type->is_int()) {
                 if (e->type->kind == TK::untyped_int) D.error("S006", n->span, "'~' on a literal needs a type: write '~(x as u8)'");
                 else if (e->type->kind != TK::error) D.error("S002", n->span, "'~' needs an integer, found " + type_name(e->type));
@@ -5182,6 +5738,24 @@ private:
         if (to->kind == TK::error || from->kind == TK::error) return error_expr(n->span);
         if (from == to) return e;
         if (auto *it = dyn_cast<InterfaceType>(to)) return make_iface(e, it, n);
+        if (auto *ps = packed_struct(from)) { // f as u8：整个当整数
+            e = to_bits(e, T.int_t(ps->backing->bits, false));
+            from = e->type;
+            if (from == to) return e;
+            if (!to->is_int()) {
+                D.error("S002", n->span, "a packed struct converts to an integer, not " + type_name(to));
+                return error_expr(n->span);
+            }
+        }
+        if (auto *ps = packed_struct(to)) { // x as Flags
+            if (!from->is_int() && from->kind != TK::untyped_int) {
+                D.error("S002", n->span, "a packed struct converts from an integer, not " + type_name(from));
+                return error_expr(n->span);
+            }
+            IntType *w = T.int_t(ps->backing->bits, false);
+            hir::Expr *x = from == w ? e : from->kind == TK::untyped_int ? coerce(e, w) : P.make<hir::Cast>(w, n->span, hir::CastKind::int_resize, e, true);
+            return P.make<hir::Cast>(to, n->span, hir::CastKind::reinterpret, x, false);
+        }
         // 浮点常量转整数：编译期向 0 取整（同运行时的 fptosi），装不下报 S007
         if (from->kind == TK::untyped_float && to->is_int()) {
             double v = std::trunc(cast<hir::FloatConst>(e)->value);
@@ -5294,6 +5868,7 @@ private:
         // 期望 ?T / E!T：按 T 查再包上（return .{ .x = 1 }; 在返回 ?Point 的函数里）
         if (auto *ot = dyn_cast<OptionalType>(t); ot && !ot->is_pointer()) return coerce(init(ot->elem, items, span), t);
         if (auto *eu = dyn_cast<ErrorUnionType>(t)) return coerce(init(eu->payload, items, span), t);
+        if (auto *et = flags_enum(t)) return flags_value(et, items, span);
         if (auto *st = dyn_cast<StructType>(t); st && st->is_tuple()) {
             // 元组：按位置，个数要对上，元素按它的类型查
             for (const InitItem &it : items)
@@ -5346,13 +5921,15 @@ private:
             }
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i]) continue;
-                if (base) fields[i] = P.make<hir::FieldRef>(st->fields[i].type, span, base, (unsigned)i);
+                if (base && st->backing) fields[i] = from_bits(to_bits(base, bits_type(st)), st->fields[i].type, st->bit_offset[i], span);
+                else if (base) fields[i] = P.make<hir::FieldRef>(st->fields[i].type, span, base, (unsigned)i);
                 else if (st->fields[i].default_value) fields[i] = st->fields[i].default_value;
                 else {
                     if (!had_spread) D.error("S002", span, "missing field '" + st->fields[i].name + "' of '" + st->display + "'");
                     fields[i] = error_expr(span);
                 }
             }
+            if (st->backing) return with_pre(pre, packed_value(st, fields, span)); // packed struct：一个整数
             return with_pre(pre, P.make<hir::StructInit>(st, span, std::move(fields)));
         }
         if (auto *at = dyn_cast<ArrayType>(t)) {
@@ -5423,6 +6000,8 @@ private:
         Span at;
     };
     llvm::DenseMap<const NamedType *, TypeAttrs> type_attrs_;
+    llvm::DenseMap<const hir::Expr *, BitField> bit_fields_; // 读 packed struct 的字段、@flags 的一位得到的值 → 它从哪来
+    llvm::DenseMap<const StructType *, std::vector<std::pair<size_t, const Attr *>>> delegates_; // 字段上的 @delegate：第几个字段
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
         unsigned unit;
@@ -5441,7 +6020,7 @@ private:
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts, {}, {}};
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));

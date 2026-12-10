@@ -25,6 +25,7 @@ struct Local {
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）
     bool used = false, released = false;
     unsigned param_index = 0;
+    unsigned align = 0; // @align(64)；0 是类型自己的
 };
 
 struct Global {
@@ -37,6 +38,10 @@ struct Global {
     bool used_outside = false; // 别的模块用到了：外部链接
     unsigned module = 0;       // Program::modules 的下标：定义在哪个模块（哪个目标文件）里
     Span span;
+    // 属性（syntax.md 第 4.1 节）：@export("name") 的符号就是 name、外部链接
+    bool is_export = false;
+    unsigned align = 0; // @align(64)；0 是类型自己的
+    std::string section;
 };
 
 struct Function {
@@ -51,6 +56,10 @@ struct Function {
     Span span;
     const FnDecl *decl = nullptr;
     NamedType *owner = nullptr; // 方法所在的类型（结构体、枚举、联合）
+    // 属性（syntax.md 第 4.1 节）
+    enum class Inline : u8 { auto_, always, never } inline_ = Inline::auto_;
+    bool cold = false, hot = false, fast_math = false;
+    std::string section, target_features; // @section(".x")、@target("avx512f")（已经是 +avx512f 的样子）
 };
 
 // ---------------------------------------------------------------- 表达式
@@ -205,6 +214,7 @@ enum class CastKind : u8 {
     ptr_cast,
     int_to_enum,        // 整数 as 枚举：checked 时 debug 档查是不是一个成员的值（枚举 as 整数就是 int_resize）
     error_set,          // 错误集 → 更大的错误集、E1!T → E2!T：表示一样
+    reinterpret,        // packed struct 和它底下的整数之间：表示一样
 };
 struct Cast : ExprOf<EK::cast> {
     CastKind cast;

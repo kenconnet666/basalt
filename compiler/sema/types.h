@@ -150,6 +150,7 @@ struct StructField {
     Type *type = nullptr;
     hir::Expr *default_value = nullptr; // 常量；为空是没有默认值
     Span span;
+    const std::string *deprecated = nullptr; // @deprecated("…")：用到时警告 S105
 };
 
 // 按声明各是各的类型（结构体、枚举、联合）：有名字、有方法、先建对象再解析（能指回自己）
@@ -169,6 +170,9 @@ struct StructType : NamedType {
     std::vector<StructField> fields;
     // 声明的；编译器造的（结构一样就是同一个类型，不属于哪个模块）：位置元组（字段名 0、1……）、没写类型的结构体字面量
     enum class Shape : u8 { declared, tuple, anon } shape = Shape::declared;
+    IntType *backing = nullptr;  // packed struct(u8)：按位排，整个就是这个整数（syntax.md 第 5 节）
+    std::vector<u16> bit_offset; // packed struct：每个字段从第几位起
+    bool byte_packed = false;    // @layout(.packed)：按字节紧排、没有填充
     StructType() : NamedType(TK::struct_) {}
     bool is_tuple() const { return shape == Shape::tuple; }
     bool structural() const { return shape != Shape::declared; }
@@ -184,11 +188,13 @@ struct EnumMember {
     std::string name;
     llvm::APInt value; // 标签类型的位宽
     Span span;
+    const std::string *deprecated = nullptr;
 };
 // enum(u8) { red, green = 5, blue }：值就是标签类型的整数
 struct EnumType : NamedType {
     IntType *tag = nullptr;
     std::vector<EnumMember> members;
+    bool flags = false; // @flags：每个成员是一位，值是这些位的组合（syntax.md 第 7.1 节）
     EnumType() : NamedType(TK::enum_) {}
     static bool classof(const Type *t) { return t->kind == TK::enum_; }
     int member_index(StringRef n) const {

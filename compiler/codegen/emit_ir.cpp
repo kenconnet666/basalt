@@ -88,7 +88,8 @@ private:
             if (u->payload->kind == TK::void_) return Cat::scalar; // !void 就是错误编号
             return cat(u->payload) == Cat::scalar ? Cat::pair : Cat::aggregate;
         }
-        case TK::array: case TK::struct_: case TK::union_: return Cat::aggregate;
+        case TK::struct_: return cast<StructType>(t)->backing ? Cat::scalar : Cat::aggregate; // packed struct：就是它底下的整数
+        case TK::array: case TK::union_: return Cat::aggregate;
         default: return Cat::scalar;
         }
     }
@@ -148,6 +149,7 @@ private:
         case TK::float_: return cast<FloatType>(t)->bits == 32 ? b_.getFloatTy() : b_.getDoubleTy();
         case TK::pointer: return ptr_t();
         case TK::optional: if (cast<OptionalType>(t)->is_pointer()) return ptr_t(); return mem_type(t);
+        case TK::struct_: if (IntType *bt = cast<StructType>(t)->backing) return value_type(bt); return mem_type(t);
         default: return mem_type(t);
         }
     }
@@ -167,7 +169,7 @@ private:
             auto *a = cast<ArrayType>(t);
             return llvm::ArrayType::get(mem_type(a->elem), a->len);
         }
-        case TK::struct_: return struct_type(cast<StructType>(t));
+        case TK::struct_: if (IntType *bt = cast<StructType>(t)->backing) return mem_type(bt); return struct_type(cast<StructType>(t));
         case TK::union_: return union_type(cast<UnionType>(t));
         case TK::optional: {
             auto *o = cast<OptionalType>(t);
@@ -228,7 +230,7 @@ private:
         structs_[st] = s;
         std::vector<llvm::Type *> fields;
         for (const StructField &f : st->fields) fields.push_back(mem_type(f.type));
-        s->setBody(fields);
+        s->setBody(fields, st->byte_packed); // @layout(.packed)：按字节紧排（对齐是 1）
         return s;
     }
 
@@ -362,6 +364,19 @@ private:
         case TK::struct_: {
             auto *st = cast<StructType>(t);
             llvm::DIFile *f = file(st->span.file);
+            if (st->backing) { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
+                std::vector<llvm::Metadata *> els;
+                for (size_t i = 0; i < st->fields.size(); i++) {
+                    const StructField &fd = st->fields[i];
+                    uint64_t n = fd.type->kind == TK::bool_ ? 1 : isa<IntType>(fd.type) ? cast<IntType>(fd.type)->bits : size_of(fd.type) * 8;
+                    if (auto *et = dyn_cast<EnumType>(fd.type)) n = et->tag->bits;
+                    if (auto *ps = dyn_cast<StructType>(fd.type); ps && ps->backing) n = ps->backing->bits;
+                    els.push_back(di_.createBitFieldMemberType(f, fd.name, file(fd.span.file), line(fd.span), n, st->bit_offset[i], 0, llvm::DINode::FlagZero, di_type(fd.type)));
+                }
+                d = di_.createStructType(f, st->name, f, line(st->span), size_of(t) * 8, align_of(t).value() * 8, llvm::DINode::FlagZero, nullptr,
+                                         di_.getOrCreateArray(els));
+                break;
+            }
             // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
             llvm::DICompositeType *fwd = di_.createReplaceableCompositeType(llvm::dwarf::DW_TAG_structure_type, st->name, f, f, line(st->span));
             di_types_[t] = fwd;
@@ -396,7 +411,7 @@ private:
         if (g->module != k_) {
             // 别的模块的：只声明
             auto *gv = new llvm::GlobalVariable(m_, t, !g->is_mut, llvm::GlobalValue::ExternalLinkage, nullptr, g->symbol);
-            gv->setAlignment(align_of(g->type));
+            gv->setAlignment(std::max(align_of(g->type), llvm::Align(std::max(1u, g->align))));
             if (g->is_threadlocal) gv->setThreadLocal(true);
             globals_[g] = gv;
             return gv;
@@ -404,7 +419,8 @@ private:
         llvm::Constant *init = g->init ? laid_out(g->init, g->type) : llvm::Constant::getNullValue(t);
         auto linkage = g->used_outside ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
         auto *gv = new llvm::GlobalVariable(m_, init->getType(), !g->is_mut, linkage, init, g->symbol); // 含联合的初值是 packed 的结构体，布局一样
-        gv->setAlignment(align_of(g->type));
+        gv->setAlignment(std::max(align_of(g->type), llvm::Align(std::max(1u, g->align)))); // @align(64)
+        if (!g->section.empty()) gv->setSection(g->section);
         if (g->is_threadlocal) gv->setThreadLocal(true);
         if (o_.debug_info) {
             auto *ge = di_.createGlobalVariableExpression(cu_, g->symbol, g->symbol, file(g->span.file), line(g->span), di_type(g->type),
@@ -449,9 +465,14 @@ private:
         return llvm::ConstantStruct::getAnon(ctx_, parts, true);
     }
 
+    // 常量的整数表示：整数、枚举的标签、packed struct 底下的整数
+    static IntType *const_repr(const Type *t) {
+        if (auto *s = dyn_cast<StructType>(t); s && s->backing) return s->backing;
+        return int_repr(t);
+    }
     // 整数 / 枚举的常量在内存里的样子（扩到整字节）
     llvm::Constant *mem_int(const Type *t, llvm::APInt v) {
-        IntType *it = int_repr(t);
+        IntType *it = const_repr(t);
         unsigned mem = mem_type(t)->getIntegerBitWidth();
         v = v.zextOrTrunc(it->bits);
         return b_.getInt(it->is_signed ? v.sext(mem) : v.zext(mem));
@@ -543,6 +564,13 @@ private:
         auto *fn = llvm::Function::Create(fty, external(f) ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage, f->symbol, m_);
         fn_attrs(fn);
         if (rt->kind == TK::noreturn) fn->addFnAttr(llvm::Attribute::NoReturn);
+        // 属性（syntax.md 第 4.1 节）
+        if (f->inline_ == hir::Function::Inline::always) fn->addFnAttr(llvm::Attribute::AlwaysInline);
+        if (f->inline_ == hir::Function::Inline::never) fn->addFnAttr(llvm::Attribute::NoInline);
+        if (f->cold) fn->addFnAttr(llvm::Attribute::Cold);
+        if (f->hot) fn->addFnAttr(llvm::Attribute::Hot);
+        if (!f->section.empty()) fn->setSection(f->section);
+        if (!f->target_features.empty()) fn->addFnAttr("target-features", f->target_features);
         if (info.sret) {
             llvm::AttrBuilder ab(ctx_);
             ab.addStructRetAttr(mem_type(rt));
@@ -646,7 +674,9 @@ private:
         scopes_.clear();
         loops_.clear();
         taken_.clear();
+        b_.setFastMathFlags(f->fast_math ? llvm::FastMathFlags::getFast() : llvm::FastMathFlags()); // @float_mode(.fast)
         block(f->body);
+        b_.setFastMathFlags(llvm::FastMathFlags());
         if (!terminated()) {
             if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
             else b_.CreateUnreachable();
@@ -752,11 +782,14 @@ private:
         return a;
     }
 
+    // 一个位置上读写用的对齐：@layout(.packed) 的字段（和它里面的元素）按 1 字节，别的照类型
+    llvm::Align align_at(llvm::Value *addr, const Type *t) { return unaligned_.count(addr) ? llvm::Align(1) : align_of(t); }
+
     Val load(llvm::Value *addr, const Type *t) {
         switch (cat(t)) {
         case Cat::scalar: {
             llvm::Type *mt = mem_type(t), *vt = value_type(t);
-            auto *l = b_.CreateAlignedLoad(mt, addr, align_of(t));
+            auto *l = b_.CreateAlignedLoad(mt, addr, align_at(addr, t));
             if (mt == vt) return {l};
             if (t->kind == TK::bool_) {
                 l->setMetadata(llvm::LLVMContext::MD_range, llvm::MDBuilder(ctx_).createRange(llvm::APInt(8, 0), llvm::APInt(8, 2)));
@@ -784,7 +817,7 @@ private:
                 IntType *it = int_repr(t);
                 x = it && it->is_signed ? b_.CreateSExt(x, mt) : b_.CreateZExt(x, mt);
             }
-            b_.CreateAlignedStore(x, addr, align_of(t));
+            b_.CreateAlignedStore(x, addr, align_at(addr, t));
             break;
         }
         case Cat::pair: {
@@ -795,7 +828,7 @@ private:
             break;
         }
         case Cat::aggregate:
-            if (v.a != addr) b_.CreateMemCpy(addr, align_of(t), v.a, align_of(t), size_of(t));
+            if (v.a != addr) b_.CreateMemCpy(addr, align_at(addr, t), v.a, align_at(v.a, t), size_of(t));
             break;
         case Cat::none: break;
         }
@@ -881,6 +914,7 @@ private:
             auto *v = cast<hir::VarStmt>(s);
             hir::Local *l = v->local;
             llvm::Value *slot = new_slot(l->type, l->name);
+            if (l->align) cast<llvm::AllocaInst>(slot)->setAlignment(std::max(align_of(l->type), llvm::Align(l->align))); // @align(64)
             locals_[l] = slot;
             if (l->is_scope) taken_.erase(l); // 循环里每一圈是新的一个
             if (o_.debug_info && !l->hidden && l->name != "_") {
@@ -1312,9 +1346,12 @@ private:
         case hir::EK::deref: return value(cast<hir::Deref>(e)->ptr).a;
         case hir::EK::field: {
             auto *f = cast<hir::FieldRef>(e);
+            auto *st = cast<StructType>(f->base->type);
             llvm::Value *base = place_or_temp(f->base);
             at(e->span);
-            return b_.CreateStructGEP(struct_type(cast<StructType>(f->base->type)), base, f->index);
+            llvm::Value *p = b_.CreateStructGEP(struct_type(st), base, f->index);
+            if (st->byte_packed || unaligned_.count(base)) unaligned_.insert(p); // @layout(.packed) 的字段：地址可能没对齐
+            return p;
         }
         case hir::EK::payload: {
             // 载荷在第 1 个字段的地址上；checked 时 debug 档先查标签
@@ -1363,7 +1400,9 @@ private:
                 llvm::Value *i = value(ix->index).a;
                 at(e->span);
                 if (ix->checked && checks()) bounds(i, b_.getInt64(a->len), e->span);
-                return b_.CreateInBoundsGEP(mem_type(bt), base, {b_.getInt64(0), i});
+                llvm::Value *p = b_.CreateInBoundsGEP(mem_type(bt), base, {b_.getInt64(0), i});
+                if (unaligned_.count(base)) unaligned_.insert(p);
+                return p;
             }
             if (isa<SliceType>(bt)) {
                 Val s = value(ix->base);
@@ -1474,7 +1513,7 @@ private:
         switch (e->kind) {
         case hir::EK::int_const: {
             auto *c = cast<hir::IntConst>(e);
-            return {b_.getInt(c->value.zextOrTrunc(int_repr(e->type)->bits))};
+            return {b_.getInt(c->value.zextOrTrunc(const_repr(e->type)->bits))};
         }
         case hir::EK::float_const: return {llvm::ConstantFP::get(value_type(e->type), cast<hir::FloatConst>(e)->value)};
         case hir::EK::bool_const: return {b_.getInt1(cast<hir::BoolConst>(e)->value)};
@@ -1770,7 +1809,7 @@ private:
             default: return a;
             }
         }
-        auto *it = cast<IntType>(t);
+        IntType *it = int_repr(t); // 整数；@flags 的枚举按它的标签做 | & ^
         bool sg = it->is_signed;
         switch (op) {
         case hir::BinOp::add: case hir::BinOp::sub: case hir::BinOp::mul: {
@@ -1969,7 +2008,7 @@ private:
             auto *arr = cast<ArrayType>(cast<PointerType>(from)->elem);
             return {v.a, b_.getInt64(arr->len)};
         }
-        case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: return v;
+        case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: case hir::CastKind::reinterpret: return v;
         case hir::CastKind::int_to_enum: {
             // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
             IntType *fi = int_repr(from);
@@ -2006,6 +2045,7 @@ private:
     llvm::DenseMap<const Type *, llvm::DIType *> di_types_;
     llvm::DenseMap<const StructType *, llvm::StructType *> structs_;
     llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
+    llvm::DenseSet<llvm::Value *> unaligned_; // @layout(.packed) 的字段的地址：读写按 1 字节对齐
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;
     std::map<std::string, llvm::Constant *> strings_;

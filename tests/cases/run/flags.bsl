@@ -5,7 +5,6 @@
 // #output: lit: 0 0 3 true
 // #output: ptr: 4 true
 // #output: wide: 4294967296 true 1 8
-// #batch: 3
 import std.io;
 
 @flags
