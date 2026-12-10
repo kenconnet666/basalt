@@ -21,6 +21,13 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "win-ide",
+      "displayName": "IDE（CLion / clangd 的代码分析，和命令行的 build/win-debug 分开）",
+      "inherits": "win-debug",
+      "binaryDir": "${sourceDir}/build/win-ide",
+      "cacheVariables": { "CMAKE_EXPORT_COMPILE_COMMANDS": "ON" }
+    },
+    {
       "name": "linux-debug",
       "displayName": "Linux debug（apt.llvm.org 的 LLVM 23）",
       "generator": "Ninja",

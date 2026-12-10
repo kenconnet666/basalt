@@ -56,6 +56,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 ```
 
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08）。
+- IDE（CLion、clangd）用 `win-ide` 预设：继承 `win-debug`，构建目录是 `build/win-ide`、带 `compile_commands.json`，和命令行 / CI 的 `build/win-debug` 分开，
+  IDE 重新配置 CMake（它带自己的 CMake）时不会撞上正在跑的构建（自己定的）。CLion 里只启用这个配置文件，调试配置文件用 LLDB。
 
 ## 4. 编码约定（C++23）
 
