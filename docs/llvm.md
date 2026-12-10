@@ -79,9 +79,9 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 | 做什么 | Windows | Linux |
 |---|---|---|
 | 生成器 `count(10)` 求和，O0 / O2 | 对；帧 32 字节，O0 分配 1 次，O2 分配 0 次、常量参数的那份整个折成 `ret i64 45` | 同左 |
-| `await` 链 20 万层（递归，帧都在堆上），O0 / O2 每次 await | 对称转移不爆栈；129～154 / 约 129 ns | 88 / 81 ns |
-| `pair`：`await leaf(1) + await leaf(2)`，O2，普通 / await 处标 `coro_elide_safe` | 每次分配 2 个帧、160～172 ns / **0 个帧、14.7 ns** | 2 个、38 ns / **0 个、12.6 ns** |
-| 整个模块的管线（生成器 + 6 个协程），O0 / O2 | 7～8 / 35～51 ms | 5～6 / 约 52 ms |
+| `await` 链 20 万层（递归，帧都在堆上），O0 / O2 每次 await | 对称转移不爆栈；121～154 / 116～129 ns | 76～88 / 81～110 ns |
+| `pair`：`await leaf(1) + await leaf(2)`，O2，普通 / await 处标 `coro_elide_safe` | 每次分配 2 个帧、127～172 ns / **0 个帧、11～15 ns** | 2 个、38～42 ns / **0 个、13～15 ns** |
+| 整个模块的管线（生成器 + 6 个协程），O0 / O2 | 6～8 / 35～51 ms | 5～6 / 52～55 ms |
 | lldb（O0）：生成器里按 `.bsl` 的行断点、跨让出还活着的变量照原名看（`i`、`n`）、继续一次 `i` 变 1、调用栈 | 都对 | 都对 |
 
 照做的几条（踩过的）：
@@ -166,16 +166,19 @@ basalt 导出函数的调用约定也按这份头文件让 clang 算（和转接
 
 | 做什么 | Windows | Linux |
 |---|---|---|
-| run（O0）：basalt 调 C++ 的构造、析构、方法、两个重载、`std::string` 进出、异常转错误、basalt 实现虚函数接口、两个模板实例、C++ 全局变量和字段、直接调的方法；C++ 经生成的头文件调 basalt（`std::span`、`std::expected`、析构跑 basalt 的 `deinit`） | 25 项全对 | （待补） |
-| 第一趟（读头文件、生成转接层）/ 第二趟（编转接层、拿调用约定和布局） | 各 0.8～1.0 s | （待补） |
-| lto（O2）：basalt → 转接层 → 模板 / 另一个 C++ 文件里的方法、直接调的 C++ 方法、C++ → 包装 → basalt | 都内联掉；`geo::dist({0,0,0},{3,4,0})` 折成 `ret float 5.0` | （待补） |
-| debug（lldb）：调用栈 basalt → 转接层 → C++、C++ → 生成的包装 → basalt，各带各的源码行 | 都对 | （待补） |
+| run（O0）：basalt 调 C++ 的构造、析构、方法、两个重载、`std::string` 进出、异常转错误、basalt 实现虚函数接口、两个模板实例、C++ 全局变量和字段、直接调的方法；C++ 经生成的头文件调 basalt（`std::span`、`std::expected`、析构跑 basalt 的 `deinit`） | 25 项全对（libc++） | 25 项全对（libstdc++，`Body` 56 字节，Windows 上 48） |
+| 第一趟（读头文件、生成转接层）/ 第二趟（编转接层、拿调用约定和布局） | 各 0.8～1.1 s | 各 2.1～2.2 s（libstdc++ 的头文件更重） |
+| lto（O2）：basalt → 转接层 → 模板 / 另一个 C++ 文件里的方法、直接调的 C++ 方法、C++ → 包装 → basalt | 都内联掉；`geo::dist({0,0,0},{3,4,0})` 折成 `ret float 5.0` | 同左 |
+| debug（lldb）：调用栈 basalt → 转接层 → C++、C++ → 生成的包装 → basalt，各带各的源码行 | 都对；5 次里 1 次 lldb 卡住（见下） | 都对 |
 
 - 两趟的时间几乎都在解析 C++ 标准库的头文件（`<string>`、`<vector>`、`<memory>`、`<expected>`、`<span>`）：常驻进程里用内存里的预编译开头（[daemon.md](daemon.md) 第 2 节），只在点名的东西变了时重新生成。
 
 照做的几条（踩过的）：
 1. 读头文件时为了对照调用约定，`GetAddrOfGlobal` 会把 basalt 导出的函数也声明一遍：basalt 这边在那个声明上补定义，不新建（新建的会被改名成 `xxx.2`）。
 2. 第二趟按 `-O2` 读时（release 档），转接层才能内联；`-O0` 时 clang 给函数加 `optnone` / `noinline`（同第 2.2 节的 lto）。
+3. clang 生成的模块在 `-O0` 也要跑 O0 的管线（AlwaysInliner）：libstdc++ 的 `allocator<char>::allocate` 是 `always_inline` + `extern template`，不跑就链接不上（Linux 上踩到的）。
+4. **已知问题**：Windows 上 lldb 调试时，被调试的程序抛 C++ 异常（转接层里接住的那种）偶尔会把 lldb 卡住（5 次里 1 次，重跑就过；lldb 没有不在异常上停的设置）。
+   调试信息测试要带超时、卡住就重跑；做 `basalt debug` 时再查根因（lldb 的 Windows 进程插件处理 `0x20474343` 这类异常）。
 
 还没做的（要用时再做）：
 - 按值传、按值返回的非平凡 C++ 对象：要放进 basalt 给的内存（参数传地址、返回走 sret 一样的写法）；按值返回的 `std::string` 要拷进 basalt 的分配器。

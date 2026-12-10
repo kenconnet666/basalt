@@ -921,6 +921,9 @@ static int cmd_run(bool debug_build, std::string *exe_out = nullptr) {
         return 1;
     }
     auto tm = make_tm();
+    // O0 也要跑 O0 的管线（同 clang）：libstdc++ 的 allocator<char>::allocate 这类是 always_inline + extern template，
+    // clang 不生成定义、靠 AlwaysInliner 内联掉；不跑的话链接时找不到（libc++ 不靠这个，Windows 上碰不到）
+    optimize(m, *tm, llvm::OptimizationLevel::O0);
     llvm::SmallVector<char, 0> obj;
     if (!emit_object(m, *tm, obj)) return 1;
     std::string bs_obj = path_of("cpp_bs.o");

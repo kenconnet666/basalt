@@ -36,7 +36,7 @@
 | 验证 | 常驻进程里调 clang / LLVM 的库编 C（`spikes/inproc_clang`） | ✅ | 两个平台：进程内编、并行、预编译开头、内存不涨、出错和崩溃后接着用，daemon.md 第 2 节 |
 | | 直接出 LLVM IR（`spikes/ir_route`） | ✅ | 两个平台：生成 IR 出目标文件、调试信息指向 `.bsl`、按 clang 算的 C 调用约定、C 和 basalt 一起 LTO、热补丁，daemon.md 第 2.2 节 |
 | | 无栈协程走 LLVM 的协程 pass（`spikes/coro`） | ✅ | 两个平台：生成器、20 万层 await、帧放进调用方的帧（要标分支权重）、lldb，llvm.md 第 2 节 |
-| | C++ 互通（`spikes/cpp_interop`） | 🟡 | Windows 三组都过（生成转接层、反向 C++ 头、O2 内联掉、lldb 两个方向）；Linux 的数在补，llvm.md 第 6 节 |
+| | C++ 互通（`spikes/cpp_interop`） | ✅ | 两个平台：生成转接层、反向 C++ 头、O2 内联掉、lldb 两个方向（Windows 上 lldb 遇到 C++ 异常偶尔卡住，已知问题），llvm.md 第 6 节 |
 | | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；用户说先做 C++ 互通，这个暂不实测 |
 | | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |
 | 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ⬜ | 第一批；存档的脚本照着重写成编 C++ 的 |
