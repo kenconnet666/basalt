@@ -15,7 +15,7 @@
 
 | 批 | 内容 |
 |---|---|
-| 第一批 | 竖着打通：词法 + 语法 + 检查的子集 → IR + 调试信息 → 进程内出目标文件 → lld → 跑；用例和调试信息测试、两个平台的 CI（compiler.md 第 7 节） |
+| 第一批 ✅ | 竖着打通：词法 + 语法 + 检查的子集 → IR + 调试信息 → 进程内出目标文件 → lld → 跑；用例和调试信息测试、两个平台的 CI（compiler.md 第 7 节）。2026-12-10 做完：做完的标准都过了，两个平台的 `ci.ps1` 全过 |
 | 第二批 | 常驻进程（进程内编运行时、预编译开头、按内容缓存）、错误和可选、`scope` / `defer` / `errdefer`、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc`、`basalt test` |
 | 第三批 | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`；容器和哈希 |
 | 第四批 | `inline fn` 和尾随块、lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含查询当值、`into` 聚合、方法链） |
@@ -47,7 +47,7 @@
 | | 工具链：Linux | 🟡 | 临时用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`），以后换成下载官方发布 |
 | 前端 | 词法、语法 | 🟡 | 词法做全了（存档搬成 C++，含插值字符串的模式、文档注释）；语法做了第一批的子集，后面批次的写法认得、跳过成 `Unsupported`（检查时报 S005 说哪一批）；`///` 挂不上报 P003、`//!` 不在开头报 P002 |
 | | 名字和 import | 🟡 | 规则在 build.md 第 1 节。第一批做了：`std.io`（临时的 print）、`import .x;` / `import .文件夹.x;`（这个文件旁边的、文件夹的 `index.bsl`）、互相 import、`pub` 才看得见（S017），用例 `run/modules.bsl`、`sema/modules.bsl`；第二批：`..`、带名字的 import（`.{List}`、`as`、`.*`）、`pub import` 转出、包里的兄弟文件免写 import、`auto import`（跟 `package.jsonc`）、没用到的 import 警告 |
-| | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；多个序列的 `for` 等长的检查还没做（debug 档要在循环前查长度） |
+| | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；几个序列一起的 `for` 在循环前查一样长（debug 档，`run/for_len.bsl`） |
 | | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
 | | 错误和可选、`scope`（含交出去）、`errdefer` | ⬜ | 第二批 |
 | | 枚举、带标签的联合、`switch`（守卫、嵌套模式、元组） | ⬜ | 第二批 |

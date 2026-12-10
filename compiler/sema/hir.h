@@ -201,7 +201,7 @@ struct IfExpr : ExprOf<EK::if_expr> {
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len };
 
 struct Stmt {
     SK kind;
@@ -276,6 +276,11 @@ struct PrintStmt : StmtOf<SK::print> {
     explicit PrintStmt(Span s) : StmtOf(s) {}
 };
 struct UnreachableStmt : StmtOf<SK::unreachable> { using StmtOf::StmtOf; };
+// for (xs, ys) |x, y|：几个序列要一样长（syntax.md 第 11 节）。debug 档查，不一样就 panic；release 档不生成什么（不一样长是非法行为）
+struct SameLenStmt : StmtOf<SK::same_len> {
+    Expr *a, *b; // usize，没有副作用
+    SameLenStmt(Span s, Expr *x, Expr *y) : StmtOf(s), a(x), b(y) {}
+};
 
 // 一个模块（一个 .bsl 文件）：生成时一个模块一个 LLVM 模块、一个目标文件
 struct ModuleInfo {

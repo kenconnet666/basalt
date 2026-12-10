@@ -1020,22 +1020,20 @@ private:
                 outer->stmts.push_back(loop);
             }
         } else {
-            // 长度：第一个有长度的
-            hir::Expr *len = nullptr;
+            // 长度：每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
+            std::vector<hir::Expr *> lens;
             for (Source &s : srcs) {
                 if (s.seq) {
-                    len = P.make<hir::Len>(T.usize(), s.seq->span, s.seq);
-                    break;
-                }
-                if (s.hi) {
+                    lens.push_back(P.make<hir::Len>(T.usize(), s.seq->span, s.seq));
+                } else if (s.hi) {
                     if (s.lo->type != T.usize() && s.lo->type->kind != TK::error) {
                         D.error("S002", s.lo->span, "a range beside other sequences counts in usize, found " + type_name(s.lo->type));
-                        break;
+                        continue;
                     }
-                    len = P.make<hir::Binary>(T.usize(), s.hi->span, hir::BinOp::sub, s.hi, s.lo);
-                    break;
+                    lens.push_back(P.make<hir::Binary>(T.usize(), s.hi->span, hir::BinOp::sub, s.hi, s.lo));
                 }
             }
+            hir::Expr *len = lens.empty() ? nullptr : lens[0];
             if (!len) {
                 D.error("S002", f->span, "an unbounded range (lo..) needs a slice or array beside it for the length");
                 scopes_.pop_back();
@@ -1046,6 +1044,8 @@ private:
             counter = hidden_local("__i", T.usize(), f->span, true);
             hir::Local *n = hidden_local("__n", T.usize(), f->span, false);
             outer->stmts.push_back(P.make<hir::VarStmt>(f->span, n, len));
+            for (size_t k = 1; k < lens.size(); k++)
+                outer->stmts.push_back(P.make<hir::SameLenStmt>(f->span, P.make<hir::LocalRef>(f->span, n), lens[k]));
             outer->stmts.push_back(P.make<hir::VarStmt>(f->span, counter, P.make<hir::IntConst>(T.usize(), f->span, APInt(64, 0))));
             loop->cond = P.make<hir::Compare>(T.bool_t(), f->span, hir::CmpOp::lt, P.make<hir::LocalRef>(f->span, counter), P.make<hir::LocalRef>(f->span, n));
             loop->cont = P.make<hir::CompoundAssign>(f->span, hir::BinOp::add_wrap, P.make<hir::LocalRef>(f->span, counter), P.make<hir::IntConst>(T.usize(), f->span, APInt(64, 1)));

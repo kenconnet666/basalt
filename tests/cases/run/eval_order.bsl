@@ -5,7 +5,14 @@
 // #output: or: calls=0
 // #output: cond: 10 20 v=30 calls=2
 // #output: slice: two calls=1
+// #output: [noisy]print: 7
 import std.io;
+
+// io.print 先算完所有的洞再打（洞里的调用自己也打东西时，它的输出在前面）
+fn noisy() i32 {
+    io.print("[noisy]");
+    return 7;
+}
 
 var calls: u32 = 0;
 var data: [4]i32 = .{ 1, 2, 3, 4 };
@@ -59,4 +66,6 @@ pub fn main() void {
     io.print("slice:");
     if (on and items()[1..3].len == 2) io.print(" two");
     report();
+
+    io.println($"print: {noisy()}");
 }

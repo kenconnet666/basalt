@@ -682,6 +682,16 @@ private:
             if (checks()) panic("reached unreachable code", s->span);
             b_.CreateUnreachable();
             break;
+        case hir::SK::same_len: {
+            if (!checks()) break;
+            auto *c = cast<hir::SameLenStmt>(s);
+            llvm::Value *a = emit(c->a).a, *b = emit(c->b).a;
+            require(b_.CreateICmpEQ(a, b), [&] {
+                llvm::Function *f = rt("bs_panic_same_len", b_.getVoidTy(), {usize_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
+                b_.CreateCall(f, {a, b, file_name(s->span), b_.getInt32(line(s->span))});
+            });
+            break;
+        }
         }
     }
 
@@ -700,13 +710,17 @@ private:
         auto text = [&](const std::string &s) {
             if (!s.empty()) b_.CreateCall(bytes, {fd, string_global(s), b_.getInt64(s.size())});
         };
-        for (const hir::PrintPart &part : p->parts) {
+        // 先算完所有的洞再打（同格式化函数的参数：洞里的调用 panic 或者自己也打东西时，前面的文字还没出去）
+        std::vector<Val> vals;
+        for (const hir::PrintPart &part : p->parts) vals.push_back(part.value ? emit(part.value) : Val{});
+        at(p->span);
+        for (size_t k = 0; k < p->parts.size(); k++) {
+            const hir::PrintPart &part = p->parts[k];
             if (!part.value) {
                 text(part.text);
                 continue;
             }
-            Val v = emit(part.value);
-            at(p->span);
+            Val v = vals[k];
             const Type *t = part.value->type;
             if (auto *it = dyn_cast<IntType>(t)) {
                 llvm::Value *x = it->is_signed ? b_.CreateSExt(v.a, b_.getInt64Ty()) : b_.CreateZExt(v.a, b_.getInt64Ty());
