@@ -494,6 +494,7 @@ hir::Expr *Checker::query_value(const Query *q) {
                 int ii = items_t->field_index("items");
                 hir::Expr *items = P.make<hir::FieldRef>(items_t->fields[(size_t)ii].type, s, ref(recs), (unsigned)ii);
                 hir::Expr *fp = P.make<hir::FnRef>(T.pointer(less->type, false), s, less);
+                P.c_fn_plans.try_emplace(less->type, nullptr);
                 std::vector<hir::Expr *> args{av, items, fp};
                 std::vector<Binding> fixed(cast<FnDecl>(ss->decl)->params.size());
                 if (hir::Function *inst = home->fn_instance(cast<FnDecl>(ss->decl), nullptr, fixed, args, s)) {

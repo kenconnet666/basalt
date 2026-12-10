@@ -1964,6 +1964,8 @@ bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[le
 ### 17.3 回调
 
 - 没有捕获的 lambda 直接给 C 的函数指针参数，生成签名对得上的 `static` 函数（第 13.2 节）。
+- 做法（自己定的，第五批）：`*fn` 一律按 C 的调用约定——经它调照 clang 算的传法拆参数；取 basalt 函数（或没有捕获的 lambda）的地址取的是一个按 C 约定的转接函数
+  （`名字.cfn`，内联以后就没了），`extern` 的 C 函数就是它自己；C 里写不出来的签名（只在 basalt 里用的）照 basalt 之间的约定。
 - 带捕获的：`Fn` 的布局是 `{ call(void *ctx, …), ctx }`，**上下文在第一个参数**，和 C 里"回调 + `void *userdata`"的惯例对得上，`.call`、`.ctx` 分开传就行：
 
 ```zig

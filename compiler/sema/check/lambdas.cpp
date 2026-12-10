@@ -162,7 +162,10 @@ hir::Expr *Checker::lambda(const Lambda *n, Type *expected, const std::vector<hi
         if (out_ctx) *out_ctx = ctx_type;
         return nullptr;
     }
-    if (c_ptr) return P.make<hir::FnRef>(expected, n->span, fn);
+    if (c_ptr) {
+        P.c_fn_plans.try_emplace(fn->type, nullptr); // *fn 按 C 的约定：取的是转接函数的地址
+        return P.make<hir::FnRef>(expected, n->span, fn);
+    }
     if (fr.captured.empty()) return P.make<hir::MakeClosure>(ct, n->span, fn, nullptr);
     // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
     auto *pre = P.make<hir::Block>(n->span);
@@ -333,6 +336,7 @@ hir::Expr *Checker::fn_value(Symbol &s, const Ident *n, Type *expected) {
             return error_expr(n->span);
         }
         use(f);
+        P.c_fn_plans.try_emplace(cast<FnType>(pt->elem), nullptr);
         return P.make<hir::FnRef>(pt, n->span, f);
     }
     if (expected && expected->kind == TK::error) return error_expr(n->span);
@@ -390,6 +394,7 @@ hir::Expr *Checker::call_value(hir::Expr *c, const Call *n) {
     }
     std::vector<hir::Expr *> args;
     for (size_t i = 0; i < n->args.size(); i++) args.push_back(expr(n->args[i], sig->params[i]));
+    if (!closure) P.c_fn_plans.try_emplace(sig, nullptr); // 经 *fn 调：按 C 的约定
     return P.make<hir::CallValue>(sig->ret, n->span, c, closure ? with_ctx(sig) : sig, closure, std::move(args));
 }
 

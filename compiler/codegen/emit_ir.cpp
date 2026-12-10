@@ -77,7 +77,7 @@ public:
         for (hir::Function *f : P.functions)
             if (f->module == k_ && f->body && !f->comptime_only) {
                 define(f);
-                if (f->is_export && f->c_plan) c_thunk(f);
+                if (f->is_export && f->c_plan) c_thunk(f, *f->c_plan, f->symbol, llvm::GlobalValue::ExternalLinkage);
             }
         if (o_.entry != Entry::program) {
             if (k_ == 0) test_main();
@@ -593,7 +593,7 @@ private:
         if (info.fn) return info;
         Type *rt = f->type->ret;
         if (f->is_extern && f->c_plan) { // C 的函数：照 clang 算的传法声明
-            const CLower &L = c_lower(f);
+            const CLower &L = c_lower(*f->c_plan, f->type, f->variadic);
             info.fn = llvm::Function::Create(L.fty, llvm::GlobalValue::ExternalLinkage, f->symbol, m_);
             info.fn->setAttributes(L.attrs);
             fn_attrs(info.fn);
@@ -927,11 +927,11 @@ private:
         return t;
     }
 
-    const CLower &c_lower(const hir::Function *f) {
-        auto [it, fresh] = c_lowered_.try_emplace(f);
+    // 一个传法（和它的 basalt 签名）在这个模块里排出来的函数类型和属性
+    const CLower &c_lower(const hir::CPlan &p, const FnType *ft, bool variadic) {
+        auto [it, fresh] = c_lowered_.try_emplace(&p);
         CLower &L = it->second;
         if (!fresh) return L;
-        const hir::CPlan &p = *f->c_plan;
         using K = hir::CArg::Kind;
         std::vector<llvm::Type *> params;
         llvm::Type *ret = b_.getVoidTy();
@@ -948,13 +948,13 @@ private:
             else if (a.kind == K::indirect) params.push_back(ptr_t());
             L.count.push_back((unsigned)params.size() - L.first.back());
         }
-        L.fty = llvm::FunctionType::get(ret, params, f->variadic);
+        L.fty = llvm::FunctionType::get(ret, params, variadic);
         llvm::AttributeList al;
         if (p.ret.sext) al = al.addRetAttribute(ctx_, llvm::Attribute::SExt);
         if (p.ret.zext) al = al.addRetAttribute(ctx_, llvm::Attribute::ZExt);
         if (L.sret) {
             llvm::AttrBuilder ab(ctx_);
-            ab.addStructRetAttr(mem_type(f->type->ret));
+            ab.addStructRetAttr(mem_type(ft->ret));
             ab.addAttribute(llvm::Attribute::NoAlias);
             ab.addAlignmentAttr(llvm::Align(std::max(1u, p.ret.align)));
             al = al.addParamAttributes(ctx_, 0, ab);
@@ -965,7 +965,7 @@ private:
             if (a.zext) al = al.addParamAttribute(ctx_, L.first[i], llvm::Attribute::ZExt);
             if (a.kind == K::indirect && a.byval) {
                 llvm::AttrBuilder ab(ctx_);
-                ab.addByValAttr(mem_type(f->type->params[i]));
+                ab.addByValAttr(mem_type(ft->params[i]));
                 ab.addAlignmentAttr(llvm::Align(std::max(1u, a.align)));
                 al = al.addParamAttributes(ctx_, L.first[i], ab);
             }
@@ -1019,9 +1019,9 @@ private:
     }
 
     // 调 C 的函数：每个实参先放进一块内存，再按传法取出来（SROA 会消掉这层）；变参的部分检查时提升好了，直接传
-    Val c_call(hir::Function *f, llvm::Function *callee, llvm::ArrayRef<hir::Expr *> call_args, Type *ret_type, Span span, llvm::Value *dst) {
-        const CLower &L = c_lower(f);
-        const hir::CPlan &p = *f->c_plan;
+    Val c_call(const hir::CPlan &p, const FnType *ft, bool variadic, llvm::Value *callee, llvm::ArrayRef<hir::Expr *> call_args, Type *ret_type, Span span,
+               llvm::Value *dst) {
+        const CLower &L = c_lower(p, ft, variadic);
         using K = hir::CArg::Kind;
         std::vector<llvm::Value *> args(L.fty->getNumParams(), nullptr);
         llvm::Value *sret = nullptr;
@@ -1069,15 +1069,26 @@ private:
         return load(res, ret_type);
     }
 
-    // export 的函数给 C 调的入口：按 C 的约定收参数，转成 basalt 之间的约定调 名字.impl（只是转接，内联以后就没了）
-    void c_thunk(hir::Function *f) {
-        const CLower &L = c_lower(f);
-        const hir::CPlan &p = *f->c_plan;
+    // *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己
+    llvm::Value *c_fn_ptr(hir::Function *f, const FnType *ft) {
+        if (f->is_extern) return declare(f).fn;
+        auto pit = P.c_fn_plans.find(ft);
+        if (pit == P.c_fn_plans.end() || !pit->second) return declare(f).fn; // 签名 C 里写不出来：照 basalt 之间的约定
+        llvm::Function *&t = cfn_thunks_[f];
+        if (!t) t = c_thunk(f, *pit->second, f->symbol + ".cfn", llvm::GlobalValue::InternalLinkage);
+        return t;
+    }
+
+    // 按 C 的约定收参数，转成 basalt 之间的约定调 f（只是转接，内联以后就没了）：export 的函数给 C 调的入口、*fn 拿到的地址。
+    // 可能在生成别的函数中间造：插入点、调试位置、正在生成的函数都换回去
+    llvm::Function *c_thunk(hir::Function *f, const hir::CPlan &p, const std::string &name, llvm::GlobalValue::LinkageTypes linkage) {
+        const CLower &L = c_lower(p, f->type, false);
         using K = hir::CArg::Kind;
         FnInfo &impl = declare(f);
-        auto *cf = llvm::Function::Create(L.fty, llvm::GlobalValue::ExternalLinkage, f->symbol, m_);
+        auto *cf = llvm::Function::Create(L.fty, linkage, name, m_);
         cf->setAttributes(L.attrs);
         fn_attrs(cf);
+        llvm::IRBuilderBase::InsertPointGuard guard(b_);
         llvm::Function *outer_fn = fn_;
         llvm::Instruction *outer_point = alloca_point_;
         fn_ = cf;
@@ -1140,6 +1151,7 @@ private:
         alloca_point_->eraseFromParent();
         alloca_point_ = outer_point;
         fn_ = outer_fn;
+        return cf;
     }
 
     // ------------------------------------------------------------ 检查（debug 档）和 panic
@@ -2016,7 +2028,13 @@ private:
             llvm::Value *c = m->ctx ? value(m->ctx).a : llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
             return {f, c};
         }
-        case hir::EK::fn_ref: return {declare(cast<hir::FnRef>(e)->fn).fn};
+        case hir::EK::fn_ref: { // *fn 按 C 的约定：basalt 的函数取转接函数的地址
+            auto *r = cast<hir::FnRef>(e);
+            auto *pt = dyn_cast<PointerType>(r->type);
+            if (auto *o = dyn_cast<OptionalType>(r->type)) pt = dyn_cast<PointerType>(o->elem);
+            if (pt && isa<FnType>(pt->elem)) return {c_fn_ptr(r->fn, cast<FnType>(pt->elem))};
+            return {declare(r->fn).fn};
+        }
         case hir::EK::intrinsic: return intrinsic(cast<hir::Intrinsic>(e));
         case hir::EK::enum_name: {
             // 枚举的成员名：按值 switch 到各个名字（不是哪个成员的，比如 @flags 的组合，是 "?"）
@@ -2154,7 +2172,7 @@ private:
 
     Val call(hir::Call *c, llvm::Value *dst) {
         FnInfo &info = declare(c->callee);
-        if (info.c) return c_call(c->callee, info.fn, c->args, c->type, c->span, dst);
+        if (info.c) return c_call(*c->callee->c_plan, c->callee->type, c->callee->variadic, info.fn, c->args, c->type, c->span, dst);
         return call_with(info.fn->getFunctionType(), info.fn, info.sret, info.fn->getAttributes(), c->type, c->args, nullptr, c->span, dst);
     }
 
@@ -2172,6 +2190,9 @@ private:
     // 调一个值：Fn（函数指针是前一半，上下文是后一半、排在实参前面）或者 *fn（就是函数指针）
     Val call_value(hir::CallValue *c, llvm::Value *dst) {
         Val v = value(c->callee);
+        if (!c->closure) // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
+            if (auto it = P.c_fn_plans.find(c->lowered); it != P.c_fn_plans.end() && it->second)
+                return c_call(*it->second, c->lowered, false, v.a, c->args, c->type, c->span, dst);
         bool sret = false;
         llvm::FunctionType *fty = lower_fn(c->lowered, sret, nullptr);
         llvm::AttributeList attrs;
@@ -2497,7 +2518,8 @@ private:
     llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;
-    std::map<const hir::Function *, CLower> c_lowered_; // extern / export 的 C 传法在这个模块里排出来的样子
+    std::map<const hir::CPlan *, CLower> c_lowered_;            // C 的传法在这个模块里排出来的样子
+    std::map<const hir::Function *, llvm::Function *> cfn_thunks_; // *fn 取地址时的转接函数
     std::map<std::string, llvm::Constant *> strings_;
     llvm::StructType *slice_ty_ = nullptr;
     llvm::DIType *usize_di_ = nullptr;

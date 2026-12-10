@@ -580,6 +580,8 @@ struct CPlan {
 
 struct Program {
     std::vector<ModuleInfo> modules;
+    // *fn（C 的函数指针）用到的签名：取地址、经它调用都按 C 的调用约定（检查时登记签名，cinterop/abi.cpp 算出传法）
+    std::map<const FnType *, const CPlan *> c_fn_plans;
     // 错误的编号：程序里出现过的错误名字排好序从 1 起（检查完定）；error_names[编号] 是名字，[0] 空着
     std::vector<std::string> error_names = {""};
     llvm::StringMap<u16> error_codes;

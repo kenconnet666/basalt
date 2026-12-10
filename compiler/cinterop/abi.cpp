@@ -271,50 +271,65 @@ std::string export_header(const hir::Program &P, const std::string &name) {
 }
 
 bool plan_c_calls(const Toolchain &tc, hir::Program &P, Diags &D) {
-    std::vector<hir::Function *> fns;
+    // 要算的：extern / export 的函数，还有 *fn 用到的签名（这些 fn 为空）
+    struct Item {
+        hir::Function *fn;
+        const FnType *type;
+        bool variadic;
+    };
+    std::vector<Item> items;
     for (hir::Function *f : P.functions)
-        if ((f->is_extern || f->is_export) && f->type && !f->comptime_only) fns.push_back(f);
-    if (fns.empty()) return true;
+        if ((f->is_extern || f->is_export) && f->type && !f->comptime_only) items.push_back({f, f->type, f->variadic});
+    for (auto &[t, plan] : P.c_fn_plans) items.push_back({nullptr, t, false});
+    if (items.empty()) return true;
     CTypes ct;
     std::string protos;
     bool ok = true;
-    for (size_t k = 0; k < fns.size(); k++) {
-        hir::Function *f = fns[k];
-        std::string why;
+    std::vector<bool> skip(items.size(), false);
+    for (size_t k = 0; k < items.size(); k++) {
+        const Item &it = items[k];
+        std::string why, line;
         auto c = [&](const Type *t, const char *what) {
             std::string s = ct.of(t, why);
             if (s.empty() && t->kind != TK::error) {
-                D.error("S030", f->decl ? f->decl->name_span : f->span, "'" + f->display + "' is called the C way, but its " + what + " is " + type_name(t) + ": " + why);
-                ok = false;
+                if (it.fn) {
+                    D.error("S030", it.fn->decl ? it.fn->decl->name_span : it.fn->span, "'" + it.fn->display + "' is called the C way, but its " + what + " is " + type_name(t) + ": " + why);
+                    ok = false;
+                }
+                skip[k] = true; // *fn 的签名 C 里写不出来：照 basalt 之间的约定（只在 basalt 里用时也对）
             }
             return s;
         };
-        std::string line = c(f->type->ret, "result");
-        line += " bs_c" + std::to_string(k) + "(";
-        for (size_t i = 0; i < f->type->params.size(); i++) line += (i ? ", " : "") + c(f->type->params[i], "parameter");
-        if (f->variadic) line += f->type->params.empty() ? "..." : ", ...";
-        else if (f->type->params.empty()) line += "void";
-        protos += line + ");\n";
+        line = c(it.type->ret, "result") + " bs_c" + std::to_string(k) + "(";
+        for (size_t i = 0; i < it.type->params.size(); i++) line += (i ? ", " : "") + c(it.type->params[i], "parameter");
+        if (it.variadic) line += it.type->params.empty() ? "..." : ", ...";
+        else if (it.type->params.empty()) line += "void";
+        if (!skip[k]) protos += line + ");\n";
     }
     if (!ok) return false;
     std::string text = ct.defs + protos;
-    std::vector<hir::CPlan> plans(fns.size());
-    std::vector<std::string> bad(fns.size());
+    std::vector<hir::CPlan> plans(items.size());
+    std::vector<std::string> bad(items.size());
     llvm::LLVMContext lc;
     PlanAction act(lc, plans, bad);
     std::string err;
     std::vector<std::string> args = {std::string("--target=") + target_triple(), "-x", "c", "-std=gnu23", "-w"};
     if (!run_clang(tc, args, "basalt-c-abi.c", &text, act, nullptr, &err)) {
-        D.error("S030", fns[0]->span, "working out the C calling convention failed (a compiler bug):\n" + err + "\n" + text);
+        D.error("S030", Span{}, "working out the C calling convention failed (a compiler bug):\n" + err + "\n" + text);
         return false;
     }
-    for (size_t k = 0; k < fns.size(); k++) {
+    for (size_t k = 0; k < items.size(); k++) {
+        if (skip[k]) continue;
         if (!bad[k].empty()) {
-            D.error("S030", fns[k]->span, "'" + fns[k]->display + "' can't be called the C way yet: " + bad[k]);
-            ok = false;
+            if (items[k].fn) {
+                D.error("S030", items[k].fn->span, "'" + items[k].fn->display + "' can't be called the C way yet: " + bad[k]);
+                ok = false;
+            }
             continue;
         }
-        fns[k]->c_plan = P.make<hir::CPlan>(std::move(plans[k]));
+        const hir::CPlan *plan = P.make<hir::CPlan>(std::move(plans[k]));
+        if (items[k].fn) items[k].fn->c_plan = plan;
+        else P.c_fn_plans[items[k].type] = plan;
     }
     return ok;
 }

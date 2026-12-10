@@ -4,11 +4,17 @@
 // #output: sum 257
 // #output: geo 1.50 2.25 3 2.5 geo 5 42
 // #output: world 7 11 4 6 15
+// #output: fnptr 2.0 4.0 -1.0 -2.0
 import std.io;
 import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
 
 fn triple(x: i32) i32 {
     return x * 3;
+}
+
+// 交给 C 的回调：结构体按值进出，*fn 拿到的是按 C 约定的转接函数
+fn double_it(v: geo.vec) geo.vec {
+    return .{ .x = v.x * 2, .y = v.y * 2 };
 }
 
 const Vec2 = struct { x: f64, y: f64 };
@@ -38,4 +44,8 @@ pub fn main() void {
     defer geo.world_free(w);
     geo.counter += 1;
     io.println($"world {geo.world_count(w)} {geo.counter} {geo.len("abcd")} {geo.sum(3, 1, 2, 3)} {geo.apply(triple, 5)}");
+    const m = geo.map(double_it, .{ .x = 1, .y = 2 });
+    const neg = geo.negator() orelse return; // C 给的函数指针：按 C 的约定调
+    const n = neg(.{ .x = 1, .y = 2 });
+    io.println($"fnptr {m.x:.1} {m.y:.1} {n.x:.1} {n.y:.1}");
 }

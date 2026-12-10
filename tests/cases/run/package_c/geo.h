@@ -12,6 +12,7 @@ typedef enum { GEO_RED, GEO_GREEN = 5, GEO_BLUE } geo_color;
 typedef struct geo_world geo_world;
 struct geo_tight { char c; int i; } __attribute__((packed));
 typedef int (*geo_cb)(int);
+typedef geo_vec (*geo_vmap)(geo_vec);
 
 extern int geo_counter;
 
@@ -23,5 +24,7 @@ int geo_world_count(const geo_world *w);
 void geo_world_free(geo_world *w);
 int geo_sum(int n, ...);
 int geo_tight_size(struct geo_tight t);
+geo_vec geo_map(geo_vmap f, geo_vec v);
+geo_vmap geo_negator(void);
 
 static inline int geo_twice(int x) { return x * 2; }
