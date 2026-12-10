@@ -22,4 +22,8 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
 // 只有一个文件的程序（单元测试用）
 std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags);
 
+// 检查器内部（handover.cpp）：一个有 scope 变量的函数查完以后，按路径查交出去的变量，
+// 分支汇合时只有一部分路交了的在没交的路上补释放（改 HIR）
+void check_handover(hir::Program &prog, hir::Function &fn, Diags &diags);
+
 } // namespace bs

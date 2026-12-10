@@ -1020,12 +1020,100 @@ private:
             if (ret->kind == TK::noreturn) D.error("S014", end, "a noreturn function must not reach its end");
             else D.error("S014", end, "'" + f->name + "' returns " + type_name(ret) + " but this path reaches the end without 'return'");
         }
+        if (has_scope_) check_handover(P, *fn, D);
+        has_scope_ = false;
+        pending_takes_.clear();
         scopes_.clear();
         cur_fn_ = nullptr;
     }
 
     void push_stmt(hir::Block *b, const Node *n) {
+        if (auto *v = dyn_cast<VarDecl>(n); v && v->is_scope) return scope_var(b, v); // 变量和它的 deinit 都登记在这一层
         if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
+    }
+
+    // scope x = e; / scope(a, b) x: T = e;：变量加上块结束时调的 x.deinit(a, b)（syntax.md 第 10.1 节）。
+    // 就是声明时绑定的 defer，实参在出口处才算；交出去的路上不跑（handover.cpp）
+    void scope_var(hir::Block *out, const VarDecl *v) {
+        size_t takes = pending_takes_.size();
+        auto *var = cast<hir::VarStmt>(local_var(v));
+        pending_takes_.resize(takes);
+        out->stmts.push_back(var);
+        hir::Local *l = var->local;
+        l->is_mut = true; // deinit 拿 *T
+        l->is_scope = true;
+        has_scope_ = true;
+        if (v->value && isa<UndefinedLit>(v->value)) {
+            D.error("S022", v->value->span, "a scope variable is released at the end of its block, so it needs a real value");
+            return;
+        }
+        if (l->type->kind == TK::error) return;
+        auto *nt = dyn_cast<NamedType>(l->type);
+        auto it = nt ? nt->methods.find("deinit") : llvm::StringMap<hir::Function *>::iterator();
+        if (!nt || it == nt->methods.end()) {
+            D.error("S012", v->name_span, type_name(l->type) + " has no 'deinit' method (scope calls it at the end of the block)");
+            return;
+        }
+        hir::Function *fn = it->second;
+        if (!fn->type) return;
+        const std::vector<Type *> &ps = fn->type->params;
+        auto *ref = P.make<hir::LocalRef>(v->name_span, l);
+        hir::Expr *self = nullptr;
+        if (!ps.empty() && ps[0] == nt) self = ref;
+        else if (auto *sp = ps.empty() ? nullptr : dyn_cast<PointerType>(ps[0]); sp && !sp->many && sp->elem == nt) self = coerce(addr_of(ref, v->name_span), ps[0]);
+        if (!self) {
+            D.error("S012", v->name_span, "'" + fn->display + "' has no self parameter, so scope can't call it on '" + l->name + "'");
+            return;
+        }
+        if (fn->type->ret->kind != TK::void_) {
+            D.error("S022", v->name_span, "'" + fn->display + "' returns " + type_name(fn->type->ret) +
+                                             "; scope needs a deinit that returns void (a release error has nowhere to go: call it yourself)");
+            return;
+        }
+        size_t want = ps.size() - 1;
+        if (v->scope_args.size() != want) {
+            D.error("S010", v->span, "'" + fn->display + "' takes " + std::to_string(want) + " argument" + (want == 1 ? "" : "s") + " besides self; write " +
+                                         (want == 1 ? "it" : "them") + " in 'scope(…)', got " + std::to_string(v->scope_args.size()));
+            return;
+        }
+        use(fn);
+        std::vector<hir::Expr *> args{self};
+        ++defer_depth_; // 同 defer：实参在出口处算，不能 try / return / take
+        for (const Node *a : v->scope_args) args.push_back(expr(a, ps[args.size()]));
+        --defer_depth_;
+        auto *call = P.make<hir::Call>(T.void_t(), v->span, fn, std::move(args));
+        auto *d = P.make<hir::DeferStmt>(v->span, P.make<hir::ExprStmt>(v->span, call));
+        d->owner = l;
+        out->stmts.push_back(d);
+    }
+
+    // take x：把 scope 变量交出去（syntax.md 第 10.1 节）。交给不返回错误的调用时调用回来就算交了，
+    // 交给返回错误联合的由 try / catch 看结果（出错的路上交回来），别的这句走完就算交了（pending_takes_）
+    hir::Expr *take_expr(const Take *n) {
+        hir::Local *l = find_local(n->name);
+        if (!l) {
+            D.error("S001", n->name_span, "unknown name '" + n->name + "'");
+            return error_expr(n->span);
+        }
+        if (!l->is_scope) {
+            D.error("S022", n->name_span, "'" + n->name + "' is not a scope variable; 'take' hands over scope variables (others are just copied: write '" + n->name + "')");
+            return error_expr(n->span);
+        }
+        if (defer_depth_) {
+            D.error("S022", n->span, "'take' can't be used here: this runs when the block is left");
+            return error_expr(n->span);
+        }
+        return take_of(l, n->span);
+    }
+
+    hir::Expr *take_of(hir::Local *l, Span span) {
+        pending_takes_.push_back(l);
+        return P.make<hir::Take>(span, l, P.make<hir::LocalRef>(span, l));
+    }
+
+    // 交给的函数返回了错误：这几个又回到手里（照样 deinit）
+    void give_back(hir::Block *b, llvm::ArrayRef<hir::Local *> ls, Span span) {
+        for (hir::Local *l : ls) b->stmts.push_back(P.make<hir::TakeState>(span, l, false));
     }
 
     hir::Block *block(const Block *n) {
@@ -1046,8 +1134,21 @@ private:
     }
 
     hir::Stmt *stmt(const Node *n) {
+        size_t takes = pending_takes_.size();
+        hir::Stmt *s = one_stmt(n);
+        pending_takes_.resize(takes); // 这句走完：里面 take 的算交出去了
+        return s;
+    }
+
+    hir::Stmt *one_stmt(const Node *n) {
         switch (n->kind) {
-        case NK::var_decl: return local_var(cast<VarDecl>(n));
+        case NK::var_decl: {
+            auto *v = cast<VarDecl>(n);
+            if (!v->is_scope) return local_var(v);
+            auto *b = P.make<hir::Block>(n->span); // if (c) scope x = …;：作用域就到这一句
+            scope_var(b, v);
+            return b;
+        }
         case NK::defer_stmt: {
             auto *d = cast<Defer>(n);
             auto *eu = dyn_cast<ErrorUnionType>(cur_fn_->type->ret);
@@ -1110,6 +1211,9 @@ private:
                 D.error("S002", r->value->span, "'" + cur_fn_->display + "' returns void; remove the value");
                 return P.make<hir::ReturnStmt>(n->span, nullptr);
             }
+            if (auto *id = dyn_cast<Ident>(r->value))
+                if (hir::Local *l = find_local(id->name); l && l->is_scope && !defer_depth_)
+                    return make_return(n->span, coerce(take_of(l, r->value->span), ret)); // return x：交出去
             return make_return(n->span, expr(r->value, ret));
         }
         case NK::break_expr: {
@@ -1261,7 +1365,9 @@ private:
             return P.make<hir::ExprStmt>(a->span, e);
         }
         hir::Expr *lhs = check(a->lhs, nullptr);
-        if (lhs->type->kind != TK::error) {
+        if (auto *r = dyn_cast<hir::LocalRef>(lhs); r && r->local->is_scope)
+            D.error("S022", a->lhs->span, "a scope variable can't be reassigned: '" + r->local->name + "' is released at the end of its block (declare another one)");
+        else if (lhs->type->kind != TK::error) {
             if (!is_place(lhs)) {
                 D.error("S009", a->lhs->span, "can't assign to this: only variables, fields and elements can be assigned");
             } else if (!is_mutable(lhs)) {
@@ -1993,7 +2099,14 @@ private:
     // ------------------------------------------------------------ 表达式
 
     // 查表达式并落到 expected 上（expected 为空：不落，字面量保持没落地）
-    hir::Expr *expr(const Node *n, Type *expected) { return coerce(check(n, expected), expected); }
+    hir::Expr *expr(const Node *n, Type *expected) {
+        hir::Expr *e = check(n, expected);
+        if (auto *r = dyn_cast<hir::LocalRef>(e); r && r->local->is_scope) {
+            const std::string &x = r->local->name;
+            D.error("S022", n->span, "'" + x + "' is a scope variable and can't be copied: hand it over with 'take " + x + "', or pass '&" + x + "'");
+        }
+        return coerce(e, expected);
+    }
 
     hir::Expr *error_expr(Span s) { return P.make<hir::Undef>(T.error(), s); }
 
@@ -2082,6 +2195,7 @@ private:
         }
         case NK::try_expr: return try_expr(cast<Try>(n));
         case NK::catch_expr: return catch_expr(cast<Catch>(n));
+        case NK::take_expr: return take_expr(cast<Take>(n));
         case NK::switch_expr: return switch_value(cast<Switch>(n), expected);
         case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return error_expr(n->span);
         case NK::error_node: return error_expr(n->span);
@@ -2353,6 +2467,7 @@ private:
 
     hir::Expr *call(const Call *n) {
         if (n->trailing) unsupported(n->trailing->span, "trailing blocks");
+        size_t takes = pending_takes_.size();
         hir::Function *fn = nullptr;
         std::vector<hir::Expr *> args;
         const Node *callee = n->callee;
@@ -2460,6 +2575,8 @@ private:
             return error_expr(n->span);
         }
         for (const Node *a : n->args) args.push_back(expr(a, params[args.size()]));
+        // 实参里 take 的：调用回来就交出去了；返回错误联合的等 try / catch 看结果
+        if (!isa<ErrorUnionType>(fn->type->ret)) pending_takes_.resize(takes);
         return P.make<hir::Call>(fn->type->ret, n->span, fn, std::move(args));
     }
 
@@ -2560,6 +2677,7 @@ private:
 
     // try e：e 是错误时记一处追踪、原样往上交（函数要返回错误联合，错误集要装得下），不是时是它的值
     hir::Expr *try_expr(const Try *n) {
+        size_t takes = pending_takes_.size();
         hir::Expr *a = check(n->value, nullptr);
         auto *eu = dyn_cast<ErrorUnionType>(a->type);
         if (!eu) {
@@ -2577,17 +2695,23 @@ private:
         if (fu) {
             hir::Expr *code = coerce(P.make<hir::ErrCode>(eu->set, n->span, ref()), fu->set);
             auto *up = P.make<hir::Block>(n->span);
+            give_back(up, pending_takes_, n->span); // 出错往上交：这句里 take 的都没交成，照样 deinit
             up->stmts.push_back(P.make<hir::ErrTraceStmt>(n->span, false));
             up->stmts.push_back(P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapErr>(fu, n->span, code), hir::ErrPath::err));
             pre->stmts.push_back(P.make<hir::IfStmt>(n->span, P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref()), up, nullptr));
         }
         hir::Expr *v = eu->payload->kind == TK::void_ ? (hir::Expr *)P.make<hir::Undef>(T.void_t(), n->span) : P.make<hir::ErrValue>(eu->payload, n->span, ref());
+        pending_takes_.resize(takes); // 没出错：交出去了
         return P.make<hir::StmtExpr>(eu->payload, n->span, pre, v);
     }
 
     // e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
     hir::Expr *catch_expr(const Catch *n) {
+        size_t takes = pending_takes_.size();
         hir::Expr *a = check(n->lhs, nullptr);
+        // 左边 take 的：没出错就交出去了，出错时在处理的那段里交回来
+        std::vector<hir::Local *> back(pending_takes_.begin() + takes, pending_takes_.end());
+        pending_takes_.resize(takes);
         auto *eu = dyn_cast<ErrorUnionType>(a->type);
         if (!eu) {
             if (a->type->kind != TK::error) D.error("S002", n->op_span, "'catch' needs an error union on the left, found " + type_name(a->type));
@@ -2601,11 +2725,18 @@ private:
         auto code = [&] { return P.make<hir::ErrCode>(eu->set, n->span, ref()); };
         if (eu->payload->kind == TK::void_) {
             hir::Stmt *eb = n->capture ? capture_body(n->rhs, *n->capture, code()) : branch(n->rhs);
+            if (!back.empty()) {
+                auto *w = P.make<hir::Block>(n->rhs->span);
+                give_back(w, back, n->span);
+                w->stmts.push_back(eb);
+                eb = w;
+            }
             pre->stmts.push_back(P.make<hir::IfStmt>(n->span, is_err, eb, nullptr));
             return P.make<hir::StmtExpr>(T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
         }
         scopes_.emplace_back();
         auto *eb = P.make<hir::Block>(n->rhs->span);
+        give_back(eb, back, n->span);
         if (n->capture) bind_capture(*n->capture, code(), eb);
         hir::Expr *b = coerce(check(n->rhs, eu->payload), eu->payload);
         scopes_.pop_back();
@@ -3025,6 +3156,8 @@ private:
     llvm::DenseMap<const Field *, hir::Expr *> chain_base_; // ?. 链里已经处理的那一环：它左边取出来的值
     unsigned defer_depth_ = 0;
     unsigned anon_count_ = 0;
+    std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
+    bool has_scope_ = false;                  // 这个函数有 scope 变量：查完要跑 check_handover
 };
 
 } // namespace

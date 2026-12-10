@@ -14,8 +14,8 @@ build.ps1  build.sh  ci.ps1         构建编译器、跑测试；提交前两�
 docs/          plan（进度）、syntax、llvm、build、std、daemon、compiler（这一篇）
 compiler/      编译器（C++）
   syntax/      源文件和诊断（source）、记号（token.h）、词法（lexer）、语法树（ast.h）、语法（parser）
-  sema/        类型表（types）、检查过的中间表示（hir.h：basalt 自己的，带类型、和写法一一对应）、检查（check：名字和 import、类型、语句）；
-               以后的泛型、编译期求值、lambda、查询写法大了就各成一个文件
+  sema/        类型表（types）、检查过的中间表示（hir.h：basalt 自己的，带类型、和写法一一对应）、检查（check：名字和 import、类型、语句）、
+               scope 变量交出去的路径检查（handover：在汇合处补释放）；以后的泛型、编译期求值、lambda、查询写法大了就各成一个文件
   codegen/     中间表示 → LLVM IR 和调试信息（emit_ir，IRBuilder / DIBuilder，直接指向 .bsl）、TargetMachine 和优化管线、出目标文件（target）、
                找工具链、进程内编运行时、链接（toolchain）；读 C 头文件（第五批）、补丁链接器（第八批）来了再分出 cinterop/、backend/
   build/       驱动（driver：顺着 import 读模块、一个模块一个目标文件并行生成、链接）、用例语料的运行器（cases）；以后的包、按内容缓存
@@ -79,6 +79,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   错误：错误集的值是 `i16`（全程序按名字排序从 1 编号，检查完才定，HIR 里记名字、生成时查）；`E!void` 就是错误编号（0 是没错），
   标量的 `E!T` 是成对的（值, 错误编号），别的是内存里的 `{ T, i16 }`；出错时值那一半是 0。`errdefer` 按出口分：正常离开不跑、
   返回错误时跑、不知道的（`return f()`）按返回值里的错误编号判。
+  `scope x` 就是 `x` 加一个归它的 `defer x.deinit(…)`；交出去（HIR 的 `Take`、交回来是 `TakeState`）生成时按路径记，出口跳过交出去的那些的 `deinit`，没有运行时的标志位；
+  汇合的几条路状态一样由 `sema/handover.cpp` 保证（没交的路补释放，条件不成立出循环的路补在 `WhileStmt::on_exit`）。
   调用：标量直接传（`noundef`），成对的（切片、标量的 `?T`）拆成两个参数、返回两个值的结构体（放寄存器），
   结构体 / 数组 / 联合 / 内存里的 `?T` 传调用方拷贝的地址、返回走 `sret`。
 - **生成 IR 照 [llvm.md](llvm.md) 第 7 节的规矩**（LLVM 给前端作者的建议逐条对照）：alloca 都在入口块、不造聚合类型的值、不整字节的类型在内存里扩成整字节、

@@ -49,7 +49,7 @@
 | | 名字和 import | 🟡 | 规则在 build.md 第 1 节。第一批做了：`std.io`（临时的 print）、`import .x;` / `import .文件夹.x;`（这个文件旁边的、文件夹的 `index.bsl`）、互相 import、`pub` 才看得见（S017），用例 `run/modules.bsl`、`sema/modules.bsl`；第二批：`..`、带名字的 import（`.{List}`、`as`、`.*`）、`pub import` 转出、包里的兄弟文件免写 import、`auto import`（跟 `package.jsonc`）、没用到的 import 警告 |
 | | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；几个序列一起的 `for` 在循环前查一样长（debug 档，`run/for_len.bsl`） |
 | | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
-| | 错误和可选、`scope`（含交出去）、`errdefer` | 🟡 | 第二批：可选做了（`?T`、`null`、`orelse`、`.?`、`== null`、`if` / `while` 的捕获和 `\|*v\|`、`?.` 链；`return` / `break` / `continue` / `unreachable` 当表达式）；错误做了（错误集、`anyerror`、`E!T` / `!T`、`try`、`catch` 和 `\|e\|`、`if … else \|e\|`、`errdefer` 和 `errdefer \|e\|`、在错误上 `switch`、丢掉错误联合报错、`main` 返回错误时打错误名和错误返回追踪）；`#error_name` 跟内建第四批；`scope` 在做 |
+| | 错误和可选、`scope`（含交出去）、`errdefer` | ✅ | 第二批：可选做了（`?T`、`null`、`orelse`、`.?`、`== null`、`if` / `while` 的捕获和 `\|*v\|`、`?.` 链；`return` / `break` / `continue` / `unreachable` 当表达式）；错误做了（错误集、`anyerror`、`E!T` / `!T`、`try`、`catch` 和 `\|e\|`、`if … else \|e\|`、`errdefer` 和 `errdefer \|e\|`、在错误上 `switch`、丢掉错误联合报错、`main` 返回错误时打错误名和错误返回追踪）；`scope` 做了（`scope(…)` 的实参、`return x` / `take x` 交出去、交给的函数出错时交回来、按路径查用了交出去的 / 循环里交外面的、汇合处补释放，用例 `run/scope.bsl`、`sema/scope.bsl`）；`#error_name` 跟内建第四批 |
 | | 枚举、带标签的联合、`switch`（守卫、嵌套模式、元组） | 🟡 | 第二批：枚举（写值、按范围选标签类型、和整数 `as` 互转、debug 档查）、带标签的联合（`union(enum)` / `union(E)`、读变体 debug 档查标签、和 `.名字` 比）、`switch`（当语句和当值、区间、捕获和 `\|*x\|`、穷尽和重复的编译期检查）、枚举和联合的方法和调试信息做了；守卫（不满足就落到下一个分支、不算穷尽）、解构的捕获（按字段、改名、嵌套；switch / if / for 都能用）、字符串 switch 和字符串的 `==`、块的值（`break :blk x`）做了；元组上 switch 和按位置的解构跟元组第三批 |
 | | 泛型、接口（关联类型、默认类型参数、默认实现能覆盖）、`@delegate` 转发、运算符重载 | ⬜ | 第三批；覆盖和 `@delegate` 用户 2026-12-09 定 |
 | | `@derive`、元组、位标志、`packed struct`、声明字面量、解构赋值 | ⬜ | 第三批 |
@@ -58,7 +58,7 @@
 | | 插值字符串 | ⬜ | 第四批 |
 | | 查询写法（LINQ）：展开成循环、查询当值（生成器）、`into` 聚合、方法链 | ⬜ | 第四批；翻成 SQL（编译期把表达式树交给库）放到 ORM 那批 |
 | | 报错：编号、片段、改法、`--format=json` | 🟡 | 编号（照存档，S001～）、源码行和 `^`、报错里带改法做了；`--format=json`、`basalt explain` 跟常驻进程（第二批） |
-| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | 🟡 | 符号名（`入口.路径.函数`）、调用约定（compiler.md 第 4 节）、`defer` 在每个出口、一个源文件一个 LLVM 模块（别的模块用到的才是外部链接）做了；`scope` 第二批；函数都带 `uwtable`（Windows 的 `.pdata`，栈回溯要它）、debug 档留帧指针 |
+| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | 🟡 | 符号名（`入口.路径.函数`）、调用约定（compiler.md 第 4 节）、`defer` 在每个出口、一个源文件一个 LLVM 模块（别的模块用到的才是外部链接）做了；`scope` 的出口按路径定、不带运行时的标志位做了；函数都带 `uwtable`（Windows 的 `.pdata`，栈回溯要它）、debug 档留帧指针 |
 | | 调试信息（指向 `.bsl`）、debug 档的检查（溢出、下标、除以 0） | ✅ | 第一批；序言、栈槽不带位置；整数在 lldb 里显示成 C 的名字（`int`）：lldb 用 clang 的类型系统，基本类型按编码和位宽认；Windows 的 CodeView 本来就没有基本类型的名字和 typedef 记录（Rust 一样），以后靠 natvis / lldb 脚本 |
 | | 泛型实例（`linkonce_odr`）、接口的函数表（`!type` 元数据） | ⬜ | 第三批 |
 | | `#Vector` / `#Matrix`、新加的内建（`#assume`、`#tail`……） | ⬜ | 第六批（内建跟着用到它的批做） |

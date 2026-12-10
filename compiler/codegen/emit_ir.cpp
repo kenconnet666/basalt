@@ -624,6 +624,7 @@ private:
         }
         scopes_.clear();
         loops_.clear();
+        taken_.clear();
         block(f->body);
         if (!terminated()) {
             if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
@@ -805,6 +806,7 @@ private:
             for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
                 hir::DeferStmt *d = *it;
                 if (d->on_error && path == hir::ErrPath::ok) continue;
+                if (d->owner && taken_.count(d->owner)) continue; // 这条路上 scope 变量交出去了
                 if (terminated()) dead_block();
                 llvm::Value *outer_err = cur_err_;
                 cur_err_ = code;
@@ -832,6 +834,7 @@ private:
             hir::Local *l = v->local;
             llvm::Value *slot = new_slot(l->type, l->name);
             locals_[l] = slot;
+            if (l->is_scope) taken_.erase(l); // 循环里每一圈是新的一个
             if (o_.debug_info && !l->hidden && l->name != "_") {
                 auto *var = di_.createAutoVariable(scope_, l->name, file(l->span.file), line(l->span), di_type(l->type), true);
                 di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(l->span), col(l->span), scope_), b_.GetInsertBlock());
@@ -870,13 +873,21 @@ private:
             llvm::BasicBlock *els = i->otherwise ? new_block("if.else") : end;
             b_.CreateCondBr(c, then, els);
             b_.SetInsertPoint(then);
+            // 交出去的状态按路记：两支从同一个状态起，汇合时走得到的几支一样（handover.cpp 保证）
+            TakenSet s0 = taken_;
+            std::optional<TakenSet> out;
             stmt_scoped(i->then);
-            if (!terminated()) b_.CreateBr(end);
+            if (!terminated()) out = taken_, b_.CreateBr(end);
+            taken_ = s0;
             if (i->otherwise) {
                 b_.SetInsertPoint(els);
                 stmt_scoped(i->otherwise);
+                if (!terminated() && !out) out = taken_;
                 if (!terminated()) b_.CreateBr(end);
+            } else if (!out) {
+                out = s0;
             }
+            taken_ = out ? *out : s0;
             b_.SetInsertPoint(end);
             break;
         }
@@ -886,23 +897,43 @@ private:
                              *cont = w->cont ? new_block("while.cont") : cond, *end = new_block("while.end");
             b_.CreateBr(cond);
             b_.SetInsertPoint(cond);
+            TakenSet s0 = taken_;
+            std::optional<TakenSet> out; // 出循环时的状态：条件不成立、break、只转一圈的块走到末尾，走得到的一样
             if (w->cond) {
                 at(w->cond->span);
-                b_.CreateCondBr(emit(w->cond).a, body, end);
+                llvm::Value *c = emit(w->cond).a;
+                if (w->on_exit) {
+                    // 条件不成立的路上先跑 on_exit（只在 break 的路上交出去的变量，这里释放）
+                    llvm::BasicBlock *exit = new_block("while.exit");
+                    b_.CreateCondBr(c, body, exit);
+                    b_.SetInsertPoint(exit);
+                    stmt_scoped(w->on_exit);
+                    if (!terminated()) out = taken_, b_.CreateBr(end);
+                    taken_ = s0;
+                } else {
+                    b_.CreateCondBr(c, body, end);
+                    out = s0;
+                }
             } else {
                 b_.CreateBr(body);
             }
             b_.SetInsertPoint(body);
-            loops_.push_back({w, end, w->once ? end : cont, scopes_.size()});
+            loops_.push_back({w, end, w->once ? end : cont, scopes_.size(), std::nullopt});
             stmt_scoped(w->body);
-            if (!terminated()) b_.CreateBr(w->once ? end : cont);
+            if (!terminated()) {
+                if (w->once && !out) out = taken_;
+                b_.CreateBr(w->once ? end : cont);
+            }
             if (w->cont) {
                 b_.SetInsertPoint(cont);
                 at(w->cont->span);
+                taken_ = s0; // 转回开头的路和进来时一样（handover.cpp 查过）
                 stmt_scoped(w->cont);
                 if (!terminated()) b_.CreateBr(cond);
             }
+            if (!out) out = loops_.back().exit;
             loops_.pop_back();
+            taken_ = out ? *out : s0;
             b_.SetInsertPoint(end);
             break;
         }
@@ -910,6 +941,7 @@ private:
             const hir::WhileStmt *target = s->kind == hir::SK::break_ ? cast<hir::BreakStmt>(s)->target : cast<hir::ContinueStmt>(s)->target;
             for (auto it = loops_.rbegin(); it != loops_.rend(); ++it) {
                 if (it->loop != target) continue;
+                if (s->kind == hir::SK::break_ && !it->exit) it->exit = taken_;
                 run_defers(it->depth);
                 if (!terminated()) b_.CreateBr(s->kind == hir::SK::break_ ? it->brk : it->cont);
                 break;
@@ -951,6 +983,12 @@ private:
             break;
         }
         case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)); break;
+        case hir::SK::take_state: {
+            auto *t = cast<hir::TakeState>(s);
+            if (t->taken) taken_.insert(t->local);
+            else taken_.erase(t->local);
+            break;
+        }
         case hir::SK::err_trace: {
             // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
             if (!checks()) break;
@@ -989,7 +1027,10 @@ private:
         llvm::BasicBlock *dflt = new_block("switch.default"), *end = new_block("switch.end");
         llvm::SwitchInst *inst = b_.CreateSwitch(key, dflt, (unsigned)sw->cases.size());
         std::vector<std::pair<llvm::BasicBlock *, const std::pair<llvm::APInt, llvm::APInt> *>> big;
+        TakenSet s0 = taken_;
+        std::optional<TakenSet> out;
         for (const hir::SwitchCase &c : sw->cases) {
+            taken_ = s0;
             llvm::BasicBlock *bb = new_block("switch.case");
             for (const llvm::APInt &v : c.values) inst->addCase(b_.getInt(v), bb);
             for (const std::string &name : c.errors) inst->addCase(b_.getInt16(P.error_code(name)), bb);
@@ -1006,8 +1047,12 @@ private:
             }
             b_.SetInsertPoint(bb);
             stmt_scoped(c.body);
-            if (!terminated()) b_.CreateBr(end);
+            if (!terminated()) {
+                if (!out) out = taken_;
+                b_.CreateBr(end);
+            }
         }
+        taken_ = s0;
         b_.SetInsertPoint(dflt);
         for (auto &[bb, r] : big) {
             llvm::Value *lo = sg ? b_.CreateICmpSGE(key, b_.getInt(r->first)) : b_.CreateICmpUGE(key, b_.getInt(r->first));
@@ -1018,11 +1063,15 @@ private:
         }
         if (sw->otherwise) {
             stmt_scoped(sw->otherwise);
-            if (!terminated()) b_.CreateBr(end);
+            if (!terminated()) {
+                if (!out) out = taken_;
+                b_.CreateBr(end);
+            }
         } else {
             if (checks()) panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", sw->span);
             b_.CreateUnreachable();
         }
+        taken_ = out ? *out : s0;
         b_.SetInsertPoint(end);
     }
 
@@ -1151,12 +1200,22 @@ private:
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
             b_.CreateCondBr(value(i->cond).a, then, els);
             b_.SetInsertPoint(then);
+            TakenSet s0 = taken_;
             emit_into(i->then, dst);
+            TakenSet s1 = taken_;
             b_.CreateBr(end);
             b_.SetInsertPoint(els);
+            taken_ = s0;
             emit_into(i->otherwise, dst);
+            if (i->otherwise->type->kind == TK::noreturn) taken_ = s1;
             b_.CreateBr(end);
             b_.SetInsertPoint(end);
+            return;
+        }
+        case hir::EK::take: {
+            auto *t = cast<hir::Take>(e);
+            taken_.insert(t->local);
+            emit_into(t->ref, dst);
             return;
         }
         case hir::EK::undef: return; // 不写：内存里是什么就是什么
@@ -1195,6 +1254,11 @@ private:
     llvm::Value *place(hir::Expr *e) {
         switch (e->kind) {
         case hir::EK::local: return locals_.at(cast<hir::LocalRef>(e)->local);
+        case hir::EK::take: {
+            auto *t = cast<hir::Take>(e);
+            taken_.insert(t->local);
+            return place(t->ref);
+        }
         case hir::EK::global: return global(cast<hir::GlobalRef>(e)->global);
         case hir::EK::deref: return value(cast<hir::Deref>(e)->ptr).a;
         case hir::EK::field: {
@@ -1315,7 +1379,7 @@ private:
             return {string_global(s), b_.getInt64(s.size())};
         }
         case hir::EK::undef: return poison(e->type);
-        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: {
+        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: case hir::EK::take: {
             llvm::Value *addr = place(e);
             return load(addr, e->type);
         }
@@ -1446,13 +1510,16 @@ private:
             b_.CreateCondBr(c, then, els);
             b_.SetInsertPoint(then);
             // 走不到后面的一支（return / continue 当表达式）不给值：它的入口给结果类型的 poison
+            TakenSet s0 = taken_;
             Val a = value(i->then);
             if (i->then->type->kind == TK::noreturn) a = poison(e->type);
+            TakenSet s1 = taken_;
             llvm::BasicBlock *then_end = b_.GetInsertBlock();
             b_.CreateBr(end);
             b_.SetInsertPoint(els);
+            taken_ = s0;
             Val d = value(i->otherwise);
-            if (i->otherwise->type->kind == TK::noreturn) d = poison(e->type);
+            if (i->otherwise->type->kind == TK::noreturn) d = poison(e->type), taken_ = s1;
             llvm::BasicBlock *els_end = b_.GetInsertBlock();
             b_.CreateBr(end);
             b_.SetInsertPoint(end);
@@ -1762,10 +1829,15 @@ private:
     llvm::DenseMap<const hir::Local *, llvm::Value *> locals_;
     std::vector<std::vector<hir::DeferStmt *>> scopes_; // 每层作用域登记的 defer / errdefer
     llvm::Value *cur_err_ = nullptr;                     // 正在生成的 errdefer 的错误编号（errdefer |e| 的 e）
+    // 正在生成的这条路上交出去的 scope 变量（Take / TakeState 改，分支处存一份、汇合处取走得到的一支）：
+    // 出口处跳过它们的 deinit，不生成运行时的标志位
+    using TakenSet = llvm::SmallPtrSet<const hir::Local *, 4>;
+    TakenSet taken_;
     struct LoopFrame {
         const hir::WhileStmt *loop;
         llvm::BasicBlock *brk, *cont;
-        size_t depth; // 循环外面那几层作用域的个数：break / continue 跑这一层以内的 defer
+        size_t depth;                 // 循环外面那几层作用域的个数：break / continue 跑这一层以内的 defer
+        std::optional<TakenSet> exit; // 第一个 break 时的状态
     };
     std::vector<LoopFrame> loops_;
     unsigned k_; // 生成哪个模块（Program::modules 的下标）

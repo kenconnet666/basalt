@@ -298,6 +298,35 @@ private:
         return d;
     }
 
+    // scope x … / scope(…) x : / = …（scope(1); 这样的是调叫 scope 的函数）
+    bool scope_decl_ahead() const {
+        size_t i = pos_ + 1;
+        if (i < t_.size() && t_[i].kind == Tok::l_paren) {
+            int depth = 0;
+            for (; i < t_.size(); i++) {
+                depth += bracket_delta(t_[i].kind);
+                if (depth == 0) break;
+            }
+            i++;
+        }
+        return i + 1 < t_.size() && t_[i].kind == Tok::identifier && (t_[i + 1].kind == Tok::eq || t_[i + 1].kind == Tok::colon);
+    }
+
+    Node *scope_decl(size_t start) {
+        advance(); // scope
+        llvm::ArrayRef<Node *> sargs = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
+        Span name_span;
+        StringRef name = expect_ident(&name_span);
+        auto *d = a_.make<VarDecl>(Span{}, name, name_span);
+        d->is_scope = true;
+        d->scope_args = sargs;
+        if (accept(Tok::colon)) d->type = type();
+        if (accept(Tok::eq)) d->value = expr();
+        expect(Tok::semicolon);
+        d->span = since(start);
+        return d;
+    }
+
     Node *var_decl(size_t start, bool is_pub, llvm::ArrayRef<Attr> at, bool top) {
         bool is_threadlocal = accept(Tok::kw_threadlocal);
         bool is_const = cur() == Tok::kw_const;
@@ -467,11 +496,7 @@ private:
         }
         case Tok::semicolon: advance(); return nullptr;
         case Tok::identifier:
-            if (is_ident("scope") && (peek(1) == Tok::identifier || peek(1) == Tok::l_paren)) {
-                Node *u = unsupported(start, "scope variables");
-                accept(Tok::semicolon);
-                return u;
-            }
+            if (is_ident("scope") && scope_decl_ahead()) return scope_decl(start);
             break;
         default: break;
         }
@@ -549,6 +574,14 @@ private:
             Node *e = prefix(flags);
             return a_.make<Try>(since(start), e);
         }
+        case Tok::identifier:
+            if (is_ident("take") && peek(1) == Tok::identifier) { // take x
+                advance();
+                Span ns;
+                StringRef name = expect_ident(&ns);
+                return a_.make<Take>(since(start), name, ns);
+            }
+            return postfix(primary(flags), flags);
         case Tok::kw_await: case Tok::kw_yield: advance(); return unsupported(start, "await / yield (coroutines)");
         case Tok::kw_comptime: advance(); return unsupported(start, "comptime");
         case Tok::star: case Tok::question: return type_prefix();

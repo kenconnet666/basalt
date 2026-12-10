@@ -21,6 +21,7 @@ struct Local {
     bool is_mut = false;   // var
     bool is_param = false;
     bool hidden = false;   // 编译器自己加的（for 的下标、长度）：不进调试信息
+    bool is_scope = false; // scope 变量：块结束时调 deinit，能交出去（syntax.md 第 10.1 节）
     unsigned param_index = 0;
 };
 
@@ -90,6 +91,7 @@ enum class EK : u8 {
     err_code,
     err_value,
     current_error,
+    take,
 };
 
 struct Expr {
@@ -275,6 +277,12 @@ struct ErrValue : ExprOf<EK::err_value> {
     ErrValue(Type *t, Span s, Expr *e) : ExprOf(t, s), eu(e) {}
 };
 struct CurrentError : ExprOf<EK::current_error> { using ExprOf::ExprOf; };
+// take x（return x 也是）：值就是 x；从这里起这条路上 x 交出去了，出口不再 deinit（交给的函数返回错误时由 TakeState 交回来）
+struct Take : ExprOf<EK::take> {
+    Local *local;
+    Expr *ref; // x 的 LocalRef：生成时照它取值、取位置
+    Take(Span s, Local *l, Expr *r) : ExprOf(l->type, s), local(l), ref(r) {}
+};
 // 先跑一段语句再取值：switch 当值时结果放进隐藏的局部变量，值就是它；return / break / continue 当表达式时值是 noreturn 的 Undef
 struct StmtExpr : ExprOf<EK::stmt_expr> {
     Block *body;
@@ -284,7 +292,7 @@ struct StmtExpr : ExprOf<EK::stmt_expr> {
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len, switch_, err_trace };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len, switch_, err_trace, take_state };
 
 struct Stmt {
     SK kind;
@@ -329,6 +337,7 @@ struct WhileStmt : StmtOf<SK::while_> {
     Expr *cond = nullptr; // 为空：一直转（或者 once）
     Stmt *cont = nullptr; // continue 先跳到这里
     Stmt *body = nullptr;
+    Stmt *on_exit = nullptr; // 条件不成立、出循环的那条路上先跑的（只在 break 的路上交出去时，这条路上释放，handover.cpp 补的）
     bool once = false;    // 带标签的块：体走完就出来
     explicit WhileStmt(Span s) : StmtOf(s) {}
 };
@@ -350,7 +359,14 @@ struct ReturnStmt : StmtOf<SK::return_> {
 struct DeferStmt : StmtOf<SK::defer> {
     Stmt *body;
     bool on_error = false;     // errdefer：只在出错离开时跑
+    Local *owner = nullptr;    // scope 变量的 deinit：这条路上它交出去了就不跑
     DeferStmt(Span s, Stmt *b, bool err = false) : StmtOf(s), body(b), on_error(err) {}
+};
+// scope 变量交没交出去：taken = false 是又回到手里（交给的函数返回了错误），true 跟在汇合前补的释放后面（不生成代码）
+struct TakeState : StmtOf<SK::take_state> {
+    Local *local;
+    bool taken;
+    TakeState(Span s, Local *l, bool t) : StmtOf(s), local(l), taken(t) {}
 };
 // 错误返回追踪（第 10.2 节，debug 档）：return error.x 从头记（begin），try 往上交时接着记
 struct ErrTraceStmt : StmtOf<SK::err_trace> {

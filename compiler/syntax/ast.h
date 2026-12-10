@@ -35,6 +35,7 @@ enum class NK : u8 {
     error_lit,  // error.name
     try_expr,
     catch_expr,
+    take_expr,
     call,
     builtin_call,
     binary,
@@ -349,8 +350,16 @@ struct VarDecl : NodeOf<NK::var_decl> {
     Span name_span;
     Node *type = nullptr, *value = nullptr; // 都可以为空（var x: T; 没有初值）
     bool is_const = false, is_pub = false, is_threadlocal = false, is_extern = false;
+    bool is_scope = false;               // scope x = …：块结束时调 x.deinit(…)
+    llvm::ArrayRef<Node *> scope_args;   // scope(a, b) x = … 的 a, b：deinit 的实参
     llvm::ArrayRef<Attr> attrs;
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
+};
+// take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）
+struct Take : NodeOf<NK::take_expr> {
+    StringRef name;
+    Span name_span;
+    Take(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 struct Param {
     StringRef name;
