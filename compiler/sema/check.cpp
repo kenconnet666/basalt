@@ -13,6 +13,7 @@
 #include <llvm/Support/Path.h>
 
 #include <cmath>
+#include <set>
 
 #include <optional>
 
@@ -75,6 +76,7 @@ struct World {
     Diags &D;
     hir::Program &P;
     std::vector<std::unique_ptr<Checker>> mods; // 和 units 一一对应
+    std::set<std::string> errors;               // 程序里出现过的错误名字（检查完按名字编号）
 };
 
 class Checker {
@@ -95,8 +97,10 @@ public:
     void find_main() {
         if (Symbol *m = lookup_symbol("main"); m && m->kind == Symbol::Kind::fn && m->fn && m->fn->type) {
             FnType *t = m->fn->type;
-            if (!t->params.empty() || (t->ret->kind != TK::void_ && t->ret->kind != TK::noreturn && t->ret->kind != TK::error)) {
-                D.error("S002", m->fn->decl->name_span, "main must be 'pub fn main() void' (main returning an error comes in batch 2)");
+            auto *eu = dyn_cast<ErrorUnionType>(t->ret);
+            bool ok_ret = t->ret->kind == TK::void_ || t->ret->kind == TK::noreturn || t->ret->kind == TK::error || (eu && eu->payload->kind == TK::void_);
+            if (!t->params.empty() || !ok_ret) {
+                D.error("S002", m->fn->decl->name_span, "main must be 'pub fn main() void' or 'pub fn main() !void'");
             } else {
                 P.main = m->fn;
                 m->fn->is_main = true;
@@ -133,7 +137,8 @@ private:
                 Symbol s{};
                 s.decl = n;
                 s.is_pub = v->is_pub;
-                s.kind = (v->is_const && v->value && isa<ContainerTypeExpr>(v->value)) ? Symbol::Kind::type : Symbol::Kind::global;
+                bool is_type = v->is_const && v->value && (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value));
+                s.kind = is_type ? Symbol::Kind::type : Symbol::Kind::global;
                 add_symbol(v->name, v->name_span, s);
             } else if (auto *f = dyn_cast<FnDecl>(n)) {
                 Symbol s{};
@@ -179,6 +184,10 @@ private:
         switch (s.kind) {
         case Symbol::Kind::type: {
             auto *v = cast<VarDecl>(s.decl);
+            if (auto *es = dyn_cast<ErrorSetExpr>(v->value)) {
+                s.type = error_set(es, v->name.str());
+                break;
+            }
             NamedType *t = new_named(cast<ContainerTypeExpr>(v->value), v->name);
             s.type = t;
             resolve_named(t);
@@ -240,6 +249,26 @@ private:
     std::string symbol_name(StringRef name, NamedType *owner) const {
         if (owner) return owner->name + "." + name.str();
         return prefix_ + "." + name.str();
+    }
+
+    void note_error(StringRef name) {
+        if (!name.empty()) W.errors.insert(name.str());
+    }
+
+    // error { a, b }：每个名字登记进全程序的错误表
+    ErrorSetType *error_set(const ErrorSetExpr *es, std::string display) {
+        std::vector<std::string> names;
+        for (size_t i = 0; i < es->names.size(); i++) {
+            StringRef nm = es->names[i];
+            if (nm.empty()) continue;
+            if (std::find(names.begin(), names.end(), nm.str()) != names.end()) {
+                D.error("S003", es->spans[i], "'" + nm + "' is listed twice in the error set");
+                continue;
+            }
+            names.push_back(nm.str());
+            note_error(nm);
+        }
+        return T.new_error_set(std::move(names), std::move(display));
     }
 
     NamedType *new_named(const ContainerTypeExpr *decl, StringRef name) {
@@ -606,6 +635,29 @@ private:
             resolve_named(t);
             return t;
         }
+        case NK::error_set_type: {
+            auto *es = cast<ErrorSetExpr>(n);
+            std::string display = "error{";
+            for (size_t i = 0; i < es->names.size(); i++) display += (i ? ", " : "") + es->names[i].str();
+            return error_set(es, display + "}");
+        }
+        case NK::error_union_type: {
+            // E!T；!T 是"任何错误"
+            auto *u = cast<ErrorUnionTypeExpr>(n);
+            ErrorSetType *set = T.any_error();
+            if (u->set) {
+                Type *s = resolve_type(u->set);
+                if (auto *es = dyn_cast<ErrorSetType>(s)) set = es;
+                else if (s->kind != TK::error) D.error("S002", u->set->span, "'E!T' needs an error set before '!', found " + type_name(s));
+            }
+            Type *p = resolve_type(u->payload);
+            if (p->kind == TK::error) return p;
+            if (p->kind == TK::noreturn || isa<ErrorUnionType>(p) || isa<ErrorSetType>(p)) {
+                D.error("S002", u->payload->span, "'!" + type_name(p) + "' isn't a type: an error union carries a value (or void)");
+                return T.error();
+            }
+            return T.error_union(set, p);
+        }
         case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return T.error();
         case NK::error_node: return T.error();
         case NK::field: {
@@ -642,7 +694,7 @@ private:
             auto *u = cast<hir::UnionInit>(e);
             return !u->payload || is_constant(u->payload);
         }
-        case hir::EK::opt_none: return true;
+        case hir::EK::opt_none: case hir::EK::error_const: return true;
         case hir::EK::opt_wrap: return is_constant(cast<hir::OptWrap>(e)->value);
         case hir::EK::cast: {
             auto *c = cast<hir::Cast>(e);
@@ -695,6 +747,38 @@ private:
         if (!to || e->type == to || to->kind == TK::error || e->type->kind == TK::error) return e;
         Type *from = e->type;
         if (from->kind == TK::noreturn) return e;
+        if (auto *ts = dyn_cast<ErrorSetType>(to); ts && isa<ErrorSetType>(from)) {
+            // 错误集 → 装得下它的错误集
+            auto *fs = cast<ErrorSetType>(from);
+            if (fs->subset_of(ts)) return P.make<hir::Cast>(to, e->span, hir::CastKind::error_set, e, false);
+            std::string missing;
+            unsigned n = 0;
+            for (const std::string &nm : fs->names)
+                if (!ts->has(nm)) missing += (n++ ? ", " : "") + std::string("error.") + nm;
+            if (fs->any) missing = "any error", n = 1;
+            D.error("S002", e->span, missing + (n == 1 ? " is" : " are") + " not in " + type_name(to));
+            return P.make<hir::Undef>(T.error(), e->span);
+        }
+        if (auto *tu = dyn_cast<ErrorUnionType>(to)) {
+            if (auto *fu = dyn_cast<ErrorUnionType>(from)) {
+                // E1!T → E2!T：值一样、错误装得下
+                if (fu->payload == tu->payload) {
+                    hir::Expr *c = coerce(P.make<hir::Undef>(fu->set, e->span), tu->set); // 只为了照错误集的说法报
+                    if (c->type->kind == TK::error) return c;
+                    return P.make<hir::Cast>(to, e->span, hir::CastKind::error_set, e, false);
+                }
+                D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from));
+                return P.make<hir::Undef>(T.error(), e->span);
+            }
+            if (isa<ErrorSetType>(from)) { // return error.x
+                hir::Expr *c = coerce(e, tu->set);
+                if (c->type->kind == TK::error) return c;
+                return P.make<hir::ErrWrapErr>(to, e->span, c);
+            }
+            hir::Expr *inner = coerce(e, tu->payload); // T → E!T
+            if (inner->type->kind == TK::error) return inner;
+            return P.make<hir::ErrWrapOk>(to, e->span, inner);
+        }
         if (auto *ot = dyn_cast<OptionalType>(to)) {
             if (auto *fo = dyn_cast<OptionalType>(from)) {
                 // ?*T → ?*const T
@@ -756,6 +840,12 @@ private:
         if (ta->kind == TK::error || tb->kind == TK::error) return false;
         if (ta == tb) return true;
         if (ta->kind == TK::noreturn || tb->kind == TK::noreturn) return true; // 走不到后面的一边不给值：类型是另一边的（unified_type）
+        if (auto *sa = dyn_cast<ErrorSetType>(ta), *sb = dyn_cast<ErrorSetType>(tb); sa && sb) {
+            // e == error.x：小的落到大的上（不在里面的由 coerce 报）
+            if (sa->subset_of(sb) && !sb->subset_of(sa)) a = coerce(a, tb);
+            else b = coerce(b, ta);
+            return a->type->kind != TK::error && b->type->kind != TK::error;
+        }
         if (ta->is_untyped() && tb->is_untyped()) {
             if (ta->kind == TK::untyped_int) a = P.make<hir::FloatConst>(T.untyped_float(), a->span, (double)cast<hir::IntConst>(a)->value.getSExtValue());
             else b = P.make<hir::FloatConst>(T.untyped_float(), b->span, (double)cast<hir::IntConst>(b)->value.getSExtValue());
@@ -889,12 +979,20 @@ private:
         if (f->is_arrow) {
             hir::Expr *v = expr(f->body, ret->kind == TK::void_ ? nullptr : ret);
             if (ret->kind == TK::void_) body->stmts.push_back(P.make<hir::ExprStmt>(f->body->span, v));
-            else body->stmts.push_back(P.make<hir::ReturnStmt>(f->body->span, v));
+            else body->stmts.push_back(make_return(f->body->span, v));
         } else {
             for (Node *s : cast<Block>(f->body)->stmts) push_stmt(body, s);
         }
         fn->body = body;
-        if (ret->kind != TK::void_ && ret->kind != TK::error && !terminates(body)) {
+        // !void 走到末尾就是没错
+        auto *reu = dyn_cast<ErrorUnionType>(ret);
+        bool void_err = reu && reu->payload->kind == TK::void_;
+        if (void_err && !terminates(body)) {
+            Span end = f->body->span;
+            end.begin = end.end > 0 ? end.end - 1 : end.end;
+            body->stmts.push_back(P.make<hir::ReturnStmt>(end, P.make<hir::ErrWrapOk>(reu, end, nullptr)));
+        }
+        if (ret->kind != TK::void_ && ret->kind != TK::error && !void_err && !terminates(body)) {
             Span end = f->body->span;
             end.begin = end.end > 0 ? end.end - 1 : end.end;
             if (ret->kind == TK::noreturn) D.error("S014", end, "a noreturn function must not reach its end");
@@ -930,10 +1028,17 @@ private:
         case NK::var_decl: return local_var(cast<VarDecl>(n));
         case NK::defer_stmt: {
             auto *d = cast<Defer>(n);
+            auto *eu = dyn_cast<ErrorUnionType>(cur_fn_->type->ret);
+            if (d->on_error && !eu && cur_fn_->type->ret->kind != TK::error)
+                D.error("S002", n->span, "'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
             ++defer_depth_;
-            hir::Stmt *body = branch(d->body);
+            hir::Stmt *body = nullptr;
+            if (d->on_error && d->capture && eu)
+                body = capture_body(d->body, *d->capture, P.make<hir::CurrentError>(eu->set, d->capture->span)); // errdefer |e|
+            else
+                body = branch(d->body);
             --defer_depth_;
-            return P.make<hir::DeferStmt>(n->span, body);
+            return P.make<hir::DeferStmt>(n->span, body, d->on_error);
         }
         case NK::assign: return assign(cast<Assign>(n));
         case NK::block: {
@@ -948,14 +1053,15 @@ private:
         }
         case NK::if_expr: {
             auto *i = cast<If>(n);
-            if (i->else_capture) unsupported(i->else_capture->span, "else with a capture (errors)");
-            if (i->capture) {
-                // if (opt) |v| A else B
+            if (i->capture || i->else_capture) {
+                // if (opt) |v| A else B、if (res) |v| A else |e| B
                 auto *outer = P.make<hir::Block>(n->span);
-                hir::Expr *payload = nullptr;
-                hir::Expr *has = capture_subject(i->cond, *i->capture, outer, payload);
-                hir::Stmt *then = capture_body(i->then, *i->capture, payload);
-                hir::Stmt *otherwise = i->otherwise ? branch(i->otherwise) : nullptr;
+                hir::Expr *payload = nullptr, *err = nullptr;
+                hir::Expr *has = cond_capture(i->cond, i->capture, i->else_capture, outer, payload, err);
+                hir::Stmt *then = i->capture ? capture_body(i->then, *i->capture, payload) : branch(i->then);
+                hir::Stmt *otherwise = !i->otherwise ? nullptr
+                                       : i->else_capture ? capture_body(i->otherwise, *i->else_capture, err)
+                                                         : branch(i->otherwise);
                 outer->stmts.push_back(P.make<hir::IfStmt>(n->span, has ? has : P.make<hir::BoolConst>(T.bool_t(), n->span, false), then, otherwise));
                 return outer;
             }
@@ -972,6 +1078,8 @@ private:
             if (defer_depth_) D.error("S013", n->span, "'return' can't leave a defer block");
             Type *ret = cur_fn_->type->ret;
             if (!r->value) {
+                if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_)
+                    return P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapOk>(eu, n->span, nullptr)); // !void 的 return;：没错
                 if (ret->kind != TK::void_ && ret->kind != TK::error)
                     D.error("S002", n->span, "'" + cur_fn_->display + "' returns " + type_name(ret) + "; 'return' needs a value");
                 return P.make<hir::ReturnStmt>(n->span, nullptr);
@@ -980,7 +1088,7 @@ private:
                 D.error("S002", r->value->span, "'" + cur_fn_->display + "' returns void; remove the value");
                 return P.make<hir::ReturnStmt>(n->span, nullptr);
             }
-            return P.make<hir::ReturnStmt>(n->span, expr(r->value, ret));
+            return make_return(n->span, expr(r->value, ret));
         }
         case NK::break_expr: {
             auto *b = cast<Break>(n);
@@ -1011,9 +1119,25 @@ private:
         }
     }
 
+    // return v：返回错误时先记一处追踪（error.x 从头记，转交别的错误接着记），并标上是不是出错的路（errdefer 要用）
+    hir::Stmt *make_return(Span span, hir::Expr *v) {
+        if (auto *w = dyn_cast<hir::ErrWrapErr>(v)) {
+            const hir::Expr *code = w->code;
+            while (auto *c = dyn_cast<hir::Cast>(code)) code = c->value;
+            auto *b = P.make<hir::Block>(span);
+            b->stmts.push_back(P.make<hir::ErrTraceStmt>(span, isa<hir::ErrorConst>(code)));
+            b->stmts.push_back(P.make<hir::ReturnStmt>(span, v, hir::ErrPath::err));
+            return b;
+        }
+        hir::ErrPath path = isa<ErrorUnionType>(v->type) && !isa<hir::ErrWrapOk>(v) ? hir::ErrPath::unknown : hir::ErrPath::ok;
+        return P.make<hir::ReturnStmt>(span, v, path);
+    }
+
     hir::Stmt *expr_stmt(hir::Expr *e, Span span) {
         TK k = e->type->kind;
-        if (k != TK::void_ && k != TK::noreturn && k != TK::error)
+        if (k == TK::error_union)
+            D.error("S002", span, "the error of this call is ignored: handle it with 'try' or 'catch', or discard it with '_ = …'");
+        else if (k != TK::void_ && k != TK::noreturn && k != TK::error)
             D.error("S002", span, "the value (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
         return P.make<hir::ExprStmt>(span, e);
     }
@@ -1115,9 +1239,8 @@ private:
 
     // if (opt) |v| / while (opt) |v| 的条件：可选算一次存进隐藏变量（|*v| 时要原来的位置）；
     // 返回"有值"，payload 是捕获拿到的东西；不对时报错、返回空
-    hir::Expr *capture_subject(const Node *cond, const Capture &c, hir::Block *pre, hir::Expr *&payload) {
+    hir::Expr *capture_subject(hir::Expr *o, const Node *cond, const Capture &c, hir::Block *pre, hir::Expr *&payload) {
         payload = nullptr;
-        hir::Expr *o = check(cond, nullptr);
         auto *ot = dyn_cast<OptionalType>(o->type);
         if (!ot) {
             if (o->type->kind != TK::error) D.error("S002", cond->span, "a capture '|x|' needs an optional here, found " + type_name(o->type));
@@ -1139,6 +1262,27 @@ private:
         pre->stmts.push_back(P.make<hir::VarStmt>(cond->span, tmp, o));
         payload = P.make<hir::OptValue>(ot->elem, c.span, P.make<hir::LocalRef>(cond->span, tmp), false);
         return P.make<hir::OptHas>(T.bool_t(), cond->span, P.make<hir::LocalRef>(cond->span, tmp));
+    }
+
+    // if (x) |v| A else |e| B 的条件：x 是可选（|v| 是值），或者错误联合（|v| 是值、else |e| 是错误，要写 else |e|）；
+    // 返回"走 then"的条件，payload / err 是两个捕获拿到的东西
+    hir::Expr *cond_capture(const Node *cond, const Capture *c, const Capture *else_c, hir::Block *pre, hir::Expr *&payload, hir::Expr *&err) {
+        payload = err = nullptr;
+        hir::Expr *o = check(cond, nullptr);
+        if (auto *eu = dyn_cast<ErrorUnionType>(o->type)) {
+            if (!else_c) D.error("S002", cond->span, "an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
+            hir::Local *tmp = hidden_local("__res", eu, cond->span, false);
+            pre->stmts.push_back(P.make<hir::VarStmt>(cond->span, tmp, o));
+            auto ref = [&] { return P.make<hir::LocalRef>(cond->span, tmp); };
+            if (c && c->by_ref) D.error("S002", c->span, "'|*x|' isn't supported on an error union; write '|x|'");
+            else if (c && eu->payload->kind != TK::void_) payload = P.make<hir::ErrValue>(eu->payload, c->span, ref());
+            else if (c && !c->destructure && c->name != "_") D.error("S002", c->span, type_name(eu) + " carries no value to capture");
+            err = P.make<hir::ErrCode>(eu->set, cond->span, ref());
+            return P.make<hir::Unary>(T.bool_t(), cond->span, hir::UnOp::not_, P.make<hir::ErrIsErr>(T.bool_t(), cond->span, ref()));
+        }
+        if (else_c && o->type->kind != TK::error) D.error("S002", else_c->span, "'else |e|' needs an error union, found " + type_name(o->type));
+        if (!c) return o->type->kind == TK::bool_ ? o : nullptr;
+        return capture_subject(o, cond, *c, pre, payload);
     }
 
     // 捕获登记成当前作用域的局部变量（出错时照样登记，类型是出过错的）
@@ -1172,7 +1316,7 @@ private:
             loops_.push_back({w->label, s, false});
             auto *body = P.make<hir::Block>(w->body->span);
             hir::Expr *payload = nullptr;
-            if (hir::Expr *has = capture_subject(w->cond, *w->capture, body, payload))
+            if (hir::Expr *has = capture_subject(check(w->cond, nullptr), w->cond, *w->capture, body, payload))
                 body->stmts.push_back(P.make<hir::IfStmt>(w->span, P.make<hir::Unary>(T.bool_t(), w->span, hir::UnOp::not_, has), P.make<hir::BreakStmt>(w->span, s), nullptr));
             if (w->cont) {
                 scopes_.emplace_back();
@@ -1420,11 +1564,13 @@ private:
         Type *st = subj->type;
         auto *ut = dyn_cast<UnionType>(st);
         auto *et = dyn_cast<EnumType>(st);
+        auto *es = dyn_cast<ErrorSetType>(st);
         IntType *it = int_repr(st);
         bool is_bool = st->kind == TK::bool_;
-        bool usable = ut || it || is_bool;
+        bool usable = ut || it || is_bool || es;
         if (!usable && st->kind != TK::error)
-            D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions and bool)");
+            D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors and bool)");
+        std::set<std::string> seen_errors; // 在错误上 switch：已经处理的错误名字
         // |*x| 改的是被 switch 的东西：它得是能改的位置
         bool by_ref = false;
         for (const Prong &pr : sw->prongs)
@@ -1438,7 +1584,7 @@ private:
             outer->stmts.push_back(P.make<hir::VarStmt>(sw->operand->span, tmp, subj));
             subj = P.make<hir::LocalRef>(sw->operand->span, tmp);
         }
-        unsigned bits = ut ? ut->tag->tag->bits : it ? it->bits : 1;
+        unsigned bits = ut ? ut->tag->tag->bits : it ? it->bits : es ? 16 : 1;
         bool sg = !ut && it && it->is_signed;
         auto *out = P.make<hir::SwitchStmt>(sw->span, ut ? P.make<hir::TagOf>(ut->tag, subj->span, subj) : subj);
         std::vector<std::pair<APInt, APInt>> seen; // 已经处理的值（闭区间）
@@ -1462,6 +1608,25 @@ private:
             }
             for (Node *item : pr.items) {
                 if (!usable) break;
+                if (es) {
+                    // error.name：按名字记，编号生成时查
+                    auto *lit = dyn_cast<ErrorLit>(item);
+                    if (!lit) {
+                        D.error("S002", item->span, "a prong on an error names it: 'error.name'");
+                        continue;
+                    }
+                    note_error(lit->name);
+                    if (!es->has(lit->name)) {
+                        D.error("S002", item->span, "error." + lit->name + " is not in " + type_name(es));
+                        continue;
+                    }
+                    if (!seen_errors.insert(lit->name.str()).second) {
+                        D.error("S003", item->span, "'error." + lit->name + "' is already handled");
+                        continue;
+                    }
+                    cs.errors.push_back(lit->name.str());
+                    continue;
+                }
                 if (auto *r = dyn_cast<SwitchRange>(item)) {
                     if (!it || et) {
                         D.error("S002", item->span, "a range ('a...b') works on integers");
@@ -1541,7 +1706,13 @@ private:
         if (result && !typed) result->type = T.noreturn_t(); // 每个分支都走不到后面
         // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；不然要有 else
         if (usable && !has_else) {
-            if (ut || et) {
+            if (es) {
+                std::string missing;
+                for (const std::string &nm : es->names)
+                    if (!seen_errors.count(nm)) missing += (missing.empty() ? "" : ", ") + std::string("error.") + nm;
+                if (es->any) D.error("S021", sw->span, "switch on any error needs an 'else' prong");
+                else if (!missing.empty()) D.error("S021", sw->span, "switch doesn't handle " + missing + " (or add an 'else' prong)");
+            } else if (ut || et) {
                 const EnumType *e = ut ? ut->tag : et;
                 std::string missing;
                 for (const EnumMember &m : e->members) {
@@ -1697,7 +1868,7 @@ private:
         case NK::null_lit:
             if (auto *ot = dyn_cast_or_null<OptionalType>(expected)) return P.make<hir::OptNone>(ot, n->span);
             if (expected && expected->kind == TK::error) return error_expr(n->span);
-            if (expected) D.error("S002", n->span, "'null' is an optional's empty value, but " + type_name(expected) + " is expected");
+            if (expected) D.error("S002", n->span, "'null' needs an optional type ('?T'), but " + type_name(expected) + " is expected");
             else D.error("S006", n->span, "'null' needs a type to land on: give the variable an optional type ('?T')");
             return error_expr(n->span);
         case NK::undefined_lit:
@@ -1752,6 +1923,13 @@ private:
             return init(ty, t->items, n->span);
         }
         case NK::enum_lit: return enum_lit(cast<EnumLit>(n), expected);
+        case NK::error_lit: {
+            auto *e = cast<ErrorLit>(n);
+            note_error(e->name);
+            return P.make<hir::ErrorConst>(T.error_literal(e->name), n->span, e->name.str());
+        }
+        case NK::try_expr: return try_expr(cast<Try>(n));
+        case NK::catch_expr: return catch_expr(cast<Catch>(n));
         case NK::switch_expr: return switch_value(cast<Switch>(n), expected);
         case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return error_expr(n->span);
         case NK::error_node: return error_expr(n->span);
@@ -1765,6 +1943,7 @@ private:
             return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, b, P.make<hir::Undef>(T.noreturn_t(), n->span));
         }
         case NK::self_type: case NK::ptr_type: case NK::slice_type: case NK::array_type: case NK::optional_type: case NK::container_type:
+        case NK::error_set_type: case NK::error_union_type:
             D.error("S002", n->span, "a type can't be used as a value here");
             return error_expr(n->span);
         default: D.error("S002", n->span, "this can't be used as a value"); return error_expr(n->span);
@@ -2206,6 +2385,62 @@ private:
         return P.make<hir::IntConst>(T.untyped_int(), span, r);
     }
 
+    // try e：e 是错误时记一处追踪、原样往上交（函数要返回错误联合，错误集要装得下），不是时是它的值
+    hir::Expr *try_expr(const Try *n) {
+        hir::Expr *a = check(n->value, nullptr);
+        auto *eu = dyn_cast<ErrorUnionType>(a->type);
+        if (!eu) {
+            if (a->type->kind != TK::error) D.error("S002", n->span, "'try' needs an error union, found " + type_name(a->type));
+            return error_expr(n->span);
+        }
+        auto *fu = dyn_cast<ErrorUnionType>(cur_fn_->type->ret);
+        if (!fu && cur_fn_->type->ret->kind != TK::error)
+            D.error("S020", n->span, "'try' passes the error on: the function must return an error union ('!T')");
+        if (defer_depth_) D.error("S013", n->span, "'try' can't leave a defer block");
+        hir::Local *tmp = hidden_local("__res", eu, n->value->span, false);
+        auto ref = [&] { return P.make<hir::LocalRef>(n->value->span, tmp); };
+        auto *pre = P.make<hir::Block>(n->span);
+        pre->stmts.push_back(P.make<hir::VarStmt>(n->value->span, tmp, a));
+        if (fu) {
+            hir::Expr *code = coerce(P.make<hir::ErrCode>(eu->set, n->span, ref()), fu->set);
+            auto *up = P.make<hir::Block>(n->span);
+            up->stmts.push_back(P.make<hir::ErrTraceStmt>(n->span, false));
+            up->stmts.push_back(P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapErr>(fu, n->span, code), hir::ErrPath::err));
+            pre->stmts.push_back(P.make<hir::IfStmt>(n->span, P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref()), up, nullptr));
+        }
+        hir::Expr *v = eu->payload->kind == TK::void_ ? (hir::Expr *)P.make<hir::Undef>(T.void_t(), n->span) : P.make<hir::ErrValue>(eu->payload, n->span, ref());
+        return P.make<hir::StmtExpr>(eu->payload, n->span, pre, v);
+    }
+
+    // e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
+    hir::Expr *catch_expr(const Catch *n) {
+        hir::Expr *a = check(n->lhs, nullptr);
+        auto *eu = dyn_cast<ErrorUnionType>(a->type);
+        if (!eu) {
+            if (a->type->kind != TK::error) D.error("S002", n->op_span, "'catch' needs an error union on the left, found " + type_name(a->type));
+            return error_expr(n->span);
+        }
+        hir::Local *tmp = hidden_local("__res", eu, n->lhs->span, false);
+        auto ref = [&] { return P.make<hir::LocalRef>(n->lhs->span, tmp); };
+        auto *pre = P.make<hir::Block>(n->span);
+        pre->stmts.push_back(P.make<hir::VarStmt>(n->lhs->span, tmp, a));
+        hir::Expr *is_err = P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref());
+        auto code = [&] { return P.make<hir::ErrCode>(eu->set, n->span, ref()); };
+        if (eu->payload->kind == TK::void_) {
+            hir::Stmt *eb = n->capture ? capture_body(n->rhs, *n->capture, code()) : branch(n->rhs);
+            pre->stmts.push_back(P.make<hir::IfStmt>(n->span, is_err, eb, nullptr));
+            return P.make<hir::StmtExpr>(T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
+        }
+        scopes_.emplace_back();
+        auto *eb = P.make<hir::Block>(n->rhs->span);
+        if (n->capture) bind_capture(*n->capture, code(), eb);
+        hir::Expr *b = coerce(check(n->rhs, eu->payload), eu->payload);
+        scopes_.pop_back();
+        if (!eb->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->rhs->span, eb, b);
+        hir::Expr *res = P.make<hir::IfExpr>(eu->payload, n->span, is_err, b, P.make<hir::ErrValue>(eu->payload, n->span, ref()));
+        return P.make<hir::StmtExpr>(eu->payload, n->span, pre, res);
+    }
+
     // a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
     hir::Expr *orelse(const Binary *n) {
         hir::Expr *a = check(n->lhs, nullptr);
@@ -2327,7 +2562,7 @@ private:
             if (swapped) std::swap(a, b);
             if (!unify(a, b, n->op_span)) return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
             Type *t = a->type;
-            bool ok = t->is_numeric() || (eq_ne && (t->kind == TK::bool_ || isa<PointerType>(t) || isa<EnumType>(t)));
+            bool ok = t->is_numeric() || (eq_ne && (t->kind == TK::bool_ || isa<PointerType>(t) || isa<EnumType>(t) || isa<ErrorSetType>(t)));
             if (!ok) {
                 D.error("S002", n->op_span, "can't compare " + type_name(t) + " with '" + tok_text(k) + "'");
                 return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
@@ -2495,11 +2730,10 @@ private:
             D.error("S002", n->span, "'if' used as a value needs an 'else'");
             return error_expr(n->span);
         }
-        if (n->else_capture) unsupported(n->else_capture->span, "else with a capture (errors)");
         auto *pre = P.make<hir::Block>(n->span);
-        hir::Expr *cond = nullptr, *payload = nullptr;
-        if (n->capture) {
-            cond = capture_subject(n->cond, *n->capture, pre, payload);
+        hir::Expr *cond = nullptr, *payload = nullptr, *err = nullptr;
+        if (n->capture || n->else_capture) {
+            cond = cond_capture(n->cond, n->capture, n->else_capture, pre, payload, err);
             if (!cond) cond = P.make<hir::BoolConst>(T.bool_t(), n->span, false);
         } else {
             cond = expr(n->cond, T.bool_t());
@@ -2511,7 +2745,11 @@ private:
         hir::Expr *a = check(n->then, expected);
         scopes_.pop_back();
         bool a_open = a->type->is_untyped() || a->type->kind == TK::noreturn;
+        scopes_.emplace_back();
+        auto *ebk = P.make<hir::Block>(n->otherwise->span);
+        if (n->else_capture) bind_capture(*n->else_capture, err, ebk);
         hir::Expr *b = check(n->otherwise, expected ? expected : (a_open ? nullptr : a->type));
+        scopes_.pop_back();
         if (expected) {
             a = coerce(a, expected);
             b = coerce(b, expected);
@@ -2524,6 +2762,7 @@ private:
             return error_expr(n->span);
         }
         if (!tb->stmts.empty()) a = P.make<hir::StmtExpr>(a->type, n->then->span, tb, a);
+        if (!ebk->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->otherwise->span, ebk, b);
         hir::Expr *res = P.make<hir::IfExpr>(t, n->span, cond, a, b);
         return pre->stmts.empty() ? res : P.make<hir::StmtExpr>(t, n->span, pre, res);
     }
@@ -2619,7 +2858,7 @@ private:
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}};
+    World w{units, types, diags, *prog, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
@@ -2628,6 +2867,11 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
     for (auto &m : w.mods) m->resolve_decls();
     for (auto &m : w.mods) m->check_bodies();
     if (!w.mods.empty()) w.mods[0]->find_main();
+    // 错误的编号：名字排好序从 1 起（std::set 本来就是排好的）
+    for (const std::string &e : w.errors) {
+        prog->error_codes[e] = (u16)prog->error_names.size();
+        prog->error_names.push_back(e);
+    }
     return prog;
 }
 

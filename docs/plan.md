@@ -49,7 +49,7 @@
 | | 名字和 import | 🟡 | 规则在 build.md 第 1 节。第一批做了：`std.io`（临时的 print）、`import .x;` / `import .文件夹.x;`（这个文件旁边的、文件夹的 `index.bsl`）、互相 import、`pub` 才看得见（S017），用例 `run/modules.bsl`、`sema/modules.bsl`；第二批：`..`、带名字的 import（`.{List}`、`as`、`.*`）、`pub import` 转出、包里的兄弟文件免写 import、`auto import`（跟 `package.jsonc`）、没用到的 import 警告 |
 | | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；几个序列一起的 `for` 在循环前查一样长（debug 档，`run/for_len.bsl`） |
 | | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
-| | 错误和可选、`scope`（含交出去）、`errdefer` | 🟡 | 第二批：可选做了（`?T`、`null`、`orelse`、`.?`、`== null`、`if` / `while` 的捕获和 `\|*v\|`、`?.` 链；`return` / `break` / `continue` / `unreachable` 当表达式）；错误、`errdefer`、`scope` 在做 |
+| | 错误和可选、`scope`（含交出去）、`errdefer` | 🟡 | 第二批：可选做了（`?T`、`null`、`orelse`、`.?`、`== null`、`if` / `while` 的捕获和 `\|*v\|`、`?.` 链；`return` / `break` / `continue` / `unreachable` 当表达式）；错误做了（错误集、`anyerror`、`E!T` / `!T`、`try`、`catch` 和 `\|e\|`、`if … else \|e\|`、`errdefer` 和 `errdefer \|e\|`、在错误上 `switch`、丢掉错误联合报错、`main` 返回错误时打错误名和错误返回追踪）；`#error_name` 跟内建第四批；`scope` 在做 |
 | | 枚举、带标签的联合、`switch`（守卫、嵌套模式、元组） | 🟡 | 第二批：枚举（写值、按范围选标签类型、和整数 `as` 互转、debug 档查）、带标签的联合（`union(enum)` / `union(E)`、读变体 debug 档查标签、和 `.名字` 比）、`switch`（当语句和当值、区间、捕获和 `\|*x\|`、穷尽和重复的编译期检查）、枚举和联合的方法和调试信息做了；守卫、解构的捕获、元组上 switch、字符串 switch 在做 |
 | | 泛型、接口（关联类型、默认类型参数、默认实现能覆盖）、`@delegate` 转发、运算符重载 | ⬜ | 第三批；覆盖和 `@delegate` 用户 2026-12-09 定 |
 | | `@derive`、元组、位标志、`packed struct`、声明字面量、解构赋值 | ⬜ | 第三批 |

@@ -457,9 +457,13 @@ private:
         }
         case Tok::kw_errdefer: {
             advance();
-            Node *u = unsupported(start, "errdefer");
-            accept(Tok::semicolon);
-            return u;
+            const Capture *cap = cur() == Tok::pipe ? capture() : nullptr;
+            Node *body = branch();
+            if (!ends_with_block(body)) expect(Tok::semicolon);
+            auto *d = a_.make<Defer>(since(start), body);
+            d->on_error = true;
+            d->capture = cap;
+            return d;
         }
         case Tok::semicolon: advance(); return nullptr;
         case Tok::identifier:
@@ -501,8 +505,16 @@ private:
             int prec = binary_prec(k);
             if (prec == 0 || prec < min_prec) return lhs;
             if (k == Tok::kw_catch) {
+                // e catch b / e catch |err| b
+                Span op_span = cur_span();
                 advance();
-                return unsupported(start, "catch");
+                const Capture *cap = cur() == Tok::pipe ? capture() : nullptr;
+                Node *rhs = binary(prec + 1, flags);
+                auto *c = a_.make<Catch>(since(start), lhs, rhs);
+                c->capture = cap;
+                c->op_span = op_span;
+                lhs = c;
+                continue;
             }
             Span op_span = cur_span();
             advance();
@@ -532,7 +544,11 @@ private:
             Node *e = prefix(flags);
             return a_.make<Unary>(since(start), op, e);
         }
-        case Tok::kw_try: advance(); return unsupported(start, "try");
+        case Tok::kw_try: {
+            advance();
+            Node *e = prefix(flags);
+            return a_.make<Try>(since(start), e);
+        }
         case Tok::kw_await: case Tok::kw_yield: advance(); return unsupported(start, "await / yield (coroutines)");
         case Tok::kw_comptime: advance(); return unsupported(start, "comptime");
         case Tok::star: case Tok::question: return type_prefix();
@@ -548,10 +564,10 @@ private:
         default: {
             size_t start = pos_;
             Node *t = postfix(primary(EXPR_NO_INIT), EXPR_NO_INIT);
-            if (cur() == Tok::bang && !newline_before()) {
+            if (cur() == Tok::bang && !newline_before()) { // E!T
                 advance();
-                type();
-                return a_.make<Unsupported>(since(start), "error unions");
+                Node *payload = type();
+                return a_.make<ErrorUnionTypeExpr>(since(start), t, payload);
             }
             return t;
         }
@@ -572,7 +588,11 @@ private:
             Node *elem = type();
             return a_.make<OptionalTypeExpr>(since(start), elem);
         }
-        case Tok::bang: advance(); type(); return a_.make<Unsupported>(since(start), "error unions");
+        case Tok::bang: { // !T：任何错误
+            advance();
+            Node *payload = type();
+            return a_.make<ErrorUnionTypeExpr>(since(start), nullptr, payload);
+        }
         case Tok::kw_fn: return unsupported(start, "function types");
         case Tok::l_bracket: {
             advance();
@@ -933,7 +953,27 @@ private:
         case Tok::kw_union: return container_type(ContainerKind::union_);
         case Tok::kw_interface: return unsupported(start, "interfaces");
         case Tok::kw_opaque: return unsupported(start, "opaque types");
-        case Tok::kw_error: return unsupported(start, "errors");
+        case Tok::kw_error: {
+            advance();
+            if (accept(Tok::dot)) { // error.name
+                Span ns;
+                StringRef name = expect_ident(&ns);
+                return a_.make<ErrorLit>(since(start), name);
+            }
+            // error { a, b }
+            expect(Tok::l_brace);
+            llvm::SmallVector<StringRef, 8> names;
+            llvm::SmallVector<Span, 8> spans;
+            while (cur() != Tok::r_brace && cur() != Tok::eof) {
+                attach_docs();
+                Span ns;
+                names.push_back(expect_ident(&ns));
+                spans.push_back(ns);
+                if (!accept(Tok::comma)) break;
+            }
+            expect(Tok::r_brace);
+            return a_.make<ErrorSetExpr>(since(start), copy(names), copy(spans));
+        }
         case Tok::kw_distinct: return unsupported(start, "distinct types");
         case Tok::kw_switch: return switch_expr();
         case Tok::kw_inline: return unsupported(start, "inline for / while");

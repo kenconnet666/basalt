@@ -83,6 +83,13 @@ enum class EK : u8 {
     opt_none,
     opt_has,
     opt_value,
+    error_const,
+    err_wrap_ok,
+    err_wrap_err,
+    err_is_err,
+    err_code,
+    err_value,
+    current_error,
 };
 
 struct Expr {
@@ -188,6 +195,7 @@ enum class CastKind : u8 {
     slice_to_const,     // []T → []const T、*T → *const T：表示一样
     ptr_cast,
     int_to_enum,        // 整数 as 枚举：checked 时 debug 档查是不是一个成员的值（枚举 as 整数就是 int_resize）
+    error_set,          // 错误集 → 更大的错误集、E1!T → E2!T：表示一样
 };
 struct Cast : ExprOf<EK::cast> {
     CastKind cast;
@@ -240,6 +248,33 @@ struct OptValue : ExprOf<EK::opt_value> {
     bool checked;
     OptValue(Type *t, Span s, Expr *o, bool c) : ExprOf(t, s), opt(o), checked(c) {}
 };
+// 错误（syntax.md 第 10 节）：error.x（编号生成时查 Program::error_code）、T → E!T、E → E!T、是不是错误、错误编号、值；
+// current_error：errdefer |e| 里的 e（这次离开时的错误，生成时每个出口各是各的）
+struct ErrorConst : ExprOf<EK::error_const> {
+    std::string name;
+    ErrorConst(Type *t, Span s, std::string n) : ExprOf(t, s), name(std::move(n)) {}
+};
+struct ErrWrapOk : ExprOf<EK::err_wrap_ok> {
+    Expr *value; // E!void 时为空
+    ErrWrapOk(Type *t, Span s, Expr *v) : ExprOf(t, s), value(v) {}
+};
+struct ErrWrapErr : ExprOf<EK::err_wrap_err> {
+    Expr *code; // 错误集的值
+    ErrWrapErr(Type *t, Span s, Expr *c) : ExprOf(t, s), code(c) {}
+};
+struct ErrIsErr : ExprOf<EK::err_is_err> {
+    Expr *eu;
+    ErrIsErr(Type *t, Span s, Expr *e) : ExprOf(t, s), eu(e) {}
+};
+struct ErrCode : ExprOf<EK::err_code> {
+    Expr *eu;
+    ErrCode(Type *t, Span s, Expr *e) : ExprOf(t, s), eu(e) {}
+};
+struct ErrValue : ExprOf<EK::err_value> {
+    Expr *eu; // 放在内存里的 E!T 时是位置，取值也是位置
+    ErrValue(Type *t, Span s, Expr *e) : ExprOf(t, s), eu(e) {}
+};
+struct CurrentError : ExprOf<EK::current_error> { using ExprOf::ExprOf; };
 // 先跑一段语句再取值：switch 当值时结果放进隐藏的局部变量，值就是它；return / break / continue 当表达式时值是 noreturn 的 Undef
 struct StmtExpr : ExprOf<EK::stmt_expr> {
     Block *body;
@@ -249,7 +284,7 @@ struct StmtExpr : ExprOf<EK::stmt_expr> {
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len, switch_ };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, print, unreachable, same_len, switch_, err_trace };
 
 struct Stmt {
     SK kind;
@@ -305,13 +340,22 @@ struct ContinueStmt : StmtOf<SK::continue_> {
     WhileStmt *target;
     ContinueStmt(Span s, WhileStmt *t) : StmtOf(s), target(t) {}
 };
+// 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）
+enum class ErrPath : u8 { unknown, ok, err };
 struct ReturnStmt : StmtOf<SK::return_> {
     Expr *value;
-    ReturnStmt(Span s, Expr *v) : StmtOf(s), value(v) {}
+    ErrPath path = ErrPath::ok;
+    ReturnStmt(Span s, Expr *v, ErrPath p = ErrPath::ok) : StmtOf(s), value(v), path(p) {}
 };
 struct DeferStmt : StmtOf<SK::defer> {
     Stmt *body;
-    DeferStmt(Span s, Stmt *b) : StmtOf(s), body(b) {}
+    bool on_error = false;     // errdefer：只在出错离开时跑
+    DeferStmt(Span s, Stmt *b, bool err = false) : StmtOf(s), body(b), on_error(err) {}
+};
+// 错误返回追踪（第 10.2 节，debug 档）：return error.x 从头记（begin），try 往上交时接着记
+struct ErrTraceStmt : StmtOf<SK::err_trace> {
+    bool begin;
+    ErrTraceStmt(Span s, bool b) : StmtOf(s), begin(b) {}
 };
 // io.print / println / eprint / eprintln（临时的写法：插值字符串的洞直接按类型打，第四批换成 std.fmt）
 struct PrintPart {
@@ -327,6 +371,7 @@ struct UnreachableStmt : StmtOf<SK::unreachable> { using StmtOf::StmtOf; };
 // switch：按整数（枚举、联合的标签）分支。没有 else 时覆盖了全部的值（检查过），默认分支是 unreachable（debug 档 panic）
 struct SwitchCase {
     std::vector<llvm::APInt> values;                         // 各个值（被 switch 的类型的位宽）
+    std::vector<std::string> errors;                         // 在错误上 switch：错误的名字（编号生成时查）
     std::vector<std::pair<llvm::APInt, llvm::APInt>> ranges; // 闭区间 a...b
     Stmt *body = nullptr;
 };
@@ -351,6 +396,10 @@ struct ModuleInfo {
 // 整个程序：入口文件和它 import 的同文件夹的模块（modules[0] 是入口）、std 的临时部分
 struct Program {
     std::vector<ModuleInfo> modules;
+    // 错误的编号：程序里出现过的错误名字排好序从 1 起（检查完定）；error_names[编号] 是名字，[0] 空着
+    std::vector<std::string> error_names = {""};
+    llvm::StringMap<u16> error_codes;
+    u16 error_code(StringRef name) const { return error_codes.lookup(name); }
     std::vector<Function *> functions;
     std::vector<Global *> globals;
     std::vector<StructType *> structs;

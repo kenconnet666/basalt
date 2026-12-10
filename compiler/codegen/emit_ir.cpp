@@ -79,6 +79,11 @@ private:
             if (o->is_pointer()) return Cat::scalar; // 可以为空的指针
             return cat(o->elem) == Cat::scalar ? Cat::pair : Cat::aggregate;
         }
+        case TK::error_union: {
+            auto *u = cast<ErrorUnionType>(t);
+            if (u->payload->kind == TK::void_) return Cat::scalar; // !void 就是错误编号
+            return cat(u->payload) == Cat::scalar ? Cat::pair : Cat::aggregate;
+        }
         case TK::array: case TK::struct_: case TK::union_: return Cat::aggregate;
         default: return Cat::scalar;
         }
@@ -93,11 +98,14 @@ private:
         IntType *it = int_repr(t);
         return {mem_type(t), value_type(t), it && it->is_signed, t->kind == TK::bool_};
     }
-    // 切片是（指针, 长度），标量的 ?T 是（值, 有没有）
+    // 切片是（指针, 长度），标量的 ?T 是（值, 有没有），标量的 E!T 是（值, 错误编号）
     std::pair<Part, Part> pair_parts(const Type *t) {
         if (t->kind == TK::slice) return {{ptr_t(), ptr_t(), false, false}, {usize_t(), usize_t(), false, false}};
+        if (auto *u = dyn_cast<ErrorUnionType>(t)) return {part_of(u->payload), {b_.getInt16Ty(), b_.getInt16Ty(), false, false}};
         return {part_of(cast<OptionalType>(t)->elem), {b_.getInt8Ty(), b_.getInt1Ty(), false, true}};
     }
+    // 放在内存里的 E!T：{ T, 错误编号 }（成对的也是这个样子）
+    llvm::StructType *eu_mem_t(const ErrorUnionType *u) { return llvm::StructType::get(ctx_, {mem_type(u->payload), b_.getInt16Ty()}); }
     llvm::StructType *pair_mem_t(const Type *t) {
         auto [a, b] = pair_parts(t);
         return llvm::StructType::get(ctx_, {a.mem, b.mem});
@@ -159,6 +167,12 @@ private:
             auto *o = cast<OptionalType>(t);
             if (o->is_pointer()) return ptr_t();
             return opt_mem_t(o);
+        }
+        case TK::error_set: return b_.getInt16Ty();
+        case TK::error_union: {
+            auto *u = cast<ErrorUnionType>(t);
+            if (u->payload->kind == TK::void_) return b_.getInt16Ty();
+            return eu_mem_t(u);
         }
         default: return b_.getInt8Ty();
         }
@@ -245,6 +259,21 @@ private:
         case TK::int_: {
             auto *i = cast<IntType>(t);
             d = di_.createBasicType(type_name(t), mem_type(t)->getIntegerBitWidth(), i->is_signed ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
+            break;
+        }
+        case TK::error_set: d = di_.createBasicType(type_name(t), 16, llvm::dwarf::DW_ATE_unsigned); break;
+        case TK::error_union: {
+            auto *u = cast<ErrorUnionType>(t);
+            if (u->payload->kind == TK::void_) {
+                d = di_.createBasicType(type_name(t), 16, llvm::dwarf::DW_ATE_unsigned);
+                break;
+            }
+            llvm::DIFile *f = file(0);
+            const llvm::StructLayout *lay = dl_.getStructLayout(eu_mem_t(u));
+            llvm::Metadata *els[] = {
+                di_.createMemberType(f, "value", f, 0, size_of(u->payload) * 8, align_of(u->payload).value() * 8, 0, llvm::DINode::FlagZero, di_type(u->payload)),
+                di_.createMemberType(f, "err", f, 0, 16, 16, lay->getElementOffsetInBits(1), llvm::DINode::FlagZero, di_type(u->set))};
+            d = di_.createStructType(f, type_name(t), f, 0, size_of(t) * 8, align_of(t).value() * 8, llvm::DINode::FlagZero, nullptr, di_.getOrCreateArray(els));
             break;
         }
         case TK::optional: {
@@ -420,6 +449,7 @@ private:
         case hir::EK::int_const: return mem_int(t, cast<hir::IntConst>(e)->value);
         case hir::EK::union_init: return laid_out(e, t);
         case hir::EK::opt_none: return llvm::Constant::getNullValue(mem_type(t));
+        case hir::EK::error_const: return b_.getInt16(P.error_code(cast<hir::ErrorConst>(e)->name));
         case hir::EK::opt_wrap: {
             auto *ot = cast<OptionalType>(t);
             llvm::Constant *inner = constant(cast<hir::OptWrap>(e)->value, ot->elem);
@@ -615,8 +645,31 @@ private:
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
         b_.SetCurrentDebugLocation(llvm::DebugLoc());
         b_.CreateCall(rt("bs_rt_init", b_.getVoidTy(), {b_.getInt32Ty(), ptr_t()}), {fn->getArg(0), fn->getArg(1)});
-        b_.CreateCall(fns_[P.main].fn);
+        llvm::CallInst *r = b_.CreateCall(fns_[P.main].fn);
+        if (!isa<ErrorUnionType>(P.main->type->ret)) {
+            b_.CreateRet(b_.getInt32(0));
+            return;
+        }
+        // main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）
+        llvm::BasicBlock *bad = llvm::BasicBlock::Create(ctx_, "error", fn), *ok = llvm::BasicBlock::Create(ctx_, "ok", fn);
+        b_.CreateCondBr(b_.CreateICmpNE(r, b_.getInt16(0)), bad, ok);
+        b_.SetInsertPoint(ok);
         b_.CreateRet(b_.getInt32(0));
+        b_.SetInsertPoint(bad);
+        llvm::Function *report = rt("bs_report_error", b_.getInt32Ty(), {b_.getInt16Ty(), ptr_t()});
+        report->addParamAttr(0, llvm::Attribute::ZExt);
+        llvm::CallInst *c = b_.CreateCall(report, {r, error_names()});
+        c->addParamAttr(0, llvm::Attribute::ZExt);
+        b_.CreateRet(c);
+    }
+
+    // 错误名字表：按编号排的 C 字符串（[0] 空着），给运行时打错误名
+    llvm::Constant *error_names() {
+        std::vector<llvm::Constant *> names;
+        for (const std::string &n : P.error_names) names.push_back(string_global(n));
+        auto *at = llvm::ArrayType::get(ptr_t(), names.size());
+        auto *gv = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, names), "bs.error_names");
+        return gv;
     }
 
     // 每个函数都有的属性：没有异常（nounwind）；带展开表（uwtable，同 clang：panic 的栈回溯、调试器靠它走栈；
@@ -743,13 +796,29 @@ private:
         scope_ = outer;
     }
 
-    // 倒序跑 [from, 末尾) 这几层作用域登记的 defer（每个出口各抄一份，syntax.md 第 10 节）
-    void run_defers(size_t from) {
+    // 倒序跑 [from, 末尾) 这几层作用域登记的 defer（每个出口各抄一份，syntax.md 第 10 节）。
+    // errdefer 只在出错的出口跑：path 是 ok 的不跑、err 的跑、unknown 的按 code（返回值里的错误编号）不是 0 时跑；
+    // errdefer |e| 的 e 就是 code
+    void run_defers(size_t from, hir::ErrPath path = hir::ErrPath::ok, llvm::Value *code = nullptr) {
         for (size_t i = scopes_.size(); i-- > from;) {
-            std::vector<hir::Stmt *> defers = scopes_[i]; // 拷一份：跑 defer 的体时作用域栈会变
+            std::vector<hir::DeferStmt *> defers = scopes_[i]; // 拷一份：跑 defer 的体时作用域栈会变
             for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
+                hir::DeferStmt *d = *it;
+                if (d->on_error && path == hir::ErrPath::ok) continue;
                 if (terminated()) dead_block();
-                stmt(*it);
+                llvm::Value *outer_err = cur_err_;
+                cur_err_ = code;
+                if (d->on_error && path == hir::ErrPath::unknown) {
+                    llvm::BasicBlock *run = new_block("errdefer"), *after = new_block("errdefer.end");
+                    b_.CreateCondBr(b_.CreateICmpNE(code, b_.getInt16(0)), run, after);
+                    b_.SetInsertPoint(run);
+                    stmt(d->body);
+                    if (!terminated()) b_.CreateBr(after);
+                    b_.SetInsertPoint(after);
+                } else {
+                    stmt(d->body);
+                }
+                cur_err_ = outer_err;
             }
         }
     }
@@ -855,7 +924,16 @@ private:
                 if (cat(r->value->type) == Cat::aggregate) emit_into(r->value, sret_);
                 else v = emit(r->value);
             }
-            run_defers(0);
+            // 返回错误联合：错误编号给 errdefer 用（不知道是不是错误的按它判）
+            llvm::Value *code = nullptr;
+            if (auto *u = dyn_cast<ErrorUnionType>(cur_->type->ret); u && r->path != hir::ErrPath::ok) {
+                switch (cat(u)) {
+                case Cat::scalar: code = v.a; break;
+                case Cat::pair: code = v.b; break;
+                default: code = b_.CreateAlignedLoad(b_.getInt16Ty(), b_.CreateStructGEP(eu_mem_t(u), sret_, 1), llvm::Align(2)); break;
+                }
+            }
+            run_defers(0, r->path, code);
             if (terminated()) break;
             at(s->span);
             Type *rt = cur_->type->ret;
@@ -872,7 +950,16 @@ private:
             }
             break;
         }
-        case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)->body); break;
+        case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)); break;
+        case hir::SK::err_trace: {
+            // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
+            if (!checks()) break;
+            llvm::Function *f = rt("bs_err_trace", b_.getVoidTy(), {b_.getInt1Ty(), ptr_t(), b_.getInt32Ty(), ptr_t()});
+            f->addParamAttr(0, llvm::Attribute::ZExt); // C 的 bool
+            llvm::CallInst *call = b_.CreateCall(f, {b_.getInt1(cast<hir::ErrTraceStmt>(s)->begin), file_name(s->span), b_.getInt32(line(s->span)), string_global(cur_->display)});
+            call->addParamAttr(0, llvm::Attribute::ZExt);
+            break;
+        }
         case hir::SK::print: print(cast<hir::PrintStmt>(s)); break;
         case hir::SK::unreachable:
             if (checks()) panic("reached unreachable code", s->span);
@@ -905,6 +992,7 @@ private:
         for (const hir::SwitchCase &c : sw->cases) {
             llvm::BasicBlock *bb = new_block("switch.case");
             for (const llvm::APInt &v : c.values) inst->addCase(b_.getInt(v), bb);
+            for (const std::string &name : c.errors) inst->addCase(b_.getInt16(P.error_code(name)), bb);
             for (const auto &r : c.ranges) {
                 llvm::APInt n = r.second - r.first;
                 if (n.ult(64)) {
@@ -1044,6 +1132,20 @@ private:
             return;
         }
         case hir::EK::opt_none: b_.CreateMemSet(dst, b_.getInt8(0), size_of(e->type), align_of(e->type)); return;
+        case hir::EK::err_wrap_ok: {
+            // 放在内存里的 E!T：值写进第 0 个字段、错误编号写 0
+            llvm::StructType *lt = eu_mem_t(cast<ErrorUnionType>(e->type));
+            emit_into(cast<hir::ErrWrapOk>(e)->value, b_.CreateStructGEP(lt, dst, 0));
+            b_.CreateStore(b_.getInt16(0), b_.CreateStructGEP(lt, dst, 1));
+            return;
+        }
+        case hir::EK::err_wrap_err: {
+            llvm::StructType *lt = eu_mem_t(cast<ErrorUnionType>(e->type));
+            llvm::Value *code = value(cast<hir::ErrWrapErr>(e)->code).a;
+            b_.CreateMemSet(dst, b_.getInt8(0), size_of(e->type), align_of(e->type));
+            b_.CreateStore(code, b_.CreateStructGEP(lt, dst, 1));
+            return;
+        }
         case hir::EK::if_expr: {
             auto *i = cast<hir::IfExpr>(e);
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
@@ -1072,6 +1174,7 @@ private:
             auto *ov = cast<hir::OptValue>(e);
             return !cast<OptionalType>(ov->opt->type)->is_pointer() && is_place(ov->opt);
         }
+        case hir::EK::err_value: return is_place(cast<hir::ErrValue>(e)->eu);
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
             return !isa<ArrayType>(i->base->type) || is_place(i->base);
@@ -1119,6 +1222,12 @@ private:
             stmt(se->body);
             if (terminated()) dead_block();
             return place(se->value);
+        }
+        case hir::EK::err_value: {
+            // 放在内存里的 E!T 的值：第 0 个字段（已经判过不是错误）
+            auto *ev = cast<hir::ErrValue>(e);
+            llvm::Value *base = place_or_temp(ev->eu);
+            return b_.CreateStructGEP(eu_mem_t(cast<ErrorUnionType>(ev->eu->type)), base, 0);
         }
         case hir::EK::opt_value: {
             // 放在内存里的 ?T 的值：第 0 个字段；checked 时 debug 档先查有没有
@@ -1168,6 +1277,16 @@ private:
             llvm::Function *f = rt("bs_panic_index", b_.getVoidTy(), {usize_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
             b_.CreateCall(f, {i, len, file_name(s), b_.getInt32(line(s))});
         });
+    }
+
+    // E!T 的错误编号（0 是没错）
+    llvm::Value *err_code_of(hir::Expr *eu) {
+        auto *u = cast<ErrorUnionType>(eu->type);
+        switch (cat(u)) {
+        case Cat::scalar: return value(eu).a;
+        case Cat::pair: return value(eu).b;
+        default: return b_.CreateAlignedLoad(b_.getInt16Ty(), b_.CreateStructGEP(eu_mem_t(u), place_or_temp(eu), 1), llvm::Align(2));
+        }
     }
 
     // 没有用的值（noreturn 的那一支、undefined）
@@ -1256,6 +1375,32 @@ private:
             }
             default: return load(place(e), e->type);
             }
+        }
+        case hir::EK::error_const: return {b_.getInt16(P.error_code(cast<hir::ErrorConst>(e)->name))};
+        case hir::EK::current_error: return {cur_err_};
+        case hir::EK::err_wrap_ok: {
+            auto *u = cast<ErrorUnionType>(e->type);
+            if (u->payload->kind == TK::void_) return {b_.getInt16(0)};
+            if (cat(u) == Cat::pair) return {value(cast<hir::ErrWrapOk>(e)->value).a, b_.getInt16(0)};
+            return {place_or_temp(e)};
+        }
+        case hir::EK::err_wrap_err: {
+            auto *u = cast<ErrorUnionType>(e->type);
+            llvm::Value *code = value(cast<hir::ErrWrapErr>(e)->code).a;
+            if (u->payload->kind == TK::void_) return {code};
+            if (cat(u) == Cat::pair) return {llvm::Constant::getNullValue(pair_parts(u).first.val), code};
+            return {place_or_temp(e)};
+        }
+        case hir::EK::err_is_err: case hir::EK::err_code: {
+            hir::Expr *eu = e->kind == hir::EK::err_is_err ? cast<hir::ErrIsErr>(e)->eu : cast<hir::ErrCode>(e)->eu;
+            llvm::Value *code = err_code_of(eu);
+            if (e->kind == hir::EK::err_code) return {code};
+            return {b_.CreateICmpNE(code, b_.getInt16(0))};
+        }
+        case hir::EK::err_value: {
+            auto *ev = cast<hir::ErrValue>(e);
+            if (cat(ev->eu->type) == Cat::pair) return {value(ev->eu).a};
+            return load(place(e), e->type);
         }
         case hir::EK::addr_of: return {place(cast<hir::AddrOf>(e)->place)};
         case hir::EK::len: {
@@ -1547,7 +1692,7 @@ private:
             auto *arr = cast<ArrayType>(cast<PointerType>(from)->elem);
             return {v.a, b_.getInt64(arr->len)};
         }
-        case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: return v;
+        case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: return v;
         case hir::CastKind::int_to_enum: {
             // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
             IntType *fi = int_repr(from);
@@ -1596,7 +1741,8 @@ private:
     llvm::Value *sret_ = nullptr;
     llvm::DIScope *scope_ = nullptr;
     llvm::DenseMap<const hir::Local *, llvm::Value *> locals_;
-    std::vector<std::vector<hir::Stmt *>> scopes_; // 每层作用域登记的 defer
+    std::vector<std::vector<hir::DeferStmt *>> scopes_; // 每层作用域登记的 defer / errdefer
+    llvm::Value *cur_err_ = nullptr;                     // 正在生成的 errdefer 的错误编号（errdefer |e| 的 e）
     struct LoopFrame {
         const hir::WhileStmt *loop;
         llvm::BasicBlock *brk, *cont;

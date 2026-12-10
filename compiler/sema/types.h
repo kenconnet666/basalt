@@ -7,6 +7,7 @@
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/StringMap.h>
 
+#include <algorithm>
 #include <map>
 #include <tuple>
 
@@ -30,6 +31,8 @@ enum class TK : u8 {
     enum_,
     union_,   // 带标签的联合
     optional, // ?T
+    error_set,   // error { a, b }；值是全程序的错误编号
+    error_union, // E!T
     function,
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
     untyped_float, // 还没落地的浮点字面量
@@ -81,6 +84,30 @@ struct OptionalType : Type {
     explicit OptionalType(Type *e) : Type(TK::optional), elem(e) {}
     static bool classof(const Type *t) { return t->kind == TK::optional; }
     bool is_pointer() const { return elem->kind == TK::pointer; }
+};
+// 错误集：名字的集合；any 是"任何错误"（!T 不写错误集时）。值是 u16，编号全程序按名字排、从 1 起（syntax.md 第 10 节）
+struct ErrorSetType : Type {
+    std::vector<std::string> names; // 排好序
+    bool any = false;
+    std::string display;
+    ErrorSetType() : Type(TK::error_set) {}
+    static bool classof(const Type *t) { return t->kind == TK::error_set; }
+    bool has(StringRef n) const { return any || std::binary_search(names.begin(), names.end(), n.str()); }
+    // 这个集合的错误都在 other 里
+    bool subset_of(const ErrorSetType *other) const {
+        if (other->any) return true;
+        if (any) return false;
+        for (const std::string &n : names)
+            if (!other->has(n)) return false;
+        return true;
+    }
+};
+// E!T：payload 是 void 时就是错误编号（0 是没错）；标量的成对传（值, 错误）；别的是内存里的 { T, u16 }
+struct ErrorUnionType : Type {
+    ErrorSetType *set;
+    Type *payload;
+    ErrorUnionType(ErrorSetType *s, Type *p) : Type(TK::error_union), set(s), payload(p) {}
+    static bool classof(const Type *t) { return t->kind == TK::error_union; }
 };
 struct FnType : Type {
     std::vector<Type *> params;
@@ -172,6 +199,10 @@ public:
     SliceType *slice(Type *elem, bool is_const);
     ArrayType *array(Type *elem, u64 len);
     OptionalType *optional(Type *elem);
+    ErrorSetType *new_error_set(std::vector<std::string> names, std::string display); // 声明的错误集（按声明各是各的）
+    ErrorSetType *error_literal(StringRef name);                                     // error.x 的类型：只有 x
+    ErrorSetType *any_error() { return &any_error_; }
+    ErrorUnionType *error_union(ErrorSetType *set, Type *payload);
     FnType *function(const std::vector<Type *> &params, Type *ret);
     StructType *new_struct();
     EnumType *new_enum();
@@ -188,6 +219,15 @@ private:
     std::map<std::pair<Type *, bool>, std::unique_ptr<SliceType>> slices_;
     std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;
     std::map<Type *, std::unique_ptr<OptionalType>> optionals_;
+    std::vector<std::unique_ptr<ErrorSetType>> error_sets_;
+    llvm::StringMap<ErrorSetType *> error_literals_;
+    std::map<std::pair<ErrorSetType *, Type *>, std::unique_ptr<ErrorUnionType>> error_unions_;
+    ErrorSetType any_error_ = [] {
+        ErrorSetType t;
+        t.any = true;
+        t.display = "anyerror";
+        return t;
+    }();
     std::map<std::vector<Type *>, std::unique_ptr<FnType>> functions_; // 最后一项是返回类型
     std::vector<std::unique_ptr<StructType>> structs_;
     std::vector<std::unique_ptr<EnumType>> enums_;

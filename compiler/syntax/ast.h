@@ -32,6 +32,9 @@ enum class NK : u8 {
     slice,
     deref,
     unwrap,
+    error_lit,  // error.name
+    try_expr,
+    catch_expr,
     call,
     builtin_call,
     binary,
@@ -53,6 +56,8 @@ enum class NK : u8 {
     array_type,
     optional_type,
     container_type,
+    error_set_type,   // error { a, b }
+    error_union_type, // E!T、!T
     // 语句、声明
     var_decl,
     fn_decl,
@@ -191,6 +196,23 @@ struct If : NodeOf<NK::if_expr> {
     const Capture *else_capture = nullptr; // else |e|（错误联合）
     If(Span s, Node *c, Node *t, Node *o) : NodeOf(s), cond(c), then(t), otherwise(o) {}
 };
+// error.name
+struct ErrorLit : NodeOf<NK::error_lit> {
+    StringRef name;
+    ErrorLit(Span s, StringRef n) : NodeOf(s), name(n) {}
+};
+// try e：e 是错误时原样往上交
+struct Try : NodeOf<NK::try_expr> {
+    Node *value;
+    Try(Span s, Node *v) : NodeOf(s), value(v) {}
+};
+// e catch b / e catch |err| b
+struct Catch : NodeOf<NK::catch_expr> {
+    Node *lhs, *rhs;
+    const Capture *capture = nullptr;
+    Span op_span;
+    Catch(Span s, Node *l, Node *r) : NodeOf(s), lhs(l), rhs(r) {}
+};
 // x.?：取可选的值（没有值时 debug 档停）
 struct Unwrap : NodeOf<NK::unwrap> {
     Node *base;
@@ -279,6 +301,16 @@ struct OptionalTypeExpr : NodeOf<NK::optional_type> {
     Node *elem;
     OptionalTypeExpr(Span s, Node *e) : NodeOf(s), elem(e) {}
 };
+struct ErrorSetExpr : NodeOf<NK::error_set_type> {
+    llvm::ArrayRef<StringRef> names;
+    llvm::ArrayRef<Span> spans;
+    ErrorSetExpr(Span s, llvm::ArrayRef<StringRef> n, llvm::ArrayRef<Span> sp) : NodeOf(s), names(n), spans(sp) {}
+};
+struct ErrorUnionTypeExpr : NodeOf<NK::error_union_type> {
+    Node *set; // 为空：!T（任何错误）
+    Node *payload;
+    ErrorUnionTypeExpr(Span s, Node *e, Node *p) : NodeOf(s), set(e), payload(p) {}
+};
 struct VarDecl;
 struct FnDecl;
 // 结构体的字段（名字: 类型 = 默认值）、枚举的成员（名字 = 值）、联合的变体（名字: 载荷的类型，没有载荷的只有名字）
@@ -336,6 +368,8 @@ struct ImportDecl : NodeOf<NK::import_decl> {
 };
 struct Defer : NodeOf<NK::defer_stmt> {
     Node *body;
+    bool on_error = false;            // errdefer：只在出错离开时跑
+    const Capture *capture = nullptr; // errdefer |e|
     Defer(Span s, Node *b) : NodeOf(s), body(b) {}
 };
 struct Assign : NodeOf<NK::assign> {

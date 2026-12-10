@@ -36,6 +36,28 @@ OptionalType *TypeTable::optional(Type *elem) {
     return slot.get();
 }
 
+ErrorSetType *TypeTable::new_error_set(std::vector<std::string> names, std::string display) {
+    auto t = std::make_unique<ErrorSetType>();
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    t->names = std::move(names);
+    t->display = std::move(display);
+    error_sets_.push_back(std::move(t));
+    return error_sets_.back().get();
+}
+
+ErrorSetType *TypeTable::error_literal(StringRef name) {
+    ErrorSetType *&slot = error_literals_[name];
+    if (!slot) slot = new_error_set({name.str()}, "error." + name.str());
+    return slot;
+}
+
+ErrorUnionType *TypeTable::error_union(ErrorSetType *set, Type *payload) {
+    auto &slot = error_unions_[{set, payload}];
+    if (!slot) slot = std::make_unique<ErrorUnionType>(set, payload);
+    return slot.get();
+}
+
 FnType *TypeTable::function(const std::vector<Type *> &params, Type *ret) {
     std::vector<Type *> key = params;
     key.push_back(ret);
@@ -63,6 +85,7 @@ Type *TypeTable::builtin(StringRef name) {
     if (name == "void") return void_t();
     if (name == "noreturn") return noreturn_t();
     if (name == "bool") return bool_t();
+    if (name == "anyerror") return any_error();
     if (name == "f32") return float_t(32);
     if (name == "f64") return float_t(64);
     if (name == "usize") return int_t(64, false, true);
@@ -105,6 +128,11 @@ std::string type_name(const Type *t) {
     }
     case TK::struct_: case TK::enum_: case TK::union_: return llvm::cast<NamedType>(t)->display;
     case TK::optional: return "?" + type_name(llvm::cast<OptionalType>(t)->elem);
+    case TK::error_set: return llvm::cast<ErrorSetType>(t)->display;
+    case TK::error_union: {
+        auto *u = llvm::cast<ErrorUnionType>(t);
+        return (u->set->any ? "" : type_name(u->set)) + "!" + type_name(u->payload);
+    }
     case TK::function: {
         auto *f = llvm::cast<FnType>(t);
         std::string s = "fn (";
