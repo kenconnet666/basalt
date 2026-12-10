@@ -1,5 +1,4 @@
-// lambda 和函数类型的编译期检查（syntax.md 第 13 节）
-// #batch: 4
+// lambda 和函数类型的编译期检查（syntax.md 第 13 节）；#fn_box 的在 fn_box.bsl
 fn apply(f: Fn(i32) i32, x: i32) i32 {
     return f(x);
 }
@@ -17,20 +16,6 @@ fn bare(f: fn (i32) i32) void { // #error(S018): a function type is written '*fn
 }
 
 const global_f: Fn(i32) i32 = |x| x; // #error(S005): a lambda goes inside a function
-
-import std.mem;
-
-fn boxes(a: mem.Allocator) !void {
-    const k: i32 = 2;
-    const j: i32 = 3;
-    const f: Fn(i32) i32 = try #fn_box(a, [k] |x| x + j); // #error(S002): #fn_box keeps only the values it lists; add 'j'
-    const g: Fn(i32) i32 = try #fn_box(a, |x| x); // #error(S010): #fn_box takes an allocator and a lambda with the values it keeps
-    const h: Fn(i32) i32 = try #fn_box(k, [] |x| x); // #error(S002): #fn_box needs a mem.Allocator first
-    _ = try #fn_box(a, [k] |x| x); // #error(S006): #fn_box needs to know its function type here
-    _ = f;
-    _ = g;
-    _ = h;
-}
 
 fn uses() void {
     const k: i32 = 2;

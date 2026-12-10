@@ -108,6 +108,10 @@ enum class EK : u8 {
     make_iface,
     iface_call,
     hash,
+    make_closure,
+    fn_ref,
+    call_value,
+    error_name,
 };
 
 struct Expr {
@@ -180,7 +184,8 @@ struct Call : ExprOf<EK::call> {
     Call(Type *t, Span s, Function *f, std::vector<Expr *> a) : ExprOf(t, s), callee(f), args(std::move(a)) {}
 };
 
-enum class BinOp : u8 { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr };
+// add_sat …：饱和运算 +| -| *| <<|（装不下时取这个类型的最大 / 最小值，syntax.md 第 2.2 节）
+enum class BinOp : u8 { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat };
 struct Binary : ExprOf<EK::binary> {
     BinOp op;
     Expr *lhs, *rhs;
@@ -334,6 +339,30 @@ struct Take : ExprOf<EK::take> {
     Expr *ref; // x 的 LocalRef：生成时照它取值、取位置
     Take(Span s, Local *l, Expr *r) : ExprOf(l->type, s), local(l), ref(r) {}
 };
+// lambda / 具名函数当 Fn 的值：（函数, 上下文）；ctx 为空是没有上下文（空指针）
+struct MakeClosure : ExprOf<EK::make_closure> {
+    Function *fn;
+    Expr *ctx;
+    MakeClosure(Type *t, Span s, Function *f, Expr *c) : ExprOf(t, s), fn(f), ctx(c) {}
+};
+// #error_name(e)：错误的名字（按编号查这个模块里的名字表）
+struct ErrorName : ExprOf<EK::error_name> {
+    Expr *code;
+    ErrorName(Type *t, Span s, Expr *c) : ExprOf(t, s), code(c) {}
+};
+// 函数当 *fn 的值：函数的地址
+struct FnRef : ExprOf<EK::fn_ref> {
+    Function *fn;
+    FnRef(Type *t, Span s, Function *f) : ExprOf(t, s), fn(f) {}
+};
+// 调一个值：Fn（上下文排在实参前面）或者 *fn；lowered 是被调的函数真正的签名（Fn 的多一个上下文参数）
+struct CallValue : ExprOf<EK::call_value> {
+    Expr *callee;
+    FnType *lowered;
+    bool closure;
+    std::vector<Expr *> args;
+    CallValue(Type *t, Span s, Expr *c, FnType *l, bool cl, std::vector<Expr *> a) : ExprOf(t, s), callee(c), lowered(l), closure(cl), args(std::move(a)) {}
+};
 // #hash、@derive(.hash)（syntax.md 第 5.2 节）：u64。生成时照运行时 basalt_rt.h 的 bs_hash_*（同一套常数和种子）
 enum class HashKind : u8 {
     u64,   // 整数、bool、枚举、指针、错误：bs_hash_u64
@@ -404,16 +433,19 @@ struct WhileStmt : StmtOf<SK::while_> {
     bool once = false;    // 带标签的块：体走完就出来
     explicit WhileStmt(Span s) : StmtOf(s) {}
 };
+// 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）
+enum class ErrPath : u8 { unknown, ok, err };
 struct BreakStmt : StmtOf<SK::break_> {
     WhileStmt *target;
-    BreakStmt(Span s, WhileStmt *t) : StmtOf(s), target(t) {}
+    // 贴进来的 inline fn 里的 return / try 变成跳出：是不是出错的路（errdefer 要跑），code 是错误编号（unknown 时按它判）
+    ErrPath path;
+    Expr *code = nullptr;
+    BreakStmt(Span s, WhileStmt *t) : StmtOf(s), target(t), path(ErrPath::ok) {}
 };
 struct ContinueStmt : StmtOf<SK::continue_> {
     WhileStmt *target;
     ContinueStmt(Span s, WhileStmt *t) : StmtOf(s), target(t) {}
 };
-// 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）
-enum class ErrPath : u8 { unknown, ok, err };
 struct ReturnStmt : StmtOf<SK::return_> {
     Expr *value;
     ErrPath path = ErrPath::ok;

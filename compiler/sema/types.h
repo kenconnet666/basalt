@@ -35,6 +35,7 @@ enum class TK : u8 {
     error_union, // E!T
     function,
     interface_,  // 接口：约束里只是一个名字；当值是胖指针（上下文, 函数表）
+    closure,     // Fn(A) R：（函数, 上下文），调的时候上下文排在实参前面
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
     untyped_float, // 还没落地的浮点字面量
     error,         // 出过错的地方：和什么都兼容，不接着报
@@ -115,6 +116,13 @@ struct ErrorUnionType : Type {
     Type *payload;
     ErrorUnionType(ErrorSetType *s, Type *p) : Type(TK::error_union), set(s), payload(p) {}
     static bool classof(const Type *t) { return t->kind == TK::error_union; }
+};
+// Fn(A, B) R（syntax.md 第 13 节）：值是（函数指针, 上下文指针）；sig 是写出来的签名（不含上下文）
+struct FnType;
+struct ClosureType : Type {
+    FnType *sig;
+    explicit ClosureType(FnType *s) : Type(TK::closure), sig(s) {}
+    static bool classof(const Type *t) { return t->kind == TK::closure; }
 };
 struct FnType : Type {
     std::vector<Type *> params;
@@ -244,6 +252,7 @@ public:
     ErrorSetType *any_error() { return &any_error_; }
     ErrorUnionType *error_union(ErrorSetType *set, Type *payload);
     FnType *function(const std::vector<Type *> &params, Type *ret);
+    ClosureType *closure(FnType *sig);
     StructType *new_struct();
     // 编译器造的结构体（syntax.md 第 5.3 节）：元素 / 字段的类型一样就是同一个对象
     StructType *tuple(const std::vector<Type *> &elems);
@@ -275,6 +284,7 @@ private:
         return t;
     }();
     std::map<std::vector<Type *>, std::unique_ptr<FnType>> functions_; // 最后一项是返回类型
+    std::map<FnType *, std::unique_ptr<ClosureType>> closures_;
     std::vector<std::unique_ptr<StructType>> structs_;
     std::map<std::vector<Type *>, StructType *> tuples_;
     std::map<std::pair<std::vector<std::string>, std::vector<Type *>>, StructType *> anon_structs_;

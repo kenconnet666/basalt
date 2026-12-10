@@ -7,7 +7,6 @@
 // #output: compact 2
 // #output: 上海 未知 未知 3 null
 // #output: 1 4 10 4 1 7 9
-// #batch: 4
 import std.io;
 
 const Color = enum { white, red };

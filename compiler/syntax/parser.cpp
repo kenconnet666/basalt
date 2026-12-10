@@ -555,6 +555,8 @@ private:
             return ends_with_block(i->otherwise ? i->otherwise : i->then);
         }
         case NK::unsupported: return true; // 跳过的写法自己处理过了结尾
+        case NK::call: return llvm::cast<Call>(n)->trailing != nullptr; // window("t") { … }
+        case NK::try_expr: return ends_with_block(llvm::cast<Try>(n)->value); // try transaction(c) |tx| { … }
         default: return false;
         }
     }
@@ -710,18 +712,7 @@ private:
 
     // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径（std.mem.Allocator）
     Node *type() {
-        if (is_ident("Fn") && peek(1) == Tok::l_paren) { // Fn(A, B) R：函数 + 上下文的类型（syntax.md 第 13 节，第四批）：先认出写法
-            size_t start = pos_;
-            advance();
-            expect(Tok::l_paren);
-            while (cur() != Tok::r_paren && cur() != Tok::eof) {
-                type();
-                if (!accept(Tok::comma)) break;
-            }
-            expect(Tok::r_paren);
-            type();
-            return a_.make<Unsupported>(since(start), "function types 'Fn(…) R'");
-        }
+        if (is_ident("Fn") && peek(1) == Tok::l_paren) return fn_type(true); // Fn(A, B) R：函数 + 上下文
         switch (cur()) {
         case Tok::star: case Tok::l_bracket: case Tok::question: case Tok::bang: case Tok::kw_fn: return type_prefix();
         default: {
@@ -735,6 +726,49 @@ private:
             return t;
         }
         }
+    }
+
+    // Fn(A, B) R / fn (A, B) R（syntax.md 第 13 节）
+    Node *fn_type(bool closure) {
+        size_t start = pos_;
+        advance(); // Fn / fn
+        auto *t = a_.make<FnTypeExpr>(Span{});
+        t->closure = closure;
+        llvm::SmallVector<Node *, 4> ps;
+        expect(Tok::l_paren);
+        while (cur() != Tok::r_paren && cur() != Tok::eof) {
+            ps.push_back(type());
+            if (!accept(Tok::comma)) break;
+        }
+        expect(Tok::r_paren);
+        t->params = copy(ps);
+        t->ret = type();
+        t->span = since(start);
+        return t;
+    }
+
+    // |a, b: i32, .{ .x, .y }| 表达式 / |x| { 语句 } / || …（syntax.md 第 13.2 节）
+    Node *lambda() {
+        size_t start = pos_;
+        auto *l = a_.make<Lambda>(Span{});
+        llvm::SmallVector<LambdaParam, 4> ps;
+        if (!accept(Tok::pipe2)) {
+            expect(Tok::pipe);
+            while (cur() != Tok::pipe && cur() != Tok::eof) {
+                LambdaParam p;
+                auto *c = a_.make<Capture>();
+                capture_item(*c);
+                p.pattern = c;
+                if (accept(Tok::colon)) p.type = type();
+                ps.push_back(p);
+                if (!accept(Tok::comma)) break;
+            }
+            expect(Tok::pipe);
+        }
+        l->params = copy(ps);
+        l->body = cur() == Tok::l_brace ? (Node *)block({}) : expr();
+        l->span = since(start);
+        return l;
     }
 
     Node *type_prefix() {
@@ -756,7 +790,7 @@ private:
             Node *payload = type();
             return a_.make<ErrorUnionTypeExpr>(since(start), nullptr, payload);
         }
-        case Tok::kw_fn: return unsupported(start, "function types");
+        case Tok::kw_fn: return fn_type(false); // fn (A) R：只在 *fn 里（检查报）
         case Tok::l_bracket: {
             advance();
             if (accept(Tok::star)) { // [*]T
@@ -879,17 +913,20 @@ private:
                 if (newline_before()) return e;
                 llvm::ArrayRef<Node *> a = args();
                 Node *trailing = nullptr;
-                // 尾随块：调用的 ) 后面同一行的 { … } 或 |参数| 体（这一批不做）
-                if (!(flags & (EXPR_NO_TRAILING | EXPR_NO_INIT)) && !newline_before() && !init_brace_ahead() &&
-                    (cur() == Tok::l_brace || cur() == Tok::pipe)) {
+                // 尾随块：调用的 ) 后面同一行的 { … } 或 |参数| { … }（syntax.md 第 13.1 节）：写法同 lambda，体一定是块
+                // 空的 {} 当尾随块（T(…){} 的空字面量在检查时认：被调的是类型构造器）
+                bool init = init_brace_ahead() && peek(1) != Tok::r_brace;
+                if (!(flags & (EXPR_NO_TRAILING | EXPR_NO_INIT)) && !newline_before() && !init &&
+                    (cur() == Tok::l_brace || cur() == Tok::pipe || cur() == Tok::pipe2)) {
                     size_t s = pos_;
-                    if (cur() == Tok::pipe) {
-                        advance();
-                        while (cur() != Tok::pipe && cur() != Tok::eof) advance();
-                        advance();
+                    if (cur() == Tok::l_brace) {
+                        auto *l = a_.make<Lambda>(Span{});
+                        l->body = block({});
+                        l->span = since(s);
+                        trailing = l;
+                    } else {
+                        trailing = lambda();
                     }
-                    if (cur() == Tok::l_brace) block({});
-                    trailing = a_.make<Unsupported>(since(s), "trailing blocks");
                 }
                 e = a_.make<Call>(from.to(span_of(pos_ - 1)), e, a, trailing);
                 continue;
@@ -1174,8 +1211,8 @@ private:
         }
         case Tok::kw_switch: return switch_expr();
         case Tok::kw_inline: return unsupported(start, "inline for / while");
-        case Tok::kw_fn: return unsupported(start, "function types");
-        case Tok::pipe: case Tok::pipe2: return unsupported(start, "lambdas");
+        case Tok::kw_fn: return fn_type(false);
+        case Tok::pipe: case Tok::pipe2: return lambda();
         case Tok::infer: { // $T
             StringRef name = cur_text().drop_front();
             advance();

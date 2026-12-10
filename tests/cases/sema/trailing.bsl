@@ -1,5 +1,4 @@
 // 尾随块的编译期检查（syntax.md 第 13.1 节）
-// #batch: 4
 fn plain(body: Fn() void) void {
     body();
 }

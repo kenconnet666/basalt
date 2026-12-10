@@ -14,7 +14,6 @@
 // #output: lambda: 3 6
 // #output: pasted: 1 5 7 2 9 | 3
 // #output: generic: 3 -1 10 | 12
-// #batch: 4
 import std.io;
 
 var log_open = true;

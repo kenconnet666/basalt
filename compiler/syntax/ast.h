@@ -43,6 +43,8 @@ enum class NK : u8 {
     as_expr,
     in_expr,
     distinct_type,
+    lambda,
+    fn_type,
     if_expr,
     block,
     while_loop,
@@ -193,6 +195,24 @@ struct Unary : NodeOf<NK::unary> {
     Tok op; // - -% ! ~ &
     Node *operand;
     Unary(Span s, Tok o, Node *e) : NodeOf(s), op(o), operand(e) {}
+};
+// Fn(A, B) R（函数 + 上下文）/ fn (A, B) R（只在 *fn 里：C 的函数指针）：syntax.md 第 13 节
+struct FnTypeExpr : NodeOf<NK::fn_type> {
+    llvm::ArrayRef<Node *> params;
+    Node *ret = nullptr;
+    bool closure = false; // Fn(…) R
+    FnTypeExpr(Span s) : NodeOf(s) {}
+};
+struct Capture;
+// |a, b: i32, .{ .x, .y }| 表达式 / { 语句 }：参数的类型从要它的地方推（也能写）
+struct LambdaParam {
+    const Capture *pattern;
+    Node *type = nullptr;
+};
+struct Lambda : NodeOf<NK::lambda> {
+    llvm::ArrayRef<LambdaParam> params;
+    Node *body = nullptr; // Block：体是语句；别的：一个表达式（值就是它）
+    Lambda(Span s) : NodeOf(s) {}
 };
 // distinct f32：和底下的类型一样表示、不和别的混的新类型（只在 const X = distinct T; 里）
 struct DistinctExpr : NodeOf<NK::distinct_type> {

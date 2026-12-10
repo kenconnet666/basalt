@@ -1100,12 +1100,22 @@ private:
                 fixed[i].type = resolve_type(a);
             } else if (p.is_comptime) {
                 if (!(fixed[i].value = comptime_value(check(a, nullptr), a->span))) return error_expr(n->span);
-            } else if ((!isa<AnonInit>(a) || isa<InferTypeExpr>(p.type)) && !isa<EnumLit>(a) && !isa<NullLit>(a)) {
+            } else if ((!isa<AnonInit>(a) || isa<InferTypeExpr>(p.type)) && !isa<EnumLit>(a) && !isa<NullLit>(a) && !isa<Lambda>(a)) {
                 checked[i] = check(a, nullptr); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
             }
         }
         hir::Function *inst = W.mods[s.owner]->fn_instance(f, nullptr, fixed, checked, n->span);
         if (!inst) return error_expr(n->span);
+        if (wants_paste(inst, n, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）
+            std::vector<hir::Expr *> pre;
+            for (size_t i = 0; i < f->params.size(); i++)
+                if (!compile_time_param(f->params[i])) pre.push_back(i < first ? nullptr : checked[i]);
+            return paste_call(inst, n, self_args, &pre);
+        }
+        if (n->trailing) {
+            D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + inst->display + "' isn't one");
+            return error_expr(n->span);
+        }
         use(inst);
         std::vector<hir::Expr *> args;
         size_t rt = 0; // 实例里第几个运行时参数（编译期的不传）
@@ -1570,7 +1580,7 @@ private:
         env_ = outer_env;
         self_type_ = outer_self;
         fn_attrs(fn, f);
-        if (f->is_inline) unsupported(f->span, "inline functions");
+        if (f->is_inline) fn->inline_ = hir::Function::Inline::always; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
         if (f->is_extern || fn->is_export) {
             // C 的调用约定：这一批只有标量（结构体、切片怎么传要按 clang 算，第五批）
             auto scalar = [](Type *t) { return t->is_int() || t->is_float() || t->kind == TK::bool_ || t->kind == TK::pointer || t->kind == TK::void_ || t->kind == TK::error; };
@@ -1676,7 +1686,16 @@ private:
             return T.error();
         case NK::ptr_type: {
             auto *p = cast<PtrTypeExpr>(n);
+            if (auto *ft = dyn_cast<FnTypeExpr>(p->elem); ft && !ft->closure) return T.pointer(fn_sig(ft), false, false); // *fn (A) R：C 的函数指针
             return T.pointer(resolve_type(p->elem), p->is_const, p->many);
+        }
+        case NK::fn_type: {
+            auto *ft = cast<FnTypeExpr>(n);
+            if (!ft->closure) {
+                D.error("S018", n->span, "a function type is written '*fn (…) R' (a C function pointer) or 'Fn(…) R' (a function with its context)");
+                return T.error();
+            }
+            return T.closure(fn_sig(ft));
         }
         case NK::slice_type: {
             auto *s = cast<SliceTypeExpr>(n);
@@ -2051,6 +2070,7 @@ private:
         l->span = span;
         l->type = type;
         l->is_mut = is_mut;
+        if (!frames_.empty()) local_frames_[l] = (unsigned)frames_.size(); // lambda 里声明的
         if (name == "_") return l;
         check_name(name, span, "variable", false);
         fn_locals_.push_back(l);
@@ -2434,8 +2454,9 @@ private:
         }
         case NK::defer_stmt: {
             auto *d = cast<Defer>(n);
-            auto *eu = dyn_cast<ErrorUnionType>(cur_fn_->type->ret);
-            if (d->on_error && !eu && cur_fn_->type->ret->kind != TK::error)
+            Type *fret = paste_target() ? paste_target()->ret : cur_fn_->type->ret; // inline fn 里的：看它自己的返回类型
+            auto *eu = dyn_cast<ErrorUnionType>(fret);
+            if (d->on_error && !eu && fret->kind != TK::error)
                 D.error("S002", n->span, "'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
             ++defer_depth_;
             hir::Stmt *body = nullptr;
@@ -2482,6 +2503,7 @@ private:
         case NK::return_expr: {
             auto *r = cast<Return>(n);
             if (defer_depth_) D.error("S013", n->span, "'return' can't leave a defer block");
+            if (PasteFrame *pf = paste_target()) return paste_return(*pf, r, n->span); // inline fn 里的 return：跳出贴进来的代码
             Type *ret = cur_fn_->type->ret;
             if (!r->value) {
                 if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_)
@@ -2554,6 +2576,7 @@ private:
 
     // return v：返回错误时先记一处追踪（error.x 从头记，转交别的错误接着记），并标上是不是出错的路（errdefer 要用）
     hir::Stmt *make_return(Span span, hir::Expr *v) {
+        if (stack_closure(v)) D.error("S002", span, "this lambda uses variables of this function (its context is on the stack), so it can't be returned; keep the values with '#fn_box'");
         if (auto *w = dyn_cast<hir::ErrWrapErr>(v)) {
             const hir::Expr *code = w->code;
             while (auto *c = dyn_cast<hir::Cast>(code)) code = c->value;
@@ -2640,6 +2663,10 @@ private:
         case Tok::plus_percent_eq: return hir::BinOp::add_wrap;
         case Tok::minus_percent_eq: return hir::BinOp::sub_wrap;
         case Tok::star_percent_eq: return hir::BinOp::mul_wrap;
+        case Tok::plus_pipe_eq: return hir::BinOp::add_sat;
+        case Tok::minus_pipe_eq: return hir::BinOp::sub_sat;
+        case Tok::star_pipe_eq: return hir::BinOp::mul_sat;
+        case Tok::shl_pipe_eq: return hir::BinOp::shl_sat;
         case Tok::amp_eq: return hir::BinOp::band;
         case Tok::pipe_eq: return hir::BinOp::bor;
         case Tok::caret_eq: return hir::BinOp::bxor;
@@ -2667,14 +2694,19 @@ private:
                 D.error("S009", a->lhs->span, "can't assign through a constant (declare it with 'var', or use a *T pointer)");
             }
         }
-        if (a->op == Tok::eq) return P.make<hir::AssignStmt>(a->span, lhs, expr(a->rhs, lhs->type));
+        if (a->op == Tok::eq) {
+            hir::Expr *rhs = expr(a->rhs, lhs->type);
+            if (stack_closure(rhs) && !in_frame(lhs))
+                D.error("S002", a->rhs->span, "this lambda uses variables of this function (its context is on the stack), so it can't be stored outside this function's frame; keep the values with '#fn_box'");
+            return P.make<hir::AssignStmt>(a->span, lhs, rhs);
+        }
         {
             std::string tok = tok_text(a->op);
             if (NamedType *nt = op_type(lhs->type, {"operator" + tok, "operator" + tok.substr(0, tok.size() - 1)})) return op_assign(a, lhs, nt);
         }
         std::optional<hir::BinOp> op = compound_op(a->op);
         if (!op) {
-            unsupported(a->span, "saturating operators");
+            D.error("S002", a->span, "'" + std::string(tok_text(a->op)) + "' isn't a compound assignment");
             return nullptr;
         }
         hir::Expr *rhs = nullptr;
@@ -2685,7 +2717,7 @@ private:
             }
             return P.make<hir::CompoundAssign>(a->span, *op, lhs, expr(a->rhs, lhs->type));
         }
-        if (*op == hir::BinOp::shl || *op == hir::BinOp::shr) rhs = shift_amount(check(a->rhs, nullptr), lhs->type);
+        if (*op == hir::BinOp::shl || *op == hir::BinOp::shr || *op == hir::BinOp::shl_sat) rhs = shift_amount(check(a->rhs, nullptr), lhs->type);
         else {
             rhs = expr(a->rhs, lhs->type);
             if (!arith_ok(*op, lhs->type, a->span)) return nullptr;
@@ -2797,7 +2829,7 @@ private:
                 return;
             }
         } else if (!st) {
-            D.error("S002", c.span, "only a struct can be destructured with '.{ .field }', found " + type_name(t));
+            D.error("S002", c.span, "only a struct can be destructured, found " + type_name(t) + " ('.{ .field }' takes a struct's fields)");
             declare_failed(c);
             return;
         }
@@ -2875,7 +2907,7 @@ private:
                     }
                     l->used = true;
                     if (!l->is_mut) D.error("S009", it.value->span, "can't assign to '" + name + "': declare it with 'var'");
-                    blk->stmts.push_back(P.make<hir::AssignStmt>(it.value->span, P.make<hir::LocalRef>(it.value->span, l),
+                    blk->stmts.push_back(P.make<hir::AssignStmt>(it.value->span, local_ref(l, it.value->span),
                                                                  coerce(P.make<hir::FieldRef>(st->fields[(size_t)i].type, it.value->span, P.make<hir::LocalRef>(a->span, tmp), (unsigned)i), l->type)));
                     continue;
                 }
@@ -2953,6 +2985,10 @@ private:
             bool inclusive = false;
         };
         std::vector<Source> srcs;
+        size_t open_ranges = 0;
+        for (Node *op : f->operands)
+            if (auto *r = dyn_cast<Range>(op); r && !r->hi && ++open_ranges == 2)
+                D.error("S005", r->span, "a 'for' over several sequences counts with one '0..': the only range is one '0..'");
         for (Node *op : f->operands) {
             Source s;
             if (auto *r = dyn_cast<Range>(op)) {
@@ -3482,6 +3518,10 @@ private:
         default: return false;
         }
     }
+    bool has_break_in(const hir::Expr *e, const hir::WhileStmt *target) {
+        if (auto *x = dyn_cast<hir::StmtExpr>(e)) return has_break(x->body, target) || has_break_in(x->value, target);
+        return false;
+    }
     bool has_break(const hir::Stmt *s, const hir::WhileStmt *target) {
         switch (s->kind) {
         case hir::SK::break_: return cast<hir::BreakStmt>(s)->target == target;
@@ -3503,6 +3543,10 @@ private:
                 if (has_break(c.body, target)) return true;
             return w->otherwise && has_break(w->otherwise, target);
         }
+        // 贴进来的代码（尾随块里的 break）在表达式里的语句块中
+        case hir::SK::expr: return has_break_in(cast<hir::ExprStmt>(s)->expr, target);
+        case hir::SK::var: return cast<hir::VarStmt>(s)->init && has_break_in(cast<hir::VarStmt>(s)->init, target);
+        case hir::SK::assign: return has_break_in(cast<hir::AssignStmt>(s)->rhs, target);
         default: return false;
         }
     }
@@ -3555,7 +3599,8 @@ private:
             if (expected && expected->kind != TK::error && !expected->is_untyped()) return P.make<hir::Undef>(expected, n->span);
             D.error("S002", n->span, "'undefined' needs a type to land on: a variable's initial value, a field, or an argument");
             return error_expr(n->span);
-        case NK::ident: return ident(cast<Ident>(n));
+        case NK::ident: return ident(cast<Ident>(n), expected);
+        case NK::lambda: return lambda(cast<Lambda>(n), expected);
         case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::call:
             if (const Field *link = pending_opt_link(n)) return opt_chain(n, link);
             break;
@@ -3588,6 +3633,15 @@ private:
             auto *b = cast<BuiltinCall>(n);
             if (b->name == "expect" && b->args.size() == 1) return expect(b); // 两三个参数的是 llvm.expect 的提示（内建第四批）
             if (b->name == "expect_error") return expect_error(b);
+            if (b->name == "error_name" && b->args.size() == 1) { // #error_name(e)：错误的名字（[]const u8）
+                hir::Expr *e = check(b->args[0], nullptr);
+                if (e->type->kind == TK::error) return error_expr(n->span);
+                if (!isa<ErrorSetType>(e->type)) {
+                    D.error("S002", b->args[0]->span, "'#error_name' takes an error, found " + type_name(e->type));
+                    return error_expr(n->span);
+                }
+                return P.make<hir::ErrorName>(T.slice(T.u8_t(), true), n->span, e);
+            }
             if (b->name == "hash" && b->args.size() == 1) { // #hash(x)：u64（syntax.md 第 5.2 节）
                 hir::Expr *x = check(b->args[0], nullptr);
                 if (x->type->kind == TK::error) return error_expr(n->span);
@@ -3701,10 +3755,14 @@ private:
         return P.make<hir::IntConst>(T.untyped_int(), n->span, v.zextOrTrunc(128));
     }
 
-    hir::Expr *ident(const Ident *n) {
+    hir::Expr *ident(const Ident *n, Type *expected = nullptr) {
         if (hir::Local *l = find_local(n->name)) {
             l->used = true;
-            return P.make<hir::LocalRef>(n->span, l);
+            return local_ref(l, n->span); // lambda 里用外层的：经上下文
+        }
+        if (PasteFrame *pf = paste_target(); pf && pf->bodies.count(n->name)) {
+            D.error("S002", n->span, "'" + n->name + "' is the pasted block: it can only be called here (not stored or passed on)");
+            return error_expr(n->span);
         }
         if (n->name == "_") {
             D.error("S001", n->span, "'_' discards a value: it can only be assigned to ('_ = f();')");
@@ -3733,9 +3791,11 @@ private:
                 D.error("S026", n->span, "'" + n->name + "' is generic: give its parameters, e.g. '" + n->name + "(…)'");
                 return error_expr(n->span);
             case Symbol::Kind::fn:
-                if (s->generic) D.error("S026", n->span, "'" + n->name + "' is generic and can't be used as a value; call it");
-                else unsupported(n->span, "functions as values");
-                return error_expr(n->span);
+                if (s->generic) {
+                    D.error("S026", n->span, "'" + n->name + "' is generic and can't be used as a value; call it");
+                    return error_expr(n->span);
+                }
+                return fn_value(*s, n, expected);
             case Symbol::Kind::type: D.error("S002", n->span, "'" + n->name + "' is a type, not a value"); return error_expr(n->span);
             case Symbol::Kind::std_module: case Symbol::Kind::module:
                 D.error("S002", n->span, "'" + n->name + "' is a module, not a value");
@@ -4051,8 +4111,16 @@ private:
     }
 
     hir::Expr *call(const Call *n, Type *expected = nullptr) {
-        if (n->trailing) unsupported(n->trailing->span, "trailing blocks");
         size_t takes = pending_takes_.size();
+        // List(u8){}：类型构造器后面的空 {} 是空的字面量（语法上和空的尾随块一样）
+        if (auto *tl = dyn_cast_or_null<Lambda>(n->trailing); tl && tl->params.empty() && isa<Block>(tl->body) && cast<Block>(tl->body)->stmts.empty())
+            if (Symbol *cs = ctor_symbol(n->callee)) {
+                Type *t = instantiate_type(*cs, n->args, n->callee->span.to(n->span));
+                return t->kind == TK::error ? error_expr(n->span) : init(t, {}, n->span);
+            }
+        if (auto *id = dyn_cast<Ident>(n->callee))
+            if (PasteFrame *pf = paste_target())
+                if (auto it = pf->bodies.find(id->name); it != pf->bodies.end()) return paste_body(*pf, it->second, n); // body(x)：贴上尾随块
         hir::Function *fn = nullptr;
         std::vector<hir::Expr *> args;
         size_t skip = 0; // n->args 里前面已经查过、放进 args 的个数
@@ -4126,8 +4194,12 @@ private:
                 if (st && it != st->methods.end()) fn = it->second;
                 else fn = default_for(recv_t, f->name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
                 if (!fn) {
-                    if (st && isa<StructType>(st) && has_member(st, f->name)) unsupported(f->span, "calling a function stored in a field");
-                    else D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'");
+                    if (auto *sst = dyn_cast_or_null<StructType>(st); sst && has_member(sst, f->name)) { // self.on_tick(n)：字段里的 Fn / *fn
+                        int i = sst->field_index(f->name);
+                        hir::Expr *b = isa<PointerType>(bt) ? (hir::Expr *)P.make<hir::Deref>(sst, base->span, base) : base;
+                        return call_value(P.make<hir::FieldRef>(sst->fields[(size_t)i].type, f->span, b, (unsigned)i), n);
+                    }
+                    D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'");
                     return error_expr(n->span);
                 }
                 if (f->name == "deinit")
@@ -4143,13 +4215,16 @@ private:
                 args.push_back(self);
             }
         } else {
-            hir::Expr *c = check(callee, nullptr);
-            if (c->type->kind != TK::error) D.error("S011", callee->span, "this is not a function, so it can't be called");
-            return error_expr(n->span);
+            return call_value(check(callee, nullptr), n); // f(x)：Fn / *fn 的值
         }
     have_fn:
         if (!fn || !fn->type) return error_expr(n->span);
         if (fn->decl) deprecated_use(deprecated_decl(fn->decl), fn->decl->name, callee->span);
+        if (skip == 0 && wants_paste(fn, n, args.size())) return paste_call(fn, n, args); // inline fn + 尾随块 / 表达式 lambda：贴进来
+        if (n->trailing) {
+            D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + fn->display + "' isn't one");
+            return error_expr(n->span);
+        }
         if (fn->owner && fn->module != unit_ && fn->decl && !fn->decl->is_pub) {
             D.error("S017", callee->span, "'" + fn->display + "' is not pub");
             D.note(fn->decl->name_span, "declared here");
@@ -4180,6 +4255,9 @@ private:
         case Tok::plus: return hir::BinOp::add;
         case Tok::minus: return hir::BinOp::sub;
         case Tok::star: return hir::BinOp::mul;
+        case Tok::plus_pipe: return hir::BinOp::add_sat;
+        case Tok::minus_pipe: return hir::BinOp::sub_sat;
+        case Tok::star_pipe: return hir::BinOp::mul_sat;
         case Tok::slash: return hir::BinOp::div;
         case Tok::percent: return hir::BinOp::rem;
         case Tok::plus_percent: return hir::BinOp::add_wrap;
@@ -4212,7 +4290,8 @@ private:
             if (is_int || is_float) return true;
             break;
         case hir::BinOp::rem: case hir::BinOp::add_wrap: case hir::BinOp::sub_wrap: case hir::BinOp::mul_wrap: case hir::BinOp::band:
-        case hir::BinOp::bor: case hir::BinOp::bxor: case hir::BinOp::shl: case hir::BinOp::shr:
+        case hir::BinOp::bor: case hir::BinOp::bxor: case hir::BinOp::shl: case hir::BinOp::shr: case hir::BinOp::add_sat:
+        case hir::BinOp::sub_sat: case hir::BinOp::mul_sat: case hir::BinOp::shl_sat:
             if (is_int) return true;
             break;
         }
@@ -4245,9 +4324,9 @@ private:
         bool ov = false;
         APInt r(128, 0);
         switch (op) {
-        case hir::BinOp::add: case hir::BinOp::add_wrap: r = x.sadd_ov(y, ov); break;
-        case hir::BinOp::sub: case hir::BinOp::sub_wrap: r = x.ssub_ov(y, ov); break;
-        case hir::BinOp::mul: case hir::BinOp::mul_wrap: r = x.smul_ov(y, ov); break;
+        case hir::BinOp::add: case hir::BinOp::add_wrap: case hir::BinOp::add_sat: r = x.sadd_ov(y, ov); break; // 没落地：没有类型可饱和，按 128 位算
+        case hir::BinOp::sub: case hir::BinOp::sub_wrap: case hir::BinOp::sub_sat: r = x.ssub_ov(y, ov); break;
+        case hir::BinOp::mul: case hir::BinOp::mul_wrap: case hir::BinOp::mul_sat: r = x.smul_ov(y, ov); break;
         case hir::BinOp::div:
         case hir::BinOp::rem:
             if (y.isZero()) {
@@ -4259,7 +4338,7 @@ private:
         case hir::BinOp::band: r = x & y; break;
         case hir::BinOp::bor: r = x | y; break;
         case hir::BinOp::bxor: r = x ^ y; break;
-        case hir::BinOp::shl:
+        case hir::BinOp::shl: case hir::BinOp::shl_sat:
             if (y.uge(127)) ov = true;
             else r = x.sshl_ov(y, ov);
             break;
@@ -4281,9 +4360,11 @@ private:
             if (a->type->kind != TK::error) D.error("S002", n->span, "'try' needs an error union, found " + type_name(a->type));
             return error_expr(n->span);
         }
-        auto *fu = dyn_cast<ErrorUnionType>(cur_fn_->type->ret);
-        if (!fu && cur_fn_->type->ret->kind != TK::error)
-            D.error("S020", n->span, "'try' passes the error on: the function must return an error union ('!T')");
+        PasteFrame *pf = paste_target(); // inline fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
+        Type *ret_t = pf ? pf->ret : cur_fn_->type->ret;
+        auto *fu = dyn_cast<ErrorUnionType>(ret_t);
+        if (!fu && ret_t->kind != TK::error)
+            D.error("S020", n->span, std::string("'try' passes the error on: the ") + (pf ? "inline " : "") + "function must return an error union ('!T')");
         if (defer_depth_) D.error("S013", n->span, "'try' can't leave a defer block");
         hir::Local *tmp = hidden_local("__res", eu, n->value->span, false);
         auto ref = [&] { return P.make<hir::LocalRef>(n->value->span, tmp); };
@@ -4294,7 +4375,15 @@ private:
             auto *up = P.make<hir::Block>(n->span);
             give_back(up, pending_takes_, n->span); // 出错往上交：这句里 take 的都没交成，照样 deinit
             up->stmts.push_back(P.make<hir::ErrTraceStmt>(n->span, false));
-            up->stmts.push_back(P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapErr>(fu, n->span, code), hir::ErrPath::err));
+            if (pf && pf->result) {
+                up->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, pf->result), P.make<hir::ErrWrapErr>(fu, n->span, code)));
+                auto *br = P.make<hir::BreakStmt>(n->span, pf->exit);
+                br->path = hir::ErrPath::err;
+                br->code = P.make<hir::ErrCode>(fu->set, n->span, P.make<hir::LocalRef>(n->span, pf->result));
+                up->stmts.push_back(br);
+            } else {
+                up->stmts.push_back(P.make<hir::ReturnStmt>(n->span, P.make<hir::ErrWrapErr>(fu, n->span, code), hir::ErrPath::err));
+            }
             pre->stmts.push_back(P.make<hir::IfStmt>(n->span, P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref()), up, nullptr));
         }
         hir::Expr *v = eu->payload->kind == TK::void_ ? (hir::Expr *)P.make<hir::Undef>(T.void_t(), n->span) : P.make<hir::ErrValue>(eu->payload, n->span, ref());
@@ -5468,6 +5557,479 @@ private:
         return false;
     }
 
+    // ------------------------------------------------------------ 函数类型、lambda（syntax.md 第 13 节）
+
+    FnType *fn_sig(const FnTypeExpr *ft) {
+        std::vector<Type *> ps;
+        for (const Node *p : ft->params) ps.push_back(resolve_type(p));
+        return T.function(ps, ft->ret ? resolve_type(ft->ret) : T.void_t());
+    }
+    // Fn 的函数真正的签名：前面多一个上下文（不透明的指针）
+    FnType *with_ctx(FnType *sig) {
+        std::vector<Type *> ps{T.pointer(T.u8_t(), true)};
+        ps.insert(ps.end(), sig->params.begin(), sig->params.end());
+        return T.function(ps, sig->ret);
+    }
+
+    // 一层 lambda：它在 scopes_ 里从哪一层起、它的上下文（抓到的外层变量的地址）
+    struct LambdaFrame {
+        size_t scope_base;
+        hir::Function *fn;
+        hir::Local *ctx;      // 上下文参数（*Ctx）；交给 *fn 的 lambda 没有
+        StructType *ctx_type; // 字段和 captured 一一对应：指向外层变量的指针
+        std::vector<hir::Local *> captured;
+    };
+    // 一个局部变量在当前这层里怎么拿：本层的就是它，外层的经上下文（捕获一律取地址，改了外面看得见）
+    hir::Expr *local_ref(hir::Local *l, Span s) { return place_in(l, (unsigned)frames_.size(), s); }
+    hir::Expr *place_in(hir::Local *l, unsigned frame, Span s) {
+        unsigned home = local_frames_.lookup(l);
+        if (home >= frame) return P.make<hir::LocalRef>(s, l);
+        LambdaFrame &fr = frames_[frame - 1];
+        if (!fr.ctx) {
+            D.error("S002", s, "this lambda is passed as a '*fn' (a C function pointer, no context), so it can't use '" + l->name + "'");
+            return error_expr(s);
+        }
+        size_t j = (size_t)(llvm::find(fr.captured, l) - fr.captured.begin());
+        if (j == fr.captured.size()) {
+            fr.captured.push_back(l);
+            fr.ctx_type->fields.push_back({l->name, T.pointer(l->type, !l->is_mut), nullptr, l->span, nullptr});
+        }
+        Type *pt = fr.ctx_type->fields[j].type;
+        hir::Expr *ctx = P.make<hir::Deref>(fr.ctx_type, s, P.make<hir::LocalRef>(s, fr.ctx));
+        return P.make<hir::Deref>(l->type, s, P.make<hir::FieldRef>(pt, s, ctx, (unsigned)j));
+    }
+
+    // 查 lambda 的体时要换掉、查完要换回来的一个函数体的状态
+    struct BodyState {
+        hir::Function *fn;
+        std::vector<llvm::StringMap<hir::Local *>> scopes;
+        std::vector<LoopEntry> loops;
+        unsigned defer_depth, body_errors;
+        std::vector<hir::Local *> fn_locals, owned_locals, pending_takes;
+        bool has_scope;
+    };
+    BodyState save_body() {
+        BodyState s{cur_fn_, scopes_, std::move(loops_), defer_depth_, body_errors_, std::move(fn_locals_), std::move(owned_locals_), std::move(pending_takes_), has_scope_};
+        loops_.clear();
+        fn_locals_.clear();
+        owned_locals_.clear();
+        pending_takes_.clear();
+        defer_depth_ = 0;
+        has_scope_ = false;
+        return s;
+    }
+    void restore_body(BodyState &s) {
+        cur_fn_ = s.fn;
+        scopes_ = std::move(s.scopes);
+        loops_ = std::move(s.loops);
+        defer_depth_ = s.defer_depth;
+        body_errors_ = s.body_errors;
+        fn_locals_ = std::move(s.fn_locals);
+        owned_locals_ = std::move(s.owned_locals);
+        pending_takes_ = std::move(s.pending_takes);
+        has_scope_ = s.has_scope;
+    }
+
+    // |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获
+    hir::Expr *lambda(const Lambda *n, Type *expected) {
+        if (expected && expected->kind == TK::error) return error_expr(n->span);
+        if (auto *o = dyn_cast_or_null<OptionalType>(expected)) expected = o->elem; // ?Fn(…)：按 Fn 查、调用方再包上
+        auto *ct = dyn_cast_or_null<ClosureType>(expected);
+        auto *pt = dyn_cast_or_null<PointerType>(expected);
+        FnType *sig = ct ? ct->sig : (pt && isa<FnType>(pt->elem)) ? cast<FnType>(pt->elem) : nullptr;
+        if (!cur_fn_) {
+            D.error("S005", n->span, "a lambda goes inside a function");
+            return error_expr(n->span);
+        }
+        if (!sig) {
+            D.error("S006", n->span, "a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
+            return error_expr(n->span);
+        }
+        if (n->params.size() != sig->params.size()) {
+            D.error("S010", n->span, "this lambda takes " + std::to_string(n->params.size()) + " parameter" + (n->params.size() == 1 ? "" : "s") + ", but here it must take " +
+                                         std::to_string(sig->params.size()));
+            return error_expr(n->span);
+        }
+        bool c_ptr = !ct;
+        auto *fn = P.make<hir::Function>();
+        unsigned id = ++lambda_count_;
+        fn->symbol = cur_fn_->symbol + ".l" + std::to_string(id);
+        fn->display = cur_fn_->display + ".l" + std::to_string(id);
+        fn->module = unit_;
+        fn->span = n->span;
+        StructType *ctx_type = nullptr;
+        hir::Local *ctx = nullptr;
+        std::vector<Type *> ps;
+        if (!c_ptr) {
+            ctx_type = T.new_struct();
+            ctx_type->name = fn->symbol + ".ctx";
+            ctx_type->display = fn->display + " context";
+            ctx_type->span = n->span;
+            ctx_type->state = NamedType::State::resolved;
+            ctx = hidden_local("__ctx", T.pointer(ctx_type, true), n->span, false);
+            ctx->is_param = true;
+            fn->params.push_back(ctx);
+            ps.push_back(ctx->type);
+        }
+        BodyState saved = save_body();
+        frames_.push_back({scopes_.size(), fn, ctx, ctx_type, {}});
+        scopes_.emplace_back();
+        cur_fn_ = fn;
+        body_errors_ = D.errors();
+        auto *body = P.make<hir::Block>(n->span);
+        for (size_t i = 0; i < n->params.size(); i++) {
+            const LambdaParam &lp = n->params[i];
+            Type *t = sig->params[i];
+            if (lp.type) {
+                Type *w = resolve_type(lp.type);
+                if (w != t && w->kind != TK::error && t->kind != TK::error)
+                    D.error("S002", lp.type->span, "this parameter is " + type_name(t) + " here, not " + type_name(w));
+            }
+            const Capture &c = *lp.pattern;
+            if (c.by_ref) D.error("S005", c.span, "a lambda parameter is a name or a pattern ('|*x|' is for captures of 'for', 'if' and 'switch')");
+            auto *l = P.make<hir::Local>();
+            l->name = c.destructure ? "__arg" + std::to_string(i) : c.name.str();
+            l->type = t;
+            l->span = c.span;
+            l->is_param = true;
+            l->param_index = (unsigned)ps.size();
+            local_frames_[l] = (unsigned)frames_.size();
+            if (!c.destructure && c.name != "_") scopes_.back()[c.name] = l;
+            fn->params.push_back(l);
+            ps.push_back(t);
+            if (c.destructure) destructure(c, P.make<hir::LocalRef>(c.span, l), body); // |.{ .x, .y }|
+        }
+        fn->type = T.function(ps, sig->ret);
+        if (auto *blk = dyn_cast<Block>(n->body)) {
+            push_stmts(body, blk->stmts);
+        } else if (sig->ret->kind == TK::void_) {
+            push_stmt(body, n->body); // |x| io.print(…)：当语句
+        } else {
+            body->stmts.push_back(make_return(n->body->span, expr(n->body, sig->ret)));
+        }
+        fn->body = body;
+        finish_body(fn, n->span, fn->display);
+        LambdaFrame fr = std::move(frames_.back());
+        frames_.pop_back();
+        restore_body(saved);
+        P.functions.push_back(fn);
+        if (c_ptr) return P.make<hir::FnRef>(expected, n->span, fn);
+        if (fr.captured.empty()) return P.make<hir::MakeClosure>(ct, n->span, fn, nullptr);
+        // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
+        auto *pre = P.make<hir::Block>(n->span);
+        std::vector<hir::Expr *> inits;
+        for (size_t j = 0; j < fr.captured.size(); j++)
+            inits.push_back(coerce(addr_of(place_in(fr.captured[j], (unsigned)frames_.size(), n->span), n->span), ctx_type->fields[j].type));
+        hir::Local *cl = hidden_local("__ctx", ctx_type, n->span, false);
+        pre->stmts.push_back(P.make<hir::VarStmt>(n->span, cl, P.make<hir::StructInit>(ctx_type, n->span, std::move(inits))));
+        hir::Expr *addr = P.make<hir::AddrOf>(T.pointer(ctx_type, true), n->span, P.make<hir::LocalRef>(n->span, cl));
+        return with_pre(pre, P.make<hir::MakeClosure>(ct, n->span, fn, addr));
+    }
+
+    // 具名函数当值：交给 Fn 的用一个转接函数（多一个不用的上下文参数），交给 *fn 的就是它的地址
+    hir::Expr *fn_value(Symbol &s, const Ident *n, Type *expected) {
+        resolve(s);
+        hir::Function *f = s.fn;
+        if (!f || !f->type) return error_expr(n->span);
+        if (auto *ct = dyn_cast_or_null<ClosureType>(expected)) {
+            if (ct->sig != f->type) {
+                D.error("S002", n->span, "expected " + type_name(ct) + ", found '" + n->name + "' of type " + type_name(f->type));
+                return error_expr(n->span);
+            }
+            use(f);
+            return P.make<hir::MakeClosure>(ct, n->span, thunk_for(f), nullptr);
+        }
+        if (auto *pt = dyn_cast_or_null<PointerType>(expected); pt && isa<FnType>(pt->elem)) {
+            if (pt->elem != f->type) {
+                D.error("S002", n->span, "expected " + type_name(pt) + ", found '" + n->name + "' of type " + type_name(f->type));
+                return error_expr(n->span);
+            }
+            use(f);
+            return P.make<hir::FnRef>(pt, n->span, f);
+        }
+        if (expected && expected->kind == TK::error) return error_expr(n->span);
+        D.error("S006", n->span, "'" + n->name + "' used as a value needs a function type: 'Fn(…) R' or '*fn (…) R'");
+        return error_expr(n->span);
+    }
+    // 具名函数交给 Fn：在用到的模块里生成 f.fn(ctx, …) { return f(…); }
+    hir::Function *thunk_for(hir::Function *f) {
+        if (auto it = thunks_.find(f); it != thunks_.end()) return it->second;
+        auto *fn = P.make<hir::Function>();
+        fn->symbol = f->symbol + ".fn";
+        fn->display = f->display;
+        fn->module = unit_;
+        fn->span = f->span;
+        std::vector<Type *> ps{T.pointer(T.u8_t(), true)};
+        auto *ctx = hidden_local("__ctx", ps[0], f->span, false);
+        ctx->is_param = true;
+        fn->params.push_back(ctx);
+        std::vector<hir::Expr *> args;
+        for (size_t i = 0; i < f->type->params.size(); i++) {
+            auto *l = hidden_local("a" + std::to_string(i), f->type->params[i], f->span, false);
+            l->is_param = true;
+            l->param_index = (unsigned)ps.size();
+            fn->params.push_back(l);
+            ps.push_back(l->type);
+            args.push_back(P.make<hir::LocalRef>(f->span, l));
+        }
+        fn->type = T.function(ps, f->type->ret);
+        hir::Expr *call = P.make<hir::Call>(f->type->ret, f->span, use(f), std::move(args));
+        auto *body = P.make<hir::Block>(f->span);
+        if (f->type->ret->kind == TK::void_) body->stmts.push_back(P.make<hir::ExprStmt>(f->span, call));
+        else body->stmts.push_back(P.make<hir::ReturnStmt>(f->span, call));
+        fn->body = body;
+        P.functions.push_back(fn);
+        thunks_[f] = fn;
+        return fn;
+    }
+
+    // 调一个值：Fn（上下文排在实参前面）或者 *fn（C 的函数指针）
+    hir::Expr *call_value(hir::Expr *c, const Call *n) {
+        if (c->type->kind == TK::error) return error_expr(n->span);
+        FnType *sig = nullptr;
+        bool closure = false;
+        if (auto *ct = dyn_cast<ClosureType>(c->type)) sig = ct->sig, closure = true;
+        else if (auto *pt = dyn_cast<PointerType>(c->type); pt && isa<FnType>(pt->elem)) sig = cast<FnType>(pt->elem);
+        if (!sig) {
+            D.error("S011", n->callee->span, "this is " + type_name(c->type) + ", not a function, so it can't be called");
+            return error_expr(n->span);
+        }
+        if (n->args.size() != sig->params.size()) {
+            D.error("S010", n->span, "this " + type_name(c->type) + " takes " + std::to_string(sig->params.size()) + " argument" + (sig->params.size() == 1 ? "" : "s") +
+                                         ", got " + std::to_string(n->args.size()));
+            return error_expr(n->span);
+        }
+        std::vector<hir::Expr *> args;
+        for (size_t i = 0; i < n->args.size(); i++) args.push_back(expr(n->args[i], sig->params[i]));
+        return P.make<hir::CallValue>(sig->ret, n->span, c, closure ? with_ctx(sig) : sig, closure, std::move(args));
+    }
+
+    // ------------------------------------------------------------ inline fn 和尾随块（syntax.md 第 13.1 节）
+    // 贴一次：inline fn 的体按它自己的作用域查、贴在调用处（一个只转一圈的循环）；它的 return / try 是写结果、跳出；
+    // 它调 Fn 参数的地方贴上尾随块（按调用处的作用域、循环查：块里的 return / break / try 是外层的）
+
+    struct PastedBody {
+        const Lambda *lambda;
+        FnType *sig; // 那个 Fn 参数的签名
+    };
+    struct PasteFrame {
+        hir::WhileStmt *exit; // inline fn 的 return：跳出它
+        hir::Local *result;   // 结果（void 的没有）
+        Type *ret;
+        std::string name;
+        llvm::StringMap<PastedBody> bodies; // Fn 参数名 → 贴进来的块
+        std::vector<llvm::StringMap<hir::Local *>> caller_scopes;
+        std::vector<LoopEntry> caller_loops;
+        Env *caller_env;
+        NamedType *caller_struct;
+        bool in_block = false; // 正在贴调用处的块
+    };
+    // 现在在哪个 inline fn 的体里（贴块时块是写在调用处的，往外找）；不在是空
+    PasteFrame *paste_target() {
+        for (size_t i = pastes_.size(); i-- > 0;)
+            if (!pastes_[i].in_block) return &pastes_[i];
+        return nullptr;
+    }
+
+    // 要不要贴：有尾随块，或者有表达式 lambda 交给 Fn 参数（体是块的 lambda 照普通的交）
+    static bool wants_paste(const hir::Function *fn, const Call *n, size_t self_n) {
+        if (!fn->decl || !fn->decl->is_inline || !fn->type) return false;
+        if (n->trailing) return true;
+        for (size_t k = 0; k < n->args.size(); k++) {
+            auto *l = dyn_cast<Lambda>(n->args[k]);
+            if (l && !isa<Block>(l->body) && k + self_n < fn->type->params.size() && isa<ClosureType>(fn->type->params[k + self_n])) return true;
+        }
+        return false;
+    }
+
+    // inline fn 的调用贴进来：参数先算好存进局部变量（名字就是参数名，作用域只有 inline fn 的体），
+    // 尾随块和表达式 lambda 记下来等体里调到时贴；self_args 是 x.f() 的 x
+    hir::Expr *paste_call(hir::Function *fn, const Call *n, std::vector<hir::Expr *> self_args, const std::vector<hir::Expr *> *pre = nullptr) {
+        const FnDecl *f = fn->decl;
+        if (fn->module != unit_) {
+            unsupported(n->span, "pasting an inline fn from another module");
+            return error_expr(n->span);
+        }
+        std::vector<const Param *> rparams; // 运行时的参数（和 fn->type->params 一一对应）
+        for (const Param &p : f->params)
+            if (!compile_time_param(p)) rparams.push_back(&p);
+        size_t total = self_args.size() + n->args.size() + (n->trailing ? 1 : 0);
+        if (n->trailing && (fn->type->params.empty() || !isa<ClosureType>(fn->type->params.back()))) {
+            D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + fn->display + "' has none");
+            return error_expr(n->span);
+        }
+        if (total != fn->type->params.size()) {
+            D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(fn->type->params.size() - self_args.size()) + " arguments" +
+                                         (n->trailing ? " (the trailing block is the last)" : "") + ", got " + std::to_string(total - self_args.size()));
+            return error_expr(n->span);
+        }
+        PasteFrame pf{nullptr, nullptr, fn->type->ret, fn->display, {}, {}, {}, env_, cur_struct_};
+        std::vector<std::pair<const Param *, hir::Expr *>> binds;
+        for (size_t i = 0; i < fn->type->params.size(); i++) {
+            Type *pt = fn->type->params[i];
+            const Node *arg = i < self_args.size() ? nullptr : i - self_args.size() < n->args.size() ? n->args[i - self_args.size()] : n->trailing;
+            auto *lam = dyn_cast_or_null<Lambda>(arg);
+            if (auto *ct = dyn_cast<ClosureType>(pt); ct && lam && (arg == n->trailing || !isa<Block>(lam->body))) {
+                if (isa<Block>(lam->body) && ct->sig->ret->kind != TK::void_) { // 块里的 return 是外层的，块没有值
+                    D.error("S010", lam->span, "a trailing block gives no value, and '" + rparams[i]->name + "' needs " + type_name(ct->sig->ret) + "; pass a lambda '|…| value' in the parentheses");
+                    return error_expr(n->span);
+                }
+                pf.bodies[rparams[i]->name] = {lam, ct->sig};
+                continue;
+            }
+            if (arg == n->trailing) {
+                D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + rparams[i]->name + "' is " + type_name(pt));
+                return error_expr(n->span);
+            }
+            hir::Expr *given = pre && i < pre->size() ? (*pre)[i] : nullptr; // 泛型调用里已经查过的实参
+            binds.push_back({rparams[i], i < self_args.size() ? coerce(self_args[i], pt) : given ? coerce(given, pt) : expr(arg, pt)});
+        }
+        auto *blk = P.make<hir::Block>(n->span);
+        std::vector<hir::Local *> param_locals;
+        for (auto &[p, v] : binds) {
+            auto *l = P.make<hir::Local>();
+            l->name = p->name.str();
+            l->type = v->type;
+            l->span = p->span;
+            if (!frames_.empty()) local_frames_[l] = (unsigned)frames_.size();
+            blk->stmts.push_back(P.make<hir::VarStmt>(p->span, l, v));
+            param_locals.push_back(l);
+        }
+        Type *ret = fn->type->ret;
+        if (ret->kind != TK::void_ && ret->kind != TK::noreturn && ret->kind != TK::error) {
+            pf.result = hidden_local("__inline", ret, n->span, true);
+            blk->stmts.push_back(P.make<hir::VarStmt>(n->span, pf.result, nullptr));
+        }
+        auto *exit = P.make<hir::WhileStmt>(n->span);
+        exit->once = true;
+        pf.exit = exit;
+        // 换成 inline fn 自己的作用域（只有参数）、没有循环、它的绑定
+        pf.caller_scopes = std::move(scopes_);
+        pf.caller_loops = std::move(loops_);
+        scopes_.clear();
+        loops_.clear();
+        scopes_.emplace_back();
+        for (hir::Local *l : param_locals) scopes_.back()[l->name] = l;
+        env_ = fn_env_.lookup(fn);
+        cur_struct_ = fn->owner;
+        pastes_.push_back(std::move(pf));
+        size_t first_diag = D.count();
+        auto *ib = P.make<hir::Block>(f->body->span);
+        if (f->is_arrow) {
+            hir::Expr *v = expr(f->body, ret->kind == TK::void_ ? nullptr : ret);
+            if (pastes_.back().result) ib->stmts.push_back(P.make<hir::AssignStmt>(f->body->span, P.make<hir::LocalRef>(f->body->span, pastes_.back().result), v));
+            else ib->stmts.push_back(P.make<hir::ExprStmt>(f->body->span, v));
+        } else {
+            push_stmts(ib, cast<Block>(f->body)->stmts);
+        }
+        // !void 走到末尾：结果是没错
+        if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_ && !terminates(ib))
+            ib->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, pastes_.back().result), P.make<hir::ErrWrapOk>(eu, n->span, nullptr)));
+        exit->body = ib;
+        // inline fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
+        D.retarget(first_diag, f->span, n->span, "'" + fn->display + "' can't be pasted here: ");
+        PasteFrame done = std::move(pastes_.back());
+        pastes_.pop_back();
+        scopes_ = std::move(done.caller_scopes);
+        loops_ = std::move(done.caller_loops);
+        env_ = done.caller_env;
+        cur_struct_ = done.caller_struct;
+        blk->stmts.push_back(exit);
+        hir::Expr *value = done.result ? (hir::Expr *)P.make<hir::LocalRef>(n->span, done.result) : P.make<hir::Undef>(ret->kind == TK::error ? T.error() : ret, n->span);
+        return P.make<hir::StmtExpr>(value->type, n->span, blk, value);
+    }
+
+    // inline fn 的体里调了贴进来的 Fn 参数：实参在这里算，块按调用处的作用域、循环查（参数绑上实参）
+    hir::Expr *paste_body(PasteFrame &pf, const PastedBody &pb, const Call *n) {
+        const Lambda *lam = pb.lambda;
+        FnType *sig = pb.sig;
+        if (n->args.size() != sig->params.size()) {
+            D.error("S010", n->span, "this takes " + std::to_string(sig->params.size()) + " arguments, got " + std::to_string(n->args.size()));
+            return error_expr(n->span);
+        }
+        if (lam->params.size() != sig->params.size()) {
+            D.error("S010", lam->span, "this trailing block takes " + std::to_string(lam->params.size()) + " value" + (lam->params.size() == 1 ? "" : "s") + ", and the inline fn passes " +
+                                           std::to_string(sig->params.size()));
+            return error_expr(n->span);
+        }
+        std::vector<hir::Expr *> vals;
+        for (size_t i = 0; i < n->args.size(); i++) vals.push_back(expr(n->args[i], sig->params[i]));
+        // 换到调用处：它的作用域（加一层放块的参数）、它的循环、它的绑定
+        auto inner_scopes = std::move(scopes_);
+        auto inner_loops = std::move(loops_);
+        Env *inner_env = env_;
+        NamedType *inner_struct = cur_struct_;
+        scopes_ = pf.caller_scopes;
+        loops_ = pf.caller_loops;
+        env_ = pf.caller_env;
+        cur_struct_ = pf.caller_struct;
+        pf.in_block = true;
+        scopes_.emplace_back();
+        auto *blk = P.make<hir::Block>(lam->span);
+        for (size_t i = 0; i < lam->params.size(); i++) {
+            const LambdaParam &lp = lam->params[i];
+            if (lp.type) {
+                Type *w = resolve_type(lp.type);
+                if (w != sig->params[i] && w->kind != TK::error) D.error("S002", lp.type->span, "this parameter is " + type_name(sig->params[i]) + " here, not " + type_name(w));
+            }
+            bind_capture(*lp.pattern, vals[i], blk);
+        }
+        hir::Expr *value = nullptr;
+        if (auto *b = dyn_cast<Block>(lam->body)) {
+            push_stmts(blk, b->stmts);
+        } else if (sig->ret->kind == TK::void_) {
+            push_stmt(blk, lam->body); // |x| io.print(…)：当语句
+        } else {
+            value = expr(lam->body, sig->ret);
+        }
+        pf.in_block = false;
+        scopes_ = std::move(inner_scopes);
+        loops_ = std::move(inner_loops);
+        env_ = inner_env;
+        cur_struct_ = inner_struct;
+        if (!value) value = P.make<hir::Undef>(sig->ret, n->span);
+        return P.make<hir::StmtExpr>(value->type, n->span, blk, value);
+    }
+
+    // inline fn 的体里的 return：写结果、跳出贴进来的代码（返回错误时 errdefer 要跑）
+    hir::Stmt *paste_return(PasteFrame &pf, const Return *r, Span span) {
+        auto *b = P.make<hir::Block>(span);
+        auto *br = P.make<hir::BreakStmt>(span, pf.exit);
+        Type *ret = pf.ret;
+        hir::Expr *v = nullptr;
+        if (r->value) {
+            if (ret->kind == TK::void_) D.error("S002", r->value->span, "'" + pf.name + "' returns void; remove the value");
+            else v = expr(r->value, ret);
+        } else if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && eu->payload->kind == TK::void_) {
+            v = P.make<hir::ErrWrapOk>(eu, span, nullptr);
+        } else if (ret->kind != TK::void_ && ret->kind != TK::error) {
+            D.error("S002", span, "'" + pf.name + "' returns " + type_name(ret) + "; 'return' needs a value");
+        }
+        if (v && pf.result) {
+            b->stmts.push_back(P.make<hir::AssignStmt>(span, P.make<hir::LocalRef>(span, pf.result), v));
+            if (auto *eu = dyn_cast<ErrorUnionType>(ret); eu && !isa<hir::ErrWrapOk>(v)) {
+                br->path = isa<hir::ErrWrapErr>(v) ? hir::ErrPath::err : hir::ErrPath::unknown;
+                br->code = P.make<hir::ErrCode>(eu->set, span, P.make<hir::LocalRef>(span, pf.result));
+            }
+        }
+        b->stmts.push_back(br);
+        return b;
+    }
+
+    // 带捕获的 lambda（上下文在这一帧的栈上）：不能返回、不能存到这一帧外面（只挡最明显的，syntax.md 第 13.2 节）
+    static bool stack_closure(const hir::Expr *e) {
+        if (auto *x = dyn_cast<hir::StmtExpr>(e)) return stack_closure(x->value);
+        if (auto *w = dyn_cast<hir::OptWrap>(e)) return stack_closure(w->value);
+        if (auto *m = dyn_cast<hir::MakeClosure>(e)) return m->ctx != nullptr;
+        return false;
+    }
+    static bool in_frame(const hir::Expr *p) {
+        if (isa<hir::LocalRef>(p)) return true;
+        if (auto *f = dyn_cast<hir::FieldRef>(p)) return in_frame(f->base);
+        if (auto *i = dyn_cast<hir::IndexRef>(p)) return isa<ArrayType>(i->base->type) && in_frame(i->base);
+        return false;
+    }
+
     // x in lo..hi → lo <= x and x < hi（x 只算一次）；x in xs → xs.contains(x)
     hir::Expr *in_expr(const InExpr *n) {
         if (auto *r = dyn_cast<Range>(n->set)) {
@@ -5602,8 +6164,8 @@ private:
             }
             return P.make<hir::Compare>(T.bool_t(), n->span, *c, a, b);
         }
-        if (k == Tok::shl || k == Tok::shr) {
-            hir::BinOp sop = k == Tok::shl ? hir::BinOp::shl : hir::BinOp::shr;
+        if (k == Tok::shl || k == Tok::shr || k == Tok::shl_pipe) {
+            hir::BinOp sop = k == Tok::shl ? hir::BinOp::shl : k == Tok::shl_pipe ? hir::BinOp::shl_sat : hir::BinOp::shr;
             std::string opname = "operator" + std::string(tok_text(k));
             hir::Expr *a = check(n->lhs, nullptr);
             if (op_type(a->type, {opname})) return op_binary(opname, a, n->rhs, nullptr, n->span, n->op_span);
@@ -5888,7 +6450,8 @@ private:
             resolve_named(st);
             std::vector<hir::Expr *> fields(st->fields.size(), nullptr);
             auto *pre = P.make<hir::Block>(span);
-            hir::Expr *base = nullptr; // ..x：没写的字段照它的（它先算，存进隐藏变量）
+            hir::Expr *base = nullptr;                    // ..x：没写的字段照它的（它先算，存进隐藏变量）
+            const hir::StructInit *const_base = nullptr; // x 是常量结构体：直接拿它的字段（全局变量的初值要合成一个常量）
             bool had_spread = false;
             for (size_t k = 0; k < items.size(); k++) {
                 const InitItem &it = items[k];
@@ -5901,7 +6464,11 @@ private:
                         D.error("S002", it.value->span, "'..x' must be the same type as the literal (" + type_name(st) + "), found " + type_name(b->type));
                         continue;
                     }
-                    if (!base) base = hoist(b, pre, "__base");
+                    if (auto *g = dyn_cast<hir::GlobalRef>(b); g && !g->global->is_mut && g->global->init && is_constant(g->global->init))
+                        const_base = dyn_cast<hir::StructInit>(g->global->init);
+                    else if (auto *si = dyn_cast<hir::StructInit>(b); si && is_constant(si))
+                        const_base = si;
+                    if (!base && !const_base) base = hoist(b, pre, "__base");
                     continue;
                 }
                 if (it.name.empty()) {
@@ -5921,7 +6488,8 @@ private:
             }
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i]) continue;
-                if (base && st->backing) fields[i] = from_bits(to_bits(base, bits_type(st)), st->fields[i].type, st->bit_offset[i], span);
+                if (const_base && i < const_base->fields.size()) fields[i] = const_base->fields[i];
+                else if (base && st->backing) fields[i] = from_bits(to_bits(base, bits_type(st)), st->fields[i].type, st->bit_offset[i], span);
                 else if (base) fields[i] = P.make<hir::FieldRef>(st->fields[i].type, span, base, (unsigned)i);
                 else if (st->fields[i].default_value) fields[i] = st->fields[i].default_value;
                 else {
@@ -6002,6 +6570,11 @@ private:
     llvm::DenseMap<const NamedType *, TypeAttrs> type_attrs_;
     llvm::DenseMap<const hir::Expr *, BitField> bit_fields_; // 读 packed struct 的字段、@flags 的一位得到的值 → 它从哪来
     llvm::DenseMap<const StructType *, std::vector<std::pair<size_t, const Attr *>>> delegates_; // 字段上的 @delegate：第几个字段
+    std::vector<LambdaFrame> frames_;                           // 正在查的 lambda（一层套一层）
+    llvm::DenseMap<const hir::Local *, unsigned> local_frames_; // 局部变量在第几层声明的（0 是函数本身）
+    llvm::DenseMap<const hir::Function *, hir::Function *> thunks_; // 具名函数交给 Fn 的转接函数
+    unsigned lambda_count_ = 0;
+    std::vector<PasteFrame> pastes_; // 正在贴的 inline fn（一层套一层）
     llvm::StringMap<Symbol> auto_syms_;       // index.bsl 的 auto import：这个文件夹和子文件夹的文件不写 import 就有
     struct Glob {
         unsigned unit;

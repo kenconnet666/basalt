@@ -66,6 +66,12 @@ FnType *TypeTable::function(const std::vector<Type *> &params, Type *ret) {
     return slot.get();
 }
 
+ClosureType *TypeTable::closure(FnType *sig) {
+    auto &slot = closures_[sig];
+    if (!slot) slot = std::make_unique<ClosureType>(sig);
+    return slot.get();
+}
+
 StructType *TypeTable::new_struct() {
     structs_.push_back(std::make_unique<StructType>());
     return structs_.back().get();
@@ -192,6 +198,12 @@ std::string type_name(const Type *t) {
         for (size_t i = 0; i < f->params.size(); i++) s += (i ? ", " : "") + type_name(f->params[i]);
         return s + ") " + type_name(f->ret);
     }
+    case TK::closure: {
+        auto *f = llvm::cast<ClosureType>(t)->sig;
+        std::string s = "Fn(";
+        for (size_t i = 0; i < f->params.size(); i++) s += (i ? ", " : "") + type_name(f->params[i]);
+        return s + ") " + type_name(f->ret);
+    }
     }
     return "?";
 }
@@ -208,6 +220,12 @@ std::string type_key(const Type *t) {
     case TK::array: return "[" + std::to_string(llvm::cast<ArrayType>(t)->len) + "]" + type_key(llvm::cast<ArrayType>(t)->elem);
     case TK::optional: return "?" + type_key(llvm::cast<OptionalType>(t)->elem);
     case TK::interface_: return llvm::cast<InterfaceType>(t)->name;
+    case TK::function: case TK::closure: {
+        auto *f = t->kind == TK::closure ? llvm::cast<ClosureType>(t)->sig : llvm::cast<FnType>(t);
+        std::string s = t->kind == TK::closure ? "Fn(" : "fn(";
+        for (size_t i = 0; i < f->params.size(); i++) s += (i ? "," : "") + type_key(f->params[i]);
+        return s + ")" + type_key(f->ret);
+    }
     default: return type_name(t);
     }
 }

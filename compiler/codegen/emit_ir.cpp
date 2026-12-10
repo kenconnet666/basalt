@@ -77,7 +77,7 @@ private:
     Cat cat(const Type *t) const {
         switch (t->kind) {
         case TK::void_: case TK::noreturn: case TK::error: return Cat::none;
-        case TK::slice: case TK::interface_: return Cat::pair; // 接口值：（上下文, 函数表）
+        case TK::slice: case TK::interface_: case TK::closure: return Cat::pair; // 接口值：（上下文, 函数表）；Fn：（函数, 上下文）
         case TK::optional: {
             auto *o = cast<OptionalType>(t);
             if (o->is_pointer()) return Cat::scalar; // 可以为空的指针
@@ -106,7 +106,7 @@ private:
     // 切片是（指针, 长度），标量的 ?T 是（值, 有没有），标量的 E!T 是（值, 错误编号）
     std::pair<Part, Part> pair_parts(const Type *t) {
         if (t->kind == TK::slice) return {{ptr_t(), ptr_t(), false, false}, {usize_t(), usize_t(), false, false}};
-        if (t->kind == TK::interface_) return {{ptr_t(), ptr_t(), false, false}, {ptr_t(), ptr_t(), false, false}};
+        if (t->kind == TK::interface_ || t->kind == TK::closure) return {{ptr_t(), ptr_t(), false, false}, {ptr_t(), ptr_t(), false, false}};
         if (auto *u = dyn_cast<ErrorUnionType>(t)) return {part_of(u->payload), {b_.getInt16Ty(), b_.getInt16Ty(), false, false}};
         return {part_of(cast<OptionalType>(t)->elem), {b_.getInt8Ty(), b_.getInt1Ty(), false, true}};
     }
@@ -164,7 +164,7 @@ private:
         }
         case TK::float_: case TK::pointer: return value_type(t);
         case TK::slice: return slice_t();
-        case TK::interface_: return pair_mem_t(t);
+        case TK::interface_: case TK::closure: return pair_mem_t(t);
         case TK::array: {
             auto *a = cast<ArrayType>(t);
             return llvm::ArrayType::get(mem_type(a->elem), a->len);
@@ -338,11 +338,12 @@ private:
         }
         case TK::float_: d = di_.createBasicType(type_name(t), cast<FloatType>(t)->bits, llvm::dwarf::DW_ATE_float); break;
         case TK::pointer: d = di_.createPointerType(di_type(cast<PointerType>(t)->elem), 64, 0, std::nullopt, type_name(t)); break;
-        case TK::interface_: {
+        case TK::interface_: case TK::closure: {
             llvm::DIFile *f = file(0);
             llvm::DIType *p = di_.createPointerType(nullptr, 64);
-            llvm::Metadata *els[] = {di_.createMemberType(f, "ctx", f, 0, 64, 64, 0, llvm::DINode::FlagZero, p),
-                                     di_.createMemberType(f, "vtable", f, 0, 64, 64, 64, llvm::DINode::FlagZero, p)};
+            bool iface = t->kind == TK::interface_;
+            llvm::Metadata *els[] = {di_.createMemberType(f, iface ? "ctx" : "fn", f, 0, 64, 64, 0, llvm::DINode::FlagZero, p),
+                                     di_.createMemberType(f, iface ? "vtable" : "ctx", f, 0, 64, 64, 64, llvm::DINode::FlagZero, p)};
             d = di_.createStructType(f, type_name(t), f, 0, 128, 64, llvm::DINode::FlagZero, nullptr, di_.getOrCreateArray(els));
             break;
         }
@@ -741,6 +742,15 @@ private:
         b_.CreateRet(b_.CreateCall(run, {table, b_.getInt32((u32)rows.size()), fn->getArg(0), fn->getArg(1), error_names()}));
     }
 
+    // #error_name 用的名字表：按编号排的 { 指针, 长度 }；一个模块一份
+    llvm::GlobalVariable *error_slices() {
+        if (llvm::GlobalVariable *g = m_.getNamedGlobal("bs.error_slices")) return g;
+        std::vector<llvm::Constant *> rows;
+        for (const std::string &n : P.error_names) rows.push_back(llvm::ConstantStruct::get(slice_t(), {string_global(n), b_.getInt64(n.size())}));
+        auto *at = llvm::ArrayType::get(slice_t(), rows.size());
+        return new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, rows), "bs.error_slices");
+    }
+
     // 错误名字表：按编号排的 C 字符串（[0] 空着），给运行时打错误名；一个模块一份
     llvm::Constant *error_names() {
         if (llvm::GlobalVariable *g = m_.getNamedGlobal("bs.error_names")) return g;
@@ -1024,7 +1034,10 @@ private:
             for (auto it = loops_.rbegin(); it != loops_.rend(); ++it) {
                 if (it->loop != target) continue;
                 if (s->kind == hir::SK::break_ && !it->exit) it->exit = taken_;
-                run_defers(it->depth);
+                if (auto *br = dyn_cast<hir::BreakStmt>(s); br && br->path != hir::ErrPath::ok) // 贴进来的 inline fn 出错跳出：errdefer 也跑
+                    run_defers(it->depth, br->path, br->code ? value(br->code).a : nullptr);
+                else
+                    run_defers(it->depth);
                 if (!terminated()) b_.CreateBr(s->kind == hir::SK::break_ ? it->brk : it->cont);
                 break;
             }
@@ -1240,6 +1253,7 @@ private:
         }
         case hir::EK::call: call(cast<hir::Call>(e), dst); return;
         case hir::EK::iface_call: iface_call(cast<hir::IfaceCall>(e), dst); return;
+        case hir::EK::call_value: call_value(cast<hir::CallValue>(e), dst); return;
         case hir::EK::union_init: {
             auto *ui = cast<hir::UnionInit>(e);
             auto *ut = cast<UnionType>(e->type);
@@ -1649,6 +1663,22 @@ private:
         case hir::EK::expect: return {expect(cast<hir::Expect>(e))};
         case hir::EK::iface_call: return iface_call(cast<hir::IfaceCall>(e), nullptr);
         case hir::EK::hash: return {hash(cast<hir::Hash>(e))};
+        case hir::EK::make_closure: {
+            auto *m = cast<hir::MakeClosure>(e);
+            llvm::Value *f = declare(m->fn).fn;
+            llvm::Value *c = m->ctx ? value(m->ctx).a : llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+            return {f, c};
+        }
+        case hir::EK::fn_ref: return {declare(cast<hir::FnRef>(e)->fn).fn};
+        case hir::EK::error_name: {
+            // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）
+            llvm::Value *code = value(cast<hir::ErrorName>(e)->code).a;
+            at(e->span);
+            llvm::GlobalVariable *tab = error_slices();
+            llvm::Value *p = b_.CreateInBoundsGEP(tab->getValueType(), tab, {b_.getInt64(0), b_.CreateZExt(code, b_.getInt64Ty())});
+            return load(p, e->type);
+        }
+        case hir::EK::call_value: return call_value(cast<hir::CallValue>(e), nullptr);
         case hir::EK::make_iface: {
             // 接口值：（指针, 函数表）。函数表 linkonce_odr + COMDAT：哪个模块转换就在哪个模块里放一份，链接时只留一份
             auto *m = cast<hir::MakeIface>(e);
@@ -1750,7 +1780,17 @@ private:
         return call_with(fty, fp, sret, llvm::AttributeList(), c->type, c->args, v.a, c->span, dst);
     }
 
-    // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值的上下文）
+    // 调一个值：Fn（函数指针是前一半，上下文是后一半、排在实参前面）或者 *fn（就是函数指针）
+    Val call_value(hir::CallValue *c, llvm::Value *dst) {
+        Val v = value(c->callee);
+        bool sret = false;
+        llvm::FunctionType *fty = lower_fn(c->lowered, sret, nullptr);
+        llvm::AttributeList attrs;
+        if (sret) attrs = attrs.addParamAttribute(ctx_, 0, llvm::Attribute::getWithStructRetType(ctx_, mem_type(c->type)));
+        return call_with(fty, v.a, sret, attrs, c->type, c->args, c->closure ? v.b : nullptr, c->span, dst);
+    }
+
+    // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
     Val call_with(llvm::FunctionType *fty, llvm::Value *callee, bool has_sret, llvm::AttributeList attrs, Type *ret_type, llvm::ArrayRef<hir::Expr *> call_args,
                   llvm::Value *leading, Span span, llvm::Value *dst) {
         std::vector<llvm::Value *> args;
@@ -1854,6 +1894,23 @@ private:
             }
             if (op == hir::BinOp::shl) return b_.CreateShl(a, n);
             return sg ? b_.CreateAShr(a, n) : b_.CreateLShr(a, n);
+        }
+        // 饱和运算：LLVM 现成的内建（乘法是比例为 0 的定点饱和乘）
+        case hir::BinOp::add_sat: return b_.CreateBinaryIntrinsic(sg ? I::sadd_sat : I::uadd_sat, a, c);
+        case hir::BinOp::sub_sat: return b_.CreateBinaryIntrinsic(sg ? I::ssub_sat : I::usub_sat, a, c);
+        case hir::BinOp::mul_sat: return b_.CreateIntrinsic(sg ? I::smul_fix_sat : I::umul_fix_sat, {a->getType()}, {a, c, b_.getInt32(0)});
+        case hir::BinOp::shl_sat: {
+            llvm::Value *n = b_.CreateZExtOrTrunc(c, a->getType());
+            // 位数超过位宽也是饱和（LLVM 的 sshl.sat 要位数小于位宽）
+            llvm::Value *big = b_.CreateICmpUGE(n, llvm::ConstantInt::get(a->getType(), it->bits));
+            llvm::Value *safe = b_.CreateSelect(big, llvm::ConstantInt::get(a->getType(), it->bits - 1), n);
+            llvm::Value *r = b_.CreateBinaryIntrinsic(sg ? I::sshl_sat : I::ushl_sat, a, safe);
+            llvm::Value *zero = llvm::ConstantInt::get(a->getType(), 0);
+            llvm::Value *ext = sg ? b_.CreateSelect(b_.CreateICmpSLT(a, zero), llvm::ConstantInt::get(a->getType(), llvm::APInt::getSignedMinValue(it->bits)),
+                                                   llvm::ConstantInt::get(a->getType(), llvm::APInt::getSignedMaxValue(it->bits)))
+                                  : llvm::ConstantInt::get(a->getType(), llvm::APInt::getMaxValue(it->bits));
+            llvm::Value *sat = b_.CreateSelect(b_.CreateICmpEQ(a, zero), zero, ext);
+            return b_.CreateSelect(big, sat, r);
         }
         }
         return a;

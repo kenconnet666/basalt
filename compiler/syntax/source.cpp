@@ -72,6 +72,15 @@ void Diags::note_since(size_t first, Span span, const llvm::Twine &message) {
     for (size_t i = first; i < list_.size(); i++) list_[i].notes.push_back({Severity::note, "", span, m, {}});
 }
 
+void Diags::retarget(size_t first, Span within, Span at, const std::string &prefix) {
+    for (size_t i = first; i < list_.size(); i++) {
+        Diag &d = list_[i];
+        if (d.span.file != within.file || d.span.begin < within.begin || d.span.end > within.end) continue;
+        d.span = at;
+        d.message = prefix + d.message;
+    }
+}
+
 void Diags::truncate(size_t n) {
     if (n >= list_.size()) return;
     list_.resize(n);

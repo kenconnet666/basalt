@@ -69,6 +69,8 @@ public:
     void note(Span span, const llvm::Twine &message);
     // 给第 first 条起报的每一条加一条 note（泛型实例里的报错：在哪里实例化的）
     void note_since(size_t first, Span span, const llvm::Twine &message);
+    // 第 first 条起、位置在 within 里的：改报在 at，说明前面加上 prefix（贴进来的 inline fn 里才出的错报在调用处）
+    void retarget(size_t first, Span within, Span at, const std::string &prefix);
     size_t count() const { return list_.size(); }
     // 去掉第 n 条起报的（试一种写法行不行时用，比如重载的实参能不能落到参数上）
     void truncate(size_t n);
