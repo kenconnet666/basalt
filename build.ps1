@@ -1,7 +1,7 @@
 # 构建 basalt 编译器、跑测试（docs/compiler.md 第 3 节）：
 #   .\build.ps1                  debug 构建（build\win-debug\basalt.exe）
 #   .\build.ps1 release          优化构建
-#   .\build.ps1 -Test            构建后跑单元测试和用例（-Filter 子串：只跑名字 / 路径里有它的）
+#   .\build.ps1 -Test            构建后跑单元测试、用例、调试信息测试（-Filter 子串：只跑名字 / 路径里有它的单元测试和用例）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
 param(
     [ValidateSet('debug', 'release')][string]$Config = 'debug',
@@ -34,5 +34,10 @@ if ($Test) {
     if ($LASTEXITCODE) { $Failed = 1 }
     if ($Filter) { & $Exe test-cases $Filter } else { & $Exe test-cases }
     if ($LASTEXITCODE) { $Failed = 1 }
+    if (-not $Filter) {
+        $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'
+        python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb
+        if ($LASTEXITCODE) { $Failed = 1 }
+    }
     exit $Failed
 }

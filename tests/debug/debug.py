@@ -16,8 +16,8 @@ failed = 0
 
 
 def build(basalt, rel):
-    out = os.path.join(OUT, os.path.splitext(os.path.basename(rel))[0])
-    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '--out', out], capture_output=True, text=True)
+    exe = os.path.join(OUT, os.path.splitext(os.path.basename(rel))[0] + ('.exe' if sys.platform == 'win32' else ''))
+    r = subprocess.run([basalt, 'build', os.path.join(ROOT, rel), '-o', exe], capture_output=True, text=True, cwd=ROOT)
     if r.returncode:
         sys.exit(f'build of {rel} failed:\n{r.stderr}')
     return r.stdout.strip()
@@ -29,7 +29,15 @@ def lldb(tool, exe, name, commands, crash=()):
         args += ['-o', c]
     for c in crash:  # 停在异常 / 信号上算崩溃：批处理模式下接着跑的命令要用 -k 给
         args += ['-k', c]
-    r = subprocess.run(args + [exe], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    # Windows 的 lldb 偶尔卡住（llvm.md 第 6 节的已知问题）：带超时，卡住重跑一次
+    for attempt in range(2):
+        try:
+            r = subprocess.run(args + [exe], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt:
+                raise
+            print(f'note: lldb timed out on {name}, retrying')
     text = r.stdout + r.stderr
     with open(os.path.join(OUT, f'lldb_{name}.txt'), 'w', encoding='utf-8') as f:
         f.write(text)
@@ -57,19 +65,19 @@ def main():
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
         'thread step-in', 'frame variable a b', 'bt', 'kill'])
-    check('breakpoint resolves to hello.bsl:12 in hello_main', t, r'Breakpoint 1: where = \S+`hello_main .*?at hello\.bsl:12')
-    check('stops at hello.bsl:12 with the source line shown', t, r'stop reason = breakpoint 1\.1.*hello_main at hello\.bsl:12.*-> 12\s+total = add\(total, i as i32\);')
+    check('breakpoint resolves to hello.bsl:12 in hello.main', t, r'Breakpoint 1: where = \S+`hello\.main .*?at hello\.bsl:12')
+    check('stops at hello.bsl:12 with the source line shown', t, r'stop reason = breakpoint 1\.1.*hello\.main at hello\.bsl:12.*-> 12\s+total = add\(total, i as i32\);')
     check('locals keep their .bsl names: name, total, i', t, r'\) name = .*len = 6.*\) total = 0.*\) i = 0')
-    check('next steps by .bsl lines (loop header, then the body again)', t, r'step over.*hello_main at hello\.bsl:11.*step over.*hello_main at hello\.bsl:12')
+    check('next steps by .bsl lines (loop header, then the body again)', t, r'step over.*hello\.main at hello\.bsl:11.*step over.*hello\.main at hello\.bsl:12')
     check('second iteration sees i = 1', t, r'\) total = 0\s+\(\w[^)]*\) i = 1')
-    check('step-in skips the runtime check and lands in add (hello.bsl:5)', t, r'step in.*hello_add\(a=0, b=1\) at hello\.bsl:5')
-    check('call stack: hello_add <- hello_main (hello.bsl:12) <- main', t, r'frame #0: [^\n]*`hello_add\(a=0, b=1\) at hello\.bsl:5.*frame #1: [^\n]*`hello_main at hello\.bsl:12.*frame #2: [^\n]*`main')
+    check('step-in skips the runtime check and lands in add (hello.bsl:5)', t, r'step in.*hello\.add\(a=0, b=1\) at hello\.bsl:5')
+    check('call stack: hello.add <- hello.main (hello.bsl:12) <- main', t, r'frame #0: [^\n]*`hello\.add\(a=0, b=1\) at hello\.bsl:5.*frame #1: [^\n]*`hello\.main at hello\.bsl:12.*frame #2: [^\n]*`main')
 
     # div_zero.bsl：panic 时在 bs_panic 上停住，调用栈回到 .bsl 里出事的那一行
     dz = build(basalt, 'tests/cases/run/div_zero.bsl')
     t = lldb(tool, dz, 'div_zero', ['b bs_panic', 'run', 'bt', 'kill'])
     check('panic stack: bs_panic <- div (div_zero.bsl:9) <- main (div_zero.bsl:13)', t,
-          r'frame #0: [^\n]*`bs_panic\(.*frame #1: [^\n]*`div_zero_div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero_main at div_zero\.bsl:13')
+          r'frame #0: [^\n]*`bs_panic\(.*frame #1: [^\n]*`div_zero\.div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero\.main at div_zero\.bsl:13')
 
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
     sys.exit(1 if failed else 0)

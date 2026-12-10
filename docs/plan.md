@@ -42,13 +42,13 @@
 | | 钩子的端到端验证 | ⬜ | 第五批：一个 fork 的 C++ 库（Jolt 或 VMA）接 `basalt_std.h` / `.hpp`，数分配、看作业跑在进程的任务池上 |
 | | JITLink 当热补丁链接器 | ⬜ | 先查到：ORC 的调试器登记没有 COFF、执行端在 libLLVM 里，倾向两个平台都用存档的补丁链接器；暂不实测 |
 | | 覆盖率映射指向 `.bsl`、ASan 在 Windows 上 | ⬜ | llvm.md 第 5 节；第八批前做 |
-| 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ⬜ | 第一批；存档的脚本照着重写成编 C++ 的 |
-| | 工具链：Windows 的 llvm-mingw | 🟡 | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；开发用的头文件和导入库现在在 `spikes/run.ps1` 里补，第一批并进来 |
+| 工程 | 目录、CMake 和预设、`build.ps1` / `build.sh` / `ci.ps1` | ✅ | 第一批；预设 win-debug / win-release（llvm-mingw 的 clang++）、linux-debug / linux-release；`ci.ps1` 跑文档检查、两个平台的单元测试 + 用例 + 调试信息测试 |
+| | 工具链：Windows 的 llvm-mingw | ✅ | `tools/toolchain.ps1` 下载、校验、解开（20261202，LLVM 23.1.7）；`-Sdk` 补开发用的头文件（同版本官方包）和导入库（gendef + llvm-dlltool） |
 | | 工具链：Linux | 🟡 | 临时用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`），以后换成下载官方发布 |
-| 前端 | 词法、语法 | ⬜ | 第一批起；存档 `compiler/syntax/` 的结构和边界情况照搬成 C++，新写法按 syntax.md（`=>`、`+%`、`..=`、`where` 守卫、`take`……） |
-| | 名字和 import | ⬜ | 第一批；规则在 build.md 第 1 节，存档 `compiler/sema/resolve.c` 照搬 |
-| | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ⬜ | 第一批 |
-| | 整数运算的规则（syntax.md 第 2.2 节） | ⬜ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕 |
+| 前端 | 词法、语法 | 🟡 | 词法做全了（存档搬成 C++，含插值字符串的模式、文档注释）；语法做了第一批的子集，后面批次的写法认得、跳过成 `Unsupported`（检查时报 S005 说哪一批）；`///` 挂不上报 P003、`//!` 不在开头报 P002 |
+| | 名字和 import | 🟡 | 第一批；规则在 build.md 第 1 节；`std.io` 有了（临时的 print），同文件夹的 `import .x;` 在做；包里的兄弟文件免写 import、`auto import` 跟 `package.jsonc` 第二批 |
+| | 类型检查：基本类型（含任意位宽）、结构体、方法、指针、切片、数组 | ✅ | 第一批（`sema/check.cpp`，用例 `sema/basics.bsl`）；多个序列的 `for` 等长的检查还没做（debug 档要在循环前查长度） |
+| | 整数运算的规则（syntax.md 第 2.2 节） | ✅ | 第一批；溢出是非法行为（debug 查、release `nsw`），`+%` 回绕；常量表达式按 128 位算完再落地（装不下编译期报 S007）；用例 `sema/ints.bsl`、`run/overflow.bsl`、`run/div_zero.bsl` |
 | | 错误和可选、`scope`（含交出去）、`errdefer` | ⬜ | 第二批 |
 | | 枚举、带标签的联合、`switch`（守卫、嵌套模式、元组） | ⬜ | 第二批 |
 | | 泛型、接口（关联类型、默认类型参数、默认实现能覆盖）、`@delegate` 转发、运算符重载 | ⬜ | 第三批；覆盖和 `@delegate` 用户 2026-12-09 定 |
@@ -57,14 +57,14 @@
 | | 编译期、类型函数、从值推类型（schema）、字符串 DSL | ⬜ | 第四批 |
 | | 插值字符串 | ⬜ | 第四批 |
 | | 查询写法（LINQ）：展开成循环、查询当值（生成器）、`into` 聚合、方法链 | ⬜ | 第四批；翻成 SQL（编译期把表达式树交给库）放到 ORM 那批 |
-| | 报错：编号、片段、改法、`--format=json` | ⬜ | 第一批起；编号照存档（S001～） |
-| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | ⬜ | 第一批 |
-| | 调试信息（指向 `.bsl`）、debug 档的检查（溢出、下标、除以 0） | ⬜ | 第一批；序言不带位置（daemon.md 第 2.2 节） |
+| | 报错：编号、片段、改法、`--format=json` | 🟡 | 编号（照存档，S001～）、源码行和 `^`、报错里带改法做了；`--format=json`、`basalt explain` 跟常驻进程（第二批） |
+| 生成 IR | 模块、符号名、basalt 之间的调用约定、`defer` / `scope` 的出口 | 🟡 | 符号名（`模块.函数`）、调用约定（compiler.md 第 4 节）、`defer` 在每个出口做了；一个源文件一个 LLVM 模块在做；函数都带 `uwtable`（Windows 的 `.pdata`，栈回溯要它）、debug 档留帧指针 |
+| | 调试信息（指向 `.bsl`）、debug 档的检查（溢出、下标、除以 0） | ✅ | 第一批；序言、栈槽不带位置；整数在 lldb 里显示成 C 的名字（`int`）：lldb 用 clang 的类型系统，基本类型按编码和位宽认；Windows 的 CodeView 本来就没有基本类型的名字和 typedef 记录（Rust 一样），以后靠 natvis / lldb 脚本 |
 | | 泛型实例（`linkonce_odr`）、接口的函数表（`!type` 元数据） | ⬜ | 第三批 |
 | | `#Vector` / `#Matrix`、新加的内建（`#assume`、`#tail`……） | ⬜ | 第六批（内建跟着用到它的批做） |
 | | 协程（switch 降级、让出点标分支权重、await 标 `coro_elide_safe`） | ⬜ | 第七批 |
-| 运行时 | panic、栈回溯、哈希 | 🟡 | `runtime/` 从生成 C 那版带过来（C，进程内编；libbacktrace、rapidhash），给生成 C 用的宏第一批删减 |
-| 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | ⬜ | 第一批 |
+| 运行时 | panic、栈回溯、哈希 | 🟡 | `runtime/` 从生成 C 那版带过来（C，进程内编、按内容缓存；libbacktrace、rapidhash），给生成 C 用的宏还没删减；**临时**：`bs_print_*` 是 `io.print` 的临时实现（洞按类型直接打），第四批换成 std.fmt |
+| 驱动和构建 | `basalt build` / `run`、线程并行出目标文件、lld 链接 | 🟡 | `build` / `run` / `dump tokens\|llvm` 做了；一个模块一个目标文件、线程并行在做；**临时**：链接起 clang 驱动（子进程）调 lld，常驻进程那批换成进程内的 lld |
 | | 按内容缓存、`package.jsonc`、依赖 | ⬜ | 第二批；存档 `compiler/driver/` 的包和哈希照搬 |
 | | `basalt test` / `bench`、警告和 `--deny-warnings` | ⬜ | 第二批 |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⬜ | 第二批；崩了重跑 + 空闲时重起（daemon.md 第 2.1 节） |
@@ -82,8 +82,8 @@
 | | `basalt fmt` / `explain` / `fix`、优化备注 | ⬜ | 第九批（`explain` 跟报错一起早做） |
 | | 调试器集成（`basalt debug`、启动项） | ⬜ | 第八批 |
 | | MCP（给 AI 代理） | ⬜ | 以后再定 |
-| 测试 | 用例语料 | 🟡 | `tests/cases/` 从存档带过来（lex / syntax / sema / run）；期望按新规则改（`u8` 回绕的改成 `+%`、溢出改成 panic），跟着第一批接上 |
-| | 调试信息测试（lldb 按 `.bsl` 的行单步） | 🟡 | `tests/debug/debug.py` 带过来，第一批改成新编译器的命令行 |
+| 测试 | 用例语料 | 🟡 | `tests/cases/` 从存档带过来（lex / syntax / sema / run），`basalt test-cases` 跑；第一批的都过，要后面批次写法的标了 `// #batch: N`（做到那一批把运行器的 `kBatch` 加一，按新规则改期望）；编译器自己的单元测试 `basalt test-self` |
+| | 调试信息测试（lldb 按 `.bsl` 的行单步） | ✅ | 第一批；`tests/debug/debug.py` 两个平台全过（断点、按行单步、局部变量的原名、step-in 跳过检查、调用栈、panic 的栈），`ci.ps1` 里跑 |
 | | 两个平台的 CI（`ci.ps1`） | ⬜ | 第一批 |
 | | 模糊测试、覆盖率、消毒器 | ⬜ | 编译器的模糊测试第二批；`fuzz` 测试块、覆盖率、ASan / TSan 第八批 |
 | L7 对照 | C++ 引擎改用 llvm-mingw 编 | ⬜ | 第五批：先确认 WRL 的 `ComPtr` 能编 |

@@ -62,7 +62,10 @@ int main(int argc, char **argv) {
     if (cmd == "build" || cmd == "run") {
         std::string exe;
         if (!build(tc, o, exe, llvm::errs())) return 1;
-        if (cmd == "build") return 0;
+        if (cmd == "build") {
+            llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
+            return 0;
+        }
         std::vector<StringRef> argv2 = {exe};
         for (const std::string &r : rest) argv2.push_back(r);
         std::string err;
