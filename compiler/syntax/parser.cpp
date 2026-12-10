@@ -500,9 +500,9 @@ private:
             Tok k = cur();
             int prec = binary_prec(k);
             if (prec == 0 || prec < min_prec) return lhs;
-            if (k == Tok::kw_catch || k == Tok::kw_orelse) {
+            if (k == Tok::kw_catch) {
                 advance();
-                return unsupported(start, k == Tok::kw_catch ? "catch" : "orelse");
+                return unsupported(start, "catch");
             }
             Span op_span = cur_span();
             advance();
@@ -660,7 +660,16 @@ private:
                 continue;
             }
             case Tok::dot_star: advance(); e = a_.make<Deref>(from.to(span_of(start)), e); continue;
-            case Tok::dot_question: case Tok::question_dot: advance(); e = unsupported(start, "optionals"); continue;
+            case Tok::dot_question: advance(); e = a_.make<Unwrap>(from.to(span_of(start)), e); continue;
+            case Tok::question_dot: {
+                advance();
+                Span ns = cur_span();
+                StringRef name = expect_ident(&ns);
+                auto *f = a_.make<Field>(from.to(ns), e, name, ns);
+                f->opt = true;
+                e = f;
+                continue;
+            }
             case Tok::l_bracket: {
                 if (newline_before()) return e; // 下一行开头的 [ 不是下标
                 advance();
@@ -731,14 +740,18 @@ private:
         expect(Tok::l_paren);
         Node *cond = expr();
         expect(Tok::r_paren);
-        if (cur() == Tok::pipe) return unsupported(start, "if with a capture (optionals)");
+        const Capture *cap = cur() == Tok::pipe ? capture() : nullptr;
         Node *then = branch();
         Node *otherwise = nullptr;
+        const Capture *else_cap = nullptr;
         if (accept(Tok::kw_else)) {
-            if (cur() == Tok::pipe) return unsupported(start, "else with a capture (errors)");
+            if (cur() == Tok::pipe) else_cap = capture();
             otherwise = cur() == Tok::kw_if ? if_expr() : branch();
         }
-        return a_.make<If>(since(start), cond, then, otherwise);
+        auto *i = a_.make<If>(since(start), cond, then, otherwise);
+        i->capture = cap;
+        i->else_capture = else_cap;
+        return i;
     }
 
     Node *while_loop(size_t start, StringRef label) {
@@ -746,7 +759,7 @@ private:
         expect(Tok::l_paren);
         Node *cond = expr();
         expect(Tok::r_paren);
-        if (cur() == Tok::pipe) return unsupported(start, "while with a capture (optionals)");
+        const Capture *cap = cur() == Tok::pipe ? capture() : nullptr;
         Node *cont = nullptr;
         if (accept(Tok::colon)) {
             expect(Tok::l_paren);
@@ -755,7 +768,30 @@ private:
         }
         Node *body = branch();
         if (cur() == Tok::kw_else) return unsupported(start, "while ... else");
-        return a_.make<While>(since(start), cond, cont, body, label);
+        auto *w = a_.make<While>(since(start), cond, cont, body, label);
+        w->capture = cap;
+        return w;
+    }
+
+    // |x| / |*x|（if、while、catch 的捕获；解构的跳过、检查时报）
+    const Capture *capture() {
+        expect(Tok::pipe);
+        auto *c = a_.make<Capture>();
+        if (accept(Tok::star)) c->by_ref = true;
+        if (cur() == Tok::dot_brace) {
+            size_t ds = pos_;
+            int depth = 0;
+            do {
+                depth += bracket_delta(cur());
+                advance();
+            } while (depth > 0 && cur() != Tok::eof);
+            c->destructure = true;
+            c->span = since(ds);
+        } else {
+            c->name = expect_ident(&c->span);
+        }
+        expect(Tok::pipe);
+        return c;
     }
 
     Node *for_loop(size_t start, StringRef label) {

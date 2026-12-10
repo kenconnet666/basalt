@@ -79,6 +79,10 @@ enum class EK : u8 {
     payload,
     union_init,
     stmt_expr,
+    opt_wrap,
+    opt_none,
+    opt_has,
+    opt_value,
 };
 
 struct Expr {
@@ -221,7 +225,22 @@ struct UnionInit : ExprOf<EK::union_init> {
     Expr *payload;
     UnionInit(Type *t, Span s, unsigned v, Expr *p) : ExprOf(t, s), variant(v), payload(p) {}
 };
-// 先跑一段语句再取值：switch 当值时结果放进隐藏的局部变量，值就是它
+// 可选（syntax.md 第 9 节）：T → ?T、null、有没有值、取值（checked：.? 在 debug 档查；已经判过有值的不查）
+struct OptWrap : ExprOf<EK::opt_wrap> {
+    Expr *value;
+    OptWrap(Type *t, Span s, Expr *v) : ExprOf(t, s), value(v) {}
+};
+struct OptNone : ExprOf<EK::opt_none> { using ExprOf::ExprOf; };
+struct OptHas : ExprOf<EK::opt_has> {
+    Expr *opt;
+    OptHas(Type *t, Span s, Expr *o) : ExprOf(t, s), opt(o) {}
+};
+struct OptValue : ExprOf<EK::opt_value> {
+    Expr *opt; // 结构体、切片这类的可选时 opt 是位置，取值也是位置
+    bool checked;
+    OptValue(Type *t, Span s, Expr *o, bool c) : ExprOf(t, s), opt(o), checked(c) {}
+};
+// 先跑一段语句再取值：switch 当值时结果放进隐藏的局部变量，值就是它；return / break / continue 当表达式时值是 noreturn 的 Undef
 struct StmtExpr : ExprOf<EK::stmt_expr> {
     Block *body;
     Expr *value;

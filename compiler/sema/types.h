@@ -28,7 +28,8 @@ enum class TK : u8 {
     array,
     struct_,
     enum_,
-    union_, // 带标签的联合
+    union_,   // 带标签的联合
+    optional, // ?T
     function,
     untyped_int,   // 还没落地的整数字面量（和它算出来的常量）
     untyped_float, // 还没落地的浮点字面量
@@ -73,6 +74,13 @@ struct ArrayType : Type {
     u64 len;
     ArrayType(Type *e, u64 n) : Type(TK::array), elem(e), len(n) {}
     static bool classof(const Type *t) { return t->kind == TK::array; }
+};
+// ?T：elem 是指针时就是可以为空的指针；是标量时成对传（值, 有没有）；别的是内存里的 { T, 有没有 }（compiler.md 第 4 节）
+struct OptionalType : Type {
+    Type *elem;
+    explicit OptionalType(Type *e) : Type(TK::optional), elem(e) {}
+    static bool classof(const Type *t) { return t->kind == TK::optional; }
+    bool is_pointer() const { return elem->kind == TK::pointer; }
 };
 struct FnType : Type {
     std::vector<Type *> params;
@@ -163,6 +171,7 @@ public:
     PointerType *pointer(Type *elem, bool is_const, bool many = false);
     SliceType *slice(Type *elem, bool is_const);
     ArrayType *array(Type *elem, u64 len);
+    OptionalType *optional(Type *elem);
     FnType *function(const std::vector<Type *> &params, Type *ret);
     StructType *new_struct();
     EnumType *new_enum();
@@ -178,6 +187,7 @@ private:
     std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<PointerType>> pointers_;
     std::map<std::pair<Type *, bool>, std::unique_ptr<SliceType>> slices_;
     std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;
+    std::map<Type *, std::unique_ptr<OptionalType>> optionals_;
     std::map<std::vector<Type *>, std::unique_ptr<FnType>> functions_; // 最后一项是返回类型
     std::vector<std::unique_ptr<StructType>> structs_;
     std::vector<std::unique_ptr<EnumType>> enums_;

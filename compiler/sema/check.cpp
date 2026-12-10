@@ -592,7 +592,15 @@ private:
             }
             return T.array(elem, v->getZExtValue());
         }
-        case NK::optional_type: unsupported(n->span, "optionals"); return T.error();
+        case NK::optional_type: {
+            Type *e = resolve_type(cast<OptionalTypeExpr>(n)->elem);
+            if (e->kind == TK::error) return e;
+            if (e->kind == TK::void_ || e->kind == TK::noreturn) {
+                D.error("S002", n->span, "'?" + type_name(e) + "' isn't a type: an optional needs a value type");
+                return T.error();
+            }
+            return T.optional(e);
+        }
         case NK::container_type: {
             NamedType *t = new_named(cast<ContainerTypeExpr>(n), "anon_" + std::to_string(++anon_count_));
             resolve_named(t);
@@ -634,6 +642,8 @@ private:
             auto *u = cast<hir::UnionInit>(e);
             return !u->payload || is_constant(u->payload);
         }
+        case hir::EK::opt_none: return true;
+        case hir::EK::opt_wrap: return is_constant(cast<hir::OptWrap>(e)->value);
         case hir::EK::cast: {
             auto *c = cast<hir::Cast>(e);
             return c->cast == hir::CastKind::int_resize && is_constant(c->value) && c->value->kind == hir::EK::int_const;
@@ -685,6 +695,19 @@ private:
         if (!to || e->type == to || to->kind == TK::error || e->type->kind == TK::error) return e;
         Type *from = e->type;
         if (from->kind == TK::noreturn) return e;
+        if (auto *ot = dyn_cast<OptionalType>(to)) {
+            if (auto *fo = dyn_cast<OptionalType>(from)) {
+                // ?*T → ?*const T
+                auto *fp = dyn_cast<PointerType>(fo->elem), *tp = dyn_cast<PointerType>(ot->elem);
+                if (fp && tp && fp->elem == tp->elem && fp->many == tp->many && tp->is_const && !fp->is_const)
+                    return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+                D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from));
+                return P.make<hir::Undef>(T.error(), e->span);
+            }
+            hir::Expr *inner = coerce(e, ot->elem); // T → ?T：先落到 T 上再包
+            if (inner->type->kind == TK::error) return inner;
+            return P.make<hir::OptWrap>(to, e->span, inner);
+        }
         if (from->kind == TK::untyped_int) {
             APInt v = cast<hir::IntConst>(e)->value;
             if (auto *it = dyn_cast<IntType>(to)) {
@@ -732,6 +755,7 @@ private:
         Type *ta = a->type, *tb = b->type;
         if (ta->kind == TK::error || tb->kind == TK::error) return false;
         if (ta == tb) return true;
+        if (ta->kind == TK::noreturn || tb->kind == TK::noreturn) return true; // 走不到后面的一边不给值：类型是另一边的（unified_type）
         if (ta->is_untyped() && tb->is_untyped()) {
             if (ta->kind == TK::untyped_int) a = P.make<hir::FloatConst>(T.untyped_float(), a->span, (double)cast<hir::IntConst>(a)->value.getSExtValue());
             else b = P.make<hir::FloatConst>(T.untyped_float(), b->span, (double)cast<hir::IntConst>(b)->value.getSExtValue());
@@ -765,6 +789,9 @@ private:
         return false;
     }
 
+    // 两边 unify 过以后的类型：一边走不到后面（noreturn）时是另一边的
+    static Type *unified_type(const hir::Expr *a, const hir::Expr *b) { return a->type->kind == TK::noreturn ? b->type : a->type; }
+
     // ------------------------------------------------------------ 位置（能赋值、能取地址的）
 
     static bool is_place(const hir::Expr *e) {
@@ -772,6 +799,10 @@ private:
         case hir::EK::local: case hir::EK::global: case hir::EK::deref: return true;
         case hir::EK::field: return is_place(cast<hir::FieldRef>(e)->base);
         case hir::EK::payload: return is_place(cast<hir::PayloadRef>(e)->base);
+        case hir::EK::opt_value: {
+            auto *ov = cast<hir::OptValue>(e);
+            return !cast<OptionalType>(ov->opt->type)->is_pointer() && is_place(ov->opt);
+        }
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
             return !isa<ArrayType>(i->base->type) || is_place(i->base);
@@ -786,6 +817,7 @@ private:
         case hir::EK::deref: return !cast<PointerType>(cast<hir::Deref>(e)->ptr->type)->is_const;
         case hir::EK::field: return is_mutable(cast<hir::FieldRef>(e)->base);
         case hir::EK::payload: return is_mutable(cast<hir::PayloadRef>(e)->base);
+        case hir::EK::opt_value: return is_mutable(cast<hir::OptValue>(e)->opt);
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
             if (auto *s = dyn_cast<SliceType>(i->base->type)) return !s->is_const;
@@ -916,6 +948,17 @@ private:
         }
         case NK::if_expr: {
             auto *i = cast<If>(n);
+            if (i->else_capture) unsupported(i->else_capture->span, "else with a capture (errors)");
+            if (i->capture) {
+                // if (opt) |v| A else B
+                auto *outer = P.make<hir::Block>(n->span);
+                hir::Expr *payload = nullptr;
+                hir::Expr *has = capture_subject(i->cond, *i->capture, outer, payload);
+                hir::Stmt *then = capture_body(i->then, *i->capture, payload);
+                hir::Stmt *otherwise = i->otherwise ? branch(i->otherwise) : nullptr;
+                outer->stmts.push_back(P.make<hir::IfStmt>(n->span, has ? has : P.make<hir::BoolConst>(T.bool_t(), n->span, false), then, otherwise));
+                return outer;
+            }
             hir::Expr *cond = expr(i->cond, T.bool_t());
             hir::Stmt *then = branch(i->then);
             hir::Stmt *otherwise = i->otherwise ? branch(i->otherwise) : nullptr;
@@ -1070,8 +1113,77 @@ private:
         return P.make<hir::CompoundAssign>(a->span, *op, lhs, rhs);
     }
 
+    // if (opt) |v| / while (opt) |v| 的条件：可选算一次存进隐藏变量（|*v| 时要原来的位置）；
+    // 返回"有值"，payload 是捕获拿到的东西；不对时报错、返回空
+    hir::Expr *capture_subject(const Node *cond, const Capture &c, hir::Block *pre, hir::Expr *&payload) {
+        payload = nullptr;
+        hir::Expr *o = check(cond, nullptr);
+        auto *ot = dyn_cast<OptionalType>(o->type);
+        if (!ot) {
+            if (o->type->kind != TK::error) D.error("S002", cond->span, "a capture '|x|' needs an optional here, found " + type_name(o->type));
+            return nullptr;
+        }
+        if (c.by_ref) {
+            if (ot->is_pointer()) {
+                D.error("S002", c.span, "the value of " + type_name(ot) + " is already a pointer: write '|x|'");
+                return nullptr;
+            }
+            if (!is_place(o) || !is_mutable(o)) {
+                D.error(is_place(o) ? "S009" : "S016", cond->span, "'|*x|' changes the optional's value: use a variable declared with 'var' (or reach it through a *T pointer)");
+                return nullptr;
+            }
+            payload = addr_of(P.make<hir::OptValue>(ot->elem, c.span, o, false), c.span);
+            return P.make<hir::OptHas>(T.bool_t(), cond->span, o);
+        }
+        hir::Local *tmp = hidden_local("__opt", ot, cond->span, false);
+        pre->stmts.push_back(P.make<hir::VarStmt>(cond->span, tmp, o));
+        payload = P.make<hir::OptValue>(ot->elem, c.span, P.make<hir::LocalRef>(cond->span, tmp), false);
+        return P.make<hir::OptHas>(T.bool_t(), cond->span, P.make<hir::LocalRef>(cond->span, tmp));
+    }
+
+    // 捕获登记成当前作用域的局部变量（出错时照样登记，类型是出过错的）
+    void bind_capture(const Capture &c, hir::Expr *payload, hir::Block *into) {
+        if (c.destructure) {
+            unsupported(c.span, "destructuring captures");
+            return;
+        }
+        if (c.name == "_") return;
+        hir::Local *l = declare_local(c.name, c.span, payload ? payload->type : T.error(), false);
+        if (payload) into->stmts.push_back(P.make<hir::VarStmt>(c.span, l, payload));
+    }
+
+    // 带捕获的体：捕获在体的作用域里
+    hir::Block *capture_body(const Node *body, const Capture &c, hir::Expr *payload) {
+        auto *b = P.make<hir::Block>(body->span);
+        scopes_.emplace_back();
+        bind_capture(c, payload, b);
+        if (auto *blk = dyn_cast<Block>(body); blk && blk->label.empty())
+            for (Node *s : blk->stmts) push_stmt(b, s);
+        else
+            push_stmt(b, body);
+        scopes_.pop_back();
+        return b;
+    }
+
     hir::Stmt *while_loop(const While *w) {
         auto *s = P.make<hir::WhileStmt>(w->span);
+        if (w->capture) {
+            // while (opt) |v| body：每一轮先算一次 opt，没有值就停
+            loops_.push_back({w->label, s, false});
+            auto *body = P.make<hir::Block>(w->body->span);
+            hir::Expr *payload = nullptr;
+            if (hir::Expr *has = capture_subject(w->cond, *w->capture, body, payload))
+                body->stmts.push_back(P.make<hir::IfStmt>(w->span, P.make<hir::Unary>(T.bool_t(), w->span, hir::UnOp::not_, has), P.make<hir::BreakStmt>(w->span, s), nullptr));
+            if (w->cont) {
+                scopes_.emplace_back();
+                s->cont = stmt(w->cont);
+                scopes_.pop_back();
+            }
+            body->stmts.push_back(capture_body(w->body, *w->capture, payload));
+            s->body = body;
+            loops_.pop_back();
+            return s;
+        }
         s->cond = expr(w->cond, T.bool_t());
         if (auto *b = dyn_cast<hir::BoolConst>(s->cond); b && b->value) s->cond = nullptr; // while (true)：一直转
         loops_.push_back({w->label, s, false});
@@ -1582,15 +1694,34 @@ private:
         case NK::string_lit: return P.make<hir::StrConst>(T.slice(T.u8_t(), true), n->span, cast<StringLit>(n)->value.str());
         case NK::istring: unsupported(n->span, "interpolated strings outside io.print"); return error_expr(n->span);
         case NK::bool_lit: return P.make<hir::BoolConst>(T.bool_t(), n->span, cast<BoolLit>(n)->value);
-        case NK::null_lit: unsupported(n->span, "optionals"); return error_expr(n->span);
+        case NK::null_lit:
+            if (auto *ot = dyn_cast_or_null<OptionalType>(expected)) return P.make<hir::OptNone>(ot, n->span);
+            if (expected && expected->kind == TK::error) return error_expr(n->span);
+            if (expected) D.error("S002", n->span, "'null' is an optional's empty value, but " + type_name(expected) + " is expected");
+            else D.error("S006", n->span, "'null' needs a type to land on: give the variable an optional type ('?T')");
+            return error_expr(n->span);
         case NK::undefined_lit:
             D.error("S002", n->span, "'undefined' is only allowed as a variable's initial value");
             return error_expr(n->span);
-        case NK::unreachable_lit: unsupported(n->span, "'unreachable' as a value"); return error_expr(n->span);
         case NK::ident: return ident(cast<Ident>(n));
+        case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::call:
+            if (const Field *link = pending_opt_link(n)) return opt_chain(n, link);
+            break;
+        default: break;
+        }
+        switch (n->kind) {
         case NK::field: return field(cast<Field>(n));
         case NK::index: return index(cast<Index>(n));
         case NK::slice: return slice(cast<SliceExpr>(n));
+        case NK::unwrap: {
+            hir::Expr *o = check(cast<Unwrap>(n)->base, nullptr);
+            auto *ot = dyn_cast<OptionalType>(o->type);
+            if (!ot) {
+                if (o->type->kind != TK::error) D.error("S002", n->span, "'.?' needs an optional, found " + type_name(o->type));
+                return error_expr(n->span);
+            }
+            return P.make<hir::OptValue>(ot->elem, n->span, o, true);
+        }
         case NK::deref: {
             hir::Expr *p = check(cast<Deref>(n)->base, nullptr);
             auto *pt = dyn_cast<PointerType>(p->type);
@@ -1627,9 +1758,12 @@ private:
         case NK::block: case NK::while_loop: case NK::for_loop:
             unsupported(n->span, "blocks and loops as values");
             return error_expr(n->span);
-        case NK::return_expr: case NK::break_expr: case NK::continue_expr:
-            unsupported(n->span, "'return' / 'break' / 'continue' inside an expression");
-            return error_expr(n->span);
+        case NK::return_expr: case NK::break_expr: case NK::continue_expr: case NK::unreachable_lit: {
+            // 当表达式用（x orelse return 0、if (c) x else continue）：跑这条语句，值是 noreturn
+            auto *b = P.make<hir::Block>(n->span);
+            if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
+            return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, b, P.make<hir::Undef>(T.noreturn_t(), n->span));
+        }
         case NK::self_type: case NK::ptr_type: case NK::slice_type: case NK::array_type: case NK::optional_type: case NK::container_type:
             D.error("S002", n->span, "a type can't be used as a value here");
             return error_expr(n->span);
@@ -1721,9 +1855,13 @@ private:
             else D.error("S012", n->name_span, "'" + type_name(t) + "' has no member '" + n->name + "'");
             return error_expr(n->span);
         }
-        hir::Expr *base = check(n->base, nullptr);
+        hir::Expr *base = field_base(n);
         Type *t = base->type;
         if (t->kind == TK::error) return error_expr(n->span);
+        if (isa<OptionalType>(t)) {
+            D.error("S002", n->name_span, "this is " + type_name(t) + ": write '?." + n->name + "' (null when it's empty) or '.?." + n->name + "'");
+            return error_expr(n->span);
+        }
         if (auto *p = dyn_cast<PointerType>(t); p && !p->many && (isa<StructType>(p->elem) || isa<UnionType>(p->elem) || isa<ArrayType>(p->elem))) {
             base = P.make<hir::Deref>(p->elem, base->span, base); // 经指针取字段：自动解引用
             t = p->elem;
@@ -1908,7 +2046,7 @@ private:
                 fn = it->second;
             } else {
                 // x.method(…)：第一个参数是 self，要指针时自动取地址
-                hir::Expr *base = check(f->base, nullptr);
+                hir::Expr *base = field_base(f);
                 Type *bt = base->type;
                 if (bt->kind == TK::error) return error_expr(n->span);
                 NamedType *st = dyn_cast<NamedType>(bt);
@@ -2068,8 +2206,88 @@ private:
         return P.make<hir::IntConst>(T.untyped_int(), span, r);
     }
 
+    // a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
+    hir::Expr *orelse(const Binary *n) {
+        hir::Expr *a = check(n->lhs, nullptr);
+        auto *ot = dyn_cast<OptionalType>(a->type);
+        if (!ot) {
+            if (a->type->kind != TK::error) D.error("S002", n->op_span, "'orelse' needs an optional on the left, found " + type_name(a->type));
+            return error_expr(n->span);
+        }
+        hir::Local *tmp = hidden_local("__opt", ot, n->lhs->span, false);
+        auto *pre = P.make<hir::Block>(n->span);
+        pre->stmts.push_back(P.make<hir::VarStmt>(n->lhs->span, tmp, a));
+        auto ref = [&] { return P.make<hir::LocalRef>(n->lhs->span, tmp); };
+        hir::Expr *b = check(n->rhs, ot->elem);
+        hir::Expr *has = P.make<hir::OptHas>(T.bool_t(), n->span, ref());
+        hir::Expr *res = nullptr;
+        if (b->type == ot) {
+            res = P.make<hir::IfExpr>(ot, n->span, has, ref(), b);
+        } else {
+            b = coerce(b, ot->elem);
+            res = P.make<hir::IfExpr>(ot->elem, n->span, has, P.make<hir::OptValue>(ot->elem, n->span, ref(), false), b);
+        }
+        return P.make<hir::StmtExpr>(res->type, n->span, pre, res);
+    }
+
+    // ------------------------------------------------------------ ?. 链（syntax.md 第 9 节）
+
+    // n 的成员链里最里面（最左边）那一环还没处理的 ?.
+    const Field *pending_opt_link(const Node *n) const {
+        const Field *found = nullptr;
+        for (;;) {
+            if (auto *f = dyn_cast<Field>(n)) {
+                if (f->opt && !chain_base_.count(f)) found = f;
+                n = f->base;
+            } else if (auto *c = dyn_cast<Call>(n)) n = c->callee;
+            else if (auto *i = dyn_cast<Index>(n)) n = i->base;
+            else if (auto *s = dyn_cast<SliceExpr>(n)) n = s->base;
+            else if (auto *u = dyn_cast<Unwrap>(n)) n = u->base;
+            else if (auto *d = dyn_cast<Deref>(n)) n = d->base;
+            else return found;
+        }
+    }
+
+    // a?.b.c：a 先算、存进隐藏变量，有值时链接着在它的值上走，没有值时整条是 null；
+    // 链的末尾本来就是可选的不再包一层，是 void 的（w?.flush()）整条是一句语句
+    hir::Expr *opt_chain(const Node *n, const Field *link) {
+        hir::Expr *o = check(link->base, nullptr);
+        auto *ot = dyn_cast<OptionalType>(o->type);
+        if (!ot) {
+            if (o->type->kind != TK::error) D.error("S002", link->name_span, "'?.' needs an optional on the left, found " + type_name(o->type) + " (write '.')");
+            chain_base_[link] = error_expr(link->base->span); // 报过了：链接着查、不连着报
+            hir::Expr *r = check(n, nullptr);
+            chain_base_.erase(link);
+            return r;
+        }
+        hir::Local *tmp = hidden_local("__opt", ot, link->base->span, false);
+        auto ref = [&] { return P.make<hir::LocalRef>(link->base->span, tmp); };
+        chain_base_[link] = P.make<hir::OptValue>(ot->elem, link->base->span, ref(), false);
+        hir::Expr *r = check(n, nullptr);
+        chain_base_.erase(link);
+        auto *pre = P.make<hir::Block>(n->span);
+        pre->stmts.push_back(P.make<hir::VarStmt>(link->base->span, tmp, o));
+        hir::Expr *has = P.make<hir::OptHas>(T.bool_t(), n->span, ref());
+        if (r->type->kind == TK::void_ || r->type->kind == TK::noreturn || r->type->kind == TK::error) {
+            pre->stmts.push_back(P.make<hir::IfStmt>(n->span, has, P.make<hir::ExprStmt>(n->span, r), nullptr));
+            return P.make<hir::StmtExpr>(r->type->kind == TK::error ? r->type : T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
+        }
+        if (r->type->is_untyped()) r = coerce(r, r->type->kind == TK::untyped_int ? (Type *)T.int_t(64, true) : T.float_t(64));
+        auto *rt = isa<OptionalType>(r->type) ? cast<OptionalType>(r->type) : T.optional(r->type);
+        hir::Expr *some = r->type == rt ? r : P.make<hir::OptWrap>(rt, n->span, r);
+        hir::Expr *res = P.make<hir::IfExpr>(rt, n->span, has, some, P.make<hir::OptNone>(rt, n->span));
+        return P.make<hir::StmtExpr>(rt, n->span, pre, res);
+    }
+
+    // f.name 的左边：?. 链里已经取出来的值，或者照常查
+    hir::Expr *field_base(const Field *f) {
+        auto it = chain_base_.find(f);
+        return it != chain_base_.end() ? it->second : check(f->base, nullptr);
+    }
+
     hir::Expr *binary(const Binary *n, Type *expected) {
         Tok k = n->op;
+        if (k == Tok::kw_orelse) return orelse(n);
         if (k == Tok::kw_and || k == Tok::kw_or) {
             hir::Expr *a = expr(n->lhs, T.bool_t());
             hir::Expr *b = expr(n->rhs, T.bool_t());
@@ -2077,6 +2295,17 @@ private:
         }
         if (auto c = cmp_op(k)) {
             bool eq_ne = *c == hir::CmpOp::eq || *c == hir::CmpOp::ne;
+            if (eq_ne && (isa<NullLit>(n->lhs) || isa<NullLit>(n->rhs))) {
+                // x == null 就是"没有值"：x != null 就是"有值"
+                const Node *other = isa<NullLit>(n->lhs) ? n->rhs : n->lhs;
+                hir::Expr *o = check(other, nullptr);
+                if (!isa<OptionalType>(o->type)) {
+                    if (o->type->kind != TK::error) D.error("S002", n->op_span, "only an optional can be compared with 'null', found " + type_name(o->type));
+                    return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
+                }
+                hir::Expr *has = P.make<hir::OptHas>(T.bool_t(), n->span, o);
+                return P.make<hir::Compare>(T.bool_t(), n->span, *c, has, P.make<hir::BoolConst>(T.bool_t(), n->span, false));
+            }
             // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
             const Node *first = n->lhs, *second = n->rhs;
             bool swapped = isa<EnumLit>(first) && !isa<EnumLit>(second);
@@ -2262,24 +2491,41 @@ private:
     }
 
     hir::Expr *if_expr(const If *n, Type *expected) {
-        hir::Expr *cond = expr(n->cond, T.bool_t());
         if (!n->otherwise) {
             D.error("S002", n->span, "'if' used as a value needs an 'else'");
             return error_expr(n->span);
         }
+        if (n->else_capture) unsupported(n->else_capture->span, "else with a capture (errors)");
+        auto *pre = P.make<hir::Block>(n->span);
+        hir::Expr *cond = nullptr, *payload = nullptr;
+        if (n->capture) {
+            cond = capture_subject(n->cond, *n->capture, pre, payload);
+            if (!cond) cond = P.make<hir::BoolConst>(T.bool_t(), n->span, false);
+        } else {
+            cond = expr(n->cond, T.bool_t());
+        }
+        // then 的捕获只在 then 里
+        scopes_.emplace_back();
+        auto *tb = P.make<hir::Block>(n->then->span);
+        if (n->capture) bind_capture(*n->capture, payload, tb);
         hir::Expr *a = check(n->then, expected);
-        hir::Expr *b = check(n->otherwise, expected ? expected : (a->type->is_untyped() ? nullptr : a->type));
+        scopes_.pop_back();
+        bool a_open = a->type->is_untyped() || a->type->kind == TK::noreturn;
+        hir::Expr *b = check(n->otherwise, expected ? expected : (a_open ? nullptr : a->type));
         if (expected) {
             a = coerce(a, expected);
             b = coerce(b, expected);
         } else if (!unify(a, b, n->span)) {
             return error_expr(n->span);
         }
-        if (a->type->is_untyped()) {
+        Type *t = unified_type(a, b);
+        if (t->is_untyped()) {
             D.error("S006", n->span, "both branches are literals; the 'if' needs a type to land on");
             return error_expr(n->span);
         }
-        return P.make<hir::IfExpr>(a->type, n->span, cond, a, b);
+        if (!tb->stmts.empty()) a = P.make<hir::StmtExpr>(a->type, n->then->span, tb, a);
+        hir::Expr *res = P.make<hir::IfExpr>(t, n->span, cond, a, b);
+        return pre->stmts.empty() ? res : P.make<hir::StmtExpr>(t, n->span, pre, res);
     }
 
     hir::Expr *init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
@@ -2364,6 +2610,7 @@ private:
     std::vector<LoopEntry> loops_;
     hir::Function *cur_fn_ = nullptr;
     NamedType *cur_struct_ = nullptr; // 正在解析的类型（Self 指它）
+    llvm::DenseMap<const Field *, hir::Expr *> chain_base_; // ?. 链里已经处理的那一环：它左边取出来的值
     unsigned defer_depth_ = 0;
     unsigned anon_count_ = 0;
 };

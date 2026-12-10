@@ -31,6 +31,7 @@ enum class NK : u8 {
     index,
     slice,
     deref,
+    unwrap,
     call,
     builtin_call,
     binary,
@@ -142,6 +143,7 @@ struct Field : NodeOf<NK::field> {
     Node *base;
     StringRef name;
     Span name_span;
+    bool opt = false; // a?.name：a 没有值时整条链就是 null
     Field(Span s, Node *b, StringRef n, Span ns) : NodeOf(s), base(b), name(n), name_span(ns) {}
 };
 struct Index : NodeOf<NK::index> {
@@ -182,9 +184,17 @@ struct AsExpr : NodeOf<NK::as_expr> {
     Node *value, *type;
     AsExpr(Span s, Node *v, Node *t) : NodeOf(s), value(v), type(t) {}
 };
+struct Capture;
 struct If : NodeOf<NK::if_expr> {
     Node *cond, *then, *otherwise; // otherwise 可以为空
+    const Capture *capture = nullptr;      // if (opt) |v|
+    const Capture *else_capture = nullptr; // else |e|（错误联合）
     If(Span s, Node *c, Node *t, Node *o) : NodeOf(s), cond(c), then(t), otherwise(o) {}
+};
+// x.?：取可选的值（没有值时 debug 档停）
+struct Unwrap : NodeOf<NK::unwrap> {
+    Node *base;
+    Unwrap(Span s, Node *b) : NodeOf(s), base(b) {}
 };
 struct Block : NodeOf<NK::block> {
     llvm::ArrayRef<Node *> stmts;
@@ -194,6 +204,7 @@ struct Block : NodeOf<NK::block> {
 struct While : NodeOf<NK::while_loop> {
     Node *cond, *cont, *body; // cont：while (c) : (i += 1) 的"下一轮"
     StringRef label;
+    const Capture *capture = nullptr; // while (opt) |v|：没有值就停
     While(Span s, Node *c, Node *k, Node *b, StringRef l) : NodeOf(s), cond(c), cont(k), body(b), label(l) {}
 };
 struct Capture {

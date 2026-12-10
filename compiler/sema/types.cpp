@@ -30,6 +30,12 @@ ArrayType *TypeTable::array(Type *elem, u64 len) {
     return slot.get();
 }
 
+OptionalType *TypeTable::optional(Type *elem) {
+    auto &slot = optionals_[elem];
+    if (!slot) slot = std::make_unique<OptionalType>(elem);
+    return slot.get();
+}
+
 FnType *TypeTable::function(const std::vector<Type *> &params, Type *ret) {
     std::vector<Type *> key = params;
     key.push_back(ret);
@@ -98,6 +104,7 @@ std::string type_name(const Type *t) {
         return "[" + std::to_string(a->len) + "]" + type_name(a->elem);
     }
     case TK::struct_: case TK::enum_: case TK::union_: return llvm::cast<NamedType>(t)->display;
+    case TK::optional: return "?" + type_name(llvm::cast<OptionalType>(t)->elem);
     case TK::function: {
         auto *f = llvm::cast<FnType>(t);
         std::string s = "fn (";

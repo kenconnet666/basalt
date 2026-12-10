@@ -1,8 +1,9 @@
 // HIR → LLVM IR。照 clang -O0 的样子生成（局部变量都在入口块的栈槽里，SROA / mem2reg 收拾），规矩见 docs/llvm.md 第 7 节：
 // alloca 都在入口块、不造聚合类型的值（结构体、数组按地址处理，切片是两个标量）、bool 和不整字节的整数在内存里扩成整字节、
 // 序言不带调试位置；debug 档的检查（溢出、下标、切片、as 装不下、移位）是内联的分支，失败的那路调运行时的 panic（cold、noreturn）。
-// basalt 之间的调用约定（compiler.md 第 4 节）：标量（含枚举）直接传；切片拆成指针 + 长度两个参数；结构体、数组、联合传调用方拷贝的地址
-// （readonly noalias captures(none)）；返回值：标量直接返回，切片返回 { ptr, i64 }，结构体、数组、联合写进调用方给的 sret。
+// basalt 之间的调用约定（compiler.md 第 4 节）：标量（含枚举、?*T）直接传；成对的（切片、标量的 ?T）拆成两个参数；
+// 结构体、数组、联合、内存里的 ?T 传调用方拷贝的地址（readonly noalias captures(none)）；
+// 返回值：标量直接返回，成对的返回两个值的结构体，放在内存里的写进调用方给的 sret。
 // 联合是 { 标签, 载荷 }（union_type）；switch 是 LLVM 的 switch，穷尽过的默认分支是 unreachable（debug 档先 panic）。
 #include "codegen/codegen.h"
 
@@ -26,9 +27,10 @@ using llvm::dyn_cast;
 using llvm::isa;
 namespace I = llvm::Intrinsic;
 
-enum class Cat : u8 { none, scalar, slice, aggregate };
+// 值的类别：标量（一个 IR 值）、成对（两个：切片的指针 + 长度、标量 ?T 的值 + 有没有）、放在内存里的（结构体、数组、联合……）
+enum class Cat : u8 { none, scalar, pair, aggregate };
 
-// 一个值：标量是 a；切片是 a = 指针、b = 长度；结构体 / 数组是 a = 地址
+// 一个值：标量是 a；成对的是 a、b；放在内存里的是 a = 地址
 struct Val {
     llvm::Value *a = nullptr;
     llvm::Value *b = nullptr;
@@ -71,11 +73,52 @@ private:
     Cat cat(const Type *t) const {
         switch (t->kind) {
         case TK::void_: case TK::noreturn: case TK::error: return Cat::none;
-        case TK::slice: return Cat::slice;
+        case TK::slice: return Cat::pair;
+        case TK::optional: {
+            auto *o = cast<OptionalType>(t);
+            if (o->is_pointer()) return Cat::scalar; // 可以为空的指针
+            return cat(o->elem) == Cat::scalar ? Cat::pair : Cat::aggregate;
+        }
         case TK::array: case TK::struct_: case TK::union_: return Cat::aggregate;
         default: return Cat::scalar;
         }
     }
+
+    // 成对的值的一半：内存里的类型、值的类型（bool 在内存里是 i8、不整字节的整数扩到整字节）
+    struct Part {
+        llvm::Type *mem, *val;
+        bool sext, is_bool;
+    };
+    Part part_of(const Type *t) {
+        IntType *it = int_repr(t);
+        return {mem_type(t), value_type(t), it && it->is_signed, t->kind == TK::bool_};
+    }
+    // 切片是（指针, 长度），标量的 ?T 是（值, 有没有）
+    std::pair<Part, Part> pair_parts(const Type *t) {
+        if (t->kind == TK::slice) return {{ptr_t(), ptr_t(), false, false}, {usize_t(), usize_t(), false, false}};
+        return {part_of(cast<OptionalType>(t)->elem), {b_.getInt8Ty(), b_.getInt1Ty(), false, true}};
+    }
+    llvm::StructType *pair_mem_t(const Type *t) {
+        auto [a, b] = pair_parts(t);
+        return llvm::StructType::get(ctx_, {a.mem, b.mem});
+    }
+    // 成对的值作为返回值：两个值放寄存器返回
+    llvm::StructType *pair_val_t(const Type *t) {
+        auto [a, b] = pair_parts(t);
+        return llvm::StructType::get(ctx_, {a.val, b.val});
+    }
+    llvm::Value *load_part(llvm::Value *addr, const Part &p) {
+        auto *l = b_.CreateAlignedLoad(p.mem, addr, dl_.getABITypeAlign(p.mem));
+        if (p.mem == p.val) return l;
+        if (p.is_bool) l->setMetadata(llvm::LLVMContext::MD_range, llvm::MDBuilder(ctx_).createRange(llvm::APInt(8, 0), llvm::APInt(8, 2)));
+        return b_.CreateTrunc(l, p.val);
+    }
+    void store_part(llvm::Value *addr, const Part &p, llvm::Value *x) {
+        if (x->getType() != p.mem) x = p.sext ? b_.CreateSExt(x, p.mem) : b_.CreateZExt(x, p.mem);
+        b_.CreateAlignedStore(x, addr, dl_.getABITypeAlign(p.mem));
+    }
+    // 放在内存里的 ?T 的类型：{ T, 有没有 }（成对的也是这个样子）
+    llvm::StructType *opt_mem_t(const OptionalType *o) { return llvm::StructType::get(ctx_, {mem_type(o->elem), b_.getInt8Ty()}); }
 
     llvm::Type *ptr_t() { return b_.getPtrTy(); }
     llvm::Type *usize_t() { return b_.getInt64Ty(); }
@@ -91,6 +134,7 @@ private:
         case TK::int_: case TK::enum_: return b_.getIntNTy(int_repr(t)->bits);
         case TK::float_: return cast<FloatType>(t)->bits == 32 ? b_.getFloatTy() : b_.getDoubleTy();
         case TK::pointer: return ptr_t();
+        case TK::optional: if (cast<OptionalType>(t)->is_pointer()) return ptr_t(); return mem_type(t);
         default: return mem_type(t);
         }
     }
@@ -111,6 +155,11 @@ private:
         }
         case TK::struct_: return struct_type(cast<StructType>(t));
         case TK::union_: return union_type(cast<UnionType>(t));
+        case TK::optional: {
+            auto *o = cast<OptionalType>(t);
+            if (o->is_pointer()) return ptr_t();
+            return opt_mem_t(o);
+        }
         default: return b_.getInt8Ty();
         }
     }
@@ -145,6 +194,7 @@ private:
     static bool contains_union(const Type *t) {
         if (isa<UnionType>(t)) return true;
         if (auto *a = dyn_cast<ArrayType>(t)) return contains_union(a->elem);
+        if (auto *o = dyn_cast<OptionalType>(t)) return contains_union(o->elem);
         if (auto *s = dyn_cast<StructType>(t))
             for (const StructField &f : s->fields)
                 if (contains_union(f.type)) return true;
@@ -195,6 +245,20 @@ private:
         case TK::int_: {
             auto *i = cast<IntType>(t);
             d = di_.createBasicType(type_name(t), mem_type(t)->getIntegerBitWidth(), i->is_signed ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
+            break;
+        }
+        case TK::optional: {
+            auto *ot = cast<OptionalType>(t);
+            if (ot->is_pointer()) {
+                d = di_.createPointerType(di_type(cast<PointerType>(ot->elem)->elem), 64, 0, std::nullopt, type_name(t));
+                break;
+            }
+            llvm::DIFile *f = file(0);
+            const llvm::StructLayout *lay = dl_.getStructLayout(opt_mem_t(ot));
+            llvm::Metadata *els[] = {
+                di_.createMemberType(f, "value", f, 0, size_of(ot->elem) * 8, align_of(ot->elem).value() * 8, 0, llvm::DINode::FlagZero, di_type(ot->elem)),
+                di_.createMemberType(f, "has", f, 0, 8, 8, lay->getElementOffsetInBits(1), llvm::DINode::FlagZero, di_.createBasicType("bool", 8, llvm::dwarf::DW_ATE_boolean))};
+            d = di_.createStructType(f, type_name(t), f, 0, size_of(t) * 8, align_of(t).value() * 8, llvm::DINode::FlagZero, nullptr, di_.getOrCreateArray(els));
             break;
         }
         case TK::enum_: {
@@ -323,6 +387,12 @@ private:
             auto *ui = cast<hir::UnionInit>(e);
             put(0, mem_int(ut->tag, ut->tag->members[ui->variant].value));
             if (ui->payload) put(dl_.getStructLayout(union_type(ut))->getElementOffset(1), laid_out(ui->payload, ut->variants[ui->variant].payload));
+        } else if (auto *ot = dyn_cast<OptionalType>(t)) {
+            const llvm::StructLayout *lay = dl_.getStructLayout(opt_mem_t(ot));
+            if (auto *w = dyn_cast<hir::OptWrap>(e)) {
+                put(0, laid_out(w->value, ot->elem));
+                put(lay->getElementOffset(1), b_.getInt8(1));
+            }
         } else if (auto *st = dyn_cast<StructType>(t)) {
             auto *si = cast<hir::StructInit>(e);
             const llvm::StructLayout *lay = dl_.getStructLayout(struct_type(st));
@@ -349,6 +419,13 @@ private:
         switch (e->kind) {
         case hir::EK::int_const: return mem_int(t, cast<hir::IntConst>(e)->value);
         case hir::EK::union_init: return laid_out(e, t);
+        case hir::EK::opt_none: return llvm::Constant::getNullValue(mem_type(t));
+        case hir::EK::opt_wrap: {
+            auto *ot = cast<OptionalType>(t);
+            llvm::Constant *inner = constant(cast<hir::OptWrap>(e)->value, ot->elem);
+            if (ot->is_pointer()) return inner;
+            return llvm::ConstantStruct::get(opt_mem_t(ot), {inner, b_.getInt8(1)});
+        }
         case hir::EK::float_const: return llvm::ConstantFP::get(mem_type(t), cast<hir::FloatConst>(e)->value);
         case hir::EK::bool_const: return b_.getInt8(cast<hir::BoolConst>(e)->value);
         case hir::EK::str_const: {
@@ -394,7 +471,7 @@ private:
         Type *rt = f->type->ret;
         switch (cat(rt)) {
         case Cat::scalar: ret = value_type(rt); break;
-        case Cat::slice: ret = slice_t(); break; // 两个值放寄存器返回（{ ptr, i64 }）
+        case Cat::pair: ret = pair_val_t(rt); break; // 两个值放寄存器返回（{ ptr, i64 }、{ T, i1 }）
         case Cat::aggregate: info.sret = true; params.push_back(ptr_t()); break;
         case Cat::none: break;
         }
@@ -402,7 +479,11 @@ private:
             info.first.push_back((unsigned)params.size());
             switch (cat(pt)) {
             case Cat::scalar: params.push_back(value_type(pt)); break;
-            case Cat::slice: params.push_back(ptr_t()), params.push_back(usize_t()); break;
+            case Cat::pair: {
+                auto [pa, pb] = pair_parts(pt);
+                params.push_back(pa.val), params.push_back(pb.val);
+                break;
+            }
             case Cat::aggregate: params.push_back(ptr_t()); break;
             case Cat::none: break;
             }
@@ -433,10 +514,15 @@ private:
                 if (pt->kind == TK::bool_) ab.addAttribute(llvm::Attribute::ZExt);
                 fn->addParamAttrs(k, ab);
                 break;
-            case Cat::slice:
+            case Cat::pair: {
+                // 没有值的 ?T 里的值是 0（不是 undef），所以两半都能标 noundef
+                auto [pa, pb] = pair_parts(pt);
                 fn->addParamAttr(k, llvm::Attribute::NoUndef);
                 fn->addParamAttr(k + 1, llvm::Attribute::NoUndef);
+                if (pa.is_bool) fn->addParamAttr(k, llvm::Attribute::ZExt);
+                if (pb.is_bool) fn->addParamAttr(k + 1, llvm::Attribute::ZExt);
                 break;
+            }
             case Cat::aggregate:
                 // 参数不能改：调用方拷一份传地址
                 ab.addAttribute(llvm::Attribute::NoUndef);
@@ -491,7 +577,7 @@ private:
                 slot = new_slot(p->type, p->name);
                 store(slot, p->type, {fn_->getArg(k)});
                 break;
-            case Cat::slice:
+            case Cat::pair:
                 slot = new_slot(p->type, p->name);
                 store(slot, p->type, {fn_->getArg(k), fn_->getArg(k + 1)});
                 break;
@@ -576,10 +662,10 @@ private:
             }
             return {b_.CreateTrunc(l, vt)};
         }
-        case Cat::slice: {
-            llvm::Value *p = b_.CreateAlignedLoad(ptr_t(), b_.CreateStructGEP(slice_t(), addr, 0), llvm::Align(8));
-            llvm::Value *n = b_.CreateAlignedLoad(usize_t(), b_.CreateStructGEP(slice_t(), addr, 1), llvm::Align(8));
-            return {p, n};
+        case Cat::pair: {
+            auto [pa, pb] = pair_parts(t);
+            llvm::StructType *st = pair_mem_t(t);
+            return {load_part(b_.CreateStructGEP(st, addr, 0), pa), load_part(b_.CreateStructGEP(st, addr, 1), pb)};
         }
         case Cat::aggregate: return {addr};
         case Cat::none: return {};
@@ -599,10 +685,13 @@ private:
             b_.CreateAlignedStore(x, addr, align_of(t));
             break;
         }
-        case Cat::slice:
-            b_.CreateAlignedStore(v.a, b_.CreateStructGEP(slice_t(), addr, 0), llvm::Align(8));
-            b_.CreateAlignedStore(v.b, b_.CreateStructGEP(slice_t(), addr, 1), llvm::Align(8));
+        case Cat::pair: {
+            auto [pa, pb] = pair_parts(t);
+            llvm::StructType *st = pair_mem_t(t);
+            store_part(b_.CreateStructGEP(st, addr, 0), pa, v.a);
+            store_part(b_.CreateStructGEP(st, addr, 1), pb, v.b);
             break;
+        }
         case Cat::aggregate:
             if (v.a != addr) b_.CreateMemCpy(addr, align_of(t), v.a, align_of(t), size_of(t));
             break;
@@ -772,8 +861,8 @@ private:
             Type *rt = cur_->type->ret;
             switch (cat(rt)) {
             case Cat::scalar: b_.CreateRet(v.a); break;
-            case Cat::slice: {
-                llvm::Value *agg = llvm::PoisonValue::get(slice_t());
+            case Cat::pair: {
+                llvm::Value *agg = llvm::PoisonValue::get(pair_val_t(cur_->type->ret));
                 agg = b_.CreateInsertValue(agg, v.a, 0);
                 agg = b_.CreateInsertValue(agg, v.b, 1);
                 b_.CreateRet(agg);
@@ -942,9 +1031,19 @@ private:
         case hir::EK::stmt_expr: {
             auto *se = cast<hir::StmtExpr>(e);
             stmt(se->body);
+            if (terminated()) dead_block();
             emit_into(se->value, dst);
             return;
         }
+        case hir::EK::opt_wrap: {
+            // 放在内存里的 ?T：值写进第 0 个字段、有没有写 1
+            auto *ot = cast<OptionalType>(e->type);
+            llvm::StructType *lt = opt_mem_t(ot);
+            emit_into(cast<hir::OptWrap>(e)->value, b_.CreateStructGEP(lt, dst, 0));
+            b_.CreateStore(b_.getInt8(1), b_.CreateStructGEP(lt, dst, 1));
+            return;
+        }
+        case hir::EK::opt_none: b_.CreateMemSet(dst, b_.getInt8(0), size_of(e->type), align_of(e->type)); return;
         case hir::EK::if_expr: {
             auto *i = cast<hir::IfExpr>(e);
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
@@ -958,7 +1057,9 @@ private:
             b_.SetInsertPoint(end);
             return;
         }
-        default: store(dst, e->type, {place_or_temp(e)}); return;
+        case hir::EK::undef: return; // 不写：内存里是什么就是什么
+        // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place() 自己会把不是位置的左边算进临时的
+        default: store(dst, e->type, {place(e)}); return;
         }
     }
 
@@ -967,6 +1068,10 @@ private:
         case hir::EK::local: case hir::EK::global: case hir::EK::deref: return true;
         case hir::EK::field: return is_place(cast<hir::FieldRef>(e)->base);
         case hir::EK::payload: return is_place(cast<hir::PayloadRef>(e)->base);
+        case hir::EK::opt_value: {
+            auto *ov = cast<hir::OptValue>(e);
+            return !cast<OptionalType>(ov->opt->type)->is_pointer() && is_place(ov->opt);
+        }
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
             return !isa<ArrayType>(i->base->type) || is_place(i->base);
@@ -1012,7 +1117,21 @@ private:
         case hir::EK::stmt_expr: {
             auto *se = cast<hir::StmtExpr>(e);
             stmt(se->body);
+            if (terminated()) dead_block();
             return place(se->value);
+        }
+        case hir::EK::opt_value: {
+            // 放在内存里的 ?T 的值：第 0 个字段；checked 时 debug 档先查有没有
+            auto *ov = cast<hir::OptValue>(e);
+            auto *ot = cast<OptionalType>(ov->opt->type);
+            llvm::Value *base = place_or_temp(ov->opt);
+            at(e->span);
+            llvm::StructType *lt = opt_mem_t(ot);
+            if (ov->checked && checks()) {
+                llvm::Value *has = load_part(b_.CreateStructGEP(lt, base, 1), {b_.getInt8Ty(), b_.getInt1Ty(), false, true});
+                require(has, [&] { panic("unwrapped an empty optional ('.?')", e->span); });
+            }
+            return b_.CreateStructGEP(lt, base, 0);
         }
         case hir::EK::index: {
             auto *ix = cast<hir::IndexRef>(e);
@@ -1051,7 +1170,19 @@ private:
         });
     }
 
-    // 标量 / 切片的值
+    // 没有用的值（noreturn 的那一支、undefined）
+    Val poison(const Type *t) {
+        switch (cat(t)) {
+        case Cat::scalar: return {llvm::PoisonValue::get(value_type(t))};
+        case Cat::pair: {
+            auto [pa, pb] = pair_parts(t);
+            return {llvm::PoisonValue::get(pa.val), llvm::PoisonValue::get(pb.val)};
+        }
+        default: return {llvm::PoisonValue::get(b_.getInt8Ty())};
+        }
+    }
+
+    // 标量 / 成对的值
     Val value(hir::Expr *e) {
         switch (e->kind) {
         case hir::EK::int_const: {
@@ -1064,7 +1195,7 @@ private:
             const std::string &s = cast<hir::StrConst>(e)->value;
             return {string_global(s), b_.getInt64(s.size())};
         }
-        case hir::EK::undef: return {llvm::PoisonValue::get(cat(e->type) == Cat::scalar ? value_type(e->type) : b_.getInt8Ty())};
+        case hir::EK::undef: return poison(e->type);
         case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: {
             llvm::Value *addr = place(e);
             return load(addr, e->type);
@@ -1078,9 +1209,54 @@ private:
         case hir::EK::stmt_expr: {
             auto *se = cast<hir::StmtExpr>(e);
             stmt(se->body);
+            if (terminated()) dead_block(); // return / break / continue 当表达式：后面的是走不到的
             return value(se->value);
         }
         case hir::EK::union_init: return {place_or_temp(e)};
+        case hir::EK::opt_wrap: {
+            auto *ot = cast<OptionalType>(e->type);
+            Val v = value(cast<hir::OptWrap>(e)->value);
+            if (ot->is_pointer()) return v;
+            if (cat(ot) == Cat::pair) return {v.a, b_.getTrue()};
+            return {place_or_temp(e)};
+        }
+        case hir::EK::opt_none: {
+            auto *ot = cast<OptionalType>(e->type);
+            if (ot->is_pointer()) return {llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))};
+            if (cat(ot) == Cat::pair) return {llvm::Constant::getNullValue(pair_parts(ot).first.val), b_.getFalse()};
+            return {place_or_temp(e)};
+        }
+        case hir::EK::opt_has: {
+            auto *oh = cast<hir::OptHas>(e);
+            auto *ot = cast<OptionalType>(oh->opt->type);
+            switch (cat(ot)) {
+            case Cat::scalar: return {b_.CreateIsNotNull(value(oh->opt).a)};
+            case Cat::pair: return {value(oh->opt).b};
+            default: {
+                llvm::Value *base = place_or_temp(oh->opt);
+                return {load_part(b_.CreateStructGEP(opt_mem_t(ot), base, 1), {b_.getInt8Ty(), b_.getInt1Ty(), false, true})};
+            }
+            }
+        }
+        case hir::EK::opt_value: {
+            auto *ov = cast<hir::OptValue>(e);
+            auto *ot = cast<OptionalType>(ov->opt->type);
+            switch (cat(ot)) {
+            case Cat::scalar: {
+                llvm::Value *p = value(ov->opt).a;
+                at(e->span);
+                if (ov->checked && checks()) require(b_.CreateIsNotNull(p), [&] { panic("unwrapped a null pointer ('.?')", e->span); });
+                return {p};
+            }
+            case Cat::pair: {
+                Val v = value(ov->opt);
+                at(e->span);
+                if (ov->checked && checks()) require(v.b, [&] { panic("unwrapped an empty optional ('.?')", e->span); });
+                return {v.a};
+            }
+            default: return load(place(e), e->type);
+            }
+        }
         case hir::EK::addr_of: return {place(cast<hir::AddrOf>(e)->place)};
         case hir::EK::len: {
             auto *l = cast<hir::Len>(e);
@@ -1124,11 +1300,14 @@ private:
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
             b_.CreateCondBr(c, then, els);
             b_.SetInsertPoint(then);
+            // 走不到后面的一支（return / continue 当表达式）不给值：它的入口给结果类型的 poison
             Val a = value(i->then);
+            if (i->then->type->kind == TK::noreturn) a = poison(e->type);
             llvm::BasicBlock *then_end = b_.GetInsertBlock();
             b_.CreateBr(end);
             b_.SetInsertPoint(els);
             Val d = value(i->otherwise);
+            if (i->otherwise->type->kind == TK::noreturn) d = poison(e->type);
             llvm::BasicBlock *els_end = b_.GetInsertBlock();
             b_.CreateBr(end);
             b_.SetInsertPoint(end);
@@ -1187,7 +1366,7 @@ private:
         for (hir::Expr *a : c->args) {
             switch (cat(a->type)) {
             case Cat::scalar: args.push_back(value(a).a); break;
-            case Cat::slice: {
+            case Cat::pair: {
                 Val v = value(a);
                 args.push_back(v.a);
                 args.push_back(v.b);
@@ -1213,7 +1392,7 @@ private:
         }
         switch (cat(c->type)) {
         case Cat::scalar: return {call};
-        case Cat::slice: return {b_.CreateExtractValue(call, 0), b_.CreateExtractValue(call, 1)};
+        case Cat::pair: return {b_.CreateExtractValue(call, 0), b_.CreateExtractValue(call, 1)};
         case Cat::aggregate:
             if (dst && dst != sret) store(dst, c->type, {sret});
             return {sret};

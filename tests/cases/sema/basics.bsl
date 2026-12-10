@@ -10,7 +10,7 @@ const P = struct {
 };
 
 const Loop = struct { next: Loop }; // #error(S015): contains itself by value
-const List = struct { next: ?*List }; // #error(S005): optionals
+const List = struct { next: ?*List }; // 经可选的指针指回自己可以
 
 fn twice() void {}
 fn twice() void {} // #error(S003): declared twice
