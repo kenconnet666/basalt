@@ -146,14 +146,43 @@ struct Server::Impl {
                                                           {"definitionProvider", true},
                                                           {"referencesProvider", true},
                                                           {"documentSymbolProvider", true},
-                                                          {"documentFormattingProvider", true}}},
+                                                          {"documentFormattingProvider", true},
+                                                          {"completionProvider", json::Object{{"triggerCharacters", json::Array{".", "@"}}}},
+                                                          {"renameProvider", json::Object{{"prepareProvider", true}}},
+                                                          {"semanticTokensProvider", json::Object{{"legend", semantic_legend()}, {"full", true}}}}},
                             {"serverInfo", json::Object{{"name", "basalt"}}}};
     }
 
-    // 请求的结果；不认的方法是 nullopt（回 MethodNotFound）
-    std::optional<json::Value> request(StringRef method, const json::Object &params) {
+    // 请求的结果；不认的方法是 nullopt（回 MethodNotFound）；请求没做成的原因写进 failure（回 RequestFailed）
+    std::optional<json::Value> request(StringRef method, const json::Object &params, std::string &failure) {
         if (method == "initialize") return capabilities();
         if (method == "shutdown") return json::Value(nullptr);
+        if (method == "textDocument/completion") { // 按文档现在的文字当场查（不等后台的分析）
+            const json::Object *td = params.getObject("textDocument");
+            std::optional<StringRef> uri = td ? td->getString("uri") : std::nullopt;
+            if (!uri) return json::Value(nullptr);
+            std::string key = canonical_path(uri_to_path(*uri)), path, text;
+            std::map<std::string, std::string> ov;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                auto d = docs.find(key);
+                if (d == docs.end()) return json::Value(nullptr);
+                path = d->second.path, text = d->second.text, ov = overlay();
+            }
+            Sources s;
+            const SourceFile &f = s.add(path, text);
+            return completion(tc, f, offset(f, params), ov);
+        }
+        if (method == "textDocument/prepareRename" || method == "textDocument/rename" || method == "textDocument/semanticTokens/full") {
+            Target t = target(params);
+            if (!t.f) return json::Value(nullptr);
+            if (method == "textDocument/semanticTokens/full") return semantic_tokens(*t.a, *t.f);
+            u32 off = offset(*t.f, params);
+            json::Value r = method == "textDocument/rename" ? rename(*t.a, *t.f, off, params.getString("newName").value_or(""), &failure)
+                                                            : prepare_rename(*t.a, *t.f, off, &failure);
+            if (r.kind() != json::Value::Null) failure.clear();
+            return r;
+        }
         if (method == "textDocument/formatting") {
             Target t = target(params);
             if (t.text.empty() && !t.f) return json::Value(nullptr);
@@ -233,8 +262,10 @@ void Server::handle(const json::Value &msg) {
         impl_->notification(*method, *params);
         return;
     }
-    std::optional<json::Value> result = impl_->request(*method, *params);
-    if (result) impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(*result)}});
+    std::string failure;
+    std::optional<json::Value> result = impl_->request(*method, *params, failure);
+    if (!failure.empty()) impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"error", json::Object{{"code", -32803}, {"message", failure}}}});
+    else if (result) impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(*result)}});
     else impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"error", json::Object{{"code", -32601}, {"message", "method not found: " + method->str()}}}});
 }
 
@@ -308,6 +339,34 @@ TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、�
     CHECK(syms.find("\"Vec2\"") != std::string::npos && syms.find("\"main\"") != std::string::npos && syms.find("\"x\"") != std::string::npos);
     std::string fmt = text(request(8, "textDocument/formatting", json::Object{{"textDocument", json::Object{{"uri", uri}}}}));
     CHECK(fmt.find("count * 2") != std::string::npos); // 两个空格并成一个
+    // 补全：单独的名字（局部先、模块的声明、关键字）、x. 后面是字段，类型的位置只给类型
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 2}}},
+                                                  {"contentChanges", json::Array{json::Object{{"text", std::string(src) + "fn more(v: Vec2) f32 {\n    const cou = v.\n    return co\n}\n"}}}}}}});
+    std::string fields = text(request(10, "textDocument/completion", at(10, 18)));
+    CHECK(fields.find("\"label\":\"x\"") != std::string::npos && fields.find("\"label\":\"y\"") != std::string::npos);
+    CHECK(fields.find("\"label\":\"len2\"") == std::string::npos); // . 后面只给成员
+    std::string names = text(request(11, "textDocument/completion", at(11, 13)));
+    CHECK(names.find("\"label\":\"cou\"") != std::string::npos && names.find("\"label\":\"const\"") != std::string::npos &&
+          names.find("\"label\":\"continue\"") != std::string::npos);
+    CHECK(names.find("\"label\":\"return\"") == std::string::npos); // 按打了的 co 筛
+    std::string all = text(request(12, "textDocument/completion", at(11, 11)));
+    CHECK(all.find("\"label\":\"len2\"") != std::string::npos && all.find("\"label\":\"v\"") != std::string::npos);
+    // 改名：局部变量改声明和用处；std 里的、字段改不了
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 3}}}, {"contentChanges", json::Array{json::Object{{"text", src}}}}}}});
+    json::Object rn = at(4, 19);
+    rn["newName"] = "n";
+    std::string edits = text(request(13, "textDocument/rename", std::move(rn)));
+    CHECK(edits.find("\"line\":3") != std::string::npos && edits.find("\"line\":4") != std::string::npos && edits.find("\"newText\":\"n\"") != std::string::npos);
+    CHECK(text(request(14, "textDocument/prepareRename", at(1, 32))) == "null"); // v.x 的字段
+    json::Object bad = at(4, 19);
+    bad["newName"] = "const";
+    request(15, "textDocument/rename", std::move(bad));
+    CHECK(text(sent.back()).find("isn't a name") != std::string::npos);
+    // 语义着色：count 的声明是 readonly 的 variable、len2 的调用是 function
+    std::string sem = text(request(16, "textDocument/semanticTokens/full", json::Object{{"textDocument", json::Object{{"uri", uri}}}}));
+    CHECK(sem.find("\"data\":[") != std::string::npos && sem.find("\"data\":[]") == std::string::npos);
     CHECK(text(request(9, "shutdown", {})) == "null");
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "exit"}});
     CHECK(s.exited());

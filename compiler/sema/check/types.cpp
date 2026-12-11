@@ -25,6 +25,7 @@ Type *Checker::resolve_type(const Node *n) {
     switch (n->kind) {
     case NK::ident: {
         StringRef name = cast<Ident>(n)->name;
+        if (probing(name)) probe_names(true); // x: 探针
         if (find_local(name)) return value_type(n); // inline for 的捕获、类型函数里的 type 变量
         if (Binding *b = bound(name)) { // 泛型实例里的 T
             if (b->type) return b->type;
@@ -147,6 +148,7 @@ Type *Checker::resolve_type(const Node *n) {
             return T.error();
         }
         if (Symbol *m = module_named(f->base)) {
+            if (probing(f->name)) probe_module(*m), W.opts.probe->types_only = true; // x: geo.探针
             Symbol *s = module_member(*m, f->base, f->name, f->name_span);
             if (!s) return T.error();
             if (s->kind == Symbol::Kind::type && s->type) return s->type;

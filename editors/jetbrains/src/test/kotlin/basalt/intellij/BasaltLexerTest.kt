@@ -1,0 +1,273 @@
+package basalt.intellij
+
+import com.intellij.lexer.Lexer
+import com.intellij.psi.TokenType
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+class BasaltLexerTest {
+    private fun dump(lexer: Lexer, text: String): String {
+        lexer.start(text)
+        val out = ArrayList<String>()
+        while (lexer.tokenType != null) {
+            if (lexer.tokenType != TokenType.WHITE_SPACE) out.add("${lexer.tokenType} '${text.substring(lexer.tokenStart, lexer.tokenEnd)}'")
+            lexer.advance()
+        }
+        return out.joinToString("\n")
+    }
+
+    @Test
+    fun `声明、调用、类型名、枚举字面量和字段`() {
+        assertEquals(
+            """
+            KEYWORD 'pub'
+            KEYWORD 'fn'
+            FUNCTION_DECLARATION 'area'
+            ( '('
+            IDENTIFIER 's'
+            OPERATOR ':'
+            TYPE_NAME 'Shape'
+            ) ')'
+            PRIMITIVE_TYPE 'u32'
+            { '{'
+            KEYWORD 'return'
+            FUNCTION_CALL 'scale'
+            ( '('
+            IDENTIFIER 's'
+            . '.'
+            IDENTIFIER 'w'
+            , ','
+            ENUM_LITERAL '.twice'
+            ) ')'
+            OPERATOR '+%'
+            NUMBER '0x1.8p3'
+            ; ';'
+            } '}'
+            """.trimIndent(),
+            dump(BasaltLexer(), "pub fn area(s: Shape) u32 { return scale(s.w, .twice) +% 0x1.8p3; }"),
+        )
+    }
+
+    @Test
+    fun `注释、内建、注解、推断参数、区间、反引号名字`() {
+        assertEquals(
+            """
+            DOC_COMMENT '/// doc'
+            LINE_COMMENT '//// plain'
+            DOC_COMMENT '//! module'
+            ANNOTATION '@min_len'
+            BUILTIN '#import'
+            INFER '${'$'}T'
+            NUMBER '1'
+            OPERATOR '..'
+            IDENTIFIER 'n'
+            IDENTIFIER '`error`'
+            . '.'
+            { '{'
+            } '}'
+            OPERATOR '<<|='
+            OPERATOR '?.'
+            """.trimIndent(),
+            dump(BasaltLexer(), "/// doc\n//// plain\n//! module\n@min_len #import ${'$'}T 1..n `error` .{} <<|= ?."),
+        )
+    }
+
+    @Test
+    fun `限定名的注解是一个记号，按名字的参数照常切`() {
+        assertEquals(
+            """
+            ANNOTATION '@orm.column'
+            ( '('
+            FIELD_INIT '.length'
+            OPERATOR '='
+            NUMBER '50'
+            ) ')'
+            ANNOTATION '@a'
+            . '.'
+            """.trimIndent(),
+            dump(BasaltLexer(), "@orm.column(.length = 50) @a ."),
+        )
+    }
+
+    @Test
+    fun `插值字符串是一个记号，高亮时拆成文字、洞、格式和转义`() {
+        val text = "${'$'}\"a {f(\"x\")} {n:>4} {{ \\t \\q\""
+        assertEquals("ISTRING '$text'", dump(BasaltLexer(), text))
+        assertEquals(
+            """
+            STRING '${'$'}"a '
+            INTERPOLATION '{'
+            FUNCTION_CALL 'f'
+            ( '('
+            STRING '"x"'
+            ) ')'
+            INTERPOLATION '}'
+            STRING ' '
+            INTERPOLATION '{'
+            IDENTIFIER 'n'
+            FORMAT_SPEC ':>4'
+            INTERPOLATION '}'
+            STRING ' '
+            VALID_STRING_ESCAPE_TOKEN '{{'
+            STRING ' '
+            VALID_STRING_ESCAPE_TOKEN '\t'
+            STRING ' '
+            INVALID_CHARACTER_ESCAPE_TOKEN '\q'
+            STRING '"'
+            """.trimIndent(),
+            dump(BasaltSyntaxHighlighter().highlightingLexer, text),
+        )
+    }
+
+    @Test
+    fun `初始化里的「点名字 等号」是字段名，比较里的还是枚举字面量；import 后面的点不是枚举字面量`() {
+        assertEquals(
+            """
+            . '.'
+            { '{'
+            FIELD_INIT '.alloc'
+            OPERATOR '='
+            IDENTIFIER 'a'
+            , ','
+            ENUM_LITERAL '.low'
+            OPERATOR '=='
+            IDENTIFIER 'p'
+            } '}'
+            """.trimIndent(),
+            dump(BasaltLexer(), ".{ .alloc = a, .low == p }"),
+        )
+        assertEquals(
+            """
+            KEYWORD 'import'
+            . '.'
+            IDENTIFIER 'helper'
+            . '.'
+            TYPE_NAME 'Vec'
+            ; ';'
+            """.trimIndent(),
+            dump(BasaltLexer(), "import .helper.Vec;"),
+        )
+    }
+
+    @Test
+    fun `查询开头的 from 名字 in 是关键字，叫 from 的名字不算`() {
+        assertEquals(
+            """
+            KEYWORD 'from'
+            IDENTIFIER 'u'
+            IDENTIFIER 'in'
+            IDENTIFIER 'users'
+            """.trimIndent(),
+            dump(BasaltLexer(), "from u in users"),
+        )
+        assertEquals(
+            """
+            IDENTIFIER 'from'
+            OPERATOR '='
+            IDENTIFIER 'into'
+            """.trimIndent(),
+            dump(BasaltLexer(), "from = into"),
+        )
+    }
+
+    @Test
+    fun `fuzz 块、scope(参数) 名字 冒号、take 名字`() {
+        assertEquals(
+            """
+            KEYWORD 'fuzz'
+            STRING '"p"'
+            KEYWORD 'scope'
+            ( '('
+            IDENTIFIER 'a'
+            ) ')'
+            IDENTIFIER 'm'
+            OPERATOR ':'
+            KEYWORD 'take'
+            IDENTIFIER 'm'
+            IDENTIFIER 'take'
+            OPERATOR '='
+            NUMBER '1'
+            """.trimIndent(),
+            dump(BasaltLexer(), "fuzz \"p\" scope(a) m: take m take = 1"),
+        )
+    }
+
+    @Test
+    fun `scope 只在「名字 =」前面算关键字，using 不是关键字`() {
+        assertEquals(
+            """
+            KEYWORD 'scope'
+            IDENTIFIER 'g'
+            OPERATOR '='
+            IDENTIFIER 'using'
+            IDENTIFIER '_'
+            OPERATOR '='
+            FUNCTION_CALL 'using'
+            ( '('
+            ) ')'
+            IDENTIFIER 'scope'
+            OPERATOR '=='
+            NUMBER '1'
+            """.trimIndent(),
+            dump(BasaltLexer(), "scope g = using _ = using() scope == 1"),
+        )
+    }
+
+    @Test
+    fun `多行字符串到行尾，字符和普通字符串一样有转义`() {
+        val text = """
+            \\a "b" {c}
+            ${'$'}\\{x}
+            '\u{4e2d}'
+        """.trimIndent()
+        assertEquals(
+            """
+            MULTILINE_STRING '\\a "b" {c}'
+            ISTRING_LINE '${'$'}\\{x}'
+            CHAR ''\u{4e2d}''
+            """.trimIndent(),
+            dump(BasaltLexer(), text),
+        )
+    }
+
+    // 从任何一个记号的开头带着它的状态重新切，结果要和一口气切的一样（编辑器增量重高亮靠这个）
+    @Test
+    fun `从任何记号带状态重启结果一样`() {
+        val files = listOf("../../examples", "../../std").flatMap { dir -> Path.of(dir).toFile().walk().filter { it.extension == "bsl" }.toList() }
+        check(files.size >= 5)
+        for (file in files) checkRestart(Files.readString(file.toPath()))
+    }
+
+    private fun checkRestart(text: String) {
+        val full = BasaltLexer()
+        full.start(text)
+        val tokens = ArrayList<Triple<Int, Int, Int>>() // start、state、type 的序号
+        while (full.tokenType != null) {
+            tokens.add(Triple(full.tokenStart, full.state, full.tokenType!!.index.toInt()))
+            full.advance()
+        }
+        for (k in tokens.indices step 7) {
+            val (start, state, _) = tokens[k]
+            val again = BasaltLexer()
+            again.start(text, start, text.length, state)
+            var j = k
+            while (again.tokenType != null) {
+                assertEquals("restart at $start", tokens[j].first, again.tokenStart)
+                assertEquals("restart at $start", tokens[j].third, again.tokenType!!.index.toInt())
+                again.advance()
+                j++
+            }
+            assertEquals(tokens.size, j)
+        }
+    }
+
+    // 保留关键字以编译器为准（compiler/syntax/token.h 的 X(kw_…)）
+    @Test
+    fun `关键字和编译器一致`() {
+        val header = Files.readString(Path.of("../../compiler/syntax/token.h"))
+        val compiler = Regex("""X\(kw_\w+, "(\w+)"\)""").findAll(header).map { it.groupValues[1] }.toSortedSet()
+        assertEquals(compiler, BasaltTokens.KEYWORDS.toSortedSet())
+    }
+}

@@ -1,0 +1,9 @@
+<!-- basalt 在「Visual Studio Light」配色方案里的颜色：结构体、枚举、名字空间照这个方案里 C# / C++ 的（ReSharper.*_IDENTIFIER），别的跟着平台的默认配色。
+     取自 JetBrains/rider-theme-pack 的 colorSchemes/VisualStudioLight.xml。 -->
+<list>
+  <option name="BASALT_NAMESPACE">
+    <value>
+      <option name="FOREGROUND" value="00048b"/>
+    </value>
+  </option>
+</list>

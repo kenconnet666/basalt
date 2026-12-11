@@ -24,46 +24,6 @@ hir::Expr *Checker::check(const Node *n, Type *expected) {
     return e;
 }
 
-// LSP 的索引：这个表达式的类型；名字（变量、全局变量、函数、字段、类型）用到的地方 → 声明，按查出来的 HIR 认
-void Checker::index_expr(const Node *n, const hir::Expr *e) {
-    CodeIndex &ix = *W.opts.index;
-    if (e->type && e->type->kind != TK::error) ix.types.push_back({n->span, type_name(e->type)});
-    Span name{};
-    const Node *callee = isa<Call>(n) ? cast<Call>(n)->callee : n;
-    if (auto *id = dyn_cast<Ident>(callee)) name = id->span;
-    else if (auto *f = dyn_cast<Field>(callee)) name = f->name_span;
-    if (!name.file) return;
-    auto fn_detail = [&](const hir::Function *f) { return "fn " + f->display + ": " + type_name(f->type); };
-    switch (e->kind) {
-    case hir::EK::local: {
-        const hir::Local *l = cast<hir::LocalRef>(e)->local;
-        if (!l->hidden) ix.refs.push_back({name, l->span, l->name + ": " + type_name(l->type)});
-        break;
-    }
-    case hir::EK::global: {
-        const hir::Global *g = cast<hir::GlobalRef>(e)->global;
-        ix.refs.push_back({name, g->span, std::string(g->is_mut ? "var " : "const ") + g->name + ": " + type_name(g->type)});
-        break;
-    }
-    case hir::EK::call:
-        if (const hir::Function *f = cast<hir::Call>(e)->callee; f && isa<Call>(n)) ix.refs.push_back({name, f->decl ? f->decl->name_span : f->span, fn_detail(f)});
-        break;
-    case hir::EK::fn_ref: ix.refs.push_back({name, cast<hir::FnRef>(e)->fn->span, fn_detail(cast<hir::FnRef>(e)->fn)}); break;
-    case hir::EK::field: {
-        auto *fr = cast<hir::FieldRef>(e);
-        if (auto *st = dyn_cast<StructType>(fr->base->type); st && fr->index < st->fields.size() && isa<Field>(n)) {
-            const StructField &fd = st->fields[fr->index];
-            ix.refs.push_back({name, fd.span, "field " + fd.name + ": " + type_name(fd.type)});
-        }
-        break;
-    }
-    case hir::EK::type_value:
-        if (auto *nt = dyn_cast<NamedType>(cast<hir::TypeValue>(e)->of)) ix.refs.push_back({name, nt->span, "type " + type_name(nt)});
-        break;
-    default: break;
-    }
-}
-
 hir::Expr *Checker::check_node(const Node *n, Type *expected) {
     switch (n->kind) {
     case NK::int_lit: return int_lit(cast<IntLit>(n), expected);
@@ -241,6 +201,7 @@ hir::Expr *Checker::int_lit(const IntLit *n, Type *expected) {
 }
 
 hir::Expr *Checker::ident(const Ident *n, Type *expected) {
+    if (probing(n->name)) probe_names(false);
     if (hir::Local *l = find_local(n->name)) {
         l->used = true;
         if (hir::Expr *v = ct_values_.lookup(l)) return v; // inline for 的捕获：编译期的常量
@@ -338,8 +299,10 @@ Symbol *Checker::ctor_symbol(const Node *n) {
 }
 
 hir::Expr *Checker::field(const Field *n, Type *expected) {
+    bool probe = probing(n->name);
     if (is_builtin_module(n->base)) return builtin_member(n->name, n->span, n->name_span); // builtin.os
     if (Symbol *m = module_named(n->base)) {
+        if (probe) probe_module(*m);
         // geo.counter：别的模块 pub 的全局变量
         Symbol *s = module_member(*m, n->base, n->name, n->name_span);
         if (!s) return error_expr(n->span);
@@ -363,6 +326,7 @@ hir::Expr *Checker::field(const Field *n, Type *expected) {
         }
     }
     if (Type *t = as_type_name(n->base)) {
+        if (probe) probe_type(t, true);
         // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量
         if (auto *nt = dyn_cast<NamedType>(t))
             if (Symbol *m = type_member(nt, n->name)) {
@@ -376,7 +340,9 @@ hir::Expr *Checker::field(const Field *n, Type *expected) {
         D.error("S012", n->name_span, "'" + type_name(t) + "' has no member '" + n->name + "'");
         return error_expr(n->span);
     }
-    return member_of(field_base(n), n->name, n->span, n->name_span);
+    hir::Expr *base = field_base(n);
+    if (probe) probe_type(base->type, false);
+    return member_of(base, n->name, n->span, n->name_span);
 }
 
 // v.name（字段、变体的载荷、位、len）；#field(v, "name") 也走这里。常量的结构体、数组直接折成字段、长度（#fields 的项只在编译期有）
@@ -457,6 +423,7 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
 
 // .red：按期望的类型找（枚举的成员、联合里没有载荷的变体）；都不是时是声明字面量：那个类型的常量（syntax.md 第 5.4 节）
 hir::Expr *Checker::enum_lit(const EnumLit *n, Type *expected) {
+    if (probing(n->name)) probe_type(decl_target(expected), true); // .探针：期望的类型的成员、变体、常量
     if (auto *et = dyn_cast_or_null<EnumType>(expected)) {
         if (et->member_index(n->name) < 0 && type_member(et, n->name)) return decl_const(et, n);
         return enum_member(et, n->name, n->span);

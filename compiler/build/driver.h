@@ -57,6 +57,7 @@ struct Frontend {
     Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
     bool profile = false;                 // builtin.profile
     CodeIndex *index = nullptr;           // LSP：检查时顺手记索引（CheckOptions::index）
+    CompletionProbe *probe = nullptr;     // LSP 的补全（CheckOptions::probe）
     int std_package = -1; // packages 里标准库的下标（找不到 std/ 时是 -1，import std.… 报错）
     bool hooks = false;   // 有包写了 "c": { "hooks": true }：std.hooks 读进来了，生成 basalt_std.h
     const Toolchain *tc = nullptr; // 读 C 头文件要它（build / dump 在 load 前设上）

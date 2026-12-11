@@ -1,0 +1,251 @@
+{
+  "name": "basalt",
+  "displayName": "basalt",
+  "description": "basalt language support: highlighting, diagnostics, hover, go to definition, references, outline and formatting from basalt lsp; run, test and debug .bsl programs",
+  "version": "0.2.0",
+  "publisher": "basalt",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
+  "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Highlighting works everywhere; basalt (an executable, possibly from the workspace's build output) runs only in a trusted workspace."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "basalt",
+        "aliases": [
+          "basalt"
+        ],
+        "extensions": [
+          ".bsl"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/basalt.svg",
+          "dark": "./icons/basalt_dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "basalt",
+        "scopeName": "source.basalt",
+        "path": "./syntaxes/basalt.tmLanguage.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "basalt"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "basalt",
+        "label": "basalt",
+        "languages": [
+          "basalt"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .bsl file to build (debug, unless basalt.release) and debug, or an already built executable.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments for the program.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory of the program (default: the workspace folder).",
+                "default": "${workspaceFolder}"
+              },
+              "tests": {
+                "type": "boolean",
+                "description": "Build and debug the test blocks of the file (basalt test) instead of main.",
+                "default": false
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the program's entry point.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "basalt",
+            "request": "launch",
+            "name": "basalt: current file",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "basalt: Launch",
+            "description": "Build a .bsl file and debug it with lldb-dap",
+            "body": {
+              "type": "basalt",
+              "request": "launch",
+              "name": "basalt: ${1:current file}",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ],
+    "configurationDefaults": {
+      "[basalt]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4,
+        "files.eol": "\n"
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "title": "basalt",
+      "properties": {
+        "basalt.path": {
+          "scope": "machine-overridable",
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `basalt` executable. Empty: the workspace's `build/<preset>/` output (the compiler repository; the newest of the release and debug presets), then `PATH`."
+        },
+        "basalt.release": {
+          "scope": "resource",
+          "type": "boolean",
+          "default": false,
+          "description": "Build, run and test optimized (--release)."
+        },
+        "basalt.trace.server": {
+          "scope": "window",
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and basalt lsp (in the 'basalt' output)."
+        }
+      }
+    },
+    "commands": [
+      { "command": "basalt.run", "title": "Run", "category": "basalt", "icon": "$(play)" },
+      { "command": "basalt.runHot", "title": "Run with Hot Reload", "category": "basalt", "icon": "$(flame)" },
+      { "command": "basalt.debug", "title": "Debug", "category": "basalt", "icon": "$(debug-alt)" },
+      { "command": "basalt.test", "title": "Run Tests in File", "category": "basalt", "icon": "$(beaker)" },
+      { "command": "basalt.bench", "title": "Run Benchmarks in File", "category": "basalt", "icon": "$(dashboard)" },
+      { "command": "basalt.build", "title": "Build", "category": "basalt", "icon": "$(tools)" },
+      { "command": "basalt.dump", "title": "Dump Tokens / LLVM IR / C Import", "category": "basalt" },
+      { "command": "basalt.toggleRelease", "title": "Toggle Release Mode", "category": "basalt" },
+      { "command": "basalt.restartServer", "title": "Restart Language Server", "category": "basalt" },
+      { "command": "basalt.showOutput", "title": "Show Language Server Output", "category": "basalt" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "basalt.run", "when": "resourceLangId == basalt", "group": "navigation@1" },
+        { "command": "basalt.debug", "when": "resourceLangId == basalt", "group": "navigation@2" },
+        { "command": "basalt.test", "when": "resourceLangId == basalt", "group": "navigation@3" }
+      ],
+      "editor/context": [
+        { "command": "basalt.run", "when": "resourceLangId == basalt", "group": "basalt@1" },
+        { "command": "basalt.runHot", "when": "resourceLangId == basalt", "group": "basalt@2" },
+        { "command": "basalt.debug", "when": "resourceLangId == basalt", "group": "basalt@3" },
+        { "command": "basalt.test", "when": "resourceLangId == basalt", "group": "basalt@4" },
+        { "command": "basalt.build", "when": "resourceLangId == basalt", "group": "basalt@5" }
+      ],
+      "explorer/context": [
+        { "command": "basalt.run", "when": "resourceLangId == basalt", "group": "basalt@1" },
+        { "command": "basalt.test", "when": "resourceLangId == basalt", "group": "basalt@2" }
+      ],
+      "commandPalette": [
+        { "command": "basalt.run", "when": "editorLangId == basalt" },
+        { "command": "basalt.runHot", "when": "editorLangId == basalt" },
+        { "command": "basalt.debug", "when": "editorLangId == basalt" },
+        { "command": "basalt.test", "when": "editorLangId == basalt" },
+        { "command": "basalt.bench", "when": "editorLangId == basalt" },
+        { "command": "basalt.build", "when": "editorLangId == basalt" },
+        { "command": "basalt.dump", "when": "editorLangId == basalt" }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "basalt",
+        "required": ["command", "file"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": ["build", "run", "run-hot", "test", "bench", "dump-tokens", "dump-llvm", "dump-c-import"],
+            "description": "The basalt subcommand"
+          },
+          "file": { "type": "string", "description": "The .bsl file (root of the program)" },
+          "release": { "type": "boolean", "description": "Optimize (--release)" },
+          "filter": { "type": "string", "description": "test / bench: only those whose name contains this" }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "basalt",
+        "owner": "basalt",
+        "source": "basalt",
+        "fileLocation": ["autoDetect", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^(.*\\.bsl):(\\d+):(\\d+): (error|warning|note)\\[(\\w+)\\]: (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "esbuild ./src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --sourcemap",
+    "check-ts": "tsc -p ./ --noEmit",
+    "test-compile": "tsc -p ./ && npm run compile",
+    "test-grammar": "node test/grammar/generate.mjs && vscode-tmgrammar-test test/grammar/*.bsl && node ./out/tsc/test/keywords.js",
+    "test": "npm run test-compile && npm run test-grammar && node ./out/tsc/test/index.js",
+    "package": "npm run check-ts && npm run compile -- --minify && vsce package --skip-license --allow-missing-repository",
+    "vscode:prepublish": "npm run compile -- --minify"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^26.6.11",
+    "@types/vscode": "^1.95.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "mocha": "^12.0.3",
+    "typescript": "^7.0.2",
+    "vscode-tmgrammar-test": "^0.1.3"
+  }
+}

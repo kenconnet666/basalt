@@ -1,6 +1,7 @@
 // 语言服务器（第九批，basalt lsp；docs/daemon.md 的常驻进程先从它起）：JSON-RPC 走标准输入输出（llvm::json）。
 // 编辑器里打开的文件放内存（Sources 的 overlay，没存盘的也算）；改了就在后台线程把它当入口整个程序重新查一遍
-// （检查时顺手记 CodeIndex），发诊断；悬停、跳转、引用、大纲、格式化查最近一次的结果。
+// （检查时顺手记 CodeIndex），发诊断；悬停、跳转、引用、改名、语义着色、大纲、格式化查最近一次的结果；
+// 补全把光标处的半个名字换成探针当场再查一遍（CompletionProbe）。
 //   protocol.cpp：位置（行、UTF-16 的列）、URI、标准输入输出上的消息
 //   queries.cpp：分析和各个查询
 //   server.cpp：文档、后台线程、按方法分派（单元测试也在这）
@@ -40,8 +41,9 @@ struct Analysis {
     const SourceFile *file(StringRef path) const; // 按 canonical_path 找这次分析里的源文件
 };
 
-// overlay：编辑器里打开着的文件（canonical_path → 文字）
-std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, const std::map<std::string, std::string> &overlay);
+// overlay：编辑器里打开着的文件（canonical_path → 文字）；probe：补全的探针（给了就不记索引）
+std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, const std::map<std::string, std::string> &overlay,
+                                  CompletionProbe *probe = nullptr);
 // 每个源文件的诊断（LSP 的 Diagnostic 数组），键是 canonical_path；没有诊断的文件也列上（发空的清掉旧的）
 struct FileDiagnostics {
     std::string path; // 读进来时的路径（拼 URI 用）
@@ -54,6 +56,14 @@ json::Value definition(const Analysis &a, const SourceFile &f, u32 offset);
 json::Value references(const Analysis &a, const SourceFile &f, u32 offset, bool include_decl);
 json::Value document_symbols(const Analysis &a, const SourceFile &f);
 json::Value formatting(const SourceFile &f);
+// 补全：f 是文档现在的文字（不等后台的分析），overlay 是打开的文档；返回 CompletionList
+json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, const std::map<std::string, std::string> &overlay);
+// 改名：改得全的才改（局部变量和参数、不是 pub 的函数和全局变量；std 和下载的包里的不改）；改不了是 null，why 写原因
+json::Value prepare_rename(const Analysis &a, const SourceFile &f, u32 offset, std::string *why);
+json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why);
+// 语义着色：索引里这个文件的名字（用到的地方和声明），legend 在 semantic_legend()
+json::Value semantic_tokens(const Analysis &a, const SourceFile &f);
+json::Value semantic_legend();
 
 // ---------------------------------------------------------------- server.cpp
 

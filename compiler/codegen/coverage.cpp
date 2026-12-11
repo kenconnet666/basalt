@@ -214,6 +214,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
         *err = "can't write " + std::string(lcov_path);
         return false;
     }
+    out << "coverage: lcov: " << coverage_path(lcov_path) << "\n"; // 编辑器插件从这行找 lcov
     if (!warning.empty()) out << "coverage: note: " << warning << "\n";
     return true;
 }

@@ -465,13 +465,22 @@ private:
     bool has_break_in(const hir::Expr *e, const hir::WhileStmt *target);
     bool has_break(const hir::Stmt *s, const hir::WhileStmt *target);
 
+    // ------------------------------------------------------------ 给 LSP 的：索引和补全的探针（check/lsp.cpp）
+
+    void index_expr(const Node *n, const hir::Expr *e);
+    bool probing(StringRef name) const; // 这个名字是补全的探针（还没碰到过）
+    void probe_add(StringRef label, SymbolKind kind, std::string detail);
+    void probe_symbol(StringRef name, Symbol &s);
+    void probe_names(bool types_only);
+    void probe_module(const Symbol &m);
+    void probe_type(Type *t, bool on_type);
+
     // ------------------------------------------------------------ 表达式：名字、字段、下标和切片、调用、try / catch / orelse、?. 链（第 9 节）、if 当值、字面量初始化（check/exprs.cpp）
 
     hir::Expr *expr(const Node *n, Type *expected);
     hir::Expr *error_expr(Span s);
     hir::Expr *check(const Node *n, Type *expected);
     hir::Expr *check_node(const Node *n, Type *expected);
-    void index_expr(const Node *n, const hir::Expr *e); // LSP 的索引（CheckOptions::index）
     hir::Expr *int_lit(const IntLit *n, Type *expected);
     hir::Expr *ident(const Ident *n, Type *expected = nullptr);
     Type *as_type_name(const Node *n);

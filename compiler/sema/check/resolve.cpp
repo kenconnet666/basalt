@@ -530,7 +530,7 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
     g->symbol = v->is_extern ? v->name.str() : symbol_name(v->name, owner);
     g->is_mut = !v->is_const;
     g->is_threadlocal = v->is_threadlocal;
-    g->span = v->span;
+    g->span = v->name_span;
     g->module = unit_;
     s.global = g;
     global_attrs(g, v);

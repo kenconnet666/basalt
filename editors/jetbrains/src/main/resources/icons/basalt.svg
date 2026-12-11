@@ -1,0 +1,6 @@
+<!-- basalt 的文件图标：玄武岩柱的六边形截面 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path d="M8 1.2 13.9 4.6v6.8L8 14.8 2.1 11.4V4.6z" fill="#5A6270"/>
+  <path d="M8 1.2 13.9 4.6 8 8 2.1 4.6z" fill="#8C95A3"/>
+  <path d="M8 8v6.8" stroke="#3A404A" stroke-width="1"/>
+</svg>

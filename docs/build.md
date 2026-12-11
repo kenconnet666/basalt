@@ -154,22 +154,23 @@ bench "解析一万个数" {
 
 | 命令 | 做什么 |
 |---|---|
-| `basalt build` | 编根包，出可执行文件或库 |
+| `basalt build` | 编根包，出可执行文件或库，标准输出打产物的路径；`--tests` 只编测试程序不跑（编辑器里调试测试用） |
 | `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节） |
 | `basalt debug [x.bsl] [-- 参数]` | 编 debug 档、在工具链的 lldb 里起，装好 basalt 的格式化器（`runtime/basalt_lldb.py`：字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示） |
 | `basalt add <链接>` | 加外部依赖 |
 | `basalt fmt [--check] [路径…]` | 格式化（第九批做了，`syntax/format.cpp`）：只有一种格式、只动空白——记号之间的空格按种类和语法树里的角色定、缩进 4 个空格、连续的空行并成一行、去掉行尾空白；换行和注释照原样留（不按行宽重排，同 gofmt，行号不变）；格式化完再切一遍词和原文比，记号或注释对不上就不动；语法错的文件报出来、不动。`--check` 只列出要改的、退出码 1 |
-| `basalt clean` | 删 `basalt-out/` |
-| `basalt lsp` | 语言服务器（常驻进程的一部分） |
+| `basalt clean [--out-dir=…]` | 删产物目录（默认 `basalt-out/`） |
+| `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
+| `basalt env` | 工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
 
 命令行连常驻进程（用户 2026-12-09 定，[daemon.md](daemon.md)），由它来编、跑测试、打包；它没在跑时命令行在自己的进程里一次性跑同一套流程（CI、干净构建走这条），结果一样。流程：
 
 1. 读 `package.jsonc`，找齐依赖（缺的下载）；
 2. 前端：解析、检查整个程序（检查用到的那些声明）；
-3. 每个模块生成 `.c` / `.h`，写到 `basalt-out/c/`（**生成的 C 留在磁盘上，随时能看**），内容是确定的（顺序、名字稳定，不带时间戳）；
-4. clang 并行编每个 `.c`（按第 4.3 节的键查缓存，命中的不编；常驻时 clang 在进程里跑，头文件的预编译开头放内存，daemon.md 第 1 节）；包里的 C / C++ 源文件一起编；
+3. 每个模块直接生成 LLVM IR、过校验、优化、出目标文件（一个模块一个，线程并行；内容是确定的：顺序、名字稳定，不带时间戳），要看 IR 用 `basalt dump llvm`；
+4. 包里的 C / C++ 源文件和运行时在进程里的 clang 编（按第 4.3 节的键查缓存，命中的不编）；
 5. lld 链接，出 `basalt-out/bin/`。
 
 ### 4.2 编译档

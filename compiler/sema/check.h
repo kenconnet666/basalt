@@ -26,6 +26,9 @@ struct ModuleUnit {
     std::vector<unsigned> index_chain{}; // 这个文件夹往上到包根各层的 index.bsl（近的先）：它们的 auto import 能用
 };
 
+// 名字是什么（LSP 的语义着色、补全的图标）
+enum class SymbolKind : u8 { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface, type, enum_member, module };
+
 // LSP 用的索引（CheckOptions::index 不为空时检查顺手记，不开不花钱）：表达式的类型、名字用到的地方 → 声明的地方。
 // 泛型实例、贴进来的 inline fn 里同一处代码会记几次（查的时候取第一个）
 struct CodeIndex {
@@ -35,11 +38,28 @@ struct CodeIndex {
     };
     struct Ref {
         Span use;           // 名字写在哪（字段、方法是 . 后面的名字）
-        Span decl;          // 声明在哪
+        Span decl;          // 声明（它的名字）在哪
         std::string detail; // 悬停时显示的：x: u32、fn add(i32, i32) i32、field x: f32
+        SymbolKind kind = SymbolKind::local;
+        bool is_mut = false; // var 的局部 / 全局变量（着色时别的是 readonly）
     };
     std::vector<ExprType> types;
     std::vector<Ref> refs;
+};
+
+// 补全的探针：LSP 把光标处打了一半的名字换成 name 再查一遍，检查器第一次碰到它时记下那里能写的名字
+//（照存档 basalt-llvm 的 LSP；打到一半的代码常常解析不过，探针让解析和检查照常走）
+struct CompletionProbe {
+    struct Item {
+        std::string label;
+        SymbolKind kind;
+        std::string detail; // 类型、签名
+    };
+    std::string name;
+    bool hit = false;
+    bool member = false; // 在 . 后面（x.探针、T.探针、模块.探针、按期望类型的 .探针）：只给成员
+    bool types_only = false; // 类型的位置（x: 探针）
+    std::vector<Item> items; // 里层的先；同名的只留第一个
 };
 
 struct CheckOptions {
@@ -48,7 +68,11 @@ struct CheckOptions {
     Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
     bool profile = false;                 // builtin.profile：--profile，std.prof 接 Tracy
     CodeIndex *index = nullptr;           // LSP：顺手记索引
+    CompletionProbe *probe = nullptr;     // LSP 的补全：记下探针处能写的名字
 };
+
+// 编译器认的属性（@inline、@derive……，syntax.md 第 4.1 节；LSP 的补全也用）
+llvm::ArrayRef<StringRef> attribute_names();
 
 // 检查一个程序：units[0] 是入口（main 在它里面），模块之间按名字互相引用、可以互相 import。
 // 出错时 diags 里有错误，返回的 Program 不完整，不能拿去生成。

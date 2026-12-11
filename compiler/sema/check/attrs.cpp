@@ -181,11 +181,7 @@ hir::Expr *Checker::fields_hash(StructType *st, hir::Expr *x, Span span, hir::Bl
     return h ? h : P.make<hir::Hash>(u64, span, hir::HashKind::u64, P.make<hir::IntConst>(u64, span, APInt(64, 0)), nullptr);
 }
 
-bool Checker::known_attr(StringRef n) {
-    static const StringRef all[] = {"inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
-                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags"};
-    return llvm::is_contained(all, n);
-}
+bool Checker::known_attr(StringRef n) { return llvm::is_contained(attribute_names(), n); }
 
 // 用错了地方的、不认识的：S025
 void Checker::attr_misplaced(const Attr &a, const char *site) {
@@ -739,3 +735,9 @@ bool Checker::unaligned_place(const hir::Expr *e) {
 }
 
 } // namespace bs::sema
+
+llvm::ArrayRef<bs::StringRef> bs::attribute_names() {
+    static const StringRef all[] = {"inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
+                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags"};
+    return all;
+}

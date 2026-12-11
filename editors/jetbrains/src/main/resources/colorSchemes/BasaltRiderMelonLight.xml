@@ -1,0 +1,22 @@
+<!-- basalt 在「Rider Melon Light」配色方案里的颜色：结构体、枚举、名字空间照这个方案里 C# / C++ 的（ReSharper.*_IDENTIFIER），别的跟着平台的默认配色。
+     取自 JetBrains/rider-theme-pack 的 colorSchemes/RiderMelonLight.xml。 -->
+<list>
+  <option name="BASALT_STRUCT">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="635237"/>
+    </value>
+  </option>
+  <option name="BASALT_ENUM">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="635237"/>
+    </value>
+  </option>
+  <option name="BASALT_NAMESPACE">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="00855F"/>
+    </value>
+  </option>
+</list>

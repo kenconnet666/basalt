@@ -1,0 +1,325 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "basalt",
+  "scopeName": "source.basalt",
+  "fileTypes": ["bsl"],
+  "comment": "basalt 的 TextMate 语法（规则同 spec/lexical.md，分类同 editors/tree-sitter-basalt/queries/highlights.scm）。关键字和编译器的 KEYWORDS 一致，test/grammar 里有断言测试。",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#error-literal" },
+    { "include": "#function-declaration" },
+    { "include": "#query" },
+    { "include": "#keywords" },
+    { "include": "#prefixed-names" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#members" },
+    { "include": "#quoted-identifier" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "comment": "/// 和 //! 是文档注释，//// 起是普通注释（规格 L 2.2～2.4）；行首的 @param 名字、@return / @returns 和 `代码` 单独标出（同 JSDoc 的作用域名，主题都认）",
+          "name": "comment.line.documentation.basalt",
+          "begin": "//(?:/(?!/)|!)",
+          "end": "$",
+          "patterns": [
+            {
+              "match": "(?<=//[/!])\\s*(@param)\\s+(\\S+)",
+              "captures": {
+                "1": { "name": "storage.type.class.jsdoc.basalt" },
+                "2": { "name": "variable.other.jsdoc.basalt" }
+              }
+            },
+            {
+              "match": "(?<=//[/!])\\s*(@returns?)\\b",
+              "captures": { "1": { "name": "storage.type.class.jsdoc.basalt" } }
+            },
+            {
+              "name": "markup.inline.raw.basalt",
+              "match": "`[^`]*`"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.double-slash.basalt",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "comment": "$\"…\"：插值字符串（规格 L 8.3～8.5），不跨行",
+          "name": "string.quoted.double.interpolated.basalt",
+          "begin": "\\$\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.basalt" } },
+          "end": "\"|$",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.basalt" } },
+          "patterns": [
+            { "include": "#escapes" },
+            { "include": "#interpolation" }
+          ]
+        },
+        {
+          "comment": "$\\\\ 行：多行的插值字符串，没有转义",
+          "name": "string.quoted.other.multiline.interpolated.basalt",
+          "begin": "\\$\\\\\\\\",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.basalt" } },
+          "end": "$",
+          "patterns": [
+            { "include": "#interpolation" }
+          ]
+        },
+        {
+          "comment": "\\\\ 行：多行字符串，没有转义（规格 L 8.2）",
+          "name": "string.quoted.other.multiline.basalt",
+          "match": "(\\\\\\\\).*$",
+          "captures": { "1": { "name": "punctuation.definition.string.begin.basalt" } }
+        },
+        {
+          "name": "string.quoted.double.basalt",
+          "begin": "\"",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.basalt" } },
+          "end": "\"|$",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.basalt" } },
+          "patterns": [
+            { "include": "#escapes" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.basalt",
+          "begin": "'",
+          "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.basalt" } },
+          "end": "'|$",
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.basalt" } },
+          "patterns": [
+            { "include": "#escapes" }
+          ]
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        {
+          "comment": "\\n \\r \\t \\\\ \\' \\\" \\0、\\xNN、\\u{1～6 位}（规格 L 7.2）",
+          "name": "constant.character.escape.basalt",
+          "match": "\\\\(?:[nrt\\\\'\"0]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]{1,6}\\})"
+        },
+        {
+          "name": "invalid.illegal.unrecognized-escape.basalt",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "interpolation": {
+      "patterns": [
+        {
+          "comment": "{{ 和 }} 是字面的花括号",
+          "name": "constant.character.escape.basalt",
+          "match": "\\{\\{|\\}\\}"
+        },
+        {
+          "comment": "洞：{ 表达式[:格式] }，里面按代码着色",
+          "name": "meta.interpolation.basalt",
+          "begin": "\\{",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.basalt" } },
+          "end": "\\}",
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.basalt" } },
+          "contentName": "source.basalt.embedded",
+          "patterns": [
+            {
+              "comment": "格式：洞里第一个不在括号和字符串里的 : 到洞结束",
+              "match": "(:)([^{}\"']*)(?=\\})",
+              "captures": {
+                "1": { "name": "punctuation.separator.format.basalt" },
+                "2": { "name": "constant.other.format-spec.basalt" }
+              }
+            },
+            { "include": "#nested-braces" },
+            { "include": "$self" }
+          ]
+        }
+      ]
+    },
+    "nested-braces": {
+      "comment": "洞里成对的花括号（含 .{ 字面量），免得里面的 } 提前结束洞",
+      "begin": "\\.?\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.braces.begin.basalt" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.braces.end.basalt" } },
+      "patterns": [
+        { "include": "#nested-braces" },
+        { "include": "$self" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.hexadecimal.basalt",
+          "match": "\\b0x[0-9A-Fa-f][0-9A-Fa-f_]*(?:\\.[0-9A-Fa-f][0-9A-Fa-f_]*)?[pP][+-]?[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.hexadecimal.basalt",
+          "match": "\\b0x[0-9A-Fa-f][0-9A-Fa-f_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.octal.basalt",
+          "match": "\\b0o[0-7][0-7_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.binary.basalt",
+          "match": "\\b0b[01][01_]*\\b"
+        },
+        {
+          "comment": "小数点后面必须是数字：1..n 是区间（规格 L 6.2）",
+          "name": "constant.numeric.float.decimal.basalt",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?|[eE][+-]?[0-9][0-9_]*)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.decimal.basalt",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "error-literal": {
+      "match": "\\b(error)\\s*(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.error.basalt" },
+        "2": { "name": "punctuation.accessor.basalt" },
+        "3": { "name": "constant.other.error.basalt" }
+      }
+    },
+    "function-declaration": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.basalt" },
+        "2": { "name": "entity.name.function.basalt" }
+      }
+    },
+    "query": {
+      "comment": "查询写法（syntax.md 第 14 节）：14 个词是上下文关键字，只在 from 名字 in 开头的表达式里算；到 ; 或者 for (…) |x| 的 ) | 为止",
+      "begin": "\\b(from)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(in)\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.query.basalt" },
+        "2": { "name": "variable.other.basalt" },
+        "3": { "name": "keyword.other.query.basalt" }
+      },
+      "end": "(?=;|\\)\\s*\\|)",
+      "patterns": [
+        { "name": "keyword.other.query.basalt", "match": "\\b(?:from|in|where|select|orderby|ascending|descending|group|by|into|join|on|equals|let)\\b" },
+        { "include": "$self" }
+      ]
+    },
+    "keywords": {
+      "comment": "保留关键字（和 compiler/syntax/token.h 的 X(kw_…) 一致，test/keywords.ts 查）和上下文关键字（只在合适的位置算）",
+      "patterns": [
+        { "name": "keyword.control.conditional.basalt", "match": "\\b(?:if|else|switch)\\b" },
+        { "name": "keyword.control.repeat.basalt", "match": "\\b(?:for|while)\\b" },
+        { "name": "keyword.control.flow.basalt", "match": "\\b(?:break|continue|return|yield|async|await|unreachable)\\b" },
+        { "name": "keyword.control.import.basalt", "match": "\\bimport\\b" },
+        { "name": "keyword.control.exception.basalt", "match": "\\b(?:try|catch|defer|errdefer)\\b" },
+        { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|orelse|as)\\b" },
+        { "name": "storage.type.function.basalt", "match": "\\bfn\\b" },
+        { "name": "storage.type.basalt", "match": "\\b(?:const|var|struct|enum|union|error|opaque|interface|distinct)\\b" },
+        { "name": "storage.modifier.basalt", "match": "\\b(?:pub|extern|export|threadlocal|inline|noinline|noalias|comptime|where|asm)\\b" },
+        { "name": "constant.language.boolean.basalt", "match": "\\b(?:true|false)\\b" },
+        { "name": "constant.language.basalt", "match": "\\b(?:null|undefined)\\b" },
+        { "name": "support.type.builtin.basalt", "match": "\\bSelf\\b" },
+        { "name": "keyword.other.test.basalt", "match": "\\b(?:test|bench|fuzz)\\b(?=\\s*\")|\\btest\\b(?=\\s+(?:const|var|fn|inline|noinline|threadlocal)\\b)" },
+        { "name": "keyword.control.scope.basalt", "match": "\\bscope\\b(?=\\s*(?:\\([^)]*\\)\\s*)?[A-Za-z_][A-Za-z0-9_]*\\s*[:=](?!=))" },
+        { "name": "keyword.control.flow.basalt", "match": "\\btake\\b(?=\\s+[A-Za-z_])" },
+        { "name": "keyword.operator.word.basalt", "match": "\\boperator\\b(?=\\s*(?:\\(\\)|\\[\\]|[-+*/=!<>.]))" }
+      ]
+    },
+    "prefixed-names": {
+      "comment": "#内建、@注解、$推断的编译期参数（规格 L 3.4）",
+      "patterns": [
+        { "name": "support.function.builtin.basalt", "match": "#[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "storage.type.annotation.basalt", "match": "@[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*" },
+        { "name": "entity.name.type.parameter.basalt", "match": "\\$[A-Za-z_][A-Za-z0-9_]*" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "comment": "预先声明的名字（规格 L 4.3）",
+          "name": "support.type.primitive.basalt",
+          "match": "\\b(?:[iu][0-9]+|isize|usize|f16|f32|f64|f80|f128|bool|void|noreturn|type|comptime_int|comptime_float|anyerror|anyopaque|Fn|OwnedFn)\\b"
+        },
+        {
+          "comment": "大驼峰：类型、trait、组件、类型构造器",
+          "name": "entity.name.type.basalt",
+          "match": "\\b[A-Z][a-z0-9]*[a-z][A-Za-z0-9]*\\b"
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+      "captures": { "1": { "name": "entity.name.function.call.basalt" } }
+    },
+    "members": {
+      "patterns": [
+        {
+          "comment": ".名字 前面不是一个值时是枚举字面量（按期望类型解析）",
+          "match": "(?<![A-Za-z0-9_)\\]}'\"`])(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.basalt" },
+            "2": { "name": "constant.other.enum.basalt" }
+          }
+        },
+        {
+          "match": "(\\.)([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.basalt" },
+            "2": { "name": "entity.name.function.member.basalt" }
+          }
+        },
+        {
+          "match": "(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.basalt" },
+            "2": { "name": "variable.other.member.basalt" }
+          }
+        }
+      ]
+    },
+    "quoted-identifier": {
+      "comment": "和关键字撞名的名字写成反引号（规格 L 3.2）",
+      "name": "variable.other.quoted.basalt",
+      "match": "`[^`\\n]*`"
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.basalt", "match": "=>" },
+        { "name": "keyword.operator.assignment.basalt", "match": "(?:\\+%|-%|\\*%|\\+\\||-\\||\\*\\||<<\\||<<|>>|[-+*/%&|^])?=(?!=)" },
+        { "name": "keyword.operator.comparison.basalt", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.range.basalt", "match": "\\.\\.\\.|\\.\\." },
+        { "name": "keyword.operator.unwrap.basalt", "match": "\\.\\*|\\.\\?|\\?\\." },
+        { "name": "keyword.operator.arithmetic.basalt", "match": "\\+%|-%|\\*%|\\+\\||-\\||\\*\\||<<\\||<<|>>|[-+*/%]" },
+        { "name": "keyword.operator.bitwise.basalt", "match": "[&|^~]" },
+        { "name": "keyword.operator.logical.basalt", "match": "!" },
+        { "name": "keyword.operator.optional.basalt", "match": "\\?" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.section.braces.begin.basalt", "match": "\\.?\\{" },
+        { "name": "punctuation.section.braces.end.basalt", "match": "\\}" },
+        { "name": "punctuation.section.parens.begin.basalt", "match": "\\(" },
+        { "name": "punctuation.section.parens.end.basalt", "match": "\\)" },
+        { "name": "punctuation.section.brackets.begin.basalt", "match": "\\[" },
+        { "name": "punctuation.section.brackets.end.basalt", "match": "\\]" },
+        { "name": "punctuation.separator.comma.basalt", "match": "," },
+        { "name": "punctuation.terminator.statement.basalt", "match": ";" },
+        { "name": "punctuation.separator.colon.basalt", "match": ":" },
+        { "name": "punctuation.accessor.basalt", "match": "\\." }
+      ]
+    }
+  }
+}

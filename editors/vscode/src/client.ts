@@ -1,0 +1,134 @@
+// basalt 的位置、basalt env，和 basalt lsp 的客户端：启动 / 重启 / 停止，语言状态项显示服务状态（结构照 vscode-clangd）。
+// 受限模式（没信任的文件夹）不跑可执行文件，信任以后再启动。
+import { execFile } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { LanguageClient, LanguageClientOptions, RevealOutputChannelOn, ServerOptions, State } from 'vscode-languageclient/node';
+
+export const SELECTOR = [
+  { language: 'basalt', scheme: 'file' },
+  { language: 'basalt', scheme: 'untitled' },
+];
+
+const isFile = (p: string) => fs.existsSync(p) && fs.statSync(p).isFile();
+
+/** basalt 在哪：设置 → 工作区里编译器仓库的构建输出（build/<预设>/，release 和 debug 里新的那个）→ PATH */
+export function findExecutable(): string | undefined {
+  const exe = process.platform === 'win32' ? 'basalt.exe' : 'basalt';
+  const configured = vscode.workspace.getConfiguration('basalt').get<string>('path', '').trim();
+  if (configured) return isFile(configured) ? configured : undefined;
+  // 编译器仓库的构建输出：两个都有时用新的那个（另一个可能很久没编、缺新命令）
+  const presets = process.platform === 'win32' ? ['win-release', 'win-debug'] : ['linux-release', 'linux-debug'];
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    const built = presets
+      .map((preset) => path.join(folder.uri.fsPath, 'build', preset, exe))
+      .filter(isFile)
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (built.length) return built[0];
+  }
+  for (const dir of (process.env['PATH'] ?? '').split(path.delimiter)) {
+    if (dir && isFile(path.join(dir, exe))) return path.join(dir, exe);
+  }
+  return undefined;
+}
+
+/** basalt env 打出来的（工具链里的程序、运行时目录） */
+export interface BasaltEnv {
+  exe: string;
+  target: string;
+  runtime?: string;
+  lldb_formatters?: string;
+  clang?: string;
+  lldb?: string;
+  lldb_dap?: string;
+  error?: string;
+}
+
+const envCache = new Map<string, { mtimeMs: number; env: BasaltEnv }>();
+
+/** 问 basalt 它的工具链在哪；按可执行文件缓存（换了新编的 basalt 重新问） */
+export async function basaltEnv(exe: string): Promise<BasaltEnv> {
+  const mtimeMs = fs.statSync(exe).mtimeMs;
+  const cached = envCache.get(exe);
+  if (cached && cached.mtimeMs === mtimeMs) return cached.env;
+  const env = await new Promise<BasaltEnv>((resolve, reject) =>
+    execFile(exe, ['env'], (err, stdout) => {
+      // 工具链找不到时退出码是 1，JSON 里有 error，照样解析
+      try {
+        resolve(JSON.parse(stdout) as BasaltEnv);
+      } catch {
+        reject(err ?? new Error(`${exe} env printed no JSON`));
+      }
+    }),
+  );
+  envCache.set(exe, { mtimeMs, env });
+  return env;
+}
+
+export class BasaltClient implements vscode.Disposable {
+  private client: LanguageClient | undefined;
+  private readonly status = vscode.languages.createLanguageStatusItem('basalt.server', SELECTOR);
+
+  constructor(private readonly output: vscode.LogOutputChannel) {
+    this.status.name = 'basalt language server';
+  }
+
+  get languageClient(): LanguageClient | undefined {
+    return this.client;
+  }
+
+  async start(): Promise<void> {
+    if (!vscode.workspace.isTrusted) {
+      this.status.text = 'basalt: restricted mode';
+      this.status.severity = vscode.LanguageStatusSeverity.Warning;
+      this.status.detail = 'Trust this folder to start basalt lsp';
+      this.status.command = { title: 'Manage Trust', command: 'workbench.trust.manage' };
+      return;
+    }
+    if (this.client) return;
+    const exe = findExecutable();
+    if (!exe) {
+      this.status.text = 'basalt: not found';
+      this.status.severity = vscode.LanguageStatusSeverity.Error;
+      this.status.command = { title: 'Settings', command: 'workbench.action.openSettings', arguments: ['basalt.path'] };
+      this.output.error('basalt executable not found: set basalt.path or put basalt on PATH');
+      return;
+    }
+    const serverOptions: ServerOptions = { command: exe, args: ['lsp'], options: { cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath } };
+    const clientOptions: LanguageClientOptions = { documentSelector: SELECTOR, outputChannel: this.output, revealOutputChannelOn: RevealOutputChannelOn.Never };
+    const c = new LanguageClient('basalt', 'basalt language server', serverOptions, clientOptions);
+    c.onDidChangeState((e) => this.updateStatus(e.newState, exe));
+    this.client = c;
+    try {
+      await c.start();
+    } catch (err) {
+      this.output.error(`failed to start ${exe} lsp: ${err}`);
+      this.updateStatus(State.Stopped, exe);
+    }
+  }
+
+  async stop(): Promise<void> {
+    const c = this.client;
+    this.client = undefined;
+    if (c && c.state !== State.Stopped) await c.stop();
+  }
+
+  async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  dispose(): void {
+    void this.stop();
+    this.status.dispose();
+  }
+
+  private updateStatus(state: State, exe: string): void {
+    this.status.detail = exe;
+    this.status.command = { title: 'Restart', command: 'basalt.restartServer' };
+    this.status.busy = state === State.Starting;
+    this.status.severity = state === State.Stopped ? vscode.LanguageStatusSeverity.Warning : vscode.LanguageStatusSeverity.Information;
+    this.status.text = state === State.Running ? 'basalt' : state === State.Starting ? 'basalt: starting' : 'basalt: stopped';
+  }
+}

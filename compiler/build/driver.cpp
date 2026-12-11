@@ -380,7 +380,7 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 }
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
-    program = check(units, types, diags, CheckOptions{tests, release, sanitize, profile, index});
+    program = check(units, types, diags, CheckOptions{tests, release, sanitize, profile, index, probe});
     // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
     llvm::DenseMap<u32, unsigned> file_package;
     for (size_t i = 0; i < units.size(); i++)

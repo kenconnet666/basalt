@@ -1,6 +1,9 @@
 // LSP 的分析和查询：把编辑器里打开的文件当入口查一遍整个程序（检查时顺手记 CodeIndex），
-// 诊断按文件分好；悬停、跳转、引用查索引；大纲看语法树；格式化交给 syntax/format.cpp
+// 诊断按文件分好；悬停、跳转、引用、改名、语义着色查索引；大纲看语法树；格式化交给 syntax/format.cpp；
+// 补全按光标前的字符分位置，探针再查一遍拿能写的名字，加上关键字
 #include "lsp/lsp.h"
+
+#include <set>
 
 namespace bs::lsp {
 
@@ -8,6 +11,7 @@ using llvm::cast;
 using llvm::dyn_cast;
 using llvm::dyn_cast_or_null;
 using llvm::isa;
+using llvm::isa_and_nonnull;
 
 const SourceFile *Analysis::file(StringRef path) const {
     if (!fe) return nullptr;
@@ -17,13 +21,15 @@ const SourceFile *Analysis::file(StringRef path) const {
     return nullptr;
 }
 
-std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, const std::map<std::string, std::string> &overlay) {
+std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, const std::map<std::string, std::string> &overlay,
+                                  CompletionProbe *probe) {
     auto a = std::make_unique<Analysis>();
     a->fe = std::make_unique<Frontend>();
     Frontend &fe = *a->fe;
     fe.tc = tc;
     fe.tests = true; // test / bench / fuzz 块也查
-    fe.index = &a->index;
+    if (probe) fe.probe = probe;
+    else fe.index = &a->index;
     fe.sources.set_overlay(&overlay);
     std::string ignored;
     llvm::raw_string_ostream sink(ignored);
@@ -173,6 +179,319 @@ json::Value formatting(const SourceFile &f) {
     if (!out || *out == f.text) return json::Array{};
     Span all{f.id, 0, (u32)f.text.size()};
     return json::Array{json::Object{{"range", range(f, all)}, {"newText", *out}}};
+}
+
+// ---------------------------------------------------------------- 补全
+
+static bool ident_char(char c) { return llvm::isAlnum(c) || c == '_'; }
+
+// LSP 的 CompletionItemKind
+static int64_t completion_kind(SymbolKind k) {
+    switch (k) {
+    case SymbolKind::local: case SymbolKind::param: case SymbolKind::variable: return 6;
+    case SymbolKind::constant: return 21;
+    case SymbolKind::function: return 3;
+    case SymbolKind::method: return 2;
+    case SymbolKind::field: return 5;
+    case SymbolKind::struct_: case SymbolKind::union_: return 22;
+    case SymbolKind::enum_: return 13;
+    case SymbolKind::interface: return 8;
+    case SymbolKind::type: return 25;
+    case SymbolKind::enum_member: return 20;
+    case SymbolKind::module: return 9;
+    }
+    return 1;
+}
+
+static bool is_type_kind(SymbolKind k) {
+    return k == SymbolKind::struct_ || k == SymbolKind::enum_ || k == SymbolKind::union_ || k == SymbolKind::interface || k == SymbolKind::type ||
+           k == SymbolKind::module;
+}
+
+// 保留关键字（token.h 的 kw_…）、写在合适位置的上下文关键字、基本类型
+static const char *const kTokenWords[] = {
+#define X(name, text) (StringRef(#name).starts_with("kw_") ? text : nullptr),
+    BS_TOKEN_KINDS(X)
+#undef X
+};
+static const char *const kContextWords[] = {"test", "bench", "fuzz", "scope", "take", "where", "noalias", "noinline", "from"};
+static const char *const kPrimitives[] = {"void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+                                          "isize", "f16", "f32", "f64", "type", "anyopaque", "anyerror", "noreturn"};
+static const char *const kTypeWords[] = {"struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct"};
+
+enum class Place { none, attr, member, names };
+
+// 光标前打了一半的名字从 start 开始：在字符串、注释里，或者正在起名字（const / var / fn 后面）不补；@ 后面是属性；
+// . 后面是成员（.. 是区间）；# 后面的内建还没做（内建散在检查器的分支里，没有名字表）
+static Place place_of(const SourceFile &f, u32 start) {
+    StringRef text = f.text;
+    Sources scratch;
+    Diags d(scratch);
+    std::vector<Token> toks = lex(scratch.add(f.path, text.str()), d);
+    const Token *prev = nullptr;
+    for (const Token &t : toks) {
+        if (t.kind == Tok::eof || t.begin >= start) break;
+        bool text_like = t.kind == Tok::string_lit || t.kind == Tok::char_lit || t.kind == Tok::ml_string_line || t.kind == Tok::istring_text ||
+                         t.kind == Tok::istring_begin || t.kind == Tok::doc_comment || t.kind == Tok::module_doc;
+        if (text_like && start < t.end + (t.kind == Tok::ml_string_line || t.kind == Tok::doc_comment || t.kind == Tok::module_doc)) return Place::none;
+        if (t.kind != Tok::doc_comment && t.kind != Tok::module_doc) prev = &t;
+    }
+    // 普通注释不出记号：这一行光标前有不在记号里的 //
+    u32 line = start;
+    while (line > 0 && text[line - 1] != '\n') line--;
+    for (u32 c = line; c + 1 < start; c++) {
+        if (text[c] != '/' || text[c + 1] != '/') continue;
+        bool inside = llvm::any_of(toks, [&](const Token &t) { return t.begin <= c && c < t.end; });
+        if (!inside) return Place::none;
+    }
+    if (prev && (prev->kind == Tok::kw_const || prev->kind == Tok::kw_var || prev->kind == Tok::kw_fn) && prev->end <= start) return Place::none;
+    u32 k = start;
+    while (k > 0 && (text[k - 1] == ' ' || text[k - 1] == '\t')) k--;
+    if (k > 0 && text[k - 1] == '@') return Place::attr;
+    if (k > 0 && text[k - 1] == '#') return Place::none;
+    if (k > 0 && text[k - 1] == '.' && !(k > 1 && text[k - 2] == '.')) return Place::member;
+    return Place::names;
+}
+
+// 探针没碰到（这个或别的文件有语法错，程序没查；在没实例化的泛型里）时按语法树给：光标所在函数的参数、光标前声明的局部
+//（解析器出错恢复以后还在的），这个文件顶层的声明和 import 绑的名字
+static void syntactic_names(const SourceFile &f, u32 start, CompletionProbe &out) {
+    Sources scratch;
+    Diags d(scratch);
+    const SourceFile &src = scratch.add(f.path, f.text);
+    AstArena arena;
+    std::vector<Token> toks = lex(src, d); // 语法树引用着记号：和它活一样长
+    Module m = parse(src, toks, arena, d);
+    auto add = [&](StringRef name, SymbolKind k) {
+        if (!name.empty() && llvm::none_of(out.items, [&](const CompletionProbe::Item &i) { return i.label == name; })) out.items.push_back({name.str(), k, ""});
+    };
+    for (const Node *decl : m.decls) {
+        auto *fd = dyn_cast<FnDecl>(decl);
+        if (!fd || !fd->body || start < fd->span.begin || start > fd->span.end) continue;
+        std::vector<const VarDecl *> locals;
+        walk(fd->body, [&](const Node *n) {
+            if (auto *v = dyn_cast<VarDecl>(n); v && v->span.end <= start) locals.push_back(v);
+        });
+        for (auto it = locals.rbegin(); it != locals.rend(); ++it) add((*it)->name, SymbolKind::local); // 近的先
+        for (const Param &p : fd->params) add(p.name, SymbolKind::param);
+    }
+    for (const Node *decl : m.decls) {
+        if (auto *fd = dyn_cast<FnDecl>(decl)) add(fd->name, SymbolKind::function);
+        else if (auto *imp = dyn_cast<ImportDecl>(decl)) {
+            if (!imp->items.empty())
+                for (const ImportItem &i : imp->items) add(i.name, SymbolKind::module);
+            else if (!imp->glob) add(imp->bound_name(), SymbolKind::module);
+        } else if (auto *v = dyn_cast<VarDecl>(decl)) {
+            auto *c = dyn_cast_or_null<ContainerTypeExpr>(v->value);
+            SymbolKind k = c ? (c->ckind == ContainerKind::enum_ ? SymbolKind::enum_ : c->ckind == ContainerKind::union_ ? SymbolKind::union_ : SymbolKind::struct_)
+                         : isa_and_nonnull<InterfaceExpr>(v->value) ? SymbolKind::interface
+                         : v->is_const                               ? SymbolKind::constant
+                                                                     : SymbolKind::variable;
+            add(v->name, k);
+        }
+    }
+}
+
+json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, const std::map<std::string, std::string> &overlay) {
+    StringRef text = f.text;
+    offset = std::min<u32>(offset, (u32)text.size());
+    u32 start = offset, end = offset;
+    while (start > 0 && ident_char(text[start - 1])) start--;
+    while (end < text.size() && ident_char(text[end])) end++; // 光标在名字中间：整个名字换成探针
+    StringRef prefix = text.slice(start, offset);
+    json::Array items;
+    std::set<std::string> seen;
+    auto add = [&](StringRef label, int64_t kind, StringRef detail, std::string sort) {
+        if (label.size() < prefix.size() || !label.take_front(prefix.size()).equals_insensitive(prefix) || !seen.insert(label.str()).second) return;
+        // json::Value 从 StringRef 构造时不拷贝：探针里的字符串出了这个函数就没了
+        json::Object o{{"label", label.str()}, {"kind", kind}, {"sortText", std::move(sort)}};
+        if (!detail.empty()) o["detail"] = detail.str();
+        items.push_back(std::move(o));
+    };
+    Place place = place_of(f, start);
+    if (place == Place::attr) {
+        for (StringRef a : attribute_names()) add(a, 10, "attribute", "1" + a.str());
+    } else if (place != Place::none) {
+        // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
+        CompletionProbe probe;
+        for (const char *suffix : {"", ";"}) {
+            probe = CompletionProbe{};
+            probe.name = "basalt_completion_probe_";
+            std::map<std::string, std::string> ov = overlay;
+            ov[canonical_path(f.path)] = (text.take_front(start) + probe.name + suffix + text.drop_front(end)).str();
+            analyze(tc, f.path, ov, &probe);
+            if (probe.hit) break;
+        }
+        if (!probe.hit && place == Place::names) syntactic_names(f, start, probe);
+        size_t i = 0;
+        char order[16];
+        for (const CompletionProbe::Item &it : probe.items) {
+            if (probe.types_only && !is_type_kind(it.kind)) continue;
+            snprintf(order, sizeof order, "0%05zu", i++); // 里层的先（探针记的先后）
+            add(it.label, completion_kind(it.kind), it.detail, order);
+        }
+        if (place == Place::names && !probe.member) {
+            if (!probe.types_only) {
+                for (const char *w : kTokenWords)
+                    if (w) add(w, 14, "", std::string("9") + w);
+                for (const char *w : kContextWords) add(w, 14, "", std::string("9") + w);
+            } else {
+                for (const char *w : kTypeWords) add(w, 14, "", std::string("9") + w);
+            }
+            for (const char *w : kPrimitives) add(w, 25, "", std::string("8") + w);
+        }
+    }
+    return json::Object{{"isIncomplete", false}, {"items", std::move(items)}};
+}
+
+// ---------------------------------------------------------------- 改名
+
+// 声明 decl 在哪个模块、是不是 pub（按名字的位置在语法树里找 FnDecl / VarDecl）
+static bool decl_is_pub(const ModuleUnit &u, Span decl) {
+    bool pub = false;
+    for (const Node *d : u.ast.decls)
+        walk(d, [&](const Node *n) {
+            if (auto *fd = dyn_cast<FnDecl>(n); fd && fd->name_span.begin == decl.begin) pub = fd->is_pub;
+            else if (auto *vd = dyn_cast<VarDecl>(n); vd && vd->name_span.begin == decl.begin) pub = vd->is_pub;
+        });
+    return pub;
+}
+
+// 光标处的名字改得全时返回它的声明；改不全的写原因：字段、类型、枚举成员写在类型的位置和初始化里的用处还不在索引里；
+// pub 的可能在这次没查到的文件里用着；std 和下载的包用户改不了
+static std::optional<Span> renamable(const Analysis &a, const SourceFile &f, u32 offset, std::string *why) {
+    std::optional<Span> decl = decl_at(a, f, offset);
+    if (!decl || !a.fe) {
+        *why = "no name here to rename";
+        return std::nullopt;
+    }
+    const CodeIndex::Ref *ref = nullptr;
+    for (const CodeIndex::Ref &r : a.index.refs)
+        if (r.decl.file == decl->file && r.decl.begin == decl->begin) {
+            ref = &r;
+            break;
+        }
+    if (!ref) {
+        *why = "no name here to rename";
+        return std::nullopt;
+    }
+    const Frontend &fe = *a.fe;
+    size_t unit = fe.units.size();
+    for (size_t i = 0; i < fe.units.size(); i++)
+        if (fe.units[i].ast.src && fe.units[i].ast.src->id == decl->file) unit = i;
+    if (unit == fe.units.size()) {
+        *why = "the declaration isn't in a basalt file of this program";
+        return std::nullopt;
+    }
+    const Package &pkg = fe.packages[fe.unit_package[unit]];
+    if ((int)fe.unit_package[unit] == fe.std_package || pkg.external) {
+        *why = "'" + fe.sources.get(decl->file).text.substr(decl->begin, decl->end - decl->begin) + "' is declared in " +
+               (pkg.external ? "a downloaded package" : "the standard library");
+        return std::nullopt;
+    }
+    switch (ref->kind) {
+    case SymbolKind::local: case SymbolKind::param: return decl;
+    case SymbolKind::function: case SymbolKind::method: case SymbolKind::constant: case SymbolKind::variable:
+        if (!decl_is_pub(fe.units[unit], *decl)) return decl;
+        *why = "renaming a pub declaration isn't supported yet (files that use it may not be part of this analysis)";
+        return std::nullopt;
+    default:
+        *why = "renaming fields, types and enum members isn't supported yet";
+        return std::nullopt;
+    }
+}
+
+json::Value prepare_rename(const Analysis &a, const SourceFile &f, u32 offset, std::string *why) {
+    std::optional<Span> decl = renamable(a, f, offset, why);
+    if (!decl) return nullptr;
+    Span at = *decl;
+    if (const CodeIndex::Ref *r = ref_at(a, f, offset)) at = r->use; // 光标在用到的地方：选中那里的名字
+    const SourceFile &df = a.fe->sources.get(at.file);
+    return json::Object{{"range", range(df, at)}, {"placeholder", df.text.substr(at.begin, at.end - at.begin)}};
+}
+
+json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
+    std::optional<Span> decl = renamable(a, f, offset, why);
+    if (!decl) return nullptr;
+    // 新名字要是一个普通的名字（切出来只有一个 identifier，不是关键字）
+    Sources scratch;
+    Diags d(scratch);
+    std::vector<Token> toks = lex(scratch.add("name", new_name.str()), d);
+    if (toks.size() != 2 || toks[0].kind != Tok::identifier || toks[0].begin != 0 || toks[0].end != new_name.size() || d.errors()) {
+        *why = "'" + new_name.str() + "' isn't a name";
+        return nullptr;
+    }
+    std::map<std::string, json::Array> edits; // URI → 这个文件里的改动
+    std::set<std::pair<u32, u32>> seen;
+    auto edit = [&](Span s) {
+        if (!seen.insert({s.file, s.begin}).second) return;
+        const SourceFile &sf = a.fe->sources.get(s.file);
+        edits[path_to_uri(sf.path)].push_back(json::Object{{"range", range(sf, s)}, {"newText", new_name.str()}});
+    };
+    edit(*decl);
+    for (const CodeIndex::Ref &r : a.index.refs)
+        if (r.decl.file == decl->file && r.decl.begin == decl->begin) edit(r.use);
+    json::Object changes;
+    for (auto &[uri, list] : edits) changes[uri] = std::move(list);
+    return json::Object{{"changes", std::move(changes)}};
+}
+
+// ---------------------------------------------------------------- 语义着色
+
+// legend 的下标（标准的名字，主题都认）
+enum TokenType { t_namespace, t_type, t_struct, t_enum, t_interface, t_parameter, t_variable, t_property, t_enum_member, t_function, t_method };
+enum TokenMod { m_declaration = 1, m_readonly = 2 };
+
+json::Value semantic_legend() {
+    return json::Object{{"tokenTypes", json::Array{"namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method"}},
+                        {"tokenModifiers", json::Array{"declaration", "readonly"}}};
+}
+
+static TokenType token_type(SymbolKind k) {
+    switch (k) {
+    case SymbolKind::local: case SymbolKind::constant: case SymbolKind::variable: return t_variable;
+    case SymbolKind::param: return t_parameter;
+    case SymbolKind::function: return t_function;
+    case SymbolKind::method: return t_method;
+    case SymbolKind::field: return t_property;
+    case SymbolKind::struct_: case SymbolKind::union_: return t_struct;
+    case SymbolKind::enum_: return t_enum;
+    case SymbolKind::interface: return t_interface;
+    case SymbolKind::type: return t_type;
+    case SymbolKind::enum_member: return t_enum_member;
+    case SymbolKind::module: return t_namespace;
+    }
+    return t_variable;
+}
+
+json::Value semantic_tokens(const Analysis &a, const SourceFile &f) {
+    struct Tk {
+        u32 begin, end;
+        TokenType type;
+        unsigned mods;
+    };
+    std::map<u32, Tk> toks; // 按位置排、同一处只留一个（泛型实例、贴进来的代码里同一处会记几次）
+    for (const CodeIndex::Ref &r : a.index.refs) {
+        bool readonly = !r.is_mut && (r.kind == SymbolKind::local || r.kind == SymbolKind::param || r.kind == SymbolKind::constant);
+        unsigned mods = readonly ? m_readonly : 0;
+        if (r.use.file == f.id) toks.emplace(r.use.begin, Tk{r.use.begin, r.use.end, token_type(r.kind), mods});
+        if (r.decl.file == f.id) toks.emplace(r.decl.begin, Tk{r.decl.begin, r.decl.end, token_type(r.kind), mods | m_declaration});
+    }
+    json::Array data;
+    int64_t line = 0, col = 0;
+    for (const auto &[_, t] : toks) {
+        json::Value b = position(f, t.begin), e = position(f, t.end);
+        int64_t l = *b.getAsObject()->getInteger("line"), c = *b.getAsObject()->getInteger("character");
+        int64_t el = *e.getAsObject()->getInteger("line"), ec = *e.getAsObject()->getInteger("character");
+        if (el != l || ec <= c) continue; // 跨行的不要（名字不会跨行）
+        data.push_back(l - line);
+        data.push_back(l == line ? c - col : c);
+        data.push_back(ec - c);
+        data.push_back((int64_t)t.type);
+        data.push_back((int64_t)t.mods);
+        line = l, col = c;
+    }
+    return json::Object{{"data", std::move(data)}};
 }
 
 } // namespace bs::lsp

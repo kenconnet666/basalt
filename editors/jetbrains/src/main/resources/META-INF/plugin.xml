@@ -1,0 +1,66 @@
+<!-- basalt 的 JetBrains 插件：高亮、编辑器小件是自己的，类型、跳转、诊断来自 basalt lsp（平台的 LSP 客户端）。 -->
+<idea-plugin>
+    <id>basalt.intellij</id>
+    <name>basalt</name>
+    <vendor>basalt</vendor>
+    <description><![CDATA[
+    Support for the <b>basalt</b> programming language (<code>.bsl</code>).
+    <ul>
+      <li>Syntax highlighting with escapes and string interpolation, semantic highlighting from <code>basalt lsp</code>, doc comment tags (<code>@param</code>, <code>@return</code>), color settings page</li>
+      <li>Line commenter, brace matching, quote pairing</li>
+      <li>Diagnostics, hover with signatures and doc comments, go to definition, completion with auto-import, signature help, quick fixes, find references, highlight, rename and structure view from <code>basalt lsp</code></li>
+      <li>Run configurations (check, build, run, test, dump), gutter run icons on <code>pub fn main</code> and <code>test</code> blocks, clickable locations in the output</li>
+      <li>A basalt tool window listing the project's programs and tests, with build / run / test / dump buttons</li>
+    </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.lsp</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- 语言 -->
+        <fileType name="basalt" language="basalt" implementationClass="basalt.intellij.BasaltFileType" fieldName="INSTANCE" extensions="bsl"/>
+        <lang.parserDefinition language="basalt" implementationClass="basalt.intellij.BasaltParserDefinition"/>
+
+        <!-- 高亮 -->
+        <lang.syntaxHighlighter language="basalt" implementationClass="basalt.intellij.BasaltSyntaxHighlighter"/>
+        <colorSettingsPage implementation="basalt.intellij.BasaltColorSettingsPage"/>
+        <!-- Rider 系的配色方案（JetBrains/rider-theme-pack）：结构体、枚举、名字空间和它们的 C# / C++ 一个颜色；别的配色方案跟着平台的默认配色 -->
+        <additionalTextAttributes scheme="ReSharper Dark" file="colorSchemes/BasaltReSharperDark.xml"/>
+        <additionalTextAttributes scheme="Rider Dark" file="colorSchemes/BasaltRiderDark.xml"/>
+        <additionalTextAttributes scheme="Rider Islands Dark" file="colorSchemes/BasaltRiderIslandsDark.xml"/>
+        <additionalTextAttributes scheme="Rider Light" file="colorSchemes/BasaltRiderLight.xml"/>
+        <additionalTextAttributes scheme="Rider Melon Dark" file="colorSchemes/BasaltRiderMelonDark.xml"/>
+        <additionalTextAttributes scheme="Rider Melon Light" file="colorSchemes/BasaltRiderMelonLight.xml"/>
+        <additionalTextAttributes scheme="Visual Assist Dark" file="colorSchemes/BasaltVisualAssistDark.xml"/>
+        <additionalTextAttributes scheme="Visual Assist Light" file="colorSchemes/BasaltVisualAssistLight.xml"/>
+        <additionalTextAttributes scheme="Visual Studio Dark" file="colorSchemes/BasaltVisualStudioDark.xml"/>
+        <additionalTextAttributes scheme="Visual Studio Light" file="colorSchemes/BasaltVisualStudioLight.xml"/>
+
+        <!-- 编辑器 -->
+        <lang.commenter language="basalt" implementationClass="basalt.intellij.BasaltCommenter"/>
+        <lang.braceMatcher language="basalt" implementationClass="basalt.intellij.BasaltBraceMatcher"/>
+        <lang.quoteHandler language="basalt" implementationClass="basalt.intellij.BasaltQuoteHandler"/>
+        <enterBetweenBracesDelegate language="basalt"
+                                    implementationClass="com.intellij.codeInsight.editorActions.enter.EnterBetweenBracesAndBracketsDelegate"/>
+
+        <!-- 运行：运行配置、从光标处生成、行号旁的 ▶、工具窗口 -->
+        <configurationType implementation="basalt.intellij.BasaltConfigurationType"/>
+        <runConfigurationProducer implementation="basalt.intellij.BasaltRunConfigurationProducer"/>
+        <runLineMarkerContributor language="basalt" implementationClass="basalt.intellij.BasaltRunLineMarkerContributor"/>
+        <toolWindow id="basalt" anchor="right" icon="/icons/basalt.svg" factoryClass="basalt.intellij.BasaltToolWindowFactory"/>
+
+        <!-- 语言服务 -->
+        <platform.lsp.integrationProvider implementation="basalt.intellij.BasaltLspIntegrationProvider"/>
+        <gotoDeclarationHandler implementation="basalt.intellij.BasaltGotoDeclarationHandler"/>
+        <applicationConfigurable parentId="language" id="basalt.settings" displayName="basalt"
+                                 instance="basalt.intellij.BasaltConfigurable"/>
+    </extensions>
+    <!-- basalt 重编了就重启服务（BasaltLsp.kt） -->
+    <projectListeners>
+        <listener class="basalt.intellij.BasaltRebuildWatcher" topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>
+    </projectListeners>
+    <applicationListeners>
+        <listener class="basalt.intellij.BasaltActivationWatcher" topic="com.intellij.openapi.application.ApplicationActivationListener"/>
+    </applicationListeners>
+</idea-plugin>

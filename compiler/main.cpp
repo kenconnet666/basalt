@@ -1,6 +1,6 @@
 // basalt 命令行（第一批）：
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
-//   basalt build <文件.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o 产物]   编出可执行文件
+//   basalt build <文件.bsl> [--release] [--tests] [--deny-warnings] [--sanitize=address|thread] [-o 产物]   编出可执行文件（--tests：测试程序）
 //                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；--profile：std.prof 接 Tracy；run / test 也收）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //                run / test 加 --coverage：用户自己的包插覆盖率计数，跑完打印每个文件跑到的行、写 lcov（第八批）
@@ -11,6 +11,8 @@
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt fmt [--check] [路径…]                  格式化（只动空白；--check 列出要改的、退出码 1）
 //   basalt lsp                                     语言服务器（标准输入输出，编辑器插件起它）
+//   basalt clean [--out-dir=…]                    删产物目录（默认 basalt-out）
+//   basalt env                                     工具链的各个路径（JSON，同 zig env；编辑器插件从这里拿 lldb-dap 和格式化器）
 //   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
@@ -20,17 +22,18 @@
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
+#include <llvm/Support/JSON.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/Program.h>
 
 #include <algorithm>
-#include <llvm/Support/Program.h>
 
 using namespace bs;
 
 static int usage() {
     llvm::errs() << "usage:\n"
                     "  basalt run <file.bsl> [--release] [--coverage | --hot] [-- args...]\n"
-                    "  basalt build <file.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
+                    "  basalt build <file.bsl> [--release] [--tests] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt fuzz <file.bsl> [--time=seconds] [-- name-part]\n"
@@ -38,10 +41,36 @@ static int usage() {
                     "  basalt add <url> [name]\n"
                     "  basalt fmt [--check] [path...]\n"
                     "  basalt lsp\n"
+                    "  basalt env\n"
+                    "  basalt clean [--out-dir=dir]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n";
     return 2;
+}
+
+// basalt env：工具链找不到也打（error 里说原因），调试器的几个程序和工具链里的 clang 放在一起
+static int print_env(const char *argv0) {
+    Toolchain tc = find_toolchain(argv0);
+    auto native = [](const llvm::Twine &p) { // 本机的分隔符（找工具链时拼出来的路径斜杠混着）
+        llvm::SmallString<256> s;
+        llvm::sys::path::native(p, s);
+        return std::string(s);
+    };
+    llvm::json::Object env{{"exe", native(llvm::sys::fs::getMainExecutable(argv0, (void *)&print_env))}, {"target", target_triple()}};
+    if (!tc.runtime.empty()) {
+        env["runtime"] = native(tc.runtime);
+        env["lldb_formatters"] = native(tc.runtime + "/basalt_lldb.py");
+    }
+    if (!tc.clang.empty()) {
+        llvm::StringRef bin = llvm::sys::path::parent_path(tc.clang);
+        env["clang"] = native(tc.clang);
+        env["lldb"] = native(bin + "/lldb" + exe_suffix());
+        env["lldb_dap"] = native(bin + "/lldb-dap" + exe_suffix());
+    }
+    if (!tc.ok()) env["error"] = tc.error;
+    llvm::outs() << llvm::formatv("{0:2}", llvm::json::Value(std::move(env))) << "\n";
+    return tc.ok() ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
@@ -55,6 +84,18 @@ int main(int argc, char **argv) {
     if (cmd == "lsp") { // 语言服务器（标准输入输出）：工具链找不到也跑（只是读不了 C 头文件）
         Toolchain tc = find_toolchain(argv[0]);
         return lsp::run_stdio(tc.ok() ? &tc : nullptr);
+    }
+    if (cmd == "env") return print_env(argv[0]);
+    if (cmd == "clean") { // basalt clean [--out-dir=…]：删产物目录
+        std::string dir = BuildOptions{}.out_dir;
+        for (const std::string &a : args)
+            if (StringRef(a).starts_with("--out-dir=")) dir = a.substr(10);
+            else return usage();
+        if (std::error_code ec = llvm::sys::fs::remove_directories(dir)) {
+            llvm::errs() << "error: can't remove " << dir << ": " << ec.message() << "\n";
+            return 1;
+        }
+        return 0;
     }
     if (cmd == "fmt") { // basalt fmt [--check] [路径…]：不要工具链
         bool check = std::find(args.begin(), args.end(), "--check") != args.end();
@@ -104,6 +145,7 @@ int main(int argc, char **argv) {
         }
         else if (a == "--coverage" && (cmd == "run" || cmd == "test")) o.coverage = true;
         else if (a == "--hot" && cmd == "run") hot = true;
+        else if (a == "--tests" && cmd == "build") o.entry = Entry::tests; // 只编测试程序（编辑器里调试一个测试）
         else if (a == "--profile") o.profile = true; // std.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));

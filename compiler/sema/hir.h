@@ -42,7 +42,7 @@ struct Global {
     bool is_threadlocal = false;
     bool used_outside = false; // 别的模块用到了：外部链接
     unsigned module = 0;       // Program::modules 的下标：定义在哪个模块（哪个目标文件）里
-    Span span;
+    Span span;                 // 名字写在哪（调试信息的行、LSP 跳到声明）
     // 属性（syntax.md 第 4.1 节）：@export("name") 的符号就是 name、外部链接
     bool is_export = false;
     bool is_extern = false; // extern var：C 里定义的，这里只声明
