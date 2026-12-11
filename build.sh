@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在 Linux（WSL 的 Debian 13）里构建 basalt 编译器、跑测试：
 #   bash build.sh [debug|release] [--test] [过滤的子串]   --test：单元测试、用例；没有过滤时还跑调试信息测试
-# 要 apt.llvm.org 的 clang-23、lld-23、lldb-23、llvm-23-dev、libclang-23-dev、libclang-cpp23，还有 cmake、ninja、python3。
+# 工具链是 tools/toolchain.sh 装的 LLVM 官方包（没装时先装）；另外要 cmake、ninja、python3、curl、zstd。
 set -euo pipefail
 cd "$(dirname "$0")"
 config=debug
@@ -14,6 +14,7 @@ for a in "$@"; do
         *) filter=$a ;;
     esac
 done
+llvm=$(bash tools/toolchain.sh --print)
 preset=linux-$config
 cmake --preset "$preset" >/dev/null
 cmake --build --preset "$preset"
@@ -24,7 +25,7 @@ if [ "$test" = 1 ]; then
     else
         "./build/$preset/basalt" test-cases || failed=1
         "./build/$preset/basalt" test-cases --o2-again | tail -n 1 || failed=1
-        python3 tests/debug/debug.py "./build/$preset/basalt" /usr/lib/llvm-23/bin/lldb || failed=1
+        python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" || failed=1
     fi
     exit $failed
 fi

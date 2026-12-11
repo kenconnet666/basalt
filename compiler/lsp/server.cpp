@@ -193,7 +193,7 @@ struct Server::Impl {
                                                           {"referencesProvider", true},
                                                           {"documentSymbolProvider", true},
                                                           {"documentFormattingProvider", true},
-                                                          {"completionProvider", json::Object{{"triggerCharacters", json::Array{".", "@"}}}},
+                                                          {"completionProvider", json::Object{{"triggerCharacters", json::Array{".", "@", "#"}}}},
                                                           {"renameProvider", json::Object{{"prepareProvider", true}}},
                                                           {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix"}}}},
                                                           {"inlayHintProvider", true},
@@ -415,6 +415,12 @@ TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、�
     CHECK(names.find("\"label\":\"return\"") == std::string::npos); // 按打了的 co 筛
     std::string all = text(request(12, "textDocument/completion", at(11, 11)));
     CHECK(all.find("\"label\":\"len2\"") != std::string::npos && all.find("\"label\":\"v\"") != std::string::npos);
+    // # 后面是内建
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 3}}},
+                                                  {"contentChanges", json::Array{json::Object{{"text", "pub fn main() void {\n    _ = #che\n}\n"}}}}}}});
+    std::string builtins = text(request(19, "textDocument/completion", at(1, 12)));
+    CHECK(builtins.find("\"label\":\"checked_add\"") != std::string::npos && builtins.find("\"label\":\"sqrt\"") == std::string::npos);
     // 改名：局部变量改声明和用处；std 里的、字段改不了
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
                           {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 3}}}, {"contentChanges", json::Array{json::Object{{"text", src}}}}}}});

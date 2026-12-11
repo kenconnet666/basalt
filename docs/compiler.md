@@ -45,7 +45,10 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain.ps1` 下载固定版本（20261202，LLVM 23.1.7），校验 SHA-256，解到 `%LOCALAPPDATA%\basalt\toolchain\`。
   编译器链它带的 `libLLVM-23.dll` / `libclang-cpp.dll`；开发用的头文件、导入库由 `toolchain.ps1 -Sdk` 补（同版本官方包的头文件、`gendef` + `llvm-dlltool` 生成导入库），`build.ps1` 会自己调。
   **编译器自己也用它编**，和用户的程序是同一套工具链。
-- **Linux**：现在用 WSL 里 apt.llvm.org 的 LLVM 23（`/usr/lib/llvm-23`：clang、lld、lldb、`libLLVM`、`libclang-cpp`、`libclang-rt`），以后换成下载官方发布（`tools/toolchain.sh`）。
+- **Linux**：`tools/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt，
+  编译器静态链包里的 LLVM / clang 库（包里没有 `libLLVM.so`，不混用 `libclang-cpp.so`）。官方的 lldb 是按 Python 3.14 编的、包里不带 libpython：
+  另下一份现成的 CPython 3.14（python-build-standalone），把 `libpython3.14.so.1.0` 链进 LLVM 的 `lib/`（同 llvm-mingw 把 `libpython3.14.dll` 带在旁边）。
+  `build.sh` 会自己调它；要 curl、zstd、cmake、ninja、python3。第九批从 apt.llvm.org 的包换过来（用户定的“只装我们的工具链”）。
 - cmake、ninja 用本机装的；它们只用来编编译器自己，用户的程序不经过它们。
 - basalt 找工具链的顺序：可执行文件旁边的 `toolchain/`（发布出去的布局）→ 本机缓存 → 报错并提示跑 `tools/toolchain.ps1`。
 

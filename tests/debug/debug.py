@@ -1,5 +1,5 @@
 """调试信息测试（docs/compiler.md 第 5 节）：lldb 脚本化地在 .bsl 的行上下断点、单步、看局部变量和调用栈。
-两个平台共用这一份：Windows 读 PDB（llvm-mingw 的 lldb），Linux 读 DWARF（apt 的 lldb-23）。
+两个平台共用这一份：Windows 读 PDB（llvm-mingw 的 lldb），Linux 读 DWARF（LLVM 官方包的 lldb，tools/toolchain.sh）。
 
     python tests/debug/debug.py <basalt 可执行文件> <lldb 可执行文件>
 

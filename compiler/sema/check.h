@@ -78,6 +78,8 @@ struct CheckOptions {
 
 // 编译器认的属性（@inline、@derive……，syntax.md 第 4.1 节；LSP 的补全也用）
 llvm::ArrayRef<StringRef> attribute_names();
+// 编译器认的内建（#名字，syntax.md 第 11 节；LSP 的补全用）。加了新内建也加进这里：单元测试查表里的检查器都认得
+llvm::ArrayRef<StringRef> builtin_names();
 
 // 检查一个程序：units[0] 是入口（main 在它里面），模块之间按名字互相引用、可以互相 import。
 // 出错时 diags 里有错误，返回的 Program 不完整，不能拿去生成。

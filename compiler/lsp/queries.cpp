@@ -224,10 +224,10 @@ static const char *const kPrimitives[] = {"void", "bool", "u8", "u16", "u32", "u
                                           "isize", "f16", "f32", "f64", "type", "anyopaque", "anyerror", "noreturn"};
 static const char *const kTypeWords[] = {"struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct"};
 
-enum class Place { none, attr, member, names };
+enum class Place { none, attr, builtin, member, names };
 
 // 光标前打了一半的名字从 start 开始：在字符串、注释里，或者正在起名字（const / var / fn 后面）不补；@ 后面是属性；
-// . 后面是成员（.. 是区间）；# 后面的内建还没做（内建散在检查器的分支里，没有名字表）
+// # 后面是内建（builtin_names）；. 后面是成员（.. 是区间）
 static Place place_of(const SourceFile &f, u32 start) {
     StringRef text = f.text;
     Sources scratch;
@@ -253,7 +253,7 @@ static Place place_of(const SourceFile &f, u32 start) {
     u32 k = start;
     while (k > 0 && (text[k - 1] == ' ' || text[k - 1] == '\t')) k--;
     if (k > 0 && text[k - 1] == '@') return Place::attr;
-    if (k > 0 && text[k - 1] == '#') return Place::none;
+    if (k > 0 && text[k - 1] == '#') return Place::builtin;
     if (k > 0 && text[k - 1] == '.' && !(k > 1 && text[k - 2] == '.')) return Place::member;
     return Place::names;
 }
@@ -316,6 +316,8 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
     Place place = place_of(f, start);
     if (place == Place::attr) {
         for (StringRef a : attribute_names()) add(a, 10, "attribute", "1" + a.str());
+    } else if (place == Place::builtin) {
+        for (StringRef b : builtin_names()) add(b, 3, "builtin", "1" + b.str());
     } else if (place != Place::none) {
         // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
         CompletionProbe probe;

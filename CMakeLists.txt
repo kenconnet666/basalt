@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-set(BASALT_LLVM_SDK "" CACHE PATH "LLVM / clang 的头文件和库：Windows 是 tools/toolchain.ps1 -Sdk 打出的目录，Linux 是 /usr/lib/llvm-23")
+set(BASALT_LLVM_SDK "" CACHE PATH "LLVM / clang 的头文件和库：Windows 是 tools/toolchain.ps1 -Sdk 打出的目录，Linux 是 tools/toolchain.sh 装的官方包")
 option(BASALT_ASAN "debug 档开 AddressSanitizer" OFF)
 if(NOT BASALT_LLVM_SDK)
     message(FATAL_ERROR "BASALT_LLVM_SDK 没设：用 cmake --preset win-debug / linux-debug（见 CMakePresets.json）")
@@ -29,11 +29,15 @@ if(WIN32)
         add_custom_command(TARGET basalt POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BASALT_TOOLCHAIN_BIN}/${dll} $<TARGET_FILE_DIR:basalt>)
     endforeach()
 else()
-    # apt.llvm.org 的 libclang-cpp 没装 -dev 时只有带版本号的 .so：按路径链
-    file(GLOB BASALT_CLANG_CPP ${BASALT_LLVM_SDK}/lib/libclang-cpp.so*)
-    list(GET BASALT_CLANG_CPP 0 BASALT_CLANG_CPP)
-    target_link_libraries(basalt PRIVATE ${BASALT_CLANG_CPP} ${BASALT_LLVM_SDK}/lib/libLLVM.so)
-    set_target_properties(basalt PROPERTIES BUILD_RPATH ${BASALT_LLVM_SDK}/lib)
+    # LLVM 官方的 Linux 包（tools/toolchain.sh）：没有 libLLVM.so，静态链 LLVM 和 clang 的库（不混用包里的 libclang-cpp.so，
+    # 免得进程里有两份 LLVM 的全局变量）；用包里的 CMake 包算依赖
+    find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
+    find_package(Clang REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
+    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
+                                    asmparser option frontendopenmp symbolize debuginfodwarf debuginfopdb)
+    target_link_libraries(basalt PRIVATE clangFrontend clangCodeGen clangDriver clangSerialization clangSema clangAST clangLex clangBasic
+                                         ${BASALT_LLVM_LIBS})
+    target_link_options(basalt PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多
 endif()
 
 if(BASALT_ASAN)

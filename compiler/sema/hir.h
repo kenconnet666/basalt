@@ -619,7 +619,6 @@ struct Test {
     std::string corpus; // 模糊测试块的语料文件夹（包/fuzz/<名字>/，驱动检查完填）
 };
 
-// 整个程序：入口文件和它 import 的同文件夹的模块（modules[0] 是入口）、std 的临时部分
 // 按 C 的调用约定传的一个参数 / 返回值（cinterop/abi.cpp 照 clang 的 ABIArgInfo 记的，spikes/cimport.h 验证过）。和 LLVMContext 无关：
 // 类型写成 IR 的文字（"i64"、"{ double, double }"、"<2 x float>"），生成时各自解析
 struct CArg {
@@ -635,6 +634,7 @@ struct CPlan {
     std::vector<CArg> args; // 固定的参数；变参部分按 C 的默认提升（检查时做好）直接传
 };
 
+// 整个程序：读进来的所有模块（modules[0] 是入口；包里的、依赖的包、std、C 头文件翻成的）和它们的函数、全局变量、测试
 struct Program {
     std::vector<ModuleInfo> modules;
     // *fn（C 的函数指针）用到的签名：取地址、经它调用都按 C 的调用约定（检查时登记签名，cinterop/abi.cpp 算出传法）

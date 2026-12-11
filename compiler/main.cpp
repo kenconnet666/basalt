@@ -137,6 +137,7 @@ int main(int argc, char **argv) {
         llvm::errs() << "error: " << tc.error << "\n";
         return 1;
     }
+    add_toolchain_to_path(tc); // 下面的命令会跑编出来的程序：消毒器要找得到 llvm-symbolizer
     if (cmd == "test-cases") {
         std::string root = "tests/cases";
         bool o2 = !args.empty() && args[0] == "--o2-again";

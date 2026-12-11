@@ -12,6 +12,7 @@
 #include <llvm/Support/xxhash.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <thread>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -184,16 +185,40 @@ Toolchain find_toolchain(const char *argv0) {
         }
     tc.error = "llvm-mingw not found; run tools\\toolchain.ps1";
 #else
-    candidates.push_back(join(dir, "..", "toolchain", "llvm"));
-    candidates.push_back("/usr/lib/llvm-23"); // 临时：apt.llvm.org 的 LLVM 23（docs/plan.md）
+    const char *name = "LLVM-23.1.7-Linux-X64"; // 和 tools/toolchain.sh 里的版本一样（LLVM 官方的 Linux 包）
+    candidates.push_back(join(dir, "..", "toolchain", name));
+    if (auto custom = llvm::sys::Process::GetEnv("BASALT_TOOLCHAIN_DIR")) candidates.push_back(join(*custom, name));
+    if (auto home = llvm::sys::Process::GetEnv("HOME")) candidates.push_back(join(*home, ".local/share/basalt/toolchain", name));
     for (const std::string &c : candidates)
         if (exists(join(c, "bin", "clang"))) {
             tc.clang = join(c, "bin", "clang");
             return tc;
         }
-    tc.error = "clang 23 not found (looked in /usr/lib/llvm-23)";
+    tc.error = std::string(name) + " not found; run tools/toolchain.sh";
 #endif
     return tc;
+}
+
+void add_toolchain_to_path(const Toolchain &tc) {
+    if (tc.clang.empty()) return;
+    std::string bin(path::parent_path(tc.clang));
+    std::string cur = llvm::sys::Process::GetEnv("PATH").value_or("");
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    for (llvm::StringRef rest = cur; !rest.empty();) { // 已经在里面就不加
+        auto [part, tail] = rest.split(sep);
+        if (part == bin) return;
+        rest = tail;
+    }
+    std::string next = cur.empty() ? bin : cur + sep + bin;
+#ifdef _WIN32
+    _putenv_s("PATH", next.c_str());
+#else
+    setenv("PATH", next.c_str(), 1);
+#endif
 }
 
 const char *sanitize_flag(Sanitizer s) {

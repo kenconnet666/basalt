@@ -1,5 +1,6 @@
 // 编译期（syntax.md 第 16 节）：comptime 求值（comptime.cpp 解释 HIR）、内建、反射、inline for、类型函数、#expect
 #include "sema/check/checker.h"
+#include "test.h"
 
 namespace bs::sema {
 
@@ -1338,3 +1339,59 @@ void Checker::run_comptime_block(hir::Function *fn, const Comptime *c) {
 }
 
 } // namespace bs::sema
+
+llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
+    // 按 syntax.md 第 11 节的表和检查器的分派（meta.cpp 的 builtin / ir_builtin、vectors.cpp、types.cpp、stmts.cpp 的 #tail）
+    static const StringRef all[] = {
+        // 类型和编译期
+        "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
+        "has_field", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
+        "compile_error", "compile_error_at", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
+        // 运算和转换
+        "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
+        "rotl", "rotr", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
+        // 控制、测试、调试
+        "expect", "expect_error", "likely", "unlikely", "assume", "trap", "breakpoint", "panic", "tail", "prefetch",
+        "return_address", "frame_address", "call", "write",
+        // 原子
+        "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_cmpxchg_weak", "fence", "spin_hint",
+        // 闭包和协程
+        "fn_box", "fn_free", "coro_resume", "coro_destroy", "coro_done", "coro_promise",
+        // 向量和矩阵
+        "Vector", "Matrix", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
+        "reduce_mul", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor", "masked_load", "masked_store", "gather",
+        "scatter", "transpose", "identity",
+    };
+    return all;
+}
+
+namespace bs {
+
+// 表里的每个内建检查器都认得：空着参数写一遍，可以报参数不对，不能报“不认识的内建”（#tail 只在 return 后面）
+TEST("内建的名字表：表里的检查器都认得") {
+    for (StringRef name : builtin_names()) {
+        std::string text = name == "tail" ? "fn g() u32 { return 1; } fn f() u32 { return #tail g(); }" : "fn f() void { _ = #" + name.str() + "(); }";
+        Sources s;
+        const SourceFile &f = s.add("t.bsl", text);
+        Diags d(s);
+        AstArena a;
+        Module m = parse(f, lex(f, d), a, d);
+        TypeTable t;
+        check(m, "t", t, d);
+        for (const Diag &x : d.all())
+            if (StringRef(x.message).contains("unknown builtin")) {
+                std::fprintf(stderr, "  #%s: %s\n", name.str().c_str(), x.message.c_str());
+                CHECK(false);
+            }
+    }
+    Sources s;
+    const SourceFile &f = s.add("t.bsl", "fn f() void { _ = #no_such_builtin(); }");
+    Diags d(s);
+    AstArena a;
+    Module m = parse(f, lex(f, d), a, d);
+    TypeTable t;
+    check(m, "t", t, d);
+    CHECK(d.all().size() == 1 && StringRef(d.all()[0].message).contains("unknown builtin"));
+}
+
+} // namespace bs

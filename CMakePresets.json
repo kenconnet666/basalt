@@ -29,14 +29,14 @@
     },
     {
       "name": "linux-debug",
-      "displayName": "Linux debug（apt.llvm.org 的 LLVM 23）",
+      "displayName": "Linux debug（LLVM 23.1.7 官方包，tools/toolchain.sh）",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux-debug",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "/usr/lib/llvm-23/bin/clang++",
-        "BASALT_LLVM_SDK": "/usr/lib/llvm-23"
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.7-Linux-X64/bin/clang++",
+        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.7-Linux-X64"
       }
     },
     {

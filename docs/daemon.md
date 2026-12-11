@@ -13,7 +13,7 @@
 
 ### 1.1 不 fork clang / LLVM，链现成的库
 
-- Windows 链 llvm-mingw 自带的 `libLLVM-23.dll`（74 MB）和 `libclang-cpp.dll`（47 MB），它自己的 clang 就是链这两个的；Linux 链 apt.llvm.org 的 `libLLVM` / `libclang-cpp`。
+- Windows 链 llvm-mingw 自带的 `libLLVM-23.dll`（74 MB）和 `libclang-cpp.dll`（47 MB），它自己的 clang 就是链这两个的；Linux 静态链 LLVM 官方包里的库（第九批从 apt.llvm.org 的 `libLLVM` / `libclang-cpp` 换过来，官方包没有 `libLLVM.so`）。
   不从源码编 LLVM（[build.md](build.md) 第 6 节照旧）。
 - llvm-mingw 不带开发用的头文件和导入库：头文件取同版本官方包里的（`llvm-config.h` 改三元组、关 DIA SDK），导入库用 `gendef` + `llvm-dlltool` 从 DLL 生成
   （`spikes/run.ps1`）。正式做时配置头照 llvm-mingw 的构建选项对齐（TableGen 生成的 `.inc` 和平台无关）。

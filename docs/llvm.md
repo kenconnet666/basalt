@@ -102,7 +102,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 
 ## 3. 工具链现成的能力：pass、库、运行时
 
-运行时库：Windows 看 llvm-mingw 的 `lib/clang/23/lib/windows`，Linux 看 apt.llvm.org 的 `libclang-rt-23-dev`。
+运行时库：Windows 看 llvm-mingw 的 `lib/clang/23/lib/windows`，Linux 看 LLVM 官方包的 `lib/clang/23/lib/x86_64-unknown-linux-gnu`。
 
 | 能力 | LLVM 提供的 | 运行时（Windows / Linux） | basalt 怎么用 | 建议 |
 |---|---|---|---|---|

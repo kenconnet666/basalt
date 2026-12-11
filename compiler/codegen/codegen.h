@@ -105,6 +105,9 @@ struct Toolchain {
     bool ok() const { return error.empty(); }
 };
 Toolchain find_toolchain(const char *argv0);
+// 跑编出来的程序以前：工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；
+// 接在末尾，不遮住用户自己的同名工具）
+void add_toolchain_to_path(const Toolchain &tc);
 // 运行时编成目标文件（按内容缓存在 cache_dir）；返回目标文件的路径
 // hot：basalt run --hot 的程序（编进热重载的线程，BS_HOT）
 bool runtime_objects(const Toolchain &tc, const std::string &cache_dir, std::vector<std::string> &out, std::string *error,
