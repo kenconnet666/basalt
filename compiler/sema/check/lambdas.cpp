@@ -642,12 +642,122 @@ hir::Stmt *Checker::paste_return(PasteFrame &pf, const Return *r, Span span) {
     return b;
 }
 
-// 带捕获的 lambda（上下文在这一帧的栈上）：不能返回、不能存到这一帧外面（只挡最明显的，syntax.md 第 13.2 节）
-bool Checker::stack_closure(const hir::Expr *e) {
-    if (auto *x = dyn_cast<hir::StmtExpr>(e)) return stack_closure(x->value);
-    if (auto *w = dyn_cast<hir::OptWrap>(e)) return stack_closure(w->value);
-    if (auto *m = dyn_cast<hir::MakeClosure>(e)) return m->ctx != nullptr;
-    return false;
+// 值指着这个函数里的哪个局部变量（或者按值传的参数）的存储：&x、&x.f、&arr[i]、局部数组的切片、含这些的结构体 / 数组 / 可选 / 联合、
+// 借了局部的接口值、上下文在栈上的 lambda、初值是这些的局部变量；都不是给空（S031，safety.md 第 2 节：只认明显的）
+const hir::Local *Checker::escaping_local(const hir::Expr *e) {
+    if (!e) return nullptr;
+    switch (e->kind) {
+    case hir::EK::addr_of: return place_local(cast<hir::AddrOf>(e)->place);
+    case hir::EK::slice: {
+        auto *s = cast<hir::SliceOf>(e);
+        return isa<ArrayType>(s->base->type) ? place_local(s->base) : escaping_local(s->base); // 数组的位置：它的存储；指针 / 切片：跟着它
+    }
+    case hir::EK::cast: return escaping_local(cast<hir::Cast>(e)->value); // *T → *const T、&arr → []T、→ *anyopaque
+    case hir::EK::opt_wrap: return escaping_local(cast<hir::OptWrap>(e)->value);
+    case hir::EK::make_iface: return escaping_local(cast<hir::MakeIface>(e)->ptr);
+    case hir::EK::union_init: return escaping_local(cast<hir::UnionInit>(e)->payload);
+    case hir::EK::stmt_expr: return escaping_local(cast<hir::StmtExpr>(e)->value);
+    case hir::EK::struct_init:
+        for (const hir::Expr *f : cast<hir::StructInit>(e)->fields)
+            if (const hir::Local *l = escaping_local(f)) return l;
+        return nullptr;
+    case hir::EK::array_init:
+        for (const hir::Expr *x : cast<hir::ArrayInit>(e)->elems)
+            if (const hir::Local *l = escaping_local(x)) return l;
+        return nullptr;
+    case hir::EK::make_closure: return escaping_local(cast<hir::MakeClosure>(e)->ctx);
+    case hir::EK::local: return cast<hir::LocalRef>(e)->local->points_to;
+    default: return nullptr;
+    }
+}
+
+// 位置的根是这个函数的局部变量（经字段、数组的元素；经指针、切片的就不是了）：给出那个变量
+const hir::Local *Checker::place_local(const hir::Expr *p) {
+    if (auto *r = dyn_cast<hir::LocalRef>(p)) return r->local;
+    if (auto *f = dyn_cast<hir::FieldRef>(p)) return place_local(f->base);
+    if (auto *i = dyn_cast<hir::IndexRef>(p)) return isa<ArrayType>(i->base->type) ? place_local(i->base) : nullptr;
+    if (auto *pl = dyn_cast<hir::PayloadRef>(p)) return place_local(pl->base);
+    return nullptr;
+}
+
+// 赋值的目标在不在这个函数外面、在哪：全局（g:）或者经指针 / 切片参数到的调用方的内存（p:），加上字段路径；都不是（局部的、经局部指针的）给空
+std::string Checker::escape_key(const hir::Expr *t) {
+    std::string path;
+    while (true) {
+        if (auto *f = dyn_cast<hir::FieldRef>(t)) {
+            path = "." + std::to_string(f->index) + path;
+            t = f->base;
+        } else if (auto *i = dyn_cast<hir::IndexRef>(t)) {
+            path = "[]" + path;
+            t = i->base;
+        } else if (auto *d = dyn_cast<hir::Deref>(t)) {
+            path = "*" + path;
+            t = d->ptr;
+        } else if (auto *pl = dyn_cast<hir::PayloadRef>(t)) {
+            path = "|" + std::to_string(pl->variant) + path;
+            t = pl->base;
+        } else {
+            break;
+        }
+    }
+    if (auto *g = dyn_cast<hir::GlobalRef>(t)) return "g:" + g->global->symbol + path;
+    if (auto *r = dyn_cast<hir::LocalRef>(t); r && r->local->is_param && (path.starts_with("*") || path.starts_with("[]")) &&
+                                              (isa<PointerType>(r->local->type) || isa<SliceType>(r->local->type)))
+        return "p:" + std::to_string(r->local->param_index) + path;
+    return "";
+}
+
+// 局部的地址交出这个函数（返回：target 为空；存进全局 / 调用方的内存）：先记下（report_escapes 只报运行时走得到的函数里的）；
+// 给同一个地方赋了不是局部地址的值就撤掉
+void Checker::check_escape(const hir::Expr *v, Span at, const hir::Expr *target) {
+    if (!pastes_.empty() || ct_block_depth_ || in_type_fn() || W.shadow || W.escapes_reported || !cur_fn_) return; // 贴进来的照 inline fn 自己的定义查过
+    std::string key;
+    if (target) {
+        key = escape_key(target);
+        if (key.empty()) return;
+    }
+    const hir::Local *l = escaping_local(v);
+    if (!l) {
+        if (key.empty()) return;
+        if (defer_depth_) W.escape_clears.insert({cur_fn_, key}); // defer 里清掉：出口时一定清了
+        std::erase_if(W.escapes, [&](const World::Escape &e) { return e.fn == cur_fn_ && e.key == key; });
+        return;
+    }
+    std::string what = l->hidden ? "this lambda uses variables of this function (its context is on the stack)"
+                                 : "this points into '" + l->name + "', a " + (l->is_param ? "parameter" : "local variable") + " of this function";
+    std::string why = target ? ", so it can't be stored outside this function's frame (it's gone when the function returns)"
+                             : ", so it can't be returned (it's gone when the function returns)";
+    std::string fix = l->hidden ? "; keep the values with '#fn_box'" : "";
+    W.escapes.push_back({cur_fn_, key, at, l->hidden ? Span{} : l->span, what + why + fix, l->name});
+}
+
+// 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——
+// 编译期解析 DSL 的函数返回局部数组的切片在编译期是常量
+void Checker::report_escapes() {
+    W.escapes_reported = true;
+    if (W.escapes.empty()) return;
+    llvm::DenseSet<const hir::Function *> live;
+    std::vector<hir::Function *> work;
+    auto add = [&](hir::Function *f) {
+        if (f && live.insert(f).second) work.push_back(f);
+    };
+    for (hir::Function *f : P.functions)
+        if (f->is_export || (f->decl && (f->decl->is_pub || f->decl->name == "main"))) add(f);
+    for (const hir::Test &t : P.tests) add(t.fn);
+    std::function<void(hir::Function *)> visit = add;
+    reach_visit_ = &visit;
+    while (!work.empty()) {
+        hir::Function *f = work.back();
+        work.pop_back();
+        if (f->body) reach_stmt(f->body);
+    }
+    reach_visit_ = nullptr;
+    for (const World::Escape &e : W.escapes) {
+        if ((e.fn->ct_called && !live.count(e.fn)) || W.escape_clears.count({e.fn, e.key})) continue; // 只在编译期跑的不报
+        D.error("S031", e.at, e.message);
+        if (e.decl.file) D.note(e.decl, "'" + e.name + "' is declared here");
+    }
+    W.escapes.clear();
 }
 
 bool Checker::in_frame(const hir::Expr *p) {

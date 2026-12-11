@@ -5,7 +5,7 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
     try json.write(w, cfg);                              // w 是 io.Writer
 
 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
-?T（null）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
+?T（null）、*const T（读时从 a 分配一个，递归的结构用）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
 字段名撞上关键字时后面加 _（error_、type_，同读 C 头文件的规矩），对应的 JSON 键去掉这个 _。
 边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
 不知道形状时（第十三批，JSON-RPC 的 id / params、LSP 的 LSPAny）：json.Value 是动态的值（null / 布尔 / 整数 / 浮点 / 字符串 / 数组 / 对象），
@@ -98,6 +98,9 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         mem.free(a, v);
     } else if (#type_kind(T) == .optional) {
         if (v) |x| free(#elem(T), a, x);
+    } else if (#type_kind(T) == .pointer) {
+        free(#elem(T), a, v.*);
+        mem.destroy(a, v);
     } else if (#type_kind(T) == .array) {
         for (v) |x| free(#elem(T), a, x);
     } else if (#type_kind(T) == .struct_) {
@@ -365,6 +368,10 @@ fn value(T: type, p: *Parser) Error!T {
     } else if (#type_kind(T) == .optional) {
         if (p.word("null")) return null;
         return try value(#elem(T), p);
+    } else if (#type_kind(T) == .pointer) { // *const T：从 a 分配一个读进去（递归的结构：SelectionRange.parent）
+        const ptr = mem.create(p.a, #elem(T)) catch return error.out_of_memory;
+        ptr.* = try value(#elem(T), p);
+        return ptr;
     } else if (#type_kind(T) == .slice) {
         if (#elem(T) == u8) return try p.string();
         try p.expect('[');
@@ -500,6 +507,8 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
     } else if (#type_kind(T) == .optional) {
         if (v) |x| return write_with(w, x, opts);
         return w.write("null");
+    } else if (#type_kind(T) == .pointer) {
+        return write_with(w, v.*, opts);
     } else if (#type_kind(T) == .enum_) {
         if (opts.enums == .numbers) {
             inline for (#fields(T)) |m| {

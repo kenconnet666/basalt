@@ -845,7 +845,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
 
 // return v：返回错误时先记一处追踪（error.x 从头记，转交别的错误接着记），并标上是不是出错的路（errdefer 要用）
 hir::Stmt *Checker::make_return(Span span, hir::Expr *v) {
-    if (stack_closure(v)) D.error("S002", span, "this lambda uses variables of this function (its context is on the stack), so it can't be returned; keep the values with '#fn_box'");
+    check_escape(v, span, nullptr);
     if (auto *w = dyn_cast<hir::ErrWrapErr>(v)) {
         const hir::Expr *code = w->code;
         while (auto *c = dyn_cast<hir::Cast>(code)) code = c->value;
@@ -909,6 +909,7 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
         else other_attr(a, "a local variable");
     }
     if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count("deinit")) owned_locals_.push_back(l); // S106 要看它释放了没有
+    l->points_to = escaping_local(init); // const p = &x; return p;（S031）
     return P.make<hir::VarStmt>(v->span, l, init);
 }
 
@@ -966,8 +967,8 @@ hir::Stmt *Checker::assign(const Assign *a) {
     }
     if (a->op == Tok::eq) {
         hir::Expr *rhs = expr(a->rhs, lhs->type);
-        if (stack_closure(rhs) && !in_frame(lhs))
-            D.error("S002", a->rhs->span, "this lambda uses variables of this function (its context is on the stack), so it can't be stored outside this function's frame; keep the values with '#fn_box'");
+        check_escape(rhs, a->rhs->span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
+        if (auto *r = dyn_cast<hir::LocalRef>(lhs)) r->local->points_to = escaping_local(rhs); // 最后一次赋值指着谁
         return P.make<hir::AssignStmt>(a->span, lhs, rhs);
     }
     {

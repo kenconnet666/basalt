@@ -1,0 +1,134 @@
+// 地址逃逸（S031，safety.md 第 2 节）：只报明显会悬空的——局部的地址返回出去、存进全局、存进调用方的内存；交给函数、存进局部的不报
+const Pair = struct {
+    a: u32,
+    b: u32,
+};
+
+const Holder = struct {
+    p: ?*const u32 = null,
+    s: []const u8 = "",
+};
+
+const Shape = interface {
+    fn area(self: *const Self) u32;
+};
+
+const Sq = struct {
+    n: u32,
+
+    pub fn area(self: *const Sq) u32 {
+        return self.n * self.n;
+    }
+};
+
+var global_ptr: ?*const u32 = null;
+
+fn local_addr() *const u32 {
+    const x: u32 = 1;
+    return &x; // #error(S031): points into 'x', a local variable of this function, so it can't be returned
+}
+
+fn field_addr() *const u32 {
+    const pr = Pair{ .a = 1, .b = 2 };
+    return &pr.b; // #error(S031): points into 'pr'
+}
+
+fn param_addr(v: Pair) *const u32 {
+    return &v.a; // #error(S031): points into 'v', a parameter of this function
+}
+
+fn array_slice(n: usize) []const u8 {
+    var buf: [16]u8 = undefined;
+    for (&buf) |*c| c.* = 'x';
+    return buf[0..n]; // #error(S031): points into 'buf'
+}
+
+fn via_local() *const u32 {
+    const x: u32 = 1;
+    const p = &x;
+    return p; // #error(S031): points into 'x'
+}
+
+fn in_struct() Holder {
+    const x: u32 = 1;
+    return .{ .p = &x }; // #error(S031): points into 'x'
+}
+
+fn iface() Shape {
+    const sq = Sq{ .n = 3 };
+    return &sq as Shape; // #error(S031): points into 'sq'
+}
+
+fn to_global() void {
+    const x: u32 = 1;
+    global_ptr = &x; // #error(S031): so it can't be stored outside this function's frame
+}
+
+fn to_caller(out: *Holder) void {
+    var buf: [8]u8 = undefined;
+    for (&buf) |*c| c.* = 'y';
+    out.s = buf[0..]; // #error(S031): points into 'buf'
+    const x: u32 = 1;
+    out.p = &x; // #error(S031): points into 'x'
+}
+
+// 不报的
+fn sum(p: *const u32) u32 {
+    return p.*;
+}
+
+fn fine(h: *Holder, keep: *const u32) *const u32 {
+    const x: u32 = 1;
+    _ = sum(&x); // 交给函数：不知道会不会存下来，不报
+    var local = Holder{};
+    local.p = &x; // 存进局部的：不报
+    _ = local;
+    h.p = keep; // 指着调用方的东西：没问题
+    return keep;
+}
+
+fn cleared() void {
+    const x: u32 = 1;
+    global_ptr = &x; // 后面清掉了：不报
+    global_ptr = null;
+}
+
+fn cleared_by_defer() void {
+    const x: u32 = 1;
+    defer global_ptr = null; // defer 里清掉：出口时一定清了，不报
+    global_ptr = &x;
+}
+
+// 只在编译期跑（comptime 调）：局部数组的切片在编译期求值时是常量，不报
+fn letters(n: usize) []const u8 {
+    var buf: [8]u8 = undefined;
+    for (&buf, 0..) |*c, i| c.* = 'a' + i as u8;
+    return buf[0..n];
+}
+
+fn reassigned(keep: *const u32) *const u32 {
+    const x: u32 = 1;
+    var p = &x;
+    p = keep; // 最后一次赋值不是局部的地址
+    return p;
+}
+
+pub fn main() void {
+    const k: u32 = 7;
+    var h = Holder{};
+    _ = local_addr();
+    _ = field_addr();
+    _ = param_addr(.{ .a = 1, .b = 2 });
+    _ = array_slice(3);
+    _ = via_local();
+    _ = in_struct();
+    _ = iface();
+    to_global();
+    to_caller(&h);
+    _ = fine(&h, &k);
+    _ = reassigned(&k);
+    cleared();
+    cleared_by_defer();
+    const abc = comptime letters(3);
+    _ = abc;
+}

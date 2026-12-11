@@ -148,6 +148,7 @@ pub fn main() !void {
     }
     var g = Gate{};
     gate_for_once = &g;
+    defer gate_for_once = null; // 函数返回以后全局里不能留着局部的地址（S031）
     g.wg.add(8);
     for (0..8) |_| {
         var t = try thread.spawn(a, .{}, gated, .{&g});

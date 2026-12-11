@@ -8,6 +8,10 @@ namespace bs::sema {
 
 void Checker::want(hir::Function *fn) {
     if (!fn) return;
+    if (reach_visit_) { // 只是在算运行时走得到的（report_escapes）
+        (*reach_visit_)(fn);
+        return;
+    }
     if (fn->body_pending) {
         fn->body_pending = false;
         W.mods[fn->module]->queue_body(fn); // 查完以后 check_bodies 会走它
@@ -113,7 +117,7 @@ void Checker::reach_expr(hir::Expr *e) {
     }
     case hir::EK::global: {
         hir::Global *g = cast<hir::GlobalRef>(e)->global;
-        if (W.reached_globals.insert(g).second) reach_expr(g->init); // 常量里可能放着函数的地址
+        if (!reach_visit_ && W.reached_globals.insert(g).second) reach_expr(g->init); // 常量里可能放着函数的地址
         break;
     }
     case hir::EK::take: reach_expr(cast<hir::Take>(e)->ref); break;

@@ -36,11 +36,11 @@ const Button = struct { on_click: Fn(i32) i32 = undefined };
 var saved: ?Fn(i32) i32 = null;
 
 fn escapes(b: *Button, k: i32) Fn(i32) i32 {
-    b.on_click = |x| x * k; // #error(S002): so it can't be stored outside this function's frame
-    saved = |x| x - k; // #error(S002): so it can't be stored outside this function's frame
+    b.on_click = |x| x * k; // 后面又给 b.on_click 赋了不捕获的：出口时不悬空，不报
+    saved = |x| x - k; // #error(S031): so it can't be stored outside this function's frame
     var local = Button{};
     local.on_click = |x| x + k; // 这一帧里的：行
     _ = local.on_click(1);
     b.on_click = |x| x + 1; // 没捕获：行
-    return |x| x + k; // #error(S002): so it can't be returned
+    return |x| x + k; // #error(S031): so it can't be returned
 }

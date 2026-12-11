@@ -731,7 +731,7 @@ using sema::World;
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, 0, {}, {}, {}, {}, {}, {}, {}};
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}, false, 0, {}, {}, {}, {}, {}, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
@@ -755,6 +755,7 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
             for (auto &m : w.mods) more |= m->check_bodies();
         }
     }
+    if (!w.mods.empty()) w.mods[0]->report_escapes(); // S031：只报运行时走得到的函数里的
     // LSP：没人实例化的泛型按占位的类型参数再查一遍（generics.cpp 的 instantiate_unused），只要索引，报的错丢掉。
     // 一轮造的实例里可能又有没人调的泛型方法（占位的类型实例的），再来一轮；每个泛型最多造一次，轮数有限
     if (opts.index || opts.probe) {

@@ -125,6 +125,13 @@ const Explain kExplains[] = {
              "    scope list = List(u32){};             // released at the end of the block\n"
              "    var buf = Buffer.init(); defer buf.deinit();\n"
              "    return value;                         // handing it out is fine too\n"},
+    {"S031", "Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).\n"
+             "Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an\n"
+             "interface value made from '&x', a lambda that uses local variables); storing them in a global or through a pointer\n"
+             "parameter (the caller's memory) when nothing clears that place before the function returns. Functions that only run\n"
+             "at compile time (called with 'comptime') aren't reported: there a slice of a local array becomes a constant.\n\n"
+             "    fn bad() *const u32 { const x: u32 = 1; return &x; }   // error\n"
+             "    global = &x; defer global = null;                      // fine: cleared on the way out\n"},
     {"S109", "Warning: a variable is released by a 'defer' right after its declaration; 'scope' says the same in one place\n"
              "(syntax.md section 10.1). Only suggested when the variable is never copied as a whole (passed by value, assigned to\n"
              "another, returned) and never reassigned, so the rewrite always compiles; 'basalt fix' and the editor do it.\n\n"

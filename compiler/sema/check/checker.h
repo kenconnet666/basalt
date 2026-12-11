@@ -96,6 +96,17 @@ struct World {
     CheckOptions opts;
     std::set<std::string> named_errors;         // 查过命名的错误名字（一个名字只报一次）
     llvm::StringMap<Span> error_decls;          // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
+    // S031（safety.md 第 2 节）：局部的地址交出函数，先记下，查完以后只报运行时走得到的函数里的（编译期才跑的 DSL 解析返回局部数组的切片是常量）；
+    // 存进全局 / 调用方内存的，之后又给同一个地方赋了别的（或者 defer 里赋了）就撤掉
+    struct Escape {
+        const hir::Function *fn;
+        std::string key; // 存到哪（全局 / 参数 + 字段路径）；返回的是空
+        Span at, decl;
+        std::string message, name;
+    };
+    std::vector<Escape> escapes;
+    std::set<std::pair<const hir::Function *, std::string>> escape_clears; // defer 里清掉的地方
+    bool escapes_reported = false; // 报过了（之后 LSP 的占位实例、试查里的不再记）
     // LSP 的试查（shadow_check）：套了几层；试查时排进来的函数体（造的实例的方法）之后查时也是试查，报的错不要
     unsigned shadow = 0;
     llvm::DenseSet<const hir::Function *> shadow_fns;
@@ -123,6 +134,7 @@ public:
     // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）。查的时候会展开新的泛型实例（可能在别的模块里），
     // 所以 check() 反复调到哪个模块都没有新的；返回这次查了没有
     bool check_bodies();
+    void report_escapes(); // S031：查完所有函数体以后，报运行时走得到的函数里的局部地址逃逸
     // LSP（索引、补全）：根包里没人实例化的泛型按占位的类型参数造一个实例，体也查、也记进索引（generics.cpp）；造了返回 true
     bool instantiate_unused();
     void finish();
@@ -525,6 +537,12 @@ private:
     Span name_in(Span span, StringRef name);                     // span 里的名字（在开头或末尾）
     // 编译期就知道走不到、不查的代码（别的平台、别的类型的那支）：里面的名字算用过；LSP 再试着查一遍只要索引（shadow_check）
     void skipped(const Node *n);
+    // S031：局部的地址交出函数（safety.md 第 2 节，只认明显的）
+    const hir::Local *escaping_local(const hir::Expr *e);
+    const hir::Local *place_local(const hir::Expr *p);
+    void check_escape(const hir::Expr *v, Span at, const hir::Expr *target);
+    std::string escape_key(const hir::Expr *target);
+    std::function<void(hir::Function *)> *reach_visit_ = nullptr; // 不空时 reach_* 只把走到的函数交给它（算运行时走得到的），不改按需检查的状态
     // S109：var x = …; 紧跟着 defer x.deinit(…); 建议写成 scope（函数查完时看 x 有没有整个当值用过、重新赋值）
     std::vector<ScopeHint> scope_hints_;
     void note_scope_hint(const Node *decl, const Node *next);
@@ -814,7 +832,6 @@ private:
         return r;
     }
     hir::Stmt *paste_return(PasteFrame &pf, const Return *r, Span span);
-    static bool stack_closure(const hir::Expr *e);
     static bool in_frame(const hir::Expr *p);
 };
 

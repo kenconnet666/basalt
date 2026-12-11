@@ -1156,6 +1156,7 @@ private:
             fail(c->span, "'" + fn->display + "' has no body that can run (it has errors, or it's external)");
             return {};
         }
+        fn->ct_called = true;
         if (fn->has_errors) { // 查函数体时报过错：不跑，也不连带再报
             failed_ = true;
             return {};

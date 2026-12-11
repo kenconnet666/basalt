@@ -30,6 +30,7 @@ struct Local {
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）
     bool used = false, released = false;
     bool copied = false, reassigned = false; // 整个当值用过（按值当实参、赋给别的、返回）、整个重新赋过值：S109 只在两样都没有时建议改成 scope
+    const Local *points_to = nullptr; // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
     unsigned param_index = 0;
     unsigned align = 0; // @align(64)；0 是类型自己的
 };
@@ -76,6 +77,7 @@ struct Function {
     bool comptime_only = false; // 类型函数：只在检查时解释着跑，不生成
     bool sig_pending = false;   // 泛型类型实例的方法：还没用到，签名没定、不在 P.functions 里（Checker::method_of 用到时定）
     bool has_errors = false;    // 查函数体时报过错（编译期不跑它，免得连带再报）
+    bool ct_called = false; // 编译期求值时跑过（S031：只在编译期跑、运行时走不到的不报）
     bool body_pending = false;  // 依赖包里的函数跑的时候还没人用到：生成时跳过（按需检查，sema/check/reach.cpp）；编译期求值调到时体先查了，这个照旧留着
     // lambda 抓到的外层变量：上下文（params[0]）的第 j 个字段是 captured[j] 的地址（#fn_box 的是值）；调试信息按原名记
     std::vector<Local *> captured;
