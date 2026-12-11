@@ -3,6 +3,8 @@
     python tools/lsp_coverage.py std/core std/jsonrpc        # 目录或文件；默认 std
     python tools/lsp_coverage.py std/core --show 20          # 每个文件每样再列出前 20 个缺的
     python tools/lsp_coverage.py std/core --min 95           # 有文件哪一样低于 95% 时退出码 1
+    python tools/lsp_coverage.py std/lsp --server "selfhost/basalt-out/bin/debug/basalt_selfhost.main.exe lsp"
+                                                             # 换一个服务器（basalt 写的那个：BASALT_LIB 指向 basalt.dll）
 
 起一个 basalt lsp（build/<预设>/basalt，或 --exe），一个一个打开文件，按词法把文件里的名字（去掉注释、字符串、关键字、
 基本类型名、# 开头的内建、_）一个个问：
@@ -19,6 +21,7 @@ import json
 import pathlib
 import queue
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -88,8 +91,8 @@ def names(text):
 class Lsp:
     """basalt lsp 的进程：另起一个线程一直读它的输出（Windows 的管道缓冲很小：这边写请求时它在写诊断，两边都不读就互相等死）"""
 
-    def __init__(self, exe, log):
-        self.p = subprocess.Popen([str(exe), 'lsp'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+    def __init__(self, cmd, log):
+        self.p = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         self.id = 0
         self.replies = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -220,19 +223,23 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('paths', nargs='*', default=['std'])
     ap.add_argument('--exe', default=None)
+    ap.add_argument('--server', default=None, help='起服务器的整条命令（默认 <exe> lsp）')
     ap.add_argument('--show', type=int, default=0, help='每个文件每样列出前 N 个缺的')
     ap.add_argument('--min', type=float, default=0, help='有文件哪一样低于它时退出码 1')
     a = ap.parse_args()
     exe = pathlib.Path(a.exe) if a.exe else next((p for p in [ROOT / 'build/win-debug/basalt.exe', ROOT / 'build/linux-debug/basalt'] if p.exists()), None)
-    if not exe:
+    if not exe and not a.server:
         sys.exit('basalt not built: pass --exe')
+    cmd = shlex.split(a.server, posix=False) if a.server else [str(exe), 'lsp']
+    if (ROOT / cmd[0]).exists():
+        cmd[0] = str(ROOT / cmd[0])  # 相对仓库根目录的程序（Windows 的 CreateProcess 不按 cwd 找）
     files = []
     for p in a.paths:
         p = (ROOT / p).resolve()
         files += sorted(p.rglob('*.bsl')) if p.is_dir() else [p]
     log_path = ROOT / 'basalt-out' / 'lsp_coverage.log'
     log_path.parent.mkdir(exist_ok=True)
-    lsp = Lsp(exe, open(log_path, 'wb'))
+    lsp = Lsp(cmd, open(log_path, 'wb'))
     total = collections.Counter()
     hits = collections.Counter()
     missed = {k: collections.Counter() for k in KINDS}

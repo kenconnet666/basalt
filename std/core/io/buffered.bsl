@@ -32,12 +32,14 @@ pub const BufferedWriter = struct {
         self.len += bytes.len;
     }
 
-    // 缓冲里的都写给里面的
+    // 缓冲里的都写给里面的，再让里面的 flush（一路推到底）
     pub fn flush(self: *BufferedWriter) Error!void {
-        if (self.len == 0) return;
-        const n = self.len;
-        self.len = 0;
-        return self.inner.write(self.buf[0..n]);
+        if (self.len > 0) {
+            const n = self.len;
+            self.len = 0;
+            try self.inner.write(self.buf[0..n]);
+        }
+        return self.inner.flush();
     }
 
     // 当 Writer 用（w.print($"…")）

@@ -3,9 +3,13 @@
 // #output: abs 7, strlen 5
 // #output: missing symbol null
 // #output: missing library not_found
+// #output: full path ok
 import builtin;
 import std.core.io;
+import std.core.io.process;
 import std.core.c;
+import std.core.mem;
+import std.core.fmt;
 
 pub fn main() !void {
     const libc: []const u8 = if (builtin.os == .windows) "msvcrt.dll" else "libc.so.6";
@@ -23,4 +27,18 @@ pub fn main() !void {
     } else |e| {
         io.println($"missing library {#error_name(e)}");
     }
+    // 全路径：Windows 上写 / 也行（LoadLibrary 只认 \，open 换过来）
+    const a = mem.c_allocator();
+    const full = if (builtin.os == .windows) w: {
+        const root = (try process.env_var(a, "SystemRoot")) orelse try mem.dupe(a, u8, "C:\\Windows");
+        defer mem.free(a, root);
+        for (root) |*ch| {
+            if (ch.* == '\\') ch.* = '/';
+        }
+        break :w try fmt.alloc_print(a, $"{root}/System32/kernel32.dll");
+    } else try mem.dupe(a, u8, "/lib/x86_64-linux-gnu/libc.so.6");
+    defer mem.free(a, full);
+    var whole = try c.Library.open(full);
+    whole.deinit();
+    io.println("full path ok");
 }

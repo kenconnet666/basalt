@@ -200,7 +200,7 @@ const Entry = struct {
         if (self.json) w.write("}") catch {};
         if (builtin.profile) prof.message(self.line.buf[0..self.line.len]); // 换行以前：这一行也发给 Tracy（不开 --profile 时编译期就去掉）
         w.write("\n") catch {};
-        self.line.flush();
+        self.line.emit();
         lock.unlock();
     }
 };
@@ -216,16 +216,23 @@ const Line = struct {
 
     pub fn write(self: *Line, bytes: []const u8) io.Error!void {
         if (self.len + bytes.len > self.buf.len) {
-            self.flush();
+            self.emit();
             if (bytes.len > self.buf.len) return sink().write(bytes);
         }
         mem.copy(self.buf[self.len..], bytes);
         self.len += bytes.len;
     }
 
-    fn flush(self: *Line) void {
+    // 攒着的写给输出
+    fn emit(self: *Line) void {
         if (self.len > 0) sink().write(self.buf[0..self.len]) catch {};
         self.len = 0;
+    }
+
+    // io.Writer 的 flush：攒着的写出去、再让输出 flush
+    pub fn flush(self: *Line) io.Error!void {
+        self.emit();
+        return sink().flush();
     }
 };
 

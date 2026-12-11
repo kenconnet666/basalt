@@ -28,6 +28,12 @@ pub const Writer = interface {
     // 全写进去
     fn write(self: *Self, bytes: []const u8) Error!void;
 
+    // 自己缓冲着的都推出去（一路推到底：包着别的 Writer 的也让里面的 flush）；没有缓冲的不用写。
+    // 交互的协议（LSP、MCP）每条消息写完调它：标准输出接到管道时 C 的 stdio 整块缓冲，不推对面就一直等
+    fn flush(self: *Self) Error!void {
+        _ = self;
+    }
+
     // w.print($"…")：插值字符串展开成一串写入（贴进调用处）
     pub inline fn print(self: *const Self, s: fmt.Interp) Error!void {
         return #write(self.*, s);
@@ -51,6 +57,7 @@ pub const Reader = interface {
 };
 
 extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
+extern fn bs_flush_stdout() void;
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
 extern fn bs_read_stdin(ptr: [*]u8, len: usize) isize;
 
@@ -58,6 +65,11 @@ const Stdout = struct {
     pub fn write(self: *Stdout, bytes: []const u8) Error!void {
         _ = self;
         bs_write_stdout(bytes.ptr, bytes.len);
+    }
+
+    pub fn flush(self: *Stdout) Error!void {
+        _ = self;
+        bs_flush_stdout();
     }
 };
 
@@ -81,7 +93,7 @@ var stdout_state: Stdout = .{};
 var stderr_state: Stderr = .{};
 var stdin_state: Stdin = .{};
 
-// 标准输出（不带缓冲：要快就包一层 BufferedWriter）
+// 标准输出（经 C 的 stdio：接到终端时按行出去，接到管道、文件时整块缓冲、程序结束时写完；要马上出去调 flush）
 pub fn stdout() Writer {
     return &stdout_state as Writer;
 }

@@ -118,14 +118,16 @@ pub const Reader = struct {
     }
 };
 
-// 写一条：按分帧加上头或者换行
+// 写一条：按分帧加上头或者换行，再 flush（对面等着这一条：标准输出接到管道时 C 的 stdio 整块缓冲）
 pub fn write(w: io.Writer, framing: Framing, body: []const u8) io.Error!void {
     if (framing == .content_length) {
         try w.print($"Content-Length: {body.len}\r\n\r\n");
-        return w.write(body);
+        try w.write(body);
+    } else {
+        try w.write(body);
+        try w.write("\n");
     }
-    try w.write(body);
-    return w.write("\n");
+    return w.flush();
 }
 
 fn trim(s: []const u8) []const u8 {

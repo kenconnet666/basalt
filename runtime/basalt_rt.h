@@ -81,7 +81,8 @@ bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_er
 
 // ---------------------------------------------------------------- 标准输入输出、浮点（std.core.io、std.core.fmt）
 
-void bs_write_stdout(const uint8_t *ptr, size_t len); // 不带缓冲
+void bs_write_stdout(const uint8_t *ptr, size_t len); // 经 C 的 stdio：接到管道、文件时整块缓冲，要马上出去 bs_flush_stdout
+void bs_flush_stdout(void);
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision); // std.core.fmt 的 {v:.N}

@@ -47,7 +47,9 @@ pub const LibraryError = error{ not_found, invalid_path };
 pub const Library = struct {
     handle: *anyopaque,
 
-    // 载进来：给全路径最稳（Windows 按 LoadLibraryW 的规矩找，Linux 的 dlopen 带 RTLD_NOW：缺符号这时就报）
+    // 载进来：给全路径最稳。Windows 给全路径时它依赖的 DLL 也先在它自己的目录里找（LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR，
+    // 同 Python 的 ctypes；不然只在程序的目录、系统目录、PATH 里找），给名字时按 LoadLibraryW 的规矩找；
+    // Linux 的 dlopen 带 RTLD_NOW：缺符号这时就报（依赖照 RUNPATH / LD_LIBRARY_PATH 找）
     pub fn open(path: []const u8) LibraryError!Library {
         if (path.len == 0 or path.len >= 2048) return error.invalid_path;
         if (builtin.os == .windows) {
@@ -55,7 +57,14 @@ pub const Library = struct {
             const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, &wide, (wide.len - 1) as i32); // MB_ERR_INVALID_CHARS
             if (n <= 0) return error.invalid_path;
             wide[n as usize] = 0;
-            return .{ .handle = LoadLibraryW(&wide) orelse return error.not_found };
+            // LoadLibrary 只认 \ 当路径的分隔（文档这么说：写 / 时不当成路径，去搜索路径里找这么个名字）
+            var i: usize = 0;
+            while (wide[i] != 0) : (i += 1) { // 走到结尾的 0（次数事先不知道：不向量化，第一遍 O2 就是最终的样子）
+                if (wide[i] == '/') wide[i] = '\\';
+            }
+            const absolute = (n >= 3 and wide[1] == ':' and wide[2] == '\\') or (n >= 2 and wide[0] == '\\' and wide[1] == '\\');
+            const h = if (absolute) LoadLibraryExW(&wide, null, 0x100 | 0x1000) else LoadLibraryW(&wide); // DLL_LOAD_DIR | DEFAULT_DIRS
+            return .{ .handle = h orelse return error.not_found };
         } else {
             var z: [2048]u8 = undefined;
             for (path, 0..) |b, i| z[i] = b;
@@ -82,6 +91,7 @@ pub const Library = struct {
 
 extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn LoadLibraryW(name: [*]const u16) ?*anyopaque;
+extern fn LoadLibraryExW(name: [*]const u16, file: ?*anyopaque, flags: u32) ?*anyopaque;
 extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;
 extern fn FreeLibrary(m: *anyopaque) i32;
 extern fn dlopen(name: [*]const u8, flags: i32) ?*anyopaque;

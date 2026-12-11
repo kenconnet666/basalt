@@ -1317,6 +1317,8 @@ void bs_write_stdout(const uint8_t *ptr, size_t len) {
     fwrite(ptr, 1, len, stdout);
 }
 
+void bs_flush_stdout(void) { fflush(stdout); }
+
 void bs_write_stderr(const uint8_t *ptr, size_t len) {
     fflush(stdout); // 和标准输出交替着写时保持先后（标准输出带缓冲）
     fwrite(ptr, 1, len, stderr);
