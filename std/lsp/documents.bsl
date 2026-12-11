@@ -222,6 +222,24 @@ pub const Documents = struct {
         };
     }
 
+    // 开着的文档的 URI（各拷一份，从 a 分配）
+    pub fn uris(self: *Documents, a: mem.Allocator) mem.Error![][]u8 {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        const out = try mem.alloc(a, []u8, self.map.len());
+        var n: usize = 0;
+        errdefer {
+            for (out[0..n]) |u| mem.free(a, u);
+            mem.free(a, out);
+        }
+        var it = self.map.iter();
+        while (it.next()) |e| {
+            out[n] = try mem.dupe(a, u8, e.key);
+            n += 1;
+        }
+        return out;
+    }
+
     pub fn len(self: *Documents) usize {
         var g = self.lock.lock(self.fs);
         defer g.deinit();

@@ -417,6 +417,13 @@ bool Checker::unify(hir::Expr *&a, hir::Expr *&b, Span op_span) {
         else a = coerce(a, tb);
         return true;
     }
+    if (auto *pa = dyn_cast<PointerType>(ta), *pb = dyn_cast<PointerType>(tb);
+        pa && pb && pa->elem == pb->elem && pa->many == pb->many && pa->is_const != pb->is_const) {
+        // *T 和 *const T（[*]u8 和 [*]const u8……）：同切片，落到 const 的上（[*:0] 的那边转得过去就转）
+        if (pa->is_const) b = coerce(b, ta);
+        else a = coerce(a, tb);
+        return a->type->kind != TK::error && b->type->kind != TK::error;
+    }
     // 切片和指向数组的指针（word == &buf）：指针转成切片（同传参）
     auto array_ptr_of = [](Type *p, SliceType *s) {
         auto *pt = dyn_cast<PointerType>(p);

@@ -73,6 +73,17 @@ pub const Server = struct {
         return self.ep.notify(method, params);
     }
 
+    // 往客户端发请求、等回复（workspace/applyEdit、workspace/configuration……）：只在请求的任务、自己的线程里调，
+    // 在 Handler.notification 里调会一直等（回复也要读的循环来读）
+    pub fn call(self: *Server, a: mem.Allocator, method: []const u8, params: $P, R: type) jsonrpc.Error!jsonrpc.Reply(R) {
+        return self.ep.call(a, method, params, R);
+    }
+
+    // 往客户端发请求、不等回复（client/registerCapability 这类不关心结果的）：哪里都能调
+    pub fn call_detached(self: *Server, method: []const u8, params: $P) jsonrpc.Error!void {
+        return self.ep.call_detached(method, params);
+    }
+
     pub fn publish_diagnostics(self: *Server, p: protocol.PublishDiagnosticsParams) jsonrpc.Error!void {
         return self.ep.notify("textDocument/publishDiagnostics", p);
     }

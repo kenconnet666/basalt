@@ -14,6 +14,7 @@
 // #output: 6 passed, 1 failed
 import std.core.{List, HashMap, Set, ArrayHashMap};
 import std.core.testing;
+import std.core.mem;
 
 test "list" {
     const a = testing.allocator();
@@ -51,6 +52,9 @@ test "hash map" {
     ages.get_ptr("linus").?.* += 1;
     try #expect(ages.get("linus").? == 55);
     try #expect(ages.remove("ada").? == 37);
+    try ages.put(a, "ada", 38);
+    const gone = ages.remove_entry("ada").?;
+    try #expect(gone.key == "ada" and gone.value == 38 and ages.remove_entry("ada") == null);
     try #expect(!ages.contains("ada") and ages.len() == 1);
     var sum: u32 = 0;
     var it = ages.iter();
@@ -97,6 +101,11 @@ test "set" {
     _ = try seen.put(a, "b");
     try #expect(seen.len() == 2 and seen.contains("b"));
     try #expect(seen.remove("a") and !seen.contains("a"));
+    const owned = try mem.dupe(a, u8, "own"); // 自己的一份当键：take 还回来、放掉
+    _ = try seen.put(a, owned);
+    const back = seen.take("own").?;
+    try #expect(back.ptr == owned.ptr and seen.take("own") == null);
+    mem.free(a, back);
     var n: usize = 0;
     var it = seen.iter();
     while (it.next()) |k| n += k.len;

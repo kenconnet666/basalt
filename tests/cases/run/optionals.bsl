@@ -6,7 +6,7 @@
 // #output: sum = 10
 // #output: first even = 4
 // #output: ptr = 42 null
-// #output: same true false true false
+// #output: same true false true false true
 // #output: color green none
 // #output: parsed 12 fallback
 // #output: until bad 3, digits 12+7=19
@@ -80,7 +80,8 @@ pub fn main() void {
     var other: i32 = 1;
     const pa: ?*i32 = &answer;
     const none: ?*i32 = null;
-    io.println($"same {pa == &answer} {pa == &other} {pa != none} {none == pa}"); // ?*T 和 *T、?*T 比地址
+    const ca: *const i32 = &answer;
+    io.println($"same {pa == &answer} {pa == &other} {pa != none} {none == pa} {ca == &answer}"); // ?*T 和 *T、?*T、*const T 和 *T 比地址
     const col = color_of("g") orelse .red;
     io.println($"color {#tag_name(col)} {if (color_of("x") == null) "none" else "some"}");
     io.println($"parsed {parse_or_log("12")} {if (parse_or_log("zz") == 0) "fallback" else "?"}");

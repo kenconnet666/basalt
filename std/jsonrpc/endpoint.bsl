@@ -227,6 +227,17 @@ pub const Endpoint = struct {
         return .{ .ok = value };
     }
 
+    // 发请求、不等回复（回复到了丢掉）：通知在读的循环里处理，在那里调 call 等不到回复（回复也要这个循环来读），
+    // 不关心结果的请求（LSP 的 client/registerCapability 这类）用这个
+    pub fn call_detached(self: *Endpoint, method: []const u8, params: $P) Error!void {
+        const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
+        var body: List(u8) = .{};
+        defer body.deinit(self.a);
+        var w = io.ListWriter{ .list = &body, .a = self.a };
+        write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
+        return self.send(body.items);
+    }
+
     // 一条消息：请求交给任务，通知就地处理，回复配上等它的 call
     fn dispatch(self: *Endpoint, h: Handler, body: []const u8) Error!void {
         const arena = mem.create(self.a, mem.Arena) catch return error.out_of_memory;
@@ -542,7 +553,7 @@ fn run_ep(ep: *Endpoint, h: Handler) void {
     ep.run(h) catch {};
 }
 
-test "call：发请求等回复（结果和对面的错误）" {
+test "call：发请求等回复（结果和对面的错误）；call_detached 不等，回复丢掉" {
     const a = testing.allocator();
     const fs = io.blocking();
     var q = try io.Queue([]u8).init(a, 16);
@@ -560,6 +571,9 @@ test "call：发请求等回复（结果和对面的错误）" {
     const r2 = try ep.call(a, "triple", 1 as i64, i64);
     try #expect(r2 == .err and r2.err.code == method_not_found);
     if (r2 == .err) mem.free(a, r2.err.message);
+    try ep.call_detached("double", 5 as i64); // 回复到了丢掉，不打乱后面的
+    const r3 = try ep.call(a, "double", 7 as i64, i64);
+    try #expect(r3 == .ok and r3.ok == 14);
     q.close(fs);
     g.wait();
 }

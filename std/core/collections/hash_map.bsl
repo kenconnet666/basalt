@@ -104,8 +104,14 @@ pub const HashMap(K: type, V: type) = struct {
 
     // 拿掉键，返回它的值；没有是 null
     pub fn remove(self: *Self, k: K) ?V {
+        const e = self.remove_entry(k) orelse return null;
+        return e.value;
+    }
+
+    // 拿掉键，返回表里存的键和值（键是表自己的一份时用它放掉）；没有是 null
+    pub fn remove_entry(self: *Self, k: K) ?Entry(K, V) {
         const i = self.find(k, #hash(k)) orelse return null;
-        const v = self.slots[i].value;
+        const e = self.slots[i];
         // 这组里还有空的：探查到这组本来就会停，直接设成空；不然设成删过（后面的探查要接着往下走）
         if (match_empty(self.ctrl[i >> 3]) != 0) {
             self.set_ctrl(i, empty);
@@ -115,7 +121,7 @@ pub const HashMap(K: type, V: type) = struct {
         }
         self.count -= 1;
         self.version +%= 1;
-        return v;
+        return e;
     }
 
     // 清空（留着分配的）
@@ -254,6 +260,12 @@ pub const Set(K: type) = struct {
     // 拿掉；返回原来有没有
     pub fn remove(self: *Self, k: K) bool {
         return self.map.remove(k) != null;
+    }
+
+    // 拿掉，返回集合里存的那个键（键是集合自己的一份时用它放掉）；没有是 null
+    pub fn take(self: *Self, k: K) ?K {
+        const e = self.map.remove_entry(k) orelse return null;
+        return e.key;
     }
 
     pub fn clear(self: *Self) void {
