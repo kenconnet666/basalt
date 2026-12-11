@@ -114,7 +114,7 @@ export fn bs_mutex_lock(m: *sync.Mutex) void {
 }
 
 export fn bs_mutex_trylock(m: *sync.Mutex) bool {
-    return m.try_lock() != null;
+    return m.try_lock_raw();
 }
 
 export fn bs_mutex_unlock(m: *sync.Mutex) void {

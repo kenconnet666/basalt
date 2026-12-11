@@ -13,12 +13,12 @@
     g.value.hits += 1;
 
 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
-做了：Mutex、SpinLock、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
+做了：Mutex、SpinLock、TicketLock（公平的自旋锁）、RecursiveMutex、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
 锁顺序检查：--sanitize=thread 时 Mutex / SpinLock / RwLock 带 ThreadSanitizer 的锁注解（同 libc++ 的 std::mutex），TSan 认得出
 它们是锁——两个锁的先后顺序在不同的地方反了报 lock-order-inversion（潜在的死锁，不用真的死锁），锁带来的先后关系照锁算。
 debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 DebugMutex）：自己锁自己（lock 会死锁；try_lock / lock_timeout 照常给 null）、不是持有者去放都 panic；
 持有者是线程（它的一个线程局部变量的地址），release 档里这个字段是 void、不占地方（Mutex 还是 4 字节）。
-还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / TicketLock / QueueLock / RecursiveMutex、读优先 / 公平 / 可升级 / 分片的读写锁、
+还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / QueueLock、读优先 / 公平 / 可升级 / 分片的读写锁、
 SeqLock / Snapshot、无锁队列；Windows 上的锁顺序检查、Tracy 的锁报告。
 *//
 
@@ -159,14 +159,20 @@ pub const Mutex = struct {
     }
 
     pub fn try_lock(self: *Mutex) ?Guard {
+        if (!self.try_lock_raw()) return null;
+        return Guard{ .m = self };
+    }
+
+    // 不等、不要守卫：拿到给 true（自己和 unlock 配对；C 的钩子、RecursiveMutex 用）
+    pub fn try_lock_raw(self: *Mutex) bool {
         tsan_pre_lock(self, tsan_try);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
             tsan_post_lock(self, tsan_try | tsan_try_failed);
-            return null;
+            return false;
         }
         tsan_post_lock(self, tsan_try);
         set_owner(&self.owner);
-        return Guard{ .m = self };
+        return true;
     }
 
     // 等到 d 还没拿到就放弃
@@ -250,6 +256,105 @@ pub const SpinLock = struct {
         tsan_post_lock(self, tsan_try);
         set_owner(&self.owner);
         return Guard{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- TicketLock
+
+// 公平的自旋锁（8 字节）：取号、等叫到自己的号（先来先得，谁也不会一直抢不到）；临界区要短，持有者被换下去时后面的都得等
+pub const TicketLock = struct {
+    next: u32 = 0, // 下一个号
+    serving: u32 = 0, // 叫到的号
+    owner: Owner = #zero(Owner), // debug 档的持有者
+
+    pub const Guard = struct {
+        l: *TicketLock,
+
+        pub fn deinit(self: *Guard) void {
+            release_owner(&self.l.owner, "TicketLock.unlock: this thread doesn't hold it");
+            tsan_pre_unlock(self.l, 0);
+            _ = #atomic_rmw(&self.l.serving, .add, 1, .release);
+            tsan_post_unlock(self.l, 0);
+        }
+    };
+
+    pub fn lock(self: *TicketLock) Guard {
+        check_not_mine(&self.owner, "TicketLock.lock: this thread already holds it (locking it again would spin forever)");
+        tsan_pre_lock(self, 0);
+        const my = #atomic_rmw(&self.next, .add, 1, .relaxed);
+        var spins: u32 = 0;
+        while (#atomic_load(&self.serving, .acquire) != my) {
+            #spin_hint();
+            spins += 1;
+            if (spins >= 1024) {
+                spins = 0;
+                yield_cpu();
+            }
+        }
+        tsan_post_lock(self, 0);
+        set_owner(&self.owner);
+        return .{ .l = self };
+    }
+
+    // 现在没人拿着、也没人排队时才拿到（不取号排队）
+    pub fn try_lock(self: *TicketLock) ?Guard {
+        tsan_pre_lock(self, tsan_try);
+        const s = #atomic_load(&self.serving, .relaxed);
+        if (#atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
+        set_owner(&self.owner);
+        return Guard{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- RecursiveMutex
+
+// 同一个线程能重复拿的锁（16 字节）：接老代码、回调里又进来时用；拿几次就要放几次。新代码先想想能不能不要它
+pub const RecursiveMutex = struct {
+    m: Mutex = .{},
+    holder: usize = 0, // 拿着的线程（它的 thread_mark 的地址），0 是没人
+    depth: u32 = 0, // 拿了几次
+
+    pub const Guard = struct {
+        r: *RecursiveMutex,
+
+        pub fn deinit(self: *Guard) void {
+            self.r.unlock();
+        }
+    };
+
+    pub fn lock(self: *RecursiveMutex) Guard {
+        if (#atomic_load(&self.holder, .relaxed) == me()) { // 自己已经拿着：只加次数
+            self.depth += 1;
+            return .{ .r = self };
+        }
+        self.m.lock_raw();
+        #atomic_store(&self.holder, me(), .relaxed);
+        self.depth = 1;
+        return .{ .r = self };
+    }
+
+    pub fn try_lock(self: *RecursiveMutex) ?Guard {
+        if (#atomic_load(&self.holder, .relaxed) == me()) {
+            self.depth += 1;
+            return Guard{ .r = self };
+        }
+        if (!self.m.try_lock_raw()) return null;
+        #atomic_store(&self.holder, me(), .relaxed);
+        self.depth = 1;
+        return Guard{ .r = self };
+    }
+
+    // 放一次（一般经守卫的 deinit）；放完最后一次才真的放锁
+    pub fn unlock(self: *RecursiveMutex) void {
+        if (#atomic_load(&self.holder, .relaxed) != me()) #panic("RecursiveMutex.unlock: this thread doesn't hold it");
+        self.depth -= 1;
+        if (self.depth > 0) return;
+        #atomic_store(&self.holder, 0, .relaxed);
+        self.m.unlock();
     }
 };
 
