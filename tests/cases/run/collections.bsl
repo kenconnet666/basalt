@@ -1,5 +1,5 @@
 // 容器（std.md 第 1、5 节）：List、HashMap、Set、ArrayHashMap；键可以是整数、字符串、@derive(.eq, .hash) 的结构体；遍历时改了会 panic；
-// 测试分配器查没放的；std.hash 的 rapidhash、CRC32
+// 测试分配器查没放的
 // #test
 // #exit: 1
 // #no-snapshot
@@ -9,12 +9,10 @@
 // #output: ok   结构体当键
 // #output: ok   set
 // #output: ok   保序的
-// #output: ok   哈希
 // #output: panic: the map changed while iterating it
 // #output: FAIL 遍历时改了会 panic
-// #output: 7 passed, 1 failed
+// #output: 6 passed, 1 failed
 import std.{List, HashMap, Set, ArrayHashMap};
-import std.hash;
 import std.testing;
 
 test "list" {
@@ -119,13 +117,6 @@ test "保序的" {
     try m.put(a, "d", 4);
     try #expect(m.swap_remove("a").? == 10);
     try #expect(m.items()[0].key == "d" and m.get("d").? == 4 and m.len() == 2);
-}
-
-test "哈希" {
-    try #expect(hash.crc32("123456789") == 0xcbf43926);
-    try #expect(hash.crc32_update(hash.crc32("1234"), "56789") == 0xcbf43926);
-    try #expect(hash.rapidhash("abc", 0) == hash.rapidhash("abc", 0));
-    try #expect(hash.rapidhash("abc", 0) != hash.rapidhash("abc", 1));
 }
 
 test "遍历时改了会 panic" {

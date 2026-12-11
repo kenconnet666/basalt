@@ -100,8 +100,20 @@ hir::Expr *Checker::spec_value(const FmtSpec &ps, Span at) {
 hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::function_ref<hir::Expr *()> writer) {
     Type *t = v->type;
     if (t->kind == TK::error) return error_expr(at);
-    if (ps.radix && !isa<IntType>(t) && t->kind != TK::untyped_int) {
-        D.error("S002", at, "'x', 'b', 'o' format integers, this is " + type_name(t));
+    bool hex = ps.radix == 'x' || ps.radix == 'X';
+    if (auto *at_ = dyn_cast<ArrayType>(t); at_ && at_->elem == T.u8_t() && hex) { // {digest:x}：字节数组按字节写十六进制
+        if (!is_place(v)) {
+            D.error("S016", at, "'x' writes the bytes of an array in place; store the " + type_name(t) + " in a variable first");
+            return error_expr(at);
+        }
+        v = coerce(addr_of(v, at), T.slice(T.u8_t(), true));
+        t = v->type;
+    } else if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem) && cast<ArrayType>(p->elem)->elem == T.u8_t()) {
+        v = coerce(v, T.slice(T.u8_t(), true));
+        t = v->type;
+    }
+    if (ps.radix && !isa<IntType>(t) && t->kind != TK::untyped_int && !(hex && is_string(t))) {
+        D.error("S002", at, std::string(hex ? "'x' formats integers and bytes ([]const u8, [N]u8)" : "'b', 'o' format integers") + ", this is " + type_name(t));
         return error_expr(at);
     }
     if (ps.precision >= 0 && !t->is_float() && t->kind != TK::untyped_float && !is_string(t)) {
@@ -120,8 +132,6 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     }
     if (isa<ErrorSetType>(v->type)) v = P.make<hir::ErrorName>(T.slice(T.u8_t(), true), at, v);
     else if (auto *et = dyn_cast<EnumType>(v->type); et && !et->flags) v = P.make<hir::EnumName>(T.slice(T.u8_t(), true), at, v);
-    else if (auto *p = dyn_cast<PointerType>(v->type); p && !p->many && isa<ArrayType>(p->elem) && cast<ArrayType>(p->elem)->elem == T.u8_t())
-        v = coerce(v, T.slice(T.u8_t(), true));
     t = v->type;
     const char *name = nullptr;
     Type *arg_t = t;

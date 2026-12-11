@@ -12,7 +12,7 @@ fn uses() void {
     const p = P{ .x = 1 };
     const f: f32 = 1.5;
     io.print($"{p}"); // #error(S002): can't format P in a string
-    io.print($"{f:x}"); // #error(S002): 'x', 'b', 'o' format integers, this is f32
+    io.print($"{f:x}"); // #error(S002): 'x' formats integers and bytes ([]const u8, [N]u8), this is f32
     io.print($"{f:zz}"); // #error(S002): bad format 'zz'
     io.print($"{f:.}"); // #error(S002): bad format '.'
     const n: u32 = 1;

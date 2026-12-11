@@ -1,12 +1,4 @@
-//! 哈希（docs/std.md 第 1 节）：rapidhash（默认：HashMap、#hash 用的就是它，C 实现在运行时，runtime/third_party/rapidhash）、
-//! CRC32（IEEE 802.3：zlib、PNG、zip 用的那个，查表）。密码学的 BLAKE3 以后接它的 C 实现。
-
-extern fn bs_rapidhash(p: [*]const u8, n: usize, seed: u64) u64;
-
-/// rapidhash：快、质量好，不是密码学的
-pub fn rapidhash(data: []const u8, seed: u64) u64 {
-    return bs_rapidhash(data.ptr, data.len, seed);
-}
+//! CRC32（IEEE 802.3：zlib、PNG、zip 用的那个），一次一个字节查表。
 
 /// 一段数据的 CRC32
 pub fn crc32(data: []const u8) u32 {

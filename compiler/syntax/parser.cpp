@@ -972,6 +972,20 @@ private:
         return cur() == Tok::l_brace && ((peek(1) == Tok::dot && peek(2) == Tok::identifier && peek(3) == Tok::eq) || peek(1) == Tok::r_brace);
     }
 
+    // 调用后面的 |参数| { … } 是尾随块：配对的 | 后面紧跟着 {（|| { … } 是没参数的）；否则 | 是按位或（f() | flag）
+    bool capture_block_ahead() const {
+        if (cur() == Tok::pipe2) return peek(1) == Tok::l_brace;
+        int depth = 0; // 参数里的类型、解构带括号：|x: Map(K, V)|、|.{ .a, .b }|
+        for (size_t i = 1;; i++) {
+            Tok k = peek(i);
+            if (k == Tok::eof || k == Tok::semicolon) return false;
+            if (k == Tok::l_paren || k == Tok::l_bracket || k == Tok::l_brace || k == Tok::dot_brace) depth++;
+            else if (k == Tok::r_paren || k == Tok::r_bracket || k == Tok::r_brace) {
+                if (--depth < 0) return false;
+            } else if (k == Tok::pipe && depth == 0) return peek(i + 1) == Tok::l_brace;
+        }
+    }
+
     Node *postfix(Node *e, u32 flags) {
         for (;;) {
             size_t start = pos_;
@@ -1033,7 +1047,7 @@ private:
                 // 空的 {} 当尾随块（T(…){} 的空字面量在检查时认：被调的是类型构造器）
                 bool init = init_brace_ahead() && peek(1) != Tok::r_brace;
                 if (!(flags & (EXPR_NO_TRAILING | EXPR_NO_INIT)) && !newline_before() && !init &&
-                    (cur() == Tok::l_brace || cur() == Tok::pipe || cur() == Tok::pipe2)) {
+                    (cur() == Tok::l_brace || ((cur() == Tok::pipe || cur() == Tok::pipe2) && capture_block_ahead()))) {
                     size_t s = pos_;
                     if (cur() == Tok::l_brace) {
                         auto *l = a_.make<Lambda>(Span{});

@@ -27,10 +27,28 @@ pub const Spec = struct {
 
 extern fn bs_format_float(buf: [*]u8, cap: usize, v: f64, bits: u32, precision: i32) usize;
 
-/// 字符串；精度是最多写几个字节
+/// 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
 pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
     const body = if (spec.has_precision and spec.precision < s.len) s[0..spec.precision] else s;
-    return pad(w, "", body, spec, false);
+    if (spec.base != 16) return pad(w, "", body, spec, false);
+    const width = body.len * 2;
+    const gap = if (spec.width > width) spec.width - width else 0;
+    const fill_char: u8 = if (spec.fill == 0) ' ' else spec.fill;
+    const before: usize = if (spec.align == '>') gap else if (spec.align == '^') gap / 2 else 0;
+    try fill(w, fill_char, before);
+    const digits = if (spec.upper) "0123456789ABCDEF" else "0123456789abcdef";
+    var chunk: [64]u8 = undefined;
+    var i: usize = 0;
+    while (i < body.len) { // 一次写 32 个字节
+        const n = #min(body.len - i, chunk.len / 2);
+        for (0..n) |k| {
+            chunk[2 * k] = digits[body[i + k] >> 4];
+            chunk[2 * k + 1] = digits[body[i + k] & 0xf];
+        }
+        try w.write(chunk[0 .. 2 * n]);
+        i += n;
+    }
+    return fill(w, fill_char, gap - before);
 }
 
 pub fn write_bool(w: io.Writer, b: bool, spec: Spec) io.Error!void {

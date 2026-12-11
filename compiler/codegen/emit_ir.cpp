@@ -2342,10 +2342,12 @@ private:
         case hir::Intr::int_from_ptr: return {b_.CreatePtrToInt(v[0].a, usize_t())};
         case hir::Intr::ptr_from_int: return {b_.CreateIntToPtr(v[0].a, ptr_t())};
         case hir::Intr::bit_cast: {
-            // 经一个临时的内存：按原来的类型写、按新的类型读（大小一样，检查过；LLVM 会把标量之间的折成 bitcast）
-            const Type *big = align_of(t0).value() >= align_of(x->type).value() ? t0 : x->type;
+            // 经一个临时的内存：按原来的类型写、按新的类型读（大小一样，检查过；LLVM 会把标量、向量之间的折成 bitcast）。
+            // 是实参本身的类型，不是 t0（t0 是向量的分量）
+            const Type *from = x->args[0]->type;
+            const Type *big = align_of(from).value() >= align_of(x->type).value() ? from : x->type;
             llvm::Value *slot = new_slot(big, "bits");
-            store(slot, t0, v[0]);
+            store(slot, from, v[0]);
             return cat(x->type) == Cat::aggregate ? Val{slot} : load(slot, x->type);
         }
         case hir::Intr::assume:
