@@ -6,7 +6,8 @@
     try ep.run(&server as jsonrpc.Handler);            // 读到流完了为止，返回前等所有请求做完
 
 - 通知按到的顺序在读的循环里处理（LSP 的 didChange 要按顺序）；请求一个一个任务并发跑（io.Group），处理函数调 req.reply / req.fail 回复，
-  没回复的补一个 internal_error，对面发 $/cancelRequest 取消了的补 request_cancelled（-32800）；取消只停这一个请求的任务（事件版；阻塞版的线程打不断，只记下 canceled）
+  没回复的补一个 internal_error，对面发取消的通知（ep.cancel_method：LSP 的 $/cancelRequest {id}，MCP 的 notifications/cancelled {requestId}）
+  取消了的补 request_cancelled（-32800）；取消只停这一个请求的任务（事件版；阻塞版的线程打不断，只记下 canceled）
 - ep.call(a, "方法", 参数, R) 往对面发请求、等回复，给出 .ok（结果按 R 解析）或 .err（对面的错误码和说明）；ep.notify 发通知
 - 每条消息一个 arena：解析出来的方法名、参数都在里面，请求做完一起放
 - 坏的 JSON 回 parse_error、形状不对回 invalid_request（id 是 null）；批量（数组）的消息不支持（LSP、MCP 都不用），当 invalid_request
@@ -93,6 +94,16 @@ pub const Request = struct {
         self.replied = true;
         return self.ep.send_error(self.id, code, message);
     }
+
+    // 回错误，带 data（json.write 写得出的任何值，按 ep.json 写）
+    pub fn fail_with(self: *Request, code: i64, message: []const u8, data: $D) Error!void {
+        self.replied = true;
+        var body: List(u8) = .{};
+        defer body.deinit(self.ep.a);
+        var w = io.ListWriter{ .list = &body, .a = self.ep.a };
+        write_error_data(w.writer(), self.id, code, message, data, self.ep.json) catch return error.out_of_memory;
+        return self.ep.send(body.items);
+    }
 };
 
 // 对面回的错误
@@ -142,6 +153,7 @@ pub const Endpoint = struct {
     pending: HashMap(i64, *Waiter) = .{},         // 发出去还没回的请求
     next_id: i64 = 1,
     stopping: u32 = 0,        // stop() 设上：读的循环处理完这一条就停
+    cancel_method: []const u8 = "$/cancelRequest", // 对面取消请求的通知（MCP 是 notifications/cancelled）
     json: json.Options = .{}, // 参数、结果、通知按它读写
 
     pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer, kind: framing.Framing) Endpoint {
@@ -247,7 +259,7 @@ pub const Endpoint = struct {
                 }
                 return;
             }
-            if (method == "$/cancelRequest") return self.cancel_from(&msg);
+            if (method == self.cancel_method) return self.cancel_from(&msg);
             h.notification(&msg);
             return;
         }
@@ -273,9 +285,10 @@ pub const Endpoint = struct {
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务
     fn cancel_from(self: *Endpoint, msg: *const Message) Error!void {
         const p = msg.params(CancelParams) catch return;
+        const target = p.id orelse p.request_id orelse return;
         var g = self.state_lock.lock(self.fs);
         defer g.deinit();
-        const req = self.running.get(p.id.text) orelse return;
+        const req = self.running.get(target.text) orelse return;
         req.canceled = true;
         if (req.ticket) |t| self.group.cancel_unit(t);
     }
@@ -302,8 +315,10 @@ pub const Endpoint = struct {
     }
 };
 
+// 取消的参数：LSP 是 {id}，MCP 是 {requestId}（camel 时对 request_id）
 const CancelParams = struct {
-    id: json.Raw,
+    id: ?json.Raw = null,
+    request_id: ?json.Raw = null,
 };
 
 // 请求的任务：处理、补上没回的回复、放掉这条消息的东西
@@ -328,6 +343,16 @@ fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) io.Er
     try w.write(",\"result\":");
     try json.write_with(w, result, opts);
     return w.write("}");
+}
+
+fn write_error_data(w: io.Writer, id: json.Raw, code: i64, message: []const u8, data: $D, opts: json.Options) io.Error!void {
+    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
+    try w.write(id.text);
+    try w.print($",\"error\":{{\"code\":{code},\"message\":");
+    try json.write_string(w, message);
+    try w.write(",\"data\":");
+    try json.write_with(w, data, opts);
+    return w.write("}}");
 }
 
 fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) io.Error!void {

@@ -584,7 +584,7 @@ fn json_key(name: []const u8) []const u8 {
     return if (name.len > 1 and name[name.len - 1] == '_') name[0 .. name.len - 1] else name;
 }
 
-// 键 key 是不是字段 name 的（camel：text_document 对 "textDocument"；不分配，边走边比）
+// 键 key 是不是字段 name 的（camel：text_document 对 "textDocument"，开头的 _ 照原样：_meta 对 "_meta"；不分配，边走边比）
 fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
     const n = json_key(name);
     if (case == .exact) return key == n;
@@ -592,7 +592,7 @@ fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
     var j: usize = 0;
     while (i < n.len) : (j += 1) {
         if (j >= key.len) return false;
-        if (n[i] == '_' and i + 1 < n.len) {
+        if (n[i] == '_' and i > 0 and i + 1 < n.len) {
             if (key[j] != ascii_upper(n[i + 1])) return false;
             i += 2;
         } else {
@@ -603,7 +603,7 @@ fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
     return j == key.len;
 }
 
-// 写 camelCase 的键（带引号）：text_document → "textDocument"；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。
+// 写 camelCase 的键（带引号）：text_document → "textDocument"、开头的 _ 照原样（_meta → "_meta"）；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。
 // 字段名是标识符，不用转义
 fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
     try w.write("\"");
@@ -612,7 +612,7 @@ fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
     var i: usize = 0;
     while (i < n.len) : (i += 1) {
         var c = n[i];
-        if (c == '_' and i + 1 < n.len) {
+        if (c == '_' and i > 0 and i + 1 < n.len) {
             i += 1;
             c = ascii_upper(n[i]);
         }

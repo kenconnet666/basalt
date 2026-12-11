@@ -8,6 +8,8 @@
 // #output: text plain
 // #output: markup markdown **x**
 // #output: none
+// #output: {"_meta":7,"requestId":2}
+// #output: meta 7 request 2
 import std.core.io;
 import std.core.json;
 import std.core.mem;
@@ -37,6 +39,12 @@ const Params = struct {
 const Item = struct {
     label: []const u8,
     detail: ?[]const u8 = null,
+};
+
+// 开头的 _ 照原样（MCP 的 _meta），中间的照 camel
+const Cancel = struct {
+    _meta: ?u32 = null,
+    request_id: u32,
 };
 
 const MarkupContent = struct {
@@ -104,4 +112,10 @@ fn run() !void {
             .none => io.print("none\n"),
         }
     }
+
+    out.clear();
+    try json.write_with(w.writer(), Cancel{ ._meta = 7, .request_id = 2 }, opts);
+    io.print($"{out.items}\n");
+    const c = try json.parse(Cancel, a, out.items, opts);
+    io.print($"meta {c._meta.?} request {c.request_id}\n");
 }

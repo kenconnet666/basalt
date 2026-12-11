@@ -1,0 +1,7 @@
+// std.mcp（docs/std.md 第 6 节，第十三批）：写 MCP 服务器——工具 / 资源 / 提示的列出和分发（stdio）；靠 std.jsonrpc
+{
+  "name": "std.mcp",
+  "deps": {
+    "std.jsonrpc": { "path": "../jsonrpc" },
+  },
+}
