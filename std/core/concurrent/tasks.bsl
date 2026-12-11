@@ -22,11 +22,13 @@ threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（�
 （Future.wait、组结束、parallel_for）时、或者自己调 pool.run_main()（每帧调一次）时跑这些；池子的线程不碰它们。
 边界：Future 归组管，组结束后再用是错的（debug 档组结束时把 Future 标成死的、放进池子的隔离区留一阵，再 wait / is_done 就 panic）；
 任务里 panic 结束进程；数据竞争不查；池子的线程里等一个钉在主线程上的任务、主线程又不等不跑 run_main 就是死锁。
-还没做（std.md 第 3.1 节）：任务跑了很久不让出时的警告。
+debug 档一个任务跑了很久不让出（Options.slow_task_ms，默认 1 秒）时警告一次（多半是在任务里阻塞地等 IO）。
 *//
 
 import builtin;
 import std.core.mem;
+import std.core.time;
+import std.core.diag.log;
 import std.core.concurrent.thread;
 import std.core.concurrent.atomic;
 import std.core.concurrent.sync;
@@ -47,6 +49,7 @@ pub const SpawnOptions = struct {
 pub const Options = struct {
     threads: usize = 0, // 池子自己的线程数（调用 await / 等组的线程另外也干活）
     queue_size: usize = 1024, // 每个线程的队列能放几个（满了就在 spawn 的线程上直接跑）
+    slow_task_ms: u64 = 1000, // debug 档：一个任务跑这么久不让出就警告一次（多半是在任务里阻塞地等 IO）；0 是不查
 };
 
 // 队列里放的：一个任务（Future 的开头就是它）
@@ -131,6 +134,8 @@ pub const Pool = struct {
     sleepers: atomic.Atomic(u32) = .{},
     stopping: atomic.Atomic(bool) = .{},
     rr: atomic.Atomic(u32) = .{}, // 偷的时候从哪个开始（轮着来）
+    slow_task_ms: u64 = 1000,
+    warned_slow: atomic.Atomic(bool) = .{},
     main_thread: usize = 0, // 建池子的线程（钉在主线程上的任务只有它跑）
     main_q: PrioQueue = .{}, // 钉在主线程上的（先进先出）
     quarantine: sync.Locked(collections.Deque(Owned)) = .{ .value = .{} }, // debug 档：组结束了的 Future 先放这里留一阵（再用就 panic）
@@ -140,7 +145,7 @@ pub const Pool = struct {
         errdefer mem.destroy(a, self);
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        self.* = .{ .a = a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} }, .main_thread = this_thread() };
+        self.* = .{ .a = a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
         for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = try mem.alloc(a, ?*Task, cap), .mask = (cap - 1) as i64 } };
         for (self.threads, 0..) |*t, i| t.* = try thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]});
         return self;
@@ -256,7 +261,15 @@ pub const Pool = struct {
     // 干一个任务（等的时候调）；没有可干的返回 false
     fn help(self: *Pool) bool {
         const t = self.find() orelse return false;
-        t.run(t.data);
+        if (builtin.mode == .debug and self.slow_task_ms > 0) {
+            const t0 = time.Instant.now();
+            t.run(t.data);
+            const took = t0.elapsed().ms();
+            if (took >= self.slow_task_ms and !self.warned_slow.swap(true, .relaxed))
+                log.warn($"tasks: a task ran {took} ms without yielding (blocking on IO in a task holds a pool thread: use Io, or a thread of its own)");
+        } else {
+            t.run(t.data);
+        }
         return true;
     }
 };

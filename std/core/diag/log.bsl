@@ -10,7 +10,7 @@
 - release 档里 debug 编译期就去掉（连洞都不生成）；别的级别看运行时的 log.level，模块可以单独设：log.set_scope_level("net", .debug)
 - log.format = .json：一行一个 JSON 对象（{"level":"info","scope":"net","msg":"…",字段…}），给收日志的工具读
 - C 那边经钩子 bs_log 写的也走这里（std.core.hooks），写成 级别(模块): 消息
-还没做：接 Tracy 的消息。
+--profile 时每一行也作为消息发给 Tracy（时间线上看得到；一行超过 1 KB 时只发最后放在缓冲里的那段）。
 *//
 
 import builtin;
@@ -19,6 +19,7 @@ import std.core.fmt;
 import std.core.fmt.json;
 import std.core.mem;
 import std.core.concurrent.sync;
+import std.core.diag.prof;
 
 pub const Level = enum(u8) { debug, info, warn, err };
 pub const Format = enum { text, json };
@@ -196,7 +197,9 @@ const Entry = struct {
             }
             json.write(w, #field(fields, f.name)) catch {};
         }
-        w.write(if (self.json) "}\n" else "\n") catch {};
+        if (self.json) w.write("}") catch {};
+        if (builtin.profile) prof.message(self.line.buf[0..self.line.len]); // 换行以前：这一行也发给 Tracy（不开 --profile 时编译期就去掉）
+        w.write("\n") catch {};
         self.line.flush();
         lock.unlock();
     }

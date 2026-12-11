@@ -318,7 +318,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 | `await` 两次 | 返回同一个结果（同 Zig） |
 | 组结束后还用它的 `Future` | `Future` 的内存归组，组结束就没了：debug 档组结束时把它标成死的、在池子的隔离区里留一阵（最近 64 个），再 `wait` / `is_done` 就 panic（第十三批做了；自己定的：不靠代数号——放掉的内存可能被别人改写或者原样留着，标成死的再留一阵才查得准） |
 | 任务里 panic | 程序里结束进程（打出任务的函数名、线程）；测试里也结束（不在测试线程上，`longjmp` 跨不了线程），打出是哪个测试 |
-| 任务里阻塞地等 IO | 会占着池子的线程：等 IO 用 `Io`（`io.await_task` 能在协程里等任务）；debug 档一个任务跑了很久不让出时打警告 |
+| 任务里阻塞地等 IO | 会占着池子的线程：等 IO 用 `Io`（`io.await_task` 能在协程里等任务）；debug 档一个任务跑了很久不让出时打警告（第十三批做了：`Options.slow_task_ms`，默认 1 秒、0 是不查，一个池子只警告一次；用例 `run/tasks_slow`） |
 | 池子 `deinit` 时还有任务 | 正在跑的等它们做完，排队的取消；debug 档打警告 |
 | 要可重复的顺序（测试、查问题） | `Pool.init(.{ .threads = 0 })`：所有任务按 `spawn` 的顺序在调用的线程上跑 |
 | 数据竞争 | 不查（不追求安全）；`--tsan` 打开 clang 的 ThreadSanitizer（只在 Linux） |
@@ -604,7 +604,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。按名字的时区第十三批做了：`time.zone(a, "America/New_York")` 给 `Zone`（`offset_at(t)`、`at(t)` 给带偏移的墙上时间、`resolve(墙上时间)` 把夏令时开始跳过的（`.skipped`，按跳过以前的偏移往后挪）、结束时重复的（`.ambiguous`，早的和晚的）报出来）；`time.posix_tz("EST5EDT,M3.2.0,M11.1.0")` 解析 POSIX 的 TZ 规则。数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移）：Linux 读 tzdata（`TZDIR` 或 `/usr/share/zoneinfo` 的 TZif 第 2 版起的 64 位那段，最后一次转换以后照尾部的 POSIX 规则）；Windows 没有 tzdata 文件、注册表里是 Windows 自己的名字，改成运行时载进系统带的 ICU（`icu.dll`，Windows 10 1903 起；`std.core.c.Library`），问出 1900～2200 年的转换，之后按最后一段。用例 `run/timezones`。
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
-- **`std.core.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。`log.set_scope_level("net", .debug)` 按模块单独设级别。还没做：接 Tracy 的消息。
+- **`std.core.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。`log.set_scope_level("net", .debug)` 按模块单独设级别。`--profile` 时每一行也作为消息发给 Tracy（第十三批做了）。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
 - **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update"); defer z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
