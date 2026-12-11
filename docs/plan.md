@@ -11,7 +11,7 @@
 进度：✅ 完成 · 🟡 在做 / 临时（缺什么写在备注） · ⬜ 还没做 · 🔄 改了做法 / 改了目标（备注写改成什么） · ❌ 不做了（备注写为什么）。
 备注里的"第 N 批"是打算在哪一批做（每批都把 解析 → 检查 → 生成 IR → 编 → 跑 → 调试 整条走一遍，子集一批比一批宽）。
 
-批次（顺序照用户 2026-12-09 审过的那份，按新路线调整内容，自己定的；做的时候可以按依赖自己调，调了在备注里写理由。第十～十二批是 2026-12-10 九批做完以后把各行剩下的收拢来的，自己定的）：
+批次（顺序照用户 2026-12-09 审过的那份，按新路线调整内容，自己定的；做的时候可以按依赖自己调，调了在备注里写理由。第十～十二批是 2026-12-10 九批做完以后把各行剩下的收拢来的，自己定的；第十三批的方向是用户 2026-12-11 定的）：
 
 | 批 | 内容 |
 |---|---|
@@ -27,6 +27,7 @@
 | 第十批 ⬜ | 补语言和 std 的缺口（顺序自己定的：先把异步补完整，再是接 C / C++ 库要的钩子，再是内存、regex、向量）：协程的任务交给事件循环（任务里等 IO）、`co.all` / `any`、结构化的取消、有栈协程换线程的检查；钩子的 `BS_C_ASSERT`、`bs_thread_attach`、IO、错误追踪和 `BS_ZONE`、锁顺序检查、分配器的 `allockind`；`mem.Gpa` 把页还给系统、线程退出交页、一次要一大段地址、debug 档的检查；`regex` 的懒 DFA、Unicode 字符类、编译期编译；`#Vector` 的经函数值的 `#tail`、编译期算向量、矩阵带步长的读写和按值过 C |
 | 第十一批 ⬜ | 接着 L7（自己定的：引擎是这门语言要支撑的，移植最能查出语言和 std 的问题，放在工具的细活前面）：引擎的 `patch`、`rope` / `sum_tree`（泛型的 B 树，压一压泛型和分配器），用到 VMA / Jolt 时把钩子的端到端验证做完；移植查出来的问题回头改语言和 std |
 | 第十二批 ⬜ | 工具的缺口：语料精简（libFuzzer 的 -merge）、按分支的覆盖率、有栈协程切栈时告诉 ASan、编译器自己的 ASan；JetBrains 的启动项、调试和测试结果视图，Windows 上 lldb 碰到 C++ 异常卡住的根因；读 C 头文件的结果缓存和大头文件的预编译开头（跟常驻进程）；`--format=json`、意图明确的错误的改法 |
+| 第十三批 ⬜ | 自举：编译器、常驻进程、LSP、MCP 改用 basalt 写，直接调 clang / LLVM，中间只留薄的 C++ 层（用户 2026-12-11 定的方向；门槛、顺序、中间层的边界是自己提的，用户同意记下）。语言成熟以后才开工，门槛和做法见“自举”那一行 |
 
 | 大章节 | 小章节 | 进度 | 备注 |
 |---|---|---|---|
@@ -93,5 +94,6 @@
 | | 模糊测试、覆盖率、消毒器 | 🟡 | 编译器的模糊测试第二批；编译器自己的 ASan（CMake 的 `BASALT_ASAN`）暂时默认关，要在两个平台上验证和 libLLVM 的动态库一起用。第八批做了 basalt 程序的消毒器（`--sanitize=address` 两个平台、`thread` Linux；`builtin.sanitize`、`mem.Gpa` 消毒时找系统；用例 `run/asan`、`run/tsan`，syntax.md 第 18 节）和覆盖率（`basalt run / test --coverage`：按行的报告、`.profdata`、`.lcov`；用例 `run/coverage`）。模糊测试块（`fuzz "…" \|data\|`：`basalt test` 跑语料、`basalt fuzz` 交给 libFuzzer，出事的输入拷进语料；用例 `run/fuzz`、`run/fuzz_find`）。编辑器里标没跑到的行第九批做了（VS Code 测试面板的覆盖率跑法读 lcov，进原生的覆盖率视图）。还没做（第十二批）：按分支的覆盖率、有栈协程切栈时告诉 ASan、语料的精简（libFuzzer 的 -merge） |
 | L7 对照 | C++ 引擎改用 llvm-mingw 编 | ✅ | 第五批：WRL 的 `ComPtr` + D3D12 / DXGI 用 llvm-mingw 编得过、跑得起；引擎在工作树 `C:\code\basalt-cpp-worktrees\llvm-mingw`（分支 `l7-llvm-mingw`，提交 e943502，存档的 master 没动）改成能用 llvm-mingw 编：GNU 式的参数、`-gcodeview` 照旧出 PDB、libc++ 的硬化模式、DLL 不加 lib 前缀；libclang / 系统 ICU 的导入库从 DLL / .def 生成（mingw-w64 没有 SDK 的 icu.h，只声明用到的）；libc++ 没有的 `std::stacktrace`、时区库换成直接问系统。Debug 构建的 basalt_tests 601 个用例全过。没做：发布时把 libc++.dll / libunwind.dll 放到程序旁边（模块是 DLL，要共用一份 C++ 运行时；整体链接的 ship 可以静态链）、clang-cl 那套改完没再编一遍（MINGW 以外走原来的分支） |
 | | 用 basalt 重写引擎的模块 | 🟡 | 第一个做了：`src/text/buffer/diff`（Myers 的中间蛇分治 + 代价上限、git 的 histogram、按行去公共头尾和入表、换成字节的编辑）移植成仓库根下的 `engine/` 包（`engine/diff.bsl`），C++ 的三个测试照搬（用例 `run/engine_diff`，随机序列上 Myers 和动态规划的最短编辑距离对得上）。移植查出来的：缺 `#sqrt` 这类标量的数学内建（补了）；结构体的 `==` 要 `@derive(.eq)`、void 函数不能 `return f()`、参数不能和模块的声明重名——这三条是定好的显式规矩，照改代码。接下来（第十一批）：`patch`、`rope` / `sum_tree`（泛型的 B 树，压一压泛型和分配器） |
+| 自举 | 编译器、常驻进程、LSP、MCP 用 basalt 写，薄的 C++ 中间层 | ⬜ | 第十三批。用户 2026-12-11 定：语言成熟后改成用 basalt 直接调 clang 和 LLVM，LSP、常驻进程这些也用 basalt 写，只要薄的 C++ / C 中间层。开工的门槛（自己提的）：规格写完（用户定的“语言稳定以后再写”正好是信号）、第十一批的引擎移植做完一两块大的、std 的 json / 进程 / 线程 / 事件版 IO 在两个平台上稳定、debug 档的编译速度能接受（语言还在变时自举，每改一次写法要在编译器里改两遍）。顺序（每步都能停、都有对照）：① C++ 编译器导出 C 接口（检查、索引、格式化、生成），变成一个库；② daemon / LSP / MCP 的外壳（协议、会话、文件监视、调度）用 basalt 写、调这个库；③ 前端（词法、语法、格式化、检查）用 basalt 重写，每个用例两边的 HIR 和诊断转储对比到全一样；④ 后端经 llvm-c 用 basalt 写，C++ 版冻结成引导用的第 0 级（从源码构建要它；工具链里照旧放编好的 basalt，“只装我们的工具链就能编”不变）。中间层（约一千行 C++，只给 `extern "C"` 的高层操作）：LLVM 走 llvm-c，缺的（覆盖率映射的写入、`--time-trace`……）补几百行（参考 Zig 0.17 的 `zig_llvm.cpp` 约 550 行、rustc 的 `llvm-wrapper`）；lld 包 `lld::lldMain`；读 C 头文件改用 libclang 的 C 接口（常量宏经一段内存里的源码求值；读到了哪些头文件从它拿，缓存要）；C 的调用约定用 basalt 自己写 Win64 和 SysV（参考 Zig 的 `x86_64/abi.zig` 约 650 行，过渡期在 CI 里和 clang 的结果比对）；编包里的 C / C++ 照 Zig 的 `zig_clang_driver.cpp` 在进程里跑 clang 的驱动（或者起工具链里的 clang）。不自己写 C 前端（Zig 换成了自己的 Aro，对我们不划算）。现在 C++ 编译器约 3.2 万行 |
 | 以后再讨论 | 界面库 | ⬜ | 用户定：先语言和标准库 |
 | | ORM 和校验 | ⬜ | 查询翻成 SQL（llvm.md、syntax.md 第 14 节）、从值推类型的 schema |
