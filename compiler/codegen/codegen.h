@@ -107,6 +107,8 @@ struct Toolchain {
     bool ok() const { return error.empty(); }
 };
 Toolchain find_toolchain(const char *argv0);
+// 从 dir 往上找 runtime/、按 dir 找工具链（C 接口用：库被别的程序载进来，按库所在的目录找）
+Toolchain find_toolchain_in(const std::string &dir);
 // 跑编出来的程序以前：工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；
 // 接在末尾，不遮住用户自己的同名工具）
 void add_toolchain_to_path(const Toolchain &tc);

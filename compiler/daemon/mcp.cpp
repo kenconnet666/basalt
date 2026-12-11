@@ -413,7 +413,7 @@ std::optional<json::Value> McpServer::handle(const json::Value &msg) {
         std::string version = params->getString("protocolVersion").value_or("2025-06-18").str();
         return reply(*id, json::Object{{"protocolVersion", version},
                                        {"capabilities", json::Object{{"tools", json::Object{{"listChanged", false}}}}},
-                                       {"serverInfo", json::Object{{"name", "basalt"}, {"version", "0.9"}}},
+                                       {"serverInfo", json::Object{{"name", "basalt"}, {"version", kVersion}}},
                                        {"instructions", "The basalt compiler as tools: check a .bsl file, see the types on a range of lines, find a "
                                                         "declaration and its uses by name and line, list a file's symbols, rename, build / run / test "
                                                         "programs, explain error codes, format and fix. Output is compact text with file:line:col."}});

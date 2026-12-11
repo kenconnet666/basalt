@@ -93,7 +93,8 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   "optimize": { "engine": "O0" },                   // 可选：按包改编译档（默认见第 4.2 节），比如要单步进 engine
   "c": {                                            // C / C++ 的部分，见 syntax.md 第 17.1 节
     "sources": ["vendor/sqlite3.c"],
-    "modules": { "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] } }
+    "modules": { "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] } },
+    "libs": ["z"], "lib_dirs": ["vendor/lib"]       // 链接的库（-l）和找它们的目录（-L，相对包的目录；第十三批加的 lib_dirs）
   }
 }
 ```

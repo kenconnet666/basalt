@@ -156,9 +156,12 @@ static std::string join(llvm::StringRef a, llvm::StringRef b, llvm::StringRef c 
 }
 
 Toolchain find_toolchain(const char *argv0) {
-    Toolchain tc;
     std::string exe = fs::getMainExecutable(argv0, (void *)&find_toolchain);
-    std::string dir = std::string(path::parent_path(exe));
+    return find_toolchain_in(std::string(path::parent_path(exe)));
+}
+
+Toolchain find_toolchain_in(const std::string &dir) {
+    Toolchain tc;
     // 运行时：可执行文件往上找 runtime/basalt_rt.c（发布出去的布局、仓库里的 build/<预设>/ 都找得到）
     if (auto home = llvm::sys::Process::GetEnv("BASALT_HOME")) {
         if (exists(join(*home, "runtime", "basalt_rt.c"))) tc.runtime = join(*home, "runtime");

@@ -9,6 +9,9 @@
 
 namespace bs {
 
+// basalt 的版本（MCP 的 serverInfo、C 接口的 bs_version）
+inline constexpr const char *kVersion = "0.9";
+
 // 包（build.md 第 2 节，package.cpp）：有 package.jsonc 的目录；不在包里的散文件是只有它自己的隐式包
 // package.jsonc 的 "c"（syntax.md 第 17.1 节）：和程序一起编的 C 源文件、头文件起名成模块。路径已经按包的目录变成绝对的；defines 是 NAME=VALUE
 struct CModule {
@@ -16,7 +19,7 @@ struct CModule {
     std::vector<std::string> headers, strip_prefix, link, defines;
 };
 struct CConfig {
-    std::vector<std::string> sources, include, libs, defines;
+    std::vector<std::string> sources, include, libs, lib_dirs, defines; // lib_dirs：找 libs 的目录（-L，相对包的目录）
     std::vector<CModule> modules;
     bool hooks = false; // "hooks": true：包里的 C / C++ 经 basalt_std.h 用 std 的分配器、锁、任务池（std.core.hooks 编进来，std.md 第 9 节）
 };

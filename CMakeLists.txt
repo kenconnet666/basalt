@@ -13,16 +13,30 @@ if(NOT BASALT_LLVM_SDK)
     message(FATAL_ERROR "BASALT_LLVM_SDK 没设：用 cmake --preset win-debug / linux-debug（见 CMakePresets.json）")
 endif()
 
+# 编译器的代码编一次（OBJECT 库），可执行文件 basalt 和 C 接口的库 basalt_lib（include/basalt.h，basalt.dll / libbasalt.so）都用它
 file(GLOB_RECURSE BASALT_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/compiler/*.cpp)
-add_executable(basalt ${BASALT_SOURCES})
-target_include_directories(basalt PRIVATE ${CMAKE_SOURCE_DIR}/compiler)
-target_include_directories(basalt SYSTEM PRIVATE ${BASALT_LLVM_SDK}/include)
+list(REMOVE_ITEM BASALT_SOURCES ${CMAKE_SOURCE_DIR}/compiler/main.cpp)
+add_library(basalt_obj OBJECT ${BASALT_SOURCES})
+# 库只露出 basalt.h 里标了 BASALT_API 的（Linux 默认全露出）；进 .so 的代码要能重定位
+set_target_properties(basalt_obj PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_include_directories(basalt_obj PUBLIC ${CMAKE_SOURCE_DIR}/compiler)
+target_include_directories(basalt_obj SYSTEM PUBLIC ${BASALT_LLVM_SDK}/include)
 # 和 LLVM 一致：不用 RTTI、不用异常
-target_compile_options(basalt PRIVATE -fno-rtti -fno-exceptions -Wall -Wextra -Werror -Wno-unused-parameter)
+target_compile_options(basalt_obj PUBLIC -fno-rtti -fno-exceptions -Wall -Wextra -Werror -Wno-unused-parameter)
+add_executable(basalt ${CMAKE_SOURCE_DIR}/compiler/main.cpp)
+target_link_libraries(basalt PRIVATE basalt_obj) # 直接链 OBJECT 库：带上它的目标文件和编译选项
+add_library(basalt_lib SHARED)
+target_link_libraries(basalt_lib PRIVATE basalt_obj)
+set_target_properties(basalt_lib PROPERTIES OUTPUT_NAME basalt)
+if(WIN32)
+    set_target_properties(basalt_lib PROPERTIES PREFIX "") # basalt.dll（mingw 默认加 lib）
+endif()
 
 if(WIN32)
     # llvm-mingw 只带 DLL：导入库是 tools/toolchain.ps1 -Sdk 从 DLL 生成的
-    target_link_libraries(basalt PRIVATE ${BASALT_LLVM_SDK}/lib/libclang-cpp.dll.a ${BASALT_LLVM_SDK}/lib/libLLVM-23.dll.a psapi)
+    foreach(t basalt basalt_lib)
+        target_link_libraries(${t} PRIVATE ${BASALT_LLVM_SDK}/lib/libclang-cpp.dll.a ${BASALT_LLVM_SDK}/lib/libLLVM-23.dll.a psapi)
+    endforeach()
     # 运行时要的几个 DLL 拷到 exe 旁边（直接跑、调试器里起都找得到）
     get_filename_component(BASALT_TOOLCHAIN_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
     # 编辑器的 basalt lsp 开着时 basalt.exe 被占着：链接前改个名再写（tools/unlock_exe.cmake）
@@ -37,14 +51,18 @@ else()
     find_package(Clang REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
     llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
                                     asmparser option frontendopenmp symbolize debuginfodwarf debuginfopdb)
-    target_link_libraries(basalt PRIVATE clangFrontend clangCodeGen clangDriver clangSerialization clangSema clangAST clangLex clangBasic
-                                         ${BASALT_LLVM_LIBS})
-    target_link_options(basalt PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多
+    foreach(t basalt basalt_lib)
+        target_link_libraries(${t} PRIVATE clangFrontend clangCodeGen clangDriver clangSerialization clangSema clangAST clangLex clangBasic
+                                           ${BASALT_LLVM_LIBS})
+        target_link_options(${t} PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多
+    endforeach()
+    target_link_options(basalt_lib PRIVATE -Wl,--exclude-libs,ALL) # 库只露出 basalt.h 的那几个函数，不露出静态链进来的 LLVM
 endif()
 
 if(BASALT_ASAN) # 预设 win-asan / linux-asan
-    target_compile_options(basalt PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+    target_compile_options(basalt_obj PUBLIC -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(basalt PRIVATE -fsanitize=address)
+    target_link_options(basalt_lib PRIVATE -fsanitize=address)
     if(WIN32) # mingw 只有动态的 ASan 运行时：也拷到 exe 旁边
         add_custom_command(TARGET basalt POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
                            ${BASALT_TOOLCHAIN_BIN}/libclang_rt.asan_dynamic-x86_64.dll $<TARGET_FILE_DIR:basalt>)

@@ -1,0 +1,65 @@
+/* basalt 编译器的 C 接口（docs/plan.md 第十三批“自举”的 ①）：把一个程序查一遍、按 LSP 的位置查（结果是 LSP 的 JSON）、格式化。
+   给用 basalt 写的常驻进程 / LSP / MCP 外壳调；C、C++ 和别的语言也能用。库是 basalt.dll（Windows）/ libbasalt.so（Linux），
+   在 basalt 可执行文件旁边。
+
+   - 返回的 char * 都是新分配的，用 bs_free 放；const char * 归库管，不要放
+   - 一个会话（bs_session）同一时间只给一个线程用；分析的结果（bs_analysis）查完以前不会变，几个线程能同时查
+   - 位置是 LSP 的：行、列都从 0 数，列按 UTF-16 的码元
+   - 路径照文件系统的写法（不是 file:// 的 URI），里面怎么拼的都行（会规范化） */
+#ifndef BASALT_H
+#define BASALT_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#  if defined(BASALT_BUILDING_LIB)
+#    define BASALT_API __declspec(dllexport)
+#  else
+#    define BASALT_API __declspec(dllimport)
+#  endif
+#else
+#  define BASALT_API __attribute__((visibility("default")))
+#endif
+
+typedef struct bs_session bs_session;
+typedef struct bs_analysis bs_analysis;
+
+/* 版本（"0.9" 这样） */
+BASALT_API const char *bs_version(void);
+
+/* 开一个会话。home 是 basalt 的目录（有 runtime/ 的那个）；NULL 时看环境变量 BASALT_HOME，再从这个库所在的目录往上找。
+   工具链找不到时照样给会话（分析、格式化能用，生成不行），bs_session_error 说明 */
+BASALT_API bs_session *bs_session_new(const char *home);
+BASALT_API const char *bs_session_error(const bs_session *s); /* 没问题是 NULL */
+BASALT_API void bs_session_free(bs_session *s);
+
+/* 编辑器里打开着、没存盘的文件的内容（分析、补全时代替磁盘上的）；text 是 NULL 时去掉 */
+BASALT_API void bs_session_set_file(bs_session *s, const char *path, const char *text);
+
+/* 把 path 当入口把整个程序查一遍（读不了也给结果，诊断里说明）；查的时候顺手记索引，后面的查询都用它 */
+BASALT_API bs_analysis *bs_analyze(bs_session *s, const char *path);
+BASALT_API void bs_analysis_free(bs_analysis *a);
+
+/* 诊断：{"路径": [LSP 的 Diagnostic…], …}，查到的每个文件都列上（没有诊断的是空数组） */
+BASALT_API char *bs_diagnostics(const bs_analysis *a);
+/* 下面几个给 LSP 对应请求的结果（Hover、Location[]、DocumentSymbol[]、SemanticTokens）；文件不在这次分析里、那里没有东西是 "null" */
+BASALT_API char *bs_hover(const bs_analysis *a, const char *path, int line, int character);
+BASALT_API char *bs_definition(const bs_analysis *a, const char *path, int line, int character);
+BASALT_API char *bs_references(const bs_analysis *a, const char *path, int line, int character, int include_declaration);
+BASALT_API char *bs_document_symbols(const bs_analysis *a, const char *path);
+BASALT_API char *bs_semantic_tokens(const bs_analysis *a, const char *path);
+/* 补全（CompletionItem[]）：当场把光标处的半个名字换成探针再查一遍，不用先 bs_analyze */
+BASALT_API char *bs_completion(bs_session *s, const char *path, int line, int character);
+
+/* 格式化一段源码（basalt fmt 的写法）；有语法错是 NULL */
+BASALT_API char *bs_format(const char *text);
+
+BASALT_API void bs_free(char *p);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BASALT_H */

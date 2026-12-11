@@ -507,7 +507,7 @@ private:
         }
     }
 
-    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "hooks": true, "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }
+    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }
     void c_config(Package &pk, u32 file, const Json &c) {
         if (!c.is_object()) {
             D.error("B001", span(file, c), "\"c\" must be an object");
@@ -542,6 +542,7 @@ private:
         strings(c, "sources", pk.c.sources, true);
         strings(c, "include", pk.c.include, true);
         strings(c, "libs", pk.c.libs, false);
+        strings(c, "lib_dirs", pk.c.lib_dirs, true);
         defines(c, pk.c.defines);
         if (const Json *h = c.get("hooks")) {
             if (h->kind != Json::Kind::boolean) D.error("B001", span(file, *h), "\"hooks\" must be true or false");
@@ -929,6 +930,27 @@ TEST("外部包的 dir：同一个压缩包里的两个包各是各的、只下�
     bad.load_packages(path_join(app, "main.bsl"));
     CHECK(bad.diags.errors() > 0);
     fs::remove_directories(dir);
+}
+
+TEST("包的 C 配置：lib_dirs 相对包的目录（链接时 -L）") {
+    llvm::SmallString<128> dir;
+    CHECK(!fs::createUniqueDirectory("basalt-libdirs", dir));
+    std::string root(dir);
+    auto write = [](const std::string &p, StringRef text) {
+        std::error_code ec;
+        llvm::raw_fd_ostream os(p, ec);
+        os << text;
+        return !ec;
+    };
+    CHECK(write(path_join(root, "package.jsonc"), "{ \"name\": \"app\", \"c\": { \"libs\": [\"foo\"], \"lib_dirs\": [\"lib\"] } }\n"));
+    CHECK(write(path_join(root, "main.bsl"), "pub fn main() void {}\n"));
+    Frontend fe;
+    fe.load_packages(path_join(root, "main.bsl"));
+    CHECK_EQ(fe.diags.errors(), 0u);
+    CHECK(!fe.packages.empty() && fe.packages[0].c.libs.size() == 1u && fe.packages[0].c.lib_dirs.size() == 1u);
+    if (!fe.packages.empty() && fe.packages[0].c.lib_dirs.size() == 1u)
+        CHECK(StringRef(fe.packages[0].c.lib_dirs[0]).ends_with("lib") && path::is_absolute(fe.packages[0].c.lib_dirs[0]));
+    fs::remove_directories(root);
 }
 
 TEST("包：名字要能当代码里的名字") {

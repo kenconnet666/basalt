@@ -614,6 +614,7 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer 
             }
             objs.push_back(obj);
         }
+        for (const std::string &d : pk.c.lib_dirs) link.push_back("-L" + d);
         for (const std::string &l : pk.c.libs) link.push_back("-l" + l);
         for (const CModule &m : pk.c.modules)
             for (const std::string &l : m.link) link.push_back("-l" + l);
