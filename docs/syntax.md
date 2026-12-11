@@ -649,6 +649,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量） |
 | `#shuffle(v, .{ 3, 2, 1, 0 })`、`#shuffle(a, b, .{ 0, 4, 1, 5 })` | `shufflevector`：下标是编译期的常量，两个向量时 b 的分量接在 a 后面编号；结果的长度是下标的个数 |
 | `#select(mask, a, b)` | 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播 |
+| `#bitmask(m)` | bool 向量（比较的结果）→ `uN`，第 i 个分量是第 i 位（`bitcast <N x i1>`，x86 上选成 `vpmovmskb` 这类；同 Zig 把 `@Vector(N, bool)` `@bitCast` 成 `uN`；第十一批移植 rope 时加的） |
 | `#reduce_add` / `_mul` / `_min` / `_max` / `_and` / `_or` / `_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
 | 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播 |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
@@ -1247,6 +1248,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#return_address()` / `#frame_address()` | 返回地址 / 帧地址 | `llvm.returnaddress` / `frameaddress` |
 | `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
 | `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |
+| `#deposit_bits(x, mask)` / `#extract_bits(x, mask)` | x 的低位依次放进 mask 置位的地方 / 反过来把 mask 置位处的位收到低位（u32、u64；“第 n 个置位在哪”是 `#ctz(#deposit_bits(1 << n, m))`；第十一批移植 rope 时加的） | LLVM 通用的 `llvm.pdep` / `llvm.pext`（x86-64-v3 上选成 BMI2 的 `pdep` / `pext`） |
 
 ## 12. 泛型
 

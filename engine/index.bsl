@@ -4,3 +4,4 @@
 pub import .text.diff;
 pub import .text.sum_tree;
 pub import .text.patch;
+pub import .text.rope;

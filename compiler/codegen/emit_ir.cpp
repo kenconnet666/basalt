@@ -2435,6 +2435,12 @@ private:
         case hir::Intr::byte_swap: return {b_.CreateUnaryIntrinsic(I::bswap, v[0].a)};
         case hir::Intr::rotl: case hir::Intr::rotr:
             return {b_.CreateIntrinsic(x->op == hir::Intr::rotl ? I::fshl : I::fshr, {v[0].a->getType()}, {v[0].a, v[0].a, v[1].a})};
+        case hir::Intr::deposit_bits: case hir::Intr::extract_bits: // LLVM 23 通用的 llvm.pdep / pext（x86-64-v3 上选成 BMI2 的 pdep / pext）
+            return {b_.CreateIntrinsic(x->op == hir::Intr::deposit_bits ? I::pdep : I::pext, {v[0].a->getType()}, {v[0].a, v[1].a})};
+        case hir::Intr::bitmask: { // <N x i1> 直接 bitcast 成 iN（x86 上选成 movemsk）
+            auto *mt = cast<VectorType>(x->args[0]->type);
+            return {b_.CreateBitCast(v[0].a, b_.getIntNTy(mt->len))};
+        }
         case hir::Intr::expect:
             if (x->args.size() == 3) {
                 double p = cast<hir::FloatConst>(x->args[2])->value;

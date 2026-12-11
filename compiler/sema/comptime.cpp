@@ -852,6 +852,12 @@ private:
         auto *rt = dyn_cast<VectorType>(x->type);
         switch (x->op) {
         case hir::Intr::splat: return lanes(rt->len, [&](u64) { return copy(v[0]); });
+        case hir::Intr::bitmask: { // bool 向量 → 每个分量一位
+            APInt bits(std::max(1u, (unsigned)v[0].len), 0);
+            for (u64 i = 0; i < v[0].len; i++)
+                if (v[0].items[i].kind == CK::bool_ && v[0].items[i].b) bits.setBit((unsigned)i);
+            return mk_int(x->type, bits);
+        }
         case hir::Intr::select:
             return lanes(rt->len, [&](u64 i) {
                 const CtVal &m = lane(v[0], i);
@@ -979,6 +985,21 @@ private:
         }
         case hir::Intr::bit_reverse: return ints() ? mk_int(t0, fit(v[0].i, t0).reverseBits()) : CtVal{};
         case hir::Intr::byte_swap: return ints() ? mk_int(t0, fit(v[0].i, t0).byteSwap()) : CtVal{};
+        case hir::Intr::deposit_bits: case hir::Intr::extract_bits: { // 逐位：pdep 把 x 的低位依次放进 mask 的置位处，pext 反过来
+            if (!ints()) return {};
+            APInt src = fit(v[0].i, t0), mask = fit(v[1].i, t0), out(src.getBitWidth(), 0);
+            unsigned k = 0;
+            for (unsigned b = 0; b < mask.getBitWidth(); b++) {
+                if (!mask[b]) continue;
+                if (x->op == hir::Intr::deposit_bits) {
+                    if (src[k]) out.setBit(b);
+                } else if (src[b]) {
+                    out.setBit(k);
+                }
+                k++;
+            }
+            return mk_int(t0, out);
+        }
         case hir::Intr::rotl: case hir::Intr::rotr: {
             if (!ints()) return {};
             APInt a = fit(v[0].i, t0);

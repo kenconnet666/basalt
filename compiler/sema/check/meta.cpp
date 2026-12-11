@@ -372,6 +372,17 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         }
         return make(a->type, name == "bit_reverse" ? hir::Intr::bit_reverse : hir::Intr::byte_swap, {a});
     }
+    if (name == "deposit_bits" || name == "extract_bits") { // #deposit_bits(x, mask)：x 的低位依次放进 mask 置位的地方（pdep）；#extract_bits 反过来（pext）
+        if (!takes(2, 2) || !(a = int_arg(args[0]))) return error_expr(s);
+        unsigned bits = cast<IntType>(a->type)->bits;
+        if (cast<IntType>(a->type)->is_signed || (bits != 32 && bits != 64)) {
+            D.error("S002", args[0]->span, "'#" + name.str() + "' takes u32 or u64, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        c = expr(args[1], a->type);
+        if (c->type->kind == TK::error) return error_expr(s);
+        return make(a->type, name == "deposit_bits" ? hir::Intr::deposit_bits : hir::Intr::extract_bits, {a, c});
+    }
     if (name == "rotl" || name == "rotr") { // 位数按 x 的位宽取模
         if (!takes(2, 2) || !(a = int_arg(args[0]))) return error_expr(s);
         c = check(args[1], nullptr);
@@ -1369,7 +1380,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
-        "rotl", "rotr", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
+        "rotl", "rotr", "deposit_bits", "extract_bits", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
         // 控制、测试、调试
         "expect", "expect_error", "likely", "unlikely", "assume", "trap", "breakpoint", "panic", "tail", "prefetch",
         "return_address", "frame_address", "call", "write",

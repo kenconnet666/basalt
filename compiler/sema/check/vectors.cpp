@@ -224,6 +224,17 @@ hir::Expr *Checker::vector_builtin(const BuiltinCall *b) {
         D.error("S002", n->span, "'#" + name.str() + "' takes a " + (matrix == 1 ? "#Matrix" : matrix == 0 ? "#Vector" : "#Vector or #Matrix") + ", found " + type_name(e->type));
         return nullptr;
     };
+    if (name == "bitmask") { // #bitmask(m)：bool 向量（比较的结果）的每个分量一位，第 i 个分量是第 i 位（同 Zig 把 @Vector(N, bool) @bitCast 成 uN）
+        if (!takes(1, 1)) return error_expr(s);
+        hir::Expr *m = vec_arg(args[0], 0);
+        if (!m) return error_expr(s);
+        auto *mt = cast<VectorType>(m->type);
+        if (mt->elem->kind != TK::bool_ || mt->is_matrix()) {
+            D.error("S002", args[0]->span, "'#bitmask' takes a bool vector (a comparison of vectors), found " + type_name(mt));
+            return error_expr(s);
+        }
+        return make(T.int_t(mt->len, false), hir::Intr::bitmask, {m});
+    }
     if (name == "splat") { // #splat(V, x)：x 落到分量的类型上
         if (!takes(2, 2)) return error_expr(s);
         VectorType *vt = vec_type(args[0], -1);

@@ -407,6 +407,8 @@ enum class Intr : u8 {
     cmpxchg,                               // {p, 期望, 新, 成功的序, 失败的序, weak}：?T，成功是 null、失败是当前的值
     fence, spin_hint,                      // fence {序}；spin_hint 是 x86 的 pause
     bit_reverse, byte_swap, rotl, rotr,    // llvm.bitreverse / bswap / fshl / fshr
+    deposit_bits, extract_bits,            // {x, mask}：llvm.pdep / pext（u32 / u64；x86-64-v3 上是 BMI2 的指令）
+    bitmask,                               // {bool 向量}：每个分量一位的整数（bitcast <N x i1> → iN，x86 上是 movemsk）
     expect,                                // llvm.expect；第三个参数是概率时 expect.with.probability
     int_from_ptr, ptr_from_int, bit_cast,  // 指针和整数互转、按位重新解释（大小一样，检查过）
     assume, trap, breakpoint,              // llvm.assume（debug 档查）/ trap / debugtrap

@@ -159,6 +159,7 @@ pub const SumTree(T: type) = struct {
     }
 
     // 按单调谓词切成两棵（消耗这棵，之后它是空的）：goes_left(到这一项为止的前缀摘要) 为真的项（一段前缀）去左边，其余去右边。O(log² n)
+    @releases
     pub fn split(self: *Self, a: mem.Allocator, goes_left: Fn(*const T.Summary) bool) Halves {
         const r = self.root orelse return .{ .left = .{}, .right = .{} };
         self.* = .{};

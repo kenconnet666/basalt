@@ -36,6 +36,7 @@ pub const List(T: type) = struct {
     }
 
     // 交出装着的那些（按长度重新分配，调用方 mem.free）；之后 List 是空的
+    @releases
     pub fn to_owned_slice(self: *Self, a: mem.Allocator) mem.Error![]T {
         const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.* = .{};
