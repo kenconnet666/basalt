@@ -308,9 +308,9 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 
 | 情况 | 怎么办 |
 |---|---|
-| 组里套组 | 可以；里面的组继承外面的取消：外面取消了，里面的也取消 |
-| 组已经取消了还 `spawn` | 任务不跑，它的 `Future` 直接是 `error.canceled` |
-| `Future` 没人 `await` | 组照样等它做完；它的错误算组的错误（返回第一个） |
+| 组里套组 | 可以；里面的组继承外面的取消：外面取消了，里面的也取消（第十三批做了：任务里起的组以那个任务所在的组为父，`is_canceled` 看祖先） |
+| 组已经取消了还 `spawn` | 任务不跑，它的结果没有定义（不要 `wait`；起之前看 `g.is_canceled()`） |
+| `Future` 没人 `wait` | 组照样等它做完；它返回了错误时 `group` 交出 `error.task_failed`（第十三批做了；自己定的：各个任务的错误集不一样，组的错误集装不下任意一个任务的错误，要具体的错误就 `wait` 它） |
 | `await` 两次 | 返回同一个结果（同 Zig） |
 | 组结束后还用它的 `Future` | `Future` 的内存归组，组结束就没了：debug 档带代数号查，用到就 panic |
 | 任务里 panic | 程序里结束进程（打出任务的函数名、线程）；测试里也结束（不在测试线程上，`longjmp` 跨不了线程），打出是哪个测试 |

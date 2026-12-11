@@ -14,9 +14,10 @@
 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
 公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
 threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（可重复、好查问题）。
+取消往里传：任务里起的组以那个任务所在的组为父，外面的组取消了，里面的组没开始的任务也不跑（is_canceled 看到祖先）。
+任务返回了错误、没人 wait 它：组结束时 group 交出 error.task_failed（不悄悄丢掉；要具体的错误就 wait 那个 Future）。
 边界：Future 归组管，组结束后再用是错的；任务里 panic 结束进程；数据竞争不查。
-还没做（std.md 第 3.1 节）：优先级、run_on(.main)、取消向里面的组传、没人 await 的 Future 的错误算组的错误、
-debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
+还没做（std.md 第 3.1 节）：优先级、run_on(.main)、debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
 *//
 
 import std.core.mem;
@@ -209,17 +210,31 @@ pub const Future(F: type, A: type) = struct {
     args: A,
     result: #return_type(F),
     done: u32 = 0,
+    failed: u32 = 0, // 返回了错误
+    waited: u32 = 0, // 有人 wait 过（看到了错误）
     group: *Group,
 
     fn exec(p: ?*anyopaque) void {
         const self = p.? as *Self;
+        const outer = current_group; // 任务里起的组以这个组为父（help 时会套着跑别的任务：存下、换回）
+        current_group = self.group;
         if (#return_type(F) == void) {
             #call(self.f, self.args);
         } else {
             self.result = #call(self.f, self.args);
+            if (#type_kind(#return_type(F)) == .error_union) {
+                if (self.result) |_| {} else |_| #atomic_store(&self.failed, 1, .relaxed);
+            }
         }
+        current_group = outer;
         #atomic_store(&self.done, 1, .release);
         self.group.pending.done();
+    }
+
+    // 返回了错误、没人 wait 过
+    fn unobserved(p: ?*anyopaque) bool {
+        const self = p.? as *Self;
+        return #atomic_load(&self.failed, .relaxed) != 0 and #atomic_load(&self.waited, .relaxed) == 0;
     }
 
     fn destroy(p: ?*anyopaque, a: mem.Allocator) void {
@@ -227,6 +242,7 @@ pub const Future(F: type, A: type) = struct {
     }
 
     pub fn wait(self: *Self) #return_type(F) {
+        #atomic_store(&self.waited, 1, .relaxed);
         const pool = self.group.pool;
         var idle: u32 = 0;
         while (#atomic_load(&self.done, .acquire) == 0) {
@@ -252,33 +268,35 @@ pub const Future(F: type, A: type) = struct {
 const Owned = struct {
     p: ?*anyopaque,
     free: *fn (?*anyopaque, mem.Allocator) void,
+    unobserved: *fn (?*anyopaque) bool,
 };
+
+threadlocal var current_group: ?*Group = null; // 这个线程正在跑的任务属于哪个组（没有是 null）
 
 // 结构化的任务组：group(&pool) |g| { … } 结束时等组里的全部做完、放掉它们的 Future
 pub const Group = struct {
     pool: *Pool,
+    parent: ?*Group = null, // 任务里起的组：那个任务所在的组（取消往里传）
     pending: sync.WaitGroup = .{},
     canceled: atomic.Atomic(bool) = .{},
     owned: sync.Locked(collections.List(Owned)) = .{ .value = .{} },
+    unobserved: bool = false, // wait 时查到：有任务返回了错误、没人 wait 它
 
     // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
     pub fn spawn(self: *Group, f: $F, args: $A) mem.Error!*Future(F, A) {
         const a = self.pool.a;
         const fut = try mem.create(a, Future(F, A));
-        fut.task = .{ .run = Future(F, A).exec, .data = fut };
-        fut.f = f;
-        fut.args = args;
-        fut.done = 0;
-        fut.group = self;
+        // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
+        fut.* = .{ .task = .{ .run = Future(F, A).exec, .data = fut }, .f = f, .args = args, .result = undefined, .group = self };
         {
             var g = self.owned.lock();
             defer g.deinit();
-            g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy }) catch |e| {
+            g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved }) catch |e| {
                 mem.destroy(a, fut);
                 return e;
             };
         }
-        if (self.canceled.load(.acquire)) {
+        if (self.is_canceled()) {
             #atomic_store(&fut.done, 1, .release);
             return fut;
         }
@@ -292,30 +310,43 @@ pub const Group = struct {
         self.canceled.store(true, .release);
     }
 
+    // 这个组或者它外面的哪个组取消了
     pub fn is_canceled(self: *const Group) bool {
-        return self.canceled.load(.acquire);
+        var g: ?*const Group = self;
+        while (g) |x| {
+            if (x.canceled.load(.acquire)) return true;
+            g = x.parent;
+        }
+        return false;
     }
 
-    // 等组里的全部做完（等的时候这个线程也干活），放掉 Future
+    // 等组里的全部做完（等的时候这个线程也干活），放掉 Future；再调一次什么都不做。
+    // 有任务返回了错误、没人 wait 它时设上 unobserved
     pub fn wait(self: *Group) void {
         while (#atomic_load(&self.pending.pending, .acquire) != 0) {
             if (!self.pool.help()) thread.yield_now();
         }
         var g = self.owned.lock();
-        const owned = g.value.items;
-        for (owned) |o| o.free(o.p, self.pool.a);
+        defer g.deinit();
+        for (g.value.items) |o| {
+            if (o.unobserved(o.p)) self.unobserved = true;
+            o.free(o.p, self.pool.a);
+        }
         g.value.deinit(self.pool.a);
-        g.deinit();
+        g.value.* = .{};
     }
 };
 
 // 任务组：块里起的任务在块结束时全部做完；块里 try 出错时取消还没开始的、等在跑的跑完，再把错误交出去
-//（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer）
+//（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer；块里的 return 也经过 defer 等完）；
+// 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
 pub inline fn group(pool: *Pool, body: Fn(*Group) void) !void {
-    var g = Group{ .pool = pool };
+    var g = Group{ .pool = pool, .parent = current_group };
     defer g.wait();
     errdefer g.cancel();
     body(&g);
+    g.wait();
+    if (g.unobserved) return error.task_failed;
 }
 
 // ---------------------------------------------------------------- parallel_for

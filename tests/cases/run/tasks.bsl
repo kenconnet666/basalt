@@ -1,9 +1,12 @@
 // 任务池（std.md 第 3.1 节）：结构化的任务组（函数 + 参数元组、await 拿结果、块结束时全部做完）、任务里再起任务、
-// parallel_for 切块并行；threads = 0 时就地按顺序跑；块里出错时取消、把错误交出去
+// parallel_for 切块并行；threads = 0 时就地按顺序跑；块里出错时取消、把错误交出去；没人 wait 的任务的错误算组的（task_failed）；
+// 取消往里传（任务里起的组看得到外面的组取消了）
 // #output: group 55 832040 fib 832040
 // #output: parallel 1000000 499999500000
 // #output: inline 1+2+3
 // #output: error boom
+// #output: unobserved task_failed observed none
+// #output: cancel outer 0 nested 0
 import std.core.io;
 import std.core.mem;
 import std.core.tasks;
@@ -88,4 +91,39 @@ pub fn main() !void {
     io.println($"inline {order[0..1]}+{order[1..2]}+{order[2..3]}");
 
     if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
+
+    // 没人 wait 的任务返回了错误：组交出 error.task_failed；wait 过的不算
+    const unobserved: []const u8 = if (tasks.group(pool) |g| {
+        if (g.spawn(fails, .{2 as u32})) |_| {} else |_| {}
+    }) |_| "none" else |e| #error_name(e);
+    const observed: []const u8 = if (tasks.group(pool) |g| {
+        const f = g.spawn(fails, .{2 as u32}) catch return;
+        if (f.wait()) |_| {} else |_| {}
+    }) |_| "none" else |e| #error_name(e);
+    io.println($"unobserved {unobserved} observed {observed}");
+
+    // 取消往里传：外面的组取消了，任务里起的组没开始的任务不跑
+    var ran = atomic.Atomic(u32){};
+    tasks.group(solo) |outer| {
+        outer.cancel();
+        _ = try outer.spawn(inner_work, .{ solo, &ran });
+    } catch {};
+    var started = atomic.Atomic(u32){};
+    tasks.group(solo) |outer| {
+        _ = try outer.spawn(cancel_then_spawn, .{ solo, outer, &started });
+    } catch {};
+    io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
+}
+
+fn inner_work(pool: *tasks.Pool, ran: *atomic.Atomic(u32)) void {
+    _ = ran.fetch_add(1, .relaxed);
+    _ = pool;
+}
+
+// 任务里先取消它所在的组，再起一个里面的组：里面的组看得到外面取消了，起的任务不跑
+fn cancel_then_spawn(pool: *tasks.Pool, outer: *tasks.Group, started: *atomic.Atomic(u32)) void {
+    outer.cancel();
+    tasks.group(pool) |inner| {
+        if (inner.spawn(inner_work, .{ pool, started })) |_| {} else |_| {}
+    } catch {};
 }
