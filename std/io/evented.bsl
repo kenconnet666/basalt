@@ -20,6 +20,7 @@ import std.mem;
 import std.time;
 import std.co;
 import std.sync;
+import std.thread;
 import std.collections.{Deque, PriorityQueue, List, HashMap};
 
 pub const InitError = error{ system_resources, out_of_memory };
@@ -34,7 +35,7 @@ fn timer_less(a: *const Timer, b: *const Timer) bool {
 const Waiter = struct { addr: *const u32, fiber: *co.Fiber };
 
 // 停下来的协程在等什么（放在它自己的栈上，fiber.sched 指着）：取消时照它撤
-const WaitKind = enum(u8) { timer, futex, os, process }; // futex、process 不响应取消
+const WaitKind = enum(u8) { timer, futex, os, uncancelable }; // futex、uncancelable（等子进程、等另一个线程）不响应取消
 const Wait = struct {
     kind: WaitKind,
     seq: u64, // 计时器的序号
@@ -70,6 +71,12 @@ pub const Evented = struct {
     seq: u64,
     port: ?*anyopaque, // Windows：完成端口
     ring: Uring, // Linux：io_uring（fd < 0：没有，直接做）
+    // Linux：别的线程叫醒循环里的协程——记进 remote（带锁）、写 eventfd；循环里一直挂着一个对它的 READ（第一次用时挂上）
+    wake_fd: i32,
+    wake_buf: u64,
+    wake_armed: bool,
+    remote_lock: sync.Mutex,
+    remote: List(*co.Fiber),
 
     pub const Options = struct {
         stack_size: usize = 256 * 1024, // spawn 起的协程的栈
@@ -92,6 +99,11 @@ pub const Evented = struct {
             .seq = 0,
             .port = null,
             .ring = Uring.none(),
+            .wake_fd = -1,
+            .wake_buf = 0,
+            .wake_armed = false,
+            .remote_lock = .{},
+            .remote = .{},
         };
         if (builtin.os == .windows) {
             ev.port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
@@ -109,10 +121,12 @@ pub const Evented = struct {
         self.files.deinit(self.a);
         self.socks.deinit(self.a);
         self.dead_timers.deinit(self.a);
+        self.remote.deinit(self.a);
         if (builtin.os == .windows) {
             _ = CloseHandle(self.port);
         } else {
-            self.ring.deinit();
+            self.ring.deinit(); // 挂着的 eventfd 的 READ 跟着环一起没
+            if (self.wake_fd >= 0) _ = close(self.wake_fd);
         }
     }
 
@@ -380,6 +394,75 @@ pub const Evented = struct {
         sync.futex_wake(addr, all); // 不在协程里等的（退回阻塞的做法）
     }
 
+    // ---------------------------------------------------------------- 交给别的线程
+
+    /// 在一个新线程上跑 start(ctx)，这个协程让出等它做完（做完时 Windows 投完成包、Linux 写 eventfd 叫醒循环）。
+    /// 不在协程里、起不了线程、Linux 没有 io_uring 时就在这个线程上跑。自己定的：一次一个线程（DNS、阻塞的 C 库每次本来就是毫秒级），
+    /// 要大量的时候再接线程池
+    pub fn call_blocking(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
+        const cur = self.me();
+        if (cur == null or (builtin.os != .windows and !self.arm_wake())) {
+            start(ctx);
+            return;
+        }
+        const fib = cur.?;
+        var job = Remote{ .op = .{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 }, .start = start, .ctx = ctx, .ev = self };
+        if (thread.spawn(mem.gpa(), .{}, run_remote, .{&job})) |t| {
+            var th = t;
+            th.detach();
+        } else |_| {
+            start(ctx);
+            return;
+        }
+        self.in_flight += 1;
+        var w = Wait{ .kind = .uncancelable, .seq = 0, .handle = 0, .op = 0 };
+        park_on(fib, &w);
+    }
+
+    /// 从别的线程叫醒循环里等着的协程（它已经计进 in_flight、停在 park 上）：Windows 把 op 投进完成端口，
+    /// Linux 记进 remote、写 eventfd。叫完就不能再碰 op（协程可能已经接着跑了）
+    fn wake_from_thread(self: *Evented, op: *WinOp) void {
+        if (builtin.os == .windows) {
+            _ = PostQueuedCompletionStatus(self.port, 0, 0, &op.ov);
+        } else {
+            const fib = op.fiber;
+            {
+                scope g = self.remote_lock.lock();
+                self.remote.push(self.a, fib) catch #panic("io.Evented: out of memory");
+            }
+            const one: u64 = 1;
+            _ = write(self.wake_fd, &one, 8);
+        }
+    }
+
+    // Linux：建 eventfd、在环里挂上对它的 READ（user_data 是 1，完成时 wait 认得）；在 run 以后第一次用时做（要地址不再变的 wake_buf）
+    fn arm_wake(self: *Evented) bool {
+        if (self.ring.fd < 0) return false;
+        if (self.wake_fd < 0) {
+            self.wake_fd = eventfd(0, 0x80000); // EFD_CLOEXEC
+            if (self.wake_fd < 0) return false;
+        }
+        if (!self.wake_armed) {
+            self.ring.submit(wake_mark, 22, self.wake_fd, #int_from_ptr(&self.wake_buf), 8, 0, 0); // IORING_OP_READ
+            self.wake_armed = true;
+        }
+        return true;
+    }
+
+    // Linux：eventfd 可读了：别的线程叫的协程都放回就绪队列，再把 READ 挂上
+    fn drain_remote(self: *Evented) void {
+        {
+            scope g = self.remote_lock.lock();
+            for (self.remote.items) |f| {
+                self.in_flight -= 1;
+                self.push_ready(f);
+            }
+            self.remote.clear();
+        }
+        self.wake_armed = false;
+        _ = self.arm_wake();
+    }
+
     // ---------------------------------------------------------------- 子进程
 
     /// Windows：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
@@ -415,7 +498,7 @@ pub const Evented = struct {
             var wh: ?*anyopaque = null;
             if (RegisterWaitForSingleObject(&wh, #ptr_from_int(*anyopaque, c.handle as usize), process_exited, &pw, 0xFFFFFFFF, 0x8) == 0) return wait_blocking(c); // WT_EXECUTEONLYONCE
             self.in_flight += 1;
-            var w = Wait{ .kind = .process, .seq = 0, .handle = 0, .op = 0 };
+            var w = Wait{ .kind = .uncancelable, .seq = 0, .handle = 0, .op = 0 };
             park_on(fib, &w);
             _ = UnregisterWaitEx(wh, #ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF)); // 等回调返回（它已经投过完成包了）
             return finish_windows(c);
@@ -427,7 +510,7 @@ pub const Evented = struct {
             var op = UOp{ .fiber = fib, .res = 0 };
             self.ring.submit(#int_from_ptr(&op), 6, pidfd, 0, 0, 0, 1); // IORING_OP_POLL_ADD，POLLIN：进程结束时 pidfd 可读
             self.in_flight += 1;
-            var w = Wait{ .kind = .process, .seq = 0, .handle = 0, .op = 0 };
+            var w = Wait{ .kind = .uncancelable, .seq = 0, .handle = 0, .op = 0 };
             park_on(fib, &w);
             return wait_blocking(c); // 已经结束了：waitpid 马上收掉
         }
@@ -646,6 +729,17 @@ const WinOverlapped = struct { internal: u64, internal_high: u64, offset: u32, o
 const WinOp = struct { ov: WinOverlapped, fiber: *co.Fiber, status: u32, bytes: u32 };
 const OverlappedEntry = struct { key: usize, overlapped: ?*WinOverlapped, internal: usize, bytes: u32 };
 
+// 交给另一个线程跑的一件事（在等它的协程的栈上）：op 在最前面，Windows 投进完成端口的就是它
+const Remote = struct { op: WinOp, start: *fn (?*anyopaque) void, ctx: ?*anyopaque, ev: *Evented };
+
+fn run_remote(job: *Remote) void {
+    job.start(job.ctx);
+    job.ev.wake_from_thread(&job.op);
+}
+
+// Linux：挂在环里的 eventfd 的 READ 的 user_data（UOp 的地址至少按 4 对齐，取消请求是 0）
+const wake_mark: usize = 1;
+
 // 等子进程结束：线程池的回调把 op 作为完成包投进完成端口（op 在最前面：完成包里的 OVERLAPPED 指针就是它）
 const ProcWait = struct { op: WinOp, port: ?*anyopaque };
 
@@ -860,6 +954,10 @@ const Uring = struct {
         while (head != tail) : (head +%= 1) {
             const cqe = #ptr_from_int(*Cqe, self.ring + (self.cq_off.cqes as usize) + ((head & self.cq_mask) as usize) * 16);
             if (cqe.user_data == 0) continue; // 取消请求自己的完成（被取消的那个另有一个）
+            if (cqe.user_data == wake_mark) { // 别的线程写了 eventfd
+                ev.drain_remote();
+                continue;
+            }
             const op = #ptr_from_int(*UOp, cqe.user_data as usize);
             op.res = cqe.res;
             ev.in_flight -= 1;
@@ -873,3 +971,5 @@ extern fn syscall(n: i64, ...) i64;
 extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 地址当整数：MAP_FAILED 是 -1
 extern fn munmap(addr: usize, len: usize) i32;
 extern fn close(fd: i32) i32;
+extern fn eventfd(initval: u32, flags: i32) i32;
+extern fn write(fd: i32, data: *const u64, n: usize) isize;

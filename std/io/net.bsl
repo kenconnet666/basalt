@@ -9,9 +9,12 @@
 //!
 //! 边界：TCP_NODELAY 默认开；Linux 写给已经关了的对方不发 SIGPIPE（MSG_NOSIGNAL），返回 error.connection_reset；监听的套接字
 //! 开 SO_REUSEADDR（Linux；Windows 的这个选项意思不一样，不开）；Windows 第一次用时 WSAStartup（不 WSACleanup，进程结束时收）。
-//! 还没做：DNS（getaddrinfo 放线程池）、UDP、本地管道（命名管道 / Unix 域套接字）、IPv4 / IPv6 双栈监听、shutdown、超时和取消。
+//! DNS：io.lookup(io, a, "example.com", 443) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
+//! 还没做：UDP、本地管道（命名管道 / Unix 域套接字）、IPv4 / IPv6 双栈监听、shutdown。
 
 import builtin;
+import std.mem;
+import std.collections.{List};
 
 pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed, canceled };
 
@@ -147,6 +150,73 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
 }
 
 /// 套接字：Windows 的 SOCKET、Linux 的 fd
+/// 查主机名（DNS、hosts 文件）得到它的地址：按系统排好的顺序，端口都填 port；从 a 分配（用完 mem.free）。
+/// 在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available
+pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) NetError![]Address {
+    return run_blocking(io, lookup_sync, .{ a, host, port });
+}
+
+/// 同 lookup，在调用的线程上查
+pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Address {
+    if (host.len == 0 or host.len >= 256) return error.address_not_available;
+    var name: [256]u8 = undefined;
+    for (host, 0..) |c, i| {
+        if (c == 0) return error.address_not_available;
+        name[i] = c;
+    }
+    name[host.len] = 0;
+    var out: List(Address) = .{};
+    errdefer out.deinit(a);
+    if (builtin.os == .windows) {
+        wsa_init();
+        var hints = #zero(WinAddrInfo);
+        hints.socktype = 1; // SOCK_STREAM：一个地址只给一次
+        var res: ?*WinAddrInfo = null;
+        const r = win_getaddrinfo(&name, null, &hints, &res);
+        if (r != 0) return if (r == 11001 or r == 11004) error.address_not_available else error.net_failed; // WSAHOST_NOT_FOUND / WSANO_DATA
+        defer win_freeaddrinfo(res);
+        var p = res;
+        while (p) |ai| {
+            if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch return error.system_resources;
+            p = ai.next;
+        }
+    } else {
+        var hints = #zero(PosixAddrInfo);
+        hints.socktype = 1;
+        var res: ?*PosixAddrInfo = null;
+        const r = posix_getaddrinfo(&name, null, &hints, &res);
+        if (r != 0) return if (r == -2 or r == -5) error.address_not_available else error.net_failed; // EAI_NONAME / EAI_NODATA
+        defer posix_freeaddrinfo(res);
+        var p = res;
+        while (p) |ai| {
+            if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch return error.system_resources;
+            p = ai.next;
+        }
+    }
+    if (out.items.len == 0) return error.address_not_available;
+    return out.to_owned_slice(a) catch return error.system_resources;
+}
+
+// sockaddr_in / sockaddr_in6 → Address（别的地址族是 null）
+fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
+    const b = sa orelse return null;
+    const family = (b[0] as u16) | ((b[1] as u16) << 8);
+    var ip = #zero([16]u8);
+    if (family == 2) {
+        for (0..4) |k| ip[k] = b[4 + k];
+        return Address{ .v6 = false, .ip = ip, .port = port };
+    }
+    if (family == (if (builtin.os == .windows) 23 else 10)) {
+        for (0..16) |k| ip[k] = b[8 + k];
+        return Address{ .v6 = true, .ip = ip, .port = port };
+    }
+    return null;
+}
+
+// struct addrinfo：Windows 和 Linux 的 canonname / addr 顺序不一样
+const WinAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: usize, canonname: ?[*]u8, addr: ?*const [28]u8, next: ?*WinAddrInfo };
+const PosixAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, addr: ?*const [28]u8, canonname: ?[*]u8, next: ?*PosixAddrInfo };
+
 pub const Socket = struct { handle: i64 };
 
 pub const TcpListener = struct {
@@ -437,6 +507,8 @@ extern fn closesocket(s: u64) i32;
 @link_name("send") extern fn win_send(s: u64, buf: [*]const u8, len: i32, flags: i32) i32;
 @link_name("setsockopt") extern fn win_setsockopt(s: u64, level: i32, name: i32, val: *const anyopaque, len: i32) i32;
 @link_name("getsockname") extern fn win_getsockname(s: u64, addr: *[28]u8, len: *i32) i32;
+@link_name("getaddrinfo") extern fn win_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const WinAddrInfo, res: *?*WinAddrInfo) i32;
+@link_name("freeaddrinfo") extern fn win_freeaddrinfo(res: ?*WinAddrInfo) void;
 
 // Linux（glibc）
 @link_name("socket") extern fn posix_socket(af: i32, kind: i32, proto: i32) i32;
@@ -448,5 +520,7 @@ extern fn closesocket(s: u64) i32;
 @link_name("send") extern fn posix_send(fd: i32, buf: [*]const u8, len: usize, flags: i32) isize;
 @link_name("setsockopt") extern fn posix_setsockopt(fd: i32, level: i32, name: i32, val: *const anyopaque, len: u32) i32;
 @link_name("getsockname") extern fn posix_getsockname(fd: i32, addr: *[28]u8, len: *u32) i32;
+@link_name("getaddrinfo") extern fn posix_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const PosixAddrInfo, res: *?*PosixAddrInfo) i32;
+@link_name("freeaddrinfo") extern fn posix_freeaddrinfo(res: ?*PosixAddrInfo) void;
 @link_name("close") extern fn posix_close(fd: i32) i32;
 extern fn __errno_location() *i32;

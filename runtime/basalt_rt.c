@@ -19,6 +19,7 @@
 
 #ifndef _WIN32
 #include <dirent.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -573,7 +574,32 @@ typedef struct BsDebugBlock {
     uint32_t pc_count;
 } BsDebugBlock;
 
+// 调试分配器的锁：测试里起的线程（阻塞版的任务组、std.tasks）也从它分配。临界区只是记一块 / 找一块，自旋一会儿再让出线程
+typedef struct BsSpinLock {
+    uint32_t held;
+} BsSpinLock;
+
+static void bs_spin_lock(BsSpinLock *l) {
+    unsigned spins = 0;
+    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&l->held, __ATOMIC_RELAXED)) {
+            if (++spins < 64) {
+                __builtin_ia32_pause();
+            } else {
+#ifdef _WIN32
+                SwitchToThread();
+#else
+                sched_yield();
+#endif
+            }
+        }
+    }
+}
+
+static void bs_spin_unlock(BsSpinLock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }
+
 typedef struct BsDebugAlloc {
+    BsSpinLock lock;
     BsDebugBlock *blocks;
     uint32_t count, cap;
     size_t bytes; // 现在还没放的字节数
@@ -582,33 +608,46 @@ typedef struct BsDebugAlloc {
 static uint8_t *bs_debug_alloc(BsDebugAlloc *d, size_t size, size_t align) {
     uint8_t *p = bs_sys_alloc(size, align);
     if (!p) return nullptr;
+    void *pcs[BS_DEBUG_PCS];
+    uint32_t pc_count = bs_capture_stack(pcs, BS_DEBUG_PCS, 1); // 在锁外面抓调用栈
+    bs_spin_lock(&d->lock);
     if (d->count == d->cap) {
         uint32_t cap = d->cap ? d->cap * 2 : 64;
         BsDebugBlock *grown = realloc(d->blocks, cap * sizeof *grown);
-        if (!grown) return p; // 记不下也照样给（只是查不了这一块）
+        if (!grown) { // 记不下也照样给（只是查不了这一块）
+            bs_spin_unlock(&d->lock);
+            return p;
+        }
         d->blocks = grown, d->cap = cap;
     }
     BsDebugBlock *b = &d->blocks[d->count++];
     b->ptr = p, b->size = size;
-    b->pc_count = bs_capture_stack(b->pcs, BS_DEBUG_PCS, 1);
+    memcpy(b->pcs, pcs, sizeof pcs);
+    b->pc_count = pc_count;
     d->bytes += size;
+    bs_spin_unlock(&d->lock);
     return p;
 }
 
 static void bs_debug_free(BsDebugAlloc *d, uint8_t *p, size_t size, size_t align) {
+    bs_spin_lock(&d->lock);
     for (uint32_t i = d->count; i > 0; i--) {
         BsDebugBlock *b = &d->blocks[i - 1];
         if (b->ptr != p) continue;
         if (b->size != size) {
+            size_t had = b->size;
+            bs_spin_unlock(&d->lock);
             char msg[128];
-            snprintf(msg, sizeof msg, "freeing %zu bytes, but the block has %zu (free with the size it was allocated with)", size, b->size);
+            snprintf(msg, sizeof msg, "freeing %zu bytes, but the block has %zu (free with the size it was allocated with)", size, had);
             bs_panic(msg, "?", 0);
         }
         d->bytes -= b->size;
         *b = d->blocks[--d->count];
+        bs_spin_unlock(&d->lock);
         bs_sys_free(p, size, align);
         return;
     }
+    bs_spin_unlock(&d->lock);
     bs_panic("freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)", "?", 0);
 }
 

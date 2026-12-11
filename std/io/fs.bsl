@@ -101,6 +101,8 @@ pub const Io = interface {
     /// 发一些，返回发了几个
     fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize;
     fn close_socket(self: *Self, s: Socket) void;
+    /// 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出协程等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
+    fn call_blocking(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void;
     /// 起子进程（process.bsl；管道的父进程这头用上面的 read / write / close）
     fn process_spawn(self: *Self, cmd: *const Command) ProcessError!Child;
     /// 等子进程结束、收掉它，返回退出码（不响应取消）
@@ -110,6 +112,29 @@ pub const Io = interface {
 };
 
 // ---------------------------------------------------------------- 在 Io 上的辅助
+
+/// 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
+/// 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）
+pub fn run_blocking(io: Io, f: $F, args: $A) #return_type(F) {
+    var job = Blocked(F, A){ .f = f, .args = args, .result = undefined };
+    io.call_blocking(Blocked(F, A).entry, &job);
+    return job.result;
+}
+
+const Blocked(F: type, A: type) = struct {
+    f: F,
+    args: A,
+    result: #return_type(F),
+
+    fn entry(p: ?*anyopaque) void {
+        const self = p.? as *Self;
+        if (#return_type(F) == void) {
+            #call(self.f, self.args);
+        } else {
+            self.result = #call(self.f, self.args);
+        }
+    }
+};
 
 /// 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
@@ -328,6 +353,11 @@ pub const Blocking = struct {
     pub fn close_socket(self: *Blocking, s: Socket) void {
         _ = self;
         close_sock(s);
+    }
+
+    pub fn call_blocking(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
+        _ = self;
+        start(ctx);
     }
 
     pub fn process_spawn(self: *Blocking, cmd: *const Command) ProcessError!Child {

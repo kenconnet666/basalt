@@ -1,10 +1,14 @@
 // 网络（std.md 第 3.3 节）：同一段 TCP 回显的代码跑在阻塞版（一个连接一个线程）和事件版（一个连接一个协程，IOCP / io_uring）上；
-// 端口给 0 让系统挑；对方关了读到 0；连没人听的端口是 error.connection_refused；地址的解析
+// 端口给 0 让系统挑；对方关了读到 0；连没人听的端口是 error.connection_refused；地址的解析；DNS（io.lookup）；
+// io.run_blocking 在另一个线程上跑阻塞的调用，事件版的循环照跑别的协程
 // #output: parse 127.0.0.1:8080 true | [::1]:443 true | bad false false false
 // #output: blocking: 3 clients echoed 18 bytes | refused
+// #output: blocking: localhost true | .invalid true | run_blocking 5, others ran true
 // #output: evented: 3 clients echoed 18 bytes | refused
+// #output: evented: localhost true | .invalid true | run_blocking 5, others ran true
 import std.io;
 import std.mem;
+import std.thread;
 
 fn serve_one(fs: io.Io, l: io.TcpListener) void {
     const c = l.accept(fs) catch return;
@@ -55,6 +59,39 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
         refused = e == error.connection_refused;
     }
     io.print($"{name}: 3 clients echoed {total} bytes | {if (refused) "refused" else "connected?"}\n");
+
+    // DNS：localhost 解析到回环地址（端口填上）；.invalid 保证查不到
+    const addrs = try io.lookup(fs, a, "localhost", 7);
+    defer mem.free(a, addrs);
+    var loopback = addrs.len > 0;
+    for (addrs) |x| loopback = loopback and x.port == 7 and ((!x.v6 and x.ip[0] == 127) or (x.v6 and x.ip[15] == 1));
+    var missing = false;
+    if (io.lookup(fs, a, "no-such-host.invalid", 80)) |xs| {
+        mem.free(a, xs);
+    } else |e| {
+        missing = e == error.address_not_available;
+    }
+    // run_blocking：另一个线程上睡 100 ms 的时候，别的协程（线程）照跑
+    var ticks: u32 = 0;
+    var stop = false;
+    var tg = io.Group.init(fs, a);
+    try tg.spawn(ticker, .{ fs, &ticks, &stop });
+    const sum = io.run_blocking(fs, slow_add, .{ 2 as u32, 3 as u32 });
+    stop = true;
+    tg.wait();
+    io.print($"{name}: localhost {loopback} | .invalid {missing} | run_blocking {sum}, others ran {ticks > 0}\n");
+}
+
+fn slow_add(x: u32, y: u32) u32 {
+    thread.sleep(.from_ms(100));
+    return x + y;
+}
+
+fn ticker(fs: io.Io, ticks: *u32, stop: *bool) void {
+    while (!#atomic_load(stop, .acquire)) {
+        fs.sleep(.from_ms(1)) catch return;
+        _ = #atomic_rmw(ticks, .add, 1, .relaxed);
+    }
 }
 
 pub fn main() !void {

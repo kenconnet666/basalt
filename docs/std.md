@@ -383,8 +383,14 @@ c.resume();                                          // 跑到下一次让出或
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
-- 还没做：DNS、UDP、本地管道、双栈监听、shutdown、子进程的环境变量、文件监视、终端、信号、`select`、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
-  在循环的线程上直接做；别的线程叫醒循环里的协程；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
+- 协程用的锁和队列（`std/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
+  （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
+  `RwLock` / `Condition` / `Barrier` 还没做。
+- `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
+  Windows 投完成包、Linux 写一个挂在 io_uring 里的 eventfd）；自己定的：一次起一个线程（DNS、阻塞的 C 库本来就是毫秒级），要大量时再接线程池。
+  DNS 搭在它上面：`io.lookup(io, a, host, port)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。
+- 还没做：UDP、本地管道、双栈监听、shutdown、子进程的环境变量、文件监视、终端、信号、`select`、Future；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
+  在循环的线程上直接做；别的线程的 futex_wake 叫醒循环里等着的协程（run_blocking 的叫醒做了）；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：
 
