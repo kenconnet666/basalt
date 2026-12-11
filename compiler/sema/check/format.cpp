@@ -288,6 +288,7 @@ hir::Expr *Checker::write_interp(const BuiltinCall *b) {
         return P.make<hir::Undef>(c.eu, s);
     }
     InterpArg arg = ia->second;
+    if (!arg.istr && !arg.value) return P.make<hir::Undef>(c.eu, s); // 外层自己的体只查的那一遍转交来的：没有可展开的
     open_chain(c, s);
     if (arg.value) {
         chain_bytes(c, arg.value);
@@ -299,7 +300,10 @@ hir::Expr *Checker::write_interp(const BuiltinCall *b) {
             }
             FmtSpec ps;
             if (!part.spec.empty() && !parse_spec(part.spec, part.span, ps)) continue;
-            chain_hole(c, in_caller(*pf, [&](Checker &k) { return k.check(part.expr, nullptr); }), ps, part.span);
+            // 洞在交进插值字符串的那一层的调用处算（转交过的是最初那一层）
+            PasteFrame &hf = arg.home ? *arg.home : *pf;
+            Checker &hk = arg.home ? *arg.home_checker : *this;
+            chain_hole(c, hk.in_caller(hf, [&](Checker &k) { return k.check(part.expr, nullptr); }), ps, part.span);
         }
     }
     return close_chain(c);

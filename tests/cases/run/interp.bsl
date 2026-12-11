@@ -11,6 +11,10 @@
 // #output: buffer: n=7 ok=true
 // #output: holes: 5 a 7 b a err bad
 // #output: plain
+// #output: [note] k = 7
+// #output: [note] k+1 = 8
+// #output: [note] k+1 = 8
+// #output: [note] just text
 import std.core.io;
 import std.core.fmt;
 
@@ -89,4 +93,19 @@ pub fn main() void {
     show(true) catch {};
     if (show(false)) |_| {} else |e| io.print($"err {e}\n");
     io.println("plain");
+    // inline fn 把收到的 fmt.Interp 原样交给别的（同一个模块的、std 的）：洞在最初的调用处算，每次展开算一次
+    const k: u32 = 7;
+    note($"k = {k}");
+    twice($"k+1 = {k + 1}");
+    note("just text");
+}
+
+inline fn note(s: fmt.Interp) void {
+    io.print("[note] ");
+    io.println(s); // std 的 inline fn：别的模块
+}
+
+inline fn twice(s: fmt.Interp) void {
+    note(s); // 两层
+    note(s);
 }

@@ -201,10 +201,14 @@ private:
         const Lambda *lambda;
         FnType *sig; // 那个 Fn 参数的签名
     };
+    struct PasteFrame;
     // 交给 fmt.Interp 参数的：插值字符串（洞在 #write 展开时回到调用处查），或者在调用处算好的一个字符串
     struct InterpArg {
         const IString *istr = nullptr;
         hir::Expr *value = nullptr;
+        // 外层 inline fn 把自己收到的再交下去（note(s) 里调 io.println(s)）：洞在最初交进来的那一层的调用处算
+        PasteFrame *home = nullptr;     // 那一层（deque 里的，引用不失效）；空是这一层自己的
+        Checker *home_checker = nullptr; // 贴那一层的 Checker（可能是别的模块的）
     };
     struct PasteFrame {
         hir::WhileStmt *exit; // inline fn 的 return：跳出它

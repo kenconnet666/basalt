@@ -486,9 +486,21 @@ hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir
                 args.interps[rparams[i]->name] = {is, nullptr};
                 continue;
             }
+            if (auto *id = dyn_cast<Ident>(arg)) // 外层 inline fn 的 fmt.Interp 参数原样交下去：洞照旧在最初的调用处算
+                if (PasteFrame *outer = paste_target())
+                    if (auto it = outer->interps.find(id->name); it != outer->interps.end()) {
+                        InterpArg fwd = it->second;
+                        if (!fwd.home) fwd.home = outer, fwd.home_checker = this;
+                        args.interps[rparams[i]->name] = fwd;
+                        continue;
+                    }
             hir::Expr *v = check(arg, nullptr);
             if (auto *p = dyn_cast<PointerType>(v->type); p && !p->many && isa<ArrayType>(p->elem)) v = coerce(v, T.slice(cast<ArrayType>(p->elem)->elem, true)); // &buf
             if (v->type->kind == TK::error) return error_expr(n->span);
+            if (is_interp(v->type)) { // inline fn 自己的体按普通函数查的那一遍：它的 fmt.Interp 参数交下去，只查不展开
+                args.interps[rparams[i]->name] = {};
+                continue;
+            }
             if (!is_string(v->type)) {
                 D.error("S002", arg->span, "this takes a string or an interpolated string, found " + type_name(v->type));
                 return error_expr(n->span);

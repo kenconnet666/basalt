@@ -366,29 +366,19 @@ const Lines = struct {
 
     // 一行：out.add($"…")（插值贴进调用处、直接写进缓冲）
     inline fn add(self: *Lines, s: fmt.Interp) void {
-        if (!self.room()) return;
+        if (self.count >= max_lines or self.buf.items.len >= max_bytes) {
+            self.dropped += 1;
+            return;
+        }
         #write(self as io.Writer, s) catch {};
-        self.end_line();
+        self.buf.push(self.a, '\n') catch {};
+        self.count += 1;
     }
 
     // 出错：这一行加上去，结果标成 isError
     inline fn fail(self: *Lines, s: fmt.Interp) void {
         self.failed = true;
-        if (!self.room()) return;
-        #write(self as io.Writer, s) catch {};
-        self.end_line();
-    }
-
-    // 还能再加一行；满了只数着
-    fn room(self: *Lines) bool {
-        if (self.count < max_lines and self.buf.items.len < max_bytes) return true;
-        self.dropped += 1;
-        return false;
-    }
-
-    fn end_line(self: *Lines) void {
-        self.buf.push(self.a, '\n') catch {};
-        self.count += 1;
+        self.add(s);
     }
 
     fn write(self: *Lines, bytes: []const u8) io.Error!void {
