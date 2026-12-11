@@ -7,7 +7,9 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
 ?T（null）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
 边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
-还没做：出错的路径（users[3].name）、动态的 json.Value、带标签的联合、SIMD 的快速路径（第六批）。
+不知道形状时（第十三批，JSON-RPC 的 id / params、LSP 的 LSPAny）：json.Value 是动态的值（null / 布尔 / 整数 / 浮点 / 字符串 / 数组 / 对象），
+json.Raw 原样留下一个值的文字（先解析外层、知道类型以后再 json.parse 里面那段；写的时候原样写出去）。
+还没做：出错的路径（users[3].name）、带标签的联合、SIMD 的快速路径（第六批）。
 *//
 
 import std.core.mem;
@@ -16,6 +18,37 @@ import std.core.fmt;
 import std.core.collections;
 
 pub const Error = error{ syntax, unexpected_end, invalid_number, invalid_string, wrong_type, missing_field, unknown_field, too_deep, overflow, out_of_memory };
+
+// 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
+pub const Value = union(enum) {
+    nil,
+    boolean: bool,
+    integer: i64,
+    float: f64,
+    string: []const u8,
+    array: []Value,
+    object: []Member,
+
+    // 对象里键是 key 的值（找不到是 null；重复的键取最后一个，同 parse 成结构体）
+    pub fn get(self: Value, key: []const u8) ?Value {
+        if (self != .object) return null;
+        var found: ?Value = null;
+        for (self.object) |m| {
+            if (m.key == key) found = m.value;
+        }
+        return found;
+    }
+};
+
+pub const Member = struct {
+    key: []const u8,
+    value: Value,
+};
+
+// 原样的一段 JSON（一个完整的值，去掉了前后的空白），从分配器拷一份
+pub const Raw = struct {
+    text: []const u8,
+};
 
 pub const Options = struct {
     ignore_unknown: bool = true, // 多出来的字段：false 时报 unknown_field
@@ -32,7 +65,23 @@ pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T
 
 // 放掉 parse 分配的字符串和切片
 pub fn free(T: type, a: mem.Allocator, v: T) void {
-    if (#type_kind(T) == .slice) {
+    if (T == Value) {
+        switch (v) {
+            .string => |x| mem.free(a, x),
+            .array => |xs| {
+                for (xs) |x| free(Value, a, x);
+                mem.free(a, xs);
+            },
+            .object => |ms| {
+                for (ms) |m| {
+                    mem.free(a, m.key);
+                    free(Value, a, m.value);
+                }
+                mem.free(a, ms);
+            },
+            else => {},
+        }
+    } else if (#type_kind(T) == .slice) {
         if (#elem(T) != u8) for (v) |x| free(#elem(T), a, x);
         mem.free(a, v);
     } else if (#type_kind(T) == .optional) {
@@ -210,9 +259,65 @@ pub const Parser = struct {
     }
 };
 
+// 一个不知道形状的值
+fn any(p: *Parser) Error!Value {
+    const c = p.peek();
+    if (c == '{' or c == '[') {
+        p.i += 1;
+        try p.enter();
+        defer p.depth -= 1;
+        if (c == '[') {
+            var items: collections.List(Value) = .{};
+            errdefer items.deinit(p.a);
+            if (!p.eat(']')) {
+                while (true) {
+                    try items.push(p.a, try any(p));
+                    if (p.eat(',')) continue;
+                    try p.expect(']');
+                    break;
+                }
+            }
+            return .{ .array = try items.to_owned_slice(p.a) };
+        }
+        var members: collections.List(Member) = .{};
+        errdefer members.deinit(p.a);
+        if (!p.eat('}')) {
+            while (true) {
+                const key = try p.string();
+                try p.expect(':');
+                try members.push(p.a, .{ .key = key, .value = try any(p) });
+                if (p.eat(',')) continue;
+                try p.expect('}');
+                break;
+            }
+        }
+        return .{ .object = try members.to_owned_slice(p.a) };
+    }
+    if (c == '"') return .{ .string = try p.string() };
+    if (p.word("null")) return Value.nil;
+    if (p.word("true")) return .{ .boolean = true };
+    if (p.word("false")) return .{ .boolean = false };
+    const tok = try p.number();
+    var integral = true;
+    for (tok) |ch| {
+        if (ch == '.' or ch == 'e' or ch == 'E') integral = false;
+    }
+    if (integral) {
+        if (fmt.parse_int(i64, tok, 10)) |n| return .{ .integer = n } else |_| {}
+    }
+    return .{ .float = fmt.parse_f64(tok) catch return p.fail(error.invalid_number) };
+}
+
 // 一个值按 T 解析（按类型分开写成 if / else if 的一串：条件编译期就知道，只查走得到的那支，最后的 else 是不支持的类型）
 fn value(T: type, p: *Parser) Error!T {
-    if (#type_kind(T) == .bool) {
+    if (T == Value) {
+        return try any(p);
+    } else if (T == Raw) {
+        p.ws();
+        const start = p.i;
+        try p.skip();
+        return Raw{ .text = try mem.dupe(p.a, u8, p.s[start..p.i]) };
+    } else if (#type_kind(T) == .bool) {
         if (p.word("true")) return true;
         if (p.word("false")) return false;
         return p.fail(error.wrong_type);
@@ -308,7 +413,35 @@ fn value(T: type, p: *Parser) Error!T {
 
 // 把 v 写成 JSON（紧凑的，没有空白）
 pub fn write(w: io.Writer, v: $T) io.Error!void {
-    if (#type_kind(T) == .bool) {
+    if (T == Raw) {
+        return w.write(v.text);
+    } else if (T == Value) {
+        switch (v) {
+            .nil => return w.write("null"),
+            .boolean => |b| return w.write(if (b) "true" else "false"),
+            .integer => |n| return w.print($"{n}"),
+            .float => |x| return w.print($"{x}"),
+            .string => |str| return write_string(w, str),
+            .array => |xs| {
+                try w.write("[");
+                for (xs, 0..) |x, i| {
+                    if (i > 0) try w.write(",");
+                    try write(w, x);
+                }
+                return w.write("]");
+            },
+            .object => |ms| {
+                try w.write("{");
+                for (ms, 0..) |m, i| {
+                    if (i > 0) try w.write(",");
+                    try write_string(w, m.key);
+                    try w.write(":");
+                    try write(w, m.value);
+                }
+                return w.write("}");
+            },
+        }
+    } else if (#type_kind(T) == .bool) {
         return w.write(if (v) "true" else "false");
     } else if (#type_kind(T) == .int or #type_kind(T) == .float) {
         return w.print($"{v}");

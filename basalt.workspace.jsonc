@@ -3,5 +3,6 @@
 {
   "members": [
     "std/core",
+    "std/jsonrpc",
   ],
 }
