@@ -17,7 +17,7 @@
 
 表从 Unicode 17.0 的字符数据库生成（tools/gen_ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
 边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射的上下文只看希腊文词尾的 Σ（Final_Sigma），
-按语言的只有土耳其语 / 阿塞拜疆语（*_turkic），立陶宛语的保留点没做。
+按语言的只有土耳其语 / 阿塞拜疆语（*_turkic），立陶宛语的保留点不做（用得到的极少）。
 *//
 
 import std.core.mem;
@@ -572,12 +572,20 @@ pub fn is_word(seg: []const u8) bool {
 
 // ---------------------------------------------------------------- 换行（UAX #14）
 
-// 换行的类（顺序同 gen_ucd.py 的 LB；LB1 生成时已经解析好：AI / SG / XX 算 AL、SA 算 CM 或 AL、CJ 算 NS）
+// 换行的类（顺序同 gen_ucd.py 的 LB；LB1 生成时已经解析好：AI / SG / XX 算 AL、SA 算 CM 或 AL；CJ 按选项定，见 lb_unit）
 const Lb = enum(u8) {
     al, bk, cr, lf, nl, sp, zw, zwj, cm, wj, gl, cl, cp, ex, is, sy, op, qu, ns, b2,
     ba, bb, hy, hh, cb, in, nu, pr, po, hl, id, eb, em, jl, jv, jt, h2, h3, ri, ak,
-    ap, as_, vf, vi,
+    ap, as_, vf, vi, cj,
     none, // 开头之前（sot）、末尾之后（eot）
+};
+
+// 换行按语言的定制（UAX #14 第 8 节；默认就是 UAX #14 的默认规则）
+pub const LineBreakOptions = struct {
+    // 日文、中文的小假名这类（CJ）：默认同 NS（前面不断，CSS 的 line-break: strict）；loose 时同 ID（前面能断，CSS 的 normal / loose）
+    cj_loose: bool = false,
+    // 韩文按空格断：谚文的音节和字母（JL / JV / JT / H2 / H3）同 AL，词里不断（CSS 的 word-break: keep-all）
+    keep_hangul: bool = false,
 };
 
 // 一个单位：基字符加上挂在它后面的 CM / ZWJ（LB9），按基字符的类算；没挂上的 CM / ZWJ 算 AL（LB10）
@@ -599,12 +607,14 @@ fn lb_raw(cp: u32) u32 {
     return range_value(lb_table, cp);
 }
 
-fn lb_unit(s: []const u8, at: usize) LbUnit {
+fn lb_unit(s: []const u8, at: usize, opts: LineBreakOptions) LbUnit {
     if (at >= s.len) return .{ .start = at, .end = at, .c = .none };
     const d = decode(s[at..]);
     const v = lb_raw(d.cp);
     const base = (v & 63) as u8 as Lb;
     var u = LbUnit{ .start = at, .end = at + d.len, .c = base, .ea = (v >> 6) & 1 == 1, .pict = (v >> 7) & 1 == 1 };
+    if (base == .cj) u.c = if (opts.cj_loose) .id else .ns; // LB1 的 CJ：按选项
+    if (opts.keep_hangul and (base == .jl or base == .jv or base == .jt or base == .h2 or base == .h3)) u.c = .al;
     u.zwj_end = base == .zwj;
     if (base == .cm or base == .zwj) { // LB10：当 U+0041 A
         u.c = .al;
@@ -647,6 +657,7 @@ pub const Break = struct {
 // 往后最多看两个单位（LB15b、LB15c、LB19a、LB25、LB28a）。东亚的属性、类的解析照默认的来（不按语言定制）
 pub const LineBreaks = struct {
     s: []const u8,
+    opts: LineBreakOptions = .{},
     u: LbUnit = .{ .start = 0, .end = 0, .c = .none }, // 上一个单位：下一个断点在它后面找
     started: bool = false,
     done: bool = false,
@@ -662,11 +673,11 @@ pub const LineBreaks = struct {
         if (self.done or self.s.len == 0) return null;
         if (!self.started) {
             self.started = true;
-            self.u = lb_unit(self.s, 0);
+            self.u = lb_unit(self.s, 0, self.opts);
             self.note(self.u, .none);
         }
         while (self.u.end < self.s.len) {
-            const v = lb_unit(self.s, self.u.end);
+            const v = lb_unit(self.s, self.u.end, self.opts);
             const r = self.rule(v);
             self.note(v, self.u.c);
             self.pp = self.u.c;
@@ -717,8 +728,8 @@ pub const LineBreaks = struct {
         if (lb_in(b, &.{ .cl, .cp, .ex, .sy })) return 0; // LB13
         if (last == .op) return 0; // LB14
         if (self.open_quote) return 0; // LB15a
-        if (b == .qu and v.pf and lb_in(lb_unit(s, v.end).c, &.{ .sp, .gl, .wj, .cl, .qu, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw, .none })) return 0; // LB15b
-        if (a == .sp and b == .is and lb_unit(s, v.end).c == .nu) return 1; // LB15c
+        if (b == .qu and v.pf and lb_in(lb_unit(s, v.end, self.opts).c, &.{ .sp, .gl, .wj, .cl, .qu, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw, .none })) return 0; // LB15b
+        if (a == .sp and b == .is and lb_unit(s, v.end, self.opts).c == .nu) return 1; // LB15c
         if (b == .is) return 0; // LB15d
         if ((last == .cl or last == .cp) and b == .ns) return 0; // LB16
         if (last == .b2 and b == .b2) return 0; // LB17
@@ -726,7 +737,7 @@ pub const LineBreaks = struct {
         if (b == .qu and !v.pi) return 0; // LB19
         if (a == .qu and !u.pf) return 0;
         if (b == .qu and !u.ea) return 0; // LB19a
-        if (b == .qu and !lb_unit(s, v.end).ea) return 0;
+        if (b == .qu and !lb_unit(s, v.end, self.opts).ea) return 0;
         if (a == .qu and !v.ea) return 0;
         if (a == .qu and (self.pp == .none or !self.pp_ea)) return 0;
         if (a == .cb or b == .cb) return 1; // LB20
@@ -744,8 +755,8 @@ pub const LineBreaks = struct {
         if (self.num == 2 and (b == .po or b == .pr)) return 0; // LB25：NU (SY | IS)* (CL | CP) × (PO | PR)
         if (self.num == 1 and (b == .po or b == .pr or b == .nu)) return 0; // NU (SY | IS)* × (PO | PR | NU)
         if ((a == .po or a == .pr) and b == .op) {
-            const w = lb_unit(s, v.end);
-            if (w.c == .nu or (w.c == .is and lb_unit(s, w.end).c == .nu)) return 0;
+            const w = lb_unit(s, v.end, self.opts);
+            if (w.c == .nu or (w.c == .is and lb_unit(s, w.end, self.opts).c == .nu)) return 0;
         }
         if ((a == .po or a == .pr or a == .hy or a == .is) and b == .nu) return 0;
         if (a == .jl and lb_in(b, &.{ .jl, .jv, .h2, .h3 })) return 0; // LB26
@@ -759,7 +770,7 @@ pub const LineBreaks = struct {
         if (a == .ap and b_ak) return 0;
         if (a_ak and (b == .vf or b == .vi)) return 0;
         if ((self.pp == .ak or self.pp == .as_ or self.pp_circle) and a == .vi and (b == .ak or v.circle)) return 0;
-        if (a_ak and b_ak and lb_unit(s, v.end).c == .vf) return 0;
+        if (a_ak and b_ak and lb_unit(s, v.end, self.opts).c == .vf) return 0;
         if (a == .is and b_letter) return 0; // LB29
         if ((a_letter or a == .nu) and b == .op and !v.ea) return 0; // LB30
         if (a == .cp and !u.ea and (b_letter or b == .nu)) return 0;
@@ -771,6 +782,11 @@ pub const LineBreaks = struct {
 
 pub fn line_breaks(s: []const u8) LineBreaks {
     return .{ .s = s };
+}
+
+// 同 line_breaks，按语言定制（日文的严 / 松、韩文按空格）
+pub fn line_breaks_with(s: []const u8, opts: LineBreakOptions) LineBreaks {
+    return .{ .s = s, .opts = opts };
 }
 
 // ---------------------------------------------------------------- 规范化（UAX #15）

@@ -9,6 +9,7 @@
 // #output: width 4 1 2
 // #output: words The|quick|brown|fox|can’t|jump|32.3|feet|right segments 23
 // #output: lines The |quick |(“brown”) |fox |can’t |jump |32.3 |feet, |right?
+// #output: tailor あッ|た / あ|ッ|た | 안|녕 |세|계 / 안녕 |세계
 // #output: lines2 a!|b |$(12.35) |2,1234 |中|文|字。|「引」|x|——|y
 // #output: words2 étude|中|文|カタカナ|🇨🇳|🇺🇸|a_b
 import std.core.io;
@@ -99,6 +100,14 @@ pub fn main() !void {
     io.println($"lines {l1.text()}");
     const l2 = breaks("a\nb $(12.35) 2,1234 \u{4E2D}\u{6587}\u{5B57}\u{3002}\u{300C}\u{5F15}\u{300D}x\u{2014}\u{2014}y");
     io.println($"lines2 {l2.text()}");
+    // 按语言的定制：小假名 ッ（CJ）默认前面不断（strict），loose 能断；韩文默认音节之间能断，keep_hangul 只在空格断
+    const kana = "\u{3042}\u{30C3}\u{305F}";
+    const hangul = "\u{C548}\u{B155} \u{C138}\u{ACC4}";
+    const kj1 = breaks_with(kana, .{});
+    const kj2 = breaks_with(kana, .{ .cj_loose = true });
+    const ko1 = breaks_with(hangul, .{});
+    const ko2 = breaks_with(hangul, .{ .keep_hangul = true });
+    io.println($"tailor {kj1.text()} / {kj2.text()} | {ko1.text()} / {ko2.text()}");
 }
 
 // 用 | 连起来的几段（定长的缓冲，够用例用）
@@ -129,8 +138,12 @@ const Line = struct {
 
 // 按能换行的地方切开、用 | 连起来（必须断的写 !，换行符本身不写）
 fn breaks(s: []const u8) Line {
+    return breaks_with(s, .{});
+}
+
+fn breaks_with(s: []const u8, opts: text.LineBreakOptions) Line {
     var line = Line{};
-    var it = text.line_breaks(s);
+    var it = text.line_breaks_with(s, opts);
     var start: usize = 0;
     while (it.next()) |b| {
         var seg = s[start..b.pos];

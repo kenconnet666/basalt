@@ -37,6 +37,32 @@ pub const OpenOptions = struct {
     exclusive: bool = false, // 配 create：已经有了就是 already_exists
 };
 
+pub const LockKind = enum { shared, exclusive };
+
+// 加文件锁；wait 是 false 时拿不到马上给 false
+fn lock_file(f: File, kind: LockKind, wait: bool) bool {
+    if (builtin.os == .windows) {
+        const h = #ptr_from_int(*anyopaque, f.handle as usize);
+        var ov: Overlapped = #zero(Overlapped);
+        const flags: u32 = (if (kind == .exclusive) 2 else 0) | (if (wait) 0 else 1); // LOCKFILE_EXCLUSIVE_LOCK / LOCKFILE_FAIL_IMMEDIATELY
+        if (LockFileEx(h, flags, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov) != 0) return true;
+        if (GetLastError() != 997) return false; // ERROR_IO_PENDING：事件版打开的文件是 overlapped 的，等它做完
+        var n: u32 = 0;
+        return GetOverlappedResult(h, &ov, &n, 1) != 0;
+    } else {
+        const op: i32 = (if (kind == .exclusive) 2 else 1) | (if (wait) 0 else 4); // LOCK_EX / LOCK_SH | LOCK_NB
+        while (true) {
+            if (flock(f.handle as i32, op) == 0) return true;
+            if (errno() != 4) return false; // EINTR 再来
+        }
+    }
+}
+
+extern fn LockFileEx(h: ?*anyopaque, flags: u32, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
+extern fn UnlockFileEx(h: ?*anyopaque, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
+extern fn GetOverlappedResult(h: ?*anyopaque, ov: *Overlapped, n: *u32, wait: i32) i32;
+extern fn flock(fd: i32, op: i32) i32;
+
 // 打开的文件：Windows 的 HANDLE、Linux 的 fd
 pub const File = struct {
     handle: i64,
@@ -65,6 +91,26 @@ pub const File = struct {
 
     pub fn write_at_op(self: File, io: Io, data: []const u8, offset: u64) Pending(FsError!usize) {
         return pending(io, FsError!usize, .{ .write = .{ .f = self, .data = data, .offset = offset } });
+    }
+
+    // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
+    //（事件版不占事件循环）。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
+    pub fn lock(self: File, io: Io, kind: LockKind) FsError!void {
+        if (!run_blocking(io, lock_file, .{ self, kind, true })) return error.access_denied;
+    }
+
+    // 不等：拿不到给 false
+    pub fn try_lock(self: File, kind: LockKind) bool {
+        return lock_file(self, kind, false);
+    }
+
+    pub fn unlock(self: File) void {
+        if (builtin.os == .windows) {
+            var ov: Overlapped = #zero(Overlapped);
+            _ = UnlockFileEx(#ptr_from_int(*anyopaque, self.handle as usize), 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov);
+        } else {
+            _ = flock(self.handle as i32, 8); // LOCK_UN
+        }
     }
 
     pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(FsError!void) {

@@ -512,7 +512,7 @@ case std_io_Select_app_anon_3_idle: return 0;
 | 路径 | 编码 | API 里一律 UTF-8；Windows 上转 UTF-16，长路径自动加 `\\?\` 前缀；Windows 上不成对的 UTF-16 文件名按 WTF-8 往返（同 Rust 的 `OsString`），不丢 |
 | | 大小写、符号链接 | 不替你规范大小写；符号链接默认跟随，`.no_follow` 不跟 |
 | 文件 | 写到一半被别人读到（编辑器、热重载） | `fs.write_atomic(path, data)`：同目录写临时文件、刷盘、再改名替换（Windows `ReplaceFileW`） |
-| | 文件锁 | `f.lock(.exclusive / .shared)`；Windows 的锁是强制的、Linux 是建议性的，文档写明 |
+| | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(.…)`（拿不到给 false）、`f.unlock()`，锁整个文件（第十三批做了，用例 `run/file_lock`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
 | 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（默认 50 ms） |
 | | 子目录 | 递归监视：Linux 的 inotify 不递归，自己逐个目录加；事件太多溢出时给一个"全部重扫"的事件 |
 | 网络 | 小包延迟 | `TCP_NODELAY` 默认打开 |
@@ -591,7 +591,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希默认带随机种子（防碰撞攻击），测试里固定种子。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
 - **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.words(s)`（词边界，UAX #29；`is_word` 筛出词）、
-  `text.line_breaks(s)`（能换行的地方和必须换行的，UAX #14 的默认规则，不分配：往前的上下文记在状态里、往后最多看两个单位；不按语言定制）、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；
+  `text.line_breaks(s)`（能换行的地方和必须换行的，UAX #14 的默认规则，不分配：往前的上下文记在状态里、往后最多看两个单位；`line_breaks_with(s, .{ .cj_loose = true, .keep_hangul = true })` 按语言定制：小假名前面能断（CSS 的 line-break: loose）、韩文只在空格断（word-break: keep-all））、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；
   土耳其语 / 阿塞拜疆语的 `to_lower_turkic` / `to_upper_turkic`，立陶宛语的没做）、规范化（`.nfc` / `.nfd` / `.nfkc` / `.nfkd`；兼容分解的表只留和规范分解不一样的 3849 条）。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
 - **`std.core.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
@@ -599,7 +599,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
   交给 C 的 strtod / strtof，自己定的：不值得为它写大数）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
-  联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。
+  联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看 32 个字节，13 MB 都是字符串的数组 43 ms → 13 ms）。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。按名字的时区第十三批做了：`time.zone(a, "America/New_York")` 给 `Zone`（`offset_at(t)`、`at(t)` 给带偏移的墙上时间、`resolve(墙上时间)` 把夏令时开始跳过的（`.skipped`，按跳过以前的偏移往后挪）、结束时重复的（`.ambiguous`，早的和晚的）报出来）；`time.posix_tz("EST5EDT,M3.2.0,M11.1.0")` 解析 POSIX 的 TZ 规则。数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移）：Linux 读 tzdata（`TZDIR` 或 `/usr/share/zoneinfo` 的 TZif 第 2 版起的 64 位那段，最后一次转换以后照尾部的 POSIX 规则）；Windows 没有 tzdata 文件、注册表里是 Windows 自己的名字，改成运行时载进系统带的 ICU（`icu.dll`，Windows 10 1903 起；`std.core.c.Library`），问出 1900～2200 年的转换，之后按最后一段。用例 `run/timezones`。

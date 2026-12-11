@@ -1,8 +1,8 @@
 # basalt 的 lldb 格式化器（basalt debug 自动装；VS Code 的 CodeLLDB / lldb-dap 在 initCommands 里、JetBrains 插件在调试开始时
 # command script import 这个文件；新的 LLDB 按类型的样子认，老的 LLDB 按类型名认，见末尾）。按调试信息里的类型的样子认（编译器的 emit_ir 的 di_type 怎么记的）：
 #   切片 []T / [:0]T：{ ptr, len }——[]u8 显示成字符串，别的按元素展开（最多 10000 个）
-#   可选 ?T：{ value, has }——没有值显示 null，有值显示值；?*T 是指针，空的显示 null（DWARF 里指针类型带名字；
-#     CodeView 的指针类型没有名字，Windows 上认不出来，照常显示 0x0）
+#   可选 ?T：{ value, has }——没有值显示 null，有值显示值；?*T 在调试信息里是叫 ?*T 的 { ptr }（指针类型按名字认不出来），
+#     空的显示 null，不空的展开它指着的
 #   错误联合 E!T：{ value, err }——出错显示 error.名字（错误集在调试信息里是枚举，直接读枚举名；读不到时查程序里的
 #     bs_debug_error_names，它没人引用、可能被链接器当成没用到的删掉），没出错显示值；E!void 就是错误的编号
 #   带标签的联合：{ tag, payload }——显示 .变体 = 值，只展开当前那一支
@@ -109,8 +109,12 @@ class SliceProvider:
 def optional_summary(valobj, _dict):
     v = _raw(valobj)
     has = v.GetChildMemberWithName("has")
-    if not has.IsValid():  # ?*T：可以为空的指针
-        return "null" if v.GetValueAsUnsigned(0) == 0 else None
+    if not has.IsValid():  # ?*T：可以为空的指针（调试信息里包成 { ptr }）
+        ptr = v.GetChildMemberWithName("ptr")
+        p = ptr if ptr.IsValid() else v
+        if p.GetValueAsUnsigned(0) == 0:
+            return "null"
+        return (p.GetValue() or None) if ptr.IsValid() else None
     if not has.GetValueAsUnsigned(0):
         return "null"
     val = v.GetChildMemberWithName("value")
@@ -124,7 +128,11 @@ class OptionalProvider:
 
     def update(self):
         has = self.valobj.GetChildMemberWithName("has")
-        self.value = self.valobj.GetChildMemberWithName("value") if has.IsValid() and has.GetValueAsUnsigned(0) else None
+        ptr = self.valobj.GetChildMemberWithName("ptr")  # ?*T：展开它指着的
+        if ptr.IsValid():
+            self.value = ptr if ptr.GetValueAsUnsigned(0) else None
+        else:
+            self.value = self.valobj.GetChildMemberWithName("value") if has.IsValid() and has.GetValueAsUnsigned(0) else None
         return False
 
     def num_children(self):

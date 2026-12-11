@@ -43,11 +43,11 @@ WB = {'Other': 0, 'CR': 1, 'LF': 2, 'Newline': 3, 'Extend': 4, 'ZWJ': 5, 'Region
       'MidLetter': 14, 'MidNum': 15, 'Numeric': 16, 'ExtendNumLet': 17, 'WSegSpace': 18}
 WB_EXT_PICT = 1 << 5
 
-# 换行的类（UAX #14）：LB1 在这里就解析好（AI / SG / XX → AL、SA → Mn / Mc 的是 CM 别的是 AL、CJ → NS），
+# 换行的类（UAX #14）：LB1 在这里就解析好（AI / SG / XX → AL、SA → Mn / Mc 的是 CM 别的是 AL；CJ 留着、运行时按选项定 NS 还是 ID），
 # 值的低 6 位是下面的下标（顺序和 std.core.text 的 Lb 一样）；第 6 位是 $EastAsian（East_Asian_Width 是 F / W / H），第 7 位是 Extended_Pictographic
 LB = ['AL', 'BK', 'CR', 'LF', 'NL', 'SP', 'ZW', 'ZWJ', 'CM', 'WJ', 'GL', 'CL', 'CP', 'EX', 'IS', 'SY', 'OP', 'QU', 'NS', 'B2',
       'BA', 'BB', 'HY', 'HH', 'CB', 'IN', 'NU', 'PR', 'PO', 'HL', 'ID', 'EB', 'EM', 'JL', 'JV', 'JT', 'H2', 'H3', 'RI', 'AK',
-      'AP', 'AS', 'VF', 'VI']
+      'AP', 'AS', 'VF', 'VI', 'CJ']
 LB_EA = 1 << 6
 LB_PICT = 1 << 7
 # 没列出的码点是 XX / N：文件头注释里说的未分配的默认区间（ID / PR / W）文件里都写明了（Cn 的那些行），
@@ -195,8 +195,6 @@ def main():
             v = 'AL'
         elif v == 'SA':
             v = 'CM' if c in data and data[c][2] in ('Mn', 'Mc') else 'AL'
-        elif v == 'CJ':
-            v = 'NS'
         val = LB.index(v) | (LB_EA if c in east_asian else 0) | (LB_PICT if c in pict else 0)
         if val:
             lb[c] = val

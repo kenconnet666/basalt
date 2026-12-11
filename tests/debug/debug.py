@@ -118,7 +118,7 @@ def main():
         print('skip a tagged union shows the active variant (this LLDB has no --recognizer-function)')
     else:
         check('a tagged union shows the active variant', t, r'\) shape = \.circle = 2\.5.*\) empty = \.none')
-    check('a null ?*T shows null (CodeView keeps no name on pointer types: 0x0 there)', t, r'\) p = (null|0x0+)\s')
+    check('a null ?*T shows null (?*T is a { ptr } in the debug info: pointer types are not matched by name)', t, r'\) p = null\s')
 
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
     sys.exit(1 if failed else 0)

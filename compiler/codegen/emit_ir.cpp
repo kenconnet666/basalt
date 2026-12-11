@@ -415,7 +415,13 @@ private:
         case TK::optional: {
             auto *ot = cast<OptionalType>(t);
             if (ot->is_pointer()) {
-                d = di_.createPointerType(di_type(cast<PointerType>(ot->elem)->elem), 64, 0, std::nullopt, type_name(t));
+                // 调试器按类型名认不出可以为空的指针（CodeView 的指针类型不带名字；lldb 也不按名字给指针类型挂格式化器，
+                // 空的显示 0x0）：两个平台都包一层叫 ?*T 的结构体、里面一个 ptr（同样 8 字节），格式化器按名字认；
+                // lldb 的表达式里要写 p.ptr（自己定的：显示比表达式常用）
+                llvm::DIType *pt = di_.createPointerType(di_type(cast<PointerType>(ot->elem)->elem), 64);
+                llvm::DIFile *f = file(0);
+                llvm::Metadata *els[] = {di_.createMemberType(f, "ptr", f, 0, 64, 64, 0, llvm::DINode::FlagZero, pt)};
+                d = di_.createStructType(f, type_name(t), f, 0, 64, 64, llvm::DINode::FlagZero, nullptr, di_.getOrCreateArray(els));
                 break;
             }
             llvm::DIFile *f = file(0);
