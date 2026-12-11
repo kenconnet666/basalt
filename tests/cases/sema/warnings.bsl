@@ -27,6 +27,11 @@ fn per_os_expr(on_windows: u32, elsewhere: i64) u64 {
     return if (builtin.os == .windows) on_windows as u64 else elsewhere as u64;
 }
 
+// 左边编译期就定了结果的 and / or（两个平台上都是 false and …）：右边不查，里面用到的参数算用过
+fn never_both(n: u32) bool {
+    return (builtin.os == .windows and builtin.os == .linux) and n > 3;
+}
+
 fn loops() u32 {
     var i: u32 = 0;
     while (true) {

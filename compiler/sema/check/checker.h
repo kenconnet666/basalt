@@ -538,6 +538,7 @@ private:
     void index_iface_method(Span use, const InterfaceType *it, const InterfaceMethod &m);
     void index_param_decl(const Param &p, Binding &b);           // 编译期参数的声明：记下它在哪（b.decl）、着色
     void index_alias_decl(const VarDecl *v, Type *t);            // const Item = T; 的 Item：按别名的类型着色
+    void name_instance(Type *t, StringRef name);                 // const RwLock = RwLockOf(true);：本模块的泛型实例记下这个名字（导出 C 用）
     void index_type_fn(const Node *callee, const FnDecl *fd);    // 调类型函数（CLong(true)、Item(J)）：名字指到函数
     Span name_in(Span span, StringRef name);                     // span 里的名字（在开头或末尾）
     // 编译期就知道走不到、不查的代码（别的平台、别的类型的那支）：里面的名字算用过；LSP 再试着查一遍只要索引（shadow_check）

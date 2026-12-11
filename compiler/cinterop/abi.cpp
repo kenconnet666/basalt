@@ -61,7 +61,7 @@ public:
             if (auto *et = dyn_cast<EnumType>(t)) { // 枚举：标签整数的 typedef
                 std::string tag = of(et->tag, why);
                 if (tag.empty()) return "";
-                std::string name = c_type_name(et->name);
+                std::string name = c_type_name(et->alias.empty() ? et->name : et->alias);
                 defs += guarded(name, "typedef " + tag + " " + name + ";\n");
                 return named_[t] = name;
             }
@@ -161,7 +161,8 @@ private:
         const char *pk = packed ? " __attribute__((packed))" : "";
         if (readable_) { // typedef struct 名字 { … } 名字;（声明的结构体 / 联合 / 接口按符号名，编译器造的叫 bs_tN）
             auto *st = dyn_cast<StructType>(t);
-            std::string sym = st && !st->structural() ? st->name : isa<UnionType>(t) ? cast<UnionType>(t)->name : isa<InterfaceType>(t) ? cast<InterfaceType>(t)->name : "";
+            auto named = [](const NamedType *n) { return n->alias.empty() ? n->name : n->alias; }; // 泛型实例有名字时用名字
+            std::string sym = st && !st->structural() ? named(st) : isa<UnionType>(t) ? named(cast<UnionType>(t)) : isa<InterfaceType>(t) ? cast<InterfaceType>(t)->name : "";
             std::string name = sym.empty() ? "bs_t" + std::to_string(++n_) : c_type_name(sym);
             defs += guarded(name, "typedef struct" + std::string(pk) + " " + name + " { " + body + "} " + name + ";\n");
             return named_[t] = name;

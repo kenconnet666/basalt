@@ -124,24 +124,24 @@ std_thread_Thread_deinit(&t);        /* defer 跑到：join */
 | 类型 | 大小 | 什么时候用 | 做法 |
 |---|---|---|---|
 | `Mutex` | 4 字节 | 默认选它 | 先原子操作抢，抢不到自旋一小会儿（带退避），再睡（Zig 的 `Mutex`、Rust 的 parking_lot 一路的做法） |
-| `ByteLock` | 1 字节 | 每个对象一把锁、对象很多（场景图节点、资源句柄） | 同 WebKit 的 `WTF::Lock`：Linux 上等待的线程挂在一张全局的"停车表"上（按地址找队列），Windows 直接 `WaitOnAddress` |
-| `BitLock` | 0 字节 | 借现成整数 / 指针里的一位当锁（比如句柄的最低位） | 原子地置位 / 清位，等待同上；要求那一位平时不用 |
+| `ByteLock` | 1 字节 | 每个对象一把锁、对象很多（场景图节点、资源句柄） | 同 WebKit 的 `WTF::Lock`：抢不到自旋一会儿，再标上“有人睡”、睡在一张全局的“停车表”上（按地址散列到 64 个桶，每桶一个序号和等待者的个数；两个平台同一套，自己定的）；没有 debug 档的持有者检查（放不下） |
+| `BitLock` | 0 字节 | 借现成整数 / 指针里的一位当锁（比如句柄的最高位） | `sync.BitLock(u64, 63).lock(&word)`：原子地置位 / 清位，等待同上（没有“有人睡”的位，放锁时看桶里的等待者）；要求那一位平时不用，别的位照常能原子地改 |
 | `SpinLock` | 4 字节 | 临界区只有几条指令、持有者不会被换下去 | 先读再抢（TTAS）+ `pause` + 指数退避，转够次数让出 CPU；不睡 |
 | `TicketLock` | 8 字节 | 要公平：先来先得，谁也不会一直抢不到 | 取号 / 叫号两个计数（第十三批做了；`try_lock` 只在没人拿、没人排队时拿到） |
-| `QueueLock` | 8 字节 + 每个等待者一个节点 | 很多核一起抢同一把锁（高争用） | MCS 锁：每个等待者在自己的节点上转，不抢同一条缓存行；节点放在守卫里（守卫拿到以后不能按值挪走：编译器不查，同 Zig，做的时候写进文档） |
+| `QueueLock` | 8 字节 + 每个等待者一个节点 | 很多核一起抢同一把锁（高争用） | MCS 锁：每个等待者在自己的节点上转、转够了睡在节点上，不抢同一条缓存行；节点由调用方给（`var n: sync.QueueLock.Node = .{}; var g = q.lock(&n);`，拿锁到放锁都在原地）——改了做法（自己定的）：原来打算放在守卫里，守卫按值返回就会挪动节点、后来的人可能已经写进了旧地址 |
 | `RecursiveMutex` | 16 字节 | 同一个线程要重复拿（接老代码、回调里再进来） | `Mutex` + 持有者 + 次数（第十三批做了；拿几次放几次，不是持有者去放 panic） |
 
 #### 2.2.2 读写锁
 
 | 类型 | 什么时候用 | 偏向 |
 |---|---|---|
-| `RwLock` | 读多写少，默认选它 | **写优先**：有写者在等时新来的读者先等，写者不会被源源不断的读者饿死 |
+| `RwLock` | 读多写少，默认选它 | **写优先**：有写者在等时新来的读者先等，写者不会被源源不断的读者饿死（和 `ReaderRwLock` 是同一份实现 `RwLockOf(写优先吗)`） |
 | `ReaderRwLock` | 读要尽快、写很少且能等 | 读优先：只要还有读者，写者就等 |
-| `FairRwLock` | 读写都不能饿死、要可预期的延迟 | 先来先得（按到达顺序排队，连续的读者一起进） |
-| `UpgradableRwLock` | 先读着看、需要时再改（查缓存、没有再填） | 读锁可以升级成写锁；同一时间只能有一个"可升级的读者"（否则两个都想升级就死锁） |
-| `ShardedRwLock` | 读非常多、从很多线程读（全局配置、注册表） | 按 CPU 分片：读者只锁自己那一片（不抢缓存行），写者按顺序锁全部 |
-| `SeqLock(T)` | 小数据、读极多写极少，读者完全不挡写者 | 版本号：读者读完发现被改过就重读；写者之间要互斥（内部带一把 `SpinLock`）；`T` 必须能按位拷 |
-| `Snapshot(T)` | 读不加锁的大块数据（资源表、关卡数据），写的时候整份换 | RCU / QSBR：读者拿到一个只读指针；写者发布新版本；旧版本等所有登记过的线程都过了一次"静止点"（`sync.quiescent()`，引擎每帧调）再释放 |
+| `FairRwLock` | 读写都不能饿死、要可预期的延迟 | 先来先得（取号排队，连续的读者一起进；叫号时叫醒全部在等的） |
+| `UpgradableRwLock` | 先读着看、需要时再改（查缓存、没有再填） | 读锁可以升级成写锁；同一时间只能有一个"可升级的读者"（否则两个都想升级就死锁）；写者和升级时先挡住新来的读者、再等里面的走完 |
+| `ShardedRwLock` | 读非常多、从很多线程读（全局配置、注册表） | 16 片：每个线程第一次用时轮着分到一片（自己定的：不按当前的 CPU，线程挪核也不换），读者只锁自己那片（不抢缓存行），写者按顺序锁全部 |
+| `SeqLock(T)` | 小数据、读极多写极少，读者完全不挡写者 | 版本号：读者读完发现被改过就重读；写者之间要互斥（内部带一把 `SpinLock`）；`T` 必须能按位拷、对齐不超过 8（值按字用原子操作拷，读写同时碰不算数据竞争） |
+| `Snapshot(T)` | 读不加锁的大块数据（资源表、关卡数据），写的时候整份换 | RCU / QSBR：读者线程先 `sync.register_reader()`（退出前 `unregister_reader()`），`load()` 拿到一个只读指针；写者 `publish` 新版本，旧版本记下换掉时的全局纪元，等所有登记过的线程都过了之后的“静止点”（`sync.quiescent()`，引擎每帧调）再释放（`publish` 顺手放、也能自己 `collect()`）；没登记的线程 `load` 在 debug 档 panic |
 
 ```zig
 var cache: sync.RwLocked(HashMap(u64, Mesh)) = .{};            // 带数据的读写锁（第 2.2.4 节）
@@ -168,7 +168,8 @@ const c = cam.load();                     // 读到一半被改就自动重读
 cam.store(new_cam);
 
 var levels: sync.Snapshot(LevelTable) = .{};
-const lv = levels.load();                 // *const LevelTable，到这个线程下一次 sync.quiescent() 之前都有效
+sync.register_reader();                   // 读者线程先登记（退出前 sync.unregister_reader()）
+const lv = levels.load().?;               // *const LevelTable，到这个线程下一次 sync.quiescent() 之前都有效
 try levels.publish(a, new_table);         // 换新版本；旧的过了静止点再放
 ```
 
@@ -207,6 +208,8 @@ for (;;) {
 
 #### 2.2.5 无锁结构
 
+在 `std/core/concurrent/lockfree.bsl`、经 `sync` 转出（第十三批做了，用例 `run/lockfree`）；侵入式的两个（`MpscQueue`、`AtomicStack`）节点由调用方给，在里面时不能挪、不能放，`MpscQueue` 有占位节点要在原地 `init()`。
+
 | 类型 | 做什么 |
 |---|---|
 | `MpmcQueue(T)` | 有界、多生产多消费（Vyukov 的环形队列）；满了 `push` 返回 `false`，空了 `pop` 返回 `null` |
@@ -228,7 +231,7 @@ for (;;) {
 | `SpinLock` 的持有者被换下去 | 转够次数就让出 CPU，不会一直空转；但临界区长的别用它（debug 档持有超过 1 ms 打警告） |
 | 等待超时 | 按单调时钟算，改系统时间不影响；`lock_timeout(.max)` 就是一直等 |
 | `Condition` 假醒 | `wait_until` 带条件的写法内部循环；裸 `wait` 返回后要自己再查条件，文档写明 |
-| `Snapshot` 的读者一直不报静止点 | 旧版本放不掉、内存一直涨；debug 档旧版本攒到 8 个时打警告，指出哪个线程没报 |
+| `Snapshot` 的读者一直不报静止点 | 旧版本放不掉、内存一直涨；debug 档旧版本攒到 8 个时打一次警告（自己定的：线程没有名字可报，只说有登记的线程没报；`pending_count()` 看攒了几个） |
 | 假共享 | 高频的锁、计数用 `CachePadded(T)` 包一层（独占一条缓存行） |
 | 热重载 | 锁在状态块里照样保留；后台线程拿着的锁换代码时不受影响（旧版本不卸载） |
 | 性能分析 | 开了 `--profile` 时每把锁都报给 Tracy（`TracyCLock*`）：等锁花了多久、谁占着；不开时编没 |
@@ -682,6 +685,8 @@ simd.each(8, xs, ys) |x, y| {
 | 错误追踪、性能分析 | `BS_ERR_TRACE_BEGIN()` / `BS_ERR_TRACE()`、`BS_ZONE("name")` | 库里出错的起点 / 往上交的地方记进错误返回追踪（运行时的 `bs_err_trace`）；热点加 Tracy 区段：C 用 clang 的 `cleanup` 属性、C++ 用析构，块结束时自己关；`--profile` 时包里的 C / C++ 带 `BS_PROFILE` 编，不开时是空的 |
 
 - 生成的头文件里 std 的类型叫 `bs_` 加名字（`std.core.mem.Allocator` → `bs_Allocator`、`std.core.sync.Mutex` → `bs_Mutex`），包自己的头文件里也一样；
+  泛型的实例在定义它的模块里起了名字的用那个名字（`pub const RwLock = RwLockOf(true);` → `bs_RwLock`，不是 `bs_RwLockOf_true_`；
+  自己定的：只认那个模块里的第一个名字，用的人别处起的别名不改全程序共用的那个实例的名字）；
   每个类型的定义包一层 `#ifndef`，`basalt_std.h` 和包的头文件一起 include 不重复定义；`[*:0]const u8` 写成 `const char *`、`*fn` 写成按签名起名的函数指针 typedef（自己定的）。
 
 ### 9.2 `basalt_std.hpp`：给 C++ 的适配器

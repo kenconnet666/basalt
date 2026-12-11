@@ -13,17 +13,24 @@
     g.value.hits += 1;
 
 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
-做了：Mutex、SpinLock、TicketLock（公平的自旋锁）、RecursiveMutex、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
+做了：Mutex、ByteLock（1 字节）、BitLock（借一位）、SpinLock、TicketLock（公平的自旋锁）、QueueLock（MCS）、RecursiveMutex、
+读写锁 RwLock（写优先）/ ReaderRwLock（读优先）/ FairRwLock（先来先得）/ UpgradableRwLock / ShardedRwLock、SeqLock(T)、Snapshot(T)（QSBR）、
+Condition、Semaphore、WaitGroup、Event、Once、Lazy(T)、Barrier、Latch、Locked(T)、RwLocked(T)。
 锁顺序检查：--sanitize=thread 时 Mutex / SpinLock / RwLock 带 ThreadSanitizer 的锁注解（同 libc++ 的 std::mutex），TSan 认得出
 它们是锁——两个锁的先后顺序在不同的地方反了报 lock-order-inversion（潜在的死锁，不用真的死锁），锁带来的先后关系照锁算。
 debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 DebugMutex）：自己锁自己（lock 会死锁；try_lock / lock_timeout 照常给 null）、不是持有者去放都 panic；
 持有者是线程（它的一个线程局部变量的地址），release 档里这个字段是 void、不占地方（Mutex 还是 4 字节）。
-还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / QueueLock、读优先 / 公平 / 可升级 / 分片的读写锁、
-SeqLock / Snapshot、无锁队列；Windows 上的锁顺序检查、Tracy 的锁报告。
+无锁结构（MpmcQueue、SpscRing、MpscQueue、AtomicStack）在 lockfree.bsl、从这里转出去。
+还没做：Windows 上的锁顺序检查、Tracy 的锁报告。
 *//
 
 import builtin;
 import std.core.time;
+import std.core.mem;
+import std.core.diag.log; // Snapshot 的警告（log 也用这里的锁：互相 import 没事）
+
+// 无锁结构在 lockfree.bsl（不拿锁、不睡，和这里不共用东西），从这里转出去：sync.MpmcQueue 这些
+pub import .lockfree.{MpmcQueue, SpscRing, MpscQueue, AtomicStack};
 
 // ---------------------------------------------------------------- debug 档的持有者
 
@@ -358,6 +365,268 @@ pub const RecursiveMutex = struct {
     }
 };
 
+// ---------------------------------------------------------------- 停车表（ByteLock / BitLock 睡在这里）
+
+// 锁的那个字节 / 那一位没法直接交给 futex（只认 4 字节）：按地址散列到一张全局的表，睡在桶的序号上
+// （同 WebKit 的 ParkingLot，简化成每桶一个序号和等待者的个数；两个平台同一套）。叫醒是叫醒全桶：同桶别的锁的等待者
+// 醒来再查一遍又睡回去，不会丢。不丢唤醒靠两边都是 seq_cst：等的人先登记、再看锁，放锁的人先改锁、再看登记
+const ParkBucket = struct {
+    seq: u32 = 0,
+    waiters: u32 = 0,
+};
+
+var park_table: [64]CachePadded(ParkBucket) = #zero([64]CachePadded(ParkBucket));
+
+fn park_bucket(addr: usize) *ParkBucket {
+    const h = (addr as u64) *% 0x9E3779B97F4A7C15;
+    return &park_table[(h >> 58) as usize].value;
+}
+
+// *word 还是 seen 就睡（到被 unpark、超时或者假醒）；过了期限返回 false
+fn park(T: type, word: *const T, seen: T, deadline: ?time.Instant) bool {
+    const b = park_bucket(#int_from_ptr(word));
+    _ = #atomic_rmw(&b.waiters, .add, 1, .seq_cst);
+    defer _ = #atomic_rmw(&b.waiters, .sub, 1, .relaxed);
+    const seq = #atomic_load(&b.seq, .seq_cst);
+    if (#atomic_load(word, .seq_cst) != seen) return true;
+    if (deadline) |dl| {
+        const left = remaining(dl);
+        if (left == 0) return false;
+        _ = futex_wait(&b.seq, seq, left);
+        return remaining(dl) > 0;
+    }
+    _ = futex_wait(&b.seq, seq, null);
+    return true;
+}
+
+// 叫醒睡在 addr 的桶上的（桶里没人等就只是读一下）
+fn unpark(addr: usize) void {
+    const b = park_bucket(addr);
+    if (#atomic_load(&b.waiters, .seq_cst) == 0) return;
+    _ = #atomic_rmw(&b.seq, .add, 1, .seq_cst);
+    futex_wake(&b.seq, true);
+}
+
+// ---------------------------------------------------------------- ByteLock
+
+const byte_locked: u8 = 1;
+const byte_parked: u8 = 2; // 可能有人睡在停车表上（放锁时要叫）
+
+// 1 字节的锁：每个对象一把、对象很多时用（同 WebKit 的 WTF::Lock）。抢不到自旋一会儿，再标上“有人睡”、睡在停车表上；
+// 没有 debug 档的持有者检查（放不下；要查用 Mutex）
+pub const ByteLock = struct {
+    state: u8 = 0,
+
+    pub const Guard = struct {
+        l: *ByteLock,
+
+        pub fn deinit(self: *Guard) void {
+            self.l.unlock();
+        }
+    };
+
+    pub fn lock(self: *ByteLock) Guard {
+        tsan_pre_lock(self, 0);
+        if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null) _ = self.lock_slow(null);
+        tsan_post_lock(self, 0);
+        return .{ .l = self };
+    }
+
+    pub fn try_lock(self: *ByteLock) ?Guard {
+        tsan_pre_lock(self, tsan_try);
+        const s = #atomic_load(&self.state, .relaxed);
+        if (s & byte_locked != 0 or #atomic_cmpxchg(&self.state, s, s | byte_locked, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
+        return Guard{ .l = self };
+    }
+
+    // 等到 d 还没拿到就放弃
+    pub fn lock_timeout(self: *ByteLock, d: time.Duration) ?Guard {
+        tsan_pre_lock(self, tsan_try);
+        if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
+        return Guard{ .l = self };
+    }
+
+    fn lock_slow(self: *ByteLock, deadline: ?time.Instant) bool {
+        var spins: u32 = 0;
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & byte_locked == 0) { // 没人拿着：抢（“有人睡”的标记留着）
+                if (#atomic_cmpxchg_weak(&self.state, s, s | byte_locked, .acquire, .relaxed) == null) return true;
+                continue;
+            }
+            if (spins < 64 and s & byte_parked == 0) {
+                spins += 1;
+                #spin_hint();
+                continue;
+            }
+            if (s & byte_parked == 0 and #atomic_cmpxchg_weak(&self.state, s, s | byte_parked, .relaxed, .relaxed) != null) continue;
+            if (!park(u8, &self.state, byte_locked | byte_parked, deadline)) return false;
+        }
+    }
+
+    // 放锁（一般经守卫的 deinit）；有人睡着就叫醒（醒来的抢，抢不到的再标上、睡回去）
+    pub fn unlock(self: *ByteLock) void {
+        tsan_pre_unlock(self, 0);
+        if (#atomic_rmw(&self.state, .xchg, 0, .seq_cst) & byte_parked != 0) unpark(#int_from_ptr(&self.state));
+        tsan_post_unlock(self, 0);
+    }
+};
+
+// ---------------------------------------------------------------- BitLock
+
+//*
+借现成整数里的一位当锁（0 字节）：句柄、标志字里平时不用的一位。那一位要一直留给锁；别的位照常可以原子地改。
+等的睡在停车表上；没有“有人睡”的位，放锁时看桶里有没有等待者（多读一条共享的缓存行）。
+
+    var g = sync.BitLock(u64, 63).lock(&handle.bits);   // 最高位当锁
+    defer g.deinit();
+*//
+pub const BitLock(T: type, bit: u8) = struct {
+    const mask: T = (1 as T) << bit;
+
+    pub const Guard = struct {
+        word: *T,
+
+        pub fn deinit(self: *Guard) void {
+            tsan_pre_unlock(self.word, 0);
+            _ = #atomic_rmw(self.word, .and_, ~mask, .seq_cst);
+            unpark(#int_from_ptr(self.word));
+            tsan_post_unlock(self.word, 0);
+        }
+    };
+
+    pub fn lock(word: *T) Guard {
+        tsan_pre_lock(word, 0);
+        _ = lock_word(word, null);
+        tsan_post_lock(word, 0);
+        return .{ .word = word };
+    }
+
+    pub fn try_lock(word: *T) ?Guard {
+        tsan_pre_lock(word, tsan_try);
+        if (#atomic_rmw(word, .or_, mask, .acquire) & mask != 0) {
+            tsan_post_lock(word, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(word, tsan_try);
+        return Guard{ .word = word };
+    }
+
+    pub fn lock_timeout(word: *T, d: time.Duration) ?Guard {
+        tsan_pre_lock(word, tsan_try);
+        if (!lock_word(word, deadline_after(d))) {
+            tsan_post_lock(word, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(word, tsan_try);
+        return Guard{ .word = word };
+    }
+
+    fn lock_word(word: *T, deadline: ?time.Instant) bool {
+        var spins: u32 = 0;
+        while (true) {
+            const s = #atomic_load(word, .relaxed);
+            if (s & mask == 0) {
+                if (#atomic_cmpxchg_weak(word, s, s | mask, .acquire, .relaxed) == null) return true;
+                continue;
+            }
+            if (spins < 64) {
+                spins += 1;
+                #spin_hint();
+                continue;
+            }
+            if (!park(T, word, s, deadline)) return false;
+        }
+    }
+};
+
+// ---------------------------------------------------------------- QueueLock
+
+//*
+MCS 队列锁（8 字节）：很多核一起抢同一把锁时用。每个等待者在自己的节点上转（不抢同一条缓存行）、转够了睡在自己的节点上，
+先来先得。节点由调用方给，从拿锁到放锁都要在原地（后来的人把自己挂在它后面）：
+
+    var node: sync.QueueLock.Node = .{};
+    var g = q.lock(&node);
+    defer g.deinit();
+
+自己定的：std.md 原来写节点放在守卫里，但守卫按值返回就会挤动节点、后来的人可能已经写进了旧地址；让调用方给节点，看得见、挤不动
+*//
+pub const QueueLock = struct {
+    tail: usize = 0, // 队尾的节点（0 是没人拿）
+
+    pub const Node = struct {
+        next: usize = 0,
+        wait: u32 = 0, // 1：在转；2：睡了（交锁的人要叫）；0：轮到了
+    };
+
+    pub const Guard = struct {
+        l: *QueueLock,
+        n: *Node,
+
+        pub fn deinit(self: *Guard) void {
+            self.l.unlock(self.n);
+        }
+    };
+
+    pub fn lock(self: *QueueLock, n: *Node) Guard {
+        tsan_pre_lock(self, 0);
+        n.* = .{ .next = 0, .wait = 1 };
+        const pred = #atomic_rmw(&self.tail, .xchg, #int_from_ptr(n), .acq_rel);
+        if (pred != 0) {
+            #atomic_store(&#ptr_from_int(*Node, pred).next, #int_from_ptr(n), .release);
+            var spins: u32 = 0;
+            while (#atomic_load(&n.wait, .acquire) != 0) {
+                if (spins < 128) {
+                    spins += 1;
+                    #spin_hint();
+                } else if (#atomic_cmpxchg(&n.wait, 1, 2, .acquire, .acquire) == null or #atomic_load(&n.wait, .acquire) == 2) {
+                    _ = futex_wait(&n.wait, 2, null);
+                }
+            }
+        }
+        tsan_post_lock(self, 0);
+        return .{ .l = self, .n = n };
+    }
+
+    // 没人拿着、也没人排队时才拿到
+    pub fn try_lock(self: *QueueLock, n: *Node) ?Guard {
+        tsan_pre_lock(self, tsan_try);
+        n.* = .{};
+        if (#atomic_cmpxchg(&self.tail, 0, #int_from_ptr(n), .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
+        return Guard{ .l = self, .n = n };
+    }
+
+    // 放锁（一般经守卫的 deinit）：交给排在后面的；没人排就清掉队尾
+    pub fn unlock(self: *QueueLock, n: *Node) void {
+        tsan_pre_unlock(self, 0);
+        defer tsan_post_unlock(self, 0);
+        var next = #atomic_load(&n.next, .acquire);
+        if (next == 0) {
+            if (#atomic_cmpxchg(&self.tail, #int_from_ptr(n), 0, .release, .relaxed) == null) return;
+            while (true) { // 有人刚换上队尾、还没挂到我后面：等它挂好
+                next = #atomic_load(&n.next, .acquire);
+                if (next != 0) break;
+                #spin_hint();
+            }
+        }
+        const succ = #ptr_from_int(*Node, next);
+        if (#atomic_rmw(&succ.wait, .xchg, 0, .release) == 2) futex_wake(&succ.wait, false);
+    }
+};
+
 fn yield_cpu() void {
     if (builtin.os == .windows) {
         _ = SwitchToThread();
@@ -370,14 +639,20 @@ fn yield_cpu() void {
 
 const writer: u32 = 0x80000000; // state 的最高位：写者拿着；低位：读者的个数
 
-// 读写锁，写优先：有写者在等时新来的读者先等，写者不会被源源不断的读者饿死
-pub const RwLock = struct {
+// 读写锁的两种偏向（同一份实现）：prefer_writers 时有写者在等，新来的读者先等（写者不会被源源不断的读者饿死）；
+// 不然只要没有写者拿着，读者就进（读要尽快、写很少且能等时用）
+pub const RwLock = RwLockOf(true);
+pub const ReaderRwLock = RwLockOf(false);
+
+pub const RwLockOf(prefer_writers: bool) = struct {
+    const Lock = Self; // 守卫里的 Self 是守卫自己
+
     state: u32 = 0,
     writers_waiting: u32 = 0,
     owner: Owner = #zero(Owner), // debug 档：拿着写锁的线程
 
     pub const ReadGuard = struct {
-        l: *RwLock,
+        l: *Lock,
 
         pub fn deinit(self: *ReadGuard) void {
             self.l.unlock_read();
@@ -385,25 +660,25 @@ pub const RwLock = struct {
     };
 
     pub const WriteGuard = struct {
-        l: *RwLock,
+        l: *Lock,
 
         pub fn deinit(self: *WriteGuard) void {
             self.l.unlock_write();
         }
     };
 
-    pub fn read(self: *RwLock) ReadGuard {
+    pub fn read(self: *Self) ReadGuard {
         self.read_raw();
         return .{ .l = self };
     }
 
     // 拿读锁、不要守卫：自己和 unlock_read 配对（C 的钩子用；一般用 read）
-    pub fn read_raw(self: *RwLock) void {
+    pub fn read_raw(self: *Self) void {
         tsan_pre_lock(self, tsan_read);
         defer tsan_post_lock(self, tsan_read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
-            if (s & writer == 0 and #atomic_load(&self.writers_waiting, .relaxed) == 0) {
+            if (s & writer == 0 and (!prefer_writers or #atomic_load(&self.writers_waiting, .relaxed) == 0)) {
                 if (#atomic_cmpxchg_weak(&self.state, s, s + 1, .acquire, .relaxed) == null) break;
                 continue;
             }
@@ -412,17 +687,17 @@ pub const RwLock = struct {
     }
 
     // 放读锁（一般经 ReadGuard 的 deinit）
-    pub fn unlock_read(self: *RwLock) void {
+    pub fn unlock_read(self: *Self) void {
         tsan_pre_unlock(self, tsan_read);
         const left = #atomic_rmw(&self.state, .sub, 1, .release) - 1;
         if (left == 0) futex_wake(&self.state, true); // 最后一个读者走了：叫醒等着的写者
         tsan_post_unlock(self, tsan_read);
     }
 
-    pub fn try_read(self: *RwLock) ?ReadGuard {
+    pub fn try_read(self: *Self) ?ReadGuard {
         tsan_pre_lock(self, tsan_read | tsan_try);
         const s = #atomic_load(&self.state, .relaxed);
-        if (s & writer != 0 or #atomic_load(&self.writers_waiting, .relaxed) != 0 or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
+        if (s & writer != 0 or (prefer_writers and #atomic_load(&self.writers_waiting, .relaxed) != 0) or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
             tsan_post_lock(self, tsan_read | tsan_try | tsan_try_failed);
             return null;
         }
@@ -430,13 +705,13 @@ pub const RwLock = struct {
         return ReadGuard{ .l = self };
     }
 
-    pub fn write(self: *RwLock) WriteGuard {
+    pub fn write(self: *Self) WriteGuard {
         self.write_raw();
         return .{ .l = self };
     }
 
     // 拿写锁、不要守卫：自己和 unlock_write 配对（C 的钩子用；一般用 write）
-    pub fn write_raw(self: *RwLock) void {
+    pub fn write_raw(self: *Self) void {
         check_not_mine(&self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)");
         defer set_owner(&self.owner);
         tsan_pre_lock(self, 0);
@@ -451,7 +726,7 @@ pub const RwLock = struct {
     }
 
     // 放写锁（一般经 WriteGuard 的 deinit）
-    pub fn unlock_write(self: *RwLock) void {
+    pub fn unlock_write(self: *Self) void {
         release_owner(&self.owner, "RwLock.unlock_write: this thread doesn't hold the write lock");
         tsan_pre_unlock(self, 0);
         #atomic_store(&self.state, 0, .release);
@@ -459,7 +734,7 @@ pub const RwLock = struct {
         tsan_post_unlock(self, 0);
     }
 
-    pub fn try_write(self: *RwLock) ?WriteGuard {
+    pub fn try_write(self: *Self) ?WriteGuard {
         tsan_pre_lock(self, tsan_try);
         if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) {
             tsan_post_lock(self, tsan_try | tsan_try_failed);
@@ -468,6 +743,521 @@ pub const RwLock = struct {
         tsan_post_lock(self, tsan_try);
         set_owner(&self.owner);
         return WriteGuard{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- FairRwLock
+
+// 公平的读写锁：取号排队、先来先得（连着的读者一起进）；读写都不会饿死、等的时间可预期。叫号时叫醒全部在等的（再各自查是不是自己）
+pub const FairRwLock = struct {
+    next: u32 = 0, // 下一个号
+    serving: u32 = 0, // 叫到的号
+    readers: u32 = 0, // 在里面的读者
+    owner: Owner = #zero(Owner), // debug 档：拿着写锁的线程
+
+    pub const ReadGuard = struct {
+        l: *FairRwLock,
+
+        pub fn deinit(self: *ReadGuard) void {
+            self.l.unlock_read();
+        }
+    };
+
+    pub const WriteGuard = struct {
+        l: *FairRwLock,
+
+        pub fn deinit(self: *WriteGuard) void {
+            self.l.unlock_write();
+        }
+    };
+
+    // 等叫到 my 号
+    fn wait_turn(self: *FairRwLock, my: u32) void {
+        while (true) {
+            const s = #atomic_load(&self.serving, .acquire);
+            if (s == my) return;
+            _ = futex_wait(&self.serving, s, null);
+        }
+    }
+
+    fn call_next(self: *FairRwLock) void {
+        _ = #atomic_rmw(&self.serving, .add, 1, .release);
+        futex_wake(&self.serving, true);
+    }
+
+    pub fn read(self: *FairRwLock) ReadGuard {
+        tsan_pre_lock(self, tsan_read);
+        self.wait_turn(#atomic_rmw(&self.next, .add, 1, .relaxed));
+        _ = #atomic_rmw(&self.readers, .add, 1, .acquire); // 先进去、再叫下一个：排在后面的写者看得见
+        self.call_next();
+        tsan_post_lock(self, tsan_read);
+        return .{ .l = self };
+    }
+
+    pub fn unlock_read(self: *FairRwLock) void {
+        tsan_pre_unlock(self, tsan_read);
+        if (#atomic_rmw(&self.readers, .sub, 1, .release) == 1) futex_wake(&self.readers, true); // 最后一个读者：叫醒等着的写者
+        tsan_post_unlock(self, tsan_read);
+    }
+
+    // 没人排队时才拿到
+    pub fn try_read(self: *FairRwLock) ?ReadGuard {
+        tsan_pre_lock(self, tsan_read | tsan_try);
+        const s = #atomic_load(&self.serving, .relaxed);
+        if (#atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_read | tsan_try | tsan_try_failed);
+            return null;
+        }
+        _ = #atomic_rmw(&self.readers, .add, 1, .acquire);
+        self.call_next();
+        tsan_post_lock(self, tsan_read | tsan_try);
+        return ReadGuard{ .l = self };
+    }
+
+    pub fn write(self: *FairRwLock) WriteGuard {
+        check_not_mine(&self.owner, "FairRwLock.write: this thread already holds the write lock (locking it again would wait forever)");
+        tsan_pre_lock(self, 0);
+        self.wait_turn(#atomic_rmw(&self.next, .add, 1, .relaxed));
+        while (true) { // 轮到了：等前面进去的读者都出来（号不往下叫，后来的都等着）
+            const r = #atomic_load(&self.readers, .acquire);
+            if (r == 0) break;
+            _ = futex_wait(&self.readers, r, null);
+        }
+        tsan_post_lock(self, 0);
+        set_owner(&self.owner);
+        return .{ .l = self };
+    }
+
+    pub fn unlock_write(self: *FairRwLock) void {
+        release_owner(&self.owner, "FairRwLock.unlock_write: this thread doesn't hold the write lock");
+        tsan_pre_unlock(self, 0);
+        self.call_next();
+        tsan_post_unlock(self, 0);
+    }
+
+    // 没人排队、里面也没读者时才拿到
+    pub fn try_write(self: *FairRwLock) ?WriteGuard {
+        tsan_pre_lock(self, tsan_try);
+        const s = #atomic_load(&self.serving, .relaxed);
+        if (#atomic_load(&self.readers, .acquire) != 0 or #atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
+        set_owner(&self.owner);
+        return WriteGuard{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- UpgradableRwLock
+
+const up_writer: u32 = 0x80000000; // 写者占着（读者还没走完时也算：新来的读者先等）
+const up_upgradable: u32 = 0x40000000; // 有一个能升级的读者
+const up_readers: u32 = 0x3FFFFFFF; // 读者的个数
+
+//*
+能升级的读写锁：先读着看、要改时升级成写锁（查缓存、没有再填）。同一时间只有一个能升级的读者（两个都想升级就死锁了），
+它和普通的读者一起读、挡住写者；升级时先挡住新来的读者，等里面的读者走完。写锁的守卫放掉以后降回能升级的读锁。
+
+    var u = table.read_upgradable();
+    defer u.deinit();
+    if (lookup(id)) |m| return m;
+    var w = u.upgrade();
+    defer w.deinit();
+*//
+pub const UpgradableRwLock = struct {
+    state: u32 = 0,
+
+    pub const ReadGuard = struct {
+        l: *UpgradableRwLock,
+
+        pub fn deinit(self: *ReadGuard) void {
+            self.l.unlock_read();
+        }
+    };
+
+    pub const WriteGuard = struct {
+        l: *UpgradableRwLock,
+
+        pub fn deinit(self: *WriteGuard) void {
+            self.l.unlock_write();
+        }
+    };
+
+    pub const UpgradableGuard = struct {
+        l: *UpgradableRwLock,
+
+        // 升级成写锁：等里面别的读者走完；守卫放掉以后又是能升级的读锁
+        pub fn upgrade(self: *UpgradableGuard) WriteGuard {
+            const l = self.l;
+            tsan_pre_lock(l, 0);
+            _ = #atomic_rmw(&l.state, .or_, up_writer, .acquire);
+            l.wait_readers_gone();
+            tsan_post_lock(l, 0);
+            return .{ .l = l };
+        }
+
+        pub fn deinit(self: *UpgradableGuard) void {
+            tsan_pre_unlock(self.l, tsan_read);
+            _ = #atomic_rmw(&self.l.state, .and_, ~up_upgradable, .release);
+            futex_wake(&self.l.state, true);
+            tsan_post_unlock(self.l, tsan_read);
+        }
+    };
+
+    fn wait_readers_gone(self: *UpgradableRwLock) void {
+        while (true) {
+            const s = #atomic_load(&self.state, .acquire);
+            if (s & up_readers == 0) return;
+            _ = futex_wait(&self.state, s, null);
+        }
+    }
+
+    pub fn read(self: *UpgradableRwLock) ReadGuard {
+        tsan_pre_lock(self, tsan_read);
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & up_writer == 0) {
+                if (#atomic_cmpxchg_weak(&self.state, s, s + 1, .acquire, .relaxed) == null) break;
+                continue;
+            }
+            _ = futex_wait(&self.state, s, null);
+        }
+        tsan_post_lock(self, tsan_read);
+        return .{ .l = self };
+    }
+
+    pub fn unlock_read(self: *UpgradableRwLock) void {
+        tsan_pre_unlock(self, tsan_read);
+        if ((#atomic_rmw(&self.state, .sub, 1, .release) - 1) & up_readers == 0) futex_wake(&self.state, true);
+        tsan_post_unlock(self, tsan_read);
+    }
+
+    pub fn read_upgradable(self: *UpgradableRwLock) UpgradableGuard {
+        tsan_pre_lock(self, tsan_read);
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & (up_writer | up_upgradable) == 0) {
+                if (#atomic_cmpxchg_weak(&self.state, s, s | up_upgradable, .acquire, .relaxed) == null) break;
+                continue;
+            }
+            _ = futex_wait(&self.state, s, null);
+        }
+        tsan_post_lock(self, tsan_read);
+        return .{ .l = self };
+    }
+
+    pub fn write(self: *UpgradableRwLock) WriteGuard {
+        tsan_pre_lock(self, 0);
+        while (true) { // 先占住写者的位（挡住新来的读者），再等里面的读者走完
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & (up_writer | up_upgradable) == 0) {
+                if (#atomic_cmpxchg_weak(&self.state, s, s | up_writer, .acquire, .relaxed) == null) break;
+                continue;
+            }
+            _ = futex_wait(&self.state, s, null);
+        }
+        self.wait_readers_gone();
+        tsan_post_lock(self, 0);
+        return .{ .l = self };
+    }
+
+    // 放写锁：升级来的降回能升级的读锁，直接拿的就放了
+    pub fn unlock_write(self: *UpgradableRwLock) void {
+        tsan_pre_unlock(self, 0);
+        _ = #atomic_rmw(&self.state, .and_, ~up_writer, .release);
+        futex_wake(&self.state, true);
+        tsan_post_unlock(self, 0);
+    }
+
+    pub fn try_read(self: *UpgradableRwLock) ?ReadGuard {
+        const s = #atomic_load(&self.state, .relaxed);
+        if (s & up_writer != 0 or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) return null;
+        tsan_post_lock(self, tsan_read | tsan_try);
+        return ReadGuard{ .l = self };
+    }
+
+    pub fn try_write(self: *UpgradableRwLock) ?WriteGuard {
+        if (#atomic_cmpxchg(&self.state, 0, up_writer, .acquire, .relaxed) != null) return null;
+        tsan_post_lock(self, tsan_try);
+        return WriteGuard{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- ShardedRwLock
+
+const shard_count: usize = 16;
+var shard_next: u32 = 0;
+threadlocal var my_shard: u32 = 0xFFFFFFFF;
+
+// 这个线程用的那一片（第一次用时轮着分：线程挪到别的核上也还是这片，守卫里记着拿的是哪片）
+fn shard_index() usize {
+    if (my_shard == 0xFFFFFFFF) my_shard = #atomic_rmw(&shard_next, .add, 1, .relaxed) % (shard_count as u32);
+    return my_shard as usize;
+}
+
+// 分片的读写锁：读非常多、从很多线程读（全局配置、注册表）。读者只锁自己那片（不抢同一条缓存行），写者按顺序锁全部（写很贵）
+pub const ShardedRwLock = struct {
+    shards: [16]CachePadded(RwLock) = #zero([16]CachePadded(RwLock)),
+
+    pub const ReadGuard = struct {
+        shard: *RwLock,
+
+        pub fn deinit(self: *ReadGuard) void {
+            self.shard.unlock_read();
+        }
+    };
+
+    pub const WriteGuard = struct {
+        l: *ShardedRwLock,
+
+        pub fn deinit(self: *WriteGuard) void {
+            var i = shard_count;
+            while (i > 0) {
+                i -= 1;
+                self.l.shards[i].value.unlock_write();
+            }
+        }
+    };
+
+    pub fn read(self: *ShardedRwLock) ReadGuard {
+        const sh = &self.shards[shard_index()].value;
+        sh.read_raw();
+        return .{ .shard = sh };
+    }
+
+    pub fn try_read(self: *ShardedRwLock) ?ReadGuard {
+        const sh = &self.shards[shard_index()].value;
+        if (sh.try_read()) |g| return ReadGuard{ .shard = g.l };
+        return null;
+    }
+
+    pub fn write(self: *ShardedRwLock) WriteGuard {
+        for (&self.shards) |*sh| sh.value.write_raw();
+        return .{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- SeqLock
+
+//*
+顺序锁：小数据、读极多写极少，读者完全不挡写者（读到一半被改了就重读）。写者之间靠里面的一把 SpinLock 互斥。
+T 要能按位拷（没有指针指着自己的那种）、对齐不超过 8；按字用原子操作拷，读者和写者同时碰也不算数据竞争。
+
+    var cam: sync.SeqLock(Camera) = .{};
+    const c = cam.load();
+    cam.store(new_cam);
+*//
+pub const SeqLock(T: type) = struct {
+    const n = (#size_of(T) + 7) / 8;
+
+    seq: u32 = 0, // 单数：写者正在改
+    lock: SpinLock = .{},
+    words: [n]usize = #zero([n]usize),
+
+    pub fn init(v: T) Self {
+        var s: Self = .{};
+        s.store(v);
+        return s;
+    }
+
+    pub fn load(self: *const Self) T {
+        if (#align_of(T) > 8) #compile_error("SeqLock: T's alignment is over 8");
+        while (true) {
+            const v1 = #atomic_load(&self.seq, .acquire);
+            if (v1 & 1 != 0) {
+                #spin_hint();
+                continue;
+            }
+            var buf: [n]usize = undefined;
+            for (0..n) |i| buf[i] = #atomic_load(&self.words[i], .relaxed);
+            #fence(.acquire);
+            if (#atomic_load(&self.seq, .relaxed) == v1) return (&buf as *T).*;
+        }
+    }
+
+    pub fn store(self: *Self, v: T) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        var buf: [n]usize = #zero([n]usize);
+        (&buf as *T).* = v;
+        const s = #atomic_load(&self.seq, .relaxed);
+        #atomic_store(&self.seq, s + 1, .relaxed);
+        #fence(.release);
+        for (0..n) |i| #atomic_store(&self.words[i], buf[i], .relaxed);
+        #atomic_store(&self.seq, s + 2, .release);
+    }
+};
+
+// ---------------------------------------------------------------- Snapshot（QSBR）
+
+//*
+读不加锁的大块数据（资源表、关卡数据），写的时候整份换（RCU 的 QSBR 做法）：
+- 读者线程先 sync.register_reader()（退出前 unregister_reader()）；load() 给只读的指针，到这个线程下一次 sync.quiescent() 之前都有效；
+  引擎每帧调一次 quiescent()（静止点：这时手上没有拿着任何 Snapshot 给的指针）
+- 写者 publish(a, 新值)：换上新版本，旧的记下换掉时的纪元；所有登记了的线程都报过之后的静止点，旧的才放
+- 旧版本攒到 8 个还放不掉（有登记了的线程一直不报）：debug 档打一次警告
+没登记的线程 load 是错的（它的指针随时可能被放掉）：debug 档 panic。
+*//
+
+// 一个登记了的读者线程：最近一次报静止点时的全局纪元
+const QsbrReader = struct {
+    epoch: u64 = 0, // 0：没登记
+    next: usize = 0, // 登记表里的下一个
+};
+
+var qsbr_epoch: u64 = 1;
+var qsbr_lock: Mutex = .{};
+var qsbr_readers: usize = 0; // 登记表（单链表，拿着 qsbr_lock 改）
+threadlocal var qsbr_me: QsbrReader = .{};
+
+// 这个线程要读 Snapshot 了：登记（重复登记没事）
+pub fn register_reader() void {
+    var g = qsbr_lock.lock();
+    defer g.deinit();
+    if (qsbr_me.epoch != 0) return;
+    #atomic_store(&qsbr_me.epoch, #atomic_load(&qsbr_epoch, .seq_cst), .seq_cst);
+    qsbr_me.next = qsbr_readers;
+    qsbr_readers = #int_from_ptr(&qsbr_me);
+}
+
+// 不再读了（线程退出前一定要调：表里留着它的记录会一直挡着放旧版本，记录本身也随线程没了）
+pub fn unregister_reader() void {
+    var g = qsbr_lock.lock();
+    defer g.deinit();
+    if (qsbr_me.epoch == 0) return;
+    const me_addr = #int_from_ptr(&qsbr_me);
+    if (qsbr_readers == me_addr) {
+        qsbr_readers = qsbr_me.next;
+    } else {
+        var r = qsbr_readers;
+        while (r != 0) {
+            const rec = #ptr_from_int(*QsbrReader, r);
+            if (rec.next == me_addr) {
+                rec.next = qsbr_me.next;
+                break;
+            }
+            r = rec.next;
+        }
+    }
+    #atomic_store(&qsbr_me.epoch, 0, .seq_cst);
+    qsbr_me.next = 0;
+}
+
+// 静止点：这个线程现在没拿着任何 Snapshot 给的指针（之前 load 的都不再用）
+pub fn quiescent() void {
+    if (qsbr_me.epoch == 0) return;
+    #atomic_store(&qsbr_me.epoch, #atomic_load(&qsbr_epoch, .seq_cst), .seq_cst);
+}
+
+// 所有登记了的线程报过的最小纪元（没人登记时谁也不挡：给最大值）
+fn qsbr_min() u64 {
+    var g = qsbr_lock.lock();
+    defer g.deinit();
+    var m: u64 = 0xFFFFFFFFFFFFFFFF;
+    var r = qsbr_readers;
+    while (r != 0) {
+        const rec = #ptr_from_int(*QsbrReader, r);
+        const e = #atomic_load(&rec.epoch, .seq_cst);
+        if (e < m) m = e;
+        r = rec.next;
+    }
+    return m;
+}
+
+pub const Snapshot(T: type) = struct {
+    const Version = struct {
+        value: T,
+        a: mem.Allocator,
+        retired_at: u64 = 0, // 换掉时的纪元：所有线程都报过不小于它的静止点才放
+        next: usize = 0, // 待放的链表里的下一个
+    };
+
+    current: usize = 0, // *Version；0 是还没发布过
+    lock: Mutex = .{}, // 写者之间、待放的链表
+    retired: usize = 0, // 换下来、还不能放的版本
+    pending: u32 = 0,
+    warned: bool = false,
+
+    // 当前的版本；还没发布过是 null。指针到这个线程下一次 sync.quiescent() 之前有效
+    pub fn load(self: *const Self) ?*const T {
+        if (builtin.mode == .debug and #atomic_load(&qsbr_me.epoch, .relaxed) == 0)
+            #panic("Snapshot.load: this thread isn't registered (call sync.register_reader() first)");
+        const v = #atomic_load(&self.current, .acquire);
+        if (v == 0) return null;
+        return &#ptr_from_int(*Version, v).value;
+    }
+
+    // 换上新版本（v 拷进新分配的一份）；顺手放掉已经没人用的旧版本
+    pub fn publish(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
+        const ver = try mem.create(a, Version);
+        ver.* = .{ .value = v, .a = a };
+        var g = self.lock.lock();
+        defer g.deinit();
+        const old = #atomic_rmw(&self.current, .xchg, #int_from_ptr(ver), .seq_cst);
+        if (old != 0) {
+            const o = #ptr_from_int(*Version, old);
+            o.retired_at = #atomic_rmw(&qsbr_epoch, .add, 1, .seq_cst) + 1; // 换了以后的纪元
+            o.next = self.retired;
+            self.retired = old;
+            self.pending += 1;
+        }
+        self.collect_locked();
+    }
+
+    // 放掉已经没人用的旧版本（publish 会顺手做；长时间不发布时可以自己调）
+    pub fn collect(self: *Self) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        self.collect_locked();
+    }
+
+    // 还没放的旧版本有几个
+    pub fn pending_count(self: *Self) u32 {
+        var g = self.lock.lock();
+        defer g.deinit();
+        return self.pending;
+    }
+
+    fn collect_locked(self: *Self) void {
+        if (self.retired == 0) return;
+        const m = qsbr_min();
+        var keep: usize = 0;
+        var r = self.retired;
+        while (r != 0) {
+            const ver = #ptr_from_int(*Version, r);
+            const next = ver.next;
+            if (ver.retired_at <= m) {
+                mem.destroy(ver.a, ver);
+                self.pending -= 1;
+            } else {
+                ver.next = keep;
+                keep = r;
+            }
+            r = next;
+        }
+        self.retired = keep;
+        if (builtin.mode == .debug and self.pending >= 8 and !self.warned) {
+            self.warned = true;
+            log.warn($"sync.Snapshot: {self.pending} old versions can't be freed: a registered reader thread isn't calling sync.quiescent()");
+        }
+    }
+
+    // 放掉全部（当前的和旧的）；要在没人再读的时候调
+    pub fn deinit(self: *Self) void {
+        var r = self.retired;
+        while (r != 0) {
+            const ver = #ptr_from_int(*Version, r);
+            r = ver.next;
+            mem.destroy(ver.a, ver);
+        }
+        self.retired = 0;
+        self.pending = 0;
+        if (self.current != 0) {
+            const cur = #ptr_from_int(*Version, self.current);
+            mem.destroy(cur.a, cur);
+            self.current = 0;
+        }
     }
 };
 
@@ -672,6 +1462,30 @@ pub const Once = struct {
     }
 };
 
+// 第一次用时才算的值：几个线程同时第一次 get 时只有一个跑 make，别的等它算完（make 里 panic 就结束进程，不留半初始化的值）
+//     var cfg: sync.Lazy(Config) = .{ .make = load_config };
+//     const c = cfg.get();
+pub const Lazy(T: type) = struct {
+    make: *fn () T,
+    state: u32 = once_new,
+    value: T = undefined,
+
+    pub fn get(self: *Self) *T {
+        if (#atomic_load(&self.state, .acquire) == once_done) return &self.value;
+        if (#atomic_cmpxchg(&self.state, once_new, once_running, .acquire, .acquire) == null) {
+            self.value = self.make();
+            #atomic_store(&self.state, once_done, .release);
+            futex_wake(&self.state, true);
+            return &self.value;
+        }
+        while (true) {
+            const st = #atomic_load(&self.state, .acquire);
+            if (st == once_done) return &self.value;
+            _ = futex_wait(&self.state, st, null);
+        }
+    }
+};
+
 // ---------------------------------------------------------------- 带数据的锁
 
 // 锁和它保护的数据放在一起，拿到守卫才碰得到 g.value；锁的种类是第二个参数（默认 Mutex，也可以 SpinLock）
@@ -693,14 +1507,14 @@ pub const Locked(T: type, L: type = Mutex) = struct {
     }
 };
 
-// 带数据的读写锁：read() 给只读的 g.value，write() 给能改的
-pub const RwLocked(T: type) = struct {
+// 带数据的读写锁：read() 给只读的 g.value，write() 给能改的；锁的种类是第二个参数（默认 RwLock，也可以 FairRwLock 这些）
+pub const RwLocked(T: type, L: type = RwLock) = struct {
     value: T,
-    l: RwLock = .{},
+    l: L = .{},
 
     pub const ReadGuard = struct {
         value: *const T,
-        inner: RwLock.ReadGuard,
+        inner: L.ReadGuard,
 
         pub fn deinit(self: *ReadGuard) void {
             self.inner.deinit();
@@ -709,7 +1523,7 @@ pub const RwLocked(T: type) = struct {
 
     pub const WriteGuard = struct {
         value: *T,
-        inner: RwLock.WriteGuard,
+        inner: L.WriteGuard,
 
         pub fn deinit(self: *WriteGuard) void {
             self.inner.deinit();

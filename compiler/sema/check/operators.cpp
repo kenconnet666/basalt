@@ -530,6 +530,7 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的，
         // `#type_kind(T) == .slice and #elem(T) == u8` 在 T 不是切片时不查 #elem）
         if (auto *c = dyn_cast<hir::BoolConst>(ct_known(a)); c && c->value == (k == Tok::kw_or)) {
+            mark_used_in(n->rhs); // 右边出现的变量算用过（同不走的那支 if；泛型的某个实例里只在这里用的参数不报 S103）
             shadow_expr(n->rhs); // LSP：右边试着查一遍只要索引（同不走的那支 if）
             return c;
         }

@@ -1,0 +1,12 @@
+// 没登记的线程读 Snapshot：debug 档 panic（它拿到的指针随时可能被放掉）
+// #exit: 101
+// #output: panic: Snapshot.load: this thread isn't registered (call sync.register_reader() first)
+import std.core.mem;
+import std.core.sync;
+
+var snap: sync.Snapshot(u32) = .{};
+
+pub fn main() !void {
+    try snap.publish(mem.c_allocator(), 7);
+    _ = snap.load();
+}

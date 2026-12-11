@@ -591,6 +591,7 @@ void Checker::resolve_symbol(Symbol &s) {
             s.kind = Symbol::Kind::type;
             s.type = t;
             index_alias_decl(v, t);
+            name_instance(t, v->name);
             break;
         }
         resolve_global(s, nullptr);

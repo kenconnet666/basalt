@@ -126,6 +126,15 @@ void Checker::index_iface_method(Span use, const InterfaceType *it, const Interf
 
 void Checker::index_alias_decl(const VarDecl *v, Type *t) { index_decl(v->name_span, v->name, kind_of_type(t)); }
 
+// 只认定义它的那个模块里的第一个名字：库给自己的实例起名（RwLock / ReaderRwLock），用的人在别处起的局部别名
+// （const Bytes = List(u8);）不改变全程序共用的那个实例在 C 里的名字
+void Checker::name_instance(Type *t, StringRef name) {
+    auto *nt = dyn_cast<NamedType>(t);
+    if (!nt || !nt->alias.empty() || nt->name.find('(') == std::string::npos) return;
+    if (!StringRef(nt->name).starts_with(prefix_ + ".")) return;
+    nt->alias = prefix_ + "." + name.str();
+}
+
 void Checker::index_callee(const Node *callee) {
     if (!W.opts.index || !callee) return;
     size_t diags = D.count();
