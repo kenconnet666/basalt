@@ -166,6 +166,16 @@ private:
         x.len = n;
         return x;
     }
+    // 向量、矩阵在编译期就是一串分量（同数组）：逐个分量算；标量的一边当每个分量都是它
+    template <class F> CtVal lanes(u64 n, F f) {
+        CtVal x = agg(n);
+        for (u64 i = 0; i < n; i++) {
+            x.items[i] = f(i);
+            if (stop()) return {};
+        }
+        return x;
+    }
+    static const CtVal &lane(const CtVal &v, u64 i) { return v.kind == CK::agg && i < v.len ? v.items[i] : v; }
     CtVal agg2(CtVal a, CtVal b) {
         CtVal x = agg(2);
         x.items[0] = std::move(a);
@@ -343,10 +353,6 @@ private:
 
     CtVal eval(hir::Expr *e) {
         if (stop() || !tick(e->span)) return {};
-        if (e->type && e->type->kind == TK::vector) { // 向量的运算都有向量类型的操作数或结果：在这里一处拦住
-            fail(e->span, "#Vector / #Matrix values only exist at run time (the compile-time interpreter doesn't do SIMD)");
-            return {};
-        }
         switch (e->kind) {
         case hir::EK::int_const: return mk_int(e->type, cast<hir::IntConst>(e)->value);
         case hir::EK::float_const: return mk_float(cast<hir::FloatConst>(e)->value);
@@ -390,6 +396,7 @@ private:
             CtVal l = eval(b->lhs);
             CtVal r = eval(b->rhs);
             if (stop()) return {};
+            if (auto *vt = dyn_cast<VectorType>(e->type)) return lanes(vt->len, [&](u64 i) { return binop(b->op, vt->elem, lane(l, i), lane(r, i), e->span); });
             return binop(b->op, e->type, l, r, e->span);
         }
         case hir::EK::unary: return unary(cast<hir::Unary>(e));
@@ -585,6 +592,11 @@ private:
             fail(s, "it uses a value that was never set ('undefined')");
             return {};
         }
+        if (l.kind == CK::bool_ && r.kind == CK::bool_) { // bool 向量的 & | ^
+            if (op == hir::BinOp::band) return mk_bool(l.b && r.b);
+            if (op == hir::BinOp::bor) return mk_bool(l.b || r.b);
+            if (op == hir::BinOp::bxor) return mk_bool(l.b != r.b);
+        }
         if (l.kind == CK::float_) {
             double x = l.f, y = r.f, z = 0;
             switch (op) {
@@ -653,21 +665,26 @@ private:
     CtVal unary(hir::Unary *u) {
         CtVal v = eval(u->operand);
         if (stop()) return {};
-        switch (u->op) {
+        if (auto *vt = dyn_cast<VectorType>(u->type)) return lanes(vt->len, [&](u64 i) { return unary_value(u->op, vt->elem, lane(v, i), u->span); });
+        return unary_value(u->op, u->type, v, u->span);
+    }
+    CtVal unary_value(hir::UnOp op, const Type *t, const CtVal &v, Span s) {
+        switch (op) {
         case hir::UnOp::not_:
-            if (!need(v, CK::bool_, u->span)) return {};
+            if (!need(v, CK::bool_, s)) return {};
             return mk_bool(!v.b);
         case hir::UnOp::bnot:
-            if (!need(v, CK::int_, u->span)) return {};
-            return mk_int(u->type, ~fit(v.i, u->type));
+            if (v.kind == CK::bool_) return mk_bool(!v.b);
+            if (!need(v, CK::int_, s)) return {};
+            return mk_int(t, ~fit(v.i, t));
         case hir::UnOp::neg: case hir::UnOp::neg_wrap:
             if (v.kind == CK::float_) return mk_float(-v.f);
-            if (!need(v, CK::int_, u->span)) return {};
-            if (u->op == hir::UnOp::neg && is_signed(u->type) && fit(v.i, u->type).isMinSignedValue()) {
-                fail(u->span, "integer overflow in " + type_name(u->type));
+            if (!need(v, CK::int_, s)) return {};
+            if (op == hir::UnOp::neg && is_signed(t) && fit(v.i, t).isMinSignedValue()) {
+                fail(s, "integer overflow in " + type_name(t));
                 return {};
             }
-            return mk_int(u->type, -fit(v.i, u->type));
+            return mk_int(t, -fit(v.i, t));
         }
         return {};
     }
@@ -682,11 +699,16 @@ private:
         CtVal l = eval(c->lhs);
         CtVal r = eval(c->rhs);
         if (stop()) return {};
+        if (auto *vt = dyn_cast<VectorType>(c->lhs->type)) // 向量的比较：bool 向量
+            return lanes(vt->len, [&](u64 i) { return compare_values(c->op, vt->elem, lane(l, i), lane(r, i), c->span); });
+        return compare_values(c->op, c->lhs->type, l, r, c->span);
+    }
+    CtVal compare_values(hir::CmpOp op, const Type *t, CtVal l, CtVal r, Span s) {
         if (l.kind == CK::undef || r.kind == CK::undef) {
-            fail(c->span, "it uses a value that was never set ('undefined')");
+            fail(s, "it uses a value that was never set ('undefined')");
             return {};
         }
-        bool eq = c->op == hir::CmpOp::eq, ne = c->op == hir::CmpOp::ne;
+        bool eq = op == hir::CmpOp::eq, ne = op == hir::CmpOp::ne;
         if (l.kind == CK::type) return mk_bool((l.ty == r.ty) == eq); // f.type == i32
         if (l.kind == CK::bool_ && (eq || ne)) return mk_bool((l.b == r.b) == eq);
         if (l.kind == CK::err) return mk_bool((l.err == r.err) == eq);
@@ -694,7 +716,7 @@ private:
         if (l.kind == CK::slice) return mk_bool(bytes_equal(l, r) == eq); // 字符串比内容
         if (l.kind == CK::float_) {
             double x = l.f, y = r.f;
-            switch (c->op) {
+            switch (op) {
             case hir::CmpOp::eq: return mk_bool(x == y);
             case hir::CmpOp::ne: return mk_bool(x != y);
             case hir::CmpOp::lt: return mk_bool(x < y);
@@ -705,11 +727,10 @@ private:
         }
         if (l.kind == CK::bool_) { // 按整数比（@derive(.order) 的 bool）
             l = mk_int(T.u8_t(), APInt(8, l.b)), r = mk_int(T.u8_t(), APInt(8, r.b));
-            return compare_ints(c->op, l.i, r.i, false);
+            return compare_ints(op, l.i, r.i, false);
         }
-        if (!need(l, CK::int_, c->span) || !need(r, CK::int_, c->span)) return {};
-        const Type *t = c->lhs->type;
-        return compare_ints(c->op, fit(l.i, t), fit(r.i, t), is_signed(t));
+        if (!need(l, CK::int_, s) || !need(r, CK::int_, s)) return {};
+        return compare_ints(op, fit(l.i, t), fit(r.i, t), is_signed(t));
     }
     static CtVal compare_ints(hir::CmpOp op, const APInt &x, const APInt &y, bool sg) {
         switch (op) {
@@ -727,6 +748,14 @@ private:
         CtVal v = eval(c->value);
         if (stop()) return {};
         const Type *from = c->value->type, *to = c->type;
+        if (c->cast == hir::CastKind::array_vector || (c->cast == hir::CastKind::reinterpret && isa<VectorType>(to))) return v; // 表示一样
+        if (auto *vt = dyn_cast<VectorType>(to)) {
+            const Type *fe = scalar_of(const_cast<Type *>(from));
+            return lanes(vt->len, [&](u64 i) { return convert(c, lane(v, i), fe, vt->elem); });
+        }
+        return convert(c, v, from, to);
+    }
+    CtVal convert(hir::Cast *c, CtVal v, const Type *from, const Type *to) {
         switch (c->cast) {
         case hir::CastKind::int_resize: case hir::CastKind::int_to_enum: {
             if (!need(v, CK::int_, c->span)) return {};
@@ -775,9 +804,7 @@ private:
         case hir::CastKind::bool_to_int:
             if (!need(v, CK::bool_, c->span)) return {};
             return mk_int(to, APInt(width(to), v.b));
-        case hir::CastKind::array_vector: // 一边是向量：eval 入口已经拦了，这里只是把分支写全
-            fail(c->span, "#Vector / #Matrix values only exist at run time");
-            return {};
+        case hir::CastKind::array_vector: return v; // 数组 ↔ 向量：表示一样（cast_value 里已经原样给了）
         case hir::CastKind::array_ptr_to_slice: {
             if (!need(v, CK::ptr, c->span)) return {};
             CtVal x;
@@ -808,6 +835,88 @@ private:
             if (stop()) return {};
         }
         const Type *t0 = x->args.empty() ? nullptr : x->args[0]->type;
+        if (auto r = vector_intrinsic(x, v)) return *r;
+        if (auto *vt = dyn_cast<VectorType>(x->type)) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍
+            const Type *e0 = t0 ? scalar_of(const_cast<Type *>(t0)) : nullptr;
+            return lanes(vt->len, [&](u64 i) {
+                std::vector<CtVal> one;
+                for (const CtVal &a : v) one.push_back(lane(a, i));
+                return scalar_intrinsic(x, one, e0, vt->elem);
+            });
+        }
+        return scalar_intrinsic(x, v, t0, x->type);
+    }
+
+    // 向量、矩阵专有的内建：#splat、#shuffle、#select、#reduce_*、#transpose、矩阵乘；读写内存的（#load……）只在运行时
+    std::optional<CtVal> vector_intrinsic(hir::Intrinsic *x, std::vector<CtVal> &v) {
+        auto *rt = dyn_cast<VectorType>(x->type);
+        switch (x->op) {
+        case hir::Intr::splat: return lanes(rt->len, [&](u64) { return copy(v[0]); });
+        case hir::Intr::select:
+            return lanes(rt->len, [&](u64 i) {
+                const CtVal &m = lane(v[0], i);
+                if (!need(m, CK::bool_, x->span)) return CtVal{};
+                return copy(m.b ? lane(v[1], i) : lane(v[2], i));
+            });
+        case hir::Intr::shuffle: { // {a, [b], 下标}：下标在 a、b 接起来的里面数
+            const CtVal &idx = v.back();
+            u64 na = v[0].len;
+            return lanes(rt->len, [&](u64 i) {
+                u64 k = idx.items[i].i.getZExtValue();
+                return copy(k < na ? v[0].items[k] : v[1].items[k - na]);
+            });
+        }
+        case hir::Intr::transpose: { // 列主序：R×C 的 (r, c) 在 r + c·R，转置后在 c + r·C
+            auto *mt = cast<VectorType>(x->args[0]->type);
+            u32 rows = mt->rows, cols = mt->cols();
+            return lanes(rt->len, [&](u64 i) { return copy(v[0].items[(i / cols) + (i % cols) * rows]); });
+        }
+        case hir::Intr::mat_mul: { // 结果的 (r, c) = Σ a(r, k) · b(k, c)；向量在右边当一列、在左边当一行；整数回绕
+            auto *va = cast<VectorType>(x->args[0]->type);
+            u32 ar = va->is_matrix() ? va->rows : 1, ak = va->is_matrix() ? va->cols() : va->len;
+            const Type *et = va->elem;
+            bool fl = et->is_float();
+            hir::BinOp mul = fl ? hir::BinOp::mul : hir::BinOp::mul_wrap, add = fl ? hir::BinOp::add : hir::BinOp::add_wrap;
+            auto at = [&](const CtVal &m, u32 r, u32 c, u32 rows) -> const CtVal & { return m.items[r + c * rows]; };
+            return lanes(rt->len, [&](u64 i) {
+                u32 r = va->is_matrix() ? (u32)(i % ar) : 0, c = va->is_matrix() ? (u32)(i / ar) : (u32)i;
+                CtVal sum = binop(mul, et, at(v[0], r, 0, ar), at(v[1], 0, c, ak), x->span);
+                for (u32 k = 1; k < ak && !stop(); k++) sum = binop(add, et, sum, binop(mul, et, at(v[0], r, k, ar), at(v[1], k, c, ak), x->span), x->span);
+                return sum;
+            });
+        }
+        case hir::Intr::reduce_add: case hir::Intr::reduce_mul: case hir::Intr::reduce_min: case hir::Intr::reduce_max:
+        case hir::Intr::reduce_and: case hir::Intr::reduce_or: case hir::Intr::reduce_xor: {
+            const Type *et = cast<VectorType>(x->args[0]->type)->elem;
+            bool fl = et->is_float();
+            CtVal acc = copy(v[0].items[0]);
+            for (u64 i = 1; i < v[0].len && !stop(); i++) {
+                const CtVal &y = v[0].items[i];
+                switch (x->op) {
+                case hir::Intr::reduce_add: acc = binop(fl ? hir::BinOp::add : hir::BinOp::add_wrap, et, acc, y, x->span); break;
+                case hir::Intr::reduce_mul: acc = binop(fl ? hir::BinOp::mul : hir::BinOp::mul_wrap, et, acc, y, x->span); break;
+                case hir::Intr::reduce_and: acc = binop(hir::BinOp::band, et, acc, y, x->span); break;
+                case hir::Intr::reduce_or: acc = binop(hir::BinOp::bor, et, acc, y, x->span); break;
+                case hir::Intr::reduce_xor: acc = binop(hir::BinOp::bxor, et, acc, y, x->span); break;
+                default: { // min / max：同 #min / #max（浮点的 NaN 让给另一个）
+                    std::vector<CtVal> two{acc, y};
+                    hir::Intrinsic mm(x->type, x->span, x->op == hir::Intr::reduce_min ? hir::Intr::min : hir::Intr::max, {});
+                    acc = scalar_intrinsic(&mm, two, et, et);
+                }
+                }
+            }
+            return acc;
+        }
+        case hir::Intr::vec_load: case hir::Intr::vec_store: case hir::Intr::masked_load: case hir::Intr::masked_store:
+        case hir::Intr::gather: case hir::Intr::scatter:
+            fail(x->span, "reading and writing memory as vectors only happens at run time");
+            return CtVal{};
+        default: return std::nullopt;
+        }
+    }
+
+    // 标量的内建：t0 是第一个实参的类型，rt 是结果的类型（向量逐个分量算时是分量的类型）
+    CtVal scalar_intrinsic(hir::Intrinsic *x, std::vector<CtVal> &v, const Type *t0, const Type *rt) {
         auto ints = [&] {
             for (const CtVal &c : v)
                 if (!need(c, CK::int_, x->span)) return false;
@@ -834,7 +943,7 @@ private:
             if (!ints()) return {};
             APInt a = fit(v[0].i, t0);
             unsigned n = x->op == hir::Intr::ctz ? a.countr_zero() : x->op == hir::Intr::clz ? a.countl_zero() : a.popcount();
-            return mk_int(x->type, APInt(32, n));
+            return mk_int(rt, APInt(32, n));
         }
         case hir::Intr::min: case hir::Intr::max: {
             bool mn = x->op == hir::Intr::min;
@@ -879,7 +988,7 @@ private:
         case hir::Intr::expect: return v[0]; // 提示不改值
         case hir::Intr::bit_cast: {
             // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
-            const Type *to = x->type;
+            const Type *to = rt;
             APInt bits;
             if (v[0].kind == CK::float_) bits = cast<FloatType>(t0)->bits == 32 ? APInt::floatToBits((float)v[0].f) : APInt::doubleToBits(v[0].f);
             else if (v[0].kind == CK::int_ && int_repr(t0)) bits = fit(v[0].i, t0);
@@ -1267,6 +1376,11 @@ private:
             std::vector<hir::Expr *> es;
             for (u64 i = 0; i < v.len; i++) es.push_back(to_hir(v.items[i], at->elem, s));
             return failed_ ? nullptr : P.make<hir::ArrayInit>(at, s, std::move(es));
+        }
+        if (auto *vt = dyn_cast<VectorType>(t)) { // 向量、矩阵：一串分量的常量（同 F4{ … } 的字面量）
+            std::vector<hir::Expr *> es;
+            for (u64 i = 0; i < v.len; i++) es.push_back(to_hir(v.items[i], vt->elem, s));
+            return failed_ ? nullptr : P.make<hir::ArrayInit>(vt, s, std::move(es));
         }
         if (auto *ot = dyn_cast<OptionalType>(t)) {
             if (!(v.items[0].kind == CK::bool_ && v.items[0].b)) return P.make<hir::OptNone>(t, s);

@@ -654,7 +654,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 
-- 第六批做了上表除 masked / gather / scatter 以外的。自己定的几条：编译期不算向量（解释器碰到报 S028；全局常量只能写字面量、常量的 `#splat` / `#zero` / `#identity`）；
+- 第六批做了上表除 masked / gather / scatter 以外的。自己定的几条：编译期也算向量（第十批：解释器里向量、矩阵就是一串分量，运算符、比较、转换逐个分量，`#splat` / `#select` / `#shuffle` / `#reduce_*` / `#transpose` / 矩阵乘和 `#min` `#sqrt` 这类逐个分量的内建都算，`const m = comptime f()` 得到常量；读写内存的 `#load` / `#store` / `#gather` 这些只在运行时，S028）；
   bool 向量在内存里是一个分量一字节（同标量的 bool，不是 clang 的按位压）。
   向量按值过 C 的接口（第七批）：`extern` / `export` 的参数、返回值可以是 `#Vector`，翻成 clang 的 `ext_vector_type`（生成的头文件里叫 `bs_vec4_f32` 这样），
   传法照 clang 算（和编 C 源码一样用 `-march=x86-64-v3`，SysV 上 256 位的向量放 YMM）；bool 向量（clang 按位压）和 `#Matrix` 不按值过，传指针。
