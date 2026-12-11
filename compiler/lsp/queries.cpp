@@ -441,6 +441,17 @@ json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef
     return json::Object{{"changes", std::move(changes)}};
 }
 
+// ---------------------------------------------------------------- 行内提示
+
+json::Value inlay_hints(const Analysis &a, const SourceFile &f, u32 begin, u32 end) {
+    json::Array out;
+    std::set<u32> seen; // 泛型实例、贴进来的代码里同一处会记几次（取第一个）
+    for (const CodeIndex::Hint &h : a.index.hints)
+        if (h.at.file == f.id && h.at.begin >= begin && h.at.begin <= end && seen.insert(h.at.begin).second)
+            out.push_back(json::Object{{"position", position(f, h.at.begin)}, {"label", h.label}, {"kind", 1}});
+    return out;
+}
+
 // ---------------------------------------------------------------- 快速修复
 
 json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 end) {

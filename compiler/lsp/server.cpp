@@ -196,6 +196,7 @@ struct Server::Impl {
                                                           {"completionProvider", json::Object{{"triggerCharacters", json::Array{".", "@"}}}},
                                                           {"renameProvider", json::Object{{"prepareProvider", true}}},
                                                           {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix"}}}},
+                                                          {"inlayHintProvider", true},
                                                           {"semanticTokensProvider", json::Object{{"legend", semantic_legend()}, {"full", true}}}}},
                             {"serverInfo", json::Object{{"name", "basalt"}}}};
     }
@@ -221,16 +222,17 @@ struct Server::Impl {
             return completion(tc, f, offset(f, params), ov);
         }
         if (method == "textDocument/prepareRename" || method == "textDocument/rename" || method == "textDocument/semanticTokens/full" ||
-            method == "textDocument/codeAction") {
+            method == "textDocument/codeAction" || method == "textDocument/inlayHint") {
             Target t = target(params);
             if (!t.f) return json::Value(nullptr);
             if (method == "textDocument/semanticTokens/full") return semantic_tokens(*t.a, *t.f);
-            if (method == "textDocument/codeAction") {
+            if (method == "textDocument/codeAction" || method == "textDocument/inlayHint") {
                 const json::Object *r = params.getObject("range");
                 auto at = [&](const char *k) {
                     const json::Object *p = r ? r->getObject(k) : nullptr;
                     return p ? offset_of(*t.f, p->getInteger("line").value_or(0), p->getInteger("character").value_or(0)) : 0;
                 };
+                if (method == "textDocument/inlayHint") return inlay_hints(*t.a, *t.f, at("start"), at("end"));
                 return code_actions(*t.a, *t.f, at("start"), at("end"));
             }
             u32 off = offset(*t.f, params);
@@ -436,6 +438,14 @@ TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、�
                     {"range", json::Object{{"start", json::Object{{"line", 1}, {"character", 10}}}, {"end", json::Object{{"line", 1}, {"character", 10}}}}}};
     std::string actions = text(request(17, "textDocument/codeAction", std::move(ca)));
     CHECK(actions.find("rename it to '_unused'") != std::string::npos && actions.find("\"newText\":\"_\"") != std::string::npos);
+    // 行内提示：没写类型的 const 推出来的类型
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 5}}},
+                                                  {"contentChanges", json::Array{json::Object{{"text", "pub fn main() void {\n    const n = 1 as u16;\n    _ = n;\n}\n"}}}}}}});
+    json::Object ih{{"textDocument", json::Object{{"uri", uri}}},
+                    {"range", json::Object{{"start", json::Object{{"line", 0}, {"character", 0}}}, {"end", json::Object{{"line", 4}, {"character", 0}}}}}};
+    std::string hints = text(request(18, "textDocument/inlayHint", std::move(ih)));
+    CHECK(hints.find("\": u16\"") != std::string::npos && hints.find("\"character\":11") != std::string::npos);
     CHECK(text(request(9, "shutdown", {})) == "null");
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "exit"}});
     CHECK(s.exited());

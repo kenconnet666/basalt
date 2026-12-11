@@ -11,6 +11,8 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Passes/StandardInstrumentations.h>
+#include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Triple.h>
@@ -110,7 +112,11 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
     llvm::FunctionAnalysisManager fam;
     llvm::CGSCCAnalysisManager cgam;
     llvm::ModuleAnalysisManager mam;
-    llvm::PassBuilder pb(&tm);
+    // --time-trace：每个 pass 一段（同 clang 的 -ftime-trace）
+    llvm::PassInstrumentationCallbacks pic;
+    llvm::TimeProfilingPassesHandler pass_times;
+    if (llvm::timeTraceProfilerEnabled()) pass_times.registerCallbacks(pic);
+    llvm::PassBuilder pb(&tm, llvm::PipelineTuningOptions(), std::nullopt, &pic);
     pb.registerModuleAnalyses(mam);
     pb.registerCGSCCAnalyses(cgam);
     pb.registerFunctionAnalyses(fam);

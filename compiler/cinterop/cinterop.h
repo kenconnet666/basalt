@@ -22,6 +22,9 @@ bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<st
 // 同上，按内容缓存在 cache_dir/c（键：clang 的位置、参数、源文件和它用到的头文件的内容）；obj 是目标文件的路径
 bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::string &cache_dir, std::string &obj,
                     std::string *error);
+// 进程内跑 clang 的驱动（args 不含 clang 自己）：算出要起的程序（链接时就是 ld.lld）直接起它，不再起一个 clang.exe
+//（它要加载 libclang / libLLVM 两个大 DLL，一次链接多 200 ms 上下）。命令行太长时自动用响应文件。返回退出码，起不来是 -1（error 里是原因）
+int run_driver(const Toolchain &tc, const std::vector<std::string> &args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects, std::string *error);
 // 先写临时文件再改名：几个构建同时跑也不会读到半个文件
 bool write_file_atomic(const std::string &path, llvm::ArrayRef<char> data);
 

@@ -43,8 +43,13 @@ struct CodeIndex {
         SymbolKind kind = SymbolKind::local;
         bool is_mut = false; // var 的局部 / 全局变量（着色时别的是 readonly）
     };
+    struct Hint {
+        Span at;           // 显示在哪（名字后面）
+        std::string label; // ": u32"
+    };
     std::vector<ExprType> types;
     std::vector<Ref> refs;
+    std::vector<Hint> hints; // 行内提示：没写类型的 const / var 推出来的类型
 };
 
 // 补全的探针：LSP 把光标处打了一半的名字换成 name 再查一遍，检查器第一次碰到它时记下那里能写的名字

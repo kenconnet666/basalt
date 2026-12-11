@@ -28,6 +28,7 @@
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/TimeProfiler.h>
 
 #include <algorithm>
 
@@ -148,6 +149,7 @@ int main(int argc, char **argv) {
     std::vector<std::string> fuzz_args; // basalt fuzz 给 libFuzzer 的
     bool hot = false;                   // basalt run --hot
     bool remarks = false;               // basalt build --release --remarks
+    bool time_trace = false;            // --time-trace：各阶段的时间写成 Chrome / Perfetto 看的 JSON
     std::string what;
     for (size_t i = 0; i < args.size(); i++) {
         const std::string &a = args[i];
@@ -170,6 +172,7 @@ int main(int argc, char **argv) {
         else if (a == "--hot" && cmd == "run") hot = true;
         else if (a == "--tests" && cmd == "build") o.entry = Entry::tests; // 只编测试程序（编辑器里调试一个测试）
         else if (a == "--remarks" && cmd == "build") remarks = true;
+        else if (a == "--time-trace") time_trace = true;
         else if (a == "--profile") o.profile = true; // std.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
@@ -189,6 +192,16 @@ int main(int argc, char **argv) {
         };
     }
 
+    if (time_trace) llvm::timeTraceProfilerInitialize(500, "basalt"); // 只记超过 0.5 ms 的段
+    // 写出 --time-trace 的结果（同 clang 的 -ftime-trace）：产物目录下的 time-trace.json
+    auto write_trace = [&] {
+        if (!time_trace) return;
+        std::string file = (llvm::Twine(o.out_dir) + "/time-trace.json").str();
+        llvm::sys::fs::create_directories(o.out_dir);
+        if (llvm::Error e = llvm::timeTraceProfilerWrite(file, file)) llvm::errs() << "error: writing " << file << ": " << llvm::toString(std::move(e)) << "\n";
+        else llvm::errs() << "time trace: " << file << " (open it in https://ui.perfetto.dev or chrome://tracing)\n";
+        llvm::timeTraceProfilerCleanup();
+    };
     if (cmd == "dump") return dump(tc, what, o);
     if (cmd == "test") o.entry = Entry::tests;
     if (cmd == "bench") o.entry = Entry::benches, o.release = true;
@@ -213,7 +226,9 @@ int main(int argc, char **argv) {
     if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench" || cmd == "fuzz") {
         std::string exe;
         BuildInfo info;
-        if (!build(tc, o, exe, llvm::errs(), &info)) return 1;
+        bool built = build(tc, o, exe, llvm::errs(), &info);
+        write_trace(); // 只记构建（跑程序的时间不算）
+        if (!built) return 1;
         if (cmd == "build") {
             llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
             return 0;

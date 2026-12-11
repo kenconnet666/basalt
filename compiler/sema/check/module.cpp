@@ -1,6 +1,8 @@
 // 模块：收集名字、import、别的模块的名字、命名约定（S107）、对外的入口和单元测试
 #include "sema/check/checker.h"
 
+#include <llvm/Support/TimeProfiler.h>
+
 #include "test.h"
 
 namespace bs::sema {
@@ -568,13 +570,23 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
     }
-    for (auto &m : w.mods) m->collect_names();
-    for (auto &m : w.mods) m->resolve_decls();
-    // 查函数体会展开新的泛型实例（可能在别的模块里）：反复跑到哪个模块都没有新的
-    for (bool more = true; more;) {
-        more = false;
-        for (auto &m : w.mods) more |= m->check_bodies();
+    {
+        llvm::TimeTraceScope trace("collect names");
+        for (auto &m : w.mods) m->collect_names();
     }
+    {
+        llvm::TimeTraceScope trace("resolve declarations");
+        for (auto &m : w.mods) m->resolve_decls();
+    }
+    // 查函数体会展开新的泛型实例（可能在别的模块里）：反复跑到哪个模块都没有新的
+    {
+        llvm::TimeTraceScope trace("check bodies");
+        for (bool more = true; more;) {
+            more = false;
+            for (auto &m : w.mods) more |= m->check_bodies();
+        }
+    }
+    llvm::TimeTraceScope trace("finish");
     for (auto &m : w.mods) m->finish();
     if (!w.mods.empty()) w.mods[0]->find_main();
     // 错误的编号：名字排好序从 1 起（std::set 本来就是排好的）

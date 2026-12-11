@@ -1,11 +1,16 @@
 #include "build/driver.h"
 #include "cinterop/cinterop.h"
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/IR/LLVMContext.h>
+#include <llvm/Support/CachePruning.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
+#include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/xxhash.h>
 
@@ -55,14 +60,6 @@ std::string path_join(StringRef a, StringRef b) {
     return std::string(s);
 }
 
-// 文件夹里有没有正好叫 name 的项（Windows 的文件系统不分大小写：import .Geo 不该找到 geo.bsl）
-bool exact_name(StringRef dir, StringRef name) {
-    std::error_code ec;
-    for (fs::directory_iterator it(dir.empty() ? "." : dir, ec), end; it != end && !ec; it.increment(ec))
-        if (path::filename(it->path()) == name) return true;
-    return false;
-}
-
 // key 在不在文件夹 dir 里（两个都是 file_key 规整过的）
 bool inside(StringRef key, StringRef dir) {
     return key.starts_with(dir) && (key.size() == dir.size() || path::is_separator(key[dir.size()]));
@@ -105,11 +102,15 @@ public:
         }
         // 一层层往下读：units 会变长，按下标走、不拿引用
         for (size_t i = 0; i < fe_.units.size(); i++) {
-            for (Node *n : fe_.units[i].ast.decls)
-                if (auto *imp = llvm::dyn_cast<ImportDecl>(n)) {
-                    ImportTarget t = resolve((unsigned)i, imp);
-                    fe_.units[i].imports[imp] = std::move(t);
-                }
+            {
+                llvm::TimeTraceScope trace("imports", fe_.units[i].prefix);
+                for (Node *n : fe_.units[i].ast.decls)
+                    if (auto *imp = llvm::dyn_cast<ImportDecl>(n)) {
+                        ImportTarget t = resolve((unsigned)i, imp);
+                        fe_.units[i].imports[imp] = std::move(t);
+                    }
+            }
+            llvm::TimeTraceScope trace("folder", fe_.units[i].prefix);
             if (!fe_.packages[fe_.unit_package[i]].implicit && !disk_[i].empty()) folder((unsigned)i); // 读 C 头文件生成的没有兄弟文件
         }
         return true;
@@ -122,6 +123,39 @@ private:
     std::vector<std::string> disk_;  // 每个模块的路径（照入口的写法拼的，显示和找文件用）
     std::map<std::string, unsigned> by_key_;
     std::string read_error_;
+    // 文件夹的内容和它的模块只列一遍（一个文件夹里每个模块都要问同一个文件夹；Windows 上列一次目录约 12 ms，
+    // std 的三十来个模块重复列就是大半秒，--time-trace 量出来的）
+    struct Dir {
+        std::set<std::string> files, dirs, lower_files, lower_dirs; // 文件 / 子文件夹（照磁盘上的大小写）；小写的给不分大小写的文件系统用
+        std::vector<std::string> bsl; // .bsl 文件，按名字排
+        bool folded = false;          // folder() 读过它的模块了
+        std::vector<unsigned> units, chain;
+    };
+    std::map<std::string, Dir> dirs_;
+    // file_key 要碰磁盘（Windows 上开句柄取最终路径），一次加载里同一个路径会问几百次：记下来（只在这次加载里有效）
+    std::map<std::string, std::string> keys_;
+    const std::string &key_of(const std::string &p) {
+        auto [it, inserted] = keys_.try_emplace(p);
+        if (inserted) it->second = file_key(p);
+        return it->second;
+    }
+
+    Dir &list_dir(const std::string &dir) {
+        auto [it, inserted] = dirs_.try_emplace(dir);
+        if (inserted) {
+            std::error_code ec;
+            for (fs::directory_iterator d(dir.empty() ? "." : dir, ec), end; d != end && !ec; d.increment(ec)) {
+                std::string name(path::filename(d->path()));
+                bool is_dir = d->type() == fs::file_type::directory_file; // 列目录时就有（Windows 是 FindFirstFile 的数据），不再 stat
+                if (path::extension(name) == ".bsl" && !is_dir) it->second.bsl.push_back(name);
+                (is_dir ? it->second.dirs : it->second.files).insert(name);
+                (is_dir ? it->second.lower_dirs : it->second.lower_files).insert(StringRef(name).lower());
+            }
+            std::sort(it->second.bsl.begin(), it->second.bsl.end());
+        }
+        return it->second;
+    }
+
 
     // 包里的全部 .bsl（按路径排；不进别的包、. 开头的目录、basalt-out）
     static std::vector<std::string> package_files(StringRef dir) {
@@ -159,17 +193,22 @@ private:
 
     // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 kNoUnit
     unsigned module(const std::string &file, Span from, unsigned pkg, bool entry = false) {
-        std::string key = file_key(file);
+        std::string key = key_of(file);
         if (entry) entry_dir_ = path::parent_path(key).str();
         auto [it, inserted] = by_key_.try_emplace(key, (unsigned)fe_.units.size());
         if (!inserted) return it->second;
-        const SourceFile *f = fe_.sources.load(file, &read_error_);
+        const SourceFile *f = nullptr;
+        {
+            llvm::TimeTraceScope read("read", file);
+            f = fe_.sources.load(file, &read_error_);
+        }
         if (!f) {
             by_key_.erase(it);
             if (!entry) D.error("S004", from, "can't read " + display_path(file) + ": " + read_error_);
             return kNoUnit;
         }
         const_cast<SourceFile *>(f)->path = display_path(file); // 显示的路径统一成 /
+        llvm::TimeTraceScope trace("parse", f->path);
         ModuleUnit u{parse(*f, lex(*f, D), fe_.arena, D), prefix_of(key, pkg, entry)};
         u.is_index = path::filename(file) == "index.bsl";
         fe_.units.push_back(std::move(u));
@@ -218,26 +257,29 @@ private:
         unsigned pkg = fe_.unit_package[i];
         const std::string &pkg_dir = fe_.packages[pkg].dir;
         std::string dir = std::string(path::parent_path(disk_[i]));
-        std::vector<std::string> names;
-        std::error_code ec;
-        for (fs::directory_iterator it(dir.empty() ? "." : dir, ec), end; it != end && !ec; it.increment(ec))
-            if (path::extension(it->path()) == ".bsl" && it->type() != fs::file_type::directory_file) names.push_back(std::string(path::filename(it->path())));
-        std::sort(names.begin(), names.end());
-        std::vector<unsigned> sibs;
-        for (const std::string &n : names)
-            if (unsigned u = module(path_join(dir, n), Span{}, pkg); u != kNoUnit && u != i) sibs.push_back(u);
-        std::vector<unsigned> chain;
-        for (std::string d = dir;;) {
-            std::string idx = path_join(d, "index.bsl");
-            if (fs::is_regular_file(idx))
-                if (unsigned u = module(idx, Span{}, pkg); u != kNoUnit) chain.push_back(u);
-            std::string key = file_key(d.empty() ? "." : d);
-            if (key == pkg_dir || !inside(key, pkg_dir)) break;
-            std::string up = std::string(path::parent_path(d));
-            d = up.empty() ? std::string(path::parent_path(key)) : up;
+        Dir &here = list_dir(dir);
+        if (!here.folded) { // 这个文件夹的模块和往上各层的 index.bsl：同文件夹的模块共用
+            here.folded = true;
+            std::vector<unsigned> units, chain;
+            for (const std::string &n : std::vector<std::string>(here.bsl)) // 拷一份：module() 里可能再列别的文件夹
+                if (unsigned u = module(path_join(dir, n), Span{}, pkg); u != kNoUnit) units.push_back(u);
+            for (std::string d = dir;;) {
+                if (list_dir(d).files.count("index.bsl"))
+                    if (unsigned u = module(path_join(d, "index.bsl"), Span{}, pkg); u != kNoUnit) chain.push_back(u);
+                std::string key = key_of(d.empty() ? "." : d);
+                if (key == pkg_dir || !inside(key, pkg_dir)) break;
+                std::string up = std::string(path::parent_path(d));
+                d = up.empty() ? std::string(path::parent_path(key)) : up;
+            }
+            Dir &again = list_dir(dir); // map 的引用不会失效，这里只是说清楚用的是同一项
+            again.units = std::move(units);
+            again.chain = std::move(chain);
         }
+        std::vector<unsigned> sibs;
+        for (unsigned u : here.units)
+            if (u != i) sibs.push_back(u);
         fe_.units[i].siblings = std::move(sibs);
-        fe_.units[i].index_chain = std::move(chain);
+        fe_.units[i].index_chain = here.chain;
     }
 
     // import 的路径 → 模块（和最后一段的声明）。std 的交给检查（这一批编译器只认 std.io）
@@ -279,11 +321,11 @@ private:
         }
         std::string dir = std::string(path::parent_path(disk_[i]));
         if (imp->dots == 2) {
-            std::string key = file_key(dir.empty() ? "." : dir);
+            std::string key = key_of(dir.empty() ? "." : dir);
             std::string up = std::string(path::parent_path(dir));
             dir = up.empty() ? std::string(path::parent_path(key)) : up;
         }
-        if (!pk.implicit && !inside(file_key(dir.empty() ? "." : dir), pk.dir)) {
+        if (!pk.implicit && !inside(key_of(dir.empty() ? "." : dir), pk.dir)) {
             D.error("S004", span, "this import goes outside the package (its top is the folder with package.jsonc)");
             return t;
         }
@@ -325,14 +367,21 @@ private:
     // 从 dir 起按文件走（照存档 resolve.c 的 walk_files）：一段段是文件夹、文件（.bsl 或者文件夹的 index.bsl）；
     // 文件后面最多还有一段，是它里面的声明；文件夹后面的最后一段不是文件、子文件夹时，是文件夹 index.bsl 里的声明
     bool walk(std::string dir, llvm::ArrayRef<StringRef> parts, Span span, unsigned pkg, ImportTarget &out) {
+#ifdef _WIN32
+        constexpr bool fold_case = true; // 文件系统不分大小写：大小写不一样的也“在”，报出来让人改
+#else
+        constexpr bool fold_case = false;
+#endif
         for (size_t i = 0; i < parts.size(); i++) {
             std::string name = (parts[i] + ".bsl").str();
             std::string file = path_join(dir, name), sub = path_join(dir, parts[i]);
             bool last = i + 1 == parts.size();
-            bool has_file = fs::is_regular_file(file), has_dir = fs::is_directory(sub);
-            bool exact_file = has_file && exact_name(dir, name), exact_dir = has_dir && exact_name(dir, parts[i]);
+            const Dir &here = list_dir(dir);
+            bool exact_file = here.files.count(name) > 0, exact_dir = here.dirs.count(parts[i].str()) > 0;
+            bool has_file = exact_file || (fold_case && here.lower_files.count(StringRef(name).lower()));
+            bool has_dir = exact_dir || (fold_case && here.lower_dirs.count(parts[i].lower()));
             std::string index = path_join(dir, "index.bsl");
-            if (last && i > 0 && !exact_file && !exact_dir && fs::is_regular_file(index)) { // import .collections.List
+            if (last && i > 0 && !exact_file && !exact_dir && here.files.count("index.bsl")) { // import .collections.List
                 out = {module(index, span, pkg), parts[i].str()};
                 return out.unit != kNoUnit;
             }
@@ -349,7 +398,7 @@ private:
                 return out.unit != kNoUnit;
             }
             std::string sub_index = path_join(sub, "index.bsl");
-            if (last && exact_dir && fs::is_regular_file(sub_index)) { // 文件夹：它的 index.bsl
+            if (last && exact_dir && list_dir(sub).files.count("index.bsl")) { // 文件夹：它的 index.bsl
                 out = {module(sub_index, span, pkg), {}};
                 return out.unit != kNoUnit;
             }
@@ -367,6 +416,7 @@ private:
 } // namespace
 
 bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
+    llvm::TimeTraceScope trace("load", input);
     if (!fs::is_regular_file(input) && !(tests && fs::is_directory(input))) {
         diag << "error: can't read " << input << ": no such file\n";
         return false;
@@ -382,6 +432,7 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 }
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
+    llvm::TimeTraceScope trace("check");
     program = check(units, types, diags, CheckOptions{tests, release, sanitize, profile, index, probe});
     // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
     llvm::DenseMap<u32, unsigned> file_package;
@@ -405,6 +456,7 @@ bool Frontend::check_all(llvm::raw_ostream &diag) {
 
 // 检查完：extern / export 的函数按 C 的调用约定传参，让 clang 算传法（cinterop/abi.cpp）；只报这一步新加的诊断
 bool Frontend::plan_c(const Toolchain &tc, llvm::raw_ostream &diag) {
+    llvm::TimeTraceScope trace("C calling convention");
     size_t before = diags.count();
     bool ok = plan_c_calls(tc, *program, diags);
     for (size_t i = before; i < diags.count(); i++) diags.render_one(diag, diags.all()[i]);
@@ -415,7 +467,33 @@ bool Frontend::plan_c(const Toolchain &tc, llvm::raw_ostream &diag) {
 
 namespace {
 
-// 一个模块：生成 IR → 校验 → 优化 → 目标文件。每个线程自己的 LLVMContext 和 TargetMachine，HIR、源文件只读
+// 编译器自己（可执行文件的大小和修改时间）：换了编译器，缓存的目标文件就对不上（优化和后端可能变了）
+const std::string &compiler_stamp() {
+    static const std::string stamp = [] {
+        static int anchor;
+        fs::file_status st;
+        if (fs::status(fs::getMainExecutable(nullptr, &anchor), st)) return std::string("?");
+        return std::to_string(st.getSize()) + ":" + std::to_string(st.getLastModificationTime().time_since_epoch().count());
+    }();
+    return stamp;
+}
+
+// 模块的目标文件按内容缓存（build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 影响优化和后端的选项 + 编译器。
+// 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）。
+// 文件名是 llvmcache-…：LLVM 的 pruneCache 只动这样的文件
+std::string object_cache_key(const llvm::Module &m, const CodegenOptions &co) {
+    llvm::SmallVector<char, 0> bc;
+    llvm::raw_svector_ostream os(bc);
+    llvm::WriteBitcodeToFile(m, os);
+    std::string opts = std::string(co.release ? "r" : "d") + "/" + std::to_string((int)co.sanitize) + "/" + std::to_string((int)co.entry) + "/" +
+                       (co.coverage ? co.profile : "") + "/" + (co.hot ? "h" : "") + "/" + target_triple() + "/" + compiler_stamp();
+    bc.append(opts.begin(), opts.end());
+    llvm::XXH128_hash_t h = llvm::xxh3_128bits(reinterpret_cast<const u8 *>(bc.data()), bc.size());
+    return "llvmcache-" + llvm::utohexstr(h.high64, true, 16) + llvm::utohexstr(h.low64, true, 16) + ".o";
+}
+
+// 一个模块：生成 IR → 校验 → 优化 → 目标文件。每个线程自己的 LLVMContext 和 TargetMachine，HIR、源文件只读。
+// 要目标文件、又不要优化完的模块（热重载、备注、再过一遍 O2 的自查要）时先查缓存
 bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOptions &co, unsigned k, llvm::LLVMContext &ctx,
                     std::unique_ptr<llvm::Module> &module, llvm::SmallVectorImpl<char> *obj, std::string &err) {
     std::unique_ptr<llvm::TargetMachine> tm = make_target_machine(o.release, &err);
@@ -423,11 +501,23 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
         err = "error: no target machine: " + err + "\n";
         return false;
     }
-    module = emit_module(*fe.program, fe.sources, ctx, *tm, co, k);
+    llvm::TimeTraceScope trace("module", fe.program->modules[k].prefix);
+    {
+        llvm::TimeTraceScope emit("emit IR");
+        module = emit_module(*fe.program, fe.sources, ctx, *tm, co, k);
+    }
     std::string verr;
     if (!verify_module(*module, &verr)) {
         err = "internal error: the generated IR of " + fe.program->modules[k].prefix + " is invalid (a compiler bug):\n" + verr + "\n";
         return false;
+    }
+    std::string cached;
+    if (obj && !o.on_module && !co.remarks && !o.o2_again) {
+        cached = path_join(path_join(o.out_dir, "cache/obj"), object_cache_key(*module, co));
+        if (auto buf = llvm::MemoryBuffer::getFile(cached)) {
+            obj->assign((*buf)->getBufferStart(), (*buf)->getBufferEnd());
+            return true;
+        }
     }
     optimize_module(*module, *tm, co);
     if (o.on_module && !o.on_module(k, *module)) { // 热重载：这个模块没有要进补丁的函数
@@ -441,9 +531,14 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
             return false;
         }
     }
+    llvm::TimeTraceScope backend("emit object");
     if (obj && !emit_object(*module, *tm, *obj)) {
         err = "internal error: emitting the object file of " + fe.program->modules[k].prefix + " failed\n";
         return false;
+    }
+    if (!cached.empty()) { // 写不进去只是下次没有缓存
+        fs::create_directories(path::parent_path(cached));
+        write_file_atomic(cached, llvm::ArrayRef<char>(obj->data(), obj->size()));
     }
     return true;
 }
@@ -647,10 +742,16 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     std::vector<llvm::SmallVector<char, 0>> objs(n);
     std::vector<std::string> errs(n);
     std::vector<char> ok(n, 0);
+    bool tracing = llvm::timeTraceProfilerEnabled();
     auto job = [&](unsigned k) {
-        llvm::LLVMContext ctx;
-        std::unique_ptr<llvm::Module> m;
-        ok[k] = compile_module(fe, o, co, k, ctx, m, o.compile_only ? nullptr : &objs[k], errs[k]);
+        bool own = tracing && !llvm::timeTraceProfilerEnabled(); // --time-trace：线程池里的线程各记各的，结束时交给主线程的
+        if (own) llvm::timeTraceProfilerInitialize(500, "basalt");
+        {
+            llvm::LLVMContext ctx;
+            std::unique_ptr<llvm::Module> m;
+            ok[k] = compile_module(fe, o, co, k, ctx, m, o.compile_only ? nullptr : &objs[k], errs[k]);
+        }
+        if (own) llvm::timeTraceProfilerFinishThread();
     };
     if (n < 2) {
         job(0);
@@ -663,6 +764,9 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     for (size_t k = 0; k < n; k++)
         if (!ok[k]) diag << errs[k], all_ok = false;
     if (!all_ok) return false;
+    // 目标文件的缓存：LLVM 的默认策略（20 分钟最多查一次、一周没用的删掉、不超过可用空间的 75%，同 ThinLTO 的缓存）
+    if (llvm::Expected<bool> pruned = llvm::pruneCache(path_join(o.out_dir, "cache/obj"), llvm::CachePruningPolicy{}); !pruned)
+        llvm::consumeError(pruned.takeError()); // 清理失败不影响这次构建
     if (o.on_remark) {
         auto key = [](const Remark &r) { return std::tie(r.file, r.line, r.col, r.pass, r.message); };
         std::sort(remarks.begin(), remarks.end(), [&](const Remark &a, const Remark &b) { return key(a) < key(b); });
@@ -704,6 +808,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     llvm::SmallString<256> cache(o.out_dir);
     path::append(cache, "cache");
+    llvm::TimeTraceScope trace_c("runtime and C sources");
     if (!runtime_objects(tc, o.release, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
         diag << "error: " << err << "\n";
         return false;
@@ -736,6 +841,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 #endif
     }
     std::string link_output;
+    llvm::TimeTraceScope trace_link("link");
     if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
         diag << "error: linking failed:\n" << link_output;
         return false;

@@ -164,6 +164,7 @@ bench "解析一万个数" {
 | `basalt fix [--check] [路径…]` | 查一遍，把诊断里带的改法改进文件（第九批，`build/fmt.cpp`）：只给改了不会变意思的（没用的 import 删掉、没用的局部变量改成 `_名字`、没用的返回值前面加 `_ = `），只改用户自己的包；编辑器里是同一份改法的快速修复。`--check` 只列出来、退出码 1 |
 | `basalt explain <编号>` | 报错编号的说明和例子（`build/explain.cpp`，单元测试查编译器里用到的编号都有说明） |
 | `basalt clean [--out-dir=…]` | 删产物目录（默认 `basalt-out/`） |
+| `--time-trace`（build / run / test …） | 构建各阶段的时间写进 `basalt-out/time-trace.json`（同 clang 的 `-ftime-trace`，LLVM 的 TimeProfiler）：读包、解析、检查、每个模块的生成和每个 pass、链接；在 Perfetto 或 `chrome://tracing` 里看 |
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt env` | 工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
 
@@ -190,8 +191,12 @@ bench "解析一万个数" {
 ### 4.3 缓存
 
 - 每个项目自己一份：`basalt-out/cache/`（用户 2026-12-09 定，不做全机器共享的目标文件缓存），`basalt clean` 删掉。
-- 目标文件的键：生成的 `.c` 的内容 + 它 include 的生成头文件的内容哈希 + clang 的版本 + 编译参数；包里的 C / C++ 源文件同样按内容算。
-- libclang 读 C 头文件的结果按（头文件内容、宏定义）缓存，`windows.h` 在一个项目里只读一次。
+- basalt 模块的目标文件（第九批做了，`cache/obj/`）：键是没优化的 IR（bitcode）+ 影响优化和后端的选项（档位、消毒器、入口、覆盖率、热重载、目标）+ 编译器（可执行文件的大小和修改时间）的 xxh3-128。
+  生成 IR 很快、慢的是优化和出目标文件；按 IR 算不用记依赖关系（别的模块改了签名，用到它的模块的 IR 自然变了），自己定的。
+  热重载要优化完的模块记指纹、`--remarks` 要备注、“再过一遍 O2”的自查要优化完的模块，这三种不走缓存。
+  按 LLVM 的 `pruneCache` 清理（同 ThinLTO 的缓存：一周没用的删掉、不超过可用空间的 75%）。release 档一个小程序第二次构建 3.1 s → 1.6 s（debug 版的编译器，剩下的是前端和链接）。
+- 运行时和包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
+- 读 C 头文件的结果按（头文件内容、宏定义）缓存、`windows.h` 的预编译开头放内存：跟常驻进程（还没做）。
 - 下载的包是全机器一份（第 2 节），那是源码，不算这里的缓存。
 
 ### 4.4 热重载（`basalt run --hot`）

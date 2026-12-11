@@ -743,6 +743,8 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
         t = T.error();
     }
     hir::Local *l = declare_local(v->name, v->name_span, t, !v->is_const);
+    if (W.opts.index && !v->type && t->kind != TK::error) // LSP 的行内提示：没写类型的变量推出来的类型
+        W.opts.index->hints.push_back({Span{v->name_span.file, v->name_span.end, v->name_span.end}, ": " + type_name(t)});
     if (v->is_const && init && is_constant(init)) const_inits_[l] = init; // const plan = comptime …：编译期也能读
     for (const Attr &a : v->attrs) {
         if (a.name == "align") l->align = attr_align(a);

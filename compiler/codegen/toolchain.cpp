@@ -1,5 +1,5 @@
 // 工具链：找 clang 和运行时、运行时的 C 编成目标文件（进程内，cinterop/clang.cpp；按内容缓存）、链接、起子进程。
-// 链接现在起 clang driver（它再起 lld）；以后常驻进程里直接调 lld 的库（docs/plan.md 记着）。
+// 链接：进程内的 clang driver 算出 ld.lld 的命令、直接起 ld.lld（工具链没有 lld 的库，进程内链接要自己编 lld，docs/plan.md 记着）。
 #include "cinterop/cinterop.h"
 #include "test.h"
 
@@ -277,7 +277,7 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
 }
 
 bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output, const std::vector<std::string> &extra) {
-    std::vector<std::string> args = {tc.clang, std::string("--target=") + target_triple(), "-g", "-o", exe};
+    std::vector<std::string> args = {std::string("--target=") + target_triple(), "-g", "-o", exe};
     args.insert(args.end(), objs.begin(), objs.end());
     args.insert(args.end(), extra.begin(), extra.end()); // 包里的 "libs" / "link"：-lz 这样
 #ifdef _WIN32
@@ -294,10 +294,9 @@ bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const s
     fs::create_directories(path::parent_path(exe));
     llvm::SmallString<128> log;
     fs::createTemporaryFile("basalt-link", "txt", log);
-    std::vector<llvm::StringRef> argv(args.begin(), args.end());
     std::optional<llvm::StringRef> redirects[] = {std::nullopt, llvm::StringRef(log), llvm::StringRef(log)};
     std::string err;
-    int rc = run_process(tc.clang, argv, redirects, 0, &err);
+    int rc = run_driver(tc, args, redirects, &err); // 进程内的 clang 驱动算出 ld.lld 的命令、直接起它
     if (auto buf = llvm::MemoryBuffer::getFile(log)) {
         if (output) *output = (*buf)->getBuffer().str();
     }

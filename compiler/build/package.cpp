@@ -10,6 +10,7 @@
 #include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/SHA256.h>
+#include <llvm/Support/TimeProfiler.h>
 
 #include <chrono>
 #include <deque>
@@ -626,6 +627,7 @@ std::string std_dir() {
 }
 
 void Frontend::load_packages(StringRef entry) {
+    llvm::TimeTraceScope trace("packages");
     std::string dir = package_dir_of(entry);
     if (!dir.empty()) {
         Graph(*this).load(dir, true, Span{});

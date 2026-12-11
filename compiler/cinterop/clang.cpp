@@ -5,7 +5,10 @@
 #include <clang/Basic/Diagnostic.h>
 #include <clang/Basic/DiagnosticOptions.h>
 #include <clang/CodeGen/CodeGenAction.h>
+#include <clang/Driver/Compilation.h>
 #include <clang/Driver/CreateInvocationFromArgs.h>
+#include <clang/Driver/Driver.h>
+#include <clang/Driver/Job.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/CompilerInvocation.h>
 #include <clang/Frontend/TextDiagnosticPrinter.h>
@@ -18,6 +21,32 @@
 #include <llvm/Support/xxhash.h>
 
 namespace bs {
+
+int run_driver(const Toolchain &tc, const std::vector<std::string> &args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects, std::string *error) {
+    clang::DiagnosticOptions opts;
+    std::string diag_text;
+    llvm::raw_string_ostream os(diag_text);
+    clang::DiagnosticsEngine diags(llvm::makeIntrusiveRefCnt<clang::DiagnosticIDs>(), opts, new clang::TextDiagnosticPrinter(os, opts));
+    clang::driver::Driver drv(tc.clang, target_triple(), diags, "basalt");
+    std::vector<const char *> argv = {tc.clang.c_str()};
+    for (const std::string &a : args) argv.push_back(a.c_str());
+    std::unique_ptr<clang::driver::Compilation> c(drv.BuildCompilation(argv)); // --driver-mode=g++ 这样的它自己认
+    if (!c || diags.hasErrorOccurred()) {
+        if (error) *error = diag_text;
+        return -1;
+    }
+    for (const clang::driver::Command &job : c->getJobs()) { // 输入都是目标文件时只有链接这一步
+        std::string err;
+        bool failed = false;
+        int rc = job.Execute(redirects, &err, &failed);
+        if (failed) {
+            if (error) *error = "running " + std::string(job.getExecutable()) + " failed: " + err;
+            return -1;
+        }
+        if (rc != 0) return rc;
+    }
+    return 0;
+}
 
 bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const std::string &src_name, const std::string *text, clang::FrontendAction &act,
                llvm::SmallVectorImpl<char> *out, std::string *error, std::vector<std::string> *deps) {

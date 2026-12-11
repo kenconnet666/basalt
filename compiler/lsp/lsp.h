@@ -64,6 +64,8 @@ json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef
 // 语义着色：索引里这个文件的名字（用到的地方和声明），legend 在 semantic_legend()
 json::Value semantic_tokens(const Analysis &a, const SourceFile &f);
 json::Value semantic_legend();
+// 行内提示：[begin, end] 里没写类型的变量推出来的类型
+json::Value inlay_hints(const Analysis &a, const SourceFile &f, u32 begin, u32 end);
 // 快速修复：[begin, end] 里的诊断带的改法（Diag::fixes，basalt fix 用的同一份）
 json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 end);
 // 优化备注：release 档生成并优化一遍（不出目标文件、不链接，读磁盘上的文件），备注按文件分好成 Hint 级的诊断；编不过是空的
