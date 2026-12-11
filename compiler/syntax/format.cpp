@@ -15,6 +15,7 @@ namespace bs {
 
 using llvm::cast;
 using llvm::dyn_cast;
+using llvm::dyn_cast_or_null;
 using llvm::isa;
 
 namespace {
@@ -118,6 +119,12 @@ private:
         auto it = std::lower_bound(t_.begin(), t_.end(), offset, [](const Token &t, u32 o) { return t.begin < o; });
         return it != t_.end() && it->kind == k ? size_t(it - t_.begin()) : npos;
     }
+    // 同上，先跳过闭合的 )：加了括号的基址（(p as [*]T)[0..n]、(f)(x)）的 span 不含括号
+    size_t after_parens(u32 offset, Tok k) const {
+        auto it = std::lower_bound(t_.begin(), t_.end(), offset, [](const Token &t, u32 o) { return t.begin < o; });
+        while (it != t_.end() && it->kind == Tok::r_paren) ++it;
+        return it != t_.end() && it->kind == k ? size_t(it - t_.begin()) : npos;
+    }
     // offset 起第一个 k（关键字前面可能有标签、属性）
     size_t first_from(u32 offset, Tok k) const {
         auto it = std::lower_bound(t_.begin(), t_.end(), offset, [](const Token &t, u32 o) { return t.begin < o; });
@@ -213,10 +220,10 @@ private:
         case NK::defer_stmt: mark_capture(cast<Defer>(n)->capture); break;
         case NK::test_decl: mark_capture(cast<TestDecl>(n)->fuzz); break;
         case NK::lambda: mark_capture_from(at(b)); break;
-        case NK::index: set(next_is(cast<Index>(n)->base->span.end, Tok::l_bracket), index); break;
+        case NK::index: set(after_parens(cast<Index>(n)->base->span.end, Tok::l_bracket), index); break;
         case NK::slice: {
             auto *s = cast<SliceExpr>(n);
-            size_t open = next_is(s->base->span.end, Tok::l_bracket);
+            size_t open = after_parens(s->base->span.end, Tok::l_bracket);
             set(open, index);
             if (open == npos || !(infix(s->lo) || infix(s->hi))) break;
             size_t close = matching(open);
@@ -271,7 +278,18 @@ private:
             else set(at(b), prefix);
             break;
         }
-        case NK::call: set(next_is(cast<Call>(n)->callee->span.end, Tok::l_paren), call_paren); break;
+        case NK::call: {
+            auto *c = cast<Call>(n);
+            set(after_parens(c->callee->span.end, Tok::l_paren), call_paren);
+            // 空的 {} 尾随块紧贴着 ) 写的是 T(…){} 的空字面量（检查时才认）：照原样不加空格
+            if (auto *l = dyn_cast_or_null<Lambda>(c->trailing); l && l->params.empty()) {
+                size_t brace = at(l->span.begin);
+                if (brace != npos && brace > 0 && brace + 1 < t_.size() && kind(brace) == Tok::l_brace && kind(brace + 1) == Tok::r_brace &&
+                    t_[brace].begin == t_[brace - 1].end)
+                    role_[brace] = init_brace;
+            }
+            break;
+        }
         case NK::slice_type: case NK::array_type: {
             size_t i = at(b);
             if (i != npos && kind(i) == Tok::l_bracket) role_[matching(i)] = type_close;
@@ -348,6 +366,7 @@ private:
         if (k == Tok::dot && p == Tok::annotation) return 0; // @orm.primary_key
         if (k == Tok::dot || k == Tok::dot_star || k == Tok::dot_question || k == Tok::question_dot) return operand_end(i - 1) ? 0 : 1; // a.b；= .red
         if (k == Tok::l_paren) {
+            if (p == Tok::identifier && text_.slice(t_[i - 1].begin, t_[i - 1].end) == "where") return 1; // switch 分支的守卫 where (…)
             if (r == call_paren || p == Tok::identifier || p == Tok::builtin || p == Tok::annotation || p == Tok::kw_union || p == Tok::kw_enum ||
                 p == Tok::kw_struct || p == Tok::kw_pub)
                 return 0; // f(、#embed_file(、@inline(、union(enum)、packed struct(u8)
@@ -355,8 +374,9 @@ private:
         }
         if (r == index) return 0; // 下标、切片
         if (k == Tok::colon) {
-            if (innermost_is(Tok::l_bracket)) return 0;                          // [*:0]u8、[N:0]T
-            return p == Tok::r_paren || p == Tok::kw_break || p == Tok::kw_continue; // while (…) : (…)、break :blk
+            if (innermost_is(Tok::l_bracket)) return 0; // [*:0]u8、[N:0]T
+            // while (…) : (…)、while (it.next()) |x| : (…)、break :blk
+            return p == Tok::r_paren || pr == capture_close || p == Tok::kw_break || p == Tok::kw_continue;
         }
         if (p == Tok::colon) {
             if (innermost_is(Tok::l_bracket)) return 0;
@@ -512,6 +532,9 @@ TEST("格式化：记号之间的空格（运算符、前缀、类型、初始�
              std::string("fn g(xs: []u32) void { var y = &xs[0]; y.* = xs[1..2].len; for (0..3) |i| { _ = i; } while (i < n) : (i += 1) {} }\n"));
     CHECK_EQ(fmt_text("fn h()u32{const v=blk:{break :blk 1;};return switch(c){.red=>v,else=>v-1};}"),
              std::string("fn h() u32 { const v = blk: { break :blk 1; }; return switch (c) { .red => v, else => v - 1 }; }\n"));
+    // 加了括号的基址、捕获后面的 : (…)、守卫 where (…)、T(…){} 的空字面量
+    CHECK_EQ(fmt_text("fn m()void{_=(p as [*]u8)[0..n];while(it.next())|x|:(i+=1){}var d=Deque(u32){};_=switch(s){.a=>|v|where(v>1) 1,else=>2};}"),
+             std::string("fn m() void { _ = (p as [*]u8)[0..n]; while (it.next()) |x| : (i += 1) {} var d = Deque(u32){}; _ = switch (s) { .a => |v| where (v > 1) 1, else => 2 }; }\n"));
     CHECK_EQ(fmt_text("fn k()void{_=xs.map(|x|x+1);for(xs)|*x|x.*=0;print($\"a {x+1} b\");_=!ok and -%n==~m;const s=xs[i..i+n];}"),
              std::string("fn k() void { _ = xs.map(|x| x + 1); for (xs) |*x| x.* = 0; print($\"a {x+1} b\"); _ = !ok and -%n == ~m; const s = xs[i .. i + n]; }\n"));
     CHECK_EQ(fmt_text("const U=union(enum){a:u32};const L=std.List(u32);import std.{List,mem};import .x;import ..y.{z};pub import .geo.{a,b};"),
