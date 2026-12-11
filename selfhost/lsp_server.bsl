@@ -2,12 +2,16 @@
 用 basalt 写的 basalt 语言服务器：std.lsp 管生命周期和文档表，编译器的 C 接口（capi.bsl）管分析和查询。
 - 打开、改了文档：把文字交给会话（没存盘的那份），把它当入口重新查一遍，发诊断（查到的每个文件都发，没有诊断的发空的清掉旧的）
 - 悬停、跳转、引用、大纲：查这个文档最近一次的分析（C 接口给的就是 LSP 的 JSON，原样回）；补全当场再查；格式化整篇换
-- 分析在读的循环里（通知按顺序处理）做；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
+- 打开文档时在读的循环里（通知按顺序处理）当场查；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
+  （连着打字时不每个键都整个重查；debounce_ms 是 0 时照旧当场查）；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
   分析的时候请求照样查旧的那份；旧的按引用计数放（换下来时还有请求在查的，最后一个查完的放）
 *//
 
 import std.core.io;
 import std.core.log;
+import std.core.sync;
+import std.core.thread;
+import std.core.time;
 import std.core.mem;
 import std.core.json;
 import std.core.collections.{HashMap, List};
@@ -23,6 +27,16 @@ pub const Server = struct {
     session_lock: io.Mutex = .{}, // session（C 接口的会话不能几个线程同时用）
     table_lock: io.Mutex = .{}, // analyses
     analyses: HashMap([]const u8, *Entry) = .{}, // 文档的路径 → 最近一次分析（Entry 单独分配：表长了也不挪，查着的请求拿得住）
+    debounce_ms: u64 = 150,
+    // 改了还没查的文档（URI）：didChange 记下、后台的线程等安静了再查
+    dirty_lock: io.Mutex = .{},
+    dirty: List([]u8) = .{},
+    last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
+    wake: sync.Event = .{ .auto_reset = true },
+    stopping: bool = false,
+    busy: u32 = 0, // 后台的线程正在查（拿走 dirty 时在同一把锁里设上）
+    worker: ?thread.Thread(void) = null,
+    srv: ?*lsp.Server = null,
 
     const Entry = struct {
         path: []u8,
@@ -35,6 +49,13 @@ pub const Server = struct {
     }
 
     pub fn deinit(self: *Server) void {
+        if (self.worker) |*w| {
+            #atomic_store(&self.stopping, true, .release);
+            self.wake.set();
+            w.join();
+        }
+        for (self.dirty.items) |u| mem.free(self.a, u);
+        self.dirty.deinit(self.a);
         var it = self.analyses.iter();
         while (it.next()) |e| self.free_entry(e.value);
         self.analyses.deinit(self.a);
@@ -58,9 +79,12 @@ pub const Server = struct {
 
     pub fn notification(self: *Server, srv: *lsp.Server, msg: *const jsonrpc.Message) void {
         const m = msg.method;
-        if (m == "textDocument/didOpen" or m == "textDocument/didChange") {
+        if (m == "textDocument/didOpen" or (m == "textDocument/didChange" and self.debounce_ms == 0)) {
             const id = msg.params(UriOnly) catch return;
             self.reanalyze(srv, msg.a, id.text_document.uri) catch |e| log.warn($"analyzing {id.text_document.uri} failed: {#error_name(e)}");
+        } else if (m == "textDocument/didChange") {
+            const id = msg.params(UriOnly) catch return;
+            self.mark_dirty(srv, id.text_document.uri);
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
             const path = lsp.uri_to_path(msg.a, id.text_document.uri) catch return;
@@ -109,6 +133,77 @@ pub const Server = struct {
             reply_raw(req, e.an.document_symbols(a, path));
         } else {
             req.fail(jsonrpc.method_not_found, "method not found") catch {};
+        }
+    }
+
+    // ------------------------------------------------------------ 防抖：改动记下，后台的线程等安静了再查
+
+    fn mark_dirty(self: *Server, srv: *lsp.Server, uri: []const u8) void {
+        {
+            var g = self.dirty_lock.lock(self.fs);
+            defer g.deinit();
+            var have = false;
+            for (self.dirty.items) |u| {
+                if (u == uri) have = true;
+            }
+            if (!have) {
+                const copy = mem.dupe(self.a, u8, uri) catch return;
+                self.dirty.push(self.a, copy) catch {
+                    mem.free(self.a, copy);
+                    return;
+                };
+            }
+            #atomic_store(&self.last_change, time.Instant.now().ns, .release);
+        }
+        if (self.worker == null) { // 第一次改动时才起线程（读的循环里调，只有这一个线程碰 worker）
+            self.srv = srv;
+            self.worker = thread.spawn(self.a, .{ .name = "lsp-analyze" }, Server.debounced, .{self}) catch {
+                self.debounce_ms = 0; // 起不了线程：以后当场查
+                return;
+            };
+        }
+        self.wake.set();
+    }
+
+    fn debounced(self: *Server) void {
+        while (true) {
+            self.wake.wait();
+            if (#atomic_load(&self.stopping, .acquire)) return;
+            while (true) { // 等到最后一次改动以后 debounce_ms 都没有新的
+                const quiet = self.debounce_ms * 1000000;
+                const since = time.Instant.now().ns -| #atomic_load(&self.last_change, .acquire);
+                if (since >= quiet) break;
+                thread.sleep(time.Duration.from_ns(quiet - since));
+                if (#atomic_load(&self.stopping, .acquire)) return;
+            }
+            var todo: List([]u8) = .{};
+            {
+                var g = self.dirty_lock.lock(self.fs);
+                defer g.deinit();
+                todo = self.dirty;
+                self.dirty = .{};
+                #atomic_store(&self.busy, 1, .release);
+            }
+            defer #atomic_store(&self.busy, 0, .release);
+            defer todo.deinit(self.a);
+            for (todo.items) |uri| {
+                var arena = mem.Arena.init(self.a);
+                defer arena.deinit();
+                self.reanalyze(self.srv.?, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                mem.free(self.a, uri);
+            }
+        }
+    }
+
+    // 等记下的改动都查完（测试、关之前用）
+    pub fn settle(self: *Server) void {
+        while (true) {
+            {
+                var g = self.dirty_lock.lock(self.fs);
+                defer g.deinit();
+                if (self.dirty.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0) return;
+            }
+            thread.sleep(time.Duration.from_ms(2));
         }
     }
 
@@ -306,6 +401,67 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(text_has(results[3].?, "\"line\":0")); // 跳到第 0 行的声明
     try #expect(text_has(results[4].?, "answer") and text_has(results[4].?, "main"));
     try #expect(text_has(results[5].?, "pub fn main()")); // 格式化：两个空格并成一个
+}
+
+test "selfhost 的语言服务器：改动记下、等安静了在后台查，查到改好的就发空的诊断" {
+    const a = testing.allocator();
+    const lib = try process.env_var(a, "BASALT_LIB");
+    if (lib == null) return;
+    mem.free(a, lib.?);
+    var cc = try capi.Compiler.load(a);
+    defer cc.deinit();
+    var server = try Server.init(io.blocking(), a, &cc);
+    defer server.deinit();
+    server.debounce_ms = 20;
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test2");
+    var blk = io.blocking();
+    blk.make_dir(dir) catch {};
+    const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
+    try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
+    const uri = try lsp.path_to_uri(al, path);
+    const msgs = [_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}"),
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
+    };
+    var input: List(u8) = .{};
+    defer input.deinit(a);
+    var iw = io.ListWriter{ .list = &input, .a = a };
+    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
+    var src = io.BytesReader.init(input.items);
+    var out: List(u8) = .{};
+    defer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a = a };
+    var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
+    defer srv.deinit();
+    try #expect(try srv.run(&server as lsp.Handler) == 0);
+    server.settle(); // 后台的那次查完（它也往 out 里发诊断）
+
+    var first_has_error = false;
+    var last_for_file: []const u8 = "";
+    var seen: u32 = 0;
+    var back = io.BytesReader.init(out.items);
+    var r = framing.Reader{ .r = back.reader() };
+    defer r.deinit(a);
+    while (try r.next(a, .content_length)) |body| {
+        const s = try json.parse(Seen, al, body, .{});
+        if (s.method) |m| {
+            if (m != "textDocument/publishDiagnostics" or !text_has(s.params.?.text, "main.bsl")) continue;
+            if (seen == 0) first_has_error = text_has(s.params.?.text, "nope");
+            last_for_file = s.params.?.text;
+            seen += 1;
+        }
+    }
+    try #expect(first_has_error);
+    try #expect(seen >= 2 and text_has(last_for_file, "\"diagnostics\":[]"));
 }
 
 fn text_has(s: []const u8, part: []const u8) bool {
