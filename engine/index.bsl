@@ -1,3 +1,6 @@
-// 用 basalt 重写的 C++ 引擎模块（L7）。移植一个就在这里导出一个；模块多了以后按引擎的目录（text/、core/……）分文件夹
+// 用 basalt 重写的 C++ 引擎模块（L7）。移植一个就在这里导出一个；文件按引擎的目录放（text/ 是 C++ 的 src/text/buffer/……），
+// 转出的名字是最后一段：别的包写 import engine.diff
 
-pub import .diff;
+pub import .text.diff;
+pub import .text.sum_tree;
+pub import .text.patch;

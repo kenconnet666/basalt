@@ -65,12 +65,7 @@ hir::Stmt *Checker::while_loop(const While *w) {
         hir::Expr *payload = nullptr;
         if (hir::Expr *has = capture_subject(check(w->cond, nullptr), w->cond, *w->capture, body, payload))
             body->stmts.push_back(P.make<hir::IfStmt>(w->span, P.make<hir::Unary>(T.bool_t(), w->span, hir::UnOp::not_, has), P.make<hir::BreakStmt>(w->span, s), nullptr));
-        if (w->cont) {
-            scopes_.emplace_back();
-            s->cont = stmt(w->cont);
-            scopes_.pop_back();
-        }
-        body->stmts.push_back(capture_body(w->body, *w->capture, payload));
+        body->stmts.push_back(capture_body(w->body, *w->capture, payload, w->cont, &s->cont));
         s->body = body;
         loops_.pop_back();
         return s;

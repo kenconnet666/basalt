@@ -689,6 +689,9 @@ private:
             lhs = a_.make<ErrorUnionTypeExpr>(since(start), lhs, payload);
         }
         for (;;) {
+            // 以块结尾的（for / while / if / switch / 块）后面换了行：下一行是新的语句，不接成二元运算
+            // （块后面另起一行的 in.x = 1、-x 不会被当成 for … in …、for … - x）
+            if (lhs && ends_with_block(lhs) && newline_before()) return lhs;
             Tok k = cur();
             if (k == Tok::identifier && cur_text() == "in" && min_prec <= 3) {
                 // x in xs / x in lo..hi：和比较同一级（in 只在这里当关键字）

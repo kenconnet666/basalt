@@ -1128,11 +1128,12 @@ hir::Stmt *Checker::destructure_assign(const AnonInit *pat, const Assign *a) {
     return blk;
 }
 
-// 带捕获的体：捕获在体的作用域里
-hir::Block *Checker::capture_body(const Node *body, const Capture &c, hir::Expr *payload) {
+// 带捕获的体：捕获在体的作用域里。cont 是 while 的继续表达式：也看得见捕获（while (it) |c| : (it = c.next)，同 Zig），查好放进 cont_out
+hir::Block *Checker::capture_body(const Node *body, const Capture &c, hir::Expr *payload, const Node *cont, hir::Stmt **cont_out) {
     auto *b = P.make<hir::Block>(body->span);
     scopes_.emplace_back();
     bind_capture(c, payload, b);
+    if (cont) *cont_out = stmt(cont);
     if (auto *blk = dyn_cast<Block>(body); blk && blk->label.empty())
         for (Node *s : blk->stmts) push_stmt(b, s);
     else

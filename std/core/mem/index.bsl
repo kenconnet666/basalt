@@ -115,6 +115,22 @@ pub fn copy(dest: []u8, src: []const u8) void {
     for (src, 0..) |b, i| dest[i] = b;
 }
 
+// 一串元素拷到另一串（一样长，debug 档查）：能重叠，只要 dest 在 src 前面（同一个数组里往前挪），从前往后拷（同 Zig 的 copyForwards）
+pub fn copy_forwards(dest: []$T, src: []const T) void {
+    _ = dest[0..src.len];
+    for (src, 0..) |x, i| dest[i] = x;
+}
+
+// 同上，dest 在 src 后面（同一个数组里往后挪，比如腾出一格插入）：从后往前拷
+pub fn copy_backwards(dest: []$T, src: []const T) void {
+    _ = dest[0..src.len];
+    var i = src.len;
+    while (i > 0) {
+        i -= 1;
+        dest[i] = src[i];
+    }
+}
+
 // 两段字节一样
 pub fn eql(a: []const u8, b: []const u8) bool {
     return a == b;

@@ -44,9 +44,18 @@ void Checker::resolve_named(NamedType *t) {
     Env *outer_env = env_;
     cur_struct_ = t;
     env_ = type_env_.lookup(t); // 泛型类型的实例：它的绑定；别的是空
-    if (auto *st = dyn_cast<StructType>(t)) resolve_fields(st);
-    else if (auto *et = dyn_cast<EnumType>(t)) resolve_members(et);
-    else resolve_variants(cast<UnionType>(t));
+    // 类型里的 const / var / 套的类型先登记（只登记，用到才解析）：字段、变体的类型里能直接写后面声明的里层类型（root: ?*Node）；
+    // 枚举的先定成员（登记时要查重名）
+    if (auto *st = dyn_cast<StructType>(t)) {
+        register_member_vars(t);
+        resolve_fields(st);
+    } else if (auto *et = dyn_cast<EnumType>(t)) {
+        resolve_members(et);
+        register_member_vars(t);
+    } else {
+        register_member_vars(t);
+        resolve_variants(cast<UnionType>(t));
+    }
     resolve_decls(t);
     cur_struct_ = outer;
     env_ = outer_env;
@@ -61,12 +70,44 @@ bool Checker::has_member(const NamedType *t, StringRef n) {
     return cast<UnionType>(t)->variant_index(n) >= 0;
 }
 
+// pub const capacity: usize = 4; pub var made: u32 = 0; pub const Item = T; pub const Guard = struct { … };：先登记，用到时解析
+void Checker::register_member_vars(NamedType *t) {
+    for (Node *d : t->decl->decls) {
+        auto *v = dyn_cast<VarDecl>(d);
+        if (!v) continue;
+        TypeMembers &m = W.members[t];
+        m.unit = unit_;
+        if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(v->name) >= 0) { // .red 就含糊了
+            D.error("S003", et->members[(size_t)et->member_index(v->name)].span,
+                    "'" + v->name + "' is both a member and a declaration of '" + t->display + "' ('." + v->name + "' would be ambiguous)");
+            continue;
+        }
+        if (m.syms.count(v->name)) {
+            D.error("S003", v->name_span, "'" + v->name + "' is declared twice in '" + t->display + "'");
+            continue;
+        }
+        Symbol s{};
+        s.kind = Symbol::Kind::global;
+        s.decl = v;
+        s.is_pub = v->is_pub;
+        s.owner = unit_;
+        s.span = v->name_span;
+        m.syms[v->name] = s;
+    }
+}
+
+// 类型里登记过叫 name 的 const / var / 套的类型（不解析）
+bool Checker::type_member_declared(NamedType *t, StringRef name) {
+    auto it = W.members.find(t);
+    return it != W.members.end() && it->second.syms.count(name);
+}
+
 void Checker::resolve_decls(NamedType *t) {
     for (Node *d : t->decl->decls) {
         if (auto *f = dyn_cast<FnDecl>(d); f && is_operator_name(f->name)) {
             add_operator(t, f);
         } else if (auto *f = dyn_cast<FnDecl>(d)) {
-            if (t->methods.count(f->name) || has_member(t, f->name) || generic_method(t, f->name)) {
+            if (t->methods.count(f->name) || has_member(t, f->name) || generic_method(t, f->name) || type_member_declared(t, f->name)) {
                 D.error("S003", f->name_span, "'" + f->name + "' is declared twice in '" + t->display + "'");
                 continue;
             }
@@ -84,26 +125,8 @@ void Checker::resolve_decls(NamedType *t) {
             t->methods[f->name] = fn;
             if (lazy) fn->sig_pending = true;
             else resolve_signature(fn);
-        } else if (auto *v = dyn_cast<VarDecl>(d)) {
-            // pub const capacity: usize = 4; pub var made: u32 = 0; pub const Item = T;：用到时解析
-            TypeMembers &m = W.members[t];
-            m.unit = unit_;
-            if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(v->name) >= 0) { // .red 就含糊了
-                D.error("S003", et->members[(size_t)et->member_index(v->name)].span,
-                        "'" + v->name + "' is both a member and a declaration of '" + t->display + "' ('." + v->name + "' would be ambiguous)");
-                continue;
-            }
-            if (m.syms.count(v->name) || t->methods.count(v->name) || has_member(t, v->name) || m.generic_fns.count(v->name)) {
-                D.error("S003", v->name_span, "'" + v->name + "' is declared twice in '" + t->display + "'");
-                continue;
-            }
-            Symbol s{};
-            s.kind = Symbol::Kind::global;
-            s.decl = v;
-            s.is_pub = v->is_pub;
-            s.owner = unit_;
-            s.span = v->name_span;
-            m.syms[v->name] = s;
+        } else if (isa<VarDecl>(d)) {
+            // register_member_vars 登记过了
         } else if (isa<UseDecl>(d)) {
             D.error("S027", d->span, "'use' goes inside an interface (it brings in another interface's methods)");
         } else if (auto *u = dyn_cast<Unsupported>(d)) {

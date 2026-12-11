@@ -351,6 +351,8 @@ private:
     void resolve_named(NamedType *t);
     static bool has_member(const NamedType *t, StringRef n);
     void resolve_decls(NamedType *t);
+    void register_member_vars(NamedType *t);
+    bool type_member_declared(NamedType *t, StringRef name);
     Symbol *type_member(NamedType *t, StringRef name);
     void resolve_member(NamedType *t, Symbol &s);
     Type *alias_type(const Node *n);
@@ -464,7 +466,7 @@ private:
     void destructure(const Capture &c, hir::Expr *v, hir::Block *into, bool mut = false);
     void destructure_var(hir::Block *out, const VarDecl *v);
     hir::Stmt *destructure_assign(const AnonInit *pat, const Assign *a);
-    hir::Block *capture_body(const Node *body, const Capture &c, hir::Expr *payload);
+    hir::Block *capture_body(const Node *body, const Capture &c, hir::Expr *payload, const Node *cont = nullptr, hir::Stmt **cont_out = nullptr);
     hir::Stmt *print(const Call *c, const Field *f);
 
     // ------------------------------------------------------------ 控制流：while / for、switch（syntax.md 第 7、11 节）、break / continue 的去处、走不走得到（check/control.cpp）

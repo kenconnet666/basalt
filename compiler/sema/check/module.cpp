@@ -235,7 +235,13 @@ void Checker::collect() {
             bool type_expr = v->is_const && v->value && !v->type &&
                              (isa<PtrTypeExpr>(v->value) || isa<SliceTypeExpr>(v->value) || isa<ArrayTypeExpr>(v->value) ||
                               isa<OptionalTypeExpr>(v->value) || isa<ErrorUnionTypeExpr>(v->value) || isa<FnTypeExpr>(v->value));
-            bool type_name = is_type || v->is_ctor || type_call || type_expr;
+            // const Edit = patch.Edit; / const Item = Other;：指着 PascalCase 的名字（类型才这么起名），也是类型的别名
+            bool type_ref = false;
+            if (v->is_const && !v->type && v->value) {
+                StringRef nm = isa<Ident>(v->value) ? cast<Ident>(v->value)->name : isa<Field>(v->value) ? cast<Field>(v->value)->name : StringRef();
+                type_ref = !nm.empty() && llvm::isUpper(nm[0]);
+            }
+            bool type_name = is_type || v->is_ctor || type_call || type_expr || type_ref;
             bool c_name = type_name && v->name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
             if (!v->is_extern && !c_name) check_name(v->name, v->name_span, type_name ? "type" : v->is_const ? "constant" : "variable", type_name);
             add_symbol(v->name, v->name_span, s);

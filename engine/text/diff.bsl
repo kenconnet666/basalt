@@ -12,14 +12,14 @@
 
 import std.core.mem;
 import std.core.{List, HashMap};
+import engine.text.patch;
 
 // 改动的一段：旧的 [old_start, old_end) 换成新的 [new_start, new_end)（记号下标）
 @derive(.eq)
 pub const Hunk = struct { old_start: u32, old_end: u32, new_start: u32, new_end: u32 };
 
-// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（字节偏移）
-@derive(.eq)
-pub const Edit = struct { old_start: usize, old_end: usize, new_start: usize, new_end: usize };
+// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（字节偏移；就是补丁的 Edit，C++ 那边也是 patch.h 定的）
+pub const Edit = patch.Edit;
 
 pub const Algorithm = enum { histogram, myers };
 

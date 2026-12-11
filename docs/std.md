@@ -554,6 +554,7 @@ simd.each(8, xs, ys) |x, y| {
   `Debug`（查泄漏、打分配处的 `.bsl` 行、释放后隔离一段时间查"用了已释放的"、查重复释放和"用错分配器释放"）；测试里默认用 `Debug`。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。
+  - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）。
   - 边界：分配 0 字节不调分配器，给一个按对齐的、不能解引用的非空指针（不是 `null`）；对齐最多到页大小，更大的用 `mem.alloc_pages`；`Arena` 只给一个线程用（debug 档查）；
     `resize` 原地扩不了就返回 `false`，由调用方决定要不要拷（`mem.realloc` 就是先试 `resize`、不行再分配拷贝）。
 - **`std.core.collections`**：全是 basalt 写的泛型（C 库的泛型容器要么是宏要么是 `void *`，都不如自己展开）；`HashMap` 用 Swiss table + rapidhash：控制字节 8 个一组放进 `u64`、一次比完一组（SWAR，第六批有了 SIMD 换成 16 个一组），按组探查，最多装到 7/8；

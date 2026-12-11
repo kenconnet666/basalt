@@ -69,7 +69,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
 - 不合约定时编译器给警告 S107，带改好的名字（能按包关掉，[build.md](build.md) 第 4.5 节）；`basalt fmt` 只管排版，不改名字。
   布尔的 `is_` / `has_` / `can_` 前缀是约定，编译器不查（自己定的：`dirty`、`ok` 这样的名字很常见，查了全是噪音）。
 - C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；`c_` 开头的类型别名是照 C 起名的（`std.core.c` 的 `c_int`、`c_long`），也不查（自己定的）。标准库的动词约定在 [std.md](std.md) 第 0.2 节。
-- 类型的别名也是类型名：值是类型的写法（`const Bytes = []const u8;`、`const Path = [4096]u8;`）或者调 PascalCase 的类型函数 / 构造器（`const L = List(u32);`）时按类型名查；值只是一个名字时（`const Float = f32;`）分不出是类型还是常量，按常量查。
+- 类型的别名也是类型名：值是类型的写法（`const Bytes = []const u8;`、`const Path = [4096]u8;`）或者调 PascalCase 的类型函数 / 构造器（`const L = List(u32);`）时按类型名查；值是 PascalCase 的名字或者成员（`const Edit = patch.Edit;`、`const Item = Other;`，第十一批加的）也按类型名查；值是小写的名字时（`const Float = f32;`）分不出是类型还是常量，按常量查。
 
 ### 1.2 文档注释（2026-12-10 自己定的，照 TSDoc / KDoc 的块标签；用户要的“入参介绍、返回参数介绍”）
 
@@ -1177,7 +1177,10 @@ switch (cmd) {
 }
 
 while (lex.next()) |tok| { … }       // next 返回 ?Token，没有值就停
+while (it) |c| : (it = c.next) { … } // 继续表达式看得见捕获（走链表，同 Zig）
 ```
+
+- 以块结尾的语句（`for` / `while` / `if` / `switch` / `{ … }`）后面换了行，下一行是新的语句，不接成二元运算（第十一批：`for` 块后面另起一行的 `in.x = 1` 以前被当成 `for … in …`）。
 
 - `for (it) |x|`（第七批）：只有一个操作数、它的类型有 `next(self: *Self) ?T`（或者有 `iter()` 给出这样的迭代器）时，就是不停地 `next()` 到 `null`；
   变量里的迭代器经它的地址走（循环完了接着用），临时的（`for (xs.iter())`、`for (count(10))`）归这个循环，有 `deinit` 的在循环结束时调（`break` / `return` 出去也调）；捕获按值。
@@ -1306,6 +1309,7 @@ static bs_err geo_demo(bs_Allocator a) {
 - 类型构造器写在值的位置上（`return Int(T);`、`.type = List(u8)`）是它造出的类型当值（只在编译期有，同写一个类型名）。
 - 类型里能套类型（第六批）：`pub const Guard = struct { … };` 写在 `Mutex` 里就是 `Mutex.Guard`，泛型实例里的跟着实例（`Locked(u64, Mutex).Guard`，能用 `T`）；
   外面类型的方法和它自己的方法里直接写 `Guard`（一层层往外查）。字段的默认值能写常量的名字（`state: u32 = unlocked`）。
+  第十一批移植 sum_tree 时补全了（自己定的，同 Zig 的容器作用域）：字段、变体的类型能直接写同一个类型里后面才声明的里层类型、常量（`root: ?*Node`）；里层类型的方法里直接写的函数名也一层层往外找（`Cursor.next` 里调外层的 `count_of`）。
 - 泛型函数 / 方法的 `comptime` 参数的类型不靠推断时（`comptime order: Order`），实参照它查：`.acquire` 这样的字面量有地方落（第六批）。
 - 泛型类型里的 `var` / `const` 每个实例一份（`Pool(u8).made`、`pub const empty: Self = .{}`、`pub const Item = T;`）：用到时按实例的参数实例化，C 名字 `app_Pool_u8_made`，定义在模板所在模块的 `.c` 里（只一份，`pub` 的进头文件做 `extern`；自己定的：整个程序一起编、实例都知道，不用以前打算的弱符号）；方法里直接写 `made` 就是这个实例的那份。
 
