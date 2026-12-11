@@ -34,6 +34,18 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
         ix.refs.push_back({name, f->decl ? f->decl->name_span : f->span, "fn " + f->display + ": " + type_name(f->type),
                            f->owner ? SymbolKind::method : SymbolKind::function});
     };
+    // self.less(…)、f(x)、ops[op](…)：经 Fn / *fn 调，名字是被调的那个值（字段、变量）
+    if (auto *cv = dyn_cast<hir::CallValue>(e); cv && isa<Call>(n)) {
+        e = cv->callee;
+        while (auto *d = dyn_cast<hir::Deref>(e)) e = d->ptr;
+        if (isa<hir::FieldRef>(e) && !isa<Field>(callee)) return;
+    }
+    // 具名函数当值交给 Fn：值是转接函数，名字指到它转给的函数
+    if (auto *mc = dyn_cast<hir::MakeClosure>(e))
+        if (hir::Function *f = thunk_target_.lookup(mc->fn)) {
+            fn_ref(f);
+            return;
+        }
     switch (e->kind) {
     case hir::EK::local: {
         const hir::Local *l = cast<hir::LocalRef>(e)->local;
@@ -52,7 +64,7 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
     case hir::EK::fn_ref: fn_ref(cast<hir::FnRef>(e)->fn); break;
     case hir::EK::field: {
         auto *fr = cast<hir::FieldRef>(e);
-        if (auto *st = dyn_cast<StructType>(fr->base->type); st && fr->index < st->fields.size() && isa<Field>(n)) {
+        if (auto *st = dyn_cast<StructType>(fr->base->type); st && fr->index < st->fields.size() && isa<Field>(callee)) {
             const StructField &fd = st->fields[fr->index];
             ix.refs.push_back({name, fd.span, "field " + fd.name + ": " + type_name(fd.type), SymbolKind::field});
         }
@@ -110,6 +122,22 @@ void Checker::index_iface_method(Span use, const InterfaceType *it, const Interf
 }
 
 void Checker::index_alias_decl(const VarDecl *v, Type *t) { index_decl(v->name_span, v->name, kind_of_type(t)); }
+
+void Checker::index_callee(const Node *callee) {
+    if (!W.opts.index || !callee) return;
+    size_t diags = D.count();
+    Symbol *s = nullptr;
+    Span use{};
+    if (auto *id = dyn_cast<Ident>(callee)) {
+        if (!find_local(id->name) && !bound(id->name)) s = lookup_symbol(id->name, id->span), use = id->span;
+    } else if (auto *f = dyn_cast<Field>(callee)) {
+        if (Symbol *m = module_named(f->base)) s = module_member(*m, f->base, f->name, f->name_span, true), use = f->name_span;
+    }
+    D.truncate(diags);
+    if (s && s->kind == Symbol::Kind::alias && s->target) s = s->target;
+    if (auto *fd = s && s->kind == Symbol::Kind::fn ? dyn_cast_or_null<FnDecl>(s->decl) : nullptr; fd && use.file)
+        W.opts.index->refs.push_back({use, fd->name_span, "fn " + fd->name.str(), SymbolKind::function});
+}
 
 void Checker::index_type_fn(const Node *callee, const FnDecl *fd) {
     if (!W.opts.index || !fd) return;

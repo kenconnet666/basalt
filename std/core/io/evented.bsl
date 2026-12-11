@@ -2,8 +2,7 @@
 事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环，跑有栈协程（std.core.co.Fiber）
 和无栈任务（async fn 的帧）。
 
-    var ev = try io.Evented.init(a, .{});
-    defer ev.deinit();
+    scope ev = try io.Evented.init(a, .{});
     ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程、任务等 IO 时让出给循环
 
 做法：要等的操作都经 submit（fs.bsl 的 Op）。start 开始它（交给系统、挂上计时器、记进 futex 的等待表、交给常驻线程），
@@ -1185,10 +1184,8 @@ pub const Evented = struct {
 
     // Linux：eventfd 可读了：常驻线程做完的叫醒、别的线程请叫的 futex 叫了，再把 READ 挂上
     fn drain_remote(self: *Evented) void {
-        var finished: List(*EvOp) = .{};
-        defer finished.deinit(self.a);
-        var wakes: List(RemoteWake) = .{};
-        defer wakes.deinit(self.a);
+        scope(self.a) finished: List(*EvOp) = .{};
+        scope(self.a) wakes: List(RemoteWake) = .{};
         {
             scope g = self.remote_lock.lock();
             finished.append_slice(self.a, self.remote.items) catch #panic("io.Evented: out of memory");

@@ -3,8 +3,7 @@
 实体、资源这种互相用句柄指着的：句柄能存起来，不怕指着的东西被删、被换成别的。放、拿、找都是 O(1)。
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
-    var meshes: SlotMap(Mesh) = .{};
-    defer meshes.deinit(a);
+    scope(a) meshes: SlotMap(Mesh) = .{};
     const h = try meshes.insert(a, mesh);
     if (meshes.get(h)) |m| …
     _ = meshes.remove(h);

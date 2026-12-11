@@ -5,8 +5,7 @@
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用；一边遍历一边增删 debug 档会 panic（靠修改计数）。
 哈希的种子每个进程随机（防碰撞攻击，运行时的 bs_hash_seed），测试里固定：遍历的顺序每次运行不一样。Set(K) 是只有键的。
 
-    var ages: HashMap([]const u8, u32) = .{};
-    defer ages.deinit(a);
+    scope(a) ages: HashMap([]const u8, u32) = .{};
     try ages.put(a, "ada", 36);
     if (ages.get("ada")) |n| …
     var it = ages.iter();

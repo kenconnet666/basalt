@@ -1070,6 +1070,7 @@ hir::Stmt *Checker::inline_for(const For *f) {
     if (f->captures.size() != f->operands.size() && !f->captures.empty())
         D.error("S010", f->span, "for has " + std::to_string(f->operands.size()) + " sequences but " + std::to_string(f->captures.size()) + " captures");
     std::vector<std::vector<hir::Expr *>> seqs(f->operands.size());
+    std::vector<Type *> elem_types(f->operands.size(), T.error()); // 元素的类型（一遍都不转时 LSP 试查体用）
     std::vector<std::optional<APInt>> open(f->operands.size()); // lo..：长度跟着别的
     std::optional<size_t> n;
     bool ok = true;
@@ -1100,6 +1101,8 @@ hir::Stmt *Checker::inline_for(const For *f) {
             for (APInt v = from; v.slt(to); ++v) seqs[k].push_back(P.make<hir::IntConst>(t, r->span, v.trunc(it->bits)));
         } else {
             hir::Expr *e = check(op, nullptr);
+            if (auto *at = dyn_cast<ArrayType>(e->type)) elem_types[k] = at->elem;
+            else if (auto *sl = dyn_cast<SliceType>(e->type)) elem_types[k] = sl->elem;
             if (e->type->kind == TK::error || !elements_of(e, op->span, outer, seqs[k])) {
                 ok = false;
                 continue;
@@ -1121,7 +1124,7 @@ hir::Stmt *Checker::inline_for(const For *f) {
             for (size_t i = 0; i < *n; i++) seqs[k].push_back(P.make<hir::IntConst>(T.usize(), f->operands[k]->span, (*open[k] + i).trunc(64)));
     if (*n == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，LSP 照样试查一遍要里面的名字
         std::vector<std::pair<const Capture *, Type *>> caps0;
-        for (const Capture &c : f->captures) caps0.push_back({&c, T.error()});
+        for (size_t k = 0; k < f->captures.size(); k++) caps0.push_back({&f->captures[k], k < elem_types.size() ? elem_types[k] : T.error()});
         shadow_check(f->body, caps0);
     }
     auto *all = P.make<hir::WhileStmt>(f->span); // break 的去处

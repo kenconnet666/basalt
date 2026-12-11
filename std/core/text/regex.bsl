@@ -1,8 +1,7 @@
 //*
 正则（std.md 第 5 节，自己写，参考 RE2 / Rust 的 regex）：线性时间，不做反向引用和环视。
 
-    var re = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
-    defer re.deinit();
+    scope re = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
     if (re.find(text)) |m| io.println($"{m.group(text, 1)}");
 
 写法（按 UTF-8 的码点，同 RE2）：字面（含非 ASCII 的）、.（除了 \n 的任何码点）、[abc] [^a-z] [α-ω]、
@@ -260,8 +259,7 @@ fn copy_slots(dst: []usize, src: []const usize) void {
 
 // 编译一个正则；用完 deinit
 pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
-    var b = Builder.init(a);
-    defer b.deinit();
+    scope b = Builder.init(a);
     try b.build(pattern);
     const prog = try b.prog.to_owned();
     errdefer mem.free(a, prog);

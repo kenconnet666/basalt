@@ -461,8 +461,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     var ascii = true;
     for (s) |b| if (b >= 0x80) ascii = false;
     if (ascii) return mem.dupe(a, u8, s);
-    var cps: collections.List(u32) = .{};
-    defer cps.deinit(a);
+    scope(a) cps: collections.List(u32) = .{};
     var it = chars(s);
     while (it.next()) |cp| try decompose_into(a, &cps, cp);
     // 规范排序：连着的非起始字符按组合类稳定地排（插入排序，一段通常就一两个）

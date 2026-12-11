@@ -37,8 +37,7 @@ pub fn main() !void {
     // 切片 → filter → map → collect
     const users = [_]User{ .{ .name = "ann", .age = 30 }, .{ .name = "bob", .age = 12 }, .{ .name = "cid", .age = 18 } };
     const min_age: u32 = 18;
-    var names = try seq.items(users[0..]).filter(|u| u.age >= min_age).map(|u| u.name).collect(a);
-    defer names.deinit(a);
+    scope(a) names = try seq.items(users[0..]).filter(|u| u.age >= min_age).map(|u| u.name).collect(a);
     io.print("adults");
     for (names.as_slice()) |n| io.print($" {n}");
     io.print("\n");
@@ -104,8 +103,7 @@ pub fn main() !void {
     io.print($" | empty {if (empty == null) "none" else "some"}\n");
 
     // 容器的迭代器；range
-    var m: HashMap(u32, u32) = .{};
-    defer m.deinit(a);
+    scope(a) m: HashMap(u32, u32) = .{};
     try m.put(a, 1, 10);
     try m.put(a, 2, 20);
     try m.put(a, 3, 30);

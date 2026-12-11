@@ -1,8 +1,7 @@
 //*
 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
 
-    var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
-    defer pool.deinit();
+    scope pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
     try tasks.group(&pool) |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
         const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
         lv.mesh = try mesh.wait();
@@ -142,8 +141,7 @@ pub const Pool = struct {
             }
         }
         {
-            var g = self.inject.lock();
-            defer g.deinit();
+            scope g = self.inject.lock();
             g.value.push(self.a, t) catch return false;
         }
         self.notify();
@@ -162,8 +160,7 @@ pub const Pool = struct {
             }
         }
         {
-            var g = self.inject.lock();
-            defer g.deinit();
+            scope g = self.inject.lock();
             if (g.value.pop()) |t| return t;
         }
         const n = self.workers.len;
@@ -271,8 +268,7 @@ pub const Group = struct {
         fut.done = 0;
         fut.group = self;
         {
-            var g = self.owned.lock();
-            defer g.deinit();
+            scope g = self.owned.lock();
             g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy }) catch |e| {
                 mem.destroy(a, fut);
                 return e;

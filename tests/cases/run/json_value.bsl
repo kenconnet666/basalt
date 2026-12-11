@@ -24,8 +24,7 @@ pub fn main() void {
 }
 
 fn run() !void {
-    var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
+    scope arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     const env = try json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{});
     io.print($"id {env.id.integer} method {env.method} params {env.params.text}\n");

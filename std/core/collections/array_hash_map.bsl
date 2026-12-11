@@ -2,8 +2,7 @@
 保序的哈希表（docs/std.md 第 1 节）：按放进去的顺序排着（entries 直接下标、for），另有一张键 → 下标的 HashMap 来找。
 remove 保序（后面的往前挪，O(n)），swap_remove 不保序（最后一个填过来，O(1)）。全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
-    var m: ArrayHashMap([]const u8, u32) = .{};
-    defer m.deinit(a);
+    scope(a) m: ArrayHashMap([]const u8, u32) = .{};
     try m.put(a, "b", 2);
     for (m.entries.items) |e| …     // 按放进去的顺序
 *//

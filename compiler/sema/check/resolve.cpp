@@ -196,7 +196,10 @@ Type *Checker::alias_type(const Node *n) {
         return resolve_type(n);
     case NK::ident: {
         StringRef name = cast<Ident>(n)->name;
-        if (Binding *b = bound(name)) return b->type;
+        if (Binding *b = bound(name)) {
+            if (b->type) index_binding(n->span, name, *b);
+            return b->type;
+        }
         if (Type *t = T.builtin(name)) return t;
         if (find_local(name)) return nullptr;
         if (Symbol *m = member_here(name)) {

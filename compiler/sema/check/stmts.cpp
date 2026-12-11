@@ -425,6 +425,7 @@ void Checker::warn_locals(hir::Function *fn) {
     if (D.errors() > body_errors_) { // 有错的函数不报：出错的表达式里用到的变量没记上，报了是连着的假警告
         fn_locals_.clear();
         owned_locals_.clear();
+        scope_hints_.clear();
         return;
     }
     auto unused = [&](hir::Local *l, const char *what) {
@@ -437,6 +438,7 @@ void Checker::warn_locals(hir::Function *fn) {
     };
     for (hir::Local *p : fn->params) unused(p, "parameter ");
     for (hir::Local *l : fn_locals_) unused(l, "");
+    warn_scope_hints();
     for (hir::Local *l : owned_locals_) {
         if (!l->used || l->released || l->is_scope) continue;
         warn("S106", l->span, "'" + l->name + "' has a 'deinit' but is never released: declare it with 'scope', add 'defer " + l->name +
@@ -449,13 +451,43 @@ void Checker::warn_locals(hir::Function *fn) {
 // 一串语句：走不到的（return / break / continue / unreachable 后面的）警告一次（S104），照样查
 void Checker::push_stmts(hir::Block *b, llvm::ArrayRef<Node *> stmts) {
     bool dead = false;
-    for (Node *s : stmts) {
+    for (size_t i = 0; i < stmts.size(); i++) {
+        Node *s = stmts[i];
         if (!dead && !b->stmts.empty() && diverges(b->stmts.back())) {
             warn("S104", s->span, "this code is never reached");
             dead = true;
         }
         push_stmt(b, s);
+        if (i + 1 < stmts.size()) note_scope_hint(s, stmts[i + 1]);
     }
+}
+
+// var x = …; 紧跟着 defer x.deinit(…);：记下来，函数查完时 x 既没整个当值用过、也没重新赋值，就建议写成 scope（S109）
+void Checker::note_scope_hint(const Node *decl, const Node *next) {
+    auto *v = dyn_cast<VarDecl>(decl);
+    auto *d = dyn_cast<Defer>(next);
+    if (!v || !d || d->on_error || d->capture || v->is_scope || v->pattern || v->is_comptime || v->name.empty() || v->name == "_") return;
+    auto *call = dyn_cast<Call>(d->body);
+    auto *f = call ? dyn_cast<Field>(call->callee) : nullptr;
+    auto *base = f ? dyn_cast<Ident>(f->base) : nullptr;
+    if (!base || base->name != v->name || f->name != "deinit" || call->trailing) return;
+    hir::Local *l = find_local(v->name);
+    auto *nt = l ? dyn_cast<NamedType>(l->type) : nullptr;
+    if (!nt || !nt->methods.count("deinit")) return;
+    scope_hints_.push_back({l, v, d, call});
+}
+
+void Checker::warn_scope_hints() {
+    for (const ScopeHint &h : scope_hints_) {
+        if (h.local->copied || h.local->reassigned) continue;
+        Span kw = text_before(h.decl->name_span, h.decl->is_const ? "const" : "var");
+        if (!kw.file) continue;
+        std::string args = h.call->args.empty() ? "" : "(" + source_text(Span{kw.file, h.call->args.front()->span.begin, h.call->args.back()->span.end}) + ")";
+        Diag *d = warn("S109", h.decl->name_span,
+                       "'" + h.decl->name + "' is released by the 'defer' right after it: declare it with 'scope" + args + "' (syntax.md section 10.1)");
+        if (d) d->fixes.push_back({"declare it with 'scope" + args + "'", {{kw, "scope" + args}, {whole_lines(h.defer->span), ""}}});
+    }
+    scope_hints_.clear();
 }
 
 void Checker::push_stmt(hir::Block *b, const Node *n) {
@@ -921,6 +953,7 @@ hir::Stmt *Checker::assign(const Assign *a) {
         return P.make<hir::ExprStmt>(a->span, e);
     }
     hir::Expr *lhs = check(a->lhs, nullptr);
+    if (auto *r = dyn_cast<hir::LocalRef>(lhs)) r->local->reassigned = true; // 整个重新赋值（S109 不建议 scope）
     if (auto it = bit_fields_.find(lhs); it != bit_fields_.end()) return bit_assign(a, it->second); // f.level = 3、m.alt = true
     if (auto *r = dyn_cast<hir::LocalRef>(lhs); r && r->local->is_scope)
         D.error("S022", a->lhs->span, "a scope variable can't be reassigned: '" + r->local->name + "' is released at the end of its block (declare another one)");
@@ -1192,7 +1225,7 @@ hir::Block *Checker::capture_body(const Node *body, const Capture &c, hir::Expr 
     bind_capture(c, payload, b);
     if (cont) *cont_out = stmt(cont);
     if (auto *blk = dyn_cast<Block>(body); blk && blk->label.empty())
-        for (Node *s : blk->stmts) push_stmt(b, s);
+        push_stmts(b, blk->stmts); // 同普通的块：走不到的代码（S104）、紧跟 defer 的 scope 建议（S109）照查
     else
         push_stmt(b, body);
     scopes_.pop_back();

@@ -29,6 +29,7 @@ struct Local {
     bool is_scope = false; // scope 变量：块结束时调 deinit，能交出去（syntax.md 第 10.1 节）
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）
     bool used = false, released = false;
+    bool copied = false, reassigned = false; // 整个当值用过（按值当实参、赋给别的、返回）、整个重新赋过值：S109 只在两样都没有时建议改成 scope
     unsigned param_index = 0;
     unsigned align = 0; // @align(64)；0 是类型自己的
 };

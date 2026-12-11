@@ -17,8 +17,7 @@ import std.core.testing;
 
 test "list" {
     const a = testing.allocator();
-    var xs: List(u32) = .{};
-    defer xs.deinit(a);
+    scope(a) xs: List(u32) = .{};
     for (0..100) |i| try xs.push(a, i as u32);
     try #expect(xs.len() == 100);
     try #expect(xs.items[42] == 42);
@@ -31,8 +30,7 @@ test "list" {
     const extra = [_]u32{ 7, 8 };
     try xs.append_slice(a, extra[0..]);
     try #expect(xs.last().? == 8);
-    var copy = try xs.clone(a);
-    defer copy.deinit(a);
+    scope(a) copy = try xs.clone(a);
     try #expect(copy.len() == xs.len());
     xs.clear();
     try #expect(xs.is_empty() and xs.pop() == null);
@@ -40,8 +38,7 @@ test "list" {
 
 test "hash map" {
     const a = testing.allocator();
-    var ages: HashMap([]const u8, u32) = .{};
-    defer ages.deinit(a);
+    scope(a) ages: HashMap([]const u8, u32) = .{};
     try ages.put(a, "ada", 36);
     try ages.put(a, "linus", 54);
     try ages.put(a, "ada", 37); // 换掉值
@@ -60,8 +57,7 @@ test "hash map" {
 
 test "很多键" {
     const a = testing.allocator();
-    var m: HashMap(u64, u64) = .{};
-    defer m.deinit(a);
+    scope(a) m: HashMap(u64, u64) = .{};
     for (0..10_000) |i| try m.put(a, i * 7, i);
     try #expect(m.len() == 10_000);
     for (0..10_000) |i| try #expect(m.get(i * 7).? == i);
@@ -81,8 +77,7 @@ const Cell = struct { x: i32, y: i32 };
 
 test "结构体当键" {
     const a = testing.allocator();
-    var grid: HashMap(Cell, []const u8) = .{};
-    defer grid.deinit(a);
+    scope(a) grid: HashMap(Cell, []const u8) = .{};
     try grid.put(a, .{ .x = 1, .y = 2 }, "tree");
     try #expect(grid.get(.{ .x = 1, .y = 2 }).? == "tree");
     try #expect(grid.get(.{ .x = 2, .y = 1 }) == null);
@@ -90,8 +85,7 @@ test "结构体当键" {
 
 test "set" {
     const a = testing.allocator();
-    var seen: Set([]const u8) = .{};
-    defer seen.deinit(a);
+    scope(a) seen: Set([]const u8) = .{};
     try #expect(!try seen.put(a, "a"));
     try #expect(try seen.put(a, "a"));
     _ = try seen.put(a, "b");
@@ -105,8 +99,7 @@ test "set" {
 
 test "保序的" {
     const a = testing.allocator();
-    var m: ArrayHashMap([]const u8, u32) = .{};
-    defer m.deinit(a);
+    scope(a) m: ArrayHashMap([]const u8, u32) = .{};
     try m.put(a, "c", 3);
     try m.put(a, "a", 1);
     try m.put(a, "b", 2);
@@ -121,8 +114,7 @@ test "保序的" {
 
 test "遍历时改了会 panic" {
     const a = testing.allocator();
-    var m: HashMap(u32, u32) = .{};
-    defer m.deinit(a);
+    scope(a) m: HashMap(u32, u32) = .{};
     try m.put(a, 1, 1);
     var it = m.iter();
     while (it.next()) |e| e.value += 1;

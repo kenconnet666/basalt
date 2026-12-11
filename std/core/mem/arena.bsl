@@ -2,8 +2,7 @@
 Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍），按顺序切给调用方。
 单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、留着最大的那块下次用；deinit 都还给后备分配器。只给一个线程用。
 
-    var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
+    scope arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
 *//
 

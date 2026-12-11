@@ -53,11 +53,12 @@ hir::Expr *Checker::place_in(hir::Local *l, unsigned frame, Span s) {
 }
 
 Checker::BodyState Checker::save_body() {
-    BodyState s{cur_fn_, scopes_, std::move(loops_), defer_depth_, body_errors_, live_defers_, std::move(fn_locals_), std::move(owned_locals_), std::move(pending_takes_), has_scope_};
+    BodyState s{cur_fn_, scopes_, std::move(loops_), defer_depth_, body_errors_, live_defers_, std::move(fn_locals_), std::move(owned_locals_), std::move(pending_takes_), has_scope_, std::move(scope_hints_)};
     loops_.clear();
     fn_locals_.clear();
     owned_locals_.clear();
     pending_takes_.clear();
+    scope_hints_.clear();
     defer_depth_ = 0;
     live_defers_ = 0;
     has_scope_ = false;
@@ -75,6 +76,7 @@ void Checker::restore_body(BodyState &s) {
     owned_locals_ = std::move(s.owned_locals);
     pending_takes_ = std::move(s.pending_takes);
     has_scope_ = s.has_scope;
+    scope_hints_ = std::move(s.scope_hints);
 }
 
 // |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获。
@@ -392,6 +394,7 @@ hir::Function *Checker::thunk_for(hir::Function *f) {
     fn->body = body;
     P.functions.push_back(fn);
     thunks_[f] = fn;
+    thunk_target_[fn] = f;
     return fn;
 }
 

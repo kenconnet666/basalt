@@ -165,8 +165,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     try #expect(bd.last == 3);
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
-    var q = try io.Queue(u32).init(a, 4);
-    defer q.deinit(a);
+    scope(a) q = try io.Queue(u32).init(a, 4);
     var sum: u64 = 0;
     var sm: io.Mutex = .{};
     var consumers = io.Group.init(fs, a);
@@ -201,8 +200,7 @@ fn thread_producer(fs: io.Io, q: *io.Queue(u32)) void {
 
 fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
     const fs = ev.io();
-    var q = io.Queue(u32).init(a, 4) catch return;
-    defer q.deinit(a);
+    scope(a) q = io.Queue(u32).init(a, 4) catch return;
     var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch return;
     while (q.get(fs)) |v| sum.* += v;
     t.join();
@@ -210,8 +208,7 @@ fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
 
 test "别的线程叫醒循环里的协程" {
     const a = testing.allocator();
-    var ev = try io.Evented.init(a, .{ .wake_from_threads = true });
-    defer ev.deinit();
+    scope ev = try io.Evented.init(a, .{ .wake_from_threads = true });
     var sum: u32 = 0;
     ev.run(from_thread_main, .{ &ev, a, &sum });
     try #expect(sum == 1225);
@@ -219,8 +216,7 @@ test "别的线程叫醒循环里的协程" {
 
 test "事件版" {
     const a = testing.allocator();
-    var ev = try io.Evented.init(a, .{});
-    defer ev.deinit();
+    scope ev = try io.Evented.init(a, .{});
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
     try #expect(!failed);

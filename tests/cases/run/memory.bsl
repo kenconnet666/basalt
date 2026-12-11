@@ -48,8 +48,7 @@ test "按字节的" {
 }
 
 test "arena" {
-    var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
+    scope arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
     var total: usize = 0;
     for (0..1000) |i| {
@@ -81,8 +80,7 @@ test "固定缓冲" {
 }
 
 test "对象池" {
-    var pool = mem.Pool(Point).init(testing.allocator());
-    defer pool.deinit();
+    scope pool = mem.Pool(Point).init(testing.allocator());
     var last: *Point = try pool.create();
     for (0..200) |i| {
         last = try pool.create();

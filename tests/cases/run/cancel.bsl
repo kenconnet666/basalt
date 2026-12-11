@@ -84,7 +84,6 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
 
 pub fn main() !void {
     const a = mem.c_allocator();
-    var ev = try io.Evented.init(a, .{});
-    defer ev.deinit();
+    scope ev = try io.Evented.init(a, .{});
     try ev.run(exercise, .{ ev.io(), a });
 }

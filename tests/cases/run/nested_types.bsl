@@ -101,8 +101,7 @@ fn fill(b: *Box) u32 {
 
 pub fn main() !void {
     const a = mem.gpa();
-    var s = Stack{};
-    defer s.deinit(a);
+    scope(a) s = Stack{};
     try s.push(a, 1);
     try s.push(a, 2);
     try s.push(a, 3);

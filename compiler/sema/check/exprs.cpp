@@ -8,6 +8,7 @@ hir::Expr *Checker::expr(const Node *n, Type *expected) {
     hir::Expr *e = check(n, expected);
     if (auto *r = dyn_cast<hir::LocalRef>(e)) {
         r->local->released = true; // 整个当值交出去了（赋给别的、当实参、返回、放进结构体）：S106 不管它了
+        r->local->copied = true;
         if (r->local->is_scope) {
             const std::string &x = r->local->name;
             D.error("S022", n->span, "'" + x + "' is a scope variable and can't be copied: hand it over with 'take " + x + "', or pass '&" + x + "'");
@@ -21,6 +22,15 @@ hir::Expr *Checker::error_expr(Span s) { return P.make<hir::Undef>(T.error(), s)
 hir::Expr *Checker::check(const Node *n, Type *expected) {
     hir::Expr *e = check_node(n, expected);
     if (W.opts.index && e) index_expr(n, e);
+    // LSP：出错的调用常是被调的或者一个实参不对就返回了、后面的没查（占位的实例、试查里最常见）：被调的名字记进索引、
+    // 实参试查一遍。套着出错的调用每层都再查一遍，限三层，免得指数地多
+    if ((W.opts.index || W.opts.probe) && e && e->type->kind == TK::error && fallback_depth_ < 3)
+        if (auto *c = dyn_cast<Call>(n)) {
+            ++fallback_depth_;
+            index_callee(c->callee);
+            for (const Node *a : c->args) shadow_expr(a);
+            --fallback_depth_;
+        }
     return e;
 }
 

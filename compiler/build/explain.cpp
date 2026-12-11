@@ -125,6 +125,12 @@ const Explain kExplains[] = {
              "    scope list = List(u32){};             // released at the end of the block\n"
              "    var buf = Buffer.init(); defer buf.deinit();\n"
              "    return value;                         // handing it out is fine too\n"},
+    {"S109", "Warning: a variable is released by a 'defer' right after its declaration; 'scope' says the same in one place\n"
+             "(syntax.md section 10.1). Only suggested when the variable is never copied as a whole (passed by value, assigned to\n"
+             "another, returned) and never reassigned, so the rewrite always compiles; 'basalt fix' and the editor do it.\n\n"
+             "    var buf: List(u8) = .{};\n"
+             "    defer buf.deinit(a);          // warning\n\n"
+             "    scope(a) buf: List(u8) = .{}; // the same: deinit(a) at the end of the block\n"},
     {"S108", "Warning: a tag in a declaration's doc comment (the comment right above it) doesn't match the declaration (syntax.md section 1.2).\n\n"
              "The tags: @param name text (a parameter that exists, once), @return text (not on functions returning void),\n"
              "@error name text (a name in the function's error set, when the set is written out), @example (code on the\n"

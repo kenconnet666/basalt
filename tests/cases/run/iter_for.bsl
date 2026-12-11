@@ -52,13 +52,11 @@ pub fn main() !void {
     io.println($" | after {c.n}");
 
     const a = mem.c_allocator();
-    var dq = collections.Deque(u32){};
-    defer dq.deinit(a);
+    scope(a) dq = collections.Deque(u32){};
     try dq.push_back(a, 20);
     try dq.push_back(a, 30);
     try dq.push_front(a, 10);
-    var bits = try collections.BitSet.init(a, 16);
-    defer bits.deinit(a);
+    scope(a) bits = try collections.BitSet.init(a, 16);
     bits.set(1);
     bits.set(9);
     bits.set(5);

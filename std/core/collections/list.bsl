@@ -2,8 +2,7 @@
 动态数组（docs/std.md 第 1、5 节）：items 是装着的那些（直接下标、for），cap 是分配了多少。
 全 0（.{}）就是空的；要分配的方法收分配器（不存在里面：同一个 List 一直用同一个分配器）。只给一个线程用。
 
-    var xs: List(u32) = .{};
-    defer xs.deinit(a);
+    scope(a) xs: List(u32) = .{};
     try xs.push(a, 5);
     for (xs.items) |x| …
 *//

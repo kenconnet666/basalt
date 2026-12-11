@@ -2,8 +2,7 @@
 双端队列（docs/std.md 第 1、5 节）：环形缓冲，两头 O(1) 放、拿，get(i) 按从前往后的下标。
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
-    var q: Deque(u32) = .{};
-    defer q.deinit(a);
+    scope(a) q: Deque(u32) = .{};
     try q.push_back(a, 1);
     try q.push_front(a, 0);
     while (q.pop_front()) |x| …

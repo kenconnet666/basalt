@@ -91,7 +91,7 @@ struct CheckOptions {
 llvm::ArrayRef<StringRef> attribute_names();
 
 // 警告的种类（S101～S108，下标是编号的最后一位减一）：package.jsonc 的 "warnings" 和 @allow(.种类) 用的名字（build.md 第 4.5 节）
-inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc"};
+inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "scope"};
 inline constexpr size_t kWarningKindCount = sizeof(kWarningKinds) / sizeof(kWarningKinds[0]);
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 下标；都不是给 -1
 inline int warning_kind(StringRef code_or_name) {

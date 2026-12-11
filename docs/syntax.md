@@ -1093,6 +1093,8 @@ static bs_res_usize app_unique_count(bs_Allocator a, bs_slice_const_bs_slice_con
 - 想早点释放就套一个普通的块：`{ scope f = try fs.open(p); … }`——所以不另做块式的写法（Java 的 try-with-resources、Python 的 `with`、以前的 `scope` 块都要多一层缩进）。
 - 警告：类型有 `deinit`、局部变量既没 `scope`、也没 `defer`、也没交出去时，编译器提醒（只是提示，C 不变）。
 - `defer` 照留：解锁、打日志、恢复状态也靠它；`scope` 只是"声明时绑定 `deinit`"的简写。
+- 提示（S109，用户 2026-12-11 要的）：`var x = …;` 紧跟着 `defer x.deinit(…);`、`x` 之后没整个当值用过也没重新赋值时，建议写成 `scope(…) x = …;`，带一键改法；
+  不满足的（之后按值交给别的、重新赋值、`defer` 和声明之间隔着别的语句）照旧用 `defer`。
 
 ### 10.2 错误返回追踪
 

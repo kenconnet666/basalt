@@ -137,8 +137,7 @@ pub const Seq(I: type) = struct {
     // 收进新的 List（调用方 deinit 它）
     @releases
     pub fn collect(self: Self, a: mem.Allocator) mem.Error!List(T) {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var out: List(T) = .{};
         errdefer out.deinit(a);
         while (s.next()) |x| try out.push(a, x);
@@ -148,8 +147,7 @@ pub const Seq(I: type) = struct {
     // 有几个
     @releases
     pub fn count(self: Self) usize {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var n: usize = 0;
         _ = drive(&s.inner, |_| {
             n += 1;
@@ -161,8 +159,7 @@ pub const Seq(I: type) = struct {
     // 从 init 开始，acc = f(acc, x) 一路折下来
     @releases
     pub fn fold(self: Self, init: $A, f: Fn(A, T) A) A {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var acc = init;
         _ = drive(&s.inner, |x| {
             acc = f(acc, x);
@@ -174,8 +171,7 @@ pub const Seq(I: type) = struct {
     // 加起来（T 要能 +；空的是 0）
     @releases
     pub fn sum(self: Self) T {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var acc = #zero(T);
         _ = drive(&s.inner, |x| {
             acc = acc + x;
@@ -187,24 +183,21 @@ pub const Seq(I: type) = struct {
     // 有一个 f 说是就是 true（找到就停）
     @releases
     pub fn any(self: Self, f: Fn(T) bool) bool {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         return !drive(&s.inner, |x| !f(x));
     }
 
     // 全都 f 说是才是 true（空的是 true；碰到不是的就停）
     @releases
     pub fn all(self: Self, f: Fn(T) bool) bool {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         return drive(&s.inner, f);
     }
 
     // 第一个 f 说是的
     @releases
     pub fn find(self: Self, f: Fn(T) bool) ?T {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var out: ?T = null;
         _ = drive(&s.inner, |x| {
             if (!f(x)) return true;
@@ -217,16 +210,14 @@ pub const Seq(I: type) = struct {
     // 第一个
     @releases
     pub fn first(self: Self) ?T {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         return s.next();
     }
 
     // 最后一个
     @releases
     pub fn last(self: Self) ?T {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var out: ?T = null;
         _ = drive(&s.inner, |x| {
             out = x;
@@ -238,8 +229,7 @@ pub const Seq(I: type) = struct {
     // 最小的（用 <；一样小的给第一个）
     @releases
     pub fn min(self: Self) ?T {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var out = s.next() orelse return null;
         _ = drive(&s.inner, |x| {
             if (x < out) out = x;
@@ -251,8 +241,7 @@ pub const Seq(I: type) = struct {
     // 最大的（用 <；一样大的给第一个）
     @releases
     pub fn max(self: Self) ?T {
-        var s = self;
-        defer s.deinit();
+        scope s = self;
         var out = s.next() orelse return null;
         _ = drive(&s.inner, |x| {
             if (out < x) out = x;

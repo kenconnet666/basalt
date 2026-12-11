@@ -57,6 +57,11 @@ void Checker::collect_allows() {
     if (!mod_.src) return;
     const SourceFile &src = *mod_.src;
     auto add = [&](llvm::ArrayRef<Attr> attrs, u32 begin, u32 end) {
+        if (W.opts.index)
+            for (const Attr &a : attrs)
+                for (const Node *x : a.args)
+                    if (auto *el = dyn_cast<EnumLit>(x))
+                        index_builtin(Span{el->span.file, el->span.end - (u32)el->name.size(), el->span.end}, "." + el->name.str() + " (@" + a.name.str() + ")", SymbolKind::enum_member);
         u32 kinds = 0;
         for (const Attr &a : attrs)
             if (a.name == "allow")

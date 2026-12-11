@@ -80,8 +80,7 @@ const Snapshot = struct { tree: IntTree, items: []u32 };
 test "随机切开、拼接、就地改叶子后和数组一致，结构合规，快照不受影响" {
     const a = testing.allocator();
     var rng = Rng{ .s = 7 };
-    var ref: List(u32) = .{};
-    defer ref.deinit(a);
+    scope(a) ref: List(u32) = .{};
     for (0..300) |i| try ref.push(a, i as u32);
     var tree = IntTree.from_items(a, null, ref.items);
     defer tree.deinit(a);
@@ -174,8 +173,7 @@ test "大量项并行建树，高度是对数级" {
     const ref = try mem.alloc(a, u32, 100000);
     defer mem.free(a, ref);
     for (ref, 0..) |*x, i| x.* = (i * 3) as u32;
-    var t = IntTree.from_items(a, pool, ref);
-    defer t.deinit(a);
+    scope(a) t = IntTree.from_items(a, pool, ref);
     try #expect(valid(&t));
     try #expect(t.summary().count == ref.len as u64);
     try #expect(t.height() <= 9); // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4

@@ -620,8 +620,7 @@ pub const Rope = struct {
         const lb = if (end <= a_end) la else self.locate(end - 1);
         const cb = lb.chunk.?;
         var last = lb.before.bytes + cb.len;
-        var buf = Scratch{ .a = a };
-        defer buf.deinit();
+        scope buf = Scratch{ .a = a };
         buf.append(ca.text[0 .. start - first]);
         buf.append(text_in);
         buf.append(cb.text[end - lb.before.bytes .. cb.len]);
@@ -691,8 +690,7 @@ pub const Rope = struct {
         const ca = la.chunk.?;
         const cb = lb.chunk.?;
         if (ca.len >= min_chunk and cb.len >= min_chunk) return;
-        var buf = Scratch{ .a = a };
-        defer buf.deinit();
+        scope buf = Scratch{ .a = a };
         buf.append(ca.view());
         buf.append(cb.view());
         self.replace_chunks(a, la.before.bytes, lb.before.bytes + cb.len, buf.view());

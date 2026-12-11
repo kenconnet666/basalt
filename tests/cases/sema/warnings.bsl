@@ -64,7 +64,7 @@ fn keep(b: Buffer) u32 {
 fn buffers() Buffer {
     var leaked = Buffer.init(); // #error(S106): 'leaked' has a 'deinit' but is never released
     leaked.push();
-    var freed = Buffer.init();
+    var freed = Buffer.init(); // #error(S109): declare it with 'scope'
     defer freed.deinit();
     freed.push();
     scope scoped = Buffer.init();

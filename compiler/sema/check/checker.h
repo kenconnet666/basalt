@@ -154,6 +154,13 @@ private:
         bool by_value = false; // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
     };
     // 查 lambda 的体时要换掉、查完要换回来的一个函数体的状态
+    // S109 的候选：var x = …; 紧跟着 defer x.deinit(…);
+    struct ScopeHint {
+        hir::Local *local;
+        const VarDecl *decl;
+        const Defer *defer;
+        const Call *call;
+    };
     struct BodyState {
         hir::Function *fn;
         std::vector<llvm::StringMap<hir::Local *>> scopes;
@@ -161,6 +168,7 @@ private:
         unsigned defer_depth, body_errors, live_defers;
         std::vector<hir::Local *> fn_locals, owned_locals, pending_takes;
         bool has_scope;
+        std::vector<ScopeHint> scope_hints;
     };
     // 贴一次：inline fn 的体按它自己的作用域查、贴在调用处（一个只转一圈的循环）；它的 return / try 是写结果、跳出；
     // 它调 Fn 参数的地方贴上尾随块（按调用处的作用域、循环查：块里的 return / break / try 是外层的）
@@ -298,6 +306,7 @@ private:
     std::vector<LambdaFrame> frames_;                           // 正在查的 lambda（一层套一层）
     llvm::DenseMap<const hir::Local *, unsigned> local_frames_; // 局部变量在第几层声明的（0 是函数本身）
     llvm::DenseMap<const hir::Function *, hir::Function *> thunks_; // 具名函数交给 Fn 的转接函数
+    llvm::DenseMap<const hir::Function *, hir::Function *> thunk_target_; // 反过来：转接函数 → 它转给的（LSP 的索引）
     unsigned lambda_count_ = 0;
     std::deque<PasteFrame> pastes_; // 正在贴的 inline fn（一层套一层；deque：块里又贴的不让拿着的引用失效）
     llvm::DenseMap<const hir::Local *, hir::Expr *> const_inits_; // 初值是常量的 const 局部变量（编译期也能读）
@@ -516,9 +525,15 @@ private:
     Span name_in(Span span, StringRef name);                     // span 里的名字（在开头或末尾）
     // 编译期就知道走不到、不查的代码（别的平台、别的类型的那支）：里面的名字算用过；LSP 再试着查一遍只要索引（shadow_check）
     void skipped(const Node *n);
+    // S109：var x = …; 紧跟着 defer x.deinit(…); 建议写成 scope（函数查完时看 x 有没有整个当值用过、重新赋值）
+    std::vector<ScopeHint> scope_hints_;
+    void note_scope_hint(const Node *decl, const Node *next);
+    void warn_scope_hints();
     void queue_body(hir::Function *fn); // 排进这个模块要查的体（试查时排的记进 W.shadow_fns）
     void shadow_check(const Node *n, const std::vector<std::pair<const Capture *, Type *>> &captures = {});
     void shadow_expr(const Node *n); // 同 shadow_check，查的是一个表达式
+    void index_callee(const Node *callee); // 出错的调用：被调的函数名（f、mod.f）照样指到声明
+    unsigned fallback_depth_ = 0;          // check() 里出错的调用再试查实参套了几层
     bool probing(StringRef name) const; // 这个名字是补全的探针（还没碰到过）
     void probe_add(StringRef label, SymbolKind kind, std::string detail, Span decl = {});
     void probe_symbol(StringRef name, Symbol &s);
