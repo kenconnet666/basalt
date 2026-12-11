@@ -188,15 +188,27 @@ export function outcomeOf(results: Map<string, TestOutcome>, name: string): Test
   return { ok: false, message: failed.map(([k, r]) => `${k}: ${r.message}`).join('\n'), file: first.file, line: first.line };
 }
 
-/** lcov（basalt test --coverage 写的，输出里 "coverage: lcov: 路径"）：每个文件每行跑了几次 */
-export function parseLcov(text: string): Map<string, Map<number, number>> {
-  const files = new Map<string, Map<number, number>>();
-  let lines: Map<number, number> | undefined;
+/** 一个文件的覆盖：每行跑了几次；每行上的分支（条件的真、假，按 BRDA 的顺序；没走到条件的是 0） */
+export interface LcovFile {
+  lines: Map<number, number>;
+  branches: Map<number, number[]>;
+}
+
+/** lcov（basalt test --coverage 写的，输出里 "coverage: lcov: 路径"）：每个文件每行跑了几次、每行的分支走了几次 */
+export function parseLcov(text: string): Map<string, LcovFile> {
+  const files = new Map<string, LcovFile>();
+  let cur: LcovFile | undefined;
   for (const l of text.split(/\r?\n/)) {
-    if (l.startsWith('SF:')) files.set(l.slice(3), (lines = new Map()));
-    else if (l.startsWith('DA:') && lines) {
+    if (l.startsWith('SF:')) files.set(l.slice(3), (cur = { lines: new Map(), branches: new Map() }));
+    else if (l.startsWith('DA:') && cur) {
       const [line, count] = l.slice(3).split(',');
-      lines.set(Number(line), Number(count));
+      cur.lines.set(Number(line), Number(count));
+    } else if (l.startsWith('BRDA:') && cur) {
+      const [line, , , taken] = l.slice(5).split(',');
+      const n = Number(line);
+      const list = cur.branches.get(n) ?? [];
+      list.push(taken === '-' ? 0 : Number(taken));
+      cur.branches.set(n, list);
     }
   }
   return files;
@@ -467,12 +479,16 @@ export class BasaltRunner implements vscode.Disposable {
     run.end();
   }
 
-  /** 覆盖率：输出里 "coverage: lcov: 路径" 指向的 lcov，按行进 VS Code 的覆盖率视图 */
+  /** 覆盖率：输出里 "coverage: lcov: 路径" 指向的 lcov，按行进 VS Code 的覆盖率视图；行上的条件的真、假两支挂在那行上（分支的比例 VS Code 自己算） */
   private addCoverage(run: vscode.TestRun, output: string): void {
     const lcov = /^coverage: lcov: (.+)$/m.exec(output)?.[1]?.trim();
     if (!lcov || !fs.existsSync(lcov)) return;
-    for (const [file, lines] of parseLcov(fs.readFileSync(lcov, 'utf8'))) {
-      const details = [...lines].map(([line, count]) => new vscode.StatementCoverage(count, new vscode.Position(line - 1, 0)));
+    for (const [file, { lines, branches }] of parseLcov(fs.readFileSync(lcov, 'utf8'))) {
+      const details = [...lines].map(([line, count]) => {
+        const at = new vscode.Position(line - 1, 0);
+        const bs = (branches.get(line) ?? []).map((n, k) => new vscode.BranchCoverage(n, at, k % 2 === 0 ? 'true' : 'false'));
+        return new vscode.StatementCoverage(count, at, bs);
+      });
       const fc = vscode.FileCoverage.fromDetails(vscode.Uri.file(file), details);
       this.coverage.set(fc, details);
       run.addCoverage(fc);

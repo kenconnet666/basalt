@@ -8,6 +8,7 @@
 //                run 加 --hot：跑起来以后存盘一次打一次补丁（按函数换，syntax.md 第 20 节）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt fuzz <文件.bsl> [--time=秒] [-- 名字片段]  把一个模糊测试块交给 libFuzzer 跑（语料在 包/fuzz/<名字>/）
+//   basalt fuzz <文件.bsl> --minimize [-- 名字片段]   精简语料：只留增加覆盖的输入（libFuzzer 的 -merge）
 //   basalt debug <文件.bsl> [-- 参数…]            编 debug 档、在 lldb 里起（装好 runtime/basalt_lldb.py 的格式化器）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt fmt [--check] [路径…]                  格式化（只动空白；--check 列出要改的、退出码 1）
@@ -42,7 +43,7 @@ static int usage() {
                     "  basalt build <file.bsl> [--release [--remarks]] [--tests] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
-                    "  basalt fuzz <file.bsl> [--time=seconds] [-- name-part]\n"
+                    "  basalt fuzz <file.bsl> [--time=seconds | --minimize] [-- name-part]\n"
                     "  basalt debug <file.bsl> [-- args...]\n"
                     "  basalt add <url> [name]\n"
                     "  basalt fmt [--check] [path...]\n"
@@ -165,6 +166,7 @@ int main(int argc, char **argv) {
     BuildOptions o;
     std::vector<std::string> rest; // run 的 -- 后面的参数
     std::vector<std::string> fuzz_args; // basalt fuzz 给 libFuzzer 的
+    bool minimize = false;
     bool hot = false;                   // basalt run --hot
     bool remarks = false;               // basalt build --release --remarks
     bool time_trace = false;            // --time-trace：各阶段的时间写成 Chrome / Perfetto 看的 JSON
@@ -194,6 +196,7 @@ int main(int argc, char **argv) {
         else if (a == "--profile") o.profile = true; // std.core.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
+        else if (a == "--minimize" && cmd == "fuzz") minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;
@@ -251,6 +254,7 @@ int main(int argc, char **argv) {
             llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
             return 0;
         }
+        if (cmd == "fuzz" && minimize) return minimize_corpus(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, llvm::errs());
         if (cmd == "fuzz") return run_fuzz(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, fuzz_args, {}, llvm::errs());
         if (o.coverage) llvm::sys::fs::remove(info.profile); // 上一次的计数
         std::vector<StringRef> argv2 = {exe};

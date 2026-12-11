@@ -2311,19 +2311,26 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
     新找到的输入 libFuzzer 写进语料；出事的输入先写到 `basalt-out/fuzz/<名字>/`，跑完拷进语料（自己定的：之后 `basalt test`
     一直拿它跑，修好以前一直失败，等于自动加了回归测试）。不写 `--time` 就一直跑，到找到崩溃或者 Ctrl+C。
     Windows 上 mingw 的 clang 驱动不认 `-fsanitize=fuzzer`，直接链工具链里的 `libclang_rt.fuzzer`（按 C++ 链）。
-  - 用例：`run/fuzz`（`// #test`，语料在旁边的 `fuzz/` 里）、`run/fuzz_find`（`// #fuzz`：固定的种子、至多一百万轮，要找到崩溃）。
+  - `basalt fuzz <文件> --minimize [-- 名字片段]`（第十二批）：精简语料，只留增加覆盖的输入（libFuzzer 的 `-merge=1`，挑到临时目录、成功了才换掉语料，打出 N → M 个）。
+    libFuzzer 的 merge 在子进程里重跑自己、拼命令行时参数不加引号（Windows 上还经 cmd.exe，正斜杠当开关），语料的目录名就是块的名字、常有空格：
+    所以在 `basalt-out/fuzz/` 里、用没有空格的临时目录和相对路径（Windows 上换成反斜杠）跑。
+  - 用例：`run/fuzz`（`// #test`，语料在旁边的 `fuzz/` 里）、`run/fuzz_find`（`// #fuzz`：固定的种子、至多一百万轮，要找到崩溃）、
+    `run/fuzz_minimize`（`// #fuzz: minimize`：跑完再精简）。
 - 覆盖率（第八批做了）：`basalt run / test --coverage`。编译器给用户自己的包（不含 std 和下载的包）插计数、直接写指向 `.bsl` 的 LLVM 覆盖映射，
   程序退出时计数写进 `basalt-out/coverage/<名字>.profraw`；跑完编译器在进程里合并、按行打印每个文件跑到的行和没跑到的行，
   旁边写 `.profdata`（`llvm-cov show` 能直接用）和 `.lcov`（编辑器、LSP 标没跑到的行，第九批接）：
 
   ```
-  coverage: app/main.bsl: 22 of 30 lines (73.3%); not run: 23-25, 41-42
+  coverage: app/main.bsl: 22 of 30 lines (73.3%); not run: 23-25, 41-42; branches 14 of 18, one side never taken: 19, 40
   ```
 
   做法（自己定的）：一段代码一个真的计数——函数入口、每个分支（if / switch / 条件表达式 / and or 的右边）、循环体、贴回来的尾随块、defer 的体、
   跳出（return / break / continue / yield）以后块里剩下的语句——不用映射里的计数表达式（clang 用表达式省计数；我们多几次加法，换来跟着生成走）。
   一行跑了几次按这行上各区域的最大值算（同 llvm-cov），空行、注释、只有括号的行不算。贴进来的 inline fn 的代码记在它自己的文件里，
-  同一段代码在几个函数里（贴了几次、泛型的几个实例）的次数加起来。没实例化过的泛型函数不在报告里。按分支的报告以后加（映射的 branch region）。
+  同一段代码在几个函数里（贴了几次、泛型的几个实例）的次数加起来。没实例化过的泛型函数不在报告里。
+  按分支（第十二批）：`if`（语句和表达式）、`while` 的条件、`and` / `or` 的左边，真、假两条边各放一个小块插计数，映射里写分支区域（branch region，
+  同 clang 的 `-fcoverage-mapping`；也是真计数、不用表达式）；报告里每个文件加“分支 X / Y、有一边没走过的行”，lcov 写 `BRDA` / `BRF` / `BRH`
+  （VS Code 插件把它们挂到行上，覆盖率视图里有分支的比例）。编译期就定了的条件（两边都折掉的）不算。
   用例写 `// #coverage`，报告接在输出后面（`run/coverage`）。
 - 消毒器（第八批做了）：`basalt build / run / test --sanitize=address`（两个平台）/ `--sanitize=thread`（Linux；Windows 上报错）。
   定义的函数标 `sanitize_address` / `sanitize_thread`、优化管线最后加 LLVM 的插桩 pass（同 clang），运行时和包里的 C 也带 `-fsanitize` 编，链接交给 clang 驱动；

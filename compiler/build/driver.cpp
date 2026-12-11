@@ -920,6 +920,79 @@ int run_fuzz(const std::string &exe, StringRef name, StringRef corpus, StringRef
     return rc;
 }
 
+int minimize_corpus(const std::string &exe, StringRef name, StringRef corpus, StringRef out_dir, llvm::raw_ostream &note,
+                    llvm::ArrayRef<std::optional<StringRef>> redirects) {
+    auto count = [](StringRef dir) {
+        unsigned n = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec))
+            if (it->type() == fs::file_type::regular_file) n++;
+        return n;
+    };
+    unsigned before = count(corpus);
+    if (before == 0) {
+        note << "fuzz: the corpus of 'fuzz \"" << name << "\"' (" << corpus << ") is empty: nothing to minimize\n";
+        return 0;
+    }
+    // libFuzzer 的 -merge 在子进程里重跑自己，拼命令行时参数不加引号（FuzzerCommand.h 的 toString）：路径里有空格就断。
+    // 所以在 <out_dir>/fuzz 里跑：语料先拷进没有空格的 merge_in，挑到 merge_out，程序按相对路径给；出事时语料不动
+    auto absolute = [](StringRef p) {
+        llvm::SmallString<256> a(p);
+        fs::make_absolute(a);
+        return display_path(std::string(a));
+    };
+    std::string out_abs = absolute(out_dir), abs_exe = absolute(exe);
+    std::string work = path_join(out_abs, "fuzz");
+    llvm::SmallString<256> rel(StringRef(abs_exe).starts_with(out_abs + "/") ? "../" + abs_exe.substr(out_abs.size() + 1) : abs_exe);
+    std::string rel_exe(rel);
+#ifdef _WIN32
+    std::replace(rel_exe.begin(), rel_exe.end(), '/', '\\'); // Windows 上子进程经 cmd.exe 起：正斜杠会被当成开关
+#endif
+    if (StringRef(rel_exe).contains(' ')) {
+        note << "error: can't minimize: libFuzzer's merge breaks on a space in the program's path (" << rel_exe << ")\n";
+        return 1;
+    }
+    std::string in = path_join(work, "merge_in"), out = path_join(work, "merge_out");
+    fs::remove_directories(in);
+    fs::remove_directories(out);
+    fs::create_directories(in);
+    fs::create_directories(out);
+    std::error_code ec;
+    for (fs::directory_iterator it(corpus, ec), end; it != end && !ec; it.increment(ec))
+        if (it->type() == fs::file_type::regular_file) fs::copy_file(it->path(), path_join(in, path::filename(it->path()).str()));
+    // 换当前目录之前把重定向的文件变成绝对路径（空的是“丢掉”，原样）
+    std::vector<std::string> redirect_paths;
+    for (const std::optional<StringRef> &r : redirects) redirect_paths.push_back(r && !r->empty() ? absolute(*r) : "");
+    std::vector<std::optional<StringRef>> abs_redirects;
+    for (size_t i = 0; i < redirects.size(); i++)
+        abs_redirects.push_back(redirects[i] ? std::optional<StringRef>(redirects[i]->empty() ? StringRef("") : StringRef(redirect_paths[i])) : std::nullopt);
+    llvm::SmallString<256> saved;
+    fs::current_path(saved);
+    fs::set_current_path(work);
+    std::vector<std::string> args = {rel_exe, "-merge=1", "merge_out", "merge_in"};
+    std::vector<StringRef> argv(args.begin(), args.end());
+    std::string err;
+    int rc = run_process(abs_exe, argv, abs_redirects, 0, &err);
+    fs::set_current_path(saved);
+    unsigned after = count(out);
+    if (rc != 0 || after == 0) {
+        note << "error: minimizing the corpus failed" << (rc == -1 ? ": " + err : rc ? " (libFuzzer exited with " + std::to_string(rc) + ")" : " (nothing came out)")
+             << "; the corpus is unchanged\n";
+        fs::remove_directories(in);
+        fs::remove_directories(out);
+        return rc ? (rc == -1 ? 1 : rc) : 1;
+    }
+    // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
+    for (fs::directory_iterator it(corpus, ec), end; it != end && !ec; it.increment(ec))
+        if (it->type() == fs::file_type::regular_file) fs::remove(it->path());
+    for (fs::directory_iterator it(out, ec), end; it != end && !ec; it.increment(ec))
+        fs::copy_file(it->path(), display_path(path_join(corpus, path::filename(it->path()))));
+    fs::remove_directories(in);
+    fs::remove_directories(out);
+    note << "fuzz: minimized the corpus of 'fuzz \"" << name << "\"': " << before << " -> " << count(corpus) << " inputs (" << corpus << ")\n";
+    return 0;
+}
+
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
     Frontend fe;
     fe.tc = &tc;

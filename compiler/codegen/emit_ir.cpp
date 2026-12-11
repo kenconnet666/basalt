@@ -1606,6 +1606,29 @@ private:
         cov_->incs.push_back(cast<llvm::CallInst>(b_.CreateIntrinsic(I::instrprof_increment, {}, {cov_->name, b_.getInt64(0), b_.getInt32(0), b_.getInt32(it->second)})));
     }
     void cov_count(const void *key, Span s) { cov_count(key, s, s); }
+    // 条件跳转：开了覆盖率时真、假两条边各放一个小块插计数，映射里记分支区域（按分支的覆盖率）。
+    // 返回两条边最后跳出的块（汇合处的 phi 按它们记来处）
+    std::pair<llvm::BasicBlock *, llvm::BasicBlock *> cond_br(llvm::Value *c, llvm::BasicBlock *t, llvm::BasicBlock *f, const hir::Expr *cond) {
+        Span s = cond ? cond->span : Span{};
+        if (!cov_ || !s.file || !o_.coverage->count(s.file)) {
+            b_.CreateCondBr(c, t, f);
+            llvm::BasicBlock *bb = b_.GetInsertBlock();
+            return {bb, bb};
+        }
+        const SourceFile &sf = sources_.get(s.file);
+        u32 tc = cov_->rec.counters++, fc = cov_->rec.counters++;
+        CoverageRegion r{tc, s.file, (u32)sf.line_of(s.begin), (u32)sf.col_of(s.begin), (u32)sf.line_of(s.end), (u32)sf.col_of(s.end)};
+        r.false_counter = fc;
+        cov_->rec.regions.push_back(r);
+        llvm::BasicBlock *bt = new_block("cov.true"), *bf = new_block("cov.false");
+        b_.CreateCondBr(c, bt, bf);
+        for (auto [bb, id, to] : {std::tuple{bt, tc, t}, std::tuple{bf, fc, f}}) {
+            b_.SetInsertPoint(bb);
+            cov_->incs.push_back(cast<llvm::CallInst>(b_.CreateIntrinsic(I::instrprof_increment, {}, {cov_->name, b_.getInt64(0), b_.getInt32(0), b_.getInt32(id)})));
+            b_.CreateBr(to);
+        }
+        return {bt, bf};
+    }
     void cov_exit() {
         if (cov_) cov_->exits++;
     }
@@ -1750,7 +1773,7 @@ private:
             llvm::Value *c = emit(i->cond).a;
             llvm::BasicBlock *then = new_block("if.then"), *end = new_block("if.end");
             llvm::BasicBlock *els = i->otherwise ? new_block("if.else") : end;
-            b_.CreateCondBr(c, then, els);
+            cond_br(c, then, els, i->cond);
             b_.SetInsertPoint(then);
             cov_count(i->then, i->then->span);
             // 交出去的状态按路记：两支从同一个状态起，汇合时走得到的几支一样（handover.cpp 保证）
@@ -1786,13 +1809,13 @@ private:
                 if (w->on_exit) {
                     // 条件不成立的路上先跑 on_exit（只在 break 的路上交出去的变量，这里释放）
                     llvm::BasicBlock *exit = new_block("while.exit");
-                    b_.CreateCondBr(c, body, exit);
+                    cond_br(c, body, exit, w->cond);
                     b_.SetInsertPoint(exit);
                     stmt_scoped(w->on_exit);
                     if (!terminated()) out = taken_, b_.CreateBr(end);
                     taken_ = s0;
                 } else {
-                    b_.CreateCondBr(c, body, end);
+                    cond_br(c, body, end, w->cond);
                     out = s0;
                 }
             } else {
@@ -2099,7 +2122,7 @@ private:
         case hir::EK::if_expr: {
             auto *i = cast<hir::IfExpr>(e);
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
-            b_.CreateCondBr(value(i->cond).a, then, els);
+            cond_br(value(i->cond).a, then, els, i->cond);
             b_.SetInsertPoint(then);
             cov_count(i->then, i->then->span);
             TakenSet s0 = taken_;
@@ -2816,9 +2839,9 @@ private:
         case hir::EK::logical: {
             auto *l = cast<hir::Logical>(e);
             llvm::Value *a = value(l->lhs).a;
-            llvm::BasicBlock *from = b_.GetInsertBlock(), *rhs = new_block(l->is_and ? "and.rhs" : "or.rhs"), *end = new_block("logic.end");
-            if (l->is_and) b_.CreateCondBr(a, rhs, end);
-            else b_.CreateCondBr(a, end, rhs);
+            llvm::BasicBlock *rhs = new_block(l->is_and ? "and.rhs" : "or.rhs"), *end = new_block("logic.end");
+            // 短路的那条边（and 的假、or 的真）直接到 end：phi 的来处是它最后跳出的块
+            llvm::BasicBlock *from = l->is_and ? cond_br(a, rhs, end, l->lhs).second : cond_br(a, end, rhs, l->lhs).first;
             b_.SetInsertPoint(rhs);
             cov_count(l->rhs, l->rhs->span);
             llvm::Value *c = value(l->rhs).a;
@@ -2915,7 +2938,7 @@ private:
             auto *i = cast<hir::IfExpr>(e);
             llvm::Value *c = value(i->cond).a;
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
-            b_.CreateCondBr(c, then, els);
+            cond_br(c, then, els, i->cond);
             b_.SetInsertPoint(then);
             cov_count(i->then, i->then->span);
             // 走不到后面的一支（return / continue 当表达式）不给值：它的入口给结果类型的 poison

@@ -134,6 +134,9 @@ int run_hot(const Toolchain &tc, const BuildOptions &o, const std::vector<std::s
 std::string fuzz_dir_name(StringRef name);
 // 跑 basalt fuzz 编出来的程序：corpus 交给 libFuzzer（新找到的输入写进去），出事的输入先写到 out_dir/fuzz/<名字>/、跑完拷进 corpus
 // （basalt test 一直拿它跑，直到修好），说明写进 note；extra 是给 libFuzzer 的参数（-max_total_time=60）。返回 libFuzzer 的退出码
+// 精简语料：libFuzzer 的 -merge=1 把语料里增加覆盖的输入挑到一个新目录，成功后换掉语料（N → M 个打在 note 上）
+int minimize_corpus(const std::string &exe, StringRef name, StringRef corpus, StringRef out_dir, llvm::raw_ostream &note,
+                    llvm::ArrayRef<std::optional<StringRef>> redirects = {});
 int run_fuzz(const std::string &exe, StringRef name, StringRef corpus, StringRef out_dir, const std::vector<std::string> &extra,
              llvm::ArrayRef<std::optional<StringRef>> redirects, llvm::raw_ostream &note);
 

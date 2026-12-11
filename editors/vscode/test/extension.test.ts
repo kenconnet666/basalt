@@ -170,6 +170,7 @@ suite('basalt', () => {
     const text = fs.readFileSync(lcov, 'utf8');
     assert.match(text, /SF:.*tests\.bsl\n/);
     assert.ok(text.includes('DA:2,1\n') && text.includes('DA:6,0\n'), text); // 跑了的测试的行、筛掉的测试的行
+    assert.match(text, /BRF:\d+\nBRH:\d+\n/); // 按分支的（条件的真、假两支）也写了，插件把它挂到行上
   });
 
   test('调试：basalt 调试类型先编，停在 .bsl 的断点上，看得到局部变量', async () => {

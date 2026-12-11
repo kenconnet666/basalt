@@ -14,6 +14,7 @@
 //   // #profile              按 --profile 编（std.core.prof 接 Tracy）
 //   // #fuzz                 按 basalt fuzz 编，交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）：
 //                            找到崩溃是退出码 77，输出里有它的 panic
+//   // #fuzz: minimize       同上，跑完以后再精简语料（basalt fuzz --minimize，libFuzzer 的 -merge），精简的说明接在输出后面
 //   // #hot: 旧 => 新        按 basalt run --hot 跑（起一个 basalt 子进程）：程序打出第一行以后，把用例文件的拷贝里的“旧”
 //                            换成“新”；可以写几行，一行是一次存盘（上一次的补丁打完、程序又多打了一行再改下一处）。
 //                            输出是程序的和 hot: 的说明
@@ -56,6 +57,7 @@ struct CaseSpec {
     bool coverage = false;
     bool profile = false;
     bool fuzz = false;
+    bool fuzz_minimize = false;
     std::vector<std::pair<std::string, std::string>> hot_edits; // // #hot: 旧 => 新
 };
 
@@ -107,6 +109,8 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.coverage = true;
         } else if (d == "fuzz") {
             spec.fuzz = true;
+        } else if (d == "fuzz: minimize") {
+            spec.fuzz = spec.fuzz_minimize = true;
         } else if (d == "profile") {
             spec.profile = true;
         } else if (d.consume_front("hot:")) {
@@ -264,6 +268,12 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
         llvm::raw_string_ostream note(text);
         rc = run_fuzz(exe, info.fuzz_name, corpus, out_dir, {"-seed=1", "-runs=1000000"}, redirects, note);
         text = read_all(out) + read_all(err) + text;
+        if (spec.fuzz_minimize && rc == 0) {
+            std::string more;
+            llvm::raw_string_ostream mn(more);
+            rc = minimize_corpus(exe, info.fuzz_name, corpus, out_dir, mn, redirects);
+            text += more;
+        }
     } else {
         rc = run_process(exe, {exe}, redirects, 60, &exec_err);
         text = read_all(out) + read_all(err);

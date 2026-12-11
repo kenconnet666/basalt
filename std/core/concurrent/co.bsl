@@ -180,6 +180,10 @@ pub const Fiber = struct {
     canceled: bool,
     sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
     owner: usize, // 创建它的线程（那个线程的 thread_mark 的地址）：协程绑在这个线程上
+    // --sanitize=address：它自己的假栈（ASan 的 detect_stack_use_after_return）、resume 它的那边的栈（切回去时告诉 ASan）
+    asan_fake: ?*anyopaque = null,
+    back_lo: ?[*]const u8 = null,
+    back_size: usize = 0,
 
     // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic；debug 档在别的线程上 resume 也 panic）
     pub fn resume(self: *Fiber) void {
@@ -224,18 +228,38 @@ export fn bs_co_after_panic() void {
     current_fiber = null;
 }
 
+// 切栈时告诉 AddressSanitizer（compiler-rt 的 common_interface_defs.h 的协议）：切走前 start（要去的栈的范围、存下自己的假栈），
+// 切回来后 finish（取回假栈、拿到从哪个栈切过来的）。不开 ASan 时条件编译期就知道，什么都不生成
 fn switch_in(f: *Fiber) void {
     f.outer = current_fiber;
     current_fiber = f;
     f.state = .running;
-    bs_ctx_switch(&f.back, f.sp);
+    if (builtin.sanitize == .address) {
+        var fake: ?*anyopaque = null;
+        __sanitizer_start_switch_fiber(&fake, f.lo, f.size);
+        bs_ctx_switch(&f.back, f.sp);
+        __sanitizer_finish_switch_fiber(fake, null, null);
+    } else {
+        bs_ctx_switch(&f.back, f.sp);
+    }
 }
 
 fn switch_out(f: *Fiber, to: State) void {
     f.state = to;
     current_fiber = f.outer;
-    bs_ctx_switch(&f.sp, f.back);
+    if (builtin.sanitize == .address) {
+        // 做完了不再回来：不存假栈（ASan 放掉它）
+        const save: ?*?*anyopaque = if (to == .done) null else &f.asan_fake;
+        __sanitizer_start_switch_fiber(save, f.back_lo, f.back_size);
+        bs_ctx_switch(&f.sp, f.back);
+        __sanitizer_finish_switch_fiber(f.asan_fake, &f.back_lo, &f.back_size); // 又被 resume：记下这回是从哪个栈切过来的
+    } else {
+        bs_ctx_switch(&f.sp, f.back);
+    }
 }
+
+extern fn __sanitizer_start_switch_fiber(fake_stack_save: ?*?*anyopaque, bottom: ?[*]const u8, size: usize) void;
+extern fn __sanitizer_finish_switch_fiber(fake_stack_save: ?*anyopaque, bottom_old: ?*?[*]const u8, size_old: ?*usize) void;
 
 // 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
 pub fn yield_now() Error!void {
@@ -276,6 +300,7 @@ const Block(F: type, A: type, R: type) = struct {
     // 协程的入口（运行时的跳板调的，不返回）：跑完就切回去、不再回来
     fn entry(p: ?*anyopaque) void {
         const self = p.? as *Self;
+        if (builtin.sanitize == .address) __sanitizer_finish_switch_fiber(null, &self.fiber.back_lo, &self.fiber.back_size); // 第一次切进来
         if (R == void) {
             #call(self.f, self.args);
         } else {

@@ -63,6 +63,8 @@ std::unique_ptr<llvm::Module> emit_module(const hir::Program &p, const Sources &
 // 一个函数的区域可以在几个文件里（别的文件的 inline fn 贴进来的代码）；同一段代码在几个函数里都有时，报告里的次数是加起来的
 struct CoverageRegion {
     u32 counter, file, line1, col1, line2, col2;
+    u32 false_counter = ~0u; // 不是 ~0u 时是分支区域：counter 数条件为真、false_counter 数为假（按分支的覆盖率）
+    bool is_branch() const { return false_counter != ~0u; }
 };
 struct CoverageFunction {
     std::string name; // 计数认的名字（LLVM 函数名）

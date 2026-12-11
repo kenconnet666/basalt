@@ -76,7 +76,11 @@ void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns
         for (const CoverageRegion &r : f.regions) {
             auto [it, fresh] = local.emplace(r.file, (unsigned)files.size());
             if (fresh) files.push_back(ids[r.file]);
-            regions.push_back(cov::CounterMappingRegion::makeRegion(cov::Counter::getCounter(r.counter), it->second, r.line1, r.col1, r.line2, r.col2));
+            if (r.is_branch()) // 条件的真、假各一个计数（同 clang 的 -fcoverage-mapping 的分支区域）
+                regions.push_back(cov::CounterMappingRegion::makeBranchRegion(cov::Counter::getCounter(r.counter), cov::Counter::getCounter(r.false_counter), it->second,
+                                                                              r.line1, r.col1, r.line2, r.col2));
+            else
+                regions.push_back(cov::CounterMappingRegion::makeRegion(cov::Counter::getCounter(r.counter), it->second, r.line1, r.col1, r.line2, r.col2));
         }
         std::string mapping;
         {
@@ -208,7 +212,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
     llvm::SmallString<256> lcov_path(profraw);
     llvm::sys::path::replace_extension(lcov_path, ".lcov");
     std::string lcov;
-    unsigned all = 0, all_hit = 0;
+    unsigned all = 0, all_hit = 0, all_br = 0, all_br_hit = 0;
     for (const std::string &file : files) {
         cov::CoverageData data = (*mapping)->getCoverageForFile(file);
         auto buf = llvm::MemoryBuffer::getFile(file);
@@ -226,14 +230,40 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
             else missed.push_back(line);
             lcov += "DA:" + std::to_string(line) + "," + std::to_string(s.getExecutionCount()) + "\n";
         }
-        lcov += "LF:" + std::to_string(total) + "\nLH:" + std::to_string(hit) + "\nend_of_record\n";
-        all += total, all_hit += hit;
+        lcov += "LF:" + std::to_string(total) + "\nLH:" + std::to_string(hit) + "\n";
+        // 按分支：每个条件（if、while、and / or 的左边）真、假各算一支；编译期就定了的条件（两边都折掉的）不算
+        unsigned br_total = 0, br_hit = 0, block = 0;
+        std::vector<unsigned> br_missed;
+        for (const cov::CountedRegion &b : data.getBranches()) {
+            if (b.TrueFolded && b.FalseFolded) continue;
+            bool reached = b.ExecutionCount + b.FalseExecutionCount > 0;
+            u64 counts[2] = {b.ExecutionCount, b.FalseExecutionCount};
+            for (unsigned k = 0; k < 2; k++) {
+                br_total++;
+                if (counts[k]) br_hit++;
+                lcov += "BRDA:" + std::to_string(b.LineStart) + "," + std::to_string(block) + "," + std::to_string(k) + "," + (reached ? std::to_string(counts[k]) : "-") + "\n";
+            }
+            block++;
+            if (!counts[0] || !counts[1]) br_missed.push_back(b.LineStart);
+        }
+        lcov += "BRF:" + std::to_string(br_total) + "\nBRH:" + std::to_string(br_hit) + "\nend_of_record\n";
+        all += total, all_hit += hit, all_br += br_total, all_br_hit += br_hit;
         out << "coverage: " << shown(file) << ": " << hit << " of " << total << " lines"
             << llvm::format(" (%.1f%%)", total ? 100.0 * hit / total : 100.0);
         if (!missed.empty()) out << "; not run: " << ranges(missed);
+        if (br_total) {
+            std::sort(br_missed.begin(), br_missed.end());
+            br_missed.erase(std::unique(br_missed.begin(), br_missed.end()), br_missed.end());
+            out << "; branches " << br_hit << " of " << br_total;
+            if (!br_missed.empty()) out << ", one side never taken: " << ranges(br_missed);
+        }
         out << "\n";
     }
-    if (files.size() > 1) out << "coverage: total " << all_hit << " of " << all << " lines" << llvm::format(" (%.1f%%)", all ? 100.0 * all_hit / all : 100.0) << "\n";
+    if (files.size() > 1) {
+        out << "coverage: total " << all_hit << " of " << all << " lines" << llvm::format(" (%.1f%%)", all ? 100.0 * all_hit / all : 100.0);
+        if (all_br) out << "; branches " << all_br_hit << " of " << all_br;
+        out << "\n";
+    }
     if (!write_file_atomic(std::string(lcov_path), llvm::ArrayRef<char>(lcov.data(), lcov.size()))) {
         *err = "can't write " + std::string(lcov_path);
         return false;

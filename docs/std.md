@@ -339,6 +339,8 @@ c.resume();                                          // 跑到下一次让出或
 - 切栈是运行时里的一小段汇编（`bs_ctx_switch`，Win64 和 SysV 各一份）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
   Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）和 FiberData 一起换（C++ 异常、SEH 展开看它们）；
   入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。别的都是 basalt。
+  带 ASan 编（`--sanitize=address`）时切栈前后告诉它换了栈（`__sanitizer_start_switch_fiber` / `__sanitizer_finish_switch_fiber`，第十二批）：
+  否则 ASan 拿线程的栈范围看协程的栈，越界报错、栈上的 use-after-return 都对不上；协程跑完最后一次切出去时不存假栈（它不会再回来）。用例 `run/asan_co`。
 - 无栈的也在这里（用户 2026-12-09 定加回 `async` / `yield`，和有栈的同一批做）：`async fn` 的帧由编译器生成（syntax.md 第 19.1 节），`co.Gen(T)` 的 `next()`、
   `co.Task(T)` 交给 `Io` 的事件循环推；一个协程只占一个帧，适合几十万个轻量任务。
 

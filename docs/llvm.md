@@ -106,7 +106,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 
 | 能力 | LLVM 提供的 | 运行时（Windows / Linux） | basalt 怎么用 | 建议 |
 |---|---|---|---|---|
-| 源码覆盖率 | 前端写覆盖映射（`ProfileData/Coverage/CoverageMappingWriter`）+ InstrProfiling | `profile` / `profile` | `basalt run / test --coverage`：按 `.bsl` 的行出报告、写 lcov（LSP 标没跑到的行）；按分支的以后 | 做了（第八批，syntax.md 第 18 节） |
+| 源码覆盖率 | 前端写覆盖映射（`ProfileData/Coverage/CoverageMappingWriter`）+ InstrProfiling | `profile` / `profile` | `basalt run / test --coverage`：按 `.bsl` 的行和分支（条件的真、假，映射里的分支区域）出报告、写 lcov（LSP 标没跑到的行，VS Code 看分支） | 做了（第八批；按分支的第十二批，syntax.md 第 18 节） |
 | 地址消毒：越界、用后释放、泄漏 | AddressSanitizer（函数标 `sanitize_address`） | `asan`（动态库版）/ `asan` | `--sanitize=address`；`mem.Gpa` 消毒时全都找系统（改了做法：不手工标空闲的块） | 做了（第八批） |
 | 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `--sanitize=thread`（只在 Linux） | 做了（第八批） |
 | 实时消毒：标了实时的函数里分配、加锁就报 | RealtimeSanitizer | 没有 / `rtsan` | 查游戏帧循环、音频回调的卡顿来源 | 以后 |
