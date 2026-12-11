@@ -504,13 +504,40 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer 
 
 } // namespace
 
-bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, CoverageFiles *cov) {
+std::string fuzz_dir_name(StringRef name) {
+    std::string s = name.str();
+    for (char &c : s)
+        if ((unsigned char)c < 32 || StringRef("/\\:*?\"<>|").contains(c)) c = '_';
+    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back(); // Windows 的文件名不能以点和空格结尾
+    return s.empty() ? "_" : s;
+}
+
+bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info) {
     Frontend fe;
     fe.tc = &tc;
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     fe.sanitize = o.sanitize;
     if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
+    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去）
+    std::vector<unsigned> fuzzes;
+    for (unsigned i = 0; i < fe.program->tests.size(); i++) {
+        hir::Test &t = fe.program->tests[i];
+        if (!t.is_fuzz) continue;
+        t.corpus = display_path(path_join(path_join(fe.packages[fe.unit_package[t.fn->module]].dir, "fuzz"), fuzz_dir_name(t.name)));
+        if (StringRef(t.name).contains(o.fuzz)) fuzzes.push_back(i);
+    }
+    unsigned fuzz_target = 0;
+    if (o.entry == Entry::fuzz) {
+        if (fuzzes.size() != 1) {
+            diag << "error: " << (fuzzes.empty() ? "no fuzz block" : "more than one fuzz block") << " in " << fe.root()->path
+                 << (o.fuzz.empty() ? "" : " has '" + o.fuzz + "' in its name") << (fuzzes.empty() ? "\n" : "; pick one with -- <part of its name>:\n");
+            for (unsigned i : fuzzes) diag << "  fuzz \"" << fe.program->tests[i].name << "\"\n";
+            return false;
+        }
+        fuzz_target = fuzzes[0];
+        if (info) info->fuzz_name = fe.program->tests[fuzz_target].name, info->fuzz_corpus = fe.program->tests[fuzz_target].corpus;
+    }
     // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）；
     // std 的（"hooks": true 时读进来的 std.hooks）写进 basalt_std.h，旁边放 C++ 的适配器（std/hooks/ 里的 .hpp，std.md 第 9 节）
     llvm::SmallString<256> inc_dir(o.out_dir);
@@ -549,7 +576,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         return false;
     }
     // 测试构建的目标文件里多了测试：和普通构建的分开放；插桩的（消毒器、覆盖率）和不插桩的分开放
-    const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : "";
+    const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : o.entry == Entry::fuzz ? "_fuzz" : "";
     const char *san = o.sanitize == Sanitizer::address ? "_asan" : o.sanitize == Sanitizer::thread ? "_tsan" : "";
     std::string kind = std::string(o.release ? "release" : "debug") + san + (o.coverage ? "_cov" : "") + suffix;
     size_t n = fe.program->modules.size();
@@ -557,6 +584,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     co.release = o.release;
     co.entry = o.entry;
     co.sanitize = o.sanitize;
+    co.fuzz_target = fuzz_target;
     // --coverage：插计数的是用户自己的包的文件（不是 std、下载的包、C 头文件翻成的）；程序退出时计数写进 out_dir/coverage/<名字>.profraw
     std::set<u32> cov_files;
     if (o.coverage) {
@@ -568,10 +596,10 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         co.coverage = &cov_files;
         co.profile = coverage_path(path_join(o.out_dir, "coverage/" + fe.program->modules[0].prefix + suffix + ".profraw"));
         fs::create_directories(path::parent_path(co.profile));
-        if (cov) {
-            cov->profile = co.profile;
-            cov->sources.clear();
-            for (u32 f : cov_files) cov->sources.push_back(coverage_path(fe.sources.get(f).path));
+        if (info) {
+            info->profile = co.profile;
+            info->coverage_sources.clear();
+            for (u32 f : cov_files) info->coverage_sources.push_back(coverage_path(fe.sources.get(f).path));
         }
     }
     // 一个模块一个目标文件，线程并行（模块少于两个时就在这个线程里）
@@ -630,6 +658,8 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     if (const char *sf = sanitize_flag(o.sanitize)) link_args.push_back(sf); // clang 驱动链上消毒器的运行时
     if (o.coverage) link_args.push_back("-fprofile-instr-generate");       // ……和覆盖率的 profile 运行时
+    if (o.entry == Entry::fuzz)                                             // ……和 libFuzzer（它带 main）
+        for (const std::string &a : fuzzer_link_args(tc)) link_args.push_back(a);
     std::string link_output;
     if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
         diag << "error: linking failed:\n" << link_output;
@@ -649,6 +679,30 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
 #endif
     return true;
+}
+
+int run_fuzz(const std::string &exe, StringRef name, StringRef corpus, StringRef out_dir, const std::vector<std::string> &extra,
+             llvm::ArrayRef<std::optional<StringRef>> redirects, llvm::raw_ostream &note) {
+    std::string artifacts = display_path(path_join(path_join(out_dir, "fuzz"), fuzz_dir_name(name)));
+    fs::create_directories(corpus);
+    fs::remove_directories(artifacts); // 上一次的：跑完这里有的就是这次出事的输入
+    fs::create_directories(artifacts);
+    std::vector<std::string> args = {exe, corpus.str(), "-artifact_prefix=" + artifacts + "/"};
+    args.insert(args.end(), extra.begin(), extra.end());
+    std::vector<StringRef> argv(args.begin(), args.end());
+    std::string err;
+    int rc = run_process(exe, argv, redirects, 0, &err);
+    if (rc == -1) {
+        note << "error: running " << exe << " failed: " << err << "\n";
+        return rc;
+    }
+    std::error_code ec;
+    for (fs::directory_iterator it(artifacts, ec), end; it != end && !ec; it.increment(ec)) {
+        std::string to = display_path(path_join(corpus, path::filename(it->path())));
+        if (fs::copy_file(it->path(), to)) continue;
+        note << "fuzz: the input that broke 'fuzz \"" << name << "\"' is saved as " << to << "; 'basalt test' runs it until it's fixed\n";
+    }
+    return rc;
 }
 
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {

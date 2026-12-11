@@ -88,16 +88,25 @@ struct BuildOptions {
     bool deny_warnings = false; // CI 和发布构建：有警告就算失败（build.md 第 4.5 节）
     Sanitizer sanitize = Sanitizer::none; // --sanitize=address / thread
     bool coverage = false; // --coverage：用户自己的包插覆盖率计数（第八批）
+    std::string fuzz;      // basalt fuzz：名字里含这段的那个模糊测试块（为空：程序里只有一个时就是它）
 };
 
-// --coverage 的产物：程序退出时写计数的 .profraw、插了计数的源文件（coverage_path；报告只列它们）
-struct CoverageFiles {
+// 编完跑的时候要的：--coverage 的 .profraw 和插了计数的源文件（coverage_path；报告只列它们），
+// basalt fuzz 的模糊测试块名字和语料文件夹
+struct BuildInfo {
     std::string profile;
-    std::vector<std::string> sources;
+    std::vector<std::string> coverage_sources;
+    std::string fuzz_name, fuzz_corpus;
 };
 
-// 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径；--coverage 时 cov 里是跑完出报告要的
-bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, CoverageFiles *cov = nullptr);
+// 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径，info 里是跑的时候要的
+bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info = nullptr);
+// 模糊测试块的语料放在哪：包/fuzz/<名字>（文件名里不能有的字符换成 _）
+std::string fuzz_dir_name(StringRef name);
+// 跑 basalt fuzz 编出来的程序：corpus 交给 libFuzzer（新找到的输入写进去），出事的输入先写到 out_dir/fuzz/<名字>/、跑完拷进 corpus
+// （basalt test 一直拿它跑，直到修好），说明写进 note；extra 是给 libFuzzer 的参数（-max_total_time=60）。返回 libFuzzer 的退出码
+int run_fuzz(const std::string &exe, StringRef name, StringRef corpus, StringRef out_dir, const std::vector<std::string> &extra,
+             llvm::ArrayRef<std::optional<StringRef>> redirects, llvm::raw_ostream &note);
 
 // basalt dump tokens|llvm|c-import <file>
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o);

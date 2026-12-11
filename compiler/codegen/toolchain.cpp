@@ -155,6 +155,22 @@ const char *sanitize_flag(Sanitizer s) {
     }
 }
 
+std::vector<std::string> fuzzer_link_args(const Toolchain &tc) {
+#ifdef _WIN32
+    // mingw 的 clang 驱动不认 -fsanitize=fuzzer：直接链工具链里的 libFuzzer（它带 main，是 C++ 写的，按 C++ 链）
+    std::string root = std::string(llvm::sys::path::parent_path(llvm::sys::path::parent_path(tc.clang)));
+    std::error_code ec;
+    for (llvm::sys::fs::directory_iterator it(join(root, "lib", "clang"), ec), end; it != end && !ec; it.increment(ec)) {
+        std::string lib = join(it->path(), "lib", "windows", "libclang_rt.fuzzer-x86_64.a");
+        if (exists(lib)) return {lib, "--driver-mode=g++"};
+    }
+    return {"-lclang_rt.fuzzer-x86_64", "--driver-mode=g++"}; // 找不到时让链接器报
+#else
+    (void)tc;
+    return {"-fsanitize=fuzzer"};
+#endif
+}
+
 bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error, Sanitizer sanitize) {
     std::vector<std::string> sources = {"basalt_rt.c"};
 #ifndef _WIN32

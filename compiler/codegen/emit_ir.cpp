@@ -998,19 +998,22 @@ private:
         b_.CreateRet(c);
     }
 
-    // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数）
-    // 交给 bs_test_main / bs_bench_main：筛选、接住 panic、报泄漏、打结果都在运行时里
+    // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、
+    // 模糊测试块的函数、语料文件夹）交给 bs_test_main / bs_bench_main：筛选、接住 panic、报泄漏、打结果都在运行时里
     void test_main() {
+        if (o_.entry == Entry::fuzz) return fuzz_main();
         bool bench = o_.entry == Entry::benches;
         llvm::Type *p = ptr_t(), *i32 = b_.getInt32Ty();
-        auto *row_t = llvm::StructType::get(ctx_, {p, p, p, i32, p, i32});
+        auto *row_t = llvm::StructType::get(ctx_, {p, p, p, i32, p, i32, p, p});
         llvm::Constant *null = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
         std::vector<llvm::Constant *> rows;
         for (const hir::Test &t : P.tests) {
             if (t.is_bench != bench) continue;
             llvm::Constant *fn = declare(t.fn).fn;
-            rows.push_back(llvm::ConstantStruct::get(row_t, {string_global(t.name), t.table ? null : fn, file_name(t.span), b_.getInt32(line(t.span)),
-                                                             t.table ? fn : null, b_.getInt32(t.cases)}));
+            bool plain = !t.table && !t.is_fuzz;
+            rows.push_back(llvm::ConstantStruct::get(row_t, {string_global(t.name), plain ? fn : null, file_name(t.span), b_.getInt32(line(t.span)),
+                                                             t.table ? fn : null, b_.getInt32(t.cases), t.is_fuzz ? fn : null,
+                                                             t.is_fuzz ? string_global(t.corpus) : null}));
         }
         auto *at = llvm::ArrayType::get(row_t, rows.size());
         auto *table = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, rows), "bs.tests");
@@ -1022,6 +1025,24 @@ private:
         b_.CreateCall(rt("bs_rt_init", b_.getVoidTy(), {i32, p}), {fn->getArg(0), fn->getArg(1)});
         llvm::Function *run = rt(bench ? "bs_bench_main" : "bs_test_main", i32, {p, i32, i32, p, p});
         b_.CreateRet(b_.CreateCall(run, {table, b_.getInt32((u32)rows.size()), fn->getArg(0), fn->getArg(1), error_names()}));
+    }
+
+    // basalt fuzz：没有 main（libFuzzer 自己带），生成它要的两个函数——
+    //   int LLVMFuzzerInitialize(int *argc, char ***argv)：运行时初始化
+    //   int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)：调这个模糊测试块（返回了错误、漏了内存在运行时里按崩溃算）
+    void fuzz_main() {
+        const hir::Test &t = P.tests[o_.fuzz_target];
+        llvm::Type *p = ptr_t(), *i32 = b_.getInt32Ty();
+        auto *init = llvm::Function::Create(llvm::FunctionType::get(i32, {p, p}, false), llvm::GlobalValue::ExternalLinkage, "LLVMFuzzerInitialize", m_);
+        fn_attrs(init);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", init));
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        b_.CreateRet(b_.CreateCall(rt("bs_fuzz_init", i32, {p, p}), {init->getArg(0), init->getArg(1)}));
+        auto *one = llvm::Function::Create(llvm::FunctionType::get(i32, {p, usize_t()}, false), llvm::GlobalValue::ExternalLinkage, "LLVMFuzzerTestOneInput", m_);
+        fn_attrs(one);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", one));
+        llvm::Function *run = rt("bs_fuzz_one", i32, {p, p, usize_t(), p});
+        b_.CreateRet(b_.CreateCall(run, {declare(t.fn).fn, one->getArg(0), one->getArg(1), error_names()}));
     }
 
     // #error_name 用的名字表：按编号排的 { 指针, 长度 }；一个模块一份

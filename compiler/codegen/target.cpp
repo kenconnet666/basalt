@@ -16,6 +16,7 @@
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
 #include <llvm/Transforms/Instrumentation/InstrProfiling.h>
+#include <llvm/Transforms/Instrumentation/SanitizerCoverage.h>
 #include <llvm/Transforms/Instrumentation/ThreadSanitizer.h>
 
 namespace bs {
@@ -47,6 +48,9 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::stri
         return nullptr;
     }
     llvm::TargetOptions opts;
+    // ELF 的模块构造函数放 .init_array（同 clang）：默认的 .ctors 现在的 glibc 不跑，SanitizerCoverage 登记计数、
+    // ASan 登记全局变量的构造函数在 Linux 上都没跑（第八批做模糊测试时查到的）
+    opts.UseInitArray = true;
     // Broadwell 的 AVX2（AGENTS.md）：x86-64-v3，和编运行时的 -march 一样
     return std::unique_ptr<llvm::TargetMachine>(t->createTargetMachine(tt, "x86-64-v3", "", opts, llvm::Reloc::PIC_, std::nullopt,
                                                                        release ? llvm::CodeGenOptLevel::Default : llvm::CodeGenOptLevel::None));
@@ -75,6 +79,13 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
     pb.crossRegisterProxies(lam, fam, cgam, mam);
     // 消毒器（--sanitize=address / thread）：同 clang，放在优化管线的最后（O2 在 OptimizerLast，O0 接在管线后面）；只插标了 sanitize_* 的函数
     auto add_sanitizer = [&](llvm::ModulePassManager &p) {
+        if (o.entry == Entry::fuzz) { // libFuzzer 要的插桩（同 clang 的 -fsanitize=fuzzer）：边的 8 位计数、PC 表、间接调用、比较的两边
+            llvm::SanitizerCoverageOptions sc;
+            sc.CoverageType = llvm::SanitizerCoverageOptions::SCK_Edge;
+            sc.Inline8bitCounters = sc.PCTable = sc.IndirectCalls = sc.TraceCmp = true;
+            sc.StackDepth = llvm::Triple(m.getTargetTriple()).isOSLinux(); // 同 clang：TLS 的缘故只在 Linux 上记栈深
+            p.addPass(llvm::SanitizerCoveragePass(sc));
+        }
         if (o.sanitize == Sanitizer::address) p.addPass(llvm::AddressSanitizerPass(llvm::AddressSanitizerOptions{}));
         if (o.sanitize == Sanitizer::thread) {
             p.addPass(llvm::ModuleThreadSanitizerPass());
@@ -87,7 +98,7 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
         po.InstrProfileOutput = o.profile;
         pb.registerPipelineStartEPCallback([po](llvm::ModulePassManager &p, llvm::OptimizationLevel) { p.addPass(llvm::InstrProfilingLoweringPass(po, false)); });
     }
-    if (release && o.sanitize != Sanitizer::none)
+    if (release && (o.sanitize != Sanitizer::none || o.entry == Entry::fuzz))
         pb.registerOptimizerLastEPCallback([&](llvm::ModulePassManager &p, llvm::OptimizationLevel, llvm::ThinOrFullLTOPhase) { add_sanitizer(p); });
     llvm::ModulePassManager mpm = release ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)
                                           : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);

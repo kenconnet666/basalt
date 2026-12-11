@@ -5,6 +5,7 @@
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //                run / test 加 --coverage：用户自己的包插覆盖率计数，跑完打印每个文件跑到的行、写 lcov（第八批）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
+//   basalt fuzz <文件.bsl> [--time=秒] [-- 名字片段]  把一个模糊测试块交给 libFuzzer 跑（语料在 包/fuzz/<名字>/）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
@@ -24,6 +25,7 @@ static int usage() {
                     "  basalt build <file.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
+                    "  basalt fuzz <file.bsl> [--time=seconds] [-- name-part]\n"
                     "  basalt add <url> [name]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
@@ -58,6 +60,7 @@ int main(int argc, char **argv) {
 
     BuildOptions o;
     std::vector<std::string> rest; // run 的 -- 后面的参数
+    std::vector<std::string> fuzz_args; // basalt fuzz 给 libFuzzer 的
     std::string what;
     for (size_t i = 0; i < args.size(); i++) {
         const std::string &a = args[i];
@@ -77,6 +80,7 @@ int main(int argc, char **argv) {
 #endif
         }
         else if (a == "--coverage" && (cmd == "run" || cmd == "test")) o.coverage = true;
+        else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;
@@ -87,15 +91,21 @@ int main(int argc, char **argv) {
     if (cmd == "dump") return dump(tc, what, o);
     if (cmd == "test") o.entry = Entry::tests;
     if (cmd == "bench") o.entry = Entry::benches, o.release = true;
-    if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench") {
+    if (cmd == "fuzz") { // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）；-- 后面是模糊测试块名字的一段
+        o.entry = Entry::fuzz;
+        o.sanitize = Sanitizer::address;
+        if (!rest.empty()) o.fuzz = rest[0];
+    }
+    if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench" || cmd == "fuzz") {
         std::string exe;
-        CoverageFiles cov;
-        if (!build(tc, o, exe, llvm::errs(), &cov)) return 1;
+        BuildInfo info;
+        if (!build(tc, o, exe, llvm::errs(), &info)) return 1;
         if (cmd == "build") {
             llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
             return 0;
         }
-        if (o.coverage) llvm::sys::fs::remove(cov.profile); // 上一次的计数
+        if (cmd == "fuzz") return run_fuzz(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, fuzz_args, {}, llvm::errs());
+        if (o.coverage) llvm::sys::fs::remove(info.profile); // 上一次的计数
         std::vector<StringRef> argv2 = {exe};
         for (const std::string &r : rest) argv2.push_back(r);
         std::string err;
@@ -103,7 +113,7 @@ int main(int argc, char **argv) {
         if (rc < 0) llvm::errs() << "error: running " << exe << " failed: " << err << "\n";
         if (o.coverage && rc >= 0) {
             llvm::outs().flush();
-            if (!coverage_report(exe, cov.profile, cov.sources, llvm::outs(), &err)) llvm::errs() << "error: " << err << "\n";
+            if (!coverage_report(exe, info.profile, info.coverage_sources, llvm::outs(), &err)) llvm::errs() << "error: " << err << "\n";
         }
         return rc;
     }

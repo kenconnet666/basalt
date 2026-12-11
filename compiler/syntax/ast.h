@@ -358,6 +358,7 @@ struct TestDecl : NodeOf<NK::test_decl> {
     StringRef name; // 解过转义的
     Span name_span;
     bool is_bench = false; // bench "名字" { … }：basalt bench 跑，没有表的写法
+    const Capture *fuzz = nullptr; // fuzz "名字" |data| { … }：模糊测试块，data 是 []const u8（syntax.md 第 18 节）
     const For *table = nullptr;
     Node *body = nullptr;
     TestDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}

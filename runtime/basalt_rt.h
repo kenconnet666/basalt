@@ -80,8 +80,15 @@ typedef struct BsTest {
     int line;
     bs_err (*each)(size_t); /* 表测试 test "…" for (cases)：fn 是空的，按组跑 each(0..cases)，每组单独报（名字后面带 [第几组]） */
     uint32_t cases;
+    /* 模糊测试块 fuzz "…" |data|：fn 是空的，语料文件夹里的每个文件跑一遍（名字后面带 [文件名]），还没有语料时拿空的输入跑一遍 */
+    bs_err (*fuzz)(const uint8_t *, size_t);
+    const char *corpus;
 } BsTest;
 int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names);
+// basalt fuzz：生成的 LLVMFuzzerInitialize / LLVMFuzzerTestOneInput 转过来。返回了错误、测试分配器里漏了块按崩溃算（abort，
+// libFuzzer 存下这个输入）；panic 照常退出，libFuzzer 也当崩溃
+int bs_fuzz_init(int *argc, char ***argv);
+int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size_t size, const char *const *error_names);
 // basalt bench：每个先跑一遍预热，再重复到约 0.5 秒（BASALT_BENCH_TIME 改，单位秒），打每次的平均时间
 int bs_bench_main(const BsTest *benches, uint32_t count, int argc, char **argv, const char *const *error_names);
 // #expect：失败时打出原文（和两边的值），返回 code（error.expect_failed）。编译器直接调：切片拆成指针和长度（不按 C 的结构体传），

@@ -17,8 +17,10 @@
 #include <time.h>
 
 #ifndef _WIN32
+#include <dirent.h>
 #include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -767,14 +769,14 @@ static bool bs_test_selected(const char *name, int argc, char **argv) {
     return !any;
 }
 
-// 跑一个测试（表测试的一组）：panic 时跳回来，返回过没过
-static bool bs_test_run(const BsTest *t, const char *name, size_t which, const char *const *error_names) {
+// 跑一个测试（表测试的一组、模糊测试块的一个输入）：panic 时跳回来，返回过没过
+static bool bs_test_run(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, const char *const *error_names) {
     bs_trace_reset();
     bs_err e = 0;
     bool panicked = false;
     bs_test_active = true;
     bs_current_test = name; // 真崩溃不接：崩溃处理打出是哪个测试，然后结束
-    if (setjmp(bs_test_jmp) == 0) e = t->each ? t->each(which) : t->fn();
+    if (setjmp(bs_test_jmp) == 0) e = t->fuzz ? t->fuzz(data, size) : t->each ? t->each(which) : t->fn();
     else panicked = true;
     bs_test_active = false;
     bs_current_test = nullptr;
@@ -789,24 +791,154 @@ static bool bs_test_run(const BsTest *t, const char *name, size_t which, const c
     return false;
 }
 
+// 模糊测试块的语料：文件夹里的文件（不进子文件夹、不要 . 开头的），按名字排好；路径是 UTF-8（Windows 转成宽字符调系统）
+typedef struct BsFiles {
+    char **paths;
+    size_t count, cap;
+} BsFiles;
+
+static void bs_files_add(BsFiles *f, const char *dir, const char *name) {
+    if (f->count == f->cap) {
+        f->cap = f->cap ? f->cap * 2 : 16;
+        f->paths = realloc(f->paths, f->cap * sizeof *f->paths);
+    }
+    size_t len = strlen(dir) + strlen(name) + 2;
+    char *p = malloc(len);
+    snprintf(p, len, "%s/%s", dir, name);
+    f->paths[f->count++] = p;
+}
+
+static int bs_path_cmp(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static BsFiles bs_dir_files(const char *dir) {
+    BsFiles f = {0};
+#ifdef _WIN32
+    wchar_t pattern[1024];
+    int n = MultiByteToWideChar(CP_UTF8, 0, dir, -1, pattern, 1020);
+    if (n <= 0) return f;
+    wcscat(pattern, L"\\*");
+    WIN32_FIND_DATAW d;
+    HANDLE h = FindFirstFileW(pattern, &d);
+    if (h == INVALID_HANDLE_VALUE) return f;
+    do {
+        if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || d.cFileName[0] == L'.') continue;
+        char name[1024];
+        if (WideCharToMultiByte(CP_UTF8, 0, d.cFileName, -1, name, sizeof name, nullptr, nullptr) > 0) bs_files_add(&f, dir, name);
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) return f;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        char path[4096];
+        struct stat st;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) bs_files_add(&f, dir, e->d_name);
+    }
+    closedir(d);
+#endif
+    if (f.count) qsort(f.paths, f.count, sizeof *f.paths, bs_path_cmp);
+    return f;
+}
+
+// 整个文件读进来（malloc 的，至少 1 字节）；读不了是空指针
+static uint8_t *bs_read_file(const char *path, size_t *size) {
+#ifdef _WIN32
+    wchar_t w[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) return nullptr;
+    FILE *fp = _wfopen(w, L"rb");
+#else
+    FILE *fp = fopen(path, "rb");
+#endif
+    if (!fp) return nullptr;
+    fseek(fp, 0, SEEK_END);
+    long n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *buf = n >= 0 ? malloc((size_t)n + 1) : nullptr;
+    if (buf && fread(buf, 1, (size_t)n, fp) != (size_t)n) {
+        free(buf);
+        buf = nullptr;
+    }
+    fclose(fp);
+    *size = buf ? (size_t)n : 0;
+    return buf;
+}
+
+// 模糊测试块在 basalt test 里：语料里的每个文件跑一遍；还没有语料时拿空的输入跑一遍
+static void bs_test_fuzz(const BsTest *t, int argc, char **argv, const char *const *error_names, uint32_t *passed, uint32_t *failed) {
+    BsFiles files = bs_dir_files(t->corpus);
+    if (!files.count && bs_test_selected(t->name, argc, argv)) {
+        if (bs_test_run(t, t->name, 0, (const uint8_t *)"", 0, error_names)) (*passed)++;
+        else (*failed)++;
+    }
+    for (size_t i = 0; i < files.count; i++) {
+        const char *base = strrchr(files.paths[i], '/') + 1;
+        char name[512];
+        snprintf(name, sizeof name, "%s[%s]", t->name, base);
+        if (bs_test_selected(name, argc, argv)) {
+            size_t size = 0;
+            uint8_t *data = bs_read_file(files.paths[i], &size);
+            if (!data) {
+                printf("FAIL %s  (can't read %s)\n", name, files.paths[i]);
+                (*failed)++;
+            } else if (bs_test_run(t, name, 0, data, size, error_names)) {
+                (*passed)++;
+            } else {
+                (*failed)++;
+            }
+            free(data);
+        }
+        free(files.paths[i]);
+    }
+    free(files.paths);
+}
+
 int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names) {
     bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
     uint32_t passed = 0, failed = 0;
     for (uint32_t i = 0; i < count; i++) {
         const BsTest *t = &tests[i];
+        if (t->fuzz) {
+            bs_test_fuzz(t, argc, argv, error_names, &passed, &failed);
+            continue;
+        }
         uint32_t runs = t->each ? t->cases : 1;
         for (uint32_t k = 0; k < runs; k++) {
             char name[512];
             if (t->each) snprintf(name, sizeof name, "%s[%u]", t->name, (unsigned)k);
             else snprintf(name, sizeof name, "%s", t->name);
             if (!bs_test_selected(name, argc, argv)) continue;
-            if (bs_test_run(t, name, k, error_names)) passed++;
+            if (bs_test_run(t, name, k, nullptr, 0, error_names)) passed++;
             else failed++;
         }
     }
     printf("%u passed, %u failed\n", (unsigned)passed, (unsigned)failed);
     fflush(stdout);
     return failed ? 1 : 0;
+}
+
+// ---------------------------------------------------------------- basalt fuzz（syntax.md 第 18 节）
+
+int bs_fuzz_init(int *argc, char **argv[]) {
+    bs_rt_init(*argc, *argv);
+    bs_hash_seed = BS_FIXED_HASH_SEED; // 同一个输入每次走一样的路（哈希表的顺序不随机）
+    return 0;
+}
+
+int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size_t size, const char *const *error_names) {
+    bs_trace_reset();
+    bs_err e = fn(data, size);
+    bool leaked = bs_debug_report_leaks(&bs_test_alloc_state, false);
+    if (e && error_names && strcmp(error_names[e], "expect_failed") != 0) bs_report_error(e, error_names); // #expect 已经打过了
+    if (e || leaked) {
+        fflush(stdout);
+        fflush(stderr);
+        abort();
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------- basalt bench（build.md 第 3 节）

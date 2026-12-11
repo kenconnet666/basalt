@@ -102,6 +102,7 @@ void Checker::check_test(hir::Function *fn, const TestDecl *t, size_t index) {
     scopes_.clear();
     scopes_.emplace_back();
     auto *body = P.make<hir::Block>(t->body->span);
+    if (t->fuzz && fn->params[0]->name != "_") scopes_.back()[fn->params[0]->name] = fn->params[0];
     if (t->table) P.tests[index].cases = table_case(fn, t->table, body);
     if (auto *b = dyn_cast<Block>(t->body)) {
         push_stmts(body, b->stmts);

@@ -12,6 +12,8 @@
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 //   // #sanitize: address    带消毒器编（thread 只在 Linux 跑）
 //   // #coverage             插覆盖率计数编，跑完的报告接在输出后面（// #output 对它）
+//   // #fuzz                 按 basalt fuzz 编，交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）：
+//                            找到崩溃是退出码 77，输出里有它的 panic
 // _ 开头的文件和目录是给别的用例 import 的模块，不单独跑；有 package.jsonc 的目录是一个包，只有它的 main.bsl 是用例（别的是包里的模块）。
 #include "build/driver.h"
 
@@ -49,6 +51,7 @@ struct CaseSpec {
     std::string o2_skip; // 不为空：自查跳过，这是原因
     Sanitizer sanitize = Sanitizer::none; // // #sanitize: address / thread（thread 只在 Linux 跑）
     bool coverage = false;
+    bool fuzz = false;
 };
 
 CaseSpec parse_spec(const SourceFile &f) {
@@ -78,6 +81,8 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.test = true;
         } else if (d == "coverage") {
             spec.coverage = true;
+        } else if (d == "fuzz") {
+            spec.fuzz = true;
         } else if (d.consume_front("batch:")) {
             d.trim().getAsInteger(10, spec.batch);
         } else if (d.consume_front("o2-again:")) {
@@ -154,10 +159,11 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     o.sanitize = spec.sanitize;
     o.coverage = spec.coverage;
     if (spec.test) o.entry = Entry::tests;
+    if (spec.fuzz) o.entry = Entry::fuzz, o.sanitize = Sanitizer::address;
     std::string exe, diag;
     llvm::raw_string_ostream ds(diag);
-    CoverageFiles cov;
-    if (!build(tc, o, exe, ds, &cov)) {
+    BuildInfo info;
+    if (!build(tc, o, exe, ds, &info)) {
         why += std::string("  build failed (") + (release ? "release" : "debug") + "):\n" + diag;
         return false;
     }
@@ -170,13 +176,23 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     err += ".stderr.txt";
     std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(""), llvm::StringRef(out), llvm::StringRef(err)};
     std::string exec_err;
-    if (spec.coverage) fs::remove(cov.profile);
-    int rc = run_process(exe, {exe}, redirects, 60, &exec_err);
-    std::string text = read_all(out) + read_all(err);
+    if (spec.coverage) fs::remove(info.profile);
+    int rc;
+    std::string text;
+    if (spec.fuzz) {
+        std::string corpus = out_dir + "/fuzz-corpus/" + path::stem(file).str();
+        fs::remove_directories(corpus);
+        llvm::raw_string_ostream note(text);
+        rc = run_fuzz(exe, info.fuzz_name, corpus, out_dir, {"-seed=1", "-runs=1000000"}, redirects, note);
+        text = read_all(out) + read_all(err) + text;
+    } else {
+        rc = run_process(exe, {exe}, redirects, 60, &exec_err);
+        text = read_all(out) + read_all(err);
+    }
     if (spec.coverage) {
         llvm::raw_string_ostream rs(text);
         std::string cerr;
-        if (!coverage_report(exe, cov.profile, cov.sources, rs, &cerr)) rs << "coverage report failed: " << cerr << "\n";
+        if (!coverage_report(exe, info.profile, info.coverage_sources, rs, &cerr)) rs << "coverage report failed: " << cerr << "\n";
     }
     bool ok = true;
     const char *kind = release ? "release" : "debug";
@@ -251,7 +267,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         if (o2_again) {
             // 自查：run/ 的用例按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
             if (category != "run") continue;
-            if (spec.sanitize != Sanitizer::none || spec.coverage) continue; // 消毒器、覆盖率的用例查的是插桩后的程序，不做自查
+            if (spec.sanitize != Sanitizer::none || spec.coverage || spec.fuzz) continue; // 消毒器、覆盖率、模糊测试的用例查的是插桩后的程序，不做自查
             if (!spec.o2_skip.empty()) {
                 skipped++;
                 llvm::outs() << "skip " << rel << ": " << spec.o2_skip << "\n";

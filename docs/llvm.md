@@ -110,7 +110,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 | 地址消毒：越界、用后释放、泄漏 | AddressSanitizer（函数标 `sanitize_address`） | `asan`（动态库版）/ `asan` | `--sanitize=address`；`mem.Gpa` 消毒时全都找系统（改了做法：不手工标空闲的块） | 做了（第八批） |
 | 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `--sanitize=thread`（只在 Linux） | 做了（第八批） |
 | 实时消毒：标了实时的函数里分配、加锁就报 | RealtimeSanitizer | 没有 / `rtsan` | 查游戏帧循环、音频回调的卡顿来源 | 以后 |
-| 模糊测试 | SanitizerCoverage + libFuzzer | `fuzzer` / `fuzzer` | `fuzz "名字" \|data\| { … }` 测试块，`basalt fuzz` | 加 |
+| 模糊测试 | SanitizerCoverage + libFuzzer | `fuzzer` / `fuzzer` | `fuzz "名字" \|data\| { … }` 测试块，`basalt fuzz` | 做了（第八批） |
 | PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `basalt build --release --pgo` 两步走 | 以后 |
 | release 档按热度去掉检查 | `llvm.allow.runtime.check` + LowerAllowCheckPass | — | 要在 release 档留下标检查时，热的地方按 profile 去掉 | 以后 |
 | 优化备注 | OptimizationRemarkEmitter、`Remarks` 库 | — | 每条带 `.bsl` 的位置（"这个循环没向量化，因为……"、"没内联，因为……"），LSP 里显示 | 做（LSP 那批） |

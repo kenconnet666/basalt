@@ -144,16 +144,27 @@ void Checker::collect() {
     }
 }
 
-// test / bench 块：一个返回 anyerror!void 的函数（表测试多一个 usize 参数：第几组），登记进测试表；
-// 表在入口模块里，所以是外部链接
+// test / bench / fuzz 块：一个返回 anyerror!void 的函数（表测试多一个 usize 参数：第几组；模糊测试块的参数是
+// data: []const u8），登记进测试表；表在入口模块里，所以是外部链接
 void Checker::new_test(const TestDecl *t) {
+    const char *kind = t->is_bench ? "bench" : t->fuzz ? "fuzz" : "test";
     auto *fn = P.make<hir::Function>();
     fn->span = t->span;
     fn->module = unit_;
     fn->used_outside = true;
-    fn->display = std::string(t->is_bench ? "bench" : "test") + " \"" + t->name.str() + "\"";
-    fn->symbol = prefix_ + (t->is_bench ? ".bench." : ".test.") + std::to_string(tests_.size() + 1);
+    fn->display = std::string(kind) + " \"" + t->name.str() + "\"";
+    fn->symbol = prefix_ + "." + kind + "." + std::to_string(tests_.size() + 1);
     std::vector<Type *> params;
+    if (const Capture *c = t->fuzz) {
+        if (c->by_ref || c->destructure) D.error("S005", c->span, "a fuzz block takes its input as one name: 'fuzz \"…\" |data| { … }'");
+        auto *l = P.make<hir::Local>();
+        l->name = c->destructure ? "_" : c->name.str();
+        l->type = T.slice(T.u8_t(), true);
+        l->span = c->span;
+        l->is_param = true;
+        fn->params.push_back(l);
+        params.push_back(l->type);
+    }
     if (t->table) {
         auto *l = P.make<hir::Local>();
         l->name = "case_index";
@@ -166,7 +177,7 @@ void Checker::new_test(const TestDecl *t) {
     }
     fn->type = T.function(params, T.error_union(T.any_error(), T.void_t()));
     P.functions.push_back(fn);
-    P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->span});
+    P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->fuzz != nullptr, t->span, {}});
     tests_.push_back({fn, t, P.tests.size() - 1});
 }
 

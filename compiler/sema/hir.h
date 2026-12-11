@@ -613,7 +613,9 @@ struct Test {
     u32 cases = 0;         // 表测试的组数（fn 多一个 usize 参数：第几组）；0 是普通的
     bool table = false;
     bool is_bench = false;
+    bool is_fuzz = false; // fuzz "…" |data|：fn 收 []const u8；basalt test 拿语料里的每个文件跑一遍，basalt fuzz 交给 libFuzzer
     Span span;
+    std::string corpus; // 模糊测试块的语料文件夹（包/fuzz/<名字>/，驱动检查完填）
 };
 
 // 整个程序：入口文件和它 import 的同文件夹的模块（modules[0] 是入口）、std 的临时部分

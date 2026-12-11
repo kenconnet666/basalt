@@ -13,8 +13,9 @@
 
 namespace bs {
 
-// 生成的 C main 跑什么：程序的 main、测试表（basalt test）、基准表（basalt bench）
-enum class Entry : u8 { program, tests, benches };
+// 生成的入口跑什么：程序的 main、测试表（basalt test）、基准表（basalt bench）、一个模糊测试块（basalt fuzz：
+// 没有 main，生成 libFuzzer 要的 LLVMFuzzerTestOneInput）
+enum class Entry : u8 { program, tests, benches, fuzz };
 
 struct CodegenOptions {
     bool release = false;    // release 档：-O2、不留 debug 档的检查（除以 0 照查）、溢出标 nsw / nuw
@@ -25,6 +26,8 @@ struct CodegenOptions {
     // profile 是程序退出时计数写到哪（.profraw，环境变量 LLVM_PROFILE_FILE 能改）
     const std::set<u32> *coverage = nullptr;
     std::string profile;
+    // basalt fuzz：跑哪个模糊测试块（Program::tests 的下标）；所有模块加 SanitizerCoverage（libFuzzer 要的插桩）
+    unsigned fuzz_target = 0;
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp
@@ -84,6 +87,8 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
                      Sanitizer sanitize = Sanitizer::none);
 // 消毒器给 clang 的参数（编 C 和链接都加）；没有是空
 const char *sanitize_flag(Sanitizer s);
+// basalt fuzz 链上 libFuzzer 的参数（Linux 是 -fsanitize=fuzzer；mingw 的驱动不认，直接链工具链里的库）
+std::vector<std::string> fuzzer_link_args(const Toolchain &tc);
 // clang driver + lld 链出可执行文件（Windows 出 PDB）
 bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const std::string &exe, std::string *output, const std::vector<std::string> &extra = {});
 std::string exe_suffix();

@@ -2248,7 +2248,16 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   }
   ```
 
-  `basalt fuzz [名字片段]` 跑（语料放在 `包/fuzz/<名字>/`）；`basalt test` 只拿已有的语料跑一遍。
+  （第八批做了）`data` 是 `[]const u8`，体和测试块一样（`try`、`#expect`、`testing.allocator()`）。语料放在它所在的包的 `fuzz/<名字>/`
+  （文件名里不能有的字符换成 `_`，中文照留）：
+  - `basalt test`：语料里的每个文件跑一遍，各算一个测试（`json：…[crash-9f2c…]`）；还没有语料时拿空的输入跑一遍。
+  - `basalt fuzz <文件> [--time=秒] [-- 名字片段]`：编一个模糊测试块交给 libFuzzer（程序里不止一个时用名字片段挑）。
+    所有模块（包括 std）加 SanitizerCoverage（边的 8 位计数、PC 表、间接调用、比较的两边，同 clang 的 `-fsanitize=fuzzer`）和 ASan，
+    还是 debug 档（越界、溢出这些检查都在：模糊测试要找的就是它们）。模糊测试块 panic、返回了错误、测试分配器里漏了块，都按崩溃算。
+    新找到的输入 libFuzzer 写进语料；出事的输入先写到 `basalt-out/fuzz/<名字>/`，跑完拷进语料（自己定的：之后 `basalt test`
+    一直拿它跑，修好以前一直失败，等于自动加了回归测试）。不写 `--time` 就一直跑，到找到崩溃或者 Ctrl+C。
+    Windows 上 mingw 的 clang 驱动不认 `-fsanitize=fuzzer`，直接链工具链里的 `libclang_rt.fuzzer`（按 C++ 链）。
+  - 用例：`run/fuzz`（`// #test`，语料在旁边的 `fuzz/` 里）、`run/fuzz_find`（`// #fuzz`：固定的种子、至多一百万轮，要找到崩溃）。
 - 覆盖率（第八批做了）：`basalt run / test --coverage`。编译器给用户自己的包（不含 std 和下载的包）插计数、直接写指向 `.bsl` 的 LLVM 覆盖映射，
   程序退出时计数写进 `basalt-out/coverage/<名字>.profraw`；跑完编译器在进程里合并、按行打印每个文件跑到的行和没跑到的行，
   旁边写 `.profdata`（`llvm-cov show` 能直接用）和 `.lcov`（编辑器、LSP 标没跑到的行，第九批接）：

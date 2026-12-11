@@ -302,7 +302,7 @@ private:
             }
             break;
         case Tok::identifier:
-            if ((is_ident("test") || is_ident("bench")) && peek(1) == Tok::string_lit) {
+            if ((is_ident("test") || is_ident("bench") || is_ident("fuzz")) && peek(1) == Tok::string_lit) {
                 n = test_decl(start);
                 break;
             }
@@ -326,13 +326,26 @@ private:
     }
 
     Node *test_decl(size_t start) {
-        bool is_bench = is_ident("bench");
-        advance(); // test / bench
+        bool is_bench = is_ident("bench"), is_fuzz = is_ident("fuzz");
+        advance(); // test / bench / fuzz
         size_t ns = pos_;
         advance();
         auto *t = a_.make<TestDecl>(Span{}, a_.copy(StringRef(unescape(text(ns).drop_front().drop_back(), false))), since(ns));
         t->is_bench = is_bench;
-        if (cur() == Tok::kw_for && !is_bench) {
+        if (is_fuzz) { // fuzz "名字" |data| { … }
+            if (cur() != Tok::pipe) {
+                error_expected("'|data|' after the fuzz block's name");
+                recover_top();
+                return nullptr;
+            }
+            t->fuzz = capture();
+            if (cur() != Tok::l_brace) {
+                error_expected("'{' after '|data|'");
+                recover_top();
+                return nullptr;
+            }
+            t->body = block({});
+        } else if (cur() == Tok::kw_for && !is_bench) {
             Node *loop = for_loop(pos_, "");
             auto *f = llvm::dyn_cast<For>(loop);
             if (!f) return loop; // for … else 这类还不做的写法
