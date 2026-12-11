@@ -55,6 +55,7 @@ struct Frontend {
     bool tests = false;   // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
     bool release = false; // release 档（CheckOptions::release，builtin.mode）
     Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
+    bool profile = false;                 // builtin.profile
     int std_package = -1; // packages 里标准库的下标（找不到 std/ 时是 -1，import std.… 报错）
     bool hooks = false;   // 有包写了 "c": { "hooks": true }：std.hooks 读进来了，生成 basalt_std.h
     const Toolchain *tc = nullptr; // 读 C 头文件要它（build / dump 在 load 前设上）
@@ -88,6 +89,7 @@ struct BuildOptions {
     bool deny_warnings = false; // CI 和发布构建：有警告就算失败（build.md 第 4.5 节）
     Sanitizer sanitize = Sanitizer::none; // --sanitize=address / thread
     bool coverage = false; // --coverage：用户自己的包插覆盖率计数（第八批）
+    bool profile = false;  // --profile：std.prof 接 Tracy（builtin.profile，编进 Tracy 的客户端）
     std::string fuzz;      // basalt fuzz：名字里含这段的那个模糊测试块（为空：程序里只有一个时就是它）
     // basalt run --hot（hot.cpp）：hot 是可打补丁的开发档（入口留补丁位、符号都导出、编进热重载的线程）。
     // on_module 在每个模块优化完、出目标文件前在生成它的线程里调（记函数的指纹、改成补丁），返回 false 时这个模块不出目标文件；

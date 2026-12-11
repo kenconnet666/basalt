@@ -51,8 +51,11 @@ bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const 
     // driver 给 cc1 加了 -disable-free（一次性的进程靠退出回收内存）；常驻进程里必须关掉（daemon.md 第 2 节）
     inv->getFrontendOpts().DisableFree = false;
     inv->getCodeGenOpts().DisableFree = false;
+    // 诊断引擎是先建的：参数里的 -w / -Wno-… 要套上去（不然 -w 不管用）
+    clang::ProcessWarningOptions(*engine, inv->getDiagnosticOpts(), *vfs);
     clang::CompilerInstance ci(std::move(inv));
     ci.setDiagnostics(engine);
+    ci.setVerboseOutputStream(llvm::nulls()); // “N warnings generated.” 不打到标准错误（诊断都收在 diag_text 里）
     ci.setVirtualFileSystem(vfs);
     ci.createFileManager();
     if (out) {

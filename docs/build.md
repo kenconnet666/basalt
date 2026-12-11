@@ -272,7 +272,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | utf8proc | 自己写 `std.text`，Unicode 的表用脚本从 UCD 生成 | 表 + 几个算法 |
 | mimalloc | 自己写 `std.mem.Gpa`（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc） | 用户 2026-12-10 定；std 的根基 |
 | Ryu、rapidhash、CRC32、BLAKE3 | 自己写 | 小 |
-| Tracy | 直接调 `TracyC.h`（客户端从源码编进 `deps`），`std.prof` 包一层 | 大；协议跟着 Tracy 界面的版本走，重写就得一直追上游 |
+| Tracy | 直接调 `TracyC.h`：v0.15 的客户端原样放在 `runtime/third_party/tracy`（跟工具链走），`--profile` 时进程内编、按内容缓存、按 C++ 链；`std.prof` 包一层 | 大；协议跟着 Tracy 界面的版本走，重写就得一直追上游 |
 | VMA、HarfBuzz（C++ 引擎在用） | 直接调它们的 C 接口，经分配回调、锁宏、`hb_malloc_impl` 这些钩子接上 | 大；细节多（驱动的坑、文字整形） |
 | SQLite、mbedTLS、FreeType、zstd、miniaudio、Jolt……（官方包、用到时） | 直接调，经各自的钩子接上 | 大 / 安全相关 / 格式复杂 |
 

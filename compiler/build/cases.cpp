@@ -12,6 +12,7 @@
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 //   // #sanitize: address    带消毒器编（thread 只在 Linux 跑）
 //   // #coverage             插覆盖率计数编，跑完的报告接在输出后面（// #output 对它）
+//   // #profile              按 --profile 编（std.prof 接 Tracy）
 //   // #fuzz                 按 basalt fuzz 编，交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）：
 //                            找到崩溃是退出码 77，输出里有它的 panic
 //   // #hot: 旧 => 新        按 basalt run --hot 跑（起一个 basalt 子进程）：程序打出第一行以后，把用例文件的拷贝里的“旧”
@@ -57,6 +58,7 @@ struct CaseSpec {
     std::string o2_skip; // 不为空：自查跳过，这是原因
     Sanitizer sanitize = Sanitizer::none; // // #sanitize: address / thread（thread 只在 Linux 跑）
     bool coverage = false;
+    bool profile = false;
     bool fuzz = false;
     std::vector<std::pair<std::string, std::string>> hot_edits; // // #hot: 旧 => 新
 };
@@ -109,6 +111,8 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.coverage = true;
         } else if (d == "fuzz") {
             spec.fuzz = true;
+        } else if (d == "profile") {
+            spec.profile = true;
         } else if (d.consume_front("hot:")) {
             std::pair<std::string, std::string> e;
             if (parse_edit(d, e)) spec.hot_edits.push_back(e);
@@ -238,6 +242,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     o.out_dir = out_dir;
     o.sanitize = spec.sanitize;
     o.coverage = spec.coverage;
+    o.profile = spec.profile;
     if (spec.test) o.entry = Entry::tests;
     if (spec.fuzz) o.entry = Entry::fuzz, o.sanitize = Sanitizer::address;
     std::string exe, diag;

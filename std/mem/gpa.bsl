@@ -14,6 +14,7 @@
 //! 调试档的越界 / 重复放回检查、统计。
 
 import builtin;
+import std.prof;
 
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8; // 运行时的系统分配（按 align 对齐）
 extern fn bs_sys_free(p: [*]u8, size: usize, align: usize) void;
@@ -157,8 +158,11 @@ fn small(size: usize, align: usize) bool {
 pub const Gpa = struct {
     pub fn alloc(self: *Gpa, size: usize, align: usize) ?[*]u8 {
         _ = self;
-        if (small(size, align)) return alloc_small(size);
-        return bs_sys_alloc(size, align);
+        const p = if (small(size, align)) alloc_small(size) else bs_sys_alloc(size, align);
+        if (builtin.profile) { // --profile：分配报给 Tracy
+            if (p) |q| prof.alloc(q, size);
+        }
+        return p;
     }
 
     pub fn resize(self: *Gpa, p: [*]u8, old: usize, new: usize, align: usize) bool {
@@ -170,6 +174,7 @@ pub const Gpa = struct {
 
     pub fn free(self: *Gpa, p: [*]u8, size: usize, align: usize) void {
         _ = self;
+        if (builtin.profile) prof.free(p);
         if (small(size, align)) free_small(p) else bs_sys_free(p, size, align);
     }
 };

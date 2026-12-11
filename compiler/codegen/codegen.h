@@ -92,6 +92,8 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
                      Sanitizer sanitize = Sanitizer::none, bool hot = false);
 // 消毒器给 clang 的参数（编 C 和链接都加）；没有是空
 const char *sanitize_flag(Sanitizer s);
+// --profile：Tracy 的客户端（runtime/third_party/tracy，TRACY_ENABLE）编成目标文件（按内容缓存）、要加的链接参数
+bool profiler_objects(const Toolchain &tc, const std::string &cache_dir, std::vector<std::string> &objs, std::vector<std::string> &link, std::string *error);
 // basalt fuzz 链上 libFuzzer 的参数（Linux 是 -fsanitize=fuzzer；mingw 的驱动不认，直接链工具链里的库）
 std::vector<std::string> fuzzer_link_args(const Toolchain &tc);
 // clang driver + lld 链出可执行文件（Windows 出 PDB）

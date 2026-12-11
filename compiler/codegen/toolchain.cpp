@@ -35,8 +35,15 @@ namespace path = llvm::sys::path;
 // 不用 ExecuteAndWait 的超时（自己定的）：它在 Unix 上靠进程级的 alarm / SIGALRM，超时那条路还用 wait() 收“随便哪个”子进程，
 // 几个线程同时跑用例时会收走别的线程的子进程（那边 wait4 得到 ECHILD、报 -1：程序其实跑完了），CI 在负载下偶发。
 // Unix 自己按 pid 轮询 waitpid；Windows 直接等进程的句柄（LLVM 的 Wait 超时杀掉以后给的是退出码 1，分不出是超时）
+// 重定向到文件的输出先删掉旧文件：LLVM 在 Unix 上按 O_WRONLY | O_CREAT 打开、不截断，旧文件长的话尾巴留着
+static void fresh_outputs(llvm::ArrayRef<std::optional<llvm::StringRef>> redirects) {
+    for (size_t i = 1; i < redirects.size(); i++)
+        if (redirects[i] && !redirects[i]->empty()) fs::remove(*redirects[i]);
+}
+
 int run_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects,
                 unsigned timeout_s, std::string *err) {
+    fresh_outputs(redirects);
     bool failed = false;
     llvm::sys::ProcessInfo pi = llvm::sys::ExecuteNoWait(program, args, std::nullopt, redirects, 0, err, &failed);
     if (failed || pi.Pid == llvm::sys::ProcessInfo::InvalidPid) return -1;
@@ -89,6 +96,7 @@ int run_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, l
 
 bool start_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, ChildProcess &out, std::string *err,
                    llvm::ArrayRef<std::optional<llvm::StringRef>> redirects) {
+    fresh_outputs(redirects);
     bool failed = false;
     out.pi = llvm::sys::ExecuteNoWait(program, args, std::nullopt, redirects, 0, err, &failed);
     return !failed && out.pi.Pid != llvm::sys::ProcessInfo::InvalidPid;
@@ -194,6 +202,32 @@ const char *sanitize_flag(Sanitizer s) {
     case Sanitizer::thread: return "-fsanitize=thread";
     default: return nullptr;
     }
+}
+
+bool profiler_objects(const Toolchain &tc, const std::string &cache_dir, std::vector<std::string> &objs, std::vector<std::string> &link, std::string *error) {
+    std::string dir = join(tc.runtime, "third_party", "tracy");
+    // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器，不然 Tracy 开局就退出
+    std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu++20", "-O2", "-g", "-w", "-march=x86-64-v3", "-DTRACY_ENABLE",
+                                      "-DTRACY_TIMER_FALLBACK", "-I" + dir};
+#ifdef _WIN32
+    flags.push_back("-gcodeview");
+#else
+    flags.push_back("-fPIC");
+#endif
+    std::string obj, err;
+    if (!compile_cached(tc, join(dir, "TracyClient.cpp"), flags, cache_dir, obj, &err)) {
+        if (error) *error = "compiling Tracy's client failed:\n" + err;
+        return false;
+    }
+    objs.push_back(obj);
+    // Tracy 是 C++：按 C++ 链、运行时静态链进去（同包里的 C++ 源文件）；它要的系统库
+    link.insert(link.end(), {"--driver-mode=g++", "-static-libstdc++", "-static-libgcc"});
+#ifdef _WIN32
+    link.insert(link.end(), {"-lws2_32", "-ldbghelp", "-ladvapi32", "-luser32", "-lsecur32"});
+#else
+    link.insert(link.end(), {"-lpthread", "-ldl"});
+#endif
+    return true;
 }
 
 std::vector<std::string> fuzzer_link_args(const Toolchain &tc) {

@@ -531,7 +531,11 @@ simd.each(8, xs, ys) |x, y| {
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
 - **`std.log`**：`log.info($"载入 {path}")`；级别和按模块的开关在编译期过滤（关掉的连参数都不算）；输出能接 Tracy 的消息。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
-- **`std.prof`**：`scope z = prof.zone("update");`、`prof.frame()`、`prof.plot("fps", v)`；锁和分配器自动接上；`--profile` 才编进去（Tracy 的 `TRACY_ENABLE`），不开时都是空宏。
+- **`std.prof`**（第八批做了）：`scope z = prof.zone(#src(), "update");`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
+  `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
+  不开时只走 `builtin.profile` 为假的那支、编译期就去掉，也不链 Tracy。改了写法（自己定的）：区段要写 `#src()`（同 Zig 的 Tracy 接法），
+  位置用 Tracy 的 `___tracy_alloc_srcloc_name` 运行时登记。std 自己报的：线程名（`thread.spawn` 的 `.name`）、`mem.Gpa` 的分配和释放。
+  还没做：锁报给 Tracy（`TracyCLock*`）、协程和任务的区段、`std.log` 接 Tracy 的消息。用例 `run/profile`（不开）、`run/profile_on`（`// #profile`）。
 
 ## 6. 官方包（不在 std 里，按需引用）
 
@@ -667,7 +671,7 @@ const size_t n = t1.value;
 
 | 库 | 接哪些（都用它自己的钩子，不改源码） |
 |---|---|
-| Tracy | 客户端从源码编进 `deps`，`std.prof` 包 `TracyC.h`；线程名、锁、分配从 std 报过去（第六批） |
+| Tracy | v0.15 的客户端放在 `runtime/third_party/tracy`，`--profile` 时编进来；`std.prof` 包 `TracyC.h`，线程名、分配从 std 报过去（第八批）；锁还没接 |
 | VMA、HarfBuzz（C++ 引擎在用） | VMA：`VkAllocationCallbacks` / `VMA_SYSTEM_ALIGNED_MALLOC`、`VMA_MUTEX` / `VMA_RW_MUTEX` 填 `bs::mutex` / `bs::shared_mutex`；HarfBuzz：`hb_malloc_impl` 这组宏 |
 | Jolt、meshoptimizer、Recast（用到时） | Jolt：分配的函数指针 + `JobSystem`；meshoptimizer、Recast：分配器钩子 |
 | 官方包里的（SQLite、mbedTLS、FreeType、zstd、miniaudio……） | 用到时接各自的分配、锁、日志钩子（SQLite 的 `SQLITE_CONFIG_MALLOC` / `MUTEX` / VFS 接 `Io`） |

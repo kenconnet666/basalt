@@ -380,7 +380,7 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 }
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
-    program = check(units, types, diags, CheckOptions{tests, release, sanitize});
+    program = check(units, types, diags, CheckOptions{tests, release, sanitize, profile});
     // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
     llvm::DenseMap<u32, unsigned> file_package;
     for (size_t i = 0; i < units.size(); i++)
@@ -522,6 +522,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     fe.sanitize = o.sanitize;
+    fe.profile = o.profile;
     if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return false;
     // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去）
     std::vector<unsigned> fuzzes;
@@ -598,7 +599,8 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     // 测试构建的目标文件里多了测试：和普通构建的分开放；插桩的（消毒器、覆盖率）和不插桩的分开放
     const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : o.entry == Entry::fuzz ? "_fuzz" : "";
     const char *san = o.sanitize == Sanitizer::address ? "_asan" : o.sanitize == Sanitizer::thread ? "_tsan" : "";
-    std::string kind = std::string(o.release ? "release" : "debug") + san + (o.coverage ? "_cov" : "") + (o.hot ? (o.patch.empty() ? "_hot" : "_patch") : "") + suffix;
+    std::string kind = std::string(o.release ? "release" : "debug") + san + (o.coverage ? "_cov" : "") + (o.profile ? "_prof" : "") +
+                       (o.hot ? (o.patch.empty() ? "_hot" : "_patch") : "") + suffix;
     size_t n = fe.program->modules.size();
     CodegenOptions co;
     co.release = o.release;
@@ -683,6 +685,10 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     std::vector<std::string> link_args;
     if (!c_sources(tc, fe, o.release, o.sanitize, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
+        diag << "error: " << err << "\n";
+        return false;
+    }
+    if (o.profile && !profiler_objects(tc, std::string(cache), obj_paths, link_args, &err)) { // Tracy 的客户端
         diag << "error: " << err << "\n";
         return false;
     }

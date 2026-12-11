@@ -14,6 +14,7 @@
 
 import builtin;
 import std.mem;
+import std.prof;
 import std.time;
 
 pub const Error = error{ system_resources, out_of_memory };
@@ -198,6 +199,7 @@ pub fn current_id() u64 {
 // 在新线程里给自己起名（调试器、Tracy、崩溃报告里显示）；Linux 只认前 15 个字节
 fn set_own_name(name: []const u8) void {
     if (name.len == 0) return;
+    prof.thread_name(name);
     if (builtin.os == .windows) {
         var wide: [64]u16 = undefined;
         const n = MultiByteToWideChar(65001, 0, name.ptr, name.len as i32, &wide, 63);

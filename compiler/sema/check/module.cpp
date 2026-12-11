@@ -478,8 +478,9 @@ hir::Expr *Checker::builtin_member(StringRef name, Span span, Span name_span) {
     if (name == "mode") return P.make<hir::IntConst>(T.mode_t(), span, APInt(8, W.opts.release ? 1 : 0));
     if (name == "is_test") return P.make<hir::BoolConst>(T.bool_t(), span, W.opts.tests);
     if (name == "sanitize") return P.make<hir::IntConst>(T.sanitize_t(), span, APInt(8, (unsigned)W.opts.sanitize));
+    if (name == "profile") return P.make<hir::BoolConst>(T.bool_t(), span, W.opts.profile);
     if (Type *t = builtin_type(name)) return type_value(t, span);
-    D.error("S012", name_span, "builtin has no '" + name + "' (it has arch, os, mode, is_test, sanitize and the types Src, Os, Mode, Sanitize)");
+    D.error("S012", name_span, "builtin has no '" + name + "' (it has arch, os, mode, is_test, sanitize, profile and the types Src, Os, Mode, Sanitize)");
     return error_expr(span);
 }
 Type *Checker::builtin_type(StringRef name) {

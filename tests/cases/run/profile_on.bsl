@@ -1,0 +1,33 @@
+// std.prof 开了 --profile（第八批）：编进 Tracy 的客户端（runtime/third_party/tracy），区段、帧、曲线、消息报过去；
+// std 自己报线程名（thread.spawn 的 .name）和 mem.Gpa 的分配；没有界面连上时照常跑完
+// #profile
+// #output: child 42
+// #output: sum 4950
+import std.io;
+import std.prof;
+import std.thread;
+import std.mem;
+
+fn child(n: u32) u32 {
+    scope z = prof.zone(#src(), "child");
+    return n * 2;
+}
+
+pub fn main() !void {
+    prof.thread_name("main");
+    const a = mem.gpa();
+    const xs = try mem.alloc(a, u32, 100);
+    defer mem.free(a, xs);
+    var s: u32 = 0;
+    {
+        scope z = prof.zone(#src(), "sum");
+        for (xs, 0..) |*x, i| x.* = i as u32;
+        for (xs) |x| s += x;
+    }
+    var t = try thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32});
+    const r = t.join();
+    prof.plot("sum", s as f64);
+    prof.message("done");
+    prof.frame();
+    io.print($"child {r}\nsum {s}\n");
+}

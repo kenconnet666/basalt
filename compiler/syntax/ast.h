@@ -6,6 +6,7 @@
 #include "syntax/token.h"
 
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/Support/Allocator.h>
 #include <llvm/Support/Casting.h>
 
@@ -579,5 +580,9 @@ private:
 };
 
 Module parse(const SourceFile &src, const std::vector<Token> &tokens, AstArena &arena, Diags &diags);
+
+// 遍历（ast.cpp）：n 的直接子节点按写的先后交给 f（空的跳过）；walk 是先序遍历整棵子树（含 n 自己）
+void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> f);
+void walk(const Node *n, llvm::function_ref<void(const Node *)> f);
 
 } // namespace bs
