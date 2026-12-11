@@ -75,6 +75,59 @@ pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T
     return v;
 }
 
+// 出错的地方（parse_diag 填）：字节偏移、行和列（从 1 数，列按字节）、路径（$.text_document.uri、$.items[2]；键照 JSON 里的写法，
+// 缺字段时是那个字段）。路径太长的截断（200 字节）
+pub const Diagnostic = struct {
+    offset: usize = 0,
+    line: u32 = 0,
+    column: u32 = 0,
+    buf: [200]u8 = undefined,
+    len: usize = 0,
+
+    pub fn path(self: *const Diagnostic) []const u8 {
+        return self.buf[0..self.len];
+    }
+
+    fn append(self: *Diagnostic, s: []const u8) void {
+        for (s) |c| {
+            if (self.len == self.buf.len) return;
+            self.buf[self.len] = c;
+            self.len += 1;
+        }
+    }
+
+    // 字节偏移 → 行列
+    fn locate(self: *Diagnostic, text: []const u8, at: usize) void {
+        self.offset = #min(at, text.len);
+        var line: u32 = 1;
+        var bol: usize = 0;
+        for (text[0..self.offset], 0..) |c, i| {
+            if (c == '\n') {
+                line += 1;
+                bol = i + 1;
+            }
+        }
+        self.line = line;
+        self.column = (self.offset - bol + 1) as u32;
+    }
+};
+
+// 同 parse，出错时把位置和路径写进 d（报给用的人：LSP / MCP 的参数不对时说是哪个字段）
+pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) Error!T {
+    d.len = 0;
+    d.append("$");
+    var p = Parser{ .s = text, .a = a, .opts = opts, .diag = d };
+    const v = value(T, &p) catch |e| {
+        d.locate(text, p.at);
+        return e;
+    };
+    if (p.peek() != 0) {
+        d.locate(text, p.i);
+        return error.syntax;
+    }
+    return v;
+}
+
 // 放掉 parse 分配的字符串和切片
 pub fn free(T: type, a: mem.Allocator, v: T) void {
     if (T == Value) {
@@ -111,6 +164,7 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
 pub const Mark = struct {
     i: usize,
     depth: u32,
+    path: usize,
 };
 
 // 解析的状态；出错时 at 是出错的字节位置
@@ -121,6 +175,7 @@ pub const Parser = struct {
     a: mem.Allocator,
     opts: Options,
     depth: u32 = 0,
+    diag: ?*Diagnostic = null, // parse_diag 时记路径：往里读时加一段，读成了去掉（出错时留着的就是出错的地方）
 
     // 读一个 T（json_parse 里读载荷用）
     pub fn read(self: *Parser, T: type) Error!T {
@@ -129,12 +184,66 @@ pub const Parser = struct {
 
     // 记下现在读到哪（试一个变体不成时 reset 回来；分配了的不收回，读联合用 Arena）
     pub fn mark(self: *Parser) Mark {
-        return .{ .i = self.i, .depth = self.depth };
+        return .{ .i = self.i, .depth = self.depth, .path = if (self.diag) |d| d.len else 0 };
     }
 
     pub fn reset(self: *Parser, m: Mark) void {
         self.i = m.i;
         self.depth = m.depth;
+        if (self.diag) |d| d.len = m.path;
+    }
+
+    // 路径加一段：.键 / .字段名（照 case 写成 JSON 的键）/ [下标]；给出加之前的长度（pop 回去用）
+    fn push_key(self: *Parser, key: []const u8) usize {
+        const d = self.diag orelse return 0;
+        const n = d.len;
+        d.append(".");
+        d.append(key);
+        return n;
+    }
+
+    fn push_field(self: *Parser, name: []const u8) usize {
+        const d = self.diag orelse return 0;
+        const n = d.len;
+        d.append(".");
+        const k = json_key(name);
+        if (self.opts.case == .exact) {
+            d.append(k);
+        } else {
+            var i: usize = 0;
+            while (i < k.len) : (i += 1) {
+                var c = k[i];
+                if (c == '_' and i > 0 and i + 1 < k.len) {
+                    i += 1;
+                    c = ascii_upper(k[i]);
+                }
+                const one = [1]u8{c};
+                d.append(&one);
+            }
+        }
+        return n;
+    }
+
+    fn push_index(self: *Parser, idx: usize) usize {
+        const d = self.diag orelse return 0;
+        const n = d.len;
+        var digits: [20]u8 = undefined;
+        var k = digits.len;
+        var x = idx;
+        while (true) {
+            k -= 1;
+            digits[k] = '0' + (x % 10) as u8;
+            x /= 10;
+            if (x == 0) break;
+        }
+        d.append("[");
+        d.append(digits[k..]);
+        d.append("]");
+        return n;
+    }
+
+    fn pop(self: *Parser, n: usize) void {
+        if (self.diag) |d| d.len = n;
     }
 
     pub fn fail(self: *Parser, e: Error) Error {
@@ -380,7 +489,9 @@ fn value(T: type, p: *Parser) Error!T {
         errdefer list.deinit(p.a);
         if (!p.eat(']')) {
             while (true) {
+                const at = p.push_index(list.items.len);
                 try list.push(p.a, try value(#elem(T), p));
+                p.pop(at);
                 if (p.eat(',')) continue;
                 try p.expect(']');
                 break;
@@ -394,7 +505,9 @@ fn value(T: type, p: *Parser) Error!T {
         try p.enter();
         for (&out, 0..) |*x, i| {
             if (i > 0) try p.expect(',');
+            const at = p.push_index(i);
             x.* = try value(#elem(T), p);
+            p.pop(at);
         }
         try p.expect(']');
         p.depth -= 1;
@@ -429,7 +542,9 @@ fn value(T: type, p: *Parser) Error!T {
                 var hit = false;
                 inline for (#fields(T), 0..) |f, i| {
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
+                        const at = p.push_key(key);
                         #field(out, f.name) = try value(f.type, p);
+                        p.pop(at);
                         seen[i] = true;
                         hit = true;
                     }
@@ -451,6 +566,7 @@ fn value(T: type, p: *Parser) Error!T {
                 } else if (#type_kind(f.type) == .optional) {
                     #field(out, f.name) = null;
                 } else {
+                    _ = p.push_field(f.name); // 路径指到缺的那个字段
                     return p.fail(error.missing_field);
                 }
             }

@@ -79,6 +79,22 @@ pub const Request = struct {
         return self.msg.params(T);
     }
 
+    // 读参数；不对时回 invalid_params（说出错的地方：wrong_type at $.position.line）、给 null
+    pub fn params_or_fail(self: *Request, T: type) ?T {
+        var d = json.Diagnostic{};
+        const text = if (self.msg.params_raw) |p| p.text else "null";
+        if (json.parse_diag(T, self.msg.a, text, self.msg.opts, &d)) |v| {
+            return v;
+        } else |e| {
+            const why = fmt.alloc_print(self.msg.a, $"invalid params: {#error_name(e)} at {d.path()}") catch {
+                self.fail(invalid_params, "invalid params") catch {};
+                return null;
+            };
+            self.fail(invalid_params, why) catch {};
+            return null;
+        }
+    }
+
     // 回结果（json.write 写得出的任何值）
     pub fn reply(self: *Request, result: $T) Error!void {
         self.replied = true;

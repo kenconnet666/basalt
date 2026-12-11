@@ -128,10 +128,7 @@ pub const Server = struct {
             req.fail(jsonrpc.invalid_request, "initialize was already called") catch {};
             return;
         }
-        const p = req.params(protocol.InitializeParams) catch {
-            req.fail(jsonrpc.invalid_params, "bad initialize params") catch {};
-            return;
-        };
+        const p = req.params_or_fail(protocol.InitializeParams) orelse return;
         var enc = Encoding.utf16;
         if (p.capabilities.general) |g| {
             if (g.position_encodings) |names| {

@@ -1,4 +1,4 @@
-// json 的选项（第十三批，LSP 要的）：camelCase 的键、枚举写成值、跳过 null 的字段、联合只写载荷、类型自己的 json_parse
+// json 的选项（第十三批，LSP 要的）：camelCase 的键、枚举写成值、跳过 null 的字段、联合只写载荷、类型自己的 json_parse；parse_diag 给出出错的路径和行列
 // #output: {"textDocument":{"uri":"file:///a.bsl"},"position":{"line":3,"character":7},"kind":2}
 // #output: uri file:///a.bsl line 3 character 7 kind function
 // #output: kind by name: variable
@@ -10,6 +10,10 @@
 // #output: none
 // #output: {"_meta":7,"requestId":2}
 // #output: meta 7 request 2
+// #output: wrong_type at $.position.line (2:22)
+// #output: wrong_type at $.items[2] (1:15)
+// #output: missing_field at $.textDocument.uri (1:19)
+// #output: syntax at $ (1:75)
 import std.core.io;
 import std.core.json;
 import std.core.mem;
@@ -118,4 +122,23 @@ fn run() !void {
     io.print($"{out.items}\n");
     const c = try json.parse(Cancel, a, out.items, opts);
     io.print($"meta {c._meta.?} request {c.request_id}\n");
+
+    // 出错的地方：路径（键照 JSON 里的写法）、行列；缺字段时指到缺的那个
+    report(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\n  \"position\":{\"line\":\"x\",\"character\":0},\"kind\":1}");
+    report(Bag, a, "{\"items\":[1,2,\"x\"]}");
+    report(Params, a, "{\"textDocument\":{},\"position\":{\"line\":0,\"character\":0},\"kind\":1}");
+    report(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\"position\":{\"line\":0,\"character\":0},\"kind\":1} extra");
+}
+
+const Bag = struct {
+    items: []const u32,
+};
+
+fn report(T: type, a: mem.Allocator, text: []const u8) void {
+    var d = json.Diagnostic{};
+    if (json.parse_diag(T, a, text, opts, &d)) |_| {
+        io.print("parsed\n");
+    } else |e| {
+        io.print($"{#error_name(e)} at {d.path()} ({d.line}:{d.column})\n");
+    }
 }

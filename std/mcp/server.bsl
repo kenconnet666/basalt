@@ -9,14 +9,15 @@ MCP 服务器：工具 / 资源 / 提示的列出和分发，跑在 jsonrpc 上�
     defer srv.deinit();
     try srv.run(&tools as mcp.Handler);            // 读到输入关掉
 
-- 工具的实参按工具自己的 JSON Schema 的键（原样，不换 camel）：call.args(T)；回文字 call.text(…)，工具自己出的错 call.fail(…)
-  （isError，模型能看到；不认识的工具、实参不对这类协议错误用 call.req.fail）。
+- 工具的实参按工具自己的 JSON Schema 的键（原样，不换 camel）：call.args(T)，不对时已经回了工具错误（isError，说是哪个字段，
+  模型能自己改；规格 2025-11-25 起这样要求）、给 null；回文字 call.text(…)，工具自己出的错 call.fail(…)；不认识的工具这类协议错误回 -32602。
 - 列表不分页（一次给全，规格允许）；资源订阅、列表变了的通知、日志这次不做（自己定的：先满足只读的工具服务器）。
 *//
 
 import std.core.io;
 import std.core.mem;
 import std.core.json;
+import std.core.fmt;
 import std.jsonrpc;
 import .protocol;
 
@@ -29,10 +30,20 @@ pub const Call = struct {
     name: []const u8,
     arguments: ?json.Raw,
 
-    // 实参按 T 读（键照工具的 JSON Schema 原样）；没给实参当 {}
-    pub fn args(self: *const Call, T: type) json.Error!T {
+    // 实参按 T 读（键照工具的 JSON Schema 原样；没给实参当 {}）；不对时回工具错误（说是哪个字段）、给 null
+    pub fn args(self: *Call, T: type) ?T {
+        var d = json.Diagnostic{};
         const text = if (self.arguments) |r| r.text else "{}";
-        return json.parse(T, self.req.arena.allocator(), text, .{});
+        if (json.parse_diag(T, self.arena(), text, .{}, &d)) |v| {
+            return v;
+        } else |e| {
+            const why = fmt.alloc_print(self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}") catch {
+                self.fail("invalid arguments");
+                return null;
+            };
+            self.fail(why);
+            return null;
+        }
     }
 
     // 这次调用的 arena（回复写完一起放）
@@ -162,10 +173,7 @@ pub const Server = struct {
         } else if (m == "resources/list") {
             req.reply(protocol.ListResourcesResult{ .resources = self.h.?.resources() }) catch {};
         } else if (m == "resources/read") {
-            const p = req.params(protocol.ReadResourceParams) catch {
-                req.fail(jsonrpc.invalid_params, "resources/read needs a uri") catch {};
-                return;
-            };
+                const p = req.params_or_fail(protocol.ReadResourceParams) orelse return;
             self.h.?.read_resource(req, p.uri);
         } else if (m == "prompts/list") {
             req.reply(protocol.ListPromptsResult{ .prompts = self.h.?.prompts() }) catch {};
@@ -177,10 +185,7 @@ pub const Server = struct {
     }
 
     fn initialize(self: *Server, req: *jsonrpc.Request) void {
-        const p = req.params(protocol.InitializeParams) catch {
-            req.fail(jsonrpc.invalid_params, "initialize needs a protocolVersion") catch {};
-            return;
-        };
+        const p = req.params_or_fail(protocol.InitializeParams) orelse return;
         var version = protocol.versions[1]; // 不认的：回最新的旧版，客户端决定要不要接着用
         for (protocol.versions[1..]) |v| {
             if (v == p.protocol_version) version = v;
@@ -207,10 +212,7 @@ pub const Server = struct {
     }
 
     fn call_tool(self: *Server, req: *jsonrpc.Request) void {
-        const p = req.params(protocol.CallToolParams) catch {
-            req.fail(jsonrpc.invalid_params, "tools/call needs a name") catch {};
-            return;
-        };
+        const p = req.params_or_fail(protocol.CallToolParams) orelse return;
         for (self.h.?.tools()) |t| {
             if (t.name == p.name) {
                 var call = Call{ .req = req, .name = p.name, .arguments = p.arguments };
@@ -222,10 +224,7 @@ pub const Server = struct {
     }
 
     fn get_prompt(self: *Server, req: *jsonrpc.Request) void {
-        const p = req.params(protocol.GetPromptParams) catch {
-            req.fail(jsonrpc.invalid_params, "prompts/get needs a name") catch {};
-            return;
-        };
+        const p = req.params_or_fail(protocol.GetPromptParams) orelse return;
         for (self.h.?.prompts()) |pr| {
             if (pr.name == p.name) {
                 self.h.?.get_prompt(req, p);
@@ -259,10 +258,7 @@ const Tools = struct {
             call.fail("it broke");
             return;
         }
-        const a = call.args(EchoArgs) catch {
-            call.req.fail(jsonrpc.invalid_params, "echo needs text") catch {};
-            return;
-        };
+        const a = call.args(EchoArgs) orelse return;
         call.text(a.text);
     }
 
@@ -358,6 +354,7 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
         "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"mem://greeting\"}}",
         "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"prompts/get\",\"params\":{\"name\":\"review\"}}",
         "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":3}}}",
     });
     const init = got[1].?.result.?;
     try #expect(init.get("protocolVersion").?.string == "2025-06-18");
@@ -371,6 +368,7 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
     try #expect(got[6].?.result.?.get("contents").?.array[0].get("text").?.string == "hello");
     try #expect(got[7].?.result.?.get("messages").?.array[0].get("role").?.string == "user");
     try #expect(got[8].?.result.? == .object);
+    try #expect(got[9].?.result.?.get("isError").?.boolean and text_of(got[9].?.result.?) == "invalid arguments for 'echo': wrong_type at $.text");
 }
 
 test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32022 带上认的；没握手也没带版本的回 -32602" {
