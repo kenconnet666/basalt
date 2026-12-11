@@ -293,6 +293,9 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 
 - 默认值必须是编译期常量（补进 C 里就是字面量）；有默认值的参数放最后——只有一个例外：尾随块的参数（`inline fn` 最后一个 `Fn` 参数）前面的参数也能有默认值，`io.group(.{}) |g|`、`tasks.group(&pool) |g|`（第 13.1 节）。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
 - 不返回的函数写返回类型 `noreturn`（`pub fn fail(msg: []const u8) noreturn`）→ `[[noreturn]] void app_fail(…)`；调用它之后的代码编译器知道走不到。
+- 函数的别名（同 Zig；第十三批加的）：模块里不写类型的 `const` 的值是一个函数时，这个名字就是那个函数（不是函数指针的变量）：
+  `pub const area = geo.area;`、`pub const dot = Math(f32).dot;`（类型构造器实例里的函数）、`pub const ident = generic_id;`（泛型的照样按实参展开）。
+  调它就是调那个函数（同一个符号，不生成转发）；要函数指针的变量写类型：`const f: *fn (i32) i32 = helper;`。
 
 ### 4.1 编译器认的属性
 
@@ -1320,6 +1323,9 @@ static bs_err geo_demo(bs_Allocator a) {
 - 类型里能套类型（第六批）：`pub const Guard = struct { … };` 写在 `Mutex` 里就是 `Mutex.Guard`，泛型实例里的跟着实例（`Locked(u64, Mutex).Guard`，能用 `T`）；
   外面类型的方法和它自己的方法里直接写 `Guard`（一层层往外查）。字段的默认值能写常量的名字（`state: u32 = unlocked`）。
   第十一批移植 sum_tree 时补全了（自己定的，同 Zig 的容器作用域）：字段、变体的类型能直接写同一个类型里后面才声明的里层类型、常量（`root: ?*Node`）；里层类型的方法里直接写的函数名也一层层往外找（`Cursor.next` 里调外层的 `count_of`）。
+  类型里的名字先于模块里的（第十三批统一的，里层盖住外层）：常量、类型别名和不带 `self` 的函数都是先找类型（一层层往外）、再找模块——
+  `Math(T)` 里的 `dot(a, a)` 是这个实例的 `dot`，不是模块里同名的 `pub const dot = Math(f32).dot;`（以前函数是模块里没有才找类型里的）；
+  带 `self` 的方法照旧排在模块后面（方法里直接写 `close(fd)` 是模块里的 C 函数，不是同名的方法 `self.close(f)`；要调方法写 `self.close(…)`）。
 - 泛型函数 / 方法的 `comptime` 参数的类型不靠推断时（`comptime order: Order`），实参照它查：`.acquire` 这样的字面量有地方落（第六批）。
 - 泛型类型里的 `var` / `const` 每个实例一份（`Pool(u8).made`、`pub const empty: Self = .{}`、`pub const Item = T;`）：用到时按实例的参数实例化，C 名字 `app_Pool_u8_made`，定义在模板所在模块的 `.c` 里（只一份，`pub` 的进头文件做 `extern`；自己定的：整个程序一起编、实例都知道，不用以前打算的弱符号）；方法里直接写 `made` 就是这个实例的那份。
 
@@ -1809,7 +1815,7 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `inline fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `inline fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`E!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `try`、`orelse` 这类要的前置语句也跟着它放在那一句的前面。
-- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
+- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。
   `x` / `X` 也接字节：`[]const u8` 和 `[N]u8`（要是变量这样的位置）每个字节写两位十六进制（`{digest:x}`，自己定的，同 Zig 的 `{x}`）；`b` / `o` 只接整数。没写格式的是 `(std_fmt_Spec){ 0 }`，写了的只列不是 0 的字段。
 - `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `try w.print($"…")`。

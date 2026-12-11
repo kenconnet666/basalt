@@ -8,6 +8,7 @@
 // #output: unobserved task_failed observed none
 // #output: cancel outer 0 nested 0
 // #output: priority hhnnl
+// #output: main-thread 10 on main 10 in order true from worker true run_main 3
 import std.core.io;
 import std.core.mem;
 import std.core.tasks;
@@ -116,6 +117,55 @@ pub fn main() !void {
     } catch {};
     io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
     try priorities(a);
+    try main_thread(a);
+}
+
+// 钉在主线程上：spawn_with(.{ .on = .main })；主线程等的时候跑它们（池子的线程不碰）、按排的先后；池子的线程里起的也行；
+// 主线程自己调 run_main() 跑排着的
+threadlocal var mark_here: u8 = 0;
+var main_addr: usize = 0;
+var on_main: atomic.Atomic(u32) = .{};
+var main_order: [16]u32 = undefined;
+var main_seen: usize = 0;
+var from_worker = false;
+
+fn pinned(i: u32) void {
+    if (#int_from_ptr(&mark_here) == main_addr) _ = on_main.fetch_add(1, .relaxed);
+    main_order[main_seen] = i; // 只在主线程上跑：不用锁
+    main_seen += 1;
+}
+
+fn pinned_flag() void {
+    from_worker = #int_from_ptr(&mark_here) == main_addr;
+}
+
+// 池子的线程上跑：起一个钉在主线程上的任务、等它（主线程在等外面的组时把它跑了）
+fn worker_asks_main(pool: *tasks.Pool) void {
+    tasks.group(pool) |g| {
+        const f = g.spawn_with(.{ .on = .main }, pinned_flag, .{}) catch return;
+        f.wait();
+    } catch {};
+}
+
+fn main_thread(a: mem.Allocator) !void {
+    main_addr = #int_from_ptr(&mark_here);
+    var pool = try tasks.Pool.init(a, .{ .threads = 3 });
+    defer pool.deinit();
+    try tasks.group(pool) |g| {
+        for (0..10) |i| _ = try g.spawn_with(.{ .on = .main }, pinned, .{i as u32});
+        _ = try g.spawn(worker_asks_main, .{pool});
+    };
+    var in_order = true;
+    for (0..10) |i| {
+        if (main_order[i] != i as u32) in_order = false;
+    }
+    // 不等：排着，主线程自己 run_main 跑掉
+    var queued: usize = 0;
+    tasks.group(pool) |g| {
+        for (0..3) |i| _ = try g.spawn_with(.{ .on = .main }, pinned, .{(10 + i) as u32});
+        queued = pool.run_main();
+    } catch {};
+    io.println($"main-thread {main_seen - 3} on main {on_main.load(.seq_cst) - 3} in order {in_order} from worker {from_worker} run_main {queued}");
 }
 
 // 优先级：一个线程的池子先被 gate 挡住，主线程排进普通、高、低的任务；放开以后那个线程按 高 → 普通 → 低 跑

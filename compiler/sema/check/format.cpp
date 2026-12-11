@@ -136,6 +136,7 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     const char *name = nullptr;
     Type *arg_t = t;
     if (auto *it = dyn_cast<IntType>(t); it && it->bits <= 64) name = it->is_signed ? "write_int" : "write_uint", arg_t = T.int_t(64, it->is_signed);
+    else if (it && it->bits <= 128) name = it->is_signed ? "write_int128" : "write_uint128", arg_t = T.int_t(128, it->is_signed);
     else if (auto *ft = dyn_cast<FloatType>(t)) name = ft->bits == 32 ? "write_f32" : "write_f64";
     else if (t->kind == TK::bool_) name = "write_bool";
     else if (is_string(t)) name = "write_str", arg_t = T.slice(T.u8_t(), true);

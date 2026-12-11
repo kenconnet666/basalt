@@ -653,6 +653,16 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
         goto have_fn;
     }
     if (auto *id = dyn_cast<Ident>(callee); id && !find_local(id->name)) {
+        // 类型里不带 self 的函数先找（类型自己的名字，里层盖住外层，同类型里的常量 member_here）：
+        // Math(T) 里的 dot 调的是这个实例的，不是模块里同名的别名；套在类型里的类型一层层往外找。
+        // 带 self 的方法照旧排在模块后面（方法里直接写 close(fd) 是模块里的 C 函数，不是同名的方法 self.close(f)）
+        for (NamedType *t = cur_struct_; t; t = outer_types_.lookup(t)) {
+            if (hir::Function *mf = method_of(t, id->name); mf && !has_self(mf)) {
+                fn = mf;
+                goto have_fn;
+            }
+            if (const FnDecl *gf = generic_method(t, id->name); gf && !has_self(gf)) return generic_method_call(t, gf, n, nullptr, id->span);
+        }
         Symbol *s = lookup_symbol(id->name, id->span);
         if (s && s->kind == Symbol::Kind::fn && s->generic) return generic_call(*s, n, {});
         if (s && s->kind == Symbol::Kind::fn) {
@@ -664,8 +674,8 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
         } else if (s && s->kind == Symbol::Kind::global) {
             return call_value(check(callee, nullptr), n); // 全局的 *fn / Fn（分派表这类）：调它的值
         } else if (!s) {
-            // 类型里的函数：在它的方法里直接写名字（同 Self.mask(i)，参数全写）
-            for (NamedType *t = cur_struct_; t; t = outer_types_.lookup(t)) // 套在类型里的类型的方法里：一层层往外找函数
+            // 类型里带 self 的方法：在它的方法里直接写名字（同 Self.f(self, …)，参数全写）
+            for (NamedType *t = cur_struct_; t; t = outer_types_.lookup(t))
                 if ((fn = method_of(t, id->name))) goto have_fn;
             if (const FnDecl *gf = generic_method(cur_struct_, id->name)) return generic_method_call(cur_struct_, gf, n, nullptr, id->span);
             D.error("S001", callee->span, "unknown function '" + id->name + "'");

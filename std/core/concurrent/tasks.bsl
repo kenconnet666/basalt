@@ -18,10 +18,14 @@ threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（�
 找活时先 .high、再 .normal、最后 .low（只是先后，不抢正在跑的；.low 在一直有活的时候可能一直轮不到）。
 取消往里传：任务里起的组以那个任务所在的组为父，外面的组取消了，里面的组没开始的任务也不跑（is_canceled 看到祖先）。
 任务返回了错误、没人 wait 它：组结束时 group 交出 error.task_failed（不悄悄丢掉；要具体的错误就 wait 那个 Future）。
-边界：Future 归组管，组结束后再用是错的；任务里 panic 结束进程；数据竞争不查。
-还没做（std.md 第 3.1 节）：run_on(.main)、debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
+钉在主线程上：g.spawn_with(.{ .on = .main }, f, args)（只能在主线程调的图形 API 这类）。主线程是建池子的那个线程，它在等
+（Future.wait、组结束、parallel_for）时、或者自己调 pool.run_main()（每帧调一次）时跑这些；池子的线程不碰它们。
+边界：Future 归组管，组结束后再用是错的（debug 档组结束时把 Future 标成死的、放进池子的隔离区留一阵，再 wait / is_done 就 panic）；
+任务里 panic 结束进程；数据竞争不查；池子的线程里等一个钉在主线程上的任务、主线程又不等不跑 run_main 就是死锁。
+还没做（std.md 第 3.1 节）：任务跑了很久不让出时的警告。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.concurrent.thread;
 import std.core.concurrent.atomic;
@@ -32,8 +36,12 @@ pub const Error = error{ out_of_memory, system_resources };
 
 pub const Priority = enum { high, normal, low };
 
+// 在哪个线程上跑：池子的哪个线程都行，或者钉在主线程（建池子的线程）上
+pub const On = enum { any, main };
+
 pub const SpawnOptions = struct {
     priority: Priority = .normal,
+    on: On = .any,
 };
 
 pub const Options = struct {
@@ -105,6 +113,13 @@ const Worker = struct {
 };
 
 threadlocal var current: ?*Worker = null; // 这个线程是池子的哪个线程（不是池子的是 null）
+threadlocal var thread_mark: u8 = 0; // 它的地址认线程（主线程是哪个）
+
+fn this_thread() usize {
+    return #int_from_ptr(&thread_mark);
+}
+
+const quarantine_size: usize = 64;
 
 pub const Pool = struct {
     a: mem.Allocator,
@@ -116,13 +131,16 @@ pub const Pool = struct {
     sleepers: atomic.Atomic(u32) = .{},
     stopping: atomic.Atomic(bool) = .{},
     rr: atomic.Atomic(u32) = .{}, // 偷的时候从哪个开始（轮着来）
+    main_thread: usize = 0, // 建池子的线程（钉在主线程上的任务只有它跑）
+    main_q: PrioQueue = .{}, // 钉在主线程上的（先进先出）
+    quarantine: sync.Locked(collections.Deque(Owned)) = .{ .value = .{} }, // debug 档：组结束了的 Future 先放这里留一阵（再用就 panic）
 
     pub fn init(a: mem.Allocator, opts: Options) Error!*Pool {
         const self = try mem.create(a, Pool);
         errdefer mem.destroy(a, self);
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        self.* = .{ .a = a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} } };
+        self.* = .{ .a = a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} }, .main_thread = this_thread() };
         for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = try mem.alloc(a, ?*Task, cap), .mask = (cap - 1) as i64 } };
         for (self.threads, 0..) |*t, i| t.* = try thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]});
         return self;
@@ -140,7 +158,44 @@ pub const Pool = struct {
         g.value.deinit(self.a);
         g.deinit();
         for (&self.prio) |*q| q.deinit(self.a);
+        self.main_q.deinit(self.a);
+        {
+            var q = self.quarantine.lock();
+            defer q.deinit();
+            while (q.value.pop_front()) |o| o.free(o.p, self.a);
+            q.value.deinit(self.a);
+        }
         mem.destroy(self.a, self);
+    }
+
+    // 主线程（建池子的线程）上跑完排着的钉在主线程上的任务（每帧调一次；等 Future、组结束时也会跑）；返回跑了几个
+    pub fn run_main(self: *Pool) usize {
+        if (this_thread() != self.main_thread) #panic("tasks.Pool.run_main: only the thread that made the pool runs its main-thread tasks");
+        var n: usize = 0;
+        while (self.main_q.pop()) |t| {
+            t.run(t.data);
+            n += 1;
+        }
+        return n;
+    }
+
+    // 组结束了的 Future：debug 档标成死的、放进隔离区（满了放掉最早的），别的档直接放
+    fn retire(self: *Pool, o: Owned) void {
+        if (builtin.mode != .debug) {
+            o.free(o.p, self.a);
+            return;
+        }
+        o.kill(o.p);
+        var q = self.quarantine.lock();
+        defer q.deinit();
+        q.value.push_back(self.a, o) catch {
+            o.free(o.p, self.a);
+            return;
+        };
+        if (q.value.len() > quarantine_size) {
+            const old = q.value.pop_front().?;
+            old.free(old.p, self.a);
+        }
     }
 
     // 放进队列（.normal）：池子的线程放自己的队列，别的放公共队列；满了返回 false（调用方直接跑）
@@ -173,8 +228,11 @@ pub const Pool = struct {
         if (self.sleepers.load(.acquire) > 0) self.wake.release(1);
     }
 
-    // 找一个任务：.high 的、自己的队列、公共队列、偷别人的、.low 的
+    // 找一个任务：（主线程上）钉在主线程上的、.high 的、自己的队列、公共队列、偷别人的、.low 的
     fn find(self: *Pool) ?*Task {
+        if (self.main_q.count.load(.acquire) != 0 and this_thread() == self.main_thread) {
+            if (self.main_q.pop()) |t| return t;
+        }
         if (self.prio[0].pop()) |t| return t;
         if (current) |w| {
             if (w.pool == self) {
@@ -256,6 +314,7 @@ pub const Future(F: type, A: type) = struct {
     f: F,
     args: A,
     result: #return_type(F),
+    alive: u32 = future_alive, // 组结束时（debug 档）改成 future_dead：再用就 panic
     done: u32 = 0,
     failed: u32 = 0, // 返回了错误
     waited: u32 = 0, // 有人 wait 过（看到了错误）
@@ -288,7 +347,17 @@ pub const Future(F: type, A: type) = struct {
         mem.destroy(a, p.? as *Self);
     }
 
+    fn kill(p: ?*anyopaque) void {
+        #atomic_store(&(p.? as *Self).alive, future_dead, .relaxed);
+    }
+
+    fn check_alive(self: *const Self) void {
+        if (builtin.mode == .debug and #atomic_load(&self.alive, .relaxed) != future_alive)
+            #panic("tasks.Future used after its group ended (a Future belongs to its group: wait for it inside the group)");
+    }
+
     pub fn wait(self: *Self) #return_type(F) {
+        self.check_alive();
         #atomic_store(&self.waited, 1, .relaxed);
         const pool = self.group.pool;
         var idle: u32 = 0;
@@ -308,14 +377,19 @@ pub const Future(F: type, A: type) = struct {
     }
 
     pub fn is_done(self: *const Self) bool {
+        self.check_alive();
         return #atomic_load(&self.done, .acquire) != 0;
     }
 };
+
+const future_alive: u32 = 0xA11FE;
+const future_dead: u32 = 0xDEAD;
 
 const Owned = struct {
     p: ?*anyopaque,
     free: *fn (?*anyopaque, mem.Allocator) void,
     unobserved: *fn (?*anyopaque) bool,
+    kill: *fn (?*anyopaque) void,
 };
 
 threadlocal var current_group: ?*Group = null; // 这个线程正在跑的任务属于哪个组（没有是 null）
@@ -343,7 +417,7 @@ pub const Group = struct {
         {
             var g = self.owned.lock();
             defer g.deinit();
-            g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved }) catch |e| {
+            g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill }) catch |e| {
                 mem.destroy(a, fut);
                 return e;
             };
@@ -353,6 +427,12 @@ pub const Group = struct {
             return fut;
         }
         self.pending.add(1);
+        if (opts.on == .main) { // 钉在主线程上：排进主线程的队列（主线程上 spawn 的也排着，等它等的时候跑）
+            if (!self.pool.main_q.push(self.pool.a, &fut.task)) {
+                if (this_thread() == self.pool.main_thread) Future(F, A).exec(fut) else #panic("tasks: out of memory queueing a main-thread task");
+            }
+            return fut;
+        }
         const queued = self.pool.workers.len > 0 and (if (opts.priority == .normal) self.pool.submit(&fut.task) else self.pool.submit_prio(&fut.task, opts.priority));
         if (!queued) Future(F, A).exec(fut); // 没有线程、队列满了：就地跑
         return fut;
@@ -383,7 +463,7 @@ pub const Group = struct {
         defer g.deinit();
         for (g.value.items) |o| {
             if (o.unobserved(o.p)) self.unobserved = true;
-            o.free(o.p, self.pool.a);
+            self.pool.retire(o);
         }
         g.value.deinit(self.pool.a);
         g.value.* = .{};

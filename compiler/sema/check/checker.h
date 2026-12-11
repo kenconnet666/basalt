@@ -29,6 +29,10 @@ using llvm::dyn_cast;
 using llvm::dyn_cast_or_null;
 using llvm::isa;
 
+// 方法的第一个参数是 self：值后面的点能调（不带 self 的是类型上的函数：Vec2.zero()）
+inline bool has_self(const FnDecl *d) { return d && !d->params.empty() && d->params[0].name == "self"; }
+inline bool has_self(const hir::Function *f) { return has_self(f->decl); }
+
 // 模块里的一个名字：声明（类型、函数、全局变量），或者 import 绑的（模块、import builtin、别的模块里的一个声明）
 struct Symbol {
     enum class Kind : u8 { type, fn, global, builtin_module, module, alias, ctor } kind; // ctor：类型构造器 const List(T: type) = …
@@ -539,6 +543,12 @@ private:
     void index_param_decl(const Param &p, Binding &b);           // 编译期参数的声明：记下它在哪（b.decl）、着色
     void index_alias_decl(const VarDecl *v, Type *t);            // const Item = T; 的 Item：按别名的类型着色
     void name_instance(Type *t, StringRef name);                 // const RwLock = RwLockOf(true);：本模块的泛型实例记下这个名字（导出 C 用）
+    // const dot = F.dot; / const area = geo.area;：右边写的是一个函数时给出它（模块里的给符号、类型里的给函数），不是给空（不报错）
+    struct FnAlias {
+        Symbol *sym = nullptr;
+        hir::Function *fn = nullptr;
+    };
+    FnAlias alias_fn(const Node *n);
     void index_type_fn(const Node *callee, const FnDecl *fd);    // 调类型函数（CLong(true)、Item(J)）：名字指到函数
     Span name_in(Span span, StringRef name);                     // span 里的名字（在开头或末尾）
     // 编译期就知道走不到、不查的代码（别的平台、别的类型的那支）：里面的名字算用过；LSP 再试着查一遍只要索引（shadow_check）

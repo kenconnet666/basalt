@@ -594,6 +594,21 @@ void Checker::resolve_symbol(Symbol &s) {
             name_instance(t, v->name);
             break;
         }
+        if (v->is_const && !v->type) { // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
+            FnAlias fa = alias_fn(v->value);
+            if (fa.sym) { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
+                s.kind = Symbol::Kind::alias;
+                s.target = fa.sym;
+                index_decl(v->name_span, v->name, SymbolKind::function);
+                break;
+            }
+            if (fa.fn) { // 类型里的函数（类型构造器的实例里的也行）
+                s.kind = Symbol::Kind::fn;
+                s.fn = fa.fn;
+                index_decl(v->name_span, v->name, SymbolKind::function);
+                break;
+            }
+        }
         resolve_global(s, nullptr);
         break;
     }
@@ -634,6 +649,25 @@ Symbol *Checker::module_named(const Node *n) {
             return s && s->kind == Symbol::Kind::module ? s : nullptr;
         }
     return nullptr;
+}
+
+Checker::FnAlias Checker::alias_fn(const Node *n) {
+    if (auto *id = dyn_cast<Ident>(n)) {
+        Symbol *s = lookup_symbol(id->name, id->span);
+        if (s && s->kind == Symbol::Kind::fn) return {s, nullptr};
+        return {};
+    }
+    auto *f = dyn_cast<Field>(n);
+    if (!f) return {};
+    if (Symbol *m = module_named(f->base)) { // geo.area
+        Symbol *s = module_member(*m, f->base, f->name, f->name_span, true);
+        if (s && s->kind == Symbol::Kind::fn) return {s, nullptr};
+        return {};
+    }
+    if (Type *t = alias_type(f->base)) // F.dot：类型里的函数
+        if (auto *nt = dyn_cast<NamedType>(t))
+            if (hir::Function *fn = method_of(nt, f->name)) return {nullptr, fn};
+    return {};
 }
 
 // 名字是不是 import builtin 绑的（局部变量优先）

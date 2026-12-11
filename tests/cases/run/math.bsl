@@ -9,9 +9,12 @@
 // #output: ortho -1 1 0 1
 // #output: look_at 0 0 0 | 0 0 -5
 // #output: quat 0 1 | -1 0 | 0 1 | 0.707 0.707
+// #output: f64 1e-15 true 0.707106781187 inverse ok
 // #release
 import std.core.io;
 import std.core.math;
+
+const D = math.F64; // f64 的那份
 
 const ct_sin = #sin(0.5);
 const ct_pow = #pow(2.0, 10.0);
@@ -82,4 +85,13 @@ pub fn main() void {
     const qm = math.quat_to_mat4(q) * math.Vec4{ 1, 0, 0, 1 };
     const half = math.quat_rotate(math.quat_slerp(math.quat_identity, q, 0.5), .{ 1, 0, 0 });
     io.println($"quat {r(qx[0])} {r(qx[1])} | {r(q2[0])} {r(q2[1])} | {r(qm[0])} {r(qm[1])} | {r(half[0])} {r(half[1])}");
+
+    // f64 的那份（math.F64，同一份代码展开的）：精度是 f64 的（f32 的 1 + 1e-15 就是 1）
+    const tiny = D.dot(.{ 1 + 1e-15, 0, 0 }, .{ 1, 0, 0 }) - 1;
+    const dq = D.quat_axis_angle(.{ 0, 0, 1 }, D.radians(90));
+    const dhalf = D.quat_rotate(D.quat_slerp(D.quat_identity, dq, 0.5), .{ 1, 0, 0 });
+    const dm = D.Mat4{ 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 1, 2, 3, 1 };
+    const dinv = D.inverse4(dm).?;
+    const round_trip = dm * dinv;
+    io.println($"f64 {#round(tiny * 1e15) * 1e-15} {tiny > 0} {dhalf[0]:.12} inverse {if (D.approx_eq(round_trip[0, 0], 1, 1e-12) and D.approx_eq(round_trip[3, 0], 0, 1e-12)) "ok" else "bad"}");
 }

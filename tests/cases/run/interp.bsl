@@ -4,6 +4,7 @@
 // #output: [    42] [42    ] [  42  ] [000042] [2a] [###2A] [-7] [+5] [3.14159] [true]
 // #output: [ab   ] [  ab] [abc] [x] {x} q
 // #output: big: 18446744073709551615 -9223372036854775808 100000000000000000000 1e+21 -0.5 nan inf
+// #output: wide: 340282366920938463463374607431768211455 -170141183460469231731687303715884105728 [   ff] 0x1_0000000000000000
 // #output: float: 3.14 0.1 3.140 1e-7
 // #output: enum: green error: bad
 // #output: point: (1, -2)
@@ -66,6 +67,12 @@ pub fn main() void {
     const min: i64 = -9223372036854775807 - 1;
     const zero: f64 = 0;
     io.print($"big: {max} {min} {1e20} {1e21} {-0.5} {zero / zero} {1 / zero}\n");
+    // 128 位的整数（另一条路，格式说明一样）
+    const umax: u128 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
+    const imin: i128 = -0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF - 1;
+    const ff: u128 = 255;
+    const high: u128 = (1 as u128) << 64;
+    io.print($"wide: {umax} {imin} [{ff:5x}] 0x{high >> 64:x}_{high & 0xFFFFFFFFFFFFFFFF:016x}\n");
     const pi: f32 = 3.14;
     const tiny: f32 = 1e-7;
     io.print($"float: {pi} {0.1} {pi:.3} {tiny}\n");

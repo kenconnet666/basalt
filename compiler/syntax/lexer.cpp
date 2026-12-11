@@ -514,7 +514,7 @@ private:
                 emit(Tok::format_spec, spec, pos_);
                 return;
             }
-            if (c == '(' || c == '[' || c == '{') depth++;
+            if (c == '(' || c == '[' || c == '{' || (c == '.' && peek(1) == '{')) depth++; // .{ 是一个记号（结构体字面量），也开一层
             else if ((c == ')' || c == ']' || c == '}') && depth > 0) depth--;
         }
         if (is_ident_start(c)) return identifier();
@@ -663,6 +663,10 @@ TEST("词法：插值字符串的洞里可以有不转义的引号，格式原�
     CHECK(errors == 0);
     dump("$\"a } b\"", &errors);
     CHECK(errors == 1);
+    // 洞里的结构体字面量 .{ … }：.{ 也开一层，它的 } 不当洞的结束
+    CHECK(dump("$\"{f(.{ 1 })}\"", &errors) ==
+          "istring_begin:$\" hole_begin:{ identifier:f l_paren:( dot_brace:.{ int_lit:1 r_brace:} r_paren:) hole_end:} istring_end:\"");
+    CHECK(errors == 0);
 }
 
 TEST("词法：文档注释出记号、普通注释不出；代码里的中文和制表符报错") {

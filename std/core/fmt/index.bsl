@@ -73,6 +73,35 @@ pub fn write_int(w: io.Writer, v: i64, spec: Spec) io.Error!void {
     return pad(w, if (v < 0) "-" else if (spec.plus) "+" else "", digits, spec, true);
 }
 
+// 128 位的（u128 / i128）：另一条路（64 位的不掉进 128 位的除法）
+pub fn write_uint128(w: io.Writer, v: u128, spec: Spec) io.Error!void {
+    var buf: [128]u8 = undefined;
+    const digits = to_digits128(&buf, v, spec);
+    return pad(w, if (spec.plus) "+" else "", digits, spec, true);
+}
+
+pub fn write_int128(w: io.Writer, v: i128, spec: Spec) io.Error!void {
+    var buf: [128]u8 = undefined;
+    const magnitude: u128 = if (v < 0) ((-(v + 1)) as u128) + 1 else v as u128;
+    const digits = to_digits128(&buf, magnitude, spec);
+    return pad(w, if (v < 0) "-" else if (spec.plus) "+" else "", digits, spec, true);
+}
+
+fn to_digits128(buf: *[128]u8, v: u128, spec: Spec) []u8 {
+    const base: u128 = if (spec.base == 0) 10 else spec.base;
+    const letters: u8 = if (spec.upper) 'A' else 'a';
+    var i: usize = buf.len;
+    var n = v;
+    while (true) {
+        i -= 1;
+        const d = #trunc(u8, n % base);
+        buf[i] = if (d < 10) '0' + d else letters + (d - 10);
+        n /= base;
+        if (n == 0) break;
+    }
+    return buf[i..];
+}
+
 // 浮点：没写精度时是最短的、读回来一样的写法（f32 按 f32 的精度找，3.14 还是 3.14）
 pub fn write_f64(w: io.Writer, v: f64, spec: Spec) io.Error!void {
     return write_float(w, v, 64, spec);

@@ -17,9 +17,6 @@ static SymbolKind kind_of_type(const Type *t) {
     }
 }
 
-// 方法的第一个参数是 self：值后面的点能调（不带 self 的是类型上的函数：Vec2.zero()）
-static bool has_self(const hir::Function *f) { return f->decl && !f->decl->params.empty() && f->decl->params[0].name == "self"; }
-
 // ---------------------------------------------------------------- 索引
 
 void Checker::index_expr(const Node *n, const hir::Expr *e) {

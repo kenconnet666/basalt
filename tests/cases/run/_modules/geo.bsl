@@ -24,3 +24,10 @@ fn hidden() i32 => 1;
 pub fn at(xs: []const i32, i: usize) i32 {
     return xs[i];
 }
+
+// 私有的函数经别名转出（run/fn_alias）
+fn times_seven(x: i32) i32 {
+    return x * 7;
+}
+
+pub const seven_times = times_seven;

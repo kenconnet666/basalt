@@ -291,8 +291,8 @@ try tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
     for (r.start..r.end) |i| pixels[i] = shade(i);
 });
 
-// 钉在某个线程上（比如只能在主线程调的图形 API）
-const f = pool.run_on(.main, upload_texture, .{ &tex });
+// 钉在主线程上（比如只能在主线程调的图形 API）：主线程（建池子的线程）等的时候、或者每帧调 pool.run_main() 时跑
+const f = try g.spawn_with(.{ .on = .main }, upload_texture, .{ &tex });
 ```
 
 ```c
@@ -305,6 +305,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
 - `group` 的块是贴进来的尾随块（块里的 `try` 带着错误跳出、先取消组）；`parallel_for` 的体要交给别的线程，写括号里的 lambda。
+- 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
 
 边界情况：
@@ -315,7 +316,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 | 组已经取消了还 `spawn` | 任务不跑，它的结果没有定义（不要 `wait`；起之前看 `g.is_canceled()`） |
 | `Future` 没人 `wait` | 组照样等它做完；它返回了错误时 `group` 交出 `error.task_failed`（第十三批做了；自己定的：各个任务的错误集不一样，组的错误集装不下任意一个任务的错误，要具体的错误就 `wait` 它） |
 | `await` 两次 | 返回同一个结果（同 Zig） |
-| 组结束后还用它的 `Future` | `Future` 的内存归组，组结束就没了：debug 档带代数号查，用到就 panic |
+| 组结束后还用它的 `Future` | `Future` 的内存归组，组结束就没了：debug 档组结束时把它标成死的、在池子的隔离区里留一阵（最近 64 个），再 `wait` / `is_done` 就 panic（第十三批做了；自己定的：不靠代数号——放掉的内存可能被别人改写或者原样留着，标成死的再留一阵才查得准） |
 | 任务里 panic | 程序里结束进程（打出任务的函数名、线程）；测试里也结束（不在测试线程上，`longjmp` 跨不了线程），打出是哪个测试 |
 | 任务里阻塞地等 IO | 会占着池子的线程：等 IO 用 `Io`（`io.await_task` 能在协程里等任务）；debug 档一个任务跑了很久不让出时打警告 |
 | 池子 `deinit` 时还有任务 | 正在跑的等它们做完，排队的取消；debug 档打警告 |
@@ -571,7 +572,8 @@ simd.each(8, xs, ys) |x, y| {
 `std.core.math`（第十三批做了第一版，`std/core/math.bsl`）：`Vec3` / `Vec4` / `Mat3` / `Mat4`（f32）、`dot` / `cross` / `length` / `normalize`、`radians` / `clamp` / `lerp`、
 `determinant4` / `determinant3` / `inverse4` / `inverse3`（奇异的给 null）和任意大小的 `invert(N, &a)` / `determinant(N, &a)`（部分选主元的高斯-若尔当，用 f64 算）、
 `translation` / `scaling` / `rotation`（轴角）、`perspective` / `orthographic` / `look_at`。约定（自己定的）：列主序、右手坐标系、投影的深度映射到 [0, 1]
-（Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。四元数 `Quat`（`Vec4` 的 x、y、z、w，同 GLSL / glTF）：`quat_axis_angle`、`quat_mul`、`quat_conjugate`、`quat_normalize`、`quat_rotate`、`quat_to_mat4`、`quat_slerp`（走短弧）。还没做：f64 的版本。
+（Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。四元数 `Quat`（`Vec4` 的 x、y、z、w，同 GLSL / glTF）：`quat_axis_angle`、`quat_mul`、`quat_conjugate`、`quat_normalize`、`quat_rotate`、`quat_to_mat4`、`quat_slerp`（走短弧）。
+f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一份代码），模块里的名字是 f32 那份的函数别名（`pub const dot = Math(f32).dot;`，syntax.md 第 4 节），f64 的在 `math.F64` 里（`math.F64.Vec3`、`math.F64.inverse4`……）。
 
 `std.core.simd` 第十三批做了第一版（`std/core/simd.bsl`）：`simd.has("avx512f")`（语言的 `#cpu_supports`）、`set_flush_denormals` / `flush_denormals`（`#read_mxcsr` / `#write_mxcsr`，按线程）、`lanes(T)`（默认目标 256 位一个向量放几个）、传 NaN 的 `minimum` / `maximum`。没做：`simd.each`（尾随块要按向量、按标量各贴一遍，语言得支持同一个块按两种类型贴）、`thread.spawn` 的选项里直接开 FTZ。注意：编译器按默认的浮点环境优化，常量和 `x * 1.0` 这类编译时就折掉了、不经 MXCSR（要真算的用 `#black_box`）。
 
