@@ -151,6 +151,8 @@ struct Token {
 const char *tok_text(Tok kind); // 显示文字："("、"identifier"、"fn"
 const char *tok_id(Tok kind);   // 枚举名：l_paren、identifier、kw_fn（转储和测试用）
 std::vector<Token> lex(const SourceFile &src, Diags &diags);
+// word 是关键字（error、type 这样的不能当名字的）
+bool is_keyword(StringRef word);
 
 // 注释（syntax.md 第 1 节，用户 2026-12-10 定的）：// 到行尾；块注释是单独一行的 //* 到单独一行的 *//（前后只有空白），能嵌套。
 // 不分普通注释和文档注释：贴在声明上面的就是它的文档（syntax/doc.h）。词法、格式化、LSP、覆盖率、文档都用这两个认

@@ -603,7 +603,7 @@ simd.each(8, xs, ys) |x, y| {
 | `audio` | 播放、录音、混音 | miniaudio | 公有领域 / MIT-0 |
 | `gpu` | Vulkan 绑定 | Vulkan-Headers、volk、VMA | Apache-2.0、MIT |
 | `window` | 窗口、输入、手柄（可选，引擎有自己的就不用） | SDL3 | zlib |
-| `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务） | 自己写（`std.core.json`） | 我们的 |
+| `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务）。第十三批做了：`framing`（带缓冲的读、上限、坏头）、`endpoint`（`Handler` 接口收请求和通知，通知按顺序就地处理、请求进 `io.Group` 的任务，没回复的补 internal_error、`$/cancelRequest` 只停那一个请求（`Group.spawn_unit` / `cancel_unit`）并补 request_cancelled；`call` 往对面发请求等回复，给出 `.ok` / `.err`；`notify`）；批量的消息不支持（LSP、MCP 都不用） | 自己写（`std.core.json` 的 `Value` / `Raw`） | 我们的 |
 | `lsp` | 写语言服务器：协议的类型（照官方的 metaModel.json 生成）、文档表（增量同步、UTF-16 的位置）、能力协商；basalt 自己的 LSP 和用 basalt 做的 DSL 都用它 | 自己写（`jsonrpc`） | 我们的 |
 | `mcp` | 写 MCP 服务器：工具 / 资源 / 提示的登记和分发（stdio） | 自己写（`jsonrpc`） | 我们的 |
 | `mcp_http` | MCP 的 Streamable HTTP 传输（只用 stdio 的不用拉 `http`） | 自己写（`mcp`、`http`） | 我们的 |

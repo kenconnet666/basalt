@@ -6,6 +6,7 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
 
 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
 ?T（null）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
+字段名撞上关键字时后面加 _（error_、type_，同读 C 头文件的规矩），对应的 JSON 键去掉这个 _。
 边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
 不知道形状时（第十三批，JSON-RPC 的 id / params、LSP 的 LSPAny）：json.Value 是动态的值（null / 布尔 / 整数 / 浮点 / 字符串 / 数组 / 对象），
 json.Raw 原样留下一个值的文字（先解析外层、知道类型以后再 json.parse 里面那段；写的时候原样写出去）。
@@ -378,7 +379,7 @@ fn value(T: type, p: *Parser) Error!T {
                 try p.expect(':');
                 var hit = false;
                 inline for (#fields(T), 0..) |f, i| {
-                    if (!hit and key == f.name) {
+                    if (!hit and key == json_key(f.name)) {
                         #field(out, f.name) = try value(f.type, p);
                         seen[i] = true;
                         hit = true;
@@ -462,7 +463,7 @@ pub fn write(w: io.Writer, v: $T) io.Error!void {
         try w.write("{");
         inline for (#fields(T), 0..) |f, i| {
             if (i > 0) try w.write(",");
-            try write_string(w, f.name);
+            try write_string(w, json_key(f.name));
             try w.write(":");
             try write(w, #field(v, f.name));
         }
@@ -491,6 +492,11 @@ pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
     }
     if (start < s.len) try w.write(s[start..]);
     return w.write("\"");
+}
+
+// 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）
+fn json_key(name: []const u8) []const u8 {
+    return if (name.len > 1 and name[name.len - 1] == '_') name[0 .. name.len - 1] else name;
 }
 
 fn is_digit(c: u8) bool {

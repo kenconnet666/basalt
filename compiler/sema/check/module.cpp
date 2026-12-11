@@ -676,6 +676,8 @@ void Checker::note_error(StringRef name) {
 // 不合命名约定时警告，带改好的名字；C 的名字（extern）不查，不是 ASCII 的名字不查
 void Checker::check_name(StringRef name, Span span, const char *what, bool pascal) {
     if (name.empty() || name == "_" || llvm::any_of(name, [](char c) { return (unsigned char)c >= 0x80; })) return;
+    // 撞上关键字、基本类型名的后面加 _（error_、type_，同读 C 头文件的规矩；json 写键时去掉这个 _）
+    if (name.size() > 1 && name.back() == '_' && (is_keyword(name.drop_back()) || T.builtin(name.drop_back()))) return;
     std::string want = conventional_name(name, pascal);
     if (want != name) warn("S107", span, std::string(what) + " '" + name + "' should be " + (pascal ? "PascalCase" : "snake_case") + ": '" + want + "'");
 }

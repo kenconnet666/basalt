@@ -49,6 +49,12 @@ pub const Group = struct {
 
     // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void；是 async fn 时返回 co.Task(void)，当无栈任务跑
     pub fn spawn(self: *Group, f: $F, args: $A) SpawnError!void {
+        _ = try self.spawn_unit(f, args);
+    }
+
+    // 同 spawn，另外给出这个单元的票：cancel_unit 只取消它（JSON-RPC 的 $/cancelRequest 取消一个请求）。
+    // 阻塞版没有能取消的句柄（线程里的阻塞调用打不断）、记不下的，票是 null
+    pub fn spawn_unit(self: *Group, f: $F, args: $A) SpawnError!?usize {
         if (comptime co.is_task(#return_type(F))) {
             if (co.TaskOutput(#return_type(F)) != void) #compile_error("io.Group.spawn: the task must return void (results and errors: Future)");
             const tj = mem.create(self.a, TaskJob(#return_type(F))) catch return error.out_of_memory;
@@ -57,7 +63,7 @@ pub const Group = struct {
             tj.slot = no_slot;
             _ = #atomic_rmw(&self.pending, .add, 1, .acq_rel);
             if (self.io.spawn_task(tj.task.handle, TaskJob(#return_type(F)).done, tj)) |unit| {
-                self.record(unit, &tj.slot);
+                return self.record(unit, &tj.slot);
             } else |e| {
                 _ = #atomic_rmw(&self.pending, .sub, 1, .acq_rel);
                 tj.task.deinit();
@@ -73,7 +79,7 @@ pub const Group = struct {
             job.slot = no_slot;
             _ = #atomic_rmw(&self.pending, .add, 1, .acq_rel);
             if (self.io.spawn(Job(F, A).entry, job)) |unit| {
-                self.record(unit, &job.slot);
+                return self.record(unit, &job.slot);
             } else |e| {
                 _ = #atomic_rmw(&self.pending, .sub, 1, .acq_rel);
                 mem.destroy(self.a, job);
@@ -82,15 +88,24 @@ pub const Group = struct {
         }
     }
 
-    // 有句柄的（事件版）：还没跑，记下它在哪一格（单线程，不会和它自己清那一格撞上）；记不下就取消不了它，照样跑
-    fn record(self: *Group, unit: ?*anyopaque, slot: *usize) void {
-        const u = unit orelse return;
+    // 有句柄的（事件版）：还没跑，记下它在哪一格（单线程，不会和它自己清那一格撞上）；记不下就取消不了它，照样跑。给出格子的下标（票）
+    fn record(self: *Group, unit: ?*anyopaque, slot: *usize) ?usize {
+        const u = unit orelse return null;
         var recorded = true;
         self.units.push(self.a, u) catch {
             recorded = false;
         };
-        if (recorded) slot.* = self.units.items.len - 1;
         if (self.canceled) self.io.cancel(u);
+        if (!recorded) return null;
+        const at = self.units.items.len - 1;
+        slot.* = at;
+        return at;
+    }
+
+    // 只取消票对着的那一个（它已经做完了就什么也不做）
+    pub fn cancel_unit(self: *Group, ticket: usize) void {
+        if (ticket >= self.units.items.len) return;
+        if (self.units.items[ticket]) |u| self.io.cancel(u);
     }
 
     // 取消组里还在跑的（它们等的操作返回 error.canceled）；之后再 spawn 的也是取消了的

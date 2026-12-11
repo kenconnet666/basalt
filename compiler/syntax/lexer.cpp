@@ -37,6 +37,8 @@ static Tok keyword_kind(StringRef word) {
         .Default(Tok::identifier);
 }
 
+bool is_keyword(StringRef word) { return keyword_kind(word) != Tok::identifier; }
+
 namespace {
 
 enum class Mode : u8 {

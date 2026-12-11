@@ -68,6 +68,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
 
 - 不合约定时编译器给警告 S107，带改好的名字（能按包关掉，[build.md](build.md) 第 4.5 节）；`basalt fmt` 只管排版，不改名字。
   布尔的 `is_` / `has_` / `can_` 前缀是约定，编译器不查（自己定的：`dirty`、`ok` 这样的名字很常见，查了全是噪音）。
+- 想用的名字撞上关键字、基本类型名时后面加 `_`（`error_`、`type_`，同读 C 头文件的规矩），S107 不查它；`std.core.json` 写键时去掉这个 `_`（第十三批，JSON-RPC 的 `"error"`）。
 - C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；`c_` 开头的类型别名是照 C 起名的（`std.core.c` 的 `c_int`、`c_long`），也不查（自己定的）。标准库的动词约定在 [std.md](std.md) 第 0.2 节。
 - 类型的别名也是类型名：值是类型的写法（`const Bytes = []const u8;`、`const Path = [4096]u8;`）或者调 PascalCase 的类型函数 / 构造器（`const L = List(u32);`）时按类型名查；值是 PascalCase 的名字或者成员（`const Edit = patch.Edit;`、`const Item = Other;`，第十一批加的）也按类型名查；值是小写的名字时（`const Float = f32;`）分不出是类型还是常量，按常量查。
 
