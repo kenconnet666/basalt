@@ -225,9 +225,6 @@ const P = struct {
     x: u32,
 };
 
-fn keep(v: u32) u32 {
-    return v;
-}
 )";
     const std::string before = head + R"(
 fn half(p: ?*u32) u32 {
@@ -246,7 +243,6 @@ pub fn main() void {
     const x = three();
     const p: P = .{ .x = x };
     _ = p?.x;
-    _ = keep(take x);
     x + 1;
     const k = Kind{ .none = 1 };
     _ = k;
@@ -274,7 +270,6 @@ pub fn main() void {
     const x = three();
     const p: P = .{ .x = x };
     _ = p.x;
-    _ = keep(x);
     _ = x + 1;
     const k = Kind.none;
     _ = k;
@@ -289,7 +284,7 @@ pub fn main() void {
     std::string log;
     llvm::raw_string_ostream os(log);
     CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/true, os), 1);
-    CHECK(log.find("7 fixes") != std::string::npos);
+    CHECK(log.find("6 fixes") != std::string::npos);
     CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/false, os), 0);
     auto buf = llvm::MemoryBuffer::getFile(file);
     CHECK(buf && (*buf)->getBuffer() == after);

@@ -2,7 +2,8 @@
 事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环，跑有栈协程（std.core.co.Fiber）
 和无栈任务（async fn 的帧）。
 
-    scope ev = try io.Evented.init(a, .{});
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程、任务等 IO 时让出给循环
 
 做法：要等的操作都经 submit（fs.bsl 的 Op）。start 开始它（交给系统、挂上计时器、记进 futex 的等待表、交给常驻线程），
@@ -231,7 +232,8 @@ pub const Evented = struct {
         self.remote.deinit(self.a);
         self.remote_wakes.deinit(self.a);
         { // 常驻线程：叫它们退出、等它们做完
-            scope g = self.pool_lock.lock();
+            var g = self.pool_lock.lock();
+            defer g.deinit();
             self.pool_stop = true;
         }
         self.pool_sem.release(self.pool_threads.items.len as u32);
@@ -481,7 +483,8 @@ pub const Evented = struct {
             _ = PostQueuedCompletionStatus(self.port, if (all) 1 else 0, wake_key, #ptr_from_int(*WinOverlapped, #int_from_ptr(addr)));
         } else if (self.wake_fd >= 0) { // 没挂上：循环还没跑过，没有在等的
             {
-                scope g = self.remote_lock.lock();
+                var g = self.remote_lock.lock();
+                defer g.deinit();
                 self.remote_wakes.push(self.a, .{ .addr = addr, .all = all }) catch #panic("io.Evented: out of memory");
             }
             const one: u64 = 1;
@@ -1115,7 +1118,8 @@ pub const Evented = struct {
         e.pooled = true;
         var queued = false;
         {
-            scope g = self.pool_lock.lock();
+            var g = self.pool_lock.lock();
+            defer g.deinit();
             const n = self.pool_threads.items.len;
             if (n < pool_max and self.pool_busy + self.pool_jobs.len() >= n) { // 都忙着：再起一个
                 if (thread.spawn(mem.gpa(), .{}, pool_worker, .{self})) |t| {
@@ -1160,7 +1164,8 @@ pub const Evented = struct {
             _ = PostQueuedCompletionStatus(self.port, 0, 0, &e.ov);
         } else {
             {
-                scope g = self.remote_lock.lock();
+                var g = self.remote_lock.lock();
+                defer g.deinit();
                 self.remote.push(self.a, e) catch #panic("io.Evented: out of memory");
             }
             const one: u64 = 1;
@@ -1184,10 +1189,13 @@ pub const Evented = struct {
 
     // Linux：eventfd 可读了：常驻线程做完的叫醒、别的线程请叫的 futex 叫了，再把 READ 挂上
     fn drain_remote(self: *Evented) void {
-        scope(self.a) finished: List(*EvOp) = .{};
-        scope(self.a) wakes: List(RemoteWake) = .{};
+        var finished: List(*EvOp) = .{};
+        defer finished.deinit(self.a);
+        var wakes: List(RemoteWake) = .{};
+        defer wakes.deinit(self.a);
         {
-            scope g = self.remote_lock.lock();
+            var g = self.remote_lock.lock();
+            defer g.deinit();
             finished.append_slice(self.a, self.remote.items) catch #panic("io.Evented: out of memory");
             self.remote.clear();
             wakes.append_slice(self.a, self.remote_wakes.items) catch #panic("io.Evented: out of memory");
@@ -1239,14 +1247,16 @@ fn pool_worker(ev: *Evented) void {
         ev.pool_sem.acquire();
         var job: *EvOp = undefined;
         {
-            scope g = ev.pool_lock.lock();
+            var g = ev.pool_lock.lock();
+            defer g.deinit();
             if (ev.pool_stop) return;
             job = ev.pool_jobs.pop_front() orelse continue;
             ev.pool_busy += 1;
         }
         job.op.res = do_blocking(job.op.req);
         {
-            scope g = ev.pool_lock.lock();
+            var g = ev.pool_lock.lock();
+            defer g.deinit();
             ev.pool_busy -= 1;
         }
         ev.wake_from_thread(job); // 之后不再碰 job（在协程的栈上 / 任务的帧里，等它的可能已经接着跑了）

@@ -24,7 +24,8 @@ const Shared = struct {
 // 拿着锁时让出一下：没有锁的话别的协程会在中间插进来，加丢
 fn bump(fs: io.Io, s: *Shared) void {
     for (0..20) |_| {
-        scope g = s.m.lock(fs);
+        var g = s.m.lock(fs);
+        defer g.deinit();
         const v = s.count;
         fs.sleep(.from_ns(1000)) catch {};
         s.count = v + 1;
@@ -34,13 +35,15 @@ fn bump(fs: io.Io, s: *Shared) void {
 fn limited(fs: io.Io, s: *Shared) void {
     s.sem.acquire(fs);
     {
-        scope g = s.m.lock(fs);
+        var g = s.m.lock(fs);
+        defer g.deinit();
         s.inside += 1;
         if (s.inside > s.most) s.most = s.inside;
     }
     fs.sleep(.from_ms(2)) catch {};
     {
-        scope g = s.m.lock(fs);
+        var g = s.m.lock(fs);
+        defer g.deinit();
         s.inside -= 1;
     }
     s.sem.release(fs, 1);
@@ -48,7 +51,8 @@ fn limited(fs: io.Io, s: *Shared) void {
 
 fn waiter(fs: io.Io, s: *Shared) void {
     s.go.wait(fs);
-    scope g = s.m.lock(fs);
+    var g = s.m.lock(fs);
+    defer g.deinit();
     s.released += 1;
 }
 
@@ -67,7 +71,8 @@ const Board = struct {
 
 fn rw_writer(fs: io.Io, s: *Board) void {
     for (0..20) |_| {
-        scope g = s.rw.write(fs);
+        var g = s.rw.write(fs);
+        defer g.deinit();
         s.a += 1;
         fs.sleep(.from_ns(1000)) catch {};
         s.b += 1;
@@ -76,7 +81,8 @@ fn rw_writer(fs: io.Io, s: *Board) void {
 
 fn rw_reader(fs: io.Io, s: *Board) void {
     for (0..20) |_| {
-        scope g = s.rw.read(fs);
+        var g = s.rw.read(fs);
+        defer g.deinit();
         const x = s.a;
         fs.sleep(.from_ns(1000)) catch {};
         if (s.b != x) s.torn = true;
@@ -93,7 +99,8 @@ fn cond_waiter(fs: io.Io, s: *Board) void {
 fn at_barrier(fs: io.Io, s: *Board) void {
     for (0..3) |_| { // 三轮
         if (s.bar.wait(fs) == 0) {
-            scope g = s.m.lock(fs);
+            var g = s.m.lock(fs);
+            defer g.deinit();
             s.last += 1;
         }
     }
@@ -105,7 +112,8 @@ fn producer(fs: io.Io, q: *io.Queue(u32), from: u32) void {
 
 fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
     while (q.get(fs)) |v| {
-        scope g = m.lock(fs);
+        var g = m.lock(fs);
+        defer g.deinit();
         sum.* += v;
     }
 }
@@ -150,7 +158,8 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
         for (0..3) |_| try g.spawn(cond_waiter, .{ fs, &bd });
         fs.sleep(.from_ms(5)) catch {};
         {
-            scope mg = bd.m.lock(fs);
+            var mg = bd.m.lock(fs);
+            defer mg.deinit();
             bd.ready = true;
         }
         bd.cond.broadcast(fs);
@@ -165,7 +174,8 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     try #expect(bd.last == 3);
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
-    scope(a) q = try io.Queue(u32).init(a, 4);
+    var q = try io.Queue(u32).init(a, 4);
+    defer q.deinit(a);
     var sum: u64 = 0;
     var sm: io.Mutex = .{};
     var consumers = io.Group.init(fs, a);
@@ -200,7 +210,8 @@ fn thread_producer(fs: io.Io, q: *io.Queue(u32)) void {
 
 fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
     const fs = ev.io();
-    scope(a) q = io.Queue(u32).init(a, 4) catch return;
+    var q = io.Queue(u32).init(a, 4) catch return;
+    defer q.deinit(a);
     var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch return;
     while (q.get(fs)) |v| sum.* += v;
     t.join();
@@ -208,7 +219,8 @@ fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
 
 test "别的线程叫醒循环里的协程" {
     const a = testing.allocator();
-    scope ev = try io.Evented.init(a, .{ .wake_from_threads = true });
+    var ev = try io.Evented.init(a, .{ .wake_from_threads = true });
+    defer ev.deinit();
     var sum: u32 = 0;
     ev.run(from_thread_main, .{ &ev, a, &sum });
     try #expect(sum == 1225);
@@ -216,7 +228,8 @@ test "别的线程叫醒循环里的协程" {
 
 test "事件版" {
     const a = testing.allocator();
-    scope ev = try io.Evented.init(a, .{});
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
     try #expect(!failed);

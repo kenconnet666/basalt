@@ -3,7 +3,8 @@
 实体、资源这种互相用句柄指着的：句柄能存起来，不怕指着的东西被删、被换成别的。放、拿、找都是 O(1)。
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
-    scope(a) meshes: SlotMap(Mesh) = .{};
+    var meshes: SlotMap(Mesh) = .{};
+    defer meshes.deinit(a);
     const h = try meshes.insert(a, mesh);
     if (meshes.get(h)) |m| …
     _ = meshes.remove(h);
@@ -53,8 +54,9 @@ pub const SlotMap(T: type) = struct {
         return .{ .index = (self.slots.items.len - 1) as u32, .generation = 1 };
     }
 
-    // 句柄指着的（拷一份）；失效了是 null
+    // 句柄指着的（拷一份；有 deinit 的不给拷，用 get_ptr）；失效了是 null
     pub fn get(self: *const Self, h: Handle) ?T {
+        if (comptime #has_method(T, "deinit")) #compile_error($"SlotMap.get gives a copy, and {#type_name(T)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
         const s = self.slot(h) orelse return null;
         return s.value;
     }

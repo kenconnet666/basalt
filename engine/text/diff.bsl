@@ -155,7 +155,8 @@ const Myers = struct {
 };
 
 fn myers(a: mem.Allocator, x: []const u32, y: []const u32, removed: []u8, added: []u8) mem.Error!void {
-    scope(a) my = try Myers.init(a, x.len, y.len);
+    var my = try Myers.init(a, x.len, y.len);
+    defer my.deinit(a);
     my.run(x, y, removed, added);
 }
 
@@ -339,7 +340,8 @@ pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorit
         var n: u32 = 0;
         for (before) |t| n = #max(n, t + 1);
         for (after) |t| n = #max(n, t + 1);
-        scope h = try Histogram.init(a, n as usize);
+        var h = try Histogram.init(a, n as usize);
+        defer h.deinit();
         try h.run(before, after, removed, added);
     }
     return to_hunks(a, removed, added);
@@ -361,7 +363,8 @@ const Interned = struct { a: List(u32), b: List(u32) };
 
 // 两边的行换成记号（同样的行同一个数）
 fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly: []const usize) mem.Error!Interned {
-    scope(a) ids: HashMap([]const u8, u32) = .{};
+    var ids: HashMap([]const u8, u32) = .{};
+    defer ids.deinit(a);
     var out = Interned{ .a = .{}, .b = .{} };
     errdefer {
         out.a.deinit(a);
@@ -415,8 +418,10 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     const t = trim_lines(before, after);
     const x = before[t.prefix .. before.len - t.suffix];
     const y = after[t.prefix .. after.len - t.suffix];
-    scope(a) lx = try line_starts(a, x);
-    scope(a) ly = try line_starts(a, y);
+    var lx = try line_starts(a, x);
+    defer lx.deinit(a);
+    var ly = try line_starts(a, y);
+    defer ly.deinit(a);
     var ids = try intern(a, x, y, lx.items, ly.items);
     defer ids.a.deinit(a);
     defer ids.b.deinit(a);
@@ -435,8 +440,10 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     const t = trim_lines(before, after);
     const x = before[t.prefix .. before.len - t.suffix];
     const y = after[t.prefix .. after.len - t.suffix];
-    scope(a) lx = try line_starts(a, x);
-    scope(a) ly = try line_starts(a, y);
+    var lx = try line_starts(a, x);
+    defer lx.deinit(a);
+    var ly = try line_starts(a, y);
+    defer ly.deinit(a);
     var ids = try intern(a, x, y, lx.items, ly.items);
     defer ids.a.deinit(a);
     defer ids.b.deinit(a);

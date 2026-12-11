@@ -5,7 +5,8 @@
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用；一边遍历一边增删 debug 档会 panic（靠修改计数）。
 哈希的种子每个进程随机（防碰撞攻击，运行时的 bs_hash_seed），测试里固定：遍历的顺序每次运行不一样。Set(K) 是只有键的。
 
-    scope(a) ages: HashMap([]const u8, u32) = .{};
+    var ages: HashMap([]const u8, u32) = .{};
+    defer ages.deinit(a);
     try ages.put(a, "ada", 36);
     if (ages.get("ada")) |n| …
     var it = ages.iter();
@@ -72,8 +73,9 @@ pub const HashMap(K: type, V: type) = struct {
         return self.count == 0;
     }
 
-    // 键对应的值（拷一份）；没有是 null
+    // 键对应的值（拷一份；有 deinit 的值不给拷，用 get_ptr）；没有是 null
     pub fn get(self: *const Self, k: K) ?V {
+        if (comptime #has_method(V, "deinit")) #compile_error($"HashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
         const i = self.find(k, #hash(k)) orelse return null;
         return self.slots[i].value;
     }

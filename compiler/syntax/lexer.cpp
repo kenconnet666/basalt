@@ -634,7 +634,7 @@ static std::string dump(StringRef text, unsigned *errors = nullptr) {
 
 TEST("词法：声明、关键字和上下文关键字") {
     CHECK(dump("pub const x: u32 = 10_000;") == "kw_pub:pub kw_const:const identifier:x colon:: identifier:u32 eq:= int_lit:10_000 semicolon:;");
-    CHECK(dump("scope take test") == "identifier:scope identifier:take identifier:test");
+    CHECK(dump("where from test") == "identifier:where identifier:from identifier:test");
     CHECK(dump("`error` Self") == "identifier:`error` kw_self_type:Self");
 }
 

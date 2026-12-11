@@ -1,7 +1,8 @@
 //*
 一端：读消息、分发、回复，也往对面发请求和通知（JSON-RPC 2.0 是对称的：客户端、服务器都是它）。
 
-    scope ep = jsonrpc.Endpoint.init(fs, a, input, output, .content_length);
+    var ep = jsonrpc.Endpoint.init(fs, a, input, output, .content_length);
+    defer ep.deinit();
     try ep.run(&server as jsonrpc.Handler);            // 读到流完了为止，返回前等所有请求做完
 
 - 通知按到的顺序在读的循环里处理（LSP 的 didChange 要按顺序）；请求一个一个任务并发跑（io.Group），处理函数调 req.reply / req.fail 回复，
@@ -70,7 +71,8 @@ pub const Request = struct {
     // 回结果（json.write 写得出的任何值）
     pub fn reply(self: *Request, result: $T) Error!void {
         self.replied = true;
-        scope(self.ep.a) body: List(u8) = .{};
+        var body: List(u8) = .{};
+        defer body.deinit(self.ep.a);
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
         write_reply(w.writer(), self.id, result, self.ep.json) catch return error.out_of_memory;
         return self.ep.send(body.items);
@@ -149,7 +151,8 @@ pub const Endpoint = struct {
 
     // 发通知
     pub fn notify(self: *Endpoint, method: []const u8, params: $P) Error!void {
-        scope(self.a) body: List(u8) = .{};
+        var body: List(u8) = .{};
+        defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), null, method, params, self.json) catch return error.out_of_memory;
         return self.send(body.items);
@@ -160,10 +163,12 @@ pub const Endpoint = struct {
         var wt = Waiter{};
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
         {
-            scope g = self.state_lock.lock(self.fs);
+            var g = self.state_lock.lock(self.fs);
+            defer g.deinit();
             self.pending.put(self.a, id, &wt) catch return error.out_of_memory;
         }
-        scope(self.a) body: List(u8) = .{};
+        var body: List(u8) = .{};
+        defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
         try self.send(body.items);
@@ -201,7 +206,8 @@ pub const Endpoint = struct {
                 const req = mem.create(self.a, Request) catch return error.out_of_memory;
                 req.* = .{ .msg = msg, .id = id, .ep = self, .arena = arena };
                 // 拿着 state_lock 起任务、记票：阻塞版的线程马上就跑，它做完以前要先拿这把锁（forget），req 不会在记票之前被放掉
-                scope g = self.state_lock.lock(self.fs);
+                var g = self.state_lock.lock(self.fs);
+                defer g.deinit();
                 self.running.put(self.a, id.text, req) catch {
                     mem.destroy(self.a, req);
                     return error.out_of_memory;
@@ -224,7 +230,8 @@ pub const Endpoint = struct {
         const n = fmt.parse_int(i64, id.text, 10) catch return; // 不是我们发的 id
         var waiter: ?*Waiter = null;
         {
-            scope g = self.state_lock.lock(self.fs);
+            var g = self.state_lock.lock(self.fs);
+            defer g.deinit();
             waiter = self.pending.remove(n);
         }
         const wt = waiter orelse return;
@@ -241,25 +248,29 @@ pub const Endpoint = struct {
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务
     fn cancel_from(self: *Endpoint, msg: *const Message) Error!void {
         const p = msg.params(CancelParams) catch return;
-        scope g = self.state_lock.lock(self.fs);
+        var g = self.state_lock.lock(self.fs);
+        defer g.deinit();
         const req = self.running.get(p.id.text) orelse return;
         req.canceled = true;
         if (req.ticket) |t| self.group.cancel_unit(t);
     }
 
     fn forget(self: *Endpoint, req: *Request) void {
-        scope g = self.state_lock.lock(self.fs);
+        var g = self.state_lock.lock(self.fs);
+        defer g.deinit();
         _ = self.running.remove(req.id.text);
     }
 
     // 发一条（几个任务同时回的时候排队写）
     fn send(self: *Endpoint, body: []const u8) Error!void {
-        scope g = self.write_lock.lock(self.fs);
+        var g = self.write_lock.lock(self.fs);
+        defer g.deinit();
         framing.write(self.w, self.kind, body) catch return error.write_failed;
     }
 
     fn send_error(self: *Endpoint, id: json.Raw, code: i64, message: []const u8) Error!void {
-        scope(self.a) body: List(u8) = .{};
+        var body: List(u8) = .{};
+        defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_error(w.writer(), id, code, message) catch return error.out_of_memory;
         return self.send(body.items);
@@ -359,7 +370,8 @@ const Seen = struct {
 test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON、形状不对；通知按顺序处理" {
     const a = testing.allocator();
     const fs = io.blocking();
-    scope(a) input: List(u8) = .{};
+    var input: List(u8) = .{};
+    defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a = a };
     try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}");
     try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}");
@@ -368,17 +380,21 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     try framing.write(iw.writer(), .content_length, "{not json");
     try framing.write(iw.writer(), .content_length, "[1,2]");
     var src = io.BytesReader.init(input.items);
-    scope(a) output: List(u8) = .{};
+    var output: List(u8) = .{};
+    defer output.deinit(a);
     var ow = io.ListWriter{ .list = &output, .a = a };
     var calc = Calc{};
-    scope ep = Endpoint.init(fs, a, src.reader(), ow.writer(), .content_length);
+    var ep = Endpoint.init(fs, a, src.reader(), ow.writer(), .content_length);
+    defer ep.deinit();
     try ep.run(&calc as Handler);
     try #expect(calc.logged[0..calc.logged_len] == "hi");
 
-    scope arena = mem.Arena.init(a);
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var back = io.BytesReader.init(output.items);
-    scope(a) r = framing.Reader{ .r = back.reader() };
+    var r = framing.Reader{ .r = back.reader() };
+    defer r.deinit(a);
     var sum: i64 = 0;
     var codes: [8]i64 = undefined;
     var ncodes: usize = 0;
@@ -412,9 +428,11 @@ const Echo = struct {
     pub fn write(self: *Echo, bytes: []const u8) io.Error!void {
         self.pending.append_slice(self.a, bytes) catch return error.out_of_memory;
         var src = io.BytesReader.init(self.pending.items);
-        scope(self.a) r = framing.Reader{ .r = src.reader() };
+        var r = framing.Reader{ .r = src.reader() };
+        defer r.deinit(self.a);
         const body = (r.next(self.a, .content_length) catch return) orelse return; // 一条还没写完
-        scope arena = mem.Arena.init(self.a);
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
         const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;
         var out: List(u8) = .{};
         var ow = io.ListWriter{ .list = &out, .a = self.a };
@@ -464,12 +482,14 @@ fn run_ep(ep: *Endpoint, h: Handler) void {
 test "call：发请求等回复（结果和对面的错误）" {
     const a = testing.allocator();
     const fs = io.blocking();
-    scope(a) q = try io.Queue([]u8).init(a, 16);
+    var q = try io.Queue([]u8).init(a, 16);
+    defer q.deinit(a);
     var echo = Echo{ .fs = fs, .a = a, .back = &q };
     defer echo.pending.deinit(a);
     var qr = QueueReader{ .fs = fs, .a = a, .q = &q };
     var calc = Calc{};
-    scope ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
+    var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
+    defer ep.deinit();
     var g = io.Group.init(fs, a);
     try g.spawn(run_ep, .{ &ep, &calc as Handler });
     const r1 = try ep.call(a, "double", 21 as i64, i64);

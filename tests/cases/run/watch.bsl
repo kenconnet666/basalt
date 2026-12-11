@@ -51,7 +51,8 @@ fn path(buf: *[256]u8, dir: []const u8, name: []const u8) ![]const u8 {
 fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
     fs.make_dir("basalt-out") catch {}; // 临时目录放在 basalt-out 下面（已经被 git 忽略）
     fs.make_dir(dir) catch {};
-    scope(fs) w = try io.Watcher.init(fs, a, dir, .{ .recursive = true });
+    var w = try io.Watcher.init(fs, a, dir, .{ .recursive = true });
+    defer w.deinit(fs);
     var seen: Seen = .{};
     var g = io.Group.init(fs, a);
     try g.spawn(writer, .{ fs, dir, &seen });
@@ -92,7 +93,8 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 
 test "事件版" {
     const a = testing.allocator();
-    scope ev = try io.Evented.init(a, .{});
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
     try #expect(!failed);

@@ -133,12 +133,14 @@ test "块的位图和摘要" {
 test "各种换算和照字面算的一致（ASCII、中文、表情、制表符、空行）" {
     const a = testing.allocator();
     for ([_][]const u8{ "", "\n", "abc", "a\n\nb\n", "中文\t😀\n第二行𝄞x\n\n末行" }) |s| {
-        scope(a) r = Rope.from_text(a, null, s);
+        var r = Rope.from_text(a, null, s);
+        defer r.deinit(a);
         try #expect(r.check());
         try #expect(r.equals(s));
         try check_all_positions(&r, s);
     }
-    scope(a) r = Rope.from_text(a, null, "a😀b");
+    var r = Rope.from_text(a, null, "a😀b");
+    defer r.deinit(a);
     try #expect(r.utf16_to_offset(2) == 5); // 代理对中间：取这个字之后
     try #expect(r.clip_offset(2, .left) == 1);
     try #expect(r.clip_offset(2, .right) == 5);
@@ -154,7 +156,8 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     var ref: List(u8) = .{};
     defer ref.deinit(a);
     try ref.append_slice(a, start);
-    scope(a) r = Rope.from_text(a, null, ref.items);
+    var r = Rope.from_text(a, null, ref.items);
+    defer r.deinit(a);
     try #expect(r.check());
     for (0..3000) |round| {
         var lo = random_boundary(&rng, ref.items);
@@ -203,8 +206,10 @@ test "快照和原文互不影响" {
     var rng = Rng{ .s = 99 };
     const text = try random_text(a, &rng, 20000);
     defer mem.free(a, text);
-    scope(a) r = Rope.from_text(a, null, text);
-    scope(a) snap = r.clone(); // O(1)
+    var r = Rope.from_text(a, null, text);
+    defer r.deinit(a);
+    var snap = r.clone(); // O(1)
+    defer snap.deinit(a);
     try #expect(snap.tree.same_root(&r.tree));
     const at = r.clip_offset(100, .left);
     r.insert(a, at, "插入");
@@ -214,23 +219,28 @@ test "快照和原文互不影响" {
     try #expect(snap.equals(text));
     try #expect(snap.check());
     try #expect(r.check());
-    scope(a) expect: List(u8) = .{};
+    var expect: List(u8) = .{};
+    defer expect.deinit(a);
     try expect.append_slice(a, text[0..at]);
     try expect.append_slice(a, "插入");
     try expect.append_slice(a, text[at..]);
-    scope(a) cut: List(u8) = .{};
+    var cut: List(u8) = .{};
+    defer cut.deinit(a);
     try cut.append_slice(a, expect.items[0..lo]);
     try cut.append_slice(a, expect.items[hi..]);
     try #expect(r.equals(cut.items));
-    scope(a) b = snap.clone();
+    var b = snap.clone();
+    defer b.deinit(a);
     b.append(a, &r);
-    scope(a) both: List(u8) = .{};
+    var both: List(u8) = .{};
+    defer both.deinit(a);
     try both.append_slice(a, text);
     try both.append_slice(a, cut.items);
     try #expect(b.equals(both.items));
     try #expect(b.check());
     try #expect(snap.equals(text));
-    scope(a) fresh = Rope.from_text(a, null, cut.items);
+    var fresh = Rope.from_text(a, null, cut.items);
+    defer fresh.deinit(a);
     try #expect(r.same_text(&fresh)); // 分块不同、内容相同
     try #expect(!r.same_text(&snap));
 }
@@ -240,7 +250,8 @@ test "slice、append、按行和按块遍历" {
     var rng = Rng{ .s = 5 };
     const text = try random_text(a, &rng, 5000);
     defer mem.free(a, text);
-    scope(a) r = Rope.from_text(a, null, text);
+    var r = Rope.from_text(a, null, text);
+    defer r.deinit(a);
     for (0..200) |_| {
         var lo = random_boundary(&rng, text);
         var hi = random_boundary(&rng, text);
@@ -249,7 +260,8 @@ test "slice、append、按行和按块遍历" {
             lo = hi;
             hi = t;
         }
-        scope(a) s = r.slice(a, lo, hi);
+        var s = r.slice(a, lo, hi);
+        defer s.deinit(a);
         try #expect(s.check());
         try #expect(s.equals(text[lo..hi]));
         const got = r.text(a, lo, hi);
@@ -258,13 +270,16 @@ test "slice、append、按行和按块遍历" {
     }
     // 拼回去
     const mid = r.clip_offset(1000, .left);
-    scope(a) joined = r.slice(a, 0, mid);
-    scope(a) rest = r.slice(a, mid, r.size());
+    var joined = r.slice(a, 0, mid);
+    defer joined.deinit(a);
+    var rest = r.slice(a, mid, r.size());
+    defer rest.deinit(a);
     joined.append(a, &rest);
     try #expect(joined.check());
     try #expect(joined.same_text(&r));
     // 按行：和照字面切的一样
-    scope(a) lines = r.lines(0);
+    var lines = r.lines(0);
+    defer lines.deinit(a);
     var start: usize = 0;
     var row: u32 = 0;
     while (lines.next(a)) |l| : (row += 1) {
@@ -275,22 +290,28 @@ test "slice、append、按行和按块遍历" {
         start = e + 1;
     }
     try #expect(row == r.line_count());
-    scope(a) from3 = r.lines(3);
+    var from3 = r.lines(3);
+    defer from3.deinit(a);
     const l3 = from3.next(a) orelse return error.no_line;
     const s3 = r.line_start(3);
     try #expect(mem.eql(l3, text[s3..r.line_end(3)]));
     try #expect(from3.last_row() == 3);
     // 按块：正着拼回原文、倒着走回开头；read 给 tree-sitter 用
-    scope(a) forward: List(u8) = .{};
-    scope(a) cs = r.chunks(0);
+    var forward: List(u8) = .{};
+    defer forward.deinit(a);
+    var cs = r.chunks(0);
+    defer cs.deinit(a);
     while (cs.valid()) : (cs.next()) try forward.append_slice(a, cs.text());
     try #expect(mem.eql(forward.items, text));
-    scope(a) back = r.chunks(r.size());
+    var back = r.chunks(r.size());
+    defer back.deinit(a);
     var pieces: usize = 0;
     while (back.valid()) : (back.prev()) pieces += 1;
     try #expect(pieces >= text.len / 128);
-    scope(a) reader = r.chunks(0);
-    scope(a) read_all: List(u8) = .{};
+    var reader = r.chunks(0);
+    defer reader.deinit(a);
+    var read_all: List(u8) = .{};
+    defer read_all.deinit(a);
     var o: usize = 0;
     while (o < r.size()) {
         const v = reader.read(o);
@@ -310,14 +331,16 @@ test "大文本按格点并行建块，块都在 56～128 字节" {
     var rng = Rng{ .s = 3 };
     const text = try random_text(a, &rng, 300000);
     defer mem.free(a, text);
-    scope(a) r = Rope.from_text(a, pool, text);
+    var r = Rope.from_text(a, pool, text);
+    defer r.deinit(a);
     try #expect(r.check());
     try #expect(r.equals(text));
     try #expect(r.summary().* == TextSummary.of(text));
     var lo: usize = 128;
     var hi: usize = 0;
     var n: usize = 0;
-    scope(a) cs = r.chunks(0);
+    var cs = r.chunks(0);
+    defer cs.deinit(a);
     while (cs.valid()) : (cs.next()) {
         lo = #min(lo, cs.text().len);
         hi = #max(hi, cs.text().len);

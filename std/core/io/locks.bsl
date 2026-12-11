@@ -4,10 +4,12 @@
 
     var m: io.Mutex = .{};
     {
-        scope g = m.lock(fs);                   // 等的时候让出协程
+        var g = m.lock(fs);                   // 等的时候让出协程
+        defer g.deinit();
         shared.count += 1;
     }
-    scope(a) q = try io.Queue(Job).init(a, 64);     // 有界：满了 put 等，空了 get 等
+    var q = try io.Queue(Job).init(a, 64);     // 有界：满了 put 等，空了 get 等
+    defer q.deinit(a);
     try q.put(fs, job);                         // 关了是 error.closed
     while (q.get(fs)) |j| run(j);               // 关了、取完是 null
 

@@ -39,7 +39,6 @@ enum class NK : u8 {
     error_lit,  // error.name
     try_expr,
     catch_expr,
-    take_expr,
     call,
     builtin_call,
     binary,
@@ -484,8 +483,6 @@ struct VarDecl : NodeOf<NK::var_decl> {
     Span name_span;
     Node *type = nullptr, *value = nullptr; // 都可以为空（var x: T; 没有初值）
     bool is_const = false, is_pub = false, is_threadlocal = false, is_extern = false;
-    bool is_scope = false;               // scope x = …：块结束时调 x.deinit(…)
-    llvm::ArrayRef<Node *> scope_args;   // scope(a, b) x = … 的 a, b：deinit 的实参
     llvm::ArrayRef<Attr> attrs;
     llvm::ArrayRef<Param> params;        // 类型构造器 const List(T: type) = struct { … }（syntax.md 第 12 节）的参数
     bool is_ctor = false;
@@ -493,14 +490,6 @@ struct VarDecl : NodeOf<NK::var_decl> {
     bool is_test = false;                // test const x = …;：只在测试构建里有（build.md 第 3 节）
     bool is_comptime = false;            // comptime var / comptime const：只在编译期有（类型函数、comptime { … } 里就是普通的变量）
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
-};
-// take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）；take x.a.b：只交出它的一个字段（safety.md 第 1 节）
-struct Take : NodeOf<NK::take_expr> {
-    StringRef name;
-    Span name_span;
-    llvm::ArrayRef<StringRef> path; // 字段的路径（take x 时是空的）
-    llvm::ArrayRef<Span> path_spans;
-    Take(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // where T: Shape（syntax.md 第 12.1 节）：subject 是类型参数（或 I.Item），iface 是接口
 struct WhereItem {

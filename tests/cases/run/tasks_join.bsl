@@ -74,7 +74,8 @@ pub fn main() !void {
     var b = exercise(io.blocking(), "blocking");
     b.run();
 
-    scope ev = try io.Evented.init(a, .{});
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     ev.run(exercise, .{ ev.io(), "evented" });
     try ev.run(nested, .{ ev.io(), a });
 }

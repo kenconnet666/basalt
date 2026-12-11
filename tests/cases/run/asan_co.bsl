@@ -34,14 +34,16 @@ fn overflow() co.Error!void {
 
 pub fn main() !void {
     var sum: u32 = 0;
-    scope c = try co.spawn(.{}, run_deep, .{&sum});
+    var c = try co.spawn(.{}, run_deep, .{&sum});
+    defer c.deinit();
     var rounds: u32 = 0;
     while (!c.is_done()) {
         c.resume();
         rounds += 1;
     }
     io.println($"depth 30 sum {sum} rounds {rounds}");
-    scope bad = try co.spawn(.{}, overflow, .{});
+    var bad = try co.spawn(.{}, overflow, .{});
+    defer bad.deinit();
     bad.resume();
     bad.resume();
 }

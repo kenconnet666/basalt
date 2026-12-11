@@ -18,7 +18,7 @@ fn s(p: P) i32 {
 
 fn d(n: u32) u32 {
     defer io.print("");
-    return #tail d(n); // #error(S011): a defer or a scope release is pending
+    return #tail d(n); // #error(S011): can't run while a defer is pending
 }
 
 fn bytes_len(bytes: []const u8) u32 {

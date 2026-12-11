@@ -29,7 +29,8 @@
             e.walk_to(10); try co.wait_frames(60);
         }
     }
-    scope c = try co.spawn(.{}, patrol, .{ &enemy });
+    var c = try co.spawn(.{}, patrol, .{ &enemy });
+    defer c.deinit();
     c.resume();                                        // 每帧一次；跑到下一次让出或者做完
     // scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑）再放掉栈
 

@@ -171,6 +171,7 @@ pub fn main() !void {
 
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking");
-    scope ev = try io.Evented.init(a, .{});
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     try ev.run(exercise, .{ ev.io(), a, "evented" });
 }

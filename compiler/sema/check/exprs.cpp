@@ -9,10 +9,6 @@ hir::Expr *Checker::expr(const Node *n, Type *expected) {
     if (auto *r = dyn_cast<hir::LocalRef>(e)) {
         r->local->released = true; // 整个当值交出去了（赋给别的、当实参、返回、放进结构体）：S106 不管它了
         r->local->copied = true;
-        if (r->local->is_scope) {
-            const std::string &x = r->local->name;
-            D.error("S022", n->span, "'" + x + "' is a scope variable and can't be copied: hand it over with 'take " + x + "', or pass '&" + x + "'");
-        }
     }
     return coerce(e, expected);
 }
@@ -145,7 +141,6 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
     }
     case NK::try_expr: return try_expr(cast<Try>(n), expected);
     case NK::catch_expr: return catch_expr(cast<Catch>(n), expected);
-    case NK::take_expr: return take_expr(cast<Take>(n));
     case NK::switch_expr: return switch_value(cast<Switch>(n), expected);
     case NK::unsupported: unsupported(n->span, cast<Unsupported>(n)->what); return error_expr(n->span);
     case NK::error_node: return error_expr(n->span);
@@ -628,7 +623,6 @@ hir::Expr *Checker::slice(const SliceExpr *n) {
 }
 
 hir::Expr *Checker::call(const Call *n, Type *expected) {
-    size_t takes = pending_takes_.size();
     // List(u8){}：类型构造器后面的空 {} 是空的字面量（语法上和空的尾随块一样）
     if (auto *tl = dyn_cast_or_null<Lambda>(n->trailing); tl && tl->params.empty() && isa<Block>(tl->body) && cast<Block>(tl->body)->stmts.empty())
         if (Symbol *cs = ctor_symbol(n->callee)) {
@@ -776,8 +770,6 @@ have_fn:
         args.push_back(expr(n->args[k], params[args.size()]));
     }
     while (args.size() < params.size()) args.push_back(W.mods[fn->module]->default_arg(fn, args.size(), params[args.size()]));
-    // 实参里 take 的：调用回来就交出去了；返回错误联合的等 try / catch 看结果
-    if (!isa<ErrorUnionType>(fn->type->ret)) pending_takes_.resize(takes);
     return P.make<hir::Call>(fn->type->ret, n->span, fn, std::move(args));
 }
 
@@ -807,7 +799,6 @@ hir::Expr *Checker::c_vararg(const Node *n) {
 
 // try e：e 是错误时记一处追踪、原样往上交（函数要返回错误联合，错误集要装得下），不是时是它的值
 hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
-    size_t takes = pending_takes_.size();
     hir::Expr *a = check(n->value, is_fn_box(n->value) ? expected : nullptr); // try #fn_box(…)：它要知道是哪种 Fn
     auto *eu = dyn_cast<ErrorUnionType>(a->type);
     if (!eu) {
@@ -827,7 +818,6 @@ hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
     if (fu) {
         hir::Expr *code = coerce(P.make<hir::ErrCode>(eu->set, n->span, ref()), fu->set);
         auto *up = P.make<hir::Block>(n->span);
-        give_back(up, pending_takes_, n->span); // 出错往上交：这句里 take 的都没交成，照样 deinit
         up->stmts.push_back(P.make<hir::ErrTraceStmt>(n->span, false));
         if (pf && pf->result) {
             up->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, pf->result), P.make<hir::ErrWrapErr>(fu, n->span, code)));
@@ -841,18 +831,13 @@ hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
         pre->stmts.push_back(P.make<hir::IfStmt>(n->span, P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref()), up, nullptr));
     }
     hir::Expr *v = eu->payload->kind == TK::void_ ? (hir::Expr *)P.make<hir::Undef>(T.void_t(), n->span) : P.make<hir::ErrValue>(eu->payload, n->span, ref());
-    pending_takes_.resize(takes); // 没出错：交出去了
     return P.make<hir::StmtExpr>(eu->payload, n->span, pre, v);
 }
 
 // e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
 hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
     DepthGuard rt(runtime_depth_);
-    size_t takes = pending_takes_.size();
     hir::Expr *a = check(n->lhs, is_fn_box(n->lhs) ? expected : nullptr);
-    // 左边 take 的：没出错就交出去了，出错时在处理的那段里交回来
-    std::vector<hir::Local *> back(pending_takes_.begin() + takes, pending_takes_.end());
-    pending_takes_.resize(takes);
     auto *eu = dyn_cast<ErrorUnionType>(a->type);
     if (!eu) {
         if (a->type->kind != TK::error) D.error("S002", n->op_span, "'catch' needs an error union on the left, found " + type_name(a->type));
@@ -866,18 +851,11 @@ hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
     auto code = [&] { return P.make<hir::ErrCode>(eu->set, n->span, ref()); };
     if (eu->payload->kind == TK::void_) {
         hir::Stmt *eb = n->capture ? capture_body(n->rhs, *n->capture, code()) : branch(n->rhs);
-        if (!back.empty()) {
-            auto *w = P.make<hir::Block>(n->rhs->span);
-            give_back(w, back, n->span);
-            w->stmts.push_back(eb);
-            eb = w;
-        }
         pre->stmts.push_back(P.make<hir::IfStmt>(n->span, is_err, eb, nullptr));
         return P.make<hir::StmtExpr>(T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
     }
     scopes_.emplace_back();
     auto *eb = P.make<hir::Block>(n->rhs->span);
-    give_back(eb, back, n->span);
     if (n->capture) bind_capture(*n->capture, code(), eb);
     hir::Expr *b = coerce(check(n->rhs, eu->payload), eu->payload);
     scopes_.pop_back();

@@ -703,6 +703,10 @@ void Checker::check_name(StringRef name, Span span, const char *what, bool pasca
 }
 
 // 警告：同一个模板的第二个起的实例里不重复报
+Diag *Checker::weak_warn(StringRef code, Span span, const llvm::Twine &message) {
+    return quiet_warnings_ || allowed(code, span) ? nullptr : &D.hint(code, span, message);
+}
+
 Diag *Checker::warn(StringRef code, Span span, const llvm::Twine &message) {
     return quiet_warnings_ || allowed(code, span) ? nullptr : &D.warning(code, span, message);
 }
@@ -715,6 +719,17 @@ Span Checker::whole_lines(Span s) const {
     while (e < text.size() && (text[e] == ' ' || text[e] == '\t' || text[e] == '\r')) e++;
     if ((b > 0 && text[b - 1] != '\n') || (e < text.size() && text[e] != '\n')) return s; // 同一行还有别的
     return Span{s.file, b, e < text.size() ? e + 1 : e};
+}
+
+std::pair<u32, std::string> Checker::next_line(Span s) const {
+    if (!mod_.src || s.file != mod_.src->id) return {~0u, ""};
+    StringRef text = mod_.src->text;
+    size_t nl = text.find('\n', s.end);
+    u32 at = nl == StringRef::npos ? (u32)text.size() : (u32)nl + 1;
+    size_t bol = text.rfind('\n', s.begin);
+    bol = bol == StringRef::npos ? 0 : bol + 1;
+    StringRef line = text.slice(bol, s.begin);
+    return {at, line.take_while([](char c) { return c == ' ' || c == '\t'; }).str()};
 }
 
 void Checker::check_error_name(StringRef name, Span span) {

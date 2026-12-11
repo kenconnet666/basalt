@@ -338,7 +338,6 @@ private:
             }
             return place(x->value);
         }
-        case hir::EK::take: return place(cast<hir::Take>(e)->ref);
         default: break;
         }
         // 不是位置的值（字段、下标取在临时值上）：算进一个临时的格子
@@ -360,7 +359,7 @@ private:
         case hir::EK::str_const: return str(cast<hir::StrConst>(e)->value);
         case hir::EK::undef: return e->type->kind == TK::void_ || e->type->kind == TK::noreturn ? mk_void() : undef_of(e->type);
         case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload:
-        case hir::EK::err_value: case hir::EK::take: {
+        case hir::EK::err_value: {
             CtVal *p = place(e);
             return p ? *p : CtVal{};
         }
@@ -1272,7 +1271,7 @@ private:
             return Flow::normal;
         }
         case hir::SK::switch_: return switch_stmt(cast<hir::SwitchStmt>(s));
-        case hir::SK::err_trace: case hir::SK::take_state: return Flow::normal;
+        case hir::SK::err_trace: return Flow::normal;
         }
         return Flow::normal;
     }
@@ -1334,7 +1333,6 @@ private:
             }
             if (!tick(w->span)) return Flow::normal;
         }
-        if (w->on_exit) return exec(w->on_exit);
         return Flow::normal;
     }
 

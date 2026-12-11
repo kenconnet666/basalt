@@ -6,7 +6,7 @@
 
 ## 0. 原则
 
-- **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、`scope` 释放、
+- **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、`defer` 释放、
   按 basalt 的习惯起名）→ **底下是系统调用**；中小的、重要的底层（任务池、协程、事件循环、通用分配器、JSON、正则、Unicode）自己用 basalt 写（参考成熟的库），
   大的（Tracy、官方包里的 SQLite、FreeType……）直接调 C，经它们自己留的钩子接上我们的分配器、锁、日志（第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
 - **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。别的 `std.` 包也用语言特性（`await`、协程……），对编译器的要求经 `std.core` 说：`deps` 里写要 `std.core` 的最低版本，它的版本号就是工具链的，等于说要哪个版本以上的编译器（同 Rust 的 `rust-version`、Go 的 `go 1.21`；自己定的写法）。只有编译器认得的东西（`await` 的协议、协程的帧、`builtin`、panic、钩子、运行时）在 `std.core` 里、必须和编译器一起改，所以只锁它；包都用手上的工具链从源码编、不发二进制，编译器改协程的降级不碰别的包，只有语言不兼容的改动才要它们发新的大版本、提高最低的 `std.core`。同步 / 异步不分包：`Io` 是接口值，一份代码阻塞版、事件版都能跑。
@@ -14,7 +14,7 @@
   还在维护；能用我们的 clang 从源码编。
 - **上层的规矩**：
   - 要分配内存的显式收 `Allocator`，要等 IO 的显式收 `Io`（Zig 0.17 的 `std.Io` 同样的做法），没有全局的隐式状态；
-  - 要释放的有 `deinit`，配 `scope` 用；出错返回错误值；
+  - 要释放的有 `deinit`，用的地方紧跟着写 `defer x.deinit(…)`；出错返回错误值；
   - 底层 C 的类型不直接露出来（包一层结构体），要的时候 `.raw` 能拿到，好接别的 C 库；
   - 小函数写成 `inline fn`：展开后生成的 C 就是对底层的直接调用，好猜、没有额外开销。
 
@@ -33,7 +33,7 @@
 
 | 动词 | 意思 | 例子 |
 |---|---|---|
-| `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；`deinit` 配 `scope` | `List(T).init(a)`、`list.deinit(a)` |
+| `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；用的地方 `defer x.deinit(…)` | `List(T).init(a)`、`list.deinit(a)` |
 | `create` / `destroy` | 在分配器里造一个、返回指针；`destroy` 连内存一起放 | `Node.create(a)`、`node.destroy(a)` |
 | `dupe` | 拷一份到分配器里 | `mem.dupe(a, u8, s)` |
 | `clone` | 连里面拥有的东西一起深拷 | `list.clone(a)` |
@@ -78,8 +78,9 @@
 ### 2.1 线程 `std.core.thread`
 
 ```zig
-scope t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths });
-// scope 结束时 join（等它做完）；要拿返回值写 const r = try t.join();；不等它就 t.detach()
+var t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths });
+defer t.deinit();
+// 块结束（defer t.deinit()）时 join（等它做完）；要拿返回值写 const r = try t.join();；不等它就 t.detach()
 
 thread.sleep(.ms(5));                // .ms(5)：Duration.ms(5)（syntax.md 第 5.4 节的"声明字面量"）
 const n = thread.cpu_count();
@@ -90,7 +91,7 @@ std_thread_Thread t = /* … */ std_thread_spawn_app_load_all(a, (std_thread_Opt
                                                             (app_load_all_Args){ &queue, paths });
 /* 里面：参数拷进分配的一块 → CreateThread / pthread_create → 新线程里 SetThreadDescription / pthread_setname_np，
    再调 app_load_all(args->queue, args->paths)，返回值存进线程的那一块，join 时取出 */
-std_thread_Thread_deinit(&t);        /* scope 结束：join */
+std_thread_Thread_deinit(&t);        /* defer 跑到：join */
 ```
 
 - `spawn` 收"函数 + 参数元组"，参数按值拷给新线程；选项：名字、栈大小、优先级、亲和性、是否开"清掉非规格化浮点"（第 4 节）。
@@ -102,8 +103,8 @@ std_thread_Thread_deinit(&t);        /* scope 结束：join */
 | 情况 | 怎么办 |
 |---|---|
 | 起线程失败（资源不够） | 返回 `error.system_resources` |
-| `join` 两次、`join` 已经 `detach` 的 | `Thread` 只能 `join` 或 `detach` 一次：用过以后再用，debug 档 panic；忘了两样都没做，`scope` 结束会 `join` |
-| 线程函数返回了错误、没人 `join` 取 | `detach` 的线程返回错误时打一行日志；`scope` 自动 `join` 时错误交给 `scope` 所在的函数不了（`deinit` 是 `void`），debug 档打警告——要处理就显式 `try t.join()` |
+| `join` 两次、`join` 已经 `detach` 的 | `Thread` 只能 `join` 或 `detach` 一次：用过以后再用，debug 档 panic；忘了两样都没做，`deinit`（`defer`）时会 `join` |
+| 线程函数返回了错误、没人 `join` 取 | `detach` 的线程返回错误时打一行日志；`deinit` 自动 `join` 时错误交给所在的函数不了（`deinit` 是 `void`），debug 档打警告——要处理就显式 `try t.join()` |
 | 主线程返回时还有 `detach` 的线程在跑 | 进程结束，系统直接停掉它们（它们的 `defer` 不跑），文档写明 |
 | 线程退出时还拿着锁 | debug 档 panic，打出是哪把锁、在哪拿的 |
 | 线程名太长 | Linux 只留前 15 个字节（`pthread` 的限制），Windows 完整；`thread.name()` 返回实际设上的 |
@@ -114,7 +115,7 @@ std_thread_Thread_deinit(&t);        /* scope 结束：join */
 
 ### 2.2 锁 `std.core.sync`
 
-锁按用途分四族；**都是全 0 就是没上锁**（`= .{}`，不用 `init` / `deinit`），都返回守卫配 `scope` 用，都有 `try_lock()`、`lock_timeout(dur)`、`lock_until(deadline)`。
+锁按用途分四族；**都是全 0 就是没上锁**（`= .{}`，不用 `init` / `deinit`），都返回守卫，紧跟着写 `defer g.deinit()`，都有 `try_lock()`、`lock_timeout(dur)`、`lock_until(deadline)`。
 慢路径都建在 `WaitOnAddress`（Windows，能等 1 / 2 / 4 / 8 字节）和 futex（Linux，只认 4 字节）上，不用 `SRWLOCK` 和 `pthread_mutex`：
 它们不保证偏向、不能放 1 字节、也接不上我们的调试检查和 Tracy。
 
@@ -127,7 +128,7 @@ std_thread_Thread_deinit(&t);        /* scope 结束：join */
 | `BitLock` | 0 字节 | 借现成整数 / 指针里的一位当锁（比如句柄的最低位） | 原子地置位 / 清位，等待同上；要求那一位平时不用 |
 | `SpinLock` | 4 字节 | 临界区只有几条指令、持有者不会被换下去 | 先读再抢（TTAS）+ `pause` + 指数退避，转够次数让出 CPU；不睡 |
 | `TicketLock` | 8 字节 | 要公平：先来先得，谁也不会一直抢不到 | 取号 / 叫号两个计数 |
-| `QueueLock` | 8 字节 + 每个等待者一个节点 | 很多核一起抢同一把锁（高争用） | MCS 锁：每个等待者在自己的节点上转，不抢同一条缓存行；节点放在守卫里（守卫不能挪，`scope` 本来就不让它挪） |
+| `QueueLock` | 8 字节 + 每个等待者一个节点 | 很多核一起抢同一把锁（高争用） | MCS 锁：每个等待者在自己的节点上转，不抢同一条缓存行；节点放在守卫里（守卫拿到以后不能按值挪走：编译器不查，同 Zig，做的时候写进文档） |
 | `RecursiveMutex` | 16 字节 | 同一个线程要重复拿（接老代码、回调里再进来） | `Mutex` + 持有者 + 次数 |
 
 #### 2.2.2 读写锁
@@ -146,14 +147,17 @@ std_thread_Thread_deinit(&t);        /* scope 结束：join */
 var cache: sync.RwLocked(HashMap(u64, Mesh)) = .{};            // 带数据的读写锁（第 2.2.4 节）
 
 fn find(id: u64) ?Mesh {
-    scope g = cache.read();               // 读锁；块结束自动放
+    var g = cache.read();               // 读锁；块结束自动放
+    defer g.deinit();
     return g.value.get(id);
 }
 
 fn find_or_load(a: mem.Allocator, id: u64) !Mesh {
-    scope r = table.read_upgradable();
+    var r = table.read_upgradable();
+    defer r.deinit();
     if (r.value.get(id)) |m| return m;
-    scope w = r.upgrade();                // 升级成写锁；块结束降回去
+    var w = r.upgrade();                // 升级成写锁；块结束降回去
+    defer w.deinit();
     const m = try load(a, id);
     try w.value.put(a, id, m);
     return m;
@@ -199,7 +203,7 @@ for (;;) {
 #### 2.2.4 带数据的锁
 
 `Locked(T)`、`RwLocked(T)`：锁和它保护的数据放在一起，拿到守卫才碰得到 `g.value`。锁的种类是第二个参数，默认 `Mutex` / `RwLock`：
-`sync.Locked(Stats, sync.SpinLock)`、`sync.RwLocked(Table, sync.FairRwLock)`。守卫离开 `scope` 后再用 `g.value` 是编译错误（守卫不能交出去，同 `scope` 的规矩）。
+`sync.Locked(Stats, sync.SpinLock)`、`sync.RwLocked(Table, sync.FairRwLock)`。守卫放掉（`deinit`）以后再用 `g.value` 是用的人的错（编译器不查，同 Zig）。
 
 #### 2.2.5 无锁结构
 
@@ -325,9 +329,10 @@ fn patrol(e: *Enemy) co.Error!void {
         e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
     }
 }
-scope c = try co.spawn(.{}, patrol, .{ &enemy });   // 函数 + 参数元组（同 thread.spawn），先不跑
+var c = try co.spawn(.{}, patrol, .{ &enemy });   // 函数 + 参数元组（同 thread.spawn），先不跑
+defer c.deinit();
 c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
-// scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑），再放掉栈
+// 块结束（defer c.deinit()）：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑），再放掉栈
 
 // 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }
 ```
@@ -348,7 +353,7 @@ c.resume();                                          // 跑到下一次让出或
 
 | 情况 | 怎么办 |
 |---|---|
-| 销毁一个挂着的协程 | `c.deinit()`（`scope` 结束）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` / `scope` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`scope` 就够） |
+| 销毁一个挂着的协程 | `c.deinit()`（`defer` 跑到）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`defer c.deinit()` 就够） |
 | 让出的函数 | 都返回 `error{canceled}!void`，所以要 `try`：取消靠它一路退出来 |
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
@@ -435,7 +440,8 @@ c.resume();                                          // 跑到下一次让出或
 
 ```zig
 fn serve(io: Io, a: mem.Allocator) !void {
-    scope l = try io.listen_tcp(.{ .port = 8080 });
+    var l = try io.listen_tcp(.{ .port = 8080 });
+    defer l.deinit();
     var limit: io.Semaphore = .{ .permits = 1000 };            // 最多 1000 个连接同时处理
     try io.group(.{}) |g| {
         while (true) {
@@ -448,7 +454,8 @@ fn serve(io: Io, a: mem.Allocator) !void {
 
 fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) !void {
     defer limit.release();
-    scope c = conn;
+    var c = conn;
+    defer c.deinit();
     var buf: [4096]u8 = undefined;
     while (true) {
         const r = try io.select(.{ .data = c.read_op(&buf), .idle = io.sleep_op(.seconds(30)) });
@@ -460,8 +467,10 @@ fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) !v
 }
 
 pub fn main() !void {
-    scope gpa = mem.Gpa.init();
-    scope loop = try io.Evented.init(gpa.allocator());
+    var gpa = mem.Gpa.init();
+    defer gpa.deinit();
+    var loop = try io.Evented.init(gpa.allocator());
+    defer loop.deinit();
     try serve(loop.io(), gpa.allocator());
 }
 ```
@@ -479,7 +488,7 @@ case std_io_Select_app_anon_3_idle: return 0;
 }
 ```
 
-- **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`try` 一路交上去，`scope` / `defer` 照常释放。
+- **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`try` 一路交上去，`defer` 照常释放。
 - **超时**：`io.group(.{ .timeout = .seconds(5) }) |g| { … }`（整组的截止时间），或者单个操作 `io.with_timeout(.seconds(5), fetch, .{ … })`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。
 
@@ -576,7 +585,7 @@ simd.each(8, xs, ys) |x, y| {
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
 - **`std.core.log`**：`log.info($"载入 {path}")`；级别和按模块的开关在编译期过滤（关掉的连参数都不算）；输出能接 Tracy 的消息。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
-- **`std.core.prof`**（第八批做了）：`scope z = prof.zone(#src(), "update");`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
+- **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update"); defer z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
   不开时只走 `builtin.profile` 为假的那支、编译期就去掉，也不链 Tracy。改了写法（自己定的）：区段要写 `#src()`（同 Zig 的 Tracy 接法），
   位置用 Tracy 的 `___tracy_alloc_srcloc_name` 运行时登记。std 自己报的：线程名（`thread.spawn` 的 `.name`）、`mem.Gpa` 的分配和释放。

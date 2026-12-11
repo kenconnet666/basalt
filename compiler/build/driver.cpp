@@ -472,7 +472,7 @@ bool Frontend::check_all(llvm::raw_ostream &diag) {
     for (size_t i = 0; i < units.size(); i++)
         if (units[i].ast.src) file_package[units[i].ast.src->id] = unit_package[i];
     diags.adjust([&](const Diag &d) {
-        if (d.severity != Severity::warning) return Diags::Keep;
+        if (d.severity != Severity::warning && d.severity != Severity::hint) return Diags::Keep;
         if (c_files.count(d.span.file)) return Diags::Drop; // 读 C 头文件生成的（C 的名字不照 basalt 的命名习惯）
         auto it = file_package.find(d.span.file);
         if (it == file_package.end()) return Diags::Keep;

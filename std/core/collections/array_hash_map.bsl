@@ -2,7 +2,8 @@
 保序的哈希表（docs/std.md 第 1 节）：按放进去的顺序排着（entries 直接下标、for），另有一张键 → 下标的 HashMap 来找。
 remove 保序（后面的往前挪，O(n)），swap_remove 不保序（最后一个填过来，O(1)）。全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
-    scope(a) m: ArrayHashMap([]const u8, u32) = .{};
+    var m: ArrayHashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
     try m.put(a, "b", 2);
     for (m.entries.items) |e| …     // 按放进去的顺序
 *//
@@ -31,7 +32,9 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         return self.entries.items;
     }
 
+    // 键对应的值（拷一份；有 deinit 的值不给拷，用 get_ptr）；没有是 null
     pub fn get(self: *const Self, k: K) ?V {
+        if (comptime #has_method(V, "deinit")) #compile_error($"ArrayHashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
         const i = self.index.get(k) orelse return null;
         return self.entries.items[i].value;
     }

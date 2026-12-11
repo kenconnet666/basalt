@@ -29,14 +29,16 @@ fn trim(s: []const u8) []const u8 {
 fn exercise(fs: io.Io, a: mem.Allocator) !void {
     // run：输出、错误、退出码
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
-    scope(a) out = try io.process.run(fs, a, .{ .argv = &argv });
+    var out = try io.process.run(fs, a, .{ .argv = &argv });
+    defer out.deinit(a);
     try #expect(mem.eql(trim(out.stdout), "hello"));
     try #expect(mem.eql(trim(out.stderr), "oops"));
     try #expect(out.code == 3);
 
     // 输出很多：两个管道一起读，不会卡住
     var big = shell("for /l %i in (1,1,3000) do @echo line %i& echo err %i 1>&2", "i=0; while [ $i -lt 3000 ]; do echo line $i; echo err $i 1>&2; i=$((i+1)); done");
-    scope(a) lots = try io.process.run(fs, a, .{ .argv = &big });
+    var lots = try io.process.run(fs, a, .{ .argv = &big });
+    defer lots.deinit(a);
     try #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000);
 
     // stdin 接管道：写进去、关掉，子进程原样写回来
@@ -59,7 +61,8 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     // cwd：在指定的目录里跑
     const dir = if (builtin.os == .windows) "C:\\Windows" else "/tmp";
     var pwd = shell("cd", "pwd");
-    scope(a) here = try io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir });
+    var here = try io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir });
+    defer here.deinit(a);
     try #expect(mem.eql(trim(here.stdout), dir));
 
     // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
@@ -82,7 +85,8 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 
 test "事件版" {
     const a = testing.allocator();
-    scope ev = try io.Evented.init(a, .{});
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
     try #expect(!failed);

@@ -30,15 +30,18 @@ fn count(s: *Shared, n: u64) u64 {
         _ = s.hits.fetch_add(1, .relaxed);
         sum += i;
         {
-            scope g = s.m.lock();
+            var g = s.m.lock();
+            defer g.deinit();
             s.plain += 1;
         }
         {
-            scope g = s.stats.lock();
+            var g = s.stats.lock();
+            defer g.deinit();
             g.value.* += 1;
         }
         {
-            scope g = s.spin.lock();
+            var g = s.spin.lock();
+            defer g.deinit();
             s.spun += 1;
         }
     }
@@ -48,11 +51,13 @@ fn count(s: *Shared, n: u64) u64 {
 fn rw_work(s: *Shared, n: u32) void {
     for (0..n) |i| {
         if (i % 4 == 0) {
-            scope w = s.rw.write();
+            var w = s.rw.write();
+            defer w.deinit();
             w.value.* += 1;
             w.value.* += 1; // 写的时候没人读：读到的永远是偶数
         } else {
-            scope r = s.rw.read();
+            var r = s.rw.read();
+            defer r.deinit();
             if (r.value.* % 2 != 0) _ = s.bad_reads.fetch_add(1, .relaxed);
         }
     }
@@ -67,14 +72,16 @@ const Queue = struct {
 
 fn producer(q: *Queue) void {
     for (0..10) |_| {
-        scope g = q.m.lock();
+        var g = q.m.lock();
+        defer g.deinit();
         q.items += 1;
         q.c.signal();
     }
 }
 
 fn consumer(q: *Queue) void {
-    scope g = q.m.lock();
+    var g = q.m.lock();
+    defer g.deinit();
     while (q.taken < 10) {
         while (q.items == 0) q.c.wait(&g);
         q.items -= 1;
@@ -133,18 +140,24 @@ pub fn main() !void {
     io.println($"mutex {s.plain} locked {s.stats.value} spin {s.spun}");
 
     {
-        scope r1 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
-        scope r2 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
-        scope r3 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
-        scope r4 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        var r1 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        defer r1.deinit();
+        var r2 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        defer r2.deinit();
+        var r3 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        defer r3.deinit();
+        var r4 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        defer r4.deinit();
     }
     const ok: []const u8 = if (s.bad_reads.load(.seq_cst) == 0) "ok" else "BAD";
     io.println($"rw {s.rw.value} readers {ok}");
 
     var q = Queue{};
     {
-        scope c = try thread.spawn(a, .{}, consumer, .{&q});
-        scope p = try thread.spawn(a, .{}, producer, .{&q});
+        var c = try thread.spawn(a, .{}, consumer, .{&q});
+        defer c.deinit();
+        var p = try thread.spawn(a, .{}, producer, .{&q});
+        defer p.deinit();
     }
     var g = Gate{};
     gate_for_once = &g;
@@ -163,7 +176,8 @@ pub fn main() !void {
     g.latch.wait();
     var e = sync.Event{};
     {
-        scope t = try thread.spawn(a, .{}, set_later, .{&e});
+        var t = try thread.spawn(a, .{}, set_later, .{&e});
+        defer t.deinit();
         e.wait();
     }
     const ev: []const u8 = if (e.is_set()) "ok" else "BAD";

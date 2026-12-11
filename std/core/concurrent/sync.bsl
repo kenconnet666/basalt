@@ -3,11 +3,13 @@
 
     var m: sync.Mutex = .{};
     {
-        scope g = m.lock();          // 块结束自动放
+        var g = m.lock();          // 块结束自动放
+        defer g.deinit();
         …
     }
     var stats: sync.Locked(Stats) = .{ .value = .{} };
-    scope g = stats.lock();
+    var g = stats.lock();
+    defer g.deinit();
     g.value.hits += 1;
 
 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
@@ -106,10 +108,15 @@ pub const Mutex = struct {
     };
 
     pub fn lock(self: *Mutex) Guard {
+        self.lock_raw();
+        return .{ .m = self };
+    }
+
+    // 拿锁、不要守卫：自己和 unlock 配对（C 的钩子、Condition.wait_raw 用；一般用 lock）
+    pub fn lock_raw(self: *Mutex) void {
         tsan_pre_lock(self, 0);
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) _ = self.lock_slow(null); // 没有期限：一定拿到
         tsan_post_lock(self, 0);
-        return .{ .m = self };
     }
 
     pub fn try_lock(self: *Mutex) ?Guard {
@@ -220,10 +227,7 @@ pub const RwLock = struct {
         l: *RwLock,
 
         pub fn deinit(self: *ReadGuard) void {
-            tsan_pre_unlock(self.l, tsan_read);
-            const left = #atomic_rmw(&self.l.state, .sub, 1, .release) - 1;
-            if (left == 0) futex_wake(&self.l.state, true); // 最后一个读者走了：叫醒等着的写者
-            tsan_post_unlock(self.l, tsan_read);
+            self.l.unlock_read();
         }
     };
 
@@ -231,14 +235,17 @@ pub const RwLock = struct {
         l: *RwLock,
 
         pub fn deinit(self: *WriteGuard) void {
-            tsan_pre_unlock(self.l, 0);
-            #atomic_store(&self.l.state, 0, .release);
-            futex_wake(&self.l.state, true);
-            tsan_post_unlock(self.l, 0);
+            self.l.unlock_write();
         }
     };
 
     pub fn read(self: *RwLock) ReadGuard {
+        self.read_raw();
+        return .{ .l = self };
+    }
+
+    // 拿读锁、不要守卫：自己和 unlock_read 配对（C 的钩子用；一般用 read）
+    pub fn read_raw(self: *RwLock) void {
         tsan_pre_lock(self, tsan_read);
         defer tsan_post_lock(self, tsan_read);
         while (true) {
@@ -249,7 +256,14 @@ pub const RwLock = struct {
             }
             _ = futex_wait(&self.state, s, null);
         }
-        return .{ .l = self };
+    }
+
+    // 放读锁（一般经 ReadGuard 的 deinit）
+    pub fn unlock_read(self: *RwLock) void {
+        tsan_pre_unlock(self, tsan_read);
+        const left = #atomic_rmw(&self.state, .sub, 1, .release) - 1;
+        if (left == 0) futex_wake(&self.state, true); // 最后一个读者走了：叫醒等着的写者
+        tsan_post_unlock(self, tsan_read);
     }
 
     pub fn try_read(self: *RwLock) ?ReadGuard {
@@ -264,6 +278,12 @@ pub const RwLock = struct {
     }
 
     pub fn write(self: *RwLock) WriteGuard {
+        self.write_raw();
+        return .{ .l = self };
+    }
+
+    // 拿写锁、不要守卫：自己和 unlock_write 配对（C 的钩子用；一般用 write）
+    pub fn write_raw(self: *RwLock) void {
         tsan_pre_lock(self, 0);
         defer tsan_post_lock(self, 0);
         _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
@@ -273,7 +293,14 @@ pub const RwLock = struct {
             if (s != 0) _ = futex_wait(&self.state, s, null);
         }
         _ = #atomic_rmw(&self.writers_waiting, .sub, 1, .relaxed);
-        return .{ .l = self };
+    }
+
+    // 放写锁（一般经 WriteGuard 的 deinit）
+    pub fn unlock_write(self: *RwLock) void {
+        tsan_pre_unlock(self, 0);
+        #atomic_store(&self.state, 0, .release);
+        futex_wake(&self.state, true);
+        tsan_post_unlock(self, 0);
     }
 
     pub fn try_write(self: *RwLock) ?WriteGuard {
@@ -312,7 +339,7 @@ pub const Condition = struct {
         const s = #atomic_load(&self.seq, .relaxed);
         m.unlock();
         const woke = futex_wait(&self.seq, s, ns);
-        _ = m.lock();
+        m.lock_raw();
         return woke;
     }
 

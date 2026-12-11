@@ -12,14 +12,18 @@ var b: sync.Mutex = .{};
 var n: u32 = 0;
 
 fn a_then_b() void {
-    scope ga = a.lock();
-    scope gb = b.lock();
+    var ga = a.lock();
+    defer ga.deinit();
+    var gb = b.lock();
+    defer gb.deinit();
     n += 1;
 }
 
 fn b_then_a() void {
-    scope gb = b.lock();
-    scope ga = a.lock();
+    var gb = b.lock();
+    defer gb.deinit();
+    var ga = a.lock();
+    defer ga.deinit();
     n += 1;
 }
 

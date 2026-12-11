@@ -157,6 +157,11 @@ void Diags::adjust(llvm::function_ref<Action(const Diag &)> f) {
     list_ = std::move(kept);
 }
 
+Diag &Diags::hint(StringRef code, Span span, const llvm::Twine &message) {
+    list_.push_back({Severity::hint, code.str(), span, message.str(), {}, {}});
+    return list_.back();
+}
+
 void Diags::note(Span span, const llvm::Twine &message) {
     if (list_.empty()) return;
     list_.back().notes.push_back({Severity::note, "", span, message.str(), {}, {}});
@@ -166,7 +171,11 @@ namespace {
 
 DiagFormat current_format = DiagFormat::text;
 
-const char *severity_name(Severity s) { return s == Severity::error ? "error" : s == Severity::warning ? "warning" : "note"; }
+const char *severity_name(Severity s) {
+    return s == Severity::error ? "error" : s == Severity::warning ? "warning" : s == Severity::hint ? "hint" : "note";
+}
+
+bool hints_on = false;
 
 // llvm::json 只收合法的 UTF-8（源码里坏掉的字节可能被引进说明里）
 std::string utf8(StringRef s) { return llvm::json::isUTF8(s) ? s.str() : llvm::json::fixUTF8(s); }
@@ -217,6 +226,8 @@ void json_diag(llvm::json::OStream &j, const Sources &src, const Diag &d) {
 } // namespace
 
 void set_diag_format(DiagFormat f) { current_format = f; }
+void set_show_hints(bool on) { hints_on = on; }
+bool show_hints() { return hints_on; }
 DiagFormat diag_format() { return current_format; }
 
 Report::~Report() {
@@ -271,7 +282,8 @@ void Diags::render_one(llvm::raw_ostream &os, const Diag &d, bool is_note) const
 }
 
 void Diags::render(llvm::raw_ostream &os) const {
-    for (const Diag &d : list_) render_one(os, d);
+    for (const Diag &d : list_)
+        if (d.severity != Severity::hint || hints_on) render_one(os, d);
 }
 
 TEST("源文件：行列按码点数，诊断带源码行和 ^") {

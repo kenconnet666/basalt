@@ -123,7 +123,8 @@ pub fn main() !void {
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking", 50);
 
-    scope ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
+    var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
+    defer ev.deinit();
     try ev.run(exercise, .{ ev.io(), a, "evented", 10000 as u32 });
     try ev.run(cancel_case, .{ ev.io(), a });
     const r = ev.run(add_later, .{ ev.io(), 20 as u32 });

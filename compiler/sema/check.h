@@ -90,16 +90,21 @@ struct CheckOptions {
 // 编译器认的属性（@inline、@derive……，syntax.md 第 4.1 节；LSP 的补全也用）
 llvm::ArrayRef<StringRef> attribute_names();
 
-// 警告的种类（S101～S108，下标是编号的最后一位减一）：package.jsonc 的 "warnings" 和 @allow(.种类) 用的名字（build.md 第 4.5 节）
-inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "scope"};
+// 警告的种类：package.jsonc 的 "warnings" 和 @allow(.种类) 用的名字（build.md 第 4.5 节）
+inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc"};
 inline constexpr size_t kWarningKindCount = sizeof(kWarningKinds) / sizeof(kWarningKinds[0]);
-// 警告编号（"S103"）或者种类的名字（"unused"）→ 下标；都不是给 -1
+// 警告（和弱警告）的编号 → 种类的下标：几个编号能是同一种（资源的 S106、S110～S113 都是 deinit）；S109（建议 scope）随 scope 去掉了
+inline constexpr std::pair<const char *, int> kWarningCodes[] = {
+    {"S101", 0}, {"S102", 1}, {"S103", 2}, {"S104", 3}, {"S105", 4}, {"S106", 5}, {"S107", 6},
+    {"S108", 7}, {"S110", 5}, {"S111", 5}, {"S112", 5}, {"S113", 5},
+};
+// 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 -1
 inline int warning_kind(StringRef code_or_name) {
     for (size_t i = 0; i < kWarningKindCount; i++)
         if (code_or_name == kWarningKinds[i]) return (int)i;
-    unsigned k = 0;
-    if (!code_or_name.consume_front("S10") || code_or_name.getAsInteger(10, k) || k < 1 || k > kWarningKindCount) return -1;
-    return (int)k - 1;
+    for (const auto &[code, kind] : kWarningCodes)
+        if (code_or_name == code) return kind;
+    return -1;
 }
 // 编译器认的内建（#名字，syntax.md 第 11 节；LSP 的补全用）。加了新内建也加进这里：单元测试查表里的检查器都认得
 llvm::ArrayRef<StringRef> builtin_names();
@@ -111,8 +116,5 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
 // 只有一个文件的程序（单元测试用）
 std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags);
 
-// 检查器内部（handover.cpp）：一个有 scope 变量的函数查完以后，按路径查交出去的变量，
-// 分支汇合时只有一部分路交了的在没交的路上补释放（改 HIR）
-void check_handover(hir::Program &prog, hir::Function &fn, Diags &diags);
 
 } // namespace bs

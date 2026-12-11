@@ -15,7 +15,7 @@ docs/          plan（进度）、syntax、llvm、build、std、daemon、compile
 compiler/      编译器（C++）
   syntax/      源文件和诊断（source）、记号（token.h）、词法（lexer）、语法树（ast.h）、语法（parser）
   sema/        类型表（types）、检查过的中间表示（hir.h：basalt 自己的，带类型、和写法一一对应）、对外的检查接口（check.h）、
-               编译期求值（comptime：检查时解释 HIR）、scope 变量交出去的路径检查（handover：在汇合处补释放）
+               编译期求值（comptime：检查时解释 HIR）
     check/     检查器（语法树 → HIR）：checker.h 是一个模块一个 Checker 的声明，成员函数按领域分文件——module（名字和 import、入口）、
                resolve（声明的解析）、generics（泛型、接口）、types（类型表达式、常量、转换）、stmts（语句）、control（循环、switch、
                走不走得到）、exprs（表达式）、operators（运算符和重载）、attrs（属性、@derive、@delegate、位排）、format（插值字符串：fmt.Interp、#write 展开、洞的格式）、meta（编译期、内建、
@@ -96,8 +96,6 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   错误：错误集的值是 `i16`（全程序按名字排序从 1 编号，检查完才定，HIR 里记名字、生成时查）；`E!void` 就是错误编号（0 是没错），
   标量的 `E!T` 是成对的（值, 错误编号），别的是内存里的 `{ T, i16 }`；出错时值那一半是 0。`errdefer` 按出口分：正常离开不跑、
   返回错误时跑、不知道的（`return f()`）按返回值里的错误编号判。
-  `scope x` 就是 `x` 加一个归它的 `defer x.deinit(…)`；交出去（HIR 的 `Take`、交回来是 `TakeState`）生成时按路径记，出口跳过交出去的那些的 `deinit`，没有运行时的标志位；
-  汇合的几条路状态一样由 `sema/handover.cpp` 保证（没交的路补释放，条件不成立出循环的路补在 `WhileStmt::on_exit`）。
   调用：标量直接传（`noundef`），成对的（切片、标量的 `?T`）拆成两个参数、返回两个值的结构体（放寄存器），
   结构体 / 数组 / 联合 / 内存里的 `?T` 传调用方拷贝的地址、返回走 `sret`。
 - **生成 IR 照 [llvm.md](llvm.md) 第 7 节的规矩**（LLVM 给前端作者的建议逐条对照）：alloca 都在入口块、不造聚合类型的值、不整字节的类型在内存里扩成整字节、
@@ -153,5 +151,5 @@ C23 那版整个在 `C:\code\basalt-c`（标签 `c-final`；常驻进程和直�
 - 在 `hello.bsl` 上用 lldb 下断点能停，单步按 `.bsl` 的行走，局部变量照原名能看；
 - `ci.ps1` 两个平台全过；用例优化完的 IR 再过一遍 O2 不再变小（llvm.md 第 7 节的自查）。
 
-**不在第一批**（后面按批加，记在 plan.md）：错误和可选的全套、`scope`、枚举 / 联合 / `switch`、泛型、接口、lambda 和尾随块、查询写法、插值字符串、编译期、
+**不在第一批**（后面按批加，记在 plan.md）：错误和可选的全套、枚举 / 联合 / `switch`、泛型、接口、lambda 和尾随块、查询写法、插值字符串、编译期、
 `@derive`、包和依赖、读 C 头文件和导出给 C、钩子、std 的其余部分、协程、热重载、常驻进程、LSP。

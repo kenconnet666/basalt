@@ -26,16 +26,10 @@ struct Local {
     bool is_mut = false;   // var
     bool is_param = false;
     bool hidden = false;   // 编译器自己加的（for 的下标、长度）：不进调试信息
-    bool is_scope = false; // scope 变量：块结束时调 deinit，能交出去（syntax.md 第 10.1 节）
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）
     bool used = false, released = false;
-    bool copied = false, reassigned = false; // 整个当值用过（按值当实参、赋给别的、返回）、整个重新赋过值：S109 只在两样都没有时建议改成 scope
+    bool copied = false, reassigned = false; // 整个当值用过（按值当实参、赋给别的、返回）、整个重新赋过值：S110 / S111 只在没整个交出去时建议挪 defer
     const Local *points_to = nullptr; // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
-    // 字段级 take（safety.md 第 1 节）：scope 变量交出过字段时，它和交出过的字段各有一个“格子”（隐藏的 Local，只当交没交出去的记号）；
-    // slot_parent 是外面那一层（最外层是那个 scope 变量本身），slot_field 是在外面那一层里的第几个字段，slots 是里面一层交出过的
-    Local *slot_parent = nullptr;
-    unsigned slot_field = 0;
-    std::vector<Local *> slots;
     unsigned param_index = 0;
     unsigned align = 0; // @align(64)；0 是类型自己的
 };
@@ -133,7 +127,6 @@ enum class EK : u8 {
     err_code,
     err_value,
     current_error,
-    take,
     expect,
     size_of,
     make_iface,
@@ -378,12 +371,6 @@ struct SizeOf : ExprOf<EK::size_of> {
     bool align;
     SizeOf(Type *t, Span s, Type *o, bool a) : ExprOf(t, s), of(o), align(a) {}
 };
-// take x（return x 也是）：值就是 x；从这里起这条路上 x 交出去了，出口不再 deinit（交给的函数返回错误时由 TakeState 交回来）
-struct Take : ExprOf<EK::take> {
-    Local *local;
-    Expr *ref; // x 的 LocalRef：生成时照它取值、取位置
-    Take(Span s, Local *l, Expr *r) : ExprOf(l->type, s), local(l), ref(r) {}
-};
 // lambda / 具名函数当 Fn 的值：（函数, 上下文）；ctx 为空是没有上下文（空指针）
 struct MakeClosure : ExprOf<EK::make_closure> {
     Function *fn;
@@ -506,7 +493,7 @@ struct StmtExpr : ExprOf<EK::stmt_expr> {
 
 // ---------------------------------------------------------------- 语句
 
-enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, unreachable, same_len, switch_, err_trace, take_state, yield };
+enum class SK : u8 { expr, var, assign, compound_assign, block, if_, while_, break_, continue_, return_, defer, unreachable, same_len, switch_, err_trace, yield };
 
 struct Stmt {
     SK kind;
@@ -556,7 +543,6 @@ struct WhileStmt : StmtOf<SK::while_> {
     Expr *cond = nullptr; // 为空：一直转（或者 once）
     Stmt *cont = nullptr; // continue 先跳到这里
     Stmt *body = nullptr;
-    Stmt *on_exit = nullptr; // 条件不成立、出循环的那条路上先跑的（只在 break 的路上交出去时，这条路上释放，handover.cpp 补的）
     bool once = false;    // 带标签的块：体走完就出来
     // 循环的属性（llvm.loop 元数据）：unroll 0 不管、-1 整个展开、n 展开 n 次（1 是不展开）；vectorize -1 不管、0 不要、1 要（宽度 vector_width，0 是自己挑）
     int unroll = 0, vectorize = -1;
@@ -589,14 +575,7 @@ struct YieldStmt : StmtOf<SK::yield> {
 struct DeferStmt : StmtOf<SK::defer> {
     Stmt *body;
     bool on_error = false;     // errdefer：只在出错离开时跑
-    Local *owner = nullptr;    // scope 变量的 deinit：这条路上它交出去了就不跑
     DeferStmt(Span s, Stmt *b, bool err = false) : StmtOf(s), body(b), on_error(err) {}
-};
-// scope 变量交没交出去：taken = false 是又回到手里（交给的函数返回了错误），true 跟在汇合前补的释放后面（不生成代码）
-struct TakeState : StmtOf<SK::take_state> {
-    Local *local;
-    bool taken;
-    TakeState(Span s, Local *l, bool t) : StmtOf(s), local(l), taken(t) {}
 };
 // 错误返回追踪（第 10.2 节，debug 档）：return error.x 从头记（begin），try 往上交时接着记
 struct ErrTraceStmt : StmtOf<SK::err_trace> {

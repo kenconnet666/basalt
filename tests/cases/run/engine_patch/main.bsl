@@ -15,7 +15,8 @@ const Edit = patch.Edit;
 test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     const a = testing.allocator();
     // 在 2 插 3 个字；把 [6, 9) 换成 1 个字
-    scope(a) p = try Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 }, Edit{ .old_start = 6, .old_end = 9, .new_start = 9, .new_end = 10 } });
+    var p = try Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 }, Edit{ .old_start = 6, .old_end = 9, .new_start = 9, .new_end = 10 } });
+    defer p.deinit(a);
     try #expect(p.map(1, .left) == 1);
     try #expect(p.map(2, .left) == 2);
     try #expect(p.map(2, .right) == 5);
@@ -25,7 +26,8 @@ test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     try #expect(p.map(7, .left) == 9);
     try #expect(p.map(9, .left) == 10);
     try #expect(p.map(20, .right) == 21);
-    scope(a) inv = try p.invert(a);
+    var inv = try p.invert(a);
+    defer inv.deinit(a);
     try #expect(inv.map(5, .left) == 2);
     try #expect(inv.map(10, .left) == 9);
 }
@@ -54,7 +56,8 @@ fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) !Patch {
     sort_small(cuts[0 .. 2 * n]);
     var p = Patch{};
     errdefer p.deinit(a);
-    scope(a) out: List(u8) = .{};
+    var out: List(u8) = .{};
+    defer out.deinit(a);
     var pos: usize = 0;
     var k: usize = 0;
     while (k + 1 < 2 * n) : (k += 2) {
@@ -87,7 +90,8 @@ fn sort_small(xs: []usize) void {
 
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
 fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) !bool {
-    scope(a) out: List(u8) = .{};
+    var out: List(u8) = .{};
+    defer out.deinit(a);
     var pos: usize = 0;
     for (p.edits.items) |e| {
         try out.append_slice(a, old_text[pos..e.old_start]);
@@ -102,14 +106,20 @@ test "随机组合和逐个应用的结果一致" {
     const a = testing.allocator();
     var rng = Rng{ .s = 11 };
     for (0..500) |_| {
-        scope(a) s0: List(u8) = .{};
+        var s0: List(u8) = .{};
+        defer s0.deinit(a);
         for (0..rng.below(40)) |_| try s0.push(a, 'a' + (rng.below(26) as u8));
-        scope(a) s1 = try s0.clone(a);
-        scope(a) p1 = try random_edits(a, &rng, &s1);
+        var s1 = try s0.clone(a);
+        defer s1.deinit(a);
+        var p1 = try random_edits(a, &rng, &s1);
+        defer p1.deinit(a);
         try #expect(try applies(a, &p1, s0.items, s1.items));
-        scope(a) s2 = try s1.clone(a);
-        scope(a) p2 = try random_edits(a, &rng, &s2);
-        scope(a) c = try p1.compose(a, &p2);
+        var s2 = try s1.clone(a);
+        defer s2.deinit(a);
+        var p2 = try random_edits(a, &rng, &s2);
+        defer p2.deinit(a);
+        var c = try p1.compose(a, &p2);
+        defer c.deinit(a);
         try #expect(try applies(a, &c, s0.items, s2.items));
         // 段外的位置：组合后映射 = 先后映射
         for (0..s0.len() + 1) |o| {

@@ -59,6 +59,7 @@ static int usage() {
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n"
                     "run / build / test / bench / fuzz also take --format=json: diagnostics as one JSON object per line\n"
+                    "and --hints: also show weak warnings (suggestions such as S111)\n"
                     "test / check / build on a folder with basalt.workspace.jsonc (or no path in one) run every member\n";
     return 2;
 }
@@ -213,6 +214,7 @@ int main(int argc, char **argv) {
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
         else if (a == "--format=json") set_diag_format(DiagFormat::json); // 诊断一条一行 JSON（给 CI 和别的工具读）
         else if (a == "--format=text") set_diag_format(DiagFormat::text);
+        else if (a == "--hints") set_show_hints(true); // 也显示弱警告（S111 这类）
         else if (a == "--minimize" && cmd == "fuzz") minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;

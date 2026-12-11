@@ -13,7 +13,8 @@ import engine.diff;
 // 按段把 a 改成 b，查段确实把一边变成另一边；返回改动的记号数
 fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize {
     const al = testing.allocator();
-    scope(al) out: List(u32) = .{};
+    var out: List(u32) = .{};
+    defer out.deinit(al);
     var pos: usize = 0;
     var changed: usize = 0;
     for (hunks) |h| {
@@ -64,9 +65,11 @@ test "随机序列上 Myers 最短、histogram 正确" {
     const al = testing.allocator();
     var rng = Rng{ .s = 17 };
     for (0..400) |_| {
-        scope(al) a: List(u32) = .{};
+        var a: List(u32) = .{};
+        defer a.deinit(al);
         for (0 .. rng.next() % 60) |_| try a.push(al, rng.next() % 8);
-        scope(al) b = try a.clone(al);
+        var b = try a.clone(al);
+        defer b.deinit(al);
         for (0 .. rng.next() % 6) |_| { // 在 a 上做几处增删改
             const at: usize = if (b.len() == 0) 0 else rng.next() % (b.len() as u32);
             const op = rng.next() % 3;
@@ -111,13 +114,17 @@ test "按行：改动集中在真正改了的行" {
     defer mem.free(al, e3);
     try #expect(e3.len == 0);
     // 公共头尾按字节去掉后行号、偏移照样对
-    scope(al) head: List(u8) = .{};
+    var head: List(u8) = .{};
+    defer head.deinit(al);
     for (0..1000) |_| try head.push(al, 'h');
     try head.push(al, '\n');
-    scope(al) tail: List(u8) = .{};
+    var tail: List(u8) = .{};
+    defer tail.deinit(al);
     for (0..1000) |_| try tail.push(al, 't');
-    scope(al) x: List(u8) = .{};
-    scope(al) y: List(u8) = .{};
+    var x: List(u8) = .{};
+    defer x.deinit(al);
+    var y: List(u8) = .{};
+    defer y.deinit(al);
     for ([_][]const u8{ head.items, head.items, "old\n", tail.items }) |part| try x.append_slice(al, part);
     for ([_][]const u8{ head.items, head.items, "new\n", tail.items }) |part| try y.append_slice(al, part);
     const big = try diff.lines(al, x.items, y.items, .histogram);

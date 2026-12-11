@@ -64,6 +64,28 @@ void Checker::shadow_expr(const Node *n) {
     fn_locals_.resize(locals);
 }
 
+bool Checker::resource_type(Type *t) {
+    auto *nt = dyn_cast_or_null<NamedType>(t);
+    return nt && nt->methods.count("deinit");
+}
+
+// 值是不是从别处复制来的（还归那里管）：字段、元素、*p、联合的载荷、全局变量
+const char *Checker::copied_from(const hir::Expr *e) {
+    while (e) {
+        switch (e->kind) {
+        case hir::EK::cast: e = cast<hir::Cast>(e)->value; continue;
+        case hir::EK::opt_value: e = cast<hir::OptValue>(e)->opt; continue;
+        case hir::EK::field: return "the struct it's a field of";
+        case hir::EK::index: return "the array or slice it's an element of";
+        case hir::EK::deref: return "the place the pointer points to";
+        case hir::EK::payload: return "the union it came out of";
+        case hir::EK::global: return "the global variable";
+        default: return nullptr; // 别的局部变量：var b = a; 多半是把 a 交给 b（Zig 也这样），不算复制
+        }
+    }
+    return nullptr;
+}
+
 hir::Local *Checker::declare_local(StringRef name, Span span, Type *type, bool is_mut) {
     auto *l = P.make<hir::Local>();
     l->name = name.str();
@@ -397,7 +419,7 @@ hir::Expr *Checker::await_awaiter(hir::Expr *x, const Await *n) {
 // 函数体里 return / try / errdefer 看的类型：任务是它的结果（返回类型 co.Task(T) 里只放句柄），别的就是返回类型
 Type *Checker::body_ret(const hir::Function *fn) { return fn->promise ? fn->output : fn->type->ret; }
 
-// 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；有 scope 变量的查交出去的路径
+// 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错
 void Checker::finish_body(hir::Function *fn, Span body_span, StringRef name) {
     hir::Block *body = fn->body;
     Type *ret = body_ret(fn);
@@ -412,10 +434,8 @@ void Checker::finish_body(hir::Function *fn, Span body_span, StringRef name) {
         if (ret->kind == TK::noreturn) D.error("S014", end, "a noreturn function must not reach its end");
         else D.error("S014", end, "'" + name + "' returns " + type_name(ret) + " but this path reaches the end without 'return'");
     }
-    if (has_scope_) check_handover(P, *fn, D);
     warn_locals(fn);
-    has_scope_ = false;
-    pending_takes_.clear();
+    release_defers_.clear();
     scopes_.clear();
     cur_fn_ = nullptr;
 }
@@ -425,12 +445,11 @@ void Checker::warn_locals(hir::Function *fn) {
     if (D.errors() > body_errors_) { // 有错的函数不报：出错的表达式里用到的变量没记上，报了是连着的假警告
         fn_locals_.clear();
         owned_locals_.clear();
-        scope_hints_.clear();
+        release_hints_.clear();
         return;
     }
     auto unused = [&](hir::Local *l, const char *what) {
-        // scope 变量块结束时 deinit 就是它的用处（scope lock = m.lock(); 这样的守卫）
-        if (l->used || l->is_scope || l->hidden || l->name.empty() || l->name[0] == '_' || l->type->kind == TK::error) return;
+        if (l->used || l->hidden || l->name.empty() || l->name[0] == '_' || l->type->kind == TK::error) return;
         Diag *d = warn("S103", l->span, std::string(what) + "'" + l->name + "' is never used (write '_ = " + l->name + ";', or name it '_" + l->name + "' if that's on purpose)");
         std::string text = source_text(l->span); // 名字在位置的开头（参数 x: T）或结尾（捕获 |*x|）
         u32 at = text.starts_with(l->name) ? l->span.begin : text.ends_with(l->name) ? l->span.end - (u32)l->name.size() : ~0u;
@@ -438,11 +457,10 @@ void Checker::warn_locals(hir::Function *fn) {
     };
     for (hir::Local *p : fn->params) unused(p, "parameter ");
     for (hir::Local *l : fn_locals_) unused(l, "");
-    warn_scope_hints();
+    warn_release_hints();
     for (hir::Local *l : owned_locals_) {
-        if (!l->used || l->released || l->is_scope) continue;
-        warn("S106", l->span, "'" + l->name + "' has a 'deinit' but is never released: declare it with 'scope', add 'defer " + l->name +
-                                      ".deinit()', or hand it over");
+        if (!l->used || l->released) continue;
+        warn("S106", l->span, "'" + l->name + "' has a 'deinit' but is never released: add 'defer " + l->name + ".deinit(…);' right after it, or hand it over");
     }
     fn_locals_.clear();
     owned_locals_.clear();
@@ -458,191 +476,88 @@ void Checker::push_stmts(hir::Block *b, llvm::ArrayRef<Node *> stmts) {
             dead = true;
         }
         push_stmt(b, s);
-        if (i + 1 < stmts.size()) note_scope_hint(s, stmts[i + 1]);
     }
+    note_release_hints(stmts); // 块里声明的变量还在作用域里
 }
 
-// var x = …; 紧跟着 defer x.deinit(…);：记下来，函数查完时 x 既没整个当值用过、也没重新赋值，就建议写成 scope（S109）
-void Checker::note_scope_hint(const Node *decl, const Node *next) {
-    auto *v = dyn_cast<VarDecl>(decl);
-    auto *d = dyn_cast<Defer>(next);
-    if (!v || !d || d->on_error || d->capture || v->is_scope || v->pattern || v->is_comptime || v->name.empty() || v->name == "_") return;
-    auto *call = dyn_cast<Call>(d->body);
+// x.deinit(…)（不带尾随块）：给出那个调用
+static const Call *deinit_call(const Node *n, StringRef name) {
+    auto *call = dyn_cast_or_null<Call>(n);
     auto *f = call ? dyn_cast<Field>(call->callee) : nullptr;
     auto *base = f ? dyn_cast<Ident>(f->base) : nullptr;
-    if (!base || base->name != v->name || f->name != "deinit" || call->trailing) return;
-    hir::Local *l = find_local(v->name);
-    auto *nt = l ? dyn_cast<NamedType>(l->type) : nullptr;
-    if (!nt || !nt->methods.count("deinit")) return;
-    scope_hints_.push_back({l, v, d, call});
+    return base && base->name == name && f->name == "deinit" && !call->trailing ? call : nullptr;
 }
 
-void Checker::warn_scope_hints() {
-    for (const ScopeHint &h : scope_hints_) {
-        if (h.local->copied || h.local->reassigned) continue;
-        Span kw = text_before(h.decl->name_span, h.decl->is_const ? "const" : "var");
-        if (!kw.file) continue;
-        std::string args = h.call->args.empty() ? "" : "(" + source_text(Span{kw.file, h.call->args.front()->span.begin, h.call->args.back()->span.end}) + ")";
-        Diag *d = warn("S109", h.decl->name_span,
-                       "'" + h.decl->name + "' is released by the 'defer' right after it: declare it with 'scope" + args + "' (syntax.md section 10.1)");
-        if (d) d->fixes.push_back({"declare it with 'scope" + args + "'", {{kw, "scope" + args}, {whole_lines(h.defer->span), ""}}});
+// n 里有没有放 name 之前就提前离开的 return / try（会跳过后面手动的 deinit）：块里先放了的、后面的出口不算；不进 lambda 的体
+static bool skips_release(const Node *n, StringRef name) {
+    if (!n || isa<Lambda>(n)) return false;
+    if (isa<Return>(n) || isa<Try>(n)) return true;
+    if (auto *b = dyn_cast<Block>(n)) {
+        for (const Node *s : b->stmts) {
+            if (deinit_call(s, name)) return false;
+            if (skips_release(s, name)) return true;
+        }
+        return false;
     }
-    scope_hints_.clear();
+    bool found = false;
+    for_each_child(n, [&](const Node *c) { found = found || skips_release(c, name); });
+    return found;
+}
+
+// 块里 var x = …; 后面同一层的释放（照 Zig：紧跟着声明写 defer x.deinit(…)；函数查完时 x 没整个交出去过才报）：
+// 声明和释放（defer 或者手动的 x.deinit(…)）之间有会跳过它的 return / try 是 S110（漏放）；defer 只是隔着几句是 S111（弱警告）
+void Checker::note_release_hints(llvm::ArrayRef<Node *> stmts) {
+    for (size_t i = 0; i < stmts.size(); i++) {
+        auto *v = dyn_cast<VarDecl>(stmts[i]);
+        if (!v || v->pattern || v->is_comptime || v->name.empty() || v->name == "_") continue;
+        hir::Local *l = find_local(v->name);
+        if (!l || !resource_type(l->type)) continue;
+        for (size_t j = i + 1; j < stmts.size(); j++) {
+            const Call *c = nullptr;
+            auto *d = dyn_cast<Defer>(stmts[j]);
+            if (d && !d->on_error && !d->capture) c = deinit_call(d->body, v->name);
+            else if (!d) c = deinit_call(stmts[j], v->name);
+            if (!c) continue;
+            llvm::ArrayRef<Node *> between = stmts.slice(i + 1, j - i - 1);
+            bool early = llvm::any_of(between, [&](const Node *s) { return skips_release(s, v->name); });
+            bool movable = d && llvm::none_of(between, [](const Node *s) { return isa<Defer>(s); });
+            if (early || (d && j > i + 1)) release_hints_.push_back({l, v, stmts[j], c, early, movable});
+            break;
+        }
+    }
+}
+
+void Checker::warn_release_hints() {
+    for (const ReleaseHint &h : release_hints_) {
+        if (h.local->copied) continue; // 整个交出去过：放不放由那边管，不好说
+        std::string x = h.decl->name.str(), call = source_text(h.call->span);
+        bool manual = !isa<Defer>(h.release);
+        Diag *d = h.early_exit
+                      ? warn("S110", h.decl->name_span, "a 'return' or 'try' between '" + x + "' and its " + (manual ? "'" + call + "'" : "'defer'") +
+                                                            " skips the release (a leak): write 'defer " + call + ";' right after the declaration (syntax.md section 10.1)")
+                      : weak_warn("S111", h.decl->name_span, "'" + x + "' is released by a 'defer' a few lines down: put it right after the declaration, where it can't be skipped");
+        if (!d || !h.movable) continue;
+        auto [at, indent] = next_line(h.decl->span);
+        if (at == ~0u) continue;
+        d->fixes.push_back({"move the 'defer' right after the declaration",
+                            {{Span{h.decl->span.file, at, at}, indent + "defer " + call + ";\n"}, {whole_lines(h.release->span), ""}}});
+    }
+    release_hints_.clear();
 }
 
 void Checker::push_stmt(hir::Block *b, const Node *n) {
-    if (auto *v = dyn_cast<VarDecl>(n); v && v->is_scope) return scope_var(b, v); // 变量和它的 deinit 都登记在这一层
     if (auto *v = dyn_cast<VarDecl>(n); v && v->pattern) return destructure_var(b, v); // 拆出来的变量登记在这一层
     if (hir::Stmt *s = stmt(n)) b->stmts.push_back(s);
-}
-
-// scope x = e; / scope(a, b) x: T = e;：变量加上块结束时调的 x.deinit(a, b)（syntax.md 第 10.1 节）。
-// 就是声明时绑定的 defer，实参在出口处才算；交出去的路上不跑（handover.cpp）
-void Checker::scope_var(hir::Block *out, const VarDecl *v) {
-    size_t takes = pending_takes_.size();
-    auto *var = cast<hir::VarStmt>(local_var(v));
-    pending_takes_.resize(takes);
-    out->stmts.push_back(var);
-    hir::Local *l = var->local;
-    l->is_mut = true; // deinit 拿 *T
-    l->is_scope = true;
-    has_scope_ = true;
-    if (v->value && isa<UndefinedLit>(v->value)) {
-        D.error("S022", v->value->span, "a scope variable is released at the end of its block, so it needs a real value");
-        return;
-    }
-    if (l->type->kind == TK::error) return;
-    auto *nt = dyn_cast<NamedType>(l->type);
-    hir::Function *fn = method_of(nt, "deinit");
-    if (!fn) {
-        D.error("S012", v->name_span, type_name(l->type) + " has no 'deinit' method (scope calls it at the end of the block)");
-        return;
-    }
-    if (!fn->type) return;
-    const std::vector<Type *> &ps = fn->type->params;
-    auto *ref = P.make<hir::LocalRef>(v->name_span, l);
-    hir::Expr *self = nullptr;
-    if (!ps.empty() && ps[0] == nt) self = ref;
-    else if (auto *sp = ps.empty() ? nullptr : dyn_cast<PointerType>(ps[0]); sp && !sp->many && sp->elem == nt) self = coerce(addr_of(ref, v->name_span), ps[0]);
-    if (!self) {
-        D.error("S012", v->name_span, "'" + fn->display + "' has no self parameter, so scope can't call it on '" + l->name + "'");
-        return;
-    }
-    if (fn->type->ret->kind != TK::void_) {
-        D.error("S022", v->name_span, "'" + fn->display + "' returns " + type_name(fn->type->ret) +
-                                         "; scope needs a deinit that returns void (a release error has nowhere to go: call it yourself)");
-        return;
-    }
-    size_t want = ps.size() - 1;
-    if (v->scope_args.size() != want) {
-        D.error("S010", v->span, "'" + fn->display + "' takes " + std::to_string(want) + " argument" + (want == 1 ? "" : "s") + " besides self; write " +
-                                     (want == 1 ? "it" : "them") + " in 'scope(…)', got " + std::to_string(v->scope_args.size()));
-        return;
-    }
-    use(fn);
-    std::vector<hir::Expr *> args{self};
-    ++defer_depth_; // 同 defer：实参在出口处算，不能 try / return / take
-    for (const Node *a : v->scope_args) args.push_back(expr(a, ps[args.size()]));
-    --defer_depth_;
-    auto *call = P.make<hir::Call>(T.void_t(), v->span, fn, std::move(args));
-    auto *d = P.make<hir::DeferStmt>(v->span, P.make<hir::ExprStmt>(v->span, call));
-    d->owner = l;
-    out->stmts.push_back(d);
-    ++live_defers_;
-}
-
-// take x：把 scope 变量交出去（syntax.md 第 10.1 节）。交给不返回错误的调用时调用回来就算交了，
-// 交给返回错误联合的由 try / catch 看结果（出错的路上交回来），别的这句走完就算交了（pending_takes_）
-hir::Expr *Checker::take_expr(const Take *n) {
-    hir::Local *l = find_local(n->name);
-    if (!l) {
-        D.error("S001", n->name_span, "unknown name '" + n->name + "'");
-        return error_expr(n->span);
-    }
-    l->used = true;
-    if (!l->is_scope) {
-        Diag &d = D.error("S022", n->name_span, "'" + n->name + "' is not a scope variable; 'take' hands over scope variables (others are just copied: write '" + n->name + "')");
-        if (Span kw = text_before(n->name_span, "take"); kw.file) d.fixes.push_back({"drop 'take'", {{Span{kw.file, kw.begin, n->name_span.begin}, ""}}});
-        return error_expr(n->span);
-    }
-    if (defer_depth_) {
-        D.error("S022", n->span, "'take' can't be used here: this runs when the block is left");
-        return error_expr(n->span);
-    }
-    if (!n->path.empty()) return take_field(n, l);
-    return take_of(l, n->span);
-}
-
-// 类型的 deinit 是 @derive(.deinit) 生成的（没有写出来的声明）：编译器知道怎么一个个放字段
-static bool derived_deinit(const hir::Function *fn) { return fn && !fn->decl; }
-
-// take x.a.b：只交出 scope 变量的一个字段（safety.md 第 1 节）。路径上每一层的类型的 deinit 都要是 @derive(.deinit) 生成的，
-// 交出的字段要有 deinit；路上每一层记一个格子（hir::Local 的 slots），handover.cpp 按格子查、生成时只放没交出去的
-hir::Expr *Checker::take_field(const Take *n, hir::Local *l) {
-    hir::Expr *ref = P.make<hir::LocalRef>(n->name_span, l);
-    hir::Local *slot = l;
-    std::string name = l->name;
-    for (size_t k = 0; k < n->path.size(); k++) {
-        auto *st = dyn_cast<StructType>(ref->type);
-        hir::Function *dn = st ? method_of(st, "deinit") : nullptr;
-        if (!st || !derived_deinit(dn)) {
-            D.error("S022", n->path_spans[k], "'take " + name + "." + n->path[k].str() + "' needs " + (st ? "'" + st->display + "' to get its 'deinit' from '@derive(.deinit)'" : "a struct") +
-                                                  ": the compiler then releases the other fields one by one (a hand-written 'deinit' could do more; hand the field out with a method instead)");
-            return error_expr(n->span);
-        }
-        int i = st->field_index(n->path[k]);
-        if (i < 0) {
-            D.error("S012", n->path_spans[k], "'" + st->display + "' has no field '" + n->path[k].str() + "'");
-            return error_expr(n->span);
-        }
-        const StructField &f = st->fields[(size_t)i];
-        ref = P.make<hir::FieldRef>(f.type, n->path_spans[k], ref, (unsigned)i);
-        name += "." + f.name;
-        slot = field_slot(slot, (unsigned)i, f.type, name);
-    }
-    auto *nt = dyn_cast<NamedType>(ref->type);
-    if (!nt || !method_of(nt, "deinit")) {
-        D.error("S022", n->path_spans.back(), "'" + name + "' (" + type_name(ref->type) + ") has nothing to release, so there's nothing to hand over: read it ('" + name + "')");
-        return error_expr(n->span);
-    }
-    l->used = true;
-    pending_takes_.push_back(slot);
-    return P.make<hir::Take>(n->span, slot, ref);
-}
-
-// 外面那一层的第 field 个字段的格子（交出过才有；同一个字段只造一个）
-hir::Local *Checker::field_slot(hir::Local *parent, unsigned field, Type *type, const std::string &name) {
-    for (hir::Local *s : parent->slots)
-        if (s->slot_field == field) return s;
-    auto *s = P.make<hir::Local>();
-    s->name = name;
-    s->type = type;
-    s->span = parent->span;
-    s->hidden = true;
-    s->is_scope = true;
-    s->slot_parent = parent;
-    s->slot_field = field;
-    parent->slots.push_back(s);
-    return s;
-}
-
-hir::Expr *Checker::take_of(hir::Local *l, Span span) {
-    l->used = true;
-    pending_takes_.push_back(l);
-    return P.make<hir::Take>(span, l, P.make<hir::LocalRef>(span, l));
-}
-
-// 交给的函数返回了错误：这几个又回到手里（照样 deinit）
-void Checker::give_back(hir::Block *b, llvm::ArrayRef<hir::Local *> ls, Span span) {
-    for (hir::Local *l : ls) b->stmts.push_back(P.make<hir::TakeState>(span, l, false));
 }
 
 hir::Block *Checker::block(const Block *n) {
     auto *b = P.make<hir::Block>(n->span);
     scopes_.emplace_back();
     unsigned defers = live_defers_; // 块里的 defer 出了块就跑完了
+    size_t rdefers = release_defers_.size();
     push_stmts(b, n->stmts);
     live_defers_ = defers;
+    release_defers_.resize(rdefers);
     scopes_.pop_back();
     return b;
 }
@@ -652,8 +567,10 @@ hir::Stmt *Checker::branch(const Node *n) {
     if (auto *b = dyn_cast<Block>(n); b && b->label.empty()) return block(b);
     scopes_.emplace_back();
     unsigned defers = live_defers_;
+    size_t rdefers = release_defers_.size();
     hir::Stmt *s = stmt(n);
     live_defers_ = defers;
+    release_defers_.resize(rdefers);
     scopes_.pop_back();
     return s ? s : P.make<hir::Block>(n->span);
 }
@@ -707,7 +624,7 @@ hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
             if (!plain(p)) return fail("through a '*fn' can only pass scalars that C passes the same way (32- or 64-bit integers, floats, pointers, enums over those), found " + type_name(p));
         if (!plain(me->ret)) return fail("through a '*fn' can only return a scalar that C returns the same way, found " + type_name(me->ret));
     }
-    if (live_defers_) return fail("can't run while a defer or a scope release is pending (they run after the call)");
+    if (live_defers_) return fail("can't run while a defer is pending (it runs after the call)");
     if (paste_target()) return fail("doesn't apply inside an inline fn's pasted body");
     if (cv) {
         cv->tail = true;
@@ -718,21 +635,8 @@ hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
 }
 
 hir::Stmt *Checker::stmt(const Node *n) {
-    size_t takes = pending_takes_.size();
-    hir::Stmt *s = one_stmt(n);
-    pending_takes_.resize(takes); // 这句走完：里面 take 的算交出去了
-    return s;
-}
-
-hir::Stmt *Checker::one_stmt(const Node *n) {
     switch (n->kind) {
-    case NK::var_decl: {
-        auto *v = cast<VarDecl>(n);
-        if (!v->is_scope) return local_var(v);
-        auto *b = P.make<hir::Block>(n->span); // if (c) scope x = …;：作用域就到这一句
-        scope_var(b, v);
-        return b;
-    }
+    case NK::var_decl: return local_var(cast<VarDecl>(n));
     case NK::defer_stmt: {
         auto *d = cast<Defer>(n);
         Type *fret = paste_target() ? paste_target()->ret : body_ret(cur_fn_); // inline fn 里的：看它自己的返回类型
@@ -748,6 +652,11 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             body = branch(d->body);
         --defer_depth_;
         ++live_defers_; // 这个块后面的 return 要先跑它
+        if (!d->on_error)
+            if (auto *c = dyn_cast<Call>(d->body); c && !c->trailing)
+                if (auto *f = dyn_cast<Field>(c->callee); f && f->name == "deinit")
+                    if (auto *id = dyn_cast<Ident>(f->base))
+                        if (hir::Local *l = find_local(id->name)) release_defers_.push_back({l, d});
         return P.make<hir::DeferStmt>(n->span, body, d->on_error);
     }
     case NK::assign: return assign(cast<Assign>(n));
@@ -826,9 +735,17 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
             return P.make<hir::ReturnStmt>(n->span, nullptr);
         }
         if (auto *b = dyn_cast<BuiltinCall>(r->value); b && b->name == "tail") return tail_return(b, n->span);
-        if (auto *id = dyn_cast<Ident>(r->value))
-            if (hir::Local *l = find_local(id->name); l && l->is_scope && !defer_depth_)
-                return make_return(n->span, coerce(take_of(l, r->value->span), ret)); // return x：交出去
+        if (auto *id = dyn_cast<Ident>(r->value); id && !defer_depth_)
+            if (hir::Local *l = find_local(id->name))
+                for (const ReleaseDefer &rd : release_defers_)
+                    if (rd.local == l) { // defer x.deinit(); … return x;：调用方拿到的是放掉了的（Zig 的老毛病）
+                        bool errs = isa<ErrorUnionType>(ret);
+                        Diag &dg = D.error("S022", r->value->span, "'" + l->name + "' is released by the 'defer' above when this returns, so the caller gets a released value: " +
+                                                                       (errs ? "use 'errdefer' (it releases only when returning an error)" : "drop the 'defer' (the caller releases it)"));
+                        D.note(rd.defer->span, "released here");
+                        if (errs) dg.fixes.push_back({"use 'errdefer'", {{Span{rd.defer->span.file, rd.defer->span.begin, rd.defer->span.begin + 5}, "errdefer"}}});
+                        break;
+                    }
         return make_return(n->span, expr(r->value, ret));
     }
     case NK::yield_expr: { // yield x：只在生成器里（不在 defer、comptime、inline fn 贴进来的体、lambda 里）
@@ -918,7 +835,9 @@ hir::Stmt *Checker::expr_stmt(hir::Expr *e, Span span) {
         D.error("S002", span, "the error of this call is ignored: handle it with 'try' or 'catch', or discard it with '_ = …'");
     else if (k == TK::void_ || k == TK::noreturn || k == TK::error)
         ;
-    else if (auto *c = dyn_cast<hir::Call>(e)) {
+    else if (auto *c = dyn_cast<hir::Call>(e); c && resource_type(e->type)) {
+        warn("S113", span, "'" + c->callee->display + "' returns a " + type_name(e->type) + ", which has a 'deinit'; ignoring it leaks it: keep it in a 'scope' variable, or release it");
+    } else if (auto *c = dyn_cast<hir::Call>(e)) {
         if (Diag *d = warn("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it"))
             d->fixes.push_back({"discard the value with '_ = '", {{Span{span.file, span.begin, span.begin}, "_ = "}}});
     } else
@@ -962,7 +881,14 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
         if (a.name == "align") l->align = attr_align(a);
         else other_attr(a, "a local variable");
     }
-    if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count("deinit")) owned_locals_.push_back(l); // S106 要看它释放了没有
+    if (resource_type(t)) {
+        if (const char *from = copied_from(init)) { // 复制了别处的资源：还归原来的地方管，这里放了就放了两次
+            warn("S112", v->name_span, "'" + v->name + "' is a copy of a " + type_name(t) + " that still belongs to " + from +
+                                           ": don't release it here (it would be released twice); look at it through a pointer ('&…'), or clone it to own a copy");
+        } else {
+            owned_locals_.push_back(l); // S106 要看它释放了没有
+        }
+    }
     l->points_to = escaping_local(init); // const p = &x; return p;（S031）
     return P.make<hir::VarStmt>(v->span, l, init);
 }
@@ -1004,15 +930,15 @@ hir::Stmt *Checker::assign(const Assign *a) {
     }
     if (auto *id = dyn_cast<Ident>(a->lhs); id && id->name == "_" && a->op == Tok::eq) {
         hir::Expr *e = check(a->rhs, nullptr);
+        if (resource_type(e->type) && !copied_from(e))
+            warn("S113", a->rhs->span, "this " + type_name(e->type) + " has a 'deinit', and '_ =' drops it without releasing it (a leak): release it, or keep it in a 'scope' variable");
         if (e->type->is_untyped()) e = P.make<hir::Undef>(T.void_t(), e->span); // 丢掉一个字面量：什么都不用算
         return P.make<hir::ExprStmt>(a->span, e);
     }
     hir::Expr *lhs = check(a->lhs, nullptr);
-    if (auto *r = dyn_cast<hir::LocalRef>(lhs)) r->local->reassigned = true; // 整个重新赋值（S109 不建议 scope）
+    if (auto *r = dyn_cast<hir::LocalRef>(lhs)) r->local->reassigned = true; // 整个重新赋值
     if (auto it = bit_fields_.find(lhs); it != bit_fields_.end()) return bit_assign(a, it->second); // f.level = 3、m.alt = true
-    if (auto *r = dyn_cast<hir::LocalRef>(lhs); r && r->local->is_scope)
-        D.error("S022", a->lhs->span, "a scope variable can't be reassigned: '" + r->local->name + "' is released at the end of its block (declare another one)");
-    else if (lhs->type->kind != TK::error) {
+    if (lhs->type->kind != TK::error) {
         if (!is_place(lhs)) {
             D.error("S009", a->lhs->span, "can't assign to this: only variables, fields and elements can be assigned");
         } else if (!is_mutable(lhs)) {

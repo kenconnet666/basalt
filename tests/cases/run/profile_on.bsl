@@ -9,7 +9,8 @@ import std.core.thread;
 import std.core.mem;
 
 fn child(n: u32) u32 {
-    scope z = prof.zone(#src(), "child");
+    var z = prof.zone(#src(), "child");
+    defer z.deinit();
     return n * 2;
 }
 
@@ -20,7 +21,8 @@ pub fn main() !void {
     defer mem.free(a, xs);
     var s: u32 = 0;
     {
-        scope z = prof.zone(#src(), "sum");
+        var z = prof.zone(#src(), "sum");
+        defer z.deinit();
         for (xs, 0..) |*x, i| x.* = i as u32;
         for (xs) |x| s += x;
     }

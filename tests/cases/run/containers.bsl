@@ -13,7 +13,8 @@ import std.core.testing;
 
 test "deque" {
     const a = testing.allocator();
-    scope(a) q: Deque(u32) = .{};
+    var q: Deque(u32) = .{};
+    defer q.deinit(a);
     for (0..20) |i| try q.push_back(a, i as u32);
     try q.push_front(a, 100);
     try #expect(q.len() == 21 and q.front().? == 100 and q.back().? == 19);
@@ -33,7 +34,8 @@ fn smaller(x: *const i32, y: *const i32) bool {
 
 test "priority queue" {
     const a = testing.allocator();
-    scope(a) q = PriorityQueue(i32).init(smaller);
+    var q = PriorityQueue(i32).init(smaller);
+    defer q.deinit(a);
     const xs = [_]i32{ 5, -1, 9, 3, 3, 0, 12, -7 };
     for (xs) |x| try q.push(a, x);
     try #expect(q.peek().? == -7);
@@ -49,7 +51,8 @@ test "priority queue" {
 
 test "bit set" {
     const a = testing.allocator();
-    scope(a) s = try BitSet.init(a, 130);
+    var s = try BitSet.init(a, 130);
+    defer s.deinit(a);
     s.set(0);
     s.set(64);
     s.set(129);
@@ -73,7 +76,8 @@ test "bit set" {
 
 test "small list" {
     const a = testing.allocator();
-    scope(a) xs: SmallList(u32, 4) = .{};
+    var xs: SmallList(u32, 4) = .{};
+    defer xs.deinit(a);
     for (0..4) |i| try xs.push(a, i as u32);
     try #expect(xs.is_inline() and xs.len() == 4);
     try xs.push(a, 4);
@@ -84,7 +88,8 @@ test "small list" {
 
 test "slot map" {
     const a = testing.allocator();
-    scope(a) m: SlotMap([]const u8) = .{};
+    var m: SlotMap([]const u8) = .{};
+    defer m.deinit(a);
     const h1 = try m.insert(a, "one");
     const h2 = try m.insert(a, "two");
     try #expect(m.len() == 2 and m.get(h1).? == "one");

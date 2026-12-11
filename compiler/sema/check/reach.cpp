@@ -63,7 +63,6 @@ void Checker::reach_stmt(hir::Stmt *s) {
         reach_expr(w->cond);
         reach_stmt(w->cont);
         reach_stmt(w->body);
-        reach_stmt(w->on_exit);
         break;
     }
     case hir::SK::break_: reach_expr(cast<hir::BreakStmt>(s)->code); break;
@@ -83,7 +82,7 @@ void Checker::reach_stmt(hir::Stmt *s) {
         reach_expr(l->b);
         break;
     }
-    case hir::SK::continue_: case hir::SK::unreachable: case hir::SK::err_trace: case hir::SK::take_state: break;
+    case hir::SK::continue_: case hir::SK::unreachable: case hir::SK::err_trace: break;
     }
 }
 
@@ -120,7 +119,6 @@ void Checker::reach_expr(hir::Expr *e) {
         if (!reach_visit_ && W.reached_globals.insert(g).second) reach_expr(g->init); // 常量里可能放着函数的地址
         break;
     }
-    case hir::EK::take: reach_expr(cast<hir::Take>(e)->ref); break;
     case hir::EK::expect: {
         auto *x = cast<hir::Expect>(e);
         reach_expr(x->ok);

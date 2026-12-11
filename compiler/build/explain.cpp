@@ -74,10 +74,13 @@ const Explain kExplains[] = {
     {"S020", "'try' needs the function to return an error union (E!T or !T).\n\n    fn load(path: []const u8) !Data { const f = try open(path); … }\n"},
     {"S021", "The switch isn't exhaustive: handle every enum member / union variant / error, or add 'else'.\n"
              "Switches on integers and strings always need 'else'.\n"},
-    {"S022", "A 'scope' variable is released (its deinit is called) at the end of its block, so it can't be copied.\n"
-             "Hand it over with 'take x' (or 'return x'): on that path it's no longer released. Pass '&x' to lend it.\n"
-             "Using it after handing it over is an error (syntax.md section 10.1).\n\n"
-             "    scope r = try fs.open(src);\n    return take r;        // the caller owns it now\n"},
+    {"S022", "A variable is returned while a 'defer x.deinit(…)' is still pending: the defer runs as the function returns, so the\n"
+             "caller gets a released value (syntax.md section 10.1). To hand over something you built, release it only when\n"
+             "returning an error: 'errdefer'. When the function can't fail, drop the defer (the caller releases it).\n\n"
+             "    var r = try fs.open(src);\n"
+             "    errdefer r.deinit();     // not 'defer'\n"
+             "    try r.check();\n"
+             "    return r;                // the caller owns it now\n"},
     {"S023", "'auto import' goes in a folder's index.bsl: it applies to every file in that folder and below.\n"},
     {"S024", "Parameter default values must be compile-time constants and must come after the parameters without one.\n\n"
              "    pub fn draw_text(s: []const u8, size: f32 = 16, color: Color = .white) void { … }\n"},
@@ -121,10 +124,29 @@ const Explain kExplains[] = {
     {"S103", "Warning: a local variable or parameter is never used. Use it, write _ = x;, or rename it to _x.\n"},
     {"S104", "Warning: this code is never reached (something before it returns, breaks or never finishes).\n"},
     {"S105", "Warning: the declaration is marked @deprecated. The message says what to use instead.\n"},
-    {"S106", "Warning: the local's type has a 'deinit', but the local is never released or handed out.\n\n"
-             "    scope list = List(u32){};             // released at the end of the block\n"
-             "    var buf = Buffer.init(); defer buf.deinit();\n"
+    {"S106", "Warning: the local's type has a 'deinit' (it's a resource), but the local is never released or handed out.\n"
+             "Only fresh values count (from a call, a literal, a parameter); a copy read out of a field or an element is S112.\n\n"
+             "    var buf = Buffer.init();\n"
+             "    defer buf.deinit();                   // released at the end of the block\n"
              "    return value;                         // handing it out is fine too\n"},
+    {"S110", "Warning: a 'return' or 'try' between a resource's declaration and its release ('defer x.deinit(…)' further down, or a\n"
+             "manual 'x.deinit(…)') leaves without releasing it: a leak. Write the defer right after the declaration (Zig's habit),\n"
+             "so every exit runs it. When the release is a 'defer' with no other defer in between, the fix moves it up.\n\n"
+             "    var list: List(u8) = .{};\n"
+             "    defer list.deinit(a);                 // here, not after the 'try'\n"
+             "    try read_into(&list);\n"},
+    {"S111", "Weak warning (shown in the editor, and on the command line with --hints): a resource's 'defer x.deinit(…)' is a few\n"
+             "lines below its declaration. Nothing leaks yet (S110 is the one with an early exit in between), but right after the\n"
+             "declaration it can't be skipped by a 'return' added later; the fix moves it up when no other defer is in between.\n"},
+    {"S112", "Warning: a value with a 'deinit' is copied out of a field, an element, '*p', a union payload or a global. The copy\n"
+             "shares its memory with the original, which still owns it: releasing the copy releases it twice. Look at it through\n"
+             "a pointer, or clone it to own a copy (containers' 'get' won't hand out such values: use 'get_ptr').\n\n"
+             "    const l = &self.lines;                // not 'const l = self.lines;'\n"},
+    {"S113", "Warning: a fresh value with a 'deinit' (returned by a call) is thrown away with '_ =' or by ignoring the result,\n"
+             "so it's never released: a leak. Keep it and release it, or hand it on. APIs that pair acquire / release by hand\n"
+             "offer a variant without the resource (Mutex.lock_raw with unlock).\n\n"
+             "    var f = try fs.open(p);\n"
+             "    defer f.deinit();\n"},
     {"S031", "Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).\n"
              "Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an\n"
              "interface value made from '&x', a lambda that uses local variables); storing them in a global or through a pointer\n"
@@ -132,12 +154,6 @@ const Explain kExplains[] = {
              "at compile time (called with 'comptime') aren't reported: there a slice of a local array becomes a constant.\n\n"
              "    fn bad() *const u32 { const x: u32 = 1; return &x; }   // error\n"
              "    global = &x; defer global = null;                      // fine: cleared on the way out\n"},
-    {"S109", "Warning: a variable is released by a 'defer' right after its declaration; 'scope' says the same in one place\n"
-             "(syntax.md section 10.1). Only suggested when the variable is never copied as a whole (passed by value, assigned to\n"
-             "another, returned) and never reassigned, so the rewrite always compiles; 'basalt fix' and the editor do it.\n\n"
-             "    var buf: List(u8) = .{};\n"
-             "    defer buf.deinit(a);          // warning\n\n"
-             "    scope(a) buf: List(u8) = .{}; // the same: deinit(a) at the end of the block\n"},
     {"S108", "Warning: a tag in a declaration's doc comment (the comment right above it) doesn't match the declaration (syntax.md section 1.2).\n\n"
              "The tags: @param name text (a parameter that exists, once), @return text (not on functions returning void),\n"
              "@error name text (a name in the function's error set, when the set is written out), @example (code on the\n"
@@ -210,7 +226,7 @@ TEST("basalt explain：编译器源码里出现的每个报错编号都有说明
     }
     CHECK(files > 50);
     CHECK(StringRef(*explain_code("S021")).contains("exhaustive"));
-    CHECK(StringRef(*explain_code("s022")).contains("take")); // 不分大小写
+    CHECK(StringRef(*explain_code("s022")).contains("errdefer")); // 不分大小写
     CHECK(StringRef(*explain_code("S107")).contains("@allow(.naming)")); // 警告都带就地消掉的写法
     CHECK(!explain_code("S999"));
 }

@@ -32,17 +32,22 @@ fn err_name(p: []const u8) []const u8 {
 pub fn main() !void {
     const a = mem.gpa();
 
-    scope one = try regex.compile(a, "^.$");
+    var one = try regex.compile(a, "^.$");
+    defer one.deinit();
     const bad = [_]u8{0xFF};
     io.println($"dot {one.matches("é")} {one.matches("ab")} {one.matches(bad[0..])}");
 
-    scope greek = try regex.compile(a, "[α-ω]+");
+    var greek = try regex.compile(a, "[α-ω]+");
+    defer greek.deinit();
     io.println($"range {show(greek.find("abc αβγ!"), "abc αβγ!")}");
 
     const mixed = "Hello 世界 Привет";
-    scope han = try regex.compile(a, "\\p{Han}+");
-    scope cyr = try regex.compile(a, "\\p{cyrillic}+");
-    scope word = try regex.compile(a, "\\pL+");
+    var han = try regex.compile(a, "\\p{Han}+");
+    defer han.deinit();
+    var cyr = try regex.compile(a, "\\p{cyrillic}+");
+    defer cyr.deinit();
+    var word = try regex.compile(a, "\\pL+");
+    defer word.deinit();
     var words: usize = 0;
     var at: usize = 0;
     while (word.find_at(mixed, at)) |m| {
@@ -51,32 +56,43 @@ pub fn main() !void {
     }
     io.println($"scripts {show(han.find(mixed), mixed)} {show(cyr.find(mixed), mixed)} {words}");
 
-    scope upper_digit = try regex.compile(a, "\\p{Lu}\\p{Nd}");
-    scope not_letter = try regex.compile(a, "[^\\p{L}\\s]+");
-    scope any = try regex.compile(a, "^\\p{Any}*$");
+    var upper_digit = try regex.compile(a, "\\p{Lu}\\p{Nd}");
+    defer upper_digit.deinit();
+    var not_letter = try regex.compile(a, "[^\\p{L}\\s]+");
+    defer not_letter.deinit();
+    var any = try regex.compile(a, "^\\p{Any}*$");
+    defer any.deinit();
     io.println($"props {show(upper_digit.find("xA1y"), "xA1y")} {show(not_letter.find("hé !? ok"), "hé !? ok")} {any.matches("任何\n东西")}");
 
-    scope cp = try regex.compile(a, "\\x{4E2D}\\xE9");
-    scope esc = try regex.compile(a, "\\$\\.\\(");
+    var cp = try regex.compile(a, "\\x{4E2D}\\xE9");
+    defer cp.deinit();
+    var esc = try regex.compile(a, "\\$\\.\\(");
+    defer esc.deinit();
     io.println($"hex {cp.matches("中é")} {esc.matches("$.(")}");
 
-    scope neg = try regex.compile(a, "[^a-z]+");
+    var neg = try regex.compile(a, "[^a-z]+");
+    defer neg.deinit();
     io.println($"neg {show(neg.find("abcéf"), "abcéf")}");
 
-    scope rep = try regex.compile(a, "é{2}");
+    var rep = try regex.compile(a, "é{2}");
+    defer rep.deinit();
     const half = [_]u8{ 0xC3, 0xA9, 0xA9 }; // é 再跟一个续字节：重复的是整个码点，不是最后一个字节
     io.println($"repeat {rep.matches("éé")} {rep.matches(half[0..])}");
 
-    scope mail = try regex.compile(a, "(\\p{L}+)@(\\p{L}+)\\.com");
+    var mail = try regex.compile(a, "(\\p{L}+)@(\\p{L}+)\\.com");
+    defer mail.deinit();
     const addr = "to: ünïcode@cödé.com";
     const m = mail.find(addr) orelse return error.no_match;
     io.println($"groups {m.group(addr, 1) orelse "?"} {m.group(addr, 2) orelse "?"}");
 
-    scope tail = try regex.compile(a, "\\d+$");
-    scope cat = try regex.compile(a, "\\bcat\\b");
+    var tail = try regex.compile(a, "\\d+$");
+    defer tail.deinit();
+    var cat = try regex.compile(a, "\\bcat\\b");
+    defer cat.deinit();
     io.println($"anchors {tail.find("a1 b22") != null} {cat.find("concatenate") != null} {cat.find("the cat!") != null}");
 
-    scope needle = try regex.compile(a, "z[0-9]{3}z");
+    var needle = try regex.compile(a, "z[0-9]{3}z");
+    defer needle.deinit();
     const hay = try mem.alloc(a, u8, 100000);
     defer mem.free(a, hay);
     mem.set(hay, 'y');
@@ -90,7 +106,8 @@ pub fn main() !void {
     io.println($"errors {err_name("\\p{Nope}")} {err_name("\\q")} {err_name("\\x{110000}")} {err_name("[\\p{L")}");
 
     // 倒数第 16 个是 a：DFA 的状态有 2^16 个，50 万个字节里缓存清太多次（实测清到第 9 次），改用 Pike VM
-    scope blow = try regex.compile(a, "[ab]*a[ab]{15}$");
+    var blow = try regex.compile(a, "[ab]*a[ab]{15}$");
+    defer blow.deinit();
     const ab = try mem.alloc(a, u8, 500000);
     defer mem.free(a, ab);
     var x: u32 = 7;
@@ -102,7 +119,8 @@ pub fn main() !void {
     const bm = blow.find(ab) orelse return error.no_match;
     io.println($"blowup {bm.start == 0 and bm.end == ab.len} {bm.end - bm.start - (ab.len - 16)}");
 
-    scope st = try regex.compile_static(a, "(\\p{Greek}+)-(\\d+)");
+    var st = try regex.compile_static(a, "(\\p{Greek}+)-(\\d+)");
+    defer st.deinit();
     const id = "id: ωμέγα-42!";
     const sm = st.find(id) orelse return error.no_match;
     io.println($"static {sm.group(id, 1) orelse "?"} {sm.group(id, 2) orelse "?"} {st.is_match("α-1")}");

@@ -4,7 +4,7 @@
 它讲的是语义和调用约定（IR 照它生成），不是产物。影响优化的写法另写一行"IR 要点"。这一篇仍是转译手册：**看 basalt 代码能大概猜出等价的 C 和大致的机器码**，
 猜不出的写法不进语言。条款式的规格等语言稳定以后写在 `spec/`（用户 2026-12-09 定，见 [plan.md](plan.md)），在那之前这一篇和用例语料就是规格。
 
-**要改的**：第十四批（用户 2026-12-11 定，[safety.md](safety.md)）加字段级 `take`、明显的地址逃逸检查、建议用 `scope` 的警告，做完时改写第 10.1 节；其他行为不变。
+**第十四批改了的**（用户 2026-12-11 定，[safety.md](safety.md)）：去掉 `scope` / `take`、资源照 Zig 写 `var` + `defer` / `errdefer`（第 10.1 节，带几条检查）；明显的地址逃逸是编译错误 S031。
 
 约定：等价的 C 里用 `geo_dot` 这样的名字（C 的标识符不能带点），真正的符号名是 basalt 的写法 `geo.dot`（第 1 节）；`bs_` 开头的是运行时的东西；
 `BS_CHECK_INDEX` 这类宏表示 debug 档的检查（IR 里是内联的分支，失败时 panic 并报 `.bsl` 的位置；release 档没有）；`bs_arr_N_T` 这种包一层的结构体只是为了在 C 里写出"数组按值传"，
@@ -444,7 +444,7 @@ const bool same = geo_Point_eq(a, b);
   别的切片、数组、可选（不是指针的）现在报错（要自己写）；字段不支持时编译错误，指到那个字段。`@derive` 现在只用在结构体上（联合以后）。
 - `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.core.fmt`（用了 `std.core.io` 就有）。
 - `.deinit`（用户 2026-12-09 按建议加）：生成 `deinit`，按声明的倒序调那些按值放着、自己有 `deinit` 的字段（指针、切片不调——它们不归这个结构体管）；
-  字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。配第 10.1 节的 `scope`，组合出来的类型不用手写释放。
+  字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。组合出来的类型不用手写释放，用的地方照第 10.1 节 `defer x.deinit(…)`。
 - `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
   结构体 → 调它的 `hash` 方法（`geo_Point_hash(p)`）；`@derive(.hash)` 生成的函数就是 `bs_hash_mix(…, #hash(p.x))` 一路混下来。
 
@@ -1019,21 +1019,33 @@ static bs_err geo_save(bs_slice_const_u8 path) {        /* !void 就是错误码
 - `catch |e| …`、`if (f()) |v| … else |e| …` → 判 `t.err`；`#error_name(e)` 查运行时的名字表；`#error_code(e)` 是错误在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。
 - `errdefer |e| { … }`：`e` 是这次离开时的错误，抄过去的 errdefer 里先写 `bs_err e = BS_ERR_bad;`（返回 `error.x` 时就是那个常量，`try` 往上交的是 `t.err`）。
 
-### 10.1 `scope`：声明时绑定释放
+### 10.1 资源：`var` + `defer` / `errdefer`（照 Zig）
 
-变量声明前写 `scope`，所在的块结束时自动调它的 `deinit()`（用户 2026-12-09 定；D 的 `scope`、C# 8 的 `using var` 同样的做法）：
+**用户 2026-12-11 定：去掉 `scope` 和 `take`，照 Zig 写**（12-09 定的 `scope` 声明、交出去和 12-11 的字段级 `take` 随之作废；讨论过的写法和取舍在 [safety.md](safety.md) 第 4 节）。
+类型有 `deinit` 就是**资源**；新拿到的资源（调用的返回值、字面量、按值传进来的参数）由这个函数放：紧跟着声明写 `defer x.deinit(…)`，
+造好要交给调用方的写 `errdefer`（只在返回错误时放）：
 
 ```zig
 fn copy_file(src: [:0]const u8, dst: [:0]const u8) !void {
-    scope r = try fs.open(src);
-    scope w = try fs.create(dst);
+    var r = try fs.open(src);
+    defer r.deinit();
+    var w = try fs.create(dst);
+    defer w.deinit();
     try io.copy(&w, &r);
 }
 
 fn unique_count(a: mem.Allocator, words: []const []const u8) !usize {
-    scope(a) seen: HashMap([]const u8, void) = .{};       // deinit 要的参数写在 scope 后面的括号里
+    var seen: HashMap([]const u8, void) = .{};
+    defer seen.deinit(a);
     for (words) |w| try seen.put(a, w, {});
     return seen.count();
+}
+
+fn load(a: mem.Allocator, path: []const u8) !Model {
+    var m = try Model.init(a);
+    errdefer m.deinit(a);          // 出错时放；没出错交给调用方
+    try m.read(path);
+    return m;
 }
 ```
 
@@ -1064,40 +1076,25 @@ static bs_res_usize app_unique_count(bs_Allocator a, bs_slice_const_bs_slice_con
 }
 ```
 
-- 就是声明时绑定的 `defer x.deinit(…)`：和 `defer` / `errdefer` 排在同一个次序里，每个出口前倒序抄一遍，等价的 C 一样。
-- `deinit` 要返回 `void`（释放时的错误没地方交）；任务组"等全部做完、返回第一个错误"这类显式调：`try grp.wait();`。
-- **交出去**（用户 2026-12-09 按建议定）：`return x` 或 `take x`（表达式，值是 `x`）把 `scope` 变量交出去，交出去的那条路上不再 `deinit`，
-  别的出口（出错、提前返回）照样 `deinit`——等于自动的 `errdefer`。"造好再交出去"不用再写 `var` + `errdefer`：
+- `defer` / `errdefer` 每个出口前倒序抄一遍，等价的 C 就是上面这样；释放时的错误没地方交，要处理的显式调（`try grp.wait();`）。
+- 交出去就是按值给出去（返回、当实参、放进容器、`var b = a;`），之后由拿到的那边放，编译器不跟踪（同 Zig）；只交出一个字段也一样，剩下的字段自己放：
+  `defer conn.sock.deinit(); return conn.buf;`。
+- 想早点释放就套一个普通的块：`{ var f = try fs.open(p); defer f.deinit(); … }`。
+- 协程里的 `defer`：挂起的协程被销毁（取消）时，跑它已经登记的 `defer`（LLVM 协程的销毁路径带着这些清理块，第 19.1 节）。
+- 编译器帮着查的几条（safety.md 第 3 节；都不改生成的代码）：
 
-  ```zig
-  fn load(a: mem.Allocator, path: []const u8) !Model {
-      scope(a) m = try Model.init(a);
-      try m.read(path);              // 出错：m.deinit(a) 照跑
-      return m;                      // 交出去：这条路上不 deinit
-  }
-  fn adopt(list: *List(Conn), a: mem.Allocator) !void {
-      scope c = try Conn.open(a);
-      try list.push(a, take c);      // 交给容器；push 失败时还算没交出去，c 照样 deinit
-  }
-  ```
+  | 编号 | 级别 | 什么时候报 |
+  |---|---|---|
+  | S022 | 错误 | `defer x.deinit(…)` 还活着就 `return x`：调用方拿到放掉了的（Zig 的老毛病）；能返回错误的函数一键改成 `errdefer` |
+  | S106 | 警告 | 新拿到的资源没放也没交出去 |
+  | S110 | 警告 | 声明和释放（隔着几句的 `defer`、手动的 `x.deinit(…)`）之间有会跳过它的 `return` / `try`：漏放；中间没别的 `defer` 时一键把 `defer` 挪到声明后面 |
+  | S111 | 弱警告 | `defer` 隔着几句才写（还没漏，以后加个 `return` 就漏）；同样一键挪上去 |
+  | S112 | 警告 | 从字段、元素、`*p`、联合的载荷、全局变量里按值复制出资源（还归原处管，放了就放两次）：用指针，或者 `clone` |
+  | S113 | 警告 | `_ = f();` 或者不接返回值，丢掉了新拿到的资源 |
 
-  按路径查：交出去以后再用、再交一次是编译错误（同 Rust 的 move，但只管整个变量、只管 `scope` 变量）；只在某些分支上交出去时，汇合以后那个变量就不能再用，
-  **没交的分支在汇合处释放**（自己定的：不用运行时的标志位就只能这样；Rust 静态知道的也是在分支末尾 drop），所以 `if (c) keep(take f);` 后面 `c` 为假时 `f` 已经释放了。
-  `take x` 作为实参时，被调的函数返回错误就算没交出去（照样 `deinit`）——容器的 `push` 失败时东西还在调用方手里，不会漏也不会两次释放。
-  什么时候算交出去（自己定的）：交给不返回错误的调用，调用回来就算；交给返回错误联合的，`try` 没往上交、`catch` 没进处理才算（`catch` 的处理里又回到手里，处理走完没再交就在汇合处释放）；
-  别的（初值、结构体的字段）这句走完才算——同一句里后面的 `try` 往上交时，前面 `take` 了、还没交成的照样 `deinit`。
-  循环里交出去循环外面的变量、又转回循环开头是编译错误（下一圈会再交一次；在循环里声明，或者交了就 `break` / `return`）；
-  只在 `break` 的路上交出去时，条件不成立出循环的那条路上释放。循环条件、`and` / `or` 的右边（只在一部分路上跑）、`defer` 里不能 `take`。
-  IR 要点：每个出口要不要清理由编译器按路径生成，不用运行时的标志位（`compiler/sema/handover.cpp` 走一遍检查过的函数、在汇合处补释放，生成时按路径记谁交出去了）。
-- `scope` 变量不能重新赋值、不能整个赋给别的变量或者当值传给函数（要交就写 `take`，或者传 `&x`）；取地址交给函数可以。
-- **只交出一个字段**（第十四批，用户 2026-12-11 定，[safety.md](safety.md) 第 1 节）：`take conn.buf`（能套：`take o.inner.b`）只交出 `scope` 变量的那个字段，块结束时只放没交出去的字段（按 `@derive(.deinit)` 的顺序）。要求路上每一层的类型的 `deinit` 是 `@derive(.deinit)` 生成的（手写的 `deinit` 可能做更多，交出字段写一个方法）；交出去以后那个字段和整个变量（按值用、`&conn`、调它的方法）不能再用，别的字段照常用、照常能再交；按路径查同整个变量的 `take`。等价的 C：`List_u8 t = conn.buf; Socket_deinit(&conn.sock);`（只放剩下的）。
-- `deinit` 的 `self` 是 `*T` 或 `T`；要别的参数时写在 `scope(…)` 里，同 `defer`，到出口才算（不能 `try`、`return`）。这几条的报错都是 S022（没有 `deinit` 是 S012、实参个数不对是 S010）。
-- 协程里的 `scope`：挂起的协程被销毁（取消）时，跑它已经登记的 `scope` / `defer`（LLVM 协程的销毁路径带着这些清理块，第 19.1 节）。
-- 想早点释放就套一个普通的块：`{ scope f = try fs.open(p); … }`——所以不另做块式的写法（Java 的 try-with-resources、Python 的 `with`、以前的 `scope` 块都要多一层缩进）。
-- 警告：类型有 `deinit`、局部变量既没 `scope`、也没 `defer`、也没交出去时，编译器提醒（只是提示，C 不变）。
-- `defer` 照留：解锁、打日志、恢复状态也靠它；`scope` 只是"声明时绑定 `deinit`"的简写。
-- 提示（S109，用户 2026-12-11 要的）：`var x = …;` 紧跟着 `defer x.deinit(…);`、`x` 之后没整个当值用过也没重新赋值时，建议写成 `scope(…) x = …;`，带一键改法；
-  不满足的（之后按值交给别的、重新赋值、`defer` 和声明之间隔着别的语句）照旧用 `defer`。
+- std 跟着这几条做：容器的 `get` 遇到有 `deinit` 的元素是编译错误（拷出来的还归容器管，用 `get_ptr`）；锁有不要守卫的 `lock_raw` / `read_raw` / `write_raw`
+  （和 `unlock` 配对，给 C 的钩子这类自己配对的地方用）。
+- 弱警告在编辑器里显示（LSP 的 Hint），命令行加 `--hints` 才显示，不算警告的个数，`--deny-warnings` 不管它。
 
 ### 10.2 错误返回追踪
 
@@ -1250,7 +1247,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#expect(x, v)` / `#expect(x, v, p)` | `x` 多半是 `v`（可以给概率）；`#likely` / `#unlikely` 是它的简写 | `llvm.expect` / `expect.with.probability` |
 | `#is_constant(x)` | 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） | `llvm.is.constant` |
 | `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取（只是提示；p 是指针，选项都可以不写：默认读、locality 3） | `llvm.prefetch` |
-| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer / scope 的释放；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了）。也能经 `*fn`（分派表 `return #tail ops[op](vm, pc)`，第十批）：参数和返回值只能是 32 / 64 位的整数、浮点、指针、底下是这些的枚举——C 和 basalt 传法一样，普通函数当 `*fn` 时不套转接函数；`Fn` 不行（调它先传上下文，原型对不上） | `musttail`（C 保证不了） |
+| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了）。也能经 `*fn`（分派表 `return #tail ops[op](vm, pc)`，第十批）：参数和返回值只能是 32 / 64 位的整数、浮点、指针、底下是这些的枚举——C 和 basalt 传法一样，普通函数当 `*fn` 时不套转接函数；`Fn` 不行（调它先传上下文，原型对不上） | `musttail`（C 保证不了） |
 | `#return_address()` / `#frame_address()` | 返回地址 / 帧地址 | `llvm.returnaddress` / `frameaddress` |
 | `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
 | `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |
@@ -2443,7 +2440,7 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
   `for await (s) |x| body` 在检查时展开：流存进隐藏变量、`defer` 里放帧；每圈“只恢复的 await”（把自己记进流的 promise、转去跑它，不取结果、不放帧），
   做完了就跳出，不然从 promise 取值。`break` / `return` 提前离开时流的帧放掉、它登记的 `defer` 照跑。
 - **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
-  提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer` / `scope` 的释放。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
+  提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer`。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
   `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
   帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `mem.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
@@ -2459,8 +2456,8 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
   false 不挂起、接着跑；`await` 的值是 `x.await_resume()`。编译器只认这两个方法名（不认类型名，同任务的约定）；std 的 IO 操作的 `_op` 版本、计时器、futex、
   `io.all` / `any` 都是这样的值。IR：`coro.save` → `llvm.coro.await.suspend.bool`（`await_suspend` 降下来就是它要的 `i1 (ptr, ptr)`，直接当 wrapper）→ 为真才 `coro.suspend`（同 clang）。
 - **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await io.all(io, .{ … })` 等全部（结果是元组，一个出错就取消其余的）、`await io.any(io, .{ … })` 等先做完的（结果类型一样的几个，给出第几个和它的结果，其余的取消）。只能写在 `async fn` 里。原来写成 `co.all` / `co.any`：要真正同时跑得交给 Io 的循环，改成显式收 `io`（自己定的，同“要等 IO 的显式收 Io”，std 没有全局的调度器）；`co.any` 原来打算给带标签的联合，元组的元素没有名字、造不出变体名，先做结果类型一样的。
-- **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
-- **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。
+- **任务句柄只有一个主人**（不能复制）：`var t = start(job()); defer t.deinit();` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
+- **取消**：销毁挂起的帧会跑它已经登记的 `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
 - 有栈协程（`std.core.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
 
@@ -2539,7 +2536,7 @@ void bs_sort(void *base, size_t n, size_t size, int (*cmp)(const void *, const v
 
 ## 22. 去掉的（和 2026-12-08 以前的语法比）
 
-trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）、`OwnedFn`（改成 `#fn_box`）、`scope` 块（改成 `scope` 声明，第 10.1 节）、界面写法（`ctx` / `state` / `memo` / 组件调用；界面改用尾随块）、
+trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）、`OwnedFn`（改成 `#fn_box`）、`scope` 块和 `scope` 声明（用户 2026-12-11 定照 Zig 写 `var` + `defer`，第 10.1 节）、界面写法（`ctx` / `state` / `memo` / 组件调用；界面改用尾随块）、
 带载荷的错误、借用检查和它的注解、字面量协议、`operator.` / `operator()`、
 `distinct` 的 `@niche` / `@check` / `@inherit`（`distinct` 本身留着，第 2 节）、字段平铺、带 `..rest` 的解构、多个类型的展开（解构和同类型更新留着，第 3、5.1 节）、在类型函数以外造类型（类型函数里的 `#Struct` 留着，第 16.2 节）、库定义的注解。
 
@@ -2557,7 +2554,7 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 7. **函数类型两种**：`*fn (…) T` 是 C 的函数指针，`Fn(…) T` 是函数 + 上下文（用户 2026-12-08 先定了 `*fn` / `fn` 分开，同天改成 lambda 全套加回，见第 13 节）。
 8. **lambda 和 DSL 全加**（用户 2026-12-08）：尾随块（贴进去）、括号里的 lambda（单独的函数 + 栈上的上下文）、`#fn_box`（显式捕获、显式分配）、
    运算符返回任意类型（第 6.1 节）、编译期解析字符串 DSL（第 16.1 节）。
-9. **自动释放用 `scope` 声明**（用户 2026-12-09）：`scope f = try fs.open(p);`，块结束调 `deinit()`；不做块式的、不用 `try (…)`（`try` 已经是"出错往上交"）。
+9. **释放照 Zig**（用户 2026-12-11，取代 12-09 的 `scope` 声明）：`var f = try fs.open(p); defer f.deinit();`，造好交出去的用 `errdefer`；不做块式的、不用 `try (…)`（`try` 已经是"出错往上交"）。
 10. **语法糖按推荐加**（用户 2026-12-09）：数字字面量、原样和多行字符串、带捕获的 `while`、选择性导入；参数默认值（调用处补）、解构（第 3 节）、同类型更新（第 5.1 节）、可选链 `?.`、字符串 `switch`、`@derive`（第 5.2 节）、位标志（第 7.1 节）、`distinct`、`#expect` 打印两边的值。不加：扩展方法（第 17.4 节的薄封装够用）、按参数类型的函数重载（C 的名字猜不出）、属性 getter / setter（看不出调了函数）、隐式的 `it`、隐式转换、宏。
 11. **import 的规则**（用户 2026-12-09）：同一个文件夹里别的文件 `pub` 的声明直接用；`index.bsl` 里导出（`pub`）和这个文件夹的自动导入（`auto import`）分开写，父目录的自动导入对子文件夹也生效；别的都写 import。规则和冲突怎么办在 [build.md](build.md) 第 1 节。
 12. **标准库要的语言特性按 [std.md](std.md) 定**（用户 2026-12-09）：`interface` + `where`（第 12.1 节）、类型函数里的 `#Struct` / `#Union` / `#Enum`（第 16.2 节）、位置元组（第 5.3 节）、`threadlocal`（第 3 节）、`#Atomic`（第 19 节）、SIMD 的内建（第 6.2 节）、声明字面量（第 5.4 节）、尾随块前的默认值（第 4 节）、错误返回追踪（第 10.2 节）、编译器认的属性和位域（第 4.1 节）、`unreachable` / `noreturn` / `#likely` / `#src`（第 4、11 节）、`switch` 捕获解构（第 7 节）、文档注释（第 1 节）；类型转换的规则在第 2.1 节。
@@ -2568,7 +2565,7 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 16. **直接出 IR 以后按建议定的**（用户 2026-12-09，原话"其他大概按照建议""按照建议改"，[llvm.md](llvm.md) 第 0 节）：溢出是非法行为、`+%` 回绕（第 2.2 节）；
     不做 TBAA、显式 `noalias`、参数不能改、basalt 之间不守 C 的调用约定（第 4 节）；泛型实例 `linkonce_odr`（第 12 节）；符号名用 basalt 的写法（第 1 节）；
     任意位宽整数 + `packed struct`（第 2、5 节）；热重载按函数打补丁（第 20 节）；`#Matrix`（第 6.3 节）和新的内建（第 11 节）；`@float_mode`（第 4.1 节）；
-    `scope` 能交出去（`return x` / `take x`）、`@derive(.deinit)`（第 10.1、5.2 节）；查询当值、`into` 聚合、方法链、`for await`、翻成 SQL（第 14.1 节）；
+    `@derive(.deinit)`（第 5.2 节）；查询当值、`into` 聚合、方法链、`for await`、翻成 SQL（第 14.1 节）；
     协程的写法（`co.Gen` / `Task` / `Stream`、`io.all` / `any`、结构化并发、取消，第 19.1 节）；接口的关联类型、默认类型参数（第 12 节）；
     std 的类型函数、从值推类型（第 16.2、16.3 节）；lambda 的结果类型推导（第 13.2 节）；`switch` 的守卫、嵌套模式、元组（第 7 节）；闭区间 `..=`（第 11 节）；
     `comptime` 块（第 16 节）；模糊测试块、覆盖率、消毒器（第 18 节）。仍不加：UFCS、管道运算符、具名参数、契约、函数重载、隐式转换、高阶类型。

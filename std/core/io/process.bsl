@@ -2,7 +2,8 @@
 子进程（std.md 第 3.3 节）：起子进程（标准输入 / 输出 / 错误可以接管道、不要、或者跟着父进程）、等它结束、结束它和它起的整棵进程树；
 run 起一个、两个管道一起读收齐输出、等它结束。
 
-    scope(a) out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
+    var out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
+    defer out.deinit(a);
     if (out.code != 0) io.eprint($"git: {out.stderr}");
 
 Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
@@ -212,9 +213,11 @@ const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 
 fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
     const a = mem.gpa();
-    scope(a) line: List(u16) = .{};
+    var line: List(u16) = .{};
+    defer line.deinit(a);
     try command_line(a, cmd.argv, &line);
-    scope(a) cwd: List(u16) = .{};
+    var cwd: List(u16) = .{};
+    defer cwd.deinit(a);
     if (cmd.cwd) |d| try append_wide(a, d, &cwd, true);
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
     defer for (0..3) |i| {
@@ -357,7 +360,8 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
 // argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
 // 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
 fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
-    scope(a) arg8: List(u8) = .{};
+    var arg8: List(u8) = .{};
+    defer arg8.deinit(a);
     for (argv, 0..) |arg, i| {
         for (arg) |ch| if (ch == 0) return error.invalid_argument;
         if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
@@ -428,18 +432,22 @@ extern fn bs_environ() ?*anyopaque;
 fn spawn_posix(cmd: *const Command) ProcessError!Child {
     const a = mem.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
-    scope(a) strings: List(u8) = .{};
-    scope(a) offsets: List(usize) = .{};
+    var strings: List(u8) = .{};
+    defer strings.deinit(a);
+    var offsets: List(usize) = .{};
+    defer offsets.deinit(a);
     for (cmd.argv) |arg| {
         for (arg) |ch| if (ch == 0) return error.invalid_argument;
         offsets.push(a, strings.items.len) catch return error.out_of_memory;
         strings.append_slice(a, arg) catch return error.out_of_memory;
         strings.push(a, 0) catch return error.out_of_memory;
     }
-    scope(a) argv: List(?[*:0]const u8) = .{};
+    var argv: List(?[*:0]const u8) = .{};
+    defer argv.deinit(a);
     for (offsets.items) |off| argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch return error.out_of_memory;
     argv.push(a, null) catch return error.out_of_memory;
-    scope(a) cwd: List(u8) = .{};
+    var cwd: List(u8) = .{};
+    defer cwd.deinit(a);
     if (cmd.cwd) |d| {
         for (d) |ch| if (ch == 0) return error.invalid_argument;
         cwd.append_slice(a, d) catch return error.out_of_memory;

@@ -55,7 +55,7 @@ std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, 
 }
 
 static json::Object diagnostic(const SourceFile &f, const Diags &d, const Diag &x) {
-    json::Object o{{"range", range(f, x.span)}, {"severity", x.severity == Severity::error ? 1 : x.severity == Severity::warning ? 2 : 3},
+    json::Object o{{"range", range(f, x.span)}, {"severity", x.severity == Severity::error ? 1 : x.severity == Severity::warning ? 2 : x.severity == Severity::hint ? 4 : 3},
                    {"source", "basalt"}, {"message", x.message}};
     if (!x.code.empty()) o["code"] = x.code;
     json::Array related;
@@ -409,7 +409,7 @@ static const char *const kTokenWords[] = {
     BS_TOKEN_KINDS(X)
 #undef X
 };
-static const char *const kContextWords[] = {"test", "bench", "fuzz", "scope", "take", "where", "noalias", "noinline", "from"};
+static const char *const kContextWords[] = {"test", "bench", "fuzz", "where", "noalias", "noinline", "from"};
 static const char *const kPrimitives[] = {"void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
                                           "isize", "f16", "f32", "f64", "type", "anyopaque", "anyerror", "noreturn"};
 static const char *const kTypeWords[] = {"struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct"};
@@ -867,7 +867,7 @@ static void extract_action(const Analysis &a, const SourceFile &f, u32 begin, u3
 // 范围同检查器的 collect_allows：连同上面的属性和文档注释（S108 报在文档注释里）
 static void allow_action(const Analysis &a, const SourceFile &f, const Diag &d, json::Array &out) {
     int k = warning_kind(d.code);
-    if (k < 0 || d.severity != Severity::warning || d.span.file != f.id) return;
+    if (k < 0 || (d.severity != Severity::warning && d.severity != Severity::hint) || d.span.file != f.id) return;
     const ModuleUnit *unit = nullptr;
     for (const ModuleUnit &u : a.fe->units)
         if (u.ast.src && u.ast.src->id == f.id) unit = &u;

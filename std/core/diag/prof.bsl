@@ -3,7 +3,8 @@
 runtime/third_party/tracy，basalt build / run / test --profile 才编进去、开 TRACY_ENABLE，用 Tracy 的界面连上看）。
 不开 --profile 时这些都是空的：只走 builtin.profile 为真的那支，编译期就去掉，也不链 Tracy。
 
-    scope z = prof.zone(#src(), "update");   // 区段：块结束时关（scope 变量的 deinit）
+    var z = prof.zone(#src(), "update");   // 区段：块结束时关（scope 变量的 deinit）
+    defer z.deinit();
     prof.frame();                            // 一帧结束
     prof.plot("fps", fps);                   // 数值曲线
 

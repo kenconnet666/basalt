@@ -110,7 +110,7 @@ export fn bs_c_aligned_free(p: ?*anyopaque) void {
 // ---------------------------------------------------------------- 锁（就是 std.core.sync 的，全 0 能用）
 
 export fn bs_mutex_lock(m: *sync.Mutex) void {
-    _ = m.lock(); // 守卫不要：C 那边配对调 bs_mutex_unlock
+    m.lock_raw(); // 守卫不要：C 那边配对调 bs_mutex_unlock
 }
 
 export fn bs_mutex_trylock(m: *sync.Mutex) bool {
@@ -140,7 +140,7 @@ export fn bs_cond_broadcast(cv: *sync.Condition) void {
 }
 
 export fn bs_rwlock_lock(l: *sync.RwLock) void {
-    _ = l.write();
+    l.write_raw();
 }
 
 export fn bs_rwlock_trylock(l: *sync.RwLock) bool {
@@ -148,12 +148,11 @@ export fn bs_rwlock_trylock(l: *sync.RwLock) bool {
 }
 
 export fn bs_rwlock_unlock(l: *sync.RwLock) void {
-    var g = sync.RwLock.WriteGuard{ .l = l };
-    g.deinit();
+    l.unlock_write();
 }
 
 export fn bs_rwlock_lock_shared(l: *sync.RwLock) void {
-    _ = l.read();
+    l.read_raw();
 }
 
 export fn bs_rwlock_trylock_shared(l: *sync.RwLock) bool {
@@ -161,8 +160,7 @@ export fn bs_rwlock_trylock_shared(l: *sync.RwLock) bool {
 }
 
 export fn bs_rwlock_unlock_shared(l: *sync.RwLock) void {
-    var g = sync.RwLock.ReadGuard{ .l = l };
-    g.deinit();
+    l.unlock_read();
 }
 
 // ---------------------------------------------------------------- 线程

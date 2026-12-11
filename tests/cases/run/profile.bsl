@@ -6,7 +6,8 @@ import std.core.io;
 import std.core.prof;
 
 fn work(n: u32) u32 {
-    scope z = prof.zone(#src(), "work");
+    var z = prof.zone(#src(), "work");
+    defer z.deinit();
     var s: u32 = 0;
     for (0..n) |i| s += i as u32;
     return s;

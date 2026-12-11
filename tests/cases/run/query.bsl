@@ -55,13 +55,15 @@ pub fn main() !void {
     io.println("");
 
     const a = mem.c_allocator();
-    scope(a) adults = try from u in users where u.age >= 18 select u.age into list(a);
+    var adults = try from u in users where u.age >= 18 select u.age into list(a);
+    defer adults.deinit(a);
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
     io.print("again:");
     for (from n in adults select n + 1) |x| io.print($" {x}");
     io.println("");
 
-    scope(a) seen: collections.Set(u32) = .{};
+    var seen: collections.Set(u32) = .{};
+    defer seen.deinit(a);
     for (from c in Countdown{ .n = 4 } where c > 0 select c) |left| _ = try seen.put(a, left);
     var total: u32 = 0;
     for (from k in seen select k * 2) |d| total += d;
@@ -89,8 +91,10 @@ pub fn main() !void {
     const many = [_]u32{ 5, 6, 7, 8, 9 };
     if (collect_big(fb.allocator(), &many)) |_| io.println("full: fits") else |e| io.println($"full: error.{e}");
 
-    scope(a) names = try from u in users where u.age >= 18 orderby u.name select u.name into list(a);
-    scope(a) old_first = try from u in users let years = u.age orderby years descending, u.name select u.name into list(a);
+    var names = try from u in users where u.age >= 18 orderby u.name select u.name into list(a);
+    defer names.deinit(a);
+    var old_first = try from u in users let years = u.age orderby years descending, u.name select u.name into list(a);
+    defer old_first.deinit(a);
     io.println($"sorted: {names.items[0]} {names.items[1]} / {old_first.items[0]} {old_first.items[1]} {old_first.items[2]}");
 
     const orders = [_]Order{ .{ .user = "ada", .item = "tea" }, .{ .user = "cy", .item = "map" }, .{ .user = "ada", .item = "pen" } };
@@ -118,6 +122,7 @@ pub fn main() !void {
     const any_kid = from u in users select u.age < 18 into any;
     const all_kids = from u in users select u.age < 18 into all;
     const mean = from u in users select u.age into avg;
-    scope(a) cities = try from u in users select u.city into set(a);
+    var cities = try from u in users select u.city into set(a);
+    defer cities.deinit(a);
     io.println($"agg: {n_adults} {age_sum} {youngest.?} {oldest.?} {nobody == null} {first_l.?} {last_l.?} {any_kid} {all_kids} {mean.?:.1} {cities.len()}");
 }

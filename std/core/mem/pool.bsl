@@ -2,7 +2,8 @@
 对象池（docs/std.md 第 5 节）：同样大小的 T。destroy 放回来的格子串成空闲链表，create 先用它们；
 内存按块从后备分配器要（每块的格子数翻倍），deinit 一次全还掉。只给一个线程用。
 
-    scope nodes = mem.Pool(Node).init(a);
+    var nodes = mem.Pool(Node).init(a);
+    defer nodes.deinit();
     const n = try nodes.create();
 *//
 

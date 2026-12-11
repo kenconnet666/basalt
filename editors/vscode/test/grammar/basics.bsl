@@ -165,16 +165,10 @@ const by = on + group;
 //         ^^ source.basalt - keyword.other.query.basalt
 //              ^^^^^ source.basalt - keyword.other.query.basalt
 
-    scope g = m.locked(), a = heap.Arena.init(c) {}
-//  ^^^^^ keyword.control.scope.basalt
-
-    scope(a) seen: Map = .{}; return take seen;
-//  ^^^^^ keyword.control.scope.basalt
-//                                   ^^^^ keyword.control.flow.basalt
-
-    using(x); scope == 1;
+    using(x); scope(a); take(b);
 //  ^^^^^ entity.name.function.call.basalt
-//            ^^^^^ source.basalt - keyword.control.scope.basalt
+//            ^^^^^ entity.name.function.call.basalt
+//                      ^^^^ entity.name.function.call.basalt
 
 const p = .{ .x = 1 };
 //        ^^ punctuation.section.braces.begin.basalt

@@ -1,7 +1,8 @@
 //*
 线程（std.md 第 2.1 节）：spawn 收“函数 + 参数元组”，参数按值拷给新线程。
 
-    scope t = try thread.spawn(a, .{ .name = "loader" }, load_all, .{ &queue, paths });
+    var t = try thread.spawn(a, .{ .name = "loader" }, load_all, .{ &queue, paths });
+    defer t.deinit();
     // scope 结束时 join（等它做完）；要拿返回值写 const r = t.join();；不等它就 t.detach()
     thread.sleep(.from_ms(5));
     const n = thread.cpu_count();

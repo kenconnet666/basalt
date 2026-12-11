@@ -2,7 +2,8 @@
 双端队列（docs/std.md 第 1、5 节）：环形缓冲，两头 O(1) 放、拿，get(i) 按从前往后的下标。
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
-    scope(a) q: Deque(u32) = .{};
+    var q: Deque(u32) = .{};
+    defer q.deinit(a);
     try q.push_back(a, 1);
     try q.push_front(a, 0);
     while (q.pop_front()) |x| …
@@ -28,8 +29,9 @@ pub const Deque(T: type) = struct {
         return self.count == 0;
     }
 
-    // 从前往后第 i 个（i < 长度，debug 档查）
+    // 从前往后第 i 个（拷一份；有 deinit 的不给拷，用 get_ptr。i < 长度，debug 档查）
     pub fn get(self: *const Self, i: usize) T {
+        if (comptime #has_method(T, "deinit")) #compile_error($"Deque.get gives a copy, and {#type_name(T)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
         _ = self.buf[0..self.count][i]; // 下标查
         return self.buf[(self.head + i) & (self.buf.len - 1)];
     }

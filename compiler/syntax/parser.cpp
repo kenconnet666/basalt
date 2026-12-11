@@ -395,35 +395,6 @@ private:
         return d;
     }
 
-    // scope x … / scope(…) x : / = …（scope(1); 这样的是调叫 scope 的函数）
-    bool scope_decl_ahead() const {
-        size_t i = pos_ + 1;
-        if (i < t_.size() && t_[i].kind == Tok::l_paren) {
-            int depth = 0;
-            for (; i < t_.size(); i++) {
-                depth += bracket_delta(t_[i].kind);
-                if (depth == 0) break;
-            }
-            i++;
-        }
-        return i + 1 < t_.size() && t_[i].kind == Tok::identifier && (t_[i + 1].kind == Tok::eq || t_[i + 1].kind == Tok::colon);
-    }
-
-    Node *scope_decl(size_t start) {
-        keyword(); // scope
-        llvm::ArrayRef<Node *> sargs = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
-        Span name_span;
-        StringRef name = expect_ident(&name_span);
-        auto *d = a_.make<VarDecl>(Span{}, name, name_span);
-        d->is_scope = true;
-        d->scope_args = sargs;
-        if (accept(Tok::colon)) d->type = type();
-        if (accept(Tok::eq)) d->value = expr();
-        expect(Tok::semicolon);
-        d->span = since(start);
-        return d;
-    }
-
     Node *var_decl(size_t start, bool is_pub, llvm::ArrayRef<Attr> at, bool top) {
         bool is_threadlocal = accept(Tok::kw_threadlocal);
         bool is_const = cur() == Tok::kw_const;
@@ -647,9 +618,6 @@ private:
                 return a_.make<Comptime>(since(start), b);
             }
             break;
-        case Tok::identifier:
-            if (is_ident("scope") && scope_decl_ahead()) return scope_decl(start);
-            break;
         case Tok::annotation: { // 局部变量、循环的属性：@align(64) var buf、@unroll(4) for (…)
             llvm::ArrayRef<Attr> at = attrs();
             if (cur() == Tok::kw_const || cur() == Tok::kw_var) return var_decl(start, false, at, false);
@@ -767,25 +735,6 @@ private:
             Node *e = prefix(flags);
             return a_.make<Comptime>(since(start), e);
         }
-        case Tok::identifier:
-            if (is_ident("take") && peek(1) == Tok::identifier) { // take x、take x.a.b（字段：后面跟着 ( 的是方法调用，不算路径）
-                keyword();
-                Span ns;
-                StringRef name = expect_ident(&ns);
-                llvm::SmallVector<StringRef, 2> path;
-                llvm::SmallVector<Span, 2> spans;
-                while (cur() == Tok::dot && peek(1) == Tok::identifier && peek(2) != Tok::l_paren) {
-                    advance();
-                    Span fs;
-                    path.push_back(expect_ident(&fs));
-                    spans.push_back(fs);
-                }
-                auto *t = a_.make<Take>(since(start), name, ns);
-                t->path = copy(path);
-                t->path_spans = copy(spans);
-                return postfix(t, flags);
-            }
-            return postfix(primary(flags), flags);
         case Tok::kw_yield: { // yield x（生成器给出一个值）
             advance();
             Node *v = expr(flags);

@@ -19,13 +19,15 @@ fn count(n: u32) co.Error!u32 {
 }
 
 test "协程里 panic" {
-    scope c = try co.spawn(.{}, boom, .{});
+    var c = try co.spawn(.{}, boom, .{});
+    defer c.deinit();
     c.resume();
 }
 
 test "之后的测试照跑，协程也照常用" {
     try #expect(!co.in_coroutine());
-    scope c = try co.spawn(.{}, count, .{3 as u32});
+    var c = try co.spawn(.{}, count, .{3 as u32});
+    defer c.deinit();
     while (!c.is_done()) c.resume();
     try #expect(try c.result() == 3);
 }

@@ -59,7 +59,8 @@ private:
 // 判断两个路径是不是同一个文件用的键：绝对路径、去掉 . 和 ..、本机的分隔符（Windows 上小写）；不碰磁盘
 std::string canonical_path(StringRef p);
 
-enum class Severity : u8 { error, warning, note };
+// hint：弱警告（LSP 的 Hint、JetBrains 的 weak warning；命令行默认不显示，--hints 才显示；不算警告的个数，--deny-warnings 不管它）
+enum class Severity : u8 { error, warning, note, hint };
 
 // 机器能直接用的改法（basalt fix、LSP 的快速修复）：几处“把这段换成这些字”一起改才对；只给改了不会变意思的
 struct Fix {
@@ -81,6 +82,7 @@ public:
     explicit Diags(const Sources &sources) : sources_(sources) {}
     Diag &error(StringRef code, Span span, const llvm::Twine &message);
     Diag &warning(StringRef code, Span span, const llvm::Twine &message);
+    Diag &hint(StringRef code, Span span, const llvm::Twine &message);
     // 给刚报的那条加一条 note
     void note(Span span, const llvm::Twine &message);
     // 给第 first 条起报的每一条加一条 note（泛型实例里的报错：在哪里实例化的）
@@ -116,6 +118,9 @@ private:
 enum class DiagFormat : u8 { text, json };
 void set_diag_format(DiagFormat f);
 DiagFormat diag_format();
+// 命令行显示弱警告（--hints）
+void set_show_hints(bool on);
+bool show_hints();
 
 // 不带位置的诊断（读不到文件、链接失败……）：report(os) << "can't read " << f;
 // 这一句结束时按 diag_format 写出（text 是 "error: …"，json 是一行 {"severity":…,"message":…}），json 的输出里就不混进别的行

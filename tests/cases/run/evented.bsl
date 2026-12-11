@@ -66,7 +66,8 @@ pub fn main() !void {
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking");
 
-    scope ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
+    var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
+    defer ev.deinit();
     try ev.run(exercise, .{ ev.io(), a, "evented" });
     const r = try ev.run(many, .{ ev.io(), a });
     io.print($" | result {r}\n");

@@ -82,7 +82,8 @@ pub fn main() void {
     }
     io.println($" sum {sum}");
 
-    scope g = down(3);
+    var g = down(3);
+    defer g.deinit();
     io.print("manual");
     for (0..5) |_| {
         if (g.next()) |v| io.print($" {v}") else io.print(" null");
@@ -113,7 +114,8 @@ pub fn main() void {
 
     io.println($"total {total()}");
 
-    scope w = make_walk(); // 参数的临时变量在 make_walk 里，已经没了
+    var w = make_walk(); // 参数的临时变量在 make_walk 里，已经没了
+    defer w.deinit();
     io.print("walk");
     while (w.next()) |x| io.print($" {x}");
     io.println("");

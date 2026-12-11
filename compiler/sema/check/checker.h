@@ -166,21 +166,28 @@ private:
         bool by_value = false; // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
     };
     // 查 lambda 的体时要换掉、查完要换回来的一个函数体的状态
-    // S109 的候选：var x = …; 紧跟着 defer x.deinit(…);
-    struct ScopeHint {
+    // 资源释放的提示（S110 声明和释放之间有提前离开的、S111 defer 没紧跟着声明）：函数查完、知道变量有没有整个交出去以后再报
+    struct ReleaseHint {
         hir::Local *local;
         const VarDecl *decl;
+        const Node *release; // 那句 defer / x.deinit(…)
+        const Call *call;    // x.deinit(…)
+        bool early_exit;     // 中间有 return / try（S110），否则只是隔着几句（S111）
+        bool movable;        // defer 能挪到声明后面（中间没有别的 defer：挪了不改释放的先后）
+    };
+    // 活着的 defer x.deinit(…)：return x 时 x 已经放掉了（S022）
+    struct ReleaseDefer {
+        hir::Local *local;
         const Defer *defer;
-        const Call *call;
     };
     struct BodyState {
         hir::Function *fn;
         std::vector<llvm::StringMap<hir::Local *>> scopes;
         std::deque<LoopEntry> loops;
         unsigned defer_depth, body_errors, live_defers;
-        std::vector<hir::Local *> fn_locals, owned_locals, pending_takes;
-        bool has_scope;
-        std::vector<ScopeHint> scope_hints;
+        std::vector<hir::Local *> fn_locals, owned_locals;
+        std::vector<ReleaseHint> release_hints;
+        std::vector<ReleaseDefer> release_defers;
     };
     // 贴一次：inline fn 的体按它自己的作用域查、贴在调用处（一个只转一圈的循环）；它的 return / try 是写结果、跳出；
     // 它调 Fn 参数的地方贴上尾随块（按调用处的作用域、循环查：块里的 return / break / try 是外层的）
@@ -341,8 +348,7 @@ private:
     std::vector<hir::Local *> fn_locals_;     // 这个函数里有名字的局部变量和捕获（S103）
     std::vector<hir::Local *> owned_locals_;  // 类型有 deinit 的局部变量（S106）
     llvm::DenseMap<const NamedType *, NamedType *> outer_types_; // 套在类型里的类型 → 外面那个（Mutex.Guard → Mutex）
-    std::vector<hir::Local *> pending_takes_; // 这句里 take 的、还没定交没交成的 scope 变量（try 出错时交回来）
-    bool has_scope_ = false;                  // 这个函数有 scope 变量：查完要跑 check_handover
+    std::vector<ReleaseDefer> release_defers_; // 作用域里活着的 defer x.deinit(…)（出块时截掉）
 
     // ------------------------------------------------------------ 模块：收集名字、import、别的模块的名字、命名约定（S107）、对外的入口和单元测试（check/module.cpp）
 
@@ -373,7 +379,9 @@ private:
     void note_error(StringRef name);
     void check_name(StringRef name, Span span, const char *what, bool pascal);
     Diag *warn(StringRef code, Span span, const llvm::Twine &message); // 不报（同一个模板的后面的实例）时是空
+    Diag *weak_warn(StringRef code, Span span, const llvm::Twine &message); // 弱警告（Severity::hint），规矩同 warn
     Span whole_lines(Span s) const; // s 所在的行里只有它时扩到整行（删掉的改法连换行一起删）
+    std::pair<u32, std::string> next_line(Span s) const; // s 结尾那一行的下一行的开头、s 开头那一行的缩进（在后面插一句的改法用）
     void check_error_name(StringRef name, Span span);
 
     // ------------------------------------------------------------ 声明的解析：类型的字段 / 枚举成员 / 联合变体、类型里的声明、函数的签名、全局变量（check/resolve.cpp）
@@ -482,16 +490,9 @@ private:
     void warn_locals(hir::Function *fn);
     void push_stmts(hir::Block *b, llvm::ArrayRef<Node *> stmts);
     void push_stmt(hir::Block *b, const Node *n);
-    void scope_var(hir::Block *out, const VarDecl *v);
-    hir::Expr *take_expr(const Take *n);
-    hir::Expr *take_of(hir::Local *l, Span span);
-    hir::Expr *take_field(const Take *n, hir::Local *l); // take x.a.b（safety.md 第 1 节）
-    hir::Local *field_slot(hir::Local *parent, unsigned field, Type *type, const std::string &name);
-    void give_back(hir::Block *b, llvm::ArrayRef<hir::Local *> ls, Span span);
     hir::Block *block(const Block *n);
     hir::Stmt *branch(const Node *n);
     hir::Stmt *stmt(const Node *n);
-    hir::Stmt *one_stmt(const Node *n);
     hir::Stmt *make_return(Span span, hir::Expr *v);
     hir::Stmt *expr_stmt(hir::Expr *e, Span span);
     hir::Stmt *local_var(const VarDecl *v);
@@ -545,10 +546,11 @@ private:
     void check_escape(const hir::Expr *v, Span at, const hir::Expr *target);
     std::string escape_key(const hir::Expr *target);
     std::function<void(hir::Function *)> *reach_visit_ = nullptr; // 不空时 reach_* 只把走到的函数交给它（算运行时走得到的），不改按需检查的状态
-    // S109：var x = …; 紧跟着 defer x.deinit(…); 建议写成 scope（函数查完时看 x 有没有整个当值用过、重新赋值）
-    std::vector<ScopeHint> scope_hints_;
-    void note_scope_hint(const Node *decl, const Node *next);
-    void warn_scope_hints();
+    std::vector<ReleaseHint> release_hints_;
+    void note_release_hints(llvm::ArrayRef<Node *> stmts);
+    void warn_release_hints();
+    bool resource_type(Type *t);                 // 有 deinit（S106 / S112 / S113）
+    const char *copied_from(const hir::Expr *e); // 值是从别处（字段、元素、*p、全局、别的局部变量）复制来的：说是哪种；新拿到的给空
     void queue_body(hir::Function *fn); // 排进这个模块要查的体（试查时排的记进 W.shadow_fns）
     void shadow_check(const Node *n, const std::vector<std::pair<const Capture *, Type *>> &captures = {});
     void shadow_expr(const Node *n); // 同 shadow_check，查的是一个表达式

@@ -68,9 +68,11 @@ pub fn main() void {
 }
 
 fn run() !void {
-    scope arena = mem.Arena.init(mem.c_allocator());
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
     const a = arena.allocator();
-    scope(a) out: List(u8) = .{};
+    var out: List(u8) = .{};
+    defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a = a };
 
     const p = Params{ .text_document = .{ .uri = "file:///a.bsl" }, .position = .{ .line = 3, .character = 7 }, .kind = .function };

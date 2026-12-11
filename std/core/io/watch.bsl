@@ -1,7 +1,8 @@
 //*
 文件监视（std.md 第 3.3 节）：监视一个目录（recursive 连子目录）里文件的新建、修改、删除、改名，热重载、资源热加载用。
 
-    scope(fs) w = try io.Watcher.init(fs, a, "assets", .{ .recursive = true });
+    var w = try io.Watcher.init(fs, a, "assets", .{ .recursive = true });
+    defer w.deinit(fs);
     while (true) {
         const c = try w.next(fs);                  // 等下一个变化（事件版让出协程）
         if (c.kind == .overflow) rescan();         // 来不及记：重新扫一遍
@@ -200,7 +201,8 @@ pub const Watcher = struct {
 
     // Linux：给 root/rel 加监视（递归时连它下面的目录）
     fn add_dir(self: *Watcher, rel: []const u8) FsError!void {
-        scope(self.a) full: List(u8) = .{};
+        var full: List(u8) = .{};
+        defer full.deinit(self.a);
         full.append_slice(self.a, self.root) catch return error.out_of_memory;
         if (rel.len > 0) {
             full.push(self.a, '/') catch return error.out_of_memory;
@@ -219,7 +221,8 @@ pub const Watcher = struct {
         defer free_dir(self.a, entries);
         for (entries) |e| {
             if (!e.is_dir) continue;
-            scope(self.a) sub: List(u8) = .{};
+            var sub: List(u8) = .{};
+            defer sub.deinit(self.a);
             sub.append_slice(self.a, rel) catch return error.out_of_memory;
             if (rel.len > 0) sub.push(self.a, '/') catch return error.out_of_memory;
             sub.append_slice(self.a, e.name) catch return error.out_of_memory;

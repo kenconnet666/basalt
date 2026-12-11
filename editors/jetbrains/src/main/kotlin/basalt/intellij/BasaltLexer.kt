@@ -226,8 +226,6 @@ class BasaltLexer : LexerBase() {
             // 查询开头的 from 名字 in（查询里别的 12 个词要跨记号的状态，这里不认，照名字着色）
             (name == "test" || name == "bench" || name == "fuzz") && nextNonSpace(end) == '"' -> BasaltTokens.KEYWORD
             name == "test" && nextWord(end) in TEST_DECL_WORDS -> BasaltTokens.KEYWORD
-            name == "scope" && bindsName(end) -> BasaltTokens.KEYWORD
-            name == "take" && isIdentStart(nextNonSpace(end)) -> BasaltTokens.KEYWORD
             name == "from" && startsQuery(end) -> BasaltTokens.KEYWORD
             BasaltTokens.isPrimitiveType(name) -> BasaltTokens.PRIMITIVE_TYPE
             prev == PREV_FN -> BasaltTokens.FUNCTION_DECLARATION

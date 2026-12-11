@@ -27,7 +27,8 @@ const Pair = struct { n: u32, c: []const u8 };
 async fn squares_of_evens(limit: u32) co.Gen(u32) {
     const xs = [_]u32{ 1, 2, 3, 4, 5, 6 };
     const seq = from x in xs where x % 2 == 0 and x <= limit select x * x;
-    scope it = seq;
+    var it = seq;
+    defer it.deinit();
     while (it.next()) |v| yield v;
 }
 
@@ -39,13 +40,15 @@ pub fn main() void {
 
     const xs = [_]u32{ 1, 2, 3 };
     var k: u32 = 10;
-    scope g = from x in xs select x * k;
+    var g = from x in xs select x * k;
+    defer g.deinit();
     k = 99;
     io.print("scaled");
     while (g.next()) |v| io.print($" {v}");
     io.println($" | k later {k}");
 
-    scope lz = from x in xs select bump(x);
+    var lz = from x in xs select bump(x);
+    defer lz.deinit();
     io.print($"lazy {calls}");
     _ = lz.next();
     io.print($" then {calls}");

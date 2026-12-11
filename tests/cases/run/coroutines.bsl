@@ -33,12 +33,14 @@ fn inner(k: u32) co.Error!void {
 
 // 协程里 resume 别的协程：别的让出时回到这里，不是回到最外面
 fn outer() co.Error!u32 {
-    scope c = co.spawn(.{}, inner, .{1 as u32}) catch unreachable;
+    var c = co.spawn(.{}, inner, .{1 as u32}) catch unreachable;
+    defer c.deinit();
     io.print(" outer");
     c.resume();
     try co.yield_now();
     io.print(" outer");
-    scope d = co.spawn(.{}, inner, .{2 as u32}) catch unreachable;
+    var d = co.spawn(.{}, inner, .{2 as u32}) catch unreachable;
+    defer d.deinit();
     d.resume();
     d.resume();
     io.print(" outer<");
@@ -80,19 +82,22 @@ fn counter(n: *u32) co.Error!void {
 
 pub fn main() !void {
     // 按帧推进的脚本：每 resume 一次跑到下一个让出
-    scope a = try co.spawn(.{}, script, .{ "a", 3 as u32 });
+    var a = try co.spawn(.{}, script, .{ "a", 3 as u32 });
+    defer a.deinit();
     io.print("script:");
     a.resume();
     a.resume();
     a.resume();
     io.print($" done={a.is_done()} |");
-    scope b = try co.spawn(.{}, script, .{ "b", 1 as u32 });
+    var b = try co.spawn(.{}, script, .{ "b", 1 as u32 });
+    defer b.deinit();
     b.resume();
     b.resume();
     io.print($" done={b.is_done()}\n");
 
     io.print("nested:");
-    scope o = try co.spawn(.{}, outer, .{});
+    var o = try co.spawn(.{}, outer, .{});
+    defer o.deinit();
     o.resume();
     o.resume();
     io.print($" | {try o.result()}\n");
@@ -105,9 +110,11 @@ pub fn main() !void {
     t.deinit();
     io.print("\n");
 
-    scope r = try co.spawn(.{}, script, .{ "", 0 as u32 });
+    var r = try co.spawn(.{}, script, .{ "", 0 as u32 });
+    defer r.deinit();
     r.resume();
-    scope big = try co.spawn(.{ .stack_size = 256 * 1024 }, deep, .{});
+    var big = try co.spawn(.{ .stack_size = 256 * 1024 }, deep, .{});
+    defer big.deinit();
     big.resume();
     io.print($"result: {(try r.result()) + 42} | deep: {big.result()}\n");
 
@@ -116,8 +123,10 @@ pub fn main() !void {
     var u = try co.spawn(.{}, counter, .{&hits});
     u.deinit();
     // 两个协程交替跑浮点：各自的值不串
-    scope f1 = try co.spawn(.{}, float_worker, .{0.5 as f64});
-    scope f2 = try co.spawn(.{}, float_worker, .{1.5 as f64});
+    var f1 = try co.spawn(.{}, float_worker, .{0.5 as f64});
+    defer f1.deinit();
+    var f2 = try co.spawn(.{}, float_worker, .{1.5 as f64});
+    defer f2.deinit();
     f1.resume();
     f2.resume();
     f1.resume();

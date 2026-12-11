@@ -40,7 +40,7 @@ void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> visit)
     };
     switch (n->kind) {
     case NK::ident: case NK::int_lit: case NK::float_lit: case NK::char_lit: case NK::string_lit: case NK::bool_lit: case NK::null_lit:
-    case NK::undefined_lit: case NK::unreachable_lit: case NK::self_type: case NK::enum_lit: case NK::error_lit: case NK::take_expr:
+    case NK::undefined_lit: case NK::unreachable_lit: case NK::self_type: case NK::enum_lit: case NK::error_lit:
     case NK::continue_expr: case NK::infer_type: case NK::error_set_type: case NK::import_decl: case NK::unsupported: case NK::error_node:
         break;
     case NK::istring:
@@ -151,7 +151,6 @@ void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> visit)
         auto *v = cast<VarDecl>(n);
         attrs(v->attrs, f);
         params(v->params, f);
-        all(v->scope_args);
         f(v->type), f(v->value);
         break;
     }
