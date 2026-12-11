@@ -10,7 +10,12 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
 边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
 不知道形状时（第十三批，JSON-RPC 的 id / params、LSP 的 LSPAny）：json.Value 是动态的值（null / 布尔 / 整数 / 浮点 / 字符串 / 数组 / 对象），
 json.Raw 原样留下一个值的文字（先解析外层、知道类型以后再 json.parse 里面那段；写的时候原样写出去）。
-还没做：出错的路径（users[3].name）、带标签的联合、SIMD 的快速路径（第六批）。
+选项（Options，读写共用；第十三批，LSP 要的）：case = .camel 时字段 text_document 对应键 "textDocument"；enums = .numbers 时枚举写成它的值
+（读时数和成员名都认）；omit_null 时写结构体跳过是 null 的可选字段（写用 write_with(w, v, opts)）。
+联合：写的时候只写载荷（没有载荷的变体写 null）；读不了（不知道是哪个变体），要读的联合自己写 json_parse。
+自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) json.Error!T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) io.Error!void
+时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
+还没做：出错的路径（users[3].name）、SIMD 的快速路径（第六批）。
 *//
 
 import std.core.mem;
@@ -54,7 +59,13 @@ pub const Raw = struct {
 pub const Options = struct {
     ignore_unknown: bool = true, // 多出来的字段：false 时报 unknown_field
     max_depth: u32 = 512,
+    case: Case = .exact,   // 字段名和键：.camel 时 text_document ↔ "textDocument"
+    enums: Enums = .names, // 枚举：.numbers 时写成值（读时数和名字都认）
+    omit_null: bool = false, // 写：跳过是 null 的可选字段
 };
+
+pub const Case = enum { exact, camel };
+pub const Enums = enum { names, numbers };
 
 // 解析整段文字成 T（后面只能有空白）
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T {
@@ -94,6 +105,11 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
     }
 }
 
+pub const Mark = struct {
+    i: usize,
+    depth: u32,
+};
+
 // 解析的状态；出错时 at 是出错的字节位置
 pub const Parser = struct {
     s: []const u8,
@@ -103,7 +119,22 @@ pub const Parser = struct {
     opts: Options,
     depth: u32 = 0,
 
-    fn fail(self: *Parser, e: Error) Error {
+    // 读一个 T（json_parse 里读载荷用）
+    pub fn read(self: *Parser, T: type) Error!T {
+        return value(T, self);
+    }
+
+    // 记下现在读到哪（试一个变体不成时 reset 回来；分配了的不收回，读联合用 Arena）
+    pub fn mark(self: *Parser) Mark {
+        return .{ .i = self.i, .depth = self.depth };
+    }
+
+    pub fn reset(self: *Parser, m: Mark) void {
+        self.i = m.i;
+        self.depth = m.depth;
+    }
+
+    pub fn fail(self: *Parser, e: Error) Error {
         self.at = self.i;
         return e;
     }
@@ -116,7 +147,7 @@ pub const Parser = struct {
     }
 
     // 下一个不是空白的字节（到头了是 0）
-    fn peek(self: *Parser) u8 {
+    pub fn peek(self: *Parser) u8 {
         self.ws();
         return if (self.i < self.s.len) self.s[self.i] else 0;
     }
@@ -231,7 +262,7 @@ pub const Parser = struct {
     }
 
     // 跳过一个值（忽略的字段）
-    fn skip(self: *Parser) Error!void {
+    pub fn skip(self: *Parser) Error!void {
         const c = self.peek();
         if (c == '"') {
             const s = try self.string();
@@ -311,7 +342,9 @@ fn any(p: *Parser) Error!Value {
 
 // 一个值按 T 解析（按类型分开写成 if / else if 的一串：条件编译期就知道，只查走得到的那支，最后的 else 是不支持的类型）
 fn value(T: type, p: *Parser) Error!T {
-    if (T == Value) {
+    if (comptime #has_method(T, "json_parse")) {
+        return T.json_parse(p);
+    } else if (T == Value) {
         return try any(p);
     } else if (T == Raw) {
         p.ws();
@@ -360,6 +393,15 @@ fn value(T: type, p: *Parser) Error!T {
         p.depth -= 1;
         return out;
     } else if (#type_kind(T) == .enum_) {
+        p.ws();
+        if (p.i < p.s.len and (is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
+            const tok = try p.number();
+            const n = fmt.parse_int(i64, tok, 10) catch return p.fail(error.invalid_number);
+            inline for (#fields(T)) |m| {
+                if (n == m.value) return m.value as T;
+            }
+            return p.fail(error.wrong_type);
+        }
         const s = try p.string();
         defer mem.free(p.a, s);
         inline for (#fields(T)) |m| {
@@ -379,7 +421,7 @@ fn value(T: type, p: *Parser) Error!T {
                 try p.expect(':');
                 var hit = false;
                 inline for (#fields(T), 0..) |f, i| {
-                    if (!hit and key == json_key(f.name)) {
+                    if (!hit and key_eq(key, f.name, p.opts.case)) {
                         #field(out, f.name) = try value(f.type, p);
                         seen[i] = true;
                         hit = true;
@@ -407,6 +449,8 @@ fn value(T: type, p: *Parser) Error!T {
             }
         }
         return out;
+    } else if (#type_kind(T) == .union_) {
+        #compile_error($"json.parse can't tell which variant of {#type_name(T)} a value is: give it 'pub fn json_parse(p: *json.Parser) json.Error!{#type_name(T)}'");
     } else {
         #compile_error($"json.parse can't read {#type_name(T)}");
     }
@@ -414,7 +458,14 @@ fn value(T: type, p: *Parser) Error!T {
 
 // 把 v 写成 JSON（紧凑的，没有空白）
 pub fn write(w: io.Writer, v: $T) io.Error!void {
-    if (T == Raw) {
+    return write_with(w, v, .{});
+}
+
+// 同 write，按 opts 写（case、enums、omit_null）
+pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
+    if (comptime #has_method(T, "json_write")) {
+        return v.json_write(w, opts);
+    } else if (T == Raw) {
         return w.write(v.text);
     } else if (T == Value) {
         switch (v) {
@@ -427,7 +478,7 @@ pub fn write(w: io.Writer, v: $T) io.Error!void {
                 try w.write("[");
                 for (xs, 0..) |x, i| {
                     if (i > 0) try w.write(",");
-                    try write(w, x);
+                    try write_with(w, x, opts);
                 }
                 return w.write("]");
             },
@@ -437,7 +488,7 @@ pub fn write(w: io.Writer, v: $T) io.Error!void {
                     if (i > 0) try w.write(",");
                     try write_string(w, m.key);
                     try w.write(":");
-                    try write(w, m.value);
+                    try write_with(w, m.value, opts);
                 }
                 return w.write("}");
             },
@@ -447,27 +498,52 @@ pub fn write(w: io.Writer, v: $T) io.Error!void {
     } else if (#type_kind(T) == .int or #type_kind(T) == .float) {
         return w.print($"{v}");
     } else if (#type_kind(T) == .optional) {
-        if (v) |x| return write(w, x);
+        if (v) |x| return write_with(w, x, opts);
         return w.write("null");
     } else if (#type_kind(T) == .enum_) {
+        if (opts.enums == .numbers) {
+            inline for (#fields(T)) |m| {
+                if (v == m.value as T) return w.print($"{m.value}");
+            }
+        }
         return write_string(w, #tag_name(v));
     } else if (#type_kind(T) == .slice or #type_kind(T) == .array) {
         if (#elem(T) == u8) return write_string(w, v);
         try w.write("[");
         for (v, 0..) |x, i| {
             if (i > 0) try w.write(",");
-            try write(w, x);
+            try write_with(w, x, opts);
         }
         return w.write("]");
     } else if (#type_kind(T) == .struct_) {
         try w.write("{");
-        inline for (#fields(T), 0..) |f, i| {
-            if (i > 0) try w.write(",");
-            try write_string(w, json_key(f.name));
-            try w.write(":");
-            try write(w, #field(v, f.name));
+        var first = true;
+        inline for (#fields(T)) |f| {
+            var emit = true;
+            if (comptime #type_kind(f.type) == .optional) {
+                if (opts.omit_null and #field(v, f.name) == null) emit = false;
+            }
+            if (emit) {
+                if (!first) try w.write(",");
+                first = false;
+                if (opts.case == .camel) try write_camel_key(w, json_key(f.name)) else try write_string(w, json_key(f.name));
+                try w.write(":");
+                try write_with(w, #field(v, f.name), opts);
+            }
         }
         return w.write("}");
+    } else if (#type_kind(T) == .union_) {
+        // 只写载荷（没有载荷的变体写 null）：读回来要类型自己的 json_parse 认是哪个变体
+        inline for (#fields(T)) |f| {
+            if (#tag_name(v) == f.name) {
+                if (comptime f.type == void) {
+                    return w.write("null");
+                } else {
+                    return write_with(w, #field(v, f.name), opts);
+                }
+            }
+        }
+        return w.write("null");
     } else {
         #compile_error($"json.write can't write {#type_name(T)}");
     }
@@ -497,6 +573,53 @@ pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
 // 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）
 fn json_key(name: []const u8) []const u8 {
     return if (name.len > 1 and name[name.len - 1] == '_') name[0 .. name.len - 1] else name;
+}
+
+// 键 key 是不是字段 name 的（camel：text_document 对 "textDocument"；不分配，边走边比）
+fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
+    const n = json_key(name);
+    if (case == .exact) return key == n;
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < n.len) : (j += 1) {
+        if (j >= key.len) return false;
+        if (n[i] == '_' and i + 1 < n.len) {
+            if (key[j] != ascii_upper(n[i + 1])) return false;
+            i += 2;
+        } else {
+            if (key[j] != n[i]) return false;
+            i += 1;
+        }
+    }
+    return j == key.len;
+}
+
+// 写 camelCase 的键（带引号）：text_document → "textDocument"；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。
+// 字段名是标识符，不用转义
+fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
+    try w.write("\"");
+    var buf: [64]u8 = undefined;
+    var len: usize = 0;
+    var i: usize = 0;
+    while (i < n.len) : (i += 1) {
+        var c = n[i];
+        if (c == '_' and i + 1 < n.len) {
+            i += 1;
+            c = ascii_upper(n[i]);
+        }
+        if (len == buf.len) {
+            try w.write(buf[0..len]);
+            len = 0;
+        }
+        buf[len] = c;
+        len += 1;
+    }
+    try w.write(buf[0..len]);
+    return w.write("\"");
+}
+
+fn ascii_upper(c: u8) u8 {
+    return if (c >= 'a' and c <= 'z') c - 32 else c;
 }
 
 fn is_digit(c: u8) bool {

@@ -9,6 +9,7 @@
 - ep.call(a, "方法", 参数, R) 往对面发请求、等回复，给出 .ok（结果按 R 解析）或 .err（对面的错误码和说明）；ep.notify 发通知
 - 每条消息一个 arena：解析出来的方法名、参数都在里面，请求做完一起放
 - 坏的 JSON 回 parse_error、形状不对回 invalid_request（id 是 null）；批量（数组）的消息不支持（LSP、MCP 都不用），当 invalid_request
+- ep.json：参数、结果、通知按它读写（LSP 是 .{ .case = .camel, .enums = .numbers, .omit_null = true }：字段 text_document 对键 "textDocument"）
 *//
 
 import std.core.io;
@@ -41,10 +42,11 @@ pub const Message = struct {
     method: []const u8,
     params_raw: ?json.Raw,
     a: mem.Allocator,
+    opts: json.Options = .{},
 
     pub fn params(self: *const Message, T: type) json.Error!T {
         const text = if (self.params_raw) |p| p.text else "null";
-        return json.parse(T, self.a, text, .{});
+        return json.parse(T, self.a, text, self.opts);
     }
 };
 
@@ -70,7 +72,7 @@ pub const Request = struct {
         self.replied = true;
         scope(self.ep.a) body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.ep.a };
-        write_reply(w.writer(), self.id, result) catch return error.out_of_memory;
+        write_reply(w.writer(), self.id, result, self.ep.json) catch return error.out_of_memory;
         return self.ep.send(body.items);
     }
 
@@ -127,6 +129,7 @@ pub const Endpoint = struct {
     running: HashMap([]const u8, *Request) = .{}, // 还在跑的请求：id 的文字 → 请求
     pending: HashMap(i64, *Waiter) = .{},         // 发出去还没回的请求
     next_id: i64 = 1,
+    json: json.Options = .{}, // 参数、结果、通知按它读写
 
     pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer, kind: framing.Framing) Endpoint {
         return .{ .fs = fs, .a = a, .reader = .{ .r = input }, .w = output, .kind = kind, .group = io.Group.init(fs, a) };
@@ -148,7 +151,7 @@ pub const Endpoint = struct {
     pub fn notify(self: *Endpoint, method: []const u8, params: $P) Error!void {
         scope(self.a) body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
-        write_call(w.writer(), null, method, params) catch return error.out_of_memory;
+        write_call(w.writer(), null, method, params, self.json) catch return error.out_of_memory;
         return self.send(body.items);
     }
 
@@ -162,7 +165,7 @@ pub const Endpoint = struct {
         }
         scope(self.a) body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
-        write_call(w.writer(), id, method, params) catch return error.out_of_memory;
+        write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
         try self.send(body.items);
         wt.done.wait(self.fs);
         defer mem.free(self.a, wt.result);
@@ -171,7 +174,7 @@ pub const Endpoint = struct {
             const msg = mem.dupe(a, u8, wt.message) catch return error.out_of_memory;
             return .{ .err = .{ .code = code, .message = msg } };
         }
-        const value = json.parse(R, a, wt.result, .{}) catch return error.bad_result;
+        const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
         return .{ .ok = value };
     }
 
@@ -193,7 +196,7 @@ pub const Endpoint = struct {
             return self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
         }
         if (env.method) |method| {
-            const msg = Message{ .method = method, .params_raw = env.params, .a = al };
+            const msg = Message{ .method = method, .params_raw = env.params, .a = al, .opts = self.json };
             if (env.id) |id| {
                 const req = mem.create(self.a, Request) catch return error.out_of_memory;
                 req.* = .{ .msg = msg, .id = id, .ep = self, .arena = arena };
@@ -283,11 +286,11 @@ fn serve(ep: *Endpoint, h: Handler, req: *Request) void {
     mem.destroy(ep.a, req);
 }
 
-fn write_reply(w: io.Writer, id: json.Raw, result: $T) io.Error!void {
+fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) io.Error!void {
     try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
     try w.write(id.text);
     try w.write(",\"result\":");
-    try json.write(w, result);
+    try json.write_with(w, result, opts);
     return w.write("}");
 }
 
@@ -300,13 +303,13 @@ fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) io.Er
 }
 
 // 请求（id 不空）或通知
-fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P) io.Error!void {
+fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P, opts: json.Options) io.Error!void {
     try w.write("{\"jsonrpc\":\"2.0\",");
     if (id) |n| try w.print($"\"id\":{n},");
     try w.write("\"method\":");
     try json.write_string(w, method);
     try w.write(",\"params\":");
-    try json.write(w, params);
+    try json.write_with(w, params, opts);
     return w.write("}");
 }
 
