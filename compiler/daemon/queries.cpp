@@ -1,14 +1,16 @@
 // LSP 的分析和查询：把编辑器里打开的文件当入口查一遍整个程序（检查时顺手记 CodeIndex），
 // 诊断按文件分好；悬停、跳转、引用、改名、语义着色查索引；大纲看语法树；格式化交给 syntax/format.cpp；
-// 补全按光标前的字符分位置，探针再查一遍拿能写的名字，加上关键字
+// 补全按光标前的字符分位置，探针再查一遍拿能写的名字，加上关键字；行内提示是推出来的类型和调用处的参数名
 #include "daemon/daemon.h"
 #include "cinterop/cinterop.h"
+#include "syntax/doc.h"
 #include "test.h"
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 
 #include <set>
+#include <unordered_map>
 
 namespace bs::daemon {
 
@@ -85,11 +87,67 @@ const CodeIndex::Ref *ref_at(const Analysis &a, const SourceFile &f, u32 offset)
     return best;
 }
 
+// file 里的函数声明（顶层的、结构体 / 枚举 / 联合里的方法、接口里的方法）一个个给 f，f 返回 true 就停
+static const FnDecl *find_fn(const Analysis &a, u32 file, llvm::function_ref<bool(const FnDecl *)> f) {
+    const FnDecl *found = nullptr;
+    std::function<void(const Node *)> walk = [&](const Node *n) {
+        if (found || !n) return;
+        if (auto *fd = dyn_cast<FnDecl>(n)) {
+            if (f(fd)) found = fd;
+            return;
+        }
+        if (auto *v = dyn_cast<VarDecl>(n)) {
+            if (auto *c = dyn_cast_or_null<ContainerTypeExpr>(v->value))
+                for (const Node *d : c->decls) walk(d);
+            else if (auto *i = dyn_cast_or_null<InterfaceExpr>(v->value))
+                for (const FnDecl *m : i->methods) walk(m);
+        }
+    };
+    for (const ModuleUnit &u : a.fe->units)
+        if (u.ast.src && u.ast.src->id == file)
+            for (const Node *d : u.ast.decls) walk(d);
+    return found;
+}
+
+// 声明所在的函数（参数的文档在函数的 @param 里）
+const FnDecl *fn_of_param(const Analysis &a, Span decl) {
+    return find_fn(a, decl.file, [&](const FnDecl *fd) {
+        return llvm::any_of(fd->params, [&](const Param &p) { return p.span.begin <= decl.begin && decl.begin < p.span.end; });
+    });
+}
+
+// 名字在 decl 的那个函数
+const FnDecl *fn_named_at(const Analysis &a, Span decl) {
+    return find_fn(a, decl.file, [&](const FnDecl *fd) { return fd->name_span.begin == decl.begin; });
+}
+
+std::string fn_signature(const Analysis &a, const FnDecl *fd, std::vector<std::pair<u32, u32>> *params) {
+    return bs::fn_signature(a.fe->sources.get(fd->name_span.file), fd, params);
+}
+
+std::string doc_of(const Analysis &a, Span decl, SymbolKind kind, StringRef name) {
+    if (!decl.file) return "";
+    const SourceFile &src = a.fe->sources.get(decl.file);
+    if (kind == SymbolKind::param) {
+        const FnDecl *fd = fn_of_param(a, decl);
+        if (!fd) return "";
+        std::optional<DocComment> d = doc_before(src, fd->span.begin);
+        const DocTag *t = d ? d->param(name) : nullptr;
+        return t ? t->text : "";
+    }
+    if (kind == SymbolKind::local) return ""; // 局部变量上面不该有文档（语法分析报 P003），别误拿上一个声明的
+    std::optional<DocComment> d = doc_before(src, decl.begin);
+    return d ? d->markdown() : "";
+}
+
 std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 offset) {
-    std::string text;
+    std::string text, doc;
     Span at{};
     if (const CodeIndex::Ref *r = ref_at(a, f, offset)) {
         text = r->detail, at = r->use;
+        if (r->kind == SymbolKind::function || r->kind == SymbolKind::method)
+            if (const FnDecl *fd = r->decl.file ? fn_named_at(a, r->decl) : nullptr) text = fn_signature(a, fd, nullptr); // 带参数名字的签名
+        doc = doc_of(a, r->decl, r->kind, f.text.substr(r->use.begin, r->use.end - r->use.begin));
     } else { // 别的表达式：最里面的那个的类型
         const CodeIndex::ExprType *best = nullptr;
         for (const CodeIndex::ExprType &t : a.index.types)
@@ -97,7 +155,82 @@ std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 off
         if (!best) return std::nullopt;
         text = best->type, at = best->span;
     }
-    return json::Object{{"contents", json::Object{{"kind", "markdown"}, {"value", "```basalt\n" + text + "\n```"}}}, {"range", range(f, at)}};
+    std::string md = "```basalt\n" + text + "\n```";
+    if (!doc.empty()) md += "\n---\n" + doc;
+    return json::Object{{"contents", json::Object{{"kind", "markdown"}, {"value", md}}}, {"range", range(f, at)}};
+}
+
+// ---------------------------------------------------------------- 签名提示
+
+// UTF-8 的前 n 个字节是几个 UTF-16 的单元（LSP 的参数位置按 UTF-16 数）
+static u32 utf16_len(StringRef s) {
+    u32 n = 0;
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c & 0xC0) == 0x80) continue; // 续字节
+        n += c >= 0xF0 ? 2 : 1;           // 4 字节的是代理对
+    }
+    return n;
+}
+
+json::Value signature_help(const Analysis &a, const SourceFile *analyzed, const SourceFile &cur, u32 offset) {
+    // 光标往前找没配对的 (：同一层的逗号数就是第几个参数（字符串里的括号不管：少见，错了只是提示不准）
+    StringRef text = cur.text;
+    int depth = 0;
+    u32 commas = 0;
+    std::optional<u32> open;
+    for (u32 i = std::min<u32>(offset, (u32)text.size()); i > 0; i--) {
+        char c = text[i - 1];
+        if (c == ')' || c == ']' || c == '}') {
+            depth++;
+        } else if (c == '(' || c == '[' || c == '{') {
+            if (depth == 0) {
+                if (c == '(') open = i - 1;
+                break;
+            }
+            depth--;
+        } else if (c == ',' && depth == 0) {
+            commas++;
+        } else if (c == ';' && depth == 0) {
+            break;
+        }
+    }
+    if (!open) return nullptr;
+    u32 e = *open;
+    while (e > 0 && text[e - 1] == ' ') e--;
+    u32 b = e;
+    while (b > 0 && (llvm::isAlnum(text[b - 1]) || text[b - 1] == '_')) b--;
+    if (b == e) return nullptr;
+    StringRef name = text.slice(b, e);
+    // 被调的函数：最近一次分析里这个位置的引用；编辑着位置变了的话按名字找（先找这个文件里的）
+    const FnDecl *fd = nullptr;
+    if (analyzed && analyzed->text == cur.text)
+        if (const CodeIndex::Ref *r = ref_at(a, *analyzed, b); r && r->decl.file) fd = fn_named_at(a, r->decl);
+    if (!fd) {
+        auto by_name = [&](const FnDecl *x) { return x->name == name; };
+        if (analyzed) fd = find_fn(a, analyzed->id, by_name);
+        for (size_t i = 0; !fd && i < a.fe->units.size(); i++)
+            if (a.fe->units[i].ast.src) fd = find_fn(a, a.fe->units[i].ast.src->id, by_name);
+    }
+    if (!fd) return nullptr;
+    std::vector<std::pair<u32, u32>> ranges;
+    std::string label = fn_signature(a, fd, &ranges);
+    std::optional<DocComment> doc = doc_before(a.fe->sources.get(fd->name_span.file), fd->span.begin);
+    json::Array params;
+    for (size_t i = 0; i < fd->params.size(); i++) {
+        json::Object p{{"label", json::Array{utf16_len(StringRef(label).take_front(ranges[i].first)), utf16_len(StringRef(label).take_front(ranges[i].second))}}};
+        if (const DocTag *t = doc ? doc->param(fd->params[i].name) : nullptr) p["documentation"] = json::Object{{"kind", "markdown"}, {"value", t->text}};
+        params.push_back(std::move(p));
+    }
+    u32 active = commas;
+    if (b > 0 && text[b - 1] == '.' && !fd->params.empty() && fd->params[0].name == "self") active++; // x.f(…)：self 已经给了
+    json::Object sig{{"label", label}, {"parameters", std::move(params)}};
+    if (doc) {
+        std::string md = doc->summary + (doc->body.empty() ? "" : "\n\n" + doc->body);
+        if (const DocTag *r = doc->first("return")) md += "\n\n**Returns** " + r->text;
+        sig["documentation"] = json::Object{{"kind", "markdown"}, {"value", md}};
+    }
+    return json::Object{{"signatures", json::Array{std::move(sig)}}, {"activeSignature", 0}, {"activeParameter", active}};
 }
 
 static json::Value location(const Analysis &a, Span s) {
@@ -306,11 +439,12 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
     StringRef prefix = text.slice(start, offset);
     json::Array items;
     std::set<std::string> seen;
-    auto add = [&](StringRef label, int64_t kind, StringRef detail, std::string sort) {
+    auto add = [&](StringRef label, int64_t kind, StringRef detail, std::string sort, std::string doc = "") {
         if (label.size() < prefix.size() || !label.take_front(prefix.size()).equals_insensitive(prefix) || !seen.insert(label.str()).second) return;
         // json::Value 从 StringRef 构造时不拷贝：探针里的字符串出了这个函数就没了
         json::Object o{{"label", label.str()}, {"kind", kind}, {"sortText", std::move(sort)}};
         if (!detail.empty()) o["detail"] = detail.str();
+        if (!doc.empty()) o["documentation"] = json::Object{{"kind", "markdown"}, {"value", std::move(doc)}};
         items.push_back(std::move(o));
     };
     Place place = place_of(f, start);
@@ -321,12 +455,13 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
     } else if (place != Place::none) {
         // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
         CompletionProbe probe;
+        std::unique_ptr<Analysis> an; // 探针那次分析：取各项声明的文档
         for (const char *suffix : {"", ";"}) {
             probe = CompletionProbe{};
             probe.name = "basalt_completion_probe_";
             std::map<std::string, std::string> ov = overlay;
             ov[canonical_path(f.path)] = (text.take_front(start) + probe.name + suffix + text.drop_front(end)).str();
-            analyze(tc, f.path, ov, &probe);
+            an = analyze(tc, f.path, ov, &probe);
             if (probe.hit) break;
         }
         if (!probe.hit && place == Place::names) syntactic_names(f, start, probe);
@@ -335,7 +470,7 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
         for (const CompletionProbe::Item &it : probe.items) {
             if (probe.types_only && !is_type_kind(it.kind)) continue;
             snprintf(order, sizeof order, "0%05zu", i++); // 里层的先（探针记的先后）
-            add(it.label, completion_kind(it.kind), it.detail, order);
+            add(it.label, completion_kind(it.kind), it.detail, order, probe.hit && an && an->fe && it.decl.file ? doc_of(*an, it.decl, it.kind, it.label) : "");
         }
         if (place == Place::names && !probe.member) {
             if (!probe.types_only) {
@@ -391,9 +526,9 @@ static std::optional<Span> renamable(const Analysis &a, const SourceFile &f, u32
         return std::nullopt;
     }
     const Package &pkg = fe.packages[fe.unit_package[unit]];
-    if ((int)fe.unit_package[unit] == fe.std_package || pkg.external) {
+    if (pkg.external) { // std 不是根包时也算 external；在 std 里写代码时能改名
         *why = "'" + fe.sources.get(decl->file).text.substr(decl->begin, decl->end - decl->begin) + "' is declared in " +
-               (pkg.external ? "a downloaded package" : "the standard library");
+               ((int)fe.unit_package[unit] == fe.std_package ? "the standard library" : "a downloaded package");
         return std::nullopt;
     }
     switch (ref->kind) {
@@ -450,12 +585,72 @@ json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef
 
 // ---------------------------------------------------------------- 行内提示
 
+// 实参最后那个名字（x、self.x、&x、x.*）和参数名一样（忽略开头的 _ 和大小写）
+static bool names_same(const Node *arg, StringRef param) {
+    while (true) {
+        if (auto *u = dyn_cast<Unary>(arg); u && u->op == Tok::amp) arg = u->operand;
+        else if (auto *d = dyn_cast<Deref>(arg)) arg = d->base;
+        else break;
+    }
+    StringRef name = isa<Ident>(arg) ? cast<Ident>(arg)->name : isa<Field>(arg) ? cast<Field>(arg)->name : StringRef();
+    return !name.empty() && name.ltrim('_').equals_insensitive(param.ltrim('_'));
+}
+
+// 调用处的参数名（自己定的，照 rust-analyzer 默认的规矩藏掉一眼看得出的）：实参就是同名的名字、参数叫 _ / self、
+// 只有一个参数并且函数名就是它或以 _它 结尾（set_width(w)）时不标。按语法树走：泛型、贴进来的 inline fn 里的调用也只标一次
+static void param_hints(const Analysis &a, const SourceFile &f, u32 begin, u32 end, json::Array &out) {
+    const ModuleUnit *unit = nullptr;
+    for (const ModuleUnit &u : a.fe->units)
+        if (u.ast.src && u.ast.src->id == f.id) unit = &u;
+    if (!unit) return;
+    std::unordered_map<u32, const CodeIndex::Ref *> refs; // 这个文件里名字的开头 → 引用（同一处记了几次取第一个）
+    for (const CodeIndex::Ref &r : a.index.refs)
+        if (r.use.file == f.id) refs.try_emplace(r.use.begin, &r);
+    auto ref_of = [&](Span s) -> const CodeIndex::Ref * {
+        auto it = refs.find(s.begin);
+        return it == refs.end() ? nullptr : it->second;
+    };
+    auto names_type = [&](const Node *base) { // Type.f(x, …)、mod.f(…)：self 写在实参里
+        if (auto *id = dyn_cast<Ident>(base); id && id->name == "Self") return true;
+        Span s = isa<Ident>(base) ? base->span : isa<Field>(base) ? cast<Field>(base)->name_span : Span{};
+        const CodeIndex::Ref *r = s.file ? ref_of(s) : nullptr;
+        return r && (r->kind == SymbolKind::struct_ || r->kind == SymbolKind::enum_ || r->kind == SymbolKind::union_ || r->kind == SymbolKind::interface ||
+                     r->kind == SymbolKind::type || r->kind == SymbolKind::module);
+    };
+    std::unordered_map<u64, const FnDecl *> fns; // 声明的位置（文件 << 32 | 开头）→ 函数（同一个函数调很多次只找一次）
+    auto visit = [&](const Node *n) {
+        auto *c = dyn_cast<Call>(n);
+        if (!c || c->args.empty() || c->span.end < begin || c->span.begin > end) return;
+        const Node *base = nullptr;
+        Span name{};
+        if (auto *id = dyn_cast<Ident>(c->callee)) name = id->span;
+        else if (auto *fl = dyn_cast<Field>(c->callee)) name = fl->name_span, base = fl->base;
+        const CodeIndex::Ref *r = name.file ? ref_of(name) : nullptr;
+        if (!r || !r->decl.file || (r->kind != SymbolKind::function && r->kind != SymbolKind::method)) return;
+        auto [it, fresh] = fns.try_emplace((u64)r->decl.file << 32 | r->decl.begin, nullptr);
+        if (fresh) it->second = fn_named_at(a, r->decl);
+        const FnDecl *fd = it->second;
+        if (!fd) return;
+        size_t skip = base && !fd->params.empty() && fd->params[0].name == "self" && !names_type(base) ? 1 : 0; // x.f(…)：self 已经给了
+        bool one = fd->params.size() - skip == 1;
+        for (size_t i = 0; i < c->args.size() && i + skip < fd->params.size(); i++) {
+            StringRef p = fd->params[i + skip].name;
+            const Node *arg = c->args[i];
+            if (p.empty() || p == "_" || p == "self" || arg->span.begin < begin || arg->span.begin > end || names_same(arg, p)) continue;
+            if (one && (fd->name == p || (fd->name.ends_with(p) && fd->name.drop_back(p.size()).ends_with("_")))) continue;
+            out.push_back(json::Object{{"position", position(f, arg->span.begin)}, {"label", (p + ":").str()}, {"kind", 2}, {"paddingRight", true}});
+        }
+    };
+    for (const Node *d : unit->ast.decls) walk(d, visit);
+}
+
 json::Value inlay_hints(const Analysis &a, const SourceFile &f, u32 begin, u32 end) {
     json::Array out;
     std::set<u32> seen; // 泛型实例、贴进来的代码里同一处会记几次（取第一个）
     for (const CodeIndex::Hint &h : a.index.hints)
         if (h.at.file == f.id && h.at.begin >= begin && h.at.begin <= end && seen.insert(h.at.begin).second)
             out.push_back(json::Object{{"position", position(f, h.at.begin)}, {"label", h.label}, {"kind", 1}});
+    if (a.fe) param_hints(a, f, begin, end, out);
     return out;
 }
 

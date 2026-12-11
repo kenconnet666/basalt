@@ -122,6 +122,8 @@ struct BuildInfo {
 
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径，info 里是跑的时候要的
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info = nullptr);
+// basalt doc [路径] [--out=目录]（doc.cpp）：入口所在的包里各模块 pub 的声明和文档注释生成 Markdown；tc 可以为空。返回退出码
+int doc_paths(const Toolchain *tc, const std::string &input, const std::string &out_dir, llvm::raw_ostream &out);
 // basalt fmt [--check] [路径…]（fmt.cpp）：格式化 .bsl 文件；--check 不改、列出要改的。返回退出码
 int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_ostream &out);
 // basalt fix [--check] [路径…]（fmt.cpp）：把诊断里带的改法（Diag::fixes）改进用户自己的文件；tc 可以为空（读不了 C 头文件）

@@ -58,6 +58,7 @@ threadlocal var current_loop: ?*Evented = null;
 pub const Evented = struct {
     a: mem.Allocator,
     stack_size: usize,
+    wake_from_threads: bool,
     ready: Deque(*co.Fiber),
     timers: PriorityQueue(Timer),
     waiters: List(Waiter),
@@ -77,15 +78,26 @@ pub const Evented = struct {
     wake_armed: bool,
     remote_lock: sync.Mutex,
     remote: List(*co.Fiber),
+    remote_wakes: List(RemoteWake), // Linux：别的线程的 futex_wake（循环的线程替它们叫）
+    // call_blocking 的常驻线程：从 pool_jobs 里取活（第一次用时起，忙不过来时再加，最多 pool_max 个）
+    pool_lock: sync.Mutex,
+    pool_jobs: Deque(*Remote),
+    pool_sem: sync.Semaphore,
+    pool_threads: List(thread.Thread(void)),
+    pool_busy: u32,
+    pool_stop: bool,
 
     pub const Options = struct {
         stack_size: usize = 256 * 1024, // spawn 起的协程的栈
+        // 别的线程（不是 run_blocking 交出去的）会 futex_wake 这个循环里等着的协程时设上：所有协程都在等时不当成死锁，等别的线程来叫
+        wake_from_threads: bool = false,
     };
 
     pub fn init(a: mem.Allocator, opts: Options) InitError!Evented {
         var ev = Evented{
             .a = a,
             .stack_size = opts.stack_size,
+            .wake_from_threads = opts.wake_from_threads,
             .ready = .{},
             .timers = PriorityQueue(Timer).init(timer_less),
             .waiters = .{},
@@ -104,6 +116,13 @@ pub const Evented = struct {
             .wake_armed = false,
             .remote_lock = .{},
             .remote = .{},
+            .remote_wakes = .{},
+            .pool_lock = .{},
+            .pool_jobs = .{},
+            .pool_sem = .{},
+            .pool_threads = .{},
+            .pool_busy = 0,
+            .pool_stop = false,
         };
         if (builtin.os == .windows) {
             ev.port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
@@ -122,6 +141,15 @@ pub const Evented = struct {
         self.socks.deinit(self.a);
         self.dead_timers.deinit(self.a);
         self.remote.deinit(self.a);
+        self.remote_wakes.deinit(self.a);
+        { // 常驻线程：叫它们退出、等它们做完
+            scope g = self.pool_lock.lock();
+            self.pool_stop = true;
+        }
+        self.pool_sem.release(self.pool_threads.items.len as u32);
+        for (self.pool_threads.items) |*t| t.join();
+        self.pool_threads.deinit(self.a);
+        self.pool_jobs.deinit(self.a);
         if (builtin.os == .windows) {
             _ = CloseHandle(self.port);
         } else {
@@ -141,6 +169,7 @@ pub const Evented = struct {
         const outer = current_loop;
         current_loop = self;
         defer current_loop = outer;
+        if (builtin.os != .windows) _ = self.arm_wake(); // 别的线程叫醒循环用的 eventfd 先挂上
         self.push_ready(main.fiber.?);
         self.loop(main.fiber.?);
         if (#return_type(F) == void) {
@@ -166,7 +195,9 @@ pub const Evented = struct {
                 const now = time.Instant.now().ns;
                 timeout = if (t.deadline > now) t.deadline - now else 0;
             }
-            if (timeout == null and self.in_flight == 0 and self.ready.is_empty()) #panic("io.Evented: every coroutine is waiting and nothing can wake them (a deadlock)");
+            if (timeout == null and self.in_flight == 0 and self.ready.is_empty() and !self.wake_from_threads) {
+                #panic("io.Evented: every coroutine is waiting and nothing can wake them (a deadlock; set .wake_from_threads if another thread wakes them)");
+            }
             if (!self.ready.is_empty()) timeout = 0; // 取消时叫醒的：只收一下已经完成的，不等
             self.wait_os(timeout);
             const now = time.Instant.now().ns;
@@ -202,6 +233,10 @@ pub const Evented = struct {
                 #panic("io.Evented: GetQueuedCompletionStatusEx failed");
             }
             for (entries[0 .. (n as usize)]) |e| {
+                if (e.key == wake_key) { // 别的线程的 futex_wake：地址放在 OVERLAPPED 的位置上，字节数是 all
+                    self.futex_wake_local(#ptr_from_int(*const u32, #int_from_ptr(e.overlapped.?)), e.bytes != 0);
+                    continue;
+                }
                 const op = e.overlapped.? as *WinOp;
                 op.status = e.internal as u32;
                 op.bytes = e.bytes;
@@ -294,28 +329,23 @@ pub const Evented = struct {
     }
 
     pub fn stat(self: *Evented, path: []const u8) FsError!Stat {
-        _ = self;
-        return stat_path(path);
+        return self.off_loop(stat_path, .{path});
     }
 
     pub fn delete(self: *Evented, path: []const u8) FsError!void {
-        _ = self;
-        return delete_path(path);
+        return self.off_loop(delete_path, .{path});
     }
 
     pub fn rename(self: *Evented, from: []const u8, to: []const u8) FsError!void {
-        _ = self;
-        return rename_path(from, to);
+        return self.off_loop(rename_path, .{ from, to });
     }
 
     pub fn make_dir(self: *Evented, path: []const u8) FsError!void {
-        _ = self;
-        return make_dir_path(path);
+        return self.off_loop(make_dir_path, .{path});
     }
 
     pub fn read_dir(self: *Evented, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
-        _ = self;
-        return read_dir_path(a, path);
+        return self.off_loop(read_dir_path, .{ a, path });
     }
 
     pub fn sleep(self: *Evented, d: time.Duration) Canceled!void {
@@ -380,7 +410,29 @@ pub const Evented = struct {
         park_on(fib, &w);
     }
 
+    /// 在循环的线程上直接叫；在别的线程上（run_blocking 的函数、别的线程里的 Queue.put……）请循环的线程去叫：
+    /// Windows 投一个 key 是 wake_key 的完成包，Linux 记进 remote_wakes、写 eventfd
     pub fn futex_wake(self: *Evented, addr: *const u32, all: bool) void {
+        if (current_loop) |cur| {
+            if (cur == self) {
+                self.futex_wake_local(addr, all);
+                return;
+            }
+        }
+        if (builtin.os == .windows) {
+            _ = PostQueuedCompletionStatus(self.port, if (all) 1 else 0, wake_key, #ptr_from_int(*WinOverlapped, #int_from_ptr(addr)));
+        } else if (self.wake_fd >= 0) { // 没挂上：循环还没跑过，没有协程在等
+            {
+                scope g = self.remote_lock.lock();
+                self.remote_wakes.push(self.a, .{ .addr = addr, .all = all }) catch #panic("io.Evented: out of memory");
+            }
+            const one: u64 = 1;
+            _ = write(self.wake_fd, &one, 8);
+        }
+        sync.futex_wake(addr, all); // 不在协程里等的（退回阻塞的做法）
+    }
+
+    fn futex_wake_local(self: *Evented, addr: *const u32, all: bool) void {
         var i: usize = 0;
         while (i < self.waiters.items.len) {
             if (self.waiters.items[i].addr != addr) {
@@ -396,9 +448,8 @@ pub const Evented = struct {
 
     // ---------------------------------------------------------------- 交给别的线程
 
-    /// 在一个新线程上跑 start(ctx)，这个协程让出等它做完（做完时 Windows 投完成包、Linux 写 eventfd 叫醒循环）。
-    /// 不在协程里、起不了线程、Linux 没有 io_uring 时就在这个线程上跑。自己定的：一次一个线程（DNS、阻塞的 C 库每次本来就是毫秒级），
-    /// 要大量的时候再接线程池
+    /// 交给常驻线程跑 start(ctx)，这个协程让出等它做完（做完时 Windows 投完成包、Linux 写 eventfd 叫醒循环）。
+    /// 常驻线程第一次用时起，都忙着时再加，最多 pool_max 个；不在协程里、起不了线程、Linux 没有 io_uring 时就在这个线程上跑
     pub fn call_blocking(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
         const cur = self.me();
         if (cur == null or (builtin.os != .windows and !self.arm_wake())) {
@@ -407,16 +458,34 @@ pub const Evented = struct {
         }
         const fib = cur.?;
         var job = Remote{ .op = .{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 }, .start = start, .ctx = ctx, .ev = self };
-        if (thread.spawn(mem.gpa(), .{}, run_remote, .{&job})) |t| {
-            var th = t;
-            th.detach();
-        } else |_| {
+        var queued = false;
+        {
+            scope g = self.pool_lock.lock();
+            const n = self.pool_threads.items.len;
+            if (n < pool_max and self.pool_busy + self.pool_jobs.len() >= n) { // 都忙着：再起一个
+                if (thread.spawn(mem.gpa(), .{}, pool_worker, .{self})) |t| {
+                    self.pool_threads.push(self.a, t) catch #panic("io.Evented: out of memory");
+                } else |_| {}
+            }
+            if (self.pool_threads.items.len > 0) { // 一个都起不了时就在这跑
+                self.pool_jobs.push_back(self.a, &job) catch #panic("io.Evented: out of memory");
+                queued = true;
+            }
+        }
+        if (!queued) {
             start(ctx);
             return;
         }
+        self.pool_sem.release(1);
         self.in_flight += 1;
         var w = Wait{ .kind = .uncancelable, .seq = 0, .handle = 0, .op = 0 };
         park_on(fib, &w);
+    }
+
+    // 元数据操作（stat 这些没有异步版的）：在协程里交给常驻线程，不卡循环
+    fn off_loop(self: *Evented, f: $F, args: $A) #return_type(F) {
+        if (self.me() == null) return #call(f, args);
+        return run_blocking(self as Io, f, args);
     }
 
     /// 从别的线程叫醒循环里等着的协程（它已经计进 in_flight、停在 park 上）：Windows 把 op 投进完成端口，
@@ -451,6 +520,8 @@ pub const Evented = struct {
 
     // Linux：eventfd 可读了：别的线程叫的协程都放回就绪队列，再把 READ 挂上
     fn drain_remote(self: *Evented) void {
+        var wakes: List(RemoteWake) = .{};
+        defer wakes.deinit(self.a);
         {
             scope g = self.remote_lock.lock();
             for (self.remote.items) |f| {
@@ -458,7 +529,10 @@ pub const Evented = struct {
                 self.push_ready(f);
             }
             self.remote.clear();
+            wakes.append_slice(self.a, self.remote_wakes.items) catch #panic("io.Evented: out of memory");
+            self.remote_wakes.clear();
         }
+        for (wakes.items) |w| self.futex_wake_local(w.addr, w.all); // 放了锁再叫
         self.wake_armed = false;
         _ = self.arm_wake();
     }
@@ -625,6 +699,198 @@ pub const Evented = struct {
         close_sock(s); // 还在等的操作带着错完成，它们的协程照常醒
     }
 
+    // ---------------------------------------------------------------- 文件监视
+
+    /// Windows：overlapped 地打开目录、接完成端口；Linux：inotify 的 fd（读的时候交给 io_uring）
+    pub fn watch_open(self: *Evented, path: []const u8) FsError!i64 {
+        if (builtin.os == .windows) {
+            const h = try watch_open_path(path, true);
+            if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, h as usize), self.port, 0, 0) == null) {
+                _ = CloseHandle(#ptr_from_int(*anyopaque, h as usize));
+                return error.access_denied;
+            }
+            return h;
+        }
+        return watch_open_path(path, false);
+    }
+
+    pub fn watch_read(self: *Evented, h: i64, buf: []u8, recursive: bool) FsError!usize {
+        if (builtin.os == .windows) {
+            const fib = self.me() orelse return watch_read_sync(h, buf, recursive);
+            if (fib.canceled) return error.canceled;
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            if (ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, null, &op.ov, null) == 0) return error.read_failed;
+            self.wait_op(fib, h as usize, #int_from_ptr(&op.ov));
+            if (op.status == 0x10C) return 0; // STATUS_NOTIFY_ENUM_DIR：系统的缓冲满了
+            if (op.status == 0xC0000120) return error.canceled;
+            if (op.status != 0) return error.read_failed;
+            return op.bytes as usize;
+        } else {
+            return self.uring_or_blocking(File{ .handle = h }, #int_from_ptr(buf.ptr), buf.len, 0xFFFFFFFFFFFFFFFF, false);
+        }
+    }
+
+    // ---------------------------------------------------------------- 本地套接字（AF_UNIX）
+
+    pub fn local_listen(self: *Evented, path: []const u8) NetError!Socket {
+        const s = try local_listen_sync(path);
+        if (builtin.os == .windows) {
+            self.adopt_socket(s, false) catch |e| {
+                close_sock(s);
+                return e;
+            };
+        }
+        return s;
+    }
+
+    /// Windows：AcceptEx（不支持时交给常驻线程做阻塞的 accept）；Linux：io_uring 的 ACCEPT
+    pub fn local_accept(self: *Evented, l: Socket) NetError!Socket {
+        const fib = self.me() orelse return local_accept_sync(l);
+        if (fib.canceled) return error.canceled;
+        if (builtin.os == .windows) {
+            if (!self.socks.contains(l.handle)) return self.off_loop(local_accept_sync, .{l});
+            if (self.accept_ex == 0) self.accept_ex = load_ext(l, &wsaid_acceptex);
+            if (self.accept_ex == 0) return self.off_loop(local_accept_sync, .{l});
+            const s = try new_local_socket();
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            var addrs = #zero([256]u8); // 两个地址（各 sockaddr_un + 16）
+            const accept_ex = #ptr_from_int(*fn (u64, u64, usize, u32, u32, u32, ?*u32, *WinOverlapped) i32, self.accept_ex);
+            if (accept_ex(l.handle as u64, s.handle as u64, #int_from_ptr(&addrs), 0, 126, 126, null, &op.ov) == 0) {
+                const e = WSAGetLastError();
+                if (e != 997) {
+                    close_sock(s);
+                    if (e == 10045 or e == 10022) return self.off_loop(local_accept_sync, .{l}); // WSAEOPNOTSUPP / WSAEINVAL
+                    return net_error_code(e);
+                }
+            }
+            self.wait_op(fib, l.handle as usize, #int_from_ptr(&op.ov));
+            if (op.status != 0) {
+                const e = if (op.status == 0xC0000120) error.canceled else overlapped_error(l, &op);
+                close_sock(s);
+                return e;
+            }
+            var lh: u64 = l.handle as u64;
+            _ = win_setsockopt_ev(s.handle as u64, 0xFFFF, 0x700B, &lh, 8); // SO_UPDATE_ACCEPT_CONTEXT
+            self.adopt_socket(s, false) catch |e| {
+                close_sock(s);
+                return e;
+            };
+            return s;
+        } else {
+            if (self.ring.fd < 0) return local_accept_sync(l);
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(#int_from_ptr(&op), 13, l.handle as i32, 0, 0, 0, 0x80000); // IORING_OP_ACCEPT，SOCK_CLOEXEC
+            self.wait_op(fib, 0, #int_from_ptr(&op));
+            if (op.res < 0) return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res);
+            return Socket{ .handle = op.res as i64 };
+        }
+    }
+
+    /// Windows：本地的连接马上有结果（ConnectEx 不支持 AF_UNIX），交给常驻线程连、再接完成端口；Linux：io_uring 的 CONNECT
+    pub fn local_connect(self: *Evented, path: []const u8) NetError!Socket {
+        const fib = self.me() orelse return local_connect_sync(path);
+        if (fib.canceled) return error.canceled;
+        if (builtin.os == .windows) {
+            const s = try self.off_loop(local_connect_sync, .{path});
+            self.adopt_socket(s, false) catch |e| {
+                close_sock(s);
+                return e;
+            };
+            return s;
+        } else {
+            if (self.ring.fd < 0) return local_connect_sync(path);
+            var u = try unix_sockaddr(path);
+            const s = try new_local_socket();
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(#int_from_ptr(&op), 16, s.handle as i32, #int_from_ptr(&u.bytes), 0, u.len as u64, 0); // IORING_OP_CONNECT
+            self.wait_op(fib, 0, #int_from_ptr(&op));
+            if (op.res < 0) {
+                close_sock(s);
+                return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res);
+            }
+            return s;
+        }
+    }
+
+    pub fn udp_bind(self: *Evented, addr: Address) NetError!Socket {
+        const s = try udp_bind_sync(addr);
+        if (builtin.os == .windows) {
+            self.adopt_socket(s, addr.v6) catch |e| {
+                close_sock(s);
+                return e;
+            };
+        }
+        return s;
+    }
+
+    /// Windows：overlapped 的 WSASendTo；Linux：io_uring 的 SENDMSG
+    pub fn udp_send_to(self: *Evented, s: Socket, data: []const u8, to: Address) NetError!usize {
+        const fib = self.me() orelse return send_to_sync(s, data, to);
+        if (fib.canceled) return error.canceled;
+        var sa = to_sockaddr(to);
+        if (builtin.os == .windows) {
+            if (!self.socks.contains(s.handle)) return send_to_sync(s, data, to);
+            var wb = WsaBuf{ .len = #min(data.len, 0x40000000) as u32, .buf = #int_from_ptr(data.ptr) };
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            if (WSASendTo(s.handle as u64, &wb, 1, null, 0, &sa.bytes, sa.len, &op.ov, null) != 0) {
+                const e = WSAGetLastError();
+                if (e != 997) return net_error_code(e);
+            }
+            self.wait_op(fib, s.handle as usize, #int_from_ptr(&op.ov));
+            if (op.status != 0) return if (op.status == 0xC0000120) error.canceled else overlapped_error(s, &op);
+            return op.bytes as usize;
+        } else {
+            if (self.ring.fd < 0) return send_to_sync(s, data, to);
+            var iov = Iovec{ .base = #int_from_ptr(data.ptr), .len = data.len };
+            var msg = #zero(MsgHdr);
+            msg.name = #int_from_ptr(&sa.bytes);
+            msg.namelen = sa.len as u32;
+            msg.iov = #int_from_ptr(&iov);
+            msg.iovlen = 1;
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(#int_from_ptr(&op), 9, s.handle as i32, #int_from_ptr(&msg), 1, 0, 0); // IORING_OP_SENDMSG
+            self.wait_op(fib, 0, #int_from_ptr(&op));
+            if (op.res < 0) return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res);
+            return op.res as usize;
+        }
+    }
+
+    /// Windows：overlapped 的 WSARecvFrom（发来的地址写在这个协程的栈上，等到完成才离开）；Linux：io_uring 的 RECVMSG
+    pub fn udp_recv_from(self: *Evented, s: Socket, buf: []u8) NetError!Datagram {
+        const fib = self.me() orelse return recv_from_sync(s, buf);
+        if (fib.canceled) return error.canceled;
+        var from = #zero([28]u8);
+        const unknown = Address.ip4(0, 0, 0, 0, 0);
+        if (builtin.os == .windows) {
+            if (!self.socks.contains(s.handle)) return recv_from_sync(s, buf);
+            var wb = WsaBuf{ .len = #min(buf.len, 0x40000000) as u32, .buf = #int_from_ptr(buf.ptr) };
+            var flags: u32 = 0;
+            var from_len: i32 = 28;
+            var op = WinOp{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 };
+            if (WSARecvFrom(s.handle as u64, &wb, 1, null, &flags, &from, &from_len, &op.ov, null) != 0) {
+                const e = WSAGetLastError();
+                if (e != 997 and e != 10040) return net_error_code(e); // WSA_IO_PENDING、WSAEMSGSIZE（完成包照样来）
+            }
+            self.wait_op(fib, s.handle as usize, #int_from_ptr(&op.ov));
+            if (op.status == 0x80000005) return Datagram{ .len = wb.len as usize, .from = sockaddr_address(&from) orelse unknown }; // STATUS_BUFFER_OVERFLOW：截断了
+            if (op.status != 0) return if (op.status == 0xC0000120) error.canceled else overlapped_error(s, &op);
+            return Datagram{ .len = op.bytes as usize, .from = sockaddr_address(&from) orelse unknown };
+        } else {
+            if (self.ring.fd < 0) return recv_from_sync(s, buf);
+            var iov = Iovec{ .base = #int_from_ptr(buf.ptr), .len = buf.len };
+            var msg = #zero(MsgHdr);
+            msg.name = #int_from_ptr(&from);
+            msg.namelen = 28;
+            msg.iov = #int_from_ptr(&iov);
+            msg.iovlen = 1;
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(#int_from_ptr(&op), 10, s.handle as i32, #int_from_ptr(&msg), 1, 0, 0); // IORING_OP_RECVMSG
+            self.wait_op(fib, 0, #int_from_ptr(&op));
+            if (op.res < 0) return if (op.res == -125 or fib.canceled) error.canceled else net_error_code(-op.res);
+            return Datagram{ .len = op.res as usize, .from = sockaddr_address(&from) orelse unknown };
+        }
+    }
+
     // Windows：套接字接到完成端口上、记下
     fn adopt_socket(self: *Evented, s: Socket, v6: bool) NetError!void {
         if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), self.port, 0, 0) == null) return error.system_resources;
@@ -677,7 +943,7 @@ pub const Evented = struct {
     fn win_rw(self: *Evented, f: File, addr: usize, len: usize, offset: u64, is_write: bool) FsError!usize {
         const fib = self.me() orelse #panic("io.Evented: a file the loop opened was read or written outside its coroutines");
         if (fib.canceled) return error.canceled;
-        var op = WinOp{ .ov = .{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null }, .fiber = fib, .status = 0, .bytes = 0 };
+        var op = WinOp{ .ov = .{ .internal = 0, .internal_high = 0, .offset = #trunc(u32, offset), .offset_high = #trunc(u32, offset >> 32), .event = null }, .fiber = fib, .status = 0, .bytes = 0 };
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         const n = #min(len, 0x40000000) as u32;
         const ok = if (is_write) WriteFileEx(h, addr, n, null, &op.ov) else ReadFileEx(h, addr, n, null, &op.ov);
@@ -732,9 +998,30 @@ const OverlappedEntry = struct { key: usize, overlapped: ?*WinOverlapped, intern
 // 交给另一个线程跑的一件事（在等它的协程的栈上）：op 在最前面，Windows 投进完成端口的就是它
 const Remote = struct { op: WinOp, start: *fn (?*anyopaque) void, ctx: ?*anyopaque, ev: *Evented };
 
-fn run_remote(job: *Remote) void {
-    job.start(job.ctx);
-    job.ev.wake_from_thread(&job.op);
+const pool_max: usize = 4;
+
+// 别的线程请循环的线程叫的 futex；Windows 上这种完成包的 key（别的都是 0）
+const RemoteWake = struct { addr: *const u32, all: bool };
+const wake_key: usize = 1;
+
+// 常驻线程：等活、跑、叫醒等它的协程；deinit 时退出
+fn pool_worker(ev: *Evented) void {
+    while (true) {
+        ev.pool_sem.acquire();
+        var job: *Remote = undefined;
+        {
+            scope g = ev.pool_lock.lock();
+            if (ev.pool_stop) return;
+            job = ev.pool_jobs.pop_front() orelse continue;
+            ev.pool_busy += 1;
+        }
+        job.start(job.ctx);
+        {
+            scope g = ev.pool_lock.lock();
+            ev.pool_busy -= 1;
+        }
+        ev.wake_from_thread(&job.op); // 之后不再碰 job（在协程的栈上，协程可能已经接着跑了）
+    }
 }
 
 // Linux：挂在环里的 eventfd 的 READ 的 user_data（UOp 的地址至少按 4 对齐，取消请求是 0）
@@ -751,7 +1038,7 @@ fn process_exited(ctx: ?*anyopaque, timed_out: u8) void {
 }
 
 fn zero_ov(offset: u64) WinOverlapped {
-    return .{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
+    return .{ .internal = 0, .internal_high = 0, .offset = #trunc(u32, offset), .offset_high = #trunc(u32, offset >> 32), .event = null };
 }
 
 // 套接字的 overlapped 操作带着错完成：经 WSAGetOverlappedResult 拿 WSA 的错误号
@@ -776,6 +1063,8 @@ fn load_ext(s: Socket, id: *const Guid) usize {
 
 const WsaBuf = struct { len: u32, buf: usize };
 
+extern fn WSASendTo(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, to: *const [28]u8, to_len: i32, ov: *WinOverlapped, done: ?*anyopaque) i32;
+extern fn WSARecvFrom(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, from: *[28]u8, from_len: *i32, ov: *WinOverlapped, done: ?*anyopaque) i32;
 extern fn WSAIoctl(s: u64, code: u32, input: *const Guid, in_len: u32, output: *usize, out_len: u32, bytes: *u32, ov: ?*WinOverlapped, done: ?*anyopaque) i32;
 extern fn WSARecv(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
 extern fn WSASend(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
@@ -784,6 +1073,7 @@ extern fn WSAGetLastError() i32;
 @link_name("setsockopt") extern fn win_setsockopt_ev(s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32) i32;
 extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
 extern fn CancelIoEx(h: ?*anyopaque, ov: ?*WinOverlapped) i32;
+extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *WinOverlapped, routine: ?*anyopaque) i32;
 extern fn RegisterWaitForSingleObject(wait: *?*anyopaque, h: ?*anyopaque, callback: *fn (?*anyopaque, u8) void, ctx: ?*anyopaque, ms: u32, flags: u32) i32;
 extern fn UnregisterWaitEx(wait: ?*anyopaque, done: ?*anyopaque) i32;
 extern fn PostQueuedCompletionStatus(port: ?*anyopaque, bytes: u32, key: usize, ov: ?*WinOverlapped) i32;
@@ -830,6 +1120,8 @@ const UringParams = struct {
 const GetEventsArg = struct { sigmask: u64, sigmask_sz: u32, pad: u32, ts: u64 };
 const KTimespec = struct { sec: i64, nsec: i64 };
 const UOp = struct { fiber: *co.Fiber, res: i32 };
+const Iovec = struct { base: usize, len: usize };
+const MsgHdr = struct { name: usize, namelen: u32, iov: usize, iovlen: usize, control: usize, controllen: usize, flags: i32 }; // struct msghdr（56 字节）
 
 // 环都是共享映射：地址存成整数，用到时按偏移取（内核那边并发地读写头尾，按 acquire / release 读写）
 const Uring = struct {

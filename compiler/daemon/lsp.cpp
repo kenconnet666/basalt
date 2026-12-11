@@ -197,6 +197,7 @@ struct LspServer::Impl {
                                                           {"renameProvider", json::Object{{"prepareProvider", true}}},
                                                           {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix"}}}},
                                                           {"inlayHintProvider", true},
+                                                          {"signatureHelpProvider", json::Object{{"triggerCharacters", json::Array{"(", ","}}, {"retriggerCharacters", json::Array{","}}}},
                                                           {"semanticTokensProvider", json::Object{{"legend", semantic_legend()}, {"full", true}}}}},
                             {"serverInfo", json::Object{{"name", "basalt"}}}};
     }
@@ -240,6 +241,13 @@ struct LspServer::Impl {
                                                             : prepare_rename(*t.a, *t.f, off, &failure);
             if (r.kind() != json::Value::Null) failure.clear();
             return r;
+        }
+        if (method == "textDocument/signatureHelp") { // 按文档现在的文字找调用、拿最近一次的分析找被调的函数
+            Target t = target(params);
+            if (!t.a || t.text.empty()) return json::Value(nullptr);
+            Sources s;
+            const SourceFile &cur = s.add(t.f ? t.f->path : "doc.bsl", t.text);
+            return signature_help(*t.a, t.f, cur, offset(cur, params));
         }
         if (method == "textDocument/formatting") {
             Target t = target(params);
@@ -344,7 +352,7 @@ int run_lsp(const Toolchain *tc) {
 
 // ---------------------------------------------------------------- 测试
 
-TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、大纲、格式化") {
+TEST("LSP：打开文档发诊断；悬停看类型和文档、跳到声明、引用、大纲、格式化、签名提示") {
     llvm::SmallString<256> dir;
     CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-lsp", dir));
     llvm::SmallString<256> file(dir);
@@ -452,6 +460,30 @@ TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、�
                     {"range", json::Object{{"start", json::Object{{"line", 0}, {"character", 0}}}, {"end", json::Object{{"line", 4}, {"character", 0}}}}}};
     std::string hints = text(request(18, "textDocument/inlayHint", std::move(ih)));
     CHECK(hints.find("\": u16\"") != std::string::npos && hints.find("\"character\":11") != std::string::npos);
+    // 文档注释：悬停显示签名和文档、参数显示它的 @param；签名提示给当前参数和它的说明
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 6}}},
+                                                  {"contentChanges", json::Array{json::Object{{"text", "/// 面积。\n"
+                                                                                                       "/// @param w 宽\n"
+                                                                                                       "/// @param h 高\n"
+                                                                                                       "/// @return w 乘 h\n"
+                                                                                                       "fn area(w: u32, h: u32) u32 { return w * h; }\n"
+                                                                                                       "pub fn main() void {\n"
+                                                                                                       "    _ = area(2, 3);\n"
+                                                                                                       "    const h: u32 = 4;\n"
+                                                                                                       "    _ = area(1, h);\n"
+                                                                                                       "}\n"}}}}}}});
+    std::string doc_hover = text(request(19, "textDocument/hover", at(6, 9)));
+    CHECK(doc_hover.find("fn area(w: u32, h: u32) u32") != std::string::npos && doc_hover.find("**Returns** w 乘 h") != std::string::npos);
+    CHECK(text(request(20, "textDocument/hover", at(4, 41))).find("高") != std::string::npos); // 体里的 h
+    std::string sig = text(request(21, "textDocument/signatureHelp", at(6, 16)));
+    CHECK(sig.find("\"activeParameter\":1") != std::string::npos && sig.find("\"label\":[16,22]") != std::string::npos && sig.find("宽") != std::string::npos);
+    // 参数名的行内提示：area(2, 3) 标 w: 和 h:，area(1, h) 的 h 就是同名的变量，不标
+    json::Object ph{{"textDocument", json::Object{{"uri", uri}}},
+                    {"range", json::Object{{"start", json::Object{{"line", 0}, {"character", 0}}}, {"end", json::Object{{"line", 10}, {"character", 0}}}}}};
+    std::string phints = text(request(22, "textDocument/inlayHint", std::move(ph)));
+    auto count = [&](StringRef s) { size_t n = 0; for (size_t at = phints.find(s.str()); at != std::string::npos; at = phints.find(s.str(), at + 1)) n++; return n; };
+    CHECK(count("\"w:\"") == 2 && count("\"h:\"") == 1 && phints.find("\"kind\":2") != std::string::npos);
     CHECK(text(request(9, "shutdown", {})) == "null");
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "exit"}});
     CHECK(s.exited());

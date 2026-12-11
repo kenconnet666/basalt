@@ -48,7 +48,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。
 - std 也照这个规矩：别的包（你的程序）只看得见 `std/index.bsl` 导出的，`import std.io` 的 `io` 就是那里 `pub import .io;` 转出的。
-- std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；std 里的警告不报（同下载的包）。
+- std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；别的包用 std 时它里面的警告不报、不能改名（同下载的包）。std 也有自己的 `package.jsonc`（`"name": "std"`，只能叫这个），照普通的包读：根包就是 std 时（在编辑器里改 std 的文件、`basalt doc std`）它的警告照报、能改名。
 - `builtin` 是编译器生成的模块（`import builtin;`）：`builtin.os`（`.windows` / `.linux`）、`builtin.arch`（`.x86_64`）、`builtin.mode`（`.debug` / `.release`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）；C 里是模块 `builtin` 的常量 `builtin_mode`。
 
 ### 1.1 落到 C 上
@@ -160,6 +160,7 @@ bench "解析一万个数" {
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节） |
 | `basalt debug [x.bsl] [-- 参数]` | 编 debug 档、在工具链的 lldb 里起，装好 basalt 的格式化器（`runtime/basalt_lldb.py`：字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示） |
 | `basalt add <链接>` | 加外部依赖 |
+| `basalt doc [路径] [--out=目录]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`compiler/build/doc.cpp`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。自己定的：出 Markdown 不出 HTML（编辑器、代码托管都能直接看，要 HTML 时交给现成的工具） |
 | `basalt fmt [--check] [路径…]` | 格式化（第九批做了，`syntax/format.cpp`）：只有一种格式、只动空白——记号之间的空格按种类和语法树里的角色定、缩进 4 个空格、连续的空行并成一行、去掉行尾空白；换行和注释照原样留（不按行宽重排，同 gofmt，行号不变）；格式化完再切一遍词和原文比，记号或注释对不上就不动；语法错的文件报出来、不动。`--check` 只列出要改的、退出码 1 |
 | `basalt fix [--check] [路径…]` | 查一遍，把诊断里带的改法改进文件（第九批，`build/fmt.cpp`）：只给改了不会变意思的（没用的 import 删掉、没用的局部变量改成 `_名字`、没用的返回值前面加 `_ = `），只改用户自己的包；编辑器里是同一份改法的快速修复。`--check` 只列出来、退出码 1 |
 | `basalt explain <编号>` | 报错编号的说明和例子（`build/explain.cpp`，单元测试查编译器里用到的编号都有说明） |

@@ -101,6 +101,15 @@ pub const Io = interface {
     /// 发一些，返回发了几个
     fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize;
     fn close_socket(self: *Self, s: Socket) void;
+    /// 文件监视（watch.bsl）：打开句柄、读一批原始的变化（0 是系统的缓冲满了）；关用 close
+    fn watch_open(self: *Self, path: []const u8) FsError!i64;
+    fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) FsError!usize;
+    fn local_listen(self: *Self, path: []const u8) NetError!Socket;
+    fn local_accept(self: *Self, l: Socket) NetError!Socket;
+    fn local_connect(self: *Self, path: []const u8) NetError!Socket;
+    fn udp_bind(self: *Self, addr: Address) NetError!Socket;
+    fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) NetError!usize;
+    fn udp_recv_from(self: *Self, s: Socket, buf: []u8) NetError!Datagram;
     /// 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出协程等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
     fn call_blocking(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void;
     /// 起子进程（process.bsl；管道的父进程这头用上面的 read / write / close）
@@ -355,6 +364,46 @@ pub const Blocking = struct {
         close_sock(s);
     }
 
+    pub fn watch_open(self: *Blocking, path: []const u8) FsError!i64 {
+        _ = self;
+        return watch_open_path(path, false);
+    }
+
+    pub fn watch_read(self: *Blocking, h: i64, buf: []u8, recursive: bool) FsError!usize {
+        _ = self;
+        return watch_read_sync(h, buf, recursive);
+    }
+
+    pub fn local_listen(self: *Blocking, path: []const u8) NetError!Socket {
+        _ = self;
+        return local_listen_sync(path);
+    }
+
+    pub fn local_accept(self: *Blocking, l: Socket) NetError!Socket {
+        _ = self;
+        return local_accept_sync(l);
+    }
+
+    pub fn local_connect(self: *Blocking, path: []const u8) NetError!Socket {
+        _ = self;
+        return local_connect_sync(path);
+    }
+
+    pub fn udp_bind(self: *Blocking, addr: Address) NetError!Socket {
+        _ = self;
+        return udp_bind_sync(addr);
+    }
+
+    pub fn udp_send_to(self: *Blocking, s: Socket, data: []const u8, to: Address) NetError!usize {
+        _ = self;
+        return send_to_sync(s, data, to);
+    }
+
+    pub fn udp_recv_from(self: *Blocking, s: Socket, buf: []u8) NetError!Datagram {
+        _ = self;
+        return recv_from_sync(s, buf);
+    }
+
     pub fn call_blocking(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
         _ = self;
         start(ctx);
@@ -502,6 +551,54 @@ pub fn make_dir_path(path: []const u8) FsError!void {
         if (mkdir(p, 0o777) != 0) return posix_error(errno());
     }
 }
+
+/// 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
+pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
+    if (builtin.os == .windows) {
+        var wide: WidePath = undefined;
+        const w = try wide_path(path, &wide);
+        var flags: u32 = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS：打开目录
+        if (overlapped) flags |= 0x40000000;
+        const h = CreateFileW(w, 1, 7, null, 3, flags, null) orelse return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
+        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
+        return #int_from_ptr(h) as i64;
+    } else {
+        const fd = inotify_init1(0x80000); // IN_CLOEXEC
+        if (fd < 0) return posix_error(errno());
+        return fd as i64;
+    }
+}
+
+/// Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号
+pub fn watch_add_path(fd: i64, path: []const u8) FsError!i32 {
+    if (builtin.os == .windows) {
+        return error.invalid_path;
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        const wd = inotify_add_watch(fd as i32, p, 0x2 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x01000000); // … | IN_ONLYDIR
+        if (wd < 0) return posix_error(errno());
+        return wd;
+    }
+}
+
+/// 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
+pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
+    if (builtin.os == .windows) {
+        var got: u32 = 0;
+        if (ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, &got, null, null) == 0) return win_error();
+        return got as usize;
+    } else {
+        while (true) {
+            const n = read(h as i32, buf.ptr, buf.len);
+            if (n >= 0) return n as usize;
+            if (errno() != 4) return error.read_failed;
+        }
+    }
+}
+
+/// Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建
+pub const watch_filter: u32 = 0x1 | 0x2 | 0x8 | 0x10 | 0x40;
 
 pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var out: collections.List(DirEntry) = .{};
@@ -679,6 +776,7 @@ extern fn FindClose(h: ?*anyopaque) i32;
 extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
 extern fn Sleep(ms: u32) void;
+extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: *u32, ov: ?*Overlapped, routine: ?*anyopaque) i32;
 
 // Linux（glibc，x86_64）
 const Timespec = struct { sec: i64, nsec: i64 };
@@ -720,3 +818,5 @@ extern fn readdir(d: *Dir) ?*Dirent;
 extern fn closedir(d: *Dir) i32;
 extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
 extern fn __errno_location() *i32;
+extern fn inotify_init1(flags: i32) i32;
+extern fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32;

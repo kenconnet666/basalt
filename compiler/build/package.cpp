@@ -638,15 +638,16 @@ void Frontend::load_packages(StringRef entry) {
         p.name = p.prefix = name_part(path::stem(entry));
         packages.push_back(std::move(p));
     }
-    // 标准库：每个包都能 import std.…（只看得见 std/index.bsl 导出的）；它里面的警告不报（同下载的包）
+    // 标准库：每个包都能 import std.…（只看得见 std/index.bsl 导出的）。它也是带 package.jsonc 的包，照普通的包读；
+    // 根包就是 std（在 std 里写代码、basalt doc std）时 load 按目录去重拿到的就是根包。别的包用它时同下载的包：警告不报、不改名、不进覆盖率
     if (std::string sd = std_dir(); !sd.empty()) {
-        Package p;
-        p.name = p.prefix = "std";
-        p.dir = file_key(sd);
-        p.source = sd;
-        p.external = true;
-        std_package = (int)packages.size();
-        packages.push_back(std::move(p));
+        unsigned id = Graph(*this).load(file_key(sd), false, Span{});
+        if (id != kNoUnit) {
+            std_package = (int)id;
+            Package &p = packages[id];
+            if (id != 0) p.external = true;
+            if (p.name != "std") diags.error("B001", Span{p.config, 0, 0}, "the standard library's package.jsonc must have \"name\": \"std\" (import std.… looks for that name)");
+        }
     }
 }
 
@@ -801,6 +802,21 @@ TEST("外部包：内容哈希只看相对路径和内容；file:// 下载、解
     CHECK(p.parse(j) && j.get("deps")->get("geo") && j.get("deps")->get("mathx"));
     fs::set_current_path(cwd);
     fs::remove_directories(dir);
+}
+
+TEST("包：std 也是带 package.jsonc 的包；别的包用它时算 external，根包就是 std 时不算、不重复读") {
+    std::string sd = std_dir();
+    CHECK(!sd.empty() && fs::is_regular_file(path_join(sd, "package.jsonc")));
+    if (sd.empty()) return;
+    Frontend app; // 散文件：隐式包 + std
+    app.load_packages(path_join(path::parent_path(sd).str(), "tests/cases/run/attrs.bsl"));
+    CHECK_EQ(app.diags.errors(), 0u);
+    CHECK(app.std_package == 1 && app.packages.size() == 2u);
+    CHECK(app.packages[1].name == "std" && app.packages[1].external && app.packages[1].config != 0);
+    Frontend self; // 在 std 里：根包就是 std
+    self.load_packages(path_join(sd, "mem/index.bsl"));
+    CHECK_EQ(self.diags.errors(), 0u);
+    CHECK(self.std_package == 0 && self.packages.size() == 1u && !self.packages[0].external);
 }
 
 TEST("包：名字要能当代码里的名字") {

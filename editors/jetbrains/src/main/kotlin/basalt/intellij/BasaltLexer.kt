@@ -488,7 +488,7 @@ class BasaltStringLexer : LexerBase() {
 }
 
 /**
- * 高亮时把文档注释（/// 和 //!）拆开（规格 L 2.2）：行首的 `@param 名字`、`@return` / `@returns` 标出标记和参数名，
+ * 高亮时把文档注释（/// 和 //!）拆开（syntax.md 第 1.2 节）：行首的块标签（`@param` / `@error` / `@see` 名字、`@return` / `@returns`、`@example`）标出标记和名字，
  * 反引号里的代码单独标出，别的照文档注释。一行一个记号，一次切完。
  */
 class BasaltDocLexer : LexerBase() {
@@ -531,7 +531,7 @@ class BasaltDocLexer : LexerBase() {
         if (tag != null) {
             emit(p, BasaltTokens.DOC_TAG)
             p += tag.length
-            if (tag == "@param") {
+            if (tag in NAMED) {
                 var q = p
                 while (q < end && buffer[q] == ' ') q++
                 var e = q
@@ -560,6 +560,7 @@ class BasaltDocLexer : LexerBase() {
     }
 
     private companion object {
-        val TAGS = listOf("@param", "@returns", "@return")
+        val TAGS = listOf("@param", "@returns", "@return", "@error", "@example", "@see")
+        val NAMED = setOf("@param", "@error", "@see") // 后面跟一个名字
     }
 }

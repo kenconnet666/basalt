@@ -10,9 +10,20 @@
 //!
 //! 取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（try 一路退出去、defer 照跑），已经做完的照常返回；
 //! wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
-//! 边界：函数返回 void（要结果、错误的以后用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
+//! 边界：函数返回 void（要结果、错误的用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
 //! 函数、参数放在从 a 分配的一块里，做完就放。
-//! 还没做：Future（结果和错误）、select、结构化的 try g.group(…) |g| { … } 写法、阻塞版的取消。
+//!
+//! Future：一个并发跑的函数和它的返回值（含错误）。select 等几个 Future 里先做完的那个：
+//!
+//!     const a = try io.future(fs, al, fetch, .{ fs, mirror1 });
+//!     const b = try io.future(fs, al, fetch, .{ fs, mirror2 });
+//!     const pick = [_]io.Selectable{ a.selectable(), b.selectable() };
+//!     const first = try io.select(fs, al, &pick);       // 0 或 1
+//!     if (first == 0) b.cancel();
+//!     const body = try a.wait();                         // wait 拿结果、放掉 Future（每个都要 wait 一次）
+//!     _ = b.wait() catch {};
+//!
+//! 还没做：结构化的 try g.group(…) |g| { … } 写法、阻塞版的取消。
 
 import std.mem;
 import std.time;
@@ -94,6 +105,132 @@ const Job(F: type, A: type) = struct {
         if (#atomic_rmw(&g.pending, .sub, 1, .acq_rel) == 1) io.futex_wake(&g.pending, true);
     }
 };
+
+// ---------------------------------------------------------------- Future / select
+
+/// 一个并发跑的 f(args…) 和它的返回值。由 io.future 起，wait 一次拿结果（同时放掉它）。
+/// done：0 在跑、1 结果好了（做完的那边还在叫人）、2 做完的那边不再碰它了（wait 等到 2 才放）
+pub const Future(F: type, A: type) = struct {
+    f: F,
+    args: A,
+    result: #return_type(F),
+    done: u32,
+    io: Io,
+    a: mem.Allocator,
+    unit: ?*anyopaque, // 事件版的协程（取消用）；阻塞版是空
+    notify: ?*SelectWord, // 正在 select 它的：做完时叫一声
+
+    fn entry(p: ?*anyopaque) void {
+        const self = p.? as *Self;
+        if (#return_type(F) == void) {
+            #call(self.f, self.args);
+        } else {
+            self.result = #call(self.f, self.args);
+        }
+        self.unit = null; // 事件版的协程做完就销毁了：之后 cancel 不再碰它
+        #atomic_store(&self.done, 1, .seq_cst);
+        if (#atomic_rmw(&self.notify, .xchg, null, .seq_cst)) |w| w.signal(self.io); // 拿到指针的一方持有一份引用
+        const io = self.io;
+        #atomic_store(&self.done, 2, .release); // 之后不再碰 self：wait 可能马上放掉它
+        io.futex_wake(&self.done, true);
+    }
+
+    /// 等它做完、拿返回值，放掉 Future（之后不能再用）
+    pub fn wait(self: *Self) #return_type(F) {
+        while (true) {
+            const d = #atomic_load(&self.done, .acquire);
+            if (d == 2) break;
+            self.io.futex_wait(&self.done, d);
+        }
+        const r = self.result;
+        mem.destroy(self.a, self);
+        return r;
+    }
+
+    /// 做完了没（做完了 wait 马上返回）
+    pub fn is_done(self: *const Self) bool {
+        return #atomic_load(&self.done, .acquire) != 0;
+    }
+
+    /// 取消（事件版：它等的操作返回 error.canceled；阻塞版的线程打不断）；照样要 wait
+    pub fn cancel(self: *Self) void {
+        if (self.unit) |u| self.io.cancel(u);
+    }
+
+    /// 给 select 的把手
+    pub fn selectable(self: *Self) Selectable {
+        return .{ .done = &self.done, .notify = &self.notify };
+    }
+};
+
+/// 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程），返回它的 Future（从 a 分配，wait 时放）
+pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) SpawnError!*Future(F, A) {
+    const fut = mem.create(a, Future(F, A)) catch return error.out_of_memory;
+    fut.f = f;
+    fut.args = args;
+    fut.done = 0;
+    fut.io = io;
+    fut.a = a;
+    fut.unit = null;
+    fut.notify = null;
+    if (io.spawn(Future(F, A).entry, fut)) |unit| {
+        fut.unit = unit;
+    } else |e| {
+        mem.destroy(a, fut);
+        return e;
+    }
+    return fut;
+}
+
+/// select 的一项：Future.selectable() 给的
+pub const Selectable = struct { done: *const u32, notify: *?*SelectWord };
+
+// select 等的计数（堆上、带引用计数）：做完的那边从 Future 的 notify xchg 到它就持有一份引用，叫完再放；
+// select 返回时把没被拿走的那几份收回来。这样做完的那边不会往已经返回的 select 的栈上写
+pub const SelectWord = struct {
+    seq: u32,
+    refs: u32,
+    a: mem.Allocator,
+
+    fn signal(self: *SelectWord, io: Io) void {
+        _ = #atomic_rmw(&self.seq, .add, 1, .release);
+        io.futex_wake(&self.seq, true);
+        self.release();
+    }
+
+    fn release(self: *SelectWord) void {
+        if (#atomic_rmw(&self.refs, .sub, 1, .acq_rel) == 1) mem.destroy(self.a, self);
+    }
+};
+
+/// 等 items 里任何一个做完，返回它的下标（不拿结果：之后对它 wait 马上返回）；已经有做完的就是最前面那个。
+/// 同一个 Future 同时只能在一个 select 里；等的时候不响应取消
+pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usize {
+    for (items, 0..) |it, i| {
+        if (#atomic_load(it.done, .acquire) != 0) return i;
+    }
+    const w = try mem.create(a, SelectWord);
+    w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a = a };
+    for (items) |it| {
+        if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");
+    }
+    var found: usize = 0;
+    outer: while (true) {
+        const seen = #atomic_load(&w.seq, .acquire);
+        for (items, 0..) |it, i| {
+            if (#atomic_load(it.done, .seq_cst) != 0) {
+                found = i;
+                break :outer;
+            }
+        }
+        io.futex_wait(&w.seq, seen);
+    }
+    for (items) |it| { // 没被做完的那边拿走的引用收回来
+        if (#atomic_rmw(it.notify, .xchg, null, .seq_cst) != null) w.release();
+    }
+    w.release();
+    return found;
+}
 
 pub const TimeoutError = error{ timed_out, system_resources, out_of_memory };
 

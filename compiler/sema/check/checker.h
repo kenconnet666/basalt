@@ -314,6 +314,7 @@ private:
     Symbol *export_symbol(StringRef name, Span at, bool quiet, StringRef shown = {});
     Symbol *auto_symbol(StringRef name);
     void warn_imports();
+    void warn_docs();
     void unsupported(Span span, StringRef message); // S005：basalt 里没有的写法，message 说改成怎么写
     void resolve(Symbol &s);
     void resolve_symbol(Symbol &s);
@@ -472,7 +473,7 @@ private:
 
     void index_expr(const Node *n, const hir::Expr *e);
     bool probing(StringRef name) const; // 这个名字是补全的探针（还没碰到过）
-    void probe_add(StringRef label, SymbolKind kind, std::string detail);
+    void probe_add(StringRef label, SymbolKind kind, std::string detail, Span decl = {});
     void probe_symbol(StringRef name, Symbol &s);
     void probe_names(bool types_only);
     void probe_module(const Symbol &m);

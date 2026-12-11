@@ -180,6 +180,9 @@ void tool_definition(Call &c) {
         if (detail.empty() && x.decl.file == decl->file && x.decl.begin == decl->begin) detail = x.detail;
     c.line(c.where(df, decl->begin) + ": " + detail);
     c.line("    " + trimmed_line(df, decl->begin));
+    std::string doc = doc_of(*a, *decl, r ? r->kind : SymbolKind::function, c.str("name")); // 它的文档（/// 和 @param 这些）
+    for (StringRef l : llvm::split(StringRef(doc).rtrim(), '\n'))
+        if (!doc.empty()) c.line("    | " + l.str());
 }
 
 void tool_references(Call &c) {
@@ -356,7 +359,7 @@ const Tool kTools[] = {
      "{\"type\":\"object\",\"properties\":{" FILE_PROP ",\"line\":{\"type\":\"integer\",\"description\":\"First 1-based line\"},"
      "\"end_line\":{\"type\":\"integer\",\"description\":\"Last line (default: line; at most 100 lines)\"}},\"required\":[\"file\",\"line\"]}",
      tool_types},
-    {"definition", "Where a name on a given line is declared, with its type and the declaration's source line.",
+    {"definition", "Where a name on a given line is declared, with its type, the declaration's source line and its doc comment (/// text, @param, @return, @error).",
      "{\"type\":\"object\",\"properties\":{" NAME_PROPS "},\"required\":[\"file\",\"line\",\"name\"]}", tool_definition},
     {"references", "Every use of the declaration that a name on a given line refers to (in the file and the files it imports).",
      "{\"type\":\"object\",\"properties\":{" NAME_PROPS "},\"required\":[\"file\",\"line\",\"name\"]}", tool_references},

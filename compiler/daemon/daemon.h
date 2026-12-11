@@ -52,6 +52,14 @@ struct FileDiagnostics {
 };
 std::map<std::string, FileDiagnostics> diagnostics(const Analysis &a);
 std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 offset);
+// 声明的文档（Markdown，没有是空的）：声明上面的 ///；参数的是它所在函数的 @param
+std::string doc_of(const Analysis &a, Span decl, SymbolKind kind, StringRef name);
+const FnDecl *fn_of_param(const Analysis &a, Span decl);
+const FnDecl *fn_named_at(const Analysis &a, Span decl);
+// 函数在源码里的签名（pub fn area(w: u32, h: u32) u32，空白合成一个）；params 不为空时记下每个参数在签名里的 [起, 止)
+std::string fn_signature(const Analysis &a, const FnDecl *fd, std::vector<std::pair<u32, u32>> *params);
+// textDocument/signatureHelp：cur 是文档现在的文字（offset 在它里面），analyzed 是最近一次分析的（文字一样时按位置找被调的，不一样按名字）
+json::Value signature_help(const Analysis &a, const SourceFile *analyzed, const SourceFile &cur, u32 offset);
 // 光标处最里面的那个名字的引用；光标处的名字指的声明（在用到的地方是它的声明，在声明上就是这个声明）
 const CodeIndex::Ref *ref_at(const Analysis &a, const SourceFile &f, u32 offset);
 std::optional<Span> decl_at(const Analysis &a, const SourceFile &f, u32 offset);

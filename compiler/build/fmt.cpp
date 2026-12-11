@@ -99,7 +99,7 @@ int fix_paths(const Toolchain *tc, const std::vector<std::string> &paths, bool c
         std::set<u32> user_files; // 用户自己的包里的 .bsl
         for (size_t i = 0; i < fe.units.size(); i++) {
             const Package &pkg = fe.packages[fe.unit_package[i]];
-            if (fe.units[i].ast.src && (int)fe.unit_package[i] != fe.std_package && !pkg.external && !fe.c_files.count(fe.units[i].ast.src->id))
+            if (fe.units[i].ast.src && !pkg.external && !fe.c_files.count(fe.units[i].ast.src->id)) // std 不是根包时也算 external
                 user_files.insert(fe.units[i].ast.src->id);
         }
         for (const Diag &d : fe.diags.all())

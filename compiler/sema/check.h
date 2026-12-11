@@ -59,6 +59,7 @@ struct CompletionProbe {
         std::string label;
         SymbolKind kind;
         std::string detail; // 类型、签名
+        Span decl{};        // 声明在哪（补全里显示它的文档；内建的、编译器造的没有）
     };
     std::string name;
     bool hit = false;

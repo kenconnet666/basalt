@@ -1,7 +1,7 @@
 //! 输入输出（docs/std.md 第 3.3 节）：Writer / Reader 接口，标准输出 / 错误 / 输入，print。
 //! 带缓冲的在 buffered.bsl，读写内存的在 bytes.bsl；插值字符串 $"…" 交给 print / w.print 贴进来展开（syntax.md 第 15 节）。
 //! Io 接口、阻塞版和文件在 fs.bsl，网络在 net.bsl，子进程在 process.bsl（io.process.run / spawn），
-//! 事件版在 evented.bsl（IOCP / io_uring + 有栈协程），任务组在 group.bsl，协程用的锁和队列在 locks.bsl。
+//! 事件版在 evented.bsl（IOCP / io_uring + 有栈协程），任务组在 group.bsl，协程用的锁和队列在 locks.bsl，文件监视在 watch.bsl。
 
 import std.fmt;
 
@@ -9,10 +9,11 @@ pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, FixedWriter, ListWriter};
 pub import .fs.{Io, File, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, free_dir, run_blocking};
 pub import .evented.{Evented};
-pub import .net.{Address, Socket, TcpListener, TcpStream, NetError, lookup};
-pub import .group.{Group, with_timeout, TimeoutError};
+pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, NetError, lookup};
+pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable};
 pub import .process;
-pub import .locks.{Mutex, Semaphore, Event, Queue, Closed};
+pub import .locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue, Closed};
+pub import .watch.{Watcher, Change, ChangeKind, WatchOptions};
 pub import .process.{Command, Child, ProcessError};
 
 /// write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；

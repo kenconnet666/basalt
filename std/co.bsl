@@ -191,6 +191,11 @@ pub const Fiber = struct {
 
 threadlocal var current_fiber: ?*Fiber = null;
 
+// 测试里协程 panic 以后运行时跳回测试框架时调（运行时里是弱符号）：那个协程不会再跑了，当前协程清掉
+export fn bs_co_after_panic() void {
+    current_fiber = null;
+}
+
 fn switch_in(f: *Fiber) void {
     f.outer = current_fiber;
     current_fiber = f;

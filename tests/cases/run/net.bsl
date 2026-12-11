@@ -4,9 +4,14 @@
 // #output: parse 127.0.0.1:8080 true | [::1]:443 true | bad false false false
 // #output: blocking: 3 clients echoed 18 bytes | refused
 // #output: blocking: localhost true | .invalid true | run_blocking 5, others ran true
+// #output: blocking: udp ping from a | pong from b | truncated 4
+// #output: blocking: local echoed 6 bytes | socket file gone true
 // #output: evented: 3 clients echoed 18 bytes | refused
 // #output: evented: localhost true | .invalid true | run_blocking 5, others ran true
+// #output: evented: udp ping from a | pong from b | truncated 4
+// #output: evented: local echoed 6 bytes | socket file gone true
 import std.io;
+import std.fmt;
 import std.mem;
 import std.thread;
 
@@ -80,6 +85,70 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
     stop = true;
     tg.wait();
     io.print($"{name}: localhost {loopback} | .invalid {missing} | run_blocking {sum}, others ran {ticks > 0}\n");
+
+    // UDP：a 发 ping 给 b，b 照发来的地址回 pong；缓冲小了只收前面那截
+    const ua = try io.UdpSocket.bind(fs, io.Address.localhost(0));
+    defer ua.close(fs);
+    const ub = try io.UdpSocket.bind(fs, io.Address.localhost(0));
+    defer ub.close(fs);
+    const pa = try ua.port();
+    const pb = try ub.port();
+    _ = try ua.send_to(fs, "ping", io.Address.localhost(pb));
+    var ubuf: [64]u8 = undefined;
+    const d1 = try ub.recv_from(fs, &ubuf);
+    const ping_ok = mem.eql(ubuf[0..d1.len], "ping") and d1.from.port == pa;
+    _ = try ub.send_to(fs, "pong", d1.from);
+    const d2 = try ua.recv_from(fs, &ubuf);
+    const pong_ok = mem.eql(ubuf[0..d2.len], "pong") and d2.from.port == pb;
+    _ = try ua.send_to(fs, "0123456789", io.Address.localhost(pb));
+    var small: [4]u8 = undefined;
+    const d3 = try ub.recv_from(fs, &small);
+    io.print($"{name}: udp ping from {if (ping_ok) "a" else "?"} | pong from {if (pong_ok) "b" else "?"} | truncated {d3.len}\n");
+
+    // 本地套接字（AF_UNIX）：按路径监听、连上、回显；关掉时套接字文件删掉
+    var pbuf: [64]u8 = undefined;
+    const sock_path = try fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock");
+    fs.make_dir("basalt-out") catch {};
+    fs.delete(sock_path) catch {};
+    const ll = try io.LocalListener.listen(fs, sock_path);
+    var echoed: u32 = 0;
+    {
+        var g = io.Group.init(fs, a);
+        try g.spawn(serve_local, .{ fs, ll });
+        try g.spawn(local_client, .{ fs, sock_path, &echoed });
+        g.wait();
+    }
+    ll.close(fs);
+    var gone = false;
+    if (fs.stat(sock_path)) |_| {} else |_| {
+        gone = true;
+    }
+    io.print($"{name}: local echoed {echoed} bytes | socket file gone {gone}\n");
+}
+
+fn serve_local(fs: io.Io, l: io.LocalListener) void {
+    const c = l.accept(fs) catch return;
+    defer c.close(fs);
+    var buf: [64]u8 = undefined;
+    while (true) {
+        const n = c.read(fs, &buf) catch return;
+        if (n == 0) return;
+        c.write_all(fs, buf[0..n]) catch return;
+    }
+}
+
+fn local_client(fs: io.Io, path: []const u8, total: *u32) void {
+    const c = io.LocalStream.connect(fs, path) catch return;
+    defer c.close(fs);
+    c.write_all(fs, "local!") catch return;
+    var buf: [64]u8 = undefined;
+    var got: usize = 0;
+    while (got < 6) {
+        const n = c.read(fs, buf[got..]) catch return;
+        if (n == 0) break;
+        got += n;
+    }
+    if (mem.eql(buf[0..got], "local!")) total.* = got as u32;
 }
 
 fn slow_add(x: u32, y: u32) u32 {

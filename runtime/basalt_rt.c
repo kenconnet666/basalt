@@ -11,7 +11,6 @@
 
 #include <errno.h>
 #include <math.h>
-#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -450,7 +449,82 @@ __asm__(".text\n"
         "  movq %r13, %rcx\n"
         "  callq *%r12\n"
         "  ud2\n"
-        ".seh_endproc\n");
+        ".seh_endproc\n"
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、rsp、返回地址、xmm6..15、MXCSR 和 x87 控制字、TEB 里的栈范围，返回 0；
+        // bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）。不做 SEH 展开：能从协程的栈跳回主栈
+        ".globl bs_jmp_save\n"
+        ".def bs_jmp_save; .scl 2; .type 32; .endef\n"
+        "bs_jmp_save:\n" // rcx = uint64_t buf[35]
+        "  movq %rbx, 0(%rcx)\n"
+        "  movq %rbp, 8(%rcx)\n"
+        "  movq %rdi, 16(%rcx)\n"
+        "  movq %rsi, 24(%rcx)\n"
+        "  movq %r12, 32(%rcx)\n"
+        "  movq %r13, 40(%rcx)\n"
+        "  movq %r14, 48(%rcx)\n"
+        "  movq %r15, 56(%rcx)\n"
+        "  leaq 8(%rsp), %rax\n"
+        "  movq %rax, 64(%rcx)\n"
+        "  movq (%rsp), %rax\n"
+        "  movq %rax, 72(%rcx)\n"
+        "  movups %xmm6, 80(%rcx)\n"
+        "  movups %xmm7, 96(%rcx)\n"
+        "  movups %xmm8, 112(%rcx)\n"
+        "  movups %xmm9, 128(%rcx)\n"
+        "  movups %xmm10, 144(%rcx)\n"
+        "  movups %xmm11, 160(%rcx)\n"
+        "  movups %xmm12, 176(%rcx)\n"
+        "  movups %xmm13, 192(%rcx)\n"
+        "  movups %xmm14, 208(%rcx)\n"
+        "  movups %xmm15, 224(%rcx)\n"
+        "  stmxcsr 240(%rcx)\n"
+        "  fnstcw 244(%rcx)\n"
+        "  movq %gs:0x30, %r10\n" // TEB
+        "  movq 0x08(%r10), %rax\n" // StackBase
+        "  movq %rax, 248(%rcx)\n"
+        "  movq 0x10(%r10), %rax\n" // StackLimit
+        "  movq %rax, 256(%rcx)\n"
+        "  movq 0x1478(%r10), %rax\n" // DeallocationStack
+        "  movq %rax, 264(%rcx)\n"
+        "  movq 0x20(%r10), %rax\n" // FiberData
+        "  movq %rax, 272(%rcx)\n"
+        "  xorl %eax, %eax\n"
+        "  ret\n"
+        ".globl bs_jmp_restore\n"
+        ".def bs_jmp_restore; .scl 2; .type 32; .endef\n"
+        "bs_jmp_restore:\n" // rcx = buf
+        "  movq %gs:0x30, %r10\n"
+        "  movq 248(%rcx), %rax\n"
+        "  movq %rax, 0x08(%r10)\n"
+        "  movq 256(%rcx), %rax\n"
+        "  movq %rax, 0x10(%r10)\n"
+        "  movq 264(%rcx), %rax\n"
+        "  movq %rax, 0x1478(%r10)\n"
+        "  movq 272(%rcx), %rax\n"
+        "  movq %rax, 0x20(%r10)\n"
+        "  movups 80(%rcx), %xmm6\n"
+        "  movups 96(%rcx), %xmm7\n"
+        "  movups 112(%rcx), %xmm8\n"
+        "  movups 128(%rcx), %xmm9\n"
+        "  movups 144(%rcx), %xmm10\n"
+        "  movups 160(%rcx), %xmm11\n"
+        "  movups 176(%rcx), %xmm12\n"
+        "  movups 192(%rcx), %xmm13\n"
+        "  movups 208(%rcx), %xmm14\n"
+        "  movups 224(%rcx), %xmm15\n"
+        "  ldmxcsr 240(%rcx)\n"
+        "  fldcw 244(%rcx)\n"
+        "  movq 0(%rcx), %rbx\n"
+        "  movq 8(%rcx), %rbp\n"
+        "  movq 16(%rcx), %rdi\n"
+        "  movq 24(%rcx), %rsi\n"
+        "  movq 32(%rcx), %r12\n"
+        "  movq 40(%rcx), %r13\n"
+        "  movq 48(%rcx), %r14\n"
+        "  movq 56(%rcx), %r15\n"
+        "  movq 64(%rcx), %rsp\n"
+        "  movl $1, %eax\n"
+        "  jmpq *72(%rcx)\n");
 
 // 从下往上：FiberData、DeallocationStack、StackLimit、StackBase、168 字节的 xmm / MXCSR / 控制字、r15 r14 r13 r12 rsi rdi rbx rbp、
 // ret 到 bs_ctx_start、它的返回地址 0（在 top - 8，进跳板时 rsp ≡ 8 mod 16，同普通的函数入口）
@@ -506,7 +580,41 @@ __asm__(".text\n"
         "  callq *%r12\n"
         "  ud2\n"
         "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        // bs_jmp_save / bs_jmp_restore：同 Windows 那份（SysV 没有要保存的 xmm、没有 TEB）；布局一样，用到的格子少
+        ".globl bs_jmp_save\n"
+        ".type bs_jmp_save, @function\n"
+        "bs_jmp_save:\n" // rdi = uint64_t buf[35]
+        "  movq %rbx, 0(%rdi)\n"
+        "  movq %rbp, 8(%rdi)\n"
+        "  movq %r12, 32(%rdi)\n"
+        "  movq %r13, 40(%rdi)\n"
+        "  movq %r14, 48(%rdi)\n"
+        "  movq %r15, 56(%rdi)\n"
+        "  leaq 8(%rsp), %rax\n"
+        "  movq %rax, 64(%rdi)\n"
+        "  movq (%rsp), %rax\n"
+        "  movq %rax, 72(%rdi)\n"
+        "  stmxcsr 240(%rdi)\n"
+        "  fnstcw 244(%rdi)\n"
+        "  xorl %eax, %eax\n"
+        "  ret\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n"
+        ".type bs_jmp_restore, @function\n"
+        "bs_jmp_restore:\n" // rdi = buf
+        "  ldmxcsr 240(%rdi)\n"
+        "  fldcw 244(%rdi)\n"
+        "  movq 0(%rdi), %rbx\n"
+        "  movq 8(%rdi), %rbp\n"
+        "  movq 32(%rdi), %r12\n"
+        "  movq 40(%rdi), %r13\n"
+        "  movq 48(%rdi), %r14\n"
+        "  movq 56(%rdi), %r15\n"
+        "  movq 64(%rdi), %rsp\n"
+        "  movl $1, %eax\n"
+        "  jmpq *72(%rdi)\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
 
 // 从下往上：MXCSR 和 x87 控制字、r15 r14 r13 r12 rbx rbp、ret 到 bs_ctx_start、它的返回地址 0（在 top - 8）
 void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
@@ -695,8 +803,16 @@ bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align) 
 }
 void bs_test_free(uint8_t *p, size_t size, size_t align) { bs_debug_free(&bs_test_alloc_state, p, size, align); }
 
-static jmp_buf bs_test_jmp;
+// panic 时跳回 bs_test_run：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
+// panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），
+// __builtin_longjmp 又不恢复 rbx / rsi 这些；Windows 上连 TEB 里的栈范围一起换回主栈的（切进协程时换过）
+[[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[35]);
+[[noreturn]] void bs_jmp_restore(uint64_t buf[35]);
+static uint64_t bs_test_jmp[35];
 static bool bs_test_active; // 正在跑一个测试：panic 时跳回 bs_test_main，这个测试算失败、后面的照跑
+
+// std.co 链进来时有：跳回来以后清掉“当前协程”（那个协程没跑完、它的 defer 也没跑）
+[[gnu::weak]] void bs_co_after_panic(void);
 
 // 有调试器挂着（basalt test --debug、编辑器里调试）：panic 和 #expect 失败时停在那里，调用栈就是出事的地方
 static bool bs_debugger_attached(void) {
@@ -726,7 +842,7 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_print_stack();
     fflush(stderr);
     bs_stop_in_debugger();
-    if (bs_test_active) longjmp(bs_test_jmp, 1);
+    if (bs_test_active) bs_jmp_restore(bs_test_jmp);
     exit(101);
 }
 
@@ -823,8 +939,12 @@ static bool bs_test_run(const BsTest *t, const char *name, size_t which, const u
     bool panicked = false;
     bs_test_active = true;
     bs_current_test = name; // 真崩溃不接：崩溃处理打出是哪个测试，然后结束
-    if (setjmp(bs_test_jmp) == 0) e = t->fuzz ? t->fuzz(data, size) : t->each ? t->each(which) : t->fn();
-    else panicked = true;
+    if (bs_jmp_save(bs_test_jmp) == 0) {
+        e = t->fuzz ? t->fuzz(data, size) : t->each ? t->each(which) : t->fn();
+    } else {
+        panicked = true;
+        if (bs_co_after_panic) bs_co_after_panic();
+    }
     bs_test_active = false;
     bs_current_test = nullptr;
     bool leaked = bs_debug_report_leaks(&bs_test_alloc_state, panicked); // 测试分配器里没放的：这个测试算失败

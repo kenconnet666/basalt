@@ -22,6 +22,11 @@ fn per_os(on_windows: u32, elsewhere: u32) u32 {
     }
 }
 
+// 表达式形式的 if 一样：只查走得到的那支（另一支的类型、引用的符号都不管），里面用到的参数算用过
+fn per_os_expr(on_windows: u32, elsewhere: i64) u64 {
+    return if (builtin.os == .windows) on_windows as u64 else elsewhere as u64;
+}
+
 fn loops() u32 {
     var i: u32 = 0;
     while (true) {

@@ -1,0 +1,5 @@
+// 标准库也是一个包（docs/build.md 第 2 节）：别的包不用写进 "deps" 就能 import std.…，只看得见 index.bsl 导出的；
+// 编译器按 BASALT_STD 或从可执行文件往上找到这个目录。名字必须是 std（import std.… 认的就是它）。
+{
+    "name": "std"
+}

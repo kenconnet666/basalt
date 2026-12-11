@@ -263,6 +263,23 @@ class BasaltLexerTest {
         }
     }
 
+    // 文档注释的块标签（syntax.md 第 1.2 节）：带名字的（@param / @error / @see）标出名字，@return / @example 只标标签
+    @Test
+    fun `文档注释的块标签`() {
+        assertEquals(
+            """
+            DOC_COMMENT '/// '
+            DOC_TAG '@error'
+            DOC_COMMENT ' '
+            DOC_TAG_VALUE 'missing'
+            DOC_COMMENT ' 文件不在'
+            """.trimIndent(),
+            dump(BasaltDocLexer(), "/// @error missing 文件不在"),
+        )
+        assertEquals("DOC_COMMENT '/// '\nDOC_TAG '@example'", dump(BasaltDocLexer(), "/// @example"))
+        assertEquals("DOC_COMMENT '/// '\nDOC_TAG '@see'\nDOC_COMMENT ' '\nDOC_TAG_VALUE 'Vec2.len2'", dump(BasaltDocLexer(), "/// @see Vec2.len2"))
+    }
+
     // 保留关键字以编译器为准（compiler/syntax/token.h 的 X(kw_…)）
     @Test
     fun `关键字和编译器一致`() {

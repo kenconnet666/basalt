@@ -299,6 +299,7 @@ Symbol *Checker::ctor_symbol(const Node *n) {
 }
 
 hir::Expr *Checker::field(const Field *n, Type *expected) {
+    if (n->name.empty()) return error_expr(n->span); // . 后面不是名字：语法分析报过了（x.await），不再连带报
     bool probe = probing(n->name);
     if (is_builtin_module(n->base)) return builtin_member(n->name, n->span, n->name_span); // builtin.os
     if (Symbol *m = module_named(n->base)) {
@@ -933,6 +934,13 @@ hir::Expr *Checker::if_expr(const If *n, Type *expected) {
         if (!cond) cond = P.make<hir::BoolConst>(T.bool_t(), n->span, false);
     } else {
         cond = expr(n->cond, T.bool_t());
+        if (auto *k = dyn_cast<hir::BoolConst>(ct_known(cond))) {
+            // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支（另一支多半是别的平台的代码，
+            // 生成它会引用这个平台没有的符号）；里面用到的变量算用过
+            mark_used_in(k->value ? n->otherwise : n->then);
+            hir::Expr *v = check(k->value ? n->then : n->otherwise, expected);
+            return expected ? coerce(v, expected) : v;
+        }
     }
     // then 的捕获只在 then 里
     scopes_.emplace_back();

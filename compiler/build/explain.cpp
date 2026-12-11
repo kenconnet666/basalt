@@ -123,6 +123,15 @@ const Explain kExplains[] = {
              "    scope list = List(u32){};             // released at the end of the block\n"
              "    var buf = Buffer.init(); defer buf.deinit();\n"
              "    return value;                         // handing it out is fine too\n"},
+    {"S108", "Warning: a tag in a '///' doc comment doesn't match the declaration (syntax.md section 1.2).\n\n"
+             "The tags: @param name text (a parameter that exists, once), @return text (not on functions returning void),\n"
+             "@error name text (a name in the function's error set, when the set is written out), @example (code on the\n"
+             "following lines), @see name. Only functions take @param / @return / @error (type constructors take @param).\n\n"
+             "    /// Area of a w x h rectangle.\n"
+             "    /// @param w width in pixels\n"
+             "    /// @param height height    // warning: there's no parameter 'height'\n"
+             "    /// @return the area\n"
+             "    fn area(w: u32, h: u32) u32 { return w * h; }\n"},
     {"S107", "Warning: the name doesn't follow the naming convention (syntax.md section 1.1): types are PascalCase\n"
              "(abbreviations as one word: HttpServer), everything else snake_case. Names of C functions are exempt.\n"
              "Turn it off for a package with \"warnings\": { \"naming\": \"off\" } in package.jsonc.\n"},

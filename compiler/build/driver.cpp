@@ -717,7 +717,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         for (size_t k = 0; k < n; k++) {
             unsigned pk = fe.unit_package[k];
             u32 file = fe.program->modules[k].file;
-            if ((int)pk != fe.std_package && !fe.packages[pk].external && !fe.c_files.count(file)) cov_files.insert(file);
+            if (!fe.packages[pk].external && !fe.c_files.count(file)) cov_files.insert(file); // std 不是根包时也算 external
         }
         co.coverage = &cov_files;
         co.profile = coverage_path(path_join(o.out_dir, "coverage/" + fe.program->modules[0].prefix + suffix + ".profraw"));
@@ -736,7 +736,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         for (size_t k = 0; k < n; k++) {
             unsigned pk = fe.unit_package[k];
             u32 file = fe.program->modules[k].file;
-            if ((int)pk != fe.std_package && !fe.packages[pk].external && !fe.c_files.count(file)) user_paths.insert(canonical_path(fe.sources.get(file).path));
+            if (!fe.packages[pk].external && !fe.c_files.count(file)) user_paths.insert(canonical_path(fe.sources.get(file).path));
         }
         co.remarks = [&](Remark r) {
             if (!user_paths.count(canonical_path(r.file))) return;

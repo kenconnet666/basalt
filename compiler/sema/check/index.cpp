@@ -69,13 +69,13 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
 
 bool Checker::probing(StringRef name) const { return W.opts.probe && !W.opts.probe->hit && name == W.opts.probe->name; }
 
-void Checker::probe_add(StringRef label, SymbolKind kind, std::string detail) {
+void Checker::probe_add(StringRef label, SymbolKind kind, std::string detail, Span decl) {
     CompletionProbe &p = *W.opts.probe;
     // 探针自己、运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不列
     if (label.empty() || label == p.name || (label.starts_with("operator") && label.size() > 8) || label.contains('.') || label.contains('$')) return;
     for (const CompletionProbe::Item &it : p.items)
         if (it.label == label) return; // 里层的先加：同名的外层被遮住
-    p.items.push_back({label.str(), kind, std::move(detail)});
+    p.items.push_back({label.str(), kind, std::move(detail), decl});
 }
 
 // 模块里的一个名字（声明或者 import 绑的）
@@ -83,11 +83,11 @@ void Checker::probe_symbol(StringRef name, Symbol &s) {
     Symbol *t = s.kind == Symbol::Kind::alias ? lookup_symbol(name) : &s; // import .geo.{Vec2}：跟到真正的声明
     if (!t) return;
     switch (t->kind) {
-    case Symbol::Kind::type: probe_add(name, t->type ? kind_of_type(t->type) : SymbolKind::type, t->type ? type_name(t->type) : ""); break;
-    case Symbol::Kind::ctor: probe_add(name, SymbolKind::type, (name + "(…)").str()); break;
-    case Symbol::Kind::fn: probe_add(name, SymbolKind::function, t->fn && t->fn->type ? type_name(t->fn->type) : t->generic ? "generic" : ""); break;
+    case Symbol::Kind::type: probe_add(name, t->type ? kind_of_type(t->type) : SymbolKind::type, t->type ? type_name(t->type) : "", t->span); break;
+    case Symbol::Kind::ctor: probe_add(name, SymbolKind::type, (name + "(…)").str(), t->span); break;
+    case Symbol::Kind::fn: probe_add(name, SymbolKind::function, t->fn && t->fn->type ? type_name(t->fn->type) : t->generic ? "generic" : "", t->span); break;
     case Symbol::Kind::global:
-        probe_add(name, t->global && t->global->is_mut ? SymbolKind::variable : SymbolKind::constant, t->global ? type_name(t->global->type) : "");
+        probe_add(name, t->global && t->global->is_mut ? SymbolKind::variable : SymbolKind::constant, t->global ? type_name(t->global->type) : "", t->span);
         break;
     case Symbol::Kind::module: case Symbol::Kind::builtin_module: probe_add(name, SymbolKind::module, "module"); break;
     case Symbol::Kind::alias: break;
@@ -102,7 +102,7 @@ void Checker::probe_names(bool types_only) {
     p.types_only = types_only;
     for (size_t i = scopes_.size(); i-- > 0;)
         for (auto &kv : scopes_[i])
-            if (!kv.second->hidden) probe_add(kv.getKey(), kv.second->is_param ? SymbolKind::param : SymbolKind::local, type_name(kv.second->type));
+            if (!kv.second->hidden) probe_add(kv.getKey(), kv.second->is_param ? SymbolKind::param : SymbolKind::local, type_name(kv.second->type), kv.second->span);
     if (env_)
         for (auto &kv : *env_) probe_add(kv.getKey(), kv.second.value ? SymbolKind::constant : SymbolKind::type, kv.second.type ? type_name(kv.second.type) : "");
     for (NamedType *t = cur_struct_; t; t = outer_types_.lookup(t))
@@ -136,19 +136,19 @@ void Checker::probe_type(Type *t, bool on_type) {
     if (auto *ptr = dyn_cast<PointerType>(t); ptr && !ptr->many && !on_type) t = ptr->elem; // 经指针取字段：自动解引用
     auto methods = [&](NamedType *nt) {
         for (auto &kv : nt->methods)
-            if (on_type || has_self(kv.second)) probe_add(kv.getKey(), SymbolKind::method, kv.second->type ? type_name(kv.second->type) : "");
+            if (on_type || has_self(kv.second)) probe_add(kv.getKey(), SymbolKind::method, kv.second->type ? type_name(kv.second->type) : "", kv.second->decl ? kv.second->decl->name_span : kv.second->span);
     };
     if (auto *et = dyn_cast<EnumType>(t)) {
         if (on_type || et->flags) // @flags 的值上一位是一个 bool 字段
-            for (const EnumMember &m : et->members) probe_add(m.name, on_type ? SymbolKind::enum_member : SymbolKind::field, on_type ? et->display : "bool");
+            for (const EnumMember &m : et->members) probe_add(m.name, on_type ? SymbolKind::enum_member : SymbolKind::field, on_type ? et->display : "bool", m.span);
         methods(et);
     } else if (auto *ut = dyn_cast<UnionType>(t)) {
         for (const UnionVariant &v : ut->variants)
-            if (!on_type || v.payload->kind == TK::void_) probe_add(v.name, on_type ? SymbolKind::enum_member : SymbolKind::field, v.payload->kind == TK::void_ ? "" : type_name(v.payload));
+            if (!on_type || v.payload->kind == TK::void_) probe_add(v.name, on_type ? SymbolKind::enum_member : SymbolKind::field, v.payload->kind == TK::void_ ? "" : type_name(v.payload), v.span);
         methods(ut);
     } else if (auto *st = dyn_cast<StructType>(t)) {
         if (!on_type)
-            for (const StructField &f : st->fields) probe_add(f.name, SymbolKind::field, type_name(f.type));
+            for (const StructField &f : st->fields) probe_add(f.name, SymbolKind::field, type_name(f.type), f.span);
         methods(st);
     } else if (auto *it = dyn_cast<InterfaceType>(t)) {
         for (const InterfaceMethod &m : it->methods) probe_add(m.name, SymbolKind::method, "");

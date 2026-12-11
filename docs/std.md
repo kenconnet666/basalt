@@ -351,6 +351,7 @@ c.resume();                                          // 跑到下一次让出或
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；还没做：换线程 debug 档 panic、`.migratable = true` |
 | 拿着线程锁让出 | debug 档 panic |
+| 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.co` 的“当前协程”清掉；用例 `run/co_panic`） |
 | 生成器做完了还 `next` | 返回 `null`；有栈协程做完了还 `resume` panic（先看 `is_done()`） |
 | 协程里调 C 库 | 可以（C 代码就跑在协程的栈上）；C 库要是自己拿锁、存线程局部状态，跨让出时照 C 库的规矩 |
 
@@ -389,7 +390,23 @@ c.resume();                                          // 跑到下一次让出或
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
   Windows 投完成包、Linux 写一个挂在 io_uring 里的 eventfd）；自己定的：一次起一个线程（DNS、阻塞的 C 库本来就是毫秒级），要大量时再接线程池。
   DNS 搭在它上面：`io.lookup(io, a, host, port)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。
-- 还没做：UDP、本地管道、双栈监听、shutdown、子进程的环境变量、文件监视、终端、信号、`select`、Future；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
+- UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、
+  Linux 是 io_uring 的 SENDMSG / RECVMSG；Windows 上关掉了“发给没开的端口以后下一次收报错”（`SIO_UDP_CONNRESET`，和 Linux 一样不报）。
+- 文件监视（`std/io/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
+  路径相对监视的目录、`/` 分隔）；Windows 是 ReadDirectoryChangesW（事件版接完成端口），Linux 是 inotify（递归时给每个子目录加监视、新建的目录补上，
+  事件版用 io_uring 读）；一批里连着的同一个文件的同一种变化只报一次；系统的缓冲满了报 `.overflow`（要重新扫）。
+- Future 和 select（`std/io/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
+  `io.select(io, a, &[_]io.Selectable{ … })` 给先做完的那个的下标。叫醒 select 的计数放在堆上、带引用计数（做完的一方从 Future 上 xchg 到它就持有一份），
+  做完的一方不会往已经返回的 select 的栈上写；同一个 Future 同时只能在一个 select 里。
+- 本地的流套接字（用例 `run/net`）：`io.LocalListener.listen(io, path)` / `accept`、`io.LocalStream.connect(io, path)`，读写同 TCP；两个平台都是 AF_UNIX
+  （自己定的：Windows 10 1803 起有，不用命名管道，两边一套接口、事件版跟 TCP 走同样的收发）；Windows 上 accept 用 AcceptEx、connect 交给常驻线程（ConnectEx 不支持 AF_UNIX），
+  `close` 时删掉套接字文件。
+- 事件版的元数据操作（stat / 删除 / 改名 / 建目录 / 读目录）和 `run_blocking` 交给几个常驻线程（第一次用时起、忙不过来时再加，最多 4 个）；
+  别的线程的 `futex_wake` 请循环的线程去叫（Windows 投完成包、Linux 写 eventfd），会这样叫的要在 `Evented.init` 里设 `.wake_from_threads`
+  （不然“所有协程都在等”当成死锁）。
+- 阻塞版的取消不做了（2026-12-10 自己定的）：阻塞版给命令行工具和测试用（结果确定），要打断正在等的线程得在每个系统调用上配 CancelSynchronousIo / 信号，
+  代价大、还打不断调进 C 库的；要取消、超时的代码用事件版（`with_timeout` 在阻塞版上照样等函数做完、报 timed_out）。
+- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
   在循环的线程上直接做；别的线程的 futex_wake 叫醒循环里等着的协程（run_blocking 的叫醒做了）；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：

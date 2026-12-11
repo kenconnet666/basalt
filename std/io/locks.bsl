@@ -1,4 +1,4 @@
-//! 协程用的锁和队列（std.md 第 3.3 节）：Mutex、Semaphore、Event、Queue(T)。和 std.sync 同名同用法，只是等的时候经 Io 的 futex 等：
+//! 协程用的锁和队列（std.md 第 3.3 节）：Mutex、RwLock、Condition、Semaphore、Event、Barrier、Queue(T)。和 std.sync 同名同用法，只是等的时候经 Io 的 futex 等：
 //! 阻塞版睡线程（这时就是普通的线程锁）、事件版让出协程（不卡住事件循环）。全 0 就是初始状态（= .{}），Queue 要 init 一块缓冲。
 //!
 //!     var m: io.Mutex = .{};
@@ -97,6 +97,113 @@ pub const Event = struct {
 
     pub fn wait(self: *Event, io: Io) void {
         while (#atomic_load(&self.signaled, .acquire) == 0) io.futex_wait(&self.signaled, 0);
+    }
+};
+
+/// 读写锁（写优先：有人等着写时新来的读者排在后面）。state：低 30 位是读者数、第 30 位是有人在写、第 31 位是有写者在等
+pub const RwLock = struct {
+    state: u32 = 0,
+
+    const writing: u32 = 1 << 30;
+    const writer_waiting: u32 = 1 << 31;
+    const readers: u32 = writing - 1;
+
+    pub const ReadGuard = struct {
+        l: *RwLock,
+        io: Io,
+
+        pub fn deinit(self: *ReadGuard) void {
+            self.l.unlock_read(self.io);
+        }
+    };
+
+    pub const WriteGuard = struct {
+        l: *RwLock,
+        io: Io,
+
+        pub fn deinit(self: *WriteGuard) void {
+            self.l.unlock_write(self.io);
+        }
+    };
+
+    pub fn read(self: *RwLock, io: Io) ReadGuard {
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & (writing | writer_waiting) == 0) {
+                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) return .{ .l = self, .io = io };
+                continue;
+            }
+            io.futex_wait(&self.state, s);
+        }
+    }
+
+    pub fn write(self: *RwLock, io: Io) WriteGuard {
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & (writing | readers) == 0) { // 没人在读、在写：拿到（顺手清掉“有写者在等”，还在等的会再标上）
+                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) return .{ .l = self, .io = io };
+                continue;
+            }
+            if (s & writer_waiting == 0 and #atomic_cmpxchg(&self.state, s, s | writer_waiting, .relaxed, .relaxed) != null) continue;
+            io.futex_wait(&self.state, s | writer_waiting);
+        }
+    }
+
+    fn unlock_read(self: *RwLock, io: Io) void {
+        const before = #atomic_rmw(&self.state, .sub, 1, .release);
+        if (before & readers == 1 and before & writer_waiting != 0) io.futex_wake(&self.state, true); // 最后一个读者：叫等着的写者
+    }
+
+    fn unlock_write(self: *RwLock, io: Io) void {
+        _ = #atomic_rmw(&self.state, .and_, ~writing, .release);
+        io.futex_wake(&self.state, true); // 读者、写者都叫起来重新抢
+    }
+};
+
+/// 条件变量：拿着 io.Mutex 的守卫 wait（放锁、等、再拿锁）；醒来要重新查条件（可能是别人先拿走了）
+pub const Condition = struct {
+    seq: u32 = 0,
+
+    pub fn wait(self: *Condition, g: *Mutex.Guard) void {
+        const seen = #atomic_load(&self.seq, .acquire);
+        g.m.unlock(g.io);
+        g.io.futex_wait(&self.seq, seen);
+        g.* = g.m.lock(g.io);
+    }
+
+    pub fn signal(self: *Condition, io: Io) void {
+        _ = #atomic_rmw(&self.seq, .add, 1, .release);
+        io.futex_wake(&self.seq, false);
+    }
+
+    pub fn broadcast(self: *Condition, io: Io) void {
+        _ = #atomic_rmw(&self.seq, .add, 1, .release);
+        io.futex_wake(&self.seq, true);
+    }
+};
+
+/// 屏障：凑齐 count 个一起放行，放行以后能接着用（下一轮）；返回第几个到的（0 是最后到的那个）
+pub const Barrier = struct {
+    count: u32,
+    arrived: u32 = 0,
+    round: u32 = 0,
+    m: Mutex = .{},
+
+    pub fn wait(self: *Barrier, io: Io) u32 {
+        var g = self.m.lock(io);
+        const round = self.round;
+        self.arrived += 1;
+        const left = self.count - self.arrived;
+        if (left == 0) {
+            self.arrived = 0;
+            _ = #atomic_rmw(&self.round, .add, 1, .release);
+            g.deinit();
+            io.futex_wake(&self.round, true);
+            return 0;
+        }
+        g.deinit();
+        while (#atomic_load(&self.round, .acquire) == round) io.futex_wait(&self.round, round);
+        return left;
     }
 };
 

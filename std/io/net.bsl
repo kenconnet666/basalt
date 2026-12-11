@@ -10,7 +10,9 @@
 //! 边界：TCP_NODELAY 默认开；Linux 写给已经关了的对方不发 SIGPIPE（MSG_NOSIGNAL），返回 error.connection_reset；监听的套接字
 //! 开 SO_REUSEADDR（Linux；Windows 的这个选项意思不一样，不开）；Windows 第一次用时 WSAStartup（不 WSACleanup，进程结束时收）。
 //! DNS：io.lookup(io, a, "example.com", 443) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
-//! 还没做：UDP、本地管道（命名管道 / Unix 域套接字）、IPv4 / IPv6 双栈监听、shutdown。
+//! UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo / WSARecvFrom，Linux 是 io_uring 的 SENDMSG / RECVMSG）。
+//! 本地的流套接字：io.LocalListener / LocalStream（两个平台都是 AF_UNIX，按路径）。
+//! 还没做：IPv4 / IPv6 双栈监听、shutdown、组播和广播。
 
 import builtin;
 import std.mem;
@@ -197,10 +199,18 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Add
     return out.to_owned_slice(a) catch return error.system_resources;
 }
 
-// sockaddr_in / sockaddr_in6 → Address（别的地址族是 null）
+// sockaddr_in / sockaddr_in6 → Address，端口换成 port（别的地址族是 null）
 fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
     const b = sa orelse return null;
+    var addr = sockaddr_address(b) orelse return null;
+    addr.port = port;
+    return addr;
+}
+
+/// sockaddr_in / sockaddr_in6 的字节 → Address（带它的端口；别的地址族是 null）
+pub fn sockaddr_address(b: *const [28]u8) ?Address {
     const family = (b[0] as u16) | ((b[1] as u16) << 8);
+    const port = ((b[2] as u16) << 8) | (b[3] as u16);
     var ip = #zero([16]u8);
     if (family == 2) {
         for (0..4) |k| ip[k] = b[4 + k];
@@ -238,6 +248,145 @@ pub const TcpListener = struct {
     }
 
     pub fn close(self: TcpListener, io: Io) void {
+        io.close_socket(self.sock);
+    }
+};
+
+/// 本地的流套接字（同一台机器上的进程之间）：按路径监听、连接，读写同 TCP。两个平台都是 AF_UNIX
+/// （Windows 10 1803 起有；自己定的：不用 Windows 的命名管道，两边一套接口、事件版跟 TCP 走同样的收发）。
+/// 路径最多 107 个字节；套接字文件已经有了是 error.address_in_use（上次没关就退出的，先删掉），close 时删掉它
+pub const LocalListener = struct {
+    sock: Socket,
+    path: [108]u8,
+    path_len: usize,
+
+    pub fn listen(io: Io, path: []const u8) NetError!LocalListener {
+        var l = LocalListener{ .sock = undefined, .path = #zero([108]u8), .path_len = path.len };
+        if (path.len == 0 or path.len >= 108) return error.address_not_available;
+        for (path, 0..) |c, i| l.path[i] = c;
+        l.sock = try io.local_listen(path);
+        return l;
+    }
+
+    pub fn accept(self: LocalListener, io: Io) NetError!LocalStream {
+        return .{ .sock = try io.local_accept(self.sock) };
+    }
+
+    /// 关掉、删掉套接字文件
+    pub fn close(self: LocalListener, io: Io) void {
+        io.close_socket(self.sock);
+        delete_path(self.path[0..self.path_len]) catch {};
+    }
+};
+
+pub const LocalStream = struct {
+    sock: Socket,
+
+    pub fn connect(io: Io, path: []const u8) NetError!LocalStream {
+        return .{ .sock = try io.local_connect(path) };
+    }
+
+    /// 收进 buf，返回收了几个；0 是对方关了
+    pub fn read(self: LocalStream, io: Io, buf: []u8) NetError!usize {
+        return io.sock_recv(self.sock, buf);
+    }
+
+    pub fn write(self: LocalStream, io: Io, data: []const u8) NetError!usize {
+        return io.sock_send(self.sock, data);
+    }
+
+    pub fn write_all(self: LocalStream, io: Io, data: []const u8) NetError!void {
+        var done: usize = 0;
+        while (done < data.len) done += try io.sock_send(self.sock, data[done..]);
+    }
+
+    pub fn close(self: LocalStream, io: Io) void {
+        io.close_socket(self.sock);
+    }
+};
+
+/// sockaddr_un：AF_UNIX（两个平台都是 1）+ 以 0 结尾的路径
+pub const UnixAddr = struct { bytes: [110]u8, len: i32 };
+
+pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
+    if (path.len == 0 or path.len >= 108) return error.address_not_available;
+    var u = UnixAddr{ .bytes = #zero([110]u8), .len = (path.len as i32) + 3 };
+    u.bytes[0] = 1;
+    for (path, 0..) |c, i| {
+        if (c == 0) return error.address_not_available;
+        u.bytes[2 + i] = c;
+    }
+    return u;
+}
+
+/// 建 AF_UNIX 的流套接字
+pub fn new_local_socket() NetError!Socket {
+    return new_socket_af(1, 1, 0);
+}
+
+pub fn local_listen_sync(path: []const u8) NetError!Socket {
+    var u = try unix_sockaddr(path);
+    const s = try new_local_socket();
+    errdefer close_sock(s);
+    const r = if (builtin.os == .windows) win_bind(s.handle as u64, &u.bytes, u.len) else posix_bind(s.handle as i32, &u.bytes, u.len as u32);
+    if (r != 0) return last_error();
+    if (listen_any(s, 128) != 0) return last_error();
+    return s;
+}
+
+pub fn local_accept_sync(l: Socket) NetError!Socket {
+    while (true) {
+        if (builtin.os == .windows) {
+            const s = win_accept(l.handle as u64, null, null);
+            if (s == 0xFFFFFFFFFFFFFFFF) return last_error();
+            return Socket{ .handle = s as i64 };
+        } else {
+            const s = posix_accept4(l.handle as i32, null, null, 0x80000);
+            if (s >= 0) return Socket{ .handle = s as i64 };
+            if (errno_net() != 4) return last_error();
+        }
+    }
+}
+
+pub fn local_connect_sync(path: []const u8) NetError!Socket {
+    var u = try unix_sockaddr(path);
+    const s = try new_local_socket();
+    errdefer close_sock(s);
+    while (true) {
+        const r = if (builtin.os == .windows) win_connect(s.handle as u64, &u.bytes, u.len) else posix_connect(s.handle as i32, &u.bytes, u.len as u32);
+        if (r == 0) return s;
+        if (builtin.os == .windows or errno_net() != 4) return last_error();
+    }
+}
+
+/// 收到的一个数据报：长度（缓冲小了时是缓冲的长度，多出来的丢掉）和发来的地址
+pub const Datagram = struct { len: usize, from: Address };
+
+/// UDP：绑一个地址（端口给 0 让系统挑），send_to / recv_from 一次一个数据报。
+/// Windows 上关掉了“发给没开的端口以后下一次收报 WSAECONNRESET”（SIO_UDP_CONNRESET），和 Linux 一样不报
+pub const UdpSocket = struct {
+    sock: Socket,
+
+    pub fn bind(io: Io, addr: Address) NetError!UdpSocket {
+        return .{ .sock = try io.udp_bind(addr) };
+    }
+
+    /// 发一个数据报给 to，返回发了几个字节
+    pub fn send_to(self: UdpSocket, io: Io, data: []const u8, to: Address) NetError!usize {
+        return io.udp_send_to(self.sock, data, to);
+    }
+
+    /// 收一个数据报
+    pub fn recv_from(self: UdpSocket, io: Io, buf: []u8) NetError!Datagram {
+        return io.udp_recv_from(self.sock, buf);
+    }
+
+    /// 实际绑的端口
+    pub fn port(self: UdpSocket) NetError!u16 {
+        return local_port(self.sock);
+    }
+
+    pub fn close(self: UdpSocket, io: Io) void {
         io.close_socket(self.sock);
     }
 };
@@ -292,16 +441,77 @@ pub fn to_sockaddr(a: Address) SockAddr {
 
 /// 新的 TCP 套接字（Windows 的 socket() 给的本来就能 overlapped）
 pub fn new_socket(v6: bool) NetError!Socket {
-    const af: i32 = if (!v6) 2 else if (builtin.os == .windows) 23 else 10;
+    return new_socket_af(ip_family(v6), 1, 6); // SOCK_STREAM、IPPROTO_TCP
+}
+
+fn ip_family(v6: bool) i32 {
+    return if (!v6) 2 else if (builtin.os == .windows) 23 else 10; // AF_INET / AF_INET6
+}
+
+/// 新的套接字：af 是地址族（AF_INET / AF_INET6 / AF_UNIX）、kind 是 SOCK_STREAM / SOCK_DGRAM、proto 是 IPPROTO_TCP / UDP / 0
+/// （强制内联：只是调一下系统；几个调用方都不内联的话第一遍 O2 留着它、第二遍才内联掉，o2-again 报）
+@inline(.always)
+pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
     if (builtin.os == .windows) {
         wsa_init();
-        const s = win_socket(af, 1, 6); // SOCK_STREAM、IPPROTO_TCP
+        const s = win_socket(af, kind, proto);
         if (s == 0xFFFFFFFFFFFFFFFF) return last_error(); // INVALID_SOCKET
         return Socket{ .handle = s as i64 };
     } else {
-        const s = posix_socket(af, 1 | 0x80000, 6); // SOCK_STREAM | SOCK_CLOEXEC
+        const s = posix_socket(af, kind | 0x80000, proto); // SOCK_CLOEXEC
         if (s < 0) return last_error();
         return Socket{ .handle = s as i64 };
+    }
+}
+
+/// 建 UDP 套接字、绑地址
+pub fn udp_bind_sync(addr: Address) NetError!Socket {
+    const s = try new_socket_af(ip_family(addr.v6), 2, 17); // SOCK_DGRAM、IPPROTO_UDP
+    errdefer close_sock(s);
+    try bind_sock(s, addr);
+    if (builtin.os == .windows) {
+        var off: u32 = 0;
+        var bytes: u32 = 0;
+        _ = win_ioctl_u32(s.handle as u64, 0x9800000C, &off, 4, null, 0, &bytes, null, null); // SIO_UDP_CONNRESET = FALSE
+    }
+    return s;
+}
+
+pub fn send_to_sync(s: Socket, data: []const u8, to: Address) NetError!usize {
+    var sa = to_sockaddr(to);
+    const n = #min(data.len, 0x40000000);
+    while (true) {
+        if (builtin.os == .windows) {
+            const r = win_sendto(s.handle as u64, data.ptr, n as i32, 0, &sa.bytes, sa.len);
+            if (r < 0) return last_error();
+            return r as usize;
+        } else {
+            const r = posix_sendto(s.handle as i32, data.ptr, n, 0, &sa.bytes, sa.len as u32);
+            if (r >= 0) return r as usize;
+            if (errno_net() != 4) return last_error();
+        }
+    }
+}
+
+pub fn recv_from_sync(s: Socket, buf: []u8) NetError!Datagram {
+    var sa = #zero([28]u8);
+    const n = #min(buf.len, 0x40000000);
+    while (true) {
+        if (builtin.os == .windows) {
+            var len: i32 = 28;
+            var r = win_recvfrom(s.handle as u64, buf.ptr, n as i32, 0, &sa, &len);
+            if (r < 0) {
+                const e = WSAGetLastError();
+                if (e != 10040) return net_error_code(e); // WSAEMSGSIZE：缓冲小了，收到的是前面那截
+                r = n as i32;
+            }
+            return Datagram{ .len = r as usize, .from = sockaddr_address(&sa) orelse Address.ip4(0, 0, 0, 0, 0) };
+        } else {
+            var len: u32 = 28;
+            const r = posix_recvfrom(s.handle as i32, buf.ptr, n, 0, &sa, &len);
+            if (r >= 0) return Datagram{ .len = r as usize, .from = sockaddr_address(&sa) orelse Address.ip4(0, 0, 0, 0, 0) };
+            if (errno_net() != 4) return last_error();
+        }
     }
 }
 
@@ -499,27 +709,32 @@ extern fn WSAStartup(version: u16, data: *[512]u8) i32;
 extern fn WSAGetLastError() i32;
 extern fn closesocket(s: u64) i32;
 @link_name("socket") extern fn win_socket(af: i32, kind: i32, proto: i32) u64;
-@link_name("bind") extern fn win_bind(s: u64, addr: *const [28]u8, len: i32) i32;
+@link_name("bind") extern fn win_bind(s: u64, addr: *const anyopaque, len: i32) i32; // sockaddr_in / in6 / un
 @link_name("listen") extern fn win_listen(s: u64, backlog: i32) i32;
 @link_name("accept") extern fn win_accept(s: u64, addr: ?*[28]u8, len: ?*i32) u64;
-@link_name("connect") extern fn win_connect(s: u64, addr: *const [28]u8, len: i32) i32;
+@link_name("connect") extern fn win_connect(s: u64, addr: *const anyopaque, len: i32) i32;
 @link_name("recv") extern fn win_recv(s: u64, buf: [*]u8, len: i32, flags: i32) i32;
 @link_name("send") extern fn win_send(s: u64, buf: [*]const u8, len: i32, flags: i32) i32;
 @link_name("setsockopt") extern fn win_setsockopt(s: u64, level: i32, name: i32, val: *const anyopaque, len: i32) i32;
 @link_name("getsockname") extern fn win_getsockname(s: u64, addr: *[28]u8, len: *i32) i32;
+@link_name("sendto") extern fn win_sendto(s: u64, buf: [*]const u8, len: i32, flags: i32, to: *const [28]u8, tolen: i32) i32;
+@link_name("recvfrom") extern fn win_recvfrom(s: u64, buf: [*]u8, len: i32, flags: i32, from: *[28]u8, fromlen: *i32) i32;
+@link_name("WSAIoctl") extern fn win_ioctl_u32(s: u64, code: u32, input: *const u32, in_len: u32, output: ?*anyopaque, out_len: u32, bytes: *u32, ov: ?*anyopaque, done: ?*anyopaque) i32;
 @link_name("getaddrinfo") extern fn win_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const WinAddrInfo, res: *?*WinAddrInfo) i32;
 @link_name("freeaddrinfo") extern fn win_freeaddrinfo(res: ?*WinAddrInfo) void;
 
 // Linux（glibc）
 @link_name("socket") extern fn posix_socket(af: i32, kind: i32, proto: i32) i32;
-@link_name("bind") extern fn posix_bind(fd: i32, addr: *const [28]u8, len: u32) i32;
+@link_name("bind") extern fn posix_bind(fd: i32, addr: *const anyopaque, len: u32) i32;
 @link_name("listen") extern fn posix_listen(fd: i32, backlog: i32) i32;
 @link_name("accept4") extern fn posix_accept4(fd: i32, addr: ?*[28]u8, len: ?*u32, flags: i32) i32;
-@link_name("connect") extern fn posix_connect(fd: i32, addr: *const [28]u8, len: u32) i32;
+@link_name("connect") extern fn posix_connect(fd: i32, addr: *const anyopaque, len: u32) i32;
 @link_name("recv") extern fn posix_recv(fd: i32, buf: [*]u8, len: usize, flags: i32) isize;
 @link_name("send") extern fn posix_send(fd: i32, buf: [*]const u8, len: usize, flags: i32) isize;
 @link_name("setsockopt") extern fn posix_setsockopt(fd: i32, level: i32, name: i32, val: *const anyopaque, len: u32) i32;
 @link_name("getsockname") extern fn posix_getsockname(fd: i32, addr: *[28]u8, len: *u32) i32;
+@link_name("sendto") extern fn posix_sendto(fd: i32, buf: [*]const u8, len: usize, flags: i32, to: *const [28]u8, tolen: u32) isize;
+@link_name("recvfrom") extern fn posix_recvfrom(fd: i32, buf: [*]u8, len: usize, flags: i32, from: *[28]u8, fromlen: *u32) isize;
 @link_name("getaddrinfo") extern fn posix_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const PosixAddrInfo, res: *?*PosixAddrInfo) i32;
 @link_name("freeaddrinfo") extern fn posix_freeaddrinfo(res: ?*PosixAddrInfo) void;
 @link_name("close") extern fn posix_close(fd: i32) i32;

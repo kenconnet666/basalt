@@ -24,20 +24,20 @@
     "comments": {
       "patterns": [
         {
-          "comment": "/// 和 //! 是文档注释，//// 起是普通注释（规格 L 2.2～2.4）；行首的 @param 名字、@return / @returns 和 `代码` 单独标出（同 JSDoc 的作用域名，主题都认）",
+          "comment": "/// 和 //! 是文档注释，//// 起是普通注释（规格 L 2.2～2.4）；行首的块标签（syntax.md 第 1.2 节：@param / @error 名字、@return / @returns、@example、@see 名字）和 `代码` 单独标出（同 JSDoc 的作用域名，主题都认）",
           "name": "comment.line.documentation.basalt",
           "begin": "//(?:/(?!/)|!)",
           "end": "$",
           "patterns": [
             {
-              "match": "(?<=//[/!])\\s*(@param)\\s+(\\S+)",
+              "match": "(?<=//[/!])\\s*(@(?:param|error|see))\\s+([A-Za-z_][A-Za-z0-9_.]*)",
               "captures": {
                 "1": { "name": "storage.type.class.jsdoc.basalt" },
                 "2": { "name": "variable.other.jsdoc.basalt" }
               }
             },
             {
-              "match": "(?<=//[/!])\\s*(@returns?)\\b",
+              "match": "(?<=//[/!])\\s*(@(?:returns?|example))\\b",
               "captures": { "1": { "name": "storage.type.class.jsdoc.basalt" } }
             },
             {

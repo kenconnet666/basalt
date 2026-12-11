@@ -49,6 +49,17 @@ const s = $"a {f("x")} {.{ .k = 1 }}";
 /// @returns 新的
 //  ^^^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
 
+/// @error missing 文件不在
+//  ^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
+//         ^^^^^^^ comment.line.documentation.basalt variable.other.jsdoc.basalt
+
+/// @see Vec2.len2
+//  ^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
+//       ^^^^^^^^^ comment.line.documentation.basalt variable.other.jsdoc.basalt
+
+/// @example
+//  ^^^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
+
 //// plain
 // <---- comment.line.double-slash.basalt - comment.line.documentation.basalt
 

@@ -1,5 +1,9 @@
 // 模块：收集名字、import、别的模块的名字、命名约定（S107）、对外的入口和单元测试
 #include "sema/check/checker.h"
+#include "syntax/doc.h"
+
+#include <functional>
+#include <set>
 
 #include <llvm/Support/TimeProfiler.h>
 
@@ -63,7 +67,73 @@ bool Checker::check_bodies() {
     return any;
 }
 
-void Checker::finish() { warn_imports(); }
+void Checker::finish() {
+    warn_imports();
+    warn_docs();
+}
+
+// 文档注释的标签（S108，syntax.md 第 1.2 节）：@param 要是真有的参数、不重复；什么都不返回的不写 @return；
+// 错误集写明了的（error{ … } 或者本模块里这样的常量）@error 要在里面；只有函数收 @param / @return / @error
+// （类型构造器的类型参数也收 @param）；不认识的标签报出来。只看写法，不等类型
+void Checker::warn_docs() {
+    if (!mod_.src) return;
+    const SourceFile &src = *mod_.src;
+    // 写明了的错误集的名字；推断的（!T）、拼起来的、别的模块的给空（不查）
+    auto error_names = [&](const Node *ret) -> std::optional<std::vector<StringRef>> {
+        auto *eu = dyn_cast_or_null<ErrorUnionTypeExpr>(ret);
+        if (!eu || !eu->set) return std::nullopt;
+        const Node *set = eu->set;
+        if (auto *id = dyn_cast<Ident>(set)) {
+            set = nullptr;
+            for (const Node *d : mod_.decls)
+                if (auto *v = dyn_cast<VarDecl>(d); v && v->name == id->name) set = v->value;
+        }
+        auto *es = dyn_cast_or_null<ErrorSetExpr>(set);
+        if (!es) return std::nullopt;
+        return std::vector<StringRef>(es->names.begin(), es->names.end());
+    };
+    auto check = [&](u32 begin, llvm::ArrayRef<Param> params, bool is_fn, const Node *ret) {
+        std::optional<DocComment> d = doc_before(src, begin);
+        if (!d) return;
+        std::set<std::string> seen;
+        for (const DocTag &t : d->tags) {
+            if (t.tag == "deprecated") {
+                warn("S108", t.span, "write the attribute '@deprecated(\"…\")' in front of the declaration instead of a '@deprecated' doc tag (then users get warned)");
+            } else if (t.tag == "param") {
+                if (!is_fn && params.empty()) warn("S108", t.span, "only functions and type constructors take '@param'");
+                else if (t.name.empty()) warn("S108", t.span, "'@param' needs the parameter's name: '@param name what it is'");
+                else if (llvm::none_of(params, [&](const Param &p) { return p.name == t.name; })) warn("S108", t.span, "'@param " + t.name + "': there's no parameter '" + t.name + "'");
+                else if (!seen.insert(t.name).second) warn("S108", t.span, "parameter '" + t.name + "' is documented twice");
+            } else if (t.tag == "return") {
+                auto *id = dyn_cast_or_null<Ident>(ret);
+                if (!is_fn) warn("S108", t.span, "only functions take '@return'");
+                else if (id && (id->name == "void" || id->name == "noreturn")) warn("S108", t.span, "'@return' on a function that returns nothing");
+            } else if (t.tag == "error") {
+                if (!is_fn) {
+                    warn("S108", t.span, "only functions take '@error'");
+                } else if (auto names = error_names(ret)) {
+                    if (llvm::none_of(*names, [&](StringRef n) { return n == t.name; })) warn("S108", t.span, "'error." + t.name + "' isn't in the function's error set");
+                }
+            } else if (t.tag != "example" && t.tag != "see") {
+                warn("S108", t.span, "unknown doc tag '@" + t.tag + "' (the tags are @param, @return, @error, @example, @see)");
+            }
+        }
+    };
+    std::function<void(const Node *)> walk = [&](const Node *n) {
+        if (auto *f = dyn_cast<FnDecl>(n)) return check(f->span.begin, f->params, true, f->ret);
+        auto *v = dyn_cast<VarDecl>(n);
+        if (!v) return;
+        check(v->span.begin, v->params, false, nullptr);
+        if (auto *c = dyn_cast_or_null<ContainerTypeExpr>(v->value)) {
+            for (const FieldDecl &fd : c->fields) check(fd.span.begin, {}, false, nullptr);
+            for (const Node *d : c->decls) walk(d);
+        } else if (auto *i = dyn_cast_or_null<InterfaceExpr>(v->value)) {
+            for (const FnDecl *m : i->methods) walk(m);
+            for (const FieldDecl &fd : i->assoc) check(fd.span.begin, {}, false, nullptr);
+        }
+    };
+    for (const Node *d : mod_.decls) walk(d);
+}
 
 // 入口模块的 main
 void Checker::find_main() {

@@ -11,6 +11,7 @@
 //   basalt debug <文件.bsl> [-- 参数…]            编 debug 档、在 lldb 里起（装好 runtime/basalt_lldb.py 的格式化器）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt fmt [--check] [路径…]                  格式化（只动空白；--check 列出要改的、退出码 1）
+//   basalt doc [路径] [--out=目录]                 把包里 pub 的声明和文档注释生成 Markdown（默认 basalt-out/doc）
 //   basalt fix [--check] [路径…]                  把诊断里带的改法改进文件（没用的 import、局部变量、返回值……）
 //   basalt lsp                                     语言服务器（标准输入输出，编辑器插件起它）
 //   basalt mcp                                     给 AI 代理的 MCP（标准输入输出，一行一条 JSON-RPC）
@@ -45,6 +46,7 @@ static int usage() {
                     "  basalt debug <file.bsl> [-- args...]\n"
                     "  basalt add <url> [name]\n"
                     "  basalt fmt [--check] [path...]\n"
+                    "  basalt doc [path] [--out=dir]\n"
                     "  basalt fix [--check] [path...]\n"
                     "  basalt lsp\n"
                     "  basalt mcp\n"
@@ -125,6 +127,14 @@ int main(int argc, char **argv) {
         for (const std::string &a : args)
             if (a != "--check") paths.push_back(a);
         return format_paths(paths, check, llvm::errs());
+    }
+    if (cmd == "doc") { // basalt doc [路径] [--out=目录]：入口所在的包的文档（Markdown），默认写到 basalt-out/doc；标准库的是 basalt doc std
+        Toolchain tc = find_toolchain(argv[0]);
+        std::string input = ".", out = BuildOptions{}.out_dir + "/doc";
+        for (const std::string &a : args)
+            if (StringRef(a).starts_with("--out=")) out = a.substr(6);
+            else input = a;
+        return doc_paths(tc.ok() ? &tc : nullptr, input, out, llvm::errs());
     }
     if (cmd == "fix") { // basalt fix [--check] [路径…]：工具链找不到也跑（只是读不了 C 头文件）
         Toolchain tc = find_toolchain(argv[0]);
