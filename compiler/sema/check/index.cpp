@@ -49,7 +49,10 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
     switch (e->kind) {
     case hir::EK::local: {
         const hir::Local *l = cast<hir::LocalRef>(e)->local;
-        if (!l->hidden) ix.refs.push_back({name, l->span, l->name + ": " + type_name(l->type), l->is_param ? SymbolKind::param : SymbolKind::local, l->is_mut});
+        std::string detail = l->name + ": " + type_name(l->type);
+        if (resource_type(l->type)) // 悬停时提醒（safety.md 第 3 节）
+            detail += "\n// a resource (has 'deinit'): release it with 'defer " + l->name + ".deinit(…)', or hand it on";
+        if (!l->hidden) ix.refs.push_back({name, l->span, std::move(detail), l->is_param ? SymbolKind::param : SymbolKind::local, l->is_mut});
         break;
     }
     case hir::EK::global: {

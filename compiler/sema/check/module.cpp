@@ -261,7 +261,8 @@ void Checker::collect() {
             ct_decls_.push_back(c);
         } else if (auto *t = dyn_cast<TestDecl>(n)) {
             for (const Attr &a : t->attrs) other_attr(a, "a test"); // 只认 @allow
-            if (W.opts.tests) test_decls_.push_back(t); // 普通构建里没有测试的代码，也不查
+            // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
+            if (W.opts.tests && (W.opts.test_modules.empty() || (unit_ < W.opts.test_modules.size() && W.opts.test_modules[unit_]))) test_decls_.push_back(t);
         } else if (auto *u = dyn_cast<Unsupported>(n)) {
             unsupported(u->span, u->what);
         }

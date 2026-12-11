@@ -618,7 +618,9 @@ private:
 
 } // namespace
 
+// b 是绝对路径（C:/x、/x）时就是 b（同 Python 的 os.path.join；package.jsonc 的 "path" 能写绝对路径）
 std::string path_join(StringRef a, StringRef b) {
+    if (path::is_absolute(b)) return b.str();
     llvm::SmallString<256> s(a);
     path::append(s, b);
     return std::string(s);
@@ -773,6 +775,16 @@ static std::string jsonc_error(StringRef text) {
     Json j;
     JsonParser p(text);
     return p.parse(j) ? std::string() : p.err;
+}
+
+TEST("path_join：相对的接在后面，绝对的（C:/x、/x）就是它") {
+    std::string rel = path_join("/a", "b");
+    CHECK(StringRef(rel).starts_with("/a") && StringRef(rel).ends_with("b") && rel.size() == 4);
+#ifdef _WIN32
+    CHECK_EQ(path_join("C:/a", "D:/x/y"), std::string("D:/x/y"));
+#else
+    CHECK_EQ(path_join("/a", "/x/y"), std::string("/x/y"));
+#endif
 }
 
 TEST("JSONC：注释、结尾的逗号、转义和代理对、位置") {

@@ -1,0 +1,7 @@
+// std.lsp（docs/std.md 第 6 节，第十三批）：写语言服务器——协议的类型（照 metaModel.json 生成）、文档表、服务器的骨架；靠 std.jsonrpc
+{
+  "name": "std.lsp",
+  "deps": {
+    "std.jsonrpc": { "path": "../jsonrpc" },
+  },
+}

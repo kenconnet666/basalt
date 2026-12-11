@@ -1,0 +1,274 @@
+//*
+语言服务器的骨架：生命周期（initialize → initialized → … → shutdown → exit）、能力协商（位置编码、增量同步）、文档表；
+别的请求、通知交给用的人的 Handler。
+
+    var srv = lsp.Server.init(fs, a, stdin, stdout);
+    defer srv.deinit();
+    srv.info = .{ .name = "mydsl", .version = "0.1" };
+    const code = try srv.run(&my as lsp.Handler);    // 跑到 exit；先 shutdown 再 exit 是 0，不然 1（规格这样定）
+
+- initialize：位置编码在客户端列出的里面优先 UTF-8（文档表不用换算），没列就是 UTF-16（规格要求都支持）；文本同步是增量的、要 open / close；
+  别的能力照 Handler.capabilities 给的。initialize 以前的请求回 server_not_initialized（-32002）、通知丢掉；shutdown 以后的请求回 invalid_request。
+- initialize、shutdown 和 initialize 以前的请求在读的循环里按顺序处理（jsonrpc 的 in_order），别的请求一个一个任务并发跑。
+- didOpen / didChange / didClose 先改文档表（srv.docs），再交给 Handler.notification（这时表里已经是新的）。
+*//
+
+import std.core.io;
+import std.core.mem;
+import std.core.json;
+import std.jsonrpc;
+import .protocol;
+import .documents.{Documents, Encoding};
+
+// LSP 的 JSON 读写选项：字段 text_document 对键 "textDocument"、整数枚举写成值、null 的可选字段不写
+pub const json_options = json.Options{ .case = .camel, .enums = .numbers, .omit_null = true };
+
+// 用的人实现的部分
+pub const Handler = interface {
+    // initialize 时给出能力（position_encoding、text_document_sync 由 Server 填上）
+    fn capabilities(self: *Self, p: *const protocol.InitializeParams) protocol.ServerCapabilities;
+
+    // initialize / shutdown 以外的请求（在自己的任务里）：调 req.reply / req.fail 回复
+    fn request(self: *Self, srv: *Server, req: *jsonrpc.Request) void;
+
+    // 通知（在读的循环里，按到的顺序）：initialized、didOpen / didChange / didClose（文档表已经改好）、didSave……；默认不管
+    fn notification(self: *Self, srv: *Server, msg: *const jsonrpc.Message) void {
+        _ = self;
+        _ = srv;
+        _ = msg;
+    }
+};
+
+const starting: u32 = 0;
+const running: u32 = 1;
+const shut_down: u32 = 2;
+
+pub const Server = struct {
+    ep: jsonrpc.Endpoint,
+    docs: Documents,
+    info: ?protocol.ServerInfo = null, // initialize 的回复里带上
+    h: ?Handler = null,
+    state: u32 = starting,
+
+    pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer) Server {
+        var ep = jsonrpc.Endpoint.init(fs, a, input, output, .content_length);
+        ep.json = json_options;
+        return .{ .ep = ep, .docs = Documents.init(fs, a) };
+    }
+
+    pub fn deinit(self: *Server) void {
+        self.docs.deinit();
+        self.ep.deinit();
+    }
+
+    // 跑到 exit（或者输入完了）；返回进程的退出码
+    pub fn run(self: *Server, h: Handler) jsonrpc.Error!u8 {
+        self.h = h;
+        try self.ep.run(self as jsonrpc.Handler);
+        return if (#atomic_load(&self.state, .acquire) == shut_down) 0 else 1;
+    }
+
+    // 往客户端发通知（textDocument/publishDiagnostics、window/logMessage……）
+    pub fn notify(self: *Server, method: []const u8, params: $P) jsonrpc.Error!void {
+        return self.ep.notify(method, params);
+    }
+
+    pub fn publish_diagnostics(self: *Server, p: protocol.PublishDiagnosticsParams) jsonrpc.Error!void {
+        return self.ep.notify("textDocument/publishDiagnostics", p);
+    }
+
+    pub fn log(self: *Server, kind: protocol.MessageType, message: []const u8) jsonrpc.Error!void {
+        return self.ep.notify("window/logMessage", protocol.LogMessageParams{ .type_ = kind, .message = message });
+    }
+
+    // ------------------------------------------------------------ jsonrpc.Handler
+
+    // initialize、shutdown 和 initialize 以前、shutdown 以后到的请求按顺序处理：生命周期的状态和请求、通知的先后对得上
+    pub fn in_order(self: *Server, method: []const u8) bool {
+        return method == "initialize" or method == "shutdown" or #atomic_load(&self.state, .acquire) != running;
+    }
+
+    pub fn request(self: *Server, req: *jsonrpc.Request) void {
+        const m = req.method();
+        const st = #atomic_load(&self.state, .acquire);
+        if (m == "initialize") {
+            self.initialize(req, st);
+        } else if (st == starting) {
+            req.fail(protocol.ErrorCodes.server_not_initialized, "the server isn't initialized yet") catch {};
+        } else if (st == shut_down and req.in_order) { // shutdown 以后到的（之前到的、还在跑的照常做完）
+            req.fail(jsonrpc.invalid_request, "the server is shutting down") catch {};
+        } else if (m == "shutdown") {
+            #atomic_store(&self.state, shut_down, .release);
+            const none: ?bool = null;
+            req.reply(none) catch {};
+        } else {
+            self.h.?.request(self, req);
+        }
+    }
+
+    pub fn notification(self: *Server, msg: *const jsonrpc.Message) void {
+        const m = msg.method;
+        if (m == "exit") {
+            self.ep.stop();
+            return;
+        }
+        if (#atomic_load(&self.state, .acquire) != running) return; // initialize 以前、shutdown 以后的通知丢掉（规格）
+        if (m == "textDocument/didOpen") {
+            if (msg.params(protocol.DidOpenTextDocumentParams)) |p| self.docs.open(p.text_document) catch {} else |_| {}
+        } else if (m == "textDocument/didChange") {
+            if (msg.params(protocol.DidChangeTextDocumentParams)) |p| self.docs.change(p) catch {} else |_| {}
+        } else if (m == "textDocument/didClose") {
+            if (msg.params(protocol.DidCloseTextDocumentParams)) |p| self.docs.close(p.text_document.uri) else |_| {}
+        }
+        self.h.?.notification(self, msg);
+    }
+
+    fn initialize(self: *Server, req: *jsonrpc.Request, st: u32) void {
+        if (st != starting) {
+            req.fail(jsonrpc.invalid_request, "initialize was already called") catch {};
+            return;
+        }
+        const p = req.params(protocol.InitializeParams) catch {
+            req.fail(jsonrpc.invalid_params, "bad initialize params") catch {};
+            return;
+        };
+        var enc = Encoding.utf16;
+        if (p.capabilities.general) |g| {
+            if (g.position_encodings) |names| {
+                for (names) |n| {
+                    if (Encoding.from_name(n)) |e| {
+                        if (e == .utf8) enc = .utf8;
+                    }
+                }
+            }
+        }
+        self.docs.encoding = enc;
+        var caps = self.h.?.capabilities(&p);
+        caps.position_encoding = enc.name();
+        caps.text_document_sync = .{ .text_document_sync_options = .{ .open_close = true, .change = .incremental } };
+        #atomic_store(&self.state, running, .release);
+        req.reply(protocol.InitializeResult{ .capabilities = caps, .server_info = self.info }) catch {};
+    }
+};
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import std.core.collections.List;
+import std.jsonrpc.framing;
+
+// 测试用的服务器：能悬停；test/text 回文档表里的文字
+const Echo = struct {
+    notes: u32 = 0,
+
+    pub fn capabilities(self: *Echo, p: *const protocol.InitializeParams) protocol.ServerCapabilities {
+        _ = self;
+        _ = p;
+        return .{ .hover_provider = .{ .boolean = true } };
+    }
+
+    pub fn request(self: *Echo, srv: *Server, req: *jsonrpc.Request) void {
+        _ = self;
+        if (req.method() != "test/text") {
+            req.fail(jsonrpc.method_not_found, "no such method") catch {};
+            return;
+        }
+        const p = req.params(protocol.TextDocumentIdentifier) catch return;
+        const d = (srv.docs.get(req.arena.allocator(), p.uri) catch return) orelse return;
+        req.reply(d.text.bytes) catch {};
+    }
+
+    pub fn notification(self: *Echo, srv: *Server, msg: *const jsonrpc.Message) void {
+        _ = srv;
+        _ = msg;
+        self.notes += 1;
+    }
+};
+
+const ErrorObject = struct {
+    code: i64,
+    message: []const u8,
+};
+
+const Seen = struct {
+    id: i64,
+    result: ?json.Raw = null,
+    error_: ?ErrorObject = null,
+};
+
+// 跑一遍：输入是一串消息，给出退出码和按 id 排好的回复
+fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) !u8 {
+    var input: List(u8) = .{};
+    defer input.deinit(a);
+    var iw = io.ListWriter{ .list = &input, .a = a };
+    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
+    var src = io.BytesReader.init(input.items);
+    var ow = io.ListWriter{ .list = out, .a = a };
+    var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
+    defer srv.deinit();
+    return srv.run(h);
+}
+
+fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
+    var got: [8]?Seen = undefined;
+    for (&got) |*g| g.* = null;
+    var back = io.BytesReader.init(out);
+    var r = framing.Reader{ .r = back.reader() };
+    defer r.deinit(a);
+    while (try r.next(a, .content_length)) |body| {
+        const s = try json.parse(Seen, al, body, .{});
+        got[s.id as usize] = s;
+    }
+    return got;
+}
+
+test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 didOpen / didChange、shutdown 以后的请求、exit 以后不再读、退出码 0" {
+    const a = testing.allocator();
+    var out: List(u8) = .{};
+    defer out.deinit(a);
+    var echo = Echo{};
+    const code = try session(a, &.{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-16\",\"utf-8\"]}}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"languageId\":\"x\",\"version\":1,\"text\":\"héllo\\nworld\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"version\":2},\"contentChanges\":[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":3}},\"text\":\"e\"}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
+    }, &echo as Handler, &out);
+    try #expect(code == 0);
+    try #expect(echo.notes == 3); // initialized、didOpen、didChange
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const got = try replies(al, a, out.items);
+    const init = try json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options);
+    try #expect(init.capabilities.position_encoding.? == "utf-8");
+    try #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental);
+    try #expect(init.capabilities.hover_provider.?.boolean);
+    try #expect(try json.parse([]const u8, al, got[2].?.result.?.text, .{}) == "hello\nworld"); // é 是 2 个字节：UTF-8 的列 1～3
+    try #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null); // shutdown 回 null
+    try #expect(got[4].?.error_.?.code == jsonrpc.invalid_request);
+    try #expect(got[5] == null); // exit 以后不再读
+}
+
+test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
+    const a = testing.allocator();
+    var out: List(u8) = .{};
+    defer out.deinit(a);
+    var echo = Echo{};
+    const code = try session(a, &.{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
+    }, &echo as Handler, &out);
+    try #expect(code == 1);
+    try #expect(echo.notes == 0);
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const got = try replies(arena.allocator(), a, out.items);
+    try #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized);
+}

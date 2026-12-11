@@ -1,4 +1,5 @@
-// 可选（syntax.md 第 9 节）：?T、null、orelse（含 orelse return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针、?*T 比地址
+// 可选（syntax.md 第 9 节）：?T、null、orelse（含 orelse return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针、?*T 比地址；
+// ?E 上直接写 .red（落到 E 再包成可选）；catch / orelse 后面走不到末尾的块（{ …; return; }）
 // #output: find 7 = 2
 // #output: find 9 = none
 // #output: k = 0
@@ -6,6 +7,8 @@
 // #output: first even = 4
 // #output: ptr = 42 null
 // #output: same true false true false
+// #output: color green none
+// #output: parsed 12 fallback
 // #release
 import std.core.io;
 
@@ -76,4 +79,34 @@ pub fn main() void {
     const pa: ?*i32 = &answer;
     const none: ?*i32 = null;
     io.println($"same {pa == &answer} {pa == &other} {pa != none} {none == pa}"); // ?*T 和 *T、?*T 比地址
+    const col = color_of("g") orelse .red;
+    io.println($"color {#tag_name(col)} {if (color_of("x") == null) "none" else "some"}");
+    io.println($"parsed {parse_or_log("12")} {if (parse_or_log("zz") == 0) "fallback" else "?"}");
+}
+
+const Color = enum { red, green };
+
+fn color_of(s: []const u8) ?Color {
+    if (s == "r") return .red;
+    if (s == "g") return .green; // ?Color 上直接写 .green
+    return null;
+}
+
+const ParseError = error{bad};
+
+fn digits(s: []const u8) ParseError!u32 {
+    var n: u32 = 0;
+    for (s) |ch| {
+        if (ch < '0' or ch > '9') return error.bad;
+        n = n * 10 + (ch - '0');
+    }
+    return n;
+}
+
+fn parse_or_log(s: []const u8) u32 {
+    const n = digits(s) catch { // 走不到末尾的块当 catch 的值：noreturn
+        _ = s.len;
+        return 0;
+    };
+    return n;
 }

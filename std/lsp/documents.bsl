@@ -1,0 +1,285 @@
+//*
+文档表：客户端打开着的文档（didOpen / didChange / didClose 维护），增量同步；位置（行、列）和字节偏移按协商的编码互换。
+
+    var docs = lsp.Documents.init(fs, a);
+    defer docs.deinit();
+    try docs.open(p.text_document);                  // didOpen
+    try docs.change(p);                              // didChange：按顺序套上每一处改动
+    if (try docs.get(arena, uri)) |d| {              // 请求里：拷一份到这个请求的 arena
+        const at = d.text.offset_of(pos, docs.encoding);
+    }
+
+- 列的单位是协商的位置编码（LSP 3.17 的 positionEncoding）：UTF-16 的码元（默认，规格要求必须支持）、UTF-8 的字节、UTF-32 的码点；
+  列超过行尾的落在行尾（不含换行），行超过末尾的落在文档末尾（规格这样要求）。
+- 通知在读的循环里按顺序改表，请求在别的任务里并发读：表有锁，get 拷一份给请求（从请求的 arena 分配，用完不用放），
+  改动不会改到正在用的那份（自己定的：比引用计数、不可变的绳子简单，文档一般几十 KB，拷一份很快）。
+*//
+
+import std.core.io;
+import std.core.mem;
+import std.core.text;
+import std.core.collections.{List, HashMap};
+import .protocol;
+
+// 位置的列按什么数（LSP 的 PositionEncodingKind）
+pub const Encoding = enum {
+    utf8,
+    utf16,
+    utf32,
+
+    // 协议里的名字（"utf-8" 这样）
+    pub fn name(self: Encoding) []const u8 {
+        return switch (self) {
+            .utf8 => protocol.PositionEncodingKind.utf8,
+            .utf16 => protocol.PositionEncodingKind.utf16,
+            .utf32 => protocol.PositionEncodingKind.utf32,
+        };
+    }
+
+    // 协议里的名字 → 编码；不认识的是 null
+    pub fn from_name(s: []const u8) ?Encoding {
+        if (s == protocol.PositionEncodingKind.utf8) return .utf8;
+        if (s == protocol.PositionEncodingKind.utf16) return .utf16;
+        if (s == protocol.PositionEncodingKind.utf32) return .utf32;
+        return null;
+    }
+
+    // 一个码点占几个单位
+    fn units(self: Encoding, cp: u32, bytes: usize) u32 {
+        return switch (self) {
+            .utf8 => bytes as u32,
+            .utf16 => if (cp >= 0x10000) 2 else 1,
+            .utf32 => 1,
+        };
+    }
+};
+
+// 一份文字和它每行开头的字节偏移：位置和偏移互换
+pub const Text = struct {
+    bytes: []const u8,
+    lines: []const u32, // 每行开头的字节偏移，第一个是 0
+
+    // 位置 → 字节偏移
+    pub fn offset_of(self: Text, pos: protocol.Position, enc: Encoding) usize {
+        const line = pos.line as usize;
+        if (line >= self.lines.len) return self.bytes.len;
+        const start = self.lines[line] as usize;
+        var end = if (line + 1 < self.lines.len) self.lines[line + 1] as usize else self.bytes.len;
+        if (end > start and self.bytes[end - 1] == '\n') end -= 1; // 行尾不含换行（\n、\r\n）
+        if (end > start and self.bytes[end - 1] == '\r') end -= 1;
+        var i = start;
+        var col: u32 = 0;
+        while (i < end) {
+            const d = text.decode(self.bytes[i..end]);
+            const w = enc.units(d.cp, d.len);
+            if (col + w > pos.character) break;
+            col += w;
+            i += d.len;
+        }
+        return i;
+    }
+
+    // 字节偏移 → 位置（超过末尾的当末尾）
+    pub fn position_of(self: Text, offset: usize, enc: Encoding) protocol.Position {
+        const off = #min(offset, self.bytes.len);
+        var lo: usize = 0; // 最后一个开头 ≤ off 的行
+        var hi = self.lines.len;
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (self.lines[mid] as usize <= off) lo = mid else hi = mid;
+        }
+        var i = self.lines[lo] as usize;
+        var col: u32 = 0;
+        while (i < off) {
+            const d = text.decode(self.bytes[i..off]);
+            col += enc.units(d.cp, d.len);
+            i += d.len;
+        }
+        return .{ .line = lo as u32, .character = col };
+    }
+
+    // 一段范围 → 字节的 [begin, end)
+    pub fn span_of(self: Text, r: protocol.Range, enc: Encoding) [2]usize {
+        const b = self.offset_of(r.start, enc);
+        return .{ b, #max(b, self.offset_of(r.end, enc)) };
+    }
+};
+
+// 给请求的一份拷贝（从 get 的分配器分配）
+pub const Snapshot = struct {
+    uri: []const u8,
+    language_id: []const u8,
+    version: i32,
+    text: Text,
+};
+
+// 表里的一个文档（自己的内存）
+const Doc = struct {
+    uri: []u8,
+    language_id: []u8,
+    version: i32,
+    bytes: List(u8) = .{},
+    lines: List(u32) = .{},
+
+    fn deinit(self: *Doc, a: mem.Allocator) void {
+        mem.free(a, self.uri);
+        mem.free(a, self.language_id);
+        self.bytes.deinit(a);
+        self.lines.deinit(a);
+    }
+
+    fn view(self: *const Doc) Text {
+        return .{ .bytes = self.bytes.items, .lines = self.lines.items };
+    }
+
+    // 重算每行的开头
+    fn reindex(self: *Doc, a: mem.Allocator) mem.Error!void {
+        self.lines.clear();
+        try self.lines.push(a, 0);
+        for (self.bytes.items, 0..) |b, i| {
+            if (b == '\n') try self.lines.push(a, (i + 1) as u32);
+        }
+    }
+
+    fn apply(self: *Doc, a: mem.Allocator, c: protocol.TextDocumentContentChangeEvent, enc: Encoding) mem.Error!void {
+        switch (c) {
+            .text_document_content_change_partial => |p| {
+                const s = self.view().span_of(p.range, enc);
+                try self.bytes.replace_range(a, s[0], s[1] - s[0], p.text);
+            },
+            .text_document_content_change_whole_document => |w| {
+                self.bytes.clear();
+                try self.bytes.append_slice(a, w.text);
+            },
+        }
+        try self.reindex(a);
+    }
+};
+
+pub const Documents = struct {
+    fs: io.Io,
+    a: mem.Allocator,
+    encoding: Encoding = .utf16, // initialize 协商以后由服务器设
+    lock: io.Mutex = .{},
+    map: HashMap([]const u8, Doc) = .{}, // 键是 Doc.uri
+
+    pub fn init(fs: io.Io, a: mem.Allocator) Documents {
+        return .{ .fs = fs, .a = a };
+    }
+
+    pub fn deinit(self: *Documents) void {
+        var it = self.map.iter();
+        while (it.next()) |e| e.value.deinit(self.a);
+        self.map.deinit(self.a);
+    }
+
+    // didOpen：已经开着的换成新的（规格说不会发生，照新的来）
+    pub fn open(self: *Documents, item: protocol.TextDocumentItem) mem.Error!void {
+        var d = Doc{ .uri = try mem.dupe(self.a, u8, item.uri), .language_id = &.{}, .version = item.version };
+        errdefer d.deinit(self.a);
+        d.language_id = try mem.dupe(self.a, u8, item.language_id);
+        try d.bytes.append_slice(self.a, item.text);
+        try d.reindex(self.a);
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        if (self.map.remove(item.uri)) |old| {
+            var o = old;
+            o.deinit(self.a);
+        }
+        try self.map.put(self.a, d.uri, d);
+    }
+
+    // didChange：按顺序套上每一处改动（后一处的位置是按套完前一处的文字算的）；没开着的不管
+    pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) mem.Error!void {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        const d = self.map.get_ptr(p.text_document.uri) orelse return;
+        for (p.content_changes) |c| try d.apply(self.a, c, self.encoding);
+        d.version = p.text_document.version;
+    }
+
+    // didClose
+    pub fn close(self: *Documents, uri: []const u8) void {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        if (self.map.remove(uri)) |old| {
+            var o = old;
+            o.deinit(self.a);
+        }
+    }
+
+    // 拷一份（从 a 分配）；没开着是 null
+    pub fn get(self: *Documents, a: mem.Allocator, uri: []const u8) mem.Error!?Snapshot {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        const d = self.map.get_ptr(uri) orelse return null;
+        return Snapshot{
+            .uri = try mem.dupe(a, u8, d.uri),
+            .language_id = try mem.dupe(a, u8, d.language_id),
+            .version = d.version,
+            .text = .{ .bytes = try mem.dupe(a, u8, d.bytes.items), .lines = try mem.dupe(a, u32, d.lines.items) },
+        };
+    }
+
+    pub fn len(self: *Documents) usize {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        return self.map.len();
+    }
+};
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+fn at(line: u32, character: u32) protocol.Position {
+    return .{ .line = line, .character = character };
+}
+
+test "位置和偏移：UTF-16 数码元（😀 占 2）、UTF-8 数字节、UTF-32 数码点；超出行尾、末尾的落在边上；\\r\\n" {
+    // 第 0 行 "a😀b"（a 1 字节、😀 4 字节）；第 1 行 "中x"（中 3 字节）；\r\n 换行
+    const s = "a😀b\r\n中x\n";
+    const lines = [_]u32{ 0, 8, 13 };
+    const t = Text{ .bytes = s, .lines = &lines };
+    try #expect(t.offset_of(at(0, 1), .utf16) == 1);
+    try #expect(t.offset_of(at(0, 3), .utf16) == 5); // 😀 后面
+    try #expect(t.offset_of(at(0, 2), .utf16) == 1); // 落在 😀 中间：停在它前面
+    try #expect(t.offset_of(at(0, 5), .utf8) == 5);
+    try #expect(t.offset_of(at(0, 2), .utf32) == 5);
+    try #expect(t.offset_of(at(0, 99), .utf16) == 6); // 行尾，不含 \r\n
+    try #expect(t.offset_of(at(1, 1), .utf16) == 11); // 中 后面
+    try #expect(t.offset_of(at(9, 0), .utf16) == s.len);
+    const p = t.position_of(5, .utf16);
+    try #expect(p.line == 0 and p.character == 3);
+    const q = t.position_of(12, .utf8);
+    try #expect(q.line == 1 and q.character == 4);
+    const r = t.position_of(13, .utf16);
+    try #expect(r.line == 2 and r.character == 0);
+}
+
+test "文档表：打开、增量改（跨行、插入、删除、整篇换）、版本、拷贝不受后面的改动影响、关掉" {
+    const a = testing.allocator();
+    var docs = Documents.init(io.blocking(), a);
+    defer docs.deinit();
+    try docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" });
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before = (try docs.get(arena.allocator(), "file:///a.bsl")).?;
+    const changes = [_]protocol.TextDocumentContentChangeEvent{
+        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
+        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
+        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
+    };
+    try docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
+    const after = (try docs.get(arena.allocator(), "file:///a.bsl")).?;
+    try #expect(after.version == 2);
+    try #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n");
+    try #expect(after.text.lines.len == 3);
+    try #expect(before.text.bytes == "fn main() {\n    x;\n}\n"); // 先拿的那份没变
+    const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
+    try docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
+    try #expect((try docs.get(arena.allocator(), "file:///a.bsl")).?.text.bytes == "x");
+    docs.close("file:///a.bsl");
+    try #expect(docs.len() == 0);
+    try #expect(try docs.get(arena.allocator(), "file:///a.bsl") == null);
+}

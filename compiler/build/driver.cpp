@@ -466,7 +466,10 @@ bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
 
 bool Frontend::check_all(llvm::raw_ostream &diag) {
     llvm::TimeTraceScope trace("check");
-    program = check(units, types, diags, CheckOptions{tests, release, sanitize, profile, index, probe});
+    CheckOptions co{tests, release, sanitize, profile, index, probe, {}};
+    if (tests && unit_package.size() == units.size()) // 只跑根包（包 0）的测试块
+        for (unsigned p : unit_package) co.test_modules.push_back(p == 0);
+    program = check(units, types, diags, co);
     // 警告按它所在的包调（build.md 第 4.5 节）：外部包（下载的）的不报，包的 "warnings" 把一种调成 error / off
     llvm::DenseMap<u32, unsigned> file_package;
     for (size_t i = 0; i < units.size(); i++)

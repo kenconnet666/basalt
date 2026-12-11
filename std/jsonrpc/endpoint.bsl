@@ -11,6 +11,8 @@
 - 每条消息一个 arena：解析出来的方法名、参数都在里面，请求做完一起放
 - 坏的 JSON 回 parse_error、形状不对回 invalid_request（id 是 null）；批量（数组）的消息不支持（LSP、MCP 都不用），当 invalid_request
 - ep.json：参数、结果、通知按它读写（LSP 是 .{ .case = .camel, .enums = .numbers, .omit_null = true }：字段 text_document 对键 "textDocument"）
+- Handler.in_order 说是 true 的请求在读的循环里按到的顺序处理、不起任务（LSP 的 initialize / shutdown：生命周期的状态要和前后的通知排好先后），不能取消
+- ep.stop()：处理完这一条就不再读（LSP 的 exit），run 照样等还在跑的请求做完
 *//
 
 import std.core.io;
@@ -36,6 +38,13 @@ pub const Handler = interface {
     fn request(self: *Self, req: *Request) void;
     // 一个通知（在读的循环里，按到的顺序）
     fn notification(self: *Self, msg: *const Message) void;
+
+    // 这个请求要不要在读的循环里按顺序处理（不起任务）；默认都起任务
+    fn in_order(self: *Self, method: []const u8) bool {
+        _ = self;
+        _ = method;
+        return false;
+    }
 };
 
 // 收到的一条：方法和参数（参数按要的类型解析，从这条消息的 arena 分配）
@@ -59,6 +68,7 @@ pub const Request = struct {
     ticket: ?usize = null,
     replied: bool = false,
     canceled: bool = false, // 对面发了 $/cancelRequest
+    in_order: bool = false, // 在读的循环里按顺序处理的（Handler.in_order 说要的；没起任务，不能取消）
 
     pub fn method(self: *const Request) []const u8 {
         return self.msg.method;
@@ -131,6 +141,7 @@ pub const Endpoint = struct {
     running: HashMap([]const u8, *Request) = .{}, // 还在跑的请求：id 的文字 → 请求
     pending: HashMap(i64, *Waiter) = .{},         // 发出去还没回的请求
     next_id: i64 = 1,
+    stopping: u32 = 0,        // stop() 设上：读的循环处理完这一条就停
     json: json.Options = .{}, // 参数、结果、通知按它读写
 
     pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer, kind: framing.Framing) Endpoint {
@@ -143,10 +154,18 @@ pub const Endpoint = struct {
         self.pending.deinit(self.a);
     }
 
-    // 读到流完了为止；返回前等所有请求做完
+    // 读到流完了、或者 stop() 为止；返回前等所有请求做完
     pub fn run(self: *Endpoint, h: Handler) Error!void {
         defer self.group.wait();
-        while (try self.reader.next(self.a, self.kind)) |body| try self.dispatch(h, body);
+        while (#atomic_load(&self.stopping, .acquire) == 0) {
+            const body = (try self.reader.next(self.a, self.kind)) orelse break;
+            try self.dispatch(h, body);
+        }
+    }
+
+    // 不再读（在处理函数里调：处理完这一条就停）
+    pub fn stop(self: *Endpoint) void {
+        #atomic_store(&self.stopping, 1, .release);
     }
 
     // 发通知
@@ -205,6 +224,12 @@ pub const Endpoint = struct {
             if (env.id) |id| {
                 const req = mem.create(self.a, Request) catch return error.out_of_memory;
                 req.* = .{ .msg = msg, .id = id, .ep = self, .arena = arena };
+                if (h.in_order(method)) { // 就地按顺序处理（serve 放掉这条消息的东西）
+                    req.in_order = true;
+                    handed = true;
+                    serve(self, h, req);
+                    return;
+                }
                 // 拿着 state_lock 起任务、记票：阻塞版的线程马上就跑，它做完以前要先拿这把锁（forget），req 不会在记票之前被放掉
                 var g = self.state_lock.lock(self.fs);
                 defer g.deinit();

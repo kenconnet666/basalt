@@ -100,6 +100,23 @@ pub const List(T: type) = struct {
         self.items[i] = x;
     }
 
+    // 把 [start, start + n) 换成 xs（长度可以不同，后面的跟着挪；同 Zig 的 replaceRange）
+    pub fn replace_range(self: *Self, a: mem.Allocator, start: usize, n: usize, xs: []const T) mem.Error!void {
+        const old = self.items.len;
+        const end = start + n;
+        _ = self.items[start..end]; // 范围在里面（debug 档查）
+        const len = old - n + xs.len;
+        if (xs.len > n) {
+            try self.ensure_capacity(a, len);
+            self.items = self.items.ptr[0..len];
+            mem.copy_backwards(self.items[start + xs.len .. len], self.items[end..old]);
+        } else if (xs.len < n) {
+            mem.copy_forwards(self.items[start + xs.len .. len], self.items[end..old]);
+            self.items = self.items[0..len];
+        }
+        mem.copy_forwards(self.items[start .. start + xs.len], xs);
+    }
+
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     pub fn remove(self: *Self, i: usize) T {
         const x = self.items[i];
@@ -131,3 +148,20 @@ pub const List(T: type) = struct {
         return out;
     }
 };
+
+import std.core.diag.testing;
+
+test "replace_range：变长、变短、一样长、在末尾" {
+    const a = testing.allocator();
+    var xs: List(u8) = .{};
+    defer xs.deinit(a);
+    try xs.append_slice(a, "hello world");
+    try xs.replace_range(a, 6, 5, "basalt!");
+    try #expect(xs.items == "hello basalt!");
+    try xs.replace_range(a, 0, 6, "");
+    try #expect(xs.items == "basalt!");
+    try xs.replace_range(a, 0, 3, "BAS");
+    try #expect(xs.items == "BASalt!");
+    try xs.replace_range(a, xs.items.len, 0, "?");
+    try #expect(xs.items == "BASalt!?");
+}

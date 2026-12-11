@@ -148,7 +148,10 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         // blk: { …; break :blk x; }：结果放进隐藏的局部变量
         auto *b = cast<Block>(n);
         if (b->label.empty()) {
-            D.error("S002", n->span, "a block used as a value needs a label: 'blk: { …; break :blk x; }'");
+            // 不带标签、走不到末尾的块（x catch { log(); return; }）：值是 noreturn（同 Zig）
+            hir::Block *body = block(b);
+            if (terminates(body)) return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, body, P.make<hir::Undef>(T.noreturn_t(), n->span));
+            D.error("S002", n->span, "a block used as a value needs a label: 'blk: { …; break :blk x; }' (or must leave with return / break / continue)");
             return error_expr(n->span);
         }
         bool infer = !expected || expected->kind == TK::error;
@@ -458,6 +461,8 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
 // .red：按期望的类型找（枚举的成员、联合里没有载荷的变体）；都不是时是声明字面量：那个类型的常量（syntax.md 第 5.4 节）
 hir::Expr *Checker::enum_lit(const EnumLit *n, Type *expected) {
     if (probing(n->name)) probe_type(decl_target(expected), true); // .探针：期望的类型的成员、变体、常量
+    if (auto *ot = dyn_cast_or_null<OptionalType>(expected); ot && !isa<OptionalType>(ot->elem)) // ?E 上的 .red：落到 E 再包成可选（同 Zig）
+        return coerce(enum_lit(n, ot->elem), expected);
     if (auto *et = dyn_cast_or_null<EnumType>(expected)) {
         if (et->member_index(n->name) < 0 && type_member(et, n->name)) return decl_const(et, n);
         return enum_member(et, n->name, n->span);

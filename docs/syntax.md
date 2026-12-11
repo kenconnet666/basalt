@@ -768,7 +768,7 @@ static float geo_area(geo_Shape s) {
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不是变量时是编译错误。
-- 字面量 `.red` 按期望的类型找：`geo_Color_red`；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
+- 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
 - 读错变体：debug 档 `s.circle` 前查 `tag`（`BS_CHECK_TAG`）。
 
 ### 7.1 位标志
@@ -1169,7 +1169,7 @@ outer_break:;
 
 - 几个序列一起的 `for` 先查一样长（`BS_CHECK_SAME_LEN`，debug 档）；`0..` 放在哪都行、只能有一个；`|*x|` 拿元素的指针（`T *x = &xs.ptr[i];`，切片看它的 `const`，数组要是变量）。
 - 带标签的 `break` / `continue` 是等价的 C 里唯一的 `goto`（同 C 程序员手写的那样）。
-- 块的值 `const v = blk: { …; break :blk x; };` → 一个临时变量加 `goto`。
+- 块的值 `const v = blk: { …; break :blk x; };` → 一个临时变量加 `goto`。不带标签、走不到末尾的块（每条路都 `return` / `break` / `continue`）也能当值，类型是 `noreturn`：`const n = parse(s) catch { log(s); return 0; };`（同 Zig）。
 
 字符串 `switch`（必须有 `else`，按写的顺序比，重复的分支是编译错误）和带捕获的 `while`：
 

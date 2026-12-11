@@ -85,6 +85,8 @@ struct CheckOptions {
     bool profile = false;                 // builtin.profile：--profile，std.core.prof 接 Tracy
     CodeIndex *index = nullptr;           // LSP：顺手记索引
     CompletionProbe *probe = nullptr;     // LSP 的补全：记下探针处能写的名字
+    // 测试构建里哪些模块的 test 块算数（按 units 的下标；空的是都算）：只跑根包的，依赖的包（std 也是）的测试块不查不跑（build.md 第 3 节）
+    std::vector<bool> test_modules;
 };
 
 // 编译器认的属性（@inline、@derive……，syntax.md 第 4.1 节；LSP 的补全也用）
