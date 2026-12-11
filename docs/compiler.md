@@ -19,13 +19,16 @@ compiler/      编译器（C++）
     check/     检查器（语法树 → HIR）：checker.h 是一个模块一个 Checker 的声明，成员函数按领域分文件——module（名字和 import、入口）、
                resolve（声明的解析）、generics（泛型、接口）、types（类型表达式、常量、转换）、stmts（语句）、control（循环、switch、
                走不走得到）、exprs（表达式）、operators（运算符和重载）、attrs（属性、@derive、@delegate、位排）、format（插值字符串：fmt.Interp、#write 展开、洞的格式）、meta（编译期、内建、
-               反射、类型函数）、lambdas（Fn、lambda、inline fn，含别的模块的贴入）；一个文件大到上千行时按领域再拆
-  codegen/     中间表示 → LLVM IR 和调试信息（emit_ir，IRBuilder / DIBuilder，直接指向 .bsl）、TargetMachine 和优化管线、出目标文件（target）、
-               找工具链、进程内编运行时、链接（toolchain）；读 C 头文件（第五批）、补丁链接器（第八批）来了再分出 cinterop/、backend/
-  build/       驱动（driver：顺着 import 读模块、一个模块一个目标文件并行生成、链接）、用例语料的运行器（cases）；以后的包、按内容缓存
+               反射、类型函数）、lambdas（Fn、lambda、inline fn，含别的模块的贴入）、query（查询写法）、vectors（#Vector / #Matrix）、
+               index（给 LSP 的索引和补全探针）；一个文件大到上千行时按领域再拆
+  codegen/     中间表示 → LLVM IR 和调试信息（emit_ir，IRBuilder / DIBuilder，直接指向 .bsl）、TargetMachine 和优化管线、出目标文件 / ThinLTO 的 bitcode（target）、
+               覆盖率的映射和报告（coverage）、找工具链、进程内编运行时、链接、起子进程（toolchain）
+  cinterop/    和 C 互通：进程内跑 clang（clang：编 C、算链接命令）、C 的调用约定（abi）、读 C 头文件（cimport）
+  build/       驱动（driver：顺着 import 读模块、一个模块一个目标文件并行生成、按内容缓存、链接）、包和依赖（package）、热重载（hot）、
+               改写源码（fmt：basalt fmt / fix）、报错编号的说明（explain）、用例语料的运行器（cases）
+  daemon/      常驻的那一组（daemon.md）：语言服务器（lsp）、给 AI 代理的 MCP（mcp），共用的分析和查询（queries）、消息和位置（protocol）
   test.h / test.cpp  单元测试的登记和运行（basalt test-self）
-  main.cpp     命令行（run / build / test / bench / dump / test-cases / test-self）
-  （daemon/ 第二批：常驻进程、和命令行的协议、文件监视、热重载；以后 LSP、MCP）
+  main.cpp     命令行（basalt 不带参数时打出全部子命令）
 runtime/       运行时（C，进程内编；panic、栈回溯、哈希）和它带的第三方库（libbacktrace、rapidhash）
 std/           标准库（.bsl）
 tests/

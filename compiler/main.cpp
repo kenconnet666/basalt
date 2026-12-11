@@ -20,7 +20,7 @@
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
 #include "build/driver.h"
-#include "lsp/lsp.h"
+#include "daemon/daemon.h"
 #include "test.h"
 
 #include <llvm/Support/FileSystem.h>
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
     if (cmd == "test-self") return test::run_all(args.empty() ? "" : args[0]) ? 1 : 0;
     if (cmd == "lsp") { // 语言服务器（标准输入输出）：工具链找不到也跑（只是读不了 C 头文件）
         Toolchain tc = find_toolchain(argv[0]);
-        return lsp::run_stdio(tc.ok() ? &tc : nullptr);
+        return daemon::run_lsp(tc.ok() ? &tc : nullptr);
     }
     if (cmd == "env") return print_env(argv[0]);
     if (cmd == "explain") { // basalt explain S021

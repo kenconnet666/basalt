@@ -1,10 +1,11 @@
-// 语言服务器（第九批，basalt lsp；docs/daemon.md 的常驻进程先从它起）：JSON-RPC 走标准输入输出（llvm::json）。
+// 常驻的那一组（docs/daemon.md，第九批）：编辑器的语言服务器（basalt lsp）和给 AI 代理的 MCP（basalt mcp），
+// JSON-RPC 走标准输入输出（llvm::json），共用一套分析和查询。
 // 编辑器里打开的文件放内存（Sources 的 overlay，没存盘的也算）；改了就在后台线程把它当入口整个程序重新查一遍
 // （检查时顺手记 CodeIndex），发诊断；悬停、跳转、引用、改名、语义着色、大纲、格式化查最近一次的结果；
 // 补全把光标处的半个名字换成探针当场再查一遍（CompletionProbe）。
 //   protocol.cpp：位置（行、UTF-16 的列）、URI、标准输入输出上的消息
 //   queries.cpp：分析和各个查询
-//   server.cpp：文档、后台线程、按方法分派（单元测试也在这）
+//   lsp.cpp：语言服务器——文档、后台线程、按方法分派（单元测试也在这）
 #pragma once
 
 #include "build/driver.h"
@@ -15,7 +16,7 @@
 #include <memory>
 #include <optional>
 
-namespace bs::lsp {
+namespace bs::daemon {
 
 namespace json = llvm::json;
 
@@ -71,14 +72,14 @@ json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 
 // 优化备注：release 档生成并优化一遍（不出目标文件、不链接，读磁盘上的文件），备注按文件分好成 Hint 级的诊断；编不过是空的
 std::map<std::string, FileDiagnostics> remark_diagnostics(const Toolchain &tc, const std::string &path);
 
-// ---------------------------------------------------------------- server.cpp
+// ---------------------------------------------------------------- lsp.cpp
 
-class Server {
+class LspServer {
 public:
     using Send = std::function<void(const json::Value &)>;
     // threaded：改了的文件在后台线程分析（标准输入输出上用）；单元测试里同步分析
-    Server(const Toolchain *tc, Send send, bool threaded);
-    ~Server();
+    LspServer(const Toolchain *tc, Send send, bool threaded);
+    ~LspServer();
     void handle(const json::Value &msg);
     bool exited() const { return exited_; }
 
@@ -89,6 +90,6 @@ private:
 };
 
 // basalt lsp：在标准输入输出上跑到编辑器发 exit
-int run_stdio(const Toolchain *tc);
+int run_lsp(const Toolchain *tc);
 
-} // namespace bs::lsp
+} // namespace bs::daemon

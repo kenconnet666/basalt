@@ -466,7 +466,7 @@ private:
     bool has_break_in(const hir::Expr *e, const hir::WhileStmt *target);
     bool has_break(const hir::Stmt *s, const hir::WhileStmt *target);
 
-    // ------------------------------------------------------------ 给 LSP 的：索引和补全的探针（check/lsp.cpp）
+    // ------------------------------------------------------------ 给 LSP 的：索引和补全的探针（check/index.cpp）
 
     void index_expr(const Node *n, const hir::Expr *e);
     bool probing(StringRef name) const; // 这个名字是补全的探针（还没碰到过）

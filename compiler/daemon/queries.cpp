@@ -1,7 +1,7 @@
 // LSP 的分析和查询：把编辑器里打开的文件当入口查一遍整个程序（检查时顺手记 CodeIndex），
 // 诊断按文件分好；悬停、跳转、引用、改名、语义着色查索引；大纲看语法树；格式化交给 syntax/format.cpp；
 // 补全按光标前的字符分位置，探针再查一遍拿能写的名字，加上关键字
-#include "lsp/lsp.h"
+#include "daemon/daemon.h"
 #include "cinterop/cinterop.h"
 #include "test.h"
 
@@ -10,7 +10,7 @@
 
 #include <set>
 
-namespace bs::lsp {
+namespace bs::daemon {
 
 using llvm::cast;
 using llvm::dyn_cast;
@@ -599,4 +599,4 @@ TEST("LSP：优化备注带 .bsl 的位置（向量化了的循环、没向量�
     llvm::sys::fs::remove_directories(dir);
 }
 
-} // namespace bs::lsp
+} // namespace bs::daemon

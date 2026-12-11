@@ -2,7 +2,7 @@
 // 改了的文档放进待分析的集合，后台线程一个个拿出来分析（同一个文档连着改几次只分析最后的样子），分析完发诊断；
 // 存盘的（和刚打开的）文档在没有待分析的时候再按 release 档优化一遍收优化备注（慢，排在分析后面），和诊断合在一起发；
 // 请求查这个文档最近一次分析的结果（还没分析过的当场分析）。发消息经 send（标准输入输出上线程安全）。
-#include "lsp/lsp.h"
+#include "daemon/daemon.h"
 #include "test.h"
 
 #include <llvm/Support/FileSystem.h>
@@ -13,7 +13,7 @@
 #include <set>
 #include <thread>
 
-namespace bs::lsp {
+namespace bs::daemon {
 
 namespace {
 
@@ -26,7 +26,7 @@ const json::Object *obj(const json::Value *v) { return v ? v->getAsObject() : nu
 
 } // namespace
 
-struct Server::Impl {
+struct LspServer::Impl {
     const Toolchain *tc;
     Send send;
     bool threaded;
@@ -305,10 +305,10 @@ struct Server::Impl {
     }
 };
 
-Server::Server(const Toolchain *tc, Send send, bool threaded) : impl_(std::make_unique<Impl>(tc, std::move(send), threaded)) {}
-Server::~Server() = default;
+LspServer::LspServer(const Toolchain *tc, Send send, bool threaded) : impl_(std::make_unique<Impl>(tc, std::move(send), threaded)) {}
+LspServer::~LspServer() = default;
 
-void Server::handle(const json::Value &msg) {
+void LspServer::handle(const json::Value &msg) {
     const json::Object *m = msg.getAsObject();
     if (!m) return;
     std::optional<StringRef> method = m->getString("method");
@@ -332,8 +332,8 @@ void Server::handle(const json::Value &msg) {
     else impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"error", json::Object{{"code", -32601}, {"message", "method not found: " + method->str()}}}});
 }
 
-int run_stdio(const Toolchain *tc) {
-    Server server(tc, write_message, /*threaded=*/true);
+int run_lsp(const Toolchain *tc) {
+    LspServer server(tc, write_message, /*threaded=*/true);
     while (!server.exited()) {
         std::optional<json::Value> msg = read_message();
         if (!msg) return 1; // 编辑器没说 exit 就关了管道
@@ -356,7 +356,7 @@ TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、�
         os << "pub fn main() void {}\n";
     }
     std::vector<json::Value> sent;
-    Server s(nullptr, [&](const json::Value &v) { sent.push_back(v); }, /*threaded=*/false);
+    LspServer s(nullptr, [&](const json::Value &v) { sent.push_back(v); }, /*threaded=*/false);
     auto request = [&](int64_t id, StringRef method, json::Object params) -> json::Value {
         s.handle(json::Object{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", std::move(params)}});
         for (auto it = sent.rbegin(); it != sent.rend(); ++it)
@@ -458,4 +458,4 @@ TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、�
     llvm::sys::fs::remove_directories(dir);
 }
 
-} // namespace bs::lsp
+} // namespace bs::daemon

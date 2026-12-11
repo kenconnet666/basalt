@@ -1,5 +1,5 @@
 // LSP 的协议层：位置换算（LSP 按 UTF-16 数列）、URI 和路径、标准输入输出上的消息（Content-Length 头 + JSON 正文）
-#include "lsp/lsp.h"
+#include "daemon/daemon.h"
 #include "test.h"
 
 #include <llvm/Support/FileSystem.h>
@@ -12,7 +12,7 @@
 #include <io.h>
 #endif
 
-namespace bs::lsp {
+namespace bs::daemon {
 
 static unsigned utf8_len(u8 b) { return b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4; }
 
@@ -140,4 +140,4 @@ TEST("LSP：位置按 UTF-16 数列、来回换得回来；URI 和路径") {
 #endif
 }
 
-} // namespace bs::lsp
+} // namespace bs::daemon
