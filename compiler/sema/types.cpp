@@ -137,6 +137,14 @@ StructType *TypeTable::anyopaque() {
     return anyopaque_;
 }
 
+StructType *TypeTable::per_paste() {
+    if (per_paste_) return per_paste_;
+    per_paste_ = new_struct();
+    per_paste_->name = per_paste_->display = "(decided by each call of the block)";
+    per_paste_->state = NamedType::State::resolved;
+    return per_paste_;
+}
+
 StructType *TypeTable::new_struct() {
     structs_.push_back(std::make_unique<StructType>());
     return structs_.back().get();

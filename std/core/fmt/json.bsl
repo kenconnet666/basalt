@@ -12,10 +12,12 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
 json.Raw 原样留下一个值的文字（先解析外层、知道类型以后再 json.parse 里面那段；写的时候原样写出去）。
 选项（Options，读写共用；第十三批，LSP 要的）：case = .camel 时字段 text_document 对应键 "textDocument"；enums = .numbers 时枚举写成它的值
 （读时数和成员名都认）；omit_null 时写结构体跳过是 null 的可选字段（写用 write_with(w, v, opts)）。
-联合：写的时候只写载荷（没有载荷的变体写 null）；读不了（不知道是哪个变体），要读的联合自己写 json_parse。
+联合（第十三批改的）：默认不带标签——写的时候只写载荷（没有载荷的变体写 null），读的时候按声明的先后挨个试、第一个读得成的就是
+（同 serde 的 untagged；对象当载荷的变体字段要能区分开，不然前面的先接住）。类型写了 pub fn json_tag() []const u8 { return "type"; } 时带标签
+（同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) json.Error!T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) io.Error!void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
-还没做：出错的路径（users[3].name）、SIMD 的快速路径（第六批）。
+出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。还没做：SIMD 的快速路径。
 *//
 
 import std.core.mem;
@@ -176,6 +178,7 @@ pub const Parser = struct {
     opts: Options,
     depth: u32 = 0,
     diag: ?*Diagnostic = null, // parse_diag 时记路径：往里读时加一段，读成了去掉（出错时留着的就是出错的地方）
+    skip_key: []const u8 = "", // 读下一个结构体时跳过这个键（带标签的联合的标签：载荷的结构体里没有它）；读的时候就清掉
 
     // 读一个 T（json_parse 里读载荷用）
     pub fn read(self: *Parser, T: type) Error!T {
@@ -532,6 +535,8 @@ fn value(T: type, p: *Parser) Error!T {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
         for (&seen) |*x| x.* = false;
+        const skip_tag = p.skip_key; // 只管这一层（载荷里套着的对象有同名的键照常读）
+        p.skip_key = "";
         try p.expect('{');
         try p.enter();
         if (!p.eat('}')) {
@@ -539,7 +544,8 @@ fn value(T: type, p: *Parser) Error!T {
                 const key = try p.string();
                 defer mem.free(p.a, key);
                 try p.expect(':');
-                var hit = false;
+                var hit = skip_tag.len > 0 and key == skip_tag;
+                if (hit) try p.skip();
                 inline for (#fields(T), 0..) |f, i| {
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
                         const at = p.push_key(key);
@@ -573,10 +579,67 @@ fn value(T: type, p: *Parser) Error!T {
         }
         return out;
     } else if (#type_kind(T) == .union_) {
-        #compile_error($"json.parse can't tell which variant of {#type_name(T)} a value is: give it 'pub fn json_parse(p: *json.Parser) json.Error!{#type_name(T)}'");
+        if (comptime #has_method(T, "json_tag")) return union_tagged(T, p, comptime T.json_tag());
+        return union_untagged(T, p);
     } else {
         #compile_error($"json.parse can't read {#type_name(T)}");
     }
+}
+
+// 不带标签的联合：按声明的先后挨个试，第一个读得成的（没有载荷的变体认 null）
+fn union_untagged(T: type, p: *Parser) Error!T {
+    const m = p.mark();
+    inline for (#fields(T)) |f| {
+        if (comptime f.type == void) {
+            if (p.word("null")) return #union_init(T, f.name);
+        } else {
+            if (value(f.type, p)) |v| return #union_init(T, f.name, v) else |_| {}
+        }
+        p.reset(m);
+    }
+    return p.fail(error.wrong_type);
+}
+
+// 带标签的联合：先在对象里找标签的键（字符串，变体的名字），再退回来按那个变体读（载荷的结构体跳过标签的键）
+fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
+    const m = p.mark();
+    try p.expect('{');
+    var name: ?[]u8 = null;
+    defer if (name) |nm| mem.free(p.a, nm);
+    if (!p.eat('}')) {
+        while (true) {
+            const k = try p.string();
+            defer mem.free(p.a, k);
+            try p.expect(':');
+            if (name == null and k == key) {
+                name = try p.string();
+            } else {
+                try p.skip();
+            }
+            if (p.eat(',')) continue;
+            try p.expect('}');
+            break;
+        }
+    }
+    const tag = name orelse {
+        _ = p.push_key(key);
+        return p.fail(error.missing_field);
+    };
+    p.reset(m);
+    inline for (#fields(T)) |f| {
+        if (tag == f.name) {
+            if (comptime f.type == void) {
+                try p.skip();
+                return #union_init(T, f.name);
+            } else {
+                if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
+                p.skip_key = key;
+                return #union_init(T, f.name, try value(f.type, p));
+            }
+        }
+    }
+    _ = p.push_key(key);
+    return p.fail(error.wrong_type); // 没有这个名字的变体
 }
 
 // 把 v 写成 JSON（紧凑的，没有空白）
@@ -642,22 +705,22 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
         return w.write("]");
     } else if (#type_kind(T) == .struct_) {
         try w.write("{");
-        var first = true;
-        inline for (#fields(T)) |f| {
-            var emit = true;
-            if (comptime #type_kind(f.type) == .optional) {
-                if (opts.omit_null and #field(v, f.name) == null) emit = false;
-            }
-            if (emit) {
-                if (!first) try w.write(",");
-                first = false;
-                if (opts.case == .camel) try write_camel_key(w, json_key(f.name)) else try write_string(w, json_key(f.name));
-                try w.write(":");
-                try write_with(w, #field(v, f.name), opts);
-            }
-        }
+        try write_fields(w, v, opts, true);
         return w.write("}");
     } else if (#type_kind(T) == .union_) {
+        if (comptime #has_method(T, "json_tag")) { // 带标签：{"type":"变体名", 载荷的字段…}
+            const key = comptime T.json_tag();
+            inline for (#fields(T)) |f| {
+                if (#tag_name(v) == f.name) {
+                    try w.write("{");
+                    try write_string(w, key);
+                    try w.write(":");
+                    try write_string(w, f.name);
+                    if (comptime f.type != void) try write_fields(w, #field(v, f.name), opts, false);
+                    return w.write("}");
+                }
+            }
+        }
         // 只写载荷（没有载荷的变体写 null）：读回来要类型自己的 json_parse 认是哪个变体
         inline for (#fields(T)) |f| {
             if (#tag_name(v) == f.name) {
@@ -671,6 +734,24 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
         return w.write("null");
     } else {
         #compile_error($"json.write can't write {#type_name(T)}");
+    }
+}
+
+// 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
+fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.Error!void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
+    var first = first_in;
+    inline for (#fields(T)) |f| {
+        var emit = true;
+        if (comptime #type_kind(f.type) == .optional) {
+            if (opts.omit_null and #field(v, f.name) == null) emit = false;
+        }
+        if (emit) {
+            if (!first) try w.write(",");
+            first = false;
+            if (opts.case == .camel) try write_camel_key(w, json_key(f.name)) else try write_string(w, json_key(f.name));
+            try w.write(":");
+            try write_with(w, #field(v, f.name), opts);
+        }
     }
 }
 

@@ -1240,6 +1240,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
 | `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
+| `#union_init(T, 名字, 载荷)` / `#union_init(T, 名字)` | 按编译期的名字造带标签的联合的一个变体（同 Zig 的 `@unionInit`；没有载荷的不写第三个；第十三批加的，json 读联合用） | 就是 `.{ .名字 = 载荷 }` |
 | `#call(f, args)` | 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） | 元组放进一个局部变量、各字段当实参的一次调用（第六批） |
 | `#return_type(F)` | 函数类型（`Fn(…) R`、`*fn (…) R`）的 `R` | 编译期的类型（第六批） |
 | `#zero(T)` | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.core.sync` 的锁的持有者）release 档不占内存 |
@@ -1562,6 +1563,11 @@ static bs_err app_transfer(db_Conn *conn, uint32_t from, uint32_t to, int64_t n)
   DW_TAG_inlined_subroutine），体里贴回来的尾随块回到调用方的作用域；位置和作用域不在同一个文件时套 DILexicalBlockFile。
   以前贴进来的代码直接记在调用方的函数里、换了文件，调用方的行表里同一个文件出现几段，DbgHelp 和 LLVM 的 PDB 读取跳过了后面的段
   （贴进来的 `io.print` 后面的断点、ASan 的报告都落到了前面的行上；调试信息测试 `tests/debug/inline.bsl`）。泛型的 `inline fn`（`each(xs: []const $T, f: Fn(T) void)`、泛型结构体的方法）先推出参数、查好实参，再带着绑上的参数贴。
+- 每次贴时定类型的块参数（第十三批加的，`simd.each` 要的）：尾随块的 `Fn` 参数里写 `$X`、而 `X` 只出现在那里
+  （`body: Fn($X, $Y) void`，不在别的参数、返回类型里）时，每个 `body(…)` 按自己的实参定块参数的类型，同一个块能按不同的类型贴几遍
+  （`simd.each` 先按 `*#Vector(8, f32)` 贴、尾部按 `*#Vector(1, f32)` 贴）；实参要有类型（`body(1)` 要写 `body(1 as i32)`）。
+  这样的 `inline fn` 只能带着块贴进调用处，自己不生成；不是 `inline fn` 的 `Fn` 参数是真的闭包，类型得定下来（照旧报推不出）。
+  `inline fn` 带编译期参数时尾随块照样能用（`simd.each(8, xs, ys) |x, y| { … }`：实参按参数的位置对上、跳过编译期的）。
 - 不带尾随块调 `inline fn` 就是调 `static inline` 的普通函数；参数有 `fmt.Interp` 的除外（贴进来，第 15 节）。
 - `T(…){ .x = … }`（花括号里是 `.字段 =`）是结构体字面量，不是尾随块。
 

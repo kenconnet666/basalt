@@ -2,12 +2,17 @@
 时间（std.md 第 5 节）：单调时钟的 Instant / Duration（量时间只用它，墙上时间会跳）、日历时间 DateTime（UTC 或者带偏移）。
 底下：Windows 的 QueryPerformanceCounter、Linux 的 clock_gettime(CLOCK_MONOTONIC)；墙上时间是 C 的 time()；本地时区的偏移
 是 C 的 localtime（按系统的时区设置，含夏令时）。DateTime.parse 认 RFC 3339 / ISO 8601。
-边界：Duration 相加、乘溢出时饱和到最大值；早的减晚的给 0。还没做：按名字查时区（Asia/Shanghai，要读 tzdata）。
+按名字的时区：time.zone(a, "America/New_York")（Linux 读 tzdata，Windows 问系统带的 ICU；见下面那一节）。
+边界：Duration 相加、乘溢出时饱和到最大值；早的减晚的给 0。
 *//
 
 import builtin;
 import std.core.io;
+import std.core.io.process;
 import std.core.fmt;
+import std.core.mem;
+import std.core.c as clib; // 动态库（Windows 的 ICU）；c 这个名字参数在用
+import std.core.collections;
 
 pub const Duration = struct {
     ns: u64,
@@ -168,6 +173,408 @@ pub fn local_offset(t: i64) i32 {
         if (localtime_r(&t, &tm) == null) return 0;
         return (timegm(&tm) - t) as i32;
     }
+}
+
+// ---------------------------------------------------------------- 按名字的时区
+
+//*
+按 IANA 的名字找时区（Asia/Shanghai、America/New_York、UTC），给出任意时刻的偏移，墙上时间换回时刻时把夏令时跳过的、重复的那一段报出来：
+
+    var ny = try time.zone(a, "America/New_York");
+    defer ny.deinit();
+    const local = ny.at(t);                         // 这个时刻在纽约的墙上时间（带偏移）
+    const r = ny.resolve(.{ .year = 2024, .month = 11, .day = 3, .hour = 1, .minute = 30, .second = 0 });
+    switch (r.kind) { .unique => …, .ambiguous => r.first / r.second, .skipped => … }
+
+数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移，查的时候二分）：
+- Linux 读 tzdata（TZDIR 或者 /usr/share/zoneinfo 下的 TZif，第 2 版起的 64 位那段）；最后一次转换以后照文件尾部的 POSIX TZ 规则算
+- Windows 没有 tzdata 文件：运行时载进系统带的 ICU（icu.dll，Windows 10 1903 起），把 1900～2200 年的转换问出来；2200 年以后按最后一段
+*//
+
+pub const ZoneError = error{ not_found, bad_data, out_of_memory };
+
+pub const Zone = struct {
+    a: mem.Allocator,
+    times: []i64, // 转换的时刻（Unix 秒，升序）
+    offsets: []i32, // offsets[0] 是第一次转换以前的，offsets[i + 1] 是 times[i] 以后的（秒，东边是正的）
+    rule: ?Rule = null, // 最后一次转换以后照它算（TZif 尾部的 POSIX TZ 规则）；没有就一直是最后一段
+
+    pub fn deinit(self: *Zone) void {
+        mem.free(self.a, self.times);
+        mem.free(self.a, self.offsets);
+    }
+
+    // 时刻 t（Unix 秒）的偏移（秒，东边是正的）
+    pub fn offset_at(self: *const Zone, t: i64) i32 {
+        const n = self.times.len;
+        if (n == 0 or t >= self.times[n - 1]) {
+            if (self.rule) |r| return r.offset_at(t);
+            return self.offsets[n];
+        }
+        var lo: usize = 0; // 结束时是 <= t 的转换的个数
+        var hi: usize = n;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (self.times[mid] <= t) lo = mid + 1 else hi = mid;
+        }
+        return self.offsets[lo];
+    }
+
+    // 时刻 t 在这个时区的墙上时间（带着那时的偏移）
+    pub fn at(self: *const Zone, t: i64) DateTime {
+        return DateTime.from_unix(t).in_offset(self.offset_at(t));
+    }
+
+    // 这个时区的墙上时间（年月日时分秒；offset 不看）→ 时刻。夏令时开始时跳过的那一段是 skipped（first 按跳过以前的偏移算，
+    // 落在跳过以后，同 java.time 往后挪）；结束时重复的那一段是 ambiguous（first 早、second 晚）
+    pub fn resolve(self: *const Zone, local: DateTime) Resolved {
+        var plain = local;
+        plain.offset = 0;
+        const guess = plain.to_unix(); // 当 UTC 算的秒
+        var found: [3]i64 = undefined;
+        var n: usize = 0;
+        const tries = [3]i32{ self.offset_at(guess - 86400), self.offset_at(guess), self.offset_at(guess + 86400) };
+        for (tries) |o| {
+            const t = guess - o;
+            if (self.offset_at(t) != o) continue;
+            const dup = (n > 0 and found[0] == t) or (n > 1 and found[1] == t); // 最多三个：直接比（写成循环会被向量化、再过一遍 O2 又拆掉）
+            if (!dup) {
+                found[n] = t;
+                n += 1;
+            }
+        }
+        if (n == 0) { // 跳过的：按前一天的偏移（跳过以前的）算
+            const t = guess - tries[0];
+            const d = self.at(t);
+            return .{ .kind = .skipped, .first = d, .second = d };
+        }
+        if (n >= 2 and found[1] < found[0]) {
+            const x = found[0];
+            found[0] = found[1];
+            found[1] = x;
+        }
+        const first = self.at(found[0]);
+        if (n == 1) return .{ .kind = .unique, .first = first, .second = first };
+        return .{ .kind = .ambiguous, .first = first, .second = self.at(found[1]) };
+    }
+};
+
+pub const ResolveKind = enum { unique, ambiguous, skipped };
+
+pub const Resolved = struct {
+    kind: ResolveKind,
+    first: DateTime,
+    second: DateTime,
+};
+
+// 按名字找时区（IANA 的名字；找不到、名字不对是 not_found，数据坏了是 bad_data）
+pub fn zone(a: mem.Allocator, name: []const u8) ZoneError!Zone {
+    if (!zone_name_ok(name)) return error.not_found;
+    if (builtin.os == .windows) {
+        return zone_icu(a, name);
+    } else {
+        return zone_tzif(a, name);
+    }
+}
+
+// 只认字母、数字和 / _ - +，不许 ..、不许 / 开头（名字拼进路径）
+fn zone_name_ok(name: []const u8) bool {
+    if (name.len == 0 or name.len > 64 or name[0] == '/' or name[0] == '.') return false;
+    for (name, 0..) |ch, i| {
+        const ok = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '/' or ch == '_' or ch == '-' or ch == '+';
+        if (!ok) return false;
+        if (ch == '/' and i + 1 < name.len and name[i + 1] == '.') return false;
+    }
+    return true;
+}
+
+// ---- Linux：TZif（RFC 8536）
+
+fn zone_tzif(a: mem.Allocator, name: []const u8) ZoneError!Zone {
+    const dir = (process.env_var(a, "TZDIR") catch return error.out_of_memory) orelse (mem.dupe(a, u8, "/usr/share/zoneinfo") catch return error.out_of_memory);
+    defer mem.free(a, dir);
+    const path = fmt.alloc_print(a, $"{dir}/{name}") catch return error.out_of_memory;
+    defer mem.free(a, path);
+    const data = io.read_file(io.blocking(), a, path) catch return error.not_found;
+    defer mem.free(a, data);
+    return parse_tzif(a, data);
+}
+
+fn be32(d: []const u8, at: usize) u32 {
+    return ((d[at] as u32) << 24) | ((d[at + 1] as u32) << 16) | ((d[at + 2] as u32) << 8) | (d[at + 3] as u32);
+}
+
+// 解析 TZif：第 2 版起跳过 32 位的那段、读 64 位的，再读尾部的 POSIX TZ 规则
+pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
+    if (d.len < 44 or !mem.eql(d[0..4], "TZif")) return error.bad_data;
+    var at: usize = 0;
+    var size: usize = 4; // 时刻几个字节
+    if (d[4] >= '2') { // 跳过第 1 版的那段
+        const n1 = tzif_body_len(d, 0, 4) orelse return error.bad_data;
+        at = 44 + n1;
+        if (d.len < at + 44 or !mem.eql(d[at .. at + 4], "TZif")) return error.bad_data;
+        size = 8;
+    }
+    const body = tzif_body_len(d, at, size) orelse return error.bad_data;
+    const timecnt = be32(d, at + 32) as usize;
+    const typecnt = be32(d, at + 36) as usize;
+    if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;
+    var p = at + 44;
+    const times = mem.alloc(a, i64, timecnt) catch return error.out_of_memory;
+    errdefer mem.free(a, times);
+    for (0..timecnt) |i| {
+        if (size == 8) {
+            times[i] = #bit_cast(i64, (be32(d, p) as u64) << 32 | (be32(d, p + 4) as u64)); // 带号的（很早的是负的）
+        } else {
+            times[i] = #bit_cast(i32, be32(d, p)) as i64;
+        }
+        p += size;
+    }
+    const idx = d[p .. p + timecnt];
+    p += timecnt;
+    const types = d[p .. p + typecnt * 6];
+    const offsets = mem.alloc(a, i32, timecnt + 1) catch return error.out_of_memory;
+    errdefer mem.free(a, offsets);
+    offsets[0] = #bit_cast(i32, be32(types, 0)); // 第一次转换以前的按第 0 种（RFC 8536 第 3.2 节）；西边的是负的
+    for (0..timecnt) |i| {
+        const k = idx[i] as usize;
+        if (k >= typecnt) return error.bad_data;
+        offsets[i + 1] = #bit_cast(i32, be32(types, k * 6));
+    }
+    var rule: ?Rule = null;
+    const end = at + 44 + body;
+    if (size == 8 and end < d.len and d[end] == '\n') { // 尾部：\n 规则 \n
+        var e = end + 1;
+        while (e < d.len and d[e] != '\n') e += 1;
+        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) orelse return error.bad_data;
+    }
+    return .{ .a = a, .times = times, .offsets = offsets, .rule = rule };
+}
+
+// 头里的六个数算出数据段多长（time_size 是 4 或 8）；越界给 null
+fn tzif_body_len(d: []const u8, at: usize, time_size: usize) ?usize {
+    if (at + 44 > d.len) return null;
+    const isutcnt = be32(d, at + 20) as usize;
+    const isstdcnt = be32(d, at + 24) as usize;
+    const leapcnt = be32(d, at + 28) as usize;
+    const timecnt = be32(d, at + 32) as usize;
+    const typecnt = be32(d, at + 36) as usize;
+    const charcnt = be32(d, at + 40) as usize;
+    if (timecnt > 100000 or typecnt > 256 or charcnt > 100000 or leapcnt > 100000) return null;
+    return timecnt * time_size + timecnt + typecnt * 6 + charcnt + leapcnt * (time_size + 4) + isstdcnt + isutcnt;
+}
+
+// ---- POSIX TZ 规则（"EST5EDT,M3.2.0,M11.1.0"、"<+0330>-3:30"、"AEST-10AEDT,M10.1.0,M4.1.0/3"）
+
+const RuleDay = struct {
+    kind: u8, // 0：Jn（1～365，不算 2 月 29 日）；1：n（0～365，算）；2：Mm.w.d
+    month: u8 = 0,
+    week: u8 = 0,
+    wday: u8 = 0,
+    day: u16 = 0,
+    time: i32 = 7200, // 当地的那天的第几秒（默认 02:00，可以是负的、超过 24 小时）
+};
+
+// POSIX TZ 规则（TZif 的尾部；time.posix_tz 解析）
+pub const Rule = struct {
+    std_off: i32, // 东边是正的（POSIX 写的是西边是正的，读的时候反过来）
+    dst_off: i32,
+    has_dst: bool,
+    start: RuleDay = .{ .kind = 2 },
+    end: RuleDay = .{ .kind = 2 },
+
+    pub fn offset_at(self: Rule, t: i64) i32 {
+        if (!self.has_dst) return self.std_off;
+        const y = DateTime.from_unix(t + self.std_off).year;
+        const start = rule_local(self.start, y) - self.std_off; // 开始的时刻按标准时间写
+        const end = rule_local(self.end, y) - self.dst_off; // 结束的时刻按夏令时写
+        const dst = if (start < end) t >= start and t < end else t >= start or t < end; // 南半球跨年
+        return if (dst) self.dst_off else self.std_off;
+    }
+};
+
+// 规则里那一天那个时刻，当 UTC 算的秒（再减偏移就是时刻）
+fn rule_local(r: RuleDay, y: i32) i64 {
+    const jan1 = days_of(y, 1, 1);
+    var day: i64 = 0;
+    if (r.kind == 0) {
+        day = jan1 + (r.day as i64) - 1;
+        if (is_leap(y) and r.day >= 60) day += 1;
+    } else if (r.kind == 1) {
+        day = jan1 + (r.day as i64);
+    } else {
+        const first = days_of(y, r.month, 1);
+        const wd = floor_mod(first + 4, 7); // 1970-01-01 是星期四
+        day = first + floor_mod((r.wday as i64) - wd, 7) + ((r.week as i64) - 1) * 7;
+        const dim = days_in_month(y, r.month) as i64;
+        while (day >= first + dim) day -= 7; // 第 5 周是最后一个
+    }
+    return day * 86400 + (r.time as i64);
+}
+
+fn days_of(y: i32, m: u8, d: u8) i64 {
+    const dt = DateTime{ .year = y, .month = m, .day = d, .hour = 0, .minute = 0, .second = 0 };
+    return floor_div(dt.to_unix(), 86400);
+}
+
+fn is_leap(y: i32) bool {
+    return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0;
+}
+
+fn floor_mod(a: i64, b: i64) i64 {
+    return a - floor_div(a, b) * b;
+}
+
+const TzParser = struct {
+    s: []const u8,
+    i: usize = 0,
+
+    fn done(self: *const TzParser) bool {
+        return self.i >= self.s.len;
+    }
+
+    fn peek(self: *const TzParser) u8 {
+        return if (self.i < self.s.len) self.s[self.i] else 0;
+    }
+
+    // 名字：<…> 或者三个以上字母
+    fn name(self: *TzParser) bool {
+        if (self.peek() == '<') {
+            while (!self.done() and self.peek() != '>') self.i += 1;
+            if (self.done()) return false;
+            self.i += 1;
+            return true;
+        }
+        const start = self.i;
+        while ((self.peek() >= 'a' and self.peek() <= 'z') or (self.peek() >= 'A' and self.peek() <= 'Z')) self.i += 1;
+        return self.i - start >= 3;
+    }
+
+    fn num(self: *TzParser) ?i32 {
+        if (!is_digit(self.peek())) return null;
+        var v: i32 = 0;
+        while (is_digit(self.peek())) {
+            v = v * 10 + ((self.peek() - '0') as i32);
+            self.i += 1;
+            if (v > 100000) return null;
+        }
+        return v;
+    }
+
+    // [+-]h[:mm[:ss]] → 秒（带号）
+    fn hms(self: *TzParser) ?i32 {
+        var sign: i32 = 1;
+        if (self.peek() == '+' or self.peek() == '-') {
+            if (self.peek() == '-') sign = -1;
+            self.i += 1;
+        }
+        var v = (self.num() orelse return null) * 3600;
+        if (self.peek() == ':') {
+            self.i += 1;
+            v += (self.num() orelse return null) * 60;
+            if (self.peek() == ':') {
+                self.i += 1;
+                v += self.num() orelse return null;
+            }
+        }
+        return sign * v;
+    }
+
+    fn day(self: *TzParser) ?RuleDay {
+        var r = RuleDay{ .kind = 1 };
+        if (self.peek() == 'M') {
+            self.i += 1;
+            r.kind = 2;
+            r.month = (self.num() orelse return null) as u8;
+            if (self.peek() != '.') return null;
+            self.i += 1;
+            r.week = (self.num() orelse return null) as u8;
+            if (self.peek() != '.') return null;
+            self.i += 1;
+            r.wday = (self.num() orelse return null) as u8;
+            if (r.month < 1 or r.month > 12 or r.week < 1 or r.week > 5 or r.wday > 6) return null;
+        } else {
+            if (self.peek() == 'J') {
+                self.i += 1;
+                r.kind = 0;
+            }
+            r.day = (self.num() orelse return null) as u16;
+            if (r.day > 365 or (r.kind == 0 and r.day == 0)) return null;
+        }
+        if (self.peek() == '/') {
+            self.i += 1;
+            r.time = self.hms() orelse return null;
+        }
+        return r;
+    }
+};
+
+// POSIX 的 TZ 字符串（TZ 环境变量、TZif 的尾部："EST5EDT,M3.2.0,M11.1.0"）；写错的给 null
+pub fn posix_tz(s: []const u8) ?Rule {
+    var p = TzParser{ .s = s };
+    if (!p.name()) return null;
+    const std_off = -(p.hms() orelse return null);
+    if (p.done()) return Rule{ .std_off = std_off, .dst_off = std_off, .has_dst = false };
+    if (!p.name()) return null;
+    var dst_off = std_off + 3600;
+    if (!p.done() and p.peek() != ',') dst_off = -(p.hms() orelse return null);
+    var r = Rule{ .std_off = std_off, .dst_off = dst_off, .has_dst = true };
+    if (p.done()) { // 没写规则：同 glibc 默认美国的
+        r.start = .{ .kind = 2, .month = 3, .week = 2, .wday = 0 };
+        r.end = .{ .kind = 2, .month = 11, .week = 1, .wday = 0 };
+        return r;
+    }
+    if (p.peek() != ',') return null;
+    p.i += 1;
+    r.start = p.day() orelse return null;
+    if (p.peek() != ',') return null;
+    p.i += 1;
+    r.end = p.day() orelse return null;
+    if (!p.done()) return null;
+    return r;
+}
+
+// ---- Windows：系统带的 ICU（icu.dll），运行时载进来
+
+fn zone_icu(a: mem.Allocator, name: []const u8) ZoneError!Zone {
+    var lib = clib.Library.open("icu.dll") catch return error.not_found;
+    defer lib.deinit();
+    const canonical = lib.symbol(*fn ([*]const u16, i32, [*]u16, i32, ?*i8, *i32) i32, "ucal_getCanonicalTimeZoneID") orelse return error.not_found;
+    const open = lib.symbol(*fn ([*]const u16, i32, ?[*:0]const u8, i32, *i32) ?*anyopaque, "ucal_open") orelse return error.not_found;
+    const close = lib.symbol(*fn (*anyopaque) void, "ucal_close") orelse return error.not_found;
+    const set_millis = lib.symbol(*fn (*anyopaque, f64, *i32) void, "ucal_setMillis") orelse return error.not_found;
+    const get = lib.symbol(*fn (*anyopaque, i32, *i32) i32, "ucal_get") orelse return error.not_found;
+    const next = lib.symbol(*fn (*anyopaque, i32, *f64, *i32) i8, "ucal_getTimeZoneTransitionDate") orelse return error.not_found;
+    var wname: [65]u16 = undefined;
+    for (name, 0..) |ch, i| wname[i] = ch as u16; // 名字只有 ASCII（zone_name_ok 查过）
+    wname[name.len] = 0;
+    var status: i32 = 0;
+    var canon: [128]u16 = undefined;
+    _ = canonical(&wname, name.len as i32, &canon, canon.len as i32, null, &status);
+    if (status > 0) return error.not_found; // U_ILLEGAL_ARGUMENT_ERROR：没有这个时区
+    const cal = open(&wname, name.len as i32, null, 1, &status) orelse return error.not_found; // UCAL_GREGORIAN
+    defer close(cal);
+    if (status > 0) return error.not_found;
+    const first: f64 = -2208988800000.0; // 1900-01-01
+    const last: f64 = 7258118400000.0; // 2200-01-01
+    var times: collections.List(i64) = .{};
+    defer times.deinit(a);
+    var offs: collections.List(i32) = .{};
+    defer offs.deinit(a);
+    set_millis(cal, first, &status);
+    offs.push(a, (get(cal, 15, &status) + get(cal, 16, &status)) / 1000) catch return error.out_of_memory; // ZONE_OFFSET + DST_OFFSET（毫秒）
+    var when: f64 = 0;
+    while (times.items.len < 20000) {
+        if (next(cal, 0, &when, &status) == 0 or status > 0 or when >= last) break; // UCAL_TZ_TRANSITION_NEXT
+        set_millis(cal, when, &status);
+        times.push(a, #floor(when / 1000.0) as i64) catch return error.out_of_memory;
+        offs.push(a, (get(cal, 15, &status) + get(cal, 16, &status)) / 1000) catch return error.out_of_memory;
+    }
+    if (status > 0) return error.bad_data;
+    const ts = times.to_owned_slice(a) catch return error.out_of_memory;
+    errdefer mem.free(a, ts);
+    const os = offs.to_owned_slice(a) catch return error.out_of_memory;
+    return .{ .a = a, .times = ts, .offsets = os };
 }
 
 fn days_in_month(y: i32, m: u8) u8 {

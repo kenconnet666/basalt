@@ -779,6 +779,22 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
                     it->second.decl = s;
                     break;
                 }
+    // inline fn 的尾随块参数里的 $X（Fn($X) void，只出现在块的参数里）：每次贴的时候按实参定（simd.each 按向量、按标量各贴一遍），
+    // 这里先绑占位的类型。不是 inline fn 的 Fn 参数是真的闭包，类型得定下来，照旧报推不出
+    if (f->is_inline) {
+        std::vector<std::string> in_blocks, elsewhere;
+        for (const Param &p : f->params) {
+            if (auto *ft = dyn_cast_or_null<FnTypeExpr>(p.type); ft && ft->closure) {
+                for (const Node *q : ft->params) infer_vars(q, in_blocks);
+                if (ft->ret) infer_vars(ft->ret, elsewhere);
+            } else {
+                infer_vars(p.type, elsewhere);
+            }
+        }
+        if (f->ret) infer_vars(f->ret, elsewhere);
+        for (const std::string &v : in_blocks)
+            if (!env.count(v) && !llvm::is_contained(elsewhere, v)) env[v].type = T.per_paste();
+    }
     std::vector<Binding> key_args;
     for (const std::string &v : vars) {
         if (!env.count(v)) {

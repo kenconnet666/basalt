@@ -413,7 +413,8 @@ hir::Expr *Checker::call_value(hir::Expr *c, const Call *n) {
         return error_expr(n->span);
     }
     std::vector<hir::Expr *> args;
-    for (size_t i = 0; i < n->args.size(); i++) args.push_back(expr(n->args[i], sig->params[i]));
+    // 每次贴时定的参数（inline fn 的 Fn($X)）：inline fn 的体自己查一遍时实参照自己的类型（真正用时是贴进调用处的，这一遍不生成）
+    for (size_t i = 0; i < n->args.size(); i++) args.push_back(expr(n->args[i], sig->params[i] == T.per_paste() ? nullptr : sig->params[i]));
     if (!closure) P.c_fn_plans.try_emplace(sig, nullptr); // 经 *fn 调：按 C 的约定
     return P.make<hir::CallValue>(sig->ret, n->span, c, closure ? with_ctx(sig) : sig, closure, std::move(args));
 }
@@ -443,23 +444,30 @@ bool Checker::wants_paste(const hir::Function *fn, const Call *n, size_t self_n)
 // self_args 是 x.f() 的 x，pre 是泛型调用里已经查过的实参
 hir::Expr *Checker::paste_call(hir::Function *fn, const Call *n, std::vector<hir::Expr *> self_args, const std::vector<hir::Expr *> *pre) {
     const FnDecl *f = fn->decl;
-    std::vector<const Param *> rparams; // 运行时的参数（和 fn->type->params 一一对应）
-    for (const Param &p : f->params)
-        if (!compile_time_param(p)) rparams.push_back(&p);
-    size_t total = self_args.size() + n->args.size() + (n->trailing ? 1 : 0);
+    // 运行时的参数（和 fn->type->params 一一对应）和它们的实参：编译期的参数也写在实参里（simd.each(8, xs, ys)），
+    // 按 f->params 的位置对上、跳过它们；self 的实参是空的，最后一个可能是尾随块
+    std::vector<const Param *> rparams;
+    std::vector<const Node *> rargs;
+    size_t self_n = self_args.size();
+    for (size_t k = 0; k < f->params.size(); k++) {
+        if (compile_time_param(f->params[k])) continue;
+        rparams.push_back(&f->params[k]);
+        rargs.push_back(k < self_n ? nullptr : k - self_n < n->args.size() ? n->args[k - self_n] : n->trailing);
+    }
+    size_t total = self_n + n->args.size() + (n->trailing ? 1 : 0);
     if (n->trailing && (fn->type->params.empty() || !isa<ClosureType>(fn->type->params.back()))) {
         D.error("S010", n->trailing->span, "a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '" + fn->display + "' has none");
         return error_expr(n->span);
     }
-    if (total != fn->type->params.size()) {
-        D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(fn->type->params.size() - self_args.size()) + " arguments" +
-                                     (n->trailing ? " (the trailing block is the last)" : "") + ", got " + std::to_string(total - self_args.size()));
+    if (total != f->params.size()) {
+        D.error("S010", n->span, "'" + fn->display + "' takes " + std::to_string(f->params.size() - self_n) + " arguments" +
+                                     (n->trailing ? " (the trailing block is the last)" : "") + ", got " + std::to_string(total - self_n));
         return error_expr(n->span);
     }
     PasteArgs args;
     for (size_t i = 0; i < fn->type->params.size(); i++) {
         Type *pt = fn->type->params[i];
-        const Node *arg = i < self_args.size() ? nullptr : i - self_args.size() < n->args.size() ? n->args[i - self_args.size()] : n->trailing;
+        const Node *arg = rargs[i];
         auto *lam = dyn_cast_or_null<Lambda>(arg);
         if (auto *ct = dyn_cast<ClosureType>(pt); ct && lam && (arg == n->trailing || !isa<Block>(lam->body))) {
             if (isa<Block>(lam->body) && ct->sig->ret->kind != TK::void_) { // 块里的 return 是外层的，块没有值
@@ -583,7 +591,12 @@ hir::Expr *Checker::paste_body(PasteFrame &pf, const PastedBody &pb, const Call 
         return error_expr(n->span);
     }
     std::vector<hir::Expr *> vals;
-    for (size_t i = 0; i < n->args.size(); i++) vals.push_back(expr(n->args[i], sig->params[i]));
+    for (size_t i = 0; i < n->args.size(); i++) { // 每次贴时定的参数（Fn($X)）：照实参自己的类型
+        Type *want = sig->params[i] == T.per_paste() ? nullptr : sig->params[i];
+        vals.push_back(expr(n->args[i], want));
+        if (!want && vals.back()->type->is_untyped())
+            D.error("S026", n->args[i]->span, "this block parameter takes the type of what's passed: give the literal a type, e.g. '3 as i32'");
+    }
     return in_caller(pf, [&](Checker &c) { return c.paste_block(pb, vals, n->span); });
 }
 
@@ -598,7 +611,8 @@ hir::Expr *Checker::paste_block(const PastedBody &pb, const std::vector<hir::Exp
         const LambdaParam &lp = lam->params[i];
         if (lp.type) {
             Type *w = resolve_type(lp.type);
-            if (w != sig->params[i] && w->kind != TK::error) D.error("S002", lp.type->span, "this parameter is " + type_name(sig->params[i]) + " here, not " + type_name(w));
+            Type *have = sig->params[i] == T.per_paste() ? vals[i]->type : sig->params[i];
+            if (w != have && w->kind != TK::error) D.error("S002", lp.type->span, "this parameter is " + type_name(have) + " here, not " + type_name(w));
         }
         bind_capture(*lp.pattern, vals[i], blk);
     }

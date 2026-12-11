@@ -273,6 +273,33 @@ hir::Expr *Checker::builtin_inner(const BuiltinCall *b, Type *expected) {
         else D.error("S002", args[0]->span, "#has_field takes a struct or a tagged union type, found " + type_name(t));
         return P.make<hir::BoolConst>(T.bool_t(), s, has);
     }
+    if (name == "union_init") { // #union_init(T, 名字, 载荷)：按编译期的名字造联合的一个变体（同 Zig 的 @unionInit；没有载荷的不写第三个）
+        if (args.size() != 2 && args.size() != 3) {
+            D.error("S010", s, "#union_init takes (T, \"variant\", payload), or (T, \"variant\") for a variant without one");
+            return error_expr(s);
+        }
+        Type *t = resolve_type(args[0]);
+        const hir::StrConst *nm = ct_string(args[1], "the variant's name");
+        if (t->kind == TK::error || !nm) return error_expr(s);
+        auto *ut = dyn_cast<UnionType>(t);
+        if (!ut || !ut->tag) {
+            D.error("S002", args[0]->span, "#union_init takes a tagged union type, found " + type_name(t));
+            return error_expr(s);
+        }
+        int vi = ut->variant_index(nm->value);
+        if (vi < 0) {
+            D.error("S012", args[1]->span, type_name(t) + " has no variant '" + nm->value + "'");
+            return error_expr(s);
+        }
+        Type *pt = ut->variants[(size_t)vi].payload;
+        bool empty = !pt || pt->kind == TK::void_;
+        if (empty != (args.size() == 2)) {
+            D.error("S010", s, empty ? "variant '" + nm->value + "' has no payload: write #union_init(T, \"" + nm->value + "\")" : "variant '" + nm->value + "' needs a payload (" + type_name(pt) + ")");
+            return error_expr(s);
+        }
+        hir::Expr *payload = empty ? nullptr : expr(args[2], pt);
+        return P.make<hir::UnionInit>(ut, s, (unsigned)vi, payload);
+    }
     if (name == "has_method") { // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false（泛型代码里什么类型都可能传进来）
         if (!takes(2)) return error_expr(s);
         Type *t = resolve_type(args[0]);
@@ -1455,7 +1482,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
     static const StringRef all[] = {
         // 类型和编译期
         "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
-        "has_field", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
+        "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
         "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",

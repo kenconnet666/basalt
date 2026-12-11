@@ -296,6 +296,8 @@ public:
     ClosureType *closure(FnType *sig);
     StructType *new_struct();
     StructType *anyopaque(); // C 的 void * 指着的东西
+    // inline fn 的尾随块参数里写 $X、只在那里出现的（Fn($X) void）：每次贴的时候按实参定，实例里先绑这个占位的类型
+    StructType *per_paste();
     // 编译器造的结构体（syntax.md 第 5.3 节）：元素 / 字段的类型一样就是同一个对象
     StructType *tuple(const std::vector<Type *> &elems);
     StructType *anon_struct(const std::vector<std::string> &names, const std::vector<Type *> &types);
@@ -313,6 +315,7 @@ private:
     StructType *struct_field_ = nullptr, *enum_field_ = nullptr, *src_ = nullptr;
     EnumType *os_ = nullptr, *mode_ = nullptr, *sanitize_ = nullptr;
     StructType *anyopaque_ = nullptr;
+    StructType *per_paste_ = nullptr;
     EnumType *type_kind_ = nullptr;
     EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);
     FloatType f32_{32}, f64_{64};

@@ -21,12 +21,14 @@ import builtin;
 import std.core.mem;
 import std.core.diag.prof;
 import std.core.time;
+import std.core.simd;
 
 pub const Error = error{ system_resources, out_of_memory };
 
 pub const Options = struct {
     name: []const u8 = "",
     stack_size: usize = 0, // 0：系统默认（Windows 1 MB、Linux 8 MB）
+    flush_denormals: bool = false, // 新线程里非规格化的浮点当不当 0（MXCSR 按线程；新线程总是按这个设，不看创建它的线程）
 };
 
 const running: u8 = 0;
@@ -42,10 +44,12 @@ const Block(F: type, A: type, R: type) = struct {
     name: [64]u8,
     name_len: usize,
     a: mem.Allocator,
+    ftz: bool,
 
     fn run(self: *Self) void {
         bs_thread_init();
         set_current_name(self.name[0..self.name_len]);
+        simd.set_flush_denormals(self.ftz); // 两个平台一样：按选项设（Linux 的 pthread 会继承创建它的线程的，Windows 不继承）
         if (R == void) {
             #call(self.f, self.args);
         } else {
@@ -138,6 +142,7 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
     b.args = args;
     b.state = running;
     b.a = a;
+    b.ftz = opts.flush_denormals;
     b.name_len = #min(opts.name.len, b.name.len - 1);
     mem.copy(b.name[0..b.name_len], opts.name[0..b.name_len]);
     b.name[b.name_len] = 0;

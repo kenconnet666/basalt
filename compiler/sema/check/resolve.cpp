@@ -531,6 +531,8 @@ void Checker::resolve_signature(hir::Function *fn) {
             if (!f->is_inline) D.error("S002", p.span, "a parameter of type fmt.Interp needs an 'inline fn' (the string is expanded where it's called)");
             fn->comptime_only = true;
         }
+        // 尾随块的参数每次贴时定的（Fn($X)，绑的是占位的类型）：只能贴进调用处，它自己不生成
+        if (auto *ct = dyn_cast<ClosureType>(t); ct && llvm::is_contained(ct->sig->params, T.per_paste())) fn->comptime_only = true;
         auto *l = P.make<hir::Local>();
         l->name = p.name.str();
         l->type = t;

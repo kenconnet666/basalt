@@ -564,7 +564,7 @@ simd.each(8, xs, ys) |x, y| {
 | 长度不是向量宽度的倍数 | `simd.each` 自动处理尾部；手写的循环自己写尾部（例子见 syntax.md） |
 | 对齐 | `#load` / `#store` 默认不要求对齐；要求对齐的版本 debug 档查 |
 | NaN 和带符号的零 | 浮点 `#min` / `#max` 取不是 NaN 的那个、`-0.0` 算比 `+0.0` 小；要传 NaN 的用 `simd.minimum`，文档写明 |
-| 非规格化浮点拖慢 | `simd.set_flush_denormals(true)` 设 MXCSR 的 FTZ / DAZ；它是按线程的，新线程不继承——`thread.spawn` 的选项里能直接开 |
+| 非规格化浮点拖慢 | `simd.set_flush_denormals(true)` 设 MXCSR 的 FTZ / DAZ；它是按线程的：std 的线程起来时按 `thread.spawn` 的 `.flush_denormals` 设（默认关，不看创建它的线程——Linux 的 pthread 本来会继承、Windows 不会） |
 | 整数向量除以 0 | C 里是未定义行为：debug 档查，release 档文档写明 |
 | 整数向量溢出 | 回绕（同标量的规矩）；要饱和的用 `#add_sat` / `#sub_sat`（`__builtin_elementwise_add_sat`） |
 | 机器没有 AVX2 | 默认构建要求 x86-64-v3；程序启动时查一次 `cpuid`，不支持就打一句话退出，不让它跑到一半崩 |
@@ -575,7 +575,7 @@ simd.each(8, xs, ys) |x, y| {
 （Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。四元数 `Quat`（`Vec4` 的 x、y、z、w，同 GLSL / glTF）：`quat_axis_angle`、`quat_mul`、`quat_conjugate`、`quat_normalize`、`quat_rotate`、`quat_to_mat4`、`quat_slerp`（走短弧）。
 f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一份代码），模块里的名字是 f32 那份的函数别名（`pub const dot = Math(f32).dot;`，syntax.md 第 4 节），f64 的在 `math.F64` 里（`math.F64.Vec3`、`math.F64.inverse4`……）。
 
-`std.core.simd` 第十三批做了第一版（`std/core/simd.bsl`）：`simd.has("avx512f")`（语言的 `#cpu_supports`）、`set_flush_denormals` / `flush_denormals`（`#read_mxcsr` / `#write_mxcsr`，按线程）、`lanes(T)`（默认目标 256 位一个向量放几个）、传 NaN 的 `minimum` / `maximum`。没做：`simd.each`（尾随块要按向量、按标量各贴一遍，语言得支持同一个块按两种类型贴）、`thread.spawn` 的选项里直接开 FTZ。注意：编译器按默认的浮点环境优化，常量和 `x * 1.0` 这类编译时就折掉了、不经 MXCSR（要真算的用 `#black_box`）。
+`std.core.simd` 第十三批做了第一版（`std/core/simd.bsl`）：`simd.has("avx512f")`（语言的 `#cpu_supports`）、`set_flush_denormals` / `flush_denormals`（`#read_mxcsr` / `#write_mxcsr`，按线程）、`lanes(T)`（默认目标 256 位一个向量放几个）、传 NaN 的 `minimum` / `maximum`。`simd.each(N, xs, ys) |x, y|` / `each_mut(N, ys) |y|` 第十三批做了（按 N 个一批，尾部一个一个；块贴两遍：一遍 `*#Vector(N, T)`、尾部一遍 `*#Vector(1, T)`——自己定的：尾部也给向量（宽度 1，同 Mojo 的 vectorize），块里照样能用 `#reduce_add` 这些按向量的内建，标量自动广播；语言为它加了每次贴时定类型的块参数，syntax.md 第 13.1 节；用例 `run/simd_std`）。`thread.spawn` 的选项里直接开 FTZ 也做了（`.flush_denormals = true`；自己定的：新线程总是按这个选项设、默认关——Linux 的 pthread 会继承创建它的线程的 MXCSR、Windows 不继承，统一成显式的）。注意：编译器按默认的浮点环境优化，常量和 `x * 1.0` 这类编译时就折掉了、不经 MXCSR（要真算的用 `#black_box`）。
 
 ## 5. 其他模块和它们的边界
 
@@ -599,9 +599,10 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
   交给 C 的 strtod / strtof，自己定的：不值得为它写大数）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
+  联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
-- **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。按名字查时区（`Asia/Shanghai`）还没做：要读 tzdata（Linux 的 `/usr/share/zoneinfo`、Windows 的注册表）。
+- **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。按名字的时区第十三批做了：`time.zone(a, "America/New_York")` 给 `Zone`（`offset_at(t)`、`at(t)` 给带偏移的墙上时间、`resolve(墙上时间)` 把夏令时开始跳过的（`.skipped`，按跳过以前的偏移往后挪）、结束时重复的（`.ambiguous`，早的和晚的）报出来）；`time.posix_tz("EST5EDT,M3.2.0,M11.1.0")` 解析 POSIX 的 TZ 规则。数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移）：Linux 读 tzdata（`TZDIR` 或 `/usr/share/zoneinfo` 的 TZif 第 2 版起的 64 位那段，最后一次转换以后照尾部的 POSIX 规则）；Windows 没有 tzdata 文件、注册表里是 Windows 自己的名字，改成运行时载进系统带的 ICU（`icu.dll`，Windows 10 1903 起；`std.core.c.Library`），问出 1900～2200 年的转换，之后按最后一段。用例 `run/timezones`。
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
 - **`std.core.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。`log.set_scope_level("net", .debug)` 按模块单独设级别。还没做：接 Tracy 的消息。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
