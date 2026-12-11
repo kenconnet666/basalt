@@ -78,7 +78,7 @@ std::map<std::string, FileDiagnostics> diagnostics(const Analysis &a) {
 static bool covers(Span s, u32 file, u32 offset) { return s.file == file && s.begin <= offset && offset <= s.end; }
 
 // 光标处最里面的那个名字的引用
-static const CodeIndex::Ref *ref_at(const Analysis &a, const SourceFile &f, u32 offset) {
+const CodeIndex::Ref *ref_at(const Analysis &a, const SourceFile &f, u32 offset) {
     const CodeIndex::Ref *best = nullptr;
     for (const CodeIndex::Ref &r : a.index.refs)
         if (covers(r.use, f.id, offset) && (!best || r.use.end - r.use.begin < best->use.end - best->use.begin)) best = &r;
@@ -112,7 +112,7 @@ json::Value definition(const Analysis &a, const SourceFile &f, u32 offset) {
 }
 
 // 光标处的名字指的声明：在用到的地方就是它的声明，在声明上就是这个声明
-static std::optional<Span> decl_at(const Analysis &a, const SourceFile &f, u32 offset) {
+std::optional<Span> decl_at(const Analysis &a, const SourceFile &f, u32 offset) {
     if (const CodeIndex::Ref *r = ref_at(a, f, offset)) return r->decl.file ? std::optional<Span>(r->decl) : std::nullopt;
     for (const CodeIndex::Ref &r : a.index.refs)
         if (covers(r.decl, f.id, offset)) return r.decl;
@@ -417,27 +417,32 @@ json::Value prepare_rename(const Analysis &a, const SourceFile &f, u32 offset, s
     return json::Object{{"range", range(df, at)}, {"placeholder", df.text.substr(at.begin, at.end - at.begin)}};
 }
 
-json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
+std::optional<std::vector<Span>> rename_spans(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
     std::optional<Span> decl = renamable(a, f, offset, why);
-    if (!decl) return nullptr;
+    if (!decl) return std::nullopt;
     // 新名字要是一个普通的名字（切出来只有一个 identifier，不是关键字）
     Sources scratch;
     Diags d(scratch);
     std::vector<Token> toks = lex(scratch.add("name", new_name.str()), d);
     if (toks.size() != 2 || toks[0].kind != Tok::identifier || toks[0].begin != 0 || toks[0].end != new_name.size() || d.errors()) {
         *why = "'" + new_name.str() + "' isn't a name";
-        return nullptr;
+        return std::nullopt;
     }
+    std::vector<Span> out{*decl};
+    std::set<std::pair<u32, u32>> seen{{decl->file, decl->begin}};
+    for (const CodeIndex::Ref &r : a.index.refs)
+        if (r.decl.file == decl->file && r.decl.begin == decl->begin && seen.insert({r.use.file, r.use.begin}).second) out.push_back(r.use);
+    return out;
+}
+
+json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
+    std::optional<std::vector<Span>> spans = rename_spans(a, f, offset, new_name, why);
+    if (!spans) return nullptr;
     std::map<std::string, json::Array> edits; // URI → 这个文件里的改动
-    std::set<std::pair<u32, u32>> seen;
-    auto edit = [&](Span s) {
-        if (!seen.insert({s.file, s.begin}).second) return;
+    for (Span s : *spans) {
         const SourceFile &sf = a.fe->sources.get(s.file);
         edits[path_to_uri(sf.path)].push_back(json::Object{{"range", range(sf, s)}, {"newText", new_name.str()}});
-    };
-    edit(*decl);
-    for (const CodeIndex::Ref &r : a.index.refs)
-        if (r.decl.file == decl->file && r.decl.begin == decl->begin) edit(r.use);
+    }
     json::Object changes;
     for (auto &[uri, list] : edits) changes[uri] = std::move(list);
     return json::Object{{"changes", std::move(changes)}};

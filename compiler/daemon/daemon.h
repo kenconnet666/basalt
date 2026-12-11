@@ -52,6 +52,9 @@ struct FileDiagnostics {
 };
 std::map<std::string, FileDiagnostics> diagnostics(const Analysis &a);
 std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 offset);
+// 光标处最里面的那个名字的引用；光标处的名字指的声明（在用到的地方是它的声明，在声明上就是这个声明）
+const CodeIndex::Ref *ref_at(const Analysis &a, const SourceFile &f, u32 offset);
+std::optional<Span> decl_at(const Analysis &a, const SourceFile &f, u32 offset);
 // 跳到声明 / 所有用到它的地方（include_decl：带上声明本身）；uri 按 path_to_uri
 json::Value definition(const Analysis &a, const SourceFile &f, u32 offset);
 json::Value references(const Analysis &a, const SourceFile &f, u32 offset, bool include_decl);
@@ -62,6 +65,8 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
 // 改名：改得全的才改（局部变量和参数、不是 pub 的函数和全局变量；std 和下载的包里的不改）；改不了是 null，why 写原因
 json::Value prepare_rename(const Analysis &a, const SourceFile &f, u32 offset, std::string *why);
 json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why);
+// 同上，给出要换成新名字的那些名字（声明在前，同一处只一次）；MCP 直接改文件用
+std::optional<std::vector<Span>> rename_spans(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why);
 // 语义着色：索引里这个文件的名字（用到的地方和声明），legend 在 semantic_legend()
 json::Value semantic_tokens(const Analysis &a, const SourceFile &f);
 json::Value semantic_legend();
@@ -91,5 +96,21 @@ private:
 
 // basalt lsp：在标准输入输出上跑到编辑器发 exit
 int run_lsp(const Toolchain *tc);
+
+// ---------------------------------------------------------------- mcp.cpp
+
+// MCP（Model Context Protocol）：一行一条 JSON-RPC 消息。handle 返回要回的消息（通知不回）；cwd 是显示路径时相对的目录
+class McpServer {
+public:
+    McpServer(const Toolchain *tc, std::string cwd);
+    std::optional<json::Value> handle(const json::Value &msg);
+
+private:
+    const Toolchain *tc_;
+    std::string cwd_;
+};
+
+// basalt mcp：在标准输入输出上跑到输入关掉
+int run_mcp(const Toolchain *tc);
 
 } // namespace bs::daemon

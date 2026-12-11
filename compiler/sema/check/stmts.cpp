@@ -743,8 +743,7 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
         t = T.error();
     }
     hir::Local *l = declare_local(v->name, v->name_span, t, !v->is_const);
-    if (W.opts.index && !v->type && t->kind != TK::error) // LSP 的行内提示：没写类型的变量推出来的类型
-        W.opts.index->hints.push_back({Span{v->name_span.file, v->name_span.end, v->name_span.end}, ": " + type_name(t)});
+    if (!v->type) type_hint(v->name_span, t);
     if (v->is_const && init && is_constant(init)) const_inits_[l] = init; // const plan = comptime …：编译期也能读
     for (const Attr &a : v->attrs) {
         if (a.name == "align") l->align = attr_align(a);
@@ -902,7 +901,15 @@ void Checker::bind_capture(const Capture &c, hir::Expr *payload, hir::Block *int
     if (c.name == "_") return;
     bool ok = payload && payload->type->kind != TK::error;
     hir::Local *l = declare_local(c.name, c.span, ok ? payload->type : T.error(), mut);
-    if (ok) into->stmts.push_back(P.make<hir::VarStmt>(c.span, l, payload));
+    if (ok) {
+        type_hint(c.span, payload->type);
+        into->stmts.push_back(P.make<hir::VarStmt>(c.span, l, payload));
+    }
+}
+
+// LSP 的行内提示（MCP 的 types 也用）：没写类型的变量、捕获推出来的类型，贴在名字后面
+void Checker::type_hint(Span name, Type *t) {
+    if (W.opts.index && t->kind != TK::error && name.file) W.opts.index->hints.push_back({Span{name.file, name.end, name.end}, ": " + type_name(t)});
 }
 
 // 模式里的名字都登记成出过错的（报过错以后，体里用到它们不接着报）
@@ -972,6 +979,7 @@ void Checker::destructure(const Capture &c, hir::Expr *v, hir::Block *into, bool
             bind_capture(*f.sub, fv, into, mut);
         } else {
             hir::Local *l = declare_local(f.name, f.span, fv->type, mut);
+            type_hint(f.span, fv->type);
             into->stmts.push_back(P.make<hir::VarStmt>(f.span, l, fv));
         }
     }

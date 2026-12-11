@@ -166,6 +166,7 @@ bench "解析一万个数" {
 | `basalt clean [--out-dir=…]` | 删产物目录（默认 `basalt-out/`） |
 | `--time-trace`（build / run / test …） | 构建各阶段的时间写进 `basalt-out/time-trace.json`（同 clang 的 `-ftime-trace`，LLVM 的 TimeProfiler）：读包、解析、检查、每个模块的生成和每个 pass、链接；在 Perfetto 或 `chrome://tracing` 里看 |
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
+| `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试（daemon.md 第 1.3 节） |
 | `basalt env` | 工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
 
 命令行连常驻进程（用户 2026-12-09 定，[daemon.md](daemon.md)），由它来编、跑测试、打包；它没在跑时命令行在自己的进程里一次性跑同一套流程（CI、干净构建走这条），结果一样。流程：

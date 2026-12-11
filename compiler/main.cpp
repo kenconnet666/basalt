@@ -13,6 +13,7 @@
 //   basalt fmt [--check] [路径…]                  格式化（只动空白；--check 列出要改的、退出码 1）
 //   basalt fix [--check] [路径…]                  把诊断里带的改法改进文件（没用的 import、局部变量、返回值……）
 //   basalt lsp                                     语言服务器（标准输入输出，编辑器插件起它）
+//   basalt mcp                                     给 AI 代理的 MCP（标准输入输出，一行一条 JSON-RPC）
 //   basalt clean [--out-dir=…]                    删产物目录（默认 basalt-out）
 //   basalt explain <编号>                         报错编号的说明和例子（S021、L004……）
 //   basalt env                                     工具链的各个路径（JSON，同 zig env；编辑器插件从这里拿 lldb-dap 和格式化器）
@@ -46,6 +47,7 @@ static int usage() {
                     "  basalt fmt [--check] [path...]\n"
                     "  basalt fix [--check] [path...]\n"
                     "  basalt lsp\n"
+                    "  basalt mcp\n"
                     "  basalt env\n"
                     "  basalt explain <code>\n"
                     "  basalt clean [--out-dir=dir]\n"
@@ -90,6 +92,11 @@ int main(int argc, char **argv) {
     if (cmd == "lsp") { // 语言服务器（标准输入输出）：工具链找不到也跑（只是读不了 C 头文件）
         Toolchain tc = find_toolchain(argv[0]);
         return daemon::run_lsp(tc.ok() ? &tc : nullptr);
+    }
+    if (cmd == "mcp") { // 给 AI 代理的 MCP（标准输入输出，一行一条）：工具链找不到也跑（只是 build / run / test 用不了）
+        Toolchain tc = find_toolchain(argv[0]);
+        if (tc.ok()) add_toolchain_to_path(tc);
+        return daemon::run_mcp(tc.ok() ? &tc : nullptr);
     }
     if (cmd == "env") return print_env(argv[0]);
     if (cmd == "explain") { // basalt explain S021

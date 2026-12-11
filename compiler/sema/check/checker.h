@@ -443,6 +443,7 @@ private:
     hir::Expr *capture_subject(hir::Expr *o, const Node *cond, const Capture &c, hir::Block *pre, hir::Expr *&payload);
     hir::Expr *cond_capture(const Node *cond, const Capture *c, const Capture *else_c, hir::Block *pre, hir::Expr *&payload, hir::Expr *&err);
     void bind_capture(const Capture &c, hir::Expr *payload, hir::Block *into, bool mut = false);
+    void type_hint(Span name, Type *t);
     void declare_failed(const Capture &c);
     void destructure(const Capture &c, hir::Expr *v, hir::Block *into, bool mut = false);
     void destructure_var(hir::Block *out, const VarDecl *v);
