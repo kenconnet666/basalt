@@ -7,10 +7,12 @@
 // #output: error boom
 // #output: unobserved task_failed observed none
 // #output: cancel outer 0 nested 0
+// #output: priority hhnnl
 import std.core.io;
 import std.core.mem;
 import std.core.tasks;
 import std.core.atomic;
+import std.core.sync;
 
 fn sum_to(n: u64) u64 {
     var s: u64 = 0;
@@ -113,6 +115,42 @@ pub fn main() !void {
         _ = try outer.spawn(cancel_then_spawn, .{ solo, outer, &started });
     } catch {};
     io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
+    try priorities(a);
+}
+
+// 优先级：一个线程的池子先被 gate 挡住，主线程排进普通、高、低的任务；放开以后那个线程按 高 → 普通 → 低 跑
+// （主线程等 all_done 的时候不帮着跑，顺序只由那一个线程定）
+var prio_log: [8]u8 = undefined;
+var prio_n: usize = 0;
+
+fn blocker(gate: *sync.Event) void {
+    gate.wait();
+}
+
+fn mark(c: u8, last: ?*sync.Event) void {
+    prio_log[prio_n] = c;
+    prio_n += 1;
+    if (last) |e| e.set();
+}
+
+fn priorities(a: mem.Allocator) !void {
+    var one = try tasks.Pool.init(a, .{ .threads = 1 });
+    defer one.deinit();
+    var gate = sync.Event{};
+    var all_done = sync.Event{};
+    const no_event: ?*sync.Event = null;
+    const done_event: ?*sync.Event = &all_done;
+    var g = tasks.Group{ .pool = one };
+    defer g.wait();
+    _ = try g.spawn(blocker, .{&gate});
+    _ = try g.spawn(mark, .{ 'n' as u8, no_event });
+    _ = try g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event });
+    _ = try g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event });
+    _ = try g.spawn(mark, .{ 'n' as u8, no_event });
+    _ = try g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event });
+    gate.set();
+    all_done.wait();
+    io.println($"priority {prio_log[0..prio_n]}");
 }
 
 fn inner_work(pool: *tasks.Pool, ran: *atomic.Atomic(u32)) void {

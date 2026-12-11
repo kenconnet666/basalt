@@ -14,10 +14,12 @@
 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
 公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
 threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（可重复、好查问题）。
+优先级：g.spawn_with(.{ .priority = .high }, f, args)。.high、.low 各一个全局的先进先出队列，.normal 照旧（每个线程的双端队列 + 公共队列）；
+找活时先 .high、再 .normal、最后 .low（只是先后，不抢正在跑的；.low 在一直有活的时候可能一直轮不到）。
 取消往里传：任务里起的组以那个任务所在的组为父，外面的组取消了，里面的组没开始的任务也不跑（is_canceled 看到祖先）。
 任务返回了错误、没人 wait 它：组结束时 group 交出 error.task_failed（不悄悄丢掉；要具体的错误就 wait 那个 Future）。
 边界：Future 归组管，组结束后再用是错的；任务里 panic 结束进程；数据竞争不查。
-还没做（std.md 第 3.1 节）：优先级、run_on(.main)、debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
+还没做（std.md 第 3.1 节）：run_on(.main)、debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
 *//
 
 import std.core.mem;
@@ -27,6 +29,12 @@ import std.core.concurrent.sync;
 import std.core.collections;
 
 pub const Error = error{ out_of_memory, system_resources };
+
+pub const Priority = enum { high, normal, low };
+
+pub const SpawnOptions = struct {
+    priority: Priority = .normal,
+};
 
 pub const Options = struct {
     threads: usize = 0, // 池子自己的线程数（调用 await / 等组的线程另外也干活）
@@ -103,6 +111,7 @@ pub const Pool = struct {
     workers: []Worker,
     threads: []thread.Thread(void),
     inject: sync.Locked(collections.List(*Task)), // 不是池子线程的 spawn 进这里
+    prio: [2]PrioQueue = .{ .{}, .{} }, // .high、.low 的（先进先出）；.normal 不在这里
     wake: sync.Semaphore = .{},
     sleepers: atomic.Atomic(u32) = .{},
     stopping: atomic.Atomic(bool) = .{},
@@ -130,10 +139,11 @@ pub const Pool = struct {
         var g = self.inject.lock();
         g.value.deinit(self.a);
         g.deinit();
+        for (&self.prio) |*q| q.deinit(self.a);
         mem.destroy(self.a, self);
     }
 
-    // 放进队列：池子的线程放自己的队列，别的放公共队列；满了返回 false（调用方直接跑）
+    // 放进队列（.normal）：池子的线程放自己的队列，别的放公共队列；满了返回 false（调用方直接跑）
     fn submit(self: *Pool, t: *Task) bool {
         if (current) |w| {
             if (w.pool == self) {
@@ -151,12 +161,21 @@ pub const Pool = struct {
         return true;
     }
 
+    // .high / .low 放各自的队列（和 submit 分开：优先级在调用处是常量，分开以后一遍 -O2 就去掉用不到的那个；
+    // 合成一个带参数的函数时，常量要内联以后才看得出，要第二遍 -O2 才把参数消掉，o2-again 查到）
+    fn submit_prio(self: *Pool, t: *Task, prio: Priority) bool {
+        if (!self.prio[(prio as usize) >> 1].push(self.a, t)) return false; // .high 是 0、.low 是 2：右移一位就是下标
+        self.notify();
+        return true;
+    }
+
     fn notify(self: *Pool) void {
         if (self.sleepers.load(.acquire) > 0) self.wake.release(1);
     }
 
-    // 找一个任务：自己的队列、公共队列、偷别人的
+    // 找一个任务：.high 的、自己的队列、公共队列、偷别人的、.low 的
     fn find(self: *Pool) ?*Task {
+        if (self.prio[0].pop()) |t| return t;
         if (current) |w| {
             if (w.pool == self) {
                 if (w.deque.pop()) |t| return t;
@@ -168,13 +187,12 @@ pub const Pool = struct {
             if (g.value.pop()) |t| return t;
         }
         const n = self.workers.len;
-        if (n == 0) return null;
         const start = self.rr.fetch_add(1, .relaxed) as usize;
         for (0..n) |k| {
             const w = &self.workers[(start + k) % n];
             if (w.deque.steal()) |t| return t;
         }
-        return null;
+        return self.prio[1].pop();
     }
 
     // 干一个任务（等的时候调）；没有可干的返回 false
@@ -182,6 +200,35 @@ pub const Pool = struct {
         const t = self.find() orelse return false;
         t.run(t.data);
         return true;
+    }
+};
+
+// 一个优先级的队列：带锁的先进先出；空的时候不碰锁（个数是原子的）
+const PrioQueue = struct {
+    q: sync.Locked(collections.Deque(*Task)) = .{ .value = .{} },
+    count: atomic.Atomic(u32) = .{},
+
+    fn push(self: *PrioQueue, a: mem.Allocator, t: *Task) bool {
+        var g = self.q.lock();
+        defer g.deinit();
+        g.value.push_back(a, t) catch return false;
+        _ = self.count.fetch_add(1, .release);
+        return true;
+    }
+
+    fn pop(self: *PrioQueue) ?*Task {
+        if (self.count.load(.acquire) == 0) return null;
+        var g = self.q.lock();
+        defer g.deinit();
+        const t = g.value.pop_front() orelse return null;
+        _ = self.count.fetch_sub(1, .release);
+        return t;
+    }
+
+    fn deinit(self: *PrioQueue, a: mem.Allocator) void {
+        var g = self.q.lock();
+        defer g.deinit();
+        g.value.deinit(a);
     }
 };
 
@@ -284,6 +331,11 @@ pub const Group = struct {
 
     // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
     pub fn spawn(self: *Group, f: $F, args: $A) mem.Error!*Future(F, A) {
+        return self.spawn_with(.{}, f, args);
+    }
+
+    // 同 spawn，带选项（优先级）
+    pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A) mem.Error!*Future(F, A) {
         const a = self.pool.a;
         const fut = try mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
@@ -301,7 +353,8 @@ pub const Group = struct {
             return fut;
         }
         self.pending.add(1);
-        if (self.pool.workers.len == 0 or !self.pool.submit(&fut.task)) Future(F, A).exec(fut); // 没有线程、队列满了：就地跑
+        const queued = self.pool.workers.len > 0 and (if (opts.priority == .normal) self.pool.submit(&fut.task) else self.pool.submit_prio(&fut.task, opts.priority));
+        if (!queued) Future(F, A).exec(fut); // 没有线程、队列满了：就地跑
         return fut;
     }
 
