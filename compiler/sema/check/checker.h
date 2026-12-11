@@ -418,6 +418,7 @@ private:
 
     hir::Local *find_local(StringRef name);
     hir::Local *declare_local(StringRef name, Span span, Type *type, bool is_mut);
+    void mark_used_in(const Node *n);
     hir::Local *hidden_local(StringRef name, Type *type, Span span, bool is_mut);
     void check_body(hir::Function *fn);
     void check_body_inner(hir::Function *fn);

@@ -378,7 +378,12 @@ c.resume();                                          // 跑到下一次让出或
   在等系统的撤掉操作（Windows `CancelIoEx`、Linux `IORING_OP_ASYNC_CANCEL`），等的操作返回 `error.canceled`（`FsError` / `NetError` 加了它，`sleep` 返回 `Canceled!void`），
   已经做完的照常返回；取消以后再等的操作直接返回 `error.canceled`；等 futex（`Group.wait`）不算。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
   先做完的马上返回）。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
-- 还没做：DNS、UDP、本地管道、双栈监听、shutdown、进程、文件监视、终端、信号、`select`、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
+- 子进程（`std/io/process.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
+  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码。
+  Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
+  事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
+  Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
+- 还没做：DNS、UDP、本地管道、双栈监听、shutdown、子进程的环境变量、文件监视、终端、信号、`select`、Future、协程用的同步、`run_blocking`；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
   在循环的线程上直接做；别的线程叫醒循环里的协程；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
 
 能做的：
@@ -523,7 +528,8 @@ simd.each(8, xs, ys) |x, y| {
 - **`std.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写、规范化。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
 - **`std.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
-  定点的 `{v:.N}` 借 C 的 printf（按精确的二进制值舍入，`2.675` 按 `.2` 是 `2.67`；自己定的：Ryu 的定点版要上百 KB 的表）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
+  定点的 `{v:.N}` 借 C 的 printf（按精确的二进制值舍入，`2.675` 按 `.2` 是 `2.67`；自己定的：Ryu 的定点版要上百 KB 的表）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`：f32 / f64 各自直接舍入；有效数字超过 19 位、截断以后拿不准的极少数
+  交给 C 的 strtod / strtof，自己定的：不值得为它写大数）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
 - **`std.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；

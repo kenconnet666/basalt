@@ -11,6 +11,18 @@ hir::Local *Checker::find_local(StringRef name) {
     return nullptr;
 }
 
+// 编译期就知道走不到、没有查的代码（if (builtin.os == .windows) 的另一支）：只看写法，里面出现的名字对应的局部变量、
+// 本模块的声明记成用过（不然只在那支里用的参数、import 会报 S103 / S102）
+void Checker::mark_used_in(const Node *n) {
+    if (!n) return;
+    walk(n, [&](const Node *c) {
+        auto *id = dyn_cast<Ident>(c);
+        if (!id) return;
+        if (hir::Local *l = find_local(id->name)) l->used = true;
+        else if (Symbol *s = own_symbol(id->name)) s->used = true;
+    });
+}
+
 hir::Local *Checker::declare_local(StringRef name, Span span, Type *type, bool is_mut) {
     auto *l = P.make<hir::Local>();
     l->name = name.str();
@@ -569,6 +581,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         if (auto *k = dyn_cast<hir::BoolConst>(ct_known(cond))) {
             // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104）
             const Node *taken = k->value ? i->then : i->otherwise;
+            mark_used_in(k->value ? i->otherwise : i->then); // 不查的那支（别的平台的代码）里用到的变量、import 不算没用过
             hir::Stmt *s = taken ? branch(taken) : nullptr;
             return P.make<hir::IfStmt>(n->span, P.make<hir::BoolConst>(T.bool_t(), n->span, true), s ? s : P.make<hir::Block>(n->span), nullptr);
         }

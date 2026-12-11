@@ -40,7 +40,7 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         Type *t = expected && expected->is_float() ? expected : T.untyped_float();
         return P.make<hir::FloatConst>(t, n->span, f.convertToDouble());
     }
-    case NK::char_lit: return P.make<hir::IntConst>(T.untyped_int(), n->span, APInt(128, cast<CharLit>(n)->codepoint));
+    case NK::char_lit: return P.make<hir::IntConst>(T.untyped_int(), n->span, APInt(hir::kConstBits, cast<CharLit>(n)->codepoint));
     case NK::string_lit: return P.make<hir::StrConst>(T.slice(T.u8_t(), true), n->span, cast<StringLit>(n)->value.str());
     case NK::istring: // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
         if (const hir::StrConst *s = ct_istring(cast<IString>(n), "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"))
@@ -192,12 +192,12 @@ hir::Expr *Checker::int_lit(const IntLit *n, Type *expected) {
     std::string digits = text.str();
     llvm::erase(digits, '_');
     APInt v;
-    if (StringRef(digits).getAsInteger(radix, v) || v.getActiveBits() > 127) {
-        D.error("S007", n->span, "the integer literal is too large (more than 127 bits)");
+    if (StringRef(digits).getAsInteger(radix, v) || v.getActiveBits() > 128) {
+        D.error("S007", n->span, "the integer literal is too large (more than 128 bits)");
         return error_expr(n->span);
     }
-    // 不在这里落到期望的类型上：常量表达式整个按 128 位算完再落地（const c: i8 = 100 + 100 编译期就报），落地在调用方的 coerce
-    return P.make<hir::IntConst>(T.untyped_int(), n->span, v.zextOrTrunc(128));
+    // 不在这里落到期望的类型上：常量表达式整个按 kConstBits 位算完再落地（const c: i8 = 100 + 100 编译期就报），落地在调用方的 coerce
+    return P.make<hir::IntConst>(T.untyped_int(), n->span, v.zextOrTrunc(hir::kConstBits));
 }
 
 hir::Expr *Checker::ident(const Ident *n, Type *expected) {

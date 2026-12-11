@@ -34,7 +34,7 @@ fn timer_less(a: *const Timer, b: *const Timer) bool {
 const Waiter = struct { addr: *const u32, fiber: *co.Fiber };
 
 // 停下来的协程在等什么（放在它自己的栈上，fiber.sched 指着）：取消时照它撤
-const WaitKind = enum(u8) { timer, futex, os };
+const WaitKind = enum(u8) { timer, futex, os, process }; // futex、process 不响应取消
 const Wait = struct {
     kind: WaitKind,
     seq: u64, // 计时器的序号
@@ -380,6 +380,64 @@ pub const Evented = struct {
         sync.futex_wake(addr, all); // 不在协程里等的（退回阻塞的做法）
     }
 
+    // ---------------------------------------------------------------- 子进程
+
+    /// Windows：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
+    pub fn process_spawn(self: *Evented, cmd: *const Command) ProcessError!Child {
+        var c = try spawn_child(cmd, builtin.os == .windows);
+        if (builtin.os == .windows) {
+            const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
+            for (ends) |end| {
+                const f = end orelse continue;
+                const h = #ptr_from_int(*anyopaque, f.handle as usize);
+                var ok = CreateIoCompletionPort(h, self.port, 0, 0) != null;
+                if (ok) self.files.put(self.a, f.handle, .{ .pos = 0, .append = false }) catch {
+                    ok = false;
+                };
+                if (!ok) { // 接不上：收拾掉这个子进程
+                    for (ends) |x| {
+                        if (x) |y| self.close(y);
+                    }
+                    kill_child(&c);
+                    _ = wait_blocking(&c);
+                    return error.system_resources;
+                }
+            }
+        }
+        return c;
+    }
+
+    /// 在协程里：Windows 登记线程池的等待（进程结束时回调把完成包投进完成端口），Linux 把 pidfd 交给 io_uring 等可读；不在协程里、登记不了时阻塞地等
+    pub fn process_wait(self: *Evented, c: *Child) u32 {
+        const fib = self.me() orelse return wait_blocking(c);
+        if (builtin.os == .windows) {
+            var pw = ProcWait{ .op = .{ .ov = zero_ov(0), .fiber = fib, .status = 0, .bytes = 0 }, .port = self.port };
+            var wh: ?*anyopaque = null;
+            if (RegisterWaitForSingleObject(&wh, #ptr_from_int(*anyopaque, c.handle as usize), process_exited, &pw, 0xFFFFFFFF, 0x8) == 0) return wait_blocking(c); // WT_EXECUTEONLYONCE
+            self.in_flight += 1;
+            var w = Wait{ .kind = .process, .seq = 0, .handle = 0, .op = 0 };
+            park_on(fib, &w);
+            _ = UnregisterWaitEx(wh, #ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF)); // 等回调返回（它已经投过完成包了）
+            return finish_windows(c);
+        } else {
+            if (self.ring.fd < 0) return wait_blocking(c);
+            const pidfd = syscall(434, c.handle as i32, 0 as u32) as i32; // pidfd_open（5.3 以后）
+            if (pidfd < 0) return wait_blocking(c);
+            defer _ = close(pidfd);
+            var op = UOp{ .fiber = fib, .res = 0 };
+            self.ring.submit(#int_from_ptr(&op), 6, pidfd, 0, 0, 0, 1); // IORING_OP_POLL_ADD，POLLIN：进程结束时 pidfd 可读
+            self.in_flight += 1;
+            var w = Wait{ .kind = .process, .seq = 0, .handle = 0, .op = 0 };
+            park_on(fib, &w);
+            return wait_blocking(c); // 已经结束了：waitpid 马上收掉
+        }
+    }
+
+    pub fn process_kill(self: *Evented, c: *Child) void {
+        _ = self;
+        kill_child(c);
+    }
+
     // ---------------------------------------------------------------- 网络
 
     pub fn tcp_listen(self: *Evented, addr: Address) NetError!Socket {
@@ -542,7 +600,7 @@ pub const Evented = struct {
         const ok = if (is_write) WriteFileEx(h, addr, n, null, &op.ov) else ReadFileEx(h, addr, n, null, &op.ov);
         if (ok == 0) {
             const e = GetLastError();
-            if (e == 38 and !is_write) return 0; // ERROR_HANDLE_EOF
+            if ((e == 38 or e == 109) and !is_write) return 0; // ERROR_HANDLE_EOF、ERROR_BROKEN_PIPE（管道的另一头关了）
             if (e != 997) { // ERROR_IO_PENDING
                 if (e == 112) return error.no_space;
                 return if (is_write) error.write_failed else error.read_failed;
@@ -551,7 +609,7 @@ pub const Evented = struct {
         self.wait_op(fib, f.handle as usize, #int_from_ptr(&op.ov));
         if (op.status == 0) return op.bytes as usize;
         if (op.status == 0xC0000120) return error.canceled; // STATUS_CANCELLED
-        if (op.status == 0xC0000011) return 0; // STATUS_END_OF_FILE
+        if (op.status == 0xC0000011 or (op.status == 0xC000014B and !is_write)) return 0; // STATUS_END_OF_FILE、STATUS_PIPE_BROKEN
         if (op.status == 0xC000007F) return error.no_space; // STATUS_DISK_FULL
         return if (is_write) error.write_failed else error.read_failed;
     }
@@ -588,6 +646,16 @@ const WinOverlapped = struct { internal: u64, internal_high: u64, offset: u32, o
 const WinOp = struct { ov: WinOverlapped, fiber: *co.Fiber, status: u32, bytes: u32 };
 const OverlappedEntry = struct { key: usize, overlapped: ?*WinOverlapped, internal: usize, bytes: u32 };
 
+// 等子进程结束：线程池的回调把 op 作为完成包投进完成端口（op 在最前面：完成包里的 OVERLAPPED 指针就是它）
+const ProcWait = struct { op: WinOp, port: ?*anyopaque };
+
+// 在线程池的线程上跑（C 的约定）：只投一个完成包，别的都在循环的线程上做
+fn process_exited(ctx: ?*anyopaque, timed_out: u8) void {
+    _ = timed_out;
+    const pw = ctx.? as *ProcWait;
+    _ = PostQueuedCompletionStatus(pw.port, 0, 0, &pw.op.ov);
+}
+
 fn zero_ov(offset: u64) WinOverlapped {
     return .{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
 }
@@ -622,6 +690,9 @@ extern fn WSAGetLastError() i32;
 @link_name("setsockopt") extern fn win_setsockopt_ev(s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32) i32;
 extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
 extern fn CancelIoEx(h: ?*anyopaque, ov: ?*WinOverlapped) i32;
+extern fn RegisterWaitForSingleObject(wait: *?*anyopaque, h: ?*anyopaque, callback: *fn (?*anyopaque, u8) void, ctx: ?*anyopaque, ms: u32, flags: u32) i32;
+extern fn UnregisterWaitEx(wait: ?*anyopaque, done: ?*anyopaque) i32;
+extern fn PostQueuedCompletionStatus(port: ?*anyopaque, bytes: u32, key: usize, ov: ?*WinOverlapped) i32;
 extern fn GetQueuedCompletionStatusEx(port: ?*anyopaque, entries: [*]OverlappedEntry, n: u32, removed: *u32, ms: u32, alertable: i32) i32;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetLastError() u32;

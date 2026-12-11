@@ -722,7 +722,7 @@ hir::Expr *Checker::type_query(StringRef name, Type *t, Span s) {
             D.error("S002", s, "#bits takes an integer, float, bool or enum, found " + type_name(t));
             return error_expr(s);
         }
-        return P.make<hir::IntConst>(T.untyped_int(), s, APInt(128, bits));
+        return P.make<hir::IntConst>(T.untyped_int(), s, APInt(hir::kConstBits, bits));
     }
     IntType *it = int_repr(t); // is_signed
     if (!it) {

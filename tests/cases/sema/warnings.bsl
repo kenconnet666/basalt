@@ -1,4 +1,6 @@
 // 警告（build.md 第 4.5 节）：没用到的局部变量和参数（_ 开头的、_ = x; 的不算）、走不到的代码、返回值没用、while (true) 里的 break
+import builtin;
+
 fn helper(x: u32, unused: u32, _ctx: u32) u32 { // #error(S103): 'unused' is never used
     const y: u32 = 1; // #error(S103): 'y' is never used
     const z: u32 = 2;
@@ -9,6 +11,15 @@ fn helper(x: u32, unused: u32, _ctx: u32) u32 { // #error(S103): 'unused' is nev
 
 fn caller() void {
     helper(1, 2, 3); // #error(S101): the return value
+}
+
+// 编译期就知道不走的那支（别的平台）不查，但里面用到的参数算用过
+fn per_os(on_windows: u32, elsewhere: u32) u32 {
+    if (builtin.os == .windows) {
+        return on_windows;
+    } else {
+        return elsewhere;
+    }
 }
 
 fn loops() u32 {

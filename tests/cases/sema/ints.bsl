@@ -6,6 +6,10 @@ fn ints(a: i32, b: u32, n: u8) void {
     const neg: u32 = -1; // #error(S007): doesn't fit in u32
     const odd: u7 = 127;
     const wide: u128 = 1 << 100;
+const u128_max: u128 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff; // 最高位是 1 的 u128 字面量（常量按 256 位有符号算）
+const i128_min: i128 = -0x8000_0000_0000_0000_0000_0000_0000_0000;
+const u128_over: u128 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff + 1; // #error(S007): doesn't fit in u128
+const too_long = 0x1_0000_0000_0000_0000_0000_0000_0000_0000; // #error(S007): the integer literal is too large (more than 128 bits)
     _ = big;
     _ = neg;
     _ = odd;

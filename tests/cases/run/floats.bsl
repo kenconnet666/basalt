@@ -5,7 +5,8 @@
 // #output: ok   f32 的最短写法
 // #output: ok   随机的位：写出来读回来一样
 // #output: ok   定点小数按精确的二进制值舍入
-// #output: 4 passed, 0 failed
+// #output: ok   解析：最近的那个、一样近取偶数、f32 直接舍入
+// #output: 5 passed, 0 failed
 import std.fmt;
 import std.io;
 import std.mem;
@@ -104,6 +105,43 @@ test "随机的位：写出来读回来一样" {
         const t = try fmt.buf_print(&buf, $"{h}");
         try #expect(#bit_cast(u32, try fmt.parse_f32(t)) == #trunc(u32, x >> 32));
     }
+}
+
+fn bits64(s: []const u8) !u64 {
+    return #bit_cast(u64, try fmt.parse_f64(s));
+}
+
+fn bits32(s: []const u8) !u32 {
+    return #bit_cast(u32, try fmt.parse_f32(s));
+}
+
+test "解析：最近的那个、一样近取偶数、f32 直接舍入" {
+    try #expect(try bits64("0.1") == 0x3fb999999999999a);
+    try #expect(try bits64("-0") == 0x8000000000000000);
+    try #expect(try bits64("1e23") == 0x44b52d02c7e14af6); // 超出精确乘除的范围：Eisel-Lemire
+    try #expect(try bits64("9007199254740993") == 0x4340000000000000); // 恰好在中间：取偶数
+    try #expect(try bits64("9007199254740995") == 0x4340000000000002);
+    try #expect(try bits64("2.2250738585072013e-308") == 0x0010000000000000); // 舍入完正好是最小的规格化数
+    try #expect(try bits64("2.2250738585072011e-308") == 0x000fffffffffffff);
+    try #expect(try bits64("4.9406564584124654e-324") == 1);
+    try #expect(try bits64("2.4703282292062327e-324") == 0); // 不到最小的非规格化数的一半
+    try #expect(try bits64("2.4703282292062328e-324") == 1);
+    try #expect(try bits64("1.7976931348623157e308") == 0x7fefffffffffffff);
+    try #expect(try bits64("1.7976931348623159e308") == 0x7ff0000000000000); // 过了最大值和无穷的中点
+    try #expect(try bits64("1e-400") == 0 and try bits64("-1e999999999999") == 0xfff0000000000000);
+    try #expect(try bits64("0.1000000000000000055511151231257827021181583404541015625") == 0x3fb999999999999a); // 很多位
+    try #expect(try bits64("9007199254740993.0000000000000000001") == 0x4340000000000001); // 截断以后拿不准：走 C 的 strtod
+    try #expect(try bits64(".5") == 0x3fe0000000000000 and try bits64("5.") == 0x4014000000000000 and try bits64("+1E+2") == 0x4059000000000000);
+    try #expect(try bits32("3.14") == 0x4048f5c3);
+    try #expect(try bits32("1.0000000596046448") == 0x3f800001); // 先到 f64 再转 f32 会二次舍入成 1.0
+    try #expect(try bits32("1.00000005960464477550") == 0x3f800001); // 截断以后拿不准：走 C 的 strtof
+    try #expect(try bits32("3.4028235677973366e38") == 0x7f7fffff and try bits32("3.4028236e38") == 0x7f800000);
+    try #expect(try bits32("1.4e-45") == 1 and try bits32("7e-46") == 0);
+    try #expect_error(error.invalid_number, fmt.parse_f64(""));
+    try #expect_error(error.invalid_number, fmt.parse_f64("."));
+    try #expect_error(error.invalid_number, fmt.parse_f64("1e"));
+    try #expect_error(error.invalid_number, fmt.parse_f64("1.2.3"));
+    try #expect_error(error.invalid_number, fmt.parse_f64(" 1"));
 }
 
 test "定点小数按精确的二进制值舍入" {

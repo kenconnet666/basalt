@@ -104,7 +104,7 @@ private:
     static unsigned width(const Type *t) {
         if (IntType *it = int_repr(t)) return it->bits;
         if (auto *s = dyn_cast<StructType>(t); s && s->backing) return s->backing->bits;
-        return 128;
+        return hir::kConstBits; // 没落地的常量
     }
     static bool is_signed(const Type *t) {
         if (IntType *it = int_repr(t)) return it->is_signed;
@@ -711,11 +711,12 @@ private:
         switch (c->cast) {
         case hir::CastKind::int_resize: case hir::CastKind::int_to_enum: {
             if (!need(v, CK::int_, c->span)) return {};
-            // 先得到准确的数值（129 位有符号），再看装不装得下
-            APInt exact = is_signed(from) ? fit(v.i, from).sext(129) : fit(v.i, from).zext(129);
+            // 先得到准确的数值（比没落地的常量还宽一位的有符号数），再看装不装得下
+            constexpr unsigned X = hir::kConstBits + 1;
+            APInt exact = is_signed(from) ? fit(v.i, from).sext(X) : fit(v.i, from).zext(X);
             unsigned w = width(to);
             bool sg = is_signed(to);
-            APInt lo = sg ? APInt::getSignedMinValue(w).sext(129) : APInt(129, 0), hi = sg ? APInt::getSignedMaxValue(w).sext(129) : APInt::getMaxValue(w).zext(129);
+            APInt lo = sg ? APInt::getSignedMinValue(w).sext(X) : APInt(X, 0), hi = sg ? APInt::getSignedMaxValue(w).sext(X) : APInt::getMaxValue(w).zext(X);
             if (c->checked && (exact.slt(lo) || exact.sgt(hi))) {
                 fail(c->span, "the value " + llvm::toString(exact, 10, true) + " doesn't fit in " + type_name(to));
                 return {};

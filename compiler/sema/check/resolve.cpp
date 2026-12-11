@@ -183,7 +183,7 @@ Type *Checker::alias_type(const Node *n) {
     }
 }
 
-// 没落地的常量按 128 位有符号；有类型的按它的符号扩到 128 位
+// 枚举成员的值先按 128 位存（标签最宽 128 位）：没落地的常量按有符号截到 128 位，有类型的按它的符号扩到 128 位
 APInt Checker::to128(const APInt &v, const Type *t) {
     if (IntType *it = int_repr(t); it && !it->is_signed) return v.zextOrTrunc(128);
     return v.sextOrTrunc(128);

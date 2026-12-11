@@ -1,0 +1,99 @@
+// 子进程（std.md 第 3.3 节，std/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
+// 程序找不到；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑
+// #test
+// #output: ok   阻塞版
+// #output: ok   事件版
+// #output: ok   找不到的程序
+// #output: 3 passed, 0 failed
+import builtin;
+import std.io;
+import std.mem;
+import std.testing;
+
+// 一段 shell 命令：Windows 是 cmd /c，Linux 是 sh -c
+fn shell(script_win: []const u8, script_sh: []const u8) [3][]const u8 {
+    if (builtin.os == .windows) {
+        return .{ "cmd.exe", "/c", script_win };
+    } else {
+        return .{ "sh", "-c", script_sh };
+    }
+}
+
+// 去掉行尾的 \r\n / \n
+fn trim(s: []const u8) []const u8 {
+    var n = s.len;
+    while (n > 0 and (s[n - 1] == '\n' or s[n - 1] == '\r' or s[n - 1] == ' ')) n -= 1;
+    return s[0..n];
+}
+
+fn exercise(fs: io.Io, a: mem.Allocator) !void {
+    // run：输出、错误、退出码
+    var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
+    var out = try io.process.run(fs, a, .{ .argv = &argv });
+    defer out.deinit(a);
+    try #expect(mem.eql(trim(out.stdout), "hello"));
+    try #expect(mem.eql(trim(out.stderr), "oops"));
+    try #expect(out.code == 3);
+
+    // 输出很多：两个管道一起读，不会卡住
+    var big = shell("for /l %i in (1,1,3000) do @echo line %i& echo err %i 1>&2", "i=0; while [ $i -lt 3000 ]; do echo line $i; echo err $i 1>&2; i=$((i+1)); done");
+    var lots = try io.process.run(fs, a, .{ .argv = &big });
+    defer lots.deinit(a);
+    try #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000);
+
+    // stdin 接管道：写进去、关掉，子进程原样写回来
+    const cat: []const []const u8 = if (builtin.os == .windows) &.{ "findstr", "^" } else &.{"cat"};
+    var child = try io.process.spawn(fs, .{ .argv = cat, .stdin = .pipe, .stdout = .pipe });
+    try child.stdin.?.write_all(fs, "piped text\n");
+    fs.close(child.stdin.?);
+    child.stdin = null;
+    var buf: [256]u8 = undefined;
+    var got: usize = 0;
+    while (true) {
+        const n = try child.stdout.?.read(fs, buf[got..]);
+        if (n == 0) break;
+        got += n;
+    }
+    fs.close(child.stdout.?);
+    try #expect(child.wait(fs) == 0);
+    try #expect(mem.eql(trim(buf[0..got]), "piped text"));
+
+    // cwd：在指定的目录里跑
+    const dir = if (builtin.os == .windows) "C:\\Windows" else "/tmp";
+    var pwd = shell("cd", "pwd");
+    var here = try io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir });
+    defer here.deinit(a);
+    try #expect(mem.eql(trim(here.stdout), dir));
+
+    // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
+    var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
+    var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });
+    long.kill(fs);
+    const code = long.wait(fs);
+    try #expect(code != 0);
+}
+
+test "阻塞版" {
+    try exercise(io.blocking(), testing.allocator());
+}
+
+fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
+    exercise(ev.io(), a) catch {
+        failed.* = true;
+    };
+}
+
+test "事件版" {
+    const a = testing.allocator();
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
+    var failed = false;
+    ev.run(evented_main, .{ &ev, a, &failed });
+    try #expect(!failed);
+}
+
+test "找不到的程序" {
+    const fs = io.blocking();
+    try #expect_error(error.not_found, io.process.spawn(fs, .{ .argv = &.{"no-such-program-basalt-test"} }));
+    try #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} }));
+}

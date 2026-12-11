@@ -101,6 +101,12 @@ pub const Io = interface {
     /// 发一些，返回发了几个
     fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize;
     fn close_socket(self: *Self, s: Socket) void;
+    /// 起子进程（process.bsl；管道的父进程这头用上面的 read / write / close）
+    fn process_spawn(self: *Self, cmd: *const Command) ProcessError!Child;
+    /// 等子进程结束、收掉它，返回退出码（不响应取消）
+    fn process_wait(self: *Self, c: *Child) u32;
+    /// 结束子进程和它起的进程
+    fn process_kill(self: *Self, c: *Child) void;
 };
 
 // ---------------------------------------------------------------- 在 Io 上的辅助
@@ -322,6 +328,21 @@ pub const Blocking = struct {
     pub fn close_socket(self: *Blocking, s: Socket) void {
         _ = self;
         close_sock(s);
+    }
+
+    pub fn process_spawn(self: *Blocking, cmd: *const Command) ProcessError!Child {
+        _ = self;
+        return spawn_child(cmd, false);
+    }
+
+    pub fn process_wait(self: *Blocking, c: *Child) u32 {
+        _ = self;
+        return wait_blocking(c);
+    }
+
+    pub fn process_kill(self: *Blocking, c: *Child) void {
+        _ = self;
+        kill_child(c);
     }
 };
 

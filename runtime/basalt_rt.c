@@ -1087,34 +1087,25 @@ ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len) {
 #endif
 }
 
-// std.fmt 的 parse_f64（第五批换成自己按 Eisel-Lemire 写的）：先按 [+-]数字[.数字][e[+-]数字]、inf、nan 查写法（strtod 认的更多：
-// 前导空白、十六进制……），再交给 strtod；太大是 ±inf、太小是 0（同 Rust 的 parse）
-bool bs_parse_f64(const uint8_t *s, size_t len, double *out) {
-    char buf[512];
-    if (!len || len >= sizeof buf) return false;
-    size_t i = s[0] == '+' || s[0] == '-' ? 1 : 0;
-    size_t rest = len - i;
-    if ((rest == 3 && !memcmp(s + i, "inf", 3)) || (rest == 3 && !memcmp(s + i, "nan", 3))) {
-        *out = s[i] == 'n' ? NAN : s[0] == '-' ? -INFINITY : INFINITY;
-        return true;
-    }
-    size_t digits = 0;
-    while (i < len && s[i] >= '0' && s[i] <= '9') i++, digits++;
-    if (i < len && s[i] == '.')
-        for (i++; i < len && s[i] >= '0' && s[i] <= '9'; i++) digits++;
-    if (!digits) return false;
-    if (i < len && (s[i] == 'e' || s[i] == 'E')) {
-        i++;
-        if (i < len && (s[i] == '+' || s[i] == '-')) i++;
-        size_t exp_digits = 0;
-        while (i < len && s[i] >= '0' && s[i] <= '9') i++, exp_digits++;
-        if (!exp_digits) return false;
-    }
-    if (i != len) return false;
+// std.io.process（Linux）：posix_spawnp 要的环境变量表（子进程跟着父进程的）
+#ifndef _WIN32
+extern char **environ;
+char **bs_environ(void) { return environ; }
+#else
+void *bs_environ(void) { return nullptr; }
+#endif
+
+// std.fmt 的 parse_f64 / parse_f32 的慢路：有效数字超过 19 位、截断以后 Eisel-Lemire 拿不准时（极少）来这，
+// 写法 std 里查过了（[+-]数字[.数字][e[+-]数字]）；strtod / strtof 是精确的（最近的那个，一样近取偶数），bits 是 32 时直接舍入到 float
+double bs_parse_float_slow(const uint8_t *s, size_t len, uint32_t bits) {
+    char small[512];
+    char *buf = len < sizeof small ? small : (char *)malloc(len + 1);
+    if (!buf) bs_panic("out of memory parsing a float", "?", 0);
     memcpy(buf, s, len);
     buf[len] = 0;
-    *out = strtod(buf, nullptr);
-    return true;
+    double v = bits == 32 ? (double)strtof(buf, nullptr) : strtod(buf, nullptr);
+    if (buf != small) free(buf);
+    return v;
 }
 
 // std.fmt 的 {v:.N}：定点小数，按精确的二进制值舍入（glibc 和 UCRT 的 printf 都是精确的）；v 是有限的、不是负的（符号、nan、inf 在 std.fmt 里处理）。

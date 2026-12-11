@@ -72,13 +72,14 @@ hir::Expr *Checker::shift_amount(hir::Expr *e, Type *lhs, bool saturating) {
     return e;
 }
 
-// 两个没落地的整数常量直接算（溢出 128 位报 S007）
+// 两个没落地的整数常量直接算（溢出 kConstBits 位报 S007）
 hir::Expr *Checker::fold_untyped(hir::BinOp op, hir::IntConst *a, hir::IntConst *b, Span span) {
     const APInt &x = a->value, &y = b->value;
     bool ov = false;
-    APInt r(128, 0);
+    constexpr unsigned W = hir::kConstBits;
+    APInt r(W, 0);
     switch (op) {
-    case hir::BinOp::add: case hir::BinOp::add_wrap: case hir::BinOp::add_sat: r = x.sadd_ov(y, ov); break; // 没落地：没有类型可饱和，按 128 位算
+    case hir::BinOp::add: case hir::BinOp::add_wrap: case hir::BinOp::add_sat: r = x.sadd_ov(y, ov); break; // 没落地：没有类型可饱和，按 kConstBits 位算
     case hir::BinOp::sub: case hir::BinOp::sub_wrap: case hir::BinOp::sub_sat: r = x.ssub_ov(y, ov); break;
     case hir::BinOp::mul: case hir::BinOp::mul_wrap: case hir::BinOp::mul_sat: r = x.smul_ov(y, ov); break;
     case hir::BinOp::div:
@@ -93,10 +94,10 @@ hir::Expr *Checker::fold_untyped(hir::BinOp op, hir::IntConst *a, hir::IntConst 
     case hir::BinOp::bor: r = x | y; break;
     case hir::BinOp::bxor: r = x ^ y; break;
     case hir::BinOp::shl: case hir::BinOp::shl_sat:
-        if (y.uge(127)) ov = true;
+        if (y.uge(W - 1)) ov = true;
         else r = x.sshl_ov(y, ov);
         break;
-    case hir::BinOp::shr: r = y.uge(127) ? (x.isNegative() ? APInt::getAllOnes(128) : APInt(128, 0)) : x.ashr(y); break;
+    case hir::BinOp::shr: r = y.uge(W - 1) ? (x.isNegative() ? APInt::getAllOnes(W) : APInt(W, 0)) : x.ashr(y); break;
     }
     if (ov) {
         D.error("S007", span, "the constant expression overflows");
@@ -808,7 +809,7 @@ hir::Expr *Checker::as_expr(const AsExpr *n) {
             return error_expr(n->span);
         }
         bool exact = false;
-        llvm::APSInt iv(128, false);
+        llvm::APSInt iv(hir::kConstBits, false);
         llvm::APFloat(v).convertToInteger(iv, llvm::APFloat::rmTowardZero, &exact);
         return coerce(P.make<hir::IntConst>(T.untyped_int(), n->span, iv), to);
     }

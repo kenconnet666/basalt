@@ -80,7 +80,12 @@ void bs_write_stdout(const uint8_t *ptr, size_t len); // 不带缓冲
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision); // std.fmt 的 {v:.N}
-bool bs_parse_f64(const uint8_t *s, size_t len, double *out);
+double bs_parse_float_slow(const uint8_t *s, size_t len, uint32_t bits); // std.fmt 解析浮点的慢路
+#ifndef _WIN32
+char **bs_environ(void); // std.io.process：给 posix_spawnp 的环境变量表
+#else
+void *bs_environ(void);
+#endif
 
 // ---------------------------------------------------------------- 哈希（#hash、@derive(.hash)、std 的容器；syntax.md 第 5.2 节）
 // 定长的值的哈希直接生成在 IR 里（乘法折叠，codegen/emit_ir.cpp 的 hash）；这里是种子和按内容的那个。

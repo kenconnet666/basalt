@@ -211,17 +211,17 @@ std::optional<APInt> Checker::const_int(const hir::Expr *e) {
     return std::nullopt;
 }
 
-// 没落地的整数常量是 128 位有符号的；比较放到 129 位上做（u128 的最大值在 128 位有符号里放不下）
+// 没落地的整数常量是 kConstBits 位有符号的（比最宽的类型 u128 / i128 宽）：类型的范围也扩到这么宽再比
 APInt Checker::min_of(const IntType *t) {
-    return t->is_signed ? APInt::getSignedMinValue(t->bits).sext(129) : APInt(129, 0);
+    return t->is_signed ? APInt::getSignedMinValue(t->bits).sext(hir::kConstBits) : APInt(hir::kConstBits, 0);
 }
 
 APInt Checker::max_of(const IntType *t) {
-    return t->is_signed ? APInt::getSignedMaxValue(t->bits).sext(129) : APInt::getMaxValue(t->bits).zext(129);
+    return t->is_signed ? APInt::getSignedMaxValue(t->bits).sext(hir::kConstBits) : APInt::getMaxValue(t->bits).zext(hir::kConstBits);
 }
 
-bool Checker::fits(const APInt &v128, const IntType *t) {
-    APInt v = v128.sext(129);
+bool Checker::fits(const APInt &c, const IntType *t) {
+    APInt v = c.getBitWidth() < hir::kConstBits ? c.sext(hir::kConstBits) : c;
     return v.sge(min_of(t)) && v.sle(max_of(t));
 }
 
