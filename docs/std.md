@@ -569,6 +569,8 @@ simd.each(8, xs, ys) |x, y| {
 
 ## 6. 官方包（不在 std 里，按需引用）
 
+`jsonrpc` / `lsp` / `mcp` 是用户 2026-12-11 提的、放进第十三批（自举）：协议会变、不是语言和系统离不开的，按第 0 节做成官方包、不进 std（自己定的归属）。
+
 | 包 | 内容 | 底层 | 许可 |
 |---|---|---|---|
 | `http` | HTTP/1.1 客户端和服务器、WebSocket（跑在 `Io` 上） | llhttp（Node.js 用的解析器） | MIT |
@@ -580,6 +582,9 @@ simd.each(8, xs, ys) |x, y| {
 | `audio` | 播放、录音、混音 | miniaudio | 公有领域 / MIT-0 |
 | `gpu` | Vulkan 绑定 | Vulkan-Headers、volk、VMA | Apache-2.0、MIT |
 | `window` | 窗口、输入、手柄（可选，引擎有自己的就不用） | SDL3 | zlib |
+| `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务） | 自己写（`std.json`） | 我们的 |
+| `lsp` | 写语言服务器：协议的类型（照官方的 metaModel.json 生成）、文档表（增量同步、UTF-16 的位置）、能力协商；basalt 自己的 LSP 和用 basalt 做的 DSL 都用它 | 自己写（`jsonrpc`） | 我们的 |
+| `mcp` | 写 MCP 服务器：工具 / 资源 / 提示的登记和分发（stdio） | 自己写（`jsonrpc`） | 我们的 |
 
 ## 7. 和热重载、调试的关系
 
