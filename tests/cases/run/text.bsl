@@ -1,5 +1,5 @@
-// std.core.text（std.md 第 5 节）：字素（UAX #29）、规范化（UAX #15）、完整的大小写映射和折叠、终端宽度（表从 UCD 17.0 生成）。
-// 官方的 GraphemeBreakTest（766 条）和 NormalizationTest（20034 条，NFC / NFD / NFKC / NFKD 四种）这版全过；这里只留各种规则的代表
+// std.core.text（std.md 第 5 节）：字素和词（UAX #29）、换行（UAX #14）、规范化（UAX #15）、完整的大小写映射和折叠、终端宽度（表从 UCD 17.0 生成）。
+// 官方的 GraphemeBreakTest（766 条）、WordBreakTest（1944 条）、LineBreakTest（19338 条）和 NormalizationTest（20034 条，NFC / NFD / NFKC / NFKD 四种）这版全过；这里只留各种规则的代表
 // #output: graphemes 7: é | 👨‍👩‍👧 | 🇨🇳 | 🇺🇸 | क्ष | CRLF | a
 // #output: nfc 2 3 nfd 18 6 hangul true
 // #output: case STRASSE İ→i̇ 3 fold true true false
@@ -7,6 +7,10 @@
 // #output: nfkc ffi25 ² 2 ガ nfkd 3
 // #output: turkic ıstanbul istanbul í İZİN general i
 // #output: width 4 1 2
+// #output: words The|quick|brown|fox|can’t|jump|32.3|feet|right segments 23
+// #output: lines The |quick |(“brown”) |fox |can’t |jump |32.3 |feet, |right?
+// #output: lines2 a!|b |$(12.35) |2,1234 |中|文|字。|「引」|x|——|y
+// #output: words2 étude|中|文|カタカナ|🇨🇳|🇺🇸|a_b
 import std.core.io;
 import std.core.mem;
 import std.core.text;
@@ -74,4 +78,66 @@ pub fn main() !void {
     io.println($"turkic {t1} {t2} {t3} {t4} general {t5}");
 
     io.println($"width {text.width("\u{4E2D}a\u{301}b")} {text.char_width(0x301) + 1} {text.char_width(0x1F600)}");
+    // 词边界：词、空白、标点各是一段，is_word 只留词；撇号、小数点在词 / 数里面不断开
+    var w = text.words("The quick (\u{201C}brown\u{201D}) fox can\u{2019}t jump 32.3 feet, right?");
+    var line = Line{};
+    var n: usize = 0;
+    while (w.next()) |seg| {
+        n += 1;
+        if (text.is_word(seg)) line.add(seg);
+    }
+    io.println($"words {line.text()} segments {n}");
+    // 组合记号跟着前面的字（WB4）、表意文字一个字一段、片假名连着、区域指示符两个一对、下划线连着字母
+    var w2 = text.words("e\u{301}tude \u{4E2D}\u{6587} \u{30AB}\u{30BF}\u{30AB}\u{30CA} \u{1F1E8}\u{1F1F3}\u{1F1FA}\u{1F1F8} a_b");
+    var line2 = Line{};
+    while (w2.next()) |seg| {
+        if (seg[0] != ' ') line2.add(seg);
+    }
+    io.println($"words2 {line2.text()}");
+    // 换行：空格后面能断；括号、引号、数里面不断；表意文字之间能断、句号和闭括号前面不断；硬换行之后必须断（!）
+    const l1 = breaks("The quick (\u{201C}brown\u{201D}) fox can\u{2019}t jump 32.3 feet, right?");
+    io.println($"lines {l1.text()}");
+    const l2 = breaks("a\nb $(12.35) 2,1234 \u{4E2D}\u{6587}\u{5B57}\u{3002}\u{300C}\u{5F15}\u{300D}x\u{2014}\u{2014}y");
+    io.println($"lines2 {l2.text()}");
+}
+
+// 用 | 连起来的几段（定长的缓冲，够用例用）
+const Line = struct {
+    buf: [256]u8 = undefined,
+    len: usize = 0,
+
+    fn add(self: *Line, s: []const u8) void {
+        if (self.len > 0) {
+            self.buf[self.len] = '|';
+            self.len += 1;
+        }
+        for (s) |c| {
+            self.buf[self.len] = c;
+            self.len += 1;
+        }
+    }
+
+    fn mark(self: *Line, c: u8) void {
+        self.buf[self.len] = c;
+        self.len += 1;
+    }
+
+    fn text(self: *const Line) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+// 按能换行的地方切开、用 | 连起来（必须断的写 !，换行符本身不写）
+fn breaks(s: []const u8) Line {
+    var line = Line{};
+    var it = text.line_breaks(s);
+    var start: usize = 0;
+    while (it.next()) |b| {
+        var seg = s[start..b.pos];
+        if (seg.len > 0 and seg[seg.len - 1] == '\n') seg = seg[0 .. seg.len - 1];
+        line.add(seg);
+        if (b.mandatory and b.pos < s.len) line.mark('!');
+        start = b.pos;
+    }
+    return line;
 }

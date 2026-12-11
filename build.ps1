@@ -41,7 +41,7 @@ if ($Test) {
         & $Exe test | Where-Object { $_ -notmatch '^ok ' }
         if ($LASTEXITCODE) { $Failed = 1 }
         Pop-Location
-        & $Exe test-cases --o2-again | Select-Object -Last 1 # “再过一遍 O2”的自查（llvm.md 第 7 节）
+        & $Exe test-cases --o2-again | Where-Object { $_ -notmatch '^ok ' } # “再过一遍 O2”的自查（llvm.md 第 7 节）；没过的、跳过的和汇总都留着
         if ($LASTEXITCODE) { $Failed = 1 }
         $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb

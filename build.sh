@@ -26,7 +26,7 @@ if [ "$test" = 1 ]; then
         "./build/$preset/basalt" test-cases || failed=1
         "./build/$preset/basalt" check --deny-warnings || failed=1 # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         "./build/$preset/basalt" test | grep -v '^ok ' || failed=1 # pipefail：测试没过时整条是失败
-        "./build/$preset/basalt" test-cases --o2-again | tail -n 1 || failed=1
+        "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || failed=1 # 没过的、跳过的和汇总都留着
         python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" || failed=1
     fi
     exit $failed

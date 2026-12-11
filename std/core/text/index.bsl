@@ -5,6 +5,10 @@
     while (it.next()) |cp| { … }               // 码点；不合法的字节给 U+FFFD
     var g = text.graphemes(s);
     while (g.next()) |cluster| { … }           // 字素（用户看到的“一个字”，UAX #29）
+    var w = text.words(s);
+    while (w.next()) |seg| if (text.is_word(seg)) { … }   // 词边界（UAX #29；词、空白、标点各是一段）
+    var lb = text.line_breaks(s);
+    while (lb.next()) |b| { … }                // 能换行的地方 b.pos、必须换行的 b.mandatory（UAX #14）
     const n = try text.normalize(a, s, .nfc);   // 规范化（UAX #15：.nfc / .nfd / .nfkc / .nfkd）
     const low = try text.to_lower(a, s);        // 完整的大小写映射（ß → SS 这类一对多的也对；土耳其语的是 to_lower_turkic）
     if (text.eql_fold(x, y)) { … }              // 不分大小写地比（大小写折叠，不分配）
@@ -157,6 +161,8 @@ pub fn eql_ignore_case_ascii(a: []const u8, b: []const u8) bool {
 // ---------------------------------------------------------------- 表（tools/gen_ucd.py 的格式）
 
 const gcb_table = #embed_file("gcb.bin");
+const wb_table = #embed_file("wb.bin");
+const lb_table = #embed_file("lb.bin");
 const width_table = #embed_file("width.bin");
 const ccc_table = #embed_file("ccc.bin");
 const decomp_table = #embed_file("decomp.bin");
@@ -400,6 +406,371 @@ pub fn count_graphemes(s: []const u8) usize {
     var n: usize = 0;
     while (g.next()) |_| n += 1;
     return n;
+}
+
+// ---------------------------------------------------------------- 词（UAX #29 的词边界）
+
+// 词的断开属性（gen_ucd.py 的 WB）；第 5 位是 Extended_Pictographic
+const wb_cr: u32 = 1;
+const wb_lf: u32 = 2;
+const wb_newline: u32 = 3;
+const wb_extend: u32 = 4;
+const wb_zwj: u32 = 5;
+const wb_ri: u32 = 6;
+const wb_format: u32 = 7;
+const wb_katakana: u32 = 8;
+const wb_hebrew: u32 = 9;
+const wb_aletter: u32 = 10;
+const wb_single_quote: u32 = 11;
+const wb_double_quote: u32 = 12;
+const wb_midnumlet: u32 = 13;
+const wb_midletter: u32 = 14;
+const wb_midnum: u32 = 15;
+const wb_numeric: u32 = 16;
+const wb_extendnumlet: u32 = 17;
+const wb_wsegspace: u32 = 18;
+const wb_none: u32 = 0xFF; // 开头 / 末尾外面
+
+fn wb_raw(cp: u32) u32 {
+    if (cp < 0x80) { // ASCII 走快路
+        if ((cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z')) return wb_aletter;
+        if (cp >= '0' and cp <= '9') return wb_numeric;
+    }
+    return range_value(wb_table, cp);
+}
+
+fn wb_of(cp: u32) u32 {
+    return wb_raw(cp) & 31;
+}
+
+fn wb_ignorable(p: u32) bool {
+    return p == wb_extend or p == wb_format or p == wb_zwj;
+}
+
+fn wb_ahletter(p: u32) bool {
+    return p == wb_aletter or p == wb_hebrew;
+}
+
+fn wb_midnumletq(p: u32) bool {
+    return p == wb_midnumlet or p == wb_single_quote;
+}
+
+// 以 end 结尾的那个码点的开头
+fn cp_start_before(s: []const u8, end: usize) usize {
+    var j = end - 1;
+    var n: usize = 0;
+    while (j > 0 and n < 3 and s[j] & 0xC0 == 0x80) {
+        j -= 1;
+        n += 1;
+    }
+    return j;
+}
+
+// 往回看的“有效”字符（WB4：跟在别的字符后面的 Extend / Format / ZWJ 当作没有；
+// 开头、CR / LF / Newline 后面紧跟着的吸不住，按它自己算）：结尾在 end 之前的那个的属性和开头
+const WbAt = struct {
+    p: u32,
+    start: usize,
+};
+
+fn wb_back(s: []const u8, end: usize) WbAt {
+    var j = end;
+    while (j > 0) {
+        const st = cp_start_before(s, j);
+        const p = wb_of(decode(s[st..j]).cp);
+        if (!wb_ignorable(p) or st == 0) return .{ .p = p, .start = st };
+        const before = wb_of(decode(s[cp_start_before(s, st)..st]).cp);
+        if (before == wb_cr or before == wb_lf or before == wb_newline) return .{ .p = p, .start = st };
+        j = st;
+    }
+    return .{ .p = wb_none, .start = 0 };
+}
+
+// 从 at 开始的字符后面的“有效”字符（跳过吸在它后面的 Extend / Format / ZWJ）的属性
+fn wb_after(s: []const u8, at: usize) u32 {
+    var i = at + decode(s[at..]).len;
+    while (i < s.len) {
+        const d = decode(s[i..]);
+        const p = wb_of(d.cp);
+        if (!wb_ignorable(p)) return p;
+        i += d.len;
+    }
+    return wb_none;
+}
+
+// 在 i（码点的开头，0 < i < s.len）断不断：UAX #29 的 WB3～WB999
+fn word_break_at(s: []const u8, i: usize) bool {
+    const raw_prev = decode(s[cp_start_before(s, i)..i]).cp;
+    const raw_next = decode(s[i..]).cp;
+    const pa = wb_of(raw_prev);
+    const b = wb_of(raw_next);
+    if (pa == wb_cr and b == wb_lf) return false; // WB3
+    if (pa == wb_newline or pa == wb_cr or pa == wb_lf) return true; // WB3a
+    if (b == wb_newline or b == wb_cr or b == wb_lf) return true; // WB3b
+    if (pa == wb_zwj and (wb_raw(raw_next) & 32) != 0) return false; // WB3c
+    if (pa == wb_wsegspace and b == wb_wsegspace) return false; // WB3d
+    if (wb_ignorable(b)) return false; // WB4
+    const prev = wb_back(s, i);
+    const a = prev.p;
+    if (wb_ahletter(a) and wb_ahletter(b)) return false; // WB5
+    if (wb_ahletter(a) and (b == wb_midletter or wb_midnumletq(b)) and wb_ahletter(wb_after(s, i))) return false; // WB6
+    const a2 = if (prev.start > 0) wb_back(s, prev.start).p else wb_none;
+    if (wb_ahletter(a2) and (a == wb_midletter or wb_midnumletq(a)) and wb_ahletter(b)) return false; // WB7
+    if (a == wb_hebrew and b == wb_single_quote) return false; // WB7a
+    if (a == wb_hebrew and b == wb_double_quote and wb_after(s, i) == wb_hebrew) return false; // WB7b
+    if (a2 == wb_hebrew and a == wb_double_quote and b == wb_hebrew) return false; // WB7c
+    if (a == wb_numeric and b == wb_numeric) return false; // WB8
+    if (wb_ahletter(a) and b == wb_numeric) return false; // WB9
+    if (a == wb_numeric and wb_ahletter(b)) return false; // WB10
+    if (a2 == wb_numeric and (a == wb_midnum or wb_midnumletq(a)) and b == wb_numeric) return false; // WB11
+    if (a == wb_numeric and (b == wb_midnum or wb_midnumletq(b)) and wb_after(s, i) == wb_numeric) return false; // WB12
+    if (a == wb_katakana and b == wb_katakana) return false; // WB13
+    if ((wb_ahletter(a) or a == wb_numeric or a == wb_katakana or a == wb_extendnumlet) and b == wb_extendnumlet) return false; // WB13a
+    if (a == wb_extendnumlet and (wb_ahletter(b) or b == wb_numeric or b == wb_katakana)) return false; // WB13b
+    if (a == wb_ri and b == wb_ri) { // WB15 / WB16：区域指示符两个一对
+        var n: usize = 0;
+        var at = prev;
+        while (at.p == wb_ri) {
+            n += 1;
+            if (at.start == 0) break;
+            at = wb_back(s, at.start);
+        }
+        return n % 2 == 0;
+    }
+    return true; // WB999
+}
+
+// 一段一段地走（词、空白、标点各自是段，同 ICU 的词边界、Rust 的 split_word_bounds）；
+// 只要词的用 is_word(seg) 筛
+pub const Words = struct {
+    s: []const u8,
+    pos: usize = 0,
+
+    pub fn next(self: *Words) ?[]const u8 {
+        if (self.pos >= self.s.len) return null;
+        const start = self.pos;
+        var i = start + decode(self.s[start..]).len;
+        while (i < self.s.len and !word_break_at(self.s, i)) i += decode(self.s[i..]).len;
+        self.pos = i;
+        return self.s[start..i];
+    }
+};
+
+pub fn words(s: []const u8) Words {
+    return .{ .s = s };
+}
+
+// 这一段是不是词：有字母、数字、片假名、表意文字这类（不是空白、标点、符号的段）
+pub fn is_word(seg: []const u8) bool {
+    var it = chars(seg);
+    while (it.next()) |cp| {
+        const c = category(cp);
+        if (c == .lu or c == .ll or c == .lt or c == .lm or c == .lo or c == .nd or c == .nl or c == .no or c == .mc) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- 换行（UAX #14）
+
+// 换行的类（顺序同 gen_ucd.py 的 LB；LB1 生成时已经解析好：AI / SG / XX 算 AL、SA 算 CM 或 AL、CJ 算 NS）
+const Lb = enum(u8) {
+    al, bk, cr, lf, nl, sp, zw, zwj, cm, wj, gl, cl, cp, ex, is, sy, op, qu, ns, b2,
+    ba, bb, hy, hh, cb, in, nu, pr, po, hl, id, eb, em, jl, jv, jt, h2, h3, ri, ak,
+    ap, as_, vf, vi,
+    none, // 开头之前（sot）、末尾之后（eot）
+};
+
+// 一个单位：基字符加上挂在它后面的 CM / ZWJ（LB9），按基字符的类算；没挂上的 CM / ZWJ 算 AL（LB10）
+const LbUnit = struct {
+    start: usize,
+    end: usize,
+    c: Lb,
+    ea: bool = false, // $EastAsian（East_Asian_Width 是 F / W / H）
+    pict: bool = false, // Extended_Pictographic
+    cn: bool = false, // 没分配的码点（LB30b）
+    pi: bool = false, // 一般类别 Pi / Pf（LB15a、LB15b、LB19）
+    pf: bool = false,
+    circle: bool = false, // U+25CC 虚线圆（LB28a 的 ◌）
+    zwj_end: bool = false, // 最后一个码点是 ZWJ（LB8a）
+};
+
+fn lb_raw(cp: u32) u32 {
+    if ((cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z')) return 0; // AL
+    return range_value(lb_table, cp);
+}
+
+fn lb_unit(s: []const u8, at: usize) LbUnit {
+    if (at >= s.len) return .{ .start = at, .end = at, .c = .none };
+    const d = decode(s[at..]);
+    const v = lb_raw(d.cp);
+    const base = (v & 63) as u8 as Lb;
+    var u = LbUnit{ .start = at, .end = at + d.len, .c = base, .ea = (v >> 6) & 1 == 1, .pict = (v >> 7) & 1 == 1 };
+    u.zwj_end = base == .zwj;
+    if (base == .cm or base == .zwj) { // LB10：当 U+0041 A
+        u.c = .al;
+        u.ea = false;
+        u.pict = false;
+    } else if (base == .qu) {
+        const g = category(d.cp);
+        u.pi = g == .pi;
+        u.pf = g == .pf;
+    } else if (d.cp == 0x25CC) {
+        u.circle = true;
+    } else if (u.pict) {
+        u.cn = category(d.cp) == .cn;
+    }
+    if (base == .bk or base == .cr or base == .lf or base == .nl or base == .sp or base == .zw) return u;
+    while (u.end < s.len) { // LB9
+        const e = decode(s[u.end..]);
+        const c = (lb_raw(e.cp) & 63) as u8 as Lb;
+        if (c != .cm and c != .zwj) break;
+        u.end += e.len;
+        u.zwj_end = c == .zwj;
+    }
+    return u;
+}
+
+fn lb_in(c: Lb, set: []const Lb) bool {
+    for (set) |x| {
+        if (c == x) return true;
+    }
+    return false;
+}
+
+// 能换行的地方：pos 前面能断；mandatory 是必须断（硬换行之后，末尾也算，LB3）
+pub const Break = struct {
+    pos: usize,
+    mandatory: bool,
+};
+
+// 一个一个地给出能换行的地方（UAX #14 的默认规则 LB2～LB31，Unicode 17）。不分配：往前的上下文记在状态里，
+// 往后最多看两个单位（LB15b、LB15c、LB19a、LB25、LB28a）。东亚的属性、类的解析照默认的来（不按语言定制）
+pub const LineBreaks = struct {
+    s: []const u8,
+    u: LbUnit = .{ .start = 0, .end = 0, .c = .none }, // 上一个单位：下一个断点在它后面找
+    started: bool = false,
+    done: bool = false,
+    pp: Lb = .none, // u 前面那个单位的类（none 是 sot）
+    pp_ea: bool = false,
+    pp_circle: bool = false,
+    before_sp: Lb = .none, // 到 u 为止最后一个不是 SP 的单位的类（SP* 的规则：LB8、LB14、LB16、LB17）
+    open_quote: bool = false, // 那个单位是 LB15a 的开引号（Pi 的 QU，前面是 sot / BK / CR / LF / NL / OP / QU / GL / SP / ZW）
+    num: u8 = 0, // LB25：1 是在 NU (SY | IS)* 里，2 是 NU (SY | IS)* (CL | CP) 之后
+    ri: usize = 0, // 到 u 为止连着的 RI 单位的个数（LB30a）
+
+    pub fn next(self: *LineBreaks) ?Break {
+        if (self.done or self.s.len == 0) return null;
+        if (!self.started) {
+            self.started = true;
+            self.u = lb_unit(self.s, 0);
+            self.note(self.u, .none);
+        }
+        while (self.u.end < self.s.len) {
+            const v = lb_unit(self.s, self.u.end);
+            const r = self.rule(v);
+            self.note(v, self.u.c);
+            self.pp = self.u.c;
+            self.pp_ea = self.u.ea;
+            self.pp_circle = self.u.circle;
+            self.u = v;
+            if (r != 0) return .{ .pos = v.start, .mandatory = r == 2 };
+        }
+        self.done = true;
+        return .{ .pos = self.s.len, .mandatory = true }; // LB3
+    }
+
+    // 走到 v（它前面的单位的类是 before，开头是 none）：更新往前看的状态
+    fn note(self: *LineBreaks, v: LbUnit, before: Lb) void {
+        if (v.c != .sp) {
+            self.before_sp = v.c;
+            self.open_quote = v.c == .qu and v.pi and lb_in(before, &.{ .none, .bk, .cr, .lf, .nl, .op, .qu, .gl, .sp, .zw });
+        }
+        if (v.c == .nu) {
+            self.num = 1;
+        } else if (self.num == 1 and (v.c == .sy or v.c == .is)) {
+            self.num = 1;
+        } else if (self.num == 1 and (v.c == .cl or v.c == .cp)) {
+            self.num = 2;
+        } else {
+            self.num = 0;
+        }
+        self.ri = if (v.c == .ri) (if (before == .ri) self.ri + 1 else 1) else 0;
+    }
+
+    // u 和 v 之间：0 不断、1 能断、2 必须断（规则按 UAX #14 第 6 节的顺序，先对上的算）
+    fn rule(self: *const LineBreaks, v: LbUnit) u8 {
+        const s = self.s;
+        const u = self.u;
+        const a = u.c;
+        const b = v.c;
+        if (a == .bk) return 2; // LB4
+        if (a == .cr and b == .lf) return 0; // LB5
+        if (a == .cr or a == .lf or a == .nl) return 2;
+        if (b == .bk or b == .cr or b == .lf or b == .nl) return 0; // LB6
+        if (b == .sp or b == .zw) return 0; // LB7
+        const last = if (a == .sp) self.before_sp else a; // 跳过空格往前看的那个（X SP* 的规则）
+        if (last == .zw) return 1; // LB8
+        if (u.zwj_end) return 0; // LB8a
+        if (a == .wj or b == .wj) return 0; // LB11
+        if (a == .gl) return 0; // LB12
+        if (b == .gl and !lb_in(a, &.{ .sp, .ba, .hy, .hh })) return 0; // LB12a
+        if (lb_in(b, &.{ .cl, .cp, .ex, .sy })) return 0; // LB13
+        if (last == .op) return 0; // LB14
+        if (self.open_quote) return 0; // LB15a
+        if (b == .qu and v.pf and lb_in(lb_unit(s, v.end).c, &.{ .sp, .gl, .wj, .cl, .qu, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw, .none })) return 0; // LB15b
+        if (a == .sp and b == .is and lb_unit(s, v.end).c == .nu) return 1; // LB15c
+        if (b == .is) return 0; // LB15d
+        if ((last == .cl or last == .cp) and b == .ns) return 0; // LB16
+        if (last == .b2 and b == .b2) return 0; // LB17
+        if (a == .sp) return 1; // LB18
+        if (b == .qu and !v.pi) return 0; // LB19
+        if (a == .qu and !u.pf) return 0;
+        if (b == .qu and !u.ea) return 0; // LB19a
+        if (b == .qu and !lb_unit(s, v.end).ea) return 0;
+        if (a == .qu and !v.ea) return 0;
+        if (a == .qu and (self.pp == .none or !self.pp_ea)) return 0;
+        if (a == .cb or b == .cb) return 1; // LB20
+        if ((a == .hy or a == .hh) and (b == .al or b == .hl) and lb_in(self.pp, &.{ .none, .bk, .cr, .lf, .nl, .sp, .zw, .cb, .gl })) return 0; // LB20a
+        if (lb_in(b, &.{ .ba, .hh, .hy, .ns }) or a == .bb) return 0; // LB21
+        if (self.pp == .hl and (a == .hy or a == .hh) and b != .hl) return 0; // LB21a
+        if (a == .sy and b == .hl) return 0; // LB21b
+        if (b == .in) return 0; // LB22
+        const a_letter = a == .al or a == .hl;
+        const b_letter = b == .al or b == .hl;
+        if ((a_letter and b == .nu) or (a == .nu and b_letter)) return 0; // LB23
+        if (a == .pr and lb_in(b, &.{ .id, .eb, .em })) return 0; // LB23a
+        if (lb_in(a, &.{ .id, .eb, .em }) and b == .po) return 0;
+        if (((a == .pr or a == .po) and b_letter) or (a_letter and (b == .pr or b == .po))) return 0; // LB24
+        if (self.num == 2 and (b == .po or b == .pr)) return 0; // LB25：NU (SY | IS)* (CL | CP) × (PO | PR)
+        if (self.num == 1 and (b == .po or b == .pr or b == .nu)) return 0; // NU (SY | IS)* × (PO | PR | NU)
+        if ((a == .po or a == .pr) and b == .op) {
+            const w = lb_unit(s, v.end);
+            if (w.c == .nu or (w.c == .is and lb_unit(s, w.end).c == .nu)) return 0;
+        }
+        if ((a == .po or a == .pr or a == .hy or a == .is) and b == .nu) return 0;
+        if (a == .jl and lb_in(b, &.{ .jl, .jv, .h2, .h3 })) return 0; // LB26
+        if ((a == .jv or a == .h2) and (b == .jv or b == .jt)) return 0;
+        if ((a == .jt or a == .h3) and b == .jt) return 0;
+        const korean: []const Lb = &.{ .jl, .jv, .jt, .h2, .h3 };
+        if ((lb_in(a, korean) and b == .po) or (a == .pr and lb_in(b, korean))) return 0; // LB27
+        if (a_letter and b_letter) return 0; // LB28
+        const a_ak = a == .ak or a == .as_ or u.circle; // LB28a
+        const b_ak = b == .ak or b == .as_ or v.circle;
+        if (a == .ap and b_ak) return 0;
+        if (a_ak and (b == .vf or b == .vi)) return 0;
+        if ((self.pp == .ak or self.pp == .as_ or self.pp_circle) and a == .vi and (b == .ak or v.circle)) return 0;
+        if (a_ak and b_ak and lb_unit(s, v.end).c == .vf) return 0;
+        if (a == .is and b_letter) return 0; // LB29
+        if ((a_letter or a == .nu) and b == .op and !v.ea) return 0; // LB30
+        if (a == .cp and !u.ea and (b_letter or b == .nu)) return 0;
+        if (a == .ri and b == .ri and self.ri % 2 == 1) return 0; // LB30a
+        if (b == .em and (a == .eb or (u.pict and u.cn))) return 0; // LB30b
+        return 1; // LB31
+    }
+};
+
+pub fn line_breaks(s: []const u8) LineBreaks {
+    return .{ .s = s };
 }
 
 // ---------------------------------------------------------------- 规范化（UAX #15）

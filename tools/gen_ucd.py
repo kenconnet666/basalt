@@ -2,7 +2,7 @@
 # 用法：python tools/gen_ucd.py（在仓库根目录跑）；UCD 的文件下载到 basalt-out/ucd-<版本>/（不进 git），生成的表进 git。
 #
 # 表都是小端的二进制，三种格式：
-# - 区间表（gcb / width / ccc / gc / script）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
+# - 区间表（gcb / wb / lb / width / ccc / gc / script）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
 # - 映射表（decomp / kdecomp / lower / upper / fold）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
@@ -20,6 +20,10 @@ FILES = {
     'CaseFolding.txt': 'CaseFolding.txt',
     'GraphemeBreakProperty.txt': 'auxiliary/GraphemeBreakProperty.txt',
     'GraphemeBreakTest.txt': 'auxiliary/GraphemeBreakTest.txt',
+    'WordBreakProperty.txt': 'auxiliary/WordBreakProperty.txt',
+    'WordBreakTest.txt': 'auxiliary/WordBreakTest.txt',
+    'LineBreak.txt': 'LineBreak.txt',
+    'LineBreakTest.txt': 'auxiliary/LineBreakTest.txt',
     'NormalizationTest.txt': 'NormalizationTest.txt',
     'emoji-data.txt': 'emoji/emoji-data.txt',
     'Scripts.txt': 'Scripts.txt',
@@ -32,6 +36,22 @@ GCB = {'Other': 0, 'CR': 1, 'LF': 2, 'Control': 3, 'Extend': 4, 'ZWJ': 5, 'Regio
        'SpacingMark': 8, 'L': 9, 'V': 10, 'T': 11, 'LV': 12, 'LVT': 13}
 EXT_PICT = 1 << 4
 INCB = {'Consonant': 1 << 5, 'Linker': 2 << 5, 'Extend': 3 << 5}
+
+# 词的断开属性（UAX #29）：值的低 5 位；第 5 位是 Extended_Pictographic（WB3c 用）
+WB = {'Other': 0, 'CR': 1, 'LF': 2, 'Newline': 3, 'Extend': 4, 'ZWJ': 5, 'Regional_Indicator': 6, 'Format': 7,
+      'Katakana': 8, 'Hebrew_Letter': 9, 'ALetter': 10, 'Single_Quote': 11, 'Double_Quote': 12, 'MidNumLet': 13,
+      'MidLetter': 14, 'MidNum': 15, 'Numeric': 16, 'ExtendNumLet': 17, 'WSegSpace': 18}
+WB_EXT_PICT = 1 << 5
+
+# 换行的类（UAX #14）：LB1 在这里就解析好（AI / SG / XX → AL、SA → Mn / Mc 的是 CM 别的是 AL、CJ → NS），
+# 值的低 6 位是下面的下标（顺序和 std.core.text 的 Lb 一样）；第 6 位是 $EastAsian（East_Asian_Width 是 F / W / H），第 7 位是 Extended_Pictographic
+LB = ['AL', 'BK', 'CR', 'LF', 'NL', 'SP', 'ZW', 'ZWJ', 'CM', 'WJ', 'GL', 'CL', 'CP', 'EX', 'IS', 'SY', 'OP', 'QU', 'NS', 'B2',
+      'BA', 'BB', 'HY', 'HH', 'CB', 'IN', 'NU', 'PR', 'PO', 'HL', 'ID', 'EB', 'EM', 'JL', 'JV', 'JT', 'H2', 'H3', 'RI', 'AK',
+      'AP', 'AS', 'VF', 'VI']
+LB_EA = 1 << 6
+LB_PICT = 1 << 7
+# 没列出的码点是 XX / N：文件头注释里说的未分配的默认区间（ID / PR / W）文件里都写明了（Cn 的那些行），
+# 不再另外套一遍（套了反而错：LineBreakTest 把 <reserved-1F8FF> 当 XX）
 
 # 一般类别：值是下面的下标（0 是 Cn，没分配的码点不在表里）；顺序和 std.core.text.Category 一样
 GC = ['Cn', 'Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Mn', 'Mc', 'Me', 'Nd', 'Nl', 'No', 'Pc', 'Pd', 'Ps', 'Pe', 'Pi', 'Pf', 'Po',
@@ -140,6 +160,47 @@ def main():
             for c in range(lo, hi + 1):
                 gcb[c] = gcb.get(c, 0) | INCB[f[2]]
 
+    # 词：WordBreakProperty + emoji 的 Extended_Pictographic
+    wb = {}
+    for f in lines('WordBreakProperty.txt'):
+        lo, hi = cp_range(f[0])
+        for c in range(lo, hi + 1):
+            wb[c] = WB[f[1]]
+    for f in lines('emoji-data.txt'):
+        if f[1] == 'Extended_Pictographic':
+            lo, hi = cp_range(f[0])
+            for c in range(lo, hi + 1):
+                wb[c] = wb.get(c, 0) | WB_EXT_PICT
+
+    # 换行：LineBreak、East_Asian_Width 的 F / W / H、Extended_Pictographic
+    raw_lb = {}
+    for f in lines('LineBreak.txt'):
+        lo, hi = cp_range(f[0])
+        for c in range(lo, hi + 1):
+            raw_lb[c] = f[1]
+    east_asian = set()
+    for f in lines('EastAsianWidth.txt'):
+        if f[1] in ('F', 'W', 'H'):
+            lo, hi = cp_range(f[0])
+            east_asian.update(range(lo, hi + 1))
+    pict = set()
+    for f in lines('emoji-data.txt'):
+        if f[1] == 'Extended_Pictographic':
+            lo, hi = cp_range(f[0])
+            pict.update(range(lo, hi + 1))
+    lb = {}
+    for c in set(raw_lb) | east_asian | pict:
+        v = raw_lb.get(c, 'XX')
+        if v in ('AI', 'SG', 'XX'):
+            v = 'AL'
+        elif v == 'SA':
+            v = 'CM' if c in data and data[c][2] in ('Mn', 'Mc') else 'AL'
+        elif v == 'CJ':
+            v = 'NS'
+        val = LB.index(v) | (LB_EA if c in east_asian else 0) | (LB_PICT if c in pict else 0)
+        if val:
+            lb[c] = val
+
     # 终端里的宽度：值 1 是零宽（组合符号 Mn / Me、格式字符 Cf 除了软连字符、谚文的中声和终声），值 2 是占两列（东亚宽度 W / F），
     # 没列的占一列；控制字符在代码里判（C0、C1 是零宽）
     width = {}
@@ -242,6 +303,8 @@ def main():
         'gc.bin': write_ranges('gc.bin', gc),
         'script.bin': write_ranges('script.bin', script),
         'gcb.bin': write_ranges('gcb.bin', gcb),
+        'wb.bin': write_ranges('wb.bin', wb),
+        'lb.bin': write_ranges('lb.bin', lb),
         'width.bin': write_ranges('width.bin', width),
         'ccc.bin': write_ranges('ccc.bin', ccc),
         'decomp.bin': write_map('decomp.bin', decomp),
