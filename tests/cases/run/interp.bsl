@@ -4,7 +4,7 @@
 // #output: [    42] [42    ] [  42  ] [000042] [2a] [###2A] [-7] [+5] [3.14159] [true]
 // #output: [ab   ] [  ab] [abc] [x] {x} q
 // #output: big: 18446744073709551615 -9223372036854775808 100000000000000000000 1e+21 -0.5 nan inf
-// #output: float: 3.14 0.1 3.140 1e-07
+// #output: float: 3.14 0.1 3.140 1e-7
 // #output: enum: green error: bad
 // #output: point: (1, -2)
 // #output: buffer: n=7 ok=true

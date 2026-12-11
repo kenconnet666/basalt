@@ -1,13 +1,15 @@
 //! 格式化（docs/std.md 第 5 节、syntax.md 第 15 节）：插值字符串 $"…" 的实现。$"…" 的类型是 Interp（编译器认），
 //! 交给收它的 inline fn（io.print、w.print）贴进来，#write(w, s) 展开成一串写入：字面的一段 w.write(…)，洞按类型调这里的 write_*，
 //! 格式（{x:>8}、{avg:.2}、{n:08x}）编译期拆成 Spec。输出不看区域设置（小数点永远是 .）；NaN / 无穷写成 nan / inf。
-//! 浮点现在借 C 的 snprintf 找最短的、读回来一样的写法（第五批换成 Ryu）。
+//! 浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
+//! （2.675 其实是 2.67499…，.2 得 2.67），借运行时里 C 的 snprintf（自己定的：Ryu 的定点版要上百 KB 的表）。
 //! 写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_f64 在 parse.bsl（分开放：用到才检查、才生成）。
 
 import std.io;
 
 pub import .print.{buf_print, alloc_print};
 pub import .parse.{ParseError, parse_int, parse_f64, parse_f32};
+import .ryu;
 
 /// 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 inline fn 调用时贴进来
 pub const Interp = struct {};
@@ -25,7 +27,7 @@ pub const Spec = struct {
     zero: bool = false, // 数的前面补 0（在正负号后面）
 };
 
-extern fn bs_format_float(buf: [*]u8, cap: usize, v: f64, bits: u32, precision: i32) usize;
+extern fn bs_format_fixed(buf: [*]u8, cap: usize, v: f64, precision: i32) usize;
 
 /// 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
 pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
@@ -79,12 +81,69 @@ pub fn write_f32(w: io.Writer, v: f32, spec: Spec) io.Error!void {
 }
 
 fn write_float(w: io.Writer, v: f64, bits: u32, spec: Spec) io.Error!void {
+    if (v != v) return pad(w, "", "nan", spec, true);
+    const raw = #bit_cast(u64, v);
+    const sign = if ((raw >> 63) != 0) "-" else if (spec.plus) "+" else ""; // -0 也写负号
+    if (((raw >> 52) & 0x7ff) == 0x7ff) return pad(w, sign, "inf", spec, true);
+    const magnitude = if (v < 0) -v else v;
     var buf: [400]u8 = undefined;
-    const precision: i32 = if (spec.has_precision) #min(spec.precision, 300) as i32 else -1;
-    const n = bs_format_float(&buf, buf.len, v, bits, precision);
-    const text = buf[0..n];
-    if (n > 0 and text[0] == '-') return pad(w, "-", text[1..], spec, true);
-    return pad(w, if (spec.plus and text[0] != 'n') "+" else "", text, spec, true);
+    if (spec.has_precision) {
+        const n = bs_format_fixed(&buf, buf.len, magnitude, #min(spec.precision, 300) as i32);
+        return pad(w, sign, buf[0..n], spec, true);
+    }
+    return pad(w, sign, shortest(&buf, magnitude, bits), spec, true);
+}
+
+// 最短的写法排成文字（v 不是负的、有限），同 JavaScript 的 Number.toString：第一位在 10^-7 和 10^21 之间写成小数
+// （0.000001、123.45、100000000000000000000），别的写成 1e-7、1.5e+21
+fn shortest(buf: *[400]u8, v: f64, bits: u32) []u8 {
+    if (v == 0) {
+        buf[0] = '0';
+        return buf[0..1];
+    }
+    const d = if (bits == 32) ryu.shortest_f32(v as f32) else ryu.shortest_f64(v);
+    var digits: [20]u8 = undefined; // 有效数字
+    var n: usize = 0;
+    var m = d.digits;
+    while (m > 0) {
+        digits[19 - n] = '0' + #trunc(u8, m % 10);
+        m /= 10;
+        n += 1;
+    }
+    const ds = digits[20 - n ..];
+    const point = (n as i32) + d.exp; // 小数点前有几位（负的是小数点后先有几个 0）
+    var at: usize = 0;
+    if (point > -6 and point <= 21) {
+        if (point <= 0) { // 0.000ddd
+            at = put(buf, at, "0.");
+            for (0 .. (-point) as usize) |_| at = put(buf, at, "0");
+            at = put(buf, at, ds);
+        } else if (point as usize >= n) { // ddd000
+            at = put(buf, at, ds);
+            for (0 .. (point as usize) - n) |_| at = put(buf, at, "0");
+        } else { // dd.ddd
+            at = put(buf, at, ds[0 .. point as usize]);
+            at = put(buf, at, ".");
+            at = put(buf, at, ds[point as usize ..]);
+        }
+        return buf[0..at];
+    }
+    at = put(buf, at, ds[0..1]); // d.ddde±x
+    if (n > 1) {
+        at = put(buf, at, ".");
+        at = put(buf, at, ds[1..]);
+    }
+    const e = point - 1;
+    at = put(buf, at, if (e < 0) "e-" else "e+");
+    const e_abs = if (e < 0) -e else e;
+    var ebuf: [64]u8 = undefined;
+    at = put(buf, at, to_digits(&ebuf, e_abs as u64, .{}));
+    return buf[0..at];
+}
+
+fn put(buf: *[400]u8, at: usize, s: []const u8) usize {
+    for (0..s.len) |i| buf[at + i] = s[i];
+    return at + s.len;
 }
 
 // 数写进 buf 的末尾（按 spec 的进制），返回写好的那一段

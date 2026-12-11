@@ -34,6 +34,9 @@ fn ints(a: i32, b: u32, n: u8) void {
     _ = 300 as u8; // #error(S007): the constant 300 doesn't fit in u8
     _ = 1e40 as i32; // #error(S007): doesn't fit in i32
     _ = a as f64;
+    const minus: i32 = -5;
+    _ = (if (minus < 0) -minus else minus) as u64; // 分支不全是字面量：先按自己的类型（i32）查再转
+    _ = (if (minus < 0) 1 else 0) as i64; // 都是字面量：落在 i64 上
 }
 
 pub fn main() void {

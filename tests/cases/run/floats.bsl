@@ -1,0 +1,117 @@
+// 浮点写成文字（std.fmt）：最短的、读回来一样的写法（Ryu；值取自 Ryu 自己的测试 d2s_test.cc / f2s_test.cc），按 JavaScript 的规矩排
+// （第一位在 10^-7 和 10^21 之间写小数，别的写 1e-7、1.5e+21）；f32 按 f32 的精度找；随机的位写出来再读回来一样；{v:.N} 按精确值舍入
+// #test
+// #output: ok   f64 的最短写法
+// #output: ok   f32 的最短写法
+// #output: ok   随机的位：写出来读回来一样
+// #output: ok   定点小数按精确的二进制值舍入
+// #output: 4 passed, 0 failed
+import std.fmt;
+import std.io;
+import std.mem;
+
+fn f64_bits(b: u64) f64 {
+    return #bit_cast(f64, b);
+}
+
+fn f32_bits(b: u32) f32 {
+    return #bit_cast(f32, b);
+}
+
+fn expect_text(got: []const u8, want: []const u8) !void {
+    if (!mem.eql(got, want)) io.println($"got {got}, want {want}");
+    try #expect(mem.eql(got, want));
+}
+
+fn expect_f64(v: f64, want: []const u8) !void {
+    var buf: [64]u8 = undefined;
+    try expect_text(try fmt.buf_print(&buf, $"{v}"), want);
+}
+
+fn expect_f32(v: f32, want: []const u8) !void {
+    var buf: [64]u8 = undefined;
+    try expect_text(try fmt.buf_print(&buf, $"{v}"), want);
+}
+
+test "f64 的最短写法" {
+    try expect_f64(0.0, "0");
+    try expect_f64(-0.0, "-0");
+    try expect_f64(1.0, "1");
+    try expect_f64(-1.5, "-1.5");
+    try expect_f64(0.1 + 0.2, "0.30000000000000004");
+    try expect_f64(2.2250738585072014e-308, "2.2250738585072014e-308");
+    try expect_f64(f64_bits(0x7fefffffffffffff), "1.7976931348623157e+308");
+    try expect_f64(f64_bits(1), "5e-324");
+    try expect_f64(2.98023223876953125e-8, "2.9802322387695312e-8");
+    try expect_f64(-2.109808898695963e16, "-21098088986959630");
+    try expect_f64(4.940656e-318, "4.940656e-318");
+    try expect_f64(1.18575755e-316, "1.18575755e-316");
+    try expect_f64(2.989102097996e-312, "2.989102097996e-312");
+    try expect_f64(9.0608011534336e15, "9060801153433600");
+    try expect_f64(4.708356024711512e18, "4708356024711512000");
+    try expect_f64(f64_bits(0x4830F0CF064DD592), "5.764607523034235e+39");
+    try expect_f64(f64_bits(0x4840F0CF064DD592), "1.152921504606847e+40");
+    try expect_f64(1.234567895, "1.234567895");
+    try expect_f64(4.294967295, "4.294967295");
+    try expect_f64(9007199254740991.0, "9007199254740991");
+    try expect_f64(9223372036854775808.0, "9223372036854776000");
+    // 什么时候写小数：第一位在 10^-7 和 10^21 之间
+    try expect_f64(1e20, "100000000000000000000");
+    try expect_f64(1e21, "1e+21");
+    try expect_f64(1.5e21, "1.5e+21");
+    try expect_f64(0.000001, "0.000001");
+    try expect_f64(0.00000123, "0.00000123");
+    try expect_f64(1e-7, "1e-7");
+    try expect_f64(1.23e-7, "1.23e-7");
+    try expect_f64(123.456, "123.456");
+}
+
+test "f32 的最短写法" {
+    try expect_f32(3.14, "3.14");
+    try expect_f32(0.1, "0.1");
+    try expect_f32(-0.0, "-0");
+    try expect_f32(f32_bits(0x7f7fffff), "3.4028235e+38");
+    try expect_f32(f32_bits(1), "1e-45");
+    try expect_f32(1.1754944e-38, "1.1754944e-38");
+    try expect_f32(3.355445e7, "33554450");
+    try expect_f32(8.999999e9, "9000000000");
+    try expect_f32(3.4366717e10, "34366720000");
+    try expect_f32(3.0540412e5, "305404.12");
+    try expect_f32(2.4414062e-4, "0.00024414062");
+    try expect_f32(4.7223665e21, "4.7223665e+21");
+    try expect_f32(16777216.0, "16777216");
+    try expect_f32(-2.47e-43, "-2.47e-43");
+    try expect_f32(5.3399997e9, "5339999700");
+    try expect_f32(1.5846085e29, "1.5846086e+29");
+    try expect_f32(0.007812537, "0.007812537");
+}
+
+test "随机的位：写出来读回来一样" {
+    var x: u64 = 0x9e3779b97f4a7c15;
+    var buf: [64]u8 = undefined;
+    for (0..20000) |_| {
+        x ^= x << 13; // xorshift64
+        x ^= x >> 7;
+        x ^= x << 17;
+        const v = f64_bits(x);
+        if (v != v or v - v != 0) continue; // nan、inf
+        const s = try fmt.buf_print(&buf, $"{v}");
+        const back = try fmt.parse_f64(s);
+        if (#bit_cast(u64, back) != x) io.println($"{x:x}: {s}");
+        try #expect(#bit_cast(u64, back) == x);
+        const h = f32_bits(#trunc(u32, x >> 32));
+        if (h != h or h - h != 0) continue;
+        const t = try fmt.buf_print(&buf, $"{h}");
+        try #expect(#bit_cast(u32, try fmt.parse_f32(t)) == #trunc(u32, x >> 32));
+    }
+}
+
+test "定点小数按精确的二进制值舍入" {
+    var buf: [64]u8 = undefined;
+    const a: f64 = 2.675; // 其实是 2.67499999…
+    try expect_text(try fmt.buf_print(&buf, $"{a:.2}"), "2.67");
+    const b: f64 = -0.5;
+    try expect_text(try fmt.buf_print(&buf, $"{b:.0}|{b:+.3}|{1.5:+.1}"), "-0|-0.500|+1.5");
+    const c: f64 = 1e300;
+    try expect_text(try fmt.buf_print(&buf, $"{c / c:.1} {-c * c:.2} {c * c:>6}"), "1.0 -inf    inf");
+}

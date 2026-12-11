@@ -1117,27 +1117,10 @@ bool bs_parse_f64(const uint8_t *s, size_t len, double *out) {
     return true;
 }
 
-// std.fmt 的浮点（第五批换成 Ryu）：precision >= 0 时定点小数；不然找最短的、读回来一样的写法（有效数字从 1 位起一个个试，
-// f32（bits = 32）读回来按 f32 比，最多 9 位；f64 最多 17 位）；nan / inf / -inf；不看区域设置（运行时不调 setlocale，C 的区域设置一直是 "C"）
-size_t bs_format_float(uint8_t *buf, size_t cap, double v, uint32_t bits, int32_t precision) {
-    int n;
-    if (isnan(v)) n = snprintf((char *)buf, cap, "nan");
-    else if (isinf(v)) n = snprintf((char *)buf, cap, v < 0 ? "-inf" : "inf");
-    else if (precision >= 0) n = snprintf((char *)buf, cap, "%.*f", (int)precision, v);
-    else {
-        int p = 1;
-        for (; p < (bits == 32 ? 9 : 17); p++) { // 最少几位有效数字读回来一样
-            snprintf((char *)buf, cap, "%.*e", p - 1, v);
-            double back = strtod((char *)buf, nullptr);
-            if (bits == 32 ? (float)back == (float)v : back == v) break;
-        }
-        snprintf((char *)buf, cap, "%.*e", p - 1, v);
-        const char *e = strchr((char *)buf, 'e');
-        int exp10 = e ? atoi(e + 1) : 0;
-        // 1e-6 到 1e21 之间写成小数（同 JavaScript），别的写成 1e-07 这样
-        if (exp10 >= -6 && exp10 < 21) n = snprintf((char *)buf, cap, "%.*f", p - 1 - exp10 > 0 ? p - 1 - exp10 : 0, v);
-        else n = snprintf((char *)buf, cap, "%.*g", p, v);
-    }
+// std.fmt 的 {v:.N}：定点小数，按精确的二进制值舍入（glibc 和 UCRT 的 printf 都是精确的）；v 是有限的、不是负的（符号、nan、inf 在 std.fmt 里处理）。
+// 没写精度的最短写法在 std/fmt/ryu.bsl。不看区域设置：运行时不调 setlocale，C 的区域设置一直是 "C"
+size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision) {
+    int n = snprintf((char *)buf, cap, "%.*f", (int)precision, v);
     return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
 }
 

@@ -754,9 +754,30 @@ hir::Expr *Checker::unary(const Unary *n, Type *expected) {
     }
 }
 
+// 字面量那一类（按写法看）：数、字符、.{ … }、它们的负号 / 取反、分支全是它们的 if / switch
+static bool literal_like(const Node *n) {
+    switch (n->kind) {
+    case NK::int_lit: case NK::float_lit: case NK::char_lit: case NK::anon_init: return true;
+    case NK::unary: return literal_like(cast<Unary>(n)->operand);
+    case NK::if_expr: {
+        auto *i = cast<If>(n);
+        return i->otherwise && literal_like(i->then) && literal_like(i->otherwise);
+    }
+    case NK::switch_expr:
+        for (const Prong &p : cast<Switch>(n)->prongs)
+            if (!p.body || !literal_like(p.body)) return false;
+        return true;
+    default: return false;
+    }
+}
+
 hir::Expr *Checker::as_expr(const AsExpr *n) {
     Type *to = resolve_type(n->type);
-    hir::Expr *e = check(n->value, to->is_numeric() || isa<VectorType>(to) ? to : nullptr);
+    // 数和向量：目标类型当期望，字面量落在它上（1 as u64、.{ 1, 2 } as #Vector(2, f32)、(if (c) 1 else 0) as i64）；
+    // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
+    bool numeric = to->is_numeric() || isa<VectorType>(to);
+    bool branches = n->value->kind == NK::if_expr || n->value->kind == NK::switch_expr;
+    hir::Expr *e = check(n->value, numeric && (!branches || literal_like(n->value)) ? to : nullptr);
     Type *from = e->type;
     if (to->kind == TK::error || from->kind == TK::error) return error_expr(n->span);
     if (from == to) return e;

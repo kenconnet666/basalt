@@ -62,7 +62,7 @@
 | `std.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
 | `std.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
-| `std.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点打印参考 Ryu） | — |
+| `std.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数借 C 的 printf） | — |
 | `std.hash` | rapidhash（默认）、CRC32、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
 | `std.regex` | 正则（编译期检查写法、编成状态表；线性时间，不做反向引用和环视） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
@@ -522,7 +522,8 @@ simd.each(8, xs, ys) |x, y| {
 - **`std.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
 - **`std.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写、规范化。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
-- **`std.fmt`**：插值字符串的实现；整数自己写、浮点打印自己写（照 Ryu 的算法：最短、往返不丢）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
+- **`std.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
+  定点的 `{v:.N}` 借 C 的 printf（按精确的二进制值舍入，`2.675` 按 `.2` 是 `2.67`；自己定的：Ryu 的定点版要上百 KB 的表）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
 - **`std.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
