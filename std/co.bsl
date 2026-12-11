@@ -291,6 +291,14 @@ pub const Coroutine(R: type) = struct {
         self.fiber = null;
         f.destroy();
     }
+
+    /// 交出栈：之后由拿到的一方 destroy（调度器用），这个句柄不再管它
+    @releases
+    pub fn into_fiber(self: *Self) *Fiber {
+        const f = self.fiber orelse #panic("co.Coroutine.into_fiber: already released");
+        self.fiber = null;
+        return f;
+    }
 };
 
 /// 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
@@ -314,6 +322,6 @@ fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 
 /// 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
 pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) mem.Error!*Fiber {
-    const c = try spawn(opts, call_raw, .{ start, ctx });
-    return c.fiber.?;
+    var c = try spawn(opts, call_raw, .{ start, ctx });
+    return c.into_fiber();
 }

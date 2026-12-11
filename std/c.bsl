@@ -10,17 +10,12 @@ pub const c_int = i32;
 pub const c_uint = u32;
 pub const c_longlong = i64;
 pub const c_ulonglong = u64;
-pub const c_long = CLong(); // Windows 是 32 位、Linux 是 64 位
-pub const c_ulong = CULong();
+pub const c_long = CLong(true); // Windows 是 32 位、Linux 是 64 位
+pub const c_ulong = CLong(false);
 
-fn CLong() type {
-    if (builtin.os == .windows) return i32;
-    return i64;
-}
-
-fn CULong() type {
-    if (builtin.os == .windows) return u32;
-    return u64;
+fn CLong(comptime signed: bool) type {
+    if (builtin.os == .windows) return if (signed) i32 else u32;
+    return if (signed) i64 else u64;
 }
 
 /// C 的字符串 → 切片（长度不含结尾的 0，不拷贝；结果还能当 [:0]const u8 交回给 C）

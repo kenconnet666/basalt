@@ -49,7 +49,7 @@ void Checker::loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs) {
                 w->vector_width = (unsigned)v->getZExtValue();
             }
         } else {
-            attr_misplaced(a, "a loop");
+            other_attr(a, "a loop");
         }
     }
 }
@@ -526,6 +526,7 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
                     D.error("S012", item->span, "'" + ut->display + "' has no variant '" + lit->name + "'");
                     continue;
                 }
+                index_member(Span{lit->span.file, lit->span.end - (u32)lit->name.size(), lit->span.end}, ut, lit->name);
                 variants.push_back((unsigned)i);
                 v = ut->tag->members[(size_t)i].value;
                 what = "'." + lit->name.str() + "'";
@@ -647,6 +648,7 @@ hir::Expr *Checker::tuple_match(const Node *item, StructType *tt, hir::Expr *sub
                 return nullptr;
             }
             variants[i] = k;
+            index_member(Span{lit->span.file, lit->span.end - (u32)lit->name.size(), lit->span.end}, ut, lit->name);
             APInt tag = ut->tag->members[(size_t)k].value.sextOrTrunc(ut->tag->tag->bits);
             cond = P.make<hir::Compare>(T.bool_t(), p->span, hir::CmpOp::eq, P.make<hir::TagOf>(ut->tag, p->span, elem), P.make<hir::IntConst>(ut->tag, p->span, tag));
         } else if (auto *r = dyn_cast<SwitchRange>(p)) {

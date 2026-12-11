@@ -12,6 +12,12 @@ fn g() void {}
 @align(3) // #error(S025): a power of two
 var v: u32 = 0;
 
+@allow(.nothing) // #error(S025): '@allow' takes kinds of warning
+fn quiet() void {}
+
+@allow // #error(S025): '@allow' takes kinds of warning
+const quieter: u32 = 1;
+
 const S = packed struct(u8) {
     a: u4,
     k: u2,

@@ -122,6 +122,7 @@ object BasaltSemanticTokens : LspSemanticTokensSupport() {
             "variable" -> if ("readonly" in modifiers) BasaltColors.CONSTANT else BasaltColors.VARIABLE // 编译期就知道的值
             "property" -> BasaltColors.FIELD
             "enumMember" -> BasaltColors.ENUM_LITERAL // .red、Color.red、enum { red } 里的 red：和词法层猜的 .名字 一个颜色
+            "keyword" -> BasaltColors.KEYWORD // 当关键字用的上下文关键字：from … select、where、test、scope、take
             else -> super.getTextAttributesKey(tokenType, modifiers)
         }
     }

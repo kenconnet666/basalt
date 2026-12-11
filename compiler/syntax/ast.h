@@ -365,6 +365,7 @@ struct TestDecl : NodeOf<NK::test_decl> {
     const Capture *fuzz = nullptr; // fuzz "名字" |data| { … }：模糊测试块，data 是 []const u8（syntax.md 第 18 节）
     const For *table = nullptr;
     Node *body = nullptr;
+    llvm::ArrayRef<Attr> attrs; // 只认 @allow
     TestDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 struct Range : NodeOf<NK::range> {
@@ -532,6 +533,7 @@ struct ImportDecl : NodeOf<NK::import_decl> {
     bool is_pub = false, is_auto = false;
     bool glob = false;                // import .geo.*;
     llvm::ArrayRef<ImportItem> items; // import .geo.{Vec2, dot};
+    llvm::ArrayRef<Attr> attrs;       // 只认 @allow(.unused_import)
     StringRef alias;                  // import std.fmt as f;
     Span alias_span;
     ImportDecl(Span s) : NodeOf(s) {}
@@ -559,6 +561,7 @@ struct ErrorNode : NodeOf<NK::error_node> { using NodeOf::NodeOf; };
 struct Module {
     const SourceFile *src = nullptr;
     llvm::ArrayRef<Node *> decls;
+    llvm::ArrayRef<Span> keywords; // 当关键字用的上下文关键字（test、where、scope、take、from … select……）的位置：LSP 的语义着色
 };
 
 // 一个文件的语法树的内存

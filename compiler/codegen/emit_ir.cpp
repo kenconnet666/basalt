@@ -357,7 +357,22 @@ private:
             d = di_.createBasicType(type_name(t), mem_type(t)->getIntegerBitWidth(), i->is_signed ? llvm::dwarf::DW_ATE_signed : llvm::dwarf::DW_ATE_unsigned);
             break;
         }
-        case TK::error_set: d = di_.createBasicType(type_name(t), 16, llvm::dwarf::DW_ATE_unsigned); break;
+        case TK::error_set: {
+            // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字；
+            // E!T 的 err 也是它。E!void 还是编号（没出错的 0 不是哪个错误，交给格式化器）
+            auto *es = cast<ErrorSetType>(t);
+            std::vector<llvm::Metadata *> els;
+            auto add = [&](StringRef n) {
+                if (u16 c = P.error_code(n)) els.push_back(di_.createEnumerator(("error." + n).str(), llvm::APSInt(llvm::APInt(16, c), true)));
+            };
+            if (es->any)
+                for (size_t i = 1; i < P.error_names.size(); i++) add(P.error_names[i]);
+            else
+                for (const std::string &n : es->names) add(n);
+            llvm::DIFile *f = file(0);
+            d = di_.createEnumerationType(f, type_name(t), f, 0, 16, 16, di_.getOrCreateArray(els), di_.createBasicType("u16", 16, llvm::dwarf::DW_ATE_unsigned));
+            break;
+        }
         case TK::error_union: {
             auto *u = cast<ErrorUnionType>(t);
             if (u->payload->kind == TK::void_) {

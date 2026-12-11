@@ -133,8 +133,8 @@ const Explain kExplains[] = {
              "    /// @return the area\n"
              "    fn area(w: u32, h: u32) u32 { return w * h; }\n"},
     {"S107", "Warning: the name doesn't follow the naming convention (syntax.md section 1.1): types are PascalCase\n"
-             "(abbreviations as one word: HttpServer), everything else snake_case. Names of C functions are exempt.\n"
-             "Turn it off for a package with \"warnings\": { \"naming\": \"off\" } in package.jsonc.\n"},
+             "(abbreviations as one word: HttpServer), everything else snake_case. A type alias is a type (const Bytes = []const u8;).\n"
+             "Names of C functions and type aliases starting with c_ (c_int, c_long) are exempt.\n"},
     // ---- 构建
     {"B001", "package.jsonc is invalid: it must be a JSON(C) object with a \"name\"; \"deps\" entries are\n"
              "{ \"path\": \"…\" } or { \"url\": \"…\", \"hash\": \"sha256-…\" } (basalt add writes both).\n"},
@@ -150,9 +150,16 @@ const Explain kExplains[] = {
 
 } // namespace
 
-std::optional<StringRef> explain_code(StringRef code) {
+std::optional<std::string> explain_code(StringRef code) {
     for (const Explain &e : kExplains)
-        if (code.equals_insensitive(e.code)) return StringRef(e.text);
+        if (code.equals_insensitive(e.code)) {
+            std::string text = e.text;
+            if (int k = warning_kind(StringRef(e.code)); k >= 0) // 警告：都能就地消掉、按包改级别（build.md 第 4.5 节）
+                text += std::string("\nWhen the code has to stay this way, write @allow(.") + kWarningKinds[k] +
+                        ") in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": { \"" + kWarningKinds[k] +
+                        "\": \"off\" } in package.jsonc (\"error\" makes it an error).\n";
+            return text;
+        }
     return std::nullopt;
 }
 
@@ -184,8 +191,9 @@ TEST("basalt explain：编译器源码里出现的每个报错编号都有说明
         }
     }
     CHECK(files > 50);
-    CHECK(explain_code("S021")->contains("exhaustive"));
-    CHECK(explain_code("s022")->contains("take")); // 不分大小写
+    CHECK(StringRef(*explain_code("S021")).contains("exhaustive"));
+    CHECK(StringRef(*explain_code("s022")).contains("take")); // 不分大小写
+    CHECK(StringRef(*explain_code("S107")).contains("@allow(.naming)")); // 警告都带就地消掉的写法
     CHECK(!explain_code("S999"));
 }
 

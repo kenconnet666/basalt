@@ -41,7 +41,8 @@ struct CodeIndex {
         Span decl;          // 声明（它的名字）在哪
         std::string detail; // 悬停时显示的：x: u32、fn add(i32, i32) i32、field x: f32
         SymbolKind kind = SymbolKind::local;
-        bool is_mut = false; // var 的局部 / 全局变量（着色时别的是 readonly）
+        bool is_mut = false;    // var 的局部 / 全局变量（着色时别的是 readonly）
+        bool shorthand = false; // 解构的简写 .x：既是字段名又是绑定的同名局部变量（改名时拆成 .x = 名字）
     };
     struct Hint {
         Span at;           // 显示在哪（名字后面）
@@ -79,6 +80,18 @@ struct CheckOptions {
 
 // 编译器认的属性（@inline、@derive……，syntax.md 第 4.1 节；LSP 的补全也用）
 llvm::ArrayRef<StringRef> attribute_names();
+
+// 警告的种类（S101～S108，下标是编号的最后一位减一）：package.jsonc 的 "warnings" 和 @allow(.种类) 用的名字（build.md 第 4.5 节）
+inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc"};
+inline constexpr size_t kWarningKindCount = sizeof(kWarningKinds) / sizeof(kWarningKinds[0]);
+// 警告编号（"S103"）或者种类的名字（"unused"）→ 下标；都不是给 -1
+inline int warning_kind(StringRef code_or_name) {
+    for (size_t i = 0; i < kWarningKindCount; i++)
+        if (code_or_name == kWarningKinds[i]) return (int)i;
+    unsigned k = 0;
+    if (!code_or_name.consume_front("S10") || code_or_name.getAsInteger(10, k) || k < 1 || k > kWarningKindCount) return -1;
+    return (int)k - 1;
+}
 // 编译器认的内建（#名字，syntax.md 第 11 节；LSP 的补全用）。加了新内建也加进这里：单元测试查表里的检查器都认得
 llvm::ArrayRef<StringRef> builtin_names();
 

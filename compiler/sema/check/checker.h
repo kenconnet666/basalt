@@ -98,6 +98,11 @@ struct World {
     // @deprecated：说明的存放；声明（FnDecl、VarDecl、NamedType）→ 说明（用的地方可能在别的模块）
     std::vector<std::unique_ptr<std::string>> deprecations;
     std::map<const void *, const std::string *> deprecated;
+    // @allow(.种类)：文件 → 它管的范围（声明连同上面的属性和文档注释）和种类的位；各模块 collect_allows 按写法算，warn 时查
+    struct Allow {
+        u32 begin, end, kinds;
+    };
+    std::map<u32, std::vector<Allow>> allows;
 };
 
 class Checker {
@@ -335,7 +340,7 @@ private:
     // ------------------------------------------------------------ 声明的解析：类型的字段 / 枚举成员 / 联合变体、类型里的声明、函数的签名、全局变量（check/resolve.cpp）
 
     ErrorSetType *error_set(const ErrorSetExpr *es, std::string display);
-    NamedType *new_named(const ContainerTypeExpr *decl, StringRef name);
+    NamedType *new_named(const ContainerTypeExpr *decl, StringRef name, Span name_span);
     void resolve_named(NamedType *t);
     static bool has_member(const NamedType *t, StringRef n);
     void resolve_decls(NamedType *t);
@@ -472,6 +477,9 @@ private:
     // ------------------------------------------------------------ 给 LSP 的：索引和补全的探针（check/index.cpp）
 
     void index_expr(const Node *n, const hir::Expr *e);
+    void index_type(Span use, const Symbol *s);               // 名字指到一个类型 / 类型构造器（类型的位置、Vec2.zero() 的 Vec2、List(u8) 的 List）
+    void index_member(Span use, Type *t, StringRef name, bool shorthand = false); // 字段 / 枚举成员 / 联合变体的名字（.x = 1、.red、Color.red、s.circle、模式里的 .x）
+    void index_import(const Symbol &alias);                    // import .geo.{Vec2} 的 Vec2：指到目标模块里的声明
     bool probing(StringRef name) const; // 这个名字是补全的探针（还没碰到过）
     void probe_add(StringRef label, SymbolKind kind, std::string detail, Span decl = {});
     void probe_symbol(StringRef name, Symbol &s);
@@ -572,7 +580,10 @@ private:
     hir::Expr *hash_of(hir::Expr *x, Span span, hir::Block *pre);
     hir::Expr *fields_hash(StructType *st, hir::Expr *x, Span span, hir::Block *pre, llvm::function_ref<void(size_t)> bad);
     static bool known_attr(StringRef n);
-    void attr_misplaced(const Attr &a, const char *site);
+    void other_attr(const Attr &a, const char *site);
+    void allow_attr(const Attr &a);
+    void collect_allows();
+    bool allowed(StringRef code, Span span) const;
     std::optional<std::string> attr_string(const Attr &a);
     unsigned attr_align(const Attr &a);
     const std::string *deprecation(const Attr &a);

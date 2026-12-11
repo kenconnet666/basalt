@@ -70,15 +70,21 @@ json::Value document_symbols(const Analysis &a, const SourceFile &f);
 json::Value formatting(const SourceFile &f);
 // 补全：f 是文档现在的文字（不等后台的分析），overlay 是打开的文档；返回 CompletionList
 json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, const std::map<std::string, std::string> &overlay);
-// 改名：改得全的才改（局部变量和参数、不是 pub 的函数和全局变量；std 和下载的包里的不改）；改不了是 null，why 写原因
+// 改名：局部变量和参数、函数和方法、全局变量和常量、类型、字段、枚举成员和联合变体。分析时读进来的是整个包，
+// 包里的用处都改到；不改的：std 和下载的包里的、散文件里 pub 的（别的散文件可能 import 着）、接口里的方法（实现它的类型会对不上）、模块。
+// 别的包用了这个包 pub 的，要去那个包里自己改。改不了是 null，why 写原因
 json::Value prepare_rename(const Analysis &a, const SourceFile &f, u32 offset, std::string *why);
 json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why);
-// 同上，给出要换成新名字的那些名字（声明在前，同一处只一次）；MCP 直接改文件用
-std::optional<std::vector<Span>> rename_spans(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why);
+// 同上，给出要改的地方和换成的文字（声明在前，同一处只一次；解构的简写 .x 换成 .新名 = x 或 .x = 新名）；MCP 直接改文件用
+struct RenameEdit {
+    Span at;
+    std::string text;
+};
+std::optional<std::vector<RenameEdit>> rename_edits(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why);
 // 语义着色：索引里这个文件的名字（用到的地方和声明），legend 在 semantic_legend()
 json::Value semantic_tokens(const Analysis &a, const SourceFile &f);
 json::Value semantic_legend();
-// 行内提示：[begin, end] 里没写类型的变量推出来的类型
+// 行内提示：[begin, end] 里没写类型的变量和捕获推出来的类型、调用处的参数名
 json::Value inlay_hints(const Analysis &a, const SourceFile &f, u32 begin, u32 end);
 // 快速修复：[begin, end] 里的诊断带的改法（Diag::fixes，basalt fix 用的同一份）
 json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 end);

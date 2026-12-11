@@ -195,7 +195,7 @@ struct LspServer::Impl {
                                                           {"documentFormattingProvider", true},
                                                           {"completionProvider", json::Object{{"triggerCharacters", json::Array{".", "@", "#"}}}},
                                                           {"renameProvider", json::Object{{"prepareProvider", true}}},
-                                                          {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix"}}}},
+                                                          {"codeActionProvider", json::Object{{"codeActionKinds", json::Array{"quickfix", "refactor.extract", "refactor.rewrite"}}}},
                                                           {"inlayHintProvider", true},
                                                           {"signatureHelpProvider", json::Object{{"triggerCharacters", json::Array{"(", ","}}, {"retriggerCharacters", json::Array{","}}}},
                                                           {"semanticTokensProvider", json::Object{{"legend", semantic_legend()}, {"full", true}}}}},
@@ -429,14 +429,20 @@ TEST("LSP：打开文档发诊断；悬停看类型和文档、跳到声明、�
                                                   {"contentChanges", json::Array{json::Object{{"text", "pub fn main() void {\n    _ = #che\n}\n"}}}}}}});
     std::string builtins = text(request(19, "textDocument/completion", at(1, 12)));
     CHECK(builtins.find("\"label\":\"checked_add\"") != std::string::npos && builtins.find("\"label\":\"sqrt\"") == std::string::npos);
-    // 改名：局部变量改声明和用处；std 里的、字段改不了
+    // @allow(. 后面是警告的种类
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 3}}},
+                                                  {"contentChanges", json::Array{json::Object{{"text", "@allow(.unused, .na)\nfn f() void {}\n"}}}}}}});
+    std::string kinds = text(request(23, "textDocument/completion", at(0, 19)));
+    CHECK(kinds.find("\"label\":\"naming\"") != std::string::npos && kinds.find("\"label\":\"unused\"") == std::string::npos);
+    // 改名：局部变量改声明和用处；字段也能改；std 里的改不了
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
                           {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 3}}}, {"contentChanges", json::Array{json::Object{{"text", src}}}}}}});
     json::Object rn = at(4, 19);
     rn["newName"] = "n";
     std::string edits = text(request(13, "textDocument/rename", std::move(rn)));
     CHECK(edits.find("\"line\":3") != std::string::npos && edits.find("\"line\":4") != std::string::npos && edits.find("\"newText\":\"n\"") != std::string::npos);
-    CHECK(text(request(14, "textDocument/prepareRename", at(1, 32))) == "null"); // v.x 的字段
+    CHECK(text(request(14, "textDocument/prepareRename", at(1, 32))).find("\"placeholder\":\"x\"") != std::string::npos); // v.x 的字段也能改
     json::Object bad = at(4, 19);
     bad["newName"] = "const";
     request(15, "textDocument/rename", std::move(bad));
@@ -452,6 +458,7 @@ TEST("LSP：打开文档发诊断；悬停看类型和文档、跳到声明、�
                     {"range", json::Object{{"start", json::Object{{"line", 1}, {"character", 10}}}, {"end", json::Object{{"line", 1}, {"character", 10}}}}}};
     std::string actions = text(request(17, "textDocument/codeAction", std::move(ca)));
     CHECK(actions.find("rename it to '_unused'") != std::string::npos && actions.find("\"newText\":\"_\"") != std::string::npos);
+    CHECK(actions.find("Allow this warning here: @allow(.unused)") != std::string::npos && actions.find("\"newText\":\"    @allow(.unused)\\n\"") != std::string::npos);
     // 行内提示：没写类型的 const 推出来的类型
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
                           {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 5}}},

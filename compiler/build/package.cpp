@@ -385,8 +385,6 @@ bool fetch_package(StringRef store, StringRef url, StringRef want, std::string &
 
 // ---------------------------------------------------------------- 依赖图
 
-const char *const kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming"}; // S101～S107
-
 // 读入口所在的包和它（递归）的依赖（照存档 sema/resolve.c 的 load_package / load_dep）：
 // 一次构建里一个包只有一个版本（B004，用户 2026-12-09 定）、根包的 overrides 换掉整个依赖图里同名的、环（B003）、前缀撞了（B005）
 class Graph {
@@ -468,14 +466,17 @@ private:
             if (!w->is_object()) D.error("B001", span(f.id, *w), "\"warnings\" must be an object");
             for (size_t i = 0; w->is_object() && i < w->keys.size(); i++) {
                 const Json &level = w->items[i];
-                auto k = llvm::find_if(kWarningKinds, [&](const char *s) { return w->keys[i] == s; });
+                int k = llvm::is_contained(kWarningKinds, w->keys[i]) ? warning_kind(w->keys[i]) : -1; // 只认名字（不认 S101）
                 int v = !level.is_string() ? -1 : level.str == "warn" ? 0 : level.str == "error" ? 1 : level.str == "off" ? 2 : -1;
-                if (k == std::end(kWarningKinds))
-                    D.error("B001", span(f.id, level), "unknown kind of warning '" + w->keys[i] + "' (unused_result, unused_import, unused, unreachable, deprecated, deinit, naming)");
+                if (k < 0) {
+                    std::string kinds;
+                    for (const char *s : kWarningKinds) kinds += (kinds.empty() ? "" : ", ") + std::string(s);
+                    D.error("B001", span(f.id, level), "unknown kind of warning '" + w->keys[i] + "' (" + kinds + ")");
+                }
                 else if (v < 0)
                     D.error("B001", span(f.id, level), "a warning's level is \"warn\", \"error\" or \"off\"");
                 else
-                    fe_.packages[id].warn[k - std::begin(kWarningKinds)] = (u8)v;
+                    fe_.packages[id].warn[k] = (u8)v;
             }
         }
         if (const Json *c = j.get("c")) c_config(fe_.packages[id], f.id, *c);

@@ -258,21 +258,31 @@ Type *Checker::as_type_name(const Node *n) {
     if (auto *id = dyn_cast<Ident>(n)) {
         if (find_local(id->name)) return nullptr;
         if (Binding *b = bound(id->name)) return b->type;
-        if (Symbol *m = member_here(id->name)) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+        if (Symbol *m = member_here(id->name)) {
+            if (m->kind != Symbol::Kind::type) return nullptr;
+            index_type(id->span, m);
+            return m->type;
+        }
         Symbol *s = lookup_symbol(id->name, id->span);
         if (s && s->kind == Symbol::Kind::global) resolve(*s);
         if (s && s->kind == Symbol::Kind::type) {
             resolve(*s);
+            index_type(id->span, s);
             return s->type;
         }
         if (!s) return T.builtin(id->name);
     }
     if (auto *f = dyn_cast<Field>(n)) {
+        Symbol *s = nullptr;
         if (Symbol *m = module_named(f->base)) {
-            if (Symbol *s = module_member(*m, f->base, f->name, f->name_span, true); s && s->kind == Symbol::Kind::type) return s->type;
+            s = module_member(*m, f->base, f->name, f->name_span, true);
         } else if (Type *bt = as_type_name(f->base)) {
             auto *nt = dyn_cast<NamedType>(bt);
-            if (Symbol *s = nt ? type_member(nt, f->name) : nullptr; s && s->kind == Symbol::Kind::type) return s->type;
+            s = nt ? type_member(nt, f->name) : nullptr;
+        }
+        if (s && s->kind == Symbol::Kind::type) {
+            index_type(f->name_span, s);
+            return s->type;
         }
     }
     if (auto *c = dyn_cast<Call>(n)) {
@@ -285,17 +295,17 @@ Type *Checker::as_type_name(const Node *n) {
 
 // List / geo.List：类型构造器（不是返回空，不报错）
 Symbol *Checker::ctor_symbol(const Node *n) {
+    Symbol *s = nullptr;
+    Span name{};
     if (auto *id = dyn_cast<Ident>(n)) {
         if (find_local(id->name) || bound(id->name)) return nullptr;
-        Symbol *s = lookup_symbol(id->name, id->span);
-        return s && s->kind == Symbol::Kind::ctor ? s : nullptr;
+        s = lookup_symbol(id->name, id->span), name = id->span;
+    } else if (auto *f = dyn_cast<Field>(n)) {
+        if (Symbol *m = module_named(f->base)) s = module_member(*m, f->base, f->name, f->name_span, true), name = f->name_span;
     }
-    if (auto *f = dyn_cast<Field>(n))
-        if (Symbol *m = module_named(f->base)) {
-            Symbol *s = module_member(*m, f->base, f->name, f->name_span, true);
-            return s && s->kind == Symbol::Kind::ctor ? s : nullptr;
-        }
-    return nullptr;
+    if (!s || s->kind != Symbol::Kind::ctor) return nullptr;
+    index_type(name, s);
+    return s;
 }
 
 hir::Expr *Checker::field(const Field *n, Type *expected) {
@@ -364,12 +374,14 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
             D.error("S012", name_span, "'" + et->display + "' has no field '" + name + "' (its flags: " + flag_names(et) + ")");
             return error_expr(span);
         }
+        index_member(name_span, et, name);
         return bit_read(base, T.bool_t(), et->members[(size_t)i].value.countr_zero(), true, span);
     }
     if (auto *st = packed_struct(t)) { // f.level：取出那几位
         int i = st->field_index(name);
         if (i >= 0) {
             deprecated_use(st->fields[(size_t)i].deprecated, name, name_span);
+            index_member(name_span, st, name);
             return bit_read(base, st->fields[(size_t)i].type, st->bit_offset[(size_t)i], false, span);
         }
     }
@@ -377,6 +389,7 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
         // s.circle：读载荷，debug 档先查标签
         int i = ut->variant_index(name);
         if (i >= 0) {
+            index_member(name_span, ut, name);
             Type *pt = ut->variants[(size_t)i].payload;
             if (pt->kind == TK::void_) {
                 D.error("S002", name_span, "'." + name + "' carries no value");
@@ -493,6 +506,7 @@ hir::Expr *Checker::enum_member(EnumType *et, StringRef name, Span span) {
         D.error("S012", span, "'" + et->display + "' has no member '" + name + "'");
         return error_expr(span);
     }
+    index_member(Span{span.file, span.end - (u32)name.size(), span.end}, et, name); // .red、Color.red：名字在末尾
     deprecated_use(et->members[(size_t)i].deprecated, name, span);
     return P.make<hir::IntConst>(et, span, et->members[(size_t)i].value);
 }
@@ -503,6 +517,7 @@ hir::Expr *Checker::union_void(UnionType *ut, StringRef name, Span span) {
         D.error("S012", span, "'" + ut->display + "' has no variant '" + name + "'");
         return error_expr(span);
     }
+    index_member(Span{span.file, span.end - (u32)name.size(), span.end}, ut, name);
     Type *pt = ut->variants[(size_t)i].payload;
     if (pt->kind != TK::void_) {
         D.error("S002", span, "'." + name + "' carries " + type_name(pt) + ": write '" + ut->display + "{ ." + name + " = … }'");
@@ -984,6 +999,7 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
             D.error("S012", it.name_span, "'" + ut->display + "' has no variant '" + it.name + "'");
             return error_expr(span);
         }
+        index_member(it.name_span, ut, it.name);
         Type *pt = ut->variants[(size_t)i].payload;
         if (pt->kind == TK::void_) {
             D.error("S002", it.name_span, "'." + it.name + "' carries no value; write '." + it.name + "'");
@@ -1044,6 +1060,7 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
                 D.error("S012", it.name_span, "'" + st->display + "' has no field '" + it.name + "'");
                 continue;
             }
+            index_member(it.name_span, st, it.name);
             if (fields[(size_t)i]) {
                 D.error("S003", it.name_span, "field '" + it.name + "' is initialized twice");
                 continue;

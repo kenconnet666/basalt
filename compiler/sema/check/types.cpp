@@ -33,12 +33,16 @@ Type *Checker::resolve_type(const Node *n) {
             return T.error();
         }
         if (Type *b = T.builtin(name)) return b;
-        if (Symbol *m = member_here(name); m && m->kind == Symbol::Kind::type) return m->type; // const Item = T;
+        if (Symbol *m = member_here(name); m && m->kind == Symbol::Kind::type) { // const Item = T;
+            index_type(n->span, m);
+            return m->type;
+        }
         if (Symbol *s = lookup_symbol(name, n->span)) {
             if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
             if (s->kind == Symbol::Kind::type) {
                 resolve(*s);
                 if (s->type) deprecated_use(deprecated_decl(s->type), name, n->span);
+                index_type(n->span, s);
                 return s->type ? s->type : T.error();
             }
             if (s->kind == Symbol::Kind::alias) return T.error(); // 指不到的 import（报过了）
@@ -151,7 +155,10 @@ Type *Checker::resolve_type(const Node *n) {
             if (probing(f->name)) probe_module(*m), W.opts.probe->types_only = true; // x: geo.探针
             Symbol *s = module_member(*m, f->base, f->name, f->name_span);
             if (!s) return T.error();
-            if (s->kind == Symbol::Kind::type && s->type) return s->type;
+            if (s->kind == Symbol::Kind::type && s->type) {
+                index_type(f->name_span, s);
+                return s->type;
+            }
             if (s->kind == Symbol::Kind::ctor) {
                 D.error("S026", n->span, "'" + f->name + "' is generic: give its parameters, e.g. '" + f->name + "(…)'");
                 return T.error();
@@ -161,7 +168,10 @@ Type *Checker::resolve_type(const Node *n) {
         }
         if (Type *bt = as_type_name(f->base)) {
             auto *nt = dyn_cast<NamedType>(bt);
-            if (Symbol *m = nt ? type_member(nt, f->name) : nullptr; m && m->kind == Symbol::Kind::type) return m->type;
+            if (Symbol *m = nt ? type_member(nt, f->name) : nullptr; m && m->kind == Symbol::Kind::type) {
+                index_type(f->name_span, m);
+                return m->type;
+            }
             if (bt->kind != TK::error) D.error("S018", n->span, "'" + type_name(bt) + "' has no type named '" + f->name + "'");
             return T.error();
         }

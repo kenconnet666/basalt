@@ -101,10 +101,18 @@ public:
             if (!doc.used)
                 d_.error("P003", {src_.id, doc.begin, doc.end},
                          "'///' doc comment must be followed by a declaration, field or variant (use '//' for a plain comment)");
-        return {&src_, a_.copy(llvm::ArrayRef<Node *>(decls))};
+        return {&src_, a_.copy(llvm::ArrayRef<Node *>(decls)), a_.copy(llvm::ArrayRef<Span>(keywords_))};
     }
 
 private:
+    llvm::SmallVector<Span, 16> keywords_; // 当关键字用了的上下文关键字
+
+    // 上下文关键字（写法是名字，在这个位置上当关键字）：记下位置再跳过
+    void keyword() {
+        keywords_.push_back(cur_span());
+        advance();
+    }
+
     // ------------------------------------------------------------ 记号
 
     Tok cur() const { return t_[pos_].kind; }
@@ -307,7 +315,7 @@ private:
                 break;
             }
             if (is_ident("auto") && peek(1) == Tok::kw_import) { // auto import …;：文件夹的自动导入（只在 index.bsl 里，检查时查）
-                advance();
+                keyword();
                 n = import_decl(start, is_pub, true);
                 break;
             }
@@ -317,13 +325,17 @@ private:
             recover_top();
             return nullptr;
         }
+        // 属性挂到声明上（var / fn 在各自的分析里挂过了）；comptime 块不收属性
+        if (auto *imp = llvm::dyn_cast_or_null<ImportDecl>(n)) imp->attrs = at;
+        else if (auto *t = llvm::dyn_cast_or_null<TestDecl>(n)) t->attrs = at;
+        else if (llvm::isa_and_nonnull<Comptime>(n) && !at.empty()) error_at(at.front().span, "attributes go on declarations and loops, not on a 'comptime' block");
         if (silenced_) recover_top();
         return n;
     }
 
     Node *test_decl(size_t start) {
         bool is_bench = is_ident("bench"), is_fuzz = is_ident("fuzz");
-        advance(); // test / bench / fuzz
+        keyword(); // test / bench / fuzz
         size_t ns = pos_;
         advance();
         auto *t = a_.make<TestDecl>(Span{}, a_.copy(StringRef(unescape(text(ns).drop_front().drop_back(), false))), since(ns));
@@ -414,7 +426,7 @@ private:
     }
 
     Node *scope_decl(size_t start) {
-        advance(); // scope
+        keyword(); // scope
         llvm::ArrayRef<Node *> sargs = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
         Span name_span;
         StringRef name = expect_ident(&name_span);
@@ -472,7 +484,7 @@ private:
             Param p;
             if (accept(Tok::kw_comptime)) p.is_comptime = true;
             if (is_ident("noalias") && peek(1) == Tok::identifier) {
-                advance();
+                keyword();
                 p.is_noalias = true;
             }
             if (cur() == Tok::dot3) { // 变参：调用方报不支持
@@ -534,7 +546,7 @@ private:
         if (cur() == Tok::l_brace || cur() == Tok::semicolon || cur() == Tok::fat_arrow) error_expected("the return type ('void' if it returns nothing)");
         else f->ret = type();
         if (is_ident("where")) { // where T: Shape, W: io.Writer
-            advance();
+            keyword();
             llvm::SmallVector<WhereItem, 2> items;
             do {
                 size_t s = pos_;
@@ -770,7 +782,7 @@ private:
         }
         case Tok::identifier:
             if (is_ident("take") && peek(1) == Tok::identifier) { // take x
-                advance();
+                keyword();
                 Span ns;
                 StringRef name = expect_ident(&ns);
                 return a_.make<Take>(since(start), name, ns);
@@ -1254,48 +1266,48 @@ private:
             QueryClause c{};
             if (is_ident("from") || is_ident("join")) {
                 bool join = is_ident("join");
-                advance();
+                keyword();
                 c.kind = join ? QueryClause::Kind::join : QueryClause::Kind::from;
                 c.name = expect_ident(&c.name_span);
                 if (!is_ident("in")) error_expected("'in'");
-                else advance();
+                else keyword();
                 c.expr = range_or_expr();
                 if (join) {
                     if (!is_ident("on")) error_expected("'on'");
-                    else advance();
+                    else keyword();
                     c.key_l = expr();
                     if (!is_ident("equals")) error_expected("'equals'");
-                    else advance();
+                    else keyword();
                     c.key_r = expr();
                 }
             } else if (is_ident("let")) {
-                advance();
+                keyword();
                 c.kind = QueryClause::Kind::let;
                 c.name = expect_ident(&c.name_span);
                 expect(Tok::eq);
                 c.expr = expr();
             } else if (is_ident("where")) {
-                advance();
+                keyword();
                 c.kind = QueryClause::Kind::where;
                 c.expr = expr();
             } else if (is_ident("orderby")) {
-                advance();
+                keyword();
                 c.kind = QueryClause::Kind::orderby;
                 llvm::SmallVector<OrderKey, 2> keys;
                 for (;;) {
                     OrderKey k{expr()};
-                    if (is_ident("descending")) k.desc = true, advance();
-                    else if (is_ident("ascending")) advance();
+                    if (is_ident("descending")) k.desc = true, keyword();
+                    else if (is_ident("ascending")) keyword();
                     keys.push_back(k);
                     if (!accept(Tok::comma)) break;
                 }
                 c.keys = copy(keys);
             } else if (is_ident("select")) {
                 select_span = cur_span();
-                advance();
+                keyword();
                 Node *e = expr();
                 if (is_ident("into")) {
-                    advance();
+                    keyword();
                     if (into_target()) {
                         select = e;
                         break;
@@ -1309,13 +1321,13 @@ private:
                 }
             } else if (is_ident("group")) {
                 select_span = cur_span();
-                advance();
+                keyword();
                 select = expr();
                 if (!is_ident("by")) error_expected("'by'");
-                else advance();
+                else keyword();
                 group_key = expr();
                 if (is_ident("into")) {
-                    advance();
+                    keyword();
                     if (!into_target()) error_expected("'map(a)'");
                 }
                 break;
@@ -1423,7 +1435,7 @@ private:
                 return block(label);
             }
             if (is_ident("packed") && peek(1) == Tok::kw_struct) { // packed struct(u8) { … }：按位排
-                advance();
+                keyword();
                 return container_type(ContainerKind::struct_, true);
             }
             if (is_ident("from") && peek(1) == Tok::identifier && is_ident_at(2, "in")) return query(start);
@@ -1583,7 +1595,7 @@ private:
             if (cur() == Tok::kw_fn || cur() == Tok::kw_inline) { // inline 的默认实现：w.print($"…") 这种贴在调用处的
                 if (auto *f = llvm::dyn_cast_or_null<FnDecl>(fn_decl(s, is_pub, at))) methods.push_back(f);
             } else if (is_ident("use")) {
-                advance();
+                keyword();
                 uses.push_back(type());
                 expect(Tok::semicolon);
             } else if (accept(Tok::kw_const)) {
@@ -1638,7 +1650,7 @@ private:
             } else if (cur() == Tok::kw_const || cur() == Tok::kw_var) {
                 if (Node *d = var_decl(s, is_pub, at, true)) decls.push_back(d);
             } else if (is_ident("use") && peek(1) == Tok::identifier && peek(2) != Tok::colon) { // 只在接口里，检查报
-                advance();
+                keyword();
                 Node *target = type();
                 expect(Tok::semicolon);
                 decls.push_back(a_.make<UseDecl>(since(s), target));
@@ -1707,7 +1719,7 @@ private:
                 pr.captures = copy(caps);
             }
             if (is_ident("where") && peek(1) == Tok::l_paren) { // 守卫；体要调叫 where 的函数时套一层括号
-                advance();
+                keyword();
                 expect(Tok::l_paren);
                 pr.guard = expr();
                 expect(Tok::r_paren);
@@ -1779,6 +1791,22 @@ TEST("语法：缺返回类型、比较连写报错，出错后接着分析") {
 
 TEST("语法：这一批不做的写法不报语法错") {
     CHECK(parse_errors("fn f() !void { try g(); switch (x) { .a => 1, else => 2 } const y = x orelse 0; }") == 0);
+}
+
+TEST("语法：当关键字用的上下文关键字记下位置，同名的变量不算") {
+    Sources s;
+    const SourceFile &f = s.add("t.bsl", "fn f(xs: []const u32) void {\n"
+                                         "    const select: u32 = 1;\n"
+                                         "    _ = from x in xs where x > select select x * 2 into count;\n"
+                                         "}\n"
+                                         "test \"t\" {}\n");
+    Diags d(s);
+    AstArena a;
+    Module m = parse(f, lex(f, d), a, d);
+    CHECK_EQ(d.errors(), 0u);
+    std::string words;
+    for (Span k : m.keywords) words += (words.empty() ? "" : " ") + StringRef(f.text).slice(k.begin, k.end).str();
+    CHECK_EQ(words, std::string("from in where select into test"));
 }
 
 } // namespace bs

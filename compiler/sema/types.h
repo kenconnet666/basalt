@@ -192,7 +192,8 @@ struct NamedType : Type {
     std::string name;    // 符号里的名字：geo.Vec2
     std::string display; // 报错里的名字：Vec2
     const ContainerTypeExpr *decl = nullptr;
-    Span span;
+    Span span;      // 整个 struct { … }（调试信息的行、编译器造的方法的位置）
+    Span name_span; // 名字写在哪（const Vec2 = struct … 的 Vec2；LSP 的声明。没名字的（多个返回值的 Result）是空的）
     llvm::StringMap<hir::Function *> methods; // 方法和不带 self 的函数
     llvm::StringMap<llvm::SmallVector<hir::Function *, 1>> ops; // operator+ …：同一个运算符按参数的类型能写几份
     enum class State : u8 { unresolved, resolving, resolved } state = State::unresolved;

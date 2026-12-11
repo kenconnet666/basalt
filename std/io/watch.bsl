@@ -16,7 +16,7 @@
 import builtin;
 import std.mem;
 import std.collections.{List, HashMap};
-import std.io.{Io, File, FsError, DirEntry};
+import std.io.{Io, File, FsError};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
 

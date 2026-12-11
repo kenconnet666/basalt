@@ -59,10 +59,50 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
         break;
     }
     case hir::EK::type_value:
-        if (auto *nt = dyn_cast<NamedType>(cast<hir::TypeValue>(e)->of)) ix.refs.push_back({name, nt->span, "type " + type_name(nt), kind_of_type(nt)});
+        if (auto *nt = dyn_cast<NamedType>(cast<hir::TypeValue>(e)->of))
+            ix.refs.push_back({name, nt->name_span.file ? nt->name_span : nt->span, "type " + type_name(nt), kind_of_type(nt)});
         break;
     default: break;
     }
+}
+
+// 声明都记到名字上（符号的 span、NamedType::name_span、字段 / 成员 / 变体的 span）：同一个声明不管从哪条路查到都一样，
+// 改名、找引用才收得齐。同一处可能记几次（试着解析了几遍、泛型实例），查的时候去重
+void Checker::index_type(Span use, const Symbol *s) {
+    if (!W.opts.index || !use.file || !s || !s->span.file || (s->kind != Symbol::Kind::type && s->kind != Symbol::Kind::ctor)) return;
+    Type *t = s->kind == Symbol::Kind::type ? s->type : nullptr;
+    W.opts.index->refs.push_back({use, s->span, t ? "type " + type_name(t) : "type " + source_text(s->span) + "(…)", t ? kind_of_type(t) : SymbolKind::type});
+}
+
+void Checker::index_member(Span use, Type *t, StringRef name, bool shorthand) {
+    if (!W.opts.index || !use.file) return;
+    CodeIndex &ix = *W.opts.index;
+    if (auto *st = dyn_cast<StructType>(t)) {
+        if (int i = st->field_index(name); i >= 0 && st->fields[(size_t)i].span.file) {
+            const StructField &f = st->fields[(size_t)i];
+            ix.refs.push_back({use, f.span, "field " + f.name + ": " + type_name(f.type), SymbolKind::field, false, shorthand});
+        }
+    } else if (auto *et = dyn_cast<EnumType>(t)) {
+        if (int i = et->member_index(name); i >= 0 && et->members[(size_t)i].span.file)
+            ix.refs.push_back({use, et->members[(size_t)i].span, et->display + "." + name.str(), SymbolKind::enum_member});
+    } else if (auto *ut = dyn_cast<UnionType>(t)) {
+        if (int i = ut->variant_index(name); i >= 0 && ut->variants[(size_t)i].span.file) {
+            const UnionVariant &v = ut->variants[(size_t)i];
+            ix.refs.push_back({use, v.span, ut->display + "." + v.name + (v.payload->kind == TK::void_ ? "" : ": " + type_name(v.payload)), SymbolKind::enum_member});
+        }
+    }
+}
+
+void Checker::index_import(const Symbol &alias) {
+    if (!W.opts.index || !alias.target || !alias.target->span.file) return;
+    Span name{alias.span.file, alias.span.end - (u32)std::min<size_t>(alias.member.size(), alias.span.end - alias.span.begin), alias.span.end};
+    if (source_text(name) != alias.member) return; // import .geo.area as a：名字不在末尾，不记
+    const Symbol &t = *alias.target;
+    SymbolKind k = t.kind == Symbol::Kind::fn ? SymbolKind::function
+                   : t.kind == Symbol::Kind::global ? (t.global && t.global->is_mut ? SymbolKind::variable : SymbolKind::constant)
+                   : t.kind == Symbol::Kind::type && t.type ? kind_of_type(t.type)
+                                                            : SymbolKind::type;
+    W.opts.index->refs.push_back({name, t.span, alias.member, k});
 }
 
 // ---------------------------------------------------------------- 补全的探针

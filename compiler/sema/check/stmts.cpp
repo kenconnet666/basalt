@@ -760,7 +760,7 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
     if (v->is_const && init && is_constant(init)) const_inits_[l] = init; // const plan = comptime …：编译期也能读
     for (const Attr &a : v->attrs) {
         if (a.name == "align") l->align = attr_align(a);
-        else attr_misplaced(a, "a local variable");
+        else other_attr(a, "a local variable");
     }
     if (auto *nt = dyn_cast<NamedType>(t); nt && nt->methods.count("deinit")) owned_locals_.push_back(l); // S106 要看它释放了没有
     return P.make<hir::VarStmt>(v->span, l, init);
@@ -987,6 +987,7 @@ void Checker::destructure(const Capture &c, hir::Expr *v, hir::Block *into, bool
             else declare_local(f.name, f.span, T.error(), mut);
             continue;
         }
+        if (!c.positional) index_member(f.span, st, f.name, !f.sub);
         hir::Expr *fv = P.make<hir::FieldRef>(st->fields[(size_t)i].type, f.span, base, (unsigned)i);
         if (f.sub) {
             bind_capture(*f.sub, fv, into, mut);

@@ -553,6 +553,7 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
                 D.error("S012", second->span, "'" + ut->display + "' has no variant '" + name + "'");
                 return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
             }
+            index_member(Span{second->span.file, second->span.end - (u32)name.size(), second->span.end}, ut, name);
             hir::Expr *tag = P.make<hir::TagOf>(ut->tag, a->span, a);
             hir::Expr *v = P.make<hir::IntConst>(ut->tag, second->span, ut->tag->members[(size_t)i].value);
             return P.make<hir::Compare>(T.bool_t(), n->span, *c, tag, v);

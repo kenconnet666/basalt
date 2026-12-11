@@ -74,7 +74,7 @@ pub const Mutex = struct {
     };
 
     pub fn lock(self: *Mutex) Guard {
-        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) self.lock_slow(null);
+        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) _ = self.lock_slow(null); // 没有期限：一定拿到
         return .{ .m = self };
     }
 
@@ -224,18 +224,22 @@ pub const Condition = struct {
 
     /// 放开 g 的锁、睡到被 signal / broadcast，再拿回锁
     pub fn wait(self: *Condition, g: *Mutex.Guard) void {
-        const s = #atomic_load(&self.seq, .relaxed);
-        g.m.unlock();
-        _ = futex_wait(&self.seq, s, null);
-        _ = g.m.lock();
+        _ = self.wait_raw(g.m, null);
     }
 
     /// 同 wait，最多等 d；超时返回 false
     pub fn wait_timeout(self: *Condition, g: *Mutex.Guard, d: time.Duration) bool {
+        return self.wait_raw(g.m, d.ns);
+    }
+
+    /// 同 wait / wait_timeout，锁是调用方自己拿着的 m（没有 Guard：C 的钩子 bs_cond_wait 用）
+    /// @param ns 最多等几纳秒，null 是一直等
+    /// @return 超时了是 false
+    pub fn wait_raw(self: *Condition, m: *Mutex, ns: ?u64) bool {
         const s = #atomic_load(&self.seq, .relaxed);
-        g.m.unlock();
-        const woke = futex_wait(&self.seq, s, d.ns);
-        _ = g.m.lock();
+        m.unlock();
+        const woke = futex_wait(&self.seq, s, ns);
+        _ = m.lock();
         return woke;
     }
 

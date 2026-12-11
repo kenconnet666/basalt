@@ -103,7 +103,7 @@ int main(int argc, char **argv) {
     if (cmd == "env") return print_env(argv[0]);
     if (cmd == "explain") { // basalt explain S021
         if (args.size() != 1) return usage();
-        if (std::optional<StringRef> text = explain_code(args[0])) {
+        if (std::optional<std::string> text = explain_code(args[0])) {
             llvm::outs() << *text;
             return 0;
         }

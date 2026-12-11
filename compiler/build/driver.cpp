@@ -445,10 +445,9 @@ bool Frontend::check_all(llvm::raw_ostream &diag) {
         if (it == file_package.end()) return Diags::Keep;
         const Package &p = packages[it->second];
         if (p.external) return Diags::Drop;
-        StringRef code = d.code;
-        unsigned k = 0;
-        if (!code.consume_front("S10") || code.getAsInteger(10, k) || k < 1 || k > 7) return Diags::Keep;
-        return p.warn[k - 1] == 1 ? Diags::ToError : p.warn[k - 1] == 2 ? Diags::Drop : Diags::Keep;
+        int k = warning_kind(d.code);
+        if (k < 0) return Diags::Keep;
+        return p.warn[k] == 1 ? Diags::ToError : p.warn[k] == 2 ? Diags::Drop : Diags::Keep;
     });
     diags.render(diag);
     return diags.errors() == 0;

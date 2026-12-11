@@ -235,21 +235,21 @@ void tool_rename(Call &c) {
     std::optional<u32> at = name_at(c, f);
     if (!at) return;
     std::string why, new_name = c.str("new_name");
-    std::optional<std::vector<Span>> spans = rename_spans(*a, f, *at, new_name, &why);
-    if (!spans) return c.fail("error: can't rename: " + why);
-    std::map<u32, std::vector<Span>> by_file;
-    for (Span s : *spans) by_file[s.file].push_back(s);
+    std::optional<std::vector<RenameEdit>> edits = rename_edits(*a, f, *at, new_name, &why);
+    if (!edits) return c.fail("error: can't rename: " + why);
+    std::map<u32, std::vector<RenameEdit>> by_file;
+    for (const RenameEdit &e : *edits) by_file[e.at.file].push_back(e);
     bool dry = c.flag("dry_run");
     for (auto &[id, list] : by_file) {
         const SourceFile &sf = a->fe->sources.get(id);
-        for (Span s : list) c.line(c.where(sf, s.begin) + ": " + trimmed_line(sf, s.begin));
+        for (const RenameEdit &e : list) c.line(c.where(sf, e.at.begin) + ": " + trimmed_line(sf, e.at.begin));
         if (dry) continue;
         std::string text = sf.text;
-        std::sort(list.begin(), list.end(), [](Span x, Span y) { return x.begin > y.begin; }); // 从后往前换，前面的偏移不变
-        for (Span s : list) text.replace(s.begin, s.end - s.begin, new_name);
+        std::sort(list.begin(), list.end(), [](const RenameEdit &x, const RenameEdit &y) { return x.at.begin > y.at.begin; }); // 从后往前换，前面的偏移不变
+        for (const RenameEdit &e : list) text.replace(e.at.begin, e.at.end - e.at.begin, e.text);
         if (!write_file_atomic(sf.path, llvm::ArrayRef<char>(text.data(), text.size()))) c.fail("error: can't write " + c.shown(sf.path));
     }
-    c.line(std::string(dry ? "would rename " : "renamed ") + std::to_string(spans->size()) + " place(s) to '" + new_name + "'");
+    c.line(std::string(dry ? "would rename " : "renamed ") + std::to_string(edits->size()) + " place(s) to '" + new_name + "'");
 }
 
 // 编出来（tests：测试程序），诊断写进输出；失败时返回空
@@ -318,9 +318,9 @@ void tool_test(Call &c) {
 }
 
 void tool_explain(Call &c) {
-    std::optional<StringRef> text = explain_code(c.str("code"));
+    std::optional<std::string> text = explain_code(c.str("code"));
     if (!text) return c.fail("error: no error code '" + c.str("code") + "' (codes look like S021, L004, P001, B002, C001)");
-    for (StringRef l : llvm::split(text->rtrim(), '\n')) c.line(l);
+    for (StringRef l : llvm::split(StringRef(*text).rtrim(), '\n')) c.line(l);
 }
 
 void tool_format(Call &c) {
@@ -365,8 +365,9 @@ const Tool kTools[] = {
      "{\"type\":\"object\",\"properties\":{" NAME_PROPS "},\"required\":[\"file\",\"line\",\"name\"]}", tool_references},
     {"symbols", "The declarations of a file with their kinds; members of structs, enums and unions indented.",
      "{\"type\":\"object\",\"properties\":{" FILE_PROP "},\"required\":[\"file\"]}", tool_symbols},
-    {"rename", "Rename a local, a parameter, or a non-pub function / global (the name on a given line) together with every use, and write the "
-               "files; dry_run lists the places only. Fields, types and pub declarations are refused (their uses may not all be known).",
+    {"rename", "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) "
+               "together with every use in its package, and write the files; dry_run lists the places only. Refused: names in std or a downloaded "
+               "package, interface methods, modules, and pub names in a file outside any package.",
      "{\"type\":\"object\",\"properties\":{" NAME_PROPS ",\"new_name\":{\"type\":\"string\"},\"dry_run\":{\"type\":\"boolean\"}},\"required\":[\"file\",\"line\",\"name\",\"new_name\"]}",
      tool_rename},
     {"build", "Build a program (the file has pub fn main) into basalt-out/; its diagnostics if it doesn't compile.",

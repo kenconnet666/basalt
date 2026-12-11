@@ -20,7 +20,7 @@ ErrorSetType *Checker::error_set(const ErrorSetExpr *es, std::string display) {
     return T.new_error_set(std::move(names), std::move(display));
 }
 
-NamedType *Checker::new_named(const ContainerTypeExpr *decl, StringRef name) {
+NamedType *Checker::new_named(const ContainerTypeExpr *decl, StringRef name, Span name_span) {
     NamedType *t = nullptr;
     switch (decl->ckind) {
     case ContainerKind::struct_: t = T.new_struct(); break;
@@ -31,6 +31,7 @@ NamedType *Checker::new_named(const ContainerTypeExpr *decl, StringRef name) {
     t->display = name.str();
     t->name = prefix_ + "." + name.str();
     t->span = decl->span;
+    t->name_span = name_span;
     if (auto *st = dyn_cast<StructType>(t)) P.structs.push_back(st);
     return t;
 }
@@ -139,7 +140,7 @@ void Checker::resolve_member(NamedType *t, Symbol &s) {
     auto *v = cast<VarDecl>(s.decl);
     if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(v->value); ce && v->is_const && !v->type) {
         // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定（能用 T），名字跟着实例
-        NamedType *nt = new_named(ce, t->display + "." + v->name.str());
+        NamedType *nt = new_named(ce, t->display + "." + v->name.str(), v->name_span);
         nt->name = t->name + "." + v->name.str();
         if (env_) type_env_[nt] = env_;
         outer_types_[nt] = t; // 它的方法里直接写的名字也查外面的类型（self: *Guard）
@@ -169,7 +170,11 @@ Type *Checker::alias_type(const Node *n) {
         if (Binding *b = bound(name)) return b->type;
         if (Type *t = T.builtin(name)) return t;
         if (find_local(name)) return nullptr;
-        if (Symbol *m = member_here(name)) return m->kind == Symbol::Kind::type ? m->type : nullptr;
+        if (Symbol *m = member_here(name)) {
+            if (m->kind != Symbol::Kind::type) return nullptr;
+            index_type(n->span, m);
+            return m->type;
+        }
         Symbol *s = lookup_symbol(name, n->span);
         if (s && s->kind == Symbol::Kind::global) resolve(*s);
         return s && s->kind == Symbol::Kind::type ? resolve_type(n) : nullptr;
@@ -284,10 +289,10 @@ void Checker::resolve_variants(UnionType *ut) {
             continue;
         }
         if (f.value) D.error("S002", f.value->span, "a union variant has no value; write its payload type: '" + f.name + ": T'");
-        for (const Attr &a : f.attrs) attr_misplaced(a, "a union variant");
+        for (const Attr &a : f.attrs) other_attr(a, "a union variant");
         Type *pt = T.void_t();
         if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(f.type)) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
-            NamedType *pn = new_named(ce, ut->display + "." + f.name.str());
+            NamedType *pn = new_named(ce, ut->display + "." + f.name.str(), f.span);
             resolve_named(pn);
             pt = pn;
         } else if (f.type) {
@@ -353,7 +358,7 @@ void Checker::resolve_fields(StructType *st) {
             else if (a.name == "bits") D.error("S025", a.span, "'@bits' was removed: lay bits out with a 'packed struct(u8) { kind: u3, … }'");
             else if (a.name == "align") sf.align = attr_align(a); // 生成时在它前面放一个零长、按 n 对齐的元素
             else if (a.name == "delegate") delegates_[st].push_back({st->fields.size(), &a}); // 方法都登记了再生成
-            else attr_misplaced(a, "a field");
+            else other_attr(a, "a field");
         }
         st->fields.push_back(sf);
     }
@@ -501,7 +506,7 @@ void Checker::resolve_signature(hir::Function *fn) {
     }
     Type *ret = T.error();
     if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(f->ret)) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
-        NamedType *rt = new_named(ce, fn->display + ".Result");
+        NamedType *rt = new_named(ce, fn->display + ".Result", Span{});
         resolve_named(rt);
         ret = rt;
     } else if (f->ret) {

@@ -119,14 +119,12 @@ export fn bs_mutex_unlock(m: *sync.Mutex) void {
 
 /// 放开 m、睡到 signal / broadcast，再拿回 m（可能假醒：调用方自己再查条件）
 export fn bs_cond_wait(cv: *sync.Condition, m: *sync.Mutex) void {
-    var g = sync.Mutex.Guard{ .m = m };
-    cv.wait(&g);
+    _ = cv.wait_raw(m, null);
 }
 
 /// 同 bs_cond_wait，最多等 ns 纳秒；超时给 false
 export fn bs_cond_timedwait(cv: *sync.Condition, m: *sync.Mutex, ns: u64) bool {
-    var g = sync.Mutex.Guard{ .m = m };
-    return cv.wait_timeout(&g, .{ .ns = ns });
+    return cv.wait_raw(m, ns);
 }
 
 export fn bs_cond_signal(cv: *sync.Condition) void {

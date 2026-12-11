@@ -419,7 +419,7 @@ Type *Checker::type_instance(const VarDecl *v, std::vector<Binding> given, Span 
     env_ = outer;
     auto key = std::make_pair(static_cast<const Node *>(v), args_text(given, true));
     if (auto it = type_instances_.find(key); it != type_instances_.end()) return it->second;
-    NamedType *t = new_named(decl, v->name.str() + args_text(given, false));
+    NamedType *t = new_named(decl, v->name.str() + args_text(given, false), v->name_span);
     t->name = prefix_ + "." + v->name.str() + args_text(given, true);
     envs_.push_back(std::move(env));
     type_env_[t] = &envs_.back();

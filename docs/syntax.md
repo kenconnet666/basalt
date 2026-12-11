@@ -64,7 +64,8 @@ static void geo_helper(void) { /* geo.bsl:10 */
 
 - 不合约定时编译器给警告 S107，带改好的名字（能按包关掉，[build.md](build.md) 第 4.5 节）；`basalt fmt` 只管排版，不改名字。
   布尔的 `is_` / `has_` / `can_` 前缀是约定，编译器不查（自己定的：`dirty`、`ok` 这样的名字很常见，查了全是噪音）。
-- C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；标准库的动词约定在 [std.md](std.md) 第 0.2 节。
+- C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；`c_` 开头的类型别名是照 C 起名的（`std.c` 的 `c_int`、`c_long`），也不查（自己定的）。标准库的动词约定在 [std.md](std.md) 第 0.2 节。
+- 类型的别名也是类型名：值是类型的写法（`const Bytes = []const u8;`、`const Path = [4096]u8;`）或者调 PascalCase 的类型函数 / 构造器（`const L = List(u32);`）时按类型名查；值只是一个名字时（`const Float = f32;`）分不出是类型还是常量，按常量查。
 
 ### 1.2 文档注释（2026-12-10 自己定的，照 TSDoc / KDoc 的块标签；用户要的“入参介绍、返回参数介绍”）
 
@@ -288,6 +289,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
 | `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |
+| `@allow(.unused, .naming)` | 任何声明、import、test、字段、局部变量、循环 | 它管的那一段不报这几种警告（种类同 `package.jsonc` 的 `"warnings"`，[build.md](build.md) 第 4.5 节）；不生成东西 |
 | `@align(64)` | 结构体、字段（写在类型后面：`b: u32 @align(64)`）、变量 | 变量是 `align 64`；字段、结构体同 C 的 `alignas`（前面补到对齐、整个按它对齐、大小补到它的倍数），IR 里在那个字段（或结构体的最前面）放一个零长的 `[0 x <64 x i8>]`——大小 0、对齐 64，LLVM 自己的布局就对上了（第六批，自己定的）；和 packed struct、`@layout(.packed)` 不混 |
 | `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |

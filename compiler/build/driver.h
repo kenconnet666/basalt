@@ -29,8 +29,8 @@ struct Package {
     std::string source;       // 来源：下载的是 url，本地的是目录（一个包两个版本时报出来）
     u32 config = 0;           // package.jsonc 在 Sources 里的编号（隐式包是 0）
     std::vector<std::pair<std::string, unsigned>> deps; // "deps"：名字 → Frontend::packages 里的下标
-    // "warnings"：每种警告的级别（下标是 S101～S107 的最后一位减一；0 warn、1 error、2 off），只管这个包自己的代码
-    u8 warn[7] = {};
+    // "warnings"：每种警告的级别（下标见 kWarningKinds；0 warn、1 error、2 off），只管这个包自己的代码
+    u8 warn[kWarningKindCount] = {};
     CConfig c;     // "c"：C 源文件、头文件模块
     int state = 0; // 读依赖图时用：1 在读、2 读完（有环报 B003）
 };
@@ -40,7 +40,7 @@ std::string package_store();
 // 标准库的文件夹（BASALT_STD，不然从可执行文件往上找 std/index.bsl）；找不到是空
 std::string std_dir();
 // basalt explain：报错编号（S021、L004……，不分大小写）的说明和例子；不认识的是 nullopt（explain.cpp）
-std::optional<StringRef> explain_code(StringRef code);
+std::optional<std::string> explain_code(StringRef code);
 // basalt add <url> [名字]：下载、算哈希、写进当前目录所在包的 package.jsonc 的 "deps"（别的文字、注释照原样）；返回退出码
 int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out);
 

@@ -5,6 +5,7 @@
 #include <functional>
 #include <set>
 
+#include <llvm/ADT/StringSet.h>
 #include <llvm/Support/TimeProfiler.h>
 
 #include "test.h"
@@ -45,7 +46,52 @@ static std::string conventional_name(StringRef name, bool pascal) {
 }
 
 // 三步，每一步所有模块都做完再做下一步（check() 里）
-void Checker::collect_names() { collect(); }
+void Checker::collect_names() {
+    collect_allows(); // 先于收名字：收名字时就报命名的警告
+    collect();
+}
+
+// @allow(.种类)：按写法记下它管的范围——函数、常量 / 变量（顺带类型）、import、test、字段 / 变体 / 成员、局部变量、循环，
+// 连同上面的属性和文档注释（S108 报在文档注释里）。实参不对的在查属性时报（allow_attr）
+void Checker::collect_allows() {
+    if (!mod_.src) return;
+    const SourceFile &src = *mod_.src;
+    auto add = [&](llvm::ArrayRef<Attr> attrs, u32 begin, u32 end) {
+        u32 kinds = 0;
+        for (const Attr &a : attrs)
+            if (a.name == "allow")
+                for (const Node *x : a.args)
+                    if (auto *el = dyn_cast<EnumLit>(x); el && llvm::is_contained(kWarningKinds, el->name)) kinds |= 1u << warning_kind(el->name);
+        if (!kinds) return;
+        for (const Attr &a : attrs) begin = std::min(begin, a.span.begin);
+        if (std::optional<DocComment> d = doc_before(src, begin)) begin = std::min(begin, d->span.begin);
+        W.allows[src.id].push_back({begin, end, kinds});
+    };
+    for (const Node *d : mod_.decls)
+        walk(d, [&](const Node *n) {
+            if (auto *f = dyn_cast<FnDecl>(n)) add(f->attrs, f->span.begin, f->span.end);
+            else if (auto *v = dyn_cast<VarDecl>(n)) add(v->attrs, v->span.begin, v->span.end);
+            else if (auto *i = dyn_cast<ImportDecl>(n)) add(i->attrs, i->span.begin, i->span.end);
+            else if (auto *t = dyn_cast<TestDecl>(n)) add(t->attrs, t->span.begin, t->span.end);
+            else if (auto *w = dyn_cast<While>(n)) add(w->attrs, w->span.begin, w->span.end);
+            else if (auto *l = dyn_cast<For>(n)) add(l->attrs, l->span.begin, l->span.end);
+            else if (auto *c = dyn_cast<ContainerTypeExpr>(n))
+                for (const FieldDecl &fd : c->fields) {
+                    u32 e = fd.span.end;
+                    if (fd.type) e = std::max(e, fd.type->span.end);
+                    if (fd.value) e = std::max(e, fd.value->span.end);
+                    add(fd.attrs, fd.span.begin, e);
+                }
+        });
+}
+
+// 这条警告在不在哪个 @allow 管的范围里
+bool Checker::allowed(StringRef code, Span span) const {
+    int k = warning_kind(code);
+    auto it = k < 0 || !span.file ? W.allows.end() : W.allows.find(span.file);
+    if (it == W.allows.end()) return false;
+    return llvm::any_of(it->second, [&](const World::Allow &a) { return (a.kinds >> k & 1) && a.begin <= span.begin && span.begin < a.end; });
+}
 
 void Checker::resolve_decls() {
     for (auto &entry : order_) resolve(*entry);
@@ -176,8 +222,13 @@ void Checker::collect() {
             }
             if (auto *b = v->is_const ? dyn_cast_or_null<BuiltinCall>(v->value) : nullptr) // const F8 = #Vector(8, f32);
                 type_call |= b->name == "Vector" || b->name == "Matrix";
-            bool type_name = is_type || v->is_ctor || type_call;
-            if (!v->is_extern) check_name(v->name, v->name_span, type_name ? "type" : v->is_const ? "constant" : "variable", type_name);
+            // const Bytes = []const u8; / const Path = [4096]u8;：值是类型的写法，也是类型的别名
+            bool type_expr = v->is_const && v->value && !v->type &&
+                             (isa<PtrTypeExpr>(v->value) || isa<SliceTypeExpr>(v->value) || isa<ArrayTypeExpr>(v->value) ||
+                              isa<OptionalTypeExpr>(v->value) || isa<ErrorUnionTypeExpr>(v->value) || isa<FnTypeExpr>(v->value));
+            bool type_name = is_type || v->is_ctor || type_call || type_expr;
+            bool c_name = type_name && v->name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
+            if (!v->is_extern && !c_name) check_name(v->name, v->name_span, type_name ? "type" : v->is_const ? "constant" : "variable", type_name);
             add_symbol(v->name, v->name_span, s);
         } else if (auto *f = dyn_cast<FnDecl>(n)) {
             Symbol s{};
@@ -189,6 +240,7 @@ void Checker::collect() {
         } else if (auto *c = dyn_cast<Comptime>(n)) {
             ct_decls_.push_back(c);
         } else if (auto *t = dyn_cast<TestDecl>(n)) {
+            for (const Attr &a : t->attrs) other_attr(a, "a test"); // 只认 @allow
             if (W.opts.tests) test_decls_.push_back(t); // 普通构建里没有测试的代码，也不查
         } else if (auto *u = dyn_cast<Unsupported>(n)) {
             unsupported(u->span, u->what);
@@ -236,6 +288,7 @@ void Checker::new_test(const TestDecl *t) {
 // import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；
 // auto import 绑进这个文件夹的自动导入（只在 index.bsl 里），pub import 是转出
 void Checker::import(const ImportDecl *imp) {
+    for (const Attr &a : imp->attrs) other_attr(a, "an import"); // 只认 @allow
     if (imp->path.empty() || imp->path.back().empty()) return; // 语法错，报过了
     const ModuleUnit &u = W.units[unit_];
     if (imp->is_auto && !u.is_index) {
@@ -413,6 +466,18 @@ void Checker::warn_imports() {
     for (const Diag &d : D.all())
         if (d.severity == Severity::error && d.span.file == file) return;
     // 改法：整条 import 都没用到就删整条（连换行），否则删大括号里那一项和它旁边的逗号
+    // 只看写法：没展开的泛型模板、没调过的 inline fn、编译期剪掉的分支没查过，里面用到的 import 没记上 used；
+    // 局部变量不能和本模块的声明同名（S003），写法里出现了这个名字就是用了这个 import
+    llvm::StringSet<> named;
+    for (const Node *d : mod_.decls)
+        if (!isa<ImportDecl>(d)) walk(d, [&](const Node *n) {
+                if (auto *id = dyn_cast<Ident>(n)) named.insert(id->name);
+            });
+    for (Symbol *s : order_)
+        if (s->is_import && !s->used) {
+            auto *imp = cast<ImportDecl>(s->decl);
+            s->used = named.count(imp->items.empty() ? imp->bound_name() : StringRef(source_text(s->span))) || allowed("S102", s->span);
+        }
     std::map<const ImportDecl *, unsigned> unused_items;
     for (Symbol *s : order_)
         if (s->is_import && !s->used) unused_items[cast<ImportDecl>(s->decl)]++;
@@ -424,11 +489,12 @@ void Checker::warn_imports() {
         return {"remove the unused name", {{Span{item.file, imp->items[k - 1].span.end, item.end}, ""}}};
     };
     for (Symbol *s : order_)
-        if (s->is_import && !s->used) D.warning("S102", s->span, "'" + source_text(s->span) + "' is imported but never used").fixes.push_back(remove(cast<ImportDecl>(s->decl), s->span));
+        if (s->is_import && !s->used)
+            if (Diag *d = warn("S102", s->span, "'" + source_text(s->span) + "' is imported but never used")) d->fixes.push_back(remove(cast<ImportDecl>(s->decl), s->span));
     for (const Glob &g : globs_)
         if (!g.used && !g.decl->is_pub) // pub import .x.* 是转出给别人用的，不报
-            D.warning("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used")
-                .fixes.push_back({"remove the unused import", {{whole_lines(g.decl->span), ""}}});
+            if (Diag *d = warn("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used"))
+                d->fixes.push_back({"remove the unused import", {{whole_lines(g.decl->span), ""}}});
 }
 
 // basalt 里没有的写法（语法层认出来、跳过成 Unsupported 的，和检查时才知道的）：message 是整句话，说改成怎么写
@@ -471,7 +537,7 @@ void Checker::resolve_symbol(Symbol &s) {
             s.type = base->kind == TK::error ? base : T.distinct(base, prefix_ + "." + v->name.str(), v->name.str());
             break;
         }
-        NamedType *t = new_named(cast<ContainerTypeExpr>(v->value), v->name);
+        NamedType *t = new_named(cast<ContainerTypeExpr>(v->value), v->name, v->name_span);
         s.type = t;
         if (!v->attrs.empty()) type_attrs_[t] = {v->attrs, v->name_span};
         resolve_named(t);
@@ -501,6 +567,7 @@ void Checker::resolve_symbol(Symbol &s) {
     case Symbol::Kind::alias:
         // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
         if (s.unit != kNoUnit) s.target = W.mods[s.unit]->export_symbol(s.member, s.span, false, W.units[s.unit].prefix);
+        index_import(s);
         break;
     }
     s.state = Symbol::State::done;
@@ -511,7 +578,10 @@ Symbol *Checker::module_named(const Node *n) {
     if (auto *id = dyn_cast<Ident>(n)) {
         if (find_local(id->name)) return nullptr;
         Symbol *s = lookup_symbol(id->name, id->span);
-        return s && s->kind == Symbol::Kind::module ? s : nullptr;
+        if (!s || s->kind != Symbol::Kind::module) return nullptr;
+        if (W.opts.index && s->span.file && s->span.end - s->span.begin >= id->name.size()) // 着色、跳到 import 里绑的那个名字（路径的最后一段或 as 后面的）
+            W.opts.index->refs.push_back({id->span, Span{s->span.file, s->span.end - (u32)id->name.size(), s->span.end}, "module " + id->name.str(), SymbolKind::module});
+        return s;
     }
     if (auto *f = dyn_cast<Field>(n))
         if (Symbol *m = module_named(f->base)) {
@@ -588,7 +658,9 @@ void Checker::check_name(StringRef name, Span span, const char *what, bool pasca
 }
 
 // 警告：同一个模板的第二个起的实例里不重复报
-Diag *Checker::warn(StringRef code, Span span, const llvm::Twine &message) { return quiet_warnings_ ? nullptr : &D.warning(code, span, message); }
+Diag *Checker::warn(StringRef code, Span span, const llvm::Twine &message) {
+    return quiet_warnings_ || allowed(code, span) ? nullptr : &D.warning(code, span, message);
+}
 
 Span Checker::whole_lines(Span s) const {
     if (!mod_.src || s.file != mod_.src->id) return s;
@@ -614,7 +686,7 @@ using sema::World;
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}};
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));

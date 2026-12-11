@@ -100,11 +100,12 @@ def main():
     fm = build(basalt, 'tests/debug/formatters.bsl')
     script = os.path.join(ROOT, 'runtime', 'basalt_lldb.py')
     t = lldb(tool, fm, 'formatters', [f'command script import "{script}"', 'b formatters.bsl:26', 'run',
-                                      'frame variable name xs some none good bad shape empty p', 'kill'])
+                                      'frame variable name xs some none good bad shape empty p err', 'kill'])
     check('a []const u8 shows as a string', t, r'\) name = "héllo\\n"')
     check('a slice shows its elements', t, r'\) xs = len=3 \{\s*\[0\] = 4\s*\[1\] = 5\s*\[2\] = 6')
     check('optionals show the value or null', t, r'\) some = 7.*\) none = null')
     check('error unions show the value or error.name', t, r'\) good = 4.*\) bad = error\.boom')
+    check('an error set shows error.name (an enum in the debug info)', t, r'\) err = error\.boom')
     check('a tagged union shows the active variant', t, r'\) shape = \.circle = 2\.5.*\) empty = \.none')
     check('a null ?*T shows null (CodeView keeps no name on pointer types: 0x0 there)', t, r'\) p = (null|0x0+)\s')
 

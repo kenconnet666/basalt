@@ -183,10 +183,25 @@ hir::Expr *Checker::fields_hash(StructType *st, hir::Expr *x, Span span, hir::Bl
 
 bool Checker::known_attr(StringRef n) { return llvm::is_contained(attribute_names(), n); }
 
-// 用错了地方的、不认识的：S025
-void Checker::attr_misplaced(const Attr &a, const char *site) {
+// 各处自己认的属性以外的：@allow 哪里都能写（只管警告，管的范围 collect_allows 按写法算好了），这里只查实参；
+// 剩下的是用错了地方的、不认识的：S025
+void Checker::other_attr(const Attr &a, const char *site) {
+    if (a.name == "allow") return allow_attr(a);
     if (known_attr(a.name)) D.error("S025", a.span, "'@" + a.name + "' doesn't apply to " + site);
     else D.error("S025", a.span, "unknown attribute '@" + a.name + "'");
+}
+
+// @allow(.unused, .naming)：实参是警告的种类（同 package.jsonc 的 "warnings"）
+void Checker::allow_attr(const Attr &a) {
+    bool ok = !a.args.empty();
+    for (const Node *x : a.args) {
+        auto *el = dyn_cast<EnumLit>(x);
+        ok &= el && llvm::is_contained(kWarningKinds, el->name);
+    }
+    if (ok) return;
+    std::string kinds;
+    for (const char *s : kWarningKinds) kinds += (kinds.empty() ? "." : ", .") + std::string(s);
+    D.error("S025", a.span, "'@allow' takes kinds of warning: '@allow(.unused, .naming)' (" + kinds + ")");
 }
 
 // 一个字符串实参：@section(".x")
@@ -230,7 +245,7 @@ const std::string *Checker::member_attrs(llvm::ArrayRef<Attr> attrs, const char 
     const std::string *dep = nullptr;
     for (const Attr &a : attrs) {
         if (a.name == "deprecated") dep = deprecation(a);
-        else attr_misplaced(a, site);
+        else other_attr(a, site);
     }
     return dep;
 }
@@ -277,7 +292,7 @@ void Checker::fn_attrs(hir::Function *fn, const FnDecl *f) {
         } else if (n == "deprecated") {
             W.deprecated[f] = deprecation(a);
         } else {
-            attr_misplaced(a, "a function");
+            other_attr(a, "a function");
         }
     }
 }
@@ -302,7 +317,7 @@ void Checker::global_attrs(hir::Global *g, const VarDecl *v) {
         } else if (a.name == "deprecated") {
             W.deprecated[v] = deprecation(a);
         } else {
-            attr_misplaced(a, "a global variable");
+            other_attr(a, "a global variable");
         }
     }
 }
@@ -325,7 +340,7 @@ void Checker::apply_type_attrs(NamedType *t) {
         else if (a.name == "align") { // 结构体的在 resolve_fields 里就读了
             if (!isa<StructType>(t)) D.error("S025", a.span, "'@align' on a type applies to structs");
         }
-        else attr_misplaced(a, "a type");
+        else other_attr(a, "a type");
     }
 }
 
@@ -686,6 +701,7 @@ hir::Expr *Checker::flags_value(EnumType *et, llvm::ArrayRef<InitItem> items, Sp
             D.error("S012", el->span, "'" + et->display + "' has no member '" + el->name + "'");
             return error_expr(s);
         }
+        index_member(Span{el->span.file, el->span.end - (u32)el->name.size(), el->span.end}, et, el->name);
         v |= et->members[(size_t)i].value;
     }
     return P.make<hir::IntConst>(et, s, v);
@@ -737,7 +753,7 @@ bool Checker::unaligned_place(const hir::Expr *e) {
 } // namespace bs::sema
 
 llvm::ArrayRef<bs::StringRef> bs::attribute_names() {
-    static const StringRef all[] = {"inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
+    static const StringRef all[] = {"allow", "inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
                                     "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags"};
     return all;
 }

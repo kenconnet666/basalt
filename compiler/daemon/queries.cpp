@@ -357,7 +357,7 @@ static const char *const kPrimitives[] = {"void", "bool", "u8", "u16", "u32", "u
                                           "isize", "f16", "f32", "f64", "type", "anyopaque", "anyerror", "noreturn"};
 static const char *const kTypeWords[] = {"struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct"};
 
-enum class Place { none, attr, builtin, member, names };
+enum class Place { none, attr, allow_kind, builtin, member, names };
 
 // 光标前打了一半的名字从 start 开始：在字符串、注释里，或者正在起名字（const / var / fn 后面）不补；@ 后面是属性；
 // # 后面是内建（builtin_names）；. 后面是成员（.. 是区间）
@@ -387,7 +387,12 @@ static Place place_of(const SourceFile &f, u32 start) {
     while (k > 0 && (text[k - 1] == ' ' || text[k - 1] == '\t')) k--;
     if (k > 0 && text[k - 1] == '@') return Place::attr;
     if (k > 0 && text[k - 1] == '#') return Place::builtin;
-    if (k > 0 && text[k - 1] == '.' && !(k > 1 && text[k - 2] == '.')) return Place::member;
+    if (k > 0 && text[k - 1] == '.' && !(k > 1 && text[k - 2] == '.')) {
+        u32 j = k - 1; // @allow(.unused, .探针)：补警告的种类
+        while (j > 0 && (ident_char(text[j - 1]) || text[j - 1] == ' ' || text[j - 1] == ',' || text[j - 1] == '.')) j--;
+        if (j > 0 && text[j - 1] == '(' && text.take_front(j - 1).rtrim().ends_with("@allow")) return Place::allow_kind;
+        return Place::member;
+    }
     return Place::names;
 }
 
@@ -450,6 +455,8 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
     Place place = place_of(f, start);
     if (place == Place::attr) {
         for (StringRef a : attribute_names()) add(a, 10, "attribute", "1" + a.str());
+    } else if (place == Place::allow_kind) {
+        for (const char *w : kWarningKinds) add(w, 20, "kind of warning", std::string("1") + w);
     } else if (place == Place::builtin) {
         for (StringRef b : builtin_names()) add(b, 3, "builtin", "1" + b.str());
     } else if (place != Place::none) {
@@ -488,20 +495,30 @@ json::Value completion(const Toolchain *tc, const SourceFile &f, u32 offset, con
 
 // ---------------------------------------------------------------- 改名
 
-// 声明 decl 在哪个模块、是不是 pub（按名字的位置在语法树里找 FnDecl / VarDecl）
-static bool decl_is_pub(const ModuleUnit &u, Span decl) {
-    bool pub = false;
+// decl 所在的顶层声明是不是 pub（字段、成员、方法看它们所在的类型）
+static bool top_level_pub(const ModuleUnit &u, Span decl) {
     for (const Node *d : u.ast.decls)
-        walk(d, [&](const Node *n) {
-            if (auto *fd = dyn_cast<FnDecl>(n); fd && fd->name_span.begin == decl.begin) pub = fd->is_pub;
-            else if (auto *vd = dyn_cast<VarDecl>(n); vd && vd->name_span.begin == decl.begin) pub = vd->is_pub;
-        });
-    return pub;
+        if (d->span.begin <= decl.begin && decl.end <= d->span.end) {
+            if (auto *fd = dyn_cast<FnDecl>(d)) return fd->is_pub;
+            if (auto *vd = dyn_cast<VarDecl>(d)) return vd->is_pub;
+            return false;
+        }
+    return false;
 }
 
-// 光标处的名字改得全时返回它的声明；改不全的写原因：字段、类型、枚举成员写在类型的位置和初始化里的用处还不在索引里；
-// pub 的可能在这次没查到的文件里用着；std 和下载的包用户改不了
-static std::optional<Span> renamable(const Analysis &a, const SourceFile &f, u32 offset, std::string *why) {
+// decl 是不是接口里的方法
+static bool interface_method(const ModuleUnit &u, Span decl) {
+    bool found = false;
+    for (const Node *d : u.ast.decls)
+        walk(d, [&](const Node *n) {
+            if (auto *i = dyn_cast<InterfaceExpr>(n))
+                for (const FnDecl *m : i->methods) found |= m->name_span.begin == decl.begin;
+        });
+    return found;
+}
+
+// 光标处的名字改得全时返回它的声明和种类，改不全的写原因（见 daemon.h）
+static std::optional<std::pair<Span, SymbolKind>> renamable(const Analysis &a, const SourceFile &f, u32 offset, std::string *why) {
     std::optional<Span> decl = decl_at(a, f, offset);
     if (!decl || !a.fe) {
         *why = "no name here to rename";
@@ -531,30 +548,38 @@ static std::optional<Span> renamable(const Analysis &a, const SourceFile &f, u32
                ((int)fe.unit_package[unit] == fe.std_package ? "the standard library" : "a downloaded package");
         return std::nullopt;
     }
+    const ModuleUnit &u = fe.units[unit];
     switch (ref->kind) {
-    case SymbolKind::local: case SymbolKind::param: return decl;
-    case SymbolKind::function: case SymbolKind::method: case SymbolKind::constant: case SymbolKind::variable:
-        if (!decl_is_pub(fe.units[unit], *decl)) return decl;
-        *why = "renaming a pub declaration isn't supported yet (files that use it may not be part of this analysis)";
+    case SymbolKind::local: case SymbolKind::param: return std::pair(*decl, ref->kind);
+    case SymbolKind::module:
+        *why = "a module's name is its file's name; rename the file";
         return std::nullopt;
     default:
-        *why = "renaming fields, types and enum members isn't supported yet";
-        return std::nullopt;
+        if (ref->kind == SymbolKind::method && interface_method(u, *decl)) {
+            *why = "renaming an interface's method would leave the types that implement it behind";
+            return std::nullopt;
+        }
+        if (pkg.implicit && top_level_pub(u, *decl)) { // 散文件：分析只读了入口 import 到的，别的散文件可能 import 着它
+            *why = "this file isn't in a package, so files that import its pub declarations aren't known (add a package.jsonc)";
+            return std::nullopt;
+        }
+        return std::pair(*decl, ref->kind);
     }
 }
 
 json::Value prepare_rename(const Analysis &a, const SourceFile &f, u32 offset, std::string *why) {
-    std::optional<Span> decl = renamable(a, f, offset, why);
-    if (!decl) return nullptr;
-    Span at = *decl;
+    auto found = renamable(a, f, offset, why);
+    if (!found) return nullptr;
+    Span at = found->first;
     if (const CodeIndex::Ref *r = ref_at(a, f, offset)) at = r->use; // 光标在用到的地方：选中那里的名字
     const SourceFile &df = a.fe->sources.get(at.file);
     return json::Object{{"range", range(df, at)}, {"placeholder", df.text.substr(at.begin, at.end - at.begin)}};
 }
 
-std::optional<std::vector<Span>> rename_spans(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
-    std::optional<Span> decl = renamable(a, f, offset, why);
-    if (!decl) return std::nullopt;
+std::optional<std::vector<RenameEdit>> rename_edits(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
+    auto found = renamable(a, f, offset, why);
+    if (!found) return std::nullopt;
+    auto [decl, kind] = *found;
     // 新名字要是一个普通的名字（切出来只有一个 identifier，不是关键字）
     Sources scratch;
     Diags d(scratch);
@@ -563,20 +588,31 @@ std::optional<std::vector<Span>> rename_spans(const Analysis &a, const SourceFil
         *why = "'" + new_name.str() + "' isn't a name";
         return std::nullopt;
     }
-    std::vector<Span> out{*decl};
-    std::set<std::pair<u32, u32>> seen{{decl->file, decl->begin}};
+    std::string old = a.fe->sources.get(decl.file).text.substr(decl.begin, decl.end - decl.begin);
+    std::set<std::pair<u32, u32>> shorthand; // 解构的简写 .x：字段名和绑到的局部变量是同一个记号
     for (const CodeIndex::Ref &r : a.index.refs)
-        if (r.decl.file == decl->file && r.decl.begin == decl->begin && seen.insert({r.use.file, r.use.begin}).second) out.push_back(r.use);
+        if (r.shorthand) shorthand.insert({r.use.file, r.use.begin});
+    std::vector<RenameEdit> out;
+    std::set<std::pair<u32, u32>> seen;
+    auto add = [&](Span s) {
+        if (!seen.insert({s.file, s.begin}).second) return;
+        std::string text = new_name.str();
+        if (shorthand.count({s.file, s.begin})) text = kind == SymbolKind::field ? text + " = " + old : old + " = " + text; // .新名 = x / .x = 新名
+        out.push_back({s, std::move(text)});
+    };
+    add(decl);
+    for (const CodeIndex::Ref &r : a.index.refs)
+        if (r.decl.file == decl.file && r.decl.begin == decl.begin) add(r.use);
     return out;
 }
 
 json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef new_name, std::string *why) {
-    std::optional<std::vector<Span>> spans = rename_spans(a, f, offset, new_name, why);
-    if (!spans) return nullptr;
+    std::optional<std::vector<RenameEdit>> list = rename_edits(a, f, offset, new_name, why);
+    if (!list) return nullptr;
     std::map<std::string, json::Array> edits; // URI → 这个文件里的改动
-    for (Span s : *spans) {
-        const SourceFile &sf = a.fe->sources.get(s.file);
-        edits[path_to_uri(sf.path)].push_back(json::Object{{"range", range(sf, s)}, {"newText", new_name.str()}});
+    for (const RenameEdit &e : *list) {
+        const SourceFile &sf = a.fe->sources.get(e.at.file);
+        edits[path_to_uri(sf.path)].push_back(json::Object{{"range", range(sf, e.at)}, {"newText", e.text}});
     }
     json::Object changes;
     for (auto &[uri, list] : edits) changes[uri] = std::move(list);
@@ -654,11 +690,147 @@ json::Value inlay_hints(const Analysis &a, const SourceFile &f, u32 begin, u32 e
     return out;
 }
 
-// ---------------------------------------------------------------- 快速修复
+// ---------------------------------------------------------------- 快速修复、重构
+
+// 一个文件里的几处改动 → WorkspaceEdit
+static json::Object one_file_edit(const SourceFile &f, std::vector<std::pair<Span, std::string>> edits) {
+    json::Array list;
+    for (auto &[s, text] : edits) list.push_back(json::Object{{"range", range(f, s)}, {"newText", std::move(text)}});
+    return json::Object{{"changes", json::Object{{path_to_uri(f.path), std::move(list)}}}};
+}
+
+// 位置所在行的开头；从行首到 at 是缩进（只有空白）时给出它
+static std::optional<std::pair<u32, std::string>> line_indent(const SourceFile &f, u32 at) {
+    u32 bol = at;
+    while (bol > 0 && f.text[bol - 1] != '\n') bol--;
+    std::string indent = f.text.substr(bol, at - bol);
+    if (!StringRef(indent).trim().empty()) return std::nullopt;
+    return std::pair(bol, indent);
+}
+
+// 加文档注释（syntax.md 第 1.2 节）：光标在没有文档的函数的 fn 那行上时，上面加一段骨架——
+// 概要一行、每个参数一行 @param（self 和 _ 不写）、有返回值时 @return
+static void add_doc_action(const Analysis &a, const SourceFile &f, u32 begin, json::Array &out) {
+    const FnDecl *fd = find_fn(a, f.id, [&](const FnDecl *x) { return x->span.begin <= begin && begin <= x->name_span.end; });
+    if (!fd || doc_before(f, fd->span.begin)) return;
+    u32 at = fd->span.begin;
+    for (const Attr &x : fd->attrs) at = std::min(at, x.span.begin); // 属性写在上一行时文档放在属性上面
+    auto li = line_indent(f, at);
+    if (!li) return;
+    auto [bol, indent] = *li;
+    std::string doc = indent + "/// \n";
+    for (const Param &p : fd->params)
+        if (!p.name.empty() && p.name != "self" && p.name != "_") doc += indent + "/// @param " + p.name.str() + " \n";
+    const Node *ret = fd->ret;
+    if (auto *eu = dyn_cast_or_null<ErrorUnionTypeExpr>(ret)) ret = eu->payload;
+    if (ret && !(isa<Ident>(ret) && (cast<Ident>(ret)->name == "void" || cast<Ident>(ret)->name == "noreturn"))) doc += indent + "/// @return \n";
+    out.push_back(json::Object{{"title", "Add a doc comment"}, {"kind", "refactor.rewrite"}, {"edit", one_file_edit(f, {{Span{f.id, bol, bol}, doc}})}});
+}
+
+// 能当一个值抽出去的表达式
+static bool extractable(const Node *n) {
+    switch (n->kind) {
+    case NK::ident: case NK::int_lit: case NK::float_lit: case NK::char_lit: case NK::string_lit: case NK::istring: case NK::bool_lit:
+    case NK::enum_lit: case NK::anon_init: case NK::typed_init: case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap:
+    case NK::error_lit: case NK::try_expr: case NK::catch_expr: case NK::call: case NK::builtin_call: case NK::binary: case NK::unary:
+    case NK::as_expr: case NK::in_expr: case NK::lambda: case NK::comptime_expr: case NK::query: case NK::if_expr: case NK::switch_expr:
+        return true;
+    default: return false;
+    }
+}
+
+// 抽成常量：选中的正好是一个表达式时，在它所在的语句前面加 const value = …;，原处换成 value。抽出去就是提前算一次，
+// 会改变行为的不抽：循环的条件 / 序列、短路的右边（and / or / orelse / catch）、if / switch 表达式的分支、表达式体的 lambda、
+// 查询里（每个元素算一次）、defer 里（离开时才算）、赋值的左边和取地址的操作数（抽出去就是另一个地方了）
+static void extract_action(const Analysis &a, const SourceFile &f, u32 begin, u32 end, json::Array &out) {
+    while (begin < end && llvm::isSpace(f.text[begin])) begin++;
+    while (end > begin && llvm::isSpace(f.text[end - 1])) end--;
+    if (begin >= end) return;
+    const ModuleUnit *unit = nullptr;
+    for (const ModuleUnit &u : a.fe->units)
+        if (u.ast.src && u.ast.src->id == f.id) unit = &u;
+    if (!unit) return;
+    std::vector<const Node *> path, best; // 从顶层声明到选中的表达式
+    std::function<void(const Node *)> dfs = [&](const Node *n) {
+        if (!n || n->span.begin > begin || n->span.end < end) return;
+        path.push_back(n);
+        if (n->span.begin == begin && n->span.end == end && extractable(n)) best = path; // 同一段的取最里面的
+        for_each_child(n, dfs);
+        path.pop_back();
+    };
+    for (const Node *d : unit->ast.decls) dfs(d);
+    size_t stmt = 0; // best 里最里面的「块里的一条语句」
+    for (size_t i = 1; i < best.size(); i++)
+        if (auto *b = dyn_cast<Block>(best[i - 1]); b && llvm::is_contained(b->stmts, best[i])) stmt = i;
+    if (!stmt || stmt + 1 >= best.size()) return; // 不在函数体里，或者选中的就是整条语句
+    const Node *s = best[stmt];
+    if (isa<While>(s) || isa<For>(s) || isa<Defer>(s)) return;
+    for (size_t k = stmt; k + 1 < best.size(); k++) {
+        const Node *p = best[k], *c = best[k + 1];
+        if (auto *b = dyn_cast<Binary>(p); b && c == b->rhs && (b->op == Tok::kw_and || b->op == Tok::kw_or || b->op == Tok::kw_orelse)) return;
+        if (auto *ct = dyn_cast<Catch>(p); ct && c == ct->rhs) return;
+        if (auto *i = dyn_cast<If>(p); i && c != i->cond) return;
+        if (auto *sw = dyn_cast<Switch>(p); sw && c != sw->operand) return;
+        if (isa<Lambda>(p) || isa<Query>(p) || isa<While>(p) || isa<For>(p)) return;
+        if (auto *as = dyn_cast<Assign>(p); as && c == as->lhs) return;
+        if (auto *u = dyn_cast<Unary>(p); u && u->op == Tok::amp) return;
+    }
+    // 名字：value，所在的声明里已经有这个词就加个数
+    StringRef scope = StringRef(f.text).slice(best[0]->span.begin, best[0]->span.end);
+    auto used = [&](StringRef w) {
+        for (size_t at = scope.find(w); at != StringRef::npos; at = scope.find(w, at + 1))
+            if ((at == 0 || !ident_char(scope[at - 1])) && (at + w.size() >= scope.size() || !ident_char(scope[at + w.size()]))) return true;
+        return false;
+    };
+    std::string name = "value";
+    for (int n = 2; used(name); n++) name = "value" + std::to_string(n);
+    std::string text = f.text.substr(begin, end - begin);
+    std::vector<std::pair<Span, std::string>> edits;
+    if (auto li = line_indent(f, s->span.begin)) edits.push_back({Span{f.id, li->first, li->first}, li->second + "const " + name + " = " + text + ";\n"});
+    else edits.push_back({Span{f.id, s->span.begin, s->span.begin}, "const " + name + " = " + text + "; "}); // 语句前面同一行还有别的
+    edits.push_back({Span{f.id, begin, end}, name});
+    out.push_back(json::Object{{"title", "Extract into a constant '" + name + "'"}, {"kind", "refactor.extract"}, {"edit", one_file_edit(f, std::move(edits))}});
+}
+
+// 警告的快速修复：在管它的最里面那个声明 / import / test / 局部变量 / 循环上加 @allow(.种类)（build.md 第 4.5 节）；
+// 范围同检查器的 collect_allows：连同上面的属性和文档注释（S108 报在文档注释里）
+static void allow_action(const Analysis &a, const SourceFile &f, const Diag &d, json::Array &out) {
+    int k = warning_kind(d.code);
+    if (k < 0 || d.severity != Severity::warning || d.span.file != f.id) return;
+    const ModuleUnit *unit = nullptr;
+    for (const ModuleUnit &u : a.fe->units)
+        if (u.ast.src && u.ast.src->id == f.id) unit = &u;
+    if (!unit) return;
+    u32 best_at = 0, best_len = ~0u;
+    auto consider = [&](const Node *n, llvm::ArrayRef<Attr> attrs) {
+        u32 at = n->span.begin;
+        for (const Attr &x : attrs) at = std::min(at, x.span.begin);
+        u32 from = at;
+        if (std::optional<DocComment> doc = doc_before(f, at)) from = doc->span.begin;
+        if (from <= d.span.begin && d.span.begin < n->span.end && n->span.end - from < best_len) best_at = at, best_len = n->span.end - from;
+    };
+    for (const Node *decl : unit->ast.decls)
+        walk(decl, [&](const Node *n) {
+            if (auto *fd = dyn_cast<FnDecl>(n)) consider(n, fd->attrs);
+            else if (auto *v = dyn_cast<VarDecl>(n)) consider(n, v->attrs);
+            else if (auto *i = dyn_cast<ImportDecl>(n)) consider(n, i->attrs);
+            else if (auto *t = dyn_cast<TestDecl>(n)) consider(n, t->attrs);
+            else if (auto *w = dyn_cast<While>(n)) consider(n, w->attrs);
+            else if (auto *l = dyn_cast<For>(n)) consider(n, l->attrs);
+        });
+    if (best_len == ~0u) return;
+    std::string attr = "@allow(." + std::string(kWarningKinds[k]) + ")";
+    std::pair<Span, std::string> edit = {Span{f.id, best_at, best_at}, attr + " "}; // 前面同一行还有别的：就写在它前面
+    if (auto li = line_indent(f, best_at)) edit = {Span{f.id, li->first, li->first}, li->second + attr + "\n"};
+    out.push_back(json::Object{{"title", "Allow this warning here: " + attr}, {"kind", "quickfix"},
+                               {"diagnostics", json::Array{diagnostic(f, a.fe->diags, d)}}, {"edit", one_file_edit(f, {edit})}});
+}
 
 json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 end) {
     json::Array out;
     if (!a.fe) return out;
+    add_doc_action(a, f, begin, out);
+    extract_action(a, f, begin, end, out);
     for (const Diag &d : a.fe->diags.all()) {
         if (d.span.file != f.id || d.span.end < begin || d.span.begin > end) continue;
         for (const Fix &fix : d.fixes) {
@@ -672,6 +844,7 @@ json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 
             out.push_back(json::Object{{"title", fix.title}, {"kind", "quickfix"}, {"isPreferred", true},
                                        {"diagnostics", json::Array{diagnostic(f, a.fe->diags, d)}}, {"edit", json::Object{{"changes", std::move(changes)}}}});
         }
+        allow_action(a, f, d, out); // 正经的改法在前面（isPreferred）
     }
     return out;
 }
@@ -720,11 +893,11 @@ std::map<std::string, FileDiagnostics> remark_diagnostics(const Toolchain &tc, c
 // ---------------------------------------------------------------- 语义着色
 
 // legend 的下标（标准的名字，主题都认）
-enum TokenType { t_namespace, t_type, t_struct, t_enum, t_interface, t_parameter, t_variable, t_property, t_enum_member, t_function, t_method };
+enum TokenType { t_namespace, t_type, t_struct, t_enum, t_interface, t_parameter, t_variable, t_property, t_enum_member, t_function, t_method, t_keyword };
 enum TokenMod { m_declaration = 1, m_readonly = 2 };
 
 json::Value semantic_legend() {
-    return json::Object{{"tokenTypes", json::Array{"namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method"}},
+    return json::Object{{"tokenTypes", json::Array{"namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method", "keyword"}},
                         {"tokenModifiers", json::Array{"declaration", "readonly"}}};
 }
 
@@ -758,6 +931,11 @@ json::Value semantic_tokens(const Analysis &a, const SourceFile &f) {
         if (r.use.file == f.id) toks.emplace(r.use.begin, Tk{r.use.begin, r.use.end, token_type(r.kind), mods});
         if (r.decl.file == f.id) toks.emplace(r.decl.begin, Tk{r.decl.begin, r.decl.end, token_type(r.kind), mods | m_declaration});
     }
+    // 当关键字用的上下文关键字（解析器记下的；test、where、from … select）：TextMate 的语法分不清它们和同名的变量
+    if (a.fe)
+        for (const ModuleUnit &u : a.fe->units)
+            if (u.ast.src && u.ast.src->id == f.id)
+                for (Span k : u.ast.keywords) toks.emplace(k.begin, Tk{k.begin, k.end, t_keyword, 0});
     json::Array data;
     int64_t line = 0, col = 0;
     for (const auto &[_, t] : toks) {
@@ -776,6 +954,108 @@ json::Value semantic_tokens(const Analysis &a, const SourceFile &f) {
 }
 
 // ---------------------------------------------------------------- 测试
+
+TEST("改名：类型、字段（解构的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改") {
+    llvm::SmallString<256> dir;
+    CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-rename", dir));
+    std::string root = file_key(dir); // 真实路径（临时目录可能是 8.3 短名）：包里的文件按它读进来
+    auto put = [&](StringRef name, StringRef text) {
+        llvm::SmallString<256> p(root);
+        llvm::sys::path::append(p, name);
+        CHECK(write_file_atomic(std::string(p), llvm::ArrayRef<char>(text.data(), text.size())));
+        return std::string(p);
+    };
+    put("package.jsonc", "{ \"name\": \"app\" }\n");
+    std::string geo = put("geo.bsl", "pub const Vec2 = struct {\n"
+                                     "    x: f32,\n"
+                                     "    y: f32,\n"
+                                     "\n"
+                                     "    pub fn zero() Vec2 {\n"
+                                     "        return .{ .x = 0, .y = 0 };\n"
+                                     "    }\n"
+                                     "};\n"
+                                     "\n"
+                                     "pub const Color = enum { red, green };\n"
+                                     "\n"
+                                     "pub fn len2(v: Vec2) f32 {\n"
+                                     "    const .{ .x, .y = w } = v;\n"
+                                     "    return x * x + w * w;\n"
+                                     "}\n");
+    std::string main = put("main.bsl", "import .geo.{Vec2, Color};\n"
+                                       "import .geo;\n"
+                                       "\n"
+                                       "pub fn main() void {\n"
+                                       "    const v = Vec2{ .x = 1, .y = 2 };\n"
+                                       "    const z: Vec2 = Vec2.zero();\n"
+                                       "    const c: Color = .red;\n"
+                                       "    _ = geo.len2(v) + z.x;\n"
+                                       "    _ = c == Color.red;\n"
+                                       "}\n");
+    std::unique_ptr<Analysis> a = analyze(nullptr, main, {});
+    bool ok = a->loaded && a->file(main) && a->file(geo);
+    CHECK(ok);
+    if (ok) {
+        CHECK_EQ(a->fe->diags.errors(), 0u);
+        const SourceFile &m = *a->file(main), &g = *a->file(geo);
+        auto pos = [](const SourceFile &f, StringRef s) { return (u32)StringRef(f.text).find(s); };
+        auto edits = [&](const SourceFile &f, u32 off, StringRef name) { // “文件:行:换成的”排好序、用 , 连起来
+            std::string why;
+            std::optional<std::vector<RenameEdit>> r = rename_edits(*a, f, off, name, &why);
+            if (!r) return "error: " + why;
+            std::vector<std::string> out;
+            for (const RenameEdit &e : *r) {
+                const SourceFile &sf = a->fe->sources.get(e.at.file);
+                out.push_back(llvm::sys::path::filename(sf.path).str() + ":" + std::to_string(sf.line_of(e.at.begin)) + ":" + e.text);
+            }
+            std::sort(out.begin(), out.end());
+            return llvm::join(out, ", ");
+        };
+        CHECK_EQ(edits(g, pos(g, "x: f32"), "px"), std::string("geo.bsl:13:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px"));
+        CHECK_EQ(edits(m, pos(m, "Vec2{"), "Point"),
+                 std::string("geo.bsl:12:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point"));
+        CHECK_EQ(edits(m, pos(m, "red;"), "crimson"), std::string("geo.bsl:10:crimson, main.bsl:7:crimson, main.bsl:9:crimson"));
+        CHECK_EQ(edits(g, pos(g, "x * x"), "a"), std::string("geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a"));
+        CHECK_EQ(edits(m, pos(m, "len2"), "length2"), std::string("geo.bsl:12:length2, main.bsl:8:length2"));
+        CHECK(StringRef(edits(m, pos(m, "geo.len2"), "g")).starts_with("error: a module's name"));
+    }
+    llvm::sys::fs::remove_directories(dir);
+}
+
+TEST("重构：给函数加文档注释的骨架；把选中的表达式抽成常量，短路的右边不抽") {
+    llvm::SmallString<256> dir;
+    CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-refactor", dir));
+    llvm::SmallString<256> file(file_key(dir));
+    llvm::sys::path::append(file, "app.bsl");
+    const char *src = "fn area(w: u32, h: u32) u32 {\n"
+                      "    return w * h + 1;\n"
+                      "}\n"
+                      "\n"
+                      "pub fn main() void {\n"
+                      "    const ok = true and area(1, 2) > 0;\n"
+                      "    _ = ok;\n"
+                      "    _ = area(2, 3) * 2;\n"
+                      "}\n";
+    CHECK(write_file_atomic(std::string(file), llvm::ArrayRef<char>(src, strlen(src))));
+    std::unique_ptr<Analysis> a = analyze(nullptr, std::string(file), {});
+    const SourceFile *f = a->file(std::string(file));
+    CHECK(a->loaded && f);
+    if (a->loaded && f) {
+        auto actions = [&](StringRef sel) {
+            u32 b = (u32)StringRef(f->text).find(sel);
+            std::string out;
+            llvm::raw_string_ostream os(out);
+            os << code_actions(*a, *f, b, b + (sel.starts_with("fn ") ? 0 : (u32)sel.size()));
+            return out;
+        };
+        std::string doc = actions("fn area");
+        CHECK(doc.find("Add a doc comment") != std::string::npos && doc.find("/// \\n/// @param w \\n/// @param h \\n/// @return \\n") != std::string::npos);
+        std::string ex = actions("area(2, 3)");
+        CHECK(ex.find("Extract into a constant 'value'") != std::string::npos && ex.find("    const value = area(2, 3);\\n") != std::string::npos &&
+              ex.find("\"newText\":\"value\"") != std::string::npos);
+        CHECK(actions("area(1, 2)").find("Extract") == std::string::npos); // and 的右边：提前算就不短路了
+    }
+    llvm::sys::fs::remove_directories(dir);
+}
 
 TEST("LSP：优化备注带 .bsl 的位置（向量化了的循环、没向量化的浮点累加）") {
     Toolchain tc = find_toolchain(nullptr);
