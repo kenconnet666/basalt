@@ -327,7 +327,10 @@ void Checker::warn_locals(hir::Function *fn) {
     auto unused = [&](hir::Local *l, const char *what) {
         // scope 变量块结束时 deinit 就是它的用处（scope lock = m.lock(); 这样的守卫）
         if (l->used || l->is_scope || l->hidden || l->name.empty() || l->name[0] == '_' || l->type->kind == TK::error) return;
-        warn("S103", l->span, std::string(what) + "'" + l->name + "' is never used (write '_ = " + l->name + ";', or name it '_" + l->name + "' if that's on purpose)");
+        Diag *d = warn("S103", l->span, std::string(what) + "'" + l->name + "' is never used (write '_ = " + l->name + ";', or name it '_" + l->name + "' if that's on purpose)");
+        std::string text = source_text(l->span); // 名字在位置的开头（参数 x: T）或结尾（捕获 |*x|）
+        u32 at = text.starts_with(l->name) ? l->span.begin : text.ends_with(l->name) ? l->span.end - (u32)l->name.size() : ~0u;
+        if (d && at != ~0u) d->fixes.push_back({"rename it to '_" + l->name + "'", {{Span{l->span.file, at, at}, "_"}}});
     };
     for (hir::Local *p : fn->params) unused(p, "parameter ");
     for (hir::Local *l : fn_locals_) unused(l, "");
@@ -703,9 +706,10 @@ hir::Stmt *Checker::expr_stmt(hir::Expr *e, Span span) {
         D.error("S002", span, "the error of this call is ignored: handle it with 'try' or 'catch', or discard it with '_ = …'");
     else if (k == TK::void_ || k == TK::noreturn || k == TK::error)
         ;
-    else if (auto *c = dyn_cast<hir::Call>(e))
-        warn("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
-    else
+    else if (auto *c = dyn_cast<hir::Call>(e)) {
+        if (Diag *d = warn("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it"))
+            d->fixes.push_back({"discard the value with '_ = '", {{Span{span.file, span.begin, span.begin}, "_ = "}}});
+    } else
         D.error("S002", span, "the value (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
     return P.make<hir::ExprStmt>(span, e);
 }

@@ -161,6 +161,8 @@ bench "解析一万个数" {
 | `basalt debug [x.bsl] [-- 参数]` | 编 debug 档、在工具链的 lldb 里起，装好 basalt 的格式化器（`runtime/basalt_lldb.py`：字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示） |
 | `basalt add <链接>` | 加外部依赖 |
 | `basalt fmt [--check] [路径…]` | 格式化（第九批做了，`syntax/format.cpp`）：只有一种格式、只动空白——记号之间的空格按种类和语法树里的角色定、缩进 4 个空格、连续的空行并成一行、去掉行尾空白；换行和注释照原样留（不按行宽重排，同 gofmt，行号不变）；格式化完再切一遍词和原文比，记号或注释对不上就不动；语法错的文件报出来、不动。`--check` 只列出要改的、退出码 1 |
+| `basalt fix [--check] [路径…]` | 查一遍，把诊断里带的改法改进文件（第九批，`build/fmt.cpp`）：只给改了不会变意思的（没用的 import 删掉、没用的局部变量改成 `_名字`、没用的返回值前面加 `_ = `），只改用户自己的包；编辑器里是同一份改法的快速修复。`--check` 只列出来、退出码 1 |
+| `basalt explain <编号>` | 报错编号的说明和例子（`build/explain.cpp`，单元测试查编译器里用到的编号都有说明） |
 | `basalt clean [--out-dir=…]` | 删产物目录（默认 `basalt-out/`） |
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt env` | 工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |

@@ -1,6 +1,9 @@
-// basalt fmt [--check] [路径…]（build.md 第 4.1 节）：按 syntax/format.cpp 的唯一格式改写 .bsl 文件（只动空白）。
-// 路径是文件或文件夹（文件夹里递归找 .bsl，跳过 basalt-out、. 开头的）；不给路径就是当前文件夹。
-// --check：不改文件，列出要改的，有就退出码 1（CI 用）。语法错的文件报出来、不动。
+// 改写源码的两个命令（build.md 第 4.1 节）：
+// - basalt fmt [--check] [路径…]：按 syntax/format.cpp 的唯一格式改写 .bsl 文件（只动空白）；语法错的文件报出来、不动
+// - basalt fix [--check] [路径…]：查一遍，把诊断里带的改法（Diag::fixes，只给改了不会变意思的）改进文件；
+//   只改用户自己的包（std、下载的包、C 头文件生成的不动），重叠的改动只改前一个（再跑一遍接着改）
+// 路径是文件或文件夹（fmt 在文件夹里递归找 .bsl，跳过 basalt-out、. 开头的；fix 把文件夹当包查，同 basalt test）；
+// 不给路径就是当前文件夹。--check：不改文件，列出要改的，有就退出码 1（CI 用）。
 #include "build/driver.h"
 #include "cinterop/cinterop.h"
 #include "test.h"
@@ -10,6 +13,9 @@
 #include <llvm/Support/Path.h>
 
 #include <algorithm>
+#include <map>
+#include <set>
+#include <tuple>
 
 namespace bs {
 
@@ -69,6 +75,64 @@ int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_os
     return failed || (check && changed) ? 1 : 0;
 }
 
+int fix_paths(const Toolchain *tc, const std::vector<std::string> &paths, bool check, llvm::raw_ostream &out) {
+    struct Edit {
+        u32 begin, end;
+        std::string text, title;
+        bool operator<(const Edit &o) const { return std::tie(begin, end, text) < std::tie(o.begin, o.end, o.text); }
+    };
+    std::map<std::string, std::set<Edit>> edits; // 文件 → 改动（几个入口查到同一个文件时同样的只留一份）
+    std::map<std::string, std::string> texts;
+    int failed = 0;
+    for (const std::string &p : paths.empty() ? std::vector<std::string>{"."} : paths) {
+        Frontend fe;
+        fe.tc = tc;
+        fe.tests = true; // test / bench / fuzz 块里的也查；文件夹当包
+        std::string sink;
+        llvm::raw_string_ostream diag(sink);
+        if (!fe.load(p, diag)) {
+            out << sink;
+            failed = 1;
+            continue;
+        }
+        fe.check_all(diag);
+        std::set<u32> user_files; // 用户自己的包里的 .bsl
+        for (size_t i = 0; i < fe.units.size(); i++) {
+            const Package &pkg = fe.packages[fe.unit_package[i]];
+            if (fe.units[i].ast.src && (int)fe.unit_package[i] != fe.std_package && !pkg.external && !fe.c_files.count(fe.units[i].ast.src->id))
+                user_files.insert(fe.units[i].ast.src->id);
+        }
+        for (const Diag &d : fe.diags.all())
+            for (const Fix &f : d.fixes) {
+                if (!llvm::all_of(f.edits, [&](const auto &e) { return user_files.count(e.first.file); })) continue;
+                for (const auto &[span, text] : f.edits) {
+                    const SourceFile &src = fe.sources.get(span.file);
+                    texts.emplace(src.path, src.text);
+                    edits[src.path].insert({span.begin, span.end, text, f.title});
+                }
+            }
+    }
+    unsigned files = 0, applied = 0;
+    for (auto &[file, list] : edits) {
+        std::string text = texts[file];
+        std::vector<const Edit *> keep; // 按位置排；和前一个重叠的不改
+        for (const Edit &e : list)
+            if (keep.empty() || e.begin >= keep.back()->end) keep.push_back(&e);
+        for (auto it = keep.rbegin(); it != keep.rend(); ++it) text.replace((*it)->begin, (*it)->end - (*it)->begin, (*it)->text);
+        files++, applied += (unsigned)keep.size();
+        if (check) {
+            for (const Edit *e : keep) out << display_path(file) << ": " << e->title << "\n";
+        } else if (!write_file_atomic(file, llvm::ArrayRef<char>(text.data(), text.size()))) {
+            out << "error: can't write " << file << "\n";
+            failed = 1;
+        } else {
+            out << "fixed " << keep.size() << " in " << display_path(file) << "\n";
+        }
+    }
+    if (check && applied) out << applied << " fix" << (applied == 1 ? "" : "es") << " in " << files << " file" << (files == 1 ? "" : "s") << " (run basalt fix)\n";
+    return failed || (check && applied) ? 1 : 0;
+}
+
 // ---------------------------------------------------------------- 测试
 
 TEST("格式化：std、用例语料、examples、engine 的每个文件都格式化得了（记号和注释不变）并且幂等") {
@@ -111,6 +175,26 @@ TEST("格式化：std、用例语料、examples、engine 的每个文件都格�
         }
     }
     CHECK(formatted > 100);
+}
+
+TEST("basalt fix：没用的 import 删掉、没用的局部变量改成 _名字、没用的返回值加 _ =；--check 只列出来") {
+    llvm::SmallString<256> dir;
+    CHECK(!fs::createUniqueDirectory("basalt-fix", dir));
+    llvm::SmallString<256> file(dir);
+    path::append(file, "app.bsl");
+    const char *before = "import std.io;\nimport std.{List, mem};\n\nfn one() u32 {\n    return 1;\n}\n\npub fn main() void {\n    const count: u32 = 2;\n    one();\n    var xs: List(u32) = .{};\n    _ = &xs;\n}\n";
+    const char *after = "import std.{List};\n\nfn one() u32 {\n    return 1;\n}\n\npub fn main() void {\n    const _count: u32 = 2;\n    _ = one();\n    var xs: List(u32) = .{};\n    _ = &xs;\n}\n";
+    CHECK(write_file_atomic(std::string(file), llvm::ArrayRef<char>(before, strlen(before))));
+    std::string log;
+    llvm::raw_string_ostream os(log);
+    CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/true, os), 1);
+    CHECK(log.find("remove the unused import") != std::string::npos && log.find("4 fixes") != std::string::npos);
+    CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/false, os), 0);
+    auto buf = llvm::MemoryBuffer::getFile(file);
+    CHECK(buf && (*buf)->getBuffer() == after);
+    log.clear();
+    CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/true, os), 0); // 改完没有要改的了
+    fs::remove_directories(dir);
 }
 
 } // namespace bs

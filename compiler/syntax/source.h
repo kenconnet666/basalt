@@ -61,12 +61,19 @@ std::string canonical_path(StringRef p);
 
 enum class Severity : u8 { error, warning, note };
 
+// 机器能直接用的改法（basalt fix、LSP 的快速修复）：几处“把这段换成这些字”一起改才对；只给改了不会变意思的
+struct Fix {
+    std::string title; // "remove the unused import"
+    std::vector<std::pair<Span, std::string>> edits;
+};
+
 struct Diag {
     Severity severity = Severity::error;
     std::string code; // "S002"
     Span span;
     std::string message;
     std::vector<Diag> notes;
+    std::vector<Fix> fixes;
 };
 
 class Diags {

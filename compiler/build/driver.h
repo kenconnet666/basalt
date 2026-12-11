@@ -39,6 +39,8 @@ struct Package {
 std::string package_store();
 // 标准库的文件夹（BASALT_STD，不然从可执行文件往上找 std/index.bsl）；找不到是空
 std::string std_dir();
+// basalt explain：报错编号（S021、L004……，不分大小写）的说明和例子；不认识的是 nullopt（explain.cpp）
+std::optional<StringRef> explain_code(StringRef code);
 // basalt add <url> [名字]：下载、算哈希、写进当前目录所在包的 package.jsonc 的 "deps"（别的文字、注释照原样）；返回退出码
 int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out);
 
@@ -118,6 +120,8 @@ struct BuildInfo {
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info = nullptr);
 // basalt fmt [--check] [路径…]（fmt.cpp）：格式化 .bsl 文件；--check 不改、列出要改的。返回退出码
 int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_ostream &out);
+// basalt fix [--check] [路径…]（fmt.cpp）：把诊断里带的改法（Diag::fixes）改进用户自己的文件；tc 可以为空（读不了 C 头文件）
+int fix_paths(const Toolchain *tc, const std::vector<std::string> &paths, bool check, llvm::raw_ostream &out);
 // basalt run --hot（hot.cpp）：编出可打补丁的程序、起来，存盘一次打一次补丁，直到程序结束；返回程序的退出码
 int run_hot(const Toolchain &tc, const BuildOptions &o, const std::vector<std::string> &args);
 // 模糊测试块的语料放在哪：包/fuzz/<名字>（文件名里不能有的字符换成 _）

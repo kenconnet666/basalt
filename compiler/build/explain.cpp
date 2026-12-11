@@ -1,0 +1,182 @@
+// basalt explain <编号>（build.md 第 4.5 节）：每个报错编号的详细说明和例子。编号不复用；加了新编号就在这里加一条
+// （单元测试查：编译器源码里出现的编号这里都有）。说明是给用户看的输出，用英文（AGENTS.md：运行时的报错和日志用英文）。
+// 从生成 C 那版（存档 basalt-c 的 driver/explain.c）移植，按现在的语言改了（scope 和 take、属性表、C 的调用约定、C 头文件）。
+#include "build/driver.h"
+#include "test.h"
+
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
+
+namespace bs {
+
+namespace {
+
+struct Explain {
+    const char *code;
+    const char *text;
+};
+
+const Explain kExplains[] = {
+    // ---- 词法
+    {"L001", "Unexpected character.\n\nSource files are UTF-8 with LF or CRLF line endings. Identifiers are ASCII; other text (Chinese included)\n"
+             "goes in comments and strings. Tabs are only allowed in comments and strings.\n"},
+    {"L002", "A '@', '#' or '$' must be followed directly by a name, and a `quoted` identifier can't be empty.\n\n    @cold    #expect(x)    $T\n"},
+    {"L003", "Malformed number literal.\n\n'_' goes only between digits (1_000_000), digits must follow a prefix (0x1f, 0b101, 0o755),\n"
+             "and there are no unit suffixes: write 16, not 16px.\n"},
+    {"L004", "Unterminated string or character literal.\n\nStrings can't span lines; for several lines write \\\\ lines:\n\n"
+             "    const text =\n        \\\\first line\n        \\\\second line\n    ;\n\nA character literal holds exactly one code point: 'a', '\\n', '\\u{1F600}'.\n"},
+    {"L005", "Invalid escape sequence.\n\nKnown escapes: \\n \\r \\t \\\\ \\' \\\" \\0, \\xNN (two hex digits) and \\u{N} (1-6 hex digits).\n"},
+    {"L006", "Unbalanced braces in an interpolated string.\n\nA hole is {expr}; a literal brace is written twice: $\"{{literal}} {value}\".\n"},
+    {"L010", "Interpolated strings are nested too deeply. Move the inner string into a variable.\n"},
+    // ---- 语法
+    {"P001", "Syntax error: the parser expected something else here.\n\nThe message says what was expected. The parser keeps going after the error, so later errors\n"
+             "may be follow-ups: fix the first one first.\n"},
+    {"P002", "A '//!' module doc comment must come first in the file, before any declaration.\n"},
+    {"P003", "A '///' doc comment must be directly in front of a declaration or field.\n"},
+    // ---- 语义
+    {"S001", "Unknown name.\n\nThe name isn't a local, a declaration of this module, a pub declaration of a file in the same folder,\n"
+             "an 'auto import' of an index.bsl above, a name brought in with 'import x.*', or a package name.\n"
+             "Check the spelling, or import the module it lives in:\n\n    import std.io;\n    io.println(\"hi\");\n"},
+    {"S002", "Types don't match.\n\nbasalt converts implicitly only where no information is lost (u8 -> u32, f32 -> f64, *T -> *const T,\n"
+             "T -> ?T). Everything else is written with 'as':\n\n    const n: u32 = total as u32;   // total: i64\n\n"
+             "A distinct type mixes only with itself and with untyped literals (syntax.md section 2).\n"},
+    {"S003", "Declared twice, or shadowing.\n\nA local may not shadow another local of the same name; give it another name. A field, member or\n"
+             "prong value may appear only once.\n"},
+    {"S004", "The import can't be resolved.\n\nPaths are resolved segment by segment: within the package by files and folders (import .util;\n"
+             "import app.render.mesh;), in other packages only through what their index.bsl exports.\n"
+             "Unknown packages go into \"deps\" in package.jsonc ('basalt add <url>' writes them).\n"},
+    {"S005", "Not supported, or not supported here.\n\nThe message says what to write instead, or which batch brings it (docs/plan.md).\n"},
+    {"S006", "A literal or '.name' needs a type.\n\nLiterals take the type of where they're used; when there is none, write it:\n\n"
+             "    var n: i32 = 1;\n    const c: Color = .red;\n"},
+    {"S007", "A literal doesn't fit, or a constant expression divides by zero / shifts too far.\n\n    const b: u8 = 300;   // doesn't fit in u8\n"},
+    {"S008", "Signed and unsigned integers don't mix (syntax.md section 2.2). Convert one side with 'as'.\n"},
+    {"S009", "Can't assign to this: only variables, fields and elements can be assigned, and not through 'const'.\n\n"
+             "    const x: u32 = 1;\n    x = 2;               // declare it with 'var'\n"},
+    {"S010", "Wrong arguments: too many or too few (parameters with default values may be left out from the end),\n"
+             "or a trailing block given to a function whose last parameter isn't 'Fn'.\n"},
+    {"S011", "This can't be called: it's not a function (a type is initialized with 'T{ … }'), or a '#tail' call doesn't\n"
+             "meet the rules (a direct call with the same signature, nothing passed by address, no pending defer).\n"},
+    {"S012", "No such field, member or method.\n\nMethods are called as x.method(); a type's function without self as Type.function().\n"},
+    {"S013", "'break' / 'continue' outside a loop, or with an unknown label.\n"},
+    {"S014", "The function returns a value but some path reaches the end without 'return'.\n"},
+    {"S015", "A cycle: a type contains itself by value (use a pointer), or a declaration depends on itself.\n\n"
+             "    const Node = struct { next: ?*Node };   // a pointer is fine\n"},
+    {"S016", "Can't take the address of this value: only of variables, fields and elements (not of a bit field).\n"
+             "A '|*x|' capture needs a variable to point into.\n"},
+    {"S017", "Not pub: the declaration lives in another module and isn't marked 'pub'.\n"},
+    {"S018", "Not a type: a type was expected here (or a compile-time value was used as a type).\n"},
+    {"S019", "A compile-time constant is needed here (switch prongs, enum values, global initial values, default values,\n"
+             "comptime arguments, array lengths).\n"},
+    {"S020", "'try' needs the function to return an error union (E!T or !T).\n\n    fn load(path: []const u8) !Data { const f = try open(path); … }\n"},
+    {"S021", "The switch isn't exhaustive: handle every enum member / union variant / error, or add 'else'.\n"
+             "Switches on integers and strings always need 'else'.\n"},
+    {"S022", "A 'scope' variable is released (its deinit is called) at the end of its block, so it can't be copied.\n"
+             "Hand it over with 'take x' (or 'return x'): on that path it's no longer released. Pass '&x' to lend it.\n"
+             "Using it after handing it over is an error (syntax.md section 10.1).\n\n"
+             "    scope r = try fs.open(src);\n    return take r;        // the caller owns it now\n"},
+    {"S023", "'auto import' goes in a folder's index.bsl: it applies to every file in that folder and below.\n"},
+    {"S024", "Parameter default values must be compile-time constants and must come after the parameters without one.\n\n"
+             "    pub fn draw_text(s: []const u8, size: f32 = 16, color: Color = .white) void { … }\n"},
+    {"S025", "Attribute misused: unknown, in the wrong place, or with wrong arguments (syntax.md section 4.1).\n\n"
+             "The compiler knows: @inline(.always / .never), @cold, @hot, @export(\"name\"), @section(\".x\"), @deprecated(\"…\"),\n"
+             "@align(N), @layout(.packed), @releases, @target(\"…\"), @float_mode(.fast), @unroll, @vectorize,\n"
+             "@derive(.eq, .hash, .order, .format, .deinit), @delegate(.{ … }), @flags.\n"},
+    {"S026", "Generics (syntax.md section 12): a type parameter couldn't be inferred, or a generic function / type constructor\n"
+             "was used without its arguments. Each use with new arguments makes an instance; errors inside an instance\n"
+             "carry notes saying where it was instantiated.\n\n"
+             "    pub fn max(a: $T, b: T) T { return if (a > b) a else b; }\n"
+             "    const m = max(3 as i32, 7);     // T = i32 (from the first argument); max(3, 7) can't tell what T is\n"
+             "    const List(T: type) = struct { items: []T };\n"
+             "    var xs: List(u32) = …;          // 'List' alone is not a type\n"},
+    {"S027", "Interfaces (syntax.md section 12.1): a type doesn't have a method the interface asks for, a 'where' names no type\n"
+             "parameter or no interface, or an interface can't be a runtime value. A type satisfies an interface by having the\n"
+             "methods (same names, same signatures with Self replaced by the type); there is no 'impl'.\n\n"
+             "    pub const Shape = interface { fn area(self: *const Self) f32; };\n"
+             "    fn total(xs: []const $T) f32 where T: Shape { … }   // checked when total is instantiated\n"},
+    {"S028", "Compile-time evaluation failed (syntax.md section 16): 'comptime f(…)', an array length, an 'inline for' sequence\n"
+             "or another place that needs a compile-time value ran into something that only exists at run time (a local\n"
+             "variable, a 'var', an extern function, an interface value) or an error (division by zero, an index out of\n"
+             "bounds, 'unreachable', #panic, too many steps or too deep calls). Notes show where it failed and through which\n"
+             "calls. Runtime arithmetic rules hold (wrapping, division by zero is an error); 'as' that doesn't fit is an error.\n\n"
+             "    const table = comptime make_table();   // runs make_table while compiling; the program gets the finished table\n"},
+    {"S029", "An error a library reports while compiling (syntax.md section 16.1): '#compile_error(msg)' or\n"
+             "'#compile_error_at(s, offset, msg)' was reached in code that is checked (a branch a compile-time condition doesn't\n"
+             "cut off). Libraries use it to check strings they parse at compile time (SQL, formats, paths); the _at form points\n"
+             "into the string literal you passed.\n"},
+    {"S030", "This can't be passed to or from C (syntax.md section 17): a function called the C way (extern fn, export fn,\n"
+             "*fn) has a parameter or result type C has no equivalent for, such as an interface value, a Fn closure or a\n"
+             "type only known at compile time. Slices, optionals, error unions and tagged unions are passed as C structs\n"
+             "with the same layout.\n"},
+    // ---- C 头文件
+    {"C001", "Reading C headers failed (syntax.md section 17.2): clang reported errors for the headers of a C module in\n"
+             "package.jsonc's \"c\" (the message has clang's output), or the command doesn't set up the toolchain.\n"
+             "Check \"headers\", \"include\" and \"defines\" of that module.\n"},
+    // ---- 警告
+    {"S101", "Warning: the return value is not used. Use it, or discard it on purpose: _ = f();\n"},
+    {"S102", "Warning: the import is never used. Remove it.\n"},
+    {"S103", "Warning: a local variable or parameter is never used. Use it, write _ = x;, or rename it to _x.\n"},
+    {"S104", "Warning: this code is never reached (something before it returns, breaks or never finishes).\n"},
+    {"S105", "Warning: the declaration is marked @deprecated. The message says what to use instead.\n"},
+    {"S106", "Warning: the local's type has a 'deinit', but the local is never released or handed out.\n\n"
+             "    scope list = List(u32){};             // released at the end of the block\n"
+             "    var buf = Buffer.init(); defer buf.deinit();\n"
+             "    return value;                         // handing it out is fine too\n"},
+    {"S107", "Warning: the name doesn't follow the naming convention (syntax.md section 1.1): types are PascalCase\n"
+             "(abbreviations as one word: HttpServer), everything else snake_case. Names of C functions are exempt.\n"
+             "Turn it off for a package with \"warnings\": { \"naming\": \"off\" } in package.jsonc.\n"},
+    // ---- 构建
+    {"B001", "package.jsonc is invalid: it must be a JSON(C) object with a \"name\"; \"deps\" entries are\n"
+             "{ \"path\": \"…\" } or { \"url\": \"…\", \"hash\": \"sha256-…\" } (basalt add writes both).\n"},
+    {"B002", "An external package (\"url\" dependency) couldn't be fetched, or its content hash doesn't match package.jsonc.\n"
+             "If the package changed on purpose, check it and update the hash.\n"},
+    {"B003", "Packages depend on each other in a cycle. Move the shared part into a package both depend on.\n"},
+    {"B004", "One package is required in two versions (two different urls / paths under the same name). A build has\n"
+             "one version of each package: pick one in the root package's \"overrides\":\n\n"
+             "    \"overrides\": { \"json\": { \"url\": \"…/v1.3.0/json.tar.gz\", \"hash\": \"sha256-…\" } }\n"},
+    {"B005", "Two packages use the same symbol prefix, so their symbol names would collide. Give one a \"prefix\"\n"
+             "in its package.jsonc.\n"},
+};
+
+} // namespace
+
+std::optional<StringRef> explain_code(StringRef code) {
+    for (const Explain &e : kExplains)
+        if (code.equals_insensitive(e.code)) return StringRef(e.text);
+    return std::nullopt;
+}
+
+// ---------------------------------------------------------------- 测试
+
+TEST("basalt explain：编译器源码里出现的每个报错编号都有说明") {
+    std::string std_root = std_dir();
+    CHECK(!std_root.empty());
+    if (std_root.empty()) return;
+    llvm::SmallString<256> compiler(llvm::sys::path::parent_path(std_root));
+    llvm::sys::path::append(compiler, "compiler");
+    std::error_code ec;
+    unsigned files = 0;
+    for (llvm::sys::fs::recursive_directory_iterator it(compiler, ec), end; it != end && !ec; it.increment(ec)) {
+        StringRef p = it->path();
+        if (!(p.ends_with(".cpp") || p.ends_with(".h")) || p.ends_with("explain.cpp")) continue;
+        auto buf = llvm::MemoryBuffer::getFile(p);
+        if (!buf) continue;
+        files++;
+        StringRef text = (*buf)->getBuffer();
+        for (size_t k = 0; k + 6 <= text.size(); k++) { // "S012" 这样的字符串字面量
+            if (text[k] != '"' || text[k + 5] != '"' || !StringRef("LPSBC").contains(text[k + 1])) continue;
+            StringRef code = text.substr(k + 1, 4);
+            if (!llvm::all_of(code.drop_front(), llvm::isDigit)) continue;
+            if (!explain_code(code)) {
+                std::fprintf(stderr, "  %s uses %s, which basalt explain doesn't know\n", p.str().c_str(), code.str().c_str());
+                CHECK(false);
+            }
+        }
+    }
+    CHECK(files > 50);
+    CHECK(explain_code("S021")->contains("exhaustive"));
+    CHECK(explain_code("s022")->contains("take")); // 不分大小写
+    CHECK(!explain_code("S999"));
+}
+
+} // namespace bs

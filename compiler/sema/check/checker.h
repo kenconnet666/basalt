@@ -327,7 +327,8 @@ private:
     std::string symbol_name(StringRef name, NamedType *owner) const;
     void note_error(StringRef name);
     void check_name(StringRef name, Span span, const char *what, bool pascal);
-    void warn(StringRef code, Span span, const llvm::Twine &message);
+    Diag *warn(StringRef code, Span span, const llvm::Twine &message); // 不报（同一个模板的后面的实例）时是空
+    Span whole_lines(Span s) const; // s 所在的行里只有它时扩到整行（删掉的改法连换行一起删）
     void check_error_name(StringRef name, Span span);
 
     // ------------------------------------------------------------ 声明的解析：类型的字段 / 枚举成员 / 联合变体、类型里的声明、函数的签名、全局变量（check/resolve.cpp）

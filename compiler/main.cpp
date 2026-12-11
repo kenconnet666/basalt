@@ -10,8 +10,10 @@
 //   basalt debug <文件.bsl> [-- 参数…]            编 debug 档、在 lldb 里起（装好 runtime/basalt_lldb.py 的格式化器）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt fmt [--check] [路径…]                  格式化（只动空白；--check 列出要改的、退出码 1）
+//   basalt fix [--check] [路径…]                  把诊断里带的改法改进文件（没用的 import、局部变量、返回值……）
 //   basalt lsp                                     语言服务器（标准输入输出，编辑器插件起它）
 //   basalt clean [--out-dir=…]                    删产物目录（默认 basalt-out）
+//   basalt explain <编号>                         报错编号的说明和例子（S021、L004……）
 //   basalt env                                     工具链的各个路径（JSON，同 zig env；编辑器插件从这里拿 lldb-dap 和格式化器）
 //   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
@@ -40,8 +42,10 @@ static int usage() {
                     "  basalt debug <file.bsl> [-- args...]\n"
                     "  basalt add <url> [name]\n"
                     "  basalt fmt [--check] [path...]\n"
+                    "  basalt fix [--check] [path...]\n"
                     "  basalt lsp\n"
                     "  basalt env\n"
+                    "  basalt explain <code>\n"
                     "  basalt clean [--out-dir=dir]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
@@ -86,6 +90,15 @@ int main(int argc, char **argv) {
         return lsp::run_stdio(tc.ok() ? &tc : nullptr);
     }
     if (cmd == "env") return print_env(argv[0]);
+    if (cmd == "explain") { // basalt explain S021
+        if (args.size() != 1) return usage();
+        if (std::optional<StringRef> text = explain_code(args[0])) {
+            llvm::outs() << *text;
+            return 0;
+        }
+        llvm::errs() << "error: no error code '" << args[0] << "' (codes look like S021, L004, P001, B002, C001)\n";
+        return 1;
+    }
     if (cmd == "clean") { // basalt clean [--out-dir=…]：删产物目录
         std::string dir = BuildOptions{}.out_dir;
         for (const std::string &a : args)
@@ -103,6 +116,14 @@ int main(int argc, char **argv) {
         for (const std::string &a : args)
             if (a != "--check") paths.push_back(a);
         return format_paths(paths, check, llvm::errs());
+    }
+    if (cmd == "fix") { // basalt fix [--check] [路径…]：工具链找不到也跑（只是读不了 C 头文件）
+        Toolchain tc = find_toolchain(argv[0]);
+        bool check = std::find(args.begin(), args.end(), "--check") != args.end();
+        std::vector<std::string> paths;
+        for (const std::string &a : args)
+            if (a != "--check") paths.push_back(a);
+        return fix_paths(tc.ok() ? &tc : nullptr, paths, check, llvm::errs());
     }
     if (cmd == "add") { // basalt add <url> [名字]：不要工具链
         if (args.empty() || args.size() > 2) return usage();

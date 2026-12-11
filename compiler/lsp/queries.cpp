@@ -436,6 +436,28 @@ json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef
     return json::Object{{"changes", std::move(changes)}};
 }
 
+// ---------------------------------------------------------------- 快速修复
+
+json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 end) {
+    json::Array out;
+    if (!a.fe) return out;
+    for (const Diag &d : a.fe->diags.all()) {
+        if (d.span.file != f.id || d.span.end < begin || d.span.begin > end) continue;
+        for (const Fix &fix : d.fixes) {
+            std::map<std::string, json::Array> edits;
+            for (const auto &[span, text] : fix.edits) {
+                const SourceFile &sf = a.fe->sources.get(span.file);
+                edits[path_to_uri(sf.path)].push_back(json::Object{{"range", range(sf, span)}, {"newText", text}});
+            }
+            json::Object changes;
+            for (auto &[uri, list] : edits) changes[uri] = std::move(list);
+            out.push_back(json::Object{{"title", fix.title}, {"kind", "quickfix"}, {"isPreferred", true},
+                                       {"diagnostics", json::Array{diagnostic(f, a.fe->diags, d)}}, {"edit", json::Object{{"changes", std::move(changes)}}}});
+        }
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- 语义着色
 
 // legend 的下标（标准的名字，主题都认）

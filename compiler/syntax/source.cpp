@@ -76,19 +76,19 @@ const SourceFile *Sources::load(const std::string &path, std::string *error) {
 
 Diag &Diags::error(StringRef code, Span span, const llvm::Twine &message) {
     errors_++;
-    list_.push_back({Severity::error, code.str(), span, message.str(), {}});
+    list_.push_back({Severity::error, code.str(), span, message.str(), {}, {}});
     return list_.back();
 }
 
 Diag &Diags::warning(StringRef code, Span span, const llvm::Twine &message) {
     warnings_++;
-    list_.push_back({Severity::warning, code.str(), span, message.str(), {}});
+    list_.push_back({Severity::warning, code.str(), span, message.str(), {}, {}});
     return list_.back();
 }
 
 void Diags::note_since(size_t first, Span span, const llvm::Twine &message) {
     std::string m = message.str();
-    for (size_t i = first; i < list_.size(); i++) list_[i].notes.push_back({Severity::note, "", span, m, {}});
+    for (size_t i = first; i < list_.size(); i++) list_[i].notes.push_back({Severity::note, "", span, m, {}, {}});
 }
 
 void Diags::retarget(size_t first, Span within, Span at, const std::string &prefix) {
@@ -158,7 +158,7 @@ void Diags::adjust(llvm::function_ref<Action(const Diag &)> f) {
 
 void Diags::note(Span span, const llvm::Twine &message) {
     if (list_.empty()) return;
-    list_.back().notes.push_back({Severity::note, "", span, message.str(), {}});
+    list_.back().notes.push_back({Severity::note, "", span, message.str(), {}, {}});
 }
 
 void Diags::render_one(llvm::raw_ostream &os, const Diag &d, bool is_note) const {

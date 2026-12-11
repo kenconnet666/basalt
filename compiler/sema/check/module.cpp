@@ -360,11 +360,23 @@ void Checker::warn_imports() {
     u32 file = mod_.src ? mod_.src->id : 0;
     for (const Diag &d : D.all())
         if (d.severity == Severity::error && d.span.file == file) return;
+    // 改法：整条 import 都没用到就删整条（连换行），否则删大括号里那一项和它旁边的逗号
+    std::map<const ImportDecl *, unsigned> unused_items;
     for (Symbol *s : order_)
-        if (s->is_import && !s->used) D.warning("S102", s->span, "'" + source_text(s->span) + "' is imported but never used");
+        if (s->is_import && !s->used) unused_items[cast<ImportDecl>(s->decl)]++;
+    auto remove = [&](const ImportDecl *imp, Span item) -> Fix {
+        if (imp->items.size() <= 1 || unused_items[imp] == imp->items.size()) return {"remove the unused import", {{whole_lines(imp->span), ""}}};
+        size_t k = 0;
+        while (k < imp->items.size() && imp->items[k].span.begin != item.begin) k++;
+        if (k + 1 < imp->items.size()) return {"remove the unused name", {{Span{item.file, item.begin, imp->items[k + 1].span.begin}, ""}}};
+        return {"remove the unused name", {{Span{item.file, imp->items[k - 1].span.end, item.end}, ""}}};
+    };
+    for (Symbol *s : order_)
+        if (s->is_import && !s->used) D.warning("S102", s->span, "'" + source_text(s->span) + "' is imported but never used").fixes.push_back(remove(cast<ImportDecl>(s->decl), s->span));
     for (const Glob &g : globs_)
         if (!g.used && !g.decl->is_pub) // pub import .x.* 是转出给别人用的，不报
-            D.warning("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used");
+            D.warning("S102", g.decl->path_span, "nothing from '" + source_text(g.decl->path_span) + "' is used")
+                .fixes.push_back({"remove the unused import", {{whole_lines(g.decl->span), ""}}});
 }
 
 void Checker::unsupported(Span span, StringRef what) {
@@ -525,8 +537,16 @@ void Checker::check_name(StringRef name, Span span, const char *what, bool pasca
 }
 
 // 警告：同一个模板的第二个起的实例里不重复报
-void Checker::warn(StringRef code, Span span, const llvm::Twine &message) {
-    if (!quiet_warnings_) D.warning(code, span, message);
+Diag *Checker::warn(StringRef code, Span span, const llvm::Twine &message) { return quiet_warnings_ ? nullptr : &D.warning(code, span, message); }
+
+Span Checker::whole_lines(Span s) const {
+    if (!mod_.src || s.file != mod_.src->id) return s;
+    StringRef text = mod_.src->text;
+    u32 b = s.begin, e = s.end;
+    while (b > 0 && (text[b - 1] == ' ' || text[b - 1] == '\t')) b--;
+    while (e < text.size() && (text[e] == ' ' || text[e] == '\t' || text[e] == '\r')) e++;
+    if ((b > 0 && text[b - 1] != '\n') || (e < text.size() && text[e] != '\n')) return s; // 同一行还有别的
+    return Span{s.file, b, e < text.size() ? e + 1 : e};
 }
 
 void Checker::check_error_name(StringRef name, Span span) {

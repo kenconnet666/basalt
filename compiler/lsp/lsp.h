@@ -64,6 +64,8 @@ json::Value rename(const Analysis &a, const SourceFile &f, u32 offset, StringRef
 // 语义着色：索引里这个文件的名字（用到的地方和声明），legend 在 semantic_legend()
 json::Value semantic_tokens(const Analysis &a, const SourceFile &f);
 json::Value semantic_legend();
+// 快速修复：[begin, end] 里的诊断带的改法（Diag::fixes，basalt fix 用的同一份）
+json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 end);
 
 // ---------------------------------------------------------------- server.cpp
 
