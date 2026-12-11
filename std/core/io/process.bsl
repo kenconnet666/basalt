@@ -523,3 +523,45 @@ extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn close(fd: i32) i32;
 extern fn __errno_location() *i32;
+
+// ---------------------------------------------------------------- 本进程
+
+// 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；还没跑的 defer 不跑，同 Zig 的 process.exit）
+// main 只能是 void / !void：要别的退出码就收尾以后调它
+pub fn exit(code: u8) noreturn {
+    c_exit(code as i32);
+}
+
+@link_name("exit") extern fn c_exit(code: i32) noreturn;
+
+// ---------------------------------------------------------------- 环境变量
+
+// 环境变量 name 的值（新分配的一份，用完 mem.free）；没有这个变量是 null
+pub fn env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+    if (name.len == 0 or name.len >= 256) return null;
+    if (builtin.os == .windows) {
+        var wname: [256]u16 = undefined;
+        const n = MultiByteToWideChar(65001, 0, name.ptr, name.len as i32, &wname, 255);
+        if (n <= 0) return null;
+        wname[n as usize] = 0;
+        var wval: [32768]u16 = undefined; // 环境变量最长 32767 个 UTF-16 码元
+        const len = GetEnvironmentVariableW(&wname, &wval, wval.len as u32);
+        if (len == 0 or len >= wval.len) return null;
+        const bytes = WideCharToMultiByte(65001, 0, &wval, len as i32, null, 0, null, null);
+        const out = try mem.alloc(a, u8, bytes as usize);
+        _ = WideCharToMultiByte(65001, 0, &wval, len as i32, out.ptr, bytes, null, null);
+        return out;
+    } else {
+        var z: [256]u8 = undefined;
+        for (name, 0..) |b, i| z[i] = b;
+        z[name.len] = 0;
+        const v = getenv(&z) orelse return null;
+        var len: usize = 0;
+        while (v[len] != 0) len += 1;
+        return try mem.dupe(a, u8, v[0..len]);
+    }
+}
+
+extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
+extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
+extern fn getenv(name: [*]const u8) ?[*]const u8;

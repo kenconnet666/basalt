@@ -10,6 +10,7 @@
 AGENTS.md  README.md  LICENSE  .gitignore  .gitattributes
 CMakeLists.txt  CMakePresets.json   编译器自己的构建（第一批写）
 build.ps1  build.sh  ci.ps1         构建编译器、跑测试；提交前两个平台一起查（第一批写）
+basalt.workspace.jsonc              工作区：std/ 下的包和 selfhost/，根目录 basalt test / check 跑全部成员
 
 docs/          plan（进度）、syntax、llvm、build、std、daemon、compiler（这一篇）
 compiler/      编译器（C++）
@@ -29,8 +30,11 @@ compiler/      编译器（C++）
   daemon/      常驻的那一组（daemon.md）：语言服务器（lsp）、给 AI 代理的 MCP（mcp），共用的分析和查询（queries）、消息和位置（protocol）
   test.h / test.cpp  单元测试的登记和运行（basalt test-self）
   main.cpp     命令行（basalt 不带参数时打出全部子命令）
+include/       编译器的 C 接口 basalt.h（共享库 basalt.dll / libbasalt.so 的头文件，第十三批“自举”的 ①）
 runtime/       运行时（C，进程内编；panic、栈回溯、哈希）和它带的第三方库（libbacktrace、rapidhash）
-std/           标准库（.bsl）
+std/           标准库（.bsl）：一个子目录一个包——core（std.core）、jsonrpc、lsp、mcp（std.md 第 6 节）
+selfhost/      编译器自己用 basalt 写的外壳（第十三批“自举”的 ②）：语言服务器搭在 std.lsp 上、运行时载进 C 接口的库来查；不发布
+engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、rope / sum_tree）
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
@@ -75,6 +79,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   （`basalt.dll` / `libbasalt.so`，头文件是仓库根目录的 `include/basalt.h`，实现在 `compiler/daemon/capi.cpp`）都链它（第十三批“自举”的 ①）。
   库只露出 `basalt.h` 里标了 `BASALT_API` 的函数（编译选项 `-fvisibility=hidden`；Linux 上静态链进去的 LLVM 用 `--exclude-libs,ALL` 藏起来）；
   单元测试在可执行文件里直接调这些函数，另一条把旁边的库载进来调一下（Linux 上顺带查出缺的符号）。
+  basalt 跑编出来的程序（run / test / test-cases）以前，库在可执行文件旁边就设环境变量 `BASALT_LIB` 指向它（自己定的：selfhost 和它的测试按它找库，
+  不用把库拷到程序旁边或改 PATH）。
 - Windows 上编辑器开着 `basalt lsp` 时 `build/win-debug/basalt.exe` 被占着、链接器写不进去：链接前 `tools/unlock_exe.cmake` 把它改个名
   （Windows 允许给正在跑的程序改名），没人跑着的当场删、删不掉的留到下次链接前删；插件看到 exe 变了会重启服务（自己定的，2026-12-11）。
 
@@ -115,6 +121,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 |---|---|---|---|
 | 编译器的单元测试 | 各 `.cpp` 的末尾 | `TEST("…") { … }` | `build.ps1 -Test` |
 | 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编） | `build.ps1 -Test`；`basalt test-cases [路径里的一段]`。并行跑（用户 2026-12-11 定）：线程池里一个用例一个任务（`BASALT_TEST_JOBS`，默认物理核数、最多 8 个），结果按名字的顺序打；用例各用各的输出目录（`case/<用例>`）、共用按内容的缓存；模糊测试和热重载的放最后一个一个跑。卡时间、压测的测试不进这里 |
+| 包的测试 | `std/` 下的包、`selfhost/` 里各文件的末尾 | `test "…" { … }` | `build.ps1 -Test`；仓库根目录 `basalt test` 跑工作区全部成员（约 11 s） |
 | 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |
 | 两个平台 | — | — | `ci.ps1` 跑 Windows，`-Linux` 在 WSL 里跑同一套；`-Worktree -Snapshot` 时两个平台在各自的工作树里同时跑（用户 2026-12-11 定） |
 | 模糊测试 | `tests/fuzz/`（第二批起） | 随机程序 → 编译器不崩、生成的 IR 过校验 | 单独跑，不进回归 |

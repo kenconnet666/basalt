@@ -1,10 +1,11 @@
 // 子进程（std.md 第 3.3 节，std/core/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
-// 程序找不到；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑
+// 程序找不到；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑；环境变量
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版
 // #output: ok   找不到的程序
-// #output: 3 passed, 0 failed
+// #output: ok   环境变量
+// #output: 4 passed, 0 failed
 import builtin;
 import std.core.io;
 import std.core.mem;
@@ -96,4 +97,13 @@ test "找不到的程序" {
     const fs = io.blocking();
     try #expect_error(error.not_found, io.process.spawn(fs, .{ .argv = &.{"no-such-program-basalt-test"} }));
     try #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} }));
+}
+
+test "环境变量" {
+    const a = testing.allocator();
+    const path = (try io.process.env_var(a, "PATH")) orelse return error.no_path;
+    defer mem.free(a, path);
+    try #expect(path.len > 0);
+    try #expect(try io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") == null);
+    try #expect(try io.process.env_var(a, "") == null);
 }

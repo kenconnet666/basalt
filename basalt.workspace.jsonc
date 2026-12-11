@@ -1,4 +1,5 @@
-// 工作区（docs/std.md 第 6 节，第十三批）：std/ 下一个子目录一个包（std.core 和工具链同一个版本号，别的 std. 包各有版本号、依赖它）。
+// 工作区（docs/std.md 第 6 节，第十三批）：std/ 下一个子目录一个包（std.core 和工具链同一个版本号，别的 std. 包各有版本号、依赖它）；
+// selfhost/ 是编译器自己用 basalt 写的外壳（第十三批“自举”的 ②），不发布。
 // 在仓库根目录 basalt test / check / build 跑全部成员；成员之间用 "path" 依赖（"std.jsonrpc": { "path": "../jsonrpc" }），只能往下依赖
 {
   "members": [
@@ -6,5 +7,6 @@
     "std/jsonrpc",
     "std/lsp",
     "std/mcp",
+    "selfhost",
   ],
 }

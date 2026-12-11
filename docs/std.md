@@ -71,7 +71,7 @@
 | `std.core.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
-| `std.core.c` | C 的基本类型（`c_int`……）、C 字符串互转 | — | — |
+| `std.core.c` | C 的基本类型（`c_int`……）、C 字符串互转、运行时载进来的动态库（`c.Library`：`open` / `symbol(*fn (…) R, "名字")` / `deinit`，用例 `run/dynlib`） | 系统（`LoadLibraryW` / `dlopen`） | — |
 
 ## 2. 线程、锁、原子
 
@@ -391,6 +391,8 @@ c.resume();                                          // 跑到下一次让出或
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
+  读环境变量：`io.process.env_var(a, "NAME")` 给新分配的一份或 `null`（Windows 经 `GetEnvironmentVariableW` 转成 UTF-8，Linux 是 `getenv`）。
+  结束本进程：`io.process.exit(code)`（C 的 `exit`，还没跑的 `defer` 不跑，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/core/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。

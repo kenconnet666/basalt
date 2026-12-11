@@ -2103,6 +2103,9 @@ bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[le
 - 切片给 C：`const z = try c.dupe_z(a, s); defer c.free_z(a, z);`（`z` 是 `[:0]u8`，`z.ptr` 是 `[*:0]u8`）；
 - C 给回来的：`c.span(p)` 给 `[:0]const u8`（不拷贝，长度是 `strlen(p)`）。还没做：栈上缓冲的 `c.buf_z(&buf, s)`。
 
+运行时才载的库：`var lib = try c.Library.open("x.dll"); defer lib.deinit();`，`lib.symbol(*fn (i32) i32, "abs")` 给 `?*fn (i32) i32`
+（`GetProcAddress` / `dlsym` 的结果写 `as` 转成函数指针，照 C 的调用约定调）。
+
 指针之间的转换也写 `as`：`ud as *u32` → `(uint32_t *)ud`。
 
 ### 17.3 回调

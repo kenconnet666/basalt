@@ -1,4 +1,4 @@
-// 和 C 打交道的小工具（std.md 第 5 节、syntax.md 第 17 节）：C 的基本类型、C 字符串（以 0 结尾）和切片互转。
+// 和 C 打交道的小工具（std.md 第 5 节、syntax.md 第 17 节）：C 的基本类型、C 字符串（以 0 结尾）和切片互转、运行时载进来的动态库。
 
 import builtin;
 import std.core.mem;
@@ -37,3 +37,53 @@ pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![:0]u8 {
 pub fn free_z(a: mem.Allocator, s: [:0]const u8) void {
     mem.free(a, s.ptr[0 .. s.len + 1]);
 }
+
+// ---------------------------------------------------------------- 动态库
+
+// 运行时载进来的动态库（Windows 的 DLL、Linux 的 .so），按名字取导出的函数：取出来的是 *fn (…) R，照 C 的调用约定调。
+// 用完 deinit（卸掉以后取出来的函数指针不能再调）
+pub const LibraryError = error{ not_found, invalid_path };
+
+pub const Library = struct {
+    handle: *anyopaque,
+
+    // 载进来：给全路径最稳（Windows 按 LoadLibraryW 的规矩找，Linux 的 dlopen 带 RTLD_NOW：缺符号这时就报）
+    pub fn open(path: []const u8) LibraryError!Library {
+        if (path.len == 0 or path.len >= 2048) return error.invalid_path;
+        if (builtin.os == .windows) {
+            var wide: [2048]u16 = undefined;
+            const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, &wide, (wide.len - 1) as i32); // MB_ERR_INVALID_CHARS
+            if (n <= 0) return error.invalid_path;
+            wide[n as usize] = 0;
+            return .{ .handle = LoadLibraryW(&wide) orelse return error.not_found };
+        } else {
+            var z: [2048]u8 = undefined;
+            for (path, 0..) |b, i| z[i] = b;
+            z[path.len] = 0;
+            return .{ .handle = dlopen(&z, 2) orelse return error.not_found }; // RTLD_NOW
+        }
+    }
+
+    // 导出的 name：T 是函数指针的类型（*fn (…) R）；没有是 null
+    pub fn symbol(self: *const Library, T: type, name: [:0]const u8) ?T {
+        const p = if (builtin.os == .windows) GetProcAddress(self.handle, name.ptr) else dlsym(self.handle, name.ptr);
+        if (p) |q| return q as T;
+        return null;
+    }
+
+    pub fn deinit(self: *Library) void {
+        if (builtin.os == .windows) {
+            _ = FreeLibrary(self.handle);
+        } else {
+            _ = dlclose(self.handle);
+        }
+    }
+};
+
+extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
+extern fn LoadLibraryW(name: [*]const u16) ?*anyopaque;
+extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;
+extern fn FreeLibrary(m: *anyopaque) i32;
+extern fn dlopen(name: [*]const u8, flags: i32) ?*anyopaque;
+extern fn dlsym(h: *anyopaque, name: [*:0]const u8) ?*anyopaque;
+extern fn dlclose(h: *anyopaque) i32;

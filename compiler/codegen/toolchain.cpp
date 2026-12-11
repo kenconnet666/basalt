@@ -203,6 +203,17 @@ Toolchain find_toolchain_in(const std::string &dir) {
 }
 
 void add_toolchain_to_path(const Toolchain &tc) {
+    // 编译器的 C 接口库（include/basalt.h）：在 basalt 可执行文件旁边就告诉跑起来的程序（BASALT_LIB；selfhost 的外壳、它的测试按它找）
+    {
+        std::string exe = fs::getMainExecutable(nullptr, (void *)&add_toolchain_to_path);
+#ifdef _WIN32
+        std::string lib = join(std::string(path::parent_path(exe)), "basalt.dll");
+        if (exists(lib)) _putenv_s("BASALT_LIB", lib.c_str());
+#else
+        std::string lib = join(std::string(path::parent_path(exe)), "libbasalt.so");
+        if (exists(lib)) setenv("BASALT_LIB", lib.c_str(), 1);
+#endif
+    }
     if (tc.clang.empty()) return;
     std::string bin(path::parent_path(tc.clang));
     std::string cur = llvm::sys::Process::GetEnv("PATH").value_or("");

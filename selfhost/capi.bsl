@@ -1,0 +1,192 @@
+//*
+编译器的 C 接口（include/basalt.h）的绑定：运行时载进 basalt.dll / libbasalt.so，按名字取出函数，包成 basalt 的样子。
+找库：环境变量 BASALT_LIB 给的路径（basalt run / test 跑程序时会设），没有时按系统的规矩找 basalt.dll / libbasalt.so。
+返回的 C 字符串（LSP 的 JSON）拷一份到调用方给的分配器、交回给 bs_free；路径拷成以 0 结尾的交给 C。
+
+    var cc = try capi.Compiler.load(a);
+    defer cc.deinit();
+    var s = try cc.session();
+    defer s.deinit();
+    try s.set_file(a, path, text);
+    var an = try s.analyze(a, path);
+    defer an.deinit();
+    const hover = try an.hover(arena, path, line, character);   // LSP 的 Hover 的 JSON，或者 "null"
+*//
+
+import std.core.c;
+import std.core.mem;
+import std.core.io.process;
+
+pub const Error = error{ not_found, missing_symbol, out_of_memory, invalid_path };
+
+// 一个位置上的查询：(analysis, path, line, character) → JSON
+const PosFn = *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8;
+
+pub const Compiler = struct {
+    lib: c.Library,
+    version_fn: *fn () [*:0]const u8,
+    session_new: *fn (?[*:0]const u8) ?*anyopaque,
+    session_error: *fn (*anyopaque) ?[*:0]const u8,
+    session_free: *fn (*anyopaque) void,
+    set_file_fn: *fn (*anyopaque, [*:0]const u8, ?[*:0]const u8) void,
+    analyze_fn: *fn (*anyopaque, [*:0]const u8) ?*anyopaque,
+    analysis_free: *fn (*anyopaque) void,
+    diagnostics_fn: *fn (*anyopaque) ?[*:0]u8,
+    hover_fn: PosFn,
+    definition_fn: PosFn,
+    references_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, i32) ?[*:0]u8,
+    document_symbols_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
+    completion_fn: PosFn,
+    format_fn: *fn ([*:0]const u8) ?[*:0]u8,
+    free_fn: *fn (?*anyopaque) void,
+
+    // 载进库、取出全部函数（缺一个就是 missing_symbol）
+    pub fn load(a: mem.Allocator) Error!Compiler {
+        const from_env = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
+        defer if (from_env) |p| mem.free(a, p);
+        const default_name: []const u8 = if (builtin.os == .windows) "basalt.dll" else "libbasalt.so";
+        var lib = c.Library.open(from_env orelse default_name) catch |e| return if (e == error.invalid_path) error.invalid_path else error.not_found;
+        errdefer lib.deinit();
+        return .{
+            .lib = lib,
+            .version_fn = try need(&lib, *fn () [*:0]const u8, "bs_version"),
+            .session_new = try need(&lib, *fn (?[*:0]const u8) ?*anyopaque, "bs_session_new"),
+            .session_error = try need(&lib, *fn (*anyopaque) ?[*:0]const u8, "bs_session_error"),
+            .session_free = try need(&lib, *fn (*anyopaque) void, "bs_session_free"),
+            .set_file_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, ?[*:0]const u8) void, "bs_session_set_file"),
+            .analyze_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?*anyopaque, "bs_analyze"),
+            .analysis_free = try need(&lib, *fn (*anyopaque) void, "bs_analysis_free"),
+            .diagnostics_fn = try need(&lib, *fn (*anyopaque) ?[*:0]u8, "bs_diagnostics"),
+            .hover_fn = try need(&lib, PosFn, "bs_hover"),
+            .definition_fn = try need(&lib, PosFn, "bs_definition"),
+            .references_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, i32) ?[*:0]u8, "bs_references"),
+            .document_symbols_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_document_symbols"),
+            .completion_fn = try need(&lib, PosFn, "bs_completion"),
+            .format_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_format"),
+            .free_fn = try need(&lib, *fn (?*anyopaque) void, "bs_free"),
+        };
+    }
+
+    pub fn deinit(self: *Compiler) void {
+        self.lib.deinit();
+    }
+
+    pub fn version(self: *const Compiler) []const u8 {
+        return c.span(self.version_fn());
+    }
+
+    // 开一个会话（工具链按库所在的目录找）
+    pub fn session(self: *const Compiler) Error!Session {
+        const h = self.session_new(null) orelse return error.out_of_memory;
+        return .{ .cc = self, .h = h };
+    }
+
+    // 格式化一段源码；有语法错是 null
+    pub fn format(self: *const Compiler, a: mem.Allocator, text: []const u8) Error!?[]u8 {
+        const z = c.dupe_z(a, text) catch return error.out_of_memory;
+        defer c.free_z(a, z);
+        return self.take(a, self.format_fn(z.ptr));
+    }
+
+    // C 给的字符串拷一份到 a，交回给 bs_free；C 给 NULL 是 null
+    fn take(self: *const Compiler, a: mem.Allocator, p: ?[*:0]u8) Error!?[]u8 {
+        const s = p orelse return null;
+        defer self.free_fn(s as *anyopaque);
+        return mem.dupe(a, u8, c.span(s)) catch return error.out_of_memory;
+    }
+
+    // 同 take，NULL 也当 "null"（查询都给 JSON）
+    fn take_json(self: *const Compiler, a: mem.Allocator, p: ?[*:0]u8) Error![]u8 {
+        return (try self.take(a, p)) orelse (mem.dupe(a, u8, "null") catch return error.out_of_memory);
+    }
+};
+
+fn need(lib: *const c.Library, T: type, name: [:0]const u8) Error!T {
+    return lib.symbol(T, name) orelse return error.missing_symbol;
+}
+
+pub const Session = struct {
+    cc: *const Compiler,
+    h: *anyopaque,
+
+    pub fn deinit(self: *Session) void {
+        self.cc.session_free(self.h);
+    }
+
+    // 工具链找不到时的说明（分析、格式化照样能用）；没问题是 null
+    pub fn toolchain_error(self: *const Session) ?[]const u8 {
+        const p = self.cc.session_error(self.h) orelse return null;
+        return c.span(p);
+    }
+
+    // 编辑器里打开着、没存盘的文件；text 是 null 时去掉
+    pub fn set_file(self: *Session, a: mem.Allocator, path: []const u8, text: ?[]const u8) Error!void {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        if (text) |t| {
+            const zt = c.dupe_z(a, t) catch return error.out_of_memory;
+            defer c.free_z(a, zt);
+            self.cc.set_file_fn(self.h, zp.ptr, zt.ptr);
+        } else {
+            self.cc.set_file_fn(self.h, zp.ptr, null);
+        }
+    }
+
+    // 把 path 当入口把整个程序查一遍
+    pub fn analyze(self: *Session, a: mem.Allocator, path: []const u8) Error!Analysis {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        const h = self.cc.analyze_fn(self.h, zp.ptr) orelse return error.out_of_memory;
+        return .{ .cc = self.cc, .h = h };
+    }
+
+    // 补全（CompletionItem[] 的 JSON）
+    pub fn completion(self: *Session, a: mem.Allocator, path: []const u8, line: i32, character: i32) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.completion_fn(self.h, zp.ptr, line, character));
+    }
+};
+
+// 一次分析的结果（不变，几个线程能同时查）
+pub const Analysis = struct {
+    cc: *const Compiler,
+    h: *anyopaque,
+
+    pub fn deinit(self: *Analysis) void {
+        self.cc.analysis_free(self.h);
+    }
+
+    // {"路径": [Diagnostic…], …}
+    pub fn diagnostics(self: *const Analysis, a: mem.Allocator) Error![]u8 {
+        return self.cc.take_json(a, self.cc.diagnostics_fn(self.h));
+    }
+
+    pub fn hover(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32) Error![]u8 {
+        return self.at(a, self.cc.hover_fn, path, line, character);
+    }
+
+    pub fn definition(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32) Error![]u8 {
+        return self.at(a, self.cc.definition_fn, path, line, character);
+    }
+
+    pub fn references(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32, include_declaration: bool) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.references_fn(self.h, zp.ptr, line, character, if (include_declaration) 1 else 0));
+    }
+
+    pub fn document_symbols(self: *const Analysis, a: mem.Allocator, path: []const u8) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.document_symbols_fn(self.h, zp.ptr));
+    }
+
+    fn at(self: *const Analysis, a: mem.Allocator, f: PosFn, path: []const u8, line: i32, character: i32) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, f(self.h, zp.ptr, line, character));
+    }
+};
+
+import builtin;
