@@ -550,7 +550,7 @@ struct Assign : NodeOf<NK::assign> {
     Assign(Span s, Tok o, Node *l, Node *r) : NodeOf(s), op(o), lhs(l), rhs(r) {}
 };
 struct Unsupported : NodeOf<NK::unsupported> {
-    const char *what; // "switch"、"error unions"……（报错时说是什么）
+    const char *what; // 报错的整句话：是什么写法、改成怎么写（"'while … else' isn't part of basalt: …"）
     Unsupported(Span s, const char *w) : NodeOf(s), what(w) {}
 };
 struct ErrorNode : NodeOf<NK::error_node> { using NodeOf::NodeOf; };

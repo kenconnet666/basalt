@@ -1,6 +1,6 @@
 // 语法：记号 → 语法树。递归下降，表达式按优先级爬升（优先级表同存档 basalt-c 的 parser.c）。
-// 出错时报 P001、跳到这条语句 / 这个声明的结尾接着分析。认得但这一批还不做的写法（switch、闭包、错误联合……）
-// 跳过它们的记号，出一个 Unsupported 节点，由语义层报 S005（说明哪一批做），语法测试不受影响。
+// 出错时报 P001、跳到这条语句 / 这个声明的结尾接着分析。别的语言里有、basalt 里没有的写法（while … else、opaque 类型……）
+// 认出来、跳过它们的记号，出一个 Unsupported 节点，由语义层报 S005（说改成怎么写），语法测试不受影响。
 #include "syntax/ast.h"
 
 #include "test.h"
@@ -217,7 +217,7 @@ private:
         }
         silenced_ = false;
     }
-    // 认得但这一批不做的写法：跳过它的记号（到这一层的 ; , ) ] } 为止，不吃掉），出 Unsupported
+    // basalt 里没有的写法：跳过它的记号（到这一层的 ; , ) ] } 为止，不吃掉），出 Unsupported（what 是报错的整句话）
     Node *unsupported(size_t start, const char *what) {
         int depth = 0;
         while (cur() != Tok::eof) {
@@ -309,10 +309,6 @@ private:
             if (is_ident("auto") && peek(1) == Tok::kw_import) { // auto import …;：文件夹的自动导入（只在 index.bsl 里，检查时查）
                 advance();
                 n = import_decl(start, is_pub, true);
-                break;
-            }
-            if (is_ident("fuzz") && peek(1) == Tok::string_lit) {
-                n = unsupported(start, "fuzz blocks");
                 break;
             }
             [[fallthrough]];
@@ -533,7 +529,7 @@ private:
         bool variadic = false;
         f->params = params(&variadic);
         if (variadic && is_extern) f->is_variadic = true; // 变参只用来调 C（printf）
-        else if (variadic) f->body = unsupported(start, "variadic functions (only 'extern fn' takes '...')");
+        else if (variadic) f->body = unsupported(start, "only an 'extern fn' (a C function) takes '...'; a basalt function takes a slice or a tuple");
         // 返回类型不能省（没有值写 void）：报一条，体照常解析（模糊测试找到过把体当成返回类型）
         if (cur() == Tok::l_brace || cur() == Tok::semicolon || cur() == Tok::fat_arrow) error_expected("the return type ('void' if it returns nothing)");
         else f->ret = type();
@@ -1119,7 +1115,8 @@ private:
             expect(Tok::r_paren);
         }
         Node *body = branch();
-        if (cur() == Tok::kw_else) return unsupported(start, "while ... else");
+        if (cur() == Tok::kw_else)
+        return unsupported(start, "'while … else' isn't part of basalt: break out of a labeled block with the value ('blk: { while (…) { … break :blk x; } break :blk y; }')");
         auto *w = a_.make<While>(since(start), cond, cont, body, label);
         w->capture = cap;
         return w;
@@ -1359,7 +1356,8 @@ private:
             expect(Tok::pipe);
         }
         Node *body = branch();
-        if (cur() == Tok::kw_else) return unsupported(start, "for ... else");
+        if (cur() == Tok::kw_else)
+        return unsupported(start, "'for … else' isn't part of basalt: break out of a labeled block with the value ('blk: { for (…) |x| { … break :blk x; } break :blk y; }')");
         auto *f = a_.make<For>(since(start), copy(operands), copy(caps), body, label);
         f->is_await = is_await;
         return f;
@@ -1473,7 +1471,8 @@ private:
         case Tok::kw_enum: return container_type(ContainerKind::enum_);
         case Tok::kw_union: return container_type(ContainerKind::union_);
         case Tok::kw_interface: return interface_type();
-        case Tok::kw_opaque: return unsupported(start, "opaque types");
+        case Tok::kw_opaque:
+            return unsupported(start, "'opaque' types aren't part of basalt: a C handle is '*anyopaque' (or the type C headers bring in); your own type is a struct");
         case Tok::kw_error: {
             advance();
             if (accept(Tok::dot)) { // error.name
@@ -1508,7 +1507,7 @@ private:
                 if (auto *fl = llvm::dyn_cast_or_null<For>(f)) fl->is_inline = true;
                 return f;
             }
-            return unsupported(start, "inline while");
+            return unsupported(start, "'inline while' isn't part of basalt: use 'inline for' over a range or a compile-time array");
         case Tok::kw_fn: return fn_type(false);
         case Tok::pipe: case Tok::pipe2: return lambda();
         case Tok::infer: { // $T

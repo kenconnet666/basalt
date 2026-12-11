@@ -1,4 +1,5 @@
-// basalt 的运行时：panic、初始化、最小的输出（basalt_rt.h）。和生成的 C 一起编、一起链。
+// basalt 的运行时（接口在 basalt_rt.h）：panic、初始化、错误追踪、测试 / 基准 / 模糊测试的 main、分配、有栈协程的切栈、标准输入输出。
+// 进程内的 clang 编好（按内容缓存）、和程序一起链。
 // panic 时打出调用栈：Windows 用 DbgHelp 读 PDB、Linux 用 libbacktrace 读 DWARF。
 #ifndef _WIN32
 #define _GNU_SOURCE // 崩溃处理要 ucontext 的 REG_RSP（要在所有系统头文件之前）
@@ -716,7 +717,7 @@ void bs_panic_same_len(size_t a, size_t b, const char *file, int line) {
 
 // ---------------------------------------------------------------- 哈希（basalt_rt.h）
 
-// 按内容：rapidhash（third_party/rapidhash，种子同 bs_hash_u64 现在是固定的）
+// 按内容：rapidhash（third_party/rapidhash）；定长的值的哈希生成在 IR 里，和这里共用 bs_hash_seed
 uint64_t bs_hash_bytes(const void *p, size_t n) {
     return rapidhash_withSeed(p, n, bs_hash_seed);
 }

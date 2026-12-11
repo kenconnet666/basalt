@@ -3074,7 +3074,8 @@ private:
         return x;
     }
 
-    // #hash：照运行时 basalt_rt.h 的 bs_hash_*（乘法折叠、同一套常数，种子是运行时的 bs_hash_seed），小函数直接出 IR
+    // #hash：乘法折叠（128 位的积高低两半异或，同 wyhash / rapidhash 的思路），种子是运行时的 bs_hash_seed；
+    // 按内容的 []const u8 调运行时的 bs_hash_bytes（rapidhash）
     llvm::Value *mix64(llvm::Value *a, uint64_t k) {
         llvm::Type *i128 = b_.getInt128Ty(), *i64 = b_.getInt64Ty();
         llvm::Value *r = b_.CreateMul(b_.CreateZExt(a, i128), llvm::ConstantInt::get(i128, k));

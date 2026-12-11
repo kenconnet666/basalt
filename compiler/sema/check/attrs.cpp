@@ -272,7 +272,7 @@ void Checker::fn_attrs(hir::Function *fn, const FnDecl *f) {
         } else if (n == "float_mode") {
             if (el && el->name == "fast") fn->fast_math = true;
             else if (el && el->name == "strict") fn->fast_math = false;
-            else if (!el && a.args.size() == 1 && isa<AnonInit>(a.args[0])) unsupported(a.span, "'@float_mode' with a set of flags (only .fast / .strict for now)");
+            else if (!el && a.args.size() == 1 && isa<AnonInit>(a.args[0])) unsupported(a.span, "'@float_mode' takes .fast or .strict, not a set of flags");
             else D.error("S025", a.span, "'@float_mode' takes .fast or .strict");
         } else if (n == "deprecated") {
             W.deprecated[f] = deprecation(a);

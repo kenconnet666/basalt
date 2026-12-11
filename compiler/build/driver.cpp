@@ -815,7 +815,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     llvm::SmallString<256> cache(o.out_dir);
     path::append(cache, "cache");
     llvm::TimeTraceScope trace_c("runtime and C sources");
-    if (!runtime_objects(tc, o.release, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
+    if (!runtime_objects(tc, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
         diag << "error: " << err << "\n";
         return false;
     }

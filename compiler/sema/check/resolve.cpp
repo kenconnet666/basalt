@@ -108,7 +108,8 @@ void Checker::resolve_decls(NamedType *t) {
         } else if (auto *u = dyn_cast<Unsupported>(d)) {
             unsupported(u->span, u->what);
         } else {
-            unsupported(d->span, std::string("this declaration inside a ") + t->decl->kind_name());
+            unsupported(d->span, std::string("this can't be declared inside a ") + t->decl->kind_name() +
+                                     " (a type holds fields, 'const' / 'var' / 'fn' declarations and nested types)");
         }
     }
     name_overloads(t);
@@ -271,7 +272,7 @@ void Checker::resolve_variants(UnionType *ut) {
         tag = dyn_cast<EnumType>(t);
         if (!tag && t->kind != TK::error) D.error("S002", d->tag->span, "a union's tag must be an enum ('union(enum)' makes one), found " + type_name(t));
     } else if (!d->tag_enum) {
-        unsupported(d->span, "untagged unions");
+        unsupported(d->span, "basalt's unions carry their tag: write 'union(enum) { … }' (or 'union(Tag)' with your own enum); C's untagged unions come in through C headers");
     }
     std::vector<UnionVariant> vars;
     for (const FieldDecl &f : d->fields) {

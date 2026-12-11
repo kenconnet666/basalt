@@ -246,7 +246,7 @@ std::vector<std::string> fuzzer_link_args(const Toolchain &tc) {
 #endif
 }
 
-bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error, Sanitizer sanitize,
+bool runtime_objects(const Toolchain &tc, const std::string &cache_dir, std::vector<std::string> &out, std::string *error, Sanitizer sanitize,
                      bool hot) {
     std::vector<std::string> sources = {"basalt_rt.c"};
 #ifndef _WIN32
@@ -255,7 +255,7 @@ bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache
         sources.push_back(std::string("third_party/libbacktrace/") + n + ".c");
 #endif
     std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu23", "-O2", "-g", "-w", "-march=x86-64-v3",
-                                      "-ffunction-sections", "-fdata-sections", release ? "-DBS_CHECKS=0" : "-DBS_CHECKS=1",
+                                      "-ffunction-sections", "-fdata-sections",
                                       "-I" + tc.runtime, "-I" + join(tc.runtime, "third_party", "libbacktrace")};
 #ifdef _WIN32
     flags.push_back("-gcodeview"); // PDB 要的 CodeView

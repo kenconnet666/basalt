@@ -107,7 +107,7 @@ struct Toolchain {
 Toolchain find_toolchain(const char *argv0);
 // 运行时编成目标文件（按内容缓存在 cache_dir）；返回目标文件的路径
 // hot：basalt run --hot 的程序（编进热重载的线程，BS_HOT）
-bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error,
+bool runtime_objects(const Toolchain &tc, const std::string &cache_dir, std::vector<std::string> &out, std::string *error,
                      Sanitizer sanitize = Sanitizer::none, bool hot = false);
 // 消毒器给 clang 的参数（编 C 和链接都加）；没有是空
 const char *sanitize_flag(Sanitizer s);

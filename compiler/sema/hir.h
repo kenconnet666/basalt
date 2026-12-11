@@ -462,12 +462,13 @@ struct CallValue : ExprOf<EK::call_value> {
     std::vector<Expr *> args;
     CallValue(Type *t, Span s, Expr *c, FnType *l, bool cl, std::vector<Expr *> a) : ExprOf(t, s), callee(c), lowered(l), closure(cl), args(std::move(a)) {}
 };
-// #hash、@derive(.hash)（syntax.md 第 5.2 节）：u64。生成时照运行时 basalt_rt.h 的 bs_hash_*（同一套常数和种子）
+// #hash、@derive(.hash)（syntax.md 第 5.2 节）：u64。定长的值生成在 IR 里（emit_ir 的 hash：乘法折叠，128 位的积高低两半异或），
+// 种子是运行时的 bs_hash_seed
 enum class HashKind : u8 {
-    u64,   // 整数、bool、枚举、指针、错误：bs_hash_u64
-    f64,   // 浮点：bs_hash_f64（-0.0 和 0.0 一样）
-    bytes, // []const u8：bs_hash_bytes（运行时的函数）
-    mix,   // 两个哈希混起来：bs_hash_mix(a, b)
+    u64,   // 整数、bool、枚举、指针、错误：mix64(x ^ 种子, 常数)
+    f64,   // 浮点：按位当 u64（-0.0 先换成 0.0，和 0.0 一样）
+    bytes, // []const u8：运行时的 bs_hash_bytes（rapidhash）
+    mix,   // 两个哈希混起来：mix64(a ^ b, 另一个常数)
 };
 struct Hash : ExprOf<EK::hash> {
     HashKind kind;

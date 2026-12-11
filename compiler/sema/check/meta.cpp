@@ -278,7 +278,7 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
         return make_type(b, name == "Struct" ? hir::MakeKind::struct_ : name == "Union" ? hir::MakeKind::union_ : hir::MakeKind::enum_);
     }
     if (hir::Expr *e = ir_builtin(b)) return e;
-    unsupported(s, "#" + name.str());
+    D.error("S001", s, "unknown builtin '#" + name + "' (the builtins are listed in syntax.md section 11)");
     return error_expr(s);
 }
 
@@ -901,7 +901,7 @@ hir::Expr *Checker::atomic_builtin(const BuiltinCall *b) {
         return P.make<hir::Intrinsic>(T.optional(t), s, hir::Intr::cmpxchg,
                                       std::vector<hir::Expr *>{p, e, n, u8c((unsigned)o1), u8c((unsigned)o2), P.make<hir::BoolConst>(T.bool_t(), s, name == "atomic_cmpxchg_weak")});
     }
-    unsupported(s, "#" + name.str());
+    D.error("S001", s, "unknown builtin '#" + name + "' (the builtins are listed in syntax.md section 11)");
     return error_expr(s);
 }
 

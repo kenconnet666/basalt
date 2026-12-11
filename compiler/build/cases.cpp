@@ -8,7 +8,6 @@
 //   // #output: panic: …    标准输出 + 标准错误里要有这一段；可以写多行
 //   // #release             release 档也编一遍跑，期望一样
 //   // #test                按测试构建查 / 编（basalt test：查 test 块，run/ 的跑的是生成的测试 main）
-//   // #batch: 3            要第三批的写法：编译器还没做到时跳过（做到哪一批是下面的 kBatch）
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 //   // #sanitize: address    带消毒器编（thread 只在 Linux 跑）
 //   // #coverage             插覆盖率计数编，跑完的报告接在输出后面（// #output 对它）
@@ -38,8 +37,6 @@ namespace bs {
 namespace fs = llvm::sys::fs;
 namespace path = llvm::sys::path;
 
-static constexpr unsigned kBatch = 3; // 编译器做到第几批（docs/plan.md）
-
 namespace {
 
 struct Expect {
@@ -54,7 +51,6 @@ struct CaseSpec {
     int exit_code = 0;
     bool release = false;
     bool test = false;
-    unsigned batch = 1;
     std::string o2_skip; // 不为空：自查跳过，这是原因
     Sanitizer sanitize = Sanitizer::none; // // #sanitize: address / thread（thread 只在 Linux 跑）
     bool coverage = false;
@@ -116,8 +112,6 @@ CaseSpec parse_spec(const SourceFile &f) {
         } else if (d.consume_front("hot:")) {
             std::pair<std::string, std::string> e;
             if (parse_edit(d, e)) spec.hot_edits.push_back(e);
-        } else if (d.consume_front("batch:")) {
-            d.trim().getAsInteger(10, spec.batch);
         } else if (d.consume_front("o2-again:")) {
             d = d.trim();
             if (d.consume_front("skip")) spec.o2_skip = d.trim().empty() ? "(no reason given)" : d.trim().str();
@@ -335,10 +329,6 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         }
         const_cast<SourceFile *>(f)->path = file;
         CaseSpec spec = parse_spec(*f);
-        if (spec.batch > kBatch) {
-            skipped++;
-            continue;
-        }
 #ifdef _WIN32
         if (spec.sanitize == Sanitizer::thread) { // ThreadSanitizer 没有 Windows 的运行时
             skipped++;

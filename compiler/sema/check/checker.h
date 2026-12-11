@@ -314,7 +314,7 @@ private:
     Symbol *export_symbol(StringRef name, Span at, bool quiet, StringRef shown = {});
     Symbol *auto_symbol(StringRef name);
     void warn_imports();
-    void unsupported(Span span, StringRef what);
+    void unsupported(Span span, StringRef message); // S005：basalt 里没有的写法，message 说改成怎么写
     void resolve(Symbol &s);
     void resolve_symbol(Symbol &s);
     Symbol *module_named(const Node *n);

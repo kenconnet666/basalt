@@ -617,7 +617,7 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
     }
     std::optional<hir::BinOp> op = arith_op(k);
     if (!op) {
-        unsupported(n->op_span, std::string("the '") + tok_text(k) + "' operator");
+        unsupported(n->op_span, std::string("'") + tok_text(k) + "' isn't an operator that works here");
         return error_expr(n->span);
     }
     // 期望的类型往下传（浮点字面量、~、移位用）；整数常量照样按 128 位算完再落地。
@@ -750,7 +750,7 @@ hir::Expr *Checker::unary(const Unary *n, Type *expected) {
         }
         return P.make<hir::Unary>(e->type, n->span, hir::UnOp::bnot, e);
     }
-    default: unsupported(n->span, std::string("the unary '") + tok_text(n->op) + "' operator"); return error_expr(n->span);
+    default: unsupported(n->span, std::string("'") + tok_text(n->op) + "' isn't a prefix operator"); return error_expr(n->span);
     }
 }
 

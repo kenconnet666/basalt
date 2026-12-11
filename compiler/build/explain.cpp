@@ -46,7 +46,8 @@ const Explain kExplains[] = {
     {"S004", "The import can't be resolved.\n\nPaths are resolved segment by segment: within the package by files and folders (import .util;\n"
              "import app.render.mesh;), in other packages only through what their index.bsl exports.\n"
              "Unknown packages go into \"deps\" in package.jsonc ('basalt add <url>' writes them).\n"},
-    {"S005", "Not supported, or not supported here.\n\nThe message says what to write instead, or which batch brings it (docs/plan.md).\n"},
+    {"S005", "Not part of basalt, or not allowed here (a construct from other languages, like 'while … else' or 'opaque' types,\n"
+             "or a declaration in the wrong place). The message says what to write instead.\n"},
     {"S006", "A literal or '.name' needs a type.\n\nLiterals take the type of where they're used; when there is none, write it:\n\n"
              "    var n: i32 = 1;\n    const c: Color = .red;\n"},
     {"S007", "A literal doesn't fit, or a constant expression divides by zero / shifts too far.\n\n    const b: u8 = 300;   // doesn't fit in u8\n"},

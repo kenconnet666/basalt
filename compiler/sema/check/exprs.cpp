@@ -159,7 +159,7 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         return P.make<hir::StmtExpr>(res->type, n->span, pre, P.make<hir::LocalRef>(n->span, res));
     }
     case NK::while_loop: case NK::for_loop:
-        unsupported(n->span, "loops as values");
+        unsupported(n->span, "a loop isn't a value in basalt: break out of a labeled block with it ('blk: { while (…) { … break :blk x; } break :blk y; }')");
         return error_expr(n->span);
     case NK::return_expr: case NK::break_expr: case NK::continue_expr: case NK::unreachable_lit: {
         // 当表达式用（x orelse return 0、if (c) x else continue）：跑这条语句，值是 noreturn

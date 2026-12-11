@@ -7,26 +7,6 @@
 
 namespace bs::sema {
 
-static const char *batch_of(StringRef what) {
-    // 这一批不做的写法，报错时说哪一批做（docs/plan.md）
-    static const std::pair<const char *, const char *> table[] = {
-        {"switch", "batch 2"}, {"try", "batch 2"}, {"catch", "batch 2"}, {"orelse", "batch 2"}, {"errdefer", "batch 2"},
-        {"errors", "batch 2"}, {"error unions", "batch 2"}, {"optionals", "batch 2"}, {"enums", "batch 2"}, {"unions", "batch 2"},
-        {"scope variables", "batch 2"}, {"if with a capture (optionals)", "batch 2"}, {"while with a capture (optionals)", "batch 2"},
-        {"else with a capture (errors)", "batch 2"}, {"generics ($T)", "batch 3"}, {"generic constraints", "batch 3"},
-        {"type constructors (generic types)", "batch 3"}, {"interfaces", "batch 3"}, {"operator overloading", "batch 3"},
-        {"distinct types", "batch 3"}, {"packed struct", "batch 3"}, {"destructuring", "batch 3"}, {"lambdas", "batch 4"},
-        {"trailing blocks", "batch 4"}, {"comptime", "batch 4"}, {"query expressions", "batch 4"},
-        {"inline for / while", "batch 4"}, {"function types", "batch 4"}, {"async functions (coroutines)", "batch 7"},
-        {"await / yield (coroutines)", "batch 7"}, {"fuzz blocks", "batch 8"}, {"parent-folder imports (..)", "batch 2"},
-        {"selective imports", "batch 2"}, {"variadic functions", "batch 5"}, {"switch guards", "batch 2"},
-        {"destructuring captures", "batch 2"}, {"untagged unions", "batch 5"},
-    };
-    for (auto &[w, b] : table)
-        if (what == w) return b;
-    return "a later batch";
-}
-
 // ---------------------------------------------------------------- 命名约定（syntax.md 第 1.1 节，S107）
 
 // 名字拆成词：下划线分开，小写 / 数字后面的大写开新词（parseJson），连着的大写后面跟小写时最后一个大写开新词（HTTPServer → HTTP Server）；
@@ -381,9 +361,8 @@ void Checker::warn_imports() {
                 .fixes.push_back({"remove the unused import", {{whole_lines(g.decl->span), ""}}});
 }
 
-void Checker::unsupported(Span span, StringRef what) {
-    D.error("S005", span, what + " is not supported yet (comes in " + batch_of(what) + ")");
-}
+// basalt 里没有的写法（语法层认出来、跳过成 Unsupported 的，和检查时才知道的）：message 是整句话，说改成怎么写
+void Checker::unsupported(Span span, StringRef message) { D.error("S005", span, message); }
 
 void Checker::resolve(Symbol &s) {
     if (s.state == Symbol::State::done) return;
