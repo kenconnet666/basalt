@@ -657,6 +657,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播 |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
+| `#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` | `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算 |
 
 - 第六批做了上表除 masked / gather / scatter 以外的。自己定的几条：编译期也算向量（第十批：解释器里向量、矩阵就是一串分量，运算符、比较、转换逐个分量，`#splat` / `#select` / `#shuffle` / `#reduce_*` / `#transpose` / 矩阵乘和 `#min` `#sqrt` 这类逐个分量的内建都算，`const m = comptime f()` 得到常量；读写内存的 `#load` / `#store` / `#gather` 这些只在运行时，S028）；
   bool 向量在内存里是一个分量一字节（同标量的 bool，不是 clang 的按位压）。

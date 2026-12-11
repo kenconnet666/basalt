@@ -164,12 +164,18 @@ private:
         return llvm::StructType::get(ctx_, {a.val, b.val});
     }
     llvm::Value *load_part(llvm::Value *addr, const Part &p) {
+        // 矩阵：内存里是 [N x T]、值是 <N x T>，布局一样，直接按向量读（?Mat4 这样的可选、错误联合里的）
+        if (p.mem->isArrayTy() && p.val->isVectorTy()) return b_.CreateAlignedLoad(p.val, addr, dl_.getABITypeAlign(p.mem));
         auto *l = b_.CreateAlignedLoad(p.mem, addr, dl_.getABITypeAlign(p.mem));
         if (p.mem == p.val) return l;
         if (p.is_bool) l->setMetadata(llvm::LLVMContext::MD_range, llvm::MDBuilder(ctx_).createRange(llvm::APInt(8, 0), llvm::APInt(8, 2)));
         return b_.CreateTrunc(l, p.val);
     }
     void store_part(llvm::Value *addr, const Part &p, llvm::Value *x) {
+        if (p.mem->isArrayTy() && x->getType()->isVectorTy()) { // 矩阵：按向量写进数组的地方（布局一样）
+            b_.CreateAlignedStore(x, addr, dl_.getABITypeAlign(p.mem));
+            return;
+        }
         if (x->getType() != p.mem) x = p.sext ? b_.CreateSExt(x, p.mem) : b_.CreateZExt(x, p.mem);
         b_.CreateAlignedStore(x, addr, dl_.getABITypeAlign(p.mem));
     }

@@ -13,6 +13,7 @@ pub import .diag.testing;
 pub import .schema;
 pub import .fmt.json;
 pub import .time;
+pub import .math;
 pub import .diag.log;
 pub import .c;
 pub import .text;

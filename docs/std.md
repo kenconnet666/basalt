@@ -559,6 +559,11 @@ simd.each(8, xs, ys) |x, y| {
 | 整数向量溢出 | 回绕（同标量的规矩）；要饱和的用 `#add_sat` / `#sub_sat`（`__builtin_elementwise_add_sat`） |
 | 机器没有 AVX2 | 默认构建要求 x86-64-v3；程序启动时查一次 `cpuid`，不支持就打一句话退出，不让它跑到一半崩 |
 
+`std.core.math`（第十三批做了第一版，`std/core/math.bsl`）：`Vec3` / `Vec4` / `Mat3` / `Mat4`（f32）、`dot` / `cross` / `length` / `normalize`、`radians` / `clamp` / `lerp`、
+`determinant4` / `determinant3` / `inverse4` / `inverse3`（奇异的给 null）和任意大小的 `invert(N, &a)` / `determinant(N, &a)`（部分选主元的高斯-若尔当，用 f64 算）、
+`translation` / `scaling` / `rotation`（轴角）、`perspective` / `orthographic` / `look_at`。约定（自己定的）：列主序、右手坐标系、投影的深度映射到 [0, 1]
+（Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。还没做：四元数、f64 的版本、`std.core.simd`。
+
 ## 5. 其他模块和它们的边界
 
 - **`std.core.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc v3 的设计：一次向系统保留 256 MB 的区、切成 64 KB 的页；线程本地的堆、按大小分档、跨线程的释放挂在页上延后收回；全空的页还给区，区里提交着留着的超过 4 MB 就把物理内存还给系统；线程退出时还有块在外面的页放弃、别的线程缺页时收养；debug 档查放回的不是块的开头、大小不在一档、放两次、放回后又写；`mem.gpa_stats()` 看保留的地址、分出去 / 留着 / 没主的页；`std/core/mem/gpa.bsl`）、
