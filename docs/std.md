@@ -349,7 +349,7 @@ c.resume();                                          // 跑到下一次让出或
 | 销毁一个挂着的协程 | `c.deinit()`（`scope` 结束）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` / `scope` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`scope` 就够） |
 | 让出的函数 | 都返回 `error{canceled}!void`，所以要 `try`：取消靠它一路退出来 |
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
-| 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；还没做：换线程 debug 档 panic、`.migratable = true` |
+| 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
 | 拿着线程锁让出 | debug 档 panic |
 | 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.co` 的“当前协程”清掉；用例 `run/co_panic`） |
 | 生成器做完了还 `next` | 返回 `null`；有栈协程做完了还 `resume` panic（先看 `is_done()`） |
@@ -415,7 +415,8 @@ c.resume();                                          // 跑到下一次让出或
   事件版每种操作拆成 start（交给系统、挂计时器、记进 futex 的等待表、交给常驻线程）和 finish（在循环的线程上把系统的结果翻成 `op.res`），有栈协程和任务共用；
   就绪队列里放的是“叫醒谁”（协程，或者任务停着的帧和它的任务单元）。`io.Group.spawn` / `io.future` / `Evented.run` 收 async fn 时起一个任务单元
   （只占帧；取消、计数记在单元上），阻塞版一个任务一个线程跑完。任务里用同步的写法等会卡住整个循环：panic，要 await `_op`。
-  用例 `run/tasks_io`（事件版一万个任务同时睡、任务之间的 TCP、文件、`run_blocking_op`、任务里等组和 Future、取消；同一段代码跑在阻塞版上）、`run/awaiters`。
+  同时等几个任务：`await io.all(io, .{ a(), b() })` 全部做完、结果按位置放进元组（错误照原样），一项出错就取消其余的、照样等它们退出；`await io.any(io, .{ … })` 给出先做完的那个（结果类型一样的几个：第几个、它的结果），其余的取消。结构化的取消：在循环跑的任务里起的任务挂在它下面，取消它时一路往下取消（`Group.cancel`、`with_timeout` 也就管到了组里任务起的子任务）。
+  用例 `run/tasks_io`（事件版一万个任务同时睡、任务之间的 TCP、文件、`run_blocking_op`、任务里等组和 Future、取消；同一段代码跑在阻塞版上）、`run/tasks_join`（`all` / `any`、出错取消其余的、结构化的取消）、`run/awaiters`。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
 - 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的、协程的栈一次提交全部；任务里的 `select`、
   `with_timeout`、文件监视的 `_op`。
@@ -581,6 +582,9 @@ simd.each(8, xs, ys) |x, y| {
 ## 6. 官方包（不在 std 里，按需引用）
 
 `jsonrpc` / `lsp` / `mcp` 是用户 2026-12-11 提的、放进第十三批（自举）：协议会变、不是语言和系统离不开的，按第 0 节做成官方包、不进 std（自己定的归属）。
+官方包放在仓库的 `packages/` 下，是一个工作区（多个子项目一起改、一起测、和工具链同一个版本号发布；用户同一天定放在第十三批）。规矩：只能往下依赖
+（std → 只依赖 std 的 `jsonrpc` / `http` / `tls` → `lsp` / `mcp` → `mcp_http`），重依赖拆成单独的小包；协议包不认识 TCP / UDP，只收 std 的字节流接口，传输由用的人交进来
+（MCP：stdio 在 `mcp` 里，Streamable HTTP 在 `mcp_http` 里）。
 
 | 包 | 内容 | 底层 | 许可 |
 |---|---|---|---|
@@ -596,6 +600,7 @@ simd.each(8, xs, ys) |x, y| {
 | `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务） | 自己写（`std.json`） | 我们的 |
 | `lsp` | 写语言服务器：协议的类型（照官方的 metaModel.json 生成）、文档表（增量同步、UTF-16 的位置）、能力协商；basalt 自己的 LSP 和用 basalt 做的 DSL 都用它 | 自己写（`jsonrpc`） | 我们的 |
 | `mcp` | 写 MCP 服务器：工具 / 资源 / 提示的登记和分发（stdio） | 自己写（`jsonrpc`） | 我们的 |
+| `mcp_http` | MCP 的 Streamable HTTP 传输（只用 stdio 的不用拉 `http`） | 自己写（`mcp`、`http`） | 我们的 |
 
 ## 7. 和热重载、调试的关系
 

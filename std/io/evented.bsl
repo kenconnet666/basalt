@@ -48,14 +48,39 @@ const WaitKind = enum(u8) { timer, futex, os, uncancelable };
 // 就绪队列里的一项：一个有栈协程，或者一个无栈任务停着的帧（和它的任务单元）
 const Ready = struct { fiber: ?*co.Fiber, frame: ?*anyopaque, task: ?*TaskUnit };
 
-// 交给循环跑的一个无栈任务：根帧、取消的标记、正在等的操作（取消时照它撤）；根帧做完时调 done(ctx)
+//*
+交给循环跑的一个无栈任务：根帧、取消的标记、正在等的操作（取消时照它撤）；根帧做完时调 done(ctx)。
+结构化的取消：在一个任务里起的任务挂在它下面（parent / 子任务的链表），取消它时连子任务一起取消；子任务做完时摘下来，
+父任务先做完的话子任务成了没有父任务的
+*//
 const TaskUnit = struct {
     root: *anyopaque,
     canceled: bool,
     wait: ?*EvOp,
     done: *fn (?*anyopaque) void,
     ctx: ?*anyopaque,
+    parent: ?*TaskUnit,
+    first_child: ?*TaskUnit,
+    prev: ?*TaskUnit, // 同一个父任务的子任务链表
+    next: ?*TaskUnit,
 };
+
+// 任务做完：从父任务的子任务链表里摘下来；它自己的子任务成了没有父任务的
+fn unlink_task(t: *TaskUnit) void {
+    if (t.parent) |p| {
+        if (t.prev) |a| {
+            a.next = t.next;
+        } else {
+            p.first_child = t.next;
+        }
+        if (t.next) |b| b.prev = t.prev;
+    }
+    var c = t.first_child;
+    while (c) |x| {
+        x.parent = null;
+        c = x.next;
+    }
+}
 
 // 取消用的句柄：有栈协程是 Fiber 的地址，任务单元是它的地址加 1（都至少按 8 对齐）
 fn task_of(unit: *anyopaque) ?*TaskUnit {
@@ -224,7 +249,11 @@ pub const Evented = struct {
     // f 是 async fn 时当任务跑（主协程起它、等它），返回任务的结果
     pub fn run(self: *Evented, f: $F, args: $A) ResultOf(F) {
         if (comptime co.is_task(#return_type(F))) {
-            return self.run(TaskMain(F, A).main, .{ self.io(), self.a, f, args });
+            if (ResultOf(F) == void) {
+                self.run(TaskMain(F, A).main, .{ self.io(), self.a, f, args });
+            } else {
+                return self.run(TaskMain(F, A).main, .{ self.io(), self.a, f, args });
+            }
         } else {
             var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch #panic("io.Evented.run: out of memory for the main coroutine");
             defer main.deinit();
@@ -283,6 +312,7 @@ pub const Evented = struct {
         self.cur_task = null;
         if (#coro_done(t.root)) {
             self.live -= 1;
+            unlink_task(t);
             const done = t.done;
             const ctx = t.ctx;
             mem.destroy(self.a, t);
@@ -366,10 +396,20 @@ pub const Evented = struct {
         return f;
     }
 
-    // 一个任务单元（根帧放进就绪队列）；句柄是它的地址加 1（做完以前有效）
+    // 一个任务单元（根帧放进就绪队列）；句柄是它的地址加 1（做完以前有效）。在这个循环跑的任务里起的挂在那个任务下面
+    // （它被取消时一起取消；它已经取消了的话，起来的也是取消了的）
     pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         const t = mem.create(self.a, TaskUnit) catch return error.out_of_memory;
-        t.* = .{ .root = frame, .canceled = false, .wait = null, .done = done, .ctx = ctx };
+        t.* = .{ .root = frame, .canceled = false, .wait = null, .done = done, .ctx = ctx, .parent = null, .first_child = null, .prev = null, .next = null };
+        if (self.on_loop()) {
+            if (self.cur_task) |p| {
+                t.parent = p;
+                t.next = p.first_child;
+                if (p.first_child) |c| c.prev = t;
+                p.first_child = t;
+                t.canceled = p.canceled;
+            }
+        }
         self.live += 1;
         self.push_ready(.{ .fiber = null, .frame = frame, .task = t });
         return #ptr_from_int(*anyopaque, #int_from_ptr(t) + 1);
@@ -384,14 +424,33 @@ pub const Evented = struct {
         var w: ?*EvOp = null;
         if (task_of(unit)) |t| {
             if (t.canceled) return;
-            t.canceled = true;
-            w = t.wait;
+            self.cancel_task(t);
+            return;
         } else {
             const f = unit as *co.Fiber;
             if (f.canceled or f.is_done()) return;
             f.canceled = true;
             if (f.sched) |p| w = p as *EvOp;
         }
+        self.cancel_wait(w);
+    }
+
+    // 取消一个任务和它下面的子任务（一路往下）
+    fn cancel_task(self: *Evented, t: *TaskUnit) void {
+        if (!t.canceled) {
+            t.canceled = true;
+            self.cancel_wait(t.wait);
+        }
+        var c = t.first_child;
+        while (c) |x| {
+            const next = x.next; // 取消可能叫醒它，但它做完要轮到它跑才摘：先拿下一个
+            self.cancel_task(x);
+            c = next;
+        }
+    }
+
+    // 撤掉正在等的：在睡的作废计时器、马上叫醒；在等系统的撤掉那个操作
+    fn cancel_wait(self: *Evented, w: ?*EvOp) void {
         const e = w orelse return;
         if (e.kind == .timer) {
             self.dead_timers.put(self.a, e.seq, true) catch #panic("io.Evented: out of memory");
@@ -1145,7 +1204,11 @@ pub const Evented = struct {
 const TaskMain(F: type, A: type) = struct {
     fn main(io: Io, a: mem.Allocator, f: F, args: A) ResultOf(F) {
         const fut = future(io, a, f, args) catch #panic("io.Evented.run: out of memory for the task");
-        return fut.wait();
+        if (ResultOf(F) == void) {
+            fut.wait();
+        } else {
+            return fut.wait();
+        }
     }
 };
 

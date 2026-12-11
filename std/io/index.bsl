@@ -13,7 +13,7 @@ pub import .fs.{Io, File, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canc
 pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blocking_op, no_offset};
 pub import .evented.{Evented};
 pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, NetError, lookup};
-pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable};
+pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable, all, any, Outputs, First};
 pub import .process;
 pub import .locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue, Closed};
 pub import .watch.{Watcher, Change, ChangeKind, WatchOptions};

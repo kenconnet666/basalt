@@ -905,8 +905,8 @@ private:
         };
         switch (m->make) {
         case hir::MakeKind::struct_: {
-            StructType *st = T.new_struct();
-            st->name = m->name, st->display = m->display, st->span = m->span;
+            std::vector<StructField> fields;
+            bool positional = n > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
             for (u64 i = 0; i < n && !failed_; i++) {
                 const CtVal &f = items[i];
                 if (!need(f, CK::agg, m->span)) return {};
@@ -918,8 +918,17 @@ private:
                 }
                 Type *ft = f.items[1].ty;
                 hir::Expr *def = f.len > 2 && f.items[2].kind != CK::undef ? to_hir(f.items[2], ft, m->span) : nullptr; // .default
-                st->fields.push_back({nm, ft, def, m->span, nullptr});
+                positional = positional && nm == std::to_string(i) && !def;
+                fields.push_back({nm, ft, def, m->span, nullptr});
             }
+            if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型（std 的 io.all 的结果要它）
+                std::vector<Type *> elems;
+                for (const StructField &f : fields) elems.push_back(f.type);
+                return mk_type(T.tuple(elems));
+            }
+            StructType *st = T.new_struct();
+            st->name = m->name, st->display = m->display, st->span = m->span;
+            st->fields = std::move(fields);
             st->state = NamedType::State::resolved;
             P.structs.push_back(st);
             return mk_type(st);

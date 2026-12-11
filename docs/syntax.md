@@ -1931,7 +1931,7 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 ```
 
 - 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type` 就是 `comptime T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
-- `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
+- `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
 - `#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。
 - `#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。
 - 只造数据（字段、变体），不造方法：要方法就让类型函数返回一个写好方法的 `struct { … }`（普通的泛型），或者写对它们通用的函数（上面的 `apply`）。
@@ -2389,21 +2389,24 @@ fn total() u64 {
     return sum;
 }
 
-async fn fetch(io: Io, url: []const u8) co.Task(![]u8) {    // 任务：await 时让出
-    const resp = try await io.get(url);        // 等的时候让出，Io 的事件循环好了再接着跑它
-    return resp.body;
+async fn fetch(io: Io, s: io.TcpStream, buf: []u8) co.Task(!usize) {  // 任务：await 时让出
+    return try await s.read_op(io, buf);       // 等的时候挂起（只占帧），Io 的事件循环好了再接着跑它
 }
 
-async fn both(io: Io) co.Task(!usize) {
-    const .{ a, b } = try await co.all(.{ fetch(io, url1), fetch(io, url2) });   // 同时等几个，结果是元组
-    return a.len + b.len;
+async fn both(io: Io, a: io.TcpStream, b: io.TcpStream) co.Task(!usize) {
+    var x: [64]u8 = undefined;
+    var y: [64]u8 = undefined;
+    const .{ m, n } = await io.all(io, .{ fetch(io, a, &x), fetch(io, b, &y) });  // 同时等几个，结果是元组；一个出错就取消其余的
+    return try m + try n;
 }
 
-async fn watch(io: Io) co.Task(!void) {
-    try co.group(io) |g| {                     // 结构化并发：块结束等全部做完；一个出错就取消其余的、交出第一个错误
-        _ = g.spawn(fetch(io, url1));
-        _ = g.spawn(fetch(io, url2));
-    };
+async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
+    var g = io.Group.init(io, gpa);            // 任务组：spawn 收 async fn，一个连接一个任务（只占帧）
+    while (true) {
+        const c = await l.accept_op(io) catch break;
+        g.spawn(handle, .{ io, c }) catch break;
+    }
+    await g.wait_op();                         // 等组里的都做完；这个任务被取消时组里起的一起取消（结构化的取消）
 }
 ```
 
@@ -2427,8 +2430,8 @@ async fn watch(io: Io) co.Task(!void) {
   任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
   `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），
   false 不挂起、接着跑；`await` 的值是 `x.await_resume()`。编译器只认这两个方法名（不认类型名，同任务的约定）；std 的 IO 操作的 `_op` 版本、计时器、futex、
-  `co.all` / `any` 都是这样的值。IR：`coro.save` → `llvm.coro.await.suspend.bool`（`await_suspend` 降下来就是它要的 `i1 (ptr, ptr)`，直接当 wrapper）→ 为真才 `coro.suspend`（同 clang）。
-- **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await co.all(.{ … })` 等全部（结果是元组）、`await co.any(.{ … })` 等先完成的（结果是带标签的联合，其余的取消）。只能写在 `async fn` 里。
+  `io.all` / `any` 都是这样的值。IR：`coro.save` → `llvm.coro.await.suspend.bool`（`await_suspend` 降下来就是它要的 `i1 (ptr, ptr)`，直接当 wrapper）→ 为真才 `coro.suspend`（同 clang）。
+- **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await io.all(io, .{ … })` 等全部（结果是元组，一个出错就取消其余的）、`await io.any(io, .{ … })` 等先做完的（结果类型一样的几个，给出第几个和它的结果，其余的取消）。只能写在 `async fn` 里。原来写成 `co.all` / `co.any`：要真正同时跑得交给 Io 的循环，改成显式收 `io`（自己定的，同“要等 IO 的显式收 Io”，std 没有全局的调度器）；`co.any` 原来打算给带标签的联合，元组的元素没有名字、造不出变体名，先做结果类型一样的。
 - **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
@@ -2539,7 +2542,7 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
     不做 TBAA、显式 `noalias`、参数不能改、basalt 之间不守 C 的调用约定（第 4 节）；泛型实例 `linkonce_odr`（第 12 节）；符号名用 basalt 的写法（第 1 节）；
     任意位宽整数 + `packed struct`（第 2、5 节）；热重载按函数打补丁（第 20 节）；`#Matrix`（第 6.3 节）和新的内建（第 11 节）；`@float_mode`（第 4.1 节）；
     `scope` 能交出去（`return x` / `take x`）、`@derive(.deinit)`（第 10.1、5.2 节）；查询当值、`into` 聚合、方法链、`for await`、翻成 SQL（第 14.1 节）；
-    协程的写法（`co.Gen` / `Task` / `Stream`、`co.all` / `any`、结构化并发、取消，第 19.1 节）；接口的关联类型、默认类型参数（第 12 节）；
+    协程的写法（`co.Gen` / `Task` / `Stream`、`io.all` / `any`、结构化并发、取消，第 19.1 节）；接口的关联类型、默认类型参数（第 12 节）；
     std 的类型函数、从值推类型（第 16.2、16.3 节）；lambda 的结果类型推导（第 13.2 节）；`switch` 的守卫、嵌套模式、元组（第 7 节）；闭区间 `..=`（第 11 节）；
     `comptime` 块（第 16 节）；模糊测试块、覆盖率、消毒器（第 18 节）。仍不加：UFCS、管道运算符、具名参数、契约、函数重载、隐式转换、高阶类型。
 17. **运算符重载和语法糖**（用户 2026-12-09 让"适当考虑"，自己提的这几条用户同意："都按你加的"）：左边是标量（`2 * v`）、复合赋值单独重载、多个下标 `g[x, y]`、切片 `operator[..]`、成员判断 `in`（第 6 节）；

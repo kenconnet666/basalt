@@ -35,13 +35,14 @@
 
 做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
 只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
-边界：协程绑在创建它的线程上（换线程 resume 不查）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
+边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
     async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
     for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
 还没做：co.all / any、结构化并发和取消（第十批）。
 *//
 
+import builtin;
 import std.mem;
 
 // 协程的帧（编译器生成的 async fn 调，大小在 LLVM 的 CoroSplit 里才定）：mem.Gpa 的线程堆，按大小分档、同一个线程不加锁，
@@ -178,11 +179,14 @@ pub const Fiber = struct {
     state: State,
     canceled: bool,
     sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
+    owner: usize, // 创建它的线程（那个线程的 thread_mark 的地址）：协程绑在这个线程上
 
-    // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
+    // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic；debug 档在别的线程上 resume 也 panic）
     pub fn resume(self: *Fiber) void {
         if (self.state == .done) #panic("co: resumed a finished coroutine");
         if (self.state == .running) #panic("co: resumed a running coroutine (from inside itself?)");
+        if (builtin.mode == .debug and self.owner != #int_from_ptr(&thread_mark))
+            #panic("co: resumed a coroutine on another thread (a coroutine stays on the thread that made it: its thread-locals and the current coroutine are per thread)");
         switch_in(self);
     }
 
@@ -211,6 +215,9 @@ pub const Fiber = struct {
 };
 
 threadlocal var current_fiber: ?*Fiber = null;
+
+// 认线程用：每个线程一份，地址各不相同（比问系统的线程编号省一次系统调用）
+threadlocal var thread_mark: u8 = 0;
 
 // 测试里协程 panic 以后运行时跳回测试框架时调（运行时里是弱符号）：那个协程不会再跑了，当前协程清掉
 export fn bs_co_after_panic() void {
@@ -330,7 +337,7 @@ pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)
     // 交接的一块放在最上面（按 64 对齐），下面是栈
     const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);
     const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);
-    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo = lo, .size = size, .state = .created, .canceled = false, .sched = null };
+    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo = lo, .size = size, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
     b.f = f;
     b.args = args;
     b.fiber.sp = bs_ctx_make(lo, at - #int_from_ptr(lo), Block(F, A, #return_type(F)).entry, b);

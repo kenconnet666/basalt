@@ -223,9 +223,13 @@ pub const Future(F: type, A: type) = struct {
             if (d == 2) break;
             self.io.futex_wait(&self.done, d);
         }
-        const r = self.result;
-        mem.destroy(self.a, self);
-        return r;
+        if (ResultOf(F) == void) {
+            mem.destroy(self.a, self);
+        } else {
+            const r = self.result;
+            mem.destroy(self.a, self);
+            return r;
+        }
     }
 
     // 能 await 的 wait（任务里等它）
@@ -235,9 +239,13 @@ pub const Future(F: type, A: type) = struct {
             if (d == 2) break;
             await futex_wait_op(self.io, &self.done, d);
         }
-        const r = self.result;
-        mem.destroy(self.a, self);
-        return r;
+        if (ResultOf(F) == void) {
+            mem.destroy(self.a, self);
+        } else {
+            const r = self.result;
+            mem.destroy(self.a, self);
+            return r;
+        }
     }
 
     // 做完了没（做完了 wait 马上返回）
@@ -336,6 +344,112 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
     }
     w.release();
     return found;
+}
+
+// ---------------------------------------------------------------- 同时等几个任务
+
+// 任务元组 Ts 的结果元组：每项是对应任务的结果（错误照原样）
+pub fn Outputs(Ts: type) type {
+    comptime var fs: [#fields(Ts).len]#StructField = undefined;
+    inline for (#fields(Ts), 0..) |f, i| fs[i] = .{ .name = f.name, .type = co.TaskOutput(f.type) };
+    return #Struct(&fs);
+}
+
+// io.any 的结果：先做完的是第几个、它的结果
+pub const First(T: type) = struct {
+    index: usize,
+    value: T,
+};
+
+// 几个结果类型一样的任务的 First
+pub fn FirstOf(Ts: type) type {
+    const fs = #fields(Ts);
+    inline for (fs) |f| {
+        if (co.TaskOutput(f.type) != co.TaskOutput(fs[0].type)) #compile_error("io.any: the tasks must all give the same type");
+    }
+    return First(co.TaskOutput(fs[0].type));
+}
+
+const no_index: usize = 0xFFFFFFFFFFFFFFFF;
+
+// 一起等的几个任务的一项：属于哪次、第几个、它的帧、它的单元（取消用，做完清空）
+const JoinSlot = struct { join: *JoinState, index: usize, frame: *anyopaque, unit: ?*anyopaque };
+
+// 一起等的账（在 all / any 的帧里，等全部做完才离开）：还有几个没做完、第一个做完的、出没出错、是不是 any
+const JoinState = struct {
+    io: Io,
+    pending: u32,
+    first: usize,
+    failed: u32,
+    race: bool,
+    slots: []JoinSlot,
+
+    // 取消还没做完的（事件版；阻塞版的线程打不断，取消只是记下）
+    fn cancel_rest(self: *JoinState) void {
+        for (self.slots) |s| {
+            if (s.unit) |u| self.io.cancel(u);
+        }
+    }
+};
+
+// 一项做完（Io 在根帧做完时调，阻塞版在它的线程上）：记下第一个做完的；结果是错误、或者是 any 时取消别的；计数减到 0 叫醒等的
+const JoinDone(Out: type) = struct {
+    fn done(p: ?*anyopaque) void {
+        const slot = p.? as *JoinSlot;
+        const j = slot.join;
+        slot.unit = null;
+        _ = #atomic_cmpxchg(&j.first, no_index, slot.index, .acq_rel, .acquire);
+        if (#type_kind(Out) == .error_union) {
+            if (#coro_promise(slot.frame, co.TaskPromise(Out)).result) |_| {} else |_| {
+                #atomic_store(&j.failed, 1, .release);
+            }
+        }
+        if (j.race or #atomic_load(&j.failed, .acquire) != 0) j.cancel_rest();
+        const io = j.io;
+        if (#atomic_rmw(&j.pending, .sub, 1, .acq_rel) == 1) io.futex_wake(&j.pending, true);
+    }
+};
+
+// 起 tasks 里的每一个（当无栈任务，在循环跑的任务里起的挂在它下面：它被取消时一起取消），等全部做完
+async fn join_all(j: *JoinState, tasks: $Ts) co.Task(void) {
+    inline for (#fields(Ts), 0..) |f, i| {
+        const t = #field(tasks, f.name);
+        j.slots[i] = .{ .join = j, .index = i, .frame = t.handle, .unit = null };
+        j.slots[i].unit = j.io.spawn_task(t.handle, JoinDone(co.TaskOutput(f.type)).done, &j.slots[i]) catch #panic("io.all / io.any: can't start a task (out of memory)");
+    }
+    while (true) {
+        const n = #atomic_load(&j.pending, .acquire);
+        if (n == 0) break;
+        await futex_wait_op(j.io, &j.pending, n);
+    }
+}
+
+//*
+同时跑 tasks（元组，每项是一个任务）里的全部、都做完，结果按位置放进元组（每项是它的任务的结果，错误照原样）。
+一项出错（结果是错误联合、是错误）就取消其余的（它们等的操作返回 error.canceled），照样等它们退出。tasks 交给它（帧在里面放掉）。
+    const .{ a, b } = await io.all(fs, .{ fetch(fs, url1), count(fs) });
+在循环跑的任务里只占帧；别处（有栈协程、阻塞版）也能 await（一个任务一个线程、等的时候阻塞）
+*//
+pub async fn all(io: Io, tasks: $Ts) co.Task(Outputs(Ts)) {
+    var slots: [#fields(Ts).len]JoinSlot = undefined;
+    var j = JoinState{ .io = io, .pending = #fields(Ts).len as u32, .first = no_index, .failed = 0, .race = false, .slots = &slots };
+    await join_all(&j, tasks);
+    var out: Outputs(Ts) = undefined;
+    inline for (#fields(Ts), 0..) |f, i| {
+        if (co.TaskOutput(f.type) != void) #field(out, f.name) = #coro_promise(slots[i].frame, co.TaskPromise(co.TaskOutput(f.type))).result;
+        #coro_destroy(slots[i].frame);
+    }
+    return out;
+}
+
+// 同时跑几个结果类型一样的任务，给出先做完的那个（第几个、它的结果）；其余的取消、等它们退出、放掉
+pub async fn any(io: Io, tasks: $Ts) co.Task(FirstOf(Ts)) {
+    var slots: [#fields(Ts).len]JoinSlot = undefined;
+    var j = JoinState{ .io = io, .pending = #fields(Ts).len as u32, .first = no_index, .failed = 0, .race = true, .slots = &slots };
+    await join_all(&j, tasks);
+    const r = FirstOf(Ts){ .index = j.first, .value = #coro_promise(slots[j.first].frame, co.TaskPromise(co.TaskOutput(#fields(Ts)[0].type))).result };
+    for (slots) |s| #coro_destroy(s.frame);
+    return r;
 }
 
 pub const TimeoutError = error{ timed_out, system_resources, out_of_memory };
