@@ -50,6 +50,10 @@ BASALT_API char *bs_definition(const bs_analysis *a, const char *path, int line,
 BASALT_API char *bs_references(const bs_analysis *a, const char *path, int line, int character, int include_declaration);
 BASALT_API char *bs_document_symbols(const bs_analysis *a, const char *path);
 BASALT_API char *bs_semantic_tokens(const bs_analysis *a, const char *path);
+/* 推出来的类型（没写类型的变量、捕获）：第 first_line～last_line 行（从 0 数，含两头）的 LSP InlayHint[] */
+BASALT_API char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int last_line);
+/* 把光标上的名字改成 new_name：LSP 的 WorkspaceEdit（{"changes": {URI: [TextEdit…]}}）；改不了时是 {"error": "为什么"} */
+BASALT_API char *bs_rename(const bs_analysis *a, const char *path, int line, int character, const char *new_name);
 /* 补全（CompletionItem[]）：当场把光标处的半个名字换成探针再查一遍，不用先 bs_analyze */
 BASALT_API char *bs_completion(bs_session *s, const char *path, int line, int character);
 

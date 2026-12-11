@@ -40,6 +40,8 @@ pub const Compiler = struct {
     references_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, i32) ?[*:0]u8,
     document_symbols_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
     completion_fn: PosFn,
+    inlay_hints_fn: *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8,
+    rename_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8,
     format_fn: *fn ([*:0]const u8) ?[*:0]u8,
     free_fn: *fn (?*anyopaque) void,
 
@@ -70,6 +72,8 @@ pub const Compiler = struct {
             .references_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, i32) ?[*:0]u8, "bs_references"),
             .document_symbols_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_document_symbols"),
             .completion_fn = try need(&lib, PosFn, "bs_completion"),
+            .inlay_hints_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8, "bs_inlay_hints"),
+            .rename_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8, "bs_rename"),
             .format_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_format"),
             .free_fn = try need(&lib, *fn (?*anyopaque) void, "bs_free"),
         };
@@ -201,6 +205,22 @@ pub const Analysis = struct {
         const zp = c.dupe_z(a, path) catch return error.out_of_memory;
         defer c.free_z(a, zp);
         return self.cc.take_json(a, self.cc.document_symbols_fn(self.h, zp.ptr));
+    }
+
+    // 第 first～last 行（从 0 数）推出来的类型（LSP InlayHint[] 的 JSON）
+    pub fn inlay_hints(self: *const Analysis, a: mem.Allocator, path: []const u8, first: i32, last: i32) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.inlay_hints_fn(self.h, zp.ptr, first, last));
+    }
+
+    // 改名：WorkspaceEdit 的 JSON；改不了是 {"error": "为什么"}
+    pub fn rename(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32, new_name: []const u8) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        const zn = c.dupe_z(a, new_name) catch return error.out_of_memory;
+        defer c.free_z(a, zn);
+        return self.cc.take_json(a, self.cc.rename_fn(self.h, zp.ptr, line, character, zn.ptr));
     }
 
     fn at(self: *const Analysis, a: mem.Allocator, f: PosFn, path: []const u8, line: i32, character: i32) Error![]u8 {

@@ -143,6 +143,22 @@ char *bs_semantic_tokens(const bs_analysis *a, const char *path) {
     return f ? to_json(daemon::semantic_tokens(*a->a, *f)) : dup("null");
 }
 
+char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int last_line) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return dup("[]");
+    u32 begin = daemon::offset_of(*f, first_line, 0), end = daemon::offset_of(*f, last_line + 1, 0);
+    return to_json(daemon::inlay_hints(*a->a, *f, begin, end));
+}
+
+char *bs_rename(const bs_analysis *a, const char *path, int line, int character, const char *new_name) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return to_json(llvm::json::Object{{"error", "the file isn't part of this analysis"}});
+    std::string why;
+    llvm::json::Value edit = daemon::rename(*a->a, *f, daemon::offset_of(*f, line, character), new_name ? new_name : "", &why);
+    if (edit.kind() == llvm::json::Value::Null) return to_json(llvm::json::Object{{"error", why.empty() ? std::string("can't rename this") : why}});
+    return to_json(std::move(edit));
+}
+
 char *bs_completion(bs_session *s, const char *path, int line, int character) {
     if (!s || !path) return dup("null");
     std::string key = canonical_path(path);
@@ -223,6 +239,13 @@ TEST("C 接口：会话、没存盘的文件、分析、诊断、悬停、跳转
     CHECK(StringRef(none) == "null");
     char *c = bs_completion(s, file.c_str(), 3, 16); // "answer" 的中间：给 answer
     CHECK(StringRef(c).contains("answer"));
+    char *ih = bs_inlay_hints(a, file.c_str(), 0, 5); // const x = answer + nope; 的 x 没写类型
+    CHECK(StringRef(ih).starts_with("["));
+    char *rn = bs_rename(a, file.c_str(), 0, 7, "reply"); // answer → reply：声明和用到的地方
+    CHECK(StringRef(rn).contains("\"changes\"") && StringRef(rn).contains("reply"));
+    char *bad = bs_rename(a, file.c_str(), 0, 7, "has space");
+    CHECK(StringRef(bad).contains("\"error\""));
+    for (char *p : {ih, rn, bad}) bs_free(p);
     char *f = bs_format("pub fn  main()  void {}\n");
     CHECK(f && StringRef(f) == "pub fn main() void {}\n");
     CHECK(bs_format("pub fn (") == nullptr);
