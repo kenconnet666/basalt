@@ -254,7 +254,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 - 装一份 basalt 就能编（用户 2026-12-08 定的目标）；工具链都打包现成的发布版，不从源码编（用户 2026-12-09 定）：
   - **Windows 只用 llvm-mingw**（用户 2026-12-09 定，唯一的目标，不做 MSVC 目标）：clang、lld、libc++、mingw-w64 的头文件和 UCRT 的导入库，全部能再分发；
     `windows.h`、DirectX、C 标准库的头文件和系统 DLL 的导入库都在里面，不用装 Visual Studio 和 Windows SDK；
-  - **Linux**：LLVM 官方发布的 clang、lld，链系统的 glibc；
+  - **Linux**：LLVM 官方发布的包（clang、lld、lldb、compiler-rt，和 Windows 同一个 LLVM 版本，`tools/toolchain.sh` 下载校验），链系统的 glibc；
+    官方的 lldb 要 Python 3.14 的 libpython，配一份现成的 CPython 3.14（python-build-standalone），同 llvm-mingw 带着 `libpython3.14.dll`；
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
   - 运行时（`basalt_rt.c` / `.h` 和它带的 libbacktrace、有栈协程的切栈）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
 - **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
