@@ -148,9 +148,9 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         // blk: { …; break :blk x; }：结果放进隐藏的局部变量
         auto *b = cast<Block>(n);
         if (b->label.empty()) {
-            // 不带标签、走不到末尾的块（x catch { log(); return; }）：值是 noreturn（同 Zig）
+            // 不带标签、走不到末尾的块（x catch { log(); return; }、x orelse { found = i; break; }）：值是 noreturn（同 Zig）
             hir::Block *body = block(b);
-            if (terminates(body)) return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, body, P.make<hir::Undef>(T.noreturn_t(), n->span));
+            if (diverges(body)) return P.make<hir::StmtExpr>(T.noreturn_t(), n->span, body, P.make<hir::Undef>(T.noreturn_t(), n->span));
             D.error("S002", n->span, "a block used as a value needs a label: 'blk: { …; break :blk x; }' (or must leave with return / break / continue)");
             return error_expr(n->span);
         }

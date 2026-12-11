@@ -67,7 +67,7 @@
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
-| `std.core.fs` / `std.core.path` / `std.core.process` / `std.core.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统 | — |
+| `std.core.io`（`fs`、`process`） | 文件系统、子进程（经 `Io`）；本进程的命令行参数、环境变量、当前目录、退出（`io.process.args` / `env_var` / `cwd` / `exit`，第 3.3 节）。路径的拆拼还没做 | 系统 | — |
 | `std.core.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
@@ -387,11 +387,15 @@ c.resume();                                          // 跑到下一次让出或
   已经做完的照常返回；取消以后再等的操作直接返回 `error.canceled`；等 futex（`Group.wait`）不算。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
   先做完的马上返回）。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/core/io/process.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
-  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码。
+  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
+  Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   读环境变量：`io.process.env_var(a, "NAME")` 给新分配的一份或 `null`（Windows 经 `GetEnvironmentVariableW` 转成 UTF-8，Linux 是 `getenv`）。
+  命令行参数：`var args = try io.process.args(a); defer args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
+  `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
+  当前目录 `io.process.cwd(a)`（分隔符是系统的）。
   结束本进程：`io.process.exit(code)`（C 的 `exit`，还没跑的 `defer` 不跑，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/core/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
@@ -581,7 +585,8 @@ simd.each(8, xs, ys) |x, y| {
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希默认带随机种子（防碰撞攻击），测试里固定种子。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
-- **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写、规范化。
+- **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；
+  土耳其语 / 阿塞拜疆语的 `to_lower_turkic` / `to_upper_turkic`，立陶宛语的没做）、规范化（`.nfc` / `.nfd` / `.nfkc` / `.nfkd`；兼容分解的表只留和规范分解不一样的 3849 条）。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
 - **`std.core.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
   定点的 `{v:.N}` 借 C 的 printf（按精确的二进制值舍入，`2.675` 按 `.2` 是 `2.67`；自己定的：Ryu 的定点版要上百 KB 的表）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`：f32 / f64 各自直接舍入；有效数字超过 19 位、截断以后拿不准的极少数
@@ -622,7 +627,7 @@ simd.each(8, xs, ys) |x, y| {
 | `gpu` | Vulkan 绑定 | Vulkan-Headers、volk、VMA | Apache-2.0、MIT |
 | `window` | 窗口、输入、手柄（可选，引擎有自己的就不用） | SDL3 | zlib |
 | `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务；`Handler.in_order` 说要的在读的循环里按顺序处理，`ep.stop()` 停读）。第十三批做了：`framing`（带缓冲的读、上限、坏头）、`endpoint`（`Handler` 接口收请求和通知，通知按顺序就地处理、请求进 `io.Group` 的任务，没回复的补 internal_error、`$/cancelRequest` 只停那一个请求（`Group.spawn_unit` / `cancel_unit`）并补 request_cancelled；`call` 往对面发请求等回复，给出 `.ok` / `.err`；`notify`；`req.params_or_fail(T)`：参数不对时回 invalid_params、说出错的路径（`json.parse_diag`））；批量的消息不支持（LSP、MCP 都不用） | 自己写（`std.core.json` 的 `Value` / `Raw`） | 我们的 |
-| `lsp` | 写语言服务器：协议的类型（照官方的 metaModel.json 生成）、文档表（增量同步、UTF-16 的位置）、能力协商；basalt 自己的 LSP 和用 basalt 做的 DSL 都用它。第十三批做了：`protocol`（`tools/gen_lsp.py` 照 LSP 3.18 的 metaModel.json 生成，387 个结构、40 个枚举；字段 snake_case、键靠 `json_options` 的 camel 换回去，规格里 `_` 开头的底子类型叫 `…Base`）、`documents`（文档表：增量同步，列按协商的编码 UTF-8 / 16 / 32 换成字节偏移，超出行尾、末尾的落在边上；有锁，请求拿一份拷贝到自己的 arena——自己定的：比引用计数、不可变的绳子简单）、`server`（生命周期：initialize 协商位置编码（客户端列了 UTF-8 就用它）和增量同步，initialize 以前的请求回 -32002、通知丢掉，shutdown 以后到的请求回 invalid_request、之前到的照常做完，exit 的退出码先 shutdown 是 0；initialize / shutdown / 生命周期以外的请求靠 `jsonrpc` 新加的 `Handler.in_order` 在读的循环里按顺序处理，别的照旧一个任务一个；didOpen / didChange / didClose 先改文档表再交给 `Handler.notification`） | 自己写（`jsonrpc`） | 我们的 |
+| `lsp` | 写语言服务器：协议的类型（照官方的 metaModel.json 生成）、文档表（增量同步、UTF-16 的位置）、能力协商；basalt 自己的 LSP 和用 basalt 做的 DSL 都用它。第十三批做了：`protocol`（`tools/gen_lsp.py` 照 LSP 3.18 的 metaModel.json 生成，387 个结构、40 个枚举；字段 snake_case、键靠 `json_options` 的 camel 换回去，规格里 `_` 开头的底子类型叫 `…Base`）、`documents`（文档表：增量同步，列按协商的编码 UTF-8 / 16 / 32 换成字节偏移，超出行尾、末尾的落在边上；有锁，请求拿一份拷贝到自己的 arena——自己定的：比引用计数、不可变的绳子简单；文件的 URI 和路径互换 `lsp.uri_to_path` / `path_to_uri`，%xx 解开、Windows 的 `/C:/` 去掉打头的 `/`）、`server`（生命周期：initialize 协商位置编码（客户端列了 UTF-8 就用它）和增量同步，initialize 以前的请求回 -32002、通知丢掉，shutdown 以后到的请求回 invalid_request、之前到的照常做完，exit 的退出码先 shutdown 是 0；initialize / shutdown / 生命周期以外的请求靠 `jsonrpc` 新加的 `Handler.in_order` 在读的循环里按顺序处理，别的照旧一个任务一个；didOpen / didChange / didClose 先改文档表再交给 `Handler.notification`） | 自己写（`jsonrpc`） | 我们的 |
 | `mcp` | 写 MCP 服务器：工具 / 资源 / 提示的登记和分发（stdio） 。第十三批做了：两代协议都认（规格的 dual-era，自己定的：2026-07-28 去掉了握手，客户端两代都有）——新版每个请求在 `params._meta` 里带版本（不认的回 -32022、`data` 带上认的；`server/discover` 给出认的版本和能力），旧版（2025-11-25、2025-06-18）走 `initialize` 握手、之后不用带；两样都没有的回 -32602。`Handler` 列出工具 / 资源 / 提示、处理调用（资源、提示有默认实现）；工具的实参按工具自己的 JSON Schema 原样的键读（`call.args(T)`），`call.text` / `call.fail`（isError，给模型看）；取消是 `notifications/cancelled {requestId}`（`jsonrpc` 的 `cancel_method`）。列表不分页；订阅、列表变了的通知、日志没做（先满足只读的工具服务器） | 自己写（`jsonrpc`） | 我们的 |
 | `mcp_http` | MCP 的 Streamable HTTP 传输（只用 stdio 的不用拉 `http`） | 自己写（`mcp`、`http`） | 我们的 |
 

@@ -36,6 +36,7 @@ void bs_ctx_switch(void **from, void *to);
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
 void bs_rt_init(int argc, char **argv);
+char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process.args 在 Linux 上读它）
 // 每个线程开头 / 结束前调（std.thread 起的线程；C 库自己开的线程经钩子 bs_thread_attach / bs_thread_leave）：
 // Linux 上装 / 放这个线程处理栈溢出用的备用栈；Windows 上什么都不做
 void bs_thread_init(void);

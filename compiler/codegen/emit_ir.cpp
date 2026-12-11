@@ -1738,7 +1738,10 @@ private:
         if (blk->back_to_caller) cov_count(blk, blk->span);
         scopes_.emplace_back();
         for (size_t i = 0; i < blk->stmts.size(); i++) {
-            if (terminated()) dead_block();
+            // return / break / continue 以后剩下的语句走不到（没有 goto）：不生成（同 clang 跳过 return 后面没有标号的代码）。
+            // 生成的话 -O0 不删，里面调的函数还是链接的依赖：`if (builtin.os == .windows) return …;` 后面的 Linux 调用会在 Windows 上链接不过。
+            // 覆盖率不受影响：跳出以后的区域在下面登记过、计数永远是 0
+            if (terminated()) break;
             unsigned exits = cov_ ? cov_->exits : 0;
             stmt(blk->stmts[i]);
             // 这条语句里有跳出：后面剩下的语句另一个计数（跳出以后走不到的是 0）。区域从这条语句的末尾开始（同 clang 的间隙区域）：

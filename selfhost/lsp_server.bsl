@@ -63,7 +63,7 @@ pub const Server = struct {
             self.reanalyze(srv, msg.a, id.text_document.uri) catch |e| log.warn($"analyzing {id.text_document.uri} failed: {#error_name(e)}");
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
-            const path = uri_to_path(msg.a, id.text_document.uri) catch return;
+            const path = lsp.uri_to_path(msg.a, id.text_document.uri) catch return;
             {
                 var g = self.session_lock.lock(self.fs);
                 defer g.deinit();
@@ -78,7 +78,7 @@ pub const Server = struct {
         const a = req.arena.allocator();
         if (m == "textDocument/completion") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
-            const path = uri_to_path(a, p.text_document.uri) catch return;
+            const path = lsp.uri_to_path(a, p.text_document.uri) catch return;
             var g = self.session_lock.lock(self.fs);
             const out = self.session.completion(a, path, p.position.line as i32, p.position.character as i32);
             g.deinit();
@@ -91,7 +91,7 @@ pub const Server = struct {
             return;
         }
         const id = req.params_or_fail(UriOnly) orelse return;
-        const path = uri_to_path(a, id.text_document.uri) catch return;
+        const path = lsp.uri_to_path(a, id.text_document.uri) catch return;
         const e = self.acquire(path) orelse {
             req.reply(json.Raw{ .text = "null" }) catch {};
             return;
@@ -116,7 +116,7 @@ pub const Server = struct {
 
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
-        const path = try uri_to_path(a, uri);
+        const path = try lsp.uri_to_path(a, uri);
         const doc = (try srv.docs.get(a, uri)) orelse return;
         var an = an: {
             var g = self.session_lock.lock(self.fs);
@@ -217,7 +217,7 @@ fn publish(srv: *lsp.Server, a: mem.Allocator, diags: []const u8) !void {
         defer items.deinit(a);
         var w = io.ListWriter{ .list = &items, .a = a };
         try json.write(w.writer(), m.value);
-        const uri = try path_to_uri(a, m.key);
+        const uri = try lsp.path_to_uri(a, m.key);
         try srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = json.Raw{ .text = items.items } });
     }
 }
@@ -227,63 +227,9 @@ const Publish = struct {
     diagnostics: json.Raw,
 };
 
-// ---------------------------------------------------------------- URI 和路径
-
-// file:///C:/x/y.bsl → C:/x/y.bsl（%xx 解开）；Linux 的 file:///home/x → /home/x
-pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
-    var rest = uri;
-    if (rest.len >= 7 and mem.eql(rest[0..7], "file://")) rest = rest[7..];
-    // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
-    if (builtin.os == .windows and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and mem.eql(rest[2..5], "%3A")))) rest = rest[1..];
-    var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    var i: usize = 0;
-    while (i < rest.len) : (i += 1) {
-        const c = rest[i];
-        if (c == '%' and i + 2 < rest.len) {
-            if (hex(rest[i + 1])) |hi| {
-                if (hex(rest[i + 2])) |lo| {
-                    try out.push(a, (hi * 16 + lo) as u8);
-                    i += 2;
-                    continue;
-                }
-            }
-        }
-        try out.push(a, c);
-    }
-    return out.to_owned_slice(a);
-}
-
-// 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）
-pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
-    var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    try out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///");
-    const digits = "0123456789ABCDEF";
-    for (path) |c0| {
-        const c = if (c0 == '\\') '/' else c0;
-        const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
-        if (plain) {
-            try out.push(a, c);
-        } else {
-            try out.push(a, '%');
-            try out.push(a, digits[c >> 4]);
-            try out.push(a, digits[c & 15]);
-        }
-    }
-    return out.to_owned_slice(a);
-}
-
-fn hex(c: u8) ?u32 {
-    if (c >= '0' and c <= '9') return c - '0';
-    if (c >= 'a' and c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' and c <= 'F') return c - 'A' + 10;
-    return null;
-}
+// ---------------------------------------------------------------- 测试
 
 import builtin;
-
-// ---------------------------------------------------------------- 测试
 
 import std.core.testing;
 import std.core.io.process;
@@ -316,7 +262,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     blk.make_dir(dir) catch {}; // 已经有了也行
     const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
-    const uri = try path_to_uri(al, path);
+    const uri = try lsp.path_to_uri(al, path);
     const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = x;\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",

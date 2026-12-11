@@ -82,8 +82,18 @@ static uint64_t random_seed(void) {
     return s;
 }
 
+// main 拿到的命令行参数（std 的 process.args 在 Linux 上读它；Windows 的是 ANSI 代码页，std 自己分 GetCommandLineW）
+static int bs_argc;
+static char **bs_argv;
+
+char **bs_rt_args(int *argc) {
+    *argc = bs_argc;
+    return bs_argv;
+}
+
 void bs_rt_init(int argc, char **argv) {
-    (void)argc, (void)argv;
+    bs_argc = argc;
+    bs_argv = argv;
     bs_hash_seed = random_seed();
 #if !defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
     bs_install_crash_handler(); // 访问违例、栈溢出时打出调用栈（下面）；开了消毒器时让给它的处理（报告更全）

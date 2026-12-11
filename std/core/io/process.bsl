@@ -1,6 +1,6 @@
 //*
 子进程（std.md 第 3.3 节）：起子进程（标准输入 / 输出 / 错误可以接管道、不要、或者跟着父进程）、等它结束、结束它和它起的整棵进程树；
-run 起一个、两个管道一起读收齐输出、等它结束。
+run 起一个、两个管道一起读收齐输出、等它结束；run_with 还能限时（到时间连它起的进程一起结束）。
 
     var out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
     defer out.deinit(a);
@@ -18,6 +18,7 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 
 import builtin;
 import std.core.mem;
+import std.core.time;
 import std.core.collections.{List};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
@@ -76,6 +77,7 @@ pub const Output = struct {
     stdout: []u8,
     stderr: []u8,
     code: u32,
+    timed_out: bool = false, // run_with 限的时间到了、是我们结束的它（code 是被结束的退出码）
 
     pub fn deinit(self: *Output, a: mem.Allocator) void {
         mem.free(a, self.stdout);
@@ -85,13 +87,28 @@ pub const Output = struct {
 
 // 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束
 pub fn run(io: Io, a: mem.Allocator, cmd: Command) ProcessError!Output {
+    return run_with(io, a, cmd, .{});
+}
+
+pub const RunOptions = struct {
+    // 到时间还没结束：连它起的进程一起结束（Output.timed_out）；null 是一直等
+    timeout: ?time.Duration = null,
+};
+
+// 同 run，多几个选项。限时是一个看门的任务：不收掉子进程地等它结束（经 run_blocking，事件版不占事件循环），
+// 早结束就马上回来、到时间就 kill（管道随之关掉，读的那两个读完回来）
+pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) ProcessError!Output {
     var c = cmd;
     c.stdout = .pipe;
     c.stderr = .pipe;
     var child = try spawn(io, c);
+    var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
+    defer watch.deinit();
+    var timed_out = false;
     var err_buf: List(u8) = .{};
     var err_failed = false;
     var g = Group.init(io, a);
+    if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
     var out_buf: List(u8) = .{};
     var out_failed = false;
     g.spawn(drain, .{ io, a, child.stderr.?, &err_buf, &err_failed }) catch {
@@ -112,8 +129,53 @@ pub fn run(io: Io, a: mem.Allocator, cmd: Command) ProcessError!Output {
     const out = out_buf.to_owned_slice(a) catch return error.out_of_memory;
     errdefer mem.free(a, out);
     const err = err_buf.to_owned_slice(a) catch return error.out_of_memory;
-    return .{ .stdout = out, .stderr = err, .code = code };
+    return .{ .stdout = out, .stderr = err, .code = code, .timed_out = timed_out };
 }
+
+fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
+    const ms = d.ms();
+    if (run_blocking(io, Watch.exited_within, .{ w, child as *const Child, if (ms > 0x7fffffff) 0x7fffffff else ms as u32 })) return;
+    timed_out.* = true;
+    child.kill(io);
+}
+
+// 不收掉子进程、限时等它结束：Windows 等进程句柄，Linux 等 pidfd 可读（开不了 pidfd 的旧内核不限时）
+const Watch = struct {
+    pidfd: i32 = -1,
+
+    fn open(c: *const Child) Watch {
+        if (builtin.os == .windows) {
+            return .{};
+        } else {
+            return .{ .pidfd = syscall(434, c.handle as i32, 0 as u32) as i32 }; // pidfd_open（5.3 以后）
+        }
+    }
+
+    fn deinit(self: *Watch) void {
+        if (self.pidfd >= 0) _ = close(self.pidfd);
+    }
+
+    // 在 ms 毫秒里结束了是 true
+    fn exited_within(self: *const Watch, c: *const Child, ms: u32) bool {
+        if (builtin.os == .windows) {
+            return WaitForSingleObject(#ptr_from_int(*anyopaque, c.handle as usize), ms) == 0;
+        } else {
+            if (self.pidfd < 0) return true;
+            var p = PollFd{ .fd = self.pidfd, .events = 1, .revents = 0 }; // POLLIN：进程结束时可读
+            while (true) {
+                const r = poll(&p, 1, ms as i32);
+                if (r >= 0) return r > 0;
+                if (errno() != 4) return true; // 不是 EINTR：等不了，当它结束了
+            }
+        }
+    }
+};
+
+const PollFd = struct {
+    fd: i32,
+    events: i16,
+    revents: i16,
+};
 
 // 读到管道的另一头关掉；要不到内存时 failed，接着读完扔掉（子进程不会因为管道满了卡住）
 fn drain(io: Io, a: mem.Allocator, f: File, into: *List(u8), failed: *bool) void {
@@ -216,9 +278,9 @@ fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
     var line: List(u16) = .{};
     defer line.deinit(a);
     try command_line(a, cmd.argv, &line);
-    var cwd: List(u16) = .{};
-    defer cwd.deinit(a);
-    if (cmd.cwd) |d| try append_wide(a, d, &cwd, true);
+    var dir_w: List(u16) = .{};
+    defer dir_w.deinit(a);
+    if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
     defer for (0..3) |i| {
         if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
@@ -254,7 +316,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
     var pi = #zero(ProcessInfo);
     // 先挂起：放进作业以后再跑（不然它起的进程可能来不及进作业）
     const flags: u32 = 0x80000 | 0x4 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
-    const dir: ?[*]const u16 = if (cmd.cwd != null) cwd.items.ptr else null;
+    const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
     if (CreateProcessW(null, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi) == 0) {
         const e = GetLastError();
         if (e == 2 or e == 3 or e == 267) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
@@ -446,12 +508,12 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
     defer argv.deinit(a);
     for (offsets.items) |off| argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch return error.out_of_memory;
     argv.push(a, null) catch return error.out_of_memory;
-    var cwd: List(u8) = .{};
-    defer cwd.deinit(a);
+    var dir_z: List(u8) = .{};
+    defer dir_z.deinit(a);
     if (cmd.cwd) |d| {
         for (d) |ch| if (ch == 0) return error.invalid_argument;
-        cwd.append_slice(a, d) catch return error.out_of_memory;
-        cwd.push(a, 0) catch return error.out_of_memory;
+        dir_z.append_slice(a, d) catch return error.out_of_memory;
+        dir_z.push(a, 0) catch return error.out_of_memory;
     }
 
     var actions: [10]u64 = undefined; // posix_spawn_file_actions_t（glibc 上 80 字节）
@@ -488,7 +550,7 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
             },
         }
     }
-    if (cmd.cwd != null and posix_spawn_file_actions_addchdir_np(&actions, cwd.items.ptr as [*:0]const u8) != 0) return error.out_of_memory;
+    if (cmd.cwd != null and posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) return error.out_of_memory;
     var pid: i32 = 0;
     const r = posix_spawnp(&pid, argv.items[0].?, &actions, &attr, argv.items.ptr, bs_environ());
     if (r != 0) {
@@ -523,8 +585,158 @@ extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn close(fd: i32) i32;
 extern fn __errno_location() *i32;
+extern fn syscall(n: i64, ...) i64;
+extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
 
 // ---------------------------------------------------------------- 本进程
+
+// 命令行参数（args.list[0] 是程序）：都在一块内存里，用完 deinit
+pub const Args = struct {
+    list: [][]const u8,
+    bytes: []u8,
+
+    pub fn deinit(self: *Args, a: mem.Allocator) void {
+        mem.free(a, self.list);
+        mem.free(a, self.bytes);
+    }
+};
+
+// 这个进程的命令行参数（UTF-8）。Windows 把 GetCommandLineW 按 MSVC 运行时的规矩分开（和 spawn 拼的正好反过来；
+// 不用 CommandLineToArgvW：它在 shell32 里，链接了每个程序启动时都要载）；Linux 是 main 拿到的 argv
+pub fn args(a: mem.Allocator) mem.Error!Args {
+    if (builtin.os == .windows) {
+        const w = GetCommandLineW();
+        var n: usize = 0;
+        while (w[n] != 0) n += 1;
+        const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
+        const line = try mem.alloc(a, u8, len as usize);
+        defer mem.free(a, line);
+        _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
+        return split_command_line(a, line);
+    } else {
+        var argc: i32 = 0;
+        const argv = bs_rt_args(&argc);
+        var total: usize = 0;
+        for (0..argc as usize) |i| total += c_len(argv[i]);
+        const bytes = try mem.alloc(a, u8, total);
+        errdefer mem.free(a, bytes);
+        const list = try mem.alloc(a, []const u8, argc as usize);
+        var at: usize = 0;
+        for (0..argc as usize) |i| {
+            const s = argv[i];
+            const len = c_len(s);
+            for (0..len) |k| bytes[at + k] = s[k];
+            list[i] = bytes[at .. at + len];
+            at += len;
+        }
+        return .{ .list = list, .bytes = bytes };
+    }
+}
+
+fn c_len(s: [*]const u8) usize {
+    var n: usize = 0;
+    while (s[n] != 0) n += 1;
+    return n;
+}
+
+// 按 MSVC 运行时的规矩把一行分成参数：空格 / 制表符分隔；引号里的空白算参数的；2n 个反斜杠加引号是 n 个反斜杠、引号换进出，
+// 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
+pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
+    const bytes = try mem.alloc(a, u8, line.len); // 分出来只会变短
+    errdefer mem.free(a, bytes);
+    var ends: List(usize) = .{}; // 每个参数在 bytes 里的 [开头, 末尾)
+    defer ends.deinit(a);
+    var out: usize = 0;
+    var i: usize = 0;
+    // 程序
+    if (line.len > 0) {
+        const start = out;
+        if (line[0] == '"') {
+            i = 1;
+            while (i < line.len and line[i] != '"') : (i += 1) {
+                bytes[out] = line[i];
+                out += 1;
+            }
+            if (i < line.len) i += 1;
+        } else {
+            while (i < line.len and line[i] != ' ' and line[i] != '\t') : (i += 1) {
+                bytes[out] = line[i];
+                out += 1;
+            }
+        }
+        try ends.push(a, start);
+        try ends.push(a, out);
+    }
+    while (true) {
+        while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+        if (i >= line.len) break;
+        const start = out;
+        var quoted = false;
+        while (i < line.len) {
+            const ch = line[i];
+            if (!quoted and (ch == ' ' or ch == '\t')) break;
+            if (ch == '\\') {
+                var k = i;
+                while (k < line.len and line[k] == '\\') k += 1;
+                const slashes = k - i;
+                if (k < line.len and line[k] == '"') {
+                    for (0..slashes / 2) |_| {
+                        bytes[out] = '\\';
+                        out += 1;
+                    }
+                    if (slashes % 2 == 1) {
+                        bytes[out] = '"';
+                        out += 1;
+                        i = k + 1;
+                    } else {
+                        i = k; // 引号下一轮当进出
+                    }
+                } else {
+                    for (0..slashes) |_| {
+                        bytes[out] = '\\';
+                        out += 1;
+                    }
+                    i = k;
+                }
+            } else if (ch == '"') {
+                if (quoted and i + 1 < line.len and line[i + 1] == '"') {
+                    bytes[out] = '"';
+                    out += 1;
+                    i += 2;
+                } else {
+                    quoted = !quoted;
+                    i += 1;
+                }
+            } else {
+                bytes[out] = ch;
+                out += 1;
+                i += 1;
+            }
+        }
+        try ends.push(a, start);
+        try ends.push(a, out);
+    }
+    const list = try mem.alloc(a, []const u8, ends.items.len / 2);
+    for (0..list.len) |k| list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]];
+    return .{ .list = list, .bytes = bytes };
+}
+
+// 当前目录（新分配的一份，用完 mem.free；分隔符是系统的）
+pub fn cwd(a: mem.Allocator) mem.Error![]u8 {
+    if (builtin.os == .windows) {
+        var w: [32768]u16 = undefined;
+        const n = GetCurrentDirectoryW(w.len as u32, &w);
+        if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
+        const len = WideCharToMultiByte(65001, 0, &w, n as i32, null, 0, null, null);
+        const out = try mem.alloc(a, u8, len as usize);
+        _ = WideCharToMultiByte(65001, 0, &w, n as i32, out.ptr, len, null, null);
+        return out;
+    } else {
+        var buf: [4096]u8 = undefined;
+        const p = getcwd(&buf, buf.len) orelse return mem.dupe(a, u8, ".");
+        return mem.dupe(a, u8, p[0..c_len(p)]);
+    }
+}
 
 // 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；还没跑的 defer 不跑，同 Zig 的 process.exit）
 // main 只能是 void / !void：要别的退出码就收尾以后调它
@@ -565,3 +777,7 @@ pub fn env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
 extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
 extern fn getenv(name: [*]const u8) ?[*]const u8;
+extern fn GetCommandLineW() [*]const u16;
+extern fn GetCurrentDirectoryW(size: u32, buf: [*]u16) u32;
+extern fn getcwd(buf: [*]u8, size: usize) ?[*]const u8;
+extern fn bs_rt_args(argc: *i32) [*][*]const u8;

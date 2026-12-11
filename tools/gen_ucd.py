@@ -3,7 +3,7 @@
 #
 # 表都是小端的二进制，三种格式：
 # - 区间表（gcb / width / ccc / gc / script）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
-# - 映射表（decomp / lower / upper / fold）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
+# - 映射表（decomp / kdecomp / lower / upper / fold）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
 # 谚文音节（AC00..D7A3）的分解、组合按算法做，不在表里。
@@ -172,6 +172,25 @@ def main():
         return out
     decomp = {cp: full(cp) for cp in raw}
 
+    # 兼容分解（NFKC / NFKD）：规范的和 <…> 开头的都用、递归展开到底；只留和规范分解不一样的（查的时候先查它、没有再查 decomp）
+    kraw = {}
+    for cp, f in data.items():
+        if f[5]:
+            kraw[cp] = [int(x, 16) for x in f[5].split() if not x.startswith('<')]
+
+    def kfull(cp):
+        if cp not in kraw:
+            return [cp]
+        out = []
+        for c in kraw[cp]:
+            out.extend(kfull(c))
+        return out
+    kdecomp = {}
+    for cp in kraw:
+        k = kfull(cp)
+        if k != decomp.get(cp, [cp]):
+            kdecomp[cp] = k
+
     # 组合对：分解是两个码点、不在 Full_Composition_Exclusion 里的
     excluded = set()
     for f in lines('DerivedNormalizationProps.txt'):
@@ -226,6 +245,7 @@ def main():
         'width.bin': write_ranges('width.bin', width),
         'ccc.bin': write_ranges('ccc.bin', ccc),
         'decomp.bin': write_map('decomp.bin', decomp),
+        'kdecomp.bin': write_map('kdecomp.bin', kdecomp),
         'lower.bin': write_map('lower.bin', lower),
         'upper.bin': write_map('upper.bin', upper),
         'fold.bin': write_map('fold.bin', fold),

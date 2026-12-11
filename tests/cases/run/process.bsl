@@ -1,5 +1,5 @@
 // 子进程（std.md 第 3.3 节，std/core/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
-// 程序找不到；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑；环境变量
+// 程序找不到；run_with 限时；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑；环境变量
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版
@@ -10,6 +10,7 @@ import builtin;
 import std.core.io;
 import std.core.mem;
 import std.core.testing;
+import std.core.time;
 
 // 一段 shell 命令：Windows 是 cmd /c，Linux 是 sh -c
 fn shell(script_win: []const u8, script_sh: []const u8) [3][]const u8 {
@@ -41,6 +42,18 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var lots = try io.process.run(fs, a, .{ .argv = &big });
     defer lots.deinit(a);
     try #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000);
+
+    // 限时：睡很久的到时间连子进程一起结束、马上回来；快的不等到限时
+    const t0 = time.Instant.now();
+    var sleeper = shell("ping -n 30 127.0.0.1 >nul", "sleep 30");
+    var cut = try io.process.run_with(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) });
+    defer cut.deinit(a);
+    try #expect(cut.timed_out and cut.code != 0);
+    var quick = shell("echo hi", "echo hi");
+    var fast = try io.process.run_with(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) });
+    defer fast.deinit(a);
+    try #expect(!fast.timed_out and fast.code == 0);
+    try #expect(t0.elapsed().ms() < 10000);
 
     // stdin 接管道：写进去、关掉，子进程原样写回来
     const cat: []const []const u8 = if (builtin.os == .windows) &.{ "findstr", "^" } else &.{"cat"};

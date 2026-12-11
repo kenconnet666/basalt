@@ -1,9 +1,11 @@
 // std.core.text（std.md 第 5 节）：字素（UAX #29）、规范化（UAX #15）、完整的大小写映射和折叠、终端宽度（表从 UCD 17.0 生成）。
-// 官方的 GraphemeBreakTest（766 条）和 NormalizationTest（20034 条）这版全过；这里只留各种规则的代表
+// 官方的 GraphemeBreakTest（766 条）和 NormalizationTest（20034 条，NFC / NFD / NFKC / NFKD 四种）这版全过；这里只留各种规则的代表
 // #output: graphemes 7: é | 👨‍👩‍👧 | 🇨🇳 | 🇺🇸 | क्ष | CRLF | a
 // #output: nfc 2 3 nfd 18 6 hangul true
 // #output: case STRASSE İ→i̇ 3 fold true true false
 // #output: sigma οδος σας σ σ'ς
+// #output: nfkc ffi25 ² 2 ガ nfkd 3
+// #output: turkic ıstanbul istanbul í İZİN general i
 // #output: width 4 1 2
 import std.core.io;
 import std.core.mem;
@@ -46,6 +48,30 @@ pub fn main() !void {
     const ap = try text.to_lower(a, "\u{3A3}'\u{3A3}");
     defer mem.free(a, ap);
     io.println($"sigma {sg} {ap}");
+    // 兼容的规范化：连字 ﬃ、全角的数字、上标换成普通的；NFKC 把半角的カ和浊点合成ガ，NFKD 拆成两个
+    const k1 = try text.normalize(a, "\u{FB03}\u{FF12}\u{FF15}", .nfkc);
+    defer mem.free(a, k1);
+    const k2 = try text.normalize(a, "\u{B2}", .nfc);
+    defer mem.free(a, k2);
+    const k3 = try text.normalize(a, "\u{B2}", .nfkc);
+    defer mem.free(a, k3);
+    const k4 = try text.normalize(a, "\u{FF76}\u{FF9E}", .nfkc);
+    defer mem.free(a, k4);
+    const k5 = try text.normalize(a, "\u{FF76}\u{FF9E}", .nfkd);
+    defer mem.free(a, k5);
+    io.println($"nfkc {k1} {k2} {k3} {k4} nfkd {text.count(k5) + 1}");
+    // 土耳其语：I → ı、İ → i、I 加 U+0307 → i（隔着不是 0 / 230 类的不算）、i → İ；通用的规则里 I → i
+    const t1 = try text.to_lower_turkic(a, "Istanbul");
+    defer mem.free(a, t1);
+    const t2 = try text.to_lower_turkic(a, "\u{130}stanbul");
+    defer mem.free(a, t2);
+    const t3 = try text.to_lower_turkic(a, "I\u{307}\u{301}");
+    defer mem.free(a, t3);
+    const t4 = try text.to_upper_turkic(a, "izin");
+    defer mem.free(a, t4);
+    const t5 = try text.to_lower(a, "I");
+    defer mem.free(a, t5);
+    io.println($"turkic {t1} {t2} {t3} {t4} general {t5}");
 
     io.println($"width {text.width("\u{4E2D}a\u{301}b")} {text.char_width(0x301) + 1} {text.char_width(0x1F600)}");
 }

@@ -15,6 +15,7 @@
   改动不会改到正在用的那份（自己定的：比引用计数、不可变的绳子简单，文档一般几十 KB，拷一份很快）。
 *//
 
+import builtin;
 import std.core.io;
 import std.core.mem;
 import std.core.text;
@@ -228,6 +229,61 @@ pub const Documents = struct {
     }
 };
 
+// ---------------------------------------------------------------- 文件的 URI 和路径
+
+// file:///C:/x/y.bsl → C:/x/y.bsl（%xx 解开）；Linux 的 file:///home/x → /home/x
+pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
+    var rest = uri;
+    if (rest.len >= 7 and mem.eql(rest[0..7], "file://")) rest = rest[7..];
+    // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
+    if (builtin.os == .windows and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and mem.eql(rest[2..5], "%3A")))) rest = rest[1..];
+    var out: List(u8) = .{};
+    errdefer out.deinit(a);
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        const c = rest[i];
+        if (c == '%' and i + 2 < rest.len) {
+            if (hex(rest[i + 1])) |hi| {
+                if (hex(rest[i + 2])) |lo| {
+                    try out.push(a, (hi * 16 + lo) as u8);
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        try out.push(a, c);
+    }
+    return out.to_owned_slice(a);
+}
+
+// 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）
+pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
+    var out: List(u8) = .{};
+    errdefer out.deinit(a);
+    try out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///");
+    const digits = "0123456789ABCDEF";
+    for (path) |c0| {
+        const c = if (c0 == '\\') '/' else c0;
+        const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
+        if (plain) {
+            try out.push(a, c);
+        } else {
+            try out.push(a, '%');
+            try out.push(a, digits[c >> 4]);
+            try out.push(a, digits[c & 15]);
+        }
+    }
+    return out.to_owned_slice(a);
+}
+
+fn hex(c: u8) ?u32 {
+    if (c >= '0' and c <= '9') return c - '0';
+    if (c >= 'a' and c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' and c <= 'F') return c - 'A' + 10;
+    return null;
+}
+
+
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
@@ -282,4 +338,19 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
     docs.close("file:///a.bsl");
     try #expect(docs.len() == 0);
     try #expect(try docs.get(arena.allocator(), "file:///a.bsl") == null);
+}
+
+test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头的 /" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (builtin.os == .windows) {
+        try #expect(try uri_to_path(a, "file:///C:/x/a%20b.bsl") == "C:/x/a b.bsl");
+        try #expect(try uri_to_path(a, "file:///c%3A/x/y.bsl") == "c:/x/y.bsl");
+        try #expect(try path_to_uri(a, "C:\\x\\a b.bsl") == "file:///C:/x/a%20b.bsl");
+    } else {
+        try #expect(try uri_to_path(a, "file:///home/x/a%20b.bsl") == "/home/x/a b.bsl");
+        try #expect(try path_to_uri(a, "/home/x/a b.bsl") == "file:///home/x/a%20b.bsl");
+    }
+    try #expect(try uri_to_path(a, "file:///%E4%B8%AD.bsl") != "");
 }

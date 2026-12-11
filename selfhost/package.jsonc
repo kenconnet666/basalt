@@ -1,9 +1,10 @@
-// basalt 自己的外壳（docs/plan.md 第十三批“自举”的 ②）：用 basalt 写的语言服务器，搭在 std.lsp 上、调编译器的 C 接口（include/basalt.h）
+// basalt 自己的外壳（docs/plan.md 第十三批“自举”的 ②）：用 basalt 写的语言服务器和 MCP 服务器，搭在 std.lsp / std.mcp 上、调编译器的 C 接口（include/basalt.h）
 // 编译器自己的代码：不进 std、也不算官方包
 {
   "name": "basalt_selfhost",
   "deps": {
     "std.lsp": { "path": "../std/lsp" },
     "std.jsonrpc": { "path": "../std/jsonrpc" },
+    "std.mcp": { "path": "../std/mcp" },
   },
 }
