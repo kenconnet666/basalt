@@ -20,6 +20,15 @@ bool run_clang(const Toolchain &tc, const std::vector<std::string> &args, const 
 bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, llvm::SmallVectorImpl<char> &out, std::string *error,
                std::vector<std::string> *deps = nullptr);
 // 同上，按内容缓存在 cache_dir/c（键：clang 的位置、参数、源文件和它用到的头文件的内容）；obj 是目标文件的路径
+// 按读到的头文件缓存一个产物（同 ccache 的 direct 模式；编包里的 C 源文件、读 C 头文件共用）：key 是输入（clang 的位置、参数、源码……）算的一级键，
+// 指到一份清单——上次实际读到的头文件；二级键再加上清单里每个头文件的路径和内容，指到产物（dir/stem-二级键.ext）。
+// 改了哪个用到的头文件二级键就变；系统头文件不在清单里（跟工具链走，工具链的位置该算进 key）
+uint64_t cache_mix(uint64_t key, llvm::StringRef s);
+// 清单里的头文件都没变：产物的路径；没缓存是空
+std::string cache_lookup(const std::string &dir, llvm::StringRef stem, uint64_t key, const char *ext);
+// 存产物和这次读到的头文件，path 是产物的路径
+bool cache_store(const std::string &dir, llvm::StringRef stem, uint64_t key, std::vector<std::string> headers, llvm::ArrayRef<char> data, const char *ext,
+                 std::string &path);
 bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::string &cache_dir, std::string &obj,
                     std::string *error);
 // 进程内跑 clang 的驱动（args 不含 clang 自己）：算出要起的程序（链接时就是 ld.lld）直接起它，不再起一个 clang.exe
@@ -35,8 +44,9 @@ struct CImport {
     std::string source, wrappers;
     std::vector<std::string> skipped; // "名字: 原因"
 };
+// headers_read 不为空时收下 clang 读到的头文件（不含系统头文件；给缓存用）
 bool import_c_module(const Toolchain &tc, const std::vector<std::string> &headers, const std::vector<std::string> &flags, const std::vector<std::string> &strip_prefix,
-                     CImport &out, std::string *error);
+                     CImport &out, std::string *error, std::vector<std::string> *headers_read = nullptr);
 
 // 检查完、生成前：extern / export 的函数按 C 的调用约定传参——签名翻成一段 C 原型交给 clang，照它算的记下每个参数怎么传
 // （Function::c_plan）；签名里有 C 里没有的类型时报 S030。没有这样的函数时什么也不做

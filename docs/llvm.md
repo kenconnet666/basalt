@@ -157,7 +157,9 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
   覆盖不全（按值传的非平凡对象、迭代器、运算符、模板元编程……）又要一直维护，而实际要的是"C++ 库和我们共用资源"，钩子就够。
   那个验证程序已删（新仓库的提交 c018369 里还有 `spikes/cpp_interop.cpp`），踩到的两条留着：
   clang 生成的模块在 `-O0` 也要跑 O0 的管线（libstdc++ 靠 AlwaysInliner，daemon.md 第 2.2 节第 7 条；进程内编直接调的 C++ 库照样要）；
-  Windows 上 lldb 碰到被调试的程序抛 C++ 异常偶尔卡住（5 次里 1 次，调试信息测试要带超时、卡住重跑；做 `basalt debug` 时查根因）。
+  Windows 上 lldb 碰到被调试的程序抛 C++ 异常偶尔卡住（当时 5 次里 1 次）：第十二批查根因时复现不了——现在的工具链（llvm-mingw 20261202）的 lldb
+  跑抛一千次 C++ 异常的程序 35 次（直接跑、在 throw 那行下断点再单步）、CLion 带的 LLDB 9 跑 10 次，都没卡住，CI 的日志里调试信息测试也没超时重跑过；
+  当成旧版 lldb 的问题收了，调试信息测试的超时重跑留着兜底（自己定的）。
 - **钩子**：basalt 把分配器、任务池、锁、日志、IO 导出成 C 函数和函数表（`basalt_std.h`），C++ 那边有只有头文件的适配器（`basalt_std.hpp`），
   直接调的库用自己留的钩子接上（[std.md](std.md) 第 9 节；核实过 Jolt、flecs、enkiTS、VMA、meshoptimizer、Recast、HarfBuzz、ozz、yyjson、PCRE2 的钩子）。
 

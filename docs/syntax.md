@@ -2058,6 +2058,7 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
   常猜错（Zig 的 translate-c 也只认一部分）；在包里写几行 C 包成有类型的函数最可靠。它们列在跳过的里。
 - C 的标签和普通的名字撞上时（`struct stat` 和 `stat()`）标签叫 `struct_stat`；和 basalt 的关键字、基本类型名撞的后面加 `_`。
 - 翻不了的写在生成的源码末尾（名字 + 原因）；`basalt dump c-import 入口.bsl` 打出程序 import 到的 C 模块翻成的源码和 C 包装。
+- 读头文件翻成的模块同样按读到的头文件缓存（第十二批，build.md 第 4.3 节）：头文件没变就不再让 clang 读一遍。
 - `"sources"` 里的 C / C++ 源文件进程内编、按内容缓存（同 ccache 的 direct 模式：键里有参数、源文件和它实际读到的头文件的内容，clang 的依赖收集给出的清单；运行时也走这套），
   编的参数和读头文件的 `-I` / `-D` 一样，C++ 的（`.cpp` / `.cc` / `.cxx`）按 `gnu++23`；`"libs"` 和模块的 `"link"` 交给链接。
   有 C++ 源文件时按 C++ 链，C++ 的运行时静态链进去（Windows 是 llvm-mingw 的 libc++ / libunwind，Linux 是 libstdc++），产物只依赖系统的 C 运行时；

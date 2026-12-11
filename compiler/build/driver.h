@@ -37,6 +37,8 @@ struct Package {
 
 // 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
 std::string package_store();
+// 编译器自己（可执行文件的大小和修改时间）：换了编译器，按它算的缓存（目标文件、读 C 头文件的结果）就对不上
+const std::string &compiler_stamp();
 // 标准库的文件夹（BASALT_STD，不然从可执行文件往上找 std/core/index.bsl）；找不到是空
 std::string std_dir();
 // basalt explain：报错编号（S021、L004……，不分大小写）的说明和例子；不认识的是 nullopt（explain.cpp）
@@ -70,6 +72,9 @@ struct Frontend {
     };
     std::vector<CWrap> c_wraps;
     std::string store;  // 外部包的仓库（为空：package_store()）
+    // 这个项目的缓存（build.md 第 4.3 节，每个项目一份）：读 C 头文件的结果放它的 c-import/。build 设成 输出目录/cache；
+    // 为空时（LSP、MCP、doc）用根包下的 basalt-out/cache
+    std::string cache_dir;
 
     // 读入口所在的包和它的依赖图（package.cpp）：缺的外部包下载进仓库；错误报进 diags
     void load_packages(StringRef entry);

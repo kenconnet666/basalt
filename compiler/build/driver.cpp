@@ -233,11 +233,7 @@ private:
         for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
         for (const std::string &d : m.defines) flags.push_back("-D" + d);
         CImport ci;
-        std::string err;
-        if (!import_c_module(*fe_.tc, m.headers, flags, m.strip_prefix, ci, &err)) {
-            D.error("C001", span, "reading the headers of C module '" + m.name + "' failed:\n" + err);
-            return kNoUnit;
-        }
+        if (!import_cached(m, flags, ci, span)) return kNoUnit;
         const SourceFile &f = fe_.sources.add("<c:" + m.name + ">", ci.source);
         unsigned u = (unsigned)fe_.units.size();
         by_key_[key] = u;
@@ -251,6 +247,32 @@ private:
             fe_.c_wraps.push_back({m.name, text + ci.wrappers, flags});
         }
         return u;
+    }
+
+    // 读 C 头文件按读到的头文件缓存（cache_lookup，同编包里的 C 源文件）：windows.h 这样的大头文件 clang 读一遍要一秒，
+    // 每次构建、LSP 每次重新分析都要；键是编译器自己、clang、目标、参数、头文件名和 strip_prefix，产物是翻好的源码和 static inline 的包装
+    bool import_cached(const CModule &m, const std::vector<std::string> &flags, CImport &ci, Span span) {
+        uint64_t key = cache_mix(cache_mix(cache_mix(0, compiler_stamp()), fe_.tc->clang), target_triple());
+        for (const std::string &f : flags) key = cache_mix(key, f);
+        for (const std::string &h : m.headers) key = cache_mix(key, "h:" + h);
+        for (const std::string &p : m.strip_prefix) key = cache_mix(key, "p:" + p);
+        std::string dir = path_join(fe_.cache_dir.empty() ? path_join(path_join(fe_.packages[0].dir, "basalt-out"), "cache") : fe_.cache_dir, "c-import");
+        if (std::string hit = cache_lookup(dir, m.name, key, ".bsl"); !hit.empty())
+            if (auto buf = llvm::MemoryBuffer::getFile(hit)) {
+                auto [source, wrappers] = (*buf)->getBuffer().split('\x1e'); // 翻好的源码、包装之间用记录分隔符
+                ci.source = source.str();
+                ci.wrappers = wrappers.str();
+                return true;
+            }
+        std::string err;
+        std::vector<std::string> read;
+        if (!import_c_module(*fe_.tc, m.headers, flags, m.strip_prefix, ci, &err, &read)) {
+            D.error("C001", span, "reading the headers of C module '" + m.name + "' failed:\n" + err);
+            return false;
+        }
+        std::string data = ci.source + '\x1e' + ci.wrappers, stored;
+        cache_store(dir, m.name, key, std::move(read), llvm::ArrayRef<char>(data.data(), data.size()), ".bsl", stored); // 写不了就下次再翻
+        return true;
     }
 
     // 包里的模块：同文件夹的别的 .bsl（按名字排，输出确定）、这个文件夹往上到包根各层的 index.bsl（近的先）
@@ -481,9 +503,6 @@ bool Frontend::plan_c(const Toolchain &tc, llvm::raw_ostream &diag) {
 
 // ---------------------------------------------------------------- 生成
 
-namespace {
-
-// 编译器自己（可执行文件的大小和修改时间）：换了编译器，缓存的目标文件就对不上（优化和后端可能变了）
 const std::string &compiler_stamp() {
     static const std::string stamp = [] {
         static int anchor;
@@ -493,6 +512,8 @@ const std::string &compiler_stamp() {
     }();
     return stamp;
 }
+
+namespace {
 
 // 模块的目标文件按内容缓存（build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 影响优化和后端的选项 + 编译器。
 // 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）。
@@ -635,6 +656,7 @@ std::string fuzz_dir_name(StringRef name) {
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info) {
     Frontend fe;
     fe.tc = &tc;
+    fe.cache_dir = path_join(o.out_dir, "cache");
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     fe.sanitize = o.sanitize;

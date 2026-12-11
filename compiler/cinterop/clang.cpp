@@ -129,56 +129,72 @@ bool write_file_atomic(const std::string &p, llvm::ArrayRef<char> data) {
     return !llvm::sys::fs::rename(tmp, p);
 }
 
-// 按内容缓存（同 ccache 的 direct 模式）：一级键是 clang 的位置、参数、源文件的内容，指到一份清单——上次编的时候实际读到的头文件；
-// 二级键再加上清单里每个头文件的路径和内容，指到目标文件。改了哪个用到的头文件二级键就变，重编、重写清单；没用到的头文件改了不重编。
-// 系统头文件不在清单里：它们跟工具链走，工具链的版本在 clang 的路径里
+uint64_t cache_mix(uint64_t key, llvm::StringRef s) { return llvm::xxh3_64bits(s) ^ (key * 1099511628211ull); }
+
+namespace {
+
+std::string cache_file(const std::string &dir, llvm::StringRef stem, uint64_t key, const char *ext) {
+    char hex[17];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)key);
+    llvm::SmallString<256> p(dir);
+    llvm::sys::path::append(p, stem + "-" + hex + ext);
+    return std::string(p);
+}
+
+// 二级键；清单里的头文件读不到（删了、改名了）时算不出，当没缓存
+bool with_headers(uint64_t key, llvm::ArrayRef<std::string> headers, uint64_t &out) {
+    out = key;
+    for (const std::string &h : headers) {
+        auto b = llvm::MemoryBuffer::getFile(h);
+        if (!b) return false;
+        out = cache_mix(cache_mix(out, h), (*b)->getBuffer());
+    }
+    return true;
+}
+
+} // namespace
+
+std::string cache_lookup(const std::string &dir, llvm::StringRef stem, uint64_t key, const char *ext) {
+    auto m = llvm::MemoryBuffer::getFile(cache_file(dir, stem, key, ".deps"));
+    if (!m) return {};
+    llvm::SmallVector<llvm::StringRef, 16> lines;
+    (*m)->getBuffer().split(lines, '\n', -1, false);
+    std::vector<std::string> headers(lines.begin(), lines.end());
+    uint64_t k2;
+    if (!with_headers(key, headers, k2)) return {};
+    std::string path = cache_file(dir, stem, k2, ext);
+    return llvm::sys::fs::exists(path) ? path : std::string();
+}
+
+bool cache_store(const std::string &dir, llvm::StringRef stem, uint64_t key, std::vector<std::string> headers, llvm::ArrayRef<char> data, const char *ext,
+                 std::string &path) {
+    std::sort(headers.begin(), headers.end());
+    headers.erase(std::unique(headers.begin(), headers.end()), headers.end());
+    uint64_t k2;
+    if (!with_headers(key, headers, k2)) k2 = key;
+    path = cache_file(dir, stem, k2, ext);
+    std::string list = llvm::join(headers, "\n");
+    return write_file_atomic(path, data) && write_file_atomic(cache_file(dir, stem, key, ".deps"), llvm::ArrayRef<char>(list.data(), list.size()));
+}
+
+// 包里的 C / C++ 源文件：一级键是 clang 的位置、参数、源文件的内容；改了用到的头文件重编、重写清单，没用到的头文件改了不重编
 bool compile_cached(const Toolchain &tc, const std::string &src, const std::vector<std::string> &flags, const std::string &cache_dir, std::string &obj,
                     std::string *error) {
-    auto mix = [](uint64_t k, llvm::StringRef s) { return llvm::xxh3_64bits(s) ^ (k * 1099511628211ull); };
     auto source = llvm::MemoryBuffer::getFile(src);
     if (!source) {
         if (error) *error = "can't read " + src;
         return false;
     }
-    uint64_t k1 = llvm::xxh3_64bits(llvm::StringRef(tc.clang));
-    for (const std::string &f : flags) k1 = mix(k1, f);
-    k1 = mix(k1, (*source)->getBuffer());
+    uint64_t key = llvm::xxh3_64bits(llvm::StringRef(tc.clang));
+    for (const std::string &f : flags) key = cache_mix(key, f);
+    key = cache_mix(key, (*source)->getBuffer());
+    std::string dir = (llvm::Twine(cache_dir) + "/c").str();
     std::string stem(llvm::sys::path::stem(src));
-    auto at = [&](uint64_t k, const char *ext) {
-        char hex[17];
-        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)k);
-        llvm::SmallString<256> p(cache_dir);
-        llvm::sys::path::append(p, "c", stem + "-" + hex + ext);
-        return std::string(p);
-    };
-    // 二级键；清单里的头文件读不到（删了、改名了）时算不出，当没缓存
-    auto with_headers = [&](llvm::ArrayRef<std::string> hs, uint64_t &k) {
-        k = k1;
-        for (const std::string &h : hs) {
-            auto b = llvm::MemoryBuffer::getFile(h);
-            if (!b) return false;
-            k = mix(mix(k, h), (*b)->getBuffer());
-        }
-        return true;
-    };
-    std::string manifest = at(k1, ".deps");
-    if (auto m = llvm::MemoryBuffer::getFile(manifest)) {
-        llvm::SmallVector<llvm::StringRef, 16> lines;
-        (*m)->getBuffer().split(lines, '\n', -1, false);
-        std::vector<std::string> hs(lines.begin(), lines.end());
-        uint64_t k2;
-        if (with_headers(hs, k2) && llvm::sys::fs::exists(obj = at(k2, ".o"))) return true;
-    }
+    if (obj = cache_lookup(dir, stem, key, ".o"); !obj.empty()) return true;
     llvm::SmallVector<char, 0> out;
-    std::vector<std::string> hs;
-    if (!compile_c(tc, src, flags, out, error, &hs)) return false;
-    std::sort(hs.begin(), hs.end());
-    hs.erase(std::unique(hs.begin(), hs.end()), hs.end());
-    uint64_t k2;
-    if (!with_headers(hs, k2)) k2 = k1;
-    obj = at(k2, ".o");
-    std::string list = llvm::join(hs, "\n");
-    if (!write_file_atomic(obj, out) || !write_file_atomic(manifest, llvm::ArrayRef<char>(list.data(), list.size()))) {
+    std::vector<std::string> headers;
+    if (!compile_c(tc, src, flags, out, error, &headers)) return false;
+    if (!cache_store(dir, stem, key, std::move(headers), out, ".o", obj)) {
         if (error) *error = "can't write " + obj;
         return false;
     }

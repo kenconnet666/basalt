@@ -633,7 +633,7 @@ private:
 } // namespace
 
 bool import_c_module(const Toolchain &tc, const std::vector<std::string> &headers, const std::vector<std::string> &flags, const std::vector<std::string> &strip_prefix,
-                     CImport &out, std::string *error) {
+                     CImport &out, std::string *error, std::vector<std::string> *headers_read) {
     Setup s{headers, strip_prefix};
     std::string includes;
     for (const std::string &h : headers) includes += "#include \"" + h + "\"\n";
@@ -645,7 +645,7 @@ bool import_c_module(const Toolchain &tc, const std::vector<std::string> &header
     for (const std::string &h : headers) out.source += " " + h;
     out.source += "\n";
     Action decls([&](clang::CompilerInstance &ci) { return std::make_unique<DeclConsumer>(ci, s, out, macros, used); });
-    if (!run_clang(tc, args, "basalt-c-import.c", &includes, decls, nullptr, error)) return false;
+    if (!run_clang(tc, args, "basalt-c-import.c", &includes, decls, nullptr, error, headers_read)) return false;
     if (!macros.empty()) {
         std::string probes = includes;
         for (const std::string &m : macros) probes += "static const __auto_type __bs_m_" + m + " = (" + m + ");\n";

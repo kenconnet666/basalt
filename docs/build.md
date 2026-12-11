@@ -209,7 +209,11 @@ bench "解析一万个数" {
   release 档的普通构建缓存的是 ThinLTO 的 bitcode，链接时 lld 的 ThinLTO 另有自己的缓存（`cache/lto/`，lld 自己清理）。
   按 LLVM 的 `pruneCache` 清理（同 ThinLTO 的缓存：一周没用的删掉、不超过可用空间的 75%）。release 档一个小程序第二次构建 3.1 s → 1.6 s（debug 版的编译器，剩下的是前端和链接）。
 - 运行时和包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
-- 读 C 头文件的结果按（头文件内容、宏定义）缓存、`windows.h` 的预编译开头放内存：跟常驻进程（还没做）。
+- 读 C 头文件的结果（翻好的 basalt 源码、`static inline` 的包装；第十二批做了）：同上按 clang 实际读到的头文件缓存（`cinterop/clang.cpp` 的 `cache_lookup` / `cache_store`，
+  和编 C 源文件共用一份），键是编译器自己、clang、目标、参数、头文件名和 `strip_prefix`，放 `cache/c-import/`（LSP、MCP 没有输出目录，用根包下的 `basalt-out/cache`）。
+  `windows.h` 这样的大头文件 clang 读一遍要一秒，每次构建、LSP 每次重新分析都要；缓存以后读 windows.h 的小程序 debug 版的编译器构建一次 1.34 s → 0.97 s（剩下的是链接）。
+  预编译开头（PCH）不做（自己定的）：读头文件有了缓存，剩下用到大头文件的是包里的 C 源文件和包装，它们本来就按内容缓存、只在改了的时候编一次；
+  等有包里很多源文件都 include 大头文件、改得又勤时再做。
 - 下载的包是全机器一份（第 2 节），那是源码，不算这里的缓存。
 
 ### 4.4 热重载（`basalt run --hot`）
