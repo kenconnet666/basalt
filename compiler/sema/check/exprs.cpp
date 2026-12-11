@@ -908,7 +908,10 @@ hir::Expr *Checker::opt_chain(const Node *n, const Field *link) {
     hir::Expr *o = check(link->base, nullptr);
     auto *ot = dyn_cast<OptionalType>(o->type);
     if (!ot) {
-        if (o->type->kind != TK::error) D.error("S002", link->name_span, "'?.' needs an optional on the left, found " + type_name(o->type) + " (write '.')");
+        if (o->type->kind != TK::error) {
+            Diag &d = D.error("S002", link->name_span, "'?.' needs an optional on the left, found " + type_name(o->type) + " (write '.')");
+            if (Span q = text_before(link->name_span, "?."); q.file) d.fixes.push_back({"write '.'", {{q, "."}}});
+        }
         chain_base_[link] = error_expr(link->base->span); // 报过了：链接着查、不连着报
         hir::Expr *r = check(n, nullptr);
         chain_base_.erase(link);
@@ -1005,7 +1008,13 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
         index_member(it.name_span, ut, it.name);
         Type *pt = ut->variants[(size_t)i].payload;
         if (pt->kind == TK::void_) {
-            D.error("S002", it.name_span, "'." + it.name + "' carries no value; write '." + it.name + "'");
+            Diag &d = D.error("S002", it.name_span, "'." + it.name + "' carries no value; write '." + it.name + "'");
+            std::string text = source_text(span);
+            if (size_t brace = text.find('{'); brace != std::string::npos) {
+                StringRef head = StringRef(text).take_front(brace).trim();
+                std::string with = (head.empty() || head == "." ? std::string() : head.str()) + "." + it.name.str();
+                d.fixes.push_back({"write '" + with + "'", {{span, with}}});
+            }
             return error_expr(span);
         }
         return P.make<hir::UnionInit>(ut, span, (unsigned)i, expr(it.value, pt));

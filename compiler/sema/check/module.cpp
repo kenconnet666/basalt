@@ -322,6 +322,7 @@ void Checker::import(const ImportDecl *imp) {
     base.span = imp->alias.empty() ? imp->path_span : imp->alias_span;
     if (imp->dots == 0 && imp->path.size() == 1 && imp->path[0] == "builtin" && !imp->glob && imp->items.empty()) {
         // import builtin;：编译器给的编译期常量（arch、os、mode、is_test）和类型（Src、Os、Mode）
+        index_import_path(imp, true);
         Symbol s = base;
         s.kind = Symbol::Kind::builtin_module;
         s.module = "builtin";
@@ -332,6 +333,7 @@ void Checker::import(const ImportDecl *imp) {
     auto it = u.imports.find(imp);
     unsigned target = it == u.imports.end() ? kNoUnit : it->second.unit;
     std::string member = it == u.imports.end() ? std::string() : it->second.member;
+    index_import_path(imp, member.empty()); // member 不空：最后一段是声明（import .geo.area as a）
     if (imp->glob) {
         if (!member.empty()) D.error("S004", imp->path_span, "'.*' brings in what a module exports; '" + member + "' is a declaration");
         else globs_.push_back({target, imp, false});
@@ -561,6 +563,7 @@ void Checker::resolve_symbol(Symbol &s) {
         s.type = t;
         if (!v->attrs.empty()) type_attrs_[t] = {v->attrs, v->name_span};
         resolve_named(t);
+        index_decl(t);
         break;
     }
     case Symbol::Kind::fn: {

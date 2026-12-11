@@ -48,6 +48,10 @@
 - 现在做到哪（第九批）：先有了 `basalt lsp`（`compiler/daemon/`）——编辑器里打开的文件放内存（`Sources` 的 overlay），改了在后台线程把它当入口整个程序重新查一遍
   （检查时顺手记 `CodeIndex`：表达式的类型、名字用到的地方 → 声明），发诊断；悬停、跳转、引用、改名、语义着色、大纲、格式化查最近一次的结果；
   补全把光标处的半个名字换成探针、在请求里当场再查一遍（要的是现在的文字，等不了后台）；存盘后在后台按 release 档优化一遍收优化备注。
+  语义着色（第十二批补全）：用到的地方和声明都着色，声明另记一份（`CodeIndex::decls`，不进引用，免得找引用、改名多出一份），没用到的声明也着色，
+  import 的路径（`std.core.io`）每一段都是名字空间（最后一段是声明时那段不算）；
+  修饰是 `declaration` / `readonly` / `constant`（`constant` 是模块里的 const，同 rust-analyzer 的自定义修饰）：JetBrains 插件照 C++ / C# 的习惯，
+  常量单独一个颜色，const 的局部变量和别的局部变量一个颜色。
   崩了重起：编辑器的 LSP 客户端自己重起崩掉的服务（vscode-languageclient 默认 3 分钟内重起 5 次，JetBrains 的平台 LSP 同样），状态都在编辑器那边，重起不丢东西。
 - `basalt mcp`（`compiler/daemon/mcp.cpp`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、

@@ -1,22 +1,53 @@
-<!-- basalt 在「Rider Dark」配色方案里的颜色：结构体、枚举、名字空间照这个方案里 C# / C++ 的（ReSharper.*_IDENTIFIER），别的跟着平台的默认配色。
-     取自 JetBrains/rider-theme-pack 的 colorSchemes/RiderDark.xml。 -->
+<!-- 生成的（tools/jetbrains_colors.py，别手改）：basalt 在「Rider Dark」配色方案里的颜色，照这个方案里 C++ / C# 对应的写法；
+     别的跟着平台的默认配色。取自 JetBrains/rider-theme-pack 的 colorSchemes/RiderDark.xml。 -->
 <list>
+  <!-- 结构体（C++ 的 struct）：ReSharper.CPP_STRUCT_IDENTIFIER -->
   <option name="BASALT_STRUCT">
     <value>
       <option name="FONT_TYPE" value="0"/>
       <option name="FOREGROUND" value="E1BFFF"/>
     </value>
   </option>
+  <!-- 枚举（C++ 的 enum）：ReSharper.CPP_ENUM_IDENTIFIER -->
   <option name="BASALT_ENUM">
     <value>
       <option name="FONT_TYPE" value="0"/>
       <option name="FOREGROUND" value="E1BFFF"/>
     </value>
   </option>
+  <!-- 模块（名字空间）：ReSharper.NAMESPACE_IDENTIFIER -->
   <option name="BASALT_NAMESPACE">
     <value>
       <option name="FONT_TYPE" value="0"/>
       <option name="FOREGROUND" value="C191FF"/>
+    </value>
+  </option>
+  <!-- 枚举成员（C++ 的枚举值）：ReSharper.CPP_ENUM_ENUMERATOR_IDENTIFIER -->
+  <option name="BASALT_ENUM_LITERAL">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="E1BFFF"/>
+    </value>
+  </option>
+  <!-- 插值字符串的 {…}（C# 的格式项）：ReSharper.FORMAT_STRING_ITEM -->
+  <option name="BASALT_INTERPOLATION">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="C191FF"/>
+    </value>
+  </option>
+  <!-- 插值里的格式（C# 的格式项）：ReSharper.FORMAT_STRING_ITEM -->
+  <option name="BASALT_FORMAT_SPEC">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="C191FF"/>
+    </value>
+  </option>
+  <!-- #内建（C++ 的宏）：ReSharper.CPP_PREPROCESSOR_MACRO_IDENTIFIER -->
+  <option name="BASALT_BUILTIN">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="6C95EB"/>
     </value>
   </option>
 </list>

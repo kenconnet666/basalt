@@ -74,7 +74,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 ## 4. 编码约定（C++23）
 
 - **语言和开关**：C++23，clang 23（Windows 是 llvm-mingw 的），`-fno-rtti -fno-exceptions`（和 LLVM 一致）；`-Wall -Wextra -Werror`；
-  ASan 是 CMake 的 `BASALT_ASAN` 开关，暂时默认关（和 libLLVM / libclang-cpp 的动态库一起用还没在两个平台上验证，记在 plan.md）。
+  编译器自己的 ASan 是 CMake 的 `BASALT_ASAN` 开关（预设 `win-asan` / `linux-asan`，第十二批两个平台都跑过自测和全部用例；平时的 debug 档不开，编得慢、跑得慢）。
+  LLVM 的库没带 ASan：`Allocator.h` 这样的头文件里的内联函数在我们这边插了桩、给新内存块手动下毒，到 LLVM 库里分配时不解毒，报假的 use-after-poison，
+  所以 ASan 版的编译器默认 `allow_user_poisoning=0`（`main.cpp` 的 `__asan_default_options`）。Windows 上 mingw 只有动态的 ASan 运行时，构建时拷到 exe 旁边。
 - **基础设施直接用 LLVM 的 `ADT` / `Support`**：`SmallVector`、`DenseMap`、`StringMap`、`BumpPtrAllocator`、`raw_ostream`、`vfs`、`sys::path`、线程池、`Error` / `Expected`——
   反正链着 libLLVM、成熟、不花钱，不再自己写 base 库；LLVM 没有的（诊断的格式、内容哈希的缓存、JSONC）才自己写。
 - **节点类型**（语法树、类型、检查过的中间表示）用 LLVM 式的 `isa` / `dyn_cast`（`classof`），不用 RTTI。

@@ -75,21 +75,21 @@ public:
         std::string entry = input;
         if (fs::is_directory(input)) { // basalt test 目录：根包的文件下面都读进来，入口取 index.bsl（没有就是第一个文件）
             if (fe_.packages[0].implicit) {
-                diag << "error: " << input << " isn't in a package (a folder with package.jsonc, or below one)\n";
+                report(diag) << input << " isn't in a package (a folder with package.jsonc, or below one)";
                 return false;
             }
             entry = path_join(input, "index.bsl");
             if (!fs::is_regular_file(entry)) {
                 std::vector<std::string> all = package_files(fe_.packages[0].dir);
                 if (all.empty()) {
-                    diag << "error: " << input << " has no .bsl files\n";
+                    report(diag) << input << " has no .bsl files";
                     return false;
                 }
                 entry = all[0];
             }
         }
         if (module(entry, Span{}, 0, true) == kNoUnit) {
-            diag << "error: can't read " << entry << ": " << read_error_ << "\n";
+            report(diag) << "can't read " << entry << ": " << read_error_;
             return false;
         }
         // 测试构建把根包的文件都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
@@ -435,7 +435,7 @@ private:
 bool Frontend::load(const std::string &input, llvm::raw_ostream &diag) {
     llvm::TimeTraceScope trace("load", input);
     if (!fs::is_regular_file(input) && !(tests && fs::is_directory(input))) {
-        diag << "error: can't read " << input << ": no such file\n";
+        report(diag) << "can't read " << input << ": no such file";
         return false;
     }
     // 包和依赖有错时不查代码（build.md 第 2 节：不然后面一串"名字没定义"）
@@ -515,7 +515,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
                     std::unique_ptr<llvm::Module> &module, llvm::SmallVectorImpl<char> *obj, std::string &err) {
     std::unique_ptr<llvm::TargetMachine> tm = make_target_machine(o.release, &err);
     if (!tm) {
-        err = "error: no target machine: " + err + "\n";
+        err = "no target machine: " + err;
         return false;
     }
     llvm::TimeTraceScope trace("module", fe.program->modules[k].prefix);
@@ -525,7 +525,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
     }
     std::string verr;
     if (!verify_module(*module, &verr)) {
-        err = "internal error: the generated IR of " + fe.program->modules[k].prefix + " is invalid (a compiler bug):\n" + verr + "\n";
+        err = "the generated IR of " + fe.program->modules[k].prefix + " is invalid (a compiler bug):\n" + verr;
         return false;
     }
     std::string cached;
@@ -551,7 +551,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
     llvm::TimeTraceScope backend("emit object");
     if (obj && co.thin_lto) emit_bitcode(*module, *obj); // ThinLTO：后端在链接时（lld）
     else if (obj && !emit_object(*module, *tm, *obj)) {
-        err = "internal error: emitting the object file of " + fe.program->modules[k].prefix + " failed\n";
+        err = "emitting the object file of " + fe.program->modules[k].prefix + " failed (a compiler bug)";
         return false;
     }
     if (!cached.empty()) { // 写不进去只是下次没有缓存
@@ -651,9 +651,10 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     unsigned fuzz_target = 0;
     if (o.entry == Entry::fuzz) {
         if (fuzzes.size() != 1) {
-            diag << "error: " << (fuzzes.empty() ? "no fuzz block" : "more than one fuzz block") << " in " << fe.root()->path
-                 << (o.fuzz.empty() ? "" : " has '" + o.fuzz + "' in its name") << (fuzzes.empty() ? "\n" : "; pick one with -- <part of its name>:\n");
-            for (unsigned i : fuzzes) diag << "  fuzz \"" << fe.program->tests[i].name << "\"\n";
+            Report r = report(diag);
+            r << (fuzzes.empty() ? "no fuzz block" : "more than one fuzz block") << " in " << fe.root()->path
+              << (o.fuzz.empty() ? "" : " has '" + o.fuzz + "' in its name") << (fuzzes.empty() ? "" : "; pick one with -- <part of its name>:");
+            for (unsigned i : fuzzes) r << "\n  fuzz \"" << fe.program->tests[i].name << "\"";
             return false;
         }
         fuzz_target = fuzzes[0];
@@ -692,7 +693,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         for (const char *f : {"basalt_hooks.h", "basalt_std.hpp", "basalt_new_delete.hpp"}) {
             auto buf = llvm::MemoryBuffer::getFile(path_join(src, f));
             if (!buf) {
-                diag << "error: can't read " << path_join(src, f) << " (the std hooks)\n";
+                report(diag) << "can't read " << path_join(src, f) << " (the std hooks)";
                 return false;
             }
             headers.push_back({f, (*buf)->getBuffer().str()});
@@ -703,16 +704,16 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         llvm::SmallString<256> hp(inc_dir);
         path::append(hp, file);
         if (!write_file_atomic(std::string(hp), llvm::ArrayRef<char>(text.data(), text.size()))) {
-            diag << "error: can't write " << hp << "\n";
+            report(diag) << "can't write " << hp;
             return false;
         }
     }
     if (o.deny_warnings && fe.diags.warnings()) {
-        diag << "error: " << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors\n";
+        report(diag) << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors";
         return false;
     }
     if (o.entry == Entry::program && !fe.program->main) {
-        diag << "error: " << fe.root()->path << " has no 'pub fn main() void'\n";
+        report(diag) << fe.root()->path << " has no 'pub fn main() void'";
         return false;
     }
     // 测试构建的目标文件里多了测试：和普通构建的分开放；插桩的（消毒器、覆盖率）和不插桩的分开放
@@ -788,7 +789,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     bool all_ok = true;
     for (size_t k = 0; k < n; k++)
-        if (!ok[k]) diag << errs[k], all_ok = false;
+        if (!ok[k]) report(diag) << errs[k], all_ok = false;
     if (!all_ok) return false;
     // 目标文件的缓存：LLVM 的默认策略（20 分钟最多查一次、一周没用的删掉、不超过可用空间的 75%，同 ThinLTO 的缓存）
     if (llvm::Expected<bool> pruned = llvm::pruneCache(path_join(o.out_dir, "cache/obj"), llvm::CachePruningPolicy{}); !pruned)
@@ -810,7 +811,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         std::error_code ec;
         llvm::raw_fd_ostream os(p, ec, fs::OF_None);
         if (ec) {
-            diag << "error: can't write " << p << ": " << ec.message() << "\n";
+            report(diag) << "can't write " << p << ": " << ec.message();
             return false;
         }
         os.write(objs[k].data(), objs[k].size());
@@ -827,7 +828,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         std::vector<std::string> args = {"-shared", "-Wl,-Bsymbolic"}; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
 #endif
         if (!link_exe(tc, obj_paths, exe, &link_output, args)) {
-            diag << "error: linking the patch failed:\n" << link_output;
+            report(diag) << "linking the patch failed:\n" << link_output;
             return false;
         }
         return true;
@@ -838,15 +839,15 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     {
         llvm::TimeTraceScope trace_c("runtime and C sources"); // 只包这一段（以前一直包到链接完，链接的时间算到了它头上）
         if (!runtime_objects(tc, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
-            diag << "error: " << err << "\n";
+            report(diag) << err;
             return false;
         }
         if (!c_sources(tc, fe, o.release, o.sanitize, o.profile, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
-            diag << "error: " << err << "\n";
+            report(diag) << err;
             return false;
         }
         if (o.profile && !profiler_objects(tc, std::string(cache), obj_paths, link_args, &err)) { // Tracy 的客户端
-            diag << "error: " << err << "\n";
+            report(diag) << err;
             return false;
         }
     }
@@ -877,7 +878,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     std::string link_output;
     llvm::TimeTraceScope trace_link("link");
     if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
-        diag << "error: linking failed:\n" << link_output;
+        report(diag) << "linking failed:\n" << link_output;
         return false;
     }
 #ifdef _WIN32
@@ -887,7 +888,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
             std::string dll = path_join(path::parent_path(tc.clang).str(), name);
             std::string to = path_join(path::parent_path(exe).str(), name);
             if (!fs::exists(to) && fs::copy_file(dll, to)) {
-                diag << "error: can't copy " << dll << " next to the program\n";
+                report(diag) << "can't copy " << dll << " next to the program";
                 return false;
             }
         }
@@ -908,7 +909,7 @@ int run_fuzz(const std::string &exe, StringRef name, StringRef corpus, StringRef
     std::string err;
     int rc = run_process(exe, argv, redirects, 0, &err);
     if (rc == -1) {
-        note << "error: running " << exe << " failed: " << err << "\n";
+        report(note) << "running " << exe << " failed: " << err;
         return rc;
     }
     std::error_code ec;
@@ -949,7 +950,7 @@ int minimize_corpus(const std::string &exe, StringRef name, StringRef corpus, St
     std::replace(rel_exe.begin(), rel_exe.end(), '/', '\\'); // Windows 上子进程经 cmd.exe 起：正斜杠会被当成开关
 #endif
     if (StringRef(rel_exe).contains(' ')) {
-        note << "error: can't minimize: libFuzzer's merge breaks on a space in the program's path (" << rel_exe << ")\n";
+        report(note) << "can't minimize: libFuzzer's merge breaks on a space in the program's path (" << rel_exe << ")";
         return 1;
     }
     std::string in = path_join(work, "merge_in"), out = path_join(work, "merge_out");
@@ -976,8 +977,8 @@ int minimize_corpus(const std::string &exe, StringRef name, StringRef corpus, St
     fs::set_current_path(saved);
     unsigned after = count(out);
     if (rc != 0 || after == 0) {
-        note << "error: minimizing the corpus failed" << (rc == -1 ? ": " + err : rc ? " (libFuzzer exited with " + std::to_string(rc) + ")" : " (nothing came out)")
-             << "; the corpus is unchanged\n";
+        report(note) << "minimizing the corpus failed" << (rc == -1 ? ": " + err : rc ? " (libFuzzer exited with " + std::to_string(rc) + ")" : " (nothing came out)")
+             << "; the corpus is unchanged";
         fs::remove_directories(in);
         fs::remove_directories(out);
         return rc ? (rc == -1 ? 1 : rc) : 1;
@@ -1019,7 +1020,7 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
             std::unique_ptr<llvm::Module> m;
             std::string err;
             if (!compile_module(fe, o, co, k, ctx, m, nullptr, err)) {
-                llvm::errs() << err;
+                report(llvm::errs()) << err;
                 return 1;
             }
             if (fe.program->modules.size() > 1) llvm::outs() << "; ---- module " << fe.program->modules[k].prefix << "\n";
@@ -1036,7 +1037,7 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
         if (fe.c_files.empty()) llvm::errs() << "note: the program imports no C module (package.jsonc \"c\".\"modules\")\n";
         return 0;
     }
-    llvm::errs() << "error: basalt dump takes 'tokens', 'llvm' or 'c-import'\n";
+    report(llvm::errs()) << "basalt dump takes 'tokens', 'llvm' or 'c-import'";
     return 2;
 }
 

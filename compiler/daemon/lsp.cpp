@@ -450,6 +450,35 @@ TEST("LSP：打开文档发诊断；悬停看类型和文档、跳到声明、�
     // 语义着色：count 的声明是 readonly 的 variable、len2 的调用是 function
     std::string sem = text(request(16, "textDocument/semanticTokens/full", json::Object{{"textDocument", json::Object{{"uri", uri}}}}));
     CHECK(sem.find("\"data\":[") != std::string::npos && sem.find("\"data\":[]") == std::string::npos);
+    // 没用到的声明也着色；模块的 const 带 constant（编辑器给常量的颜色），const 的局部变量只是 readonly
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 4}}},
+                                                  {"contentChanges", json::Array{json::Object{{"text", "import std.core.io;\nconst LIMIT: u32 = 1;\nconst Color = enum { red, green };\n"
+                                                                                                         "pub fn main() void {\n    const n: u32 = 2;\n    var m: u32 = 3;\n"
+                                                                                                         "    m += n;\n}\n"}}}}}}});
+    std::map<std::pair<int64_t, int64_t>, std::pair<int64_t, int64_t>> toks; // (行, 列) → (种类, 修饰)
+    std::string semtext = text(request(24, "textDocument/semanticTokens/full", json::Object{{"textDocument", json::Object{{"uri", uri}}}}));
+    if (llvm::Expected<json::Value> v = json::parse(semtext)) {
+        const json::Array *d = v->getAsObject() ? v->getAsObject()->getArray("data") : nullptr;
+        int64_t line = 0, col = 0;
+        for (size_t i = 0; d && i + 4 < d->size(); i += 5) {
+            int64_t dl = *(*d)[i].getAsInteger(), dc = *(*d)[i + 1].getAsInteger();
+            line += dl;
+            col = dl ? dc : col + dc;
+            toks[{line, col}] = {*(*d)[i + 3].getAsInteger(), *(*d)[i + 4].getAsInteger()};
+        }
+    } else {
+        llvm::consumeError(v.takeError());
+    }
+    using TM = std::pair<int64_t, int64_t>;
+    auto tok = [&](int64_t line, int64_t col) { return toks[std::make_pair(line, col)]; };
+    CHECK(tok(0, 7) == TM(0, 1));  // import std.core.io 的 std、core、io：namespace（没用到的 import 也着）
+    CHECK(tok(0, 11) == TM(0, 1));
+    CHECK(tok(0, 16) == TM(0, 1));
+    CHECK(tok(1, 6) == TM(6, 7));  // LIMIT：variable，declaration | readonly | constant，没用到
+    CHECK(tok(2, 21) == TM(8, 1)); // red：enumMember 的声明，没用到
+    CHECK(tok(4, 10) == TM(6, 3)); // n：variable，declaration | readonly
+    CHECK(tok(5, 8) == TM(6, 1));  // m：variable 的声明
     // 快速修复：没用的局部变量改成 _名字
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
                           {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 4}}},

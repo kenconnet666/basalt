@@ -133,13 +133,17 @@ std::string Checker::runtime_problem(const InterfaceType *it) {
 }
 
 // &x as Shape：从指针造接口值；函数表里类型有自己的方法就放自己的，没有放默认实现按它展开的那份
-hir::Expr *Checker::make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n) { return make_iface_at(e, it, n->span, source_text(n->value->span)); }
+hir::Expr *Checker::make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n) {
+    return make_iface_at(e, it, n->span, source_text(n->value->span), n->value->span);
+}
 
-// 造接口值（shown 是报错里那个指针的写法）；收 fmt.Interp 的方法只会贴在调用处、不经函数表调，它的槽是空的
-hir::Expr *Checker::make_iface_at(hir::Expr *e, InterfaceType *it, Span at, StringRef shown) {
+// 造接口值（shown 是报错里那个指针的写法，value 是它在源码里的位置：给了而且是能取地址的值时报错带改法）；
+// 收 fmt.Interp 的方法只会贴在调用处、不经函数表调，它的槽是空的
+hir::Expr *Checker::make_iface_at(hir::Expr *e, InterfaceType *it, Span at, StringRef shown, Span value) {
     auto *pt = dyn_cast<PointerType>(e->type);
     if (!pt || pt->many || isa<InterfaceType>(pt->elem)) {
-        D.error("S027", at, "an interface value is made from a pointer: write '&" + shown + " as " + it->display + "'");
+        Diag &d = D.error("S027", at, "an interface value is made from a pointer: write '&" + shown + " as " + it->display + "'");
+        if (!pt && value.file && is_place(e)) d.fixes.push_back({"take its address: '&" + shown.str() + "'", {{Span{value.file, value.begin, value.begin}, "&"}}});
         return error_expr(at);
     }
     if (std::string p = runtime_problem(it); !p.empty()) {

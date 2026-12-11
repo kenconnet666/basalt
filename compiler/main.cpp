@@ -56,7 +56,8 @@ static int usage() {
                     "  basalt clean [--out-dir=dir]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
-                    "  basalt test-self [name-part]\n";
+                    "  basalt test-self [name-part]\n"
+                    "run / build / test / bench / fuzz also take --format=json: diagnostics as one JSON object per line\n";
     return 2;
 }
 
@@ -84,6 +85,13 @@ static int print_env(const char *argv0) {
     return tc.ok() ? 0 : 1;
 }
 
+#if LLVM_ADDRESS_SANITIZER_BUILD
+// 编译器自己带 ASan（CMake 的 BASALT_ASAN）时 ASan 的默认选项（环境变量 ASAN_OPTIONS 还能改）：LLVM 的库没带 ASan，
+// Allocator.h 这样的头文件里的内联函数在我们这边插了桩、给新的内存块手动下毒，到了 LLVM 库里（没插桩的那份）分配时不解毒，
+// 报假的 use-after-poison（Linux 的 StringSaver::save 踩过）。关掉手动下毒：分配器块里的越界查不到了，别的照查
+extern "C" const char *__asan_default_options() { return "allow_user_poisoning=0"; }
+#endif
+
 int main(int argc, char **argv) {
     llvm::InitLLVM init(argc, argv);
     init_llvm();
@@ -108,7 +116,7 @@ int main(int argc, char **argv) {
             llvm::outs() << *text;
             return 0;
         }
-        llvm::errs() << "error: no error code '" << args[0] << "' (codes look like S021, L004, P001, B002, C001)\n";
+        report(llvm::errs()) << "no error code '" << args[0] << "' (codes look like S021, L004, P001, B002, C001)";
         return 1;
     }
     if (cmd == "clean") { // basalt clean [--out-dir=…]：删产物目录
@@ -117,7 +125,7 @@ int main(int argc, char **argv) {
             if (StringRef(a).starts_with("--out-dir=")) dir = a.substr(10);
             else return usage();
         if (std::error_code ec = llvm::sys::fs::remove_directories(dir)) {
-            llvm::errs() << "error: can't remove " << dir << ": " << ec.message() << "\n";
+            report(llvm::errs()) << "can't remove " << dir << ": " << ec.message();
             return 1;
         }
         return 0;
@@ -152,7 +160,7 @@ int main(int argc, char **argv) {
 
     Toolchain tc = find_toolchain(argv[0]);
     if (!tc.ok()) {
-        llvm::errs() << "error: " << tc.error << "\n";
+        report(llvm::errs()) << tc.error;
         return 1;
     }
     add_toolchain_to_path(tc); // 下面的命令会跑编出来的程序：消毒器要找得到 llvm-symbolizer
@@ -182,7 +190,7 @@ int main(int argc, char **argv) {
         else if (a == "--sanitize=address") o.sanitize = Sanitizer::address;
         else if (a == "--sanitize=thread") {
 #ifdef _WIN32
-            llvm::errs() << "error: --sanitize=thread only works on Linux (ThreadSanitizer has no Windows runtime)\n";
+            report(llvm::errs()) << "--sanitize=thread only works on Linux (ThreadSanitizer has no Windows runtime)";
             return 1;
 #else
             o.sanitize = Sanitizer::thread;
@@ -196,6 +204,8 @@ int main(int argc, char **argv) {
         else if (a == "--profile") o.profile = true; // std.core.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
+        else if (a == "--format=json") set_diag_format(DiagFormat::json); // 诊断一条一行 JSON（给 CI 和别的工具读）
+        else if (a == "--format=text") set_diag_format(DiagFormat::text);
         else if (a == "--minimize" && cmd == "fuzz") minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
@@ -205,7 +215,7 @@ int main(int argc, char **argv) {
     if (o.input.empty()) return usage();
     if (remarks) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
         if (!o.release) {
-            llvm::errs() << "error: --remarks shows what the optimizer did and didn't do; it needs --release\n";
+            report(llvm::errs()) << "--remarks shows what the optimizer did and didn't do; it needs --release";
             return 1;
         }
         o.on_remark = [](const Remark &r) {
@@ -219,7 +229,7 @@ int main(int argc, char **argv) {
         if (!time_trace) return;
         std::string file = (llvm::Twine(o.out_dir) + "/time-trace.json").str();
         llvm::sys::fs::create_directories(o.out_dir);
-        if (llvm::Error e = llvm::timeTraceProfilerWrite(file, file)) llvm::errs() << "error: writing " << file << ": " << llvm::toString(std::move(e)) << "\n";
+        if (llvm::Error e = llvm::timeTraceProfilerWrite(file, file)) report(llvm::errs()) << "writing " << file << ": " << llvm::toString(std::move(e));
         else llvm::errs() << "time trace: " << file << " (open it in https://ui.perfetto.dev or chrome://tracing)\n";
         llvm::timeTraceProfilerCleanup();
     };
@@ -236,7 +246,7 @@ int main(int argc, char **argv) {
         for (const std::string &r : rest) argv.push_back(r);
         std::string err;
         int rc = run_process(lldb, argv, {}, 0, &err);
-        if (rc < 0) llvm::errs() << "error: running " << lldb << " failed: " << err << "\n";
+        if (rc < 0) report(llvm::errs()) << "running " << lldb << " failed: " << err;
         return rc;
     }
     if (cmd == "fuzz") { // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）；-- 后面是模糊测试块名字的一段
@@ -259,12 +269,13 @@ int main(int argc, char **argv) {
         if (o.coverage) llvm::sys::fs::remove(info.profile); // 上一次的计数
         std::vector<StringRef> argv2 = {exe};
         for (const std::string &r : rest) argv2.push_back(r);
+        if (cmd == "test" && diag_format() == DiagFormat::json) argv2.push_back("--format=json"); // 测试的结果也是一行一个 JSON 事件（bs_test_main）
         std::string err;
         int rc = run_process(exe, argv2, {}, 0, &err);
-        if (rc < 0) llvm::errs() << "error: running " << exe << " failed: " << err << "\n";
+        if (rc < 0) report(llvm::errs()) << "running " << exe << " failed: " << err;
         if (o.coverage && rc >= 0) {
             llvm::outs().flush();
-            if (!coverage_report(exe, info.profile, info.coverage_sources, llvm::outs(), &err)) llvm::errs() << "error: " << err << "\n";
+            if (!coverage_report(exe, info.profile, info.coverage_sources, llvm::outs(), &err)) report(llvm::errs()) << err;
         }
         return rc;
     }

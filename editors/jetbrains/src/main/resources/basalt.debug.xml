@@ -1,0 +1,15 @@
+<!-- 调试（debug/BasaltDebug.kt）：插件的内容模块，只在有原生调试器（Native Debugging Support，CLion 自带）的 IDE 里装上。
+     原生调试器的类在它自己的内容模块里（intellij.cidr.debugger.core），旧式的 <depends> 看不到，所以这块单独成模块、声明模块依赖。 -->
+<idea-plugin package="basalt.intellij.debug">
+    <dependencies>
+        <module name="intellij.platform.debugger"/>
+        <module name="intellij.cidr.debugger.core"/>
+    </dependencies>
+    <extensions defaultExtensionNs="com.intellij">
+        <programRunner id="BasaltDebugRunner" implementation="basalt.intellij.debug.BasaltDebugRunner"/>
+    </extensions>
+    <extensions defaultExtensionNs="cidr.debugger">
+        <lineBreakpointFileTypesProvider implementation="basalt.intellij.debug.BasaltLineBreakpointFileTypesProvider"/>
+        <debugProcessConfigurator implementation="basalt.intellij.debug.BasaltDebugProcessConfigurator"/>
+    </extensions>
+</idea-plugin>

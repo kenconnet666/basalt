@@ -15,6 +15,7 @@
 //   // #fuzz                 按 basalt fuzz 编，交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）：
 //                            找到崩溃是退出码 77，输出里有它的 panic
 //   // #fuzz: minimize       同上，跑完以后再精简语料（basalt fuzz --minimize，libFuzzer 的 -merge），精简的说明接在输出后面
+//   // #args: a b            程序的参数（空格分开；测试程序的是名字片段和 --format=json 这样的选项）
 //   // #hot: 旧 => 新        按 basalt run --hot 跑（起一个 basalt 子进程）：程序打出第一行以后，把用例文件的拷贝里的“旧”
 //                            换成“新”；可以写几行，一行是一次存盘（上一次的补丁打完、程序又多打了一行再改下一处）。
 //                            输出是程序的和 hot: 的说明
@@ -58,6 +59,7 @@ struct CaseSpec {
     bool profile = false;
     bool fuzz = false;
     bool fuzz_minimize = false;
+    std::vector<std::string> args; // #args
     std::vector<std::pair<std::string, std::string>> hot_edits; // // #hot: 旧 => 新
 };
 
@@ -111,6 +113,10 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.fuzz = true;
         } else if (d == "fuzz: minimize") {
             spec.fuzz = spec.fuzz_minimize = true;
+        } else if (d.consume_front("args:")) {
+            llvm::SmallVector<StringRef, 4> parts;
+            d.split(parts, ' ', -1, false);
+            for (StringRef a : parts) spec.args.push_back(a.str());
         } else if (d == "profile") {
             spec.profile = true;
         } else if (d.consume_front("hot:")) {
@@ -275,7 +281,9 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
             text += more;
         }
     } else {
-        rc = run_process(exe, {exe}, redirects, 60, &exec_err);
+        std::vector<StringRef> argv = {exe};
+        for (const std::string &a : spec.args) argv.push_back(a);
+        rc = run_process(exe, argv, redirects, 60, &exec_err);
         text = read_all(out) + read_all(err);
     }
     if (spec.coverage) {

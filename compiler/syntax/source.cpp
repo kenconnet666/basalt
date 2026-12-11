@@ -4,6 +4,7 @@
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 
@@ -161,8 +162,88 @@ void Diags::note(Span span, const llvm::Twine &message) {
     list_.back().notes.push_back({Severity::note, "", span, message.str(), {}, {}});
 }
 
+namespace {
+
+DiagFormat current_format = DiagFormat::text;
+
+const char *severity_name(Severity s) { return s == Severity::error ? "error" : s == Severity::warning ? "warning" : "note"; }
+
+// llvm::json 只收合法的 UTF-8（源码里坏掉的字节可能被引进说明里）
+std::string utf8(StringRef s) { return llvm::json::isUTF8(s) ? s.str() : llvm::json::fixUTF8(s); }
+
+// 位置：file、line、col、end_line、end_col（从 1 数，列按码点、同文字的；end 是结尾的后一列，同 LSP）；不带位置的 file 是 null
+void json_span(llvm::json::OStream &j, const Sources &src, Span sp) {
+    if (sp.file == 0) {
+        j.attribute("file", nullptr);
+        return;
+    }
+    const SourceFile &f = src.get(sp.file);
+    u32 end = std::max(sp.end, sp.begin);
+    j.attribute("file", utf8(f.path));
+    j.attribute("line", f.line_of(sp.begin));
+    j.attribute("col", f.col_of(sp.begin));
+    j.attribute("end_line", f.line_of(end));
+    j.attribute("end_col", f.col_of(end));
+}
+
+// 一条诊断：severity、code（有的话）、位置（有的话）、message，再是 notes（同样的样子）和 fixes（title、edits：位置和换上的 text）
+void json_diag(llvm::json::OStream &j, const Sources &src, const Diag &d) {
+    j.object([&] {
+        j.attribute("severity", severity_name(d.severity));
+        if (!d.code.empty()) j.attribute("code", d.code);
+        json_span(j, src, d.span);
+        j.attribute("message", utf8(d.message));
+        if (!d.notes.empty())
+            j.attributeArray("notes", [&] {
+                for (const Diag &n : d.notes) json_diag(j, src, n);
+            });
+        if (!d.fixes.empty())
+            j.attributeArray("fixes", [&] {
+                for (const Fix &fx : d.fixes)
+                    j.object([&] {
+                        j.attribute("title", utf8(fx.title));
+                        j.attributeArray("edits", [&] {
+                            for (const auto &[sp, text] : fx.edits)
+                                j.object([&] {
+                                    json_span(j, src, sp);
+                                    j.attribute("text", utf8(text));
+                                });
+                        });
+                    });
+            });
+    });
+}
+
+} // namespace
+
+void set_diag_format(DiagFormat f) { current_format = f; }
+DiagFormat diag_format() { return current_format; }
+
+Report::~Report() {
+    StringRef m = StringRef(buf_.str()).rtrim('\n');
+    if (current_format == DiagFormat::text) {
+        os_ << severity_name(severity_) << ": " << m << "\n";
+        return;
+    }
+    llvm::json::OStream j(os_);
+    j.object([&] {
+        j.attribute("severity", severity_name(severity_));
+        j.attribute("file", nullptr);
+        j.attribute("message", utf8(m));
+    });
+    os_ << "\n";
+}
+
 void Diags::render_one(llvm::raw_ostream &os, const Diag &d, bool is_note) const {
-    const char *sev = d.severity == Severity::error ? "error" : d.severity == Severity::warning ? "warning" : "note";
+    if (current_format == DiagFormat::json && !is_note) { // 附注在它那条里面
+        {
+            llvm::json::OStream j(os);
+            json_diag(j, sources_, d);
+        }
+        os << "\n";
+        return;
+    }
+    const char *sev = severity_name(d.severity);
     std::string indent = is_note ? "  " : "";
     if (d.span.file == 0) {
         os << indent << sev;
@@ -207,6 +288,29 @@ TEST("源文件：行列按码点数，诊断带源码行和 ^") {
     llvm::raw_string_ostream os(out);
     d.render(os);
     CHECK(out == "t.bsl:1:7: error[S001]: unknown name 'a'\n    const a = 1;\n          ^\n");
+}
+
+TEST("诊断按 json 一条一行：位置、编号、附注、改法；不带位置的也是") {
+    Sources s;
+    const SourceFile &f = s.add("t.bsl", "const a = 1;\n");
+    Diags d(s);
+    d.warning("S101", {f.id, 6, 7}, "unused 'a'").fixes.push_back({"rename to '_a'", {{Span{f.id, 6, 7}, "_a"}}});
+    d.note({f.id, 0, 5}, "declared here");
+    std::string out;
+    llvm::raw_string_ostream os(out);
+    set_diag_format(DiagFormat::json);
+    d.render(os);
+    report(os) << "linking failed:\n" << "lld: undefined symbol: f\n";
+    set_diag_format(DiagFormat::text);
+    report(os, Severity::warning) << "plain";
+    CHECK_EQ(out, std::string(R"({"severity":"warning","code":"S101","file":"t.bsl","line":1,"col":7,"end_line":1,"end_col":8,)"
+                              R"("message":"unused 'a'","notes":[{"severity":"note","file":"t.bsl","line":1,"col":1,"end_line":1,)"
+                              R"("end_col":6,"message":"declared here"}],"fixes":[{"title":"rename to '_a'","edits":[{"file":"t.bsl",)"
+                              R"("line":1,"col":7,"end_line":1,"end_col":8,"text":"_a"}]}]})"
+                              "\n"
+                              R"({"severity":"error","file":null,"message":"linking failed:\nlld: undefined symbol: f"})"
+                              "\n"
+                              "warning: plain\n"));
 }
 
 } // namespace bs

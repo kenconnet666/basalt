@@ -21,6 +21,13 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "win-asan",
+      "displayName": "Windows debug，编译器自己带 ASan（BASALT_ASAN）",
+      "inherits": "win-debug",
+      "binaryDir": "${sourceDir}/build/win-asan",
+      "cacheVariables": { "BASALT_ASAN": "ON" }
+    },
+    {
       "name": "win-ide",
       "displayName": "IDE（CLion / clangd 的代码分析，和命令行的 build/win-debug 分开）",
       "inherits": "win-debug",
@@ -45,12 +52,21 @@
       "inherits": "linux-debug",
       "binaryDir": "${sourceDir}/build/linux-release",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-asan",
+      "displayName": "Linux debug，编译器自己带 ASan（BASALT_ASAN）",
+      "inherits": "linux-debug",
+      "binaryDir": "${sourceDir}/build/linux-asan",
+      "cacheVariables": { "BASALT_ASAN": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "win-debug", "configurePreset": "win-debug" },
     { "name": "win-release", "configurePreset": "win-release" },
+    { "name": "win-asan", "configurePreset": "win-asan" },
     { "name": "linux-debug", "configurePreset": "linux-debug" },
-    { "name": "linux-release", "configurePreset": "linux-release" }
+    { "name": "linux-release", "configurePreset": "linux-release" },
+    { "name": "linux-asan", "configurePreset": "linux-asan" }
   ]
 }

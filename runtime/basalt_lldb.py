@@ -1,5 +1,5 @@
-# basalt 的 lldb 格式化器（basalt debug 自动装；VS Code 的 CodeLLDB / lldb-dap 在 initCommands 里
-# command script import 这个文件）。按调试信息里的类型的样子认（编译器的 emit_ir 的 di_type 怎么记的）：
+# basalt 的 lldb 格式化器（basalt debug 自动装；VS Code 的 CodeLLDB / lldb-dap 在 initCommands 里、JetBrains 插件在调试开始时
+# command script import 这个文件；新的 LLDB 按类型的样子认，老的 LLDB 按类型名认，见末尾）。按调试信息里的类型的样子认（编译器的 emit_ir 的 di_type 怎么记的）：
 #   切片 []T / [:0]T：{ ptr, len }——[]u8 显示成字符串，别的按元素展开（最多 10000 个）
 #   可选 ?T：{ value, has }——没有值显示 null，有值显示值；?*T 是指针，空的显示 null（DWARF 里指针类型带名字；
 #     CodeView 的指针类型没有名字，Windows 上认不出来，照常显示 0x0）
@@ -244,14 +244,34 @@ class UnionProvider:
         return self.member if i == 0 else None
 
 
+# 识别函数、格式化、子项，和老的 LLDB 里退回用的类型名的正则（不写反斜杠：LLDB 命令行里引号中的反斜杠各版本不一样）
+KINDS = (
+    ("is_slice", "slice_summary", "SliceProvider", "^[[](:0)?[]]"),  # []T、[:0]T（数组 [3]T 不算）
+    ("is_optional", "optional_summary", "OptionalProvider", "^[?]"),
+    ("is_error_union", "error_union_summary", "ErrorUnionProvider", "!"),
+    ("is_union", "union_summary", "UnionProvider", None),  # 名字是用户起的，没法按名字认
+)
+
+
 def __lldb_init_module(debugger, _dict):
     m = __name__
-    for recognizer, summary, provider in (
-        ("is_slice", "slice_summary", "SliceProvider"),
-        ("is_optional", "optional_summary", "OptionalProvider"),
-        ("is_error_union", "error_union_summary", "ErrorUnionProvider"),
-        ("is_union", "union_summary", "UnionProvider"),
-    ):
-        debugger.HandleCommand("type summary add --expand --recognizer-function %s.%s -F %s.%s -w %s" % (m, recognizer, m, summary, CATEGORY))
-        debugger.HandleCommand("type synthetic add --recognizer-function %s.%s -l %s.%s -w %s" % (m, recognizer, m, provider, CATEGORY))
-    debugger.HandleCommand("type category enable %s" % CATEGORY)
+    interp = debugger.GetCommandInterpreter()
+
+    def run(command):
+        result = lldb.SBCommandReturnObject()
+        interp.HandleCommand(command, result)
+        return result.Succeeded()
+
+    # 新的 LLDB（16 起）按类型的样子认（--recognizer-function）；老的没有这个选项（CLion 带的是 JetBrains 改的 LLDB 9，
+    # 每条都报 unknown or ambiguous option），退回按类型名的正则认，带标签的联合在老的 LLDB 里照原样显示
+    by_shape = run("type summary add --expand --recognizer-function %s.is_slice -F %s.slice_summary -w %s" % (m, m, CATEGORY))
+    for recognizer, summary, provider, regex in KINDS:
+        if by_shape:
+            match = "--recognizer-function %s.%s" % (m, recognizer)
+        elif regex:
+            match = "-x '%s'" % regex
+        else:
+            continue
+        run("type summary add --expand %s -F %s.%s -w %s" % (match, m, summary, CATEGORY))
+        run("type synthetic add %s -l %s.%s -w %s" % (match, m, provider, CATEGORY))
+    run("type category enable %s" % CATEGORY)

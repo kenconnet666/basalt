@@ -1604,7 +1604,9 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| .{ u.id, u.name })` 的结果是那个编译器造的结构体）；
   ORM、查询、方法链都靠它。做法（自己定的）：别的参数先推，推出 `T` 以后在调用处按 `T` 试着查一遍 lambda 的体得到 `R`（试查报的错不留，之后按 `Fn(T) R` 再正式查）；
   只对表达式体的 lambda，块体的（`|x| { … return y; }`）不推，给变量写上 `Fn(…) R`。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
-- IR 要点：捕获的变量在调试器里照原名看得到：lambda 的入口给每个捕获一个放它地址的栈槽，调试信息的变量记成“在这个地址指着的地方”（`DW_OP_deref`），看到、改到的是外层的变量本身。
+- IR 要点：捕获的变量在调试器里照原名看得到：lambda 的入口给每个捕获一个放它地址的栈槽，调试信息的变量记成“在这个地址指着的地方”，看到、改到的是外层的变量本身。
+  Linux（DWARF）是 `DW_OP_deref`；Windows（CodeView）记成引用 `T&` 放在那一格上（第十二批改的：deref 在 CodeView 里是 `S_DEFRANGE_REGISTER_REL_INDIR`，
+  CLion 带的 LLDB 9 不认、把地址当成值；引用谁都认，调试器显示 `(int &) sum = 0x… (&sum = 1)`、变量窗口里顺着看到值）。
   （自己定的：不在上下文参数上直接写 deref + 偏移 + deref，CodeView 对栈上的变量只认一层 deref 或一个偏移，Windows 的 PDB 里会看不到。）
 
 ### 13.3 要存起来的：`#fn_box`

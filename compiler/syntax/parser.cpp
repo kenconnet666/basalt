@@ -128,14 +128,18 @@ private:
     // 吃掉一个 k；不是的话报 P001（一条语句只报第一次）
     bool expect(Tok k, const char *what = nullptr) {
         if (accept(k)) return true;
-        error_expected(what ? what : (std::string("'") + tok_text(k) + "'").c_str());
+        Diag *d = error_expected(what ? what : (std::string("'") + tok_text(k) + "'").c_str());
+        // 缺的是语句末尾的 ';'（下一个记号另起一行、是块的 '}' 或文件完了）：改法是补在上一个记号后面
+        if (d && k == Tok::semicolon && pos_ > 0 && (newline_before() || cur() == Tok::r_brace || cur() == Tok::eof))
+            d->fixes.push_back({"add the missing ';'", {{Span{src_.id, t_[pos_ - 1].end, t_[pos_ - 1].end}, ";"}}});
         return false;
     }
-    void error_expected(const char *what) {
-        if (silenced_) return;
+    Diag *error_expected(const char *what) {
+        if (silenced_) return nullptr;
         std::string found = cur() == Tok::eof ? "end of file" : ("'" + cur_text().str() + "'");
-        d_.error("P001", cur_span(), llvm::Twine("expected ") + what + ", found " + found);
+        Diag &d = d_.error("P001", cur_span(), llvm::Twine("expected ") + what + ", found " + found);
         silenced_ = true;
+        return &d;
     }
     void error_at(Span s, const llvm::Twine &msg) {
         if (silenced_) return;

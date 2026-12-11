@@ -10,6 +10,14 @@ std::string Checker::source_text(Span s) const {
     return text.slice(s.begin, s.end).str();
 }
 
+Span Checker::text_before(Span s, StringRef what) const {
+    StringRef text = s.file ? StringRef(D.sources().get(s.file).text) : StringRef(mod_.src->text);
+    u32 i = std::min<u32>(s.begin, (u32)text.size());
+    while (i > 0 && llvm::isSpace(text[i - 1])) i--;
+    if (i < what.size() || text.substr(i - what.size(), what.size()) != what) return {};
+    return {s.file ? s.file : mod_.src->id, i - (u32)what.size(), i};
+}
+
 Type *Checker::expect_type() {
     note_error("expect_failed");
     return T.error_union(T.error_literal("expect_failed"), T.void_t());

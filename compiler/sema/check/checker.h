@@ -379,7 +379,7 @@ private:
     static bool mentions_self(const Node *n);
     static std::string runtime_problem(const InterfaceType *it);
     hir::Expr *make_iface(hir::Expr *e, InterfaceType *it, const AsExpr *n);
-    hir::Expr *make_iface_at(hir::Expr *e, InterfaceType *it, Span at, StringRef shown);
+    hir::Expr *make_iface_at(hir::Expr *e, InterfaceType *it, Span at, StringRef shown, Span value = {});
     hir::Function *iface_default(InterfaceType *it, size_t index, Type *t);
     hir::Function *default_for(Type *t, StringRef name);
     hir::Function *iface_static_call(InterfaceType *it, const Field *f, const Call *n, std::vector<hir::Expr *> &args);
@@ -632,6 +632,13 @@ private:
     // ------------------------------------------------------------ 编译期（syntax.md 第 16 节）：comptime 求值（comptime.cpp 解释 HIR）、内建、反射、inline for、类型函数、#expect（check/meta.cpp）
 
     std::string source_text(Span s) const;
+    // 索引里记一个声明（index.cpp）：span 是声明的那一段，名字在它开头（参数 x: T、字段）或结尾（捕获 *x）
+    void index_decl(Span span, StringRef name, SymbolKind kind, bool is_mut = false);
+    void index_decl(NamedType *t);
+    // import 的路径：前面几段是模块（包、文件夹），最后一段和别名是模块时（last_is_module）也是；着成名字空间
+    void index_import_path(const ImportDecl *imp, bool last_is_module);
+    // 位置 s 前面（跳过空白）紧挨着的 what：给改法找没进语法树的记号（'?.'、'*'、'take'）；没有时 file 是 0
+    Span text_before(Span s, StringRef what) const;
     Type *expect_type();
     static hir::ExpectKind expect_kind(const Type *t);
     hir::Expr *expect(const BuiltinCall *b);

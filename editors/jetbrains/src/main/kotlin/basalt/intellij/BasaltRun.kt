@@ -1,5 +1,6 @@
 // 运行：basalt 的运行配置（build / run / run --hot / test / bench / dump，选文件和档位）、从光标处生成配置（右键 Run、Ctrl+Shift+F10）、
 // 行号旁的 ▶（pub fn main 上是运行，test / fuzz "…" 上是只跑这一个测试）、输出里 文件:行[:列] 能点开。做法照 Rust / Go 插件。
+// test 的输出进测试结果视图（BasaltTestView.kt）；调试在 CLion 的原生调试器里（debug/BasaltDebug.kt，装了 Native Debugging Support 时）。
 package basalt.intellij
 
 import com.intellij.execution.ExecutionException
@@ -23,6 +24,8 @@ import com.intellij.execution.process.KillableColoredProcessHandler
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessTerminatedListener
 import com.intellij.execution.runners.ExecutionEnvironment
+import com.intellij.execution.testframework.sm.SMTestRunnerConnectionUtil
+import com.intellij.execution.ui.ConsoleView
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.options.SettingsEditor
@@ -216,6 +219,8 @@ class BasaltRunConfiguration(project: Project, factory: ConfigurationFactory, na
         val cl = GeneralCommandLine(exe.toString()).withParameters(command.args + file).withCharset(StandardCharsets.UTF_8)
         project.basePath?.let { cl.withWorkingDirectory(Path.of(it)) }
         if (release && command.optimizable) cl.addParameter("--release")
+        // 测试结果视图读一行一个的 JSON 事件；标准错误和标准输出进同一个管道，失败的说明和事件才不乱
+        if (command == BasaltCommand.TEST) cl.withParameters("--format=json").withRedirectErrorStream(true)
         when (command) {
             BasaltCommand.TEST, BasaltCommand.BENCH -> if (testFilter.isNotEmpty()) cl.addParameters("--", testFilter)
             BasaltCommand.RUN, BasaltCommand.RUN_HOT -> if (programArgs.isNotBlank()) {
@@ -236,6 +241,14 @@ class BasaltRunConfiguration(project: Project, factory: ConfigurationFactory, na
             val handler = KillableColoredProcessHandler(commandLine())
             ProcessTerminatedListener.attach(handler)
             return handler
+        }
+
+        override fun createConsole(executor: Executor): ConsoleView? {
+            if (command != BasaltCommand.TEST) return super.createConsole(executor)
+            val properties = BasaltTestConsoleProperties(this@BasaltRunConfiguration, executor)
+            return SMTestRunnerConnectionUtil.createConsole(BasaltTestConsoleProperties.FRAMEWORK, properties).apply {
+                addMessageFilter(BasaltLocationFilter(project))
+            }
         }
     }
 

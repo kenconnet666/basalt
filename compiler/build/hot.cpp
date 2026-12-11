@@ -223,13 +223,13 @@ public:
         ChildProcess child;
         std::string err;
         if (!start_process(exe_, argv, child, &err)) {
-            llvm::errs() << "error: running " << exe_ << " failed: " << err << "\n";
+            report(llvm::errs()) << "running " << exe_ << " failed: " << err;
             return 1;
         }
         note("watching " + std::to_string(files.size()) + " files (built in " + ms_since(t0) + "); save a file to patch the running program");
         for (;;) {
             if (std::optional<int> rc = poll_process(child, &err)) {
-                if (!err.empty()) llvm::errs() << "error: " << exe_ << " " << err << "\n";
+                if (!err.empty()) report(llvm::errs()) << exe_ << " " << err;
                 return *rc;
             }
             nap(200);
@@ -401,7 +401,7 @@ private:
 
 int run_hot(const Toolchain &tc, const BuildOptions &o, const std::vector<std::string> &args) {
     if (o.release) {
-        llvm::errs() << "error: --hot works on the development build (drop --release)\n";
+        report(llvm::errs()) << "--hot works on the development build (drop --release)";
         return 2;
     }
     return HotSession(tc, o).run(args);

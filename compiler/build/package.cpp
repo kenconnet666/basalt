@@ -662,7 +662,7 @@ void Frontend::load_packages(StringRef entry) {
 int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out) {
     std::string dir = package_dir_of(".");
     if (dir.empty()) {
-        out << "error: basalt add runs in a package (a folder with package.jsonc, or below one)\n";
+        report(out) << "basalt add runs in a package (a folder with package.jsonc, or below one)";
         return 1;
     }
     std::string file = path_join(dir, "package.jsonc");
@@ -671,12 +671,12 @@ int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ost
     Json j;
     JsonParser p(text);
     if (!buf || !p.parse(j) || !j.is_object()) {
-        out << "error: " << display_path(file) << ": " << (!buf ? "can't read it" : p.err.empty() ? "it holds no object" : p.err) << "\n";
+        report(out) << display_path(file) << ": " << (!buf ? "can't read it" : p.err.empty() ? "it holds no object" : p.err);
         return 1;
     }
     std::string hash, err;
     if (!fetch_package(store, url, "", hash, err)) {
-        out << "error: " << err << "\n";
+        report(out) << err;
         return 1;
     }
     std::string dname = name.str();
@@ -686,13 +686,13 @@ int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ost
         JsonParser pp(pbuf ? (*pbuf)->getBuffer() : StringRef());
         if (pbuf && pp.parse(pj) && pj.get("name") && pj.get("name")->is_string()) dname = pj.get("name")->str;
         if (dname.empty()) {
-            out << "error: the package at " << url << " has no package.jsonc with a \"name\": give the name yourself (basalt add <url> <name>)\n";
+            report(out) << "the package at " << url << " has no package.jsonc with a \"name\": give the name yourself (basalt add <url> <name>)";
             return 1;
         }
     }
     const Json *deps = j.get("deps");
     if (deps && deps->get(dname)) {
-        out << "error: " << display_path(file) << " already has a dependency named '" << dname << "' (remove it first to replace it)\n";
+        report(out) << display_path(file) << " already has a dependency named '" << dname << "' (remove it first to replace it)";
         return 1;
     }
     std::string entry = json_string(dname) + ": { \"url\": " + json_string(url) + ", \"hash\": " + json_string(hash) + " }";
@@ -710,7 +710,7 @@ int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ost
     std::error_code ec;
     llvm::raw_fd_ostream os(file, ec);
     if (ec) {
-        out << "error: can't write " << display_path(file) << ": " << ec.message() << "\n";
+        report(out) << "can't write " << display_path(file) << ": " << ec.message();
         return 1;
     }
     os << updated;

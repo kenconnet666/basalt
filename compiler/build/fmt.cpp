@@ -50,7 +50,7 @@ int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_os
     for (const std::string &f : files) {
         auto buf = llvm::MemoryBuffer::getFile(f);
         if (!buf) {
-            out << "error: can't read " << f << "\n";
+            report(out) << "can't read " << f;
             failed++;
             continue;
         }
@@ -58,7 +58,7 @@ int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_os
         const SourceFile &src = s.add(f, (*buf)->getBuffer().str());
         std::optional<std::string> r = format_source(src);
         if (!r) {
-            out << "error: " << f << " has syntax errors (basalt build shows them); left as it is\n";
+            report(out) << f << " has syntax errors (basalt build shows them); left as it is";
             failed++;
             continue;
         }
@@ -67,7 +67,7 @@ int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_os
         if (check) {
             out << f << "\n";
         } else if (!write_file_atomic(f, llvm::ArrayRef<char>(r->data(), r->size()))) {
-            out << "error: can't write " << f << "\n";
+            report(out) << "can't write " << f;
             failed++;
         }
     }
@@ -123,7 +123,7 @@ int fix_paths(const Toolchain *tc, const std::vector<std::string> &paths, bool c
         if (check) {
             for (const Edit *e : keep) out << display_path(file) << ": " << e->title << "\n";
         } else if (!write_file_atomic(file, llvm::ArrayRef<char>(text.data(), text.size()))) {
-            out << "error: can't write " << file << "\n";
+            report(out) << "can't write " << file;
             failed = 1;
         } else {
             out << "fixed " << keep.size() << " in " << display_path(file) << "\n";
@@ -194,6 +194,112 @@ TEST("basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
     CHECK(buf && (*buf)->getBuffer() == after);
     log.clear();
     CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/true, os), 0); // 改完没有要改的了
+    fs::remove_directories(dir);
+}
+
+// 意图明确的错误也带改法（第十二批）：改完这个文件就没有错了。
+// 缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来（改法也就下一遍才有）
+TEST("basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、take、没用的值、没有载荷的变体、接口值取地址）") {
+    llvm::SmallString<256> dir;
+    CHECK(!fs::createUniqueDirectory("basalt-fix", dir));
+    llvm::SmallString<256> file(dir);
+    path::append(file, "app.bsl");
+    const std::string head = R"(const Shape = interface {
+    fn area(self: *const Self) f32;
+};
+
+const Circle = struct {
+    r: f32,
+
+    pub fn area(self: *const Circle) f32 {
+        return self.r;
+    }
+};
+
+const Kind = union(enum) {
+    big: u32,
+    none,
+};
+
+const P = struct {
+    x: u32,
+};
+
+fn keep(v: u32) u32 {
+    return v;
+}
+)";
+    const std::string before = head + R"(
+fn half(p: ?*u32) u32 {
+    if (p) |*q| {
+        return q.* / 2;
+    }
+    return 0;
+}
+
+fn three() u32 {
+    const x: u32 = 3
+    return x;
+}
+
+pub fn main() void {
+    const x = three();
+    const p: P = .{ .x = x };
+    _ = p?.x;
+    _ = keep(take x);
+    x + 1;
+    const k = Kind{ .none = 1 };
+    _ = k;
+    const c = Circle{ .r = 1 };
+    const s = c as Shape;
+    _ = s.area();
+    var n: u32 = 4;
+    _ = half(&n);
+}
+)";
+    const std::string after = head + R"(
+fn half(p: ?*u32) u32 {
+    if (p) |q| {
+        return q.* / 2;
+    }
+    return 0;
+}
+
+fn three() u32 {
+    const x: u32 = 3;
+    return x;
+}
+
+pub fn main() void {
+    const x = three();
+    const p: P = .{ .x = x };
+    _ = p.x;
+    _ = keep(x);
+    _ = x + 1;
+    const k = Kind.none;
+    _ = k;
+    const c = Circle{ .r = 1 };
+    const s = &c as Shape;
+    _ = s.area();
+    var n: u32 = 4;
+    _ = half(&n);
+}
+)";
+    CHECK(write_file_atomic(std::string(file), llvm::ArrayRef<char>(before.data(), before.size())));
+    std::string log;
+    llvm::raw_string_ostream os(log);
+    CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/true, os), 1);
+    CHECK(log.find("7 fixes") != std::string::npos);
+    CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/false, os), 0);
+    auto buf = llvm::MemoryBuffer::getFile(file);
+    CHECK(buf && (*buf)->getBuffer() == after);
+    // 改完的文件查一遍没有错
+    Frontend fe;
+    fe.tests = true;
+    std::string sink;
+    llvm::raw_string_ostream diag(sink);
+    CHECK(fe.load(std::string(file), diag) && fe.check_all(diag));
+    CHECK_EQ(sink, std::string());
     fs::remove_directories(dir);
 }
 

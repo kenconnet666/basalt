@@ -191,12 +191,19 @@ InterfaceType *TypeTable::new_interface() {
     return interfaces_.back().get();
 }
 
+void TypeTable::DeleteByKind::operator()(Type *t) const {
+    if (auto *i = llvm::dyn_cast<IntType>(t)) delete i;
+    else if (auto *f = llvm::dyn_cast<FloatType>(t)) delete f;
+    else if (auto *p = llvm::dyn_cast<PointerType>(t)) delete p;
+    else delete t;
+}
+
 Type *TypeTable::distinct(Type *base, std::string name, std::string display) {
-    std::unique_ptr<Type> t;
-    if (auto *i = llvm::dyn_cast<IntType>(base)) t = std::make_unique<IntType>(*i);
-    else if (auto *f = llvm::dyn_cast<FloatType>(base)) t = std::make_unique<FloatType>(*f);
-    else if (auto *p = llvm::dyn_cast<PointerType>(base)) t = std::make_unique<PointerType>(*p);
-    else t = std::make_unique<Type>(*base); // bool
+    std::unique_ptr<Type, DeleteByKind> t;
+    if (auto *i = llvm::dyn_cast<IntType>(base)) t.reset(new IntType(*i));
+    else if (auto *f = llvm::dyn_cast<FloatType>(base)) t.reset(new FloatType(*f));
+    else if (auto *p = llvm::dyn_cast<PointerType>(base)) t.reset(new PointerType(*p));
+    else t.reset(new Type(*base)); // bool
     distinct_names_.push_back(std::make_unique<DistinctName>(DistinctName{std::move(name), std::move(display)}));
     t->distinct = distinct_names_.back().get();
     distincts_.push_back(std::move(t));

@@ -1,9 +1,34 @@
-<!-- basalt 在「Visual Assist Light」配色方案里的颜色：结构体、枚举、名字空间照这个方案里 C# / C++ 的（ReSharper.*_IDENTIFIER），别的跟着平台的默认配色。
-     取自 JetBrains/rider-theme-pack 的 colorSchemes/VisualAssistLight.xml。 -->
+<!-- 生成的（tools/jetbrains_colors.py，别手改）：basalt 在「Visual Assist Light」配色方案里的颜色，照这个方案里 C++ / C# 对应的写法；
+     别的跟着平台的默认配色。取自 JetBrains/rider-theme-pack 的 colorSchemes/VisualAssistLight.xml。 -->
 <list>
+  <!-- 模块（名字空间）：ReSharper.NAMESPACE_IDENTIFIER -->
   <option name="BASALT_NAMESPACE">
     <value>
       <option name="FOREGROUND" value="216f85"/>
+    </value>
+  </option>
+  <!-- 枚举成员（C++ 的枚举值）：ReSharper.CPP_ENUM_ENUMERATOR_IDENTIFIER -->
+  <option name="BASALT_ENUM_LITERAL">
+    <value>
+      <option name="FOREGROUND" value="2f4f4f"/>
+    </value>
+  </option>
+  <!-- 插值字符串的 {…}（C# 的格式项）：ReSharper.FORMAT_STRING_ITEM -->
+  <option name="BASALT_INTERPOLATION">
+    <value>
+      <option name="FOREGROUND" value="8000"/>
+    </value>
+  </option>
+  <!-- 插值里的格式（C# 的格式项）：ReSharper.FORMAT_STRING_ITEM -->
+  <option name="BASALT_FORMAT_SPEC">
+    <value>
+      <option name="FOREGROUND" value="8000"/>
+    </value>
+  </option>
+  <!-- #内建（C++ 的宏）：ReSharper.CPP_PREPROCESSOR_MACRO_IDENTIFIER -->
+  <option name="BASALT_BUILTIN">
+    <value>
+      <option name="FOREGROUND" value="6f008a"/>
     </value>
   </option>
 </list>

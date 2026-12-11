@@ -50,8 +50,15 @@ struct CodeIndex {
         Span at;           // 显示在哪（名字后面）
         std::string label; // ": u32"
     };
+    // 一个声明（它的名字）：语义着色用，没用到的也着色（refs 只有用到的；不进 refs，免得找引用、改名多出一份）
+    struct Decl {
+        Span name;
+        SymbolKind kind = SymbolKind::local;
+        bool is_mut = false;
+    };
     std::vector<ExprType> types;
     std::vector<Ref> refs;
+    std::vector<Decl> decls;
     std::vector<Hint> hints; // 行内提示：没写类型的 const / var 推出来的类型
 };
 

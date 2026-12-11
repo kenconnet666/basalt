@@ -255,6 +255,7 @@ void Checker::resolve_members(EnumType *et) {
                 break;
             }
         et->members.push_back({f.name.str(), v, f.span, dep});
+        index_decl(f.span, f.name, SymbolKind::enum_member);
         next = v + 1;
     }
     if (et->flags) { // 成员最多是标签的位数；不写标签时按个数选
@@ -326,6 +327,7 @@ void Checker::resolve_variants(UnionType *ut) {
             pt = T.error();
         }
         vars.push_back({f.name.str(), pt, f.span});
+        index_decl(f.span, f.name, SymbolKind::enum_member);
     }
     if (tag) {
         // 按枚举成员的顺序排；对不上的报
@@ -384,6 +386,7 @@ void Checker::resolve_fields(StructType *st) {
             else other_attr(a, "a field");
         }
         st->fields.push_back(sf);
+        index_decl(f.span, f.name, SymbolKind::field);
     }
     if (st->decl->packed && (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })))
         D.error("S025", st->span, "a 'packed struct(…)' is laid out by bits; '@align' doesn't apply to it or its fields");
@@ -469,6 +472,7 @@ hir::Function *Checker::new_function(const FnDecl *f, NamedType *owner, bool lis
     if (!f->is_extern && !f->is_export && !is_operator_name(f->name)) // 类型函数（返回 type）和类型一样用 PascalCase
         check_name(f->name, f->name_span, is_type_kw(f->ret) ? "type function" : owner ? "method" : "function", is_type_kw(f->ret));
     if (listed) P.functions.push_back(fn);
+    index_decl(f->name_span, f->name, owner ? SymbolKind::method : SymbolKind::function);
     return fn;
 }
 
@@ -523,6 +527,7 @@ void Checker::resolve_signature(hir::Function *fn) {
         l->type = t;
         l->span = p.span;
         l->is_param = true;
+        index_decl(p.span, p.name, SymbolKind::param);
         l->param_index = (unsigned)params.size();
         fn->params.push_back(l);
         params.push_back(t);
@@ -564,6 +569,7 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
     g->span = v->name_span;
     g->module = unit_;
     s.global = g;
+    index_decl(v->name_span, v->name, g->is_mut ? SymbolKind::variable : SymbolKind::constant, g->is_mut);
     global_attrs(g, v);
     Type *t = v->type ? resolve_type(v->type) : nullptr;
     if (v->is_extern) { // extern var x: T;：C 里定义的，只声明

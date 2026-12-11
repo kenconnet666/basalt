@@ -338,7 +338,12 @@ private:
     std::vector<std::unique_ptr<EnumType>> enums_;
     std::vector<std::unique_ptr<UnionType>> unions_;
     std::vector<std::unique_ptr<InterfaceType>> interfaces_;
-    std::vector<std::unique_ptr<Type>> distincts_;
+    // distinct 的拷贝是 IntType / FloatType / PointerType / Type：按它真正的类型删（Type 没有虚析构，同 LLVM 的 Value::deleteValue；
+    // 以前按 Type 删是错的大小，编译器自己带 ASan 跑用例时报 new-delete-type-mismatch）
+    struct DeleteByKind {
+        void operator()(Type *t) const;
+    };
+    std::vector<std::unique_ptr<Type, DeleteByKind>> distincts_;
     std::vector<std::unique_ptr<DistinctName>> distinct_names_;
 };
 

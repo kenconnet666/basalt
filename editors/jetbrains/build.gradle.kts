@@ -28,6 +28,11 @@ dependencies {
         bundledModule("intellij.platform.lsp")
         bundledModule("intellij.libraries.eclipse.lsp4j")
         bundledModule("intellij.libraries.eclipse.lsp4j.jsonrpc")
+        // 原生调试器（CLion 自带的 Native Debugging Support）：调试的内容模块 basalt.debug 用（debug/BasaltDebug.kt）
+        bundledPlugin("com.intellij.nativeDebug")
+        // 测试结果视图（BasaltTestView.kt）：平台的测试控制台是单独的插件，事件用 TeamCity 的 service message 类
+        bundledPlugin("com.intellij.platform.testRunner")
+        bundledModule("intellij.libraries.teamcity.service.messages")
         // 不加 testFramework(Platform)：它要按本机 IDE 的构建号找发布的测试框架，CLion 的构建号没有发布、会一直在仓库里列版本；
         // 词法测试是普通的 JUnit，平台的类本来就在类路径上
     }
@@ -66,3 +71,8 @@ val updatePluginsXml = tasks.register("updatePluginsXml") {
     }
 }
 tasks.named("buildPlugin") { finalizedBy(updatePluginsXml) }
+
+// runIde 直接打开一个项目：gradlew runIde -PrunIdeProject=<文件夹>（在界面上打开项目要打字；自动点界面验证插件时用）
+tasks.named<org.jetbrains.intellij.platform.gradle.tasks.RunIdeTask>("runIde") {
+    args(providers.gradleProperty("runIdeProject").map { listOf(it) }.getOrElse(emptyList()))
+}

@@ -102,7 +102,7 @@ class BasaltLspClientDescriptor(project: Project) : ProjectWideLspClientDescript
 }
 
 /**
- * basalt lsp 的语义着色（图例见 compiler/daemon/lsp/lsp.c 的 sem_types / sem_modifiers）→ basalt 的配色键。
+ * basalt lsp 的语义着色（图例见 compiler/daemon/queries.cpp 的 semantic_legend）→ basalt 的配色键。
  * 平台默认只给纯文本和 TextMate 的文件要语义着色（shouldAskServerForSemanticTokens 只认 TEXT / textmate，CLion 2026.3 实测），
  * basalt 有自己的语言，要自己说要
  */
@@ -119,7 +119,8 @@ object BasaltSemanticTokens : LspSemanticTokensSupport() {
             "function" -> if (declaration) BasaltColors.FUNCTION_DECLARATION else BasaltColors.FUNCTION_CALL
             "method" -> if (declaration) BasaltColors.FUNCTION_DECLARATION else BasaltColors.METHOD
             "parameter" -> BasaltColors.PARAMETER
-            "variable" -> if ("readonly" in modifiers) BasaltColors.CONSTANT else BasaltColors.VARIABLE // 编译期就知道的值
+            // 模块里的 const 是常量的颜色；const 的局部变量和别的局部变量一个颜色（同 C++ / C# 在 Rider 系配色里的样子）
+            "variable" -> if ("constant" in modifiers) BasaltColors.CONSTANT else BasaltColors.VARIABLE
             "property" -> BasaltColors.FIELD
             "enumMember" -> BasaltColors.ENUM_LITERAL // .red、Color.red、enum { red } 里的 red：和词法层猜的 .名字 一个颜色
             "keyword" -> BasaltColors.KEYWORD // 当关键字用的上下文关键字：from … select、where、test、scope、take

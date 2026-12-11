@@ -105,7 +105,7 @@ suite('basalt', () => {
       const m = legend.tokenModifiers.filter((_, k) => mods! & (1 << k));
       shown.push(`${line}:${col} ${legend.tokenTypes[type!]} ${m.join(',')}`);
     }
-    assert.ok(shown.includes('0:6 variable declaration,readonly'), shown.join('\n')); // const limit
+    assert.ok(shown.includes('0:6 variable declaration,readonly,constant'), shown.join('\n')); // const limit：模块里的 const 带 constant
     assert.ok(shown.includes('1:3 function declaration'), shown.join('\n')); // fn twice
     assert.ok(shown.includes('2:11 parameter readonly'), shown.join('\n')); // return x * 2 的 x
     assert.ok(shown.includes('6:8 function '), shown.join('\n')); // twice(limit) 的 twice

@@ -66,6 +66,41 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
     }
 }
 
+void Checker::index_decl(Span span, StringRef name, SymbolKind kind, bool is_mut) {
+    if (!W.opts.index || !span.file || name.empty() || name == "_") return;
+    std::string text = source_text(span);
+    StringRef t(text);
+    auto ident = [](char c) { return llvm::isAlnum(c) || c == '_' || (unsigned char)c >= 0x80; };
+    u32 n = (u32)name.size();
+    Span at{};
+    if (t.starts_with(name) && (t.size() == n || !ident(t[n]))) at = {span.file, span.begin, span.begin + n};
+    else if (t.ends_with(name) && (t.size() == n || !ident(t[t.size() - n - 1]))) at = {span.file, span.end - n, span.end};
+    if (at.file) W.opts.index->decls.push_back({at, kind, is_mut});
+}
+
+void Checker::index_decl(NamedType *t) {
+    if (t->name_span.file) index_decl(t->name_span, source_text(t->name_span), kind_of_type(t));
+}
+
+void Checker::index_import_path(const ImportDecl *imp, bool last_is_module) {
+    if (!W.opts.index || !imp->path_span.file) return;
+    std::string text = source_text(imp->path_span);
+    std::vector<Span> parts;
+    for (size_t i = 0; i < text.size();) {
+        if (text[i] == '.' || llvm::isSpace(text[i])) {
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < text.size() && text[j] != '.' && !llvm::isSpace(text[j])) j++;
+        parts.push_back({imp->path_span.file, imp->path_span.begin + (u32)i, imp->path_span.begin + (u32)j});
+        i = j;
+    }
+    if (!last_is_module && !parts.empty()) parts.pop_back();
+    for (Span p : parts) W.opts.index->decls.push_back({p, SymbolKind::module});
+    if (last_is_module && !imp->alias.empty() && imp->alias_span.file) W.opts.index->decls.push_back({imp->alias_span, SymbolKind::module});
+}
+
 // 声明都记到名字上（符号的 span、NamedType::name_span、字段 / 成员 / 变体的 span）：同一个声明不管从哪条路查到都一样，
 // 改名、找引用才收得齐。同一处可能记几次（试着解析了几遍、泛型实例），查的时候去重
 void Checker::index_type(Span use, const Symbol *s) {

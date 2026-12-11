@@ -1,5 +1,7 @@
 """调试信息测试（docs/compiler.md 第 5 节）：lldb 脚本化地在 .bsl 的行上下断点、单步、看局部变量和调用栈。
 两个平台共用这一份：Windows 读 PDB（llvm-mingw 的 lldb），Linux 读 DWARF（LLVM 官方包的 lldb，tools/toolchain.sh）。
+也能拿 CLion 带的 LLDB（JetBrains 改的 LLDB 9）跑，查 JetBrains 插件里调试看到的对不对：老的 LLDB 显示的样子不一样
+（函数名带签名 hello.main()、一行断在几处时报 N locations），这些都认；它不支持按类型的样子认格式化器，带标签的联合那项跳过。
 
     python tests/debug/debug.py <basalt 可执行文件> <lldb 可执行文件>
 
@@ -13,6 +15,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'build', 'debug-info', sys.platform)
 failed = 0
+old_lldb = False  # 老的 LLDB（16 以前，比如 CLion 带的）
 
 
 def build(basalt, rel):
@@ -58,6 +61,9 @@ def main():
         sys.exit(__doc__)
     basalt, tool = os.path.abspath(sys.argv[1]), sys.argv[2]
     os.makedirs(OUT, exist_ok=True)
+    global old_lldb
+    version = re.search(r'version (\d+)', subprocess.run([tool, '--version'], capture_output=True, text=True).stdout)
+    old_lldb = bool(version) and int(version.group(1)) < 16  # --recognizer-function 是 LLDB 16 加的
 
     # hello.bsl：12 行在循环里调 add；5 行是 add 的体
     hello = build(basalt, 'tests/debug/hello.bsl')
@@ -65,24 +71,26 @@ def main():
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
         'thread step-in', 'frame variable a b', 'bt', 'kill'])
-    check('breakpoint resolves to hello.bsl:12 in hello.main', t, r'Breakpoint 1: where = \S+`hello\.main .*?at hello\.bsl:12')
-    check('stops at hello.bsl:12 with the source line shown', t, r'stop reason = breakpoint 1\.1.*hello\.main at hello\.bsl:12.*-> 12\s+total = add\(total, i as i32\);')
+    check('breakpoint resolves to hello.bsl:12 in hello.main', t, r'Breakpoint 1: (where = \S+`hello\.main .*?at hello\.bsl:12|\d+ locations)')
+    check('stops at hello.bsl:12 with the source line shown', t, r'stop reason = breakpoint 1\.1.*hello\.main(\(\))? at hello\.bsl:12.*-> 12\s+total = add\(total, i as i32\);')
     check('locals keep their .bsl names: name, total, i', t, r'\) name = .*len = 6.*\) total = 0.*\) i = 0')
-    check('next steps by .bsl lines (loop header, then the body again)', t, r'step over.*hello\.main at hello\.bsl:11.*step over.*hello\.main at hello\.bsl:12')
+    check('next steps by .bsl lines (loop header, then the body again)', t, r'step over.*hello\.main(\(\))? at hello\.bsl:11.*step over.*hello\.main(\(\))? at hello\.bsl:12')
     check('second iteration sees i = 1', t, r'\) total = 0\s+\(\w[^)]*\) i = 1')
     check('step-in skips the runtime check and lands in add (hello.bsl:5)', t, r'step in.*hello\.add\(a=0, b=1\) at hello\.bsl:5')
-    check('call stack: hello.add <- hello.main (hello.bsl:12) <- main', t, r'frame #0: [^\n]*`hello\.add\(a=0, b=1\) at hello\.bsl:5.*frame #1: [^\n]*`hello\.main at hello\.bsl:12.*frame #2: [^\n]*`main')
+    check('call stack: hello.add <- hello.main (hello.bsl:12) <- main', t, r'frame #0: [^\n]*`hello\.add\(a=0, b=1\) at hello\.bsl:5.*frame #1: [^\n]*`hello\.main(\(\))? at hello\.bsl:12.*frame #2: [^\n]*`main')
 
     # div_zero.bsl：panic 时在 bs_panic 上停住，调用栈回到 .bsl 里出事的那一行
     dz = build(basalt, 'tests/cases/run/div_zero.bsl')
     t = lldb(tool, dz, 'div_zero', ['b bs_panic', 'run', 'bt', 'kill'])
     check('panic stack: bs_panic <- div (div_zero.bsl:9) <- main (div_zero.bsl:13)', t,
-          r'frame #0: [^\n]*`bs_panic\(.*frame #1: [^\n]*`div_zero\.div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero\.main at div_zero\.bsl:13')
+          r'frame #0: [^\n]*`bs_panic\(.*frame #1: [^\n]*`div_zero\.div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero\.main(\(\))? at div_zero\.bsl:13')
 
     # lambdas.bsl：71 行在交给 each 的 lambda 里；抓到的 sum、big 按原名看（经上下文指到 main 里的变量）
     lam = build(basalt, 'tests/cases/run/lambdas.bsl')
     t = lldb(tool, lam, 'lambdas', ['b lambdas.bsl:71', 'run', 'frame variable x sum big', 'kill'])
-    check('captured variables keep their names in a lambda: x, sum, big', t, r'\) x = 1.*\) sum = 1.*\) big = 0')
+    # Windows 上抓到的变量记成引用（CodeView 的老调试器不认 deref 的记法），调试器显示成 (int &) sum = 0x… (&sum = 1)
+    check('captured variables keep their names in a lambda: x, sum, big', t,
+          r'\) x = 1.*\) sum = (1|0x[0-9a-f]+ \(&sum = 1\)).*\) big = (0|0x[0-9a-f]+ \(&big = 0\))')
 
     # simd.bsl：96 行时向量按分量看、矩阵按列看（[列][行]，和内存里的列主序一样）
     simd = build(basalt, 'tests/cases/run/simd.bsl')
@@ -94,7 +102,7 @@ def main():
     # inline.bsl：8 行是贴进来的 io.print（记成内联），它后面 10 行的断点落在 10 行
     inl = build(basalt, 'tests/debug/inline.bsl')
     t = lldb(tool, inl, 'inline', ['b inline.bsl:10', 'run', 'frame variable total', 'kill'])
-    check('a line after a pasted inline fn keeps its own line (inline.bsl:10)', t, r'Breakpoint 1: where = \S+`inline\.main .*?at inline\.bsl:10.*\) total = 0')
+    check('a line after a pasted inline fn keeps its own line (inline.bsl:10)', t, r'Breakpoint 1: (where = \S+`inline\.main .*?at inline\.bsl:10|\d+ locations).*inline\.main(\(\))? at inline\.bsl:10.*\) total = 0')
 
     # formatters.bsl：basalt debug 的格式化器（runtime/basalt_lldb.py）把切片、可选、错误联合、带标签的联合按 basalt 的样子显示
     fm = build(basalt, 'tests/debug/formatters.bsl')
@@ -106,7 +114,10 @@ def main():
     check('optionals show the value or null', t, r'\) some = 7.*\) none = null')
     check('error unions show the value or error.name', t, r'\) good = 4.*\) bad = error\.boom')
     check('an error set shows error.name (an enum in the debug info)', t, r'\) err = error\.boom')
-    check('a tagged union shows the active variant', t, r'\) shape = \.circle = 2\.5.*\) empty = \.none')
+    if old_lldb:
+        print('skip a tagged union shows the active variant (this LLDB has no --recognizer-function)')
+    else:
+        check('a tagged union shows the active variant', t, r'\) shape = \.circle = 2\.5.*\) empty = \.none')
     check('a null ?*T shows null (CodeView keeps no name on pointer types: 0x0 there)', t, r'\) p = (null|0x0+)\s')
 
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')

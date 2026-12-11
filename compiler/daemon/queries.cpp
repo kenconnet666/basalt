@@ -908,11 +908,18 @@ std::map<std::string, FileDiagnostics> remark_diagnostics(const Toolchain &tc, c
 
 // legend 的下标（标准的名字，主题都认）
 enum TokenType { t_namespace, t_type, t_struct, t_enum, t_interface, t_parameter, t_variable, t_property, t_enum_member, t_function, t_method, t_keyword };
-enum TokenMod { m_declaration = 1, m_readonly = 2 };
+// constant：模块里的 const（编译期就定了的值；同 rust-analyzer 的自定义修饰）。不可变的局部变量只是 readonly——
+// 编辑器按 C++ / C# 的习惯，常量一个颜色、const 的局部变量和别的局部变量一个颜色
+enum TokenMod { m_declaration = 1, m_readonly = 2, m_constant = 4 };
 
 json::Value semantic_legend() {
     return json::Object{{"tokenTypes", json::Array{"namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method", "keyword"}},
-                        {"tokenModifiers", json::Array{"declaration", "readonly"}}};
+                        {"tokenModifiers", json::Array{"declaration", "readonly", "constant"}}};
+}
+
+static unsigned token_mods(SymbolKind k, bool is_mut) {
+    unsigned m = !is_mut && (k == SymbolKind::local || k == SymbolKind::param || k == SymbolKind::constant) ? m_readonly : 0;
+    return k == SymbolKind::constant ? m | m_constant : m;
 }
 
 static TokenType token_type(SymbolKind k) {
@@ -940,11 +947,13 @@ json::Value semantic_tokens(const Analysis &a, const SourceFile &f) {
     };
     std::map<u32, Tk> toks; // 按位置排、同一处只留一个（泛型实例、贴进来的代码里同一处会记几次）
     for (const CodeIndex::Ref &r : a.index.refs) {
-        bool readonly = !r.is_mut && (r.kind == SymbolKind::local || r.kind == SymbolKind::param || r.kind == SymbolKind::constant);
-        unsigned mods = readonly ? m_readonly : 0;
+        unsigned mods = token_mods(r.kind, r.is_mut);
         if (r.use.file == f.id) toks.emplace(r.use.begin, Tk{r.use.begin, r.use.end, token_type(r.kind), mods});
         if (r.decl.file == f.id) toks.emplace(r.decl.begin, Tk{r.decl.begin, r.decl.end, token_type(r.kind), mods | m_declaration});
     }
+    // 没用到的声明（refs 里没有它）也着色
+    for (const CodeIndex::Decl &d : a.index.decls)
+        if (d.name.file == f.id) toks.emplace(d.name.begin, Tk{d.name.begin, d.name.end, token_type(d.kind), token_mods(d.kind, d.is_mut) | m_declaration});
     // 当关键字用的上下文关键字（解析器记下的；test、where、from … select）：TextMate 的语法分不清它们和同名的变量
     if (a.fe)
         for (const ModuleUnit &u : a.fe->units)

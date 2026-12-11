@@ -40,7 +40,11 @@ else()
     target_link_options(basalt PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多
 endif()
 
-if(BASALT_ASAN)
+if(BASALT_ASAN) # 预设 win-asan / linux-asan
     target_compile_options(basalt PRIVATE -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(basalt PRIVATE -fsanitize=address)
+    if(WIN32) # mingw 只有动态的 ASan 运行时：也拷到 exe 旁边
+        add_custom_command(TARGET basalt POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                           ${BASALT_TOOLCHAIN_BIN}/libclang_rt.asan_dynamic-x86_64.dll $<TARGET_FILE_DIR:basalt>)
+    endif()
 endif()

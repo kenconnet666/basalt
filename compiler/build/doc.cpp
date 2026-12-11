@@ -112,7 +112,7 @@ std::string module_markdown(const ModuleUnit &u) {
 
 int doc_paths(const Toolchain *tc, const std::string &input, const std::string &out_dir, llvm::raw_ostream &out) {
     if (std::error_code ec = fs::create_directories(out_dir)) {
-        out << "error: can't create " << out_dir << ": " << ec.message() << "\n";
+        report(out) << "can't create " << out_dir << ": " << ec.message();
         return 1;
     }
     Frontend fe;
@@ -133,7 +133,7 @@ int doc_paths(const Toolchain *tc, const std::string &input, const std::string &
         path::append(file, u.prefix + ".md");
         std::string md = module_markdown(u) + "\n";
         if (!write_file_atomic(std::string(file), llvm::ArrayRef<char>(md.data(), md.size()))) {
-            out << "error: can't write " << file << "\n";
+            report(out) << "can't write " << file;
             return 1;
         }
         std::optional<DocComment> m = module_doc(*u.ast.src);
@@ -143,7 +143,7 @@ int doc_paths(const Toolchain *tc, const std::string &input, const std::string &
     llvm::SmallString<256> idx(out_dir);
     path::append(idx, "index.md");
     if (!write_file_atomic(std::string(idx), llvm::ArrayRef<char>(index.data(), index.size()))) {
-        out << "error: can't write " << idx << "\n";
+        report(out) << "can't write " << idx;
         return 1;
     }
     out << "wrote " << n << " module" << (n == 1 ? "" : "s") << " to " << out_dir << "\n";

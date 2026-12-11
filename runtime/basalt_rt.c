@@ -958,8 +958,49 @@ static bool bs_test_selected(const char *name, int argc, char **argv) {
     return !any;
 }
 
+static uint64_t bs_now_ns(void);
+
+// 测试程序的参数里有 --format=json（basalt test --format=json 转过来）：每个测试前后各打一行 JSON 事件，编辑器的测试视图读
+// （照 Rust 的 libtest --format json）：
+//   {"type":"test","event":"started","name":…,"file":…,"line":…}
+//   {"type":"test","event":"ok","name":…,"ms":…} / {"type":"test","event":"failed","name":…,"file":…,"line":…,"ms":…}
+//   {"type":"suite","event":"finished","passed":…,"failed":…}
+// 测试自己的输出、#expect 和 panic 的说明照旧是文字，夹在 started 和 ok / failed 之间（算这个测试的；标准错误要和标准输出进同一个管道才不乱）
+static bool bs_test_json;
+
+// JSON 的字符串：引号、反斜杠、控制字符转义，别的字节原样（名字和路径是 UTF-8）
+static void bs_json_str(const char *s) {
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '"' || *p == '\\') printf("\\%c", *p);
+        else if (*p == '\n') fputs("\\n", stdout);
+        else if (*p == '\r') fputs("\\r", stdout);
+        else if (*p == '\t') fputs("\\t", stdout);
+        else if (*p < 0x20) printf("\\u%04x", *p);
+        else putchar(*p);
+    }
+    putchar('"');
+}
+
+// 一个测试事件；t 不空时带位置，ms 不小于 0 时带用时
+static void bs_test_event(const char *event, const char *name, const BsTest *t, double ms) {
+    fflush(stderr); // 前面的说明先出去
+    printf("{\"type\":\"test\",\"event\":\"%s\",\"name\":", event);
+    bs_json_str(name);
+    if (t) {
+        fputs(",\"file\":", stdout);
+        bs_json_str(t->file);
+        printf(",\"line\":%d", t->line);
+    }
+    if (ms >= 0) printf(",\"ms\":%.3f", ms);
+    puts("}");
+    fflush(stdout);
+}
+
 // 跑一个测试（表测试的一组、模糊测试块的一个输入）：panic 时跳回来，返回过没过
 static bool bs_test_run(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, const char *const *error_names) {
+    if (bs_test_json) bs_test_event("started", name, t, -1);
+    uint64_t start = bs_now_ns();
     bs_trace_reset();
     bs_err e = 0;
     bool panicked = false;
@@ -974,13 +1015,21 @@ static bool bs_test_run(const BsTest *t, const char *name, size_t which, const u
     bs_test_active = false;
     bs_current_test = nullptr;
     bool leaked = bs_debug_report_leaks(&bs_test_alloc_state, panicked); // 测试分配器里没放的：这个测试算失败
+    double ms = (double)(bs_now_ns() - start) / 1e6;
+    bool report = !panicked && e && error_names && strcmp(error_names[e], "expect_failed") != 0; // #expect 已经打过了
     if (!panicked && !e && !leaked) {
-        printf("ok   %s\n", name);
+        if (bs_test_json) bs_test_event("ok", name, nullptr, ms);
+        else printf("ok   %s\n", name);
         return true;
+    }
+    if (bs_test_json) { // 返回的错误先打（算这个测试的输出），再报失败
+        if (report) bs_report_error(e, error_names);
+        bs_test_event("failed", name, t, ms);
+        return false;
     }
     printf("FAIL %s  (%s:%d)\n", name, t->file, t->line);
     fflush(stdout);
-    if (!panicked && e && error_names && strcmp(error_names[e], "expect_failed") != 0) bs_report_error(e, error_names); // #expect 已经打过了
+    if (report) bs_report_error(e, error_names);
     return false;
 }
 
@@ -1092,6 +1141,8 @@ static void bs_test_fuzz(const BsTest *t, int argc, char **argv, const char *con
 
 int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names) {
     bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
+    for (int i = 1; i < argc; i++)
+        if (strcmp(argv[i], "--format=json") == 0) bs_test_json = true; // 以 -- 开头，bs_test_selected 不当名字片段
     uint32_t passed = 0, failed = 0;
     for (uint32_t i = 0; i < count; i++) {
         const BsTest *t = &tests[i];
@@ -1109,7 +1160,8 @@ int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, con
             else failed++;
         }
     }
-    printf("%u passed, %u failed\n", (unsigned)passed, (unsigned)failed);
+    if (bs_test_json) printf("{\"type\":\"suite\",\"event\":\"finished\",\"passed\":%u,\"failed\":%u}\n", (unsigned)passed, (unsigned)failed);
+    else printf("%u passed, %u failed\n", (unsigned)passed, (unsigned)failed);
     fflush(stdout);
     return failed ? 1 : 0;
 }

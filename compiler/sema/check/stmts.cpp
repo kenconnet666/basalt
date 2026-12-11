@@ -31,6 +31,7 @@ hir::Local *Checker::declare_local(StringRef name, Span span, Type *type, bool i
     l->is_mut = is_mut;
     if (!frames_.empty()) local_frames_[l] = (unsigned)frames_.size(); // lambda 里声明的
     if (name == "_") return l;
+    index_decl(span, name, SymbolKind::local, is_mut);
     check_name(name, span, "variable", false);
     fn_locals_.push_back(l);
     if (hir::Local *prev = find_local(name)) {
@@ -478,7 +479,8 @@ hir::Expr *Checker::take_expr(const Take *n) {
     }
     l->used = true;
     if (!l->is_scope) {
-        D.error("S022", n->name_span, "'" + n->name + "' is not a scope variable; 'take' hands over scope variables (others are just copied: write '" + n->name + "')");
+        Diag &d = D.error("S022", n->name_span, "'" + n->name + "' is not a scope variable; 'take' hands over scope variables (others are just copied: write '" + n->name + "')");
+        if (Span kw = text_before(n->name_span, "take"); kw.file) d.fixes.push_back({"drop 'take'", {{Span{kw.file, kw.begin, n->name_span.begin}, ""}}});
         return error_expr(n->span);
     }
     if (defer_depth_) {
@@ -784,7 +786,8 @@ hir::Stmt *Checker::expr_stmt(hir::Expr *e, Span span) {
         if (Diag *d = warn("S101", span, "the return value of '" + c->callee->display + "' (" + type_name(e->type) + ") is not used; write '_ = …' to discard it"))
             d->fixes.push_back({"discard the value with '_ = '", {{Span{span.file, span.begin, span.begin}, "_ = "}}});
     } else
-        D.error("S002", span, "the value (" + type_name(e->type) + ") is not used; write '_ = …' to discard it");
+        D.error("S002", span, "the value (" + type_name(e->type) + ") is not used; write '_ = …' to discard it")
+            .fixes.push_back({"discard the value with '_ = '", {{Span{span.file, span.begin, span.begin}, "_ = "}}});
     return P.make<hir::ExprStmt>(span, e);
 }
 
@@ -929,7 +932,8 @@ hir::Expr *Checker::capture_subject(hir::Expr *o, const Node *cond, const Captur
     }
     if (c.by_ref) {
         if (ot->is_pointer()) {
-            D.error("S002", c.span, "the value of " + type_name(ot) + " is already a pointer: write '|x|'");
+            Diag &d = D.error("S002", c.span, "the value of " + type_name(ot) + " is already a pointer: write '|x|'");
+            if (Span star = text_before(c.span, "*"); star.file) d.fixes.push_back({"drop the '*'", {{star, ""}}});
             return nullptr;
         }
         if (!is_place(o) || !is_mutable(o)) {
@@ -955,7 +959,10 @@ hir::Expr *Checker::cond_capture(const Node *cond, const Capture *c, const Captu
         hir::Local *tmp = hidden_local("__res", eu, cond->span, false);
         pre->stmts.push_back(P.make<hir::VarStmt>(cond->span, tmp, o));
         auto ref = [&] { return P.make<hir::LocalRef>(cond->span, tmp); };
-        if (c && c->by_ref) D.error("S002", c->span, "'|*x|' isn't supported on an error union; write '|x|'");
+        if (c && c->by_ref) {
+            Diag &d = D.error("S002", c->span, "'|*x|' isn't supported on an error union; write '|x|'");
+            if (Span star = text_before(c->span, "*"); star.file) d.fixes.push_back({"drop the '*'", {{star, ""}}});
+        }
         else if (c && eu->payload->kind != TK::void_) payload = P.make<hir::ErrValue>(eu->payload, c->span, ref());
         else if (c && !c->destructure && c->name != "_") D.error("S002", c->span, type_name(eu) + " carries no value to capture");
         err = P.make<hir::ErrCode>(eu->set, cond->span, ref());

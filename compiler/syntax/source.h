@@ -111,4 +111,31 @@ private:
     unsigned errors_ = 0, warnings_ = 0;
 };
 
+// 诊断写成什么样（--format=json，build.md 第 4.5 节）：text 给人看；json 一条一行（给 CI 和别的工具读）。
+// 整个进程一个设置：main 读命令行时定；LSP / MCP 不碰（它们自己转成协议里的样子）
+enum class DiagFormat : u8 { text, json };
+void set_diag_format(DiagFormat f);
+DiagFormat diag_format();
+
+// 不带位置的诊断（读不到文件、链接失败……）：report(os) << "can't read " << f;
+// 这一句结束时按 diag_format 写出（text 是 "error: …"，json 是一行 {"severity":…,"message":…}），json 的输出里就不混进别的行
+class Report {
+public:
+    Report(llvm::raw_ostream &os, Severity s) : os_(os), severity_(s), buf_(text_) {}
+    Report(const Report &) = delete;
+    Report &operator=(const Report &) = delete;
+    ~Report();
+    template <class T> Report &operator<<(const T &v) {
+        buf_ << v;
+        return *this;
+    }
+
+private:
+    llvm::raw_ostream &os_;
+    Severity severity_;
+    std::string text_;
+    llvm::raw_string_ostream buf_;
+};
+inline Report report(llvm::raw_ostream &os, Severity s = Severity::error) { return Report(os, s); }
+
 } // namespace bs

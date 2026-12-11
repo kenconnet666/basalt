@@ -65,6 +65,22 @@ public:
     Emitter(const hir::Program &p, const Sources &sources, llvm::Module &m, const CodegenOptions &o, unsigned module)
         : P(p), sources_(sources), m_(m), ctx_(m.getContext()), b_(ctx_), dl_(m.getDataLayout()), o_(o), di_(m), k_(module) {}
 
+    // Windows（CodeView）上：参数存在栈上的一格里、大小不是 1 / 2 / 4 / 8 字节时，调试信息里记成普通的局部变量。
+    // 照 x64 MSVC 的调用约定这样的参数是按引用传的，照着它写的调试器（CLion 带的 LLDB 9、VS）看到“参数”就当那一格里放的是指针，
+    // 多解一层引用、读出乱的值（切片的 ptr 读成了数组的内容，沙箱 CLion 里看到的）；basalt 之间调用是拆开按值传的，那一格里就是值本身。
+    // 记成局部变量照样在变量窗口里、值对（新的 LLDB 本来就对）；真按指针传进来的（slot 就是参数本身）LLVM 记成引用类型，不用管
+    bool codeview_by_ref_param(llvm::Value *slot) const {
+#ifdef _WIN32
+        auto *a = llvm::dyn_cast<llvm::AllocaInst>(slot);
+        if (!a) return false;
+        uint64_t size = dl_.getTypeAllocSize(a->getAllocatedType());
+        return size != 1 && size != 2 && size != 4 && size != 8;
+#else
+        (void)slot;
+        return false;
+#endif
+    }
+
     // 只定义模块 k_ 的函数和全局变量；用到的别的模块的在用到时声明成外部的（declare / global）
     void run() {
         if (o_.debug_info) {
@@ -854,7 +870,11 @@ private:
             fn_->getArg(k)->setName(p->name);
             locals_[p] = slot;
             if (o_.debug_info && p->name != "_") {
-                auto *var = di_.createParameterVariable(sp, p->name, (unsigned)i + 1, file(p->span.file), line(p->span), di_type(p->type), true);
+                llvm::DILocalVariable *var;
+                if (codeview_by_ref_param(slot)) // 见 codeview_by_ref_param
+                    var = di_.createAutoVariable(sp, p->name, file(p->span.file), line(p->span), di_type(p->type), true);
+                else
+                    var = di_.createParameterVariable(sp, p->name, (unsigned)i + 1, file(p->span.file), line(p->span), di_type(p->type), true);
                 di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(p->span), col(p->span), sp), b_.GetInsertBlock());
             }
         }
@@ -1159,7 +1179,7 @@ private:
     }
 
     // lambda 抓到的外层变量在调试器里按原名看：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，#fn_box 的字段就是值就取字段的地址），
-    // 变量记成“在这个地址指着的地方”（DW_OP_deref）。不直接在上下文参数上写 deref + 偏移 + deref：CodeView 对栈上的变量只认一层 deref 或一个偏移
+    // 变量记成“在这个地址指着的地方”（DWARF 是 DW_OP_deref，CodeView 是引用，见下）。不直接在上下文参数上写 deref + 偏移 + deref：CodeView 对栈上的变量只认一层 deref 或一个偏移
     // （CodeViewDebug::collectVariableInfoFromMFTable）；看到的是外层变量本身，改了外层也变
     void captured_vars(const hir::Function *f, llvm::DISubprogram *sp) {
         if (f->params.empty() || !sp) return;
@@ -1176,9 +1196,17 @@ private:
             llvm::Value *addr = f->captured_by_value ? field : b_.CreateLoad(ptr_t(), field);
             llvm::Value *slot = new_slot(cp->type, l->name + ".ref");
             b_.CreateStore(addr, slot);
+#ifdef _WIN32
+            // CodeView：记成引用（T&）放在那一格上。DW_OP_deref 在 CodeView 里是 S_DEFRANGE_REGISTER_REL_INDIR，
+            // 老的调试器（CLion 带的 LLDB 9）不认、把地址当成值显示；引用谁都认，调试器自己顺着看到值
+            auto *var = di_.createAutoVariable(sp, l->name, file(l->span.file), line(l->span),
+                                               di_.createReferenceType(llvm::dwarf::DW_TAG_reference_type, di_type(l->type), 64), true);
+            llvm::DIExpression *expr = di_.createExpression();
+#else
             auto *var = di_.createAutoVariable(sp, l->name, file(l->span.file), line(l->span), di_type(l->type), true);
-            di_.insertDeclare(slot, var, di_.createExpression(llvm::ArrayRef<uint64_t>{llvm::dwarf::DW_OP_deref}),
-                              llvm::DILocation::get(ctx_, line(f->span), col(f->span), sp), b_.GetInsertBlock());
+            llvm::DIExpression *expr = di_.createExpression(llvm::ArrayRef<uint64_t>{llvm::dwarf::DW_OP_deref});
+#endif
+            di_.insertDeclare(slot, var, expr, llvm::DILocation::get(ctx_, line(f->span), col(f->span), sp), b_.GetInsertBlock());
         }
     }
 
