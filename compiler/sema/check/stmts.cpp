@@ -171,6 +171,8 @@ void Checker::need_frames(Span at) {
         }
         P.frame_alloc = a->fn;
         P.frame_free = f->fn;
+        want(a->fn); // 生成时协程调它们（HIR 里没有这两个调用）
+        want(f->fn);
     }
     use(P.frame_alloc);
     use(P.frame_free);

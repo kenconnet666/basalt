@@ -2422,7 +2422,7 @@ async fn watch(io: Io) co.Task(!void) {
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
   编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
   紧跟着调用的 `await f(x)` 标 `coro_elide_safe`；整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
-  现在没有事件循环，`run()` 一次 resume 就跑完。`co.Task(!T)`（任何错误）也行：类型实参里的 `!T` 解析成逻辑非，按类型解析时当 `!T`。
+  交给 `io.Group` / `io.future` / `Evented.run` 的任务在事件循环里跑（只占帧，等 IO 时挂起，[std.md](std.md) 第 3.3 节）；`run()` 就地跑完（里面 await 的操作在有栈协程里停协程、别处阻塞，不挂起帧）。`co.Task(!T)`（任何错误）也行：类型实参里的 `!T` 解析成逻辑非，按类型解析时当 `!T`。
 - **await 的约定（awaiter）**：用户 2026-12-10 定 IO 操作也能 await（任务里等 IO 只占帧，[std.md](std.md) 第 3.3 节）；约定照 C++20 的 awaiter 是自己定的。
   任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
   `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），

@@ -211,6 +211,7 @@ private:
         llvm::TimeTraceScope trace("parse", f->path);
         ModuleUnit u{parse(*f, lex(*f, D), fe_.arena, D), prefix_of(key, pkg, entry)};
         u.is_index = path::filename(file) == "index.bsl";
+        u.lazy = pkg != 0; // 依赖包（std 不是根包时也算）：按需检查，只查用到的函数
         fe_.units.push_back(std::move(u));
         fe_.unit_package.push_back(pkg);
         disk_.push_back(file);
@@ -813,19 +814,21 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     llvm::SmallString<256> cache(o.out_dir);
     path::append(cache, "cache");
-    llvm::TimeTraceScope trace_c("runtime and C sources");
-    if (!runtime_objects(tc, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
-        diag << "error: " << err << "\n";
-        return false;
-    }
     std::vector<std::string> link_args;
-    if (!c_sources(tc, fe, o.release, o.sanitize, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
-        diag << "error: " << err << "\n";
-        return false;
-    }
-    if (o.profile && !profiler_objects(tc, std::string(cache), obj_paths, link_args, &err)) { // Tracy 的客户端
-        diag << "error: " << err << "\n";
-        return false;
+    {
+        llvm::TimeTraceScope trace_c("runtime and C sources"); // 只包这一段（以前一直包到链接完，链接的时间算到了它头上）
+        if (!runtime_objects(tc, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
+            diag << "error: " << err << "\n";
+            return false;
+        }
+        if (!c_sources(tc, fe, o.release, o.sanitize, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
+            diag << "error: " << err << "\n";
+            return false;
+        }
+        if (o.profile && !profiler_objects(tc, std::string(cache), obj_paths, link_args, &err)) { // Tracy 的客户端
+            diag << "error: " << err << "\n";
+            return false;
+        }
     }
     if (o.exe.empty()) {
         llvm::SmallString<256> e(o.out_dir);
@@ -846,6 +849,10 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 #else
         link_args.push_back("-rdynamic");
 #endif
+    } else if (!o.coverage && o.entry != Entry::fuzz && !sanitize_flag(o.sanitize)) {
+        // 删掉没用到的函数和数据（一个函数一个段，target.cpp）。热重载不删：补丁以后可能用到任何一个；
+        // 插桩的不删：覆盖率的映射、消毒器登记的全局变量、libFuzzer 的计数没有别处引用，会被当成没用到的删掉（覆盖率的用例踩过）
+        link_args.push_back("-Wl,--gc-sections"); // debug 档的错误名字表没人引用，Windows 上会被删：格式化器先读调试信息里错误集的枚举名，表只当后备
     }
     std::string link_output;
     llvm::TimeTraceScope trace_link("link");

@@ -523,6 +523,8 @@ void Checker::resolve_signature(hir::Function *fn) {
         if (f->body && !isa<Unsupported>(f->body)) D.error("S002", f->body->span, "an extern function has no body");
     } else if (!f->body) {
         D.error("P001", f->name_span, "the function '" + f->name + "' needs a body");
+    } else if (W.units[unit_].lazy && !f->is_export && !fn_env_.count(fn) && !fn_self_.count(fn)) {
+        fn->body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
     } else {
         bodies_.push_back(fn);
     }

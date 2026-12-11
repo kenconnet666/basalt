@@ -18,7 +18,6 @@ Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Li
 import builtin;
 import std.mem;
 import std.collections.{List, HashMap};
-import std.io.{Io, File, FsError};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
 

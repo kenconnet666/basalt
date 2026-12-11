@@ -1,6 +1,8 @@
 //*
-一组并发跑的函数（std.md 第 3.3 节的任务组）：spawn 起、wait 等全部做完、cancel 取消还在跑的。搭在 Io 的 spawn / cancel / futex 上，
-阻塞版是一个函数一个线程、事件版是一个函数一个协程，同一段代码两边都能跑。
+一组并发跑的函数（std.md 第 3.3 节的任务组）：spawn 起、wait 等全部做完、cancel 取消还在跑的。搭在 Io 的 spawn / spawn_task /
+cancel / futex 上，阻塞版是一个函数一个线程、事件版是一个函数一个协程，同一段代码两边都能跑。
+交来的是 async fn（返回 co.Task）时当无栈任务跑：事件版交给循环、只占帧（任务里等 IO 用 await 能 await 的写法），阻塞版一个线程跑完。
+任务里等组、等 Future 用 await g.wait_op() / await fut.wait_op()（同步的 wait 会卡住循环）。
 
     var g = io.Group.init(fs, a);
     try g.spawn(load, .{ fs, "a.txt", &out[0] });     // 函数 + 参数元组（按值拷进去）
@@ -24,13 +26,13 @@ Future：一个并发跑的函数和它的返回值（含错误）。select 等�
     const body = try a.wait();                         // wait 拿结果、放掉 Future（每个都要 wait 一次）
     _ = b.wait() catch {};
 
-还没做：结构化的 try g.group(…) |g| { … } 写法、阻塞版的取消。
+还没做：结构化的 try g.group(…) |g| { … } 写法；任务里的 select、with_timeout。
 *//
 
 import std.mem;
 import std.time;
+import std.co;
 import std.collections.{List};
-import std.io.{Io, SpawnError};
 
 const no_slot: usize = 0xFFFFFFFFFFFFFFFF;
 
@@ -45,30 +47,50 @@ pub const Group = struct {
         return .{ .io = io, .a = a, .pending = 0, .units = .{}, .canceled = false };
     }
 
-    // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）
+    // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void；是 async fn 时返回 co.Task(void)，当无栈任务跑
     pub fn spawn(self: *Group, f: $F, args: $A) SpawnError!void {
-        if (#return_type(F) != void) #compile_error("io.Group.spawn: the function must return void (results and errors: Future, not done yet)");
-        const job = mem.create(self.a, Job(F, A)) catch return error.out_of_memory;
-        job.f = f;
-        job.args = args;
-        job.g = self;
-        job.slot = no_slot;
-        _ = #atomic_rmw(&self.pending, .add, 1, .acq_rel);
-        if (self.io.spawn(Job(F, A).entry, job)) |unit| {
-            // 有句柄的（事件版）：协程还没跑，记下它在哪一格（单线程，不会和它自己清那一格撞上）
-            if (unit) |u| {
-                var recorded = true;
-                self.units.push(self.a, u) catch {
-                    recorded = false; // 记不下就取消不了它，照样跑
-                };
-                if (recorded) job.slot = self.units.items.len - 1;
-                if (self.canceled) self.io.cancel(u);
+        if (comptime co.is_task(#return_type(F))) {
+            if (co.TaskOutput(#return_type(F)) != void) #compile_error("io.Group.spawn: the task must return void (results and errors: Future)");
+            const tj = mem.create(self.a, TaskJob(#return_type(F))) catch return error.out_of_memory;
+            tj.task = #call(f, args);
+            tj.g = self;
+            tj.slot = no_slot;
+            _ = #atomic_rmw(&self.pending, .add, 1, .acq_rel);
+            if (self.io.spawn_task(tj.task.handle, TaskJob(#return_type(F)).done, tj)) |unit| {
+                self.record(unit, &tj.slot);
+            } else |e| {
+                _ = #atomic_rmw(&self.pending, .sub, 1, .acq_rel);
+                tj.task.deinit();
+                mem.destroy(self.a, tj);
+                return e;
             }
-        } else |e| {
-            _ = #atomic_rmw(&self.pending, .sub, 1, .acq_rel);
-            mem.destroy(self.a, job);
-            return e;
+        } else {
+            if (#return_type(F) != void) #compile_error("io.Group.spawn: the function must return void (results and errors: Future)");
+            const job = mem.create(self.a, Job(F, A)) catch return error.out_of_memory;
+            job.f = f;
+            job.args = args;
+            job.g = self;
+            job.slot = no_slot;
+            _ = #atomic_rmw(&self.pending, .add, 1, .acq_rel);
+            if (self.io.spawn(Job(F, A).entry, job)) |unit| {
+                self.record(unit, &job.slot);
+            } else |e| {
+                _ = #atomic_rmw(&self.pending, .sub, 1, .acq_rel);
+                mem.destroy(self.a, job);
+                return e;
+            }
         }
+    }
+
+    // 有句柄的（事件版）：还没跑，记下它在哪一格（单线程，不会和它自己清那一格撞上）；记不下就取消不了它，照样跑
+    fn record(self: *Group, unit: ?*anyopaque, slot: *usize) void {
+        const u = unit orelse return;
+        var recorded = true;
+        self.units.push(self.a, u) catch {
+            recorded = false;
+        };
+        if (recorded) slot.* = self.units.items.len - 1;
+        if (self.canceled) self.io.cancel(u);
     }
 
     // 取消组里还在跑的（它们等的操作返回 error.canceled）；之后再 spawn 的也是取消了的
@@ -88,6 +110,23 @@ pub const Group = struct {
         }
         self.units.deinit(self.a);
     }
+
+    // 能 await 的 wait（任务里等组）
+    pub async fn wait_op(self: *Group) co.Task(void) {
+        while (true) {
+            const n = #atomic_load(&self.pending, .acquire);
+            if (n == 0) break;
+            await futex_wait_op(self.io, &self.pending, n);
+        }
+        self.units.deinit(self.a);
+    }
+
+    // 一个做完了：不再取消它（事件版，同一个线程）；计数减到 0 时叫醒 wait 的
+    fn finished(self: *Group, slot: usize) void {
+        if (slot != no_slot) self.units.items[slot] = null;
+        const io = self.io; // 计数减到 0 以后组可能马上就没了：先拿出来
+        if (#atomic_rmw(&self.pending, .sub, 1, .acq_rel) == 1) io.futex_wake(&self.pending, true);
+    }
 };
 
 // 交给 Io.spawn 的一块：函数、参数、属于哪个组、在组的哪一格
@@ -101,35 +140,75 @@ const Job(F: type, A: type) = struct {
         const self = p.? as *Self;
         #call(self.f, self.args);
         const g = self.g;
-        if (self.slot != no_slot) g.units.items[self.slot] = null; // 做完了：不再取消它（事件版，同一个线程）
-        const io = g.io; // 计数减到 0 以后组可能马上就没了：先拿出来
+        const slot = self.slot;
         mem.destroy(g.a, self);
-        if (#atomic_rmw(&g.pending, .sub, 1, .acq_rel) == 1) io.futex_wake(&g.pending, true);
+        g.finished(slot);
+    }
+};
+
+// 交给 Io.spawn_task 的一块：任务（它的帧）、属于哪个组、在组的哪一格。根帧做完时 Io 调 done
+const TaskJob(T: type) = struct {
+    task: T,
+    g: *Group,
+    slot: usize,
+
+    fn done(p: ?*anyopaque) void {
+        const self = p.? as *Self;
+        self.task.deinit();
+        const g = self.g;
+        const slot = self.slot;
+        mem.destroy(g.a, self);
+        g.finished(slot);
     }
 };
 
 // ---------------------------------------------------------------- Future / select
 
-// 一个并发跑的 f(args…) 和它的返回值。由 io.future 起，wait 一次拿结果（同时放掉它）。
-// done：0 在跑、1 结果好了（做完的那边还在叫人）、2 做完的那边不再碰它了（wait 等到 2 才放）
+// f 的结果：async fn 是它的任务的结果，别的是返回值
+pub fn ResultOf(F: type) type {
+    if (comptime co.is_task(#return_type(F))) {
+        return co.TaskOutput(#return_type(F));
+    } else {
+        return #return_type(F);
+    }
+}
+
+//*
+一个并发跑的 f(args…) 和它的返回值。由 io.future 起，wait 一次拿结果（同时放掉它）。f 是 async fn 时当无栈任务跑（结果是任务的结果）。
+done：0 在跑、1 结果好了（做完的那边还在叫人）、2 做完的那边不再碰它了（wait 等到 2 才放）
+*//
 pub const Future(F: type, A: type) = struct {
     f: F,
     args: A,
-    result: #return_type(F),
+    result: ResultOf(F),
     done: u32,
     io: Io,
     a: mem.Allocator,
-    unit: ?*anyopaque, // 事件版的协程（取消用）；阻塞版是空
+    unit: ?*anyopaque, // 事件版的协程 / 任务单元（取消用）；阻塞版是空
+    frame: ?*anyopaque, // 是任务时：它的帧（做完时取了结果放掉）
     notify: ?*SelectWord, // 正在 select 它的：做完时叫一声
 
     fn entry(p: ?*anyopaque) void {
         const self = p.? as *Self;
-        if (#return_type(F) == void) {
+        if (ResultOf(F) == void) {
             #call(self.f, self.args);
         } else {
             self.result = #call(self.f, self.args);
         }
-        self.unit = null; // 事件版的协程做完就销毁了：之后 cancel 不再碰它
+        self.finished();
+    }
+
+    fn task_done(p: ?*anyopaque) void {
+        const self = p.? as *Self;
+        const h = self.frame.?;
+        if (ResultOf(F) != void) self.result = #coro_promise(h, co.TaskPromise(ResultOf(F))).result;
+        #coro_destroy(h);
+        self.frame = null;
+        self.finished();
+    }
+
+    fn finished(self: *Self) void {
+        self.unit = null; // 事件版的协程、任务单元做完就收掉了：之后 cancel 不再碰它
         #atomic_store(&self.done, 1, .seq_cst);
         if (#atomic_rmw(&self.notify, .xchg, null, .seq_cst)) |w| w.signal(self.io); // 拿到指针的一方持有一份引用
         const io = self.io;
@@ -138,11 +217,23 @@ pub const Future(F: type, A: type) = struct {
     }
 
     // 等它做完、拿返回值，放掉 Future（之后不能再用）
-    pub fn wait(self: *Self) #return_type(F) {
+    pub fn wait(self: *Self) ResultOf(F) {
         while (true) {
             const d = #atomic_load(&self.done, .acquire);
             if (d == 2) break;
             self.io.futex_wait(&self.done, d);
+        }
+        const r = self.result;
+        mem.destroy(self.a, self);
+        return r;
+    }
+
+    // 能 await 的 wait（任务里等它）
+    pub async fn wait_op(self: *Self) co.Task(ResultOf(F)) {
+        while (true) {
+            const d = #atomic_load(&self.done, .acquire);
+            if (d == 2) break;
+            await futex_wait_op(self.io, &self.done, d);
         }
         const r = self.result;
         mem.destroy(self.a, self);
@@ -165,7 +256,7 @@ pub const Future(F: type, A: type) = struct {
     }
 };
 
-// 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程），返回它的 Future（从 a 分配，wait 时放）
+// 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程；async fn 当无栈任务跑），返回它的 Future（从 a 分配，wait 时放）
 pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) SpawnError!*Future(F, A) {
     const fut = mem.create(a, Future(F, A)) catch return error.out_of_memory;
     fut.f = f;
@@ -174,12 +265,25 @@ pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) SpawnError!*Future(F, A
     fut.io = io;
     fut.a = a;
     fut.unit = null;
+    fut.frame = null;
     fut.notify = null;
-    if (io.spawn(Future(F, A).entry, fut)) |unit| {
-        fut.unit = unit;
-    } else |e| {
-        mem.destroy(a, fut);
-        return e;
+    if (comptime co.is_task(#return_type(F))) {
+        var t = #call(f, args);
+        fut.frame = t.handle;
+        if (io.spawn_task(t.handle, Future(F, A).task_done, fut)) |unit| {
+            fut.unit = unit;
+        } else |e| {
+            t.deinit();
+            mem.destroy(a, fut);
+            return e;
+        }
+    } else {
+        if (io.spawn(Future(F, A).entry, fut)) |unit| {
+            fut.unit = unit;
+        } else |e| {
+            mem.destroy(a, fut);
+            return e;
+        }
     }
     return fut;
 }

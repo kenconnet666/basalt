@@ -17,6 +17,7 @@ import std.mem;
 import std.time;
 import std.sync;
 import std.thread;
+import std.co;
 import std.collections;
 
 pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };
@@ -49,6 +50,28 @@ pub const File = struct {
         while (done < data.len) done += try io.write(self, data[done..]);
     }
 
+    // 能 await 的写法（任务里用：const n = try await f.read_op(io, &buf)）
+    pub fn read_op(self: File, io: Io, buf: []u8) Pending(FsError!usize) {
+        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf = buf, .offset = no_offset } });
+    }
+
+    pub fn write_op(self: File, io: Io, data: []const u8) Pending(FsError!usize) {
+        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data = data, .offset = no_offset } });
+    }
+
+    pub fn read_at_op(self: File, io: Io, buf: []u8, offset: u64) Pending(FsError!usize) {
+        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf = buf, .offset = offset } });
+    }
+
+    pub fn write_at_op(self: File, io: Io, data: []const u8, offset: u64) Pending(FsError!usize) {
+        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data = data, .offset = offset } });
+    }
+
+    pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(FsError!void) {
+        var done: usize = 0;
+        while (done < data.len) done += try await self.write_op(io, data[done..]);
+    }
+
     pub fn close(self: File, io: Io) void {
         io.close(self);
     }
@@ -65,62 +88,328 @@ pub const DirEntry = struct {
     is_dir: bool,
 };
 
-// IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环 + 有栈协程）
+//*
+IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环，跑有栈协程和无栈任务）。
+要等的操作只有一个入口 submit（见 Op）：下面 read、sleep 这些同步的写法和能 await 的写法（pending、各类型的 _op）都经它。
+*//
 pub const Io = interface {
     fn open(self: *Self, path: []const u8, opts: OpenOptions) FsError!File;
     fn close(self: *Self, f: File) void;
-    // 读进 buf，返回读了几个（0 是读完了）
-    fn read(self: *Self, f: File, buf: []u8) FsError!usize;
-    // 写一些，返回写了几个
-    fn write(self: *Self, f: File, data: []const u8) FsError!usize;
-    fn read_at(self: *Self, f: File, buf: []u8, offset: u64) FsError!usize;
-    fn write_at(self: *Self, f: File, data: []const u8, offset: u64) FsError!usize;
-    fn stat(self: *Self, path: []const u8) FsError!Stat;
-    // 删文件或空目录
-    fn delete(self: *Self, path: []const u8) FsError!void;
-    // 改名（目标已经有了就换掉）
-    fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void;
-    fn make_dir(self: *Self, path: []const u8) FsError!void;
-    // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
-    fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry;
-    // 睡 d（被取消时提前醒、返回 error.canceled）
-    fn sleep(self: *Self, d: time.Duration) Canceled!void;
-    // 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个协程）；ctx 归调用方管，start 跑完以前别放。
-    // 返回取消它用的句柄（事件版是协程，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
+    // 交给它一个要等的操作：还在做（做完时叫醒 op.frame）返回 true；做完了（结果已经在 op.res 里）返回 false
+    fn submit(self: *Self, op: *Op) bool;
+    // 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个有栈协程）；ctx 归调用方管，start 跑完以前别放。
+    // 返回取消它用的句柄（事件版有，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
     fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque;
-    // 取消 spawn 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
+    // 跑一个无栈任务（frame 是还没开始的任务的帧）：事件版交给循环（一个任务单元，只占帧），阻塞版一个线程跑完；
+    // 根任务做完时调 done(ctx)（帧由它放）。返回取消用的句柄（同 spawn）
+    fn spawn_task(self: *Self, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque;
+    // 取消 spawn / spawn_task 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
     fn cancel(self: *Self, unit: *anyopaque) void;
-    // 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；阻塞版睡线程、事件版让出协程
-    fn futex_wait(self: *Self, addr: *const u32, expect: u32) void;
     // 叫醒等 addr 的（1 个或者全部）
     fn futex_wake(self: *Self, addr: *const u32, all: bool) void;
-    // 网络（net.bsl 的 TcpListener / TcpStream 经它们）
+    // 不用等的网络、监视、进程的操作（net.bsl、watch.bsl、process.bsl 经它们）
     fn tcp_listen(self: *Self, addr: Address) NetError!Socket;
-    fn tcp_accept(self: *Self, l: Socket) NetError!Socket;
-    fn tcp_connect(self: *Self, addr: Address) NetError!Socket;
-    // 收进 buf，返回收了几个（0 是对方关了）
-    fn sock_recv(self: *Self, s: Socket, buf: []u8) NetError!usize;
-    // 发一些，返回发了几个
-    fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize;
-    fn close_socket(self: *Self, s: Socket) void;
-    // 文件监视（watch.bsl）：打开句柄、读一批原始的变化（0 是系统的缓冲满了）；关用 close
-    fn watch_open(self: *Self, path: []const u8) FsError!i64;
-    fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) FsError!usize;
     fn local_listen(self: *Self, path: []const u8) NetError!Socket;
-    fn local_accept(self: *Self, l: Socket) NetError!Socket;
-    fn local_connect(self: *Self, path: []const u8) NetError!Socket;
     fn udp_bind(self: *Self, addr: Address) NetError!Socket;
-    fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) NetError!usize;
-    fn udp_recv_from(self: *Self, s: Socket, buf: []u8) NetError!Datagram;
-    // 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出协程等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
-    fn call_blocking(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void;
-    // 起子进程（process.bsl；管道的父进程这头用上面的 read / write / close）
+    fn close_socket(self: *Self, s: Socket) void;
+    // 文件监视（watch.bsl）的句柄；关用 close
+    fn watch_open(self: *Self, path: []const u8) FsError!i64;
+    // 起子进程（process.bsl；管道的父进程这头用 read / write / close）
     fn process_spawn(self: *Self, cmd: *const Command) ProcessError!Child;
-    // 等子进程结束、收掉它，返回退出码（不响应取消）
-    fn process_wait(self: *Self, c: *Child) u32;
     // 结束子进程和它起的进程
     fn process_kill(self: *Self, c: *Child) void;
+
+    // ---- 要等的操作的同步写法（经 submit：事件版在协程里让出、阻塞版阻塞）
+
+    // 交一个操作、等它做完，给出结果
+    pub fn perform(self: *Self, req: Req) Res {
+        var op = Op{ .req = req };
+        _ = self.submit(&op);
+        return op.res;
+    }
+
+    // 读进 buf，返回读了几个（0 是读完了）
+    pub fn read(self: *Self, f: File, buf: []u8) FsError!usize {
+        return self.perform(.{ .read = .{ .f = f, .buf = buf, .offset = no_offset } }).n;
+    }
+
+    // 写一些，返回写了几个
+    pub fn write(self: *Self, f: File, data: []const u8) FsError!usize {
+        return self.perform(.{ .write = .{ .f = f, .data = data, .offset = no_offset } }).n;
+    }
+
+    pub fn read_at(self: *Self, f: File, buf: []u8, offset: u64) FsError!usize {
+        return self.perform(.{ .read = .{ .f = f, .buf = buf, .offset = offset } }).n;
+    }
+
+    pub fn write_at(self: *Self, f: File, data: []const u8, offset: u64) FsError!usize {
+        return self.perform(.{ .write = .{ .f = f, .data = data, .offset = offset } }).n;
+    }
+
+    // 下面几个没有异步的系统接口：事件版交给常驻线程（run_blocking），阻塞版就地做
+    pub fn stat(self: *Self, path: []const u8) FsError!Stat {
+        return run_blocking(self as Io, stat_path, .{path});
+    }
+
+    // 删文件或空目录
+    pub fn delete(self: *Self, path: []const u8) FsError!void {
+        return run_blocking(self as Io, delete_path, .{path});
+    }
+
+    // 改名（目标已经有了就换掉）
+    pub fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void {
+        return run_blocking(self as Io, rename_path, .{ from, to });
+    }
+
+    pub fn make_dir(self: *Self, path: []const u8) FsError!void {
+        return run_blocking(self as Io, make_dir_path, .{path});
+    }
+
+    // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
+    pub fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+        return run_blocking(self as Io, read_dir_path, .{ a, path });
+    }
+
+    // 睡 d（被取消时提前醒、返回 error.canceled）
+    pub fn sleep(self: *Self, d: time.Duration) Canceled!void {
+        if (self.perform(.{ .sleep = d }).is_canceled()) return error.canceled;
+    }
+
+    // 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；不响应取消
+    pub fn futex_wait(self: *Self, addr: *const u32, expect: u32) void {
+        _ = self.perform(.{ .futex_wait = .{ .addr = addr, .expect = expect } });
+    }
+
+    pub fn tcp_accept(self: *Self, l: Socket) NetError!Socket {
+        return self.perform(.{ .accept = l }).sock;
+    }
+
+    pub fn tcp_connect(self: *Self, addr: Address) NetError!Socket {
+        return self.perform(.{ .connect = addr }).sock;
+    }
+
+    // 收进 buf，返回收了几个（0 是对方关了）
+    pub fn sock_recv(self: *Self, s: Socket, buf: []u8) NetError!usize {
+        return self.perform(.{ .recv = .{ .s = s, .buf = buf } }).sent;
+    }
+
+    // 发一些，返回发了几个
+    pub fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize {
+        return self.perform(.{ .send = .{ .s = s, .data = data } }).sent;
+    }
+
+    pub fn local_accept(self: *Self, l: Socket) NetError!Socket {
+        return self.perform(.{ .local_accept = l }).sock;
+    }
+
+    pub fn local_connect(self: *Self, path: []const u8) NetError!Socket {
+        return self.perform(.{ .local_connect = path }).sock;
+    }
+
+    pub fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) NetError!usize {
+        return self.perform(.{ .send_to = .{ .s = s, .data = data, .to = to } }).sent;
+    }
+
+    pub fn udp_recv_from(self: *Self, s: Socket, buf: []u8) NetError!Datagram {
+        return self.perform(.{ .recv_from = .{ .s = s, .buf = buf } }).dgram;
+    }
+
+    // 读一批原始的文件变化（0 是系统的缓冲满了）
+    pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) FsError!usize {
+        return self.perform(.{ .watch_read = .{ .h = h, .buf = buf, .recursive = recursive } }).n;
+    }
+
+    // 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
+    pub fn call_blocking(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
+        _ = self.perform(.{ .call = .{ .start = start, .ctx = ctx } });
+    }
+
+    // 等子进程结束、收掉它，返回退出码（不响应取消）
+    pub fn process_wait(self: *Self, c: *Child) u32 {
+        return self.perform(.{ .process_wait = c }).exit;
+    }
 };
+
+// ---------------------------------------------------------------- 操作
+
+//*
+一个要等的 IO 操作：要做什么、做完的结果、谁 await 它、实现私用的一块。Io.submit 收它：
+- frame 是空（同步的写法 io.read 这些）：在调用的地方等完——事件版在协程里让出、不在协程里阻塞地做；阻塞版直接做；
+- frame 是无栈协程的帧（await 一个 Pending 时它的 await_suspend 填）：事件版在它的循环跑的任务里时交给系统、返回 true，
+  做完时把这个帧放回就绪队列；别处（有栈协程里、循环外、阻塞版）照同步的做、返回 false（不挂起）。
+所以能 await 的写法在哪都能用：循环里的任务挂起帧、有栈协程里停协程、别处阻塞。Op 等完以前不能挪（OVERLAPPED 这些在 sys 里）
+*//
+pub const Op = struct {
+    req: Req,
+    res: Res = .done,
+    frame: ?*anyopaque = null,
+    sys: OpSys = undefined,
+};
+
+// 顺序读写：接着文件的位置（不给偏移）
+pub const no_offset: u64 = 0xFFFFFFFFFFFFFFFF;
+
+pub const Req = union(enum) {
+    sleep: time.Duration,
+    futex_wait: FutexReq,
+    read: ReadReq, // 偏移是 no_offset 时顺序读
+    write: WriteReq,
+    accept: Socket, // TCP
+    connect: Address,
+    recv: RecvReq,
+    send: SendReq,
+    local_accept: Socket,
+    local_connect: []const u8,
+    send_to: SendToReq,
+    recv_from: RecvReq,
+    watch_read: WatchReq,
+    process_wait: *Child,
+    call: CallReq, // 交给另一个线程跑 start(ctx)
+};
+
+pub const FutexReq = struct { addr: *const u32, expect: u32 };
+pub const ReadReq = struct { f: File, buf: []u8, offset: u64 };
+pub const WriteReq = struct { f: File, data: []const u8, offset: u64 };
+pub const RecvReq = struct { s: Socket, buf: []u8 };
+pub const SendReq = struct { s: Socket, data: []const u8 };
+pub const SendToReq = struct { s: Socket, data: []const u8, to: Address };
+pub const WatchReq = struct { h: i64, buf: []u8, recursive: bool };
+pub const CallReq = struct { start: *fn (?*anyopaque) void, ctx: ?*anyopaque };
+
+pub const Res = union(enum) {
+    done, // 没有结果的（futex_wait、call）、睡够了
+    canceled, // 睡的时候被取消了
+    n: FsError!usize, // 文件的读写、watch_read
+    sent: NetError!usize, // 套接字的收发
+    sock: NetError!Socket, // accept / connect
+    dgram: NetError!Datagram,
+    exit: u32, // 子进程的退出码
+
+    pub fn is_canceled(self: Res) bool {
+        return switch (self) {
+            .canceled => true,
+            else => false,
+        };
+    }
+};
+
+// 实现私用的一块（事件版的 EvOp 放在这：OVERLAPPED、叫醒谁、地址的缓冲）
+pub const OpSys = struct { words: [56]u64 };
+
+// await 一个操作：await_suspend 填上自己的帧交给 Io，await_resume 按 R 取结果（R 是同步写法的返回类型）
+pub const Pending(R: type) = struct {
+    io: Io,
+    op: Op,
+
+    pub fn await_suspend(self: *Self, h: *anyopaque) bool {
+        self.op.frame = h;
+        return self.io.submit(&self.op);
+    }
+
+    pub fn await_resume(self: *Self) R {
+        const r = self.op.res;
+        if (R == Canceled!void) {
+            if (r.is_canceled()) return error.canceled;
+            return;
+        } else if (R == FsError!usize) {
+            return r.n;
+        } else if (R == NetError!usize) {
+            return r.sent;
+        } else if (R == NetError!Socket) {
+            return r.sock;
+        } else if (R == NetError!TcpStream) {
+            return TcpStream{ .sock = try r.sock };
+        } else if (R == NetError!LocalStream) {
+            return LocalStream{ .sock = try r.sock };
+        } else if (R == NetError!Datagram) {
+            return r.dgram;
+        } else if (R == u32) {
+            return r.exit;
+        } else if (R == void) {
+            return;
+        } else {
+            #compile_error("io.Pending: no operation gives this type");
+        }
+    }
+};
+
+// 能 await 的一个操作：await io.pending(fs, FsError!usize, .{ .read = … })；平常用各类型的 _op（File.read_op、io.sleep_op……）
+pub fn pending(io: Io, R: type, req: Req) Pending(R) {
+    return .{ .io = io, .op = .{ .req = req } };
+}
+
+// 能 await 的 sleep
+pub fn sleep_op(io: Io, d: time.Duration) Pending(Canceled!void) {
+    return pending(io, Canceled!void, .{ .sleep = d });
+}
+
+// 能 await 的 futex_wait（io.Mutex 这些的 _op 版搭在它上面）
+pub fn futex_wait_op(io: Io, addr: *const u32, expect: u32) Pending(void) {
+    return pending(io, void, .{ .futex_wait = .{ .addr = addr, .expect = expect } });
+}
+
+// 能 await 的 run_blocking：f(args…) 交给另一个线程跑，任务挂起等它（事件版；别处就地跑）
+pub fn run_blocking_op(io: Io, f: $F, args: $A) BlockingPending(F, A) {
+    return .{ .io = io, .job = .{ .f = f, .args = args, .result = undefined }, .op = undefined };
+}
+
+pub const BlockingPending(F: type, A: type) = struct {
+    io: Io,
+    job: Blocked(F, A),
+    op: Op,
+
+    // job 的地址要是放进帧以后的这一份：交出去时再填 call
+    pub fn await_suspend(self: *Self, h: *anyopaque) bool {
+        self.op = .{ .req = .{ .call = .{ .start = Blocked(F, A).entry, .ctx = &self.job } }, .frame = h };
+        return self.io.submit(&self.op);
+    }
+
+    pub fn await_resume(self: *Self) #return_type(F) {
+        return self.job.result;
+    }
+};
+
+// 阻塞地做一个操作：阻塞版的 submit；事件版在循环外、交给常驻线程时也用
+pub fn do_blocking(req: Req) Res {
+    switch (req) {
+        .sleep => |d| {
+            sleep_thread(d);
+            return .done;
+        },
+        .futex_wait => |w| {
+            _ = sync.futex_wait(w.addr, w.expect, null);
+            return .done;
+        },
+        .read => |r| return .{ .n = if (r.offset == no_offset) read_sync(r.f, r.buf) else read_at_sync(r.f, r.buf, r.offset) },
+        .write => |w| return .{ .n = if (w.offset == no_offset) write_sync(w.f, w.data) else write_at_sync(w.f, w.data, w.offset) },
+        .accept => |l| return .{ .sock = tcp_accept_sync(l) },
+        .connect => |a| return .{ .sock = tcp_connect_sync(a) },
+        .recv => |r| return .{ .sent = recv_sync(r.s, r.buf) },
+        .send => |s| return .{ .sent = send_sync(s.s, s.data) },
+        .local_accept => |l| return .{ .sock = local_accept_sync(l) },
+        .local_connect => |p| return .{ .sock = local_connect_sync(p) },
+        .send_to => |s| return .{ .sent = send_to_sync(s.s, s.data, s.to) },
+        .recv_from => |r| return .{ .dgram = recv_from_sync(r.s, r.buf) },
+        .watch_read => |w| return .{ .n = watch_read_sync(w.h, w.buf, w.recursive) },
+        .process_wait => |c| return .{ .exit = wait_blocking(c) },
+        .call => |c| {
+            c.start(c.ctx);
+            return .done;
+        },
+    }
+}
+
+// 所在的单元被取消了时这个操作给的结果（futex_wait、call、process_wait 不响应取消，不会走到这）
+pub fn canceled_res(req: Req) Res {
+    return switch (req) {
+        .sleep => .canceled,
+        .read, .write, .watch_read => .{ .n = error.canceled },
+        .recv, .send, .send_to => .{ .sent = error.canceled },
+        .accept, .connect, .local_accept, .local_connect => .{ .sock = error.canceled },
+        .recv_from => .{ .dgram = error.canceled },
+        else => .done,
+    };
+}
 
 // ---------------------------------------------------------------- 在 Io 上的辅助
 
@@ -199,117 +488,14 @@ pub const Blocking = struct {
 
     pub fn close(self: *Blocking, f: File) void {
         _ = self;
-        if (builtin.os == .windows) {
-            _ = CloseHandle(#ptr_from_int(*anyopaque, f.handle as usize));
-        } else {
-            _ = close(f.handle as i32);
-        }
+        close_file(f);
     }
 
-    pub fn read(self: *Blocking, f: File, buf: []u8) FsError!usize {
+    // 就地做完（不会挂起）
+    pub fn submit(self: *Blocking, op: *Op) bool {
         _ = self;
-        if (builtin.os == .windows) {
-            var got: u32 = 0;
-            const n = #min(buf.len, 0x40000000) as u32;
-            if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, null) == 0) {
-                if (GetLastError() == 109) return 0; // ERROR_BROKEN_PIPE：管道的另一头关了，算读完
-                return error.read_failed;
-            }
-            return got as usize;
-        } else {
-            while (true) {
-                const n = read(f.handle as i32, buf.ptr, buf.len);
-                if (n >= 0) return n as usize;
-                if (errno() != 4) return error.read_failed;
-            }
-        }
-    }
-
-    pub fn write(self: *Blocking, f: File, data: []const u8) FsError!usize {
-        _ = self;
-        if (builtin.os == .windows) {
-            var put: u32 = 0;
-            const n = #min(data.len, 0x40000000) as u32;
-            if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, null) == 0) return win_write_error();
-            return put as usize;
-        } else {
-            while (true) {
-                const n = write(f.handle as i32, data.ptr, data.len);
-                if (n >= 0) return n as usize;
-                const e = errno();
-                if (e == 28) return error.no_space;
-                if (e != 4) return error.write_failed;
-            }
-        }
-    }
-
-    pub fn read_at(self: *Blocking, f: File, buf: []u8, offset: u64) FsError!usize {
-        _ = self;
-        if (builtin.os == .windows) {
-            var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
-            var got: u32 = 0;
-            const n = #min(buf.len, 0x40000000) as u32;
-            if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, &ov) == 0) {
-                if (GetLastError() == 38) return 0; // ERROR_HANDLE_EOF
-                return error.read_failed;
-            }
-            return got as usize;
-        } else {
-            while (true) {
-                const n = pread64(f.handle as i32, buf.ptr, buf.len, offset as i64);
-                if (n >= 0) return n as usize;
-                if (errno() != 4) return error.read_failed;
-            }
-        }
-    }
-
-    pub fn write_at(self: *Blocking, f: File, data: []const u8, offset: u64) FsError!usize {
-        _ = self;
-        if (builtin.os == .windows) {
-            var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
-            var put: u32 = 0;
-            const n = #min(data.len, 0x40000000) as u32;
-            if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, &ov) == 0) return win_write_error();
-            return put as usize;
-        } else {
-            while (true) {
-                const n = pwrite64(f.handle as i32, data.ptr, data.len, offset as i64);
-                if (n >= 0) return n as usize;
-                const e = errno();
-                if (e == 28) return error.no_space;
-                if (e != 4) return error.write_failed;
-            }
-        }
-    }
-
-    pub fn stat(self: *Blocking, path: []const u8) FsError!Stat {
-        _ = self;
-        return stat_path(path);
-    }
-
-    pub fn delete(self: *Blocking, path: []const u8) FsError!void {
-        _ = self;
-        return delete_path(path);
-    }
-
-    pub fn rename(self: *Blocking, from: []const u8, to: []const u8) FsError!void {
-        _ = self;
-        return rename_path(from, to);
-    }
-
-    pub fn make_dir(self: *Blocking, path: []const u8) FsError!void {
-        _ = self;
-        return make_dir_path(path);
-    }
-
-    pub fn read_dir(self: *Blocking, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
-        _ = self;
-        return read_dir_path(a, path);
-    }
-
-    pub fn sleep(self: *Blocking, d: time.Duration) Canceled!void {
-        _ = self;
-        sleep_thread(d);
+        op.res = do_blocking(op.req);
+        return false;
     }
 
     // 一个新线程（跑完自己收拾）；没有取消用的句柄
@@ -320,15 +506,18 @@ pub const Blocking = struct {
         return null;
     }
 
+    // 一个新线程把任务跑完：阻塞版里 await 一个操作就地做完、不挂起，一次恢复就跑到底
+    pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
+        _ = self;
+        var t = try thread.spawn(mem.gpa(), .{}, run_task, .{ frame, done, ctx });
+        t.detach();
+        return null;
+    }
+
     // 阻塞版不会拿到句柄（spawn 给的是空）
     pub fn cancel(self: *Blocking, unit: *anyopaque) void {
         _ = self;
         _ = unit;
-    }
-
-    pub fn futex_wait(self: *Blocking, addr: *const u32, expect: u32) void {
-        _ = self;
-        _ = sync.futex_wait(addr, expect, null);
     }
 
     pub fn futex_wake(self: *Blocking, addr: *const u32, all: bool) void {
@@ -341,24 +530,14 @@ pub const Blocking = struct {
         return tcp_listen_sync(addr);
     }
 
-    pub fn tcp_accept(self: *Blocking, l: Socket) NetError!Socket {
+    pub fn local_listen(self: *Blocking, path: []const u8) NetError!Socket {
         _ = self;
-        return tcp_accept_sync(l);
+        return local_listen_sync(path);
     }
 
-    pub fn tcp_connect(self: *Blocking, addr: Address) NetError!Socket {
+    pub fn udp_bind(self: *Blocking, addr: Address) NetError!Socket {
         _ = self;
-        return tcp_connect_sync(addr);
-    }
-
-    pub fn sock_recv(self: *Blocking, s: Socket, buf: []u8) NetError!usize {
-        _ = self;
-        return recv_sync(s, buf);
-    }
-
-    pub fn sock_send(self: *Blocking, s: Socket, data: []const u8) NetError!usize {
-        _ = self;
-        return send_sync(s, data);
+        return udp_bind_sync(addr);
     }
 
     pub fn close_socket(self: *Blocking, s: Socket) void {
@@ -371,54 +550,9 @@ pub const Blocking = struct {
         return watch_open_path(path, false);
     }
 
-    pub fn watch_read(self: *Blocking, h: i64, buf: []u8, recursive: bool) FsError!usize {
-        _ = self;
-        return watch_read_sync(h, buf, recursive);
-    }
-
-    pub fn local_listen(self: *Blocking, path: []const u8) NetError!Socket {
-        _ = self;
-        return local_listen_sync(path);
-    }
-
-    pub fn local_accept(self: *Blocking, l: Socket) NetError!Socket {
-        _ = self;
-        return local_accept_sync(l);
-    }
-
-    pub fn local_connect(self: *Blocking, path: []const u8) NetError!Socket {
-        _ = self;
-        return local_connect_sync(path);
-    }
-
-    pub fn udp_bind(self: *Blocking, addr: Address) NetError!Socket {
-        _ = self;
-        return udp_bind_sync(addr);
-    }
-
-    pub fn udp_send_to(self: *Blocking, s: Socket, data: []const u8, to: Address) NetError!usize {
-        _ = self;
-        return send_to_sync(s, data, to);
-    }
-
-    pub fn udp_recv_from(self: *Blocking, s: Socket, buf: []u8) NetError!Datagram {
-        _ = self;
-        return recv_from_sync(s, buf);
-    }
-
-    pub fn call_blocking(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
-        _ = self;
-        start(ctx);
-    }
-
     pub fn process_spawn(self: *Blocking, cmd: *const Command) ProcessError!Child {
         _ = self;
         return spawn_child(cmd, false);
-    }
-
-    pub fn process_wait(self: *Blocking, c: *Child) u32 {
-        _ = self;
-        return wait_blocking(c);
     }
 
     pub fn process_kill(self: *Blocking, c: *Child) void {
@@ -426,6 +560,12 @@ pub const Blocking = struct {
         kill_child(c);
     }
 };
+
+fn run_task(frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
+    #coro_resume(frame);
+    if (!#coro_done(frame)) #panic("io.Blocking: a task suspended on something that isn't an io operation");
+    done(ctx);
+}
 
 fn call_start(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
     start(ctx);
@@ -448,7 +588,87 @@ pub fn blocking() Io {
     return &blocking_state as Io;
 }
 
-// ---------------------------------------------------------------- 两个版本共用的同步实现（事件版的元数据操作暂时也在循环的线程上直接做）
+// ---------------------------------------------------------------- 两个版本共用的同步实现（事件版在循环外、交给常驻线程时也用）
+
+pub fn close_file(f: File) void {
+    if (builtin.os == .windows) {
+        _ = CloseHandle(#ptr_from_int(*anyopaque, f.handle as usize));
+    } else {
+        _ = close(f.handle as i32);
+    }
+}
+
+pub fn read_sync(f: File, buf: []u8) FsError!usize {
+    if (builtin.os == .windows) {
+        var got: u32 = 0;
+        const n = #min(buf.len, 0x40000000) as u32;
+        if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, null) == 0) {
+            if (GetLastError() == 109) return 0; // ERROR_BROKEN_PIPE：管道的另一头关了，算读完
+            return error.read_failed;
+        }
+        return got as usize;
+    } else {
+        while (true) {
+            const n = read(f.handle as i32, buf.ptr, buf.len);
+            if (n >= 0) return n as usize;
+            if (errno() != 4) return error.read_failed;
+        }
+    }
+}
+
+pub fn write_sync(f: File, data: []const u8) FsError!usize {
+    if (builtin.os == .windows) {
+        var put: u32 = 0;
+        const n = #min(data.len, 0x40000000) as u32;
+        if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, null) == 0) return win_write_error();
+        return put as usize;
+    } else {
+        while (true) {
+            const n = write(f.handle as i32, data.ptr, data.len);
+            if (n >= 0) return n as usize;
+            const e = errno();
+            if (e == 28) return error.no_space;
+            if (e != 4) return error.write_failed;
+        }
+    }
+}
+
+pub fn read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
+    if (builtin.os == .windows) {
+        var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
+        var got: u32 = 0;
+        const n = #min(buf.len, 0x40000000) as u32;
+        if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, &ov) == 0) {
+            if (GetLastError() == 38) return 0; // ERROR_HANDLE_EOF
+            return error.read_failed;
+        }
+        return got as usize;
+    } else {
+        while (true) {
+            const n = pread64(f.handle as i32, buf.ptr, buf.len, offset as i64);
+            if (n >= 0) return n as usize;
+            if (errno() != 4) return error.read_failed;
+        }
+    }
+}
+
+pub fn write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
+    if (builtin.os == .windows) {
+        var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
+        var put: u32 = 0;
+        const n = #min(data.len, 0x40000000) as u32;
+        if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, &ov) == 0) return win_write_error();
+        return put as usize;
+    } else {
+        while (true) {
+            const n = pwrite64(f.handle as i32, data.ptr, data.len, offset as i64);
+            if (n >= 0) return n as usize;
+            const e = errno();
+            if (e == 28) return error.no_space;
+            if (e != 4) return error.write_failed;
+        }
+    }
+}
 
 // 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
 pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {

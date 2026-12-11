@@ -57,6 +57,10 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::stri
     // ELF 的模块构造函数放 .init_array（同 clang）：默认的 .ctors 现在的 glibc 不跑，SanitizerCoverage 登记计数、
     // ASan 登记全局变量的构造函数在 Linux 上都没跑（第八批做模糊测试时查到的）
     opts.UseInitArray = true;
+    // 一个函数 / 一个全局变量一个段（同 clang 的 -ffunction-sections -fdata-sections）：链接时 --gc-sections 删掉没用到的，
+    // import 了整个 std.io 也只链用到的（build.md 第 1 节）
+    opts.FunctionSections = true;
+    opts.DataSections = true;
     // Broadwell 的 AVX2（AGENTS.md）：x86-64-v3，和编运行时的 -march 一样
     return std::unique_ptr<llvm::TargetMachine>(t->createTargetMachine(tt, target_cpu(), "", opts, llvm::Reloc::PIC_, std::nullopt,
                                                                        release ? llvm::CodeGenOptLevel::Default : llvm::CodeGenOptLevel::None));
@@ -184,6 +188,9 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
         unsigned before = f.getInstructionCount();
         const llvm::Function *g = twice->getFunction(f.getName());
         unsigned after = g && !g->isDeclaration() ? g->getInstructionCount() : 0;
+        // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
+        // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
+        if (after == 0 && !f.use_empty()) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、
         // 阶段先后的小便宜（std.hash.crc32 再省 6%）；漏了 pass 的会省一大截
         if (after < before && (u64)(before - after) * 10 > before)

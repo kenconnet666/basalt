@@ -18,7 +18,8 @@
 同一个线程不加锁；LLVM 能证明不逃出调用方时把分配消掉；紧跟着调用就 await 的子任务，帧放进等它的任务的帧）。
 边界：一个生成器 / 任务只有一个主人（不要复制以后两边都用）；await / run() 以后任务就放掉了；next() 到 null 以后再 next() 还是 null；
 销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 defer / scope 的释放。
-现在没有事件循环：任务里没有真正要等的东西，run() 一次 resume 就跑完（里面的 await 一个接一个跑）。
+任务里等 IO：await 能 await 的写法（f.read_op(io, buf)、io.sleep_op(io, d)……，std.io）。交给 io.Group / io.future / Evented.run
+跑的任务在事件版 Io 的循环里只占帧（等的时候挂起）；run() 就地跑完（在有栈协程里停协程、别处阻塞）。
 
 有栈的：普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；C 回调里挂起）。
 
@@ -38,7 +39,7 @@
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
     async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
     for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
-还没做：任务交给事件版 Io 的循环（任务里等 IO）、co.all / any、结构化并发和取消（第七批接着做）。
+还没做：co.all / any、结构化并发和取消（第十批）。
 *//
 
 import std.mem;
@@ -77,6 +78,21 @@ pub const Gen(T: type) = struct {
     }
 };
 
+// T 是不是任务（co.Task(X)：有句柄字段、有 run）。io.Group / io.future / Evented.run 收 async fn 时靠它分开写：
+// 条件里写 comptime co.is_task(T)（编译期算，另一支不查）
+pub fn is_task(T: type) bool {
+    if (#type_kind(T) == .struct_) {
+        return #has_field(T, "handle") and #has_method(T, "run");
+    } else {
+        return false;
+    }
+}
+
+// 任务的结果类型（co.Task(X) 的 X）
+pub fn TaskOutput(T: type) type {
+    return T.Output;
+}
+
 // 任务的 promise（编译器认的布局：字段 0 是结果、字段 1 是等它的协程）
 pub const TaskPromise(T: type) = struct {
     result: T,
@@ -91,11 +107,12 @@ pub const Task(T: type) = struct {
     pub const Output = T;
     pub const Promise = TaskPromise(T);
 
-    // 不在 async fn 里时：跑完它、拿结果、放掉帧（async fn 里写 await t）
+    // 不在 async fn 里时：就地跑完它、拿结果、放掉帧（async fn 里写 await t）。里面 await 的 IO 操作在有栈协程里停协程、
+    // 别处阻塞地做，都不挂起帧；要并发地跑交给 io.Group / io.future
     @releases
     pub fn run(self: *Self) T {
         #coro_resume(self.handle);
-        if (!#coro_done(self.handle)) #panic("co.Task.run: the task waits for something to happen, and there's no event loop yet");
+        if (!#coro_done(self.handle)) #panic("co.Task.run: the task suspended on something only an event loop can resume (spawn it with io.Group / io.future instead)");
         defer #coro_destroy(self.handle);
         if (T == void) {
             return;
@@ -121,7 +138,7 @@ pub const Stream(T: type) = struct {
     pub const Item = T;
     pub const Promise = TaskPromise(T);
 
-    // 不在 async fn 里：跑到下一个 yield、给出那个值；做完了是 null（现在没有事件循环：里面的 await 一个接一个跑）
+    // 不在 async fn 里：跑到下一个 yield、给出那个值；做完了是 null（同 Task.run：里面的 await 就地做完）
     pub fn next(self: *Self) ?T {
         if (#coro_done(self.handle)) return null;
         #coro_resume(self.handle);

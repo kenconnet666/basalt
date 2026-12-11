@@ -65,7 +65,12 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 - **名字前缀**：包名 + 模块的路径，用 `_` 连起来（`std/mem.bsl` 的 `copy` → `std_mem_copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"` → `eng_render_Mesh`。
 - **头文件只放声明**（类型、函数签名、`extern` 的全局变量），不放函数体：只改函数体时头文件不变，依赖它的模块不用重编。`inline fn`、泛型实例在使用方展开，改了它们使用方要重编。
 - 包内模块互相 import 时，生成的头文件靠前置声明（`typedef struct X X;`）解环；按值包含的结构体按依赖顺序排（按值互相包含本来就不可能）。
-- 编译加 `-ffunction-sections -fdata-sections`，链接时 `--gc-sections` / `/OPT:REF` 删掉没用到的函数：import 了整个 std 也只链用到的。
+- 生成时一个函数、一个全局变量一个段（LLVM 的 `FunctionSections` / `DataSections`，同 clang 的 `-ffunction-sections -fdata-sections`），链接加 `--gc-sections` 删掉没用到的：
+  import 了整个 std 也只链用到的（`import std.io` 的 hello world，Windows：debug 档 335 KB → 22.5 KB，release 档 44.5 KB → 22 KB；2026-12-11 量）。热重载编的不删（补丁以后可能用到任何一个）；插桩的（覆盖率、消毒器、模糊测试）也不删：覆盖率的映射这些段没有别处引用，会被当成没用到的删掉。
+  按需检查（用户 2026-12-11 定）：根包的函数都查、都生成；依赖包（std 和别的包）里声明的只定签名，从根包走得到的才查体、才生成
+  （`sema/check/reach.cpp`：每查完一个要生成的体就走一遍它引用的函数；泛型本来就只生成用到的实例）。没用到的依赖包函数里的错不报——
+  std 自己的完整性由 std 当根包时的检查和用例保证。每个模块一个目标文件、按内容缓存（每个项目一份）：同一个 hello world 再编一次 1.2 s → 0.97 s，
+  剩下的大头是链接（约 0.4 s，含 PDB）和读、解析（约 0.3 s）。
 - C 头文件当模块：`package.jsonc` 的 `"c"` 的 `"modules"` 起名，`import sqlite;` 照样写（syntax.md 第 17 节）。
 
 ## 2. 包

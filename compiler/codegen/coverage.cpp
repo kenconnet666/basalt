@@ -217,6 +217,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
         unsigned total = 0, hit = 0;
         std::vector<unsigned> missed;
         lcov += "TN:\nSF:" + file + "\n";
+        if (data.begin() != data.end()) // getLineCoverageStats 要至少一段（空的取 begin() 就崩）：没有映射的文件算 0 行
         for (const cov::LineCoverageStats &s : cov::getLineCoverageStats(data)) {
             unsigned line = s.getLine();
             if (!s.isMapped() || line == 0 || line > code.size() || !code[line - 1]) continue;

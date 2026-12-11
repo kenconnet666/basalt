@@ -103,6 +103,9 @@ struct World {
         u32 begin, end, kinds;
     };
     std::map<u32, std::vector<Allow>> allows;
+    // 按需检查（reach.cpp）：走过引用的函数体、全局变量的初值
+    llvm::DenseSet<const hir::Function *> reached;
+    llvm::DenseSet<const hir::Global *> reached_globals;
 };
 
 class Checker {
@@ -116,6 +119,10 @@ public:
     // 所以 check() 反复调到哪个模块都没有新的；返回这次查了没有
     bool check_bodies();
     void finish();
+    // 按需检查（reach.cpp）：用到了 fn（还没查体的排进它模块的队列）；走一遍查好的体，它用到的都 want
+    void want(hir::Function *fn);
+    void reach(hir::Function *fn);
+    void reach_globals();
     // 入口模块的 main
     void find_main();
 
@@ -428,6 +435,8 @@ private:
     hir::Local *hidden_local(StringRef name, Type *type, Span span, bool is_mut);
     void check_body(hir::Function *fn);
     void check_body_inner(hir::Function *fn);
+    void reach_stmt(hir::Stmt *s);
+    void reach_expr(hir::Expr *e);
     void check_test(hir::Function *fn, const TestDecl *t, size_t index);
     u32 table_case(hir::Function *fn, const For *f, hir::Block *body);
     void finish_body(hir::Function *fn, Span body_span, StringRef name);

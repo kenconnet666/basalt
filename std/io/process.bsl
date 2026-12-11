@@ -19,7 +19,6 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 import builtin;
 import std.mem;
 import std.collections.{List};
-import std.io.{Io, File, Group};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
 pub const Stdio = enum { inherit, pipe, ignore };
@@ -50,6 +49,15 @@ pub const Child = struct {
             self.stdin = null;
         }
         return io.process_wait(self);
+    }
+
+    // 能 await 的 wait（任务里用；先关掉 stdin 的管道）
+    pub fn wait_op(self: *Child, io: Io) Pending(u32) {
+        if (self.stdin) |f| {
+            io.close(f);
+            self.stdin = null;
+        }
+        return pending(io, u32, .{ .process_wait = self });
     }
 
     // 结束它和它起的进程（不等：之后还要 wait 收尾）

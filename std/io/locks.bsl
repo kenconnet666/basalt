@@ -17,7 +17,6 @@
 *//
 
 import std.mem;
-import std.io.{Io};
 
 const unlocked: u32 = 0;
 const locked: u32 = 1;

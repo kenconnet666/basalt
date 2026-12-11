@@ -3,7 +3,8 @@
 #   切片 []T / [:0]T：{ ptr, len }——[]u8 显示成字符串，别的按元素展开（最多 10000 个）
 #   可选 ?T：{ value, has }——没有值显示 null，有值显示值；?*T 是指针，空的显示 null（DWARF 里指针类型带名字；
 #     CodeView 的指针类型没有名字，Windows 上认不出来，照常显示 0x0）
-#   错误联合 E!T：{ value, err }——出错显示 error.名字（名字从程序里的 bs_debug_error_names 读），没出错显示值；E!void 只有编号
+#   错误联合 E!T：{ value, err }——出错显示 error.名字（错误集在调试信息里是枚举，直接读枚举名；读不到时查程序里的
+#     bs_debug_error_names，它没人引用、可能被链接器当成没用到的删掉），没出错显示值；E!void 就是错误的编号
 #   带标签的联合：{ tag, payload }——显示 .变体 = 值，只展开当前那一支
 import lldb
 
@@ -164,15 +165,21 @@ def _error_name(valobj, code):
     return "error." + name if err.Success() and name else "error #%d" % code
 
 
+# 错误集是枚举（成员叫 error.名字）：直接给枚举名；不是时是空
+def _enum_error_name(v):
+    s = v.GetValue()
+    return s if s and s.startswith("error.") else None
+
+
 def error_union_summary(valobj, _dict):
     v = _raw(valobj)
     err = v.GetChildMemberWithName("err")
     if not err.IsValid():  # E!void：就是错误编号
         code = v.GetValueAsUnsigned(0)
-        return "ok" if code == 0 else _error_name(v, code)
+        return "ok" if code == 0 else (_enum_error_name(v) or _error_name(v, code))
     code = err.GetValueAsUnsigned(0)
     if code:
-        return _error_name(v, code)
+        return _enum_error_name(err) or _error_name(v, code)
     val = v.GetChildMemberWithName("value")
     return val.GetSummary() or val.GetValue() or ""
 

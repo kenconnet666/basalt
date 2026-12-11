@@ -103,12 +103,21 @@ void Checker::resolve_decls() {
 // 所以 check() 反复调到哪个模块都没有新的；返回这次查了没有
 bool Checker::check_bodies() {
     bool any = next_body_ < bodies_.size() || !tests_checked_;
-    for (; next_body_ < bodies_.size(); next_body_++) check_body(bodies_[next_body_]);
+    auto drain = [&] {
+        for (; next_body_ < bodies_.size(); next_body_++) {
+            check_body(bodies_[next_body_]);
+            reach(bodies_[next_body_]); // 它用到的（依赖包里还没查的）排进各自的队列
+        }
+    };
+    drain();
     if (!tests_checked_) {
         tests_checked_ = true;
-        for (auto &[fn, decl, index] : tests_) check_test(fn, decl, index);
+        for (auto &[fn, decl, index] : tests_) {
+            check_test(fn, decl, index);
+            reach(fn);
+        }
         for (auto &[fn, decl] : ct_blocks_) run_comptime_block(fn, decl);
-        for (; next_body_ < bodies_.size(); next_body_++) check_body(bodies_[next_body_]);
+        drain();
     }
     return any;
 }
@@ -513,6 +522,11 @@ void Checker::resolve_symbol(Symbol &s) {
     if (s.state == Symbol::State::resolving) {
         // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
         if (s.kind == Symbol::Kind::type && s.type) return;
+        // import 的别名绕回来（a 经 index 的 import 用到 b，b 又经它用到 a）：再找一次目标，有没有环由目标自己的状态管
+        if (s.kind == Symbol::Kind::alias && s.unit != kNoUnit) {
+            s.target = W.mods[s.unit]->export_symbol(s.member, s.span, false, W.units[s.unit].prefix);
+            return;
+        }
         D.error("S015", s.decl->span, "this declaration depends on itself");
         return;
     }
@@ -686,7 +700,7 @@ using sema::World;
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}, {}};
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}, {}, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
@@ -704,6 +718,9 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
         llvm::TimeTraceScope trace("check bodies");
         for (bool more = true; more;) {
             more = false;
+            for (auto &m : w.mods) more |= m->check_bodies();
+            if (more || w.mods.empty()) continue;
+            w.mods[0]->reach_globals(); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
             for (auto &m : w.mods) more |= m->check_bodies();
         }
     }

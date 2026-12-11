@@ -73,6 +73,7 @@ struct Function {
     bool comptime_only = false; // 类型函数：只在检查时解释着跑，不生成
     bool sig_pending = false;   // 泛型类型实例的方法：还没用到，签名没定、不在 P.functions 里（Checker::method_of 用到时定）
     bool has_errors = false;    // 查函数体时报过错（编译期不跑它，免得连带再报）
+    bool body_pending = false;  // 依赖包里的函数还没人用到：体没查，生成时跳过（按需检查，sema/check/reach.cpp）
     // lambda 抓到的外层变量：上下文（params[0]）的第 j 个字段是 captured[j] 的地址（#fn_box 的是值）；调试信息按原名记
     std::vector<Local *> captured;
     bool captured_by_value = false;

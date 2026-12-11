@@ -406,8 +406,19 @@ c.resume();                                          // 跑到下一次让出或
   （不然“所有协程都在等”当成死锁）。
 - 阻塞版的取消不做了（2026-12-10 自己定的）：阻塞版给命令行工具和测试用（结果确定），要打断正在等的线程得在每个系统调用上配 CancelSynchronousIo / 信号，
   代价大、还打不断调进 C 库的；要取消、超时的代码用事件版（`with_timeout` 在阻塞版上照样等函数做完、报 timed_out）。
-- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；事件版的 stat / 删除 / 改名 / 建目录 / 读目录
-  在循环的线程上直接做；别的线程的 futex_wake 叫醒循环里等着的协程（run_blocking 的叫醒做了）；Windows 的计时器是毫秒级的、协程的栈一次提交全部。
+- **任务等 IO**（用户 2026-12-10 定：IO 操作也能 await，任务等的时候只占帧；做法是自己定的）：要等的操作是一个值 `io.Op`（要做什么 `Req`、
+  结果 `Res`、谁在等、实现私用的一块），`Io` 只有 `submit(op)` 一个等的入口；`io.read`、`sleep` 这些同步的写法成了接口上的普通方法（调用的地方不变），
+  经它等。能 await 的写法是 `Pending(R)`（awaiter，syntax.md 第 19.1 节）：`f.read_op(io, buf)` / `write_op` / `write_all_op`、套接字的 `read_op` /
+  `write_op` / `write_all_op`、`l.accept_op(io)`、`TcpStream.connect_op`、UDP 的 `send_to_op` / `recv_from_op`、`child.wait_op(io)`、`io.sleep_op`、
+  `io.futex_wait_op`、`io.run_blocking_op`、`g.wait_op()`、`fut.wait_op()`。同一个 `_op` 在哪都能 await：事件版循环跑的任务里挂起帧（完成时帧放回就绪队列），
+  有栈协程里停协程，别处（阻塞版、循环外）就地做完、不挂起。
+  事件版每种操作拆成 start（交给系统、挂计时器、记进 futex 的等待表、交给常驻线程）和 finish（在循环的线程上把系统的结果翻成 `op.res`），有栈协程和任务共用；
+  就绪队列里放的是“叫醒谁”（协程，或者任务停着的帧和它的任务单元）。`io.Group.spawn` / `io.future` / `Evented.run` 收 async fn 时起一个任务单元
+  （只占帧；取消、计数记在单元上），阻塞版一个任务一个线程跑完。任务里用同步的写法等会卡住整个循环：panic，要 await `_op`。
+  用例 `run/tasks_io`（事件版一万个任务同时睡、任务之间的 TCP、文件、`run_blocking_op`、任务里等组和 Future、取消；同一段代码跑在阻塞版上）、`run/awaiters`。
+  顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
+- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的、协程的栈一次提交全部；任务里的 `select`、
+  `with_timeout`、文件监视的 `_op`。
 
 能做的：
 

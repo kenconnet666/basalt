@@ -24,6 +24,8 @@ struct ModuleUnit {
     bool is_index = false;                                      // 文件夹的 index.bsl：能写 auto import
     std::vector<unsigned> siblings{};    // 同文件夹的别的模块（只在包里）：它们 pub 的不写 import 就能用
     std::vector<unsigned> index_chain{}; // 这个文件夹往上到包根各层的 index.bsl（近的先）：它们的 auto import 能用
+    // 依赖包（不是根包）的模块：按需检查，只查从根走得到的函数的体（sema/check/reach.cpp，build.md 第 1 节）
+    bool lazy = false;
 };
 
 // 名字是什么（LSP 的语义着色、补全的图标）
