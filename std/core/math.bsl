@@ -8,6 +8,7 @@
 （Vulkan / D3D12 / Metal / WebGPU 的裁剪空间，同 GLM 的 perspectiveRH_ZO / orthoRH_ZO；Vulkan 要的 y 翻转由用的人自己乘），角度是弧度。
 求逆、行列式用部分选主元的高斯-若尔当消元（N 是编译期的；比 4×4 的余子式展开慢一点，但稳、哪种大小都一样写）；
 主元小到 1e-12（相对矩阵里最大的元素）就当奇异，给 null / 0。三角函数是 #sin / #cos / #tan（底下是 libm）。
+四元数 Quat 是 Vec4 的 (x, y, z, w)（w 是实部，同 GLSL / glTF 的排法）；表示旋转时是单位长度的。
 *//
 
 pub const pi: f64 = 3.14159265358979323846;
@@ -236,4 +237,79 @@ pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) Mat4 {
     m[1, 3] = -dot(u, eye);
     m[2, 3] = dot(f, eye);
     return m;
+}
+
+// ---------------------------------------------------------------- 四元数
+
+pub const Quat = Vec4; // (x, y, z, w)
+
+pub const quat_identity = Quat{ 0, 0, 0, 1 };
+
+// 绕 axis（不用是单位长度）转 angle 弧度的旋转（同 rotation 的方向）
+pub fn quat_axis_angle(axis: Vec3, angle: f32) Quat {
+    const u = normalize(axis);
+    const s = #sin(angle / 2);
+    return .{ u[0] * s, u[1] * s, u[2] * s, #cos(angle / 2) };
+}
+
+// a * b：先转 b、再转 a（同矩阵相乘的先后）
+pub fn quat_mul(a: Quat, b: Quat) Quat {
+    return .{
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    };
+}
+
+pub fn quat_conjugate(q: Quat) Quat {
+    return .{ -q[0], -q[1], -q[2], q[3] };
+}
+
+pub fn quat_normalize(q: Quat) Quat {
+    const n = #sqrt(#reduce_add(q * q));
+    if (n == 0) return quat_identity;
+    return q * #splat(Quat, 1.0 / n);
+}
+
+// 用单位四元数转一个向量：v' = q v q*（展开成 t = 2 (u × v)，v' = v + w t + u × t）
+pub fn quat_rotate(q: Quat, v: Vec3) Vec3 {
+    const u = Vec3{ q[0], q[1], q[2] };
+    const t = cross(u, v) * #splat(Vec3, 2);
+    return v + t * #splat(Vec3, q[3]) + cross(u, t);
+}
+
+// 单位四元数 → 旋转矩阵
+pub fn quat_to_mat4(q: Quat) Mat4 {
+    const x = q[0];
+    const y = q[1];
+    const z = q[2];
+    const w = q[3];
+    var m = #identity(Mat4);
+    m[0, 0] = 1 - 2 * (y * y + z * z);
+    m[0, 1] = 2 * (x * y - w * z);
+    m[0, 2] = 2 * (x * z + w * y);
+    m[1, 0] = 2 * (x * y + w * z);
+    m[1, 1] = 1 - 2 * (x * x + z * z);
+    m[1, 2] = 2 * (y * z - w * x);
+    m[2, 0] = 2 * (x * z - w * y);
+    m[2, 1] = 2 * (y * z + w * x);
+    m[2, 2] = 1 - 2 * (x * x + y * y);
+    return m;
+}
+
+// 球面插值（t 从 0 到 1）：走短的那条弧；两个很接近时退成线性插值再单位化
+pub fn quat_slerp(a: Quat, b_in: Quat, t: f32) Quat {
+    var b = b_in;
+    var d = #reduce_add(a * b);
+    if (d < 0) { // 反过来的那个是同一个旋转：走短弧
+        b = -b;
+        d = -d;
+    }
+    if (d > 0.9995) return quat_normalize(a + (b - a) * #splat(Quat, t));
+    const theta = #acos(d);
+    const s = #sin(theta);
+    const wa = #sin((1 - t) * theta) / s;
+    const wb = #sin(t * theta) / s;
+    return a * #splat(Quat, wa) + b * #splat(Quat, wb);
 }

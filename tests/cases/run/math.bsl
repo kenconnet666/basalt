@@ -1,5 +1,5 @@
 // std.core.math（std.md 第 4 节）和初等函数的内建：#sin / #cos / #tan / #atan2 / #exp / #log / #pow（运行时、编译期、向量）；
-// 点积、叉积、单位化；行列式、求逆（逆乘回去是单位阵、奇异的给 null；?Mat4 这样的可选矩阵）；平移、缩放、旋转；透视、正交投影的深度落在 [0, 1]；look_at
+// 点积、叉积、单位化；行列式、求逆（逆乘回去是单位阵、奇异的给 null；?Mat4 这样的可选矩阵）；平移、缩放、旋转；透视、正交投影的深度落在 [0, 1]；look_at；四元数（旋转、相乘、转成矩阵、球面插值）
 // #output: builtins 0.479426 0.479426 0.540302 0.785398 1024 3 20.0855
 // #output: vec 32 0 0 1 1
 // #output: det -2 0 24
@@ -8,6 +8,7 @@
 // #output: perspective 0 1 0.5
 // #output: ortho -1 1 0 1
 // #output: look_at 0 0 0 | 0 0 -5
+// #output: quat 0 1 | -1 0 | 0 1 | 0.707 0.707
 // #release
 import std.core.io;
 import std.core.math;
@@ -73,4 +74,12 @@ pub fn main() void {
     const ve = view * math.Vec4{ 3, 4, 5, 1 };
     const vc = view * math.Vec4{ 3, 4, 0, 1 };
     io.println($"look_at {r(ve[0])} {r(ve[1])} {r(ve[2])} | {r(vc[0])} {r(vc[1])} {r(vc[2])}");
+
+    // 四元数：绕 z 转 90°（x → y）、转两次（x → -x）、和矩阵一样、球面插值一半是 45°
+    const q = math.quat_axis_angle(.{ 0, 0, 1 }, math.radians(90));
+    const qx = math.quat_rotate(q, .{ 1, 0, 0 });
+    const q2 = math.quat_rotate(math.quat_mul(q, q), .{ 1, 0, 0 });
+    const qm = math.quat_to_mat4(q) * math.Vec4{ 1, 0, 0, 1 };
+    const half = math.quat_rotate(math.quat_slerp(math.quat_identity, q, 0.5), .{ 1, 0, 0 });
+    io.println($"quat {r(qx[0])} {r(qx[1])} | {r(q2[0])} {r(q2[1])} | {r(qm[0])} {r(qm[1])} | {r(half[0])} {r(half[1])}");
 }
