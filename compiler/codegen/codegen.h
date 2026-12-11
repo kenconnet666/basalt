@@ -7,6 +7,7 @@
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Support/Program.h>
 #include <llvm/Target/TargetMachine.h>
 
 #include <set>
@@ -28,6 +29,9 @@ struct CodegenOptions {
     std::string profile;
     // basalt fuzz：跑哪个模糊测试块（Program::tests 的下标）；所有模块加 SanitizerCoverage（libFuzzer 要的插桩）
     unsigned fuzz_target = 0;
+    // basalt run --hot（syntax.md 第 20 节）：定义的函数入口前留 16 字节、入口留 2 字节的空指令（热重载线程改成跳到补丁），
+    // 函数和全局变量都是外部可见的（补丁按名字引用程序里没改的函数和原地的全局变量）
+    bool hot = false;
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp
@@ -83,8 +87,9 @@ struct Toolchain {
 };
 Toolchain find_toolchain(const char *argv0);
 // 运行时编成目标文件（按内容缓存在 cache_dir）；返回目标文件的路径
+// hot：basalt run --hot 的程序（编进热重载的线程，BS_HOT）
 bool runtime_objects(const Toolchain &tc, bool release, const std::string &cache_dir, std::vector<std::string> &out, std::string *error,
-                     Sanitizer sanitize = Sanitizer::none);
+                     Sanitizer sanitize = Sanitizer::none, bool hot = false);
 // 消毒器给 clang 的参数（编 C 和链接都加）；没有是空
 const char *sanitize_flag(Sanitizer s);
 // basalt fuzz 链上 libFuzzer 的参数（Linux 是 -fsanitize=fuzzer；mingw 的驱动不认，直接链工具链里的库）
@@ -96,5 +101,14 @@ std::string exe_suffix();
 // 几个线程同时用是安全的（ExecuteAndWait 带超时时不是：Unix 上靠进程级的 alarm）
 int run_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects,
                 unsigned timeout_s, std::string *err);
+// 起一个程序不等它（热重载的会话：程序跑着、编译器一边打补丁）；继承这个进程的环境和标准输入输出。
+// poll_process 看它结束没有：没结束是 nullopt，结束了是退出码（崩了是 -2，err 里是原因）
+struct ChildProcess {
+    llvm::sys::ProcessInfo pi;
+};
+bool start_process(llvm::StringRef program, llvm::ArrayRef<llvm::StringRef> args, ChildProcess &out, std::string *err,
+                   llvm::ArrayRef<std::optional<llvm::StringRef>> redirects = {});
+std::optional<int> poll_process(ChildProcess &c, std::string *err);
+void kill_process(ChildProcess &c);
 
 } // namespace bs

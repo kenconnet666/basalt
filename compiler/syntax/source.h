@@ -46,6 +46,7 @@ public:
     const SourceFile &add(std::string path, std::string text);
     const SourceFile *load(const std::string &path, std::string *error); // 读不到返回 nullptr
     const SourceFile &get(u32 id) const { return *files_[id - 1]; }
+    u32 count() const { return (u32)files_.size(); } // 编号是 1..count
 
 private:
     std::vector<std::unique_ptr<SourceFile>> files_;

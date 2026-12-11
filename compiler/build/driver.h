@@ -89,6 +89,12 @@ struct BuildOptions {
     Sanitizer sanitize = Sanitizer::none; // --sanitize=address / thread
     bool coverage = false; // --coverage：用户自己的包插覆盖率计数（第八批）
     std::string fuzz;      // basalt fuzz：名字里含这段的那个模糊测试块（为空：程序里只有一个时就是它）
+    // basalt run --hot（hot.cpp）：hot 是可打补丁的开发档（入口留补丁位、符号都导出、编进热重载的线程）。
+    // on_module 在每个模块优化完、出目标文件前在生成它的线程里调（记函数的指纹、改成补丁），返回 false 时这个模块不出目标文件；
+    // patch 不为空时出补丁：只链 on_module 留下的目标文件，链成 DLL / .so（路径就是 patch）、链到 exe 上，不编运行时和包里的 C
+    bool hot = false;
+    std::function<bool(unsigned module, llvm::Module &m)> on_module;
+    std::string patch;
 };
 
 // 编完跑的时候要的：--coverage 的 .profraw 和插了计数的源文件（coverage_path；报告只列它们），
@@ -97,10 +103,17 @@ struct BuildInfo {
     std::string profile;
     std::vector<std::string> coverage_sources;
     std::string fuzz_name, fuzz_corpus;
+    // 热重载要的：读进来的源文件（看它们变没变）、入口模块的 on_reload 的符号（没有是空）、错误表（变了就打不了补丁）、
+    // 包里的 C / C++ 源文件（不热重载，改了要重起）
+    std::vector<std::string> sources, c_sources;
+    std::string on_reload;
+    std::vector<std::string> error_names;
 };
 
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径，info 里是跑的时候要的
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info = nullptr);
+// basalt run --hot（hot.cpp）：编出可打补丁的程序、起来，存盘一次打一次补丁，直到程序结束；返回程序的退出码
+int run_hot(const Toolchain &tc, const BuildOptions &o, const std::vector<std::string> &args);
 // 模糊测试块的语料放在哪：包/fuzz/<名字>（文件名里不能有的字符换成 _）
 std::string fuzz_dir_name(StringRef name);
 // 跑 basalt fuzz 编出来的程序：corpus 交给 libFuzzer（新找到的输入写进去），出事的输入先写到 out_dir/fuzz/<名字>/、跑完拷进 corpus

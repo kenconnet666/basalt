@@ -14,8 +14,12 @@
 //   // #coverage             插覆盖率计数编，跑完的报告接在输出后面（// #output 对它）
 //   // #fuzz                 按 basalt fuzz 编，交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）：
 //                            找到崩溃是退出码 77，输出里有它的 panic
+//   // #hot: 旧 => 新        按 basalt run --hot 跑（起一个 basalt 子进程）：程序打出第一行以后，把用例文件的拷贝里的“旧”
+//                            换成“新”；可以写几行，一行是一次存盘（上一次的补丁打完、程序又多打了一行再改下一处）。
+//                            输出是程序的和 hot: 的说明
 // _ 开头的文件和目录是给别的用例 import 的模块，不单独跑；有 package.jsonc 的目录是一个包，只有它的 main.bsl 是用例（别的是包里的模块）。
 #include "build/driver.h"
+#include "cinterop/cinterop.h"
 
 #include "sema/check.h"
 
@@ -25,6 +29,8 @@
 #include <llvm/Support/Program.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 
 namespace bs {
 
@@ -52,7 +58,27 @@ struct CaseSpec {
     Sanitizer sanitize = Sanitizer::none; // // #sanitize: address / thread（thread 只在 Linux 跑）
     bool coverage = false;
     bool fuzz = false;
+    std::vector<std::pair<std::string, std::string>> hot_edits; // // #hot: 旧 => 新
 };
+
+// 旧 => 新（原样的文字，按 " => " 分开）
+bool parse_edit(StringRef d, std::pair<std::string, std::string> &out) {
+    auto [from, to] = d.trim().split(" => ");
+    if (from.empty() || to.empty()) return false;
+    out = {from.str(), to.str()};
+    return true;
+}
+
+// 改一处：第一个不在 // #hot 那几行里的 from
+void apply_edit(std::string &text, const std::pair<std::string, std::string> &e) {
+    for (size_t at = text.find(e.first); at != std::string::npos; at = text.find(e.first, at + 1)) {
+        size_t bol = text.rfind('\n', at);
+        bol = bol == std::string::npos ? 0 : bol + 1;
+        if (StringRef(text).substr(bol, at - bol).contains("// #hot")) continue;
+        text.replace(at, e.first.size(), e.second);
+        return;
+    }
+}
 
 CaseSpec parse_spec(const SourceFile &f) {
     CaseSpec spec;
@@ -83,6 +109,9 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.coverage = true;
         } else if (d == "fuzz") {
             spec.fuzz = true;
+        } else if (d.consume_front("hot:")) {
+            std::pair<std::string, std::string> e;
+            if (parse_edit(d, e)) spec.hot_edits.push_back(e);
         } else if (d.consume_front("batch:")) {
             d.trim().getAsInteger(10, spec.batch);
         } else if (d.consume_front("o2-again:")) {
@@ -148,6 +177,57 @@ bool in_package(StringRef p, StringRef root) {
 std::string read_all(StringRef p) {
     auto buf = llvm::MemoryBuffer::getFile(p);
     return buf ? (*buf)->getBuffer().str() : std::string();
+}
+
+// // #hot 的用例：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），等它结束（至多 2 分钟）
+bool run_hot_case(const std::string &file, const std::string &out_dir, const CaseSpec &spec, std::string &why) {
+    std::string dir = out_dir + "/hot-cases", copy = dir + "/" + path::filename(file).str();
+    fs::create_directories(dir);
+    std::string text = read_all(file);
+    if (!write_file_atomic(copy, llvm::ArrayRef<char>(text.data(), text.size()))) {
+        why += "  can't write " + copy + "\n";
+        return false;
+    }
+    static int anchor;
+    std::string self = fs::getMainExecutable(nullptr, &anchor), out = copy + ".stdout.txt", err = copy + ".stderr.txt";
+    std::optional<StringRef> redirects[] = {StringRef(""), StringRef(out), StringRef(err)};
+    std::string out_flag = "--out-dir=" + out_dir;
+    std::vector<StringRef> args = {self, "run", "--hot", out_flag, copy};
+    ChildProcess child;
+    std::string exec_err;
+    if (!start_process(self, args, child, &exec_err, redirects)) {
+        why += "  can't start " + self + ": " + exec_err + "\n";
+        return false;
+    }
+    size_t edits = 0;
+    std::optional<int> rc;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+    while (!(rc = poll_process(child, &exec_err))) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            kill_process(child);
+            rc = -2, exec_err = "timed out after 2 minutes";
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (edits == spec.hot_edits.size()) continue;
+        std::string printed = read_all(out);
+        if ((size_t)std::count(printed.begin(), printed.end(), '\n') <= edits) continue; // 程序还没多打一行
+        apply_edit(text, spec.hot_edits[edits++]);
+        write_file_atomic(copy, llvm::ArrayRef<char>(text.data(), text.size()));
+    }
+    std::string got = read_all(out) + read_all(err);
+    bool ok = true;
+    if (*rc != spec.exit_code) {
+        ok = false;
+        why += "  hot: exit code " + std::to_string(*rc) + ", want " + std::to_string(spec.exit_code) + (exec_err.empty() ? "" : " (" + exec_err + ")") + "\n";
+    }
+    for (const std::string &want : spec.outputs)
+        if (got.find(want) == std::string::npos) {
+            ok = false;
+            why += "  hot: output lacks: " + want + "\n";
+        }
+    if (!ok) why += "  --- output ---\n" + got + "  --------------\n";
+    return ok;
 }
 
 // 编出来跑，对退出码和输出
@@ -303,8 +383,12 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
             }
         } else if (category == "run") {
             std::string out_dir = cases_out(false);
-            ok = run_one(tc, file, out_dir, false, spec, why);
-            if (ok && spec.release) ok = run_one(tc, file, out_dir, true, spec, why);
+            if (!spec.hot_edits.empty()) {
+                ok = run_hot_case(file, out_dir, spec, why);
+            } else {
+                ok = run_one(tc, file, out_dir, false, spec, why);
+                if (ok && spec.release) ok = run_one(tc, file, out_dir, true, spec, why);
+            }
         } else {
             ok = false;
             why = "  unknown category '" + category.str() + "' (lex, syntax, sema, run)\n";

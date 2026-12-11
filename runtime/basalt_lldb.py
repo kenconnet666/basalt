@@ -1,0 +1,250 @@
+# basalt 的 lldb 格式化器（basalt debug 自动装；VS Code 的 CodeLLDB / lldb-dap 在 initCommands 里
+# command script import 这个文件）。按调试信息里的类型的样子认（编译器的 emit_ir 的 di_type 怎么记的）：
+#   切片 []T / [:0]T：{ ptr, len }——[]u8 显示成字符串，别的按元素展开（最多 10000 个）
+#   可选 ?T：{ value, has }——没有值显示 null，有值显示值；?*T 是指针，空的显示 null（DWARF 里指针类型带名字；
+#     CodeView 的指针类型没有名字，Windows 上认不出来，照常显示 0x0）
+#   错误联合 E!T：{ value, err }——出错显示 error.名字（名字从程序里的 bs_debug_error_names 读），没出错显示值；E!void 只有编号
+#   带标签的联合：{ tag, payload }——显示 .变体 = 值，只展开当前那一支
+import lldb
+
+CATEGORY = "basalt"
+MAX_STRING = 4096
+MAX_CHILDREN = 10000
+
+
+def _fields(t):
+    t = t.GetCanonicalType()
+    return [t.GetFieldAtIndex(i).GetName() for i in range(t.GetNumberOfFields())]
+
+
+def is_slice(t, _dict):
+    return t.GetName().startswith("[") and _fields(t) == ["ptr", "len"]
+
+
+def is_optional(t, _dict):
+    return t.GetName().startswith("?")
+
+
+def is_error_union(t, _dict):
+    name = t.GetName()
+    return "!" in name and (_fields(t) == ["value", "err"] or t.GetCanonicalType().GetTypeClass() == lldb.eTypeClassBuiltin)
+
+
+def is_union(t, _dict):
+    f = _fields(t)
+    return f in (["tag", "payload"], ["tag"]) and t.GetCanonicalType().GetFieldAtIndex(0).GetType().GetCanonicalType().GetTypeClass() == lldb.eTypeClassEnumeration
+
+
+def _raw(v):
+    return v.GetNonSyntheticValue()
+
+
+def _escape(s):
+    out = []
+    for c in s:
+        if c == '"' or c == "\\":
+            out.append("\\" + c)
+        elif c == "\n":
+            out.append("\\n")
+        elif c == "\t":
+            out.append("\\t")
+        elif ord(c) < 32:
+            out.append("\\x%02x" % ord(c))
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def _is_byte(t):
+    return t.GetCanonicalType().GetName() in ("u8", "unsigned char", "uint8_t") or t.GetName() == "u8"
+
+
+def slice_summary(valobj, _dict):
+    v = _raw(valobj)
+    ptr = v.GetChildMemberWithName("ptr")
+    n = v.GetChildMemberWithName("len").GetValueAsUnsigned(0)
+    if _is_byte(ptr.GetType().GetPointeeType()):
+        if n == 0:
+            return '""'
+        err = lldb.SBError()
+        data = v.GetProcess().ReadMemory(ptr.GetValueAsUnsigned(0), min(n, MAX_STRING), err)
+        if err.Fail():
+            return "len=%d <unreadable>" % n
+        return '"' + _escape(data.decode("utf-8", "replace")) + '"' + ("..." if n > MAX_STRING else "")
+    return "len=%d" % n
+
+
+class SliceProvider:
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        self.ptr = self.valobj.GetChildMemberWithName("ptr")
+        self.elem = self.ptr.GetType().GetPointeeType()
+        self.size = max(self.elem.GetByteSize(), 1)
+        n = self.valobj.GetChildMemberWithName("len").GetValueAsUnsigned(0)
+        self.len = 0 if _is_byte(self.elem) else min(n, MAX_CHILDREN)  # 字符串看摘要就够了
+        return False
+
+    def num_children(self):
+        return self.len
+
+    def has_children(self):
+        return self.len > 0
+
+    def get_child_index(self, name):
+        try:
+            return int(name.lstrip("[").rstrip("]"))
+        except ValueError:
+            return -1
+
+    def get_child_at_index(self, i):
+        if i < 0 or i >= self.len:
+            return None
+        return self.ptr.CreateChildAtOffset("[%d]" % i, i * self.size, self.elem)
+
+
+def optional_summary(valobj, _dict):
+    v = _raw(valobj)
+    has = v.GetChildMemberWithName("has")
+    if not has.IsValid():  # ?*T：可以为空的指针
+        return "null" if v.GetValueAsUnsigned(0) == 0 else None
+    if not has.GetValueAsUnsigned(0):
+        return "null"
+    val = v.GetChildMemberWithName("value")
+    return val.GetSummary() or val.GetValue() or ""
+
+
+class OptionalProvider:
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        has = self.valobj.GetChildMemberWithName("has")
+        self.value = self.valobj.GetChildMemberWithName("value") if has.IsValid() and has.GetValueAsUnsigned(0) else None
+        return False
+
+    def num_children(self):
+        return self.value.GetNumChildren() if self.value is not None else 0
+
+    def has_children(self):
+        return self.num_children() > 0
+
+    def get_child_index(self, name):
+        return self.value.GetIndexOfChildWithName(name) if self.value is not None else -1
+
+    def get_child_at_index(self, i):
+        return self.value.GetChildAtIndex(i) if self.value is not None else None
+
+
+# 错误名字表的地址：程序里的 bs_debug_error_names（指向按编号排的 C 字符串；它没有调试信息，按符号表找）
+def _error_table(target, process):
+    err = lldb.SBError()
+    for ctx in target.FindSymbols("bs_debug_error_names"):
+        addr = ctx.GetSymbol().GetStartAddress().GetLoadAddress(target)
+        if addr != lldb.LLDB_INVALID_ADDRESS:
+            table = process.ReadPointerFromMemory(addr, err)
+            if err.Success() and table:
+                return table
+    return 0
+
+
+def _error_name(valobj, code):
+    target, process = valobj.GetTarget(), valobj.GetProcess()
+    table = _error_table(target, process)
+    if not table:
+        return "error #%d" % code
+    err = lldb.SBError()
+    entry = process.ReadPointerFromMemory(table + 8 * code, err)
+    if err.Fail() or entry == 0:
+        return "error #%d" % code
+    name = process.ReadCStringFromMemory(entry, 256, err)
+    return "error." + name if err.Success() and name else "error #%d" % code
+
+
+def error_union_summary(valobj, _dict):
+    v = _raw(valobj)
+    err = v.GetChildMemberWithName("err")
+    if not err.IsValid():  # E!void：就是错误编号
+        code = v.GetValueAsUnsigned(0)
+        return "ok" if code == 0 else _error_name(v, code)
+    code = err.GetValueAsUnsigned(0)
+    if code:
+        return _error_name(v, code)
+    val = v.GetChildMemberWithName("value")
+    return val.GetSummary() or val.GetValue() or ""
+
+
+class ErrorUnionProvider:
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        err = self.valobj.GetChildMemberWithName("err")
+        self.value = self.valobj.GetChildMemberWithName("value") if err.IsValid() and err.GetValueAsUnsigned(0) == 0 else None
+        return False
+
+    def num_children(self):
+        return self.value.GetNumChildren() if self.value is not None else 0
+
+    def has_children(self):
+        return self.num_children() > 0
+
+    def get_child_index(self, name):
+        return self.value.GetIndexOfChildWithName(name) if self.value is not None else -1
+
+    def get_child_at_index(self, i):
+        return self.value.GetChildAtIndex(i) if self.value is not None else None
+
+
+def _active(v):
+    tag = v.GetChildMemberWithName("tag").GetValue() or ""
+    payload = v.GetChildMemberWithName("payload")
+    member = payload.GetChildMemberWithName(tag) if payload.IsValid() and tag else None
+    return tag, member if member is not None and member.IsValid() else None
+
+
+def union_summary(valobj, _dict):
+    tag, member = _active(_raw(valobj))
+    if member is None:
+        return "." + tag
+    shown = member.GetSummary() or member.GetValue()
+    return ".%s = %s" % (tag, shown) if shown else "." + tag
+
+
+class UnionProvider:
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        _, self.member = _active(self.valobj)
+        return False
+
+    def num_children(self):
+        return 1 if self.member is not None else 0
+
+    def has_children(self):
+        return self.member is not None
+
+    def get_child_index(self, name):
+        return 0 if self.member is not None and name == self.member.GetName() else -1
+
+    def get_child_at_index(self, i):
+        return self.member if i == 0 else None
+
+
+def __lldb_init_module(debugger, _dict):
+    m = __name__
+    for recognizer, summary, provider in (
+        ("is_slice", "slice_summary", "SliceProvider"),
+        ("is_optional", "optional_summary", "OptionalProvider"),
+        ("is_error_union", "error_union_summary", "ErrorUnionProvider"),
+        ("is_union", "union_summary", "UnionProvider"),
+    ):
+        debugger.HandleCommand("type summary add --expand --recognizer-function %s.%s -F %s.%s -w %s" % (m, recognizer, m, summary, CATEGORY))
+        debugger.HandleCommand("type synthetic add --recognizer-function %s.%s -l %s.%s -w %s" % (m, recognizer, m, provider, CATEGORY))
+    debugger.HandleCommand("type category enable %s" % CATEGORY)

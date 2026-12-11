@@ -33,6 +33,9 @@
 #endif
 
 static void bs_install_crash_handler(void);
+#if BS_HOT
+static void bs_hot_start(void);
+#endif
 
 #define BS_FIXED_HASH_SEED 0x2d358dccaa6c78a5ull
 uint64_t bs_hash_seed = BS_FIXED_HASH_SEED;
@@ -64,6 +67,10 @@ void bs_rt_init(int argc, char **argv) {
     _setmode(_fileno(stderr), _O_BINARY);
     _setmode(0, _O_BINARY); // 标准输入按字节读（不把 \r\n 换成 \n）
     SetConsoleOutputCP(CP_UTF8);
+#endif
+#if BS_HOT
+    setvbuf(stdout, nullptr, _IONBF, 0); // 一边跑一边看：输出重定向到文件时也马上写出去
+    bs_hot_start();                      // basalt run --hot 编的：起等补丁的线程（文件末尾）
 #endif
 }
 
@@ -862,6 +869,7 @@ static uint8_t *bs_read_file(const char *path, size_t *size) {
         free(buf);
         buf = nullptr;
     }
+    if (buf) buf[n] = 0; // 当文字读的（热重载的请求）也能直接用
     fclose(fp);
     *size = buf ? (size_t)n : 0;
     return buf;
@@ -1131,3 +1139,250 @@ size_t bs_format_float(uint8_t *buf, size_t cap, double v, uint32_t bits, int32_
     }
     return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
 }
+
+// ---------------------------------------------------------------- 热重载（basalt run --hot，syntax.md 第 20 节；BS_HOT 时才编进来）
+// 程序里一个线程等编译器送来的补丁（自己定的：不从外面注入——Windows 的远程线程、Linux 的 ptrace 都不要，两个平台一样）。
+// 环境变量 BASALT_HOT 是放补丁的文件夹；编译器链好 patch-N.dll / .so 以后写 patch-N.txt（先写临时文件再改名，看得见就是写完了）：
+//   dll <补丁的路径>
+//   fn <名字>        换成补丁里的这个函数：exe 里的入口、以前各补丁里它的入口都改成跳到新的
+//   revert <名字>    改回 exe 里原来的那版（以前补过、这次又和原来一样了）
+//   reload <名字>    装完调它（on_reload；在这个线程上调，和别的线程一样要自己同步）
+// 做完写 patch-N.done：ok，或者 error: 原因（编译器打出来）。
+// 改入口同 Windows 的热补丁：开发档的函数入口前留 16 字节、入口留 2 字节的空指令（patchable-function-prefix / entry，emit_ir）；
+// 前面 16 字节写 jmp [rip+2] 和 8 字节的目标地址（地址 8 字节对齐，再换目标是一次原子写），入口的 2 字节原子地换成跳到前面的短跳转。
+// 别的线程照跑：正在跑旧函数的跑完旧的，下次调进来就是新的；改回原来的把入口的 2 字节换回空指令。旧补丁不卸载（存着的函数指针照样能用）。
+#if BS_HOT
+#ifndef _WIN32
+#include <dlfcn.h>
+#include <pthread.h>
+#endif
+
+typedef struct BsHotEntry {
+    char *name;
+    uint8_t *addr;
+    bool base; // exe 里原来的那版
+} BsHotEntry;
+
+static char bs_hot_dir[1024];
+static BsHotEntry *bs_hot_entries;
+static size_t bs_hot_count, bs_hot_cap;
+
+static void bs_hot_add(const char *name, uint8_t *addr, bool base) {
+    if (bs_hot_count == bs_hot_cap) {
+        bs_hot_cap = bs_hot_cap ? bs_hot_cap * 2 : 64;
+        bs_hot_entries = realloc(bs_hot_entries, bs_hot_cap * sizeof *bs_hot_entries);
+    }
+    bs_hot_entries[bs_hot_count++] = (BsHotEntry){ strdup(name), addr, base };
+}
+
+// [p, p + n) 能写（on）/ 改回只读可执行
+static bool bs_hot_protect(uint8_t *p, size_t n, bool on) {
+#ifdef _WIN32
+    DWORD old;
+    return VirtualProtect(p, n, on ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ, &old) != 0;
+#else
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE), lo = (uintptr_t)p & ~(page - 1), hi = ((uintptr_t)p + n + page - 1) & ~(page - 1);
+    return mprotect((void *)lo, hi - lo, on ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_READ | PROT_EXEC) == 0;
+#endif
+}
+
+static void bs_hot_flush(uint8_t *p, size_t n) {
+#ifdef _WIN32
+    FlushInstructionCache(GetCurrentProcess(), p, n);
+#else
+    __builtin___clear_cache((char *)p, (char *)p + n);
+#endif
+}
+
+#define BS_HOT_NOP 0x9066u   // 66 90：两字节的空指令（小端读成 0x9066）
+#define BS_HOT_JMP 0xEEEBu   // EB EE：跳到前面 16 字节
+
+// 入口改成跳到 to；入口不是留的空指令（也不是以前改过的跳转）时不动、返回 false
+static bool bs_hot_jump(uint8_t *entry, const void *to) {
+    uint8_t *pre = entry - 16;
+    if (!bs_hot_protect(pre, 18, true)) return false;
+    uint16_t cur = __atomic_load_n((uint16_t *)entry, __ATOMIC_ACQUIRE);
+    bool ok = cur == BS_HOT_NOP || cur == BS_HOT_JMP;
+    if (ok) {
+        if (cur == BS_HOT_NOP) {
+            static const uint8_t jmp[8] = { 0xFF, 0x25, 0x02, 0x00, 0x00, 0x00, 0xCC, 0xCC }; // jmp [rip+2]：读 pre + 8 的地址
+            memcpy(pre, jmp, sizeof jmp);
+        }
+        __atomic_store_n((uint64_t *)(pre + 8), (uint64_t)(uintptr_t)to, __ATOMIC_SEQ_CST);
+        if (cur == BS_HOT_NOP) __atomic_store_n((uint16_t *)entry, (uint16_t)BS_HOT_JMP, __ATOMIC_SEQ_CST);
+    }
+    bs_hot_protect(pre, 18, false);
+    bs_hot_flush(pre, 18);
+    return ok;
+}
+
+// 入口换回空指令（跑回原来的代码）
+static void bs_hot_unjump(uint8_t *entry) {
+    if (!bs_hot_protect(entry, 2, true)) return;
+    if (__atomic_load_n((uint16_t *)entry, __ATOMIC_ACQUIRE) == BS_HOT_JMP) __atomic_store_n((uint16_t *)entry, (uint16_t)BS_HOT_NOP, __ATOMIC_SEQ_CST);
+    bs_hot_protect(entry, 2, false);
+    bs_hot_flush(entry, 2);
+}
+
+// 按名字找函数：lib 为空是程序本身（exe 链接时导出了全部符号）
+static uint8_t *bs_hot_sym(void *lib, const char *name) {
+#ifdef _WIN32
+    return (uint8_t *)(uintptr_t)GetProcAddress(lib ? (HMODULE)lib : GetModuleHandleW(nullptr), name);
+#else
+    return (uint8_t *)dlsym(lib ? lib : RTLD_DEFAULT, name);
+#endif
+}
+
+static void *bs_hot_load(const char *path, char *err, size_t cap) {
+#ifdef _WIN32
+    wchar_t w[1024];
+    HMODULE h = MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0 ? LoadLibraryW(w) : nullptr;
+    if (!h) snprintf(err, cap, "can't load %s (error %lu)", path, (unsigned long)GetLastError());
+    return h;
+#else
+    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) snprintf(err, cap, "can't load %s: %s", path, dlerror());
+    return h;
+#endif
+}
+
+static void bs_hot_write(const char *path, const char *text) {
+    char tmp[1200];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+#ifdef _WIN32
+    wchar_t wt[1200], wp[1200];
+    MultiByteToWideChar(CP_UTF8, 0, tmp, -1, wt, 1200);
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, 1200);
+    FILE *f = _wfopen(wt, L"wb");
+#else
+    FILE *f = fopen(tmp, "wb");
+#endif
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+#ifdef _WIN32
+    MoveFileExW(wt, wp, MOVEFILE_REPLACE_EXISTING);
+#else
+    rename(tmp, path);
+#endif
+}
+
+// 这个名字在 exe 里原来的那版（第一次碰到时记下；新加的函数 exe 里没有，是空）
+static uint8_t *bs_hot_base(const char *name) {
+    for (size_t i = 0; i < bs_hot_count; i++)
+        if (bs_hot_entries[i].base && strcmp(bs_hot_entries[i].name, name) == 0) return bs_hot_entries[i].addr;
+    uint8_t *b = bs_hot_sym(nullptr, name);
+    if (b) bs_hot_add(name, b, true);
+    return b;
+}
+
+// 入口留了补丁位（空指令，或者以前改过的跳转）
+static bool bs_hot_patchable(const uint8_t *entry) {
+    uint16_t cur = __atomic_load_n((const uint16_t *)entry, __ATOMIC_ACQUIRE);
+    return cur == BS_HOT_NOP || cur == BS_HOT_JMP;
+}
+
+// 照一个请求打补丁，回复写进 done。先装补丁、找好每个新入口、查每个要改的旧入口都留了补丁位：有一处不行就整个不动、回错误；
+// 都行就先回 ok 再改入口、调 on_reload（程序可能一跑到新代码就结束了，回复要在那之前写好）
+static void bs_hot_apply(char *req, const char *done) {
+    size_t lines = 1;
+    for (const char *c = req; *c; c++) lines += *c == '\n';
+    char **fns = calloc(lines, sizeof *fns), **reverts = calloc(lines, sizeof *reverts);
+    uint8_t **fresh = calloc(lines, sizeof *fresh);
+    size_t nf = 0, nr = 0;
+    void *lib = nullptr;
+    void (*reload)(void) = nullptr;
+    char err[1200] = "";
+    for (char *line = strtok(req, "\n"); line && !err[0]; line = strtok(nullptr, "\n")) {
+        size_t len = strlen(line);
+        if (len && line[len - 1] == '\r') line[--len] = 0;
+        if (strncmp(line, "dll ", 4) == 0) {
+            lib = bs_hot_load(line + 4, err, sizeof err);
+        } else if (strncmp(line, "fn ", 3) == 0) {
+            const char *name = line + 3;
+            uint8_t *f = lib ? bs_hot_sym(lib, name) : nullptr;
+            if (!f) {
+                snprintf(err, sizeof err, "the patch has no function '%s'", name);
+                break;
+            }
+            bs_hot_base(name);
+            for (size_t i = 0; i < bs_hot_count; i++)
+                if (strcmp(bs_hot_entries[i].name, name) == 0 && !bs_hot_patchable(bs_hot_entries[i].addr))
+                    snprintf(err, sizeof err, "'%s' has no room for a patch at its entry (built without --hot?)", name);
+            fns[nf] = line + 3, fresh[nf++] = f;
+        } else if (strncmp(line, "revert ", 7) == 0) {
+            reverts[nr++] = line + 7;
+        } else if (strncmp(line, "reload ", 7) == 0) {
+            uint8_t *f = lib ? bs_hot_sym(lib, line + 7) : nullptr;
+            if (!f) f = bs_hot_sym(nullptr, line + 7);
+            reload = (void (*)(void))(uintptr_t)f;
+        }
+    }
+    char reply[1300];
+    snprintf(reply, sizeof reply, err[0] ? "error: %s\n" : "ok\n", err);
+    bs_hot_write(done, reply);
+    if (!err[0]) {
+        for (size_t k = 0; k < nf; k++) {
+            size_t count = bs_hot_count; // 这次加的新入口不用改
+            for (size_t i = 0; i < count; i++)
+                if (strcmp(bs_hot_entries[i].name, fns[k]) == 0) bs_hot_jump(bs_hot_entries[i].addr, fresh[k]);
+            bs_hot_add(fns[k], fresh[k], false);
+        }
+        for (size_t k = 0; k < nr; k++) {
+            uint8_t *base = bs_hot_base(reverts[k]);
+            if (!base) continue;
+            for (size_t i = 0; i < bs_hot_count; i++)
+                if (!bs_hot_entries[i].base && strcmp(bs_hot_entries[i].name, reverts[k]) == 0) bs_hot_jump(bs_hot_entries[i].addr, base);
+            bs_hot_unjump(base);
+        }
+        if (reload) reload();
+    }
+    free(fns);
+    free(reverts);
+    free(fresh);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI bs_hot_thread(void *arg) {
+#else
+static void *bs_hot_thread(void *arg) {
+#endif
+    (void)arg;
+    for (unsigned n = 1;; n++) {
+        char path[1100], done[1100];
+        snprintf(path, sizeof path, "%s/patch-%u.txt", bs_hot_dir, n);
+        snprintf(done, sizeof done, "%s/patch-%u.done", bs_hot_dir, n);
+        size_t size;
+        char *req;
+        while (!(req = (char *)bs_read_file(path, &size))) {
+#ifdef _WIN32
+            Sleep(50);
+#else
+            usleep(50 * 1000);
+#endif
+        }
+        bs_hot_apply(req, done);
+        free(req);
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return nullptr;
+#endif
+}
+
+static void bs_hot_start(void) {
+#ifdef _WIN32
+    const wchar_t *w = _wgetenv(L"BASALT_HOT");
+    if (!w || WideCharToMultiByte(CP_UTF8, 0, w, -1, bs_hot_dir, sizeof bs_hot_dir, nullptr, nullptr) <= 0) return;
+    HANDLE t = CreateThread(nullptr, 0, bs_hot_thread, nullptr, 0, nullptr);
+    if (t) CloseHandle(t);
+#else
+    const char *d = getenv("BASALT_HOT");
+    if (!d) return;
+    snprintf(bs_hot_dir, sizeof bs_hot_dir, "%s", d);
+    pthread_t t;
+    if (pthread_create(&t, nullptr, bs_hot_thread, nullptr) == 0) pthread_detach(t);
+#endif
+}
+#endif

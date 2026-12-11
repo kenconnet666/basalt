@@ -109,6 +109,11 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
     //   O2 管线里的 GlobalDCE 在那之前跑过，留着就是白占地方（“再过一遍 O2”的自查报的）
     mpm.addPass(llvm::GlobalDCEPass());
     mpm.run(m, mam);
+    // 热重载：留下来的我们的函数（含协程拆出来的）都外部可见——补丁按名字引用没改的、热重载的线程按名字找入口。
+    // 先按内部链接生成、GlobalDCE 删过再改：只在别的平台的分支里用到的函数（引用着那个平台的符号）先删掉
+    if (o.hot)
+        for (llvm::Function &f : m)
+            if (f.hasLocalLinkage() && f.hasFnAttribute("basalt-hot")) f.setLinkage(llvm::GlobalValue::ExternalLinkage);
 }
 
 std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {

@@ -428,6 +428,10 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
         return false;
     }
     optimize_module(*module, *tm, co);
+    if (o.on_module && !o.on_module(k, *module)) { // 热重载：这个模块没有要进补丁的函数
+        if (obj) obj->clear();
+        return true;
+    }
     if (o.o2_again && o.release) {
         std::string shrunk = o2_again(*module, *tm);
         if (!shrunk.empty()) {
@@ -538,6 +542,22 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         fuzz_target = fuzzes[0];
         if (info) info->fuzz_name = fe.program->tests[fuzz_target].name, info->fuzz_corpus = fe.program->tests[fuzz_target].corpus;
     }
+    // 热重载：入口模块的 on_reload 由运行时的热重载线程调（按名字找），没人调也要留着、外部可见
+    std::string on_reload;
+    for (hir::Function *f : fe.program->functions)
+        if (f->module == 0 && f->display == "on_reload" && f->body) {
+            on_reload = f->symbol;
+            if (o.hot) f->used_outside = true;
+        }
+    if (info) {
+        info->sources.clear();
+        for (u32 id = 1; id <= fe.sources.count(); id++)
+            if (!fe.c_files.count(id)) info->sources.push_back(fe.sources.get(id).path);
+        info->c_sources.clear();
+        for (const Package &pk : fe.packages) info->c_sources.insert(info->c_sources.end(), pk.c.sources.begin(), pk.c.sources.end());
+        info->on_reload = on_reload;
+        info->error_names = fe.program->error_names;
+    }
     // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）；
     // std 的（"hooks": true 时读进来的 std.hooks）写进 basalt_std.h，旁边放 C++ 的适配器（std/hooks/ 里的 .hpp，std.md 第 9 节）
     llvm::SmallString<256> inc_dir(o.out_dir);
@@ -578,13 +598,14 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     // 测试构建的目标文件里多了测试：和普通构建的分开放；插桩的（消毒器、覆盖率）和不插桩的分开放
     const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : o.entry == Entry::fuzz ? "_fuzz" : "";
     const char *san = o.sanitize == Sanitizer::address ? "_asan" : o.sanitize == Sanitizer::thread ? "_tsan" : "";
-    std::string kind = std::string(o.release ? "release" : "debug") + san + (o.coverage ? "_cov" : "") + suffix;
+    std::string kind = std::string(o.release ? "release" : "debug") + san + (o.coverage ? "_cov" : "") + (o.hot ? (o.patch.empty() ? "_hot" : "_patch") : "") + suffix;
     size_t n = fe.program->modules.size();
     CodegenOptions co;
     co.release = o.release;
     co.entry = o.entry;
     co.sanitize = o.sanitize;
     co.fuzz_target = fuzz_target;
+    co.hot = o.hot;
     // --coverage：插计数的是用户自己的包的文件（不是 std、下载的包、C 头文件翻成的）；程序退出时计数写进 out_dir/coverage/<名字>.profraw
     std::set<u32> cov_files;
     if (o.coverage) {
@@ -625,6 +646,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
 
     std::vector<std::string> obj_paths;
     for (size_t k = 0; k < n; k++) {
+        if (objs[k].empty()) continue; // 热重载的补丁里没有这个模块的函数
         llvm::SmallString<256> p(o.out_dir);
         path::append(p, "obj", kind, fe.program->modules[k].prefix + ".o");
         fs::create_directories(path::parent_path(p));
@@ -638,9 +660,24 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         obj_paths.push_back(std::string(p));
     }
     std::string err;
+    if (!o.patch.empty()) { // 热重载的补丁：这次改了的函数链成 DLL / .so，没改的、全局变量、运行时都用 exe 里的
+        exe = obj_paths.empty() ? std::string() : o.patch; // 没有改了的函数：不出补丁
+        if (exe.empty()) return true;
+        std::string link_output;
+#ifdef _WIN32
+        std::vector<std::string> args = {"-shared", o.exe + ".a"}; // exe 的导入库（链 exe 时生成的）
+#else
+        std::vector<std::string> args = {"-shared", "-Wl,-Bsymbolic"}; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
+#endif
+        if (!link_exe(tc, obj_paths, exe, &link_output, args)) {
+            diag << "error: linking the patch failed:\n" << link_output;
+            return false;
+        }
+        return true;
+    }
     llvm::SmallString<256> cache(o.out_dir);
     path::append(cache, "cache");
-    if (!runtime_objects(tc, o.release, std::string(cache), obj_paths, &err, o.sanitize)) {
+    if (!runtime_objects(tc, o.release, std::string(cache), obj_paths, &err, o.sanitize, o.hot)) {
         diag << "error: " << err << "\n";
         return false;
     }
@@ -660,6 +697,13 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     if (o.coverage) link_args.push_back("-fprofile-instr-generate");       // ……和覆盖率的 profile 运行时
     if (o.entry == Entry::fuzz)                                             // ……和 libFuzzer（它带 main）
         for (const std::string &a : fuzzer_link_args(tc)) link_args.push_back(a);
+    if (o.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
+#ifdef _WIN32
+        link_args.insert(link_args.end(), {"-Wl,--export-all-symbols", "-Wl,--out-implib=" + exe + ".a"});
+#else
+        link_args.push_back("-rdynamic");
+#endif
+    }
     std::string link_output;
     if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
         diag << "error: linking failed:\n" << link_output;

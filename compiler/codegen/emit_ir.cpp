@@ -21,6 +21,7 @@
 #include <llvm/Support/ModRef.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include <map>
 
@@ -89,6 +90,7 @@ public:
             main_wrapper();
         }
         emit_coverage_map(m_, cov_fns_, sources_);
+        if (k_ == 0 && o_.debug_info && !o_.release) debug_tables();
         if (o_.debug_info) di_.finalize();
     }
 
@@ -512,7 +514,7 @@ private:
             return gv;
         }
         llvm::Constant *init = g->init ? laid_out(g->init, g->type) : llvm::Constant::getNullValue(t);
-        auto linkage = g->used_outside ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
+        auto linkage = g->used_outside || o_.hot ? llvm::GlobalValue::ExternalLinkage : llvm::GlobalValue::InternalLinkage;
         auto *gv = new llvm::GlobalVariable(m_, init->getType(), !g->is_mut, linkage, init, g->symbol); // 含联合的初值是 packed 的结构体，布局一样
         gv->setAlignment(std::max(align_of(g->type), llvm::Align(std::max(1u, g->align)))); // @align(64)
         if (!g->section.empty()) gv->setSection(g->section);
@@ -753,6 +755,11 @@ private:
         FnInfo &info = declare(f);
         fn_ = info.fn;
         cur_ = f;
+        if (o_.hot) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），运行时的 bs_hot_jump 改
+            fn_->addFnAttr("patchable-function-prefix", "16");
+            fn_->addFnAttr("patchable-function-entry", "2");
+            fn_->addFnAttr("basalt-hot"); // 优化完留下来的变成外部可见的（optimize_module）
+        }
         auto *entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
         b_.SetInsertPoint(entry);
         b_.SetCurrentDebugLocation(llvm::DebugLoc()); // 序言不带位置（同 clang；daemon.md 第 2.2 节踩过）
@@ -1062,6 +1069,13 @@ private:
         auto *at = llvm::ArrayType::get(ptr_t(), names.size());
         auto *gv = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, names), "bs.error_names");
         return gv;
+    }
+
+    // 调试器用的（basalt debug 的格式化器 runtime/basalt_lldb.py 按名字找）：错误名字表的地址，错误联合里的编号显示成 error.名字；
+    // debug 档、入口模块一份，没人引用也留着
+    void debug_tables() {
+        auto *gv = new llvm::GlobalVariable(m_, ptr_t(), true, llvm::GlobalValue::ExternalLinkage, error_names(), "bs_debug_error_names");
+        llvm::appendToUsed(m_, {gv});
     }
 
     // 每个函数都有的属性：没有异常（nounwind）；带展开表（uwtable，同 clang：panic 的栈回溯、调试器靠它走栈；

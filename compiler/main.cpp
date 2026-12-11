@@ -4,8 +4,10 @@
 //                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；run / test 也收）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //                run / test 加 --coverage：用户自己的包插覆盖率计数，跑完打印每个文件跑到的行、写 lcov（第八批）
+//                run 加 --hot：跑起来以后存盘一次打一次补丁（按函数换，syntax.md 第 20 节）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt fuzz <文件.bsl> [--time=秒] [-- 名字片段]  把一个模糊测试块交给 libFuzzer 跑（语料在 包/fuzz/<名字>/）
+//   basalt debug <文件.bsl> [-- 参数…]            编 debug 档、在 lldb 里起（装好 runtime/basalt_lldb.py 的格式化器）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
@@ -15,17 +17,19 @@
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 
 using namespace bs;
 
 static int usage() {
     llvm::errs() << "usage:\n"
-                    "  basalt run <file.bsl> [--release] [--coverage] [-- args...]\n"
+                    "  basalt run <file.bsl> [--release] [--coverage | --hot] [-- args...]\n"
                     "  basalt build <file.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt fuzz <file.bsl> [--time=seconds] [-- name-part]\n"
+                    "  basalt debug <file.bsl> [-- args...]\n"
                     "  basalt add <url> [name]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
@@ -61,6 +65,7 @@ int main(int argc, char **argv) {
     BuildOptions o;
     std::vector<std::string> rest; // run 的 -- 后面的参数
     std::vector<std::string> fuzz_args; // basalt fuzz 给 libFuzzer 的
+    bool hot = false;                   // basalt run --hot
     std::string what;
     for (size_t i = 0; i < args.size(); i++) {
         const std::string &a = args[i];
@@ -80,6 +85,8 @@ int main(int argc, char **argv) {
 #endif
         }
         else if (a == "--coverage" && (cmd == "run" || cmd == "test")) o.coverage = true;
+        else if (a == "--hot" && cmd == "run") hot = true;
+        else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
@@ -91,6 +98,19 @@ int main(int argc, char **argv) {
     if (cmd == "dump") return dump(tc, what, o);
     if (cmd == "test") o.entry = Entry::tests;
     if (cmd == "bench") o.entry = Entry::benches, o.release = true;
+    if (hot) return run_hot(tc, o, rest);
+    if (cmd == "debug") { // 编 debug 档，用工具链里的 lldb 起（装好 basalt 的格式化器）；-- 后面是给程序的参数
+        std::string exe;
+        if (!build(tc, o, exe, llvm::errs())) return 1;
+        std::string lldb = (llvm::sys::path::parent_path(tc.clang) + "/lldb" + exe_suffix()).str();
+        std::string import = "command script import \"" + (llvm::Twine(tc.runtime) + "/basalt_lldb.py").str() + "\"";
+        std::vector<StringRef> argv = {lldb, "-o", import, "--", exe};
+        for (const std::string &r : rest) argv.push_back(r);
+        std::string err;
+        int rc = run_process(lldb, argv, {}, 0, &err);
+        if (rc < 0) llvm::errs() << "error: running " << lldb << " failed: " << err << "\n";
+        return rc;
+    }
     if (cmd == "fuzz") { // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）；-- 后面是模糊测试块名字的一段
         o.entry = Entry::fuzz;
         o.sanitize = Sanitizer::address;
