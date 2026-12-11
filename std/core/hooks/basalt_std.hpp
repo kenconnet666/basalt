@@ -156,7 +156,7 @@ private:
 
 enum class level : uint8_t { debug, info, warn, error };
 
-// printf 式的格式化，一行写到标准错误（"级别: [模块] 消息"）
+// printf 式的格式化，一行写到标准错误（"级别(模块): 消息"，走 std.core.log）
 [[gnu::format(printf, 3, 4)]] inline void log(level lv, const char *module, const char *fmt, ...) noexcept {
     char buf[1024];
     va_list ap;

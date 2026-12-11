@@ -327,17 +327,9 @@ export fn bs_tasks_parallel_for(pool: *anyopaque, n: usize, grain: usize, f: *fn
 
 // ---------------------------------------------------------------- 日志
 
-// 一行日志写到标准错误："级别: [模块] 消息"；level 是 0 debug、1 info、2 warn、3 error，低于 log.level 的不写；module 可以是 null
+// 一行日志写到标准错误："级别(模块): 消息"（走 std.core.log：同 log.scoped 的写法、同一把锁）；level 是 0 debug、1 info、2 warn、3 error，
+// 低于 log.level 的不写；module 可以是 null
 export fn bs_log(level: u8, module: ?[*:0]const u8, msg: [*:0]const u8) void {
-    if (level < (log.level as u8)) return;
-    const names = [_][]const u8{ "debug: ", "info: ", "warn: ", "error: " };
-    const w = io.stderr();
-    w.write(names[#min(level, 3) as usize]) catch {};
-    if (module) |m| {
-        w.write("[") catch {};
-        w.write(c.span(m)) catch {};
-        w.write("] ") catch {};
-    }
-    w.write(c.span(msg)) catch {};
-    w.write("\n") catch {};
+    const lv = #min(level, 3) as log.Level;
+    log.raw(lv, if (module) |m| c.span(m) else null, c.span(msg));
 }

@@ -1,0 +1,59 @@
+// 日志（std.md 第 5 节）：分级、带模块名（scoped）、带字段（with：值按 JSON 写）、json 格式、换输出（output）、几个线程同时写不交错
+// #output: info: start 3
+// #output: warn(net): slow host="a.example" ms=250
+// #output: error: bad "quote"
+// #output: {"level":"info","scope":"db","msg":"query \"x\"","rows":2}
+// #output: {"level":"warn","msg":"tab\tend"}
+// #output: lines 400 ok
+import std.core.io;
+import std.core.log;
+import std.core.mem;
+import std.core.collections.List;
+import std.core.thread;
+
+pub fn main() void {
+    run() catch |e| io.println($"error {#error_name(e)}");
+}
+
+fn run() !void {
+    const a = mem.c_allocator();
+    var buf: List(u8) = .{};
+    defer buf.deinit(a);
+    var w = io.ListWriter{ .list = &buf, .a = a };
+    log.output = w.writer();
+
+    log.info($"start {1 + 2}");
+    log.debug($"below the level");
+    const net = log.scoped("net");
+    net.with(.{ .host = "a.example", .ms = 250 as u32 }).warn($"slow");
+    log.err($"bad \"quote\"");
+    log.format = .json;
+    log.scoped("db").with(.{ .rows = 2 as u32 }).info($"query \"x\"");
+    log.warn($"tab\tend");
+    log.format = .text;
+    io.print(buf.items);
+
+    // 4 个线程各写 100 行：每行都完整（没有交错）
+    buf.clear();
+    var ts: [4]thread.Thread(void) = undefined;
+    for (&ts, 0..) |*t, i| t.* = try thread.spawn(a, .{}, spam, .{i});
+    for (&ts) |*t| t.join();
+    var lines: usize = 0;
+    var good = true;
+    var start: usize = 0;
+    for (buf.items, 0..) |c, i| {
+        if (c != '\n') continue;
+        const line = buf.items[start..i];
+        if (line.len != "info(t0): 0123456789012345678901234567890123456789".len) good = false;
+        lines += 1;
+        start = i + 1;
+    }
+    io.println($"lines {lines} {if (good) "ok" else "interleaved"}");
+    log.output = null;
+}
+
+fn spam(i: usize) void {
+    const names = [_][]const u8{ "t0", "t1", "t2", "t3" };
+    const lg = log.scoped(names[i]);
+    for (0..100) |_| lg.info($"0123456789012345678901234567890123456789");
+}

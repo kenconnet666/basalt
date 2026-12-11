@@ -583,7 +583,7 @@ simd.each(8, xs, ys) |x, y| {
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 和本地）、格式化。
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
-- **`std.core.log`**：`log.info($"载入 {path}")`；级别和按模块的开关在编译期过滤（关掉的连参数都不算）；输出能接 Tracy 的消息。
+- **`std.core.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。还没做：按模块单独设级别、接 Tracy 的消息。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
 - **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update"); defer z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
@@ -659,7 +659,7 @@ simd.each(8, xs, ys) |x, y| {
 | 一组 | 函数 | 说明 |
 |---|---|---|
 | 分配 | `bs_gpa()`、`bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size, align)`；`bs_c_malloc` / `bs_c_calloc` / `bs_c_realloc` / `bs_c_free`、`bs_c_aligned_alloc` / `bs_c_aligned_free` | `bs_Allocator` 就是 `mem.Allocator` 的接口值（basalt 那边 export 出来的分配器也是它）；`bs_c_*` 给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走 `mem.Gpa`，对齐最多 4096 |
-| 日志、断言 | `bs_log(level, module, msg)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | `bs_log` 写到标准错误（"级别: [模块] 消息"，照 `log.level` 过滤）；printf 式的格式化在 C++ 的 `bs::log` 里（C 先自己格式化）；`BS_C_ASSERT` 不成立时 `bs_panic`（运行时的，打调用栈），宏在 `basalt_hooks.h`（生成的 `basalt_std.h` 末尾 include 它） |
+| 日志、断言 | `bs_log(level, module, msg)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | `bs_log` 走 `std.core.log`（"级别(模块): 消息"，同 `log.scoped` 的；照 `log.level` 过滤、`log.format` / `log.output` 也管它、和别的行不交错）；printf 式的格式化在 C++ 的 `bs::log` 里（C 先自己格式化）；`BS_C_ASSERT` 不成立时 `bs_panic`（运行时的，打调用栈），宏在 `basalt_hooks.h`（生成的 `basalt_std.h` 末尾 include 它） |
 | 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach(name)`、`bs_thread_leave()` | 就是 `std.core.thread`（名字在调试器里看得到）；C 库自己开的线程第一次进 basalt 时 `attach`（装上 std 的线程开头有的：Linux 上处理栈溢出用的备用栈、名字），走之前 `leave`。顺手：std.core.thread 起的线程以前没有自己的备用栈（只有主线程有），栈溢出报不出来，现在每个线程开头装（运行时的 `bs_thread_init` / `bs_thread_exit`） |
 | 任务 | `bs_tasks_default()`、`bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_parallel_for(pool, n, grain, fn, ctx)`、`bs_tasks_concurrency(pool)` | 进程只有一个任务池（第一次用时建，`cpu_count - 1` 个线程），C / C++ 库的线程池改成往这里投；等待的线程帮着跑别的任务（不死等） |
 | 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `timedwait` / `signal` / `broadcast`、`bs_rwlock_lock` / `unlock` / `trylock` / `lock_shared` / `unlock_shared` / `trylock_shared` | 就是 `std.core.sync` 的锁：`bs_Mutex` / `bs_Condition` / `bs_RwLock` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里）；锁顺序检查跟着 std.core.sync（`--sanitize=thread`）。还没做：Tracy |

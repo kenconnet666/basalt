@@ -4,7 +4,7 @@
 // #output: c 4000
 // #output: info: c side done
 // #output: lib 332833500
-// #output: info: [wire] stl 1154
+// #output: info(wire): stl 1154
 // #output: stl 1154 counted true live 0
 // #output: more 1
 import std.core.io;
