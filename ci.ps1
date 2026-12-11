@@ -4,7 +4,8 @@
 #   .\ci.ps1 -Worktree [-Snapshot] [-Platform windows|linux]
 #       长测试不占主目录（用户 2026-12-10 定）：要测的状态做成一个提交（默认 HEAD；-Snapshot 把没提交的改动也做成一个
 #       不挪分支的快照提交），记成 refs/ci/snapshot；Windows 检出到工作树 ..\basalt-ci 里跑，Linux 在 WSL 自己的磁盘上的
-#       克隆 ~/basalt-ci 里 fetch 它再跑（不从 /mnt/c 跑：9p 读文件慢）。主目录接着改；两个平台分开放后台时用 -Platform
+#       克隆 ~/basalt-ci 里 fetch 它再跑（不从 /mnt/c 跑：9p 读文件慢）。主目录接着改。不写 -Platform 时两个平台同时跑
+#       （用户 2026-12-11 定：各自的工作树、同一个快照；Linux 的输出先进日志，Windows 跑完再贴出来）；只测一个平台时用 -Platform
 # 每个平台的完整输出也写进 basalt-out/ci-windows.log / ci-linux.log（后台跑时只看摘要，偶发的失败去这里查是哪个用例）
 param([switch]$NoLinux, [switch]$Worktree, [switch]$Snapshot, [ValidateSet('all', 'windows', 'linux')][string]$Platform = 'all')
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,20 @@ if ($Worktree) {
     }
     git update-ref refs/ci/snapshot $commit
     Write-Host "ci: 测 $($commit.Substring(0, 10))"
+    $linuxLog = Join-Path $LogDir 'ci-linux.log'
+    $linuxJob = $null
+    if ($Platform -ne 'windows') {
+        $src = (wsl -d Debian --exec wslpath -a ($PSScriptRoot -replace '\\', '/')).Trim()
+        $linuxScript = "set -e; if [ ! -d ~/basalt-ci ]; then git clone -q '$src' ~/basalt-ci; fi; cd ~/basalt-ci; " +
+                       "git fetch -q origin refs/ci/snapshot; git checkout -q --detach --force FETCH_HEAD; bash build.sh debug --test"
+        if ($Platform -eq 'all') { # 和 Windows 同时跑：快照已经记好了，两边各取各的
+            $linuxJob = Start-Job -ScriptBlock {
+                param($script, $log)
+                wsl -d Debian --exec bash -c $script *> $log
+                $LASTEXITCODE
+            } -ArgumentList $linuxScript, $linuxLog
+        }
+    }
     if ($Platform -ne 'linux') {
         $wt = Join-Path (Split-Path $PSScriptRoot) 'basalt-ci'
         if (-not (Test-Path $wt)) { git worktree add --detach $wt $commit | Out-Null }
@@ -43,11 +58,14 @@ if ($Worktree) {
     }
     if ($Platform -ne 'windows') {
         Write-Host '==== Linux（WSL 的 ~/basalt-ci）'
-        $src = (wsl -d Debian --exec wslpath -a ($PSScriptRoot -replace '\\', '/')).Trim()
-        $script = "set -e; if [ ! -d ~/basalt-ci ]; then git clone -q '$src' ~/basalt-ci; fi; cd ~/basalt-ci; " +
-                  "git fetch -q origin refs/ci/snapshot; git checkout -q --detach --force FETCH_HEAD; bash build.sh debug --test"
-        wsl -d Debian --exec bash -c $script 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-linux.log')
-        if ($LASTEXITCODE) { $Failed += 'linux' }
+        if ($linuxJob) {
+            $rc = @(Receive-Job -Wait -AutoRemoveJob $linuxJob)[-1]
+            Get-Content $linuxLog
+            if ($rc -ne 0) { $Failed += 'linux' }
+        } else {
+            wsl -d Debian --exec bash -c $linuxScript 2>&1 | Tee-Object -FilePath $linuxLog
+            if ($LASTEXITCODE) { $Failed += 'linux' }
+        }
     }
 } else {
     Write-Host '==== 文档检查'

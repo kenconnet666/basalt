@@ -84,7 +84,8 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   "prefix": "game",                                 // 可选：生成的 C 名字的前缀，默认就是 name
   "deps": {
     "engine": { "path": "../engine" },              // 本地的包
-    "json":   { "url": "https://github.com/someone/json/releases/download/v1.2.0/json.tar.gz", "hash": "…" }
+    "json":   { "url": "https://github.com/someone/json/releases/download/v1.2.0/json.tar.gz", "hash": "…" },
+    "mcp":    { "url": "https://github.com/someone/mono/archive/v2.0.tar.gz", "hash": "…", "dir": "packages/mcp" }  // monorepo 里的一个包
   },
   "overrides": {                                    // 依赖的依赖里所有 json 都用这一个
     "json": { "url": "https://github.com/someone/json/releases/download/v1.3.0/json.tar.gz", "hash": "…" }
@@ -98,7 +99,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 ```
 
 - **外部包**（用户 2026-12-07 定）：没有官方仓库，依赖写 GitHub release 产物的链接 + 哈希，链接 + 哈希就是钉死的版本，不做版本求解、不要锁文件（同 Zig 的 `build.zig.zon`）。
-  - `basalt add <链接> [名字]`：下载、算哈希、写进 `package.jsonc` 的 `deps`（别的文字、注释照原样；名字默认是包自己 `package.jsonc` 的 `name`）；
+  - `basalt add <链接> [名字] [--dir=子目录]`：下载、算哈希、写进 `package.jsonc` 的 `deps`（别的文字、注释照原样；名字默认是包自己 `package.jsonc` 的 `name`）；
+  - `"dir"`（第十三批）：包在压缩包里的哪个子目录（相对路径，不许 `..`），外面的项目能直接引用 monorepo 里的一个包；同一个压缩包按哈希只下载一份，
+    几个子目录是几个包（认的是“链接#子目录”）；
   - 哈希算解开后的文件（相对路径 + 内容，`sha256-` 开头），不算压缩包（压缩方式变了不影响）；只有一个顶层目录时去掉它（GitHub 的源码包是 `仓库-版本/` 一层）；
   - 下载的包解进全机器一份的 `pkgs/<哈希>/`（Windows `%LOCALAPPDATA%\basalt\pkgs`，Linux `~/.local/share/basalt/pkgs`，`BASALT_PKGS_DIR` 改），只读，之后离线也能编；
     缺的在 `basalt build` / `run` / `test` 读依赖图时下载（打一行 `basalt: fetching …`），哈希对不上报错；
@@ -114,6 +117,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 - **纯 C 的包**：只有 `"c"` 那一节的包（比如 sqlite 的合并源码 + 头文件），别人照样 `deps` 引用、`import sqlite;`。
 - **怎么拆**：文件 = 模块，一个职责，类型、实现、测试写在一起；包按职责和发布边界拆，不为编译速度拆；按层单向依赖：`std` → 基础（数学、容器）→ 引擎 → 界面库 → 应用 / 插件。
 - **散文件**：不在任何包里的 `.bsl` 也能 `basalt run x.bsl` / `basalt test x.bsl`，算一个只依赖 std 的隐式包。
+- **工作区**（用户 2026-12-11 定放在第十三批，做法自己定的）：文件夹里放 `basalt.workspace.jsonc`（`{ "members": ["std/core", "std/jsonrpc", …] }`，成员各有 `package.jsonc`），
+  在它那里（或者把它当路径）`basalt test` / `check` / `build` 对每个成员跑一遍，有一个没过退出码就是 1；`build` 时成员的文件夹里有 `main.bsl` 的编它，别的只查。
+  成员之间照常用 `"path"` 依赖；这个仓库的根目录就是一个工作区（`std/` 下的官方包，std.md 第 6 节）。
 
 ## 3. 测试和基准
 
@@ -169,7 +175,8 @@ bench "解析一万个数" {
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
 | `basalt debug [x.bsl] [-- 参数]` | 编 debug 档、在工具链的 lldb 里起，装好 basalt 的格式化器（`runtime/basalt_lldb.py`：字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示） |
-| `basalt add <链接>` | 加外部依赖 |
+| `basalt add <链接> [--dir=子目录]` | 加外部依赖 |
+| `basalt check [路径]` | 只查（读、检查、C 的传法），不生成不链接；test 块也查（第十三批） |
 | `basalt doc [路径] [--out=目录]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`compiler/build/doc.cpp`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。自己定的：出 Markdown 不出 HTML（编辑器、代码托管都能直接看，要 HTML 时交给现成的工具） |
 | `basalt fmt [--check] [路径…]` | 格式化（第九批做了，`syntax/format.cpp`）：只有一种格式、只动空白——记号之间的空格按种类和语法树里的角色定、缩进 4 个空格、连续的空行并成一行、去掉行尾空白；换行和注释照原样留（不按行宽重排，同 gofmt，行号不变）；格式化完再切一遍词和原文比，记号或注释对不上就不动；语法错的文件报出来、不动。`--check` 只列出要改的、退出码 1 |
 | `basalt fix [--check] [路径…]` | 查一遍，把诊断里带的改法改进文件（第九批，`build/fmt.cpp`）：只给改了不会变意思的（没用的 import 删掉、没用的局部变量改成 `_名字`、没用的返回值前面加 `_ = `），只改用户自己的包；编辑器里是同一份改法的快速修复。`--check` 只列出来、退出码 1 |

@@ -35,6 +35,10 @@ if ($Test) {
     if ($Filter) { & $Exe test-cases $Filter } else { & $Exe test-cases }
     if ($LASTEXITCODE) { $Failed = 1 }
     if (-not $Filter) {
+        Push-Location $PSScriptRoot # 工作区的成员（std/ 下的官方包）都查一遍、不许有警告
+        & $Exe check --deny-warnings
+        if ($LASTEXITCODE) { $Failed = 1 }
+        Pop-Location
         & $Exe test-cases --o2-again | Select-Object -Last 1 # “再过一遍 O2”的自查（llvm.md 第 7 节）
         if ($LASTEXITCODE) { $Failed = 1 }
         $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'

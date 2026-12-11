@@ -215,6 +215,14 @@ bool good_name(StringRef s) {
     return llvm::all_of(s, [](char c) { return llvm::isAlnum(c) || c == '_'; });
 }
 
+// 依赖的 "dir"：压缩包里的相对路径，不许往外走（..）
+bool good_subdir(StringRef s) {
+    if (s.empty() || path::is_absolute(s) || s.starts_with("/") || s.starts_with("\\")) return false;
+    for (auto it = path::begin(s), end = path::end(s); it != end; ++it)
+        if (*it == "..") return false;
+    return true;
+}
+
 // 包名：一段或者几段名字用 . 连起来（std.core、std.http：std. 开头的留给官方的包，用户 2026-12-11 定）
 bool good_package_name(StringRef s) {
     llvm::SmallVector<StringRef, 4> parts;
@@ -222,12 +230,6 @@ bool good_package_name(StringRef s) {
     return llvm::all_of(parts, good_name);
 }
 
-std::string path_join(StringRef a, StringRef b) {
-    llvm::SmallString<256> s(a);
-    path::append(s, b);
-    return std::string(s);
-}
-std::string path_join(StringRef a, StringRef b, StringRef c) { return path_join(path_join(a, b), c); } // 空的一段会留下结尾的斜杠，不要默认参数
 
 // 写 JSON 的字符串（basalt add 写进 package.jsonc）
 std::string json_string(StringRef s) {
@@ -567,10 +569,11 @@ private:
         }
     }
 
-    // 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（缺的下载进仓库）。同名的依赖来源不一样时报错、列出谁要哪个，
-    // 报了以后照样用先读进来的那个（免得后面一串"名字没定义"）
+    // 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（缺的下载进仓库），外部包可以再带 "dir"：包在压缩包里的哪个子目录
+    // （第十三批：外面的项目引用 monorepo 里的一个包；同一个压缩包按哈希只下载一份，几个子目录是几个包）。
+    // 同名的依赖来源不一样时报错、列出谁要哪个，报了以后照样用先读进来的那个（免得后面一串"名字没定义"）
     unsigned dep(unsigned owner, const std::string &dname, const Json &spec, const std::string &base, u32 file) {
-        const Json *p = spec.get("path"), *url = spec.get("url"), *hash = spec.get("hash");
+        const Json *p = spec.get("path"), *url = spec.get("url"), *hash = spec.get("hash"), *sub = spec.get("dir");
         if (!spec.is_object() || (p != nullptr) == (url != nullptr) || (p && !p->is_string()) || (url && !url->is_string())) {
             D.error("B001", span(file, spec), "dependency '" + dname + "' needs either \"path\" or \"url\" and \"hash\"");
             return kNoUnit;
@@ -579,13 +582,18 @@ private:
             D.error("B001", span(file, spec), "dependency '" + dname + "' has a \"url\" but no \"hash\" (basalt add writes both)");
             return kNoUnit;
         }
+        if (sub && (!url || !sub->is_string() || !good_subdir(sub->str))) {
+            D.error("B001", span(file, *sub), "dependency '" + dname + "': \"dir\" goes with \"url\" and names a folder inside the downloaded package (relative, no ..)");
+            return kNoUnit;
+        }
+        std::string source = url ? url->str + (sub ? "#" + sub->str : "") : std::string(); // 外部包认的是 地址#子目录
         std::string ddir = p ? file_key(path_join(base, p->str)) : std::string();
         for (const Package &q : fe_.packages)
             for (auto &[n, di] : q.deps) {
                 const Package &d = fe_.packages[di];
-                if (n != dname || (url ? d.external && d.source == url->str : !d.external && d.dir == ddir)) continue;
+                if (n != dname || (url ? d.external && d.source == source : !d.external && d.dir == ddir)) continue;
                 D.error("B004", span(file, spec), "package '" + dname + "' is required in two versions: '" + q.name + "' wants " + display_path(d.source) + ", '" +
-                                                      fe_.packages[owner].name + "' wants " + (url ? url->str : display_path(ddir)) +
+                                                      fe_.packages[owner].name + "' wants " + (url ? source : display_path(ddir)) +
                                                       "; pick one in the root package's \"overrides\"");
                 return di;
             }
@@ -600,14 +608,44 @@ private:
                 }
                 ddir = hash_dir(store_, got);
             }
+            if (sub) ddir = path_join(ddir, sub->str);
         }
         unsigned d = load(ddir, false, span(file, spec));
-        if (d != kNoUnit && url) fe_.packages[d].external = true, fe_.packages[d].source = url->str;
+        if (d != kNoUnit && url) fe_.packages[d].external = true, fe_.packages[d].source = source;
         return d;
     }
 };
 
 } // namespace
+
+std::string path_join(StringRef a, StringRef b) {
+    llvm::SmallString<256> s(a);
+    path::append(s, b);
+    return std::string(s);
+}
+std::string path_join(StringRef a, StringRef b, StringRef c) { return path_join(path_join(a, b), c); }
+
+std::optional<std::vector<std::string>> workspace_members(StringRef dir, llvm::raw_ostream &diag) {
+    std::string file = path_join(dir, "basalt.workspace.jsonc");
+    auto buf = llvm::MemoryBuffer::getFile(file);
+    if (!buf) return std::nullopt;
+    std::vector<std::string> out;
+    auto bad = [&](const std::string &why) {
+        report(diag) << display_path(file) << ": " << why;
+        return std::vector<std::string>{};
+    };
+    JsonParser p((*buf)->getBuffer());
+    Json j;
+    if (!p.parse(j)) return bad(p.err);
+    const Json *ms = j.is_object() ? j.get("members") : nullptr;
+    if (!ms || ms->kind != Json::Kind::array || ms->items.empty()) return bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+    for (const Json &m : ms->items) {
+        if (!m.is_string()) return bad("members are folders (strings)");
+        if (!fs::exists(path_join(path_join(dir, m.str), "package.jsonc"))) return bad("member '" + m.str + "' has no package.jsonc");
+        out.push_back(m.str);
+    }
+    return out;
+}
 
 std::string package_store() {
     if (auto env = llvm::sys::Process::GetEnv("BASALT_PKGS_DIR"); env && !env->empty()) return *env;
@@ -659,7 +697,11 @@ void Frontend::load_packages(StringRef entry) {
     }
 }
 
-int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out) {
+int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out, StringRef subdir) {
+    if (!subdir.empty() && !good_subdir(subdir)) {
+        report(out) << "--dir names a folder inside the downloaded package (relative, no ..)";
+        return 1;
+    }
     std::string dir = package_dir_of(".");
     if (dir.empty()) {
         report(out) << "basalt add runs in a package (a folder with package.jsonc, or below one)";
@@ -679,9 +721,15 @@ int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ost
         report(out) << err;
         return 1;
     }
+    std::string pkg_dir = hash_dir(store, hash);
+    if (!subdir.empty()) pkg_dir = path_join(pkg_dir, subdir);
+    if (!fs::is_regular_file(path_join(pkg_dir, "package.jsonc"))) {
+        report(out) << "the package at " << url << (subdir.empty() ? "" : " in '" + subdir.str() + "'") << " has no package.jsonc";
+        return 1;
+    }
     std::string dname = name.str();
     if (dname.empty()) { // 名字默认是包自己 package.jsonc 的 name
-        auto pbuf = llvm::MemoryBuffer::getFile(path_join(hash_dir(store, hash), "package.jsonc"));
+        auto pbuf = llvm::MemoryBuffer::getFile(path_join(pkg_dir, "package.jsonc"));
         Json pj;
         JsonParser pp(pbuf ? (*pbuf)->getBuffer() : StringRef());
         if (pbuf && pp.parse(pj) && pj.get("name") && pj.get("name")->is_string()) dname = pj.get("name")->str;
@@ -695,7 +743,8 @@ int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ost
         report(out) << display_path(file) << " already has a dependency named '" << dname << "' (remove it first to replace it)";
         return 1;
     }
-    std::string entry = json_string(dname) + ": { \"url\": " + json_string(url) + ", \"hash\": " + json_string(hash) + " }";
+    std::string entry = json_string(dname) + ": { \"url\": " + json_string(url) + ", \"hash\": " + json_string(hash) +
+                        (subdir.empty() ? std::string() : ", \"dir\": " + json_string(subdir)) + " }";
     // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
     std::string updated;
     if (deps && deps->is_object()) {
@@ -825,6 +874,49 @@ TEST("包：std 也是带 package.jsonc 的包；别的包用它时算 external�
     self.load_packages(path_join(sd, "mem/index.bsl"));
     CHECK_EQ(self.diags.errors(), 0u);
     CHECK(self.std_package == 0 && self.packages.size() == 1u && !self.packages[0].external);
+}
+
+TEST("外部包的 dir：同一个压缩包里的两个包各是各的、只下载一份；dir 不许往外走") {
+    llvm::SmallString<256> tmp;
+    CHECK(!fs::createUniqueDirectory("basalt-pkgs-dir", tmp));
+    std::string dir = file_key(tmp), store = path_join(dir, "store");
+    std::string src = path_join(dir, "src", "mono-1.0");
+    for (const char *n : {"alpha", "beta"}) {
+        std::string pd = path_join(src, "packages", n);
+        write_file(path_join(pd, "package.jsonc"), std::string("{ \"name\": \"") + n + "\" }\n");
+        write_file(path_join(pd, "index.bsl"), "pub fn value() u32 {\n    return 1;\n}\n");
+    }
+    std::string archive = path_join(dir, "mono.tar.gz"), err;
+    CHECK(run_tool({tool("tar"), "-czf", archive, "-C", path_join(dir, "src"), "mono-1.0"}, "tar", err));
+    std::string url = archive;
+    std::replace(url.begin(), url.end(), '\\', '/');
+    url = url[0] == '/' ? "file://" + url : "file:///" + url;
+    std::string hash;
+    CHECK(fetch_package(store, url, "", hash, err));
+    std::string app = path_join(dir, "app");
+    write_file(path_join(app, "package.jsonc"), "{ \"name\": \"app\", \"deps\": {\n"
+                                                "  \"alpha\": { \"url\": \"" + url + "\", \"hash\": \"" + hash + "\", \"dir\": \"packages/alpha\" },\n"
+                                                "  \"beta\": { \"url\": \"" + url + "\", \"hash\": \"" + hash + "\", \"dir\": \"packages/beta\" } } }\n");
+    write_file(path_join(app, "main.bsl"), "pub fn main() void {}\n");
+    Frontend fe;
+    fe.store = store;
+    fe.load_packages(path_join(app, "main.bsl"));
+    CHECK_EQ(fe.diags.errors(), 0u);
+    unsigned found = 0;
+    for (const Package &p : fe.packages)
+        if (p.name == "alpha" || p.name == "beta") {
+            found++;
+            CHECK(p.external && StringRef(p.source).ends_with("#packages/" + p.name));
+            CHECK(StringRef(display_path(p.dir)).starts_with(display_path(hash_dir(store, hash))));
+        }
+    CHECK_EQ(found, 2u);
+    write_file(path_join(app, "package.jsonc"), "{ \"name\": \"app\", \"deps\": { \"alpha\": { \"url\": \"" + url + "\", \"hash\": \"" + hash +
+                                                "\", \"dir\": \"../x\" } } }\n");
+    Frontend bad;
+    bad.store = store;
+    bad.load_packages(path_join(app, "main.bsl"));
+    CHECK(bad.diags.errors() > 0);
+    fs::remove_directories(dir);
 }
 
 TEST("包：名字要能当代码里的名字") {

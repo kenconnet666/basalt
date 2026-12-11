@@ -584,17 +584,20 @@ simd.each(8, xs, ys) |x, y| {
 
 ## 6. std.core 以外的官方包（`std.` 开头，按需引用）
 
-下表的包名都加 `std.` 前缀（`std.http`、`std.jsonrpc`……，用户 2026-12-11 定），各有版本号、依赖 `std.core`。`jsonrpc` / `lsp` / `mcp` 是用户同一天提的、放进第十三批（自举）：协议会变、不是语言和系统离不开的，所以不进 `std.core`（自己定的归属）。
+下表的包名都加 `std.` 前缀（`std.http`、`std.jsonrpc`……，用户 2026-12-11 定），各有版本号、依赖 `std.core`。
+用户 2026-12-11 定 `http`、`tls` 这类合适的用 basalt 自己写（取代原来的 llhttp、mbedTLS）；哪些合适是自己定的：协议和格式、大小适中、有成熟的纯语言实现可以参考的自己写
+（`http`、`tls` 和它要的 `crypto`、`compress` 的 deflate），太大的或者贴着平台的照旧调 C（`sqlite`、`font`、`audio`、`window`，`gpu` 是绑定）。`jsonrpc` / `lsp` / `mcp` 是用户同一天提的、放进第十三批（自举）：协议会变、不是语言和系统离不开的，所以不进 `std.core`（自己定的归属）。
 这些包放在仓库的 `std/` 下（`std/core/` 旁边，一个子目录一个包），是一个工作区（多个子项目一起改、一起测；用户同一天定放在第十三批）。规矩：只能往下依赖
 （`std.core` → 只依赖它的 `std.jsonrpc` / `std.http` / `std.tls` → `std.lsp` / `std.mcp` → `std.mcp_http`），重依赖拆成单独的小包；协议包不认识 TCP / UDP，只收 std 的字节流接口，传输由用的人交进来
 （MCP：stdio 在 `mcp` 里，Streamable HTTP 在 `mcp_http` 里）。
 
 | 包 | 内容 | 底层 | 许可 |
 |---|---|---|---|
-| `http` | HTTP/1.1 客户端和服务器、WebSocket（跑在 `Io` 上） | llhttp（Node.js 用的解析器） | MIT |
-| `tls` | TLS 客户端和服务器 | mbedTLS | Apache-2.0 |
+| `http` | HTTP/1.1 客户端和服务器、WebSocket（跑在 `Io` 上；只收字节流，HTTPS 是把 `tls` 的流交进来） | 自己写（用户 2026-12-11 定；参考 llhttp 的解析、Zig 的 `std.http`、hyper） | 我们的 |
+| `crypto` | 密码学：哈希（SHA-2 / SHA-3 / BLAKE2）、HMAC / HKDF、AEAD（AES-GCM、ChaCha20-Poly1305）、X25519 / P-256、Ed25519 / ECDSA / RSA 验签、系统的随机数 | 自己写（`tls` 要它，自己定的拆成单独的包：别的地方也用；参考 Zig 的 `std.crypto`、BoringSSL / ring，常数时间、向量化） | 我们的 |
+| `tls` | TLS 1.3 客户端和服务器（1.2 的客户端兼容老服务器）、X.509 证书链、系统的根证书 | 自己写（用户 2026-12-11 定；状态机参考 rustls，参考 Zig 的 `std.crypto.tls`） | 我们的 |
 | `sqlite` | 数据库（`db.exec("…{x}…", .{ … })` 编译期拆 SQL，syntax.md 第 16.1 节） | SQLite | 公有领域 |
-| `compress` | zstd、deflate / gzip | zstd、libdeflate | BSD、MIT |
+| `compress` | deflate / gzip / zlib（先做）、zstd | deflate 自己写（用户 2026-12-11 定“合适的自己写”，哪些合适是自己定的；参考 Zig 的 `std.compress.flate`、libdeflate）；zstd 的解压自己写、压缩先调 C 的 zstd | 我们的、BSD |
 | `image` | 读写 PNG / JPEG / … | stb_image、stb_image_write | 公有领域 / MIT |
 | `font` | 字体光栅化、排版 | FreeType、HarfBuzz | FTL、MIT |
 | `audio` | 播放、录音、混音 | miniaudio | 公有领域 / MIT-0 |

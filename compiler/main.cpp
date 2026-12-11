@@ -42,10 +42,11 @@ static int usage() {
                     "  basalt run <file.bsl> [--release] [--coverage | --hot] [-- args...]\n"
                     "  basalt build <file.bsl> [--release [--remarks]] [--tests] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
+                    "  basalt check [path] [--deny-warnings]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt fuzz <file.bsl> [--time=seconds | --minimize] [-- name-part]\n"
                     "  basalt debug <file.bsl> [-- args...]\n"
-                    "  basalt add <url> [name]\n"
+                    "  basalt add <url> [name] [--dir=folder-in-the-archive]\n"
                     "  basalt fmt [--check] [path...]\n"
                     "  basalt doc [path] [--out=dir]\n"
                     "  basalt fix [--check] [path...]\n"
@@ -57,7 +58,8 @@ static int usage() {
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n"
-                    "run / build / test / bench / fuzz also take --format=json: diagnostics as one JSON object per line\n";
+                    "run / build / test / bench / fuzz also take --format=json: diagnostics as one JSON object per line\n"
+                    "test / check / build on a folder with basalt.workspace.jsonc (or no path in one) run every member\n";
     return 2;
 }
 
@@ -153,9 +155,14 @@ int main(int argc, char **argv) {
             if (a != "--check") paths.push_back(a);
         return fix_paths(tc.ok() ? &tc : nullptr, paths, check, llvm::errs());
     }
-    if (cmd == "add") { // basalt add <url> [名字]：不要工具链
-        if (args.empty() || args.size() > 2) return usage();
-        return add_dependency(args[0], args.size() > 1 ? args[1] : "", package_store(), llvm::outs());
+    if (cmd == "add") { // basalt add <url> [名字] [--dir=子目录]：不要工具链
+        std::string subdir;
+        std::vector<std::string> pos;
+        for (const std::string &a : args)
+            if (StringRef(a).starts_with("--dir=")) subdir = a.substr(6);
+            else pos.push_back(a);
+        if (pos.empty() || pos.size() > 2) return usage();
+        return add_dependency(pos[0], pos.size() > 1 ? pos[1] : "", package_store(), llvm::outs(), subdir);
     }
 
     Toolchain tc = find_toolchain(argv[0]);
@@ -212,72 +219,97 @@ int main(int argc, char **argv) {
         else if (o.input.empty()) o.input = a;
         else return usage();
     }
-    if (o.input.empty()) return usage();
-    if (remarks) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
-        if (!o.release) {
-            report(llvm::errs()) << "--remarks shows what the optimizer did and didn't do; it needs --release";
-            return 1;
+    // 按一个路径跑一个命令（工作区里每个成员跑一遍）
+    auto run_input = [&](BuildOptions o) -> int {
+        if (cmd == "check") return check(tc, o, llvm::errs());
+        if (remarks) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
+            if (!o.release) {
+                report(llvm::errs()) << "--remarks shows what the optimizer did and didn't do; it needs --release";
+                return 1;
+            }
+            o.on_remark = [](const Remark &r) {
+                llvm::errs() << display_path(r.file) << ":" << r.line << ":" << r.col << ": remark[" << r.pass << "]: " << r.message << "\n";
+            };
         }
-        o.on_remark = [](const Remark &r) {
-            llvm::errs() << display_path(r.file) << ":" << r.line << ":" << r.col << ": remark[" << r.pass << "]: " << r.message << "\n";
-        };
-    }
 
-    if (time_trace) llvm::timeTraceProfilerInitialize(500, "basalt"); // 只记超过 0.5 ms 的段
-    // 写出 --time-trace 的结果（同 clang 的 -ftime-trace）：产物目录下的 time-trace.json
-    auto write_trace = [&] {
-        if (!time_trace) return;
-        std::string file = (llvm::Twine(o.out_dir) + "/time-trace.json").str();
-        llvm::sys::fs::create_directories(o.out_dir);
-        if (llvm::Error e = llvm::timeTraceProfilerWrite(file, file)) report(llvm::errs()) << "writing " << file << ": " << llvm::toString(std::move(e));
-        else llvm::errs() << "time trace: " << file << " (open it in https://ui.perfetto.dev or chrome://tracing)\n";
-        llvm::timeTraceProfilerCleanup();
+        if (time_trace) llvm::timeTraceProfilerInitialize(500, "basalt"); // 只记超过 0.5 ms 的段
+        // 写出 --time-trace 的结果（同 clang 的 -ftime-trace）：产物目录下的 time-trace.json
+        auto write_trace = [&] {
+            if (!time_trace) return;
+            std::string file = (llvm::Twine(o.out_dir) + "/time-trace.json").str();
+            llvm::sys::fs::create_directories(o.out_dir);
+            if (llvm::Error e = llvm::timeTraceProfilerWrite(file, file)) report(llvm::errs()) << "writing " << file << ": " << llvm::toString(std::move(e));
+            else llvm::errs() << "time trace: " << file << " (open it in https://ui.perfetto.dev or chrome://tracing)\n";
+            llvm::timeTraceProfilerCleanup();
+        };
+        if (cmd == "dump") return dump(tc, what, o);
+        if (cmd == "test") o.entry = Entry::tests;
+        if (cmd == "bench") o.entry = Entry::benches, o.release = true;
+        if (hot) return run_hot(tc, o, rest);
+        if (cmd == "debug") { // 编 debug 档，用工具链里的 lldb 起（装好 basalt 的格式化器）；-- 后面是给程序的参数
+            std::string exe;
+            if (!build(tc, o, exe, llvm::errs())) return 1;
+            std::string lldb = (llvm::sys::path::parent_path(tc.clang) + "/lldb" + exe_suffix()).str();
+            std::string import = "command script import \"" + (llvm::Twine(tc.runtime) + "/basalt_lldb.py").str() + "\"";
+            std::vector<StringRef> argv = {lldb, "-o", import, "--", exe};
+            for (const std::string &r : rest) argv.push_back(r);
+            std::string err;
+            int rc = run_process(lldb, argv, {}, 0, &err);
+            if (rc < 0) report(llvm::errs()) << "running " << lldb << " failed: " << err;
+            return rc;
+        }
+        if (cmd == "fuzz") { // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）；-- 后面是模糊测试块名字的一段
+            o.entry = Entry::fuzz;
+            o.sanitize = Sanitizer::address;
+            if (!rest.empty()) o.fuzz = rest[0];
+        }
+        if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench" || cmd == "fuzz") {
+            std::string exe;
+            BuildInfo info;
+            bool built = build(tc, o, exe, llvm::errs(), &info);
+            write_trace(); // 只记构建（跑程序的时间不算）
+            if (!built) return 1;
+            if (cmd == "build") {
+                llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
+                return 0;
+            }
+            if (cmd == "fuzz" && minimize) return minimize_corpus(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, llvm::errs());
+            if (cmd == "fuzz") return run_fuzz(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, fuzz_args, {}, llvm::errs());
+            if (o.coverage) llvm::sys::fs::remove(info.profile); // 上一次的计数
+            std::vector<StringRef> argv2 = {exe};
+            for (const std::string &r : rest) argv2.push_back(r);
+            if (cmd == "test" && diag_format() == DiagFormat::json) argv2.push_back("--format=json"); // 测试的结果也是一行一个 JSON 事件（bs_test_main）
+            std::string err;
+            int rc = run_process(exe, argv2, {}, 0, &err);
+            if (rc < 0) report(llvm::errs()) << "running " << exe << " failed: " << err;
+            if (o.coverage && rc >= 0) {
+                llvm::outs().flush();
+                if (!coverage_report(exe, info.profile, info.coverage_sources, llvm::outs(), &err)) report(llvm::errs()) << err;
+            }
+            return rc;
+        }
+        return usage();
     };
-    if (cmd == "dump") return dump(tc, what, o);
-    if (cmd == "test") o.entry = Entry::tests;
-    if (cmd == "bench") o.entry = Entry::benches, o.release = true;
-    if (hot) return run_hot(tc, o, rest);
-    if (cmd == "debug") { // 编 debug 档，用工具链里的 lldb 起（装好 basalt 的格式化器）；-- 后面是给程序的参数
-        std::string exe;
-        if (!build(tc, o, exe, llvm::errs())) return 1;
-        std::string lldb = (llvm::sys::path::parent_path(tc.clang) + "/lldb" + exe_suffix()).str();
-        std::string import = "command script import \"" + (llvm::Twine(tc.runtime) + "/basalt_lldb.py").str() + "\"";
-        std::vector<StringRef> argv = {lldb, "-o", import, "--", exe};
-        for (const std::string &r : rest) argv.push_back(r);
-        std::string err;
-        int rc = run_process(lldb, argv, {}, 0, &err);
-        if (rc < 0) report(llvm::errs()) << "running " << lldb << " failed: " << err;
-        return rc;
+    // 工作区（std.md 第 6 节，第十三批）：test / check / build 的路径是带 basalt.workspace.jsonc 的文件夹（不写路径时是当前文件夹）时，
+    // 每个成员跑一遍（build 时成员的文件夹里有 main.bsl 的编它，别的只查），有一个没过退出码就是 1
+    if (cmd == "test" || cmd == "check" || cmd == "build") {
+        std::string dir = o.input.empty() ? std::string(".") : o.input;
+        if (llvm::sys::fs::is_directory(dir))
+            if (std::optional<std::vector<std::string>> members = workspace_members(dir, llvm::errs())) {
+                if (members->empty()) return 1;
+                int rc = 0;
+                for (const std::string &m : *members) {
+                    llvm::outs() << "== " << m << "\n";
+                    llvm::outs().flush();
+                    BuildOptions mo = o;
+                    std::string mdir = path_join(dir, m), main_file = path_join(mdir, "main.bsl");
+                    bool has_main = llvm::sys::fs::exists(main_file);
+                    mo.input = cmd == "build" && has_main ? main_file : mdir;
+                    if ((cmd == "build" && !has_main ? check(tc, mo, llvm::errs()) : run_input(mo)) != 0) rc = 1;
+                }
+                return rc;
+            }
     }
-    if (cmd == "fuzz") { // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）；-- 后面是模糊测试块名字的一段
-        o.entry = Entry::fuzz;
-        o.sanitize = Sanitizer::address;
-        if (!rest.empty()) o.fuzz = rest[0];
-    }
-    if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench" || cmd == "fuzz") {
-        std::string exe;
-        BuildInfo info;
-        bool built = build(tc, o, exe, llvm::errs(), &info);
-        write_trace(); // 只记构建（跑程序的时间不算）
-        if (!built) return 1;
-        if (cmd == "build") {
-            llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
-            return 0;
-        }
-        if (cmd == "fuzz" && minimize) return minimize_corpus(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, llvm::errs());
-        if (cmd == "fuzz") return run_fuzz(exe, info.fuzz_name, info.fuzz_corpus, o.out_dir, fuzz_args, {}, llvm::errs());
-        if (o.coverage) llvm::sys::fs::remove(info.profile); // 上一次的计数
-        std::vector<StringRef> argv2 = {exe};
-        for (const std::string &r : rest) argv2.push_back(r);
-        if (cmd == "test" && diag_format() == DiagFormat::json) argv2.push_back("--format=json"); // 测试的结果也是一行一个 JSON 事件（bs_test_main）
-        std::string err;
-        int rc = run_process(exe, argv2, {}, 0, &err);
-        if (rc < 0) report(llvm::errs()) << "running " << exe << " failed: " << err;
-        if (o.coverage && rc >= 0) {
-            llvm::outs().flush();
-            if (!coverage_report(exe, info.profile, info.coverage_sources, llvm::outs(), &err)) report(llvm::errs()) << err;
-        }
-        return rc;
-    }
-    return usage();
+    if (o.input.empty()) return usage();
+    return run_input(o);
 }

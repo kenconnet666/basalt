@@ -28,10 +28,15 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/ThreadPool.h>
+#include <llvm/Support/Threading.h>
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 namespace bs {
@@ -239,11 +244,23 @@ bool run_hot_case(const std::string &file, const std::string &out_dir, const Cas
 }
 
 // 编出来跑，对退出码和输出
-bool run_one(const Toolchain &tc, const std::string &file, const std::string &out_dir, bool release, const CaseSpec &spec, std::string &why) {
+// 用例各用各的输出目录（out_dir/case/<用例>：std 的模块每个用例只生成用到的函数，目标文件按模块名放，共用一个目录时并行跑会互相盖掉），
+// 按内容的缓存共用（out_dir/cache）
+std::string case_dir(StringRef out_dir, StringRef file) {
+    StringRef rel = file;
+    if (size_t at = rel.rfind("/cases/"); at != StringRef::npos) rel = rel.substr(at + 7);
+    std::string tag = path::parent_path(rel).str() + "." + path::stem(rel).str();
+    std::replace(tag.begin(), tag.end(), '/', '.');
+    return (out_dir + "/case/" + tag).str();
+}
+
+bool run_one(const Toolchain &tc, const std::string &file, const std::string &cases_dir, bool release, const CaseSpec &spec, std::string &why) {
     BuildOptions o;
     o.input = file;
     o.release = release;
+    std::string out_dir = case_dir(cases_dir, file);
     o.out_dir = out_dir;
+    o.cache_dir = cases_dir + "/cache";
     o.sanitize = spec.sanitize;
     o.coverage = spec.coverage;
     o.profile = spec.profile;
@@ -334,24 +351,22 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         files.push_back(p);
     }
     std::sort(files.begin(), files.end());
-    unsigned passed = 0, failed = 0, skipped = 0;
-    for (const std::string &file : files) {
+    // 一个用例的结果：kind 是过了 / 没过 / 跳过，text 是要打的行
+    enum Kind { Pass, Fail, Skip };
+    struct Result {
+        Kind kind;
+        std::string text;
+    };
+    auto one = [&](const std::string &file) -> Result {
         Sources sources;
         Diags diags(sources);
         std::string err;
         const SourceFile *f = sources.load(file, &err);
-        if (!f) {
-            llvm::outs() << "FAIL " << file << ": can't read: " << err << "\n";
-            failed++;
-            continue;
-        }
+        if (!f) return {Fail, "FAIL " + file + ": can't read: " + err + "\n"};
         const_cast<SourceFile *>(f)->path = file;
         CaseSpec spec = parse_spec(*f);
 #ifdef _WIN32
-        if (spec.sanitize == Sanitizer::thread) { // ThreadSanitizer 没有 Windows 的运行时
-            skipped++;
-            continue;
-        }
+        if (spec.sanitize == Sanitizer::thread) return {Skip, ""}; // ThreadSanitizer 没有 Windows 的运行时
 #endif
         StringRef rel = StringRef(file).substr(display_path(root).size()).ltrim('/');
         StringRef category = rel.split('/').first;
@@ -359,19 +374,16 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         bool ok = true;
         if (o2_again) {
             // 自查：run/ 的用例按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
-            if (category != "run") continue;
-            if (spec.sanitize != Sanitizer::none || spec.coverage || spec.fuzz) continue; // 消毒器、覆盖率、模糊测试的用例查的是插桩后的程序，不做自查
-            if (!spec.o2_skip.empty()) {
-                skipped++;
-                llvm::outs() << "skip " << rel << ": " << spec.o2_skip << "\n";
-                continue;
-            }
+            if (category != "run") return {Skip, "-"}; // "-"：不算进跳过的数（这一档只查 run/）
+            if (spec.sanitize != Sanitizer::none || spec.coverage || spec.fuzz) return {Skip, "-"}; // 查的是插桩后的程序，不做自查
+            if (!spec.o2_skip.empty()) return {Skip, "skip " + rel.str() + ": " + spec.o2_skip + "\n"};
             BuildOptions o;
             o.input = file;
             o.release = true;
             o.o2_again = true;
             if (spec.test) o.entry = Entry::tests;
-            o.out_dir = cases_out(true);
+            o.out_dir = case_dir(cases_out(true), file);
+            o.cache_dir = cases_out(true) + "/cache";
             std::string exe, diag;
             llvm::raw_string_ostream ds(diag);
             ok = build(tc, o, exe, ds);
@@ -406,15 +418,44 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
             ok = false;
             why = "  unknown category '" + category.str() + "' (lex, syntax, sema, run)\n";
         }
-        if (ok) {
-            passed++;
-            llvm::outs() << "ok   " << rel << "\n";
-        } else {
-            failed++;
-            llvm::outs() << "FAIL " << rel << "\n" << why;
-        }
-        llvm::outs().flush();
+        return ok ? Result{Pass, "ok   " + rel.str() + "\n"} : Result{Fail, "FAIL " + rel.str() + "\n" + why};
+    };
+
+    // 并行跑（用户 2026-12-11 定：CI 的测试适当并行；卡时间、压测的不进回归档）：线程池里一个用例一个任务，
+    // 结果按名字的顺序打（前面的都做完了就打出来）。模糊测试的用例（精简语料时换进程的当前目录、libFuzzer 自己吃满一个核）
+    // 和热重载的（等程序打出一行再改文件）放在最后一个一个跑。线程数：BASALT_TEST_JOBS，不然物理核数、最多 8 个（每个用例编一遍 std，内存）
+    std::vector<size_t> pooled, serial;
+    for (size_t i = 0; i < files.size(); i++) {
+        auto buf = llvm::MemoryBuffer::getFile(files[i]);
+        StringRef text = buf ? (*buf)->getBuffer() : StringRef();
+        bool alone = text.contains("// #fuzz") || text.contains("// #hot:");
+        (alone ? serial : pooled).push_back(i);
     }
+    unsigned jobs = std::min(8u, llvm::heavyweight_hardware_concurrency().compute_thread_count());
+    if (auto env = llvm::sys::Process::GetEnv("BASALT_TEST_JOBS")) jobs = (unsigned)std::max(1, atoi(env->c_str()));
+    unsigned passed = 0, failed = 0, skipped = 0;
+    std::mutex mu;
+    std::vector<std::optional<Result>> results(files.size());
+    size_t next = 0; // pooled 里下一个要打的
+    auto count = [&](const Result &r) {
+        if (r.kind == Pass) passed++;
+        else if (r.kind == Fail) failed++;
+        else if (r.text != "-") skipped++;
+        if (r.text != "-") llvm::outs() << r.text;
+        llvm::outs().flush();
+    };
+    {
+        llvm::DefaultThreadPool pool(llvm::hardware_concurrency(jobs));
+        for (size_t i : pooled)
+            pool.async([&, i] {
+                Result r = one(files[i]);
+                std::lock_guard<std::mutex> lock(mu);
+                results[i] = std::move(r);
+                for (; next < pooled.size() && results[pooled[next]]; next++) count(*results[pooled[next]]);
+            });
+        pool.wait();
+    }
+    for (size_t i : serial) count(one(files[i]));
     llvm::outs() << "test-cases: " << passed << " passed, " << failed << " failed, " << skipped << " skipped\n";
     return (int)failed;
 }

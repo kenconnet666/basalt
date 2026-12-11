@@ -17,8 +17,12 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Process.h>
+#include <llvm/Support/Threading.h>
 #include <llvm/Support/VirtualFileSystem.h>
 #include <llvm/Support/xxhash.h>
+
+#include <algorithm>
+#include <atomic>
 
 namespace bs {
 
@@ -117,16 +121,23 @@ bool compile_c(const Toolchain &tc, const std::string &src, const std::vector<st
     return run_clang(tc, flags, src, nullptr, act, &out, error, deps);
 }
 
+// 先写进同目录的临时文件再改名：别的进程、线程读到的要么是旧的要么是完整的新的。临时文件名带进程号、线程号和一个计数
+// （用例并行跑时几个线程会同时写同一个按内容命名的缓存文件）；改名失败（Windows 上目标正被别人打开）时目标里已经是同样的内容也算成了
 bool write_file_atomic(const std::string &p, llvm::ArrayRef<char> data) {
+    static std::atomic<unsigned> serial{0};
     llvm::sys::fs::create_directories(llvm::sys::path::parent_path(p));
-    std::string tmp = p + ".tmp" + std::to_string(llvm::sys::Process::getProcessId());
+    std::string tmp = p + ".tmp" + std::to_string(llvm::sys::Process::getProcessId()) + "." + std::to_string(llvm::get_threadid()) + "." +
+                      std::to_string(serial.fetch_add(1));
     std::error_code ec;
     {
         llvm::raw_fd_ostream os(tmp, ec, llvm::sys::fs::OF_None);
         if (ec) return false;
         os.write(data.data(), data.size());
     }
-    return !llvm::sys::fs::rename(tmp, p);
+    if (!llvm::sys::fs::rename(tmp, p)) return true;
+    llvm::sys::fs::remove(tmp);
+    auto now = llvm::MemoryBuffer::getFile(p);
+    return now && (*now)->getBuffer() == llvm::StringRef(data.data(), data.size());
 }
 
 uint64_t cache_mix(uint64_t key, llvm::StringRef s) { return llvm::xxh3_64bits(s) ^ (key * 1099511628211ull); }

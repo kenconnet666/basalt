@@ -54,12 +54,6 @@ std::string name_part(StringRef s) {
 
 namespace {
 
-std::string path_join(StringRef a, StringRef b) {
-    llvm::SmallString<256> s(a);
-    path::append(s, b);
-    return std::string(s);
-}
-
 // key 在不在文件夹 dir 里（两个都是 file_key 规整过的）
 bool inside(StringRef key, StringRef dir) {
     return key.starts_with(dir) && (key.size() == dir.size() || path::is_separator(key[dir.size()]));
@@ -515,6 +509,9 @@ const std::string &compiler_stamp() {
 
 namespace {
 
+// 按内容的缓存的目录（BuildOptions::cache_dir）
+std::string cache_root(const BuildOptions &o) { return o.cache_dir.empty() ? path_join(o.out_dir, "cache") : o.cache_dir; }
+
 // 模块的目标文件按内容缓存（build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 影响优化和后端的选项 + 编译器。
 // 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）。
 // 文件名是 llvmcache-…：LLVM 的 pruneCache 只动这样的文件
@@ -551,7 +548,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
     }
     std::string cached;
     if (obj && !o.on_module && !co.remarks && !o.o2_again) {
-        cached = path_join(path_join(o.out_dir, "cache/obj"), object_cache_key(*module, co));
+        cached = path_join(path_join(cache_root(o), "obj"), object_cache_key(*module, co));
         if (auto buf = llvm::MemoryBuffer::getFile(cached)) {
             obj->assign((*buf)->getBufferStart(), (*buf)->getBufferEnd());
             return true;
@@ -653,10 +650,26 @@ std::string fuzz_dir_name(StringRef name) {
     return s.empty() ? "_" : s;
 }
 
+int check(const Toolchain &tc, const BuildOptions &o, llvm::raw_ostream &diag) {
+    Frontend fe;
+    fe.tc = &tc;
+    fe.cache_dir = cache_root(o);
+    fe.tests = true;
+    fe.release = o.release;
+    fe.sanitize = o.sanitize;
+    fe.profile = o.profile;
+    if (!fe.load(o.input, diag) || !fe.check_all(diag) || !fe.plan_c(tc, diag)) return 1;
+    if (o.deny_warnings && fe.diags.warnings()) {
+        report(diag) << fe.diags.warnings() << " warning" << (fe.diags.warnings() == 1 ? "" : "s") << ", and --deny-warnings turns them into errors";
+        return 1;
+    }
+    return 0;
+}
+
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info) {
     Frontend fe;
     fe.tc = &tc;
-    fe.cache_dir = path_join(o.out_dir, "cache");
+    fe.cache_dir = cache_root(o);
     fe.tests = o.entry != Entry::program;
     fe.release = o.release;
     fe.sanitize = o.sanitize;
@@ -814,7 +827,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         if (!ok[k]) report(diag) << errs[k], all_ok = false;
     if (!all_ok) return false;
     // 目标文件的缓存：LLVM 的默认策略（20 分钟最多查一次、一周没用的删掉、不超过可用空间的 75%，同 ThinLTO 的缓存）
-    if (llvm::Expected<bool> pruned = llvm::pruneCache(path_join(o.out_dir, "cache/obj"), llvm::CachePruningPolicy{}); !pruned)
+    if (llvm::Expected<bool> pruned = llvm::pruneCache(path_join(cache_root(o), "obj"), llvm::CachePruningPolicy{}); !pruned)
         llvm::consumeError(pruned.takeError()); // 清理失败不影响这次构建
     if (o.on_remark) {
         auto key = [](const Remark &r) { return std::tie(r.file, r.line, r.col, r.pass, r.message); };
@@ -855,8 +868,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         }
         return true;
     }
-    llvm::SmallString<256> cache(o.out_dir);
-    path::append(cache, "cache");
+    llvm::SmallString<256> cache(cache_root(o));
     std::vector<std::string> link_args;
     {
         llvm::TimeTraceScope trace_c("runtime and C sources"); // 只包这一段（以前一直包到链接完，链接的时间算到了它头上）

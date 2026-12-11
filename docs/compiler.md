@@ -109,9 +109,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | 种类 | 在哪 | 怎么写 | 怎么跑 |
 |---|---|---|---|
 | 编译器的单元测试 | 各 `.cpp` 的末尾 | `TEST("…") { … }` | `build.ps1 -Test` |
-| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编） | `build.ps1 -Test`；`basalt test-cases [路径里的一段]` |
+| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`、`// #test`（按测试构建查 / 编） | `build.ps1 -Test`；`basalt test-cases [路径里的一段]`。并行跑（用户 2026-12-11 定）：线程池里一个用例一个任务（`BASALT_TEST_JOBS`，默认物理核数、最多 8 个），结果按名字的顺序打；用例各用各的输出目录（`case/<用例>`）、共用按内容的缓存；模糊测试和热重载的放最后一个一个跑。卡时间、压测的测试不进这里 |
 | 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |
-| 两个平台 | — | — | `ci.ps1` 跑 Windows，`-Linux` 在 WSL 里跑同一套 |
+| 两个平台 | — | — | `ci.ps1` 跑 Windows，`-Linux` 在 WSL 里跑同一套；`-Worktree -Snapshot` 时两个平台在各自的工作树里同时跑（用户 2026-12-11 定） |
 | 模糊测试 | `tests/fuzz/`（第二批起） | 随机程序 → 编译器不崩、生成的 IR 过校验 | 单独跑，不进回归 |
 
 - 不做生成的 IR 的快照（太脆，LLVM 一升级就全变）；要看的时候 `basalt dump llvm`。

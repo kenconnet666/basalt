@@ -306,6 +306,8 @@ fn static_program(pattern: []const u8) Static {
     var classes: [64]Class = undefined;
     var trie: [4096]TrieNode = undefined;
     var leaves: [1024]u32 = undefined;
+    // 这里的 Vec 都是 fixed 的（借上面栈上的数组，不归它放），结果直接拿 items：不用 deinit
+    @allow(.deinit)
     var b = Builder{
         .parser = .{ .p = pattern, .nodes = Vec(Node).fixed(nodes[0..]), .kids = Vec(u32).fixed(kids[0..]), .ranges = Vec(Range).fixed(ranges[0..]), .scratch = Vec(u32).fixed(scratch[0..]), .tmp = Vec(Range).fixed(tmp[0..]), .set = Vec(Range).fixed(set[0..]) },
         .prog = Vec(Inst).fixed(prog[0..]),

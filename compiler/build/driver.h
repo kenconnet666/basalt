@@ -44,7 +44,8 @@ std::string std_dir();
 // basalt explain：报错编号（S021、L004……，不分大小写）的说明和例子；不认识的是 nullopt（explain.cpp）
 std::optional<std::string> explain_code(StringRef code);
 // basalt add <url> [名字]：下载、算哈希、写进当前目录所在包的 package.jsonc 的 "deps"（别的文字、注释照原样）；返回退出码
-int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out);
+// subdir（basalt add --dir=…）：包在压缩包里的哪个子目录，写成依赖的 "dir"
+int add_dependency(StringRef url, StringRef name, StringRef store, llvm::raw_ostream &out, StringRef subdir = "");
 
 // 一次编译的前端：源文件、诊断、语法树、类型、HIR（命令行、用例、以后的常驻进程共用）
 struct Frontend {
@@ -92,6 +93,7 @@ struct BuildOptions {
     std::string input;
     bool release = false;
     std::string out_dir = "basalt-out";
+    std::string cache_dir; // 按内容的缓存（目标文件、C 源文件、读 C 头文件、ThinLTO）放哪；为空：out_dir/cache（并行跑用例时各用各的输出目录、共用缓存）
     std::string exe; // 为空：out_dir/bin/<文件名>（测试是 <文件名>_test、基准是 <文件名>_bench）
     bool o2_again = false; // release 档优化完再过一遍 O2，还能变小就算失败（test-cases --o2-again）
     Entry entry = Entry::program;
@@ -127,6 +129,14 @@ struct BuildInfo {
 
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径，info 里是跑的时候要的
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info = nullptr);
+// 拼路径（llvm::sys::path::append）；空的一段会留下结尾的斜杠，所以三段的是单独一个重载、不用默认参数
+std::string path_join(StringRef a, StringRef b);
+std::string path_join(StringRef a, StringRef b, StringRef c);
+// basalt check：只查（读、检查、C 的传法），不生成不链接；test 块也查（同测试构建），--deny-warnings 照样管。返回退出码
+int check(const Toolchain &tc, const BuildOptions &o, llvm::raw_ostream &diag);
+// 工作区（std.md 第 6 节）：dir 下有 basalt.workspace.jsonc（{ "members": ["std/core", …] }）时给出成员的文件夹（相对 dir）；
+// 没有这个文件是 nullopt；写错了报出来、给空的列表
+std::optional<std::vector<std::string>> workspace_members(StringRef dir, llvm::raw_ostream &diag);
 // basalt doc [路径] [--out=目录]（doc.cpp）：入口所在的包里各模块 pub 的声明和文档注释生成 Markdown；tc 可以为空。返回退出码
 int doc_paths(const Toolchain *tc, const std::string &input, const std::string &out_dir, llvm::raw_ostream &out);
 // basalt fmt [--check] [路径…]（fmt.cpp）：格式化 .bsl 文件；--check 不改、列出要改的。返回退出码

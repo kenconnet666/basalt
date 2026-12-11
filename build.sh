@@ -24,6 +24,7 @@ if [ "$test" = 1 ]; then
     if [ -n "$filter" ]; then "./build/$preset/basalt" test-cases "$filter" || failed=1
     else
         "./build/$preset/basalt" test-cases || failed=1
+        "./build/$preset/basalt" check --deny-warnings || failed=1 # 工作区的成员（std/ 下的官方包）都查一遍、不许有警告
         "./build/$preset/basalt" test-cases --o2-again | tail -n 1 || failed=1
         python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" || failed=1
     fi
