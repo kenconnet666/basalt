@@ -550,7 +550,7 @@ simd.each(8, xs, ys) |x, y| {
 
 ## 5. 其他模块和它们的边界
 
-- **`std.core.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc 的设计：线程本地的堆、按大小分页、跨线程的释放延后归还）、
+- **`std.core.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc v3 的设计：一次向系统保留 256 MB 的区、切成 64 KB 的页；线程本地的堆、按大小分档、跨线程的释放挂在页上延后收回；全空的页还给区，区里提交着留着的超过 4 MB 就把物理内存还给系统；线程退出时还有块在外面的页放弃、别的线程缺页时收养；debug 档查放回的不是块的开头、大小不在一档、放两次、放回后又写；`mem.gpa_stats()` 看保留的地址、分出去 / 留着 / 没主的页；`std/core/mem/gpa.bsl`）、
   `Debug`（查泄漏、打分配处的 `.bsl` 行、释放后隔离一段时间查"用了已释放的"、查重复释放和"用错分配器释放"）；测试里默认用 `Debug`。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。

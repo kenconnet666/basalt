@@ -9,6 +9,7 @@ fn f(p: ?Point, n: i32, maybe: ?u8) void {
     if (n) |v| _ = v; // #error(S002): a capture '|x|' needs an optional here
     _ = n.?; // #error(S002): '.?' needs an optional
     if (n == null) {} // #error(S002): only an optional can be compared with 'null'
+    if (maybe == maybe) {} // #error(S002): can't compare ?u8 with '=='
     if (maybe) |*m| m.* = 1; // #error(S009): '|*x|' changes the optional's value
     const b: ?u8 = 300; // #error(S007): doesn't fit in u8
     const c: ?void = null; // #error(S002): an optional needs a value type

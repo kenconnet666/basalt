@@ -1,0 +1,49 @@
+// 通用分配器的页（std.md 第 5 节）：全放回以后页还给区（只留最近分配用的那页），留着提交的不超过 4 MB；
+// 线程退出时还有块在外面的页放弃，别的线程放回这些块（挂在 thread_free 上），再有线程要这一档时收养
+// #output: pages back true
+// #output: cached at most 64 true
+// #output: abandoned 4
+// #output: adopted 4
+// #output: empty pages released true
+import std.core.io;
+import std.core.mem;
+import std.core.thread;
+
+var shared: [100][]u8 = undefined;
+
+fn fill(a: mem.Allocator) !void {
+    for (&shared) |*p| p.* = try mem.alloc(a, u8, 2000); // 2048 那档：一页 31 块，100 块占 4 页
+}
+
+fn use_class(a: mem.Allocator) !void {
+    var mine: [124][]u8 = undefined;
+    for (&mine) |*p| p.* = try mem.alloc(a, u8, 2000); // 4 页 × 31 块：先把没主的 4 页都收养了
+    io.println($"adopted {before_adopt - mem.gpa_stats().pages_abandoned}");
+    for (mine) |p| mem.free(a, p);
+}
+
+var before_adopt: usize = 0;
+
+pub fn main() !void {
+    const a = mem.gpa();
+    const base = mem.gpa_stats().pages_used;
+    const big = try mem.alloc(a, []u8, 4000);
+    defer mem.free(a, big);
+    for (big) |*p| p.* = try mem.alloc(a, u8, 1000); // 1024 那档：一页 63 块，约 64 页
+    const peak = mem.gpa_stats().pages_used;
+    for (big) |p| mem.free(a, p);
+    const after = mem.gpa_stats();
+    io.println($"pages back {peak - base >= 60 and after.pages_used <= base + 2}");
+    io.println($"cached at most 64 {after.pages_cached <= 64}");
+
+    const ab0 = mem.gpa_stats().pages_abandoned;
+    var t1 = try thread.spawn(a, .{}, fill, .{a});
+    try t1.join();
+    before_adopt = mem.gpa_stats().pages_abandoned;
+    io.println($"abandoned {before_adopt - ab0}");
+    for (shared) |p| mem.free(a, p); // 放回没主的页：挂在它们的 thread_free 上
+    var t2 = try thread.spawn(a, .{}, use_class, .{a});
+    try t2.join();
+    const end = mem.gpa_stats();
+    io.println($"empty pages released {end.pages_abandoned == ab0}");
+}

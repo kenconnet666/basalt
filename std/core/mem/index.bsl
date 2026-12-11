@@ -8,7 +8,7 @@ Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，synta
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
-pub import .gpa.{Gpa, gpa};
+pub import .gpa.{Gpa, gpa, gpa_thread_exit, gpa_stats, GpaStats};
 
 pub const Error = error{out_of_memory};
 

@@ -516,6 +516,12 @@ hir::Expr *Checker::in_expr(const InExpr *n) {
     return pre->stmts.empty() ? call : P.make<hir::StmtExpr>(call->type, n->span, pre, call);
 }
 
+// ?*T、?[*]T：值就是一个可空的指针（比较时比地址）
+static OptionalType *ptr_optional(Type *t) {
+    auto *o = dyn_cast<OptionalType>(t);
+    return o && isa<PointerType>(o->elem) ? o : nullptr;
+}
+
 hir::Expr *Checker::binary(const Binary *n, Type *expected) {
     Tok k = n->op;
     if (k == Tok::kw_orelse) return orelse(n);
@@ -575,6 +581,11 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         if (!swapped && op_type(b->type, {opname})) return op_binary(opname, a, nullptr, b, n->span, n->op_span);
         if (swapped) std::swap(a, b);
         if (isa<VectorType>(a->type) || isa<VectorType>(b->type)) return vector_compare(*c, a, b, n->span, n->op_span); // 得到 bool 向量
+        // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
+        if (auto *o = ptr_optional(a->type) ? ptr_optional(a->type) : ptr_optional(b->type); eq_ne && o) {
+            auto same = [&](Type *t) { return t == o || t == o->elem; };
+            if (same(a->type) && same(b->type)) return P.make<hir::Compare>(T.bool_t(), n->span, *c, coerce(a, o), coerce(b, o));
+        }
         if (!unify(a, b, n->op_span)) return P.make<hir::BoolConst>(T.bool_t(), n->span, false);
         Type *t = a->type;
         if (eq_ne && t->kind == TK::meta) { // f.type == i32：类型在编译期比

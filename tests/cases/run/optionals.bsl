@@ -1,10 +1,11 @@
-// 可选（syntax.md 第 9 节）：?T、null、orelse（含 orelse return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针
+// 可选（syntax.md 第 9 节）：?T、null、orelse（含 orelse return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针、?*T 比地址
 // #output: find 7 = 2
 // #output: find 9 = none
 // #output: k = 0
 // #output: sum = 10
 // #output: first even = 4
 // #output: ptr = 42 null
+// #output: same true false true false
 // #release
 import std.core.io;
 
@@ -71,4 +72,8 @@ pub fn main() void {
     io.println("");
     const some: ?u32 = 5;
     if (some.? != 5) io.println("wrong");
+    var other: i32 = 1;
+    const pa: ?*i32 = &answer;
+    const none: ?*i32 = null;
+    io.println($"same {pa == &answer} {pa == &other} {pa != none} {none == pa}"); // ?*T 和 *T、?*T 比地址
 }

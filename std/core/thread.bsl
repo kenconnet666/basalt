@@ -50,6 +50,7 @@ const Block(F: type, A: type, R: type) = struct {
         } else {
             self.result = #call(self.f, self.args);
         }
+        mem.gpa_thread_exit(); // 这个线程的页交出去（全空的还给区，还有块在外面的等别的线程收养）
         bs_thread_exit();
         // 跑完：要是已经 detach 了，没人会来 join，自己放
         if (#atomic_cmpxchg(&self.state, running, finished, .acq_rel, .acquire)) |now| {

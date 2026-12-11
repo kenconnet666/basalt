@@ -1,0 +1,10 @@
+// 通用分配器 debug 档的检查：放回的指针不是分出去的块的开头
+// #exit: 101
+// #output: panic: Gpa: freeing a pointer that isn't the start of a block it handed out
+import std.core.mem;
+
+pub fn main() !void {
+    const a = mem.gpa();
+    const p = try mem.alloc(a, u8, 40);
+    a.free(p.ptr + 8, 32, 1);
+}

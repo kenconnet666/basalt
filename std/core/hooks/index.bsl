@@ -199,8 +199,9 @@ export fn bs_thread_attach(name: ?[*:0]const u8) void {
     if (name) |n| thread.set_current_name(c.span(n));
 }
 
-// 那样的线程结束前调：放掉 attach 装的
+// 那样的线程结束前调：放掉 attach 装的，通用分配器里这个线程的页交出去
 export fn bs_thread_leave() void {
+    mem.gpa_thread_exit();
     bs_thread_exit();
 }
 

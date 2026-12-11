@@ -7,6 +7,7 @@
 #include <llvm/Bitcode/BitcodeWriterPass.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/LegacyPassManager.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/IR/Verifier.h>
@@ -193,8 +194,17 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
         if (after == 0 && !f.use_empty()) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、
         // 阶段先后的小便宜（std.core.hash.crc32 再省 6%）；漏了 pass 的会省一大截
-        if (after < before && (u64)(before - after) * 10 > before)
+        if (after < before && (u64)(before - after) * 10 > before) {
             report += "    " + f.getName().str() + ": " + std::to_string(before) + " -> " + std::to_string(after) + " instructions\n";
+            // 查原因用：BASALT_O2_DUMP=文件夹 时把这个函数两遍以后的 IR 写成 名字.1.ll / 名字.2.ll
+            if (auto dir = llvm::sys::Process::GetEnv("BASALT_O2_DUMP"); dir && !dir->empty()) {
+                for (int k = 1; k <= 2; k++) {
+                    std::error_code ec;
+                    llvm::raw_fd_ostream os(*dir + "/" + f.getName().str() + "." + std::to_string(k) + ".ll", ec);
+                    if (!ec) (k == 1 ? f : *g).print(os);
+                }
+            }
+        }
     }
     return report;
 }
