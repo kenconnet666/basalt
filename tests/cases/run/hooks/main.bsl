@@ -6,6 +6,7 @@
 // #output: lib 332833500
 // #output: info: [wire] stl 1154
 // #output: stl 1154 counted true live 0
+// #output: more 1
 import std.core.io;
 import std.core.mem;
 import wire;
@@ -46,4 +47,6 @@ pub fn main() void {
     io.println($"lib {wire.wire_library(1000)}");
     const s = wire.wire_stl();
     io.println($"stl {s} counted {counting.allocs > 0} live {counting.live}");
+    io.println($"more {wire.c_more()}");
+    io.blocking().delete("hooks_io.tmp") catch {};
 }

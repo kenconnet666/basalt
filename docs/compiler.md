@@ -96,7 +96,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   调用：标量直接传（`noundef`），成对的（切片、标量的 `?T`）拆成两个参数、返回两个值的结构体（放寄存器），
   结构体 / 数组 / 联合 / 内存里的 `?T` 传调用方拷贝的地址、返回走 `sret`。
 - **生成 IR 照 [llvm.md](llvm.md) 第 7 节的规矩**（LLVM 给前端作者的建议逐条对照）：alloca 都在入口块、不造聚合类型的值、不整字节的类型在内存里扩成整字节、
-  属性能说的不发 `assume`、参数 `noundef`、冷路径标权重；钩子调用按第 6 节标（分配器标 `allockind`，带同步的不标）。
+  属性能说的不发 `assume`、参数 `noundef`、冷路径标权重；钩子按第 6 节标（放进 `mem.Allocator` 函数表的函数标 `allockind`，带同步的不标）。
 - **输出确定**：同样的输入产物一字不差（顺序、名字、编号都稳定），不带时间戳和路径以外的环境信息（并行编也一样，验证过）。
 - **平台相关的只在 `*_win32.cpp` / `*_linux.cpp`**，CMake 按后缀只编本机的；能用 LLVM `Support` 的就不自己分平台。
 - **命名**：类型 `PascalCase`，函数和变量 `snake_case`，文件 `snake_case.cpp` / `.h`，常量也是 `snake_case`。

@@ -43,12 +43,14 @@ const Block(F: type, A: type, R: type) = struct {
     a: mem.Allocator,
 
     fn run(self: *Self) void {
-        set_own_name(self.name[0..self.name_len]);
+        bs_thread_init();
+        set_current_name(self.name[0..self.name_len]);
         if (R == void) {
             #call(self.f, self.args);
         } else {
             self.result = #call(self.f, self.args);
         }
+        bs_thread_exit();
         // 跑完：要是已经 detach 了，没人会来 join，自己放
         if (#atomic_cmpxchg(&self.state, running, finished, .acq_rel, .acquire)) |now| {
             if (now == detached) mem.destroy(self.a, self);
@@ -200,8 +202,8 @@ pub fn current_id() u64 {
     }
 }
 
-// 在新线程里给自己起名（调试器、Tracy、崩溃报告里显示）；Linux 只认前 15 个字节
-fn set_own_name(name: []const u8) void {
+// 给当前线程起名（调试器、Tracy、崩溃报告里显示）；Linux 只认前 15 个字节
+pub fn set_current_name(name: []const u8) void {
     if (name.len == 0) return;
     prof.thread_name(name);
     if (builtin.os == .windows) {
@@ -227,6 +229,9 @@ extern fn Sleep(ms: u32) void;
 extern fn SwitchToThread() i32;
 extern fn GetActiveProcessorCount(group: u16) u32;
 extern fn GetCurrentThreadId() u32;
+// 运行时（basalt_rt.c）：线程开头 / 结束前（Linux 上装 / 放处理栈溢出用的备用栈）
+extern fn bs_thread_init() void;
+extern fn bs_thread_exit() void;
 extern fn GetCurrentThread() ?*anyopaque;
 extern fn SetThreadDescription(h: ?*anyopaque, name: [*]const u16) i32;
 extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;

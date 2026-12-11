@@ -563,7 +563,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
 
 // 包里的 C / C++ 源文件（"c" 的 "sources"）进程内编、按内容缓存（键里有它用到的头文件，含生成的 export 头文件）；"libs" 和各模块的 "link" 交给链接。
 // 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（Windows 是 llvm-mingw 的 libc++ / libunwind，Linux 是 libstdc++）：产物只依赖系统的 C 运行时
-bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer sanitize, const std::string &cache, const std::string &gen_include,
+bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer sanitize, bool profile, const std::string &cache, const std::string &gen_include,
                std::vector<std::string> &objs, std::vector<std::string> &link, std::string &err) {
     bool cxx = false;
     for (const Package &pk : fe.packages) {
@@ -576,6 +576,7 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer 
         flags.push_back("-fPIC");
 #endif
         if (const char *sf = sanitize_flag(sanitize)) flags.push_back(sf); // 消毒时包里的 C 也插桩
+        if (profile) flags.push_back("-DBS_PROFILE=1");                      // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
         flags.push_back("-I" + gen_include); // 生成的 export 头文件
         for (const std::string &inc : pk.c.include) flags.push_back("-I" + inc);
         for (const std::string &d : pk.c.defines) flags.push_back("-D" + d);
@@ -683,9 +684,12 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     std::vector<std::pair<std::string, std::string>> headers = {
         {pkg_name + ".h", export_header(*fe.program, pkg_name, [&](const hir::Function &f) { return !in_std(f); })}};
     if (fe.hooks) {
-        headers.push_back({"basalt_std.h", export_header(*fe.program, "basalt_std", in_std)});
+        // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它
+        std::string std_h = export_header(*fe.program, "basalt_std", in_std);
+        if (!std_h.empty()) std_h += "#include \"basalt_hooks.h\"\n";
+        headers.push_back({"basalt_std.h", std_h});
         std::string src = path_join(fe.packages[(size_t)fe.std_package].source, "hooks");
-        for (const char *f : {"basalt_std.hpp", "basalt_new_delete.hpp"}) {
+        for (const char *f : {"basalt_hooks.h", "basalt_std.hpp", "basalt_new_delete.hpp"}) {
             auto buf = llvm::MemoryBuffer::getFile(path_join(src, f));
             if (!buf) {
                 diag << "error: can't read " << path_join(src, f) << " (the std hooks)\n";
@@ -837,7 +841,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
             diag << "error: " << err << "\n";
             return false;
         }
-        if (!c_sources(tc, fe, o.release, o.sanitize, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
+        if (!c_sources(tc, fe, o.release, o.sanitize, o.profile, std::string(cache), std::string(inc_dir), obj_paths, link_args, err)) {
             diag << "error: " << err << "\n";
             return false;
         }

@@ -34,6 +34,34 @@
 #endif
 
 static void bs_install_crash_handler(void);
+
+// 每个线程一块处理栈溢出用的备用栈（Linux 的 sigaltstack 按线程算；Windows 的崩溃过滤器是整个进程的，在别的线程上报，不用）。
+// 开了消毒器时崩溃处理让给它，也不用
+#if !defined(_WIN32) && (!defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer)))
+#include <signal.h>
+#define BS_ALT_STACK (1 << 16)
+static _Thread_local void *bs_alt_stack;
+#endif
+
+void bs_thread_init(void) {
+#ifdef BS_ALT_STACK
+    if (bs_alt_stack) return;
+    bs_alt_stack = malloc(BS_ALT_STACK);
+    if (!bs_alt_stack) return;
+    stack_t ss = { .ss_sp = bs_alt_stack, .ss_size = BS_ALT_STACK };
+    sigaltstack(&ss, nullptr);
+#endif
+}
+
+void bs_thread_exit(void) {
+#ifdef BS_ALT_STACK
+    if (!bs_alt_stack) return;
+    stack_t ss = { .ss_flags = SS_DISABLE };
+    sigaltstack(&ss, nullptr);
+    free(bs_alt_stack);
+    bs_alt_stack = nullptr;
+#endif
+}
 #if BS_HOT
 static void bs_hot_start(void);
 #endif
@@ -330,9 +358,7 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
 }
 
 static void bs_install_crash_handler(void) {
-    static uint8_t alt[1 << 16];
-    stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt };
-    sigaltstack(&ss, nullptr); // 栈溢出时在另一块栈上处理
+    bs_thread_init(); // 主线程的备用栈：栈溢出时在另一块栈上处理
     struct sigaction sa = {};
     sa.sa_sigaction = bs_crash_signal;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;

@@ -9,7 +9,7 @@
 - **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、`scope` 释放、
   按 basalt 的习惯起名）→ **底下是系统调用**；中小的、重要的底层（任务池、协程、事件循环、通用分配器、JSON、正则、Unicode）自己用 basalt 写（参考成熟的库），
   大的（Tracy、官方包里的 SQLite、FreeType……）直接调 C，经它们自己留的钩子接上我们的分配器、锁、日志（第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
-- **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。
+- **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。别的 `std.` 包也用语言特性（`await`、协程……），对编译器的要求经 `std.core` 说：`deps` 里写要 `std.core` 的最低版本，它的版本号就是工具链的，等于说要哪个版本以上的编译器（同 Rust 的 `rust-version`、Go 的 `go 1.21`；自己定的写法）。只有编译器认得的东西（`await` 的协议、协程的帧、`builtin`、panic、钩子、运行时）在 `std.core` 里、必须和编译器一起改，所以只锁它；包都用手上的工具链从源码编、不发二进制，编译器改协程的降级不碰别的包，只有语言不兼容的改动才要它们发新的大版本、提高最低的 `std.core`。同步 / 异步不分包：`Io` 是接口值，一份代码阻塞版、事件版都能跑。
 - **选直接调的 C 库的标准**：C 接口（C++ 实现的有 C 接口也行，比如 Tracy、VMA）；许可宽松（MIT / BSD / zlib / 公有领域 / Apache-2.0）；Windows 和 Linux 都支持；
   还在维护；能用我们的 clang 从源码编。
 - **上层的规矩**：
@@ -57,7 +57,7 @@
 | `std.core.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
 | `std.core.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
-| `std.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
+| `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
@@ -67,7 +67,7 @@
 | `std.core.regex` | 正则（编译期检查写法、编成状态表；线性时间，不做反向引用和环视） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
-| `std.fs` / `std.path` / `std.process` / `std.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统 | — |
+| `std.core.fs` / `std.core.path` / `std.core.process` / `std.core.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统 | — |
 | `std.core.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
@@ -217,7 +217,7 @@ for (;;) {
 | 同一个线程重复拿非递归的锁（自己把自己锁死） | debug 档记下持有者，第二次拿时 panic；release 档就是死锁 |
 | 不是持有者去放锁 | debug 档 panic |
 | 锁所在的内存释放了时还锁着 | debug 档 panic（带锁的数据、带锁的对象的 `deinit` 里查） |
-| 两把锁的先后不一致（可能死锁） | debug 档按线程记录拿锁的先后（同 Linux 的 lockdep），一处先 A 后 B、另一处先 B 后 A 就报，打出两处的 `.bsl` 位置 |
+| 两把锁的先后不一致（可能死锁） | `--sanitize=thread` 时 `Mutex` / `SpinLock` / `RwLock` 带 ThreadSanitizer 的锁注解（同 libc++ 的 `std::mutex`），一处先 A 后 B、另一处先 B 后 A 就报 lock-order-inversion，打出两处的 `.bsl` 位置（用例 `run/tsan_locks`，Linux）。改了做法（2026-12-11 自己定的）：原来打算 debug 档自己按线程记拿锁的先后（同 lockdep），TSan 本来就做这个、还顺带查数据竞争，不另写一套；Windows 上没有 TSan，先不查 |
 | 协程里拿着线程锁去等 IO / 让出 | debug 档 panic（会卡住整个事件循环，第 3.3 节） |
 | 拿锁时 panic | 程序里 panic 就结束进程，所以没有 Rust 那种"中毒"的锁 |
 | 优先级反转（实时线程等普通线程放锁） | 不提供优先级继承的锁（Windows 没有）；实时线程（音频）只用 `SpscRing` 这类无锁结构，文档写明 |
@@ -523,7 +523,7 @@ case std_io_Select_app_anon_3_idle: return 0;
 
 ## 4. SIMD
 
-语言给 `#Vector(N, T)` 和内建（`#load`、`#shuffle`、`#reduce_add`、`#min`……），写法和生成的 C 见 [syntax.md](syntax.md) 第 6.2 节。`std.simd` 在那上面提供：
+语言给 `#Vector(N, T)` 和内建（`#load`、`#shuffle`、`#reduce_add`、`#min`……），写法和生成的 C 见 [syntax.md](syntax.md) 第 6.2 节。`std.core.simd` 在那上面提供：
 
 ```zig
 // 按向量宽度切循环、自动处理尾部（同 Mojo 的 vectorize）：尾随块贴进去，先按 8 个一批、再一个一个
@@ -639,17 +639,17 @@ simd.each(8, xs, ys) |x, y| {
 
 包的 package.jsonc 写 `"c": { "hooks": true }` 时，编译器把 `std/core/hooks/index.bsl`（`std.core.hooks`，里面是 `export fn bs_*`）编进来，
 生成 `basalt-out/include/basalt_std.h`（带 `extern "C"`），把 `basalt_std.hpp` / `basalt_new_delete.hpp` 放在旁边；包里的 C / C++ 源文件直接 include。
-不写就不编（export 的函数 GlobalDCE 删不掉，不让每个程序都带着）。第六批做了下表里分配、锁、线程、任务、日志这几组（用例 `run/hooks`）：
+不写就不编（export 的函数 GlobalDCE 删不掉，不让每个程序都带着）。第六批做了下表里分配、锁、线程、任务、日志这几组，第十批做了剩下的断言、IO、错误追踪、`BS_ZONE`、`attach`（用例 `run/hooks`）：
 
 | 一组 | 函数 | 说明 |
 |---|---|---|
 | 分配 | `bs_gpa()`、`bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size, align)`；`bs_c_malloc` / `bs_c_calloc` / `bs_c_realloc` / `bs_c_free`、`bs_c_aligned_alloc` / `bs_c_aligned_free` | `bs_Allocator` 就是 `mem.Allocator` 的接口值（basalt 那边 export 出来的分配器也是它）；`bs_c_*` 给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走 `mem.Gpa`，对齐最多 4096 |
-| 日志、断言 | `bs_log(level, module, msg)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | `bs_log` 写到标准错误（"级别: [模块] 消息"，照 `log.level` 过滤）；printf 式的格式化在 C++ 的 `bs::log` 里（C 先自己格式化）。还没做：`BS_C_ASSERT` |
-| 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach()` | 就是 `std.core.thread`（名字在调试器里看得到）。还没做：`attach`（C 库自己开的线程第一次进 basalt 时登记） |
+| 日志、断言 | `bs_log(level, module, msg)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | `bs_log` 写到标准错误（"级别: [模块] 消息"，照 `log.level` 过滤）；printf 式的格式化在 C++ 的 `bs::log` 里（C 先自己格式化）；`BS_C_ASSERT` 不成立时 `bs_panic`（运行时的，打调用栈），宏在 `basalt_hooks.h`（生成的 `basalt_std.h` 末尾 include 它） |
+| 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach(name)`、`bs_thread_leave()` | 就是 `std.core.thread`（名字在调试器里看得到）；C 库自己开的线程第一次进 basalt 时 `attach`（装上 std 的线程开头有的：Linux 上处理栈溢出用的备用栈、名字），走之前 `leave`。顺手：std.core.thread 起的线程以前没有自己的备用栈（只有主线程有），栈溢出报不出来，现在每个线程开头装（运行时的 `bs_thread_init` / `bs_thread_exit`） |
 | 任务 | `bs_tasks_default()`、`bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_parallel_for(pool, n, grain, fn, ctx)`、`bs_tasks_concurrency(pool)` | 进程只有一个任务池（第一次用时建，`cpu_count - 1` 个线程），C / C++ 库的线程池改成往这里投；等待的线程帮着跑别的任务（不死等） |
-| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `timedwait` / `signal` / `broadcast`、`bs_rwlock_lock` / `unlock` / `trylock` / `lock_shared` / `unlock_shared` / `trylock_shared` | 就是 `std.core.sync` 的锁：`bs_Mutex` / `bs_Condition` / `bs_RwLock` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里）。还没做：锁顺序检查、Tracy |
-| IO | `bs_io_current()`、`bs_io_open` / `read` / `write` / `close`、`bs_io_sleep`、`bs_io_poll(fd, events, timeout)` | 在协程里调时等待会让出（有栈协程上跑的 C 代码不用改结构）；不在协程里时阻塞。跟第七批的事件版 `Io` |
-| 错误追踪、性能分析 | `bs_err_trace(file, line)`、`BS_ZONE("name")` | 库返回错误的地方记进错误返回追踪；热点加 Tracy 区段（不开 `--profile` 时是空的）。跟第八批的 Tracy |
+| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `timedwait` / `signal` / `broadcast`、`bs_rwlock_lock` / `unlock` / `trylock` / `lock_shared` / `unlock_shared` / `trylock_shared` | 就是 `std.core.sync` 的锁：`bs_Mutex` / `bs_Condition` / `bs_RwLock` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里）；锁顺序检查跟着 std.core.sync（`--sanitize=thread`）。还没做：Tracy |
+| IO | `bs_io_current()`、`bs_io_open` / `read` / `write` / `close`、`bs_io_sleep`、`bs_io_poll(fd, events, timeout)` | `bs_io_current()` 在事件版的循环里给那个循环、别处给阻塞版（`io.current()`）；在有栈协程里调时等待会让出（有栈协程上跑的 C 代码不用改结构），别处阻塞；出错返回负的错误编号（`-BS_ERR_名字`，`#error_code`）；`poll` 交给常驻线程用系统的 poll / WSAPoll 等 |
+| 错误追踪、性能分析 | `BS_ERR_TRACE_BEGIN()` / `BS_ERR_TRACE()`、`BS_ZONE("name")` | 库里出错的起点 / 往上交的地方记进错误返回追踪（运行时的 `bs_err_trace`）；热点加 Tracy 区段：C 用 clang 的 `cleanup` 属性、C++ 用析构，块结束时自己关；`--profile` 时包里的 C / C++ 带 `BS_PROFILE` 编，不开时是空的 |
 
 - 生成的头文件里 std 的类型叫 `bs_` 加名字（`std.core.mem.Allocator` → `bs_Allocator`、`std.core.sync.Mutex` → `bs_Mutex`），包自己的头文件里也一样；
   每个类型的定义包一层 `#ifndef`，`basalt_std.h` 和包的头文件一起 include 不重复定义；`[*:0]const u8` 写成 `const char *`、`*fn` 写成按签名起名的函数指针 typedef（自己定的）。

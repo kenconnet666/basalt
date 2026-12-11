@@ -13,7 +13,9 @@ pub import .gpa.{Gpa, gpa};
 pub const Error = error{out_of_memory};
 
 // 分配器：有这三个方法的类型都算（按结构满足），`&x as Allocator` 转成接口值。按字节、给回大小和对齐（调试分配器拿它查对不对）。
-// 平常用下面按类型的 alloc / free / create / destroy / dupe / realloc，不直接调这三个
+// 平常用下面按类型的 alloc / free / create / destroy / dupe / realloc，不直接调这三个。
+// 放进 Allocator 的 alloc / free 编译器当分配函数看（llvm.md 第 6 节）：给的内存当没初始化的，release 档没用上的一对 alloc / free
+// 可能整个删掉——不能靠分配真的发生（同 C++ 的 new 省略、Rust 的 GlobalAlloc），数分配次数、到第几次故意失败的分配器在 release 档可能数不到
 pub const Allocator = interface {
     // size 个字节（size > 0）、按 align 对齐；失败是 null
     fn alloc(self: *Self, size: usize, align: usize) ?[*]u8;

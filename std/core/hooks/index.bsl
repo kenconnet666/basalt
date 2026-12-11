@@ -12,9 +12,11 @@
     bs_tasks_parallel_for(bs_tasks_default(), n, 256, body, ctx);
 
 边界：bs_c_* 的对齐最多 4096；任务、线程的函数是 C 的函数指针，里面不许抛 C++ 异常（适配器都是 noexcept）。
-还没做（std.md 第 9.1 节的表）：IO（跟第七批的事件版 Io）、错误追踪和 BS_ZONE（跟第八批的 Tracy）、bs_thread_attach、
-锁顺序检查、printf 式的 C 日志宏（C 这边先自己格式化好再调 bs_log；C++ 的 bs::log 带格式化）。
+断言、错误追踪、Tracy 区段是宏，在 basalt_hooks.h 里（basalt_std.h 末尾 include 它）：BS_C_ASSERT(cond)、
+BS_ERR_TRACE_BEGIN() / BS_ERR_TRACE()、BS_ZONE("名字")。
+还没做：printf 式的 C 日志宏（C 这边先自己格式化好再调 bs_log；C++ 的 bs::log 带格式化）。
 *//
+import builtin;
 import std.core.c;
 import std.core.io;
 import std.core.log;
@@ -189,6 +191,89 @@ export fn bs_thread_join(h: *anyopaque) void {
     t.join();
     mem.destroy(mem.gpa(), t);
 }
+
+// C 库自己开的线程第一次进 basalt 时调（name 可以是 null）：装上 std.core.thread 的线程开头有的东西
+// （Linux 上处理栈溢出用的备用栈、调试器和 Tracy 里的名字）；同一个线程调几次没事
+export fn bs_thread_attach(name: ?[*:0]const u8) void {
+    bs_thread_init();
+    if (name) |n| thread.set_current_name(c.span(n));
+}
+
+// 那样的线程结束前调：放掉 attach 装的
+export fn bs_thread_leave() void {
+    bs_thread_exit();
+}
+
+extern fn bs_thread_init() void;
+extern fn bs_thread_exit() void;
+
+// ---------------------------------------------------------------- IO（std.md 第 9.1 节）
+
+//*
+在 C 里用 basalt 的 Io：在事件版的循环（它的有栈协程）里调时，等的时候让出协程（有栈协程上跑的 C 代码不用改结构），
+别处阻塞。出错时返回负的错误编号（-BS_ERR_名字，basalt_std.h 里有）；文件句柄是 Windows 的 HANDLE、Linux 的 fd
+*//
+
+// 当前线程上的 Io：在事件版的循环里是它，别处是阻塞版
+export fn bs_io_current() io.Io {
+    return io.current();
+}
+
+// 打开：flags 是 1 读、2 写、4 没有就建、8 打开时清空、16 写都接在末尾
+export fn bs_io_open(fs: io.Io, path: [*:0]const u8, flags: u32) i64 {
+    const f = fs.open(c.span(path), .{ .read = flags & 1 != 0, .write = flags & 2 != 0, .create = flags & 4 != 0, .truncate = flags & 8 != 0, .append = flags & 16 != 0 }) catch |e| return -(#error_code(e) as i64);
+    return f.handle;
+}
+
+export fn bs_io_read(fs: io.Io, h: i64, buf: [*]u8, len: usize) i64 {
+    const n = fs.read(io.File{ .handle = h }, buf[0..len]) catch |e| return -(#error_code(e) as i64);
+    return n as i64;
+}
+
+export fn bs_io_write(fs: io.Io, h: i64, data: [*]const u8, len: usize) i64 {
+    const n = fs.write(io.File{ .handle = h }, data[0..len]) catch |e| return -(#error_code(e) as i64);
+    return n as i64;
+}
+
+export fn bs_io_close(fs: io.Io, h: i64) void {
+    fs.close(io.File{ .handle = h });
+}
+
+// 睡 ns 纳秒；被取消返回 -BS_ERR_canceled
+export fn bs_io_sleep(fs: io.Io, ns: u64) i64 {
+    fs.sleep(.{ .ns = ns }) catch |e| return -(#error_code(e) as i64);
+    return 0;
+}
+
+//*
+等一个套接字 / fd 可读可写（events 同 poll 的 POLLIN / POLLOUT 这些，超时 timeout_ms，-1 一直等），返回发生了的 events（0 是超时，负的是出错）。
+事件版交给常驻线程用系统的 poll / WSAPoll 等（等的协程让出，不卡循环）；libcurl 的 multi socket、c-ares、libpq 的异步接口接它
+*//
+export fn bs_io_poll(fs: io.Io, fd: i64, events: i16, timeout_ms: i32) i32 {
+    return io.run_blocking(fs, poll_one, .{ fd, events, timeout_ms });
+}
+
+fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
+    if (builtin.os == .windows) {
+        var p = WinPollFd{ .fd = fd as u64, .events = events, .revents = 0 };
+        const r = WSAPoll(&p, 1, timeout_ms);
+        if (r < 0) return -1;
+        return if (r == 0) 0 else p.revents as i32;
+    } else {
+        var p = PollFd{ .fd = fd as i32, .events = events, .revents = 0 };
+        while (true) {
+            const r = poll(&p, 1, timeout_ms);
+            if (r >= 0) return if (r == 0) 0 else p.revents as i32;
+            if (__errno_location().* != 4) return -1; // EINTR：再等
+        }
+    }
+}
+
+const WinPollFd = struct { fd: u64, events: i16, revents: i16 }; // WSAPOLLFD（SOCKET 是 64 位）
+const PollFd = struct { fd: i32, events: i16, revents: i16 }; // struct pollfd
+extern fn WSAPoll(fds: *WinPollFd, n: u32, timeout: i32) i32;
+extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
+extern fn __errno_location() *i32;
 
 // ---------------------------------------------------------------- 任务（进程只有一个任务池）
 

@@ -12,8 +12,10 @@
 
 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
 做了：Mutex、SpinLock、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
+锁顺序检查：--sanitize=thread 时 Mutex / SpinLock / RwLock 带 ThreadSanitizer 的锁注解（同 libc++ 的 std::mutex），TSan 认得出
+它们是锁——两个锁的先后顺序在不同的地方反了报 lock-order-inversion（潜在的死锁，不用真的死锁），锁带来的先后关系照锁算。
 还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / TicketLock / QueueLock / RecursiveMutex、读优先 / 公平 / 可升级 / 分片的读写锁、
-SeqLock / Snapshot、无锁队列；debug 档的持有者检查（自己锁自己、不是持有者去放）和 lockdep、Tracy 的锁报告。
+SeqLock / Snapshot、无锁队列；debug 档的持有者检查（自己锁自己、不是持有者去放）、Windows 上的锁顺序检查、Tracy 的锁报告。
 *//
 
 import builtin;
@@ -57,6 +59,34 @@ fn deadline_after(d: time.Duration) time.Instant {
     return .{ .ns = time.Instant.now().ns +| d.ns };
 }
 
+// ---------------------------------------------------------------- ThreadSanitizer 的锁注解
+
+// 加锁前后、放锁前后各调一次（compiler-rt 的 tsan_interface.h）；不开 --sanitize=thread 时条件编译期就知道，什么都不生成
+const tsan_read: u32 = 1 << 3; // __tsan_mutex_read_lock
+const tsan_try: u32 = 1 << 4; // __tsan_mutex_try_lock
+const tsan_try_failed: u32 = 1 << 5; // __tsan_mutex_try_lock_failed
+
+fn tsan_pre_lock(l: *anyopaque, flags: u32) void {
+    if (builtin.sanitize == .thread) __tsan_mutex_pre_lock(l, flags);
+}
+
+fn tsan_post_lock(l: *anyopaque, flags: u32) void {
+    if (builtin.sanitize == .thread) __tsan_mutex_post_lock(l, flags, 0);
+}
+
+fn tsan_pre_unlock(l: *anyopaque, flags: u32) void {
+    if (builtin.sanitize == .thread) _ = __tsan_mutex_pre_unlock(l, flags);
+}
+
+fn tsan_post_unlock(l: *anyopaque, flags: u32) void {
+    if (builtin.sanitize == .thread) __tsan_mutex_post_unlock(l, flags);
+}
+
+extern fn __tsan_mutex_pre_lock(addr: *anyopaque, flags: u32) void;
+extern fn __tsan_mutex_post_lock(addr: *anyopaque, flags: u32, recursion: i32) void;
+extern fn __tsan_mutex_pre_unlock(addr: *anyopaque, flags: u32) i32;
+extern fn __tsan_mutex_post_unlock(addr: *anyopaque, flags: u32) void;
+
 // ---------------------------------------------------------------- Mutex
 
 const unlocked: u32 = 0;
@@ -76,19 +106,30 @@ pub const Mutex = struct {
     };
 
     pub fn lock(self: *Mutex) Guard {
+        tsan_pre_lock(self, 0);
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) _ = self.lock_slow(null); // 没有期限：一定拿到
+        tsan_post_lock(self, 0);
         return .{ .m = self };
     }
 
     pub fn try_lock(self: *Mutex) ?Guard {
-        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) return null;
+        tsan_pre_lock(self, tsan_try);
+        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
         return Guard{ .m = self };
     }
 
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *Mutex, d: time.Duration) ?Guard {
-        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) return Guard{ .m = self };
-        if (!self.lock_slow(deadline_after(d))) return null;
+        tsan_pre_lock(self, tsan_try);
+        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
         return Guard{ .m = self };
     }
 
@@ -113,7 +154,9 @@ pub const Mutex = struct {
 
     // 放锁（一般经守卫的 deinit；不是持有者去放是错的）
     pub fn unlock(self: *Mutex) void {
+        tsan_pre_unlock(self, 0);
         if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) futex_wake(&self.state, false);
+        tsan_post_unlock(self, 0);
     }
 };
 
@@ -127,11 +170,15 @@ pub const SpinLock = struct {
         l: *SpinLock,
 
         pub fn deinit(self: *Guard) void {
+            tsan_pre_unlock(self.l, 0);
             #atomic_store(&self.l.state, unlocked, .release);
+            tsan_post_unlock(self.l, 0);
         }
     };
 
     pub fn lock(self: *SpinLock) Guard {
+        tsan_pre_lock(self, 0);
+        defer tsan_post_lock(self, 0);
         var backoff: u32 = 1;
         while (true) {
             if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
@@ -142,7 +189,12 @@ pub const SpinLock = struct {
     }
 
     pub fn try_lock(self: *SpinLock) ?Guard {
-        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) return null;
+        tsan_pre_lock(self, tsan_try);
+        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
         return Guard{ .l = self };
     }
 };
@@ -168,8 +220,10 @@ pub const RwLock = struct {
         l: *RwLock,
 
         pub fn deinit(self: *ReadGuard) void {
+            tsan_pre_unlock(self.l, tsan_read);
             const left = #atomic_rmw(&self.l.state, .sub, 1, .release) - 1;
             if (left == 0) futex_wake(&self.l.state, true); // 最后一个读者走了：叫醒等着的写者
+            tsan_post_unlock(self.l, tsan_read);
         }
     };
 
@@ -177,12 +231,16 @@ pub const RwLock = struct {
         l: *RwLock,
 
         pub fn deinit(self: *WriteGuard) void {
+            tsan_pre_unlock(self.l, 0);
             #atomic_store(&self.l.state, 0, .release);
             futex_wake(&self.l.state, true);
+            tsan_post_unlock(self.l, 0);
         }
     };
 
     pub fn read(self: *RwLock) ReadGuard {
+        tsan_pre_lock(self, tsan_read);
+        defer tsan_post_lock(self, tsan_read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & writer == 0 and #atomic_load(&self.writers_waiting, .relaxed) == 0) {
@@ -195,13 +253,19 @@ pub const RwLock = struct {
     }
 
     pub fn try_read(self: *RwLock) ?ReadGuard {
+        tsan_pre_lock(self, tsan_read | tsan_try);
         const s = #atomic_load(&self.state, .relaxed);
-        if (s & writer != 0 or #atomic_load(&self.writers_waiting, .relaxed) != 0) return null;
-        if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) return null;
+        if (s & writer != 0 or #atomic_load(&self.writers_waiting, .relaxed) != 0 or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_read | tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_read | tsan_try);
         return ReadGuard{ .l = self };
     }
 
     pub fn write(self: *RwLock) WriteGuard {
+        tsan_pre_lock(self, 0);
+        defer tsan_post_lock(self, 0);
         _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
@@ -213,7 +277,12 @@ pub const RwLock = struct {
     }
 
     pub fn try_write(self: *RwLock) ?WriteGuard {
-        if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) return null;
+        tsan_pre_lock(self, tsan_try);
+        if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) {
+            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            return null;
+        }
+        tsan_post_lock(self, tsan_try);
         return WriteGuard{ .l = self };
     }
 };

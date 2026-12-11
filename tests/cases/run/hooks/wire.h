@@ -8,6 +8,7 @@ extern "C" {
 long long wire_library(int n);
 long long wire_stl(void);
 int c_side(void);
+int c_more(void);
 
 #ifdef __cplusplus
 }

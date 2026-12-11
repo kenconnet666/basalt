@@ -167,6 +167,10 @@ hir::Expr *Checker::make_iface_at(hir::Expr *e, InterfaceType *it, Span at, Stri
         hir::Function *f = method_of(nt, m.name);
         if (!f) f = W.mods[m.owner_unit]->iface_default(it, i, t);
         f->used_outside = true; // 函数表可能放在别的模块里
+        if (it->name == "std.core.mem.Allocator") {
+            if (m.name == "alloc") f->alloc_kind = hir::Function::AllocKind::alloc;
+            else if (m.name == "free") f->alloc_kind = hir::Function::AllocKind::free;
+        }
         slots.push_back(f);
     }
     return P.make<hir::MakeIface>(it, at, e, it->name + ".for(" + type_key(t) + ")", std::move(slots));

@@ -136,6 +136,12 @@ const FilePos = struct { pos: u64, append: bool };
 // 正在跑的循环（run 里设）：它的方法只在它自己的协程、任务里让出
 threadlocal var current_loop: ?*Evented = null;
 
+// 当前线程上的 Io：在一个事件版循环的 run 里（它的协程、任务里）是那个循环，别处是阻塞版（给 C 的钩子 bs_io_current）
+pub fn current() Io {
+    if (current_loop) |ev| return ev.io();
+    return blocking();
+}
+
 pub const Evented = struct {
     a: mem.Allocator,
     stack_size: usize,

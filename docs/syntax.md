@@ -658,7 +658,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
   bool 向量在内存里是一个分量一字节（同标量的 bool，不是 clang 的按位压）。
   向量按值过 C 的接口（第七批）：`extern` / `export` 的参数、返回值可以是 `#Vector`，翻成 clang 的 `ext_vector_type`（生成的头文件里叫 `bs_vec4_f32` 这样），
   传法照 clang 算（和编 C 源码一样用 `-march=x86-64-v3`，SysV 上 256 位的向量放 YMM）；bool 向量（clang 按位压）和 `#Matrix` 不按值过，传指针。
-- 按向量宽度切循环、传 NaN 的 `minimum`、运行时按 CPU 分派、非规格化浮点、对齐这些在 `std.simd`，见 [std.md](std.md) 第 4 节。
+- 按向量宽度切循环、传 NaN 的 `minimum`、运行时按 CPU 分派、非规格化浮点、对齐这些在 `std.core.simd`，见 [std.md](std.md) 第 4 节。
 - 平台专用的指令把 `immintrin.h` 当 C 模块 import：`x86._mm256_fmadd_ps(…)`（`static inline` 的由 clang 生成定义，内联进来）；`@target("avx512f")` 的函数里能用 AVX-512。
 - 循环里的 `sin` / `exp` 这类数学函数要向量化，靠 LLVM 的向量库映射（SLEEF 这类，[llvm.md](llvm.md) 第 3 节，以后做）。
 
@@ -696,7 +696,7 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
 - 行数、列数是编译期的整数；乘法的尺寸对不上是编译错误；矩阵不比较（转成 `#Vector` 再比）。调试器里矩阵是 `[C][R]` 的数组（一列一组）。
 - 自己定的（第六批）：不生成 `llvm.matrix.*`，乘法和转置在生成时就拆成向量指令（同 LowerMatrixIntrinsics 的拆法）——那个 pass 只在进程级的 `-enable-matrix` 开着时进流水线，
   常驻进程里不动全局的开关；4×4 以内的矩阵 SLP / instcombine 收拾得很干净。带步长的读写（`.{ .stride = n }`）以后做。
-- 求逆、行列式、投影矩阵这些在 `std.math` 里（普通函数）。
+- 求逆、行列式、投影矩阵这些在 `std.core.math` 里（普通函数）。
 
 ## 7. 枚举和带标签的联合
 
@@ -1008,7 +1008,7 @@ static bs_err geo_save(bs_slice_const_u8 path) {        /* !void 就是错误码
 - `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。
 - 丢掉错误联合的结果（`parse(s);` 单独一句）是编译错误：要么 `try`、要么 `catch`、要么 `_ = …;`；`f() catch {}` 是明着不管，生成 `(void)f();`。
 - **`defer` / `errdefer` 在每个出口前按倒序抄一遍**（不用 `goto`，看 C 就知道哪里跑了什么）；出口多、defer 长时也照抄。
-- `catch |e| …`、`if (f()) |v| … else |e| …` → 判 `t.err`；`#error_name(e)` 查运行时的名字表。
+- `catch |e| …`、`if (f()) |v| … else |e| …` → 判 `t.err`；`#error_name(e)` 查运行时的名字表；`#error_code(e)` 是错误在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。
 - `errdefer |e| { … }`：`e` 是这次离开时的错误，抄过去的 errdefer 里先写 `bs_err e = BS_ERR_bad;`（返回 `error.x` 时就是那个常量，`try` 往上交的是 `t.err`）。
 
 ### 10.1 `scope`：声明时绑定释放

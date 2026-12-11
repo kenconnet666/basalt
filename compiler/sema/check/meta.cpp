@@ -166,6 +166,16 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
         }
         return P.make<hir::ErrorName>(T.slice(T.u8_t(), true), s, e);
     }
+    if (name == "error_code") { // #error_code(e)：错误在全程序里的编号（u16，同 C 那边的 BS_ERR_名字）；给 C 的钩子、日志用
+        if (!takes(1)) return error_expr(s);
+        hir::Expr *e = check(args[0], nullptr);
+        if (e->type->kind == TK::error) return error_expr(s);
+        if (!isa<ErrorSetType>(e->type)) {
+            D.error("S002", args[0]->span, "'#error_code' takes an error, found " + type_name(e->type));
+            return error_expr(s);
+        }
+        return P.make<hir::Cast>(T.int_t(16, false), s, hir::CastKind::reinterpret, e, false); // 错误集在 IR 里就是 i16 的编号
+    }
     if (name == "hash") { // #hash(x)：u64（syntax.md 第 5.2 节）
         if (!takes(1)) return error_expr(s);
         hir::Expr *x = check(args[0], nullptr);

@@ -691,6 +691,23 @@ private:
         return llvm::FunctionType::get(ret, params, false);
     }
 
+    // mem.Allocator 函数表里的 alloc / free 标 allockind 这组（llvm.md 第 6 节）：没用上的分配连同释放整个删掉、从 allocsize 推出能读几个字节。
+    // 标在函数上、不标在经函数表的间接调用上：LLVM 23 的 InstCombine 碰到间接调用的分配结果和 null 比（orelse 都这样）会解引用空的被调函数
+    // （isAllocSiteRemovable 里的 getLibFunc(*getCalledFunction())）；函数表是常量时调用被换成直接调，属性从被调函数上读到。
+    // 参数：alloc(self, size, align)、free(self, p, size, align)；resize 是原地改、不返回新指针，不标
+    void alloc_attrs(llvm::Function *fn, hir::Function::AllocKind kind, const std::vector<unsigned> &first) {
+        using K = llvm::AllocFnKind;
+        if (kind == hir::Function::AllocKind::alloc) {
+            fn->addFnAttr(llvm::Attribute::getWithAllocKind(ctx_, K::Alloc | K::Uninitialized | K::Aligned));
+            fn->addFnAttr(llvm::Attribute::getWithAllocSizeArgs(ctx_, first[1], std::nullopt));
+            fn->addParamAttr(first[2], llvm::Attribute::AllocAlign);
+        } else {
+            fn->addFnAttr(llvm::Attribute::getWithAllocKind(ctx_, K::Free));
+            fn->addParamAttr(first[1], llvm::Attribute::AllocatedPointer);
+        }
+        fn->addFnAttr("alloc-family", "bs.Allocator");
+    }
+
     FnInfo &declare(hir::Function *f) {
         FnInfo &info = fns_[f];
         if (info.fn) return info;
@@ -717,6 +734,7 @@ private:
         if (f->hot) fn->addFnAttr(llvm::Attribute::Hot);
         if (!f->section.empty()) fn->setSection(f->section);
         if (!f->target_features.empty()) fn->addFnAttr("target-features", f->target_features);
+        if (f->alloc_kind != hir::Function::AllocKind::none) alloc_attrs(fn, f->alloc_kind, info.first);
         if (info.sret) {
             llvm::AttrBuilder ab(ctx_);
             ab.addStructRetAttr(mem_type(rt));
