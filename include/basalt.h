@@ -52,6 +52,14 @@ BASALT_API char *bs_document_symbols(const bs_analysis *a, const char *path);
 BASALT_API char *bs_semantic_tokens(const bs_analysis *a, const char *path);
 /* 推出来的类型（没写类型的变量、捕获）：第 first_line～last_line 行（从 0 数，含两头）的 LSP InlayHint[] */
 BASALT_API char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int last_line);
+/* 语义着色的图例（LSP 的 SemanticTokensLegend；bs_semantic_tokens 的编号照它），initialize 时放进能力里 */
+BASALT_API char *bs_semantic_legend(void);
+/* 调用的参数提示（LSP SignatureHelp）：text 是文档现在的文字（可能比分析新，按它找调用），NULL 用分析时的 */
+BASALT_API char *bs_signature_help(const bs_analysis *a, const char *path, const char *text, int line, int character);
+/* 选中的范围里能做的代码动作（LSP CodeAction[]：快速修复、抽出、改写） */
+BASALT_API char *bs_code_actions(const bs_analysis *a, const char *path, int start_line, int start_character, int end_line, int end_character);
+/* 光标上的名字能不能改：能是 {"range", "placeholder"}，不能是 {"error": "为什么"} */
+BASALT_API char *bs_prepare_rename(const bs_analysis *a, const char *path, int line, int character);
 /* 把光标上的名字改成 new_name：LSP 的 WorkspaceEdit（{"changes": {URI: [TextEdit…]}}）；改不了时是 {"error": "为什么"} */
 BASALT_API char *bs_rename(const bs_analysis *a, const char *path, int line, int character, const char *new_name);
 /* 补全（CompletionItem[]）：当场把光标处的半个名字换成探针再查一遍，不用先 bs_analyze */

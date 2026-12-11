@@ -708,8 +708,13 @@ hir::Expr *Checker::slice_literal(const AnonInit *ai, SliceType *st, Span at) {
 hir::Expr *Checker::unary(const Unary *n, Type *expected) {
     switch (n->op) {
     case Tok::amp: {
-        if (auto *ai = dyn_cast<AnonInit>(n->operand))
-            if (auto *st = dyn_cast_or_null<SliceType>(expected)) return slice_literal(ai, st, n->span); // &.{} / &.{ 1, 2 }：常量的切片
+        if (auto *ai = dyn_cast<AnonInit>(n->operand)) {
+            // &.{} / &.{ 1, 2 }：常量的切片；要的是 ?[]T、E![]T 时照里面的切片做（外面那层由调用方的 coerce 包上）
+            Type *want = expected;
+            if (auto *eu = dyn_cast_or_null<ErrorUnionType>(want)) want = eu->payload;
+            if (auto *ot = dyn_cast_or_null<OptionalType>(want)) want = ot->elem;
+            if (auto *st = dyn_cast_or_null<SliceType>(want)) return slice_literal(ai, st, n->span);
+        }
         hir::Expr *place = check(n->operand, nullptr);
         if (place->type->kind == TK::error) return error_expr(n->span);
         if (auto it = bit_fields_.find(place); it != bit_fields_.end()) {

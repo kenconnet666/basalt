@@ -150,6 +150,31 @@ char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int
     return to_json(daemon::inlay_hints(*a->a, *f, begin, end));
 }
 
+char *bs_semantic_legend(void) { return to_json(daemon::semantic_legend()); }
+
+char *bs_signature_help(const bs_analysis *a, const char *path, const char *text, int line, int character) {
+    const SourceFile *f = file_of(a, path);
+    if (!a || !a->a || (!f && !text)) return dup("null");
+    Sources src; // 按文档现在的文字找调用（同 C++ 版的 basalt lsp）
+    const SourceFile &cur = src.add(f ? f->path : std::string(path), text ? std::string(text) : f->text);
+    return to_json(daemon::signature_help(*a->a, f, cur, daemon::offset_of(cur, line, character)));
+}
+
+char *bs_code_actions(const bs_analysis *a, const char *path, int start_line, int start_character, int end_line, int end_character) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return dup("[]");
+    return to_json(daemon::code_actions(*a->a, *f, daemon::offset_of(*f, start_line, start_character), daemon::offset_of(*f, end_line, end_character)));
+}
+
+char *bs_prepare_rename(const bs_analysis *a, const char *path, int line, int character) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return to_json(llvm::json::Object{{"error", "the file isn't part of this analysis"}});
+    std::string why;
+    llvm::json::Value r = daemon::prepare_rename(*a->a, *f, daemon::offset_of(*f, line, character), &why);
+    if (r.kind() == llvm::json::Value::Null) return to_json(llvm::json::Object{{"error", why.empty() ? std::string("can't rename this") : why}});
+    return to_json(std::move(r));
+}
+
 char *bs_rename(const bs_analysis *a, const char *path, int line, int character, const char *new_name) {
     const SourceFile *f = file_of(a, path);
     if (!f) return to_json(llvm::json::Object{{"error", "the file isn't part of this analysis"}});
@@ -245,7 +270,15 @@ TEST("C 接口：会话、没存盘的文件、分析、诊断、悬停、跳转
     CHECK(StringRef(rn).contains("\"changes\"") && StringRef(rn).contains("reply"));
     char *bad = bs_rename(a, file.c_str(), 0, 7, "has space");
     CHECK(StringRef(bad).contains("\"error\""));
-    for (char *p : {ih, rn, bad}) bs_free(p);
+    char *leg = bs_semantic_legend();
+    CHECK(StringRef(leg).contains("tokenTypes"));
+    char *pr = bs_prepare_rename(a, file.c_str(), 0, 7);
+    CHECK(StringRef(pr).contains("\"placeholder\":\"answer\""));
+    char *ca = bs_code_actions(a, file.c_str(), 0, 0, 5, 0);
+    CHECK(StringRef(ca).starts_with("["));
+    char *sh = bs_signature_help(a, file.c_str(), nullptr, 0, 0); // 不在调用里：null
+    CHECK(StringRef(sh) == "null");
+    for (char *p : {ih, rn, bad, leg, pr, ca, sh}) bs_free(p);
     char *f = bs_format("pub fn  main()  void {}\n");
     CHECK(f && StringRef(f) == "pub fn main() void {}\n");
     CHECK(bs_format("pub fn (") == nullptr);

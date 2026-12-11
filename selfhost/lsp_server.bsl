@@ -3,7 +3,8 @@
 - 打开、改了文档：把文字交给会话（没存盘的那份），把它当入口重新查一遍，发诊断（有诊断的文件发；没有的只在以前发过时发一次空的清掉，
   分析里有整个 std，不能每个都发）；存盘、磁盘上的 .bsl / package.jsonc 变了（客户端支持就在 initialized 时注册监视）：
   开着的文档都重查（没开的文件、别的工具改的照磁盘上的）
-- 悬停、跳转、引用、大纲：查这个文档最近一次的分析（C 接口给的就是 LSP 的 JSON，原样回）；补全当场再查；格式化整篇换
+- 悬停、跳转、引用、大纲、语义着色、类型提示、代码动作、改名：查这个文档最近一次的分析（C 接口给的就是 LSP 的 JSON，原样回；
+  改不了名回 RequestFailed 带上为什么）；参数提示按文档现在的文字找调用、拿最近一次的分析找函数；补全当场再查；格式化整篇换
 - 打开文档时在读的循环里（通知按顺序处理）当场查；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
   （连着打字时不每个键都整个重查；debounce_ms 是 0 时照旧当场查）；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
   分析的时候请求照样查旧的那份；旧的按引用计数放（换下来时还有请求在查的，最后一个查完的放）
@@ -39,6 +40,7 @@ pub const Server = struct {
     busy: u32 = 0, // 后台的线程正在查（拿走 dirty 时在同一把锁里设上）
     worker: ?thread.Thread(void) = null,
     srv: ?*lsp.Server = null,
+    legend_arena: mem.Arena, // 语义着色的图例（initialize 时从 C 接口读）
     watch: bool = false, // 客户端能动态注册 workspace/didChangeWatchedFiles
     published_lock: io.Mutex = .{},
     published: Set([]const u8) = .{}, // 发过非空诊断的文件（路径是自己的一份）
@@ -50,7 +52,7 @@ pub const Server = struct {
     };
 
     pub fn init(fs: io.Io, a: mem.Allocator, cc: *capi.Compiler) capi.Error!Server {
-        return .{ .a = a, .fs = fs, .cc = cc, .session = try cc.session() };
+        return .{ .a = a, .fs = fs, .cc = cc, .session = try cc.session(), .legend_arena = mem.Arena.init(a) };
     }
 
     pub fn deinit(self: *Server) void {
@@ -68,6 +70,7 @@ pub const Server = struct {
         while (it.next()) |e| self.free_entry(e.value);
         self.analyses.deinit(self.a);
         self.session.deinit();
+        self.legend_arena.deinit();
     }
 
     // ------------------------------------------------------------ lsp.Handler
@@ -76,7 +79,17 @@ pub const Server = struct {
         if (p.capabilities.workspace) |w| {
             if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration orelse false;
         }
+        const la = self.legend_arena.allocator();
+        var legend = lsp.protocol.SemanticTokensLegend{ .token_types = &.{}, .token_modifiers = &.{} };
+        if (self.cc.semantic_legend(la)) |text| {
+            legend = json.parse(lsp.protocol.SemanticTokensLegend, la, text, lsp.json_options) catch legend;
+        } else |_| {}
         return .{
+            .semantic_tokens_provider = .{ .semantic_tokens_options = .{ .legend = legend, .full = .{ .boolean = true } } },
+            .signature_help_provider = .{ .trigger_characters = &.{ "(", "," }, .retrigger_characters = &.{","} },
+            .code_action_provider = .{ .code_action_options = .{ .code_action_kinds = &.{ "quickfix", "refactor.extract", "refactor.rewrite" } } },
+            .rename_provider = .{ .rename_options = .{ .prepare_provider = true } },
+            .inlay_hint_provider = .{ .boolean = true },
             .hover_provider = .{ .boolean = true },
             .definition_provider = .{ .boolean = true },
             .references_provider = .{ .boolean = true },
@@ -155,6 +168,26 @@ pub const Server = struct {
             reply_raw(req, e.an.references(a, path, p.position.line as i32, p.position.character as i32, p.context.include_declaration));
         } else if (m == "textDocument/documentSymbol") {
             reply_raw(req, e.an.document_symbols(a, path));
+        } else if (m == "textDocument/semanticTokens/full") {
+            reply_raw(req, e.an.semantic_tokens(a, path));
+        } else if (m == "textDocument/inlayHint") {
+            const p = req.params_or_fail(lsp.protocol.InlayHintParams) orelse return;
+            reply_raw(req, e.an.inlay_hints(a, path, p.range.start.line as i32, p.range.end.line as i32));
+        } else if (m == "textDocument/codeAction") {
+            const p = req.params_or_fail(lsp.protocol.CodeActionParams) orelse return;
+            const r = p.range;
+            reply_raw(req, e.an.code_actions(a, path, r.start.line as i32, r.start.character as i32, r.end.line as i32, r.end.character as i32));
+        } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
+            const doc = srv.docs.get(a, id.text_document.uri) catch null;
+            const text: ?[]const u8 = if (doc) |d| d.text.bytes else null;
+            reply_raw(req, e.an.signature_help(a, path, text, p.position.line as i32, p.position.character as i32));
+        } else if (m == "textDocument/prepareRename") {
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
+            reply_or_why(req, e.an.prepare_rename(a, path, p.position.line as i32, p.position.character as i32));
+        } else if (m == "textDocument/rename") {
+            const p = req.params_or_fail(lsp.protocol.RenameParams) orelse return;
+            reply_or_why(req, e.an.rename(a, path, p.position.line as i32, p.position.character as i32, p.new_name));
         } else {
             req.fail(jsonrpc.method_not_found, "method not found") catch {};
         }
@@ -358,6 +391,25 @@ const UriOnly = struct {
     text_document: lsp.protocol.TextDocumentIdentifier,
 };
 
+// 改名这类：C 接口给 {"error": "为什么"} 时回 RequestFailed（编辑器把为什么显示给人看），不然原样回
+fn reply_or_why(req: *jsonrpc.Request, r: capi.Error![]u8) void {
+    const text = r catch {
+        reply_raw(req, r);
+        return;
+    };
+    if (json.parse(Why, req.arena.allocator(), text, .{ .ignore_unknown = true })) |w| {
+        if (w.error_) |why| {
+            req.fail(lsp.protocol.LspErrorCodes.request_failed, why) catch {};
+            return;
+        }
+    } else |_| {}
+    reply_raw(req, r);
+}
+
+const Why = struct {
+    error_: ?[]const u8 = null,
+};
+
 // C 接口给的 JSON 原样回（出错时回 internal_error）
 fn reply_raw(req: *jsonrpc.Request, r: capi.Error![]u8) void {
     if (r) |text| {
@@ -407,9 +459,10 @@ const Seen = struct {
     method: ?[]const u8 = null,
     result: ?json.Raw = null,
     params: ?json.Raw = null,
+    error_: ?json.Raw = null,
 };
 
-test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、格式化经编译器的 C 接口" {
+test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、格式化、着色、参数提示、改名、代码动作经编译器的 C 接口" {
     const a = testing.allocator();
     const lib = try process.env_var(a, "BASALT_LIB");
     if (lib == null) return; // 不是 basalt test 起的（找不到编译器的库）：跳过
@@ -430,7 +483,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
     const uri = try lsp.path_to_uri(al, path);
-    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = x;\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
+    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
@@ -439,7 +492,14 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"),
-        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}",
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"),
+        "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
     var input: List(u8) = .{};
@@ -455,8 +515,10 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(try srv.run(&server as lsp.Handler) == 0);
 
     var diag_seen = false;
-    var results: [8]?[]const u8 = undefined;
+    var results: [16]?[]const u8 = undefined;
     for (&results) |*r| r.* = null;
+    var failures: [16]?[]const u8 = undefined;
+    for (&failures) |*f| f.* = null;
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
@@ -466,9 +528,18 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
             if (m == "textDocument/publishDiagnostics" and text_has(s.params.?.text, "nope")) diag_seen = true;
         } else if (s.id) |id| {
             results[id as usize] = if (s.result) |res| res.text else "null";
+            if (s.error_) |e| failures[id as usize] = e.text;
         }
     }
     try #expect(diag_seen);
+    try #expect(text_has(results[1].?, "semanticTokensProvider") and text_has(results[1].?, "tokenTypes") and text_has(results[1].?, "prepareProvider"));
+    try #expect(text_has(results[6].?, "\"data\":[")); // 着色
+    try #expect(text_has(results[7].?, "[")); // 类型提示（x 的类型推不出来：可以是空的）
+    try #expect(text_has(results[8].?, "p: u32") and text_has(results[8].?, "\"activeParameter\":1")); // add(x, 2) 的第二个参数
+    try #expect(text_has(results[9].?, "\"placeholder\":\"answer\""));
+    try #expect(text_has(results[10].?, "\"changes\"") and text_has(results[10].?, "reply"));
+    try #expect(failures[11] != null and text_has(failures[11].?, "-32803")); // 名字不合法：RequestFailed
+    try #expect(text_has(results[12].?, "["));
     try #expect(text_has(results[2].?, "u32")); // 悬停在 answer 上
     try #expect(text_has(results[3].?, "\"line\":0")); // 跳到第 0 行的声明
     try #expect(text_has(results[4].?, "answer") and text_has(results[4].?, "main"));

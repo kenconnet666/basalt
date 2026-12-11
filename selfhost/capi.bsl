@@ -42,6 +42,11 @@ pub const Compiler = struct {
     completion_fn: PosFn,
     inlay_hints_fn: *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8,
     rename_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8,
+    prepare_rename_fn: PosFn,
+    semantic_tokens_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
+    semantic_legend_fn: *fn () ?[*:0]u8,
+    signature_help_fn: *fn (*anyopaque, [*:0]const u8, ?[*:0]const u8, i32, i32) ?[*:0]u8,
+    code_actions_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, i32, i32) ?[*:0]u8,
     format_fn: *fn ([*:0]const u8) ?[*:0]u8,
     free_fn: *fn (?*anyopaque) void,
 
@@ -74,6 +79,11 @@ pub const Compiler = struct {
             .completion_fn = try need(&lib, PosFn, "bs_completion"),
             .inlay_hints_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8, "bs_inlay_hints"),
             .rename_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8, "bs_rename"),
+            .prepare_rename_fn = try need(&lib, PosFn, "bs_prepare_rename"),
+            .semantic_tokens_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_semantic_tokens"),
+            .semantic_legend_fn = try need(&lib, *fn () ?[*:0]u8, "bs_semantic_legend"),
+            .signature_help_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, ?[*:0]const u8, i32, i32) ?[*:0]u8, "bs_signature_help"),
+            .code_actions_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, i32, i32) ?[*:0]u8, "bs_code_actions"),
             .format_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_format"),
             .free_fn = try need(&lib, *fn (?*anyopaque) void, "bs_free"),
         };
@@ -92,6 +102,11 @@ pub const Compiler = struct {
     pub fn session(self: *const Compiler) Error!Session {
         const h = self.session_new(null) orelse return error.out_of_memory;
         return .{ .cc = self, .h = h };
+    }
+
+    // 语义着色的图例（SemanticTokensLegend 的 JSON；semantic_tokens 的编号照它）
+    pub fn semantic_legend(self: *const Compiler, a: mem.Allocator) Error![]u8 {
+        return self.take_json(a, self.semantic_legend_fn());
     }
 
     // 格式化一段源码；有语法错是 null
@@ -221,6 +236,34 @@ pub const Analysis = struct {
         const zn = c.dupe_z(a, new_name) catch return error.out_of_memory;
         defer c.free_z(a, zn);
         return self.cc.take_json(a, self.cc.rename_fn(self.h, zp.ptr, line, character, zn.ptr));
+    }
+
+    // 光标上的名字能不能改：{"range", "placeholder"}；不能是 {"error": "为什么"}
+    pub fn prepare_rename(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32) Error![]u8 {
+        return self.at(a, self.cc.prepare_rename_fn, path, line, character);
+    }
+
+    // 整个文件的语义着色（SemanticTokens 的 JSON）
+    pub fn semantic_tokens(self: *const Analysis, a: mem.Allocator, path: []const u8) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.semantic_tokens_fn(self.h, zp.ptr));
+    }
+
+    // 参数提示（SignatureHelp 的 JSON，不在调用里是 null）：text 是文档现在的文字（按它找调用），null 用分析时的
+    pub fn signature_help(self: *const Analysis, a: mem.Allocator, path: []const u8, text: ?[]const u8, line: i32, character: i32) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        const zt: ?[:0]u8 = if (text) |t| (c.dupe_z(a, t) catch return error.out_of_memory) else null;
+        defer if (zt) |z| c.free_z(a, z);
+        return self.cc.take_json(a, self.cc.signature_help_fn(self.h, zp.ptr, if (zt) |z| z.ptr else null, line, character));
+    }
+
+    // 范围里能做的代码动作（CodeAction[] 的 JSON）
+    pub fn code_actions(self: *const Analysis, a: mem.Allocator, path: []const u8, start_line: i32, start_character: i32, end_line: i32, end_character: i32) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.code_actions_fn(self.h, zp.ptr, start_line, start_character, end_line, end_character));
     }
 
     fn at(self: *const Analysis, a: mem.Allocator, f: PosFn, path: []const u8, line: i32, character: i32) Error![]u8 {
