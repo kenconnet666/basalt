@@ -58,7 +58,7 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::stri
     // ASan 登记全局变量的构造函数在 Linux 上都没跑（第八批做模糊测试时查到的）
     opts.UseInitArray = true;
     // 一个函数 / 一个全局变量一个段（同 clang 的 -ffunction-sections -fdata-sections）：链接时 --gc-sections 删掉没用到的，
-    // import 了整个 std.io 也只链用到的（build.md 第 1 节）
+    // import 了整个 std.core.io 也只链用到的（build.md 第 1 节）
     opts.FunctionSections = true;
     opts.DataSections = true;
     // Broadwell 的 AVX2（AGENTS.md）：x86-64-v3，和编运行时的 -march 一样
@@ -158,7 +158,7 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
                                                        : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
     if (!release) add_sanitizer(mpm);
     // 最后再去一次没人用的内部函数和全局变量（很便宜）：
-    // - debug 档：只在另一个平台的分支里用的辅助函数（std.io 的 wide_path）引用着那个平台的符号，留着就链接不上；不影响调试（删的都是没人调的）
+    // - debug 档：只在另一个平台的分支里用的辅助函数（std.core.io 的 wide_path）引用着那个平台的符号，留着就链接不上；不影响调试（删的都是没人调的）
     // - release 档：协程的帧放进调用方以后（调用处换成 .noalloc 的版本），原来的 ramp / resume 没人用了，
     //   O2 管线里的 GlobalDCE 在那之前跑过，留着就是白占地方（“再过一遍 O2”的自查报的）
     mpm.addPass(llvm::GlobalDCEPass());
@@ -192,7 +192,7 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
         // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
         if (after == 0 && !f.use_empty()) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、
-        // 阶段先后的小便宜（std.hash.crc32 再省 6%）；漏了 pass 的会省一大截
+        // 阶段先后的小便宜（std.core.hash.crc32 再省 6%）；漏了 pass 的会省一大截
         if (after < before && (u64)(before - after) * 10 > before)
             report += "    " + f.getName().str() + ": " + std::to_string(before) + " -> " + std::to_string(after) + " instructions\n";
     }

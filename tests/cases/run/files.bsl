@@ -8,9 +8,9 @@
 // #output: dir 3 a.txt b.txt 文件.txt
 // #output: errors not_found already_exists not_found
 // #output: cleaned not_found
-import std.io;
-import std.mem;
-import std.sort;
+import std.core.io;
+import std.core.mem;
+import std.core.sort;
 
 fn less(x: *const io.DirEntry, y: *const io.DirEntry) bool {
     return mem.less(x.name, y.name);

@@ -1,4 +1,4 @@
-// 有栈协程（std.co.Coroutine，std.md 第 3.2 节）：普通函数跑在自己的栈上，套几层都能 yield_now() 让出、resume() 接着跑；
+// 有栈协程（std.core.co.Coroutine，std.md 第 3.2 节）：普通函数跑在自己的栈上，套几层都能 yield_now() 让出、resume() 接着跑；
 // 取消时让出返回 error.canceled、defer 照跑；返回值；协程里 resume 别的协程；深的递归（栈够大）；
 // deinit 还挂着的先取消；没开始就 deinit 的不跑；每个协程的浮点寄存器各是各的
 // #output: script: a1 a2 a3 done=false | b1 done=true
@@ -7,8 +7,8 @@
 // #output: result: 42 | deep: 5050
 // #output: unstarted: false | floats: 1.5 2.5
 // #output: many: 100000
-import std.io;
-import std.co;
+import std.core.io;
+import std.core.co;
 
 var log_buf: [256]u8 = undefined;
 

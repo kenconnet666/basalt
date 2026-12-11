@@ -1,13 +1,13 @@
 // 插值字符串（syntax.md 第 15 节）：参数写 fmt.Interp 的 inline fn 收 $"…"（或者一个字符串），#write(w, s) 在贴进来时
-// 展开成一串写入；洞的格式 [[填充]对齐][+][0][宽度][.精度][x X b o] 在检查时拆好，洞按类型调 std.fmt 的 write_*
+// 展开成一串写入；洞的格式 [[填充]对齐][+][0][宽度][.精度][x X b o] 在检查时拆好，洞按类型调 std.core.fmt 的 write_*
 #include "sema/check/checker.h"
 
 namespace bs::sema {
 
-// std.fmt.Interp：插值字符串的类型（std/fmt 里是个空的结构体，编译器认它）
+// std.core.fmt.Interp：插值字符串的类型（std/core/fmt 里是个空的结构体，编译器认它）
 bool Checker::is_interp(const Type *t) {
     auto *nt = dyn_cast_or_null<NamedType>(t);
-    return nt && nt->name == "std.fmt.Interp";
+    return nt && nt->name == "std.core.fmt.Interp";
 }
 
 // 参数里有 fmt.Interp（按写法看：接口的方法还没按具体的类型展开；写成 fmt.Interp 或者 import 进来的 Interp）
@@ -19,7 +19,7 @@ bool Checker::takes_interp(const FnDecl *f) {
     return false;
 }
 
-// std 里编译器要用的声明（std.fmt 的 write_* 和 Spec、std.io 的 Writer）：按模块的前缀找到它的 Checker 里解析；没读进来是空
+// std 里编译器要用的声明（std.core.fmt 的 write_* 和 Spec、std.core.io 的 Writer）：按模块的前缀找到它的 Checker 里解析；没读进来是空
 Symbol *Checker::std_decl(StringRef module, StringRef name) {
     for (unsigned i = 0; i < W.units.size(); i++)
         if (W.units[i].prefix == module) {
@@ -68,12 +68,12 @@ bool Checker::parse_spec(StringRef s, Span at, FmtSpec &out) {
     return true;
 }
 
-// 格式落成 std.fmt.Spec 的值（常量）
+// 格式落成 std.core.fmt.Spec 的值（常量）
 hir::Expr *Checker::spec_value(const FmtSpec &ps, Span at) {
-    Symbol *ss = std_decl("std.fmt", "Spec");
+    Symbol *ss = std_decl("std.core.fmt", "Spec");
     auto *st = ss && ss->kind == Symbol::Kind::type ? dyn_cast_or_null<StructType>(ss->type) : nullptr;
     if (!st) {
-        D.error("S004", at, "formatting needs std.fmt.Spec (import std.fmt)");
+        D.error("S004", at, "formatting needs std.core.fmt.Spec (import std.core.fmt)");
         return error_expr(at);
     }
     auto num = [&](Type *t, u64 v) -> hir::Expr * { return P.make<hir::IntConst>(t, at, APInt(cast<IntType>(t)->bits, v)); };
@@ -96,7 +96,7 @@ hir::Expr *Checker::spec_value(const FmtSpec &ps, Span at) {
     return P.make<hir::StructInit>(st, at, std::move(fields));
 }
 
-// 一个洞的写入：按类型调 std.fmt 的 write_*（枚举、错误写名字），写了 format(self, w: io.Writer, spec: fmt.Spec) 的调它
+// 一个洞的写入：按类型调 std.core.fmt 的 write_*（枚举、错误写名字），写了 format(self, w: io.Writer, spec: fmt.Spec) 的调它
 hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::function_ref<hir::Expr *()> writer) {
     Type *t = v->type;
     if (t->kind == TK::error) return error_expr(at);
@@ -142,9 +142,9 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     hir::Expr *spec = spec_value(ps, at);
     if (spec->type->kind == TK::error) return spec;
     if (name) {
-        Symbol *fs = std_decl("std.fmt", name);
+        Symbol *fs = std_decl("std.core.fmt", name);
         if (!fs || fs->kind != Symbol::Kind::fn || !fs->fn || !fs->fn->type) {
-            D.error("S004", at, std::string("formatting needs std.fmt.") + name + " (import std.fmt)");
+            D.error("S004", at, std::string("formatting needs std.core.fmt.") + name + " (import std.core.fmt)");
             return error_expr(at);
         }
         hir::Expr *arg = isa<IntType>(t) && t != arg_t ? P.make<hir::Cast>(arg_t, at, hir::CastKind::int_resize, v, false) : coerce(v, arg_t);
@@ -232,10 +232,10 @@ void Checker::chain_bytes(WriteChain &c, hir::Expr *bytes) {
 // 洞的写入要 io.Writer 的接口值：w 本来是就用它，不是时从指针造一个（只造一次）
 hir::Expr *Checker::chain_writer(WriteChain &c) {
     if (c.writer) return c.writer;
-    Symbol *ws = std_decl("std.io", "Writer");
+    Symbol *ws = std_decl("std.core.io", "Writer");
     auto *wi = ws && ws->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(ws->type) : nullptr;
     if (!wi) {
-        D.error("S004", c.at, "formatting holes needs std.io.Writer (import std.io)");
+        D.error("S004", c.at, "formatting holes needs std.core.io.Writer (import std.core.io)");
         return c.writer = error_expr(c.at);
     }
     if (c.iface == wi) return c.writer = c.w;
@@ -308,12 +308,12 @@ hir::Expr *Checker::write_interp(const BuiltinCall *b) {
 // （字符串加引号、枚举写 .成员、字段里的结构体用它自己的 format）
 void Checker::derive_format(StructType *st, Span decl_span) {
     if (st->methods.count("format")) return; // 手写了的用手写的
-    Symbol *ws = std_decl("std.io", "Writer"), *ss = std_decl("std.fmt", "Spec"), *es = std_decl("std.io", "Error");
+    Symbol *ws = std_decl("std.core.io", "Writer"), *ss = std_decl("std.core.fmt", "Spec"), *es = std_decl("std.core.io", "Error");
     auto *wi = ws && ws->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(ws->type) : nullptr;
     Type *spec = ss && ss->kind == Symbol::Kind::type ? ss->type : nullptr;
     auto *err = es && es->kind == Symbol::Kind::type ? dyn_cast_or_null<ErrorSetType>(es->type) : nullptr;
     if (!wi || !spec || !err) {
-        D.error("S004", decl_span, "@derive(.format) needs std.fmt: import std.io (or std.fmt)");
+        D.error("S004", decl_span, "@derive(.format) needs std.core.fmt: import std.core.io (or std.core.fmt)");
         return;
     }
     hir::Function *fn = synth_fn(st, "format", "format", {{"self", st}, {"w", wi}, {"spec", spec}}, T.error_union(err, T.void_t()));

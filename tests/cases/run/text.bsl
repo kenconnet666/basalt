@@ -1,12 +1,12 @@
-// std.text（std.md 第 5 节）：字素（UAX #29）、规范化（UAX #15）、完整的大小写映射和折叠、终端宽度（表从 UCD 17.0 生成）。
+// std.core.text（std.md 第 5 节）：字素（UAX #29）、规范化（UAX #15）、完整的大小写映射和折叠、终端宽度（表从 UCD 17.0 生成）。
 // 官方的 GraphemeBreakTest（766 条）和 NormalizationTest（20034 条）这版全过；这里只留各种规则的代表
 // #output: graphemes 7: é | 👨‍👩‍👧 | 🇨🇳 | 🇺🇸 | क्ष | CRLF | a
 // #output: nfc 2 3 nfd 18 6 hangul true
 // #output: case STRASSE İ→i̇ 3 fold true true false
 // #output: width 4 1 2
-import std.io;
-import std.mem;
-import std.text;
+import std.core.io;
+import std.core.mem;
+import std.core.text;
 
 pub fn main() !void {
     const a = mem.c_allocator();

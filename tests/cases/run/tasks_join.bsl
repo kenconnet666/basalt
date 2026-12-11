@@ -6,9 +6,9 @@
 // #output: blocking: all 7 hi | failed boom | any 1 20
 // #output: evented: all 7 hi | failed boom canceled | any 1 20 canceled
 // #output: nested canceled
-import std.io;
-import std.mem;
-import std.co;
+import std.core.io;
+import std.core.mem;
+import std.core.co;
 
 async fn seven(fs: io.Io) co.Task(u32) {
     await io.sleep_op(fs, .from_ms(5)) catch {};

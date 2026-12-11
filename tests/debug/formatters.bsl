@@ -1,6 +1,6 @@
 // 调试信息测试用（tests/debug/debug.py）：basalt debug 的 lldb 格式化器（runtime/basalt_lldb.py）——
 // 字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示（错误集在调试信息里是枚举，不靠格式化器）；26 行断住看
-import std.io;
+import std.core.io;
 
 const Boom = error{boom};
 const Vec2 = struct { x: i32, y: i32 };

@@ -139,7 +139,7 @@ C23 那版整个在 `C:\code\basalt-c`（标签 `c-final`；常驻进程和直�
 | 2 词法、语法 | 子集：文件即模块、`import`（std 和同一个文件夹）、`pub`、`const` / `var`、函数（含 `=>`）、结构体和方法、整数 / 浮点 / `bool` / 字符串字面量、算术和比较（含 `+%`）、`if` / `while` / `for`（区间、切片）、`break` / `continue`、`return`、`defer`、调用、下标和切片；报错按 build.md 第 4.5 节的格式 |
 | 3 语义 | 名字和 import、类型（整数含任意位宽、浮点、`bool`、结构体、指针、切片、数组）、方法的自动取址、整数规则（syntax.md 第 2.2 节：溢出是非法行为、混符号比较报错、除以 0、移位）、产出中间表示 |
 | 4 生成 IR | 每个模块一个 LLVM 模块、符号名用 basalt 的写法、`defer` 在每个出口、调试信息（序言不带位置，daemon.md 第 2.2 节）、debug 档的检查（溢出、下标、除以 0）、basalt 之间的调用约定（第 4 节） |
-| 5 运行时和 std 的一小块 | 运行时：panic（打消息和 `.bsl` 的位置、栈回溯）；`std/io` 的 `print` |
+| 5 运行时和 std 的一小块 | 运行时：panic（打消息和 `.bsl` 的位置、栈回溯）；`std/core/io` 的 `print` |
 | 6 驱动 | `basalt build` / `basalt run x.bsl`（散文件当隐式包）、线程并行出目标文件、lld 链接出 exe（Windows 带 PDB）、跑；按内容缓存 |
 | 7 测试 | 用例语料（lex / syntax / sema / run）、调试信息测试；Windows 和 WSL 都过 |
 

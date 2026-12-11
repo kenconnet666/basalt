@@ -2,7 +2,7 @@
 // #output: len2 = 25
 // #output: scaled = 6 8
 // #output: box = 1 2 7 10
-import std.io;
+import std.core.io;
 
 const Vec2 = struct {
     x: i32,

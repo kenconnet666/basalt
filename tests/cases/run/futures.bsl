@@ -1,12 +1,12 @@
-// Future 和 select（std.md 第 3.3 节，std/io/group.bsl）：并发跑的函数的返回值和错误、select 选出先做完的那个、
+// Future 和 select（std.md 第 3.3 节，std/core/io/group.bsl）：并发跑的函数的返回值和错误、select 选出先做完的那个、
 // 已经做完的 select 马上返回、事件版里取消一个正在睡的；同样的代码在阻塞版（线程）和事件版（协程）上跑
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版
 // #output: 2 passed, 0 failed
-import std.io;
-import std.mem;
-import std.testing;
+import std.core.io;
+import std.core.mem;
+import std.core.testing;
 
 fn square(x: u32) u32 {
     return x * x;

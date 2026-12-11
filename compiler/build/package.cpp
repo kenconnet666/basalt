@@ -215,6 +215,13 @@ bool good_name(StringRef s) {
     return llvm::all_of(s, [](char c) { return llvm::isAlnum(c) || c == '_'; });
 }
 
+// 包名：一段或者几段名字用 . 连起来（std.core、std.http：std. 开头的留给官方的包，用户 2026-12-11 定）
+bool good_package_name(StringRef s) {
+    llvm::SmallVector<StringRef, 4> parts;
+    s.split(parts, '.');
+    return llvm::all_of(parts, good_name);
+}
+
 std::string path_join(StringRef a, StringRef b) {
     llvm::SmallString<256> s(a);
     path::append(s, b);
@@ -450,8 +457,8 @@ private:
             return;
         }
         const Json *name = j.get("name"), *prefix = j.get("prefix");
-        if (!name || !name->is_string() || !good_name(name->str))
-            D.error("B001", span(f.id, name ? *name : j), "\"name\" must be a name usable in code (letters, digits and _, not starting with a digit)");
+        if (!name || !name->is_string() || !good_package_name(name->str))
+            D.error("B001", span(f.id, name ? *name : j), "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)");
         else
             fe_.packages[id].name = fe_.packages[id].prefix = name->str;
         if (prefix && (!prefix->is_string() || !good_name(prefix->str)))
@@ -612,14 +619,14 @@ std::string package_store() {
     return "basalt-pkgs";
 }
 
-// 标准库的文件夹：BASALT_STD；不然从编译器的可执行文件往上找有 std/index.bsl 的那层（装好的工具链是它的根下面的 std/，
-// 开发时是仓库的 std/）；都没有是空
+// 标准库（std.core 这个包）的文件夹：BASALT_STD；不然从编译器的可执行文件往上找有 std/core/index.bsl 的那层
+// （装好的工具链是它的根下面的 std/core/，开发时是仓库的 std/core/）；都没有是空
 std::string std_dir() {
     if (auto env = llvm::sys::Process::GetEnv("BASALT_STD"); env && !env->empty()) return *env;
     static int anchor;
     std::string exe = fs::getMainExecutable(nullptr, &anchor);
     for (std::string d = std::string(path::parent_path(exe)); !d.empty();) {
-        if (fs::is_regular_file(path_join(d, "std", "index.bsl"))) return path_join(d, "std");
+        if (fs::is_regular_file(path_join(d, "std/core/index.bsl"))) return path_join(d, "std/core");
         std::string up = std::string(path::parent_path(d));
         if (up == d) break;
         d = up;
@@ -639,15 +646,15 @@ void Frontend::load_packages(StringRef entry) {
         p.name = p.prefix = name_part(path::stem(entry));
         packages.push_back(std::move(p));
     }
-    // 标准库：每个包都能 import std.…（只看得见 std/index.bsl 导出的）。它也是带 package.jsonc 的包，照普通的包读；
-    // 根包就是 std（在 std 里写代码、basalt doc std）时 load 按目录去重拿到的就是根包。别的包用它时同下载的包：警告不报、不改名、不进覆盖率
+    // 标准库：每个包都能 import std.…（只看得见 std/core/index.bsl 导出的）。它也是带 package.jsonc 的包，照普通的包读；
+    // 根包就是 std（在 std 里写代码、basalt doc std/core）时 load 按目录去重拿到的就是根包。别的包用它时同下载的包：警告不报、不改名、不进覆盖率
     if (std::string sd = std_dir(); !sd.empty()) {
         unsigned id = Graph(*this).load(file_key(sd), false, Span{});
         if (id != kNoUnit) {
             std_package = (int)id;
             Package &p = packages[id];
             if (id != 0) p.external = true;
-            if (p.name != "std") diags.error("B001", Span{p.config, 0, 0}, "the standard library's package.jsonc must have \"name\": \"std\" (import std.… looks for that name)");
+            if (p.name != "std.core") diags.error("B001", Span{p.config, 0, 0}, "the standard library's package.jsonc must have \"name\": \"std.core\" (import std.core.… looks for that name)");
         }
     }
 }
@@ -813,7 +820,7 @@ TEST("包：std 也是带 package.jsonc 的包；别的包用它时算 external�
     app.load_packages(path_join(path::parent_path(sd).str(), "tests/cases/run/attrs.bsl"));
     CHECK_EQ(app.diags.errors(), 0u);
     CHECK(app.std_package == 1 && app.packages.size() == 2u);
-    CHECK(app.packages[1].name == "std" && app.packages[1].external && app.packages[1].config != 0);
+    CHECK(app.packages[1].name == "std.core" && app.packages[1].external && app.packages[1].config != 0);
     Frontend self; // 在 std 里：根包就是 std
     self.load_packages(path_join(sd, "mem/index.bsl"));
     CHECK_EQ(self.diags.errors(), 0u);
@@ -825,6 +832,7 @@ TEST("包：名字要能当代码里的名字") {
     CHECK(good_name("my_game2"));
     CHECK(!good_name("2d"));
     CHECK(!good_name("my-game"));
+    CHECK(good_package_name("std.core") && good_package_name("game") && !good_package_name("std.") && !good_package_name("a..b"));
     CHECK_EQ(name_part("my-game"), std::string("my_game"));
     CHECK_EQ(name_part("2d"), std::string("_2d"));
 }

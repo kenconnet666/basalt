@@ -7,7 +7,7 @@
 // #output: via where: rect 6
 // #output: explicit: circle 3.14 | [sq 4] | sq 4
 // #output: sum: 10
-import std.io;
+import std.core.io;
 
 const Shape = interface {
     fn area(self: *const Self) f32;

@@ -10,8 +10,8 @@
 // #output: buffer: n=7 ok=true
 // #output: holes: 5 a 7 b a err bad
 // #output: plain
-import std.io;
-import std.fmt;
+import std.core.io;
+import std.core.fmt;
 
 const Color = enum { red, green };
 const E = error{bad};

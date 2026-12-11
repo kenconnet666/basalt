@@ -12,8 +12,8 @@
 // #output: ok   对象池
 // #output: ok   自己写的分配器
 // #output: 6 passed, 1 failed
-import std.mem;
-import std.testing;
+import std.core.mem;
+import std.core.testing;
 
 const Point = struct { x: i32, y: i32 };
 

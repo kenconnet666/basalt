@@ -1,0 +1,6 @@
+// 标准库的核心包（docs/build.md 第 2 节）：别的包不用写进 "deps" 就能 import std.core.…，只看得见 index.bsl 导出的；
+// 编译器按 BASALT_STD 或从可执行文件往上找到这个目录。名字必须是 std.core（import std.core.… 认的就是它）；
+// 它和工具链同一个版本号，std.http 这些别的 std. 包依赖它、各有各的版本号（用户 2026-12-11 定）
+{
+    "name": "std.core"
+}

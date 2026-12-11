@@ -10,7 +10,7 @@
 // #output: errors.bsl:21  parse
 // #output: errors.bsl:28  total
 // #output: errors.bsl:59  main
-import std.io;
+import std.core.io;
 
 const ParseError = error{ empty, bad_digit };
 

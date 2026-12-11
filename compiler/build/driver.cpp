@@ -95,7 +95,7 @@ public:
         // 测试构建把根包的文件都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
         if (fe_.tests && !fe_.packages[0].implicit)
             for (const std::string &f : package_files(fe_.packages[0].dir)) module(f, Span{}, 0);
-        // 有包写了 "c": { "hooks": true }：把 std.hooks 读进来（没有 basalt 代码 import 它，是包里的 C / C++ 经 basalt_std.h 调）
+        // 有包写了 "c": { "hooks": true }：把 std.core.hooks 读进来（没有 basalt 代码 import 它，是包里的 C / C++ 经 basalt_std.h 调）
         if (fe_.std_package >= 0 && llvm::any_of(fe_.packages, [](const Package &p) { return p.c.hooks; })) {
             const Package &sp = fe_.packages[(size_t)fe_.std_package];
             fe_.hooks = module(path_join(path_join(sp.source, "hooks"), "index.bsl"), Span{}, (unsigned)fe_.std_package) != kNoUnit;
@@ -283,7 +283,17 @@ private:
         fe_.units[i].index_chain = here.chain;
     }
 
-    // import 的路径 → 模块（和最后一段的声明）。std 的交给检查（这一批编译器只认 std.io）
+    // 包名（可以是 std.core 这样几段）是不是 import 路径开头的几段：是就给出段数，不是给 0
+    static size_t name_prefix(llvm::ArrayRef<StringRef> path, StringRef name) {
+        llvm::SmallVector<StringRef, 4> parts;
+        name.split(parts, '.');
+        if (parts.size() > path.size()) return 0;
+        for (size_t k = 0; k < parts.size(); k++)
+            if (parts[k] != path[k]) return 0;
+        return parts.size();
+    }
+
+    // import 的路径 → 模块（和最后一段的声明）
     ImportTarget resolve(unsigned i, const ImportDecl *imp) {
         unsigned pkg = fe_.unit_package[i];
         const Package &pk = fe_.packages[pkg];
@@ -293,17 +303,18 @@ private:
         if (imp->dots == 0) {
             StringRef head = imp->path[0];
             if (head == "builtin" && imp->path.size() == 1) return t; // 编译器给的（不是文件）
-            if (!pk.implicit && head == pk.name) { // 自己的包名：从包的根目录按文件走（std 里的 import std.mem 也是）
-                if (imp->path.size() < 2) {
-                    D.error("S004", span, "import a module of the package, e.g. 'import " + head + ".util;'");
+            if (size_t n = pk.implicit ? 0 : name_prefix(imp->path, pk.name)) { // 自己的包名：从包的根目录按文件走（std.core 里的 import std.core.mem 也是）
+                if (imp->path.size() <= n) {
+                    D.error("S004", span, "import a module of the package, e.g. 'import " + pk.name + ".util;'");
                     return t;
                 }
-                walk(pk.dir, imp->path.drop_front(1), span, pkg, t);
+                walk(pk.dir, imp->path.drop_front(n), span, pkg, t);
                 return t;
             }
-            if (head == "std") { // 标准库：只看得见 std/index.bsl 导出的
-                if (fe_.std_package < 0) D.error("S004", span, "can't find the standard library: set BASALT_STD to its folder (the one with index.bsl)");
-                else exports((unsigned)fe_.std_package, imp->path.drop_front(1), span, t);
+            if (head == "std" && imp->path.size() >= 2 && imp->path[1] == "core") { // 标准库的核心包：只看得见 std/core/index.bsl 导出的
+                if (fe_.std_package < 0) D.error("S004", span, "can't find the standard library: set BASALT_STD to the folder of std.core (the one with index.bsl)");
+                else if (imp->path.size() < 3 && imp->items.empty() && !imp->glob) D.error("S004", span, "import a module of std.core, e.g. 'import std.core.io;'");
+                else exports((unsigned)fe_.std_package, imp->path.drop_front(2), span, t);
                 return t;
             }
             for (const CModule &cm : pk.c.modules) // 包里起了名字的 C 头文件模块（package.jsonc 的 "c" 的 "modules"）
@@ -312,11 +323,16 @@ private:
                     else t.unit = c_module(pkg, cm, span);
                     return t;
                 }
-            for (auto &[name, dep] : pk.deps) // 依赖的包：只看得见它的 index.bsl 导出的
-                if (head == name) {
-                    exports(dep, imp->path.drop_front(1), span, t);
+            for (auto &[name, dep] : pk.deps) // 依赖的包（名字可以是 std.http 这样几段）：只看得见它的 index.bsl 导出的
+                if (size_t n = name_prefix(imp->path, name)) {
+                    exports(dep, imp->path.drop_front(n), span, t);
                     return t;
                 }
+            if (head == "std") {
+                D.error("S004", span, "unknown standard package 'std." + (imp->path.size() > 1 ? imp->path[1].str() : std::string()) +
+                                          "' (std.core comes with the toolchain; the other std. packages go in \"deps\" of package.jsonc)");
+                return t;
+            }
             D.error("S004", span, "unknown package '" + head + "' (a module next to this file is 'import ." + head + ";'; other packages go in \"deps\" of package.jsonc)");
             return t;
         }
@@ -659,7 +675,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         info->error_names = fe.program->error_names;
     }
     // export 的函数生成 C 头文件（basalt-out/include/包名.h），包里的 C 源文件能 include 它（先于编 C 源文件）；
-    // std 的（"hooks": true 时读进来的 std.hooks）写进 basalt_std.h，旁边放 C++ 的适配器（std/hooks/ 里的 .hpp，std.md 第 9 节）
+    // std 的（"hooks": true 时读进来的 std.core.hooks）写进 basalt_std.h，旁边放 C++ 的适配器（std/core/hooks/ 里的 .hpp，std.md 第 9 节）
     llvm::SmallString<256> inc_dir(o.out_dir);
     path::append(inc_dir, "include");
     const std::string &pkg_name = fe.packages[fe.unit_package[0]].prefix;

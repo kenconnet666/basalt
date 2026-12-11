@@ -5,7 +5,7 @@
 // #output: lit: 0 0 3 true
 // #output: ptr: 4 true
 // #output: wide: 4294967296 true 1 8
-import std.io;
+import std.core.io;
 
 @flags
 pub const Mods = enum(u8) {

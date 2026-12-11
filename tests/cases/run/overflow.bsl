@@ -2,7 +2,7 @@
 // #exit: 101
 // #output: panic: integer overflow
 // #output: at tests/cases/run/overflow.bsl:10
-import std.io;
+import std.core.io;
 
 fn grow(x: i32) i32 {
     var y = x;

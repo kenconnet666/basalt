@@ -18,7 +18,7 @@ struct CModule {
 struct CConfig {
     std::vector<std::string> sources, include, libs, defines;
     std::vector<CModule> modules;
-    bool hooks = false; // "hooks": true：包里的 C / C++ 经 basalt_std.h 用 std 的分配器、锁、任务池（std.hooks 编进来，std.md 第 9 节）
+    bool hooks = false; // "hooks": true：包里的 C / C++ 经 basalt_std.h 用 std 的分配器、锁、任务池（std.core.hooks 编进来，std.md 第 9 节）
 };
 
 struct Package {
@@ -37,7 +37,7 @@ struct Package {
 
 // 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
 std::string package_store();
-// 标准库的文件夹（BASALT_STD，不然从可执行文件往上找 std/index.bsl）；找不到是空
+// 标准库的文件夹（BASALT_STD，不然从可执行文件往上找 std/core/index.bsl）；找不到是空
 std::string std_dir();
 // basalt explain：报错编号（S021、L004……，不分大小写）的说明和例子；不认识的是 nullopt（explain.cpp）
 std::optional<std::string> explain_code(StringRef code);
@@ -61,7 +61,7 @@ struct Frontend {
     CodeIndex *index = nullptr;           // LSP：检查时顺手记索引（CheckOptions::index）
     CompletionProbe *probe = nullptr;     // LSP 的补全（CheckOptions::probe）
     int std_package = -1; // packages 里标准库的下标（找不到 std/ 时是 -1，import std.… 报错）
-    bool hooks = false;   // 有包写了 "c": { "hooks": true }：std.hooks 读进来了，生成 basalt_std.h
+    bool hooks = false;   // 有包写了 "c": { "hooks": true }：std.core.hooks 读进来了，生成 basalt_std.h
     const Toolchain *tc = nullptr; // 读 C 头文件要它（build / dump 在 load 前设上）
     std::set<u32> c_files;         // 读 C 头文件生成的源码：它们的警告不报
     struct CWrap {                 // static inline 函数的 C 包装：和程序一起编
@@ -93,7 +93,7 @@ struct BuildOptions {
     bool deny_warnings = false; // CI 和发布构建：有警告就算失败（build.md 第 4.5 节）
     Sanitizer sanitize = Sanitizer::none; // --sanitize=address / thread
     bool coverage = false; // --coverage：用户自己的包插覆盖率计数（第八批）
-    bool profile = false;  // --profile：std.prof 接 Tracy（builtin.profile，编进 Tracy 的客户端）
+    bool profile = false;  // --profile：std.core.prof 接 Tracy（builtin.profile，编进 Tracy 的客户端）
     std::string fuzz;      // basalt fuzz：名字里含这段的那个模糊测试块（为空：程序里只有一个时就是它）
     // basalt run --hot（hot.cpp）：hot 是可打补丁的开发档（入口留补丁位、符号都导出、编进热重载的线程）。
     // on_module 在每个模块优化完、出目标文件前在生成它的线程里调（记函数的指纹、改成补丁），返回 false 时这个模块不出目标文件；

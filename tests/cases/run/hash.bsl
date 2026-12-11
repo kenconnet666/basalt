@@ -1,4 +1,4 @@
-// std.hash：rapidhash、CRC32、BLAKE3（官方的测试向量：BLAKE3 仓库的 test_vectors/test_vectors.json，输入是 i % 251 的字节，
+// std.core.hash：rapidhash、CRC32、BLAKE3（官方的测试向量：BLAKE3 仓库的 test_vectors/test_vectors.json，输入是 i % 251 的字节，
 // 带密钥的密钥是 "whats the Elvish word for friend"，派生密钥的上下文是 "BLAKE3 2019-12-27 16:29:52 test vectors context"）；{s:x} 写十六进制
 // #test
 // #output: ok   rapidhash 和 crc32
@@ -6,10 +6,10 @@
 // #output: ok   分几次喂、任意长的输出、final 以后接着喂
 // #output: ok   {s:x} 写字节的十六进制
 // #output: 4 passed, 0 failed
-import std.hash;
-import std.fmt;
-import std.mem;
-import std.testing;
+import std.core.hash;
+import std.core.fmt;
+import std.core.mem;
+import std.core.testing;
 
 test "rapidhash 和 crc32" {
     try #expect(hash.crc32("123456789") == 0xcbf43926);

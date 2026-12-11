@@ -10,11 +10,11 @@
 一个 `.bsl` 文件是一个模块，生成一对 `.h` / `.c`。
 
 ```zig
-import std.mem;                     // 名字是最后一段：mem.copy(…)
-import std.{List, HashMap};         // 带进具体的名字
-import std.mem.{copy, eql};         // 模块里的具体函数
-import std.fmt as f;                // 起别名
-import std.*;                       // 带进 std/index.bsl 导出的全部（用到才解析）
+import std.core.mem;                     // 名字是最后一段：mem.copy(…)
+import std.core.{List, HashMap};         // 带进具体的名字
+import std.core.mem.{copy, eql};         // 模块里的具体函数
+import std.core.fmt as f;                // 起别名
+import std.core.*;                       // 带进 std/core/index.bsl 导出的全部（用到才解析）
 import .lexer;                      // 这个文件所在的文件夹里的 lexer.bsl
 import ..util.text;                 // 往上一层
 import engine.render.{Mesh};        // 依赖的包
@@ -23,12 +23,12 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 ```
 
 - 用户 2026-12-10 讨论过改成命名空间（路径用 `::`、文件开头声明属于哪个命名空间、`import std::io` 只带进短名字），最后定**保留这一套**：
-  `import std.io.{a, b, c}`、`import std.io.*`；`index.bsl` 安排整个文件夹的导入导出、把下层的转发上来——`List`、`HashMap` 这类常用的类型建议转发到比较高的层级，
-  `import std.{List, HashMap};` 就能用。
+  `import std.core.io.{a, b, c}`、`import std.core.io.*`；`index.bsl` 安排整个文件夹的导入导出、把下层的转发上来——`List`、`HashMap` 这类常用的类型建议转发到比较高的层级，
+  `import std.core.{List, HashMap};` 就能用。
 - **哪些不用手写 import**（用户 2026-12-09 定，取代"同文件夹 `index.bsl` 导出的免写"）：
   1. **同一个文件夹里，别的文件 `pub` 的声明直接用名字**（`render/draw.bsl` 里直接写 `Mesh`，它是 `render/mesh.bsl` 的 `pub const Mesh`）；`index.bsl` 也是这个文件夹的一个文件；
   2. **`index.bsl` 里写的自动导入**：和导出是两部分——`pub …` / `pub import …` 是**导出**（别的文件夹、别的包看得见的）；`auto import …;` 是**这个文件夹的自动导入**
-     （这个文件夹的每个文件不写 import 就有这些名字，写法同 `import`：`auto import std.io;`、`auto import std.{List, HashMap};`；`auto import` 这个写法是自己定的）；
+     （这个文件夹的每个文件不写 import 就有这些名字，写法同 `import`：`auto import std.core.io;`、`auto import std.core.{List, HashMap};`；`auto import` 这个写法是自己定的）；
   3. **父目录的自动导入对子文件夹也生效**：一个文件能用的自动导入 = 它所在文件夹往上一直到包根，每一层 `index.bsl` 的 `auto import`；
   4. 别的都要写 import：子文件夹里的、父目录里的普通文件、别的包。编辑器补全时自动加 import。
   - 冲突：近的盖远的——这个文件自己的声明、import、局部变量 > 同文件夹别的文件的 `pub` > 本文件夹的 `auto import` > 父目录的 `auto import`；
@@ -41,14 +41,14 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   `index.bsl` 转出兄弟文件的声明（`pub import .list.{List};`）和那个文件自己的 `pub` 算同一个，不报歧义。
 - 名字查找的顺序：局部变量 → 这个文件的声明和 import 的名字 → 同文件夹别的文件 `pub` 的 → 本文件夹和往上各层 `index.bsl` 的 `auto import`（近的先）→ `import 路径.*` 带进来的 → 包名（基本类型 `i32`、`bool`……是保留的名字，不能重新声明）。两个 `.*` 都有的名字用到时报错。
 - `pub import .x.*`：x 导出的全部也由这个模块转出（自己的声明和具名的 `pub import` 优先；几个 `pub import .*` 都有、又不是同一个声明的名字用到时报歧义）。
-  自己定的：包的根、std 的根这种对外的接口建议列名字（`std/index.bsl` 的 `pub import .collections.{List, HashMap, …}`）：`collections` 还导出 `Entry`、`MapIter`、`Handle`、`Slot` 这些配套的类型，
-  全转出到根上会把短名字占掉（以后 `os`、`fs` 也有 `Handle` 时 `import std.*` 就歧义了）；配套的类型留在 `std.collections` 里。
+  自己定的：包的根、std 的根这种对外的接口建议列名字（`std/core/index.bsl` 的 `pub import .collections.{List, HashMap, …}`）：`collections` 还导出 `Entry`、`MapIter`、`Handle`、`Slot` 这些配套的类型，
+  全转出到根上会把短名字占掉（以后 `os`、`fs` 也有 `Handle` 时 `import std.core.*` 就歧义了）；配套的类型留在 `std.core.collections` 里。
 - 没用到的 import 是警告（S102；`pub import` 转出的（包括 `pub import .x.*`）、`auto import` 不报，它们是给别的文件用的；文件里有错时不报）。
 - 自己定的实现细节：`auto import` 写在别的文件里、写成 `pub auto import` 都是错误 S023；`..` 只往上一层（更远的用包名开头从包根找：`import app.util.text;`）；
   包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。
-- std 也照这个规矩：别的包（你的程序）只看得见 `std/index.bsl` 导出的，`import std.io` 的 `io` 就是那里 `pub import .io;` 转出的。
-- std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；别的包用 std 时它里面的警告不报、不能改名（同下载的包）。std 也有自己的 `package.jsonc`（`"name": "std"`，只能叫这个），照普通的包读：根包就是 std 时（在编辑器里改 std 的文件、`basalt doc std`）它的警告照报、能改名。
+- std 也照这个规矩：别的包（你的程序）只看得见 `std/core/index.bsl` 导出的，`import std.core.io` 的 `io` 就是那里 `pub import .io;` 转出的。
+- std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/core/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；别的包用 std 时它里面的警告不报、不能改名（同下载的包）。std 的核心是一个包 `std.core`（`std/core/`，`package.jsonc` 里 `"name": "std.core"`，只能叫这个），import 写 `import std.core.io;`（用户 2026-12-11 定：std 是一个命名空间，核心包叫 `std.core`，`std.http`、`std.tls` 这些别的官方库是 `std.` 开头的包）；照普通的包读：根包就是它时（在编辑器里改 std 的文件、`basalt doc std/core`）它的警告照报、能改名。版本：只有 `std.core` 和工具链同一个版本号、跟着工具链走、不用写进 `deps`；别的 `std.` 包依赖 `std.core`、各有各的版本号，照普通的依赖写进 `deps`（用户同一天定）。包名可以是几段名字用 `.` 连起来（import 时按段比），`std.` 开头的留给官方。
 - `builtin` 是编译器生成的模块（`import builtin;`）：`builtin.os`（`.windows` / `.linux`）、`builtin.arch`（`.x86_64`）、`builtin.mode`（`.debug` / `.release`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）；C 里是模块 `builtin` 的常量 `builtin_mode`。
 
 ### 1.1 落到 C 上
@@ -62,11 +62,11 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 | `render.Mesh`、`render.draw(…)` | `engine_render_Mesh`、`engine_render_draw(…)` |
 
 - **生成的文件平铺**在 `basalt-out/c/` 里，文件名就是名字前缀（`engine_render.h` / `.c`；自己定的：和 C 里的名字一一对应、不用建目录、名字前缀不撞文件就不撞）。
-- **名字前缀**：包名 + 模块的路径，用 `_` 连起来（`std/mem.bsl` 的 `copy` → `std_mem_copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"` → `eng_render_Mesh`。
+- **名字前缀**：包名 + 模块的路径，用 `_` 连起来（`std/core/mem.bsl` 的 `copy` → `std_mem_copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"` → `eng_render_Mesh`。
 - **头文件只放声明**（类型、函数签名、`extern` 的全局变量），不放函数体：只改函数体时头文件不变，依赖它的模块不用重编。`inline fn`、泛型实例在使用方展开，改了它们使用方要重编。
 - 包内模块互相 import 时，生成的头文件靠前置声明（`typedef struct X X;`）解环；按值包含的结构体按依赖顺序排（按值互相包含本来就不可能）。
 - 生成时一个函数、一个全局变量一个段（LLVM 的 `FunctionSections` / `DataSections`，同 clang 的 `-ffunction-sections -fdata-sections`），链接加 `--gc-sections` 删掉没用到的：
-  import 了整个 std 也只链用到的（`import std.io` 的 hello world，Windows：debug 档 335 KB → 22.5 KB，release 档 44.5 KB → 22 KB；2026-12-11 量）。热重载编的不删（补丁以后可能用到任何一个）；插桩的（覆盖率、消毒器、模糊测试）也不删：覆盖率的映射这些段没有别处引用，会被当成没用到的删掉。
+  import 了整个 std 也只链用到的（`import std.core.io` 的 hello world，Windows：debug 档 335 KB → 22.5 KB，release 档 44.5 KB → 22 KB；2026-12-11 量）。热重载编的不删（补丁以后可能用到任何一个）；插桩的（覆盖率、消毒器、模糊测试）也不删：覆盖率的映射这些段没有别处引用，会被当成没用到的删掉。
   按需检查（用户 2026-12-11 定）：根包的函数都查、都生成；依赖包（std 和别的包）里声明的只定签名，从根包走得到的才查体、才生成
   （`sema/check/reach.cpp`：每查完一个要生成的体就走一遍它引用的函数；泛型本来就只生成用到的实例）。没用到的依赖包函数里的错不报——
   std 自己的完整性由 std 当根包时的检查和用例保证。每个模块一个目标文件、按内容缓存（每个项目一份）：同一个 hello world 再编一次 1.2 s → 0.97 s，
@@ -287,15 +287,15 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 
 | 原来要 fork 的 | 现在 | 理由 |
 |---|---|---|
-| minicoro | 自己写 `std.co` 的有栈协程，切栈的几十行汇编放运行时（参考 minicoro、boost.context） | 小；主力是无栈协程（LLVM 的协程 pass），有栈的只是在 C 回调、阻塞的 C 库里挂起的兜底 |
-| enkiTS | 自己写 `std.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和无栈任务 / `Io` 配合、取消、锁检查都要贴着我们的设计 |
+| minicoro | 自己写 `std.core.co` 的有栈协程，切栈的几十行汇编放运行时（参考 minicoro、boost.context） | 小；主力是无栈协程（LLVM 的协程 pass），有栈的只是在 C 回调、阻塞的 C 库里挂起的兜底 |
+| enkiTS | 自己写 `std.core.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和无栈任务 / `Io` 配合、取消、锁检查都要贴着我们的设计 |
 | libuv | 自己写事件版 `Io` 的后端：Windows IOCP、Linux io_uring（老内核退回 epoll）；Windows 的管道、子进程、控制台、文件监视照 libuv 的代码来 | 它的回调模型、自带线程池和“等 IO 就让出协程 + 结构化取消”不合；只要两个平台；Zig 的 `std.Io` 也是自己做的 |
-| yyjson | 自己写 `std.json`（编译期反射直接解析成结构体；速度参考 yyjson、simdjson，SIMD 第六批） | 不经 DOM；显式分配器、错误带路径、接 `schema.parse` |
-| PCRE2 | 自己写 RE2 那样的 `std.regex`（自动机、线性时间，编译期编成状态表；不做反向引用和环视）；要 PCRE 特性的另做直接调的官方包 | PCRE2 太大；编译期编正则是我们的长处 |
-| utf8proc | 自己写 `std.text`，Unicode 的表用脚本从 UCD 生成 | 表 + 几个算法 |
-| mimalloc | 自己写 `std.mem.Gpa`（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc） | 用户 2026-12-10 定；std 的根基 |
+| yyjson | 自己写 `std.core.json`（编译期反射直接解析成结构体；速度参考 yyjson、simdjson，SIMD 第六批） | 不经 DOM；显式分配器、错误带路径、接 `schema.parse` |
+| PCRE2 | 自己写 RE2 那样的 `std.core.regex`（自动机、线性时间，编译期编成状态表；不做反向引用和环视）；要 PCRE 特性的另做直接调的官方包 | PCRE2 太大；编译期编正则是我们的长处 |
+| utf8proc | 自己写 `std.core.text`，Unicode 的表用脚本从 UCD 生成 | 表 + 几个算法 |
+| mimalloc | 自己写 `std.core.mem.Gpa`（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc） | 用户 2026-12-10 定；std 的根基 |
 | Ryu、rapidhash、CRC32、BLAKE3 | 自己写 | 小 |
-| Tracy | 直接调 `TracyC.h`：v0.15 的客户端原样放在 `runtime/third_party/tracy`（跟工具链走），`--profile` 时进程内编、按内容缓存、按 C++ 链；`std.prof` 包一层 | 大；协议跟着 Tracy 界面的版本走，重写就得一直追上游 |
+| Tracy | 直接调 `TracyC.h`：v0.15 的客户端原样放在 `runtime/third_party/tracy`（跟工具链走），`--profile` 时进程内编、按内容缓存、按 C++ 链；`std.core.prof` 包一层 | 大；协议跟着 Tracy 界面的版本走，重写就得一直追上游 |
 | VMA、HarfBuzz（C++ 引擎在用） | 直接调它们的 C 接口，经分配回调、锁宏、`hb_malloc_impl` 这些钩子接上 | 大；细节多（驱动的坑、文字整形） |
 | SQLite、mbedTLS、FreeType、zstd、miniaudio、Jolt……（官方包、用到时） | 直接调，经各自的钩子接上 | 大 / 安全相关 / 格式复杂 |
 

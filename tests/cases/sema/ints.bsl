@@ -1,5 +1,5 @@
 // 整数的规则（syntax.md 第 2.2 节）：字面量落地和装不下、混符号、移位、常量里的除以 0 和溢出、取负、as
-import std.io;
+import std.core.io;
 
 fn ints(a: i32, b: u32, n: u8) void {
     const big: u8 = 256; // #error(S007): the constant 256 doesn't fit in u8

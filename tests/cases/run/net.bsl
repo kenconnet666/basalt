@@ -10,10 +10,10 @@
 // #output: evented: localhost true | .invalid true | run_blocking 5, others ran true
 // #output: evented: udp ping from a | pong from b | truncated 4
 // #output: evented: local echoed 6 bytes | socket file gone true
-import std.io;
-import std.fmt;
-import std.mem;
-import std.thread;
+import std.core.io;
+import std.core.fmt;
+import std.core.mem;
+import std.core.thread;
 
 fn serve_one(fs: io.Io, l: io.TcpListener) void {
     const c = l.accept(fs) catch return;

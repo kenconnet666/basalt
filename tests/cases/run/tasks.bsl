@@ -4,10 +4,10 @@
 // #output: parallel 1000000 499999500000
 // #output: inline 1+2+3
 // #output: error boom
-import std.io;
-import std.mem;
-import std.tasks;
-import std.atomic;
+import std.core.io;
+import std.core.mem;
+import std.core.tasks;
+import std.core.atomic;
 
 fn sum_to(n: u64) u64 {
     var s: u64 = 0;

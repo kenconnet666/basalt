@@ -180,7 +180,7 @@ private:
         bool in_block = false;     // 正在贴调用处的块
         Checker *caller = nullptr; // 别的模块的调用：块交给它查（它停在调用处）；同一个模块的用上面存的作用域
     };
-    // 洞的格式（syntax.md 第 15 节）：[[填充]对齐][+][0][宽度][.精度][x X b o]，落成 std.fmt.Spec 的值
+    // 洞的格式（syntax.md 第 15 节）：[[填充]对齐][+][0][宽度][.精度][x X b o]，落成 std.core.fmt.Spec 的值
     struct FmtSpec {
         u32 fill = 0;
         i32 width = 0, precision = -1;

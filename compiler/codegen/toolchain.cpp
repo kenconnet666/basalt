@@ -310,8 +310,8 @@ bool link_exe(const Toolchain &tc, const std::vector<std::string> &objs, const s
     args.push_back("-Wl,--pdb=" + exe.substr(0, exe.size() - 4) + ".pdb");
     args.push_back("-Wl,--strip-debug");
     args.push_back("-ldbghelp");        // panic 的栈回溯：DbgHelp 读 PDB（系统自带）
-    args.push_back("-lsynchronization"); // std.sync 的 WaitOnAddress / WakeByAddress*（Windows 8 起系统自带）
-    args.push_back("-lws2_32");         // std.io 的网络（Winsock，系统自带；没用到不拉进来）
+    args.push_back("-lsynchronization"); // std.core.sync 的 WaitOnAddress / WakeByAddress*（Windows 8 起系统自带）
+    args.push_back("-lws2_32");         // std.core.io 的网络（Winsock，系统自带；没用到不拉进来）
 #else
     args.push_back("-fuse-ld=lld");
     args.push_back("-lm");

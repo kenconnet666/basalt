@@ -8,10 +8,10 @@
 // #output: ok   parse_int
 // #output: ok   parse_f64
 // #output: 6 passed
-import std.io;
-import std.fmt;
-import std.mem;
-import std.testing;
+import std.core.io;
+import std.core.fmt;
+import std.core.mem;
+import std.core.testing;
 
 test "buffered writer" {
     var out_buf: [64]u8 = undefined;

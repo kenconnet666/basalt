@@ -45,7 +45,7 @@
 // #output: open p
 // #output: picked p
 // #output: close p
-import std.io;
+import std.core.io;
 
 const File = struct {
     name: []const u8,

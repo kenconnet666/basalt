@@ -96,7 +96,7 @@ const x = 1; //* 行注释
 //                         ^^ support.type.primitive.basalt
 //                              ^^^^^^^^^^^ support.function.builtin.basalt
 
-pub import std.{List, mem.Allocator as A};
+pub import std.core.{List, mem.Allocator as A};
 // <--- storage.modifier.basalt
 //  ^^^^^^ keyword.control.import.basalt
 //                                  ^^ keyword.operator.word.basalt

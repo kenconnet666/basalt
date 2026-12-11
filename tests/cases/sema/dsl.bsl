@@ -1,5 +1,5 @@
 // 字符串 DSL 的编译期检查（syntax.md 第 16.1 节）：#compile_error_at 报在调用处的字面量里
-import std.io;
+import std.core.io;
 
 const Param = struct { name: []const u8, offset: u32 };
 

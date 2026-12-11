@@ -3,7 +3,7 @@
 // #output: sum = 32
 // #output: panic: the sequences of the loop have different lengths (3 and 2)
 // #output: at tests/cases/run/for_len.bsl:10
-import std.io;
+import std.core.io;
 
 fn dot(xs: []const i32, ys: []const i32) i32 {
     var sum: i32 = 0;

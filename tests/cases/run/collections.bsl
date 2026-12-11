@@ -12,8 +12,8 @@
 // #output: panic: the map changed while iterating it
 // #output: FAIL 遍历时改了会 panic
 // #output: 6 passed, 1 failed
-import std.{List, HashMap, Set, ArrayHashMap};
-import std.testing;
+import std.core.{List, HashMap, Set, ArrayHashMap};
+import std.core.testing;
 
 test "list" {
     const a = testing.allocator();

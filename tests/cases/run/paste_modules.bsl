@@ -4,7 +4,7 @@
 // #output: found 2 none
 // #output: early 2
 // #output: calls 4
-import std.io;
+import std.core.io;
 import ._modules.blocks;
 
 fn first_big(xs: []const i32) i32 {

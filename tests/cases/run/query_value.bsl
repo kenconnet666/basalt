@@ -5,8 +5,8 @@
 // #output: lazy 0 then 1 then 2
 // #output: pairs (1,a) (1,b) (2,a) (2,b)
 // #output: nested 4 16 36
-import std.io;
-import std.co;
+import std.core.io;
+import std.core.co;
 
 const User = struct { name: []const u8, age: u32 };
 

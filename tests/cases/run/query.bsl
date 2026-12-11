@@ -15,9 +15,9 @@
 // #output: join: ada:tea ada:pen cy:map
 // #output: group: london 2 ada cy / paris 1 bob
 // #output: agg: 2 118 12 70 true ada cy true false 39.3 2
-import std.io;
-import std.mem;
-import std.collections;
+import std.core.io;
+import std.core.mem;
+import std.core.collections;
 
 const User = struct { name: []const u8, age: u32, city: []const u8 };
 const Order = struct { user: []const u8, item: []const u8 };

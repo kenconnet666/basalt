@@ -404,7 +404,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         hir::Expr *call = P.make<hir::CallValue>(sig->ret, s, f, closure ? with_ctx(sig) : sig, closure, std::move(xs));
         return P.make<hir::StmtExpr>(call->type, s, pre, call);
     }
-    // 协程句柄的底层内建（给 std.co 的 Gen(T) 用，syntax.md 第 19.1 节）：#coro_resume(h)、#coro_done(h)、#coro_destroy(h)、
+    // 协程句柄的底层内建（给 std.core.co 的 Gen(T) 用，syntax.md 第 19.1 节）：#coro_resume(h)、#coro_done(h)、#coro_destroy(h)、
     // #coro_promise(h, T)（*T：生成器 yield 出的值放的地方）；h 是 async fn 给的句柄
     if (name == "coro_resume" || name == "coro_done" || name == "coro_destroy" || name == "coro_promise") {
         bool promise = name == "coro_promise";
@@ -662,7 +662,7 @@ Type *Checker::type_of_expr(const BuiltinCall *b) {
     return e->type;
 }
 
-// 类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，std.json、schema.of(T)），都是检查时就知道的常量：
+// 类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，std.core.json、schema.of(T)），都是检查时就知道的常量：
 // #type_kind(T) 是 #TypeKind 的成员（if (#type_kind(T) == .int) 只查走得到的那支）；#elem(T) 是指针、切片、数组、可选的元素 /
 // 错误联合的值的类型；#bits(T) 是整数、浮点、枚举（标签）的位宽；#is_signed(T) 是整数有没有符号
 hir::Expr *Checker::type_query(StringRef name, Type *t, Span s) {
@@ -732,7 +732,7 @@ hir::Expr *Checker::type_query(StringRef name, Type *t, Span s) {
     return P.make<hir::BoolConst>(T.bool_t(), s, it->is_signed);
 }
 
-// #zero(T)：全 0 的值（自己定的，第六批；泛型的字段默认值要它，std.atomic.Atomic(T) 的 .{}）——整数、浮点的 0，false，null，
+// #zero(T)：全 0 的值（自己定的，第六批；泛型的字段默认值要它，std.core.atomic.Atomic(T) 的 .{}）——整数、浮点的 0，false，null，
 // 有 0 这个成员的枚举，这些组成的结构体 / 数组；非空的指针、切片、联合、Fn 这些全 0 不是合法的值（或者还没有常量的写法），报错
 hir::Expr *Checker::zero_value(Type *t, Span s) {
     if (t->kind == TK::error) return error_expr(s);
@@ -789,7 +789,7 @@ Type *Checker::type_of_value(hir::Expr *e, Span at) {
 }
 
 // 原子操作（std.md 第 2.3 节）。自己定的：收 *T（同 Zig），不做 #Atomic(T) 类型——IR 里原子是读写指令上的、不是类型上的，
-// std.atomic.Atomic(T) 包一层。内存序写全名（.relaxed .acquire .release .acq_rel .seq_cst），不合法的组合编译期报：
+// std.core.atomic.Atomic(T) 包一层。内存序写全名（.relaxed .acquire .release .acq_rel .seq_cst），不合法的组合编译期报：
 // load 不能 .release / .acq_rel，store 不能 .acquire / .acq_rel，cmpxchg 失败的序不能带 release，fence 不能 .relaxed
 hir::Expr *Checker::atomic_builtin(const BuiltinCall *b) {
     Span s = b->span;
@@ -802,7 +802,7 @@ hir::Expr *Checker::atomic_builtin(const BuiltinCall *b) {
     };
     auto u8c = [&](unsigned v) -> hir::Expr * { return P.make<hir::IntConst>(T.int_t(8, false), s, APInt(8, v)); };
     enum { relaxed, acquire, release, acq_rel, seq_cst };
-    // 内存序、运算的名字：枚举字面量（.acquire），或者编译期就知道的枚举值（std.atomic.Atomic 的方法收 comptime order: Order 转交进来）
+    // 内存序、运算的名字：枚举字面量（.acquire），或者编译期就知道的枚举值（std.core.atomic.Atomic 的方法收 comptime order: Order 转交进来）
     auto member_name = [&](const Node *n) -> std::string {
         if (auto *el = dyn_cast<EnumLit>(n)) return el->name.str();
         if (auto *c = dyn_cast<hir::IntConst>(ct_known(check(n, nullptr))))

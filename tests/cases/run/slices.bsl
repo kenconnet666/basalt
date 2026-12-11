@@ -3,7 +3,7 @@
 // #output: middle = 5
 // #output: 0:9 1:2 2:3 3:4
 // #output: count = 3
-import std.io;
+import std.core.io;
 
 fn sum(xs: []const i32) i64 {
     var total: i64 = 0;

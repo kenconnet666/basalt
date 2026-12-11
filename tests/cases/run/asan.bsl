@@ -5,8 +5,8 @@
 // #output: gpa ok 16
 // #output: AddressSanitizer: heap-buffer-overflow
 // #output: asan.bsl:21
-import std.mem;
-import std.io;
+import std.core.mem;
+import std.core.io;
 
 pub fn main() void {
     const g = mem.gpa();

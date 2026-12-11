@@ -4,9 +4,9 @@
 // #output: z 3 3 abc [*:0]u8 [:0]const u8
 // #output: back 3 xyz
 // #output: pass 4 4
-import std.io;
-import std.mem;
-import std.c;
+import std.core.io;
+import std.core.mem;
+import std.core.c;
 
 extern fn strlen(s: [*:0]const u8) usize;
 extern fn strcmp(a: [*:0]const u8, b: [*:0]const u8) i32;

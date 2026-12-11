@@ -128,7 +128,7 @@ int doc_paths(const Toolchain *tc, const std::string &input, const std::string &
     unsigned n = 0;
     for (size_t i = 0; i < fe.units.size(); i++) {
         const ModuleUnit &u = fe.units[i];
-        if (!u.ast.src || (i < fe.unit_package.size() && fe.unit_package[i] != 0)) continue; // 只写根包（依赖、std 各有各的；std 自己的文档是 basalt doc std）
+        if (!u.ast.src || (i < fe.unit_package.size() && fe.unit_package[i] != 0)) continue; // 只写根包（依赖、std 各有各的；std 自己的文档是 basalt doc std/core）
         llvm::SmallString<256> file(out_dir);
         path::append(file, u.prefix + ".md");
         std::string md = module_markdown(u) + "\n";

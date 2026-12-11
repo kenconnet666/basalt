@@ -3,9 +3,9 @@
 // with_timeout：超时取消、返回 timed_out；先做完的马上返回（不等计时器）
 // #output: sleep canceled cleanup | accept canceled | again canceled
 // #output: timeout: slow timed_out | fast ok 1
-import std.io;
-import std.mem;
-import std.time;
+import std.core.io;
+import std.core.mem;
+import std.core.time;
 
 const Log = struct {
     text: [128]u8 = undefined,

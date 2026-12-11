@@ -1,6 +1,6 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from / join 是一层循环，where 是 if，let / select … into y 是局部变量；
 // for (查询) |y| 的体放在最里层（break 跳出整个、continue 到最里层的下一个）；into list(a) 收进 List（出错时放掉收了的、交出错误）；
-// orderby 先把当时的范围变量收成记录、用 std.sort.sort_by 排好（稳定）再接着查；group … by … into map(a) 收成 HashMap(K, List(V))
+// orderby 先把当时的范围变量收成记录、用 std.core.sort.sort_by 排好（稳定）再接着查；group … by … into map(a) 收成 HashMap(K, List(V))
 #include "sema/check/checker.h"
 
 namespace bs::sema {
@@ -17,7 +17,7 @@ NamedType *Checker::std_instance(StringRef module, StringRef name, std::vector<T
     Symbol *s = std_decl(module, name);
     Checker *home = std_mod(module);
     if (!s || !home || s->kind != Symbol::Kind::ctor) {
-        D.error("S004", at, "this needs " + module + "." + name + " (import std.collections)");
+        D.error("S004", at, "this needs " + module + "." + name + " (import std.core.collections)");
         return nullptr;
     }
     std::vector<Binding> given;
@@ -80,7 +80,7 @@ hir::Expr *Checker::query_gen(const Query *q) {
     LambdaFrame fr = std::move(frames_.back());
     frames_.pop_back();
     restore_body(saved);
-    NamedType *gen = yt ? std_instance("std.co", "Gen", {yt}, s) : nullptr;
+    NamedType *gen = yt ? std_instance("std.core.co", "Gen", {yt}, s) : nullptr;
     if (!gen) return error_expr(s);
     need_frames(s);
     fn->yields = yt;
@@ -439,7 +439,7 @@ hir::Expr *Checker::query_value(const Query *q) {
         return error_expr(q->span);
     }
     Span s = q->span;
-    Symbol *as = std_decl("std.mem", "Allocator"), *es = std_decl("std.mem", "Error");
+    Symbol *as = std_decl("std.core.mem", "Allocator"), *es = std_decl("std.core.mem", "Error");
     auto *ai = as && as->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(as->type) : nullptr;
     auto *err = es && es->kind == Symbol::Kind::type ? dyn_cast_or_null<ErrorSetType>(es->type) : nullptr;
     hir::Expr *a = q->alloc ? check(q->alloc, nullptr) : error_expr(s);
@@ -486,8 +486,8 @@ hir::Expr *Checker::query_value(const Query *q) {
             }
             if (k->type->kind == TK::error || v->type->kind == TK::error) return;
             if (!coll) {
-                group_list = std_instance("std.collections.list", "List", {v->type}, s);
-                NamedType *map = group_list ? std_instance("std.collections.hash_map", "HashMap", {k->type, group_list}, s) : nullptr;
+                group_list = std_instance("std.core.collections.list", "List", {v->type}, s);
+                NamedType *map = group_list ? std_instance("std.core.collections.hash_map", "HashMap", {k->type, group_list}, s) : nullptr;
                 if (!map) return;
                 make_coll(map);
             }
@@ -508,7 +508,7 @@ hir::Expr *Checker::query_value(const Query *q) {
         if (v->type->kind == TK::error) return;
         bool set = q->into == Query::Into::set; // into set(a)：Set(T)，重复的只留一个
         if (!coll) {
-            NamedType *lt = set ? std_instance("std.collections.hash_map", "Set", {v->type}, s) : std_instance("std.collections.list", "List", {v->type}, s);
+            NamedType *lt = set ? std_instance("std.core.collections.hash_map", "Set", {v->type}, s) : std_instance("std.core.collections.list", "List", {v->type}, s);
             if (!lt) return;
             make_coll(lt);
         }
@@ -541,7 +541,7 @@ hir::Expr *Checker::query_value(const Query *q) {
                 names.push_back(l->name), spans.push_back(l->span), types.push_back(l->type), vals.push_back(ref(l));
             }
             rec_t = T.anon_struct(names, types);
-            recs_t = std_instance("std.collections.list", "List", {rec_t}, s);
+            recs_t = std_instance("std.core.collections.list", "List", {rec_t}, s);
             if (!recs_t) return;
             recs = hidden_local("__records", recs_t, s, true);
             pre->stmts.push_back(P.make<hir::VarStmt>(s, recs, init(recs_t, {}, s))); // 在整个查询前面（出错跳出也放得掉）
@@ -550,8 +550,8 @@ hir::Expr *Checker::query_value(const Query *q) {
         query_clauses(r, 0, order_at, top);
         if (recs) {
             hir::Function *less = order_fn(oc, rec_t, names, spans);
-            Symbol *ss = std_decl("std.sort", "sort_by");
-            Checker *home = std_mod("std.sort");
+            Symbol *ss = std_decl("std.core.sort", "sort_by");
+            Checker *home = std_mod("std.core.sort");
             if (less && ss && home && ss->kind == Symbol::Kind::fn) {
                 auto *items_t = cast<StructType>(recs_t);
                 int ii = items_t->field_index("items");
@@ -566,7 +566,7 @@ hir::Expr *Checker::query_value(const Query *q) {
                     step(top, P.make<hir::Call>(inst->type->ret, s, use(inst), std::move(call_args)));
                 }
             } else if (!ss) {
-                D.error("S004", oc.span, "'orderby' needs std.sort (import std.sort)");
+                D.error("S004", oc.span, "'orderby' needs std.core.sort (import std.core.sort)");
             }
             // 一个个记录：范围变量重新绑成记录的字段，接着查后面的子句
             auto *loop = P.make<hir::WhileStmt>(s);
@@ -665,7 +665,7 @@ hir::Function *Checker::order_fn(const QueryClause &oc, StructType *rec_t, const
     cur_fn_ = fn;
     scopes_.emplace_back();
     auto *body = P.make<hir::Block>(s);
-    Symbol *ms = std_decl("std.mem", "less");
+    Symbol *ms = std_decl("std.core.mem", "less");
     bool ok = true;
     for (const OrderKey &key : oc.keys) {
         hir::Expr *side[2] = {};

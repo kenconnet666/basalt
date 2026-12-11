@@ -176,7 +176,7 @@ private:
             if (!std::isalnum((unsigned char)c)) c = '_';
         return s;
     }
-    // 生成的头文件里类型的名字：std 的叫 bs_ 加最后一段（std.mem.Allocator → bs_Allocator、std.sync.Mutex → bs_Mutex，
+    // 生成的头文件里类型的名字：std 的叫 bs_ 加最后一段（std.core.mem.Allocator → bs_Allocator、std.core.sync.Mutex → bs_Mutex，
     // basalt_std.h 和各包的头文件里一样，std.md 第 9.1 节），别的照符号名；泛型实例的实参里的 . 不算段
     static std::string c_type_name(const std::string &sym) {
         if (!llvm::StringRef(sym).starts_with("std.")) return c_name(sym);

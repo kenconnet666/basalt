@@ -7,7 +7,7 @@
 // #output: stored: 30 3
 // #output: generic: 10 11 12
 // #output: nested: 35 calls=2
-import std.io;
+import std.core.io;
 
 fn add(a: i32, b: i32) i32 {
     return a + b;

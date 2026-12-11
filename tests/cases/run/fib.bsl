@@ -2,7 +2,7 @@
 // #output: fib(10) = 55
 // #output: fib_loop(50) = 12586269025
 // #release
-import std.io;
+import std.core.io;
 
 fn fib(n: u32) u32 {
     if (n < 2) return n;

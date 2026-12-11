@@ -1,9 +1,9 @@
-// std.prof（第八批）：不开 --profile 时区段、帧、曲线都是空的（编译期去掉、不链 Tracy），程序照常跑；
+// std.core.prof（第八批）：不开 --profile 时区段、帧、曲线都是空的（编译期去掉、不链 Tracy），程序照常跑；
 // 开了的（// #profile）编进 Tracy 的客户端，没有界面连上时也照常跑完（run/profile_on）
 // #output: sum 4950
 // #output: done
-import std.io;
-import std.prof;
+import std.core.io;
+import std.core.prof;
 
 fn work(n: u32) u32 {
     scope z = prof.zone(#src(), "work");

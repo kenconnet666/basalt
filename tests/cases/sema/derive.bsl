@@ -1,9 +1,9 @@
-// @derive 的编译期检查（syntax.md 第 5.2 节）：不认识的、.format 要 std.fmt、只用在结构体上、处理不了的字段
+// @derive 的编译期检查（syntax.md 第 5.2 节）：不认识的、.format 要 std.core.fmt、只用在结构体上、处理不了的字段
 @derive(.eq, .copy) // #error(S025): takes .eq, .hash, .order, .format
 const A = struct { x: i32 };
 
 @derive(.format)
-const B = struct { x: i32 }; // #error(S004): needs std.fmt: import std.io
+const B = struct { x: i32 }; // #error(S004): needs std.core.fmt: import std.core.io
 
 @derive(.eq)
 const C = enum { a, b }; // #error(S025): applies to structs

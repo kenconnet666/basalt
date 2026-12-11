@@ -6,8 +6,8 @@ await &x 用 x 本身（不拷）；子任务里挂起时恢复的是它，做�
 // #output: result 118 | resumed 2
 // #output: point (1,2)
 // #output: cleaned 1
-import std.io;
-import std.co;
+import std.core.io;
+import std.core.co;
 
 var parked: ?*anyopaque = null; // 停着等叫醒的协程
 

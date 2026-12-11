@@ -6,8 +6,8 @@
 // #output: lib 332833500
 // #output: info: [wire] stl 1154
 // #output: stl 1154 counted true live 0
-import std.io;
-import std.mem;
+import std.core.io;
+import std.core.mem;
 import wire;
 
 // 数分配的分配器：包着通用分配器，记次数和还没放回的字节（wire.cpp 只在调它的线程上用）

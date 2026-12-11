@@ -1,4 +1,4 @@
-// std.regex（std.md 第 5 节）：Pike VM 的线性时间匹配、捕获组、贪婪和懒的重复、字符类、断言、写法错
+// std.core.regex（std.md 第 5 节）：Pike VM 的线性时间匹配、捕获组、贪婪和懒的重复、字符类、断言、写法错
 // #output: email bob example
 // #output: full true false true true
 // #output: greedy <a><b> lazy <a>
@@ -8,9 +8,9 @@
 // #output: opt colour color 7
 // #output: errors syntax syntax syntax
 // #output: linear true
-import std.io;
-import std.mem;
-import std.regex;
+import std.core.io;
+import std.core.mem;
+import std.core.regex;
 
 fn show(m: ?regex.Match, s: []const u8) []const u8 {
     if (m) |x| return s[x.start..x.end];

@@ -3,7 +3,7 @@
 // #output: tail 1 2 3 0 | stored 9 9 9 4
 // #output: gather 40 10 30 99 | scatter 7 0 5 0 6
 // #output: sum 45
-import std.io;
+import std.core.io;
 
 const F4 = #Vector(4, f32);
 const I4 = #Vector(4, i32);

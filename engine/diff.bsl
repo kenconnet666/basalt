@@ -10,8 +10,8 @@
     defer mem.free(a, hunks);
 *//
 
-import std.mem;
-import std.{List, HashMap};
+import std.core.mem;
+import std.core.{List, HashMap};
 
 // 改动的一段：旧的 [old_start, old_end) 换成新的 [new_start, new_end)（记号下标）
 @derive(.eq)

@@ -7,9 +7,9 @@
 // #output: ok   small list
 // #output: ok   slot map
 // #output: 5 passed
-import std.{Deque, PriorityQueue, BitSet, SmallList, SlotMap};
-import std.collections.{Handle};
-import std.testing;
+import std.core.{Deque, PriorityQueue, BitSet, SmallList, SlotMap};
+import std.core.collections.{Handle};
+import std.core.testing;
 
 test "deque" {
     const a = testing.allocator();

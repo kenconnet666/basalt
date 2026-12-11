@@ -1,4 +1,4 @@
-// 浮点写成文字（std.fmt）：最短的、读回来一样的写法（Ryu；值取自 Ryu 自己的测试 d2s_test.cc / f2s_test.cc），按 JavaScript 的规矩排
+// 浮点写成文字（std.core.fmt）：最短的、读回来一样的写法（Ryu；值取自 Ryu 自己的测试 d2s_test.cc / f2s_test.cc），按 JavaScript 的规矩排
 // （第一位在 10^-7 和 10^21 之间写小数，别的写 1e-7、1.5e+21）；f32 按 f32 的精度找；随机的位写出来再读回来一样；{v:.N} 按精确值舍入
 // #test
 // #output: ok   f64 的最短写法
@@ -7,9 +7,9 @@
 // #output: ok   定点小数按精确的二进制值舍入
 // #output: ok   解析：最近的那个、一样近取偶数、f32 直接舍入
 // #output: 5 passed, 0 failed
-import std.fmt;
-import std.io;
-import std.mem;
+import std.core.fmt;
+import std.core.io;
+import std.core.mem;
 
 fn f64_bits(b: u64) f64 {
     return #bit_cast(f64, b);

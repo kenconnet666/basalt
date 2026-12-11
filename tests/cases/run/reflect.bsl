@@ -9,8 +9,8 @@
 // #output: layout: 0 4 8 embed: // true
 // #output: kinds: signed int / unsigned int / slice / optional / struct / other / 32 64 u8 []const u8
 // #output: methods: true true false false false
-import std.io;
-import std.collections.{List};
+import std.core.io;
+import std.core.collections.{List};
 
 // 类型自省：按类型分开写（编译期就知道，只查走得到的那支）
 fn describe(T: type) []const u8 {

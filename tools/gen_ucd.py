@@ -1,4 +1,4 @@
-# 从 Unicode 字符数据库（UCD）生成 std.text 用的表（std/text/*.bin，#embed_file 进 std/text/index.bsl）。
+# 从 Unicode 字符数据库（UCD）生成 std.core.text 用的表（std/core/text/*.bin，#embed_file 进 std/core/text/index.bsl）。
 # 用法：python tools/gen_ucd.py（在仓库根目录跑）；UCD 的文件下载到 basalt-out/ucd-<版本>/（不进 git），生成的表进 git。
 #
 # 表都是小端的二进制，三种格式：
@@ -23,7 +23,7 @@ FILES = {
     'emoji-data.txt': 'emoji/emoji-data.txt',
 }
 CACHE = os.path.join('basalt-out', f'ucd-{VERSION}')
-OUT = os.path.join('std', 'text')
+OUT = os.path.join('std', 'core', 'text')
 
 # 字素的断开属性（UAX #29）：值的低 4 位；第 4 位是 Extended_Pictographic；第 5、6 位是 InCB（印度文字的连写）
 GCB = {'Other': 0, 'CR': 1, 'LF': 2, 'Control': 3, 'Extend': 4, 'ZWJ': 5, 'Regional_Indicator': 6, 'Prepend': 7,

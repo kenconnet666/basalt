@@ -96,7 +96,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 3. LLVM 23 的 `coro.end` 不再有返回值（要问是不是在 ramp 里用 `coro.is_in_ramp`）；帧还回去以后 clang 加一句 `coro.dead`，照加。
 4. 调试信息的规矩和普通函数一样（序言不带位置、局部变量的栏位挂 `dbg.declare`）；CoroSplit 把跨让出的变量挪进帧时把调试信息一起改好。
 5. Windows 的堆分配比 Linux 慢（每次 await 差 40～60 ns），帧的分配器要用我们自己的（按大小分块的池），不直接走 `malloc`。
-   第七批做了：`std.co.frame_alloc` / `frame_free` 走 `mem.Gpa` 的线程堆（syntax.md 第 19.1 节；Windows 上一个生成器从建到放 88 ns → 25 ns）。
+   第七批做了：`std.core.co.frame_alloc` / `frame_free` 走 `mem.Gpa` 的线程堆（syntax.md 第 19.1 节；Windows 上一个生成器从建到放 88 ns → 25 ns）。
 - 热重载：挂起的帧指着旧代码的 resume 函数；旧代码不卸载（照旧），它们回旧代码跑完。
 - 跨让出访问 `threadlocal` 靠 `llvm.threadlocal.address`（第 1 节）。
 
@@ -128,7 +128,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 - `mustprogress`（C++ 的前进保证）：不加，basalt 里不做事的死循环是合法的。
 - TBAA：第 0 节第 2 条。
 - `swifterror`（Swift 把错误放在专用的寄存器）：`E!T` 用两个寄存器返回已经够。
-- OpenMP 的 IRBuilder：并行走 `std.tasks`。
+- OpenMP 的 IRBuilder：并行走 `std.core.tasks`。
 - UBSan：检查我们自己插（第 1 节）。
 - CFI、SafeStack、ShadowCallStack：安全加固，不追求。
 - VP（按长度预测的向量运算）：给 RISC-V、SVE 用的，x86 用不上。
@@ -203,7 +203,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 用 `poison` 不用 `undef`；参数加 `noundef` | 所有参数 `noundef`（把 `undefined` 的值传进函数是非法行为，同 C）；`undefined` 的局部变量在 release 档就是不写初值 |
 | 标函数的内存效果，尤其外部函数 | C 库的声明拿 clang 标好的；basalt 自己的函数交给 LLVM 推；钩子按第 6 节（带同步的不标） |
 | 用 `lifetime.*`、`invariant.*`、`!invariant.load` | 块里的局部变量标 lifetime；接口函数表的槽标 `!invariant.load`（第 6 节实测） |
-| 别原样用 -O2 的管线，它是给 C / C++ 调的；检查多的语言加 LoopUnswitch / LICM，有范围检查的加 IRCE；优化完再过一遍 -O2 看还能不能变好 | 先用标准的 O2（release 档没有检查，和 C 差不多）；"再过一遍 O2"的自查做了（`basalt test-cases --o2-again`：run/ 的用例按 release 编，在拷贝上再跑 O2，有函数再省 10% 以上就失败（第二遍把它内联进了所有调用处、整个没了的不算：第一遍推出的参数属性让内联的代价变小，LLVM 的内联本来不保证一遍到位；第一遍以后没人用却还留着的照报；自己定的门槛：std 接成包以后用例里有了真代码，循环展开后剩下的一串 gep 这类 LLVM 管线先后的小便宜常见，比如 `std.hash.crc32` 再省 6%；漏了 pass 会省一大截）；`ci.ps1` 两个平台都跑；变小的原因不在生成器、在 LLVM 管线的先后时，用例写 `// #o2-again: skip 原因` 跳过，现在只有 `run/strings.bsl`：短的 `memcmp` 在 O2 末尾才展开，栈上的数组要第二遍才折掉，clang 一样）；以后要是加"优化 + 保留检查"的档（同 Zig 的 ReleaseSafe），再加 IRCE 和多一遍 LoopUnswitch / LICM |
+| 别原样用 -O2 的管线，它是给 C / C++ 调的；检查多的语言加 LoopUnswitch / LICM，有范围检查的加 IRCE；优化完再过一遍 -O2 看还能不能变好 | 先用标准的 O2（release 档没有检查，和 C 差不多）；"再过一遍 O2"的自查做了（`basalt test-cases --o2-again`：run/ 的用例按 release 编，在拷贝上再跑 O2，有函数再省 10% 以上就失败（第二遍把它内联进了所有调用处、整个没了的不算：第一遍推出的参数属性让内联的代价变小，LLVM 的内联本来不保证一遍到位；第一遍以后没人用却还留着的照报；自己定的门槛：std 接成包以后用例里有了真代码，循环展开后剩下的一串 gep 这类 LLVM 管线先后的小便宜常见，比如 `std.core.hash.crc32` 再省 6%；漏了 pass 会省一大截）；`ci.ps1` 两个平台都跑；变小的原因不在生成器、在 LLVM 管线的先后时，用例写 `// #o2-again: skip 原因` 跳过，现在只有 `run/strings.bsl`：短的 `memcmp` 在 O2 末尾才展开，栈上的数组要第二遍才折掉，clang 一样）；以后要是加"优化 + 保留检查"的档（同 Zig 的 ReleaseSafe），再加 IRCE 和多一遍 LoopUnswitch / LICM |
 | 别太深的循环嵌套；循环头别太早结束；与常量比较用一致的形式 | 生成循环时照做（`while` / `for` 的条件放在循环头，比较统一写 `icmp` + 常量在右） |
 | 算好的异常 `invoke` | 不适用：语言没有异常，也不调会抛的 C++（在 C++ 那边接住） |
 

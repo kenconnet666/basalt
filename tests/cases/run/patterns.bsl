@@ -7,7 +7,7 @@
 // #output: guard 1 2 3
 // #output: tuple 1 2 3 5 0 -1 mid
 // #release
-import std.io;
+import std.core.io;
 
 const Vec2 = struct { x: i32, y: i32 };
 const Shape = union(enum) {

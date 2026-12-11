@@ -198,13 +198,13 @@ hir::Expr *Checker::fn_box(const BuiltinCall *b, Type *expected) {
     }
     ClosureType *ct = dyn_cast_or_null<ClosureType>(expected);
     if (auto *eu = dyn_cast_or_null<ErrorUnionType>(expected)) ct = dyn_cast<ClosureType>(eu->payload);
-    Symbol *as = std_decl("std.mem", "Allocator"), *es = std_decl("std.mem", "Error");
+    Symbol *as = std_decl("std.core.mem", "Allocator"), *es = std_decl("std.core.mem", "Error");
     auto *ai = as && as->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(as->type) : nullptr;
     auto *err = es && es->kind == Symbol::Kind::type ? dyn_cast_or_null<ErrorSetType>(es->type) : nullptr;
     hir::Expr *a = check(b->args[0], nullptr);
     if (a->type->kind == TK::error) return error_expr(s);
     if (!ai || !err || a->type != ai) {
-        D.error("S002", b->args[0]->span, "#fn_box needs a mem.Allocator first, found " + type_name(a->type) + (ai ? "" : " (import std.mem)"));
+        D.error("S002", b->args[0]->span, "#fn_box needs a mem.Allocator first, found " + type_name(a->type) + (ai ? "" : " (import std.core.mem)"));
         return error_expr(s);
     }
     if (!ct) {
@@ -267,7 +267,7 @@ hir::Expr *Checker::fn_free(const BuiltinCall *b) {
         D.error("S010", s, "#fn_free takes the allocator and the Fn from #fn_box: '#fn_free(a, f)'");
         return error_expr(s);
     }
-    Symbol *as = std_decl("std.mem", "Allocator");
+    Symbol *as = std_decl("std.core.mem", "Allocator");
     auto *ai = as && as->kind == Symbol::Kind::type ? dyn_cast_or_null<InterfaceType>(as->type) : nullptr;
     hir::Expr *a = check(b->args[0], nullptr), *f = check(b->args[1], nullptr);
     if (a->type->kind == TK::error || f->type->kind == TK::error) return error_expr(s);

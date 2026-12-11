@@ -82,7 +82,7 @@ const CASES = [
     ['u8', 'support.type.primitive.basalt'],
     ['#embed_file', 'support.function.builtin.basalt'],
   ]],
-  ['pub import std.{List, mem.Allocator as A};', [
+  ['pub import std.core.{List, mem.Allocator as A};', [
     ['pub', 'storage.modifier.basalt'],
     ['import', 'keyword.control.import.basalt'],
     ['as', 'keyword.operator.word.basalt'],

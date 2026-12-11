@@ -1,0 +1,484 @@
+//*
+锁和等待（std.md 第 2.2 节）。都是全 0 就是没上锁（= .{}，不用 init / deinit）；拿锁返回守卫，配 scope 用：
+
+    var m: sync.Mutex = .{};
+    {
+        scope g = m.lock();          // 块结束自动放
+        …
+    }
+    var stats: sync.Locked(Stats) = .{ .value = .{} };
+    scope g = stats.lock();
+    g.value.hits += 1;
+
+慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
+做了：Mutex、SpinLock、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
+还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / TicketLock / QueueLock / RecursiveMutex、读优先 / 公平 / 可升级 / 分片的读写锁、
+SeqLock / Snapshot、无锁队列；debug 档的持有者检查（自己锁自己、不是持有者去放）和 lockdep、Tracy 的锁报告。
+*//
+
+import builtin;
+import std.core.time;
+
+// ---------------------------------------------------------------- 等地址（WaitOnAddress / futex）
+
+// 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false（阻塞版的 Io 也用）
+pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
+    if (builtin.os == .windows) {
+        var e = expect;
+        var ms: u32 = 0xFFFFFFFF; // INFINITE
+        if (timeout_ns) |t| ms = #min((t + 999999) / 1000000, 0xFFFFFFFE) as u32;
+        return WaitOnAddress(addr, &e, 4, ms) != 0;
+    } else {
+        if (timeout_ns) |t| {
+            var ts = Timespec{ .sec = (t / 1000000000) as i64, .nsec = (t % 1000000000) as i64 };
+            return syscall(202, addr, 128, expect, &ts, 0, 0) == 0; // FUTEX_WAIT_PRIVATE；超时是 -1（ETIMEDOUT）
+        }
+        _ = syscall(202, addr, 128, expect, 0, 0, 0);
+        return true;
+    }
+}
+
+// 叫醒等 addr 的：n 个（1 或者全部）
+pub fn futex_wake(addr: *const u32, all: bool) void {
+    if (builtin.os == .windows) {
+        if (all) WakeByAddressAll(addr) else WakeByAddressSingle(addr);
+    } else {
+        const n: i32 = if (all) 0x7FFFFFFF else 1;
+        _ = syscall(202, addr, 129, n, 0, 0, 0); // FUTEX_WAKE_PRIVATE
+    }
+}
+
+// 截止时间（单调时钟）还剩多少纳秒；过了是 0
+fn remaining(deadline: time.Instant) u64 {
+    return deadline.since(time.Instant.now()).ns;
+}
+
+fn deadline_after(d: time.Duration) time.Instant {
+    return .{ .ns = time.Instant.now().ns +| d.ns };
+}
+
+// ---------------------------------------------------------------- Mutex
+
+const unlocked: u32 = 0;
+const locked: u32 = 1;
+const contended: u32 = 2; // 拿着、还有人在等（放的时候要叫醒）
+
+// 互斥锁（4 字节）：先原子地抢，抢不到自旋一小会儿，再睡（Zig 的 Mutex、parking_lot 一路的做法）
+pub const Mutex = struct {
+    state: u32 = unlocked,
+
+    pub const Guard = struct {
+        m: *Mutex,
+
+        pub fn deinit(self: *Guard) void {
+            self.m.unlock();
+        }
+    };
+
+    pub fn lock(self: *Mutex) Guard {
+        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) _ = self.lock_slow(null); // 没有期限：一定拿到
+        return .{ .m = self };
+    }
+
+    pub fn try_lock(self: *Mutex) ?Guard {
+        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) return null;
+        return Guard{ .m = self };
+    }
+
+    // 等到 d 还没拿到就放弃
+    pub fn lock_timeout(self: *Mutex, d: time.Duration) ?Guard {
+        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) return Guard{ .m = self };
+        if (!self.lock_slow(deadline_after(d))) return null;
+        return Guard{ .m = self };
+    }
+
+    // 自旋一会儿（对方多半很快就放），再标成有人等、睡；拿到返回 true
+    fn lock_slow(self: *Mutex, deadline: ?time.Instant) bool {
+        var spins: u32 = 0;
+        while (spins < 64) : (spins += 1) {
+            if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) return true;
+            #spin_hint();
+        }
+        while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked) {
+            if (deadline) |dl| {
+                const left = remaining(dl);
+                if (left == 0) return false;
+                _ = futex_wait(&self.state, contended, left);
+            } else {
+                _ = futex_wait(&self.state, contended, null);
+            }
+        }
+        return true;
+    }
+
+    // 放锁（一般经守卫的 deinit；不是持有者去放是错的）
+    pub fn unlock(self: *Mutex) void {
+        if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) futex_wake(&self.state, false);
+    }
+};
+
+// ---------------------------------------------------------------- SpinLock
+
+// 自旋锁（4 字节）：临界区只有几条指令、持有者不会被换下去时用。先读再抢 + pause + 指数退避，转够次数让出 CPU；不睡
+pub const SpinLock = struct {
+    state: u32 = unlocked,
+
+    pub const Guard = struct {
+        l: *SpinLock,
+
+        pub fn deinit(self: *Guard) void {
+            #atomic_store(&self.l.state, unlocked, .release);
+        }
+    };
+
+    pub fn lock(self: *SpinLock) Guard {
+        var backoff: u32 = 1;
+        while (true) {
+            if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
+            for (0..backoff) |_| #spin_hint();
+            if (backoff < 1024) backoff *= 2 else yield_cpu();
+        }
+        return .{ .l = self };
+    }
+
+    pub fn try_lock(self: *SpinLock) ?Guard {
+        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) return null;
+        return Guard{ .l = self };
+    }
+};
+
+fn yield_cpu() void {
+    if (builtin.os == .windows) {
+        _ = SwitchToThread();
+    } else {
+        _ = sched_yield();
+    }
+}
+
+// ---------------------------------------------------------------- RwLock
+
+const writer: u32 = 0x80000000; // state 的最高位：写者拿着；低位：读者的个数
+
+// 读写锁，写优先：有写者在等时新来的读者先等，写者不会被源源不断的读者饿死
+pub const RwLock = struct {
+    state: u32 = 0,
+    writers_waiting: u32 = 0,
+
+    pub const ReadGuard = struct {
+        l: *RwLock,
+
+        pub fn deinit(self: *ReadGuard) void {
+            const left = #atomic_rmw(&self.l.state, .sub, 1, .release) - 1;
+            if (left == 0) futex_wake(&self.l.state, true); // 最后一个读者走了：叫醒等着的写者
+        }
+    };
+
+    pub const WriteGuard = struct {
+        l: *RwLock,
+
+        pub fn deinit(self: *WriteGuard) void {
+            #atomic_store(&self.l.state, 0, .release);
+            futex_wake(&self.l.state, true);
+        }
+    };
+
+    pub fn read(self: *RwLock) ReadGuard {
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s & writer == 0 and #atomic_load(&self.writers_waiting, .relaxed) == 0) {
+                if (#atomic_cmpxchg_weak(&self.state, s, s + 1, .acquire, .relaxed) == null) break;
+                continue;
+            }
+            _ = futex_wait(&self.state, s, null);
+        }
+        return .{ .l = self };
+    }
+
+    pub fn try_read(self: *RwLock) ?ReadGuard {
+        const s = #atomic_load(&self.state, .relaxed);
+        if (s & writer != 0 or #atomic_load(&self.writers_waiting, .relaxed) != 0) return null;
+        if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) return null;
+        return ReadGuard{ .l = self };
+    }
+
+    pub fn write(self: *RwLock) WriteGuard {
+        _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
+        while (true) {
+            const s = #atomic_load(&self.state, .relaxed);
+            if (s == 0 and #atomic_cmpxchg_weak(&self.state, 0, writer, .acquire, .relaxed) == null) break;
+            if (s != 0) _ = futex_wait(&self.state, s, null);
+        }
+        _ = #atomic_rmw(&self.writers_waiting, .sub, 1, .relaxed);
+        return .{ .l = self };
+    }
+
+    pub fn try_write(self: *RwLock) ?WriteGuard {
+        if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) return null;
+        return WriteGuard{ .l = self };
+    }
+};
+
+// ---------------------------------------------------------------- Condition
+
+// 配 Mutex 等一个条件。wait 返回后要自己再查条件（可能假醒）；wait_until 带条件的写法内部循环
+pub const Condition = struct {
+    seq: u32 = 0,
+
+    // 放开 g 的锁、睡到被 signal / broadcast，再拿回锁
+    pub fn wait(self: *Condition, g: *Mutex.Guard) void {
+        _ = self.wait_raw(g.m, null);
+    }
+
+    // 同 wait，最多等 d；超时返回 false
+    pub fn wait_timeout(self: *Condition, g: *Mutex.Guard, d: time.Duration) bool {
+        return self.wait_raw(g.m, d.ns);
+    }
+
+    //*
+    同 wait / wait_timeout，锁是调用方自己拿着的 m（没有 Guard：C 的钩子 bs_cond_wait 用）
+    @param ns 最多等几纳秒，null 是一直等
+    @return 超时了是 false
+    *//
+    pub fn wait_raw(self: *Condition, m: *Mutex, ns: ?u64) bool {
+        const s = #atomic_load(&self.seq, .relaxed);
+        m.unlock();
+        const woke = futex_wait(&self.seq, s, ns);
+        _ = m.lock();
+        return woke;
+    }
+
+    // 等到 ready() 成立（拿着锁查；不成立就等）
+    pub fn wait_until(self: *Condition, g: *Mutex.Guard, ready: Fn() bool) void {
+        while (!ready()) self.wait(g);
+    }
+
+    // 叫醒一个在等的
+    pub fn signal(self: *Condition) void {
+        _ = #atomic_rmw(&self.seq, .add, 1, .release);
+        futex_wake(&self.seq, false);
+    }
+
+    // 叫醒全部在等的
+    pub fn broadcast(self: *Condition) void {
+        _ = #atomic_rmw(&self.seq, .add, 1, .release);
+        futex_wake(&self.seq, true);
+    }
+};
+
+// ---------------------------------------------------------------- Semaphore / WaitGroup / Event / Latch / Barrier / Once
+
+// 计数信号量：最多 N 个同时进（count 是起始的个数）
+pub const Semaphore = struct {
+    count: u32 = 0,
+
+    pub fn acquire(self: *Semaphore) void {
+        while (true) {
+            const c = #atomic_load(&self.count, .relaxed);
+            if (c > 0) {
+                if (#atomic_cmpxchg_weak(&self.count, c, c - 1, .acquire, .relaxed) == null) return;
+                continue;
+            }
+            _ = futex_wait(&self.count, 0, null);
+        }
+    }
+
+    pub fn try_acquire(self: *Semaphore) bool {
+        const c = #atomic_load(&self.count, .relaxed);
+        return c > 0 and #atomic_cmpxchg(&self.count, c, c - 1, .acquire, .relaxed) == null;
+    }
+
+    pub fn release(self: *Semaphore, n: u32) void {
+        _ = #atomic_rmw(&self.count, .add, n, .release);
+        futex_wake(&self.count, n > 1);
+    }
+};
+
+// 等一组事做完（同 Go）：add(n)、每件做完 done()、wait() 等到全部做完
+pub const WaitGroup = struct {
+    pending: u32 = 0,
+
+    pub fn add(self: *WaitGroup, n: u32) void {
+        _ = #atomic_rmw(&self.pending, .add, n, .relaxed);
+    }
+
+    pub fn done(self: *WaitGroup) void {
+        if (#atomic_rmw(&self.pending, .sub, 1, .acq_rel) == 1) futex_wake(&self.pending, true);
+    }
+
+    pub fn wait(self: *WaitGroup) void {
+        while (true) {
+            const n = #atomic_load(&self.pending, .acquire);
+            if (n == 0) return;
+            _ = futex_wait(&self.pending, n, null);
+        }
+    }
+};
+
+// 信号：set 以后 wait 的都放行；auto_reset 的每次 set 只放行一个（放行后自动复位）
+pub const Event = struct {
+    signaled: u32 = 0,
+    auto_reset: bool = false,
+
+    pub fn set(self: *Event) void {
+        #atomic_store(&self.signaled, 1, .release);
+        futex_wake(&self.signaled, !self.auto_reset);
+    }
+
+    pub fn reset(self: *Event) void {
+        #atomic_store(&self.signaled, 0, .relaxed);
+    }
+
+    pub fn is_set(self: *Event) bool {
+        return #atomic_load(&self.signaled, .acquire) == 1;
+    }
+
+    pub fn wait(self: *Event) void {
+        while (true) {
+            if (self.auto_reset) {
+                if (#atomic_cmpxchg_weak(&self.signaled, 1, 0, .acquire, .relaxed) == null) return;
+            } else if (#atomic_load(&self.signaled, .acquire) == 1) {
+                return;
+            }
+            _ = futex_wait(&self.signaled, 0, null);
+        }
+    }
+
+    // 最多等 d；超时返回 false
+    pub fn wait_timeout(self: *Event, d: time.Duration) bool {
+        const dl = deadline_after(d);
+        while (true) {
+            if (self.auto_reset) {
+                if (#atomic_cmpxchg_weak(&self.signaled, 1, 0, .acquire, .relaxed) == null) return true;
+            } else if (#atomic_load(&self.signaled, .acquire) == 1) {
+                return true;
+            }
+            const left = remaining(dl);
+            if (left == 0) return false;
+            _ = futex_wait(&self.signaled, 0, left);
+        }
+    }
+};
+
+// 一次性的倒数：数到 0 放行，之后一直放行
+pub const Latch = struct {
+    count: u32,
+
+    pub fn count_down(self: *Latch) void {
+        if (#atomic_rmw(&self.count, .sub, 1, .acq_rel) == 1) futex_wake(&self.count, true);
+    }
+
+    pub fn wait(self: *Latch) void {
+        while (true) {
+            const n = #atomic_load(&self.count, .acquire);
+            if (n == 0) return;
+            _ = futex_wait(&self.count, n, null);
+        }
+    }
+};
+
+// 可重复用的屏障：parties 个线程都到了再一起走；wait 返回这是第几轮
+pub const Barrier = struct {
+    parties: u32,
+    arrived: u32 = 0,
+    round: u32 = 0,
+
+    pub fn wait(self: *Barrier) u32 {
+        const r = #atomic_load(&self.round, .acquire);
+        if (#atomic_rmw(&self.arrived, .add, 1, .acq_rel) + 1 == self.parties) {
+            #atomic_store(&self.arrived, 0, .relaxed);
+            _ = #atomic_rmw(&self.round, .add, 1, .release); // 最后一个到的开下一轮、叫醒全部
+            futex_wake(&self.round, true);
+            return r;
+        }
+        while (#atomic_load(&self.round, .acquire) == r) _ = futex_wait(&self.round, r, null);
+        return r;
+    }
+};
+
+const once_new: u32 = 0;
+const once_running: u32 = 1;
+const once_done: u32 = 2;
+
+// 只做一次的初始化：几个线程同时 call 时只有一个跑 f，别的等它跑完
+pub const Once = struct {
+    state: u32 = once_new,
+
+    pub fn call(self: *Once, f: Fn() void) void {
+        if (#atomic_load(&self.state, .acquire) == once_done) return;
+        if (#atomic_cmpxchg(&self.state, once_new, once_running, .acquire, .acquire) == null) {
+            f();
+            #atomic_store(&self.state, once_done, .release);
+            futex_wake(&self.state, true);
+            return;
+        }
+        while (true) {
+            const s = #atomic_load(&self.state, .acquire);
+            if (s == once_done) return;
+            _ = futex_wait(&self.state, s, null);
+        }
+    }
+};
+
+// ---------------------------------------------------------------- 带数据的锁
+
+// 锁和它保护的数据放在一起，拿到守卫才碰得到 g.value；锁的种类是第二个参数（默认 Mutex，也可以 SpinLock）
+pub const Locked(T: type, L: type = Mutex) = struct {
+    value: T,
+    l: L = .{},
+
+    pub const Guard = struct {
+        value: *T,
+        inner: L.Guard,
+
+        pub fn deinit(self: *Guard) void {
+            self.inner.deinit();
+        }
+    };
+
+    pub fn lock(self: *Self) Guard {
+        return .{ .value = &self.value, .inner = self.l.lock() };
+    }
+};
+
+// 带数据的读写锁：read() 给只读的 g.value，write() 给能改的
+pub const RwLocked(T: type) = struct {
+    value: T,
+    l: RwLock = .{},
+
+    pub const ReadGuard = struct {
+        value: *const T,
+        inner: RwLock.ReadGuard,
+
+        pub fn deinit(self: *ReadGuard) void {
+            self.inner.deinit();
+        }
+    };
+
+    pub const WriteGuard = struct {
+        value: *T,
+        inner: RwLock.WriteGuard,
+
+        pub fn deinit(self: *WriteGuard) void {
+            self.inner.deinit();
+        }
+    };
+
+    pub fn read(self: *Self) ReadGuard {
+        return .{ .value = &self.value, .inner = self.l.read() };
+    }
+
+    pub fn write(self: *Self) WriteGuard {
+        return .{ .value = &self.value, .inner = self.l.write() };
+    }
+};
+
+// Windows（WaitOnAddress 在 synchronization 库里，链接时带上）
+extern fn WaitOnAddress(addr: *const u32, compare: *const u32, size: usize, ms: u32) i32;
+extern fn WakeByAddressSingle(addr: *const u32) void;
+extern fn WakeByAddressAll(addr: *const u32) void;
+extern fn SwitchToThread() i32;
+
+// Linux
+const Timespec = struct { sec: i64, nsec: i64 };
+extern fn syscall(n: i64, ...) i64;
+extern fn sched_yield() i32;

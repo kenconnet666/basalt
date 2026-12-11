@@ -9,7 +9,7 @@
 - **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、`scope` 释放、
   按 basalt 的习惯起名）→ **底下是系统调用**；中小的、重要的底层（任务池、协程、事件循环、通用分配器、JSON、正则、Unicode）自己用 basalt 写（参考成熟的库），
   大的（Tracy、官方包里的 SQLite、FreeType……）直接调 C，经它们自己留的钩子接上我们的分配器、锁、日志（第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
-- **std 只放语言和系统离不开的**；大块的（HTTP、TLS、数据库、图片、字体、音频）做成**官方包**，和别的外部包一样按需引用（build.md 第 2 节）。
+- **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。
 - **选直接调的 C 库的标准**：C 接口（C++ 实现的有 C 接口也行，比如 Tracy、VMA）；许可宽松（MIT / BSD / zlib / 公有领域 / Apache-2.0）；Windows 和 Linux 都支持；
   还在维护；能用我们的 clang 从源码编。
 - **上层的规矩**：
@@ -50,32 +50,32 @@
 
 | 模块 | 内容 | 底层 | 许可 |
 |---|---|---|---|
-| `std.mem` | `Allocator` 接口、arena、对象池、固定缓冲、调试分配器、通用分配器 | 自己写（通用分配器参考 mimalloc） | — |
-| `std.thread` | 线程、线程名、优先级、亲和性、`park` / `unpark`、`sleep`、CPU 个数（第 2.1 节） | `CreateThread` / `pthread_create` | — |
-| `std.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
-| `std.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |
-| `std.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
-| `std.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
-| `std.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
+| `std.core.mem` | `Allocator` 接口、arena、对象池、固定缓冲、调试分配器、通用分配器 | 自己写（通用分配器参考 mimalloc） | — |
+| `std.core.thread` | 线程、线程名、优先级、亲和性、`park` / `unpark`、`sleep`、CPU 个数（第 2.1 节） | `CreateThread` / `pthread_create` | — |
+| `std.core.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
+| `std.core.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |
+| `std.core.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
+| `std.core.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
+| `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
-| `std.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
-| `std.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
-| `std.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
-| `std.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
-| `std.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数借 C 的 printf） | — |
-| `std.hash` | rapidhash（默认）、CRC32、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
-| `std.regex` | 正则（编译期检查写法、编成状态表；线性时间，不做反向引用和环视） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
-| `std.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
-| `std.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
+| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
+| `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
+| `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
+| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
+| `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数借 C 的 printf） | — |
+| `std.core.hash` | rapidhash（默认）、CRC32、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
+| `std.core.regex` | 正则（编译期检查写法、编成状态表；线性时间，不做反向引用和环视） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
+| `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
+| `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
 | `std.fs` / `std.path` / `std.process` / `std.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统 | — |
-| `std.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
-| `std.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
-| `std.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
-| `std.c` | C 的基本类型（`c_int`……）、C 字符串互转 | — | — |
+| `std.core.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
+| `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
+| `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
+| `std.core.c` | C 的基本类型（`c_int`……）、C 字符串互转 | — | — |
 
 ## 2. 线程、锁、原子
 
-### 2.1 线程 `std.thread`
+### 2.1 线程 `std.core.thread`
 
 ```zig
 scope t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths });
@@ -112,7 +112,7 @@ std_thread_Thread_deinit(&t);        /* scope 结束：join */
 | 线程局部变量要清理 | 没有析构；要清理的用 `thread.on_exit(f)` 登记，线程正常结束时倒序调 |
 | 热重载 | 后台线程照样跑旧版本的代码（旧版本的 DLL 不卸载，build.md 第 4.4 节），直到它经新取的函数指针进到新代码；`threadlocal` 变量会重置 |
 
-### 2.2 锁 `std.sync`
+### 2.2 锁 `std.core.sync`
 
 锁按用途分四族；**都是全 0 就是没上锁**（`= .{}`，不用 `init` / `deinit`），都返回守卫配 `scope` 用，都有 `try_lock()`、`lock_timeout(dur)`、`lock_until(deadline)`。
 慢路径都建在 `WaitOnAddress`（Windows，能等 1 / 2 / 4 / 8 字节）和 futex（Linux，只认 4 字节）上，不用 `SRWLOCK` 和 `pthread_mutex`：
@@ -244,7 +244,7 @@ for (;;) {
 | 大块数据、读完全不加锁 | `Snapshot(T)` |
 | 实时线程之间传数据 | `SpscRing(T)` |
 
-### 2.3 原子 `std.atomic`
+### 2.3 原子 `std.core.atomic`
 
 ```zig
 var hits: atomic.Atomic(u64) = .{};
@@ -265,7 +265,7 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 
 ## 3. 任务、协程、IO
 
-### 3.1 任务池 `std.tasks`（自己写的工作窃取，参考 enkiTS）
+### 3.1 任务池 `std.core.tasks`（自己写的工作窃取，参考 enkiTS）
 
 ```zig
 var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 主线程也干活
@@ -315,7 +315,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 | 要可重复的顺序（测试、查问题） | `Pool.init(.{ .threads = 0 })`：所有任务按 `spawn` 的顺序在调用的线程上跑 |
 | 数据竞争 | 不查（不追求安全）；`--tsan` 打开 clang 的 ThreadSanitizer（只在 Linux） |
 
-### 3.2 协程 `std.co`（自己写；有栈的切栈在运行时，参考 minicoro）
+### 3.2 协程 `std.core.co`（自己写；有栈的切栈在运行时，参考 minicoro）
 
 ```zig
 // 按帧推进的脚本：每帧 resume 一次；让出写在多深的普通函数里都行
@@ -351,11 +351,11 @@ c.resume();                                          // 跑到下一次让出或
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
 | 拿着线程锁让出 | debug 档 panic |
-| 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.co` 的“当前协程”清掉；用例 `run/co_panic`） |
+| 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.core.co` 的“当前协程”清掉；用例 `run/co_panic`） |
 | 生成器做完了还 `next` | 返回 `null`；有栈协程做完了还 `resume` panic（先看 `is_done()`） |
 | 协程里调 C 库 | 可以（C 代码就跑在协程的栈上）；C 库要是自己拿锁、存线程局部状态，跨让出时照 C 库的规矩 |
 
-### 3.3 IO `std.io`
+### 3.3 IO `std.core.io`
 
 `Io` 是一个接口（syntax.md 第 12.1 节的 `interface`，和 `Allocator` 同一种"上下文 + 函数表"）。同一段代码能跑在两种实现上：
 
@@ -364,7 +364,7 @@ c.resume();                                          // 跑到下一次让出或
 | `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring）+ 有栈协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
 
-第七批做了的（`std/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）：
+第七批做了的（`std/core/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）：
 
 - 接口加了并发的两个原语（自己定的，照 Zig 0.17 的 `std.Io`）：`spawn(start, ctx)` 起一个并发单元（阻塞版一个线程、事件版一个协程）、`futex_wait` / `futex_wake`（阻塞版睡线程、事件版让出协程）；
   `io.Group`（`spawn(f, args)` / `wait()`）搭在它们上面，同一段代码两边都跑；以后的 `io.Mutex` / `Semaphore` / `Queue` 也搭在 futex 上。
@@ -372,19 +372,19 @@ c.resume();                                          // 跑到下一次让出或
   协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
   Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
   改了做法（自己定的）：io_uring 起不来时不退回 epoll，在循环的线程上直接读写——epoll 对普通文件总是就绪，帮不上；网络那时再加 epoll 的后端。
-- 网络的 TCP（`std/io/net.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
+- 网络的 TCP（`std/core/io/net.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
 - 取消和超时（用例 `run/cancel`）：`Io.spawn` 返回句柄（事件版是协程、阻塞版是空），`Io.cancel(unit)`；事件版取消时在睡的作废计时器、马上叫醒，
   在等系统的撤掉操作（Windows `CancelIoEx`、Linux `IORING_OP_ASYNC_CANCEL`），等的操作返回 `error.canceled`（`FsError` / `NetError` 加了它，`sleep` 返回 `Canceled!void`），
   已经做完的照常返回；取消以后再等的操作直接返回 `error.canceled`；等 futex（`Group.wait`）不算。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
   先做完的马上返回）。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
-- 子进程（`std/io/process.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
+- 子进程（`std/core/io/process.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
-- 协程用的锁和队列（`std/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
+- 协程用的锁和队列（`std/core/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
@@ -392,10 +392,10 @@ c.resume();                                          // 跑到下一次让出或
   DNS 搭在它上面：`io.lookup(io, a, host, port)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。
 - UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、
   Linux 是 io_uring 的 SENDMSG / RECVMSG；Windows 上关掉了“发给没开的端口以后下一次收报错”（`SIO_UDP_CONNRESET`，和 Linux 一样不报）。
-- 文件监视（`std/io/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
+- 文件监视（`std/core/io/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
   路径相对监视的目录、`/` 分隔）；Windows 是 ReadDirectoryChangesW（事件版接完成端口），Linux 是 inotify（递归时给每个子目录加监视、新建的目录补上，
   事件版用 io_uring 读）；一批里连着的同一个文件的同一种变化只报一次；系统的缓冲满了报 `.overflow`（要重新扫）。
-- Future 和 select（`std/io/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
+- Future 和 select（`std/core/io/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
   `io.select(io, a, &[_]io.Selectable{ … })` 给先做完的那个的下标。叫醒 select 的计数放在堆上、带引用计数（做完的一方从 Future 上 xchg 到它就持有一份），
   做完的一方不会往已经返回的 select 的栈上写；同一个 Future 同时只能在一个 select 里。
 - 本地的流套接字（用例 `run/net`）：`io.LocalListener.listen(io, path)` / `accept`、`io.LocalStream.connect(io, path)`，读写同 TCP；两个平台都是 AF_UNIX
@@ -428,8 +428,8 @@ c.resume();                                          // 跑到下一次让出或
 - **进程**：起子进程（带管道）、等待、结束整棵进程树；
 - **时间**：`sleep`、计时器、截止时间；**终端**：标准输入输出、原始模式；**信号**：Ctrl-C；
 - **并发**：任务组、`Future.await` / `cancel`、超时、`select`；协程之间用的 `Queue(T)`（有界、能关）、`Mutex`、`RwLock`、`Semaphore`（限制同时几个，比如最多 8 个下载）、
-  `Condition`、`Event`、`Barrier`——和 `std.sync` 同名同用法，只是等待时让出协程而不是让线程睡；
-- **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.tasks` 的任务。
+  `Condition`、`Event`、`Barrier`——和 `std.core.sync` 同名同用法，只是等待时让出协程而不是让线程睡；
+- **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.core.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.core.tasks` 的任务。
 
 ```zig
 fn serve(io: Io, a: mem.Allocator) !void {
@@ -514,11 +514,11 @@ case std_io_Select_app_anon_3_idle: return 0;
 
 | 要做的 | 用 |
 |---|---|
-| 把计算分到多个核上 | `std.tasks`（任务组、`parallel_for`） |
-| 等 IO（文件、网络、进程、计时器） | `std.io` 的 `Io`（任务组、`select`、超时） |
-| 按帧推进的脚本、生成器、状态机 | `std.co` |
-| 一直在后台跑的专门线程（音频、渲染提交） | `std.thread` |
-| 线程之间共享数据 | `std.sync`（第 2.2.7 节）、`std.atomic` |
+| 把计算分到多个核上 | `std.core.tasks`（任务组、`parallel_for`） |
+| 等 IO（文件、网络、进程、计时器） | `std.core.io` 的 `Io`（任务组、`select`、超时） |
+| 按帧推进的脚本、生成器、状态机 | `std.core.co` |
+| 一直在后台跑的专门线程（音频、渲染提交） | `std.core.thread` |
+| 线程之间共享数据 | `std.core.sync`（第 2.2.7 节）、`std.core.atomic` |
 | 协程之间共享数据、限制并发数 | `Io` 的 `Queue`、`Mutex`、`Semaphore` |
 
 ## 4. SIMD
@@ -550,40 +550,40 @@ simd.each(8, xs, ys) |x, y| {
 
 ## 5. 其他模块和它们的边界
 
-- **`std.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc 的设计：线程本地的堆、按大小分页、跨线程的释放延后归还）、
+- **`std.core.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc 的设计：线程本地的堆、按大小分页、跨线程的释放延后归还）、
   `Debug`（查泄漏、打分配处的 `.bsl` 行、释放后隔离一段时间查"用了已释放的"、查重复释放和"用错分配器释放"）；测试里默认用 `Debug`。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。
   - 边界：分配 0 字节不调分配器，给一个按对齐的、不能解引用的非空指针（不是 `null`）；对齐最多到页大小，更大的用 `mem.alloc_pages`；`Arena` 只给一个线程用（debug 档查）；
     `resize` 原地扩不了就返回 `false`，由调用方决定要不要拷（`mem.realloc` 就是先试 `resize`、不行再分配拷贝）。
-- **`std.collections`**：全是 basalt 写的泛型（C 库的泛型容器要么是宏要么是 `void *`，都不如自己展开）；`HashMap` 用 Swiss table + rapidhash：控制字节 8 个一组放进 `u64`、一次比完一组（SWAR，第六批有了 SIMD 换成 16 个一组），按组探查，最多装到 7/8；
+- **`std.core.collections`**：全是 basalt 写的泛型（C 库的泛型容器要么是宏要么是 `void *`，都不如自己展开）；`HashMap` 用 Swiss table + rapidhash：控制字节 8 个一组放进 `u64`、一次比完一组（SWAR，第六批有了 SIMD 换成 16 个一组），按组探查，最多装到 7/8；
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希默认带随机种子（防碰撞攻击），测试里固定种子。
-- **`std.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
-- **`std.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写、规范化。
+- **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
+- **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.width(s)`（终端显示宽度）、大小写、规范化。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
-- **`std.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
+- **`std.core.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
   定点的 `{v:.N}` 借 C 的 printf（按精确的二进制值舍入，`2.675` 按 `.2` 是 `2.67`；自己定的：Ryu 的定点版要上百 KB 的表）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`：f32 / f64 各自直接舍入；有效数字超过 19 位、截断以后拿不准的极少数
   交给 C 的 strtod / strtof，自己定的：不值得为它写大数）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
-- **`std.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
+- **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
-- **`std.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 和本地）、格式化。
+- **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 和本地）、格式化。
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
-- **`std.log`**：`log.info($"载入 {path}")`；级别和按模块的开关在编译期过滤（关掉的连参数都不算）；输出能接 Tracy 的消息。
+- **`std.core.log`**：`log.info($"载入 {path}")`；级别和按模块的开关在编译期过滤（关掉的连参数都不算）；输出能接 Tracy 的消息。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
-- **`std.prof`**（第八批做了）：`scope z = prof.zone(#src(), "update");`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
+- **`std.core.prof`**（第八批做了）：`scope z = prof.zone(#src(), "update");`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
   不开时只走 `builtin.profile` 为假的那支、编译期就去掉，也不链 Tracy。改了写法（自己定的）：区段要写 `#src()`（同 Zig 的 Tracy 接法），
   位置用 Tracy 的 `___tracy_alloc_srcloc_name` 运行时登记。std 自己报的：线程名（`thread.spawn` 的 `.name`）、`mem.Gpa` 的分配和释放。
-  还没做：锁报给 Tracy（`TracyCLock*`）、协程和任务的区段、`std.log` 接 Tracy 的消息。用例 `run/profile`（不开）、`run/profile_on`（`// #profile`）。
+  还没做：锁报给 Tracy（`TracyCLock*`）、协程和任务的区段、`std.core.log` 接 Tracy 的消息。用例 `run/profile`（不开）、`run/profile_on`（`// #profile`）。
 
-## 6. 官方包（不在 std 里，按需引用）
+## 6. std.core 以外的官方包（`std.` 开头，按需引用）
 
-`jsonrpc` / `lsp` / `mcp` 是用户 2026-12-11 提的、放进第十三批（自举）：协议会变、不是语言和系统离不开的，按第 0 节做成官方包、不进 std（自己定的归属）。
-官方包放在仓库的 `packages/` 下，是一个工作区（多个子项目一起改、一起测、和工具链同一个版本号发布；用户同一天定放在第十三批）。规矩：只能往下依赖
-（std → 只依赖 std 的 `jsonrpc` / `http` / `tls` → `lsp` / `mcp` → `mcp_http`），重依赖拆成单独的小包；协议包不认识 TCP / UDP，只收 std 的字节流接口，传输由用的人交进来
+下表的包名都加 `std.` 前缀（`std.http`、`std.jsonrpc`……，用户 2026-12-11 定），各有版本号、依赖 `std.core`。`jsonrpc` / `lsp` / `mcp` 是用户同一天提的、放进第十三批（自举）：协议会变、不是语言和系统离不开的，所以不进 `std.core`（自己定的归属）。
+这些包放在仓库的 `std/` 下（`std/core/` 旁边，一个子目录一个包），是一个工作区（多个子项目一起改、一起测；用户同一天定放在第十三批）。规矩：只能往下依赖
+（`std.core` → 只依赖它的 `std.jsonrpc` / `std.http` / `std.tls` → `std.lsp` / `std.mcp` → `std.mcp_http`），重依赖拆成单独的小包；协议包不认识 TCP / UDP，只收 std 的字节流接口，传输由用的人交进来
 （MCP：stdio 在 `mcp` 里，Streamable HTTP 在 `mcp_http` 里）。
 
 | 包 | 内容 | 底层 | 许可 |
@@ -597,7 +597,7 @@ simd.each(8, xs, ys) |x, y| {
 | `audio` | 播放、录音、混音 | miniaudio | 公有领域 / MIT-0 |
 | `gpu` | Vulkan 绑定 | Vulkan-Headers、volk、VMA | Apache-2.0、MIT |
 | `window` | 窗口、输入、手柄（可选，引擎有自己的就不用） | SDL3 | zlib |
-| `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务） | 自己写（`std.json`） | 我们的 |
+| `jsonrpc` | JSON-RPC 2.0：请求 / 回复 / 通知的分发、取消、两种分帧（LSP 的 `Content-Length` 头、MCP 的一行一条），跑在 `Io` 上（一个请求一个任务） | 自己写（`std.core.json`） | 我们的 |
 | `lsp` | 写语言服务器：协议的类型（照官方的 metaModel.json 生成）、文档表（增量同步、UTF-16 的位置）、能力协商；basalt 自己的 LSP 和用 basalt 做的 DSL 都用它 | 自己写（`jsonrpc`） | 我们的 |
 | `mcp` | 写 MCP 服务器：工具 / 资源 / 提示的登记和分发（stdio） | 自己写（`jsonrpc`） | 我们的 |
 | `mcp_http` | MCP 的 Streamable HTTP 传输（只用 stdio 的不用拉 `http`） | 自己写（`mcp`、`http`） | 我们的 |
@@ -637,7 +637,7 @@ simd.each(8, xs, ys) |x, y| {
 
 ### 9.1 `basalt_std.h`
 
-包的 package.jsonc 写 `"c": { "hooks": true }` 时，编译器把 `std/hooks/index.bsl`（`std.hooks`，里面是 `export fn bs_*`）编进来，
+包的 package.jsonc 写 `"c": { "hooks": true }` 时，编译器把 `std/core/hooks/index.bsl`（`std.core.hooks`，里面是 `export fn bs_*`）编进来，
 生成 `basalt-out/include/basalt_std.h`（带 `extern "C"`），把 `basalt_std.hpp` / `basalt_new_delete.hpp` 放在旁边；包里的 C / C++ 源文件直接 include。
 不写就不编（export 的函数 GlobalDCE 删不掉，不让每个程序都带着）。第六批做了下表里分配、锁、线程、任务、日志这几组（用例 `run/hooks`）：
 
@@ -645,13 +645,13 @@ simd.each(8, xs, ys) |x, y| {
 |---|---|---|
 | 分配 | `bs_gpa()`、`bs_alloc(a, size, align)`、`bs_resize`、`bs_free(a, p, size, align)`；`bs_c_malloc` / `bs_c_calloc` / `bs_c_realloc` / `bs_c_free`、`bs_c_aligned_alloc` / `bs_c_aligned_free` | `bs_Allocator` 就是 `mem.Allocator` 的接口值（basalt 那边 export 出来的分配器也是它）；`bs_c_*` 给只能换成 `malloc` 那种签名的库：块前放 16 字节的头记大小（`free` 不给大小），走 `mem.Gpa`，对齐最多 4096 |
 | 日志、断言 | `bs_log(level, module, msg)`、`bs_panic(msg, file, line)`、`BS_C_ASSERT(cond)` | `bs_log` 写到标准错误（"级别: [模块] 消息"，照 `log.level` 过滤）；printf 式的格式化在 C++ 的 `bs::log` 里（C 先自己格式化）。还没做：`BS_C_ASSERT` |
-| 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach()` | 就是 `std.thread`（名字在调试器里看得到）。还没做：`attach`（C 库自己开的线程第一次进 basalt 时登记） |
+| 线程 | `bs_thread_spawn(name, fn, ctx)`、`bs_thread_join`、`bs_thread_attach()` | 就是 `std.core.thread`（名字在调试器里看得到）。还没做：`attach`（C 库自己开的线程第一次进 basalt 时登记） |
 | 任务 | `bs_tasks_default()`、`bs_tasks_spawn(pool, fn, ctx)`、`bs_tasks_wait(handle)`、`bs_tasks_parallel_for(pool, n, grain, fn, ctx)`、`bs_tasks_concurrency(pool)` | 进程只有一个任务池（第一次用时建，`cpu_count - 1` 个线程），C / C++ 库的线程池改成往这里投；等待的线程帮着跑别的任务（不死等） |
-| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `timedwait` / `signal` / `broadcast`、`bs_rwlock_lock` / `unlock` / `trylock` / `lock_shared` / `unlock_shared` / `trylock_shared` | 就是 `std.sync` 的锁：`bs_Mutex` / `bs_Condition` / `bs_RwLock` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里）。还没做：锁顺序检查、Tracy |
+| 锁 | `bs_mutex_lock` / `unlock` / `trylock`、`bs_cond_wait` / `timedwait` / `signal` / `broadcast`、`bs_rwlock_lock` / `unlock` / `trylock` / `lock_shared` / `unlock_shared` / `trylock_shared` | 就是 `std.core.sync` 的锁：`bs_Mutex` / `bs_Condition` / `bs_RwLock` 是固定大小的结构体、全 0 能用（能直接放进 C / C++ 的类型里）。还没做：锁顺序检查、Tracy |
 | IO | `bs_io_current()`、`bs_io_open` / `read` / `write` / `close`、`bs_io_sleep`、`bs_io_poll(fd, events, timeout)` | 在协程里调时等待会让出（有栈协程上跑的 C 代码不用改结构）；不在协程里时阻塞。跟第七批的事件版 `Io` |
 | 错误追踪、性能分析 | `bs_err_trace(file, line)`、`BS_ZONE("name")` | 库返回错误的地方记进错误返回追踪；热点加 Tracy 区段（不开 `--profile` 时是空的）。跟第八批的 Tracy |
 
-- 生成的头文件里 std 的类型叫 `bs_` 加名字（`std.mem.Allocator` → `bs_Allocator`、`std.sync.Mutex` → `bs_Mutex`），包自己的头文件里也一样；
+- 生成的头文件里 std 的类型叫 `bs_` 加名字（`std.core.mem.Allocator` → `bs_Allocator`、`std.core.sync.Mutex` → `bs_Mutex`），包自己的头文件里也一样；
   每个类型的定义包一层 `#ifndef`，`basalt_std.h` 和包的头文件一起 include 不重复定义；`[*:0]const u8` 写成 `const char *`、`*fn` 写成按签名起名的函数指针 typedef（自己定的）。
 
 ### 9.2 `basalt_std.hpp`：给 C++ 的适配器
@@ -667,7 +667,7 @@ simd.each(8, xs, ys) |x, y| {
 | `bs::parallel_for(n, grain, f)` / `bs::task_group` | 库自己的并行循环、任务组投到进程的任务池 |
 | `bs::log(bs::level::info, module, fmt, …)` | 库的日志接到 `bs_log`（printf 式的格式化） |
 
-- 第六批做了上表全部（`std/hooks/basalt_std.hpp`、`basalt_new_delete.hpp`）。用例 `run/hooks`：一个只认自己钩子的假 C++ 库（分配的函数指针、作业系统的虚接口、锁的模板参数）经接线文件跑在 basalt 的分配器、任务池、锁上，
+- 第六批做了上表全部（`std/core/hooks/basalt_std.hpp`、`basalt_new_delete.hpp`）。用例 `run/hooks`：一个只认自己钩子的假 C++ 库（分配的函数指针、作业系统的虚接口、锁的模板参数）经接线文件跑在 basalt 的分配器、任务池、锁上，
   STL 容器和 pmr 走 basalt 那边 export 的数分配的分配器（回来数得出分配过、都放回了），纯 C 的线程 + 锁 + 条件变量。真的大库（VMA / Jolt）接上来在 L7 移植引擎用到时做。
 
 - 钩子里不许抛 C++ 异常：适配器的函数都是 `noexcept`，分配失败时 `bs::allocator` / `operator new` 照 C++ 的规矩抛 `std::bad_alloc`（抛在 C++ 的帧里，不穿过 basalt）。
@@ -722,7 +722,7 @@ const size_t n = t1.value;
 
 | 库 | 接哪些（都用它自己的钩子，不改源码） |
 |---|---|
-| Tracy | v0.15 的客户端放在 `runtime/third_party/tracy`，`--profile` 时编进来；`std.prof` 包 `TracyC.h`，线程名、分配从 std 报过去（第八批）；锁还没接 |
+| Tracy | v0.15 的客户端放在 `runtime/third_party/tracy`，`--profile` 时编进来；`std.core.prof` 包 `TracyC.h`，线程名、分配从 std 报过去（第八批）；锁还没接 |
 | VMA、HarfBuzz（C++ 引擎在用） | VMA：`VkAllocationCallbacks` / `VMA_SYSTEM_ALIGNED_MALLOC`、`VMA_MUTEX` / `VMA_RW_MUTEX` 填 `bs::mutex` / `bs::shared_mutex`；HarfBuzz：`hb_malloc_impl` 这组宏 |
 | Jolt、meshoptimizer、Recast（用到时） | Jolt：分配的函数指针 + `JobSystem`；meshoptimizer、Recast：分配器钩子 |
 | 官方包里的（SQLite、mbedTLS、FreeType、zstd、miniaudio……） | 用到时接各自的分配、锁、日志钩子（SQLite 的 `SQLITE_CONFIG_MALLOC` / `MUTEX` / VFS 接 `Io`） |

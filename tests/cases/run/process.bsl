@@ -1,4 +1,4 @@
-// 子进程（std.md 第 3.3 节，std/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
+// 子进程（std.md 第 3.3 节，std/core/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
 // 程序找不到；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑
 // #test
 // #output: ok   阻塞版
@@ -6,9 +6,9 @@
 // #output: ok   找不到的程序
 // #output: 3 passed, 0 failed
 import builtin;
-import std.io;
-import std.mem;
-import std.testing;
+import std.core.io;
+import std.core.mem;
+import std.core.testing;
 
 // 一段 shell 命令：Windows 是 cmd /c，Linux 是 sh -c
 fn shell(script_win: []const u8, script_sh: []const u8) [3][]const u8 {

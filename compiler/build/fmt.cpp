@@ -139,7 +139,7 @@ TEST("格式化：std、用例语料、examples、engine 的每个文件都格�
     std::string std_root = std_dir();
     CHECK(!std_root.empty());
     if (std_root.empty()) return;
-    std::string root = path::parent_path(std_root).str();
+    std::string root = path::parent_path(path::parent_path(std_root)).str(); // std_dir 是仓库的 std/core
     std::vector<std::string> files;
     for (const char *d : {"std", "tests/cases", "examples", "engine"}) {
         llvm::SmallString<256> p(root);
@@ -182,8 +182,8 @@ TEST("basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
     CHECK(!fs::createUniqueDirectory("basalt-fix", dir));
     llvm::SmallString<256> file(dir);
     path::append(file, "app.bsl");
-    const char *before = "import std.io;\nimport std.{List, mem};\n\nfn one() u32 {\n    return 1;\n}\n\npub fn main() void {\n    const count: u32 = 2;\n    one();\n    var xs: List(u32) = .{};\n    _ = &xs;\n}\n";
-    const char *after = "import std.{List};\n\nfn one() u32 {\n    return 1;\n}\n\npub fn main() void {\n    const _count: u32 = 2;\n    _ = one();\n    var xs: List(u32) = .{};\n    _ = &xs;\n}\n";
+    const char *before = "import std.core.io;\nimport std.core.{List, mem};\n\nfn one() u32 {\n    return 1;\n}\n\npub fn main() void {\n    const count: u32 = 2;\n    one();\n    var xs: List(u32) = .{};\n    _ = &xs;\n}\n";
+    const char *after = "import std.core.{List};\n\nfn one() u32 {\n    return 1;\n}\n\npub fn main() void {\n    const _count: u32 = 2;\n    _ = one();\n    var xs: List(u32) = .{};\n    _ = &xs;\n}\n";
     CHECK(write_file_atomic(std::string(file), llvm::ArrayRef<char>(before, strlen(before))));
     std::string log;
     llvm::raw_string_ostream os(log);

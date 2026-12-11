@@ -160,13 +160,13 @@ u32 Checker::table_case(hir::Function *fn, const For *f, hir::Block *body) {
     return (u32)at->len;
 }
 
-// 协程的帧从 std.co 的 frame_alloc / frame_free 来（mem.Gpa 的线程堆）：第一次碰到协程时找到记进 P，
+// 协程的帧从 std.core.co 的 frame_alloc / frame_free 来（mem.Gpa 的线程堆）：第一次碰到协程时找到记进 P，
 // 每个有协程的模块都标一下用到了（外部链接）
 void Checker::need_frames(Span at) {
     if (!P.frame_alloc) {
-        Symbol *a = std_decl("std.co", "frame_alloc"), *f = std_decl("std.co", "frame_free");
+        Symbol *a = std_decl("std.core.co", "frame_alloc"), *f = std_decl("std.core.co", "frame_free");
         if (!a || !f || a->kind != Symbol::Kind::fn || f->kind != Symbol::Kind::fn || !a->fn || !f->fn || !a->fn->type || !f->fn->type) {
-            D.error("S004", at, "coroutines need std.co (import std.co)");
+            D.error("S004", at, "coroutines need std.core.co (import std.core.co)");
             return;
         }
         P.frame_alloc = a->fn;

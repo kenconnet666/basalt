@@ -8,7 +8,7 @@
 // #output: members: 2 1 4 9 4
 // #output: defaults: 5 12
 // #output: generic methods: 12 2.5 3 [u8] kinds=int,bool short=ok
-import std.io;
+import std.core.io;
 
 pub fn max(a: $T, b: T) T {
     return if (a > b) a else b;

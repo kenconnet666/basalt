@@ -1,9 +1,9 @@
 // @allow(.种类)：就地消掉警告（syntax.md 第 4.1 节、build.md 第 4.5 节）——管它写在的那个 import / 声明 / 字段 / 局部变量 / 循环，
 // 连同上面的文档注释；没写到的、种类不对的照报
 @allow(.unused_import)
-import std.io;
+import std.core.io;
 
-import std.mem; // #error(S102): never used
+import std.core.mem; // #error(S102): never used
 
 @allow(.naming)
 const Like_C: u32 = 1;

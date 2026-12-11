@@ -8,7 +8,7 @@ import .lib.{shown};
 import .lib.shown.{x}; // #error(S004): 'shown' is a declaration
 import .lib.shown.*; // #error(S004): 'shown' is a declaration
 import .inner;
-auto import std.io; // #error(S023): 'auto import' goes in a folder's index.bsl
+auto import std.core.io; // #error(S023): 'auto import' goes in a folder's index.bsl
 
 pub fn main() void {
     _ = dup; // #error(S003): 'dup' is ambiguous

@@ -1,11 +1,11 @@
-// std.json（std.md 第 5 节）：按编译期反射直接解析成结构体（缺的字段用默认值 / null，多的忽略），转义和 \u 代理对，生成再读回来
+// std.core.json（std.md 第 5 节）：按编译期反射直接解析成结构体（缺的字段用默认值 / null，多的忽略），转义和 \u 代理对，生成再读回来
 // #output: user ada 36 admin=true tags=2 rust,c note=true level=high score=9.5 nums=1+2+3
 // #output: text café 😀 "q"
 // #output: out {"name":"ada","age":36,"admin":true,"tags":["rust","c"],"note":null,"level":"high","score":9.5,"nums":[1,2,3],"retries":3}
 // #output: errors missing_field overflow syntax unknown_field
-import std.io;
-import std.mem;
-import std.json;
+import std.core.io;
+import std.core.mem;
+import std.core.json;
 
 const Level = enum { low, high };
 

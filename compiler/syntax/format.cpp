@@ -35,7 +35,7 @@ enum Role : u8 {
     cond_close,    // if / while / for / switch 条件的 )：后面是新的表达式（if (c) .red else -x）
     name_part,     // fn operator==( 里名字的一部分：紧贴前面
     spaced_range,  // 两边留空格的 ..：界是中缀表达式时（xs[at .. at + n]，同 zig fmt）
-    import_group,  // import std.{ … } 的 .{：紧贴前面的路径
+    import_group,  // import std.core.{ … } 的 .{：紧贴前面的路径
     import_rel,    // import .helper / ..x 的第一个点：前面空一格
 };
 
@@ -281,7 +281,7 @@ private:
             for (size_t j = k + 1; j < t_.size() && kind(j) != Tok::semicolon && kind(j) != Tok::eof; j++) {
                 if (kind(j) != Tok::dot_brace) continue;
                 if (j != k + 1) role_[j] = import_group; // import .{a, b} 的 .{ 是相对路径的头，前面空一格
-                snug_[j] = snug_[matching(j)] = 1;      // 自己定的：导入的一组括号里不留空格（std.{List, mem.Allocator}，同 Rust）
+                snug_[j] = snug_[matching(j)] = 1;      // 自己定的：导入的一组括号里不留空格（std.core.{List, mem.Allocator}，同 Rust）
                 break;
             }
             break;
@@ -585,8 +585,8 @@ TEST("格式化：记号之间的空格（运算符、前缀、类型、初始�
              std::string("fn m() void { _ = (p as [*]u8)[0..n]; while (it.next()) |x| : (i += 1) {} var d = Deque(u32){}; _ = switch (s) { .a => |v| where (v > 1) 1, else => 2 }; }\n"));
     CHECK_EQ(fmt_text("fn k()void{_=xs.map(|x|x+1);for(xs)|*x|x.*=0;print($\"a {x+1} b\");_=!ok and -%n==~m;const s=xs[i..i+n];}"),
              std::string("fn k() void { _ = xs.map(|x| x + 1); for (xs) |*x| x.* = 0; print($\"a {x+1} b\"); _ = !ok and -%n == ~m; const s = xs[i .. i + n]; }\n"));
-    CHECK_EQ(fmt_text("const U=union(enum){a:u32};const L=std.List(u32);import std.{List,mem};import .x;import ..y.{z};pub import .geo.{a,b};"),
-             std::string("const U = union(enum) { a: u32 }; const L = std.List(u32); import std.{List, mem}; import .x; import ..y.{z}; pub import .geo.{a, b};\n"));
+    CHECK_EQ(fmt_text("const U=union(enum){a:u32};const L=std.List(u32);import std.core.{List,mem};import .x;import ..y.{z};pub import .geo.{a,b};"),
+             std::string("const U = union(enum) { a: u32 }; const L = std.List(u32); import std.core.{List, mem}; import .x; import ..y.{z}; pub import .geo.{a, b};\n"));
 }
 
 TEST("格式化：缩进按括号和续行、空行并成一个、注释跟着走、幂等") {

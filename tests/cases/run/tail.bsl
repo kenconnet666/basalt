@@ -3,7 +3,7 @@
 // #output: even true odd false
 // #output: vm 55
 // #output: prefetch 3
-import std.io;
+import std.core.io;
 
 fn is_even(n: u64) bool {
     if (n == 0) return true;

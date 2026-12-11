@@ -6,7 +6,7 @@
 // #output: first even = 4
 // #output: ptr = 42 null
 // #release
-import std.io;
+import std.core.io;
 
 fn find(xs: []const i32, want: i32) ?usize {
     for (xs, 0..) |x, i| {

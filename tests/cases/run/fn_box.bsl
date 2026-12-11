@@ -6,8 +6,8 @@
 // #output: ok   要不到内存
 // #output: ok   lambda 里的 #fn_box 和 lambda
 // #output: 4 passed, 0 failed
-import std.mem;
-import std.testing;
+import std.core.mem;
+import std.core.testing;
 
 const Button = struct {
     on_click: Fn(u32) u32 = undefined,

@@ -1,12 +1,12 @@
-// std.prof 开了 --profile（第八批）：编进 Tracy 的客户端（runtime/third_party/tracy），区段、帧、曲线、消息报过去；
+// std.core.prof 开了 --profile（第八批）：编进 Tracy 的客户端（runtime/third_party/tracy），区段、帧、曲线、消息报过去；
 // std 自己报线程名（thread.spawn 的 .name）和 mem.Gpa 的分配；没有界面连上时照常跑完
 // #profile
 // #output: child 42
 // #output: sum 4950
-import std.io;
-import std.prof;
-import std.thread;
-import std.mem;
+import std.core.io;
+import std.core.prof;
+import std.core.thread;
+import std.core.mem;
 
 fn child(n: u32) u32 {
     scope z = prof.zone(#src(), "child");

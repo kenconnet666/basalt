@@ -1,4 +1,4 @@
-// 序列适配器（std.seq，syntax.md 第 14 节的方法链）：切片 / 生成器 / 容器的迭代器包成 Seq，
+// 序列适配器（std.core.seq，syntax.md 第 14 节的方法链）：切片 / 生成器 / 容器的迭代器包成 Seq，
 // filter / map / take / skip / take_while / skip_while / enumerate / zip / chain 接起来，for 或者 collect / count / fold …… 跑完；
 // 生成器归链管（跑完、提前 break 都放掉它的帧，挂起着的跑它的 defer）；lambda 抓外层的变量
 // #output: adults ann cid
@@ -12,11 +12,11 @@
 // #output: find 6 none | first 1 | last 9 | min -4 | max 7 | empty none
 // #output: map keys 3 | range 15
 // #output: each 42 6 34 3 14 | gen 30 | dropped 3
-import std.io;
-import std.co;
-import std.seq;
-import std.mem;
-import std.collections.{HashMap};
+import std.core.io;
+import std.core.co;
+import std.core.seq;
+import std.core.mem;
+import std.core.collections.{HashMap};
 
 const User = struct {
     name: []const u8,

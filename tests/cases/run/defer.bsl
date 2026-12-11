@@ -3,7 +3,7 @@
 // #output: late: enter a c b2 b leave
 // #output: loop: 0 d0 1 d1 skip d2 3 d3 stop d4 done
 // #output: result = 7
-import std.io;
+import std.core.io;
 
 var counter: i32 = 0;
 

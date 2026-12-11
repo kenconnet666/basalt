@@ -39,7 +39,7 @@ const Explain kExplains[] = {
     // ---- 语义
     {"S001", "Unknown name.\n\nThe name isn't a local, a declaration of this module, a pub declaration of a file in the same folder,\n"
              "an 'auto import' of an index.bsl above, a name brought in with 'import x.*', or a package name.\n"
-             "Check the spelling, or import the module it lives in:\n\n    import std.io;\n    io.println(\"hi\");\n"},
+             "Check the spelling, or import the module it lives in:\n\n    import std.core.io;\n    io.println(\"hi\");\n"},
     {"S002", "Types don't match.\n\nbasalt converts implicitly only where no information is lost (u8 -> u32, f32 -> f64, *T -> *const T,\n"
              "T -> ?T). Everything else is written with 'as':\n\n    const n: u32 = total as u32;   // total: i64\n\n"
              "A distinct type mixes only with itself and with untyped literals (syntax.md section 2).\n"},
@@ -174,7 +174,7 @@ TEST("basalt explain：编译器源码里出现的每个报错编号都有说明
     std::string std_root = std_dir();
     CHECK(!std_root.empty());
     if (std_root.empty()) return;
-    llvm::SmallString<256> compiler(llvm::sys::path::parent_path(std_root));
+    llvm::SmallString<256> compiler(llvm::sys::path::parent_path(llvm::sys::path::parent_path(std_root))); // std_dir 是仓库的 std/core
     llvm::sys::path::append(compiler, "compiler");
     std::error_code ec;
     unsigned files = 0;

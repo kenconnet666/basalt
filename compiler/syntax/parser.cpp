@@ -382,7 +382,7 @@ private:
         }
         d->path = copy(path);
         d->path_span = since(path_start);
-        if (accept(Tok::kw_as)) { // import std.fmt as f;
+        if (accept(Tok::kw_as)) { // import std.core.fmt as f;
             d->alias = expect_ident(&d->alias_span);
             if (d->glob || !d->items.empty()) error_at(d->alias_span, "'as' renames one module or name; it doesn't go after '.*' or '.{ … }'");
         }
@@ -784,7 +784,7 @@ private:
         }
     }
 
-    // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径（std.mem.Allocator）
+    // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径（std.core.mem.Allocator）
     Node *type() {
         if (is_ident("Fn") && peek(1) == Tok::l_paren) return fn_type(true); // Fn(A, B) R：函数 + 上下文
         switch (cur()) {
@@ -1737,7 +1737,7 @@ static unsigned parse_errors(StringRef text) {
 }
 
 TEST("语法：第一批的写法都能分析") {
-    CHECK(parse_errors("import std.io;\n"
+    CHECK(parse_errors("import std.core.io;\n"
                        "const Vec2 = struct { x: i32, y: i32 = 0, pub fn len2(self: Vec2) i32 => self.x * self.x + self.y * self.y; };\n"
                        "var counter: u32 = 0;\n"
                        "fn f(xs: []const i32, n: *u32) u64 {\n"

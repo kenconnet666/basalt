@@ -3,7 +3,7 @@
 // #output: green
 // #output: panic: the integer is not a value of the enum ('as' to an enum)
 // #output: at tests/cases/run/enum_cast.bsl:10
-import std.io;
+import std.core.io;
 
 const Color = enum(u8) { red = 1, green = 2, blue = 4 };
 

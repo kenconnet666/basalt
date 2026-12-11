@@ -2,7 +2,7 @@
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
 //   basalt build <文件.bsl> [--release] [--tests] [--deny-warnings] [--sanitize=address|thread] [-o 产物]   编出可执行文件（--tests：测试程序）
 //                （--release --remarks：打出优化备注，内联、向量化、循环展开做了 / 没做什么，位置在 .bsl）
-//                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；--profile：std.prof 接 Tracy；run / test 也收）
+//                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；--profile：std.core.prof 接 Tracy；run / test 也收）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //                run / test 加 --coverage：用户自己的包插覆盖率计数，跑完打印每个文件跑到的行、写 lcov（第八批）
 //                run 加 --hot：跑起来以后存盘一次打一次补丁（按函数换，syntax.md 第 20 节）
@@ -128,7 +128,7 @@ int main(int argc, char **argv) {
             if (a != "--check") paths.push_back(a);
         return format_paths(paths, check, llvm::errs());
     }
-    if (cmd == "doc") { // basalt doc [路径] [--out=目录]：入口所在的包的文档（Markdown），默认写到 basalt-out/doc；标准库的是 basalt doc std
+    if (cmd == "doc") { // basalt doc [路径] [--out=目录]：入口所在的包的文档（Markdown），默认写到 basalt-out/doc；标准库的是 basalt doc std/core
         Toolchain tc = find_toolchain(argv[0]);
         std::string input = ".", out = BuildOptions{}.out_dir + "/doc";
         for (const std::string &a : args)
@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
         else if (a == "--tests" && cmd == "build") o.entry = Entry::tests; // 只编测试程序（编辑器里调试一个测试）
         else if (a == "--remarks" && cmd == "build") remarks = true;
         else if (a == "--time-trace") time_trace = true;
-        else if (a == "--profile") o.profile = true; // std.prof 接 Tracy
+        else if (a == "--profile") o.profile = true; // std.core.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];

@@ -4,7 +4,7 @@
 不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务或者 awaiter
 （await_suspend / await_resume 的签名要对）；任务要 return 结果
 *//
-import std.co;
+import std.core.co;
 
 async fn not_gen() u32 { // #error(S002): an async fn returns a generator 'co.Gen(T)', a task 'co.Task(T)' or a stream 'co.Stream(T)'
     return 1;

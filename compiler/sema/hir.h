@@ -413,7 +413,7 @@ enum class Intr : u8 {
     compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
     bounds,                                // {i, n}：debug 档查 i < n，值就是 i（矩阵 m[r, c] 的行、列各查各的）
     prefetch,                              // {p, 写不写, 局部性}：llvm.prefetch（后两个是 u8 的 IntConst）
-    // 协程的句柄（给 std.co 用的底层内建）：{h}；coro_promise 的结果是 *T（promise 的类型看结果的类型）
+    // 协程的句柄（给 std.core.co 用的底层内建）：{h}；coro_promise 的结果是 *T（promise 的类型看结果的类型）
     coro_resume, coro_done, coro_destroy, coro_promise,
     // 向量 / 矩阵（第六批，check/vectors.cpp）：结果的类型就是 Intrinsic 的类型
     splat,                                 // {x}：广播到每个分量
@@ -656,7 +656,7 @@ struct Program {
     std::vector<StructType *> structs;
     Function *main = nullptr;
     std::vector<Test> tests; // 入口模块的在前，各模块里按声明的先后
-    // 协程的帧：std.co 的 frame_alloc(size) / frame_free(p, size)（mem.Gpa 的线程堆）；第一次碰到协程时检查里找到
+    // 协程的帧：std.core.co 的 frame_alloc(size) / frame_free(p, size)（mem.Gpa 的线程堆）；第一次碰到协程时检查里找到
     Function *frame_alloc = nullptr, *frame_free = nullptr;
 
     // 节点都在 alloc 里；带 std::vector / std::string / APInt 的要跑析构，登记一下

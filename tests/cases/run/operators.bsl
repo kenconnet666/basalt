@@ -12,7 +12,7 @@
 // #output: grid: 7 5 | slice 3 [2 3 7]
 // #output: bits: 245 | prio: true false
 // #output: in: true false true | true false
-import std.io;
+import std.core.io;
 
 const Vec3 = struct {
     x: f32,

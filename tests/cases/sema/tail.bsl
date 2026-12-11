@@ -1,6 +1,6 @@
 // return #tail f(x) 的编译期检查（syntax.md 第 11 节）：直接调 basalt 的函数、签名和调用方一样、不按地址传、没有要跑的 defer；
 // #prefetch 收指针和 .{ .rw, .locality }
-import std.io;
+import std.core.io;
 
 const P = struct { x: i32, y: i32 };
 

@@ -6,7 +6,7 @@
 // #output: cleanup after bad
 // #output: failed: bad
 // #output: patterns: 1=2 3=4 5:3 | 4x5 at (1,2) | 7 9 | 11 | 3-4
-import std.io;
+import std.core.io;
 
 const Vec2 = struct { x: i32, y: i32 };
 const Shape = union(enum) { circle: i32, rect: Vec2, none };

@@ -2,7 +2,7 @@
 // #exit: 101
 // #output: panic: index 4 is out of bounds for length 4
 // #output: at tests/cases/run/matrix_bounds.bsl:9
-import std.io;
+import std.core.io;
 
 fn get(m: #Matrix(4, 4, f32), r: usize, c: usize) f32 {
     _ = 0;

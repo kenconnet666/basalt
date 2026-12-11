@@ -1,4 +1,4 @@
-// 协程用的锁和队列（std.md 第 3.3 节，std/io/locks.bsl）：Mutex 保护跨让出点的读改写、Semaphore 限制同时几个、Event 放行、
+// 协程用的锁和队列（std.md 第 3.3 节，std/core/io/locks.bsl）：Mutex 保护跨让出点的读改写、Semaphore 限制同时几个、Event 放行、
 // RwLock 不让读者读到写了一半的、Condition 的 broadcast、Barrier 每轮放行、
 // Queue 有界的生产者 / 消费者和 close；同样的代码在阻塞版（线程）和事件版（协程）上跑
 // #test
@@ -6,10 +6,10 @@
 // #output: ok   事件版
 // #output: ok   别的线程叫醒循环里的协程
 // #output: 3 passed, 0 failed
-import std.io;
-import std.mem;
-import std.thread;
-import std.testing;
+import std.core.io;
+import std.core.mem;
+import std.core.thread;
+import std.core.testing;
 
 const Shared = struct {
     m: io.Mutex = .{},

@@ -4,12 +4,12 @@
 // #output: dur 1500 1.5 1500000
 // #output: c abc 3 4
 // #output: text 7 cps, width 9, bad at 3, lower hello, eq true, enc 4 f0
-import std.io;
-import std.mem;
-import std.time;
-import std.log;
-import std.c;
-import std.text;
+import std.core.io;
+import std.core.mem;
+import std.core.time;
+import std.core.log;
+import std.core.c;
+import std.core.text;
 
 extern fn strlen(s: [*]const u8) usize;
 

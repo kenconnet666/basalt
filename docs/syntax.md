@@ -15,7 +15,7 @@
 
 ```zig
 // geo.bsl
-import std.mem;
+import std.core.mem;
 
 pub const Vec2 = struct { x: f32, y: f32 };
 
@@ -45,9 +45,9 @@ static void geo_helper(void) { /* geo.bsl:10 */
 }
 ```
 
-- 包：有 `package.jsonc` 的目录（[build.md](build.md) 第 2 节）；`import std.mem;` 以后代码里写 `mem.copy(…)`，调的是符号 `std.mem.copy`（等价的 C 里写成 `#include "std_mem.h"` + `std_mem_copy(…)`）。
+- 包：有 `package.jsonc` 的目录（[build.md](build.md) 第 2 节）；`import std.core.mem;` 以后代码里写 `mem.copy(…)`，调的是符号 `std.core.mem.copy`（等价的 C 里写成 `#include "std_mem.h"` + `std_mem_copy(…)`）。
 - 别的包只看得见它根 `index.bsl` 导出的。
-- 选择性导入：`import std.mem.{copy, eql};` 以后直接写 `copy(…)` → `std_mem_copy(…)`（只是 basalt 这边的名字，符号不变；和本文件的名字撞了是编译错误）。
+- 选择性导入：`import std.core.mem.{copy, eql};` 以后直接写 `copy(…)` → `std_mem_copy(…)`（只是 basalt 这边的名字，符号不变；和本文件的名字撞了是编译错误）。
 - 注释（用户 2026-12-10 定的）：`//` 到行尾；单独一行的 `//*` 到单独一行的 `*//` 是一段（块注释），正文不用前缀、不用缩进，能嵌套
   （按整行的 `//*`、`*//` 配对，注释掉的代码里本来有块注释也不会提前结束；正文里写 `/*`、`*/` 没事）。
   `//*`、`*//` 那一行只能有它（前后的空白除外），`//* 说明` 这样后面跟了字的是普通的行注释；没关上是 L011。
@@ -68,7 +68,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
 
 - 不合约定时编译器给警告 S107，带改好的名字（能按包关掉，[build.md](build.md) 第 4.5 节）；`basalt fmt` 只管排版，不改名字。
   布尔的 `is_` / `has_` / `can_` 前缀是约定，编译器不查（自己定的：`dirty`、`ok` 这样的名字很常见，查了全是噪音）。
-- C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；`c_` 开头的类型别名是照 C 起名的（`std.c` 的 `c_int`、`c_long`），也不查（自己定的）。标准库的动词约定在 [std.md](std.md) 第 0.2 节。
+- C 的名字照 C 头文件里的原样（`sqlite3_open`、`GetTickCount`），不受这条约束；`c_` 开头的类型别名是照 C 起名的（`std.core.c` 的 `c_int`、`c_long`），也不查（自己定的）。标准库的动词约定在 [std.md](std.md) 第 0.2 节。
 - 类型的别名也是类型名：值是类型的写法（`const Bytes = []const u8;`、`const Path = [4096]u8;`）或者调 PascalCase 的类型函数 / 构造器（`const L = List(u32);`）时按类型名查；值只是一个名字时（`const Float = f32;`）分不出是类型还是常量，按常量查。
 
 ### 1.2 文档注释（2026-12-10 自己定的，照 TSDoc / KDoc 的块标签；用户要的“入参介绍、返回参数介绍”）
@@ -439,7 +439,7 @@ const bool same = geo_Point_eq(a, b);
 - 生成的就是普通函数，名字同第 6 节的运算符（`_eq`、`_lt`），手写了的就用手写的；`.hash` 生成的方法叫 `hash`（`p.hash()` 也能调）。泛型类型的实例也能 derive（方法跟实例一样在用到的文件里生成）。
 - 每个字段用它自己的 `==` / 哈希 / 打印：数、`bool`、枚举、指针照 C（`.order` 里 `bool` 和枚举按整数比），`[]const u8` 比内容（`.order` 不收），结构体字段用它的 `operator==` / `hash` / `operator<`（也可以是 derive 的）；
   别的切片、数组、可选（不是指针的）现在报错（要自己写）；字段不支持时编译错误，指到那个字段。`@derive` 现在只用在结构体上（联合以后）。
-- `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.fmt`（用了 `std.io` 就有）。
+- `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.core.fmt`（用了 `std.core.io` 就有）。
 - `.deinit`（用户 2026-12-09 按建议加）：生成 `deinit`，按声明的倒序调那些按值放着、自己有 `deinit` 的字段（指针、切片不调——它们不归这个结构体管）；
   字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。配第 10.1 节的 `scope`，组合出来的类型不用手写释放。
 - `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
@@ -1698,8 +1698,8 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 - 数据源：数组、切片、`lo..hi`、`List`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
 - `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
 - `for (查询) |y|` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
-- `into list(a)` 的结果是 `mem.Error!List(T)`（`T` 是 `select` 的值的类型）：`push` 出错时跳出、放掉已经收的、交出错误。`List` 来自 `std.collections`（用了 std 就有）。
-- `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
+- `into list(a)` 的结果是 `mem.Error!List(T)`（`T` 是 `select` 的值的类型）：`push` 出错时跳出、放掉已经收的、交出错误。`List` 来自 `std.core.collections`（用了 std 就有）。
+- `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
 - `group e by k into map(a)`：结果是 `mem.Error!HashMap(K, List(V))`——按键找组（没有就放一个空的 `List`），`push` 进去；出错时每组的 `List` 和表都放掉。`group` 只能在查询的最后（接着 `into map(a)`）。
 
@@ -1741,7 +1741,7 @@ const rows = try from u in db.users
 - **聚合**：`into count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`into` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
   做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `mem.Error!Set(T)`。
   自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
-- **方法链（第七批做了，`std.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（生成器、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
+- **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（生成器、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
   接 `filter` / `map` / `take` / `skip` / `take_while` / `skip_while` / `enumerate` / `zip` / `chain`，最后 `for`，或者 `collect(a)` / `count` / `sum` / `fold` / `any` / `all` / `find` / `first` / `last` / `min` / `max` 跑完。
   每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——生成器套生成器只有最外层的帧能消掉；也贴不了 `inline fn`，lambda 要留到 `next()` 里调）；
   跑完的方法走内部迭代：每一节有 `each(f)`，循环在源头里（同 Rust 的 `try_fold`），`filter` 不再是循环套循环。同一个模块里量过：`items(xs).filter(…).map(…).sum()` 和手写的循环
@@ -1760,10 +1760,10 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 
 ```c
 {   /* io.print 是 inline fn，贴进来：#write(&stdout_state, s) 写进 io 模块里的 Stdout（直接调它的 write） */
-    std_io_Writer t1 = (std_io_Writer){ (void *)&std_io_stdout_state, &std_io_Writer_for_std_io_Stdout }; /* 洞交给 std.fmt，要 io.Writer */
+    std_io_Writer t1 = (std_io_Writer){ (void *)&std_io_stdout_state, &std_io_Writer_for_std_io_Stdout }; /* 洞交给 std.core.fmt，要 io.Writer */
     bs_err t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("共 "));       /* 字面的一段 */
     if (!t2) {
-        t2 = std_fmt_write_uint(t1, n, (std_fmt_Spec){ 0 });                    /* 洞：按类型调 std.fmt */
+        t2 = std_fmt_write_uint(t1, n, (std_fmt_Spec){ 0 });                    /* 洞：按类型调 std.core.fmt */
     }
     if (!t2) {
         t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR(" 项，平均 "));
@@ -1785,8 +1785,8 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 
 `io.print("abc")` 是一句 `(void)std_io_Stdout_write(&std_io_stdout_state, BS_STR("abc"));`。
 
-- `$"…"` 的类型是 `std.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `inline fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `inline fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
-- `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
+- `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `inline fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `inline fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
+- `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`E!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `try`、`orelse` 这类要的前置语句也跟着它放在那一句的前面。
 - 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。
@@ -1831,8 +1831,8 @@ static void geo_print_fields(geo_Point p) {
 - `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；常量的元素捕获是编译期的常量（用到的地方直接是它），长度知道的数组 / 元组的变量也能走，捕获是取那个元素。同一个错每遍都报的只留一条。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
 - `if` 的条件编译期就知道时（`f.type == i32`、常量）只查走得到的那支，另一支不进 C（同 Zig，自己定的：`inline for` 里按字段的类型分开写要它）。
 - 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value }`；只在编译期有，不能存进变量）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写）、`#has_field(T, 名字)`、`#type_name(T)`。
-  `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.seq` 用它）。
-  类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
+  `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
+  类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
   `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 可选的元素、错误联合的值的类型，
   `#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
@@ -1849,7 +1849,7 @@ static void geo_print_fields(geo_Point p) {
 ### 16.1 编译期解析字符串 DSL
 
 参数写 `comptime s: []const u8` 的函数在编译期拿到字面量，可以拆它、查它、按它展开代码——格式字符串就是这么做的，库也能用同一套写 SQL、正则、路径模板
-（Zig 的 `std.fmt` 同样的做法）：
+（Zig 的 `std.core.fmt` 同样的做法）：
 
 ```zig
 pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) !void {
@@ -1931,7 +1931,7 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 ```
 
 - 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type` 就是 `comptime T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
-- `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
+- `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.core.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
 - `#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。
 - `#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。
 - 只造数据（字段、变体），不造方法：要方法就让类型函数返回一个写好方法的 `struct { … }`（普通的泛型），或者写对它们通用的函数（上面的 `apply`）。
@@ -1954,7 +1954,7 @@ pub const User = schema.Infer(user_schema);         // struct { name: []const u8
 
 var issues: [4]schema.Issue = undefined;
 const n = user_schema.check(&u, &issues);           // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
-const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.json）+ 校验
+const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.core.json）+ 校验
 
 // 已经有结构体时反过来：从类型推 schema，要加限制的字段用 with 换掉
 const book_schema = comptime schema.of(Book).with(.{
@@ -1965,12 +1965,12 @@ const book_schema = comptime schema.of(Book).with(.{
 
 - `schema.object(…)` 这些是普通的函数，在编译期跑（全局常量的初值要调函数得写 `comptime`，第 16 节），结果是描述结构的常量值；
   `schema.Infer(comptime s: $S) type` 是类型函数，收编译期的结构体值，给出用 `#Struct` 造的类型。
-- 做法（自己定的，`std/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Num(T)`（整数、浮点，`int(T)` / `float(T)`）、`Bool`、`Array(S)`、`Any(T)`、`Optional(S)`、`Object(F, T)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
+- 做法（自己定的，`std/core/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Num(T)`（整数、浮点，`int(T)` / `float(T)`）、`Bool`、`Array(S)`、`Any(T)`、`Optional(S)`、`Object(F, T)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
   限制的方法（`min`、`range`、`email`、`optional`……）返回改过的一份。`check` 用 `inline for` 走字段，展开成一个字段一段的代码（没有运行时的反射），
   不分配：不对的写进调用方给的 `[]Issue`、返回个数。
 - 要的语言能力：`comptime` 参数收编译期的结构体 / 数组 / 可选（实参要调函数的就在编译期算，参数写了 `comptime`，看签名就知道；实例的符号名里编序号 `v1`、`v2`，同字符串的 `s1`）；
   `comptime s: $S` 从实参推 `S`；类型里的类型别名当值（`return S.Out;`）；`const User = schema.Infer(s);` 是类型的别名（调的是 PascalCase 的类型函数 / 构造器时按类型名查命名）。
-- `parse(a, text, &issues)` 是 `std.json` 按描述的类型解析、再 `check`，有不对的字段时返回 `error.invalid`（第五批做了）。
+- `parse(a, text, &issues)` 是 `std.core.json` 按描述的类型解析、再 `check`，有不对的字段时返回 `error.invalid`（第五批做了）。
 - `schema.of(T)`（第五批做了）：按字段的类型挑没有限制的 schema（字符串 `str`、数 `int` / `float`、`bool`、别的切片 `array`、枚举 `Any`、`?X`、嵌套的结构体递归 `of`，别的编译错），
   `Out` 就是 `T` 本身；`with(.{ … })` 换掉几个字段的 schema（换上的描述的类型要和字段一样、字段要有，不然编译错）。`with` 是泛型的方法（第 12 节）。
   字段的限制只能写在 schema 那边（语言里没有库定义的注解）。
@@ -2328,7 +2328,7 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
 语言只给 `threadlocal`（第 3 节）、`#Atomic` 和 `#Vector`（第 6.2 节）；线程、锁、任务、协程、IO 都是库，完整的设计、各种锁、边界情况见 [std.md](std.md) 第 2、3 节。
 
 ```zig
-var hits: #Atomic(u64) = 0;               // 平时用 std.atomic.Atomic(u64)，它包着这个
+var hits: #Atomic(u64) = 0;               // 平时用 std.core.atomic.Atomic(u64)，它包着这个
 _ = #atomic_rmw(&hits, .add, 1, .relaxed);
 
 fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) !void {
@@ -2362,21 +2362,21 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
     if (t2) return t2;
     return 0;
 }
-/* std.co 的有栈协程是运行时里的切栈 + basalt 写的调度；std.tasks 是 basalt 写的工作窃取（std.md 第 3 节） */
+/* std.core.co 的有栈协程是运行时里的切栈 + basalt 写的调度；std.core.tasks 是 basalt 写的工作窃取（std.md 第 3 节） */
 ```
 
 - 原子（第六批做了）：`#atomic_load` / `#atomic_store` / `#atomic_rmw` / `#atomic_cmpxchg`（和 `_weak`）/ `#fence` / `#spin_hint` 收 `*T`，
   内存序写全名（`.relaxed` … `.seq_cst`，枚举字面量或者编译期就知道的枚举值），运算是 `.xchg .add .sub .and_ .or_ .xor .nand .min .max`（`and` / `or` 是关键字，同 `#TypeKind` 加 `_`）；
   不合法的组合（`load` 用 `.release`、`store` 用 `.acquire`、cmpxchg 失败的序带 release、`fence` 用 `.relaxed`）编译期报错；`cmpxchg` 给 `?T`：成功是 `null`、失败是当前的值（同 Zig）。
   改了做法（自己定的）：不做 `#Atomic(T)` 类型——生成 C 时它对着 `_Atomic`，直接出 IR 以后原子是读写指令上的、不是类型上的，
-  少一种类型；`std.atomic.Atomic(T)` 包一层（方法收 `comptime order: Order`）。`threadlocal` 的每次访问经 `llvm.threadlocal.address`（第六批补上）。
+  少一种类型；`std.core.atomic.Atomic(T)` 包一层（方法收 `comptime order: Order`）。`threadlocal` 的每次访问经 `llvm.threadlocal.address`（第六批补上）。
 - `spawn` 收"函数 + 参数元组"（第 5.3 节），参数按值拷：循环里 spawn 也安全；不拷的场景（`parallel_for`）照常用 lambda。
 - 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（自己写的 IOCP / io_uring 事件循环 + 协程）和阻塞版上；要很多个轻量的、生成器、按帧推进的脚本时用无栈协程（第 19.1 节）。
 
 ### 19.1 无栈协程：`async` / `await` / `yield`
 
 `async` / `yield` 是用户 2026-12-09 定加回来的，`await` 跟着加是自己定的；同一天用户又定**用 LLVM 的协程 pass**，不在前端自己做状态机（[llvm.md](llvm.md) 第 2 节验证过）。
-和 `std.co` 的有栈协程放同一批（第七批，[plan.md](plan.md)）做。
+和 `std.core.co` 的有栈协程放同一批（第七批，[plan.md](plan.md)）做。
 
 ```zig
 async fn count(n: u32) co.Gen(u32) {           // 生成器：yield 出 u32
@@ -2419,7 +2419,7 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
   提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer` / `scope` 的释放。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
   `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
-  帧的内存从 `std.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `mem.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
+  帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `mem.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
   还的时候带着 `llvm.coro.size`（同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
   一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
@@ -2435,10 +2435,10 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
 - **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
-- 有栈协程（`std.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
+- 有栈协程（`std.core.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
 
 IR 要点（[llvm.md](llvm.md) 第 2 节，验证过）：
-- 用 switch 降级（clang 的 C++20 协程用的那种）：`presplitcoroutine` 的函数里 `coro.id` / `coro.begin` / `coro.suspend` / `coro.end`，帧的内存从我们的帧分配器来（`std.co.frame_alloc`，`mem.Gpa` 的线程堆）；
+- 用 switch 降级（clang 的 C++20 协程用的那种）：`presplitcoroutine` 的函数里 `coro.id` / `coro.begin` / `coro.suspend` / `coro.end`，帧的内存从我们的帧分配器来（`std.core.co.frame_alloc`，`mem.Gpa` 的线程堆）；
   `-O0` 也跑协程那几个 pass（`buildO0DefaultPipeline` 里本来就有）。
 - 帧的大小到优化管线里才定：`#size_of` 拿不到帧的大小（原设计的"帧大小编译期知道、放在调用方的栈上"改成由 LLVM 消掉分配）。
 - `await f()` 紧跟着调用时，调用处标 `coro_elide_safe`，子任务的帧放进自己的帧（每次 0 个分配）；**让出点的 switch 标分支权重**（恢复那路重），不然这道频率门槛过不去。

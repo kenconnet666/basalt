@@ -859,7 +859,7 @@ private:
     }
 
     // ------------------------------------------------------------ 生成器（async fn 返回 co.Gen(T)，syntax.md 第 19.1 节）
-    // LLVM 的协程 pass、switch 降级（llvm.md 第 2 节，照 spikes/coro.cpp 验证过的样子）：帧的内存从 std.co 的 frame_alloc / frame_free 来；
+    // LLVM 的协程 pass、switch 降级（llvm.md 第 2 节，照 spikes/coro.cpp 验证过的样子）：帧的内存从 std.core.co 的 frame_alloc / frame_free 来；
     // promise 是放 yield 出的值的栈槽，消费方经 #coro_promise 读
 
     void coro_begin(const hir::Function *f) {

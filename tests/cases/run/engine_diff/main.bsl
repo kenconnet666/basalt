@@ -5,9 +5,9 @@
 // #output: ok   按行：改动集中在真正改了的行
 // #output: ok   重复很多的行和改动很多也正确
 // #output: 3 passed, 0 failed
-import std.mem;
-import std.testing;
-import std.{List};
+import std.core.mem;
+import std.core.testing;
+import std.core.{List};
 import engine.diff;
 
 // 按段把 a 改成 b，查段确实把一边变成另一边；返回改动的记号数

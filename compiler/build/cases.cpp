@@ -11,7 +11,7 @@
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 //   // #sanitize: address    带消毒器编（thread 只在 Linux 跑）
 //   // #coverage             插覆盖率计数编，跑完的报告接在输出后面（// #output 对它）
-//   // #profile              按 --profile 编（std.prof 接 Tracy）
+//   // #profile              按 --profile 编（std.core.prof 接 Tracy）
 //   // #fuzz                 按 basalt fuzz 编，交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）：
 //                            找到崩溃是退出码 77，输出里有它的 panic
 //   // #hot: 旧 => 新        按 basalt run --hot 跑（起一个 basalt 子进程）：程序打出第一行以后，把用例文件的拷贝里的“旧”

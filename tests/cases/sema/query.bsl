@@ -1,5 +1,5 @@
 // 查询写法的编译期检查（syntax.md 第 14 节）
-import std.mem;
+import std.core.mem;
 
 const P = struct { x: u32 };
 

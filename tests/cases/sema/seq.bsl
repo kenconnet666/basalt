@@ -1,6 +1,6 @@
-// 序列适配器的编译期检查（std.seq）：chain 两边的元素类型要一样；
+// 序列适配器的编译期检查（std.core.seq）：chain 两边的元素类型要一样；
 // 泛型类型实例的方法用到才定签名（Seq(I).filter 返回 Seq(Filter(I)) 不会一直造下去），用不到的方法里的错不报
-import std.seq;
+import std.core.seq;
 
 const Holder(T: type) = struct {
     x: T,

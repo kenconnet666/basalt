@@ -4,10 +4,10 @@
 // #output: threads 3 ok
 // #output: cross 1000 ok
 // #output: resize true false
-import std.io;
-import std.mem;
-import std.thread;
-import std.sync;
+import std.core.io;
+import std.core.mem;
+import std.core.thread;
+import std.core.sync;
 
 fn churn(a: mem.Allocator, seed: u32, done: *sync.Locked(u32)) !void {
     var s = seed;

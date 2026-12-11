@@ -7,8 +7,8 @@
 // #output: points (0,0) (1,2) (2,4) | lazy 0
 // #output: total 45
 // #output: walk 3 5 7 9
-import std.io;
-import std.co;
+import std.core.io;
+import std.core.co;
 
 async fn count(n: u32) co.Gen(u32) {
     for (0..n) |i| yield i as u32;

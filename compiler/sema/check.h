@@ -75,7 +75,7 @@ struct CheckOptions {
     bool tests = false;   // 测试构建：查 test / bench 块、登记进 Program::tests，不找 main（普通构建里跳过它们）
     bool release = false; // release 档（builtin.mode）
     Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
-    bool profile = false;                 // builtin.profile：--profile，std.prof 接 Tracy
+    bool profile = false;                 // builtin.profile：--profile，std.core.prof 接 Tracy
     CodeIndex *index = nullptr;           // LSP：顺手记索引
     CompletionProbe *probe = nullptr;     // LSP 的补全：记下探针处能写的名字
 };

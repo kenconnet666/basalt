@@ -13,15 +13,15 @@ typedef uint16_t bs_err;
 
 // ---------------------------------------------------------------- 分配、有栈协程
 
-// 分配：std.mem 的 c_allocator / mem.Gpa（系统分配）、std.testing.allocator（调试分配器：测试之间查泄漏、重复释放、大小对不上）调的，
-// 参数都是标量（std 里用接口包起来）。给 C / C++ 库的分配器钩子在 std.hooks 生成的 basalt_std.h 里（std.md 第 9 节）
+// 分配：std.core.mem 的 c_allocator / mem.Gpa（系统分配）、std.core.testing.allocator（调试分配器：测试之间查泄漏、重复释放、大小对不上）调的，
+// 参数都是标量（std 里用接口包起来）。给 C / C++ 库的分配器钩子在 std.core.hooks 生成的 basalt_std.h 里（std.md 第 9 节）
 uint8_t *bs_sys_alloc(size_t size, size_t align);
 void bs_sys_free(uint8_t *p, size_t size, size_t align);
 uint8_t *bs_test_alloc(size_t size, size_t align);
 bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align);
 void bs_test_free(uint8_t *p, size_t size, size_t align);
 
-// 有栈协程（std.co.Coroutine）：按页要栈（*size 取整后写回、下面带保护页，返回能用的最低地址）、还栈；
+// 有栈协程（std.core.co.Coroutine）：按页要栈（*size 取整后写回、下面带保护页，返回能用的最低地址）、还栈；
 // 在 [lo, lo + size) 上排好第一次切进去的样子（从 fn(arg) 开始，fn 不返回）；切换：寄存器压在当前栈上、栈顶存进 *from，换到 to
 uint8_t *bs_stack_alloc(size_t *size);
 void bs_stack_free(uint8_t *lo, size_t size);
@@ -74,15 +74,15 @@ bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, con
 // #expect_error(error.x, e)：got 是 e 的错误编号（0 是没出错），want 是 x 的
 bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line);
 
-// ---------------------------------------------------------------- 标准输入输出、浮点（std.io、std.fmt）
+// ---------------------------------------------------------------- 标准输入输出、浮点（std.core.io、std.core.fmt）
 
 void bs_write_stdout(const uint8_t *ptr, size_t len); // 不带缓冲
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
-size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision); // std.fmt 的 {v:.N}
-double bs_parse_float_slow(const uint8_t *s, size_t len, uint32_t bits); // std.fmt 解析浮点的慢路
+size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision); // std.core.fmt 的 {v:.N}
+double bs_parse_float_slow(const uint8_t *s, size_t len, uint32_t bits); // std.core.fmt 解析浮点的慢路
 #ifndef _WIN32
-char **bs_environ(void); // std.io.process：给 posix_spawnp 的环境变量表
+char **bs_environ(void); // std.core.io.process：给 posix_spawnp 的环境变量表
 #else
 void *bs_environ(void);
 #endif
