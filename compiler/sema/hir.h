@@ -75,7 +75,7 @@ struct Function {
     bool comptime_only = false; // 类型函数：只在检查时解释着跑，不生成
     bool sig_pending = false;   // 泛型类型实例的方法：还没用到，签名没定、不在 P.functions 里（Checker::method_of 用到时定）
     bool has_errors = false;    // 查函数体时报过错（编译期不跑它，免得连带再报）
-    bool body_pending = false;  // 依赖包里的函数还没人用到：体没查，生成时跳过（按需检查，sema/check/reach.cpp）
+    bool body_pending = false;  // 依赖包里的函数跑的时候还没人用到：生成时跳过（按需检查，sema/check/reach.cpp）；编译期求值调到时体先查了，这个照旧留着
     // lambda 抓到的外层变量：上下文（params[0]）的第 j 个字段是 captured[j] 的地址（#fn_box 的是值）；调试信息按原名记
     std::vector<Local *> captured;
     bool captured_by_value = false;
@@ -413,6 +413,7 @@ enum class Intr : u8 {
     is_constant, return_address, frame_address,
     panic,                                 // #panic(msg)：noreturn
     compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
+    eval_quota,                            // #eval_quota(n)：编译期求值的步数上限提到至少 n（u64 的 IntConst），不生成
     bounds,                                // {i, n}：debug 档查 i < n，值就是 i（矩阵 m[r, c] 的行、列各查各的）
     prefetch,                              // {p, 写不写, 局部性}：llvm.prefetch（后两个是 u8 的 IntConst）
     // 协程的句柄（给 std.core.co 用的底层内建）：{h}；coro_promise 的结果是 *T（promise 的类型看结果的类型）

@@ -1217,6 +1217,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | basalt | 意思 | C |
 |---|---|---|
 | `#panic(msg)` | 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn` | `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)` |
+| `#eval_quota(n)` | 这次编译期求值（`comptime` 表达式、块）最多走 n 步，默认 500 万（防死循环），真要算很多的函数里写（同 Zig 的 `@setEvalBranchQuota`；2026-12-11 自己定的，`regex.compile_static` 编 `\p{L}` 这种大字符类用）；n 要编译期就知道 | 不生成 |
 | `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |

@@ -9,6 +9,7 @@
     const low = try text.to_lower(a, s);        // 完整的大小写映射（ß → SS 这类一对多的也对）
     if (text.eql_fold(x, y)) { … }              // 不分大小写地比（大小写折叠，不分配）
     const w = text.width(s);                     // 终端里占几列
+    if (text.category(cp) == .lu) { … }          // 一般类别；text.script(cp) 是文字的名字（"Greek"、"Han"……）
 
 表从 Unicode 17.0 的字符数据库生成（tools/gen_ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
 边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射不看上下文和语言
@@ -163,6 +164,9 @@ const comp_table = #embed_file("comp.bin");
 const lower_table = #embed_file("lower.bin");
 const upper_table = #embed_file("upper.bin");
 const fold_table = #embed_file("fold.bin");
+const gc_table = #embed_file("gc.bin");
+const script_table_bin = #embed_file("script.bin");
+const script_names = #embed_file("script_names.bin");
 
 fn u32_at(b: []const u8, i: usize) u32 {
     return (b[i] as u32) | ((b[i + 1] as u32) << 8) | ((b[i + 2] as u32) << 16) | ((b[i + 3] as u32) << 24);
@@ -204,6 +208,78 @@ fn map_lookup(t: []const u8, cp: u32) ?Seq {
             const v = u32_at(t, 4 + mid * 8 + 4);
             return Seq{ .t = t, .start = 4 + n * 8 + ((v >> 8) as usize) * 4, .len = (v & 0xFF) as usize };
         }
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------- 一般类别、文字（正则的 \p{…} 也用）
+
+// 一般类别（Unicode 的两个字母的分类，小写；没分配的码点是 cn）。顺序就是 gc.bin 里的值
+pub const Category = enum(u8) { cn, lu, ll, lt, lm, lo, mn, mc, me, nd, nl, no, pc, pd, ps, pe, pi, pf, po, sm, sc, sk, so, zs, zl, zp, cc, cf, cs, co };
+
+pub fn category(cp: u32) Category {
+    return range_value(gc_table, cp) as u8 as Category;
+}
+
+// 码点属于哪种文字（Scripts.txt 的长名字："Latin"、"Greek"、"Han"、"Common"……）；没列的是 "Unknown"
+pub fn script(cp: u32) []const u8 {
+    const v = range_value(script_table_bin, cp);
+    if (v == 0) return "Unknown";
+    return script_name(v - 1) orelse "Unknown";
+}
+
+// 第 k 个文字的名字（script_names.bin 的第 k 行）
+fn script_name(k: u32) ?[]const u8 {
+    var line: u32 = 0;
+    var start: usize = 0;
+    for (script_names, 0..) |c, i| {
+        if (c != 10) continue; // 换行
+        if (line == k) return script_names[start..i];
+        line += 1;
+        start = i + 1;
+    }
+    return null;
+}
+
+// 码点的闭区间
+pub const Range = struct { lo: u32, hi: u32 };
+
+// 区间表里的一段：[lo, hi] 的码点都是 value
+pub const TableRange = struct { lo: u32, hi: u32, value: u32 };
+
+// 按码点从小到大走一张区间表（不用分配，编译期也能跑；表里没列的码点值是 0）
+pub const TableIter = struct {
+    t: []const u8,
+    i: usize = 0,
+
+    pub fn next(self: *TableIter) ?TableRange {
+        if (self.i * 8 >= self.t.len) return null;
+        const lo = u32_at(self.t, self.i * 8);
+        const packed = u32_at(self.t, self.i * 8 + 4);
+        self.i += 1;
+        return .{ .lo = lo, .hi = packed & 0x1FFFFF, .value = packed >> 21 };
+    }
+};
+
+// 一般类别的区间：value 是 Category 的序号（没分配的码点 cn 不在里面）。正则编 \p{L} 这类用
+pub fn category_table() TableIter {
+    return .{ .t = gc_table };
+}
+
+// 文字的区间：value 是 script_id 给的编号
+pub fn script_table() TableIter {
+    return .{ .t = script_table_bin };
+}
+
+// 文字的编号（名字不分大小写，"greek" 也行）；没有这个文字是 null
+pub fn script_id(name: []const u8) ?u32 {
+    var k: u32 = 0;
+    var start: usize = 0;
+    for (script_names, 0..) |c, i| { // 一行一个，走一遍
+        if (c != 10) continue;
+        if (eql_ignore_case_ascii(script_names[start..i], name)) return k + 1;
+        k += 1;
+        start = i + 1;
     }
     return null;
 }

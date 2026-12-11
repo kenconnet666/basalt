@@ -166,6 +166,16 @@ hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
         }
         return P.make<hir::ErrorName>(T.slice(T.u8_t(), true), s, e);
     }
+    if (name == "eval_quota") { // #eval_quota(n)：这次编译期求值最多走 n 步（默认 500 万，同 Zig 的 @setEvalBranchQuota）；跑的时候什么都不做
+        if (!takes(1)) return error_expr(s);
+        hir::Expr *n = expr(args[0], T.usize());
+        auto *c = dyn_cast<hir::IntConst>(ct_known(n));
+        if (!c) {
+            if (n->type->kind != TK::error) D.error("S002", args[0]->span, "'#eval_quota' needs a number known at compile time");
+            return error_expr(s);
+        }
+        return P.make<hir::Intrinsic>(T.void_t(), s, hir::Intr::eval_quota, std::vector<hir::Expr *>{c});
+    }
     if (name == "error_code") { // #error_code(e)：错误在全程序里的编号（u16，同 C 那边的 BS_ERR_名字）；给 C 的钩子、日志用
         if (!takes(1)) return error_expr(s);
         hir::Expr *e = check(args[0], nullptr);
@@ -1356,7 +1366,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         // 类型和编译期
         "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
         "has_field", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
-        "compile_error", "compile_error_at", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
+        "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
         "rotl", "rotr", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",

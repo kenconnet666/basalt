@@ -26,6 +26,8 @@ constexpr unsigned kDepthLimit = 200;
 
 enum class CK : u8 { undef, void_, int_, float_, bool_, err, agg, ptr, slice, type };
 
+constexpr u64 no_room = ~0ull; // 不知道后面还有几个格子（单个值的地址这类）
+
 struct CtVal {
     CtVal() {} // APInt 的默认构造是 explicit：要一个普通的，{} 才能用
     CK kind = CK::undef;
@@ -35,6 +37,7 @@ struct CtVal {
     const std::string *err = nullptr; // err：错误的名字；为空是"没错"（错误联合的第 0 项）
     CtVal *items = nullptr;           // agg：items[len]；ptr：指着的格子；slice：第一个元素
     u64 len = 0;
+    u64 room = no_room;               // slice / ptr：从 items 到底子（数组的格子）结尾还有几个；[*]T 的下标、切片查界用
     Type *ty = nullptr;               // type：这个值就是一个类型
 };
 
@@ -81,8 +84,8 @@ private:
             if (it->fn) D.note(it->call, "in the call to '" + it->fn->display + "'");
     }
     bool tick(Span s) {
-        if (++steps_ <= kStepLimit) return true;
-        fail(s, "it takes more than " + std::to_string(kStepLimit) + " steps (an endless loop?)");
+        if (++steps_ <= limit_) return true;
+        fail(s, "it takes more than " + std::to_string(limit_) + " steps (an endless loop? if it really needs more, raise the limit with #eval_quota(n))");
         return false;
     }
     bool stop() const { return failed_ || flow_ != Flow::normal; }
@@ -173,7 +176,7 @@ private:
         CtVal x;
         x.kind = CK::slice;
         x.items = cells(s.size());
-        x.len = s.size();
+        x.len = x.room = s.size();
         for (size_t i = 0; i < s.size(); i++) {
             x.items[i].kind = CK::int_;
             x.items[i].i = APInt(8, (u8)s[i]);
@@ -262,7 +265,11 @@ private:
                 CtVal v = eval(x->base);
                 if (stop()) return nullptr;
                 if (v.kind == CK::slice) base = v.items, len = v.len;
-                else if (v.kind == CK::ptr) base = v.items, bounded = false; // [*]T：不知道多长
+                else if (v.kind == CK::ptr) { // [*]T：知道底子后面还有几个时查界
+                    base = v.items;
+                    if (v.room == no_room) bounded = false;
+                    else len = v.room;
+                }
                 else if (!need(v, CK::slice, e->span)) return nullptr;
             }
             CtVal i = eval(x->index);
@@ -509,7 +516,7 @@ private:
             CtVal x;
             x.kind = CK::slice;
             x.items = arr->items;
-            x.len = arr->len;
+            x.len = x.room = arr->len;
             return x;
         }
         case hir::EK::make_type: return make_type(cast<hir::MakeType>(e));
@@ -533,18 +540,29 @@ private:
 
     CtVal slice(hir::SliceOf *s) {
         CtVal *base = nullptr;
-        u64 len = 0;
+        u64 len = 0, room = 0; // len：能切到哪（hi 的上限）；room：底子从 base 起还有几个
         const Type *bt = s->base->type;
         if (isa<ArrayType>(bt)) {
             CtVal *b = place(s->base);
             if (!b || !need(*b, CK::agg, s->span)) return {};
-            base = b->items, len = b->len;
+            base = b->items, len = room = b->len;
         } else {
             CtVal v = eval(s->base);
             if (stop()) return {};
-            if (v.kind == CK::slice) base = v.items, len = v.len;
-            else if (v.kind == CK::ptr && v.items && v.items->kind == CK::agg) base = v.items->items, len = v.items->len; // *[N]T
-            else if (!need(v, CK::slice, s->span)) return {};
+            auto *pt = dyn_cast<PointerType>(bt);
+            if (v.kind == CK::slice) {
+                base = v.items, len = v.len, room = v.room == no_room ? v.len : v.room;
+            } else if (v.kind == CK::ptr && pt && pt->many) { // [*]T：切多少由 room 定（s.ptr[0..n] 在底子的范围里就行）
+                if (v.room == no_room) {
+                    fail(s->span, "slicing this [*]T at compile time: it isn't known how much memory is behind it");
+                    return {};
+                }
+                base = v.items, len = room = v.room;
+            } else if (v.kind == CK::ptr && v.items && v.items->kind == CK::agg) {
+                base = v.items->items, len = room = v.items->len; // *[N]T
+            } else if (!need(v, CK::slice, s->span)) {
+                return {};
+            }
         }
         CtVal lo = eval(s->lo);
         CtVal hi = s->hi ? eval(s->hi) : mk_int(T.usize(), APInt(64, len));
@@ -558,6 +576,7 @@ private:
         x.kind = CK::slice;
         x.items = base ? base + a : nullptr;
         x.len = b - a;
+        x.room = room - a;
         return x;
     }
 
@@ -763,7 +782,7 @@ private:
             if (!need(v, CK::ptr, c->span)) return {};
             CtVal x;
             x.kind = CK::slice;
-            if (v.items) x.items = v.items->items, x.len = v.items->len;
+            if (v.items) x.items = v.items->items, x.len = x.room = v.items->len;
             return x;
         }
         case hir::CastKind::reinterpret:
@@ -771,8 +790,9 @@ private:
             return v;
         case hir::CastKind::slice_to_const: case hir::CastKind::ptr_cast: case hir::CastKind::error_set: return v;
         case hir::CastKind::closure_ctx: fail(c->span, "an 'Fn' only exists at run time"); return {};
-        case hir::CastKind::slice_ptr: // s.ptr：指着第一个元素的格子（[*]T 的运算编译期不做）
+        case hir::CastKind::slice_ptr: // s.ptr：指着第一个元素的格子，记着底子后面还有几个（再切片、下标时查界）
             if (!need(v, CK::slice, c->span)) return {};
+            if (v.room == no_room) v.room = v.len;
             v.kind = CK::ptr;
             return v;
         }
@@ -871,6 +891,9 @@ private:
         case hir::Intr::panic:
             fail(x->span, "it panics: " + (v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?")));
             return {};
+        case hir::Intr::eval_quota:
+            if (v[0].kind == CK::int_) limit_ = std::max(limit_, v[0].i.getLimitedValue());
+            return mk_void();
         case hir::Intr::compile_error: // comptime { … } 里跑到的 #compile_error：报在它那里（S029）
             if (!failed_ && !quiet_) {
                 D.error("S029", x->span, v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?"));
@@ -1280,6 +1303,7 @@ private:
     const hir::WhileStmt *target_ = nullptr; // break / continue 去哪个循环
     bool break_err_ = false;                 // 这次 break 是贴进来的 inline fn 出错跳出（errdefer 要跑）
     u64 steps_ = 0;
+    u64 limit_ = kStepLimit; // #eval_quota 能提高
     static constexpr unsigned kNewStack = 64u << 20;     // 换的新栈的大小
     uintptr_t stack_base_ = llvm::getStackPointer();      // 这段栈从哪里起算（往低地址长）
     size_t stack_room_ = 128u << 10;                      // 这段栈还能用多少（调用方的栈只用 128 KB）

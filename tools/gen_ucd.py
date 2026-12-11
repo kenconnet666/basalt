@@ -2,9 +2,10 @@
 # 用法：python tools/gen_ucd.py（在仓库根目录跑）；UCD 的文件下载到 basalt-out/ucd-<版本>/（不进 git），生成的表进 git。
 #
 # 表都是小端的二进制，三种格式：
-# - 区间表（gcb / width / ccc）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
+# - 区间表（gcb / width / ccc / gc / script）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
 # - 映射表（decomp / lower / upper / fold）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
+# - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
 # 谚文音节（AC00..D7A3）的分解、组合按算法做，不在表里。
 import os, struct, sys, urllib.request
 
@@ -21,6 +22,7 @@ FILES = {
     'GraphemeBreakTest.txt': 'auxiliary/GraphemeBreakTest.txt',
     'NormalizationTest.txt': 'NormalizationTest.txt',
     'emoji-data.txt': 'emoji/emoji-data.txt',
+    'Scripts.txt': 'Scripts.txt',
 }
 CACHE = os.path.join('basalt-out', f'ucd-{VERSION}')
 OUT = os.path.join('std', 'core', 'text')
@@ -30,6 +32,10 @@ GCB = {'Other': 0, 'CR': 1, 'LF': 2, 'Control': 3, 'Extend': 4, 'ZWJ': 5, 'Regio
        'SpacingMark': 8, 'L': 9, 'V': 10, 'T': 11, 'LV': 12, 'LVT': 13}
 EXT_PICT = 1 << 4
 INCB = {'Consonant': 1 << 5, 'Linker': 2 << 5, 'Extend': 3 << 5}
+
+# 一般类别：值是下面的下标（0 是 Cn，没分配的码点不在表里）；顺序和 std.core.text.Category 一样
+GC = ['Cn', 'Lu', 'Ll', 'Lt', 'Lm', 'Lo', 'Mn', 'Mc', 'Me', 'Nd', 'Nl', 'No', 'Pc', 'Pd', 'Ps', 'Pe', 'Pi', 'Pf', 'Po',
+      'Sm', 'Sc', 'Sk', 'So', 'Zs', 'Zl', 'Zp', 'Cc', 'Cf', 'Cs', 'Co']
 
 
 def fetch():
@@ -201,7 +207,21 @@ def main():
         if f[1] in ('C', 'F'):
             fold[int(f[0], 16)] = [int(x, 16) for x in f[2].split()]
 
+    # 一般类别、文字（正则的 \p{…}、text.category / text.script）
+    gc = {cp: GC.index(f[2]) for cp, f in data.items() if f[2] != 'Cn'}
+    names, script = [], {}
+    for f in lines('Scripts.txt'):
+        if f[1] not in names:
+            names.append(f[1])
+        lo, hi = cp_range(f[0])
+        for c in range(lo, hi + 1):
+            script[c] = names.index(f[1]) + 1
+    with open(os.path.join(OUT, 'script_names.bin'), 'wb') as f:
+        f.write(''.join(name + chr(10) for name in names).encode())
+
     n = {
+        'gc.bin': write_ranges('gc.bin', gc),
+        'script.bin': write_ranges('script.bin', script),
         'gcb.bin': write_ranges('gcb.bin', gcb),
         'width.bin': write_ranges('width.bin', width),
         'ccc.bin': write_ranges('ccc.bin', ccc),
@@ -214,6 +234,7 @@ def main():
         for a, b, c in comp:
             f.write(struct.pack('<III', a, b, c))
     n['comp.bin'] = len(comp)
+    n['script_names.bin'] = len(names)
     for k, v in n.items():
         print(f'{k}: {v} entries, {os.path.getsize(os.path.join(OUT, k))} bytes')
 

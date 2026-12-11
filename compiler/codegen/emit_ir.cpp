@@ -80,7 +80,7 @@ public:
         for (hir::Global *g : P.globals)
             if (g->module == k_) global(g);
         for (hir::Function *f : P.functions)
-            if (f->module == k_ && f->body && !f->comptime_only) {
+            if (f->module == k_ && f->body && !f->comptime_only && !f->body_pending) { // body_pending 还在：只在编译期求值时查过、跑的时候没人用
                 define(f);
                 if (f->is_export && f->c_plan) c_thunk(f, *f->c_plan, f->symbol, llvm::GlobalValue::ExternalLinkage);
             }
@@ -2418,6 +2418,7 @@ private:
             return {};
         }
         case hir::Intr::compile_error: break; // 只在 comptime { … } 里，那里不生成
+        case hir::Intr::eval_quota: break; // 只管编译期求值
         }
         return {};
     }

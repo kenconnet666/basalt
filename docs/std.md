@@ -61,10 +61,10 @@
 | `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
-| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
+| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素切、一般类别和文字 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数借 C 的 printf） | — |
 | `std.core.hash` | rapidhash（默认）、CRC32、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
-| `std.core.regex` | 正则（编译期检查写法、编成状态表；线性时间，不做反向引用和环视） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
+| `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
 | `std.core.fs` / `std.core.path` / `std.core.process` / `std.core.env` | 文件系统、路径、子进程、环境变量、命令行参数（经 `Io`） | 系统 | — |
