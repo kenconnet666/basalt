@@ -1,5 +1,6 @@
 // std.core.regex 按 UTF-8 的码点（std.md 第 5 节）：. 和字符类吃一个码点、\p{…} 的一般类别和文字、\x{…}；
-// 懒 DFA 找位置、有捕获组时 Pike VM 补上分组；DFA 的缓存清太多次时改用 Pike VM，结果一样；compile_static 编译期就编好
+// 懒 DFA 找位置、有捕获组时 Pike VM 补上分组；DFA 的缓存清太多次时改用 Pike VM，结果一样；compile_static 编译期就编好；
+// (?i)（一对一的大小写折叠，管到所在的组结尾）、命名的分组
 // #output: dot true false false
 // #output: range αβγ
 // #output: scripts 世界 Привет 3
@@ -13,6 +14,12 @@
 // #output: errors syntax syntax syntax syntax
 // #output: blowup true 16
 // #output: static ωμέγα 42 true
+// #output: fold true true true false
+// #output: scoped true false true false
+// #output: negfold false false true
+// #output: named bob example.org true
+// #output: named errors syntax syntax syntax syntax
+// #output: static named HÉLLO
 // #release
 import std.core.io;
 import std.core.mem;
@@ -124,4 +131,28 @@ pub fn main() !void {
     const id = "id: ωμέγα-42!";
     const sm = st.find(id) orelse return error.no_match;
     io.println($"static {sm.group(id, 1) orelse "?"} {sm.group(id, 2) orelse "?"} {st.is_match("α-1")}");
+
+    // (?i)：一对一的大小写折叠（k 也认开尔文符号 U+212A，σ 也认 ς Σ），字符类、取反的也一样；只管到所在的组结尾
+    var ci = try regex.compile(a, "(?i)straße|k[a-c]+|σ");
+    defer ci.deinit();
+    io.println($"fold {ci.matches("STRAßE")} {ci.matches("\u{212A}ABC")} {ci.matches("ς")} {ci.matches("STRASSE")}");
+    var part = try regex.compile(a, "a(?i:b)c|x(?i)y");
+    defer part.deinit();
+    io.println($"scoped {part.matches("aBc")} {part.matches("ABc")} {part.matches("xY")} {part.matches("XY")}");
+    var negc = try regex.compile(a, "(?i)[^k]");
+    defer negc.deinit();
+    io.println($"negfold {negc.matches("K")} {negc.matches("\u{212A}")} {negc.matches("j")}");
+
+    // 命名的分组：(?P<name> ) 和 (?<name> )；名字重了、(?<= 是写法错
+    var named = try regex.compile(a, "(?P<user>[a-z]+)@(?<host>[a-z.]+)");
+    defer named.deinit();
+    const contact = "mail bob@example.org now";
+    const nm = named.find(contact) orelse return error.no_match;
+    io.println($"named {nm.group(contact, named.group_index("user").?) orelse "?"} {nm.group(contact, named.group_index("host").?) orelse "?"} {named.group_index("nope") == null}");
+    io.println($"named errors {err_name("(?<a>x)(?<a>y)")} {err_name("(?<=a)b")} {err_name("(?<1x>a)")} {err_name("(?i")}");
+    var sn = try regex.compile_static(a, "(?i)(?<word>héllo)");
+    defer sn.deinit();
+    const hi = "say HÉLLO";
+    const snm = sn.find(hi) orelse return error.no_match;
+    io.println($"static named {snm.group(hi, sn.group_index("word").?) orelse "?"}");
 }

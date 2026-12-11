@@ -580,3 +580,52 @@ pub fn eql_fold(x: []const u8, y: []const u8) bool {
         if (a.? != b.?) return false;
     }
 }
+
+// ---------------------------------------------------------------- 简单折叠（正则的 (?i)）
+
+// 一对一的大小写折叠（CaseFolding 的 C；ß 这类折成几个字的不算，同 RE2 的 (?i)）
+pub fn simple_fold(cp: u32) u32 {
+    if (cp < 0x80) return if (cp >= 'A' and cp <= 'Z') cp + 32 else cp;
+    if (map_lookup(fold_table, cp)) |seq| {
+        if (seq.len == 1) return seq.at(0);
+    }
+    return cp;
+}
+
+// 一对一折叠的每一对（从、到）：先 A～Z → a～z，再是表里的
+pub const FoldPairs = struct {
+    i: usize = 0,
+
+    pub fn next(self: *FoldPairs) ?[2]u32 {
+        while (true) {
+            const k = self.i;
+            self.i += 1;
+            if (k < 26) return .{ 'A' + (k as u32), 'a' + (k as u32) };
+            const e = k - 26;
+            if (e >= u32_at(fold_table, 0) as usize) return null;
+            const v = u32_at(fold_table, 4 + e * 8 + 4);
+            if (v & 0xFF != 1) continue;
+            const n = u32_at(fold_table, 0) as usize;
+            return .{ u32_at(fold_table, 4 + e * 8), u32_at(fold_table, 4 + n * 8 + ((v >> 8) as usize) * 4) };
+        }
+    }
+};
+
+pub fn fold_pairs() FoldPairs {
+    return .{};
+}
+
+// 和 cp 折叠成同一个码点的都放进 out（含 cp 自己，k → k K K（开尔文））；给出个数（最多 8 个，Unicode 里一组最多 4 个）
+pub fn case_orbit(cp: u32, out: *[8]u32) usize {
+    const target = simple_fold(cp);
+    var n: usize = 1;
+    out[0] = target;
+    var it = fold_pairs();
+    while (it.next()) |pair| {
+        if (pair[1] == target and n < out.len) {
+            out[n] = pair[0];
+            n += 1;
+        }
+    }
+    return n;
+}

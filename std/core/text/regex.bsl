@@ -7,7 +7,9 @@
 
 写法（按 UTF-8 的码点，同 RE2）：字面（含非 ASCII 的）、.（除了 \n 的任何码点）、[abc] [^a-z] [α-ω]、
 \d \w \s \D \W \S（只算 ASCII，同 RE2；[] 里也能写）、\p{L} \p{Lu} \pL \p{Greek} \p{Any} \P{…}（一般类别、文字的名字，[] 里也行）、
-\x{1F600} \xHH、\n \t \r、\. 这样的标点转义、* + ? {m} {m,} {m,n}（贪婪；后面跟 ? 是懒的）、|、( )（捕获）、(?: )、^ $、\b（ASCII 的单词边界）。
+\x{1F600} \xHH、\n \t \r、\. 这样的标点转义、* + ? {m} {m,} {m,n}（贪婪；后面跟 ? 是懒的）、|、( )（捕获）、(?: )、^ $、\b（ASCII 的单词边界）、
+命名的分组 (?P<name> ) / (?<name> )（re.group_index("name") 给出第几组）、不分大小写 (?i)（管到所在的组结尾）/ (?-i) / (?i: )。
+(?i) 按 Unicode 的一对一大小写折叠（同 RE2：k 也认 K 和 开尔文符号 K，ß 这类折成几个字的不算），字符类、\p{…} 也一样。
 匹配取最左、优先级最高的（同 Perl）；. 和字符类只认合法的 UTF-8。
 怎么跑：解析成语法树，编成按字节走的 NFA 指令，正着、倒着各一份（字符类按 UTF-8 拆成字节区间的序列、插进前缀树，相同的末字节共用）。
 find 先用懒 DFA（状态是还活着的指令的有序列表，用到才建，转移缓存起来）往前找到匹配的结尾，再用倒着那份的 DFA 往回找开头，
@@ -15,7 +17,6 @@ find 先用懒 DFA（状态是还活着的指令的有序列表，用到才建�
 边界：写法错返回 error.syntax，编出来超过 10 万条指令返回 error.too_big；{m,n} 的 n 最多 1000；
 Regex 里放着跑的时候用的内存（DFA 的缓存会长，用 compile 给的分配器），同一个 Regex 不要几个线程同时用。
 写法是常量时用 compile_static：编译期就编好（写法错是编译错误，指到字面量里那个字节），程序是常量数组，跑的时候只分配匹配用的内存。
-还没做：不分大小写 (?i)、命名的分组。
 *//
 
 import std.core.collections;
@@ -92,6 +93,7 @@ pub const Regex = struct {
     classes: []const Class,
     owned: bool, // 程序是 compile 分配的（compile_static 的是常量）
     groups: usize, // 含第 0 组
+    names: []const GroupName, // 命名的分组
     fwd: Dfa, // 找结尾：碰到 match 丢掉优先级更低的
     all: Dfa, // 整串匹配：全留着
     rev: Dfa, // 倒着找开头：全留着、取最远的
@@ -116,9 +118,19 @@ pub const Regex = struct {
             mem.free(a, self.prog);
             mem.free(a, self.rprog);
             mem.free(a, self.classes);
+            for (self.names) |n| mem.free(a, n.name);
+            mem.free(a, self.names);
         }
         mem.free(a, self.ints);
         mem.free(a, self.slots);
+    }
+
+    // 命名的分组是第几组（m.group(s, i) 用）；没有这个名字是 null
+    pub fn group_index(self: *const Regex, name: []const u8) ?usize {
+        for (self.names) |n| {
+            if (n.name == name) return n.index as usize;
+        }
+        return null;
     }
 
     // 整个 s 都匹配吗（只认从开头到结尾的匹配：`a|ab` 对 "ab" 是 true）
@@ -269,7 +281,17 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
     errdefer mem.free(a, rprog);
     const classes = try b.classes.to_owned();
     errdefer mem.free(a, classes);
-    return from_program(a, prog, rprog, classes, b.parser.groups + 1, true);
+    const names = try mem.alloc(a, GroupName, b.parser.names.len());
+    var copied: usize = 0;
+    errdefer {
+        for (names[0..copied]) |n| mem.free(a, n.name);
+        mem.free(a, names);
+    }
+    for (b.parser.names.items, 0..) |n, i| {
+        names[i] = .{ .name = try mem.dupe(a, u8, n.name), .index = n.index };
+        copied += 1;
+    }
+    return from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
 }
 
 //*
@@ -279,7 +301,7 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
 pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) mem.Error!Regex {
     const sp = comptime static_program(pattern);
     if (sp.bad_at != none) #compile_error_at(pattern, sp.bad_at, if (sp.too_big) "regex: too big to compile at compile time (use regex.compile)" else "regex: bad pattern here");
-    return from_program(a, sp.prog, sp.rprog, sp.classes, sp.groups, false) catch return error.out_of_memory;
+    return from_program(a, sp.prog, sp.rprog, sp.classes, sp.names, sp.groups, false) catch return error.out_of_memory;
 }
 
 // 编译期编好的程序（compile_static 用）；写法错时 bad_at 是出错的字节
@@ -287,6 +309,7 @@ const Static = struct {
     prog: []const Inst,
     rprog: []const Inst,
     classes: []const Class,
+    names: []const GroupName,
     groups: u32,
     bad_at: usize,
     too_big: bool,
@@ -301,6 +324,7 @@ fn static_program(pattern: []const u8) Static {
     var scratch: [256]u32 = undefined;
     var tmp: [4096]Range = undefined;
     var set: [4096]Range = undefined;
+    var names: [64]GroupName = undefined;
     var prog: [8192]Inst = undefined;
     var rprog: [8192]Inst = undefined;
     var classes: [64]Class = undefined;
@@ -309,7 +333,7 @@ fn static_program(pattern: []const u8) Static {
     // 这里的 Vec 都是 fixed 的（借上面栈上的数组，不归它放），结果直接拿 items：不用 deinit
     @allow(.deinit)
     var b = Builder{
-        .parser = .{ .p = pattern, .nodes = Vec(Node).fixed(nodes[0..]), .kids = Vec(u32).fixed(kids[0..]), .ranges = Vec(Range).fixed(ranges[0..]), .scratch = Vec(u32).fixed(scratch[0..]), .tmp = Vec(Range).fixed(tmp[0..]), .set = Vec(Range).fixed(set[0..]) },
+        .parser = .{ .p = pattern, .nodes = Vec(Node).fixed(nodes[0..]), .kids = Vec(u32).fixed(kids[0..]), .ranges = Vec(Range).fixed(ranges[0..]), .scratch = Vec(u32).fixed(scratch[0..]), .tmp = Vec(Range).fixed(tmp[0..]), .set = Vec(Range).fixed(set[0..]), .names = Vec(GroupName).fixed(names[0..]) },
         .prog = Vec(Inst).fixed(prog[0..]),
         .rprog = Vec(Inst).fixed(rprog[0..]),
         .classes = Vec(Class).fixed(classes[0..]),
@@ -318,13 +342,13 @@ fn static_program(pattern: []const u8) Static {
     };
     b.build(pattern) catch |e| {
         const at = if (b.parser.i < pattern.len) b.parser.i else if (pattern.len > 0) pattern.len - 1 else 0;
-        return .{ .prog = &.{}, .rprog = &.{}, .classes = &.{}, .groups = 0, .bad_at = at, .too_big = e == error.too_big };
+        return .{ .prog = &.{}, .rprog = &.{}, .classes = &.{}, .names = &.{}, .groups = 0, .bad_at = at, .too_big = e == error.too_big };
     };
-    return .{ .prog = b.prog.items, .rprog = b.rprog.items, .classes = b.classes.items, .groups = b.parser.groups + 1, .bad_at = none, .too_big = false };
+    return .{ .prog = b.prog.items, .rprog = b.rprog.items, .classes = b.classes.items, .names = b.parser.names.items, .groups = b.parser.groups + 1, .bad_at = none, .too_big = false };
 }
 
 // 编好的程序 → Regex：分配 Pike VM 用的内存（两块：u32 的线程表 / 标记 / 栈，usize 的槽，再切成各部分）
-fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, ngroups: u32, owned: bool) Error!Regex {
+fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName, ngroups: u32, owned: bool) Error!Regex {
     const n = prog.len;
     const groups = ngroups as usize;
     const ns = 2 * groups;
@@ -338,6 +362,7 @@ fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, class
         .classes = classes,
         .owned = owned,
         .groups = groups,
+        .names = names,
         .fwd = Dfa.init(prog, classes, true),
         .all = Dfa.init(prog, classes, false),
         .rev = Dfa.init(rprog, classes, false),
@@ -436,7 +461,7 @@ const Builder = struct {
 
     fn init(a: mem.Allocator) Builder {
         return .{
-            .parser = .{ .p = "", .nodes = .{ .a = a }, .kids = .{ .a = a }, .ranges = .{ .a = a }, .scratch = .{ .a = a }, .tmp = .{ .a = a }, .set = .{ .a = a } },
+            .parser = .{ .p = "", .nodes = .{ .a = a }, .kids = .{ .a = a }, .ranges = .{ .a = a }, .scratch = .{ .a = a }, .tmp = .{ .a = a }, .set = .{ .a = a }, .names = .{ .a = a } },
             .prog = .{ .a = a },
             .rprog = .{ .a = a },
             .classes = .{ .a = a },
@@ -491,6 +516,8 @@ const Parser = struct {
     scratch: Vec(u32), // 正在解析的各层的子节点（一层解析完搬进 kids）
     tmp: Vec(Range), // 正在解析的字符类的区间
     set: Vec(Range), // \p{…} 查出来的区间（取反前）
+    names: Vec(GroupName), // 命名的分组（名字指着写法）
+    fold: bool = false, // (?i)：字面、字符类按大小写折叠
 
     fn deinit(self: *Parser) void {
         self.nodes.deinit();
@@ -499,6 +526,7 @@ const Parser = struct {
         self.scratch.deinit();
         self.tmp.deinit();
         self.set.deinit();
+        self.names.deinit();
     }
 
     fn node(self: *Parser, n: Node) Error!u32 {
@@ -606,13 +634,44 @@ const Parser = struct {
         if (c == '(') {
             self.i += 1;
             var g: u32 = 0;
-            if (self.i + 1 < self.p.len and self.p[self.i] == '?' and self.p[self.i + 1] == ':') {
-                self.i += 2;
+            const outer = self.fold; // 组里的 (?i) 只管到组的结尾
+            if (self.i < self.p.len and self.p[self.i] == '?') {
+                self.i += 1;
+                if (try self.group_name()) |name| {
+                    self.groups += 1;
+                    g = self.groups;
+                    try self.names.push(.{ .name = name, .index = g });
+                } else {
+                    // (?:  (?i)  (?-i)  (?i:  (?-i:
+                    var on = true;
+                    var any = false;
+                    var fold = self.fold;
+                    while (self.i < self.p.len and (self.p[self.i] == 'i' or self.p[self.i] == '-')) : (self.i += 1) {
+                        if (self.p[self.i] == '-') {
+                            if (!on) return error.syntax;
+                            on = false;
+                        } else {
+                            fold = on;
+                            any = true;
+                        }
+                    }
+                    if (self.i >= self.p.len) return error.syntax;
+                    if (self.p[self.i] == ')') { // (?i)：管到所在的组结尾
+                        if (!any) return error.syntax;
+                        self.i += 1;
+                        self.fold = fold;
+                        return self.node(.{ .kind = .empty });
+                    }
+                    if (self.p[self.i] != ':') return error.syntax;
+                    self.i += 1;
+                    self.fold = fold;
+                }
             } else {
                 self.groups += 1;
                 g = self.groups;
             }
             const inner = try self.alt();
+            self.fold = outer;
             if (self.i >= self.p.len or self.p[self.i] != ')') return error.syntax;
             self.i += 1;
             return self.node(.{ .kind = .group, .a = inner, .b = g });
@@ -630,8 +689,38 @@ const Parser = struct {
         if (c == '[') return self.bracket();
         if (c == '\\') return self.escape();
         self.i -= 1;
-        const cp = try self.next_cp();
+        return self.lit(try self.next_cp());
+    }
+
+    // 字面：(?i) 时换成和它折叠成同一个的那几个
+    fn lit(self: *Parser, cp: u32) Error!u32 {
+        if (self.fold) {
+            var buf: [8]u32 = undefined;
+            const n = text.case_orbit(cp, &buf);
+            if (n > 1) {
+                self.tmp.truncate(0);
+                for (buf[0..n]) |x| try self.tmp.push(.{ .lo = x, .hi = x });
+                return self.class_from_tmp(false);
+            }
+        }
         return self.node(.{ .kind = .lit, .a = cp });
+    }
+
+    // (?P<name> 或 (?<name>：给出名字；不是这两种时什么都没读、给 null（(?<= (?<! 这类环视不支持，是写法错）
+    fn group_name(self: *Parser) Error!?[]const u8 {
+        var j = self.i;
+        if (j < self.p.len and self.p[j] == 'P') j += 1;
+        if (j >= self.p.len or self.p[j] != '<') return null;
+        j += 1;
+        const start = j;
+        while (j < self.p.len and is_word(self.p[j])) : (j += 1) {}
+        if (j == start or j >= self.p.len or self.p[j] != '>' or (self.p[start] >= '0' and self.p[start] <= '9')) return error.syntax;
+        const name = self.p[start..j];
+        for (self.names.items) |n| {
+            if (n.name == name) return error.syntax; // 重名
+        }
+        self.i = j + 1;
+        return name;
     }
 
     fn next_cp(self: *Parser) Error!u32 {
@@ -650,8 +739,7 @@ const Parser = struct {
         }
         self.tmp.truncate(0);
         if (try self.class_escape()) return self.class_from_tmp(false);
-        const cp = try self.char_escape();
-        return self.node(.{ .kind = .lit, .a = cp });
+        return self.lit(try self.char_escape());
     }
 
     // \d \w \s（只算 ASCII）、大写的反面、\p{…} \P{…}：区间加进 tmp；不是这些返回 false（什么都没读）
@@ -800,8 +888,8 @@ const Parser = struct {
         return self.class_from_tmp(neg);
     }
 
-    // tmp 里的区间排好、合并（neg 时取反）放进 ranges，出一个 class 节点
-    fn class_from_tmp(self: *Parser, neg: bool) Error!u32 {
+    // tmp 的区间排好、相邻的合并，tmp 只留合并后的；给出段数
+    fn merge_tmp(self: *Parser) usize {
         sort_ranges(self.tmp.items);
         var n: usize = 0;
         for (self.tmp.items) |r| {
@@ -812,11 +900,47 @@ const Parser = struct {
                 n += 1;
             }
         }
+        self.tmp.truncate(n);
+        return n;
+    }
+
+    // tmp 里的区间排好、合并（(?i) 时加上折叠成同一个的，neg 时再取反）放进 ranges，出一个 class 节点
+    fn class_from_tmp(self: *Parser, neg: bool) Error!u32 {
+        var n = self.merge_tmp();
+        if (self.fold) {
+            // 两遍：[K] 第一遍加进 k，第二遍才加得进同样折成 k 的开尔文符号
+            for (0..2) |_| {
+                var it = text.fold_pairs();
+                while (it.next()) |pr| {
+                    const from_in = in_ranges(self.tmp.items[0..n], pr[0]);
+                    const to_in = in_ranges(self.tmp.items[0..n], pr[1]);
+                    if (from_in != to_in) {
+                        const x = if (from_in) pr[1] else pr[0];
+                        try self.tmp.push(.{ .lo = x, .hi = x });
+                    }
+                }
+                n = self.merge_tmp();
+            }
+        }
         const at = self.ranges.len() as u32;
         if (neg) try push_complement(self.tmp.items[0..n], &self.ranges) else try self.ranges.append(self.tmp.items[0..n]);
         return self.node(.{ .kind = .class, .a = at, .b = self.ranges.len() as u32 - at });
     }
 };
+
+// 排好的区间里有没有 cp
+fn in_ranges(rs: []const Range, cp: u32) bool {
+    var lo: usize = 0;
+    var hi = rs.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (cp < rs[mid].lo) hi = mid else if (cp > rs[mid].hi) lo = mid + 1 else return true;
+    }
+    return false;
+}
+
+// 命名的分组：名字和第几组
+const GroupName = struct { name: []const u8, index: u32 };
 
 // 按 lo 排（插入排序：不分配、编译期也能跑；字符类的区间大多已经排好）
 fn sort_ranges(rs: []Range) void {
