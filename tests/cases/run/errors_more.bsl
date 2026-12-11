@@ -13,7 +13,7 @@
 import std.io;
 
 const ParseError = error{ empty, too_long };
-const IoError = error{ closed };
+const IoError = error{closed};
 const Point = struct { x: i32, y: i32 };
 
 fn check_len(s: []const u8) ParseError!usize {

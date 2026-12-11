@@ -2,8 +2,8 @@
 // #exit: 101
 // #output: panic: index 3 is out of bounds for length 3
 // #output: at tests/cases/run/_modules/geo.bsl:25
-// #output: #0 module_panic._modules.geo.at  
-// #output: #1 module_panic.main  
+// #output: #0 module_panic._modules.geo.at
+// #output: #1 module_panic.main
 // #output: module_panic.bsl:13
 import ._modules.geo;
 

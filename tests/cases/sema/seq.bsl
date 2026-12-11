@@ -21,7 +21,7 @@ const Holder(T: type) = struct {
 
 pub fn main() void {
     const xs = [_]u32{ 1, 2, 3 };
-    const names = [_][]const u8{ "a" };
+    const names = [_][]const u8{"a"};
     _ = seq.items(xs[0..]).chain(seq.items(names[0..])).count(); // #error(S029): seq.chain: both sides give the same type, found u32 and []const u8
     const h = Holder(u32){ .x = 1 };
     _ = h.get();

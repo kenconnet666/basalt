@@ -101,7 +101,7 @@ pub const List(T: type) = struct {
     pub fn remove(self: *Self, i: usize) T {
         const x = self.items[i];
         const n = self.items.len;
-        for (i..n - 1) |k| self.items[k] = self.items[k + 1];
+        for (i .. n - 1) |k| self.items[k] = self.items[k + 1];
         self.items = self.items[0 .. n - 1];
         return x;
     }

@@ -45,7 +45,7 @@ const Icon = struct {
 
 const Button = struct {
     base: Widget @delegate(Layoutable),
-    icon: Icon @delegate(.{ .set_tint }),
+    icon: Icon @delegate(.{.set_tint}),
     label: []const u8,
 
     pub fn resize(self: *Button, w: f32, h: f32) void { // 自己写了：不生成，转发的是这个

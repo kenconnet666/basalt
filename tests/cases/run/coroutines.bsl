@@ -33,13 +33,13 @@ fn inner(k: u32) co.Error!void {
 
 // 协程里 resume 别的协程：别的让出时回到这里，不是回到最外面
 fn outer() co.Error!u32 {
-    var c = co.spawn(.{}, inner, .{ 1 as u32 }) catch unreachable;
+    var c = co.spawn(.{}, inner, .{1 as u32}) catch unreachable;
     defer c.deinit();
     io.print(" outer");
     c.resume();
     try co.yield_now();
     io.print(" outer");
-    var d = co.spawn(.{}, inner, .{ 2 as u32 }) catch unreachable;
+    var d = co.spawn(.{}, inner, .{2 as u32}) catch unreachable;
     defer d.deinit();
     d.resume();
     d.resume();

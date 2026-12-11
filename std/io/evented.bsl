@@ -187,7 +187,7 @@ pub const Evented = struct {
                 if (GetLastError() == 258) return; // WAIT_TIMEOUT
                 #panic("io.Evented: GetQueuedCompletionStatusEx failed");
             }
-            for (entries[0..(n as usize)]) |e| {
+            for (entries[0 .. (n as usize)]) |e| {
                 const op = e.overlapped.? as *WinOp;
                 op.status = e.internal as u32;
                 op.bytes = e.bytes;

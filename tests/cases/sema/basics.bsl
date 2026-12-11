@@ -26,7 +26,7 @@ fn ok_paths(a: i32) i32 {
 fn names(p: P, xs: []const i32) void {
     _ = nope; // #error(S001): unknown name 'nope'
     _ = p.z; // #error(S012): has no field 'z'
-    _ = p.get(); 
+    _ = p.get();
     const q = P{ .x = 1 };
     q.set(2); // #error(S009): changes self
     var r = P{ .y = 1 }; // #error(S002): missing field 'x'

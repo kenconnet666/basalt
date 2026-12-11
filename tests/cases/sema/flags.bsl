@@ -18,7 +18,7 @@ fn use(v: Valued, s: Signed, k: Many) void {
     _ = v;
     _ = s;
     _ = k;
-    const fixed: Mods = .{ .shift };
+    const fixed: Mods = .{.shift};
     fixed.alt = true; // #error(S009): can't assign to a constant
     var m: Mods = .{ .ctrl, 1 }; // #error(S002): a flags literal lists members
     m.ctrl += true; // #error(S002): a flag is a bool: set it with '='

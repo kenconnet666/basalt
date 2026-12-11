@@ -38,10 +38,10 @@ fn edit_distance(a: []const u32, b: []const u32) !usize {
     defer mem.free(al, prev);
     var cur = try mem.alloc(al, usize, b.len + 1);
     defer mem.free(al, cur);
-    for (0..b.len + 1) |j| prev[j] = j;
-    for (1..a.len + 1) |i| {
+    for (0 .. b.len + 1) |j| prev[j] = j;
+    for (1 .. a.len + 1) |i| {
         cur[0] = i;
-        for (1..b.len + 1) |j| cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] else #min(prev[j], cur[j - 1]) + 1;
+        for (1 .. b.len + 1) |j| cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] else #min(prev[j], cur[j - 1]) + 1;
         const t = prev;
         prev = cur;
         cur = t;
@@ -67,10 +67,10 @@ test "随机序列上 Myers 最短、histogram 正确" {
     for (0..400) |_| {
         var a: List(u32) = .{};
         defer a.deinit(al);
-        for (0..rng.next() % 60) |_| try a.push(al, rng.next() % 8);
+        for (0 .. rng.next() % 60) |_| try a.push(al, rng.next() % 8);
         var b = try a.clone(al);
         defer b.deinit(al);
-        for (0..rng.next() % 6) |_| { // 在 a 上做几处增删改
+        for (0 .. rng.next() % 6) |_| { // 在 a 上做几处增删改
             const at: usize = if (b.len() == 0) 0 else rng.next() % (b.len() as u32);
             const op = rng.next() % 3;
             if (op == 0) {

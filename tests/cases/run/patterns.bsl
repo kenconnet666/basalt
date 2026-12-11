@@ -1,7 +1,7 @@
 // switch 的守卫和解构、字符串 switch、元组上 switch（逐个元素匹配、按位置捕获载荷）、块的值（syntax.md 第 7、11 节）
 // #output: square small big rect none
 // #output: inner 3 4 z 9
-// #output: run run build ? 
+// #output: run run build ?
 // #output: sum 21 swapped 2 1
 // #output: block 30 neg -1
 // #output: guard 1 2 3

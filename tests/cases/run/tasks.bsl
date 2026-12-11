@@ -11,7 +11,7 @@ import std.atomic;
 
 fn sum_to(n: u64) u64 {
     var s: u64 = 0;
-    for (0..n + 1) |i| s += i;
+    for (0 .. n + 1) |i| s += i;
     return s;
 }
 
