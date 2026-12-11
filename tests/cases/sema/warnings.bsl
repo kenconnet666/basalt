@@ -40,7 +40,19 @@ fn forever() u32 {
     while (true) {}
 }
 
-// 有 deinit 的局部变量：没 scope、没 defer x.deinit()、也没交出去时警告（S106）
+// 只经 orelse break 出循环：后面的 return 走得到（不报 S104）
+fn first_none(xs: []const ?u32) u32 {
+    var i: usize = 0;
+    var sum: u32 = 0;
+    while (true) : (i += 1) {
+        if (i >= xs.len) return sum;
+        const x = xs[i] orelse break;
+        sum += x;
+    }
+    return sum;
+}
+
+// 有 deinit 的局部变量：没 defer x.deinit()、也没交出去时警告（S106）
 const Buffer = struct {
     len: u32,
 

@@ -515,7 +515,13 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
     errdefer out.deinit(a);
     try out.ensure_capacity(a, s.len);
     var it = chars(s);
-    while (it.next()) |cp| {
+    while (true) {
+        const start = it.pos;
+        const cp = it.next() orelse break;
+        if (cp == 0x3A3 and t.ptr == lower_table.ptr and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
+            try push_utf8(a, &out, 0x3C2);
+            continue;
+        }
         if (cp < 0x80) {
             const b = cp as u8;
             try out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b);
@@ -528,7 +534,41 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
     return out.to_owned_slice(a);
 }
 
-// 小写（完整的映射：一个字可能变几个，İ → i̇）；新分配的一份
+// Unicode 的 Final_Sigma（SpecialCasing.txt）：前面（跳过不管大小写的）是有大小写的字母、后面（同样跳过）不是
+fn final_sigma(s: []const u8, start: usize, end: usize) bool {
+    var i = start;
+    var cased_before = false;
+    while (i > 0) {
+        var j = i - 1;
+        while (j > 0 and s[j] & 0xC0 == 0x80) j -= 1; // 往回找码点的开头
+        const cp = decode(s[j..]).cp;
+        i = j;
+        if (case_ignorable(cp)) continue;
+        cased_before = cased(cp);
+        break;
+    }
+    if (!cased_before) return false;
+    var it = Chars{ .s = s, .pos = end };
+    while (it.next()) |cp| {
+        if (case_ignorable(cp)) continue;
+        return !cased(cp);
+    }
+    return true;
+}
+
+fn cased(cp: u32) bool {
+    const c = category(cp);
+    return c == .lu or c == .ll or c == .lt;
+}
+
+// 不管大小写的（近似 Case_Ignorable：组合记号、格式字符、修饰字母和符号、撇号和几个点）
+fn case_ignorable(cp: u32) bool {
+    if (cp == '\'' or cp == '.' or cp == ':' or cp == 0xB7 or cp == 0x2019) return true;
+    const c = category(cp);
+    return c == .mn or c == .me or c == .cf or c == .lm or c == .sk;
+}
+
+// 小写（完整的映射：一个字可能变几个，İ → i̇；词尾的 Σ 变 ς）；新分配的一份
 pub fn to_lower(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     return map_case(a, s, lower_table, 'A', 'Z', 32);
 }

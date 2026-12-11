@@ -3,6 +3,7 @@
 // #output: graphemes 7: é | 👨‍👩‍👧 | 🇨🇳 | 🇺🇸 | क्ष | CRLF | a
 // #output: nfc 2 3 nfd 18 6 hangul true
 // #output: case STRASSE İ→i̇ 3 fold true true false
+// #output: sigma οδος σας σ σ'ς
 // #output: width 4 1 2
 import std.core.io;
 import std.core.mem;
@@ -39,6 +40,12 @@ pub fn main() !void {
     const f2 = text.eql_fold("\u{3A3}\u{391}\u{3A3}", "\u{3C3}\u{3B1}\u{3C2}"); // ΣΑΣ / σας
     const f3 = text.eql_fold("abc", "abd");
     io.println($"case {up} \u{130}→{low} {low.len} fold {f1} {f2} {f3}");
+    // 词尾的 Σ 小写是 ς（前面有字母、后面没有），单独的、词中间的是 σ；撇号不算断开
+    const sg = try text.to_lower(a, "\u{39F}\u{394}\u{39F}\u{3A3} \u{3A3}\u{391}\u{3A3} \u{3A3}");
+    defer mem.free(a, sg);
+    const ap = try text.to_lower(a, "\u{3A3}'\u{3A3}");
+    defer mem.free(a, ap);
+    io.println($"sigma {sg} {ap}");
 
     io.println($"width {text.width("\u{4E2D}a\u{301}b")} {text.char_width(0x301) + 1} {text.char_width(0x1F600)}");
 }
