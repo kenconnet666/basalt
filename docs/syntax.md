@@ -690,12 +690,15 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
 | `#transpose(m)` | `shufflevector` |
 | `#identity(M4)` | 常量 |
 | `#load(M, xs)` / `#store(ys, m)` | 同向量的 `#load` / `#store`（按列主序连着的） |
+| `#load(M, xs, .{ .stride = n })` / `#store(ys, m, .{ .stride = n })` | 带步长：一列 R 个连着，列和列隔 n 个分量（n ≥ R；从行主序的、大缓冲里的子矩阵读写，同 `llvm.matrix.column.major.load` 的 stride）；编译期就知道的 n 现在查，debug 档查 n 和切片够不够长（第十批） |
 | `m[r, c]` | 取 / 改一个元素（第 `c * R + r` 个分量）；常量编译期查，运行时的行、列 debug 档各查各的 |
 | `m as #Vector(16, f32)` | 分量一样、个数一样的矩阵和向量互转（表示一样） |
 
 - 行数、列数是编译期的整数；乘法的尺寸对不上是编译错误；矩阵不比较（转成 `#Vector` 再比）。调试器里矩阵是 `[C][R]` 的数组（一列一组）。
 - 自己定的（第六批）：不生成 `llvm.matrix.*`，乘法和转置在生成时就拆成向量指令（同 LowerMatrixIntrinsics 的拆法）——那个 pass 只在进程级的 `-enable-matrix` 开着时进流水线，
-  常驻进程里不动全局的开关；4×4 以内的矩阵 SLP / instcombine 收拾得很干净。带步长的读写（`.{ .stride = n }`）以后做。
+  常驻进程里不动全局的开关；4×4 以内的矩阵 SLP / instcombine 收拾得很干净。带步长的读写经一块临时内存逐列拷（SROA 折掉，第十批）。
+- 矩阵按值过 C 不做（第十批自己定的）：clang 的 `matrix_type` 是扩展、要 `-fenable-matrix`，GCC / MSVC 没有，C 的库都收 `float[16]` 的指针或者结构体；
+  basalt 这边传 `&m`（`*[16]f32`、按列主序）或者包进 `extern struct`。
 - 求逆、行列式、投影矩阵这些在 `std.core.math` 里（普通函数）。
 
 ## 7. 枚举和带标签的联合
@@ -1237,7 +1240,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#expect(x, v)` / `#expect(x, v, p)` | `x` 多半是 `v`（可以给概率）；`#likely` / `#unlikely` 是它的简写 | `llvm.expect` / `expect.with.probability` |
 | `#is_constant(x)` | 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） | `llvm.is.constant` |
 | `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取（只是提示；p 是指针，选项都可以不写：默认读、locality 3） | `llvm.prefetch` |
-| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer / scope 的释放；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了） | `musttail`（C 保证不了） |
+| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer / scope 的释放；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了）。也能经 `*fn`（分派表 `return #tail ops[op](vm, pc)`，第十批）：参数和返回值只能是 32 / 64 位的整数、浮点、指针、底下是这些的枚举——C 和 basalt 传法一样，普通函数当 `*fn` 时不套转接函数；`Fn` 不行（调它先传上下文，原型对不上） | `musttail`（C 保证不了） |
 | `#return_address()` / `#frame_address()` | 返回地址 / 帧地址 | `llvm.returnaddress` / `frameaddress` |
 | `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
 | `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |

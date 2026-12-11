@@ -637,6 +637,8 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
         } else if (s && s->kind == Symbol::Kind::type) {
             D.error("S011", callee->span, "'" + id->name + "' is a type; initialize it with '" + id->name + "{ … }'");
             return error_expr(n->span);
+        } else if (s && s->kind == Symbol::Kind::global) {
+            return call_value(check(callee, nullptr), n); // 全局的 *fn / Fn（分派表这类）：调它的值
         } else if (!s) {
             // 类型里的函数：在它的方法里直接写名字（同 Self.mask(i)，参数全写）
             if ((fn = method_of(cur_struct_, id->name))) goto have_fn;

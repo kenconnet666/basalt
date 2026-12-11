@@ -470,6 +470,7 @@ struct CallValue : ExprOf<EK::call_value> {
     Expr *callee;
     FnType *lowered;
     bool closure;
+    bool tail = false; // return #tail p(x)：经 *fn 的保证尾调用
     std::vector<Expr *> args;
     CallValue(Type *t, Span s, Expr *c, FnType *l, bool cl, std::vector<Expr *> a) : ExprOf(t, s), callee(c), lowered(l), closure(cl), args(std::move(a)) {}
 };

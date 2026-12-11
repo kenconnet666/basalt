@@ -522,7 +522,10 @@ hir::Stmt *Checker::branch(const Node *n) {
 
 // return #tail f(x)（syntax.md 第 11 节，llvm.md 第 1 节）：保证尾调用，生成 musttail。LLVM 要调用方和被调的原型一样、被调的不碰调用方的栈，
 // 所以（自己定的）：直接调一个函数、参数和返回值的类型和这个函数的一样、都不是放在内存里传的（结构体、数组按地址传，地址指着调用方的栈）、
-// 这时没有要跑的 defer / scope 的释放、不在 inline fn 贴进来的体里。对不上都是编译错误（S011）；实参里取局部变量的地址是错的（查不全，文档写着）
+// 这时没有要跑的 defer / scope 的释放、不在 inline fn 贴进来的体里。对不上都是编译错误（S011）；实参里取局部变量的地址是错的（查不全，文档写着）。
+// 经 *fn 也行（解释器的分派表）：*fn 照 C 的约定调，参数和返回值只能是 C 和 basalt 传法一样的标量（32 / 64 位的整数、浮点、指针、
+// 底下是 32 / 64 位整数的枚举）——两边的原型才一样，普通函数当 *fn 时也不用转接（转接函数里那次调用不是尾调用）；bool、8 / 16 位的整数
+// C 的约定要扩展，不行；Fn 不行（调它先传上下文，和调用方的参数对不上）
 hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
     if (b->args.size() != 1 || !isa<Call>(b->args[0])) {
         D.error("S010", b->span, "'#tail' takes a call: 'return #tail f(x);'");
@@ -536,8 +539,10 @@ hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
     };
     if (e->type->kind == TK::error) return P.make<hir::ReturnStmt>(span, e);
     auto *call = dyn_cast<hir::Call>(e);
-    if (!call || call->callee->is_extern) return fail("calls a basalt function directly (not a C function, a function value or an interface method)");
-    FnType *it = call->callee->type;
+    auto *cv = dyn_cast<hir::CallValue>(e);
+    if (cv && cv->closure) return fail("can't go through an 'Fn' value: calling it passes its context first, so it never matches this function's parameters (use a '*fn', e.g. a dispatch table of '*fn')");
+    if ((!call && !cv) || (call && call->callee->is_extern)) return fail("calls a basalt function directly or through a '*fn' (not a C function or an interface method)");
+    FnType *it = call ? call->callee->type : cv->lowered;
     bool same = it->ret == me->ret && it->params.size() == me->params.size();
     for (size_t i = 0; same && i < me->params.size(); i++) same = it->params[i] == me->params[i];
     if (!same) return fail("needs the callee to take and return the same types as '" + cur_fn_->display + "' (" + type_name(me) + "), found " + type_name(it));
@@ -552,8 +557,24 @@ hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
     for (Type *p : me->params)
         if (in_memory(p)) return fail("can't pass " + type_name(p) + ": it goes by address into the caller's frame; pass a pointer");
     if (in_memory(me->ret)) return fail("can't return " + type_name(me->ret) + ": it goes through the caller's memory");
+    if (cv) { // 经 *fn：C 的约定，只认两边传法一样的标量
+        auto plain = [&](Type *t) {
+            if (t->kind == TK::void_ || t->is_float() || isa<PointerType>(t)) return true;
+            if (auto *o = dyn_cast<OptionalType>(t)) return o->is_pointer();
+            if (auto *en = dyn_cast<EnumType>(t)) t = en->tag;
+            if (auto *in = dyn_cast<IntType>(t)) return in->bits == 32 || in->bits == 64;
+            return false;
+        };
+        for (Type *p : me->params)
+            if (!plain(p)) return fail("through a '*fn' can only pass scalars that C passes the same way (32- or 64-bit integers, floats, pointers, enums over those), found " + type_name(p));
+        if (!plain(me->ret)) return fail("through a '*fn' can only return a scalar that C returns the same way, found " + type_name(me->ret));
+    }
     if (live_defers_) return fail("can't run while a defer or a scope release is pending (they run after the call)");
     if (paste_target()) return fail("doesn't apply inside an inline fn's pasted body");
+    if (cv) {
+        cv->tail = true;
+        return P.make<hir::ReturnStmt>(span, cv);
+    }
     call->tail = true;
     return P.make<hir::ReturnStmt>(span, call);
 }

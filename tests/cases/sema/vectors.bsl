@@ -46,6 +46,13 @@ fn builtins(a: F4, b: I4, m: M23, c: #Vector(8, f32)) void {
     _ = #load(F4, &b); // #error(S002): expected []const f32
 }
 
+fn strided(xs: []f32, n: M33) void {
+    _ = #load(M33, xs, .{ .stride = 2 }); // #error(S007): the stride 2 is shorter than a column (3 rows)
+    _ = #load(F4, xs, .{ .stride = 4 }); // #error(S010): only a #Matrix takes '#load' / '#store' options
+    #store(xs, n, .{ .step = 4 }); // #error(S010): a matrix's '#load' / '#store' options are '.{ .stride = n }'
+    _ = #load(M33, xs, .{ .stride = 3 });
+}
+
 fn compound(m: M33, v: F4) void {
     var x = m;
     x *= m; // #error(S002): '*=' on a matrix only scales it

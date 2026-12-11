@@ -241,19 +241,40 @@ hir::Expr *Checker::vector_builtin(const BuiltinCall *b) {
         return sl->type->kind == TK::error ? nullptr : sl;
     };
     auto aligned = [&](bool a) { return P.make<hir::IntConst>(T.u8_t(), s, APInt(8, a ? 1 : 0)); };
-    if (name == "load" || name == "load_aligned") { // #load(V, xs[i..])
-        if (!takes(2, 2)) return error_expr(s);
+    // 矩阵的 .{ .stride = n }：一列 R 个连着，列和列隔 n 个分量（n ≥ R；从行主序的、大缓冲里的子矩阵读写用）。编译期就知道的 n 现在查，不然 debug 档查
+    auto stride = [&](const Node *opt, VectorType *vt, std::vector<hir::Expr *> &out) -> bool {
+        const char *usage = "a matrix's '#load' / '#store' options are '.{ .stride = n }' (elements from one column to the next, at least the row count)";
+        auto *ai = dyn_cast<AnonInit>(opt);
+        if (!vt->is_matrix() || !ai || ai->items.size() != 1 || ai->items[0].name != "stride") {
+            D.error("S010", opt->span, vt->is_matrix() ? usage : "only a #Matrix takes '#load' / '#store' options ('.{ .stride = n }')");
+            return false;
+        }
+        hir::Expr *n = expr(ai->items[0].value, T.usize());
+        if (n->type->kind == TK::error) return false;
+        if (auto c = const_int(ct_known(n)); c && c->ult(vt->rows)) {
+            D.error("S007", ai->items[0].value->span, "the stride " + llvm::toString(*c, 10, false) + " is shorter than a column (" + std::to_string(vt->rows) + " rows)");
+            return false;
+        }
+        out.push_back(n);
+        return true;
+    };
+    if (name == "load" || name == "load_aligned") { // #load(V, xs[i..])、#load(M, xs, .{ .stride = n })
+        if (!takes(2, 3)) return error_expr(s);
         VectorType *vt = vec_type(args[0], -1);
         hir::Expr *src = vt ? memory(args[1], vt->elem, false) : nullptr;
         if (!src) return error_expr(s);
-        return make(vt, hir::Intr::vec_load, {src, aligned(name == "load_aligned")});
+        std::vector<hir::Expr *> xs{src, aligned(name == "load_aligned")};
+        if (args.size() == 3 && !stride(args[2], vt, xs)) return error_expr(s);
+        return make(vt, hir::Intr::vec_load, std::move(xs));
     }
-    if (name == "store" || name == "store_aligned") { // #store(ys[i..], v)
-        if (!takes(2, 2)) return error_expr(s);
+    if (name == "store" || name == "store_aligned") { // #store(ys[i..], v)、#store(ys, m, .{ .stride = n })
+        if (!takes(2, 3)) return error_expr(s);
         hir::Expr *v = vec_arg(args[1], -1);
         hir::Expr *dst = v ? memory(args[0], cast<VectorType>(v->type)->elem, true) : nullptr;
         if (!dst) return error_expr(s);
-        return make(T.void_t(), hir::Intr::vec_store, {dst, v, aligned(name == "store_aligned")});
+        std::vector<hir::Expr *> xs{dst, v, aligned(name == "store_aligned")};
+        if (args.size() == 3 && !stride(args[2], cast<VectorType>(v->type), xs)) return error_expr(s);
+        return make(T.void_t(), hir::Intr::vec_store, std::move(xs));
     }
     // 带 mask 的读写、按下标散着读写（第七批）：mask 是 #Vector(N, bool)，是的分量才碰内存；读的时候不是的分量取补的值（不写是 0）。
     // 切片的 debug 档只查 mask 是的分量没越界（尾巴上不满一个向量的读写就是这么用的）；分量是 bool 的向量不收（内存里是字节）

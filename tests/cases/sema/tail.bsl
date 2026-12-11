@@ -21,6 +21,26 @@ fn d(n: u32) u32 {
     return #tail d(n); // #error(S011): a defer or a scope release is pending
 }
 
+fn bytes_len(bytes: []const u8) u32 {
+    return bytes.len as u32;
+}
+
+const by_slice: *fn ([]const u8) u32 = bytes_len;
+
+fn via_ptr_slice(bytes: []const u8) u32 {
+    return #tail by_slice(bytes); // #error(S011): through a '*fn' can only pass scalars
+}
+
+fn flip(on: bool) bool {
+    return !on;
+}
+
+const by_bool: *fn (bool) bool = flip;
+
+fn via_ptr_bool(on: bool) bool {
+    return #tail by_bool(on); // #error(S011): through a '*fn' can only pass scalars
+}
+
 fn ok(n: u32) u32 {
     {
         defer io.print("");
@@ -30,7 +50,7 @@ fn ok(n: u32) u32 {
 }
 
 fn w(f: Fn(u32) u32, x: u32) u32 {
-    return #tail f(x); // #error(S011): calls a basalt function directly
+    return #tail f(x); // #error(S011): can't go through an 'Fn' value
 }
 
 fn lit() u32 {

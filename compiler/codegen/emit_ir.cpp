@@ -628,6 +628,13 @@ private:
             return llvm::ConstantStruct::get(slice_t(), {const_array(cs), b_.getInt64(cast<ArrayType>(cs->array->type)->len)});
         }
         case hir::EK::undef: return llvm::Constant::getNullValue(mem_type(t));
+        case hir::EK::fn_ref: { // 全局的 *fn：函数（或者按 C 约定的转接函数）的地址
+            auto *r = cast<hir::FnRef>(e);
+            auto *pt = dyn_cast<PointerType>(r->type);
+            if (auto *o = dyn_cast<OptionalType>(r->type)) pt = dyn_cast<PointerType>(o->elem);
+            if (pt && isa<FnType>(pt->elem)) return llvm::cast<llvm::Constant>(c_fn_ptr(r->fn, cast<FnType>(pt->elem)));
+            return declare(r->fn).fn;
+        }
         case hir::EK::cast: return constant(cast<hir::Cast>(e)->value, t);
         case hir::EK::struct_init: {
             auto *si = cast<hir::StructInit>(e);
@@ -1199,6 +1206,36 @@ private:
         llvm::Type *vt = value_type(t);
         return l->getType() == vt ? l : b_.CreateTrunc(l, vt);
     }
+    // 矩阵带步长的读写：一列 rows 个连着、列和列隔 stride 个分量。经一块按列主序连着放的临时内存逐列拷（SROA 会把它折掉）；
+    // debug 档查 stride ≥ rows、切片够长（最后一列的末尾），_aligned 的查每一列的起点按列对齐
+    Val strided(hir::Intrinsic *x, const VectorType *vt, const std::vector<Val> &v, llvm::Value *stride, bool load, bool aligned) {
+        llvm::Value *p = v[0].a;
+        u64 rows = vt->rows, cols = vt->cols(), es = size_of(vt->elem);
+        if (checks()) {
+            require(b_.CreateICmpUGE(stride, b_.getInt64(rows)), [&] { panic("#load / #store: the stride is shorter than a column", x->span); });
+            if (isa<SliceType>(x->args[0]->type)) {
+                llvm::Value *need = b_.CreateAdd(b_.CreateMul(stride, b_.getInt64(cols - 1)), b_.getInt64(rows));
+                require(b_.CreateICmpUGE(v[0].b, need), [&] { panic(load ? "#load: the slice is shorter than the strided matrix" : "#store: the slice is shorter than the strided matrix", x->span); });
+            }
+        }
+        llvm::Align col_al = aligned ? llvm::Align(llvm::PowerOf2Ceil(es * rows)) : align_of(vt->elem);
+        llvm::Type *et = mem_type(vt->elem);
+        llvm::Value *tmp = new_slot(vt, "strided");
+        if (!load) store_vector(tmp, vt, v[1].a, align_of(vt));
+        for (u64 j = 0; j < cols; j++) {
+            llvm::Value *col = b_.CreateInBoundsGEP(et, p, b_.CreateMul(stride, b_.getInt64(j)));
+            llvm::Value *packed = b_.CreateConstInBoundsGEP1_64(et, tmp, j * rows);
+            if (aligned && checks()) {
+                llvm::Value *low = b_.CreateAnd(b_.CreatePtrToInt(col, usize_t()), col_al.value() - 1);
+                require(b_.CreateICmpEQ(low, b_.getInt64(0)), [&] { panic("a column's address isn't aligned (#load_aligned / #store_aligned with a stride)", x->span); });
+            }
+            if (load) b_.CreateMemCpy(packed, align_of(vt->elem), col, col_al, rows * es);
+            else b_.CreateMemCpy(col, col_al, packed, align_of(vt->elem), rows * es);
+        }
+        if (load) return {load_vector(tmp, vt, align_of(vt))};
+        return {};
+    }
+
     void store_vector(llvm::Value *addr, const VectorType *t, llvm::Value *x, llvm::Align al) {
         llvm::Type *mt = access_type(t);
         if (x->getType() != mt) {
@@ -1401,6 +1438,7 @@ private:
         at(span);
         llvm::CallInst *call = b_.CreateCall(L.fty, callee, args);
         call->setAttributes(L.attrs);
+        last_call_ = call;
         if (ret_type->kind == TK::noreturn) {
             b_.CreateUnreachable();
             dead_block();
@@ -1425,9 +1463,21 @@ private:
         if (f->is_extern) return declare(f).fn;
         auto pit = P.c_fn_plans.find(ft);
         if (pit == P.c_fn_plans.end() || !pit->second) return declare(f).fn; // 签名 C 里写不出来：照 basalt 之间的约定
+        // 两边的原型一样、又没有要扩展的小整数（C 的约定给 bool / 8、16 位的整数标 zeroext / signext）：不用转接，直接给函数本身
+        // （经 *fn 的 #tail 一路尾调用下去要这样，转接函数里的那次调用不是尾调用）
+        llvm::Function *impl = declare(f).fn;
+        if (c_lower(*pit->second, ft, false).fty == impl->getFunctionType() && !small_ints(impl->getFunctionType())) return impl;
         llvm::Function *&t = cfn_thunks_[f];
         if (!t) t = c_thunk(f, *pit->second, f->symbol + ".cfn", llvm::GlobalValue::InternalLinkage);
         return t;
+    }
+
+    static bool small_ints(llvm::FunctionType *t) {
+        auto small = [](llvm::Type *x) { return x->isIntegerTy() && x->getIntegerBitWidth() < 32; };
+        if (small(t->getReturnType())) return true;
+        for (llvm::Type *p : t->params())
+            if (small(p)) return true;
+        return false;
     }
 
     // 按 C 的约定收参数，转成 basalt 之间的约定调 f（只是转接，内联以后就没了）：export 的函数给 C 调的入口、*fn 拿到的地址。
@@ -1793,11 +1843,14 @@ private:
         case hir::SK::return_: {
             cov_exit();
             auto *r = cast<hir::ReturnStmt>(s);
-            if (auto *c = llvm::dyn_cast_or_null<hir::Call>(r->value); c && c->tail) {
-                // return #tail f(x)：musttail，调用后面紧跟 ret 它的结果（原型一样、没有 defer 是检查时查过的）；
+            auto *tc = llvm::dyn_cast_or_null<hir::Call>(r->value);
+            auto *tv = llvm::dyn_cast_or_null<hir::CallValue>(r->value);
+            if ((tc && tc->tail) || (tv && tv->tail)) {
+                // return #tail f(x) / p(x)：musttail，调用后面紧跟 ret 它的结果（原型一样、没有 defer 是检查时查过的）；
                 // 成对的结果拆开的那几条（extractvalue）删掉：直接把调用的结果原样返回
-                emit(c);
-                llvm::CallInst *ci = last_call_;
+                last_call_ = nullptr;
+                emit(r->value);
+                llvm::CallInst *ci = last_call_; // 原型对不上（检查时按类型查过）会被 IR 的校验当编译器的错报出来
                 ci->setTailCallKind(llvm::CallInst::TCK_MustTail);
                 llvm::BasicBlock *bb = ci->getParent();
                 while (&bb->back() != ci) bb->back().eraseFromParent();
@@ -2198,8 +2251,10 @@ private:
             // 切片 debug 档查长度够不够；按分量的对齐读写（不要求按向量对齐），_aligned 的按向量的大小取 2 的幂（debug 档查地址）
             bool load = x->op == hir::Intr::vec_load;
             auto *vt = cast<VectorType>(load ? x->type : x->args[1]->type);
-            bool aligned = !cast<hir::IntConst>(x->args.back())->value.isZero();
+            size_t at = load ? 1 : 2; // aligned 在这里，后面可能跟着矩阵的 stride
+            bool aligned = !cast<hir::IntConst>(x->args[at])->value.isZero();
             llvm::Value *p = v[0].a;
+            if (x->args.size() > at + 1) return strided(x, vt, v, v[at + 1].a, load, aligned);
             if (isa<SliceType>(x->args[0]->type) && checks())
                 require(b_.CreateICmpUGE(v[0].b, b_.getInt64(vt->len)), [&] { panic(load ? "#load: the slice is shorter than the vector" : "#store: the slice is shorter than the vector", x->span); });
             llvm::Align al = aligned ? llvm::Align(llvm::PowerOf2Ceil(size_of(vt->elem) * vt->len)) : align_of(vt->elem);

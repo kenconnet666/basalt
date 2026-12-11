@@ -197,6 +197,7 @@ bool Checker::is_constant(const hir::Expr *e) {
         return !u->payload || is_constant(u->payload);
     }
     case hir::EK::opt_none: case hir::EK::error_const: return true;
+    case hir::EK::fn_ref: return true; // 函数的地址链接时就定了（全局的 *fn 分派表）
     case hir::EK::const_slice: return is_constant(cast<hir::ConstSlice>(e)->array);
     case hir::EK::opt_wrap: return is_constant(cast<hir::OptWrap>(e)->value);
     case hir::EK::cast: {
