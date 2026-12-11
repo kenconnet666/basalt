@@ -494,10 +494,12 @@ struct VarDecl : NodeOf<NK::var_decl> {
     bool is_comptime = false;            // comptime var / comptime const：只在编译期有（类型函数、comptime { … } 里就是普通的变量）
     VarDecl(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
-// take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）
+// take x：把 scope 变量交出去（值是 x，这条路上不再 deinit）；take x.a.b：只交出它的一个字段（safety.md 第 1 节）
 struct Take : NodeOf<NK::take_expr> {
     StringRef name;
     Span name_span;
+    llvm::ArrayRef<StringRef> path; // 字段的路径（take x 时是空的）
+    llvm::ArrayRef<Span> path_spans;
     Take(Span s, StringRef n, Span ns) : NodeOf(s), name(n), name_span(ns) {}
 };
 // where T: Shape（syntax.md 第 12.1 节）：subject 是类型参数（或 I.Item），iface 是接口

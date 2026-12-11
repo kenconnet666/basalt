@@ -485,6 +485,8 @@ private:
     void scope_var(hir::Block *out, const VarDecl *v);
     hir::Expr *take_expr(const Take *n);
     hir::Expr *take_of(hir::Local *l, Span span);
+    hir::Expr *take_field(const Take *n, hir::Local *l); // take x.a.b（safety.md 第 1 节）
+    hir::Local *field_slot(hir::Local *parent, unsigned field, Type *type, const std::string &name);
     void give_back(hir::Block *b, llvm::ArrayRef<hir::Local *> ls, Span span);
     hir::Block *block(const Block *n);
     hir::Stmt *branch(const Node *n);

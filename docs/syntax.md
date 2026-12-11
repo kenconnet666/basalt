@@ -1090,6 +1090,7 @@ static bs_res_usize app_unique_count(bs_Allocator a, bs_slice_const_bs_slice_con
   只在 `break` 的路上交出去时，条件不成立出循环的那条路上释放。循环条件、`and` / `or` 的右边（只在一部分路上跑）、`defer` 里不能 `take`。
   IR 要点：每个出口要不要清理由编译器按路径生成，不用运行时的标志位（`compiler/sema/handover.cpp` 走一遍检查过的函数、在汇合处补释放，生成时按路径记谁交出去了）。
 - `scope` 变量不能重新赋值、不能整个赋给别的变量或者当值传给函数（要交就写 `take`，或者传 `&x`）；取地址交给函数可以。
+- **只交出一个字段**（第十四批，用户 2026-12-11 定，[safety.md](safety.md) 第 1 节）：`take conn.buf`（能套：`take o.inner.b`）只交出 `scope` 变量的那个字段，块结束时只放没交出去的字段（按 `@derive(.deinit)` 的顺序）。要求路上每一层的类型的 `deinit` 是 `@derive(.deinit)` 生成的（手写的 `deinit` 可能做更多，交出字段写一个方法）；交出去以后那个字段和整个变量（按值用、`&conn`、调它的方法）不能再用，别的字段照常用、照常能再交；按路径查同整个变量的 `take`。等价的 C：`List_u8 t = conn.buf; Socket_deinit(&conn.sock);`（只放剩下的）。
 - `deinit` 的 `self` 是 `*T` 或 `T`；要别的参数时写在 `scope(…)` 里，同 `defer`，到出口才算（不能 `try`、`return`）。这几条的报错都是 S022（没有 `deinit` 是 S012、实参个数不对是 S010）。
 - 协程里的 `scope`：挂起的协程被销毁（取消）时，跑它已经登记的 `scope` / `defer`（LLVM 协程的销毁路径带着这些清理块，第 19.1 节）。
 - 想早点释放就套一个普通的块：`{ scope f = try fs.open(p); … }`——所以不另做块式的写法（Java 的 try-with-resources、Python 的 `with`、以前的 `scope` 块都要多一层缩进）。

@@ -31,6 +31,11 @@ struct Local {
     bool used = false, released = false;
     bool copied = false, reassigned = false; // 整个当值用过（按值当实参、赋给别的、返回）、整个重新赋过值：S109 只在两样都没有时建议改成 scope
     const Local *points_to = nullptr; // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
+    // 字段级 take（safety.md 第 1 节）：scope 变量交出过字段时，它和交出过的字段各有一个“格子”（隐藏的 Local，只当交没交出去的记号）；
+    // slot_parent 是外面那一层（最外层是那个 scope 变量本身），slot_field 是在外面那一层里的第几个字段，slots 是里面一层交出过的
+    Local *slot_parent = nullptr;
+    unsigned slot_field = 0;
+    std::vector<Local *> slots;
     unsigned param_index = 0;
     unsigned align = 0; // @align(64)；0 是类型自己的
 };

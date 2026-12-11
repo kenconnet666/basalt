@@ -5,6 +5,8 @@
 // - 分支汇合时有的路交了、有的没交：没交的路在汇合前释放（deinit），汇合以后都算交出去了。
 // 所以每个出口要不要释放在编译期就定了，不用运行时的标志位：生成时照 Take / TakeState 记每条路的状态，
 // 这里保证汇合的几条路状态一样。try / catch 里"交给的函数出错、又回到手里"是检查器插的 TakeState(false)。
+// 字段级 take（safety.md 第 1 节）：交出过字段的 scope 变量按“叶子”算——它的 deinit 拆成每个要放的字段各一个（照 @derive(.deinit)
+// 生成的体里调字段 deinit 的那几句），每个叶子一个格子（hir::Local 的 slots）；交出整个变量 / 一层字段 = 交出它下面所有的叶子。
 #include "sema/check.h"
 
 #include <llvm/ADT/SmallPtrSet.h>
@@ -48,6 +50,96 @@ struct Handover {
         std::vector<Set> conts;
     };
     std::vector<Loop> loops;
+
+    // ------------------------------------------------------------ 字段级 take 的叶子
+
+    llvm::DenseMap<hir::Local *, std::vector<hir::Local *>> leaves_of; // 交出过字段的变量 / 字段 → 它下面的叶子（按字段声明的先后）
+
+    // @derive(.deinit) 生成的体里放第 field 个字段的那一句（没有：这个字段不用放）
+    static const hir::Call *field_release(const StructType *st, unsigned field) {
+        auto it = st->methods.find("deinit");
+        const hir::Function *fn = it == st->methods.end() ? nullptr : it->second;
+        auto *b = fn && fn->body ? llvm::dyn_cast<hir::Block>(fn->body) : nullptr;
+        if (!b) return nullptr;
+        for (const hir::Stmt *s : b->stmts) {
+            auto *es = llvm::dyn_cast<hir::ExprStmt>(s);
+            auto *c = es ? llvm::dyn_cast<hir::Call>(es->expr) : nullptr;
+            if (!c || c->args.empty()) continue;
+            const hir::Expr *a = c->args[0];
+            if (auto *ad = llvm::dyn_cast<hir::AddrOf>(a)) a = ad->place;
+            if (auto *f = llvm::dyn_cast<hir::FieldRef>(a); f && f->index == field) return c;
+        }
+        return nullptr;
+    }
+
+    // x 下面的叶子：交出过里面字段的那层往里拆（要放的字段都补上格子），没交出过的就是叶子
+    void collect_leaves(hir::Local *x, std::vector<hir::Local *> &out) {
+        if (x->slots.empty()) {
+            out.push_back(x);
+            return;
+        }
+        auto *st = llvm::dyn_cast<StructType>(x->type);
+        for (unsigned i = 0; st && i < st->fields.size(); i++) {
+            if (!field_release(st, i)) continue;
+            hir::Local *s = nullptr;
+            for (hir::Local *c : x->slots)
+                if (c->slot_field == i) s = c;
+            if (!s) {
+                s = P.make<hir::Local>();
+                s->name = x->name + "." + st->fields[i].name;
+                s->type = st->fields[i].type;
+                s->span = x->span;
+                s->hidden = true;
+                s->is_scope = true;
+                s->slot_parent = x;
+                s->slot_field = i;
+                x->slots.push_back(s);
+            }
+            collect_leaves(s, out);
+        }
+    }
+
+    const std::vector<hir::Local *> &leaves(hir::Local *x) {
+        auto it = leaves_of.find(x);
+        if (it != leaves_of.end()) return it->second;
+        std::vector<hir::Local *> out;
+        if (!x->slots.empty()) collect_leaves(x, out);
+        return leaves_of[x] = std::move(out);
+    }
+
+    // 交出过字段的 scope 变量的 deinit（d）拆成每个叶子一个 defer：放那个字段，实参照原来那句 deinit 的
+    std::vector<hir::Stmt *> split_release(hir::DeferStmt *d) {
+        std::vector<hir::Stmt *> out;
+        auto *es = llvm::dyn_cast<hir::ExprStmt>(d->body);
+        auto *whole = es ? llvm::dyn_cast<hir::Call>(es->expr) : nullptr;
+        if (!whole) return {d};
+        for (hir::Local *leaf : leaves(d->owner)) {
+            std::vector<hir::Local *> chain; // 从变量往里到这个叶子
+            for (hir::Local *s = leaf; s->slot_parent; s = s->slot_parent) chain.push_back(s);
+            hir::Expr *ref = P.make<hir::LocalRef>(d->span, d->owner);
+            const hir::Call *how = nullptr;
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                auto *st = llvm::cast<StructType>(ref->type);
+                how = field_release(st, (*it)->slot_field);
+                ref = P.make<hir::FieldRef>((*it)->type, d->span, ref, (*it)->slot_field);
+            }
+            if (!how) continue;
+            std::vector<hir::Expr *> args{llvm::isa<hir::AddrOf>(how->args[0]) ? P.make<hir::AddrOf>(how->args[0]->type, d->span, ref) : ref};
+            for (size_t k = 1; k < how->args.size() && k < whole->args.size(); k++) args.push_back(whole->args[k]);
+            auto *call = P.make<hir::Call>(how->type, d->span, how->callee, std::move(args));
+            auto *nd = P.make<hir::DeferStmt>(d->span, P.make<hir::ExprStmt>(d->span, call));
+            nd->owner = leaf;
+            out.push_back(nd);
+        }
+        return out;
+    }
+
+    // 交出去 / 拿回来的是这些格子：交出过字段的变量和中间那层换成它下面的叶子
+    std::vector<hir::Local *> cells(hir::Local *x) {
+        const std::vector<hir::Local *> &ls = leaves(x);
+        if (!ls.empty()) return ls;
+        return {x};
+    }
 
     // ------------------------------------------------------------ 汇合
 
@@ -122,6 +214,12 @@ struct Handover {
     // ------------------------------------------------------------ 报错
 
     void use(hir::Local *x, Span span) {
+        if (!x->slots.empty())
+            for (hir::Local *l : leaves(x))
+                if (taken.count(l)) {
+                    use(l, span);
+                    return;
+                }
         if (!live || !taken.count(x) || !reported.insert(x).second) return;
         if (auto j = joined_at.find(x); j != joined_at.end()) {
             D.error("S022", span, "'" + x->name + "' is handed over on some paths before this point, so it can't be used here");
@@ -133,13 +231,39 @@ struct Handover {
     }
 
     void take(hir::Take *t) {
-        hir::Local *x = t->local;
-        if (live && taken.count(x)) {
-            use(x, t->span);
-            return;
+        for (hir::Local *x : cells(t->local)) {
+            if (live && taken.count(x)) {
+                use(x, t->span);
+                return;
+            }
         }
-        taken.insert(x);
-        taken_at[x] = t->span;
+        for (hir::Local *x : cells(t->local)) {
+            taken.insert(x);
+            taken_at[x] = t->span;
+        }
+    }
+
+    // x.a.b：根是交出过字段的 scope 变量时按格子查（只用到没交出去的字段不算用到整个变量）；不是给 false（照常往下走）
+    bool field_use(hir::FieldRef *f) {
+        std::vector<unsigned> path;
+        hir::Expr *e = f;
+        while (auto *fr = llvm::dyn_cast<hir::FieldRef>(e)) {
+            path.push_back(fr->index);
+            e = fr->base;
+        }
+        auto *r = llvm::dyn_cast<hir::LocalRef>(e);
+        if (!r || r->local->slots.empty()) return false;
+        hir::Local *node = r->local;
+        for (auto it = path.rbegin(); it != path.rend(); ++it) {
+            hir::Local *next = nullptr;
+            for (hir::Local *c : node->slots)
+                if (c->slot_field == *it) next = c;
+            if (!next) return true; // 没交出过的字段（或者不用放的）：随便用
+            node = next;
+            if (node->slots.empty()) break; // 叶子：再往里的也算用到它
+        }
+        use(node, f->span);
+        return true;
     }
 
     // ------------------------------------------------------------ 语句
@@ -163,8 +287,11 @@ struct Handover {
             auto *v = cast<hir::VarStmt>(s);
             if (v->init) expr(v->init);
             if (v->local->is_scope) {
-                taken.erase(v->local); // 循环里每一圈是新的一个
-                declared.push_back(v->local);
+                for (hir::Local *x : cells(v->local)) { // 循环里每一圈是新的一个
+                    taken.erase(x);
+                    declared.push_back(x);
+                }
+                taken.erase(v->local);
             }
             break;
         }
@@ -183,7 +310,15 @@ struct Handover {
         case hir::SK::yield: expr(cast<hir::YieldStmt>(s)->value); break; // 恢复以后接着往下；被销毁时跑 defer 的那条路和 return 一样
         case hir::SK::block: {
             size_t mark = declared.size();
-            for (hir::Stmt *&x : cast<hir::Block>(s)->stmts) stmt(x);
+            auto &stmts = cast<hir::Block>(s)->stmts;
+            for (size_t k = 0; k < stmts.size(); k++) // 交出过字段的 scope 变量：它的 deinit 拆成每个叶子一个
+                if (auto *d = llvm::dyn_cast<hir::DeferStmt>(stmts[k]); d && d->owner && !d->owner->slots.empty()) {
+                    std::vector<hir::Stmt *> parts = split_release(d);
+                    stmts.erase(stmts.begin() + (ptrdiff_t)k);
+                    stmts.insert(stmts.begin() + (ptrdiff_t)k, parts.begin(), parts.end());
+                    k += parts.size() - 1;
+                }
+            for (hir::Stmt *&x : stmts) stmt(x);
             for (size_t i = mark; i < declared.size(); i++) taken.erase(declared[i]);
             declared.resize(mark);
             break;
@@ -271,8 +406,10 @@ struct Handover {
         }
         case hir::SK::take_state: {
             auto *t = cast<hir::TakeState>(s);
-            if (t->taken) taken.insert(t->local);
-            else taken.erase(t->local);
+            for (hir::Local *x : cells(t->local)) {
+                if (t->taken) taken.insert(x);
+                else taken.erase(x);
+            }
             break;
         }
         case hir::SK::err_trace: break;
@@ -332,7 +469,9 @@ struct Handover {
         case hir::EK::take: take(cast<hir::Take>(e)); break;
         case hir::EK::await_: expr(cast<hir::Await>(e)->task); break;
         case hir::EK::expect: expr(cast<hir::Expect>(e)->ok); break; // 两边是隐藏变量，在外面的 StmtExpr 里算过
-        case hir::EK::field: expr(cast<hir::FieldRef>(e)->base); break;
+        case hir::EK::field:
+            if (!field_use(cast<hir::FieldRef>(e))) expr(cast<hir::FieldRef>(e)->base);
+            break;
         case hir::EK::index: {
             auto *i = cast<hir::IndexRef>(e);
             expr(i->base);

@@ -768,11 +768,22 @@ private:
             return a_.make<Comptime>(since(start), e);
         }
         case Tok::identifier:
-            if (is_ident("take") && peek(1) == Tok::identifier) { // take x
+            if (is_ident("take") && peek(1) == Tok::identifier) { // take x、take x.a.b（字段：后面跟着 ( 的是方法调用，不算路径）
                 keyword();
                 Span ns;
                 StringRef name = expect_ident(&ns);
-                return a_.make<Take>(since(start), name, ns);
+                llvm::SmallVector<StringRef, 2> path;
+                llvm::SmallVector<Span, 2> spans;
+                while (cur() == Tok::dot && peek(1) == Tok::identifier && peek(2) != Tok::l_paren) {
+                    advance();
+                    Span fs;
+                    path.push_back(expect_ident(&fs));
+                    spans.push_back(fs);
+                }
+                auto *t = a_.make<Take>(since(start), name, ns);
+                t->path = copy(path);
+                t->path_spans = copy(spans);
+                return postfix(t, flags);
             }
             return postfix(primary(flags), flags);
         case Tok::kw_yield: { // yield x（生成器给出一个值）

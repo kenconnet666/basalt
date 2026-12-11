@@ -569,7 +569,61 @@ hir::Expr *Checker::take_expr(const Take *n) {
         D.error("S022", n->span, "'take' can't be used here: this runs when the block is left");
         return error_expr(n->span);
     }
+    if (!n->path.empty()) return take_field(n, l);
     return take_of(l, n->span);
+}
+
+// 类型的 deinit 是 @derive(.deinit) 生成的（没有写出来的声明）：编译器知道怎么一个个放字段
+static bool derived_deinit(const hir::Function *fn) { return fn && !fn->decl; }
+
+// take x.a.b：只交出 scope 变量的一个字段（safety.md 第 1 节）。路径上每一层的类型的 deinit 都要是 @derive(.deinit) 生成的，
+// 交出的字段要有 deinit；路上每一层记一个格子（hir::Local 的 slots），handover.cpp 按格子查、生成时只放没交出去的
+hir::Expr *Checker::take_field(const Take *n, hir::Local *l) {
+    hir::Expr *ref = P.make<hir::LocalRef>(n->name_span, l);
+    hir::Local *slot = l;
+    std::string name = l->name;
+    for (size_t k = 0; k < n->path.size(); k++) {
+        auto *st = dyn_cast<StructType>(ref->type);
+        hir::Function *dn = st ? method_of(st, "deinit") : nullptr;
+        if (!st || !derived_deinit(dn)) {
+            D.error("S022", n->path_spans[k], "'take " + name + "." + n->path[k].str() + "' needs " + (st ? "'" + st->display + "' to get its 'deinit' from '@derive(.deinit)'" : "a struct") +
+                                                  ": the compiler then releases the other fields one by one (a hand-written 'deinit' could do more; hand the field out with a method instead)");
+            return error_expr(n->span);
+        }
+        int i = st->field_index(n->path[k]);
+        if (i < 0) {
+            D.error("S012", n->path_spans[k], "'" + st->display + "' has no field '" + n->path[k].str() + "'");
+            return error_expr(n->span);
+        }
+        const StructField &f = st->fields[(size_t)i];
+        ref = P.make<hir::FieldRef>(f.type, n->path_spans[k], ref, (unsigned)i);
+        name += "." + f.name;
+        slot = field_slot(slot, (unsigned)i, f.type, name);
+    }
+    auto *nt = dyn_cast<NamedType>(ref->type);
+    if (!nt || !method_of(nt, "deinit")) {
+        D.error("S022", n->path_spans.back(), "'" + name + "' (" + type_name(ref->type) + ") has nothing to release, so there's nothing to hand over: read it ('" + name + "')");
+        return error_expr(n->span);
+    }
+    l->used = true;
+    pending_takes_.push_back(slot);
+    return P.make<hir::Take>(n->span, slot, ref);
+}
+
+// 外面那一层的第 field 个字段的格子（交出过才有；同一个字段只造一个）
+hir::Local *Checker::field_slot(hir::Local *parent, unsigned field, Type *type, const std::string &name) {
+    for (hir::Local *s : parent->slots)
+        if (s->slot_field == field) return s;
+    auto *s = P.make<hir::Local>();
+    s->name = name;
+    s->type = type;
+    s->span = parent->span;
+    s->hidden = true;
+    s->is_scope = true;
+    s->slot_parent = parent;
+    s->slot_field = field;
+    parent->slots.push_back(s);
+    return s;
 }
 
 hir::Expr *Checker::take_of(hir::Local *l, Span span) {

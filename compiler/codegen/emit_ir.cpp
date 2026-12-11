@@ -1733,7 +1733,7 @@ private:
             for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
                 hir::DeferStmt *d = *it;
                 if (d->on_error && path == hir::ErrPath::ok) continue;
-                if (d->owner && taken_.count(d->owner)) continue; // 这条路上 scope 变量交出去了
+                if (d->owner && taken_owner(d->owner)) continue; // 这条路上 scope 变量（或者它的这个字段）交出去了
                 if (terminated()) dead_block();
                 llvm::Value *outer_err = cur_err_;
                 cur_err_ = code;
@@ -1764,7 +1764,7 @@ private:
             llvm::Value *slot = new_slot(l->type, l->name);
             if (l->align) cast<llvm::AllocaInst>(slot)->setAlignment(std::max(align_of(l->type), llvm::Align(l->align))); // @align(64)
             locals_[l] = slot;
-            if (l->is_scope) taken_.erase(l); // 循环里每一圈是新的一个
+            if (l->is_scope) forget_taken(l); // 循环里每一圈是新的一个
             if (o_.debug_info && !l->hidden && l->name != "_") {
                 auto *var = di_.createAutoVariable(cast<llvm::DIScope>(scope_), l->name, file(l->span.file), line(l->span), di_type(l->type), true);
                 di_.insertDeclare(slot, var, di_.createExpression(), llvm::DILocation::get(ctx_, line(l->span), col(l->span), scope_, inlined_at_), b_.GetInsertBlock());
@@ -3466,6 +3466,16 @@ private:
     // 出口处跳过它们的 deinit，不生成运行时的标志位
     using TakenSet = llvm::SmallPtrSet<const hir::Local *, 4>;
     TakenSet taken_;
+    // 字段级 take（safety.md 第 1 节）：这个格子交出去了，或者它外面哪一层（整个变量、中间那层字段）交出去了
+    bool taken_owner(const hir::Local *l) const {
+        for (; l; l = l->slot_parent)
+            if (taken_.count(l)) return true;
+        return false;
+    }
+    void forget_taken(const hir::Local *l) {
+        taken_.erase(l);
+        for (const hir::Local *s : l->slots) forget_taken(s);
+    }
     struct LoopFrame {
         const hir::WhileStmt *loop;
         llvm::BasicBlock *brk, *cont;
