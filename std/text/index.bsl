@@ -1,17 +1,19 @@
-//! 文字（std.md 第 5 节，自己写，参考 utf8proc、unicode-segmentation、ICU 的做法）：[]const u8 就是 UTF-8。
-//!
-//!     var it = text.chars(s);
-//!     while (it.next()) |cp| { … }               // 码点；不合法的字节给 U+FFFD
-//!     var g = text.graphemes(s);
-//!     while (g.next()) |cluster| { … }           // 字素（用户看到的“一个字”，UAX #29）
-//!     const n = try text.normalize(a, s, .nfc);   // 规范化（UAX #15）
-//!     const low = try text.to_lower(a, s);        // 完整的大小写映射（ß → SS 这类一对多的也对）
-//!     if (text.eql_fold(x, y)) { … }              // 不分大小写地比（大小写折叠，不分配）
-//!     const w = text.width(s);                     // 终端里占几列
-//!
-//! 表从 Unicode 17.0 的字符数据库生成（tools/gen_ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
-//! 边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射不看上下文和语言
-//! （希腊文词尾的 σ、土耳其语的 i 照通用的规则）；规范化只做 NFC / NFD（兼容的 NFKC / NFKD 还没做）。
+//*
+文字（std.md 第 5 节，自己写，参考 utf8proc、unicode-segmentation、ICU 的做法）：[]const u8 就是 UTF-8。
+
+    var it = text.chars(s);
+    while (it.next()) |cp| { … }               // 码点；不合法的字节给 U+FFFD
+    var g = text.graphemes(s);
+    while (g.next()) |cluster| { … }           // 字素（用户看到的“一个字”，UAX #29）
+    const n = try text.normalize(a, s, .nfc);   // 规范化（UAX #15）
+    const low = try text.to_lower(a, s);        // 完整的大小写映射（ß → SS 这类一对多的也对）
+    if (text.eql_fold(x, y)) { … }              // 不分大小写地比（大小写折叠，不分配）
+    const w = text.width(s);                     // 终端里占几列
+
+表从 Unicode 17.0 的字符数据库生成（tools/gen_ucd.py → 同目录的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
+边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射不看上下文和语言
+（希腊文词尾的 σ、土耳其语的 i 照通用的规则）；规范化只做 NFC / NFD（兼容的 NFKC / NFKD 还没做）。
+*//
 
 import std.mem;
 import std.collections;
@@ -20,7 +22,7 @@ pub const replacement: u32 = 0xFFFD;
 
 // ---------------------------------------------------------------- UTF-8
 
-/// 一个一个码点地走；pos 是下一个码点的字节位置
+// 一个一个码点地走；pos 是下一个码点的字节位置
 pub const Chars = struct {
     s: []const u8,
     pos: usize = 0,
@@ -37,7 +39,7 @@ pub fn chars(s: []const u8) Chars {
     return .{ .s = s };
 }
 
-/// 解一个码点：cp 和它占的字节数（不合法时 cp 是 U+FFFD、吃掉一个字节）
+// 解一个码点：cp 和它占的字节数（不合法时 cp 是 U+FFFD、吃掉一个字节）
 pub const Decoded = struct { cp: u32, len: usize, ok: bool };
 
 pub fn decode(s: []const u8) Decoded {
@@ -73,7 +75,7 @@ pub fn decode(s: []const u8) Decoded {
     return .{ .cp = cp, .len = n, .ok = true };
 }
 
-/// 第一个不合法的字节在哪（都合法是 null）
+// 第一个不合法的字节在哪（都合法是 null）
 pub fn first_invalid(s: []const u8) ?usize {
     var i: usize = 0;
     while (i < s.len) {
@@ -84,7 +86,7 @@ pub fn first_invalid(s: []const u8) ?usize {
     return null;
 }
 
-/// 码点的个数（不合法的字节各算一个 U+FFFD）
+// 码点的个数（不合法的字节各算一个 U+FFFD）
 pub fn count(s: []const u8) usize {
     var it = chars(s);
     var n: usize = 0;
@@ -92,7 +94,7 @@ pub fn count(s: []const u8) usize {
     return n;
 }
 
-/// 一个码点编成 UTF-8，写进 buf；返回占了几个字节（不合法的码点写 U+FFFD）
+// 一个码点编成 UTF-8，写进 buf；返回占了几个字节（不合法的码点写 U+FFFD）
 pub fn encode(cp_in: u32, buf: *[4]u8) usize {
     var cp = cp_in;
     if (cp > 0x10FFFF or (cp >= 0xD800 and cp < 0xE000)) cp = replacement;
@@ -126,7 +128,7 @@ fn push_utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) mem.Error!vo
 
 // ---------------------------------------------------------------- ASCII
 
-/// ASCII 的大写→小写（新分配的一份；非 ASCII 的字节照拷）
+// ASCII 的大写→小写（新分配的一份；非 ASCII 的字节照拷）
 pub fn to_lower_ascii(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     const out = try mem.dupe(a, u8, s);
     for (out) |*c| if (c.* >= 'A' and c.* <= 'Z') c.* = c.* + 32;
@@ -139,7 +141,7 @@ pub fn to_upper_ascii(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     return out;
 }
 
-/// 不分 ASCII 大小写地比
+// 不分 ASCII 大小写地比
 pub fn eql_ignore_case_ascii(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
     for (a, 0..) |x, i| {
@@ -208,7 +210,7 @@ fn map_lookup(t: []const u8, cp: u32) ?Seq {
 
 // ---------------------------------------------------------------- 宽度
 
-/// 一个码点在终端里占几列：控制字符、组合符号、零宽的 0，东亚的宽字符、全角、emoji 2，别的 1
+// 一个码点在终端里占几列：控制字符、组合符号、零宽的 0，东亚的宽字符、全角、emoji 2，别的 1
 pub fn char_width(cp: u32) u8 {
     if (cp < 0x20 or (cp >= 0x7F and cp < 0xA0)) return 0;
     if (cp < 0x300) return 1;
@@ -216,7 +218,7 @@ pub fn char_width(cp: u32) u8 {
     return if (v == 1) 0 else if (v == 2) 2 else 1;
 }
 
-/// 一段字在终端里占几列
+// 一段字在终端里占几列
 pub fn width(s: []const u8) usize {
     var it = chars(s);
     var w: usize = 0;
@@ -256,7 +258,7 @@ fn props(cp: u32) Props {
     return .{ .gb = v & 15, .pict = (v >> 4) & 1 == 1, .incb = (v >> 5) & 3 };
 }
 
-/// 一个一个字素地走（扩展字素簇，UAX #29 的 GB3～GB999，含 Unicode 15.1 的 GB9c）
+// 一个一个字素地走（扩展字素簇，UAX #29 的 GB3～GB999，含 Unicode 15.1 的 GB9c）
 pub const Graphemes = struct {
     s: []const u8,
     pos: usize = 0,
@@ -315,7 +317,7 @@ pub fn graphemes(s: []const u8) Graphemes {
     return .{ .s = s };
 }
 
-/// 字素的个数
+// 字素的个数
 pub fn count_graphemes(s: []const u8) usize {
     var g = graphemes(s);
     var n: usize = 0;
@@ -378,7 +380,7 @@ fn compose(first: u32, second: u32) ?u32 {
     return null;
 }
 
-/// 规范化成 NFC（合成）或 NFD（分解）；新分配的一份，用完 mem.free。全是 ASCII 时直接拷
+// 规范化成 NFC（合成）或 NFD（分解）；新分配的一份，用完 mem.free。全是 ASCII 时直接拷
 pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     var ascii = true;
     for (s) |b| if (b >= 0x80) ascii = false;
@@ -450,17 +452,17 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
     return out.to_owned_slice(a);
 }
 
-/// 小写（完整的映射：一个字可能变几个，İ → i̇）；新分配的一份
+// 小写（完整的映射：一个字可能变几个，İ → i̇）；新分配的一份
 pub fn to_lower(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     return map_case(a, s, lower_table, 'A', 'Z', 32);
 }
 
-/// 大写（ß → SS、ﬁ → FI）；新分配的一份
+// 大写（ß → SS、ﬁ → FI）；新分配的一份
 pub fn to_upper(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     return map_case(a, s, upper_table, 'a', 'z', -32);
 }
 
-/// 大小写折叠（CaseFolding 的 C + F：比较、查找用，不是给人看的小写）；新分配的一份
+// 大小写折叠（CaseFolding 的 C + F：比较、查找用，不是给人看的小写）；新分配的一份
 pub fn fold(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     return map_case(a, s, fold_table, 'A', 'Z', 32);
 }
@@ -490,7 +492,7 @@ const Folded = struct {
     }
 };
 
-/// 不分大小写地比（按大小写折叠，Straße 和 STRASSE 相等；不分配）
+// 不分大小写地比（按大小写折叠，Straße 和 STRASSE 相等；不分配）
 pub fn eql_fold(x: []const u8, y: []const u8) bool {
     var fx = Folded{ .it = chars(x) };
     var fy = Folded{ .it = chars(y) };

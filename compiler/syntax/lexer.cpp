@@ -377,14 +377,25 @@ private:
                 error("L001", pos_, pos_ + 1, "tab characters are only allowed in comments and strings");
                 pos_++;
             } else if (c == '/' && peek(1) == '/') {
+                // 注释不出记号（不分普通注释和文档注释，文档按位置从原文里取，syntax/doc.h）。
+                // 单独一行的 //* 开一个块注释，到配对的单独一行的 *// 为止（能嵌套）；别的 // 到行尾
                 u32 start = pos_;
-                while (pos_ < len_ && s_[pos_] != '\n') pos_++;
-                u32 end = pos_;
-                if (end > start && s_[end - 1] == '\r') end--;
-                bool doc = peek_at(start, 2) == '/' && peek_at(start, 3) != '/';
-                bool module_doc = peek_at(start, 2) == '!';
-                if (doc) emit(Tok::doc_comment, start, end);
-                else if (module_doc) emit(Tok::module_doc, start, end);
+                u32 bol = start;
+                while (bol > 0 && s_[bol - 1] != '\n') bol--;
+                StringRef text(s_, len_);
+                if (block_mark(text, bol) == BlockMark::open) {
+                    std::optional<u32> end = block_comment_end(text, bol);
+                    if (!end) error("L011", start, start + 3, "unterminated block comment: '//*' without a matching '*//' line (block comments nest)");
+                    pos_ = end ? *end : len_;
+                    if (in_hole) {
+                        error("L006", start, start + 3, "unterminated '{' in interpolated string (holes cannot span lines)");
+                        reset_to_code();
+                        return;
+                    }
+                    newline_before_ = true;
+                } else {
+                    while (pos_ < len_ && s_[pos_] != '\n') pos_++;
+                }
             } else {
                 return;
             }
@@ -582,6 +593,25 @@ private:
 
 std::vector<Token> lex(const SourceFile &src, Diags &diags) { return Lexer(src, diags).run(); }
 
+BlockMark block_mark(StringRef text, u32 line_begin) {
+    size_t eol = text.find('\n', line_begin);
+    StringRef t = text.slice(line_begin, eol == StringRef::npos ? text.size() : eol).trim(" \t\r");
+    return t == "//*" ? BlockMark::open : t == "*//" ? BlockMark::close : BlockMark::none;
+}
+
+std::optional<u32> block_comment_end(StringRef text, u32 open_line) {
+    unsigned depth = 0;
+    for (u32 ls = open_line; ls < text.size();) {
+        size_t eol = text.find('\n', ls);
+        u32 le = eol == StringRef::npos ? (u32)text.size() : (u32)eol;
+        BlockMark m = block_mark(text, ls);
+        if (m == BlockMark::open) depth++;
+        else if (m == BlockMark::close && --depth == 0) return (u32)text.find("*//", ls) + 3;
+        ls = le + 1;
+    }
+    return std::nullopt;
+}
+
 // ---------------------------------------------------------------- 测试
 
 static std::string dump(StringRef text, unsigned *errors = nullptr) {
@@ -634,7 +664,12 @@ TEST("词法：插值字符串的洞里可以有不转义的引号，格式原�
 }
 
 TEST("词法：文档注释出记号、普通注释不出；代码里的中文和制表符报错") {
-    CHECK(dump("//! 模块\n/// 字段\n// 普通\n//// 也普通\nx") == "module_doc://! 模块 doc_comment:/// 字段 identifier:x");
+    CHECK(dump("// 注释\n/// 也是\nx // 行尾") == "identifier:x");
+    // 块注释：单独一行的 //* 到单独一行的 *//，能嵌套，里面的中文、制表符、/* 都不算；后面跟了字的 //* 是行注释
+    CHECK(dump("a\n  //*\n外\n  //*\n\t里 /* */\n  *//\n还在外\n*//\nb\n//* 只是行注释\nc") == "identifier:a identifier:b identifier:c");
+    unsigned open = 0;
+    dump("a\n//*\n没关上\n//*\n*//\n", &open);
+    CHECK(open == 1);
     unsigned errors = 0;
     dump("const 变量 = 1;\tx", &errors);
     CHECK(errors == 2);

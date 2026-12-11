@@ -1,21 +1,23 @@
-//! 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
-//!
-//!     var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
-//!     defer pool.deinit();
-//!     try tasks.group(&pool) |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
-//!         const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
-//!         lv.mesh = try mesh.wait();
-//!     };
-//!     tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
-//!         for (r.start..r.end) |i| pixels[i] = shade(i);
-//!     });
-//!
-//! 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
-//! 公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
-//! threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（可重复、好查问题）。
-//! 边界：Future 归组管，组结束后再用是错的；任务里 panic 结束进程；数据竞争不查。
-//! 还没做（std.md 第 3.1 节）：优先级、run_on(.main)、取消向里面的组传、没人 await 的 Future 的错误算组的错误、
-//! debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
+//*
+任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
+
+    var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
+    defer pool.deinit();
+    try tasks.group(&pool) |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
+        const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
+        lv.mesh = try mesh.wait();
+    };
+    tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
+        for (r.start..r.end) |i| pixels[i] = shade(i);
+    });
+
+做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
+公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
+threads = 0 时所有任务在 spawn 时就在调用的线程上按顺序跑（可重复、好查问题）。
+边界：Future 归组管，组结束后再用是错的；任务里 panic 结束进程；数据竞争不查。
+还没做（std.md 第 3.1 节）：优先级、run_on(.main)、取消向里面的组传、没人 await 的 Future 的错误算组的错误、
+debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
+*//
 
 import std.mem;
 import std.thread;
@@ -116,7 +118,7 @@ pub const Pool = struct {
         return self;
     }
 
-    /// 等正在跑的做完、停掉线程（排着队的不跑了）
+    // 等正在跑的做完、停掉线程（排着队的不跑了）
     pub fn deinit(self: *Pool) void {
         self.stopping.store(true, .release);
         self.wake.release(self.threads.len as u32 + 1);
@@ -200,7 +202,7 @@ fn worker_main(w: *Worker) void {
 
 // ---------------------------------------------------------------- 任务组和 Future
 
-/// 一个任务的结果；wait 拿结果（等的时候这个线程去干别的任务），wait 几次都是同一个结果（await 是关键字，留给第七批的协程）
+// 一个任务的结果；wait 拿结果（等的时候这个线程去干别的任务），wait 几次都是同一个结果（await 是关键字，留给第七批的协程）
 pub const Future(F: type, A: type) = struct {
     task: Task,
     f: F,
@@ -252,14 +254,14 @@ const Owned = struct {
     free: *fn (?*anyopaque, mem.Allocator) void,
 };
 
-/// 结构化的任务组：group(&pool) |g| { … } 结束时等组里的全部做完、放掉它们的 Future
+// 结构化的任务组：group(&pool) |g| { … } 结束时等组里的全部做完、放掉它们的 Future
 pub const Group = struct {
     pool: *Pool,
     pending: sync.WaitGroup = .{},
     canceled: atomic.Atomic(bool) = .{},
     owned: sync.Locked(collections.List(Owned)) = .{ .value = .{} },
 
-    /// 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
+    // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 await）
     pub fn spawn(self: *Group, f: $F, args: $A) mem.Error!*Future(F, A) {
         const a = self.pool.a;
         const fut = try mem.create(a, Future(F, A));
@@ -285,7 +287,7 @@ pub const Group = struct {
         return fut;
     }
 
-    /// 没开始的任务不跑了（已经在跑的照跑完）
+    // 没开始的任务不跑了（已经在跑的照跑完）
     pub fn cancel(self: *Group) void {
         self.canceled.store(true, .release);
     }
@@ -294,7 +296,7 @@ pub const Group = struct {
         return self.canceled.load(.acquire);
     }
 
-    /// 等组里的全部做完（等的时候这个线程也干活），放掉 Future
+    // 等组里的全部做完（等的时候这个线程也干活），放掉 Future
     pub fn wait(self: *Group) void {
         while (#atomic_load(&self.pending.pending, .acquire) != 0) {
             if (!self.pool.help()) thread.yield_now();
@@ -307,8 +309,8 @@ pub const Group = struct {
     }
 };
 
-/// 任务组：块里起的任务在块结束时全部做完；块里 try 出错时取消还没开始的、等在跑的跑完，再把错误交出去
-///（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer）
+// 任务组：块里起的任务在块结束时全部做完；块里 try 出错时取消还没开始的、等在跑的跑完，再把错误交出去
+//（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer）
 pub inline fn group(pool: *Pool, body: Fn(*Group) void) !void {
     var g = Group{ .pool = pool };
     defer g.wait();
@@ -337,8 +339,8 @@ const Chunk = struct {
     }
 };
 
-/// 把 [0, n) 切块并行跑 body（切块放进队列，空了的线程去偷）；全部做完才返回，等的时候调用的线程也干活。
-/// body 写在括号里的 lambda（要交给别的线程，不能是贴进来的尾随块）：它的上下文在调用方的栈上，这里等全部做完才返回，没问题
+// 把 [0, n) 切块并行跑 body（切块放进队列，空了的线程去偷）；全部做完才返回，等的时候调用的线程也干活。
+// body 写在括号里的 lambda（要交给别的线程，不能是贴进来的尾随块）：它的上下文在调用方的栈上，这里等全部做完才返回，没问题
 pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) void) void {
     const threads = pool.workers.len + 1;
     const step = #max(opts.min_range, (n + threads * 4 - 1) / (threads * 4)); // 每个线程大约四块，偷起来均匀

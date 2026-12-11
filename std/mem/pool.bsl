@@ -1,14 +1,16 @@
-//! 对象池（docs/std.md 第 5 节）：同样大小的 T。destroy 放回来的格子串成空闲链表，create 先用它们；
-//! 内存按块从后备分配器要（每块的格子数翻倍），deinit 一次全还掉。只给一个线程用。
-//!
-//!     var nodes = mem.Pool(Node).init(a);
-//!     defer nodes.deinit();
-//!     const n = try nodes.create();
+//*
+对象池（docs/std.md 第 5 节）：同样大小的 T。destroy 放回来的格子串成空闲链表，create 先用它们；
+内存按块从后备分配器要（每块的格子数翻倍），deinit 一次全还掉。只给一个线程用。
 
-/// 空着的格子：开头放下一个空格子的指针（所以格子至少一个指针大）
+    var nodes = mem.Pool(Node).init(a);
+    defer nodes.deinit();
+    const n = try nodes.create();
+*//
+
+// 空着的格子：开头放下一个空格子的指针（所以格子至少一个指针大）
 const FreeSlot = struct { next: ?*FreeSlot };
 
-/// 块的头：块串成链表（最新的在前），后面是格子
+// 块的头：块串成链表（最新的在前），后面是格子
 const Block = struct {
     next: ?*Block,
     size: usize, // 整块的大小（含头）
@@ -26,7 +28,7 @@ pub const Pool(T: type) = struct {
         return .{ .backing = backing };
     }
 
-    /// 全还给后备分配器（create 出去的都不能再用）
+    // 全还给后备分配器（create 出去的都不能再用）
     pub fn deinit(self: *Self) void {
         var it = self.blocks;
         while (it) |block| {
@@ -38,7 +40,7 @@ pub const Pool(T: type) = struct {
         self.used = 0;
     }
 
-    /// 一个 T（没初始化）；用完 destroy
+    // 一个 T（没初始化）；用完 destroy
     pub fn create(self: *Self) Error!*T {
         if (self.free_slots) |slot| {
             self.free_slots = slot.next;
@@ -56,7 +58,7 @@ pub const Pool(T: type) = struct {
         return self.create();
     }
 
-    /// 放回 create 拿到的
+    // 放回 create 拿到的
     pub fn destroy(self: *Self, p: *T) void {
         const slot = p as *FreeSlot;
         slot.next = self.free_slots;

@@ -22,34 +22,48 @@
   ],
   "repository": {
     "comments": {
+      "comment": "注释（syntax.md 第 1 节）：// 到行尾，单独一行的 //* 到单独一行的 *// 是块（能嵌套）；不分普通注释和文档注释（贴在声明上面的就是文档），行首的块标签（syntax.md 第 1.2 节：@param / @error / @see 名字、@return / @returns、@example）和 `代码` 单独标出（同 JSDoc 的作用域名，主题都认）",
       "patterns": [
+        { "include": "#block-comment" },
         {
-          "comment": "/// 和 //! 是文档注释，//// 起是普通注释（规格 L 2.2～2.4）；行首的块标签（syntax.md 第 1.2 节：@param / @error 名字、@return / @returns、@example、@see 名字）和 `代码` 单独标出（同 JSDoc 的作用域名，主题都认）",
-          "name": "comment.line.documentation.basalt",
-          "begin": "//(?:/(?!/)|!)",
+          "name": "comment.line.double-slash.basalt",
+          "begin": "//",
           "end": "$",
           "patterns": [
             {
-              "match": "(?<=//[/!])\\s*(@(?:param|error|see))\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+              "match": "(?<=//)\\s*(@(?:param|error|see))\\s+([A-Za-z_][A-Za-z0-9_.]*)",
               "captures": {
                 "1": { "name": "storage.type.class.jsdoc.basalt" },
                 "2": { "name": "variable.other.jsdoc.basalt" }
               }
             },
             {
-              "match": "(?<=//[/!])\\s*(@(?:returns?|example))\\b",
+              "match": "(?<=//)\\s*(@(?:returns?|example))\\b",
               "captures": { "1": { "name": "storage.type.class.jsdoc.basalt" } }
             },
-            {
-              "name": "markup.inline.raw.basalt",
-              "match": "`[^`]*`"
-            }
+            { "name": "markup.inline.raw.basalt", "match": "`[^`]*`" }
           ]
+        }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.basalt",
+      "begin": "^\\s*//\\*\\s*$",
+      "end": "^\\s*\\*//\\s*$",
+      "patterns": [
+        { "include": "#block-comment" },
+        {
+          "match": "^\\s*(@(?:param|error|see))\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.jsdoc.basalt" },
+            "2": { "name": "variable.other.jsdoc.basalt" }
+          }
         },
         {
-          "name": "comment.line.double-slash.basalt",
-          "match": "//.*$"
-        }
+          "match": "^\\s*(@(?:returns?|example))\\b",
+          "captures": { "1": { "name": "storage.type.class.jsdoc.basalt" } }
+        },
+        { "name": "markup.inline.raw.basalt", "match": "`[^`]*`" }
       ]
     },
     "strings": {

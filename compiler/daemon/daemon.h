@@ -52,7 +52,7 @@ struct FileDiagnostics {
 };
 std::map<std::string, FileDiagnostics> diagnostics(const Analysis &a);
 std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 offset);
-// 声明的文档（Markdown，没有是空的）：声明上面的 ///；参数的是它所在函数的 @param
+// 声明的文档（Markdown，没有是空的）：声明上面紧贴着的注释；参数的是它所在函数的 @param
 std::string doc_of(const Analysis &a, Span decl, SymbolKind kind, StringRef name);
 const FnDecl *fn_of_param(const Analysis &a, Span decl);
 const FnDecl *fn_named_at(const Analysis &a, Span decl);

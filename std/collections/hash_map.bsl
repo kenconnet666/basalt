@@ -1,15 +1,17 @@
-//! 哈希表（docs/std.md 第 1、5 节）：Swiss table。每个格子一个控制字节（空 0x80、删过 0xfe，有东西的是哈希的低 7 位），
-//! 8 个一组放进一个 u64、一次比完一组（SWAR；第六批有了 SIMD 换成一次 16 个）；按组探查（第 k 次跳 k 组）。
-//! 键的哈希是 #hash（整数、字符串按内容、@derive(.hash) 的结构体、元组……），比较是 ==。最多装到 7/8，满了容量翻倍。
-//! 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用；一边遍历一边增删 debug 档会 panic（靠修改计数）。
-//! 哈希的种子每个进程随机（防碰撞攻击，运行时的 bs_hash_seed），测试里固定：遍历的顺序每次运行不一样。Set(K) 是只有键的。
-//!
-//!     var ages: HashMap([]const u8, u32) = .{};
-//!     defer ages.deinit(a);
-//!     try ages.put(a, "ada", 36);
-//!     if (ages.get("ada")) |n| …
-//!     var it = ages.iter();
-//!     while (it.next()) |e| … e.key … e.value …
+//*
+哈希表（docs/std.md 第 1、5 节）：Swiss table。每个格子一个控制字节（空 0x80、删过 0xfe，有东西的是哈希的低 7 位），
+8 个一组放进一个 u64、一次比完一组（SWAR；第六批有了 SIMD 换成一次 16 个）；按组探查（第 k 次跳 k 组）。
+键的哈希是 #hash（整数、字符串按内容、@derive(.hash) 的结构体、元组……），比较是 ==。最多装到 7/8，满了容量翻倍。
+全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用；一边遍历一边增删 debug 档会 panic（靠修改计数）。
+哈希的种子每个进程随机（防碰撞攻击，运行时的 bs_hash_seed），测试里固定：遍历的顺序每次运行不一样。Set(K) 是只有键的。
+
+    var ages: HashMap([]const u8, u32) = .{};
+    defer ages.deinit(a);
+    try ages.put(a, "ada", 36);
+    if (ages.get("ada")) |n| …
+    var it = ages.iter();
+    while (it.next()) |e| … e.key … e.value …
+*//
 
 import std.mem;
 import builtin;
@@ -19,28 +21,28 @@ const deleted: u8 = 0xfe;
 const lsbs: u64 = 0x0101010101010101;
 const msbs: u64 = 0x8080808080808080; // 一组全空
 
-/// 一组里控制字节等于 b 的（对上的字节最高位是 1）；可能有误报，调用方还要比键
+// 一组里控制字节等于 b 的（对上的字节最高位是 1）；可能有误报，调用方还要比键
 fn match_byte(group: u64, b: u8) u64 {
     const x = group ^ (lsbs * (b as u64));
     return (x -% lsbs) & ~x & msbs; // SWAR：借位就是要的（回绕的减）
 }
 
-/// 一组里空着的（0x80：最高位是 1、第 1 位是 0）
+// 一组里空着的（0x80：最高位是 1、第 1 位是 0）
 fn match_empty(group: u64) u64 {
     return group & ~(group << 6) & msbs;
 }
 
-/// 一组里空着或删过的（最高位是 1）
+// 一组里空着或删过的（最高位是 1）
 fn match_free(group: u64) u64 {
     return group & msbs;
 }
 
-/// 掩码里最低的那个字节是第几个
+// 掩码里最低的那个字节是第几个
 fn first(mask: u64) usize {
     return (#ctz(mask) >> 3) as usize;
 }
 
-/// 装了 cap 个格子最多放几个（7/8）
+// 装了 cap 个格子最多放几个（7/8）
 fn max_load(cap: usize) usize {
     return cap - (cap >> 3);
 }
@@ -71,13 +73,13 @@ pub const HashMap(K: type, V: type) = struct {
         return self.count == 0;
     }
 
-    /// 键对应的值（拷一份）；没有是 null
+    // 键对应的值（拷一份）；没有是 null
     pub fn get(self: *const Self, k: K) ?V {
         const i = self.find(k, #hash(k)) orelse return null;
         return self.slots[i].value;
     }
 
-    /// 键对应的值的指针（能改）；没有是 null。增删以后不能再用
+    // 键对应的值的指针（能改）；没有是 null。增删以后不能再用
     pub fn get_ptr(self: *const Self, k: K) ?*V {
         const i = self.find(k, #hash(k)) orelse return null;
         return &self.slots[i].value;
@@ -87,7 +89,7 @@ pub const HashMap(K: type, V: type) = struct {
         return self.find(k, #hash(k)) != null;
     }
 
-    /// 放进去；已经有这个键就换掉值
+    // 放进去；已经有这个键就换掉值
     pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) mem.Error!void {
         const h = #hash(k);
         if (self.find(k, h)) |i| {
@@ -99,7 +101,7 @@ pub const HashMap(K: type, V: type) = struct {
         self.version +%= 1;
     }
 
-    /// 拿掉键，返回它的值；没有是 null
+    // 拿掉键，返回它的值；没有是 null
     pub fn remove(self: *Self, k: K) ?V {
         const i = self.find(k, #hash(k)) orelse return null;
         const v = self.slots[i].value;
@@ -115,7 +117,7 @@ pub const HashMap(K: type, V: type) = struct {
         return v;
     }
 
-    /// 清空（留着分配的）
+    // 清空（留着分配的）
     pub fn clear(self: *Self) void {
         for (0..self.ctrl.len) |g| self.ctrl[g] = msbs;
         self.count = 0;
@@ -123,7 +125,7 @@ pub const HashMap(K: type, V: type) = struct {
         self.version +%= 1;
     }
 
-    /// 遍历（顺序不定）：while (it.next()) |e| …；遍历时增删会 panic
+    // 遍历（顺序不定）：while (it.next()) |e| …；遍历时增删会 panic
     pub fn iter(self: *const Self) MapIter(K, V) {
         return .{ .map = self, .version = self.version };
     }
@@ -207,7 +209,7 @@ pub const MapIter(K: type, V: type) = struct {
     version: u32,
     next_slot: usize = 0,
 
-    /// 下一个（键别改）；完了是 null
+    // 下一个（键别改）；完了是 null
     pub fn next(self: *Self) ?*Entry(K, V) {
         if (builtin.mode == .debug) { // release 档不查（编译期就去掉）
             if (self.version != self.map.version) #panic("the map changed while iterating it");
@@ -221,7 +223,7 @@ pub const MapIter(K: type, V: type) = struct {
     }
 };
 
-/// 集合：只有键的哈希表（值是空的）
+// 集合：只有键的哈希表（值是空的）
 pub const Set(K: type) = struct {
     map: HashMap(K, Nothing) = .{},
 
@@ -241,14 +243,14 @@ pub const Set(K: type) = struct {
         return self.map.contains(k);
     }
 
-    /// 放进去；返回原来有没有
+    // 放进去；返回原来有没有
     pub fn put(self: *Self, a: mem.Allocator, k: K) mem.Error!bool {
         if (self.map.contains(k)) return true;
         try self.map.put(a, k, .{});
         return false;
     }
 
-    /// 拿掉；返回原来有没有
+    // 拿掉；返回原来有没有
     pub fn remove(self: *Self, k: K) bool {
         return self.map.remove(k) != null;
     }
@@ -271,5 +273,5 @@ pub const SetIter(K: type) = struct {
     }
 };
 
-/// 集合的值：什么也没有（C 里是空的结构体，不占地方）
+// 集合的值：什么也没有（C 里是空的结构体，不占地方）
 pub const Nothing = struct {};

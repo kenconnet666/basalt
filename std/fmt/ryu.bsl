@@ -1,9 +1,11 @@
-//! 浮点的最短写法：Ryu（Ulf Adams 2018，github.com/ulfjack/ryu 的 d2s.c / f2s.c，Apache-2.0 或 Boost-1.0）。
-//! 给出读回来还是同一个值的、位数最少的十进制数（digits × 10^exp；一样少时取离原值最近的）。
-//! f32 按 f32 的精度找（3.14 的 f32 还是 3.14），用 f64 的表的高 64 位（同 Ryu 的默认做法）。
-//! 怎么排成文字（小数还是科学计数法）在 fmt/index.bsl；定点小数（{v:.2}）不在这：要按精确的二进制值舍入，还是 C 的 printf。
+//*
+浮点的最短写法：Ryu（Ulf Adams 2018，github.com/ulfjack/ryu 的 d2s.c / f2s.c，Apache-2.0 或 Boost-1.0）。
+给出读回来还是同一个值的、位数最少的十进制数（digits × 10^exp；一样少时取离原值最近的）。
+f32 按 f32 的精度找（3.14 的 f32 还是 3.14），用 f64 的表的高 64 位（同 Ryu 的默认做法）。
+怎么排成文字（小数还是科学计数法）在 fmt/index.bsl；定点小数（{v:.2}）不在这：要按精确的二进制值舍入，还是 C 的 printf。
+*//
 
-/// digits × 10^exp
+// digits × 10^exp
 pub const Decimal = struct { digits: u64, exp: i32 };
 
 const pow5_inv_bitcount: i32 = 125;
@@ -44,7 +46,7 @@ fn mul_shift64(m: u64, mul: u128, j: i32) u64 {
     return #trunc(u64, ((b0 >> 64) + b2) >> ((j - 64) as u32));
 }
 
-/// 有限、不是 0 的 f64 的最短十进制写法（符号不管）
+// 有限、不是 0 的 f64 的最短十进制写法（符号不管）
 pub fn shortest_f64(v: f64) Decimal {
     const bits = #bit_cast(u64, v);
     const mantissa = bits & ((one << 52) - 1);
@@ -175,7 +177,7 @@ fn mul_pow5_div_pow2(m: u32, i: u32, j: i32) u32 {
     return mul_shift32(m, #trunc(u64, pow5_split[i] >> 64), j);
 }
 
-/// 有限、不是 0 的 f32 的最短十进制写法（符号不管）
+// 有限、不是 0 的 f32 的最短十进制写法（符号不管）
 pub fn shortest_f32(v: f32) Decimal {
     const bits = #bit_cast(u32, v);
     const mantissa = bits & ((1 << 23) - 1);

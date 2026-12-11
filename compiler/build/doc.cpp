@@ -1,5 +1,5 @@
 // basalt doc [路径] [--out=目录]（syntax.md 第 1.2 节）：把入口所在的包里各模块 pub 的声明和它们的文档注释生成 Markdown。
-// 一个模块一个文件（文件名是模块的名字：app.geo.md），再加一个 index.md 列出各模块和它的概要（//! 的第一段）。
+// 一个模块一个文件（文件名是模块的名字：app.geo.md），再加一个 index.md 列出各模块和它的概要（模块说明的第一段）。
 // 写了什么：模块的说明；pub 的函数（源码里的签名 + 文档）；pub 的类型（文档、字段 / 成员 / 变体和它们的文档、pub 的方法）；
 // pub 的常量、全局变量；类型构造器。不等检查通过（语法树有了就能出，有错的地方照样列）。
 // 自己定的：出 Markdown 不出 HTML——编辑器、代码托管、文档站都能直接看，要 HTML 时交给现成的 Markdown 工具。
@@ -157,24 +157,24 @@ TEST("basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
     CHECK(!fs::createUniqueDirectory("basalt-doc", dir));
     llvm::SmallString<256> file(dir);
     path::append(file, "geo.bsl");
-    const char *src = "//! 平面几何。\n"
+    const char *src = "// 平面几何。\n"
                       "\n"
-                      "/// 二维的点\n"
+                      "// 二维的点\n"
                       "pub const Vec2 = struct {\n"
-                      "    /// 横坐标\n"
+                      "    // 横坐标\n"
                       "    x: f32,\n"
                       "    y: f32 = 0,\n"
                       "\n"
-                      "    /// 长度的平方\n"
-                      "    /// @return x² + y²\n"
+                      "    // 长度的平方\n"
+                      "    // @return x² + y²\n"
                       "    pub fn len2(self: Vec2) f32 {\n"
                       "        return self.x * self.x + self.y * self.y;\n"
                       "    }\n"
                       "};\n"
                       "\n"
-                      "/// 两点的距离的平方\n"
-                      "/// @param a 一个点\n"
-                      "/// @param b 另一个点\n"
+                      "// 两点的距离的平方\n"
+                      "// @param a 一个点\n"
+                      "// @param b 另一个点\n"
                       "pub fn dist2(a: Vec2, b: Vec2) f32 {\n"
                       "    const d = Vec2{ .x = a.x - b.x, .y = a.y - b.y };\n"
                       "    return d.len2();\n"

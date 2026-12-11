@@ -1,67 +1,69 @@
-//! 协程（std.md 第 3.2 节）：无栈的（async fn，syntax.md 第 19.1 节，LLVM 的协程 pass）和有栈的（Coroutine，文件后半）。
-//!
-//! 无栈的：async fn 的返回类型决定是哪种。
-//!
-//!     async fn count(n: u32) co.Gen(u32) {          // 生成器：yield 出值
-//!         for (0..n) |i| yield i as u32;
-//!     }
-//!     for (count(10)) |x| sum += x;                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
-//!
-//!     async fn fetch(id: u32) co.Task(!u32) { … }    // 任务：return 结果
-//!     async fn both() co.Task(!u32) {
-//!         return try await fetch(1) + try await fetch(2); // await：对称转移去跑它、做完转回来
-//!     }
-//!     var t = both(); const n = try t.run();           // 不在 async fn 里：run() 跑完、拿结果
-//!
-//! 调用 async fn 不跑它的体：先挂起，第一次 next() / await / run() 才开始。帧在 mem.Gpa 的线程堆上（frame_alloc，按大小分档、
-//! 同一个线程不加锁；LLVM 能证明不逃出调用方时把分配消掉；紧跟着调用就 await 的子任务，帧放进等它的任务的帧）。
-//! 边界：一个生成器 / 任务只有一个主人（不要复制以后两边都用）；await / run() 以后任务就放掉了；next() 到 null 以后再 next() 还是 null；
-//! 销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 defer / scope 的释放。
-//! 现在没有事件循环：任务里没有真正要等的东西，run() 一次 resume 就跑完（里面的 await 一个接一个跑）。
-//!
-//! 有栈的：普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；C 回调里挂起）。
-//!
-//!     fn patrol(e: *Enemy) co.Error!void {
-//!         while (true) {
-//!             e.walk_to(0);  try co.wait_frames(60);       // 让出 60 次；被取消时返回 error.canceled
-//!             e.walk_to(10); try co.wait_frames(60);
-//!         }
-//!     }
-//!     scope c = try co.spawn(.{}, patrol, .{ &enemy });
-//!     c.resume();                                        // 每帧一次；跑到下一次让出或者做完
-//!     // scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑）再放掉栈
-//!
-//! 做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
-//! 只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
-//! 边界：协程绑在创建它的线程上（换线程 resume 不查）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
-//! 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
-//!     async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
-//!     for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
-//! 还没做：任务交给事件版 Io 的循环（任务里等 IO）、co.all / any、结构化并发和取消（第七批接着做）。
+//*
+协程（std.md 第 3.2 节）：无栈的（async fn，syntax.md 第 19.1 节，LLVM 的协程 pass）和有栈的（Coroutine，文件后半）。
+
+无栈的：async fn 的返回类型决定是哪种。
+
+    async fn count(n: u32) co.Gen(u32) {          // 生成器：yield 出值
+        for (0..n) |i| yield i as u32;
+    }
+    for (count(10)) |x| sum += x;                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
+
+    async fn fetch(id: u32) co.Task(!u32) { … }    // 任务：return 结果
+    async fn both() co.Task(!u32) {
+        return try await fetch(1) + try await fetch(2); // await：对称转移去跑它、做完转回来
+    }
+    var t = both(); const n = try t.run();           // 不在 async fn 里：run() 跑完、拿结果
+
+调用 async fn 不跑它的体：先挂起，第一次 next() / await / run() 才开始。帧在 mem.Gpa 的线程堆上（frame_alloc，按大小分档、
+同一个线程不加锁；LLVM 能证明不逃出调用方时把分配消掉；紧跟着调用就 await 的子任务，帧放进等它的任务的帧）。
+边界：一个生成器 / 任务只有一个主人（不要复制以后两边都用）；await / run() 以后任务就放掉了；next() 到 null 以后再 next() 还是 null；
+销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 defer / scope 的释放。
+现在没有事件循环：任务里没有真正要等的东西，run() 一次 resume 就跑完（里面的 await 一个接一个跑）。
+
+有栈的：普通函数跑在自己的栈上，套多深都能让出（事件版 Io 等 IO 时就是这样让的；按帧推进的脚本；C 回调里挂起）。
+
+    fn patrol(e: *Enemy) co.Error!void {
+        while (true) {
+            e.walk_to(0);  try co.wait_frames(60);       // 让出 60 次；被取消时返回 error.canceled
+            e.walk_to(10); try co.wait_frames(60);
+        }
+    }
+    scope c = try co.spawn(.{}, patrol, .{ &enemy });
+    c.resume();                                        // 每帧一次；跑到下一次让出或者做完
+    // scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑）再放掉栈
+
+做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
+只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
+边界：协程绑在创建它的线程上（换线程 resume 不查）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
+取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
+    async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
+    for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
+还没做：任务交给事件版 Io 的循环（任务里等 IO）、co.all / any、结构化并发和取消（第七批接着做）。
+*//
 
 import std.mem;
 
-/// 协程的帧（编译器生成的 async fn 调，大小在 LLVM 的 CoroSplit 里才定）：mem.Gpa 的线程堆，按大小分档、同一个线程不加锁，
-/// 大的找系统；直接调 Gpa 的方法，不经接口值。要不到 panic（协程没有分配失败的出路）
+// 协程的帧（编译器生成的 async fn 调，大小在 LLVM 的 CoroSplit 里才定）：mem.Gpa 的线程堆，按大小分档、同一个线程不加锁，
+// 大的找系统；直接调 Gpa 的方法，不经接口值。要不到 panic（协程没有分配失败的出路）
 pub fn frame_alloc(size: usize) *anyopaque {
     var g: mem.Gpa = .{};
     const p = g.alloc(size, 16) orelse #panic("out of memory for a coroutine frame");
     return p as *anyopaque;
 }
 
-/// 还帧（带着大小，分得清走的哪一档）
+// 还帧（带着大小，分得清走的哪一档）
 pub fn frame_free(p: *anyopaque, size: usize) void {
     var g: mem.Gpa = .{};
     g.free(p as [*]u8, size, 16);
 }
 
-/// 生成器：async fn 返回它、体里 yield 出 T。编译器认的约定（不认名字）：第一个字段是协程的句柄、有 pub const Yield = T
+// 生成器：async fn 返回它、体里 yield 出 T。编译器认的约定（不认名字）：第一个字段是协程的句柄、有 pub const Yield = T
 pub const Gen(T: type) = struct {
     handle: *anyopaque,
 
     pub const Yield = T;
 
-    /// 跑到下一个 yield、给出那个值；体跑完了是 null
+    // 跑到下一个 yield、给出那个值；体跑完了是 null
     pub fn next(self: *Self) ?T {
         if (#coro_done(self.handle)) return null;
         #coro_resume(self.handle);
@@ -69,27 +71,27 @@ pub const Gen(T: type) = struct {
         return #coro_promise(self.handle, T).*;
     }
 
-    /// 放掉帧（挂起着的先跑它登记的 defer）
+    // 放掉帧（挂起着的先跑它登记的 defer）
     pub fn deinit(self: *Self) void {
         #coro_destroy(self.handle);
     }
 };
 
-/// 任务的 promise（编译器认的布局：字段 0 是结果、字段 1 是等它的协程）
+// 任务的 promise（编译器认的布局：字段 0 是结果、字段 1 是等它的协程）
 pub const TaskPromise(T: type) = struct {
     result: T,
     waiter: ?*anyopaque,
 };
 
-/// 任务：async fn 返回它、体里 return T、里面可以 await 别的任务。编译器认的约定：第一个字段是句柄、
-/// 有 pub const Output = T 和 pub const Promise（上面那个布局）
+// 任务：async fn 返回它、体里 return T、里面可以 await 别的任务。编译器认的约定：第一个字段是句柄、
+// 有 pub const Output = T 和 pub const Promise（上面那个布局）
 pub const Task(T: type) = struct {
     handle: *anyopaque,
 
     pub const Output = T;
     pub const Promise = TaskPromise(T);
 
-    /// 不在 async fn 里时：跑完它、拿结果、放掉帧（async fn 里写 await t）
+    // 不在 async fn 里时：跑完它、拿结果、放掉帧（async fn 里写 await t）
     @releases
     pub fn run(self: *Self) T {
         #coro_resume(self.handle);
@@ -102,22 +104,24 @@ pub const Task(T: type) = struct {
         }
     }
 
-    /// 不要它的结果了：放掉帧（没开始的就不跑了）
+    // 不要它的结果了：放掉帧（没开始的就不跑了）
     pub fn deinit(self: *Self) void {
         #coro_destroy(self.handle);
     }
 };
 
-/// 异步序列：async fn 返回它、体里既 yield 出 T 又 await 别的任务、return; 结束。在任务 / 流里用 for await (s) |x| 接
-/// （yield 时对称转移回等它的），不在 async fn 里用 next() / for 一个个拿。编译器认的约定：第一个字段是句柄、
-/// 有 pub const Item = T 和 pub const Promise（字段 0 放最近 yield 的值、字段 1 是等它的协程）
+//*
+异步序列：async fn 返回它、体里既 yield 出 T 又 await 别的任务、return; 结束。在任务 / 流里用 for await (s) |x| 接
+（yield 时对称转移回等它的），不在 async fn 里用 next() / for 一个个拿。编译器认的约定：第一个字段是句柄、
+有 pub const Item = T 和 pub const Promise（字段 0 放最近 yield 的值、字段 1 是等它的协程）
+*//
 pub const Stream(T: type) = struct {
     handle: *anyopaque,
 
     pub const Item = T;
     pub const Promise = TaskPromise(T);
 
-    /// 不在 async fn 里：跑到下一个 yield、给出那个值；做完了是 null（现在没有事件循环：里面的 await 一个接一个跑）
+    // 不在 async fn 里：跑到下一个 yield、给出那个值；做完了是 null（现在没有事件循环：里面的 await 一个接一个跑）
     pub fn next(self: *Self) ?T {
         if (#coro_done(self.handle)) return null;
         #coro_resume(self.handle);
@@ -125,7 +129,7 @@ pub const Stream(T: type) = struct {
         return #coro_promise(self.handle, TaskPromise(T)).result;
     }
 
-    /// 放掉帧（挂起着的先跑它登记的 defer）
+    // 放掉帧（挂起着的先跑它登记的 defer）
     pub fn deinit(self: *Self) void {
         #coro_destroy(self.handle);
     }
@@ -138,7 +142,7 @@ extern fn bs_stack_free(lo: [*]u8, size: usize) void;
 extern fn bs_ctx_make(lo: [*]u8, size: usize, f: *fn (?*anyopaque) void, arg: ?*anyopaque) ?*anyopaque;
 extern fn bs_ctx_switch(from: *?*anyopaque, to: ?*anyopaque) void;
 
-/// 让出的函数都返回它：协程被取消时是 error.canceled，一路 try 出去
+// 让出的函数都返回它：协程被取消时是 error.canceled，一路 try 出去
 pub const Error = error{canceled};
 
 pub const Options = struct {
@@ -147,7 +151,7 @@ pub const Options = struct {
 
 const State = enum(u8) { created, running, suspended, done };
 
-/// 不分返回类型的有栈协程（在交接的那一块的最前面）：Coroutine(R) 包着它；调度器（事件版 Io）直接管一群它
+// 不分返回类型的有栈协程（在交接的那一块的最前面）：Coroutine(R) 包着它；调度器（事件版 Io）直接管一群它
 pub const Fiber = struct {
     sp: ?*anyopaque, // 它挂起时的栈顶
     back: ?*anyopaque, // resume 它的那边的栈顶
@@ -158,7 +162,7 @@ pub const Fiber = struct {
     canceled: bool,
     sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
 
-    /// 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
+    // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
     pub fn resume(self: *Fiber) void {
         if (self.state == .done) #panic("co: resumed a finished coroutine");
         if (self.state == .running) #panic("co: resumed a running coroutine (from inside itself?)");
@@ -169,7 +173,7 @@ pub const Fiber = struct {
         return self.state == .done;
     }
 
-    /// 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
+    // 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
     pub fn cancel(self: *Fiber) void {
         if (self.state == .done) return;
         self.canceled = true;
@@ -180,7 +184,7 @@ pub const Fiber = struct {
         if (self.state == .suspended) switch_in(self);
     }
 
-    /// 放掉栈（连着放在上面的交接的一块）：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
+    // 放掉栈（连着放在上面的交接的一块）：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
     pub fn destroy(self: *Fiber) void {
         if (self.state == .running) #panic("co: destroyed a running coroutine");
         self.cancel();
@@ -209,7 +213,7 @@ fn switch_out(f: *Fiber, to: State) void {
     bs_ctx_switch(&f.sp, f.back);
 }
 
-/// 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
+// 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
 pub fn yield_now() Error!void {
     const f = current_fiber orelse #panic("co.yield_now: not inside a coroutine");
     if (f.canceled) return error.canceled;
@@ -217,22 +221,22 @@ pub fn yield_now() Error!void {
     if (f.canceled) return error.canceled;
 }
 
-/// 让出 n 次（按帧推进的脚本：每帧 resume 一次）
+// 让出 n 次（按帧推进的脚本：每帧 resume 一次）
 pub fn wait_frames(n: u32) Error!void {
     for (0..n) |_| try yield_now();
 }
 
-/// 现在在不在有栈协程里
+// 现在在不在有栈协程里
 pub fn in_coroutine() bool {
     return current_fiber != null;
 }
 
-/// 现在跑着的有栈协程（不在协程里是空）
+// 现在跑着的有栈协程（不在协程里是空）
 pub fn current() ?*Fiber {
     return current_fiber;
 }
 
-/// 给调度器用的让出：不看取消（等的 IO 还在飞时不能提前回来，不然内核往已经用作别的的栈上写）
+// 给调度器用的让出：不看取消（等的 IO 还在飞时不能提前回来，不然内核往已经用作别的的栈上写）
 pub fn park() void {
     const f = current_fiber orelse #panic("co.park: not inside a coroutine");
     switch_out(f, .suspended);
@@ -258,12 +262,12 @@ const Block(F: type, A: type, R: type) = struct {
     }
 };
 
-/// 有栈协程；R 是函数的返回值（让出的函数一般是 co.Error!void）
+// 有栈协程；R 是函数的返回值（让出的函数一般是 co.Error!void）
 pub const Coroutine(R: type) = struct {
     fiber: ?*Fiber, // deinit 以后是 null
     out: *R,
 
-    /// 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
+    // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
     pub fn resume(self: *Self) void {
         const f = self.fiber orelse #panic("co.Coroutine.resume: already released");
         f.resume();
@@ -274,25 +278,25 @@ pub const Coroutine(R: type) = struct {
         return f.is_done();
     }
 
-    /// 做完以后的返回值
+    // 做完以后的返回值
     pub fn result(self: *const Self) R {
         if (!self.is_done()) #panic("co.Coroutine.result: it hasn't finished");
         return self.out.*;
     }
 
-    /// 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
+    // 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
     pub fn cancel(self: *Self) void {
         if (self.fiber) |f| f.cancel();
     }
 
-    /// 放掉栈：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
+    // 放掉栈：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
     pub fn deinit(self: *Self) void {
         const f = self.fiber orelse return;
         self.fiber = null;
         f.destroy();
     }
 
-    /// 交出栈：之后由拿到的一方 destroy（调度器用），这个句柄不再管它
+    // 交出栈：之后由拿到的一方 destroy（调度器用），这个句柄不再管它
     @releases
     pub fn into_fiber(self: *Self) *Fiber {
         const f = self.fiber orelse #panic("co.Coroutine.into_fiber: already released");
@@ -301,7 +305,7 @@ pub const Coroutine(R: type) = struct {
     }
 };
 
-/// 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
+// 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
 pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
     var size = opts.stack_size + block_size + 64;
@@ -320,7 +324,7 @@ fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
     start(ctx);
 }
 
-/// 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
+// 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
 pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) mem.Error!*Fiber {
     var c = try spawn(opts, call_raw, .{ start, ctx });
     return c.into_fiber();

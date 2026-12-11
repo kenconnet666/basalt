@@ -1,4 +1,4 @@
-//! 测试用的（docs/build.md 第 3 节）：#expect 的打印在运行时里；这里是测试分配器。
+// 测试用的（docs/build.md 第 3 节）：#expect 的打印在运行时里；这里是测试分配器。
 
 import .mem;
 
@@ -24,7 +24,7 @@ const TestAllocator = struct {
 
 var test_state: TestAllocator = .{};
 
-/// 测试分配器：每个测试结束时查有没有没放的（打出分配处的 .bsl 行，这个测试算失败）、重复释放、释放的大小对不上
+// 测试分配器：每个测试结束时查有没有没放的（打出分配处的 .bsl 行，这个测试算失败）、重复释放、释放的大小对不上
 pub fn allocator() mem.Allocator {
     return &test_state as mem.Allocator;
 }

@@ -1,18 +1,20 @@
-//! 网络（std.md 第 3.3 节）：TCP 的监听、接受、连接、收发和地址。等 IO 的经 Io：阻塞版直接调系统，事件版交给 IOCP / io_uring。
-//!
-//!     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));   // 端口给 0：系统挑一个，l.port() 拿到
-//!     defer l.close(fs);
-//!     const c = try l.accept(fs);
-//!     defer c.close(fs);
-//!     const n = try c.read(fs, &buf);                                      // 0：对方关了
-//!     try c.write_all(fs, buf[0..n]);
-//!
-//! 边界：TCP_NODELAY 默认开；Linux 写给已经关了的对方不发 SIGPIPE（MSG_NOSIGNAL），返回 error.connection_reset；监听的套接字
-//! 开 SO_REUSEADDR（Linux；Windows 的这个选项意思不一样，不开）；Windows 第一次用时 WSAStartup（不 WSACleanup，进程结束时收）。
-//! DNS：io.lookup(io, a, "example.com", 443) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
-//! UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo / WSARecvFrom，Linux 是 io_uring 的 SENDMSG / RECVMSG）。
-//! 本地的流套接字：io.LocalListener / LocalStream（两个平台都是 AF_UNIX，按路径）。
-//! 还没做：IPv4 / IPv6 双栈监听、shutdown、组播和广播。
+//*
+网络（std.md 第 3.3 节）：TCP 的监听、接受、连接、收发和地址。等 IO 的经 Io：阻塞版直接调系统，事件版交给 IOCP / io_uring。
+
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));   // 端口给 0：系统挑一个，l.port() 拿到
+    defer l.close(fs);
+    const c = try l.accept(fs);
+    defer c.close(fs);
+    const n = try c.read(fs, &buf);                                      // 0：对方关了
+    try c.write_all(fs, buf[0..n]);
+
+边界：TCP_NODELAY 默认开；Linux 写给已经关了的对方不发 SIGPIPE（MSG_NOSIGNAL），返回 error.connection_reset；监听的套接字
+开 SO_REUSEADDR（Linux；Windows 的这个选项意思不一样，不开）；Windows 第一次用时 WSAStartup（不 WSACleanup，进程结束时收）。
+DNS：io.lookup(io, a, "example.com", 443) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
+UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo / WSARecvFrom，Linux 是 io_uring 的 SENDMSG / RECVMSG）。
+本地的流套接字：io.LocalListener / LocalStream（两个平台都是 AF_UNIX，按路径）。
+还没做：IPv4 / IPv6 双栈监听、shutdown、组播和广播。
+*//
 
 import builtin;
 import std.mem;
@@ -20,7 +22,7 @@ import std.collections.{List};
 
 pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed, canceled };
 
-/// IPv4 / IPv6 地址 + 端口（不查 DNS）
+// IPv4 / IPv6 地址 + 端口（不查 DNS）
 pub const Address = struct {
     v6: bool,
     ip: [16]u8, // IPv4 用前 4 个
@@ -39,7 +41,7 @@ pub const Address = struct {
         return ip4(127, 0, 0, 1, port);
     }
 
-    /// "1.2.3.4:80"、"[::1]:80"（IPv6 写在方括号里、:: 能省）；写错是 null
+    // "1.2.3.4:80"、"[::1]:80"（IPv6 写在方括号里、:: 能省）；写错是 null
     pub fn parse(s: []const u8) ?Address {
         if (s.len > 0 and s[0] == '[') {
             var close: usize = 1;
@@ -151,14 +153,16 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
     return true;
 }
 
-/// 套接字：Windows 的 SOCKET、Linux 的 fd
-/// 查主机名（DNS、hosts 文件）得到它的地址：按系统排好的顺序，端口都填 port；从 a 分配（用完 mem.free）。
-/// 在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available
+//*
+套接字：Windows 的 SOCKET、Linux 的 fd
+查主机名（DNS、hosts 文件）得到它的地址：按系统排好的顺序，端口都填 port；从 a 分配（用完 mem.free）。
+在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available
+*//
 pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) NetError![]Address {
     return run_blocking(io, lookup_sync, .{ a, host, port });
 }
 
-/// 同 lookup，在调用的线程上查
+// 同 lookup，在调用的线程上查
 pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Address {
     if (host.len == 0 or host.len >= 256) return error.address_not_available;
     var name: [256]u8 = undefined;
@@ -207,7 +211,7 @@ fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
     return addr;
 }
 
-/// sockaddr_in / sockaddr_in6 的字节 → Address（带它的端口；别的地址族是 null）
+// sockaddr_in / sockaddr_in6 的字节 → Address（带它的端口；别的地址族是 null）
 pub fn sockaddr_address(b: *const [28]u8) ?Address {
     const family = (b[0] as u16) | ((b[1] as u16) << 8);
     const port = ((b[2] as u16) << 8) | (b[3] as u16);
@@ -232,17 +236,17 @@ pub const Socket = struct { handle: i64 };
 pub const TcpListener = struct {
     sock: Socket,
 
-    /// 在 addr 上监听（端口给 0 时系统挑一个）
+    // 在 addr 上监听（端口给 0 时系统挑一个）
     pub fn listen(io: Io, addr: Address) NetError!TcpListener {
         return .{ .sock = try io.tcp_listen(addr) };
     }
 
-    /// 等一个连进来的
+    // 等一个连进来的
     pub fn accept(self: TcpListener, io: Io) NetError!TcpStream {
         return .{ .sock = try io.tcp_accept(self.sock) };
     }
 
-    /// 实际监听的端口
+    // 实际监听的端口
     pub fn port(self: TcpListener) NetError!u16 {
         return local_port(self.sock);
     }
@@ -252,9 +256,11 @@ pub const TcpListener = struct {
     }
 };
 
-/// 本地的流套接字（同一台机器上的进程之间）：按路径监听、连接，读写同 TCP。两个平台都是 AF_UNIX
-/// （Windows 10 1803 起有；自己定的：不用 Windows 的命名管道，两边一套接口、事件版跟 TCP 走同样的收发）。
-/// 路径最多 107 个字节；套接字文件已经有了是 error.address_in_use（上次没关就退出的，先删掉），close 时删掉它
+//*
+本地的流套接字（同一台机器上的进程之间）：按路径监听、连接，读写同 TCP。两个平台都是 AF_UNIX
+（Windows 10 1803 起有；自己定的：不用 Windows 的命名管道，两边一套接口、事件版跟 TCP 走同样的收发）。
+路径最多 107 个字节；套接字文件已经有了是 error.address_in_use（上次没关就退出的，先删掉），close 时删掉它
+*//
 pub const LocalListener = struct {
     sock: Socket,
     path: [108]u8,
@@ -272,7 +278,7 @@ pub const LocalListener = struct {
         return .{ .sock = try io.local_accept(self.sock) };
     }
 
-    /// 关掉、删掉套接字文件
+    // 关掉、删掉套接字文件
     pub fn close(self: LocalListener, io: Io) void {
         io.close_socket(self.sock);
         delete_path(self.path[0..self.path_len]) catch {};
@@ -286,7 +292,7 @@ pub const LocalStream = struct {
         return .{ .sock = try io.local_connect(path) };
     }
 
-    /// 收进 buf，返回收了几个；0 是对方关了
+    // 收进 buf，返回收了几个；0 是对方关了
     pub fn read(self: LocalStream, io: Io, buf: []u8) NetError!usize {
         return io.sock_recv(self.sock, buf);
     }
@@ -305,7 +311,7 @@ pub const LocalStream = struct {
     }
 };
 
-/// sockaddr_un：AF_UNIX（两个平台都是 1）+ 以 0 结尾的路径
+// sockaddr_un：AF_UNIX（两个平台都是 1）+ 以 0 结尾的路径
 pub const UnixAddr = struct { bytes: [110]u8, len: i32 };
 
 pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
@@ -319,7 +325,7 @@ pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
     return u;
 }
 
-/// 建 AF_UNIX 的流套接字
+// 建 AF_UNIX 的流套接字
 pub fn new_local_socket() NetError!Socket {
     return new_socket_af(1, 1, 0);
 }
@@ -359,11 +365,11 @@ pub fn local_connect_sync(path: []const u8) NetError!Socket {
     }
 }
 
-/// 收到的一个数据报：长度（缓冲小了时是缓冲的长度，多出来的丢掉）和发来的地址
+// 收到的一个数据报：长度（缓冲小了时是缓冲的长度，多出来的丢掉）和发来的地址
 pub const Datagram = struct { len: usize, from: Address };
 
-/// UDP：绑一个地址（端口给 0 让系统挑），send_to / recv_from 一次一个数据报。
-/// Windows 上关掉了“发给没开的端口以后下一次收报 WSAECONNRESET”（SIO_UDP_CONNRESET），和 Linux 一样不报
+// UDP：绑一个地址（端口给 0 让系统挑），send_to / recv_from 一次一个数据报。
+// Windows 上关掉了“发给没开的端口以后下一次收报 WSAECONNRESET”（SIO_UDP_CONNRESET），和 Linux 一样不报
 pub const UdpSocket = struct {
     sock: Socket,
 
@@ -371,17 +377,17 @@ pub const UdpSocket = struct {
         return .{ .sock = try io.udp_bind(addr) };
     }
 
-    /// 发一个数据报给 to，返回发了几个字节
+    // 发一个数据报给 to，返回发了几个字节
     pub fn send_to(self: UdpSocket, io: Io, data: []const u8, to: Address) NetError!usize {
         return io.udp_send_to(self.sock, data, to);
     }
 
-    /// 收一个数据报
+    // 收一个数据报
     pub fn recv_from(self: UdpSocket, io: Io, buf: []u8) NetError!Datagram {
         return io.udp_recv_from(self.sock, buf);
     }
 
-    /// 实际绑的端口
+    // 实际绑的端口
     pub fn port(self: UdpSocket) NetError!u16 {
         return local_port(self.sock);
     }
@@ -398,12 +404,12 @@ pub const TcpStream = struct {
         return .{ .sock = try io.tcp_connect(addr) };
     }
 
-    /// 收进 buf，返回收了几个；0 是对方关了
+    // 收进 buf，返回收了几个；0 是对方关了
     pub fn read(self: TcpStream, io: Io, buf: []u8) NetError!usize {
         return io.sock_recv(self.sock, buf);
     }
 
-    /// 发一些，返回发了几个
+    // 发一些，返回发了几个
     pub fn write(self: TcpStream, io: Io, data: []const u8) NetError!usize {
         return io.sock_send(self.sock, data);
     }
@@ -420,7 +426,7 @@ pub const TcpStream = struct {
 
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版建套接字、绑地址也用它们）
 
-/// sockaddr_in / sockaddr_in6 的字节（family 按小端的 u16、端口按网络字节序）
+// sockaddr_in / sockaddr_in6 的字节（family 按小端的 u16、端口按网络字节序）
 pub const SockAddr = struct { bytes: [28]u8, len: i32 };
 
 pub fn to_sockaddr(a: Address) SockAddr {
@@ -439,7 +445,7 @@ pub fn to_sockaddr(a: Address) SockAddr {
     return s;
 }
 
-/// 新的 TCP 套接字（Windows 的 socket() 给的本来就能 overlapped）
+// 新的 TCP 套接字（Windows 的 socket() 给的本来就能 overlapped）
 pub fn new_socket(v6: bool) NetError!Socket {
     return new_socket_af(ip_family(v6), 1, 6); // SOCK_STREAM、IPPROTO_TCP
 }
@@ -448,8 +454,8 @@ fn ip_family(v6: bool) i32 {
     return if (!v6) 2 else if (builtin.os == .windows) 23 else 10; // AF_INET / AF_INET6
 }
 
-/// 新的套接字：af 是地址族（AF_INET / AF_INET6 / AF_UNIX）、kind 是 SOCK_STREAM / SOCK_DGRAM、proto 是 IPPROTO_TCP / UDP / 0
-/// （强制内联：只是调一下系统；几个调用方都不内联的话第一遍 O2 留着它、第二遍才内联掉，o2-again 报）
+// 新的套接字：af 是地址族（AF_INET / AF_INET6 / AF_UNIX）、kind 是 SOCK_STREAM / SOCK_DGRAM、proto 是 IPPROTO_TCP / UDP / 0
+// （强制内联：只是调一下系统；几个调用方都不内联的话第一遍 O2 留着它、第二遍才内联掉，o2-again 报）
 @inline(.always)
 pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
     if (builtin.os == .windows) {
@@ -464,7 +470,7 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
     }
 }
 
-/// 建 UDP 套接字、绑地址
+// 建 UDP 套接字、绑地址
 pub fn udp_bind_sync(addr: Address) NetError!Socket {
     const s = try new_socket_af(ip_family(addr.v6), 2, 17); // SOCK_DGRAM、IPPROTO_UDP
     errdefer close_sock(s);
@@ -515,7 +521,7 @@ pub fn recv_from_sync(s: Socket, buf: []u8) NetError!Datagram {
     }
 }
 
-/// 绑地址（ConnectEx 前要先绑一个任意地址、端口 0）
+// 绑地址（ConnectEx 前要先绑一个任意地址、端口 0）
 pub fn bind_sock(s: Socket, addr: Address) NetError!void {
     var sa = to_sockaddr(addr);
     if (bind_any(s, &sa.bytes, sa.len) != 0) return last_error();
@@ -608,7 +614,7 @@ pub fn close_sock(s: Socket) void {
     }
 }
 
-/// 套接字绑的本地端口（getsockname）
+// 套接字绑的本地端口（getsockname）
 pub fn local_port(s: Socket) NetError!u16 {
     var b = #zero([28]u8);
     var len: i32 = 28;
@@ -621,7 +627,7 @@ pub fn local_port(s: Socket) NetError!u16 {
     return ((b[2] as u16) << 8) | (b[3] as u16);
 }
 
-/// 系统的错误号 → NetError（Windows 是 WSA 的错误号，Linux 是 errno）
+// 系统的错误号 → NetError（Windows 是 WSA 的错误号，Linux 是 errno）
 pub fn net_error_code(e: i32) NetError {
     if (builtin.os == .windows) {
         if (e == 10061) return error.connection_refused; // WSAECONNREFUSED

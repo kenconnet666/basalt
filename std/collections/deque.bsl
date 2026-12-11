@@ -1,11 +1,13 @@
-//! 双端队列（docs/std.md 第 1、5 节）：环形缓冲，两头 O(1) 放、拿，get(i) 按从前往后的下标。
-//! 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
-//!
-//!     var q: Deque(u32) = .{};
-//!     defer q.deinit(a);
-//!     try q.push_back(a, 1);
-//!     try q.push_front(a, 0);
-//!     while (q.pop_front()) |x| …
+//*
+双端队列（docs/std.md 第 1、5 节）：环形缓冲，两头 O(1) 放、拿，get(i) 按从前往后的下标。
+全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
+
+    var q: Deque(u32) = .{};
+    defer q.deinit(a);
+    try q.push_back(a, 1);
+    try q.push_front(a, 0);
+    while (q.pop_front()) |x| …
+*//
 
 import std.mem;
 
@@ -27,13 +29,13 @@ pub const Deque(T: type) = struct {
         return self.count == 0;
     }
 
-    /// 从前往后第 i 个（i < 长度，debug 档查）
+    // 从前往后第 i 个（i < 长度，debug 档查）
     pub fn get(self: *const Self, i: usize) T {
         _ = self.buf[0..self.count][i]; // 下标查
         return self.buf[(self.head + i) & (self.buf.len - 1)];
     }
 
-    /// 第 i 个的指针（能改；增删以后不能再用）
+    // 第 i 个的指针（能改；增删以后不能再用）
     pub fn get_ptr(self: *const Self, i: usize) *T {
         _ = self.buf[0..self.count][i];
         return &self.buf[(self.head + i) & (self.buf.len - 1)];
@@ -76,13 +78,13 @@ pub const Deque(T: type) = struct {
         return self.buf[(self.head + self.count) & (self.buf.len - 1)];
     }
 
-    /// 清空（留着分配的）
+    // 清空（留着分配的）
     pub fn clear(self: *Self) void {
         self.head = 0;
         self.count = 0;
     }
 
-    /// 从前往后：while (it.next()) |x| …
+    // 从前往后：while (it.next()) |x| …
     pub fn iter(self: *const Self) DequeIter(T) {
         return .{ .deque = self };
     }

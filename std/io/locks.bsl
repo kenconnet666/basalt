@@ -1,18 +1,20 @@
-//! 协程用的锁和队列（std.md 第 3.3 节）：Mutex、RwLock、Condition、Semaphore、Event、Barrier、Queue(T)。和 std.sync 同名同用法，只是等的时候经 Io 的 futex 等：
-//! 阻塞版睡线程（这时就是普通的线程锁）、事件版让出协程（不卡住事件循环）。全 0 就是初始状态（= .{}），Queue 要 init 一块缓冲。
-//!
-//!     var m: io.Mutex = .{};
-//!     {
-//!         scope g = m.lock(fs);                   // 等的时候让出协程
-//!         shared.count += 1;
-//!     }
-//!     var q = try io.Queue(Job).init(a, 64);     // 有界：满了 put 等，空了 get 等
-//!     defer q.deinit(a);
-//!     try q.put(fs, job);                         // 关了是 error.closed
-//!     while (q.get(fs)) |j| run(j);               // 关了、取完是 null
-//!
-//! 边界（自己定的）：等不响应取消（同 Io 的 futex_wait；要停就 close 队列 / set 事件）；Mutex 不自旋（事件版只有一个线程在跑协程，
-//! 自旋等不来别人放锁）；不记持有者（自己锁自己是死锁，事件版会报“所有协程都在等”）。
+//*
+协程用的锁和队列（std.md 第 3.3 节）：Mutex、RwLock、Condition、Semaphore、Event、Barrier、Queue(T)。和 std.sync 同名同用法，只是等的时候经 Io 的 futex 等：
+阻塞版睡线程（这时就是普通的线程锁）、事件版让出协程（不卡住事件循环）。全 0 就是初始状态（= .{}），Queue 要 init 一块缓冲。
+
+    var m: io.Mutex = .{};
+    {
+        scope g = m.lock(fs);                   // 等的时候让出协程
+        shared.count += 1;
+    }
+    var q = try io.Queue(Job).init(a, 64);     // 有界：满了 put 等，空了 get 等
+    defer q.deinit(a);
+    try q.put(fs, job);                         // 关了是 error.closed
+    while (q.get(fs)) |j| run(j);               // 关了、取完是 null
+
+边界（自己定的）：等不响应取消（同 Io 的 futex_wait；要停就 close 队列 / set 事件）；Mutex 不自旋（事件版只有一个线程在跑协程，
+自旋等不来别人放锁）；不记持有者（自己锁自己是死锁，事件版会报“所有协程都在等”）。
+*//
 
 import std.mem;
 import std.io.{Io};
@@ -21,7 +23,7 @@ const unlocked: u32 = 0;
 const locked: u32 = 1;
 const contended: u32 = 2; // 拿着、还有人在等（放的时候要叫醒）
 
-/// 互斥锁（4 字节）
+// 互斥锁（4 字节）
 pub const Mutex = struct {
     state: u32 = unlocked,
 
@@ -46,13 +48,13 @@ pub const Mutex = struct {
         return Guard{ .m = self, .io = io };
     }
 
-    /// 放锁（一般经守卫的 deinit）
+    // 放锁（一般经守卫的 deinit）
     pub fn unlock(self: *Mutex, io: Io) void {
         if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) io.futex_wake(&self.state, false);
     }
 };
 
-/// 计数信号量：最多 permits 个同时进（比如最多 8 个下载）
+// 计数信号量：最多 permits 个同时进（比如最多 8 个下载）
 pub const Semaphore = struct {
     permits: u32 = 0,
 
@@ -78,7 +80,7 @@ pub const Semaphore = struct {
     }
 };
 
-/// 信号：set 以后 wait 的都放行，直到 reset
+// 信号：set 以后 wait 的都放行，直到 reset
 pub const Event = struct {
     signaled: u32 = 0,
 
@@ -100,7 +102,7 @@ pub const Event = struct {
     }
 };
 
-/// 读写锁（写优先：有人等着写时新来的读者排在后面）。state：低 30 位是读者数、第 30 位是有人在写、第 31 位是有写者在等
+// 读写锁（写优先：有人等着写时新来的读者排在后面）。state：低 30 位是读者数、第 30 位是有人在写、第 31 位是有写者在等
 pub const RwLock = struct {
     state: u32 = 0,
 
@@ -160,7 +162,7 @@ pub const RwLock = struct {
     }
 };
 
-/// 条件变量：拿着 io.Mutex 的守卫 wait（放锁、等、再拿锁）；醒来要重新查条件（可能是别人先拿走了）
+// 条件变量：拿着 io.Mutex 的守卫 wait（放锁、等、再拿锁）；醒来要重新查条件（可能是别人先拿走了）
 pub const Condition = struct {
     seq: u32 = 0,
 
@@ -182,7 +184,7 @@ pub const Condition = struct {
     }
 };
 
-/// 屏障：凑齐 count 个一起放行，放行以后能接着用（下一轮）；返回第几个到的（0 是最后到的那个）
+// 屏障：凑齐 count 个一起放行，放行以后能接着用（下一轮）；返回第几个到的（0 是最后到的那个）
 pub const Barrier = struct {
     count: u32,
     arrived: u32 = 0,
@@ -209,7 +211,7 @@ pub const Barrier = struct {
 
 pub const Closed = error{closed};
 
-/// 有界的先进先出队列：满了 put 等、空了 get 等；close 以后 put 是 error.closed，get 把剩下的取完再给 null
+// 有界的先进先出队列：满了 put 等、空了 get 等；close 以后 put 是 error.closed，get 把剩下的取完再给 null
 pub const Queue(T: type) = struct {
     items: []T,
     head: usize = 0,
@@ -220,18 +222,18 @@ pub const Queue(T: type) = struct {
     not_empty: u32 = 0,
     not_full: u32 = 0,
 
-    /// 最多放 capacity 个（capacity > 0）
+    // 最多放 capacity 个（capacity > 0）
     pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
         if (capacity == 0) #panic("io.Queue.init: the capacity must be at least 1");
         return .{ .items = try mem.alloc(a, T, capacity) };
     }
 
-    /// 还在里面的值不管（有要放的东西的话先取完）
+    // 还在里面的值不管（有要放的东西的话先取完）
     pub fn deinit(self: *Self, a: mem.Allocator) void {
         mem.free(a, self.items);
     }
 
-    /// 放进去：满了等有空位；关了是 error.closed
+    // 放进去：满了等有空位；关了是 error.closed
     pub fn put(self: *Self, io: Io, x: T) Closed!void {
         var g = self.m.lock(io);
         while (self.len == self.items.len and !self.closed) {
@@ -251,7 +253,7 @@ pub const Queue(T: type) = struct {
         io.futex_wake(&self.not_empty, false);
     }
 
-    /// 不等：满了或者关了返回 false
+    // 不等：满了或者关了返回 false
     pub fn try_put(self: *Self, io: Io, x: T) bool {
         var g = self.m.lock(io);
         if (self.len == self.items.len or self.closed) {
@@ -266,7 +268,7 @@ pub const Queue(T: type) = struct {
         return true;
     }
 
-    /// 取一个：空了等；关了而且取完了是 null
+    // 取一个：空了等；关了而且取完了是 null
     pub fn get(self: *Self, io: Io) ?T {
         var g = self.m.lock(io);
         while (self.len == 0 and !self.closed) {
@@ -285,7 +287,7 @@ pub const Queue(T: type) = struct {
         return x;
     }
 
-    /// 不等：空了返回 null
+    // 不等：空了返回 null
     pub fn try_get(self: *Self, io: Io) ?T {
         var g = self.m.lock(io);
         if (self.len == 0) {
@@ -298,7 +300,7 @@ pub const Queue(T: type) = struct {
         return x;
     }
 
-    /// 关上：等着 put 的拿到 error.closed，等着 get 的取完剩下的拿到 null
+    // 关上：等着 put 的拿到 error.closed，等着 get 的取完剩下的拿到 null
     pub fn close(self: *Self, io: Io) void {
         var g = self.m.lock(io);
         self.closed = true;

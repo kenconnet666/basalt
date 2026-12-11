@@ -1,5 +1,5 @@
-//! 读写内存（docs/std.md 第 3.3 节）：BytesReader 从一段字节里读；FixedWriter 写进调用方给的缓冲（放不下是 error.no_space）；
-//! ListWriter 写进 List(u8)（要分配，要不到是 error.out_of_memory）。fmt.buf_print / fmt.alloc_print 靠后两个。
+// 读写内存（docs/std.md 第 3.3 节）：BytesReader 从一段字节里读；FixedWriter 写进调用方给的缓冲（放不下是 error.no_space）；
+// ListWriter 写进 List(u8)（要分配，要不到是 error.out_of_memory）。fmt.buf_print / fmt.alloc_print 靠后两个。
 
 import std.io.{Writer, Reader, Error};
 import std.mem;
@@ -20,7 +20,7 @@ pub const BytesReader = struct {
         return n;
     }
 
-    /// 当 Reader 用
+    // 当 Reader 用
     pub fn reader(self: *BytesReader) Reader {
         return self as Reader;
     }
@@ -34,19 +34,19 @@ pub const FixedWriter = struct {
         return .{ .buf = buf };
     }
 
-    /// 放不下就一个字节都不写，是 error.no_space
+    // 放不下就一个字节都不写，是 error.no_space
     pub fn write(self: *FixedWriter, bytes: []const u8) Error!void {
         if (bytes.len > self.buf.len - self.len) return error.no_space;
         mem.copy(self.buf[self.len..], bytes);
         self.len += bytes.len;
     }
 
-    /// 写进去的那些
+    // 写进去的那些
     pub fn written(self: *const FixedWriter) []u8 {
         return self.buf[0..self.len];
     }
 
-    /// 当 Writer 用
+    // 当 Writer 用
     pub fn writer(self: *FixedWriter) Writer {
         return self as Writer;
     }
@@ -60,7 +60,7 @@ pub const ListWriter = struct {
         self.list.append_slice(self.a, bytes) catch return error.out_of_memory;
     }
 
-    /// 当 Writer 用
+    // 当 Writer 用
     pub fn writer(self: *ListWriter) Writer {
         return self as Writer;
     }

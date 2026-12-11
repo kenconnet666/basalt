@@ -93,7 +93,7 @@ test "对象池" {
     try #expect(again == last); // 放回去的先用
 }
 
-/// 数一数分配了几次，其余交给后备分配器
+// 数一数分配了几次，其余交给后备分配器
 const Counting = struct {
     inner: mem.Allocator,
     count: u32 = 0,

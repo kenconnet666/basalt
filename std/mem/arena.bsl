@@ -1,11 +1,13 @@
-//! Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍），按顺序切给调用方。
-//! 单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、留着最大的那块下次用；deinit 都还给后备分配器。只给一个线程用。
-//!
-//!     var arena = mem.Arena.init(mem.c_allocator());
-//!     defer arena.deinit();
-//!     const a = arena.allocator();
+//*
+Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍），按顺序切给调用方。
+单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、留着最大的那块下次用；deinit 都还给后备分配器。只给一个线程用。
 
-/// 块的头：放在每块的开头，块串成链表（最新的在前）
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+*//
+
+// 块的头：放在每块的开头，块串成链表（最新的在前）
 const Chunk = struct {
     next: ?*Chunk,
     size: usize, // 整块的大小（含头）
@@ -22,7 +24,7 @@ pub const Arena = struct {
         return .{ .backing = backing };
     }
 
-    /// 全还给后备分配器（之前切出去的都不能再用）
+    // 全还给后备分配器（之前切出去的都不能再用）
     pub fn deinit(self: *Arena) void {
         var it = self.chunks;
         while (it) |chunk| {
@@ -33,7 +35,7 @@ pub const Arena = struct {
         self.end = 0;
     }
 
-    /// 全部收回，留着最新（最大）的那块
+    // 全部收回，留着最新（最大）的那块
     pub fn reset(self: *Arena) void {
         const keep = self.chunks orelse return;
         var it = keep.next;
@@ -45,7 +47,7 @@ pub const Arena = struct {
         self.end = #size_of(Chunk);
     }
 
-    /// 接口值：借着 self，self 要比用它的东西活得久
+    // 接口值：借着 self，self 要比用它的东西活得久
     pub fn allocator(self: *Arena) Allocator {
         return self as Allocator;
     }

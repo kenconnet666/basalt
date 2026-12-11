@@ -36,7 +36,7 @@ const Counting = struct {
 
 var counting = Counting{};
 
-/// 给 C++ 的：数分配的分配器（生成的 hookpkg.h 里是 bs_Allocator hookpkg_counting(void)）
+// 给 C++ 的：数分配的分配器（生成的 hookpkg.h 里是 bs_Allocator hookpkg_counting(void)）
 pub export fn hookpkg_counting() mem.Allocator {
     return &counting as mem.Allocator;
 }

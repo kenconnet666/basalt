@@ -1,19 +1,21 @@
-//! 事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环 + 有栈协程（std.co.Fiber）。
-//!
-//!     var ev = try io.Evented.init(a, .{});
-//!     defer ev.deinit();
-//!     ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程等 IO 时让出给循环
-//!
-//! 做法：Io 的 spawn（io.Group.spawn 经它）起一个协程放进就绪队列；协程等 IO、计时器、futex 时登记好叫醒它的东西再让出（co.park），
-//! 循环跑完就绪的协程以后等系统（带上最近的计时器做超时），完成的放回就绪队列。同一个时刻只有一个协程在跑，不用锁。
-//! 后端：Windows 是 IOCP——文件按 FILE_FLAG_OVERLAPPED 打开、接到完成端口上，这样的句柄没有文件位置，顺序读写的位置记在循环里；
-//! Linux 是 io_uring——读写提交 IORING_OP_READ / WRITE（顺序读写给偏移 -1 用文件自己的位置），等待带超时用 IORING_ENTER_EXT_ARG
-//! （5.11 以后的内核），起不来（老内核、容器里禁了）时退回在循环的线程上直接读写。
-//! 边界：run 在 f 返回时返回，还挂着的协程不管（用 Group 等它们做完）；还有协程没做完时 deinit 是错（panic）；
-//! 所有协程都在等、又没有计时器和在飞的 IO 时是死锁（panic）；不在这个循环的协程里调 sleep / futex_wait 时退回阻塞的做法，
-//! 循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上一次提交全部。
-//! 还没做：网络、进程、文件监视、select / 取消 / 超时；stat / 删除 / 改名 / 建目录 / 读目录在循环的线程上直接做（以后交给线程池或 io_uring）；
-//! 别的线程叫醒循环里的协程（PostQueuedCompletionStatus / eventfd）；Windows 的计时器是毫秒级的；Windows 的栈按需提交。
+//*
+事件版 Io（std.md 第 3.3 节，自己写，参考 libuv、Zig 0.17 的 std.Io、zio）：一个线程上的事件循环 + 有栈协程（std.co.Fiber）。
+
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
+    ev.run(serve, .{ ev.io(), a });               // serve 跑在一个协程里；它和它起的协程等 IO 时让出给循环
+
+做法：Io 的 spawn（io.Group.spawn 经它）起一个协程放进就绪队列；协程等 IO、计时器、futex 时登记好叫醒它的东西再让出（co.park），
+循环跑完就绪的协程以后等系统（带上最近的计时器做超时），完成的放回就绪队列。同一个时刻只有一个协程在跑，不用锁。
+后端：Windows 是 IOCP——文件按 FILE_FLAG_OVERLAPPED 打开、接到完成端口上，这样的句柄没有文件位置，顺序读写的位置记在循环里；
+Linux 是 io_uring——读写提交 IORING_OP_READ / WRITE（顺序读写给偏移 -1 用文件自己的位置），等待带超时用 IORING_ENTER_EXT_ARG
+（5.11 以后的内核），起不来（老内核、容器里禁了）时退回在循环的线程上直接读写。
+边界：run 在 f 返回时返回，还挂着的协程不管（用 Group 等它们做完）；还有协程没做完时 deinit 是错（panic）；
+所有协程都在等、又没有计时器和在飞的 IO 时是死锁（panic）；不在这个循环的协程里调 sleep / futex_wait 时退回阻塞的做法，
+循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上一次提交全部。
+还没做：网络、进程、文件监视、select / 取消 / 超时；stat / 删除 / 改名 / 建目录 / 读目录在循环的线程上直接做（以后交给线程池或 io_uring）；
+别的线程叫醒循环里的协程（PostQueuedCompletionStatus / eventfd）；Windows 的计时器是毫秒级的；Windows 的栈按需提交。
+*//
 
 import builtin;
 import std.mem;
@@ -162,7 +164,7 @@ pub const Evented = struct {
         return self as Io;
     }
 
-    /// 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
+    // 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
     pub fn run(self: *Evented, f: $F, args: $A) #return_type(F) {
         var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch #panic("io.Evented.run: out of memory for the main coroutine");
         defer main.deinit();
@@ -362,7 +364,7 @@ pub const Evented = struct {
         }
     }
 
-    /// 一个协程（放进就绪队列，循环接着跑它）；句柄就是它（做完以前有效）
+    // 一个协程（放进就绪队列，循环接着跑它）；句柄就是它（做完以前有效）
     pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
         self.live += 1;
@@ -370,9 +372,11 @@ pub const Evented = struct {
         return f;
     }
 
-    /// 取消一个协程：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
-    /// Linux IORING_OP_ASYNC_CANCEL），完成时它拿到 error.canceled；没在等的，下一个要等的操作直接返回 error.canceled。
-    /// 等 futex（Group.wait）不算：组里的还没做完就不能走
+    //*
+    取消一个协程：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
+    Linux IORING_OP_ASYNC_CANCEL），完成时它拿到 error.canceled；没在等的，下一个要等的操作直接返回 error.canceled。
+    等 futex（Group.wait）不算：组里的还没做完就不能走
+    *//
     pub fn cancel(self: *Evented, unit: *anyopaque) void {
         const f = unit as *co.Fiber;
         if (f.canceled or f.is_done()) return;
@@ -410,8 +414,8 @@ pub const Evented = struct {
         park_on(fib, &w);
     }
 
-    /// 在循环的线程上直接叫；在别的线程上（run_blocking 的函数、别的线程里的 Queue.put……）请循环的线程去叫：
-    /// Windows 投一个 key 是 wake_key 的完成包，Linux 记进 remote_wakes、写 eventfd
+    // 在循环的线程上直接叫；在别的线程上（run_blocking 的函数、别的线程里的 Queue.put……）请循环的线程去叫：
+    // Windows 投一个 key 是 wake_key 的完成包，Linux 记进 remote_wakes、写 eventfd
     pub fn futex_wake(self: *Evented, addr: *const u32, all: bool) void {
         if (current_loop) |cur| {
             if (cur == self) {
@@ -448,8 +452,8 @@ pub const Evented = struct {
 
     // ---------------------------------------------------------------- 交给别的线程
 
-    /// 交给常驻线程跑 start(ctx)，这个协程让出等它做完（做完时 Windows 投完成包、Linux 写 eventfd 叫醒循环）。
-    /// 常驻线程第一次用时起，都忙着时再加，最多 pool_max 个；不在协程里、起不了线程、Linux 没有 io_uring 时就在这个线程上跑
+    // 交给常驻线程跑 start(ctx)，这个协程让出等它做完（做完时 Windows 投完成包、Linux 写 eventfd 叫醒循环）。
+    // 常驻线程第一次用时起，都忙着时再加，最多 pool_max 个；不在协程里、起不了线程、Linux 没有 io_uring 时就在这个线程上跑
     pub fn call_blocking(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
         const cur = self.me();
         if (cur == null or (builtin.os != .windows and !self.arm_wake())) {
@@ -488,8 +492,8 @@ pub const Evented = struct {
         return run_blocking(self as Io, f, args);
     }
 
-    /// 从别的线程叫醒循环里等着的协程（它已经计进 in_flight、停在 park 上）：Windows 把 op 投进完成端口，
-    /// Linux 记进 remote、写 eventfd。叫完就不能再碰 op（协程可能已经接着跑了）
+    // 从别的线程叫醒循环里等着的协程（它已经计进 in_flight、停在 park 上）：Windows 把 op 投进完成端口，
+    // Linux 记进 remote、写 eventfd。叫完就不能再碰 op（协程可能已经接着跑了）
     fn wake_from_thread(self: *Evented, op: *WinOp) void {
         if (builtin.os == .windows) {
             _ = PostQueuedCompletionStatus(self.port, 0, 0, &op.ov);
@@ -539,7 +543,7 @@ pub const Evented = struct {
 
     // ---------------------------------------------------------------- 子进程
 
-    /// Windows：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
+    // Windows：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
     pub fn process_spawn(self: *Evented, cmd: *const Command) ProcessError!Child {
         var c = try spawn_child(cmd, builtin.os == .windows);
         if (builtin.os == .windows) {
@@ -564,7 +568,7 @@ pub const Evented = struct {
         return c;
     }
 
-    /// 在协程里：Windows 登记线程池的等待（进程结束时回调把完成包投进完成端口），Linux 把 pidfd 交给 io_uring 等可读；不在协程里、登记不了时阻塞地等
+    // 在协程里：Windows 登记线程池的等待（进程结束时回调把完成包投进完成端口），Linux 把 pidfd 交给 io_uring 等可读；不在协程里、登记不了时阻塞地等
     pub fn process_wait(self: *Evented, c: *Child) u32 {
         const fib = self.me() orelse return wait_blocking(c);
         if (builtin.os == .windows) {
@@ -701,7 +705,7 @@ pub const Evented = struct {
 
     // ---------------------------------------------------------------- 文件监视
 
-    /// Windows：overlapped 地打开目录、接完成端口；Linux：inotify 的 fd（读的时候交给 io_uring）
+    // Windows：overlapped 地打开目录、接完成端口；Linux：inotify 的 fd（读的时候交给 io_uring）
     pub fn watch_open(self: *Evented, path: []const u8) FsError!i64 {
         if (builtin.os == .windows) {
             const h = try watch_open_path(path, true);
@@ -743,7 +747,7 @@ pub const Evented = struct {
         return s;
     }
 
-    /// Windows：AcceptEx（不支持时交给常驻线程做阻塞的 accept）；Linux：io_uring 的 ACCEPT
+    // Windows：AcceptEx（不支持时交给常驻线程做阻塞的 accept）；Linux：io_uring 的 ACCEPT
     pub fn local_accept(self: *Evented, l: Socket) NetError!Socket {
         const fib = self.me() orelse return local_accept_sync(l);
         if (fib.canceled) return error.canceled;
@@ -786,7 +790,7 @@ pub const Evented = struct {
         }
     }
 
-    /// Windows：本地的连接马上有结果（ConnectEx 不支持 AF_UNIX），交给常驻线程连、再接完成端口；Linux：io_uring 的 CONNECT
+    // Windows：本地的连接马上有结果（ConnectEx 不支持 AF_UNIX），交给常驻线程连、再接完成端口；Linux：io_uring 的 CONNECT
     pub fn local_connect(self: *Evented, path: []const u8) NetError!Socket {
         const fib = self.me() orelse return local_connect_sync(path);
         if (fib.canceled) return error.canceled;
@@ -823,7 +827,7 @@ pub const Evented = struct {
         return s;
     }
 
-    /// Windows：overlapped 的 WSASendTo；Linux：io_uring 的 SENDMSG
+    // Windows：overlapped 的 WSASendTo；Linux：io_uring 的 SENDMSG
     pub fn udp_send_to(self: *Evented, s: Socket, data: []const u8, to: Address) NetError!usize {
         const fib = self.me() orelse return send_to_sync(s, data, to);
         if (fib.canceled) return error.canceled;
@@ -855,7 +859,7 @@ pub const Evented = struct {
         }
     }
 
-    /// Windows：overlapped 的 WSARecvFrom（发来的地址写在这个协程的栈上，等到完成才离开）；Linux：io_uring 的 RECVMSG
+    // Windows：overlapped 的 WSARecvFrom（发来的地址写在这个协程的栈上，等到完成才离开）；Linux：io_uring 的 RECVMSG
     pub fn udp_recv_from(self: *Evented, s: Socket, buf: []u8) NetError!Datagram {
         const fib = self.me() orelse return recv_from_sync(s, buf);
         if (fib.canceled) return error.canceled;

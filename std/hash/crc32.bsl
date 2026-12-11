@@ -1,11 +1,11 @@
-//! CRC32（IEEE 802.3：zlib、PNG、zip 用的那个），一次一个字节查表。
+// CRC32（IEEE 802.3：zlib、PNG、zip 用的那个），一次一个字节查表。
 
-/// 一段数据的 CRC32
+// 一段数据的 CRC32
 pub fn crc32(data: []const u8) u32 {
     return crc32_update(0, data);
 }
 
-/// 接着算：crc32_update(crc32(a), b) == crc32(a ++ b)
+// 接着算：crc32_update(crc32(a), b) == crc32(a ++ b)
 pub fn crc32_update(crc: u32, data: []const u8) u32 {
     var c = ~crc;
     for (data) |b| c = crc_table[(c ^ b) & 0xff] ^ (c >> 8);

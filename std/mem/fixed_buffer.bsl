@@ -1,9 +1,11 @@
-//! 固定缓冲（docs/std.md 第 5 节）：在给定的一段内存（常是栈上的数组）里按顺序切，用完了就是 out_of_memory，不向别处要。
-//! 单个的 free / resize 只对最后一块起作用（别的什么也不做），reset 全部收回。只给一个线程用。
-//!
-//!     var buf: [256]u8 = undefined;
-//!     var fb = mem.FixedBuffer.init(&buf);
-//!     const a = fb.allocator();
+//*
+固定缓冲（docs/std.md 第 5 节）：在给定的一段内存（常是栈上的数组）里按顺序切，用完了就是 out_of_memory，不向别处要。
+单个的 free / resize 只对最后一块起作用（别的什么也不做），reset 全部收回。只给一个线程用。
+
+    var buf: [256]u8 = undefined;
+    var fb = mem.FixedBuffer.init(&buf);
+    const a = fb.allocator();
+*//
 
 pub const FixedBuffer = struct {
     buf: []u8,
@@ -13,12 +15,12 @@ pub const FixedBuffer = struct {
         return .{ .buf = buf };
     }
 
-    /// 接口值：借着 self，self 要比用它的东西活得久
+    // 接口值：借着 self，self 要比用它的东西活得久
     pub fn allocator(self: *FixedBuffer) Allocator {
         return self as Allocator;
     }
 
-    /// 全部收回（之前切出去的都不能再用）
+    // 全部收回（之前切出去的都不能再用）
     pub fn reset(self: *FixedBuffer) void {
         self.end = 0;
     }

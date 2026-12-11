@@ -7,6 +7,8 @@
 //   打印每个文件跑到的行数和没跑到的行，写 lcov 给编辑器、LSP 标没跑到的行
 #include "codegen/codegen.h"
 #include "cinterop/cinterop.h"
+#include "syntax/token.h"
+#include "test.h"
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -109,11 +111,33 @@ void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns
 
 namespace {
 
-// 算不算一行代码：空行、只有注释、只有括号和分隔符（`}`、`});`）的不算（它们落在哪个区域里只是碰巧）
-bool is_code_line(llvm::StringRef line) {
-    line = line.trim();
-    if (line.empty() || line.starts_with("//")) return false;
-    return line.find_first_not_of("{}()[];, \t") != llvm::StringRef::npos;
+// 一行里有没有代码：行注释、只有括号和分隔符（`}`、`});`）的不算；字符串、字符、\\ 的多行字符串里的 // 不是注释
+bool line_has_code(llvm::StringRef line) {
+    for (size_t i = 0; i < line.size(); i++) {
+        char c = line[i], n = i + 1 < line.size() ? line[i + 1] : 0;
+        if (c == '/' && n == '/') return false;
+        if (c == '\\' && n == '\\') return true;
+        if (c == '"' || c == '\'') return true;
+        if (!llvm::StringRef("{}()[];, \t\r").contains(c)) return true;
+    }
+    return false;
+}
+
+// 每一行算不算代码（它们落在哪个区域里只是碰巧）：空行、只有注释、只有括号的不算；//* … *// 的块整个不算（能嵌套）
+std::vector<bool> code_lines(llvm::StringRef text) {
+    std::vector<bool> out;
+    unsigned depth = 0;
+    for (u32 ls = 0;;) {
+        size_t eol = text.find('\n', ls);
+        u32 le = eol == llvm::StringRef::npos ? (u32)text.size() : (u32)eol;
+        BlockMark m = block_mark(text, ls);
+        if (m == BlockMark::open) depth++;
+        else if (m == BlockMark::close && depth) depth--;
+        out.push_back(!depth && m == BlockMark::none && line_has_code(text.slice(ls, le)));
+        if (eol == llvm::StringRef::npos) break;
+        ls = le + 1;
+    }
+    return out;
 }
 
 // 报告里的路径：在当前目录底下的写相对的
@@ -189,14 +213,13 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
         cov::CoverageData data = (*mapping)->getCoverageForFile(file);
         auto buf = llvm::MemoryBuffer::getFile(file);
         if (!buf) continue;
-        llvm::SmallVector<llvm::StringRef, 0> text;
-        (*buf)->getBuffer().split(text, '\n');
+        std::vector<bool> code = code_lines((*buf)->getBuffer());
         unsigned total = 0, hit = 0;
         std::vector<unsigned> missed;
         lcov += "TN:\nSF:" + file + "\n";
         for (const cov::LineCoverageStats &s : cov::getLineCoverageStats(data)) {
             unsigned line = s.getLine();
-            if (!s.isMapped() || line == 0 || line > text.size() || !is_code_line(text[line - 1])) continue;
+            if (!s.isMapped() || line == 0 || line > code.size() || !code[line - 1]) continue;
             total++;
             if (s.getExecutionCount()) hit++;
             else missed.push_back(line);
@@ -217,6 +240,15 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
     out << "coverage: lcov: " << coverage_path(lcov_path) << "\n"; // 编辑器插件从这行找 lcov
     if (!warning.empty()) out << "coverage: note: " << warning << "\n";
     return true;
+}
+
+// ---------------------------------------------------------------- 测试
+
+TEST("覆盖率：哪些行算代码（//* … *// 的块整个不算、能嵌套；字符串里的 // 不算注释；只有括号的不算）") {
+    std::vector<bool> c = code_lines("x = 1;\n  //*\na = 1;\n//*\nb\n*//\n*//\nconst s = \"//\";\ny(); // 行尾\n// d\n});\n\\\\ // e");
+    std::string bits;
+    for (bool b : c) bits += b ? '1' : '0';
+    CHECK_EQ(bits, std::string("100000011001"));
 }
 
 } // namespace bs

@@ -120,7 +120,7 @@ void Checker::finish() {
 
 // 文档注释的标签（S108，syntax.md 第 1.2 节）：@param 要是真有的参数、不重复；什么都不返回的不写 @return；
 // 错误集写明了的（error{ … } 或者本模块里这样的常量）@error 要在里面；只有函数收 @param / @return / @error
-// （类型构造器的类型参数也收 @param）；不认识的标签报出来。只看写法，不等类型
+// （类型构造器的类型参数也收 @param）；拼错了的标签报出来。只看写法，不等类型
 void Checker::warn_docs() {
     if (!mod_.src) return;
     const SourceFile &src = *mod_.src;
@@ -160,8 +160,8 @@ void Checker::warn_docs() {
                 } else if (auto names = error_names(ret)) {
                     if (llvm::none_of(*names, [&](StringRef n) { return n == t.name; })) warn("S108", t.span, "'error." + t.name + "' isn't in the function's error set");
                 }
-            } else if (t.tag != "example" && t.tag != "see") {
-                warn("S108", t.span, "unknown doc tag '@" + t.tag + "' (the tags are @param, @return, @error, @example, @see)");
+            } else if (t.tag != "example" && t.tag != "see") { // 解析时只留下了像拼错了的
+                warn("S108", t.span, "unknown doc tag '@" + t.tag + "': did you mean '@" + suggest_doc_tag(t.tag).str() + "'?");
             }
         }
     };

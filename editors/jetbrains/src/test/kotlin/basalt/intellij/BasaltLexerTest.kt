@@ -54,9 +54,9 @@ class BasaltLexerTest {
     fun `注释、内建、注解、推断参数、区间、反引号名字`() {
         assertEquals(
             """
-            DOC_COMMENT '/// doc'
+            LINE_COMMENT '/// doc'
             LINE_COMMENT '//// plain'
-            DOC_COMMENT '//! module'
+            LINE_COMMENT '//! module'
             ANNOTATION '@min_len'
             BUILTIN '#import'
             INFER '${'$'}T'
@@ -263,21 +263,34 @@ class BasaltLexerTest {
         }
     }
 
-    // 文档注释的块标签（syntax.md 第 1.2 节）：带名字的（@param / @error / @see）标出名字，@return / @example 只标标签
+    // 注释的块标签（syntax.md 第 1.2 节；不分普通注释和文档注释）：带名字的（@param / @error / @see）标出名字，@return / @example 只标标签
     @Test
-    fun `文档注释的块标签`() {
+    fun `注释里的块标签`() {
         assertEquals(
             """
-            DOC_COMMENT '/// '
+            LINE_COMMENT '// '
             DOC_TAG '@error'
-            DOC_COMMENT ' '
+            LINE_COMMENT ' '
             DOC_TAG_VALUE 'missing'
-            DOC_COMMENT ' 文件不在'
+            LINE_COMMENT ' 文件不在'
             """.trimIndent(),
-            dump(BasaltDocLexer(), "/// @error missing 文件不在"),
+            dump(BasaltCommentLexer(BasaltTokens.LINE_COMMENT), "// @error missing 文件不在"),
         )
-        assertEquals("DOC_COMMENT '/// '\nDOC_TAG '@example'", dump(BasaltDocLexer(), "/// @example"))
-        assertEquals("DOC_COMMENT '/// '\nDOC_TAG '@see'\nDOC_COMMENT ' '\nDOC_TAG_VALUE 'Vec2.len2'", dump(BasaltDocLexer(), "/// @see Vec2.len2"))
+        assertEquals("LINE_COMMENT '// '\nDOC_TAG '@example'", dump(BasaltCommentLexer(BasaltTokens.LINE_COMMENT), "// @example"))
+        assertEquals("LINE_COMMENT '// '\nDOC_TAG '@see'\nLINE_COMMENT ' '\nDOC_TAG_VALUE 'Vec2.len2'", dump(BasaltCommentLexer(BasaltTokens.LINE_COMMENT), "// @see Vec2.len2"))
+    }
+
+    // 块注释：单独一行的 //* 到单独一行的 *//，能嵌套；后面跟了字的 //* 是行注释；块里正文行首的块标签标出
+    @Test
+    fun `块注释`() {
+        assertEquals(
+            "IDENTIFIER 'x'\nBLOCK_COMMENT '//*\n外\n  //*\n里\n  *//\n*//'\nIDENTIFIER 'y'\nLINE_COMMENT '//* 行注释'",
+            dump(BasaltLexer(), "x\n  //*\n外\n  //*\n里\n  *//\n*//\ny //* 行注释"),
+        )
+        assertEquals(
+            "BLOCK_COMMENT '//*\n说明\n'\nDOC_TAG '@param'\nBLOCK_COMMENT ' '\nDOC_TAG_VALUE 'w'\nBLOCK_COMMENT ' 宽\n*//'",
+            dump(BasaltCommentLexer(BasaltTokens.BLOCK_COMMENT), "//*\n说明\n@param w 宽\n*//"),
+        )
     }
 
     // 保留关键字以编译器为准（compiler/syntax/token.h 的 X(kw_…)）

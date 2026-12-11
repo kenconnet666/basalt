@@ -1,13 +1,15 @@
-//! 排序（docs/std.md 第 5 节）：稳定的归并排序（相等的保持原来的先后），要一块和它一样大的缓冲（从分配器要）；
-//! 16 个以内的段用插入排序。比较是 less(a, b)：a 要排在 b 前面时为真。查询写法的 orderby 也用它（syntax.md 第 14 节）。
-//!
-//!     try sort.sort_by(a, people, by_age);   // fn by_age(x: *const Person, y: *const Person) bool { return x.age < y.age; }
+//*
+排序（docs/std.md 第 5 节）：稳定的归并排序（相等的保持原来的先后），要一块和它一样大的缓冲（从分配器要）；
+16 个以内的段用插入排序。比较是 less(a, b)：a 要排在 b 前面时为真。查询写法的 orderby 也用它（syntax.md 第 14 节）。
+
+    try sort.sort_by(a, people, by_age);   // fn by_age(x: *const Person, y: *const Person) bool { return x.age < y.age; }
+*//
 
 import std.mem;
 
 const run: usize = 16;
 
-/// 按 less 排好（稳定）
+// 按 less 排好（稳定）
 pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) bool) mem.Error!void {
     if (items.len <= run) {
         insertion(items, less);

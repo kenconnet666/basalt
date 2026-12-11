@@ -1,17 +1,19 @@
-//! 通用分配器 Gpa（std.md 第 5 节，自己写，参考 mimalloc）：线程安全、按大小分档、每个线程自己的堆。
-//!
-//!     const a = mem.gpa();
-//!     const xs = try mem.alloc(a, u32, 100);
-//!     defer mem.free(a, xs);
-//!
-//! 做法：每个线程一个堆（第一次分配时建），每档一串 64 KB 的页；页按 64 KB 对齐，块所在的页就是地址往下取整，不用块头。
-//! 同一个线程分配、放回不用锁（页里的空闲链表）；别的线程放回的块挂在那页的 thread_free 上（无锁的栈），
-//! 页的主人自己的空闲块用完时一次收回来。32 档：16..128 每 16 一档，往上每翻一倍分四档，到 8 KB；
-//! 更大的、对齐要求超过 16 的直接找系统（接口的 free 带着大小，分得清走的哪条路）。
-//! 边界：线程退出后它的页留着（别的线程放回的块照样挂上去，只是没人再用）；空页留在堆里下次用，不还给系统。
-//! 开了消毒器（--sanitize）时全都找系统（消毒器拦 malloc 这一族，看得见每块的边界）。
-//! 还没做：线程退出时把页交给后来的线程（mimalloc 的 abandoned 页）、空页还给系统、一次要一大段地址再切页、
-//! 调试档的越界 / 重复放回检查、统计。
+//*
+通用分配器 Gpa（std.md 第 5 节，自己写，参考 mimalloc）：线程安全、按大小分档、每个线程自己的堆。
+
+    const a = mem.gpa();
+    const xs = try mem.alloc(a, u32, 100);
+    defer mem.free(a, xs);
+
+做法：每个线程一个堆（第一次分配时建），每档一串 64 KB 的页；页按 64 KB 对齐，块所在的页就是地址往下取整，不用块头。
+同一个线程分配、放回不用锁（页里的空闲链表）；别的线程放回的块挂在那页的 thread_free 上（无锁的栈），
+页的主人自己的空闲块用完时一次收回来。32 档：16..128 每 16 一档，往上每翻一倍分四档，到 8 KB；
+更大的、对齐要求超过 16 的直接找系统（接口的 free 带着大小，分得清走的哪条路）。
+边界：线程退出后它的页留着（别的线程放回的块照样挂上去，只是没人再用）；空页留在堆里下次用，不还给系统。
+开了消毒器（--sanitize）时全都找系统（消毒器拦 malloc 这一族，看得见每块的边界）。
+还没做：线程退出时把页交给后来的线程（mimalloc 的 abandoned 页）、空页还给系统、一次要一大段地址再切页、
+调试档的越界 / 重复放回检查、统计。
+*//
 
 import builtin;
 import std.prof;
@@ -154,7 +156,7 @@ fn small(size: usize, align: usize) bool {
     return size <= small_max and align <= 16 and builtin.sanitize == .none;
 }
 
-/// 通用分配器：用 mem.gpa() 拿接口值（全局一个，线程安全）
+// 通用分配器：用 mem.gpa() 拿接口值（全局一个，线程安全）
 pub const Gpa = struct {
     pub fn alloc(self: *Gpa, size: usize, align: usize) ?[*]u8 {
         _ = self;
@@ -181,7 +183,7 @@ pub const Gpa = struct {
 
 var gpa_state: Gpa = .{};
 
-/// 通用分配器（线程安全、每个线程自己的堆）
+// 通用分配器（线程安全、每个线程自己的堆）
 pub fn gpa() Allocator {
     return &gpa_state as Allocator;
 }

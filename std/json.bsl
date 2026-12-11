@@ -1,12 +1,14 @@
-//! JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：按编译期反射直接解析成结构体（不经 DOM），生成同理。
-//!
-//!     const cfg = try json.parse(Config, a, text, .{});    // 字符串、切片从 a 分配；用完 json.free(Config, a, cfg)（或者用 Arena）
-//!     try json.write(w, cfg);                              // w 是 io.Writer
-//!
-//! 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
-//! ?T（null）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
-//! 边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
-//! 还没做：出错的路径（users[3].name）、动态的 json.Value、带标签的联合、SIMD 的快速路径（第六批）。
+//*
+JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：按编译期反射直接解析成结构体（不经 DOM），生成同理。
+
+    const cfg = try json.parse(Config, a, text, .{});    // 字符串、切片从 a 分配；用完 json.free(Config, a, cfg)（或者用 Arena）
+    try json.write(w, cfg);                              // w 是 io.Writer
+
+类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
+?T（null）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
+边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
+还没做：出错的路径（users[3].name）、动态的 json.Value、带标签的联合、SIMD 的快速路径（第六批）。
+*//
 
 import std.mem;
 import std.io;
@@ -20,7 +22,7 @@ pub const Options = struct {
     max_depth: u32 = 512,
 };
 
-/// 解析整段文字成 T（后面只能有空白）
+// 解析整段文字成 T（后面只能有空白）
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T {
     var p = Parser{ .s = text, .a = a, .opts = opts };
     const v = try value(T, &p);
@@ -28,7 +30,7 @@ pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T
     return v;
 }
 
-/// 放掉 parse 分配的字符串和切片
+// 放掉 parse 分配的字符串和切片
 pub fn free(T: type, a: mem.Allocator, v: T) void {
     if (#type_kind(T) == .slice) {
         if (#elem(T) != u8) for (v) |x| free(#elem(T), a, x);
@@ -42,7 +44,7 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
     }
 }
 
-/// 解析的状态；出错时 at 是出错的字节位置
+// 解析的状态；出错时 at 是出错的字节位置
 pub const Parser = struct {
     s: []const u8,
     i: usize = 0,
@@ -304,7 +306,7 @@ fn value(T: type, p: *Parser) Error!T {
     }
 }
 
-/// 把 v 写成 JSON（紧凑的，没有空白）
+// 把 v 写成 JSON（紧凑的，没有空白）
 pub fn write(w: io.Writer, v: $T) io.Error!void {
     if (#type_kind(T) == .bool) {
         return w.write(if (v) "true" else "false");
@@ -337,7 +339,7 @@ pub fn write(w: io.Writer, v: $T) io.Error!void {
     }
 }
 
-/// 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
+// 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
 pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
     try w.write("\"");
     var start: usize = 0;

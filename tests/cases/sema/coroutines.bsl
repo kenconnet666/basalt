@@ -1,6 +1,8 @@
-// 协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T)、co.Task(T) 或 co.Stream(T)；for await 只在任务 / 流里、接的是流；
-// 流用 return; 结束；yield 只在生成器 / 流里、值落到 T 上、
-// 不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务；任务要 return 结果
+//*
+协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T)、co.Task(T) 或 co.Stream(T)；for await 只在任务 / 流里、接的是流；
+流用 return; 结束；yield 只在生成器 / 流里、值落到 T 上、
+不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务；任务要 return 结果
+*//
 import std.co;
 
 async fn not_gen() u32 { // #error(S002): an async fn returns a generator 'co.Gen(T)', a task 'co.Task(T)' or a stream 'co.Stream(T)'

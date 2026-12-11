@@ -1,25 +1,27 @@
-//! 锁和等待（std.md 第 2.2 节）。都是全 0 就是没上锁（= .{}，不用 init / deinit）；拿锁返回守卫，配 scope 用：
-//!
-//!     var m: sync.Mutex = .{};
-//!     {
-//!         scope g = m.lock();          // 块结束自动放
-//!         …
-//!     }
-//!     var stats: sync.Locked(Stats) = .{ .value = .{} };
-//!     scope g = stats.lock();
-//!     g.value.hits += 1;
-//!
-//! 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
-//! 做了：Mutex、SpinLock、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
-//! 还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / TicketLock / QueueLock / RecursiveMutex、读优先 / 公平 / 可升级 / 分片的读写锁、
-//! SeqLock / Snapshot、无锁队列；debug 档的持有者检查（自己锁自己、不是持有者去放）和 lockdep、Tracy 的锁报告。
+//*
+锁和等待（std.md 第 2.2 节）。都是全 0 就是没上锁（= .{}，不用 init / deinit）；拿锁返回守卫，配 scope 用：
+
+    var m: sync.Mutex = .{};
+    {
+        scope g = m.lock();          // 块结束自动放
+        …
+    }
+    var stats: sync.Locked(Stats) = .{ .value = .{} };
+    scope g = stats.lock();
+    g.value.hits += 1;
+
+慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
+做了：Mutex、SpinLock、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
+还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / TicketLock / QueueLock / RecursiveMutex、读优先 / 公平 / 可升级 / 分片的读写锁、
+SeqLock / Snapshot、无锁队列；debug 档的持有者检查（自己锁自己、不是持有者去放）和 lockdep、Tracy 的锁报告。
+*//
 
 import builtin;
 import std.time;
 
 // ---------------------------------------------------------------- 等地址（WaitOnAddress / futex）
 
-/// 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false（阻塞版的 Io 也用）
+// 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false（阻塞版的 Io 也用）
 pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
     if (builtin.os == .windows) {
         var e = expect;
@@ -36,7 +38,7 @@ pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
     }
 }
 
-/// 叫醒等 addr 的：n 个（1 或者全部）
+// 叫醒等 addr 的：n 个（1 或者全部）
 pub fn futex_wake(addr: *const u32, all: bool) void {
     if (builtin.os == .windows) {
         if (all) WakeByAddressAll(addr) else WakeByAddressSingle(addr);
@@ -61,7 +63,7 @@ const unlocked: u32 = 0;
 const locked: u32 = 1;
 const contended: u32 = 2; // 拿着、还有人在等（放的时候要叫醒）
 
-/// 互斥锁（4 字节）：先原子地抢，抢不到自旋一小会儿，再睡（Zig 的 Mutex、parking_lot 一路的做法）
+// 互斥锁（4 字节）：先原子地抢，抢不到自旋一小会儿，再睡（Zig 的 Mutex、parking_lot 一路的做法）
 pub const Mutex = struct {
     state: u32 = unlocked,
 
@@ -83,7 +85,7 @@ pub const Mutex = struct {
         return Guard{ .m = self };
     }
 
-    /// 等到 d 还没拿到就放弃
+    // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *Mutex, d: time.Duration) ?Guard {
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) return Guard{ .m = self };
         if (!self.lock_slow(deadline_after(d))) return null;
@@ -109,7 +111,7 @@ pub const Mutex = struct {
         return true;
     }
 
-    /// 放锁（一般经守卫的 deinit；不是持有者去放是错的）
+    // 放锁（一般经守卫的 deinit；不是持有者去放是错的）
     pub fn unlock(self: *Mutex) void {
         if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) futex_wake(&self.state, false);
     }
@@ -117,7 +119,7 @@ pub const Mutex = struct {
 
 // ---------------------------------------------------------------- SpinLock
 
-/// 自旋锁（4 字节）：临界区只有几条指令、持有者不会被换下去时用。先读再抢 + pause + 指数退避，转够次数让出 CPU；不睡
+// 自旋锁（4 字节）：临界区只有几条指令、持有者不会被换下去时用。先读再抢 + pause + 指数退避，转够次数让出 CPU；不睡
 pub const SpinLock = struct {
     state: u32 = unlocked,
 
@@ -157,7 +159,7 @@ fn yield_cpu() void {
 
 const writer: u32 = 0x80000000; // state 的最高位：写者拿着；低位：读者的个数
 
-/// 读写锁，写优先：有写者在等时新来的读者先等，写者不会被源源不断的读者饿死
+// 读写锁，写优先：有写者在等时新来的读者先等，写者不会被源源不断的读者饿死
 pub const RwLock = struct {
     state: u32 = 0,
     writers_waiting: u32 = 0,
@@ -218,23 +220,25 @@ pub const RwLock = struct {
 
 // ---------------------------------------------------------------- Condition
 
-/// 配 Mutex 等一个条件。wait 返回后要自己再查条件（可能假醒）；wait_until 带条件的写法内部循环
+// 配 Mutex 等一个条件。wait 返回后要自己再查条件（可能假醒）；wait_until 带条件的写法内部循环
 pub const Condition = struct {
     seq: u32 = 0,
 
-    /// 放开 g 的锁、睡到被 signal / broadcast，再拿回锁
+    // 放开 g 的锁、睡到被 signal / broadcast，再拿回锁
     pub fn wait(self: *Condition, g: *Mutex.Guard) void {
         _ = self.wait_raw(g.m, null);
     }
 
-    /// 同 wait，最多等 d；超时返回 false
+    // 同 wait，最多等 d；超时返回 false
     pub fn wait_timeout(self: *Condition, g: *Mutex.Guard, d: time.Duration) bool {
         return self.wait_raw(g.m, d.ns);
     }
 
-    /// 同 wait / wait_timeout，锁是调用方自己拿着的 m（没有 Guard：C 的钩子 bs_cond_wait 用）
-    /// @param ns 最多等几纳秒，null 是一直等
-    /// @return 超时了是 false
+    //*
+    同 wait / wait_timeout，锁是调用方自己拿着的 m（没有 Guard：C 的钩子 bs_cond_wait 用）
+    @param ns 最多等几纳秒，null 是一直等
+    @return 超时了是 false
+    *//
     pub fn wait_raw(self: *Condition, m: *Mutex, ns: ?u64) bool {
         const s = #atomic_load(&self.seq, .relaxed);
         m.unlock();
@@ -243,18 +247,18 @@ pub const Condition = struct {
         return woke;
     }
 
-    /// 等到 ready() 成立（拿着锁查；不成立就等）
+    // 等到 ready() 成立（拿着锁查；不成立就等）
     pub fn wait_until(self: *Condition, g: *Mutex.Guard, ready: Fn() bool) void {
         while (!ready()) self.wait(g);
     }
 
-    /// 叫醒一个在等的
+    // 叫醒一个在等的
     pub fn signal(self: *Condition) void {
         _ = #atomic_rmw(&self.seq, .add, 1, .release);
         futex_wake(&self.seq, false);
     }
 
-    /// 叫醒全部在等的
+    // 叫醒全部在等的
     pub fn broadcast(self: *Condition) void {
         _ = #atomic_rmw(&self.seq, .add, 1, .release);
         futex_wake(&self.seq, true);
@@ -263,7 +267,7 @@ pub const Condition = struct {
 
 // ---------------------------------------------------------------- Semaphore / WaitGroup / Event / Latch / Barrier / Once
 
-/// 计数信号量：最多 N 个同时进（count 是起始的个数）
+// 计数信号量：最多 N 个同时进（count 是起始的个数）
 pub const Semaphore = struct {
     count: u32 = 0,
 
@@ -289,7 +293,7 @@ pub const Semaphore = struct {
     }
 };
 
-/// 等一组事做完（同 Go）：add(n)、每件做完 done()、wait() 等到全部做完
+// 等一组事做完（同 Go）：add(n)、每件做完 done()、wait() 等到全部做完
 pub const WaitGroup = struct {
     pending: u32 = 0,
 
@@ -310,7 +314,7 @@ pub const WaitGroup = struct {
     }
 };
 
-/// 信号：set 以后 wait 的都放行；auto_reset 的每次 set 只放行一个（放行后自动复位）
+// 信号：set 以后 wait 的都放行；auto_reset 的每次 set 只放行一个（放行后自动复位）
 pub const Event = struct {
     signaled: u32 = 0,
     auto_reset: bool = false,
@@ -339,7 +343,7 @@ pub const Event = struct {
         }
     }
 
-    /// 最多等 d；超时返回 false
+    // 最多等 d；超时返回 false
     pub fn wait_timeout(self: *Event, d: time.Duration) bool {
         const dl = deadline_after(d);
         while (true) {
@@ -355,7 +359,7 @@ pub const Event = struct {
     }
 };
 
-/// 一次性的倒数：数到 0 放行，之后一直放行
+// 一次性的倒数：数到 0 放行，之后一直放行
 pub const Latch = struct {
     count: u32,
 
@@ -372,7 +376,7 @@ pub const Latch = struct {
     }
 };
 
-/// 可重复用的屏障：parties 个线程都到了再一起走；wait 返回这是第几轮
+// 可重复用的屏障：parties 个线程都到了再一起走；wait 返回这是第几轮
 pub const Barrier = struct {
     parties: u32,
     arrived: u32 = 0,
@@ -395,7 +399,7 @@ const once_new: u32 = 0;
 const once_running: u32 = 1;
 const once_done: u32 = 2;
 
-/// 只做一次的初始化：几个线程同时 call 时只有一个跑 f，别的等它跑完
+// 只做一次的初始化：几个线程同时 call 时只有一个跑 f，别的等它跑完
 pub const Once = struct {
     state: u32 = once_new,
 
@@ -417,7 +421,7 @@ pub const Once = struct {
 
 // ---------------------------------------------------------------- 带数据的锁
 
-/// 锁和它保护的数据放在一起，拿到守卫才碰得到 g.value；锁的种类是第二个参数（默认 Mutex，也可以 SpinLock）
+// 锁和它保护的数据放在一起，拿到守卫才碰得到 g.value；锁的种类是第二个参数（默认 Mutex，也可以 SpinLock）
 pub const Locked(T: type, L: type = Mutex) = struct {
     value: T,
     l: L = .{},
@@ -436,7 +440,7 @@ pub const Locked(T: type, L: type = Mutex) = struct {
     }
 };
 
-/// 带数据的读写锁：read() 给只读的 g.value，write() 给能改的
+// 带数据的读写锁：read() 给只读的 g.value，write() 给能改的
 pub const RwLocked(T: type) = struct {
     value: T,
     l: RwLock = .{},

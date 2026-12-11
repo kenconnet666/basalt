@@ -1,12 +1,14 @@
-//! 位集合（docs/std.md 第 1、5 节）：n 位，每位一个 bool，按 u64 一组存；count 用 #pop_count，遍历设了的位用 #ctz。
-//! 全 0（.{}）是 0 位的；resize 改位数（新加的位是 0）。要分配的方法收分配器。只给一个线程用。
-//!
-//!     var seen = try BitSet.init(a, 1000);
-//!     defer seen.deinit(a);
-//!     seen.set(42);
-//!     if (seen.is_set(42)) …
-//!     var it = seen.iter();
-//!     while (it.next()) |i| …
+//*
+位集合（docs/std.md 第 1、5 节）：n 位，每位一个 bool，按 u64 一组存；count 用 #pop_count，遍历设了的位用 #ctz。
+全 0（.{}）是 0 位的；resize 改位数（新加的位是 0）。要分配的方法收分配器。只给一个线程用。
+
+    var seen = try BitSet.init(a, 1000);
+    defer seen.deinit(a);
+    seen.set(42);
+    if (seen.is_set(42)) …
+    var it = seen.iter();
+    while (it.next()) |i| …
+*//
 
 import std.mem;
 import builtin;
@@ -15,7 +17,7 @@ pub const BitSet = struct {
     words: []u64 = &.{},
     bits: usize = 0,
 
-    /// n 位，全是 0
+    // n 位，全是 0
     pub fn init(a: mem.Allocator, n: usize) mem.Error!BitSet {
         var s: BitSet = .{};
         try s.resize(a, n);
@@ -27,7 +29,7 @@ pub const BitSet = struct {
         self.* = .{};
     }
 
-    /// 改成 n 位：多出来的是 0，少了就去掉后面的
+    // 改成 n 位：多出来的是 0，少了就去掉后面的
     pub fn resize(self: *BitSet, a: mem.Allocator, n: usize) mem.Error!void {
         const want = (n + 63) / 64;
         if (want != self.words.len) {
@@ -59,19 +61,19 @@ pub const BitSet = struct {
         self.words[self.index(i)] ^= mask(i);
     }
 
-    /// 设了几位
+    // 设了几位
     pub fn count(self: *const BitSet) usize {
         var n: usize = 0;
         for (self.words) |w| n += #pop_count(w) as usize;
         return n;
     }
 
-    /// 全部清成 0
+    // 全部清成 0
     pub fn clear_all(self: *BitSet) void {
         for (0..self.words.len) |w| self.words[w] = 0;
     }
 
-    /// 设了的位从小到大：while (it.next()) |i| …
+    // 设了的位从小到大：while (it.next()) |i| …
     pub fn iter(self: *const BitSet) BitIter {
         return .{ .set = self, .current = if (self.words.len > 0) self.words[0] else 0 };
     }

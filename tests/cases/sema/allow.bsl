@@ -10,8 +10,8 @@ const Like_C: u32 = 1;
 
 const Other_Name: u32 = 2; // #error(S107): should be snake_case
 
-/// 概要
-/// @param nothing 没有这个参数
+// 概要
+// @param nothing 没有这个参数
 @allow(.doc)
 fn documented(x: u32) u32 {
     return x + Like_C + Other_Name;

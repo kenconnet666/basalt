@@ -29,11 +29,13 @@ const Explain kExplains[] = {
     {"L005", "Invalid escape sequence.\n\nKnown escapes: \\n \\r \\t \\\\ \\' \\\" \\0, \\xNN (two hex digits) and \\u{N} (1-6 hex digits).\n"},
     {"L006", "Unbalanced braces in an interpolated string.\n\nA hole is {expr}; a literal brace is written twice: $\"{{literal}} {value}\".\n"},
     {"L010", "Interpolated strings are nested too deeply. Move the inner string into a variable.\n"},
+    {"L011", "A block comment isn't closed: a '//*' line without a matching '*//' line before the end of the file.\n\n"
+             "A block comment runs from a line that is just '//*' to a line that is just '*//'. They nest, so each\n"
+             "inner '//*' line needs its own '*//' line:\n\n"
+             "    //*\n    commented out:\n    //*\n    an older block\n    *//\n    still inside\n    *//\n"},
     // ---- 语法
     {"P001", "Syntax error: the parser expected something else here.\n\nThe message says what was expected. The parser keeps going after the error, so later errors\n"
              "may be follow-ups: fix the first one first.\n"},
-    {"P002", "A '//!' module doc comment must come first in the file, before any declaration.\n"},
-    {"P003", "A '///' doc comment must be directly in front of a declaration or field.\n"},
     // ---- 语义
     {"S001", "Unknown name.\n\nThe name isn't a local, a declaration of this module, a pub declaration of a file in the same folder,\n"
              "an 'auto import' of an index.bsl above, a name brought in with 'import x.*', or a package name.\n"
@@ -123,14 +125,17 @@ const Explain kExplains[] = {
              "    scope list = List(u32){};             // released at the end of the block\n"
              "    var buf = Buffer.init(); defer buf.deinit();\n"
              "    return value;                         // handing it out is fine too\n"},
-    {"S108", "Warning: a tag in a '///' doc comment doesn't match the declaration (syntax.md section 1.2).\n\n"
+    {"S108", "Warning: a tag in a declaration's doc comment (the comment right above it) doesn't match the declaration (syntax.md section 1.2).\n\n"
              "The tags: @param name text (a parameter that exists, once), @return text (not on functions returning void),\n"
              "@error name text (a name in the function's error set, when the set is written out), @example (code on the\n"
-             "following lines), @see name. Only functions take @param / @return / @error (type constructors take @param).\n\n"
-             "    /// Area of a w x h rectangle.\n"
-             "    /// @param w width in pixels\n"
-             "    /// @param height height    // warning: there's no parameter 'height'\n"
-             "    /// @return the area\n"
+             "following lines), @see name. Only functions take @param / @return / @error (type constructors take @param).\n"
+             "A line starting with another @word is plain text, unless it looks like a misspelled tag (@parm, @throws).\n\n"
+             "    //*\n"
+             "    Area of a w x h rectangle.\n"
+             "    @param w width in pixels\n"
+             "    @param height height    (warning: there's no parameter 'height')\n"
+             "    @return the area\n"
+             "    *//\n"
              "    fn area(w: u32, h: u32) u32 { return w * h; }\n"},
     {"S107", "Warning: the name doesn't follow the naming convention (syntax.md section 1.1): types are PascalCase\n"
              "(abbreviations as one word: HttpServer), everything else snake_case. A type alias is a type (const Bytes = []const u8;).\n"

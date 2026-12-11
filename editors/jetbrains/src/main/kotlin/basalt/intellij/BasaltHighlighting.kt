@@ -21,7 +21,7 @@ import javax.swing.Icon
 
 object BasaltColors {
     @JvmField val LINE_COMMENT = createTextAttributesKey("BASALT_LINE_COMMENT", D.LINE_COMMENT)
-    @JvmField val DOC_COMMENT = createTextAttributesKey("BASALT_DOC_COMMENT", D.DOC_COMMENT)
+    @JvmField val BLOCK_COMMENT = createTextAttributesKey("BASALT_BLOCK_COMMENT", D.BLOCK_COMMENT)
     @JvmField val DOC_TAG = createTextAttributesKey("BASALT_DOC_TAG", D.DOC_COMMENT_TAG)
     @JvmField val DOC_TAG_VALUE = createTextAttributesKey("BASALT_DOC_TAG_VALUE", D.DOC_COMMENT_TAG_VALUE)
     @JvmField val DOC_CODE = createTextAttributesKey("BASALT_DOC_CODE", D.DOC_COMMENT_MARKUP)
@@ -61,10 +61,11 @@ object BasaltColors {
 }
 
 class BasaltSyntaxHighlighter : SyntaxHighlighterBase() {
-    // 字符串类的记号再过一层：转义、插值的洞；文档注释再过一层：@param / @return、参数名、`代码`
+    // 字符串类的记号再过一层：转义、插值的洞；注释再过一层（不分普通注释和文档注释）：@param / @return、参数名、`代码`
     override fun getHighlightingLexer(): Lexer = LayeredLexer(BasaltLexer()).apply {
         registerLayer(BasaltStringLexer(), *BasaltTokens.STRINGS.types)
-        registerLayer(BasaltDocLexer(), BasaltTokens.DOC_COMMENT)
+        registerLayer(BasaltCommentLexer(BasaltTokens.LINE_COMMENT), BasaltTokens.LINE_COMMENT)
+        registerLayer(BasaltCommentLexer(BasaltTokens.BLOCK_COMMENT), BasaltTokens.BLOCK_COMMENT)
     }
 
     override fun getTokenHighlights(tokenType: IElementType): Array<TextAttributesKey> = pack(ATTRIBUTES[tokenType])
@@ -72,7 +73,7 @@ class BasaltSyntaxHighlighter : SyntaxHighlighterBase() {
     private companion object {
         val ATTRIBUTES: Map<IElementType, TextAttributesKey> = buildMap {
             put(BasaltTokens.LINE_COMMENT, BasaltColors.LINE_COMMENT)
-            put(BasaltTokens.DOC_COMMENT, BasaltColors.DOC_COMMENT)
+            put(BasaltTokens.BLOCK_COMMENT, BasaltColors.BLOCK_COMMENT)
             put(BasaltTokens.DOC_TAG, BasaltColors.DOC_TAG)
             put(BasaltTokens.DOC_TAG_VALUE, BasaltColors.DOC_TAG_VALUE)
             put(BasaltTokens.DOC_CODE, BasaltColors.DOC_CODE)
@@ -122,10 +123,12 @@ class BasaltColorSettingsPage : ColorSettingsPage {
     override fun getColorDescriptors(): Array<ColorDescriptor> = ColorDescriptor.EMPTY_ARRAY
 
     override fun getDemoText(): String = """
-        //! 示例模块：配色页的预览
+        //*
+        示例模块：配色页的预览（块注释；文件开头这一段是模块说明）
+        *//
         import <ns>std</ns>.<ns>mem</ns>.<struct>Allocator</struct>;
 
-        /// 一个待办事项
+        // 一个待办事项
         pub const <struct>Todo</struct> = struct {
             @min_len(1) <field>title</field>: []const u8,
             <field>done</field>: bool = false,
@@ -139,10 +142,10 @@ class BasaltColorSettingsPage : ColorSettingsPage {
         const <enum>Priority</enum> = enum { low, normal, high };
         const <const>max_items</const> = 64;
 
-        /// 数一数还没做完的，最多看 `limit` 条
-        /// @param items 待办事项
-        /// @param limit 最多看几条
-        /// @return 没做完的条数
+        // 数一数还没做完的，最多看 `limit` 条
+        // @param items 待办事项
+        // @param limit 最多看几条
+        // @return 没做完的条数
         pub fn summary(<param>items</param>: []const <struct>Todo</struct>, <param>limit</param>: usize) !usize {
             var <var>count</var>: usize = 0;
             for (<param>items</param>, 0..) |<param>item</param>, <param>i</param>| {
@@ -168,10 +171,10 @@ class BasaltColorSettingsPage : ColorSettingsPage {
     private companion object {
         val DESCRIPTORS = arrayOf(
             AttributesDescriptor("Comments//Line comment", BasaltColors.LINE_COMMENT),
-            AttributesDescriptor("Comments//Doc comment", BasaltColors.DOC_COMMENT),
-            AttributesDescriptor("Comments//Doc comment tag (@param, @return)", BasaltColors.DOC_TAG),
-            AttributesDescriptor("Comments//Doc comment parameter name", BasaltColors.DOC_TAG_VALUE),
-            AttributesDescriptor("Comments//Doc comment code (`…`)", BasaltColors.DOC_CODE),
+            AttributesDescriptor("Comments//Block comment", BasaltColors.BLOCK_COMMENT),
+            AttributesDescriptor("Comments//Doc tag (@param, @return)", BasaltColors.DOC_TAG),
+            AttributesDescriptor("Comments//Doc tag name", BasaltColors.DOC_TAG_VALUE),
+            AttributesDescriptor("Comments//Code in comments (`…`)", BasaltColors.DOC_CODE),
             AttributesDescriptor("Keyword", BasaltColors.KEYWORD),
             AttributesDescriptor("Primitive type", BasaltColors.PRIMITIVE_TYPE),
             AttributesDescriptor("Strings//String", BasaltColors.STRING),

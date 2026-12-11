@@ -78,17 +78,8 @@ enum : u32 {
 
 class Parser {
 public:
-    // 文档注释不进记号流：/// 记下它后面是哪个记号，声明、字段开头在那里就算挂上了（内容以后给 LSP 的悬停用）；
-    // //! 只能在文件开头（P002）
-    Parser(const SourceFile &src, const std::vector<Token> &tokens, AstArena &a, Diags &d) : src_(src), a_(a), d_(d) {
-        for (const Token &t : tokens) {
-            if (t.kind == Tok::doc_comment) docs_.push_back({t_.size(), t.begin, t.end});
-            else if (t.kind == Tok::module_doc) {
-                if (!t_.empty() || !docs_.empty())
-                    d_.error("P002", {src_.id, t.begin, t.end}, "'//!' module doc comments must come first in the file");
-            } else t_.push_back(t);
-        }
-    }
+    // 注释不进记号流（文档按位置从原文里取，syntax/doc.h）
+    Parser(const SourceFile &src, const std::vector<Token> &tokens, AstArena &a, Diags &d) : src_(src), t_(tokens), a_(a), d_(d) {}
 
     Module run() {
         llvm::SmallVector<Node *, 32> decls;
@@ -97,10 +88,6 @@ public:
             if (Node *n = top_decl()) decls.push_back(n);
             if (pos_ == before) advance(); // 保底前进
         }
-        for (const Doc &doc : docs_)
-            if (!doc.used)
-                d_.error("P003", {src_.id, doc.begin, doc.end},
-                         "'///' doc comment must be followed by a declaration, field or variant (use '//' for a plain comment)");
         return {&src_, a_.copy(llvm::ArrayRef<Node *>(decls)), a_.copy(llvm::ArrayRef<Span>(keywords_))};
     }
 
@@ -127,12 +114,6 @@ private:
     bool newline_before() const { return t_[pos_].newline_before; }
     bool is_ident(StringRef word) const { return cur() == Tok::identifier && cur_text() == word; }
     bool is_ident_at(size_t n, StringRef word) const { return peek(n) == Tok::identifier && text(pos_ + n) == word; }
-
-    // 声明、字段从当前记号开始：紧挨在它前面的 /// 挂到它上
-    void attach_docs() {
-        auto it = std::lower_bound(docs_.begin(), docs_.end(), pos_, [](const Doc &d, size_t tok) { return d.tok < tok; });
-        for (; it != docs_.end() && it->tok == pos_; ++it) it->used = true;
-    }
 
     size_t advance() {
         size_t i = pos_;
@@ -266,7 +247,6 @@ private:
 
     Node *top_decl() {
         size_t start = pos_;
-        attach_docs();
         llvm::ArrayRef<Attr> at = attrs();
         if (test_only_ahead()) {
             advance(); // test
@@ -1511,7 +1491,6 @@ private:
             llvm::SmallVector<StringRef, 8> names;
             llvm::SmallVector<Span, 8> spans;
             while (cur() != Tok::r_brace && cur() != Tok::eof) {
-                attach_docs();
                 Span ns;
                 names.push_back(expect_ident(&ns));
                 spans.push_back(ns);
@@ -1589,7 +1568,6 @@ private:
         llvm::SmallVector<FieldDecl, 2> assoc;
         while (cur() != Tok::r_brace && cur() != Tok::eof) {
             size_t s = pos_;
-            attach_docs();
             llvm::ArrayRef<Attr> at = attrs();
             bool is_pub = accept(Tok::kw_pub);
             if (cur() == Tok::kw_fn || cur() == Tok::kw_inline) { // inline 的默认实现：w.print($"…") 这种贴在调用处的
@@ -1638,7 +1616,6 @@ private:
         llvm::SmallVector<Node *, 8> decls;
         while (cur() != Tok::r_brace && cur() != Tok::eof) {
             size_t s = pos_;
-            attach_docs();
             llvm::ArrayRef<Attr> at = attrs();
             if (test_only_ahead()) { // 只在文件顶层：报了以后当普通的声明分析
                 error_at(cur_span(), "'test' declarations go at the top level of a file");
@@ -1740,12 +1717,6 @@ private:
     Diags &d_;
     size_t pos_ = 0;
     bool silenced_ = false; // 这条语句已经报过语法错，别再接着报
-    struct Doc {
-        size_t tok; // 后面那个记号在 t_ 里的下标
-        u32 begin, end;
-        bool used = false;
-    };
-    std::vector<Doc> docs_; // 按 tok 排好（记号流的顺序）
 };
 
 } // namespace

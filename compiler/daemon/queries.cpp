@@ -135,7 +135,7 @@ std::string doc_of(const Analysis &a, Span decl, SymbolKind kind, StringRef name
         const DocTag *t = d ? d->param(name) : nullptr;
         return t ? t->text : "";
     }
-    if (kind == SymbolKind::local) return ""; // 局部变量上面不该有文档（语法分析报 P003），别误拿上一个声明的
+    if (kind == SymbolKind::local) return ""; // 局部变量不带文档（上面的注释只是注释）
     std::optional<DocComment> d = doc_before(src, decl.begin);
     return d ? d->markdown() : "";
 }
@@ -370,18 +370,32 @@ static Place place_of(const SourceFile &f, u32 start) {
     for (const Token &t : toks) {
         if (t.kind == Tok::eof || t.begin >= start) break;
         bool text_like = t.kind == Tok::string_lit || t.kind == Tok::char_lit || t.kind == Tok::ml_string_line || t.kind == Tok::istring_text ||
-                         t.kind == Tok::istring_begin || t.kind == Tok::doc_comment || t.kind == Tok::module_doc;
-        if (text_like && start < t.end + (t.kind == Tok::ml_string_line || t.kind == Tok::doc_comment || t.kind == Tok::module_doc)) return Place::none;
-        if (t.kind != Tok::doc_comment && t.kind != Tok::module_doc) prev = &t;
+                         t.kind == Tok::istring_begin;
+        if (text_like && start < t.end + (t.kind == Tok::ml_string_line)) return Place::none; // 字符串行：停在行尾也算在里面
+        prev = &t;
     }
-    // 普通注释不出记号：这一行光标前有不在记号里的 //
-    u32 line = start;
-    while (line > 0 && text[line - 1] != '\n') line--;
-    for (u32 c = line; c + 1 < start; c++) {
-        if (text[c] != '/' || text[c + 1] != '/') continue;
-        bool inside = llvm::any_of(toks, [&](const Token &t) { return t.begin <= c && c < t.end; });
-        if (!inside) return Place::none;
+    // 注释不出记号：光标前最后一个记号到光标所在的行之间有没关上的 //* 块（按整行的 //*、*// 数），
+    // 或者这一行光标前有 //
+    u32 gap = 0;
+    for (const Token &t : toks) {
+        if (t.kind == Tok::eof || t.end > start) break;
+        gap = t.end;
     }
+    u32 bol = start;
+    while (bol > 0 && text[bol - 1] != '\n') bol--;
+    unsigned depth = 0;
+    size_t nl = gap == 0 ? 0 : text.find('\n', gap);
+    for (u32 ls = gap == 0 ? 0 : (nl == StringRef::npos ? bol : (u32)nl + 1); ls < bol;) { // gap 那一行前面是代码：从下一行起
+        BlockMark m = block_mark(text, ls);
+        if (m == BlockMark::open) depth++;
+        else if (m == BlockMark::close && depth) depth--;
+        size_t eol = text.find('\n', ls);
+        if (eol == StringRef::npos) break;
+        ls = (u32)eol + 1;
+    }
+    if (depth) return Place::none;
+    for (u32 c = std::max(gap, bol); c + 1 < start; c++)
+        if (text[c] == '/' && text[c + 1] == '/') return Place::none;
     if (prev && (prev->kind == Tok::kw_const || prev->kind == Tok::kw_var || prev->kind == Tok::kw_fn) && prev->end <= start) return Place::none;
     u32 k = start;
     while (k > 0 && (text[k - 1] == ' ' || text[k - 1] == '\t')) k--;
@@ -718,12 +732,12 @@ static void add_doc_action(const Analysis &a, const SourceFile &f, u32 begin, js
     auto li = line_indent(f, at);
     if (!li) return;
     auto [bol, indent] = *li;
-    std::string doc = indent + "/// \n";
+    std::string doc = indent + "// \n"; // 贴在声明上面的注释就是文档（syntax.md 第 1.2 节）
     for (const Param &p : fd->params)
-        if (!p.name.empty() && p.name != "self" && p.name != "_") doc += indent + "/// @param " + p.name.str() + " \n";
+        if (!p.name.empty() && p.name != "self" && p.name != "_") doc += indent + "// @param " + p.name.str() + " \n";
     const Node *ret = fd->ret;
     if (auto *eu = dyn_cast_or_null<ErrorUnionTypeExpr>(ret)) ret = eu->payload;
-    if (ret && !(isa<Ident>(ret) && (cast<Ident>(ret)->name == "void" || cast<Ident>(ret)->name == "noreturn"))) doc += indent + "/// @return \n";
+    if (ret && !(isa<Ident>(ret) && (cast<Ident>(ret)->name == "void" || cast<Ident>(ret)->name == "noreturn"))) doc += indent + "// @return \n";
     out.push_back(json::Object{{"title", "Add a doc comment"}, {"kind", "refactor.rewrite"}, {"edit", one_file_edit(f, {{Span{f.id, bol, bol}, doc}})}});
 }
 
@@ -1048,7 +1062,7 @@ TEST("重构：给函数加文档注释的骨架；把选中的表达式抽成�
             return out;
         };
         std::string doc = actions("fn area");
-        CHECK(doc.find("Add a doc comment") != std::string::npos && doc.find("/// \\n/// @param w \\n/// @param h \\n/// @return \\n") != std::string::npos);
+        CHECK(doc.find("Add a doc comment") != std::string::npos && doc.find("// \\n// @param w \\n// @param h \\n// @return \\n") != std::string::npos);
         std::string ex = actions("area(2, 3)");
         CHECK(ex.find("Extract into a constant 'value'") != std::string::npos && ex.find("    const value = area(2, 3);\\n") != std::string::npos &&
               ex.find("\"newText\":\"value\"") != std::string::npos);

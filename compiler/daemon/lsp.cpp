@@ -470,10 +470,10 @@ TEST("LSP：打开文档发诊断；悬停看类型和文档、跳到声明、�
     // 文档注释：悬停显示签名和文档、参数显示它的 @param；签名提示给当前参数和它的说明
     s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didChange"},
                           {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"version", 6}}},
-                                                  {"contentChanges", json::Array{json::Object{{"text", "/// 面积。\n"
-                                                                                                       "/// @param w 宽\n"
-                                                                                                       "/// @param h 高\n"
-                                                                                                       "/// @return w 乘 h\n"
+                                                  {"contentChanges", json::Array{json::Object{{"text", "// 面积。\n"
+                                                                                                       "// @param w 宽\n"
+                                                                                                       "// @param h 高\n"
+                                                                                                       "// @return w 乘 h\n"
                                                                                                        "fn area(w: u32, h: u32) u32 { return w * h; }\n"
                                                                                                        "pub fn main() void {\n"
                                                                                                        "    _ = area(2, 3);\n"

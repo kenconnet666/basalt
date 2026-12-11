@@ -1,10 +1,12 @@
-//! 小列表（docs/std.md 第 1、5 节）：前 n 个放在自己里面（不分配），多了才搬到堆上（之后同 List）。
-//! 常是很少几个、偶尔很多的（一个节点的子节点、一个实体的组件）。全 0 就是空的；要分配的方法收分配器。只给一个线程用。
-//!
-//!     var xs: SmallList(u32, 4) = .{};
-//!     defer xs.deinit(a);
-//!     try xs.push(a, 1);
-//!     for (xs.items()) |x| …
+//*
+小列表（docs/std.md 第 1、5 节）：前 n 个放在自己里面（不分配），多了才搬到堆上（之后同 List）。
+常是很少几个、偶尔很多的（一个节点的子节点、一个实体的组件）。全 0 就是空的；要分配的方法收分配器。只给一个线程用。
+
+    var xs: SmallList(u32, 4) = .{};
+    defer xs.deinit(a);
+    try xs.push(a, 1);
+    for (xs.items()) |x| …
+*//
 
 import std.mem;
 
@@ -27,13 +29,13 @@ pub const SmallList(T: type, comptime n: usize) = struct {
         return self.count == 0;
     }
 
-    /// 装着的那些（增删以后要重新拿：可能搬了家）
+    // 装着的那些（增删以后要重新拿：可能搬了家）
     pub fn items(self: *Self) []T {
         if (self.heap.len > 0) return self.heap[0..self.count];
         return self.inline_buf[0..self.count];
     }
 
-    /// 是不是还在自己里面（没分配过）
+    // 是不是还在自己里面（没分配过）
     pub fn is_inline(self: *const Self) bool {
         return self.heap.len == 0;
     }
@@ -62,7 +64,7 @@ pub const SmallList(T: type, comptime n: usize) = struct {
         return self.inline_buf[self.count];
     }
 
-    /// 清空（堆上的留着）
+    // 清空（堆上的留着）
     pub fn clear(self: *Self) void {
         self.count = 0;
     }

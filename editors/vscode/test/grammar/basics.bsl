@@ -38,30 +38,53 @@ const s = $"a {f("x")} {.{ .k = 1 }}";
 //                                 ^ punctuation.section.interpolation.end.basalt
 //                                  ^ string.quoted.double.interpolated.basalt punctuation.definition.string.end.basalt
 
-/// doc
-// <------- comment.line.documentation.basalt
+// doc
+// <------ comment.line.double-slash.basalt
 
-/// @param old 旧的 `xs`
-//  ^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
-//         ^^^ comment.line.documentation.basalt variable.other.jsdoc.basalt
-//                ^^^^ comment.line.documentation.basalt markup.inline.raw.basalt
+// @param old 旧的 `xs`
+// ^^^^^^ comment.line.double-slash.basalt storage.type.class.jsdoc.basalt
+//        ^^^ comment.line.double-slash.basalt variable.other.jsdoc.basalt
+//               ^^^^ comment.line.double-slash.basalt markup.inline.raw.basalt
 
-/// @returns 新的
-//  ^^^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
+// @returns 新的
+// ^^^^^^^^ comment.line.double-slash.basalt storage.type.class.jsdoc.basalt
 
-/// @error missing 文件不在
-//  ^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
-//         ^^^^^^^ comment.line.documentation.basalt variable.other.jsdoc.basalt
+// @error missing 文件不在
+// ^^^^^^ comment.line.double-slash.basalt storage.type.class.jsdoc.basalt
+//        ^^^^^^^ comment.line.double-slash.basalt variable.other.jsdoc.basalt
 
-/// @see Vec2.len2
-//  ^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
-//       ^^^^^^^^^ comment.line.documentation.basalt variable.other.jsdoc.basalt
+// @see Vec2.len2
+// ^^^^ comment.line.double-slash.basalt storage.type.class.jsdoc.basalt
+//      ^^^^^^^^^ comment.line.double-slash.basalt variable.other.jsdoc.basalt
 
-/// @example
-//  ^^^^^^^^ comment.line.documentation.basalt storage.type.class.jsdoc.basalt
+// @example
+// ^^^^^^^^ comment.line.double-slash.basalt storage.type.class.jsdoc.basalt
 
-//// plain
-// <---- comment.line.double-slash.basalt - comment.line.documentation.basalt
+//*
+// <--- comment.block.basalt
+
+@param w 宽
+// <------ comment.block.basalt storage.type.class.jsdoc.basalt
+//     ^ comment.block.basalt variable.other.jsdoc.basalt
+
+    //*
+//  ^^^ comment.block.basalt comment.block.basalt
+
+const inner = 1;
+// <----- comment.block.basalt comment.block.basalt
+
+    *//
+//  ^^^ comment.block.basalt comment.block.basalt
+
+const still = 2;
+// <----- comment.block.basalt - storage.type.basalt
+
+*//
+// <--- comment.block.basalt
+
+const x = 1; //* 行注释
+// <----- storage.type.basalt
+//           ^^^ comment.line.double-slash.basalt
 
 @orm.column(.length = 50) id: i64,
 // <----------- storage.type.annotation.basalt

@@ -26,7 +26,7 @@ const Point = struct {
     }
 };
 
-/// 写进定长缓冲的 Writer
+// 写进定长缓冲的 Writer
 const Buffer = struct {
     bytes: [64]u8 = undefined,
     len: usize = 0,

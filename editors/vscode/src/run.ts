@@ -23,12 +23,18 @@ export interface Entries {
   benches: Entry[];
 }
 
-/** 顶层的 pub fn main 和 test / fuzz / bench "名字"（按行找；// 注释和字符串里的不会在行首对上） */
+/** 顶层的 pub fn main 和 test / fuzz / bench "名字"（按行找；// 注释和字符串里的不会在行首对上，
+ *  //* … *// 块里的跳过：块注释的开头结尾各自单独一行、能嵌套，syntax.md 第 1 节） */
 export function parseEntries(text: string): Entries {
   const out: Entries = { main: undefined, tests: [], benches: [] };
   const lines = text.split(/\r?\n/);
+  let depth = 0;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]!;
+    const mark = l.trim();
+    if (mark === '//*') depth++;
+    else if (mark === '*//' && depth > 0) depth--;
+    if (depth > 0 || mark === '*//') continue;
     if (out.main === undefined && /^pub\s+fn\s+main\s*\(/.test(l)) out.main = i;
     const m = /^(test|fuzz|bench)\s+"((?:[^"\\]|\\.)*)"/.exec(l);
     if (!m) continue;

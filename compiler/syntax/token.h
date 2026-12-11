@@ -24,8 +24,6 @@ namespace bs {
     X(hole_begin, "'{' in string")                                                                           \
     X(hole_end, "'}' in string")                                                                             \
     X(format_spec, "format spec")                                                                            \
-    X(doc_comment, "doc comment")                                                                            \
-    X(module_doc, "module doc comment")                                                                      \
     X(l_paren, "(")                                                                                          \
     X(r_paren, ")")                                                                                          \
     X(l_bracket, "[")                                                                                        \
@@ -153,5 +151,13 @@ struct Token {
 const char *tok_text(Tok kind); // 显示文字："("、"identifier"、"fn"
 const char *tok_id(Tok kind);   // 枚举名：l_paren、identifier、kw_fn（转储和测试用）
 std::vector<Token> lex(const SourceFile &src, Diags &diags);
+
+// 注释（syntax.md 第 1 节，用户 2026-12-10 定的）：// 到行尾；块注释是单独一行的 //* 到单独一行的 *//（前后只有空白），能嵌套。
+// 不分普通注释和文档注释：贴在声明上面的就是它的文档（syntax/doc.h）。词法、格式化、LSP、覆盖率、文档都用这两个认
+enum class BlockMark { none, open, close };
+// text 里 [line_begin, 这一行结尾) 是不是块注释的开头 / 结尾那一行
+BlockMark block_mark(llvm::StringRef text, u32 line_begin);
+// 开头那一行从 open_line 起：配对的 *// 那一行里 *// 后面的位置；没关上给 nullopt
+std::optional<u32> block_comment_end(llvm::StringRef text, u32 open_line);
 
 } // namespace bs

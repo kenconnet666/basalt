@@ -1,17 +1,19 @@
-//! 槽表（docs/std.md 第 1、5 节）：放进去拿到一个句柄（下标 + 代数），拿掉以后旧句柄失效（代数对不上），槽位回收再用。
-//! 实体、资源这种互相用句柄指着的：句柄能存起来，不怕指着的东西被删、被换成别的。放、拿、找都是 O(1)。
-//! 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
-//!
-//!     var meshes: SlotMap(Mesh) = .{};
-//!     defer meshes.deinit(a);
-//!     const h = try meshes.insert(a, mesh);
-//!     if (meshes.get(h)) |m| …
-//!     _ = meshes.remove(h);
+//*
+槽表（docs/std.md 第 1、5 节）：放进去拿到一个句柄（下标 + 代数），拿掉以后旧句柄失效（代数对不上），槽位回收再用。
+实体、资源这种互相用句柄指着的：句柄能存起来，不怕指着的东西被删、被换成别的。放、拿、找都是 O(1)。
+全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
+
+    var meshes: SlotMap(Mesh) = .{};
+    defer meshes.deinit(a);
+    const h = try meshes.insert(a, mesh);
+    if (meshes.get(h)) |m| …
+    _ = meshes.remove(h);
+*//
 
 import std.mem;
 import std.collections.list.{List};
 
-/// 句柄：下标和代数（槽每回收一次代数加一）；全 0 的句柄不指着任何东西
+// 句柄：下标和代数（槽每回收一次代数加一）；全 0 的句柄不指着任何东西
 pub const Handle = struct {
     index: u32 = 0,
     generation: u32 = 0,
@@ -35,7 +37,7 @@ pub const SlotMap(T: type) = struct {
         return self.count == 0;
     }
 
-    /// 放进去，给回句柄
+    // 放进去，给回句柄
     pub fn insert(self: *Self, a: mem.Allocator, x: T) mem.Error!Handle {
         if (self.free_head != 0xffffffff) {
             const i = self.free_head;
@@ -52,13 +54,13 @@ pub const SlotMap(T: type) = struct {
         return .{ .index = (self.slots.items.len - 1) as u32, .generation = 1 };
     }
 
-    /// 句柄指着的（拷一份）；失效了是 null
+    // 句柄指着的（拷一份）；失效了是 null
     pub fn get(self: *const Self, h: Handle) ?T {
         const s = self.slot(h) orelse return null;
         return s.value;
     }
 
-    /// 句柄指着的指针（能改；增删以后不能再用）；失效了是 null
+    // 句柄指着的指针（能改；增删以后不能再用）；失效了是 null
     pub fn get_ptr(self: *const Self, h: Handle) ?*T {
         const s = self.slot(h) orelse return null;
         return &s.value;
@@ -68,7 +70,7 @@ pub const SlotMap(T: type) = struct {
         return self.slot(h) != null;
     }
 
-    /// 拿掉，给回它的值；失效了是 null。之后这个句柄（和它的拷贝）都失效
+    // 拿掉，给回它的值；失效了是 null。之后这个句柄（和它的拷贝）都失效
     pub fn remove(self: *Self, h: Handle) ?T {
         const s = self.slot(h) orelse return null;
         const x = s.value;
@@ -81,7 +83,7 @@ pub const SlotMap(T: type) = struct {
         return x;
     }
 
-    /// 遍历还在的：while (it.next()) |e| … e.handle … e.value
+    // 遍历还在的：while (it.next()) |e| … e.handle … e.value
     pub fn iter(self: *const Self) SlotIter(T) {
         return .{ .map = self };
     }

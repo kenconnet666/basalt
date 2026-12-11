@@ -1,16 +1,20 @@
-//! 线程（std.md 第 2.1 节）：spawn 收“函数 + 参数元组”，参数按值拷给新线程。
-//!
-//!     scope t = try thread.spawn(a, .{ .name = "loader" }, load_all, .{ &queue, paths });
-//!     // scope 结束时 join（等它做完）；要拿返回值写 const r = t.join();；不等它就 t.detach()
-//!     thread.sleep(.from_ms(5));
-//!     const n = thread.cpu_count();
-//!
-//! 做法：函数、参数、结果、状态放在分配的一块里，新线程经这一块的转接函数（按 C 的约定，交给 CreateThread / pthread_create）
-//! #call 函数；名字在新线程里设（SetThreadDescription / pthread_setname_np），调试器、崩溃报告里看得到。
-//! 状态用原子量交接：跑完的和 detach 的谁后到谁放那一块。
-//! 边界：起线程失败返回 error.system_resources；join / detach 只能一次（第二次 panic）；名字 Linux 只留前 15 个字节；
-//! 主线程返回时 detach 的线程直接被停掉（它们的 defer 不跑）。
-//! 还没做：优先级、亲和性、park / unpark、on_exit、线程结束时还拿着锁的检查（std.md 第 2.1 节的表）。
+//*
+线程（std.md 第 2.1 节）：spawn 收“函数 + 参数元组”，参数按值拷给新线程。
+
+    scope t = try thread.spawn(a, .{ .name = "loader" }, load_all, .{ &queue, paths });
+    // scope 结束时 join（等它做完）；要拿返回值写 const r = t.join();；不等它就 t.detach()
+    thread.sleep(.from_ms(5));
+    const n = thread.cpu_count();
+
+做法：函数、参数、结果、状态放在分配的一块里，新线程经这一块的转接函数（按 C 的约定，交给 CreateThread / pthread_create）
+*//
+// #call 函数；名字在新线程里设（SetThreadDescription / pthread_setname_np），调试器、崩溃报告里看得到。
+//*
+状态用原子量交接：跑完的和 detach 的谁后到谁放那一块。
+边界：起线程失败返回 error.system_resources；join / detach 只能一次（第二次 panic）；名字 Linux 只留前 15 个字节；
+主线程返回时 detach 的线程直接被停掉（它们的 defer 不跑）。
+还没做：优先级、亲和性、park / unpark、on_exit、线程结束时还拿着锁的检查（std.md 第 2.1 节的表）。
+*//
 
 import builtin;
 import std.mem;
@@ -69,7 +73,7 @@ const Block(F: type, A: type, R: type) = struct {
     }
 };
 
-/// 一个线程；R 是线程函数的返回值
+// 一个线程；R 是线程函数的返回值
 pub const Thread(R: type) = struct {
     handle: usize, // Windows 的 HANDLE、Linux 的 pthread_t
     block: ?*anyopaque, // 交接的那一块；join / detach 以后是 null
@@ -77,7 +81,7 @@ pub const Thread(R: type) = struct {
     state: *u8,
     free: *fn (?*anyopaque) void,
 
-    /// 等它做完、拿它的返回值（join 和 detach 只能做一次）
+    // 等它做完、拿它的返回值（join 和 detach 只能做一次）
     @releases
     pub fn join(self: *Self) R {
         if (self.block == null) #panic("thread: joined or detached twice");
@@ -98,7 +102,7 @@ pub const Thread(R: type) = struct {
         }
     }
 
-    /// 不等它：它跑完自己放那一块
+    // 不等它：它跑完自己放那一块
     @releases
     pub fn detach(self: *Self) void {
         if (self.block == null) #panic("thread: joined or detached twice");
@@ -112,7 +116,7 @@ pub const Thread(R: type) = struct {
         self.block = null;
     }
 
-    /// scope 结束时：还没 join / detach 就 join（返回值丢掉；要处理就显式 join）
+    // scope 结束时：还没 join / detach 就 join（返回值丢掉；要处理就显式 join）
     pub fn deinit(self: *Self) void {
         if (self.block == null) return;
         if (R == void) {
@@ -123,7 +127,7 @@ pub const Thread(R: type) = struct {
     }
 };
 
-/// 起一个线程跑 f(args…)；args 是元组，按值拷进去
+// 起一个线程跑 f(args…)；args 是元组，按值拷进去
 pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#return_type(F)) {
     const b = try mem.create(a, Block(F, A, #return_type(F)));
     b.f = f;
@@ -158,7 +162,7 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
     return .{ .handle = handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
 }
 
-/// 当前线程睡一会儿
+// 当前线程睡一会儿
 pub fn sleep(d: time.Duration) void {
     if (builtin.os == .windows) {
         Sleep(((d.ns + 999999) / 1000000) as u32);
@@ -168,7 +172,7 @@ pub fn sleep(d: time.Duration) void {
     }
 }
 
-/// 让出 CPU（让别的就绪线程先跑）
+// 让出 CPU（让别的就绪线程先跑）
 pub fn yield_now() void {
     if (builtin.os == .windows) {
         _ = SwitchToThread();
@@ -177,7 +181,7 @@ pub fn yield_now() void {
     }
 }
 
-/// 逻辑 CPU 的个数（Windows 是全部处理器组的）
+// 逻辑 CPU 的个数（Windows 是全部处理器组的）
 pub fn cpu_count() usize {
     if (builtin.os == .windows) {
         return GetActiveProcessorCount(0xFFFF) as usize;
@@ -187,7 +191,7 @@ pub fn cpu_count() usize {
     }
 }
 
-/// 当前线程的系统编号（调试、日志用）
+// 当前线程的系统编号（调试、日志用）
 pub fn current_id() u64 {
     if (builtin.os == .windows) {
         return GetCurrentThreadId() as u64;

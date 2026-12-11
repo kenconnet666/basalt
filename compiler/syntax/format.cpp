@@ -9,6 +9,8 @@
 #include "syntax/ast.h"
 #include "test.h"
 
+#include <llvm/ADT/StringExtras.h>
+
 #include <algorithm>
 
 namespace bs {
@@ -49,7 +51,7 @@ struct Comment {
     u32 spaces;   // 同一行时前面的空格数
 };
 
-// 两个记号之间的空白和普通注释（// 开头、不是文档注释的不出记号）；after 是最后一个东西到下一个记号之间的换行数
+// 两个记号之间的空白和注释（注释不出记号）；after 是最后一个东西到下一个记号之间的换行数
 std::vector<Comment> gap_scan(StringRef text, u32 from, u32 to, u32 &after) {
     std::vector<Comment> out;
     u32 newlines = 0, spaces = 0;
@@ -58,6 +60,15 @@ std::vector<Comment> gap_scan(StringRef text, u32 from, u32 to, u32 &after) {
         if (ch == '\n') {
             newlines++, spaces = 0, i++;
         } else if (ch == '/' && i + 1 < to && text[i + 1] == '/') {
+            u32 bol = i;
+            while (bol > 0 && text[bol - 1] != '\n') bol--;
+            if (block_mark(text, bol) == BlockMark::open) { // //* … *// 的块（能嵌套）：整块是一个，里面的换行不算
+                std::optional<u32> end = block_comment_end(text, bol);
+                u32 e = end ? std::min(*end, to) : to;
+                out.push_back({text.slice(i, e), newlines, spaces});
+                newlines = 0, spaces = 0, i = e;
+                continue;
+            }
             u32 end = i;
             while (end < to && text[end] != '\n') end++;
             u32 trim = end;
@@ -70,6 +81,18 @@ std::vector<Comment> gap_scan(StringRef text, u32 from, u32 to, u32 &after) {
         }
     }
     after = newlines;
+    return out;
+}
+
+// 比较用的注释：各行去掉行尾空白，续行去掉缩进（多行的注释跟着代码重新缩进）
+std::string comment_key(StringRef text) {
+    std::string out;
+    bool first = true;
+    for (StringRef l : llvm::split(text, '\n')) {
+        if (!first) out += '\n';
+        out += (first ? l : l.ltrim(" ")).rtrim(" \t\r").str();
+        first = false;
+    }
     return out;
 }
 
@@ -389,7 +412,7 @@ private:
     // 记号 i 结束一行时，下一行不是续行（语句、成员、元素到头了，或者开了括号）
     bool ends_line(size_t i) const {
         Tok k = kind(i);
-        return k == Tok::comma || k == Tok::semicolon || is_open(k) || k == Tok::r_brace || k == Tok::doc_comment || k == Tok::module_doc;
+        return k == Tok::comma || k == Tok::semicolon || is_open(k) || k == Tok::r_brace;
     }
 
     // 原文里 offset 所在那一行的缩进
@@ -416,6 +439,31 @@ private:
     }
 
     void spaces(u32 n) { out_.append(n, ' '); }
+
+    // 一个注释（原文里的 [begin, end)）：//* … *// 的块，后面的行（正文和 *//）跟着 //* 那一行挪了多少列就挪多少
+    //（只动开头的空格，写在最左边的正文不往左挪），各行去掉行尾空白
+    void comment(u32 begin, u32 end) {
+        StringRef text = text_.slice(begin, end);
+        if (!text.contains('\n')) {
+            out_ += text.rtrim(" \t\r");
+            return;
+        }
+        u32 bol = begin;
+        while (bol > 0 && text_[bol - 1] != '\n') bol--;
+        size_t nl = out_.rfind('\n');
+        int shift = (int)(out_.size() - (nl == std::string::npos ? 0 : nl + 1)) - (int)(begin - bol);
+        bool first = true;
+        for (StringRef l : llvm::split(text, '\n')) {
+            l = l.rtrim(" \t\r");
+            if (!first) {
+                out_ += '\n';
+                size_t lead = l.size() - l.ltrim(" ").size();
+                if (!l.empty()) spaces((u32)std::max<int>(0, (int)lead + shift)), l = l.drop_front(lead);
+            }
+            out_ += l;
+            first = false;
+        }
+    }
 
     // 另起一行（newlines 是原文里的换行数，多的并成一个空行）；next 是这一行之后（或这一行开头）的记号
     void new_line(u32 newlines, size_t next, bool comment_line) {
@@ -444,7 +492,7 @@ private:
         for (const Comment &c : cs) {
             if (c.newlines == 0 && !out_.empty()) spaces(std::max(c.spaces, 1u)); // 行尾注释：空格照原样（至少一个）
             else new_line(c.newlines, next, true);
-            out_ += c.text;
+            comment((u32)(c.text.data() - text_.data()), (u32)(c.text.data() - text_.data() + c.text.size()));
         }
         if ((after == 0 && !out_.empty()) || kind(next) == Tok::eof) return false; // 文件尾：最后只补一个换行
         new_line(after, next, false);
@@ -492,7 +540,7 @@ bool same_code(const SourceFile &x, const std::vector<Token> &tx, StringRef y) {
         if (cx.size() != cy.size()) return false;
         for (size_t k = 0; k < cx.size(); k++) { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
             bool x_trailing = cx[k].newlines == 0 && (i || k), y_trailing = cy[k].newlines == 0 && (i || k);
-            if (cx[k].text != cy[k].text || x_trailing != y_trailing) return false;
+            if (comment_key(cx[k].text) != comment_key(cy[k].text) || x_trailing != y_trailing) return false;
         }
     }
     return true;
@@ -550,11 +598,15 @@ TEST("格式化：缩进按括号和续行、空行并成一个、注释跟着�
     x = fmt_text("\n\n// 头\nconst a = 1;    // 行尾\n\n\n\nfn f() void {\n\n      // 说明\n  g();\n\n  // 最后\n\n}\n\n");
     CHECK_EQ(x, std::string("// 头\nconst a = 1;    // 行尾\n\nfn f() void {\n    // 说明\n    g();\n\n    // 最后\n}\n"));
     CHECK_EQ(fmt_text(x), x);
-    // 多行字符串、文档注释、CRLF 换成 LF、行尾空白去掉
-    x = fmt_text("/// 文档\r\nconst s =\r\n      \\\\一行\r\n      \\\\两行\r\n;   \r\n");
-    CHECK_EQ(x, std::string("/// 文档\nconst s =\n    \\\\一行\n    \\\\两行\n;\n"));
+    // 多行字符串、CRLF 换成 LF、行尾空白去掉
+    x = fmt_text("// 文档\r\nconst s =\r\n      \\\\一行\r\n      \\\\两行\r\n;   \r\n");
+    CHECK_EQ(x, std::string("// 文档\nconst s =\n    \\\\一行\n    \\\\两行\n;\n"));
     CHECK_EQ(fmt_text(""), std::string(""));
     CHECK_EQ(fmt_text("const x = ;"), std::string("<format failed>")); // 语法错的不动
+    // 块注释：//* 和 *// 跟着代码缩进，正文跟着一起挪（写在最左边的不往左挪）；块里长得像代码的不动
+    x = fmt_text("fn f() void {\n      //*\n      说明 x=1+2\n        缩进的一行\n      *//\n  g(1);\n}\nconst S = struct {\n//*\n字段\n*//\n  x: u32,\n};\n");
+    CHECK_EQ(x, std::string("fn f() void {\n    //*\n    说明 x=1+2\n      缩进的一行\n    *//\n    g(1);\n}\nconst S = struct {\n    //*\n    字段\n    *//\n    x: u32,\n};\n"));
+    CHECK_EQ(fmt_text(x), x);
 }
 
 } // namespace bs

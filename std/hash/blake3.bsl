@@ -1,10 +1,12 @@
-//! BLAKE3：密码学的哈希，照官方的参考实现写（github.com/BLAKE3-team/BLAKE3 的 reference_impl/reference_impl.rs，
-//! 原作者 Jack O'Connor 等，CC0-1.0 / Apache-2.0）。
-//! 三种用法：普通的哈希（init）、带 32 字节密钥的 MAC（init_keyed）、按上下文派生密钥（init_derive_key）；输出可以任意长（final 给多长写多长）。
-//! 后面还有数据的完整分块 8 个一起压（#Vector(8, u32) 的每个分量算一个分块，AVX2 的一条指令；同官方 C 版的 hash_many），
-//! 剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
+//*
+BLAKE3：密码学的哈希，照官方的参考实现写（github.com/BLAKE3-team/BLAKE3 的 reference_impl/reference_impl.rs，
+原作者 Jack O'Connor 等，CC0-1.0 / Apache-2.0）。
+三种用法：普通的哈希（init）、带 32 字节密钥的 MAC（init_keyed）、按上下文派生密钥（init_derive_key）；输出可以任意长（final 给多长写多长）。
+后面还有数据的完整分块 8 个一起压（#Vector(8, u32) 的每个分量算一个分块，AVX2 的一条指令；同官方 C 版的 hash_many），
+剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
+*//
 
-/// 默认的输出长度、密钥的长度（字节）
+// 默认的输出长度、密钥的长度（字节）
 pub const out_len: usize = 32;
 pub const key_len: usize = 32;
 
@@ -241,8 +243,8 @@ const ChunkState = struct {
     }
 };
 
-/// 增量的 BLAKE3：init / init_keyed / init_derive_key 起头，update 喂任意多次，final 写出任意长的结果。
-/// final 不改状态：之后还能接着 update、再 final。值在栈上（约 1.9 KB），不分配
+// 增量的 BLAKE3：init / init_keyed / init_derive_key 起头，update 喂任意多次，final 写出任意长的结果。
+// final 不改状态：之后还能接着 update、再 final。值在栈上（约 1.9 KB），不分配
 pub const Blake3 = struct {
     key: [8]u32,
     flags: u32,
@@ -251,18 +253,18 @@ pub const Blake3 = struct {
     stack: [54][8]u32 = undefined,
     stack_len: usize = 0,
 
-    /// 普通的哈希
+    // 普通的哈希
     pub fn init() Blake3 {
         return Blake3.with_key(iv, 0);
     }
 
-    /// 带密钥的哈希（MAC）：密钥 32 字节，要是均匀随机的（密码之类的先用 init_derive_key 派生）
+    // 带密钥的哈希（MAC）：密钥 32 字节，要是均匀随机的（密码之类的先用 init_derive_key 派生）
     pub fn init_keyed(key: *const [32]u8) Blake3 {
         return Blake3.with_key(load_words(8, key), keyed_hash);
     }
 
-    /// 派生密钥：context 是写死在程序里、全局唯一、说明用途的字符串（"myapp 2026-12-10 session tokens"），
-    /// 喂进去的是密钥材料，final 出来的是派生的密钥
+    // 派生密钥：context 是写死在程序里、全局唯一、说明用途的字符串（"myapp 2026-12-10 session tokens"），
+    // 喂进去的是密钥材料，final 出来的是派生的密钥
     pub fn init_derive_key(context: []const u8) Blake3 {
         var h = Blake3.with_key(iv, derive_key_context);
         h.update(context);
@@ -309,7 +311,7 @@ pub const Blake3 = struct {
         self.stack_len += 1;
     }
 
-    /// 写出 out.len 个字节的结果（平常 32 个，短一点的是长的前缀）
+    // 写出 out.len 个字节的结果（平常 32 个，短一点的是长的前缀）
     pub fn final(self: *const Blake3, out: []u8) void {
         var o = self.chunk.output(); // 从当前分块沿树的右边往上合，到根
         var i = self.stack_len;
@@ -321,7 +323,7 @@ pub const Blake3 = struct {
     }
 };
 
-/// 一段数据的 BLAKE3（32 字节）
+// 一段数据的 BLAKE3（32 字节）
 pub fn blake3(data: []const u8) [32]u8 {
     var h = Blake3.init();
     h.update(data);

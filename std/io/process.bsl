@@ -1,25 +1,27 @@
-//! 子进程（std.md 第 3.3 节）：起子进程（标准输入 / 输出 / 错误可以接管道、不要、或者跟着父进程）、等它结束、结束它和它起的整棵进程树；
-//! run 起一个、两个管道一起读收齐输出、等它结束。
-//!
-//!     var out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
-//!     defer out.deinit(a);
-//!     if (out.code != 0) io.eprint($"git: {out.stderr}");
-//!
-//! Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
-//! 不会把父进程别的可继承句柄漏过去）；每个子进程放进一个作业对象，kill 用 TerminateJobObject 连孙进程一起结束；
-//! 管道是命名管道（父进程这头在事件版里是 overlapped、接完成端口，子进程那头是普通的）。
-//! Linux：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道 pipe2(O_CLOEXEC)。
-//! 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
-//! Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
-//! 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
-//! 环境变量跟着父进程（还没做：改环境变量、终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
+//*
+子进程（std.md 第 3.3 节）：起子进程（标准输入 / 输出 / 错误可以接管道、不要、或者跟着父进程）、等它结束、结束它和它起的整棵进程树；
+run 起一个、两个管道一起读收齐输出、等它结束。
+
+    var out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
+    defer out.deinit(a);
+    if (out.code != 0) io.eprint($"git: {out.stderr}");
+
+Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
+不会把父进程别的可继承句柄漏过去）；每个子进程放进一个作业对象，kill 用 TerminateJobObject 连孙进程一起结束；
+管道是命名管道（父进程这头在事件版里是 overlapped、接完成端口，子进程那头是普通的）。
+Linux：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道 pipe2(O_CLOEXEC)。
+等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
+Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
+边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
+环境变量跟着父进程（还没做：改环境变量、终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
+*//
 
 import builtin;
 import std.mem;
 import std.collections.{List};
 import std.io.{Io, File, Group};
 
-/// 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
+// 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
 pub const Stdio = enum { inherit, pipe, ignore };
 
 pub const Command = struct {
@@ -30,10 +32,10 @@ pub const Command = struct {
     stderr: Stdio = .inherit,
 };
 
-/// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数里有 0 字节
+// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数里有 0 字节
 pub const ProcessError = error{ not_found, access_denied, invalid_argument, system_resources, out_of_memory };
 
-/// 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
+// 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
 pub const Child = struct {
     handle: i64, // Windows：进程句柄；Linux：pid
     job: i64, // Windows：作业对象；Linux：不用
@@ -41,7 +43,7 @@ pub const Child = struct {
     stdout: ?File = null,
     stderr: ?File = null,
 
-    /// 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）
+    // 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）
     pub fn wait(self: *Child, io: Io) u32 {
         if (self.stdin) |f| {
             io.close(f);
@@ -50,18 +52,18 @@ pub const Child = struct {
         return io.process_wait(self);
     }
 
-    /// 结束它和它起的进程（不等：之后还要 wait 收尾）
+    // 结束它和它起的进程（不等：之后还要 wait 收尾）
     pub fn kill(self: *Child, io: Io) void {
         io.process_kill(self);
     }
 };
 
-/// 起一个子进程
+// 起一个子进程
 pub fn spawn(io: Io, cmd: Command) ProcessError!Child {
     return io.process_spawn(&cmd);
 }
 
-/// run 的结果：标准输出、标准错误（从给 run 的分配器分配）和退出码
+// run 的结果：标准输出、标准错误（从给 run 的分配器分配）和退出码
 pub const Output = struct {
     stdout: []u8,
     stderr: []u8,
@@ -73,7 +75,7 @@ pub const Output = struct {
     }
 };
 
-/// 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束
+// 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束
 pub fn run(io: Io, a: mem.Allocator, cmd: Command) ProcessError!Output {
     var c = cmd;
     c.stdout = .pipe;
@@ -119,7 +121,7 @@ fn drain(io: Io, a: mem.Allocator, f: File, into: *List(u8), failed: *bool) void
 
 // ---------------------------------------------------------------- 两个版本共用：起进程、阻塞地等、结束
 
-/// 起子进程；overlapped：Windows 上父进程这头的管道是 overlapped 的（事件版接完成端口）
+// 起子进程；overlapped：Windows 上父进程这头的管道是 overlapped 的（事件版接完成端口）
 pub fn spawn_child(cmd: *const Command, overlapped: bool) ProcessError!Child {
     if (cmd.argv.len == 0) return error.invalid_argument;
     if (builtin.os == .windows) {
@@ -129,7 +131,7 @@ pub fn spawn_child(cmd: *const Command, overlapped: bool) ProcessError!Child {
     }
 }
 
-/// 阻塞地等子进程结束、收掉它的句柄，返回退出码
+// 阻塞地等子进程结束、收掉它的句柄，返回退出码
 pub fn wait_blocking(c: *Child) u32 {
     if (builtin.os == .windows) {
         const h = #ptr_from_int(*anyopaque, c.handle as usize);
@@ -144,7 +146,7 @@ pub fn wait_blocking(c: *Child) u32 {
     }
 }
 
-/// 结束子进程和它起的进程（Windows：整个作业；Linux：整个进程组）
+// 结束子进程和它起的进程（Windows：整个作业；Linux：整个进程组）
 pub fn kill_child(c: *Child) void {
     if (builtin.os == .windows) {
         _ = TerminateJobObject(#ptr_from_int(*anyopaque, c.job as usize), 1);
@@ -153,7 +155,7 @@ pub fn kill_child(c: *Child) void {
     }
 }
 
-/// Windows：子进程已经结束了，拿退出码、关掉进程和作业的句柄
+// Windows：子进程已经结束了，拿退出码、关掉进程和作业的句柄
 pub fn finish_windows(c: *Child) u32 {
     const h = #ptr_from_int(*anyopaque, c.handle as usize);
     var code: u32 = 255;
@@ -163,7 +165,7 @@ pub fn finish_windows(c: *Child) u32 {
     return code;
 }
 
-/// Linux：waitpid 的状态 → 退出码（被信号结束的是 128 + 信号号）
+// Linux：waitpid 的状态 → 退出码（被信号结束的是 128 + 信号号）
 pub fn exit_code(status: i32) u32 {
     if ((status & 0x7f) == 0) return ((status >> 8) & 0xff) as u32;
     return 128 + ((status & 0x7f) as u32);

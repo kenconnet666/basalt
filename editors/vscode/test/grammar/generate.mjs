@@ -40,14 +40,38 @@ const CASES = [
     ['}"', 'punctuation.section.interpolation.end.basalt', 0, 1],
     ['"', 'string.quoted.double.interpolated.basalt punctuation.definition.string.end.basalt', 3],
   ]],
-  ['/// doc', [['/// doc', 'comment.line.documentation.basalt']]],
-  ['/// @param old 旧的 `xs`', [
-    ['@param', 'comment.line.documentation.basalt storage.type.class.jsdoc.basalt'],
-    ['old', 'comment.line.documentation.basalt variable.other.jsdoc.basalt'],
-    ['`xs`', 'comment.line.documentation.basalt markup.inline.raw.basalt'],
+  // 注释：不分普通注释和文档注释，行首的块标签和 `代码` 都标出
+  ['// doc', [['// doc', 'comment.line.double-slash.basalt']]],
+  ['// @param old 旧的 `xs`', [
+    ['@param', 'comment.line.double-slash.basalt storage.type.class.jsdoc.basalt'],
+    ['old', 'comment.line.double-slash.basalt variable.other.jsdoc.basalt'],
+    ['`xs`', 'comment.line.double-slash.basalt markup.inline.raw.basalt'],
   ]],
-  ['/// @returns 新的', [['@returns', 'comment.line.documentation.basalt storage.type.class.jsdoc.basalt']]],
-  ['//// plain', [['////', 'comment.line.double-slash.basalt - comment.line.documentation.basalt']]],
+  ['// @returns 新的', [['@returns', 'comment.line.double-slash.basalt storage.type.class.jsdoc.basalt']]],
+  ['// @error missing 文件不在', [
+    ['@error', 'comment.line.double-slash.basalt storage.type.class.jsdoc.basalt'],
+    ['missing', 'comment.line.double-slash.basalt variable.other.jsdoc.basalt'],
+  ]],
+  ['// @see Vec2.len2', [
+    ['@see', 'comment.line.double-slash.basalt storage.type.class.jsdoc.basalt'],
+    ['Vec2.len2', 'comment.line.double-slash.basalt variable.other.jsdoc.basalt'],
+  ]],
+  ['// @example', [['@example', 'comment.line.double-slash.basalt storage.type.class.jsdoc.basalt']]],
+  // 块注释：单独一行的 //* 到单独一行的 *//，能嵌套；块里的块标签、const 都是注释；关上以后又是代码；//* 后面跟了字的是行注释
+  ['//*', [['//*', 'comment.block.basalt']]],
+  ['@param w 宽', [
+    ['@param', 'comment.block.basalt storage.type.class.jsdoc.basalt'],
+    ['w', 'comment.block.basalt variable.other.jsdoc.basalt'],
+  ]],
+  ['    //*', [['//*', 'comment.block.basalt comment.block.basalt']]],
+  ['const inner = 1;', [['const', 'comment.block.basalt comment.block.basalt']]],
+  ['    *//', [['*//', 'comment.block.basalt comment.block.basalt']]],
+  ['const still = 2;', [['const', 'comment.block.basalt - storage.type.basalt']]],
+  ['*//', [['*//', 'comment.block.basalt']]],
+  ['const x = 1; //* 行注释', [
+    ['const', 'storage.type.basalt'],
+    ['//*', 'comment.line.double-slash.basalt'],
+  ]],
   ['@orm.column(.length = 50) id: i64,', [ // 限定名的注解整个是注解的颜色
     ['@orm.column', 'storage.type.annotation.basalt'],
     ['i64', 'support.type.primitive.basalt'],

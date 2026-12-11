@@ -14,7 +14,7 @@ class BasaltTokenType(debugName: String) : IElementType(debugName, BasaltLanguag
 
 object BasaltTokens {
     @JvmField val LINE_COMMENT = BasaltTokenType("LINE_COMMENT")
-    @JvmField val DOC_COMMENT = BasaltTokenType("DOC_COMMENT")          // /// 和 //!
+    @JvmField val BLOCK_COMMENT = BasaltTokenType("BLOCK_COMMENT")      // 单独一行的 //* 到单独一行的 *//（能嵌套）
     @JvmField val STRING = BasaltTokenType("STRING")                    // "…"
     @JvmField val MULTILINE_STRING = BasaltTokenType("MULTILINE_STRING") // \\ 到行尾
     @JvmField val ISTRING = BasaltTokenType("ISTRING")                  // $"…"
@@ -45,12 +45,12 @@ object BasaltTokens {
     // 只在高亮时出现（BasaltStringLexer 拆字符串得到的）
     @JvmField val INTERPOLATION = BasaltTokenType("INTERPOLATION")      // 洞的 { 和 }
     @JvmField val FORMAT_SPEC = BasaltTokenType("FORMAT_SPEC")          // 洞里 : 后面的格式
-    // 只在高亮时出现（BasaltDocLexer 拆文档注释得到的，规格 L 2.2）
+    // 只在高亮时出现（BasaltCommentLexer 拆注释得到的，syntax.md 第 1.2 节）
     @JvmField val DOC_TAG = BasaltTokenType("DOC_TAG")                  // @param、@return
     @JvmField val DOC_TAG_VALUE = BasaltTokenType("DOC_TAG_VALUE")      // @param 后面的参数名
     @JvmField val DOC_CODE = BasaltTokenType("DOC_CODE")                // `代码`
 
-    @JvmField val COMMENTS = TokenSet.create(LINE_COMMENT, DOC_COMMENT)
+    @JvmField val COMMENTS = TokenSet.create(LINE_COMMENT, BLOCK_COMMENT)
     @JvmField val STRINGS = TokenSet.create(STRING, MULTILINE_STRING, ISTRING, ISTRING_LINE, CHAR)
 
     /** 保留关键字（和 compiler/syntax/token.h 的 X(kw_…) 一致，测试对过） */
@@ -112,7 +112,7 @@ class BasaltLexer : LexerBase() {
         tokenType = type
         tokenEnd = end
         prev = when (type) {
-            TokenType.WHITE_SPACE, BasaltTokens.LINE_COMMENT, BasaltTokens.DOC_COMMENT -> prev
+            TokenType.WHITE_SPACE, BasaltTokens.LINE_COMMENT, BasaltTokens.BLOCK_COMMENT -> prev
             BasaltTokens.KEYWORD -> when (text(tokenStart, end)) {
                 "fn" -> PREV_FN
                 "import" -> PREV_IMPORT
@@ -128,6 +128,28 @@ class BasaltLexer : LexerBase() {
 
     private fun at(i: Int): Char = if (i < bufferEnd) buffer[i] else '\u0000'
     private fun text(start: Int, end: Int): String = buffer.subSequence(start, end).toString()
+    // p 所在那一行去掉空白以后是 //*（1）还是 *//（-1），都不是 0（块注释的开头结尾各自单独一行）
+    private fun blockMark(p: Int): Int {
+        var s = p
+        while (s > 0 && buffer[s - 1] != '\n') s--
+        val t = text(s, lineEnd(p)).trim()
+        return if (t == "//*") 1 else if (t == "*//") -1 else 0
+    }
+
+    // 从 //* 那一行起到配对的 *// 那一行的行尾（能嵌套）；没关上到缓冲区尾
+    private fun blockEnd(i: Int): Int {
+        var depth = 0
+        var p = i
+        while (p < bufferEnd) {
+            val m = blockMark(p)
+            val e = lineEnd(p)
+            if (m == 1) depth++ else if (m == -1 && --depth == 0) return e
+            if (e >= bufferEnd) break
+            p = e + 1
+        }
+        return bufferEnd
+    }
+
     private fun lineEnd(i: Int): Int {
         var p = i
         while (p < bufferEnd && buffer[p] != '\n') p++
@@ -143,9 +165,10 @@ class BasaltLexer : LexerBase() {
                 return TokenType.WHITE_SPACE to p
             }
             c == '/' && at(i + 1) == '/' -> {
-                // /// 和 //! 是文档注释，//// 起是普通注释（规格 L 2.2～2.4）
-                val doc = (at(i + 2) == '/' && at(i + 3) != '/') || at(i + 2) == '!'
-                return (if (doc) BasaltTokens.DOC_COMMENT else BasaltTokens.LINE_COMMENT) to lineEnd(i)
+                // 单独一行的 //* 开一个块注释，到配对的单独一行的 *// 为止（能嵌套，syntax.md 第 1 节）；别的 // 到行尾。
+                // 不分普通注释和文档注释（贴在声明上面的就是文档）
+                if (blockMark(i) == 1) return BasaltTokens.BLOCK_COMMENT to blockEnd(i)
+                return BasaltTokens.LINE_COMMENT to lineEnd(i)
             }
             c == '\\' && at(i + 1) == '\\' -> return BasaltTokens.MULTILINE_STRING to lineEnd(i)
             c == '$' && at(i + 1) == '\\' && at(i + 2) == '\\' -> return BasaltTokens.ISTRING_LINE to lineEnd(i)
@@ -488,10 +511,11 @@ class BasaltStringLexer : LexerBase() {
 }
 
 /**
- * 高亮时把文档注释（/// 和 //!）拆开（syntax.md 第 1.2 节）：行首的块标签（`@param` / `@error` / `@see` 名字、`@return` / `@returns`、`@example`）标出标记和名字，
- * 反引号里的代码单独标出，别的照文档注释。一行一个记号，一次切完。
+ * 高亮时把注释拆开（syntax.md 第 1.2 节；不分普通注释和文档注释）：行首的块标签（`@param` / `@error` / `@see` 名字、
+ * `@return` / `@returns`、`@example`）标出标记和名字，反引号里的代码单独标出，别的照注释本身的颜色（base：行注释或块注释）。
+ * 一行一行切：行注释跳过 //，块注释跳过 //* 和 *// 那两行、正文行的缩进。一个记号一次切完。
  */
-class BasaltDocLexer : LexerBase() {
+class BasaltCommentLexer(private val base: IElementType) : LexerBase() {
     private var buffer: CharSequence = ""
     private var bufferEnd = 0
     private val starts = ArrayList<Int>()
@@ -524,9 +548,26 @@ class BasaltDocLexer : LexerBase() {
     }
 
     private fun split(start: Int, end: Int) {
-        emit(start, BasaltTokens.DOC_COMMENT)
-        var p = minOf(start + 3, end) // /// 或 //!
-        while (p < end && buffer[p] == ' ') p++
+        emit(start, base)
+        var lineStart = start
+        while (lineStart < end) {
+            var lineEnd = lineStart
+            while (lineEnd < end && buffer[lineEnd] != '\n') lineEnd++
+            var p = lineStart
+            while (p < lineEnd && buffer[p] == ' ') p++
+            val text = buffer.subSequence(p, lineEnd).toString().trimEnd()
+            if (text != "//*" && text != "*//") { // 块的开头结尾那两行没有标签
+                if (base == BasaltTokens.LINE_COMMENT && text.startsWith("//")) { p += 2; while (p < lineEnd && buffer[p] == ' ') p++ }
+                line(p, lineEnd)
+            }
+            if (lineEnd < end) emit(lineEnd, base) // 换行还是注释
+            lineStart = lineEnd + 1
+        }
+    }
+
+    // 一行里去掉前缀以后的部分：开头的块标签和它的名字、反引号里的代码
+    private fun line(start: Int, end: Int) {
+        var p = start
         val tag = TAGS.firstOrNull { t -> p + t.length <= end && buffer.subSequence(p, p + t.length).toString() == t && (p + t.length == end || buffer[p + t.length] == ' ') }
         if (tag != null) {
             emit(p, BasaltTokens.DOC_TAG)
@@ -537,12 +578,12 @@ class BasaltDocLexer : LexerBase() {
                 var e = q
                 while (e < end && buffer[e] != ' ') e++
                 if (e > q) {
-                    emit(p, BasaltTokens.DOC_COMMENT)
+                    emit(p, base)
                     emit(q, BasaltTokens.DOC_TAG_VALUE)
                     p = e
                 }
             }
-            if (p < end) emit(p, BasaltTokens.DOC_COMMENT)
+            if (p < end) emit(p, base)
         }
         while (p < end) { // `代码`
             if (buffer[p] == '`') {
@@ -551,7 +592,7 @@ class BasaltDocLexer : LexerBase() {
                 if (q < end) {
                     emit(p, BasaltTokens.DOC_CODE)
                     p = q + 1
-                    if (p < end) emit(p, BasaltTokens.DOC_COMMENT)
+                    if (p < end) emit(p, base)
                     continue
                 }
             }

@@ -1,21 +1,23 @@
-//! 差异（移植自 C++ 引擎的 src/text/buffer/diff.cpp）：两串记号（一般是行）之间最少 / 好看的改动。
-//! 外部改了文件时缓冲区用它生成一次编辑，git 的差异视图、行号栏的改动标记也用它。
-//! - Myers：O((N+M)·D)、线性空间（中间蛇分治，Myers 1986），结果最短；改动太多时按代价上限退成近似（同 git 的 xdl_split）。
-//! - histogram：git 的 histogram diff，先用出现次数少的行作锚点递归，代码的差异更符合直觉也快；
-//!   某行重复太多（> 63 次）找不到锚点时那一段退回 Myers。默认用它。
-//! 都先去掉公共的头尾，在“删了哪些、加了哪些”的标记数组上工作，最后并成段。
-//!
-//!     const hunks = try diff.lines(a, before, after, .histogram);   // 段是行号
-//!     defer mem.free(a, hunks);
+//*
+差异（移植自 C++ 引擎的 src/text/buffer/diff.cpp）：两串记号（一般是行）之间最少 / 好看的改动。
+外部改了文件时缓冲区用它生成一次编辑，git 的差异视图、行号栏的改动标记也用它。
+- Myers：O((N+M)·D)、线性空间（中间蛇分治，Myers 1986），结果最短；改动太多时按代价上限退成近似（同 git 的 xdl_split）。
+- histogram：git 的 histogram diff，先用出现次数少的行作锚点递归，代码的差异更符合直觉也快；
+  某行重复太多（> 63 次）找不到锚点时那一段退回 Myers。默认用它。
+都先去掉公共的头尾，在“删了哪些、加了哪些”的标记数组上工作，最后并成段。
+
+    const hunks = try diff.lines(a, before, after, .histogram);   // 段是行号
+    defer mem.free(a, hunks);
+*//
 
 import std.mem;
 import std.{List, HashMap};
 
-/// 改动的一段：旧的 [old_start, old_end) 换成新的 [new_start, new_end)（记号下标）
+// 改动的一段：旧的 [old_start, old_end) 换成新的 [new_start, new_end)（记号下标）
 @derive(.eq)
 pub const Hunk = struct { old_start: u32, old_end: u32, new_start: u32, new_end: u32 };
 
-/// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（字节偏移）
+// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（字节偏移）
 @derive(.eq)
 pub const Edit = struct { old_start: usize, old_end: usize, new_start: usize, new_end: usize };
 
@@ -324,7 +326,7 @@ fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) mem.Error!
     return out.to_owned_slice(a);
 }
 
-/// 记号是整数（相同的内容同一个数）；结果用完 mem.free
+// 记号是整数（相同的内容同一个数）；结果用完 mem.free
 pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorithm: Algorithm) mem.Error![]Hunk {
     const removed = try mem.alloc(a, u8, before.len);
     defer mem.free(a, removed);
@@ -411,7 +413,7 @@ fn trim_lines(a: []const u8, b: []const u8) LineTrim {
     return .{ .prefix = p, .suffix = a.len - q, .prefix_lines = nl };
 }
 
-/// 按行比（每行含它的 '\n'），段是行号；结果用完 mem.free
+// 按行比（每行含它的 '\n'），段是行号；结果用完 mem.free
 pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm) mem.Error![]Hunk {
     const t = trim_lines(before, after);
     const x = before[t.prefix .. before.len - t.suffix];
@@ -433,7 +435,7 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     return hunks;
 }
 
-/// 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free
+// 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free
 pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm) mem.Error![]Edit {
     const t = trim_lines(before, after);
     const x = before[t.prefix .. before.len - t.suffix];

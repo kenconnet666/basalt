@@ -1,13 +1,15 @@
-//! 正则（std.md 第 5 节，自己写，参考 RE2 / Rust 的 regex）：编成 NFA 的指令，用 Pike VM 跑——线性时间，不做反向引用和环视。
-//!
-//!     var re = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
-//!     defer re.deinit(a);
-//!     if (re.find(text)) |m| io.println($"{m.group(text, 1)}");
-//!
-//! 写法：字面、.（除了 \n 的任何字节）、[abc] [^a-z]、\d \w \s \D \W \S（也能写在 [] 里）、\. 这样的转义、
-//! * + ? {m} {m,} {m,n}（贪婪；后面跟 ? 是懒的）、|、( )（捕获）、(?: )、^ $、\b。匹配按字节，取最左、优先级最高的（同 Perl）。
-//! 边界：写法错返回 error.syntax；{m,n} 的 n 最多 1000；Regex 里放着跑的时候用的内存，同一个 Regex 不要几个线程同时用。
-//! 还没做：编译期编成状态表（comptime）、Unicode 的字符类、懒 DFA 的快速路径。
+//*
+正则（std.md 第 5 节，自己写，参考 RE2 / Rust 的 regex）：编成 NFA 的指令，用 Pike VM 跑——线性时间，不做反向引用和环视。
+
+    var re = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
+    defer re.deinit(a);
+    if (re.find(text)) |m| io.println($"{m.group(text, 1)}");
+
+写法：字面、.（除了 \n 的任何字节）、[abc] [^a-z]、\d \w \s \D \W \S（也能写在 [] 里）、\. 这样的转义、
+* + ? {m} {m,} {m,n}（贪婪；后面跟 ? 是懒的）、|、( )（捕获）、(?: )、^ $、\b。匹配按字节，取最左、优先级最高的（同 Perl）。
+边界：写法错返回 error.syntax；{m,n} 的 n 最多 1000；Regex 里放着跑的时候用的内存，同一个 Regex 不要几个线程同时用。
+还没做：编译期编成状态表（comptime）、Unicode 的字符类、懒 DFA 的快速路径。
+*//
 
 import std.mem;
 import std.collections;
@@ -38,8 +40,8 @@ const Class = struct {
     }
 };
 
-/// 一次匹配：整个的 [start, end)，group(s, i) 拿第 i 组（0 是整个；没参与匹配的组是 null）。
-/// slots 指着 Regex 里的内存：同一个 Regex 下一次 find 以前有效
+// 一次匹配：整个的 [start, end)，group(s, i) 拿第 i 组（0 是整个；没参与匹配的组是 null）。
+// slots 指着 Regex 里的内存：同一个 Regex 下一次 find 以前有效
 pub const Match = struct {
     start: usize,
     end: usize,
@@ -79,12 +81,12 @@ pub const Regex = struct {
         mem.free(a, self.slots);
     }
 
-    /// 整个 s 都匹配吗（只认从开头到结尾的匹配：`a|ab` 对 "ab" 是 true）
+    // 整个 s 都匹配吗（只认从开头到结尾的匹配：`a|ab` 对 "ab" 是 true）
     pub fn matches(self: *Regex, s: []const u8) bool {
         return self.run(s, 0, true) != null;
     }
 
-    /// 从 from 起找第一个匹配
+    // 从 from 起找第一个匹配
     pub fn find_at(self: *Regex, s: []const u8, from: usize) ?Match {
         return self.run(s, from, false);
     }
@@ -210,7 +212,7 @@ fn copy_slots(dst: []usize, src: []const usize) void {
     for (src, 0..) |x, i| dst[i] = x;
 }
 
-/// 编译一个正则；用完 deinit
+// 编译一个正则；用完 deinit
 pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
     var c = Compiler{ .a = a, .p = pattern };
     defer c.prog.deinit(a);

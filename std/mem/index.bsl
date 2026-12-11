@@ -1,7 +1,9 @@
-//! 内存（docs/std.md 第 5 节）：分配器接口、按类型的分配、按字节的操作。
-//! Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，syntax.md 第 12.1、17.7 节，编译器认），C 库的 *_bs 入口直接收它。
-//! 分配器：通用的 Gpa（gpa.bsl，线程安全、每个线程自己的堆）、Arena（arena.bsl）、FixedBuffer（fixed_buffer.bsl）；按类型的对象池 Pool(T)（pool.bsl）；
-//! 系统的（c_allocator）、测试的在运行时里。
+//*
+内存（docs/std.md 第 5 节）：分配器接口、按类型的分配、按字节的操作。
+Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，syntax.md 第 12.1、17.7 节，编译器认），C 库的 *_bs 入口直接收它。
+分配器：通用的 Gpa（gpa.bsl，线程安全、每个线程自己的堆）、Arena（arena.bsl）、FixedBuffer（fixed_buffer.bsl）；按类型的对象池 Pool(T)（pool.bsl）；
+系统的（c_allocator）、测试的在运行时里。
+*//
 
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
@@ -10,14 +12,14 @@ pub import .gpa.{Gpa, gpa};
 
 pub const Error = error{out_of_memory};
 
-/// 分配器：有这三个方法的类型都算（按结构满足），`&x as Allocator` 转成接口值。按字节、给回大小和对齐（调试分配器拿它查对不对）。
-/// 平常用下面按类型的 alloc / free / create / destroy / dupe / realloc，不直接调这三个
+// 分配器：有这三个方法的类型都算（按结构满足），`&x as Allocator` 转成接口值。按字节、给回大小和对齐（调试分配器拿它查对不对）。
+// 平常用下面按类型的 alloc / free / create / destroy / dupe / realloc，不直接调这三个
 pub const Allocator = interface {
-    /// size 个字节（size > 0）、按 align 对齐；失败是 null
+    // size 个字节（size > 0）、按 align 对齐；失败是 null
     fn alloc(self: *Self, size: usize, align: usize) ?[*]u8;
-    /// 原地改大小（p 是 alloc 给的，old 是它现在的大小）；改不了返回 false，由调用方决定要不要拷
+    // 原地改大小（p 是 alloc 给的，old 是它现在的大小）；改不了返回 false，由调用方决定要不要拷
     fn resize(self: *Self, p: [*]u8, old: usize, new: usize, align: usize) bool;
-    /// 放掉 alloc 给的（大小、对齐同分配时）
+    // 放掉 alloc 给的（大小、对齐同分配时）
     fn free(self: *Self, p: [*]u8, size: usize, align: usize) void;
 };
 
@@ -44,17 +46,17 @@ const CAllocator = struct {
 
 var c_state: CAllocator = .{};
 
-/// 系统的分配器（以后换成 mimalloc，线程安全）
+// 系统的分配器（以后换成 mimalloc，线程安全）
 pub fn c_allocator() Allocator {
     return &c_state as Allocator;
 }
 
-/// 0 个字节的分配：不调分配器，给一个按 align 对齐、不能解引用的非空指针（std.md 第 5 节的边界）
+// 0 个字节的分配：不调分配器，给一个按 align 对齐、不能解引用的非空指针（std.md 第 5 节的边界）
 fn empty(comptime T: type) [*]T {
     return #ptr_from_int([*]T, #align_of(T));
 }
 
-/// n 个 T（没初始化）；用完 free
+// n 个 T（没初始化）；用完 free
 pub fn alloc(a: Allocator, comptime T: type, n: usize) Error![]T {
     const size = #checked_mul(n, #size_of(T)) orelse return error.out_of_memory;
     if (size == 0) return empty(T)[0..n];
@@ -62,34 +64,34 @@ pub fn alloc(a: Allocator, comptime T: type, n: usize) Error![]T {
     return (p as [*]T)[0..n];
 }
 
-/// 放掉 alloc / dupe / realloc 拿到的（整段，长度不能变）
+// 放掉 alloc / dupe / realloc 拿到的（整段，长度不能变）
 pub fn free(a: Allocator, s: []const $T) void {
     const size = s.len * #size_of(T);
     if (size == 0) return;
     a.free(#const_cast(s.ptr) as [*]u8, size, #align_of(T));
 }
 
-/// 一个 T（没初始化）；用完 destroy
+// 一个 T（没初始化）；用完 destroy
 pub fn create(a: Allocator, comptime T: type) Error!*T {
     if (#size_of(T) == 0) return #ptr_from_int(*T, #align_of(T));
     const p = a.alloc(#size_of(T), #align_of(T)) orelse return error.out_of_memory;
     return p as *T;
 }
 
-/// 放掉 create 拿到的
+// 放掉 create 拿到的
 pub fn destroy(a: Allocator, p: *const $T) void {
     if (#size_of(T) == 0) return;
     a.free(#const_cast(p) as [*]u8, #size_of(T), #align_of(T));
 }
 
-/// 拷一份到分配器里
+// 拷一份到分配器里
 pub fn dupe(a: Allocator, comptime T: type, s: []const T) Error![]T {
     const out = try alloc(a, T, s.len);
     for (s, 0..) |x, i| out[i] = x;
     return out;
 }
 
-/// 改成 n 个：原地改得了就原地改，不然新分配、拷过去、放掉旧的（新加的那些没初始化）
+// 改成 n 个：原地改得了就原地改，不然新分配、拷过去、放掉旧的（新加的那些没初始化）
 pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
     if (s.len == 0) return alloc(a, T, n);
     if (n == 0) {
@@ -105,18 +107,18 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
     return out;
 }
 
-/// 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
+// 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
 pub fn copy(dest: []u8, src: []const u8) void {
     _ = dest[0..src.len];
     for (src, 0..) |b, i| dest[i] = b;
 }
 
-/// 两段字节一样
+// 两段字节一样
 pub fn eql(a: []const u8, b: []const u8) bool {
     return a == b;
 }
 
-/// 按字节比（字典序）：a 排在 b 前面（查询写法的 orderby 比字符串用它）
+// 按字节比（字典序）：a 排在 b 前面（查询写法的 orderby 比字符串用它）
 pub fn less(a: []const u8, b: []const u8) bool {
     const n = if (a.len < b.len) a.len else b.len;
     for (0..n) |i| {
@@ -125,12 +127,12 @@ pub fn less(a: []const u8, b: []const u8) bool {
     return a.len < b.len;
 }
 
-/// 每个字节都设成 value
+// 每个字节都设成 value
 pub fn set(dest: []u8, value: u8) void {
     for (0..dest.len) |i| dest[i] = value;
 }
 
-/// 第一个 c 的下标
+// 第一个 c 的下标
 pub fn index_of(s: []const u8, c: u8) ?usize {
     for (s, 0..) |b, i| {
         if (b == c) return i;
@@ -138,7 +140,7 @@ pub fn index_of(s: []const u8, c: u8) ?usize {
     return null;
 }
 
-/// 把 n 往上取到 align 的整数倍（align 是 2 的幂）
+// 把 n 往上取到 align 的整数倍（align 是 2 的幂）
 pub fn align_forward(n: usize, align: usize) usize {
     return (n + align - 1) & ~(align - 1);
 }

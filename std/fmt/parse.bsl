@@ -1,15 +1,17 @@
-//! 解析数（docs/std.md 第 5 节）：parse_int 自己写；浮点照 fast_float 的算法写（Daniel Lemire 等，github.com/fastfloat/fast_float，
-//! Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效数字），能用一次精确的乘除（Clinger）就用，
-//! 不然 Eisel-Lemire（w 乘 5^q 的 128 位近似；19 位以内一定算得准，Mushtak 和 Lemire 证过）。f32 和 f64 各自直接舍入（不经 f64 再转）。
-//! 有效数字超过 19 位被截断、w 和 w + 1 算出来不一样时（要拿全部数字比，fast_float 用大数），交给运行时里 C 的 strtod / strtof
-//! （自己定的：极少碰到，C 库的是精确的，不值得写大数）。不看区域设置，小数点永远是 .。
+//*
+解析数（docs/std.md 第 5 节）：parse_int 自己写；浮点照 fast_float 的算法写（Daniel Lemire 等，github.com/fastfloat/fast_float，
+Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效数字），能用一次精确的乘除（Clinger）就用，
+不然 Eisel-Lemire（w 乘 5^q 的 128 位近似；19 位以内一定算得准，Mushtak 和 Lemire 证过）。f32 和 f64 各自直接舍入（不经 f64 再转）。
+有效数字超过 19 位被截断、w 和 w + 1 算出来不一样时（要拿全部数字比，fast_float 用大数），交给运行时里 C 的 strtod / strtof
+（自己定的：极少碰到，C 库的是精确的，不值得写大数）。不看区域设置，小数点永远是 .。
+*//
 
 extern fn bs_parse_float_slow(s: [*]const u8, len: usize, bits: u32) f64;
 
-/// invalid_number：不是这个写法；overflow：装不下
+// invalid_number：不是这个写法；overflow：装不下
 pub const ParseError = error{ invalid_number, overflow };
 
-/// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0
+// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0
 pub fn parse_int(T: type, s: []const u8, base: u8) ParseError!T {
     if (base < 2 or base > 36 or s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
@@ -34,7 +36,7 @@ pub fn parse_int(T: type, s: []const u8, base: u8) ParseError!T {
     return v;
 }
 
-/// 浮点：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；最近的那个，一样近取偶数
+// 浮点：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；最近的那个，一样近取偶数
 pub fn parse_f64(s: []const u8) ParseError!f64 {
     if (special(s)) |v| return v;
     const d = scan(s) orelse return error.invalid_number;
@@ -48,7 +50,7 @@ pub fn parse_f64(s: []const u8) ParseError!f64 {
     return #bit_cast(f64, pack(64, a, d.negative));
 }
 
-/// 同 parse_f64，直接舍入到 f32
+// 同 parse_f64，直接舍入到 f32
 pub fn parse_f32(s: []const u8) ParseError!f32 {
     if (special(s)) |v| return v as f32;
     const d = scan(s) orelse return error.invalid_number;

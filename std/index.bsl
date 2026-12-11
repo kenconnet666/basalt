@@ -1,4 +1,4 @@
-//! 标准库的根：别的包只看得见这里导出的（docs/build.md 第 1、2 节）。import std.io 的 io 就是这里转出的模块。
+// 标准库的根：别的包只看得见这里导出的（docs/build.md 第 1、2 节）。import std.io 的 io 就是这里转出的模块。
 
 pub import .io;
 pub import .fmt;

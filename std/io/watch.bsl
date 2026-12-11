@@ -1,17 +1,19 @@
-//! 文件监视（std.md 第 3.3 节）：监视一个目录（recursive 连子目录）里文件的新建、修改、删除、改名，热重载、资源热加载用。
-//!
-//!     var w = try io.Watcher.init(fs, a, "assets", .{ .recursive = true });
-//!     defer w.deinit(fs);
-//!     while (true) {
-//!         const c = try w.next(fs);                  // 等下一个变化（事件版让出协程）
-//!         if (c.kind == .overflow) rescan();         // 来不及记：重新扫一遍
-//!         else reload(c.path);                       // 相对监视的目录，用 / 分隔；下一次 next 以前有效
-//!     }
-//!
-//! Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Linux：inotify（递归时给每个子目录加监视，新建的目录也补上；
-//! 事件版用 io_uring 读）。同一批里连着的同一个文件的同一种变化只报一次（Windows 写一次文件常报好几个 modified）。
-//! 边界（自己定的）：修改在 Linux 上按 IN_MODIFY 报（写的中途也会报，要等写完的话看 IN_CLOSE_WRITE 以后再加）；
-//! 系统的缓冲满了报一次 .overflow（之前的变化丢了，要重新扫）；被监视的目录本身被删、改名报 .deleted / 不再有事件。
+//*
+文件监视（std.md 第 3.3 节）：监视一个目录（recursive 连子目录）里文件的新建、修改、删除、改名，热重载、资源热加载用。
+
+    var w = try io.Watcher.init(fs, a, "assets", .{ .recursive = true });
+    defer w.deinit(fs);
+    while (true) {
+        const c = try w.next(fs);                  // 等下一个变化（事件版让出协程）
+        if (c.kind == .overflow) rescan();         // 来不及记：重新扫一遍
+        else reload(c.path);                       // 相对监视的目录，用 / 分隔；下一次 next 以前有效
+    }
+
+Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Linux：inotify（递归时给每个子目录加监视，新建的目录也补上；
+事件版用 io_uring 读）。同一批里连着的同一个文件的同一种变化只报一次（Windows 写一次文件常报好几个 modified）。
+边界（自己定的）：修改在 Linux 上按 IN_MODIFY 报（写的中途也会报，要等写完的话看 IN_CLOSE_WRITE 以后再加）；
+系统的缓冲满了报一次 .overflow（之前的变化丢了，要重新扫）；被监视的目录本身被删、改名报 .deleted / 不再有事件。
+*//
 
 import builtin;
 import std.mem;
@@ -20,7 +22,7 @@ import std.io.{Io, File, FsError};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
 
-/// 一个变化：path 相对监视的目录（用 / 分隔），下一次 next 以前有效；overflow 的 path 是空的
+// 一个变化：path 相对监视的目录（用 / 分隔），下一次 next 以前有效；overflow 的 path 是空的
 pub const Change = struct { kind: ChangeKind, path: []const u8 };
 
 pub const WatchOptions = struct {
@@ -78,7 +80,7 @@ pub const Watcher = struct {
         self.dirs.deinit(self.a);
     }
 
-    /// 等下一个变化
+    // 等下一个变化
     pub fn next(self: *Watcher, io: Io) FsError!Change {
         while (true) {
             if (self.at < self.have) {

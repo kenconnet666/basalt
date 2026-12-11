@@ -1,6 +1,8 @@
-//! 时间（std.md 第 5 节）：单调时钟的 Instant / Duration（量时间只用它，墙上时间会跳）、UTC 的日历时间 DateTime。
-//! 底下：Windows 的 QueryPerformanceCounter、Linux 的 clock_gettime(CLOCK_MONOTONIC)；墙上时间是 C 的 time()。
-//! 边界：Duration 相加、乘溢出时饱和到最大值；早的减晚的给 0。还没做：本地时间和时区、解析日期。
+//*
+时间（std.md 第 5 节）：单调时钟的 Instant / Duration（量时间只用它，墙上时间会跳）、UTC 的日历时间 DateTime。
+底下：Windows 的 QueryPerformanceCounter、Linux 的 clock_gettime(CLOCK_MONOTONIC)；墙上时间是 C 的 time()。
+边界：Duration 相加、乘溢出时饱和到最大值；早的减晚的给 0。还没做：本地时间和时区、解析日期。
+*//
 
 import builtin;
 import std.io;
@@ -32,14 +34,14 @@ pub const Duration = struct {
     }
 };
 
-/// 单调时钟的一个时刻（只拿来和别的时刻比）
+// 单调时钟的一个时刻（只拿来和别的时刻比）
 pub const Instant = struct {
     ns: u64,
 
     pub fn now() Instant {
         return .{ .ns = mono_ns() };
     }
-    /// 从 earlier 到 self 过了多久（earlier 更晚时是 0）
+    // 从 earlier 到 self 过了多久（earlier 更晚时是 0）
     pub fn since(self: Instant, earlier: Instant) Duration {
         return .{ .ns = if (self.ns > earlier.ns) self.ns - earlier.ns else 0 };
     }
@@ -48,7 +50,7 @@ pub const Instant = struct {
     }
 };
 
-/// UTC 的日历时间；插值里写成 ISO 8601（2000-02-29T12:30:00Z）
+// UTC 的日历时间；插值里写成 ISO 8601（2000-02-29T12:30:00Z）
 pub const DateTime = struct {
     year: i32,
     month: u8,
@@ -61,7 +63,7 @@ pub const DateTime = struct {
         return DateTime.from_unix(time(null));
     }
 
-    /// Unix 时间（1970-01-01 起的秒，可以是负的）→ UTC 的日历时间（Howard Hinnant 的 civil_from_days）
+    // Unix 时间（1970-01-01 起的秒，可以是负的）→ UTC 的日历时间（Howard Hinnant 的 civil_from_days）
     pub fn from_unix(t: i64) DateTime {
         const days = floor_div(t, 86400);
         const secs = t - days * 86400;

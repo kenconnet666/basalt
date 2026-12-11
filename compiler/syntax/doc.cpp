@@ -1,6 +1,8 @@
-// 文档注释的解析（写法见 doc.h）：按行取出 /// 或 //! 后面的文字，分成概要、正文和块标签
+// 文档注释的解析（写法见 doc.h）：贴在声明上面的一段注释（一串 //，或者 //* … *// 的块，去掉共同的缩进），
+// 分成概要、正文和块标签
 #include "syntax/doc.h"
 #include "syntax/ast.h"
+#include "syntax/token.h"
 
 #include "test.h"
 
@@ -10,7 +12,7 @@ namespace bs {
 
 namespace {
 
-// 一行注释去掉前缀（/// 或 //!）和它后面的一个空格以后的文字，和这一行在文件里的位置
+// 文档的一行：去掉 // 和它后面的一个空格（块里的去掉共同的缩进）以后的文字，和这一行在文件里的位置
 struct DocLine {
     StringRef text;
     Span span;
@@ -38,6 +40,14 @@ void dedent(std::string &s) {
     s = out;
 }
 
+// 认识的标签（@returns 当 @return）；不认识的给空
+StringRef known_tag(StringRef w) {
+    if (w == "returns") return "return";
+    for (StringRef k : {"param", "return", "error", "example", "see", "deprecated"})
+        if (w == k) return k;
+    return {};
+}
+
 DocComment parse(llvm::ArrayRef<DocLine> lines) {
     DocComment d;
     d.span = Span{lines.front().span.file, lines.front().span.begin, lines.back().span.end};
@@ -48,13 +58,15 @@ DocComment parse(llvm::ArrayRef<DocLine> lines) {
         StringRef t = l.text;
         StringRef trimmed = t.trim();
         if (trimmed.starts_with("```")) fence = !fence;
-        bool tag = !fence && trimmed.size() > 1 && trimmed[0] == '@' && llvm::isAlpha(trimmed[1]) && !trimmed.starts_with("```");
-        if (tag) {
-            size_t n = 1;
-            while (n < trimmed.size() && ident_char(trimmed[n])) n++;
+        // 行首的 @词：认识的是标签，像拼错了的标签也当标签（检查器报 S108）；别的是正文（说的是 @derive 这样的属性）
+        size_t n = 1;
+        bool at_word = !fence && trimmed.size() > 1 && trimmed[0] == '@' && llvm::isAlpha(trimmed[1]);
+        while (at_word && n < trimmed.size() && ident_char(trimmed[n])) n++;
+        StringRef word = at_word ? trimmed.substr(1, n - 1) : StringRef();
+        StringRef known = known_tag(word);
+        if (at_word && (!known.empty() || !suggest_doc_tag(word).empty())) {
             DocTag dt;
-            dt.tag = trimmed.substr(1, n - 1).str();
-            if (dt.tag == "returns") dt.tag = "return";
+            dt.tag = (known.empty() ? word : known).str();
             dt.span = l.span;
             StringRef rest = trimmed.drop_front(n).ltrim();
             if (dt.tag == "param" || dt.tag == "error" || dt.tag == "see") {
@@ -93,14 +105,13 @@ DocComment parse(llvm::ArrayRef<DocLine> lines) {
     return d;
 }
 
-// 一行是不是这种注释（/// 但不是 ////；//!），是的话给出前缀后面的文字
-std::optional<StringRef> doc_text(StringRef line, StringRef prefix) {
-    StringRef t = line.ltrim();
-    if (!t.starts_with(prefix)) return std::nullopt;
-    if (prefix == "///" && t.starts_with("////")) return std::nullopt;
-    t = t.drop_front(prefix.size());
+// 整行是一个 // 注释（不是块注释开头的 //* 那一行）时给出 // 后面的文字（去掉一个空格）
+std::optional<StringRef> line_comment(StringRef line) {
+    StringRef t = line.trim(" \t\r");
+    if (!t.starts_with("//") || t == "//*") return std::nullopt;
+    t = t.drop_front(2);
     if (t.starts_with(" ")) t = t.drop_front();
-    return t.rtrim("\r");
+    return t;
 }
 
 DocLine make_line(const SourceFile &f, u32 line, StringRef text) {
@@ -108,7 +119,76 @@ DocLine make_line(const SourceFile &f, u32 line, StringRef text) {
     return DocLine{text, Span{f.id, begin, begin + (u32)f.line_text(line).size()}};
 }
 
+// 块注释（open、close 是 //* 和 *// 那两行的行号）的正文：去掉共同的缩进，开头结尾的空行不要
+std::vector<DocLine> block_lines(const SourceFile &f, u32 open, u32 close) {
+    size_t common = std::string::npos;
+    for (u32 l = open + 1; l < close; l++) {
+        StringRef t = f.line_text(l).rtrim(" \t\r");
+        if (!t.trim().empty()) common = std::min(common, t.size() - t.ltrim(" ").size());
+    }
+    std::vector<DocLine> lines;
+    for (u32 l = open + 1; l < close; l++) {
+        StringRef t = f.line_text(l).rtrim(" \t\r");
+        lines.push_back(make_line(f, l, common != std::string::npos && t.size() >= common ? t.drop_front(common) : t.ltrim(" ")));
+    }
+    while (!lines.empty() && lines.front().text.trim().empty()) lines.erase(lines.begin());
+    while (!lines.empty() && lines.back().text.trim().empty()) lines.pop_back();
+    return lines;
+}
+
+// 以第 close 行（*//）结尾的块从哪一行开始（嵌套的配对）
+std::optional<u32> block_open(const SourceFile &f, u32 close) {
+    unsigned depth = 0;
+    for (u32 l = close; l >= 1; l--) {
+        BlockMark m = block_mark(f.text, f.line_starts[l - 1]);
+        if (m == BlockMark::close) depth++;
+        else if (m == BlockMark::open && --depth == 0) return l;
+    }
+    return std::nullopt;
+}
+
+// 第 line 行（不含）往上紧挨着的一段注释：整行的 // 和 //* … *// 的块，连着的（中间没有空行和代码）
+// 都算；范围连着块的两行记号。没有是 nullopt
+std::optional<DocComment> group_above(const SourceFile &f, u32 line) {
+    std::vector<std::vector<DocLine>> parts; // 从下往上
+    u32 top = line;
+    for (u32 l = line - 1; l >= 1;) {
+        if (block_mark(f.text, f.line_starts[l - 1]) == BlockMark::close) {
+            std::optional<u32> open = block_open(f, l);
+            if (!open) break;
+            parts.push_back(block_lines(f, *open, l));
+            top = *open, l = *open - 1;
+        } else if (std::optional<StringRef> t = line_comment(f.line_text(l))) {
+            parts.push_back({make_line(f, l, *t)});
+            top = l--;
+        } else {
+            break;
+        }
+    }
+    std::vector<DocLine> lines;
+    for (auto p = parts.rbegin(); p != parts.rend(); ++p) lines.insert(lines.end(), p->begin(), p->end());
+    if (lines.empty()) return std::nullopt;
+    DocComment d = parse(lines);
+    d.span = Span{f.id, f.line_starts[top - 1], f.line_starts[line - 2] + (u32)f.line_text(line - 1).size()};
+    return d;
+}
+
 } // namespace
+
+StringRef suggest_doc_tag(StringRef word) {
+    if (word.empty() || !known_tag(word).empty()) return {};
+    static constexpr std::pair<StringRef, StringRef> kAliases[] = { // 别的语言的写法
+        {"arg", "param"},   {"argument", "param"}, {"parameter", "param"}, {"throws", "error"},
+        {"throw", "error"}, {"raises", "error"},   {"exception", "error"}, {"examples", "example"},
+        {"seealso", "see"}, {"result", "return"},
+    };
+    std::string lower = word.lower();
+    for (auto [a, k] : kAliases)
+        if (lower == a) return k;
+    for (StringRef k : {"param", "return", "error", "example", "see"}) // 编辑距离：短的差 1 个字，长的差 2 个
+        if (StringRef(lower).edit_distance(k, true, 2) <= (k.size() >= 6 ? 2u : 1u)) return k;
+    return {};
+}
 
 const DocTag *DocComment::param(StringRef name) const {
     for (const DocTag &t : tags)
@@ -150,22 +230,8 @@ std::string DocComment::markdown() const {
 std::optional<DocComment> doc_before(const SourceFile &f, u32 decl_begin) {
     if (decl_begin > f.text.size()) return std::nullopt;
     u32 line = f.line_of(decl_begin);
-    std::vector<DocLine> lines;
-    for (u32 l = line; l > 1;) {
-        l--;
-        StringRef text = f.line_text(l);
-        StringRef t = text.trim();
-        if (auto d = doc_text(text, "///")) {
-            lines.push_back(make_line(f, l, *d));
-            continue;
-        }
-        if (lines.empty() && (t.empty() || t.starts_with("@"))) continue; // 声明前的空行、属性行
-        if (!lines.empty() && t.starts_with("@")) continue; // 文档和声明之间的属性行
-        break;
-    }
-    if (lines.empty()) return std::nullopt;
-    std::reverse(lines.begin(), lines.end());
-    return parse(lines);
+    while (line > 1 && f.line_text(line - 1).trim().starts_with("@")) line--; // 文档和声明之间的属性行
+    return group_above(f, line);
 }
 
 std::string collapsed(StringRef s) {
@@ -200,41 +266,78 @@ std::string fn_signature(const SourceFile &src, const FnDecl *fd, std::vector<st
 }
 
 std::optional<DocComment> module_doc(const SourceFile &f) {
-    std::vector<DocLine> lines;
-    for (u32 l = 1; l <= f.line_starts.size(); l++) {
-        auto d = doc_text(f.line_text(l), "//!");
-        if (!d) break;
-        lines.push_back(make_line(f, l, *d));
+    // 第一行代码之前的几段注释（中间隔着空行）取最后一段；它紧贴着一个声明（不是 import）时是那个声明的文档，
+    // 取它前面那一段。last / before 是最后两段的最后一行；块和 // 连着的是同一段
+    u32 n = (u32)f.line_starts.size(), l = 1, last = 0, before = 0;
+    auto segment = [&](u32 begin, u32 end) {
+        if (!last || begin != last + 1) before = last;
+        last = end;
+    };
+    while (l <= n) {
+        StringRef t = f.line_text(l).trim(" \t\r");
+        u32 begin = l;
+        if (t.empty()) {
+            l++;
+        } else if (block_mark(f.text, f.line_starts[l - 1]) == BlockMark::open) {
+            std::optional<u32> end = block_comment_end(f.text, f.line_starts[l - 1]);
+            if (!end) return std::nullopt;
+            segment(begin, f.line_of(*end - 1));
+            l = last + 1;
+        } else if (line_comment(f.line_text(l))) {
+            while (l <= n && line_comment(f.line_text(l))) l++;
+            segment(begin, l - 1);
+        } else {
+            break; // 第一行代码
+        }
     }
-    if (lines.empty()) return std::nullopt;
-    return parse(lines);
+    if (last && l <= n && l == last + 1) { // 最后一段紧贴着代码：不是 import 就是那个声明的
+        StringRef code = f.line_text(l).trim();
+        if (!code.starts_with("import ") && !code.starts_with("pub import ") && !code.starts_with("auto import ")) last = before;
+    }
+    if (!last) return std::nullopt;
+    return group_above(f, last + 1);
 }
 
 // ---------------------------------------------------------------- 测试
 
-TEST("文档注释：概要、正文、@param / @return / @error / @example / @see，代码块里的 @ 不算标签") {
+TEST("文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的") {
     Sources s;
-    const SourceFile &f = s.add("doc.bsl", "//! 几何。\n"
-                                           "//! 第二行\n"
+    const SourceFile &f = s.add("doc.bsl", "// 版权说明\n"
                                            "\n"
-                                           "/// 算面积。\n"
-                                           "///\n"
-                                           "/// 详细的说明，\n"
-                                           "/// 跨两行。\n"
-                                           "/// ```\n"
-                                           "/// @not_a_tag\n"
-                                           "/// ```\n"
-                                           "/// @param w - 宽度（像素）\n"
-                                           "/// @param h: 高度\n"
-                                           "///   接着上一行\n"
-                                           "/// @returns 面积\n"
-                                           "/// @error overflow 太大了\n"
-                                           "/// @example\n"
-                                           "///     const a = area(3, 4);\n"
-                                           "/// @see Rect.area\n"
+                                           "//*\n"
+                                           "几何。\n"
+                                           "第二行\n"
+                                           "*//\n"
+                                           "\n"
+                                           "import std.io;\n"
+                                           "\n"
+                                           "// 算面积。\n"
+                                           "//\n"
+                                           "// 详细的说明，\n"
+                                           "// 跨两行。\n"
+                                           "// ```\n"
+                                           "// @not_a_tag\n"
+                                           "// ```\n"
+                                           "// @param w - 宽度（像素）\n"
+                                           "// @param h: 高度\n"
+                                           "//   接着上一行\n"
+                                           "// @returns 面积\n"
+                                           "// @error overflow 太大了\n"
+                                           "// @example\n"
+                                           "//     const a = area(3, 4);\n"
+                                           "// @see Rect.area\n"
                                            "@inline(.always)\n"
                                            "pub fn area(w: u32, h: u32) !u32 { return w * h; }\n"
-                                           "//// 不是文档\n"
+                                           "    //*\n"
+                                           "    算周长。\n"
+                                           "      @param w 宽\n"
+                                           "      //*\n"
+                                           "      嵌套的块\n"
+                                           "      *//\n"
+                                           "    *//\n"
+                                           "fn perimeter(w: u32) u32 { return w * 4; }\n"
+                                           "// 隔了空行，不是文档\n"
+                                           "\n"
                                            "fn plain() void {}\n");
     auto d = doc_before(f, (u32)f.text.find("pub fn"));
     CHECK(d.has_value());
@@ -246,12 +349,43 @@ TEST("文档注释：概要、正文、@param / @return / @error / @example / @s
     CHECK(d->first("return") && d->first("return")->text == "面积");
     CHECK(d->first("error")->name == "overflow" && d->first("example")->text == "const a = area(3, 4);");
     CHECK(d->first("see")->name == "Rect.area");
-    CHECK(f.line_of(d->param("w")->span.begin) == 11);
+    CHECK(f.line_of(d->param("w")->span.begin) == 17); // S108 报在标签那一行
     std::string md = d->markdown();
     CHECK(md.find("**Parameters**\n- `w` — 宽度（像素）") != std::string::npos && md.find("- `error.overflow` — 太大了") != std::string::npos);
+    auto p = doc_before(f, (u32)f.text.find("fn perimeter"));
+    CHECK(p && p->summary == "算周长。" && p->param("w") && p->param("w")->text.find("宽") == 0);
+    CHECK(p && StringRef(f.text).slice(p->span.begin, p->span.end).trim().starts_with("//*"));
     CHECK(!doc_before(f, (u32)f.text.find("fn plain")).has_value());
     auto m = module_doc(f);
     CHECK(m && m->summary == "几何。\n第二行");
+    Sources s2; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
+    const SourceFile &g = s2.add("g.bsl", "// 只是 f 的\npub fn f() void {}\n");
+    CHECK(!module_doc(g) && doc_before(g, (u32)g.text.find("pub fn")));
 }
 
+TEST("文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段") {
+    Sources s;
+    const SourceFile &f = s.add("t.bsl", "// 版权\n"
+                                         "//*\n"
+                                         "模块说明\n"
+                                         "*//\n"
+                                         "\n"
+                                         "//*\n"
+                                         "读文件。\n"
+                                         "@param path 路径\n"
+                                         "*//\n"
+                                         "// @derive 的说明，是正文\n"
+                                         "// @parm n 拼错了\n"
+                                         "// @Throws 别的语言的写法\n"
+                                         "fn load(path: []const u8, n: u32) void {}\n");
+    auto d = doc_before(f, (u32)f.text.find("fn load"));
+    CHECK(d && d->summary == "读文件。" && d->param("path"));
+    CHECK(d && d->tags.size() == 3 && d->tags[1].tag == "parm" && d->tags[2].tag == "Throws");
+    CHECK(d && d->param("path")->text.find("@derive") != std::string::npos); // 接在上一个标签的说明后面
+    CHECK(d && StringRef(f.text).slice(d->span.begin, d->span.end).starts_with("//*\n读文件"));
+    CHECK(suggest_doc_tag("parm") == "param" && suggest_doc_tag("Throws") == "error" && suggest_doc_tag("retrun") == "return");
+    CHECK(suggest_doc_tag("derive").empty() && suggest_doc_tag("todo").empty() && suggest_doc_tag("param").empty());
+    auto m = module_doc(f); // 版权和块连着，是同一段
+    CHECK(m && m->summary == "版权\n模块说明");
+}
 } // namespace bs

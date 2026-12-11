@@ -1,29 +1,31 @@
-//! 一组并发跑的函数（std.md 第 3.3 节的任务组）：spawn 起、wait 等全部做完、cancel 取消还在跑的。搭在 Io 的 spawn / cancel / futex 上，
-//! 阻塞版是一个函数一个线程、事件版是一个函数一个协程，同一段代码两边都能跑。
-//!
-//!     var g = io.Group.init(fs, a);
-//!     try g.spawn(load, .{ fs, "a.txt", &out[0] });     // 函数 + 参数元组（按值拷进去）
-//!     try g.spawn(load, .{ fs, "b.txt", &out[1] });
-//!     g.wait();                                          // 等两个都做完
-//!
-//!     io.with_timeout(fs, a, .from_secs(5), fetch, .{ fs, url, &body }) catch |e| …   // 超时：取消它，返回 error.timed_out
-//!
-//! 取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（try 一路退出去、defer 照跑），已经做完的照常返回；
-//! wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
-//! 边界：函数返回 void（要结果、错误的用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
-//! 函数、参数放在从 a 分配的一块里，做完就放。
-//!
-//! Future：一个并发跑的函数和它的返回值（含错误）。select 等几个 Future 里先做完的那个：
-//!
-//!     const a = try io.future(fs, al, fetch, .{ fs, mirror1 });
-//!     const b = try io.future(fs, al, fetch, .{ fs, mirror2 });
-//!     const pick = [_]io.Selectable{ a.selectable(), b.selectable() };
-//!     const first = try io.select(fs, al, &pick);       // 0 或 1
-//!     if (first == 0) b.cancel();
-//!     const body = try a.wait();                         // wait 拿结果、放掉 Future（每个都要 wait 一次）
-//!     _ = b.wait() catch {};
-//!
-//! 还没做：结构化的 try g.group(…) |g| { … } 写法、阻塞版的取消。
+//*
+一组并发跑的函数（std.md 第 3.3 节的任务组）：spawn 起、wait 等全部做完、cancel 取消还在跑的。搭在 Io 的 spawn / cancel / futex 上，
+阻塞版是一个函数一个线程、事件版是一个函数一个协程，同一段代码两边都能跑。
+
+    var g = io.Group.init(fs, a);
+    try g.spawn(load, .{ fs, "a.txt", &out[0] });     // 函数 + 参数元组（按值拷进去）
+    try g.spawn(load, .{ fs, "b.txt", &out[1] });
+    g.wait();                                          // 等两个都做完
+
+    io.with_timeout(fs, a, .from_secs(5), fetch, .{ fs, url, &body }) catch |e| …   // 超时：取消它，返回 error.timed_out
+
+取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（try 一路退出去、defer 照跑），已经做完的照常返回；
+wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
+边界：函数返回 void（要结果、错误的用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
+函数、参数放在从 a 分配的一块里，做完就放。
+
+Future：一个并发跑的函数和它的返回值（含错误）。select 等几个 Future 里先做完的那个：
+
+    const a = try io.future(fs, al, fetch, .{ fs, mirror1 });
+    const b = try io.future(fs, al, fetch, .{ fs, mirror2 });
+    const pick = [_]io.Selectable{ a.selectable(), b.selectable() };
+    const first = try io.select(fs, al, &pick);       // 0 或 1
+    if (first == 0) b.cancel();
+    const body = try a.wait();                         // wait 拿结果、放掉 Future（每个都要 wait 一次）
+    _ = b.wait() catch {};
+
+还没做：结构化的 try g.group(…) |g| { … } 写法、阻塞版的取消。
+*//
 
 import std.mem;
 import std.time;
@@ -43,7 +45,7 @@ pub const Group = struct {
         return .{ .io = io, .a = a, .pending = 0, .units = .{}, .canceled = false };
     }
 
-    /// 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）
+    // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）
     pub fn spawn(self: *Group, f: $F, args: $A) SpawnError!void {
         if (#return_type(F) != void) #compile_error("io.Group.spawn: the function must return void (results and errors: Future, not done yet)");
         const job = mem.create(self.a, Job(F, A)) catch return error.out_of_memory;
@@ -69,7 +71,7 @@ pub const Group = struct {
         }
     }
 
-    /// 取消组里还在跑的（它们等的操作返回 error.canceled）；之后再 spawn 的也是取消了的
+    // 取消组里还在跑的（它们等的操作返回 error.canceled）；之后再 spawn 的也是取消了的
     pub fn cancel(self: *Group) void {
         self.canceled = true;
         for (self.units.items) |u| {
@@ -77,7 +79,7 @@ pub const Group = struct {
         }
     }
 
-    /// 等起过的都做完（不管取消没有）
+    // 等起过的都做完（不管取消没有）
     pub fn wait(self: *Group) void {
         while (true) {
             const n = #atomic_load(&self.pending, .acquire);
@@ -108,8 +110,8 @@ const Job(F: type, A: type) = struct {
 
 // ---------------------------------------------------------------- Future / select
 
-/// 一个并发跑的 f(args…) 和它的返回值。由 io.future 起，wait 一次拿结果（同时放掉它）。
-/// done：0 在跑、1 结果好了（做完的那边还在叫人）、2 做完的那边不再碰它了（wait 等到 2 才放）
+// 一个并发跑的 f(args…) 和它的返回值。由 io.future 起，wait 一次拿结果（同时放掉它）。
+// done：0 在跑、1 结果好了（做完的那边还在叫人）、2 做完的那边不再碰它了（wait 等到 2 才放）
 pub const Future(F: type, A: type) = struct {
     f: F,
     args: A,
@@ -135,7 +137,7 @@ pub const Future(F: type, A: type) = struct {
         io.futex_wake(&self.done, true);
     }
 
-    /// 等它做完、拿返回值，放掉 Future（之后不能再用）
+    // 等它做完、拿返回值，放掉 Future（之后不能再用）
     pub fn wait(self: *Self) #return_type(F) {
         while (true) {
             const d = #atomic_load(&self.done, .acquire);
@@ -147,23 +149,23 @@ pub const Future(F: type, A: type) = struct {
         return r;
     }
 
-    /// 做完了没（做完了 wait 马上返回）
+    // 做完了没（做完了 wait 马上返回）
     pub fn is_done(self: *const Self) bool {
         return #atomic_load(&self.done, .acquire) != 0;
     }
 
-    /// 取消（事件版：它等的操作返回 error.canceled；阻塞版的线程打不断）；照样要 wait
+    // 取消（事件版：它等的操作返回 error.canceled；阻塞版的线程打不断）；照样要 wait
     pub fn cancel(self: *Self) void {
         if (self.unit) |u| self.io.cancel(u);
     }
 
-    /// 给 select 的把手
+    // 给 select 的把手
     pub fn selectable(self: *Self) Selectable {
         return .{ .done = &self.done, .notify = &self.notify };
     }
 };
 
-/// 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程），返回它的 Future（从 a 分配，wait 时放）
+// 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程），返回它的 Future（从 a 分配，wait 时放）
 pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) SpawnError!*Future(F, A) {
     const fut = mem.create(a, Future(F, A)) catch return error.out_of_memory;
     fut.f = f;
@@ -182,7 +184,7 @@ pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A) SpawnError!*Future(F, A
     return fut;
 }
 
-/// select 的一项：Future.selectable() 给的
+// select 的一项：Future.selectable() 给的
 pub const Selectable = struct { done: *const u32, notify: *?*SelectWord };
 
 // select 等的计数（堆上、带引用计数）：做完的那边从 Future 的 notify xchg 到它就持有一份引用，叫完再放；
@@ -203,8 +205,8 @@ pub const SelectWord = struct {
     }
 };
 
-/// 等 items 里任何一个做完，返回它的下标（不拿结果：之后对它 wait 马上返回）；已经有做完的就是最前面那个。
-/// 同一个 Future 同时只能在一个 select 里；等的时候不响应取消
+// 等 items 里任何一个做完，返回它的下标（不拿结果：之后对它 wait 马上返回）；已经有做完的就是最前面那个。
+// 同一个 Future 同时只能在一个 select 里；等的时候不响应取消
 pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usize {
     for (items, 0..) |it, i| {
         if (#atomic_load(it.done, .acquire) != 0) return i;
@@ -236,7 +238,7 @@ pub const TimeoutError = error{ timed_out, system_resources, out_of_memory };
 
 const TimeoutState = struct { done: bool, timed_out: bool };
 
-/// 跑 f(args…)，超过 d 还没做完就取消它（它等的操作返回 error.canceled）并返回 error.timed_out；做完了马上返回（计时器取消掉）
+// 跑 f(args…)，超过 d 还没做完就取消它（它等的操作返回 error.canceled）并返回 error.timed_out；做完了马上返回（计时器取消掉）
 pub fn with_timeout(io: Io, a: mem.Allocator, d: time.Duration, f: $F, args: $A) TimeoutError!void {
     if (#return_type(F) != void) #compile_error("io.with_timeout: the function must return void");
     var st = TimeoutState{ .done = false, .timed_out = false };

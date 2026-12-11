@@ -11,7 +11,8 @@ import com.intellij.psi.tree.IElementType
 
 class BasaltCommenter : Commenter {
     override fun getLineCommentPrefix(): String = "// "
-    override fun getBlockCommentPrefix(): String? = null // 没有块注释（规格 L 2）
+    // 块注释的 //* 和 *// 要各自单独一行（syntax.md 第 1 节），平台的“块注释”动作是插在选区两头的：不给，注释几行用行注释
+    override fun getBlockCommentPrefix(): String? = null
     override fun getBlockCommentSuffix(): String? = null
     override fun getCommentedBlockCommentPrefix(): String? = null
     override fun getCommentedBlockCommentSuffix(): String? = null

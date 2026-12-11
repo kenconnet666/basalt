@@ -1,9 +1,11 @@
-//! 格式化（docs/std.md 第 5 节、syntax.md 第 15 节）：插值字符串 $"…" 的实现。$"…" 的类型是 Interp（编译器认），
-//! 交给收它的 inline fn（io.print、w.print）贴进来，#write(w, s) 展开成一串写入：字面的一段 w.write(…)，洞按类型调这里的 write_*，
-//! 格式（{x:>8}、{avg:.2}、{n:08x}）编译期拆成 Spec。输出不看区域设置（小数点永远是 .）；NaN / 无穷写成 nan / inf。
-//! 浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
-//! （2.675 其实是 2.67499…，.2 得 2.67），借运行时里 C 的 snprintf（自己定的：Ryu 的定点版要上百 KB 的表）。
-//! 写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_f64 在 parse.bsl（分开放：用到才检查、才生成）。
+//*
+格式化（docs/std.md 第 5 节、syntax.md 第 15 节）：插值字符串 $"…" 的实现。$"…" 的类型是 Interp（编译器认），
+交给收它的 inline fn（io.print、w.print）贴进来，#write(w, s) 展开成一串写入：字面的一段 w.write(…)，洞按类型调这里的 write_*，
+格式（{x:>8}、{avg:.2}、{n:08x}）编译期拆成 Spec。输出不看区域设置（小数点永远是 .）；NaN / 无穷写成 nan / inf。
+浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
+（2.675 其实是 2.67499…，.2 得 2.67），借运行时里 C 的 snprintf（自己定的：Ryu 的定点版要上百 KB 的表）。
+写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_f64 在 parse.bsl（分开放：用到才检查、才生成）。
+*//
 
 import std.io;
 
@@ -11,10 +13,10 @@ pub import .print.{buf_print, alloc_print};
 pub import .parse.{ParseError, parse_int, parse_f64, parse_f32};
 import .ryu;
 
-/// 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 inline fn 调用时贴进来
+// 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 inline fn 调用时贴进来
 pub const Interp = struct {};
 
-/// 格式：[[填充]对齐][+][0][宽度][.精度][x X b o]；全 0 是没写格式
+// 格式：[[填充]对齐][+][0][宽度][.精度][x X b o]；全 0 是没写格式
 pub const Spec = struct {
     width: u32 = 0,
     precision: u32 = 0,
@@ -29,7 +31,7 @@ pub const Spec = struct {
 
 extern fn bs_format_fixed(buf: [*]u8, cap: usize, v: f64, precision: i32) usize;
 
-/// 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
+// 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
 pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
     const body = if (spec.has_precision and spec.precision < s.len) s[0..spec.precision] else s;
     if (spec.base != 16) return pad(w, "", body, spec, false);
@@ -71,7 +73,7 @@ pub fn write_int(w: io.Writer, v: i64, spec: Spec) io.Error!void {
     return pad(w, if (v < 0) "-" else if (spec.plus) "+" else "", digits, spec, true);
 }
 
-/// 浮点：没写精度时是最短的、读回来一样的写法（f32 按 f32 的精度找，3.14 还是 3.14）
+// 浮点：没写精度时是最短的、读回来一样的写法（f32 按 f32 的精度找，3.14 还是 3.14）
 pub fn write_f64(w: io.Writer, v: f64, spec: Spec) io.Error!void {
     return write_float(w, v, 64, spec);
 }

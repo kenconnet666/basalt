@@ -1,14 +1,16 @@
-//! Io 接口（std.md 第 3.3 节）和阻塞版的实现：文件、计时、并发的两个原语（spawn 起一个并发单元、futex 等 / 叫醒，
-//! io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同一段代码跑在阻塞版和事件版（evented.bsl）上。
-//!
-//!     const fs = io.blocking();
-//!     const text = try io.read_file(fs, a, "config.jsonc");
-//!     defer mem.free(a, text);
-//!     try io.write_atomic(fs, a, "out.txt", data);     // 同目录写临时文件再换掉：别人读不到写了一半的
-//!
-//! 路径一律 UTF-8；Windows 上转成 UTF-16，绝对路径加 \\?\ 前缀（长路径）。大小、偏移都是 u64；读写被信号打断时内部重试。
-//! 还没做（std.md 第 3.3 节）：网络、进程、文件监视、文件锁、计时器、select / 取消 / 超时、事件版；Windows 上不成对的 UTF-16 文件名
-//! （WTF-8）、符号链接的 .no_follow；write_atomic 在 Windows 上用 MoveFileExW（不是 ReplaceFileW）。
+//*
+Io 接口（std.md 第 3.3 节）和阻塞版的实现：文件、计时、并发的两个原语（spawn 起一个并发单元、futex 等 / 叫醒，
+io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同一段代码跑在阻塞版和事件版（evented.bsl）上。
+
+    const fs = io.blocking();
+    const text = try io.read_file(fs, a, "config.jsonc");
+    defer mem.free(a, text);
+    try io.write_atomic(fs, a, "out.txt", data);     // 同目录写临时文件再换掉：别人读不到写了一半的
+
+路径一律 UTF-8；Windows 上转成 UTF-16，绝对路径加 \\?\ 前缀（长路径）。大小、偏移都是 u64；读写被信号打断时内部重试。
+还没做（std.md 第 3.3 节）：网络、进程、文件监视、文件锁、计时器、select / 取消 / 超时、事件版；Windows 上不成对的 UTF-16 文件名
+（WTF-8）、符号链接的 .no_follow；write_atomic 在 Windows 上用 MoveFileExW（不是 ReplaceFileW）。
+*//
 
 import builtin;
 import std.mem;
@@ -19,10 +21,10 @@ import std.collections;
 
 pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };
 
-/// 起不了新的并发单元（线程 / 协程）
+// 起不了新的并发单元（线程 / 协程）
 pub const SpawnError = error{ system_resources, out_of_memory };
 
-/// 所在的并发单元被取消了（组被取消、超时）：正在等 / 以后要等的操作返回它，try 一路退出去
+// 所在的并发单元被取消了（组被取消、超时）：正在等 / 以后要等的操作返回它，try 一路退出去
 pub const Canceled = error{canceled};
 
 pub const OpenOptions = struct {
@@ -34,7 +36,7 @@ pub const OpenOptions = struct {
     exclusive: bool = false, // 配 create：已经有了就是 already_exists
 };
 
-/// 打开的文件：Windows 的 HANDLE、Linux 的 fd
+// 打开的文件：Windows 的 HANDLE、Linux 的 fd
 pub const File = struct {
     handle: i64,
 
@@ -63,45 +65,45 @@ pub const DirEntry = struct {
     is_dir: bool,
 };
 
-/// IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环 + 有栈协程）
+// IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环 + 有栈协程）
 pub const Io = interface {
     fn open(self: *Self, path: []const u8, opts: OpenOptions) FsError!File;
     fn close(self: *Self, f: File) void;
-    /// 读进 buf，返回读了几个（0 是读完了）
+    // 读进 buf，返回读了几个（0 是读完了）
     fn read(self: *Self, f: File, buf: []u8) FsError!usize;
-    /// 写一些，返回写了几个
+    // 写一些，返回写了几个
     fn write(self: *Self, f: File, data: []const u8) FsError!usize;
     fn read_at(self: *Self, f: File, buf: []u8, offset: u64) FsError!usize;
     fn write_at(self: *Self, f: File, data: []const u8, offset: u64) FsError!usize;
     fn stat(self: *Self, path: []const u8) FsError!Stat;
-    /// 删文件或空目录
+    // 删文件或空目录
     fn delete(self: *Self, path: []const u8) FsError!void;
-    /// 改名（目标已经有了就换掉）
+    // 改名（目标已经有了就换掉）
     fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void;
     fn make_dir(self: *Self, path: []const u8) FsError!void;
-    /// 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
+    // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
     fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry;
-    /// 睡 d（被取消时提前醒、返回 error.canceled）
+    // 睡 d（被取消时提前醒、返回 error.canceled）
     fn sleep(self: *Self, d: time.Duration) Canceled!void;
-    /// 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个协程）；ctx 归调用方管，start 跑完以前别放。
-    /// 返回取消它用的句柄（事件版是协程，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
+    // 起一个并发的执行单元跑 start(ctx)（阻塞版一个线程、事件版一个协程）；ctx 归调用方管，start 跑完以前别放。
+    // 返回取消它用的句柄（事件版是协程，它做完以前有效；阻塞版是空：线程里的阻塞调用打不断）。带类型的用 io.Group
     fn spawn(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque;
-    /// 取消 spawn 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
+    // 取消 spawn 起的一个单元：它正在等的、以后要等的操作返回 error.canceled（已经做完的照常返回结果）
     fn cancel(self: *Self, unit: *anyopaque) void;
-    /// 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；阻塞版睡线程、事件版让出协程
+    // 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；阻塞版睡线程、事件版让出协程
     fn futex_wait(self: *Self, addr: *const u32, expect: u32) void;
-    /// 叫醒等 addr 的（1 个或者全部）
+    // 叫醒等 addr 的（1 个或者全部）
     fn futex_wake(self: *Self, addr: *const u32, all: bool) void;
     // 网络（net.bsl 的 TcpListener / TcpStream 经它们）
     fn tcp_listen(self: *Self, addr: Address) NetError!Socket;
     fn tcp_accept(self: *Self, l: Socket) NetError!Socket;
     fn tcp_connect(self: *Self, addr: Address) NetError!Socket;
-    /// 收进 buf，返回收了几个（0 是对方关了）
+    // 收进 buf，返回收了几个（0 是对方关了）
     fn sock_recv(self: *Self, s: Socket, buf: []u8) NetError!usize;
-    /// 发一些，返回发了几个
+    // 发一些，返回发了几个
     fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize;
     fn close_socket(self: *Self, s: Socket) void;
-    /// 文件监视（watch.bsl）：打开句柄、读一批原始的变化（0 是系统的缓冲满了）；关用 close
+    // 文件监视（watch.bsl）：打开句柄、读一批原始的变化（0 是系统的缓冲满了）；关用 close
     fn watch_open(self: *Self, path: []const u8) FsError!i64;
     fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) FsError!usize;
     fn local_listen(self: *Self, path: []const u8) NetError!Socket;
@@ -110,20 +112,20 @@ pub const Io = interface {
     fn udp_bind(self: *Self, addr: Address) NetError!Socket;
     fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) NetError!usize;
     fn udp_recv_from(self: *Self, s: Socket, buf: []u8) NetError!Datagram;
-    /// 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出协程等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
+    // 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出协程等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
     fn call_blocking(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void;
-    /// 起子进程（process.bsl；管道的父进程这头用上面的 read / write / close）
+    // 起子进程（process.bsl；管道的父进程这头用上面的 read / write / close）
     fn process_spawn(self: *Self, cmd: *const Command) ProcessError!Child;
-    /// 等子进程结束、收掉它，返回退出码（不响应取消）
+    // 等子进程结束、收掉它，返回退出码（不响应取消）
     fn process_wait(self: *Self, c: *Child) u32;
-    /// 结束子进程和它起的进程
+    // 结束子进程和它起的进程
     fn process_kill(self: *Self, c: *Child) void;
 };
 
 // ---------------------------------------------------------------- 在 Io 上的辅助
 
-/// 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
-/// 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）
+// 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
+// 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）
 pub fn run_blocking(io: Io, f: $F, args: $A) #return_type(F) {
     var job = Blocked(F, A){ .f = f, .args = args, .result = undefined };
     io.call_blocking(Blocked(F, A).entry, &job);
@@ -145,7 +147,7 @@ const Blocked(F: type, A: type) = struct {
     }
 };
 
-/// 整个文件读进来（从 a 分配）
+// 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
     const f = try io.open(path, .{});
     defer io.close(f);
@@ -160,14 +162,14 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
-/// 写整个文件（没有就建、有就清空）
+// 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
     const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });
     defer io.close(f);
     try f.write_all(io, data);
 }
 
-/// 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）
+// 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）
 pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) FsError!void {
     const tmp = mem.alloc(a, u8, path.len + 8) catch return error.out_of_memory;
     defer mem.free(a, tmp);
@@ -181,7 +183,7 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     };
 }
 
-/// 放掉 read_dir 给的
+// 放掉 read_dir 给的
 pub fn free_dir(a: mem.Allocator, entries: []DirEntry) void {
     for (entries) |e| mem.free(a, e.name);
     mem.free(a, entries);
@@ -310,7 +312,7 @@ pub const Blocking = struct {
         sleep_thread(d);
     }
 
-    /// 一个新线程（跑完自己收拾）；没有取消用的句柄
+    // 一个新线程（跑完自己收拾）；没有取消用的句柄
     pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
         var t = try thread.spawn(mem.gpa(), .{}, call_start, .{ start, ctx });
@@ -318,7 +320,7 @@ pub const Blocking = struct {
         return null;
     }
 
-    /// 阻塞版不会拿到句柄（spawn 给的是空）
+    // 阻塞版不会拿到句柄（spawn 给的是空）
     pub fn cancel(self: *Blocking, unit: *anyopaque) void {
         _ = self;
         _ = unit;
@@ -429,7 +431,7 @@ fn call_start(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
     start(ctx);
 }
 
-/// 让当前线程睡 d（阻塞版的 sleep；事件版在协程外面时也用）
+// 让当前线程睡 d（阻塞版的 sleep；事件版在协程外面时也用）
 pub fn sleep_thread(d: time.Duration) void {
     if (builtin.os == .windows) {
         Sleep(((d.ns + 999999) / 1000000) as u32);
@@ -441,14 +443,14 @@ pub fn sleep_thread(d: time.Duration) void {
 
 var blocking_state: Blocking = .{};
 
-/// 阻塞版的 Io（读写直接阻塞调用的线程）
+// 阻塞版的 Io（读写直接阻塞调用的线程）
 pub fn blocking() Io {
     return &blocking_state as Io;
 }
 
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版的元数据操作暂时也在循环的线程上直接做）
 
-/// 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
+// 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
 pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
     if (builtin.os == .windows) {
         var wide: WidePath = undefined;
@@ -552,7 +554,7 @@ pub fn make_dir_path(path: []const u8) FsError!void {
     }
 }
 
-/// 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
+// 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
 pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
     if (builtin.os == .windows) {
         var wide: WidePath = undefined;
@@ -569,7 +571,7 @@ pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
     }
 }
 
-/// Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号
+// Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号
 pub fn watch_add_path(fd: i64, path: []const u8) FsError!i32 {
     if (builtin.os == .windows) {
         return error.invalid_path;
@@ -582,7 +584,7 @@ pub fn watch_add_path(fd: i64, path: []const u8) FsError!i32 {
     }
 }
 
-/// 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
+// 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
 pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
     if (builtin.os == .windows) {
         var got: u32 = 0;
@@ -597,7 +599,7 @@ pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
     }
 }
 
-/// Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建
+// Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建
 pub const watch_filter: u32 = 0x1 | 0x2 | 0x8 | 0x10 | 0x40;
 
 pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
