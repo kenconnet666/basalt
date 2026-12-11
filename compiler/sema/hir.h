@@ -397,6 +397,8 @@ enum class Intr : u8 {
     ctz, clz, pop_count,                   // u32：llvm.cttz / ctlz（0 时是位宽）/ ctpop
     min, max, abs,                         // 整数 llvm.smin / umin / abs；浮点 llvm.minimumnum / maximumnum / fabs
     sqrt, floor, ceil, trunc, round, fma,  // 浮点：llvm.sqrt / floor / ceil / trunc / round（远离 0）/ fma（一次舍入）
+    // 浮点的初等函数：llvm.sin / cos / tan / asin / acos / atan / atan2 / exp / exp2 / log / log2 / log10 / pow（底下是 libm；向量逐个分量）
+    sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
     // 原子（第六批）：第一个实参是 *T；内存序、运算是 u8 的 IntConst（atomic_order / atomic_op 的值）
     atomic_load, atomic_store, atomic_rmw, // {p, 序}、{p, v, 序}、{p, 运算, v, 序}；load / rmw 给旧值
     cmpxchg,                               // {p, 期望, 新, 成功的序, 失败的序, weak}：?T，成功是 null、失败是当前的值

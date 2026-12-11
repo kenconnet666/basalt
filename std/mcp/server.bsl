@@ -37,10 +37,7 @@ pub const Call = struct {
         if (json.parse_diag(T, self.arena(), text, .{}, &d)) |v| {
             return v;
         } else |e| {
-            const why = fmt.alloc_print(self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}") catch {
-                self.fail("invalid arguments");
-                return null;
-            };
+            const why = fmt.alloc_print(self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}") catch "invalid arguments";
             self.fail(why);
             return null;
         }

@@ -755,6 +755,7 @@ have_fn:
         return error_expr(n->span);
     }
     use(fn);
+    if (fn->owner && !fn->body && !W.shadow) W.first_call.try_emplace(fn, n->span); // 方法体里报错时附注指到这里
     const std::vector<Type *> &params = fn->type->params;
     size_t want = params.size() - args.size();
     size_t self_n = args.size();
@@ -862,11 +863,21 @@ hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
     scopes_.emplace_back();
     auto *eb = P.make<hir::Block>(n->rhs->span);
     if (n->capture) bind_capture(*n->capture, code(), eb);
-    hir::Expr *b = coerce(check(n->rhs, eu->payload), eu->payload);
+    hir::Expr *bv = check(n->rhs, eu->payload);
+    Type *res_t = peer_slice(eu->payload, bv);
+    hir::Expr *b = coerce(bv, res_t);
     scopes_.pop_back();
     if (!eb->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->rhs->span, eb, b);
-    hir::Expr *res = P.make<hir::IfExpr>(eu->payload, n->span, is_err, b, P.make<hir::ErrValue>(eu->payload, n->span, ref()));
-    return P.make<hir::StmtExpr>(eu->payload, n->span, pre, res);
+    hir::Expr *res = P.make<hir::IfExpr>(res_t, n->span, is_err, b, coerce(P.make<hir::ErrValue>(eu->payload, n->span, ref()), res_t));
+    return P.make<hir::StmtExpr>(res_t, n->span, pre, res);
+}
+
+// x orelse y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T（比如字符串字面量）时是 []const T（同 Zig 的合成类型）
+Type *Checker::peer_slice(Type *payload, const hir::Expr *rhs) {
+    auto *ps = dyn_cast<SliceType>(payload);
+    auto *rs = dyn_cast<SliceType>(rhs->type);
+    if (ps && rs && !ps->is_const && rs->is_const && rs->elem == ps->elem) return T.slice(ps->elem, true, ps->zero_end && rs->zero_end);
+    return payload;
 }
 
 // a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
@@ -888,8 +899,9 @@ hir::Expr *Checker::orelse(const Binary *n) {
     if (b->type == ot) {
         res = P.make<hir::IfExpr>(ot, n->span, has, ref(), b);
     } else {
-        b = coerce(b, ot->elem);
-        res = P.make<hir::IfExpr>(ot->elem, n->span, has, P.make<hir::OptValue>(ot->elem, n->span, ref(), false), b);
+        Type *res_t = peer_slice(ot->elem, b);
+        b = coerce(b, res_t);
+        res = P.make<hir::IfExpr>(res_t, n->span, has, coerce(P.make<hir::OptValue>(ot->elem, n->span, ref(), false), res_t), b);
     }
     return P.make<hir::StmtExpr>(res->type, n->span, pre, res);
 }

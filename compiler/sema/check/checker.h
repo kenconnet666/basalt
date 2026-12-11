@@ -122,6 +122,8 @@ struct World {
     // 按需检查（reach.cpp）：走过引用的函数体、全局变量的初值
     llvm::DenseSet<const hir::Function *> reached;
     llvm::DenseSet<const hir::Global *> reached_globals;
+    // 方法第一次被调的地方（体还没查时记；方法体里报错时附注指到这里，泛型类型的方法另有类型写出来的地方）
+    llvm::DenseMap<const hir::Function *, Span> first_call{};
 };
 
 class Checker {
@@ -591,6 +593,7 @@ private:
     hir::Expr *catch_expr(const Catch *n, Type *expected = nullptr);
     static bool is_fn_box(const Node *n) { return isa<BuiltinCall>(n) && cast<BuiltinCall>(n)->name == "fn_box"; }
     hir::Expr *orelse(const Binary *n);
+    Type *peer_slice(Type *payload, const hir::Expr *rhs); // orelse / catch 的结果类型（[]T 和 []const T 合成 []const T）
     const Field *pending_opt_link(const Node *n) const;
     hir::Expr *opt_chain(const Node *n, const Field *link);
     hir::Expr *field_base(const Field *f);

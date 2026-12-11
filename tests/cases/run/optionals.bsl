@@ -1,5 +1,5 @@
 // 可选（syntax.md 第 9 节）：?T、null、orelse（含 orelse return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针、?*T 比地址；
-// ?E 上直接写 .red（落到 E 再包成可选）；catch / orelse 后面走不到末尾的块（{ …; return; }）
+// ?E 上直接写 .red（落到 E 再包成可选）；catch / orelse 后面走不到末尾的块（{ …; return; }）；[]u8 orelse / catch "字面量" 合成 []const u8
 // #output: find 7 = 2
 // #output: find 9 = none
 // #output: k = 0
@@ -9,6 +9,7 @@
 // #output: same true false true false
 // #output: color green none
 // #output: parsed 12 fallback
+// #output: widen hi unknown failed
 // #release
 import std.core.io;
 
@@ -82,6 +83,19 @@ pub fn main() void {
     const col = color_of("g") orelse .red;
     io.println($"color {#tag_name(col)} {if (color_of("x") == null) "none" else "some"}");
     io.println($"parsed {parse_or_log("12")} {if (parse_or_log("zz") == 0) "fallback" else "?"}");
+    // ?[]u8 orelse "字面量"、E![]u8 catch "字面量"：结果是 []const u8（同 Zig 的合成类型）
+    var buf = [_]u8{ 'h', 'i' };
+    const some_name: ?[]u8 = buf[0..];
+    const no_name: ?[]u8 = null;
+    const n1 = some_name orelse "unknown";
+    const n2 = no_name orelse "unknown";
+    const n3 = mutable_or_fail(false, buf[0..]) catch "failed";
+    io.println($"widen {n1} {n2} {n3}");
+}
+
+fn mutable_or_fail(ok: bool, b: []u8) ParseError![]u8 {
+    if (!ok) return error.bad;
+    return b;
 }
 
 const Color = enum { red, green };

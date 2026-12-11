@@ -1,9 +1,10 @@
-// 日志（std.md 第 5 节）：分级、带模块名（scoped）、带字段（with：值按 JSON 写）、json 格式、换输出（output）、几个线程同时写不交错
+// 日志（std.md 第 5 节）：分级、带模块名（scoped）、带字段（with：值按 JSON 写）、json 格式、按模块的级别、换输出（output）、几个线程同时写不交错
 // #output: info: start 3
 // #output: warn(net): slow host="a.example" ms=250
 // #output: error: bad "quote"
 // #output: {"level":"info","scope":"db","msg":"query \"x\"","rows":2}
 // #output: {"level":"warn","msg":"tab\tend"}
+// #output: debug(net): handshake
 // #output: lines 400 ok
 import std.core.io;
 import std.core.log;
@@ -31,6 +32,12 @@ fn run() !void {
     log.scoped("db").with(.{ .rows = 2 as u32 }).info($"query \"x\"");
     log.warn($"tab\tend");
     log.format = .text;
+    // 按模块单独设级别：net 放到 debug、db 只要 error
+    log.set_scope_level("net", .debug);
+    log.set_scope_level("db", .err);
+    net.debug($"handshake");
+    log.scoped("db").warn($"hidden");
+    log.debug($"still hidden");
     io.print(buf.items);
 
     // 4 个线程各写 100 行：每行都完整（没有交错）

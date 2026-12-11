@@ -148,8 +148,11 @@ void Checker::check_body(hir::Function *fn) {
     env_ = nullptr;
     self_type_ = nullptr;
     iface_ctx_ = nullptr;
-    if (auto it = instance_site_.find(fn); it != instance_site_.end() && D.count() > first_diag)
+    if (auto it = instance_site_.find(fn); it != instance_site_.end() && D.count() > first_diag) {
+        // 泛型类型的方法：先指到第一次调它的地方（用的人要看的），再指到类型写出来的地方
+        if (auto c = W.first_call.find(fn); fn->owner && c != W.first_call.end()) D.note_since(first_diag, c->second, "in '" + fn->display + "', called here");
         D.note_since(first_diag, it->second, "in the instance '" + fn->display + "' made here");
+    }
 }
 
 void Checker::check_body_inner(hir::Function *fn) {

@@ -583,7 +583,7 @@ simd.each(8, xs, ys) |x, y| {
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。按名字查时区（`Asia/Shanghai`）还没做：要读 tzdata（Linux 的 `/usr/share/zoneinfo`、Windows 的注册表）。
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
-- **`std.core.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。还没做：按模块单独设级别、接 Tracy 的消息。
+- **`std.core.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。`log.set_scope_level("net", .debug)` 按模块单独设级别。还没做：接 Tracy 的消息。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
 - **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update"); defer z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），

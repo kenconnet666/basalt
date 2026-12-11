@@ -86,10 +86,7 @@ pub const Request = struct {
         if (json.parse_diag(T, self.msg.a, text, self.msg.opts, &d)) |v| {
             return v;
         } else |e| {
-            const why = fmt.alloc_print(self.msg.a, $"invalid params: {#error_name(e)} at {d.path()}") catch {
-                self.fail(invalid_params, "invalid params") catch {};
-                return null;
-            };
+            const why = fmt.alloc_print(self.msg.a, $"invalid params: {#error_name(e)} at {d.path()}") catch "invalid params";
             self.fail(invalid_params, why) catch {};
             return null;
         }

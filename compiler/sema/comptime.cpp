@@ -982,6 +982,30 @@ private:
                 return mk_float(f32 ? (double)std::fma((float)a, (float)v[1].f, (float)v[2].f) : std::fma(a, v[1].f, v[2].f));
             }
         }
+        case hir::Intr::sin: case hir::Intr::cos: case hir::Intr::tan: case hir::Intr::asin: case hir::Intr::acos: case hir::Intr::atan:
+        case hir::Intr::exp: case hir::Intr::exp2: case hir::Intr::log: case hir::Intr::log2: case hir::Intr::log10:
+        case hir::Intr::atan2: case hir::Intr::pow: {
+            // 编译期按 C++ 的 <cmath> 算；f32 的按 f32 的版本（和运行时 libm 的 sinf 一样只差舍入）
+            if (v[0].kind != CK::float_) return {};
+            bool f32 = t0->kind == TK::float_ && cast<FloatType>(t0)->bits == 32;
+            double a = v[0].f, b = v.size() > 1 && v[1].kind == CK::float_ ? v[1].f : 0;
+            float af = (float)a, bf = (float)b;
+            switch (x->op) {
+            case hir::Intr::sin: return mk_float(f32 ? (double)std::sin(af) : std::sin(a));
+            case hir::Intr::cos: return mk_float(f32 ? (double)std::cos(af) : std::cos(a));
+            case hir::Intr::tan: return mk_float(f32 ? (double)std::tan(af) : std::tan(a));
+            case hir::Intr::asin: return mk_float(f32 ? (double)std::asin(af) : std::asin(a));
+            case hir::Intr::acos: return mk_float(f32 ? (double)std::acos(af) : std::acos(a));
+            case hir::Intr::atan: return mk_float(f32 ? (double)std::atan(af) : std::atan(a));
+            case hir::Intr::exp: return mk_float(f32 ? (double)std::exp(af) : std::exp(a));
+            case hir::Intr::exp2: return mk_float(f32 ? (double)std::exp2(af) : std::exp2(a));
+            case hir::Intr::log: return mk_float(f32 ? (double)std::log(af) : std::log(a));
+            case hir::Intr::log2: return mk_float(f32 ? (double)std::log2(af) : std::log2(a));
+            case hir::Intr::log10: return mk_float(f32 ? (double)std::log10(af) : std::log10(a));
+            case hir::Intr::atan2: return mk_float(f32 ? (double)std::atan2(af, bf) : std::atan2(a, b));
+            default: return mk_float(f32 ? (double)std::pow(af, bf) : std::pow(a, b));
+            }
+        }
         case hir::Intr::bit_reverse: return ints() ? mk_int(t0, fit(v[0].i, t0).reverseBits()) : CtVal{};
         case hir::Intr::byte_swap: return ints() ? mk_int(t0, fit(v[0].i, t0).byteSwap()) : CtVal{};
         case hir::Intr::deposit_bits: case hir::Intr::extract_bits: { // 逐位：pdep 把 x 的低位依次放进 mask 的置位处，pext 反过来

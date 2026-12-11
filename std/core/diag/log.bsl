@@ -7,10 +7,10 @@
     net.debug($"连上 {addr}");
 
 - 一行先攒在栈上的缓冲里（满了才分几次写），整行在锁里写出去：几个线程同时写不会交错
-- release 档里 debug 编译期就去掉（连洞都不生成）；别的级别看运行时的 log.level
+- release 档里 debug 编译期就去掉（连洞都不生成）；别的级别看运行时的 log.level，模块可以单独设：log.set_scope_level("net", .debug)
 - log.format = .json：一行一个 JSON 对象（{"level":"info","scope":"net","msg":"…",字段…}），给收日志的工具读
 - C 那边经钩子 bs_log 写的也走这里（std.core.hooks），写成 级别(模块): 消息
-还没做：接 Tracy 的消息、按模块单独设级别。
+还没做：接 Tracy 的消息。
 *//
 
 import builtin;
@@ -31,6 +31,33 @@ pub var format: Format = .text;
 pub var output: ?io.Writer = null;
 
 var lock: sync.Mutex = .{};
+
+// 按模块单独设的级别（最多 16 个；在起线程以前设，读的时候不加锁）
+const ScopeLevel = struct { name: []const u8, level: Level };
+var scope_levels: [16]ScopeLevel = undefined;
+var scope_count: usize = 0;
+
+// 模块 name（scoped 的名字）用 lv，不管 log.level；同一个模块再设是改
+pub fn set_scope_level(name: []const u8, lv: Level) void {
+    for (scope_levels[0..scope_count]) |*s| {
+        if (s.name == name) {
+            s.level = lv;
+            return;
+        }
+    }
+    if (scope_count == scope_levels.len) return;
+    scope_levels[scope_count] = .{ .name = name, .level = lv };
+    scope_count += 1;
+}
+
+fn level_of(scope: ?[]const u8) Level {
+    if (scope) |name| {
+        for (scope_levels[0..scope_count]) |s| {
+            if (s.name == name) return s.level;
+        }
+    }
+    return level;
+}
 
 const NoFields = struct {};
 
@@ -119,7 +146,7 @@ const Entry = struct {
     json: bool = false,
 
     fn begin(self: *Entry, lv: Level, scope: ?[]const u8) bool {
-        if ((lv as u8) < (level as u8)) return false;
+        if ((lv as u8) < (level_of(scope) as u8)) return false;
         lock.lock_raw();
         self.json = format == .json;
         const w = &self.line as io.Writer;

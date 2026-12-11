@@ -2425,6 +2425,19 @@ private:
         case hir::Intr::trunc: return {b_.CreateUnaryIntrinsic(I::trunc, v[0].a)};
         case hir::Intr::round: return {b_.CreateUnaryIntrinsic(I::round, v[0].a)};
         case hir::Intr::fma: return {b_.CreateIntrinsic(I::fma, {v[0].a->getType()}, {v[0].a, v[1].a, v[2].a})};
+        case hir::Intr::sin: return {b_.CreateUnaryIntrinsic(I::sin, v[0].a)};
+        case hir::Intr::cos: return {b_.CreateUnaryIntrinsic(I::cos, v[0].a)};
+        case hir::Intr::tan: return {b_.CreateUnaryIntrinsic(I::tan, v[0].a)};
+        case hir::Intr::asin: return {b_.CreateUnaryIntrinsic(I::asin, v[0].a)};
+        case hir::Intr::acos: return {b_.CreateUnaryIntrinsic(I::acos, v[0].a)};
+        case hir::Intr::atan: return {b_.CreateUnaryIntrinsic(I::atan, v[0].a)};
+        case hir::Intr::exp: return {b_.CreateUnaryIntrinsic(I::exp, v[0].a)};
+        case hir::Intr::exp2: return {b_.CreateUnaryIntrinsic(I::exp2, v[0].a)};
+        case hir::Intr::log: return {b_.CreateUnaryIntrinsic(I::log, v[0].a)};
+        case hir::Intr::log2: return {b_.CreateUnaryIntrinsic(I::log2, v[0].a)};
+        case hir::Intr::log10: return {b_.CreateUnaryIntrinsic(I::log10, v[0].a)};
+        case hir::Intr::atan2: return {b_.CreateBinaryIntrinsic(I::atan2, v[0].a, v[1].a)};
+        case hir::Intr::pow: return {b_.CreateBinaryIntrinsic(I::pow, v[0].a, v[1].a)};
         case hir::Intr::bit_reverse: return {b_.CreateUnaryIntrinsic(I::bitreverse, v[0].a)};
         case hir::Intr::byte_swap: return {b_.CreateUnaryIntrinsic(I::bswap, v[0].a)};
         case hir::Intr::rotl: case hir::Intr::rotr:

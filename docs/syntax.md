@@ -917,6 +917,7 @@ static size_t geo_use(bs_slice_const_i32 xs) {
 - `?T`（不是指针的）→ `bs_opt_T { bool has; T value; }`；`?*T` 就是可以为空的指针。
 - `x == null` / `x != null` 问有没有值；`?*T`、`?[*]T` 还能和同样的可选指针、`*T` 用 `==` / `!=` 比地址（就是 C 里比两个指针，没有值的是空指针；2026-12-11 自己定的，同 Zig：通用分配器比“这页是不是我的”要用）。别的可选值不能直接比，先解开。
 - `x.?` → 取值（debug 档没有就停）。
+- `x orelse y` / `x catch y` 的类型是 `x` 的值的类型；`x` 的是 `[]T`、`y` 是 `[]const T`（字符串字面量）时合成 `[]const T`（同 Zig：`const name = lookup(k) orelse "unknown";`）。
 - 可选链 `?.`：左边没有值时整条链就是没有值（结果是可选的），每一段只算一次：
 
 ```zig

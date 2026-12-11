@@ -504,10 +504,19 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         auto u8c = [&](unsigned v) { return P.make<hir::IntConst>(T.u8_t(), s, APInt(8, v)); };
         return make(T.void_t(), hir::Intr::prefetch, {p, u8c(rw), u8c(locality)});
     }
-    // 浮点的 #sqrt / #floor / #ceil / #trunc / #round（远离 0 的四舍五入）/ #fma(a, b, c)（a * b + c 只舍入一次）：
+    // 浮点的 #sqrt / #floor / #ceil / #trunc / #round（远离 0 的四舍五入）/ #fma(a, b, c)（a * b + c 只舍入一次）、
+    // 初等函数 #sin #cos #tan #asin #acos #atan #atan2(y, x) #exp #exp2 #log #log2 #log10 #pow(x, y)：
     // 没写类型的字面量是 f64；整数要先 as 成浮点（不偷偷转）。#trunc(T, x) 两个参数的是整数截断（另一个内建）
-    if (name == "sqrt" || name == "floor" || name == "ceil" || (name == "trunc" && args.size() == 1) || name == "round" || name == "fma") {
-        size_t n = name == "fma" ? 3 : 1;
+    static const llvm::StringMap<std::pair<hir::Intr, unsigned>> float_fns = {
+        {"sqrt", {hir::Intr::sqrt, 1}}, {"floor", {hir::Intr::floor, 1}}, {"ceil", {hir::Intr::ceil, 1}}, {"round", {hir::Intr::round, 1}},
+        {"fma", {hir::Intr::fma, 3}},   {"sin", {hir::Intr::sin, 1}},     {"cos", {hir::Intr::cos, 1}},   {"tan", {hir::Intr::tan, 1}},
+        {"asin", {hir::Intr::asin, 1}}, {"acos", {hir::Intr::acos, 1}},   {"atan", {hir::Intr::atan, 1}}, {"atan2", {hir::Intr::atan2, 2}},
+        {"exp", {hir::Intr::exp, 1}},   {"exp2", {hir::Intr::exp2, 1}},   {"log", {hir::Intr::log, 1}},   {"log2", {hir::Intr::log2, 1}},
+        {"log10", {hir::Intr::log10, 1}}, {"pow", {hir::Intr::pow, 2}},
+    };
+    auto ff = float_fns.find(name);
+    if (ff != float_fns.end() || (name == "trunc" && args.size() == 1)) {
+        size_t n = ff != float_fns.end() ? ff->second.second : 1;
         if (!takes(n, n)) return error_expr(s);
         std::vector<hir::Expr *> xs;
         Type *ft = nullptr;
@@ -524,9 +533,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
             if (x->type->kind == TK::error) return error_expr(s);
             xs.push_back(x);
         }
-        hir::Intr op = name == "sqrt" ? hir::Intr::sqrt : name == "floor" ? hir::Intr::floor : name == "ceil" ? hir::Intr::ceil
-                     : name == "trunc" ? hir::Intr::trunc : name == "round" ? hir::Intr::round : hir::Intr::fma;
-        return make(ft, op, std::move(xs));
+        return make(ft, ff != float_fns.end() ? ff->second.first : hir::Intr::trunc, std::move(xs));
     }
     if (name == "likely" || name == "unlikely") { // #expect(c, true / false) 的简写
         if (!takes(1, 1)) return error_expr(s);
@@ -1412,6 +1419,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
         "rotl", "rotr", "deposit_bits", "extract_bits", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow",
         // 控制、测试、调试
         "expect", "expect_error", "likely", "unlikely", "assume", "trap", "breakpoint", "panic", "tail", "prefetch",
         "return_address", "frame_address", "call", "write",
