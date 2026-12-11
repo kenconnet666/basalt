@@ -10,6 +10,9 @@
 #include <llvm/Support/Allocator.h>
 #include <llvm/Support/Casting.h>
 
+#include <optional>
+#include <string>
+
 namespace bs {
 
 enum class NK : u8 {
@@ -584,5 +587,9 @@ Module parse(const SourceFile &src, const std::vector<Token> &tokens, AstArena &
 // 遍历（ast.cpp）：n 的直接子节点按写的先后交给 f（空的跳过）；walk 是先序遍历整棵子树（含 n 自己）
 void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> f);
 void walk(const Node *n, llvm::function_ref<void(const Node *)> f);
+
+// 格式化（format.cpp，basalt fmt、LSP 的 formatting）：只动空白，换行和注释照原样留；语法错的、
+// 格式化完记号或注释对不上原文的（格式化器的错）返回 nullopt，绝不改坏代码
+std::optional<std::string> format_source(const SourceFile &src);
 
 } // namespace bs

@@ -9,6 +9,7 @@
 //   basalt fuzz <文件.bsl> [--time=秒] [-- 名字片段]  把一个模糊测试块交给 libFuzzer 跑（语料在 包/fuzz/<名字>/）
 //   basalt debug <文件.bsl> [-- 参数…]            编 debug 档、在 lldb 里起（装好 runtime/basalt_lldb.py 的格式化器）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
+//   basalt fmt [--check] [路径…]                  格式化（只动空白；--check 列出要改的、退出码 1）
 //   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
@@ -18,6 +19,8 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/Path.h>
+
+#include <algorithm>
 #include <llvm/Support/Program.h>
 
 using namespace bs;
@@ -31,6 +34,7 @@ static int usage() {
                     "  basalt fuzz <file.bsl> [--time=seconds] [-- name-part]\n"
                     "  basalt debug <file.bsl> [-- args...]\n"
                     "  basalt add <url> [name]\n"
+                    "  basalt fmt [--check] [path...]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n";
@@ -45,6 +49,13 @@ int main(int argc, char **argv) {
     std::vector<std::string> args(argv + 2, argv + argc);
 
     if (cmd == "test-self") return test::run_all(args.empty() ? "" : args[0]) ? 1 : 0;
+    if (cmd == "fmt") { // basalt fmt [--check] [路径…]：不要工具链
+        bool check = std::find(args.begin(), args.end(), "--check") != args.end();
+        std::vector<std::string> paths;
+        for (const std::string &a : args)
+            if (a != "--check") paths.push_back(a);
+        return format_paths(paths, check, llvm::errs());
+    }
     if (cmd == "add") { // basalt add <url> [名字]：不要工具链
         if (args.empty() || args.size() > 2) return usage();
         return add_dependency(args[0], args.size() > 1 ? args[1] : "", package_store(), llvm::outs());

@@ -114,6 +114,8 @@ struct BuildInfo {
 
 // 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径，info 里是跑的时候要的
 bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, BuildInfo *info = nullptr);
+// basalt fmt [--check] [路径…]（fmt.cpp）：格式化 .bsl 文件；--check 不改、列出要改的。返回退出码
+int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_ostream &out);
 // basalt run --hot（hot.cpp）：编出可打补丁的程序、起来，存盘一次打一次补丁，直到程序结束；返回程序的退出码
 int run_hot(const Toolchain &tc, const BuildOptions &o, const std::vector<std::string> &args);
 // 模糊测试块的语料放在哪：包/fuzz/<名字>（文件名里不能有的字符换成 _）

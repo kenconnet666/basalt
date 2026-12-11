@@ -160,7 +160,7 @@ bench "解析一万个数" {
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节） |
 | `basalt debug [x.bsl] [-- 参数]` | 编 debug 档、在工具链的 lldb 里起，装好 basalt 的格式化器（`runtime/basalt_lldb.py`：字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示） |
 | `basalt add <链接>` | 加外部依赖 |
-| `basalt fmt [--check]` | 格式化 |
+| `basalt fmt [--check] [路径…]` | 格式化（第九批做了，`syntax/format.cpp`）：只有一种格式、只动空白——记号之间的空格按种类和语法树里的角色定、缩进 4 个空格、连续的空行并成一行、去掉行尾空白；换行和注释照原样留（不按行宽重排，同 gofmt，行号不变）；格式化完再切一遍词和原文比，记号或注释对不上就不动；语法错的文件报出来、不动。`--check` 只列出要改的、退出码 1 |
 | `basalt clean` | 删 `basalt-out/` |
 | `basalt lsp` | 语言服务器（常驻进程的一部分） |
 
