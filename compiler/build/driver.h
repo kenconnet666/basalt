@@ -101,6 +101,10 @@ struct BuildOptions {
     bool hot = false;
     std::function<bool(unsigned module, llvm::Module &m)> on_module;
     std::string patch;
+    // 优化备注（--remarks，要 release 档）：用户自己的包里的，按位置排好、去了重（泛型实例会报几次）交给它；
+    // compile_only：只生成和优化，不出目标文件、不链接（LSP 收备注用）
+    std::function<void(const Remark &)> on_remark;
+    bool compile_only = false;
 };
 
 // 编完跑的时候要的：--coverage 的 .profraw 和插了计数的源文件（coverage_path；报告只列它们），

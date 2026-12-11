@@ -10,6 +10,7 @@
 #include <llvm/Support/Program.h>
 #include <llvm/Target/TargetMachine.h>
 
+#include <functional>
 #include <set>
 
 namespace bs {
@@ -17,6 +18,16 @@ namespace bs {
 // 生成的入口跑什么：程序的 main、测试表（basalt test）、基准表（basalt bench）、一个模糊测试块（basalt fuzz：
 // 没有 main，生成 libFuzzer 要的 LLVMFuzzerTestOneInput）
 enum class Entry : u8 { program, tests, benches, fuzz };
+
+// 优化备注（llvm.md 第 5 节）：O2 里内联、向量化、循环展开说做了 / 没做什么、为什么，位置是调试信息里的 .bsl
+struct Remark {
+    enum class Kind : u8 { passed, missed, analysis } kind = Kind::missed;
+    std::string pass;    // inline、loop-vectorize、slp-vectorizer、loop-unroll
+    std::string file;    // 调试信息里的路径（就是 .bsl 的）
+    u32 line = 0, col = 0; // 从 1 数
+    std::string message;
+};
+using RemarkSink = std::function<void(Remark)>; // 几个模块在几个线程里同时优化：接的一方自己加锁
 
 struct CodegenOptions {
     bool release = false;    // release 档：-O2、不留 debug 档的检查（除以 0 照查）、溢出标 nsw / nuw
@@ -32,6 +43,8 @@ struct CodegenOptions {
     // basalt run --hot（syntax.md 第 20 节）：定义的函数入口前留 16 字节、入口留 2 字节的空指令（热重载线程改成跳到补丁），
     // 函数和全局变量都是外部可见的（补丁按名字引用程序里没改的函数和原地的全局变量）
     bool hot = false;
+    // 不为空时收优化备注（basalt build --release --remarks、LSP）；只收有位置的
+    RemarkSink remarks;
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp

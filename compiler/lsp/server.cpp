@@ -1,5 +1,6 @@
 // LSP 的服务端：编辑器打开的文档（全量同步）、后台分析的线程、按方法分派请求和通知。
 // 改了的文档放进待分析的集合，后台线程一个个拿出来分析（同一个文档连着改几次只分析最后的样子），分析完发诊断；
+// 存盘的（和刚打开的）文档在没有待分析的时候再按 release 档优化一遍收优化备注（慢，排在分析后面），和诊断合在一起发；
 // 请求查这个文档最近一次分析的结果（还没分析过的当场分析）。发消息经 send（标准输入输出上线程安全）。
 #include "lsp/lsp.h"
 #include "test.h"
@@ -34,6 +35,11 @@ struct Server::Impl {
     std::map<std::string, std::shared_ptr<Analysis>> results; // canonical_path（入口）→ 最近一次分析
     std::set<std::string> published;                          // 发过非空诊断的文件（canonical_path）
     std::set<std::string> dirty;                              // 待分析的文档
+    std::set<std::string> remarks_dirty;                      // 待收优化备注的文档（存盘、打开时）
+    // 每个文件最近的诊断和优化备注（合在一起发）、拼 URI 用的路径；入口 → 它的备注落在哪些文件
+    std::map<std::string, json::Array> diag_items, remark_items;
+    std::map<std::string, std::string> file_paths;
+    std::map<std::string, std::set<std::string>> remark_files;
     std::condition_variable cv;
     bool stop = false;
     std::thread worker;
@@ -72,39 +78,79 @@ struct Server::Impl {
         if (!docs.count(key)) return a; // 分析的时候关掉了
         results[key] = a;
         for (auto &[file, fd] : diagnostics(*a)) {
-            if (fd.items.empty() && !published.count(file)) continue;
-            auto d = docs.find(file);
-            std::string uri = d != docs.end() ? d->second.uri : path_to_uri(fd.path);
-            send(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"},
-                              {"params", json::Object{{"uri", uri}, {"diagnostics", std::move(fd.items)}}}});
-            if (fd.items.empty()) published.erase(file);
-            else published.insert(file);
+            diag_items[file] = std::move(fd.items);
+            file_paths[file] = fd.path;
+            publish(file);
         }
         return a;
+    }
+
+    // 发一个文件的诊断（加上它的优化备注）；调用方拿着锁
+    void publish(const std::string &file) {
+        json::Array all = diag_items[file];
+        for (const json::Value &r : remark_items[file]) all.push_back(r);
+        if (all.empty() && !published.count(file)) return;
+        auto d = docs.find(file);
+        std::string uri = d != docs.end() ? d->second.uri : path_to_uri(file_paths[file]);
+        bool empty = all.empty();
+        send(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"}, {"params", json::Object{{"uri", uri}, {"diagnostics", std::move(all)}}}});
+        if (empty) published.erase(file);
+        else published.insert(file);
+    }
+
+    // 一个打开的文档当入口收优化备注（读磁盘上的文件），换掉它上次的、重发涉及的文件
+    void run_remarks(const std::string &key) {
+        std::string path;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            auto it = docs.find(key);
+            if (it == docs.end() || !tc) return;
+            path = it->second.path;
+        }
+        std::map<std::string, FileDiagnostics> found = remark_diagnostics(*tc, path);
+        std::lock_guard<std::mutex> lock(mu);
+        if (!docs.count(key)) return;
+        std::set<std::string> touched = remark_files[key];
+        for (const std::string &f : touched) remark_items[f] = json::Array{};
+        remark_files[key].clear();
+        for (auto &[file, fd] : found) {
+            remark_items[file] = std::move(fd.items);
+            file_paths.emplace(file, fd.path);
+            remark_files[key].insert(file);
+            touched.insert(file);
+        }
+        for (const std::string &f : touched) publish(f);
     }
 
     void work() {
         for (;;) {
             std::string key;
+            bool remarks = false;
             {
                 std::unique_lock<std::mutex> lock(mu);
-                cv.wait(lock, [&] { return stop || !dirty.empty(); });
+                cv.wait(lock, [&] { return stop || !dirty.empty() || !remarks_dirty.empty(); });
                 if (stop) return;
-                key = *dirty.begin();
-                dirty.erase(dirty.begin());
+                std::set<std::string> &queue = !dirty.empty() ? dirty : remarks_dirty; // 分析先，备注排后面
+                remarks = &queue == &remarks_dirty;
+                key = *queue.begin();
+                queue.erase(queue.begin());
             }
-            run(key);
+            if (remarks) run_remarks(key);
+            else run(key);
         }
     }
 
-    void changed(const std::string &key) {
+    // with_remarks：存盘、打开时也重新收优化备注（打字时不收：要按 release 档优化整个程序）
+    void changed(const std::string &key, bool with_remarks = false) {
         if (!threaded) {
             run(key);
+            if (with_remarks) run_remarks(key);
             return;
         }
         {
             std::lock_guard<std::mutex> lock(mu);
             dirty.insert(key);
+            if (with_remarks) remarks_dirty.insert(key);
         }
         cv.notify_all();
     }
@@ -237,14 +283,19 @@ struct Server::Impl {
                 Doc &d = docs[key];
                 d.uri = uri->str(), d.path = path, d.text = std::move(text), d.version = td->getInteger("version").value_or(d.version);
             }
-            changed(key);
+            changed(key, method == "textDocument/didOpen");
         } else if (method == "textDocument/didSave") {
-            changed(key); // 别的文件可能跟着变了（没打开的从磁盘读）
+            changed(key, true); // 别的文件可能跟着变了（没打开的从磁盘读）
         } else if (method == "textDocument/didClose") {
             std::lock_guard<std::mutex> lock(mu);
             docs.erase(key);
             results.erase(key);
             dirty.erase(key);
+            remarks_dirty.erase(key);
+            for (const std::string &f : remark_files[key]) remark_items.erase(f);
+            remark_files.erase(key);
+            diag_items.erase(key);
+            remark_items.erase(key);
             if (published.erase(key))
                 send(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"},
                                   {"params", json::Object{{"uri", *uri}, {"diagnostics", json::Array{}}}}});

@@ -4,6 +4,7 @@
 #include "test.h"
 
 #include <llvm/AsmParser/Parser.h>
+#include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Transforms/Utils/Cloning.h>
@@ -64,9 +65,47 @@ bool verify_module(llvm::Module &m, std::string *why) {
     return !broken;
 }
 
+namespace {
+
+// 优化备注：只要对写代码的人有用的几个 pass（自己定的：GVN、LICM 的备注多而碎，内联只要没做的）；
+// 向量化做了的也要（“这个循环向量化成 8 宽”）
+class RemarkHandler : public llvm::DiagnosticHandler {
+public:
+    explicit RemarkHandler(const RemarkSink &sink) : sink_(sink) {}
+    bool isAnalysisRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass); }
+    bool isMissedOptRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass); }
+    bool isPassedOptRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass) && pass != "inline"; }
+    bool isAnyRemarkEnabled() const override { return true; }
+    bool handleDiagnostics(const llvm::DiagnosticInfo &di) override {
+        auto *r = llvm::dyn_cast<llvm::DiagnosticInfoOptimizationBase>(&di);
+        if (!r) return false; // 别的诊断照默认的处理
+        if (!r->isEnabled() || !r->isLocationAvailable()) return true;
+        // 定义在别的模块里（一个 .bsl 一个 LLVM 模块，跨模块内联要等 ThinLTO）、写了 @inline(.never) 的：不是写代码的人能改的
+        if (r->getRemarkName() == "NoDefinition" || r->getRemarkName() == "NeverInline") return true;
+        Remark x;
+        x.kind = di.getKind() == llvm::DK_OptimizationRemark ? Remark::Kind::passed
+                 : di.getKind() == llvm::DK_OptimizationRemarkMissed ? Remark::Kind::missed
+                                                                      : Remark::Kind::analysis;
+        x.pass = r->getPassName().str();
+        llvm::DiagnosticLocation loc = r->getLocation();
+        x.file = loc.getAbsolutePath();
+        x.line = loc.getLine(), x.col = loc.getColumn();
+        x.message = r->getMsg();
+        sink_(std::move(x));
+        return true;
+    }
+
+private:
+    static bool wanted(llvm::StringRef pass) { return pass == "inline" || pass == "loop-vectorize" || pass == "slp-vectorizer" || pass == "loop-unroll"; }
+    const RemarkSink &sink_;
+};
+
+} // namespace
+
 // O0 也跑 O0 的管线：AlwaysInliner、协程的 pass 在里面（daemon.md 第 2.2 节第 7 条）
 void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOptions &o) {
     bool release = o.release;
+    if (o.remarks) m.getContext().setDiagnosticHandler(std::make_unique<RemarkHandler>(o.remarks));
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
     llvm::CGSCCAnalysisManager cgam;
@@ -109,6 +148,7 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
     //   O2 管线里的 GlobalDCE 在那之前跑过，留着就是白占地方（“再过一遍 O2”的自查报的）
     mpm.addPass(llvm::GlobalDCEPass());
     mpm.run(m, mam);
+    if (o.remarks) m.getContext().setDiagnosticHandler(std::make_unique<llvm::DiagnosticHandler>()); // 不再引用 o.remarks
     // 热重载：留下来的我们的函数（含协程拆出来的）都外部可见——补丁按名字引用没改的、热重载的线程按名字找入口。
     // 先按内部链接生成、GlobalDCE 删过再改：只在别的平台的分支里用到的函数（引用着那个平台的符号）先删掉
     if (o.hot)

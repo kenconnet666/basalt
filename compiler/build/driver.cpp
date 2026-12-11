@@ -10,6 +10,8 @@
 #include <llvm/Support/xxhash.h>
 
 #include <map>
+#include <mutex>
+#include <tuple>
 
 namespace bs {
 
@@ -625,6 +627,22 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
             for (u32 f : cov_files) info->coverage_sources.push_back(coverage_path(fe.sources.get(f).path));
         }
     }
+    // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）；几个线程一起报
+    std::mutex remark_mu;
+    std::vector<Remark> remarks;
+    std::set<std::string> user_paths;
+    if (o.on_remark) {
+        for (size_t k = 0; k < n; k++) {
+            unsigned pk = fe.unit_package[k];
+            u32 file = fe.program->modules[k].file;
+            if ((int)pk != fe.std_package && !fe.packages[pk].external && !fe.c_files.count(file)) user_paths.insert(canonical_path(fe.sources.get(file).path));
+        }
+        co.remarks = [&](Remark r) {
+            if (!user_paths.count(canonical_path(r.file))) return;
+            std::lock_guard<std::mutex> lock(remark_mu);
+            remarks.push_back(std::move(r));
+        };
+    }
     // 一个模块一个目标文件，线程并行（模块少于两个时就在这个线程里）
     std::vector<llvm::SmallVector<char, 0>> objs(n);
     std::vector<std::string> errs(n);
@@ -632,7 +650,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     auto job = [&](unsigned k) {
         llvm::LLVMContext ctx;
         std::unique_ptr<llvm::Module> m;
-        ok[k] = compile_module(fe, o, co, k, ctx, m, &objs[k], errs[k]);
+        ok[k] = compile_module(fe, o, co, k, ctx, m, o.compile_only ? nullptr : &objs[k], errs[k]);
     };
     if (n < 2) {
         job(0);
@@ -645,6 +663,13 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     for (size_t k = 0; k < n; k++)
         if (!ok[k]) diag << errs[k], all_ok = false;
     if (!all_ok) return false;
+    if (o.on_remark) {
+        auto key = [](const Remark &r) { return std::tie(r.file, r.line, r.col, r.pass, r.message); };
+        std::sort(remarks.begin(), remarks.end(), [&](const Remark &a, const Remark &b) { return key(a) < key(b); });
+        for (size_t i = 0; i < remarks.size(); i++)
+            if (i == 0 || key(remarks[i]) != key(remarks[i - 1])) o.on_remark(remarks[i]);
+    }
+    if (o.compile_only) return true;
 
     std::vector<std::string> obj_paths;
     for (size_t k = 0; k < n; k++) {

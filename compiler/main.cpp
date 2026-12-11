@@ -1,6 +1,7 @@
 // basalt 命令行（第一批）：
 //   basalt run <文件.bsl> [--release] [-- 参数…]   编出来跑
 //   basalt build <文件.bsl> [--release] [--tests] [--deny-warnings] [--sanitize=address|thread] [-o 产物]   编出可执行文件（--tests：测试程序）
+//                （--release --remarks：打出优化备注，内联、向量化、循环展开做了 / 没做什么，位置在 .bsl）
 //                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；--profile：std.prof 接 Tracy；run / test 也收）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
 //                run / test 加 --coverage：用户自己的包插覆盖率计数，跑完打印每个文件跑到的行、写 lcov（第八批）
@@ -35,7 +36,7 @@ using namespace bs;
 static int usage() {
     llvm::errs() << "usage:\n"
                     "  basalt run <file.bsl> [--release] [--coverage | --hot] [-- args...]\n"
-                    "  basalt build <file.bsl> [--release] [--tests] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
+                    "  basalt build <file.bsl> [--release [--remarks]] [--tests] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
                     "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt fuzz <file.bsl> [--time=seconds] [-- name-part]\n"
@@ -146,6 +147,7 @@ int main(int argc, char **argv) {
     std::vector<std::string> rest; // run 的 -- 后面的参数
     std::vector<std::string> fuzz_args; // basalt fuzz 给 libFuzzer 的
     bool hot = false;                   // basalt run --hot
+    bool remarks = false;               // basalt build --release --remarks
     std::string what;
     for (size_t i = 0; i < args.size(); i++) {
         const std::string &a = args[i];
@@ -167,6 +169,7 @@ int main(int argc, char **argv) {
         else if (a == "--coverage" && (cmd == "run" || cmd == "test")) o.coverage = true;
         else if (a == "--hot" && cmd == "run") hot = true;
         else if (a == "--tests" && cmd == "build") o.entry = Entry::tests; // 只编测试程序（编辑器里调试一个测试）
+        else if (a == "--remarks" && cmd == "build") remarks = true;
         else if (a == "--profile") o.profile = true; // std.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
@@ -176,6 +179,15 @@ int main(int argc, char **argv) {
         else return usage();
     }
     if (o.input.empty()) return usage();
+    if (remarks) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
+        if (!o.release) {
+            llvm::errs() << "error: --remarks shows what the optimizer did and didn't do; it needs --release\n";
+            return 1;
+        }
+        o.on_remark = [](const Remark &r) {
+            llvm::errs() << display_path(r.file) << ":" << r.line << ":" << r.col << ": remark[" << r.pass << "]: " << r.message << "\n";
+        };
+    }
 
     if (cmd == "dump") return dump(tc, what, o);
     if (cmd == "test") o.entry = Entry::tests;

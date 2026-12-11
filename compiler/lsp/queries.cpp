@@ -2,6 +2,11 @@
 // 诊断按文件分好；悬停、跳转、引用、改名、语义着色查索引；大纲看语法树；格式化交给 syntax/format.cpp；
 // 补全按光标前的字符分位置，探针再查一遍拿能写的名字，加上关键字
 #include "lsp/lsp.h"
+#include "cinterop/cinterop.h"
+#include "test.h"
+
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Path.h>
 
 #include <set>
 
@@ -458,6 +463,47 @@ json::Value code_actions(const Analysis &a, const SourceFile &f, u32 begin, u32 
     return out;
 }
 
+// ---------------------------------------------------------------- 优化备注
+
+std::map<std::string, FileDiagnostics> remark_diagnostics(const Toolchain &tc, const std::string &path) {
+    BuildOptions o;
+    o.input = path;
+    o.release = true;
+    o.entry = Entry::tests; // 测试块里的也算，不要 main
+    o.compile_only = true;
+    llvm::SmallString<256> out;
+    llvm::sys::path::system_temp_directory(true, out);
+    llvm::sys::path::append(out, "basalt-lsp"); // 生成的 C 头文件之类写在这，不碰项目的 basalt-out
+    o.out_dir = std::string(out);
+    std::vector<Remark> remarks;
+    o.on_remark = [&](const Remark &r) { remarks.push_back(r); };
+    std::string exe, ignored;
+    llvm::raw_string_ostream sink(ignored);
+    std::map<std::string, FileDiagnostics> result;
+    if (!build(tc, o, exe, sink)) return result;
+    Sources texts;
+    std::map<std::string, const SourceFile *> files;
+    for (const Remark &r : remarks) {
+        std::string key = canonical_path(r.file);
+        const SourceFile *&f = files[key];
+        if (!f) {
+            std::string err;
+            f = texts.load(r.file, &err);
+            if (!f) continue;
+        }
+        if (r.line == 0 || r.line > f->line_starts.size()) continue;
+        u32 off = f->line_starts[r.line - 1];
+        for (u32 c = 1; c < r.col && off < f->text.size() && f->text[off] != '\n'; c++) // 列按码点数
+            do off++;
+            while (off < f->text.size() && ((u8)f->text[off] & 0xC0) == 0x80);
+        FileDiagnostics &fd = result[key];
+        fd.path = r.file;
+        fd.items.push_back(json::Object{{"range", range(*f, Span{f->id, off, off})}, {"severity", 4}, {"source", "basalt optimizer"},
+                                        {"code", r.pass}, {"message", r.message}});
+    }
+    return result;
+}
+
 // ---------------------------------------------------------------- 语义着色
 
 // legend 的下标（标准的名字，主题都认）
@@ -514,6 +560,30 @@ json::Value semantic_tokens(const Analysis &a, const SourceFile &f) {
         line = l, col = c;
     }
     return json::Object{{"data", std::move(data)}};
+}
+
+// ---------------------------------------------------------------- 测试
+
+TEST("LSP：优化备注带 .bsl 的位置（向量化了的循环、没向量化的浮点累加）") {
+    Toolchain tc = find_toolchain(nullptr);
+    CHECK(tc.ok());
+    if (!tc.ok()) return;
+    llvm::SmallString<256> dir;
+    CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-remarks", dir));
+    llvm::SmallString<256> file(dir);
+    llvm::sys::path::append(file, "vec.bsl");
+    const char *src = "fn sum(xs: []const f32) f32 {\n    var s: f32 = 0;\n    for (xs) |x| s += x;\n    return s;\n}\n\n"
+                      "pub fn scale(xs: []f32, k: f32) void {\n    for (xs) |*x| x.* *= k;\n}\n\n"
+                      "test \"sum\" {\n    var buf: [64]f32 = undefined;\n    for (&buf) |*b| b.* = 1;\n    scale(&buf, 2);\n    try #expect(sum(&buf) == 128);\n}\n";
+    CHECK(write_file_atomic(std::string(file), llvm::ArrayRef<char>(src, strlen(src))));
+    std::map<std::string, FileDiagnostics> r = remark_diagnostics(tc, std::string(file));
+    std::string all;
+    llvm::raw_string_ostream os(all);
+    for (auto &[_, fd] : r) os << json::Value(json::Array(fd.items));
+    CHECK(all.find("vectorized loop") != std::string::npos);                          // scale 的循环
+    CHECK(all.find("reorder floating-point operations") != std::string::npos);       // sum 的累加没 @float_mode(.fast) 不能换先后
+    CHECK(all.find("\"severity\":4") != std::string::npos && all.find("\"line\":7") != std::string::npos); // 第 8 行的 for
+    llvm::sys::fs::remove_directories(dir);
 }
 
 } // namespace bs::lsp

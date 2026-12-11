@@ -154,7 +154,7 @@ bench "解析一万个数" {
 
 | 命令 | 做什么 |
 |---|---|
-| `basalt build` | 编根包，出可执行文件或库，标准输出打产物的路径；`--tests` 只编测试程序不跑（编辑器里调试测试用） |
+| `basalt build` | 编根包，出可执行文件或库，标准输出打产物的路径；`--tests` 只编测试程序不跑（编辑器里调试测试用）；`--release --remarks` 打出优化备注（内联、向量化、循环展开做了 / 没做什么、为什么，位置在 `.bsl`，只有用户自己的包里的；llvm.md 第 5 节） |
 | `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节） |
