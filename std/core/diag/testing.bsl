@@ -1,6 +1,6 @@
 // 测试用的（docs/build.md 第 3 节）：#expect 的打印在运行时里；这里是测试分配器。
 
-import .mem;
+import std.core.mem;
 
 extern fn bs_test_alloc(size: usize, align: usize) ?[*]u8;
 extern fn bs_test_resize(p: [*]u8, old: usize, new: usize, align: usize) bool;

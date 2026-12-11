@@ -135,13 +135,13 @@ int fix_paths(const Toolchain *tc, const std::vector<std::string> &paths, bool c
 
 // ---------------------------------------------------------------- 测试
 
-TEST("格式化：std、用例语料、examples、engine 的每个文件都格式化得了（记号和注释不变）并且幂等") {
+TEST("格式化：std、用例语料（含调试信息测试的程序）、engine 的每个文件都格式化得了（记号和注释不变）并且幂等") {
     std::string std_root = std_dir();
     CHECK(!std_root.empty());
     if (std_root.empty()) return;
     std::string root = path::parent_path(path::parent_path(std_root)).str(); // std_dir 是仓库的 std/core
     std::vector<std::string> files;
-    for (const char *d : {"std", "tests/cases", "examples", "engine"}) {
+    for (const char *d : {"std", "tests/cases", "tests/debug", "engine"}) {
         llvm::SmallString<256> p(root);
         path::append(p, d);
         if (fs::is_directory(p)) collect(std::string(p), files);

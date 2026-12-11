@@ -15,9 +15,9 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 import builtin;
 import std.core.mem;
 import std.core.time;
-import std.core.sync;
-import std.core.thread;
-import std.core.co;
+import std.core.concurrent.sync;
+import std.core.concurrent.thread;
+import std.core.concurrent.co;
 import std.core.collections;
 
 pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };

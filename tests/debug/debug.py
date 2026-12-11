@@ -60,7 +60,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
 
     # hello.bsl：12 行在循环里调 add；5 行是 add 的体
-    hello = build(basalt, 'examples/hello.bsl')
+    hello = build(basalt, 'tests/debug/hello.bsl')
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',

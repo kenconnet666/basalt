@@ -19,11 +19,11 @@ BS_ERR_TRACE_BEGIN() / BS_ERR_TRACE()、BS_ZONE("名字")。
 import builtin;
 import std.core.c;
 import std.core.io;
-import std.core.log;
+import std.core.diag.log;
 import std.core.mem;
-import std.core.sync;
-import std.core.tasks;
-import std.core.thread;
+import std.core.concurrent.sync;
+import std.core.concurrent.tasks;
+import std.core.concurrent.thread;
 
 // ---------------------------------------------------------------- 分配
 

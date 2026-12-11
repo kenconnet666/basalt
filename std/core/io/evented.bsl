@@ -26,9 +26,9 @@ Windows 上本地套接字的连接、不支持 AcceptEx 时的本地 accept）�
 import builtin;
 import std.core.mem;
 import std.core.time;
-import std.core.co;
-import std.core.sync;
-import std.core.thread;
+import std.core.concurrent.co;
+import std.core.concurrent.sync;
+import std.core.concurrent.thread;
 import std.core.collections.{Deque, PriorityQueue, List, HashMap};
 
 pub const InitError = error{ system_resources, out_of_memory };

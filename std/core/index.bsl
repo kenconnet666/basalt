@@ -1,24 +1,26 @@
 // 标准库的根：别的包只看得见这里导出的（docs/build.md 第 1、2 节）。import std.core.io 的 io 就是这里转出的模块。
+// 文件按用途放在文件夹里（concurrent/ 并发、diag/ 日志和测试、collections/、text/、fmt/……），转出的名字是最后一段：
+// 别的包照旧写 import std.core.thread；std 自己里面按文件找，写 import std.core.concurrent.thread
 
 pub import .io;
 pub import .fmt;
-pub import .sort;
+pub import .collections.sort;
 pub import .mem;
 pub import .collections;
 pub import .collections.{List, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap};
 pub import .hash;
-pub import .testing;
+pub import .diag.testing;
 pub import .schema;
-pub import .json;
+pub import .fmt.json;
 pub import .time;
-pub import .log;
+pub import .diag.log;
 pub import .c;
 pub import .text;
-pub import .regex;
-pub import .atomic;
-pub import .thread;
-pub import .sync;
-pub import .tasks;
-pub import .co;
-pub import .seq;
-pub import .prof;
+pub import .text.regex;
+pub import .concurrent.atomic;
+pub import .concurrent.thread;
+pub import .concurrent.sync;
+pub import .concurrent.tasks;
+pub import .concurrent.co;
+pub import .collections.seq;
+pub import .diag.prof;

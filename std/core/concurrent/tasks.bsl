@@ -20,9 +20,9 @@ debug 档的 Future 代数号检查、任务跑了很久不让出时的警告。
 *//
 
 import std.core.mem;
-import std.core.thread;
-import std.core.atomic;
-import std.core.sync;
+import std.core.concurrent.thread;
+import std.core.concurrent.atomic;
+import std.core.concurrent.sync;
 import std.core.collections;
 
 pub const Error = error{ out_of_memory, system_resources };

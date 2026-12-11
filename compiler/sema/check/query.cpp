@@ -80,7 +80,7 @@ hir::Expr *Checker::query_gen(const Query *q) {
     LambdaFrame fr = std::move(frames_.back());
     frames_.pop_back();
     restore_body(saved);
-    NamedType *gen = yt ? std_instance("std.core.co", "Gen", {yt}, s) : nullptr;
+    NamedType *gen = yt ? std_instance("std.core.concurrent.co", "Gen", {yt}, s) : nullptr;
     if (!gen) return error_expr(s);
     need_frames(s);
     fn->yields = yt;
@@ -550,8 +550,8 @@ hir::Expr *Checker::query_value(const Query *q) {
         query_clauses(r, 0, order_at, top);
         if (recs) {
             hir::Function *less = order_fn(oc, rec_t, names, spans);
-            Symbol *ss = std_decl("std.core.sort", "sort_by");
-            Checker *home = std_mod("std.core.sort");
+            Symbol *ss = std_decl("std.core.collections.sort", "sort_by");
+            Checker *home = std_mod("std.core.collections.sort");
             if (less && ss && home && ss->kind == Symbol::Kind::fn) {
                 auto *items_t = cast<StructType>(recs_t);
                 int ii = items_t->field_index("items");

@@ -22,7 +22,7 @@ debug 档的检查（都 panic）：放回的指针不是块的开头、放回�
 *//
 
 import builtin;
-import std.core.prof;
+import std.core.diag.prof;
 
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8; // 运行时的系统分配（按 align 对齐）
 extern fn bs_sys_free(p: [*]u8, size: usize, align: usize) void;

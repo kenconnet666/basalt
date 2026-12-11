@@ -20,7 +20,7 @@ parse 是 std.core.json 按描述的类型解析、再 check。
 *//
 
 import std.core.mem;
-import std.core.json;
+import std.core.fmt.json;
 
 // 一个不对的字段
 pub const Issue = struct { field: []const u8, reason: []const u8 };

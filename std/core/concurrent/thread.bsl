@@ -18,7 +18,7 @@
 
 import builtin;
 import std.core.mem;
-import std.core.prof;
+import std.core.diag.prof;
 import std.core.time;
 
 pub const Error = error{ system_resources, out_of_memory };
