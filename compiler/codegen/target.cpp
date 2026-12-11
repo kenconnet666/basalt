@@ -15,6 +15,7 @@
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
+#include <llvm/Transforms/Instrumentation/InstrProfiling.h>
 #include <llvm/Transforms/Instrumentation/ThreadSanitizer.h>
 
 namespace bs {
@@ -80,6 +81,12 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
             p.addPass(llvm::createModuleToFunctionPassAdaptor(llvm::ThreadSanitizerPass()));
         }
     };
+    // 覆盖率：计数的 intrinsic 在管线开头降成全局变量的加法、登记给 profile 运行时（同 clang 的 -fprofile-instr-generate，O0 也跑）
+    if (o.coverage) {
+        llvm::InstrProfOptions po;
+        po.InstrProfileOutput = o.profile;
+        pb.registerPipelineStartEPCallback([po](llvm::ModulePassManager &p, llvm::OptimizationLevel) { p.addPass(llvm::InstrProfilingLoweringPass(po, false)); });
+    }
     if (release && o.sanitize != Sanitizer::none)
         pb.registerOptimizerLastEPCallback([&](llvm::ModulePassManager &p, llvm::OptimizationLevel, llvm::ThinOrFullLTOPhase) { add_sanitizer(p); });
     llvm::ModulePassManager mpm = release ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)

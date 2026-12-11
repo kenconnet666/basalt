@@ -15,7 +15,9 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/IntrinsicsX86.h>
 #include <llvm/IR/MDBuilder.h>
+#include <llvm/ProfileData/InstrProf.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MD5.h>
 #include <llvm/Support/ModRef.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/SourceMgr.h>
@@ -86,6 +88,7 @@ public:
         } else if (P.main && P.main->module == k_) {
             main_wrapper();
         }
+        emit_coverage_map(m_, cov_fns_, sources_);
         if (o_.debug_info) di_.finalize();
     }
 
@@ -811,6 +814,8 @@ private:
         taken_.clear();
         if (f->is_coro()) coro_suspend(false); // 调用不跑体：先挂起，第一次 next() / await / run 才开始
         b_.setFastMathFlags(f->fast_math ? llvm::FastMathFlags::getFast() : llvm::FastMathFlags()); // @float_mode(.fast)
+        cov_begin(f);
+        cov_count(f->body, f->body->span);
         block(f->body);
         b_.setFastMathFlags(llvm::FastMathFlags());
         if (!terminated()) {
@@ -818,6 +823,7 @@ private:
             else if (cat(f->type->ret) == Cat::none && f->type->ret->kind != TK::noreturn) b_.CreateRetVoid();
             else b_.CreateUnreachable();
         }
+        cov_end();
         coro_.reset();
         alloca_point_->eraseFromParent();
         alloca_point_ = nullptr;
@@ -1436,6 +1442,53 @@ private:
 
     bool checks() const { return !o_.release; }
 
+    // ------------------------------------------------------------ 覆盖率（--coverage，第八批；映射和报告在 coverage.cpp）
+    // 一段代码一个计数：函数入口、if / switch / 条件表达式的每一支、and / or 的右边、循环体和 continue 的那段、贴进来的代码、
+    // defer 的体，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。都是真的计数，不用映射里的
+    // 表达式（自己定的：多几次加法，换来跟着生成走、不用另算控制流；clang 用表达式省计数）。只插用户自己的包里的文件；
+    // 贴进来的 inline fn 的代码在插计数的文件里时也记（区域记在它的文件里，只被贴、没被调的 inline fn 不至于全报没跑到），std 的不记
+
+    void cov_begin(const hir::Function *f) {
+        if (!o_.coverage || !f->body || !o_.coverage->count(f->span.file) || f->body->span.file != f->span.file) return;
+        cov_.emplace();
+        cov_->rec.name = fn_->getName().str();
+        cov_->rec.file = f->span.file;
+        cov_->name = llvm::createPGOFuncNameVar(*fn_, cov_->rec.name);
+    }
+    // 这里开始一段代码，区域是 [from 的开头, to 的末尾)。key 认它：同一段生成几次的（defer 的体每个出口抄一份）用同一个计数。
+    // 走不到的（跳出以后的）只记区域不插计数：报告里是 0
+    void cov_count(const void *key, Span from, Span to) {
+        if (!cov_ || !from.file || to.file != from.file || !o_.coverage->count(from.file)) return;
+        auto [it, fresh] = cov_->ids.try_emplace(key, cov_->rec.counters);
+        if (fresh) {
+            const SourceFile &sf = sources_.get(from.file);
+            cov_->rec.counters++;
+            cov_->rec.regions.push_back(
+                CoverageRegion{it->second, from.file, (u32)sf.line_of(from.begin), (u32)sf.col_of(from.begin), (u32)sf.line_of(to.end), (u32)sf.col_of(to.end)});
+        }
+        if (terminated()) return;
+        // 计数的个数、函数的哈希函数生成完才知道：先写 0，cov_end 填
+        cov_->incs.push_back(cast<llvm::CallInst>(b_.CreateIntrinsic(I::instrprof_increment, {}, {cov_->name, b_.getInt64(0), b_.getInt32(0), b_.getInt32(it->second)})));
+    }
+    void cov_count(const void *key, Span s) { cov_count(key, s, s); }
+    void cov_exit() {
+        if (cov_) cov_->exits++;
+    }
+    void cov_end() {
+        if (!cov_) return;
+        CoverageFunction &r = cov_->rec;
+        std::string shape; // 哈希按区域算：改了代码对不上旧的计数（0 留给没生成的函数）
+        for (const CoverageRegion &g : r.regions)
+            shape += std::to_string(g.counter) + '@' + std::to_string(g.file) + ':' + std::to_string(g.line1) + '.' + std::to_string(g.col1) + '-' + std::to_string(g.line2) + '.' + std::to_string(g.col2) + ';';
+        r.hash = llvm::MD5Hash(shape) | 1;
+        for (llvm::CallInst *c : cov_->incs) {
+            c->setArgOperand(1, b_.getInt64(r.hash));
+            c->setArgOperand(2, b_.getInt32(r.counters));
+        }
+        if (!r.regions.empty()) cov_fns_.push_back(std::move(r));
+        cov_.reset();
+    }
+
     // ------------------------------------------------------------ 语句
 
     void block(hir::Block *blk) {
@@ -1462,10 +1515,19 @@ private:
             if (!blk->inlined && blk->span.file && blk != cur_->body)
                 scope_ = di_.createLexicalBlock(cast<llvm::DIScope>(scope_), file(blk->span.file), line(blk->span), col(blk->span));
         }
+        // 贴回来的尾随块跑的次数和外面不一样（在 inline fn 的循环里）；贴进来的 inline fn 本身不算（它的 span 是调用处，体由只转一圈的循环体计）
+        if (blk->back_to_caller) cov_count(blk, blk->span);
         scopes_.emplace_back();
-        for (hir::Stmt *s : blk->stmts) {
+        for (size_t i = 0; i < blk->stmts.size(); i++) {
             if (terminated()) dead_block();
-            stmt(s);
+            unsigned exits = cov_ ? cov_->exits : 0;
+            stmt(blk->stmts[i]);
+            // 这条语句里有跳出：后面剩下的语句另一个计数（跳出以后走不到的是 0）。区域从这条语句的末尾开始（同 clang 的间隙区域）：
+            // 一行跑了几次按这行上各区域的最大值算，从下一条的开头算的话那行还套在外面的区域里，走不到也算跑过
+            if (cov_ && cov_->exits != exits && i + 1 < blk->stmts.size()) {
+                Span done = blk->stmts[i]->span;
+                cov_count(&blk->stmts[i + 1], Span{done.file, done.end, done.end}, blk->span);
+            }
         }
         if (!terminated()) run_defers(scopes_.size() - 1);
         scopes_.pop_back();
@@ -1493,10 +1555,12 @@ private:
                     llvm::BasicBlock *run = new_block("errdefer"), *after = new_block("errdefer.end");
                     b_.CreateCondBr(b_.CreateICmpNE(code, b_.getInt16(0)), run, after);
                     b_.SetInsertPoint(run);
+                    if (!d->owner) cov_count(d->body, d->body->span); // 每个出口抄一份，用同一个计数（scope 变量补的释放不算）
                     stmt(d->body);
                     if (!terminated()) b_.CreateBr(after);
                     b_.SetInsertPoint(after);
                 } else {
+                    if (!d->owner) cov_count(d->body, d->body->span);
                     stmt(d->body);
                 }
                 cur_err_ = outer_err;
@@ -1553,6 +1617,7 @@ private:
             llvm::BasicBlock *els = i->otherwise ? new_block("if.else") : end;
             b_.CreateCondBr(c, then, els);
             b_.SetInsertPoint(then);
+            cov_count(i->then, i->then->span);
             // 交出去的状态按路记：两支从同一个状态起，汇合时走得到的几支一样（handover.cpp 保证）
             TakenSet s0 = taken_;
             std::optional<TakenSet> out;
@@ -1561,6 +1626,7 @@ private:
             taken_ = s0;
             if (i->otherwise) {
                 b_.SetInsertPoint(els);
+                cov_count(i->otherwise, i->otherwise->span);
                 stmt_scoped(i->otherwise);
                 if (!terminated() && !out) out = taken_;
                 if (!terminated()) b_.CreateBr(end);
@@ -1599,6 +1665,7 @@ private:
             }
             b_.SetInsertPoint(body);
             loops_.push_back({w, end, w->once ? end : cont, scopes_.size(), std::nullopt});
+            cov_count(w->body, w->body->span);
             stmt_scoped(w->body);
             llvm::MDNode *md = loop_md(w);
             if (!terminated()) {
@@ -1610,6 +1677,7 @@ private:
                 b_.SetInsertPoint(cont);
                 at(w->cont->span);
                 taken_ = s0; // 转回开头的路和进来时一样（handover.cpp 查过）
+                cov_count(w->cont, w->cont->span);
                 stmt_scoped(w->cont);
                 if (!terminated()) {
                     auto *br = b_.CreateBr(cond);
@@ -1623,6 +1691,7 @@ private:
             break;
         }
         case hir::SK::break_: case hir::SK::continue_: {
+            cov_exit();
             const hir::WhileStmt *target = s->kind == hir::SK::break_ ? cast<hir::BreakStmt>(s)->target : cast<hir::ContinueStmt>(s)->target;
             for (auto it = loops_.rbegin(); it != loops_.rend(); ++it) {
                 if (it->loop != target) continue;
@@ -1637,6 +1706,7 @@ private:
             break;
         }
         case hir::SK::return_: {
+            cov_exit();
             auto *r = cast<hir::ReturnStmt>(s);
             if (auto *c = llvm::dyn_cast_or_null<hir::Call>(r->value); c && c->tail) {
                 // return #tail f(x)：musttail，调用后面紧跟 ret 它的结果（原型一样、没有 defer 是检查时查过的）；
@@ -1693,6 +1763,7 @@ private:
         }
         case hir::SK::defer: scopes_.back().push_back(cast<hir::DeferStmt>(s)); break;
         case hir::SK::yield: { // 值写进 promise、挂起
+            cov_exit(); // 后面的只在被恢复时跑
             auto *y = cast<hir::YieldStmt>(s);
             const StructType *task = coro_->task;
             // 流：写进 promise 的第 0 个字段，对称转移回等它的（和 final 一样的小函数）；生成器：写进 promise、回到 resume 它的
@@ -1720,6 +1791,7 @@ private:
             break;
         }
         case hir::SK::unreachable:
+            cov_exit();
             if (checks()) panic("reached unreachable code", s->span);
             b_.CreateUnreachable();
             break;
@@ -1766,6 +1838,7 @@ private:
                 }
             }
             b_.SetInsertPoint(bb);
+            cov_count(c.body, c.body->span);
             stmt_scoped(c.body);
             if (!terminated()) {
                 if (!out) out = taken_;
@@ -1782,6 +1855,7 @@ private:
             b_.SetInsertPoint(next);
         }
         if (sw->otherwise) {
+            cov_count(sw->otherwise, sw->otherwise->span);
             stmt_scoped(sw->otherwise);
             if (!terminated()) {
                 if (!out) out = taken_;
@@ -1889,11 +1963,13 @@ private:
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
             b_.CreateCondBr(value(i->cond).a, then, els);
             b_.SetInsertPoint(then);
+            cov_count(i->then, i->then->span);
             TakenSet s0 = taken_;
             emit_into(i->then, dst);
             TakenSet s1 = taken_;
             b_.CreateBr(end);
             b_.SetInsertPoint(els);
+            cov_count(i->otherwise, i->otherwise->span);
             taken_ = s0;
             emit_into(i->otherwise, dst);
             if (i->otherwise->type->kind == TK::noreturn) taken_ = s1;
@@ -2595,6 +2671,7 @@ private:
             if (l->is_and) b_.CreateCondBr(a, rhs, end);
             else b_.CreateCondBr(a, end, rhs);
             b_.SetInsertPoint(rhs);
+            cov_count(l->rhs, l->rhs->span);
             llvm::Value *c = value(l->rhs).a;
             llvm::BasicBlock *rhs_end = b_.GetInsertBlock();
             b_.CreateBr(end);
@@ -2691,6 +2768,7 @@ private:
             llvm::BasicBlock *then = new_block("if.then"), *els = new_block("if.else"), *end = new_block("if.end");
             b_.CreateCondBr(c, then, els);
             b_.SetInsertPoint(then);
+            cov_count(i->then, i->then->span);
             // 走不到后面的一支（return / continue 当表达式）不给值：它的入口给结果类型的 poison
             TakenSet s0 = taken_;
             Val a = value(i->then);
@@ -2699,6 +2777,7 @@ private:
             llvm::BasicBlock *then_end = b_.GetInsertBlock();
             b_.CreateBr(end);
             b_.SetInsertPoint(els);
+            cov_count(i->otherwise, i->otherwise->span);
             taken_ = s0;
             Val d = value(i->otherwise);
             if (i->otherwise->type->kind == TK::noreturn) d = poison(e->type), taken_ = s1;
@@ -3169,6 +3248,16 @@ private:
     std::vector<InlineCtx> inline_stack_;
     llvm::DenseMap<const hir::Function *, llvm::DISubprogram *> inline_sps_;
     llvm::DenseMap<std::pair<llvm::DIScope *, u32>, llvm::DILexicalBlockFile *> file_scopes_;
+    // 覆盖率：正在生成的函数的计数（没开、或者这个函数不插时为空）、这个模块生成完的
+    struct CovState {
+        llvm::GlobalVariable *name = nullptr;        // __profn_：计数的 intrinsic 认它
+        std::vector<llvm::CallInst *> incs;         // 插下的计数
+        llvm::DenseMap<const void *, unsigned> ids; // 一段代码（语句、表达式、块里第几条语句起）→ 它的计数
+        unsigned exits = 0;                         // 生成过几处跳出
+        CoverageFunction rec;
+    };
+    std::optional<CovState> cov_;
+    std::vector<CoverageFunction> cov_fns_;
     llvm::DenseMap<const hir::Local *, llvm::Value *> locals_;
     std::vector<std::vector<hir::DeferStmt *>> scopes_; // 每层作用域登记的 defer / errdefer
     llvm::Value *cur_err_ = nullptr;                     // 正在生成的 errdefer 的错误编号（errdefer |e| 的 e）

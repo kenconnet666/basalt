@@ -87,10 +87,17 @@ struct BuildOptions {
     Entry entry = Entry::program;
     bool deny_warnings = false; // CI 和发布构建：有警告就算失败（build.md 第 4.5 节）
     Sanitizer sanitize = Sanitizer::none; // --sanitize=address / thread
+    bool coverage = false; // --coverage：用户自己的包插覆盖率计数（第八批）
 };
 
-// 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径
-bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag);
+// --coverage 的产物：程序退出时写计数的 .profraw、插了计数的源文件（coverage_path；报告只列它们）
+struct CoverageFiles {
+    std::string profile;
+    std::vector<std::string> sources;
+};
+
+// 编出可执行文件；诊断写进 diag。成功时 exe 是产物的路径；--coverage 时 cov 里是跑完出报告要的
+bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, CoverageFiles *cov = nullptr);
 
 // basalt dump tokens|llvm|c-import <file>
 int dump(const Toolchain &tc, StringRef what, const BuildOptions &o);

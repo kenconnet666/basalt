@@ -10,6 +10,8 @@
 //   // #test                按测试构建查 / 编（basalt test：查 test 块，run/ 的跑的是生成的测试 main）
 //   // #batch: 3            要第三批的写法：编译器还没做到时跳过（做到哪一批是下面的 kBatch）
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
+//   // #sanitize: address    带消毒器编（thread 只在 Linux 跑）
+//   // #coverage             插覆盖率计数编，跑完的报告接在输出后面（// #output 对它）
 // _ 开头的文件和目录是给别的用例 import 的模块，不单独跑；有 package.jsonc 的目录是一个包，只有它的 main.bsl 是用例（别的是包里的模块）。
 #include "build/driver.h"
 
@@ -46,6 +48,7 @@ struct CaseSpec {
     unsigned batch = 1;
     std::string o2_skip; // 不为空：自查跳过，这是原因
     Sanitizer sanitize = Sanitizer::none; // // #sanitize: address / thread（thread 只在 Linux 跑）
+    bool coverage = false;
 };
 
 CaseSpec parse_spec(const SourceFile &f) {
@@ -73,6 +76,8 @@ CaseSpec parse_spec(const SourceFile &f) {
             spec.release = true;
         } else if (d == "test") {
             spec.test = true;
+        } else if (d == "coverage") {
+            spec.coverage = true;
         } else if (d.consume_front("batch:")) {
             d.trim().getAsInteger(10, spec.batch);
         } else if (d.consume_front("o2-again:")) {
@@ -147,10 +152,12 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     o.release = release;
     o.out_dir = out_dir;
     o.sanitize = spec.sanitize;
+    o.coverage = spec.coverage;
     if (spec.test) o.entry = Entry::tests;
     std::string exe, diag;
     llvm::raw_string_ostream ds(diag);
-    if (!build(tc, o, exe, ds)) {
+    CoverageFiles cov;
+    if (!build(tc, o, exe, ds, &cov)) {
         why += std::string("  build failed (") + (release ? "release" : "debug") + "):\n" + diag;
         return false;
     }
@@ -163,8 +170,14 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ou
     err += ".stderr.txt";
     std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(""), llvm::StringRef(out), llvm::StringRef(err)};
     std::string exec_err;
+    if (spec.coverage) fs::remove(cov.profile);
     int rc = run_process(exe, {exe}, redirects, 60, &exec_err);
     std::string text = read_all(out) + read_all(err);
+    if (spec.coverage) {
+        llvm::raw_string_ostream rs(text);
+        std::string cerr;
+        if (!coverage_report(exe, cov.profile, cov.sources, rs, &cerr)) rs << "coverage report failed: " << cerr << "\n";
+    }
     bool ok = true;
     const char *kind = release ? "release" : "debug";
     if (rc != spec.exit_code) {
@@ -238,7 +251,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         if (o2_again) {
             // 自查：run/ 的用例按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
             if (category != "run") continue;
-            if (spec.sanitize != Sanitizer::none) continue; // 消毒器的用例查的是插桩后的程序，不做自查
+            if (spec.sanitize != Sanitizer::none || spec.coverage) continue; // 消毒器、覆盖率的用例查的是插桩后的程序，不做自查
             if (!spec.o2_skip.empty()) {
                 skipped++;
                 llvm::outs() << "skip " << rel << ": " << spec.o2_skip << "\n";

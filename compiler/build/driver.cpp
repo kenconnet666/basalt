@@ -414,17 +414,13 @@ bool Frontend::plan_c(const Toolchain &tc, llvm::raw_ostream &diag) {
 namespace {
 
 // 一个模块：生成 IR → 校验 → 优化 → 目标文件。每个线程自己的 LLVMContext 和 TargetMachine，HIR、源文件只读
-bool compile_module(const Frontend &fe, const BuildOptions &o, unsigned k, llvm::LLVMContext &ctx, std::unique_ptr<llvm::Module> &module,
-                    llvm::SmallVectorImpl<char> *obj, std::string &err) {
+bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOptions &co, unsigned k, llvm::LLVMContext &ctx,
+                    std::unique_ptr<llvm::Module> &module, llvm::SmallVectorImpl<char> *obj, std::string &err) {
     std::unique_ptr<llvm::TargetMachine> tm = make_target_machine(o.release, &err);
     if (!tm) {
         err = "error: no target machine: " + err + "\n";
         return false;
     }
-    CodegenOptions co;
-    co.release = o.release;
-    co.entry = o.entry;
-    co.sanitize = o.sanitize;
     module = emit_module(*fe.program, fe.sources, ctx, *tm, co, k);
     std::string verr;
     if (!verify_module(*module, &verr)) {
@@ -508,7 +504,7 @@ bool c_sources(const Toolchain &tc, const Frontend &fe, bool release, Sanitizer 
 
 } // namespace
 
-bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag) {
+bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::raw_ostream &diag, CoverageFiles *cov) {
     Frontend fe;
     fe.tc = &tc;
     fe.tests = o.entry != Entry::program;
@@ -552,15 +548,40 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         diag << "error: " << fe.root()->path << " has no 'pub fn main() void'\n";
         return false;
     }
-    // 一个模块一个目标文件，线程并行（模块少于两个时就在这个线程里）
+    // 测试构建的目标文件里多了测试：和普通构建的分开放；插桩的（消毒器、覆盖率）和不插桩的分开放
+    const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : "";
+    const char *san = o.sanitize == Sanitizer::address ? "_asan" : o.sanitize == Sanitizer::thread ? "_tsan" : "";
+    std::string kind = std::string(o.release ? "release" : "debug") + san + (o.coverage ? "_cov" : "") + suffix;
     size_t n = fe.program->modules.size();
+    CodegenOptions co;
+    co.release = o.release;
+    co.entry = o.entry;
+    co.sanitize = o.sanitize;
+    // --coverage：插计数的是用户自己的包的文件（不是 std、下载的包、C 头文件翻成的）；程序退出时计数写进 out_dir/coverage/<名字>.profraw
+    std::set<u32> cov_files;
+    if (o.coverage) {
+        for (size_t k = 0; k < n; k++) {
+            unsigned pk = fe.unit_package[k];
+            u32 file = fe.program->modules[k].file;
+            if ((int)pk != fe.std_package && !fe.packages[pk].external && !fe.c_files.count(file)) cov_files.insert(file);
+        }
+        co.coverage = &cov_files;
+        co.profile = coverage_path(path_join(o.out_dir, "coverage/" + fe.program->modules[0].prefix + suffix + ".profraw"));
+        fs::create_directories(path::parent_path(co.profile));
+        if (cov) {
+            cov->profile = co.profile;
+            cov->sources.clear();
+            for (u32 f : cov_files) cov->sources.push_back(coverage_path(fe.sources.get(f).path));
+        }
+    }
+    // 一个模块一个目标文件，线程并行（模块少于两个时就在这个线程里）
     std::vector<llvm::SmallVector<char, 0>> objs(n);
     std::vector<std::string> errs(n);
     std::vector<char> ok(n, 0);
     auto job = [&](unsigned k) {
         llvm::LLVMContext ctx;
         std::unique_ptr<llvm::Module> m;
-        ok[k] = compile_module(fe, o, k, ctx, m, &objs[k], errs[k]);
+        ok[k] = compile_module(fe, o, co, k, ctx, m, &objs[k], errs[k]);
     };
     if (n < 2) {
         job(0);
@@ -574,10 +595,6 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         if (!ok[k]) diag << errs[k], all_ok = false;
     if (!all_ok) return false;
 
-    // 测试构建的目标文件里多了测试：和普通构建的分开放
-    const char *suffix = o.entry == Entry::tests ? "_test" : o.entry == Entry::benches ? "_bench" : "";
-    const char *san = o.sanitize == Sanitizer::address ? "_asan" : o.sanitize == Sanitizer::thread ? "_tsan" : ""; // 插桩的和不插桩的分开放
-    std::string kind = std::string(o.release ? "release" : "debug") + san + suffix;
     std::vector<std::string> obj_paths;
     for (size_t k = 0; k < n; k++) {
         llvm::SmallString<256> p(o.out_dir);
@@ -612,6 +629,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         exe = o.exe;
     }
     if (const char *sf = sanitize_flag(o.sanitize)) link_args.push_back(sf); // clang 驱动链上消毒器的运行时
+    if (o.coverage) link_args.push_back("-fprofile-instr-generate");       // ……和覆盖率的 profile 运行时
     std::string link_output;
     if (!link_exe(tc, obj_paths, exe, &link_output, link_args)) {
         diag << "error: linking failed:\n" << link_output;
@@ -651,11 +669,14 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
     }
     if (what == "llvm") {
         if (!fe.check_all(llvm::errs()) || !fe.plan_c(tc, llvm::errs())) return 1;
+        CodegenOptions co;
+        co.release = o.release;
+        co.entry = o.entry;
         for (unsigned k = 0; k < fe.program->modules.size(); k++) {
             llvm::LLVMContext ctx;
             std::unique_ptr<llvm::Module> m;
             std::string err;
-            if (!compile_module(fe, o, k, ctx, m, nullptr, err)) {
+            if (!compile_module(fe, o, co, k, ctx, m, nullptr, err)) {
                 llvm::errs() << err;
                 return 1;
             }

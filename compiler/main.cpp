@@ -3,6 +3,7 @@
 //   basalt build <文件.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o 产物]   编出可执行文件
 //                （--deny-warnings：有警告就失败；消毒器：address 两个平台、thread 只在 Linux；run / test 也收）
 //   basalt test <文件.bsl> [--release] [-- 名字片段…] 跑测试块（build.md 第 3 节）
+//                run / test 加 --coverage：用户自己的包插覆盖率计数，跑完打印每个文件跑到的行、写 lcov（第八批）
 //   basalt bench <文件.bsl> [-- 名字片段…]       跑基准块（-O2）
 //   basalt add <链接> [名字]                       下载外部包、算哈希、写进 package.jsonc 的 deps
 //   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
@@ -11,6 +12,7 @@
 #include "build/driver.h"
 #include "test.h"
 
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/Program.h>
 
@@ -18,9 +20,9 @@ using namespace bs;
 
 static int usage() {
     llvm::errs() << "usage:\n"
-                    "  basalt run <file.bsl> [--release] [-- args...]\n"
+                    "  basalt run <file.bsl> [--release] [--coverage] [-- args...]\n"
                     "  basalt build <file.bsl> [--release] [--deny-warnings] [--sanitize=address|thread] [-o output]\n"
-                    "  basalt test <file.bsl> [--release] [--deny-warnings] [-- name-part...]\n"
+                    "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt add <url> [name]\n"
                     "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
@@ -74,6 +76,7 @@ int main(int argc, char **argv) {
             o.sanitize = Sanitizer::thread;
 #endif
         }
+        else if (a == "--coverage" && (cmd == "run" || cmd == "test")) o.coverage = true;
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;
@@ -86,16 +89,22 @@ int main(int argc, char **argv) {
     if (cmd == "bench") o.entry = Entry::benches, o.release = true;
     if (cmd == "build" || cmd == "run" || cmd == "test" || cmd == "bench") {
         std::string exe;
-        if (!build(tc, o, exe, llvm::errs())) return 1;
+        CoverageFiles cov;
+        if (!build(tc, o, exe, llvm::errs(), &cov)) return 1;
         if (cmd == "build") {
             llvm::outs() << exe << "\n"; // 产物的路径（脚本拿它接着用）
             return 0;
         }
+        if (o.coverage) llvm::sys::fs::remove(cov.profile); // 上一次的计数
         std::vector<StringRef> argv2 = {exe};
         for (const std::string &r : rest) argv2.push_back(r);
         std::string err;
         int rc = run_process(exe, argv2, {}, 0, &err);
         if (rc < 0) llvm::errs() << "error: running " << exe << " failed: " << err << "\n";
+        if (o.coverage && rc >= 0) {
+            llvm::outs().flush();
+            if (!coverage_report(exe, cov.profile, cov.sources, llvm::outs(), &err)) llvm::errs() << "error: " << err << "\n";
+        }
         return rc;
     }
     return usage();

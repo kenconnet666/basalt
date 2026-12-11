@@ -106,9 +106,9 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 
 | 能力 | LLVM 提供的 | 运行时（Windows / Linux） | basalt 怎么用 | 建议 |
 |---|---|---|---|---|
-| 源码覆盖率 | 前端写覆盖映射（`ProfileData/Coverage/CoverageMappingWriter`）+ InstrProfiling | `profile` / `profile` | `basalt test --coverage`：按 `.bsl` 的行和分支出报告，LSP 里标没跑到的行 | 做（测试那批） |
-| 地址消毒：越界、用后释放、泄漏 | AddressSanitizer（函数标 `sanitize_address`） | `asan`（动态库版）/ `asan` | `basalt test --sanitize=address`；std 的分配器调 `__asan_poison_memory_region` 标出空闲的块 | 做 |
-| 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `basalt test --sanitize=thread`（只在 Linux） | 做（线程那批） |
+| 源码覆盖率 | 前端写覆盖映射（`ProfileData/Coverage/CoverageMappingWriter`）+ InstrProfiling | `profile` / `profile` | `basalt run / test --coverage`：按 `.bsl` 的行出报告、写 lcov（LSP 标没跑到的行）；按分支的以后 | 做了（第八批，syntax.md 第 18 节） |
+| 地址消毒：越界、用后释放、泄漏 | AddressSanitizer（函数标 `sanitize_address`） | `asan`（动态库版）/ `asan` | `--sanitize=address`；`mem.Gpa` 消毒时全都找系统（改了做法：不手工标空闲的块） | 做了（第八批） |
+| 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `--sanitize=thread`（只在 Linux） | 做了（第八批） |
 | 实时消毒：标了实时的函数里分配、加锁就报 | RealtimeSanitizer | 没有 / `rtsan` | 查游戏帧循环、音频回调的卡顿来源 | 以后 |
 | 模糊测试 | SanitizerCoverage + libFuzzer | `fuzzer` / `fuzzer` | `fuzz "名字" \|data\| { … }` 测试块，`basalt fuzz` | 加 |
 | PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `basalt build --release --pgo` 两步走 | 以后 |
@@ -141,7 +141,10 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
      存档的补丁链接器会为补丁出 PDB。
    - 在跑的程序里要有 ORC 的执行端（`SimpleRemoteEPCServer` 或者整个进程内的 ORC），它在 libLLVM 里（llvm-mingw 只带 DLL）：开发档的程序得链上 74 MB 的 DLL。
    - 所以 JITLink 至多是 Linux 上的一个选项；倒向两个平台都用存档的补丁链接器，要不要再实测 Linux 上的链接时间和 lldb 的 JIT 登记等用户定。
-3. 覆盖率映射指向 `.bsl`；ASan 的动态运行时在 Windows 上跑 basalt 的程序。
+3. ~~覆盖率映射指向 `.bsl`；ASan 的动态运行时在 Windows 上跑 basalt 的程序~~：第八批做完，两个平台都通（syntax.md 第 18 节）。
+   踩到的：Windows 的 ASan 动态库又用 llvm-mingw 的 libc++ / libunwind，都拷到 exe 旁边；ASan 不拦 `_aligned_malloc`；
+   Triple 按位置解析、`x86_64-linux-gnu` 的 OS 成了 unknown，ASan 按通用的影子偏移插桩（要先 normalize）；
+   覆盖映射里一行的次数取这行上各区域的最大值、位置一样的区域相加，跳出以后的区域要从跳出那条语句的末尾算（同 clang 的间隙区域）。
 4. ~~C++ 互通~~：做过（生成转接层那版），之后用户把目标改成只经 C 接口 + 钩子，结论在第 6 节。
 5. 钩子的端到端验证（做 std 的钩子那批时）：一个直接调的 C++ 库（VMA 或 Jolt）经它自己的钩子接 `basalt_std.h` / `.hpp`，数分配走没走我们的分配器、作业跑没跑在进程的任务池上。
 

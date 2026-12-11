@@ -9,6 +9,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Target/TargetMachine.h>
 
+#include <set>
+
 namespace bs {
 
 // 生成的 C main 跑什么：程序的 main、测试表（basalt test）、基准表（basalt bench）
@@ -19,6 +21,10 @@ struct CodegenOptions {
     bool debug_info = true;  // 调试信息指向 .bsl
     Entry entry = Entry::program;
     Sanitizer sanitize = Sanitizer::none; // 定义的函数标 sanitize_address / sanitize_thread，管线末尾加对应的 pass
+    // --coverage：插覆盖率计数的源文件（Sources 的编号；用户自己的包，std 和下载的包不插），空指针是不插；
+    // profile 是程序退出时计数写到哪（.profraw，环境变量 LLVM_PROFILE_FILE 能改）
+    const std::set<u32> *coverage = nullptr;
+    std::string profile;
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp
@@ -27,6 +33,29 @@ struct CodegenOptions {
 // 用到的别的模块的声明成外部的；main 在它里面时加上 C 的 main 入口。只读 p 和 sources：不同的模块可以在不同的线程里生成
 std::unique_ptr<llvm::Module> emit_module(const hir::Program &p, const Sources &sources, llvm::LLVMContext &ctx, llvm::TargetMachine &tm,
                                           const CodegenOptions &o, unsigned module);
+
+// ---------------------------------------------------------------- coverage.cpp
+
+// 一个函数的覆盖率计数（emit_ir 插计数时记下）：第 counter 个计数管 file 里 [line1:col1, line2:col2) 这段代码。
+// 一个函数的区域可以在几个文件里（别的文件的 inline fn 贴进来的代码）；同一段代码在几个函数里都有时，报告里的次数是加起来的
+struct CoverageRegion {
+    u32 counter, file, line1, col1, line2, col2;
+};
+struct CoverageFunction {
+    std::string name; // 计数认的名字（LLVM 函数名）
+    u32 file = 0;     // 函数写在哪个文件里
+    u64 hash = 0;     // 按区域算的：和计数里的一样，改了代码对不上旧的计数
+    u32 counters = 0;
+    std::vector<CoverageRegion> regions;
+};
+// 覆盖映射里的文件名：绝对路径、斜杠统一成 /（写映射和出报告用同一个）
+std::string coverage_path(llvm::StringRef p);
+// 一个模块里插了计数的函数写成 LLVM 的覆盖映射（__llvm_covfun / __llvm_covmap）
+void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, const Sources &sources);
+// 跑完插了计数的程序：合并 profraw（旁边留 .profdata）、读 exe 里的映射，按行打印 files（coverage_path）的覆盖、
+// 没跑到的行，旁边写 .lcov（编辑器、LSP 标没跑到的行）
+bool coverage_report(const std::string &exe, const std::string &profraw, const std::vector<std::string> &files, llvm::raw_ostream &out,
+                     std::string *err);
 
 // ---------------------------------------------------------------- target.cpp
 

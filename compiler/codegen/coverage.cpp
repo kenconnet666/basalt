@@ -1,0 +1,221 @@
+// 覆盖率（--coverage，第八批；llvm.md 第 5 节、syntax.md 第 18 节）：
+// - 生成：emit_ir 在一段段代码前插 llvm.instrprof.increment、记下每个计数管的区域（哪些地方插见 emit_ir 的“覆盖率”一节）；
+//   这里把它们写成 LLVM 的覆盖映射：每个函数一条 __llvm_covfun、每个模块一条 __llvm_covmap（文件表）。格式见
+//   https://llvm.org/docs/CoverageMappingFormat.html，做法照 rustc 的 coverageinfo/mapgen（非 clang 的前端自己写映射）。
+//   计数的降级（InstrProfilingLoweringPass，target.cpp）和写 .profraw（compiler-rt 的 profile 运行时）同 clang 的 -fprofile-instr-generate
+// - 报告：跑完在进程里合并 .profraw（同 llvm-profdata merge）、读回可执行文件里的映射（同 llvm-cov），按行算：
+//   打印每个文件跑到的行数和没跑到的行，写 lcov 给编辑器、LSP 标没跑到的行
+#include "codegen/codegen.h"
+#include "cinterop/cinterop.h"
+
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/GlobalVariable.h>
+#include <llvm/ProfileData/Coverage/CoverageMapping.h>
+#include <llvm/ProfileData/Coverage/CoverageMappingWriter.h>
+#include <llvm/ProfileData/InstrProf.h>
+#include <llvm/ProfileData/InstrProfReader.h>
+#include <llvm/ProfileData/InstrProfWriter.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Format.h>
+#include <llvm/Support/FormatVariadic.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
+#include <llvm/Support/VirtualFileSystem.h>
+#include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
+
+#include <algorithm>
+#include <map>
+
+namespace bs {
+
+namespace cov = llvm::coverage;
+
+std::string coverage_path(llvm::StringRef p) {
+    llvm::SmallString<256> abs(p);
+    llvm::sys::fs::make_absolute(abs);
+    llvm::sys::path::remove_dots(abs, true);
+    std::string s(abs);
+    std::replace(s.begin(), s.end(), '\\', '/');
+    return s;
+}
+
+void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, const Sources &sources) {
+    if (fns.empty()) return; // 没有函数时不写文件表（llvm-cov 读到只有文件表的模块会报错，rustc 踩过：#133606）
+    llvm::LLVMContext &ctx = m.getContext();
+    llvm::Triple tt(m.getTargetTriple());
+    // 文件表：第一项是编译目录（相对路径按它算；我们写的都是绝对路径），后面是用到的源文件
+    std::vector<std::string> names;
+    llvm::SmallString<256> cwd;
+    llvm::sys::fs::current_path(cwd);
+    names.push_back(coverage_path(cwd));
+    std::map<u32, unsigned> ids;
+    auto add_file = [&](u32 file) {
+        if (ids.emplace(file, (unsigned)names.size()).second) names.push_back(coverage_path(sources.get(file).path));
+    };
+    for (const CoverageFunction &f : fns) {
+        add_file(f.file);
+        for (const CoverageRegion &r : f.regions) add_file(r.file);
+    }
+    std::string table;
+    {
+        llvm::raw_string_ostream os(table);
+        cov::CoverageFilenamesSectionWriter(names).write(os, /*Compress=*/false);
+    }
+    u64 table_hash = llvm::IndexedInstrProf::ComputeHash(table);
+    llvm::Type *i32 = llvm::Type::getInt32Ty(ctx), *i64 = llvm::Type::getInt64Ty(ctx);
+    std::string fun_section = llvm::getInstrProfSectionName(llvm::IPSK_covfun, tt.getObjectFormat());
+    std::vector<llvm::GlobalValue *> used;
+    for (const CoverageFunction &f : fns) {
+        // 函数自己的文件表（虚的文件编号 → 模块文件表的下标）：0 是函数写在的文件，后面是贴进来的代码所在的文件
+        std::vector<unsigned> files = {ids[f.file]};
+        std::map<u32, unsigned> local = {{f.file, 0}};
+        std::vector<cov::CounterMappingRegion> regions;
+        for (const CoverageRegion &r : f.regions) {
+            auto [it, fresh] = local.emplace(r.file, (unsigned)files.size());
+            if (fresh) files.push_back(ids[r.file]);
+            regions.push_back(cov::CounterMappingRegion::makeRegion(cov::Counter::getCounter(r.counter), it->second, r.line1, r.col1, r.line2, r.col2));
+        }
+        std::string mapping;
+        {
+            llvm::raw_string_ostream os(mapping);
+            cov::CoverageMappingWriter(files, {}, regions).write(os);
+        }
+        // 一条记录：函数名的哈希、映射的长度、函数的哈希（和计数里的一样）、文件表的哈希、映射（紧排，长度是 32 位）
+        u64 name_hash = llvm::IndexedInstrProf::ComputeHash(f.name);
+        llvm::Constant *rec = llvm::ConstantStruct::getAnon(
+            ctx,
+            {llvm::ConstantInt::get(i64, name_hash), llvm::ConstantInt::get(i32, mapping.size()), llvm::ConstantInt::get(i64, f.hash),
+             llvm::ConstantInt::get(i64, table_hash), llvm::ConstantDataArray::getString(ctx, mapping, false)},
+            /*Packed=*/true);
+        std::string var = llvm::formatv("__covrec_{0:X-}u", name_hash);
+        auto *gv = new llvm::GlobalVariable(m, rec->getType(), true, llvm::GlobalValue::LinkOnceODRLinkage, rec, var);
+        gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        gv->setSection(fun_section);
+        gv->setAlignment(llvm::Align(8));
+        if (tt.supportsCOMDAT()) gv->setComdat(m.getOrInsertComdat(var));
+        used.push_back(gv);
+    }
+    // 模块的文件表：四个 32 位（两个不用了、写 0）、文件表
+    llvm::Constant *header = llvm::ConstantStruct::getAnon(ctx, {llvm::ConstantInt::get(i32, 0), llvm::ConstantInt::get(i32, table.size()),
+                                                                 llvm::ConstantInt::get(i32, 0), llvm::ConstantInt::get(i32, cov::CovMapVersion::CurrentVersion)});
+    llvm::Constant *map = llvm::ConstantStruct::getAnon(ctx, {header, llvm::ConstantDataArray::getString(ctx, table, false)});
+    auto *gv = new llvm::GlobalVariable(m, map->getType(), true, llvm::GlobalValue::PrivateLinkage, map, llvm::getCoverageMappingVarName());
+    gv->setSection(llvm::getInstrProfSectionName(llvm::IPSK_covmap, tt.getObjectFormat()));
+    gv->setAlignment(llvm::Align(8));
+    used.push_back(gv);
+    llvm::appendToUsed(m, used); // 没人引用：不标的话优化器、链接器会删掉
+}
+
+namespace {
+
+// 算不算一行代码：空行、只有注释、只有括号和分隔符（`}`、`});`）的不算（它们落在哪个区域里只是碰巧）
+bool is_code_line(llvm::StringRef line) {
+    line = line.trim();
+    if (line.empty() || line.starts_with("//")) return false;
+    return line.find_first_not_of("{}()[];, \t") != llvm::StringRef::npos;
+}
+
+// 报告里的路径：在当前目录底下的写相对的
+std::string shown(llvm::StringRef abs) {
+    llvm::SmallString<256> cwd;
+    llvm::sys::fs::current_path(cwd);
+    std::string base = coverage_path(cwd) + "/";
+    return abs.starts_with(base) ? abs.substr(base.size()).str() : abs.str();
+}
+
+// 没跑到的行写成区间：9, 17-18
+std::string ranges(const std::vector<unsigned> &lines) {
+    std::string s;
+    for (size_t i = 0; i < lines.size();) {
+        size_t j = i;
+        while (j + 1 < lines.size() && lines[j + 1] == lines[j] + 1) j++;
+        if (!s.empty()) s += ", ";
+        s += std::to_string(lines[i]);
+        if (j > i) s += "-" + std::to_string(lines[j]);
+        i = j + 1;
+    }
+    return s;
+}
+
+} // namespace
+
+bool coverage_report(const std::string &exe, const std::string &profraw, const std::vector<std::string> &files, llvm::raw_ostream &out,
+                     std::string *err) {
+    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> vfs = llvm::vfs::getRealFileSystem();
+    // 合并：.profraw → 索引过的 .profdata（同 llvm-profdata merge；也留着给 llvm-cov 用）
+    auto reader = llvm::InstrProfReader::create(profraw, *vfs);
+    if (!reader) {
+        *err = "can't read the counts in " + profraw + " (did the program exit normally?): " + llvm::toString(reader.takeError());
+        return false;
+    }
+    llvm::InstrProfWriter writer(/*Sparse=*/true);
+    if (llvm::Error e = writer.mergeProfileKind((*reader)->getProfileKind())) {
+        *err = llvm::toString(std::move(e));
+        return false;
+    }
+    std::string warning;
+    for (llvm::NamedInstrProfRecord &r : **reader)
+        writer.addRecord(std::move(r), 1, [&](llvm::Error e) { warning = llvm::toString(std::move(e)); });
+    if ((*reader)->hasError()) {
+        *err = "bad counts in " + profraw + ": " + llvm::toString((*reader)->getError());
+        return false;
+    }
+    llvm::SmallString<256> profdata(profraw);
+    llvm::sys::path::replace_extension(profdata, ".profdata");
+    {
+        std::error_code ec;
+        llvm::raw_fd_ostream os(profdata, ec);
+        if (ec) {
+            *err = "can't write " + std::string(profdata) + ": " + ec.message();
+            return false;
+        }
+        if (llvm::Error e = writer.write(os)) {
+            *err = llvm::toString(std::move(e));
+            return false;
+        }
+    }
+    auto mapping = cov::CoverageMapping::load({exe}, profdata.str(), *vfs);
+    if (!mapping) {
+        *err = "can't read the coverage mapping in " + exe + ": " + llvm::toString(mapping.takeError());
+        return false;
+    }
+    // 按行：有区域落在这行的才算（isMapped）；跑过的次数是这行上各区域的最大值（同 llvm-cov）
+    llvm::SmallString<256> lcov_path(profraw);
+    llvm::sys::path::replace_extension(lcov_path, ".lcov");
+    std::string lcov;
+    unsigned all = 0, all_hit = 0;
+    for (const std::string &file : files) {
+        cov::CoverageData data = (*mapping)->getCoverageForFile(file);
+        auto buf = llvm::MemoryBuffer::getFile(file);
+        if (!buf) continue;
+        llvm::SmallVector<llvm::StringRef, 0> text;
+        (*buf)->getBuffer().split(text, '\n');
+        unsigned total = 0, hit = 0;
+        std::vector<unsigned> missed;
+        lcov += "TN:\nSF:" + file + "\n";
+        for (const cov::LineCoverageStats &s : cov::getLineCoverageStats(data)) {
+            unsigned line = s.getLine();
+            if (!s.isMapped() || line == 0 || line > text.size() || !is_code_line(text[line - 1])) continue;
+            total++;
+            if (s.getExecutionCount()) hit++;
+            else missed.push_back(line);
+            lcov += "DA:" + std::to_string(line) + "," + std::to_string(s.getExecutionCount()) + "\n";
+        }
+        lcov += "LF:" + std::to_string(total) + "\nLH:" + std::to_string(hit) + "\nend_of_record\n";
+        all += total, all_hit += hit;
+        out << "coverage: " << shown(file) << ": " << hit << " of " << total << " lines"
+            << llvm::format(" (%.1f%%)", total ? 100.0 * hit / total : 100.0);
+        if (!missed.empty()) out << "; not run: " << ranges(missed);
+        out << "\n";
+    }
+    if (files.size() > 1) out << "coverage: total " << all_hit << " of " << all << " lines" << llvm::format(" (%.1f%%)", all ? 100.0 * all_hit / all : 100.0) << "\n";
+    if (!write_file_atomic(std::string(lcov_path), llvm::ArrayRef<char>(lcov.data(), lcov.size()))) {
+        *err = "can't write " + std::string(lcov_path);
+        return false;
+    }
+    if (!warning.empty()) out << "coverage: note: " << warning << "\n";
+    return true;
+}
+
+} // namespace bs
