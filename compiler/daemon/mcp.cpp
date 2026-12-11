@@ -127,7 +127,7 @@ void tool_check(Call &c) {
     for (const Diag &d : a->fe->diags.all()) {
         if (!d.span.file || d.severity == Severity::note) continue;
         const SourceFile &f = a->fe->sources.get(d.span.file);
-        const char *sev = d.severity == Severity::error ? "error" : "warning";
+        const char *sev = d.severity == Severity::error ? "error" : d.severity == Severity::hint ? "hint" : "warning"; // 弱警告照实说
         c.line(c.where(f, d.span.begin) + ": " + sev + (d.code.empty() ? "" : "[" + d.code + "]") + ": " + d.message);
         for (const Diag &note : d.notes)
             if (note.span.file) c.line("  note: " + c.where(a->fe->sources.get(note.span.file), note.span.begin) + ": " + note.message);

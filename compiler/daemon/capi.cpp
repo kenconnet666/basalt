@@ -9,6 +9,7 @@
 #include "test.h"
 
 #include <llvm/Support/ConvertUTF.h>
+#include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
@@ -17,6 +18,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <set>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -69,6 +73,13 @@ std::string own_dir() {
 #endif
 }
 
+// 命令行一类的位置：1 起的行、按码点数的列
+llvm::json::Object where(const SourceFile &f, u32 offset) {
+    return llvm::json::Object{{"path", f.path}, {"line", f.line_of(offset)}, {"column", f.col_of(offset)}};
+}
+
+std::string trimmed_line(const SourceFile &f, u32 offset) { return f.line_text(f.line_of(offset)).trim().str(); }
+
 // path 在这次分析里的源文件（没有是空）
 const SourceFile *file_of(const bs_analysis *a, const char *path) {
     if (!a || !a->a || !path) return nullptr;
@@ -83,6 +94,8 @@ const char *bs_version(void) { return kVersion; }
 
 bs_session *bs_session_new(const char *home) {
     init_llvm(); // 库里没有 main：备注要生成代码，目标在这注册
+    static std::once_flag crash_once;                                        // 分析时编译器崩了（断言、空指针）只算这次分析崩了，
+    std::call_once(crash_once, [] { llvm::CrashRecoveryContext::Enable(); }); // 不拖垮载着库的进程（同 basalt lsp / mcp）
     auto *s = new bs_session;
     std::string dir = home ? std::string(home) : std::string();
     if (dir.empty())
@@ -160,6 +173,118 @@ char *bs_remarks(bs_session *s, const char *path) {
 }
 
 char *bs_semantic_legend(void) { return to_json(daemon::semantic_legend()); }
+
+char *bs_check(const bs_analysis *a) {
+    llvm::json::Array items;
+    unsigned errors = 0;
+    if (a && a->a && a->a->fe)
+        for (const Diag &d : a->a->fe->diags.all()) {
+            if (!d.span.file || d.severity == Severity::note) continue;
+            const SourceFile &f = a->a->fe->sources.get(d.span.file);
+            llvm::json::Object o = where(f, d.span.begin);
+            o["severity"] = d.severity == Severity::error ? "error" : d.severity == Severity::hint ? "hint" : "warning";
+            o["code"] = d.code;
+            o["message"] = d.message;
+            llvm::json::Array notes, fixes;
+            for (const Diag &n : d.notes) {
+                if (!n.span.file) continue;
+                llvm::json::Object no = where(a->a->fe->sources.get(n.span.file), n.span.begin);
+                no["message"] = n.message;
+                notes.push_back(std::move(no));
+            }
+            for (const Fix &fx : d.fixes) fixes.push_back(fx.title);
+            o["notes"] = std::move(notes);
+            o["fixes"] = std::move(fixes);
+            items.push_back(std::move(o));
+            if (d.severity == Severity::error) errors++;
+        }
+    return to_json(llvm::json::Object{{"errors", errors}, {"items", std::move(items)}});
+}
+
+char *bs_declaration(const bs_analysis *a, const char *path, int line, int character) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return dup("null");
+    u32 at = daemon::offset_of(*f, line, character);
+    std::optional<Span> decl = daemon::decl_at(*a->a, *f, at);
+    if (!decl) return dup("null");
+    const SourceFile &df = a->a->fe->sources.get(decl->file);
+    const CodeIndex::Ref *r = daemon::ref_at(*a->a, *f, at);
+    std::string detail = r ? r->detail : "";
+    for (const CodeIndex::Ref &x : a->a->index.refs) // 在声明上：拿用到它的那些里的说法
+        if (detail.empty() && x.decl.file == decl->file && x.decl.begin == decl->begin) detail = x.detail;
+    u32 b = at, e = at; // 光标上的名字（文档里按名字找 @param 这些）
+    auto ident = [&](char ch) { return llvm::isAlnum(ch) || ch == '_'; };
+    while (b > 0 && ident(f->text[b - 1])) b--;
+    while (e < f->text.size() && ident(f->text[e])) e++;
+    llvm::json::Object o = where(df, decl->begin);
+    o["detail"] = detail;
+    o["source"] = trimmed_line(df, decl->begin);
+    o["doc"] = daemon::doc_of(*a->a, *decl, r ? r->kind : SymbolKind::function, StringRef(f->text).slice(b, e));
+    return to_json(std::move(o));
+}
+
+char *bs_uses(const bs_analysis *a, const char *path, int line, int character) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return dup("null");
+    std::optional<Span> decl = daemon::decl_at(*a->a, *f, daemon::offset_of(*f, line, character));
+    if (!decl) return dup("null");
+    const SourceFile &df = a->a->fe->sources.get(decl->file);
+    llvm::json::Object d = where(df, decl->begin);
+    d["source"] = trimmed_line(df, decl->begin);
+    llvm::json::Array uses;
+    std::set<std::pair<u32, u32>> seen{{decl->file, decl->begin}};
+    for (const CodeIndex::Ref &r : a->a->index.refs)
+        if (r.decl.file == decl->file && r.decl.begin == decl->begin && seen.insert({r.use.file, r.use.begin}).second) {
+            const SourceFile &uf = a->a->fe->sources.get(r.use.file);
+            llvm::json::Object u = where(uf, r.use.begin);
+            u["source"] = trimmed_line(uf, r.use.begin);
+            uses.push_back(std::move(u));
+        }
+    return to_json(llvm::json::Object{{"declaration", std::move(d)}, {"uses", std::move(uses)}});
+}
+
+char *bs_line_names(const bs_analysis *a, const char *path, int first_line, int last_line) {
+    const SourceFile *f = file_of(a, path);
+    llvm::json::Array hints, refs;
+    if (f) {
+        auto in = [&](u32 off) {
+            u32 l = f->line_of(off);
+            return (int)l >= first_line && (int)l <= last_line;
+        };
+        for (const CodeIndex::Hint &h : a->a->index.hints) // 没写类型的变量、捕获推出来的：名字接上 ": T"
+            if (h.at.file == f->id && in(h.at.begin)) {
+                u32 b = h.at.begin;
+                while (b > 0 && (llvm::isAlnum(f->text[b - 1]) || f->text[b - 1] == '_')) b--;
+                hints.push_back(llvm::json::Object{{"line", f->line_of(h.at.begin)}, {"text", f->text.substr(b, h.at.begin - b) + h.label}});
+            }
+        for (const CodeIndex::Ref &r : a->a->index.refs)
+            if (r.use.file == f->id && in(r.use.begin)) refs.push_back(llvm::json::Object{{"line", f->line_of(r.use.begin)}, {"detail", r.detail}});
+    }
+    return to_json(llvm::json::Object{{"hints", std::move(hints)}, {"refs", std::move(refs)}});
+}
+
+char *bs_rename_edits(const bs_analysis *a, const char *path, int line, int character, const char *new_name) {
+    const SourceFile *f = file_of(a, path);
+    if (!f) return to_json(llvm::json::Object{{"error", "the file isn't part of this analysis"}});
+    std::string why;
+    std::optional<std::vector<daemon::RenameEdit>> edits = daemon::rename_edits(*a->a, *f, daemon::offset_of(*f, line, character), new_name ? new_name : "", &why);
+    if (!edits) return to_json(llvm::json::Object{{"error", why.empty() ? std::string("can't rename this") : why}});
+    std::map<u32, std::vector<const daemon::RenameEdit *>> by_file; // 按文件分好（文件按读进来的先后）
+    for (const daemon::RenameEdit &e : *edits) by_file[e.at.file].push_back(&e);
+    llvm::json::Array out;
+    for (auto &[id, list] : by_file) {
+        const SourceFile &sf = a->a->fe->sources.get(id);
+        for (const daemon::RenameEdit *e : list) {
+            llvm::json::Object o = where(sf, e->at.begin);
+            o["source"] = trimmed_line(sf, e->at.begin);
+            o["begin"] = e->at.begin;
+            o["end"] = e->at.end;
+            o["text"] = e->text;
+            out.push_back(std::move(o));
+        }
+    }
+    return to_json(llvm::json::Object{{"edits", std::move(out)}});
+}
 
 char *bs_signature_help(const bs_analysis *a, const char *path, const char *text, int line, int character) {
     const SourceFile *f = file_of(a, path);
@@ -282,6 +407,17 @@ TEST("C 接口：会话、没存盘的文件、分析、诊断、悬停、跳转
     char *rm = bs_remarks(s, file.c_str()); // 有错编不过：没有备注
     CHECK(StringRef(rm) == "{}");
     bs_free(rm);
+    char *chk = bs_check(a); // 先后照报出来的、带上能自动改的
+    CHECK(StringRef(chk).contains("\"errors\":1") && StringRef(chk).contains("\"line\":4") && StringRef(chk).contains("undefined_name"));
+    char *decl = bs_declaration(a, file.c_str(), 3, 15); // answer：声明在第 1 行
+    CHECK(StringRef(decl).contains("\"line\":1") && StringRef(decl).contains("answer: u32") && StringRef(decl).contains("\"source\":\"const answer: u32 = 42;\""));
+    char *uses = bs_uses(a, file.c_str(), 0, 7);
+    CHECK(StringRef(uses).contains("\"declaration\"") && StringRef(uses).contains("\"line\":4"));
+    char *names = bs_line_names(a, file.c_str(), 4, 4);
+    CHECK(StringRef(names).contains("answer: u32"));
+    char *ren = bs_rename_edits(a, file.c_str(), 0, 7, "reply");
+    CHECK(StringRef(ren).contains("\"begin\":6") && StringRef(ren).contains("\"text\":\"reply\""));
+    for (char *p : {chk, decl, uses, names, ren}) bs_free(p);
     char *leg = bs_semantic_legend();
     CHECK(StringRef(leg).contains("tokenTypes"));
     char *pr = bs_prepare_rename(a, file.c_str(), 0, 7);

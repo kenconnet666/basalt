@@ -118,13 +118,23 @@ pub const Reader = struct {
     }
 };
 
-// 写一条：按分帧加上头或者换行，再 flush（对面等着这一条：标准输出接到管道时 C 的 stdio 整块缓冲）
+// 写一条：按分帧加上头或者换行，再 flush（对面等着这一条：标准输出接到管道时 C 的 stdio 整块缓冲）。
+// 一行一条时正文里的换行（\r、\n）写成空格：合法的 JSON 里它们只能是记号之间的空白（字符串里的要转义），换掉意思不变，
+// 正文怎么拼出来的（多行的字面量、别人给的 Raw）都不会把一条拆成几行
 pub fn write(w: io.Writer, framing: Framing, body: []const u8) io.Error!void {
     if (framing == .content_length) {
         try w.print($"Content-Length: {body.len}\r\n\r\n");
         try w.write(body);
     } else {
-        try w.write(body);
+        var from: usize = 0;
+        for (body, 0..) |c, i| {
+            if (c == '\n' or c == '\r') {
+                try w.write(body[from..i]);
+                try w.write(" ");
+                from = i + 1;
+            }
+        }
+        try w.write(body[from..]);
         try w.write("\n");
     }
     return w.flush();
@@ -190,7 +200,7 @@ test "坏的头、太大、读到一半就完了" {
     try #expect_error(error.end_of_stream, r3.next(a, .content_length));
 }
 
-test "写：两种分帧再读回来" {
+test "写：两种分帧再读回来；一行一条时正文里的换行写成空格" {
     const a = testing.allocator();
     var buf: List(u8) = .{};
     defer buf.deinit(a);
@@ -202,4 +212,16 @@ test "写：两种分帧再读回来" {
     defer r.deinit(a);
     try #expect(((try r.next(a, .content_length)) orelse "") == "{\"id\":1}");
     try #expect(((try r.next(a, .content_length)) orelse "") == "{\"id\":2}");
+
+    // 一行一条：正文里的换行写成空格，还是一条
+    var lines: List(u8) = .{};
+    defer lines.deinit(a);
+    var lw = io.ListWriter{ .list = &lines, .a = a };
+    try write(lw.writer(), .newline, "{\"a\":\r\n 1,\n\"b\":2}");
+    try write(lw.writer(), .newline, "{\"id\":3}");
+    var src2 = io.BytesReader.init(lines.items);
+    var r2 = Reader{ .r = src2.reader() };
+    defer r2.deinit(a);
+    try #expect(((try r2.next(a, .newline)) orelse "") == "{\"a\":   1, \"b\":2}");
+    try #expect(((try r2.next(a, .newline)) orelse "") == "{\"id\":3}");
 }

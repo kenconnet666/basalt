@@ -52,6 +52,20 @@ BASALT_API char *bs_document_symbols(const bs_analysis *a, const char *path);
 BASALT_API char *bs_semantic_tokens(const bs_analysis *a, const char *path);
 /* 推出来的类型（没写类型的变量、捕获）：第 first_line～last_line 行（从 0 数，含两头）的 LSP InlayHint[] */
 BASALT_API char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int last_line);
+/* 下面几个给命令行一类的外壳（MCP 的工具）：位置是 1 起的行、按码点数的列（同 basalt check 的输出），路径是分析里的样子 */
+/* 诊断按报出来的先后：{"errors": 错误数, "items": [{path, line, column, severity: "error"|"warning"|"hint", code, message,
+   notes: [{path, line, column, message}], fixes: ["改法的说明"]}]} */
+BASALT_API char *bs_check(const bs_analysis *a);
+/* 光标上的名字的声明：{path, line, column, detail（悬停显示的那行）, source（声明那一行，去掉两头空白）, doc}；不是认出来的名字是 null */
+BASALT_API char *bs_declaration(const bs_analysis *a, const char *path, int line, int character);
+/* 光标上的名字的声明和用到它的地方（同一处一次）：{declaration: {path, line, column, source}, uses: [{path, line, column, source}]}；
+   不是认出来的名字是 null */
+BASALT_API char *bs_uses(const bs_analysis *a, const char *path, int line, int character);
+/* 第 first_line～last_line 行（1 起，含两头）推出来的类型和名字：{hints: [{line, text: "x: u32"}], refs: [{line, detail}]}（索引里的先后） */
+BASALT_API char *bs_line_names(const bs_analysis *a, const char *path, int first_line, int last_line);
+/* 改名要改的地方（声明在前，按文件分好）：{edits: [{path, line, column, source, begin, end, text}]}，begin / end 是字节偏移；
+   改不了是 {"error": "为什么"} */
+BASALT_API char *bs_rename_edits(const bs_analysis *a, const char *path, int line, int character, const char *new_name);
 /* 优化备注：把 path 当入口按 release 档编一遍（读磁盘上的文件，测试块也算），向量化了、没做成的优化记成提示：
    {路径: Diagnostic[]}（只有带备注的文件）；要会话的工具链，没有时是 {}。慢（整个程序的 O2），存盘时在后台调 */
 BASALT_API char *bs_remarks(bs_session *s, const char *path);

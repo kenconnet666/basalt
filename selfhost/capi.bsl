@@ -41,6 +41,11 @@ pub const Compiler = struct {
     document_symbols_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
     completion_fn: PosFn,
     remarks_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
+    check_fn: *fn (*anyopaque) ?[*:0]u8,
+    declaration_fn: PosFn,
+    uses_fn: PosFn,
+    line_names_fn: *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8,
+    rename_edits_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8,
     inlay_hints_fn: *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8,
     rename_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8,
     prepare_rename_fn: PosFn,
@@ -79,6 +84,11 @@ pub const Compiler = struct {
             .document_symbols_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_document_symbols"),
             .completion_fn = try need(&lib, PosFn, "bs_completion"),
             .remarks_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_remarks"),
+            .check_fn = try need(&lib, *fn (*anyopaque) ?[*:0]u8, "bs_check"),
+            .declaration_fn = try need(&lib, PosFn, "bs_declaration"),
+            .uses_fn = try need(&lib, PosFn, "bs_uses"),
+            .line_names_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8, "bs_line_names"),
+            .rename_edits_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8, "bs_rename_edits"),
             .inlay_hints_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8, "bs_inlay_hints"),
             .rename_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8, "bs_rename"),
             .prepare_rename_fn = try need(&lib, PosFn, "bs_prepare_rename"),
@@ -245,6 +255,39 @@ pub const Analysis = struct {
         const zn = c.dupe_z(a, new_name) catch return error.out_of_memory;
         defer c.free_z(a, zn);
         return self.cc.take_json(a, self.cc.rename_fn(self.h, zp.ptr, line, character, zn.ptr));
+    }
+
+    // 下面几个给 MCP 的工具：1 起的行、按码点数的列（同 basalt check），结构见 include/basalt.h
+
+    // 诊断按报出来的先后：{errors, items: [{path, line, column, severity, code, message, notes, fixes}]}
+    pub fn check(self: *const Analysis, a: mem.Allocator) Error![]u8 {
+        return self.cc.take_json(a, self.cc.check_fn(self.h));
+    }
+
+    // 光标上的名字的声明：{path, line, column, detail, source, doc}；不是认出来的名字是 null
+    pub fn declaration(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32) Error![]u8 {
+        return self.at(a, self.cc.declaration_fn, path, line, character);
+    }
+
+    // 声明和用到它的地方：{declaration: {path, line, column, source}, uses: [...]}；不是认出来的名字是 null
+    pub fn uses(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32) Error![]u8 {
+        return self.at(a, self.cc.uses_fn, path, line, character);
+    }
+
+    // 第 first～last 行（1 起）推出来的类型和名字：{hints: [{line, text}], refs: [{line, detail}]}
+    pub fn line_names(self: *const Analysis, a: mem.Allocator, path: []const u8, first: i32, last: i32) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.line_names_fn(self.h, zp.ptr, first, last));
+    }
+
+    // 改名要改的地方：{edits: [{path, line, column, source, begin, end, text}]}（字节偏移）；改不了是 {"error": "为什么"}
+    pub fn rename_edits(self: *const Analysis, a: mem.Allocator, path: []const u8, line: i32, character: i32, new_name: []const u8) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        const zn = c.dupe_z(a, new_name) catch return error.out_of_memory;
+        defer c.free_z(a, zn);
+        return self.cc.take_json(a, self.cc.rename_edits_fn(self.h, zp.ptr, line, character, zn.ptr));
     }
 
     // 光标上的名字能不能改：{"range", "placeholder"}；不能是 {"error": "为什么"}

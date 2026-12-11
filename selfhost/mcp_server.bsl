@@ -1,10 +1,11 @@
 //*
-用 basalt 写的 basalt 的 MCP 服务器（给 AI 代理的工具；名字、参数、输出照 C++ 版的 compiler/daemon/mcp.cpp）：
-- check / definition / references / symbols 经编译器的 C 接口（capi.bsl），它给的 LSP JSON 改写成一行一条的文字；
-  C 接口只给 LSP 的那几样：definition 给声明的位置、那一行和悬停的说明（类型、文档注释都在悬停里）；
-- build / run / test / explain / format / fix 起库旁边的 basalt 可执行文件，输出原样回（限时 120 s：编译加运行，
-  到时间连它起的进程一起结束）；
-- types（一行行带上推出来的类型）、rename（改名、写回文件；dry_run 只列出来）经 C 接口的 bs_inlay_hints / bs_rename。
+用 basalt 写的 basalt 的 MCP 服务器（给 AI 代理的工具）：工具的名字、描述、参数照 C++ 版的 compiler/daemon/mcp.cpp（tool_list 是从它的
+tools/list 生成的），输出也一样（对照过：同样的调用两边回的文字一样；不一样的只有 run，见下）。
+- check / definition / references / types / rename 经编译器的 C 接口（capi.bsl）的 bs_check、bs_declaration、bs_uses、bs_line_names、
+  bs_rename_edits：给的是结构化的结果（1 起的行、按码点数的列、声明那一行……），这里只排成一行一条的文字；symbols 用 LSP 的大纲；
+- build / run / test / explain / format / fix 起库旁边的 basalt 可执行文件，输出一行一行收（限时 120 s：编译加运行，到时间连它起的进程
+  一起结束；C++ 版在进程里编、只给运行限时 30 s，标准输出和标准错误交错在一起——run 的描述照这里的实际写了）。
+输出同 C++ 版：最多 200 行、24 KiB，多的说一声还有几行；出错的那一行加上去、结果标成 isError。
 文件相对服务器的当前目录也行；显示时在当前目录下面的写成相对的。一次调用分析一次（以磁盘上的为准）；
 调用并发地来，会话一把锁（C 接口的会话不能几个线程同时用），分析的结果各查各的。
 *//
@@ -15,8 +16,7 @@ import std.core.mem;
 import std.core.json;
 import std.core.fmt;
 import std.core.time;
-import std.core.collections.{HashMap, List};
-import std.lsp;
+import std.core.collections.List;
 import std.mcp;
 import .capi;
 
@@ -50,217 +50,184 @@ pub const Tools = struct {
     }
 
     pub fn call_tool(self: *Tools, call: *mcp.Call) void {
+        var out = Lines{ .a = call.arena() };
         const n = call.name;
         if (n == "check") {
-            self.check(call);
+            self.check(call, &out);
         } else if (n == "definition" or n == "references") {
-            self.lookup(call);
+            self.lookup(call, &out);
         } else if (n == "symbols") {
-            self.symbols(call);
+            self.symbols(call, &out);
         } else if (n == "types") {
-            self.types(call);
+            self.types(call, &out);
         } else if (n == "rename") {
-            self.rename(call);
+            self.rename(call, &out);
         } else {
-            self.delegate(call);
+            self.delegate(call, &out);
         }
+        if (out.failed) call.fail(out.text()) else call.text(out.text());
     }
 
     // ------------------------------------------------------------ 经 C 接口的
 
-    fn check(self: *Tools, call: *mcp.Call) void {
+    fn check(self: *Tools, call: *mcp.Call, out: *Lines) void {
         const args = call.args(FileArgs) orelse return;
-        var o = self.open(call, args.file) orelse return;
+        var o = self.open(call, out, args.file) orelse return;
         defer o.deinit();
         const a = call.arena();
-        const v = parsed(a, o.an.diagnostics(a)) orelse {
-            call.fail("error: the compiler library gave no diagnostics");
-            return;
-        };
-        var out = Lines{ .a = a };
-        var errors = false;
-        if (v == .object) {
-            for (v.object) |m| {
-                if (m.value != .array) continue;
-                for (m.value.array) |d| {
-                    const sev = int_of(d.get("severity"));
-                    if (sev == 1) errors = true;
-                    const what: []const u8 = if (sev == 1) "error" else if (sev == 2) "warning" else if (sev == 3) "info" else "hint";
-                    const code = str_of(d.get("code"));
-                    const tag = if (code.len > 0) fmt.alloc_print(a, $"{what}[{code}]") catch what else what;
-                    out.add($"{self.where(a, m.key, field(d.get("range"), "start"))}: {tag}: {str_of(d.get("message"))}");
-                    if (d.get("relatedInformation")) |rel| {
-                        if (rel == .array) {
-                            for (rel.array) |r| {
-                                const loc = r.get("location");
-                                const path = lsp.uri_to_path(a, str_of(field(loc, "uri"))) catch continue;
-                                out.add($"  note: {self.where(a, path, field(field(loc, "range"), "start"))}: {str_of(r.get("message"))}");
-                            }
-                        }
-                    }
-                }
+        const v = parsed(a, o.an.check(a)) orelse {
+                out.fail($"error: the compiler library gave no diagnostics");
+                return;
+            };
+        for (list_of(v.get("items"))) |d| {
+            const code = str_of(d.get("code"));
+            const sev = str_of(d.get("severity"));
+            if (code.len > 0) {
+                out.add($"{self.where(a, d)}: {sev}[{code}]: {str_of(d.get("message"))}");
+            } else {
+                out.add($"{self.where(a, d)}: {sev}: {str_of(d.get("message"))}");
             }
+            for (list_of(d.get("notes"))) |n| out.add($"  note: {self.where(a, n)}: {str_of(n.get("message"))}");
+            for (list_of(d.get("fixes"))) |f| out.add($"  fix: {str_of(f)} (basalt fix applies it)");
         }
-        if (out.count == 0) out.add($"no problems in {self.shown(a, o.path)} and what it imports");
-        if (errors) call.fail(out.text()) else call.text(out.text());
+        if (list_of(v.get("items")).len == 0) out.add($"no problems in {self.shown(a, o.path)} and what it imports");
+        out.failed = int_of(v.get("errors")) > 0;
     }
 
-    // definition：声明的位置、那一行、悬停的说明；references：声明和每一处用到的地方
-    fn lookup(self: *Tools, call: *mcp.Call) void {
+    // definition：声明的位置和它的说法、声明那一行、文档；references：声明（标出来）和每一处用到的地方
+    fn lookup(self: *Tools, call: *mcp.Call, out: *Lines) void {
         const args = call.args(NameArgs) orelse return;
-        var o = self.open(call, args.file) orelse return;
+        var o = self.open(call, out, args.file) orelse return;
         defer o.deinit();
         const a = call.arena();
-        const pos = name_at(o.text, args) orelse {
-            call.fail(fmt.alloc_print(a, $"error: no '{args.name}' on line {args.line} of {args.file}") catch "error: no such name on that line");
-            return;
-        };
-        var src = Sources{ .a = a, .fs = self.fs };
-        var out = Lines{ .a = a };
+        const pos = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse return;
         if (call.name == "definition") {
-            const v = parsed(a, o.an.definition(a, o.path, pos.line, pos.character));
-            const loc = first_location(v) orelse {
-                call.fail(fmt.alloc_print(a, $"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)") catch "error: not a resolved name");
+            const d = parsed(a, o.an.declaration(a, o.path, pos.line, pos.character)) orelse {
+                out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
                 return;
             };
-            const path = lsp.uri_to_path(a, str_of(loc.get("uri"))) catch {
-                call.fail("error: out of memory");
-                return;
-            };
-            const start = field(loc.get("range"), "start");
-            out.add($"{self.where(a, path, start)}");
-            out.add($"    {src.line(path, int_of(field(start, "line")))}");
-            if (parsed(a, o.an.hover(a, o.path, pos.line, pos.character))) |h| {
-                const doc = str_of(field(h.get("contents"), "value"));
-                var rest: []const u8 = doc;
-                while (rest.len > 0) {
-                    const cut = index_of(rest, '\n') orelse rest.len;
-                    const l = rest[0..cut];
-                    if (!(l.len >= 3 and l[0] == '`' and l[1] == '`' and l[2] == '`')) out.add($"    | {l}"); // 代码块的围栏不要
-                    rest = if (cut < rest.len) rest[cut + 1 ..] else rest[rest.len..];
-                }
+            out.add($"{self.where(a, d)}: {str_of(d.get("detail"))}");
+            out.add($"    {str_of(d.get("source"))}");
+            var rest = trim_end(str_of(d.get("doc")));
+            while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
+                const cut = index_of(rest, '\n') orelse rest.len;
+                out.add($"    | {rest[0..cut]}");
+                rest = if (cut < rest.len) rest[cut + 1 ..] else rest[rest.len..];
             }
         } else {
-            const v = parsed(a, o.an.references(a, o.path, pos.line, pos.character, true));
-            if (v) |list| {
-                if (list == .array) {
-                    for (list.array) |loc| {
-                        const path = lsp.uri_to_path(a, str_of(loc.get("uri"))) catch continue;
-                        const start = field(loc.get("range"), "start");
-                        out.add($"{self.where(a, path, start)}: {src.line(path, int_of(field(start, "line")))}");
-                    }
-                }
-            }
-            if (out.count == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
+            const u = parsed(a, o.an.uses(a, o.path, pos.line, pos.character)) orelse {
+                out.fail($"error: '{args.name}' there isn't a name the checker resolved");
+                return;
+            };
+            const d = u.get("declaration") orelse {
+                out.fail($"error: '{args.name}' there isn't a name the checker resolved");
+                return;
+            };
+            out.add($"{self.where(a, d)}: (declaration) {str_of(d.get("source"))}");
+            const uses = list_of(u.get("uses"));
+            for (uses) |x| out.add($"{self.where(a, x)}: {str_of(x.get("source"))}");
+            if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
         }
-        call.text(out.text());
     }
 
-    fn symbols(self: *Tools, call: *mcp.Call) void {
+    fn symbols(self: *Tools, call: *mcp.Call, out: *Lines) void {
         const args = call.args(FileArgs) orelse return;
-        var o = self.open(call, args.file) orelse return;
+        var o = self.open(call, out, args.file) orelse return;
         defer o.deinit();
         const a = call.arena();
-        var out = Lines{ .a = a };
-        if (parsed(a, o.an.document_symbols(a, o.path))) |v| {
-            if (v == .array) walk_symbols(&out, v.array, 0);
-        }
-        if (out.count == 0) out.add($"(no declarations)");
-        call.text(out.text());
+        if (parsed(a, o.an.document_symbols(a, o.path))) |v| walk_symbols(out, list_of(v), 0);
     }
 
-    // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样、下面是这行上没写类型的名字推出来的类型
-    fn types(self: *Tools, call: *mcp.Call) void {
+    // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
+    fn types(self: *Tools, call: *mcp.Call, out: *Lines) void {
         const args = call.args(TypesArgs) orelse return;
-        var o = self.open(call, args.file) orelse return;
+        var o = self.open(call, out, args.file) orelse return;
         defer o.deinit();
         const a = call.arena();
-        if (args.line < 1) {
-            call.fail("error: 'line' is 1-based");
+        const lines = line_count(o.text);
+        if (args.line < 1 or args.line > lines) {
+            out.fail($"error: 'line' is outside the file");
             return;
         }
-        const last = #min(args.end_line orelse args.line, args.line + 99);
-        const hints = parsed(a, o.an.inlay_hints(a, o.path, (args.line - 1) as i32, (last - 1) as i32));
-        var out = Lines{ .a = a };
+        const last = #min(#min(args.end_line orelse args.line, lines), args.line + 99);
+        const v = parsed(a, o.an.line_names(a, o.path, args.line as i32, last as i32));
+        const hints = list_of(field(v, "hints"));
+        const refs = list_of(field(v, "refs"));
         var n = args.line;
         while (n <= last) : (n += 1) {
-            const text = line_of(o.text, n - 1) orelse break;
-            out.add($"{n}: {text}");
-            var names = Lines{ .a = a };
-            if (hints) |hs| {
-                if (hs == .array) {
-                    for (hs.array) |h| {
-                        const pos = h.get("position");
-                        if (int_of(field(pos, "line")) != n - 1) continue;
-                        const ch = int_of(field(pos, "character")) as usize;
-                        const label = str_of(h.get("label"));
-                        const at = byte_of(text, ch);
-                        var b = at;
-                        while (b > 0 and ident(text[b - 1])) b -= 1;
-                        names.add($"{text[b..at]}{label}");
-                    }
-                }
+            out.add($"{n}: {line_of(o.text, n - 1) orelse ""}");
+            var names = Joined{ .a = a };
+            for (hints) |h| {
+                if (int_of(h.get("line")) == n) names.add(str_of(h.get("text")));
             }
-            if (names.count > 0) out.add($"    {join_lines(a, names.text())}");
+            for (refs) |r| {
+                if (int_of(r.get("line")) == n) names.add(str_of(r.get("detail")));
+            }
+            if (names.text.items.len > 0) out.add($"    {names.text.items}");
         }
-        call.text(out.text());
     }
 
-    // 改名：一个名字和用到它的地方都改成 new_name，写回文件（dry_run 只列出来）
-    fn rename(self: *Tools, call: *mcp.Call) void {
+    // 改名：一个名字和用到它的地方都改成 new_name（一个文件一段，列出每一处），写回文件；dry_run 只列出来
+    fn rename(self: *Tools, call: *mcp.Call, out: *Lines) void {
         const args = call.args(RenameArgs) orelse return;
-        var o = self.open(call, args.file) orelse return;
+        var o = self.open(call, out, args.file) orelse return;
         defer o.deinit();
         const a = call.arena();
-        const at = name_at(o.text, .{ .file = args.file, .line = args.line, .name = args.name, .column = args.column }) orelse {
-            call.fail(fmt.alloc_print(a, $"error: no '{args.name}' on line {args.line} of {args.file}") catch "error: no such name on that line");
-            return;
-        };
-        const v = parsed(a, o.an.rename(a, o.path, at.line, at.character, args.new_name)) orelse {
-            call.fail("error: the compiler library gave nothing");
+        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse return;
+        const v = parsed(a, o.an.rename_edits(a, o.path, at.line, at.character, args.new_name)) orelse {
+            out.fail($"error: the compiler library gave nothing");
             return;
         };
         if (v.get("error")) |why| {
-            call.fail(fmt.alloc_print(a, $"error: {str_of(why)}") catch "error: can't rename this");
+            out.fail($"error: can't rename: {str_of(why)}");
             return;
         }
-        const changes = v.get("changes") orelse {
-            call.fail("error: nothing to change");
-            return;
-        };
-        if (changes != .object) return;
-        var out = Lines{ .a = a };
-        var total: usize = 0;
-        for (changes.object) |m| {
-            const path = lsp.uri_to_path(a, m.key) catch continue;
-            if (m.value != .array) continue;
-            const edits = m.value.array;
-            total += edits.len;
-            if (args.dry_run) {
-                for (edits) |e| out.add($"{self.where(a, path, field(e.get("range"), "start"))}");
-                continue;
+        const edits = list_of(v.get("edits"));
+        var i: usize = 0;
+        while (i < edits.len) {
+            const path = str_of(edits[i].get("path"));
+            var j = i;
+            while (j < edits.len and str_of(edits[j].get("path")) == path) : (j += 1) out.add($"{self.where(a, edits[j])}: {str_of(edits[j].get("source"))}");
+            if (!args.dry_run and !self.write_edits(a, path, edits[i..j])) out.fail($"error: can't write {self.shown(a, path)}");
+            i = j;
+        }
+        if (args.dry_run) {
+            out.add($"would rename {edits.len} place(s) to '{args.new_name}'");
+        } else {
+            out.add($"renamed {edits.len} place(s) to '{args.new_name}'");
+        }
+    }
+
+    // 一个文件的改动（begin / end 是字节偏移）从后往前套上、写回；读写不了是 false
+    fn write_edits(self: *Tools, a: mem.Allocator, path: []const u8, edits: []const json.Value) bool {
+        const text = io.read_file(self.fs, a, path) catch return false;
+        var order: List(usize) = .{}; // 按 begin 从大到小（插入排序：改名的地方不多）
+        defer order.deinit(a);
+        for (0..edits.len) |k| {
+            order.push(a, k) catch return false;
+            var m = order.items.len - 1;
+            while (m > 0 and int_of(edits[order.items[m - 1]].get("begin")) < int_of(edits[order.items[m]].get("begin"))) : (m -= 1) {
+                const t = order.items[m];
+                order.items[m] = order.items[m - 1];
+                order.items[m - 1] = t;
             }
-            const text = io.read_file(self.fs, a, path) catch {
-                out.add($"error: can't read {self.shown(a, path)}");
-                continue;
-            };
-            const changed = apply_edits(a, text, edits) catch {
-                out.add($"error: can't apply the edits to {self.shown(a, path)}");
-                continue;
-            };
-            io.write_file(self.fs, path, changed) catch {
-                out.add($"error: can't write {self.shown(a, path)}");
-                continue;
-            };
-            out.add($"{self.shown(a, path)}: {edits.len} change(s)");
         }
-        if (args.dry_run) out.add($"{total} place(s) would change to '{args.new_name}'");
-        call.text(out.text());
+        var buf: List(u8) = .{};
+        defer buf.deinit(a);
+        buf.append_slice(a, text) catch return false;
+        for (order.items) |k| {
+            const b = int_of(edits[k].get("begin")) as usize;
+            const e = int_of(edits[k].get("end")) as usize;
+            if (b > e or e > buf.items.len) return false;
+            buf.replace_range(a, b, e - b, str_of(edits[k].get("text"))) catch return false;
+        }
+        io.write_file(self.fs, path, buf.items) catch return false;
+        return true;
     }
 
     // ------------------------------------------------------------ 起 basalt 的
 
-    fn delegate(self: *Tools, call: *mcp.Call) void {
+    fn delegate(self: *Tools, call: *mcp.Call, out: *Lines) void {
         const args = call.args(RunArgs) orelse return;
         const a = call.arena();
         const n = call.name;
@@ -270,18 +237,18 @@ pub const Tools = struct {
         if (n == "explain") {
             argv.push(a, "explain") catch return;
             const code = args.code orelse {
-                call.fail("error: give 'code'");
+                out.fail($"error: give 'code'");
                 return;
             };
             argv.push(a, code) catch return;
         } else {
             const file = args.file orelse {
-                call.fail("error: give 'file'");
+                out.fail($"error: give 'file'");
                 return;
             };
             argv.push(a, if (n == "format") "fmt" else n) catch return;
             if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push(a, "--check") catch return;
-            argv.push(a, file) catch return; // 照给的写：子进程的当前目录一样，报错里的路径和命令行一样
+            argv.push(a, self.shown(a, file)) catch return; // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
             if (args.release and n != "format" and n != "fix") argv.push(a, "--release") catch return;
             var extra: List([]const u8) = .{};
             defer extra.deinit(a);
@@ -303,11 +270,10 @@ pub const Tools = struct {
             }
         }
         var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{ .timeout = time.Duration.from_ms(120000) }) catch |e| {
-            call.fail(fmt.alloc_print(a, $"error: can't start {self.cc.exe}: {#error_name(e)}") catch "error: can't start basalt");
+            out.fail($"error: can't start {self.cc.exe}: {#error_name(e)}");
             return;
         };
         defer r.deinit(a);
-        var out = Lines{ .a = a };
         out.raw(r.stdout);
         out.raw(r.stderr);
         if (r.timed_out) out.add($"(stopped after 120 s)");
@@ -317,26 +283,38 @@ pub const Tools = struct {
             out.add($"{none}");
         }
         // run 的退出码是程序自己的（结果的一部分）；别的不是 0 就是没做成
-        if (r.timed_out or (r.code != 0 and n != "run" and !(n == "format" and args.check))) call.fail(out.text()) else call.text(out.text());
+        out.failed = r.timed_out or (r.code != 0 and n != "run" and !(n == "format" and args.check));
     }
 
     // ------------------------------------------------------------ 路径和分析
 
-    // 把 file 当入口查一遍；读不了时回了工具错误、给 null
-    fn open(self: *Tools, call: *mcp.Call, file: []const u8) ?Opened {
+    // 把 file 当入口查一遍；读不了时记下出错、给 null
+    fn open(self: *Tools, call: *mcp.Call, out: *Lines, file: []const u8) ?Opened {
         const a = call.arena();
         const path = self.absolute(a, file) catch return null;
         const text = io.read_file(self.fs, a, path) catch {
-            call.fail(fmt.alloc_print(a, $"error: can't read {file}") catch "error: can't read the file");
+            out.fail($"error: can't read {self.shown(a, path)}");
             return null;
         };
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         const an = self.session.analyze(a, path) catch {
-            call.fail("error: out of memory");
+            out.fail($"error: out of memory");
             return null;
         };
         return .{ .path = path, .text = text, .an = an };
+    }
+
+    // 第 line 行（从 1 数）上叫 name 的名字在 LSP 里的位置；不对时记下出错（同 C++ 版的说法）、给 null
+    fn name_or_fail(self: *const Tools, a: mem.Allocator, out: *Lines, o: *const Opened, line: i64, name: []const u8, column: ?i64) ?At {
+        if (line < 1 or line > line_count(o.text) or name.len == 0) {
+            out.fail($"error: give 'line' (1-based, inside the file) and 'name'");
+            return null;
+        }
+        return name_at(o.text, line, name, column) orelse {
+            out.fail($"error: no '{name}' on line {line} of {self.shown(a, o.path)}");
+            return null;
+        };
     }
 
     // 相对当前目录的换成绝对的；分隔符都换成 /
@@ -357,11 +335,10 @@ pub const Tools = struct {
         return p;
     }
 
-    // 路径:行:列（从 1 数）；start 是 LSP 的 Position
-    fn where(self: *const Tools, a: mem.Allocator, path: []const u8, start: ?json.Value) []const u8 {
-        const line = int_of(field(start, "line")) + 1;
-        const col = int_of(field(start, "character")) + 1;
-        return fmt.alloc_print(a, $"{self.shown(a, path)}:{line}:{col}") catch path;
+    // 路径:行:列；v 是 C 接口给的 {path, line, column}（1 起、列按码点）
+    fn where(self: *const Tools, a: mem.Allocator, v: json.Value) []const u8 {
+        const path = str_of(v.get("path"));
+        return fmt.alloc_print(a, $"{self.shown(a, path)}:{int_of(v.get("line"))}:{int_of(v.get("column"))}") catch path;
     }
 };
 
@@ -376,38 +353,40 @@ const Opened = struct {
     }
 };
 
-// 读出来的文件的某一行（去掉两头的空白；一次调用里同一个文件只读一次，从调用的 arena 分配）
-const Sources = struct {
-    a: mem.Allocator,
-    fs: io.Io,
-    files: HashMap([]const u8, []const u8) = .{},
-
-    fn line(self: *Sources, path: []const u8, n: i64) []const u8 {
-        const text = self.files.get(path) orelse blk: {
-            const t: []const u8 = io.read_file(self.fs, self.a, path) catch "";
-            self.files.put(self.a, path, t) catch {};
-            break :blk t;
-        };
-        var at: usize = 0;
-        var k: i64 = 0;
-        while (k < n and at < text.len) : (at += 1) {
-            if (text[at] == '\n') k += 1;
-        }
-        var end = at;
-        while (end < text.len and text[end] != '\n') end += 1;
-        return trim(text[at..end]);
-    }
-};
-
-// 一行一行攒的输出（从调用的 arena 分配）
+// 一行一行攒的输出（从调用的 arena 分配）；同 C++ 版：最多 200 行、24 KiB，多的只数着，最后说一声
 const Lines = struct {
     a: mem.Allocator,
     buf: List(u8) = .{},
     count: u32 = 0,
+    dropped: u32 = 0,
+    failed: bool = false, // 结果标成 isError
+
+    const max_lines: u32 = 200;
+    const max_bytes: usize = 24 * 1024;
 
     // 一行：out.add($"…")（插值贴进调用处、直接写进缓冲）
     inline fn add(self: *Lines, s: fmt.Interp) void {
+        if (!self.room()) return;
         #write(self as io.Writer, s) catch {};
+        self.end_line();
+    }
+
+    // 出错：这一行加上去，结果标成 isError
+    inline fn fail(self: *Lines, s: fmt.Interp) void {
+        self.failed = true;
+        if (!self.room()) return;
+        #write(self as io.Writer, s) catch {};
+        self.end_line();
+    }
+
+    // 还能再加一行；满了只数着
+    fn room(self: *Lines) bool {
+        if (self.count < max_lines and self.buf.items.len < max_bytes) return true;
+        self.dropped += 1;
+        return false;
+    }
+
+    fn end_line(self: *Lines) void {
         self.buf.push(self.a, '\n') catch {};
         self.count += 1;
     }
@@ -416,18 +395,43 @@ const Lines = struct {
         self.buf.append_slice(self.a, bytes) catch return error.out_of_memory;
     }
 
-    // 一段原样的输出（子进程的）；没有换行结尾的补上
+    // 一段原样的输出（子进程的）：一行一行加（去掉末尾的 \r），整段末尾的空白不要
     fn raw(self: *Lines, s: []const u8) void {
-        if (s.len == 0) return;
-        self.buf.append_slice(self.a, s) catch return;
-        if (s[s.len - 1] != '\n') self.buf.push(self.a, '\n') catch return;
-        self.count += 1;
+        var rest = trim_end(s);
+        while (rest.len > 0) {
+            const cut = index_of(rest, '\n') orelse rest.len;
+            var l = rest[0..cut];
+            if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1];
+            self.add($"{l}");
+            rest = if (cut < rest.len) rest[cut + 1 ..] else rest[rest.len..];
+        }
     }
 
-    fn text(self: *const Lines) []const u8 {
+    fn text(self: *Lines) []const u8 {
+        if (self.dropped > 0) { // 不受上限管：一定加上
+            const note = fmt.alloc_print(self.a, $"… {self.dropped} more line(s) not shown: narrow the request (a smaller line range, one file)\n") catch "";
+            self.buf.append_slice(self.a, note) catch {};
+            self.dropped = 0;
+        }
         var s = self.buf.items;
         while (s.len > 0 and s[s.len - 1] == '\n') s = s[0 .. s.len - 1];
         return s;
+    }
+};
+
+// 一行上的名字并成 "a; b"，同一个只一次（同 C++ 版：空的也算见过、不加分隔）
+const Joined = struct {
+    a: mem.Allocator,
+    seen: List([]const u8) = .{},
+    text: List(u8) = .{},
+
+    fn add(self: *Joined, s: []const u8) void {
+        for (self.seen.items) |x| {
+            if (x == s) return;
+        }
+        self.seen.push(self.a, s) catch return;
+        if (self.text.items.len > 0) self.text.append_slice(self.a, "; ") catch return;
+        self.text.append_slice(self.a, s) catch return;
     }
 };
 
@@ -470,84 +474,75 @@ const RunArgs = struct {
     filter: ?json.Value = null,
 };
 
-const file_schema =
-    \\{"type":"object","properties":{"file":{"type":"string","description":"Path of the .bsl file (relative to the server's working directory or absolute)"}},"required":["file"]}
-;
-const name_schema =
-    \\{"type":"object","properties":{"file":{"type":"string","description":"Path of the .bsl file (relative to the server's working directory or absolute)"},
-    \\"line":{"type":"integer","description":"1-based line"},"name":{"type":"string","description":"The name on that line"},
-    \\"column":{"type":"integer","description":"Optional 1-based column, to pick one of several uses of the name on the line"}},"required":["file","line","name"]}
-;
-
+// 照 C++ 版的 tools/list 生成（描述、JSON Schema 一字不差；run 的描述照这里的实际）
 const tool_list = [_]mcp.protocol.Tool{
-    .{ .name = "check", .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes under it).", .input_schema = .{ .text = file_schema } },
-    .{ .name = "definition", .description = "Where a name on a given line is declared: the location, the declaration's source line, and its type and doc comment.", .input_schema = .{ .text = name_schema } },
-    .{ .name = "references", .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports), the declaration first.", .input_schema = .{ .text = name_schema } },
-    .{ .name = "symbols", .description = "The declarations of a file with their kinds; members of structs, enums and unions indented.", .input_schema = .{ .text = file_schema } },
-    .{ .name = "types", .description = "Print lines of a file with the inferred type of every variable written without one (under each line).", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer","description":"First 1-based line"},"end_line":{"type":"integer","description":"Last line (at most 100 lines)"}},"required":["file","line"]}
+    .{ .name = "check", .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes and machine fixes under it).", .input_schema = .{ .text =
+        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
     } },
-    .{ .name = "rename", .description = "Rename the name on a given line together with every use of it, and write the files; dry_run lists the places only.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"line":{"type":"integer"},"name":{"type":"string"},"new_name":{"type":"string"},"column":{"type":"integer"},"dry_run":{"type":"boolean"}},"required":["file","line","name","new_name"]}
+    .{ .name = "types", .description = "Print lines of a file with the type of every name on each line, and the inferred type of variables written without one.", .input_schema = .{ .text =
+        \\{"properties":{"end_line":{"description":"Last line (default: line; at most 100 lines)","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"First 1-based line","type":"integer"}},"required":["file","line"],"type":"object"}
+    } },
+    .{ .name = "definition", .description = "Where a name on a given line is declared, with its type, the declaration's source line and its doc comment (the comment right above it: text, @param, @return, @error).", .input_schema = .{ .text =
+        \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file","line","name"],"type":"object"}
+    } },
+    .{ .name = "references", .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports).", .input_schema = .{ .text =
+        \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file","line","name"],"type":"object"}
+    } },
+    .{ .name = "symbols", .description = "The declarations of a file with their kinds; members of structs, enums and unions indented.", .input_schema = .{ .text =
+        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
+    } },
+    .{ .name = "rename", .description = "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) together with every use in its package, and write the files; dry_run lists the places only. Refused: names in std or a downloaded package, interface methods, modules, and pub names in a file outside any package.", .input_schema = .{ .text =
+        \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","name","new_name"],"type":"object"}
     } },
     .{ .name = "build", .description = "Build a program (the file has pub fn main) into basalt-out/; its diagnostics if it doesn't compile.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"release":{"type":"boolean","description":"Optimize"}},"required":["file"]}
+        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"release":{"description":"Optimize","type":"boolean"}},"required":["file"],"type":"object"}
     } },
     .{ .name = "run", .description = "Build and run a program: its output (stdout, then stderr) and exit code; 120 s timeout for building and running. A panic prints 'panic: …' and a stack trace.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"release":{"type":"boolean"},"args":{"type":"array","items":{"type":"string"},"description":"Arguments for the program"}},"required":["file"]}
+        \\{"properties":{"args":{"description":"Arguments for the program","items":{"type":"string"},"type":"array"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"release":{"type":"boolean"}},"required":["file"],"type":"object"}
     } },
     .{ .name = "test", .description = "Build and run the test blocks of a file: one line per test ('ok   NAME' / 'FAIL NAME  (file:line)' with the failed #expect and its values above it), a summary and the exit code.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"release":{"type":"boolean"},"filter":{"type":["string","array"],"items":{"type":"string"},"description":"Only tests whose name contains this (or any of these)"}},"required":["file"]}
+        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"filter":{"description":"Only tests whose name contains this (or any of these)","items":{"type":"string"},"type":["string","array"]},"release":{"type":"boolean"}},"required":["file"],"type":"object"}
     } },
     .{ .name = "explain", .description = "What an error code (S021, L004, P001, B002, C001…) means, with examples.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}
+        \\{"properties":{"code":{"type":"string"}},"required":["code"],"type":"object"}
     } },
     .{ .name = "format", .description = "Format a .bsl file in basalt's one format (whitespace only); check lists whether it would change instead of writing.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"check":{"type":"boolean"}},"required":["file"]}
+        \\{"properties":{"check":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
     } },
     .{ .name = "fix", .description = "Apply the machine fixes the diagnostics carry (unused imports, unused locals, unused results) to the file's package; dry_run lists them.", .input_schema = .{ .text =
-        \\{"type":"object","properties":{"file":{"type":"string"},"dry_run":{"type":"boolean"}},"required":["file"]}
+        \\{"properties":{"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
     } },
 };
 
 // ---------------------------------------------------------------- 小工具
 
 // 文字里第 line 行（从 1 数）上叫 name 的那个名字（整个词）在 LSP 里的位置（行从 0 数、列是 UTF-16 码元）；
-// 给了 column（从 1 数）时挑离它最近的
+// 给了 column（从 1 数、按码点，同 C++ 版）时挑离它最近的
 const At = struct {
     line: i32,
     character: i32,
 };
 
-fn name_at(text: []const u8, args: NameArgs) ?At {
-    if (args.line < 1 or args.name.len == 0) return null;
-    var at: usize = 0;
-    var k: i64 = 1;
-    while (k < args.line and at < text.len) : (at += 1) {
-        if (text[at] == '\n') k += 1;
-    }
-    if (k < args.line) return null;
-    var end = at;
-    while (end < text.len and text[end] != '\n') end += 1;
-    const l = text[at..end];
+fn name_at(text: []const u8, line: i64, name: []const u8, column: ?i64) ?At {
+    const l = line_of(text, line - 1) orelse return null;
     var best: ?usize = null;
     var i: usize = 0;
-    while (i + args.name.len <= l.len) : (i += 1) {
-        if (!mem.eql(l[i .. i + args.name.len], args.name)) continue;
-        const whole = (i == 0 or !ident(l[i - 1])) and (i + args.name.len == l.len or !ident(l[i + args.name.len]));
+    while (i + name.len <= l.len) : (i += 1) {
+        if (!mem.eql(l[i .. i + name.len], name)) continue;
+        const whole = (i == 0 or !ident(l[i - 1])) and (i + name.len == l.len or !ident(l[i + name.len]));
         if (!whole) continue;
-        const col = args.column orelse {
+        const col = column orelse {
             best = i;
             break;
         };
         if (best) |b| {
-            if (abs_diff((i + 1) as i64, col) < abs_diff((b + 1) as i64, col)) best = i;
+            if (abs_diff(code_points(l[0..i]) + 1, col) < abs_diff(code_points(l[0..b]) + 1, col)) best = i;
         } else {
             best = i;
         }
     }
     const b = best orelse return null;
-    return .{ .line = (args.line - 1) as i32, .character = utf16_len(l[0..b]) as i32 };
+    return .{ .line = (line - 1) as i32, .character = utf16_len(l[0..b]) as i32 };
 }
 
 // 文字的第 n 行（从 0 数，不带换行）；没有这一行是 null
@@ -559,86 +554,18 @@ fn line_of(text: []const u8, n: i64) ?[]const u8 {
         at += nl + 1;
         k += 1;
     }
-    if (at > text.len) return null;
     const end = at + (index_of(text[at..], '\n') orelse text.len - at);
-    return trim_cr(text[at..end]);
-}
-
-fn trim_cr(s: []const u8) []const u8 {
+    const s = text[at..end];
     return if (s.len > 0 and s[s.len - 1] == '\r') s[0 .. s.len - 1] else s;
 }
 
-// 一行里第 ch 个 UTF-16 码元在第几个字节
-fn byte_of(line: []const u8, ch: usize) usize {
-    var units: usize = 0;
-    var i: usize = 0;
-    while (i < line.len and units < ch) {
-        const c = line[i];
-        const len: usize = if (c < 0x80) 1 else if (c < 0xE0) 2 else if (c < 0xF0) 3 else 4;
-        units += if (len == 4) 2 else 1;
-        i += len;
+// 有几行（同编译器的 SourceFile：换行的个数加一）
+fn line_count(text: []const u8) i64 {
+    var n: i64 = 1;
+    for (text) |c| {
+        if (c == '\n') n += 1;
     }
-    return #min(i, line.len);
-}
-
-// 文字里（行，UTF-16 的列）→ 字节位置
-fn offset_of(text: []const u8, line: i64, ch: i64) usize {
-    var at: usize = 0;
-    var k: i64 = 0;
-    while (k < line) {
-        const nl = index_of(text[at..], '\n') orelse return text.len;
-        at += nl + 1;
-        k += 1;
-    }
-    const end = at + (index_of(text[at..], '\n') orelse text.len - at);
-    return at + byte_of(text[at..end], ch as usize);
-}
-
-// 把 TextEdit[] 套到文字上（从后往前套，前面的位置不受影响）
-fn apply_edits(a: mem.Allocator, text: []const u8, edits: []json.Value) mem.Error![]u8 {
-    var spans: List(Span3) = .{};
-    defer spans.deinit(a);
-    for (edits) |e| {
-        const r = e.get("range");
-        const st = field(r, "start");
-        const en = field(r, "end");
-        try spans.push(a, .{ .b = offset_of(text, int_of(field(st, "line")), int_of(field(st, "character"))), .e = offset_of(text, int_of(field(en, "line")), int_of(field(en, "character"))), .t = str_of(e.get("newText")) });
-    }
-    // 按开头从后往前（插入排序：改名的地方不多）
-    const xs = spans.items;
-    var i: usize = 1;
-    while (i < xs.len) : (i += 1) {
-        var j = i;
-        while (j > 0 and xs[j - 1].b < xs[j].b) : (j -= 1) {
-            const t = xs[j];
-            xs[j] = xs[j - 1];
-            xs[j - 1] = t;
-        }
-    }
-    var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    try out.append_slice(a, text);
-    for (xs) |sp| try out.replace_range(a, sp.b, sp.e - sp.b, sp.t);
-    return out.to_owned_slice(a);
-}
-
-const Span3 = struct {
-    b: usize,
-    e: usize,
-    t: []const u8,
-};
-
-// 几行并成一行，用 "; " 隔开
-fn join_lines(a: mem.Allocator, s: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    for (s) |ch| {
-        if (ch == '\n') {
-            out.append_slice(a, "; ") catch return s;
-        } else {
-            out.push(a, ch) catch return s;
-        }
-    }
-    return out.to_owned_slice(a) catch s;
+    return n;
 }
 
 fn ident(c: u8) bool {
@@ -649,7 +576,15 @@ fn abs_diff(x: i64, y: i64) i64 {
     return if (x > y) x - y else y - x;
 }
 
-// UTF-8 的一段按 UTF-16 算有几个码元（四字节的算两个）
+// UTF-8 的一段有几个码点 / 按 UTF-16 算有几个码元（四字节的算两个）
+fn code_points(s: []const u8) i64 {
+    var n: i64 = 0;
+    for (s) |c| {
+        if ((c & 0xC0) != 0x80) n += 1;
+    }
+    return n;
+}
+
 fn utf16_len(s: []const u8) usize {
     var n: usize = 0;
     for (s) |c| {
@@ -666,12 +601,10 @@ fn index_of(s: []const u8, c: u8) ?usize {
     return null;
 }
 
-fn trim(s: []const u8) []const u8 {
-    var b: usize = 0;
+fn trim_end(s: []const u8) []const u8 {
     var e = s.len;
-    while (b < e and (s[b] == ' ' or s[b] == '\t')) b += 1;
-    while (e > b and (s[e - 1] == ' ' or s[e - 1] == '\t' or s[e - 1] == '\r')) e -= 1;
-    return s[b..e];
+    while (e > 0 and (s[e - 1] == ' ' or s[e - 1] == '\t' or s[e - 1] == '\r' or s[e - 1] == '\n')) e -= 1;
+    return s[0..e];
 }
 
 // 路径前缀一样（Windows 上不分大小写）
@@ -689,7 +622,7 @@ fn lower(c: u8) u8 {
     return if (c >= 'A' and c <= 'Z') c + 32 else c;
 }
 
-// C 接口给的 JSON（出错、不是 JSON 都当没有）
+// C 接口给的 JSON（出错、不是 JSON、null 都当没有）
 fn parsed(a: mem.Allocator, r: capi.Error![]u8) ?json.Value {
     const text = r catch return null;
     const v = json.parse(json.Value, a, text, .{}) catch return null;
@@ -712,12 +645,10 @@ fn str_of(v: ?json.Value) []const u8 {
     return if (x == .string) x.string else "";
 }
 
-// Location、Location[] 都认（definition 给哪种都行）
-fn first_location(v: ?json.Value) ?json.Value {
-    const x = v orelse return null;
-    if (x == .array) return if (x.array.len > 0) x.array[0] else null;
-    if (x == .object) return x;
-    return null;
+// 数组的元素；不是数组是空的
+fn list_of(v: ?json.Value) []const json.Value {
+    const x = v orelse return &.{};
+    return if (x == .array) x.array else &.{};
 }
 
 const KindName = struct {
@@ -731,7 +662,7 @@ const kind_names = [_]KindName{
     .{ .kind = 10, .name = "enum" },   .{ .kind = 22, .name = "member" }, .{ .kind = 11, .name = "interface" },
 };
 
-fn walk_symbols(out: *Lines, list: []json.Value, depth: u32) void {
+fn walk_symbols(out: *Lines, list: []const json.Value, depth: u32) void {
     for (list) |s| {
         const line = int_of(field(field(s.get("selectionRange"), "start"), "line")) + 1;
         const kind = int_of(s.get("kind"));
@@ -742,9 +673,7 @@ fn walk_symbols(out: *Lines, list: []json.Value, depth: u32) void {
         const pad = "                                        ";
         const indent = pad[0..#min(depth * 2, pad.len)];
         out.add($"{indent}{line}: {kname} {str_of(s.get("name"))}");
-        if (s.get("children")) |kids| {
-            if (kids == .array) walk_symbols(out, kids.array, depth + 1);
-        }
+        walk_symbols(out, list_of(s.get("children")), depth + 1);
     }
 }
 
@@ -767,7 +696,7 @@ fn text_has(s: []const u8, part: []const u8) bool {
     return false;
 }
 
-test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 经 C 接口，explain 起 basalt" {
+test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 经 C 接口（输出同 C++ 版），explain 起 basalt" {
     const a = testing.allocator();
     const lib = try process.env_var(a, "BASALT_LIB");
     if (lib == null) return; // 不是 basalt test 起的：跳过
@@ -837,11 +766,11 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     try #expect(!is_error(got[6].?) and text_has(text_of(got[6].?), "Unknown name")); // basalt explain S001 的输出
     try #expect(is_error(got[7].?) and text_has(text_of(got[7].?), "no 'missing' on line 4"));
     try #expect(text_has(text_of(got[8].?), "4:     const y = answer + 1;") and text_has(text_of(got[8].?), "y: u32"));
-    try #expect(text_has(text_of(got[9].?), "2 place(s) would change to 'reply'"));
+    try #expect(text_has(text_of(got[9].?), "would rename 2 place(s) to 'reply'") and text_has(text_of(got[9].?), "clean.bsl:1:7: const answer: u32 = 42;"));
 
     // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
     const done = mcp_rename_direct(&tools, al, file2);
-    try #expect(text_has(done, "clean.bsl: 2 change(s)"));
+    try #expect(text_has(done, "renamed 2 place(s) to 'reply'"));
     const after = try io.read_file(io.blocking(), al, file2);
     try #expect(text_has(after, "const reply: u32 = 42;") and text_has(after, "const y = reply + 1;"));
 }

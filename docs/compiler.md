@@ -39,7 +39,8 @@ engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
-tools/         toolchain.ps1（下载、校验固定版本的 llvm-mingw）、check_docs.py（文档检查）、lsp_coverage.py（LSP 每样功能的覆盖）、
+tools/         toolchain.ps1（下载、校验固定版本的 llvm-mingw）、check_docs.py（文档检查）、lsp_coverage.py（LSP 每样功能的覆盖；`--server` 量别的服务器）、
+               mcp_compare.py（C++ 版和 selfhost 的 MCP 同样的调用比回的文字）、
                jetbrains_colors.py（插件的 Rider 配色）、unlock_exe.cmake（链接前给占着的 exe 改名）
 spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）：inproc_clang、ir_route、coro、hooks（`.ll` + FileCheck）
 editors/       VS Code 和 JetBrains 插件（第九批）
