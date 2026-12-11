@@ -426,11 +426,14 @@ enum class Intr : u8 {
     mat_mul,                               // {a, b}：矩阵 × 矩阵 / 向量，向量 × 矩阵（形状看两边的类型）
 };
 // await t（在任务 / 流里）：对称转移去跑 t、t 做完时转回来，取 t 的 promise 的第 0 个字段（结果）、放掉 t 的帧；类型是结果的类型。
-// resume_only（for await 展开出来的）：只是转去跑流、它 yield 或者做完时转回来，不取结果、不放帧（类型是 void）
+// resume_only（for await 展开出来的）：只是转去跑流、它 yield 或者做完时转回来，不取结果、不放帧（类型是 void）。
+// suspend（await 一个 awaiter 展开出来的挂起点）：task 是指向 awaiter 的指针，存下恢复点后调 suspend(它, 自己的句柄)，
+// 返回 true 才挂起（类型是 void，取值的 await_resume 在展开的后面）
 struct Await : ExprOf<EK::await_> {
-    Expr *task;          // co.Task(T) / co.Stream(T) 的值（第一个字段是句柄）
-    StructType *promise; // 它的 promise 的类型
+    Expr *task;          // co.Task(T) / co.Stream(T) 的值（第一个字段是句柄）；挂起点是指向 awaiter 的指针
+    StructType *promise; // 它的 promise 的类型（挂起点是空）
     bool resume_only = false;
+    Function *suspend = nullptr; // 挂起点：awaiter 的 await_suspend
     Await(Type *t, Span s, Expr *k, StructType *p) : ExprOf(t, s), task(k), promise(p) {}
 };
 struct Intrinsic : ExprOf<EK::intrinsic> {

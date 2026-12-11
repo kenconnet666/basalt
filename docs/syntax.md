@@ -2423,6 +2423,11 @@ async fn watch(io: Io) co.Task(!void) {
   编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
   紧跟着调用的 `await f(x)` 标 `coro_elide_safe`；整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
   现在没有事件循环，`run()` 一次 resume 就跑完。`co.Task(!T)`（任何错误）也行：类型实参里的 `!T` 解析成逻辑非，按类型解析时当 `!T`。
+- **await 的约定（awaiter）**：用户 2026-12-10 定 IO 操作也能 await（任务里等 IO 只占帧，[std.md](std.md) 第 3.3 节）；约定照 C++20 的 awaiter 是自己定的。
+  任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
+  `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），
+  false 不挂起、接着跑；`await` 的值是 `x.await_resume()`。编译器只认这两个方法名（不认类型名，同任务的约定）；std 的 IO 操作的 `_op` 版本、计时器、futex、
+  `co.all` / `any` 都是这样的值。IR：`coro.save` → `llvm.coro.await.suspend.bool`（`await_suspend` 降下来就是它要的 `i1 (ptr, ptr)`，直接当 wrapper）→ 为真才 `coro.suspend`（同 clang）。
 - **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await co.all(.{ … })` 等全部（结果是元组）、`await co.any(.{ … })` 等先完成的（结果是带标签的联合，其余的取消）。只能写在 `async fn` 里。
 - **任务句柄只有一个主人**（不能复制）：`scope t = start(job());` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `scope` / `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。

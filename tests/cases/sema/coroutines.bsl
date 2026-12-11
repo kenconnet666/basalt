@@ -1,7 +1,8 @@
 //*
 协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T)、co.Task(T) 或 co.Stream(T)；for await 只在任务 / 流里、接的是流；
 流用 return; 结束；yield 只在生成器 / 流里、值落到 T 上、
-不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务；任务要 return 结果
+不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务或者 awaiter
+（await_suspend / await_resume 的签名要对）；任务要 return 结果
 *//
 import std.co;
 
@@ -51,7 +52,36 @@ async fn gen_awaits() co.Gen(u32) {
 
 async fn awaits_number() co.Task(u32) {
     const n: u32 = 3;
-    return await n; // #error(S002): 'await' waits for a task 'co.Task(T)', found u32
+    return await n; // #error(S002): 'await' waits for a task 'co.Task(T)' or a value with 'await_suspend' / 'await_resume' methods, found u32
+}
+
+const BadSuspend = struct {
+    pub fn await_suspend(self: *BadSuspend, h: *anyopaque) void {
+        _ = self;
+        _ = h;
+    }
+    pub fn await_resume(self: *BadSuspend) u32 {
+        _ = self;
+        return 1;
+    }
+};
+
+const BadResume = struct {
+    pub fn await_suspend(self: *BadResume, h: *anyopaque) bool {
+        _ = self;
+        _ = h;
+        return false;
+    }
+    pub fn await_resume(self: *BadResume, extra: u32) u32 {
+        _ = self;
+        return extra;
+    }
+};
+
+async fn bad_awaiters() co.Task(u32) {
+    const a = await BadSuspend{}; // #error(S002): its 'await_suspend' must be 'fn (self: *Self, h: *anyopaque) bool'
+    const b = await BadResume{}; // #error(S002): its 'await_resume' must be 'fn (self: *Self) T'
+    return a + b;
 }
 
 async fn task_yields() co.Task(u32) {
@@ -114,4 +144,6 @@ fn use() void {
     k.deinit();
     var l = stream_returns();
     l.deinit();
+    var m = bad_awaiters();
+    m.deinit();
 }

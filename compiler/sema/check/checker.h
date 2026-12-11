@@ -645,6 +645,7 @@ private:
     Type *error_union_type(const Node *set_node, const Node *payload);
     static Type *body_ret(const hir::Function *fn);
     hir::Expr *await_expr(const Await *n);
+    hir::Expr *await_awaiter(hir::Expr *x, const Await *n);
     hir::Expr *query_gen(const Query *q);
     unsigned live_defers_ = 0; // 这里出去时要跑的 defer / scope 的释放有几个（#tail 要它是 0）
 

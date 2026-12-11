@@ -909,13 +909,21 @@ private:
     // 让出：coro.suspend 的结果 0 → 接着跑，1 → 被销毁（先跑这里登记着的 defer / scope 的释放，再还帧），别的 → 挂起（回调用方）。
     // 恢复那路标成热的（1 : 1000 : 1，llvm.md 第 2 节踩过：不标的话让出点后面都算冷代码）。
     // 最后一次（final）：体里的 defer 已经跑过，被销毁时直接还帧；再恢复是错的（co.Gen 先问 done）
-    // wrapper 不为空时是对称转移：挂起以后调 wrapper(awaiter, 自己)，再尾调它返回的那个协程的 resume（一个接一个不会越调越深）
-    void coro_suspend(bool final, llvm::Function *wrapper = nullptr, llvm::Value *awaiter = nullptr) {
+    // wrapper 不为空时是对称转移：挂起以后调 wrapper(awaiter, 自己)，再尾调它返回的那个协程的 resume（一个接一个不会越调越深）。
+    // may_skip：wrapper 是 awaiter 的 await_suspend(awaiter, 自己) bool（coro.await.suspend.bool，同 clang），返回 false 就不挂起、直接接着跑
+    void coro_suspend(bool final, llvm::Function *wrapper = nullptr, llvm::Value *awaiter = nullptr, bool may_skip = false) {
         CoroState &c = *coro_;
         llvm::Value *save = b_.CreateIntrinsic(I::coro_save, {}, {llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))});
-        if (wrapper) b_.CreateIntrinsic(I::coro_await_suspend_handle, {}, {awaiter, c.hdl, wrapper});
-        llvm::Value *s = b_.CreateIntrinsic(I::coro_suspend, {}, {save, b_.getInt1(final)});
         llvm::BasicBlock *resume = final ? c.cleanup : new_block("coro.resume");
+        if (wrapper && may_skip) {
+            llvm::Value *go = b_.CreateIntrinsic(I::coro_await_suspend_bool, {}, {awaiter, c.hdl, wrapper});
+            llvm::BasicBlock *real = new_block("coro.suspend");
+            b_.CreateCondBr(go, real, resume);
+            b_.SetInsertPoint(real);
+        } else if (wrapper) {
+            b_.CreateIntrinsic(I::coro_await_suspend_handle, {}, {awaiter, c.hdl, wrapper});
+        }
+        llvm::Value *s = b_.CreateIntrinsic(I::coro_suspend, {}, {save, b_.getInt1(final)});
         llvm::BasicBlock *destroy = final ? c.cleanup : new_block("coro.destroy");
         llvm::SwitchInst *sw = b_.CreateSwitch(s, c.ret, 2);
         sw->addCase(b_.getInt8(0), resume);
@@ -969,9 +977,15 @@ private:
         return slot;
     }
 
-    // await t：对称转移去跑 t，t 做完时转回来；取结果、放掉 t 的帧。紧跟着调用就 await 的（await f(x)），
+    // await t：对称转移去跑 t，t 做完时转回来；取结果、放掉 t 的帧（awaiter 的挂起点见下面第一支）。紧跟着调用就 await 的（await f(x)），
     // 调用处标 coro_elide_safe：t 的帧放进自己的帧（llvm.md 第 2 节验证过：每次 0 个分配）
     Val await_task(hir::Await *aw) {
+        if (aw->suspend) { // await 一个 awaiter 的挂起点：await_suspend 的 IR 签名就是 i1 (ptr, ptr)，直接当 wrapper
+            llvm::Value *self = value(aw->task).a;
+            at(aw->span);
+            coro_suspend(false, declare(aw->suspend).fn, self, true);
+            return {};
+        }
         last_call_ = nullptr;
         Val t = emit(aw->task);
         if (auto *c = dyn_cast<hir::Call>(aw->task); c && c->callee->is_coro() && last_call_) last_call_->addFnAttr(llvm::Attribute::CoroElideSafe);

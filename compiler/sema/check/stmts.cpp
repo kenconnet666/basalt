@@ -296,11 +296,49 @@ hir::Expr *Checker::await_expr(const Await *n) {
     Symbol *o = handle ? type_member(st, "Output") : nullptr, *pr = handle ? type_member(st, "Promise") : nullptr;
     auto *ps = pr && pr->kind == Symbol::Kind::type ? dyn_cast<StructType>(pr->type) : nullptr;
     if (!o || o->kind != Symbol::Kind::type || !ps || ps->fields.size() < 2) {
-        D.error("S002", n->value->span, "'await' waits for a task 'co.Task(T)', found " + type_name(t->type));
+        if (hir::Expr *a = await_awaiter(t, n)) return a;
+        D.error("S002", n->value->span, "'await' waits for a task 'co.Task(T)' or a value with 'await_suspend' / 'await_resume' methods, found " + type_name(t->type));
         return error_expr(n->span);
     }
     if (auto *r = dyn_cast<hir::LocalRef>(t)) r->local->released = true; // 交给 await 了：帧在它里面放掉
     return P.make<hir::Await>(o->type, n->span, t, ps);
+}
+
+// await x，x 不是任务：x 的类型（或者它指着的）有 await_suspend(self: *Self, h: *anyopaque) bool 和 await_resume(self: *Self) R
+// （同 C++20 的 awaiter，syntax.md 第 19.1 节）。展开成
+//     { var __awaiter = x; <挂起点：存下恢复点，调 __awaiter.await_suspend(自己的句柄)，返回 true 才挂起> }，值是 __awaiter.await_resume()
+// x 是指针（await &op）时变量里放指针，方法照常经它调。不是这样的类型给空（调用方报错）
+hir::Expr *Checker::await_awaiter(hir::Expr *x, const Await *n) {
+    auto *p = dyn_cast<PointerType>(x->type);
+    auto *nt = dyn_cast<NamedType>(p && !p->many ? p->elem : x->type);
+    if (!nt || !nt->methods.count("await_suspend") || !nt->methods.count("await_resume")) return nullptr;
+    Span s = n->span;
+    hir::Function *sus = method_of(nt, "await_suspend");
+    auto self_ok = [&](hir::Function *f) {
+        auto *sp = f->type && !f->type->params.empty() ? dyn_cast<PointerType>(f->type->params[0]) : nullptr;
+        return sp && !sp->many && sp->elem == nt;
+    };
+    auto *hp = sus->type && sus->type->params.size() == 2 ? dyn_cast<PointerType>(sus->type->params[1]) : nullptr;
+    if (!self_ok(sus) || !hp || hp->many || hp->elem != T.anyopaque() || sus->type->ret->kind != TK::bool_) {
+        D.error("S002", n->value->span, "'await' on " + type_name(nt) + ": its 'await_suspend' must be 'fn (self: *Self, h: *anyopaque) bool'");
+        return error_expr(s);
+    }
+    hir::Function *res = method_of(nt, "await_resume");
+    if (!self_ok(res) || res->type->params.size() != 1) {
+        D.error("S002", n->value->span, "'await' on " + type_name(nt) + ": its 'await_resume' must be 'fn (self: *Self) T'");
+        return error_expr(s);
+    }
+    hir::Local *l = hidden_local("__awaiter", x->type, s, true);
+    auto *body = P.make<hir::Block>(s);
+    body->stmts.push_back(P.make<hir::VarStmt>(s, l, x));
+    hir::Expr *self = P.make<hir::LocalRef>(s, l);
+    if (!p) self = P.make<hir::AddrOf>(T.pointer(nt, false), s, self);
+    auto *point = P.make<hir::Await>(T.void_t(), s, self, nullptr);
+    point->suspend = use(sus);
+    body->stmts.push_back(P.make<hir::ExprStmt>(s, point));
+    hir::Expr *value = method_call(P.make<hir::LocalRef>(s, l), "await_resume", {}, s);
+    if (!value) return error_expr(s);
+    return P.make<hir::StmtExpr>(value->type, s, body, value);
 }
 
 // 函数体里 return / try / errdefer 看的类型：任务是它的结果（返回类型 co.Task(T) 里只放句柄），别的就是返回类型
