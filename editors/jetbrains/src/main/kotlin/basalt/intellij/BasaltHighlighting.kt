@@ -45,6 +45,7 @@ object BasaltColors {
     @JvmField val NAMESPACE = createTextAttributesKey("BASALT_NAMESPACE", D.IDENTIFIER)
     @JvmField val STRUCT = createTextAttributesKey("BASALT_STRUCT", D.CLASS_NAME)
     @JvmField val ENUM = createTextAttributesKey("BASALT_ENUM", D.CLASS_NAME)
+    @JvmField val TYPE_PARAMETER = createTextAttributesKey("BASALT_TYPE_PARAMETER", TYPE_NAME)
     @JvmField val METHOD = createTextAttributesKey("BASALT_METHOD", D.INSTANCE_METHOD)
     @JvmField val PARAMETER = createTextAttributesKey("BASALT_PARAMETER", D.PARAMETER)
     @JvmField val VARIABLE = createTextAttributesKey("BASALT_VARIABLE", D.LOCAL_VARIABLE)
@@ -117,7 +118,7 @@ class BasaltColorSettingsPage : ColorSettingsPage {
     // 预览里用 <名字>…</名字> 标出语义着色（平时由 basalt lsp 给）
     override fun getAdditionalHighlightingTagToDescriptorMap(): Map<String, TextAttributesKey> = mapOf(
         "ns" to BasaltColors.NAMESPACE, "struct" to BasaltColors.STRUCT, "enum" to BasaltColors.ENUM, "method" to BasaltColors.METHOD,
-        "param" to BasaltColors.PARAMETER, "var" to BasaltColors.VARIABLE, "const" to BasaltColors.CONSTANT, "field" to BasaltColors.FIELD,
+        "param" to BasaltColors.PARAMETER, "tparam" to BasaltColors.TYPE_PARAMETER, "var" to BasaltColors.VARIABLE, "const" to BasaltColors.CONSTANT, "field" to BasaltColors.FIELD,
     )
     override fun getAttributeDescriptors(): Array<AttributesDescriptor> = DESCRIPTORS
     override fun getColorDescriptors(): Array<ColorDescriptor> = ColorDescriptor.EMPTY_ARRAY
@@ -192,6 +193,7 @@ class BasaltColorSettingsPage : ColorSettingsPage {
             AttributesDescriptor("Semantic//Module or package", BasaltColors.NAMESPACE),
             AttributesDescriptor("Semantic//Struct or union", BasaltColors.STRUCT),
             AttributesDescriptor("Semantic//Enum", BasaltColors.ENUM),
+            AttributesDescriptor("Semantic//Type parameter (T: type)", BasaltColors.TYPE_PARAMETER),
             AttributesDescriptor("Semantic//Method", BasaltColors.METHOD),
             AttributesDescriptor("Semantic//Parameter", BasaltColors.PARAMETER),
             AttributesDescriptor("Semantic//Local or global variable", BasaltColors.VARIABLE),

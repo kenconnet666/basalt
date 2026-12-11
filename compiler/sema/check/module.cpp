@@ -333,7 +333,7 @@ void Checker::import(const ImportDecl *imp) {
     auto it = u.imports.find(imp);
     unsigned target = it == u.imports.end() ? kNoUnit : it->second.unit;
     std::string member = it == u.imports.end() ? std::string() : it->second.member;
-    index_import_path(imp, member.empty()); // member 不空：最后一段是声明（import .geo.area as a）
+    index_import_path(imp, member.empty(), target); // member 不空：最后一段是声明（import .geo.area as a）
     if (imp->glob) {
         if (!member.empty()) D.error("S004", imp->path_span, "'.*' brings in what a module exports; '" + member + "' is a declaration");
         else globs_.push_back({target, imp, false});
@@ -571,7 +571,10 @@ void Checker::resolve_symbol(Symbol &s) {
         if (is_operator_name(f->name)) D.error("S005", f->name_span, "'" + f->name + "' goes inside a struct, union or enum (an operator belongs to the type on its left)");
         if (!s.generic && !f->where.empty())
             D.error("S027", f->where[0].span, "a 'where' clause constrains the type parameters of a generic function; '" + f->name + "' has none");
-        if (s.generic) break; // 模板：用到时按实参展开
+        if (s.generic) { // 模板：用到时按实参展开
+            index_decl(f->name_span, f->name, SymbolKind::function);
+            break;
+        }
         s.fn = new_function(f, nullptr);
         resolve_signature(s.fn);
         break;
@@ -581,12 +584,19 @@ void Checker::resolve_symbol(Symbol &s) {
         if (Type *t = v->is_const && !v->type ? alias_type(v->value) : nullptr) { // const V = geo.Vec2;：类型的别名
             s.kind = Symbol::Kind::type;
             s.type = t;
+            index_alias_decl(v, t);
             break;
         }
         resolve_global(s, nullptr);
         break;
     }
-    case Symbol::Kind::builtin_module: case Symbol::Kind::module: case Symbol::Kind::ctor: break;
+    case Symbol::Kind::ctor:
+        if (auto *v = dyn_cast<VarDecl>(s.decl)) {
+            auto *ce = dyn_cast_or_null<ContainerTypeExpr>(v->value);
+            index_decl(v->name_span, v->name, !ce ? SymbolKind::type : ce->ckind == ContainerKind::enum_ ? SymbolKind::enum_ : SymbolKind::struct_);
+        }
+        break;
+    case Symbol::Kind::builtin_module: case Symbol::Kind::module: break;
     case Symbol::Kind::alias:
         // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
         if (s.unit != kNoUnit) s.target = W.mods[s.unit]->export_symbol(s.member, s.span, false, W.units[s.unit].prefix);
@@ -602,8 +612,13 @@ Symbol *Checker::module_named(const Node *n) {
         if (find_local(id->name)) return nullptr;
         Symbol *s = lookup_symbol(id->name, id->span);
         if (!s || s->kind != Symbol::Kind::module) return nullptr;
-        if (W.opts.index && s->span.file && s->span.end - s->span.begin >= id->name.size()) // 着色、跳到 import 里绑的那个名字（路径的最后一段或 as 后面的）
-            W.opts.index->refs.push_back({id->span, Span{s->span.file, s->span.end - (u32)id->name.size(), s->span.end}, "module " + id->name.str(), SymbolKind::module});
+        if (W.opts.index) { // 着色；跳到那个模块的文件（同 import 路径的段：IDE 里点模块名到模块，不到 import 那一行），找不到的到 import 里绑的名字
+            bool known = s->unit < W.units.size() && W.units[s->unit].ast.src;
+            Span to = known ? Span{W.units[s->unit].ast.src->id, 0, 0}
+                      : s->span.file && s->span.end - s->span.begin >= id->name.size() ? Span{s->span.file, s->span.end - (u32)id->name.size(), s->span.end}
+                                                                                     : Span{};
+            W.opts.index->refs.push_back({id->span, to, "module " + (known ? W.units[s->unit].prefix : id->name.str()), SymbolKind::module});
+        }
         return s;
     }
     if (auto *f = dyn_cast<Field>(n))
@@ -711,7 +726,7 @@ using sema::World;
 
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts) {
     auto prog = std::make_unique<hir::Program>();
-    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}, {}, {}, {}};
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, 0, {}, {}, {}, {}, {}, {}, {}};
     for (unsigned i = 0; i < units.size(); i++) {
         prog->modules.push_back({units[i].prefix, units[i].ast.src ? units[i].ast.src->id : 0});
         w.mods.push_back(std::make_unique<Checker>(w, i));
@@ -734,6 +749,21 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
             w.mods[0]->reach_globals(); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
             for (auto &m : w.mods) more |= m->check_bodies();
         }
+    }
+    // LSP：没人实例化的泛型按占位的类型参数再查一遍（generics.cpp 的 instantiate_unused），只要索引，报的错丢掉。
+    // 一轮造的实例里可能又有没人调的泛型方法（占位的类型实例的），再来一轮；每个泛型最多造一次，轮数有限
+    if (opts.index || opts.probe) {
+        llvm::TimeTraceScope trace("placeholder instances");
+        size_t mark = diags.count();
+        for (bool made = true; made;) {
+            made = false;
+            for (auto &m : w.mods) made |= m->instantiate_unused();
+            for (bool more = made; more;) {
+                more = false;
+                for (auto &m : w.mods) more |= m->check_bodies();
+            }
+        }
+        diags.truncate(mark);
     }
     llvm::TimeTraceScope trace("finish");
     for (auto &m : w.mods) m->finish();

@@ -6,6 +6,7 @@
 #include "daemon/daemon.h"
 #include "test.h"
 
+#include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
@@ -447,6 +448,7 @@ std::optional<json::Value> McpServer::handle(const json::Value &msg) {
 }
 
 int run_mcp(const Toolchain *tc) {
+    llvm::CrashRecoveryContext::Enable(); // 分析时编译器崩了只算那次分析失败（analyze）
     llvm::SmallString<256> cwd;
     fs::current_path(cwd);
     McpServer server(tc, std::string(cwd));

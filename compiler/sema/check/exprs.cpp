@@ -129,6 +129,8 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         auto *e = cast<ErrorLit>(n);
         note_error(e->name);
         check_error_name(e->name, n->span);
+        index_builtin(Span{n->span.file, n->span.end - (u32)e->name.size(), n->span.end}, "error." + e->name.str(), SymbolKind::enum_member,
+                      W.error_decls.lookup(e->name));
         return P.make<hir::ErrorConst>(T.error_literal(e->name), n->span, e->name.str());
     }
     case NK::try_expr: return try_expr(cast<Try>(n), expected);
@@ -216,6 +218,7 @@ hir::Expr *Checker::ident(const Ident *n, Type *expected) {
         return error_expr(n->span);
     }
     if (Binding *b = bound(n->name)) { // 泛型实例里的编译期参数
+        index_binding(n->span, n->name, *b);
         if (b->value) return b->value;
         return type_value(b->type, n->span); // T：类型当值（f.type == T、类型函数里 return T）
     }
@@ -257,7 +260,10 @@ hir::Expr *Checker::ident(const Ident *n, Type *expected) {
 Type *Checker::as_type_name(const Node *n) {
     if (auto *id = dyn_cast<Ident>(n)) {
         if (find_local(id->name)) return nullptr;
-        if (Binding *b = bound(id->name)) return b->type;
+        if (Binding *b = bound(id->name)) {
+            if (b->type) index_binding(id->span, id->name, *b);
+            return b->type;
+        }
         if (Symbol *m = member_here(id->name)) {
             if (m->kind != Symbol::Kind::type) return nullptr;
             index_type(id->span, m);
@@ -287,7 +293,9 @@ Type *Checker::as_type_name(const Node *n) {
     }
     if (auto *c = dyn_cast<Call>(n)) {
         if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
-        if (Symbol *s = type_fn_symbol(c->callee)) return type_of_value(generic_call(*s, c, {}), n->span); // const User = schema.Infer(s);
+        if (Symbol *s = type_fn_symbol(c->callee)) { // const User = schema.Infer(s);
+            return type_of_value(generic_call(*s, c, {}), n->span); // 名字在 generic_call 里记进索引
+        }
     }
     if (isa<SelfType>(n)) return cur_struct_;
     return nullptr;
@@ -311,7 +319,12 @@ Symbol *Checker::ctor_symbol(const Node *n) {
 hir::Expr *Checker::field(const Field *n, Type *expected) {
     if (n->name.empty()) return error_expr(n->span); // . 后面不是名字：语法分析报过了（x.await），不再连带报
     bool probe = probing(n->name);
-    if (is_builtin_module(n->base)) return builtin_member(n->name, n->span, n->name_span); // builtin.os
+    if (is_builtin_module(n->base)) { // builtin.os
+        index_builtin(n->base->span, "module builtin", SymbolKind::module);
+        hir::Expr *v = builtin_member(n->name, n->span, n->name_span);
+        if (v->type->kind != TK::error && !isa<hir::TypeValue>(v)) index_builtin(n->name_span, "const builtin." + n->name.str() + ": " + type_name(v->type), SymbolKind::constant);
+        return v;
+    }
     if (Symbol *m = module_named(n->base)) {
         if (probe) probe_module(*m);
         // geo.counter：别的模块 pub 的全局变量
@@ -408,6 +421,7 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
         int i = st->field_index(name);
         if (i >= 0 && !st->backing) {
             deprecated_use(st->fields[(size_t)i].deprecated, name, name_span);
+            index_member(name_span, st, name); // 折成常量的（f.name）不经 index_expr 的 FieldRef
             if (auto *si = dyn_cast<hir::StructInit>(base); si && is_constant(si) && (size_t)i < si->fields.size()) return si->fields[(size_t)i]; // f.name：编译期就知道
             return P.make<hir::FieldRef>(st->fields[(size_t)i].type, span, base, (unsigned)i);
         }
@@ -419,6 +433,7 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
         return error_expr(span);
     }
     if (isa<SliceType>(t) || isa<ArrayType>(t)) {
+        if (name == "len" || name == "ptr") index_builtin(name_span, name == "len" ? "len: usize" : "ptr: [*]" + type_name(cast<SliceType>(t)->elem), SymbolKind::field);
         if (name == "len") {
             // 数组的长度、字符串常量的长度编译期就知道（[#fields(T).len]#StructField）；底下要算的（调用）照旧算
             bool no_effect = is_constant(base) || isa<hir::LocalRef>(base) || isa<hir::GlobalRef>(base);
@@ -958,7 +973,7 @@ hir::Expr *Checker::if_expr(const If *n, Type *expected) {
         if (auto *k = dyn_cast<hir::BoolConst>(ct_known(cond))) {
             // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支（另一支多半是别的平台的代码，
             // 生成它会引用这个平台没有的符号）；里面用到的变量算用过
-            mark_used_in(k->value ? n->otherwise : n->then);
+            skipped(k->value ? n->otherwise : n->then);
             hir::Expr *v = check(k->value ? n->then : n->otherwise, expected);
             return expected ? coerce(v, expected) : v;
         }

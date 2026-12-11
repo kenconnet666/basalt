@@ -24,6 +24,7 @@ MAPPING = {
     'BASALT_INTERPOLATION': ['ReSharper.FORMAT_STRING_ITEM'],
     'BASALT_FORMAT_SPEC': ['ReSharper.FORMAT_STRING_ITEM'],
     'BASALT_BUILTIN': ['ReSharper.CPP_PREPROCESSOR_MACRO_IDENTIFIER'],
+    'BASALT_TYPE_PARAMETER': ['ReSharper.CPP_TEMPLATE_TYPE_PARAMETER_IDENTIFIER', 'ReSharper.TYPE_PARAMETER_IDENTIFIER'],
 }
 
 WHAT = {
@@ -34,6 +35,7 @@ WHAT = {
     'BASALT_INTERPOLATION': '插值字符串的 {…}（C# 的格式项）',
     'BASALT_FORMAT_SPEC': '插值里的格式（C# 的格式项）',
     'BASALT_BUILTIN': '#内建（C++ 的宏）',
+    'BASALT_TYPE_PARAMETER': '类型参数 T（C++ 模板的类型参数、C# 的类型参数）',
 }
 
 
@@ -64,6 +66,8 @@ def emit(scheme_file):
             src = found[src.get('baseAttributes')]
         base = src.get('baseAttributes')
         if base and not base.startswith('DEFAULT_'):
+            continue
+        if not base and src.find('value') is None:  # 空的项（方案里这个键跟着默认）：不写
             continue
         lines.append('  <!-- %s：%s -->' % (WHAT[key], source))
         if base:

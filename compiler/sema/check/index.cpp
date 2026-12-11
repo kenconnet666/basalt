@@ -66,23 +66,70 @@ void Checker::index_expr(const Node *n, const hir::Expr *e) {
     }
 }
 
-void Checker::index_decl(Span span, StringRef name, SymbolKind kind, bool is_mut) {
-    if (!W.opts.index || !span.file || name.empty() || name == "_") return;
+Span Checker::name_in(Span span, StringRef name) {
+    if (!span.file || name.empty()) return {};
     std::string text = source_text(span);
     StringRef t(text);
     auto ident = [](char c) { return llvm::isAlnum(c) || c == '_' || (unsigned char)c >= 0x80; };
     u32 n = (u32)name.size();
-    Span at{};
-    if (t.starts_with(name) && (t.size() == n || !ident(t[n]))) at = {span.file, span.begin, span.begin + n};
-    else if (t.ends_with(name) && (t.size() == n || !ident(t[t.size() - n - 1]))) at = {span.file, span.end - n, span.end};
-    if (at.file) W.opts.index->decls.push_back({at, kind, is_mut});
+    if (t.starts_with(name) && (t.size() == n || !ident(t[n]))) return {span.file, span.begin, span.begin + n};
+    if (t.ends_with(name) && (t.size() == n || !ident(t[t.size() - n - 1]))) return {span.file, span.end - n, span.end};
+    return {};
+}
+
+void Checker::index_decl(Span span, StringRef name, SymbolKind kind, bool is_mut) {
+    if (!W.opts.index || !span.file || name.empty() || name == "_") return;
+    if (Span at = name_in(span, name); at.file) W.opts.index->decls.push_back({at, kind, is_mut});
+}
+
+// T 指到 T: type、$T；n 指到 comptime n: usize。悬停显示绑的是什么（占位的实例里就是参数自己的名字）
+void Checker::index_binding(Span use, StringRef name, const Binding &b) {
+    if (!W.opts.index || !use.file) return;
+    if (b.type) {
+        std::string t = type_name(b.type);
+        W.opts.index->refs.push_back({use, b.decl, "type parameter " + name.str() + (t == name ? "" : " = " + t), SymbolKind::type_param});
+    } else if (b.value) {
+        std::string v = const_text(b.value, false);
+        if (auto *c = dyn_cast<hir::IntConst>(b.value)) // 枚举的值显示成员名（.acquire），不是数
+            if (auto *et = dyn_cast<EnumType>(c->type))
+                for (const EnumMember &m : et->members)
+                    if (m.value.zextOrTrunc(c->value.getBitWidth()) == c->value) {
+                        v = "." + m.name;
+                        break;
+                    }
+        W.opts.index->refs.push_back({use, b.decl, "comptime " + name.str() + ": " + type_name(b.value->type) + " = " + v, SymbolKind::param});
+    }
+}
+
+void Checker::index_builtin(Span use, std::string detail, SymbolKind kind, Span decl) {
+    if (W.opts.index && use.file) W.opts.index->refs.push_back({use, decl, std::move(detail), kind});
+}
+
+void Checker::index_iface_method(Span use, const InterfaceType *it, const InterfaceMethod &m) {
+    if (W.opts.index && use.file) W.opts.index->refs.push_back({use, m.decl ? m.decl->name_span : Span{}, "fn " + it->display + "." + m.name, SymbolKind::method});
+}
+
+void Checker::index_alias_decl(const VarDecl *v, Type *t) { index_decl(v->name_span, v->name, kind_of_type(t)); }
+
+void Checker::index_type_fn(const Node *callee, const FnDecl *fd) {
+    if (!W.opts.index || !fd) return;
+    Span use = isa<Ident>(callee) ? callee->span : isa<Field>(callee) ? cast<Field>(callee)->name_span : Span{};
+    if (use.file) W.opts.index->refs.push_back({use, fd->name_span, "fn " + fd->name.str() + " (type function)", SymbolKind::function});
+}
+
+// 编译期参数（T: type、comptime n: usize）的声明：绑定记下名字在哪，名字着色
+void Checker::index_param_decl(const Param &p, Binding &b) {
+    if (!b.decl.file) b.decl = name_in(p.span, p.name);
+    index_decl(p.span, p.name, is_type_kw(p.type) ? SymbolKind::type_param : SymbolKind::param);
 }
 
 void Checker::index_decl(NamedType *t) {
     if (t->name_span.file) index_decl(t->name_span, source_text(t->name_span), kind_of_type(t));
 }
 
-void Checker::index_import_path(const ImportDecl *imp, bool last_is_module) {
+// target：最后一个模块段对应的模块（import 解析出来的）；前面的段按它的名字（std.core.mem）去掉后面几段找（std.core），
+// 找到的指到那个模块的文件开头（悬停显示模块的文档），找不到的（std 这样的只是名字的一段）只着色、悬停
+void Checker::index_import_path(const ImportDecl *imp, bool last_is_module, unsigned target) {
     if (!W.opts.index || !imp->path_span.file) return;
     std::string text = source_text(imp->path_span);
     std::vector<Span> parts;
@@ -97,7 +144,17 @@ void Checker::index_import_path(const ImportDecl *imp, bool last_is_module) {
         i = j;
     }
     if (!last_is_module && !parts.empty()) parts.pop_back();
-    for (Span p : parts) W.opts.index->decls.push_back({p, SymbolKind::module});
+    std::string name = target < W.units.size() ? W.units[target].prefix : std::string();
+    for (size_t i = parts.size(); i-- > 0;) {
+        unsigned unit = kNoUnit;
+        for (unsigned k = 0; k < W.units.size() && !name.empty(); k++)
+            if (W.units[k].prefix == name && W.units[k].ast.src) unit = k;
+        std::string shown = name.empty() ? source_text(parts[i]) : name;
+        Span to = unit != kNoUnit ? Span{W.units[unit].ast.src->id, 0, 0} : Span{};
+        W.opts.index->refs.push_back({parts[i], to, "module " + shown, SymbolKind::module});
+        size_t dot = name.rfind('.');
+        name = dot == std::string::npos ? std::string() : name.substr(0, dot);
+    }
     if (last_is_module && !imp->alias.empty() && imp->alias_span.file) W.opts.index->decls.push_back({imp->alias_span, SymbolKind::module});
 }
 
@@ -113,15 +170,15 @@ void Checker::index_member(Span use, Type *t, StringRef name, bool shorthand) {
     if (!W.opts.index || !use.file) return;
     CodeIndex &ix = *W.opts.index;
     if (auto *st = dyn_cast<StructType>(t)) {
-        if (int i = st->field_index(name); i >= 0 && st->fields[(size_t)i].span.file) {
+        if (int i = st->field_index(name); i >= 0) {
             const StructField &f = st->fields[(size_t)i];
             ix.refs.push_back({use, f.span, "field " + f.name + ": " + type_name(f.type), SymbolKind::field, false, shorthand});
         }
     } else if (auto *et = dyn_cast<EnumType>(t)) {
-        if (int i = et->member_index(name); i >= 0 && et->members[(size_t)i].span.file)
+        if (int i = et->member_index(name); i >= 0)
             ix.refs.push_back({use, et->members[(size_t)i].span, et->display + "." + name.str(), SymbolKind::enum_member});
     } else if (auto *ut = dyn_cast<UnionType>(t)) {
-        if (int i = ut->variant_index(name); i >= 0 && ut->variants[(size_t)i].span.file) {
+        if (int i = ut->variant_index(name); i >= 0) {
             const UnionVariant &v = ut->variants[(size_t)i];
             ix.refs.push_back({use, v.span, ut->display + "." + v.name + (v.payload->kind == TK::void_ ? "" : ": " + type_name(v.payload)), SymbolKind::enum_member});
         }

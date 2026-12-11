@@ -119,6 +119,7 @@ object BasaltSemanticTokens : LspSemanticTokensSupport() {
             "function" -> if (declaration) BasaltColors.FUNCTION_DECLARATION else BasaltColors.FUNCTION_CALL
             "method" -> if (declaration) BasaltColors.FUNCTION_DECLARATION else BasaltColors.METHOD
             "parameter" -> BasaltColors.PARAMETER
+            "typeParameter" -> BasaltColors.TYPE_PARAMETER
             // 模块里的 const 是常量的颜色；const 的局部变量和别的局部变量一个颜色（同 C++ / C# 在 Rider 系配色里的样子）
             "variable" -> if ("constant" in modifiers) BasaltColors.CONSTANT else BasaltColors.VARIABLE
             "property" -> BasaltColors.FIELD

@@ -529,7 +529,10 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
         hir::Expr *a = expr(n->lhs, T.bool_t());
         // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的，
         // `#type_kind(T) == .slice and #elem(T) == u8` 在 T 不是切片时不查 #elem）
-        if (auto *c = dyn_cast<hir::BoolConst>(ct_known(a)); c && c->value == (k == Tok::kw_or)) return c;
+        if (auto *c = dyn_cast<hir::BoolConst>(ct_known(a)); c && c->value == (k == Tok::kw_or)) {
+            shadow_expr(n->rhs); // LSP：右边试着查一遍只要索引（同不走的那支 if）
+            return c;
+        }
         hir::Expr *b = expr(n->rhs, T.bool_t());
         return P.make<hir::Logical>(T.bool_t(), n->span, k == Tok::kw_and, a, b);
     }

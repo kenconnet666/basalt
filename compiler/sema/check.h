@@ -29,7 +29,7 @@ struct ModuleUnit {
 };
 
 // 名字是什么（LSP 的语义着色、补全的图标）
-enum class SymbolKind : u8 { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface, type, enum_member, module };
+enum class SymbolKind : u8 { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface, type, enum_member, module, type_param };
 
 // LSP 用的索引（CheckOptions::index 不为空时检查顺手记，不开不花钱）：表达式的类型、名字用到的地方 → 声明的地方。
 // 泛型实例、贴进来的 inline fn 里同一处代码会记几次（查的时候取第一个）

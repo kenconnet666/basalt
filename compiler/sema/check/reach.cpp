@@ -10,7 +10,7 @@ void Checker::want(hir::Function *fn) {
     if (!fn) return;
     if (fn->body_pending) {
         fn->body_pending = false;
-        W.mods[fn->module]->bodies_.push_back(fn); // 查完以后 check_bodies 会走它
+        W.mods[fn->module]->queue_body(fn); // 查完以后 check_bodies 会走它
     } else if (fn->body) {
         reach(fn); // 已经查过的（lambda 在外层里就地查、编译期求值时查的）
     }

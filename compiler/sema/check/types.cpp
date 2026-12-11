@@ -28,7 +28,10 @@ Type *Checker::resolve_type(const Node *n) {
         if (probing(name)) probe_names(true); // x: 探针
         if (find_local(name)) return value_type(n); // inline for 的捕获、类型函数里的 type 变量
         if (Binding *b = bound(name)) { // 泛型实例里的 T
-            if (b->type) return b->type;
+            if (b->type) {
+                index_binding(n->span, name, *b);
+                return b->type;
+            }
             D.error("S018", n->span, "'" + name + "' is a compile-time value, not a type");
             return T.error();
         }
@@ -57,7 +60,11 @@ Type *Checker::resolve_type(const Node *n) {
         return T.error();
     }
     case NK::infer_type: {
-        if (Binding *b = bound(cast<InferTypeExpr>(n)->name); b && b->type) return b->type;
+        if (Binding *b = bound(cast<InferTypeExpr>(n)->name); b && b->type) {
+            StringRef name = cast<InferTypeExpr>(n)->name;
+            index_binding(Span{n->span.file, n->span.end - (u32)name.size(), n->span.end}, name, *b); // $T 的 T
+            return b->type;
+        }
         D.error("S026", n->span, "'$" + cast<InferTypeExpr>(n)->name + "' only goes in a generic function's parameter types");
         return T.error();
     }
@@ -92,6 +99,8 @@ Type *Checker::resolve_type(const Node *n) {
             D.error("S018", n->span, "a function type is written '*fn (…) R' (a C function pointer) or 'Fn(…) R' (a function with its context)");
             return T.error();
         }
+        if (StringRef(source_text(Span{n->span.file, n->span.begin, n->span.begin + 2})) == "Fn")
+            index_builtin(Span{n->span.file, n->span.begin, n->span.begin + 2}, "Fn(…) R: a function with its context (a lambda, a method bound to a value, a named function)", SymbolKind::type);
         return T.closure(fn_sig(ft));
     }
     case NK::slice_type: {
@@ -147,7 +156,11 @@ Type *Checker::resolve_type(const Node *n) {
         // geo.Vec2：别的模块 pub 的类型；Pool(u8).Item：类型里的类型别名
         auto *f = cast<Field>(n);
         if (is_builtin_module(f->base)) { // builtin.Src
-            if (Type *t = builtin_type(f->name)) return t;
+            index_builtin(f->base->span, "module builtin", SymbolKind::module);
+            if (Type *t = builtin_type(f->name)) {
+                index_builtin(f->name_span, "type builtin." + f->name.str(), SymbolKind::type);
+                return t;
+            }
             D.error("S018", n->span, "builtin has no type '" + f->name + "' (it has Src, Os, Mode)");
             return T.error();
         }

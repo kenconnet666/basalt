@@ -1,6 +1,8 @@
 // 泛型和接口：实例化、按实参推断、where 约束，接口的满足、接口值和函数表、默认实现（syntax.md 第 12 节）
 #include "sema/check/checker.h"
 
+#include <llvm/ADT/StringSet.h>
+
 namespace bs::sema {
 
 // interface { … }：方法表（use 带进来的在前），默认实现留着语法树、用到时按具体的类型展开
@@ -23,8 +25,14 @@ InterfaceType *Checker::new_interface(const InterfaceExpr *ie, StringRef name) {
         for (const InterfaceMethod &m : ui->methods) add(m, u->span);
         for (const std::string &a : ui->assoc) it->assoc.push_back(a);
     }
-    for (FnDecl *f : ie->methods) add({f->name.str(), f, unit_}, f->name_span);
+    for (FnDecl *f : ie->methods) {
+        add({f->name.str(), f, unit_}, f->name_span);
+        // LSP：方法名和参数的声明（签名用到时才按具体的 Self 定，参数不当局部变量声明）
+        index_decl(f->name_span, f->name, SymbolKind::method);
+        for (const Param &p : f->params) index_decl(p.span, p.name, compile_time_param(p) && is_type_kw(p.type) ? SymbolKind::type_param : SymbolKind::param);
+    }
     for (const FieldDecl &a : ie->assoc) it->assoc.push_back(a.name.str());
+    own_ifaces_.push_back(it);
     return it;
 }
 
@@ -227,6 +235,7 @@ hir::Function *Checker::iface_static_call(InterfaceType *it, const Field *f, con
         return nullptr;
     }
     const InterfaceMethod &m = it->methods[(size_t)i];
+    index_iface_method(f->name_span, it, m);
     if (only_default && !m.decl->body) {
         D.error("S012", f->name_span, "'" + it->display + "." + m.name + "' has no default implementation");
         return nullptr;
@@ -259,6 +268,7 @@ hir::Expr *Checker::iface_method_call(InterfaceType *it, hir::Expr *v, const Fie
         D.error("S012", f->name_span, "'" + it->display + "' has no method '" + f->name + "'");
         return error_expr(n->span);
     }
+    index_iface_method(f->name_span, it, it->methods[(size_t)i]);
     if (const InterfaceMethod &m = it->methods[(size_t)i]; m.decl->is_inline && m.decl->body) {
         // inline 的默认实现（w.print($"…")）：不经函数表，按 Self = 接口本身展开、贴在这里（self 是这个接口值的地址）
         hir::Function *inst = W.mods[m.owner_unit]->iface_default(it, (size_t)i, it);
@@ -320,7 +330,7 @@ bool Checker::compile_time_param(const Param &p) { return p.is_comptime || is_ty
 // 实例的名字：符号里用 type_key（不会撞），显示用 basalt 的写法
 std::string Checker::binding_text(const Binding &b, bool key) {
     if (b.type) return key ? type_key(b.type) : type_name(b.type);
-    if (auto *c = dyn_cast<hir::StrConst>(b.value)) // 显示时太长的字符串截短
+    if (auto *c = llvm::dyn_cast_or_null<hir::StrConst>(b.value)) // 显示时太长的字符串截短
         return "\"" + (key || c->value.size() <= 24 ? c->value : c->value.substr(0, 21) + "…") + "\"";
     return b.value ? const_text(b.value, key) : "?";
 }
@@ -398,6 +408,9 @@ Type *Checker::instantiate_type(Symbol &s, llvm::ArrayRef<Node *> args, Span at)
     return W.mods[s.owner]->type_instance(v, given, at);
 }
 
+// 实例的实参写出来最长多少（超了是泛型拿越来越大的实参实例化自己，S028）：正常的实参远到不了
+static constexpr size_t kMaxInstanceKey = 16384;
+
 // 按实参造（或者找到已经造过的）类型的实例：少了的参数用默认值（能用前面的参数）
 Type *Checker::type_instance(const VarDecl *v, std::vector<Binding> given, Span at) {
     auto *decl = dyn_cast_or_null<ContainerTypeExpr>(v->value);
@@ -422,10 +435,18 @@ Type *Checker::type_instance(const VarDecl *v, std::vector<Binding> given, Span 
             given.push_back(b);
         }
         if (b.value && !is_type_kw(p.type)) b.value = coerce(b.value, resolve_type(p.type));
+        index_param_decl(p, b);
         env[p.name] = b;
     }
     env_ = outer;
+    // 实参里带着报过错的类型（<error>）不造实例：错报过了，造出来里面的错一层层放大（同 fn_instance）
+    for (const Binding &b : given)
+        if (b.type && has_error(b.type)) return T.error();
     auto key = std::make_pair(static_cast<const Node *>(v), args_text(given, true));
+    if (key.second.size() > kMaxInstanceKey) {
+        D.error("S028", at, "the arguments of '" + v->name + "' keep growing (" + std::to_string(key.second.size()) + " characters): a generic that instantiates itself without end?");
+        return T.error();
+    }
     if (auto it = type_instances_.find(key); it != type_instances_.end()) return it->second;
     NamedType *t = new_named(decl, v->name.str() + args_text(given, false), v->name_span);
     t->name = prefix_ + "." + v->name.str() + args_text(given, true);
@@ -445,7 +466,12 @@ void Checker::infer(const Node *pat, Type *t, Env &env, const std::set<std::stri
         if (vars.count(name.str()) && !env.count(name)) env[name].type = t;
     };
     switch (pat->kind) {
-    case NK::infer_type: bind(cast<InferTypeExpr>(pat)->name); break;
+    case NK::infer_type: {
+        StringRef name = cast<InferTypeExpr>(pat)->name;
+        bind(name);
+        if (auto it = env.find(name); it != env.end() && !it->second.decl.file) it->second.decl = Span{pat->span.file, pat->span.end - (u32)name.size(), pat->span.end};
+        break;
+    }
     case NK::ident: bind(cast<Ident>(pat)->name); break;
     case NK::ptr_type:
         if (auto *p = dyn_cast<PointerType>(t)) infer(cast<PtrTypeExpr>(pat)->elem, p->elem, env, vars);
@@ -481,6 +507,28 @@ void Checker::infer(const Node *pat, Type *t, Env &env, const std::set<std::stri
     }
     default: break;
     }
+}
+
+// $name 第一次写在哪（名字那一段，不带 $）：推断变量的绑定指过去
+static Span infer_decl(const Node *n, StringRef name) {
+    if (!n) return {};
+    if (auto *i = dyn_cast<InferTypeExpr>(n)) return i->name == name ? Span{n->span.file, n->span.end - (u32)name.size(), n->span.end} : Span{};
+    auto first = [&](llvm::ArrayRef<Node *> ns) {
+        for (const Node *x : ns)
+            if (Span s = infer_decl(x, name); s.file) return s;
+        return Span{};
+    };
+    if (auto *p = dyn_cast<PtrTypeExpr>(n)) return infer_decl(p->elem, name);
+    if (auto *s = dyn_cast<SliceTypeExpr>(n)) return infer_decl(s->elem, name);
+    if (auto *a = dyn_cast<ArrayTypeExpr>(n)) return infer_decl(a->elem, name);
+    if (auto *o = dyn_cast<OptionalTypeExpr>(n)) return infer_decl(o->elem, name);
+    if (auto *e = dyn_cast<ErrorUnionTypeExpr>(n)) return infer_decl(e->payload, name);
+    if (auto *c = dyn_cast<Call>(n)) return first(c->args);
+    if (auto *ft = dyn_cast<FnTypeExpr>(n)) {
+        if (Span s = first(ft->params); s.file) return s;
+        return infer_decl(ft->ret, name);
+    }
+    return {};
 }
 
 void Checker::infer_vars(const Node *n, std::vector<std::string> &out) {
@@ -626,7 +674,10 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
     };
     hir::Function *inst = W.mods[unit]->fn_instance(f, owner, fixed, checked, n->span, lambda_ret);
     if (!inst) return error_expr(n->span);
-    if (inst->type && inst->type->ret->kind == TK::meta) return type_fn_result(inst, n->span); // 类型函数：检查时就跑完
+    if (inst->type && inst->type->ret->kind == TK::meta) { // 类型函数：检查时就跑完
+        index_type_fn(n->callee, f);
+        return type_fn_result(inst, n->span);
+    }
     if (wants_paste(inst, n, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）
         std::vector<hir::Expr *> pre;
         for (size_t i = 0; i < f->params.size(); i++)
@@ -656,10 +707,12 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；owner 是泛型类型的实例时是它的方法
 hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at,
-                                    llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret) {
+                                    llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret, const Env *seed) {
     Env env;
     if (owner)
         if (Env *te = type_env_.lookup(owner)) env = *te;
+    if (seed)
+        for (const auto &kv : *seed) env[kv.first()] = kv.second;
     std::vector<std::string> vars;
     for (const Param &p : f->params) infer_vars(p.type, vars);
     std::set<std::string> var_set(vars.begin(), vars.end());
@@ -674,6 +727,7 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
             if (has_infer(p.type)) infer(p.type, fixed[i].value->type, env, var_set); // comptime s: $S：S 是实参的类型
             env[p.name].value = coerce(fixed[i].value, resolve_type(p.type));
         }
+        if (compile_time_param(p)) index_param_decl(p, env[p.name]);
     }
     for (size_t i = 0; i < f->params.size(); i++) // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         if (i < args.size() && args[i]) infer(f->params[i].type, args[i]->type, env, var_set);
@@ -718,6 +772,13 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     }
     env_ = outer;
     cur_struct_ = outer_struct;
+    for (const std::string &v : vars) // 推断变量的绑定指到 $T（占位的实例先放进来的、只从 T 推出来的没记）
+        if (auto it = env.find(v); it != env.end() && !it->second.decl.file)
+            for (const Param &p : f->params)
+                if (Span s = infer_decl(p.type, v); s.file) {
+                    it->second.decl = s;
+                    break;
+                }
     std::vector<Binding> key_args;
     for (const std::string &v : vars) {
         if (!env.count(v)) {
@@ -739,7 +800,16 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     }
     for (size_t i = 0; i < f->params.size(); i++)
         if (compile_time_param(f->params[i])) key_args.push_back(env[f->params[i].name]);
+    // 实参里带着报过错的类型（<error>）不造实例：错已经报过了；造的话体里的错又推出更大的带错的类型，一层层放大停不下来
+    // （LSP 试查不走的那支时碰到过：Fn(Io, Allocator, Fn(Io, …) <error>, …) 几十层、类型名几百 MB）
+    for (const Binding &b : key_args)
+        if (b.type && has_error(b.type)) return nullptr;
     auto key = std::make_tuple(static_cast<const Node *>(f), owner, args_text(key_args, true));
+    // 兜底：实参一直变大（泛型自己用更大的实参实例化自己，没有尽头）时停下来报错，不卡死
+    if (std::get<2>(key).size() > kMaxInstanceKey) {
+        D.error("S028", at, "the arguments of '" + f->name + "' keep growing (" + std::to_string(std::get<2>(key).size()) + " characters): a generic that instantiates itself without end?");
+        return nullptr;
+    }
     if (auto it = fn_instances_.find(key); it != fn_instances_.end()) return it->second;
     envs_.push_back(std::move(env));
     Env *e = &envs_.back();
@@ -768,6 +838,138 @@ hir::Function *Checker::fn_instance(const FnDecl *f, NamedType *owner, const std
     resolve_signature(fn);
     if (D.count() > first_diag) D.note_since(first_diag, at, "in the instance '" + fn->display + "' made here"); // 签名里的错（类型函数里的 #compile_error）也指到调用处
     return fn;
+}
+
+// ---------------------------------------------------------------- 占位的实例（只给 LSP）
+// 泛型的体按实例查：根包里没人用到的泛型（类型构造器、泛型函数、泛型方法）一个实例也没有，体从来没查过，
+// LSP 拿不到它里面的着色、跳转、悬停、补全。索引或补全开着时，check() 查完以后给它们各造一个占位的实例：
+// 类型参数和推断变量是没有字段的结构体（显示成参数名 K、V），编译期的整数给 1、布尔给 false，别的编译期值给不出就不绑。
+// 泛型类型实例的方法用到才定签名、查体（resolve_decls），有实例的泛型类型里没人调的方法也一样没查过：
+// 这样的也造一个占位的类型实例，把方法（连同套着的类型的）都定下来。
+// 照 rust-analyzer 拿占位类型查泛型体的做法；不同的是占位的类型什么都不能做（basalt 的泛型不写约束），
+// 用到 K 的方法、运算的地方必然报错，所以这些实例里报的错 check() 都丢掉，只要索引（自己定的）。
+
+Type *Checker::placeholder_type(StringRef name) {
+    StructType *t = T.new_struct();
+    t->name = prefix_ + ".<" + name.str() + "#" + std::to_string(++placeholders_) + ">";
+    t->display = name.str();
+    t->state = NamedType::State::resolved;
+    return t;
+}
+
+// 一个编译期参数的占位绑定；给不出的值是空的（显示成 ?，体里用到它的地方报错，丢掉）
+Binding Checker::placeholder_binding(const Param &p, NamedType *owner) {
+    Binding b;
+    if (is_type_kw(p.type)) {
+        b.type = placeholder_type(p.name);
+    } else if (p.is_comptime && !has_infer(p.type)) {
+        Type *t = type_in(owner, p.type);
+        if (auto *it = dyn_cast<IntType>(t)) b.value = P.make<hir::IntConst>(t, p.span, llvm::APInt(it->bits, 1));
+        else if (t->kind == TK::bool_) b.value = P.make<hir::BoolConst>(t, p.span, false);
+        else if (auto *et = dyn_cast<EnumType>(t); et && !et->members.empty())
+            b.value = enum_member(et, et->members[0].name, Span{}); // 不带位置：不在参数名上记一个指到这个成员的引用
+        else if (is_string(t)) b.value = P.make<hir::StrConst>(T.slice(T.u8_t(), true), p.span, "");
+    }
+    return b;
+}
+
+void Checker::placeholder_fn(const FnDecl *f, NamedType *owner) {
+    std::vector<Binding> fixed(f->params.size());
+    Env seed;
+    for (size_t i = 0; i < f->params.size(); i++) {
+        const Param &p = f->params[i];
+        if (compile_time_param(p)) fixed[i] = placeholder_binding(p, owner);
+        std::vector<std::string> vars;
+        infer_vars(p.type, vars);
+        for (const std::string &v : vars)
+            if (!seed.count(v)) seed[v].type = placeholder_type(v);
+    }
+    fn_instance(f, owner, fixed, {}, f->name_span, nullptr, &seed);
+}
+
+// 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
+void Checker::force_members(NamedType *t, llvm::DenseSet<const NamedType *> &seen) {
+    if (!seen.insert(t).second) return;
+    for (const auto &kv : t->methods) method_of(t, kv.first());
+    auto it = W.members.find(t);
+    if (it == W.members.end()) return;
+    std::vector<std::string> names;
+    for (const auto &kv : it->second.syms) names.push_back(kv.first().str());
+    for (const std::string &n : names)
+        if (Symbol *s = type_member(t, n); s && s->kind == Symbol::Kind::type)
+            if (auto *nt = dyn_cast_or_null<NamedType>(s->type); nt && outer_types_.lookup(nt) == t) force_members(nt, seen);
+}
+
+bool Checker::instantiate_unused() {
+    if (W.units[unit_].lazy) return false; // 依赖包里的不管（只看打开的这个包）
+    std::set<const Node *> made; // 已经有实例的泛型
+    for (const auto &kv : type_instances_) made.insert(kv.first.first);
+    for (const auto &kv : fn_instances_) made.insert(std::get<0>(kv.first));
+    bool any = false;
+    for (const Node *n : mod_.decls) {
+        if (placeholder_done_.count(n)) continue;
+        // 模板的名字（没人用的也着色、能悬停）：类型构造器、泛型函数
+        if (auto *v = dyn_cast<VarDecl>(n); v && !v->params.empty())
+            if (auto *ce = dyn_cast_or_null<ContainerTypeExpr>(v->value))
+                index_decl(v->name_span, v->name, ce->ckind == ContainerKind::enum_ ? SymbolKind::enum_ : SymbolKind::struct_);
+        if (auto *f = dyn_cast<FnDecl>(n); f && is_generic_fn(f)) index_decl(f->name_span, f->name, SymbolKind::function);
+        if (auto *v = dyn_cast<VarDecl>(n); v && !v->params.empty() && !v->is_test && llvm::isa_and_nonnull<ContainerTypeExpr>(v->value)) {
+            // 有实例、方法也都在哪个实例上定过的不用造
+            llvm::StringSet<> resolved, all;
+            for (const auto &[key, t] : type_instances_) {
+                if (key.first != v) continue;
+                for (const auto &kv : t->methods) {
+                    all.insert(kv.first());
+                    if (!kv.second->sig_pending) resolved.insert(kv.first());
+                }
+            }
+            if (made.count(v) && resolved.size() == all.size()) continue;
+            placeholder_done_.insert(v);
+            std::vector<Binding> given;
+            for (const Param &p : v->params) {
+                Binding b = placeholder_binding(p, nullptr);
+                if (!b.type && !b.value && p.value) break; // 给不出的有默认值：它和后面的都用默认值
+                given.push_back(b);
+            }
+            if (auto *t = dyn_cast<NamedType>(type_instance(v, given, v->name_span))) {
+                placeholder_owners_.insert(t);
+                llvm::DenseSet<const NamedType *> seen;
+                force_members(t, seen);
+            }
+            any = true;
+        } else if (auto *f = dyn_cast<FnDecl>(n); f && !made.count(f) && !f->is_test && f->body && is_generic_fn(f)) {
+            placeholder_done_.insert(f);
+            placeholder_fn(f, nullptr); // 类型函数（返回 type 的）也造：只查体记索引，不跑它
+            any = true;
+        }
+    }
+    // 泛型的方法：一个方法挂一个实例（优先挂在占位的类型实例上，显示的类型是 K、V 而不是哪个具体的实例）
+    std::map<const FnDecl *, NamedType *> owner_of;
+    for (auto &[t, m] : W.members) {
+        if (m.unit != unit_) continue;
+        for (const auto &g : m.generic_fns) {
+            const FnDecl *f = g.second;
+            if (made.count(f) || !f->body) continue;
+            NamedType *&o = owner_of[f];
+            if (!o || (!placeholder_owners_.count(o) && placeholder_owners_.count(t))) o = const_cast<NamedType *>(t);
+        }
+    }
+    for (auto &[f, owner] : owner_of) {
+        if (!placeholder_done_.insert(f).second) continue;
+        placeholder_fn(f, owner);
+        any = true;
+    }
+    // 接口的默认实现：哪个类型都没用到的按 Self = 接口本身展开一份（同 inline 的默认实现经接口值调时的做法）
+    std::set<const Node *> expanded;
+    for (const auto &kv : defaults_) expanded.insert(std::get<0>(kv.first));
+    for (InterfaceType *it : own_ifaces_)
+        for (size_t i = 0; i < it->methods.size(); i++) {
+            const InterfaceMethod &m = it->methods[i];
+            if (m.owner_unit != unit_ || !m.decl->body || expanded.count(m.decl) || !placeholder_done_.insert(m.decl).second) continue;
+            iface_default(it, i, it);
+            any = true;
+        }
+    return any;
 }
 
 // 参数的默认值：在函数所在的模块里、带着实例的绑定查（syntax.md 第 4 节：调用处补上）

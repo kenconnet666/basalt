@@ -21,7 +21,11 @@ NamedType *Checker::std_instance(StringRef module, StringRef name, std::vector<T
         return nullptr;
     }
     std::vector<Binding> given;
-    for (Type *t : args) given.push_back(Binding{t, nullptr, {}});
+    for (Type *t : args) {
+        Binding b;
+        b.type = t;
+        given.push_back(b);
+    }
     return dyn_cast_or_null<NamedType>(home->type_instance(cast<VarDecl>(s->decl), given, at));
 }
 

@@ -52,6 +52,7 @@ struct Symbol {
 struct Binding {
     Type *type = nullptr;
     hir::Expr *value = nullptr;
+    Span decl{}; // 参数的名字写在哪（T: type 的 T、$T 第一次出现的 T）：LSP 跳过去、着色
     std::vector<InterfaceType *> ifaces; // where T: Shape：T 要满足的接口（它没有的方法用接口的默认实现）
 };
 using Env = llvm::StringMap<Binding>;
@@ -94,6 +95,10 @@ struct World {
     std::set<std::string> errors;               // 程序里出现过的错误名字（检查完按名字编号）
     CheckOptions opts;
     std::set<std::string> named_errors;         // 查过命名的错误名字（一个名字只报一次）
+    llvm::StringMap<Span> error_decls;          // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
+    // LSP 的试查（shadow_check）：套了几层；试查时排进来的函数体（造的实例的方法）之后查时也是试查，报的错不要
+    unsigned shadow = 0;
+    llvm::DenseSet<const hir::Function *> shadow_fns;
     std::map<const NamedType *, TypeMembers> members; // 类型里的常量、变量、类型别名
     // @deprecated：说明的存放；声明（FnDecl、VarDecl、NamedType）→ 说明（用的地方可能在别的模块）
     std::vector<std::unique_ptr<std::string>> deprecations;
@@ -118,6 +123,8 @@ public:
     // 函数体：签名都定了再查（方法、模块之间互相调用不用管先后）。查的时候会展开新的泛型实例（可能在别的模块里），
     // 所以 check() 反复调到哪个模块都没有新的；返回这次查了没有
     bool check_bodies();
+    // LSP（索引、补全）：根包里没人实例化的泛型按占位的类型参数造一个实例，体也查、也记进索引（generics.cpp）；造了返回 true
+    bool instantiate_unused();
     void finish();
     // 按需检查（reach.cpp）：用到了 fn（还没查体的排进它模块的队列）；走一遍查好的体，它用到的都 want
     void want(hir::Function *fn);
@@ -267,6 +274,10 @@ private:
     llvm::DenseMap<const NamedType *, Env *> type_env_;
     std::map<std::pair<const Node *, std::string>, NamedType *> type_instances_;
     std::map<std::tuple<const Node *, NamedType *, std::string>, hir::Function *> fn_instances_;
+    unsigned placeholders_ = 0;                         // 造过几个占位的类型（名字里编号，不同的泛型的 K 不撞）
+    llvm::DenseSet<const NamedType *> placeholder_owners_; // 占位的类型实例：没人调的泛型方法优先挂在它们上面
+    std::set<const Node *> placeholder_done_;              // 造过占位实例的泛型（每个最多一次）
+    std::vector<InterfaceType *> own_ifaces_;              // 这个模块里声明的接口（LSP 展开没人用的默认实现）
     llvm::DenseMap<const hir::Function *, Span> instance_site_; // 在哪里实例化的（实例里的报错带 note）
     llvm::DenseMap<const NamedType *, Span> type_site_;
     std::set<const Node *> warned_templates_;
@@ -404,8 +415,13 @@ private:
     const FnDecl *generic_method(const NamedType *t, StringRef name);
     hir::Expr *generic_method_call(NamedType *st, const FnDecl *f, const Call *n, hir::Expr *base, Span recv_span);
     Type *type_in(NamedType *owner, const Node *n);
+    // seed：先放进绑定里的（占位的实例给推断变量 $T 的占位类型）
     hir::Function *fn_instance(const FnDecl *f, NamedType *owner, const std::vector<Binding> &fixed, const std::vector<hir::Expr *> &args, Span at,
-                               llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret = nullptr);
+                               llvm::function_ref<Type *(size_t, const std::vector<Type *> &)> lambda_ret = nullptr, const Env *seed = nullptr);
+    Type *placeholder_type(StringRef name);
+    Binding placeholder_binding(const Param &p, NamedType *owner);
+    void placeholder_fn(const FnDecl *f, NamedType *owner);
+    void force_members(NamedType *t, llvm::DenseSet<const NamedType *> &seen);
     Type *lambda_body_type(const Lambda *lam, const std::vector<Type *> &ps);
     void drop_trial_fns(size_t from);
     Type *type_of_expr(const BuiltinCall *b);
@@ -491,6 +507,18 @@ private:
     void index_type(Span use, const Symbol *s);               // 名字指到一个类型 / 类型构造器（类型的位置、Vec2.zero() 的 Vec2、List(u8) 的 List）
     void index_member(Span use, Type *t, StringRef name, bool shorthand = false); // 字段 / 枚举成员 / 联合变体的名字（.x = 1、.red、Color.red、s.circle、模式里的 .x）
     void index_import(const Symbol &alias);                    // import .geo.{Vec2} 的 Vec2：指到目标模块里的声明
+    void index_binding(Span use, StringRef name, const Binding &b); // 泛型里的 T、编译期参数 n：指到参数
+    void index_builtin(Span use, std::string detail, SymbolKind kind, Span decl = {}); // 没有声明的名字（len、builtin.os、error.x）
+    void index_iface_method(Span use, const InterfaceType *it, const InterfaceMethod &m);
+    void index_param_decl(const Param &p, Binding &b);           // 编译期参数的声明：记下它在哪（b.decl）、着色
+    void index_alias_decl(const VarDecl *v, Type *t);            // const Item = T; 的 Item：按别名的类型着色
+    void index_type_fn(const Node *callee, const FnDecl *fd);    // 调类型函数（CLong(true)、Item(J)）：名字指到函数
+    Span name_in(Span span, StringRef name);                     // span 里的名字（在开头或末尾）
+    // 编译期就知道走不到、不查的代码（别的平台、别的类型的那支）：里面的名字算用过；LSP 再试着查一遍只要索引（shadow_check）
+    void skipped(const Node *n);
+    void queue_body(hir::Function *fn); // 排进这个模块要查的体（试查时排的记进 W.shadow_fns）
+    void shadow_check(const Node *n, const std::vector<std::pair<const Capture *, Type *>> &captures = {});
+    void shadow_expr(const Node *n); // 同 shadow_check，查的是一个表达式
     bool probing(StringRef name) const; // 这个名字是补全的探针（还没碰到过）
     void probe_add(StringRef label, SymbolKind kind, std::string detail, Span decl = {});
     void probe_symbol(StringRef name, Symbol &s);
@@ -636,7 +664,7 @@ private:
     void index_decl(Span span, StringRef name, SymbolKind kind, bool is_mut = false);
     void index_decl(NamedType *t);
     // import 的路径：前面几段是模块（包、文件夹），最后一段和别名是模块时（last_is_module）也是；着成名字空间
-    void index_import_path(const ImportDecl *imp, bool last_is_module);
+    void index_import_path(const ImportDecl *imp, bool last_is_module, unsigned target = kNoUnit);
     // 位置 s 前面（跳过空白）紧挨着的 what：给改法找没进语法树的记号（'?.'、'*'、'take'）；没有时 file 是 0
     Span text_before(Span s, StringRef what) const;
     Type *expect_type();
@@ -650,6 +678,7 @@ private:
     Suspended suspend();
     void resume(Suspended &s);
     hir::Expr *builtin(const BuiltinCall *b, Type *expected = nullptr);
+    hir::Expr *builtin_inner(const BuiltinCall *b, Type *expected);
     hir::Expr *ir_builtin(const BuiltinCall *b);
     hir::Expr *atomic_builtin(const BuiltinCall *b);
     hir::Expr *zero_value(Type *t, Span s);

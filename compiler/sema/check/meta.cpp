@@ -148,6 +148,18 @@ void Checker::resume(Suspended &s) {
 }
 
 hir::Expr *Checker::builtin(const BuiltinCall *b, Type *expected) {
+    hir::Expr *e = builtin_inner(b, expected);
+    // LSP：出错的内建常是一个实参不对就返回了、后面的没查（占位的实例里最常见）：实参都试查一遍，里面的名字照样着色、能跳
+    if ((W.opts.index || W.opts.probe) && e->type->kind == TK::error)
+        for (const Node *a : b->args) {
+            if (auto *el = dyn_cast<EnumLit>(a)) // .xchg、.acquire：没有期望的类型时查不出是谁的成员，照内建的名字着色
+                index_builtin(Span{el->span.file, el->span.end - (u32)el->name.size(), el->span.end}, "." + el->name.str() + " (#" + b->name.str() + ")", SymbolKind::enum_member);
+            else shadow_expr(a);
+        }
+    return e;
+}
+
+hir::Expr *Checker::builtin_inner(const BuiltinCall *b, Type *expected) {
     Span s = b->span;
     StringRef name = b->name;
     llvm::ArrayRef<Node *> args = b->args;
@@ -843,7 +855,10 @@ hir::Expr *Checker::atomic_builtin(const BuiltinCall *b) {
     enum { relaxed, acquire, release, acq_rel, seq_cst };
     // 内存序、运算的名字：枚举字面量（.acquire），或者编译期就知道的枚举值（std.core.atomic.Atomic 的方法收 comptime order: Order 转交进来）
     auto member_name = [&](const Node *n) -> std::string {
-        if (auto *el = dyn_cast<EnumLit>(n)) return el->name.str();
+        if (auto *el = dyn_cast<EnumLit>(n)) {
+            index_builtin(Span{el->span.file, el->span.end - (u32)el->name.size(), el->span.end}, "." + el->name.str() + " (#" + name.str() + ")", SymbolKind::enum_member);
+            return el->name.str();
+        }
         if (auto *c = dyn_cast<hir::IntConst>(ct_known(check(n, nullptr))))
             if (auto *et = dyn_cast<EnumType>(c->type))
                 for (const EnumMember &m : et->members)
@@ -1104,6 +1119,11 @@ hir::Stmt *Checker::inline_for(const For *f) {
     for (size_t k = 0; k < open.size(); k++)
         if (open[k])
             for (size_t i = 0; i < *n; i++) seqs[k].push_back(P.make<hir::IntConst>(T.usize(), f->operands[k]->span, (*open[k] + i).trunc(64)));
+    if (*n == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，LSP 照样试查一遍要里面的名字
+        std::vector<std::pair<const Capture *, Type *>> caps0;
+        for (const Capture &c : f->captures) caps0.push_back({&c, T.error()});
+        shadow_check(f->body, caps0);
+    }
     auto *all = P.make<hir::WhileStmt>(f->span); // break 的去处
     all->once = true;
     auto *group = P.make<hir::Block>(f->span);

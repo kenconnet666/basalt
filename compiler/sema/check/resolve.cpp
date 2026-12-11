@@ -16,6 +16,10 @@ ErrorSetType *Checker::error_set(const ErrorSetExpr *es, std::string display) {
         names.push_back(nm.str());
         note_error(nm);
         check_error_name(nm, es->spans[i]);
+        if (W.opts.index) {
+            index_decl(es->spans[i], nm, SymbolKind::enum_member);
+            W.error_decls.try_emplace(nm, name_in(es->spans[i], nm));
+        }
     }
     return T.new_error_set(std::move(names), std::move(display));
 }
@@ -116,6 +120,7 @@ void Checker::resolve_decls(NamedType *t) {
                 TypeMembers &m = W.members[t];
                 m.unit = unit_;
                 m.generic_fns[f->name] = f;
+                index_decl(f->name_span, f->name, SymbolKind::method);
                 continue;
             }
             // 泛型类型实例的方法用到才定签名、查体（同 C++ 类模板的成员函数）：签名里会造新的实例
@@ -174,6 +179,7 @@ void Checker::resolve_member(NamedType *t, Symbol &s) {
     } else if (Type *at = v->is_const && !v->type ? alias_type(v->value) : nullptr) {
         s.kind = Symbol::Kind::type;
         s.type = at;
+        index_alias_decl(v, at);
     } else {
         resolve_global(s, t);
     }
@@ -554,8 +560,13 @@ void Checker::resolve_signature(hir::Function *fn) {
     } else if (W.units[unit_].lazy && !f->is_export && !fn_env_.count(fn) && !fn_self_.count(fn)) {
         fn->body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
     } else {
-        bodies_.push_back(fn);
+        queue_body(fn);
     }
+}
+
+void Checker::queue_body(hir::Function *fn) {
+    if (W.shadow) W.shadow_fns.insert(fn);
+    bodies_.push_back(fn);
 }
 
 // 全局变量；owner 不为空时是类型里的（符号名是 类型.名字，泛型类型每个实例一份）

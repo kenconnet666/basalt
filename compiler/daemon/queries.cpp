@@ -6,6 +6,7 @@
 #include "syntax/doc.h"
 #include "test.h"
 
+#include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 
@@ -40,8 +41,15 @@ std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, 
     fe.sources.set_overlay(&overlay);
     std::string ignored;
     llvm::raw_string_ostream sink(ignored);
-    a->loaded = fe.load(path, sink);
-    if (a->loaded) fe.check_all(sink); // 诊断留在 fe.diags 里（按包的设置调过）
+    a->path = path;
+    // 编译器的 bug（断言、空指针）不拖垮整个服务：这次分析算崩了，给入口文件一条诊断，服务接着跑。
+    // 崩掉的那次不析构、内存漏掉（daemon.md 第 2.1 节）；要 CrashRecoveryContext::Enable()（run_lsp、run_mcp 开）
+    llvm::CrashRecoveryContext crc;
+    bool ok = crc.RunSafely([&] {
+        a->loaded = fe.load(path, sink);
+        if (a->loaded) fe.check_all(sink); // 诊断留在 fe.diags 里（按包的设置调过）
+    });
+    if (!ok) a->crashed = true;
     fe.sources.set_overlay(nullptr);
     return a;
 }
@@ -73,6 +81,14 @@ std::map<std::string, FileDiagnostics> diagnostics(const Analysis &a) {
         const SourceFile &f = d.sources().get(x.span.file);
         out[canonical_path(f.path)].items.push_back(diagnostic(f, d, x));
     }
+    if (a.crashed) {
+        FileDiagnostics &fd = out[canonical_path(a.path)];
+        if (fd.path.empty()) fd.path = a.path;
+        auto at = [] { return json::Object{{"line", 0}, {"character", 0}}; };
+        fd.items.push_back(json::Object{{"range", json::Object{{"start", at()}, {"end", at()}}}, {"severity", 1}, {"source", "basalt"}, {"code", "internal"},
+                                        {"message", "basalt crashed while checking this package (a compiler bug); highlighting, navigation and errors here are incomplete. "
+                                                    "The stack trace is in the language server's log."}});
+    }
     return out;
 }
 
@@ -84,7 +100,39 @@ const CodeIndex::Ref *ref_at(const Analysis &a, const SourceFile &f, u32 offset)
     const CodeIndex::Ref *best = nullptr;
     for (const CodeIndex::Ref &r : a.index.refs)
         if (covers(r.use, f.id, offset) && (!best || r.use.end - r.use.begin < best->use.end - best->use.begin)) best = &r;
+    if (best) return best;
+    // 光标在声明上：借一个指到它的引用（悬停、跳转、找引用、改名在声明上和在用处一样）
+    for (const CodeIndex::Ref &r : a.index.refs)
+        if (r.decl.end > r.decl.begin && covers(r.decl, f.id, offset) && (!best || r.decl.end - r.decl.begin < best->decl.end - best->decl.begin)) best = &r;
     return best;
+}
+
+// 光标处的声明（没人用到的也有：索引的 decls）
+static const CodeIndex::Decl *decl_entry_at(const Analysis &a, const SourceFile &f, u32 offset) {
+    const CodeIndex::Decl *best = nullptr;
+    for (const CodeIndex::Decl &d : a.index.decls)
+        if (covers(d.name, f.id, offset) && (!best || d.name.end - d.name.begin < best->name.end - best->name.begin)) best = &d;
+    return best;
+}
+
+static const char *kind_word(SymbolKind k) {
+    switch (k) {
+    case SymbolKind::local: return "local";
+    case SymbolKind::param: return "param";
+    case SymbolKind::constant: return "const";
+    case SymbolKind::variable: return "var";
+    case SymbolKind::function: case SymbolKind::method: return "fn";
+    case SymbolKind::field: return "field";
+    case SymbolKind::struct_: return "struct";
+    case SymbolKind::enum_: return "enum";
+    case SymbolKind::union_: return "union";
+    case SymbolKind::interface: return "interface";
+    case SymbolKind::type: return "type";
+    case SymbolKind::enum_member: return "enum member";
+    case SymbolKind::module: return "module";
+    case SymbolKind::type_param: return "type parameter";
+    }
+    return "";
 }
 
 // file 里的函数声明（顶层的、结构体 / 枚举 / 联合里的方法、接口里的方法）一个个给 f，f 返回 true 就停
@@ -136,6 +184,10 @@ std::string doc_of(const Analysis &a, Span decl, SymbolKind kind, StringRef name
         return t ? t->text : "";
     }
     if (kind == SymbolKind::local) return ""; // 局部变量不带文档（上面的注释只是注释）
+    if (kind == SymbolKind::module) { // 模块：文件开头的 //* … *//
+        std::optional<DocComment> d = module_doc(src);
+        return d ? d->markdown() : "";
+    }
     std::optional<DocComment> d = doc_before(src, decl.begin);
     return d ? d->markdown() : "";
 }
@@ -144,10 +196,16 @@ std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 off
     std::string text, doc;
     Span at{};
     if (const CodeIndex::Ref *r = ref_at(a, f, offset)) {
-        text = r->detail, at = r->use;
+        text = r->detail, at = covers(r->use, f.id, offset) ? r->use : r->decl; // 在声明上时借的引用：范围是声明
         if (r->kind == SymbolKind::function || r->kind == SymbolKind::method)
             if (const FnDecl *fd = r->decl.file ? fn_named_at(a, r->decl) : nullptr) text = fn_signature(a, fd, nullptr); // 带参数名字的签名
-        doc = doc_of(a, r->decl, r->kind, f.text.substr(r->use.begin, r->use.end - r->use.begin));
+        doc = doc_of(a, r->decl, r->kind, f.text.substr(at.begin, at.end - at.begin));
+    } else if (const CodeIndex::Decl *d = decl_entry_at(a, f, offset)) { // 没人用到的声明
+        std::string name = f.text.substr(d->name.begin, d->name.end - d->name.begin);
+        text = std::string(kind_word(d->kind)) + " " + name, at = d->name;
+        if (d->kind == SymbolKind::function || d->kind == SymbolKind::method)
+            if (const FnDecl *fd = fn_named_at(a, d->name)) text = fn_signature(a, fd, nullptr);
+        doc = doc_of(a, d->name, d->kind, name);
     } else { // 别的表达式：最里面的那个的类型
         const CodeIndex::ExprType *best = nullptr;
         for (const CodeIndex::ExprType &t : a.index.types)
@@ -239,16 +297,14 @@ static json::Value location(const Analysis &a, Span s) {
 }
 
 json::Value definition(const Analysis &a, const SourceFile &f, u32 offset) {
-    const CodeIndex::Ref *r = ref_at(a, f, offset);
-    if (!r || !r->decl.file) return nullptr;
-    return location(a, r->decl);
+    std::optional<Span> d = decl_at(a, f, offset);
+    return d ? location(a, *d) : json::Value(nullptr);
 }
 
 // 光标处的名字指的声明：在用到的地方就是它的声明，在声明上就是这个声明
 std::optional<Span> decl_at(const Analysis &a, const SourceFile &f, u32 offset) {
     if (const CodeIndex::Ref *r = ref_at(a, f, offset)) return r->decl.file ? std::optional<Span>(r->decl) : std::nullopt;
-    for (const CodeIndex::Ref &r : a.index.refs)
-        if (covers(r.decl, f.id, offset)) return r.decl;
+    if (const CodeIndex::Decl *d = decl_entry_at(a, f, offset); d && d->kind != SymbolKind::module) return d->name; // 没人用到的声明：就是它自己
     return std::nullopt;
 }
 
@@ -337,6 +393,7 @@ static int64_t completion_kind(SymbolKind k) {
     case SymbolKind::type: return 25;
     case SymbolKind::enum_member: return 20;
     case SymbolKind::module: return 9;
+    case SymbolKind::type_param: return 25;
     }
     return 1;
 }
@@ -564,7 +621,7 @@ static std::optional<std::pair<Span, SymbolKind>> renamable(const Analysis &a, c
     }
     const ModuleUnit &u = fe.units[unit];
     switch (ref->kind) {
-    case SymbolKind::local: case SymbolKind::param: return std::pair(*decl, ref->kind);
+    case SymbolKind::local: case SymbolKind::param: case SymbolKind::type_param: return std::pair(*decl, ref->kind);
     case SymbolKind::module:
         *why = "a module's name is its file's name; rename the file";
         return std::nullopt;
@@ -907,13 +964,13 @@ std::map<std::string, FileDiagnostics> remark_diagnostics(const Toolchain &tc, c
 // ---------------------------------------------------------------- 语义着色
 
 // legend 的下标（标准的名字，主题都认）
-enum TokenType { t_namespace, t_type, t_struct, t_enum, t_interface, t_parameter, t_variable, t_property, t_enum_member, t_function, t_method, t_keyword };
+enum TokenType { t_namespace, t_type, t_struct, t_enum, t_interface, t_parameter, t_variable, t_property, t_enum_member, t_function, t_method, t_keyword, t_type_parameter };
 // constant：模块里的 const（编译期就定了的值；同 rust-analyzer 的自定义修饰）。不可变的局部变量只是 readonly——
 // 编辑器按 C++ / C# 的习惯，常量一个颜色、const 的局部变量和别的局部变量一个颜色
 enum TokenMod { m_declaration = 1, m_readonly = 2, m_constant = 4 };
 
 json::Value semantic_legend() {
-    return json::Object{{"tokenTypes", json::Array{"namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method", "keyword"}},
+    return json::Object{{"tokenTypes", json::Array{"namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method", "keyword", "typeParameter"}},
                         {"tokenModifiers", json::Array{"declaration", "readonly", "constant"}}};
 }
 
@@ -935,6 +992,7 @@ static TokenType token_type(SymbolKind k) {
     case SymbolKind::type: return t_type;
     case SymbolKind::enum_member: return t_enum_member;
     case SymbolKind::module: return t_namespace;
+    case SymbolKind::type_param: return t_type_parameter;
     }
     return t_variable;
 }
@@ -1040,6 +1098,103 @@ TEST("改名：类型、字段（解构的简写拆开）、枚举成员、包�
         CHECK_EQ(edits(g, pos(g, "x * x"), "a"), std::string("geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a"));
         CHECK_EQ(edits(m, pos(m, "len2"), "length2"), std::string("geo.bsl:12:length2, main.bsl:8:length2"));
         CHECK(StringRef(edits(m, pos(m, "geo.len2"), "g")).starts_with("error: a module's name"));
+    }
+    llvm::sys::fs::remove_directories(dir);
+}
+
+TEST("没人实例化的泛型：按占位的类型参数查体，跳转、悬停、着色都有；占位实例里的错不报，真的错照报") {
+    llvm::SmallString<256> dir;
+    CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-generic", dir));
+    std::string root = file_key(dir);
+    auto put = [&](StringRef name, StringRef text) {
+        llvm::SmallString<256> p(root);
+        llvm::sys::path::append(p, name);
+        CHECK(write_file_atomic(std::string(p), llvm::ArrayRef<char>(text.data(), text.size())));
+        return std::string(p);
+    };
+    put("package.jsonc", "{ \"name\": \"app\" }\n");
+    std::string main = put("main.bsl", "pub const Box(K: type, comptime n: usize) = struct {\n"
+                                       "    items: [n]K,\n"
+                                       "    count: usize = 0,\n"
+                                       "\n"
+                                       "    pub fn first(self: *const Self) K {\n"
+                                       "        return self.items[self.count];\n"
+                                       "    }\n"
+                                       "\n"
+                                       "    pub fn find(self: *const Self, x: $U) usize {\n"
+                                       "        _ = x.missing_in_method;\n"
+                                       "        return self.count;\n"
+                                       "    }\n"
+                                       "};\n"
+                                       "\n"
+                                       "pub fn pick(a: $T, b: T) T {\n"
+                                       "    _ = b.missing_in_fn;\n"
+                                       "    return a;\n"
+                                       "}\n"
+                                       "\n"
+                                       "pub fn main() void {\n"
+                                       "    really_missing();\n"
+                                       "    if (comptime false) {\n"
+                                       "        const in_dead: u32 = 1;\n"
+                                       "        _ = in_dead + missing_in_dead();\n"
+                                       "    }\n"
+                                       "}\n"
+                                       "\n"
+                                       "const Oops = error{ bad, worse };\n"
+                                       "\n"
+                                       "fn fail(xs: []const u8) Oops!usize {\n"
+                                       "    if (xs.len == 0) return error.worse;\n"
+                                       "    return xs.len;\n"
+                                       "}\n");
+    std::unique_ptr<Analysis> a = analyze(nullptr, main, {});
+    bool ok = a->loaded && a->file(main);
+    CHECK(ok);
+    if (ok) {
+        const SourceFile &f = *a->file(main);
+        auto pos = [&](StringRef s) { return (u32)StringRef(f.text).find(s); };
+        auto hover_text = [&](u32 at) {
+            std::optional<json::Value> h = hover(*a, f, at);
+            std::string out;
+            llvm::raw_string_ostream os(out);
+            if (h) os << *h;
+            return out;
+        };
+        auto text = [](const json::Value &v) {
+            std::string out;
+            llvm::raw_string_ostream os(out);
+            os << v;
+            return out;
+        };
+        // 真的错照报，占位实例里的（x.missing_in_method、b.missing_in_fn）不报
+        std::string diags;
+        for (const Diag &d : a->fe->diags.all()) diags += d.message + "\n";
+        CHECK(diags.find("really_missing") != std::string::npos);
+        CHECK(diags.find("missing_in") == std::string::npos);
+        // 方法体里的 self.count 跳到字段的声明（第 3 行），泛型方法、泛型函数里的也一样
+        CHECK(text(definition(*a, f, pos("count];"))).find("\"line\":2") != std::string::npos);
+        CHECK(text(definition(*a, f, pos("count;\n    }\n};"))).find("\"line\":2") != std::string::npos);
+        CHECK(text(definition(*a, f, pos("a;\n}"))).find("\"line\":14") != std::string::npos);
+        // 悬停：字段的类型里是参数名
+        const CodeIndex::Ref *r = ref_at(*a, f, pos("items[self"));
+        CHECK(r && r->detail == "field items: [1]K");
+        // 着色：方法体里的名字都有
+        std::string sem = text(semantic_tokens(*a, f));
+        CHECK(std::count(sem.begin(), sem.end(), ',') > 60);
+        // 声明上：悬停、跳转和在用处一样（跳到它自己）；没人用的声明也有
+        CHECK(hover_text(pos("count: usize")).find("field count: usize") != std::string::npos);
+        CHECK(text(definition(*a, f, pos("count: usize"))).find("\"line\":2") != std::string::npos);
+        CHECK(hover_text(pos("pick(")).find("fn pick") != std::string::npos);
+        // 类型参数：跳到 K: type、$T，悬停是类型参数
+        CHECK(text(definition(*a, f, pos("K {"))).find("\"line\":0") != std::string::npos);
+        CHECK(hover_text(pos("T) T")).find("type parameter T") != std::string::npos);
+        CHECK(text(definition(*a, f, pos("T) T"))).find("\"line\":14") != std::string::npos);
+        // 内建的成员：悬停有、跳不过去
+        CHECK(hover_text(pos("len == 0")).find("len: usize") != std::string::npos);
+        // 编译期不走的那支：名字照样能跳、能悬停，里面的错不报
+        CHECK(text(definition(*a, f, pos("in_dead +"))).find("\"line\":22") != std::string::npos);
+        CHECK(diags.find("missing_in_dead") == std::string::npos);
+        // error.x：跳到错误集里写它的地方
+        CHECK(text(definition(*a, f, pos("worse;"))).find("\"line\":27") != std::string::npos);
     }
     llvm::sys::fs::remove_directories(dir);
 }

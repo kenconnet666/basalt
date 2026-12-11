@@ -34,7 +34,8 @@ std/           标准库（.bsl）
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分
   debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
-tools/         toolchain.ps1（下载、校验固定版本的 llvm-mingw）、check_docs.py（文档检查）
+tools/         toolchain.ps1（下载、校验固定版本的 llvm-mingw）、check_docs.py（文档检查）、lsp_coverage.py（LSP 每样功能的覆盖）、
+               jetbrains_colors.py（插件的 Rider 配色）、unlock_exe.cmake（链接前给占着的 exe 改名）
 spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）：inproc_clang、ir_route、coro、hooks（`.ll` + FileCheck）
 editors/       VS Code 和 JetBrains 插件（第九批）
 ```
@@ -70,6 +71,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08）。
 - IDE（CLion、clangd）用 `win-ide` 预设：继承 `win-debug`，构建目录是 `build/win-ide`、带 `compile_commands.json`，和命令行 / CI 的 `build/win-debug` 分开，
   IDE 重新配置 CMake（它带自己的 CMake）时不会撞上正在跑的构建（自己定的）。CLion 里只启用这个配置文件，调试配置文件用 LLDB。
+- Windows 上编辑器开着 `basalt lsp` 时 `build/win-debug/basalt.exe` 被占着、链接器写不进去：链接前 `tools/unlock_exe.cmake` 把它改个名
+  （Windows 允许给正在跑的程序改名），没人跑着的当场删、删不掉的留到下次链接前删；插件看到 exe 变了会重启服务（自己定的，2026-12-11）。
 
 ## 4. 编码约定（C++23）
 

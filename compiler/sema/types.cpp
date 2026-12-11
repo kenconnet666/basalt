@@ -231,6 +231,29 @@ Type *TypeTable::builtin(StringRef name) {
     return nullptr;
 }
 
+bool has_error(const Type *t) {
+    if (!t) return false;
+    switch (t->kind) {
+    case TK::error: return true;
+    case TK::pointer: return has_error(llvm::cast<PointerType>(t)->elem);
+    case TK::vector: return has_error(llvm::cast<VectorType>(t)->elem);
+    case TK::slice: return has_error(llvm::cast<SliceType>(t)->elem);
+    case TK::array: return has_error(llvm::cast<ArrayType>(t)->elem);
+    case TK::optional: return has_error(llvm::cast<OptionalType>(t)->elem);
+    case TK::error_union: return has_error(llvm::cast<ErrorUnionType>(t)->payload);
+    case TK::closure: return has_error(llvm::cast<ClosureType>(t)->sig);
+    case TK::function: {
+        auto *f = llvm::cast<FnType>(t);
+        return has_error(f->ret) || llvm::any_of(f->params, [](const Type *p) { return has_error(p); });
+    }
+    case TK::struct_: { // 元组、没写类型的结构体字面量：按字段的类型
+        auto *s = llvm::cast<StructType>(t);
+        return s->structural() && llvm::any_of(s->fields, [](const StructField &f) { return has_error(f.type); });
+    }
+    default: return false;
+    }
+}
+
 std::string type_name(const Type *t) {
     if (t->distinct) return t->distinct->display;
     switch (t->kind) {

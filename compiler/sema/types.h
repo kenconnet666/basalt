@@ -348,6 +348,8 @@ private:
 };
 
 std::string type_name(const Type *t);
+// 类型里有没有 <error>（报过错的地方推出来的；具名类型不往里看）
+bool has_error(const Type *t);
 // 符号里用的名字：不会撞（结构体按它的符号名）；泛型实例、元组、重载的符号名用
 std::string type_key(const Type *t);
 // 表示用的整数类型：整数就是它自己，枚举是它的标签类型；别的是 nullptr

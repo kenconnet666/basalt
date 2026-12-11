@@ -39,6 +39,8 @@ struct Analysis {
     std::unique_ptr<Frontend> fe; // 源文件、诊断、语法树
     CodeIndex index;
     bool loaded = false;          // 入口读进来了（读不了的没有别的内容）
+    bool crashed = false;         // 分析时编译器崩了（断言、空指针）：结果不全，诊断里给入口文件一条说明
+    std::string path;             // 分析的入口
     const SourceFile *file(StringRef path) const; // 按 canonical_path 找这次分析里的源文件
 };
 

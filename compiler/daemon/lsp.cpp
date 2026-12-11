@@ -5,6 +5,7 @@
 #include "daemon/daemon.h"
 #include "test.h"
 
+#include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 
@@ -341,6 +342,7 @@ void LspServer::handle(const json::Value &msg) {
 }
 
 int run_lsp(const Toolchain *tc) {
+    llvm::CrashRecoveryContext::Enable(); // 分析时编译器崩了只算那次分析失败（analyze）
     LspServer server(tc, write_message, /*threaded=*/true);
     while (!server.exited()) {
         std::optional<json::Value> msg = read_message();
@@ -472,9 +474,9 @@ TEST("LSP：打开文档发诊断；悬停看类型和文档、跳到声明、�
     }
     using TM = std::pair<int64_t, int64_t>;
     auto tok = [&](int64_t line, int64_t col) { return toks[std::make_pair(line, col)]; };
-    CHECK(tok(0, 7) == TM(0, 1));  // import std.core.io 的 std、core、io：namespace（没用到的 import 也着）
-    CHECK(tok(0, 11) == TM(0, 1));
-    CHECK(tok(0, 16) == TM(0, 1));
+    CHECK(tok(0, 7) == TM(0, 0));  // import std.core.io 的 std、core、io：namespace，指到模块的引用（没用到的 import 也着）
+    CHECK(tok(0, 11) == TM(0, 0));
+    CHECK(tok(0, 16) == TM(0, 0));
     CHECK(tok(1, 6) == TM(6, 7));  // LIMIT：variable，declaration | readonly | constant，没用到
     CHECK(tok(2, 21) == TM(8, 1)); // red：enumMember 的声明，没用到
     CHECK(tok(4, 10) == TM(6, 3)); // n：variable，declaration | readonly

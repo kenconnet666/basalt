@@ -23,6 +23,47 @@ void Checker::mark_used_in(const Node *n) {
     });
 }
 
+void Checker::skipped(const Node *n) {
+    if (!n) return;
+    mark_used_in(n);
+    shadow_check(n);
+}
+
+// LSP（索引、补全开着）：不查的那支也试着查一遍，只为它里面的名字的着色、跳转、悬停、补全。报的错、造的 lambda、
+// 登记的局部变量都去掉，结果不要（同 lambda_body_type 的试查）；按运行时的分支查（里面改不了 comptime var，
+// 不然会改掉真走的代码看到的值）。captures：inline for 一遍都不转时体里的捕获（绑成给定类型的局部变量）
+void Checker::shadow_check(const Node *n, const std::vector<std::pair<const Capture *, Type *>> &captures) {
+    if (!n || !(W.opts.index || W.opts.probe)) return;
+    size_t diags = D.count(), fns = P.functions.size(), locals = fn_locals_.size(), owned = owned_locals_.size();
+    DepthGuard rt(runtime_depth_);
+    DepthGuard sh(W.shadow);
+    scopes_.emplace_back();
+    for (auto &[c, t] : captures)
+        if (c && !c->destructure && c->name != "_") scopes_.back()[c->name] = declare_local(c->name, c->span, t, false);
+    if (!loops_.empty() || captures.empty()) (void)branch(n);
+    else {
+        loops_.push_back({StringRef(), P.make<hir::WhileStmt>(n->span), false}); // 体里的 break / continue 有地方去
+        (void)branch(n);
+        loops_.pop_back();
+    }
+    scopes_.pop_back();
+    D.truncate(diags);
+    drop_trial_fns(fns);
+    fn_locals_.resize(locals);
+    owned_locals_.resize(owned);
+}
+
+void Checker::shadow_expr(const Node *n) {
+    if (!n || !(W.opts.index || W.opts.probe)) return;
+    size_t diags = D.count(), fns = P.functions.size(), locals = fn_locals_.size();
+    DepthGuard rt(runtime_depth_);
+    DepthGuard sh(W.shadow);
+    (void)check(n, nullptr);
+    D.truncate(diags);
+    drop_trial_fns(fns);
+    fn_locals_.resize(locals);
+}
+
 hir::Local *Checker::declare_local(StringRef name, Span span, Type *type, bool is_mut) {
     auto *l = P.make<hir::Local>();
     l->name = name.str();
@@ -56,6 +97,15 @@ hir::Local *Checker::hidden_local(StringRef name, Type *type, Span span, bool is
 
 void Checker::check_body(hir::Function *fn) {
     if (fn->body) return; // 编译期求值调到时已经查过了
+    if (W.shadow_fns.count(fn)) { // 试查时排进来的（不走的那支里造的实例的方法）：也是试查
+        size_t diags = D.count();
+        ++W.shadow;
+        W.shadow_fns.erase(fn);
+        check_body(fn);
+        --W.shadow;
+        D.truncate(diags);
+        return;
+    }
     body_errors_ = D.errors();
     size_t first_diag = D.count();
     env_ = fn_env_.lookup(fn);
@@ -644,7 +694,7 @@ hir::Stmt *Checker::one_stmt(const Node *n) {
         if (auto *k = dyn_cast<hir::BoolConst>(ct_known(cond))) {
             // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104）
             const Node *taken = k->value ? i->then : i->otherwise;
-            mark_used_in(k->value ? i->otherwise : i->then); // 不查的那支（别的平台的代码）里用到的变量、import 不算没用过
+            skipped(k->value ? i->otherwise : i->then); // 不查的那支（别的平台的代码）里用到的变量、import 不算没用过
             hir::Stmt *s = taken ? branch(taken) : nullptr;
             return P.make<hir::IfStmt>(n->span, P.make<hir::BoolConst>(T.bool_t(), n->span, true), s ? s : P.make<hir::Block>(n->span), nullptr);
         }

@@ -50,4 +50,11 @@
       <option name="FOREGROUND" value="6C95EB"/>
     </value>
   </option>
+  <!-- 类型参数 T（C++ 模板的类型参数、C# 的类型参数）：ReSharper.TYPE_PARAMETER_IDENTIFIER -->
+  <option name="BASALT_TYPE_PARAMETER">
+    <value>
+      <option name="FONT_TYPE" value="0"/>
+      <option name="FOREGROUND" value="C9A26D"/>
+    </value>
+  </option>
 </list>
