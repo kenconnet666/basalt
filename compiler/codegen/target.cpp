@@ -4,6 +4,7 @@
 #include "test.h"
 
 #include <llvm/AsmParser/Parser.h>
+#include <llvm/Bitcode/BitcodeWriterPass.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/Support/SourceMgr.h>
@@ -32,6 +33,8 @@ const char *target_triple() {
 #endif
 }
 
+const char *target_cpu() { return "x86-64-v3"; }
+
 void init_llvm() {
     LLVMInitializeX86TargetInfo();
     LLVMInitializeX86Target();
@@ -55,7 +58,7 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::stri
     // ASan 登记全局变量的构造函数在 Linux 上都没跑（第八批做模糊测试时查到的）
     opts.UseInitArray = true;
     // Broadwell 的 AVX2（AGENTS.md）：x86-64-v3，和编运行时的 -march 一样
-    return std::unique_ptr<llvm::TargetMachine>(t->createTargetMachine(tt, "x86-64-v3", "", opts, llvm::Reloc::PIC_, std::nullopt,
+    return std::unique_ptr<llvm::TargetMachine>(t->createTargetMachine(tt, target_cpu(), "", opts, llvm::Reloc::PIC_, std::nullopt,
                                                                        release ? llvm::CodeGenOptLevel::Default : llvm::CodeGenOptLevel::None));
 }
 
@@ -145,8 +148,10 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
     }
     if (release && (o.sanitize != Sanitizer::none || o.entry == Entry::fuzz))
         pb.registerOptimizerLastEPCallback([&](llvm::ModulePassManager &p, llvm::OptimizationLevel, llvm::ThinOrFullLTOPhase) { add_sanitizer(p); });
-    llvm::ModulePassManager mpm = release ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)
-                                          : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
+    // ThinLTO：这里只跑 pre-link 的一半（同 clang -flto=thin），内联和后半的优化在链接时跨模块做
+    llvm::ModulePassManager mpm = release && o.thin_lto ? pb.buildThinLTOPreLinkDefaultPipeline(llvm::OptimizationLevel::O2)
+                                  : release            ? pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2)
+                                                       : pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0);
     if (!release) add_sanitizer(mpm);
     // 最后再去一次没人用的内部函数和全局变量（很便宜）：
     // - debug 档：只在另一个平台的分支里用的辅助函数（std.io 的 wide_path）引用着那个平台的符号，留着就链接不上；不影响调试（删的都是没人调的）
@@ -185,6 +190,26 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
             report += "    " + f.getName().str() + ": " + std::to_string(before) + " -> " + std::to_string(after) + " instructions\n";
     }
     return report;
+}
+
+void emit_bitcode(llvm::Module &m, llvm::SmallVectorImpl<char> &out) {
+    out.clear();
+    llvm::raw_svector_ostream os(out);
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder pb;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cgam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cgam, mam);
+    llvm::ModulePassManager mpm;
+    // 摘要由 ModuleSummaryIndexAnalysis 算（同 clang）；模块哈希不能少：提升成外部的内部符号叫 名字.llvm.<哈希>（全是 0 就重名），
+    // lld 的 ThinLTO 缓存也按它算键
+    mpm.addPass(llvm::BitcodeWriterPass(os, false, /*EmitSummaryIndex=*/true, /*EmitModuleHash=*/true));
+    mpm.run(m, mam);
 }
 
 bool emit_object(llvm::Module &m, llvm::TargetMachine &tm, llvm::SmallVectorImpl<char> &out) {

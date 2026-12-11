@@ -486,7 +486,8 @@ std::string object_cache_key(const llvm::Module &m, const CodegenOptions &co) {
     llvm::raw_svector_ostream os(bc);
     llvm::WriteBitcodeToFile(m, os);
     std::string opts = std::string(co.release ? "r" : "d") + "/" + std::to_string((int)co.sanitize) + "/" + std::to_string((int)co.entry) + "/" +
-                       (co.coverage ? co.profile : "") + "/" + (co.hot ? "h" : "") + "/" + target_triple() + "/" + compiler_stamp();
+                       (co.coverage ? co.profile : "") + "/" + (co.hot ? "h" : "") + (co.thin_lto ? "t" : "") + "/" + target_triple() + "/" +
+                       compiler_stamp();
     bc.append(opts.begin(), opts.end());
     llvm::XXH128_hash_t h = llvm::xxh3_128bits(reinterpret_cast<const u8 *>(bc.data()), bc.size());
     return "llvmcache-" + llvm::utohexstr(h.high64, true, 16) + llvm::utohexstr(h.low64, true, 16) + ".o";
@@ -532,7 +533,8 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
         }
     }
     llvm::TimeTraceScope backend("emit object");
-    if (obj && !emit_object(*module, *tm, *obj)) {
+    if (obj && co.thin_lto) emit_bitcode(*module, *obj); // ThinLTO：后端在链接时（lld）
+    else if (obj && !emit_object(*module, *tm, *obj)) {
         err = "internal error: emitting the object file of " + fe.program->modules[k].prefix + " failed\n";
         return false;
     }
@@ -705,6 +707,10 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     co.sanitize = o.sanitize;
     co.fuzz_target = fuzz_target;
     co.hot = o.hot;
+    // release 档的普通构建交给 lld 做 ThinLTO；插桩的（消毒器、覆盖率、模糊测试）、热重载、要备注和“再过一遍 O2”的自查
+    // 要的是每个模块优化完的样子，照旧一个模块一个目标文件
+    co.thin_lto = o.release && o.sanitize == Sanitizer::none && !o.coverage && o.entry != Entry::fuzz && !o.hot && !o.on_remark && !o.o2_again &&
+                  !o.compile_only;
     // --coverage：插计数的是用户自己的包的文件（不是 std、下载的包、C 头文件翻成的）；程序退出时计数写进 out_dir/coverage/<名字>.profraw
     std::set<u32> cov_files;
     if (o.coverage) {
@@ -833,6 +839,8 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     if (o.coverage) link_args.push_back("-fprofile-instr-generate");       // ……和覆盖率的 profile 运行时
     if (o.entry == Entry::fuzz)                                             // ……和 libFuzzer（它带 main）
         for (const std::string &a : fuzzer_link_args(tc)) link_args.push_back(a);
+    if (co.thin_lto) // lld 认出 bitcode 自己做 ThinLTO；它的缓存放在这（没改的模块不重新优化、生成，lld 自己清理）
+        link_args.push_back("-Wl,--thinlto-cache-dir=" + path_join(std::string(cache), "lto"));
     if (o.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
 #ifdef _WIN32
         link_args.insert(link_args.end(), {"-Wl,--export-all-symbols", "-Wl,--out-implib=" + exe + ".a"});

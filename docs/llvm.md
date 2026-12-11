@@ -114,7 +114,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 | PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `basalt build --release --pgo` 两步走 | 以后 |
 | release 档按热度去掉检查 | `llvm.allow.runtime.check` + LowerAllowCheckPass | — | 要在 release 档留下标检查时，热的地方按 profile 去掉 | 以后 |
 | 优化备注 | OptimizationRemarkEmitter（LLVMContext 的 DiagnosticHandler 收） | — | 每条带 `.bsl` 的位置（"这个循环没向量化，因为……"、"没内联，因为……"）：`basalt build --release --remarks` 打出来，LSP 存盘后在后台收、当 Hint 显示；只要内联（没做的，去掉“定义在别的模块”和 `@inline(.never)`）、循环向量化、SLP、循环展开 | 第九批做了 |
-| 全程序优化 | `LTO/LTO.h`（ThinLTO、缓存）、Internalize、WholeProgramDevirt、FunctionSpecialization | — | release 档：常驻进程手里本来就有全部模块的 IR，按包或整个程序一起优化 | 做 |
+| 全程序优化 | ThinLTO（pre-link 管线 + 带摘要和模块哈希的 bitcode，链接时 lld 做） | — | release 档的普通构建（第九批做了）：每个模块跑 ThinLTO 的 pre-link 管线、出 bitcode（还是走目标文件缓存），lld 跨模块内联和优化、用 `--thinlto-cache-dir` 缓存；指令集标在每个函数上（`target-cpu`）。自己定的：交给 lld 而不是自己调 `lto::LTO`——和 C 目标文件一起的符号决议 lld 本来就做对了，同 clang 的 `-flto=thin`。插桩的（消毒器、覆盖率、模糊测试）、热重载、备注、“再过一遍 O2”的自查照旧一个模块一个目标文件。WholeProgramDevirt、FunctionSpecialization 以后看需要 | 做了（ThinLTO） |
 | 向量化的数学函数 | 向量库映射（SLEEF、libmvec、SVML、AMDLIBM） | 要另外带库 | 循环里的 `sin`、`exp` 也能向量化；Windows 没有 libmvec，要就 fork SLEEF | 以后 |
 | 往在跑的进程里链代码 | ORC：JITLink（COFF / ELF 的 x86-64）、远程执行（SimpleRemoteEPC）、符号重定向（RedirectionManager）、ReOptimizeLayer | `orc_rt` / `orc_rt` | 热补丁的另一条路：用 JITLink 把补丁链进在跑的程序，代替存档的补丁链接器 | 先验证（第 5 节） |
 | 进程里符号化 | `DebugInfo/Symbolize`（DWARF、原生的 PDB 读取） | — | 常驻进程把程序崩溃时的地址翻成 `.bsl` 的位置（程序自己单独跑时照旧 libbacktrace） | 做 |

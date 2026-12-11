@@ -45,6 +45,9 @@ struct CodegenOptions {
     bool hot = false;
     // 不为空时收优化备注（basalt build --release --remarks、LSP）；只收有位置的
     RemarkSink remarks;
+    // release 档交给 lld 做 ThinLTO（llvm.md 第 5 节）：优化只跑 pre-link 的管线，出带摘要的 bitcode（emit_bitcode），
+    // 链接时 lld 认出 bitcode 自己跨模块优化（std 里不是泛型的函数也能内联进来）
+    bool thin_lto = false;
 };
 
 // ---------------------------------------------------------------- emit_ir.cpp
@@ -80,6 +83,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
 // ---------------------------------------------------------------- target.cpp
 
 const char *target_triple();
+const char *target_cpu(); // x86-64-v3（Broadwell 的 AVX2，AGENTS.md）；也标在每个函数上（LTO 的后端在 lld 里，靠函数属性定指令集）
 void init_llvm(); // 进程开头调一次：x86 目标
 std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::string *error);
 // 生成的 IR 先过校验：生成器的 bug 在这里变成一条报错，不会带进后端里崩
@@ -89,6 +93,8 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
 // 变小说明生成的 IR 有 O2 一遍收拾不完的写法，要查生成器
 std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm);
 bool emit_object(llvm::Module &m, llvm::TargetMachine &tm, llvm::SmallVectorImpl<char> &out);
+// ThinLTO 的“目标文件”：带模块摘要的 bitcode（同 clang -flto=thin -c 出的）
+void emit_bitcode(llvm::Module &m, llvm::SmallVectorImpl<char> &out);
 
 // ---------------------------------------------------------------- toolchain.cpp
 
