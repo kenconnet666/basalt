@@ -535,6 +535,46 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         }
         return make(ft, ff != float_fns.end() ? ff->second.first : hir::Intr::trunc, std::move(xs));
     }
+    // #cpu_supports("avx2")：运行时这台机器有没有这个特性（同 clang 的 __builtin_cpu_supports；名字编译期查：
+    // X86TargetParser.def 里 compiler-rt / libgcc 认的特性和 x86-64-v2 这些级别）
+    if (name == "cpu_supports") {
+        if (!takes(1, 1)) return error_expr(s);
+        a = ct_known(expr(args[0], T.slice(T.u8_t(), true)));
+        auto *sc = dyn_cast<hir::StrConst>(a);
+        if (!sc) {
+            if (a->type->kind != TK::error) D.error("S019", args[0]->span, "'#cpu_supports' takes the feature's name as a string known at compile time");
+            return error_expr(s);
+        }
+        static const char *const features[] = {
+#define X86_FEATURE_COMPAT(ENUM, STR, PRIORITY, ABI_VALUE) STR,
+#define X86_MICROARCH_LEVEL(ENUM, STR, PRIORITY, ABI_VALUE) STR,
+#include <llvm/TargetParser/X86TargetParser.def>
+        };
+        if (!llvm::is_contained(features, StringRef(sc->value))) {
+            D.error("S002", args[0]->span, "'" + sc->value + "' isn't a CPU feature '#cpu_supports' knows (the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …)");
+            return error_expr(s);
+        }
+        return make(T.bool_t(), hir::Intr::cpu_supports, {a});
+    }
+    // #black_box(x)：值原样给回，但优化器不知道它是什么（基准测试、要真算一遍的地方；同 Rust 的 std::hint::black_box、Zig 的 doNotOptimizeAway）
+    if (name == "black_box") {
+        if (!takes(1, 1)) return error_expr(s);
+        a = check(args[0], nullptr);
+        if (a->type->kind == TK::error) return error_expr(s);
+        if (a->type->kind == TK::untyped_int || a->type->kind == TK::untyped_float) {
+            D.error("S026", args[0]->span, "'#black_box' needs a typed value: write '3 as i32'");
+            return error_expr(s);
+        }
+        return make(a->type, hir::Intr::black_box, {coerce(a, a->type)});
+    }
+    if (name == "read_mxcsr") { // x86 的 MXCSR（舍入方式、FTZ / DAZ……）：按线程的
+        if (!takes(0, 0)) return error_expr(s);
+        return make(T.int_t(32, false), hir::Intr::read_mxcsr, {});
+    }
+    if (name == "write_mxcsr") {
+        if (!takes(1, 1)) return error_expr(s);
+        return make(T.void_t(), hir::Intr::write_mxcsr, {expr(args[0], T.int_t(32, false))});
+    }
     if (name == "likely" || name == "unlikely") { // #expect(c, true / false) 的简写
         if (!takes(1, 1)) return error_expr(s);
         a = expr(args[0], T.bool_t());
@@ -826,6 +866,7 @@ hir::Expr *Checker::zero_value(Type *t, Span s) {
         hir::Expr *z = zero_value(vt->elem, s);
         return z->type->kind == TK::error ? z : splat(z, vt, s);
     }
+    if (t->kind == TK::void_) return P.make<hir::Undef>(T.void_t(), s); // void 只有一个值（按编译档选成 void 的字段：#zero(Owner)）
     D.error("S002", s, "#zero(" + type_name(t) + "): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
     return error_expr(s);
 }
@@ -1419,7 +1460,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
         "rotl", "rotr", "deposit_bits", "extract_bits", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow",
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "read_mxcsr", "write_mxcsr", "black_box",
         // 控制、测试、调试
         "expect", "expect_error", "likely", "unlikely", "assume", "trap", "breakpoint", "panic", "tail", "prefetch",
         "return_address", "frame_address", "call", "write",

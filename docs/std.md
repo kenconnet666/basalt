@@ -218,7 +218,7 @@ for (;;) {
 
 | 情况 | 怎么办 |
 |---|---|
-| 同一个线程重复拿非递归的锁（自己把自己锁死） | debug 档记下持有者，第二次拿时 panic；release 档就是死锁 |
+| 同一个线程重复拿非递归的锁（自己把自己锁死） | debug 档记下持有者，第二次 `lock` 时 panic（`try_lock` / `lock_timeout` 照常给 null）；release 档就是死锁（第十三批做了：`Mutex`、`SpinLock`、`RwLock` 的写锁；持有者字段 release 档是 `void`、不占地方） |
 | 不是持有者去放锁 | debug 档 panic |
 | 锁所在的内存释放了时还锁着 | debug 档 panic（带锁的数据、带锁的对象的 `deinit` 里查） |
 | 两把锁的先后不一致（可能死锁） | `--sanitize=thread` 时 `Mutex` / `SpinLock` / `RwLock` 带 ThreadSanitizer 的锁注解（同 libc++ 的 `std::mutex`），一处先 A 后 B、另一处先 B 后 A 就报 lock-order-inversion，打出两处的 `.bsl` 位置（用例 `run/tsan_locks`，Linux）。改了做法（2026-12-11 自己定的）：原来打算 debug 档自己按线程记拿锁的先后（同 lockdep），TSan 本来就做这个、还顺带查数据竞争，不另写一套；Windows 上没有 TSan，先不查 |
@@ -562,7 +562,9 @@ simd.each(8, xs, ys) |x, y| {
 `std.core.math`（第十三批做了第一版，`std/core/math.bsl`）：`Vec3` / `Vec4` / `Mat3` / `Mat4`（f32）、`dot` / `cross` / `length` / `normalize`、`radians` / `clamp` / `lerp`、
 `determinant4` / `determinant3` / `inverse4` / `inverse3`（奇异的给 null）和任意大小的 `invert(N, &a)` / `determinant(N, &a)`（部分选主元的高斯-若尔当，用 f64 算）、
 `translation` / `scaling` / `rotation`（轴角）、`perspective` / `orthographic` / `look_at`。约定（自己定的）：列主序、右手坐标系、投影的深度映射到 [0, 1]
-（Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。还没做：四元数、f64 的版本、`std.core.simd`。
+（Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。还没做：四元数、f64 的版本。
+
+`std.core.simd` 第十三批做了第一版（`std/core/simd.bsl`）：`simd.has("avx512f")`（语言的 `#cpu_supports`）、`set_flush_denormals` / `flush_denormals`（`#read_mxcsr` / `#write_mxcsr`，按线程）、`lanes(T)`（默认目标 256 位一个向量放几个）、传 NaN 的 `minimum` / `maximum`。没做：`simd.each`（尾随块要按向量、按标量各贴一遍，语言得支持同一个块按两种类型贴）、`thread.spawn` 的选项里直接开 FTZ。注意：编译器按默认的浮点环境优化，常量和 `x * 1.0` 这类编译时就折掉了、不经 MXCSR（要真算的用 `#black_box`）。
 
 ## 5. 其他模块和它们的边界
 

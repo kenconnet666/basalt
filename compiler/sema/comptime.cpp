@@ -1029,7 +1029,7 @@ private:
             unsigned n = (unsigned)(fit(v[1].i, t0).getZExtValue() % a.getBitWidth());
             return mk_int(t0, x->op == hir::Intr::rotl ? a.rotl(n) : a.rotr(n));
         }
-        case hir::Intr::expect: return v[0]; // 提示不改值
+        case hir::Intr::expect: case hir::Intr::black_box: return v[0]; // 提示不改值；编译期没有优化器可以瞒
         case hir::Intr::bit_cast: {
             // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
             const Type *to = rt;

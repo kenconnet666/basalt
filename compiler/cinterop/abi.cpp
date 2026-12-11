@@ -123,6 +123,7 @@ public:
             if (st->backing) return of(st->backing, why); // packed struct：就是它底下的整数
             std::string body;
             for (size_t i = 0; i < st->fields.size(); i++) {
+                if (st->fields[i].type->kind == TK::void_) continue; // void 的字段不占地方（IR 里是空结构体），C 里不写
                 std::string fname = readable_ && !st->is_tuple() ? st->fields[i].name : "f" + std::to_string(i);
                 std::string f = field(st->fields[i].type, fname, why);
                 if (f.empty()) return "";

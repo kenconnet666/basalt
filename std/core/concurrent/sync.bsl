@@ -1,5 +1,5 @@
 //*
-锁和等待（std.md 第 2.2 节）。都是全 0 就是没上锁（= .{}，不用 init / deinit）；拿锁返回守卫，配 scope 用：
+锁和等待（std.md 第 2.2 节）。都是全 0 就是没上锁（= .{}，不用 init / deinit）；拿锁返回守卫，紧跟着 defer g.deinit()：
 
     var m: sync.Mutex = .{};
     {
@@ -16,12 +16,48 @@
 做了：Mutex、SpinLock、RwLock（写优先）、Condition、Semaphore、WaitGroup、Event、Once、Barrier、Latch、Locked(T)。
 锁顺序检查：--sanitize=thread 时 Mutex / SpinLock / RwLock 带 ThreadSanitizer 的锁注解（同 libc++ 的 std::mutex），TSan 认得出
 它们是锁——两个锁的先后顺序在不同的地方反了报 lock-order-inversion（潜在的死锁，不用真的死锁），锁带来的先后关系照锁算。
+debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 DebugMutex）：自己锁自己（lock 会死锁；try_lock / lock_timeout 照常给 null）、不是持有者去放都 panic；
+持有者是线程（它的一个线程局部变量的地址），release 档里这个字段是 void、不占地方（Mutex 还是 4 字节）。
 还没做（std.md 第 2.2 节的表）：ByteLock / BitLock / TicketLock / QueueLock / RecursiveMutex、读优先 / 公平 / 可升级 / 分片的读写锁、
-SeqLock / Snapshot、无锁队列；debug 档的持有者检查（自己锁自己、不是持有者去放）、Windows 上的锁顺序检查、Tracy 的锁报告。
+SeqLock / Snapshot、无锁队列；Windows 上的锁顺序检查、Tracy 的锁报告。
 *//
 
 import builtin;
 import std.core.time;
+
+// ---------------------------------------------------------------- debug 档的持有者
+
+// debug 档：拿着锁的线程（它的 thread_mark 的地址，0 是没人拿着）；release 档是 void、不占地方
+fn OwnerT() type {
+    if (builtin.mode == .debug) return usize;
+    return void;
+}
+const Owner = OwnerT();
+
+threadlocal var thread_mark: u8 = 0;
+
+fn me() usize {
+    return #int_from_ptr(&thread_mark);
+}
+
+// 要拿锁了：自己已经拿着就 panic（再等就是自己等自己）
+inline fn check_not_mine(owner: *const Owner, what: []const u8) void {
+    if (builtin.mode == .debug) {
+        if (#atomic_load(owner, .relaxed) == me()) #panic(what);
+    }
+}
+
+inline fn set_owner(owner: *Owner) void {
+    if (builtin.mode == .debug) #atomic_store(owner, me(), .relaxed);
+}
+
+// 要放锁了：不是自己拿着的就 panic；是的话清掉
+inline fn release_owner(owner: *Owner, what: []const u8) void {
+    if (builtin.mode == .debug) {
+        if (#atomic_load(owner, .relaxed) != me()) #panic(what);
+        #atomic_store(owner, 0, .relaxed);
+    }
+}
 
 // ---------------------------------------------------------------- 等地址（WaitOnAddress / futex）
 
@@ -98,6 +134,7 @@ const contended: u32 = 2; // 拿着、还有人在等（放的时候要叫醒）
 // 互斥锁（4 字节）：先原子地抢，抢不到自旋一小会儿，再睡（Zig 的 Mutex、parking_lot 一路的做法）
 pub const Mutex = struct {
     state: u32 = unlocked,
+    owner: Owner = #zero(Owner), // debug 档的持有者
 
     pub const Guard = struct {
         m: *Mutex,
@@ -114,9 +151,11 @@ pub const Mutex = struct {
 
     // 拿锁、不要守卫：自己和 unlock 配对（C 的钩子、Condition.wait_raw 用；一般用 lock）
     pub fn lock_raw(self: *Mutex) void {
+        check_not_mine(&self.owner, "Mutex.lock: this thread already holds it (locking it again would wait forever)");
         tsan_pre_lock(self, 0);
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) _ = self.lock_slow(null); // 没有期限：一定拿到
         tsan_post_lock(self, 0);
+        set_owner(&self.owner);
     }
 
     pub fn try_lock(self: *Mutex) ?Guard {
@@ -126,6 +165,7 @@ pub const Mutex = struct {
             return null;
         }
         tsan_post_lock(self, tsan_try);
+        set_owner(&self.owner);
         return Guard{ .m = self };
     }
 
@@ -137,6 +177,7 @@ pub const Mutex = struct {
             return null;
         }
         tsan_post_lock(self, tsan_try);
+        set_owner(&self.owner);
         return Guard{ .m = self };
     }
 
@@ -161,6 +202,7 @@ pub const Mutex = struct {
 
     // 放锁（一般经守卫的 deinit；不是持有者去放是错的）
     pub fn unlock(self: *Mutex) void {
+        release_owner(&self.owner, "Mutex.unlock: this thread doesn't hold it");
         tsan_pre_unlock(self, 0);
         if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) futex_wake(&self.state, false);
         tsan_post_unlock(self, 0);
@@ -172,11 +214,13 @@ pub const Mutex = struct {
 // 自旋锁（4 字节）：临界区只有几条指令、持有者不会被换下去时用。先读再抢 + pause + 指数退避，转够次数让出 CPU；不睡
 pub const SpinLock = struct {
     state: u32 = unlocked,
+    owner: Owner = #zero(Owner), // debug 档的持有者
 
     pub const Guard = struct {
         l: *SpinLock,
 
         pub fn deinit(self: *Guard) void {
+            release_owner(&self.l.owner, "SpinLock.unlock: this thread doesn't hold it");
             tsan_pre_unlock(self.l, 0);
             #atomic_store(&self.l.state, unlocked, .release);
             tsan_post_unlock(self.l, 0);
@@ -184,6 +228,7 @@ pub const SpinLock = struct {
     };
 
     pub fn lock(self: *SpinLock) Guard {
+        check_not_mine(&self.owner, "SpinLock.lock: this thread already holds it (locking it again would spin forever)");
         tsan_pre_lock(self, 0);
         defer tsan_post_lock(self, 0);
         var backoff: u32 = 1;
@@ -192,6 +237,7 @@ pub const SpinLock = struct {
             for (0..backoff) |_| #spin_hint();
             if (backoff < 1024) backoff *= 2 else yield_cpu();
         }
+        set_owner(&self.owner);
         return .{ .l = self };
     }
 
@@ -202,6 +248,7 @@ pub const SpinLock = struct {
             return null;
         }
         tsan_post_lock(self, tsan_try);
+        set_owner(&self.owner);
         return Guard{ .l = self };
     }
 };
@@ -222,6 +269,7 @@ const writer: u32 = 0x80000000; // state 的最高位：写者拿着；低位：
 pub const RwLock = struct {
     state: u32 = 0,
     writers_waiting: u32 = 0,
+    owner: Owner = #zero(Owner), // debug 档：拿着写锁的线程
 
     pub const ReadGuard = struct {
         l: *RwLock,
@@ -284,6 +332,8 @@ pub const RwLock = struct {
 
     // 拿写锁、不要守卫：自己和 unlock_write 配对（C 的钩子用；一般用 write）
     pub fn write_raw(self: *RwLock) void {
+        check_not_mine(&self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)");
+        defer set_owner(&self.owner);
         tsan_pre_lock(self, 0);
         defer tsan_post_lock(self, 0);
         _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
@@ -297,6 +347,7 @@ pub const RwLock = struct {
 
     // 放写锁（一般经 WriteGuard 的 deinit）
     pub fn unlock_write(self: *RwLock) void {
+        release_owner(&self.owner, "RwLock.unlock_write: this thread doesn't hold the write lock");
         tsan_pre_unlock(self, 0);
         #atomic_store(&self.state, 0, .release);
         futex_wake(&self.state, true);
@@ -310,6 +361,7 @@ pub const RwLock = struct {
             return null;
         }
         tsan_post_lock(self, tsan_try);
+        set_owner(&self.owner);
         return WriteGuard{ .l = self };
     }
 };

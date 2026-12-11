@@ -12,8 +12,10 @@
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/IntrinsicsX86.h>
+#include <llvm/TargetParser/X86TargetParser.h>
 #include <llvm/IR/MDBuilder.h>
 #include <llvm/ProfileData/InstrProf.h>
 #include <llvm/Support/FileSystem.h>
@@ -296,7 +298,8 @@ private:
         for (const StructField &f : st->fields) {
             if (f.align > 1) fields.push_back(aligner(f.align));
             slots.push_back((unsigned)fields.size());
-            fields.push_back(mem_type(f.type));
+            // void 的字段不占地方（按编译档选成 void 的字段：std.core.sync 的锁 release 档里的持有者）
+            fields.push_back(f.type->kind == TK::void_ ? llvm::StructType::get(ctx_) : mem_type(f.type));
         }
         if (fields.size() != st->fields.size()) slots_[st] = std::move(slots);
         s->setBody(fields, st->byte_packed); // @layout(.packed)：按字节紧排（对齐是 1）
@@ -1267,6 +1270,31 @@ private:
         }
         if (load) return {load_vector(tmp, vt, align_of(vt))};
         return {};
+    }
+
+    // #cpu_supports：同 clang 的 EmitX86CpuSupports——compiler-rt / libgcc 启动时填好 __cpu_model.__cpu_features[0] 和 __cpu_features2[0..2]，
+    // 按 X86::getCpuSupportsMask 的位一组组比（要的位都在才是 true）
+    llvm::Value *cpu_supports(StringRef feature) {
+        std::array<uint32_t, 4> mask = llvm::X86::getCpuSupportsMask({feature});
+        llvm::Value *ok = b_.getTrue();
+        auto check = [&](llvm::Type *ty, llvm::GlobalVariable *g, llvm::ArrayRef<llvm::Value *> idx, uint32_t m) {
+            llvm::Value *f = b_.CreateAlignedLoad(b_.getInt32Ty(), b_.CreateInBoundsGEP(ty, g, idx), llvm::Align(4));
+            ok = b_.CreateAnd(ok, b_.CreateICmpEQ(b_.CreateAnd(f, b_.getInt32(m)), b_.getInt32(m)));
+        };
+        auto global = [&](llvm::Type *ty, StringRef name) {
+            auto *g = cast<llvm::GlobalVariable>(m_.getOrInsertGlobal(name, ty));
+            g->setDSOLocal(true);
+            return g;
+        };
+        if (mask[0]) {
+            llvm::Type *i32 = b_.getInt32Ty();
+            auto *st = llvm::StructType::get(ctx_, {i32, i32, i32, llvm::ArrayType::get(i32, 1)}); // vendor、type、subtype、features[1]
+            check(st, global(st, "__cpu_model"), {b_.getInt32(0), b_.getInt32(3), b_.getInt32(0)}, mask[0]);
+        }
+        auto *at = llvm::ArrayType::get(b_.getInt32Ty(), 3);
+        for (int i = 1; i < 4; i++)
+            if (mask[i]) check(at, global(at, "__cpu_features2"), {b_.getInt32(0), b_.getInt32(i - 1)}, mask[i]);
+        return ok;
     }
 
     void store_vector(llvm::Value *addr, const VectorType *t, llvm::Value *x, llvm::Align al) {
@@ -2368,8 +2396,8 @@ private:
 
     Val intrinsic(hir::Intrinsic *x) {
         std::vector<Val> v;
-        for (hir::Expr *a : x->args) // 结构体的实参（#bit_cast）是地址；#shuffle 的掩码是常量，直接拿来用、不生成
-            v.push_back(x->op == hir::Intr::shuffle && a == x->args.back() ? Val{} : emit(a));
+        for (hir::Expr *a : x->args) // 结构体的实参（#bit_cast）是地址；#shuffle 的掩码、#cpu_supports 的名字是常量，直接拿来用、不生成
+            v.push_back((x->op == hir::Intr::shuffle && a == x->args.back()) || x->op == hir::Intr::cpu_supports ? Val{} : emit(a));
         at(x->span);
         const Type *t0 = x->args.empty() ? nullptr : scalar_of(x->args[0]->type); // #min / #abs / #sqrt ……对向量逐个分量
         auto signed_int = [&](const Type *t) { return int_repr(t) && int_repr(t)->is_signed; };
@@ -2431,6 +2459,25 @@ private:
         case hir::Intr::trunc: return {b_.CreateUnaryIntrinsic(I::trunc, v[0].a)};
         case hir::Intr::round: return {b_.CreateUnaryIntrinsic(I::round, v[0].a)};
         case hir::Intr::fma: return {b_.CreateIntrinsic(I::fma, {v[0].a->getType()}, {v[0].a, v[1].a, v[2].a})};
+        case hir::Intr::cpu_supports: return {cpu_supports(cast<hir::StrConst>(x->args[0])->value)};
+        case hir::Intr::black_box: { // 存进一格、把地址交给空的内联汇编（有副作用、会改内存）、再读回来：优化器只能当它是任何值
+            llvm::Value *slot = new_slot(x->type, "black_box");
+            store(slot, x->type, v[0]);
+            auto *fty = llvm::FunctionType::get(b_.getVoidTy(), {ptr_t()}, false);
+            b_.CreateCall(fty, llvm::InlineAsm::get(fty, "", "r,~{memory}", true), {slot});
+            return load(slot, x->type);
+        }
+        case hir::Intr::read_mxcsr: {
+            llvm::Value *slot = new_slot(x->type, "mxcsr");
+            b_.CreateIntrinsic(I::x86_sse_stmxcsr, {}, {slot});
+            return {b_.CreateLoad(b_.getInt32Ty(), slot)};
+        }
+        case hir::Intr::write_mxcsr: {
+            llvm::Value *slot = new_slot(x->args[0]->type, "mxcsr");
+            b_.CreateStore(v[0].a, slot);
+            b_.CreateIntrinsic(I::x86_sse_ldmxcsr, {}, {slot});
+            return {};
+        }
         case hir::Intr::sin: return {b_.CreateUnaryIntrinsic(I::sin, v[0].a)};
         case hir::Intr::cos: return {b_.CreateUnaryIntrinsic(I::cos, v[0].a)};
         case hir::Intr::tan: return {b_.CreateUnaryIntrinsic(I::tan, v[0].a)};
