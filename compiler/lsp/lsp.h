@@ -1,0 +1,78 @@
+// 语言服务器（第九批，basalt lsp；docs/daemon.md 的常驻进程先从它起）：JSON-RPC 走标准输入输出（llvm::json）。
+// 编辑器里打开的文件放内存（Sources 的 overlay，没存盘的也算）；改了就在后台线程把它当入口整个程序重新查一遍
+// （检查时顺手记 CodeIndex），发诊断；悬停、跳转、引用、大纲、格式化查最近一次的结果。
+//   protocol.cpp：位置（行、UTF-16 的列）、URI、标准输入输出上的消息
+//   queries.cpp：分析和各个查询
+//   server.cpp：文档、后台线程、按方法分派（单元测试也在这）
+#pragma once
+
+#include "build/driver.h"
+
+#include <llvm/Support/JSON.h>
+
+#include <functional>
+#include <memory>
+#include <optional>
+
+namespace bs::lsp {
+
+namespace json = llvm::json;
+
+// ---------------------------------------------------------------- protocol.cpp
+
+// LSP 的位置是（行, UTF-16 的列），都从 0 数
+json::Value position(const SourceFile &f, u32 offset);
+json::Value range(const SourceFile &f, Span s);
+u32 offset_of(const SourceFile &f, int64_t line, int64_t character);
+std::string uri_to_path(StringRef uri);
+std::string path_to_uri(StringRef path);
+// 标准输入读一条消息（Content-Length 头 + 正文）；读完了 / 坏了是 nullopt
+std::optional<json::Value> read_message();
+void write_message(const json::Value &msg); // 线程安全
+
+// ---------------------------------------------------------------- queries.cpp
+
+// 一次分析：一个入口文件（编辑器里打开的）的整个程序查一遍
+struct Analysis {
+    std::unique_ptr<Frontend> fe; // 源文件、诊断、语法树
+    CodeIndex index;
+    bool loaded = false;          // 入口读进来了（读不了的没有别的内容）
+    const SourceFile *file(StringRef path) const; // 按 canonical_path 找这次分析里的源文件
+};
+
+// overlay：编辑器里打开着的文件（canonical_path → 文字）
+std::unique_ptr<Analysis> analyze(const Toolchain *tc, const std::string &path, const std::map<std::string, std::string> &overlay);
+// 每个源文件的诊断（LSP 的 Diagnostic 数组），键是 canonical_path；没有诊断的文件也列上（发空的清掉旧的）
+struct FileDiagnostics {
+    std::string path; // 读进来时的路径（拼 URI 用）
+    json::Array items;
+};
+std::map<std::string, FileDiagnostics> diagnostics(const Analysis &a);
+std::optional<json::Value> hover(const Analysis &a, const SourceFile &f, u32 offset);
+// 跳到声明 / 所有用到它的地方（include_decl：带上声明本身）；uri 按 path_to_uri
+json::Value definition(const Analysis &a, const SourceFile &f, u32 offset);
+json::Value references(const Analysis &a, const SourceFile &f, u32 offset, bool include_decl);
+json::Value document_symbols(const Analysis &a, const SourceFile &f);
+json::Value formatting(const SourceFile &f);
+
+// ---------------------------------------------------------------- server.cpp
+
+class Server {
+public:
+    using Send = std::function<void(const json::Value &)>;
+    // threaded：改了的文件在后台线程分析（标准输入输出上用）；单元测试里同步分析
+    Server(const Toolchain *tc, Send send, bool threaded);
+    ~Server();
+    void handle(const json::Value &msg);
+    bool exited() const { return exited_; }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    bool exited_ = false;
+};
+
+// basalt lsp：在标准输入输出上跑到编辑器发 exit
+int run_stdio(const Toolchain *tc);
+
+} // namespace bs::lsp

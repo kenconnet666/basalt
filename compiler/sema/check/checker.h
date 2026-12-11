@@ -470,6 +470,8 @@ private:
     hir::Expr *expr(const Node *n, Type *expected);
     hir::Expr *error_expr(Span s);
     hir::Expr *check(const Node *n, Type *expected);
+    hir::Expr *check_node(const Node *n, Type *expected);
+    void index_expr(const Node *n, const hir::Expr *e); // LSP 的索引（CheckOptions::index）
     hir::Expr *int_lit(const IntLit *n, Type *expected);
     hir::Expr *ident(const Ident *n, Type *expected = nullptr);
     Type *as_type_name(const Node *n);

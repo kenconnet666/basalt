@@ -8,6 +8,7 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,10 +48,16 @@ public:
     const SourceFile *load(const std::string &path, std::string *error); // 读不到返回 nullptr
     const SourceFile &get(u32 id) const { return *files_[id - 1]; }
     u32 count() const { return (u32)files_.size(); } // 编号是 1..count
+    // 编辑器里没存盘的内容（LSP）：canonical_path → 文字；load 先查它
+    void set_overlay(const std::map<std::string, std::string> *o) { overlay_ = o; }
 
 private:
     std::vector<std::unique_ptr<SourceFile>> files_;
+    const std::map<std::string, std::string> *overlay_ = nullptr;
 };
+
+// 判断两个路径是不是同一个文件用的键：绝对路径、去掉 . 和 ..、本机的分隔符（Windows 上小写）；不碰磁盘
+std::string canonical_path(StringRef p);
 
 enum class Severity : u8 { error, warning, note };
 

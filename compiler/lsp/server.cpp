@@ -1,0 +1,317 @@
+// LSP 的服务端：编辑器打开的文档（全量同步）、后台分析的线程、按方法分派请求和通知。
+// 改了的文档放进待分析的集合，后台线程一个个拿出来分析（同一个文档连着改几次只分析最后的样子），分析完发诊断；
+// 请求查这个文档最近一次分析的结果（还没分析过的当场分析）。发消息经 send（标准输入输出上线程安全）。
+#include "lsp/lsp.h"
+#include "test.h"
+
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Path.h>
+
+#include <condition_variable>
+#include <mutex>
+#include <set>
+#include <thread>
+
+namespace bs::lsp {
+
+namespace {
+
+struct Doc {
+    std::string uri, path, text;
+    int64_t version = 0;
+};
+
+const json::Object *obj(const json::Value *v) { return v ? v->getAsObject() : nullptr; }
+
+} // namespace
+
+struct Server::Impl {
+    const Toolchain *tc;
+    Send send;
+    bool threaded;
+    std::mutex mu;
+    std::map<std::string, Doc> docs;                          // canonical_path → 文档
+    std::map<std::string, std::shared_ptr<Analysis>> results; // canonical_path（入口）→ 最近一次分析
+    std::set<std::string> published;                          // 发过非空诊断的文件（canonical_path）
+    std::set<std::string> dirty;                              // 待分析的文档
+    std::condition_variable cv;
+    bool stop = false;
+    std::thread worker;
+
+    Impl(const Toolchain *t, Send s, bool th) : tc(t), send(std::move(s)), threaded(th) {
+        if (threaded) worker = std::thread([this] { work(); });
+    }
+    ~Impl() {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            stop = true;
+        }
+        cv.notify_all();
+        if (worker.joinable()) worker.join();
+    }
+
+    std::map<std::string, std::string> overlay() const { // 调用方拿着锁
+        std::map<std::string, std::string> o;
+        for (const auto &[key, d] : docs) o[key] = d.text;
+        return o;
+    }
+
+    // 分析一个打开的文档、存结果、发诊断
+    std::shared_ptr<Analysis> run(const std::string &key) {
+        std::string path;
+        std::map<std::string, std::string> ov;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            auto it = docs.find(key);
+            if (it == docs.end()) return nullptr;
+            path = it->second.path;
+            ov = overlay();
+        }
+        std::shared_ptr<Analysis> a = analyze(tc, path, ov);
+        std::lock_guard<std::mutex> lock(mu);
+        if (!docs.count(key)) return a; // 分析的时候关掉了
+        results[key] = a;
+        for (auto &[file, fd] : diagnostics(*a)) {
+            if (fd.items.empty() && !published.count(file)) continue;
+            auto d = docs.find(file);
+            std::string uri = d != docs.end() ? d->second.uri : path_to_uri(fd.path);
+            send(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"},
+                              {"params", json::Object{{"uri", uri}, {"diagnostics", std::move(fd.items)}}}});
+            if (fd.items.empty()) published.erase(file);
+            else published.insert(file);
+        }
+        return a;
+    }
+
+    void work() {
+        for (;;) {
+            std::string key;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait(lock, [&] { return stop || !dirty.empty(); });
+                if (stop) return;
+                key = *dirty.begin();
+                dirty.erase(dirty.begin());
+            }
+            run(key);
+        }
+    }
+
+    void changed(const std::string &key) {
+        if (!threaded) {
+            run(key);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            dirty.insert(key);
+        }
+        cv.notify_all();
+    }
+
+    // 请求落在哪个文档、它最近一次的分析和其中这个文件（还没分析过的当场分析）
+    struct Target {
+        std::shared_ptr<Analysis> a;
+        const SourceFile *f = nullptr;
+        std::string text; // 文档现在的文字（格式化用）
+    };
+    Target target(const json::Object &params) {
+        Target t;
+        const json::Object *td = params.getObject("textDocument");
+        std::optional<StringRef> uri = td ? td->getString("uri") : std::nullopt;
+        if (!uri) return t;
+        std::string key = canonical_path(uri_to_path(*uri)), path;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            auto d = docs.find(key);
+            if (d == docs.end()) return t;
+            t.text = d->second.text;
+            path = d->second.path;
+            if (auto r = results.find(key); r != results.end()) t.a = r->second;
+            else dirty.erase(key); // 当场分析：后台线程不用再分析一遍
+        }
+        if (!t.a) t.a = run(key);
+        if (t.a) t.f = t.a->file(path);
+        return t;
+    }
+
+    static u32 offset(const SourceFile &f, const json::Object &params) {
+        const json::Object *p = params.getObject("position");
+        return p ? offset_of(f, p->getInteger("line").value_or(0), p->getInteger("character").value_or(0)) : 0;
+    }
+
+    json::Value capabilities() const {
+        return json::Object{{"capabilities", json::Object{{"textDocumentSync", json::Object{{"openClose", true}, {"change", 1}, {"save", true}}},
+                                                          {"hoverProvider", true},
+                                                          {"definitionProvider", true},
+                                                          {"referencesProvider", true},
+                                                          {"documentSymbolProvider", true},
+                                                          {"documentFormattingProvider", true}}},
+                            {"serverInfo", json::Object{{"name", "basalt"}}}};
+    }
+
+    // 请求的结果；不认的方法是 nullopt（回 MethodNotFound）
+    std::optional<json::Value> request(StringRef method, const json::Object &params) {
+        if (method == "initialize") return capabilities();
+        if (method == "shutdown") return json::Value(nullptr);
+        if (method == "textDocument/formatting") {
+            Target t = target(params);
+            if (t.text.empty() && !t.f) return json::Value(nullptr);
+            Sources s; // 按文档现在的文字格式化（不等分析）
+            return formatting(s.add(t.f ? t.f->path : "doc.bsl", t.text));
+        }
+        if (method == "textDocument/hover" || method == "textDocument/definition" || method == "textDocument/references" ||
+            method == "textDocument/documentSymbol") {
+            Target t = target(params);
+            if (!t.f) return method == "textDocument/documentSymbol" || method == "textDocument/references" ? json::Value(json::Array{}) : json::Value(nullptr);
+            if (method == "textDocument/documentSymbol") return document_symbols(*t.a, *t.f);
+            u32 off = offset(*t.f, params);
+            if (method == "textDocument/hover") {
+                std::optional<json::Value> h = hover(*t.a, *t.f, off);
+                return h ? std::move(*h) : json::Value(nullptr);
+            }
+            if (method == "textDocument/definition") return definition(*t.a, *t.f, off);
+            const json::Object *ctx = params.getObject("context");
+            return references(*t.a, *t.f, off, ctx && ctx->getBoolean("includeDeclaration").value_or(false));
+        }
+        return std::nullopt;
+    }
+
+    void notification(StringRef method, const json::Object &params) {
+        const json::Object *td = params.getObject("textDocument");
+        std::optional<StringRef> uri = td ? td->getString("uri") : std::nullopt;
+        if (!uri) return;
+        std::string path = uri_to_path(*uri), key = canonical_path(path);
+        if (method == "textDocument/didOpen" || method == "textDocument/didChange") {
+            std::string text;
+            if (method == "textDocument/didOpen") {
+                text = td->getString("text").value_or("").str();
+            } else { // 全量同步：最后一个改动就是整篇
+                const json::Array *changes = params.getArray("contentChanges");
+                if (!changes || changes->empty()) return;
+                const json::Object *last = changes->back().getAsObject();
+                if (!last || !last->getString("text")) return;
+                text = last->getString("text")->str();
+            }
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                Doc &d = docs[key];
+                d.uri = uri->str(), d.path = path, d.text = std::move(text), d.version = td->getInteger("version").value_or(d.version);
+            }
+            changed(key);
+        } else if (method == "textDocument/didSave") {
+            changed(key); // 别的文件可能跟着变了（没打开的从磁盘读）
+        } else if (method == "textDocument/didClose") {
+            std::lock_guard<std::mutex> lock(mu);
+            docs.erase(key);
+            results.erase(key);
+            dirty.erase(key);
+            if (published.erase(key))
+                send(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/publishDiagnostics"},
+                                  {"params", json::Object{{"uri", *uri}, {"diagnostics", json::Array{}}}}});
+        }
+    }
+};
+
+Server::Server(const Toolchain *tc, Send send, bool threaded) : impl_(std::make_unique<Impl>(tc, std::move(send), threaded)) {}
+Server::~Server() = default;
+
+void Server::handle(const json::Value &msg) {
+    const json::Object *m = msg.getAsObject();
+    if (!m) return;
+    std::optional<StringRef> method = m->getString("method");
+    const json::Value *id = m->get("id");
+    static const json::Object empty;
+    const json::Object *params = obj(m->get("params"));
+    if (!params) params = &empty;
+    if (!method) return; // 回复（我们不发请求）
+    if (*method == "exit") {
+        exited_ = true;
+        return;
+    }
+    if (!id) {
+        impl_->notification(*method, *params);
+        return;
+    }
+    std::optional<json::Value> result = impl_->request(*method, *params);
+    if (result) impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(*result)}});
+    else impl_->send(json::Object{{"jsonrpc", "2.0"}, {"id", *id}, {"error", json::Object{{"code", -32601}, {"message", "method not found: " + method->str()}}}});
+}
+
+int run_stdio(const Toolchain *tc) {
+    Server server(tc, write_message, /*threaded=*/true);
+    while (!server.exited()) {
+        std::optional<json::Value> msg = read_message();
+        if (!msg) return 1; // 编辑器没说 exit 就关了管道
+        server.handle(*msg);
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- 测试
+
+TEST("LSP：打开文档发诊断；悬停看类型、跳到声明、引用、大纲、格式化") {
+    llvm::SmallString<256> dir;
+    CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-lsp", dir));
+    llvm::SmallString<256> file(dir);
+    llvm::sys::path::append(file, "app.bsl");
+    std::string uri = path_to_uri(file);
+    {
+        std::error_code ec;
+        llvm::raw_fd_ostream os(file, ec); // 编辑器里打开的一般存过盘（下面 didOpen 给的是没存盘的新内容）
+        os << "pub fn main() void {}\n";
+    }
+    std::vector<json::Value> sent;
+    Server s(nullptr, [&](const json::Value &v) { sent.push_back(v); }, /*threaded=*/false);
+    auto request = [&](int64_t id, StringRef method, json::Object params) -> json::Value {
+        s.handle(json::Object{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", std::move(params)}});
+        for (auto it = sent.rbegin(); it != sent.rend(); ++it)
+            if (const json::Object *o = it->getAsObject(); o && o->getInteger("id") == id) return o->get("result") ? *o->get("result") : json::Value(nullptr);
+        return nullptr;
+    };
+    auto at = [&](int64_t line, int64_t ch) {
+        return json::Object{{"textDocument", json::Object{{"uri", uri}}}, {"position", json::Object{{"line", line}, {"character", ch}}}};
+    };
+    auto text = [](const json::Value &v) {
+        std::string out;
+        llvm::raw_string_ostream os(out);
+        os << v;
+        return out;
+    };
+    CHECK(text(request(1, "initialize", {})).find("hoverProvider") != std::string::npos);
+    const char *src = "const Vec2 = struct { x: f32, y: f32 };\n"
+                      "fn len2(v: Vec2) f32 { return v.x * v.x + v.y * v.y; }\n"
+                      "pub fn main() void {\n"
+                      "    const count: u32 = 5;\n"
+                      "    const twice = count  * 2;\n"
+                      "    _ = twice;\n"
+                      "    _ = len2(Vec2{ .x = 1, .y = 2 });\n"
+                      "    missing();\n"
+                      "}\n";
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "textDocument/didOpen"},
+                          {"params", json::Object{{"textDocument", json::Object{{"uri", uri}, {"languageId", "basalt"}, {"version", 1}, {"text", src}}}}}});
+    std::string diags;
+    for (const json::Value &v : sent)
+        if (text(v).find("publishDiagnostics") != std::string::npos && text(v).find(uri) != std::string::npos) diags = text(v);
+    CHECK(diags.find("unknown function 'missing'") != std::string::npos);
+    CHECK(diags.find("\"line\":7") != std::string::npos);
+    CHECK(text(request(2, "textDocument/hover", at(4, 19))).find("count: u32") != std::string::npos); // 第 5 行的 count
+    CHECK(text(request(3, "textDocument/hover", at(1, 32))).find("field x: f32") != std::string::npos); // v.x 的 x
+    CHECK(text(request(4, "textDocument/hover", at(6, 9))).find("fn len2") != std::string::npos);
+    std::string def = text(request(5, "textDocument/definition", at(4, 19)));
+    CHECK(def.find("\"line\":3") != std::string::npos);
+    json::Object refs = at(3, 10);
+    refs["context"] = json::Object{{"includeDeclaration", true}};
+    std::string r = text(request(6, "textDocument/references", std::move(refs)));
+    CHECK(r.find("\"line\":3") != std::string::npos && r.find("\"line\":4") != std::string::npos);
+    std::string syms = text(request(7, "textDocument/documentSymbol", json::Object{{"textDocument", json::Object{{"uri", uri}}}}));
+    CHECK(syms.find("\"Vec2\"") != std::string::npos && syms.find("\"main\"") != std::string::npos && syms.find("\"x\"") != std::string::npos);
+    std::string fmt = text(request(8, "textDocument/formatting", json::Object{{"textDocument", json::Object{{"uri", uri}}}}));
+    CHECK(fmt.find("count * 2") != std::string::npos); // 两个空格并成一个
+    CHECK(text(request(9, "shutdown", {})) == "null");
+    s.handle(json::Object{{"jsonrpc", "2.0"}, {"method", "exit"}});
+    CHECK(s.exited());
+    llvm::sys::fs::remove_directories(dir);
+}
+
+} // namespace bs::lsp

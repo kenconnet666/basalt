@@ -2,7 +2,10 @@
 
 #include "test.h"
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
 
 #include <algorithm>
 #include <set>
@@ -48,7 +51,21 @@ const SourceFile &Sources::add(std::string path, std::string text) {
     return *files_.back();
 }
 
+std::string canonical_path(StringRef p) {
+    llvm::SmallString<256> s(p);
+    llvm::sys::fs::make_absolute(s);
+    llvm::sys::path::remove_dots(s, true);
+    llvm::sys::path::native(s);
+    std::string out(s);
+#ifdef _WIN32
+    for (char &c : out) c = (char)llvm::toLower(c); // Windows 的文件名不分大小写
+#endif
+    return out;
+}
+
 const SourceFile *Sources::load(const std::string &path, std::string *error) {
+    if (overlay_) // 编辑器里打开的（LSP）：用还没存盘的内容
+        if (auto it = overlay_->find(canonical_path(path)); it != overlay_->end()) return &add(path, it->second);
     auto buf = llvm::MemoryBuffer::getFile(path, /*IsText=*/false, /*RequiresNullTerminator=*/false);
     if (!buf) {
         if (error) *error = buf.getError().message();

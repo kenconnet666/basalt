@@ -26,11 +26,28 @@ struct ModuleUnit {
     std::vector<unsigned> index_chain{}; // 这个文件夹往上到包根各层的 index.bsl（近的先）：它们的 auto import 能用
 };
 
+// LSP 用的索引（CheckOptions::index 不为空时检查顺手记，不开不花钱）：表达式的类型、名字用到的地方 → 声明的地方。
+// 泛型实例、贴进来的 inline fn 里同一处代码会记几次（查的时候取第一个）
+struct CodeIndex {
+    struct ExprType {
+        Span span;
+        std::string type; // 类型的名字
+    };
+    struct Ref {
+        Span use;           // 名字写在哪（字段、方法是 . 后面的名字）
+        Span decl;          // 声明在哪
+        std::string detail; // 悬停时显示的：x: u32、fn add(i32, i32) i32、field x: f32
+    };
+    std::vector<ExprType> types;
+    std::vector<Ref> refs;
+};
+
 struct CheckOptions {
     bool tests = false;   // 测试构建：查 test / bench 块、登记进 Program::tests，不找 main（普通构建里跳过它们）
     bool release = false; // release 档（builtin.mode）
     Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
     bool profile = false;                 // builtin.profile：--profile，std.prof 接 Tracy
+    CodeIndex *index = nullptr;           // LSP：顺手记索引
 };
 
 // 检查一个程序：units[0] 是入口（main 在它里面），模块之间按名字互相引用、可以互相 import。
