@@ -35,6 +35,9 @@ test "list" {
     var copy = try xs.clone(a);
     defer copy.deinit(a);
     try #expect(copy.len() == xs.len());
+    var taken = mem.replace(&copy, .{}); // 拿走：原处是空的，拿走的归这里放（测试分配器查漏放、放两次）
+    defer taken.deinit(a);
+    try #expect(copy.is_empty() and taken.len() == xs.len());
     xs.clear();
     try #expect(xs.is_empty() and xs.pop() == null);
 }

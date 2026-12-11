@@ -40,6 +40,7 @@ pub const Compiler = struct {
     references_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, i32) ?[*:0]u8,
     document_symbols_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
     completion_fn: PosFn,
+    remarks_fn: *fn (*anyopaque, [*:0]const u8) ?[*:0]u8,
     inlay_hints_fn: *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8,
     rename_fn: *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8,
     prepare_rename_fn: PosFn,
@@ -77,6 +78,7 @@ pub const Compiler = struct {
             .references_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, i32) ?[*:0]u8, "bs_references"),
             .document_symbols_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_document_symbols"),
             .completion_fn = try need(&lib, PosFn, "bs_completion"),
+            .remarks_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8) ?[*:0]u8, "bs_remarks"),
             .inlay_hints_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32) ?[*:0]u8, "bs_inlay_hints"),
             .rename_fn = try need(&lib, *fn (*anyopaque, [*:0]const u8, i32, i32, [*:0]const u8) ?[*:0]u8, "bs_rename"),
             .prepare_rename_fn = try need(&lib, PosFn, "bs_prepare_rename"),
@@ -185,6 +187,13 @@ pub const Session = struct {
         const zp = c.dupe_z(a, path) catch return error.out_of_memory;
         defer c.free_z(a, zp);
         return self.cc.take_json(a, self.cc.completion_fn(self.h, zp.ptr, line, character));
+    }
+
+    // 优化备注：path 当入口按 release 档编一遍（读磁盘上的），{路径: Diagnostic[]}；慢，只读工具链（不用拿会话的锁）
+    pub fn remarks(self: *const Session, a: mem.Allocator, path: []const u8) Error![]u8 {
+        const zp = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, zp);
+        return self.cc.take_json(a, self.cc.remarks_fn(self.h, zp.ptr));
     }
 };
 

@@ -52,6 +52,9 @@ BASALT_API char *bs_document_symbols(const bs_analysis *a, const char *path);
 BASALT_API char *bs_semantic_tokens(const bs_analysis *a, const char *path);
 /* 推出来的类型（没写类型的变量、捕获）：第 first_line～last_line 行（从 0 数，含两头）的 LSP InlayHint[] */
 BASALT_API char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int last_line);
+/* 优化备注：把 path 当入口按 release 档编一遍（读磁盘上的文件，测试块也算），向量化了、没做成的优化记成提示：
+   {路径: Diagnostic[]}（只有带备注的文件）；要会话的工具链，没有时是 {}。慢（整个程序的 O2），存盘时在后台调 */
+BASALT_API char *bs_remarks(bs_session *s, const char *path);
 /* 语义着色的图例（LSP 的 SemanticTokensLegend；bs_semantic_tokens 的编号照它），initialize 时放进能力里 */
 BASALT_API char *bs_semantic_legend(void);
 /* 调用的参数提示（LSP SignatureHelp）：text 是文档现在的文字（可能比分析新，按它找调用），NULL 用分析时的 */

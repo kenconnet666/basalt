@@ -23,6 +23,7 @@
 #include <llvm/Transforms/Instrumentation/InstrProfiling.h>
 #include <llvm/Transforms/Instrumentation/SanitizerCoverage.h>
 #include <llvm/Transforms/Instrumentation/ThreadSanitizer.h>
+#include <mutex>
 
 namespace bs {
 
@@ -37,11 +38,14 @@ const char *target_triple() {
 const char *target_cpu() { return "x86-64-v3"; }
 
 void init_llvm() {
-    LLVMInitializeX86TargetInfo();
-    LLVMInitializeX86Target();
-    LLVMInitializeX86TargetMC();
-    LLVMInitializeX86AsmPrinter();
-    LLVMInitializeX86AsmParser();
+    static std::once_flag once; // 可执行文件的 main、C 接口的库（bs_session_new）都调：只做一次
+    std::call_once(once, [] {
+        LLVMInitializeX86TargetInfo();
+        LLVMInitializeX86Target();
+        LLVMInitializeX86TargetMC();
+        LLVMInitializeX86AsmPrinter();
+        LLVMInitializeX86AsmParser();
+    });
 }
 
 std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::string *error) {

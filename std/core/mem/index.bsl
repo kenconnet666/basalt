@@ -145,6 +145,14 @@ pub fn less(a: []const u8, b: []const u8) bool {
     return a.len < b.len;
 }
 
+// *p 换成 v、返回原来的：从字段里拿走资源（拿走的归调用方放，原处留下 v；直接按值复制字段是 S112），
+// 同 Rust 的 mem::replace。`var todo = mem.replace(&self.queue, .{}); defer todo.deinit(a);`
+pub fn replace(p: *$T, v: T) T {
+    const old = p.*;
+    p.* = v;
+    return old;
+}
+
 // 每个字节都设成 value
 pub fn set(dest: []u8, value: u8) void {
     for (0..dest.len) |i| dest[i] = value;

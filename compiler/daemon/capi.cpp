@@ -4,6 +4,7 @@
 #define BASALT_BUILDING_LIB
 #include "../../include/basalt.h"
 
+#include "codegen/codegen.h"
 #include "daemon/daemon.h"
 #include "test.h"
 
@@ -81,6 +82,7 @@ extern "C" {
 const char *bs_version(void) { return kVersion; }
 
 bs_session *bs_session_new(const char *home) {
+    init_llvm(); // 库里没有 main：备注要生成代码，目标在这注册
     auto *s = new bs_session;
     std::string dir = home ? std::string(home) : std::string();
     if (dir.empty())
@@ -148,6 +150,13 @@ char *bs_inlay_hints(const bs_analysis *a, const char *path, int first_line, int
     if (!f) return dup("[]");
     u32 begin = daemon::offset_of(*f, first_line, 0), end = daemon::offset_of(*f, last_line + 1, 0);
     return to_json(daemon::inlay_hints(*a->a, *f, begin, end));
+}
+
+char *bs_remarks(bs_session *s, const char *path) {
+    llvm::json::Object out;
+    if (s && path && s->tc.ok())
+        for (auto &[key, fd] : daemon::remark_diagnostics(s->tc, path)) out[fd.path] = llvm::json::Array(fd.items);
+    return to_json(std::move(out));
 }
 
 char *bs_semantic_legend(void) { return to_json(daemon::semantic_legend()); }
@@ -270,6 +279,9 @@ TEST("C 接口：会话、没存盘的文件、分析、诊断、悬停、跳转
     CHECK(StringRef(rn).contains("\"changes\"") && StringRef(rn).contains("reply"));
     char *bad = bs_rename(a, file.c_str(), 0, 7, "has space");
     CHECK(StringRef(bad).contains("\"error\""));
+    char *rm = bs_remarks(s, file.c_str()); // 有错编不过：没有备注
+    CHECK(StringRef(rm) == "{}");
+    bs_free(rm);
     char *leg = bs_semantic_legend();
     CHECK(StringRef(leg).contains("tokenTypes"));
     char *pr = bs_prepare_rename(a, file.c_str(), 0, 7);

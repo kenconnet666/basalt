@@ -48,5 +48,5 @@ fn serve() u8 {
     var srv = lsp.Server.init(io.blocking(), a, io.stdin(), io.stdout());
     defer srv.deinit();
     srv.info = .{ .name = "basalt (selfhost)", .version = cc.version() };
-    return srv.run(&server as lsp.Handler) catch 1;
+    return server.serve(&srv) catch 1;
 }

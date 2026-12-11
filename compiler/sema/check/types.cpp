@@ -270,6 +270,15 @@ static bool slice_ok(const SliceType *from, const SliceType *to) {
     return from->elem == to->elem && (to->is_const || !from->is_const) && (from->zero_end || !to->zero_end);
 }
 
+// 只差 const（[]u8 → []const u8、*T → *const T）、表示一样：包在 ?、E! 里面也能直接转
+static bool const_only(Type *from, Type *to) {
+    if (auto *sa = dyn_cast<SliceType>(from))
+        if (auto *sb = dyn_cast<SliceType>(to)) return slice_ok(sa, sb);
+    if (auto *pa = dyn_cast<PointerType>(from))
+        if (auto *pb = dyn_cast<PointerType>(to)) return ptr_ok(pa, pb);
+    return false;
+}
+
 hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
     if (!to || e->type == to || to->kind == TK::error || e->type->kind == TK::error) return e;
     if (to->kind == TK::anyval) return e; // #StructField 的 .default：什么值都行（造类型时落到字段的类型上）
@@ -294,13 +303,6 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
     if (auto *tu = dyn_cast<ErrorUnionType>(to)) {
         if (auto *fu = dyn_cast<ErrorUnionType>(from)) {
             // E1!T → E2!T：值一样、错误装得下；值只差一个 const 的（E![]u8 → E![]const u8、E!*T → E!*const T）表示一样，也行
-            auto const_only = [](Type *a, Type *b) {
-                if (auto *sa = dyn_cast<SliceType>(a))
-                    if (auto *sb = dyn_cast<SliceType>(b)) return slice_ok(sa, sb);
-                if (auto *pa = dyn_cast<PointerType>(a))
-                    if (auto *pb = dyn_cast<PointerType>(b)) return ptr_ok(pa, pb);
-                return false;
-            };
             if (fu->payload == tu->payload || const_only(fu->payload, tu->payload)) {
                 hir::Expr *c = coerce(P.make<hir::Undef>(fu->set, e->span), tu->set); // 只为了照错误集的说法报
                 if (c->type->kind == TK::error) return c;
@@ -320,9 +322,8 @@ hir::Expr *Checker::coerce(hir::Expr *e, Type *to) {
     }
     if (auto *ot = dyn_cast<OptionalType>(to)) {
         if (auto *fo = dyn_cast<OptionalType>(from)) {
-            // ?*T → ?*const T
-            auto *fp = dyn_cast<PointerType>(fo->elem), *tp = dyn_cast<PointerType>(ot->elem);
-            if (fp && tp && ptr_ok(fp, tp)) return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
+            // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
+            if (const_only(fo->elem, ot->elem)) return P.make<hir::Cast>(to, e->span, hir::CastKind::slice_to_const, e, false);
             D.error("S002", e->span, "expected " + type_name(to) + ", found " + type_name(from));
             return P.make<hir::Undef>(T.error(), e->span);
         }

@@ -11,6 +11,7 @@
 // #output: parsed 12 fallback
 // #output: until bad 3, digits 12+7=19
 // #output: widen hi unknown failed
+// #output: ro hi
 // #release
 import std.core.io;
 
@@ -94,6 +95,8 @@ pub fn main() void {
     const n2 = no_name orelse "unknown";
     const n3 = mutable_or_fail(false, buf[0..]) catch "failed";
     io.println($"widen {n1} {n2} {n3}");
+    const ro: ?[]const u8 = some_name; // ?[]u8 → ?[]const u8（只差 const，表示一样）
+    io.println($"ro {ro.?}");
 }
 
 fn mutable_or_fail(ok: bool, b: []u8) ParseError![]u8 {

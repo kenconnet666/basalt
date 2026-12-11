@@ -5,8 +5,9 @@
   开着的文档都重查（没开的文件、别的工具改的照磁盘上的）
 - 悬停、跳转、引用、大纲、语义着色、类型提示、代码动作、改名：查这个文档最近一次的分析（C 接口给的就是 LSP 的 JSON，原样回；
   改不了名回 RequestFailed 带上为什么）；参数提示按文档现在的文字找调用、拿最近一次的分析找函数；补全当场再查；格式化整篇换
+- 打开、存盘时在后台收优化备注（按 release 档编一遍，向量化了的、没做成的优化记成提示，和分析的诊断合起来发，同 C++ 版）
 - 打开文档时在读的循环里（通知按顺序处理）当场查；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
-  （连着打字时不每个键都整个重查；debounce_ms 是 0 时照旧当场查）；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
+  （连着打字时不每个键都整个重查；debounce_ms 是 0 时都当场做）；备注排在查之后、一次一个；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
   分析的时候请求照样查旧的那份；旧的按引用计数放（换下来时还有请求在查的，最后一个查完的放）
 *//
 
@@ -17,7 +18,8 @@ import std.core.thread;
 import std.core.time;
 import std.core.mem;
 import std.core.json;
-import std.core.collections.{HashMap, List, Set};
+import std.core.collections.{HashMap, List};
+import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
 import .capi;
@@ -30,20 +32,21 @@ pub const Server = struct {
     session_lock: io.Mutex = .{}, // session（C 接口的会话不能几个线程同时用）
     table_lock: io.Mutex = .{}, // analyses
     analyses: HashMap([]const u8, *Entry) = .{}, // 文档的路径 → 最近一次分析（Entry 单独分配：表长了也不挪，查着的请求拿得住）
+    diags: Diagnostics,
     debounce_ms: u64 = 150,
-    // 改了还没查的文档（URI）：didChange 记下、后台的线程等安静了再查
-    dirty_lock: io.Mutex = .{},
+    remarks: bool = true, // 打开、存盘时收优化备注（测试里用不着的关掉：要按 release 档编整个程序）
+    // 后台的线程：改了还没查的文档（URI，等安静了再查）、要收备注的文档（排在查之后）
+    queue_lock: io.Mutex = .{},
     dirty: List([]u8) = .{},
+    remarks_due: List([]u8) = .{},
     last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
     wake: sync.Event = .{ .auto_reset = true },
     stopping: bool = false,
-    busy: u32 = 0, // 后台的线程正在查（拿走 dirty 时在同一把锁里设上）
+    busy: u32 = 0, // 后台的线程正在做（拿走队列里的时在同一把锁里设上）
     worker: ?thread.Thread(void) = null,
     srv: ?*lsp.Server = null,
     legend_arena: mem.Arena, // 语义着色的图例（initialize 时从 C 接口读）
     watch: bool = false, // 客户端能动态注册 workspace/didChangeWatchedFiles
-    published_lock: io.Mutex = .{},
-    published: Set([]const u8) = .{}, // 发过非空诊断的文件（路径是自己的一份）
 
     const Entry = struct {
         path: []u8,
@@ -52,25 +55,37 @@ pub const Server = struct {
     };
 
     pub fn init(fs: io.Io, a: mem.Allocator, cc: *capi.Compiler) capi.Error!Server {
-        return .{ .a = a, .fs = fs, .cc = cc, .session = try cc.session(), .legend_arena = mem.Arena.init(a) };
+        return .{ .a = a, .fs = fs, .cc = cc, .session = try cc.session(), .diags = .{ .a = a, .fs = fs }, .legend_arena = mem.Arena.init(a) };
     }
 
     pub fn deinit(self: *Server) void {
-        if (self.worker) |*w| {
-            #atomic_store(&self.stopping, true, .release);
-            self.wake.set();
-            w.join();
-        }
+        self.stop();
         for (self.dirty.items) |u| mem.free(self.a, u);
         self.dirty.deinit(self.a);
-        var pit = self.published.iter();
-        while (pit.next()) |k| mem.free(self.a, k);
-        self.published.deinit(self.a);
+        for (self.remarks_due.items) |u| mem.free(self.a, u);
+        self.remarks_due.deinit(self.a);
+        self.diags.deinit();
         var it = self.analyses.iter();
         while (it.next()) |e| self.free_entry(e.value);
         self.analyses.deinit(self.a);
         self.session.deinit();
         self.legend_arena.deinit();
+    }
+
+    // 跑到 exit；回来以前停掉后台的线程（它往 srv 里发诊断：srv 要比它活得长）。没做完的改动、备注不等
+    pub fn serve(self: *Server, srv: *lsp.Server) jsonrpc.Error!u8 {
+        defer self.stop();
+        return srv.run(self as lsp.Handler);
+    }
+
+    // 停掉后台的线程（正在做的那一件做完；再调没事）
+    fn stop(self: *Server) void {
+        if (self.worker) |*w| {
+            #atomic_store(&self.stopping, true, .release);
+            self.wake.set();
+            w.join();
+            self.worker = null;
+        }
     }
 
     // ------------------------------------------------------------ lsp.Handler
@@ -106,9 +121,14 @@ pub const Server = struct {
         } else if (m == "textDocument/didOpen") {
             const id = msg.params(UriOnly) catch return;
             self.reanalyze(srv, msg.a, id.text_document.uri) catch |e| log.warn($"analyzing {id.text_document.uri} failed: {#error_name(e)}");
-        } else if (m == "textDocument/didChange" or m == "textDocument/didSave") {
+            self.want_remarks(srv, msg.a, id.text_document.uri);
+        } else if (m == "textDocument/didChange") {
             const id = msg.params(UriOnly) catch return;
             self.changed(srv, msg.a, id.text_document.uri);
+        } else if (m == "textDocument/didSave") { // 别的文件可能跟着变了（没打开的从磁盘读）；备注按存下的重收
+            const id = msg.params(UriOnly) catch return;
+            self.changed(srv, msg.a, id.text_document.uri);
+            self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "workspace/didChangeWatchedFiles") { // 磁盘上的变了：开着的都重查（编辑器里改的照旧用没存盘的那份）
             const uris = srv.docs.uris(msg.a) catch return;
             for (uris) |u| self.changed(srv, msg.a, u);
@@ -121,16 +141,7 @@ pub const Server = struct {
                 self.session.set_file(msg.a, path, null) catch {};
             }
             self.replace(path, null) catch {}; // 拿掉不分配
-            if (self.unpublish(path)) srv.notify("textDocument/publishDiagnostics", Publish{ .uri = id.text_document.uri, .diagnostics = .{ .text = "[]" } }) catch {};
-        }
-    }
-
-    // 文档改了：防抖时记下、等安静了后台查；debounce_ms 是 0 时当场查
-    fn changed(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
-        if (self.debounce_ms == 0) {
-            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
-        } else {
-            self.mark_dirty(srv, uri);
+            self.diags.closed(srv, msg.a, path);
         }
     }
 
@@ -193,72 +204,124 @@ pub const Server = struct {
         }
     }
 
-    // ------------------------------------------------------------ 防抖：改动记下，后台的线程等安静了再查
+    // ------------------------------------------------------------ 后台：改动等安静了再查，优化备注排在后面
 
-    fn mark_dirty(self: *Server, srv: *lsp.Server, uri: []const u8) void {
+    // 文档要重查：防抖时记下、后台的线程等安静了再查；debounce_ms 是 0（或者起不了线程）时当场查
+    fn changed(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
+        if (self.debounce_ms == 0 or !self.ensure_worker(srv)) {
+            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+            return;
+        }
+        self.enqueue(&self.dirty, uri, true);
+    }
+
+    // 收这个文档的优化备注（打开、存盘时）：排在后台的查之后；当场查的模式下当场收
+    fn want_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
+        if (!self.remarks) return;
+        if (self.debounce_ms == 0 or !self.ensure_worker(srv)) {
+            self.collect_remarks(srv, a, uri);
+            return;
+        }
+        self.enqueue(&self.remarks_due, uri, false);
+    }
+
+    // 记进队列（同一个只记一次）；touch：算一次改动（等安静从现在算起）
+    fn enqueue(self: *Server, q: *List([]u8), uri: []const u8, touch: bool) void {
         {
-            var g = self.dirty_lock.lock(self.fs);
+            var g = self.queue_lock.lock(self.fs);
             defer g.deinit();
             var have = false;
-            for (self.dirty.items) |u| {
+            for (q.items) |u| {
                 if (u == uri) have = true;
             }
             if (!have) {
                 const copy = mem.dupe(self.a, u8, uri) catch return;
-                self.dirty.push(self.a, copy) catch {
+                q.push(self.a, copy) catch {
                     mem.free(self.a, copy);
                     return;
                 };
             }
-            #atomic_store(&self.last_change, time.Instant.now().ns, .release);
-        }
-        if (self.worker == null) { // 第一次改动时才起线程（读的循环里调，只有这一个线程碰 worker）
-            self.srv = srv;
-            self.worker = thread.spawn(self.a, .{ .name = "lsp-analyze" }, Server.debounced, .{self}) catch {
-                self.debounce_ms = 0; // 起不了线程：以后当场查
-                return;
-            };
+            if (touch) #atomic_store(&self.last_change, time.Instant.now().ns, .release);
         }
         self.wake.set();
     }
 
-    fn debounced(self: *Server) void {
+    // 第一次要用时才起后台的线程（只在读的循环里调：只有这一个线程碰 worker）；起不了就以后都当场做
+    fn ensure_worker(self: *Server, srv: *lsp.Server) bool {
+        if (self.worker != null) return true;
+        self.srv = srv;
+        self.worker = thread.spawn(self.a, .{ .name = "lsp-analyze" }, Server.work, .{self}) catch {
+            self.debounce_ms = 0;
+            return false;
+        };
+        return true;
+    }
+
+    // 后台的线程：先把改了的查完（等安静了一起查），再一个一个收备注（中间来了改动先查改动）
+    fn work(self: *Server) void {
         while (true) {
             self.wake.wait();
-            if (#atomic_load(&self.stopping, .acquire)) return;
-            while (true) { // 等到最后一次改动以后 debounce_ms 都没有新的
-                const quiet = self.debounce_ms * 1000000;
-                const since = time.Instant.now().ns -| #atomic_load(&self.last_change, .acquire);
-                if (since >= quiet) break;
-                thread.sleep(time.Duration.from_ns(quiet - since));
+            while (true) {
                 if (#atomic_load(&self.stopping, .acquire)) return;
-            }
-            var todo: List([]u8) = .{};
-            {
-                var g = self.dirty_lock.lock(self.fs);
-                defer g.deinit();
-                todo = self.dirty;
-                self.dirty = .{};
-                #atomic_store(&self.busy, 1, .release);
-            }
-            defer #atomic_store(&self.busy, 0, .release);
-            defer todo.deinit(self.a);
-            for (todo.items) |uri| {
-                var arena = mem.Arena.init(self.a);
-                defer arena.deinit();
-                self.reanalyze(self.srv.?, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
-                mem.free(self.a, uri);
+                if (self.wait_quiet()) |todo| {
+                    var list = todo;
+                    defer #atomic_store(&self.busy, 0, .release);
+                    defer list.deinit(self.a);
+                    for (list.items) |uri| {
+                        var arena = mem.Arena.init(self.a);
+                        defer arena.deinit();
+                        self.reanalyze(self.srv.?, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                        mem.free(self.a, uri);
+                    }
+                } else if (self.take_remark()) |uri| {
+                    defer #atomic_store(&self.busy, 0, .release);
+                    defer mem.free(self.a, uri);
+                    var arena = mem.Arena.init(self.a);
+                    defer arena.deinit();
+                    self.collect_remarks(self.srv.?, arena.allocator(), uri);
+                } else {
+                    break;
+                }
             }
         }
     }
 
-    // 等记下的改动都查完（测试、关之前用）
+    // 有改了的：等到最后一次改动以后 debounce_ms 都没有新的，拿走（busy 设上）；没有、要停了是 null
+    fn wait_quiet(self: *Server) ?List([]u8) {
+        while (true) {
+            {
+                var g = self.queue_lock.lock(self.fs);
+                defer g.deinit();
+                if (self.dirty.items.len == 0) return null;
+            }
+            const quiet = self.debounce_ms * 1000000;
+            const since = time.Instant.now().ns -| #atomic_load(&self.last_change, .acquire);
+            if (since >= quiet) break;
+            thread.sleep(time.Duration.from_ns(quiet - since));
+            if (#atomic_load(&self.stopping, .acquire)) return null;
+        }
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        #atomic_store(&self.busy, 1, .release);
+        return mem.replace(&self.dirty, .{});
+    }
+
+    // 拿走排在最前的一个要收备注的（busy 设上）
+    fn take_remark(self: *Server) ?[]u8 {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        if (self.remarks_due.items.len == 0) return null;
+        #atomic_store(&self.busy, 1, .release);
+        return self.remarks_due.remove(0);
+    }
+
+    // 等记下的改动、备注都做完（测试、关之前用）
     pub fn settle(self: *Server) void {
         while (true) {
             {
-                var g = self.dirty_lock.lock(self.fs);
+                var g = self.queue_lock.lock(self.fs);
                 defer g.deinit();
-                if (self.dirty.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0) return;
+                if (self.dirty.items.len == 0 and self.remarks_due.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0) return;
             }
             thread.sleep(time.Duration.from_ms(2));
         }
@@ -281,47 +344,18 @@ pub const Server = struct {
             return err;
         };
         try self.install(path, an);
-        try self.publish(srv, a, diags);
+        try self.diags.analyzed(srv, a, diags);
     }
 
-    // 发诊断（bs_diagnostics 给的：路径 → Diagnostic[]，分析里的每个文件都有）：有诊断的发；
-    // 没有的只在以前发过非空的时发一次空的（清掉旧的），别的不发
-    fn publish(self: *Server, srv: *lsp.Server, a: mem.Allocator, diags: []const u8) !void {
-        const v = try json.parse(json.Value, a, diags, .{});
-        if (v != .object) return;
-        for (v.object) |m| {
-            const has = m.value == .array and m.value.array.len > 0;
-            if (has) {
-                try self.remember(m.key);
-            } else if (!self.unpublish(m.key)) {
-                continue;
-            }
-            var items: List(u8) = .{};
-            defer items.deinit(a);
-            var w = io.ListWriter{ .list = &items, .a = a };
-            try json.write(w.writer(), m.value);
-            const uri = try lsp.path_to_uri(a, m.key);
-            try srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = json.Raw{ .text = items.items } });
-        }
-    }
-
-    // 记下 path 发过非空的诊断
-    fn remember(self: *Server, path: []const u8) mem.Error!void {
-        var g = self.published_lock.lock(self.fs);
-        defer g.deinit();
-        if (self.published.contains(path)) return;
-        const k = try mem.dupe(self.a, u8, path);
-        errdefer mem.free(self.a, k);
-        _ = try self.published.put(self.a, k);
-    }
-
-    // 拿掉 path 的记录；返回以前有没有发过非空的（有就要发一次空的清掉）
-    fn unpublish(self: *Server, path: []const u8) bool {
-        var g = self.published_lock.lock(self.fs);
-        defer g.deinit();
-        const k = self.published.take(path) orelse return false;
-        mem.free(self.a, k);
-        return true;
+    // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
+    fn collect_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
+        const path = lsp.uri_to_path(a, uri) catch return;
+        const found = self.session.remarks(a, path) catch |e| {
+            log.warn($"collecting optimization remarks for {uri} failed: {#error_name(e)}");
+            return;
+        };
+        if (!srv.docs.contains(uri)) return; // 收的时候关掉了
+        self.diags.remarked(srv, a, path, found) catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）
@@ -419,7 +453,6 @@ fn reply_raw(req: *jsonrpc.Request, r: capi.Error![]u8) void {
     }
 }
 
-// {"路径": [Diagnostic…], …} → 每个文件发一条 textDocument/publishDiagnostics
 // 注册监视磁盘上的 .bsl 和包的清单（client/registerCapability 的参数；JSON 的形状同 lsp.protocol.RegistrationParams）
 const watch_registration = Registrations{ .registrations = &.{.{ .id = "basalt-watch", .method = "workspace/didChangeWatchedFiles", .register_options = .{ .watchers = &.{ .{ .glob_pattern = "**/*.bsl" }, .{ .glob_pattern = "**/package.jsonc" } } } }} };
 
@@ -440,6 +473,153 @@ const WatchOptions = struct {
 const Watcher = struct {
     glob_pattern: []const u8,
 };
+
+// ---------------------------------------------------------------- 每个文件的诊断
+
+// 每个文件现在的诊断：分析给的、优化备注的分开存，合起来发（同 C++ 版）。只记现在有东西的文件：分析里有整个 std，
+// 没东西的不发；两样都没了发一次空的清掉、不再记
+const Diagnostics = struct {
+    a: mem.Allocator,
+    fs: io.Io,
+    lock: io.Mutex = .{},
+    files: HashMap([]const u8, *File) = .{},
+    remark_files: HashMap([]const u8, *Touched) = .{}, // 文档的路径 → 它上次收备注涉及的文件
+
+    const File = struct {
+        path: []u8,
+        found: ?[]u8 = null, // 分析给的 Diagnostic[] 的 JSON（没有是 null）
+        remarks: ?[]u8 = null, // 优化备注的
+    };
+
+    const Touched = struct {
+        doc: []u8,
+        files: List([]u8) = .{},
+    };
+
+    const Kind = enum { found, remarks };
+
+    fn deinit(self: *Diagnostics) void {
+        var it = self.files.iter();
+        while (it.next()) |e| self.free_file(e.value);
+        self.files.deinit(self.a);
+        var rt = self.remark_files.iter();
+        while (rt.next()) |e| self.free_touched(e.value);
+        self.remark_files.deinit(self.a);
+    }
+
+    // 一次分析的结果（bs_diagnostics 给的 {路径: Diagnostic[]}，分析里的每个文件都有）；tmp 是临时的分配器
+    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, all: []const u8) !void {
+        const v = try json.parse(json.Value, tmp, all, .{});
+        if (v != .object) return;
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        for (v.object) |m| try self.set(srv, tmp, m.key, .found, try json_text(tmp, m.value));
+    }
+
+    // 一个文档收到的优化备注（bs_remarks 给的，只有带备注的文件）：换掉它上次的
+    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, all: []const u8) !void {
+        const v = try json.parse(json.Value, tmp, all, .{});
+        if (v != .object) return;
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
+            defer self.free_touched(old.value);
+            for (old.value.files.items) |f| {
+                if (v.get(f) == null) try self.set(srv, tmp, f, .remarks, "[]");
+            }
+        }
+        const t = try mem.create(self.a, Touched);
+        t.* = .{ .doc = mem.dupe(self.a, u8, doc) catch |e| {
+            mem.destroy(self.a, t);
+            return e;
+        } };
+        errdefer self.free_touched(t);
+        for (v.object) |m| {
+            try self.set(srv, tmp, m.key, .remarks, try json_text(tmp, m.value));
+            const copy = try mem.dupe(self.a, u8, m.key);
+            t.files.push(self.a, copy) catch |e| {
+                mem.free(self.a, copy);
+                return e;
+            };
+        }
+        try self.remark_files.put(self.a, t.doc, t);
+    }
+
+    // 关了文档：它收的备注清掉（涉及的别的文件重发），它自己的两样一起清、发一次空的
+    fn closed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8) void {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        if (self.remark_files.remove_entry(doc)) |old| {
+            defer self.free_touched(old.value);
+            for (old.value.files.items) |f| {
+                if (f != doc) self.set(srv, tmp, f, .remarks, "[]") catch {};
+            }
+        }
+        const f = self.files.remove(doc) orelse return;
+        self.free_file(f);
+        const uri = lsp.path_to_uri(tmp, doc) catch return;
+        srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = .{ .text = "[]" } }) catch {};
+    }
+
+    // 换掉 path 的一种诊断（Diagnostic[] 的 JSON），合起来发；两样都没了发一次空的、不再记（拿着锁调）
+    fn set(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8) !void {
+        const empty = items.len <= 2; // "[]"
+        const f = self.files.get(path) orelse f: {
+            if (empty) return; // 没东西、以前也没发过
+            const n = try mem.create(self.a, File);
+            n.* = .{ .path = mem.dupe(self.a, u8, path) catch |e| {
+                mem.destroy(self.a, n);
+                return e;
+            } };
+            self.files.put(self.a, n.path, n) catch |e| {
+                self.free_file(n);
+                return e;
+            };
+            break :f n;
+        };
+        const slot = if (kind == .found) &f.found else &f.remarks;
+        if (slot.*) |old| mem.free(self.a, old);
+        slot.* = null;
+        if (!empty) slot.* = try mem.dupe(self.a, u8, items);
+        const uri = try lsp.path_to_uri(tmp, path);
+        if (f.found == null and f.remarks == null) {
+            _ = self.files.remove(path);
+            self.free_file(f);
+            try srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = .{ .text = "[]" } });
+            return;
+        }
+        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = .{ .text = try merge(tmp, f.found, f.remarks) } });
+    }
+
+    fn free_file(self: *Diagnostics, f: *File) void {
+        if (f.found) |x| mem.free(self.a, x);
+        if (f.remarks) |x| mem.free(self.a, x);
+        mem.free(self.a, f.path);
+        mem.destroy(self.a, f);
+    }
+
+    fn free_touched(self: *Diagnostics, t: *Touched) void {
+        for (t.files.items) |x| mem.free(self.a, x);
+        t.files.deinit(self.a);
+        mem.free(self.a, t.doc);
+        mem.destroy(self.a, t);
+    }
+};
+
+// 两个 Diagnostic[] 的 JSON 并成一个（null 是没有；至少一个不是 null）
+fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) mem.Error![]const u8 {
+    const p = x orelse return y.?;
+    const q = y orelse return p;
+    return fmt.alloc_print(a, $"[{p[1 .. p.len - 1]},{q[1 .. q.len - 1]}]");
+}
+
+fn json_text(a: mem.Allocator, v: json.Value) mem.Error![]const u8 {
+    var out: List(u8) = .{};
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a = a };
+    json.write(w.writer(), v) catch return error.out_of_memory;
+    return out.to_owned_slice(a);
+}
 
 const Publish = struct {
     uri: []const u8,
@@ -471,6 +651,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     defer cc.deinit();
     var server = try Server.init(io.blocking(), a, &cc);
     defer server.deinit();
+    server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
 
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -512,7 +693,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     var ow = io.ListWriter{ .list = &out, .a = a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     defer srv.deinit();
-    try #expect(try srv.run(&server as lsp.Handler) == 0);
+    try #expect(try server.serve(&srv) == 0);
 
     var diag_seen = false;
     var results: [16]?[]const u8 = undefined;
@@ -555,6 +736,7 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     defer cc.deinit();
     var server = try Server.init(io.blocking(), a, &cc);
     defer server.deinit();
+    server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
     server.debounce_ms = 20;
 
     var arena = mem.Arena.init(a);
@@ -575,18 +757,21 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
-    var input: List(u8) = .{};
-    defer input.deinit(a);
-    var iw = io.ListWriter{ .list = &input, .a = a };
-    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
-    var src = io.BytesReader.init(input.items);
+    var in1: List(u8) = .{};
+    defer in1.deinit(a);
+    var w1 = io.ListWriter{ .list = &in1, .a = a };
+    for (msgs[0..4]) |m| try framing.write(w1.writer(), .content_length, m);
+    var in2: List(u8) = .{};
+    defer in2.deinit(a);
+    var w2 = io.ListWriter{ .list = &in2, .a = a };
+    for (msgs[4..]) |m| try framing.write(w2.writer(), .content_length, m);
+    var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server }; // 改动后台查完再 shutdown
     var out: List(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a = a };
-    var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
+    var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     defer srv.deinit();
-    try #expect(try srv.run(&server as lsp.Handler) == 0);
-    server.settle(); // 后台的那次查完（它也往 out 里发诊断）
+    try #expect(try server.serve(&srv) == 0);
 
     var first_has_error = false;
     var last_for_file: []const u8 = "";
@@ -616,6 +801,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     defer cc.deinit();
     var server = try Server.init(io.blocking(), a, &cc);
     defer server.deinit();
+    server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
     server.debounce_ms = 0; // 在读的循环里当场查：读到第二段以前第一段的都查完了
 
     var arena = mem.Arena.init(a);
@@ -656,7 +842,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var ow = io.ListWriter{ .list = &out, .a = a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     defer srv.deinit();
-    try #expect(try srv.run(&server as lsp.Handler) == 0);
+    try #expect(try server.serve(&srv) == 0);
 
     var registered = false;
     var dep_seen: List([]const u8) = .{};
@@ -679,12 +865,73 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     try #expect(dep_seen.items.len == 2 and text_has(dep_seen.items[0], "nope") and text_has(dep_seen.items[1], "\"diagnostics\":[]"));
 }
 
-// 先读完 first，再把 path 写成 fixed，接着读 second
+test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {
+    const a = testing.allocator();
+    const lib = try process.env_var(a, "BASALT_LIB");
+    if (lib == null) return;
+    mem.free(a, lib.?);
+    var cc = try capi.Compiler.load(a);
+    defer cc.deinit();
+    var server = try Server.init(io.blocking(), a, &cc);
+    defer server.deinit();
+    server.debounce_ms = 0; // 备注当场收：确定先后
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test4");
+    var blk = io.blocking();
+    blk.make_dir(dir) catch {};
+    const path = try fmt.alloc_print(al, $"{dir}/vec.bsl");
+    // 第 2 行的 for 会向量化（备注）；测试块里的 Two 不是 snake_case（分析的警告）：两样合在一条里发
+    try io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for (xs) |*x| x.* *= k;\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for (&buf) |*b| b.* = 1;\n    scale(&buf, Two);\n    try #expect(buf[3] == 2);\n}\n");
+    const uri = try lsp.path_to_uri(al, path);
+    const msgs = [_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for (xs) |*x| x.* *= k;\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for (&buf) |*b| b.* = 1;\\n    scale(&buf, Two);\\n    try #expect(buf[3] == 2);\\n}}\\n\"}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
+    };
+    var input: List(u8) = .{};
+    defer input.deinit(a);
+    var iw = io.ListWriter{ .list = &input, .a = a };
+    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
+    var src = io.BytesReader.init(input.items);
+    var out: List(u8) = .{};
+    defer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a = a };
+    var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
+    defer srv.deinit();
+    try #expect(try server.serve(&srv) == 0);
+
+    var seen: List([]const u8) = .{};
+    defer seen.deinit(al);
+    var back = io.BytesReader.init(out.items);
+    var r = framing.Reader{ .r = back.reader() };
+    defer r.deinit(a);
+    while (try r.next(a, .content_length)) |body| {
+        const m = try json.parse(Seen, al, body, .{});
+        if (m.method) |name| {
+            if (name == "textDocument/publishDiagnostics" and text_has(m.params.?.text, "vec.bsl")) try seen.push(al, m.params.?.text);
+        }
+    }
+    // 打开：分析的警告 → 备注到了和警告合在一条里（备注是提示级、带 pass 的名字）→ 关掉发一次空的
+    try #expect(seen.items.len == 3);
+    try #expect(text_has(seen.items[0], "snake_case") and !text_has(seen.items[0], "vectorized"));
+    try #expect(text_has(seen.items[1], "snake_case") and text_has(seen.items[1], "vectorized loop") and text_has(seen.items[1], "\"severity\":4") and text_has(seen.items[1], "basalt optimizer"));
+    try #expect(text_has(seen.items[2], "\"diagnostics\":[]"));
+}
+
+// 先读完 first（都处理完了才会再读），等后台做完（settle）、把 path 写成 fixed，再读 second
 const Staged = struct {
     first: io.BytesReader,
     second: io.BytesReader,
-    path: []const u8,
-    fixed: []const u8,
+    settle: ?*Server = null,
+    path: ?[]const u8 = null,
+    fixed: []const u8 = "",
     switched: bool = false,
 
     pub fn read(self: *Staged, buf: []u8) io.Error!usize {
@@ -692,7 +939,8 @@ const Staged = struct {
             const n = try self.first.read(buf);
             if (n > 0) return n;
             self.switched = true;
-            io.write_file(io.blocking(), self.path, self.fixed) catch return error.read_failed;
+            if (self.settle) |sv| sv.settle();
+            if (self.path) |p| io.write_file(io.blocking(), p, self.fixed) catch return error.read_failed;
         }
         return self.second.read(buf);
     }
@@ -706,4 +954,3 @@ fn text_has(s: []const u8, part: []const u8) bool {
     return false;
 }
 
-import std.core.fmt;

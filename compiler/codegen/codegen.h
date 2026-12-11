@@ -86,7 +86,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
 
 const char *target_triple();
 const char *target_cpu(); // x86-64-v3（Broadwell 的 AVX2，AGENTS.md）；也标在每个函数上（LTO 的后端在 lld 里，靠函数属性定指令集）
-void init_llvm(); // 进程开头调一次：x86 目标
+void init_llvm(); // 注册 x86 目标（只做一次，几处调都行）：要生成代码以前调
 std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::string *error);
 // 生成的 IR 先过校验：生成器的 bug 在这里变成一条报错，不会带进后端里崩
 bool verify_module(llvm::Module &m, std::string *why);

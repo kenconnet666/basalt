@@ -222,6 +222,12 @@ pub const Documents = struct {
         };
     }
 
+    pub fn contains(self: *Documents, uri: []const u8) bool {
+        var g = self.lock.lock(self.fs);
+        defer g.deinit();
+        return self.map.contains(uri);
+    }
+
     // 开着的文档的 URI（各拷一份，从 a 分配）
     pub fn uris(self: *Documents, a: mem.Allocator) mem.Error![][]u8 {
         var g = self.lock.lock(self.fs);
