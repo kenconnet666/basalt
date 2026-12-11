@@ -195,6 +195,25 @@ void Checker::warn_docs() {
     for (const Node *d : mod_.decls) walk(d);
 }
 
+// 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：
+// 造类型的（struct / enum / error{…}…）、调 PascalCase 的（类型函数、类型构造器：schema.Infer(s)、List(u32)）、#Vector / #Matrix、
+// 类型的写法（[]const u8、[4096]u8、?*T……）、指着 PascalCase 的名字（patch.Edit、Other）或者内建的类型名（u32、f32）、
+// 两支都像类型的编译期 if
+bool Checker::looks_like_type(const Node *n) {
+    if (!n) return false;
+    auto pascal = [](StringRef nm) { return !nm.empty() && llvm::isUpper(nm[0]); };
+    if (isa<ContainerTypeExpr>(n) || isa<ErrorSetExpr>(n) || isa<InterfaceExpr>(n) || isa<DistinctExpr>(n)) return true;
+    if (isa<PtrTypeExpr>(n) || isa<SliceTypeExpr>(n) || isa<ArrayTypeExpr>(n) || isa<OptionalTypeExpr>(n) || isa<ErrorUnionTypeExpr>(n) || isa<FnTypeExpr>(n))
+        return true;
+    if (auto *c = dyn_cast<Call>(n))
+        return pascal(isa<Ident>(c->callee) ? cast<Ident>(c->callee)->name : isa<Field>(c->callee) ? cast<Field>(c->callee)->name : StringRef());
+    if (auto *b = dyn_cast<BuiltinCall>(n)) return b->name == "Vector" || b->name == "Matrix";
+    if (auto *i = dyn_cast<Ident>(n)) return pascal(i->name) || T.builtin(i->name);
+    if (auto *f = dyn_cast<Field>(n)) return pascal(f->name);
+    if (auto *i = dyn_cast<If>(n)) return i->otherwise && looks_like_type(i->then) && looks_like_type(i->otherwise);
+    return false;
+}
+
 // 入口模块的 main
 void Checker::find_main() {
     if (W.opts.tests) return; // 测试构建的 main 是生成的，用户的 main 只是一个普通的函数
@@ -228,25 +247,7 @@ void Checker::collect() {
                            (isa<ContainerTypeExpr>(v->value) || isa<ErrorSetExpr>(v->value) || isa<InterfaceExpr>(v->value) || isa<DistinctExpr>(v->value));
             s.kind = v->is_ctor ? Symbol::Kind::ctor : is_type ? Symbol::Kind::type : Symbol::Kind::global;
             if (v->is_ctor) s.state = Symbol::State::done; // 模板：用到时按实参展开
-            // const User = schema.Infer(s); / const L = List(u32);：调的是 PascalCase 的（类型函数、类型构造器）就是类型的别名，按类型名查
-            bool type_call = false;
-            if (auto *c = v->is_const ? dyn_cast_or_null<Call>(v->value) : nullptr) {
-                StringRef callee = isa<Ident>(c->callee) ? cast<Ident>(c->callee)->name : isa<Field>(c->callee) ? cast<Field>(c->callee)->name : StringRef();
-                type_call = !callee.empty() && llvm::isUpper(callee[0]);
-            }
-            if (auto *b = v->is_const ? dyn_cast_or_null<BuiltinCall>(v->value) : nullptr) // const F8 = #Vector(8, f32);
-                type_call |= b->name == "Vector" || b->name == "Matrix";
-            // const Bytes = []const u8; / const Path = [4096]u8;：值是类型的写法，也是类型的别名
-            bool type_expr = v->is_const && v->value && !v->type &&
-                             (isa<PtrTypeExpr>(v->value) || isa<SliceTypeExpr>(v->value) || isa<ArrayTypeExpr>(v->value) ||
-                              isa<OptionalTypeExpr>(v->value) || isa<ErrorUnionTypeExpr>(v->value) || isa<FnTypeExpr>(v->value));
-            // const Edit = patch.Edit; / const Item = Other;：指着 PascalCase 的名字（类型才这么起名），也是类型的别名
-            bool type_ref = false;
-            if (v->is_const && !v->type && v->value) {
-                StringRef nm = isa<Ident>(v->value) ? cast<Ident>(v->value)->name : isa<Field>(v->value) ? cast<Field>(v->value)->name : StringRef();
-                type_ref = !nm.empty() && llvm::isUpper(nm[0]);
-            }
-            bool type_name = is_type || v->is_ctor || type_call || type_expr || type_ref;
+            bool type_name = is_type || v->is_ctor || (v->is_const && !v->type && looks_like_type(v->value));
             bool c_name = type_name && v->name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
             if (!v->is_extern && !c_name) check_name(v->name, v->name_span, type_name ? "type" : v->is_const ? "constant" : "variable", type_name);
             add_symbol(v->name, v->name_span, s);

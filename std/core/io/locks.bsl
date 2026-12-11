@@ -15,9 +15,11 @@
 
 边界（自己定的）：等不响应取消（同 Io 的 futex_wait；要停就 close 队列 / set 事件）；Mutex 不自旋（事件版只有一个线程在跑协程，
 自旋等不来别人放锁）；不记持有者（自己锁自己是死锁，事件版会报“所有协程都在等”）。
+Mutex、RwLock 调锁的钩子（std.core.diag.lockhooks：--sanitize=thread 时 TSan 认得、--profile 时报给 Tracy）；Condition、Barrier、Queue 经 Mutex。
 *//
 
 import std.core.mem;
+import std.core.diag.lockhooks;
 
 const unlocked: u32 = 0;
 const locked: u32 = 1;
@@ -37,20 +39,30 @@ pub const Mutex = struct {
     };
 
     pub fn lock(self: *Mutex, io: Io) Guard {
+        lockhooks.pre_lock(self, 0);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
             while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked) io.futex_wait(&self.state, contended);
         }
+        lockhooks.post_lock(self, 0);
         return .{ .m = self, .io = io };
     }
 
     pub fn try_lock(self: *Mutex, io: Io) ?Guard {
-        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) return null;
+        lockhooks.pre_lock(self, lockhooks.try_);
+        if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            return null;
+        }
+        lockhooks.post_lock(self, lockhooks.try_);
         return Guard{ .m = self, .io = io };
     }
 
     // 放锁（一般经守卫的 deinit）
     pub fn unlock(self: *Mutex, io: Io) void {
-        if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) io.futex_wake(&self.state, false);
+        lockhooks.pre_unlock(self, 0);
+        const was = #atomic_rmw(&self.state, .xchg, unlocked, .release);
+        lockhooks.post_unlock(self, 0);
+        if (was == contended) io.futex_wake(&self.state, false);
     }
 };
 
@@ -129,6 +141,8 @@ pub const RwLock = struct {
     };
 
     pub fn read(self: *RwLock, io: Io) ReadGuard {
+        lockhooks.pre_lock(self, lockhooks.read);
+        defer lockhooks.post_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | writer_waiting) == 0) {
@@ -140,6 +154,8 @@ pub const RwLock = struct {
     }
 
     pub fn write(self: *RwLock, io: Io) WriteGuard {
+        lockhooks.pre_lock(self, 0);
+        defer lockhooks.post_lock(self, 0);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | readers) == 0) { // 没人在读、在写：拿到（顺手清掉“有写者在等”，还在等的会再标上）
@@ -152,12 +168,16 @@ pub const RwLock = struct {
     }
 
     fn unlock_read(self: *RwLock, io: Io) void {
+        lockhooks.pre_unlock(self, lockhooks.read);
         const before = #atomic_rmw(&self.state, .sub, 1, .release);
+        lockhooks.post_unlock(self, lockhooks.read);
         if (before & readers == 1 and before & writer_waiting != 0) io.futex_wake(&self.state, true); // 最后一个读者：叫等着的写者
     }
 
     fn unlock_write(self: *RwLock, io: Io) void {
+        lockhooks.pre_unlock(self, 0);
         _ = #atomic_rmw(&self.state, .and_, ~writing, .release);
+        lockhooks.post_unlock(self, 0);
         io.futex_wake(&self.state, true); // 读者、写者都叫起来重新抢
     }
 };

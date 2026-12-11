@@ -216,6 +216,14 @@ Type *Checker::alias_type(const Node *n) {
         StringRef b = cast<BuiltinCall>(n)->name;
         return b == "Vector" || b == "Matrix" ? resolve_type(n) : nullptr;
     }
+    case NK::if_expr: { // const Slot = if (builtin.profile) On else Off;：条件编译期就知道，只看选中的那支（同 Zig：另一支可以是别的平台才有的类型）
+        auto *i = cast<If>(n);
+        if (!i->otherwise || i->capture || i->else_capture) return nullptr;
+        hir::Expr *c = fold(check(i->cond, T.bool_t()), i->cond->span);
+        auto *b = dyn_cast_or_null<hir::BoolConst>(c);
+        if (!b) return nullptr;
+        return alias_type(b->value ? i->then : i->otherwise);
+    }
     default: return nullptr;
     }
 }

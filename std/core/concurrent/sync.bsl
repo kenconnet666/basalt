@@ -28,6 +28,7 @@ import builtin;
 import std.core.time;
 import std.core.mem;
 import std.core.diag.log; // Snapshot 的警告（log 也用这里的锁：互相 import 没事）
+import std.core.diag.lockhooks; // 加锁、放锁前后：TSan 的注解、Tracy
 
 // 无锁结构在 lockfree.bsl（不拿锁、不睡，和这里不共用东西），从这里转出去：sync.MpmcQueue 这些
 pub import .lockfree.{MpmcQueue, SpscRing, MpscQueue, AtomicStack};
@@ -104,34 +105,6 @@ fn deadline_after(d: time.Duration) time.Instant {
     return .{ .ns = time.Instant.now().ns +| d.ns };
 }
 
-// ---------------------------------------------------------------- ThreadSanitizer 的锁注解
-
-// 加锁前后、放锁前后各调一次（compiler-rt 的 tsan_interface.h）；不开 --sanitize=thread 时条件编译期就知道，什么都不生成
-const tsan_read: u32 = 1 << 3; // __tsan_mutex_read_lock
-const tsan_try: u32 = 1 << 4; // __tsan_mutex_try_lock
-const tsan_try_failed: u32 = 1 << 5; // __tsan_mutex_try_lock_failed
-
-fn tsan_pre_lock(l: *anyopaque, flags: u32) void {
-    if (builtin.sanitize == .thread) __tsan_mutex_pre_lock(l, flags);
-}
-
-fn tsan_post_lock(l: *anyopaque, flags: u32) void {
-    if (builtin.sanitize == .thread) __tsan_mutex_post_lock(l, flags, 0);
-}
-
-fn tsan_pre_unlock(l: *anyopaque, flags: u32) void {
-    if (builtin.sanitize == .thread) _ = __tsan_mutex_pre_unlock(l, flags);
-}
-
-fn tsan_post_unlock(l: *anyopaque, flags: u32) void {
-    if (builtin.sanitize == .thread) __tsan_mutex_post_unlock(l, flags);
-}
-
-extern fn __tsan_mutex_pre_lock(addr: *anyopaque, flags: u32) void;
-extern fn __tsan_mutex_post_lock(addr: *anyopaque, flags: u32, recursion: i32) void;
-extern fn __tsan_mutex_pre_unlock(addr: *anyopaque, flags: u32) i32;
-extern fn __tsan_mutex_post_unlock(addr: *anyopaque, flags: u32) void;
-
 // ---------------------------------------------------------------- Mutex
 
 const unlocked: u32 = 0;
@@ -159,9 +132,9 @@ pub const Mutex = struct {
     // 拿锁、不要守卫：自己和 unlock 配对（C 的钩子、Condition.wait_raw 用；一般用 lock）
     pub fn lock_raw(self: *Mutex) void {
         check_not_mine(&self.owner, "Mutex.lock: this thread already holds it (locking it again would wait forever)");
-        tsan_pre_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null) _ = self.lock_slow(null); // 没有期限：一定拿到
-        tsan_post_lock(self, 0);
+        lockhooks.post_lock(self, 0);
         set_owner(&self.owner);
     }
 
@@ -172,24 +145,24 @@ pub const Mutex = struct {
 
     // 不等、不要守卫：拿到给 true（自己和 unlock 配对；C 的钩子、RecursiveMutex 用）
     pub fn try_lock_raw(self: *Mutex) bool {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return false;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         set_owner(&self.owner);
         return true;
     }
 
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *Mutex, d: time.Duration) ?Guard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         set_owner(&self.owner);
         return Guard{ .m = self };
     }
@@ -216,9 +189,9 @@ pub const Mutex = struct {
     // 放锁（一般经守卫的 deinit；不是持有者去放是错的）
     pub fn unlock(self: *Mutex) void {
         release_owner(&self.owner, "Mutex.unlock: this thread doesn't hold it");
-        tsan_pre_unlock(self, 0);
+        lockhooks.pre_unlock(self, 0);
         if (#atomic_rmw(&self.state, .xchg, unlocked, .release) == contended) futex_wake(&self.state, false);
-        tsan_post_unlock(self, 0);
+        lockhooks.post_unlock(self, 0);
     }
 };
 
@@ -234,16 +207,16 @@ pub const SpinLock = struct {
 
         pub fn deinit(self: *Guard) void {
             release_owner(&self.l.owner, "SpinLock.unlock: this thread doesn't hold it");
-            tsan_pre_unlock(self.l, 0);
+            lockhooks.pre_unlock(self.l, 0);
             #atomic_store(&self.l.state, unlocked, .release);
-            tsan_post_unlock(self.l, 0);
+            lockhooks.post_unlock(self.l, 0);
         }
     };
 
     pub fn lock(self: *SpinLock) Guard {
         check_not_mine(&self.owner, "SpinLock.lock: this thread already holds it (locking it again would spin forever)");
-        tsan_pre_lock(self, 0);
-        defer tsan_post_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
+        defer lockhooks.post_lock(self, 0);
         var backoff: u32 = 1;
         while (true) {
             if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
@@ -255,12 +228,12 @@ pub const SpinLock = struct {
     }
 
     pub fn try_lock(self: *SpinLock) ?Guard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         set_owner(&self.owner);
         return Guard{ .l = self };
     }
@@ -279,15 +252,15 @@ pub const TicketLock = struct {
 
         pub fn deinit(self: *Guard) void {
             release_owner(&self.l.owner, "TicketLock.unlock: this thread doesn't hold it");
-            tsan_pre_unlock(self.l, 0);
+            lockhooks.pre_unlock(self.l, 0);
             _ = #atomic_rmw(&self.l.serving, .add, 1, .release);
-            tsan_post_unlock(self.l, 0);
+            lockhooks.post_unlock(self.l, 0);
         }
     };
 
     pub fn lock(self: *TicketLock) Guard {
         check_not_mine(&self.owner, "TicketLock.lock: this thread already holds it (locking it again would spin forever)");
-        tsan_pre_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
         const my = #atomic_rmw(&self.next, .add, 1, .relaxed);
         var spins: u32 = 0;
         while (#atomic_load(&self.serving, .acquire) != my) {
@@ -298,20 +271,20 @@ pub const TicketLock = struct {
                 yield_cpu();
             }
         }
-        tsan_post_lock(self, 0);
+        lockhooks.post_lock(self, 0);
         set_owner(&self.owner);
         return .{ .l = self };
     }
 
     // 现在没人拿着、也没人排队时才拿到（不取号排队）
     pub fn try_lock(self: *TicketLock) ?Guard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         const s = #atomic_load(&self.serving, .relaxed);
         if (#atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         set_owner(&self.owner);
         return Guard{ .l = self };
     }
@@ -426,31 +399,31 @@ pub const ByteLock = struct {
     };
 
     pub fn lock(self: *ByteLock) Guard {
-        tsan_pre_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
         if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null) _ = self.lock_slow(null);
-        tsan_post_lock(self, 0);
+        lockhooks.post_lock(self, 0);
         return .{ .l = self };
     }
 
     pub fn try_lock(self: *ByteLock) ?Guard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         const s = #atomic_load(&self.state, .relaxed);
         if (s & byte_locked != 0 or #atomic_cmpxchg(&self.state, s, s | byte_locked, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         return Guard{ .l = self };
     }
 
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *ByteLock, d: time.Duration) ?Guard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         return Guard{ .l = self };
     }
 
@@ -474,9 +447,9 @@ pub const ByteLock = struct {
 
     // 放锁（一般经守卫的 deinit）；有人睡着就叫醒（醒来的抢，抢不到的再标上、睡回去）
     pub fn unlock(self: *ByteLock) void {
-        tsan_pre_unlock(self, 0);
+        lockhooks.pre_unlock(self, 0);
         if (#atomic_rmw(&self.state, .xchg, 0, .seq_cst) & byte_parked != 0) unpark(#int_from_ptr(&self.state));
-        tsan_post_unlock(self, 0);
+        lockhooks.post_unlock(self, 0);
     }
 };
 
@@ -496,37 +469,37 @@ pub const BitLock(T: type, bit: u8) = struct {
         word: *T,
 
         pub fn deinit(self: *Guard) void {
-            tsan_pre_unlock(self.word, 0);
+            lockhooks.pre_unlock(self.word, 0);
             _ = #atomic_rmw(self.word, .and_, ~mask, .seq_cst);
             unpark(#int_from_ptr(self.word));
-            tsan_post_unlock(self.word, 0);
+            lockhooks.post_unlock(self.word, 0);
         }
     };
 
     pub fn lock(word: *T) Guard {
-        tsan_pre_lock(word, 0);
+        lockhooks.pre_lock(word, 0);
         _ = lock_word(word, null);
-        tsan_post_lock(word, 0);
+        lockhooks.post_lock(word, 0);
         return .{ .word = word };
     }
 
     pub fn try_lock(word: *T) ?Guard {
-        tsan_pre_lock(word, tsan_try);
+        lockhooks.pre_lock(word, lockhooks.try_);
         if (#atomic_rmw(word, .or_, mask, .acquire) & mask != 0) {
-            tsan_post_lock(word, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(word, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(word, tsan_try);
+        lockhooks.post_lock(word, lockhooks.try_);
         return Guard{ .word = word };
     }
 
     pub fn lock_timeout(word: *T, d: time.Duration) ?Guard {
-        tsan_pre_lock(word, tsan_try);
+        lockhooks.pre_lock(word, lockhooks.try_);
         if (!lock_word(word, deadline_after(d))) {
-            tsan_post_lock(word, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(word, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(word, tsan_try);
+        lockhooks.post_lock(word, lockhooks.try_);
         return Guard{ .word = word };
     }
 
@@ -578,7 +551,7 @@ pub const QueueLock = struct {
     };
 
     pub fn lock(self: *QueueLock, n: *Node) Guard {
-        tsan_pre_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
         n.* = .{ .next = 0, .wait = 1 };
         const pred = #atomic_rmw(&self.tail, .xchg, #int_from_ptr(n), .acq_rel);
         if (pred != 0) {
@@ -593,26 +566,26 @@ pub const QueueLock = struct {
                 }
             }
         }
-        tsan_post_lock(self, 0);
+        lockhooks.post_lock(self, 0);
         return .{ .l = self, .n = n };
     }
 
     // 没人拿着、也没人排队时才拿到
     pub fn try_lock(self: *QueueLock, n: *Node) ?Guard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         n.* = .{};
         if (#atomic_cmpxchg(&self.tail, 0, #int_from_ptr(n), .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         return Guard{ .l = self, .n = n };
     }
 
     // 放锁（一般经守卫的 deinit）：交给排在后面的；没人排就清掉队尾
     pub fn unlock(self: *QueueLock, n: *Node) void {
-        tsan_pre_unlock(self, 0);
-        defer tsan_post_unlock(self, 0);
+        lockhooks.pre_unlock(self, 0);
+        defer lockhooks.post_unlock(self, 0);
         var next = #atomic_load(&n.next, .acquire);
         if (next == 0) {
             if (#atomic_cmpxchg(&self.tail, #int_from_ptr(n), 0, .release, .relaxed) == null) return;
@@ -674,8 +647,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
 
     // 拿读锁、不要守卫：自己和 unlock_read 配对（C 的钩子用；一般用 read）
     pub fn read_raw(self: *Self) void {
-        tsan_pre_lock(self, tsan_read);
-        defer tsan_post_lock(self, tsan_read);
+        lockhooks.pre_lock(self, lockhooks.read);
+        defer lockhooks.post_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & writer == 0 and (!prefer_writers or #atomic_load(&self.writers_waiting, .relaxed) == 0)) {
@@ -688,20 +661,20 @@ pub const RwLockOf(prefer_writers: bool) = struct {
 
     // 放读锁（一般经 ReadGuard 的 deinit）
     pub fn unlock_read(self: *Self) void {
-        tsan_pre_unlock(self, tsan_read);
+        lockhooks.pre_unlock(self, lockhooks.read);
         const left = #atomic_rmw(&self.state, .sub, 1, .release) - 1;
         if (left == 0) futex_wake(&self.state, true); // 最后一个读者走了：叫醒等着的写者
-        tsan_post_unlock(self, tsan_read);
+        lockhooks.post_unlock(self, lockhooks.read);
     }
 
     pub fn try_read(self: *Self) ?ReadGuard {
-        tsan_pre_lock(self, tsan_read | tsan_try);
+        lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_);
         const s = #atomic_load(&self.state, .relaxed);
         if (s & writer != 0 or (prefer_writers and #atomic_load(&self.writers_waiting, .relaxed) != 0) or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_read | tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.read | lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_read | tsan_try);
+        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_);
         return ReadGuard{ .l = self };
     }
 
@@ -714,8 +687,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     pub fn write_raw(self: *Self) void {
         check_not_mine(&self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)");
         defer set_owner(&self.owner);
-        tsan_pre_lock(self, 0);
-        defer tsan_post_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
+        defer lockhooks.post_lock(self, 0);
         _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
@@ -728,19 +701,19 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     // 放写锁（一般经 WriteGuard 的 deinit）
     pub fn unlock_write(self: *Self) void {
         release_owner(&self.owner, "RwLock.unlock_write: this thread doesn't hold the write lock");
-        tsan_pre_unlock(self, 0);
+        lockhooks.pre_unlock(self, 0);
         #atomic_store(&self.state, 0, .release);
         futex_wake(&self.state, true);
-        tsan_post_unlock(self, 0);
+        lockhooks.post_unlock(self, 0);
     }
 
     pub fn try_write(self: *Self) ?WriteGuard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         set_owner(&self.owner);
         return WriteGuard{ .l = self };
     }
@@ -786,64 +759,64 @@ pub const FairRwLock = struct {
     }
 
     pub fn read(self: *FairRwLock) ReadGuard {
-        tsan_pre_lock(self, tsan_read);
+        lockhooks.pre_lock(self, lockhooks.read);
         self.wait_turn(#atomic_rmw(&self.next, .add, 1, .relaxed));
         _ = #atomic_rmw(&self.readers, .add, 1, .acquire); // 先进去、再叫下一个：排在后面的写者看得见
         self.call_next();
-        tsan_post_lock(self, tsan_read);
+        lockhooks.post_lock(self, lockhooks.read);
         return .{ .l = self };
     }
 
     pub fn unlock_read(self: *FairRwLock) void {
-        tsan_pre_unlock(self, tsan_read);
+        lockhooks.pre_unlock(self, lockhooks.read);
         if (#atomic_rmw(&self.readers, .sub, 1, .release) == 1) futex_wake(&self.readers, true); // 最后一个读者：叫醒等着的写者
-        tsan_post_unlock(self, tsan_read);
+        lockhooks.post_unlock(self, lockhooks.read);
     }
 
     // 没人排队时才拿到
     pub fn try_read(self: *FairRwLock) ?ReadGuard {
-        tsan_pre_lock(self, tsan_read | tsan_try);
+        lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_);
         const s = #atomic_load(&self.serving, .relaxed);
         if (#atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_read | tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.read | lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
         _ = #atomic_rmw(&self.readers, .add, 1, .acquire);
         self.call_next();
-        tsan_post_lock(self, tsan_read | tsan_try);
+        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_);
         return ReadGuard{ .l = self };
     }
 
     pub fn write(self: *FairRwLock) WriteGuard {
         check_not_mine(&self.owner, "FairRwLock.write: this thread already holds the write lock (locking it again would wait forever)");
-        tsan_pre_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
         self.wait_turn(#atomic_rmw(&self.next, .add, 1, .relaxed));
         while (true) { // 轮到了：等前面进去的读者都出来（号不往下叫，后来的都等着）
             const r = #atomic_load(&self.readers, .acquire);
             if (r == 0) break;
             _ = futex_wait(&self.readers, r, null);
         }
-        tsan_post_lock(self, 0);
+        lockhooks.post_lock(self, 0);
         set_owner(&self.owner);
         return .{ .l = self };
     }
 
     pub fn unlock_write(self: *FairRwLock) void {
         release_owner(&self.owner, "FairRwLock.unlock_write: this thread doesn't hold the write lock");
-        tsan_pre_unlock(self, 0);
+        lockhooks.pre_unlock(self, 0);
         self.call_next();
-        tsan_post_unlock(self, 0);
+        lockhooks.post_unlock(self, 0);
     }
 
     // 没人排队、里面也没读者时才拿到
     pub fn try_write(self: *FairRwLock) ?WriteGuard {
-        tsan_pre_lock(self, tsan_try);
+        lockhooks.pre_lock(self, lockhooks.try_);
         const s = #atomic_load(&self.serving, .relaxed);
         if (#atomic_load(&self.readers, .acquire) != 0 or #atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
-            tsan_post_lock(self, tsan_try | tsan_try_failed);
+            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
             return null;
         }
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         set_owner(&self.owner);
         return WriteGuard{ .l = self };
     }
@@ -890,18 +863,18 @@ pub const UpgradableRwLock = struct {
         // 升级成写锁：等里面别的读者走完；守卫放掉以后又是能升级的读锁
         pub fn upgrade(self: *UpgradableGuard) WriteGuard {
             const l = self.l;
-            tsan_pre_lock(l, 0);
+            lockhooks.pre_lock(l, 0);
             _ = #atomic_rmw(&l.state, .or_, up_writer, .acquire);
             l.wait_readers_gone();
-            tsan_post_lock(l, 0);
+            lockhooks.post_lock(l, 0);
             return .{ .l = l };
         }
 
         pub fn deinit(self: *UpgradableGuard) void {
-            tsan_pre_unlock(self.l, tsan_read);
+            lockhooks.pre_unlock(self.l, lockhooks.read);
             _ = #atomic_rmw(&self.l.state, .and_, ~up_upgradable, .release);
             futex_wake(&self.l.state, true);
-            tsan_post_unlock(self.l, tsan_read);
+            lockhooks.post_unlock(self.l, lockhooks.read);
         }
     };
 
@@ -914,7 +887,7 @@ pub const UpgradableRwLock = struct {
     }
 
     pub fn read(self: *UpgradableRwLock) ReadGuard {
-        tsan_pre_lock(self, tsan_read);
+        lockhooks.pre_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & up_writer == 0) {
@@ -923,18 +896,18 @@ pub const UpgradableRwLock = struct {
             }
             _ = futex_wait(&self.state, s, null);
         }
-        tsan_post_lock(self, tsan_read);
+        lockhooks.post_lock(self, lockhooks.read);
         return .{ .l = self };
     }
 
     pub fn unlock_read(self: *UpgradableRwLock) void {
-        tsan_pre_unlock(self, tsan_read);
+        lockhooks.pre_unlock(self, lockhooks.read);
         if ((#atomic_rmw(&self.state, .sub, 1, .release) - 1) & up_readers == 0) futex_wake(&self.state, true);
-        tsan_post_unlock(self, tsan_read);
+        lockhooks.post_unlock(self, lockhooks.read);
     }
 
     pub fn read_upgradable(self: *UpgradableRwLock) UpgradableGuard {
-        tsan_pre_lock(self, tsan_read);
+        lockhooks.pre_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (up_writer | up_upgradable) == 0) {
@@ -943,12 +916,12 @@ pub const UpgradableRwLock = struct {
             }
             _ = futex_wait(&self.state, s, null);
         }
-        tsan_post_lock(self, tsan_read);
+        lockhooks.post_lock(self, lockhooks.read);
         return .{ .l = self };
     }
 
     pub fn write(self: *UpgradableRwLock) WriteGuard {
-        tsan_pre_lock(self, 0);
+        lockhooks.pre_lock(self, 0);
         while (true) { // 先占住写者的位（挡住新来的读者），再等里面的读者走完
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (up_writer | up_upgradable) == 0) {
@@ -958,28 +931,28 @@ pub const UpgradableRwLock = struct {
             _ = futex_wait(&self.state, s, null);
         }
         self.wait_readers_gone();
-        tsan_post_lock(self, 0);
+        lockhooks.post_lock(self, 0);
         return .{ .l = self };
     }
 
     // 放写锁：升级来的降回能升级的读锁，直接拿的就放了
     pub fn unlock_write(self: *UpgradableRwLock) void {
-        tsan_pre_unlock(self, 0);
+        lockhooks.pre_unlock(self, 0);
         _ = #atomic_rmw(&self.state, .and_, ~up_writer, .release);
         futex_wake(&self.state, true);
-        tsan_post_unlock(self, 0);
+        lockhooks.post_unlock(self, 0);
     }
 
     pub fn try_read(self: *UpgradableRwLock) ?ReadGuard {
         const s = #atomic_load(&self.state, .relaxed);
         if (s & up_writer != 0 or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) return null;
-        tsan_post_lock(self, tsan_read | tsan_try);
+        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_);
         return ReadGuard{ .l = self };
     }
 
     pub fn try_write(self: *UpgradableRwLock) ?WriteGuard {
         if (#atomic_cmpxchg(&self.state, 0, up_writer, .acquire, .relaxed) != null) return null;
-        tsan_post_lock(self, tsan_try);
+        lockhooks.post_lock(self, lockhooks.try_);
         return WriteGuard{ .l = self };
     }
 };

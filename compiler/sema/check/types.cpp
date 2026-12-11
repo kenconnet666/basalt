@@ -215,7 +215,10 @@ bool Checker::is_constant(const hir::Expr *e) {
     case hir::EK::opt_wrap: return is_constant(cast<hir::OptWrap>(e)->value);
     case hir::EK::cast: {
         auto *c = cast<hir::Cast>(e);
-        return c->cast == hir::CastKind::int_resize && is_constant(c->value) && c->value->kind == hir::EK::int_const;
+        if (c->cast == hir::CastKind::int_resize) return c->value->kind == hir::EK::int_const;
+        // "…" 当 [*:0]const u8 / [:0]const u8：字面量的地址链接时就定了（同 C 的 static const char *p = "…";）
+        if (c->cast == hir::CastKind::slice_ptr || c->cast == hir::CastKind::slice_to_const) return c->value->kind == hir::EK::str_const;
+        return false;
     }
     default: return false;
     }

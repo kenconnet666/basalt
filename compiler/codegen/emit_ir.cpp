@@ -666,7 +666,11 @@ private:
             if (pt && isa<FnType>(pt->elem)) return llvm::cast<llvm::Constant>(c_fn_ptr(r->fn, cast<FnType>(pt->elem)));
             return declare(r->fn).fn;
         }
-        case hir::EK::cast: return constant(cast<hir::Cast>(e)->value, t);
+        case hir::EK::cast: {
+            auto *c = cast<hir::Cast>(e);
+            if (auto *s = dyn_cast<hir::StrConst>(c->value); s && c->cast == hir::CastKind::slice_ptr) return string_global(s->value); // "…" 当 [*:0]const u8：字面量的地址
+            return constant(c->value, t);
+        }
         case hir::EK::struct_init: {
             auto *si = cast<hir::StructInit>(e);
             auto *st = cast<StructType>(t);

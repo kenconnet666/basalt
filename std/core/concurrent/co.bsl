@@ -45,6 +45,7 @@
 
 import builtin;
 import std.core.mem;
+import std.core.diag.prof; // --profile 时切换报给 Tracy 的纤程
 
 // 协程的帧（编译器生成的 async fn 调，大小在 LLVM 的 CoroSplit 里才定）：mem.Gpa 的线程堆，按大小分档、同一个线程不加锁，
 // 大的找系统；直接调 Gpa 的方法，不经接口值。要不到 panic（协程没有分配失败的出路）
@@ -175,6 +176,7 @@ pub const Fiber = struct {
     sp: ?*anyopaque, // 它挂起时的栈顶
     back: ?*anyopaque, // resume 它的那边的栈顶
     outer: ?*Fiber, // resume 它之前的当前协程（协程里再 resume 别的）
+    prof_name: ?[*:0]const u8 = null, // --profile 时报给 Tracy 的纤程名字（第一次切进去时取）
     lo: [*]u8, // 栈（bs_stack_alloc 给的）
     size: usize,
     state: State,
@@ -232,9 +234,17 @@ export fn bs_co_after_panic() void {
 // 切栈时告诉 AddressSanitizer（compiler-rt 的 common_interface_defs.h 的协议）：切走前 start（要去的栈的范围、存下自己的假栈），
 // 切回来后 finish（取回假栈、拿到从哪个栈切过来的）。不开 ASan 时条件编译期就知道，什么都不生成
 fn switch_in(f: *Fiber) void {
-    f.outer = current_fiber;
+    const outer = current_fiber;
+    f.outer = outer;
     current_fiber = f;
     f.state = .running;
+    if (builtin.profile) { // Tracy 的纤程：协程里的区段跨过让出也各算各的；回来时回到 resume 它的那个（协程里 resume 的）或者线程自己
+        if (f.prof_name == null) f.prof_name = prof.fiber_name();
+        prof.fiber_enter(f.prof_name.?);
+    }
+    defer if (builtin.profile) {
+        if (outer) |o| prof.fiber_enter(o.prof_name.?) else prof.fiber_leave();
+    };
     if (builtin.sanitize == .address) {
         var fake: ?*anyopaque = null;
         __sanitizer_start_switch_fiber(&fake, f.lo, f.size);

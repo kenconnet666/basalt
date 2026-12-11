@@ -388,6 +388,7 @@ private:
     std::string symbol_name(StringRef name, NamedType *owner) const;
     void note_error(StringRef name);
     void check_name(StringRef name, Span span, const char *what, bool pascal);
+    bool looks_like_type(const Node *n); // 模块里 const X = 值 的值按写法像不像类型（查名字用）
     Diag *warn(StringRef code, Span span, const llvm::Twine &message); // 不报（同一个模板的后面的实例）时是空
     Diag *weak_warn(StringRef code, Span span, const llvm::Twine &message); // 弱警告（Severity::hint），规矩同 warn
     Span whole_lines(Span s) const; // s 所在的行里只有它时扩到整行（删掉的改法连换行一起删）

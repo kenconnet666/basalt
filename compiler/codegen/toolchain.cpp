@@ -245,9 +245,10 @@ const char *sanitize_flag(Sanitizer s) {
 
 bool profiler_objects(const Toolchain &tc, const std::string &cache_dir, std::vector<std::string> &objs, std::vector<std::string> &link, std::string *error) {
     std::string dir = join(tc.runtime, "third_party", "tracy");
-    // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器，不然 Tracy 开局就退出
+    // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器，不然 Tracy 开局就退出；
+    // TRACY_FIBERS：有栈协程切换时报纤程（std.core.prof.fiber_enter / leave），挂起前后的区段不和别的混在一起
     std::vector<std::string> flags = {std::string("--target=") + target_triple(), "-std=gnu++20", "-O2", "-g", "-w", "-march=x86-64-v3", "-DTRACY_ENABLE",
-                                      "-DTRACY_TIMER_FALLBACK", "-I" + dir};
+                                      "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS", "-I" + dir};
 #ifdef _WIN32
     flags.push_back("-gcodeview");
 #else

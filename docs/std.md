@@ -224,7 +224,7 @@ for (;;) {
 | 同一个线程重复拿非递归的锁（自己把自己锁死） | debug 档记下持有者，第二次 `lock` 时 panic（`try_lock` / `lock_timeout` 照常给 null）；release 档就是死锁（第十三批做了：`Mutex`、`SpinLock`、`RwLock` 的写锁；持有者字段 release 档是 `void`、不占地方） |
 | 不是持有者去放锁 | debug 档 panic |
 | 锁所在的内存释放了时还锁着 | debug 档 panic（带锁的数据、带锁的对象的 `deinit` 里查） |
-| 两把锁的先后不一致（可能死锁） | `--sanitize=thread` 时 `Mutex` / `SpinLock` / `RwLock` 带 ThreadSanitizer 的锁注解（同 libc++ 的 `std::mutex`），一处先 A 后 B、另一处先 B 后 A 就报 lock-order-inversion，打出两处的 `.bsl` 位置（用例 `run/tsan_locks`，Linux）。改了做法（2026-12-11 自己定的）：原来打算 debug 档自己按线程记拿锁的先后（同 lockdep），TSan 本来就做这个、还顺带查数据竞争，不另写一套；Windows 上没有 TSan，先不查 |
+| 两把锁的先后不一致（可能死锁） | `--sanitize=thread` 时 std.core.sync 的锁和 io 的协程锁（`io.Mutex` / `io.RwLock`，阻塞版的 Io 下就是线程锁）带 ThreadSanitizer 的锁注解（同 libc++ 的 `std::mutex`；`std.core.diag.lockhooks`，用例 `run/tsan_io_locks`），一处先 A 后 B、另一处先 B 后 A 就报 lock-order-inversion，打出两处的 `.bsl` 位置（用例 `run/tsan_locks`，Linux）。改了做法（2026-12-11 自己定的）：原来打算 debug 档自己按线程记拿锁的先后（同 lockdep），TSan 本来就做这个、还顺带查数据竞争，不另写一套；Windows 上没有 TSan，先不查 |
 | 协程里拿着线程锁去等 IO / 让出 | debug 档 panic（会卡住整个事件循环，第 3.3 节） |
 | 拿锁时 panic | 程序里 panic 就结束进程，所以没有 Rust 那种"中毒"的锁 |
 | 优先级反转（实时线程等普通线程放锁） | 不提供优先级继承的锁（Windows 没有）；实时线程（音频）只用 `SpscRing` 这类无锁结构，文档写明 |
@@ -613,7 +613,13 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 - **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update"); defer z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
   不开时只走 `builtin.profile` 为假的那支、编译期就去掉，也不链 Tracy。改了写法（自己定的）：区段要写 `#src()`（同 Zig 的 Tracy 接法），
-  位置用 Tracy 的 `___tracy_alloc_srcloc_name` 运行时登记。std 自己报的：线程名（`thread.spawn` 的 `.name`）、`mem.Gpa` 的分配和释放。
+  位置用 Tracy 的 `___tracy_alloc_srcloc_name` 运行时登记。std 自己报的：线程名（`thread.spawn` 的 `.name`）、`mem.Gpa` 的分配和释放、日志的每一行、
+  锁（第十三批做了）：std.core.sync 的锁和 io 的协程锁都经 `std.core.diag.lockhooks` 的四个钩子（加锁前后、放锁前后；它们也给 TSan 的注解），
+  `--profile` 时报给 Tracy 的 lockable（等、拿到、试、放，读写锁登记成共享的、读锁走共享的那几个；名字是锁的类型 `#type_name`）。
+  改了做法（自己定的）：锁按地址认、第一次用到时登记，地址的表固定 4096 个槽、不加锁（开放寻址，比较交换占位），不往锁里加字段——
+  锁的大小和 C 头文件里的布局开不开 `--profile` 都一样，`BitLock` 这种把锁放在别人的字里的也报得了；代价是表满了的不报、放掉的锁的地址上的新锁算同一把（同 TSan）。
+  有栈协程切进切出报 Tracy 的纤程（`prof.fiber_enter` / `fiber_leave`，客户端开 `TRACY_FIBERS`）：协程里的区段跨过让出也不和 resume 它的那边混在一起；
+  无栈的 async fn 不报（挂起在生成的代码里），它的区段别跨 `await`。
   还没做：锁报给 Tracy（`TracyCLock*`）、协程和任务的区段、`std.core.log` 接 Tracy 的消息。用例 `run/profile`（不开）、`run/profile_on`（`// #profile`）。
 
 ## 6. std.core 以外的官方包（`std.` 开头，按需引用）
@@ -764,7 +770,7 @@ const size_t n = t1.value;
 
 | 库 | 接哪些（都用它自己的钩子，不改源码） |
 |---|---|
-| Tracy | v0.15 的客户端放在 `runtime/third_party/tracy`，`--profile` 时编进来；`std.core.prof` 包 `TracyC.h`，线程名、分配从 std 报过去（第八批）；锁还没接 |
+| Tracy | v0.15 的客户端放在 `runtime/third_party/tracy`，`--profile` 时编进来；`std.core.prof` 包 `TracyC.h`，线程名、分配从 std 报过去（第八批）、锁也报（第十三批，`std.core.diag.lockhooks`） |
 | VMA、HarfBuzz（C++ 引擎在用） | VMA：`VkAllocationCallbacks` / `VMA_SYSTEM_ALIGNED_MALLOC`、`VMA_MUTEX` / `VMA_RW_MUTEX` 填 `bs::mutex` / `bs::shared_mutex`；HarfBuzz：`hb_malloc_impl` 这组宏 |
 | Jolt、meshoptimizer、Recast（用到时） | Jolt：分配的函数指针 + `JobSystem`；meshoptimizer、Recast：分配器钩子 |
 | 官方包里的（SQLite、mbedTLS、FreeType、zstd、miniaudio……） | 用到时接各自的分配、锁、日志钩子（SQLite 的 `SQLITE_CONFIG_MALLOC` / `MUTEX` / VFS 接 `Io`） |

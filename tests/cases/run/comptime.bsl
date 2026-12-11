@@ -7,7 +7,23 @@
 // #output: parse: 42 bad none 7
 // #output: words: 3 sorted 1 2 5 9
 // #output: flow: 10 tail ran 2
+// #output: chosen: 8 0 4 true
+import builtin;
 import std.core.io;
+
+// 编译期 if 选类型（同 Zig）：条件编译期就知道，只看选中的那支（另一支可以是别的平台才有的类型）；
+// 没开 --profile 时 Slot 是空的结构体，放在别的结构体里不占地方
+const Word = if (#size_of(usize) == 8) u64 else u32;
+const Slot = if (builtin.profile) ProfiledSlot else EmptySlot;
+const Small = if (false) u64 else if (true) u32 else u8;
+const ProfiledSlot = struct {
+    ctx: ?*anyopaque = null,
+};
+const EmptySlot = struct {};
+const Guarded = struct {
+    n: u32 = 0,
+    slot: Slot = .{},
+};
 
 const n: usize = 4;
 const m: usize = n * 2;
@@ -152,4 +168,6 @@ pub fn main() void {
     io.println($"words: {words} sorted {order[0]} {order[1]} {order[2]} {order[3]}");
     io.println($"flow: {comptime with_defer()} tail ran {comptime steps()}");
     tail_ran += 1;
+    const g: Guarded = .{};
+    io.println($"chosen: {#size_of(Word)} {#size_of(Slot)} {#size_of(Small)} {#size_of(Guarded) == #size_of(u32) and g.n == 0}");
 }

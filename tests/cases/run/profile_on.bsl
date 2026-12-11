@@ -1,10 +1,15 @@
 // std.core.prof 开了 --profile（第八批）：编进 Tracy 的客户端（runtime/third_party/tracy），区段、帧、曲线、消息报过去；
-// std 自己报线程名（thread.spawn 的 .name）和 mem.Gpa 的分配、日志的每一行当消息报过去；没有界面连上时照常跑完
+// std 自己报线程名（thread.spawn 的 .name）和 mem.Gpa 的分配、日志的每一行当消息报过去、std.core.sync 的锁（等、拿到、试、放，
+// 读写锁的读和写）、有栈协程的切换（纤程：协程里的区段跨过让出）；没有界面连上时照常跑完
 // #output: info: logged to tracy too
 // #profile
 // #output: child 42
 // #output: sum 4950
+// #output: locks 3 true
+// #output: steps 3
 import std.core.io;
+import std.core.co;
+import std.core.sync;
 import std.core.prof;
 import std.core.thread;
 import std.core.mem;
@@ -36,4 +41,46 @@ pub fn main() !void {
     prof.message("done");
     prof.frame();
     io.print($"child {r}\nsum {s}\n");
+
+    var m: sync.Mutex = .{};
+    var rw: sync.RwLock = .{};
+    var n: u32 = 0;
+    {
+        var g = m.lock();
+        defer g.deinit();
+        n += 1;
+    }
+    if (m.try_lock()) |held| {
+        var g = held;
+        g.deinit();
+        n += 1;
+    }
+    {
+        var w = rw.write();
+        defer w.deinit();
+        n += 1;
+    }
+    var rd = rw.read();
+    const reading = rw.try_write() == null; // 有读的时候写不了
+    rd.deinit();
+    io.print($"locks {n} {reading}\n");
+
+    var steps: u32 = 0;
+    var c = try co.spawn(.{}, walker, .{&steps});
+    defer c.deinit();
+    while (!c.is_done()) {
+        var z = prof.zone(#src(), "frame"); // resume 这边的区段：和协程里的各算各的
+        defer z.deinit();
+        c.resume();
+    }
+    io.print($"steps {steps}\n");
+}
+
+fn walker(steps: *u32) co.Error!void {
+    var z = prof.zone(#src(), "walk"); // 跨过让出的区段
+    defer z.deinit();
+    for (0..3) |_| {
+        steps.* += 1;
+        try co.yield_now();
+    }
 }
