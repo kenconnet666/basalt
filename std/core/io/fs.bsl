@@ -202,6 +202,11 @@ pub const Io = interface {
         return run_blocking(self as Io, delete_path, .{path});
     }
 
+    // 修改时间改成现在（不改内容；按用到的先后清缓存的那类用）
+    pub fn touch(self: *Self, path: []const u8) FsError!void {
+        return run_blocking(self as Io, touch_path, .{path});
+    }
+
     // 改名（目标已经有了就换掉）
     pub fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void {
         return run_blocking(self as Io, rename_path, .{ from, to });
@@ -774,6 +779,24 @@ pub fn stat_path(path: []const u8) FsError!Stat {
     }
 }
 
+pub fn touch_path(path: []const u8) FsError!void {
+    if (builtin.os == .windows) {
+        var wide: WidePath = undefined;
+        const w = try wide_path(path, &wide);
+        // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
+        const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) orelse return win_error();
+        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
+        defer _ = CloseHandle(h);
+        var now: u64 = 0;
+        GetSystemTimeAsFileTime(&now);
+        if (SetFileTime(h, null, null, &now) == 0) return win_error();
+    } else {
+        var z: ZPath = undefined;
+        const p = try z_path(path, &z);
+        if (utimensat(-100, p, null, 0) != 0) return posix_error(errno()); // AT_FDCWD；时间给空是现在
+    }
+}
+
 pub fn delete_path(path: []const u8) FsError!void {
     if (builtin.os == .windows) {
         var wide: WidePath = undefined;
@@ -1055,6 +1078,8 @@ const FindData = struct { // WIN32_FIND_DATAW
 };
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
+extern fn GetSystemTimeAsFileTime(out: *u64) void;
+extern fn SetFileTime(h: ?*anyopaque, created: ?*const u64, accessed: ?*const u64, written: ?*const u64) i32;
 extern fn ReadFile(h: ?*anyopaque, buf: [*]u8, n: u32, got: *u32, ov: ?*Overlapped) i32;
 extern fn WriteFile(h: ?*anyopaque, data: [*]const u8, n: u32, put: *u32, ov: ?*Overlapped) i32;
 extern fn GetLastError() u32;
@@ -1103,6 +1128,7 @@ extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
 extern fn fstatat(dirfd: i32, path: [*:0]const u8, out: *StatBuf, flags: i32) i32;
 extern fn unlink(path: [*:0]const u8) i32;
+extern fn utimensat(dirfd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32;
 extern fn rmdir(path: [*:0]const u8) i32;
 extern fn rename(from: [*:0]const u8, to: [*:0]const u8) i32;
 extern fn mkdir(path: [*:0]const u8, mode: u32) i32;

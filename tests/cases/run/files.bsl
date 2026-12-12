@@ -1,9 +1,10 @@
-// 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、原子替换、列目录、改名、删除；
+// 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、touch、原子替换、列目录、改名、删除；
 // 错误映射到 FsError（不存在、已经有了）；路径是 UTF-8（中文文件名）
 // #output: read hello world 11
 // #output: at world! 12
 // #output: append hello world! more 17
 // #output: stat 17 false true
+// #output: touch true 17
 // #output: atomic new contents
 // #output: dir 3 a.txt b.txt 文件.txt
 // #output: errors not_found already_exists not_found
@@ -51,6 +52,9 @@ pub fn main() !void {
     const st = try fs.stat("basalt-files-test/a.txt");
     const ds = try fs.stat(dir);
     io.println($"stat {st.size} {st.is_dir} {ds.is_dir and st.modified_ns > 0}");
+    try fs.touch("basalt-files-test/a.txt"); // 只改修改时间：不早于原来的，内容不动
+    const st2 = try fs.stat("basalt-files-test/a.txt");
+    io.println($"touch {st2.modified_ns >= st.modified_ns} {st2.size}");
 
     try io.write_file(fs, "basalt-files-test/b.txt", "old");
     try io.write_atomic(fs, a, "basalt-files-test/b.txt", "new contents");
