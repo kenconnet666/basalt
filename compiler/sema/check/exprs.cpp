@@ -875,8 +875,11 @@ hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
     scopes_.emplace_back();
     auto *eb = P.make<hir::Block>(n->rhs->span);
     if (n->capture) bind_capture(*n->capture, code(), eb);
-    hir::Expr *bv = check(n->rhs, eu->payload);
-    Type *res_t = peer_slice(eu->payload, bv);
+    // x catch null、要的是 ?T 的地方：结果是 ?T（同 Zig：出错时 null，没出错时包成可选）；值本来就是可选的（E!?T）时 null 直接落上去
+    auto *want_opt = dyn_cast_or_null<OptionalType>(expected);
+    bool to_opt = !isa<OptionalType>(eu->payload) && (isa<NullLit>(n->rhs) || (want_opt && want_opt->elem == eu->payload));
+    hir::Expr *bv = check(n->rhs, to_opt ? T.optional(eu->payload) : eu->payload);
+    Type *res_t = to_opt ? T.optional(eu->payload) : peer_slice(eu->payload, bv);
     hir::Expr *b = coerce(bv, res_t);
     scopes_.pop_back();
     if (!eb->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->rhs->span, eb, b);

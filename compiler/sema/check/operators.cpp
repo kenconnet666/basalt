@@ -694,10 +694,13 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
 hir::Expr *Checker::slice_literal(const AnonInit *ai, SliceType *st, Span at) {
     hir::Expr *arr = init(T.array(st->elem, ai->items.size()), ai->items, ai->span);
     if (arr->type->kind == TK::error) return arr;
-    if (!is_constant(arr)) // 元素编译期算得出（&.{ Selection.cursor(2), … }）：先算了，也是常量
+    // 元素是常量算出来的（&.{ -n, n * 2 }）：先算了，也是常量；要调函数的写 comptime 或者先放进数组（同全局变量的初值：
+    // 编译时跑函数要看得出来）
+    if (!is_constant(arr) && !calls_function(arr))
         if (hir::Expr *folded = fold(arr, ai->span); folded && is_constant(folded)) arr = folded;
     if (!is_constant(arr)) {
-        D.error("S016", ai->span, "'&.{ … }' as a slice needs constant elements; store the array in a variable and slice it");
+        D.error("S016", ai->span, calls_function(arr) ? "'&.{ … }' as a slice needs constant elements: to run a function when compiling write 'comptime f(…)', or store the array in a variable and slice it"
+                                                         : "'&.{ … }' as a slice needs constant elements; store the array in a variable and slice it");
         return error_expr(at);
     }
     if (!st->is_const && !ai->items.empty()) {

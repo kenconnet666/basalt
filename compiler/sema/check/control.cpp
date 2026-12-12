@@ -744,13 +744,14 @@ bool Checker::terminates(const hir::Stmt *s) {
     }
 }
 
-// 表达式里的 break（贴进来的尾随块、x orelse break / x catch break：break 在 IfExpr 的一支里的语句块中）
+// 表达式里的 break（贴进来的尾随块、x orelse break / x catch break：break 在某一支的语句块里，那一支可能套在别的表达式里，
+// i + (x orelse break)、f(y orelse break)）：每个子表达式都看
 bool Checker::has_break_in(const hir::Expr *e, const hir::WhileStmt *target) {
     if (!e) return false;
-    if (auto *x = dyn_cast<hir::StmtExpr>(e)) return has_break(x->body, target) || has_break_in(x->value, target);
-    if (auto *i = dyn_cast<hir::IfExpr>(e)) return has_break_in(i->cond, target) || has_break_in(i->then, target) || has_break_in(i->otherwise, target);
-    if (auto *c = dyn_cast<hir::Cast>(e)) return has_break_in(c->value, target);
-    return false;
+    if (auto *x = dyn_cast<hir::StmtExpr>(e); x && has_break(x->body, target)) return true;
+    bool found = false;
+    hir::for_each_child(e, [&](const hir::Expr *c) { found = found || has_break_in(c, target); });
+    return found;
 }
 
 bool Checker::has_break(const hir::Stmt *s, const hir::WhileStmt *target) {

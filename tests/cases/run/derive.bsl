@@ -7,6 +7,7 @@
 // #output: hand: true
 // #output: generic: true false
 // #output: format: Named{ .name = "home", .at = Point{ .x = 1, .y = 2 }, .ok = true } Tag{ .c = .red, .n = 9 } Pair(u32){ .a = 1, .b = 2 }
+// #output: arrays: true false true
 import std.core.io;
 
 @derive(.eq, .hash, .order, .format)
@@ -31,6 +32,13 @@ const Loose = struct {
 
 @derive(.eq, .format)
 const Pair(T: type) = struct { a: T, b: T };
+
+// 数组字段逐个元素比（元素是结构体时用它的 ==）；字段的默认值里写负数的结构体字面量（编译期折成常量）
+@derive(.eq)
+const Curve = struct {
+    pts: [3]Point = .{ Point{ .x = -1, .y = -2 }, Point{ .x = 0, .y = 0 }, Point{ .x = 3, .y = 4 } },
+    lo: Point = .{ .x = -100, .y = -200 },
+};
 
 fn yes(b: bool) void {
     io.print(if (b) " true" else " false");
@@ -80,4 +88,12 @@ pub fn main() void {
     yes(x == y);
     io.println("");
     io.println($"format: {a} {Tag{ .c = .red, .n = 9 }} {x}");
+    const c1 = Curve{};
+    var c2 = Curve{};
+    io.print("arrays:");
+    yes(c1 == c2);
+    c2.pts[2].y = 5;
+    yes(c1 == c2);
+    yes(c1.lo.y == -200);
+    io.println("");
 }

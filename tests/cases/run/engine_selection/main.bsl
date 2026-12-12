@@ -10,7 +10,8 @@ import engine.selection.{Selection, SelectionSet};
 
 test "排序、重叠和相接的合并、主选区跟着合并走" {
     const a = testing.allocator();
-    var s = try SelectionSet.of(a, &.{ Selection.cursor(10), Selection{ .anchor = 3, .head = 1 }, Selection{ .anchor = 2, .head = 6 }, Selection.cursor(10) });
+    const start = [_]Selection{ Selection.cursor(10), Selection{ .anchor = 3, .head = 1 }, Selection{ .anchor = 2, .head = 6 }, Selection.cursor(10) };
+    var s = try SelectionSet.of(a, start[0..]);
     defer s.deinit(a);
     try #expect(s.len() == 2);
     try #expect(s.at(0) == Selection{ .anchor = 6, .head = 1 }); // 反向的 [1,3) 和 [2,6) 合并：方向跟着排在前面的那个
@@ -28,7 +29,8 @@ test "排序、重叠和相接的合并、主选区跟着合并走" {
 test "经补丁变换（多光标打字、替换选中的文字）" {
     const a = testing.allocator();
     // 两个光标在 2、5 各打一个字
-    var s = try SelectionSet.of(a, &.{ Selection.cursor(2), Selection.cursor(5) });
+    const cursors = [_]Selection{ Selection.cursor(2), Selection.cursor(5) };
+    var s = try SelectionSet.of(a, cursors[0..]);
     defer s.deinit(a);
     var typed = try Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 3 }, Edit{ .old_start = 5, .old_end = 5, .new_start = 6, .new_end = 7 } });
     defer typed.deinit(a);
@@ -43,7 +45,8 @@ test "经补丁变换（多光标打字、替换选中的文字）" {
     try r.transform(a, &replaced, .right);
     try #expect(r.at(0) == Selection.cursor(2));
     // 删掉两个光标之间的文字：合成一个
-    var m = try SelectionSet.of(a, &.{ Selection.cursor(2), Selection.cursor(6) });
+    const two = [_]Selection{ Selection.cursor(2), Selection.cursor(6) };
+    var m = try SelectionSet.of(a, two[0..]);
     defer m.deinit(a);
     var removed = try Patch.init(a, &.{Edit{ .old_start = 2, .old_end = 6, .new_start = 2, .new_end = 2 }});
     defer removed.deinit(a);

@@ -103,18 +103,12 @@ ComptimeHooks Checker::hooks() {
 // 不写 comptime 也在编译期算的（全局常量的初值、数组的长度）：算不了不报错，给空
 hir::Expr *Checker::fold(hir::Expr *e, Span at) { return comptime_eval(P, T, D, hooks(), e, at, /*quiet=*/true); }
 
-// 表达式里有没有调函数（全局常量的初值要调函数得写 comptime）
+// 表达式里有没有调函数（直接调、经函数值、经接口；全局常量的初值、&.{ … } 的元素要调函数得写 comptime）：每个子表达式都看
 bool Checker::calls_function(const hir::Expr *e) {
-    if (isa<hir::Call>(e)) return true;
-    if (auto *b = dyn_cast<hir::Binary>(e)) return calls_function(b->lhs) || calls_function(b->rhs);
-    if (auto *u = dyn_cast<hir::Unary>(e)) return calls_function(u->operand);
-    if (auto *c = dyn_cast<hir::Cast>(e)) return calls_function(c->value);
-    if (auto *c = dyn_cast<hir::Compare>(e)) return calls_function(c->lhs) || calls_function(c->rhs);
-    if (auto *s = dyn_cast<hir::StructInit>(e)) return llvm::any_of(s->fields, [](const hir::Expr *f) { return calls_function(f); });
-    if (auto *a = dyn_cast<hir::ArrayInit>(e)) return llvm::any_of(a->elems, [](const hir::Expr *f) { return calls_function(f); });
-    if (auto *f = dyn_cast<hir::FieldRef>(e)) return calls_function(f->base);
-    if (auto *i = dyn_cast<hir::IndexRef>(e)) return calls_function(i->base) || calls_function(i->index);
-    return false;
+    if (isa<hir::Call>(e) || isa<hir::CallValue>(e) || isa<hir::IfaceCall>(e)) return true;
+    bool found = false;
+    hir::for_each_child(e, [&](const hir::Expr *c) { found = found || calls_function(c); });
+    return found;
 }
 
 // 编译期调到的函数：还没查函数体的先查（存下、查完换回正在查的东西）
@@ -1063,6 +1057,15 @@ bool Checker::ct_leaves(const hir::Expr *e) {
     case hir::EK::index: return ct_leaves(cast<hir::IndexRef>(e)->base) && ct_leaves(cast<hir::IndexRef>(e)->index);
     case hir::EK::len: return ct_leaves(cast<hir::Len>(e)->base);
     case hir::EK::size_of: return true; // #size_of / #align_of：照生成时的布局算（comptime { if (#size_of(T) != 16) #compile_error(…); }）
+    case hir::EK::struct_init: // .{ .x = -1e30, … }：字段都算得出就整个折掉
+        for (const hir::Expr *f : cast<hir::StructInit>(e)->fields)
+            if (!ct_leaves(f)) return false;
+        return true;
+    case hir::EK::array_init:
+        for (const hir::Expr *x : cast<hir::ArrayInit>(e)->elems)
+            if (!ct_leaves(x)) return false;
+        return true;
+    case hir::EK::opt_wrap: return ct_leaves(cast<hir::OptWrap>(e)->value);
     default: return is_constant(e);
     }
 }

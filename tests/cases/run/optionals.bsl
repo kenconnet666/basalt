@@ -13,6 +13,7 @@
 // #output: widen hi unknown failed
 // #output: ro hi
 // #output: picked red green
+// #output: caught 42 null 7 9
 // #release
 import std.core.io;
 
@@ -99,6 +100,7 @@ pub fn main() void {
     const ro: ?[]const u8 = some_name; // ?[]u8 → ?[]const u8（只差 const，表示一样）
     io.println($"ro {ro.?}");
     io.println($"picked {#tag_name(pick(true) catch .green)} {#tag_name(pick(false) catch .red)}");
+    io.println($"caught {digits_or_null("42") orelse 0} {if (digits_or_null("4x") == null) "null" else "?"} {(maybe_digits("7") catch null) orelse 0} {(maybe_digits("") catch null) orelse 9}");
 }
 
 fn mutable_or_fail(ok: bool, b: []u8) ParseError![]u8 {
@@ -112,6 +114,16 @@ fn color_of(s: []const u8) ?Color {
     if (s == "r") return .red;
     if (s == "g") return .green; // ?Color 上直接写 .green
     return null;
+}
+
+// x catch null：结果是 ?T（同 Zig）；值本来就是可选的（E!?T）时 null 直接落上去，还是 ?T
+fn digits_or_null(s: []const u8) ?u32 {
+    return digits(s) catch null;
+}
+
+fn maybe_digits(s: []const u8) ParseError!?u32 {
+    if (s.len == 0) return null;
+    return try digits(s);
 }
 
 // E!Color 上 if 的两支直接写 .red / .green（落到 Color 再包）

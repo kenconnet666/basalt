@@ -671,4 +671,57 @@ struct Program {
     }
 };
 
+// 表达式的直接子表达式（空的不给）；StmtExpr 的语句块不算（要的调用方自己看 body），给的是它的值。
+// 分析要“表达式里任何地方有没有 X”时用它，不用一种种表达式自己列（漏了就是错的：x + (y orelse break) 里的 break）
+template <class F> void for_each_child(const Expr *e, F f) {
+    auto one = [&](const Expr *c) {
+        if (c) f(c);
+    };
+    auto all = [&](const std::vector<Expr *> &v) {
+        for (const Expr *c : v) one(c);
+    };
+    switch (e->kind) {
+    case EK::field: one(static_cast<const FieldRef *>(e)->base); break;
+    case EK::index: one(static_cast<const IndexRef *>(e)->base), one(static_cast<const IndexRef *>(e)->index); break;
+    case EK::slice: one(static_cast<const SliceOf *>(e)->base), one(static_cast<const SliceOf *>(e)->lo), one(static_cast<const SliceOf *>(e)->hi); break;
+    case EK::len: one(static_cast<const Len *>(e)->base); break;
+    case EK::deref: one(static_cast<const Deref *>(e)->ptr); break;
+    case EK::addr_of: one(static_cast<const AddrOf *>(e)->place); break;
+    case EK::call: all(static_cast<const Call *>(e)->args); break;
+    case EK::binary: one(static_cast<const Binary *>(e)->lhs), one(static_cast<const Binary *>(e)->rhs); break;
+    case EK::unary: one(static_cast<const Unary *>(e)->operand); break;
+    case EK::compare: one(static_cast<const Compare *>(e)->lhs), one(static_cast<const Compare *>(e)->rhs); break;
+    case EK::logical: one(static_cast<const Logical *>(e)->lhs), one(static_cast<const Logical *>(e)->rhs); break;
+    case EK::cast: one(static_cast<const Cast *>(e)->value); break;
+    case EK::struct_init: all(static_cast<const StructInit *>(e)->fields); break;
+    case EK::array_init: all(static_cast<const ArrayInit *>(e)->elems); break;
+    case EK::if_expr: one(static_cast<const IfExpr *>(e)->cond), one(static_cast<const IfExpr *>(e)->then), one(static_cast<const IfExpr *>(e)->otherwise); break;
+    case EK::tag_of: one(static_cast<const TagOf *>(e)->base); break;
+    case EK::payload: one(static_cast<const PayloadRef *>(e)->base); break;
+    case EK::union_init: one(static_cast<const UnionInit *>(e)->payload); break;
+    case EK::stmt_expr: one(static_cast<const StmtExpr *>(e)->value); break;
+    case EK::opt_wrap: one(static_cast<const OptWrap *>(e)->value); break;
+    case EK::opt_has: one(static_cast<const OptHas *>(e)->opt); break;
+    case EK::opt_value: one(static_cast<const OptValue *>(e)->opt); break;
+    case EK::err_wrap_ok: one(static_cast<const ErrWrapOk *>(e)->value); break;
+    case EK::err_wrap_err: one(static_cast<const ErrWrapErr *>(e)->code); break;
+    case EK::err_is_err: one(static_cast<const ErrIsErr *>(e)->eu); break;
+    case EK::err_code: one(static_cast<const ErrCode *>(e)->eu); break;
+    case EK::err_value: one(static_cast<const ErrValue *>(e)->eu); break;
+    case EK::expect: one(static_cast<const Expect *>(e)->ok), one(static_cast<const Expect *>(e)->lhs), one(static_cast<const Expect *>(e)->rhs); break;
+    case EK::make_iface: one(static_cast<const MakeIface *>(e)->ptr); break;
+    case EK::iface_call: one(static_cast<const IfaceCall *>(e)->iface), all(static_cast<const IfaceCall *>(e)->args); break;
+    case EK::hash: one(static_cast<const Hash *>(e)->a), one(static_cast<const Hash *>(e)->b); break;
+    case EK::make_closure: one(static_cast<const MakeClosure *>(e)->ctx); break;
+    case EK::call_value: one(static_cast<const CallValue *>(e)->callee), all(static_cast<const CallValue *>(e)->args); break;
+    case EK::error_name: one(static_cast<const ErrorName *>(e)->code); break;
+    case EK::enum_name: one(static_cast<const EnumName *>(e)->value); break;
+    case EK::make_type: one(static_cast<const MakeType *>(e)->list); break;
+    case EK::intrinsic: all(static_cast<const Intrinsic *>(e)->args); break;
+    case EK::const_slice: one(static_cast<const ConstSlice *>(e)->array); break;
+    case EK::await_: one(static_cast<const Await *>(e)->task); break;
+    default: break; // 常量、变量、函数、类型这些没有子表达式
+    }
+}
+
 } // namespace bs::hir

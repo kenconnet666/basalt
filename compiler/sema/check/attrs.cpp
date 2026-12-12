@@ -90,6 +90,16 @@ hir::Expr *Checker::value_eq(hir::Expr *x, hir::Expr *y, Span span) {
     if (t->is_numeric() || t->kind == TK::bool_ || (isa<EnumType>(t) && !own_eq) || isa<PointerType>(t) || isa<ErrorSetType>(t) || is_string(t))
         return P.make<hir::Compare>(T.bool_t(), span, hir::CmpOp::eq, x, y);
     if (auto *st = dyn_cast<StructType>(t); st && st->structural()) return fields_eq(st, x, y, span, [](size_t) {});
+    if (auto *at = dyn_cast<ArrayType>(t); at && at->len <= 64) { // 数组逐个元素（@derive(.eq) 的字段 [3]Vec2 这样的；不大，展开写）
+        hir::Expr *all = nullptr;
+        for (u64 i = 0; i < at->len; i++) {
+            auto idx = [&] { return P.make<hir::IntConst>(T.usize(), span, APInt(64, i)); };
+            hir::Expr *e = value_eq(P.make<hir::IndexRef>(at->elem, span, x, idx(), false), P.make<hir::IndexRef>(at->elem, span, y, idx(), false), span);
+            if (!e) return nullptr;
+            all = all ? P.make<hir::Logical>(T.bool_t(), span, true, all, e) : e;
+        }
+        return all ? all : P.make<hir::BoolConst>(T.bool_t(), span, true);
+    }
     if (auto *nt = dyn_cast<NamedType>(t))
         if (hir::Function *f = pick_op(nt, "operator==", {x, y}); f && f->type->ret->kind == TK::bool_) return call_op(f, {x, y}, span);
     return nullptr;

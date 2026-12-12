@@ -53,9 +53,12 @@ pub const Options = struct {
 };
 
 // 队列里放的：一个任务（Future 的开头就是它）
+// 一个任务：run 干活，finish 交出结果（Future 标成做完、组的计数减一……）；分开是为了池子在两步之间查跑了多久：
+// 警告在交出结果之前打，等它的那边看到结果时警告已经出来了（先后一定）
 const Task = struct {
     run: *fn (?*anyopaque) void,
     data: ?*anyopaque,
+    finish: ?*fn (?*anyopaque) void = null,
 };
 
 // ---------------------------------------------------------------- Chase-Lev 双端队列
@@ -178,7 +181,7 @@ pub const Pool = struct {
         if (this_thread() != self.main_thread) #panic("tasks.Pool.run_main: only the thread that made the pool runs its main-thread tasks");
         var n: usize = 0;
         while (self.main_q.pop()) |t| {
-            t.run(t.data);
+            self.execute(t);
             n += 1;
         }
         return n;
@@ -261,16 +264,24 @@ pub const Pool = struct {
     // 干一个任务（等的时候调）；没有可干的返回 false
     fn help(self: *Pool) bool {
         const t = self.find() orelse return false;
+        self.execute(t);
+        return true;
+    }
+
+    // 跑一个任务再交出结果：debug 档量跑了多久，太久不让出时警告一次（在交出结果之前，先后一定）；交出以后 t 可能已经放掉了，不再碰
+    fn execute(self: *Pool, t: *Task) void {
+        const finish = t.finish;
+        const data = t.data;
         if (builtin.mode == .debug and self.slow_task_ms > 0) {
             const t0 = time.Instant.now();
-            t.run(t.data);
+            t.run(data);
             const took = t0.elapsed().ms();
             if (took >= self.slow_task_ms and !self.warned_slow.swap(true, .relaxed))
                 log.warn($"tasks: a task ran {took} ms without yielding (blocking on IO in a task holds a pool thread: use Io, or a thread of its own)");
         } else {
-            t.run(t.data);
+            t.run(data);
         }
-        return true;
+        if (finish) |f| f(data);
     }
 };
 
@@ -346,6 +357,11 @@ pub const Future(F: type, A: type) = struct {
             }
         }
         current_group = outer;
+    }
+
+    // 交出结果：标成做完、组的计数减一（之后等它的那边可能马上放掉它）
+    fn publish(p: ?*anyopaque) void {
+        const self = p.? as *Self;
         #atomic_store(&self.done, 1, .release);
         self.group.pending.done();
     }
@@ -426,7 +442,7 @@ pub const Group = struct {
         const a = self.pool.a;
         const fut = try mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
-        fut.* = .{ .task = .{ .run = Future(F, A).exec, .data = fut }, .f = f, .args = args, .result = undefined, .group = self };
+        fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f = f, .args = args, .result = undefined, .group = self };
         {
             var g = self.owned.lock();
             defer g.deinit();
@@ -442,12 +458,12 @@ pub const Group = struct {
         self.pending.add(1);
         if (opts.on == .main) { // 钉在主线程上：排进主线程的队列（主线程上 spawn 的也排着，等它等的时候跑）
             if (!self.pool.main_q.push(self.pool.a, &fut.task)) {
-                if (this_thread() == self.pool.main_thread) Future(F, A).exec(fut) else #panic("tasks: out of memory queueing a main-thread task");
+                if (this_thread() == self.pool.main_thread) self.pool.execute(&fut.task) else #panic("tasks: out of memory queueing a main-thread task");
             }
             return fut;
         }
         const queued = self.pool.workers.len > 0 and (if (opts.priority == .normal) self.pool.submit(&fut.task) else self.pool.submit_prio(&fut.task, opts.priority));
-        if (!queued) Future(F, A).exec(fut); // 没有线程、队列满了：就地跑
+        if (!queued) self.pool.execute(&fut.task); // 没有线程、队列满了：就地跑（照样跑完再交出结果）
         return fut;
     }
 
@@ -512,6 +528,10 @@ const Chunk = struct {
     fn exec(p: ?*anyopaque) void {
         const self = p.? as *Chunk;
         self.body(self.r);
+    }
+
+    fn publish(p: ?*anyopaque) void {
+        const self = p.? as *Chunk;
         self.left.done();
     }
 };
@@ -536,10 +556,10 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     var left = sync.WaitGroup{};
     left.add(chunks as u32);
     for (cs, 0..) |*c, i| {
-        c.* = .{ .task = .{ .run = Chunk.exec, .data = c }, .body = body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
-        if (i > 0 and !pool.submit(&c.task)) Chunk.exec(c); // 第一块留给自己
+        c.* = .{ .task = .{ .run = Chunk.exec, .finish = Chunk.publish, .data = c }, .body = body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
+        if (i > 0 and !pool.submit(&c.task)) pool.execute(&c.task); // 第一块留给自己
     }
-    Chunk.exec(&cs[0]);
+    pool.execute(&cs[0].task);
     while (#atomic_load(&left.pending, .acquire) != 0) {
         if (!pool.help()) thread.yield_now();
     }
