@@ -13,3 +13,5 @@ pub import .kdf.{Hmac, Hkdf, timing_safe_eql, random_bytes};
 pub import .chacha.{ChaCha20Poly1305, Poly1305, AuthenticationError, chacha20_xor};
 pub import .curve25519.{X25519, Ed25519, IdentityError, SignatureError};
 pub import .aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
+pub import .ecc.{P256, P384, Curve, EccError};
+pub import .rsa.{RsaPublicKey, RsaError, verify_pkcs1v15, verify_pss};

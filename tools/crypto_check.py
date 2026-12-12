@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from cryptography.hazmat.primitives import hashes, hmac, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
@@ -114,6 +115,41 @@ pub fn main() !void {
             mem.copy(out[0..32], &kp.public_key);
             mem.copy(out[32..96], &sig);
             res = out[0..96];
+        } else if (op == "ecdh256" or op == "ecdh384") {
+            if (op == "ecdh256") {
+                const sh = try crypto.P256.ecdh(arr(32, parts[0]), try crypto.P256.PublicKey.from_sec1(parts[1]));
+                mem.copy(out[0..32], &sh);
+                res = out[0..32];
+            } else {
+                const sh = try crypto.P384.ecdh(arr(48, parts[0]), try crypto.P384.PublicKey.from_sec1(parts[1]));
+                mem.copy(out[0..48], &sh);
+                res = out[0..48];
+            }
+        } else if (op == "ecdsa256" or op == "ecdsa384") {
+            var ok = false;
+            if (op == "ecdsa256") {
+                if (crypto.P256.Signature.from_der(parts[2])) |sig| {
+                    ok = if (crypto.P256.verify(parts[1], sig, try crypto.P256.PublicKey.from_sec1(parts[0]))) |_| true else |_| false;
+                } else |_| {}
+            } else {
+                if (crypto.P384.Signature.from_der(parts[2])) |sig| {
+                    ok = if (crypto.P384.verify(parts[1], sig, try crypto.P384.PublicKey.from_sec1(parts[0]))) |_| true else |_| false;
+                } else |_| {}
+            }
+            out[0] = if (ok) 1 else 0;
+            res = out[0..1];
+        } else if (mem.starts_with(op, "rsa")) {
+            const pk = try crypto.RsaPublicKey.from_pkcs1_der(parts[0]);
+            const sig = parts[2];
+            const d = parts[1];
+            const r = if (op == "rsa15_256") crypto.verify_pkcs1v15(crypto.Sha256, sig, d, &pk)
+                else if (op == "rsa15_384") crypto.verify_pkcs1v15(crypto.Sha384, sig, d, &pk)
+                else if (op == "rsa15_512") crypto.verify_pkcs1v15(crypto.Sha512, sig, d, &pk)
+                else if (op == "rsapss_256") crypto.verify_pss(crypto.Sha256, sig, d, &pk)
+                else if (op == "rsapss_384") crypto.verify_pss(crypto.Sha384, sig, d, &pk)
+                else crypto.verify_pss(crypto.Sha512, sig, d, &pk);
+            out[0] = if (r) |_| 1 else |_| 0;
+            res = out[0..1];
         } else if (op == "ed25519v") {
             out[0] = if (crypto.Ed25519.verify(arr(64, parts[2]), parts[1], arr(32, parts[0]))) |_| 1 else |_| 0;
             res = out[0..1];
@@ -149,7 +185,11 @@ def main():
             print(r.stdout, r.stderr)
             sys.exit(1)
         lines, want = [], {}
-        ops = ['sha256', 'sha384', 'sha512', 'hmac256', 'hkdf256', 'chacha', 'aes128', 'aes256', 'x25519', 'ed25519', 'ed25519v']
+        ops = ['sha256', 'sha384', 'sha512', 'hmac256', 'hkdf256', 'chacha', 'aes128', 'aes256', 'x25519', 'ed25519', 'ed25519v',
+               'ecdh256', 'ecdh384', 'ecdsa256', 'ecdsa384', 'rsa15', 'rsapss']
+        rsa_keys = [rsa.generate_private_key(65537, bits) for bits in (1024, 2048, 2048, 3072, 4096)]
+        curves = {'256': (ec.SECP256R1(), 32), '384': (ec.SECP384R1(), 48)}
+        hash_of = {'256': hashes.SHA256(), '384': hashes.SHA384(), '512': hashes.SHA512()}
         for i in range(args.cases):
             op = ops[i % len(ops)]
             name = f'c{i}'
@@ -190,6 +230,57 @@ def main():
                 key = Ed25519PrivateKey.from_private_bytes(seed)
                 want[name] = raw(key.public_key()) + key.sign(m)
                 lines.append(f'{name} {op} {h(seed)} {h(m)}')
+            elif op in ('ecdh256', 'ecdh384'):
+                curve, nb = curves[op[-3:]]
+                a = ec.generate_private_key(curve)
+                b = ec.generate_private_key(curve)
+                fmt = rnd.choice([serialization.PublicFormat.UncompressedPoint, serialization.PublicFormat.CompressedPoint])
+                secret = a.private_numbers().private_value.to_bytes(nb, 'big')
+                peer = b.public_key().public_bytes(serialization.Encoding.X962, fmt)
+                want[name] = a.exchange(ec.ECDH(), b.public_key())
+                lines.append(f'{name} {op} {h(secret)} {h(peer)}')
+            elif op in ('ecdsa256', 'ecdsa384'):
+                curve, nb = curves[op[-3:]]
+                k = ec.generate_private_key(curve)
+                hh = rnd.choice(['256', '384', '512'])
+                digest = hashes.Hash(hash_of[hh])
+                digest.update(m)
+                d = digest.finalize()
+                from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
+                sig = bytearray(k.sign(d, ec.ECDSA(Prehashed(hash_of[hh]))))
+                if rnd.random() < 0.4:
+                    sig[rnd.randrange(8, len(sig))] ^= 1 << rnd.randrange(8)
+                try:
+                    k.public_key().verify(bytes(sig), d, ec.ECDSA(Prehashed(hash_of[hh])))
+                    want[name] = b'\x01'
+                except Exception:
+                    want[name] = b'\x00'
+                pub = k.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+                lines.append(f'{name} {op} {h(pub)} {h(d)} {h(bytes(sig))}')
+            elif op in ('rsa15', 'rsapss'):
+                k = rnd.choice(rsa_keys)
+                hh = rnd.choice(['256', '384', '512'])
+                digest = hashes.Hash(hash_of[hh])
+                digest.update(m)
+                d = digest.finalize()
+                from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
+                pad = padding.PKCS1v15() if op == 'rsa15' else padding.PSS(padding.MGF1(hash_of[hh]), padding.PSS.DIGEST_LENGTH)
+                if op == 'rsapss' and k.key_size == 1024 and hh == '512':
+                    hh = '256'  # 1024 位放不下 SHA-512 的 PSS
+                    digest = hashes.Hash(hash_of[hh])
+                    digest.update(m)
+                    d = digest.finalize()
+                    pad = padding.PSS(padding.MGF1(hash_of[hh]), padding.PSS.DIGEST_LENGTH)
+                sig = bytearray(k.sign(d, pad, Prehashed(hash_of[hh])))
+                if rnd.random() < 0.4:
+                    sig[rnd.randrange(len(sig))] ^= 1 << rnd.randrange(8)
+                try:
+                    k.public_key().verify(bytes(sig), d, pad, Prehashed(hash_of[hh]))
+                    want[name] = b'\x01'
+                except Exception:
+                    want[name] = b'\x00'
+                der = k.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.PKCS1)
+                lines.append(f'{name} {op}_{hh} {h(der)} {h(d)} {h(bytes(sig))}')
             else:
                 key = Ed25519PrivateKey.from_private_bytes(rnd.randbytes(32))
                 pub, sig = raw(key.public_key()), bytearray(key.sign(m))
@@ -213,7 +304,7 @@ def main():
         for line in r.stdout.splitlines():
             parts = line.split(' ')
             name, got = parts[0], bytes.fromhex(parts[1]) if len(parts) > 1 else b''
-            op = lines[int(name[1:])].split(' ')[1]
+            op = lines[int(name[1:])].split(' ')[1].split('_')[0]
             count[op] = count.get(op, 0) + 1
             if got != want[name]:
                 bad += 1
