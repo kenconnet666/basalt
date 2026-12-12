@@ -1742,6 +1742,7 @@ fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
             continue;
         }
         seen.push(x.al(), e.name).!;
+        x.c.w.note_error(e.name);
         if (!x.c.w.named_errors.put(x.al(), e.name).!) check_name(x.c, e.name, x.c.at(e.span), "error", false);
     }
     return x.tt().new_error_set(seen.items, display);

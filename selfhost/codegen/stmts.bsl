@@ -1,0 +1,298 @@
+//*
+语句 → IR（emit.bsl 的 Emitter 用；照 C++ emit_ir.cpp 的“语句”一节）：块和作用域、defer / errdefer（每个出口各抄一份）、
+if / while（带标签的块是只转一圈的 while）、break / continue / return、switch。
+作用域：Emitter.scopes 记每层作用域登记的第一个 defer 在 Emitter.defers 里的下标，出作用域时截掉。
+*//
+
+import std.core.collections.{List};
+import ..sema.hir;
+import ..sema.types;
+import ..sema.checker.{Span};
+import .llvm;
+import .emit.{Emitter, Val};
+import .exprs;
+
+pub fn block(e: *Emitter, blk: *hir.Block) void {
+    if (blk.inlined != null or blk.back_to_caller) {} // 贴进来的 inline fn 的内联作用域：调试信息那一步
+    push_scope(e);
+    for (blk.stmts.items) |s| {
+        // return / break / continue 以后剩下的语句走不到（没有 goto）：不生成（同 clang 跳过 return 后面没有标号的代码）。
+        // 生成的话里面调的函数还是链接的依赖：`if (builtin.os == .windows) return …;` 后面的 Linux 调用会在 Windows 上链接不过
+        if (e.terminated()) break;
+        stmt(e, s);
+    }
+    if (!e.terminated()) run_defers(e, e.scopes.items.len - 1, .ok, null);
+    pop_scope(e);
+}
+
+fn push_scope(e: *Emitter) void {
+    e.scopes.push(e.a, e.defers.items.len).!;
+}
+
+fn pop_scope(e: *Emitter) void {
+    e.defers.items = e.defers.items[0..e.scopes.pop().?];
+}
+
+// if / while 的体：自己一层作用域（体是一条语句时，它登记的 defer 在体结束时跑）
+pub fn stmt_scoped(e: *Emitter, s: *hir.Stmt) void {
+    if (s.data == .block) {
+        stmt(e, s);
+        return;
+    }
+    push_scope(e);
+    stmt(e, s);
+    if (!e.terminated()) run_defers(e, e.scopes.items.len - 1, .ok, null);
+    pop_scope(e);
+}
+
+// 倒序跑第 from 层作用域起登记的 defer（每个出口各抄一份，syntax.md 第 10 节）。errdefer 只在出错的出口跑：
+// path 是 ok 的不跑、err 的跑、unknown 的按 code（返回值里的错误编号）不是 0 时跑；errdefer |e| 的 e 就是 code
+pub fn run_defers(e: *Emitter, from: usize, path: hir.ErrPath, code: ?*llvm.Value) void {
+    if (from >= e.scopes.items.len) return;
+    const start = e.scopes.items[from];
+    var i = e.defers.items.len;
+    while (i > start) {
+        i -= 1;
+        const d = e.defers.items[i].data.defer_; // 跑 defer 的体时作用域会变，但不动下面这些
+        if (d.on_error and path == .ok) continue;
+        if (e.terminated()) e.dead_block();
+        const outer = e.cur_err;
+        e.cur_err = code;
+        if (d.on_error and path == .unknown) {
+            const run = e.new_block("errdefer");
+            const after = e.new_block("errdefer.end");
+            e.cond_br(e.api.build_i_cmp(e.b, .ne, code, e.api.const_int(e.int_t(16), 0, 0), ""), run, after);
+            e.at_end(run);
+            stmt(e, d.body);
+            if (!e.terminated()) e.br(after);
+            e.at_end(after);
+        } else {
+            stmt(e, d.body);
+        }
+        e.cur_err = outer;
+    }
+}
+
+pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
+    switch (s.data) {
+        .expr => |x| _ = exprs.emit(e, x),
+        .var_ => |v| {
+            const l = v.local;
+            const slot = e.new_slot(l.ty, l.name);
+            if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
+            e.locals.put(e.a, l, slot).!;
+            if (v.init) |x| exprs.emit_into(e, x, slot) else if (e.opts.checks) e.fill(slot, 0xAA, l.ty); // undefined：debug 档填 0xAA
+        },
+        .assign => |x| {
+            const dst = exprs.place(e, x.lhs);
+            if (e.cat(x.lhs.ty) == .aggregate) {
+                // 右边可能读左边（v = .{ .x = v.y, .y = v.x }）：先算进临时的，再拷过去
+                const tmp = e.new_slot(x.lhs.ty, "tmp");
+                exprs.emit_into(e, x.rhs, tmp);
+                e.store(dst, x.lhs.ty, .{ .a = tmp });
+            } else {
+                e.store(dst, x.lhs.ty, exprs.emit(e, x.rhs));
+            }
+        },
+        .compound_assign => |x| {
+            const dst = exprs.place(e, x.lhs);
+            const cur = e.load(dst, x.lhs.ty);
+            const rhs = exprs.emit(e, x.rhs);
+            e.store(dst, x.lhs.ty, .{ .a = exprs.binop(e, x.op, x.lhs.ty, cur.a.?, rhs.a.?, x.rhs.ty, s.span) });
+        },
+        .block => |blk| block(e, blk),
+        .if_ => |x| {
+            const cv = exprs.value(e, x.cond).a;
+            const then = e.new_block("if.then");
+            const end = e.new_block("if.end");
+            const els = if (x.otherwise != null) e.new_block("if.else") else end;
+            e.cond_br(cv.?, then, els);
+            e.at_end(then);
+            stmt_scoped(e, x.then);
+            if (!e.terminated()) e.br(end);
+            if (x.otherwise) |o| {
+                e.at_end(els);
+                stmt_scoped(e, o);
+                if (!e.terminated()) e.br(end);
+            }
+            e.at_end(end);
+        },
+        .while_ => |w| while_stmt(e, w),
+        .break_ => |x| jump(e, x.target, true, x.path, x.code),
+        .continue_ => |w| jump(e, w, false, .ok, null),
+        .return_ => |r| return_stmt(e, r),
+        .defer_ => e.defers.push(e.a, s).!,
+        .unreachable_ => {
+            if (e.opts.checks) e.panic("reached unreachable code", s.span);
+            _ = e.api.build_unreachable(e.b);
+        },
+        .switch_ => |sw| switch_stmt(e, s.span, sw),
+        .same_len => |x| {
+            if (!e.opts.checks) return;
+            const a = exprs.value(e, x.a).a.?;
+            const b = exprs.value(e, x.b).a.?;
+            e.require(e.api.build_i_cmp(e.b, .eq, a, b, "")) {
+                const p = e.ptr_t();
+                const f = e.runtime("bs_panic_same_len", e.void_t(), &.{ e.usize_t(), e.usize_t(), p, e.int_t(32) }, true);
+                _ = e.call_rt(f, &.{ a, b, e.file_name(s.span), e.i32_const(e.line(s.span)) });
+            }
+        },
+        .err_trace => |begin| {
+            // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
+            if (!e.opts.checks) return;
+            const p = e.ptr_t();
+            const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
+            e.zext_param(f.func, 0);
+            const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(s.span), e.i32_const(e.line(s.span)), e.string_global(e.cur.?.display) });
+            e.zext_arg(call, 0);
+        },
+        .yield_ => e.todo("yield（协程）"),
+    }
+}
+
+fn while_stmt(e: *Emitter, w: *hir.While) void {
+    if (w.float_mode != 0 or w.unroll != 0 or w.vectorize >= 0 or w.independent) e.todo("循环的属性（@unroll / @vectorize / @float_mode）");
+    const cond = e.new_block(if (w.once) "block" else "while.cond");
+    const body = e.new_block("while.body");
+    const cont = if (w.cont != null) e.new_block("while.cont") else cond;
+    const end = e.new_block("while.end");
+    e.br(cond);
+    e.at_end(cond);
+    if (w.cond) |cx| e.cond_br(exprs.value(e, cx).a.?, body, end) else e.br(body);
+    e.at_end(body);
+    e.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = e.scopes.items.len }).!;
+    if (w.body) |b| stmt_scoped(e, b);
+    if (!e.terminated()) e.br(if (w.once) end else cont);
+    if (w.cont) |cs| {
+        e.at_end(cont);
+        stmt_scoped(e, cs);
+        if (!e.terminated()) e.br(cond);
+    }
+    _ = e.loops.pop();
+    e.at_end(end);
+}
+
+// break / continue：跑掉循环里面登记的 defer 再跳；贴进来的 inline fn 出错跳出（path 不是 ok）时 errdefer 也跑
+fn jump(e: *Emitter, target: *hir.While, is_break: bool, path: hir.ErrPath, code: ?*hir.Expr) void {
+    var i = e.loops.items.len;
+    while (i > 0) {
+        i -= 1;
+        const l = e.loops.items[i];
+        if (l.w != target) continue;
+        const cv = if (path != .ok and code != null) exprs.value(e, code.?).a else null;
+        run_defers(e, l.depth, path, cv);
+        if (!e.terminated()) e.br(if (is_break) l.brk else l.cont);
+        return;
+    }
+}
+
+fn return_stmt(e: *Emitter, r: hir.Return) void {
+    const f = e.cur.?;
+    if (r.value) |x| {
+        const tail = switch (x.data) {
+            .call => |cl| cl.tail,
+            .call_value => |cl| cl.tail,
+            else => false,
+        };
+        if (tail) {
+            tail_return(e, x);
+            return;
+        }
+    }
+    if (f.yields != null or f.promise != null) {
+        e.todo("协程的 return");
+        return;
+    }
+    // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）
+    var v: Val = .{};
+    if (r.value) |x| {
+        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, e.sret.?) else v = exprs.emit(e, x);
+    }
+    // 返回错误联合：错误编号给 errdefer 用（不知道是不是错误的按它判）
+    const rt = f.ty.?.data.function.ret;
+    var code: ?*llvm.Value = null;
+    if (rt.data == .error_union and r.path != .ok) {
+        code = switch (e.cat(rt)) {
+            .scalar => v.a,
+            .pair => v.b,
+            else => e.load_part(e.api.build_struct_gep2(e.b, e.mem_type(rt), e.sret.?, 1, ""), .{ .mem = e.int_t(16), .val = e.int_t(16) }),
+        };
+    }
+    run_defers(e, 0, r.path, code);
+    if (e.terminated()) return;
+    switch (e.cat(rt)) {
+        .scalar => _ = e.api.build_ret(e.b, v.a),
+        .pair => {
+            var agg = e.api.get_poison(e.pair_val_t(rt));
+            agg = e.api.build_insert_value(e.b, agg, v.a, 0, "");
+            agg = e.api.build_insert_value(e.b, agg, v.b, 1, "");
+            _ = e.api.build_ret(e.b, agg);
+        },
+        else => _ = e.api.build_ret_void(e.b),
+    }
+}
+
+// return #tail f(x) / p(x)：musttail，调用后面紧跟 ret 它的结果（原型一样、没有 defer 是检查时查过的）；
+// 成对的结果拆开的那几条（extractvalue）删掉：直接把调用的结果原样返回
+fn tail_return(e: *Emitter, x: *hir.Expr) void {
+    e.last_call = null;
+    _ = exprs.emit(e, x);
+    const ci = e.last_call.?;
+    e.api.set_tail_call_kind(ci, .must_tail);
+    const bb = e.api.get_instruction_parent(ci).?;
+    while (e.api.get_last_instruction(bb)) |last| {
+        if (last == ci) break;
+        e.api.instruction_erase_from_parent(last);
+    }
+    e.at_end(bb);
+    if (e.api.get_type_kind(e.api.type_of(ci)) == .void) _ = e.api.build_ret_void(e.b) else _ = e.api.build_ret(e.b, ci);
+}
+
+// switch 的大区间：在默认分支里按顺序比
+const BigRange = struct { bb: *llvm.BasicBlock, r: hir.Range };
+
+// switch：LLVM 的 switch 指令；区间小的展开成一个个值，大的在默认分支里按顺序比；
+// 没有 else 时穷尽过，默认分支是 unreachable（debug 档先 panic：枚举 / 联合里放了不是成员的值）
+fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
+    const key = exprs.value(e, sw.subject).a.?;
+    const kt = e.api.type_of(key);
+    const it = types.int_repr(sw.subject.ty);
+    const sg = it != null and it.?.data.int.is_signed;
+    const dflt = e.new_block("switch.default");
+    const end = e.new_block("switch.end");
+    const inst = e.api.build_switch(e.b, key, dflt, sw.cases.len as u32);
+    var big: List(BigRange) = .{};
+    defer big.deinit(e.a);
+    for (sw.cases) |cs| {
+        const bb = e.new_block("switch.case");
+        for (cs.values) |v| e.api.add_case(inst, e.int_const(kt, v), bb);
+        for (cs.errors) |name| e.api.add_case(inst, e.api.const_int(kt, e.error_code(name), 0), bb);
+        for (cs.ranges) |r| {
+            if (r.hi - r.lo >= 64) {
+                big.push(e.a, .{ .bb, .r }).!;
+                continue;
+            }
+            var v = r.lo;
+            while (v <= r.hi) : (v += 1) e.api.add_case(inst, e.int_const(kt, v), bb);
+        }
+        e.at_end(bb);
+        if (cs.body) |b| stmt_scoped(e, b);
+        if (!e.terminated()) e.br(end);
+    }
+    e.at_end(dflt);
+    for (big.items) |x| {
+        const lo = e.api.build_i_cmp(e.b, if (sg) .sge else .uge, key, e.int_const(kt, x.r.lo), "");
+        const hi = e.api.build_i_cmp(e.b, if (sg) .sle else .ule, key, e.int_const(kt, x.r.hi), "");
+        const next = e.new_block("switch.range");
+        e.cond_br(e.api.build_and(e.b, lo, hi, ""), x.bb, next);
+        e.at_end(next);
+    }
+    if (sw.otherwise) |o| {
+        stmt_scoped(e, o);
+        if (!e.terminated()) e.br(end);
+    } else {
+        if (e.opts.checks) e.panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", span);
+        _ = e.api.build_unreachable(e.b);
+    }
+    e.at_end(end);
+}

@@ -1053,6 +1053,7 @@ fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr,
 // 测试里的 #expect 的结果：失败时是 error.expect_failed（测试函数里 try 掉，syntax.md 第 18 节）
 fn expect_type(b: *Body) *Type {
     const tt = b.tt();
+    b.x.c.w.note_error("expect_failed");
     return tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
 }
 
@@ -1126,6 +1127,7 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, e)).!;
     const code = mk(b, eu.set, args[1].span, .{ .err_code = local_ref(b, tmp, args[1].span) });
     const got = coerce(b, code, tt.any_error()); // 没出错是 0
+    b.x.c.w.note_error(want);
     const w = coerce(b, mk(b, tt.error_literal(want), args[0].span, .{ .error_const = want }), tt.any_error());
     const x = mem.create(b.al(), hir.Expect).!;
     x.* = .{ .ok = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = got, .rhs = w } }), .kind = .error_union, .lhs = got, .rhs = w, .text = n_text(b, args[0].span.to(args[1].span)) };

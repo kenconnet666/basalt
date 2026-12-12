@@ -131,6 +131,37 @@ pub const Options = struct {
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
 };
 
+// ---------------------------------------------------------------- 整个程序
+
+// 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
+pub fn check_world(w: *World) void {
+    for (w.mods) |*m| collect_names(m);
+    for (w.mods) |*m| resolve_decls(m);
+    drain(w);
+    if (w.opts.decls_only) return;
+    for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
+        for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
+    }
+    drain(w);
+    reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
+    drain(w);
+    report_escapes(w); // S031：只报运行时走得到的函数里的
+    for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
+}
+
+fn drain(w: *World) void {
+    var more = true;
+    while (more) {
+        more = false;
+        for (w.mods) |*m| {
+            if (m.next_body < m.bodies.items.len) {
+                more = true;
+                check_bodies(m);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 检查器
 
 // 一个模块的检查器（同 C++ 的 Checker）
@@ -207,6 +238,7 @@ pub const World = struct {
     functions: List(*hir.Function) = .{}, // 要生成的函数（定了签名的）
     globals: List(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
+    error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（生成时 codegen/emit.bsl 排；同 C++ 的 W.errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     resolve_todos: u32 = 0, // 解析类型时碰到还没移植的写法的次数（查函数体时多了：这个函数也算没查完，实例的签名里的错报在调用处）
@@ -229,6 +261,11 @@ pub const World = struct {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
         }
+    }
+
+    // 记下用到的错误名（error.x、错误集里列的、switch 的分支、#expect 的 expect_failed）
+    pub fn note_error(self: *World, name: []const u8) void {
+        _ = self.error_names.put(self.a, name).!;
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {

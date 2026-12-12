@@ -15,7 +15,7 @@ import os
 import re
 import sys
 
-HEADERS = ["Types.h", "Core.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h",
+HEADERS = ["Types.h", "Core.h", "Comdat.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h",
            "Error.h", "Support.h", "Transforms/PassBuilder.h", "Orc.h", "LLJIT.h"]  # Orc / LLJIT：测试里直接跑生成的函数
 KEYWORDS = set("and as async await break catch comptime const continue defer distinct else enum errdefer error export extern "
                "false fn for if import inline interface null opaque or orelse pub return struct switch threadlocal true try "
@@ -118,10 +118,17 @@ def main():
         prefix = common_prefix(rest)
         while prefix and any(len(r) <= len(prefix) or not r[len(prefix)].isupper() for r in rest):
             prefix = prefix[:-1]
+        # 再去掉都有的后缀（ExternalLinkage / PrivateLinkage → external / private；VoidTypeKind → void_），去完不能有空的
+        rest = [r[len(prefix):] for r in rest]
+        suffix = common_prefix([r[::-1] for r in rest])[::-1]
+        while suffix and any(len(r) <= len(suffix) or not suffix[0].isupper() for r in rest):
+            suffix = suffix[1:]
+        if suffix:
+            rest = [r[:-len(suffix)] for r in rest]
         members = []
         used = set()
         for (k, v), r in zip(items, rest):
-            mname = snake(r[len(prefix):])
+            mname = snake(r)
             while mname in used:
                 mname += "_"
             used.add(mname)
@@ -129,7 +136,7 @@ def main():
         enum_types[name] = bname
         enum_out.append(("enum", bname, members))
 
-    def ctype(t, is_ret, out=False):
+    def ctype(t, is_ret, out=False, nullable=False):
         t = re.sub(r"\s+", " ", t.strip())
         t = t.replace("const ", "const_").replace(" *", "*").replace("* ", "*")
         base = t.replace("const_", "")
@@ -142,7 +149,7 @@ def main():
         if core in opaque:
             name = opaque[core]
             if stars == 0: # 返回的 LLVMErrorRef 没错时是空的
-                return ("*" if is_ret and name != "Error" else "?*") + name
+                return ("*" if is_ret and not nullable and name != "Error" else "?*") + name
             if stars == 1:
                 return ("?*?*" if out else "?[*]?*") + name
             return None
@@ -159,6 +166,8 @@ def main():
         if stars == 0:
             return core
         if core == "u8" and stars == 1: # 返回的 char * 是 C 的字符串（LLVMPrintModuleToString，用 dispose_message 放）
+            if const and not is_ret and not out: # 后面跟着长度：一段字节（LLVMConstStringInContext2、LLVMLookupIntrinsicID）
+                return "?[*]const u8"
             return "?[*:0]const u8" if const else ("?[*:0]u8" if is_ret else "?[*]u8")
         if core == "u8" and stars == 2:
             return "?*?[*:0]u8"
@@ -175,7 +184,13 @@ def main():
         if name in seen:
             continue
         seen.add(name)
-        rt = ctype(ret, True)
+        # 找东西、走链表的（LLVMGetNamedFunction、LLVMGetNextInstruction、LLVMIsAInstruction、LLVMGetBasicBlockTerminator……）可能给空：
+        # 返回可空的；别的（LLVMGetParam、LLVMGetPoison、LLVMBuildAdd……）不会给空
+        maybe_null = re.match(r"LLVM(Orc\w*?)?(IsA|Lookup|GetFirst|GetLast|GetNext|GetPrevious|GetNamed|GetBasicBlockTerminator|GetInsertBlock"
+                              r"|GetMetadata|GetInitializer|GetSubprogram|GetCurrentDebugLocation|GetPersonalityFn|GetEntryBasicBlock"
+                              r"|GetBasicBlockParent|GetInstructionParent|GetNormalDest|GetUnwindDest|GetParentCatchSwitch|GetElementType"
+                              r"|GetErrorTypeId|GetSourceFileName|GetTarget\b|GetTargetFromName|GetDefaultTargetTriple|GetHostCPU)", name) is not None
+        rt = ctype(ret, True, nullable=maybe_null)
         if rt is None:
             continue
         ps = []
@@ -192,9 +207,15 @@ def main():
                     ty = pm.group(1)
                 raw.append((ty, arr))
             counts = ("unsigned", "unsigned int", "size_t", "uint64_t", "uint32_t", "int", "int64_t")
+            def is_ptr(t):
+                return "*" in t
             for i, (ty, arr) in enumerate(raw):
-                # 指针后面紧跟一个整数（个数）的是数组（LLVMValueRef *Args, unsigned NumArgs），别的是单个指针（输出参数、单个对象）
-                nxt = raw[i + 1][0].replace("const", "").strip() if i + 1 < len(raw) else ""
+                # 指针后面（隔着别的指针参数）跟一个整数（个数）的是数组（LLVMValueRef *Args, unsigned NumArgs；
+                # LLVMAddIncoming 的 Values, Blocks, Count），别的是单个指针（输出参数、单个对象）
+                j = i + 1
+                while j < len(raw) and is_ptr(raw[j][0]) and is_ptr(ty):
+                    j += 1
+                nxt = raw[j][0].replace("const", "").strip() if j < len(raw) else ""
                 out = not arr and nxt not in counts
                 bt = ctype(ty + ("*" if arr else ""), False, out)
                 if bt is None:

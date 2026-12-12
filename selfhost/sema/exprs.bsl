@@ -1948,6 +1948,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 
 // error.x
 fn error_lit(b: *Body, n: *ast.Node, name: []const u8) *hir.Expr {
+    b.x.c.w.note_error(name);
     if (!b.x.c.w.named_errors.put(b.al(), name).!) check_name(b.x.c, name, b.at(n.span), "error", false);
     return mk(b, b.tt().error_literal(name), n.span, .{ .error_const = name });
 }

@@ -49,35 +49,6 @@ fn ported(code: []const u8) bool {
     return true;
 }
 
-// 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
-pub fn check_world(w: *World) void {
-    for (w.mods) |*m| collect_names(m);
-    for (w.mods) |*m| resolve_decls(m);
-    drain(w);
-    if (w.opts.decls_only) return;
-    for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
-        for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
-    }
-    drain(w);
-    reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
-    drain(w);
-    report_escapes(w); // S031：只报运行时走得到的函数里的
-    for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
-}
-
-fn drain(w: *World) void {
-    var more = true;
-    while (more) {
-        more = false;
-        for (w.mods) |*m| {
-            if (m.next_body < m.bodies.items.len) {
-                more = true;
-                check_bodies(m);
-            }
-        }
-    }
-}
-
 fn line_of(text: []const u8, offset: u32) u32 {
     var line: u32 = 1;
     for (text[0..#min(offset as usize, text.len)]) |ch| {

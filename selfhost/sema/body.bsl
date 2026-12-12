@@ -1309,6 +1309,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                     continue;
                 }
                 const name = item.data.error_lit;
+                b.x.c.w.note_error(name);
                 if (!e.has(name)) {
                     rep(b, "S002", item.span, $"error.{name} is not in {tname(b, sty)}");
                     continue;
