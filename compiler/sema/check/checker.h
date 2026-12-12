@@ -378,7 +378,7 @@ private:
     Symbol *auto_symbol(StringRef name);
     void warn_imports();
     void warn_docs();
-    void warn_style();
+    void removed_forms();
     Diag *style(Span span, const llvm::Twine &message);
     void same_name_field(const InitItem &it);
     void same_type_twice(const VarDecl *v, Type *t);
@@ -581,6 +581,7 @@ private:
     hir::Expr *builtin_receiver(hir::Expr *base, Span at);          // 内建类型的方法的接收者（切片；数组取成整个的切片）
     Symbol *builtin_method(const Type *recv, StringRef name);        // 内建类型的方法：std 固定的模块里的函数
     void method_form_style(const Symbol &s, const Call *n);          // str.trim(s) 写成 s.trim()（S114）
+    void seq_chain_style(const Call *n, const Field *f);             // seq 的链能写成查询的（S114）
     static bool cpu_feature_known(StringRef name); // #cpu_supports、@target(.{ … }) 认的特性名（compiler-rt 的 __cpu_model 里有的）
     unsigned vector_bits() const;                  // 正在查的函数的目标上一个向量寄存器几位（#lanes）
     size_t version_mark_ = 0;                      // 多版本的体：查第一个版本前的诊断数（查完最后一个去掉重复的）

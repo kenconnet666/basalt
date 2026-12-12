@@ -29,7 +29,7 @@ pub const Input = struct {
             const have = self.buf[self.start..self.end];
             // 找空行：\n\n 或者 \n\r\n
             var i = if (scanned > 2) scanned - 2 else 0;
-            while (mem.index_of(have[i..], '\n')) |k| {
+            while (have[i..].index_of_byte('\n')) |k| {
                 const nl = i + k;
                 if (nl + 1 < have.len and have[nl + 1] == '\n') return self.take(nl + 2);
                 if (nl + 2 < have.len and have[nl + 1] == '\r' and have[nl + 2] == '\n') return self.take(nl + 3);
@@ -40,7 +40,7 @@ pub const Input = struct {
             if (!(try self.fill())) {
                 if (self.end == self.start) return null;
                 // 请求之间多余的空行不算半个头
-                if (mem.trim(have, "\r\n").len == 0) return null;
+                if (have.trim_chars("\r\n").len == 0) return null;
                 return error.truncated;
             }
         }
@@ -99,7 +99,7 @@ pub const Input = struct {
         self.compact();
         var from: usize = 0;
         while (true) {
-            if (mem.index_of(self.buf[self.start + from .. self.end], '\n')) |k| {
+            if (self.buf[self.start + from .. self.end].index_of_byte('\n')) |k| {
                 const nl = self.start + from + k;
                 var line = self.buf[self.start..nl];
                 self.start = nl + 1;
@@ -175,8 +175,8 @@ pub const BodyReader = struct {
     // 下一块的长度行；长度 0 是最后一块：读掉尾部的头字段
     fn chunk_header(self: *BodyReader) Error!void {
         const line = try self.in.read_line(4096);
-        const semi = mem.index_of(line, ';') orelse line.len;
-        const digits = mem.trim(line[0..semi], " \t");
+        const semi = line.index_of_byte(';') orelse line.len;
+        const digits = line[0..semi].trim_chars(" \t");
         if (digits.len == 0 or digits.len > 15) return error.bad_chunk;
         var n: u64 = 0;
         for (digits) |c| {

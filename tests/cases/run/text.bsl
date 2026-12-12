@@ -23,7 +23,7 @@ pub fn main() !void {
     io.print($"graphemes {text.count_graphemes(s)}:");
     var first = true;
     while (g.next()) |c| {
-        const shown: []const u8 = if (mem.eql(c, "\r\n")) "CRLF" else c;
+        const shown: []const u8 = if (c == "\r\n") "CRLF" else c;
         io.print($"{if (first) " " else " | "}{shown}");
         first = false;
     }
@@ -37,7 +37,7 @@ pub fn main() !void {
     defer mem.free(a, jamo);
     const back = try text.normalize(a, jamo, .nfc);
     defer mem.free(a, back);
-    io.println($"nfc {nfc.len} {nfd.len} nfd {jamo.len} {text.count(jamo)} hangul {mem.eql(back, "\u{D55C}\u{AE00}")}");
+    io.println($"nfc {nfc.len} {nfd.len} nfd {jamo.len} {text.count(jamo)} hangul {back == "\u{D55C}\u{AE00}"}");
 
     const up = try text.to_upper(a, "stra\u{DF}e");
     defer mem.free(a, up);

@@ -88,7 +88,7 @@ pub const BufferedReader = struct {
                 return out[0..n];
             }
             const avail = self.buf[self.start..self.end];
-            const found = mem.index_of(avail, delim);
+            const found = avail.index_of_byte(delim);
             const take = found orelse avail.len;
             if (n + take > out.len) return error.no_space;
             mem.copy(out[n .. n + take], avail[0..take]);

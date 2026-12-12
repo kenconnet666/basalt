@@ -292,7 +292,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 资源的 `defer` 隔着几句才写（S111，`deinit`，弱警告：编辑器里显示，命令行 `--hints` 才显示） | 同上 |
 | 从字段、元素、`*p`、载荷、全局变量按值复制出资源（S112，`deinit`） | 用指针，或者 `clone`；拿走用 `mem.replace` |
 | 丢掉了新拿到的资源（`_ = f();`、不接返回值，S113，`deinit`） | 接住、放掉 |
-| 不是正写法（S114，`style`，syntax.md 第 24 节的写法总表：`.x = x`、`var p: P = P{ … }`、`catch` 自己的 `noreturn`、`comptime T: type`、普通文件里的 `import x.*`） | 按改法改（`basalt fix` 一次改完）；真要留着写 `@allow(.style)` |
+| 不是正写法（S114，`style`，syntax.md 第 24 节的写法总表：`.x = x`、`var p: P = P{ … }`、`catch` 自己的 `noreturn`、`str.trim(s)` 这样调 std 给切片、字符串挂的方法；`comptime T: type`、普通文件里的 `import x.*` 第十五批删了，是错误 S115） | 按改法改（`basalt fix` 一次改完）；真要留着写 `@allow(.style)` |
 
 - **就地消掉一处警告**（用户 2026-12-10 要的：有的代码只能写成会报警告的样子；写法自己定的，同 Rust 的 `#[allow(…)]`）：
   声明、import、test、字段、局部变量、循环前面写 `@allow(.种类, …)`（种类同上表的名字），它管的那一段代码（连同上面的文档注释）不报这几种；

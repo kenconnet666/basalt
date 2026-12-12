@@ -877,7 +877,7 @@ test "zstd 解压：带校验的帧里每个字节改一位，不崩；解得出
     defer bad.deinit(a);
     try bad.append_slice(a, f.data);
     // 只改第一个帧（带校验）：后面那个帧没有校验，改了字面量是查不出来的
-    const first = mem.index_of_slice(f.data, &.{ 0x5e, 0x2a, 0x4d, 0x18 }) orelse unreachable;
+    const first = f.data.index_of(&.{ 0x5e, 0x2a, 0x4d, 0x18 }) orelse unreachable;
     for (0..first) |i| {
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
         defer bad.items[i] ^= (1 as u8) << ((i % 8) as u3);

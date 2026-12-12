@@ -299,7 +299,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     for (lines) |l| {
         const t = l.text;
         const trimmed = trim(t);
-        if (mem.starts_with(trimmed, "```")) fence = !fence;
+        if (trimmed.starts_with("```")) fence = !fence;
         // 行首的 @词：认识的是标签，像拼错了的标签也当标签；别的是正文
         var n: usize = 1;
         const at_word = !fence and trimmed.len > 1 and trimmed[0] == '@' and is_alpha(trimmed[1]);
@@ -314,9 +314,9 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
                 while (k < rest.len and (ident_char(rest[k]) or rest[k] == '.')) k += 1;
                 dt.name = rest[0..k];
                 rest = ltrim(rest[k..]);
-                if (mem.starts_with(rest, "\xe2\x80\x94")) { // —
+                if (rest.starts_with("\xe2\x80\x94")) { // —
                     rest = ltrim(rest[3..]);
-                } else if (mem.starts_with(rest, "-") or mem.starts_with(rest, ":")) {
+                } else if (rest.starts_with("-") or rest.starts_with(":")) {
                     rest = ltrim(rest[1..]);
                 }
             }
@@ -364,9 +364,9 @@ fn line_comment(line: []const u8) ?[]const u8 {
     while (b < e and (line[b] == ' ' or line[b] == '\t' or line[b] == '\r')) b += 1;
     while (e > b and (line[e - 1] == ' ' or line[e - 1] == '\t' or line[e - 1] == '\r')) e -= 1;
     var t = line[b..e];
-    if (!mem.starts_with(t, "//") or t == "//*") return null;
+    if (!t.starts_with("//") or t == "//*") return null;
     t = t[2..];
-    if (mem.starts_with(t, " ")) t = t[1..];
+    if (t.starts_with(" ")) t = t[1..];
     return t;
 }
 
@@ -457,7 +457,7 @@ fn group_above(a: mem.Allocator, f: *const Lines, line: u32) ?DocComment {
 pub fn doc_before(a: mem.Allocator, f: *const Lines, decl_begin: u32) ?DocComment {
     if (decl_begin > f.text.len) return null;
     var line = f.line_of(decl_begin);
-    while (line > 1 and mem.starts_with(trim(f.line_text(line - 1)), "@")) line -= 1; // 文档和声明之间的属性行
+    while (line > 1 and trim(f.line_text(line - 1)).starts_with("@")) line -= 1; // 文档和声明之间的属性行
     return group_above(a, f, line);
 }
 
@@ -490,7 +490,7 @@ pub fn module_doc(a: mem.Allocator, f: *const Lines) ?DocComment {
     }
     if (last != 0 and l <= n and l == last + 1) { // 最后一段紧贴着代码：不是 import 就是那个声明的
         const code = trim(f.line_text(l));
-        if (!mem.starts_with(code, "import ") and !mem.starts_with(code, "pub import ") and !mem.starts_with(code, "auto import ")) last = before;
+        if (!code.starts_with("import ") and !code.starts_with("pub import ") and !code.starts_with("auto import ")) last = before;
     }
     if (last == 0) return null;
     return group_above(a, f, last + 1);
@@ -644,7 +644,7 @@ import .lexer;
 import ..capi;
 
 fn find(text: []const u8, what: []const u8) u32 {
-    return (mem.index_of_slice(text, what) orelse unreachable) as u32;
+    return (text.index_of(what) orelse unreachable) as u32;
 }
 
 test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的（C++ 的用例照搬）" {
@@ -655,7 +655,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     const f = Lines.init(a, text);
     const d = doc_before(a, &f, find(text, "pub fn")) orelse unreachable;
     try #expect(d.summary == "算面积。");
-    try #expect(mem.index_of_slice(d.body, "跨两行") != null and mem.index_of_slice(d.body, "@not_a_tag") != null);
+    try #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null);
     try #expect(d.tags.len == 6);
     try #expect(d.param("w").?.text == "宽度（像素）");
     try #expect(d.param("h").?.text == "高度\n接着上一行");
@@ -664,10 +664,10 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     try #expect(d.first("see").?.name == "Rect.area");
     try #expect(f.line_of(d.param("w").?.span.begin) == 17);
     const md = d.markdown(a);
-    try #expect(mem.index_of_slice(md, "**Parameters**\n- `w` — 宽度（像素）") != null and mem.index_of_slice(md, "- `error.overflow` — 太大了") != null);
+    try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
     const p = doc_before(a, &f, find(text, "fn perimeter")) orelse unreachable;
-    try #expect(p.summary == "算周长。" and mem.starts_with(p.param("w").?.text, "宽"));
-    try #expect(mem.starts_with(trim(text[p.span.begin..p.span.end]), "//*"));
+    try #expect(p.summary == "算周长。" and p.param("w").?.text.starts_with("宽"));
+    try #expect(trim(text[p.span.begin..p.span.end]).starts_with("//*"));
     try #expect(doc_before(a, &f, find(text, "fn plain")) == null);
     const m = module_doc(a, &f) orelse unreachable;
     try #expect(m.summary == "几何。\n第二行");
@@ -685,8 +685,8 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
     const d = doc_before(a, &f, find(text, "fn load")) orelse unreachable;
     try #expect(d.summary == "读文件。" and d.param("path") != null);
     try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");
-    try #expect(mem.index_of_slice(d.param("path").?.text, "@derive") != null);
-    try #expect(mem.starts_with(text[d.span.begin..d.span.end], "//*\n读文件"));
+    try #expect(d.param("path").?.text.index_of("@derive") != null);
+    try #expect(text[d.span.begin..d.span.end].starts_with("//*\n读文件"));
     try #expect(suggest_doc_tag("parm") == "param" and suggest_doc_tag("Throws") == "error" and suggest_doc_tag("retrun") == "return");
     try #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0);
     const m = module_doc(a, &f) orelse unreachable;

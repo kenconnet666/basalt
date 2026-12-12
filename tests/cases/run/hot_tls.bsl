@@ -9,7 +9,6 @@
 import std.core.io;
 import std.core.thread;
 import std.core.time;
-import std.core.mem;
 
 threadlocal var calls: u32 = 0;
 
@@ -21,7 +20,7 @@ fn greeting() []const u8 {
 pub fn main() void {
     io.print($"0 {greeting()}\n");
     var i: u32 = 0;
-    while (i < 1200 and !mem.eql(greeting(), "patched")) : (i += 1) thread.sleep(time.Duration.from_ms(50));
+    while (i < 1200 and greeting() != "patched") : (i += 1) thread.sleep(time.Duration.from_ms(50));
     const before = calls;
     _ = greeting();
     io.print($"{greeting()} (calls kept counting: {calls == before + 2})\n");

@@ -246,6 +246,11 @@ test "找：一个字节、一段、从后面找、数" {
     try #expect(last_index_of("ab ab", "ab").? == 3);
     try #expect(index_of_byte("abc", 'x') == null and !contains("abc", "cd") and contains("abc", "bc"));
     try #expect(count("a,b,,c", ",") == 3 and count("aaaa", "aa") == 2);
+    try #expect(index_of("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").? == 14 and index_of("aaab", "ab").? == 2);
+    try #expect(index_of("abc", "").? == 0 and index_of("abc", "abcd") == null and index_of("abc", "x") == null);
+    try #expect(trim_chars("  x y \t", " \t") == "x y" and trim_chars(" \t ", " \t") == "");
+    try #expect(starts_with("Content-Length", "Content") and !starts_with("Con", "Content"));
+    try #expect(ends_with("a.tar.gz", ".gz") and !ends_with("gz", ".gz"));
 }
 
 test "切开：按分隔符、行、切一次" {

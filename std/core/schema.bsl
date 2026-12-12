@@ -294,7 +294,7 @@ fn Merged(F: type, G: type) type {
     inline for (#fields(F), 0..) |f, i| {
         fs[i] = .{ .name = f.name, .type = f.type };
         inline for (#fields(G)) |g| {
-            if (mem.eql(g.name, f.name)) {
+            if (g.name == f.name) {
                 if (OutOf(g.type) != OutOf(f.type)) #compile_error("schema.with: the new schema describes a different type than the field");
                 fs[i] = .{ .name = f.name, .type = g.type };
             }

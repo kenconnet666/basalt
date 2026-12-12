@@ -225,11 +225,11 @@ fn ellipse(a: mem.Allocator, out: *List(Cmd), cx: f64, cy: f64, rx: f64, ry: f64
 fn attr(el: []const u8, name: []const u8) ?[]const u8 {
     var at: usize = 0;
     while (at + name.len <= el.len) : (at += 1) {
-        if (!mem.eql(el[at .. at + name.len], name)) continue;
+        if (el[at .. at + name.len] != name) continue;
         const i = at + name.len;
         if (at == 0 or !is_space(el[at - 1])) continue;
         if (i + 1 >= el.len or el[i] != '=' or el[i + 1] != '"') continue;
-        const end = mem.index_of(el[i + 2 ..], '"') orelse return null;
+        const end = el[i + 2 ..].index_of_byte('"') orelse return null;
         return el[i + 2 .. i + 2 + end];
     }
     return null;
@@ -364,8 +364,8 @@ fn bad(problem: ?*Problem, at: usize) Error!void {
 pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *List(Cmd), problem: ?*Problem) Error!void {
     var i: usize = 0;
     while (true) {
-        const lt = i + (mem.index_of(svg[i..], '<') orelse break);
-        const gt = lt + (mem.index_of(svg[lt..], '>') orelse break);
+        const lt = i + (svg[i..].index_of_byte('<') orelse break);
+        const gt = lt + (svg[lt..].index_of_byte('>') orelse break);
         i = gt + 1;
         const el = svg[lt + 1 .. gt];
         var tag_end: usize = 0;

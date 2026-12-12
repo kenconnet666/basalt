@@ -1368,7 +1368,7 @@ static bs_err geo_demo(bs_Allocator a) {
 - `comptime n: usize` 的参数也展开：`fill(4, …)` → `geo_fill_4(…)`。
 - 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认），
   第一个实参推不出时后面写 `T` 的实参也能推（`max(3, x)`）；参数的类型不靠推断时（`d: time.Duration`）实参照它查（`.from_ms(30)`、`.{ … }`、`null` 能落地，第七批）；只有没类型的字面量、哪个实参都推不出时报 S026（写 `3 as i32`）。`comptime` 的实参要是编译期的整数、`bool`、字符串（第 16.1 节）或者类型，可以是常量算出来的。
-  类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type` 也就是 `comptime T: type`（类型只能在编译期给）。泛型函数的参数能有默认值（`fn bump(x: $T, by: T = 1)`，实例化以后按实例的类型查；`comptime` 参数的默认值还不支持）。
+  类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type`（类型只能在编译期给；以前也能写 `comptime T: type`，第十五批删了）。泛型函数的参数能有默认值（`fn bump(x: $T, by: T = 1)`，实例化以后按实例的类型查；`comptime` 参数的默认值还不支持）。
 - **实例是 `linkonce_odr` + COMDAT**（用户 2026-12-09 按建议定，取代生成 C 时定的"每个文件一份 `static` + `--icf=all`"）：C++ 模板的做法，
   每个用到它的模块各生成一份、能内联，链接时只留一份；不用 `--icf=all`（它会把碰巧一样的不同函数合成一个，调用栈里显示成别的名字）。
   以前实测的"clang 不内联弱函数"说的是 `weak`（不保证各份一样），`linkonce_odr` 保证一样、能内联。调试信息指回模板的 `.bsl`。
@@ -1813,8 +1813,8 @@ const total = from o in orders select o.amount into sum;
 const oldest = from u in users select u.age into max;           // ?T：没有元素时是 null
 const any_admin = from u in users select u.is_admin into any;
 
-// 3) 方法链：短的写链，长的（join / group / let）写查询
-const names = try seq.items(users).filter(|u| u.age >= 18).map(|u| u.name).collect(a);
+// 3) 方法链（std.core.seq）：只写查询写不了的——zip、take_while、enumerate、chain……；filter / map 接 collect 这样的写查询（S114）
+const pairs = try seq.items(names).zip(seq.items(ages)).take_while(|p| p.1 < 65).collect(a);
 
 // 4) 异步序列
 for await (conn.messages()) |msg| try handle(msg);
@@ -1986,7 +1986,7 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 - `comptime` 参数收字符串：每个不同的字符串一个实例，名字带序号（`_s1`），按检查的先后编号（同源码顺序；产物稳定、缓存命中）。整数、bool 的 `comptime` 实参也可以是常量算出来的。
 - 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `inline for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
 - 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和类型函数里的 `#compile_error` 是编译期跑到才报，
-  条件要调函数才知道的 `if (mem.eql(a, b)) #compile_error(…)` 也能写），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
+  条件要调函数才知道的 `if (a.starts_with(b)) #compile_error(…)` 也能写），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
 - 只产生值和展开的调用，不造类型。
 
 ### 16.2 类型函数里造类型：`#Struct` / `#Union` / `#Enum`
@@ -2025,7 +2025,7 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 }
 ```
 
-- 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type` 就是 `comptime T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
+- 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。参数写 `T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
 - `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.core.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
 - `#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。
 - `#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。
@@ -2675,9 +2675,9 @@ CI 数弃用写法的个数，要是 0。
 
 | 概念 | 正写法 | 别的写法 |
 |---|---|---|
-| 遍历 | `for`、查询写法（第 14 节） | `seq` 的方法链收成查询底下的实现，只留查询写不了的（`zip`、`windows`、`take_while`）；能写成查询的报 S114 |
-| 类型参数 | `T: type` | `comptime T: type`（同一个意思）弃用 |
-| 整个模块的名字 | index.bsl 里的 `pub import x.*`（转出） | 普通文件里的 `import x.*` 弃用，改成 `import x.{a, b}` |
+| 遍历 | `for`、查询写法（第 14 节） | `seq` 的方法链只留查询写不了的（`zip`、`take_while`、`enumerate`、`chain`……）；只有 `filter` / `map`、收尾是查询的 `into` 也有的（`collect`、`count`、`sum`……）报 S114（第十五批做了；自己定的：查询当值照旧是生成器——当场消费时 LLVM 把帧消掉、和手写循环一样，只有生成器套生成器才多一层，等量出问题再改成按 seq 的适配器展开） |
+| 类型参数 | `T: type` | `comptime T: type`（同一个意思）第十五批删了（S115，改法去掉 `comptime`） |
+| 整个模块的名字 | index.bsl 里的 `pub import x.*`（转出） | 普通文件里的 `import x.*` 第十五批删了（S115），写 `import x.{a, b}` |
 | 字符串、切片的操作 | 方法：`s.trim()`、`xs.contains(x)`（std 给内建类型挂的） | `str.trim(s)` 是同一个函数，报 S114 |
 | 出错就停 | `x.!` | 自己写的 `catch oom()` 这类辅助报 S114；`catch unreachable` 留着，意思不同（“不会出错”，release 档不查） |
 | 同名字段 | `.{ .x, .y }` | `.x = x` 报 S114 |

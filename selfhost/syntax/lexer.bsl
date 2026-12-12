@@ -206,7 +206,7 @@ pub fn tok_text(k: Tok) []const u8 {
 
 pub fn keyword_kind(word: []const u8) Tok {
     for (keywords) |k| {
-        if (k.text.len == word.len and k.text[0] == word[0] and mem.eql(k.text, word)) return k.kind;
+        if (k.text.len == word.len and k.text[0] == word[0] and k.text == word) return k.kind;
     }
     return .identifier;
 }

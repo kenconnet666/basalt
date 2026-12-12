@@ -1183,11 +1183,11 @@ pub const ServerKey = union(enum) {
     // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519、RSA）、SEC 1 的 "EC PRIVATE KEY"、PKCS#1 的 "RSA PRIVATE KEY"
     pub fn from_pem(pem: []const u8) Error!ServerKey {
         var der_buf: [4096]u8 = undefined;
-        const begin = mem.index_of_slice(pem, "-----BEGIN ") orelse return error.decode_error;
-        const label_end = mem.index_of_slice(pem[begin + 11 ..], "-----") orelse return error.decode_error;
+        const begin = pem.index_of("-----BEGIN ") orelse return error.decode_error;
+        const label_end = pem[begin + 11 ..].index_of("-----") orelse return error.decode_error;
         const label = pem[begin + 11 .. begin + 11 + label_end];
         const body_start = begin + 11 + label_end + 5;
-        const end = mem.index_of_slice(pem[body_start..], "-----END") orelse return error.decode_error;
+        const end = pem[body_start..].index_of("-----END") orelse return error.decode_error;
         const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
         const der = der_buf[0..n];
         if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
@@ -1376,7 +1376,7 @@ const ServerHandshake = struct {
         h.suite12 = if (have12[0]) .aes128_gcm_sha256 else if (have12[1]) .chacha20_poly1305_sha256 else if (have12[2]) .aes256_gcm_sha384 else null;
         h.v12 = legacy >= 0x0303; // 没有 supported_versions 时按 legacy_version
         const comp = try r.vec(1);
-        if (mem.index_of(comp, 0) == null) return error.illegal_parameter;
+        if (comp.index_of_byte(0) == null) return error.illegal_parameter;
         var exts = Reader{ .s = if (r.s.len == 0) "" else try r.vec(2) };
         while (exts.s.len > 0) {
             const typ = try exts.int(2);

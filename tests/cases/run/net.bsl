@@ -38,7 +38,7 @@ fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
         if (n == 0) break;
         got += n;
     }
-    if (mem.eql(buf[0..got], msg)) total.* += got as u32;
+    if (buf[0..got] == msg) total.* += got as u32;
 }
 
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
@@ -97,10 +97,10 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
     _ = try ua.send_to(fs, "ping", io.Address.localhost(pb));
     var ubuf: [64]u8 = undefined;
     const d1 = try ub.recv_from(fs, &ubuf);
-    const ping_ok = mem.eql(ubuf[0..d1.len], "ping") and d1.from.port == pa;
+    const ping_ok = ubuf[0..d1.len] == "ping" and d1.from.port == pa;
     _ = try ub.send_to(fs, "pong", d1.from);
     const d2 = try ua.recv_from(fs, &ubuf);
-    const pong_ok = mem.eql(ubuf[0..d2.len], "pong") and d2.from.port == pb;
+    const pong_ok = ubuf[0..d2.len] == "pong" and d2.from.port == pb;
     _ = try ua.send_to(fs, "0123456789", io.Address.localhost(pb));
     var small: [4]u8 = undefined;
     const d3 = try ub.recv_from(fs, &small);
@@ -149,7 +149,7 @@ fn local_client(fs: io.Io, path: []const u8, total: *u32) void {
         if (n == 0) break;
         got += n;
     }
-    if (mem.eql(buf[0..got], "local!")) total.* = got as u32;
+    if (buf[0..got] == "local!") total.* = got as u32;
 }
 
 fn slow_add(x: u32, y: u32) u32 {

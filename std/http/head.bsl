@@ -78,7 +78,7 @@ pub const Head = struct {
 };
 
 fn is_tchar(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or mem.index_of("!#$%&'*+-.^_`|~", c) != null;
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or "!#$%&'*+-.^_`|~".index_of_byte(c) != null;
 }
 
 fn is_token(s: []const u8) bool {
@@ -92,7 +92,7 @@ fn is_token(s: []const u8) bool {
 // 下一行（不含行尾；CRLF 和单独的 LF 都算行尾）；pos 前进到下一行开头
 fn next_line(s: []const u8, pos: *usize) Error![]const u8 {
     const start = pos.*;
-    const nl = mem.index_of(s[start..], '\n') orelse return error.bad_header;
+    const nl = s[start..].index_of_byte('\n') orelse return error.bad_header;
     var end = start + nl;
     pos.* = end + 1;
     if (end > start and s[end - 1] == '\r') end -= 1;
@@ -102,7 +102,7 @@ fn next_line(s: []const u8, pos: *usize) Error![]const u8 {
 fn parse_version(s: []const u8) Error!Version {
     if (s == "HTTP/1.1") return .http11;
     if (s == "HTTP/1.0") return .http10;
-    if (s.len == 8 and mem.starts_with(s, "HTTP/") and s[6] == '.') return error.bad_version;
+    if (s.len == 8 and s.starts_with("HTTP/") and s[6] == '.') return error.bad_version;
     return error.bad_request_line;
 }
 
@@ -130,9 +130,9 @@ pub fn parse_request(text_in: []const u8, head: *Head) Error!void {
     // 请求行前面的空行忽略（RFC 9112 第 2.2 节）
     var line = try next_line(text_in, &pos);
     while (line.len == 0) line = try next_line(text_in, &pos);
-    const sp1 = mem.index_of(line, ' ') orelse return error.bad_request_line;
+    const sp1 = line.index_of_byte(' ') orelse return error.bad_request_line;
     const rest = line[sp1 + 1 ..];
-    const sp2 = mem.index_of(rest, ' ') orelse return error.bad_request_line;
+    const sp2 = rest.index_of_byte(' ') orelse return error.bad_request_line;
     head.method_text = line[0..sp1];
     head.target = rest[0..sp2];
     if (!is_token(head.method_text) or head.target.len == 0) return error.bad_request_line;
@@ -170,10 +170,10 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
         const line = try next_line(s, pos);
         if (line.len == 0) break;
         if (line[0] == ' ' or line[0] == '\t') return error.bad_header; // 折行
-        const colon = mem.index_of(line, ':') orelse return error.bad_header;
+        const colon = line.index_of_byte(':') orelse return error.bad_header;
         const name = line[0..colon];
         if (!is_token(name)) return error.bad_header; // 名字后面不能有空白
-        const value = mem.trim(line[colon + 1 ..], " \t");
+        const value = line[colon + 1 ..].trim_chars(" \t");
         for (value) |c| {
             if (c == '\r' or c == 0 or c == '\n') return error.bad_header;
         }
@@ -184,8 +184,8 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
             // 可以是逗号分开的几个一样的值，几个头也要一样
             var it = value;
             while (true) {
-                const comma = mem.index_of(it, ',');
-                const one = mem.trim(if (comma) |c| it[0..c] else it, " \t");
+                const comma = it.index_of_byte(',');
+                const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
                 const n = parse_length(one) orelse return error.bad_content_length;
                 if (head.content_length) |old| {
                     if (old != n) return error.bad_content_length;
@@ -196,13 +196,13 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
         } else if (text.eql_ignore_case_ascii(name, "transfer-encoding")) {
             te_seen = true;
             // 最后一个编码是 chunked 才按分块读
-            const last = mem.trim(if (last_comma(value)) |c| value[c + 1 ..] else value, " \t");
+            const last = (if (last_comma(value)) |c| value[c + 1 ..] else value).trim_chars(" \t");
             head.chunked = text.eql_ignore_case_ascii(last, "chunked");
         } else if (text.eql_ignore_case_ascii(name, "connection")) {
             var it = value;
             while (it.len > 0) {
-                const comma = mem.index_of(it, ',');
-                const one = mem.trim(if (comma) |c| it[0..c] else it, " \t");
+                const comma = it.index_of_byte(',');
+                const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
                 if (text.eql_ignore_case_ascii(one, "close")) connection_close = true;
                 if (text.eql_ignore_case_ascii(one, "keep-alive")) connection_keep = true;
                 it = if (comma) |c| it[c + 1 ..] else "";

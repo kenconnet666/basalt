@@ -110,7 +110,7 @@ pub const Buffer = struct {
         var b = Buffer{ .a };
         errdefer b.deinit();
         try b.starts.push(a, 0);
-        if (mem.index_of(text_in, '\r') == null) {
+        if (text_in.index_of_byte('\r') == null) {
             b.rope = Rope.from_text(a, null, text_in);
             return b;
         }
@@ -152,7 +152,7 @@ pub const Buffer = struct {
             const v = c.text();
             var pos: usize = 0;
             while (pos < v.len) {
-                const nl = mem.index_of(v[pos..], '\n') orelse {
+                const nl = v[pos..].index_of_byte('\n') orelse {
                     try out.append_slice(a, v[pos..]);
                     break;
                 };
@@ -218,7 +218,7 @@ pub const Buffer = struct {
         defer normalized.deinit(a);
         var new_text = new_text_in;
         var ending = LineEnding.lf;
-        if (mem.index_of(new_text, '\r') != null) {
+        if (new_text.index_of_byte('\r') != null) {
             ending = try normalize_line_endings(a, new_text, &normalized);
             new_text = normalized.items;
         }

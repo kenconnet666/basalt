@@ -130,23 +130,24 @@ bool Checker::check_bodies() {
 void Checker::finish() {
     warn_imports();
     warn_docs();
-    warn_style();
+    removed_forms();
 }
 
-// 不是正写法的（syntax.md 第 24 节“写法总表”，S114，种类 .style）：只看写法、带改法的在这里；要类型的（.x = x、T{ … } 重写类型、
-// catch 自己的 noreturn）在查的时候报。普通文件里的 import x.*、comptime T: type
-void Checker::warn_style() {
+// 删掉的旧写法（syntax.md 第 24 节的弃用流程：报过一批 S114、全仓库改完以后删，S115）：普通文件里的 import x.*、comptime T: type。
+// 还是正写法以外、但没删的（S114）要类型才知道，在查的时候报：.x = x、T{ … } 重写类型、catch 自己的 noreturn、str.f(s)
+void Checker::removed_forms() {
     if (!mod_.src) return;
     const ModuleUnit &u = W.units[unit_];
     for (const Node *d : mod_.decls)
         if (auto *imp = dyn_cast<ImportDecl>(d); imp && imp->glob && !(u.is_index && imp->is_pub))
-            warn("S114", imp->path_span, "'import x.*' hides where names come from: name them ('import x.{a, b}'); only a folder's index.bsl re-exports with 'pub import x.*'");
+            D.error("S115", imp->path_span, "'import x.*' was removed outside a folder's index.bsl (it hid where names come from): name them, 'import x.{a, b}'; "
+                                            "index.bsl still re-exports with 'pub import x.*'");
     auto params = [&](llvm::ArrayRef<Param> ps) {
         for (const Param &p : ps) {
             if (!p.is_comptime || !is_type_kw(p.type)) continue;
             Span kw = text_before(p.span, "comptime");
-            if (Diag *dg = warn("S114", kw.file ? kw : p.span, "a type parameter is always known when compiling: write '" + p.name.str() + ": type'"); dg && kw.file)
-                dg->fixes.push_back({"drop 'comptime'", {{Span{kw.file, kw.begin, p.span.begin}, ""}}});
+            Diag &dg = D.error("S115", kw.file ? kw : p.span, "'comptime' on a type parameter was removed (a type is always known when compiling): write '" + p.name.str() + ": type'");
+            if (kw.file) dg.fixes.push_back({"drop 'comptime'", {{Span{kw.file, kw.begin, p.span.begin}, ""}}});
         }
     };
     for (const Node *d : mod_.decls)

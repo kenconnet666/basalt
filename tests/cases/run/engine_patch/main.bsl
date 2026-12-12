@@ -99,7 +99,7 @@ fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []
         pos = e.old_end;
     }
     try out.append_slice(a, old_text[pos..]);
-    return mem.eql(out.items, new_text);
+    return out.items == new_text;
 }
 
 test "随机组合和逐个应用的结果一致" {

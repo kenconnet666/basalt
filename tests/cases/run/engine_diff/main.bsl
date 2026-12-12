@@ -101,8 +101,8 @@ test "按行：改动集中在真正改了的行" {
     const p = try diff.edits(al, a, b, .histogram);
     defer mem.free(al, p);
     try #expect(p.len == 1);
-    try #expect(mem.eql(a[p[0].old_start..p[0].old_end], "    int x = 1;\n"));
-    try #expect(mem.eql(b[p[0].new_start..p[0].new_end], "    int x = 2;\n    int y = 3;\n"));
+    try #expect(a[p[0].old_start..p[0].old_end] == "    int x = 1;\n");
+    try #expect(b[p[0].new_start..p[0].new_end] == "    int x = 2;\n    int y = 3;\n");
     // 末行没有换行、一边是空的
     const e1 = try diff.edits(al, "", "abc", .histogram);
     defer mem.free(al, e1);

@@ -105,7 +105,7 @@ const Runner = struct {
         j.out = Captured.take();
         j.ok = status == 0 and err == 0;
         // 返回了错误：打错误名和错误返回追踪（追踪是按线程的，要在这个线程上打）；#expect 失败已经打过了
-        if (err != 0 and (status & panicked_bit) == 0 and !mem.eql(c.span(self.error_names[err]), "expect_failed")) {
+        if (err != 0 and (status & panicked_bit) == 0 and c.span(self.error_names[err]) != "expect_failed") {
             bs_capture_begin();
             _ = bs_report_error(err, self.error_names);
             j.report = Captured.take();
@@ -203,7 +203,7 @@ fn json_str(s: []const u8) void {
 fn selected(name: []const u8, filters: []const []const u8) bool {
     if (filters.len == 0) return true;
     for (filters) |f| {
-        if (mem.index_of_slice(name, f) != null) return true;
+        if (name.index_of(f) != null) return true;
     }
     return false;
 }
@@ -260,13 +260,13 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     defer filters.deinit(a);
     for (1 .. argc as usize) |i| { // 选项以 -- 开头，别的是名字片段
         const arg = c.span(argv[i]);
-        if (mem.eql(arg, "--format=json")) {
+        if (arg == "--format=json") {
             json = true;
-        } else if (mem.eql(arg, "--slow")) {
+        } else if (arg == "--slow") {
             slow = true;
-        } else if (mem.starts_with(arg, "--test-threads=")) {
+        } else if (arg.starts_with("--test-threads=")) {
             threads = fmt.parse_int(usize, arg["--test-threads=".len..], 10) catch 0;
-        } else if (!mem.starts_with(arg, "--")) {
+        } else if (!arg.starts_with("--")) {
             filters.push(a, arg).!;
         }
     }

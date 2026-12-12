@@ -53,7 +53,7 @@ fn input(a: mem.Allocator, n: usize) ![]u8 {
 fn expect_hex(got: []const u8, want: []const u8) !void {
     var buf: [512]u8 = undefined;
     const s = try fmt.buf_print(&buf, $"{got:x}");
-    try #expect(mem.eql(s, want));
+    try #expect(s == want);
 }
 
 test "blake3 的官方向量" {
@@ -108,8 +108,8 @@ test "分几次喂、任意长的输出、final 以后接着喂" {
 test "{s:x} 写字节的十六进制" {
     var buf: [64]u8 = undefined;
     const bytes = [4]u8{ 0x00, 0xab, 0x7f, 0x10 };
-    try #expect(mem.eql(try fmt.buf_print(&buf, $"{bytes:x}"), "00ab7f10"));
-    try #expect(mem.eql(try fmt.buf_print(&buf, $"{bytes:X}"), "00AB7F10"));
-    try #expect(mem.eql(try fmt.buf_print(&buf, $"[{bytes:>10x}]"), "[  00ab7f10]"));
-    try #expect(mem.eql(try fmt.buf_print(&buf, $"{bytes[0..2]:x}|{"hi":x}|{bytes:.1x}"), "00ab|6869|00"));
+    try #expect((try fmt.buf_print(&buf, $"{bytes:x}")) == "00ab7f10");
+    try #expect((try fmt.buf_print(&buf, $"{bytes:X}")) == "00AB7F10");
+    try #expect((try fmt.buf_print(&buf, $"[{bytes:>10x}]")) == "[  00ab7f10]");
+    try #expect((try fmt.buf_print(&buf, $"{bytes[0..2]:x}|{"hi":x}|{bytes:.1x}")) == "00ab|6869|00");
 }

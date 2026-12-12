@@ -58,9 +58,9 @@ pub const RootStore = struct {
         var added: usize = 0;
         var buf: List(u8) = .{};
         defer buf.deinit(self.a);
-        while (mem.index_of_slice(rest, begin)) |b| {
+        while (rest.index_of(begin)) |b| {
             const body_start = b + begin.len;
-            const e = mem.index_of_slice(rest[body_start..], end) orelse break;
+            const e = rest[body_start..].index_of(end) orelse break;
             const body = rest[body_start .. body_start + e];
             rest = rest[body_start + e + end.len ..];
             try buf.ensure_capacity(self.a, base64.max_decoded_len(body.len));

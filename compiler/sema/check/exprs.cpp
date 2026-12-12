@@ -677,6 +677,33 @@ hir::Expr *Checker::slice(const SliceExpr *n) {
     return with_pre(pre, P.make<hir::SliceOf>(result, n->span, base, lo, hi));
 }
 
+// seq.items(xs).filter(…).map(…).collect(a) 这样只有 filter / map、收尾是查询的 into 也有的（collect、count、sum……）链：
+// 写成查询（S114，syntax.md 第 24 节：遍历以查询写法为主，seq 留给查询写不了的 zip、take_while、enumerate……）。只看写法，不给改法
+// （lambda 的参数名要换成查询的变量名，留给人改）
+void Checker::seq_chain_style(const Call *n, const Field *f) {
+    static const std::pair<StringRef, StringRef> ends[] = {{"collect", "into list(a)"}, {"count", "into count"}, {"sum", "into sum"}, {"min", "into min"},
+                                                           {"max", "into max"}, {"first", "into first"}, {"last", "into last"}, {"any", "into any"},
+                                                           {"all", "into all"}, {"find", "into first"}};
+    StringRef into;
+    for (auto &[name, q] : ends)
+        if (f->name == name) into = q;
+    if (into.empty()) return;
+    const Node *at = f->base;
+    while (auto *c = dyn_cast<Call>(at)) { // 往里走过 .filter(…) / .map(…)，到 seq.items(…) 这样的头
+        auto *cf = dyn_cast<Field>(c->callee);
+        if (!cf) return;
+        if (cf->name == "filter" || cf->name == "map") {
+            at = cf->base;
+            continue;
+        }
+        if (cf->name != "items" && cf->name != "range" && cf->name != "of") return;
+        Symbol *m = module_named(cf->base);
+        if (!m || m->unit == kNoUnit || W.units[m->unit].prefix != "std.core.collections.seq") return;
+        style(n->span, "this chain is a query: 'from x in xs where … select … " + into.str() + "' (seq is for what a query can't say: zip, take_while, enumerate …)");
+        return;
+    }
+}
+
 // str.trim(s)、slice.contains(xs, x)：内建类型的方法的模块里、第一个参数是切片的函数写成方法（S114，syntax.md 第 24 节的写法总表）：
 // s.trim()、xs.contains(x)；改法把第一个实参挪到前面（不是后缀写法的加括号），别的实参照原样
 void Checker::method_form_style(const Symbol &s, const Call *n) {
@@ -814,6 +841,7 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
                 return error_expr(n->span);
             }
         } else {
+            seq_chain_style(n, f);
             // x.method(…)：第一个参数是 self，要指针时自动取地址
             hir::Expr *base = field_base(f);
             Type *bt = base->type;

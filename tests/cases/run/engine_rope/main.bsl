@@ -192,7 +192,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     try #expect(r.check());
     const all = r.to_string(a);
     defer mem.free(a, all);
-    try #expect(mem.eql(all, ref.items));
+    try #expect(all == ref.items);
     try check_all_positions(&r, ref.items);
     // 删光再打字
     r.erase(a, 0, r.size());
@@ -266,7 +266,7 @@ test "slice、append、按行和按块遍历" {
         try #expect(s.equals(text[lo..hi]));
         const got = r.text(a, lo, hi);
         defer mem.free(a, got);
-        try #expect(mem.eql(got, text[lo..hi]));
+        try #expect(got == text[lo..hi]);
     }
     // 拼回去
     const mid = r.clip_offset(1000, .left);
@@ -285,7 +285,7 @@ test "slice、append、按行和按块遍历" {
     while (lines.next(a)) |l| : (row += 1) {
         var e = start;
         while (e < text.len and text[e] != '\n') e += 1;
-        try #expect(mem.eql(l, text[start..e]));
+        try #expect(l == text[start..e]);
         try #expect(lines.last_row() == row);
         start = e + 1;
     }
@@ -294,7 +294,7 @@ test "slice、append、按行和按块遍历" {
     defer from3.deinit(a);
     const l3 = from3.next(a) orelse return error.no_line;
     const s3 = r.line_start(3);
-    try #expect(mem.eql(l3, text[s3..r.line_end(3)]));
+    try #expect(l3 == text[s3..r.line_end(3)]);
     try #expect(from3.last_row() == 3);
     // 按块：正着拼回原文、倒着走回开头；read 给 tree-sitter 用
     var forward: List(u8) = .{};
@@ -302,7 +302,7 @@ test "slice、append、按行和按块遍历" {
     var cs = r.chunks(0);
     defer cs.deinit(a);
     while (cs.valid()) : (cs.next()) try forward.append_slice(a, cs.text());
-    try #expect(mem.eql(forward.items, text));
+    try #expect(forward.items == text);
     var back = r.chunks(r.size());
     defer back.deinit(a);
     var pieces: usize = 0;
@@ -319,9 +319,9 @@ test "slice、append、按行和按块遍历" {
         try read_all.append_slice(a, v);
         o += v.len;
     }
-    try #expect(mem.eql(read_all.items, text));
+    try #expect(read_all.items == text);
     try #expect(reader.read(r.size()).len == 0);
-    try #expect(mem.eql(reader.read(37), text[37..reader.end()]));
+    try #expect(reader.read(37) == text[37..reader.end()]);
 }
 
 test "大文本按格点并行建块，块都在 56～128 字节" {

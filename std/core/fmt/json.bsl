@@ -270,7 +270,7 @@ pub const Parser = struct {
             if (d == '/') {
                 while (self.i < self.s.len and self.s[self.i] != '\n') self.i += 1;
             } else if (d == '*') {
-                const end = mem.index_of_slice(self.s[self.i + 2 ..], "*/") orelse {
+                const end = self.s[self.i + 2 ..].index_of("*/") orelse {
                     self.i = self.s.len;
                     return;
                 };

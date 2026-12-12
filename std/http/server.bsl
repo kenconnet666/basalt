@@ -225,8 +225,8 @@ pub const Request = struct {
 fn has_token(value: []const u8, token: []const u8) bool {
     var it = value;
     while (it.len > 0) {
-        const comma = mem.index_of(it, ',');
-        const one = mem.trim(if (comma) |c| it[0..c] else it, " \t");
+        const comma = it.index_of_byte(',');
+        const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
         if (text.eql_ignore_case_ascii(one, token)) return true;
         it = if (comma) |c| it[c + 1 ..] else "";
     }
@@ -242,7 +242,7 @@ fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     var rest = s;
-    while (mem.index_of_slice(rest, "Date: ")) |i| {
+    while (rest.index_of("Date: ")) |i| {
         try out.append_slice(a, rest[0 .. i + 6]);
         try out.append_slice(a, "-");
         rest = rest[i + 6 + 29 ..];
@@ -298,7 +298,7 @@ test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完�
     try #expect(bad == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     const v2 = try serve(a, "GET / HTTP/2.0\r\n\r\n");
     defer mem.free(a, v2);
-    try #expect(mem.starts_with(v2, "HTTP/1.1 505 "));
+    try #expect(v2.starts_with("HTTP/1.1 505 "));
     var big: List(u8) = .{};
     defer big.deinit(a);
     try big.append_slice(a, "GET / HTTP/1.1\r\nX: ");
@@ -306,11 +306,11 @@ test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完�
     try big.append_slice(a, "\r\n\r\n");
     const huge = try serve(a, big.items);
     defer mem.free(a, huge);
-    try #expect(mem.starts_with(huge, "HTTP/1.1 431 "));
+    try #expect(huge.starts_with("HTTP/1.1 431 "));
     const old = try serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n");
     defer mem.free(a, old);
     try #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ");
     const cont = try serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     defer mem.free(a, cont);
-    try #expect(mem.starts_with(cont, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and mem.ends_with(cont, "PUT /p ok"));
+    try #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok"));
 }

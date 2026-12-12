@@ -314,13 +314,13 @@ fn days_from_civil(y0: i64, m: i64, d: i64) i64 {
 
 // DNS 名字比较（不分大小写，结尾的点不算）；*. 开头的只配一段、不配顶级域（*.com）
 fn dns_match(pattern_in: []const u8, host_in: []const u8) bool {
-    const pattern = if (mem.ends_with(pattern_in, ".")) pattern_in[0 .. pattern_in.len - 1] else pattern_in;
-    const host = if (mem.ends_with(host_in, ".")) host_in[0 .. host_in.len - 1] else host_in;
+    const pattern = if (pattern_in.ends_with(".")) pattern_in[0 .. pattern_in.len - 1] else pattern_in;
+    const host = if (host_in.ends_with(".")) host_in[0 .. host_in.len - 1] else host_in;
     if (pattern.len == 0 or host.len == 0) return false;
-    if (mem.starts_with(pattern, "*.")) {
+    if (pattern.starts_with("*.")) {
         const suffix = pattern[1..]; // .example.com
-        if (mem.index_of(suffix[1..], '.') == null) return false;
-        const dot = mem.index_of(host, '.') orelse return false;
+        if (suffix[1..].index_of_byte('.') == null) return false;
+        const dot = host.index_of_byte('.') orelse return false;
         if (dot == 0) return false;
         return eql_ascii_nocase(host[dot..], suffix);
     }
@@ -339,7 +339,7 @@ fn eql_ascii_nocase(a: []const u8, b: []const u8) bool {
 
 // "1.2.3.4" → 4 个字节；"::1" 这样的 IPv6 → 16 个字节；不是 IP 是 0
 fn parse_ip(s: []const u8, out: *[16]u8) usize {
-    if (mem.index_of(s, ':') != null) {
+    if (s.index_of_byte(':') != null) {
         var tmp: [64]u8 = undefined;
         if (s.len + 4 > tmp.len) return 0;
         tmp[0] = '[';

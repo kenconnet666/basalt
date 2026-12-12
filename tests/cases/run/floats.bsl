@@ -9,7 +9,6 @@
 // #output: 5 passed, 0 failed
 import std.core.fmt;
 import std.core.io;
-import std.core.mem;
 
 fn f64_bits(b: u64) f64 {
     return #bit_cast(f64, b);
@@ -20,8 +19,8 @@ fn f32_bits(b: u32) f32 {
 }
 
 fn expect_text(got: []const u8, want: []const u8) !void {
-    if (!mem.eql(got, want)) io.println($"got {got}, want {want}");
-    try #expect(mem.eql(got, want));
+    if (got != want) io.println($"got {got}, want {want}");
+    try #expect(got == want);
 }
 
 fn expect_f64(v: f64, want: []const u8) !void {

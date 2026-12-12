@@ -25,7 +25,7 @@ test "放了就没事" {
     try #expect(buf[3] == 7);
     const copy = try mem.dupe(a, u8, "basalt");
     defer mem.free(a, copy);
-    try #expect(mem.eql(copy, "basalt"));
+    try #expect(copy == "basalt");
     const p = try mem.create(a, Point);
     defer mem.destroy(a, p);
     p.* = .{ .x = 1, .y = 2 };
@@ -43,7 +43,7 @@ test "忘了放" {
 }
 
 test "按字节的" {
-    try #expect(mem.index_of("basalt", 'a').? == 1);
+    try #expect("basalt".index_of_byte('a').? == 1);
     try #expect(mem.align_forward(13, 8) == 16);
 }
 

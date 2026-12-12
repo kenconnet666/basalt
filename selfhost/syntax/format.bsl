@@ -158,7 +158,7 @@ const Formatter = struct {
         for (m.decls) |d| try ast.walk(self.a, d, &nodes);
         for (nodes.items) |n| self.mark(n);
         self.operator_names();
-        var from: u32 = if (mem.starts_with(self.text, "\xEF\xBB\xBF")) 3 else 0; // BOM 不要
+        var from: u32 = if (self.text.starts_with("\xEF\xBB\xBF")) 3 else 0; // BOM 不要
         var i: usize = 0;
         while (i < self.t.len) : (i += 1) {
             const fresh = try self.emit_gap(from, i);
@@ -539,7 +539,7 @@ const Formatter = struct {
     // 写在最左边的正文不往左挪），各行去掉行尾空白
     fn comment(self: *Formatter, begin: u32, end: u32) mem.Error!void {
         const body = self.text[begin..end];
-        if (mem.index_of(body, '\n') == null) {
+        if (body.index_of_byte('\n') == null) {
             try self.out.append_slice(self.a, trim_right(body));
             return;
         }
@@ -743,7 +743,7 @@ test "自举的格式化：仓库里的每个 .bsl（整个、截在三分之一
     var bad: u32 = 0;
     for (files.items) |f| {
         const text = try io.read_file(io.blocking(), al, f);
-        if (mem.index_of(text, 0) != null) continue; // C 接口按 NUL 结尾的字符串收
+        if (text.index_of_byte(0) != null) continue; // C 接口按 NUL 结尾的字符串收
         if (!(try same_format(al, &cc, f, text))) bad += 1;
         if (!(try same_format(al, &cc, f, text[0 .. text.len / 3]))) bad += 1;
     }

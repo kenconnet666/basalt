@@ -13,7 +13,6 @@
 import std.core.io;
 import std.core.thread;
 import std.core.time;
-import std.core.mem;
 
 var count: u32 = 0;
 var reloads: u32 = 0;
@@ -30,7 +29,7 @@ pub fn on_reload() void {
 // 等 greeting 变成 want（每 0.05 秒看一次，至多一分钟）
 fn wait_for(want: []const u8) void {
     var i: u32 = 0;
-    while (i < 1200 and !mem.eql(greeting(), want)) : (i += 1) {
+    while (i < 1200 and greeting() != want) : (i += 1) {
         count += 1;
         thread.sleep(time.Duration.from_ms(50));
     }

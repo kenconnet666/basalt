@@ -23,7 +23,7 @@ test "buffered writer" {
     try #expect(sink.written().len == 0); // 还在缓冲里
     try w.print($"-{"0123456789"}-");
     try bw.flush();
-    try #expect(mem.eql(sink.written(), "abc12-0123456789-"));
+    try #expect(sink.written() == "abc12-0123456789-");
 }
 
 test "buffered reader lines" {
@@ -31,10 +31,10 @@ test "buffered reader lines" {
     var buf: [4]u8 = undefined;
     var br = io.BufferedReader.init(src.reader(), &buf);
     var line: [16]u8 = undefined;
-    try #expect(mem.eql((try br.read_line(&line)).?, "one"));
-    try #expect(mem.eql((try br.read_line(&line)).?, "two"));
+    try #expect((try br.read_line(&line)).? == "one");
+    try #expect((try br.read_line(&line)).? == "two");
     try #expect((try br.read_line(&line)).?.len == 0);
-    try #expect(mem.eql((try br.read_line(&line)).?, "last"));
+    try #expect((try br.read_line(&line)).? == "last");
     try #expect((try br.read_line(&line)) == null);
     var tiny: [2]u8 = undefined;
     var src2 = io.BytesReader.init("toolong\n");
@@ -47,20 +47,20 @@ test "read exact" {
     const r = src.reader();
     var four: [4]u8 = undefined;
     try r.read_exact(&four);
-    try #expect(mem.eql(&four, "hell"));
+    try #expect((&four) == "hell");
     try #expect_error(error.end_of_stream, r.read_exact(&four));
 }
 
 test "buf_print and alloc_print" {
     var buf: [32]u8 = undefined;
     const s = try fmt.buf_print(&buf, $"{3}+{4}={3 + 4}");
-    try #expect(mem.eql(s, "3+4=7"));
+    try #expect(s == "3+4=7");
     var tiny: [3]u8 = undefined;
     try #expect_error(error.no_space, fmt.buf_print(&tiny, $"{12345}"));
     const a = testing.allocator();
     const name = try fmt.alloc_print(a, $"frame_{7:03}.png");
     defer mem.free(a, name);
-    try #expect(mem.eql(name, "frame_007.png"));
+    try #expect(name == "frame_007.png");
 }
 
 test "parse_int" {

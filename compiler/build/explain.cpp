@@ -158,9 +158,11 @@ const Explain kExplains[] = {
              "    .{ .x = x }            ->  .{ .x }\n"
              "    var p: P = P{ .x }     ->  var p: P = .{ .x }\n"
              "    f() catch oom()        ->  f().!          (a noreturn helper of your own)\n"
-             "    comptime T: type       ->  T: type\n"
-             "    import x.*             ->  import x.{a, b} (only index.bsl re-exports with 'pub import x.*')\n\n"
+             "    a.trim()  instead of   str.trim(a)     (std's functions on slices and strings are written as methods)\n\n"
              "To keep a spot as it is, write @allow(.style) in front of it.\n"},
+    {"S115", "Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).\n\n"
+             "    comptime T: type       ->  T: type          (a type parameter is always known when compiling)\n"
+             "    import x.*             ->  import x.{a, b}  (in a folder's index.bsl, 'pub import x.*' still re-exports)\n"},
     {"S031", "Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).\n"
              "Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an\n"
              "interface value made from '&x', a lambda that uses local variables); storing them in a global or through a pointer\n"

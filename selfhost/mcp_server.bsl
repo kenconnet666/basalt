@@ -518,7 +518,7 @@ fn name_at(text: []const u8, line: i64, name: []const u8, column: ?i64) ?At {
     var best: ?usize = null;
     var i: usize = 0;
     while (i + name.len <= l.len) : (i += 1) {
-        if (!mem.eql(l[i .. i + name.len], name)) continue;
+        if (l[i .. i + name.len] != name) continue;
         const whole = (i == 0 or !ident(l[i - 1])) and (i + name.len == l.len or !ident(l[i + name.len]));
         if (!whole) continue;
         const col = column orelse {
@@ -681,7 +681,7 @@ const Seen = struct {
 fn text_has(s: []const u8, part: []const u8) bool {
     if (part.len > s.len) return false;
     for (0 .. s.len - part.len + 1) |i| {
-        if (mem.eql(s[i .. i + part.len], part)) return true;
+        if (s[i .. i + part.len] == part) return true;
     }
     return false;
 }

@@ -413,7 +413,7 @@ fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) voi
         req.reply(json.Raw{ .text = "[]" }) catch {};
         return;
     };
-    if (mem.eql(out, doc.text.bytes)) {
+    if (out == doc.text.bytes) {
         req.reply(json.Raw{ .text = "[]" }) catch {};
         return;
     }
@@ -951,7 +951,7 @@ const Staged = struct {
 fn text_has(s: []const u8, part: []const u8) bool {
     if (part.len > s.len) return false;
     for (0 .. s.len - part.len + 1) |i| {
-        if (mem.eql(s[i .. i + part.len], part)) return true;
+        if (s[i .. i + part.len] == part) return true;
     }
     return false;
 }

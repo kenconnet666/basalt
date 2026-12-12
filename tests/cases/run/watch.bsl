@@ -58,17 +58,17 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
     try g.spawn(writer, .{ fs, dir, &seen });
     while (true) {
         const c = try w.next(fs);
-        if (c.kind == .created and mem.eql(c.path, "done.txt")) break;
-        if (c.kind == .created and mem.eql(c.path, "a.txt")) seen.created_a = true;
-        if (c.kind == .modified and (mem.eql(c.path, "a.txt") or mem.eql(c.path, "b.txt"))) seen.modified = true;
-        if (c.kind == .renamed_from and mem.eql(c.path, "a.txt")) seen.renamed_from_a = true;
-        if (c.kind == .renamed_to and mem.eql(c.path, "b.txt")) seen.renamed_to_b = true;
-        if (c.kind == .created and mem.eql(c.path, "sub")) {
+        if (c.kind == .created and c.path == "done.txt") break;
+        if (c.kind == .created and c.path == "a.txt") seen.created_a = true;
+        if (c.kind == .modified and (c.path == "a.txt" or c.path == "b.txt")) seen.modified = true;
+        if (c.kind == .renamed_from and c.path == "a.txt") seen.renamed_from_a = true;
+        if (c.kind == .renamed_to and c.path == "b.txt") seen.renamed_to_b = true;
+        if (c.kind == .created and c.path == "sub") {
             seen.created_sub = true;
             seen.sub_ready.set(fs);
         }
-        if (c.kind == .created and mem.eql(c.path, "sub/c.txt")) seen.created_c = true;
-        if (c.kind == .deleted and mem.eql(c.path, "b.txt")) seen.deleted_b = true;
+        if (c.kind == .created and c.path == "sub/c.txt") seen.created_c = true;
+        if (c.kind == .deleted and c.path == "b.txt") seen.deleted_b = true;
     }
     g.wait();
     try #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b);

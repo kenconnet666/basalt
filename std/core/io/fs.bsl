@@ -891,7 +891,7 @@ pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
             const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
             if (n > 1) {
                 const s = name[0 .. (n - 1) as usize];
-                if (!mem.eql(s, ".") and !mem.eql(s, "..")) {
+                if (s != "." and s != "..") {
                     const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
                     out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
                         mem.free(a, copy);
@@ -910,7 +910,7 @@ pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
             var n: usize = 0;
             while (e.name[n] != 0) n += 1;
             const s = e.name[0..n];
-            if (mem.eql(s, ".") or mem.eql(s, "..")) continue;
+            if (s == "." or s == "..") continue;
             const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
             out.push(a, .{ .name = copy, .is_dir = e.kind == 4 }) catch { // DT_DIR
                 mem.free(a, copy);

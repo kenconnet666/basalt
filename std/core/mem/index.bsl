@@ -131,11 +131,6 @@ pub fn copy_backwards(dest: []$T, src: []const T) void {
     }
 }
 
-// 两段字节一样
-pub fn eql(a: []const u8, b: []const u8) bool {
-    return a == b;
-}
-
 // 按字节比（字典序）：a 排在 b 前面（查询写法的 orderby 比字符串用它）
 pub fn less(a: []const u8, b: []const u8) bool {
     const n = if (a.len < b.len) a.len else b.len;
@@ -158,60 +153,7 @@ pub fn set(dest: []u8, value: u8) void {
     for (0..dest.len) |i| dest[i] = value;
 }
 
-// 第一个 c 的下标
-pub fn index_of(s: []const u8, c: u8) ?usize {
-    for (s, 0..) |b, i| {
-        if (b == c) return i;
-    }
-    return null;
-}
-
-// s 以 prefix 开头
-pub fn starts_with(s: []const u8, prefix: []const u8) bool {
-    return s.len >= prefix.len and s[0..prefix.len] == prefix;
-}
-
-// s 以 suffix 结尾
-pub fn ends_with(s: []const u8, suffix: []const u8) bool {
-    return s.len >= suffix.len and s[s.len - suffix.len ..] == suffix;
-}
-
-// 第一个 needle 的下标（needle 是空的给 0）：先找第一个字节再比整段
-pub fn index_of_slice(s: []const u8, needle: []const u8) ?usize {
-    if (needle.len == 0) return 0;
-    if (needle.len > s.len) return null;
-    const last = s.len - needle.len;
-    var i: usize = 0;
-    while (i <= last) {
-        i += index_of(s[i .. last + 1], needle[0]) orelse return null;
-        if (s[i .. i + needle.len] == needle) return i;
-        i += 1;
-    }
-    return null;
-}
-
-// 两头去掉 chars 里有的字节
-pub fn trim(s: []const u8, chars: []const u8) []const u8 {
-    var b: usize = 0;
-    var e = s.len;
-    while (b < e and index_of(chars, s[b]) != null) b += 1;
-    while (e > b and index_of(chars, s[e - 1]) != null) e -= 1;
-    return s[b..e];
-}
-
 // 把 n 往上取到 align 的整数倍（align 是 2 的幂）
 pub fn align_forward(n: usize, align: usize) usize {
     return (n + align - 1) & ~(align - 1);
-}
-
-test "mem：starts_with、ends_with、index_of_slice、trim" {
-    try #expect(starts_with("Content-Length", "Content"));
-    try #expect(!starts_with("Con", "Content"));
-    try #expect(ends_with("a.tar.gz", ".gz") and !ends_with("gz", ".gz"));
-    try #expect(index_of_slice("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").? == 14);
-    try #expect(index_of_slice("aaab", "ab").? == 2);
-    try #expect(index_of_slice("abc", "").? == 0);
-    try #expect(index_of_slice("abc", "abcd") == null and index_of_slice("abc", "x") == null);
-    try #expect(trim("  x y \t", " \t") == "x y");
-    try #expect(trim(" \t ", " \t") == "");
 }

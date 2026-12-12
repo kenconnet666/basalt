@@ -158,7 +158,7 @@ fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
     var s = Symbol{ .name = v.name, .kind = if (v.is_ctor) .ctor else if (is_type) .type else .global, .decl = n, .is_pub = v.is_pub };
     if (v.is_ctor) s.state = .done; // 模板：用到时按实参展开
     const type_name = is_type or v.is_ctor or (v.is_const and v.ty == null and looks_like_type(c, v.value));
-    const c_name = type_name and mem.starts_with(v.name, "c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
+    const c_name = type_name and v.name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
     if (!v.is_extern and !c_name) check_name(c, v.name, c.at(v.name_span), if (type_name) "type" else if (v.is_const) "constant" else "variable", type_name);
     add_symbol(c, false, v.name, c.at(v.name_span), s);
 }
@@ -463,7 +463,7 @@ fn sema_entries(a: mem.Allocator, root: []const u8) ![][]const u8 {
         if (e.name[0] == '_') continue;
         if (e.is_dir) {
             try out.push(a, load.path_join(a, full, "main.bsl"));
-        } else if (mem.ends_with(e.name, ".bsl")) {
+        } else if (e.name.ends_with(".bsl")) {
             try out.push(a, full);
         }
     }

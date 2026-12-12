@@ -34,8 +34,8 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
     var out = try io.process.run(fs, a, .{ .argv = &argv });
     defer out.deinit(a);
-    try #expect(mem.eql(trim(out.stdout), "hello"));
-    try #expect(mem.eql(trim(out.stderr), "oops"));
+    try #expect(trim(out.stdout) == "hello");
+    try #expect(trim(out.stderr) == "oops");
     try #expect(out.code == 3);
 
     // 输出很多：两个管道一起读，不会卡住
@@ -71,14 +71,14 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     }
     fs.close(child.stdout.?);
     try #expect(child.wait(fs) == 0);
-    try #expect(mem.eql(trim(buf[0..got]), "piped text"));
+    try #expect(trim(buf[0..got]) == "piped text");
 
     // cwd：在指定的目录里跑
     const dir = if (builtin.os == .windows) "C:\\Windows" else "/tmp";
     var pwd = shell("cd", "pwd");
     var here = try io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir });
     defer here.deinit(a);
-    try #expect(mem.eql(trim(here.stdout), dir));
+    try #expect(trim(here.stdout) == dir);
 
     // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
     var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
@@ -123,7 +123,7 @@ test "环境变量、程序自己的路径" {
     // 这个程序自己的全路径（找放在旁边的库、配置用）
     const self = (try io.process.exe_path(a)) orelse return error.no_exe_path;
     defer mem.free(a, self);
-    const sep = mem.index_of(self, '/') != null or mem.index_of(self, '\\') != null;
+    const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
     try #expect(self.len > 0 and sep);
     var blk = io.blocking();
     const st = try blk.stat(self);

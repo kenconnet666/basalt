@@ -196,7 +196,7 @@ pub fn file_key(a: mem.Allocator, p: []const u8) []const u8 {
 
 // key 在不在文件夹 dir 里（两个都是 file_key 规整过的）
 fn inside(key: []const u8, dir: []const u8) bool {
-    if (!mem.starts_with(key, dir)) return false;
+    if (!key.starts_with(dir)) return false;
     if (key.len == dir.len) return true;
     return is_sep(key[dir.len]) or (dir.len > 0 and is_sep(dir[dir.len - 1]));
 }
@@ -330,7 +330,7 @@ fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
 // 哈希 → 仓库里的目录；哈希的样子不对是空串
 fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
     const prefix = "sha256-";
-    if (!mem.starts_with(hash, prefix) or hash.len != prefix.len + 64) return "";
+    if (!hash.starts_with(prefix) or hash.len != prefix.len + 64) return "";
     for (hash[prefix.len..]) |c| {
         if (!(is_digit(c) or (c >= 'a' and c <= 'f'))) return "";
     }

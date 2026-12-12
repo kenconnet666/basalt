@@ -258,9 +258,9 @@ pub const Documents = struct {
 // file:///C:/x/y.bsl → C:/x/y.bsl（%xx 解开）；Linux 的 file:///home/x → /home/x
 pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
     var rest = uri;
-    if (rest.len >= 7 and mem.eql(rest[0..7], "file://")) rest = rest[7..];
+    if (rest.len >= 7 and rest[0..7] == "file://") rest = rest[7..];
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
-    if (builtin.os == .windows and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and mem.eql(rest[2..5], "%3A")))) rest = rest[1..];
+    if (builtin.os == .windows and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A"))) rest = rest[1..];
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     var i: usize = 0;

@@ -306,13 +306,13 @@ fn be32(d: []const u8, at: usize) u32 {
 
 // 解析 TZif：第 2 版起跳过 32 位的那段、读 64 位的，再读尾部的 POSIX TZ 规则
 pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
-    if (d.len < 44 or !mem.eql(d[0..4], "TZif")) return error.bad_data;
+    if (d.len < 44 or d[0..4] != "TZif") return error.bad_data;
     var at: usize = 0;
     var size: usize = 4; // 时刻几个字节
     if (d[4] >= '2') { // 跳过第 1 版的那段
         const n1 = tzif_body_len(d, 0, 4) orelse return error.bad_data;
         at = 44 + n1;
-        if (d.len < at + 44 or !mem.eql(d[at .. at + 4], "TZif")) return error.bad_data;
+        if (d.len < at + 44 or d[at .. at + 4] != "TZif") return error.bad_data;
         size = 8;
     }
     const body = tzif_body_len(d, at, size) orelse return error.bad_data;

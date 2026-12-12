@@ -520,7 +520,7 @@ pub const Rope = struct {
         var c = self.tree.first();
         while (c.valid()) : (c.next()) {
             const v = c.item().view();
-            if (!mem.eql(s[pos .. pos + v.len], v)) return false;
+            if (s[pos .. pos + v.len] != v) return false;
             pos += v.len;
         }
         return true;
@@ -538,7 +538,7 @@ pub const Rope = struct {
             const va = ca.item().view()[ia..];
             const vb = cb.item().view()[ib..];
             const n = #min(va.len, vb.len);
-            if (!mem.eql(va[0..n], vb[0..n])) return false;
+            if (va[0..n] != vb[0..n]) return false;
             ia += n;
             ib += n;
             if (ia == ca.item().len) {

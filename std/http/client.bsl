@@ -36,27 +36,27 @@ pub const Url = struct {
 
 // scheme://[用户@]主机[:端口][/路径][?查询][#片段]；端口默认 http 80、https 443
 pub fn parse_url(s: []const u8) Error!Url {
-    const sep = mem.index_of_slice(s, "://") orelse return error.bad_url;
+    const sep = s.index_of("://") orelse return error.bad_url;
     const scheme = s[0..sep];
     if (scheme.len == 0) return error.bad_url;
     var rest = s[sep + 3 ..];
-    if (mem.index_of(rest, '#')) |h| rest = rest[0..h];
+    if (rest.index_of_byte('#')) |h| rest = rest[0..h];
     const path_at = index_of_any(rest, "/?") orelse rest.len;
     var authority = rest[0..path_at];
     var target = rest[path_at..];
     if (target.len == 0) target = "/";
-    if (mem.index_of(authority, '@')) |at| authority = authority[at + 1 ..];
+    if (authority.index_of_byte('@')) |at| authority = authority[at + 1 ..];
     var url = Url{ .scheme, .host = authority, .port = 0, .target };
     var port_text: []const u8 = "";
     if (authority.len > 0 and authority[0] == '[') {
-        const close = mem.index_of(authority, ']') orelse return error.bad_url;
+        const close = authority.index_of_byte(']') orelse return error.bad_url;
         url.host = authority[1..close];
         url.ipv6 = true;
         if (close + 1 < authority.len) {
             if (authority[close + 1] != ':') return error.bad_url;
             port_text = authority[close + 2 ..];
         }
-    } else if (mem.index_of(authority, ':')) |colon| {
+    } else if (authority.index_of_byte(':')) |colon| {
         url.host = authority[0..colon];
         port_text = authority[colon + 1 ..];
     }
@@ -77,7 +77,7 @@ pub fn parse_url(s: []const u8) Error!Url {
 
 fn index_of_any(s: []const u8, chars: []const u8) ?usize {
     for (s, 0..) |c, i| {
-        if (mem.index_of(chars, c) != null) return i;
+        if (chars.index_of_byte(c) != null) return i;
     }
     return null;
 }
@@ -353,8 +353,8 @@ fn release_response(p: *anyopaque) void {
 fn has_token(value: []const u8, token: []const u8) bool {
     var it = value;
     while (it.len > 0) {
-        const comma = mem.index_of(it, ',');
-        const one = mem.trim(if (comma) |c| it[0..c] else it, " \t");
+        const comma = it.index_of_byte(',');
+        const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
         if (text.eql_ignore_case_ascii(one, token)) return true;
         it = if (comma) |c| it[c + 1 ..] else "";
     }
@@ -370,7 +370,7 @@ fn has(headers: []const Header, name: []const u8) bool {
 
 // 重定向的 Location 拼成完整的 URL：绝对的照用，/ 开头的换掉路径，别的接在当前路径的目录后面
 fn resolve(buf: *[2048]u8, base: Url, loc: []const u8) Error![]const u8 {
-    if (mem.index_of_slice(loc, "://") != null) return loc;
+    if (loc.index_of("://") != null) return loc;
     var w = io.FixedWriter.init(buf);
     const ww = w.writer();
     const ipv6_open = if (base.ipv6) "[" else "";
