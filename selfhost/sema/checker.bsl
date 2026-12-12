@@ -141,7 +141,9 @@ pub const Checker = struct {
     ct_decls: List(*ast.Node) = .{}, // 顶层的 comptime { … }
     test_decls: List(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
     quiet_warnings: bool = false,
-    todo: bool = false, // 碰到了还没移植的写法（编译期求值、类型函数……）：对照的测试跳过这个模块
+    todo: bool = false, // 声明里碰到了还没移植的写法（编译期求值、类型函数……）：对照的测试跳过这个模块
+    bodies: List(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
+    next_body: usize = 0,
     instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
     exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）
@@ -192,6 +194,8 @@ pub const World = struct {
     functions: List(*hir.Function) = .{}, // 要生成的函数（定了签名的）
     globals: List(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
+    errors: u32 = 0, // 报了几个错误（警告不算）
+    skipped: List(Span) = .{}, // 还没移植、没查的地方（全局变量的初值、默认值、声明的属性……）：自举的对照不看这里的诊断和期望
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
     pub fn setup(self: *World) void {
@@ -205,12 +209,36 @@ pub const World = struct {
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
+        if (severity == .error_) self.errors += 1;
         self.diags.push(self.a, .{ .severity, .code, .span, .message }).!;
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
         if (self.diags.items.len == 0) return;
         self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span, .message }).!;
+    }
+
+    // 查完：警告按它所在的包调（同 C++ 的驱动，build.md 第 4.5 节）——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
+    pub fn adjust_warnings(self: *World) void {
+        var kept: List(Diag) = .{};
+        for (self.diags.items) |d| {
+            var x = d;
+            if (d.severity == .warning or d.severity == .hint) {
+                if (d.span.unit != no_unit) {
+                    const p = &self.prog.packages.items[self.prog.units.items[d.span.unit].package];
+                    if (p.external) continue;
+                    if (warning_kind(d.code)) |k| {
+                        if (p.warn[k] == 2) continue;
+                        if (p.warn[k] == 1) {
+                            x.severity = .error_;
+                            self.errors += 1;
+                        }
+                    }
+                }
+            }
+            kept.push(self.a, x).!;
+        }
+        self.diags = kept;
     }
 
     // 这条警告在不在哪个 @allow 管的范围里

@@ -1,0 +1,283 @@
+//*
+检查的用例对照（第十三批“自举”的 ③）：用 basalt 写的检查器查 tests/cases 的用例，诊断和用例里写的期望（`// #error(S007): 说法里的一段`）比，
+比法同 C++ 的 test-cases（compiler/build/cases.cpp 的 match_diags）：每条诊断要对上一条期望、每条期望要有诊断，位置按行。
+用户 2026-12-12 定重写不必逐行照 C++，所以检查器的验收是用例、不是 C++ 的转储（plan.md 的“自举”一行）。
+
+检查器还在一块块移植：还没移植的地方——碰到了没移植的写法的函数、模块，记下来的初值 / 默认值 / 属性，模板（泛型函数、类型构造器）、
+测试块和 comptime 块，还没移植的检查的诊断编号——那里的诊断和期望都不比，数字里分开记“比了”和“跳过”。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List};
+import ..load;
+import ..syntax.ast;
+
+// 用例里的一条期望
+const Expect = struct {
+    line: u32,
+    code: []const u8,
+    text: []const u8,
+    matched: bool = false,
+};
+
+pub const CaseResult = struct {
+    loaded: bool = true,
+    ok: bool = true,
+    why: []const u8 = "", // 对不上的：哪条多了、哪条缺了
+    compared: u32 = 0, // 比了的期望
+    skipped: u32 = 0, // 在还没移植的地方、跳过的期望
+    todo_fns: u32 = 0, // 碰到了还没移植的写法的函数
+    checked_fns: u32 = 0, // 查了体的函数
+};
+
+// 还没移植的检查报的编号：这些诊断和期望先不比（移植一块删一个）
+const not_ported = [_][]const u8{
+    "S102", // 没用到的 import（查完整个模块以后）
+    "S105", // 用到了 @deprecated 的
+    "S106", "S110", "S111", "S112", "S113", // 资源的检查
+    "S108", // 文档注释
+    "S114", "S115", // 写法（正写法、删掉的写法）
+    "S022", "S031", // 资源放了又返回、地址逃逸
+    "C001", // 读 C 头文件要工具链（装模块这一层还没接上）
+};
+
+fn ported(code: []const u8) bool {
+    for (not_ported) |c| {
+        if (c == code) return false;
+    }
+    return true;
+}
+
+// 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
+pub fn check_world(w: *World) void {
+    for (w.mods) |*m| collect_names(m);
+    for (w.mods) |*m| resolve_decls(m);
+    var more = true;
+    while (more) {
+        more = false;
+        for (w.mods) |*m| {
+            if (m.next_body < m.bodies.items.len) {
+                more = true;
+                check_bodies(m);
+            }
+        }
+    }
+}
+
+fn line_of(text: []const u8, offset: u32) u32 {
+    var line: u32 = 1;
+    for (text[0..#min(offset as usize, text.len)]) |ch| {
+        if (ch == '\n') line += 1;
+    }
+    return line;
+}
+
+// 用例里的期望（一行一条，写在第一个 `// #` 后面）和要不要按测试构建查
+fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect), tests: *bool) void {
+    var it = text.lines();
+    var line: u32 = 0;
+    while (it.next()) |l| {
+        line += 1;
+        const at = l.index_of("// #") orelse continue;
+        const d = l[at + 4 ..].trim();
+        if (d == "test") tests.* = true;
+        if (!d.starts_with("error")) continue;
+        var rest = d[5..];
+        var code: []const u8 = "";
+        if (rest.starts_with("(")) {
+            const close = rest.index_of_byte(')') orelse rest.len;
+            code = rest[1..close];
+            rest = if (close < rest.len) rest[close + 1 ..] else "";
+        }
+        if (rest.starts_with(":")) rest = rest[1..];
+        out.push(a, .{ .line, .code, .text = rest.trim() }).!;
+    }
+}
+
+const Range = struct { unit: u32, begin: u32, end: u32 };
+
+fn inside(ranges: []const Range, s: Span) bool {
+    for (ranges) |r| {
+        if (r.unit == s.unit and r.begin <= s.begin and s.begin < r.end) return true;
+    }
+    return false;
+}
+
+// 一个用例：装进来、整个查一遍、和期望比
+pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
+    var p = load.Program.init(a);
+    defer p.deinit();
+    if (!p.load(path)) return .{ .loaded = false, .ok = false, .why = "failed to load" };
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const text = p.units.items[0].text;
+    var expects: List(Expect) = .{};
+    defer expects.deinit(al);
+    var tests = false;
+    parse_expects(al, text, &expects, &tests);
+    var tt = TypeTable.init(al);
+    defer tt.deinit();
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests } };
+    w.setup();
+    check_world(&w);
+    w.adjust_warnings();
+
+    // 不比的地方
+    var ranges: List(Range) = .{};
+    defer ranges.deinit(al);
+    for (w.skipped.items) |s| try ranges.push(al, .{ .unit = s.unit, .begin = s.begin, .end = s.end });
+    var r = CaseResult{};
+    for (w.functions.items) |f| {
+        if (f.body == null) continue;
+        r.checked_fns += 1;
+        if (!f.todo) continue;
+        r.todo_fns += 1;
+        const end = if (f.decl.body) |body| body.span.end else f.decl.name_span.end;
+        try ranges.push(al, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end });
+    }
+    for (w.mods, 0..) |*m, i| {
+        const u = i as u32;
+        if (m.todo) try ranges.push(al, .{ .unit = u, .begin = 0, .end = ~(0 as u32) });
+        for (p.units.items[i].module.decls) |d| {
+            const template = switch (d.data) {
+                .test_decl, .comptime_expr => true,
+                .fn_decl => |f| is_generic(f),
+                .var_decl => |v| v.is_ctor,
+                else => false,
+            };
+            if (template) try ranges.push(al, .{ .unit = u, .begin = d.span.begin, .end = d.span.end });
+        }
+    }
+
+    // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
+    var why: List(u8) = .{};
+    defer why.deinit(al);
+    for (p.diags.items) |d| {
+        if (!ported(d.code)) continue;
+        if (d.file != p.units.items[0].path) {
+            try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n"));
+            continue;
+        }
+        const line = line_of(text, d.begin);
+        if (!match(expects.items, line, d.code, d.message)) try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n"));
+    }
+    for (w.diags.items) |d| {
+        if (!ported(d.code) or inside(ranges.items, d.span)) continue;
+        var line: u32 = 0;
+        if (d.span.unit == 0) {
+            line = line_of(text, d.span.begin);
+        } else {
+            for (d.notes.items) |n| { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
+                if (n.span.unit == 0) {
+                    line = line_of(text, n.span.begin);
+                    break;
+                }
+            }
+            if (line == 0) {
+                const other = p.units.items[d.span.unit].path;
+                try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
+                continue;
+            }
+        }
+        if (!match(expects.items, line, d.code, d.message)) try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n"));
+    }
+    for (expects.items) |e| {
+        const skip = (e.code.len != 0 and !ported(e.code)) or line_skipped(text, ranges.items, e.line);
+        if (skip) {
+            r.skipped += 1;
+            continue;
+        }
+        r.compared += 1;
+        if (!e.matched) try why.append_slice(al, try fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n"));
+    }
+    r.ok = why.items.len == 0;
+    r.why = try mem.dupe(a, u8, why.items);
+    return r;
+}
+
+// 一条诊断对上一条还没对上的期望（同一行、编号一样或者没写、说法里有写的那段）
+fn match(expects: []Expect, line: u32, code: []const u8, message: []const u8) bool {
+    for (expects) |*e| {
+        if (e.matched or e.line != line) continue;
+        if (e.code.len != 0 and e.code != code) continue;
+        if (e.text.len != 0 and message.index_of(e.text) == null) continue;
+        e.matched = true;
+        return true;
+    }
+    return false;
+}
+
+// 用例文件的这一行在不在不比的范围里
+fn line_skipped(text: []const u8, ranges: []const Range, line: u32) bool {
+    for (ranges) |rg| {
+        if (rg.unit != 0) continue;
+        const first = line_of(text, rg.begin);
+        const last = line_of(text, if (rg.end == ~(0 as u32)) text.len as u32 else rg.end);
+        if (first <= line and line <= last) return true;
+    }
+    return false;
+}
+
+fn is_generic(f: *const ast.FnDecl) bool {
+    if (is_type_kw(f.ret)) return true;
+    for (f.params) |p| {
+        if (p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty)) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import std.core.io;
+import std.core.log;
+
+const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0, todo_fns: u32 = 0 };
+
+fn run_cases(dir: []const u8) !Tally {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var t = Tally{};
+    for (try io.blocking().read_dir(al, dir)) |e| {
+        if (e.name[0] == '_') continue;
+        const full = load.path_join(al, dir, e.name);
+        const path = if (e.is_dir) load.path_join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
+        const r = try check_case(al, path);
+        if (!r.loaded) continue;
+        t.cases += 1;
+        t.compared += r.compared;
+        t.skipped += r.skipped;
+        t.fns += r.checked_fns;
+        t.todo_fns += r.todo_fns;
+        if (!r.ok) {
+            t.bad += 1;
+            log.err($"{path}:\n{r.why}");
+        }
+    }
+    log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; functions {t.fns - t.todo_fns} of {t.fns} fully checked");
+    return t;
+}
+
+test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望对得上（还没移植的地方跳过）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const root = load.path_join(al, load.dir_of(#src().file), "../..");
+    const t = try run_cases(load.path_join(al, root, "tests/cases/sema"));
+    try #expect(t.bad == 0);
+    try #expect(t.cases > 30);
+}
+
+@slow // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
+test "自举的检查器：跑的用例（run/）查完没有意外的诊断（还没移植的地方跳过）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const root = load.path_join(al, load.dir_of(#src().file), "../..");
+    const t = try run_cases(load.path_join(al, root, "tests/cases/run"));
+    try #expect(t.bad == 0);
+}

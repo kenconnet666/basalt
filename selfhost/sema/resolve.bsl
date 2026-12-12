@@ -67,13 +67,23 @@ fn todo(x: Ctx) void {
     x.c.todo = true;
 }
 
+// 整个查（不是只解析声明）时还没移植、没查的一段：记下，对照的测试不看这里
+fn skip_range(x: Ctx, s: ast.Span) void {
+    if (!x.c.w.opts.decls_only) x.c.w.skipped.push(x.al(), x.c.at(s)).!;
+}
+
+// 带属性的声明：属性那一步以前整个不比（属性的诊断报在声明的名字上，@derive 造的方法别处会调）
+fn skip_attrs(x: Ctx, attrs: []ast.Attr, decl: ast.Span) void {
+    if (attrs.len != 0) skip_range(x, decl);
+}
+
 fn is_error(t: *const Type) bool {
     return t.data == .error_;
 }
 
 // ---------------------------------------------------------------- 名字的查找（build.md 第 1 节）
 
-fn own(c: *Checker, name: []const u8) ?*Symbol {
+pub fn own_symbol(c: *Checker, name: []const u8) ?*Symbol {
     const i = c.syms.get(name) orelse return null;
     return &c.symbols.items[i];
 }
@@ -81,7 +91,7 @@ fn own(c: *Checker, name: []const u8) ?*Symbol {
 // 这个文件的声明和 import → 同文件夹别的文件 pub 的 → 各层 index.bsl 的 auto import（近的先）→ import x.* 带进来的。
 // 别名跟着走到真正的声明；指不到的别名给它自己（报过了，用的地方不再连着报）
 pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
-    if (own(c, name)) |s| {
+    if (own_symbol(c, name)) |s| {
         s.used = true;
         if (s.kind != .alias) return s;
         resolve(c, s);
@@ -151,7 +161,7 @@ fn path_stem(p: []const u8) []const u8 {
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
-    const s = own(m, name) orelse {
+    const s = own_symbol(m, name) orelse {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'").!);
         return null;
@@ -191,7 +201,7 @@ fn auto_symbol(m: *Checker, name: []const u8) ?*Symbol {
 }
 
 // 名字（或者模块的成员路径 app.shapes）是不是一个模块
-fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
+pub fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
     switch (n.data) {
         .ident => |name| {
             const s = lookup(x.c, name, x.c.at(n.span)) orelse return null;
@@ -207,13 +217,13 @@ fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
 }
 
 // geo.name：模块 pub 的声明（转出的跟着走），在它自己的检查器里解析
-fn module_member(x: Ctx, m: *Symbol, path: *ast.Node, name: []const u8, span: ast.Span, quiet: bool) ?*Symbol {
+pub fn module_member(x: Ctx, m: *Symbol, path: *ast.Node, name: []const u8, span: ast.Span, quiet: bool) ?*Symbol {
     if (m.unit == no_unit) return null; // 装模块时报过了
     return export_symbol(&x.c.w.mods[m.unit], name, x.c.at(span), quiet, x.text(path.span));
 }
 
 // 名字是不是 import builtin 绑的
-fn is_builtin_module(x: Ctx, n: *ast.Node) bool {
+pub fn is_builtin_module(x: Ctx, n: *ast.Node) bool {
     const name = switch (n.data) {
         .ident => |s| s,
         else => return false,
@@ -231,14 +241,14 @@ fn builtin_type(x: Ctx, name: []const u8) ?*Type {
 }
 
 // 泛型实例里绑的名字
-fn bound(x: Ctx, name: []const u8) ?*hir.Value {
+pub fn bound(x: Ctx, name: []const u8) ?*hir.Value {
     const e = x.env orelse return null;
     return e.get_ptr(name);
 }
 
 // 直接写的名字是不是类型里的常量 / 变量 / 类型别名：查所在的类型（套在类型里的一层层往外）；
 // 接口的签名里的关联类型查满足它的那个类型
-fn member_here(x: Ctx, name: []const u8) ?*Symbol {
+pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
     var t = x.owner;
     while (t) |cur| {
         if (type_member(x.c.w, cur, name)) |m| return m;
@@ -287,13 +297,17 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     s.state = .resolving;
     defer s.state = .done;
     switch (s.kind) {
-        .type => type_decl(x, s, s.decl.?.data.var_decl),
+        .type => {
+            skip_attrs(x, s.decl.?.data.var_decl.attrs, s.decl.?.span);
+            type_decl(x, s, s.decl.?.data.var_decl);
+        },
         .fn_ => {
             const f = s.decl.?.data.fn_decl;
             if (is_operator_name(f.name)) report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left)");
             if (!s.generic and f.where.len != 0)
                 report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
             if (s.generic) return; // 模板：用到时按实参展开
+            skip_attrs(x, f.attrs, s.decl.?.span);
             const func = new_function(x, f, null, true);
             s.func = func;
             resolve_signature(c.w, func);
@@ -405,7 +419,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
 }
 
 // 写的是类型的名字（不报错，不是给 null）：名字、模块的成员、类型里的类型、类型构造器的实例
-fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
+pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
     switch (n.data) {
         .ident => |name| {
             if (bound(x, name)) |b| return switch (b.*) {
@@ -1062,6 +1076,8 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             continue;
         }
         check_name(x.c, f.name, x.c.at(f.span), "field", false);
+        if (f.value) |dv| skip_range(x, dv.span); // 默认值是表达式那一步
+        skip_attrs(x, f.attrs, f.span);
         var sf = types.StructField{ .name = f.name, .ty = resolve_type(x, f.ty), .span = f.span };
         if (contains_by_value(sf.ty, t)) {
             report(x, "S015", f.span, $"'{nd.display}' contains itself by value through field '{f.name}'; use a pointer");
@@ -1176,6 +1192,9 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         check_name(x.c, f.name, x.c.at(f.span), "enum member", false);
         if (f.ty) |ft| report(x, "S002", ft.span, $"an enum member has no type (a union's variants carry values)");
         const dep = member_attrs(x, f.attrs, "an enum member");
+        if (f.value) |dv| {
+            if (!et.flags) skip_range(x, dv.span); // 写的值是表达式那一步
+        }
         var v = next;
         if (et.flags) { // 第几个成员就是第几位，不能写值
             if (f.value) |fv| report(x, "S002", fv.span, $"a '@flags' member has no value: its position is its bit");
@@ -1380,8 +1399,10 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 for (f.params) |p| generic = generic or compile_time_param(p) or has_infer(p.ty);
                 if (generic) {
                     nd.generic_fns.put(x.al(), f.name, f).!;
+                    skip_range(x, d.span); // 泛型的方法按实例查体：那一步
                     continue;
                 }
+                skip_attrs(x, f.attrs, d.span);
                 // 泛型类型实例的方法用到才定签名（同 C++ 类模板的成员函数）：签名里会造新的实例，一造实例就定全部签名会一直造下去
                 const lazy = x.env != null;
                 const func = new_function(x, f, t, !lazy);
@@ -1589,6 +1610,7 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
     const x = Ctx{ .c = &w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t };
     var params: List(*Type) = .{};
     defer params.deinit(x.al());
+    var locals: List(*hir.Local) = .{};
     var seen_default = false;
     for (f.params) |p| {
         for (p.attrs) |a| report(x, "S025", a.span, $"attributes don't go on parameters");
@@ -1599,8 +1621,9 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
         } else {
             t = resolve_type(x, p.ty);
         }
-        if (p.value != null) {
+        if (p.value) |dv| {
             seen_default = true; // 默认值是表达式那一步
+            skip_range(x, dv.span);
         } else if (seen_default) {
             report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
         }
@@ -1614,8 +1637,12 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
                 if (pt == x.tt().per_paste()) func.comptime_only = true;
             }
         }
+        const l = mem.create(x.al(), hir.Local).!;
+        l.* = .{ .name = p.name, .ty = t, .span = x.c.at(p.span), .is_param = true, .param_index = params.items.len as u32 };
+        locals.push(x.al(), l).!;
         params.push(x.al(), t).!;
     }
+    func.params = locals.to_owned_slice(x.al()).!;
     var ret = x.tt().void_t;
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
@@ -1635,8 +1662,10 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
         }
     } else if (f.body == null) {
         report(x, "P001", f.name_span, $"the function '{f.name}' needs a body");
+    } else if (!w.opts.decls_only and func.env == null and func.self_t == null and !x.c.src().lazy) {
+        x.c.bodies.push(x.al(), func).!; // 依赖包里的（按需）、泛型实例的方法是后一步
     }
-    // 函数体、@target 的多个版本是表达式那一步
+    // @target 的多个版本是属性那一步
 }
 
 // std.core.fmt.Interp：插值字符串的类型
@@ -1678,6 +1707,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         g.ty = t orelse x.error_t();
         return;
     }
+    skip_range(x, s.decl.?.span);
     g.ty = t; // 初值是表达式那一步
 }
 

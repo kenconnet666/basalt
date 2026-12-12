@@ -1,10 +1,10 @@
 //*
-HIR（第十三批“自举”的 ③）：检查的产物。现在只有解析声明用到的部分——函数和全局变量的声明、编译期的值、泛型实例的绑定；
-表达式和语句是下一步（plan.md 的“自举”一行）。和 C++ 版（compiler/sema/hir.h）不同的、自己定的：编译期的值是一个标签联合
+HIR（第十三批“自举”的 ③）：检查的产物、生成 IR 的输入——函数和全局变量、局部变量、表达式和语句（节点同 C++ 版的
+compiler/sema/hir.h，写成标签联合）、编译期的值、泛型实例的绑定。和 C++ 版（compiler/sema/hir.h）不同的、自己定的：编译期的值是一个标签联合
 （`Value`），不借表达式节点；泛型实例的绑定、接口默认实现的 Self 直接放在函数上，不另开旁表。
 *//
 
-import std.core.collections.{HashMap};
+import std.core.collections.{List, HashMap};
 import ..syntax.ast;
 
 // 编译期的值：泛型的实参、数组的长度、类型的别名……整数按 128 位存（标签、长度、实参都够），ty 是它落到的类型（没落地的是 untyped_int）
@@ -38,6 +38,10 @@ pub const Function = struct {
     sig_pending: bool = false, // 泛型类型实例的方法：签名还没定（method_of 时定）
     comptime_only: bool = false, // 收插值字符串、每次贴时定的尾随块：只能贴进调用处，自己不生成
     inline_always: bool = false,
+    params: []*Local = &.{}, // 运行时的参数（编译期的在实例的绑定里）
+    body: ?*Block = null, // extern 的没有
+    has_errors: bool = false, // 查函数体时报过错
+    todo: bool = false, // 函数体里碰到了还没移植的写法（自举的对照跳过它里面的诊断）
 };
 
 pub const Global = struct {
@@ -46,7 +50,264 @@ pub const Global = struct {
     span: ast.Span,
     unit: u32,
     ty: ?*Type = null, // 只解析声明时没写类型的是 null
+    init: ?*Expr = null, // 常量（没落地的常量不生成变量，读到的地方直接是它的值）；为空是全 0
     is_mut: bool = false,
     is_threadlocal: bool = false,
     is_extern: bool = false,
+};
+
+// ---------------------------------------------------------------- 局部变量
+
+pub const Local = struct {
+    name: []const u8,
+    ty: *Type,
+    span: Span,
+    is_mut: bool = false, // var
+    is_param: bool = false,
+    hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
+    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110 / S111）
+    used: bool = false,
+    released: bool = false,
+    copied: bool = false,
+    reassigned: bool = false,
+    points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
+    param_index: u32 = 0,
+    align: u32 = 0, // @align(64)；0 是类型自己的
+};
+
+// ---------------------------------------------------------------- 表达式（同 C++ 的 hir::Expr，一个标签联合）
+
+// 每个表达式带类型和位置（位置带模块：贴进来的 inline fn 的代码在别的文件里）
+pub const Expr = struct {
+    ty: *Type,
+    span: Span,
+    data: ExprData,
+};
+
+pub const BinOp = enum { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat };
+pub const UnOp = enum { neg, neg_wrap, not, bnot };
+pub const CmpOp = enum { eq, ne, lt, le, gt, ge };
+
+pub const CastKind = enum {
+    int_resize, // 整数之间：加宽（隐式）或 as；checked 时 debug 档查装不装得下
+    int_to_float,
+    float_to_int, // 饱和、NaN 变 0
+    float_resize,
+    bool_to_int,
+    array_ptr_to_slice, // *[N]T → []T
+    slice_to_const, // []T → []const T、*T → *const T：表示一样
+    slice_ptr, // s.ptr：切片的指针
+    closure_ctx, // Fn 的上下文指针
+    ptr_cast,
+    int_to_enum, // checked 时 debug 档查是不是一个成员的值
+    error_set, // 错误集 → 更大的错误集：表示一样
+    reinterpret, // packed struct 和它底下的整数之间、分量一样的向量和矩阵之间
+    array_vector, // [N]T 和 #Vector / #Matrix 互转
+};
+
+pub const Field = struct { base: *Expr, index: u32 };
+pub const Index = struct { base: *Expr, index: *Expr, checked: bool = true };
+pub const SliceOf = struct { base: *Expr, lo: *Expr, hi: ?*Expr };
+pub const Call = struct { callee: *Function, args: []*Expr, tail: bool = false };
+pub const Binary = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
+pub const Unary = struct { op: UnOp, operand: *Expr };
+pub const Compare = struct { op: CmpOp, lhs: *Expr, rhs: *Expr };
+pub const Logical = struct { is_and: bool, lhs: *Expr, rhs: *Expr };
+pub const Cast = struct { kind: CastKind, value: *Expr, checked: bool = false };
+pub const IfExpr = struct { cond: *Expr, then: *Expr, otherwise: *Expr };
+pub const Payload = struct { base: *Expr, variant: u32, checked: bool = true };
+pub const UnionInit = struct { variant: u32, payload: ?*Expr };
+pub const OptValue = struct { opt: *Expr, checked: bool = true };
+pub const SizeOf = struct { of: *Type, align: bool = false };
+pub const MakeClosure = struct { func: *Function, ctx: ?*Expr };
+pub const StmtExpr = struct { body: *Block, value: ?*Expr };
+
+// #expect(cond) / #expect_error(error.x, e)：不成立时运行时打原文和两边的值
+pub const ExpectKind = enum { plain, i64_, u64_, f64_, bool_, str, error_, ptr, error_union };
+pub const Expect = struct {
+    ok: *Expr,
+    kind: ExpectKind = .plain,
+    lhs: ?*Expr = null,
+    rhs: ?*Expr = null,
+    op: CmpOp = .eq,
+    text: []const u8,
+};
+
+// &x as Shape：接口值；slots 是函数表的每一项，table 是函数表的名字
+pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []*Function };
+pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Expr };
+
+pub const MakeKind = enum { struct_, union_, enum_ };
+pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8 };
+
+// 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
+pub const Intr = enum {
+    checked_add, checked_sub, checked_mul,
+    ctz, clz, pop_count,
+    min, max, abs,
+    sqrt, floor, ceil, trunc, round, fma,
+    sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
+    cpu_supports, read_mxcsr, write_mxcsr,
+    black_box,
+    atomic_load, atomic_store, atomic_rmw,
+    cmpxchg,
+    fence, spin_hint,
+    bit_reverse, byte_swap, rotl, rotr,
+    deposit_bits, extract_bits,
+    clmul,
+    aes_round, aes_last_round, aes_inv_round, aes_inv_last_round, aes_inv_mix, aes_keygen_assist,
+    bitmask,
+    expect,
+    int_from_ptr, ptr_from_int, bit_cast,
+    assume, trap, breakpoint,
+    assume_aligned,
+    is_constant, return_address, frame_address,
+    panic, panic_error, compile_error, eval_quota,
+    bounds,
+    prefetch,
+    coro_resume, coro_done, coro_destroy, coro_promise,
+    splat,
+    vec_load, vec_store,
+    masked_load, masked_store,
+    gather, scatter,
+    shuffle,
+    select,
+    reduce_add, reduce_mul, reduce_min, reduce_max, reduce_and, reduce_or, reduce_xor,
+    transpose,
+    mat_mul,
+};
+pub const Intrinsic = struct { op: Intr, args: []*Expr };
+
+// await：见 C++ 的 hir::Await
+pub const Await = struct { task: *Expr, promise: ?*Type, resume_only: bool = false, suspend: ?*Function = null };
+
+pub const CallValue = struct { callee: *Expr, lowered: *Type, closure: bool, tail: bool = false, args: []*Expr };
+
+pub const HashKind = enum { u64_, f64_, bytes, mix };
+pub const Hash = struct { kind: HashKind, a: *Expr, b: ?*Expr = null };
+
+pub const ExprData = union(enum) {
+    int: i512, // 有类型时按类型的符号解释（u512 的上半部分回绕着存）；没落地的是 512 位有符号的常量
+    float: f64,
+    bool_: bool,
+    str: []const u8,
+    undef,
+    local: *Local,
+    global: *Global,
+    field: Field,
+    index: Index,
+    slice: SliceOf,
+    len: *Expr,
+    deref: *Expr,
+    addr_of: *Expr,
+    call: Call,
+    binary: Binary,
+    unary: Unary,
+    compare: Compare,
+    logical: Logical,
+    cast: Cast,
+    struct_init: []*Expr, // 按声明的顺序，默认值已经补上
+    array_init: []*Expr,
+    if_expr: IfExpr,
+    tag_of: *Expr,
+    payload: Payload,
+    union_init: UnionInit,
+    opt_wrap: *Expr,
+    opt_none,
+    opt_has: *Expr,
+    opt_value: OptValue,
+    error_const: []const u8,
+    err_wrap_ok: ?*Expr, // E!void 时没有值
+    err_wrap_err: *Expr,
+    err_is_err: *Expr,
+    err_code: *Expr,
+    err_value: *Expr,
+    current_error,
+    expect: *Expect,
+    make_iface: *MakeIface,
+    iface_call: *IfaceCall,
+    size_of: SizeOf,
+    make_closure: MakeClosure,
+    type_value: *Type,
+    make_type: *MakeType,
+    intrinsic: Intrinsic,
+    await_: *Await,
+    const_slice: *Expr,
+    enum_name: *Expr,
+    error_name: *Expr,
+    fn_ref: *Function,
+    call_value: *CallValue,
+    hash: Hash,
+    stmt_expr: StmtExpr,
+};
+
+// ---------------------------------------------------------------- 语句
+
+pub const Block = struct {
+    stmts: List(*Stmt) = .{},
+    span: Span,
+    // 调试信息：贴进来的 inline fn 记成内联（inlined 是它，call_site 是调用处）；back_to_caller 是贴回来的尾随块
+    inlined: ?*Function = null,
+    call_site: Span = .{},
+    back_to_caller: bool = false,
+};
+
+// while (cond) : (cont) body；带标签的块也是一个只转一圈的 While（cond 为空 + once）
+pub const While = struct {
+    cond: ?*Expr = null,
+    cont: ?*Stmt = null,
+    body: ?*Stmt = null,
+    once: bool = false,
+    // 循环的属性：unroll 0 不管、-1 整个展开、n 展开 n 次；vectorize -1 不管、0 不要、1 要
+    unroll: i32 = 0,
+    vectorize: i32 = -1,
+    vector_width: u32 = 0,
+    independent: bool = false,
+    float_mode: u8 = 0, // 1 fast、2 strict（0 照函数的）
+};
+
+// 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）
+pub const ErrPath = enum { unknown, ok, err };
+
+pub const Break = struct { target: *While, path: ErrPath = .ok, code: ?*Expr = null };
+pub const Return = struct { value: ?*Expr, path: ErrPath = .ok };
+pub const Defer = struct { body: *Stmt, on_error: bool = false };
+pub const Var = struct { local: *Local, init: ?*Expr }; // 没有初值：undefined（debug 档填 0xAA）
+pub const Assign = struct { lhs: *Expr, rhs: *Expr };
+pub const CompoundAssign = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
+pub const If = struct { cond: *Expr, then: *Stmt, otherwise: ?*Stmt };
+pub const SameLen = struct { a: *Expr, b: *Expr };
+
+// switch：按整数（枚举、联合的标签）分支；没有 else 时覆盖了全部的值（检查过）
+pub const SwitchCase = struct {
+    values: []i512 = &.{},
+    errors: [][]const u8 = &.{}, // 在错误上 switch：错误的名字（编号生成时查）
+    ranges: []Range = &.{}, // 闭区间 a...b
+    body: ?*Stmt = null,
+};
+pub const Range = struct { lo: i512, hi: i512 };
+pub const Switch = struct { subject: *Expr, cases: []SwitchCase, otherwise: ?*Stmt = null };
+
+pub const StmtData = union(enum) {
+    expr: *Expr,
+    var_: Var,
+    assign: Assign,
+    compound_assign: CompoundAssign,
+    block: *Block,
+    if_: If,
+    while_: *While,
+    break_: Break,
+    continue_: *While,
+    return_: Return,
+    defer_: Defer,
+    unreachable_,
+    same_len: SameLen,
+    switch_: Switch,
+    err_trace: bool, // 错误返回追踪：begin（return error.x 从头记）或接着记（try 往上交）
+    yield_: *Expr,
+};
+
+pub const Stmt = struct {
+    span: Span,
+    data: StmtData,
 };

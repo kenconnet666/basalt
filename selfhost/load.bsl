@@ -57,7 +57,12 @@ pub const Package = struct {
     c_modules: List(CModule) = .{},
     hooks: bool = false, // "c": { "hooks": true }
     state: u8 = 0, // 读依赖图时用：1 在读、2 读完
+    // "warnings"：每种警告的级别（下标同检查器的 warning_kinds）：0 照常、1 当错误、2 不报（build.md 第 4.5 节）
+    warn: [warning_kind_names.len]u8 = #zero([warning_kind_names.len]u8),
 };
+
+// 警告的种类（同检查器的 sema.checker.warning_kinds；装模块这一层不依赖检查器）
+pub const warning_kind_names = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style" };
 
 // import 的路径落到哪：一个模块，最后一段也可以是它里面的一个声明
 pub const ImportTarget = struct {
@@ -443,6 +448,35 @@ pub const Program = struct {
         return id;
     }
 
+    // "warnings": { "unused": "error", "naming": "off" }：只管这个包自己的代码；种类只认名字（不认 S101）
+    fn warnings_config(self: *Program, id: u32, shown: []const u8, wv: json.Value) void {
+        const a = self.al();
+        if (!(wv == .object)) {
+            self.err("B001", shown, 0, 0, "\"warnings\" must be an object");
+            return;
+        }
+        for (wv.object) |m| {
+            var k: ?usize = null;
+            for (warning_kind_names, 0..) |name, i| {
+                if (name == m.key) k = i;
+            }
+            const level: ?u8 = if (!(m.value == .string)) null else if (m.value.string == "warn") 0 else if (m.value.string == "error") 1 else if (m.value.string == "off") 2 else null;
+            if (k == null) {
+                var kinds: List(u8) = .{};
+                defer kinds.deinit(a);
+                for (warning_kind_names, 0..) |name, i| {
+                    if (i != 0) kinds.append_slice(a, ", ").!;
+                    kinds.append_slice(a, name).!;
+                }
+                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"unknown kind of warning '{m.key}' ({kinds.items})").!);
+            } else if (level == null) {
+                self.err("B001", shown, 0, 0, "a warning's level is \"warn\", \"error\" or \"off\"");
+            } else {
+                self.packages.items[id].warn[k.?] = level.?;
+            }
+        }
+    }
+
     // package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides
     fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         const a = self.al();
@@ -482,6 +516,7 @@ pub const Program = struct {
             }
         }
         if (j.get("c")) |c| self.c_config(id, shown, c);
+        if (j.get("warnings")) |wv| self.warnings_config(id, shown, wv);
         if (root) {
             if (j.get("overrides")) |ov| {
                 if (!(ov == .object)) {
