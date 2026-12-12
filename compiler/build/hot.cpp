@@ -6,7 +6,9 @@
 //    原来的，常量抄一份进补丁；链成 DLL / .so，写请求给程序里的热重载线程（运行时的 bs_hot_*），等它装好、改好入口；以前补过、
 //    这次又和起的那版一样的改回去。补丁总是对着起的那版算（自己定的：不用记每个函数现在跑的是哪版，来回改也对）。
 // 4. 打不了补丁、提示重起的（用户 2026-12-09 定先不做按字段搬）：改了可变全局变量的类型、加了可变全局变量、改了结构体的布局、
-//    错误表变了（错误码会重新编号）、改了包里的 C；Windows 上补丁里的函数直接读写线程局部变量的也一样（补丁 DLL 拿不到 exe 的 TLS）。
+//    错误表变了（错误码会重新编号）、改了包里的 C。
+//  - Windows 的补丁 DLL 拿不到 exe 的线程局部变量（编译器按 DLL 自己的 _tls_index 取）：每个线程局部变量有一个取地址的函数
+//    （“名字.tls_addr”，起的那版和补丁里都生成，exe 导出全部符号），补丁里读写它的地方改成调 exe 里的那个。
 // 补丁用 lld 链（自己定的：存档的自写补丁链接器和 PDB 写入省一点时间，代码多、要一直维护；用户说过热重载几秒到几十秒都能接受）。
 #include "build/driver.h"
 #include "cinterop/cinterop.h"
@@ -14,7 +16,9 @@
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugInfoMetadata.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/ModuleSlotTracker.h>
 #include <llvm/Support/ConvertUTF.h>
 #include <llvm/Support/FileSystem.h>
@@ -120,6 +124,29 @@ void shapes(const llvm::Module &m, std::map<std::string, std::string> &out) {
 
 // 把模块改成补丁：留下 keep 里的函数（导出，热重载的线程按名字找）；别的有外部链接的函数、可变的全局变量变成引用 exe 里的，
 // 常量变成补丁自己的一份；没人用的内部函数和常量删掉
+// 线程局部变量的取地址函数（Windows：补丁 DLL 经它读写 exe 的 TLS）
+std::string tls_accessor_name(const llvm::GlobalVariable &g) { return (g.getName() + ".tls_addr").str(); }
+
+llvm::Function *tls_accessor(llvm::Module &m, const llvm::GlobalVariable &g) {
+    auto *fty = llvm::FunctionType::get(llvm::PointerType::get(m.getContext(), 0), false);
+    return llvm::cast<llvm::Function>(m.getOrInsertFunction(tls_accessor_name(g), fty).getCallee());
+}
+
+// 模块里定义的每个线程局部变量配一个取地址的函数（起的那版、补丁都在算指纹以前加：两边一样，补丁里成了 exe 的导入）
+void add_tls_accessors(llvm::Module &m) {
+#ifdef _WIN32
+    for (llvm::GlobalVariable &g : m.globals()) {
+        if (!g.isThreadLocal() || g.isDeclaration()) continue;
+        llvm::Function *f = tls_accessor(m, g);
+        if (!f->isDeclaration()) continue;
+        llvm::IRBuilder<> b(llvm::BasicBlock::Create(m.getContext(), "", f));
+        b.CreateRet(b.CreateThreadLocalAddress(&g));
+    }
+#else
+    (void)m;
+#endif
+}
+
 void make_patch(llvm::Module &m, const std::set<std::string> &keep) {
 #ifdef _WIN32
     const bool windows = true;
@@ -155,9 +182,21 @@ void make_patch(llvm::Module &m, const std::set<std::string> &keep) {
             g.setComdat(nullptr);
             g.eraseMetadata(llvm::LLVMContext::MD_dbg);
         }
+        if (windows && g.isThreadLocal()) { // 补丁 DLL 拿不到 exe 的 TLS：取地址的地方换成调 exe 里的取地址函数，变量本身不导入
+            llvm::Function *acc = tls_accessor(m, g);
+            for (llvm::User *u : llvm::make_early_inc_range(g.users()))
+                if (auto *call = llvm::dyn_cast<llvm::CallInst>(u); call && call->getIntrinsicID() == llvm::Intrinsic::threadlocal_address) {
+                    llvm::IRBuilder<> b(call);
+                    call->replaceAllUsesWith(b.CreateCall(acc));
+                    call->eraseFromParent();
+                }
+            continue;
+        }
         if (windows) g.setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
         else g.setDSOLocal(false);
     }
+    for (llvm::GlobalVariable &g : llvm::make_early_inc_range(m.globals())) // 换完了没人用的线程局部变量
+        if (windows && g.isThreadLocal() && g.isDeclaration() && g.use_empty()) g.eraseFromParent();
     // 没人用的内部函数和常量删掉（改了的函数用到的留着）
     for (bool changed = true; changed;) {
         changed = false;
@@ -267,6 +306,7 @@ private:
 
     // 起的那版：每个函数的指纹、模块的样子
     void record_base(llvm::Module &m) {
+        add_tls_accessors(m);
         name_constants(m);
         Fingerprint fp;
         std::lock_guard<std::mutex> lock(mu_);
@@ -277,6 +317,7 @@ private:
 
     // 存盘以后：重新生成整个程序，和起的那版不一样的函数编成补丁
     void patch_module(llvm::Module &m, std::set<std::string> &keep_here) {
+        add_tls_accessors(m);
         name_constants(m);
         Fingerprint fp;
         std::map<std::string, std::string> sh;
@@ -292,16 +333,6 @@ private:
             auto it = base_.find(f.getName().str());
             if (it == base_.end() || it->second != fp.of(f)) keep_here.insert(f.getName().str());
         }
-#ifdef _WIN32
-        // 补丁 DLL 里的代码拿不到 exe 的线程局部变量（按 DLL 自己的 _tls_index 取）：读写它的函数补不了
-        for (const llvm::Function &f : m)
-            if (keep_here.count(f.getName().str()))
-                for (const llvm::BasicBlock &bb : f)
-                    for (const llvm::Instruction &i : bb)
-                        for (const llvm::Use &u : i.operands())
-                            if (auto *g = llvm::dyn_cast<llvm::GlobalVariable>(u.get()); g && g->isThreadLocal())
-                                why.push_back("'" + f.getName().str() + "' uses the thread-local '" + g->getName().str() + "' (Windows patches can't)");
-#endif
         std::lock_guard<std::mutex> lock(mu_);
         restart_.insert(restart_.end(), why.begin(), why.end());
         changed_.insert(keep_here.begin(), keep_here.end());
