@@ -4,6 +4,7 @@
     python tools/crypto_check.py [--cases 3000] [--seed 1]
 """
 import argparse
+import hashlib
 import os
 import random
 import shutil
@@ -150,6 +151,50 @@ pub fn main() !void {
                 else crypto.verify_pss(crypto.Sha512, sig, d, &pk);
             out[0] = if (r) |_| 1 else |_| 0;
             res = out[0..1];
+        } else if (op == "sha3") {
+            const bits = parts[0][0];
+            if (bits == 0) {
+                const d = crypto.sha3.Hash224.hash(parts[1]);
+                mem.copy(out[0..28], &d);
+                res = out[0..28];
+            } else if (bits == 1) {
+                const d = crypto.sha3.Hash256.hash(parts[1]);
+                mem.copy(out[0..32], &d);
+                res = out[0..32];
+            } else if (bits == 2) {
+                const d = crypto.sha3.Hash384.hash(parts[1]);
+                mem.copy(out[0..48], &d);
+                res = out[0..48];
+            } else {
+                const d = crypto.sha3.Hash512.hash(parts[1]);
+                mem.copy(out[0..64], &d);
+                res = out[0..64];
+            }
+        } else if (op == "shake") {
+            const n = (parts[1][0] as usize) << 8 | parts[1][1];
+            if (parts[0][0] == 0) {
+                var x = crypto.sha3.Shake128.init();
+                x.update(parts[2]);
+                x.squeeze(out[0 .. n / 2]); // 分两次挤
+                x.squeeze(out[n / 2 .. n]);
+            } else {
+                var x = crypto.sha3.Shake256.init();
+                x.update(parts[2]);
+                x.squeeze(out[0..n]);
+            }
+            res = out[0..n];
+        } else if (op == "blake2b" or op == "blake2s") {
+            const n = parts[1][0] as usize;
+            if (op == "blake2b") {
+                var h = crypto.Blake2b.init(n, parts[0]);
+                h.update(parts[2]);
+                h.final(out[0..n]);
+            } else {
+                var h = crypto.Blake2s.init(n, parts[0]);
+                h.update(parts[2]);
+                h.final(out[0..n]);
+            }
+            res = out[0..n];
         } else if (op == "ed25519v") {
             out[0] = if (crypto.Ed25519.verify(arr(64, parts[2]), parts[1], arr(32, parts[0]))) |_| 1 else |_| 0;
             res = out[0..1];
@@ -186,7 +231,7 @@ def main():
             sys.exit(1)
         lines, want = [], {}
         ops = ['sha256', 'sha384', 'sha512', 'hmac256', 'hkdf256', 'chacha', 'aes128', 'aes256', 'x25519', 'ed25519', 'ed25519v',
-               'ecdh256', 'ecdh384', 'ecdsa256', 'ecdsa384', 'rsa15', 'rsapss']
+               'ecdh256', 'ecdh384', 'ecdsa256', 'ecdsa384', 'rsa15', 'rsapss', 'sha3', 'shake', 'blake2b', 'blake2s']
         rsa_keys = [rsa.generate_private_key(65537, bits) for bits in (1024, 2048, 2048, 3072, 4096)]
         curves = {'256': (ec.SECP256R1(), 32), '384': (ec.SECP384R1(), 48)}
         hash_of = {'256': hashes.SHA256(), '384': hashes.SHA384(), '512': hashes.SHA512()}
@@ -230,6 +275,21 @@ def main():
                 key = Ed25519PrivateKey.from_private_bytes(seed)
                 want[name] = raw(key.public_key()) + key.sign(m)
                 lines.append(f'{name} {op} {h(seed)} {h(m)}')
+            elif op == 'sha3':
+                k = rnd.randrange(4)
+                want[name] = [hashlib.sha3_224, hashlib.sha3_256, hashlib.sha3_384, hashlib.sha3_512][k](m).digest()
+                lines.append(f'{name} {op} {k:02x} {h(m)}')
+            elif op == 'shake':
+                k = rnd.randrange(2)
+                n = rnd.randint(1, 600)
+                want[name] = (hashlib.shake_128 if k == 0 else hashlib.shake_256)(m).digest(n)
+                lines.append(f'{name} {op} {k:02x} {n:04x} {h(m)}')
+            elif op in ('blake2b', 'blake2s'):
+                big = op == 'blake2b'
+                n = rnd.randint(1, 64 if big else 32)
+                key = rnd.randbytes(rnd.choice([0, 0, 1, 16, 32] + ([64] if big else [])))
+                want[name] = (hashlib.blake2b if big else hashlib.blake2s)(m, digest_size=n, key=key).digest()
+                lines.append(f'{name} {op} {h(key)} {n:02x} {h(m)}')
             elif op in ('ecdh256', 'ecdh384'):
                 curve, nb = curves[op[-3:]]
                 a = ec.generate_private_key(curve)

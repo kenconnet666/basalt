@@ -16,6 +16,7 @@ https 的经 std.tls（TLS 1.3，系统的根证书）。现在一个请求一�
 import std.core.io;
 import std.core.mem;
 import std.core.text;
+import std.core.sync;
 import std.core.collections.{List};
 import std.compress;
 import std.tls;
@@ -95,6 +96,7 @@ pub const FetchOptions = struct {
 pub const Client = struct {
     io: io.Io,
     a: mem.Allocator,
+    pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
     pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!*Response {
@@ -166,6 +168,33 @@ pub const Client = struct {
         const https = text.eql_ignore_case_ascii(url.scheme, "https");
         if (!https and !text.eql_ignore_case_ascii(url.scheme, "http")) return error.unsupported_scheme;
         for (opts.headers) |h| try check_header(h);
+        const upgrade = opts.websocket_key.len > 0;
+        // 先用池里的连接；对面在空闲时关了（写不出去、一个字节都没回）就换一个新连的再发一次
+        if (self.pool) |pool| {
+            if (!upgrade) {
+                if (pool.take(https, url.host, url.port)) |resp| {
+                    if (self.exchange(resp, url, https, method, body, opts)) |_| return resp else |e| {
+                        const stale = resp.stale;
+                        resp.pool = null;
+                        resp.deinit();
+                        if (!stale) return e;
+                    }
+                }
+            }
+        }
+        const resp = try self.connect(url, https, opts);
+        errdefer {
+            resp.pool = null; // 没成：正文还没准备好，不能放回池里
+            resp.deinit();
+        }
+        if (!upgrade) resp.pool = self.pool;
+        try self.exchange(resp, url, https, method, body, opts);
+        return resp;
+    }
+
+    // 新连一个（https 的握 TLS）
+    fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions) Error!*Response {
+        if (url.host.len > 255) return error.bad_url;
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
         defer mem.free(self.a, addrs);
         var sock: ?io.TcpStream = null;
@@ -183,8 +212,10 @@ pub const Client = struct {
             mem.destroy(self.a, resp);
             return error.out_of_memory;
         };
-        resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined };
+        resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https = https, .port = url.port };
         resp.input = .{ .r = resp.conn.reader(), .buf = buf };
+        mem.copy(resp.host_buf[0..url.host.len], url.host);
+        resp.host_len = url.host.len;
         if (https) {
             // 系统的根证书只在握手时要：握完就放
             var store = tls.RootStore.system(self.a) catch {
@@ -199,7 +230,13 @@ pub const Client = struct {
             };
             resp.input.r = resp.tls.?.reader();
         }
-        errdefer resp.deinit();
+        return resp;
+    }
+
+    // 在一个连接上发请求、读响应头、按分帧准备好正文。连接是从池里拿的、对面已经关了时 resp.stale 是真
+    fn exchange(self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8, opts: FetchOptions) Error!void {
+        resp.stale = false;
+        resp.head = .{};
         // 请求头一次写出去
         var head_buf: [4096]u8 = undefined;
         var hw = io.FixedWriter.init(&head_buf);
@@ -213,18 +250,22 @@ pub const Client = struct {
         if (upgrade) {
             w.print($"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {opts.websocket_key}\r\n") catch return error.bad_url;
         } else {
-            w.write("\r\nConnection: close\r\n") catch return error.bad_url;
+            // 有池时连接留着（HTTP/1.1 默认就是），没有时说关
+            w.write(if (resp.pool != null) "\r\n" else "\r\nConnection: close\r\n") catch return error.bad_url;
             if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate\r\n") catch return error.bad_url;
         }
         if (body) |b| w.print($"Content-Length: {b.len}\r\n") catch return error.bad_url;
         const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
+        resp.stale = true; // 写失败、一个字节都没回之前算对面关了
         cw.write(hw.written()) catch return error.write_failed;
         for (opts.headers) |h| cw.print($"{h.name}: {h.value}\r\n") catch return error.write_failed;
         cw.write("\r\n") catch return error.write_failed;
         if (body) |b| cw.write(b) catch return error.write_failed;
+        cw.flush() catch return error.write_failed;
         // 响应头（1xx 的跳过）
         while (true) {
             const head_text = (try resp.input.read_head()) orelse return error.truncated;
+            resp.stale = false;
             try parse_response(head_text, &resp.head);
             if (resp.head.status >= 200 or (upgrade and resp.head.status == 101)) break;
         }
@@ -237,7 +278,57 @@ pub const Client = struct {
         if (opts.decompress and framing != .none and (resp.head.encoding == .gzip or resp.head.encoding == .deflate)) {
             resp.decomp = compress.Decompressor.init(self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib) catch return error.out_of_memory;
         }
-        return resp;
+    }
+};
+
+// 空闲的连接（keep-alive）：按（http / https、主机、端口）配；几个线程能同时用
+pub const Pool = struct {
+    a: mem.Allocator,
+    mu: sync.Mutex = .{},
+    idle: List(*Response) = .{},
+    max_idle: usize = 16,
+
+    pub fn init(a: mem.Allocator) Pool {
+        return .{ .a = a };
+    }
+
+    // 关掉所有空闲的连接
+    pub fn deinit(self: *Pool) void {
+        for (self.idle.items) |r| {
+            r.pool = null;
+            r.deinit();
+        }
+        self.idle.deinit(self.a);
+    }
+
+    // 现在空着的连接数
+    pub fn idle_count(self: *Pool) usize {
+        var g = self.mu.lock();
+        defer g.deinit();
+        return self.idle.items.len;
+    }
+
+    fn take(self: *Pool, https: bool, host: []const u8, port: u16) ?*Response {
+        var g = self.mu.lock();
+        defer g.deinit();
+        var i = self.idle.items.len;
+        while (i > 0) {
+            i -= 1;
+            const r = self.idle.items[i];
+            if (r.https == https and r.port == port and text.eql_ignore_case_ascii(r.host_buf[0..r.host_len], host)) {
+                _ = self.idle.remove(i);
+                return r;
+            }
+        }
+        return null;
+    }
+
+    fn put(self: *Pool, r: *Response) bool {
+        var g = self.mu.lock();
+        defer g.deinit();
+        if (self.idle.items.len >= self.max_idle) return false;
+        self.idle.push(self.a, r) catch return false;
+        return true;
     }
 };
 
@@ -292,6 +383,12 @@ pub const Response = struct {
     body: BodyReader,
     decomp: ?compress.Decompressor = null,
     tls: ?tls.Client = null, // HTTPS 的：连接上的读写都经它
+    pool: ?*Pool = null, // 用完了放回这里（对面说了 keep-alive、正文读完了）
+    stale: bool = false,
+    https: bool = false,
+    port: u16 = 0,
+    host_buf: [256]u8 = undefined,
+    host_len: usize = 0,
 
     // 正文（gzip / deflate 的已经解开）
     pub fn reader(self: *Response) io.Reader {
@@ -318,8 +415,18 @@ pub const Response = struct {
         return list.to_owned_slice(a) catch return error.out_of_memory;
     }
 
+    // 用完了：能复用的放回池里（对面说了 keep-alive、正文读完了或者剩得不多），别的关掉
     pub fn deinit(self: *Response) void {
-        if (self.decomp) |*d| d.deinit();
+        if (self.decomp) |*d| {
+            d.deinit();
+            self.decomp = null;
+        }
+        if (self.pool) |pool| {
+            if (self.head.keep_alive and self.body.framing != .until_close and self.body.drain(64 * 1024)) {
+                if (pool.put(self)) return;
+            }
+            self.pool = null;
+        }
         if (self.tls) |*t| {
             t.close();
             t.deinit();
@@ -342,12 +449,20 @@ fn test_server(l: io.TcpListener) void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var quit = false;
+    var conn_no: u32 = 0;
     while (!quit) {
         const s = l.accept(fs) catch return;
+        conn_no += 1;
         var conn = io.stream(s, fs);
         var srv = Server.init(a, conn.reader(), conn.writer(), .{}) catch return;
         while (srv.next() catch null) |req| {
             if (req.head.target == "/quit") quit = true;
+            if (req.head.target == "/id") {
+                var idb: [16]u8 = undefined;
+                const id = fmt.buf_print(&idb, $"{conn_no}") catch "";
+                req.respond(200, &.{}, id) catch {};
+                continue;
+            }
             route(a, req) catch {};
         }
         srv.deinit();
@@ -464,6 +579,45 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     const plain = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws"), .{});
     defer plain.deinit();
     try #expect(plain.head.status == 400);
+}
+
+test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文读掉再放回去；不给池是一个请求一个连接" {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    const port = try l.port();
+    var t = try thread.spawn(a, .{}, test_server, .{l});
+    var plain = Client{ .io = fs, .a = a };
+    var quit_url: [64]u8 = undefined;
+    const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
+    defer {
+        if (plain.fetch(quit, .{})) |r| r.deinit() else |_| {}
+        t.join();
+    }
+    // 测试的服务器一次只服务一个连接：池里空着的连接要先关掉，退出的请求才连得上（defer 倒着跑）
+    var pool = Pool.init(a);
+    defer pool.deinit();
+    var c = Client{ .io = fs, .a = a, .pool = &pool };
+    var ub: [64]u8 = undefined;
+    const id_url = try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/id");
+    const id1 = try c.get(id_url, 64);
+    defer mem.free(a, id1);
+    try #expect(pool.idle_count() == 1);
+    const id2 = try c.get(id_url, 64);
+    defer mem.free(a, id2);
+    try #expect(id1 == id2); // 同一个连接
+    var hb: [64]u8 = undefined;
+    const r = try c.fetch(try fmt.buf_print(&hb, $"http://127.0.0.1:{port}/hello"), .{});
+    r.deinit(); // 正文没读：替它读掉、放回去
+    const id3 = try c.get(id_url, 64);
+    defer mem.free(a, id3);
+    try #expect(id3 == id1);
+    pool.deinit();
+    pool = Pool.init(a);
+    const id4 = try plain.get(id_url, 64); // 不给池：新连一个、用完关掉
+    defer mem.free(a, id4);
+    try #expect(!(id4 == id1));
 }
 
 test "http 客户端：URL 的各种写法" {

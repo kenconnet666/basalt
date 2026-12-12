@@ -163,7 +163,8 @@ hir::Stmt *Checker::for_loop(const For *f) {
     Type *ct = T.usize();
     if (single_range) {
         Source &s = srcs[0];
-        ct = s.lo->type;
+        // 区间写错了（两头的类型对不上、不是整数）已经报过：计数器照 usize 建，后面不会生成
+        ct = isa<IntType>(s.lo->type) ? s.lo->type : T.usize();
         counter = hidden_local("__i", ct, f->span, true);
         outer->stmts.push_back(P.make<hir::VarStmt>(f->span, counter, s.lo));
         hir::Local *hi = hidden_local("__hi", ct, f->span, false);

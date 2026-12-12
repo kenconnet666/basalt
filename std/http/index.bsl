@@ -6,6 +6,6 @@ HTTP/1.1（docs/std.md 第 6 节）：头的解析和写出、正文的分帧（
 pub import .head.{Method, Version, Header, Encoding, Error, Head, parse_request, parse_response, reason, http_date, method_name};
 pub import .body.{Input, Framing, BodyReader, BodyWriter};
 pub import .server.{Server, Request, Options};
-pub import .client.{Client, Response, FetchOptions, Url, parse_url};
+pub import .client.{Client, Response, FetchOptions, Url, parse_url, Pool};
 pub import .websocket.{WebSocket, Message, accept_key};
 pub import .websocket;
