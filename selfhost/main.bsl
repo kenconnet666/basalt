@@ -10,9 +10,9 @@ import std.mcp;
 import .capi;
 import .lsp_server;
 import .mcp_server;
-import .lexer;
-import .ast;
-import .parser;
+import .syntax.lexer;
+import .syntax.ast;
+import .syntax.parser;
 
 pub fn main() void {
     const code = serve();

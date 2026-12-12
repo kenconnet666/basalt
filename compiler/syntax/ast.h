@@ -583,7 +583,7 @@ void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> f);
 void walk(const Node *n, llvm::function_ref<void(const Node *)> f);
 
 // 转储（ast.cpp，basalt dump ast、C 接口的 bs_parse）：一行一个节点“角色 种类 起-止 字段……”、子节点缩进两格，最后一行是上下文关键字的位置；
-// 诊断一行一条“! 编号 起 止 说法”、改法跟在后面。用 basalt 写的语法（selfhost/parser.bsl）照同样的写法转储、逐行对照
+// 诊断一行一条“! 编号 起 止 说法”、改法跟在后面。用 basalt 写的语法（selfhost/syntax/parser.bsl）照同样的写法转储、逐行对照
 std::string dump_ast(const Module &m);
 std::string dump_diags(const Diags &diags);
 std::string dump_quote(StringRef s); // 转储里带引号的字符串（" 和 \ 前面加 \，控制字符写成 \xNN）

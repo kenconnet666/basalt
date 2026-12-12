@@ -1876,7 +1876,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
 import std.core.io;
 import std.core.io.process;
 import std.core.testing;
-import .capi;
+import ..capi;
 
 fn same(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []const u8) !bool {
     const mine = try dump(a, text);

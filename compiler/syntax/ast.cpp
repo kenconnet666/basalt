@@ -1,5 +1,5 @@
 // 语法树的通用遍历：一个节点的直接子节点（格式化给记号定角色、LSP 找光标处的节点和大纲都用它）；
-// 转储（basalt dump ast、C 接口的 bs_parse；用 basalt 写的语法 selfhost/parser.bsl 拿它逐行对照）
+// 转储（basalt dump ast、C 接口的 bs_parse；用 basalt 写的语法 selfhost/syntax/parser.bsl 拿它逐行对照）
 #include "syntax/ast.h"
 
 #include <cstdio>
@@ -227,7 +227,7 @@ std::string q(StringRef s) { return dump_quote(s); }
 
 std::string sp(Span s) { return std::to_string(s.begin) + "-" + std::to_string(s.end); }
 
-// 一行一个节点：缩进、角色、内容（“种类 起-止 字段……”）；子节点缩进两格。字段的先后、写法和 selfhost/parser.bsl 的 dump 一样
+// 一行一个节点：缩进、角色、内容（“种类 起-止 字段……”）；子节点缩进两格。字段的先后、写法和 selfhost/syntax/parser.bsl 的 dump 一样
 class Dumper {
 public:
     std::string out;

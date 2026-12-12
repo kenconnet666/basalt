@@ -806,7 +806,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
 
 // ---------------------------------------------------------------- 测试
 
-// 对照的测试用：仓库里的 .bsl（std、用例、selfhost、engine、editors）；here 是调用方的 #src().file（在 selfhost/ 下，
+// 对照的测试用：仓库里的 .bsl（std、用例、selfhost、engine、editors）；here 是调用方的 #src().file（在 selfhost/syntax/ 下，
 // 相对编译时的当前目录，测试也在那里跑）
 pub fn repo_files(a: mem.Allocator, here: []const u8, files: *List([]const u8)) !void {
     var cut: usize = 0;
@@ -814,14 +814,14 @@ pub fn repo_files(a: mem.Allocator, here: []const u8, files: *List([]const u8)) 
         if (ch == '/' or ch == '\\') cut = i + 1;
     }
     const dir: []const u8 = if (cut > 0) here[0..cut] else "./";
-    for ([_][]const u8{ "std", "tests", "selfhost", "engine", "editors" }) |sub| try collect(a, try fmt.alloc_print(a, $"{dir}../{sub}"), files);
+    for ([_][]const u8{ "std", "tests", "selfhost", "engine", "editors" }) |sub| try collect(a, try fmt.alloc_print(a, $"{dir}../../{sub}"), files);
     try #expect(files.items.len > 250); // 2026-12-11 是 306 个：少得多就是没找对地方
 }
 
 import std.core.io.process;
 import std.core.log;
 import std.core.testing;
-import .capi;
+import ..capi;
 
 // 两边的转储一样；不一样时打出第一行不一样的（name 是文件名或者用例的说明）
 fn same(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []const u8) !bool {

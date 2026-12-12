@@ -645,7 +645,7 @@ import std.core.io;
 import std.core.io.process;
 import std.core.testing;
 import .lexer;
-import .capi;
+import ..capi;
 
 fn find(text: []const u8, what: []const u8) u32 {
     return (mem.index_of_slice(text, what) orelse unreachable) as u32;

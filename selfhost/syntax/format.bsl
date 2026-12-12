@@ -683,7 +683,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
 import std.core.io;
 import std.core.io.process;
 import std.core.testing;
-import .capi;
+import ..capi;
 
 fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
     return (try format(a, text)) orelse try mem.dupe(a, u8, "<format failed>");
