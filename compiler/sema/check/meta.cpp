@@ -826,6 +826,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
 
 // #TypeOf(e)：e 的类型，不求值（查一遍只拿类型，生成的东西丢掉；里面写错的照报）。没有自己类型的字面量是错
 Type *Checker::type_of_expr(const BuiltinCall *b) {
+    if (W.opts.decls_only) return T.error(); // 只解析声明：不查表达式
     if (b->args.size() != 1) {
         D.error("S010", b->span, "'#TypeOf' takes one expression");
         return T.error();
@@ -1088,7 +1089,10 @@ hir::Expr *Checker::atomic_builtin(const BuiltinCall *b) {
     return error_expr(s);
 }
 
-Type *Checker::value_type(const Node *n) { return type_of_value(check(n, nullptr), n->span); }
+Type *Checker::value_type(const Node *n) {
+    if (W.opts.decls_only) return T.error(); // 只解析声明：类型的值要编译期求值，不算（全局变量还没类型）
+    return type_of_value(check(n, nullptr), n->span);
+}
 
 bool Checker::in_type_fn() const { return cur_fn_ && cur_fn_->type && cur_fn_->type->ret->kind == TK::meta; }
 

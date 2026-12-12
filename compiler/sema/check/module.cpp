@@ -100,6 +100,7 @@ bool Checker::allowed(StringRef code, Span span) const {
 
 void Checker::resolve_decls() {
     for (auto &entry : order_) resolve(*entry);
+    if (W.opts.decls_only) return;
     for (const TestDecl *t : test_decls_) new_test(t);
     for (const Comptime *c : ct_decls_) new_comptime_block(c);
 }
@@ -901,6 +902,81 @@ void Checker::dump_names(std::string &out) {
     }
     for (const Glob &g : globs_) out += "  glob " + (g.unit == kNoUnit ? std::string("-") : std::to_string(g.unit)) + (g.decl->is_pub ? " pub" : "") + "\n";
     if (!ct_decls_.empty()) out += "  comptime " + std::to_string(ct_decls_.size()) + "\n";
+}
+
+// 一个声明解析出的样子（dump_decls）：类型带字段、成员、变体、方法的签名；函数带签名；全局变量带写了的类型（没写的是 -）
+void Checker::dump_decls(std::string &out) {
+    auto name_of = [&](const Symbol *s) {
+        for (auto &e : syms_)
+            if (&e.second == s) return e.first();
+        for (auto &e : auto_syms_)
+            if (&e.second == s) return e.first();
+        return StringRef();
+    };
+    auto sig = [&](const hir::Function *fn) { return fn && fn->type ? type_name(fn->type) : std::string("?"); };
+    for (Symbol *s : order_) {
+        StringRef name = name_of(s);
+        switch (s->kind) {
+        case Symbol::Kind::type: {
+            out += "  type " + name.str() + " = " + (s->type ? type_name(s->type) : std::string("?")) + "\n";
+            auto *nt = dyn_cast_or_null<NamedType>(s->type);
+            auto *vd = dyn_cast_or_null<VarDecl>(s->decl);
+            if (!nt || !vd || nt->decl != vd->value) break; // 别名（const V = geo.Vec2、泛型的实例）只写名字
+            if (auto *st = dyn_cast<StructType>(nt))
+                for (const StructField &f : st->fields) out += "    field " + f.name + ": " + type_name(f.type) + "\n";
+            if (auto *et = dyn_cast<EnumType>(nt)) {
+                out += "    tag " + (et->tag ? type_name(et->tag) : std::string("?")) + (et->flags ? " flags" : "") + "\n";
+                for (const EnumMember &m : et->members) out += "    member " + m.name + "\n";
+            }
+            if (auto *ut = dyn_cast<UnionType>(nt))
+                for (const UnionVariant &v : ut->variants) out += "    variant " + v.name + ": " + (v.payload ? type_name(v.payload) : std::string("void")) + "\n";
+            std::vector<std::string> ms;
+            for (auto &m : nt->methods) ms.push_back("    method " + m.first().str() + ": " + sig(m.second) + "\n");
+            std::sort(ms.begin(), ms.end());
+            for (const std::string &m : ms) out += m;
+            break;
+        }
+        case Symbol::Kind::fn: out += "  fn " + name.str() + (s->generic ? " generic" : ": " + sig(s->fn)) + "\n"; break;
+        case Symbol::Kind::global:
+            out += std::string("  ") + (s->global && s->global->is_mut ? "var " : "const ") + name.str() + ": " +
+                   (s->global && s->global->type ? type_name(s->global->type) : std::string("-")) + "\n";
+            break;
+        case Symbol::Kind::alias: out += "  alias " + name.str() + (s->target ? std::string(" ok") : std::string(" -")) + "\n"; break;
+        case Symbol::Kind::ctor: out += "  ctor " + name.str() + "\n"; break;
+        case Symbol::Kind::module: case Symbol::Kind::builtin_module: break; // 收名字的转储里有
+        }
+    }
+}
+
+std::string dump_decls(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags) {
+    auto prog = std::make_unique<hir::Program>();
+    CheckOptions opts;
+    opts.decls_only = true;
+    World w{units, types, diags, *prog, {}, {}, opts, {}, {}, {}, {}, false, 0, {}, {}, {}, {}, {}, {}, {}};
+    for (unsigned i = 0; i < units.size(); i++) w.mods.push_back(std::make_unique<Checker>(w, i));
+    size_t mark = diags.count();
+    for (auto &m : w.mods) m->collect_names();
+    for (auto &m : w.mods) m->resolve_decls();
+    std::string out;
+    for (unsigned i = 0; i < w.mods.size(); i++) {
+        out += "unit " + std::to_string(i) + " " + units[i].prefix + "\n";
+        w.mods[i]->dump_decls(out);
+    }
+    // 诊断的位置带模块的下标（u3）：对照时按模块跳过
+    llvm::DenseMap<u32, unsigned> unit_of;
+    for (unsigned i = 0; i < units.size(); i++)
+        if (units[i].ast.src) unit_of[units[i].ast.src->id] = i;
+    auto where = [&](Span s) {
+        auto it = unit_of.find(s.file);
+        return (it == unit_of.end() ? std::string("u-") : "u" + std::to_string(it->second)) + " " + std::to_string(s.begin) + " " + std::to_string(s.end);
+    };
+    static const char *const sev[] = {"error", "warning", "note", "hint"};
+    for (size_t i = mark; i < diags.count(); i++) {
+        const Diag &d = diags.all()[i];
+        out += std::string("! ") + sev[(int)d.severity] + " " + d.code + " " + where(d.span) + " " + d.message + "\n";
+        for (const Diag &n : d.notes) out += "  note " + where(n.span) + " " + n.message + "\n";
+    }
+    return out;
 }
 
 std::string dump_collected(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags) {

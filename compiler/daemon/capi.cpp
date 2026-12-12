@@ -416,6 +416,16 @@ char *bs_names(const char *path) {
     return dup(dump_collected(fe.units, fe.types, fe.diags));
 }
 
+// 解析完声明的转储（自举的对照，dump_decls）
+char *bs_decls(const char *path) {
+    if (!path) return nullptr;
+    Frontend fe;
+    std::string ignored;
+    llvm::raw_string_ostream diag(ignored);
+    if (!fe.load(path, diag)) return dup("failed\n");
+    return dup(dump_decls(fe.units, fe.types, fe.diags));
+}
+
 void bs_free(char *p) { std::free(p); }
 
 } // extern "C"

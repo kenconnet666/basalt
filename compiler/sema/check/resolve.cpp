@@ -64,6 +64,7 @@ void Checker::resolve_named(NamedType *t) {
     cur_struct_ = outer;
     env_ = outer_env;
     t->state = NamedType::State::resolved;
+    if (W.opts.decls_only) return; // 属性（@derive、@delegate、@layout……）是自举的后一步
     if (auto *st = dyn_cast<StructType>(t)) apply_delegates(st); // 自己写了的方法都登记了：它们不生成
     apply_type_attrs(t); // @derive 要字段的类型都定了、手写的方法都登记了
 }
@@ -218,13 +219,28 @@ Type *Checker::alias_type(const Node *n) {
     }
     case NK::if_expr: { // const Slot = if (builtin.profile) On else Off;：条件编译期就知道，只看选中的那支（同 Zig：另一支可以是别的平台才有的类型）
         auto *i = cast<If>(n);
-        if (!i->otherwise || i->capture || i->else_capture) return nullptr;
+        if (!i->otherwise || i->capture || i->else_capture || W.opts.decls_only) return nullptr; // 只解析声明：条件不算
         hir::Expr *c = fold(check(i->cond, T.bool_t()), i->cond->span);
         auto *b = dyn_cast_or_null<hir::BoolConst>(c);
         if (!b) return nullptr;
         return alias_type(b->value ? i->then : i->otherwise);
     }
     default: return nullptr;
+    }
+}
+
+// 只解析声明（decls_only）时只算字面量、泛型实例绑的值和它们的一元 / 二元运算：常量的名字要全局变量的初值（那时还没查），
+// 别的给 <error> 不报（自举的对照里 basalt 那边记成还没移植、整个模块不比）
+bool Checker::literal_only(const Node *n) {
+    switch (n->kind) {
+    case NK::int_lit: case NK::char_lit: case NK::bool_lit: case NK::string_lit: return true;
+    case NK::unary: return literal_only(cast<Unary>(n)->operand);
+    case NK::binary: return literal_only(cast<Binary>(n)->lhs) && literal_only(cast<Binary>(n)->rhs);
+    case NK::ident: {
+        Binding *b = bound(cast<Ident>(n)->name);
+        return b && b->value;
+    }
+    default: return false;
     }
 }
 
@@ -257,7 +273,7 @@ void Checker::resolve_members(EnumType *et) {
         if (et->flags) { // 第几个成员就是第几位，不能写值
             if (f.value) D.error("S002", f.value->span, "a '@flags' member has no value: its position is its bit");
             v = APInt(128, 1).shl((unsigned)std::min<size_t>(et->members.size(), 127));
-        } else if (f.value) {
+        } else if (f.value && !W.opts.decls_only) {
             hir::Expr *e = check(f.value, nullptr);
             if (auto c = const_int(e)) v = to128(*c, e->type);
             else if (e->type->kind != TK::error) D.error("S019", f.value->span, "an enum member's value must be a compile-time integer");
@@ -408,6 +424,7 @@ void Checker::resolve_fields(StructType *st) {
     if (st->decl->packed && (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })))
         D.error("S025", st->span, "a 'packed struct(…)' is laid out by bits; '@align' doesn't apply to it or its fields");
     if (st->decl->packed) packed_layout(st);
+    if (W.opts.decls_only) return;
     // 默认值：类型都定了再查（默认值里可能用到别的结构体）
     for (size_t i = 0; i < st->decl->fields.size() && i < st->fields.size(); i++) {
         const FieldDecl &f = st->decl->fields[i];
@@ -526,7 +543,9 @@ void Checker::resolve_signature(hir::Function *fn) {
         if (compile_time_param(p)) continue; // 编译期的参数在实例的绑定里，不传
         if (isa<ContainerTypeExpr>(p.type)) D.error("S005", p.type->span, "an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct { … };'");
         Type *t = isa<ContainerTypeExpr>(p.type) ? T.error() : resolve_type(p.type);
-        if (p.value) {
+        if (p.value && W.opts.decls_only) {
+            seen_default = true;
+        } else if (p.value) {
             seen_default = true;
             // 默认值在调用处补上，要是编译期常量（syntax.md 第 4 节）；它自己报过错的不再报
             size_t before = D.count();
@@ -565,7 +584,7 @@ void Checker::resolve_signature(hir::Function *fn) {
     cur_struct_ = outer;
     env_ = outer_env;
     self_type_ = outer_self;
-    fn_attrs(fn, f);
+    if (!W.opts.decls_only) fn_attrs(fn, f); // 属性是自举的后一步
     if (f->is_inline) fn->inline_ = hir::Function::Inline::always; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
     // extern / export 的按 C 的调用约定传：检查完由 cinterop/abi.cpp 让 clang 算（C 里没有的类型在那里报 S030）
     if (f->is_extern) {
@@ -617,6 +636,7 @@ void Checker::make_versions(hir::Function *fn) {
 }
 
 void Checker::queue_body(hir::Function *fn) {
+    if (W.opts.decls_only) return; // 只解析声明：不查体
     if (W.shadow) W.shadow_fns.insert(fn);
     bodies_.push_back(fn);
 }
@@ -633,7 +653,7 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
     g->module = unit_;
     s.global = g;
     index_decl(v->name_span, v->name, g->is_mut ? SymbolKind::variable : SymbolKind::constant, g->is_mut);
-    global_attrs(g, v);
+    if (!W.opts.decls_only) global_attrs(g, v); // 属性是自举的后一步
     Type *t = v->type ? resolve_type(v->type) : nullptr;
     if (v->is_extern) { // extern var x: T;：C 里定义的，只声明
         g->is_extern = true;
@@ -652,6 +672,11 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
     if (isa<UndefinedLit>(v->value)) {
         if (!t) D.error("S006", v->value->span, "'undefined' needs a type: write 'var x: T = undefined;'");
         g->type = t ? t : T.error();
+        P.globals.push_back(g);
+        return;
+    }
+    if (W.opts.decls_only) { // 只解析声明：初值不查，没写类型的不知道类型
+        g->type = t;
         P.globals.push_back(g);
         return;
     }

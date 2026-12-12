@@ -104,6 +104,14 @@ BASALT_API char *bs_units(const char *path);
    然后这一步报的诊断 "! 级别 编号 起 止 说明"、"  note 起 止 说明"。用 basalt 写的检查器（selfhost/sema/module.bsl）拿它对照 */
 BASALT_API char *bs_names(const char *path);
 
+/* 装好 path 的程序以后只解析声明（不查函数体、初值、默认值、枚举成员写的值）：每个模块一行 "unit 下标 前缀"，
+   它的声明按收的先后："  type 名字 = 类型"（本模块的结构体、枚举、联合下面带 "    field 名字: 类型"、"    tag 类型 [flags]"、
+   "    member 名字"、"    variant 名字: 类型"、按名字排的 "    method 名字: 签名"）、"  fn 名字: 签名" / "  fn 名字 generic"、
+   "  var|const 名字: 类型"（没写类型的是 -）、"  alias 名字 ok|-"、"  ctor 名字"；然后诊断（同 bs_names，
+   只是位置前面多了模块的下标："! error S001 u3 10 14 说法"、"  note u0 5 9 说法"，找不到模块的是 u-）。
+   用 basalt 写的检查器（selfhost/sema/resolve.bsl）拿它对照 */
+BASALT_API char *bs_decls(const char *path);
+
 BASALT_API void bs_free(char *p);
 
 #ifdef __cplusplus

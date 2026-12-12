@@ -22,6 +22,7 @@ Type *Checker::vector_type(const BuiltinCall *b) {
     }
     u64 n[2] = {1, 1};
     for (size_t i = 0; i < dims; i++) {
+        if (W.opts.decls_only && !literal_only(b->args[i])) return T.error();
         auto v = const_int(ct_known(check(b->args[i], T.usize())));
         if (!v || v->isZero() || v->getActiveBits() > 16 || v->getZExtValue() > kMaxLanes) {
             const char *what = !matrix ? "length" : i == 0 ? "row count" : "column count";

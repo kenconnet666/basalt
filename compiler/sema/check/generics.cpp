@@ -400,6 +400,8 @@ Type *Checker::instantiate_type(Symbol &s, llvm::ArrayRef<Node *> args, Span at)
         if (is_type_kw(v->params[i].type)) {
             b.type = resolve_type(args[i]);
             if (b.type->kind == TK::error) return T.error();
+        } else if (W.opts.decls_only && !literal_only(args[i])) {
+            return T.error();
         } else if (!(b.value = comptime_value(check(args[i], nullptr), args[i]->span))) {
             return T.error();
         }
@@ -430,8 +432,14 @@ Type *Checker::type_instance(const VarDecl *v, std::vector<Binding> given, Span 
                 D.error("S010", at, "'" + v->name + "' takes " + std::to_string(v->params.size()) + " parameters, got " + std::to_string(given.size()));
                 return T.error();
             }
-            if (is_type_kw(p.type)) b.type = resolve_type(p.value);
-            else b.value = comptime_value(check(p.value, nullptr), p.value->span);
+            if (is_type_kw(p.type)) {
+                b.type = resolve_type(p.value);
+            } else if (W.opts.decls_only && !literal_only(p.value)) {
+                env_ = outer;
+                return T.error();
+            } else {
+                b.value = comptime_value(check(p.value, nullptr), p.value->span);
+            }
             given.push_back(b);
         }
         if (b.value && !is_type_kw(p.type)) b.value = coerce(b.value, resolve_type(p.type));

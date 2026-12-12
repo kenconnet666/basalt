@@ -60,6 +60,7 @@ pub const Compiler = struct {
     docs_fn: *fn ([*]const u8, usize) ?[*:0]u8,
     units_fn: *fn ([*:0]const u8) ?[*:0]u8,
     names_fn: *fn ([*:0]const u8) ?[*:0]u8,
+    decls_fn: *fn ([*:0]const u8) ?[*:0]u8,
     free_fn: *fn (?*anyopaque) void,
 
     // 载进库、取出全部函数（缺一个就是 missing_symbol）
@@ -117,6 +118,7 @@ pub const Compiler = struct {
             .docs_fn = try need(&lib, *fn ([*]const u8, usize) ?[*:0]u8, "bs_docs"),
             .units_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_units"),
             .names_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_names"),
+            .decls_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_decls"),
             .free_fn = try need(&lib, *fn (?*anyopaque) void, "bs_free"),
         };
     }
@@ -170,6 +172,13 @@ pub const Compiler = struct {
         const z = c.dupe_z(a, path) catch return error.out_of_memory;
         defer c.free_z(a, z);
         return (try self.take(a, self.names_fn(z.ptr))) orelse return error.out_of_memory;
+    }
+
+    // C++ 版解析完声明的转储（写法见 include/basalt.h 的 bs_decls）；selfhost/sema/resolve.bsl 拿它对照类型和签名
+    pub fn decls_dump(self: *const Compiler, a: mem.Allocator, path: []const u8) Error![]u8 {
+        const z = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, z);
+        return (try self.take(a, self.decls_fn(z.ptr))) orelse return error.out_of_memory;
     }
 
     // C++ 版文档注释的转储（写法见 include/basalt.h 的 bs_docs）；用 basalt 写的文档注释拿它对照

@@ -87,6 +87,11 @@ struct CheckOptions {
     CompletionProbe *probe = nullptr;     // LSP 的补全：记下探针处能写的名字
     // 测试构建里哪些模块的 test 块算数（按 units 的下标；空的是都算）：只跑根包的，依赖的包（std 也是）的测试块不查不跑（build.md 第 3 节）
     std::vector<bool> test_modules;
+    // 只解析声明（自举的对照转储 dump_decls 用）：类型、函数签名、全局变量写了的类型；不查函数体、全局变量的初值、
+    // 字段和参数的默认值、枚举成员写的值（当成接着上一个的）、测试块和 comptime 块——这些要表达式，是自举的下一步；
+    // 也不处理类型、函数、全局变量的属性（@derive、@delegate、@layout、@inline……，再后一步）；要编译期求值才知道的类型
+    // （类型函数、#TypeOf、值当类型、编译期 if 选类型）给 <error> 不报
+    bool decls_only = false;
 };
 
 // 编译器认的属性（@inline、@derive……，syntax.md 第 4.1 节；LSP 的补全也用）
@@ -117,6 +122,9 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
 
 // 只收名字（不解析、不查函数体），转储每个模块的符号表和这一步报的诊断（C 接口的 bs_names；selfhost/sema/module.bsl 拿它逐行对照）
 std::string dump_collected(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags);
+// 解析完声明的转储（自举的对照，C 接口 bs_decls）：每个模块的每个声明解析出的类型（结构体的字段、枚举的成员和标签、联合的变体、
+// 类型的方法的签名，函数的签名，全局变量写了的类型），加上诊断
+std::string dump_decls(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags);
 
 // 只有一个文件的程序（单元测试用）
 std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags);

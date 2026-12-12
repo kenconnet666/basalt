@@ -1132,6 +1132,14 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
         diags.render(llvm::errs());
         return diags.errors() ? 1 : 0;
     }
+    if (what == "names") { // 收完名字的符号表（同 C 接口的 bs_names，用 basalt 写的检查器拿它对照）
+        llvm::outs() << dump_collected(fe.units, fe.types, fe.diags);
+        return 0;
+    }
+    if (what == "decls") { // 解析完声明（同 C 接口的 bs_decls）
+        llvm::outs() << dump_decls(fe.units, fe.types, fe.diags);
+        return 0;
+    }
     if (what == "llvm") {
         if (!fe.check_all(llvm::errs()) || !fe.plan_c(tc, llvm::errs())) return 1;
         CodegenOptions co;

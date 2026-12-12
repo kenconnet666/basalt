@@ -14,6 +14,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
+import .hir;
 
 // distinct 类型：和底下的类型一样表示、另一个类型对象
 pub const DistinctName = struct {
@@ -53,6 +54,16 @@ pub const Named = struct {
     span: ast.Span = .{},
     name_span: ast.Span = .{},
     state: NamedState = .unresolved,
+    // 解析时填的（selfhost/sema/resolve.bsl）。C++ 版放在 Checker / World 的几张旁表里（type_env_、outer_types_、W.members、type_attrs_），
+    // 这里跟着类型走（自己定的：查的时候不用再按类型找一遍）
+    unit: u32 = 0, // 在哪个模块里声明（它的成员、方法在那个模块的检查器里解析）
+    attrs: []ast.Attr = &.{}, // 声明上的属性（@flags、@align……）
+    env: ?*hir.Env = null, // 泛型类型的实例：实参的绑定
+    outer: ?*Type = null, // 套在类型里的类型（Mutex.Guard）：外面那个，直接写的名字也查它
+    members: List(Symbol) = .{}, // 类型里的 const / var / 套的类型（用到才解析）
+    generic_fns: HashMap([]const u8, *ast.FnDecl) = .{}, // 泛型的方法：调用时按实参造
+    methods: HashMap([]const u8, *hir.Function) = .{},
+    ops: HashMap([]const u8, List(*hir.Function)) = .{}, // operator+ 这些：同一个运算符按参数的类型能有几份
 };
 
 pub const Shape = enum { declared, tuple, anon };

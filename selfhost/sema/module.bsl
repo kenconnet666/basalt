@@ -2,7 +2,7 @@
 模块（第十三批“自举”的 ③ 的检查器，第三块，移植中）：照 C++ 版的 compiler/sema/check/module.cpp 改写——收名字、import、
 别的模块的名字、命名约定（S107）。做了：命名约定、收名字（每个模块的符号表、import 绑的名字、`import x.*`、顶层的 comptime 块和测试块、
 @allow 管的范围；和收名字时报的诊断）。C 接口 bs_names 给 C++ 版收完名字的转储，包里的测试逐行对照。
-下一步是名字的解析（resolve：别名走到声明、按类型 / 函数 / 全局变量定下来），见 plan.md 的“自举”一行。
+名字的解析（别名走到声明、按类型 / 函数 / 全局变量定下来）在 resolve.bsl。
 *//
 
 import std.core.mem;
@@ -197,7 +197,7 @@ fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
 }
 
 // 命名约定（S107）：同 C++ 的 check_name
-fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
+pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
     if (name.len == 0 or name == "_") return;
     for (name) |b| {
         if (b >= 0x80) return;
@@ -222,7 +222,7 @@ fn is_generic_fn(f: *const ast.FnDecl) bool {
     return false;
 }
 
-fn is_type_kw(n0: ?*ast.Node) bool {
+pub fn is_type_kw(n0: ?*ast.Node) bool {
     const n = n0 orelse return false;
     return switch (n.data) {
         .ident => |name| name == "type",
@@ -230,7 +230,7 @@ fn is_type_kw(n0: ?*ast.Node) bool {
     };
 }
 
-fn has_infer(n0: ?*ast.Node) bool {
+pub fn has_infer(n0: ?*ast.Node) bool {
     const n = n0 orelse return false;
     switch (n.data) {
         .infer_type => return true,
@@ -343,7 +343,7 @@ fn known_attr(name: []const u8) bool {
 }
 
 // 各处自己认的属性以外的：@allow 哪里都能写（这里只查实参）；剩下的是用错了地方的、不认识的：S025
-fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
+pub fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
     if (a.name == "allow") {
         allow_attr(c, a);
         return;
@@ -455,7 +455,7 @@ fn names_same(a: mem.Allocator, cc: *const capi.Compiler, path: []const u8) !boo
 }
 
 // 检查用的用例（tests/cases/sema 的散文件和包）
-fn sema_entries(a: mem.Allocator, root: []const u8) ![][]const u8 {
+pub fn sema_entries(a: mem.Allocator, root: []const u8) ![][]const u8 {
     var out: List([]const u8) = .{};
     const dir = load.path_join(a, root, "tests/cases/sema");
     for (try io.blocking().read_dir(a, dir)) |e| {

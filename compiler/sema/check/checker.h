@@ -135,6 +135,7 @@ class Checker {
 public:
     // 转储收完名字以后的符号表（dump_collected，用 basalt 写的检查器拿它对照）
     void dump_names(std::string &out);
+    void dump_decls(std::string &out); // 解析完声明的样子（自举的对照）
     Checker(World &w, unsigned unit)
         : W(w), unit_(unit), emit_unit_(unit), mod_(w.units[unit].ast), prefix_(w.units[unit].prefix), T(w.T), D(w.D), P(w.P) {}
     // 三步，每一步所有模块都做完再做下一步（check() 里）
@@ -414,6 +415,7 @@ private:
     Symbol *type_member(NamedType *t, StringRef name);
     void resolve_member(NamedType *t, Symbol &s);
     Type *alias_type(const Node *n);
+    bool literal_only(const Node *n); // 只解析声明时能算的编译期值：字面量、泛型实例绑的值和它们的运算
     static APInt to128(const APInt &v, const Type *t);
     void resolve_members(EnumType *et);
     void resolve_variants(UnionType *ut);

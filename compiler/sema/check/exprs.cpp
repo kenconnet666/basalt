@@ -318,6 +318,7 @@ Type *Checker::as_type_name(const Node *n) {
     if (auto *c = dyn_cast<Call>(n)) {
         if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
         if (Symbol *s = type_fn_symbol(c->callee)) { // const User = schema.Infer(s);
+            if (W.opts.decls_only) return T.error(); // 只解析声明：类型函数要编译期跑，不跑
             return type_of_value(generic_call(*s, c, {}), n->span); // 名字在 generic_call 里记进索引
         }
     }

@@ -71,7 +71,8 @@ Type *Checker::resolve_type(const Node *n) {
     case NK::call: { // List(u32)：类型构造器的实例
         auto *c = cast<Call>(n);
         if (Symbol *s = ctor_symbol(c->callee)) return instantiate_type(*s, c->args, n->span);
-        if (Symbol *s = type_fn_symbol(c->callee)) return type_of_value(generic_call(*s, c, {}), n->span); // Partial(Style)：类型函数
+        if (Symbol *s = type_fn_symbol(c->callee)) // Partial(Style)：类型函数（只解析声明时不跑）
+            return W.opts.decls_only ? T.error() : type_of_value(generic_call(*s, c, {}), n->span);
         D.error("S018", n->span, "a type was expected here");
         return T.error();
     }
@@ -114,6 +115,7 @@ Type *Checker::resolve_type(const Node *n) {
             D.error("S002", a->len->span, "'[_]T' takes its length from an array literal: write '[_]T{ … }', or give the length");
             return T.error();
         }
+        if (W.opts.decls_only && !literal_only(a->len)) return T.error();
         hir::Expr *len = expr(a->len, T.usize());
         std::optional<APInt> v = const_int(len);
         if (!v && len->type->kind != TK::error && !calls_function(len))

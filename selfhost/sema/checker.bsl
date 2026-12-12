@@ -8,10 +8,11 @@ C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹�
 *//
 
 import std.core.mem;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, Set};
 import ..load;
 import ..syntax.ast;
 import .types;
+import .hir;
 
 pub const no_unit = load.no_unit;
 
@@ -100,6 +101,11 @@ pub const Symbol = struct {
     generic: bool = false, // fn：泛型函数的模板（用到时按实参展开，自己不生成）
     owner: u32 = no_unit, // 哪个模块的
     is_auto: bool = false, // index.bsl 的 auto import 绑的（这个文件夹和子文件夹的文件不写 import 就有）
+    // 解析出的（resolve.bsl）：类型 / 类型的别名给 ty，函数给 func，全局变量给 global，import 的别名给 target（指不到的是 null）
+    ty: ?*types.Type = null,
+    func: ?*hir.Function = null,
+    global: ?*hir.Global = null,
+    target: ?*Symbol = null,
 };
 
 // import x.*
@@ -118,6 +124,7 @@ pub const Allow = struct {
 
 pub const Options = struct {
     tests: bool = false, // 测试构建：test 块、test const / test fn 才有
+    decls_only: bool = false, // 只解析声明（转储对照用）：不查函数体、默认值、初值，不处理声明的属性（同 C++ 的 CheckOptions::decls_only）
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
 };
 
@@ -134,6 +141,10 @@ pub const Checker = struct {
     ct_decls: List(*ast.Node) = .{}, // 顶层的 comptime { … }
     test_decls: List(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
     quiet_warnings: bool = false,
+    todo: bool = false, // 碰到了还没移植的写法（编译期求值、类型函数……）：对照的测试跳过这个模块
+    instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
+    ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
+    exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）
 
     pub fn src(self: *const Checker) *load.Unit {
         return &self.w.prog.units.items[self.unit];
@@ -178,6 +189,9 @@ pub const World = struct {
     diags: List(Diag) = .{},
     allows: []List(Allow) = &.{}, // 每个模块（文件）的
     mods: []Checker = &.{},
+    functions: List(*hir.Function) = .{}, // 要生成的函数（定了签名的）
+    globals: List(*hir.Global) = .{},
+    named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
     pub fn setup(self: *World) void {
