@@ -1,26 +1,31 @@
 //*
-TLS 1.3 的客户端（RFC 8446）：包在一个 io.Reader / io.Writer 外面，握手完了自己也是 io.Reader / io.Writer（明文）。
-套件：TLS_AES_128_GCM_SHA256、TLS_AES_256_GCM_SHA384、TLS_CHACHA20_POLY1305_SHA256；密钥交换：X25519、secp256r1（ClientHello 里
-都给了密钥，省一次 HelloRetryRequest）、secp384r1（只在服务器要时）；签名：ECDSA P-256 / P-384、RSA-PSS、Ed25519。
-证书链验到给的根（x509.verify_chain）、主机名对 subjectAltName；不认 TLS 1.2 的服务器（报 protocol_version）。
+TLS 1.3（RFC 8446）的连接：包在一个 io.Reader / io.Writer 外面，握手完了自己也是 io.Reader / io.Writer（明文）。
+connect 是客户端的握手、accept 是服务器的；之后两边一样（记录层、KeyUpdate、关闭）。
+套件：TLS_AES_128_GCM_SHA256、TLS_AES_256_GCM_SHA384、TLS_CHACHA20_POLY1305_SHA256；密钥交换：X25519、secp256r1（客户端的
+ClientHello 里都给了密钥，省一次 HelloRetryRequest）、secp384r1；签名：ECDSA P-256 / P-384、RSA-PSS（只验）、Ed25519。
+客户端把证书链验到给的根（x509.verify_chain）、主机名对 subjectAltName；不认 TLS 1.2 的对面（报 protocol_version）。
 
     var store = try tls.RootStore.system(a);
     defer store.deinit();
     const roots = store.roots();
     var conn = io.stream(sock, fs);
-    var t = try tls.Client.init(a, conn.reader(), conn.writer(), .{ .host = "example.com", .roots = &roots });
+    var t = try tls.Conn.connect(a, conn.reader(), conn.writer(), .{ .host = "example.com", .roots = &roots });
     defer t.deinit();
     try t.writer().write("GET / HTTP/1.1\r\n…");
     const n = try t.reader().read(&buf);
 
+    // 服务器：证书链（DER，叶子在前）和私钥（PEM 读的）
+    var t = try tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = try tls.ServerKey.from_pem(pem) });
+
 读到坏数据、对面发了警报时 read / write 报 read_failed / write_failed，原因在 failure（和 alert）。没做的：会话恢复（PSK、0-RTT）、
-客户端证书（服务器要时回一个空的）、TLS 1.2。
+客户端证书（客户端：服务器要时回一个空的；服务器：不要）、TLS 1.2、服务器用 RSA 的私钥。
 *//
 
 import std.core.io;
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{List};
+import std.core.base64;
 import std.crypto;
 import .x509;
 
@@ -174,7 +179,7 @@ const group_x25519: u32 = 0x001d;
 const group_p256: u32 = 0x0017;
 const group_p384: u32 = 0x0018;
 
-pub const Client = struct {
+pub const Conn = struct {
     a: mem.Allocator,
     r: io.Reader,
     w: io.Writer,
@@ -191,16 +196,17 @@ pub const Client = struct {
     read_p: Protection = undefined,
     write_p: Protection = undefined,
     encrypted: bool = false,
+    is_server: bool = false,
     eof: bool = false,
     closed: bool = false,
     hs_hash: HashKind = .sha256,
 
-    pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) Error!Client {
+    pub fn connect(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) Error!Conn {
         const rec = mem.alloc(a, u8, 5 + max_cipher) catch return error.out_of_memory;
         errdefer mem.free(a, rec);
         const plain = mem.alloc(a, u8, max_cipher) catch return error.out_of_memory;
         errdefer mem.free(a, plain);
-        var self = Client{ .a = a, .r = r, .w = w, .rec = rec, .plain = plain };
+        var self = Conn{ .a = a, .r = r, .w = w, .rec = rec, .plain = plain };
         var hs = Handshake{ .c = &self, .opts = opts };
         defer hs.deinit();
         hs.run() catch |e| {
@@ -212,26 +218,31 @@ pub const Client = struct {
         return self;
     }
 
-    pub fn deinit(self: *Client) void {
+    // 服务器一边的握手（见文件末尾的 ServerHandshake）
+    pub fn accept(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: ServerOptions) Error!Conn {
+        return accept_conn(a, r, w, opts);
+    }
+
+    pub fn deinit(self: *Conn) void {
         mem.free(self.a, self.rec);
         mem.free(self.a, self.plain);
     }
 
-    pub fn reader(self: *Client) io.Reader {
+    pub fn reader(self: *Conn) io.Reader {
         return self as io.Reader;
     }
 
     // 服务器选的应用层协议（没谈 ALPN 是空的）
-    pub fn alpn(self: *const Client) []const u8 {
+    pub fn alpn(self: *const Conn) []const u8 {
         return self.alpn_buf[0..self.alpn_len];
     }
 
-    pub fn writer(self: *Client) io.Writer {
+    pub fn writer(self: *Conn) io.Writer {
         return self as io.Writer;
     }
 
     // 明文；0 是对面 close_notify 了
-    pub fn read(self: *Client, buf: []u8) io.Error!usize {
+    pub fn read(self: *Conn, buf: []u8) io.Error!usize {
         if (buf.len == 0) return 0;
         while (self.plain_pos == self.plain_len) {
             if (self.failure != null) return error.read_failed;
@@ -247,7 +258,7 @@ pub const Client = struct {
         return n;
     }
 
-    pub fn write(self: *Client, data: []const u8) io.Error!void {
+    pub fn write(self: *Conn, data: []const u8) io.Error!void {
         if (self.failure != null or self.closed) return error.write_failed;
         var rest = data;
         while (rest.len > 0) {
@@ -260,31 +271,31 @@ pub const Client = struct {
         }
     }
 
-    pub fn flush(self: *Client) io.Error!void {
+    pub fn flush(self: *Conn) io.Error!void {
         return self.w.flush();
     }
 
     // 发 close_notify（之后不能再写；读还可以读到对面关）
-    pub fn close(self: *Client) void {
+    pub fn close(self: *Conn) void {
         if (self.closed or self.failure != null) return;
         self.closed = true;
         self.write_record(21, &.{ 1, 0 }) catch return;
         self.w.flush() catch return;
     }
 
-    fn send_alert(self: *Client, desc: u8) void {
+    fn send_alert(self: *Conn, desc: u8) void {
         const body = [2]u8{ 2, desc };
         self.write_record(21, &body) catch return;
         self.w.flush() catch return;
     }
 
     // 写一条记录（握手完了加密；内层的内容类型放在明文最后）
-    fn write_record(self: *Client, ctype: u8, data: []const u8) Error!void {
+    fn write_record(self: *Conn, ctype: u8, data: []const u8) Error!void {
         var buf: [5 + max_record + 1 + 16]u8 = undefined;
         if (!self.encrypted) {
             buf[0] = ctype;
             buf[1] = 3;
-            buf[2] = if (ctype == 22) 1 else 3; // ClientHello 的记录写 0x0301（同各家的兼容写法）
+            buf[2] = if (ctype == 22 and !self.is_server) 1 else 3; // ClientHello 的记录写 0x0301（同各家的兼容写法）
             buf[3] = #trunc(u8, data.len >> 8);
             buf[4] = #trunc(u8, data.len);
             mem.copy(buf[5 .. 5 + data.len], data);
@@ -306,7 +317,7 @@ pub const Client = struct {
         self.w.write(buf[0 .. 5 + clen]) catch return error.write_failed;
     }
 
-    fn read_full(self: *Client, out: []u8) Error!void {
+    fn read_full(self: *Conn, out: []u8) Error!void {
         var got: usize = 0;
         while (got < out.len) {
             const n = self.r.read(out[got..]) catch return error.read_failed;
@@ -316,7 +327,7 @@ pub const Client = struct {
     }
 
     // 读一条记录、解开：内容类型，明文在 self.plain[0..len]
-    fn read_record(self: *Client) Error!Record {
+    fn read_record(self: *Conn) Error!Record {
         while (true) {
             try self.read_full(self.rec[0..5]);
             const ctype = self.rec[0];
@@ -348,7 +359,7 @@ pub const Client = struct {
     }
 
     // 握手以后：下一条应用数据（握手消息：NewSessionTicket 丢掉、KeyUpdate 照做；警报：close_notify 是读完了）
-    fn next_app_record(self: *Client) Error!void {
+    fn next_app_record(self: *Conn) Error!void {
         while (true) {
             const r = try self.read_record();
             switch (r.ctype) {
@@ -371,7 +382,7 @@ pub const Client = struct {
         }
     }
 
-    fn post_handshake(self: *Client, msgs_in: []const u8) Error!void {
+    fn post_handshake(self: *Conn, msgs_in: []const u8) Error!void {
         var msgs = Reader{ .s = msgs_in };
         while (msgs.s.len > 0) {
             const typ = try msgs.int(1);
@@ -387,7 +398,7 @@ pub const Client = struct {
         }
     }
 
-    fn next_protection(self: *const Client, p: *const Protection) Protection {
+    fn next_protection(self: *const Conn, p: *const Protection) Protection {
         if (self.hs_hash == .sha384) return next_secret(crypto.Sha384, p);
         return next_secret(crypto.Sha256, p);
     }
@@ -422,7 +433,7 @@ fn alert_for(e: Error) u8 {
 // ---------------------------------------------------------------- 握手
 
 const Handshake = struct {
-    c: *Client,
+    c: *Conn,
     opts: Options,
     transcript: List(u8) = .{}, // 到现在为止的握手消息（选了套件以后按需哈希）
     msgs: List(u8) = .{}, // 读进来还没处理完的握手消息
@@ -852,6 +863,436 @@ fn verify_certificate_verify(msg: []const u8, hash: []const u8, algo: x509.KeyAl
     x509.verify_signature(sa, content[0 .. n + hash.len], sig, algo, key) catch return error.decrypt_error;
 }
 
+// ---------------------------------------------------------------- 服务器
+
+// 服务器的私钥（ECDSA P-256 / P-384、Ed25519）；签名算法跟着它
+pub const ServerKey = union(enum) {
+    p256: crypto.P256.KeyPair,
+    p384: crypto.P384.KeyPair,
+    ed25519: crypto.Ed25519.KeyPair,
+
+    // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519）或者 SEC 1 的 "EC PRIVATE KEY"
+    pub fn from_pem(pem: []const u8) Error!ServerKey {
+        var der_buf: [512]u8 = undefined;
+        const begin = mem.index_of_slice(pem, "-----BEGIN ") orelse return error.decode_error;
+        const label_end = mem.index_of_slice(pem[begin + 11 ..], "-----") orelse return error.decode_error;
+        const label = pem[begin + 11 .. begin + 11 + label_end];
+        const body_start = begin + 11 + label_end + 5;
+        const end = mem.index_of_slice(pem[body_start..], "-----END") orelse return error.decode_error;
+        const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
+        const der = der_buf[0..n];
+        if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
+        if (!(label == "PRIVATE KEY")) return error.decode_error;
+        var d = x509.Der{ .s = der };
+        var seq = x509.Der{ .s = d.expect(0x30) catch return error.decode_error };
+        _ = seq.expect(0x02) catch return error.decode_error; // version
+        var alg = x509.Der{ .s = seq.expect(0x30) catch return error.decode_error };
+        const oid = alg.expect(0x06) catch return error.decode_error;
+        const inner = seq.expect(0x04) catch return error.decode_error;
+        if (oid == "\x2b\x65\x70") { // Ed25519：CurvePrivateKey ::= OCTET STRING（32 字节的种子）
+            var id = x509.Der{ .s = inner };
+            const seed_bytes = id.expect(0x04) catch return error.decode_error;
+            if (seed_bytes.len != 32) return error.decode_error;
+            var seed: [32]u8 = undefined;
+            mem.copy(&seed, seed_bytes);
+            return .{ .ed25519 = crypto.Ed25519.KeyPair.from_seed(seed) };
+        }
+        if (!(oid == "\x2a\x86\x48\xce\x3d\x02\x01")) return error.decode_error;
+        const curve = alg.expect(0x06) catch return error.decode_error;
+        return ec_private_key(inner, curve);
+    }
+};
+
+// SEC 1 的 ECPrivateKey：SEQUENCE { 1, OCTET STRING d, [0] 曲线（PKCS#8 里在外面）, [1] 公钥 }
+fn ec_private_key(der: []const u8, curve_outer: ?[]const u8) Error!ServerKey {
+    var d = x509.Der{ .s = der };
+    var seq = x509.Der{ .s = d.expect(0x30) catch return error.decode_error };
+    _ = seq.expect(0x02) catch return error.decode_error;
+    const secret = seq.expect(0x04) catch return error.decode_error;
+    var curve = curve_outer;
+    if (seq.optional(0xa0) catch return error.decode_error) |c| {
+        var cd = x509.Der{ .s = c };
+        curve = cd.expect(0x06) catch return error.decode_error;
+    }
+    const oid = curve orelse return error.decode_error;
+    if (oid == "\x2a\x86\x48\xce\x3d\x03\x01\x07" and secret.len == 32) {
+        var s32: [32]u8 = undefined;
+        mem.copy(&s32, secret);
+        return .{ .p256 = crypto.P256.KeyPair.from_secret(s32) catch return error.decode_error };
+    }
+    if (oid == "\x2b\x81\x04\x00\x22" and secret.len == 48) {
+        var s48: [48]u8 = undefined;
+        mem.copy(&s48, secret);
+        return .{ .p384 = crypto.P384.KeyPair.from_secret(s48) catch return error.decode_error };
+    }
+    return error.decode_error;
+}
+
+pub const ServerOptions = struct {
+    cert_chain: []const []const u8, // DER，叶子在前
+    key: ServerKey,
+    alpn: []const []const u8 = &.{}, // 支持的应用层协议，按偏好排
+    diagnostics: ?*Diagnostics = null,
+};
+
+fn accept_conn(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: ServerOptions) Error!Conn {
+    const rec = mem.alloc(a, u8, 5 + max_cipher) catch return error.out_of_memory;
+    errdefer mem.free(a, rec);
+    const plain = mem.alloc(a, u8, max_cipher) catch return error.out_of_memory;
+    errdefer mem.free(a, plain);
+    var self = Conn{ .a = a, .r = r, .w = w, .rec = rec, .plain = plain, .is_server = true };
+    var hs = ServerHandshake{ .c = &self, .opts = opts };
+    defer hs.deinit();
+    hs.run() catch |e| {
+        if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
+        if (opts.diagnostics) |dg| dg.* = .{ .alert = self.alert };
+        return e;
+    };
+    self.alpn_len = hs.alpn_len;
+    return self;
+}
+
+const ServerHandshake = struct {
+    c: *Conn,
+    opts: ServerOptions,
+    base: Handshake = undefined, // 复用客户端那边的：transcript、读握手消息
+    alpn_len: usize = 0,
+
+    fn deinit(self: *ServerHandshake) void {
+        self.base.deinit();
+    }
+
+    const Hello = struct {
+        session_id: []const u8,
+        suite: ?Suite,
+        x25519: ?[]const u8,
+        p256: ?[]const u8,
+        p384: ?[]const u8,
+        groups: u32, // 客户端说支持的组：第 0 位 x25519、第 1 位 P-256、第 2 位 P-384
+        sigs_ok: bool, // 客户端接受我们的签名算法
+        versions_ok: bool,
+    };
+
+    fn scheme(self: *const ServerHandshake) u32 {
+        return switch (self.opts.key) {
+            .p256 => 0x0403,
+            .p384 => 0x0503,
+            .ed25519 => 0x0807,
+        };
+    }
+
+    fn parse_hello(self: *ServerHandshake, msg: []const u8) Error!Hello {
+        var r = Reader{ .s = msg[4..] };
+        _ = try r.int(2);
+        _ = try r.bytes(32);
+        var h = Hello{ .session_id = try r.vec(1), .suite = null, .x25519 = null, .p256 = null, .p384 = null, .groups = 0, .sigs_ok = false, .versions_ok = false };
+        var suites = Reader{ .s = try r.vec(2) };
+        // 服务器的偏好：AES-128-GCM、ChaCha20、AES-256-GCM（都有硬件；短的先）
+        var have = [3]bool{ false, false, false };
+        while (suites.s.len > 0) {
+            const id = try suites.int(2);
+            if (id == 0x1301) have[0] = true;
+            if (id == 0x1303) have[1] = true;
+            if (id == 0x1302) have[2] = true;
+        }
+        h.suite = if (have[0]) .aes128_gcm_sha256 else if (have[1]) .chacha20_poly1305_sha256 else if (have[2]) .aes256_gcm_sha384 else null;
+        const comp = try r.vec(1);
+        if (mem.index_of(comp, 0) == null) return error.illegal_parameter;
+        var exts = Reader{ .s = try r.vec(2) };
+        while (exts.s.len > 0) {
+            const typ = try exts.int(2);
+            var body = Reader{ .s = try exts.vec(2) };
+            switch (typ) {
+                43 => {
+                    var vs = Reader{ .s = try body.vec(1) };
+                    while (vs.s.len > 0) {
+                        if ((try vs.int(2)) == 0x0304) h.versions_ok = true;
+                    }
+                },
+                10 => {
+                    var gs = Reader{ .s = try body.vec(2) };
+                    while (gs.s.len > 0) {
+                        const g = try gs.int(2);
+                        if (g == group_x25519) h.groups |= 1;
+                        if (g == group_p256) h.groups |= 2;
+                        if (g == group_p384) h.groups |= 4;
+                    }
+                },
+                51 => {
+                    var ks = Reader{ .s = try body.vec(2) };
+                    while (ks.s.len > 0) {
+                        const g = try ks.int(2);
+                        const key = try ks.vec(2);
+                        if (g == group_x25519 and key.len == 32) h.x25519 = key;
+                        if (g == group_p256 and key.len == 65) h.p256 = key;
+                        if (g == group_p384 and key.len == 97) h.p384 = key;
+                    }
+                },
+                13 => {
+                    var ss = Reader{ .s = try body.vec(2) };
+                    const want = self.scheme();
+                    while (ss.s.len > 0) {
+                        if ((try ss.int(2)) == want) h.sigs_ok = true;
+                    }
+                },
+                16 => {
+                    var list = Reader{ .s = try body.vec(2) };
+                    var offered: List([]const u8) = .{};
+                    defer offered.deinit(self.c.a);
+                    while (list.s.len > 0) try offered.push(self.c.a, try list.vec(1));
+                    // 按服务器的偏好挑第一个客户端也给了的
+                    outer: for (self.opts.alpn) |mine| {
+                        for (offered.items) |theirs| {
+                            if (mine == theirs) {
+                                mem.copy(self.c.alpn_buf[0..mine.len], mine);
+                                self.alpn_len = mine.len;
+                                break :outer;
+                            }
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
+        if (!h.versions_ok) return error.protocol_version;
+        if (h.suite == null or !h.sigs_ok) return error.handshake_failure;
+        return h;
+    }
+
+    fn run(self: *ServerHandshake) Error!void {
+        self.base = Handshake{ .c = self.c, .opts = .{ .host = "", .roots = undefined } };
+        var ch = try self.base.next_message(1);
+        var hello = try self.parse_hello(ch);
+        var sid: [32]u8 = undefined;
+        if (hello.session_id.len > 32) return error.illegal_parameter;
+        mem.copy(sid[0..hello.session_id.len], hello.session_id);
+        const sid_len = hello.session_id.len;
+        const suite = hello.suite.?;
+        // 客户端给的密钥里没有我们认的组：HelloRetryRequest 要一个（它说支持的里面挑）
+        if (hello.x25519 == null and hello.p256 == null and hello.p384 == null) {
+            const g: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else if (hello.groups & 4 != 0) group_p384 else return error.handshake_failure;
+            try self.base.replace_first_hello(suite);
+            var hrr: List(u8) = .{};
+            defer hrr.deinit(self.c.a);
+            try self.server_hello(&hrr, &hrr_random, sid[0..sid_len], suite, g, "");
+            try self.base.send_handshake(hrr.items);
+            ch = try self.base.next_message(1);
+            hello = try self.parse_hello(ch);
+            if (hello.suite.? != suite) return error.illegal_parameter;
+            if ((g == group_x25519 and hello.x25519 == null) or (g == group_p256 and hello.p256 == null) or (g == group_p384 and hello.p384 == null)) return error.illegal_parameter;
+        }
+        // 挑一个组、算共享的秘密、准备好我们的公钥
+        var shared: [48]u8 = undefined;
+        var shared_len: usize = 0;
+        var mine: [97]u8 = undefined;
+        var mine_len: usize = 0;
+        var group: u32 = 0;
+        if (hello.x25519) |peer_bytes| {
+            group = group_x25519;
+            var secret: [32]u8 = undefined;
+            crypto.random_bytes(&secret);
+            var peer: [32]u8 = undefined;
+            mem.copy(&peer, peer_bytes);
+            const s = crypto.X25519.shared(secret, peer) catch return error.illegal_parameter;
+            mem.copy(shared[0..32], &s);
+            shared_len = 32;
+            const pk = crypto.X25519.public_key(secret);
+            mem.copy(mine[0..32], &pk);
+            mine_len = 32;
+        } else if (hello.p256) |peer_bytes| {
+            group = group_p256;
+            const kp = crypto.P256.KeyPair.generate();
+            const peer = crypto.P256.PublicKey.from_sec1(peer_bytes) catch return error.illegal_parameter;
+            const s = crypto.P256.ecdh(kp.secret, peer) catch return error.illegal_parameter;
+            mem.copy(shared[0..32], &s);
+            shared_len = 32;
+            var pk: [65]u8 = undefined;
+            kp.public_key.to_sec1(&pk);
+            mem.copy(mine[0..65], &pk);
+            mine_len = 65;
+        } else {
+            group = group_p384;
+            const kp = crypto.P384.KeyPair.generate();
+            const peer = crypto.P384.PublicKey.from_sec1(hello.p384.?) catch return error.illegal_parameter;
+            const s = crypto.P384.ecdh(kp.secret, peer) catch return error.illegal_parameter;
+            mem.copy(shared[0..48], &s);
+            shared_len = 48;
+            var pk: [97]u8 = undefined;
+            kp.public_key.to_sec1(&pk);
+            mem.copy(mine[0..97], &pk);
+            mine_len = 97;
+        }
+        var random: [32]u8 = undefined;
+        crypto.random_bytes(&random);
+        var sh: List(u8) = .{};
+        defer sh.deinit(self.c.a);
+        try self.server_hello(&sh, &random, sid[0..sid_len], suite, group, mine[0..mine_len]);
+        try self.base.send_handshake(sh.items);
+        if (sid_len > 0) { // 客户端在兼容中间设备的模式（给了 session id）：我们也发一个 ChangeCipherSpec
+            const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
+            self.c.w.write(&ccs) catch return error.write_failed;
+        }
+        if (suite == .aes256_gcm_sha384) {
+            self.c.hs_hash = .sha384;
+            return self.rest(crypto.Sha384, suite, shared[0..shared_len]);
+        }
+        return self.rest(crypto.Sha256, suite, shared[0..shared_len]);
+    }
+
+    fn server_hello(self: *ServerHandshake, out: *List(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32, share: []const u8) Error!void {
+        const a = self.c.a;
+        var b: List(u8) = .{};
+        defer b.deinit(a);
+        try put_int(&b, a, 0x0303, 2);
+        try b.append_slice(a, random);
+        try b.push(a, #trunc(u8, sid.len));
+        try b.append_slice(a, sid);
+        try put_int(&b, a, switch (suite) {
+            .aes128_gcm_sha256 => 0x1301,
+            .aes256_gcm_sha384 => 0x1302,
+            .chacha20_poly1305_sha256 => 0x1303,
+        }, 2);
+        try b.push(a, 0);
+        var ext: List(u8) = .{};
+        defer ext.deinit(a);
+        try ext.append_slice(a, &.{ 0, 43, 0, 2, 3, 4 });
+        try put_int(&ext, a, 51, 2);
+        if (share.len == 0) { // HelloRetryRequest：只说要哪个组
+            try put_int(&ext, a, 2, 2);
+            try put_int(&ext, a, group, 2);
+        } else {
+            try put_int(&ext, a, share.len + 4, 2);
+            try put_int(&ext, a, group, 2);
+            try put_int(&ext, a, share.len, 2);
+            try ext.append_slice(a, share);
+        }
+        try put_int(&b, a, ext.items.len, 2);
+        try b.append_slice(a, ext.items);
+        try out.push(a, 2);
+        try put_int(out, a, b.items.len, 3);
+        try out.append_slice(a, b.items);
+    }
+
+    fn rest(self: *ServerHandshake, comptime H: type, suite: Suite, shared: []const u8) Error!void {
+        const c = self.c;
+        const zeros = #zero([H.digest_len]u8);
+        const early = crypto.Hkdf(H).extract(&zeros, &zeros);
+        const empty_hash = H.hash("");
+        var derived: [H.digest_len]u8 = undefined;
+        expand_label(H, &derived, &early, "derived", &empty_hash);
+        const hs_secret = crypto.Hkdf(H).extract(&derived, shared);
+        const h_sh = self.base.transcript_hash(H);
+        var c_hs: [H.digest_len]u8 = undefined;
+        var s_hs: [H.digest_len]u8 = undefined;
+        expand_label(H, &c_hs, &hs_secret, "c hs traffic", &h_sh);
+        expand_label(H, &s_hs, &hs_secret, "s hs traffic", &h_sh);
+        c.read_p = derive_protection(H, suite, &c_hs);
+        c.write_p = derive_protection(H, suite, &s_hs);
+        c.encrypted = true;
+        const a = c.a;
+        // EncryptedExtensions（ALPN）
+        var ee: List(u8) = .{};
+        defer ee.deinit(a);
+        var exts: List(u8) = .{};
+        defer exts.deinit(a);
+        if (self.alpn_len > 0) {
+            try put_int(&exts, a, 16, 2);
+            try put_int(&exts, a, self.alpn_len + 3, 2);
+            try put_int(&exts, a, self.alpn_len + 1, 2);
+            try exts.push(a, #trunc(u8, self.alpn_len));
+            try exts.append_slice(a, c.alpn_buf[0..self.alpn_len]);
+        }
+        try ee.push(a, 8);
+        try put_int(&ee, a, exts.items.len + 2, 3);
+        try put_int(&ee, a, exts.items.len, 2);
+        try ee.append_slice(a, exts.items);
+        try self.base.send_handshake(ee.items);
+        // Certificate
+        var cert: List(u8) = .{};
+        defer cert.deinit(a);
+        var list: List(u8) = .{};
+        defer list.deinit(a);
+        for (self.opts.cert_chain) |der| {
+            try put_int(&list, a, der.len, 3);
+            try list.append_slice(a, der);
+            try put_int(&list, a, 0, 2);
+        }
+        try cert.push(a, 11);
+        try put_int(&cert, a, list.items.len + 4, 3);
+        try cert.push(a, 0);
+        try put_int(&cert, a, list.items.len, 3);
+        try cert.append_slice(a, list.items);
+        try self.base.send_handshake(cert.items);
+        // CertificateVerify：签 64 个空格 || "TLS 1.3, server CertificateVerify" || 0 || 到 Certificate 为止的哈希
+        const h_cert = self.base.transcript_hash(H);
+        var content: [64 + 34 + 64]u8 = undefined;
+        for (0..64) |i| content[i] = 0x20;
+        const label = "TLS 1.3, server CertificateVerify";
+        mem.copy(content[64 .. 64 + label.len], label);
+        content[64 + label.len] = 0;
+        const n = 64 + label.len + 1;
+        mem.copy(content[n .. n + h_cert.len], &h_cert);
+        const signed = content[0 .. n + h_cert.len];
+        var sig_buf: [128]u8 = undefined;
+        var sig: []const u8 = "";
+        switch (self.opts.key) {
+            .p256 => |*kp| {
+                const d = crypto.Sha256.hash(signed);
+                const s = kp.sign(&d);
+                sig = s.to_der(&sig_buf);
+            },
+            .p384 => |*kp| {
+                const d = crypto.Sha384.hash(signed);
+                const s = kp.sign(&d);
+                sig = s.to_der(&sig_buf);
+            },
+            .ed25519 => |*kp| {
+                const s = kp.sign(signed);
+                mem.copy(sig_buf[0..64], &s);
+                sig = sig_buf[0..64];
+            },
+        }
+        var cv: List(u8) = .{};
+        defer cv.deinit(a);
+        try cv.push(a, 15);
+        try put_int(&cv, a, sig.len + 4, 3);
+        try put_int(&cv, a, self.scheme(), 2);
+        try put_int(&cv, a, sig.len, 2);
+        try cv.append_slice(a, sig);
+        try self.base.send_handshake(cv.items);
+        // 服务器的 Finished
+        const h_cv = self.base.transcript_hash(H);
+        var s_fin_key: [H.digest_len]u8 = undefined;
+        expand_label(H, &s_fin_key, &s_hs, "finished", "");
+        var verify: [H.digest_len]u8 = undefined;
+        crypto.Hmac(H).create(&verify, &h_cv, &s_fin_key);
+        var fin: [4 + 48]u8 = undefined;
+        fin[0] = 20;
+        fin[1] = 0;
+        fin[2] = 0;
+        fin[3] = #trunc(u8, H.digest_len);
+        mem.copy(fin[4 .. 4 + H.digest_len], &verify);
+        try self.base.send_handshake(fin[0 .. 4 + H.digest_len]);
+        // 应用数据的密钥（到服务器的 Finished 为止的哈希）：写的马上换，读的等客户端的 Finished
+        const h_sf = self.base.transcript_hash(H);
+        expand_label(H, &derived, &hs_secret, "derived", &empty_hash);
+        const master = crypto.Hkdf(H).extract(&derived, &zeros);
+        var c_ap: [H.digest_len]u8 = undefined;
+        var s_ap: [H.digest_len]u8 = undefined;
+        expand_label(H, &c_ap, &master, "c ap traffic", &h_sf);
+        expand_label(H, &s_ap, &master, "s ap traffic", &h_sf);
+        c.write_p = derive_protection(H, suite, &s_ap);
+        // 客户端的 Finished
+        var c_fin_key: [H.digest_len]u8 = undefined;
+        expand_label(H, &c_fin_key, &c_hs, "finished", "");
+        var want: [H.digest_len]u8 = undefined;
+        crypto.Hmac(H).create(&want, &h_sf, &c_fin_key);
+        const cfin = try self.base.next_message(20);
+        if (cfin.len != 4 + H.digest_len or !crypto.timing_safe_eql(cfin[4..], &want)) return error.decrypt_error;
+        c.read_p = derive_protection(H, suite, &c_ap);
+    }
+};
+
 // ---------------------------------------------------------------- 测试
 
 test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护加密了解得开、序号对不上解不开" {
@@ -878,4 +1319,61 @@ test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护
         r.seq += 1; // 序号对不上：nonce 不一样
         try #expect(if (r.open(&pt, &ct, tag, "hdr")) |_| false else |_| true);
     }
+}
+
+// 本机的 TCP 上我们的客户端连我们的服务器（自签的证书当根）：三种服务器私钥、ALPN、来回一条消息、关闭
+import std.core.thread;
+import std.core.testing;
+
+fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8) void {
+    const a = mem.c_allocator();
+    const fs = io.blocking();
+    const s = l.accept(fs) catch return;
+    defer s.close(fs);
+    var conn = io.stream(s, fs);
+    const key = ServerKey.from_pem(key_pem) catch return;
+    const chain = [1][]const u8{cert};
+    var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = key, .alpn = &.{"http/1.1"} }) catch return;
+    defer t.deinit();
+    var buf: [256]u8 = undefined;
+    const n = t.read(&buf) catch return;
+    var reply: [300]u8 = undefined;
+    mem.copy(reply[0..6], "echo: ");
+    mem.copy(reply[6 .. 6 + n], buf[0..n]);
+    t.write(reply[0 .. 6 + n]) catch return;
+    t.close();
+}
+
+fn round_trip(cert: []const u8, key_pem: []const u8) !void {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    const port = try l.port();
+    var th = try thread.spawn(a, .{}, echo_server, .{ l, cert, key_pem });
+    defer th.join();
+    const root = try x509.Certificate.parse(cert);
+    const list = [1]x509.Certificate{root};
+    const roots = x509.Roots{ .certs = &list };
+    const s = try io.TcpStream.connect(fs, io.Address.localhost(port));
+    defer s.close(fs);
+    var conn = io.stream(s, fs);
+    var t = try Conn.connect(a, conn.reader(), conn.writer(), .{ .host = "localhost", .roots = &roots, .alpn = &.{ "h2", "http/1.1" } });
+    defer t.deinit();
+    try #expect(t.alpn() == "http/1.1");
+    try t.write("hello over tls");
+    var buf: [256]u8 = undefined;
+    var got: usize = 0;
+    while (true) {
+        const n = try t.read(buf[got..]);
+        if (n == 0) break; // 对面 close_notify 了
+        got += n;
+    }
+    try #expect(buf[0..got] == "echo: hello over tls");
+}
+
+test "TLS 1.3：我们的客户端连我们的服务器（P-256 / P-384 / Ed25519 的私钥，PKCS#8 和 SEC 1 的 PEM），ALPN、来回、close_notify" {
+    try round_trip(#embed_file("testdata/server_p256.der"), #embed_file("testdata/server_p256.key"));
+    try round_trip(#embed_file("testdata/server_p384.der"), #embed_file("testdata/server_p384.key"));
+    try round_trip(#embed_file("testdata/server_ed25519.der"), #embed_file("testdata/server_ed25519.key"));
 }

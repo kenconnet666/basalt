@@ -4,4 +4,4 @@ TLS（docs/std.md 第 6 节）：TLS 1.3 的客户端（RFC 8446）、X.509 证�
 
 pub import .x509;
 pub import .roots.{RootStore};
-pub import .client.{Client, Options, Error, Diagnostics};
+pub import .conn.{Conn, Options, Error, Diagnostics, ServerOptions, ServerKey};

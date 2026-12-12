@@ -38,24 +38,26 @@ pub fn main() !void {
     const fs = io.blocking();
     var args = try process.args(a);
     defer args.deinit(a);
+    if (args.list[1] == "serve") return serve(a, fs, args.list[2], args.list[3]);
     var port: u16 = 0;
     for (args.list[1]) |d| port = port * 10 + (d - '0');
     const host = args.list[2];
     var store = tls.RootStore.init(a);
+    defer store.deinit();
     if (args.list[3] == "system") {
+        store.deinit();
         store = try tls.RootStore.system(a);
     } else {
         const pem = try io.read_file(fs, a, args.list[3]);
         _ = try store.add_pem(pem);
     }
-    defer store.deinit();
     const roots = store.roots();
     const addrs = try io.lookup(fs, a, args.list[4], port);
     const s = try io.TcpStream.connect(fs, addrs[0]);
     defer s.close(fs);
     var conn = io.stream(s, fs);
     var diag = tls.Diagnostics{};
-    var t = tls.Client.init(a, conn.reader(), conn.writer(), .{ .host = host, .roots = &roots, .alpn = &.{"http/1.1"}, .diagnostics = &diag }) catch |e| {
+    var t = tls.Conn.connect(a, conn.reader(), conn.writer(), .{ .host = host, .roots = &roots, .alpn = &.{"http/1.1"}, .diagnostics = &diag }) catch |e| {
         const why = if (diag.cert_failure) |c| #error_name(c) else "";
         io.println($"error {#error_name(e)} {why}");
         return;
@@ -74,6 +76,36 @@ pub fn main() !void {
     var first = buf[0..got];
     if (mem.index_of(first, '\r')) |i| first = first[0..i];
     io.println($"ok alpn={t.alpn()} {first}");
+}
+
+// 服务器：证书（DER）和私钥（PEM），接一个连接、回一个 HTTP 的响应
+fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u8) !void {
+    const cert = try io.read_file(fs, a, cert_path);
+    const pem = try io.read_file(fs, a, key_path);
+    const key = try tls.ServerKey.from_pem(pem);
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    io.println($"port {try l.port()}");
+    try io.stdout().flush();
+    const s = try l.accept(fs);
+    defer s.close(fs);
+    var conn = io.stream(s, fs);
+    const chain = [1][]const u8{cert};
+    var diag = tls.Diagnostics{};
+    var t = tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = key, .alpn = &.{"http/1.1"}, .diagnostics = &diag }) catch |e| {
+        io.println($"server error {#error_name(e)} alert {diag.alert orelse 0}");
+        return;
+    };
+    defer t.deinit();
+    var buf: [4096]u8 = undefined;
+    var got: usize = 0;
+    while (mem.index_of_slice(buf[0..got], "\r\n\r\n") == null) {
+        const n = try t.read(buf[got..]);
+        if (n == 0) break;
+        got += n;
+    }
+    try t.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nserved by basalt");
+    t.close();
+    io.println("server ok");
 }
 '''
 
@@ -222,6 +254,53 @@ def main():
             case('wrong hostname', host='example.com', expect='error bad_certificate'),
             case('expired', days=(-30, -1), expect='error bad_certificate'),
             case('untrusted ca', roots=other_file, expect='error bad_certificate'),
+        ]
+        # OpenSSL 的客户端连我们的服务器：三种私钥、三种密钥交换的组
+        def server_case(name, kind, curve=None):
+            k = make_key(kind)
+            n = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
+            cert = make_cert('localhost', k, n, k, False, sans)
+            cert_file = os.path.join(tmp, f's_{kind}.der')
+            key_file = os.path.join(tmp, f's_{kind}.key')
+            pem_file = os.path.join(tmp, f's_{kind}.pem')
+            with open(cert_file, 'wb') as f:
+                f.write(cert.public_bytes(serialization.Encoding.DER))
+            with open(pem_file, 'wb') as f:
+                f.write(pem(cert))
+            with open(key_file, 'wb') as f:
+                f.write(key_pem(k))
+            p = subprocess.Popen([exe, 'serve', cert_file, key_file], stdout=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
+            port = int(p.stdout.readline().split()[1])
+            ctx = ssl.create_default_context(cafile=pem_file)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.set_alpn_protocols(['http/1.1'])
+            if curve:
+                ctx.set_ecdh_curve(curve)
+            got = ''
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=20) as raw:
+                    with ctx.wrap_socket(raw, server_hostname='localhost') as t:
+                        t.sendall(b'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                        data = b''
+                        while True:
+                            chunk = t.recv(4096)
+                            if not chunk:
+                                break
+                            data += chunk
+                        got = f'{t.version()} {t.cipher()[0]} alpn={t.selected_alpn_protocol()} ' + data.decode(errors='replace').split('\r\n')[-1]
+            except Exception as e:
+                got = f'client error {e}'
+            out = p.communicate(timeout=30)[0]
+            good = got.endswith('served by basalt') and 'server ok' in out
+            print(('ok   ' if good else 'FAIL ') + f'server {name}: {got} | {out.strip()}')
+            return good
+
+        results += [
+            server_case('p256 key', 'p256'),
+            server_case('p384 key', 'p384'),
+            server_case('ed25519 key', 'ed25519'),
+            server_case('p256 key, P-256 share', 'p256', 'prime256v1'),
+            server_case('p256 key, P-384 share', 'p256', 'secp384r1'),
         ]
         if args.internet:
             # example.com 的根不在这台 Windows 本机的存储里（系统按需下载），OpenSSL 一样报找不到签发人：不放进来

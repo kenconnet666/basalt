@@ -90,6 +90,7 @@ pub const FetchOptions = struct {
     max_redirects: u8 = 5,
     max_head: usize = 16 * 1024,
     tls_diagnostics: ?*tls.Diagnostics = null, // HTTPS 握手失败（tls_failed）时具体的原因
+    roots: ?*const tls.x509.Roots = null, // HTTPS 信任的根证书（不给是系统的；自己的 CA、测试用）
     websocket_key: []const u8 = "", // 内部用：Client.websocket 的握手（发升级的头、停在 101）
 };
 
@@ -217,14 +218,19 @@ pub const Client = struct {
         mem.copy(resp.host_buf[0..url.host.len], url.host);
         resp.host_len = url.host.len;
         if (https) {
-            // 系统的根证书只在握手时要：握完就放
-            var store = tls.RootStore.system(self.a) catch {
-                resp.deinit();
-                return error.tls_failed;
-            };
+            // 系统的根证书只在握手时要：握完就放（给了 roots 就用给的）
+            var store = tls.RootStore.init(self.a);
             defer store.deinit();
-            const roots = store.roots();
-            resp.tls = tls.Client.init(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots = &roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
+            var sys_roots: tls.x509.Roots = undefined;
+            if (opts.roots == null) {
+                store = tls.RootStore.system(self.a) catch {
+                    resp.deinit();
+                    return error.tls_failed;
+                };
+                sys_roots = store.roots();
+            }
+            const roots = opts.roots orelse &sys_roots;
+            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots = roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
                 resp.deinit();
                 return error.tls_failed;
             };
@@ -382,7 +388,7 @@ pub const Response = struct {
     input: Input,
     body: BodyReader,
     decomp: ?compress.Decompressor = null,
-    tls: ?tls.Client = null, // HTTPS 的：连接上的读写都经它
+    tls: ?tls.Conn = null, // HTTPS 的：连接上的读写都经它
     pool: ?*Pool = null, // 用完了放回这里（对面说了 keep-alive、正文读完了）
     stale: bool = false,
     https: bool = false,
@@ -618,6 +624,74 @@ test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文
     const id4 = try plain.get(id_url, 64); // 不给池：新连一个、用完关掉
     defer mem.free(a, id4);
     try #expect(!(id4 == id1));
+}
+
+// HTTPS 的服务器：TCP 上先 TLS（std.tls 的测试证书），再在它上面跑 http.Server；连接一个个接，收到 /quit 停
+fn tls_server(l: io.TcpListener) void {
+    const a = mem.c_allocator();
+    const fs = io.blocking();
+    const key = tls.ServerKey.from_pem(#embed_file("../tls/testdata/server_p256.key")) catch return;
+    const chain = [1][]const u8{#embed_file("../tls/testdata/server_p256.der")};
+    var quit = false;
+    while (!quit) {
+        const s = l.accept(fs) catch return;
+        var conn = io.stream(s, fs);
+        if (tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = key, .alpn = &.{"http/1.1"} })) |t| {
+            var tc = t;
+            defer tc.deinit();
+            var srv = Server.init(a, tc.reader(), tc.writer(), .{}) catch return;
+            defer srv.deinit();
+            while (srv.next() catch null) |req| {
+                if (req.head.target == "/quit") quit = true;
+                req.respond(200, &.{}, "secure hello") catch {};
+            }
+            tc.close();
+        } else |_| {}
+        s.close(fs);
+    }
+}
+
+test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自己给的根证书），连接池在 TLS 上也复用" {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    const port = try l.port();
+    var t = try thread.spawn(a, .{}, tls_server, .{l});
+    const root = try tls.x509.Certificate.parse(#embed_file("../tls/testdata/server_p256.der"));
+    const list = [1]tls.x509.Certificate{root};
+    const roots = tls.x509.Roots{ .certs = &list };
+    var plain = Client{ .io = fs, .a = a };
+    var qb: [64]u8 = undefined;
+    const quit = try fmt.buf_print(&qb, $"https://localhost:{port}/quit");
+    defer {
+        if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {}
+        t.join();
+    }
+    var pool = Pool.init(a);
+    defer pool.deinit();
+    var c = Client{ .io = fs, .a = a, .pool = &pool };
+    var ub: [64]u8 = undefined;
+    const url = try fmt.buf_print(&ub, $"https://localhost:{port}/hello");
+    for (0..2) |_| {
+        const r = try c.fetch(url, .{ .roots = &roots });
+        defer r.deinit();
+        try #expect(r.head.status == 200);
+        const body = try r.read_all(a, 1024);
+        defer mem.free(a, body);
+        try #expect(body == "secure hello");
+    }
+    try #expect(pool.idle_count() == 1);
+    // 测试的服务器一次只服务一个连接：先把池里空着的关掉
+    pool.deinit();
+    pool = Pool.init(a);
+    // 不信任的根：握不了手
+    const no_roots = tls.x509.Roots{ .certs = &.{} };
+    var other = Client{ .io = fs, .a = a };
+    try #expect(if (other.fetch(url, .{ .roots = &no_roots })) |r| blk: {
+        r.deinit();
+        break :blk false;
+    } else |e| e == error.tls_failed);
 }
 
 test "http 客户端：URL 的各种写法" {

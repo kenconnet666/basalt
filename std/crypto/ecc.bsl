@@ -10,7 +10,8 @@ ECDSA 验签（证书链、TLS 的 ecdsa_secp256r1_sha256 / ecdsa_secp384r1_sha3
 *//
 
 import .mont.{Modulus, less};
-import .kdf.{random_bytes};
+import .kdf.{random_bytes, Hmac};
+import .sha2.{Sha256, Sha384};
 
 pub const EccError = error{ bad_encoding, not_on_curve, identity_element, signature_verification_failed };
 
@@ -19,6 +20,7 @@ const Fe = [6]u64;
 const P256Params = struct {
     pub const limbs: usize = 4;
     pub const bytes: usize = 32;
+    pub const Hash = Sha256; // RFC 6979 的 HMAC-DRBG 用的
     pub const p = [6]u64{ 0xffffffffffffffff, 0x00000000ffffffff, 0x0000000000000000, 0xffffffff00000001, 0x0000000000000000, 0x0000000000000000 };
     pub const n = [6]u64{ 0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000, 0x0000000000000000, 0x0000000000000000 };
     pub const b = [6]u64{ 0x3bce3c3e27d2604b, 0x651d06b0cc53b0f6, 0xb3ebbd55769886bc, 0x5ac635d8aa3a93e7, 0x0000000000000000, 0x0000000000000000 };
@@ -29,6 +31,7 @@ const P256Params = struct {
 const P384Params = struct {
     pub const limbs: usize = 6;
     pub const bytes: usize = 48;
+    pub const Hash = Sha384;
     pub const p = [6]u64{ 0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff };
     pub const n = [6]u64{ 0xecec196accc52973, 0x581a0db248b0a77a, 0xc7634d81f4372ddf, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff };
     pub const b = [6]u64{ 0x2a85c8edd3ec2aef, 0xc656398d8a2ed19d, 0x0314088f5013875a, 0x181d9c6efe814112, 0x988e056be3f82d19, 0xb3312fa7e23ee7e4 };
@@ -344,6 +347,104 @@ pub const Curve(C: type) = struct {
                 if (KeyPair.from_secret(s)) |kp| return kp else |_| {}
             }
         }
+
+        // ECDSA 签名（FIPS 186-5 第 6.4.1 节）：digest 是消息的哈希（比阶长的取左边的）；k 照 RFC 6979 从私钥和哈希确定地生成
+        // （同一个消息同一个签名，不靠随机数的质量）；k 的标量乘、求逆都是常数时间
+        pub fn sign(self: *const KeyPair, digest: []const u8) Signature {
+            var ctx: Ctx = undefined;
+            ctx.init();
+            var eb = #zero([C.bytes]u8);
+            const take = #min(digest.len, C.bytes);
+            for (0..take) |i| eb[C.bytes - take + i] = digest[i];
+            var e = from_be(&eb);
+            ctx.fq.reduce(e[0..L], e[0..L]);
+            var eo: [C.bytes]u8 = undefined;
+            to_be(&eo, e);
+            var drbg = Rfc6979.init(&self.secret, &eo);
+            const d = from_be(&self.secret);
+            while (true) {
+                const kb = drbg.next();
+                const k = from_be(&kb);
+                if (is_zero(k) or !less(k[0..L], C.n[0..L])) continue;
+                const big_r = affine(&ctx, mul_point(&ctx, generator(&ctx), &kb)) orelse continue;
+                var r = big_r[0];
+                if (!less(r[0..L], C.n[0..L])) {
+                    var borrow: u64 = 0;
+                    for (0..L) |i| {
+                        const x = (r[i] as u128) -% (C.n[i] as u128) -% (borrow as u128);
+                        r[i] = #trunc(u64, x);
+                        borrow = #trunc(u64, x >> 127);
+                    }
+                }
+                if (is_zero(r)) continue;
+                // s = k⁻¹ (e + r·d) mod n（Montgomery 形式里算；k⁻¹ = k^(n-2)，指数是公开的、走完所有位）
+                var one_n = #zero(Fe);
+                one_n[0] = 1;
+                var one_nm = #zero(Fe);
+                ctx.fq.mul(one_nm[0..L], one_n[0..L], ctx.rr_n[0..L]);
+                var km = #zero(Fe);
+                ctx.fq.mul(km[0..L], k[0..L], ctx.rr_n[0..L]);
+                var nm2 = C.n;
+                nm2[0] -= 2;
+                const kinv_m = ctx.pow(&ctx.fq, km, nm2, one_nm); // k⁻¹·R
+                var rd = #zero(Fe);
+                ctx.fq.mod_mul(rd[0..L], r[0..L], d[0..L]); // r·d
+                var sum = #zero(Fe);
+                ctx.fq.add(sum[0..L], e[0..L], rd[0..L]);
+                var s_val = #zero(Fe);
+                ctx.fq.mul(s_val[0..L], sum[0..L], kinv_m[0..L]); // (e + r·d)·k⁻¹
+                if (is_zero(s_val)) continue;
+                var sig: Signature = undefined;
+                to_be(&sig.r, r);
+                to_be(&sig.s, s_val);
+                return sig;
+            }
+        }
+    };
+
+    // RFC 6979 第 3.2 节：HMAC-DRBG，种子是私钥和哈希（都是 C.bytes 个字节的大端）
+    const Rfc6979 = struct {
+        k: [C.Hash.digest_len]u8,
+        v: [C.Hash.digest_len]u8,
+
+        fn init(x: *const [C.bytes]u8, h: *const [C.bytes]u8) Rfc6979 {
+            var self: Rfc6979 = undefined;
+            for (0..C.Hash.digest_len) |i| {
+                self.v[i] = 1;
+                self.k[i] = 0;
+            }
+            for ([_]u8{ 0, 1 }) |sep| {
+                var m = Hmac(C.Hash).init(&self.k);
+                m.update(&self.v);
+                const b = [1]u8{sep};
+                m.update(&b);
+                m.update(x);
+                m.update(h);
+                self.k = m.final();
+                Hmac(C.Hash).create(&self.v, &self.v, &self.k);
+            }
+            return self;
+        }
+
+        // 下一个候选的 k（C.bytes 个字节；不在 [1, n-1] 里的调用方丢掉再要）
+        fn next(self: *Rfc6979) [C.bytes]u8 {
+            var t: [C.bytes]u8 = undefined;
+            var got: usize = 0;
+            while (got < C.bytes) {
+                Hmac(C.Hash).create(&self.v, &self.v, &self.k);
+                const n = #min(C.bytes - got, C.Hash.digest_len);
+                for (0..n) |i| t[got + i] = self.v[i];
+                got += n;
+            }
+            // 下一次要的时候先换 K、V（RFC 6979 第 3.2 节的 h.3 最后一步）
+            var m = Hmac(C.Hash).init(&self.k);
+            m.update(&self.v);
+            const z = [1]u8{0};
+            m.update(&z);
+            self.k = m.final();
+            Hmac(C.Hash).create(&self.v, &self.v, &self.k);
+            return t;
+        }
     };
 
     // ECDH：[secret]peer 的 x 坐标（大端）
@@ -360,6 +461,38 @@ pub const Curve(C: type) = struct {
     pub const Signature = struct {
         r: [C.bytes]u8,
         s: [C.bytes]u8,
+
+        // DER 写法（TLS 的 CertificateVerify、证书里的签名），写进 out（最多 2 * C.bytes + 9 个字节），返回写了的那段
+        pub fn to_der(self: *const Signature, out: []u8) []u8 {
+            var body: [2 * C.bytes + 6]u8 = undefined;
+            var n: usize = 0;
+            for ([_]*const [C.bytes]u8{ &self.r, &self.s }) |x| {
+                var v: []const u8 = x;
+                while (v.len > 1 and v[0] == 0) v = v[1..];
+                const pad: usize = if (v[0] & 0x80 != 0) 1 else 0;
+                body[n] = 0x02;
+                body[n + 1] = #trunc(u8, v.len + pad);
+                n += 2;
+                if (pad == 1) {
+                    body[n] = 0;
+                    n += 1;
+                }
+                for (0..v.len) |i| body[n + i] = v[i];
+                n += v.len;
+            }
+            var o: usize = 0;
+            out[0] = 0x30;
+            if (n >= 0x80) {
+                out[1] = 0x81;
+                out[2] = #trunc(u8, n);
+                o = 3;
+            } else {
+                out[1] = #trunc(u8, n);
+                o = 2;
+            }
+            for (0..n) |i| out[o + i] = body[i];
+            return out[0 .. o + n];
+        }
 
         // DER：SEQUENCE { INTEGER r, INTEGER s }（严格的 DER：长度最短、整数不多前导 0）
         pub fn from_der(der: []const u8) EccError!Signature {
@@ -497,4 +630,25 @@ test "P-256 / P-384：公钥、ECDH、压缩的点、ECDSA 验签和 cryptograph
         "d278922c138f3541e24e81a4a1ba00b99733b286a290532a2bee9b9bc066549bf57af9350203250ed2bff98029bfe206",
         "4eed9acf75b33a6dc4afecb73a3c7e15f11a7868d584a274240abff15af1f2f5422333fa0822ad325832c4397e9a4917",
         "3065023041ed173b800fcc3a7a36678844ae11be7ca2dc94edb070372a9edc7ec001ecc9823e01b98d5b6b2951ace06a3d96ccd6023100fb66a26677f4554b91df5752905c50c5ac6930e5fd1f9f7c17c8a30fbb990a7f80ee945b7bfc58a3e187126bbacded62", 0x40);
+}
+
+// RFC 6979 附录 A.2.5 / A.2.6 的例子（"sample"）：确定的 k 给出一样的签名，DER 一样，自己验得过
+fn check_sign(comptime K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: []const u8) !void {
+    var sk: [K.scalar_len]u8 = undefined;
+    _ = unhex(&sk, secret_hex);
+    const kp = try K.KeyPair.from_secret(sk);
+    var db: [64]u8 = undefined;
+    const d = unhex(&db, digest_hex);
+    const sig = kp.sign(d);
+    var out: [128]u8 = undefined;
+    var want: [128]u8 = undefined;
+    try #expect(sig.to_der(&out) == unhex(&want, der_hex));
+    try K.verify(d, sig, kp.public_key);
+}
+
+test "ECDSA 签名：RFC 6979 的确定性 k（P-256 / SHA-256、P-384 / SHA-384）和 cryptography 一样" {
+    try check_sign(P256, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf",
+        "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+    try check_sign(P384, "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5", "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe",
+        "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8");
 }
