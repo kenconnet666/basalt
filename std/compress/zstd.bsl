@@ -69,7 +69,7 @@ const RevBits = struct {
 
     fn init(s: []const u8) Error!RevBits {
         if (s.len == 0 or s[s.len - 1] == 0) return error.corrupt;
-        var r = RevBits{ .s = s, .ptr = 0, .bits = 0, .used = 0 };
+        var r = RevBits{ .s, .ptr = 0, .bits = 0, .used = 0 };
         if (s.len >= 8) {
             r.ptr = s.len - 8;
             r.bits = #bit_cast(u64, #load(#Vector(8, u8), s.ptr + r.ptr));
@@ -156,7 +156,7 @@ fn build_fse(t: *Fse, counts: []const i16, log: u32) Error!void {
     var pos: usize = 0;
     for (counts, 0..) |c, s| {
         if (c <= 0) continue;
-        for (0..(c as usize)) |_| {
+        for (0 .. (c as usize)) |_| {
             t.entries[pos].symbol = s as u8;
             pos = (pos + step) & mask;
             while (pos > high) pos = (pos + step) & mask;
@@ -224,7 +224,7 @@ fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize
 // RLE 模式：只有一个符号，状态一直是 0、不读位
 fn fse_rle(t: *Fse, symbol: u8) void {
     t.log = 0;
-    t.entries[0] = .{ .symbol = symbol };
+    t.entries[0] = .{ .symbol };
 }
 
 // 预设的分布（RFC 8878 第 3.1.1.3.2.2 节）
@@ -269,12 +269,12 @@ fn build_huffman(h: *Huffman, weights: []u8) Error!void {
     const n = weights.len + 1;
     h.max_bits = max_bits;
     var pos: usize = 0;
-    for (1..max_bits + 1) |w| {
+    for (1 .. max_bits + 1) |w| {
         for (0..n) |s| {
             if (all[s] != w) continue;
             const len = (1 as usize) << ((w - 1) as u6);
             const e = HufEntry{ .symbol = s as u8, .nbits = #trunc(u8, max_bits + 1 - w) };
-            for (pos..pos + len) |k| h.table[k] = e;
+            for (pos .. pos + len) |k| h.table[k] = e;
             pos += len;
         }
     }
@@ -390,7 +390,7 @@ pub const Decompressor = struct {
     frame_out: u64 = 0, // 这个帧解出了多少
 
     pub fn init(a: mem.Allocator, src: io.Reader) Decompressor {
-        return .{ .a = a, .src = src, .xxh = hash.Xxh64.init(0) };
+        return .{ .a, .src, .xxh = hash.Xxh64.init(0) };
     }
 
     pub fn deinit(self: *Decompressor) void {

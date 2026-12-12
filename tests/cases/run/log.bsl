@@ -20,7 +20,7 @@ fn run() !void {
     const a = mem.c_allocator();
     var buf: List(u8) = .{};
     defer buf.deinit(a);
-    var w = io.ListWriter{ .list = &buf, .a = a };
+    var w = io.ListWriter{ .list = &buf, .a };
     log.output = w.writer();
 
     log.info($"start {1 + 2}");

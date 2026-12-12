@@ -174,7 +174,7 @@ pub const WebSocket = struct {
                 // 控制帧：不分片、最多 125 个字节，可以夹在一个消息的分片中间
                 if (!fin or len > 125) return error.protocol_error;
                 var body: [125]u8 = undefined;
-                const b = body[0..(len as usize)];
+                const b = body[0 .. (len as usize)];
                 try self.read_full(b);
                 for (0..b.len) |i| b[i] ^= mask[i & 3];
                 if (opcode == 9) {
@@ -250,8 +250,8 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
-    var ws = WebSocket{ .a = a, .r = src.reader(), .w = w.writer(), .client = false };
+    var w = io.ListWriter{ .list = &out, .a };
+    var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = false };
     defer ws.deinit();
     const m1 = (try ws.receive()).?;
     defer m1.deinit(a);
@@ -268,9 +268,9 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     const a = testing.allocator();
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
+    var w = io.ListWriter{ .list = &out, .a };
     var src = io.BytesReader.init("");
-    var ws = WebSocket{ .a = a, .r = src.reader(), .w = w.writer(), .client = true };
+    var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = true };
     defer ws.deinit();
     var big: List(u8) = .{};
     defer big.deinit(a);
@@ -281,8 +281,8 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     var src2 = io.BytesReader.init(out.items);
     var out2: List(u8) = .{};
     defer out2.deinit(a);
-    var w2 = io.ListWriter{ .list = &out2, .a = a };
-    var server = WebSocket{ .a = a, .r = src2.reader(), .w = w2.writer(), .client = false };
+    var w2 = io.ListWriter{ .list = &out2, .a };
+    var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
     defer server.deinit();
     const m = (try server.receive()).?;
     defer m.deinit(a);
@@ -291,7 +291,7 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };
     for (bads) |b| {
         var s3 = io.BytesReader.init(b);
-        var ws3 = WebSocket{ .a = a, .r = s3.reader(), .w = w2.writer(), .client = false };
+        var ws3 = WebSocket{ .a, .r = s3.reader(), .w = w2.writer(), .client = false };
         defer ws3.deinit();
         try #expect(if (ws3.receive()) |_| false else |_| true);
     }

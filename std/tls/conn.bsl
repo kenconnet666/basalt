@@ -121,7 +121,7 @@ fn key_len(s: Suite) usize {
 }
 
 // HKDF-Expand-Label（RFC 8446 第 7.1 节）
-fn expand_label(comptime H: type, out: []u8, secret: []const u8, label: []const u8, context: []const u8) void {
+fn expand_label(H: type, out: []u8, secret: []const u8, label: []const u8, context: []const u8) void {
     var info: [2 + 1 + 6 + 255 + 1 + 64]u8 = undefined;
     info[0] = #trunc(u8, out.len >> 8);
     info[1] = #trunc(u8, out.len);
@@ -138,7 +138,7 @@ fn expand_label(comptime H: type, out: []u8, secret: []const u8, label: []const 
 }
 
 // TLS 1.2 的 PRF（RFC 5246 第 5 节）：P_hash(secret, label || seed)，A(0) = label || seed，A(i) = HMAC(secret, A(i-1))
-fn prf(comptime H: type, out: []u8, secret: []const u8, label: []const u8, seed: []const u8) void {
+fn prf(H: type, out: []u8, secret: []const u8, label: []const u8, seed: []const u8) void {
     var m = crypto.Hmac(H).init(secret);
     m.update(label);
     m.update(seed);
@@ -160,7 +160,7 @@ fn prf(comptime H: type, out: []u8, secret: []const u8, label: []const u8, seed:
 }
 
 // 1.2 的密钥块：客户端写的密钥、服务器写的密钥、客户端的 IV、服务器的 IV（AEAD 没有 MAC 的密钥；GCM 的 IV 是 4 字节的 salt）
-fn protections12(comptime H: type, suite: Suite, master: *const [48]u8, client_random: *const [32]u8, server_random: *const [32]u8, client: *Protection, server: *Protection) void {
+fn protections12(H: type, suite: Suite, master: *const [48]u8, client_random: *const [32]u8, server_random: *const [32]u8, client: *Protection, server: *Protection) void {
     const kl = key_len(suite);
     const ivl: usize = if (suite == .chacha20_poly1305_sha256) 12 else 4;
     var seed: [64]u8 = undefined;
@@ -168,8 +168,8 @@ fn protections12(comptime H: type, suite: Suite, master: *const [48]u8, client_r
     mem.copy(seed[32..64], client_random);
     var kb: [2 * 32 + 2 * 12]u8 = undefined;
     prf(H, kb[0 .. 2 * kl + 2 * ivl], master, "key expansion", &seed);
-    client.* = .{ .suite = suite, .key = #zero([32]u8), .iv = #zero([12]u8), .secret = #zero([48]u8) };
-    server.* = .{ .suite = suite, .key = #zero([32]u8), .iv = #zero([12]u8), .secret = #zero([48]u8) };
+    client.* = .{ .suite, .key = #zero([32]u8), .iv = #zero([12]u8), .secret = #zero([48]u8) };
+    server.* = .{ .suite, .key = #zero([32]u8), .iv = #zero([12]u8), .secret = #zero([48]u8) };
     mem.copy(client.key[0..kl], kb[0..kl]);
     mem.copy(server.key[0..kl], kb[kl .. 2 * kl]);
     mem.copy(client.iv[0..ivl], kb[2 * kl .. 2 * kl + ivl]);
@@ -177,7 +177,7 @@ fn protections12(comptime H: type, suite: Suite, master: *const [48]u8, client_r
 }
 
 // 1.2 的 Finished：PRF(master, label, 到现在的握手消息的哈希) 的前 12 个字节
-fn finished12(comptime H: type, master: *const [48]u8, label: []const u8, transcript: []const u8) [12]u8 {
+fn finished12(H: type, master: *const [48]u8, label: []const u8, transcript: []const u8) [12]u8 {
     const h = H.hash(transcript);
     var out: [12]u8 = undefined;
     prf(H, &out, master, label, &h);
@@ -185,7 +185,7 @@ fn finished12(comptime H: type, master: *const [48]u8, label: []const u8, transc
 }
 
 // 1.2 的主密钥：对面给了扩展主密钥就用到 ClientKeyExchange 为止的握手哈希（RFC 7627），不给照 RFC 5246 用两个随机数
-fn master12(comptime H: type, out: *[48]u8, pms: []const u8, ems: bool, transcript: []const u8, client_random: *const [32]u8, server_random: *const [32]u8) void {
+fn master12(H: type, out: *[48]u8, pms: []const u8, ems: bool, transcript: []const u8, client_random: *const [32]u8, server_random: *const [32]u8) void {
     if (ems) {
         const h = H.hash(transcript);
         prf(H, out, pms, "extended master secret", &h);
@@ -232,8 +232,8 @@ fn ske_content(out: *[64 + 4 + 255]u8, client_random: *const [32]u8, server_rand
     return out[0 .. 64 + params.len];
 }
 
-fn derive_protection(comptime H: type, suite: Suite, secret: []const u8) Protection {
-    var p = Protection{ .suite = suite, .key = #zero([32]u8), .iv = undefined, .secret = #zero([48]u8) };
+fn derive_protection(H: type, suite: Suite, secret: []const u8) Protection {
+    var p = Protection{ .suite, .key = #zero([32]u8), .iv = undefined, .secret = #zero([48]u8) };
     expand_label(H, p.key[0..key_len(suite)], secret, "key", "");
     expand_label(H, &p.iv, secret, "iv", "");
     mem.copy(p.secret[0..H.digest_len], secret[0..H.digest_len]);
@@ -311,8 +311,8 @@ pub const Conn = struct {
         errdefer mem.free(a, rec);
         const plain = mem.alloc(a, u8, max_cipher) catch return error.out_of_memory;
         errdefer mem.free(a, plain);
-        var self = Conn{ .a = a, .r = r, .w = w, .rec = rec, .plain = plain };
-        var hs = Handshake{ .c = &self, .opts = opts };
+        var self = Conn{ .a, .r, .w, .rec, .plain };
+        var hs = Handshake{ .c = &self, .opts };
         defer hs.deinit();
         hs.run() catch |e| {
             if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
@@ -477,7 +477,7 @@ pub const Conn = struct {
             if (!self.read_enc or ctype != 23) {
                 if (self.read_enc) return error.unexpected_message; // 加密以后只有 application_data
                 mem.copy(self.plain[0..len], body);
-                return .{ .ctype = ctype, .len = len };
+                return .{ .ctype, .len };
             }
             if (len < 17) return error.decode_error;
             var tag: [16]u8 = undefined;
@@ -505,7 +505,7 @@ pub const Conn = struct {
         var tag: [16]u8 = undefined;
         mem.copy(&tag, body[ex + plen ..]);
         try self.read_p.open_with(n, self.plain[0..plen], body[ex .. ex + plen], tag, &ad);
-        return .{ .ctype = ctype, .len = plen };
+        return .{ .ctype, .len = plen };
     }
 
     // 握手以后：下一条应用数据（握手消息：NewSessionTicket 丢掉、KeyUpdate 照做；警报：close_notify 是读完了）
@@ -558,7 +558,7 @@ pub const Conn = struct {
     }
 };
 
-fn next_secret(comptime H: type, p: *const Protection) Protection {
+fn next_secret(H: type, p: *const Protection) Protection {
     var s: [H.digest_len]u8 = undefined;
     expand_label(H, &s, p.secret[0..H.digest_len], "traffic upd", "");
     return derive_protection(H, p.suite, &s);
@@ -880,12 +880,12 @@ const Handshake = struct {
         self.transcript = out;
     }
 
-    fn transcript_hash(self: *const Handshake, comptime H: type) [H.digest_len]u8 {
+    fn transcript_hash(self: *const Handshake, H: type) [H.digest_len]u8 {
         return H.hash(self.transcript.items);
     }
 
     // ServerHello 以后：密钥、加密的握手消息、证书、Finished
-    fn rest(self: *Handshake, comptime H: type, info: Hello) Error!void {
+    fn rest(self: *Handshake, H: type, info: Hello) Error!void {
         const c = self.c;
         const dl = H.digest_len;
         // 共享的秘密
@@ -1035,7 +1035,7 @@ const Handshake = struct {
 
     // TLS 1.2 的 ServerHello 以后（RFC 5246 第 7.3 节）：Certificate、ServerKeyExchange、[CertificateRequest]、ServerHelloDone；
     // 回 [空的 Certificate]、ClientKeyExchange、ChangeCipherSpec、Finished；等对面的 ChangeCipherSpec、Finished
-    fn rest12(self: *Handshake, comptime H: type, info: Hello) Error!void {
+    fn rest12(self: *Handshake, H: type, info: Hello) Error!void {
         const c = self.c;
         const cm = try self.next_message(11);
         var leaf_key_algo = x509.KeyAlgo.other;
@@ -1253,8 +1253,8 @@ fn accept_conn(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: ServerOptions
     errdefer mem.free(a, rec);
     const plain = mem.alloc(a, u8, max_cipher) catch return error.out_of_memory;
     errdefer mem.free(a, plain);
-    var self = Conn{ .a = a, .r = r, .w = w, .rec = rec, .plain = plain, .is_server = true };
-    var hs = ServerHandshake{ .c = &self, .opts = opts };
+    var self = Conn{ .a, .r, .w, .rec, .plain, .is_server = true };
+    var hs = ServerHandshake{ .c = &self, .opts };
     defer hs.deinit();
     hs.run() catch |e| {
         if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
@@ -1574,7 +1574,7 @@ const ServerHandshake = struct {
         try out.append_slice(a, b.items);
     }
 
-    fn rest(self: *ServerHandshake, comptime H: type, suite: Suite, shared: []const u8) Error!void {
+    fn rest(self: *ServerHandshake, H: type, suite: Suite, shared: []const u8) Error!void {
         const c = self.c;
         const zeros = #zero([H.digest_len]u8);
         const early = crypto.Hkdf(H).extract(&zeros, &zeros);
@@ -1679,7 +1679,7 @@ const ServerHandshake = struct {
 
     // TLS 1.2（RFC 5246 第 7.3 节）：ServerHello、Certificate、ServerKeyExchange、ServerHelloDone；
     // 等 ClientKeyExchange、ChangeCipherSpec、Finished；回 ChangeCipherSpec、Finished。不给会话 ID（不做恢复）、不要客户端证书
-    fn run12(self: *ServerHandshake, comptime H: type, hello: Hello) Error!void {
+    fn run12(self: *ServerHandshake, H: type, hello: Hello) Error!void {
         const c = self.c;
         const a = c.a;
         const suite = hello.suite12.?;
@@ -1882,7 +1882,7 @@ fn hello12(out: *[44]u8, tail: []const u8) []const u8 {
 
 test "TLS 1.2 的 ServerHello：认 ECDHE_ECDSA 的套件；随机数里有降级的标记报 illegal_parameter；关了 1.2 报 protocol_version" {
     const a = testing.allocator();
-    var conn = Conn{ .a = a, .r = undefined, .w = undefined, .rec = try mem.alloc(a, u8, 1), .plain = try mem.alloc(a, u8, 1) };
+    var conn = Conn{ .a, .r = undefined, .w = undefined, .rec = try mem.alloc(a, u8, 1), .plain = try mem.alloc(a, u8, 1) };
     defer conn.deinit();
     var hs = Handshake{ .c = &conn, .opts = .{ .host = "x", .roots = undefined } };
     defer hs.deinit();
@@ -1907,7 +1907,7 @@ fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8, tls13: 
     var conn = io.stream(s, fs);
     const key = ServerKey.from_pem(key_pem) catch return;
     const chain = [1][]const u8{cert};
-    var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = key, .alpn = &.{"http/1.1"}, .tls13 = tls13 }) catch return;
+    var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"}, .tls13 }) catch return;
     defer t.deinit();
     var buf: [256]u8 = undefined;
     const n = t.read(&buf) catch return;

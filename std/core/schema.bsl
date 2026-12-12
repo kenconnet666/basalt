@@ -241,7 +241,7 @@ pub fn object(fields: $F) Object(F, Shape(F)) {
 
 // 已有的结构体 T 的 schema：字段按类型挑没有限制的——[]const u8 是 str()、整数 / 浮点 int / float、bool 是 boolean()、
 // 别的切片 array、枚举 Any、?X 是 X 的 optional、嵌套的结构体递归 of；别的类型编译错。加限制用 with
-pub fn of(comptime T: type) Object(SchemasOf(T), T) {
+pub fn of(T: type) Object(SchemasOf(T), T) {
     var fs: SchemasOf(T) = undefined;
     inline for (#fields(T)) |f| #field(fs, f.name) = default_for(f.type);
     return .{ .fields = fs };

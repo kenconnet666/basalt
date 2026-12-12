@@ -11,6 +11,7 @@
 import .shapes;
 import .shapes.{Circle, area};
 import .shapes as sh;
+@allow(.style) // 用例查的就是 import x.*（普通文件里的写法第十五批弃用，删掉时一起改）
 import .text.*;
 import app.text.more;
 

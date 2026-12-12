@@ -476,7 +476,7 @@ fn any(p: *Parser) Error!Value {
             while (true) {
                 const key = try p.string();
                 try p.expect(':');
-                try members.push(p.a, .{ .key = key, .value = try any(p) });
+                try members.push(p.a, .{ .key, .value = try any(p) });
                 if (try p.next('}')) continue;
                 break;
             }

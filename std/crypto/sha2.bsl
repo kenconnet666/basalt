@@ -98,7 +98,7 @@ pub const Sha32(V: type) = struct {
         for (0..8) |i| pad[n + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6));
         self.update(pad[0 .. n + 8]);
         var out: [V.out]u8 = undefined;
-        for (0..V.out / 4) |i| {
+        for (0 .. V.out / 4) |i| {
             for (0..4) |j| out[4 * i + j] = #trunc(u8, self.h[i] >> ((24 - 8 * j) as u5));
         }
         return out;
@@ -196,7 +196,7 @@ pub const Sha64(V: type) = struct {
         for (0..8) |i| pad[n + 8 + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6));
         self.update(pad[0 .. n + 16]);
         var out: [V.out]u8 = undefined;
-        for (0..V.out / 8) |i| {
+        for (0 .. V.out / 8) |i| {
             for (0..8) |j| out[8 * i + j] = #trunc(u8, self.h[i] >> ((56 - 8 * j) as u6));
         }
         return out;

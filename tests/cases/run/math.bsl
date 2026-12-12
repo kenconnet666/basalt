@@ -28,13 +28,13 @@ pub fn main() void {
     var x: f64 = 0.5;
     const v = #Vector(4, f32){ 0.0, 1.0, 2.0, 3.0 };
     const e = #exp(v);
-    io.println($"builtins {#sin(x):.6} {ct_sin:.6} {#cos(1.0):.6} {#atan2(1.0, 1.0):.6} {ct_pow} {#log10(1000.0)} {e[3]:.4}");
+    io.println($"builtins {#sin(x):.6} {ct_sin:.6} {#cos(1.0):.6} {#atan2(1.0, 1.0):.6} {ct_pow} {#log10(1000.0)} {e.w:.4}");
     x += 1;
 
     const a = math.Vec3{ 1, 2, 3 };
     const b = math.Vec3{ 4, 5, 6 };
     const c = math.cross(math.Vec3{ 1, 0, 0 }, math.Vec3{ 0, 1, 0 });
-    io.println($"vec {math.dot(a, b)} {c[0]} {c[1]} {c[2]} {r(math.length(math.normalize(b)))}");
+    io.println($"vec {math.dot(a, b)} {c.x} {c.y} {c.z} {r(math.length(math.normalize(b)))}");
 
     const m2 = math.Mat3{ 1, 2, 0, 3, 4, 0, 0, 0, 1 }; // 列主序：左上 2×2 是 [1 3; 2 4]
     const sing = math.Mat3{ 1, 2, 3, 2, 4, 6, 0, 0, 1 }; // 前两列成比例
@@ -59,24 +59,24 @@ pub fn main() void {
     const p = math.translation(.{ 1, 2, 3 }) * math.Vec4{ 1, 1, 1, 1 };
     const rz = math.rotation(.{ 0, 0, 1 }, math.radians(90)) * math.Vec4{ 1, 0, 0, 1 };
     const sp = math.scaling(.{ 3, 4, 5 }) * math.Vec4{ 1, 1, 1, 1 };
-    io.println($"transform {p[0]} {p[1]} {p[2]} | {r(rz[0])} {r(rz[1])} {r(rz[2])} | {sp[0]} {sp[1]} {sp[2]}");
+    io.println($"transform {p.x} {p.y} {p.z} | {r(rz.x)} {r(rz.y)} {r(rz.z)} | {sp.x} {sp.y} {sp.z}");
 
     // 透视：近平面上的点深度 0、远平面 1；中间某处的
     const proj = math.perspective(math.radians(60), 1.5, 1, 9);
     const near = proj * math.Vec4{ 0, 0, -1, 1 };
     const far = proj * math.Vec4{ 0, 0, -9, 1 };
     const mid = proj * math.Vec4{ 0, 0, -1.8, 1 };
-    io.println($"perspective {r(near[2] / near[3])} {r(far[2] / far[3])} {r(mid[2] / mid[3])}");
+    io.println($"perspective {r(near.z / near.w)} {r(far.z / far.w)} {r(mid.z / mid.w)}");
     const ortho = math.orthographic(-2, 2, -1, 1, 0, 10);
     const o1 = ortho * math.Vec4{ -2, 1, 0, 1 };
     const o2 = ortho * math.Vec4{ 0, 0, -10, 1 };
-    io.println($"ortho {r(o1[0])} {r(o1[1])} {r(o1[2])} {r(o2[2])}");
+    io.println($"ortho {r(o1.x)} {r(o1.y)} {r(o1.z)} {r(o2.z)}");
 
     // look_at：眼睛在原点，看的点在 -z 上
     const view = math.look_at(.{ 3, 4, 5 }, .{ 3, 4, 0 }, .{ 0, 1, 0 });
     const ve = view * math.Vec4{ 3, 4, 5, 1 };
     const vc = view * math.Vec4{ 3, 4, 0, 1 };
-    io.println($"look_at {r(ve[0])} {r(ve[1])} {r(ve[2])} | {r(vc[0])} {r(vc[1])} {r(vc[2])}");
+    io.println($"look_at {r(ve.x)} {r(ve.y)} {r(ve.z)} | {r(vc.x)} {r(vc.y)} {r(vc.z)}");
 
     // 四元数：绕 z 转 90°（x → y）、转两次（x → -x）、和矩阵一样、球面插值一半是 45°
     const q = math.quat_axis_angle(.{ 0, 0, 1 }, math.radians(90));
@@ -84,7 +84,7 @@ pub fn main() void {
     const q2 = math.quat_rotate(math.quat_mul(q, q), .{ 1, 0, 0 });
     const qm = math.quat_to_mat4(q) * math.Vec4{ 1, 0, 0, 1 };
     const half = math.quat_rotate(math.quat_slerp(math.quat_identity, q, 0.5), .{ 1, 0, 0 });
-    io.println($"quat {r(qx[0])} {r(qx[1])} | {r(q2[0])} {r(q2[1])} | {r(qm[0])} {r(qm[1])} | {r(half[0])} {r(half[1])}");
+    io.println($"quat {r(qx.x)} {r(qx.y)} | {r(q2.x)} {r(q2.y)} | {r(qm.x)} {r(qm.y)} | {r(half.x)} {r(half.y)}");
 
     // f64 的那份（math.F64，同一份代码展开的）：精度是 f64 的（f32 的 1 + 1e-15 就是 1）
     const tiny = D.dot(.{ 1 + 1e-15, 0, 0 }, .{ 1, 0, 0 }) - 1;
@@ -93,5 +93,5 @@ pub fn main() void {
     const dm = D.Mat4{ 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 1, 2, 3, 1 };
     const dinv = D.inverse4(dm).?;
     const round_trip = dm * dinv;
-    io.println($"f64 {#round(tiny * 1e15) * 1e-15} {tiny > 0} {dhalf[0]:.12} inverse {if (D.approx_eq(round_trip[0, 0], 1, 1e-12) and D.approx_eq(round_trip[3, 0], 0, 1e-12)) "ok" else "bad"}");
+    io.println($"f64 {#round(tiny * 1e15) * 1e-15} {tiny > 0} {dhalf.x:.12} inverse {if (D.approx_eq(round_trip[0, 0], 1, 1e-12) and D.approx_eq(round_trip[3, 0], 0, 1e-12)) "ok" else "bad"}");
 }

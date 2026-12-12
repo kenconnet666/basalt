@@ -44,7 +44,7 @@ pub const Mutex = struct {
             while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked) io.futex_wait(&self.state, contended);
         }
         lockhooks.post_lock(self, 0);
-        return .{ .m = self, .io = io };
+        return .{ .m = self, .io };
     }
 
     pub fn try_lock(self: *Mutex, io: Io) ?Guard {
@@ -54,7 +54,7 @@ pub const Mutex = struct {
             return null;
         }
         lockhooks.post_lock(self, lockhooks.try_);
-        return Guard{ .m = self, .io = io };
+        return Guard{ .m = self, .io };
     }
 
     // 放锁（一般经守卫的 deinit）
@@ -146,7 +146,7 @@ pub const RwLock = struct {
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | writer_waiting) == 0) {
-                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) return .{ .l = self, .io = io };
+                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) return .{ .l = self, .io };
                 continue;
             }
             io.futex_wait(&self.state, s);
@@ -159,7 +159,7 @@ pub const RwLock = struct {
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | readers) == 0) { // 没人在读、在写：拿到（顺手清掉“有写者在等”，还在等的会再标上）
-                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) return .{ .l = self, .io = io };
+                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) return .{ .l = self, .io };
                 continue;
             }
             if (s & writer_waiting == 0 and #atomic_cmpxchg(&self.state, s, s | writer_waiting, .relaxed, .relaxed) != null) continue;

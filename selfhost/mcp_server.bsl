@@ -34,7 +34,7 @@ pub const Tools = struct {
         for (dir) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
-        return .{ .a = a, .fs = fs, .cc = cc, .cwd = dir, .session = try cc.session() };
+        return .{ .a, .fs, .cc, .cwd = dir, .session = try cc.session() };
     }
 
     pub fn deinit(self: *Tools) void {
@@ -76,9 +76,9 @@ pub const Tools = struct {
         defer o.deinit();
         const a = call.arena();
         const v = parsed(a, o.an.check(a)) orelse {
-                out.fail($"error: the compiler library gave no diagnostics");
-                return;
-            };
+            out.fail($"error: the compiler library gave no diagnostics");
+            return;
+        };
         for (list_of(v.get("items"))) |d| {
             const code = str_of(d.get("code"));
             const sev = str_of(d.get("severity"));
@@ -156,7 +156,7 @@ pub const Tools = struct {
         var n = args.line;
         while (n <= last) : (n += 1) {
             out.add($"{n}: {line_of(o.text, n - 1) orelse ""}");
-            var names = Joined{ .a = a };
+            var names = Joined{ .a };
             for (hints) |h| {
                 if (int_of(h.get("line")) == n) names.add(str_of(h.get("text")));
             }
@@ -302,7 +302,7 @@ pub const Tools = struct {
             out.fail($"error: out of memory");
             return null;
         };
-        return .{ .path = path, .text = text, .an = an };
+        return .{ .path, .text, .an };
     }
 
     // 第 line 行（从 1 数）上叫 name 的名字在 LSP 里的位置；不对时记下出错（同 C++ 版的说法）、给 null
@@ -336,7 +336,7 @@ pub const Tools = struct {
     }
 
     // 路径:行:列；v 是 C 接口给的 {path, line, column}（1 起、列按码点）
-    fn where(self: *const Tools, a: mem.Allocator, v: json.Value) []const u8 {
+    fn where (self: *const Tools, a: mem.Allocator, v: json.Value) []const u8 {
         const path = str_of(v.get("path"));
         return fmt.alloc_print(a, $"{self.shown(a, path)}:{int_of(v.get("line"))}:{int_of(v.get("column"))}") catch path;
     }
@@ -680,7 +680,7 @@ const Seen = struct {
 
 fn text_has(s: []const u8, part: []const u8) bool {
     if (part.len > s.len) return false;
-    for (0..s.len - part.len + 1) |i| {
+    for (0 .. s.len - part.len + 1) |i| {
         if (mem.eql(s[i .. i + part.len], part)) return true;
     }
     return false;
@@ -731,7 +731,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     var srv = mcp.Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "basalt (selfhost)", .version = cc.version() });
     defer srv.deinit();
     try srv.run(&tools as mcp.Handler);

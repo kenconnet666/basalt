@@ -159,7 +159,7 @@ pub const Regex = struct {
         if (self.groups == 1) {
             self.best[0] = start;
             self.best[1] = end;
-            return Match{ .start = start, .end = end, .slots = self.best[0..2] };
+            return Match{ .start, .end, .slots = self.best[0..2] };
         }
         return self.run(s, start, true, false); // 有捕获组：只在 [start, …) 上跑 Pike VM
     }
@@ -356,18 +356,18 @@ fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, class
     errdefer mem.free(a, ints);
     const slots = try mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns);
     return Regex{
-        .a = a,
-        .prog = prog,
-        .rprog = rprog,
-        .classes = classes,
-        .owned = owned,
-        .groups = groups,
-        .names = names,
+        .a,
+        .prog,
+        .rprog,
+        .classes,
+        .owned,
+        .groups,
+        .names,
         .fwd = Dfa.init(prog, classes, true),
         .all = Dfa.init(prog, classes, false),
         .rev = Dfa.init(rprog, classes, false),
-        .ints = ints,
-        .slots = slots,
+        .ints,
+        .slots,
         .cur = ints[0..n],
         .nxt = ints[n .. 2 * n],
         .mark = ints[2 * n .. 3 * n],
@@ -461,12 +461,12 @@ const Builder = struct {
 
     fn init(a: mem.Allocator) Builder {
         return .{
-            .parser = .{ .p = "", .nodes = .{ .a = a }, .kids = .{ .a = a }, .ranges = .{ .a = a }, .scratch = .{ .a = a }, .tmp = .{ .a = a }, .set = .{ .a = a }, .names = .{ .a = a } },
-            .prog = .{ .a = a },
-            .rprog = .{ .a = a },
-            .classes = .{ .a = a },
-            .trie = .{ .a = a },
-            .leaves = .{ .a = a },
+            .parser = .{ .p = "", .nodes = .{ .a }, .kids = .{ .a }, .ranges = .{ .a }, .scratch = .{ .a }, .tmp = .{ .a }, .set = .{ .a }, .names = .{ .a } },
+            .prog = .{ .a },
+            .rprog = .{ .a },
+            .classes = .{ .a },
+            .trie = .{ .a },
+            .leaves = .{ .a },
         };
     }
 
@@ -489,7 +489,7 @@ const Builder = struct {
     }
 
     fn emit_program(self: *Builder, root: u32, reverse: bool, out: *Vec(Inst)) Error!void {
-        var e = Emitter{ .nodes = self.parser.nodes.items, .kids = self.parser.kids.items, .ranges = self.parser.ranges.items, .reverse = reverse, .prog = out, .classes = &self.classes, .trie = &self.trie, .leaves = &self.leaves };
+        var e = Emitter{ .nodes = self.parser.nodes.items, .kids = self.parser.kids.items, .ranges = self.parser.ranges.items, .reverse, .prog = out, .classes = &self.classes, .trie = &self.trie, .leaves = &self.leaves };
         if (!reverse) try e.inst(.{ .op = .save, .a = 0 });
         try e.emit(root);
         if (!reverse) try e.inst(.{ .op = .save, .a = 1 });
@@ -593,7 +593,7 @@ const Parser = struct {
             }
             const lazy = self.i < self.p.len and self.p[self.i] == '?';
             if (lazy) self.i += 1;
-            x = try self.node(.{ .kind = .repeat, .a = x, .b = lo, .c = hi, .lazy = lazy });
+            x = try self.node(.{ .kind = .repeat, .a = x, .b = lo, .c = hi, .lazy });
         }
         return x;
     }
@@ -640,7 +640,7 @@ const Parser = struct {
                 if (try self.group_name()) |name| {
                     self.groups += 1;
                     g = self.groups;
-                    try self.names.push(.{ .name = name, .index = g });
+                    try self.names.push(.{ .name, .index = g });
                 } else {
                     // (?:  (?i)  (?-i)  (?i:  (?-i:
                     var on = true;
@@ -882,7 +882,7 @@ const Parser = struct {
                 }
                 if (hi < lo) return error.syntax;
             }
-            try self.tmp.push(.{ .lo = lo, .hi = hi });
+            try self.tmp.push(.{ .lo, .hi });
         }
         self.i += 1; // ]
         return self.class_from_tmp(neg);
@@ -960,7 +960,7 @@ fn add_merged(out: *Vec(Range), lo: u32, hi: u32) Error!void {
         out.items[n - 1].hi = hi;
         return;
     }
-    try out.push(.{ .lo = lo, .hi = hi });
+    try out.push(.{ .lo, .hi });
 }
 
 // set（排好、不重叠）在 [0, max_cp] 里的补集，加到 out 后面
@@ -1047,14 +1047,14 @@ const Emitter = struct {
             },
             .class => try self.class(self.ranges[n.a as usize .. (n.a + n.b) as usize]),
             .concat => {
-                for (0..n.b as usize) |j| {
+                for (0 .. n.b as usize) |j| {
                     const k = if (self.reverse) n.b as usize - 1 - j else j;
                     try self.emit(self.kids[n.a as usize + k]);
                 }
             },
             .alt => { // split L1, L2; L1: 第一个; jmp END; L2: split …；最后一个不要 split
                 var chain: u32 = nil;
-                for (0..n.b as usize) |j| {
+                for (0 .. n.b as usize) |j| {
                     const last = j + 1 == n.b as usize;
                     const s = self.here();
                     if (!last) try self.inst(.{ .op = .split, .a = s + 1 });
@@ -1206,24 +1206,24 @@ const Emitter = struct {
             const hi = stack[sp].hi;
             if (lo <= 0xDFFF and hi >= 0xD800) { // 代理区编不出来：拆开、跳过（低的那段先出来）
                 if (hi > 0xDFFF) {
-                    stack[sp] = .{ .lo = 0xE000, .hi = hi };
+                    stack[sp] = .{ .lo = 0xE000, .hi };
                     sp += 1;
                 }
                 if (lo < 0xD800) {
-                    stack[sp] = .{ .lo = lo, .hi = 0xD7FF };
+                    stack[sp] = .{ .lo, .hi = 0xD7FF };
                     sp += 1;
                 }
                 continue;
             }
             if (lo <= 0x7FF and hi > 0x7FF) { // 按编码的长度切开
-                stack[sp] = .{ .lo = 0x800, .hi = hi };
-                stack[sp + 1] = .{ .lo = lo, .hi = 0x7FF };
+                stack[sp] = .{ .lo = 0x800, .hi };
+                stack[sp + 1] = .{ .lo, .hi = 0x7FF };
                 sp += 2;
                 continue;
             }
             if (lo <= 0xFFFF and hi > 0xFFFF) {
-                stack[sp] = .{ .lo = 0x10000, .hi = hi };
-                stack[sp + 1] = .{ .lo = lo, .hi = 0xFFFF };
+                stack[sp] = .{ .lo = 0x10000, .hi };
+                stack[sp + 1] = .{ .lo, .hi = 0xFFFF };
                 sp += 2;
                 continue;
             }
@@ -1238,15 +1238,15 @@ const Emitter = struct {
                 const m: u32 = ((1 as u32) << (6 * i)) - 1;
                 if (lo & ~m == hi & ~m) continue;
                 if (lo & m != 0) {
-                    stack[sp] = .{ .lo = (lo | m) + 1, .hi = hi };
-                    stack[sp + 1] = .{ .lo = lo, .hi = lo | m };
+                    stack[sp] = .{ .lo = (lo | m) + 1, .hi };
+                    stack[sp + 1] = .{ .lo, .hi = lo | m };
                     sp += 2;
                     split = true;
                     break;
                 }
                 if (hi & m != m) {
-                    stack[sp] = .{ .lo = hi & ~m, .hi = hi };
-                    stack[sp + 1] = .{ .lo = lo, .hi = (hi & ~m) - 1 };
+                    stack[sp] = .{ .lo = hi & ~m, .hi };
+                    stack[sp + 1] = .{ .lo, .hi = (hi & ~m) - 1 };
                     sp += 2;
                     split = true;
                     break;
@@ -1273,7 +1273,7 @@ const Emitter = struct {
             }
         }
         const idx = self.trie.len() as u32;
-        try self.trie.push(.{ .lo = lo, .hi = hi });
+        try self.trie.push(.{ .lo, .hi });
         if (last == nil) self.trie.items[at as usize].first = idx else self.trie.items[last as usize].next = idx;
         self.trie.items[at as usize].last = idx;
         return idx;
@@ -1339,7 +1339,7 @@ const Dfa = struct {
             if (b > 0 and cut[b]) k += 1;
             bc[b] = k as u8;
         }
-        return .{ .prog = prog, .classes = classes, .leftmost_first = leftmost_first, .byte_class = bc, .nclass = k + 1 };
+        return .{ .prog, .classes, .leftmost_first, .byte_class = bc, .nclass = k + 1 };
     }
 
     fn deinit(self: *Dfa, a: mem.Allocator) void {
@@ -1510,10 +1510,10 @@ const Dfa = struct {
             if (self.same(si, list, flags)) return si;
         }
         const si = self.states.len() as u32;
-        try self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags = flags });
+        try self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags });
         try self.pcs.append_slice(a, list);
         try self.trans.ensure_capacity(a, self.trans.len() + self.nclass as usize);
-        for (0..self.nclass as usize) |_| try self.trans.push(a, unknown);
+        for (0 .. self.nclass as usize) |_| try self.trans.push(a, unknown);
         self.table[i] = si + 1;
         return si;
     }

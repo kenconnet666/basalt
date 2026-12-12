@@ -12,13 +12,13 @@ const B = struct {
 };
 
 const Both = struct {
-    a: A @delegate(.{.go}),
-    b: B @delegate(.{.go}), // #error(S003): both delegate 'go'
+    a: A @delegate(.{ .go }),
+    b: B @delegate(.{ .go }), // #error(S003): both delegate 'go'
 };
 
 const Chosen = struct {
-    a: A @delegate(.{.go}),
-    b: B @delegate(.{.go}),
+    a: A @delegate(.{ .go }),
+    b: B @delegate(.{ .go }),
 
     pub fn go(self: *Chosen) void { // 自己写了一个：决定转给谁，不报
         self.b.go();
@@ -26,7 +26,7 @@ const Chosen = struct {
 };
 
 const Missing = struct {
-    a: A @delegate(.{.stop}), // #error(S012): 'A' has no method 'stop' to delegate
+    a: A @delegate(.{ .stop }), // #error(S012): 'A' has no method 'stop' to delegate
 };
 
 const NotIface = struct {
@@ -34,11 +34,11 @@ const NotIface = struct {
 };
 
 const Ptr = struct {
-    a: *A @delegate(.{.go}), // 经指针放着的也能转发
+    a: *A @delegate(.{ .go }), // 经指针放着的也能转发
 };
 
 const Num = struct {
-    n: u32 @delegate(.{.go}), // #error(S025): delegates to a field whose type is a struct, union or enum
+    n: u32 @delegate(.{ .go }), // #error(S025): delegates to a field whose type is a struct, union or enum
 };
 
 fn use(x: Both, c: Chosen, y: Missing, z: NotIface, p: *Ptr, k: Num) void {

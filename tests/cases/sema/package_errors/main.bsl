@@ -6,6 +6,7 @@ import .missing; // #error(S004): can't find module 'missing'
 import .lib.{hidden}; // #error(S017): 'hidden' is not pub
 import .lib.{shown};
 import .lib.shown.{x}; // #error(S004): 'shown' is a declaration
+@allow(.style) // 用例查的就是 import x.*（普通文件里的写法第十五批弃用，删掉时一起改）
 import .lib.shown.*; // #error(S004): 'shown' is a declaration
 import .inner;
 auto import std.core.io; // #error(S023): 'auto import' goes in a folder's index.bsl

@@ -355,7 +355,7 @@ fn pt_decode(b: *const [32]u8) ?Point {
     }
     if (fe_eq(x, fe_zero) and sign == 1) return null;
     if (fe_is_negative(x) != sign) x = fe_neg(x);
-    return .{ .x = x, .y = y, .z = fe_one, .t = fe_mul(x, y) };
+    return .{ .x, .y, .z = fe_one, .t = fe_mul(x, y) };
 }
 
 fn base_point() Point {
@@ -408,7 +408,7 @@ pub const Ed25519 = struct {
             a[0] &= 248;
             a[31] &= 127;
             a[31] |= 64;
-            return .{ .seed = seed, .public_key = pt_encode(pt_mul(base_point(), &a)), .scalar = a, .prefix = prefix };
+            return .{ .seed, .public_key = pt_encode(pt_mul(base_point(), &a)), .scalar = a, .prefix };
         }
 
         // RFC 8032 第 5.1.6 节（确定性的：同一个消息同一个签名）

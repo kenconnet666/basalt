@@ -25,7 +25,7 @@ const Rgb = struct {
     b: u8,
 
     pub fn rgb(r: u8, g: u8, b: u8) Rgb {
-        return .{ .r = r, .g = g, .b = b };
+        return .{ .r, .g, .b };
     }
 };
 
@@ -58,7 +58,7 @@ fn bounds(xs: []const i32) struct { lo: i32, hi: i32 } {
         if (x < lo) lo = x;
         if (x > hi) hi = x;
     }
-    return .{ .lo = lo, .hi = hi };
+    return .{ .lo, .hi };
 }
 
 const Style = struct { bg: u32, fg: u32, radius: u32 = 4 };

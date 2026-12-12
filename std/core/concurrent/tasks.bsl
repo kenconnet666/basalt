@@ -148,7 +148,7 @@ pub const Pool = struct {
         errdefer mem.destroy(a, self);
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        self.* = .{ .a = a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
+        self.* = .{ .a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
         for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = try mem.alloc(a, ?*Task, cap), .mask = (cap - 1) as i64 } };
         for (self.threads, 0..) |*t, i| t.* = try thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]});
         return self;
@@ -442,7 +442,7 @@ pub const Group = struct {
         const a = self.pool.a;
         const fut = try mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
-        fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f = f, .args = args, .result = undefined, .group = self };
+        fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
         {
             var g = self.owned.lock();
             defer g.deinit();
@@ -503,7 +503,7 @@ pub const Group = struct {
 //（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer；块里的 return 也经过 defer 等完）；
 // 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
 pub inline fn group(pool: *Pool, body: Fn(*Group) void) !void {
-    var g = Group{ .pool = pool, .parent = current_group };
+    var g = Group{ .pool, .parent = current_group };
     defer g.wait();
     errdefer g.cancel();
     body(&g);
@@ -556,7 +556,7 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     var left = sync.WaitGroup{};
     left.add(chunks as u32);
     for (cs, 0..) |*c, i| {
-        c.* = .{ .task = .{ .run = Chunk.exec, .finish = Chunk.publish, .data = c }, .body = body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
+        c.* = .{ .task = .{ .run = Chunk.exec, .finish = Chunk.publish, .data = c }, .body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
         if (i > 0 and !pool.submit(&c.task)) pool.execute(&c.task); // 第一块留给自己
     }
     pool.execute(&cs[0].task);

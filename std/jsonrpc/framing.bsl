@@ -204,7 +204,7 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     const a = testing.allocator();
     var buf: List(u8) = .{};
     defer buf.deinit(a);
-    var out = io.ListWriter{ .list = &buf, .a = a };
+    var out = io.ListWriter{ .list = &buf, .a };
     try write(out.writer(), .content_length, "{\"id\":1}");
     try write(out.writer(), .content_length, "{\"id\":2}");
     var src = io.BytesReader.init(buf.items);
@@ -216,7 +216,7 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     // 一行一条：正文里的换行写成空格，还是一条
     var lines: List(u8) = .{};
     defer lines.deinit(a);
-    var lw = io.ListWriter{ .list = &lines, .a = a };
+    var lw = io.ListWriter{ .list = &lines, .a };
     try write(lw.writer(), .newline, "{\"a\":\r\n 1,\n\"b\":2}");
     try write(lw.writer(), .newline, "{\"id\":3}");
     var src2 = io.BytesReader.init(lines.items);

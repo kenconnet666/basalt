@@ -41,7 +41,7 @@ pub const Chars = struct {
 };
 
 pub fn chars(s: []const u8) Chars {
-    return .{ .s = s };
+    return .{ .s };
 }
 
 // 解一个码点：cp 和它占的字节数（不合法时 cp 是 U+FFFD、吃掉一个字节）
@@ -77,7 +77,7 @@ pub fn decode(s: []const u8) Decoded {
         cp = (cp << 6) | (b & 0x3F);
     }
     if (cp < min or cp > 0x10FFFF or (cp >= 0xD800 and cp < 0xE000)) return bad; // 过长的编码、太大、代理区
-    return .{ .cp = cp, .len = n, .ok = true };
+    return .{ .cp, .len = n, .ok = true };
 }
 
 // 第一个不合法的字节在哪（都合法是 null）
@@ -213,7 +213,7 @@ fn map_lookup(t: []const u8, cp: u32) ?Seq {
         const key = u32_at(t, 4 + mid * 8);
         if (cp < key) hi = mid else if (cp > key) lo = mid + 1 else {
             const v = u32_at(t, 4 + mid * 8 + 4);
-            return Seq{ .t = t, .start = 4 + n * 8 + ((v >> 8) as usize) * 4, .len = (v & 0xFF) as usize };
+            return Seq{ .t, .start = 4 + n * 8 + ((v >> 8) as usize) * 4, .len = (v & 0xFF) as usize };
         }
     }
     return null;
@@ -264,7 +264,7 @@ pub const TableIter = struct {
         const lo = u32_at(self.t, self.i * 8);
         const packed = u32_at(self.t, self.i * 8 + 4);
         self.i += 1;
-        return .{ .lo = lo, .hi = packed & 0x1FFFFF, .value = packed >> 21 };
+        return .{ .lo, .hi = packed & 0x1FFFFF, .value = packed >> 21 };
     }
 };
 
@@ -335,7 +335,7 @@ const Props = struct { gb: u32, pict: bool, incb: u32 };
 fn props(cp: u32) Props {
     if (cp < 0x80) { // ASCII：只有 CR、LF、控制字符和别的
         const gb = if (cp == '\r') gb_cr else if (cp == '\n') gb_lf else if (cp < 0x20 or cp == 0x7F) gb_control else gb_other;
-        return .{ .gb = gb, .pict = false, .incb = 0 };
+        return .{ .gb, .pict = false, .incb = 0 };
     }
     const v = range_value(gcb_table, cp);
     return .{ .gb = v & 15, .pict = (v >> 4) & 1 == 1, .incb = (v >> 5) & 3 };
@@ -397,7 +397,7 @@ fn boundary(prev: Props, cur: Props, ri: usize, pict_zwj: bool, incb: u32) bool 
 }
 
 pub fn graphemes(s: []const u8) Graphemes {
-    return .{ .s = s };
+    return .{ .s };
 }
 
 // 字素的个数
@@ -478,9 +478,9 @@ fn wb_back(s: []const u8, end: usize) WbAt {
     while (j > 0) {
         const st = cp_start_before(s, j);
         const p = wb_of(decode(s[st..j]).cp);
-        if (!wb_ignorable(p) or st == 0) return .{ .p = p, .start = st };
+        if (!wb_ignorable(p) or st == 0) return .{ .p, .start = st };
         const before = wb_of(decode(s[cp_start_before(s, st)..st]).cp);
-        if (before == wb_cr or before == wb_lf or before == wb_newline) return .{ .p = p, .start = st };
+        if (before == wb_cr or before == wb_lf or before == wb_newline) return .{ .p, .start = st };
         j = st;
     }
     return .{ .p = wb_none, .start = 0 };
@@ -557,7 +557,7 @@ pub const Words = struct {
 };
 
 pub fn words(s: []const u8) Words {
-    return .{ .s = s };
+    return .{ .s };
 }
 
 // 这一段是不是词：有字母、数字、片假名、表意文字这类（不是空白、标点、符号的段）
@@ -781,12 +781,12 @@ pub const LineBreaks = struct {
 };
 
 pub fn line_breaks(s: []const u8) LineBreaks {
-    return .{ .s = s };
+    return .{ .s };
 }
 
 // 同 line_breaks，按语言定制（日文的严 / 松、韩文按空格）
 pub fn line_breaks_with(s: []const u8, opts: LineBreakOptions) LineBreaks {
-    return .{ .s = s, .opts = opts };
+    return .{ .s, .opts };
 }
 
 // ---------------------------------------------------------------- 规范化（UAX #15）
@@ -965,7 +965,7 @@ fn final_sigma(s: []const u8, start: usize, end: usize) bool {
         break;
     }
     if (!cased_before) return false;
-    var it = Chars{ .s = s, .pos = end };
+    var it = Chars{ .s, .pos = end };
     while (it.next()) |cp| {
         if (case_ignorable(cp)) continue;
         return !cased(cp);
@@ -987,7 +987,7 @@ fn case_ignorable(cp: u32) bool {
 
 // I 后面（隔着的组合类不是 0 和 230 的不算）紧跟着 U+0307（SpecialCasing 的 Before_Dot）
 fn dot_follows(s: []const u8, from: usize) bool {
-    var it = Chars{ .s = s, .pos = from };
+    var it = Chars{ .s, .pos = from };
     while (it.next()) |cp| {
         if (cp == 0x307) return true;
         const c = ccc(cp);

@@ -21,7 +21,7 @@ pub const BufferedWriter = struct {
     len: usize = 0,
 
     pub fn init(inner: Writer, buf: []u8) BufferedWriter {
-        return .{ .inner = inner, .buf = buf };
+        return .{ .inner, .buf };
     }
 
     // 先放进缓冲，放不下时先把缓冲写出去；比整个缓冲还大的直接写给里面的
@@ -55,7 +55,7 @@ pub const BufferedReader = struct {
     end: usize = 0,
 
     pub fn init(inner: Reader, buf: []u8) BufferedReader {
-        return .{ .inner = inner, .buf = buf };
+        return .{ .inner, .buf };
     }
 
     // 先给缓冲里的；缓冲空了、要的又比整个缓冲大时直接从里面的读

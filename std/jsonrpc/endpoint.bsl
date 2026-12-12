@@ -170,7 +170,7 @@ pub const Endpoint = struct {
     json: json.Options = .{}, // 参数、结果、通知按它读写
 
     pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer, kind: framing.Framing) Endpoint {
-        return .{ .fs = fs, .a = a, .reader = .{ .r = input }, .w = output, .kind = kind, .group = io.Group.init(fs, a) };
+        return .{ .fs, .a, .reader = .{ .r = input }, .w = output, .kind, .group = io.Group.init(fs, a) };
     }
 
     pub fn deinit(self: *Endpoint) void {
@@ -221,7 +221,7 @@ pub const Endpoint = struct {
         defer mem.free(self.a, wt.message);
         if (wt.code) |code| {
             const msg = mem.dupe(a, u8, wt.message) catch return error.out_of_memory;
-            return .{ .err = .{ .code = code, .message = msg } };
+            return .{ .err = .{ .code, .message = msg } };
         }
         const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
         return .{ .ok = value };
@@ -256,10 +256,10 @@ pub const Endpoint = struct {
             return self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
         }
         if (env.method) |method| {
-            const msg = Message{ .method = method, .params_raw = env.params, .a = al, .opts = self.json };
+            const msg = Message{ .method, .params_raw = env.params, .a = al, .opts = self.json };
             if (env.id) |id| {
                 const req = mem.create(self.a, Request) catch return error.out_of_memory;
-                req.* = .{ .msg = msg, .id = id, .ep = self, .arena = arena };
+                req.* = .{ .msg, .id, .ep = self, .arena };
                 if (h.in_order(method)) { // 就地按顺序处理（serve 放掉这条消息的东西）
                     req.in_order = true;
                     handed = true;
@@ -446,7 +446,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     const fs = io.blocking();
     var input: List(u8) = .{};
     defer input.deinit(a);
-    var iw = io.ListWriter{ .list = &input, .a = a };
+    var iw = io.ListWriter{ .list = &input, .a };
     try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}");
     try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}");
     try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"nope\"}");
@@ -456,7 +456,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     var src = io.BytesReader.init(input.items);
     var output: List(u8) = .{};
     defer output.deinit(a);
-    var ow = io.ListWriter{ .list = &output, .a = a };
+    var ow = io.ListWriter{ .list = &output, .a };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, src.reader(), ow.writer(), .content_length);
     defer ep.deinit();
@@ -558,9 +558,9 @@ test "call：发请求等回复（结果和对面的错误）；call_detached �
     const fs = io.blocking();
     var q = try io.Queue([]u8).init(a, 16);
     defer q.deinit(a);
-    var echo = Echo{ .fs = fs, .a = a, .back = &q };
+    var echo = Echo{ .fs, .a, .back = &q };
     defer echo.pending.deinit(a);
-    var qr = QueueReader{ .fs = fs, .a = a, .q = &q };
+    var qr = QueueReader{ .fs, .a, .q = &q };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
     defer ep.deinit();

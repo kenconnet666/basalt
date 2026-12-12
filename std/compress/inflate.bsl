@@ -194,7 +194,7 @@ pub const Decompressor = struct {
         const win = try mem.alloc(a, u8, win_len);
         errdefer mem.free(a, win);
         const tables = try mem.create(a, Tables);
-        return .{ .a = a, .src = src, .container = container, .in_buf = in_buf, .win = win, .tables = tables };
+        return .{ .a, .src, .container, .in_buf, .win, .tables };
     }
 
     pub fn deinit(self: *Decompressor) void {

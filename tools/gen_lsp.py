@@ -355,6 +355,9 @@ def main():
     model = json.load(open(path, encoding='utf-8'))
     g = Gen(model)
     text = g.emit()
+    # 跳过的项（只有文档注释、没生成声明）会留下连着的空行：收成一个，和 basalt fmt 的输出一样
+    while '\n\n\n' in text:
+        text = text.replace('\n\n\n', '\n\n')
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write(text)

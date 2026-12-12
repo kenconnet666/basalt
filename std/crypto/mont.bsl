@@ -17,11 +17,11 @@ pub const Modulus = struct {
 
     // rr 的长度同 m；m 是奇数、最高的字不是 0
     pub fn init(m: []const u64, rr: []u64) Modulus {
-        var self = Modulus{ .m = m, .n0 = 0 -% inverse64(m[0]), .rr = rr };
+        var self = Modulus{ .m, .n0 = 0 -% inverse64(m[0]), .rr };
         // R^2 mod m：从 1 开始翻倍 2·64·n 次（m 是公开的，这里不怕慢）
         for (rr) |*x| x.* = 0;
         rr[0] = 1;
-        for (0..2 * 64 * m.len) |_| self.add(rr, rr, rr);
+        for (0 .. 2 * 64 * m.len) |_| self.add(rr, rr, rr);
         return self;
     }
 

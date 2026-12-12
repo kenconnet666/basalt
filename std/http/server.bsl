@@ -43,7 +43,7 @@ pub const Server = struct {
 
     pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) mem.Error!Server {
         const buf = try mem.alloc(a, u8, opts.max_head);
-        return .{ .a = a, .in = .{ .r = r, .buf = buf }, .out = w, .opts = opts };
+        return .{ .a, .in = .{ .r, .buf }, .out = w, .opts };
     }
 
     pub fn deinit(self: *Server) void {
@@ -137,7 +137,7 @@ pub const Request = struct {
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none else if (self.head.version == .http11) .chunked else .until_close;
         if (framing == .until_close) self.keep_alive = false;
         try self.start(status, headers, framing, 0);
-        self.stream = .{ .w = self.srv.out, .framing = framing };
+        self.stream = .{ .w = self.srv.out, .framing };
         self.streaming = true;
         return &self.stream;
     }
@@ -207,7 +207,7 @@ pub const Request = struct {
         self.responded = true;
         self.keep_alive = false;
         self.body = BodyReader.init(&self.srv.in, .until_close, 0);
-        return .{ .a = self.srv.a, .r = self.body.reader(), .w = w, .client = false };
+        return .{ .a = self.srv.a, .r = self.body.reader(), .w, .client = false };
     }
 
     // 收尾（next 里调）：没回的回 500，流着的写完，正文没读完的读掉
@@ -220,7 +220,6 @@ pub const Request = struct {
         if (self.keep_alive and !self.body.drain(self.srv.opts.drain_limit)) self.keep_alive = false;
     }
 };
-
 
 // 逗号分开的一串里有 token（不分大小写）
 fn has_token(value: []const u8, token: []const u8) bool {
@@ -257,7 +256,7 @@ fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
     var src = io.BytesReader.init(input);
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
+    var w = io.ListWriter{ .list = &out, .a };
     var srv = try Server.init(a, src.reader(), w.writer(), .{});
     defer srv.deinit();
     while (try srv.next()) |req| {
@@ -276,7 +275,7 @@ fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
         defer mem.free(a, data);
         var reply: List(u8) = .{};
         defer reply.deinit(a);
-        var rw = io.ListWriter{ .list = &reply, .a = a };
+        var rw = io.ListWriter{ .list = &reply, .a };
         try rw.writer().print($"{req.head.method_text} {req.head.target} {data}");
         try req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items);
     }

@@ -10,7 +10,7 @@ pub const BytesReader = struct {
     pos: usize = 0,
 
     pub fn init(bytes: []const u8) BytesReader {
-        return .{ .bytes = bytes };
+        return .{ .bytes };
     }
 
     pub fn read(self: *BytesReader, buf: []u8) Error!usize {
@@ -31,7 +31,7 @@ pub const FixedWriter = struct {
     len: usize = 0,
 
     pub fn init(buf: []u8) FixedWriter {
-        return .{ .buf = buf };
+        return .{ .buf };
     }
 
     // 放不下就一个字节都不写，是 error.no_space

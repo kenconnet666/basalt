@@ -35,7 +35,7 @@ pub const Address = struct {
         ip[1] = b;
         ip[2] = c;
         ip[3] = d;
-        return .{ .v6 = false, .ip = ip, .port = port };
+        return .{ .v6 = false, .ip, .port };
     }
 
     pub fn localhost(port: u16) Address {
@@ -49,7 +49,7 @@ pub const Address = struct {
             while (close < s.len and s[close] != ']') close += 1;
             if (close >= s.len or close + 1 >= s.len or s[close + 1] != ':') return null;
             const port = parse_port(s[close + 2 ..]) orelse return null;
-            var a = Address{ .v6 = true, .ip = #zero([16]u8), .port = port };
+            var a = Address{ .v6 = true, .ip = #zero([16]u8), .port };
             if (!parse_ip6(s[1..close], &a.ip)) return null;
             return a;
         }
@@ -60,7 +60,7 @@ pub const Address = struct {
         }
         if (colon == 0 or s[colon] != ':') return null;
         const port = parse_port(s[colon + 1 ..]) orelse return null;
-        var a = Address{ .v6 = false, .ip = #zero([16]u8), .port = port };
+        var a = Address{ .v6 = false, .ip = #zero([16]u8), .port };
         var part: usize = 0;
         var value: u32 = 0;
         var digits: u32 = 0;
@@ -219,11 +219,11 @@ pub fn sockaddr_address(b: *const [28]u8) ?Address {
     var ip = #zero([16]u8);
     if (family == 2) {
         for (0..4) |k| ip[k] = b[4 + k];
-        return Address{ .v6 = false, .ip = ip, .port = port };
+        return Address{ .v6 = false, .ip, .port };
     }
     if (family == (if (builtin.os == .windows) 23 else 10)) {
         for (0..16) |k| ip[k] = b[8 + k];
-        return Address{ .v6 = true, .ip = ip, .port = port };
+        return Address{ .v6 = true, .ip, .port };
     }
     return null;
 }
@@ -322,11 +322,11 @@ pub const LocalStream = struct {
     }
 
     pub fn read_op(self: LocalStream, io: Io, buf: []u8) Pending(NetError!usize) {
-        return pending(io, NetError!usize, .{ .recv = .{ .s = self.sock, .buf = buf } });
+        return pending(io, NetError!usize, .{ .recv = .{ .s = self.sock, .buf } });
     }
 
     pub fn write_op(self: LocalStream, io: Io, data: []const u8) Pending(NetError!usize) {
-        return pending(io, NetError!usize, .{ .send = .{ .s = self.sock, .data = data } });
+        return pending(io, NetError!usize, .{ .send = .{ .s = self.sock, .data } });
     }
 
     pub async fn write_all_op(self: LocalStream, io: Io, data: []const u8) co.Task(NetError!void) {
@@ -417,11 +417,11 @@ pub const UdpSocket = struct {
 
     // 能 await 的写法（任务里用）
     pub fn send_to_op(self: UdpSocket, io: Io, data: []const u8, to: Address) Pending(NetError!usize) {
-        return pending(io, NetError!usize, .{ .send_to = .{ .s = self.sock, .data = data, .to = to } });
+        return pending(io, NetError!usize, .{ .send_to = .{ .s = self.sock, .data, .to } });
     }
 
     pub fn recv_from_op(self: UdpSocket, io: Io, buf: []u8) Pending(NetError!Datagram) {
-        return pending(io, NetError!Datagram, .{ .recv_from = .{ .s = self.sock, .buf = buf } });
+        return pending(io, NetError!Datagram, .{ .recv_from = .{ .s = self.sock, .buf } });
     }
 
     // 实际绑的端口
@@ -462,11 +462,11 @@ pub const TcpStream = struct {
     }
 
     pub fn read_op(self: TcpStream, io: Io, buf: []u8) Pending(NetError!usize) {
-        return pending(io, NetError!usize, .{ .recv = .{ .s = self.sock, .buf = buf } });
+        return pending(io, NetError!usize, .{ .recv = .{ .s = self.sock, .buf } });
     }
 
     pub fn write_op(self: TcpStream, io: Io, data: []const u8) Pending(NetError!usize) {
-        return pending(io, NetError!usize, .{ .send = .{ .s = self.sock, .data = data } });
+        return pending(io, NetError!usize, .{ .send = .{ .s = self.sock, .data } });
     }
 
     pub async fn write_all_op(self: TcpStream, io: Io, data: []const u8) co.Task(NetError!void) {

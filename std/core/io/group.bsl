@@ -44,7 +44,7 @@ pub const Group = struct {
     canceled: bool,
 
     pub fn init(io: Io, a: mem.Allocator) Group {
-        return .{ .io = io, .a = a, .pending = 0, .units = .{}, .canceled = false };
+        return .{ .io, .a, .pending = 0, .units = .{}, .canceled = false };
     }
 
     // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void；是 async fn 时返回 co.Task(void)，当无栈任务跑
@@ -339,7 +339,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
     const w = try mem.create(a, SelectWord);
-    w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a = a };
+    w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
     for (items) |it| {
         if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");
     }

@@ -62,7 +62,7 @@ pub fn main() !void {
     const l = try json.parse(Any, a, "[1.5, 2]", .{});
     var buf: List(u8) = .{};
     defer buf.deinit(a);
-    var w = io.ListWriter{ .list = &buf, .a = a };
+    var w = io.ListWriter{ .list = &buf, .a };
     try json.write(w.writer(), l);
     io.println($"untagged {n.number} | {t.text} | {show_any(z)} | {buf.items}");
 
@@ -74,7 +74,7 @@ pub fn main() !void {
 
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     try json.write(ow.writer(), c);
     try ow.writer().write(" ");
     try json.write(ow.writer(), Shape.empty);

@@ -240,7 +240,7 @@ export fn bs_io_close(fs: io.Io, h: i64) void {
 
 // 睡 ns 纳秒；被取消返回 -BS_ERR_canceled
 export fn bs_io_sleep(fs: io.Io, ns: u64) i64 {
-    fs.sleep(.{ .ns = ns }) catch |e| return -(#error_code(e) as i64);
+    fs.sleep(.{ .ns }) catch |e| return -(#error_code(e) as i64);
     return 0;
 }
 
@@ -254,12 +254,12 @@ export fn bs_io_poll(fs: io.Io, fd: i64, events: i16, timeout_ms: i32) i32 {
 
 fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
     if (builtin.os == .windows) {
-        var p = WinPollFd{ .fd = fd as u64, .events = events, .revents = 0 };
+        var p = WinPollFd{ .fd = fd as u64, .events, .revents = 0 };
         const r = WSAPoll(&p, 1, timeout_ms);
         if (r < 0) return -1;
         return if (r == 0) 0 else p.revents as i32;
     } else {
-        var p = PollFd{ .fd = fd as i32, .events = events, .revents = 0 };
+        var p = PollFd{ .fd = fd as i32, .events, .revents = 0 };
         while (true) {
             const r = poll(&p, 1, timeout_ms);
             if (r >= 0) return if (r == 0) 0 else p.revents as i32;

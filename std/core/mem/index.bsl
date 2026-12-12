@@ -54,12 +54,12 @@ pub fn c_allocator() Allocator {
 }
 
 // 0 个字节的分配：不调分配器，给一个按 align 对齐、不能解引用的非空指针（std.md 第 5 节的边界）
-fn empty(comptime T: type) [*]T {
+fn empty(T: type) [*]T {
     return #ptr_from_int([*]T, #align_of(T));
 }
 
 // n 个 T（没初始化）；用完 free
-pub fn alloc(a: Allocator, comptime T: type, n: usize) Error![]T {
+pub fn alloc(a: Allocator, T: type, n: usize) Error![]T {
     const size = #checked_mul(n, #size_of(T)) orelse return error.out_of_memory;
     if (size == 0) return empty(T)[0..n];
     const p = a.alloc(size, #align_of(T)) orelse return error.out_of_memory;
@@ -74,7 +74,7 @@ pub fn free(a: Allocator, s: []const $T) void {
 }
 
 // 一个 T（没初始化）；用完 destroy
-pub fn create(a: Allocator, comptime T: type) Error!*T {
+pub fn create(a: Allocator, T: type) Error!*T {
     if (#size_of(T) == 0) return #ptr_from_int(*T, #align_of(T));
     const p = a.alloc(#size_of(T), #align_of(T)) orelse return error.out_of_memory;
     return p as *T;
@@ -87,7 +87,7 @@ pub fn destroy(a: Allocator, p: *const $T) void {
 }
 
 // 拷一份到分配器里
-pub fn dupe(a: Allocator, comptime T: type, s: []const T) Error![]T {
+pub fn dupe(a: Allocator, T: type, s: []const T) Error![]T {
     const out = try alloc(a, T, s.len);
     for (s, 0..) |x, i| out[i] = x;
     return out;
@@ -210,7 +210,7 @@ test "mem：starts_with、ends_with、index_of_slice、trim" {
     try #expect(ends_with("a.tar.gz", ".gz") and !ends_with("gz", ".gz"));
     try #expect(index_of_slice("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").? == 14);
     try #expect(index_of_slice("aaab", "ab").? == 2);
-    try #expect(index_of_slice("abc", "") .? == 0);
+    try #expect(index_of_slice("abc", "").? == 0);
     try #expect(index_of_slice("abc", "abcd") == null and index_of_slice("abc", "x") == null);
     try #expect(trim("  x y \t", " \t") == "x y");
     try #expect(trim(" \t ", " \t") == "");

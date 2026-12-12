@@ -10,7 +10,7 @@ const Opts = struct {
     gap: u32 = 4,
 
     pub fn make(gap: u32) Opts {
-        return .{ .gap = gap };
+        return .{ .gap };
     }
 
     pub fn count() u32 {
@@ -89,7 +89,7 @@ fn h(m: Meters, ft: Feet, x: f32) void {
 // 全局的 &.{ … } 要常量；简写的名字要有；.! 只接错误联合
 const too_big = 300;
 var runtime_n: u32 = 3;
-const global_slice: []const u32 = &.{ runtime_n }; // #error(S016): needs constant elements
+const global_slice: []const u32 = &.{runtime_n}; // #error(S016): needs constant elements
 
 fn sugar_15(xs: []const u32, k: u32) void {
     const small: u8 = too_big; // #error(S007): doesn't fit in u8

@@ -85,7 +85,7 @@ fn run() !void {
     const a = arena.allocator();
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
+    var w = io.ListWriter{ .list = &out, .a };
 
     const p = Params{ .text_document = .{ .uri = "file:///a.bsl" }, .position = .{ .line = 3, .character = 7 }, .kind = .function };
     try json.write_with(w.writer(), p, opts);

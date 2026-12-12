@@ -13,10 +13,6 @@ import .ast.{Span, Node, FnDecl, FieldDecl};
 import .ast;
 import .parser;
 
-fn oom() noreturn {
-    #panic("out of memory");
-}
-
 // 文件按行找：每行开头的字节位置（同 C++ 的 SourceFile）
 pub const Lines = struct {
     text: []const u8,
@@ -24,11 +20,11 @@ pub const Lines = struct {
 
     pub fn init(a: mem.Allocator, text: []const u8) Lines {
         var s: List(u32) = .{};
-        s.push(a, 0) catch oom();
+        s.push(a, 0).!;
         for (text, 0..) |ch, i| {
-            if (ch == '\n') s.push(a, (i + 1) as u32) catch oom();
+            if (ch == '\n') s.push(a, (i + 1) as u32).!;
         }
-        return .{ .text = text, .starts = s.to_owned_slice(a) catch oom() };
+        return .{ .text, .starts = s.to_owned_slice(a).! };
     }
 
     // 从 1 数
@@ -122,7 +118,7 @@ pub const DocComment = struct {
             put(a, &out, see.items);
         }
         see.deinit(a);
-        return out.to_owned_slice(a) catch oom();
+        return out.to_owned_slice(a).!;
     }
 
     fn list(self: *const DocComment, a: mem.Allocator, out: *List(u8), tag: []const u8, title: []const u8, prefix: []const u8) void {
@@ -150,7 +146,7 @@ pub const DocComment = struct {
 };
 
 fn put(a: mem.Allocator, out: *List(u8), s: []const u8) void {
-    out.append_slice(a, s) catch oom();
+    out.append_slice(a, s).!;
 }
 
 // 新的一节：前面有东西时先空一行
@@ -211,11 +207,11 @@ fn split_lines(a: mem.Allocator, s: []const u8) [][]const u8 {
     var start: usize = 0;
     for (s, 0..) |c, i| {
         if (c != '\n') continue;
-        out.push(a, s[start..i]) catch oom();
+        out.push(a, s[start..i]).!;
         start = i + 1;
     }
-    out.push(a, s[start..]) catch oom();
-    return out.to_owned_slice(a) catch oom();
+    out.push(a, s[start..]).!;
+    return out.to_owned_slice(a).!;
 }
 
 // 去掉各行共同的缩进（例子的代码常整体缩进几格写）
@@ -232,7 +228,7 @@ fn dedent(a: mem.Allocator, s: []const u8) []const u8 {
         if (i > 0) put(a, &out, "\n");
         put(a, &out, if (l.len >= common) l[common..] else ltrim_spaces(l));
     }
-    return out.to_owned_slice(a) catch oom();
+    return out.to_owned_slice(a).!;
 }
 
 // 认识的标签（@returns 当 @return）；不认识的给空
@@ -249,14 +245,14 @@ fn edit_distance(x: []const u8, y: []const u8) u32 {
     var prev: [64]u32 = undefined;
     var row: [64]u32 = undefined;
     if (y.len + 1 > 64) return 99;
-    for (0..y.len + 1) |j| prev[j] = j as u32;
+    for (0 .. y.len + 1) |j| prev[j] = j as u32;
     for (x, 0..) |cx, i| {
         row[0] = (i + 1) as u32;
         for (y, 0..) |cy, j| {
             const sub = prev[j] + (if (cx == cy) 0 else 1);
             row[j + 1] = #min(#min(prev[j + 1] + 1, row[j] + 1), sub);
         }
-        for (0..y.len + 1) |j| prev[j] = row[j];
+        for (0 .. y.len + 1) |j| prev[j] = row[j];
     }
     return prev[y.len];
 }
@@ -295,7 +291,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var d = DocComment{ .span = .{ .begin = lines[0].span.begin, .end = lines[lines.len - 1].span.end } };
     var paragraphs: List(List(u8)) = .{}; // 只放外层的数组；里面每段的文字留给结果
     defer paragraphs.deinit(a);
-    paragraphs.push(a, .{}) catch oom();
+    paragraphs.push(a, .{}).!;
     var tags: List(DocTag) = .{};
     var texts: List(List(u8)) = .{}; // 每个标签的说明，最后再定（同上，只放外层）
     defer texts.deinit(a);
@@ -324,10 +320,10 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
                     rest = ltrim(rest[1..]);
                 }
             }
-            tags.push(a, dt) catch oom();
+            tags.push(a, dt).!;
             var txt: List(u8) = .{};
             put(a, &txt, rest);
-            texts.push(a, txt) catch oom();
+            texts.push(a, txt).!;
             continue;
         }
         if (tags.items.len > 0) { // 标签后面的行接在它的说明后面（@example 照原样留缩进）
@@ -337,7 +333,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
             continue;
         }
         if (trimmed.len == 0 and !fence) {
-            if (paragraphs.items[paragraphs.items.len - 1].items.len > 0) paragraphs.push(a, .{}) catch oom();
+            if (paragraphs.items[paragraphs.items.len - 1].items.len > 0) paragraphs.push(a, .{}).!;
             continue;
         }
         const p = &paragraphs.items[paragraphs.items.len - 1];
@@ -348,7 +344,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
         t.text = trim_trailing_blank_lines(texts.items[i].items);
         if (t.tag == "example") t.text = dedent(a, t.text);
     }
-    d.tags = tags.to_owned_slice(a) catch oom();
+    d.tags = tags.to_owned_slice(a).!;
     var np = paragraphs.items.len;
     if (paragraphs.items[np - 1].items.len == 0) np -= 1;
     if (np > 0) d.summary = paragraphs.items[0].items;
@@ -357,7 +353,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
         if (i > 1) put(a, &body, "\n\n");
         put(a, &body, paragraphs.items[i].items);
     }
-    d.body = body.to_owned_slice(a) catch oom();
+    d.body = body.to_owned_slice(a).!;
     return d;
 }
 
@@ -376,7 +372,7 @@ fn line_comment(line: []const u8) ?[]const u8 {
 
 fn make_line(f: *const Lines, line: u32, text: []const u8) DocLine {
     const begin = f.starts[line - 1];
-    return .{ .text = text, .span = .{ .begin = begin, .end = begin + (f.line_text(line).len as u32) } };
+    return .{ .text, .span = .{ .begin, .end = begin + (f.line_text(line).len as u32) } };
 }
 
 // 块注释（open、close 是 //* 和 *// 那两行的行号）的正文：去掉共同的缩进，开头结尾的空行不要
@@ -391,13 +387,13 @@ fn block_lines(a: mem.Allocator, f: *const Lines, open: u32, close: u32, out: *L
     l = open + 1;
     while (l < close) : (l += 1) {
         const t = rtrim_ws(f.line_text(l));
-        lines.push(a, make_line(f, l, if (common != ~(0 as usize) and t.len >= common) t[common..] else ltrim_spaces(t))) catch oom();
+        lines.push(a, make_line(f, l, if (common != ~(0 as usize) and t.len >= common) t[common..] else ltrim_spaces(t))).!;
     }
     var b: usize = 0;
     var e = lines.items.len;
     while (b < e and trim(lines.items[b].text).len == 0) b += 1;
     while (e > b and trim(lines.items[e - 1].text).len == 0) e -= 1;
-    out.append_slice(a, lines.items[b..e]) catch oom();
+    out.append_slice(a, lines.items[b..e]).!;
     lines.deinit(a);
 }
 
@@ -431,13 +427,13 @@ fn group_above(a: mem.Allocator, f: *const Lines, line: u32) ?DocComment {
             const open = block_open(f, l) orelse break;
             var p: List(DocLine) = .{};
             block_lines(a, f, open, l, &p);
-            parts.push(a, p) catch oom();
+            parts.push(a, p).!;
             top = open;
             l = open - 1;
         } else if (line_comment(f.line_text(l))) |t| {
             var p: List(DocLine) = .{};
-            p.push(a, make_line(f, l, t)) catch oom();
-            parts.push(a, p) catch oom();
+            p.push(a, make_line(f, l, t)).!;
+            parts.push(a, p).!;
             top = l;
             l -= 1;
         } else {
@@ -449,7 +445,7 @@ fn group_above(a: mem.Allocator, f: *const Lines, line: u32) ?DocComment {
     var i = parts.items.len;
     while (i > 0) {
         i -= 1;
-        lines.append_slice(a, parts.items[i].items) catch oom();
+        lines.append_slice(a, parts.items[i].items).!;
     }
     if (lines.items.len == 0) return null;
     var d = parse(a, lines.items);
@@ -509,9 +505,9 @@ pub fn collapsed(a: mem.Allocator, s: []const u8, out: *List(u8)) void {
             space = out.items.len > start;
             continue;
         }
-        if (space) out.push(a, ' ') catch oom();
+        if (space) out.push(a, ' ').!;
         space = false;
-        out.push(a, c) catch oom();
+        out.push(a, c).!;
     }
 }
 
@@ -529,14 +525,14 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
         const last = p.value orelse p.ty;
         if (p.is_comptime) put(a, &s, "comptime ");
         collapsed(a, text[p.span.begin..(if (last) |x| x.span.end else p.span.end)], &s);
-        if (params) |ps| ps.push(a, .{ begin, s.items.len as u32 }) catch oom();
+        if (params) |ps| ps.push(a, .{ begin, s.items.len as u32 }).!;
     }
     put(a, &s, ")");
     if (fd.ret) |r| {
         put(a, &s, " ");
         collapsed(a, text[r.span.begin..r.span.end], &s);
     }
-    return s.to_owned_slice(a) catch oom();
+    return s.to_owned_slice(a).!;
 }
 
 // ---------------------------------------------------------------- 转储
@@ -600,7 +596,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator(); // 树、文档、转储都在这里，最后拷一份给 a
-    var diags = Diags{ .a = a };
+    var diags = Diags{ .a };
     defer diags.deinit();
     const m = parser.parse(al, text, &diags);
     const f = Lines.init(al, text);

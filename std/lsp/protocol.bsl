@@ -576,8 +576,6 @@ pub const DeclarationLink = LocationLink;
 
 // The document diagnostic report used when reporting partial result.
 
-
-
 // An identifier to refer to a change annotation stored with a workspace edit.
 pub const ChangeAnnotationIdentifier = []const u8;
 

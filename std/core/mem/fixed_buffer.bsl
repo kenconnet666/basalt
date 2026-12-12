@@ -12,7 +12,7 @@ pub const FixedBuffer = struct {
     end: usize = 0, // 用到哪
 
     pub fn init(buf: []u8) FixedBuffer {
-        return .{ .buf = buf };
+        return .{ .buf };
     }
 
     // 接口值：借着 self，self 要比用它的东西活得久

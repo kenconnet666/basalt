@@ -53,7 +53,7 @@ pub const Server = struct {
     pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer) Server {
         var ep = jsonrpc.Endpoint.init(fs, a, input, output, .content_length);
         ep.json = json_options;
-        return .{ .ep = ep, .docs = Documents.init(fs, a) };
+        return .{ .ep, .docs = Documents.init(fs, a) };
     }
 
     pub fn deinit(self: *Server) void {
@@ -89,7 +89,7 @@ pub const Server = struct {
     }
 
     pub fn log(self: *Server, kind: protocol.MessageType, message: []const u8) jsonrpc.Error!void {
-        return self.ep.notify("window/logMessage", protocol.LogMessageParams{ .type_ = kind, .message = message });
+        return self.ep.notify("window/logMessage", protocol.LogMessageParams{ .type_ = kind, .message });
     }
 
     // ------------------------------------------------------------ jsonrpc.Handler
@@ -208,10 +208,10 @@ const Seen = struct {
 fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) !u8 {
     var input: List(u8) = .{};
     defer input.deinit(a);
-    var iw = io.ListWriter{ .list = &input, .a = a };
+    var iw = io.ListWriter{ .list = &input, .a };
     for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
     var src = io.BytesReader.init(input.items);
-    var ow = io.ListWriter{ .list = out, .a = a };
+    var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
     defer srv.deinit();
     return srv.run(h);

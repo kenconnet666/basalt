@@ -16,7 +16,7 @@ pub const PriorityQueue(T: type) = struct {
     less: *fn (*const T, *const T) bool,
 
     pub fn init(less: *fn (*const T, *const T) bool) Self {
-        return .{ .less = less };
+        return .{ .less };
     }
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {

@@ -60,7 +60,7 @@ pub const Blake2(P: type) = struct {
 
     // 输出 out_len 个字节（1～max_out），key 最多 max_out 个字节（空的就是不带密钥）
     pub fn init(out_len: usize, key: []const u8) Self {
-        var self: Self = .{ .h = P.iv, .out_len = out_len };
+        var self: Self = .{ .h = P.iv, .out_len };
         self.h[0] ^= 0x01010000 ^ ((key.len as P.W) << 8) ^ (out_len as P.W);
         if (key.len > 0) {
             var block = #zero([P.block]u8);

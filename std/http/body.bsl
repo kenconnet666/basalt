@@ -124,7 +124,7 @@ pub const BodyReader = struct {
     failure: ?Error = null,
 
     pub fn init(in: *Input, framing: Framing, length: u64) BodyReader {
-        return .{ .in = in, .framing = framing, .left = length, .done = framing == .none or (framing == .length and length == 0) };
+        return .{ .in, .framing, .left = length, .done = framing == .none or (framing == .length and length == 0) };
     }
 
     pub fn reader(self: *BodyReader) io.Reader {
@@ -149,7 +149,7 @@ pub const BodyReader = struct {
                 return n;
             },
             .length => {
-                const n = try self.in.read(out[0..#min(out.len as u64, self.left) as usize]);
+                const n = try self.in.read(out[0 .. #min(out.len as u64, self.left) as usize]);
                 if (n == 0) return error.truncated;
                 self.left -= n;
                 if (self.left == 0) self.done = true;
@@ -160,7 +160,7 @@ pub const BodyReader = struct {
                     try self.chunk_header();
                     if (self.done) return 0;
                 }
-                const n = try self.in.read(out[0..#min(out.len as u64, self.left) as usize]);
+                const n = try self.in.read(out[0 .. #min(out.len as u64, self.left) as usize]);
                 if (n == 0) return error.truncated;
                 self.left -= n;
                 if (self.left == 0) {

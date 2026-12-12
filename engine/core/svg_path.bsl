@@ -64,7 +64,7 @@ fn close() Cmd {
 }
 
 fn v2(x: f64, y: f64) Vec2d {
-    return .{ .x = x, .y = y };
+    return .{ .x, .y };
 }
 
 // 路径数据的记号：命令字母和数字（数字之间可以没有分隔：.5.5、1-2；圆弧的标志位可以连写 011）
@@ -171,7 +171,7 @@ fn arc(a: mem.Allocator, out: *List(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot
     const n = #max(1.0, #ceil(#abs(dtheta) / (math.pi / 2) - 1e-9)) as u32;
     const step = dtheta / (n as f64);
     const k = 4.0 / 3.0 * #tan(step / 4);
-    const e = Ellipse{ .cx = cx, .cy = cy, .rx = rx, .ry = ry, .cp = cp, .sp = sp };
+    const e = Ellipse{ .cx, .cy, .rx, .ry, .cp, .sp };
     var t0 = theta1;
     for (0..n) |i| {
         const last = i + 1 == n;

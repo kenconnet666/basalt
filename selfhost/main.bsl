@@ -65,16 +65,16 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
         return 1;
     };
     defer mem.free(a, text);
-    var diags = lexer.Diags{ .a = a };
+    var diags = lexer.Diags{ .a };
     defer diags.deinit();
     const toks = lexer.lex(a, text, &diags) catch return 1;
     defer mem.free(a, toks);
-    var at = Cursor{ .text = text };
+    var at = Cursor{ .text };
     for (toks) |t| {
         at.seek(t.begin);
         if (t.end > t.begin) io.println($"{at.line}:{at.col} {t.kind} {text[t.begin..t.end]}") else io.println($"{at.line}:{at.col} {t.kind}");
     }
-    var where = Cursor{ .text = text };
+    var where = Cursor{ .text };
     for (diags.list.items) |d| {
         where.seek(d.begin);
         io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
@@ -91,16 +91,16 @@ fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
     defer mem.free(a, text);
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    var diags = lexer.Diags{ .a = a };
+    var diags = lexer.Diags{ .a };
     defer diags.deinit();
     const m = parser.parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
     defer out.deinit(a);
     ast.dump(a, &out, &m) catch return 1;
     io.stdout().write(out.items) catch return 1;
-    var where = Cursor{ .text = text };
+    var where = Cursor{ .text };
     for (diags.list.items) |d| {
-        where = Cursor{ .text = text };
+        where = Cursor{ .text };
         where.seek(d.begin);
         io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
     }

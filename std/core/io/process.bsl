@@ -129,7 +129,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     const out = out_buf.to_owned_slice(a) catch return error.out_of_memory;
     errdefer mem.free(a, out);
     const err = err_buf.to_owned_slice(a) catch return error.out_of_memory;
-    return .{ .stdout = out, .stderr = err, .code = code, .timed_out = timed_out };
+    return .{ .stdout = out, .stderr = err, .code, .timed_out };
 }
 
 fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
@@ -380,7 +380,7 @@ fn std_end(mode: Stdio, which: usize, overlapped: bool) ProcessError!Ends {
                 _ = CloseHandle(parent);
                 return error.system_resources;
             }
-            return .{ .child = child, .parent = parent };
+            return .{ .child, .parent };
         },
     }
 }
@@ -617,19 +617,19 @@ pub fn args(a: mem.Allocator) mem.Error!Args {
         var argc: i32 = 0;
         const argv = bs_rt_args(&argc);
         var total: usize = 0;
-        for (0..argc as usize) |i| total += c_len(argv[i]);
+        for (0 .. argc as usize) |i| total += c_len(argv[i]);
         const bytes = try mem.alloc(a, u8, total);
         errdefer mem.free(a, bytes);
         const list = try mem.alloc(a, []const u8, argc as usize);
         var at: usize = 0;
-        for (0..argc as usize) |i| {
+        for (0 .. argc as usize) |i| {
             const s = argv[i];
             const len = c_len(s);
             for (0..len) |k| bytes[at + k] = s[k];
             list[i] = bytes[at .. at + len];
             at += len;
         }
-        return .{ .list = list, .bytes = bytes };
+        return .{ .list, .bytes };
     }
 }
 
@@ -680,7 +680,7 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                 while (k < line.len and line[k] == '\\') k += 1;
                 const slashes = k - i;
                 if (k < line.len and line[k] == '"') {
-                    for (0..slashes / 2) |_| {
+                    for (0 .. slashes / 2) |_| {
                         bytes[out] = '\\';
                         out += 1;
                     }
@@ -718,7 +718,7 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
     }
     const list = try mem.alloc(a, []const u8, ends.items.len / 2);
     for (0..list.len) |k| list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]];
-    return .{ .list = list, .bytes = bytes };
+    return .{ .list, .bytes };
 }
 
 // 当前目录（新分配的一份，用完 mem.free；分隔符是系统的）
@@ -753,7 +753,7 @@ pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
         var buf: [4096]u8 = undefined;
         const n = readlink("/proc/self/exe", &buf, buf.len);
         if (n <= 0 or (n as usize) >= buf.len) return null;
-        return try mem.dupe(a, u8, buf[0..n as usize]);
+        return try mem.dupe(a, u8, buf[0 .. n as usize]);
     }
 }
 

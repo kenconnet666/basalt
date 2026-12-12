@@ -32,7 +32,7 @@ fn trim(a: []const u32, b: []const u32) Trim {
     while (head < n and a[head] == b[head]) head += 1;
     var tail: usize = 0;
     while (tail < n - head and a[a.len - 1 - tail] == b[b.len - 1 - tail]) tail += 1;
-    return .{ .head = head, .tail = tail };
+    return .{ .head, .tail };
 }
 
 // ---------------------------------------------------------------- Myers
@@ -52,7 +52,7 @@ const Myers = struct {
         const bwd = try mem.alloc(a, i64, (2 * max + 3) as usize);
         // 代价上限（git 的 xdl 用 sqrt(N)，最少 256）：超过就按走得最远的点切开，结果仍正确、只是不一定最短
         const limit = #max(256, (#sqrt((n + m) as f64) as i64) * 4);
-        return .{ .max = max, .limit = limit, .fwd = fwd, .bwd = bwd };
+        return .{ .max, .limit, .fwd, .bwd };
     }
 
     fn deinit(self: *Myers, a: mem.Allocator) void {
@@ -179,7 +179,7 @@ const Histogram = struct {
         const count = try mem.alloc(a, u32, n_tokens);
         for (head) |*h| h.* = none;
         for (count) |*c| c.* = 0;
-        return .{ .head = head, .count = count, .a = a };
+        return .{ .head, .count, .a };
     }
 
     fn deinit(self: *Histogram) void {
@@ -286,7 +286,7 @@ const Histogram = struct {
                 const len = (e2 - s2) as u32;
                 if (best.len < len or min_occ > occ) {
                     min_occ = occ;
-                    best.* = .{ .a = s1 as u32, .b = s2 as u32, .len = len };
+                    best.* = .{ .a = s1 as u32, .b = s2 as u32, .len };
                 }
                 i = self.next.items[i];
                 while (i != none and (i as usize) < e1) i = self.next.items[i]; // 跳过落在刚匹配的这段里的出现

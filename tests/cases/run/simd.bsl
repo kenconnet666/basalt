@@ -60,7 +60,7 @@ pub fn main() !void {
     const jv: I4 = .{ 5, 6, 7, 8 };
     const r = #shuffle(iv, .{ 3, 2, 1, 0 });
     const z = #shuffle(iv, jv, .{ 0, 4, 1, 5 }); // b 的分量接在 a 后面编号
-    io.println($"shuffle {r[0]} {r[1]} {r[2]} {r[3]} | {z[0]} {z[1]} {z[2]} {z[3]}");
+    io.println($"shuffle {r.x} {r.y} {r.z} {r.w} | {z.x} {z.y} {z.z} {z.w}");
 
     // 整数向量：除法、回绕、饱和、移位、取负
     const u: U8x4 = .{ 250, 3, 254, 6 };
@@ -70,7 +70,7 @@ pub fn main() !void {
     const sh: U8x4 = .{ 1, 2, 3, 4 };
     const l = sh << 3;
     const ng = -iv;
-    io.println($"ints {d[0]} {d[1]} {d[2]} {d[3]} | wrap {w[0]} sat {s[0]} | shl {l[0]} {l[1]} {l[2]} {l[3]} | neg {ng[0]} {ng[3]}");
+    io.println($"ints {d.x} {d.y} {d.z} {d.w} | wrap {w.x} sat {s.x} | shl {l.x} {l.y} {l.z} {l.w} | neg {ng.x} {ng.w}");
 
     // as：逐个分量转；数组和向量互转
     const f = iv as F4;
@@ -78,17 +78,17 @@ pub fn main() !void {
     const ti = fl as I4;
     const arr: [4]i32 = .{ 7, 8, 9, 10 };
     const back = (arr as I4 + 1) as [4]i32;
-    io.println($"conv {f[0]:.1} {f[3]:.1} | {ti[0]} {ti[1]} {ti[2]} {ti[3]} | arr {back[0]} {back[3]}");
+    io.println($"conv {f.x:.1} {f.w:.1} | {ti.x} {ti.y} {ti.z} {ti.w} | arr {back[0]} {back[3]}");
 
     // 下标：改一个分量、复合赋值、运行时的下标；bool 向量的 & | !
     var m = ones;
-    m[1] = 9;
-    m[3] += 2;
+    m.y = 9;
+    m.w += 2;
     const p = iv > 1;
     const q = iv < 4;
     const both = p & q;
     const notb = !both;
-    io.println($"index {m[0]:.1} {m[1]:.1} {pick(m, 2):.1} {m[3]:.1} | bool {notb[0]} {notb[1]} {(p | q)[0]} {both[3]}");
+    io.println($"index {m.x:.1} {m.y:.1} {pick(m, 2):.1} {m.w:.1} | bool {notb.x} {notb.y} {(p | q).x} {both.w}");
 
     // 矩阵（.{ … } 按列主序写）：a 的三行是 1 2 3 / 4 5 6 / 7 8 9，b 的是 9 8 7 / 6 5 4 / 3 2 1
     const a: M3 = .{ 1, 4, 7, 2, 5, 8, 3, 6, 9 };
@@ -97,7 +97,7 @@ pub fn main() !void {
     const x3: V3 = .{ 1, 2, 3 };
     const mv = a * x3;
     const vm = x3 * a;
-    io.println($"mat {c[0, 0]} {c[0, 1]} {c[0, 2]} {c[1, 0]} {c[1, 1]} {c[1, 2]} {c[2, 0]} {c[2, 1]} {c[2, 2]} | mv {mv[0]} {mv[1]} {mv[2]} | vm {vm[0]} {vm[1]} {vm[2]}");
+    io.println($"mat {c[0, 0]} {c[0, 1]} {c[0, 2]} {c[1, 0]} {c[1, 1]} {c[1, 2]} {c[2, 0]} {c[2, 1]} {c[2, 2]} | mv {mv.x} {mv.y} {mv.z} | vm {vm.x} {vm.y} {vm.z}");
 
     const n23: #Matrix(2, 3, i32) = .{ 1, 4, 2, 5, 3, 6 }; // 两行：1 2 3 / 4 5 6
     const t = #transpose(n23);
@@ -112,7 +112,7 @@ pub fn main() !void {
     const mn = #min(F4{ 1, 3, 2, 0.5 }, 2.0);
     const sq = #sqrt(F4{ 4, 9, 16, 25 });
     const fm = #fma(ones, 2.0, ones);
-    io.println($"zero {zv[0]} {zv[1]} {zv[2]} {zv[3]} | min {mn[0]:.1} {mn[1]:.1} {mn[2]:.1} {mn[3]:.1} | sqrt {sq[0]:.1} {sq[3]:.1} | fma {fm[2]:.1}");
+    io.println($"zero {zv.x} {zv.y} {zv.z} {zv.w} | min {mn.x:.1} {mn.y:.1} {mn.z:.1} {mn.w:.1} | sqrt {sq.x:.1} {sq.w:.1} | fma {fm.z:.1}");
 
     // 布局：<3 x float> 占 16、按 16 对齐；矩阵是按列主序的数组（按分量对齐）
     io.println($"size {#size_of(#Vector(3, f32))} {#align_of(#Vector(3, f32))} {#size_of(M3)} {#align_of(M3)} | ones {#reduce_add(ones):.1}");

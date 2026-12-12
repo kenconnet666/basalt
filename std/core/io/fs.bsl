@@ -78,19 +78,19 @@ pub const File = struct {
 
     // 能 await 的写法（任务里用：const n = try await f.read_op(io, &buf)）
     pub fn read_op(self: File, io: Io, buf: []u8) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf = buf, .offset = no_offset } });
+        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf, .offset = no_offset } });
     }
 
     pub fn write_op(self: File, io: Io, data: []const u8) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data = data, .offset = no_offset } });
+        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data, .offset = no_offset } });
     }
 
     pub fn read_at_op(self: File, io: Io, buf: []u8, offset: u64) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf = buf, .offset = offset } });
+        return pending(io, FsError!usize, .{ .read = .{ .f = self, .buf, .offset } });
     }
 
     pub fn write_at_op(self: File, io: Io, data: []const u8, offset: u64) Pending(FsError!usize) {
-        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data = data, .offset = offset } });
+        return pending(io, FsError!usize, .{ .write = .{ .f = self, .data, .offset } });
     }
 
     // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
@@ -169,27 +169,27 @@ pub const Io = interface {
 
     // 交一个操作、等它做完，给出结果
     pub fn perform(self: *Self, req: Req) Res {
-        var op = Op{ .req = req };
+        var op = Op{ .req };
         _ = self.submit(&op);
         return op.res;
     }
 
     // 读进 buf，返回读了几个（0 是读完了）
     pub fn read(self: *Self, f: File, buf: []u8) FsError!usize {
-        return self.perform(.{ .read = .{ .f = f, .buf = buf, .offset = no_offset } }).n;
+        return self.perform(.{ .read = .{ .f, .buf, .offset = no_offset } }).n;
     }
 
     // 写一些，返回写了几个
     pub fn write(self: *Self, f: File, data: []const u8) FsError!usize {
-        return self.perform(.{ .write = .{ .f = f, .data = data, .offset = no_offset } }).n;
+        return self.perform(.{ .write = .{ .f, .data, .offset = no_offset } }).n;
     }
 
     pub fn read_at(self: *Self, f: File, buf: []u8, offset: u64) FsError!usize {
-        return self.perform(.{ .read = .{ .f = f, .buf = buf, .offset = offset } }).n;
+        return self.perform(.{ .read = .{ .f, .buf, .offset } }).n;
     }
 
     pub fn write_at(self: *Self, f: File, data: []const u8, offset: u64) FsError!usize {
-        return self.perform(.{ .write = .{ .f = f, .data = data, .offset = offset } }).n;
+        return self.perform(.{ .write = .{ .f, .data, .offset } }).n;
     }
 
     // 下面几个没有异步的系统接口：事件版交给常驻线程（run_blocking），阻塞版就地做
@@ -223,7 +223,7 @@ pub const Io = interface {
 
     // 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；不响应取消
     pub fn futex_wait(self: *Self, addr: *const u32, expect: u32) void {
-        _ = self.perform(.{ .futex_wait = .{ .addr = addr, .expect = expect } });
+        _ = self.perform(.{ .futex_wait = .{ .addr, .expect } });
     }
 
     pub fn tcp_accept(self: *Self, l: Socket) NetError!Socket {
@@ -236,12 +236,12 @@ pub const Io = interface {
 
     // 收进 buf，返回收了几个（0 是对方关了）
     pub fn sock_recv(self: *Self, s: Socket, buf: []u8) NetError!usize {
-        return self.perform(.{ .recv = .{ .s = s, .buf = buf } }).sent;
+        return self.perform(.{ .recv = .{ .s, .buf } }).sent;
     }
 
     // 发一些，返回发了几个
     pub fn sock_send(self: *Self, s: Socket, data: []const u8) NetError!usize {
-        return self.perform(.{ .send = .{ .s = s, .data = data } }).sent;
+        return self.perform(.{ .send = .{ .s, .data } }).sent;
     }
 
     pub fn local_accept(self: *Self, l: Socket) NetError!Socket {
@@ -253,21 +253,21 @@ pub const Io = interface {
     }
 
     pub fn udp_send_to(self: *Self, s: Socket, data: []const u8, to: Address) NetError!usize {
-        return self.perform(.{ .send_to = .{ .s = s, .data = data, .to = to } }).sent;
+        return self.perform(.{ .send_to = .{ .s, .data, .to } }).sent;
     }
 
     pub fn udp_recv_from(self: *Self, s: Socket, buf: []u8) NetError!Datagram {
-        return self.perform(.{ .recv_from = .{ .s = s, .buf = buf } }).dgram;
+        return self.perform(.{ .recv_from = .{ .s, .buf } }).dgram;
     }
 
     // 读一批原始的文件变化（0 是系统的缓冲满了）
     pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) FsError!usize {
-        return self.perform(.{ .watch_read = .{ .h = h, .buf = buf, .recursive = recursive } }).n;
+        return self.perform(.{ .watch_read = .{ .h, .buf, .recursive } }).n;
     }
 
     // 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
     pub fn call_blocking(self: *Self, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
-        _ = self.perform(.{ .call = .{ .start = start, .ctx = ctx } });
+        _ = self.perform(.{ .call = .{ .start, .ctx } });
     }
 
     // 等子进程结束、收掉它，返回退出码（不响应取消）
@@ -381,7 +381,7 @@ pub const Pending(R: type) = struct {
 
 // 能 await 的一个操作：await io.pending(fs, FsError!usize, .{ .read = … })；平常用各类型的 _op（File.read_op、io.sleep_op……）
 pub fn pending(io: Io, R: type, req: Req) Pending(R) {
-    return .{ .io = io, .op = .{ .req = req } };
+    return .{ .io, .op = .{ .req } };
 }
 
 // 能 await 的 sleep
@@ -391,7 +391,7 @@ pub fn sleep_op(io: Io, d: time.Duration) Pending(Canceled!void) {
 
 // 能 await 的 futex_wait（io.Mutex 这些的 _op 版搭在它上面）
 pub fn futex_wait_op(io: Io, addr: *const u32, expect: u32) Pending(void) {
-    return pending(io, void, .{ .futex_wait = .{ .addr = addr, .expect = expect } });
+    return pending(io, void, .{ .futex_wait = .{ .addr, .expect } });
 }
 
 // 能 await 的 run_blocking：f(args…) 交给另一个线程跑，任务挂起等它（事件版；别处就地跑）
@@ -462,7 +462,7 @@ pub fn canceled_res(req: Req) Res {
 // 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
 // 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）
 pub fn run_blocking(io: Io, f: $F, args: $A) #return_type(F) {
-    var job = Blocked(F, A){ .f = f, .args = args, .result = undefined };
+    var job = Blocked(F, A){ .f, .args, .result = undefined };
     io.call_blocking(Blocked(F, A).entry, &job);
     return job.result;
 }

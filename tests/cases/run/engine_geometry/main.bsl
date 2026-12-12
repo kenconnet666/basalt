@@ -20,7 +20,7 @@ fn approx(x: f64, y: f64) bool {
 }
 
 fn v2(x: f64, y: f64) Vec2d {
-    return .{ .x = x, .y = y };
+    return .{ .x, .y };
 }
 
 test "SVG 路径：相对命令、省略命令字母、H / V、闭合、连写的数字" {
@@ -71,7 +71,7 @@ test "SVG 图形：圆、带圆角的矩形、折线和多边形、线段按文�
     try svg_path.parse_shapes(a,
         \\<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><rect width="18" height="11" x="3" y="11" rx="2" />
         \\<polyline points="1 2 3 4"/><polygon points="0,0 1,0 1,1"/><line x1="0" y1="1" x2="5" y2="6"/></svg>
-    , &c, null);
+        , &c, null);
     try #expect(c.items.len == 6 + 10 + 2 + 4 + 2);
     try #expect(c.items[0] == Cmd{ .op = .move, .p = .{ v2(22, 12), Vec2d{}, Vec2d{} } });
     try #expect(c.items[6] == Cmd{ .op = .move, .p = .{ v2(5, 11), Vec2d{}, Vec2d{} } }); // 圆角矩形从上边的圆角之后开始

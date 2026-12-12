@@ -373,7 +373,7 @@ pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)
     // 交接的一块放在最上面（按 64 对齐），下面是栈
     const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);
     const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);
-    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo = lo, .size = size, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
+    b.fiber = .{ .sp = null, .back = null, .outer = null, .lo, .size, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
     b.f = f;
     b.args = args;
     b.fiber.sp = bs_ctx_make(lo, at - #int_from_ptr(lo), Block(F, A, #return_type(F)).entry, b);

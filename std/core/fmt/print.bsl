@@ -15,7 +15,7 @@ pub inline fn buf_print(buf: []u8, s: Interp) io.Error![]u8 {
 // 写进新分配的字符串（调用方 mem.free）：const name = try fmt.alloc_print(a, $"{base}_{i}.png");
 pub inline fn alloc_print(a: mem.Allocator, s: Interp) mem.Error![]u8 {
     var list: List(u8) = .{};
-    var w = io.ListWriter{ .list = &list, .a = a };
+    var w = io.ListWriter{ .list = &list, .a };
     #write(&w, s) catch {
         list.deinit(a);
         return error.out_of_memory;

@@ -119,7 +119,7 @@ import .sha2.{Sha224, Sha256, Sha384, Sha512};
 
 // 测试用：十六进制解成字节，放进 buf
 pub fn unhex(buf: []u8, s: []const u8) []u8 {
-    for (0..s.len / 2) |i| {
+    for (0 .. s.len / 2) |i| {
         var v: u8 = 0;
         for (0..2) |k| {
             const c = s[2 * i + k];

@@ -25,7 +25,7 @@ pub const RootStore = struct {
     certs: List(x509.Certificate) = .{},
 
     pub fn init(a: mem.Allocator) RootStore {
-        return .{ .a = a };
+        return .{ .a };
     }
 
     pub fn deinit(self: *RootStore) void {

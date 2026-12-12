@@ -65,7 +65,7 @@ pub const AesKey = struct {
         rk[8] = mix_key(rk[7], broadcast(#aes_keygen_assist(rk[7], 0x80), 3));
         rk[9] = mix_key(rk[8], broadcast(#aes_keygen_assist(rk[8], 0x1b), 3));
         rk[10] = mix_key(rk[9], broadcast(#aes_keygen_assist(rk[9], 0x36), 3));
-        return .{ .rk = rk, .rounds = 10 };
+        return .{ .rk, .rounds = 10 };
     }
 
     pub fn init256(key: *const [32]u8) AesKey {
@@ -86,7 +86,7 @@ pub const AesKey = struct {
         rk[12] = mix_key(rk[10], broadcast(#aes_keygen_assist(rk[11], 0x20), 3));
         rk[13] = mix_key(rk[11], broadcast(#aes_keygen_assist(rk[12], 0x00), 2));
         rk[14] = mix_key(rk[12], broadcast(#aes_keygen_assist(rk[13], 0x40), 3));
-        return .{ .rk = rk, .rounds = 14 };
+        return .{ .rk, .rounds = 14 };
     }
 
     pub fn encrypt_block(self: *const AesKey, block: V2) V2 {

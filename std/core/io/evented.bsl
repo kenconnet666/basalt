@@ -183,7 +183,7 @@ pub const Evented = struct {
 
     pub fn init(a: mem.Allocator, opts: Options) InitError!Evented {
         var ev = Evented{
-            .a = a,
+            .a,
             .stack_size = opts.stack_size,
             .wake_from_threads = opts.wake_from_threads,
             .ready = .{},
@@ -407,7 +407,7 @@ pub const Evented = struct {
     // （它被取消时一起取消；它已经取消了的话，起来的也是取消了的）
     pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         const t = mem.create(self.a, TaskUnit) catch return error.out_of_memory;
-        t.* = .{ .root = frame, .canceled = false, .wait = null, .done = done, .ctx = ctx, .parent = null, .first_child = null, .prev = null, .next = null };
+        t.* = .{ .root = frame, .canceled = false, .wait = null, .done, .ctx, .parent = null, .first_child = null, .prev = null, .next = null };
         if (self.on_loop()) {
             if (self.cur_task) |p| {
                 t.parent = p;
@@ -418,7 +418,7 @@ pub const Evented = struct {
             }
         }
         self.live += 1;
-        self.push_ready(.{ .fiber = null, .frame = frame, .task = t });
+        self.push_ready(.{ .fiber = null, .frame, .task = t });
         return #ptr_from_int(*anyopaque, #int_from_ptr(t) + 1);
     }
 
@@ -485,7 +485,7 @@ pub const Evented = struct {
             {
                 var g = self.remote_lock.lock();
                 defer g.deinit();
-                self.remote_wakes.push(self.a, .{ .addr = addr, .all = all }) catch #panic("io.Evented: out of memory");
+                self.remote_wakes.push(self.a, .{ .addr, .all }) catch #panic("io.Evented: out of memory");
             }
             const one: u64 = 1;
             _ = write(self.wake_fd, &one, 8);
@@ -1403,11 +1403,11 @@ const Uring = struct {
             return none();
         }
         var u = Uring{
-            .fd = fd,
-            .ring = ring,
-            .ring_size = ring_size,
-            .sqes = sqes,
-            .sqes_size = sqes_size,
+            .fd,
+            .ring,
+            .ring_size,
+            .sqes,
+            .sqes_size,
             .sq_off = p.sq_off,
             .cq_off = p.cq_off,
             .sq_entries = p.sq_entries,

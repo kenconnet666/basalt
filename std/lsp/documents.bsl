@@ -165,7 +165,7 @@ pub const Documents = struct {
     map: HashMap([]const u8, Doc) = .{}, // 键是 Doc.uri
 
     pub fn init(fs: io.Io, a: mem.Allocator) Documents {
-        return .{ .fs = fs, .a = a };
+        return .{ .fs, .a };
     }
 
     pub fn deinit(self: *Documents) void {
@@ -307,13 +307,12 @@ fn hex(c: u8) ?u32 {
     return null;
 }
 
-
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
 
 fn at(line: u32, character: u32) protocol.Position {
-    return .{ .line = line, .character = character };
+    return .{ .line, .character };
 }
 
 test "位置和偏移：UTF-16 数码元（😀 占 2）、UTF-8 数字节、UTF-32 数码点；超出行尾、末尾的落在边上；\\r\\n" {

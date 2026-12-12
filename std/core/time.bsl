@@ -115,7 +115,7 @@ pub const DateTime = struct {
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
     // 日期之间的 T 也认空格。月日时分秒超范围、格式不对是 error.syntax
     pub fn parse(s: []const u8) ParseError!DateTime {
-        var p = DateParser{ .s = s };
+        var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
         d.year = (try p.digits(4)) as i32;
         try p.expect('-');
@@ -254,8 +254,8 @@ pub const Zone = struct {
             found[1] = x;
         }
         const first = self.at(found[0]);
-        if (n == 1) return .{ .kind = .unique, .first = first, .second = first };
-        return .{ .kind = .ambiguous, .first = first, .second = self.at(found[1]) };
+        if (n == 1) return .{ .kind = .unique, .first, .second = first };
+        return .{ .kind = .ambiguous, .first, .second = self.at(found[1]) };
     }
 };
 
@@ -348,7 +348,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
         while (e < d.len and d[e] != '\n') e += 1;
         if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) orelse return error.bad_data;
     }
-    return .{ .a = a, .times = times, .offsets = offsets, .rule = rule };
+    return .{ .a, .times, .offsets, .rule };
 }
 
 // 头里的六个数算出数据段多长（time_size 是 4 或 8）；越界给 null
@@ -511,14 +511,14 @@ const TzParser = struct {
 
 // POSIX 的 TZ 字符串（TZ 环境变量、TZif 的尾部："EST5EDT,M3.2.0,M11.1.0"）；写错的给 null
 pub fn posix_tz(s: []const u8) ?Rule {
-    var p = TzParser{ .s = s };
+    var p = TzParser{ .s };
     if (!p.name()) return null;
     const std_off = -(p.hms() orelse return null);
-    if (p.done()) return Rule{ .std_off = std_off, .dst_off = std_off, .has_dst = false };
+    if (p.done()) return Rule{ .std_off, .dst_off = std_off, .has_dst = false };
     if (!p.name()) return null;
     var dst_off = std_off + 3600;
     if (!p.done() and p.peek() != ',') dst_off = -(p.hms() orelse return null);
-    var r = Rule{ .std_off = std_off, .dst_off = dst_off, .has_dst = true };
+    var r = Rule{ .std_off, .dst_off, .has_dst = true };
     if (p.done()) { // 没写规则：同 glibc 默认美国的
         r.start = .{ .kind = 2, .month = 3, .week = 2, .wday = 0 };
         r.end = .{ .kind = 2, .month = 11, .week = 1, .wday = 0 };
@@ -574,7 +574,7 @@ fn zone_icu(a: mem.Allocator, name: []const u8) ZoneError!Zone {
     const ts = times.to_owned_slice(a) catch return error.out_of_memory;
     errdefer mem.free(a, ts);
     const os = offs.to_owned_slice(a) catch return error.out_of_memory;
-    return .{ .a = a, .times = ts, .offsets = os };
+    return .{ .a, .times = ts, .offsets = os };
 }
 
 fn days_in_month(y: i32, m: u8) u8 {

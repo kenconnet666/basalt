@@ -57,7 +57,7 @@ pub fn main() void {
 
     const letters = [_][]const u8{ "a", "b" };
     io.print("pairs");
-    for (from n in 1..3 from c in letters select Pair{ .n = n as u32, .c = c }) |p| io.print($" ({p.n},{p.c})");
+    for (from n in 1..3 from c in letters select Pair{ .n = n as u32, .c }) |p| io.print($" ({p.n},{p.c})");
     io.println("");
 
     io.print("nested");

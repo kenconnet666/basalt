@@ -29,13 +29,13 @@ const Lanes = #Vector(8, u32);
 
 // 循环右移：标量、向量都用（LLVM 认得出是旋转；向量的 16 / 8 位落成字节重排）
 @inline(.always)
-fn rotr(comptime V: type, x: V, comptime n: u32) V {
+fn rotr(V: type, x: V, comptime n: u32) V {
     return (x >> n) | (x << (32 - n));
 }
 
 // 混合函数：混一列或者一条对角线（g、round 强制内联：状态和消息才都留在寄存器里，同官方 C 版的 INLINE）
 @inline(.always)
-fn g(comptime V: type, s: *[16]V, a: usize, b: usize, c: usize, d: usize, x: V, y: V) void {
+fn g(V: type, s: *[16]V, a: usize, b: usize, c: usize, d: usize, x: V, y: V) void {
     s[a] = s[a] +% s[b] +% x;
     s[d] = rotr(V, s[d] ^ s[a], 16);
     s[c] = s[c] +% s[d];
@@ -48,7 +48,7 @@ fn g(comptime V: type, s: *[16]V, a: usize, b: usize, c: usize, d: usize, x: V, 
 
 // 一轮：先混四列，再混四条对角线
 @inline(.always)
-fn round(comptime V: type, s: *[16]V, m: *const [16]V) void {
+fn round(V: type, s: *[16]V, m: *const [16]V) void {
     g(V, s, 0, 4, 8, 12, m[0], m[1]);
     g(V, s, 1, 5, 9, 13, m[2], m[3]);
     g(V, s, 2, 6, 10, 14, m[4], m[5]);
@@ -61,7 +61,7 @@ fn round(comptime V: type, s: *[16]V, m: *const [16]V) void {
 
 // 七轮，每轮之间按同一个置换重排消息（下标都是常量：消息和状态都留在寄存器里，比按表取字快）
 @inline(.always)
-fn rounds(comptime V: type, s: *[16]V, block: [16]V) void {
+fn rounds(V: type, s: *[16]V, block: [16]V) void {
     var m = block;
     round(V, s, &m);
     for (0..6) |_| {
@@ -188,7 +188,7 @@ fn parent_output(left: [8]u32, right: [8]u32, key: [8]u32, flags: u32) Output {
         block[i] = left[i];
         block[i + 8] = right[i];
     }
-    return .{ .cv = key, .block = block, .counter = 0, .len = block_len as u32, .flags = parent | flags };
+    return .{ .cv = key, .block, .counter = 0, .len = block_len as u32, .flags = parent | flags };
 }
 
 // 正在压的一个分块：满一个块先不压（不知道它是不是分块的最后一块），来了更多的字节再压
@@ -274,7 +274,7 @@ pub const Blake3 = struct {
     }
 
     fn with_key(key: [8]u32, flags: u32) Blake3 {
-        return .{ .key = key, .flags = flags, .chunk = .{ .cv = key, .counter = 0, .flags = flags } };
+        return .{ .key, .flags, .chunk = .{ .cv = key, .counter = 0, .flags } };
     }
 
     pub fn update(self: *Blake3, data: []const u8) void {

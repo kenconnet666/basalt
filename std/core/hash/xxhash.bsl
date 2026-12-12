@@ -35,7 +35,7 @@ pub const Xxh64 = struct {
     total: u64 = 0,
 
     pub fn init(seed: u64) Xxh64 {
-        return .{ .v = .{ seed +% p1 +% p2, seed +% p2, seed, seed -% p1 }, .seed = seed };
+        return .{ .v = .{ seed +% p1 +% p2, seed +% p2, seed, seed -% p1 }, .seed };
     }
 
     fn stripe(self: *Xxh64, b: []const u8) void {

@@ -52,7 +52,7 @@ pub const Math(T: type) = struct {
     }
 
     pub fn cross(a: Vec3, b: Vec3) Vec3 {
-        return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+        return .{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
     }
 
     pub fn length(a: Vec3) T {
@@ -109,7 +109,7 @@ pub const Math(T: type) = struct {
         if (big == 0) return false;
         for (0..N) |col| {
             var p = col; // 这一列里绝对值最大的那行当主元
-            for (col + 1..N) |r| {
+            for (col + 1 .. N) |r| {
                 if (#abs(w[r][col]) > #abs(w[p][col])) p = r;
             }
             if (#abs(w[p][col]) <= 1e-12 * big) return false;
@@ -119,12 +119,12 @@ pub const Math(T: type) = struct {
                 w[col] = t;
             }
             const inv_p = 1.0 / w[col][col];
-            for (0..2 * N) |c| w[col][c] *= inv_p;
+            for (0 .. 2 * N) |c| w[col][c] *= inv_p;
             for (0..N) |r| {
                 if (r == col) continue;
                 const f = w[r][col];
                 if (f == 0) continue;
-                for (0..2 * N) |c| w[r][c] -= f * w[col][c];
+                for (0 .. 2 * N) |c| w[r][c] -= f * w[col][c];
             }
         }
         for (0..N) |r| {
@@ -142,7 +142,7 @@ pub const Math(T: type) = struct {
         var det: f64 = 1;
         for (0..N) |col| {
             var p = col;
-            for (col + 1..N) |r| {
+            for (col + 1 .. N) |r| {
                 if (#abs(w[r][col]) > #abs(w[p][col])) p = r;
             }
             if (w[p][col] == 0) return 0;
@@ -153,7 +153,7 @@ pub const Math(T: type) = struct {
                 det = -det;
             }
             det *= w[col][col];
-            for (col + 1..N) |r| {
+            for (col + 1 .. N) |r| {
                 const f = w[r][col] / w[col][col];
                 for (col..N) |c| w[r][c] -= f * w[col][c];
             }
@@ -165,17 +165,17 @@ pub const Math(T: type) = struct {
 
     pub fn translation(t: Vec3) Mat4 {
         var m = #identity(Mat4);
-        m[0, 3] = t[0];
-        m[1, 3] = t[1];
-        m[2, 3] = t[2];
+        m[0, 3] = t.x;
+        m[1, 3] = t.y;
+        m[2, 3] = t.z;
         return m;
     }
 
     pub fn scaling(s: Vec3) Mat4 {
         var m = #identity(Mat4);
-        m[0, 0] = s[0];
-        m[1, 1] = s[1];
-        m[2, 2] = s[2];
+        m[0, 0] = s.x;
+        m[1, 1] = s.y;
+        m[2, 2] = s.z;
         return m;
     }
 
@@ -186,15 +186,15 @@ pub const Math(T: type) = struct {
         const s = #sin(angle);
         const k = 1 - c;
         var m = #identity(Mat4);
-        m[0, 0] = c + k * u[0] * u[0];
-        m[1, 0] = k * u[0] * u[1] + s * u[2];
-        m[2, 0] = k * u[0] * u[2] - s * u[1];
-        m[0, 1] = k * u[1] * u[0] - s * u[2];
-        m[1, 1] = c + k * u[1] * u[1];
-        m[2, 1] = k * u[1] * u[2] + s * u[0];
-        m[0, 2] = k * u[2] * u[0] + s * u[1];
-        m[1, 2] = k * u[2] * u[1] - s * u[0];
-        m[2, 2] = c + k * u[2] * u[2];
+        m[0, 0] = c + k * u.x * u.x;
+        m[1, 0] = k * u.x * u.y + s * u.z;
+        m[2, 0] = k * u.x * u.z - s * u.y;
+        m[0, 1] = k * u.y * u.x - s * u.z;
+        m[1, 1] = c + k * u.y * u.y;
+        m[2, 1] = k * u.y * u.z + s * u.x;
+        m[0, 2] = k * u.z * u.x + s * u.y;
+        m[1, 2] = k * u.z * u.y - s * u.x;
+        m[2, 2] = c + k * u.z * u.z;
         return m;
     }
 
@@ -228,15 +228,15 @@ pub const Math(T: type) = struct {
         const s = normalize(cross(f, up));
         const u = cross(s, f);
         var m = #identity(Mat4);
-        m[0, 0] = s[0];
-        m[0, 1] = s[1];
-        m[0, 2] = s[2];
-        m[1, 0] = u[0];
-        m[1, 1] = u[1];
-        m[1, 2] = u[2];
-        m[2, 0] = -f[0];
-        m[2, 1] = -f[1];
-        m[2, 2] = -f[2];
+        m[0, 0] = s.x;
+        m[0, 1] = s.y;
+        m[0, 2] = s.z;
+        m[1, 0] = u.x;
+        m[1, 1] = u.y;
+        m[1, 2] = u.z;
+        m[2, 0] = -f.x;
+        m[2, 1] = -f.y;
+        m[2, 2] = -f.z;
         m[0, 3] = -dot(s, eye);
         m[1, 3] = -dot(u, eye);
         m[2, 3] = dot(f, eye);
@@ -253,21 +253,21 @@ pub const Math(T: type) = struct {
     pub fn quat_axis_angle(axis: Vec3, angle: T) Quat {
         const u = normalize(axis);
         const s = #sin(angle / 2);
-        return .{ u[0] * s, u[1] * s, u[2] * s, #cos(angle / 2) };
+        return .{ u.x * s, u.y * s, u.z * s, #cos(angle / 2) };
     }
 
     // a * b：先转 b、再转 a（同矩阵相乘的先后）
     pub fn quat_mul(a: Quat, b: Quat) Quat {
         return .{
-            a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-            a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-            a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-            a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
         };
     }
 
     pub fn quat_conjugate(q: Quat) Quat {
-        return .{ -q[0], -q[1], -q[2], q[3] };
+        return .{ -q.x, -q.y, -q.z, q.w };
     }
 
     pub fn quat_normalize(q: Quat) Quat {
@@ -278,17 +278,17 @@ pub const Math(T: type) = struct {
 
     // 用单位四元数转一个向量：v' = q v q*（展开成 t = 2 (u × v)，v' = v + w t + u × t）
     pub fn quat_rotate(q: Quat, v: Vec3) Vec3 {
-        const u = Vec3{ q[0], q[1], q[2] };
+        const u = Vec3{ q.x, q.y, q.z };
         const t = cross(u, v) * #splat(Vec3, 2);
-        return v + t * #splat(Vec3, q[3]) + cross(u, t);
+        return v + t * #splat(Vec3, q.w) + cross(u, t);
     }
 
     // 单位四元数 → 旋转矩阵
     pub fn quat_to_mat4(q: Quat) Mat4 {
-        const x = q[0];
-        const y = q[1];
-        const z = q[2];
-        const w = q[3];
+        const x = q.x;
+        const y = q.y;
+        const z = q.z;
+        const w = q.w;
         var m = #identity(Mat4);
         m[0, 0] = 1 - 2 * (y * y + z * z);
         m[0, 1] = 2 * (x * y - w * z);

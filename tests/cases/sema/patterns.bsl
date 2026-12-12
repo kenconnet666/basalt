@@ -48,7 +48,7 @@ fn f(s: Shape, name: []const u8, n: u32) void {
         .{ .none, _ } => {},
     }
     switch (.{ s, n }) {
-        .{.rect} => {}, // #error(S002): a prong on a tuple of 2 is '.{ p0, p1, … }'
+        .{ .rect } => {}, // #error(S002): a prong on a tuple of 2 is '.{ p0, p1, … }'
         .{ .circle, _ } => {}, // #error(S012): 'Shape' has no variant 'circle'
         .{ _, n } => {}, // #error(S019): a switch prong needs a compile-time constant
         else => {},

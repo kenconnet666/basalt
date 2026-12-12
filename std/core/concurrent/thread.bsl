@@ -168,7 +168,7 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
         }
         handle = t as usize;
     }
-    return .{ .handle = handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
+    return .{ .handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
 }
 
 // 当前线程睡一会儿

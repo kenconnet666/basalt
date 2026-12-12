@@ -57,7 +57,7 @@ pub const Server = struct {
     };
 
     pub fn init(fs: io.Io, a: mem.Allocator, cc: *capi.Compiler) capi.Error!Server {
-        return .{ .a = a, .fs = fs, .cc = cc, .session = try cc.session(), .diags = .{ .a = a, .fs = fs }, .legend_arena = mem.Arena.init(a) };
+        return .{ .a, .fs, .cc, .session = try cc.session(), .diags = .{ .a, .fs }, .legend_arena = mem.Arena.init(a) };
     }
 
     pub fn deinit(self: *Server) void {
@@ -102,7 +102,7 @@ pub const Server = struct {
             legend = json.parse(lsp.protocol.SemanticTokensLegend, la, text, lsp.json_options) catch legend;
         } else |_| {}
         return .{
-            .semantic_tokens_provider = .{ .semantic_tokens_options = .{ .legend = legend, .full = .{ .boolean = true } } },
+            .semantic_tokens_provider = .{ .semantic_tokens_options = .{ .legend, .full = .{ .boolean = true } } },
             .signature_help_provider = .{ .trigger_characters = &.{ "(", "," }, .retrigger_characters = &.{","} },
             .code_action_provider = .{ .code_action_options = .{ .code_action_kinds = &.{ "quickfix", "refactor.extract", "refactor.rewrite" } } },
             .rename_provider = .{ .rename_options = .{ .prepare_provider = true } },
@@ -418,7 +418,7 @@ fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) voi
         return;
     }
     const end = doc.text.position_of(doc.text.bytes.len, srv.docs.encoding);
-    const edits = [_]lsp.protocol.TextEdit{.{ .range = .{ .start = .{ .line = 0, .character = 0 }, .end = end }, .new_text = out }};
+    const edits = [_]lsp.protocol.TextEdit{.{ .range = .{ .start = .{ .line = 0, .character = 0 }, .end }, .new_text = out }};
     req.reply(edits[0..]) catch {};
 }
 
@@ -449,7 +449,7 @@ const Why = struct {
 // C 接口给的 JSON 原样回（出错时回 internal_error）
 fn reply_raw(req: *jsonrpc.Request, r: capi.Error![]u8) void {
     if (r) |text| {
-        req.reply(json.Raw{ .text = text }) catch {};
+        req.reply(json.Raw{ .text }) catch {};
     } else |e| {
         req.fail(jsonrpc.internal_error, #error_name(e)) catch {};
     }
@@ -560,7 +560,7 @@ const Diagnostics = struct {
         const f = self.files.remove(doc) orelse return;
         self.free_file(f);
         const uri = lsp.path_to_uri(tmp, doc) catch return;
-        srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = .{ .text = "[]" } }) catch {};
+        srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } }) catch {};
     }
 
     // 换掉 path 的一种诊断（Diagnostic[] 的 JSON），合起来发；两样都没了发一次空的、不再记（拿着锁调）
@@ -587,10 +587,10 @@ const Diagnostics = struct {
         if (f.found == null and f.remarks == null) {
             _ = self.files.remove(path);
             self.free_file(f);
-            try srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = .{ .text = "[]" } });
+            try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } });
             return;
         }
-        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri = uri, .diagnostics = .{ .text = try merge(tmp, f.found, f.remarks) } });
+        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = try merge(tmp, f.found, f.remarks) } });
     }
 
     fn free_file(self: *Diagnostics, f: *File) void {
@@ -618,7 +618,7 @@ fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) mem.Error![]const u8 
 fn json_text(a: mem.Allocator, v: json.Value) mem.Error![]const u8 {
     var out: List(u8) = .{};
     errdefer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
+    var w = io.ListWriter{ .list = &out, .a };
     json.write(w.writer(), v) catch return error.out_of_memory;
     return out.to_owned_slice(a);
 }
@@ -687,12 +687,12 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     };
     var input: List(u8) = .{};
     defer input.deinit(a);
-    var iw = io.ListWriter{ .list = &input, .a = a };
+    var iw = io.ListWriter{ .list = &input, .a };
     for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     defer srv.deinit();
     try #expect(try server.serve(&srv) == 0);
@@ -761,16 +761,16 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     };
     var in1: List(u8) = .{};
     defer in1.deinit(a);
-    var w1 = io.ListWriter{ .list = &in1, .a = a };
+    var w1 = io.ListWriter{ .list = &in1, .a };
     for (msgs[0..4]) |m| try framing.write(w1.writer(), .content_length, m);
     var in2: List(u8) = .{};
     defer in2.deinit(a);
-    var w2 = io.ListWriter{ .list = &in2, .a = a };
+    var w2 = io.ListWriter{ .list = &in2, .a };
     for (msgs[4..]) |m| try framing.write(w2.writer(), .content_length, m);
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server }; // 改动后台查完再 shutdown
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     defer srv.deinit();
     try #expect(try server.serve(&srv) == 0);
@@ -831,17 +831,17 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     };
     var in1: List(u8) = .{};
     defer in1.deinit(a);
-    var w1 = io.ListWriter{ .list = &in1, .a = a };
+    var w1 = io.ListWriter{ .list = &in1, .a };
     for (first) |m| try framing.write(w1.writer(), .content_length, m);
     var in2: List(u8) = .{};
     defer in2.deinit(a);
-    var w2 = io.ListWriter{ .list = &in2, .a = a };
+    var w2 = io.ListWriter{ .list = &in2, .a };
     for (second) |m| try framing.write(w2.writer(), .content_length, m);
     // 第一段读完（都处理完了才会再读）时把 dep.bsl 改好，再给第二段
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .path = dep_path, .fixed = "pub fn f() u32 {\n    return 1;\n}\n" };
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     defer srv.deinit();
     try #expect(try server.serve(&srv) == 0);
@@ -899,12 +899,12 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     };
     var input: List(u8) = .{};
     defer input.deinit(a);
-    var iw = io.ListWriter{ .list = &input, .a = a };
+    var iw = io.ListWriter{ .list = &input, .a };
     for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     defer srv.deinit();
     try #expect(try server.serve(&srv) == 0);
@@ -950,9 +950,8 @@ const Staged = struct {
 
 fn text_has(s: []const u8, part: []const u8) bool {
     if (part.len > s.len) return false;
-    for (0..s.len - part.len + 1) |i| {
+    for (0 .. s.len - part.len + 1) |i| {
         if (mem.eql(s[i .. i + part.len], part)) return true;
     }
     return false;
 }
-

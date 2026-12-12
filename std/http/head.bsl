@@ -178,7 +178,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
             if (c == '\r' or c == 0 or c == '\n') return error.bad_header;
         }
         if (head.nheaders == max_headers) return error.too_many_headers;
-        head.headers[head.nheaders] = .{ .name = name, .value = value };
+        head.headers[head.nheaders] = .{ .name, .value };
         head.nheaders += 1;
         if (text.eql_ignore_case_ascii(name, "content-length")) {
             // 可以是逗号分开的几个一样的值，几个头也要一样

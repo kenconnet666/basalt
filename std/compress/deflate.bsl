@@ -121,8 +121,8 @@ pub const Compressor = struct {
         for (head) |*h| h.* = 0;
         mem.set(win, 0);
         return .{
-            .a = a, .dst = dst, .level = level, .cfg = configs[level], .container = opts.container,
-            .check = if (opts.container == .zlib) 1 else 0, .win = win, .head = head, .prev = prev, .syms = syms, .pending = pending,
+            .a, .dst, .level, .cfg = configs[level], .container = opts.container,
+            .check = if (opts.container == .zlib) 1 else 0, .win, .head, .prev, .syms, .pending,
         };
     }
 
@@ -701,12 +701,12 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     // 每种码长几个；超过 max_len 的先算成 max_len，再从短的里挪码空间直到刚好铺满
     var num = #zero([33]u32);
     for (0..n) |i| num[#min(depth[i], 32)] += 1;
-    for (max_len + 1..33) |l| {
+    for (max_len + 1 .. 33) |l| {
         num[max_len] += num[l];
         num[l] = 0;
     }
     var total: u64 = 0;
-    for (1..max_len + 1) |l| total += (num[l] as u64) << ((max_len - l) as u6);
+    for (1 .. max_len + 1) |l| total += (num[l] as u64) << ((max_len - l) as u6);
     const full = (1 as u64) << (max_len as u6);
     while (total > full) {
         num[max_len] -= 1;
@@ -722,7 +722,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     }
     // 频率高的给短的码长：从排好的最后一个往前
     var k = n;
-    for (1..max_len + 1) |l| {
+    for (1 .. max_len + 1) |l| {
         var c = num[l];
         while (c > 0) : (c -= 1) {
             k -= 1;
@@ -735,7 +735,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
 pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) mem.Error![]u8 {
     var out: List(u8) = .{};
     errdefer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
+    var w = io.ListWriter{ .list = &out, .a };
     var c = try Compressor.init(a, w.writer(), opts);
     defer c.deinit();
     c.write(data) catch return error.out_of_memory; // 写进 List 只会缺内存
@@ -825,8 +825,8 @@ test "压缩：流式写（零碎的长度、中间 flush 几次），解回来�
     for ([_]u8{ 0, 1, 6, 9 }) |level| {
         var out: List(u8) = .{};
         defer out.deinit(a);
-        var w = io.ListWriter{ .list = &out, .a = a };
-        var c = try Compressor.init(a, w.writer(), .{ .level = level, .container = .zlib });
+        var w = io.ListWriter{ .list = &out, .a };
+        var c = try Compressor.init(a, w.writer(), .{ .level, .container = .zlib });
         defer c.deinit();
         var pos: usize = 0;
         var step: usize = 1;

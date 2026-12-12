@@ -47,16 +47,16 @@ pub const Watcher = struct {
         const root = mem.dupe(a, u8, dir) catch return error.out_of_memory;
         errdefer mem.free(a, root);
         var w = Watcher{
-            .a = a,
+            .a,
             .handle = try io.watch_open(dir),
             .recursive = opts.recursive,
-            .buf = buf,
+            .buf,
             .have = 0,
             .at = 0,
             .path = .{},
             .last_kind = .overflow,
             .last_path = .{},
-            .root = root,
+            .root,
             .dirs = .{},
         };
         if (builtin.os != .windows) {
@@ -160,7 +160,7 @@ pub const Watcher = struct {
         self.last_kind = kind;
         self.last_path.clear();
         self.last_path.append_slice(self.a, self.path.items) catch return error.out_of_memory;
-        return Change{ .kind = kind, .path = self.path.items };
+        return Change{ .kind, .path = self.path.items };
     }
 
     // Windows：UTF-16 的相对路径（\ 分隔）→ UTF-8（/ 分隔）放进 path

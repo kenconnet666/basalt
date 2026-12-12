@@ -115,7 +115,7 @@ pub const Server = struct {
         var ep = jsonrpc.Endpoint.init(fs, a, input, output, .newline);
         ep.json = json_options;
         ep.cancel_method = "notifications/cancelled";
-        return .{ .ep = ep, .info = info };
+        return .{ .ep, .info };
     }
 
     pub fn deinit(self: *Server) void {
@@ -170,7 +170,7 @@ pub const Server = struct {
         } else if (m == "resources/list") {
             req.reply(protocol.ListResourcesResult{ .resources = self.h.?.resources() }) catch {};
         } else if (m == "resources/read") {
-                const p = req.params_or_fail(protocol.ReadResourceParams) orelse return;
+            const p = req.params_or_fail(protocol.ReadResourceParams) orelse return;
             self.h.?.read_resource(req, p.uri);
         } else if (m == "prompts/list") {
             req.reply(protocol.ListPromptsResult{ .prompts = self.h.?.prompts() }) catch {};
@@ -212,7 +212,7 @@ pub const Server = struct {
         const p = req.params_or_fail(protocol.CallToolParams) orelse return;
         for (self.h.?.tools()) |t| {
             if (t.name == p.name) {
-                var call = Call{ .req = req, .name = p.name, .arguments = p.arguments };
+                var call = Call{ .req, .name = p.name, .arguments = p.arguments };
                 self.h.?.call_tool(&call);
                 return;
             }
@@ -266,7 +266,7 @@ const Tools = struct {
 
     pub fn read_resource(self: *Tools, req: *jsonrpc.Request, uri: []const u8) void {
         _ = self;
-        const contents = [_]protocol.ResourceContents{.{ .uri = uri, .mime_type = "text/plain", .text = "hello" }};
+        const contents = [_]protocol.ResourceContents{.{ .uri, .mime_type = "text/plain", .text = "hello" }};
         req.reply(protocol.ReadResourceResult{ .contents = &contents }) catch {};
     }
 
@@ -313,7 +313,7 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) ![10]?
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a = a };
+    var ow = io.ListWriter{ .list = &out, .a };
     var tools = Tools{};
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "t", .version = "1" });
     defer srv.deinit();

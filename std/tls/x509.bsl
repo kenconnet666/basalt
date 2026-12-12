@@ -59,7 +59,7 @@ pub const Der = struct {
         }
         if (s.len - at < len) return error.bad_certificate;
         self.s = s[at + len ..];
-        return .{ .tag = tag, .body = s[at .. at + len], .whole = s[0 .. at + len] };
+        return .{ .tag, .body = s[at .. at + len], .whole = s[0 .. at + len] };
     }
 
     // 下一个元素，标签要是 tag
@@ -167,7 +167,7 @@ pub const Certificate = struct {
         const sig_bits = try cert_seq.expect(0x03);
         if (sig_bits.len == 0 or sig_bits[0] != 0) return error.bad_certificate; // 签名的 BIT STRING 没有空着的位
         var c = Certificate{
-            .der = der, .tbs = tbs_el.whole, .version = 1, .issuer = "", .subject = "", .not_before = 0, .not_after = 0,
+            .der, .tbs = tbs_el.whole, .version = 1, .issuer = "", .subject = "", .not_before = 0, .not_after = 0,
             .key_algo = .other, .public_key = "", .sig_algo = try sig_algo(outer_alg), .signature = sig_bits[1..],
         };
         var t = Der{ .s = tbs_el.body };

@@ -52,7 +52,7 @@ const Rng = struct {
 fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) !Patch {
     var cuts: [8]usize = undefined;
     const n = rng.below(5);
-    for (0..2 * n) |k| cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1);
+    for (0 .. 2 * n) |k| cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1);
     sort_small(cuts[0 .. 2 * n]);
     var p = Patch{};
     errdefer p.deinit(a);
@@ -122,7 +122,7 @@ test "随机组合和逐个应用的结果一致" {
         defer c.deinit(a);
         try #expect(try applies(a, &c, s0.items, s2.items));
         // 段外的位置：组合后映射 = 先后映射
-        for (0..s0.len() + 1) |o| {
+        for (0 .. s0.len() + 1) |o| {
             var touched = false;
             for (c.edits.items) |e| touched = touched or (o >= e.old_start and o <= e.old_end);
             if (!touched) try #expect(c.map(o, .left) == p2.map(p1.map(o, .left), .left));

@@ -47,7 +47,7 @@ pub fn set_scope_level(name: []const u8, lv: Level) void {
         }
     }
     if (scope_count == scope_levels.len) return;
-    scope_levels[scope_count] = .{ .name = name, .level = lv };
+    scope_levels[scope_count] = .{ .name, .level = lv };
     scope_count += 1;
 }
 

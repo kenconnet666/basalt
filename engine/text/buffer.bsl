@@ -107,7 +107,7 @@ pub const Buffer = struct {
 
     // 读入：换行统一成 '\n'，记下行尾
     pub fn init(a: mem.Allocator, text_in: []const u8) mem.Error!Buffer {
-        var b = Buffer{ .a = a };
+        var b = Buffer{ .a };
         errdefer b.deinit();
         try b.starts.push(a, 0);
         if (mem.index_of(text_in, '\r') == null) {
@@ -207,7 +207,7 @@ pub const Buffer = struct {
     }
 
     pub fn edit_one(self: *Buffer, start: usize, end: usize, s: []const u8, options: EditOptions) mem.Error!*const Patch {
-        const one = [_]TextEdit{.{ .start = start, .end = end, .text = s }};
+        const one = [_]TextEdit{.{ .start, .end, .text = s }};
         return self.edit(one[0..], options);
     }
 
@@ -261,7 +261,7 @@ pub const Buffer = struct {
     // ------------------------------------------------------------ 锚点
 
     pub fn anchor(self: *const Buffer, offset: usize, bias: Bias) Anchor {
-        return .{ .version = self.version, .offset = offset, .bias = bias };
+        return .{ .version = self.version, .offset, .bias };
     }
 
     // 锚点在当前版本里的位置

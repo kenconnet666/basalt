@@ -75,5 +75,5 @@ pub fn main() void {
     const mix = shim_vmix(#Vector(4, f32){ 0, 10, 20, 30 }, #Vector(4, f32){ 4, 14, 24, 34 }, 0.5);
     const ones = #splat(#Vector(8, i32), 1);
     const iota = #Vector(8, i32){ 1, 2, 3, 4, 5, 6, 7, 8 };
-    io.println($"vectors {mix[0]:.1} {mix[3]:.1} {shim_vdot8(ones, iota)} {shim_vcall():.1}");
+    io.println($"vectors {mix.x:.1} {mix.w:.1} {shim_vdot8(ones, iota)} {shim_vcall():.1}");
 }

@@ -20,7 +20,7 @@ import std.core.mem;
 import std.core.collections.list.{List};
 
 // 迭代器 I 的元素类型：I.next() 给 ?T，这里是 T
-pub fn Item(comptime I: type) type {
+pub fn Item(I: type) type {
     return #elem(#return_type(#TypeOf(I.next)));
 }
 
@@ -40,7 +40,7 @@ pub fn range(lo: usize, hi: usize) Seq(Range) {
 }
 
 // chain 的另一段：元素类型要是 T（在签名里查，不对就报这一条，不连带出 Chain 里的错）
-fn SameItem(comptime T: type, comptime J: type) type {
+fn SameItem(T: type, J: type) type {
     if (Item(J) != T) #compile_error($"seq.chain: both sides give the same type, found {T} and {Item(J)}");
     return J;
 }

@@ -567,7 +567,7 @@ pub const QueueLock = struct {
             }
         }
         lockhooks.post_lock(self, 0);
-        return .{ .l = self, .n = n };
+        return .{ .l = self, .n };
     }
 
     // 没人拿着、也没人排队时才拿到
@@ -579,7 +579,7 @@ pub const QueueLock = struct {
             return null;
         }
         lockhooks.post_lock(self, lockhooks.try_);
-        return Guard{ .l = self, .n = n };
+        return Guard{ .l = self, .n };
     }
 
     // 放锁（一般经守卫的 deinit）：交给排在后面的；没人排就清掉队尾
@@ -867,7 +867,7 @@ pub const UpgradableRwLock = struct {
             _ = #atomic_rmw(&l.state, .or_, up_writer, .acquire);
             l.wait_readers_gone();
             lockhooks.post_lock(l, 0);
-            return .{ .l = l };
+            return .{ .l };
         }
 
         pub fn deinit(self: *UpgradableGuard) void {

@@ -197,7 +197,7 @@ fn compute_float(comptime bits: u32, q: i64, w0: u64) Adjusted {
         mantissa >>= 1;
         // 2.2250738585072013e-308 这样的舍入完正好变成规格化的
         power2 = if (mantissa < (one << f.mantissa_bits)) 0 else 1;
-        return .{ .mantissa = mantissa, .power2 = power2 };
+        return .{ .mantissa, .power2 };
     }
     // 恰好在两个数中间（只在 5^q 装得进 64 位时可能）：往偶数那边舍
     if (lo <= 1 and q >= f.min_round_even and q <= f.max_round_even and (mantissa & 3) == 1) {
@@ -211,7 +211,7 @@ fn compute_float(comptime bits: u32, q: i64, w0: u64) Adjusted {
     }
     mantissa &= ~(one << f.mantissa_bits);
     if (power2 >= f.inf_power) return .{ .mantissa = 0, .power2 = f.inf_power };
-    return .{ .mantissa = mantissa, .power2 = power2 };
+    return .{ .mantissa, .power2 };
 }
 
 fn pack(comptime bits: u32, a: Adjusted, negative: bool) u64 {

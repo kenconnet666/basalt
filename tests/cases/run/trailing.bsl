@@ -63,7 +63,7 @@ const Tx = struct {
 };
 
 inline fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
-    var tx = Tx{ .fail = fail };
+    var tx = Tx{ .fail };
     io.print("begin ");
     errdefer tx.rollback();
     body(&tx);

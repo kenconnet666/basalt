@@ -300,16 +300,16 @@ const Scratch = struct {
         if (self.big.len() == 0 and self.len + s.len <= self.small.len) {
             for (s, 0..) |b, i| self.small[self.len + i] = b;
         } else {
-            if (self.big.len() == 0) self.big.append_slice(self.a, self.small[0..self.len]) catch oom();
-            self.big.append_slice(self.a, s) catch oom();
+            if (self.big.len() == 0) self.big.append_slice(self.a, self.small[0..self.len]).!;
+            self.big.append_slice(self.a, s).!;
         }
         self.len += s.len;
     }
 
     fn prepend(self: *Scratch, s: []const u8) void {
         var joined: List(u8) = .{};
-        joined.append_slice(self.a, s) catch oom();
-        joined.append_slice(self.a, self.view()) catch oom();
+        joined.append_slice(self.a, s).!;
+        joined.append_slice(self.a, self.view()).!;
         self.big.deinit(self.a);
         self.big = joined;
         self.len = joined.len();
@@ -324,10 +324,6 @@ const Scratch = struct {
         self.big.deinit(self.a);
     }
 };
-
-fn oom() noreturn {
-    #panic("rope: out of memory");
-}
 
 // ---------------------------------------------------------------- Rope
 
@@ -489,7 +485,7 @@ pub const Rope = struct {
     pub fn append_to(self: *const Rope, a: mem.Allocator, out: *List(u8), start: usize, end_in: usize) void {
         const end = #min(end_in, self.size());
         if (start >= end) return;
-        out.ensure_capacity(a, out.len() + (end - start)) catch oom();
+        out.ensure_capacity(a, out.len() + (end - start)).!;
         var before = TextSummary{};
         var c = self.tree.seek(|s| s.bytes > start, &before);
         var pos = before.bytes;
@@ -497,7 +493,7 @@ pub const Rope = struct {
             const v = c.item().view();
             const lo = if (start > pos) start - pos else 0;
             const hi = #min(v.len, end - pos);
-            out.append_slice(a, v[lo..hi]) catch oom();
+            out.append_slice(a, v[lo..hi]).!;
             pos += v.len;
         }
     }
@@ -506,7 +502,7 @@ pub const Rope = struct {
     pub fn text(self: *const Rope, a: mem.Allocator, start: usize, end: usize) []u8 {
         var out: List(u8) = .{};
         self.append_to(a, &out, start, end);
-        return out.to_owned_slice(a) catch oom();
+        return out.to_owned_slice(a).!;
     }
 
     pub fn to_string(self: *const Rope, a: mem.Allocator) []u8 {
@@ -620,7 +616,7 @@ pub const Rope = struct {
         const lb = if (end <= a_end) la else self.locate(end - 1);
         const cb = lb.chunk.?;
         var last = lb.before.bytes + cb.len;
-        var buf = Scratch{ .a = a };
+        var buf = Scratch{ .a };
         defer buf.deinit();
         buf.append(ca.text[0 .. start - first]);
         buf.append(text_in);
@@ -691,7 +687,7 @@ pub const Rope = struct {
         const ca = la.chunk.?;
         const cb = lb.chunk.?;
         if (ca.len >= min_chunk and cb.len >= min_chunk) return;
-        var buf = Scratch{ .a = a };
+        var buf = Scratch{ .a };
         defer buf.deinit();
         buf.append(ca.view());
         buf.append(cb.view());
@@ -811,7 +807,7 @@ pub const Lines = struct {
                 const piece = c.text[local..p];
                 var out = piece;
                 if (spanning) {
-                    self.buf.append_slice(a, piece) catch oom();
+                    self.buf.append_slice(a, piece).!;
                     out = self.buf.items;
                 }
                 self.offset = self.chunks.start + p + 1;
@@ -819,7 +815,7 @@ pub const Lines = struct {
                 self.row += 1;
                 return out;
             }
-            self.buf.append_slice(a, c.text[local..c.len]) catch oom();
+            self.buf.append_slice(a, c.text[local..c.len]).!;
             spanning = true;
             self.offset = self.chunks.end();
             self.chunks.next();

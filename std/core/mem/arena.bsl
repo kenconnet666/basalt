@@ -21,7 +21,7 @@ pub const Arena = struct {
     end: usize = 0, // 最新那块用到哪（从块的开头算，含头）
 
     pub fn init(backing: Allocator) Arena {
-        return .{ .backing = backing };
+        return .{ .backing };
     }
 
     // 全还给后备分配器（之前切出去的都不能再用）

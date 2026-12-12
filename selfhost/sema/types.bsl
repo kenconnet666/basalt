@@ -15,10 +15,6 @@ import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
 
-fn oom() noreturn {
-    #panic("out of memory");
-}
-
 // distinct 类型：和底下的类型一样表示、另一个类型对象
 pub const DistinctName = struct {
     name: []const u8, // geo.Meters
@@ -282,10 +278,10 @@ pub const TypeTable = struct {
     pub fn init(a: mem.Allocator) TypeTable {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
-        const any = mem.create(al, ErrorSetInfo) catch oom();
+        const any = mem.create(al, ErrorSetInfo).!;
         any.* = .{ .any = true, .display = "anyerror" };
         var t = TypeTable{
-            .arena = arena,
+            .arena,
             .void_t = undefined,
             .noreturn_t = undefined,
             .bool_t = undefined,
@@ -322,20 +318,20 @@ pub const TypeTable = struct {
     }
 
     fn make(self: *TypeTable, data: Data) *Type {
-        const t = mem.create(self.al(), Type) catch oom();
-        t.* = .{ .data = data };
+        const t = mem.create(self.al(), Type).!;
+        t.* = .{ .data };
         return t;
     }
 
     fn dup(self: *TypeTable, s: []const u8) []const u8 {
-        return mem.dupe(self.al(), u8, s) catch oom();
+        return mem.dupe(self.al(), u8, s).!;
     }
 
     pub fn int_t(self: *TypeTable, bits: u16, is_signed: bool, is_size: bool) *Type {
-        const k = IntKey{ .bits = bits, .is_signed = is_signed, .is_size = is_size };
+        const k = IntKey{ .bits, .is_signed, .is_size };
         if (self.ints.get(k)) |t| return t;
-        const t = self.make(.{ .int = .{ .bits = bits, .is_signed = is_signed, .is_size = is_size } });
-        self.ints.put(self.al(), k, t) catch oom();
+        const t = self.make(.{ .int = .{ .bits, .is_signed, .is_size } });
+        self.ints.put(self.al(), k, t).!;
         return t;
     }
 
@@ -353,10 +349,10 @@ pub const TypeTable = struct {
 
     pub fn pointer(self: *TypeTable, elem: *Type, is_const: bool, many: bool, zero_end: bool) *Type {
         const z = zero_end and many; // 只有 [*]T 能带结束符
-        const k = PtrKey{ .elem = elem, .is_const = is_const, .many = many, .zero_end = z };
+        const k = PtrKey{ .elem, .is_const, .many, .zero_end = z };
         if (self.pointers.get(k)) |t| return t;
-        const t = self.make(.{ .pointer = .{ .elem = elem, .is_const = is_const, .many = many, .zero_end = z } });
-        self.pointers.put(self.al(), k, t) catch oom();
+        const t = self.make(.{ .pointer = .{ .elem, .is_const, .many, .zero_end = z } });
+        self.pointers.put(self.al(), k, t).!;
         return t;
     }
 
@@ -365,40 +361,40 @@ pub const TypeTable = struct {
     }
 
     pub fn slice_z(self: *TypeTable, elem: *Type, is_const: bool, zero_end: bool) *Type {
-        const k = SliceKey{ .elem = elem, .is_const = is_const, .zero_end = zero_end };
+        const k = SliceKey{ .elem, .is_const, .zero_end };
         if (self.slices.get(k)) |t| return t;
-        const t = self.make(.{ .slice = .{ .elem = elem, .is_const = is_const, .zero_end = zero_end } });
-        self.slices.put(self.al(), k, t) catch oom();
+        const t = self.make(.{ .slice = .{ .elem, .is_const, .zero_end } });
+        self.slices.put(self.al(), k, t).!;
         return t;
     }
 
     pub fn array(self: *TypeTable, elem: *Type, len: u64) *Type {
-        const k = ArrayKey{ .elem = elem, .len = len };
+        const k = ArrayKey{ .elem, .len };
         if (self.arrays.get(k)) |t| return t;
-        const t = self.make(.{ .array = .{ .elem = elem, .len = len } });
-        self.arrays.put(self.al(), k, t) catch oom();
+        const t = self.make(.{ .array = .{ .elem, .len } });
+        self.arrays.put(self.al(), k, t).!;
         return t;
     }
 
     // rows > 0 是矩阵
     pub fn vector(self: *TypeTable, elem: *Type, len: u32, rows: u32) *Type {
-        const k = VecKey{ .elem = elem, .len = len, .rows = rows };
+        const k = VecKey{ .elem, .len, .rows };
         if (self.vectors.get(k)) |t| return t;
-        const t = self.make(.{ .vector = .{ .elem = elem, .len = len, .rows = rows } });
-        self.vectors.put(self.al(), k, t) catch oom();
+        const t = self.make(.{ .vector = .{ .elem, .len, .rows } });
+        self.vectors.put(self.al(), k, t).!;
         return t;
     }
 
     pub fn optional(self: *TypeTable, elem: *Type) *Type {
         if (self.optionals.get(elem)) |t| return t;
         const t = self.make(.{ .optional = elem });
-        self.optionals.put(self.al(), elem, t) catch oom();
+        self.optionals.put(self.al(), elem, t).!;
         return t;
     }
 
     // 声明的错误集（按声明各是各的）：名字排好序、去重
     pub fn new_error_set(self: *TypeTable, names: []const []const u8, display: []const u8) *Type {
-        const items = mem.alloc(self.al(), []const u8, names.len) catch oom();
+        const items = mem.alloc(self.al(), []const u8, names.len).!;
         for (names, 0..) |nm, i| items[i] = self.dup(nm);
         // 插入排序（错误集都不大）
         var i: usize = 1;
@@ -414,7 +410,7 @@ pub const TypeTable = struct {
             items[n] = x;
             n += 1;
         }
-        const info = mem.create(self.al(), ErrorSetInfo) catch oom();
+        const info = mem.create(self.al(), ErrorSetInfo).!;
         info.* = .{ .names = items[0..n], .display = self.dup(display) };
         return self.make(.{ .error_set = info });
     }
@@ -422,10 +418,10 @@ pub const TypeTable = struct {
     // error.x 的类型：只有 x
     pub fn error_literal(self: *TypeTable, name: []const u8) *Type {
         if (self.error_literals.get(name)) |t| return t;
-        const display = fmt.alloc_print(self.al(), $"error.{name}") catch oom();
+        const display = fmt.alloc_print(self.al(), $"error.{name}").!;
         const one = [1][]const u8{name};
         const t = self.new_error_set(&one, display);
-        self.error_literals.put(self.al(), self.dup(name), t) catch oom();
+        self.error_literals.put(self.al(), self.dup(name), t).!;
         return t;
     }
 
@@ -436,8 +432,8 @@ pub const TypeTable = struct {
     pub fn error_union(self: *TypeTable, set: *Type, payload: *Type) *Type {
         const k = PairKey{ .a = set, .b = payload };
         if (self.error_unions.get(k)) |t| return t;
-        const t = self.make(.{ .error_union = .{ .set = set, .payload = payload } });
-        self.error_unions.put(self.al(), k, t) catch oom();
+        const t = self.make(.{ .error_union = .{ .set, .payload } });
+        self.error_unions.put(self.al(), k, t).!;
         return t;
     }
 
@@ -446,48 +442,48 @@ pub const TypeTable = struct {
         var k: List(u8) = .{};
         for (types) |t| put_addr(self.al(), &k, t);
         if (extra) |t| {
-            k.push(self.al(), '>') catch oom();
+            k.push(self.al(), '>').!;
             put_addr(self.al(), &k, t);
         }
-        return k.to_owned_slice(self.al()) catch oom();
+        return k.to_owned_slice(self.al()).!;
     }
 
     pub fn function(self: *TypeTable, params: []const *Type, ret: *Type) *Type {
         const k = self.addr_key(params, ret);
         if (self.functions.get(k)) |t| return t;
-        const ps = mem.dupe(self.al(), *Type, params) catch oom();
-        const t = self.make(.{ .function = .{ .params = ps, .ret = ret } });
-        self.functions.put(self.al(), k, t) catch oom();
+        const ps = mem.dupe(self.al(), *Type, params).!;
+        const t = self.make(.{ .function = .{ .params = ps, .ret } });
+        self.functions.put(self.al(), k, t).!;
         return t;
     }
 
     pub fn closure(self: *TypeTable, sig: *Type) *Type {
         if (self.closures.get(sig)) |t| return t;
         const t = self.make(.{ .closure = sig });
-        self.closures.put(self.al(), sig, t) catch oom();
+        self.closures.put(self.al(), sig, t).!;
         return t;
     }
 
     pub fn new_struct(self: *TypeTable) *Type {
-        const s = mem.create(self.al(), StructInfo) catch oom();
+        const s = mem.create(self.al(), StructInfo).!;
         s.* = .{};
         return self.make(.{ .struct_ = s });
     }
 
     pub fn new_enum(self: *TypeTable) *Type {
-        const e = mem.create(self.al(), EnumInfo) catch oom();
+        const e = mem.create(self.al(), EnumInfo).!;
         e.* = .{};
         return self.make(.{ .enum_ = e });
     }
 
     pub fn new_union(self: *TypeTable) *Type {
-        const u = mem.create(self.al(), UnionInfo) catch oom();
+        const u = mem.create(self.al(), UnionInfo).!;
         u.* = .{};
         return self.make(.{ .union_ = u });
     }
 
     pub fn new_interface(self: *TypeTable) *Type {
-        const i = mem.create(self.al(), InterfaceInfo) catch oom();
+        const i = mem.create(self.al(), InterfaceInfo).!;
         i.* = .{};
         return self.make(.{ .interface_ = i });
     }
@@ -499,7 +495,7 @@ pub const TypeTable = struct {
         s.named.name = name;
         s.named.display = name;
         s.named.state = .resolved;
-        s.fields.append_slice(self.al(), fields) catch oom();
+        s.fields.append_slice(self.al(), fields).!;
         return t;
     }
 
@@ -509,7 +505,7 @@ pub const TypeTable = struct {
         e.named.name = name;
         e.named.display = name;
         e.tag = self.int_t(8, false, false);
-        for (members, 0..) |m, i| e.members.push(self.al(), .{ .name = m, .value = i as i128 }) catch oom();
+        for (members, 0..) |m, i| e.members.push(self.al(), .{ .name = m, .value = i as i128 }).!;
         e.named.state = .resolved;
         return t;
     }
@@ -595,18 +591,18 @@ pub const TypeTable = struct {
         var shown: List(u8) = .{};
         defer shown.deinit(self.al());
         for (elems, 0..) |e, i| {
-            const name = fmt.alloc_print(self.al(), $"{i}") catch oom();
-            s.fields.push(self.al(), .{ .name = name, .ty = e }) catch oom();
+            const name = fmt.alloc_print(self.al(), $"{i}").!;
+            s.fields.push(self.al(), .{ .name, .ty = e }).!;
             if (i > 0) {
-                key.push(self.al(), ',') catch oom();
-                shown.append_slice(self.al(), ", ") catch oom();
+                key.push(self.al(), ',').!;
+                shown.append_slice(self.al(), ", ").!;
             }
-            key.append_slice(self.al(), type_key(self.al(), e)) catch oom();
-            shown.append_slice(self.al(), type_name(self.al(), e)) catch oom();
+            key.append_slice(self.al(), type_key(self.al(), e)).!;
+            shown.append_slice(self.al(), type_name(self.al(), e)).!;
         }
-        s.named.name = fmt.alloc_print(self.al(), $"tuple({key.items})") catch oom();
-        s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}") catch oom();
-        self.tuples.put(self.al(), k, t) catch oom();
+        s.named.name = fmt.alloc_print(self.al(), $"tuple({key.items})").!;
+        s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}").!;
+        self.tuples.put(self.al(), k, t).!;
         return t;
     }
 
@@ -614,11 +610,11 @@ pub const TypeTable = struct {
     pub fn anon_struct(self: *TypeTable, names: []const []const u8, types: []const *Type) *Type {
         var kb: List(u8) = .{};
         for (names) |n| {
-            kb.append_slice(self.al(), n) catch oom();
-            kb.push(self.al(), 0) catch oom();
+            kb.append_slice(self.al(), n).!;
+            kb.push(self.al(), 0).!;
         }
-        kb.append_slice(self.al(), self.addr_key(types, null)) catch oom();
-        const k = kb.to_owned_slice(self.al()) catch oom();
+        kb.append_slice(self.al(), self.addr_key(types, null)).!;
+        const k = kb.to_owned_slice(self.al()).!;
         if (self.anon_structs.get(k)) |t| return t;
         const t = self.new_struct();
         const s = t.data.struct_;
@@ -629,29 +625,29 @@ pub const TypeTable = struct {
         var shown: List(u8) = .{};
         defer shown.deinit(self.al());
         for (names, 0..) |n, i| {
-            s.fields.push(self.al(), .{ .name = self.dup(n), .ty = types[i] }) catch oom();
+            s.fields.push(self.al(), .{ .name = self.dup(n), .ty = types[i] }).!;
             if (i > 0) {
-                key.push(self.al(), ',') catch oom();
-                shown.append_slice(self.al(), ", .") catch oom();
+                key.push(self.al(), ',').!;
+                shown.append_slice(self.al(), ", .").!;
             } else {
-                shown.push(self.al(), '.') catch oom();
+                shown.push(self.al(), '.').!;
             }
-            key.append_slice(self.al(), n) catch oom();
-            key.push(self.al(), ':') catch oom();
-            key.append_slice(self.al(), type_key(self.al(), types[i])) catch oom();
-            shown.append_slice(self.al(), n) catch oom();
-            shown.append_slice(self.al(), ": ") catch oom();
-            shown.append_slice(self.al(), type_name(self.al(), types[i])) catch oom();
+            key.append_slice(self.al(), n).!;
+            key.push(self.al(), ':').!;
+            key.append_slice(self.al(), type_key(self.al(), types[i])).!;
+            shown.append_slice(self.al(), n).!;
+            shown.append_slice(self.al(), ": ").!;
+            shown.append_slice(self.al(), type_name(self.al(), types[i])).!;
         }
-        s.named.name = fmt.alloc_print(self.al(), $"struct({key.items})") catch oom();
-        s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}") catch oom();
-        self.anon_structs.put(self.al(), k, t) catch oom();
+        s.named.name = fmt.alloc_print(self.al(), $"struct({key.items})").!;
+        s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}").!;
+        self.anon_structs.put(self.al(), k, t).!;
         return t;
     }
 
     // const Meters = distinct f32;：底下的类型的一份拷贝（数、bool、指针），每次都是新的类型
     pub fn make_distinct(self: *TypeTable, base: *Type, name: []const u8, display: []const u8) *Type {
-        const dn = mem.create(self.al(), DistinctName) catch oom();
+        const dn = mem.create(self.al(), DistinctName).!;
         dn.* = .{ .name = self.dup(name), .display = self.dup(display) };
         const t = self.make(base.data);
         t.distinct_name = dn;
@@ -689,7 +685,7 @@ pub const TypeTable = struct {
 
 fn put_addr(a: mem.Allocator, k: *List(u8), t: *Type) void {
     const v: u64 = #int_from_ptr(t);
-    for (0..8) |i| k.push(a, #trunc(u8, v >> ((8 * i) as u6))) catch oom();
+    for (0..8) |i| k.push(a, #trunc(u8, v >> ((8 * i) as u6))).!;
 }
 
 // ---------------------------------------------------------------- 名字
@@ -698,18 +694,18 @@ fn put_addr(a: mem.Allocator, k: *List(u8), t: *Type) void {
 pub fn type_name(a: mem.Allocator, t: *const Type) []u8 {
     var out: List(u8) = .{};
     write_name(a, &out, t, false);
-    return out.to_owned_slice(a) catch oom();
+    return out.to_owned_slice(a).!;
 }
 
 // 符号里用的名字：不会撞（结构体按它的符号名）；泛型实例、元组、重载的符号名用
 pub fn type_key(a: mem.Allocator, t: *const Type) []u8 {
     var out: List(u8) = .{};
     write_name(a, &out, t, true);
-    return out.to_owned_slice(a) catch oom();
+    return out.to_owned_slice(a).!;
 }
 
 fn put(a: mem.Allocator, out: *List(u8), s: []const u8) void {
-    out.append_slice(a, s) catch oom();
+    out.append_slice(a, s).!;
 }
 
 fn put_num(a: mem.Allocator, out: *List(u8), v: u64) void {
@@ -742,9 +738,9 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
         .anyval => put(a, out, "anyval"),
         .int => |i| {
             if (i.is_size) {
-        put(a, out, if (i.is_signed) "isize" else "usize");
-        return;
-    }
+                put(a, out, if (i.is_signed) "isize" else "usize");
+                return;
+            }
             put(a, out, if (i.is_signed) "i" else "u");
             put_num(a, out, i.bits);
         },

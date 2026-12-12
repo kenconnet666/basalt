@@ -83,7 +83,7 @@ fn new_arena() ?*Arena {
         base = (p + page_size - 1) & ~(page_size - 1);
     }
     const ar = #ptr_from_int(*Arena, base);
-    ar.* = .{ .base = base, .used = #zero([arena_words]u64), .committed = #zero([arena_words]u64), .next = arenas };
+    ar.* = .{ .base, .used = #zero([arena_words]u64), .committed = #zero([arena_words]u64), .next = arenas };
     ar.used[0] = 1; // 第 0 页是这个记录
     ar.committed[0] = 1;
     arenas = ar;
@@ -441,7 +441,7 @@ pub const GpaStats = struct {
 pub fn gpa_stats() GpaStats {
     lock();
     defer unlock();
-    return .{ .reserved = reserved, .pages_used = pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
+    return .{ .reserved, .pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
 }
 
 const mem_reserve: u32 = 0x2000;

@@ -94,7 +94,7 @@ fn check_all_positions(r: *const Rope, s: []const u8) !void {
         const e = if (row + 1 < line_starts.len()) line_starts.items[row + 1] - 1 else s.len;
         try #expect(r.line_end(row as u32) == e);
     }
-    for (0..s.len + 1) |o| {
+    for (0 .. s.len + 1) |o| {
         if (o < s.len and !is_char_start(s[o])) continue;
         const p = brute_point(s, o);
         try #expect(r.offset_to_point(o) == p);

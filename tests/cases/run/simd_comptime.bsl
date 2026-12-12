@@ -33,9 +33,9 @@ const row = comptime (V2{ 1, 1 } * M2{ 1, 2, 3, 4 });
 const arr = comptime a as [4]f32;
 
 pub fn main() void {
-    io.println($"scale {a[0]} {a[1]} {a[2]} {a[3]} sum {total}");
-    io.println($"select {picked[0]} {picked[1]} {picked[2]} {picked[3]} shuffle {shuffled[0]} {shuffled[1]} {shuffled[2]} {shuffled[3]} min {low[0]} {low[1]} {low[2]} {low[3]}");
-    io.println($"mat {mm[0, 0]} {mm[1, 0]} {mm[0, 1]} {mm[1, 1]} tr {tr[0, 1]} col {col[0]} {col[1]} row {row[0]} {row[1]}");
+    io.println($"scale {a.x} {a.y} {a.z} {a.w} sum {total}");
+    io.println($"select {picked.x} {picked.y} {picked.z} {picked.w} shuffle {shuffled.x} {shuffled.y} {shuffled.z} {shuffled.w} min {low.x} {low.y} {low.z} {low.w}");
+    io.println($"mat {mm[0, 0]} {mm[1, 0]} {mm[0, 1]} {mm[1, 1]} tr {tr[0, 1]} col {col.x} {col.y} row {row.x} {row.y}");
     var k: f32 = 2.0;
     _ = &k;
     const same = #reduce_and(scale(F4{ 1, 2, 3, 4 }, k) == a) and #reduce_and((mats() as #Vector(4, i32)) == (mm as #Vector(4, i32)));

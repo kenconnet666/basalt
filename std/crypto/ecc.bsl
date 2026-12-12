@@ -292,7 +292,7 @@ pub const Curve(C: type) = struct {
                 const ym = ctx.to_mont(y);
                 const d = ctx.from_mont(ctx.sub(ctx.sq(ym), yy));
                 if (!is_zero(d)) return error.not_on_curve;
-                return .{ .x = x, .y = y };
+                return .{ .x, .y };
             }
             if ((bytes[0] == 2 or bytes[0] == 3) and bytes.len == 1 + C.bytes) {
                 // p ≡ 3 (mod 4)：√a = a^((p+1)/4)
@@ -312,7 +312,7 @@ pub const Curve(C: type) = struct {
                     ym = ctx.sub(#zero(Fe), ym);
                     y = ctx.from_mont(ym);
                 }
-                return .{ .x = x, .y = y };
+                return .{ .x, .y };
             }
             return error.bad_encoding;
         }
@@ -336,7 +336,7 @@ pub const Curve(C: type) = struct {
             var ctx: Ctx = undefined;
             ctx.init();
             const p = affine(&ctx, mul_point(&ctx, generator(&ctx), &secret)) orelse return error.identity_element;
-            return .{ .secret = secret, .public_key = .{ .x = p[0], .y = p[1] } };
+            return .{ .secret, .public_key = .{ .x = p[0], .y = p[1] } };
         }
 
         // 随机的（系统的随机数，不在范围里就重抽）
@@ -583,7 +583,7 @@ pub const Curve(C: type) = struct {
 import .kdf.{unhex};
 
 // 一条曲线：从固定的秘密推出公钥、和对方（压缩的公钥）做 ECDH、验 OpenSSL 的签名，改了的签名验不过
-fn check_curve(comptime K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8, b_first: u8) !void {
+fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8, b_first: u8) !void {
     var buf: [256]u8 = undefined;
     var sa: [K.scalar_len]u8 = undefined;
     var sb: [K.scalar_len]u8 = undefined;
@@ -633,7 +633,7 @@ test "P-256 / P-384：公钥、ECDH、压缩的点、ECDSA 验签和 cryptograph
 }
 
 // RFC 6979 附录 A.2.5 / A.2.6 的例子（"sample"）：确定的 k 给出一样的签名，DER 一样，自己验得过
-fn check_sign(comptime K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: []const u8) !void {
+fn check_sign(K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: []const u8) !void {
     var sk: [K.scalar_len]u8 = undefined;
     _ = unhex(&sk, secret_hex);
     const kp = try K.KeyPair.from_secret(sk);

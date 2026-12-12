@@ -253,7 +253,7 @@ fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *
     var lo = #zero([half_limbs]u64);
     var hi = #zero([half_limbs]u64);
     for (0..hl) |i| lo[i] = m[i];
-    for (0..nl - hl) |i| hi[i] = m[hl + i];
+    for (0 .. nl - hl) |i| hi[i] = m[hl + i];
     var a = #zero([half_limbs]u64);
     var b = #zero([half_limbs]u64);
     mp.mul(a[0..hl], hi[0..hl], rr[0..hl]);
@@ -295,7 +295,7 @@ fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *
 }
 
 // PKCS#1 v1.5 签名：EM = 00 01 FF…FF 00 || DigestInfo || 哈希，签名写进 out（k 个字节），返回它
-pub fn sign_pkcs1v15(comptime H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
+pub fn sign_pkcs1v15(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
     const k = sk.pk.k;
     if (digest.len != H.digest_len or out.len < k) return error.bad_encoding;
     const info = digest_info(H);
@@ -314,7 +314,7 @@ pub fn sign_pkcs1v15(comptime H: type, out: []u8, digest: []const u8, sk: *const
 }
 
 // PSS 签名（RFC 8017 第 9.1.1 节），盐是随机的、和哈希一样长，MGF1 用同一个哈希
-pub fn sign_pss(comptime H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
+pub fn sign_pss(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
     const k = sk.pk.k;
     if (digest.len != H.digest_len or out.len < k) return error.bad_encoding;
     const top = sk.pk.n[sk.pk.limbs - 1];
@@ -347,14 +347,14 @@ pub fn sign_pss(comptime H: type, out: []u8, digest: []const u8, sk: *const RsaP
 }
 
 // 哈希的 DigestInfo 前缀（DER，RFC 8017 第 9.2 节的注 1）
-fn digest_info(comptime H: type) []const u8 {
+fn digest_info(H: type) []const u8 {
     if (H.digest_len == 32) return "\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20";
     if (H.digest_len == 48) return "\x30\x41\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x02\x05\x00\x04\x30";
     return "\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40";
 }
 
 // PKCS#1 v1.5：EM = 00 01 FF…FF 00 || DigestInfo || 哈希
-pub fn verify_pkcs1v15(comptime H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
+pub fn verify_pkcs1v15(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
     if (digest.len != H.digest_len) return error.signature_verification_failed;
     var em: [8 * max_limbs]u8 = undefined;
     try public_op(em[0..pk.k], sig, pk);
@@ -371,7 +371,7 @@ pub fn verify_pkcs1v15(comptime H: type, sig: []const u8, digest: []const u8, pk
 }
 
 // MGF1（RFC 8017 附录 B.2.1）：mask 异或进 out
-fn mgf1_xor(comptime H: type, out: []u8, seed: []const u8) void {
+fn mgf1_xor(H: type, out: []u8, seed: []const u8) void {
     var counter: u32 = 0;
     var done: usize = 0;
     while (done < out.len) {
@@ -388,7 +388,7 @@ fn mgf1_xor(comptime H: type, out: []u8, seed: []const u8) void {
 }
 
 // PSS（RFC 8017 第 9.1.2 节的 EMSA-PSS-VERIFY），MGF1 用同一个哈希，盐的长度等于哈希的长度
-pub fn verify_pss(comptime H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
+pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPublicKey) RsaError!void {
     if (digest.len != H.digest_len) return error.signature_verification_failed;
     var em_full: [8 * max_limbs]u8 = undefined;
     try public_op(em_full[0..pk.k], sig, pk);
@@ -430,7 +430,7 @@ pub fn verify_pss(comptime H: type, sig: []const u8, digest: []const u8, pk: *co
 import .sha2.{Sha256, Sha384};
 import .kdf.{unhex};
 
-fn rsa_case(comptime H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) !void {
+fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) !void {
     var der: [600]u8 = undefined;
     const pk = try RsaPublicKey.from_pkcs1_der(unhex(&der, der_hex));
     var digest: [H.digest_len]u8 = undefined;
