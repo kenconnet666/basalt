@@ -8,6 +8,7 @@
     "std/lsp",
     "std/mcp",
     "std/compress",
+    "std/http",
     "selfhost",
   ],
 }

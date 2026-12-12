@@ -479,6 +479,45 @@ pub const TcpStream = struct {
     }
 };
 
+//*
+套接字当 io.Reader / io.Writer 用（协议的包只收这两个接口，std.md 第 6 节）：TcpStream、LocalStream 这样有
+read(io, buf) / write_all(io, data) 的都行。网络的错误变成 read_failed / write_failed，原来的在 failure 里。
+
+    var conn = io.stream(s, fs);
+    var srv = http.Server.init(a, conn.reader(), conn.writer());
+*//
+pub const Stream(S: type) = struct {
+    s: S,
+    io: Io,
+    failure: ?NetError = null,
+
+    pub fn read(self: *Self, buf: []u8) Error!usize {
+        return self.s.read(self.io, buf) catch |e| {
+            self.failure = e;
+            return error.read_failed;
+        };
+    }
+
+    pub fn write(self: *Self, data: []const u8) Error!void {
+        self.s.write_all(self.io, data) catch |e| {
+            self.failure = e;
+            return error.write_failed;
+        };
+    }
+
+    pub fn reader(self: *Self) Reader {
+        return self as Reader;
+    }
+
+    pub fn writer(self: *Self) Writer {
+        return self as Writer;
+    }
+};
+
+pub fn stream(s: $S, io: Io) Stream(S) {
+    return .{ .s = s, .io = io };
+}
+
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版建套接字、绑地址也用它们）
 
 // sockaddr_in / sockaddr_in6 的字节（family 按小端的 u16、端口按网络字节序）

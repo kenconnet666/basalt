@@ -1,0 +1,8 @@
+// std.http（docs/std.md 第 6 节，第十三批）：HTTP/1.1 的客户端和服务器；只收 io.Reader / io.Writer 的字节流（std.core.io.stream 把套接字包成它们），
+// 正文的 gzip / deflate 用 std.compress
+{
+  "name": "std.http",
+  "deps": {
+    "std.compress": { "path": "../compress" },
+  },
+}

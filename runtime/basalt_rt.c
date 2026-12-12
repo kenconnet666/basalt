@@ -1287,12 +1287,38 @@ BS_EXPECT_FMT_(bool, bool, "%s", BS_BOOL_TEXT_)
 BS_EXPECT_FMT_(ptr, const void *, "%p", BS_SAME_)
 #undef BS_EXPECT_FMT_
 
+// p[from..from+width) 加引号写进 out：控制字符写成 \r \n \t \xNN（HTTP 这类带 CRLF 的看得清），前后截掉的写 …
+static void bs_quote_window(char *out, size_t cap, const uint8_t *p, size_t n, size_t from, size_t width) {
+    size_t o = 0;
+    size_t to = from + width < n ? from + width : n;
+#define BS_PUT(...) (o += (size_t)snprintf(out + o, o < cap ? cap - o : 0, __VA_ARGS__))
+    BS_PUT("%s\"", from > 0 ? "…" : "");
+    for (size_t i = from; i < to && o + 8 < cap; i++) {
+        uint8_t c = p[i];
+        if (c == '\r') BS_PUT("\\r");
+        else if (c == '\n') BS_PUT("\\n");
+        else if (c == '\t') BS_PUT("\\t");
+        else if (c == '"' || c == '\\') BS_PUT("\\%c", c);
+        else if (c < 0x20 || c == 0x7f) BS_PUT("\\x%02x", c);
+        else BS_PUT("%c", c);
+    }
+    BS_PUT("\"%s", to < n ? "…" : "");
+#undef BS_PUT
+}
+
 bs_err bs_expect_str(bool ok, bs_err code, const char *text, const uint8_t *lp, size_t ll, const char *op, const uint8_t *rp, size_t rl, const char *file, int line) {
     if (ok) return 0;
-    char a[160], b[160];
-    snprintf(a, sizeof a, "\"%.*s\"", (int)(ll > 120 ? 120 : ll), (const char *)lp);
-    snprintf(b, sizeof b, "\"%.*s\"", (int)(rl > 120 ? 120 : rl), (const char *)rp);
-    return bs_expect_failed(code, file, line, text, a, op, b);
+    // 从第一个不一样的字节前面一点开始显示（长的字符串只看开头常常看不出差在哪）
+    size_t diff = 0;
+    while (diff < ll && diff < rl && lp[diff] == rp[diff]) diff++;
+    size_t from = diff > 40 ? diff - 40 : 0;
+    char a[1200], b[1200];
+    bs_quote_window(a, sizeof a, lp, ll, from, 120);
+    bs_quote_window(b, sizeof b, rp, rl, from, 120);
+    bs_err e = bs_expect_failed(code, file, line, text, a, op, b);
+    if (ll > 120 || rl > 120 || from > 0) printf("  (lengths %zu and %zu, first difference at byte %zu)\n", ll, rl, diff);
+    fflush(stdout);
+    return e;
 }
 
 bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, const char *op, bs_err r, const char *const *names, const char *file, int line) {

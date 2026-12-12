@@ -1,0 +1,9 @@
+//*
+HTTP/1.1（docs/std.md 第 6 节）：头的解析和写出、正文的分帧（Content-Length、分块）、一个连接上的服务器、客户端。
+只收 io.Reader / io.Writer 的字节流：套接字用 io.stream(s, fs) 包一下；HTTPS 等 std.tls。
+*//
+
+pub import .head.{Method, Version, Header, Encoding, Error, Head, parse_request, parse_response, reason, http_date, method_name};
+pub import .body.{Input, Framing, BodyReader, BodyWriter};
+pub import .server.{Server, Request, Options};
+pub import .client.{Client, Response, FetchOptions, Url, parse_url};
