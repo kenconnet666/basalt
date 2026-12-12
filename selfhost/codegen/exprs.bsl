@@ -434,16 +434,13 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         },
         .enum_name => |v| return enum_name(e, v),
         .intrinsic => |it| return intrinsic(e, x, it),
-        .expect => |ex| return .{ .a = expect(e, ex) },
+        .expect => |ex| return .{ .a = expect(e, x, ex) },
+        .hash => |h| return .{ .a = hash(e, x, h) },
         .error_name => |code| { // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）
             const cv = value(e, code).a.?;
             const tab = e.error_slices();
             const p = gep2_v(e, e.api.global_get_value_type(tab), tab, e.api.build_z_ext(e.b, cv, e.usize_t(), ""));
             return e.load(p, x.ty);
-        },
-        .hash => {
-            e.todo("#hash");
-            return poison(e, x.ty);
         },
         .await_ => |aw| return coro.await_task(e, x, aw),
         .type_value, .make_type => return .{ .a = e.api.get_poison(e.ptr_t()) }, // 只在编译期有：检查挡住了，走不到这里
@@ -677,13 +674,13 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
     const t = types.scalar_of(vt);
     const api = e.api;
     if (t.data == .float) {
-        return switch (op) {
+        return e.fp(switch (op) {
             .add => api.build_f_add(e.b, a, c, ""),
             .sub => api.build_f_sub(e.b, a, c, ""),
             .mul => api.build_f_mul(e.b, a, c, ""),
             .div => api.build_f_div(e.b, a, c, ""),
-            else => a,
-        };
+            else => return a,
+        });
     }
     const it = types.int_repr(t); // 整数；@flags 的枚举按它的标签做 | & ^；bool 只有 & | ^（没有 it）
     const sg = it != null and it.?.data.int.is_signed;
@@ -771,7 +768,7 @@ fn unop(e: *Emitter, x: *hir.Expr, u: hir.Unary) *llvm.Value {
         .not, .bnot => return api.build_not(e.b, v, ""),
         .neg_wrap => return api.build_neg(e.b, v, ""),
         .neg => {
-            if (types.scalar_of(x.ty).data == .float) return api.build_f_neg(e.b, v, "");
+            if (types.scalar_of(x.ty).data == .float) return e.fp(api.build_f_neg(e.b, v, ""));
             if (e.opts.checks) {
                 const r = e.call_intrinsic("llvm.ssub.with.overflow", &.{api.type_of(v)}, &.{ api.const_null(api.type_of(v)), v });
                 e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), "")) {
@@ -799,7 +796,7 @@ fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
             .gt => .ogt,
             .ge => .oge,
         };
-        return api.build_f_cmp(e.b, p, a, d, "");
+        return e.fp(api.build_f_cmp(e.b, p, a, d, ""));
     }
     const it = types.int_repr(t);
     const sg = it != null and it.?.data.int.is_signed;
@@ -917,20 +914,159 @@ fn wrap(v: i128, bits: u32, signed: bool) i128 {
 
 // #expect / #expect_error（build.md 第 3 节）：调运行时的 bs_expect_*，不成立时它打出原文和两边的值、返回 error.expect_failed 的编号；
 // 值就是 E!void（错误编号）。C 的 bool、uint16_t 参数同 clang 标 zeroext
-fn expect(e: *Emitter, x: *hir.Expect) *llvm.Value {
-    if (x.kind != .plain) e.todo("#expect 的两边（bs_expect_i64 这些）");
-    const ok = value(e, x.ok).a;
+fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
+    const api = e.api;
+    const ok = value(e, ex.ok).a.?;
     const p = e.ptr_t();
-    const i1 = e.int_t(1);
-    const i16 = e.int_t(16);
-    const f = e.runtime("bs_expect", i16, &.{ i1, i16, p, p, e.int_t(32) }, false);
-    e.zext_param(f.func, 0);
-    e.zext_param(f.func, 1);
-    const span = x.ok.span;
-    const ci = e.call_rt(f, &.{ ok, e.api.const_int(i16, e.error_code("expect_failed"), 0), e.string_global(x.text), e.file_name(span), e.i32_const(e.line(span)) });
-    e.zext_arg(ci, 0);
-    e.zext_arg(ci, 1);
+    const t1 = e.int_t(1);
+    const t16 = e.int_t(16);
+    const t32 = e.int_t(32);
+    const t64 = e.int_t(64);
+    const code = api.const_int(t16, e.error_code("expect_failed"), 0);
+    const text = e.string_global(ex.text);
+    const file = e.file_name(x.span);
+    const ln = e.i32_const(e.line(x.span));
+    const op = e.string_global(switch (ex.op) {
+        .eq => "==",
+        .ne => "!=",
+        .lt => "<",
+        .le => "<=",
+        .gt => ">",
+        .ge => ">=",
+    });
+    var name: []const u8 = "bs_expect";
+    var ps: List(?*llvm.Type) = .{};
+    defer ps.deinit(e.a);
+    var vs: List(?*llvm.Value) = .{};
+    defer vs.deinit(e.a);
+    ps.append_slice(e.a, &.{ t1, t16, p }).!;
+    vs.append_slice(e.a, &.{ ok, code, text }).!;
+    switch (ex.kind) {
+        .plain => {},
+        .i64_, .u64_ => {
+            name = if (ex.kind == .i64_) "bs_expect_i64" else "bs_expect_u64";
+            const sg: i32 = if (ex.kind == .i64_) 1 else 0;
+            const l = api.build_int_cast2(e.b, value(e, ex.lhs.?).a, t64, sg, "");
+            const r = api.build_int_cast2(e.b, value(e, ex.rhs.?).a, t64, sg, "");
+            ps.append_slice(e.a, &.{ t64, p, t64 }).!;
+            vs.append_slice(e.a, &.{ l, op, r }).!;
+        },
+        .f64_ => {
+            name = "bs_expect_f64";
+            const dbl = api.double_type_in_context(e.ctx);
+            ps.append_slice(e.a, &.{ dbl, p, dbl }).!;
+            vs.append_slice(e.a, &.{ api.build_fp_cast(e.b, value(e, ex.lhs.?).a, dbl, ""), op, api.build_fp_cast(e.b, value(e, ex.rhs.?).a, dbl, "") }).!;
+        },
+        .bool_, .ptr => {
+            name = if (ex.kind == .bool_) "bs_expect_bool" else "bs_expect_ptr";
+            const t = if (ex.kind == .bool_) t1 else p;
+            ps.append_slice(e.a, &.{ t, p, t }).!;
+            vs.append_slice(e.a, &.{ value(e, ex.lhs.?).a, op, value(e, ex.rhs.?).a }).!;
+        },
+        .str => {
+            name = "bs_expect_str";
+            const l = value(e, ex.lhs.?);
+            const r = value(e, ex.rhs.?);
+            ps.append_slice(e.a, &.{ p, t64, p, p, t64 }).!;
+            vs.append_slice(e.a, &.{ l.a, l.b, op, r.a, r.b }).!;
+        },
+        .error_ => {
+            name = "bs_expect_error_cmp";
+            ps.append_slice(e.a, &.{ t16, p, t16, p }).!;
+            vs.append_slice(e.a, &.{ value(e, ex.lhs.?).a, op, value(e, ex.rhs.?).a, e.error_names() }).!;
+        },
+        .error_union => {
+            name = "bs_expect_error";
+            ps.append_slice(e.a, &.{ t16, t16, p }).!;
+            vs.append_slice(e.a, &.{ value(e, ex.lhs.?).a, value(e, ex.rhs.?).a, e.error_names() }).!;
+        },
+    }
+    ps.append_slice(e.a, &.{ p, t32 }).!;
+    vs.append_slice(e.a, &.{ file, ln }).!;
+    debug.at(e, x.span);
+    const f = e.runtime(name, t16, ps.items, false);
+    const ci = e.call_rt(f, vs.items);
+    for (ps.items, 0..) |t, k| {
+        if (t == t1 or t == t16) {
+            e.zext_param(f.func, k as u32);
+            e.zext_arg(ci, k as u32);
+        }
+    }
+    api.add_attribute_at_index(f.func, 0, e.enum_attr("zeroext"));
+    api.add_call_site_attribute(ci, 0, e.enum_attr("zeroext"));
     return ci;
+}
+
+// ---------------------------------------------------------------- #hash
+
+// 乘法折叠（128 位的积高低两半异或，同 wyhash / rapidhash 的思路），种子是运行时的 bs_hash_seed；按内容的 []const u8 调运行时的 bs_hash_bytes（rapidhash）
+fn mix64(e: *Emitter, a: *llvm.Value, k: u64) *llvm.Value {
+    const api = e.api;
+    const i128 = e.int_t(128);
+    const i64 = e.int_t(64);
+    const r = api.build_mul(e.b, api.build_z_ext(e.b, a, i128, ""), api.const_int(i128, k, 0), "");
+    return api.build_xor(e.b, api.build_trunc(e.b, r, i64, ""), api.build_trunc(e.b, api.build_l_shr(e.b, r, api.const_int(i128, 64, 0), ""), i64, ""), "");
+}
+
+fn hash_u64(e: *Emitter, x: *llvm.Value) *llvm.Value {
+    const i64 = e.int_t(64);
+    const g = e.api.get_named_global(e.m, "bs_hash_seed") orelse e.api.add_global(e.m, i64, "bs_hash_seed");
+    const seed = e.api.build_load2(e.b, i64, g, "");
+    return mix64(e, e.api.build_xor(e.b, x, seed, ""), 0x8bb84b93962eacc9);
+}
+
+fn hash_bytes(e: *Emitter, p: *llvm.Value, n: *llvm.Value) *llvm.Value {
+    const f = e.runtime("bs_hash_bytes", e.int_t(64), &.{ e.ptr_t(), e.int_t(64) }, false);
+    return e.call_rt(f, &.{ p, n });
+}
+
+fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
+    const api = e.api;
+    const i64 = e.int_t(64);
+    switch (h.kind) {
+        .u64_ => {
+            var v = value(e, h.a).a.?;
+            debug.at(e, x.span);
+            if (api.get_type_kind(api.type_of(v)) == .pointer) v = api.build_ptr_to_int(e.b, v, i64, "");
+            const bits = api.get_int_type_width(api.type_of(v));
+            if (bits > 512) { // 很宽的：扩到 64 位的整数倍放进栈上，按字节哈希（不展开成成千上万条异或）
+                const w = (bits + 63) / 64 * 64;
+                const wt = e.int_t(w);
+                const slot = e.new_slot_of(wt, "hash");
+                _ = api.build_store(e.b, api.build_z_ext(e.b, v, wt, ""), slot);
+                return hash_bytes(e, slot, e.i64_const(w / 8));
+            }
+            if (bits > 64) { // u65 … u512：每 64 位一段异或起来
+                var acc = api.build_trunc(e.b, v, i64, "");
+                var k: u32 = 64;
+                while (k < bits) : (k += 64) acc = api.build_xor(e.b, acc, api.build_trunc(e.b, api.build_l_shr(e.b, v, api.const_int(api.type_of(v), k, 0), ""), i64, ""), "");
+                v = acc;
+            } else if (bits < 64) {
+                v = api.build_z_ext(e.b, v, i64, "");
+            }
+            return hash_u64(e, v);
+        },
+        .f64_ => {
+            var v = value(e, h.a).a.?;
+            debug.at(e, x.span);
+            const dbl = api.double_type_in_context(e.ctx);
+            if (api.type_of(v) != dbl) v = api.build_fp_ext(e.b, v, dbl, "");
+            const zero = api.const_real(dbl, 0.0);
+            v = api.build_select(e.b, api.build_f_cmp(e.b, .oeq, v, zero, ""), zero, v, ""); // -0.0 和 0.0 相等，哈希也要一样
+            return hash_u64(e, api.build_bit_cast(e.b, v, i64, ""));
+        },
+        .bytes => {
+            const s = value(e, h.a);
+            debug.at(e, x.span);
+            return hash_bytes(e, s.a.?, s.b.?);
+        },
+        .mix => {
+            const a = value(e, h.a).a;
+            const b = value(e, h.b.?).a;
+            debug.at(e, x.span);
+            return mix64(e, api.build_xor(e.b, a, b, ""), 0x4b33a62ed433d4a3);
+        },
+    }
 }
 
 fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {

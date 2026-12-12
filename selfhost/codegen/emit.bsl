@@ -30,6 +30,7 @@ import .stmts;
 import .cabi;
 import .debug;
 import .coro;
+import .intrinsics;
 
 const Type = types.Type;
 
@@ -155,6 +156,7 @@ pub const Emitter = struct {
     defers: List(*hir.Stmt) = .{}, // 登记了的 defer（按作用域排；scopes 是每层作用域的第一个）
     scopes: List(usize) = .{},
     cur_err: ?*llvm.Value = null, // errdefer |e| 的 e
+    fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
     materializing: ?*hir.Expr = null, // place() 正把哪个不是位置的值算进临时的（查互相递归）
 
@@ -219,8 +221,8 @@ pub const Emitter = struct {
         }
         for (self.w.functions.items) |f| {
             if (f.unit != unit) continue;
-            if (f.versions.items.len != 0) {
-                self.todo("@target 的多版本分派");
+            if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
+                self.dispatch(f);
                 continue;
             }
             if (f.body == null or f.comptime_only or f.body_pending) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
@@ -566,10 +568,7 @@ pub const Emitter = struct {
                 if (t.data == .vector and t.data.vector.rows == 0) return self.api.const_vector(elems.ptr, xs.len as u32);
                 return self.api.const_array2(self.mem_type(et), elems.ptr, xs.len);
             },
-            .union_init => {
-                self.todo("含联合的常量");
-                return self.api.const_null(self.mem_type(t));
-            },
+            .union_init => return self.laid_out(e, t),
             else => return self.api.const_null(self.mem_type(t)), // undefined、opt_none：全 0
         }
     }
@@ -674,15 +673,128 @@ pub const Emitter = struct {
         return gv;
     }
 
-    // 这个模块定义的全局变量：初值（为空是全 0）、链接、段、调试信息。先放一个全 0 的：初值里取自己的地址（var x = &x）时不再进来
-    fn define_global(self: *Emitter, g: *hir.Global, gv: *llvm.Value) void {
+    // 这个模块定义的全局变量：初值（为空是全 0）、链接、段、调试信息。先放一个全 0 的：初值里取自己的地址（var x = &x）时不再进来。
+    // 含联合的初值是按偏移拼的 packed 结构体（类型和声明时的不一样）：换一个这个类型的全局变量，用到旧的地方都换成它
+    fn define_global(self: *Emitter, g: *hir.Global, gv0: *llvm.Value) void {
         const t = g.ty.?;
-        if (contains_union(t)) self.todo("含联合的全局变量");
+        var gv = gv0;
         self.api.set_initializer(gv, self.api.const_null(self.mem_type(t)));
-        if (g.init) |x| self.api.set_initializer(gv, self.constant(x, t));
+        if (g.init) |x| {
+            const init = if (contains_union(t)) self.laid_out(x, t) else self.constant(x, t);
+            if (self.api.type_of(init) != self.api.global_get_value_type(gv)) gv = self.retype_global(g, gv, self.api.type_of(init));
+            self.api.set_initializer(gv, init);
+        }
         if (!g.is_export and !self.opts.all_external) self.api.set_linkage(gv, .internal);
         if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
         debug.global(self, g, gv);
+    }
+
+    fn retype_global(self: *Emitter, g: *hir.Global, old: *llvm.Value, t: *llvm.Type) *llvm.Value {
+        const api = self.api;
+        const ng = api.add_global(self.m, t, "");
+        api.set_global_constant(ng, if (g.is_mut) 0 else 1);
+        api.set_alignment(ng, api.get_alignment(old));
+        if (g.is_threadlocal) api.set_thread_local(ng, 1);
+        api.replace_all_uses_with(old, ng);
+        api.delete_global(old);
+        api.set_value_name2(ng, g.symbol.ptr, g.symbol.len);
+        self.globals.put(self.a, g, ng).!;
+        return ng;
+    }
+
+    // 含联合的常量：变体的载荷类型各不一样，没法用联合的 LLVM 类型造常量，就按 DataLayout 的偏移拼成 packed 的结构体
+    // （大小和每个字节的位置都和类型一样；全局变量的对齐另外设）
+    pub fn laid_out(self: *Emitter, x: *hir.Expr, t: *Type) *llvm.Value {
+        if (!contains_union(t) or x.data == .undef) return self.constant(x, t);
+        const api = self.api;
+        var parts: List(?*llvm.Value) = .{};
+        defer parts.deinit(self.a);
+        var at: u64 = 0;
+        switch (t.data) {
+            .union_ => |ut| {
+                const u = x.data.union_init;
+                const tag = ut.tag.?;
+                self.put_part(&parts, &at, 0, self.mem_int(tag, tag.data.enum_.members.items[u.variant].value));
+                if (u.payload) |p| self.put_part(&parts, &at, api.offset_of_element(self.dl, self.union_type(t), 1), self.laid_out(p, ut.variants.items[u.variant].payload));
+            },
+            .optional => |o| {
+                if (x.data == .opt_wrap) {
+                    self.put_part(&parts, &at, 0, self.laid_out(x.data.opt_wrap, o));
+                    self.put_part(&parts, &at, api.offset_of_element(self.dl, self.mem_type(t), 1), api.const_int(self.int_t(8), 1, 0));
+                }
+            },
+            .struct_ => |st| {
+                const lt = self.struct_type(t);
+                for (x.data.struct_init, 0..) |f, i| self.put_part(&parts, &at, api.offset_of_element(self.dl, lt, self.field_slot(t, i)), self.laid_out(f, st.fields.items[i].ty));
+            },
+            else => {
+                const a = t.data.array;
+                for (x.data.array_init, 0..) |el, i| self.put_part(&parts, &at, i * self.size_of(a.elem), self.laid_out(el, a.elem));
+            },
+        }
+        const size = self.size_of(t);
+        if (size > at) parts.push(self.a, api.const_null(api.array_type2(self.int_t(8), size - at))).!;
+        return api.const_struct_in_context(self.ctx, parts.items.ptr, parts.items.len as u32, 1);
+    }
+
+    // 在 off 处放 c：前面空着的补 0 字节
+    fn put_part(self: *Emitter, parts: *List(?*llvm.Value), at: *u64, off: u64, part: *llvm.Value) void {
+        if (off > at.*) parts.push(self.a, self.api.const_null(self.api.array_type2(self.int_t(8), off - at.*))).!;
+        parts.push(self.a, part).!;
+        at.* = off + self.api.store_size_of_type(self.dl, self.api.type_of(part));
+    }
+
+    // 浮点运算标 fast（@float_mode(.fast) 的函数、循环里）
+    pub fn fp(self: *Emitter, inst: *llvm.Value) *llvm.Value {
+        if (self.fast and self.api.can_value_use_fast_math_flags(inst) != 0) self.api.set_fast_math_flags(inst, fast_math_all);
+        return inst;
+    }
+
+    // @target(.{ … }) 的分派（syntax.md 第 6.2 节）：第一次调时按写的先后挑第一个这台机器支持的版本（#cpu_supports，都不支持用默认的）、
+    // 存进 <符号>.impl，之后直接跳过去；参数原样转（musttail，签名和各版本一样）。两个线程同时第一次调各挑各的，挑出来的是同一个
+    fn dispatch(self: *Emitter, f: *hir.Function) void {
+        const api = self.api;
+        const info = self.declare(f).*;
+        const p = self.ptr_t();
+        const slot = api.add_global(self.m, p, self.z(fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").!));
+        api.set_initializer(slot, self.null_ptr());
+        api.set_linkage(slot, .internal);
+        self.func = info.func;
+        const entry = self.new_block("entry");
+        const pick = self.new_block("pick");
+        const go = self.new_block("go");
+        self.at_end(entry);
+        debug.no_location(self);
+        const cur = api.build_load2(self.b, p, slot, "");
+        api.set_alignment(cur, 8);
+        api.set_ordering(cur, .monotonic);
+        self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
+        self.at_end(pick);
+        const vs = f.versions.items;
+        var chosen = self.declare(vs[vs.len - 1]).func; // 默认的
+        var i = vs.len - 1;
+        while (i > 0) { // 从后往前套：写在前面的先查
+            i -= 1;
+            var ok: ?*llvm.Value = null;
+            for (f.version_checks[i]) |x| {
+                const c1 = intrinsics.cpu_supports(self, x);
+                ok = if (ok) |o| api.build_and(self.b, o, c1, "") else c1;
+            }
+            chosen = api.build_select(self.b, ok orelse self.bool_const(true), self.declare(vs[i]).func, chosen, "");
+        }
+        const st = api.build_store(self.b, chosen, slot);
+        api.set_alignment(st, 8);
+        api.set_ordering(st, .monotonic);
+        self.br(go);
+        self.at_end(go);
+        const pick_fn = self.phi(p, &.{ cur, chosen }, &.{ entry, pick });
+        var args: List(?*llvm.Value) = .{};
+        defer args.deinit(self.a);
+        for (0..api.count_params(info.func)) |k| args.push(self.a, api.get_param(info.func, k as u32)).!;
+        const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
+        api.set_tail_call_kind(call, .must_tail);
+        if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b) else _ = api.build_ret(self.b, call);
+        self.func = null;
     }
 
     // ------------------------------------------------------------ 栈槽、读写
@@ -696,6 +808,16 @@ pub const Emitter = struct {
         self.api.set_alignment(slot, self.align_of(t));
         if (here) |bb| self.api.position_builder_at_end(self.b, bb);
         if (loc != null) self.api.set_current_debug_location2(self.b, loc);
+        return slot;
+    }
+
+    // 按 LLVM 类型开的栈槽（#hash 的宽整数这些）
+    pub fn new_slot_of(self: *Emitter, t: *llvm.Type, name: []const u8) *llvm.Value {
+        const here = self.api.get_insert_block(self.b);
+        self.api.position_builder_before(self.b, self.alloca_point.?);
+        const slot = self.api.build_alloca(self.b, t, self.z(name));
+        self.api.set_alignment(slot, self.api.abi_alignment_of_type(self.dl, t));
+        if (here) |bb| self.api.position_builder_at_end(self.b, bb);
         return slot;
     }
 
@@ -1050,7 +1172,7 @@ pub const Emitter = struct {
         if (f.cold) self.fn_attr(func, "cold");
         if (f.hot) self.fn_attr(func, "hot");
         if (f.section.len != 0) self.api.set_section(func, self.z(f.section));
-        if (f.target_features.len != 0) self.todo("@target 的特性");
+        if (f.target_features.len != 0) self.str_attr(func, "target-features", f.target_features); // @target("avx512f")：已经是 +avx512f 的样子
         self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()).! }).!;
         return self.fns.get_ptr(f).?;
     }
@@ -1068,6 +1190,7 @@ pub const Emitter = struct {
         debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
         if (is_coro) coro.begin(self, f); // coro.id / 分配帧 / coro.begin，句柄写进返回值（参数存进栈槽在这之后）
+        self.fast = f.fast_math orelse false;
         // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for (f.params, 0..) |p, i| {
             const k = info.first[i];
@@ -1119,6 +1242,7 @@ pub const Emitter = struct {
 pub const RtFn = struct { func: *llvm.Value, ty: *llvm.Type };
 
 const attribute_function_index: u32 = ~(0 as u32); // LLVMAttributeFunctionIndex
+const fast_math_all: u32 = 0x7F; // LLVMFastMathAll（C 头文件里是没有名字的枚举，生成器不收）
 
 fn less_name(x: *const []const u8, y: *const []const u8) bool {
     return mem.less(x.*, y.*);
@@ -2091,4 +2215,49 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
     try #expect(ir.index_of("call void @bs_rt_init(i32 %0, ptr %1)") != null);
     try #expect(ir.index_of("@bs_report_error(i16 zeroext") != null);
     try #expect(ir.index_of("@bs.error_names") != null);
+}
+
+@serial
+test "生成：@target 的分派、循环的属性、含联合的常量、#hash" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "misc",
+        \\const Shape = union(enum) { dot, square: i32, rect: struct { w: i32, h: i32 } };
+        \\
+        \\const shapes = [_]Shape{ .{ .square = 3 }, .dot, .{ .rect = .{ .w = 2, .h = 5 } } };
+        \\var picked: ?Shape = .{ .square = 4 };
+        \\
+        \\@target(.{ "avx512f", "avx2" })
+        \\fn scale(x: i32) i32 {
+        \\    return x * 3;
+        \\}
+        \\
+        \\fn area(s: Shape) i32 {
+        \\    return switch (s) {
+        \\        .dot => 0,
+        \\        .square => |n| n * n,
+        \\        .rect => |r| r.w * r.h,
+        \\    };
+        \\}
+        \\
+        \\pub fn misc(k: i32) i64 {
+        \\    var t: i64 = scale(k); // 分派挑哪个版本结果都一样
+        \\    @unroll(4)
+        \\    for (shapes) |sh| t += area(sh) * 10;
+        \\    if (picked) |p| t += area(p) * 1000;
+        \\    const h1 = #hash(k as u64);
+        \\    const h2 = #hash(k as u64);
+        \\    const h3 = #hash((k + 1) as u64);
+        \\    if (h1 == h2 and h1 != h3 and #hash("abc") == #hash("abc")) t += 100000;
+        \\    return t;
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(7) == 21 + (9 + 0 + 10) * 10 + 16 * 1000 + 100000);
+    const ir = j.ir.?;
+    try #expect(ir.index_of("misc.scale.impl") != null); // 分派存挑出来的版本的地方
+    try #expect(ir.index_of("llvm.loop.unroll.count") != null);
 }

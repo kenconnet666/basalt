@@ -27,15 +27,16 @@ jobs:
   linux-x64:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
-    env:
-      BASALT_TOOLCHAIN_DIR: /mnt/basalt-toolchain # LLVM 的官方包解开十来 GB：放在空间大的 /mnt
     steps:
       - uses: actions/checkout@v4
+      # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置（~/.local/share/basalt/toolchain，CMakePresets.json 的 Linux 预设写死了它）链过去
       - name: 腾出磁盘、准备工具链目录
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo mkdir -p "$BASALT_TOOLCHAIN_DIR"
-          sudo chown "$USER" "$BASALT_TOOLCHAIN_DIR"
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
           df -h / /mnt
       - name: 装构建要的工具
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd

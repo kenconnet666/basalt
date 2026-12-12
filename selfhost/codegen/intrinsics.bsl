@@ -221,7 +221,7 @@ fn signed_int(t: *Type) bool {
 
 // 一个参数、按参数类型重载的 LLVM 内建
 fn unary(e: *Emitter, name: []const u8, a: *llvm.Value) Val {
-    return .{ .a = e.call_intrinsic(name, &.{e.api.type_of(a)}, &.{a}) };
+    return .{ .a = e.fp(e.call_intrinsic(name, &.{e.api.type_of(a)}, &.{a})) };
 }
 
 // ?T 的值：成对的就是（值, 有没有）；放在内存里的写进一格临时的（值写第 0 个字段、有没有写第 1 个）

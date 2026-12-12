@@ -156,7 +156,12 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
 }
 
 fn while_stmt(e: *Emitter, w: *hir.While) void {
-    if (w.float_mode != 0 or w.unroll != 0 or w.vectorize >= 0 or w.independent) e.todo("循环的属性（@unroll / @vectorize / @float_mode）");
+    // @float_mode 写在循环上：只管这个循环里的浮点运算（出来以后照函数的）
+    const outer_fast = e.fast;
+    defer e.fast = outer_fast;
+    if (w.float_mode != 0) e.fast = w.float_mode == 1;
+    // @vectorize(.independent) 的访问组要 distinct 的元数据节点，llvm-c 造不出来：归 C++ 的薄层（只是给优化器的提示，没有也对）
+    const md = loop_md(e, w);
     const cond = e.new_block(if (w.once) "block" else "while.cond");
     const body = e.new_block("while.body");
     const cont = if (w.cont != null) e.new_block("while.cont") else cond;
@@ -167,14 +172,67 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     e.at_end(body);
     e.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = e.scopes.items.len }).!;
     if (w.body) |b| stmt_scoped(e, b);
-    if (!e.terminated()) e.br(if (w.once) end else cont);
+    if (!e.terminated()) {
+        const back = e.api.build_br(e.b, if (w.once) end else cont);
+        if (md != null and w.cont == null and !w.once) set_loop(e, back, md.?); // 回到开头的那条边
+    }
     if (w.cont) |cs| {
         e.at_end(cont);
         stmt_scoped(e, cs);
-        if (!e.terminated()) e.br(cond);
+        if (!e.terminated()) {
+            const back = e.api.build_br(e.b, cond);
+            if (md) |x| set_loop(e, back, x);
+        }
     }
     _ = e.loops.pop();
     e.at_end(end);
+}
+
+fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
+    const kind = "llvm.loop";
+    e.api.set_metadata(br, e.api.get_md_kind_id_in_context(e.ctx, kind.ptr, kind.len as u32), e.api.metadata_as_value(e.ctx, md));
+}
+
+// 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空。第 0 个操作数指回自己（先放一个临时的，造好再换）
+fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
+    if (w.unroll == 0 and w.vectorize < 0) return null;
+    const api = e.api;
+    var ops: [5]?*llvm.Metadata = undefined;
+    var n: usize = 1;
+    if (w.unroll == -1) {
+        ops[n] = md_pair(e, "llvm.loop.unroll.full", null);
+        n += 1;
+    } else if (w.unroll == 1) {
+        ops[n] = md_pair(e, "llvm.loop.unroll.disable", null);
+        n += 1;
+    } else if (w.unroll > 1) {
+        ops[n] = md_pair(e, "llvm.loop.unroll.count", e.i32_const(w.unroll as u32));
+        n += 1;
+    }
+    if (w.vectorize == 0) {
+        ops[n] = md_pair(e, "llvm.loop.vectorize.width", e.i32_const(1));
+        ops[n + 1] = md_pair(e, "llvm.loop.interleave.count", e.i32_const(1));
+        n += 2;
+    } else if (w.vectorize == 1) {
+        ops[n] = md_pair(e, "llvm.loop.vectorize.enable", e.bool_const(true));
+        n += 1;
+        if (w.vector_width != 0) {
+            ops[n] = md_pair(e, "llvm.loop.vectorize.width", e.i32_const(w.vector_width));
+            n += 1;
+        }
+    }
+    const tmp = api.temporary_md_node(e.ctx, null, 0);
+    ops[0] = tmp;
+    const md = api.md_node_in_context2(e.ctx, &ops, n);
+    api.metadata_replace_all_uses_with(tmp, md);
+    return md;
+}
+
+// !{!"名字"} 或 !{!"名字", 值}
+fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
+    var ops = [_]?*llvm.Metadata{ e.api.md_string_in_context2(e.ctx, name.ptr, name.len), null };
+    if (v) |x| ops[1] = e.api.value_as_metadata(x);
+    return e.api.md_node_in_context2(e.ctx, &ops, if (v != null) 2 else 1);
 }
 
 // break / continue：跑掉循环里面登记的 defer 再跳；贴进来的 inline fn 出错跳出（path 不是 ok）时 errdefer 也跑
