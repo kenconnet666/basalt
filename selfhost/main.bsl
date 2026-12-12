@@ -349,6 +349,11 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             return workspace.run(a, what, file, ms, rest, opts);
         }
     }
+    {
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
+    }
     if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
     const r = build.build(a, file, opts);
     if (!r.ok) return 1;

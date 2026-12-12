@@ -40,6 +40,7 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     const root = "tests/cases";
+    build.add_toolchain_to_path(al); // 用例的程序找得到 llvm-symbolizer（消毒器的报告翻成 .bsl 的行）
     var files: List([]const u8) = .{};
     defer files.deinit(al);
     collect_cases(al, root, &files);

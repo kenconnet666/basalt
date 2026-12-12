@@ -789,6 +789,25 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     return 0;
 }
 
+// 跑编出来的程序以前（同 C++ 版的 add_toolchain_to_path）：编译器的 C 接口库在旁边时设 BASALT_LIB（selfhost 的外壳、它的测试按它找）；
+// 工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；接在末尾，不遮住用户自己的同名工具）
+pub fn add_toolchain_to_path(al: mem.Allocator) void {
+    const exe = (process.exe_path(al) catch null) orelse "";
+    const lib = fmt.alloc_print(al, $"{load.dir_of(exe)}{if (builtin.os == .windows) "basalt.dll" else "libbasalt.so"}").!;
+    if (toolchain.exists(lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
+    const tc = find_toolchain(al) orelse return;
+    var bin = load.dir_of(tc.clang);
+    if (bin.len > 1) bin = bin[0 .. bin.len - 1]; // 去掉末尾的 /
+    const sep: []const u8 = if (builtin.os == .windows) ";" else ":";
+    const cur = (process.env_var(al, "PATH") catch null) orelse "";
+    var it = cur.split(sep);
+    while (it.next()) |part| {
+        if (toolchain.normalize(al, part) == toolchain.normalize(al, bin)) return; // 已经在里面
+    }
+    const next = if (cur.len == 0) bin else fmt.alloc_print(al, $"{cur}{sep}{bin}").!;
+    process.set_env("PATH", next) catch {};
+}
+
 // 工具链：先按 BASALT_LIB（编译器的库）所在的地方找，再按这个程序所在的地方找
 pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
     return toolchain.find(al, toolchain.compiler_dir(al) orelse dir_of_exe(al));
