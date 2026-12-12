@@ -915,6 +915,17 @@ static void geo_demo(void) {
 
 - 切片的类型按元素生成一次（`bs_slice_geo_Vec2`），基本类型的运行时里都有。
 - `[]const u8` 的 `==` 比内容：`a == b` → `bs_str_eq(a, b)`。
+- **内建类型上的方法**（第十五批，用户 2026-12-11 定）：`s.trim()`、`line.split(",")`、`xs.contains(x)`、`xs.sort()` 就是调 std 里的函数，
+  接收者当第一个实参——`std.core.str` 的 `trim(s)`、`std.core.slice` 的 `contains(xs, x)`；等价的 C 是一次普通的调用。方法只来自 std 固定的
+  两个模块（用户不能往里加）：字节的切片（`[]u8`、`[]const u8`、字符串字面量）先找 `str` 再找 `slice`，别的切片找 `slice`；数组（变量这样的位置）
+  和指向数组的指针当成整个数组的切片（`xs.sort()` 原地排 `[5]i32`）。同名时 `str` 的优先（`s.contains("ab")` 找一段，找一个字节写
+  `s.index_of_byte('a')`：字符字面量是没定类型的整数，不靠它分）。它们由 `std.core` 的 index.bsl 转出：程序 import 了任何一个 `std.core` 的模块就在（一个都没有时报 S012 并提示 import `std.core.str`，同插值字符串要 `std.core.fmt`；
+  自己定的：不为它们每个程序都多读一串模块——读 `text/str.bsl` 连带各层的 index.bsl，会把 Unicode 的表、容器都读进来）。
+  `str`：`trim` / `trim_start` / `trim_end` / `trim_chars`、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
+  `index_of_byte` / `last_index_of` / `contains` / `count`、`split`（迭代器）/ `lines` / `split_once`、要分配的 `to_lower_ascii` / `to_upper_ascii` /
+  `replace` / `repeat`（收分配器），`str.join(a, sep, parts)`；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、`reverse` / `fill` /
+  `swap`、`min` / `max` / `sum`、`sort`（原地、不稳定、不分配：快排 + 太深时换堆排序，最坏 n log n）/ `sort_by(less)` / `sort_stable(a, less)`（归并，要缓冲）、
+  `is_sorted` / `binary_search`。
 - 原样字符串 `r"C:\dir\n.txt"`：不认转义，等价的 C 里把反斜杠写成转义：`BS_STR("C:\\dir\\n.txt")`。
 - 多行字符串（Zig 的写法）：每行 `\\` 开头、不认转义，行之间是 `\n`，最后一行后面没有：
 

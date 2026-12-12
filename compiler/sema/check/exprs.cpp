@@ -677,6 +677,56 @@ hir::Expr *Checker::slice(const SliceExpr *n) {
     return with_pre(pre, P.make<hir::SliceOf>(result, n->span, base, lo, hi));
 }
 
+// str.trim(s)、slice.contains(xs, x)：内建类型的方法的模块里、第一个参数是切片的函数写成方法（S114，syntax.md 第 24 节的写法总表）：
+// s.trim()、xs.contains(x)；改法把第一个实参挪到前面（不是后缀写法的加括号），别的实参照原样
+void Checker::method_form_style(const Symbol &s, const Call *n) {
+    if (s.owner == kNoUnit || n->args.empty() || n->trailing) return;
+    StringRef mod = W.units[s.owner].prefix;
+    if (mod != "std.core.text.str" && mod != "std.core.collections.slice") return;
+    auto *fd = dyn_cast_or_null<FnDecl>(s.decl);
+    if (!fd || fd->params.empty() || !isa<SliceTypeExpr>(fd->params[0].type)) return;
+    const Node *recv = n->args[0];
+    NK k = recv->kind;
+    bool postfix = k == NK::ident || k == NK::field || k == NK::call || k == NK::index || k == NK::slice || k == NK::unwrap || k == NK::deref ||
+                   k == NK::string_lit;
+    std::string r = source_text(recv->span);
+    if (!postfix) r = "(" + r + ")";
+    std::string call = source_text(n->span);
+    std::string rest;
+    if (n->args.size() > 1 && StringRef(call).ends_with(")")) rest = source_text(Span{n->span.file, n->args[1]->span.begin, n->span.end - 1});
+    std::string text = r + "." + fd->name.str() + "(" + rest + ")";
+    if (Diag *d = style(n->span, "'" + fd->name.str() + "' is a method of its first argument: write '" + text + "'"))
+        d->fixes.push_back({"write as a method", {{n->span, text}}});
+}
+
+// 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是（nullptr）
+hir::Expr *Checker::builtin_receiver(hir::Expr *base, Span at) {
+    Type *t = base->type;
+    if (isa<SliceType>(t)) return base;
+    if (auto *p = dyn_cast<PointerType>(t); p && !p->many)
+        if (auto *a = dyn_cast<ArrayType>(p->elem)) return coerce(base, T.slice(a->elem, p->is_const));
+    if (auto *a = dyn_cast<ArrayType>(t); a && is_place(base)) {
+        hir::Expr *ptr = addr_of(base, at);
+        return coerce(ptr, T.slice(a->elem, cast<PointerType>(ptr->type)->is_const));
+    }
+    return nullptr;
+}
+
+// 内建类型的方法（syntax.md 第 8 节，用户 2026-12-11 定：s.trim()、xs.contains(x)；方法只来自 std 固定的模块，用户不能加）：
+// 字节的切片先找 std.core.str（按字符串的意思：contains 找一段）、再找 std.core.slice，别的切片找 std.core.slice；要是 pub 的函数
+Symbol *Checker::builtin_method(const Type *recv, StringRef name) {
+    auto *sl = dyn_cast<SliceType>(recv);
+    if (!sl) return nullptr;
+    auto *it = dyn_cast<IntType>(sl->elem);
+    bool bytes = it && it->bits == 8 && !it->is_signed;
+    for (StringRef mod : {StringRef("std.core.text.str"), StringRef("std.core.collections.slice")}) {
+        if (!bytes && mod == "std.core.text.str") continue;
+        Symbol *s = std_decl(mod, name);
+        if (s && s->kind == Symbol::Kind::fn && s->is_pub) return s;
+    }
+    return nullptr;
+}
+
 hir::Expr *Checker::call(const Call *n, Type *expected) {
     // List(u8){}：类型构造器后面的空 {} 是空的字面量（语法上和空的尾随块一样）
     if (auto *tl = dyn_cast_or_null<Lambda>(n->trailing); tl && tl->params.empty() && isa<Block>(tl->body) && cast<Block>(tl->body)->stmts.empty())
@@ -744,6 +794,7 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
                 D.error("S011", callee->span, "this is not a function, so it can't be called");
                 return error_expr(n->span);
             }
+            method_form_style(*s, n);
             if (s->generic) return generic_call(*s, n, {});
             fn = s->fn;
         } else if (Type *t = as_type_name(f->base)) {
@@ -777,13 +828,24 @@ hir::Expr *Checker::call(const Call *n, Type *expected) {
             if ((fn = method_of(st, f->name))) {
             } else if (const FnDecl *gf = generic_method(st, f->name)) return generic_method_call(st, gf, n, base, f->base->span);
             else fn = default_for(recv_t, f->name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
+            if (!fn && !st) // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
+                if (hir::Expr *recv = builtin_receiver(base, f->base->span))
+                    if (Symbol *s = builtin_method(recv->type, f->name)) {
+                        if (s->generic) return generic_call(*s, n, {recv});
+                        fn = s->fn;
+                        if (!fn || !fn->type || fn->type->params.empty()) return error_expr(n->span);
+                        args.push_back(coerce(recv, fn->type->params[0]));
+                        goto have_fn;
+                    }
             if (!fn) {
                 if (auto *sst = dyn_cast_or_null<StructType>(st); sst && has_member(sst, f->name)) { // self.on_tick(n)：字段里的 Fn / *fn
                     int i = sst->field_index(f->name);
                     hir::Expr *b = isa<PointerType>(bt) ? (hir::Expr *)P.make<hir::Deref>(sst, base->span, base) : base;
                     return call_value(P.make<hir::FieldRef>(sst->fields[(size_t)i].type, f->span, b, (unsigned)i), n);
                 }
-                D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'");
+                // 切片上的方法来自 std（std.core.str、std.core.slice）：程序一个 std.core 的模块都没 import 时它们不在
+                bool no_std = isa<SliceType>(bt) && !std_decl("std.core.collections.slice", "contains");
+                D.error("S012", f->name_span, type_name(bt) + " has no method '" + f->name + "'" + (no_std ? " (methods on slices and strings come from std: import std.core.str)" : ""));
                 return error_expr(n->span);
             }
             if (f->name == "deinit" || fn->releases) // x.deinit()（常在 defer 里）、@releases 的方法（t.join()）：S106 不管它了

@@ -51,7 +51,7 @@ int bs_report_error(bs_err e, const char *const *names);
 
 // ---------------------------------------------------------------- basalt test / bench / fuzz（build.md 第 3 节）
 
-// 生成的 main 把测试表交给 bs_test_main（basalt 写的运行器，在 std.core.diag.testing）；它按线程调 bs_test_call 跑一个，
+// 生成的 main 把测试表交给 bs_test_main（basalt 写的运行器，在 std.core.diag.runner）；它按线程调 bs_test_call 跑一个，
 // 测试里 panic 时跳回来，这个测试算失败、别的照跑
 typedef struct BsTest {
     const char *name;

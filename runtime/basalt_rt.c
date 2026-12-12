@@ -1107,7 +1107,7 @@ int bs_report_error(bs_err e, const char *const *names) {
 }
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
-// 运行器用 basalt 写在 std.core.diag.testing（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
+// 运行器用 basalt 写在 std.core.diag.runner（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
 // 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）。名字筛选基准测试还在用
 
 static void bs_trace_reset(void) {

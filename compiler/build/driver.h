@@ -61,7 +61,7 @@ struct Frontend {
     std::vector<Package> packages; // [0] 是入口所在的包，后面是它（递归）的依赖
     std::vector<unsigned> unit_package; // units[i] 属于哪个包
     bool tests = false;   // 测试构建：查 test / bench 块（CheckOptions::tests），读进根包的全部文件
-    bool test_runner = false; // 编测试程序：std 的测试运行器（std.core.diag.testing，导出 bs_test_main）读进来，测试的文件不一定 import 它
+    bool test_runner = false; // 编测试程序：std 的测试运行器（std.core.diag.runner，导出 bs_test_main）读进来，测试的文件不一定 import 它
     bool release = false; // release 档（CheckOptions::release，builtin.mode）
     Sanitizer sanitize = Sanitizer::none; // builtin.sanitize
     bool profile = false;                 // builtin.profile

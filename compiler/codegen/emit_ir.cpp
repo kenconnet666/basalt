@@ -1177,7 +1177,7 @@ private:
     }
 
     // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、
-    // 模糊测试块的函数、语料文件夹、@slow / @serial 的位）交给 bs_test_main（std.core.diag.testing 里 basalt 写的运行器：筛选、
+    // 模糊测试块的函数、语料文件夹、@slow / @serial 的位）交给 bs_test_main（std.core.diag.runner 里 basalt 写的运行器：筛选、
     // 几个线程并行跑、按先后打结果）/ bs_bench_main（运行时里）
     void test_main() {
         if (o_.entry == Entry::fuzz) return fuzz_main();

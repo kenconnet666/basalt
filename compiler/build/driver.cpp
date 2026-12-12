@@ -96,8 +96,8 @@ public:
         }
         if (fe_.test_runner && fe_.std_package >= 0) {
             const Package &sp = fe_.packages[(size_t)fe_.std_package];
-            if (module(path_join(path_join(sp.source, "diag"), "testing.bsl"), Span{}, (unsigned)fe_.std_package) == kNoUnit) {
-                report(diag) << "can't read std's test runner (std.core.diag.testing): " << read_error_;
+            if (module(path_join(path_join(sp.source, "diag"), "runner.bsl"), Span{}, (unsigned)fe_.std_package) == kNoUnit) {
+                report(diag) << "can't read std's test runner (std.core.diag.runner): " << read_error_;
                 return false;
             }
         }

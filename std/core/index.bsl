@@ -5,6 +5,7 @@
 pub import .io;
 pub import .fmt;
 pub import .collections.sort;
+pub import .collections.slice;
 pub import .mem;
 pub import .collections;
 pub import .collections.{List, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap};
@@ -18,6 +19,7 @@ pub import .simd;
 pub import .diag.log;
 pub import .c;
 pub import .text;
+pub import .text.str;
 pub import .text.regex;
 pub import .text.base64;
 pub import .concurrent.atomic;

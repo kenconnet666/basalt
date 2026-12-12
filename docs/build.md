@@ -154,7 +154,7 @@ bench "解析一万个数" {
   （工作区里同时跑几个成员时 `basalt test` 按分到的线程数转过去），有调试器挂着时一个个在主线程上跑（断点、单步）。每个测试的输出
   （`io.print`、`#expect` 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打，几个同时跑也不交错；panic 只算那个测试失败；
   测试分配器每个测试一份（测试里起的线程拿的 `testing.allocator()` 也算在这个测试上）。改全局状态的（环境变量、当前目录、固定的
-  文件名或端口）写 `@serial`，等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.core.diag.testing` 导出的 `bs_test_main`，
+  文件名或端口）写 `@serial`，等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.core.diag.runner` 导出的 `bs_test_main`，
   测试构建自动读进来）；运行时（`basalt_rt.c`）只留在一个线程上跑一个测试并接住 panic（`bs_test_call`）、按线程攒输出（`bs_capture_*`）、
   按测试分开的调试分配器。用例 `run/test_parallel`。
   工作区（`basalt test` / `check` 在带 `basalt.workspace.jsonc` 的目录）：每个成员起一个子进程同时跑，输出攒好按成员的先后打，

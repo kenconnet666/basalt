@@ -1,0 +1,309 @@
+//*
+切片和数组的操作（std.md 第 5 节）：std 给内建类型挂的方法（用户 2026-12-11 定）——xs.contains(x)、xs.sort()、xs.reverse()，
+函数就是这里的（第一个参数是接收者）；数组（变量这样的位置）也能直接调，当成整个数组的切片。字节的切片先找 std.core.str
+（按字符串的意思：s.contains("ab") 找一段）。方法只来自 std 固定的模块，用户不能往里加。
+
+    if (ids.contains(id)) …
+    xs.sort();                                   // 原地、不稳定、不分配（快排，递归太深时换堆排序：最坏也是 n log n）；元素要能 <
+    xs.sort_by(by_age);                          // fn by_age(x: *const Person, y: *const Person) bool
+    try people.sort_stable(a, by_age);           // 稳定的要一块缓冲（归并），写分配器
+    const i = sorted.binary_search(x) orelse …;  // 排好的里找；有几个相等的给其中一个
+*//
+
+import std.core.mem;
+import std.core.collections.sort as merge; // 稳定的排序（归并）；和这里的 sort 同名
+
+pub fn contains(xs: []const $T, x: T) bool {
+    return index_of(xs, x) != null;
+}
+
+pub fn index_of(xs: []const $T, x: T) ?usize {
+    for (xs, 0..) |y, i| {
+        if (y == x) return i;
+    }
+    return null;
+}
+
+pub fn last_index_of(xs: []const $T, x: T) ?usize {
+    var i = xs.len;
+    while (i > 0) {
+        i -= 1;
+        if (xs[i] == x) return i;
+    }
+    return null;
+}
+
+pub fn count(xs: []const $T, x: T) usize {
+    var n: usize = 0;
+    for (xs) |y| {
+        if (y == x) n += 1;
+    }
+    return n;
+}
+
+// 一样长、每个元素 ==
+pub fn eql(xs: []const $T, ys: []const T) bool {
+    if (xs.len != ys.len) return false;
+    for (xs, ys) |x, y| {
+        if (x != y) return false;
+    }
+    return true;
+}
+
+pub fn reverse(xs: []$T) void {
+    if (xs.len < 2) return;
+    var i: usize = 0;
+    var j = xs.len - 1;
+    while (i < j) {
+        swap(xs, i, j);
+        i += 1;
+        j -= 1;
+    }
+}
+
+pub fn fill(xs: []$T, v: T) void {
+    for (xs) |*x| x.* = v;
+}
+
+pub fn swap(xs: []$T, i: usize, j: usize) void {
+    const t = xs[i];
+    xs[i] = xs[j];
+    xs[j] = t;
+}
+
+// 最小、最大的（空的给 null；浮点按 <，有 NaN 时结果看它在哪）
+pub fn min(xs: []const $T) ?T {
+    if (xs.len == 0) return null;
+    var m = xs[0];
+    for (xs[1..]) |x| {
+        if (x < m) m = x;
+    }
+    return m;
+}
+
+pub fn max(xs: []const $T) ?T {
+    if (xs.len == 0) return null;
+    var m = xs[0];
+    for (xs[1..]) |x| {
+        if (m < x) m = x;
+    }
+    return m;
+}
+
+// 加起来（空的是 0；整数溢出同 +）
+pub fn sum(xs: []const $T) T {
+    var s: T = 0;
+    for (xs) |x| s += x;
+    return s;
+}
+
+pub fn is_sorted(xs: []const $T) bool {
+    for (1..xs.len) |i| {
+        if (xs[i] < xs[i - 1]) return false;
+    }
+    return true;
+}
+
+// 排好的（按 <）里找 x 的下标；有几个相等的给其中一个，没有给 null
+pub fn binary_search(xs: []const $T, x: T) ?usize {
+    var lo: usize = 0;
+    var hi = xs.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (xs[mid] < x) lo = mid + 1 else if (x < xs[mid]) hi = mid else return mid;
+    }
+    return null;
+}
+
+// 原地排好（按 <；不稳定、不分配）
+pub fn sort(xs: []$T) void {
+    quick(T, Natural(T), xs, .{}, depth_limit(xs.len));
+}
+
+// 原地排好（按 less；不稳定、不分配）
+pub fn sort_by(xs: []$T, less: *fn (*const T, *const T) bool) void {
+    quick(T, ByFn(T), xs, .{ .f = less }, depth_limit(xs.len));
+}
+
+// 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
+pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bool) mem.Error!void {
+    return merge.sort_by(a, xs, less);
+}
+
+// ---------------------------------------------------------------- 排序的实现
+// 快排（三数取中选轴，元素多时九数取中）、小段插入排序；递归超过 2·log₂n 层换堆排序（introsort，最坏 n log n）。
+// 比较是类型参数：按 < 的和按函数的各生成一份，内联得进去
+
+const Natural(T: type) = struct {
+    fn less(self: Self, x: *const T, y: *const T) bool {
+        _ = self;
+        return x.* < y.*;
+    }
+};
+
+const ByFn(T: type) = struct {
+    f: *fn (*const T, *const T) bool,
+
+    fn less(self: Self, x: *const T, y: *const T) bool {
+        return self.f(x, y);
+    }
+};
+
+fn depth_limit(n: usize) u32 {
+    var d: u32 = 0;
+    var m = n;
+    while (m > 1) : (m >>= 1) d += 2;
+    return d;
+}
+
+fn insertion(T: type, C: type, xs: []T, c: C) void {
+    for (1..xs.len) |i| {
+        const v = xs[i];
+        var j = i;
+        while (j > 0 and c.less(&v, &xs[j - 1])) : (j -= 1) xs[j] = xs[j - 1];
+        xs[j] = v;
+    }
+}
+
+// 三个下标里按值居中的那个
+fn median3(T: type, C: type, xs: []T, c: C, a: usize, b: usize, d: usize) usize {
+    if (c.less(&xs[a], &xs[b])) {
+        if (c.less(&xs[b], &xs[d])) return b;
+        return if (c.less(&xs[a], &xs[d])) d else a;
+    }
+    if (c.less(&xs[a], &xs[d])) return a;
+    return if (c.less(&xs[b], &xs[d])) d else b;
+}
+
+fn quick(T: type, C: type, xs0: []T, c: C, depth0: u32) void {
+    var xs = xs0;
+    var depth = depth0;
+    while (xs.len > 24) {
+        if (depth == 0) {
+            heap(T, C, xs, c);
+            return;
+        }
+        depth -= 1;
+        const n = xs.len;
+        var p = median3(T, C, xs, c, 0, n / 2, n - 1);
+        if (n > 128) { // 九数取中：三组各取中，再取中
+            const s = n / 8;
+            p = median3(T, C, xs, c, median3(T, C, xs, c, 0, s, 2 * s), median3(T, C, xs, c, n / 2 - s, n / 2, n / 2 + s), median3(T, C, xs, c, n - 1 - 2 * s, n - 1 - s, n - 1));
+        }
+        swap(xs, 0, p);
+        // 按轴分成 [< 轴] 轴 [>= 轴]
+        var i: usize = 1;
+        var j = n - 1;
+        while (true) {
+            while (i <= j and c.less(&xs[i], &xs[0])) i += 1;
+            while (i <= j and !c.less(&xs[j], &xs[0])) j -= 1;
+            if (i > j) break;
+            swap(xs, i, j);
+            i += 1;
+            j -= 1;
+        }
+        swap(xs, 0, j);
+        // 小的一边递归、大的一边接着循环：栈深最多 log₂n
+        const left = xs[0..j];
+        const right = xs[j + 1 ..];
+        if (left.len < right.len) {
+            quick(T, C, left, c, depth);
+            xs = right;
+        } else {
+            quick(T, C, right, c, depth);
+            xs = left;
+        }
+    }
+    insertion(T, C, xs, c);
+}
+
+fn heap(T: type, C: type, xs: []T, c: C) void {
+    const n = xs.len;
+    var i = n / 2;
+    while (i > 0) {
+        i -= 1;
+        sift(T, C, xs, c, i, n);
+    }
+    var end = n;
+    while (end > 1) {
+        end -= 1;
+        swap(xs, 0, end);
+        sift(T, C, xs, c, 0, end);
+    }
+}
+
+fn sift(T: type, C: type, xs: []T, c: C, root0: usize, n: usize) void {
+    var root = root0;
+    while (true) {
+        var child = 2 * root + 1;
+        if (child >= n) return;
+        if (child + 1 < n and c.less(&xs[child], &xs[child + 1])) child += 1;
+        if (!c.less(&xs[root], &xs[child])) return;
+        swap(xs, root, child);
+        root = child;
+    }
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.diag.testing;
+
+fn by_desc(x: *const i32, y: *const i32) bool {
+    return x.* > y.*;
+}
+
+test "找、数、比" {
+    const xs = [_]u32{ 3, 1, 4, 1, 5 };
+    const same = [_]u32{ 3, 1, 4, 1, 5 };
+    const shorter = [_]u32{ 3, 1 };
+    try #expect(contains(&xs, 4) and !contains(&xs, 9));
+    try #expect(index_of(&xs, 1).? == 1 and last_index_of(&xs, 1).? == 3);
+    try #expect(count(&xs, 1) == 2);
+    try #expect(eql(&xs, &same) and !eql(&xs, &shorter));
+    try #expect(min(&xs).? == 1 and max(&xs).? == 5 and sum(&xs) == 14);
+    const empty: []const u32 = &.{};
+    try #expect(min(empty) == null);
+}
+
+test "原地改：反过来、填、排好" {
+    var xs = [_]i32{ 5, -2, 9, 0, 3 };
+    const reversed = [_]i32{ 3, 0, 9, -2, 5 };
+    const ascending = [_]i32{ -2, 0, 3, 5, 9 };
+    const descending = [_]i32{ 9, 5, 3, 0, -2 };
+    reverse(&xs);
+    try #expect(eql(&xs, &reversed));
+    sort(&xs);
+    try #expect(eql(&xs, &ascending) and is_sorted(&xs));
+    try #expect(binary_search(&xs, 5).? == 3 and binary_search(&xs, 4) == null);
+    sort_by(&xs, by_desc);
+    try #expect(eql(&xs, &descending));
+    fill(&xs, 7);
+    try #expect(count(&xs, 7) == 5);
+}
+
+test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {
+    const a = testing.allocator();
+    const n: usize = 5000;
+    const xs = try mem.alloc(a, u64, n);
+    defer mem.free(a, xs);
+    var seed: u64 = 12345;
+    for (xs) |*x| {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        x.* = seed >> 40;
+    }
+    sort(xs);
+    try #expect(is_sorted(xs));
+    fill(xs, 4);
+    sort(xs);
+    try #expect(is_sorted(xs));
+    for (xs, 0..) |*x, i| x.* = i;
+    sort(xs);
+    try #expect(is_sorted(xs));
+    reverse(xs);
+    sort(xs);
+    try #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1);
+    // 递归的深度上限是 0：直接堆排序
+    reverse(xs);
+    heap(u64, Natural(u64), xs, .{});
+    try #expect(is_sorted(xs));
+}
