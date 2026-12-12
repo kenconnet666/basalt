@@ -12,6 +12,13 @@ import .types;
 
 // ---------------------------------------------------------------- 调用：函数、方法（经值的自动取地址）、参数的默认值
 
+// 调用查不下去（找不到函数、模块没读进来）：实参不查了，但里面用到的变量照样算用过（不连带报“没用过”）
+fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
+    for (c.args) |x| mark_used_in(b, x);
+    if (c.trailing) |t| mark_used_in(b, t);
+    return error_expr(b, n.span);
+}
+
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // 写在值的位置上的 List(u8)、schema.Object(F, T)：类型构造器造出的类型当值；List(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
@@ -40,7 +47,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 if (type_fn_call(b, n, c, name, true)) |e| return e; // 类型里带 self 的方法：在它的方法里直接写名字（参数全写）
                 if (b.tt().builtin(name) != null) return todo(b, n.span); // 内建的类型转换这些
                 rep(b, "S001", c.callee.span, $"unknown function '{name}'");
-                return error_expr(b, n.span);
+                return call_failed(b, n, c);
             };
             if (s.kind == .global) {
                 resolve(b.x.c, s);
@@ -53,12 +60,12 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (s.kind != .fn_) return todo(b, n.span);
             resolve(b.x.c, s);
             if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
-            const func = s.func orelse return error_expr(b, n.span);
+            const func = s.func orelse return call_failed(b, n, c);
             return call_direct(b, n, func, null, c);
         },
         .field => |f| {
             if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
-                const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return error_expr(b, n.span);
+                const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return call_failed(b, n, c);
                 if (s.kind == .type) {
                     rep(b, "S011", c.callee.span, $"'{f.name}' is a type; initialize it with '{n_text(b, f.base.span)}.{f.name}{{ … }}'");
                     return error_expr(b, n.span);

@@ -549,7 +549,10 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     }
     const wrap = op == .add_wrap or op == .sub_wrap or op == .mul_wrap;
     if (wrap and x.ty.data == .untyped_int and hint != null and hint.?.is_int()) x = coerce(b, x, hint.?);
-    if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
+    if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) {
+        mark_used_in(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
+        return error_expr(b, n.span);
+    }
     var y = check(b, bin.rhs, if (x.ty.is_untyped()) hint else x.ty);
     if (y.ty.data == .vector) return vector_binary(b, op, x, y, n.span, bin.op_span); // 2.0 * v
     if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v

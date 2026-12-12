@@ -24,6 +24,7 @@ import .codegen.target;
 import .codegen.toolchain;
 import std.core.thread;
 import std.core.hash;
+import std.core.time;
 import .cinterop.cheader;
 import .sema.hir;
 
@@ -110,6 +111,7 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     const cache = Cache{ .dir = fmt.alloc_print(al, $"{opts.out_dir}/cache/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
     make_dirs(al, cache.dir);
     if (!compile_all(a, api, &w, opts, obj_dir, cache, &objs, al)) return .{ .ok = false };
+    prune_cache(al, cache.dir);
 
     // 运行时、包里的 C / C++、链接
     const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt").!;
@@ -234,7 +236,10 @@ fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm:
         return null;
     }
     const cached = fmt.alloc_print(al, $"{cache.dir}/{cache_key(al, api, m, cache.salt)}.o").!;
-    if (!opts.emit_llvm and toolchain.exists(cached)) return cached;
+    if (!opts.emit_llvm and toolchain.exists(cached)) {
+        io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
+        return cached;
+    }
     target.optimize(api, m, tm, opts.release, false) catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
@@ -250,6 +255,26 @@ fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm:
         return null;
     };
     return cached;
+}
+
+// 清理缓存（同 C++ 用的 LLVM pruneCache 的默认策略）：最多二十分钟清一次（目录里的 prune.stamp 记着上次），
+// 删掉一个星期没用到的（用到时 touch 过）
+fn prune_cache(al: mem.Allocator, dir: []const u8) void {
+    var fs = io.blocking();
+    const stamp = fmt.alloc_print(al, $"{dir}/prune.stamp").!;
+    const now = time.DateTime.now_utc().to_unix() * 1000000000; // 和文件的修改时间一样是 Unix 时间（纳秒）
+    if (fs.stat(stamp)) |st| {
+        if (now - st.modified_ns < 20 * 60 * 1000000000) return;
+    } else |_| {}
+    io.write_file(fs, stamp, "") catch return;
+    const week: i64 = 7 * 24 * 3600 * 1000000000;
+    const entries = fs.read_dir(al, dir) catch return;
+    for (entries) |e| {
+        if (e.is_dir or !e.name.ends_with(".o")) continue;
+        const path = fmt.alloc_print(al, $"{dir}/{e.name}").!;
+        const st = fs.stat(path) catch continue;
+        if (now - st.modified_ns > week) fs.delete(path) catch {};
+    }
 }
 
 // 模块的键：没优化的 IR 的 bitcode 和 salt 的 BLAKE3，取前 16 个字节写成十六进制
@@ -504,7 +529,6 @@ fn is_absolute(p: []const u8) bool {
 // ---------------------------------------------------------------- run/ 的用例（同 C++ 的 compiler/build/cases.cpp 的 run/ 那部分）
 
 import std.core.testing;
-import std.core.time;
 
 // 一个用例的期望：// #output: …（可以几行）、// #exit: N、// #release（release 档也跑）、// #test（按测试构建编）、// #args: a b
 const Spec = struct {

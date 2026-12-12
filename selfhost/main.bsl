@@ -36,9 +36,9 @@ fn serve() u8 {
         cases.dump_check(a, args.list[2]) catch return 1;
         return 0;
     }
-    if ((what == "build" or what == "run") and args.list.len >= 3) return build_cmd(a, what == "run", args.list[2..]);
+    if ((what == "build" or what == "run" or what == "test") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] | run <file.bsl> [--release]]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -138,10 +138,29 @@ const Cursor = struct {
 };
 
 // build / run：编出来打出产物的路径；run 接着跑它、退出码照它的
-fn build_cmd(a: mem.Allocator, run: bool, rest: []const []const u8) u8 {
-    var opts = build.Options{};
-    for (rest[1..]) |x| {
-        if (x == "--release") opts.release = true else if (x == "--test") opts.tests = true else if (x == "--emit-llvm") opts.emit_llvm = true else if (x.starts_with("--jobs=")) opts.jobs = fmt.parse_int(u32, x[7..], 10) catch 0 else {
+// build / run / test <file.bsl> [选项] [-- 给程序的参数 / 测试名字里的一段…]：test 是测试构建、跑测试运行器（--slow 交给它）
+fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
+    var opts = build.Options{ .tests = what == "test" };
+    var pass: List([]const u8) = .{};
+    defer pass.deinit(a);
+    var i: usize = 1;
+    while (i < rest.len) : (i += 1) {
+        const x = rest[i];
+        if (x == "--") {
+            pass.append_slice(a, rest[i + 1 ..]).!;
+            break;
+        }
+        if (x == "--release") {
+            opts.release = true;
+        } else if (x == "--test" and what == "build") {
+            opts.tests = true;
+        } else if (x == "--slow" and what == "test") {
+            pass.push(a, x).!;
+        } else if (x == "--emit-llvm") {
+            opts.emit_llvm = true;
+        } else if (x.starts_with("--jobs=")) {
+            opts.jobs = fmt.parse_int(u32, x[7..], 10) catch 0;
+        } else {
             log.err($"unknown option {x}");
             return 2;
         }
@@ -149,11 +168,15 @@ fn build_cmd(a: mem.Allocator, run: bool, rest: []const []const u8) u8 {
     const r = build.build(a, rest[0], opts);
     if (!r.ok) return 1;
     defer mem.free(a, r.exe);
-    if (!run) {
+    if (what == "build") {
         io.println(r.exe);
         return 0;
     }
-    var child = process.spawn(io.blocking(), .{ .argv = &.{r.exe} }) catch {
+    var argv: List([]const u8) = .{};
+    defer argv.deinit(a);
+    argv.push(a, r.exe).!;
+    argv.append_slice(a, pass.items).!;
+    var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
         log.err($"can't run {r.exe}");
         return 1;
     };
