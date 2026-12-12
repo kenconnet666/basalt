@@ -7,6 +7,7 @@
 *//
 
 pub import .crc32.{crc32, crc32_update, adler32, adler32_update};
+pub import .xxhash.{Xxh64, xxh64};
 pub import .blake3.{Blake3, blake3};
 
 extern fn bs_rapidhash(p: [*]const u8, n: usize, seed: u64) u64;

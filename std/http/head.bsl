@@ -19,7 +19,7 @@ pub const Header = struct {
 };
 
 // 正文的压缩（Content-Encoding）
-pub const Encoding = enum { identity, gzip, deflate, other };
+pub const Encoding = enum { identity, gzip, deflate, zstd, other };
 
 // 出错的原因（Server 回给对面的状态码按它挑）
 pub const Error = error{
@@ -33,7 +33,7 @@ pub const Error = error{
     bad_chunk, // 分块的长度、结尾写错了
     truncated, // 头或者正文没完连接就断了
     body_too_large, // read_all 的上限
-    bad_encoding, // gzip / deflate 的正文解不开
+    bad_encoding, // gzip / deflate / zstd 的正文解不开
     bad_url,
     unsupported_scheme, // 不是 http / https
     websocket_handshake, // 对面不肯升级成 WebSocket、Sec-WebSocket-Accept 不对
@@ -212,6 +212,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
         } else if (text.eql_ignore_case_ascii(name, "content-encoding")) {
             head.encoding = if (text.eql_ignore_case_ascii(value, "gzip") or text.eql_ignore_case_ascii(value, "x-gzip")) .gzip
                 else if (text.eql_ignore_case_ascii(value, "deflate")) .deflate
+                else if (text.eql_ignore_case_ascii(value, "zstd")) .zstd
                 else if (text.eql_ignore_case_ascii(value, "identity")) .identity
                 else .other;
         }

@@ -1,5 +1,5 @@
 //*
-HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头；正文边读边给（自己是 io.Reader），gzip / deflate 的自动解开（std.compress）。
+HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头；正文边读边给（自己是 io.Reader），gzip / deflate / zstd 的自动解开（std.compress）。
 跟着 301 / 302 / 303 / 307 / 308 走（303、以及 301 / 302 的 POST 之后改成不带正文的 GET，同浏览器和 curl），最多 max_redirects 次。
 
     var c = http.Client{ .io = io.blocking(), .a = a };
@@ -10,7 +10,7 @@ HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头�
     if (resp.head.status != 200) …
     const n = try resp.reader().read(&buf);
 
-https 的经 std.tls（TLS 1.3，系统的根证书）。现在一个请求一个连接（发 Connection: close，读到对面关为止也能分帧）；连接复用还没做。
+https 的经 std.tls（TLS 1.3，系统的根证书）。Client 给了 pool 就复用连接（keep-alive），不给是一个请求一个连接（发 Connection: close）。
 *//
 
 import std.core.io;
@@ -86,7 +86,7 @@ pub const FetchOptions = struct {
     method: Method = .get,
     headers: []const Header = &.{}, // 别的头（Host、Content-Length、Connection 这里会写）
     body: ?[]const u8 = null,
-    decompress: bool = true, // 发 Accept-Encoding: gzip, deflate，回来的自动解开
+    decompress: bool = true, // 发 Accept-Encoding: gzip, deflate, zstd，回来的自动解开
     max_redirects: u8 = 5,
     max_head: usize = 16 * 1024,
     tls_diagnostics: ?*tls.Diagnostics = null, // HTTPS 握手失败（tls_failed）时具体的原因
@@ -258,7 +258,7 @@ pub const Client = struct {
         } else {
             // 有池时连接留着（HTTP/1.1 默认就是），没有时说关
             w.write(if (resp.pool != null) "\r\n" else "\r\nConnection: close\r\n") catch return error.bad_url;
-            if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate\r\n") catch return error.bad_url;
+            if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate, zstd\r\n") catch return error.bad_url;
         }
         if (body) |b| w.print($"Content-Length: {b.len}\r\n") catch return error.bad_url;
         const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
@@ -281,8 +281,15 @@ pub const Client = struct {
             else if (resp.head.content_length != null) .length
             else .until_close;
         resp.body = BodyReader.init(&resp.input, framing, resp.head.content_length orelse 0);
-        if (opts.decompress and framing != .none and (resp.head.encoding == .gzip or resp.head.encoding == .deflate)) {
-            resp.decomp = compress.Decompressor.init(self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib) catch return error.out_of_memory;
+        if (opts.decompress and framing != .none) {
+            switch (resp.head.encoding) {
+                .gzip, .deflate => {
+                    const d = compress.Decompressor.init(self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib) catch return error.out_of_memory;
+                    resp.decomp = .{ .deflate = d };
+                },
+                .zstd => resp.decomp = .{ .zstd = compress.zstd.Decompressor.init(self.a, resp.body.reader()) },
+                else => {},
+            }
         }
     }
 };
@@ -381,13 +388,33 @@ fn resolve(buf: *[2048]u8, base: Url, loc: []const u8) Error![]const u8 {
     return w.written();
 }
 
+// 解开压缩的正文（Content-Encoding）
+const Decoder = union(enum) {
+    deflate: compress.Decompressor, // gzip、deflate（zlib 的容器）
+    zstd: compress.zstd.Decompressor,
+
+    fn reader(self: *Decoder) io.Reader {
+        return switch (self.*) {
+            .deflate => |*d| d.reader(),
+            .zstd => |*d| d.reader(),
+        };
+    }
+
+    fn deinit(self: *Decoder) void {
+        switch (self.*) {
+            .deflate => |*d| d.deinit(),
+            .zstd => |*d| d.deinit(),
+        }
+    }
+};
+
 pub const Response = struct {
     a: mem.Allocator,
     head: Head = .{},
     conn: io.Stream(io.TcpStream),
     input: Input,
     body: BodyReader,
-    decomp: ?compress.Decompressor = null,
+    decomp: ?Decoder = null,
     tls: ?tls.Conn = null, // HTTPS 的：连接上的读写都经它
     pool: ?*Pool = null, // 用完了放回这里（对面说了 keep-alive、正文读完了）
     stale: bool = false,
@@ -396,7 +423,7 @@ pub const Response = struct {
     host_buf: [256]u8 = undefined,
     host_len: usize = 0,
 
-    // 正文（gzip / deflate 的已经解开）
+    // 正文（gzip / deflate / zstd 的已经解开）
     pub fn reader(self: *Response) io.Reader {
         if (self.decomp) |*d| return d.reader();
         return self.body.reader();
@@ -405,7 +432,7 @@ pub const Response = struct {
     // 正文整个读进来（超过 limit 是 body_too_large）
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) Error![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit);
-        const d = &self.decomp.?;
+        const d = self.decomp.?.reader();
         var list: List(u8) = .{};
         errdefer list.deinit(a);
         while (true) {
@@ -476,6 +503,9 @@ fn test_server(l: io.TcpListener) void {
     }
 }
 
+// "zstd body, zstd body, zstd body" 用 libzstd 3 级压的（std.compress 只有 zstd 的解压）
+const hello_zst = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x1f, 0x8d, 0x00, 0x00, 0x58, 0x7a, 0x73, 0x74, 0x64, 0x20, 0x62, 0x6f, 0x64, 0x79, 0x2c, 0x20, 0x01, 0x00, 0xa6, 0x8b, 0x17 };
+
 fn route(a: mem.Allocator, req: *Request) !void {
     const t = req.head.target;
     if (t == "/hello") return req.respond(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
@@ -484,6 +514,7 @@ fn route(a: mem.Allocator, req: *Request) !void {
         defer mem.free(a, z);
         return req.respond(200, &.{.{ .name = "Content-Encoding", .value = "gzip" }}, z);
     }
+    if (t == "/zstd") return req.respond(200, &.{.{ .name = "Content-Encoding", .value = "zstd" }}, &hello_zst);
     if (t == "/echo") {
         const b = try req.read_all(a, 1 << 20);
         defer mem.free(a, b);
@@ -509,7 +540,7 @@ fn route(a: mem.Allocator, req: *Request) !void {
     return req.respond(404, &.{}, "");
 }
 
-test "http 客户端：经本机的 TCP 连自己的服务器——取正文、gzip 自动解开、POST 回显、跟着重定向走、分块、404、重定向转圈报错" {
+test "http 客户端：经本机的 TCP 连自己的服务器——取正文、gzip / zstd 自动解开、POST 回显、跟着重定向走、分块、404、重定向转圈报错" {
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
@@ -530,6 +561,9 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     const unzipped = try c.get(try fmt.buf_print(&ub, $"http://localhost:{port}/gzip"), 1024);
     defer mem.free(a, unzipped);
     try #expect(unzipped == "zipped body, zipped body, zipped body");
+    const unzstd = try c.get(try fmt.buf_print(&ub, $"http://localhost:{port}/zstd"), 1024);
+    defer mem.free(a, unzstd);
+    try #expect(unzstd == "zstd body, zstd body, zstd body");
     const echo = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/echo"), .{ .method = .post, .body = "posted data" });
     defer echo.deinit();
     try #expect(echo.head.status == 200);

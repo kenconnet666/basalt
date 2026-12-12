@@ -1,5 +1,6 @@
-"""生成 std/compress/testdata/ 的解压用例：同样的几段数据用 zlib 按不同的级别、策略、容器压缩，
-打出每个文件解出来应有的长度和 CRC32（贴进 std/compress/inflate.bsl 的测试）。数据是确定的（固定的种子），重跑结果一样。
+"""生成 std/compress/testdata/ 的解压用例：同样的几段数据用 zlib 按不同的级别、策略、容器压缩（贴进 std/compress/inflate.bsl 的测试），
+用 libzstd（Python 3.14 起的 compression.zstd）按不同的级别、窗口、流式、几个帧压（贴进 std/compress/zstd.bsl 的测试），
+打出每个文件解出来应有的长度和 CRC32。数据是确定的（固定的种子），重跑结果一样（libzstd 换了版本压出来的字节可能变，解出来的不变）。
 
     python tools/compress_fixtures.py
 """
@@ -9,6 +10,7 @@ import os
 import random
 import struct
 import zlib
+from compression import zstd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'std', 'compress', 'testdata')
@@ -43,6 +45,37 @@ def gzip_with_fields(data):
     return head + raw(data) + struct.pack('<II', zlib.crc32(data), len(data) & 0xffffffff)
 
 
+def zst(data, level=3, checksum=False, window_log=0, content_size=True):
+    opts = {zstd.CompressionParameter.compression_level: level,
+            zstd.CompressionParameter.checksum_flag: checksum,
+            zstd.CompressionParameter.content_size_flag: content_size}
+    if window_log:
+        opts[zstd.CompressionParameter.window_log] = window_log
+    return zstd.compress(data, options=opts)
+
+
+def zst_stream(data, pieces):
+    """流式压、每段后面 flush 一块：帧头没有内容长度，块的边界在段的边界上"""
+    c = zstd.ZstdCompressor(level=3)
+    out = b''
+    step = (len(data) + pieces - 1) // pieces
+    for i in range(0, len(data), step):
+        out += c.compress(data[i:i + step]) + c.flush(zstd.ZstdCompressor.FLUSH_BLOCK)
+    return out + c.flush()
+
+
+def write_cases(cases, ext_note):
+    total = 0
+    for name, (packed, plain) in cases.items():
+        with open(os.path.join(OUT, name), 'wb') as f:
+            f.write(packed)
+        total += len(packed)
+        container = {'raw': '.raw', 'zlib': '.zlib', 'gz': '.gzip'}.get(name.rsplit('.', 1)[1])
+        field = f', .container = {container}' if container else ''
+        print(f'    .{{ .data = #embed_file("testdata/{name}"){field}, .len = {len(plain)}, .crc = 0x{zlib.crc32(plain):08x} }},')
+    print(f'// {ext_note}: {len(cases)} files, {total} bytes')
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     t = text(24000, 1)
@@ -63,13 +96,24 @@ def main():
         'fields.gz': (gzip_with_fields(runs), runs),
         'two_members.gz': (gzip.compress(t[:5000], mtime=0) + gzip.compress(runs, mtime=0), t[:5000] + runs),
     }
-    total = 0
-    for name, (packed, plain) in cases.items():
-        with open(os.path.join(OUT, name), 'wb') as f:
-            f.write(packed)
-        total += len(packed)
-        print(f'    .{{ .file = "{name}", .len = {len(plain)}, .crc = 0x{zlib.crc32(plain):08x} }},')
-    print(f'// {len(cases)} files, {total} bytes')
+    write_cases(cases, 'deflate')
+    big = text(140000, 3)  # 过 128 KiB：两个压缩块，第二块复用霍夫曼树和序列的表
+    period = bytes(range(256)) + t[:444]  # 700 字节一圈：1 KiB 的窗口里能往回找到
+    window = period * 300
+    skippable = struct.pack('<II', 0x184D2A5E, 3) + b'pad'
+    zcases = {
+        'text_l1.zst': (zst(t, 1), t),
+        'text_l19.zst': (zst(t, 19, checksum=True), t),
+        'text_fast.zst': (zst(t, -5), t),
+        'noise.zst': (zst(noise, 3, checksum=True), noise),
+        'runs.zst': (zst(runs, 3), runs),
+        'empty.zst': (zst(b''), b''),
+        'two_frames.zst': (zst(t[:5000], 3, checksum=True) + skippable + zst(runs, 1), t[:5000] + runs),
+        'stream.zst': (zst_stream(t, 5), t),
+        'big.zst': (zst(big, 19, checksum=True), big),
+        'window_1k.zst': (zst(window, 3, checksum=True, window_log=10), window),
+    }
+    write_cases(zcases, 'zstd')
 
 
 if __name__ == '__main__':

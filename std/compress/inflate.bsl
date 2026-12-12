@@ -15,6 +15,7 @@ import std.core.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List};
+import .lz.{copy_match};
 import .format.{Container, Error, window_len, max_match, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens, gzip_fhcrc, gzip_fextra, gzip_fname, gzip_fcomment};
 
 // 表项（u32）：
@@ -696,28 +697,6 @@ pub const Decompressor = struct {
         self.bitsleft -= n;
     }
 };
-
-// 往回 dist 拷 len 个字节到 out[wpos..]；距离够远时按 16 / 8 字节一拷（会多写最多 15 个字节，窗口留了余量）。
-// 匹配大多很短：第一块不判断直接拷，后面的循环不展开（展开了算趟数、收尾的分支比拷的还多）
-fn copy_match(out: [*]u8, wpos: usize, dist: usize, len: usize) void {
-    const dst = out + wpos;
-    const src = out + (wpos - dist);
-    if (dist >= 16) {
-        #store(dst, #load(#Vector(16, u8), src));
-        var k: usize = 16;
-        @unroll(1) while (k < len) : (k += 16) #store(dst + k, #load(#Vector(16, u8), src + k));
-    } else if (dist >= 8) {
-        #store(dst, #load(#Vector(8, u8), src));
-        var k: usize = 8;
-        @unroll(1) while (k < len) : (k += 8) #store(dst + k, #load(#Vector(8, u8), src + k));
-    } else if (dist == 1) {
-        const v = #splat(#Vector(16, u8), src[0]);
-        var k: usize = 0;
-        @unroll(1) while (k < len) : (k += 16) #store(dst + k, v);
-    } else {
-        @vectorize(false) @unroll(1) for (0..len) |k| dst[k] = src[k];
-    }
-}
 
 // 一次解完：data 整个是压缩的流，结果从 a 分配
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) Error![]u8 {
