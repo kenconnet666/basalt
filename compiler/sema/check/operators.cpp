@@ -690,28 +690,34 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
     return P.make<hir::Binary>(a->type, n->span, *op, a, b);
 }
 
-// &.{ … } 落到切片上：元素是常量时做成常量数组再切（生成时是一个私有的常量全局）；可改的切片只接空的（不能写常量）
+// &.{ … } 落到切片上（syntax.md 第 2.1 节）：元素都是常量、要的是 []const T 时做成常量数组再切（生成时是一个私有的常量全局）；
+// 别的（有运行时的值、要可改的 []T）在函数的栈上放一个数组再切，同在这句前面写 `var t = [N]T{ … };` 再 `&t`
+// （用户 2026-12-11 定；栈槽在整个函数里都在，存起来带出函数的由 S031 管）
 hir::Expr *Checker::slice_literal(const AnonInit *ai, SliceType *st, Span at) {
     hir::Expr *arr = init(T.array(st->elem, ai->items.size()), ai->items, ai->span);
     if (arr->type->kind == TK::error) return arr;
-    // 元素是常量算出来的（&.{ -n, n * 2 }）：先算了，也是常量；要调函数的写 comptime 或者先放进数组（同全局变量的初值：
-    // 编译时跑函数要看得出来）
+    if (ai->items.empty()) return P.make<hir::ConstSlice>(st, at, arr);
+    // 元素是常量算出来的（&.{ -n, n * 2 }）：先算了，也是常量（要调函数的不在编译时跑：编译时跑函数要写 comptime，看得出来）
     if (!is_constant(arr) && !calls_function(arr))
         if (hir::Expr *folded = fold(arr, ai->span); folded && is_constant(folded)) arr = folded;
-    if (!is_constant(arr)) {
-        D.error("S016", ai->span, calls_function(arr) ? "'&.{ … }' as a slice needs constant elements: to run a function when compiling write 'comptime f(…)', or store the array in a variable and slice it"
-                                                         : "'&.{ … }' as a slice needs constant elements; store the array in a variable and slice it");
+    if (is_constant(arr) && st->is_const) return P.make<hir::ConstSlice>(st, at, arr);
+    if (!cur_fn_) {
+        D.error("S016", ai->span, calls_function(arr) ? "a global's '&.{ … }' needs constant elements: to run a function when compiling write 'comptime f(…)'"
+                                                         : "a global's '&.{ … }' needs constant elements");
         return error_expr(at);
     }
-    if (!st->is_const && !ai->items.empty()) {
-        D.error("S016", ai->span, "'&.{ … }' is constant, so it only becomes a []const " + type_name(st->elem) + " (or an empty " + type_name(st) + ")");
-        return error_expr(at);
-    }
-    return P.make<hir::ConstSlice>(st, at, arr);
+    auto *pre = P.make<hir::Block>(at);
+    hir::Local *elems = hidden_local("__elems", arr->type, ai->span, true);
+    pre->stmts.push_back(P.make<hir::VarStmt>(ai->span, elems, arr));
+    hir::Expr *ptr = P.make<hir::AddrOf>(T.pointer(arr->type, false), at, P.make<hir::LocalRef>(at, elems));
+    return P.make<hir::StmtExpr>(st, at, pre, coerce(ptr, st));
 }
 
 hir::Expr *Checker::unary(const Unary *n, Type *expected) {
     switch (n->op) {
+    case Tok::caret: // ^n 只在下标、切片的一头（bound）
+        D.error("S002", n->span, "'^n' counts from the end: it only goes in an index or a slice bound ('xs[^1]', 'xs[1..^1]')");
+        return error_expr(n->span);
     case Tok::amp: {
         if (auto *ai = dyn_cast<AnonInit>(n->operand)) {
             // &.{} / &.{ 1, 2 }：常量的切片；要的是 ?[]T、E![]T 时照里面的切片做（外面那层由调用方的 coerce 包上）

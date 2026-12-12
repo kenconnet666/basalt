@@ -1036,7 +1036,7 @@ json::Value semantic_tokens(const Analysis &a, const SourceFile &f) {
 
 // ---------------------------------------------------------------- 测试
 
-TEST("改名：类型、字段（解构的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改") {
+TEST("改名：类型、字段（解构和结构体字面量的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改") {
     llvm::SmallString<256> dir;
     CHECK(!llvm::sys::fs::createUniqueDirectory("basalt-rename", dir));
     std::string root = file_key(dir); // 真实路径（临时目录可能是 8.3 短名）：包里的文件按它读进来
@@ -1061,6 +1061,9 @@ TEST("改名：类型、字段（解构的简写拆开）、枚举成员、包�
                                      "pub fn len2(v: Vec2) f32 {\n"
                                      "    const .{ .x, .y = w } = v;\n"
                                      "    return x * x + w * w;\n"
+                                     "}\n"
+                                     "pub fn make(x: f32, y: f32) Vec2 {\n"
+                                     "    return .{ .x, .y };\n"
                                      "}\n");
     std::string main = put("main.bsl", "import .geo.{Vec2, Color};\n"
                                        "import .geo;\n"
@@ -1091,11 +1094,12 @@ TEST("改名：类型、字段（解构的简写拆开）、枚举成员、包�
             std::sort(out.begin(), out.end());
             return llvm::join(out, ", ");
         };
-        CHECK_EQ(edits(g, pos(g, "x: f32"), "px"), std::string("geo.bsl:13:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px"));
+        CHECK_EQ(edits(g, pos(g, "x: f32"), "px"), std::string("geo.bsl:13:px = x, geo.bsl:17:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px"));
         CHECK_EQ(edits(m, pos(m, "Vec2{"), "Point"),
-                 std::string("geo.bsl:12:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point"));
+                 std::string("geo.bsl:12:Point, geo.bsl:16:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point"));
         CHECK_EQ(edits(m, pos(m, "red;"), "crimson"), std::string("geo.bsl:10:crimson, main.bsl:7:crimson, main.bsl:9:crimson"));
         CHECK_EQ(edits(g, pos(g, "x * x"), "a"), std::string("geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a"));
+        CHECK_EQ(edits(g, pos(g, "x: f32, y: f32) Vec2"), "a"), std::string("geo.bsl:16:a, geo.bsl:17:x = a"));
         CHECK_EQ(edits(m, pos(m, "len2"), "length2"), std::string("geo.bsl:12:length2, main.bsl:8:length2"));
         CHECK(StringRef(edits(m, pos(m, "geo.len2"), "g")).starts_with("error: a module's name"));
     }

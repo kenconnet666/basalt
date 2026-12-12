@@ -834,6 +834,44 @@ std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable 
     return prog;
 }
 
+void Checker::dump_names(std::string &out) {
+    static const char *const kinds[] = {"type", "fn", "global", "builtin_module", "module", "alias", "ctor"};
+    for (Symbol *s : order_) {
+        StringRef name;
+        bool is_auto = false;
+        for (auto &e : syms_)
+            if (&e.second == s) name = e.first();
+        for (auto &e : auto_syms_)
+            if (&e.second == s) name = e.first(), is_auto = true;
+        out += "  " + name.str() + " " + kinds[(int)s->kind] + (s->is_pub ? " pub" : "") + (is_auto ? " auto" : "") + (s->is_import ? " import" : "") +
+               (s->generic ? " generic" : "") + (s->state == Symbol::State::done ? " done" : "") +
+               (s->unit != kNoUnit ? " unit=" + std::to_string(s->unit) : "") + (s->member.empty() ? "" : " member=" + s->member) + " " +
+               std::to_string(s->span.begin) + "-" + std::to_string(s->span.end) + "\n";
+    }
+    for (const Glob &g : globs_) out += "  glob " + (g.unit == kNoUnit ? std::string("-") : std::to_string(g.unit)) + (g.decl->is_pub ? " pub" : "") + "\n";
+    if (!ct_decls_.empty()) out += "  comptime " + std::to_string(ct_decls_.size()) + "\n";
+}
+
+std::string dump_collected(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags) {
+    auto prog = std::make_unique<hir::Program>();
+    World w{units, types, diags, *prog, {}, {}, CheckOptions{}, {}, {}, {}, {}, false, 0, {}, {}, {}, {}, {}, {}, {}};
+    for (unsigned i = 0; i < units.size(); i++) w.mods.push_back(std::make_unique<Checker>(w, i));
+    size_t mark = diags.count();
+    for (auto &m : w.mods) m->collect_names();
+    std::string out;
+    for (unsigned i = 0; i < w.mods.size(); i++) {
+        out += "unit " + std::to_string(i) + " " + units[i].prefix + "\n";
+        w.mods[i]->dump_names(out);
+    }
+    static const char *const sev[] = {"error", "warning", "note", "hint"};
+    for (size_t i = mark; i < diags.count(); i++) {
+        const Diag &d = diags.all()[i];
+        out += std::string("! ") + sev[(int)d.severity] + " " + d.code + " " + std::to_string(d.span.begin) + " " + std::to_string(d.span.end) + " " + d.message + "\n";
+        for (const Diag &n : d.notes) out += "  note " + std::to_string(n.span.begin) + " " + std::to_string(n.span.end) + " " + n.message + "\n";
+    }
+    return out;
+}
+
 std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags) {
     ModuleUnit u{root, prefix.str()};
     return check(llvm::ArrayRef<ModuleUnit>(u), types, diags);

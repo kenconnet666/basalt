@@ -115,6 +115,9 @@ llvm::ArrayRef<StringRef> builtin_names();
 // 出错时 diags 里有错误，返回的 Program 不完整，不能拿去生成。
 std::unique_ptr<hir::Program> check(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags, const CheckOptions &opts = {});
 
+// 只收名字（不解析、不查函数体），转储每个模块的符号表和这一步报的诊断（C 接口的 bs_names；selfhost/sema/module.bsl 拿它逐行对照）
+std::string dump_collected(llvm::ArrayRef<ModuleUnit> units, TypeTable &types, Diags &diags);
+
 // 只有一个文件的程序（单元测试用）
 std::unique_ptr<hir::Program> check(const Module &root, StringRef prefix, TypeTable &types, Diags &diags);
 

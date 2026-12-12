@@ -132,6 +132,8 @@ struct World {
 
 class Checker {
 public:
+    // 转储收完名字以后的符号表（dump_collected，用 basalt 写的检查器拿它对照）
+    void dump_names(std::string &out);
     Checker(World &w, unsigned unit)
         : W(w), unit_(unit), emit_unit_(unit), mod_(w.units[unit].ast), prefix_(w.units[unit].prefix), T(w.T), D(w.D), P(w.P) {}
     // 三步，每一步所有模块都做完再做下一步（check() 里）
@@ -615,6 +617,10 @@ private:
     hir::Expr *field_base(const Field *f);
     hir::Expr *if_expr(const If *n, Type *expected);
     hir::Expr *init(Type *t, llvm::ArrayRef<InitItem> items, Span span);
+    llvm::SmallVector<InitItem, 8> shorthand(llvm::ArrayRef<InitItem> items);
+    hir::Expr *untyped_constant(hir::Expr *e, Span at);
+    hir::Expr *bound(const Node *n, hir::Expr *&base, hir::Block *pre);
+    hir::Expr *global_ref(hir::Global *g, Span at);
 
     // ------------------------------------------------------------ 运算符：算术、比较、移位、as、in，和运算符重载（syntax.md 第 6 节）（check/operators.cpp）
 

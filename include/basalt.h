@@ -99,6 +99,10 @@ BASALT_API char *bs_docs(const char *text, size_t len);
    一行一个模块 "unit 下标 前缀 pkg=包 [index] [lazy] 路径"、它的每条 import "  import 起点 模块|- [声明]"、"  siblings …"、"  chain …"，
    最后一行一条诊断 "! 编号 起 止 说明"。用 basalt 写的装模块（selfhost/load.bsl）拿它逐行对照 */
 BASALT_API char *bs_units(const char *path);
+/* 装好 path 的程序以后只收名字：每个模块一行 "unit 下标 前缀"，它的符号按收的先后一行一个
+   "  名字 种类 [pub] [auto] [import] [generic] [done] [unit=…] [member=…] 起-止"、"  glob …"、"  comptime 个数"，
+   然后这一步报的诊断 "! 级别 编号 起 止 说明"、"  note 起 止 说明"。用 basalt 写的检查器（selfhost/sema/module.bsl）拿它对照 */
+BASALT_API char *bs_names(const char *path);
 
 BASALT_API void bs_free(char *p);
 

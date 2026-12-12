@@ -859,7 +859,7 @@ const Parser = struct {
     fn prefix(self: *Parser, flags: u32) *Node {
         const start = self.pos;
         switch (self.cur()) {
-            .minus, .minus_percent, .bang, .tilde, .amp => {
+            .minus, .minus_percent, .bang, .tilde, .amp, .caret => { // ^n：从末尾数（只在下标里，语义层查）
                 const op = self.cur();
                 _ = self.advance();
                 const e = self.prefix(flags);

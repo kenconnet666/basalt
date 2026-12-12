@@ -719,7 +719,7 @@ private:
     Node *prefix(u32 flags) {
         size_t start = pos_;
         switch (cur()) {
-        case Tok::minus: case Tok::minus_percent: case Tok::bang: case Tok::tilde: case Tok::amp: {
+        case Tok::minus: case Tok::minus_percent: case Tok::bang: case Tok::tilde: case Tok::amp: case Tok::caret: { // ^n：从末尾数（只在下标里，语义层查）
             Tok op = cur();
             advance();
             Node *e = prefix(flags);

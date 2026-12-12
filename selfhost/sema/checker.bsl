@@ -1,0 +1,206 @@
+//*
+检查器共用的部分（第十三批“自举”的 ③，照 C++ 版的 compiler/sema/check/checker.h 和 check.h）：整个程序的状态（`World`：
+装好的模块、类型表、诊断、`@allow` 管的范围）、每个模块一个的检查器（`Checker`：符号表、`import x.*`、顶层的 comptime 块和测试块）、
+符号、诊断和警告的种类。
+
+查的各步写在这个文件夹的别的文件里，都是收 `*Checker` 的函数（自己定的：basalt 的方法要写在类型的声明里，一个类型拆不到几个文件；
+C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹里各文件的函数，名字照 C++ 的方法名）。
+*//
+
+import std.core.mem;
+import std.core.collections.{List, HashMap};
+import ..load;
+import ..syntax.ast;
+import .types;
+
+pub const no_unit = load.no_unit;
+
+pub fn oom() noreturn {
+    #panic("out of memory");
+}
+
+// ---------------------------------------------------------------- 诊断
+
+pub const Severity = enum { error_, warning, note, hint };
+
+// 位置：哪个模块（一个模块一个文件，同 C++ 的 Span 里的文件）、字节范围
+pub const Span = struct {
+    unit: u32 = no_unit,
+    begin: u32 = 0,
+    end: u32 = 0,
+};
+
+pub const Note = struct {
+    span: Span,
+    message: []const u8,
+};
+
+pub const Diag = struct {
+    severity: Severity,
+    code: []const u8,
+    span: Span,
+    message: []const u8,
+    notes: List(Note) = .{},
+};
+
+// 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类，同 C++ 的 kWarningKinds / kWarningCodes
+pub const warning_kinds = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc" };
+
+const CodeKind = struct {
+    code: []const u8,
+    kind: u32,
+};
+
+const warning_codes = [_]CodeKind{
+    .{ .code = "S101", .kind = 0 }, .{ .code = "S102", .kind = 1 }, .{ .code = "S103", .kind = 2 }, .{ .code = "S104", .kind = 3 },
+    .{ .code = "S105", .kind = 4 }, .{ .code = "S106", .kind = 5 }, .{ .code = "S107", .kind = 6 }, .{ .code = "S108", .kind = 7 },
+    .{ .code = "S110", .kind = 5 }, .{ .code = "S111", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
+};
+
+// 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
+pub fn warning_kind(code_or_name: []const u8) ?u32 {
+    for (warning_kinds, 0..) |k, i| {
+        if (k == code_or_name) return i as u32;
+    }
+    for (warning_codes) |c| {
+        if (c.code == code_or_name) return c.kind;
+    }
+    return null;
+}
+
+// 编译器认的属性（同 C++ 的 attribute_names）
+pub const attribute_names = [_][]const u8{
+    "allow",  "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
+    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags",
+};
+
+// ---------------------------------------------------------------- 符号
+
+pub const SymbolKind = enum { type, fn_, global, builtin_module, module, alias, ctor };
+pub const SymbolState = enum { unresolved, resolving, done };
+
+// 模块里的一个名字（同 C++ 的 Symbol）：声明、import 绑的模块或别名、builtin
+pub const Symbol = struct {
+    name: []const u8,
+    kind: SymbolKind,
+    decl: ?*ast.Node = null,
+    is_pub: bool = false,
+    module: []const u8 = "", // builtin_module："builtin"
+    state: SymbolState = .unresolved,
+    unit: u32 = no_unit, // module / alias：哪个模块（找不到的是 no_unit，用到时不再报）
+    member: []const u8 = "", // alias：那个模块里的名字（import .geo.{Vec2}、import .geo.Vec2）
+    span: Span = .{}, // 名字写在哪（import 的那一项：S102 指到这里）
+    is_import: bool = false, // import 绑的名字（S102 查用到过没有）
+    used: bool = false,
+    generic: bool = false, // fn：泛型函数的模板（用到时按实参展开，自己不生成）
+    owner: u32 = no_unit, // 哪个模块的
+    is_auto: bool = false, // index.bsl 的 auto import 绑的（这个文件夹和子文件夹的文件不写 import 就有）
+};
+
+// import x.*
+pub const Glob = struct {
+    unit: u32,
+    decl: *ast.Import,
+    used: bool = false,
+};
+
+// @allow(.种类) 管的范围（声明连同上面的属性和文档注释）和种类的位
+pub const Allow = struct {
+    begin: u32,
+    end: u32,
+    kinds: u32,
+};
+
+pub const Options = struct {
+    tests: bool = false, // 测试构建：test 块、test const / test fn 才有
+    test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
+};
+
+// ---------------------------------------------------------------- 检查器
+
+// 一个模块的检查器（同 C++ 的 Checker）
+pub const Checker = struct {
+    w: *World,
+    unit: u32,
+    symbols: List(Symbol) = .{}, // 收的先后（同 C++ 的 order_）
+    syms: HashMap([]const u8, u32) = .{}, // 这个模块的声明和 import → symbols 的下标
+    auto_syms: HashMap([]const u8, u32) = .{}, // index.bsl 的 auto import → symbols 的下标
+    globs: List(Glob) = .{},
+    ct_decls: List(*ast.Node) = .{}, // 顶层的 comptime { … }
+    test_decls: List(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
+    quiet_warnings: bool = false,
+
+    pub fn src(self: *const Checker) *load.Unit {
+        return &self.w.prog.units.items[self.unit];
+    }
+
+    pub fn al(self: *const Checker) mem.Allocator {
+        return self.w.a;
+    }
+
+    // 这个模块里的位置
+    pub fn at(self: *const Checker, s: ast.Span) Span {
+        return .{ .unit = self.unit, .begin = s.begin, .end = s.end };
+    }
+
+    pub fn err(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
+        self.w.add(.error_, code, span, message);
+    }
+
+    // 警告：@allow 管着的、正在安静地查的不报
+    pub fn warn(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
+        if (self.quiet_warnings or self.w.allowed(code, span)) return;
+        self.w.add(.warning, code, span, message);
+    }
+
+    // 给刚报的那条加一条附注
+    pub fn note(self: *Checker, span: Span, message: []const u8) void {
+        self.w.note(span, message);
+    }
+
+    // 报 S005：还不支持的写法
+    pub fn unsupported(self: *Checker, span: Span, message: []const u8) void {
+        self.err("S005", span, message);
+    }
+};
+
+// 整个程序（同 C++ 的 World）：都从 a 分配（调用方给 Arena，检查完一起放）
+pub const World = struct {
+    a: mem.Allocator,
+    prog: *load.Program,
+    types: *types.TypeTable,
+    opts: Options = .{},
+    diags: List(Diag) = .{},
+    allows: []List(Allow) = &.{}, // 每个模块（文件）的
+    mods: []Checker = &.{},
+
+    // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
+    pub fn setup(self: *World) void {
+        const n = self.prog.units.items.len;
+        self.allows = mem.alloc(self.a, List(Allow), n) catch oom();
+        self.mods = mem.alloc(self.a, Checker, n) catch oom();
+        for (0..n) |i| {
+            self.allows[i] = .{};
+            self.mods[i] = .{ .w = self, .unit = i as u32 };
+        }
+    }
+
+    pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
+        self.diags.push(self.a, .{ .severity = severity, .code = code, .span = span, .message = message }) catch oom();
+    }
+
+    pub fn note(self: *World, span: Span, message: []const u8) void {
+        if (self.diags.items.len == 0) return;
+        self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span = span, .message = message }) catch oom();
+    }
+
+    // 这条警告在不在哪个 @allow 管的范围里
+    pub fn allowed(self: *const World, code: []const u8, span: Span) bool {
+        const k = warning_kind(code) orelse return false;
+        if (span.unit == no_unit) return false;
+        for (self.allows[span.unit].items) |x| {
+            if ((x.kinds >> (k as u5)) & 1 != 0 and x.begin <= span.begin and span.begin < x.end) return true;
+        }
+        return false;
+    }
+};

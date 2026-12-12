@@ -619,8 +619,18 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
     hir::Expr *e = expr(v->value, t);
     if (!t) {
         t = e->type;
+        if (t->is_untyped() && v->is_const) {
+            // const page = 4096;：没定类型的常量（syntax.md 第 3 节，用户 2026-12-11 定）：不生成全局变量，读到的地方直接是它的值（global_ref）
+            if (hir::Expr *c = untyped_constant(e, v->value->span)) {
+                g->type = c->type;
+                g->init = c;
+                return;
+            }
+        }
         if (t->is_untyped()) {
-            D.error("S006", v->value->span, "this literal has no type to land on; write it: 'const " + v->name + ": i32 = …'");
+            D.error("S006", v->value->span, std::string(v->is_const ? "this constant isn't known when compiling, so it needs a type: 'const "
+                                                                    : "this literal has no type to land on; write it: 'var ") +
+                                                v->name + ": i32 = …'");
             t = T.error();
         }
     }

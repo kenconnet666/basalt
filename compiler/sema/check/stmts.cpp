@@ -861,8 +861,17 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
         init = expr(v->value, t);
         if (!t) {
             t = init->type;
+            if (t->is_untyped() && v->is_const) {
+                // const n = 4;：没定类型的常量（syntax.md 第 3 节，用户 2026-12-11 定）：不生成变量，用到的地方直接是这个常量、按那里要的类型落地
+                if (hir::Expr *c = untyped_constant(init, v->value->span)) {
+                    hir::Local *l = declare_local(v->name, v->name_span, c->type, false);
+                    ct_values_[l] = c;
+                    return P.make<hir::Block>(v->span);
+                }
+            }
             if (t->is_untyped()) {
-                D.error("S006", v->value->span, "this literal has no type to land on; write it: '" + std::string(v->is_const ? "const " : "var ") +
+                D.error("S006", v->value->span, std::string(v->is_const ? "this constant isn't known when compiling, so it needs a type: 'const "
+                                                                        : "this literal has no type to land on; write it: 'var ") +
                                                     v->name.str() + ": i32 = …'");
                 t = T.error();
             }

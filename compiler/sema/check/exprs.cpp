@@ -210,11 +210,26 @@ hir::Expr *Checker::int_lit(const IntLit *n, Type *expected) {
     return P.make<hir::IntConst>(T.untyped_int(), n->span, v.zextOrTrunc(hir::kConstBits));
 }
 
+// 没定类型的常量（4、2.5、它们算出来的）：算成一个常量节点，位置换成用到的地方（落地时装不下报在那里）；算不出是 nullptr
+hir::Expr *Checker::untyped_constant(hir::Expr *e, Span at) {
+    if (!is_constant(e))
+        if (hir::Expr *f = fold(e, at)) e = f;
+    if (auto *i = dyn_cast<hir::IntConst>(e)) return P.make<hir::IntConst>(e->type, at, i->value);
+    if (auto *f = dyn_cast<hir::FloatConst>(e)) return P.make<hir::FloatConst>(e->type, at, f->value);
+    return nullptr;
+}
+
+// 读一个全局变量；没定类型的模块常量（const page = 4096;）不生成变量，读到的地方直接是它的值
+hir::Expr *Checker::global_ref(hir::Global *g, Span at) {
+    if (g->type && g->type->is_untyped() && g->init) return untyped_constant(g->init, at);
+    return P.make<hir::GlobalRef>(at, use(g));
+}
+
 hir::Expr *Checker::ident(const Ident *n, Type *expected) {
     if (probing(n->name)) probe_names(false);
     if (hir::Local *l = find_local(n->name)) {
         l->used = true;
-        if (hir::Expr *v = ct_values_.lookup(l)) return v; // inline for 的捕获：编译期的常量
+        if (hir::Expr *v = ct_values_.lookup(l)) return v->type->is_untyped() ? untyped_constant(v, n->span) : v; // inline for 的捕获、comptime const、没定类型的 const
         return local_ref(l, n->span); // lambda 里用外层的：经上下文
     }
     if (PasteFrame *pf = paste_target(); pf && pf->bodies.count(n->name)) {
@@ -232,7 +247,7 @@ hir::Expr *Checker::ident(const Ident *n, Type *expected) {
     }
     if (Symbol *m = member_here(n->name)) { // 方法里直接写类型里的常量、变量
         if (m->kind == Symbol::Kind::type) return type_value(m->type, n->span);
-        return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
+        return m->global ? global_ref(m->global, n->span) : error_expr(n->span);
     }
     if (Symbol *s = lookup_symbol(n->name, n->span)) {
         if (s->kind == Symbol::Kind::global) resolve(*s); // 可能是类型的别名
@@ -240,7 +255,7 @@ hir::Expr *Checker::ident(const Ident *n, Type *expected) {
         case Symbol::Kind::global:
             if (!s->global) return error_expr(n->span);
             deprecated_use(deprecated_decl(s->decl), n->name, n->span);
-            return P.make<hir::GlobalRef>(n->span, use(s->global)); // 同文件夹别的文件的：外部链接
+            return global_ref(s->global, n->span); // 同文件夹别的文件的：外部链接
         case Symbol::Kind::ctor:
             D.error("S026", n->span, "'" + n->name + "' is generic: give its parameters, e.g. '" + n->name + "(…)'");
             return error_expr(n->span);
@@ -342,7 +357,7 @@ hir::Expr *Checker::field(const Field *n, Type *expected) {
         case Symbol::Kind::global:
             if (!s->global) return error_expr(n->span);
             deprecated_use(deprecated_decl(s->decl), n->name, n->span);
-            return P.make<hir::GlobalRef>(n->span, use(s->global));
+            return global_ref(s->global, n->span);
         case Symbol::Kind::fn: // geo.dot 当值
             if (s->generic) {
                 D.error("S026", n->span, "'" + n->name + "' is generic; it can't be used as a value (call it, or wrap the call in a lambda)");
@@ -363,7 +378,7 @@ hir::Expr *Checker::field(const Field *n, Type *expected) {
         if (auto *nt = dyn_cast<NamedType>(t))
             if (Symbol *m = type_member(nt, n->name)) {
                 if (m->kind == Symbol::Kind::type) return type_value(m->type, n->span); // S.Out：类型里的类型别名当值
-                return m->global ? (hir::Expr *)P.make<hir::GlobalRef>(n->span, use(m->global)) : error_expr(n->span);
+                return m->global ? global_ref(m->global, n->span) : error_expr(n->span);
             }
         if (auto *et = dyn_cast<EnumType>(t); et && et->member_index(n->name) >= 0) return enum_member(et, n->name, n->span);
         if (auto *ut = dyn_cast<UnionType>(t); ut && ut->variant_index(n->name) >= 0) return union_void(ut, n->name, n->span);
@@ -500,7 +515,7 @@ bool Checker::yields(Type *r, NamedType *nt) {
 hir::Expr *Checker::decl_const(NamedType *nt, const EnumLit *n) {
     Symbol *m = type_member(nt, n->name);
     if (m && m->kind == Symbol::Kind::global && m->global && m->global->type == nt && (m->is_pub || m->owner == unit_))
-        return P.make<hir::GlobalRef>(n->span, use(m->global));
+        return global_ref(m->global, n->span);
     D.error("S012", n->span, "'" + nt->display + "' has no pub constant '" + n->name + "' of type " + nt->display);
     return error_expr(n->span);
 }
@@ -562,6 +577,34 @@ hir::Expr *Checker::usize_index(const Node *n) {
     return coerce(e, T.usize());
 }
 
+// 下标、切片的一头；^n 是从末尾数的（syntax.md 第 8 节，用户 2026-12-11 定，同 C#）：长度 - n。
+// 要长度的 base 不是纯的（调了函数）先存进 pre 里的隐藏变量（只算一次）
+hir::Expr *Checker::bound(const Node *n, hir::Expr *&base, hir::Block *pre) {
+    auto *u = dyn_cast<Unary>(n);
+    if (!u || u->op != Tok::caret) return usize_index(n);
+    hir::Expr *k = usize_index(u->operand);
+    Type *t = base->type;
+    if (t->kind == TK::error || k->type->kind == TK::error) return error_expr(n->span);
+    hir::Expr *len = nullptr;
+    if (auto *a = dyn_cast<ArrayType>(t)) {
+        len = P.make<hir::IntConst>(T.usize(), n->span, APInt(64, a->len));
+    } else if (isa<SliceType>(t)) {
+        base = hoist(base, pre, "__base");
+        len = P.make<hir::Len>(T.usize(), n->span, base);
+    } else {
+        D.error("S002", n->span, "'^n' counts from the end, so it needs a length: it works on arrays and slices, not " + type_name(t));
+        return error_expr(n->span);
+    }
+    if (auto lv = const_int(len), kv = const_int(k); lv && kv) { // 都是常量：编译期就算（数组的越界编译期报）
+        if (kv->ugt(*lv)) {
+            D.error("S007", n->span, "'^" + llvm::toString(*kv, 10, false) + "' is before the start of " + type_name(t));
+            return error_expr(n->span);
+        }
+        return P.make<hir::IntConst>(T.usize(), n->span, *lv - *kv);
+    }
+    return P.make<hir::Binary>(T.usize(), n->span, hir::BinOp::sub, len, k);
+}
+
 hir::Expr *Checker::index(const Index *n) {
     hir::Expr *base = check(n->base, nullptr);
     Type *t = base->type;
@@ -575,7 +618,8 @@ hir::Expr *Checker::index(const Index *n) {
         D.error("S002", n->more[0]->span, "only types with 'operator[]' take several indices");
         return error_expr(n->span);
     }
-    hir::Expr *idx = usize_index(n->index);
+    auto *pre = P.make<hir::Block>(n->span);
+    hir::Expr *idx = bound(n->index, base, pre);
     if (t->kind == TK::error) return error_expr(n->span);
     Type *elem = nullptr;
     bool checked = true;
@@ -592,7 +636,7 @@ hir::Expr *Checker::index(const Index *n) {
             D.error("S007", n->index->span, "index " + llvm::toString(*v, 10, false) + " is out of bounds for " + type_name(t));
             return error_expr(n->span);
         }
-    return P.make<hir::IndexRef>(elem, n->span, base, idx, checked);
+    return with_pre(pre, P.make<hir::IndexRef>(elem, n->span, base, idx, checked));
 }
 
 hir::Expr *Checker::slice(const SliceExpr *n) {
@@ -600,13 +644,14 @@ hir::Expr *Checker::slice(const SliceExpr *n) {
     Type *t = base->type;
     if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<NamedType>(p->elem)) base = P.make<hir::Deref>(p->elem, base->span, base), t = p->elem;
     if (auto *nt = dyn_cast<NamedType>(t)) return op_slice(nt, base, n); // operator[..]
-    hir::Expr *lo = usize_index(n->lo);
-    hir::Expr *hi = n->hi ? usize_index(n->hi) : nullptr;
-    if (t->kind == TK::error) return error_expr(n->span);
     if (auto *p = dyn_cast<PointerType>(t); p && !p->many && isa<ArrayType>(p->elem)) {
         base = P.make<hir::Deref>(p->elem, base->span, base);
         t = p->elem;
     }
+    auto *pre = P.make<hir::Block>(n->span);
+    hir::Expr *lo = bound(n->lo, base, pre);
+    hir::Expr *hi = n->hi ? bound(n->hi, base, pre) : nullptr;
+    if (t->kind == TK::error) return error_expr(n->span);
     Type *result = nullptr;
     if (auto *a = dyn_cast<ArrayType>(t)) {
         if (!is_place(base)) {
@@ -626,7 +671,7 @@ hir::Expr *Checker::slice(const SliceExpr *n) {
         D.error("S002", n->span, "can't slice " + type_name(t) + " (only arrays, slices and [*]T)");
         return error_expr(n->span);
     }
-    return P.make<hir::SliceOf>(result, n->span, base, lo, hi);
+    return with_pre(pre, P.make<hir::SliceOf>(result, n->span, base, lo, hi));
 }
 
 hir::Expr *Checker::call(const Call *n, Type *expected) {
@@ -998,18 +1043,41 @@ hir::Expr *Checker::if_expr(const If *n, Type *expected) {
             return expected ? coerce(v, expected) : v;
         }
     }
-    // then 的捕获只在 then 里
-    scopes_.emplace_back();
+    // 一支是 null、没有期望的类型（const r = if (c) p else null;）：另一支的类型包成可选（syntax.md 第 9 节，用户 2026-12-11 定，同 Zig）。
+    // null 在 then 那支时先查 else 那支，拿它的类型
+    auto optional_of = [&](Type *t) -> Type * {
+        if (t->kind == TK::error || t->kind == TK::noreturn || t->is_untyped() || isa<OptionalType>(t)) return t;
+        return T.optional(t);
+    };
+    bool then_null = !expected && isa<NullLit>(n->then) && !isa<NullLit>(n->otherwise);
+    // then 的捕获只在 then 里，else 的只在 else 里
     auto *tb = P.make<hir::Block>(n->then->span);
-    if (n->capture) bind_capture(*n->capture, payload, tb);
-    hir::Expr *a = check(n->then, expected);
-    scopes_.pop_back();
-    bool a_open = a->type->is_untyped() || a->type->kind == TK::noreturn;
-    scopes_.emplace_back();
     auto *ebk = P.make<hir::Block>(n->otherwise->span);
-    if (n->else_capture) bind_capture(*n->else_capture, err, ebk);
-    hir::Expr *b = check(n->otherwise, expected ? expected : (a_open ? nullptr : a->type));
-    scopes_.pop_back();
+    auto check_then = [&](Type *want) {
+        scopes_.emplace_back();
+        if (n->capture) bind_capture(*n->capture, payload, tb);
+        hir::Expr *v = check(n->then, want);
+        scopes_.pop_back();
+        return v;
+    };
+    auto check_else = [&](Type *want) {
+        scopes_.emplace_back();
+        if (n->else_capture) bind_capture(*n->else_capture, err, ebk);
+        hir::Expr *v = check(n->otherwise, want);
+        scopes_.pop_back();
+        return v;
+    };
+    hir::Expr *a = nullptr, *b = nullptr;
+    if (then_null) {
+        b = check_else(nullptr);
+        if (b->type->kind != TK::error && !b->type->is_untyped() && b->type->kind != TK::noreturn) expected = optional_of(b->type);
+        a = check_then(expected);
+    } else {
+        a = check_then(expected);
+        bool a_open = a->type->is_untyped() || a->type->kind == TK::noreturn;
+        if (!expected && !a_open && isa<NullLit>(n->otherwise)) expected = optional_of(a->type);
+        b = check_else(expected ? expected : (a_open ? nullptr : a->type));
+    }
     if (expected) {
         a = coerce(a, expected);
         b = coerce(b, expected);
@@ -1025,6 +1093,21 @@ hir::Expr *Checker::if_expr(const If *n, Type *expected) {
     if (!ebk->stmts.empty()) b = P.make<hir::StmtExpr>(b->type, n->otherwise->span, ebk, b);
     hir::Expr *res = P.make<hir::IfExpr>(t, n->span, cond, a, b);
     return pre->stmts.empty() ? res : P.make<hir::StmtExpr>(t, n->span, pre, res);
+}
+
+// 同名的字段简写（syntax.md 第 5 节，用户 2026-12-11 定）：结构体字面量里按位置写的 .名字 就是 .名字 = 名字。
+// 语法层分不出 .{ .x, .y } 是简写还是枚举字面量的元组，所以在这里按要的类型换：结构体（和没有期望类型、编译器造的结构体）换，元组、数组照旧
+llvm::SmallVector<InitItem, 8> Checker::shorthand(llvm::ArrayRef<InitItem> items) {
+    llvm::SmallVector<InitItem, 8> out(items.begin(), items.end());
+    for (InitItem &it : out) {
+        auto *e = it.name.empty() && !it.spread ? dyn_cast_or_null<EnumLit>(it.value) : nullptr;
+        if (!e) continue;
+        Span name{e->span.file, e->span.end - (u32)e->name.size(), e->span.end};
+        it.name = e->name;
+        it.name_span = name;
+        it.value = P.make<Ident>(name, e->name);
+    }
+    return out;
 }
 
 hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
@@ -1075,6 +1158,8 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
     }
     if (auto *st = dyn_cast<StructType>(t)) {
         resolve_named(st);
+        llvm::SmallVector<InitItem, 8> expanded = shorthand(items);
+        items = expanded;
         std::vector<hir::Expr *> fields(st->fields.size(), nullptr);
         auto *pre = P.make<hir::Block>(span);
         hir::Expr *base = nullptr;                    // ..x：没写的字段照它的（它先算，存进隐藏变量）
@@ -1107,7 +1192,9 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
                 D.error("S012", it.name_span, "'" + st->display + "' has no field '" + it.name + "'");
                 continue;
             }
-            index_member(it.name_span, st, it.name);
+            // 简写的 .x（shorthand 换出来的：值是位置一样的名字）：改名时拆成 .x = 新名 / .新名 = x
+            bool sh = isa<Ident>(it.value) && it.value->span.file == it.name_span.file && it.value->span.begin == it.name_span.begin;
+            index_member(it.name_span, st, it.name, sh);
             if (fields[(size_t)i]) {
                 D.error("S003", it.name_span, "field '" + it.name + "' is initialized twice");
                 continue;

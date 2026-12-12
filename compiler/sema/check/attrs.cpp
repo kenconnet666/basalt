@@ -24,12 +24,13 @@ hir::Expr *Checker::with_pre(hir::Block *pre, hir::Expr *e) {
 
 // 没有期望的类型时的 .{ … }：都按位置是元组，都带名字（和空的 .{}）是编译器造的结构体；元素要自己有类型
 hir::Expr *Checker::anon_literal(const AnonInit *a) {
-    bool named = a->items.empty() || !a->items[0].name.empty();
+    llvm::SmallVector<InitItem, 8> items = shorthand(a->items); // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）
+    bool named = items.empty() || !items[0].name.empty();
     std::vector<Type *> types;
     std::vector<std::string> names;
     std::vector<hir::Expr *> vals;
     bool bad = false;
-    for (const InitItem &it : a->items) {
+    for (const InitItem &it : items) {
         if (it.spread) {
             D.error("S006", it.name_span, "'..x' needs the literal's type: write 'T{ ..x, … }' or give the variable a type");
             bad = true;
