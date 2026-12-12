@@ -144,7 +144,10 @@ fn collect(c: *Checker) void {
                 }
                 // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
                 const mine = opts.test_modules.len == 0 or (c.unit < opts.test_modules.len and opts.test_modules[c.unit]);
-                if (opts.tests and mine) c.test_decls.push(c.al(), t).!;
+                if (opts.tests and mine) {
+                    c.test_decls.push(c.al(), t).!;
+                    new_test(c, t, c.test_decls.items.len - 1);
+                }
             },
             .unsupported => |what| c.unsupported(c.at(n.span), what),
             else => {},

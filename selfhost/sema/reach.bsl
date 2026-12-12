@@ -1,0 +1,277 @@
+//*
+用到的函数（同 C++ 的 check/reach.cpp）：根包的函数照旧都查，依赖包（std 和别的包）里声明的只定签名、体等用到了才查
+（hir.Function.body_pending）。每查完一个体，走一遍它的 HIR：调的、取地址 / 当 Fn 的、接口的函数表、awaiter 的挂起点用到的函数，
+还没查体的排进它模块的队列（check_world 反复跑到没有新的）；读到的全局变量走它的初值。
+同一个走法也用来算运行时走得到的函数：局部的地址交出函数（S031，safety.md 第 2 节：只认明显的）只报这些里的。
+*//
+
+import std.core.fmt;
+import std.core.collections.{List, Set};
+import ..syntax.ast;
+import .hir;
+
+// 走 HIR 时碰到一个用到的函数怎么办（按需查体、或者记成走得到）；globals 时也走读到的全局变量的初值（记在 World 里，只走一次）
+const Walk = struct {
+    w: *World,
+    visit: Fn(*hir.Function) void,
+    globals: bool = false,
+};
+
+// 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
+pub fn reach(w: *World, f: *hir.Function) void {
+    var work: List(*hir.Function) = .{};
+    defer work.deinit(w.a);
+    const walk = Walk{ .w, .visit = |g| {
+        if (g.body_pending) {
+            g.body_pending = false;
+            w.mods[g.unit].bodies.push(w.a, g).!; // 查完以后 check_bodies 会走它
+        } else if (g.body != null and !w.reached.contains(g)) {
+            _ = w.reached.put(w.a, g).!;
+            work.push(w.a, g).!;
+        }
+    }, .globals = true };
+    if (f.body == null or w.reached.contains(f)) return;
+    _ = w.reached.put(w.a, f).!;
+    work.push(w.a, f).!;
+    while (work.pop()) |g| walk_block(&walk, g.body.?);
+}
+
+// 所有全局变量的初值（生成时都写出来，初值里可能放着函数的地址）
+pub fn reach_globals(w: *World) void {
+    var i: usize = 0;
+    while (i < w.globals.items.len) : (i += 1) { // 走的时候可能造出新的：按下标
+        const g = w.globals.items[i];
+        if (w.reached_globals.contains(g)) continue;
+        _ = w.reached_globals.put(w.a, g).!;
+        if (g.init) |e| {
+            const walk = Walk{ .w, .visit = |f| reach(w, f), .globals = true };
+            walk_expr(&walk, e);
+        }
+    }
+}
+
+fn walk_block(k: *const Walk, b: *hir.Block) void {
+    for (b.stmts.items) |s| walk_stmt(k, s);
+}
+
+fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
+    switch (s.data) {
+        .expr, .yield_ => |e| walk_expr(k, e),
+        .var_ => |v| {
+            if (v.init) |e| walk_expr(k, e);
+        },
+        .assign => |a| {
+            walk_expr(k, a.lhs);
+            walk_expr(k, a.rhs);
+        },
+        .compound_assign => |a| {
+            walk_expr(k, a.lhs);
+            walk_expr(k, a.rhs);
+        },
+        .block => |b| walk_block(k, b),
+        .if_ => |i| {
+            walk_expr(k, i.cond);
+            walk_stmt(k, i.then);
+            if (i.otherwise) |o| walk_stmt(k, o);
+        },
+        .while_ => |w| {
+            if (w.cond) |c| walk_expr(k, c);
+            if (w.cont) |c| walk_stmt(k, c);
+            if (w.body) |b| walk_stmt(k, b);
+        },
+        .break_ => |b| {
+            if (b.code) |c| walk_expr(k, c);
+        },
+        .return_ => |r| {
+            if (r.value) |v| walk_expr(k, v);
+        },
+        .defer_ => |d| walk_stmt(k, d.body),
+        .switch_ => |sw| {
+            walk_expr(k, sw.subject);
+            for (sw.cases) |c| {
+                if (c.body) |x| walk_stmt(k, x);
+            }
+            if (sw.otherwise) |o| walk_stmt(k, o);
+        },
+        .same_len => |l| {
+            walk_expr(k, l.a);
+            walk_expr(k, l.b);
+        },
+        .continue_, .unreachable_, .err_trace => {},
+    }
+}
+
+fn walk_expr(k: *const Walk, e: *hir.Expr) void {
+    switch (e.data) {
+        .call => |c| k.visit(c.callee),
+        .make_closure => |m| k.visit(m.func),
+        .fn_ref => |f| k.visit(f),
+        .make_iface => |m| {
+            for (m.slots) |f| {
+                if (f) |x| k.visit(x);
+            }
+        },
+        .await_ => |a| {
+            if (a.suspend) |f| k.visit(f);
+        },
+        .global => |g| {
+            if (k.globals and !k.w.reached_globals.contains(g)) { // 常量里可能放着函数的地址
+                _ = k.w.reached_globals.put(k.w.a, g).!;
+                if (g.init) |x| walk_expr(k, x);
+            }
+        },
+        .stmt_expr => |x| walk_block(k, x.body),
+        else => {},
+    }
+    hir.each_child(e, |c| walk_expr(k, c));
+}
+
+// ---------------------------------------------------------------- 地址逃逸（S031）
+
+// 记下的一处逃逸：在哪个函数里、交到哪（key：空是返回，g: 全局，p: 经指针参数到的调用方的内存）
+pub const Escape = struct { func: *hir.Function, key: []const u8, at: Span, decl: ?Span, message: []const u8, name: []const u8 };
+pub const EscapeClear = struct { func: *hir.Function, key: []const u8 };
+
+// 值指着这个函数里的哪个局部变量（或者按值传的参数）的存储：&x、&x.f、&arr[i]、局部数组的切片、含这些的结构体 / 数组 / 可选 / 联合、
+// 借了局部的接口值、上下文在栈上的 lambda、初值是这些的局部变量；都不是给 null
+pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
+    switch (e.data) {
+        .addr_of => |p| return place_local(p),
+        .slice => |sl| return if (sl.base.ty.data == .array) place_local(sl.base) else escaping_local(sl.base), // 数组的位置：它的存储；指针 / 切片：跟着它
+        .cast => |c| return escaping_local(c.value), // *T → *const T、&arr → []T、→ *anyopaque
+        .opt_wrap => |x| return escaping_local(x),
+        .make_iface => |m| return escaping_local(m.ptr),
+        .union_init => |u| return if (u.payload) |p| escaping_local(p) else null,
+        .stmt_expr => |x| return if (x.value) |v| escaping_local(v) else null,
+        .struct_init, .array_init => |xs| {
+            for (xs) |x| {
+                if (escaping_local(x)) |l| return l;
+            }
+            return null;
+        },
+        .make_closure => |m| return if (m.ctx) |c| escaping_local(c) else null,
+        .local => |l| return l.points_to,
+        else => return null,
+    }
+}
+
+// 位置的根是这个函数的局部变量（经字段、数组的元素；经指针、切片的就不是了）：给出那个变量
+fn place_local(p: *hir.Expr) ?*const hir.Local {
+    return switch (p.data) {
+        .local => |l| l,
+        .field => |f| place_local(f.base),
+        .index => |i| if (i.base.ty.data == .array) place_local(i.base) else null,
+        .payload => |pl| place_local(pl.base),
+        else => null,
+    };
+}
+
+// 赋值的目标在不在这个函数外面、在哪：全局（g:）或者经指针 / 切片参数到的调用方的内存（p:），加上字段路径；
+// 都不是（局部的、经局部指针的）给空
+fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
+    var parts: List([]const u8) = .{}; // 从外往里
+    defer parts.deinit(b.al());
+    var t = t0;
+    while (true) {
+        switch (t.data) {
+            .field => |f| {
+                parts.push(b.al(), fmt.alloc_print(b.al(), $".{f.index}").!).!;
+                t = f.base;
+            },
+            .index => |i| {
+                parts.push(b.al(), "[]").!;
+                t = i.base;
+            },
+            .deref => |d| {
+                parts.push(b.al(), "*").!;
+                t = d;
+            },
+            .payload => |pl| {
+                parts.push(b.al(), fmt.alloc_print(b.al(), $"|{pl.variant}").!).!;
+                t = pl.base;
+            },
+            else => break,
+        }
+    }
+    var path: List(u8) = .{};
+    defer path.deinit(b.al());
+    var i = parts.items.len;
+    while (i > 0) {
+        i -= 1;
+        path.append_slice(b.al(), parts.items[i]).!;
+    }
+    const p = path.items;
+    switch (t.data) {
+        .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}").!,
+        .local => |l| {
+            const via = p.starts_with("*") or p.starts_with("[]");
+            if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}").!;
+            return "";
+        },
+        else => return "",
+    }
+}
+
+// 局部的地址交出这个函数（返回：target 为空；存进全局 / 调用方的内存）：先记下（report_escapes 只报运行时走得到的函数里的）；
+// 给同一个地方赋了不是局部地址的值就撤掉
+pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) void {
+    const w = b.x.c.w;
+    const func = b.func orelse return;
+    if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return; // 贴进来的照 inline fn 自己的定义查过
+    var key: []const u8 = "";
+    if (target) |t| {
+        key = escape_key(b, t);
+        if (key.len == 0) return;
+    }
+    const l = escaping_local(v) orelse {
+        if (key.len == 0) return;
+        if (b.defer_depth > 0) { // defer 里清掉：出口时一定清了
+            w.escape_clears.push(w.a, .{ .func, .key }).!;
+        } else {
+            var kept: usize = 0;
+            for (w.escapes.items) |e| {
+                if (e.func == func and e.key == key) continue;
+                w.escapes.items[kept] = e;
+                kept += 1;
+            }
+            w.escapes.items = w.escapes.items[0..kept];
+        }
+        return;
+    };
+    const kind = if (l.is_param) "parameter" else "local variable";
+    const what = if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function").!;
+    const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)" else ", so it can't be returned (it's gone when the function returns)";
+    const fix = if (l.hidden) "; keep the values with '#fn_box'" else "";
+    w.escapes.push(w.a, .{ .func, .key, .at = b.at(at), .decl = if (l.hidden) null else l.span, .message = fmt.alloc_print(w.a, $"{what}{why}{fix}").!, .name = l.name }).!;
+}
+
+// 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——
+// 编译期解析 DSL 的函数返回局部数组的切片在编译期是常量
+pub fn report_escapes(w: *World) void {
+    w.escapes_reported = true;
+    if (w.escapes.items.len == 0) return;
+    var live: Set(*hir.Function) = .{};
+    defer live.deinit(w.a);
+    var work: List(*hir.Function) = .{};
+    defer work.deinit(w.a);
+    const walk = Walk{ .w, .visit = |f| {
+        if (!live.contains(f)) {
+            _ = live.put(w.a, f).!;
+            work.push(w.a, f).!;
+        }
+    } };
+    for (w.functions.items) |f| {
+        if (f.is_export or f.decl.is_pub or f.decl.name == "main" or f.test_decl != null) walk.visit(f);
+    }
+    while (work.pop()) |f| {
+        if (f.body) |bd| walk_block(&walk, bd);
+    }
+    for (w.escapes.items) |e| {
+        var cleared = false;
+        for (w.escape_clears.items) |c| cleared = cleared or (c.func == e.func and c.key == e.key);
+        if ((e.func.ct_called and !live.contains(e.func)) or cleared) continue; // 只在编译期跑的不报
+        w.add(.error_, "S031", e.at, e.message);
+        if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here").!);
+    }
+    w.escapes.items = w.escapes.items[0..0];
+}

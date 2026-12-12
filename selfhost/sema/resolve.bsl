@@ -592,8 +592,12 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.args.len == 0 and b.name == "StructField") return x.tt().struct_field_t();
             if (b.args.len == 0 and b.name == "EnumField") return x.tt().enum_field_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
-            todo(x); // #TypeOf(x)、#Struct(…)：要编译期求值
-            return x.error_t();
+            if (x.c.w.opts.decls_only) return x.error_t(); // 只解析声明：类型的值要编译期求值，不算
+            if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // #TypeOf(x)、#return_type(F)：当值查、要是一个类型
+            return type_outside(x, n) orelse {
+                todo(x);
+                return x.error_t();
+            };
         },
         .self_type => {
             if (x.self_t) |t| return t; // 接口的签名、默认实现里：具体的类型
@@ -1849,8 +1853,12 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         report(x, "P001", f.name_span, $"the function '{f.name}' needs a body");
     } else if (func.version_checks.len != 0) {
         make_versions(x, func);
-    } else if (!w.opts.decls_only and (func.env != null or func.self_t != null or !x.c.src().lazy)) {
-        x.c.bodies.push(x.al(), func).!; // 依赖包里的按需查（用到的是后一步）；泛型的实例、接口默认实现的展开照查
+    } else if (!w.opts.decls_only) {
+        if (x.c.src().lazy and !f.is_export and func.env == null and func.self_t == null) {
+            func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
+        } else {
+            x.c.bodies.push(x.al(), func).!;
+        }
     }
 }
 

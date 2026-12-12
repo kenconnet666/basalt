@@ -39,7 +39,6 @@ pub const Site = struct { at: []const u8, count: u32 };
 
 // 还没移植的检查报的编号：这些诊断和期望先不比（移植一块删一个）
 const not_ported = [_][]const u8{
-    "S031", // 地址逃逸
     "C001", // 读 C 头文件要工具链（装模块这一层还没接上）
 };
 
@@ -60,6 +59,9 @@ pub fn check_world(w: *World) void {
         for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
     }
     drain(w);
+    reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
+    drain(w);
+    report_escapes(w); // S031：只报运行时走得到的函数里的
     for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
 }
 
@@ -195,7 +197,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
         if (m.todo) try ranges.push(al, .{ .unit = u, .begin = 0, .end = ~(0 as u32) });
         for (p.units.items[i].module.decls) |d| {
             const template = switch (d.data) {
-                .test_decl => true,
+                .test_decl => !w.opts.tests,
                 .fn_decl => |f| is_generic(f),
                 .var_decl => |v| v.is_ctor,
                 else => false,

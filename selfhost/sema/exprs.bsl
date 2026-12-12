@@ -825,10 +825,29 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
     return stmt_expr(b, slice_t, at, pre, coerce(b, ptr, slice_t));
 }
 
+// 写法上是字面量（数、.{ … }、取负的、两支都是字面量的 if / switch）
+fn literal_like(n: *ast.Node) bool {
+    return switch (n.data) {
+        .int_lit, .float_lit, .char_lit, .anon_init => true,
+        .unary => |u| literal_like(u.operand),
+        .if_expr => |i| i.otherwise != null and literal_like(i.then) and literal_like(i.otherwise.?),
+        .switch_expr => |sw| blk: {
+            for (sw.prongs) |p| {
+                if (p.body == null or !literal_like(p.body.?)) break :blk false;
+            }
+            break :blk true;
+        },
+        else => false,
+    };
+}
+
 fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     const to = resolve_type(b.ctx(), a.ty);
-    const numeric = to.is_numeric();
-    const e = check(b, a.value, if (numeric and a.value.data != .if_expr and a.value.data != .switch_expr) to else null);
+    // 数和向量：目标类型当期望，字面量落在它上（1 as u64、(if (c) 1 else 0) as i64）；
+    // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
+    const numeric = to.is_numeric() or to.data == .vector;
+    const branches = a.value.data == .if_expr or a.value.data == .switch_expr;
+    const e = check(b, a.value, if (numeric and (!branches or literal_like(a.value))) to else null);
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, n.span);
     if (from == to) return e;

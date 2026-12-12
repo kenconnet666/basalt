@@ -1341,6 +1341,7 @@ const Interp = struct {
 
     fn call(self: *Interp, c: hir.Call, s: Span) Val {
         const func = c.callee;
+        func.ct_called = true;
         if (func.is_extern) {
             self.failf(s, fmt.alloc_print(self.a, $"it calls the extern (C) function '{func.display}'").!);
             return .undef;

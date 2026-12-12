@@ -199,8 +199,92 @@ pub fn check_bodies(c: *Checker) void {
     while (c.next_body < c.bodies.items.len) {
         const func = c.bodies.items[c.next_body];
         c.next_body += 1;
-        check_body(c, func);
+        if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);
+        reach(c.w, func); // 它用到的（依赖包里还没查的）排进各自的队列
     }
+}
+
+// test "名字" { … } / 表测试 / fuzz 块：一个返回 anyerror!void 的函数（表测试多一个第几组的参数，fuzz 多一个输入）
+pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
+    const a = c.al();
+    const tt = c.w.types;
+    const kind = if (t.is_bench) "bench" else if (t.fuzz != null) "fuzz" else "test";
+    const decl = mem.create(a, ast.FnDecl).!;
+    decl.* = .{ .name = fmt.alloc_print(a, $"{kind} \"{t.name}\"").!, .name_span = t.name_span, .body = t.body };
+    var params: List(*hir.Local) = .{};
+    var ps: List(*Type) = .{};
+    defer ps.deinit(a);
+    if (t.fuzz) |cap| {
+        if (cap.by_ref or cap.destructure) c.err("S005", c.at(cap.span), "a fuzz block takes its input as one name: 'fuzz \"…\" |data| { … }'");
+        const l = mem.create(a, hir.Local).!;
+        l.* = .{ .name = if (cap.destructure) "_" else cap.name, .ty = tt.slice(tt.u8_t(), true), .span = c.at(cap.span), .is_param = true };
+        params.push(a, l).!;
+        ps.push(a, l.ty).!;
+    }
+    if (t.table) |tb| {
+        const l = mem.create(a, hir.Local).!;
+        l.* = .{ .name = "case_index", .ty = tt.usize_t(), .span = c.at(tb.span), .is_param = true, .used = true, .param_index = params.items.len as u32 }; // 表头绑捕获时用
+        params.push(a, l).!;
+        ps.push(a, l.ty).!;
+    }
+    const func = mem.create(a, hir.Function).!;
+    func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(a, $"{c.src().prefix}.{kind}.{index + 1}").!, .unit = c.unit, .test_decl = t };
+    func.params = params.to_owned_slice(a).!;
+    func.ty = tt.function(ps.items, tt.error_union(tt.any_error_t, tt.void_t));
+    c.w.functions.push(c.w.a, func).!;
+    c.bodies.push(a, func).!;
+}
+
+fn check_test(c: *Checker, func: *hir.Function, t: *ast.TestDecl) void {
+    const errors = c.w.errors;
+    const resolve_todos = c.w.resolve_todos;
+    var b = Body{ .x = .{ .c }, .func };
+    b.push_scope();
+    const body_n = if (t.table) |tb| tb.data.for_loop.body else t.body.?;
+    const body = new_block(&b, body_n.span);
+    if (t.fuzz != null and func.params[0].name != "_") b.names.push(c.al(), .{ .name = func.params[0].name, .local = func.params[0] }).!;
+    if (t.table) |tb| _ = table_case(&b, func, tb, body);
+    if (body_n.data == .block) {
+        push_stmts(&b, body, body_n.data.block.stmts);
+    } else if (stmt(&b, body_n)) |x| {
+        body.stmts.push(c.al(), x).!;
+    }
+    func.body = body;
+    finish_body(&b, func, body_n.span, errors);
+    func.todo = b.todo or c.w.resolve_todos != resolve_todos;
+    if (func.todo) spread_todo(func);
+}
+
+// 表测试的头 for (cases) |c|：cases 是数组或者指向数组的指针（组数编译期就知道，build.md 第 3 节），
+// 捕获同 for 的（|c|、|*c|、解构）；返回组数
+fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u32 {
+    const f = tb.data.for_loop;
+    if (f.operands.len != 1 or f.captures.len != 1 or f.operands[0].data == .range) {
+        rep(b, "S002", tb.span, $"a table test takes one array of cases and one capture: 'test \"…\" for (cases) |c| {{ … }}'");
+        for (f.captures) |*cap| declare_failed(b, cap);
+        return 0;
+    }
+    var xs = check(b, f.operands[0], null);
+    var t = xs.ty;
+    if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array) {
+        xs = mk_at(b, t.data.pointer.elem, xs.span, .{ .deref = xs });
+        t = t.data.pointer.elem;
+    }
+    if (t.data != .array) {
+        if (!is_err(t)) rep(b, "S002", f.operands[0].span, $"a table test needs an array of cases (its length is known when compiling), found {tname(b, xs.ty)}");
+        for (f.captures) |*cap| declare_failed(b, cap);
+        return 0;
+    }
+    if (!is_place(xs)) {
+        const tmp = hidden_local(b, "__cases", t, f.operands[0].span);
+        body.stmts.push(b.al(), var_stmt(b, f.operands[0].span, tmp, xs)).!;
+        xs = local_ref(b, tmp, f.operands[0].span);
+    }
+    const cap = &f.captures[0];
+    var v = mk(b, t.data.array.elem, cap.span, .{ .index = .{ .base = xs, .index = local_ref(b, func.params[func.params.len - 1], cap.span), .checked = false } }); // 运行时只给 0..组数
+    if (cap.by_ref and !cap.destructure) v = addr_of(b, v, cap.span);
+    bind_capture(b, cap, v, body);
+    return t.data.array.len as u32;
 }
 
 fn check_body(c: *Checker, func: *hir.Function) void {
@@ -664,6 +748,7 @@ fn c_plain(t0: *Type) bool {
 
 // return v：返回错误时先记一处追踪（error.x 从头记，转交别的错误接着记），标上是不是出错的路（errdefer 要用）
 pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
+    check_escape(b, v, span, null);
     if (v.data == .err_wrap_err) {
         var code = v.data.err_wrap_err;
         while (code.data == .cast) code = code.data.cast.value;
@@ -757,6 +842,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         }
     }
     if (v.is_const and init != null and is_constant(init.?)) b.const_inits.put(b.al(), l, init.?).!; // const plan = comptime …：编译期也能读
+    if (init) |e| l.points_to = escaping_local(e); // const p = &x; return p;（S031）
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
 }
 
@@ -805,7 +891,12 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         }
     }
     if (b.masks.items.len > 0 and !is_err(lhs.ty)) return masked_assign(b, n, a, lhs);
-    if (a.op == .eq) return st(b, n.span, .{ .assign = .{ .lhs, .rhs = expr(b, a.rhs, lhs.ty) } });
+    if (a.op == .eq) {
+        const rhs = expr(b, a.rhs, lhs.ty);
+        check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
+        if (lhs.data == .local) lhs.data.local.points_to = escaping_local(rhs); // 最后一次赋值指着谁
+        return st(b, n.span, .{ .assign = .{ .lhs, .rhs } });
+    }
     if (lhs.ty.named() != null) {
         const tok = tok_text(a.op);
         const in_place = fmt.alloc_print(b.al(), $"operator{tok}").!;
