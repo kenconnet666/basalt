@@ -1,0 +1,1505 @@
+//*
+内建（syntax.md 第 11 节的表，同 C++ 的 check/meta.cpp、vectors.cpp）：常用的一组、原子和提示和类型自省、向量和矩阵。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.io;
+import std.core.collections.{List};
+import ..syntax.ast;
+import ..syntax.lexer.{tok_text};
+import .hir;
+import .types;
+
+// ---------------------------------------------------------------- 内建（syntax.md 第 11 节的表；第一组：常用的、不碰编译期求值的）
+
+fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
+    return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args).! } });
+}
+
+// 截到整数类型的位宽（有符号的按有符号解释）
+fn wrap_int(v: i512, t: *const Type) i512 {
+    const i = t.data.int;
+    if (i.bits >= 512) return v;
+    const full = (1 as i512) << (i.bits as u9);
+    var r = v & (full - 1);
+    if (i.is_signed and r >= full >> 1) r -= full;
+    return r;
+}
+
+pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
+    _ = expected;
+    const tt = b.tt();
+    const name = bc.name;
+    const args = bc.args;
+    const s = n.span;
+    if (name == "write") return write_interp(b, n, bc); // #write(w, s)：插值字符串展开成一串写入
+    if (name == "size_of" or name == "align_of") { // #size_of(T)：生成时照 DataLayout 填常量
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return mk(b, tt.usize_t(), s, .{ .size_of = .{ .of = resolve_type(b.x, args[0]), .align = name == "align_of" } });
+    }
+    if (name == "zero") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return zero_value(b, resolve_type(b.x, args[0]), s);
+    }
+    if (name == "panic") { // 打消息和调用栈、结束
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const msg = expr(b, args[0], tt.slice(tt.u8_t(), true));
+        return intrinsic(b, tt.noreturn_t, s, .panic, &.{msg});
+    }
+    if (name == "error_name") { // #error_name(e)：错误的名字
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const e = check(b, args[0], null);
+        if (is_err(e.ty)) return error_expr(b, s);
+        if (e.ty.data != .error_set) {
+            rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, e.ty)}");
+            return error_expr(b, s);
+        }
+        return mk(b, tt.slice(tt.u8_t(), true), s, .{ .error_name = e });
+    }
+    if (name == "tag_name") { // 枚举成员、联合标签的名字
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        var a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.?, a.span, .{ .tag_of = a });
+        if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .enum_name = a });
+        rep(b, "S002", args[0].span, $"'#tag_name' takes an enum or a tagged union, found {tname(b, a.ty)}");
+        return error_expr(b, s);
+    }
+    if (name == "src") { // 写它的地方：builtin.Src{ .file, .line, .func }
+        if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+        return src_value(b, s);
+    }
+    if (name == "min" or name == "max" or name == "checked_add" or name == "checked_sub" or name == "checked_mul") {
+        const floats = name == "min" or name == "max";
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        var a = check(b, args[0], null);
+        var c = check(b, args[1], null);
+        if (a.ty.data == .vector and floats) { // #min / #max 也接向量（逐个分量，另一边是标量时广播）
+            c = broadcast(b, c, a.ty);
+        } else if (c.ty.data == .vector and floats) {
+            a = broadcast(b, a, c.ty);
+        }
+        if (!unify(b, &a, &c, s)) return error_expr(b, s);
+        if (a.ty.is_untyped()) {
+            rep(b, "S006", s, $"give one of the literals a type before '#{name}': '{n_text(b, args[0].span)} as i32'");
+            return error_expr(b, s);
+        }
+        const et = if (floats) types.scalar_of(a.ty) else a.ty; // #checked_* 给 ?T，只接标量
+        if (!et.is_int() and !(floats and et.is_float())) {
+            const what = if (floats) "numbers" else "integers";
+            rep(b, "S002", s, $"'#{name}' takes {what}, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        if (floats) return intrinsic(b, a.ty, s, if (name == "min") .min else .max, &.{ a, c });
+        const op: hir.Intr = if (name == "checked_add") .checked_add else if (name == "checked_sub") .checked_sub else .checked_mul;
+        return intrinsic(b, tt.optional(a.ty), s, op, &.{ a, c });
+    }
+    if (name == "ctz" or name == "clz" or name == "pop_count") { // 结果是 u32
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const op: hir.Intr = if (name == "ctz") .ctz else if (name == "clz") .clz else .pop_count;
+        return intrinsic(b, tt.int_t(32, false, false), s, op, &.{a});
+    }
+    if (name == "abs") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        if (a.ty.is_untyped()) {
+            rep(b, "S006", args[0].span, $"give the literal a type before '#abs'");
+            return error_expr(b, s);
+        }
+        if (!types.scalar_of(a.ty).is_numeric()) {
+            rep(b, "S002", args[0].span, $"'#abs' takes a number, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, a.ty, s, .abs, &.{a});
+    }
+    if (float_fn(name)) |ff| return float_math(b, n, name, args, ff.op, ff.arity);
+    if (name == "trunc" and args.len == 1) return float_math(b, n, name, args, .trunc, 1);
+    if (name == "bit_reverse" or name == "byte_swap") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const bits = a.ty.data.int.bits;
+        if (name == "byte_swap" and (bits % 8 != 0 or bits < 16)) {
+            rep(b, "S002", args[0].span, $"'#byte_swap' takes whole bytes (16, 32, 64 bits …), found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, a.ty, s, if (name == "bit_reverse") .bit_reverse else .byte_swap, &.{a});
+    }
+    if (name == "deposit_bits" or name == "extract_bits" or name == "clmul") {
+        // #deposit_bits(x, mask)：x 的低位依次放进 mask 置位的地方（pdep）；#extract_bits 反过来（pext）；#clmul(a, b)：无进位乘的低位
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        const it = a.ty.data.int;
+        if (name == "clmul" and it.is_signed) {
+            rep(b, "S002", args[0].span, $"'#clmul' takes unsigned integers, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        if (name != "clmul" and (it.is_signed or (it.bits != 32 and it.bits != 64))) {
+            rep(b, "S002", args[0].span, $"'#{name}' takes u32 or u64, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        const c = expr(b, args[1], a.ty);
+        if (is_err(c.ty)) return error_expr(b, s);
+        const op: hir.Intr = if (name == "clmul") .clmul else if (name == "deposit_bits") .deposit_bits else .extract_bits;
+        return intrinsic(b, a.ty, s, op, &.{ a, c });
+    }
+    if (name == "rotl" or name == "rotr") { // 位数按 x 的位宽取模
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);
+        var c = check(b, args[1], null);
+        if (c.ty.is_untyped()) {
+            c = coerce(b, c, a.ty);
+        } else if (c.ty.is_int()) {
+            c = mk_at(b, a.ty, c.span, .{ .cast = .{ .kind = .int_resize, .value = c } });
+        } else if (!is_err(c.ty)) {
+            rep(b, "S002", args[1].span, $"the amount of '#{name}' is an integer, found {tname(b, c.ty)}");
+        }
+        if (is_err(c.ty)) return error_expr(b, s);
+        return intrinsic(b, a.ty, s, if (name == "rotl") .rotl else .rotr, &.{ a, c });
+    }
+    if (name == "embed_file") { // #embed_file("路径")：文件的内容当字符串常量（相对这个 .bsl 所在的文件夹）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const pe = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
+        if (is_err(pe.ty)) return error_expr(b, s);
+        if (pe.data != .str) {
+            rep(b, "S019", args[0].span, $"the path must be known at compile time");
+            return error_expr(b, s);
+        }
+        const rel = pe.data.str;
+        const absolute = rel.len != 0 and (rel[0] == '/' or rel[0] == '\\' or (rel.len > 1 and rel[1] == ':'));
+        const path = if (absolute) rel else fmt.alloc_print(b.al(), $"{dir_of(b.x.c.src().path)}{rel}").!;
+        const text = io.read_file(io.blocking(), b.al(), path) catch |e| {
+            rep(b, "S004", args[0].span, $"cannot read '{path}': {#error_name(e)}");
+            return error_expr(b, s);
+        };
+        return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
+    }
+    if (name == "trunc" and args.len == 2) { // #trunc(T, x)：截掉高位，不查
+        const t = resolve_type(b.x, args[0]);
+        const a = check(b, args[1], null);
+        if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
+        if (!t.is_int()) {
+            rep(b, "S002", args[0].span, $"'#trunc' makes an integer type, found {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        if (a.data == .int and a.ty.is_untyped()) return mk(b, t, s, .{ .int = wrap_int(a.data.int, t) });
+        if (!a.ty.is_int() or a.ty.data.int.bits < t.data.int.bits) {
+            if (a.ty.is_int()) {
+                rep(b, "S002", args[1].span, $"'#trunc' makes an integer narrower; {tname(b, a.ty)} is already narrower than {tname(b, t)} (widen with 'as')");
+            } else {
+                rep(b, "S002", args[1].span, $"'#trunc' takes an integer, found {tname(b, a.ty)}");
+            }
+            return error_expr(b, s);
+        }
+        return mk(b, t, s, .{ .cast = .{ .kind = .int_resize, .value = a } });
+    }
+    if (name == "int_from_ptr") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        if (a.ty.data != .pointer) {
+            rep(b, "S002", args[0].span, $"'#int_from_ptr' takes a pointer, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, tt.usize_t(), s, .int_from_ptr, &.{a});
+    }
+    if (name == "ptr_from_int") {
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        const a = expr(b, args[1], tt.usize_t());
+        if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
+        if (t.data != .pointer) {
+            rep(b, "S002", args[0].span, $"'#ptr_from_int' makes a pointer type, found {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, t, s, .ptr_from_int, &.{a});
+    }
+    if (name == "bit_cast") { // 按位重新解释：大小要一样
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        const a = check(b, args[1], null);
+        if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
+        if (a.ty.is_untyped()) {
+            rep(b, "S006", args[1].span, $"give the literal a type before #bit_cast: '{n_text(b, args[1].span)} as u32'");
+            return error_expr(b, s);
+        }
+        if (types.comptime_only(t) or types.comptime_only(a.ty) or t.data == .void_ or t.data == .noreturn) {
+            rep(b, "S012", s, $"#bit_cast needs types with a known size, found {tname(b, a.ty)} → {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        const from = types.type_size(a.ty);
+        const to = types.type_size(t);
+        if (from != to) {
+            rep(b, "S012", s, $"#bit_cast needs the same size: {tname(b, a.ty)} is {from} bytes, {tname(b, t)} is {to}");
+            return error_expr(b, s);
+        }
+        if (a.ty == t) return a;
+        return intrinsic(b, t, s, .bit_cast, &.{a});
+    }
+    if (builtin2(b, n, name, args, expected)) |v| return v; // 原子、提示、类型自省、#compile_error ……
+    if (vector_builtin(b, n, name, args)) |v| return v; // #splat / #load / #shuffle / #reduce_* ……
+    return todo_why(b, s, fmt.alloc_print(b.al(), $"#{name}").!); // 别的内建：一组组补
+}
+
+// 浮点的数学函数：名字 → 内建、几个参数
+const FloatFn = struct { name: []const u8, op: hir.Intr, arity: u32 };
+
+fn float_fn(name: []const u8) ?FloatFn {
+    const table = [_]FloatFn{
+        .{ .name = "sqrt", .op = .sqrt, .arity = 1 },   .{ .name = "floor", .op = .floor, .arity = 1 }, .{ .name = "ceil", .op = .ceil, .arity = 1 },
+        .{ .name = "round", .op = .round, .arity = 1 }, .{ .name = "fma", .op = .fma, .arity = 3 },     .{ .name = "sin", .op = .sin, .arity = 1 },
+        .{ .name = "cos", .op = .cos, .arity = 1 },     .{ .name = "tan", .op = .tan, .arity = 1 },     .{ .name = "asin", .op = .asin, .arity = 1 },
+        .{ .name = "acos", .op = .acos, .arity = 1 },   .{ .name = "atan", .op = .atan, .arity = 1 },   .{ .name = "atan2", .op = .atan2, .arity = 2 },
+        .{ .name = "exp", .op = .exp, .arity = 1 },     .{ .name = "exp2", .op = .exp2, .arity = 1 },   .{ .name = "log", .op = .log, .arity = 1 },
+        .{ .name = "log2", .op = .log2, .arity = 1 },   .{ .name = "log10", .op = .log10, .arity = 1 }, .{ .name = "pow", .op = .pow, .arity = 2 },
+    };
+    for (table) |e| {
+        if (e.name == name) return e;
+    }
+    return null;
+}
+
+// 浮点的数学函数：第一个参数定类型（字面量当 f64），后面的落到它上面
+fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: hir.Intr, arity: u32) *hir.Expr {
+    const s = n.span;
+    if (!takes(b, n, name, args.len, arity)) return error_expr(b, s);
+    var xs: List(*hir.Expr) = .{};
+    var ft: ?*Type = null;
+    for (args) |arg| {
+        var x = check(b, arg, ft);
+        if (is_err(x.ty)) return error_expr(b, s);
+        if (ft == null) {
+            if (x.ty.data == .untyped_float or x.ty.data == .untyped_int) x = coerce(b, x, b.tt().f64_t);
+            if (!types.scalar_of(x.ty).is_float()) {
+                rep(b, "S002", arg.span, $"'#{name}' takes a float, found {tname(b, x.ty)} (convert with 'as f64')");
+                return error_expr(b, s);
+            }
+            ft = x.ty;
+        }
+        x = if (ft.?.data == .vector) broadcast(b, x, ft.?) else coerce(b, x, ft.?); // 向量：逐个分量，标量广播
+        if (is_err(x.ty)) return error_expr(b, s);
+        xs.push(b.al(), x).!;
+    }
+    return intrinsic(b, ft.?, s, op, xs.to_owned_slice(b.al()).!);
+}
+
+// path 所在的目录（带结尾的 /）；没有目录是 ""
+fn dir_of(path: []const u8) []const u8 {
+    var cut: usize = 0;
+    for (path, 0..) |ch, i| {
+        if (ch == '/' or ch == '\\') cut = i + 1;
+    }
+    return path[0..cut];
+}
+
+fn takes(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: usize) bool {
+    if (got == want) return true;
+    const word = if (want == 1) "argument" else "arguments";
+    rep(b, "S010", n.span, $"'#{name}' takes {want} {word}, got {got}");
+    return false;
+}
+
+// 位运算一类内建的整数实参
+fn int_arg(b: *Body, name: []const u8, n: *ast.Node) ?*hir.Expr {
+    const e = check(b, n, null);
+    if (is_err(e.ty)) return null;
+    if (e.ty.is_untyped()) {
+        rep(b, "S006", n.span, $"give the literal a type before '#{name}': '{n_text(b, n.span)} as u32'");
+        return null;
+    }
+    if (!e.ty.is_int()) {
+        rep(b, "S002", n.span, $"'#{name}' takes an integer, found {tname(b, e.ty)}");
+        return null;
+    }
+    return e;
+}
+
+// #zero(T)：全 0 的值（结构体、数组、联合这些是那一步）
+fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
+    switch (t.data) {
+        .error_ => return error_expr(b, s),
+        .int => return mk(b, t, s, .{ .int = 0 }),
+        .float => return mk(b, t, s, .{ .float = 0 }),
+        .bool_ => return mk(b, t, s, .{ .bool_ = false }),
+        .optional => return mk(b, t, s, .opt_none),
+        .enum_ => |et| {
+            for (et.members.items) |m| {
+                if (m.value == 0) return mk(b, t, s, .{ .int = 0 });
+            }
+            rep(b, "S002", s, $"#zero({tname(b, t)}): the enum has no member with the value 0");
+            return error_expr(b, s);
+        },
+        .struct_ => |si| {
+            if (si.backing != null) return todo(b, s); // packed struct：那一步
+            const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len).!;
+            for (si.fields.items, 0..) |f, i| {
+                fs[i] = zero_value(b, f.ty, s);
+                if (is_err(fs[i].ty)) return fs[i];
+            }
+            return mk(b, t, s, .{ .struct_init = fs });
+        },
+        .array => |at| {
+            const es = mem.alloc(b.al(), *hir.Expr, at.len as usize).!;
+            for (es) |*e| {
+                e.* = zero_value(b, at.elem, s);
+                if (is_err(e.*.ty)) return e.*;
+            }
+            return mk(b, t, s, .{ .array_init = es });
+        },
+        .vector => |v| {
+            const z = zero_value(b, v.elem, s);
+            return if (is_err(z.ty)) z else splat_value(b, z, t, s);
+        },
+        .void_ => return mk(b, b.tt().void_t, s, .undef), // void 只有一个值（按编译档选成 void 的字段：#zero(Owner)）
+        else => {
+            rep(b, "S002", s, $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
+            return error_expr(b, s);
+        },
+    }
+}
+
+// builtin.Src{ .file, .line, .func }：这个位置和正在查的函数
+fn src_value(b: *Body, s: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const str = tt.slice(tt.u8_t(), true);
+    const u = b.x.c.src();
+    var line: u32 = 1;
+    for (u.text[0..#min(s.begin as usize, u.text.len)]) |ch| {
+        if (ch == '\n') line += 1;
+    }
+    const func: []const u8 = if (b.func) |f| f.display else "";
+    var fields: List(*hir.Expr) = .{};
+    fields.push(b.al(), mk(b, str, s, .{ .str = u.path })).!;
+    fields.push(b.al(), mk(b, tt.int_t(32, false, false), s, .{ .int = line as i512 })).!;
+    fields.push(b.al(), mk(b, str, s, .{ .str = func })).!;
+    return mk(b, tt.src_t(), s, .{ .struct_init = fields.to_owned_slice(b.al()).! });
+}
+
+// ---------------------------------------------------------------- 内建的第二组：原子、提示、类型自省、#compile_error
+
+// 原子操作（syntax.md 第 11 节、std.md 第 3 节）：内存序、运算的名字是枚举字面量，或者编译期就知道的枚举值
+// （std.core.atomic.Atomic 的方法收 comptime order: Order 转交进来）
+const orders = [_][]const u8{ "relaxed", "acquire", "release", "acq_rel", "seq_cst" };
+const rmw_ops = [_][]const u8{ "xchg", "add", "sub", "and_", "or_", "xor", "nand", "min", "max" }; // and / or 是关键字，加 _
+
+fn member_name(b: *Body, n: *ast.Node) []const u8 {
+    if (n.data == .enum_lit) return n.data.enum_lit;
+    const c = ct_value(b, check(b, n, null));
+    if (c.data == .int and c.ty.data == .enum_) {
+        for (c.ty.data.enum_.members.items) |m| {
+            if (m.value as i512 == c.data.int) return m.name;
+        }
+    }
+    return "";
+}
+
+fn order_of(b: *Body, n: *ast.Node) ?u8 {
+    const nm = member_name(b, n);
+    for (orders, 0..) |o, i| {
+        if (o == nm) return i as u8;
+    }
+    rep(b, "S002", n.span, $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)");
+    return null;
+}
+
+// *T：T 是 8 / 16 / 32 / 64 / 128 位的整数、bool、指针、枚举、浮点
+fn atomic_target(b: *Body, name: []const u8, n: *ast.Node, write: bool) ?*hir.Expr {
+    const p = check(b, n, null);
+    if (is_err(p.ty)) return null;
+    if (p.ty.data != .pointer or p.ty.data.pointer.many) {
+        rep(b, "S002", n.span, $"'#{name}' takes a pointer to the value ('&x'), found {tname(b, p.ty)}");
+        return null;
+    }
+    if (write and p.ty.data.pointer.is_const) {
+        rep(b, "S009", n.span, $"'#{name}' writes through a const pointer");
+        return null;
+    }
+    const t = p.ty.data.pointer.elem;
+    var ok = t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.is_float() or (t.data == .optional and pointer_like(t.data.optional));
+    if (t.is_int()) {
+        const bits = t.data.int.bits;
+        ok = bits == 8 or bits == 16 or bits == 32 or bits == 64 or bits == 128;
+    }
+    if (!ok) {
+        rep(b, "S002", n.span, $"atomics take integers of 8 / 16 / 32 / 64 / 128 bits, bool, pointers, enums and floats, found {tname(b, t)}");
+        return null;
+    }
+    return p;
+}
+
+fn pointer_like(elem: *const Type) bool {
+    return elem.data == .pointer or elem.data == .function;
+}
+
+fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    const u8_t = tt.u8_t();
+    if (name == "spin_hint") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .spin_hint, &.{}) else error_expr(b, s);
+    if (name == "fence") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const o = order_of(b, args[0]) orelse return error_expr(b, s);
+        if (o == 0) return bad_order(b, name, args[0], "can't be .relaxed (it would order nothing)");
+        return intrinsic(b, tt.void_t, s, .fence, &.{mk(b, u8_t, s, .{ .int = o })});
+    }
+    if (name == "atomic_load") {
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], false) orelse return error_expr(b, s);
+        const o = order_of(b, args[1]) orelse return error_expr(b, s);
+        if (o == 2 or o == 3) return bad_order(b, name, args[1], "can't be .release or .acq_rel (a load only acquires)");
+        return intrinsic(b, p.ty.data.pointer.elem, s, .atomic_load, &.{ p, mk(b, u8_t, s, .{ .int = o }) });
+    }
+    if (name == "atomic_store") {
+        if (!takes(b, n, name, args.len, 3)) return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
+        const v = expr(b, args[1], p.ty.data.pointer.elem);
+        if (is_err(v.ty)) return error_expr(b, s);
+        const o = order_of(b, args[2]) orelse return error_expr(b, s);
+        if (o == 1 or o == 3) return bad_order(b, name, args[2], "can't be .acquire or .acq_rel (a store only releases)");
+        return intrinsic(b, tt.void_t, s, .atomic_store, &.{ p, v, mk(b, u8_t, s, .{ .int = o }) });
+    }
+    if (name == "atomic_rmw") {
+        if (!takes(b, n, name, args.len, 4)) return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
+        const t = p.ty.data.pointer.elem;
+        const opn = member_name(b, args[1]);
+        var op: ?u8 = null;
+        for (rmw_ops, 0..) |x, i| {
+            if (x == opn) op = i as u8;
+        }
+        const k = op orelse {
+            rep(b, "S002", args[1].span, $"the operation is one of .xchg, .add, .sub, .and_, .or_, .xor, .nand, .min, .max");
+            return error_expr(b, s);
+        };
+        const numeric = t.is_int() or t.is_float();
+        const bits = t.is_int() or t.data == .bool_;
+        if ((k == 1 or k == 2 or k == 7 or k == 8) and !numeric) return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{rmw_ops[k]} a {tname(b, t)}").!);
+        if (k >= 3 and k <= 6 and !bits) return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{rmw_ops[k]} a {tname(b, t)} (bit operations take integers and bool)").!);
+        const v = expr(b, args[2], t);
+        if (is_err(v.ty)) return error_expr(b, s);
+        const o = order_of(b, args[3]) orelse return error_expr(b, s);
+        return intrinsic(b, t, s, .atomic_rmw, &.{ p, mk(b, u8_t, s, .{ .int = k }), v, mk(b, u8_t, s, .{ .int = o }) });
+    }
+    if (name == "atomic_cmpxchg" or name == "atomic_cmpxchg_weak") {
+        if (!takes(b, n, name, args.len, 5)) return error_expr(b, s);
+        const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
+        const t = p.ty.data.pointer.elem;
+        if (t.is_float()) return bad_order(b, name, args[0], "compares bits: use an integer of the same size (#bit_cast) for floats");
+        const e = expr(b, args[1], t);
+        const nv = expr(b, args[2], t);
+        if (is_err(e.ty) or is_err(nv.ty)) return error_expr(b, s);
+        const o1 = order_of(b, args[3]) orelse return error_expr(b, s);
+        const o2 = order_of(b, args[4]) orelse return error_expr(b, s);
+        if (o2 == 2 or o2 == 3) return bad_order(b, name, args[4], "failure order can't be .release or .acq_rel (a failed compare only loads)");
+        const weak = mk(b, tt.bool_t, s, .{ .bool_ = name == "atomic_cmpxchg_weak" });
+        return intrinsic(b, tt.optional(t), s, .cmpxchg, &.{ p, e, nv, mk(b, u8_t, s, .{ .int = o1 }), mk(b, u8_t, s, .{ .int = o2 }), weak });
+    }
+    return null;
+}
+
+fn bad_order(b: *Body, name: []const u8, n: *ast.Node, why: []const u8) *hir.Expr {
+    rep(b, "S002", n.span, $"'#{name}' {why}");
+    return error_expr(b, n.span);
+}
+
+// 编译期就知道的字符串（字面量、常量、f.name、洞都知道的插值字符串）；不知道时报 S019
+fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
+    if (n.data == .istring) return ct_istring(b, n.data.istring, what);
+    const e = ct_value(b, check(b, n, null));
+    if (e.data == .str) return e.data.str;
+    if (is_err(e.ty)) return null;
+    if (!types.is_string(e.ty)) {
+        rep(b, "S002", n.span, $"{what} is a string ([]const u8), found {tname(b, e.ty)}");
+    } else {
+        rep(b, "S019", n.span, $"{what} must be known at compile time");
+    }
+    return null;
+}
+
+// 洞都是编译期就知道的插值字符串（$"no argument named '{p.name}'"）：拼成一个字符串常量；有不知道的洞时报 S019
+fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const u8 {
+    var out: List(u8) = .{};
+    for (parts) |part| {
+        const hole = part.expr orelse {
+            out.append_slice(b.al(), part.text).!;
+            continue;
+        };
+        const e = ct_value(b, check(b, hole, null));
+        if (is_err(e.ty)) return null;
+        switch (e.data) {
+            .str => |x| out.append_slice(b.al(), x).!,
+            .int => |x| out.append_slice(b.al(), fmt.alloc_print(b.al(), $"{x}").!).!,
+            .bool_ => |x| out.append_slice(b.al(), if (x) "true" else "false").!,
+            .type_value => |t| out.append_slice(b.al(), tname(b, t)).!,
+            else => {
+                rep(b, "S019", hole.span, $"{what} must be known at compile time, and this hole isn't");
+                return null;
+            },
+        }
+    }
+    return out.to_owned_slice(b.al()).!;
+}
+
+// 类型自省（第五批）：都是检查时就知道的常量
+fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    if (name == "type_kind") {
+        const k: []const u8 = switch (t.data) {
+            .void_ => "void",
+            .noreturn => "noreturn",
+            .bool_ => "bool",
+            .int => "int",
+            .float => "float",
+            .pointer => "pointer",
+            .slice => "slice",
+            .array => "array",
+            .struct_ => "struct_",
+            .enum_ => "enum_",
+            .union_ => "union_",
+            .optional => "optional",
+            .error_set => "error_set",
+            .error_union => "error_union",
+            .function => "function",
+            .interface_ => "interface_",
+            .closure => "closure",
+            else => "type",
+        };
+        return enum_member(b, tt.type_kind_t(), k, s);
+    }
+    if (name == "elem") {
+        const e: ?*Type = switch (t.data) {
+            .pointer => |p| p.elem,
+            .slice => |x| x.elem,
+            .array => |x| x.elem,
+            .optional => |x| x,
+            .error_union => |x| x.payload,
+            else => null,
+        };
+        if (e == null) {
+            rep(b, "S002", s, $"#elem takes a pointer, slice, array, optional or error union, found {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        return type_value(b, e, s);
+    }
+    if (name == "return_type") { // #return_type(F)：函数类型（Fn(…) R、*fn (…) R）的 R
+        var sig: ?*Type = null;
+        if (t.data == .function) sig = t;
+        if (t.data == .closure) sig = t.data.closure;
+        if (t.data == .pointer and t.data.pointer.elem.data == .function) sig = t.data.pointer.elem;
+        const f = sig orelse {
+            rep(b, "S002", s, $"#return_type takes a function type ('Fn(…) R' or '*fn (…) R'), found {tname(b, t)}");
+            return error_expr(b, s);
+        };
+        return type_value(b, f.data.function.ret, s);
+    }
+    if (name == "bits") {
+        var bits: u32 = 0;
+        if (types.int_repr(t)) |it| {
+            bits = it.data.int.bits;
+        } else if (t.is_float()) {
+            bits = t.data.float;
+        } else if (t.data == .bool_) {
+            bits = 1;
+        } else {
+            rep(b, "S002", s, $"#bits takes an integer, float, bool or enum, found {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        return mk(b, tt.untyped_int_t, s, .{ .int = bits });
+    }
+    const it = types.int_repr(t) orelse { // is_signed
+        rep(b, "S002", s, $"#is_signed takes an integer, found {tname(b, t)}");
+        return error_expr(b, s);
+    };
+    return mk(b, tt.bool_t, s, .{ .bool_ = it.data.int.is_signed });
+}
+
+fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expected: ?*Type) ?*hir.Expr {
+    _ = expected;
+    const s = n.span;
+    const tt = b.tt();
+    if (name.starts_with("atomic_") or name == "fence" or name == "spin_hint") return atomic_builtin(b, n, name, args);
+    if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        if (is_err(t)) return error_expr(b, s);
+        return type_query(b, name, t, s);
+    }
+    if (name == "type_name") { // #type_name(T)：报错里的那个名字（Point、Partial(Style)、?u32）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        return if (is_err(t)) error_expr(b, s) else mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = tname(b, t) });
+    }
+    if (name == "has_default") { // #has_default(T, 名字)：结构体的这个字段写了默认值没有（编译期常量）
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        if (is_err(t)) return error_expr(b, s);
+        const i = if (t.data == .struct_) t.data.struct_.field_index(nm) else null;
+        const k = i orelse {
+            rep(b, "S012", args[1].span, $"{tname(b, t)} has no field '{nm}'");
+            return error_expr(b, s);
+        };
+        return mk(b, tt.bool_t, s, .{ .bool_ = t.data.struct_.fields.items[k].default != null });
+    }
+    if (name == "field") { // #field(v, 名字)：v.名字，能读能写
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const base = check(b, args[0], null);
+        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        return member_of(b, base, nm, s, args[1].span);
+    }
+    if (name == "has_field") { // #has_field(T, 名字)：结构体的字段、联合的变体
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        if (is_err(t)) return error_expr(b, s);
+        var has = false;
+        switch (t.data) {
+            .struct_ => |si| has = si.field_index(nm) != null,
+            .union_ => |ut| has = ut.variant_index(nm) != null,
+            else => rep(b, "S002", args[0].span, $"#has_field takes a struct or a tagged union type, found {tname(b, t)}"),
+        }
+        return mk(b, tt.bool_t, s, .{ .bool_ = has });
+    }
+    if (name == "has_method") { // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        if (is_err(t)) return error_expr(b, s);
+        var has = false;
+        if (t.named()) |nd| {
+            has = method_of(b.x.c.w, t, nm) != null or nd.generic_fns.contains(nm);
+        }
+        return mk(b, tt.bool_t, s, .{ .bool_ = has });
+    }
+    if (name == "union_init") { // #union_init(T, 名字, 载荷)：按编译期的名字造联合的一个变体（没有载荷的不写第三个）
+        if (args.len != 2 and args.len != 3) {
+            rep(b, "S010", s, $"#union_init takes (T, \"variant\", payload), or (T, \"variant\") for a variant without one");
+            return error_expr(b, s);
+        }
+        const t = resolve_type(b.x, args[0]);
+        const nm = ct_string(b, args[1], "the variant's name") orelse return error_expr(b, s);
+        if (is_err(t)) return error_expr(b, s);
+        if (t.data != .union_ or t.data.union_.tag == null) {
+            rep(b, "S002", args[0].span, $"#union_init takes a tagged union type, found {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        const ut = t.data.union_;
+        const vi = ut.variant_index(nm) orelse {
+            rep(b, "S012", args[1].span, $"{tname(b, t)} has no variant '{nm}'");
+            return error_expr(b, s);
+        };
+        const pt = ut.variants.items[vi].payload;
+        const empty = pt.data == .void_;
+        if (empty != (args.len == 2)) {
+            if (empty) {
+                rep(b, "S010", s, $"variant '{nm}' has no payload: write #union_init(T, \"{nm}\")");
+            } else {
+                rep(b, "S010", s, $"variant '{nm}' needs a payload ({tname(b, pt)})");
+            }
+            return error_expr(b, s);
+        }
+        const payload = if (empty) null else expr(b, args[2], pt);
+        return mk(b, t, s, .{ .union_init = .{ .variant = vi as u32, .payload } });
+    }
+    if (name == "offset_of") { // #offset_of(T, "字段")：C 的 offsetof（照生成时的布局算）
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        const nm = ct_string(b, args[1], "the field name") orelse return error_expr(b, s);
+        if (is_err(t)) return error_expr(b, s);
+        const i = if (t.data == .struct_ and t.data.struct_.backing == null) t.data.struct_.field_index(nm) else null;
+        const k = i orelse {
+            rep(b, "S012", s, $"#offset_of takes a struct type and the name of one of its fields ({tname(b, t)} has no field '{nm}')");
+            return error_expr(b, s);
+        };
+        return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(t.data.struct_, k) as i512 });
+    }
+    if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（默认的 x86-64-v3（AVX2）256 位；多版本的函数各算各的是那一步）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const t = resolve_type(b.x, args[0]);
+        if (is_err(t)) return error_expr(b, s);
+        var bits: u32 = 0;
+        if (types.int_repr(t)) |it| {
+            bits = it.data.int.bits;
+        } else if (t.is_float()) {
+            bits = t.data.float;
+        }
+        if (bits != 8 and bits != 16 and bits != 32 and bits != 64) {
+            rep(b, "S002", s, $"#lanes takes an integer or float of 8, 16, 32 or 64 bits, found {tname(b, t)}");
+            return error_expr(b, s);
+        }
+        if (b.func) |f| {
+            if (f.decl.attrs.len != 0) return todo(b, s); // @target 的多版本：属性那一步
+        }
+        return mk(b, tt.untyped_int_t, s, .{ .int = 256 / bits });
+    }
+    if (name == "error_code") { // #error_code(e)：错误在全程序里的编号（u16）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const e = check(b, args[0], null);
+        if (is_err(e.ty)) return error_expr(b, s);
+        if (e.ty.data != .error_set) {
+            rep(b, "S002", args[0].span, $"'#error_code' takes an error, found {tname(b, e.ty)}");
+            return error_expr(b, s);
+        }
+        return mk(b, tt.int_t(16, false, false), s, .{ .cast = .{ .kind = .reinterpret, .value = e } });
+    }
+    if (name == "const_cast") { // 去掉指针、切片的 const（表示一样）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        switch (a.ty.data) {
+            .pointer => |p| return mk(b, tt.pointer(p.elem, false, p.many, p.zero_end), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
+            .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
+            else => {
+                rep(b, "S002", args[0].span, $"'#const_cast' takes a pointer or a slice, found {tname(b, a.ty)}");
+                return error_expr(b, s);
+            },
+        }
+    }
+    if (name == "black_box") { // 值原样给回，但优化器不知道它是什么
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        if (a.ty.is_untyped()) {
+            rep(b, "S026", args[0].span, $"'#black_box' needs a typed value: write '3 as i32'");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, a.ty, s, .black_box, &.{a});
+    }
+    if (name == "likely" or name == "unlikely") { // #expect(c, true / false) 的简写
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = expr(b, args[0], tt.bool_t);
+        return intrinsic(b, tt.bool_t, s, .expect, &.{ a, mk(b, tt.bool_t, s, .{ .bool_ = name == "likely" }) });
+    }
+    if (name == "expect" and args.len >= 2) { // #expect(x, v)、#expect(x, v, p)：x 多半是 v（一个参数的是测试里的 #expect）
+        if (args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
+        const a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        if (a.ty.data != .bool_ and !a.ty.is_int()) {
+            rep(b, "S002", args[0].span, $"'#expect' hints a bool or an integer, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        const c = ct_value(b, expr(b, args[1], a.ty));
+        if (!is_constant(c) and !is_err(c.ty)) rep(b, "S019", args[1].span, $"the expected value must be known at compile time");
+        if (args.len == 3) {
+            const p = ct_value(b, expr(b, args[2], tt.f64_t));
+            if (p.data != .float or p.data.float < 0 or p.data.float > 1) rep(b, "S019", args[2].span, $"the probability is a compile-time number between 0 and 1");
+            return intrinsic(b, a.ty, s, .expect, &.{ a, c, p });
+        }
+        return intrinsic(b, a.ty, s, .expect, &.{ a, c });
+    }
+    if (name == "assume") { // 告诉优化器 c 成立（debug 档查）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return intrinsic(b, tt.void_t, s, .assume, &.{expr(b, args[0], tt.bool_t)});
+    }
+    if (name == "assume_aligned") { // 告诉优化器指针 p 按 n 字节对齐（debug 档查地址）
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        var p = check(b, args[0], null);
+        if (is_err(p.ty)) return error_expr(b, s);
+        if (p.ty.data == .slice) {
+            const sl = p.ty.data.slice;
+            p = mk_at(b, tt.pointer(sl.elem, sl.is_const, true, false), p.span, .{ .cast = .{ .kind = .slice_ptr, .value = p } });
+        }
+        if (p.ty.data != .pointer) {
+            rep(b, "S002", args[0].span, $"'#assume_aligned' takes a pointer or a slice, found {tname(b, p.ty)}");
+            return error_expr(b, s);
+        }
+        const k = const_int(ct_value(b, expr(b, args[1], tt.usize_t())));
+        if (k == null or k.? <= 0 or (k.? & (k.? - 1)) != 0 or k.? > 4096) {
+            rep(b, "S007", args[1].span, $"'#assume_aligned' takes a power of two up to 4096, known when compiling");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, tt.void_t, s, .assume_aligned, &.{ p, mk(b, tt.usize_t(), args[1].span, .{ .int = k.? }) });
+    }
+    if (name == "trap" or name == "breakpoint") {
+        if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+        return if (name == "trap") intrinsic(b, tt.noreturn_t, s, .trap, &.{}) else intrinsic(b, tt.void_t, s, .breakpoint, &.{});
+    }
+    if (name == "return_address" or name == "frame_address") {
+        if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+        return intrinsic(b, tt.usize_t(), s, if (name == "return_address") .return_address else .frame_address, &.{});
+    }
+    if (name == "is_constant") { // 优化以后 x 是不是常量
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = check(b, args[0], null);
+        if (is_err(a.ty)) return error_expr(b, s);
+        if (is_constant(a)) return mk(b, tt.bool_t, s, .{ .bool_ = true });
+        if (!a.ty.is_int() and !a.ty.is_float() and a.ty.data != .bool_ and a.ty.data != .pointer) {
+            rep(b, "S002", args[0].span, $"'#is_constant' takes a number, a bool or a pointer, found {tname(b, a.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, tt.bool_t, s, .is_constant, &.{a});
+    }
+    if (name == "read_mxcsr") { // x86 的 MXCSR（舍入方式、FTZ / DAZ……）：按线程的
+        if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+        return intrinsic(b, tt.int_t(32, false, false), s, .read_mxcsr, &.{});
+    }
+    if (name == "write_mxcsr") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return intrinsic(b, tt.void_t, s, .write_mxcsr, &.{expr(b, args[0], tt.int_t(32, false, false))});
+    }
+    if (name == "call") return call_builtin(b, n, args);
+    if (name == "compile_error" or name == "compile_error_at") return compile_error(b, n, name, args);
+    return null;
+}
+
+// #call(f, args)：f 是 Fn / *fn 的值，args 是元组（或没写类型的结构体），按字段的顺序展开成实参（同 Zig 的 @call）
+fn call_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    if (!takes(b, n, "call", args.len, 2)) return error_expr(b, s);
+    const f = check(b, args[0], null);
+    const t = check(b, args[1], null);
+    if (is_err(f.ty) or is_err(t.ty)) return error_expr(b, s);
+    var sig: ?*Type = null;
+    var closure = false;
+    if (f.ty.data == .closure) {
+        sig = f.ty.data.closure;
+        closure = true;
+    } else if (f.ty.data == .pointer and f.ty.data.pointer.elem.data == .function) {
+        sig = f.ty.data.pointer.elem;
+    }
+    const fs = sig orelse {
+        rep(b, "S011", args[0].span, $"'#call' calls a function value ('Fn(…) R' or '*fn (…) R'), found {tname(b, f.ty)}");
+        return error_expr(b, s);
+    };
+    const params = fs.data.function.params;
+    if (t.ty.data != .struct_ or t.ty.data.struct_.fields.items.len != params.len) {
+        const plural = if (params.len == 1) "" else "s";
+        rep(b, "S010", args[1].span, $"'#call' needs a tuple of {params.len} argument{plural}, found {tname(b, t.ty)}");
+        return error_expr(b, s);
+    }
+    const pre = new_block(b, s); // 元组只算一次
+    const tmp = hidden_local(b, "__args", t.ty, args[1].span);
+    pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, t)).!;
+    const xs = mem.alloc(b.al(), *hir.Expr, params.len).!;
+    for (t.ty.data.struct_.fields.items, 0..) |fld, i| {
+        const field_e = mk(b, fld.ty, args[1].span, .{ .field = .{ .base = local_ref(b, tmp, args[1].span), .index = i as u32 } });
+        xs[i] = coerce(b, field_e, params[i]);
+        if (is_err(xs[i].ty)) return error_expr(b, s);
+    }
+    if (closure) return todo(b, s); // 经 Fn 调（要带上下文的签名）：同 call_value，那一步
+    const cv = mem.create(b.al(), hir.CallValue).!;
+    cv.* = .{ .callee = f, .lowered = fs, .closure = false, .args = xs };
+    return stmt_expr(b, fs.data.function.ret, s, pre, mk(b, fs.data.function.ret, s, .{ .call_value = cv }));
+}
+
+// #compile_error("…") / #compile_error_at(s, offset, "…")：查到就报（放在编译期就知道条件的 if 里，走不到的那支不查）；
+// _at 报在字符串参数在调用处的那个字面量里的第几个字节。报了以后这个函数后面连带的错不再报（check_body 里去掉）
+fn compile_error(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const at = name == "compile_error_at";
+    if (!takes(b, n, name, args.len, if (at) 3 else 1)) return error_expr(b, s);
+    var where = b.at(s);
+    if (at) {
+        const lit = ct_value(b, check(b, args[0], null));
+        const off = const_int(ct_value(b, check(b, args[1], null)));
+        if (lit.data != .str or off == null) {
+            if (lit.data != .str) {
+                rep(b, "S019", args[0].span, $"'#compile_error_at' points into a compile-time string (a 'comptime' string parameter)");
+            } else {
+                rep(b, "S019", args[1].span, $"the offset must be known at compile time");
+            }
+            return error_expr(b, s);
+        }
+        const begin = lit.span.begin + 1 + (off.? as u32); // 跳过开头的引号
+        where = lit.span;
+        if (begin < lit.span.end) where = .{ .unit = lit.span.unit, .begin, .end = begin + 1 };
+    }
+    if (ct_string(b, args[if (at) 2 else 0], "the message")) |m| {
+        b.x.c.err("S029", where, m);
+        if (b.ct_error_mark == null) b.ct_error_mark = b.x.c.w.mark();
+    }
+    return error_expr(b, s);
+}
+
+// ---------------------------------------------------------------- 向量和矩阵（syntax.md 第 6.2、6.3 节；同 C++ 的 check/vectors.cpp）
+// 运算符逐个分量（标量广播）、矩阵乘、比较得到 bool 向量、下标和分量（v.x、v.xyz）、as、#where 和向量的内建。
+// 矩阵是按列主序的一串分量（同 clang 的 matrix_type）
+
+const max_lanes: u64 = 256;
+
+fn is_matrix(t: *const Type) bool {
+    return t.data == .vector and t.data.vector.rows > 0;
+}
+
+fn cols_of(v: types.VectorInfo) u32 {
+    return if (v.rows > 0) v.len / v.rows else v.len;
+}
+
+// 标量广播到每个分量：常量直接做成常量向量（全局变量的初值也能用），别的生成时是 insertelement + shufflevector
+fn splat_value(b: *Body, x: *hir.Expr, vt: *Type, s: ast.Span) *hir.Expr {
+    const n = vt.data.vector.len;
+    if (is_constant(x)) {
+        const xs = mem.alloc(b.al(), *hir.Expr, n).!;
+        for (xs) |*e| e.* = x;
+        return mk(b, vt, s, .{ .array_init = xs });
+    }
+    return intrinsic(b, vt, s, .splat, &.{x});
+}
+
+// 和向量一起算的另一边：同样的向量照旧，标量（含没写类型的字面量）落到分量的类型上再广播
+fn broadcast(b: *Body, x: *hir.Expr, vt: *Type) *hir.Expr {
+    if (x.ty == vt or is_err(x.ty)) return x;
+    if (x.ty.data == .vector) {
+        rep(b, "S002", n_span(b, x), $"expected {tname(b, vt)}, found {tname(b, x.ty)}");
+        return error_expr(b, n_span(b, x));
+    }
+    const c = coerce(b, x, vt.data.vector.elem);
+    if (is_err(c.ty)) return c;
+    return splat_value(b, c, vt, n_span(b, x));
+}
+
+// + - * / % 回绕、饱和、位运算、移位：逐个分量算，另一边是标量时广播；矩阵 × 矩阵、矩阵 × 向量、向量 × 矩阵是矩阵乘
+pub fn vector_binary(b: *Body, op: hir.BinOp, x0: *hir.Expr, y0: *hir.Expr, s: ast.Span, op_span: ast.Span) *hir.Expr {
+    var x = x0;
+    var y = y0;
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, s);
+    const va = x.ty.data == .vector;
+    const vb = y.ty.data == .vector;
+    if (op == .mul and va and vb and (is_matrix(x.ty) or is_matrix(y.ty))) return mat_mul(b, x, y, s, op_span);
+    const tt = b.tt();
+    if (op == .shl or op == .shr or op == .shl_sat) {
+        if (!va) {
+            rep(b, "S002", op_span, $"a scalar isn't shifted by a vector; broadcast it first: '#splat({tname(b, y.ty)}, x)'");
+            return error_expr(b, s);
+        }
+        const v = x.ty.data.vector;
+        if (!arith_ok(b, op, v.elem, op_span)) return error_expr(b, s);
+        // 位数：和左边的分量一样宽的无符号整数——标量广播，或者同样长的无符号整数向量
+        const et = v.elem.data.int;
+        const at = tt.vector(tt.int_t(et.bits, false, false), v.len, v.rows);
+        if (vb) {
+            const w = y.ty.data.vector;
+            if (w.len != v.len or !w.elem.is_int() or w.elem.data.int.is_signed) {
+                rep(b, "S002", n_span(b, y), $"the shift amount of {tname(b, x.ty)} is an unsigned integer or a {tname(b, tt.vector(at.data.vector.elem, v.len, 0))}, found {tname(b, y.ty)}");
+                return error_expr(b, s);
+            }
+            if (y.ty != at) y = mk_at(b, at, y.span, .{ .cast = .{ .kind = .int_resize, .value = y } });
+        } else {
+            y = shift_amount(b, y, v.elem, op == .shl_sat);
+            if (is_err(y.ty)) return error_expr(b, s);
+            const ae = at.data.vector.elem;
+            if (y.data == .int) {
+                y = mk_at(b, ae, y.span, .{ .int = y.data.int });
+            } else if (y.ty != ae) {
+                y = mk_at(b, ae, y.span, .{ .cast = .{ .kind = .int_resize, .value = y } });
+            }
+            y = splat_value(b, y, at, n_span(b, y));
+        }
+        return mk(b, x.ty, s, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
+    }
+    const vt = if (va) x.ty else y.ty;
+    x = broadcast(b, x, vt);
+    y = broadcast(b, y, vt);
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, s);
+    const bits = op == .band or op == .bor or op == .bxor;
+    const elem = vt.data.vector.elem;
+    if (!(bits and elem.data == .bool_) and !arith_ok(b, op, elem, op_span)) return error_expr(b, s);
+    return mk(b, vt, s, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
+}
+
+// 矩阵乘：#Matrix(R, K) × #Matrix(K, C) → #Matrix(R, C)；矩阵 × #Vector(K)（当一列）→ #Vector(R)；#Vector(R)（当一行）× 矩阵 → #Vector(C)
+fn mat_mul(b: *Body, x: *hir.Expr, y: *hir.Expr, s: ast.Span, op_span: ast.Span) *hir.Expr {
+    const va = x.ty.data.vector;
+    const vb = y.ty.data.vector;
+    const ar: u32 = if (va.rows > 0) va.rows else 1;
+    const ak: u32 = if (va.rows > 0) cols_of(va) else va.len;
+    const bk: u32 = if (vb.rows > 0) vb.rows else vb.len;
+    const bc: u32 = if (vb.rows > 0) cols_of(vb) else 1;
+    if (va.elem != vb.elem or ak != bk) {
+        const why = if (va.elem != vb.elem) "the element types differ" else fmt.alloc_print(b.al(), $"{ak} columns against {bk} rows").!;
+        rep(b, "S002", op_span, $"can't multiply {tname(b, x.ty)} by {tname(b, y.ty)}: {why}");
+        return error_expr(b, s);
+    }
+    const tt = b.tt();
+    const rt = if (va.rows > 0 and vb.rows > 0) tt.vector(va.elem, ar * bc, ar) else tt.vector(va.elem, if (va.rows > 0) ar else bc, 0);
+    return intrinsic(b, rt, s, .mat_mul, &.{ x, y });
+}
+
+// 向量的比较：逐个分量比，得到同样长的 bool 向量（掩码）；矩阵不比
+pub fn vector_compare(b: *Body, c: hir.CmpOp, x0: *hir.Expr, y0: *hir.Expr, s: ast.Span, op_span: ast.Span) *hir.Expr {
+    if (is_err(x0.ty) or is_err(y0.ty)) return error_expr(b, s);
+    const vt = if (x0.ty.data == .vector) x0.ty else y0.ty;
+    const x = broadcast(b, x0, vt);
+    const y = broadcast(b, y0, vt);
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, s);
+    const eq_ne = c == .eq or c == .ne;
+    const elem = vt.data.vector.elem;
+    if (is_matrix(vt) or !(elem.is_numeric() or (eq_ne and elem.data == .bool_))) {
+        const hint = if (is_matrix(vt)) " (compare its elements, or convert it to a #Vector with 'as')" else "";
+        rep(b, "S002", op_span, $"can't compare {tname(b, vt)}{hint}");
+        return error_expr(b, s);
+    }
+    const tt = b.tt();
+    return mk(b, tt.vector(tt.bool_t, vt.data.vector.len, 0), s, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
+}
+
+// as：同样形状的向量之间逐个分量转（规则同标量的 as）；[N]T 和 #Vector(N, T) 互转；分量一样、个数一样的向量和矩阵互转
+pub fn vector_cast(b: *Body, e: *hir.Expr, to: *Type, s: ast.Span) *hir.Expr {
+    const from = e.ty;
+    if (array_like(to, from) or array_like(from, to)) return mk(b, to, s, .{ .cast = .{ .kind = .array_vector, .value = e } });
+    if (from.data == .vector and to.data == .vector and from.data.vector.len == to.data.vector.len) {
+        const vf = from.data.vector;
+        const vt = to.data.vector;
+        if (vf.elem == vt.elem) return mk(b, to, s, .{ .cast = .{ .kind = .reinterpret, .value = e } });
+        if (vf.rows == vt.rows) {
+            const fe = vf.elem;
+            const te = vt.elem;
+            if (fe.is_int() and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(fe, te) } });
+            if (fe.is_int() and te.is_float()) return mk(b, to, s, .{ .cast = .{ .kind = .int_to_float, .value = e } });
+            if (fe.is_float() and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .float_to_int, .value = e } });
+            if (fe.is_float() and te.is_float()) return mk(b, to, s, .{ .cast = .{ .kind = .float_resize, .value = e } });
+            if (fe.data == .bool_ and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+        }
+    }
+    const hint = if (to.data == .vector and from.data != .vector and from.data != .array) fmt.alloc_print(b.al(), $" (broadcast a scalar with '#splat({tname(b, to)}, x)')").! else "";
+    rep(b, "S002", s, $"can't convert {tname(b, from)} to {tname(b, to)}{hint}");
+    return error_expr(b, s);
+}
+
+// [N]T 和 #Vector(N, T)：按内存里的样子互转
+fn array_like(a: *Type, v: *Type) bool {
+    return a.data == .array and v.data == .vector and a.data.array.len == v.data.vector.len and a.data.array.elem == v.data.vector.elem;
+}
+
+// v.x、v.xyz、v.wzyx：分量按 x y z w 编号；一个字母是那个分量（是位置，能赋值），几个字母是 shufflevector 出来的新向量（只读）。
+// 名字里有别的字母的不是分量：给 null，照旧报没有这个字段
+pub fn swizzle(b: *Body, base: *hir.Expr, vt: *Type, name: []const u8, name_span: ast.Span, span: ast.Span) ?*hir.Expr {
+    if (name.len == 0 or name.len > 4) return null;
+    for (name) |ch| {
+        if (ch != 'x' and ch != 'y' and ch != 'z' and ch != 'w') return null;
+    }
+    const v = vt.data.vector;
+    const tt = b.tt();
+    const u32_t = tt.int_t(32, false, false);
+    const idx = mem.alloc(b.al(), *hir.Expr, name.len).!;
+    for (name, 0..) |ch, k| {
+        const i: u32 = if (ch == 'w') 3 else ch - 'x';
+        if (i >= v.len) {
+            rep(b, "S012", name_span, $"'{name[k..k + 1]}' is lane {i}, but {tname(b, vt)} has {v.len} lanes");
+            return error_expr(b, span);
+        }
+        idx[k] = mk(b, u32_t, name_span, .{ .int = i });
+    }
+    if (idx.len == 1) return mk(b, v.elem, span, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), name_span, .{ .int = idx[0].data.int }), .checked = false } });
+    const mask = mk(b, tt.array(u32_t, idx.len), name_span, .{ .array_init = idx });
+    return intrinsic(b, tt.vector(v.elem, name.len as u32, 0), span, .shuffle, &.{ base, mask });
+}
+
+// v[i]：一个分量；矩阵 m[r, c]：第 r 行第 c 列，按列主序是第 c * R + r 个。常量下标编译期查；运行时的 debug 档查
+pub fn vector_index(b: *Body, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
+    const vt = base.ty;
+    const v = vt.data.vector;
+    const want: usize = if (v.rows > 0) 2 else 1;
+    if (1 + ix.more.len != want) {
+        const msg = if (v.rows > 0) "a matrix takes a row and a column: 'm[r, c]'" else "a vector takes one index: 'v[i]'";
+        rep(b, "S002", n.span, $"{msg}");
+        return error_expr(b, n.span);
+    }
+    const tt = b.tt();
+    if (v.rows == 0) {
+        const i = lane_index(b, ix.index, v.len, "index", vt);
+        if (is_err(i.ty)) return error_expr(b, n.span);
+        return mk(b, v.elem, n.span, .{ .index = .{ .base, .index = i, .checked = false } });
+    }
+    const r = lane_index(b, ix.index, v.rows, "row", vt);
+    const c = lane_index(b, ix.more[0], cols_of(v), "column", vt);
+    if (is_err(r.ty) or is_err(c.ty)) return error_expr(b, n.span);
+    var flat: *hir.Expr = undefined;
+    if (const_int(r) != null and const_int(c) != null) {
+        flat = mk(b, tt.usize_t(), n.span, .{ .int = const_int(c).? * (v.rows as i512) + const_int(r).? });
+    } else {
+        const rows = mk(b, tt.usize_t(), n.span, .{ .int = v.rows as i512 });
+        const scaled = mk(b, tt.usize_t(), n.span, .{ .binary = .{ .op = .mul_wrap, .lhs = c, .rhs = rows } });
+        flat = mk(b, tt.usize_t(), n.span, .{ .binary = .{ .op = .add_wrap, .lhs = scaled, .rhs = r } });
+    }
+    return mk(b, v.elem, n.span, .{ .index = .{ .base, .index = flat, .checked = false } });
+}
+
+// 一个下标：常量查范围；运行时的包一层 bounds（debug 档查，值就是它自己）
+fn lane_index(b: *Body, node: *ast.Node, limit: u32, what: []const u8, vt: *Type) *hir.Expr {
+    const i = usize_index(b, node);
+    if (is_err(i.ty)) return i;
+    if (const_int(i)) |v| {
+        if (v >= limit as i512) {
+            rep(b, "S007", node.span, $"{what} {v} is out of bounds for {tname(b, vt)}");
+            return error_expr(b, node.span);
+        }
+        return i;
+    }
+    const tt = b.tt();
+    return intrinsic(b, tt.usize_t(), node.span, .bounds, &.{ i, mk(b, tt.usize_t(), node.span, .{ .int = limit as i512 }) });
+}
+
+// #where (m) { … } else { … }（同 Fortran 的 WHERE）：两个块都跑，块里给向量的赋值只写掩码是 true（else 块里是 false）的分量，
+// 就是 v = #select(m, 新的, v)；套着的 #where 和外层的掩码与起来
+pub const Mask = struct { local: *hir.Local, ty: *Type };
+
+fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    if (args.len < 2 or args.len > 3 or args[1].data != .block or (args.len == 3 and args[2].data != .block)) {
+        rep(b, "S002", s, $"'#where' takes a mask and a block: '#where (x < 0) {{ y = -x; }} else {{ y = x; }}'");
+        return error_expr(b, s);
+    }
+    const m = check(b, args[0], null);
+    if (is_err(m.ty)) return error_expr(b, s);
+    const mt = m.ty;
+    if (mt.data != .vector or mt.data.vector.rows > 0 or mt.data.vector.elem.data != .bool_) {
+        rep(b, "S002", args[0].span, $"the mask of '#where' is a bool vector (a comparison of vectors), found {tname(b, mt)}");
+        return error_expr(b, s);
+    }
+    if (b.masks.items.len > 0 and b.masks.items[b.masks.items.len - 1].ty.data.vector.len != mt.data.vector.len) {
+        rep(b, "S002", args[0].span, $"a '#where' inside another works on the same lanes ({b.masks.items[b.masks.items.len - 1].ty.data.vector.len}), found {tname(b, mt)}");
+        return error_expr(b, s);
+    }
+    const pre = new_block(b, s);
+    const cond = hidden_local(b, "__where", mt, s);
+    pre.stmts.push(b.al(), var_stmt(b, s, cond, m)).!;
+    for (args[1..], 1..) |blk, k| {
+        var mk_e = local_ref(b, cond, s);
+        if (k == 2) mk_e = mk(b, mt, s, .{ .unary = .{ .op = .not, .operand = mk_e } });
+        if (b.masks.items.len > 0) mk_e = mk(b, mt, s, .{ .binary = .{ .op = .band, .lhs = mk_e, .rhs = local_ref(b, b.masks.items[b.masks.items.len - 1].local, s) } });
+        const l = hidden_local(b, if (k == 1) "__where_then" else "__where_else", mt, s);
+        pre.stmts.push(b.al(), var_stmt(b, s, l, mk_e)).!;
+        b.masks.push(b.al(), .{ .local = l, .ty = mt }).!;
+        pre.stmts.push(b.al(), branch(b, blk)).!;
+        _ = b.masks.pop();
+    }
+    return stmt_expr(b, b.tt().void_t, s, pre, mk(b, b.tt().void_t, s, .undef));
+}
+
+// #where 的块里的赋值：v = x、v += x 都只写掩码里的分量（v = #select(m, 新的, v)）
+pub fn masked_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr) ?*hir.Stmt {
+    const top = b.masks.items[b.masks.items.len - 1];
+    const lanes = top.ty.data.vector.len;
+    const vt = lhs.ty;
+    if (vt.data != .vector or vt.data.vector.rows > 0 or vt.data.vector.len != lanes) {
+        rep(b, "S002", a.lhs.span, $"inside '#where' an assignment goes to a vector of {lanes} lanes, found {tname(b, lhs.ty)}");
+        return null;
+    }
+    if (lhs.data != .local and lhs.data != .global and lhs.data != .field) {
+        rep(b, "S002", a.lhs.span, $"inside '#where' assign to a variable or a field (the old value is read back for the lanes that stay)");
+        return null;
+    }
+    var v: *hir.Expr = undefined;
+    if (a.op == .eq) {
+        v = expr(b, a.rhs, vt);
+    } else if (compound_op(a.op)) |op| {
+        v = vector_binary(b, op, lhs, check(b, a.rhs, vt), n.span, n.span);
+    } else {
+        rep(b, "S002", n.span, $"'{tok_text(a.op)}' isn't a compound assignment");
+        return null;
+    }
+    if (is_err(v.ty)) return null;
+    const sel = intrinsic(b, vt, n.span, .select, &.{ local_ref(b, top.local, n.span), v, lhs });
+    return st(b, n.span, .{ .assign = .{ .lhs, .rhs = sel } });
+}
+
+// 向量的内建（syntax.md 第 6.2、6.3 节的表）；不是向量的内建给 null
+fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (name == "bitmask") { // #bitmask(m)：bool 向量的每个分量一位，第 i 个分量是第 i 位
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const m = vec_arg(b, name, args[0], 0) orelse return error_expr(b, s);
+        const mv = m.ty.data.vector;
+        if (mv.elem.data != .bool_) {
+            rep(b, "S002", args[0].span, $"'#bitmask' takes a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, tt.int_t(mv.len, false, false), s, .bitmask, &.{m});
+    }
+    if (name == "splat") { // #splat(V, x)：x 落到分量的类型上
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const vt = vec_type(b, name, args[0], -1) orelse return error_expr(b, s);
+        const x = expr(b, args[1], vt.data.vector.elem);
+        if (is_err(x.ty)) return error_expr(b, s);
+        return splat_value(b, x, vt, s);
+    }
+    if (name == "load" or name == "load_aligned") { // #load(V, xs[i..])、#load(M, xs, .{ .stride = n })
+        if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
+        const vt = vec_type(b, name, args[0], -1) orelse return error_expr(b, s);
+        const src = memory(b, args[1], vt.data.vector.elem, false) orelse return error_expr(b, s);
+        var xs: List(*hir.Expr) = .{};
+        xs.push(b.al(), src).!;
+        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = if (name == "load_aligned") 1 else 0 })).!;
+        if (args.len == 3 and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
+        return intrinsic(b, vt, s, .vec_load, xs.to_owned_slice(b.al()).!);
+    }
+    if (name == "store" or name == "store_aligned") { // #store(ys[i..], v)、#store(ys, v, .{ .nontemporal = true })、#store(ys, m, .{ .stride = n })
+        if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
+        const v = vec_arg(b, name, args[1], -1) orelse return error_expr(b, s);
+        const vt = v.ty;
+        const dst = memory(b, args[0], vt.data.vector.elem, true) orelse return error_expr(b, s);
+        // 向量的 .{ .nontemporal = true }：非时序存储，标志放在 aligned 那个常量的第 1 位
+        var flags: i512 = if (name == "store_aligned") 1 else 0;
+        if (args.len == 3 and !is_matrix(vt)) {
+            const o = args[2];
+            const ok = o.data == .anon_init and o.data.anon_init.len == 1 and o.data.anon_init[0].name == "nontemporal" and o.data.anon_init[0].value != null and o.data.anon_init[0].value.?.data == .bool_lit;
+            if (!ok) {
+                rep(b, "S010", o.span, $"a vector's '#store' option is '.{{ .nontemporal = true }}' (a matrix takes '.{{ .stride = n }}')");
+                return error_expr(b, s);
+            }
+            if (o.data.anon_init[0].value.?.data.bool_lit) flags |= 2;
+        }
+        var xs: List(*hir.Expr) = .{};
+        xs.push(b.al(), dst).!;
+        xs.push(b.al(), v).!;
+        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = flags })).!;
+        if (args.len == 3 and is_matrix(vt) and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
+        return intrinsic(b, tt.void_t, s, .vec_store, xs.to_owned_slice(b.al()).!);
+    }
+    if (name == "masked_load" or name == "masked_store" or name == "gather" or name == "scatter") return masked_memory(b, n, name, args);
+    if (name == "shuffle") return shuffle(b, n, args);
+    if (name == "where") return where_mask(b, n, args);
+    if (name == "select") return select(b, n, args);
+    if (reduce_op(name)) |op| { // 所有分量合成一个：add / mul / min / max（数），and / or / xor（整数、bool：全部、任一）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const v = vec_arg(b, name, args[0], -1) orelse return error_expr(b, s);
+        const e = v.ty.data.vector.elem;
+        const bits = op == .reduce_and or op == .reduce_or or op == .reduce_xor;
+        if (if (bits) !(e.is_int() or e.data == .bool_) else !e.is_numeric()) {
+            const what = if (bits) "integer or bool" else "number";
+            rep(b, "S002", args[0].span, $"'#{name}' takes {what} elements, found {tname(b, v.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, e, s, op, &.{v});
+    }
+    if (name == "transpose") { // #transpose(m)：R × C → C × R
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const m = vec_arg(b, name, args[0], 1) orelse return error_expr(b, s);
+        const mv = m.ty.data.vector;
+        return intrinsic(b, tt.vector(mv.elem, mv.len, cols_of(mv)), s, .transpose, &.{m});
+    }
+    if (name == "identity") { // #identity(M)：方阵的单位矩阵（常量）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const mt = vec_type(b, name, args[0], 1) orelse return error_expr(b, s);
+        const mv = mt.data.vector;
+        if (mv.rows != cols_of(mv)) {
+            rep(b, "S002", args[0].span, $"'#identity' takes a square matrix, found {tname(b, mt)}");
+            return error_expr(b, s);
+        }
+        const es = mem.alloc(b.al(), *hir.Expr, mv.len).!;
+        for (0..cols_of(mv)) |c| {
+            for (0..mv.rows) |r| {
+                const one = r == c;
+                es[c * mv.rows + r] = if (mv.elem.is_int()) mk(b, mv.elem, s, .{ .int = if (one) 1 else 0 }) else mk(b, mv.elem, s, .{ .float = if (one) 1.0 else 0.0 });
+            }
+        }
+        return mk(b, mt, s, .{ .array_init = es });
+    }
+    return null;
+}
+
+fn wrong_count(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: []const u8) *hir.Expr {
+    rep(b, "S010", n.span, $"'#{name}' takes {want} arguments, got {got}");
+    return error_expr(b, n.span);
+}
+
+fn reduce_op(name: []const u8) ?hir.Intr {
+    if (name == "reduce_add") return .reduce_add;
+    if (name == "reduce_mul") return .reduce_mul;
+    if (name == "reduce_min") return .reduce_min;
+    if (name == "reduce_max") return .reduce_max;
+    if (name == "reduce_and") return .reduce_and;
+    if (name == "reduce_or") return .reduce_or;
+    if (name == "reduce_xor") return .reduce_xor;
+    return null;
+}
+
+// 类型实参：#Vector / #Matrix（matrix：-1 都行、0 只要向量、1 只要矩阵）
+fn vec_type(b: *Body, name: []const u8, n: *ast.Node, matrix: i32) ?*Type {
+    const t = resolve_type(b.x, n);
+    if (t.data == .vector and (matrix < 0 or is_matrix(t) == (matrix == 1))) return t;
+    if (!is_err(t)) rep(b, "S002", n.span, $"'#{name}' takes a {vec_what(matrix)} type, found {tname(b, t)}");
+    return null;
+}
+
+fn vec_arg(b: *Body, name: []const u8, n: *ast.Node, matrix: i32) ?*hir.Expr {
+    const e = check(b, n, null);
+    if (is_err(e.ty)) return null;
+    if (e.ty.data == .vector and (matrix < 0 or is_matrix(e.ty) == (matrix == 1))) return e;
+    rep(b, "S002", n.span, $"'#{name}' takes a {vec_what(matrix)}, found {tname(b, e.ty)}");
+    return null;
+}
+
+fn vec_what(matrix: i32) []const u8 {
+    return if (matrix == 1) "#Matrix" else if (matrix == 0) "#Vector" else "#Vector or #Matrix";
+}
+
+// 读写的内存：切片（[]T、*[N]T 也行，debug 档查长度够不够）或者 [*]T（不查）
+fn memory(b: *Body, n: *ast.Node, elem: *Type, write: bool) ?*hir.Expr {
+    const p = check(b, n, null);
+    if (is_err(p.ty)) return null;
+    if (p.ty.data == .pointer) {
+        const pt = p.ty.data.pointer;
+        if (pt.many and pt.elem == elem and (!write or !pt.is_const)) return p;
+    }
+    const sl = coerce(b, p, b.tt().slice(elem, !write));
+    return if (is_err(sl.ty)) null else sl;
+}
+
+// 矩阵的 .{ .stride = n }：一列 R 个连着，列和列隔 n 个分量（n ≥ R）。编译期就知道的 n 现在查，不然 debug 档查
+fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *List(*hir.Expr)) bool {
+    const usage = "a matrix's '#load' / '#store' options are '.{ .stride = n }' (elements from one column to the next, at least the row count)";
+    const ok = opt.data == .anon_init and opt.data.anon_init.len == 1 and opt.data.anon_init[0].name == "stride" and opt.data.anon_init[0].value != null;
+    if (!is_matrix(vt) or !ok) {
+        const msg = if (is_matrix(vt)) usage else "only a #Matrix takes '#load' / '#store' options ('.{ .stride = n }')";
+        rep(b, "S010", opt.span, $"{msg}");
+        return false;
+    }
+    const value = opt.data.anon_init[0].value.?;
+    const n = expr(b, value, b.tt().usize_t());
+    if (is_err(n.ty)) return false;
+    const rows = vt.data.vector.rows;
+    if (const_int(ct_value(b, n))) |c| {
+        if (c < rows as i512) {
+            rep(b, "S007", value.span, $"the stride {c} is shorter than a column ({rows} rows)");
+            return false;
+        }
+    }
+    out.push(b.al(), n).!;
+    return true;
+}
+
+// 带 mask 的读写、按下标散着读写：mask 是 #Vector(N, bool)，是的分量才碰内存；读的时候不是的分量取补的值（不写是 0）
+fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    const load = name == "masked_load" or name == "gather";
+    const scattered = name == "gather" or name == "scatter";
+    // masked_load(V, xs, mask[, 补]) / masked_store(ys, v, mask) / gather(V, xs, idx[, mask[, 补]]) / scatter(ys, idx, v[, mask])
+    const hi: usize = if (name == "masked_load") 4 else if (name == "masked_store") 3 else if (name == "gather") 5 else 4;
+    if (args.len < 3 or args.len > hi) {
+        const want = if (hi == 3) "3" else fmt.alloc_print(b.al(), $"3 or {hi}").!;
+        return wrong_count(b, n, name, args.len, want);
+    }
+    var vt: *Type = undefined;
+    var val: ?*hir.Expr = null;
+    if (load) {
+        vt = vec_type(b, name, args[0], 0) orelse return error_expr(b, s);
+    } else {
+        val = vec_arg(b, name, args[if (scattered) 2 else 1], 0) orelse return error_expr(b, s);
+        vt = val.?.ty;
+    }
+    const elem = vt.data.vector.elem;
+    if (elem.data == .bool_ or (elem.is_int() and elem.data.int.bits % 8 != 0)) {
+        rep(b, "S002", s, $"'#{name}' takes vectors of floats or whole-byte integers, found {tname(b, vt)}");
+        return error_expr(b, s);
+    }
+    const mem_e = memory(b, args[if (load) 1 else 0], elem, !load) orelse return error_expr(b, s);
+    var idx: ?*hir.Expr = null;
+    if (scattered) {
+        const at: usize = if (load) 2 else 1;
+        idx = vec_arg(b, name, args[at], 0) orelse return error_expr(b, s);
+        const iv = idx.?.ty.data.vector;
+        if (!iv.elem.is_int() or iv.len != vt.data.vector.len) {
+            rep(b, "S002", args[at].span, $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.?.ty)}");
+            return error_expr(b, s);
+        }
+    }
+    const mask_at: usize = if (scattered) 3 else 2;
+    const mt = tt.vector(tt.bool_t, vt.data.vector.len, 0);
+    const mask = if (mask_at < args.len) expr(b, args[mask_at], mt) else splat_value(b, mk(b, tt.bool_t, s, .{ .bool_ = true }), mt, s);
+    if (is_err(mask.ty)) return error_expr(b, s);
+    if (!load) {
+        if (scattered) return intrinsic(b, tt.void_t, s, .scatter, &.{ mem_e, idx.?, val.?, mask });
+        return intrinsic(b, tt.void_t, s, .masked_store, &.{ mem_e, val.?, mask });
+    }
+    const fill = if (mask_at + 1 < args.len) expr(b, args[mask_at + 1], vt) else zero_value(b, vt, s);
+    if (is_err(fill.ty)) return error_expr(b, s);
+    if (scattered) return intrinsic(b, vt, s, .gather, &.{ mem_e, idx.?, mask, fill });
+    return intrinsic(b, vt, s, .masked_load, &.{ mem_e, mask, fill });
+}
+
+// #shuffle(a, .{ 3, 2, 1, 0 }) / #shuffle(a, b, mask)：b 的分量接在 a 后面编号（同 LLVM 的 shufflevector）
+fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (args.len < 2 or args.len > 3) return wrong_count(b, n, "shuffle", args.len, "2 or 3");
+    const a = vec_arg(b, "shuffle", args[0], 0) orelse return error_expr(b, s);
+    const vt = a.ty;
+    var xs: List(*hir.Expr) = .{};
+    xs.push(b.al(), a).!;
+    if (args.len == 3) {
+        const c = expr(b, args[1], vt);
+        if (is_err(c.ty)) return error_expr(b, s);
+        xs.push(b.al(), c).!;
+    }
+    const limit: i512 = (vt.data.vector.len as i512) * (if (args.len == 3) 2 else 1);
+    const mn = args[args.len - 1];
+    const u32_t = tt.int_t(32, false, false);
+    var idx: List(*hir.Expr) = .{};
+    var parts: List(*hir.Expr) = .{};
+    defer parts.deinit(b.al());
+    if (mn.data == .anon_init) {
+        for (mn.data.anon_init) |it| parts.push(b.al(), check(b, it.value.?, u32_t)).!;
+    } else {
+        const arr = ct_value(b, check(b, mn, null));
+        if (arr.data != .array_init) {
+            rep(b, "S002", mn.span, $"the mask of '#shuffle' is a constant list of indices: '.{{ 3, 2, 1, 0 }}'");
+            return error_expr(b, s);
+        }
+        for (arr.data.array_init) |e| parts.push(b.al(), e).!;
+    }
+    for (parts.items) |e| {
+        const at = if (mn.data == .anon_init) n_span(b, e) else mn.span;
+        const v = const_int(ct_value(b, e)) orelse {
+            rep(b, "S007", at, $"the indices of '#shuffle' are constants");
+            return error_expr(b, s);
+        };
+        if (v < 0 or v >= limit) {
+            rep(b, "S007", at, $"shuffle index {v} is out of range (0..{limit - 1})");
+            return error_expr(b, s);
+        }
+        idx.push(b.al(), mk(b, u32_t, at, .{ .int = v })).!;
+    }
+    if (idx.items.len == 0 or idx.items.len > max_lanes) {
+        rep(b, "S007", mn.span, $"'#shuffle' picks 1 to 256 elements");
+        return error_expr(b, s);
+    }
+    const count = idx.items.len;
+    xs.push(b.al(), mk(b, tt.array(u32_t, count), mn.span, .{ .array_init = idx.to_owned_slice(b.al()).! })).!;
+    return intrinsic(b, tt.vector(vt.data.vector.elem, count as u32, 0), s, .shuffle, xs.to_owned_slice(b.al()).!);
+}
+
+// #select(mask, a, b)：mask 为 true 的分量取 a 的，别的取 b 的（标量广播）
+fn select(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (!takes(b, n, "select", args.len, 3)) return error_expr(b, s);
+    const m = vec_arg(b, "select", args[0], 0) orelse return error_expr(b, s);
+    const mv = m.ty.data.vector;
+    if (mv.elem.data != .bool_) {
+        rep(b, "S002", args[0].span, $"the mask of '#select' is a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
+        return error_expr(b, s);
+    }
+    var x = check(b, args[1], null);
+    var y = check(b, args[2], null);
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, s);
+    var vt: *Type = undefined;
+    if (x.ty.data == .vector) {
+        vt = x.ty;
+    } else if (y.ty.data == .vector) {
+        vt = y.ty;
+    } else { // 两边都是标量：照有类型的那边造向量
+        const e = if (!x.ty.is_untyped()) x.ty else if (!y.ty.is_untyped()) y.ty else {
+            rep(b, "S006", s, $"give one of the literals a type before '#select': '{n_text(b, args[1].span)} as f32'");
+            return error_expr(b, s);
+        };
+        if (!e.is_int() and !e.is_float() and e.data != .bool_) {
+            rep(b, "S002", args[1].span, $"'#select' picks integers, floats or bool, found {tname(b, e)}");
+            return error_expr(b, s);
+        }
+        vt = tt.vector(e, mv.len, 0);
+    }
+    if (is_matrix(vt) or vt.data.vector.len != mv.len) {
+        rep(b, "S002", s, $"'#select' needs vectors as long as the mask ({mv.len}), found {tname(b, vt)}");
+        return error_expr(b, s);
+    }
+    x = broadcast(b, x, vt);
+    y = broadcast(b, y, vt);
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, s);
+    return intrinsic(b, vt, s, .select, &.{ m, x, y });
+}

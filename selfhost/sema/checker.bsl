@@ -203,7 +203,7 @@ pub const World = struct {
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
     errors: u32 = 0, // 报了几个错误（警告不算）
     resolve_todos: u32 = 0, // 解析类型时碰到还没移植的写法的次数（查函数体时多了：这个函数也算没查完，实例的签名里的错报在调用处）
-    todo_sites: HashMap(u32, u32) = .{}, // 查函数体时碰到还没移植的写法：body.bsl 的哪一行、几次（挑下一块补什么）
+    todo_sites: HashMap([]const u8, u32) = .{}, // 查函数体时碰到还没移植的写法：哪个文件的哪一行（body.bsl:120）、几次（挑下一块补什么）
     todo_reasons: HashMap([]const u8, u32) = .{}, // 同上，细到原因（哪个内建、哪种节点）
     skipped: List(Span) = .{}, // 还没移植、没查的地方（全局变量的初值、默认值、声明的属性……）：自举的对照不看这里的诊断和期望
 
