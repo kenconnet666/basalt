@@ -203,8 +203,8 @@ hir::Expr *Checker::int_lit(const IntLit *n, Type *expected) {
     std::string digits = text.str();
     llvm::erase(digits, '_');
     APInt v;
-    if (StringRef(digits).getAsInteger(radix, v) || v.getActiveBits() > 128) {
-        D.error("S007", n->span, "the integer literal is too large (more than 128 bits)");
+    if (StringRef(digits).getAsInteger(radix, v) || v.getActiveBits() >= hir::kConstBits) {
+        D.error("S007", n->span, "the integer literal is too large (more than " + std::to_string(hir::kConstBits - 1) + " bits)");
         return error_expr(n->span);
     }
     // 不在这里落到期望的类型上：常量表达式整个按 kConstBits 位算完再落地（const c: i8 = 100 + 100 编译期就报），落地在调用方的 coerce

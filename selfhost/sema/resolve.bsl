@@ -1162,6 +1162,10 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         } else if (!is_error(ty)) {
             report(x, "S002", tg.span, $"an enum's tag type must be an integer, found {x.name(ty)}");
         }
+        if (tag != null and ty.data.int.bits > 128) { // 成员的值按 128 位存
+            report(x, "S007", tg.span, $"an enum's tag is at most 128 bits, found {x.name(ty)}");
+            tag = null;
+        }
         if (tag != null and et.flags and ty.data.int.is_signed) {
             report(x, "S018", tg.span, $"a '@flags' enum's tag must be unsigned, found {x.name(ty)}");
             tag = null;

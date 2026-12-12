@@ -73,6 +73,42 @@ pub fn write_int(w: io.Writer, v: i64, spec: Spec) io.Error!void {
     return pad(w, if (v < 0) "-" else if (spec.plus) "+" else "", digits, spec, true);
 }
 
+// 比 128 位还宽的（u129 … u8388608）：按值自己的类型展开，一位一位除（宽的除法 LLVM 展开成循环、很慢；多宽是用的人自己定的）。
+// 字符放在栈上，按二进制最多的位数留（类型的位数个字节）
+pub fn write_uint_wide(w: io.Writer, v: $T, spec: Spec) io.Error!void {
+    var buf: [#size_of(T) * 8]u8 = undefined;
+    const base: T = if (spec.base == 0) 10 else spec.base;
+    var i: usize = buf.len;
+    var n = v;
+    while (true) {
+        i -= 1;
+        buf[i] = digit_char(#trunc(u8, n % base), spec);
+        n /= base;
+        if (n == 0) break;
+    }
+    return pad(w, if (spec.plus) "+" else "", buf[i..], spec, true);
+}
+
+// 有符号的：负数按向零取整除，余数是负的、取它的相反数（最小的负数也不溢出）
+pub fn write_int_wide(w: io.Writer, v: $T, spec: Spec) io.Error!void {
+    var buf: [#size_of(T) * 8]u8 = undefined;
+    const base: T = if (spec.base == 0) 10 else spec.base;
+    var i: usize = buf.len;
+    var n = v;
+    while (true) {
+        i -= 1;
+        const r = n % base;
+        buf[i] = digit_char(#trunc(u8, if (r < 0) -r else r), spec);
+        n /= base;
+        if (n == 0) break;
+    }
+    return pad(w, if (v < 0) "-" else if (spec.plus) "+" else "", buf[i..], spec, true);
+}
+
+fn digit_char(d: u8, spec: Spec) u8 {
+    return if (d < 10) '0' + d else (if (spec.upper) 'A' else 'a') + (d - 10);
+}
+
 // 128 位的（u128 / i128）：另一条路（64 位的不掉进 128 位的除法）
 pub fn write_uint128(w: io.Writer, v: u128, spec: Spec) io.Error!void {
     var buf: [128]u8 = undefined;

@@ -417,6 +417,7 @@ private:
     Type *alias_type(const Node *n);
     bool literal_only(const Node *n); // 只解析声明时能算的编译期值：字面量、泛型实例绑的值和它们的运算
     static APInt to128(const APInt &v, const Type *t);
+    static APInt widen(const APInt &v, const Type *t, unsigned bits);
     void resolve_members(EnumType *et);
     void resolve_variants(UnionType *ut);
     void resolve_fields(StructType *st);
@@ -482,8 +483,6 @@ private:
     Type *resolve_type(const Node *n);
     static bool is_constant(const hir::Expr *e);
     std::optional<APInt> const_int(const hir::Expr *e);
-    static APInt min_of(const IntType *t);
-    static APInt max_of(const IntType *t);
     static bool fits(const APInt &v128, const IntType *t);
     static bool int_widens(const IntType *from, const IntType *to);
     static bool int_fits_float(const IntType *from, const FloatType *to);

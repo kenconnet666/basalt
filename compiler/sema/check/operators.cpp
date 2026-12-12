@@ -874,9 +874,10 @@ hir::Expr *Checker::as_expr(const AsExpr *n) {
     // 整数 → 枚举：常量在编译期查是不是一个成员的值，别的 debug 档查
     if (auto *et = dyn_cast<EnumType>(to); et && (from->is_int() || from->kind == TK::untyped_int)) {
         if (auto v = const_int(e)) {
-            APInt w = to128(*v, from);
+            unsigned bits = std::max(v->getBitWidth(), 128u) + 1;
+            APInt w = widen(*v, from, bits);
             for (const EnumMember &m : et->members)
-                if (to128(m.value, et) == w) return P.make<hir::IntConst>(et, n->span, m.value);
+                if (widen(m.value, et, bits) == w) return P.make<hir::IntConst>(et, n->span, m.value);
             D.error("S007", n->value->span, llvm::toString(w, 10, true) + " is not a value of " + et->display);
             return error_expr(n->span);
         }

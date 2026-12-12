@@ -245,9 +245,12 @@ bool Checker::literal_only(const Node *n) {
 }
 
 // 枚举成员的值先按 128 位存（标签最宽 128 位）：没落地的常量按有符号截到 128 位，有类型的按它的符号扩到 128 位
-APInt Checker::to128(const APInt &v, const Type *t) {
-    if (IntType *it = int_repr(t); it && !it->is_signed) return v.zextOrTrunc(128);
-    return v.sextOrTrunc(128);
+APInt Checker::to128(const APInt &v, const Type *t) { return widen(v, t, 128); }
+
+// 按 t 的符号扩（或截）到 bits 位：没落地的常量是有符号的
+APInt Checker::widen(const APInt &v, const Type *t, unsigned bits) {
+    if (IntType *it = int_repr(t); it && !it->is_signed) return v.zextOrTrunc(bits);
+    return v.sextOrTrunc(bits);
 }
 
 // enum(u8) { red, green = 5, blue }：写了值的按写的（编译期常量），没写的是上一个加一；不写标签类型时按值的范围选最小的
@@ -259,6 +262,10 @@ void Checker::resolve_members(EnumType *et) {
         Type *t = resolve_type(d->tag);
         tag = dyn_cast<IntType>(t);
         if (!tag && t->kind != TK::error) D.error("S002", d->tag->span, "an enum's tag type must be an integer, found " + type_name(t));
+        if (tag && tag->bits > 128) { // 成员的值按 128 位存
+            D.error("S007", d->tag->span, "an enum's tag is at most 128 bits, found " + type_name(tag));
+            tag = nullptr;
+        }
         if (tag && et->flags && tag->is_signed) {
             D.error("S018", d->tag->span, "a '@flags' enum's tag must be unsigned, found " + type_name(tag));
             tag = nullptr;

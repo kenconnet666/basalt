@@ -137,6 +137,7 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     Type *arg_t = t;
     if (auto *it = dyn_cast<IntType>(t); it && it->bits <= 64) name = it->is_signed ? "write_int" : "write_uint", arg_t = T.int_t(64, it->is_signed);
     else if (it && it->bits <= 128) name = it->is_signed ? "write_int128" : "write_uint128", arg_t = T.int_t(128, it->is_signed);
+    else if (it) name = it->is_signed ? "write_int_wide" : "write_uint_wide"; // 泛型：按值自己的类型展开
     else if (auto *ft = dyn_cast<FloatType>(t)) name = ft->bits == 32 ? "write_f32" : "write_f64";
     else if (t->kind == TK::bool_) name = "write_bool";
     else if (is_string(t)) name = "write_str", arg_t = T.slice(T.u8_t(), true);
@@ -144,6 +145,14 @@ hir::Expr *Checker::format_hole(hir::Expr *v, const FmtSpec &ps, Span at, llvm::
     if (spec->type->kind == TK::error) return spec;
     if (name) {
         Symbol *fs = std_decl("std.core.fmt", name);
+        if (fs && fs->kind == Symbol::Kind::fn && fs->generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
+            std::vector<hir::Expr *> args{writer(), v, spec};
+            auto *f = cast<FnDecl>(fs->decl);
+            hir::Function *inst = W.mods[fs->owner]->fn_instance(f, nullptr, std::vector<Binding>(f->params.size()), args, at);
+            if (!inst || !inst->type) return error_expr(at);
+            for (size_t i = 0; i < args.size(); i++) args[i] = coerce(args[i], inst->type->params[i]);
+            return P.make<hir::Call>(inst->type->ret, at, use(inst), std::move(args));
+        }
         if (!fs || fs->kind != Symbol::Kind::fn || !fs->fn || !fs->fn->type) {
             D.error("S004", at, std::string("formatting needs std.core.fmt.") + name + " (import std.core.fmt)");
             return error_expr(at);

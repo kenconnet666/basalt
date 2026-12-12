@@ -59,11 +59,15 @@ struct Type {
     bool is_untyped() const { return kind == TK::untyped_int || kind == TK::untyped_float; }
 };
 
+// 整数最宽多少位：LLVM 的上限 2^23（llvm::IntegerType::MAX_INT_BITS，同 clang 的 _BitInt）。用户 2026-12-12 定：
+// 只做 LLVM 支持的、不做模拟，多宽都直接是 LLVM 的 iN，宽了的代价（展开的代码、逐位的除法）由用的人自己权衡
+constexpr unsigned kMaxIntBits = 1u << 23;
+
 struct IntType : Type {
-    u16 bits;
+    u32 bits;
     bool is_signed;
     bool is_size; // usize / isize（显示用；表示和同宽的 u64 / i64 一样）
-    IntType(u16 b, bool s, bool z) : Type(TK::int_), bits(b), is_signed(s), is_size(z) {}
+    IntType(u32 b, bool s, bool z) : Type(TK::int_), bits(b), is_signed(s), is_size(z) {}
     static bool classof(const Type *t) { return t->kind == TK::int_; }
 };
 struct FloatType : Type {
@@ -280,7 +284,7 @@ public:
     EnumType *type_kind_t(); // #TypeKind（#type_kind(T) 的结果）
     EnumType *mode_t();
     EnumType *sanitize_t(); // builtin.Sanitize（顺序同 bs::Sanitizer）
-    IntType *int_t(u16 bits, bool is_signed, bool is_size = false);
+    IntType *int_t(u32 bits, bool is_signed, bool is_size = false);
     IntType *usize() { return int_t(64, false, true); }
     IntType *u8_t() { return int_t(8, false); }
     FloatType *float_t(u16 bits) { return bits == 32 ? &f32_ : &f64_; }
@@ -320,7 +324,7 @@ private:
     EnumType *type_kind_ = nullptr;
     EnumType *builtin_enum(const char *name, std::initializer_list<const char *> members);
     FloatType f32_{32}, f64_{64};
-    std::map<std::tuple<u16, bool, bool>, std::unique_ptr<IntType>> ints_;
+    std::map<std::tuple<u32, bool, bool>, std::unique_ptr<IntType>> ints_;
     std::map<std::tuple<Type *, bool, bool, bool>, std::unique_ptr<PointerType>> pointers_;
     std::map<std::tuple<Type *, bool, bool>, std::unique_ptr<SliceType>> slices_;
     std::map<std::pair<Type *, u64>, std::unique_ptr<ArrayType>> arrays_;

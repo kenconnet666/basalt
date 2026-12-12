@@ -240,18 +240,13 @@ std::optional<APInt> Checker::const_int(const hir::Expr *e) {
     return std::nullopt;
 }
 
-// 没落地的整数常量是 kConstBits 位有符号的（比最宽的类型 u128 / i128 宽）：类型的范围也扩到这么宽再比
-APInt Checker::min_of(const IntType *t) {
-    return t->is_signed ? APInt::getSignedMinValue(t->bits).sext(hir::kConstBits) : APInt(hir::kConstBits, 0);
-}
-
-APInt Checker::max_of(const IntType *t) {
-    return t->is_signed ? APInt::getSignedMaxValue(t->bits).sext(hir::kConstBits) : APInt::getMaxValue(t->bits).zext(hir::kConstBits);
-}
-
+// 有符号的常量 c（没落地的、枚举成员的值）在不在 t 的范围里：两边扩到都放得下的宽度再比
 bool Checker::fits(const APInt &c, const IntType *t) {
-    APInt v = c.getBitWidth() < hir::kConstBits ? c.sext(hir::kConstBits) : c;
-    return v.sge(min_of(t)) && v.sle(max_of(t));
+    unsigned w = std::max(c.getBitWidth(), t->bits + 1);
+    APInt v = c.sext(w);
+    APInt lo = t->is_signed ? APInt::getSignedMinValue(t->bits).sext(w) : APInt(w, 0);
+    APInt hi = t->is_signed ? APInt::getSignedMaxValue(t->bits).sext(w) : APInt::getMaxValue(t->bits).zext(w);
+    return v.sge(lo) && v.sle(hi);
 }
 
 // 不丢信息的整数加宽（syntax.md 第 2.2 节）：同符号变宽；无符号到更宽的有符号

@@ -1239,7 +1239,7 @@ hir::Stmt *Checker::inline_for(const For *f) {
                 continue;
             }
             APInt to = to128(*z, hi->type) + (r->inclusive ? 1 : 0);
-            for (APInt v = from; v.slt(to); ++v) seqs[k].push_back(P.make<hir::IntConst>(t, r->span, v.trunc(it->bits)));
+            for (APInt v = from; v.slt(to); ++v) seqs[k].push_back(P.make<hir::IntConst>(t, r->span, it->is_signed ? v.sextOrTrunc(it->bits) : v.zextOrTrunc(it->bits)));
         } else {
             hir::Expr *e = check(op, nullptr);
             if (auto *at = dyn_cast<ArrayType>(e->type)) elem_types[k] = at->elem;

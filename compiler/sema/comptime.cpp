@@ -758,8 +758,8 @@ private:
         switch (c->cast) {
         case hir::CastKind::int_resize: case hir::CastKind::int_to_enum: {
             if (!need(v, CK::int_, c->span)) return {};
-            // 先得到准确的数值（比没落地的常量还宽一位的有符号数），再看装不装得下
-            constexpr unsigned X = hir::kConstBits + 1;
+            // 先得到准确的数值（比两边、没落地的常量都宽一位的有符号数），再看装不装得下
+            const unsigned X = std::max({hir::kConstBits, width(from), width(to)}) + 1;
             APInt exact = is_signed(from) ? fit(v.i, from).sext(X) : fit(v.i, from).zext(X);
             unsigned w = width(to);
             bool sg = is_signed(to);

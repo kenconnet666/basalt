@@ -6,7 +6,7 @@ namespace bs {
 
 TypeTable::TypeTable() = default;
 
-IntType *TypeTable::int_t(u16 bits, bool is_signed, bool is_size) {
+IntType *TypeTable::int_t(u32 bits, bool is_signed, bool is_size) {
     auto &slot = ints_[{bits, is_signed, is_size}];
     if (!slot) slot = std::make_unique<IntType>(bits, is_signed, is_size);
     return slot.get();
@@ -229,12 +229,12 @@ Type *TypeTable::builtin(StringRef name) {
     if (name == "f64") return float_t(64);
     if (name == "usize") return int_t(64, false, true);
     if (name == "isize") return int_t(64, true, true);
-    // u1 … u64、i2 … i64 任意位宽，另有 u128 / i128
+    // u1 … u8388608、i2 … i8388608 任意位宽（LLVM 的上限，见 kMaxIntBits）
     if (name.size() >= 2 && (name[0] == 'u' || name[0] == 'i')) {
         unsigned bits = 0;
         if (name.drop_front().getAsInteger(10, bits) || name[1] == '0') return nullptr;
         bool is_signed = name[0] == 'i';
-        if (bits == 128 || (bits >= (is_signed ? 2u : 1u) && bits <= 64)) return int_t((u16)bits, is_signed);
+        if (bits >= (is_signed ? 2u : 1u) && bits <= kMaxIntBits) return int_t(bits, is_signed);
     }
     return nullptr;
 }
@@ -537,7 +537,9 @@ TEST("类型：结构一样的类型是同一个对象，名字照 basalt 的写
     CHECK(t.builtin("u8") == t.u8_t());
     CHECK(t.builtin("u3") == t.int_t(3, false));
     CHECK(t.builtin("i1") == nullptr);
-    CHECK(t.builtin("u65") == nullptr);
+    CHECK(t.builtin("u65") == t.int_t(65, false));
+    CHECK(t.builtin("u8388608") == t.int_t(8388608, false));
+    CHECK(t.builtin("u8388609") == nullptr);
     CHECK(t.slice(t.u8_t(), true) == t.slice(t.builtin("u8"), true));
     CHECK(type_name(t.slice(t.u8_t(), true)) == "[]const u8");
     CHECK(type_name(t.pointer(t.array(t.builtin("i32"), 4), false)) == "*[4]i32");

@@ -3419,8 +3419,19 @@ private:
             at(h->span);
             if (v->getType()->isPointerTy()) v = b_.CreatePtrToInt(v, i64);
             unsigned bits = v->getType()->getIntegerBitWidth();
-            if (bits > 64) v = b_.CreateXor(b_.CreateTrunc(v, i64), b_.CreateTrunc(b_.CreateLShr(v, 64), i64)); // u128：高低两半异或
-            else if (bits < 64) v = b_.CreateZExt(v, i64);
+            if (bits > 512) { // 很宽的：扩到 64 位的整数倍放进栈上，按字节哈希（不展开成成千上万条异或）
+                unsigned w = (bits + 63) / 64 * 64;
+                llvm::Value *slot = c_temp(b_.getIntNTy(w));
+                b_.CreateStore(b_.CreateZExt(v, b_.getIntNTy(w)), slot);
+                return b_.CreateCall(rt("bs_hash_bytes", i64, {ptr_t(), i64}), {slot, b_.getInt64(w / 8)});
+            }
+            if (bits > 64) { // u65 … u512：每 64 位一段异或起来
+                llvm::Value *x = b_.CreateTrunc(v, i64);
+                for (unsigned k = 64; k < bits; k += 64) x = b_.CreateXor(x, b_.CreateTrunc(b_.CreateLShr(v, k), i64));
+                v = x;
+            } else if (bits < 64) {
+                v = b_.CreateZExt(v, i64);
+            }
             return hash_u64(v);
         }
         case hir::HashKind::f64: {

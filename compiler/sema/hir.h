@@ -161,9 +161,9 @@ template <EK K> struct ExprOf : Expr {
     static bool classof(const Expr *e) { return e->kind == K; }
 };
 
-// 没落地的整数常量按这么宽的有符号数算（自己定的：u128 的最大值、常量表达式的中间结果都放得下；以前是 128 位，
-// 最高位是 1 的 u128 字面量写不了）。落到类型上时查装不装得下
-constexpr unsigned kConstBits = 256;
+// 没落地的整数常量按这么宽的有符号数算（自己定的：u128 的最大值、常量表达式的中间结果都放得下；自举的检查器用 i512 算）。
+// 比 2^511 大的常量要先落地再算（~(0 as u512)、(1 as u1024) << 1000）。落到类型上时查装不装得下
+constexpr unsigned kConstBits = 512;
 
 struct IntConst : ExprOf<EK::int_const> {
     llvm::APInt value; // 有类型时按类型的位宽；没落地的按 kConstBits 位有符号

@@ -45,6 +45,9 @@ pub const UnionVariant = struct {
 
 pub const NamedState = enum { unresolved, resolving, resolved };
 
+// 整数最宽多少位：LLVM 的上限 2^23（同 C++ 的 kMaxIntBits；用户 2026-12-12 定只做 LLVM 支持的、不做模拟）
+pub const max_int_bits = 1 << 23;
+
 // 按声明各是各的类型（结构体、枚举、联合）共有的
 pub const Named = struct {
     name: []const u8 = "", // 符号里的名字：geo.Vec2
@@ -167,7 +170,7 @@ pub const InterfaceInfo = struct {
     }
 };
 
-pub const IntInfo = struct { bits: u16, is_signed: bool, is_size: bool };
+pub const IntInfo = struct { bits: u32, is_signed: bool, is_size: bool };
 pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
@@ -238,7 +241,7 @@ pub const Type = struct {
 
 // 驻留用的键
 @derive(.eq, .hash)
-const IntKey = struct { bits: u16, is_signed: bool, is_size: bool };
+const IntKey = struct { bits: u32, is_signed: bool, is_size: bool };
 @derive(.eq, .hash)
 const PtrKey = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
 @derive(.eq, .hash)
@@ -338,7 +341,7 @@ pub const TypeTable = struct {
         return mem.dupe(self.al(), u8, s).!;
     }
 
-    pub fn int_t(self: *TypeTable, bits: u16, is_signed: bool, is_size: bool) *Type {
+    pub fn int_t(self: *TypeTable, bits: u32, is_signed: bool, is_size: bool) *Type {
         const k = IntKey{ .bits, .is_signed, .is_size };
         if (self.ints.get(k)) |t| return t;
         const t = self.make(.{ .int = .{ .bits, .is_signed, .is_size } });
@@ -677,18 +680,18 @@ pub const TypeTable = struct {
         if (name == "f64") return self.f64_t;
         if (name == "usize") return self.int_t(64, false, true);
         if (name == "isize") return self.int_t(64, true, true);
-        // u1 … u64、i2 … i64 任意位宽，另有 u128 / i128
+        // u1 … u8388608、i2 … i8388608 任意位宽（同 C++ 的 kMaxIntBits）
         if (name.len >= 2 and (name[0] == 'u' or name[0] == 'i')) {
             if (name[1] == '0') return null;
             var bits: u32 = 0;
             for (name[1..]) |c| {
                 if (c < '0' or c > '9') return null;
                 bits = bits * 10 + (c - '0');
-                if (bits > 1000) return null;
+                if (bits > max_int_bits) return null;
             }
             const is_signed = name[0] == 'i';
             const min: u32 = if (is_signed) 2 else 1;
-            if (bits == 128 or (bits >= min and bits <= 64)) return self.int_t(bits as u16, is_signed, false);
+            if (bits >= min and bits <= max_int_bits) return self.int_t(bits, is_signed, false);
         }
         return null;
     }
@@ -1026,7 +1029,8 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     const n = arena.allocator();
     try #expect(t.builtin("u8").? == t.u8_t());
     try #expect(t.builtin("u3").? == t.int_t(3, false, false));
-    try #expect(t.builtin("i1") == null and t.builtin("u65") == null and t.builtin("u08") == null);
+    try #expect(t.builtin("i1") == null and t.builtin("u8388609") == null and t.builtin("u08") == null);
+    try #expect(t.builtin("u65").? == t.int_t(65, false, false) and t.builtin("u8388608").? == t.int_t(8388608, false, false));
     try #expect(t.slice(t.u8_t(), true) == t.slice(t.builtin("u8").?, true));
     try #expect(type_name(n, t.slice(t.u8_t(), true)) == "[]const u8");
     const i32_t = t.builtin("i32").?;
