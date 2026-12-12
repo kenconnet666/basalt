@@ -1359,25 +1359,26 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func = b.func, .paste = &pf };
     ib.push_scope();
     for (binds.items) |l| ib.names.push(b.al(), .{ .name = l.name, .local = l }).!;
+    // 体的位置在 inline fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
     const fbody = f.body.?;
-    const inner = new_block(b, fbody.span);
+    const inner = new_block(&ib, fbody.span);
     if (f.is_arrow) {
         const v = expr(&ib, fbody, if (ret.data == .void_) null else ret);
         if (pf.result) |r| {
-            inner.stmts.push(b.al(), st(b, fbody.span, .{ .assign = .{ .lhs = local_ref(b, r, fbody.span), .rhs = v } })).!;
+            inner.stmts.push(b.al(), st(&ib, fbody.span, .{ .assign = .{ .lhs = local_ref(&ib, r, fbody.span), .rhs = v } })).!;
         } else {
-            inner.stmts.push(b.al(), st(b, fbody.span, .{ .expr = v })).!;
+            inner.stmts.push(b.al(), st(&ib, fbody.span, .{ .expr = v })).!;
         }
     } else {
         push_stmts(&ib, inner, fbody.data.block.stmts);
     }
     if (ib.todo) b.todo = true;
     // !void 走到末尾：结果是没错
-    const whole = hir.Stmt{ .span = b.at(fbody.span), .data = .{ .block = inner } };
+    const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
     if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
         inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.?, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } })).!;
     }
-    exit.body = st(b, fbody.span, .{ .block = inner });
+    exit.body = st(&ib, fbody.span, .{ .block = inner });
     blk.stmts.push(b.al(), st(b, n.span, .{ .while_ = exit })).!;
     // inline fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
     retarget(b, errors_at_start.diags, func, n.span);

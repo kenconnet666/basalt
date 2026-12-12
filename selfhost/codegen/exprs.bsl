@@ -17,6 +17,7 @@ import .intrinsics;
 import .cabi;
 import .debug;
 import .coro;
+import .coverage;
 
 const Type = types.Type;
 
@@ -101,11 +102,13 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
             const then = e.new_block("if.then");
             const els = e.new_block("if.else");
             const end = e.new_block("if.end");
-            e.cond_br(value(e, i.cond).a.?, then, els);
+            _ = coverage.cond_br(e, value(e, i.cond).a.?, then, els, i.cond);
             e.at_end(then);
+            coverage.count_at(e, i.then, i.then.span);
             emit_into(e, i.then, dst);
             if (!e.terminated()) e.br(end);
             e.at_end(els);
+            coverage.count_at(e, i.otherwise, i.otherwise.span);
             emit_into(e, i.otherwise, dst);
             if (!e.terminated()) e.br(end);
             e.at_end(end);
@@ -466,14 +469,16 @@ fn if_value(e: *Emitter, x: *hir.Expr, i: hir.IfExpr) Val {
     const then = e.new_block("if.then");
     const els = e.new_block("if.else");
     const end = e.new_block("if.end");
-    e.cond_br(cv, then, els);
+    _ = coverage.cond_br(e, cv, then, els, i.cond);
     e.at_end(then);
+    coverage.count_at(e, i.then, i.then.span);
     // 走不到后面的一支（return / continue 当表达式）不给值：它的入口给结果类型的 poison
     var a = value(e, i.then);
     if (i.then.ty.data == .noreturn) a = poison(e, x.ty);
     const then_end = e.api.get_insert_block(e.b);
     e.br(end);
     e.at_end(els);
+    coverage.count_at(e, i.otherwise, i.otherwise.span);
     var d = value(e, i.otherwise);
     if (i.otherwise.ty.data == .noreturn) d = poison(e, x.ty);
     const els_end = e.api.get_insert_block(e.b);
@@ -489,11 +494,12 @@ fn if_value(e: *Emitter, x: *hir.Expr, i: hir.IfExpr) Val {
 // and / or：短路
 fn logical(e: *Emitter, l: hir.Logical) *llvm.Value {
     const a = value(e, l.lhs).a.?;
-    const from = e.api.get_insert_block(e.b);
     const rhs = e.new_block(if (l.is_and) "and.rhs" else "or.rhs");
     const end = e.new_block("logic.end");
-    if (l.is_and) e.cond_br(a, rhs, end) else e.cond_br(a, end, rhs);
+    // 短路的那条边（and 的假、or 的真）直接到 end：phi 的来处是它最后跳出的块（开了覆盖率时是插计数的小块）
+    const from = if (l.is_and) coverage.cond_br(e, a, rhs, end, l.lhs)[1] else coverage.cond_br(e, a, end, rhs, l.lhs)[0];
     e.at_end(rhs);
+    coverage.count_at(e, l.rhs, l.rhs.span);
     const c = value(e, l.rhs).a;
     const rhs_end = e.api.get_insert_block(e.b);
     e.br(end);

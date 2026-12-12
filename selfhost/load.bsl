@@ -178,7 +178,7 @@ pub fn filename(p: []const u8) []const u8 {
 }
 
 // 文件名去掉最后一个扩展名（同 path::stem：.bsl 这样只有扩展名的整个就是名字）
-fn stem(p: []const u8) []const u8 {
+pub fn stem(p: []const u8) []const u8 {
     const f = filename(p);
     var i = f.len;
     while (i > 0 and f[i - 1] != '.') i -= 1;

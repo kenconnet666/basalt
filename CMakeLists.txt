@@ -50,13 +50,18 @@ else()
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
     find_package(Clang REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/clang NO_DEFAULT_PATH)
     llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
-                                    asmparser option frontendopenmp symbolize debuginfodwarf debuginfopdb)
+                                    asmparser option frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     foreach(t basalt basalt_lib)
         target_link_libraries(${t} PRIVATE clangFrontend clangCodeGen clangDriver clangSerialization clangSema clangAST clangLex clangBasic
                                            ${BASALT_LLVM_LIBS})
         target_link_options(${t} PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多
     endforeach()
-    target_link_options(basalt_lib PRIVATE -Wl,--exclude-libs,ALL) # 库只露出 basalt.h 的那几个函数，不露出静态链进来的 LLVM
+    # 库露出 basalt.h 的函数和自举的编译器用到的 LLVM C 接口（selfhost/codegen/llvm.bsl 照名字取；Windows 上它们在 libLLVM-23.dll 里，
+    # Linux 的官方包没有 libLLVM.so）：tools/gen_llvm_c.py 写的 compiler/capi/llvm_c_symbols.txt 每个加 --undefined（静态库里没人引用的不链进来），
+    # 版本脚本只露出 bs_* 和 LLVM*，别的（静态链进来的 C++ 符号）都藏起来
+    file(STRINGS ${CMAKE_SOURCE_DIR}/compiler/capi/llvm_c_symbols.txt BASALT_LLVM_C)
+    list(TRANSFORM BASALT_LLVM_C PREPEND "LINKER:--undefined=")
+    target_link_options(basalt_lib PRIVATE ${BASALT_LLVM_C} LINKER:--version-script=${CMAKE_SOURCE_DIR}/compiler/capi/basalt_lib.map)
 endif()
 
 if(BASALT_ASAN) # 预设 win-asan / linux-asan

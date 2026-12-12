@@ -9,6 +9,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/Utils/Instrumentation.h>
 
 #include <functional>
 #include <set>
@@ -75,8 +76,8 @@ struct CoverageFunction {
 };
 // 覆盖映射里的文件名：绝对路径、斜杠统一成 /（写映射和出报告用同一个）
 std::string coverage_path(llvm::StringRef p);
-// 一个模块里插了计数的函数写成 LLVM 的覆盖映射（__llvm_covfun / __llvm_covmap）
-void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, const Sources &sources);
+// 一个模块里插了计数的函数写成 LLVM 的覆盖映射（__llvm_covfun / __llvm_covmap）；path_of：区域里的文件编号 → 源文件的路径
+void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, llvm::function_ref<std::string(u32)> path_of);
 // 跑完插了计数的程序：合并 profraw（旁边留 .profdata）、读 exe 里的映射，按行打印 files（coverage_path）的覆盖、
 // 没跑到的行，旁边写 .lcov（编辑器、LSP 标没跑到的行）
 bool coverage_report(const std::string &exe, const std::string &profraw, const std::vector<std::string> &files, llvm::raw_ostream &out,
@@ -97,6 +98,8 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm);
 bool emit_object(llvm::Module &m, llvm::TargetMachine &tm, llvm::SmallVectorImpl<char> &out);
 // ThinLTO 的“目标文件”：带模块摘要的 bitcode（同 clang -flto=thin -c 出的）
 void emit_bitcode(llvm::Module &m, llvm::SmallVectorImpl<char> &out);
+// basalt fuzz：libFuzzer 要的插桩（同 clang 的 -fsanitize=fuzzer）；自举的后端经 C 接口（capi/llvm.cpp）用同一份
+llvm::SanitizerCoverageOptions fuzzer_coverage(const llvm::Triple &tt);
 
 // ---------------------------------------------------------------- toolchain.cpp
 

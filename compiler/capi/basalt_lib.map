@@ -1,0 +1,8 @@
+/* libbasalt.so 露出的符号（Linux，CMakeLists.txt 用）：basalt.h 的 C 接口和自举的编译器用到的 LLVM C 接口，别的都藏起来 */
+{
+  global:
+    bs_*;
+    LLVM*;
+  local:
+    *;
+};

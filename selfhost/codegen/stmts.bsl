@@ -13,16 +13,25 @@ import .emit.{Emitter, Val};
 import .exprs;
 import .debug;
 import .coro;
+import .coverage;
 
 pub fn block(e: *Emitter, blk: *hir.Block) void {
     const saved = debug.enter_block(e, blk, blk == e.cur.?.body.?);
     defer debug.leave_block(e, saved);
+    // 贴回来的尾随块跑的次数和外面不一样（在 inline fn 的循环里）；贴进来的 inline fn 本身不算（体由只转一圈的循环体计）
+    if (blk.back_to_caller) coverage.count_at(e, blk, blk.span);
     push_scope(e);
-    for (blk.stmts.items) |s| {
+    const items = blk.stmts.items;
+    for (items, 0..) |s, i| {
         // return / break / continue 以后剩下的语句走不到（没有 goto）：不生成（同 clang 跳过 return 后面没有标号的代码）。
-        // 生成的话里面调的函数还是链接的依赖：`if (builtin.os == .windows) return …;` 后面的 Linux 调用会在 Windows 上链接不过
+        // 生成的话里面调的函数还是链接的依赖：`if (builtin.os == .windows) return …;` 后面的 Linux 调用会在 Windows 上链接不过。
+        // 覆盖率不受影响：跳出以后的区域在下面登记过、计数永远是 0
         if (e.terminated()) break;
+        const exits = coverage.exits(e);
         stmt(e, s);
+        // 这条语句里有跳出：后面剩下的语句另一个计数。区域从这条语句的末尾开始（同 clang 的间隙区域）：一行跑了几次按这行上各区域的
+        // 最大值算，从下一条的开头算的话那行还套在外面的区域里，走不到也算跑过
+        if (coverage.exits(e) != exits and i + 1 < items.len) coverage.count(e, &items[i + 1], .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end }, blk.span);
     }
     if (!e.terminated()) run_defers(e, e.scopes.items.len - 1, .ok, null);
     pop_scope(e);
@@ -66,10 +75,12 @@ pub fn run_defers(e: *Emitter, from: usize, path: hir.ErrPath, code: ?*llvm.Valu
             const after = e.new_block("errdefer.end");
             e.cond_br(e.api.build_i_cmp(e.b, .ne, code, e.api.const_int(e.int_t(16), 0, 0), ""), run, after);
             e.at_end(run);
+            coverage.count_at(e, d.body, d.body.span); // 每个出口抄一份，用同一个计数
             stmt(e, d.body);
             if (!e.terminated()) e.br(after);
             e.at_end(after);
         } else {
+            coverage.count_at(e, d.body, d.body.span);
             stmt(e, d.body);
         }
         e.cur_err = outer;
@@ -111,12 +122,14 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const then = e.new_block("if.then");
             const end = e.new_block("if.end");
             const els = if (x.otherwise != null) e.new_block("if.else") else end;
-            e.cond_br(cv.?, then, els);
+            _ = coverage.cond_br(e, cv.?, then, els, x.cond);
             e.at_end(then);
+            coverage.count_at(e, x.then, x.then.span);
             stmt_scoped(e, x.then);
             if (!e.terminated()) e.br(end);
             if (x.otherwise) |o| {
                 e.at_end(els);
+                coverage.count_at(e, o, o.span);
                 stmt_scoped(e, o);
                 if (!e.terminated()) e.br(end);
             }
@@ -125,9 +138,13 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
         .while_ => |w| while_stmt(e, w),
         .break_ => |x| jump(e, x.target, true, x.path, x.code),
         .continue_ => |w| jump(e, w, false, .ok, null),
-        .return_ => |r| return_stmt(e, s, r),
+        .return_ => |r| {
+            coverage.exit(e);
+            return_stmt(e, s, r);
+        },
         .defer_ => e.defers.push(e.a, s).!,
         .unreachable_ => {
+            coverage.exit(e);
             if (e.opts.checks) e.panic("reached unreachable code", s.span);
             _ = e.api.build_unreachable(e.b);
         },
@@ -151,7 +168,10 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(s.span), e.i32_const(e.line(s.span)), e.string_global(e.cur.?.display) });
             e.zext_arg(call, 0);
         },
-        .yield_ => |y| coro.yield_value(e, s, y),
+        .yield_ => |y| {
+            coverage.exit(e); // 后面的只在被恢复时跑
+            coro.yield_value(e, s, y);
+        },
     }
 }
 
@@ -168,16 +188,24 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     const end = e.new_block("while.end");
     e.br(cond);
     e.at_end(cond);
-    if (w.cond) |cx| e.cond_br(exprs.value(e, cx).a.?, body, end) else e.br(body);
+    if (w.cond) |cx| {
+        _ = coverage.cond_br(e, exprs.value(e, cx).a.?, body, end, cx);
+    } else {
+        e.br(body);
+    }
     e.at_end(body);
     e.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = e.scopes.items.len }).!;
-    if (w.body) |b| stmt_scoped(e, b);
+    if (w.body) |b| {
+        coverage.count_at(e, b, b.span);
+        stmt_scoped(e, b);
+    }
     if (!e.terminated()) {
         const back = e.api.build_br(e.b, if (w.once) end else cont);
         if (md != null and w.cont == null and !w.once) set_loop(e, back, md.?); // 回到开头的那条边
     }
     if (w.cont) |cs| {
         e.at_end(cont);
+        coverage.count_at(e, cs, cs.span);
         stmt_scoped(e, cs);
         if (!e.terminated()) {
             const back = e.api.build_br(e.b, cond);
@@ -237,6 +265,7 @@ fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
 
 // break / continue：跑掉循环里面登记的 defer 再跳；贴进来的 inline fn 出错跳出（path 不是 ok）时 errdefer 也跑
 fn jump(e: *Emitter, target: *hir.While, is_break: bool, path: hir.ErrPath, code: ?*hir.Expr) void {
+    coverage.exit(e);
     var i = e.loops.items.len;
     while (i > 0) {
         i -= 1;
@@ -346,7 +375,10 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
             while (v <= r.hi) : (v += 1) e.api.add_case(inst, e.int_const(kt, v), bb);
         }
         e.at_end(bb);
-        if (cs.body) |b| stmt_scoped(e, b);
+        if (cs.body) |b| {
+            coverage.count_at(e, b, b.span);
+            stmt_scoped(e, b);
+        }
         if (!e.terminated()) e.br(end);
     }
     e.at_end(dflt);
@@ -358,6 +390,7 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
         e.at_end(next);
     }
     if (sw.otherwise) |o| {
+        coverage.count_at(e, o, o.span);
         stmt_scoped(e, o);
         if (!e.terminated()) e.br(end);
     } else {

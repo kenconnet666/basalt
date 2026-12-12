@@ -114,6 +114,37 @@ BASALT_API char *bs_decls(const char *path);
 
 BASALT_API void bs_free(char *p);
 
+/* ---------------------------------------------------------------- LLVM 的补充
+   用 basalt 写的后端（selfhost/codegen）经 llvm-c 生成，llvm-c 没有的这几样在这里（实现在 compiler/capi/llvm.cpp，和 C++ 版的后端同一份做法）。
+   module 是 LLVMModuleRef，返回的 void * 是 LLVMMemoryBufferRef（用 LLVMDisposeMemoryBuffer 放）；进程里的 LLVM 和库链的是同一份
+   （Windows 上 libLLVM-<版本>.dll，Linux 上静态链在 libbasalt.so 里） */
+
+/* ThinLTO 的“目标文件”：带模块摘要（和模块哈希）的 bitcode，同 clang -flto=thin -c；模块先跑过 thinlto-pre-link 的管线 */
+BASALT_API void *bs_llvm_thin_bitcode(void *module);
+/* basalt fuzz：给模块加 libFuzzer 要的 SanitizerCoverage（边的 8 位计数、PC 表、间接调用、比较的两边，Linux 上记栈深；同 clang 的 -fsanitize=fuzzer）；
+   放在优化管线的后面跑 */
+BASALT_API void bs_llvm_fuzzer_coverage(void *module);
+
+/* --coverage：一个区域（行、列从 1 数；file 是 files 的下标）；false_counter 不是 0xffffffff 时是分支区域：counter 数条件为真、false_counter 数为假 */
+typedef struct bs_cov_region {
+    unsigned counter, false_counter, file, line1, col1, line2, col2;
+} bs_cov_region;
+/* 插了计数的一个函数：name 是计数认的名字（LLVM 的函数名），hash 和 llvm.instrprof.increment 里给的一样 */
+typedef struct bs_cov_function {
+    const char *name;
+    size_t name_len;
+    unsigned long long hash;
+    unsigned file;
+    const bs_cov_region *regions;
+    size_t region_count;
+} bs_cov_function;
+/* 生成完、优化以前：函数写成覆盖映射（每个函数一条 __llvm_covfun、模块一条 __llvm_covmap），llvm.instrprof.increment 降成计数器，
+   程序退出时写进 profraw（绝对路径）；没有函数时只降计数 */
+BASALT_API void bs_llvm_coverage(void *module, const bs_cov_function *fns, size_t n, const char *const *files, size_t file_count, const char *profraw);
+/* 跑完插了计数的程序：合并 profraw（旁边留 .profdata）、读 exe 里的映射，按行报告 files 的覆盖、没跑到的行和分支，旁边写 .lcov；
+   返回报告（bs_free 放）；出错时返回 null，*error 是说明（bs_free 放） */
+BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const char *const *files, size_t n, char **error);
+
 #ifdef __cplusplus
 }
 #endif

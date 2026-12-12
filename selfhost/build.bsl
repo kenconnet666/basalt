@@ -27,6 +27,7 @@ import std.core.hash;
 import std.core.time;
 import .cinterop.cheader;
 import .sema.hir;
+import .fuzz;
 
 pub const Options = struct {
     release: bool = false,
@@ -37,14 +38,23 @@ pub const Options = struct {
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
+    coverage: bool = false, // --coverage：用户自己的包里的文件插计数（codegen/coverage.bsl），跑完按行报告
+    fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
 };
 
 pub const Result = struct {
     ok: bool,
     exe: []const u8 = "", // 从 build 收的分配器分配
+    fuzz_name: []const u8 = "", // basalt fuzz：选中的模糊测试块的名字、语料的文件夹（也从 a 分配）
+    fuzz_corpus: []const u8 = "",
+    profraw: []const u8 = "", // --coverage：程序退出时写的计数、要报告的源文件（也从 a 分配）
+    cov_files: [][]const u8 = &.{},
 };
 
-pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
+pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
+    var opts = options;
+    const fuzzing = opts.fuzz != null;
+    if (fuzzing) opts.sanitize = 1; // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -57,7 +67,7 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
-    p.tests = opts.tests;
+    p.tests = opts.tests or fuzzing; // 模糊测试块也是 test 块，只是不要测试运行器
     p.test_runner = opts.tests;
     p.c_reader = &reader;
     const loaded = p.load(input);
@@ -71,8 +81,8 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
     var mine: List(bool) = .{};
     defer mine.deinit(al);
-    if (opts.tests) for (p.units.items) |u| mine.push(al, !u.lazy).!;
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = opts.tests, .release = opts.release, .test_modules = mine.items, .sanitize = opts.sanitize, .profile = opts.profile } };
+    if (p.tests) for (p.units.items) |u| mine.push(al, !u.lazy).!;
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = mine.items, .sanitize = opts.sanitize, .profile = opts.profile } };
     w.setup();
     check_world(&w);
     w.adjust_warnings();
@@ -85,10 +95,11 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
         for (d.notes.items) |n| print_diag(al, &lines, .note, "", n.span, n.message);
     }
     if (errors != 0) return .{ .ok = false };
-    if (!opts.tests and w.main == null) {
+    if (!p.tests and w.main == null) {
         io.eprintln($"error: {input} has no 'pub fn main() void'");
         return .{ .ok = false };
     }
+    const fuzz_target = if (opts.fuzz) |part| (fuzz.pick(al, &w, part, input) orelse return .{ .ok = false }) else null;
 
     // 生成：每个模块一个 LLVM 模块、一个目标文件
     var l = emit.Llvm.open(a) catch {
@@ -104,16 +115,23 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
         return .{ .ok = false };
     };
     api.dispose_target_machine(probe);
-    // 插桩的（消毒器）和不插桩的分开放（同 C++ 的驱动）
-    const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.profile) "_prof" else ""}").!;
-    const suffix = if (opts.tests) "_test" else "";
+    // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
+    // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
+    const thin = opts.release and opts.sanitize == 0 and !opts.coverage;
+    // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
+    const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}").!;
+    const suffix = if (opts.tests) "_test" else if (fuzzing) "_fuzz" else "";
+    // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
+    var cov = Coverage{};
+    if (opts.coverage) cov = coverage_setup(al, &p, opts.out_dir, suffix);
     const obj_dir = fmt.alloc_print(al, $"{opts.out_dir}/obj/{kind}{suffix}").!;
     make_dirs(al, obj_dir);
     var objs: List([]const u8) = .{};
     defer objs.deinit(al);
-    const cache = Cache{ .dir = fmt.alloc_print(al, $"{opts.out_dir}/cache/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
+    const cache = Cache{ .dir = fmt.alloc_print(al, $"{opts.out_dir}/cache/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
     make_dirs(al, cache.dir);
-    if (!compile_all(a, api, &w, opts, obj_dir, cache, &objs, al)) return .{ .ok = false };
+    var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache };
+    if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
 
     // 运行时、包里的 C / C++、链接
@@ -128,6 +146,9 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     if (!c_side(al, tc, &p, &w, opts, out, obj_dir, &objs, &link_args)) return .{ .ok = false };
     if (san_flag(opts.sanitize)) |f| link_args.push(al, f).!; // clang 驱动链上消毒器的运行时
     if (opts.profile and !profiler_objects(al, tc, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
+    if (fuzzing) fuzz.link_args(al, tc, &link_args); // ……和 libFuzzer（它带 main）
+    if (opts.coverage) link_args.push(al, "-fprofile-instr-generate").!; // ……和覆盖率的 profile 运行时
+    if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={opts.out_dir}/cache/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
     const exe = fmt.alloc_print(a, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
     make_dirs(al, load.dir_of(exe));
     if (!link(al, tc, objs.items, link_args.items, exe)) {
@@ -149,7 +170,71 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
             };
         }
     }
-    return .{ .ok = true, .exe };
+    var r = Result{ .ok = true, .exe };
+    if (fuzz_target) |f| {
+        const t = f.test_decl.?;
+        r.fuzz_name = mem.dupe(a, u8, t.name).!;
+        r.fuzz_corpus = mem.dupe(a, u8, emit.corpus_of(al, &p, f.unit, t.name)).!;
+    }
+    if (opts.coverage) {
+        r.profraw = mem.dupe(a, u8, c.span(cov.profraw)).!;
+        var files: List([]const u8) = .{};
+        for (cov.units, 0..) |on, u| {
+            if (on) files.push(a, mem.dupe(a, u8, c.span(cov.files[u])).!).!;
+        }
+        r.cov_files = files.to_owned_slice(a).!;
+    }
+    return r;
+}
+
+pub fn free_result(a: mem.Allocator, r: Result) void {
+    mem.free(a, r.exe);
+    mem.free(a, r.fuzz_name);
+    mem.free(a, r.fuzz_corpus);
+    mem.free(a, r.profraw);
+    for (r.cov_files) |f| mem.free(a, f);
+    mem.free(a, r.cov_files);
+}
+
+// --coverage 的设置：哪些模块插计数、文件表（下标是模块的，绝对路径、斜杠统一成 /：写映射和出报告用同一个）、profraw 的路径
+const Coverage = struct {
+    units: []const bool = &.{},
+    files: [][*:0]const u8 = &.{},
+    profraw: [*:0]const u8 = "",
+};
+
+fn coverage_setup(al: mem.Allocator, p: *const load.Program, out_dir: []const u8, suffix: []const u8) Coverage {
+    const units = mem.alloc(al, bool, p.units.items.len).!;
+    const files = mem.alloc(al, [*:0]const u8, p.units.items.len).!;
+    for (p.units.items, 0..) |u, i| {
+        units[i] = !u.is_c and !p.packages.items[u.package].external; // std 不是根包时也算 external
+        files[i] = c.dupe_z(al, cov_path(al, u.path)).!.ptr;
+    }
+    const raw = cov_path(al, fmt.alloc_print(al, $"{out_dir}/coverage/{p.units.items[0].prefix}{suffix}.profraw").!);
+    make_dirs(al, load.dir_of(raw));
+    return .{ .units, .files, .profraw = c.dupe_z(al, raw).!.ptr };
+}
+
+fn cov_path(al: mem.Allocator, path: []const u8) []const u8 {
+    if (is_absolute(path)) return toolchain.normalize(al, path);
+    return toolchain.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{path}").!);
+}
+
+// 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层；同 C++ 的 coverage_report）；出错时报告里写一行
+pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
+    var l = emit.Llvm.open(a) catch return mem.dupe(a, u8, "coverage report failed: can't load the compiler's library\n").!;
+    defer l.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const files = mem.alloc(al, [*:0]const u8, r.cov_files.len).!;
+    for (r.cov_files, 0..) |f, i| files[i] = c.dupe_z(al, f).!.ptr;
+    var why: ?[*:0]u8 = null;
+    const text = l.ext.coverage_report(c.dupe_z(al, r.exe).!.ptr, c.dupe_z(al, r.profraw).!.ptr, files.ptr, files.len, &why);
+    defer l.ext.free(text);
+    defer l.ext.free(why);
+    if (text) |t| return mem.dupe(a, u8, c.span(t)).!;
+    return fmt.alloc_print(a, $"coverage report failed: {if (why) |w| c.span(w) else "?"}\n").!;
 }
 
 // 目标文件按内容缓存（同 C++ 的 object_cache_key，build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
@@ -170,30 +255,34 @@ fn compiler_stamp(al: mem.Allocator) []const u8 {
 // 从一个原子的下标里领模块；检查完的 World 只读。结果按模块的顺序排（链接的顺序和串行时一样）
 const Work = struct {
     a: mem.Allocator,
-    api: *const llvm.Api,
+    l: *const emit.Llvm, // llvm-c 和中间层
     w: *World,
     opts: Options,
+    thin: bool, // 出 ThinLTO 的 bitcode（release 档、不插桩）
+    fuzz_target: ?*hir.Function, // basalt fuzz 的模糊测试块
+    cov: *const Coverage, // --coverage
     obj_dir: []const u8,
     cache: Cache,
     next: u32 = 0,
     failed: bool = false,
-    results: []?[]const u8, // 每个模块的目标文件（从 a 分配）
+    results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
 };
 
-fn compile_all(a: mem.Allocator, api: *const llvm.Api, w: *World, opts: Options, obj_dir: []const u8, cache: Cache, objs: *List([]const u8), al: mem.Allocator) bool {
-    const n = w.prog.units.items.len;
+fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
+    const a = work.a;
+    const n = work.w.prog.units.items.len;
     const results = mem.alloc(al, ?[]const u8, n).!;
     for (results) |*r| r.* = null;
-    var work = Work{ .a, .api, .w, .opts, .obj_dir, .cache, .results };
-    const want = if (opts.jobs != 0) opts.jobs as usize else #min(thread.cpu_count(), 16);
+    work.results = results;
+    const want = if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16);
     const count = #max(1, #min(want, n));
     var threads: List(thread.Thread(void)) = .{};
     defer threads.deinit(al);
     for (1..count) |_| {
-        const t = thread.spawn(a, .{ .name = "codegen" }, work_loop, .{&work}) catch break; // 起不了就少几个
+        const t = thread.spawn(a, .{ .name = "codegen" }, work_loop, .{work}) catch break; // 起不了就少几个
         threads.push(al, t).!;
     }
-    work_loop(&work); // 这个线程也干
+    work_loop(work); // 这个线程也干
     for (threads.items) |*t| t.join();
     defer for (results) |r| {
         if (r) |x| mem.free(a, x);
@@ -204,11 +293,12 @@ fn compile_all(a: mem.Allocator, api: *const llvm.Api, w: *World, opts: Options,
 }
 
 fn work_loop(work: *Work) void {
-    const tm = target.machine(work.api, work.opts.release) catch {
+    const api = &work.l.api;
+    const tm = target.machine(api, work.opts.release) catch {
         #atomic_store(&work.failed, true, .release);
         return;
     };
-    defer work.api.dispose_target_machine(tm);
+    defer api.dispose_target_machine(tm);
     const n = work.w.prog.units.items.len as u32;
     while (true) {
         const k = #atomic_rmw(&work.next, .add, 1, .relaxed);
@@ -217,7 +307,7 @@ fn work_loop(work: *Work) void {
         defer arena.deinit();
         const al = arena.allocator();
         const obj = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[k].prefix}.o").!;
-        if (compile_module(work.a, al, work.api, tm, work.w, k, work.opts, obj, work.cache)) |got| {
+        if (compile_module(work, al, tm, k, obj)) |got| {
             work.results[k] = mem.dupe(work.a, u8, got).!;
         } else {
             #atomic_store(&work.failed, true, .release);
@@ -227,7 +317,11 @@ fn work_loop(work: *Work) void {
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
 // obj：--emit-llvm 时 IR 写在它旁边（这时不用缓存：要的是优化完的 IR）
-fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachine, w: *World, unit: u32, opts: Options, obj: []const u8, cache: Cache) ?[]const u8 {
+fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8) ?[]const u8 {
+    const a = work.a;
+    const api = &work.l.api;
+    const w = work.w;
+    const opts = work.opts;
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
     const path = w.prog.units.items[unit].path;
@@ -238,7 +332,7 @@ fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm:
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units });
     defer e.deinit();
     e.emit_unit(unit);
     if (e.unsupported.items.len != 0) {
@@ -255,17 +349,21 @@ fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm:
         if (opts.emit_llvm) write_ll(a, api, m, obj); // 校验不过的也写出来（没优化的），查后端的问题正要它
         return null;
     }
-    const cached = fmt.alloc_print(al, $"{cache.dir}/{cache_key(al, api, m, cache.salt)}.o").!;
+    // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
+    if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
+    const cached = fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
     if (!opts.emit_llvm and toolchain.exists(cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
-    target.optimize(api, m, tm, .{ .release = opts.release, .sanitize = opts.sanitize }) catch {
+    const instrument = if (work.fuzz_target != null) work.l.ext.fuzzer_coverage else null;
+    target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument }) catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
     };
     if (opts.emit_llvm) write_ll(a, api, m, obj);
-    const bytes = target.emit_object(api, a, m, tm) catch {
+    // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
+    const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         return null;
     };
@@ -602,7 +700,10 @@ const Spec = struct {
     args: List([]const u8) = .{},
     sanitize: u8 = 0, // // #sanitize: address / thread
     profile: bool = false, // // #profile
-    skip: ?[]const u8 = null, // 这一步还不跑的（热重载、模糊测试、覆盖率、剖析；thread 的消毒器不在 Linux 上时）
+    fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
+    fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
+    coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
+    skip: ?[]const u8 = null, // 这一步还不跑的（热重载；thread 的消毒器不在 Linux 上时）
 };
 
 fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
@@ -631,8 +732,13 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             if (sp.sanitize == 2 and builtin.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
         } else if (d == "profile") {
             sp.profile = true;
+        } else if (d == "fuzz" or d == "fuzz: minimize") {
+            sp.fuzz = true;
+            sp.fuzz_minimize = d != "fuzz";
+        } else if (d == "coverage") {
+            sp.coverage = true;
         } else {
-            for ([_][]const u8{ "hot", "fuzz", "coverage" }) |k| { // #slow 的照跑（这个测试本身就是 @slow）
+            for ([_][]const u8{"hot"}) |k| { // #slow 的照跑（这个测试本身就是 @slow）
                 if (d.starts_with(k)) sp.skip = k;
             }
         }
@@ -642,27 +748,47 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
-    const r = build(a, path, .{ .release, .tests = sp.tests, .out_dir, .sanitize = sp.sanitize, .profile = sp.profile });
+    const r = build(a, path, .{ .release, .tests = sp.tests, .out_dir, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;
     }
-    defer mem.free(a, r.exe);
-    var argv: List([]const u8) = .{};
-    defer argv.deinit(al);
-    argv.push(al, r.exe).!;
-    argv.append_slice(al, sp.args.items).!;
-    var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
-        why.append_slice(al, "  can't run it\n").!;
-        return false;
-    };
-    defer res.deinit(al);
-    const text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
+    defer free_result(a, r);
+    var text: []const u8 = "";
+    var code: i32 = 0;
+    if (sp.fuzz) {
+        // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
+        var out: List(u8) = .{};
+        defer out.deinit(al);
+        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{load.stem(path)}").!;
+        fuzz.remove_tree(al, corpus);
+        code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
+        if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
+        text = mem.dupe(al, u8, out.items).!;
+    } else {
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(al);
+        argv.push(al, r.exe).!;
+        argv.append_slice(al, sp.args.items).!;
+        if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
+        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+            why.append_slice(al, "  can't run it\n").!;
+            return false;
+        };
+        defer res.deinit(al);
+        text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
+        code = res.code as i32;
+        if (sp.coverage) {
+            const report = coverage_report(a, r);
+            defer mem.free(a, report);
+            text = fmt.alloc_print(al, $"{text}{report}").!;
+        }
+    }
     var ok = true;
     const kind = if (release) "release" else "debug";
-    if (res.code != sp.exit_code) {
+    if (code != sp.exit_code as i32) {
         ok = false;
-        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {res.code}, want {sp.exit_code}\n").!).!;
+        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;
     }
     for (sp.outputs.items) |want| {
         if (text.index_of(want) == null) {

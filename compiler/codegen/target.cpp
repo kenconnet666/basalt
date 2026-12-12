@@ -136,13 +136,7 @@ void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOpti
     pb.crossRegisterProxies(lam, fam, cgam, mam);
     // 消毒器（--sanitize=address / thread）：同 clang，放在优化管线的最后（O2 在 OptimizerLast，O0 接在管线后面）；只插标了 sanitize_* 的函数
     auto add_sanitizer = [&](llvm::ModulePassManager &p) {
-        if (o.entry == Entry::fuzz) { // libFuzzer 要的插桩（同 clang 的 -fsanitize=fuzzer）：边的 8 位计数、PC 表、间接调用、比较的两边
-            llvm::SanitizerCoverageOptions sc;
-            sc.CoverageType = llvm::SanitizerCoverageOptions::SCK_Edge;
-            sc.Inline8bitCounters = sc.PCTable = sc.IndirectCalls = sc.TraceCmp = true;
-            sc.StackDepth = llvm::Triple(m.getTargetTriple()).isOSLinux(); // 同 clang：TLS 的缘故只在 Linux 上记栈深
-            p.addPass(llvm::SanitizerCoveragePass(sc));
-        }
+        if (o.entry == Entry::fuzz) p.addPass(llvm::SanitizerCoveragePass(fuzzer_coverage(llvm::Triple(m.getTargetTriple()))));
         if (o.sanitize == Sanitizer::address) p.addPass(llvm::AddressSanitizerPass(llvm::AddressSanitizerOptions{}));
         if (o.sanitize == Sanitizer::thread) {
             p.addPass(llvm::ModuleThreadSanitizerPass());
@@ -211,6 +205,15 @@ std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm) {
         }
     }
     return report;
+}
+
+// libFuzzer 要的插桩：边的 8 位计数、PC 表、间接调用、比较的两边
+llvm::SanitizerCoverageOptions fuzzer_coverage(const llvm::Triple &tt) {
+    llvm::SanitizerCoverageOptions sc;
+    sc.CoverageType = llvm::SanitizerCoverageOptions::SCK_Edge;
+    sc.Inline8bitCounters = sc.PCTable = sc.IndirectCalls = sc.TraceCmp = true;
+    sc.StackDepth = tt.isOSLinux(); // 同 clang：TLS 的缘故只在 Linux 上记栈深
+    return sc;
 }
 
 void emit_bitcode(llvm::Module &m, llvm::SmallVectorImpl<char> &out) {

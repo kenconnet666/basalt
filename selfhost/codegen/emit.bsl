@@ -31,10 +31,17 @@ import .cabi;
 import .debug;
 import .coro;
 import .intrinsics;
+import .coverage;
 
 const Type = types.Type;
 
 pub const Error = error{ not_found, missing_symbol, out_of_memory };
+
+// 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
+pub fn corpus_of(a: mem.Allocator, prog: *const load.Program, unit: u32, name: []const u8) []const u8 {
+    const dir = prog.packages.items[prog.units.items[unit].package].dir;
+    return fmt.alloc_print(a, $"{dir}/fuzz/{fuzz_dir_name(a, name)}").!;
+}
 
 // 模糊测试块的名字当文件夹名：控制字符和 Windows 不许的字符换成 _，去掉末尾的点和空格（同 C++ 的 fuzz_dir_name）
 pub fn fuzz_dir_name(a: mem.Allocator, name: []const u8) []const u8 {
@@ -50,45 +57,76 @@ pub fn fuzz_dir_name(a: mem.Allocator, name: []const u8) []const u8 {
 // ---------------------------------------------------------------- 载库
 
 // LLVM 的 C 接口所在的库：Windows 是 libLLVM-<版本>.dll（和 basalt.dll 放在一起）；
-// Linux 的工具链里 LLVM 静态链在 libbasalt.so 里，从它取（要它露出 LLVM* 的符号：Linux 那一步）
+// Linux 的官方包没有 libLLVM.so：LLVM 静态链在 libbasalt.so 里，从它取（它露出绑定用到的 LLVM*，见 CMakeLists.txt）。
+// llvm-c 没有的几样（Ext）在编译器的 C 接口库里：Windows 另外载 basalt.dll，Linux 就是同一个 libbasalt.so
 pub const Llvm = struct {
     lib: c.Library,
     api: llvm.Api,
+    ext_lib: ?c.Library = null, // Windows 的 basalt.dll
+    ext: Ext,
 
-    // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（同 capi.bsl 找 basalt.dll）；缺函数是 missing_symbol
+    // 缺函数是 missing_symbol
     pub fn open(a: mem.Allocator) Error!Llvm {
-        const name = lib_name(a) catch return error.out_of_memory;
+        const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") catch return error.out_of_memory else mem.dupe(a, u8, "libbasalt.so") catch return error.out_of_memory;
         defer mem.free(a, name);
-        const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
-        defer if (near) |p| mem.free(a, p);
-        const self = process.exe_path(a) catch return error.out_of_memory;
-        defer if (self) |p| mem.free(a, p);
-        var lib: ?c.Library = null;
-        const bases = [_]?[]u8{ near, self };
-        for (bases) |base| {
-            const bp = base orelse continue;
-            if (lib != null) break;
-            const path = sibling(a, bp, name) catch return error.out_of_memory;
-            defer mem.free(a, path);
-            lib = c.Library.open(path) catch null;
-        }
-        if (lib == null) lib = c.Library.open(name) catch return error.not_found;
-        var l = lib.?;
+        var l = try find_lib(a, name);
         const api = llvm.Api.load(&l) orelse {
             l.deinit();
             return error.missing_symbol;
         };
-        return .{ .lib = l, .api };
+        var ext_lib: ?c.Library = null;
+        if (builtin.os == .windows) ext_lib = find_lib(a, "basalt.dll") catch |err| {
+            l.deinit();
+            return err;
+        };
+        const ext = Ext.load(ext_lib orelse l) orelse {
+            if (ext_lib) |*x| x.deinit();
+            l.deinit();
+            return error.missing_symbol;
+        };
+        return .{ .lib = l, .api, .ext_lib, .ext };
     }
 
     pub fn deinit(self: *Llvm) void {
+        if (self.ext_lib) |*x| x.deinit();
         self.lib.deinit();
     }
 };
 
-fn lib_name(a: mem.Allocator) mem.Error![]u8 {
-    if (builtin.os == .windows) return fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll");
-    return mem.dupe(a, u8, "libbasalt.so");
+// 中间层（include/basalt.h 的“LLVM 的补充”，compiler/capi/llvm.cpp）：llvm-c 没有的，和 C++ 版的后端同一份做法
+pub const Ext = struct {
+    thin_bitcode: *fn (*llvm.Module) ?*llvm.MemoryBuffer, // ThinLTO 的“目标文件”：带摘要的 bitcode
+    fuzzer_coverage: *fn (*llvm.Module) void, // libFuzzer 要的 SanitizerCoverage
+    // --coverage：写覆盖映射、计数降成计数器（模块, 函数, 个数, 文件表, 个数, profraw）；跑完的报告（exe, profraw, 文件, 个数, 出错的说明）
+    coverage: *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void,
+    coverage_report: *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8,
+    free: *fn (?[*:0]u8) void, // bs_free：库返回的字符串
+
+    fn load(lib: c.Library) ?Ext {
+        return .{
+            .thin_bitcode = lib.symbol(*fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode") orelse return null,
+            .fuzzer_coverage = lib.symbol(*fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
+            .coverage = lib.symbol(*fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
+            .coverage_report = lib.symbol(*fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
+            .free = lib.symbol(*fn (?[*:0]u8) void, "bs_free") orelse return null,
+        };
+    }
+};
+
+// 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（同 capi.bsl 找 basalt.dll）
+fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
+    const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
+    defer if (near) |p| mem.free(a, p);
+    const self = process.exe_path(a) catch return error.out_of_memory;
+    defer if (self) |p| mem.free(a, p);
+    const bases = [_]?[]u8{ near, self };
+    for (bases) |base| {
+        const bp = base orelse continue;
+        const path = sibling(a, bp, name) catch return error.out_of_memory;
+        defer mem.free(a, path);
+        if (c.Library.open(path)) |lib| return lib else |_| {}
+    }
+    return c.Library.open(name) catch return error.not_found;
 }
 
 // path 所在的目录里的 name
@@ -129,6 +167,8 @@ pub const Options = struct {
     debug_info: bool = false, // 调试信息（debug.bsl）
     benches: bool = false, // 测试构建里跑的是 bench 块（basalt bench）：入口调 bs_bench_main
     sanitize: u8 = 0, // --sanitize：1 address、2 thread，函数标上 sanitize_*（消毒器的 pass 只插标了的）
+    fuzz_target: ?*hir.Function = null, // basalt fuzz：入口是 libFuzzer 要的两个函数，调这个模糊测试块（没有 main）
+    coverage: []const bool = &.{}, // --coverage：哪些模块插计数（按模块的下标；用户自己的包里的，coverage.bsl）
 };
 
 pub const Emitter = struct {
@@ -159,7 +199,9 @@ pub const Emitter = struct {
     coro: ?coro.Coro = null, // 正在生成的是协程
     await_wrappers: HashMap(*Type, *llvm.Value) = .{}, // 对称转移的小函数（每种 promise 一个）
     final_wrappers: HashMap(*Type, *llvm.Value) = .{},
+    cov_fns: List(coverage.Function) = .{}, // 插了计数的函数（驱动交给中间层写覆盖映射）
     // 正在生成的函数
+    cov: ?coverage.State = null, // 插计数的函数生成时
     unit: u32 = 0, // 在生成哪个模块：别的模块的函数、全局变量只声明
     func: ?*llvm.Value = null,
     cur: ?*hir.Function = null,
@@ -183,6 +225,7 @@ pub const Emitter = struct {
 
     pub fn deinit(self: *Emitter) void {
         self.api.dispose_builder(self.b);
+        self.cov_fns.deinit(self.a);
         self.fns.deinit(self.a);
         self.named.deinit(self.a);
         self.slots.deinit(self.a);
@@ -211,6 +254,7 @@ pub const Emitter = struct {
         defer debug.finish(self);
         for (0..self.w.prog.units.items.len) |u| self.emit_defs(u as u32);
         self.entry(0);
+        self.stamp_cpu();
     }
 
     // 模块 unit 的函数（有体的、跑的时候用得到的）和全局变量；@target 的多版本函数生成分派
@@ -219,12 +263,31 @@ pub const Emitter = struct {
         defer debug.finish(self);
         self.emit_defs(unit);
         self.entry(unit);
+        self.stamp_cpu();
+    }
+
+    // 指令集标在模块里每个定义上（同 clang 的 -march、C++ 版）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2——
+    // 漏标的函数（C 的 main、测试 / 模糊测试的入口、转接函数）按 SSE 传 <16 x float> 这类参数，和按 AVX2 收的一边对不上（2026-12-12 run/math 的崩溃）
+    fn stamp_cpu(self: *Emitter) void {
+        const api = self.api;
+        const key = "target-cpu";
+        var f = api.get_first_function(self.m);
+        while (f) |func| : (f = api.get_next_function(func)) {
+            if (api.is_declaration(func) != 0) continue;
+            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, c.span(target.cpu));
+        }
     }
 
     // 入口模块（0）：C 的 main（测试构建的入口表是下一步）、debug 档的调试表
     fn entry(self: *Emitter, unit: u32) void {
         if (unit != 0) return;
-        if (self.w.opts.tests) self.test_main() else if (self.w.main) |m| self.main_wrapper(m);
+        if (self.opts.fuzz_target) |t| {
+            self.fuzz_main(t);
+        } else if (self.w.opts.tests) {
+            self.test_main();
+        } else if (self.w.main) |m| {
+            self.main_wrapper(m);
+        }
         if (self.opts.debug_info and self.opts.checks) self.debug_tables();
     }
 
@@ -749,12 +812,34 @@ pub const Emitter = struct {
         self.func = null;
     }
 
-    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
     fn corpus_dir(self: *Emitter, unit: u32, name: []const u8) []const u8 {
-        const a = self.names.allocator();
-        const prog = self.w.prog;
-        const dir = prog.packages.items[prog.units.items[unit].package].dir;
-        return fmt.alloc_print(a, $"{dir}/fuzz/{fuzz_dir_name(a, name)}").!;
+        return corpus_of(self.names.allocator(), self.w.prog, unit, name);
+    }
+
+    // basalt fuzz：没有 main（libFuzzer 自己带），生成它要的两个函数（同 C++ 版）——
+    //   int LLVMFuzzerInitialize(int *argc, char ***argv)：运行时初始化
+    //   int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)：调这个模糊测试块（返回了错误、漏了内存在运行时里按崩溃算）
+    fn fuzz_main(self: *Emitter, block: *hir.Function) void {
+        const api = self.api;
+        const p = self.ptr_t();
+        const i32_t = self.int_t(32);
+        var init_ps = [_]?*llvm.Type{ p, p };
+        const init = api.add_function(self.m, "LLVMFuzzerInitialize", api.function_type(i32_t, &init_ps, 2, 0));
+        self.common_attrs(init);
+        self.func = init;
+        self.at_end(self.new_block("entry"));
+        debug.no_location(self);
+        const rt_init = self.runtime("bs_fuzz_init", i32_t, &.{ p, p }, false);
+        _ = api.build_ret(self.b, self.call_rt(rt_init, &.{ api.get_param(init, 0), api.get_param(init, 1) }));
+        var one_ps = [_]?*llvm.Type{ p, self.usize_t() };
+        const one = api.add_function(self.m, "LLVMFuzzerTestOneInput", api.function_type(i32_t, &one_ps, 2, 0));
+        self.common_attrs(one);
+        self.func = one;
+        self.at_end(self.new_block("entry"));
+        debug.no_location(self);
+        const run = self.runtime("bs_fuzz_one", i32_t, &.{ p, p, self.usize_t(), p }, false);
+        _ = api.build_ret(self.b, self.call_rt(run, &.{ self.declare(block).func, api.get_param(one, 0), api.get_param(one, 1), self.error_names() }));
+        self.func = null;
     }
 
     // 调试器用的（runtime/basalt_lldb.py 按名字找）：错误名字表的地址，错误联合里的编号显示成 error.名字；debug 档、入口模块一份，
@@ -1307,8 +1392,6 @@ pub const Emitter = struct {
     pub fn define(self: *Emitter, f: *hir.Function) void {
         const info = self.declare(f).*;
         const is_coro = f.yields != null or f.promise != null;
-        // 指令集标在每个定义上（同 clang 的 -march；target.bsl 的 cpu）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2
-        self.str_attr(info.func, "target-cpu", "x86-64-v3");
         self.func = info.func;
         self.cur = f;
         self.at_end(self.new_block("entry"));
@@ -1337,6 +1420,8 @@ pub const Emitter = struct {
         self.defers.clear();
         self.scopes.clear();
         if (is_coro) coro.suspend(self, false, null, null, false); // 调用不跑体：先挂起，第一次 next() / await / run 才开始
+        coverage.begin(self, f);
+        coverage.count_at(self, f.body.?, f.body.?.span);
         stmts.block(self, f.body.?);
         if (!self.terminated()) {
             const ret = f.ty.?.data.function.ret;
@@ -1348,6 +1433,7 @@ pub const Emitter = struct {
                 _ = self.api.build_unreachable(self.b);
             }
         }
+        coverage.end(self);
         self.coro = null;
         self.api.instruction_erase_from_parent(self.alloca_point.?);
         self.alloca_point = null;
@@ -1422,7 +1508,6 @@ fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
 
 @serial
 test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打出的 IR 里有它" {
-    if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -1443,7 +1528,6 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
 
 @serial
 test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的测试以后这样跑）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -1517,8 +1601,9 @@ const Case = struct {
 };
 
 // 测试的 JIT 跑整个程序要的：运行时（runtime/basalt_rt.c，用工具链的 clang 编成目标文件，按时间缓存在临时目录）、
-// 编译器内建库（___chkstk_ms、emutls 的 __emutls_get_address）和 mingw 的 libmingwex、libucrt（sincosf 这些静态的实现）按静态库挂上。
-// ORC 在 Windows 上用模拟的 TLS：运行时也按 -femulated-tls 编（不然它的 TLS 重定位 JIT 不认）
+// 编译器内建库（___chkstk_ms、emutls 的 __emutls_get_address）按静态库挂上，Windows 另外挂 mingw 的 libmingwex、libucrt（sincosf 这些静态的实现；
+// Linux 上 libc 的函数从测试程序自己里找，LLJIT 默认链进程的符号）。
+// ORC 没有平台的运行时、不认 TLS 的重定位，生成的代码用模拟的 TLS（JITTargetMachineBuilder 的默认）：运行时也按 -femulated-tls 编
 fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -1536,10 +1621,16 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     if (!fresh) {
         const inc = try fmt.alloc_print(al, $"-I{rt_dir}");
         // 运行时里的弱引用（[[gnu::weak]] 的 bs_co_after_panic：没有 std.core.co 时链接器给 null）COFF 上是弱外部符号，
-        // ORC 的 RuntimeDyld 处理不了：先放一个弱的空定义（程序里有 std.core.co 时它的强定义盖掉这个）
+        // ORC 的 RuntimeDyld 处理不了：先放一个弱的空定义（程序里有 std.core.co 时它的强定义盖掉这个）。
+        // Linux 上 panic 的栈回溯用 libbacktrace（读 exe 自己的 DWARF，JIT 出来的代码本来就不在里面）：放空的，回溯就是空的
         const stub = try fmt.alloc_print(al, $"{dir}/jit_stubs.h");
-        try io.write_file(blk, stub, "[[gnu::weak]] void bs_co_after_panic(void) {}\n");
-        var res = try process.run(blk, al, .{ .argv = &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-std=gnu23", "-O2", "-w", "-march=x86-64-v3", "-femulated-tls", inc, "-include", stub, "-c", src, "-o", obj }, .stdout = .pipe, .stderr = .pipe });
+        try io.write_file(blk, stub, if (builtin.os == .windows) jit_stubs else jit_stubs ++ jit_stubs_linux);
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(al);
+        try argv.append_slice(al, &.{ tc.clang, try fmt.alloc_print(al, $"--target={c.span(target.triple)}"), "-std=gnu23", "-O2", "-w", "-march=x86-64-v3", "-femulated-tls" });
+        if (builtin.os != .windows) try argv.push(al, "-fPIC");
+        try argv.append_slice(al, &.{ inc, "-include", stub, "-c", src, "-o", obj });
+        var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
         if (res.code != 0) {
             io.println(res.stderr);
@@ -1552,7 +1643,9 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const jd = api.orc_lljit_get_main_jit_dylib(jit);
     if (api.orc_lljit_add_object_file(jit, jd, buf) != null) return error.not_found;
     // 静态库：问 clang 在哪（-print-libgcc-file-name 是编译器内建库，-print-file-name 按它的库目录找）
-    const libs = [_][]const []const u8{ &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-print-file-name=libmingwex.a" }, &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-print-file-name=libucrt.a" } };
+    const target_flag = try fmt.alloc_print(al, $"--target={c.span(target.triple)}");
+    const all = [_][]const []const u8{ &.{ tc.clang, target_flag, "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, target_flag, "-print-file-name=libmingwex.a" }, &.{ tc.clang, target_flag, "-print-file-name=libucrt.a" } };
+    const libs = if (builtin.os == .windows) all[0..] else all[0..1];
     for (libs) |argv| {
         var res = try process.run(blk, al, .{ .argv, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
@@ -1568,6 +1661,17 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
         api.orc_jit_dylib_add_generator(jd, gen);
     }
 }
+
+const jit_stubs = "[[gnu::weak]] void bs_co_after_panic(void) {}\n";
+const jit_stubs_linux =
+    \\#define _GNU_SOURCE
+    \\#include "third_party/libbacktrace/backtrace.h"
+    \\struct backtrace_state *backtrace_create_state(const char *f, int t, backtrace_error_callback e, void *d) { return nullptr; }
+    \\int backtrace_simple(struct backtrace_state *s, int skip, backtrace_simple_callback cb, backtrace_error_callback e, void *d) { return 0; }
+    \\int backtrace_pcinfo(struct backtrace_state *s, uintptr_t pc, backtrace_full_callback cb, backtrace_error_callback e, void *d) { return 0; }
+    \\int backtrace_syminfo(struct backtrace_state *s, uintptr_t pc, backtrace_syminfo_callback cb, backtrace_error_callback e, void *d) { return 0; }
+    \\
+;
 
 fn jit_noop() void {}
 
@@ -1678,7 +1782,6 @@ const TestJit = struct {
 
 @serial
 test "生成：整数运算、局部变量、调用" {
-    if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -1701,7 +1804,6 @@ test "生成：整数运算、局部变量、调用" {
 
 @serial
 test "生成：循环、if、break / continue、defer" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -1726,7 +1828,6 @@ test "生成：循环、if、break / continue、defer" {
 
 @serial
 test "生成：结构体、数组、切片、字符串" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -1762,7 +1863,6 @@ test "生成：结构体、数组、切片、字符串" {
 
 @serial
 test "生成：可选值、错误联合、switch、枚举、联合" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -1811,7 +1911,6 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
 
 @serial
 test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_cast）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -1839,7 +1938,6 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
 
 @serial
 test "生成：向量（运算、比较、读写、shuffle、归约、掩码、gather）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -1886,7 +1984,6 @@ fn host_neg(x: i32) i32 {
 
 @serial
 test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -2183,7 +2280,6 @@ const AbiTriple = struct { target: cabi.Target, triple: []const u8, march: []con
 
 @serial
 test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2259,7 +2355,6 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
 
 @serial
 test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -2312,7 +2407,6 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
 
 @serial
 test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer、任务和 await）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -2357,7 +2451,6 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer�
 
 @serial
 test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_report_error）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -2384,7 +2477,6 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
 
 @serial
 test "生成：@target 的分派、循环的属性、含联合的常量、#hash" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -2429,7 +2521,6 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
 
 @serial
 test "生成：测试构建的入口（测试表、bs_test_main）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
@@ -2464,7 +2555,6 @@ const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
 
 @serial
 test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字段）" {
-    if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);

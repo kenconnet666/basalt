@@ -18,6 +18,7 @@ import .syntax.ast;
 import .syntax.parser;
 import .sema.cases;
 import .build;
+import .fuzz;
 
 pub fn main() void {
     const code = serve();
@@ -36,9 +37,9 @@ fn serve() u8 {
         cases.dump_check(a, args.list[2]) catch return 1;
         return 0;
     }
-    if ((what == "build" or what == "run" or what == "test") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
+    if ((what == "build" or what == "run" or what == "test" or what == "fuzz") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] [--sanitize=address|thread] [--profile] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] [--sanitize=address|thread] [--profile] [--coverage] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -140,9 +141,12 @@ const Cursor = struct {
 // build / run：编出来打出产物的路径；run 接着跑它、退出码照它的
 // build / run / test <file.bsl> [选项] [-- 给程序的参数 / 测试名字里的一段…]：test 是测试构建、跑测试运行器（--slow 交给它）
 fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
-    var opts = build.Options{ .tests = what == "test" };
+    var opts = build.Options{ .tests = what == "test", .fuzz = if (what == "fuzz") "" else null };
     var pass: List([]const u8) = .{};
     defer pass.deinit(a);
+    var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
+    defer fuzz_args.deinit(a);
+    var minimize = false;
     var i: usize = 1;
     while (i < rest.len) : (i += 1) {
         const x = rest[i];
@@ -162,6 +166,12 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.jobs = fmt.parse_int(u32, x[7..], 10) catch 0;
         } else if (x == "--profile") {
             opts.profile = true;
+        } else if (x == "--coverage" and what != "fuzz") {
+            opts.coverage = true;
+        } else if (x.starts_with("--time=") and what == "fuzz") {
+            fuzz_args.push(a, fmt.alloc_print(a, $"-max_total_time={x[7..]}").!).!;
+        } else if (x == "--minimize" and what == "fuzz") {
+            minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
         } else if (x == "--sanitize=address" or x == "--sanitize=thread") {
             opts.sanitize = if (x == "--sanitize=address") 1 else 2;
         } else {
@@ -169,20 +179,34 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             return 2;
         }
     }
+    if (what == "fuzz" and pass.items.len != 0) opts.fuzz = pass.items[0]; // -- 后面是模糊测试块名字的一段
     const r = build.build(a, rest[0], opts);
     if (!r.ok) return 1;
-    defer mem.free(a, r.exe);
+    defer build.free_result(a, r);
     if (what == "build") {
         io.println(r.exe);
         return 0;
+    }
+    if (what == "fuzz") {
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const rc = if (minimize) fuzz.minimize(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, null) else fuzz.run(arena.allocator(), r.exe, r.fuzz_name, r.fuzz_corpus, opts.out_dir, fuzz_args.items, null);
+        return if (rc < 0) 1 else #trunc(u8, rc as u32);
     }
     var argv: List([]const u8) = .{};
     defer argv.deinit(a);
     argv.push(a, r.exe).!;
     argv.append_slice(a, pass.items).!;
+    if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
     var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
         log.err($"can't run {r.exe}");
         return 1;
     };
-    return #trunc(u8, child.wait(io.blocking()));
+    const code = #trunc(u8, child.wait(io.blocking()));
+    if (opts.coverage) {
+        const report = build.coverage_report(a, r);
+        defer mem.free(a, report);
+        io.eprint(report);
+    }
+    return code;
 }

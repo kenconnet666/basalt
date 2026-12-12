@@ -42,7 +42,7 @@ std::string coverage_path(llvm::StringRef p) {
     return s;
 }
 
-void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, const Sources &sources) {
+void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, llvm::function_ref<std::string(u32)> path_of) {
     if (fns.empty()) return; // 没有函数时不写文件表（llvm-cov 读到只有文件表的模块会报错，rustc 踩过：#133606）
     llvm::LLVMContext &ctx = m.getContext();
     llvm::Triple tt(m.getTargetTriple());
@@ -53,7 +53,7 @@ void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns
     names.push_back(coverage_path(cwd));
     std::map<u32, unsigned> ids;
     auto add_file = [&](u32 file) {
-        if (ids.emplace(file, (unsigned)names.size()).second) names.push_back(coverage_path(sources.get(file).path));
+        if (ids.emplace(file, (unsigned)names.size()).second) names.push_back(coverage_path(path_of(file)));
     };
     for (const CoverageFunction &f : fns) {
         add_file(f.file);

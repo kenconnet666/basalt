@@ -1,0 +1,98 @@
+// 自举的后端用的 LLVM 补充（docs/plan.md 第十三批“自举”的中间层；include/basalt.h 的“LLVM 的补充”一节）：llvm-c 没有的几样包成 C 函数，
+// 做法和 C++ 版的后端共用（target.cpp）。模块经 llvm-c 的句柄传进来：Windows 上自举的编译器载的 libLLVM-<版本>.dll 就是 basalt.dll 链的那个，
+// Linux 上 LLVM 静态链在 libbasalt.so 里、两边取的是同一份——一个进程里只有一份 LLVM，句柄能直接 unwrap
+#define BASALT_BUILDING_LIB
+#include "../../include/basalt.h"
+
+#include "codegen/codegen.h"
+
+#include <llvm/IR/Module.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/raw_ostream.h>
+#include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/Instrumentation/InstrProfiling.h>
+#include <llvm/Transforms/Instrumentation/SanitizerCoverage.h>
+
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+
+llvm::Module &module_of(void *m) {
+    return *llvm::unwrap(static_cast<LLVMModuleRef>(m));
+}
+
+// 一个模块过一遍 mpm（不要目标机器的 pass：插桩、降计数）
+void run_module(llvm::Module &m, llvm::ModulePassManager &mpm) {
+    llvm::LoopAnalysisManager lam;
+    llvm::FunctionAnalysisManager fam;
+    llvm::CGSCCAnalysisManager cgam;
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder pb;
+    pb.registerModuleAnalyses(mam);
+    pb.registerCGSCCAnalyses(cgam);
+    pb.registerFunctionAnalyses(fam);
+    pb.registerLoopAnalyses(lam);
+    pb.crossRegisterProxies(lam, fam, cgam, mam);
+    mpm.run(m, mam);
+}
+
+char *dup(const std::string &s) {
+    char *p = static_cast<char *>(std::malloc(s.size() + 1));
+    std::memcpy(p, s.c_str(), s.size() + 1);
+    return p;
+}
+
+} // namespace
+
+extern "C" {
+
+BASALT_API void *bs_llvm_thin_bitcode(void *module) {
+    llvm::SmallVector<char, 0> out;
+    bs::emit_bitcode(module_of(module), out);
+    return llvm::wrap(llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(out.data(), out.size())).release());
+}
+
+BASALT_API void bs_llvm_fuzzer_coverage(void *module) {
+    llvm::Module &m = module_of(module);
+    llvm::ModulePassManager mpm;
+    mpm.addPass(llvm::SanitizerCoveragePass(bs::fuzzer_coverage(llvm::Triple(m.getTargetTriple()))));
+    run_module(m, mpm);
+}
+
+BASALT_API void bs_llvm_coverage(void *module, const bs_cov_function *fns, size_t n, const char *const *files, size_t file_count, const char *profraw) {
+    llvm::Module &m = module_of(module);
+    std::vector<bs::CoverageFunction> list;
+    for (size_t i = 0; i < n; i++) {
+        bs::CoverageFunction f;
+        f.name.assign(fns[i].name, fns[i].name_len);
+        f.file = fns[i].file;
+        f.hash = fns[i].hash;
+        for (size_t k = 0; k < fns[i].region_count; k++) {
+            const bs_cov_region &r = fns[i].regions[k];
+            f.regions.push_back(bs::CoverageRegion{r.counter, r.file, r.line1, r.col1, r.line2, r.col2, r.false_counter});
+        }
+        list.push_back(std::move(f));
+    }
+    bs::emit_coverage_map(m, list, [&](uint32_t file) { return file < file_count ? std::string(files[file]) : std::string(); });
+    // 降计数：同 C++ 版的后端（clang 的 -fprofile-instr-generate）在管线开头做，这里在优化以前
+    llvm::InstrProfOptions po;
+    po.InstrProfileOutput = profraw;
+    llvm::ModulePassManager mpm;
+    mpm.addPass(llvm::InstrProfilingLoweringPass(po, false));
+    run_module(m, mpm);
+}
+
+BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const char *const *files, size_t n, char **error) {
+    std::vector<std::string> list(files, files + n);
+    std::string out, err;
+    llvm::raw_string_ostream os(out);
+    if (!bs::coverage_report(exe, profraw, list, os, &err)) {
+        if (error) *error = dup(err);
+        return nullptr;
+    }
+    return dup(out);
+}
+
+} // extern "C"

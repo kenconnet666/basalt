@@ -109,7 +109,7 @@ public:
         } else if (P.main && P.main->module == k_) {
             main_wrapper();
         }
-        emit_coverage_map(m_, cov_fns_, sources_);
+        emit_coverage_map(m_, cov_fns_, [&](u32 file) { return sources_.get(file).path; });
         if (k_ == 0 && o_.debug_info && !o_.release) debug_tables();
         if (o_.debug_info) di_.finalize();
         // 指令集标在每个函数上（同 clang 的 -march）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2

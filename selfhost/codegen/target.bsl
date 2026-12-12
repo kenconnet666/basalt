@@ -63,14 +63,26 @@ pub const Passes = struct {
     release: bool,
     thin_lto: bool = false,
     sanitize: u8 = 0, // 1 address、2 thread（同 builtin.sanitize）
+    instrument: ?*fn (*llvm.Module) void = null, // 消毒器之前的插桩（basalt fuzz：libFuzzer 要的 SanitizerCoverage，中间层的）
 };
 
-// 优化管线；消毒器（--sanitize=address / thread）同 clang 放在管线的最后，只插标了 sanitize_* 的函数
+// 优化管线；插桩和消毒器（--sanitize=address / thread）同 clang 放在管线的后面（先插桩、再消毒器），只插标了 sanitize_* 的函数；
+// 最后再去一次没人用的内部函数和全局变量（同 C++ 版）
 pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, p: Passes) Error!void {
-    const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>,globaldce" else if (p.release) "default<O2>,globaldce" else "default<O0>,globaldce";
-    const san = if (p.sanitize == 1) ",asan" else if (p.sanitize == 2) ",tsan-module,function(tsan)" else "";
+    const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>" else if (p.release) "default<O2>" else "default<O0>";
+    const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
-    const pipeline = fmt.buf_print(&buf, $"{base}{san}\x00") catch return error.passes_failed;
+    if (p.instrument) |f| {
+        try run_pipeline(api, m, tm, base);
+        f(m);
+        return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed);
+    }
+    return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed);
+}
+
+fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, text: []const u8) Error!void {
+    var buf: [128]u8 = undefined;
+    const pipeline = fmt.buf_print(&buf, $"{text}\x00") catch return error.passes_failed;
     const o = api.create_pass_builder_options();
     defer api.dispose_pass_builder_options(o);
     if (api.run_passes(m, pipeline.ptr as [*:0]const u8, tm, o)) |err| {
@@ -88,6 +100,12 @@ pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: 
         if (why) |w| api.dispose_message(w);
         return error.emit_failed;
     }
+    return take_buffer(api, a, buf);
+}
+
+// LLVM 的内存缓冲拷一份出来、放掉它（null 是出错）；ThinLTO 的 bitcode（中间层的 Ext.thin_bitcode）也经这里
+pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuffer) Error![]u8 {
+    if (buf == null) return error.emit_failed;
     defer api.dispose_memory_buffer(buf);
     const n = api.get_buffer_size(buf);
     const p = api.get_buffer_start(buf).? as [*]const u8;
@@ -99,7 +117,6 @@ import .emit;
 
 @serial // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
-    if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);
     defer l.deinit();
@@ -128,5 +145,9 @@ test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     try #expect(c.span(ir).index_of("alloca") == null); // 栈槽消掉了
     const obj = try emit_object(api, a, m, tm);
     defer mem.free(a, obj);
-    try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == 0x86); // COFF 的 IMAGE_FILE_MACHINE_AMD64
+    if (builtin.os == .windows) {
+        try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == 0x86); // COFF 的 IMAGE_FILE_MACHINE_AMD64
+    } else {
+        try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == 62); // ELF 的 e_machine：EM_X86_64
+    }
 }
