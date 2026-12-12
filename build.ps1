@@ -25,7 +25,7 @@ $Preset = "win-$Config"
 # 每一步用了多久（CI 的日志里看哪一步慢）
 $Clock = [Diagnostics.Stopwatch]::StartNew()
 function Step([string]$Name) {
-    Write-Host ('---- {0}: {1:N0} s' -f $Name, $Clock.Elapsed.TotalSeconds)
+    Write-Output ('---- {0}: {1:N0} s' -f $Name, $Clock.Elapsed.TotalSeconds) # Write-Host 不进管道，ci.ps1 的 Tee-Object 收不到
     $Clock.Restart()
 }
 cmake --preset $Preset | Out-Null
@@ -52,6 +52,9 @@ if ($Test) {
         & $Exe check --deny-warnings
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'check the workspace'
+        & $Exe fmt --check # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
+        if ($LASTEXITCODE) { $Failed = 1 }
+        Step 'fmt --check'
         & $Exe test | Where-Object { $_ -notmatch '^ok ' }
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'test the workspace'

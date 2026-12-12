@@ -36,6 +36,7 @@
 #include <llvm/Support/Threading.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <optional>
@@ -259,6 +260,13 @@ std::string case_dir(StringRef out_dir, StringRef file) {
     return (out_dir + "/case/" + tag).str();
 }
 
+// 各段加起来用了多久（全跑时打出来，看慢在编还是慢在跑）：debug 的构建、release 的构建、跑程序；微秒
+std::atomic<long long> build_us[2], exec_us;
+
+long long micros_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+
 bool run_one(const Toolchain &tc, const std::string &file, const std::string &cases_dir, bool release, const CaseSpec &spec, std::string &why) {
     BuildOptions o;
     o.input = file;
@@ -266,6 +274,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ca
     std::string out_dir = case_dir(cases_dir, file);
     o.out_dir = out_dir;
     o.cache_dir = cases_dir + "/cache";
+    o.threads = 1; // 用例本来就同时跑很多个：一个构建里不再开线程池
     o.sanitize = spec.sanitize;
     o.coverage = spec.coverage;
     o.profile = spec.profile;
@@ -274,7 +283,10 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ca
     std::string exe, diag;
     llvm::raw_string_ostream ds(diag);
     BuildInfo info;
-    if (!build(tc, o, exe, ds, &info)) {
+    auto t0 = std::chrono::steady_clock::now();
+    bool built = build(tc, o, exe, ds, &info);
+    build_us[release] += micros_since(t0);
+    if (!built) {
         why += std::string("  build failed (") + (release ? "release" : "debug") + "):\n" + diag;
         return false;
     }
@@ -288,6 +300,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ca
     std::optional<llvm::StringRef> redirects[] = {llvm::StringRef(""), llvm::StringRef(out), llvm::StringRef(err)};
     std::string exec_err;
     if (spec.coverage) fs::remove(info.profile);
+    t0 = std::chrono::steady_clock::now();
     int rc;
     std::string text;
     if (spec.fuzz) {
@@ -308,6 +321,7 @@ bool run_one(const Toolchain &tc, const std::string &file, const std::string &ca
         rc = run_process(exe, argv, redirects, 60, &exec_err);
         text = read_all(out) + read_all(err);
     }
+    exec_us += micros_since(t0);
     if (spec.coverage) {
         llvm::raw_string_ostream rs(text);
         std::string cerr;
@@ -390,6 +404,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
             if (spec.test) o.entry = Entry::tests;
             o.out_dir = case_dir(cases_out(true), file);
             o.cache_dir = cases_out(true) + "/cache";
+            o.threads = 1;
             std::string exe, diag;
             llvm::raw_string_ostream ds(diag);
             ok = build(tc, o, exe, ds);
@@ -429,7 +444,8 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
 
     // 并行跑（用户 2026-12-11 定：CI 的测试适当并行；卡时间、压测的不进回归档）：线程池里一个用例一个任务，
     // 结果按名字的顺序打（前面的都做完了就打出来）。模糊测试的用例（精简语料时换进程的当前目录、libFuzzer 自己吃满一个核）
-    // 和热重载的（等程序打出一行再改文件）放在最后一个一个跑。线程数：BASALT_TEST_JOBS，不然物理核数、最多 8 个（每个用例编一遍 std，内存）
+    // 和热重载的（等程序打出一行再改文件）放在最后一个一个跑。线程数：BASALT_TEST_JOBS，不然逻辑核数的一半（CI 里两个平台同时跑；
+    // 每个构建里不再开线程池，见 run_one 的 o.threads）
     std::vector<size_t> pooled, serial;
     for (size_t i = 0; i < files.size(); i++) {
         auto buf = llvm::MemoryBuffer::getFile(files[i]);
@@ -437,7 +453,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         bool alone = text.contains("// #fuzz") || text.contains("// #hot:");
         (alone ? serial : pooled).push_back(i);
     }
-    unsigned jobs = std::min(8u, llvm::heavyweight_hardware_concurrency().compute_thread_count());
+    unsigned jobs = std::max(1u, llvm::hardware_concurrency().compute_thread_count() / 2);
     if (auto env = llvm::sys::Process::GetEnv("BASALT_TEST_JOBS")) jobs = (unsigned)std::max(1, atoi(env->c_str()));
     unsigned passed = 0, failed = 0, skipped = 0;
     std::mutex mu;
@@ -475,6 +491,8 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return seconds[a] > seconds[b]; });
         for (size_t k = 0; k < 10 && k < order.size() && seconds[order[k]] >= 2; k++)
             llvm::outs() << llvm::format("slow %5.1f s  ", seconds[order[k]]) << StringRef(files[order[k]]).substr(display_path(root).size()).ltrim('/') << "\n";
+        llvm::outs() << llvm::format("stages (summed over cases, %u jobs): build debug %.1f s, build release %.1f s, run %.1f s\n", jobs,
+                                     build_us[0] / 1e6, build_us[1] / 1e6, exec_us / 1e6);
     }
     llvm::outs() << "test-cases: " << passed << " passed, " << failed << " failed, " << skipped << " skipped\n";
     return (int)failed;

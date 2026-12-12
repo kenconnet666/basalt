@@ -373,9 +373,9 @@ private:
         Role pr = (Role)role_[i - 1], r = (Role)role_[i];
         if (is_prefix(i - 1) || pr == tight || r == tight || r == name_part || r == import_group) return 0;
         if (r == import_rel) return 1;
-        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）
-        if (i >= 3 && p == Tok::identifier && kind(i - 2) == Tok::colon && (kind(i - 3) == Tok::kw_break || kind(i - 3) == Tok::kw_continue)) return 1;
         if (k == Tok::comma || k == Tok::semicolon) return 0;
+        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）；break :outer; 照旧不空
+        if (i >= 3 && p == Tok::identifier && kind(i - 2) == Tok::colon && (kind(i - 3) == Tok::kw_break || kind(i - 3) == Tok::kw_continue)) return 1;
         if (p == Tok::comma || p == Tok::semicolon) // 多行的列表里对齐用的空格照原样（至少一个）
             return !stack_.empty() && stack_.back().code_line < code_line_ ? std::max(t_[i].begin - t_[i - 1].end, 1u) : 1;
         if (r == capture_close || pr == capture_open) return 0;

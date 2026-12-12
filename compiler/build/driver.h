@@ -98,6 +98,9 @@ struct BuildOptions {
     std::string out_dir = "basalt-out";
     std::string cache_dir; // 按内容的缓存（目标文件、C 源文件、读 C 头文件、ThinLTO）放哪；为空：out_dir/cache（并行跑用例时各用各的输出目录、共用缓存）
     std::string exe; // 为空：out_dir/bin/<文件名>（测试是 <文件名>_test、基准是 <文件名>_bench）
+    // 一个构建里同时编几个模块（0：机器的逻辑核数）。test-cases 这种自己就同时跑很多个构建的给 1，不然几十个线程池叠在一起
+    // 抢核（实测 CI 里一个用例慢了十倍）；命令行 --threads=n
+    unsigned threads = 0;
     bool o2_again = false; // release 档优化完再过一遍 O2，还能变小就算失败（test-cases --o2-again）
     Entry entry = Entry::program;
     bool deny_warnings = false; // CI 和发布构建：有警告就算失败（build.md 第 4.5 节）
@@ -116,6 +119,9 @@ struct BuildOptions {
     std::function<void(const Remark &)> on_remark;
     bool compile_only = false;
 };
+
+// 按内容的缓存的目录：cache_dir，为空时 out_dir/cache
+std::string cache_root(const BuildOptions &o);
 
 // 编完跑的时候要的：--coverage 的 .profraw 和插了计数的源文件（coverage_path；报告只列它们），
 // basalt fuzz 的模糊测试块名字和语料文件夹

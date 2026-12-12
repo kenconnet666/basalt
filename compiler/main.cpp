@@ -29,11 +29,14 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/InitLLVM.h>
 #include <llvm/Support/JSON.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/Threading.h>
 #include <llvm/Support/TimeProfiler.h>
 
 #include <algorithm>
+#include <thread>
 
 using namespace bs;
 
@@ -229,12 +232,14 @@ int main(int argc, char **argv) {
         else if (a == "--time-trace") time_trace = true;
         else if (a == "--profile") o.profile = true; // std.core.prof 接 Tracy
         else if (StringRef(a).starts_with("--out-dir=")) o.out_dir = a.substr(10); // 产物放哪（默认 basalt-out）
+        else if (StringRef(a).starts_with("--cache-dir=")) o.cache_dir = a.substr(12); // 按内容的缓存放哪（默认 <out-dir>/cache）
         else if (StringRef(a).starts_with("--time=") && cmd == "fuzz") fuzz_args.push_back("-max_total_time=" + a.substr(7));
         else if (a == "--format=json") set_diag_format(DiagFormat::json); // 诊断一条一行 JSON（给 CI 和别的工具读）
         else if (a == "--format=text") set_diag_format(DiagFormat::text);
         else if (a == "--hints") set_show_hints(true); // 也显示弱警告（S111 这类）
         else if (a == "--minimize" && cmd == "fuzz") minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
         else if (a == "--slow" && cmd == "test") slow = true;
+        else if (StringRef(a).starts_with("--threads=")) o.threads = (unsigned)std::max(1, atoi(a.c_str() + 10)); // 一个构建里同时编几个模块
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;
@@ -319,6 +324,50 @@ int main(int argc, char **argv) {
         if (llvm::sys::fs::is_directory(dir))
             if (std::optional<std::vector<std::string>> members = workspace_members(dir, llvm::errs())) {
                 if (members->empty()) return 1;
+                // test / check：每个成员起一个子进程同时跑（用户 2026-12-11：CI 的测试能并行就并行），各自的输出攒在临时文件里、
+                // 按成员的先后打；子进程各自的构建分到几个线程。build 照旧一个个来
+                if (cmd == "test" || cmd == "check") {
+                    std::string self = llvm::sys::fs::getMainExecutable(argv[0], (void *)&main);
+                    unsigned per = std::max(1u, llvm::hardware_concurrency().compute_thread_count() / (unsigned)members->size());
+                    std::vector<std::string> out(members->size()), err(members->size());
+                    std::vector<int> rcs(members->size(), 0);
+                    std::vector<std::thread> ts;
+                    for (size_t k = 0; k < members->size(); k++)
+                        ts.emplace_back([&, k] {
+                            llvm::SmallString<128> o_path, e_path;
+                            llvm::sys::fs::createTemporaryFile("basalt-member", "out", o_path);
+                            llvm::sys::fs::createTemporaryFile("basalt-member", "err", e_path);
+                            // 各用各的输出目录（目标文件同名，一起写会互相盖掉），共用按内容的缓存（写缓存是原子的）
+                            std::string sub = (*members)[k];
+                            std::replace(sub.begin(), sub.end(), '/', '_');
+                            std::vector<std::string> cargs = {self, cmd.str(), path_join(dir, (*members)[k]), "--threads=" + std::to_string(per),
+                                                              "--out-dir=" + path_join(path_join(o.out_dir, "members"), sub),
+                                                              "--cache-dir=" + cache_root(o)};
+                            for (const std::string &a : args)
+                                if (a != o.input && !StringRef(a).starts_with("--threads=") && !StringRef(a).starts_with("--out-dir=") &&
+                                    !StringRef(a).starts_with("--cache-dir="))
+                                    cargs.push_back(a);
+                            std::vector<StringRef> refs(cargs.begin(), cargs.end());
+                            std::optional<StringRef> redirects[] = {StringRef(""), StringRef(o_path), StringRef(e_path)};
+                            std::string why;
+                            rcs[k] = run_process(self, refs, redirects, 0, &why);
+                            if (auto b = llvm::MemoryBuffer::getFile(o_path)) out[k] = (*b)->getBuffer().str();
+                            if (auto b = llvm::MemoryBuffer::getFile(e_path)) err[k] = (*b)->getBuffer().str();
+                            if (rcs[k] < 0) err[k] += "running the member failed: " + why + "\n";
+                            llvm::sys::fs::remove(o_path);
+                            llvm::sys::fs::remove(e_path);
+                        });
+                    for (std::thread &t : ts) t.join();
+                    int rc = 0;
+                    for (size_t k = 0; k < members->size(); k++) {
+                        llvm::outs() << "== " << (*members)[k] << "\n" << out[k];
+                        llvm::outs().flush();
+                        llvm::errs() << err[k];
+                        llvm::errs().flush();
+                        if (rcs[k] != 0) rc = 1;
+                    }
+                    return rc;
+                }
                 int rc = 0;
                 for (const std::string &m : *members) {
                     llvm::outs() << "== " << m << "\n";

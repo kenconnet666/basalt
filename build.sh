@@ -35,6 +35,8 @@ if [ "$test" = 1 ]; then
         step "test-cases"
         "./build/$preset/basalt" check --deny-warnings || failed=1 # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         step "check the workspace"
+        "./build/$preset/basalt" fmt --check || failed=1 # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
+        step "fmt --check"
         "./build/$preset/basalt" test | grep -v '^ok ' || failed=1 # pipefail：测试没过时整条是失败
         step "test the workspace"
         "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || failed=1 # 没过的、跳过的和汇总都留着

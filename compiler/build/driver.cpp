@@ -510,10 +510,9 @@ const std::string &compiler_stamp() {
     return stamp;
 }
 
-namespace {
-
-// 按内容的缓存的目录（BuildOptions::cache_dir）
 std::string cache_root(const BuildOptions &o) { return o.cache_dir.empty() ? path_join(o.out_dir, "cache") : o.cache_dir; }
+
+namespace {
 
 // 模块的目标文件按内容缓存（build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 影响优化和后端的选项 + 编译器。
 // 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）。
@@ -533,7 +532,7 @@ std::string object_cache_key(const llvm::Module &m, const CodegenOptions &co) {
 // 一个模块：生成 IR → 校验 → 优化 → 目标文件。每个线程自己的 LLVMContext 和 TargetMachine，HIR、源文件只读。
 // 要目标文件、又不要优化完的模块（热重载、备注、再过一遍 O2 的自查要）时先查缓存
 bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOptions &co, unsigned k, llvm::LLVMContext &ctx,
-                    std::unique_ptr<llvm::Module> &module, llvm::SmallVectorImpl<char> *obj, std::string &err) {
+                    std::unique_ptr<llvm::Module> &module, llvm::SmallVectorImpl<char> *obj, std::string *in_cache, std::string &err) {
     std::unique_ptr<llvm::TargetMachine> tm = make_target_machine(o.release, &err);
     if (!tm) {
         err = "no target machine: " + err;
@@ -552,8 +551,8 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
     std::string cached;
     if (obj && !o.on_module && !co.remarks && !o.o2_again) {
         cached = path_join(path_join(cache_root(o), "obj"), object_cache_key(*module, co));
-        if (auto buf = llvm::MemoryBuffer::getFile(cached)) {
-            obj->assign((*buf)->getBufferStart(), (*buf)->getBufferEnd());
+        if (fs::exists(cached)) { // 命中：不读进来，链接时直接用缓存里的那份（见 build 里链进产物目录的地方）
+            *in_cache = cached;
             return true;
         }
     }
@@ -577,7 +576,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
     }
     if (!cached.empty()) { // 写不进去只是下次没有缓存
         fs::create_directories(path::parent_path(cached));
-        write_file_atomic(cached, llvm::ArrayRef<char>(obj->data(), obj->size()));
+        if (write_file_atomic(cached, llvm::ArrayRef<char>(obj->data(), obj->size()))) *in_cache = cached;
     }
     return true;
 }
@@ -804,8 +803,9 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
             remarks.push_back(std::move(r));
         };
     }
-    // 一个模块一个目标文件，线程并行（模块少于两个时就在这个线程里）
+    // 一个模块一个目标文件，线程并行（模块少于两个时就在这个线程里）；在缓存里的（命中的、刚写进去的）只记路径
     std::vector<llvm::SmallVector<char, 0>> objs(n);
+    std::vector<std::string> cached_objs(n);
     std::vector<std::string> errs(n);
     std::vector<char> ok(n, 0);
     bool tracing = llvm::timeTraceProfilerEnabled();
@@ -815,14 +815,14 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
         {
             llvm::LLVMContext ctx;
             std::unique_ptr<llvm::Module> m;
-            ok[k] = compile_module(fe, o, co, k, ctx, m, o.compile_only ? nullptr : &objs[k], errs[k]);
+            ok[k] = compile_module(fe, o, co, k, ctx, m, o.compile_only ? nullptr : &objs[k], &cached_objs[k], errs[k]);
         }
         if (own) llvm::timeTraceProfilerFinishThread();
     };
-    if (n < 2) {
-        job(0);
+    if (n < 2 || o.threads == 1) {
+        for (unsigned k = 0; k < n; k++) job(k);
     } else {
-        llvm::DefaultThreadPool pool(llvm::hardware_concurrency());
+        llvm::DefaultThreadPool pool(llvm::hardware_concurrency(o.threads));
         for (unsigned k = 0; k < n; k++) pool.async(job, k);
         pool.wait();
     }
@@ -855,7 +855,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
             BuildOptions vo = o;
             vo.on_module = nullptr;
             vo.o2_again = false;
-            compile_module(fe, vo, vc, k, ctx, m, nullptr, e);
+            compile_module(fe, vo, vc, k, ctx, m, nullptr, nullptr, e);
         }
         bool bad = false;
         for (Span s : fe.program->vectorize_required) {
@@ -889,12 +889,31 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     }
     if (o.compile_only) return true;
 
+    // 产物目录的 obj/ 里按模块名放一份（调试信息、PDB 里记的是这个名字）。在缓存里的建硬链接：不再写一遍内容——
+    // 以前每次构建都把几十个目标文件从缓存读出来再写一遍，几个构建一起跑时写文件是整台机器上排队的那一段
+    // （2026-12-11 量过：分进程同时编，6 个和 18 个并发都是每秒一个构建）；缓存清理删掉缓存里的那个名字也不影响这边。
+    // 建不了硬链接（不在一个卷上）就拷
     std::vector<std::string> obj_paths;
     for (size_t k = 0; k < n; k++) {
-        if (objs[k].empty()) continue; // 热重载的补丁里没有这个模块的函数
+        if (objs[k].empty() && cached_objs[k].empty()) continue; // 热重载的补丁里没有这个模块的函数
         llvm::SmallString<256> p(o.out_dir);
         path::append(p, "obj", kind, fe.program->modules[k].prefix + ".o");
         fs::create_directories(path::parent_path(p));
+        if (!cached_objs[k].empty()) {
+            fs::remove(p);
+            if (!fs::create_hard_link(cached_objs[k], p) || !fs::copy_file(cached_objs[k], p)) {
+                obj_paths.push_back(std::string(p));
+                continue;
+            }
+            if (objs[k].empty()) { // 命中了但链不过来、也拷不过来：读进来写
+                auto buf = llvm::MemoryBuffer::getFile(cached_objs[k]);
+                if (!buf) {
+                    report(diag) << "can't read " << cached_objs[k] << ": " << buf.getError().message();
+                    return false;
+                }
+                objs[k].assign((*buf)->getBufferStart(), (*buf)->getBufferEnd());
+            }
+        }
         std::error_code ec;
         llvm::raw_fd_ostream os(p, ec, fs::OF_None);
         if (ec) {
@@ -1114,7 +1133,7 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
             llvm::LLVMContext ctx;
             std::unique_ptr<llvm::Module> m;
             std::string err;
-            if (!compile_module(fe, o, co, k, ctx, m, nullptr, err)) {
+            if (!compile_module(fe, o, co, k, ctx, m, nullptr, nullptr, err)) {
                 report(llvm::errs()) << err;
                 return 1;
             }

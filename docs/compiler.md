@@ -71,7 +71,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 .\build.ps1 -Test           # 构建后跑单元测试、用例、调试信息测试（-Filter 子串：只跑名字 / 路径里有它的单元测试和用例）
 .\build.ps1 release         # 优化构建
 .\build.ps1 -Linux -Test    # 在 WSL 里构建、测试
-.\ci.ps1                    # 提交前：两个平台的构建、单元测试、用例、调试信息测试、文档检查（不跑 @slow / // #slow 的，build.md 第 3 节）
+.\ci.ps1                    # 提交前：两个平台的构建、单元测试、用例、调试信息测试、文档检查（不跑 @slow / // #slow 的，build.md 第 3 节）；
+                            # 每一步打用了几秒（---- 步骤: N s），用例和单元测试打最慢的几个
 .\ci.ps1 -Worktree -Snapshot -Platform windows   # 长测试不占主目录（用户 2026-12-10 定）：没提交的改动做成快照提交（refs/ci/snapshot），
 .\ci.ps1 -Worktree -Snapshot -Platform linux     #   Windows 在工作树 ..\basalt-ci 跑，Linux 在 WSL 自己磁盘上的克隆 ~/basalt-ci 跑（不走 /mnt/c）；主目录接着改
 ```

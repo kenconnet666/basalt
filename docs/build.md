@@ -150,6 +150,8 @@ bench "解析一万个数" {
   捕获同 `switch` 分支的（`|c|`、`|*c|`、`|.{ .input, .want }|`）。`cases` 要是数组（或指向数组的指针）：组数编译期就知道，测试表按组列出（自己定的，编译期求值第四批才有）。
   C 里测试函数多一个参数（第几组）：`bs_err app_test_1(size_t t1) { const app_Case c = app_parse_cases.items[BS_CHECK_INDEX(t1, 2)]; … }`，表里是 `{ "名字", nullptr, 文件, 行, app_test_1, 组数 }`。
 - `basalt test [文件或目录…] [-- 名字片段…]`：跑根包里的测试（不跑依赖的），名字里含任一个片段的才跑；单进程、按顺序。
+  工作区（`basalt test` / `check` 在带 `basalt.workspace.jsonc` 的目录）：每个成员起一个子进程同时跑，输出攒好按成员的先后打，
+  每个子进程的构建分到“逻辑核数 / 成员数”个线程（`--threads=n`：一个构建里同时编几个模块）；用户 2026-12-11 要 CI 的测试能并行就并行。
 - **不进 CI 的测试**（用户 2026-12-08、12-11 定：长的、压测的、看时间的、别的不适合每次跑的不放进 CI；做法自己定的，同 Rust 的 `#[ignore]`、Go 的 `-short`）：
   测试块前写 `@slow`（`@slow test "…" { … }`），默认不跑，结果的最后一行写跳过了几个；`basalt test --slow` 连它们一起跑。
   用例语料里写 `// #slow：原因`，`basalt test-cases --slow` 才跑。CI（`ci.ps1`）只跑默认的那一遍；改到它们管的东西时手动跑。

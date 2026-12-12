@@ -462,9 +462,9 @@ const Formatter = struct {
         const r = self.role[i];
         if (self.is_prefix(i - 1) or pr == .tight or r == .tight or r == .name_part or r == .import_group) return 0;
         if (r == .import_rel) return 1;
-        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）
-        if (i >= 3 and p == .identifier and self.kind(i - 2) == .colon and (self.kind(i - 3) == .kw_break or self.kind(i - 3) == .kw_continue)) return 1;
         if (k == .comma or k == .semicolon) return 0;
+        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）；break :outer; 照旧不空
+        if (i >= 3 and p == .identifier and self.kind(i - 2) == .colon and (self.kind(i - 3) == .kw_break or self.kind(i - 3) == .kw_continue)) return 1;
         if (p == .comma or p == .semicolon) { // 多行的列表里对齐用的空格照原样（至少一个）
             const n = self.stack.items.len;
             return if (n > 0 and self.stack.items[n - 1].code_line < self.code_line) #max(self.t[i].begin - self.t[i - 1].end, 1) else 1;
