@@ -221,6 +221,39 @@ pub const Io = interface {
         return run_blocking(self as Io, read_dir_path, .{ a, path });
     }
 
+    // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
+    pub fn make_path(self: *Self, path: []const u8) FsError!void {
+        for (0 .. path.len + 1) |i| {
+            if (i == 0 or !(i == path.len or path[i] == '/' or path[i] == '\\')) continue;
+            if (path[i - 1] == ':') continue; // C: 这样的盘符
+            self.make_dir(path[0..i]) catch |e| {
+                if (e != error.already_exists) return e;
+            };
+        }
+    }
+
+    // 删掉整个目录树（文件也行）；不在了不算错（同 rm -rf、Zig 的 deleteTree）。a 只在读目录时临时用
+    pub fn delete_tree(self: *Self, a: mem.Allocator, path: []const u8) FsError!void {
+        const entries = self.read_dir(a, path) catch |e| {
+            if (e == error.not_found) return;
+            if (e == error.not_dir) return self.delete(path); // 是文件
+            return e;
+        };
+        defer free_dir(a, entries);
+        for (entries) |e| {
+            const sep = if (path.ends_with("/") or path.ends_with("\\")) "" else "/";
+            const child = try mem.alloc(a, u8, path.len + sep.len + e.name.len);
+            defer mem.free(a, child);
+            mem.copy(child, path);
+            mem.copy(child[path.len..], sep);
+            mem.copy(child[path.len + sep.len ..], e.name);
+            if (e.is_dir) try self.delete_tree(a, child) else try self.delete(child);
+        }
+        self.delete(path) catch |e| {
+            if (e != error.not_found) return e;
+        };
+    }
+
     // 睡 d（被取消时提前醒、返回 error.canceled）
     pub fn sleep(self: *Self, d: time.Duration) Canceled!void {
         if (self.perform(.{ .sleep = d }).is_canceled()) return error.canceled;

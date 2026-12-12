@@ -1,4 +1,5 @@
-// 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、touch、原子替换、列目录、改名、删除；
+// 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、touch、原子替换、列目录、改名、删除、
+// 连着建几层（make_path）、删整棵树（delete_tree）；
 // 错误映射到 FsError（不存在、已经有了）；路径是 UTF-8（中文文件名）
 // #output: read hello world 11
 // #output: at world! 12
@@ -10,6 +11,7 @@
 // #output: errors not_found already_exists not_found
 // #output: cleaned not_found
 // #output: dots true
+// #output: tree true not_found ok
 import std.core.io;
 import std.core.io.process;
 import std.core.fmt;
@@ -95,4 +97,15 @@ pub fn main() !void {
     const t4 = try io.read_file(fs, a, odd);
     defer mem.free(a, t4);
     io.println($"dots {t4 == "dots"}");
+
+    // make_path 连着建几层（已经有了不算错）、delete_tree 删整棵树（不在了不算错）
+    try fs.make_path("basalt-files-tree/x/y/z");
+    try fs.make_path("basalt-files-tree/x/y");
+    try io.write_file(fs, "basalt-files-tree/x/y/z/deep.txt", "deep");
+    try io.write_file(fs, "basalt-files-tree/x/top.txt", "top");
+    const made = (try fs.stat("basalt-files-tree/x/y/z")).is_dir;
+    try fs.delete_tree(a, "basalt-files-tree");
+    const tree_gone = if (fs.stat("basalt-files-tree")) |_| "still there" else |e| #error_name(e);
+    const again = if (fs.delete_tree(a, "basalt-files-tree")) |_| "ok" else |e| #error_name(e);
+    io.println($"tree {made} {tree_gone} {again}");
 }
