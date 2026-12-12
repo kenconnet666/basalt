@@ -136,6 +136,9 @@ def main():
         enum_types[name] = bname
         enum_out.append(("enum", bname, members))
 
+    structs = {}  # LLVMJITSymbolFlags → JitSymbolFlags（ctype 用；下面解析结构体时一个个加进来）
+    ptr_alias = {}  # LLVMOrcCSymbolMapPairs → LLVMOrcCSymbolMapPair
+
     def ctype(t, is_ret, out=False, nullable=False):
         t = re.sub(r"\s+", " ", t.strip())
         t = t.replace("const ", "const_").replace(" *", "*").replace("* ", "*")
@@ -146,6 +149,16 @@ def main():
         simple = {"void": "void", "int": "i32", "unsigned": "u32", "unsigned int": "u32", "uint64_t": "u64", "int64_t": "i64",
                   "uint32_t": "u32", "int32_t": "i32", "uint8_t": "u8", "uint16_t": "u16", "double": "f64", "size_t": "usize",
                   "long long": "i64", "unsigned long long": "u64", "char": "u8", "float": "f32", "bool": "bool"}
+        if core in ptr_alias:  # typedef LLVMOrcCSymbolMapPair *LLVMOrcCSymbolMapPairs;
+            core = ptr_alias[core]
+            stars += 1
+        if core in structs:
+            name = structs[core]
+            if stars == 0:
+                return name
+            if stars == 1:
+                return ("?*" if out else "?[*]") + ("const " if const else "") + name
+            return None
         if core in opaque:
             name = opaque[core]
             if stars == 0: # 返回的 LLVMErrorRef 没错时是空的
@@ -177,6 +190,29 @@ def main():
             return ("?*" if out else "?[*]") + ("const " if const else "") + core
         return None
 
+    # C 的结构体（ORC 的符号表这些）：typedef struct { 字段; … } LLVMName;，字段的类型都认得才要（basalt 的结构体和 C 的布局一样）
+    struct_out = []
+    for m in re.finditer(r"typedef\s+struct\s*\w*\s*\{([^{}]*)\}\s*(LLVM\w+)\s*;", text):
+        body, cname = m.group(1), m.group(2)
+        fields = []
+        ok = True
+        for part in [x.strip() for x in body.split(";") if x.strip()]:
+            fm = re.match(r"(.*?)(\w+)$", part)
+            if not fm or not fm.group(1).strip():
+                ok = False
+                break
+            ft = ctype(fm.group(1), False, out=True)
+            if ft is None:
+                ok = False
+                break
+            fields.append((snake(fm.group(2)), ft))
+        if ok and fields:
+            structs[cname] = pascal(cname[4:])
+            struct_out.append((structs[cname], fields))
+    for m in re.finditer(r"typedef\s+(LLVM\w+)\s*\*\s*(LLVM\w+)\s*;", text):
+        if m.group(1) in structs:
+            ptr_alias[m.group(2)] = m.group(1)
+
     fns = []
     seen = set()
     for m in re.finditer(r"LLVM_C_ABI\s+([^;{}()]+?)\b(LLVM\w+)\s*\(([^;{}]*?)\)\s*;", text):
@@ -189,7 +225,7 @@ def main():
         maybe_null = re.match(r"LLVM(Orc\w*?)?(IsA|Lookup|GetFirst|GetLast|GetNext|GetPrevious|GetNamed|GetBasicBlockTerminator|GetInsertBlock"
                               r"|GetMetadata|GetInitializer|GetSubprogram|GetCurrentDebugLocation|GetPersonalityFn|GetEntryBasicBlock"
                               r"|GetBasicBlockParent|GetInstructionParent|GetNormalDest|GetUnwindDest|GetParentCatchSwitch|GetElementType"
-                              r"|GetErrorTypeId|GetSourceFileName|GetTarget\b|GetTargetFromName|GetDefaultTargetTriple|GetHostCPU)", name) is not None
+                              r"|GetErrorTypeId|GetStringAttributeAtIndex|GetEnumAttributeAtIndex|GetCallSiteStringAttribute|GetCallSiteEnumAttribute|GetSourceFileName|GetTarget\b|GetTargetFromName|GetDefaultTargetTriple|GetHostCPU)", name) is not None
         rt = ctype(ret, True, nullable=maybe_null)
         if rt is None:
             continue
@@ -244,6 +280,12 @@ def main():
     out.append("// ---------------------------------------------------------------- 句柄（只当指针用）\n")
     for n in sorted(set(opaque.values())):
         out.append("pub const %s = struct {};" % n)
+    out.append("\n// ---------------------------------------------------------------- 结构体（布局同 C）\n")
+    for n, fields in struct_out:
+        out.append("pub const %s = struct {" % n)
+        for fn_, ft in fields:
+            out.append("    %s: %s," % (fn_, ft))
+        out.append("};\n")
     out.append("\n// ---------------------------------------------------------------- 枚举和常量\n")
     for e in enum_out:
         if e[0] == "enum":
@@ -272,7 +314,7 @@ def main():
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write(re.sub(r"\n{3,}", "\n\n", "\n".join(out)) + "\n")  # 段之间只空一行（同 basalt fmt）
-    print("%d handles, %d enums / constants, %d functions -> %s" % (len(set(opaque.values())), len(enum_out), len(fns), os.path.normpath(dst)))
+    print("%d handles, %d structs, %d enums / constants, %d functions -> %s" % (len(set(opaque.values())), len(struct_out), len(enum_out), len(fns), os.path.normpath(dst)))
 
 if __name__ == "__main__":
     main()

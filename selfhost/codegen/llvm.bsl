@@ -60,6 +60,58 @@ pub const Type = struct {};
 pub const Use = struct {};
 pub const Value = struct {};
 
+// ---------------------------------------------------------------- 结构体（布局同 C）
+
+pub const JitSymbolFlags = struct {
+    generic_flags: u8,
+    target_flags: u8,
+};
+
+pub const JitEvaluatedSymbol = struct {
+    address: u64,
+    flags: JitSymbolFlags,
+};
+
+pub const OrcCSymbolFlagsMapPair = struct {
+    name: ?*OrcSymbolStringPoolEntry,
+    flags: JitSymbolFlags,
+};
+
+pub const OrcCSymbolMapPair = struct {
+    name: ?*OrcSymbolStringPoolEntry,
+    sym: JitEvaluatedSymbol,
+};
+
+pub const OrcCSymbolAliasMapEntry = struct {
+    name: ?*OrcSymbolStringPoolEntry,
+    flags: JitSymbolFlags,
+};
+
+pub const OrcCSymbolAliasMapPair = struct {
+    name: ?*OrcSymbolStringPoolEntry,
+    entry: OrcCSymbolAliasMapEntry,
+};
+
+pub const OrcCSymbolsList = struct {
+    symbols: ?*?*OrcSymbolStringPoolEntry,
+    length: usize,
+};
+
+pub const OrcCDependenceMapPair = struct {
+    jd: ?*OrcJitDylib,
+    names: OrcCSymbolsList,
+};
+
+pub const OrcCjitDylibSearchOrderElement = struct {
+    jd: ?*OrcJitDylib,
+    jd_lookup_flags: OrcJitDylibLookupFlags,
+};
+
+pub const OrcCLookupSetElement = struct {
+    name: ?*OrcSymbolStringPoolEntry,
+    lookup_flags: OrcSymbolLookupFlags,
+};
+
 // ---------------------------------------------------------------- 枚举和常量
 
 pub const Opcode = enum(i32) {
@@ -586,7 +638,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（928 个）
+// ---------------------------------------------------------------- 函数（936 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -906,8 +958,8 @@ pub const Api = struct {
     add_attribute_at_index: *fn (?*Value, u32, ?*Attribute) void,
     get_attribute_count_at_index: *fn (?*Value, u32) u32,
     get_attributes_at_index: *fn (?*Value, u32, ?*?*Attribute) void,
-    get_enum_attribute_at_index: *fn (?*Value, u32, u32) *Attribute,
-    get_string_attribute_at_index: *fn (?*Value, u32, ?[*]const u8, u32) *Attribute,
+    get_enum_attribute_at_index: *fn (?*Value, u32, u32) ?*Attribute,
+    get_string_attribute_at_index: *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute,
     remove_enum_attribute_at_index: *fn (?*Value, u32, u32) void,
     remove_string_attribute_at_index: *fn (?*Value, u32, ?[*]const u8, u32) void,
     add_target_dependent_function_attr: *fn (?*Value, ?[*:0]const u8, ?[*:0]const u8) void,
@@ -1001,8 +1053,8 @@ pub const Api = struct {
     add_call_site_attribute: *fn (?*Value, u32, ?*Attribute) void,
     get_call_site_attribute_count: *fn (?*Value, u32) u32,
     get_call_site_attributes: *fn (?*Value, u32, ?*?*Attribute) void,
-    get_call_site_enum_attribute: *fn (?*Value, u32, u32) *Attribute,
-    get_call_site_string_attribute: *fn (?*Value, u32, ?[*]const u8, u32) *Attribute,
+    get_call_site_enum_attribute: *fn (?*Value, u32, u32) ?*Attribute,
+    get_call_site_string_attribute: *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute,
     remove_call_site_enum_attribute: *fn (?*Value, u32, u32) void,
     remove_call_site_string_attribute: *fn (?*Value, u32, ?[*]const u8, u32) void,
     get_called_function_type: *fn (?*Value) *Type,
@@ -1436,6 +1488,7 @@ pub const Api = struct {
     orc_execution_session_get_symbol_string_pool: *fn (?*OrcExecutionSession) *OrcSymbolStringPool,
     orc_symbol_string_pool_clear_dead_entries: *fn (?*OrcSymbolStringPool) void,
     orc_execution_session_intern: *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcSymbolStringPoolEntry,
+    orc_execution_session_lookup: *fn (?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize, ?[*]OrcCLookupSetElement, usize, ?*anyopaque, ?*anyopaque) void,
     orc_retain_symbol_string_pool_entry: *fn (?*OrcSymbolStringPoolEntry) void,
     orc_release_symbol_string_pool_entry: *fn (?*OrcSymbolStringPoolEntry) void,
     orc_symbol_string_pool_entry_str: *fn (?*OrcSymbolStringPoolEntry) ?[*:0]const u8,
@@ -1444,12 +1497,19 @@ pub const Api = struct {
     orc_resource_tracker_remove: *fn (?*OrcResourceTracker) ?*Error,
     orc_dispose_definition_generator: *fn (?*OrcDefinitionGenerator) void,
     orc_dispose_materialization_unit: *fn (?*OrcMaterializationUnit) void,
+    orc_create_custom_materialization_unit: *fn (?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry, ?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcMaterializationUnit,
+    orc_absolute_symbols: *fn (?[*]OrcCSymbolMapPair, usize) *OrcMaterializationUnit,
+    orc_lazy_reexports: *fn (?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair, usize) *OrcMaterializationUnit,
     orc_dispose_materialization_responsibility: *fn (?*OrcMaterializationResponsibility) void,
     orc_materialization_responsibility_get_target_dylib: *fn (?*OrcMaterializationResponsibility) *OrcJitDylib,
     orc_materialization_responsibility_get_execution_session: *fn (?*OrcMaterializationResponsibility) *OrcExecutionSession,
+    orc_materialization_responsibility_get_symbols: *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]OrcCSymbolFlagsMapPair,
+    orc_dispose_c_symbol_flags_map: *fn (?*OrcCSymbolFlagsMapPair) void,
     orc_materialization_responsibility_get_initializer_symbol: *fn (?*OrcMaterializationResponsibility) ?*OrcSymbolStringPoolEntry,
     orc_materialization_responsibility_get_requested_symbols: *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]?*OrcSymbolStringPoolEntry,
     orc_dispose_symbols: *fn (?*?*OrcSymbolStringPoolEntry) void,
+    orc_materialization_responsibility_notify_resolved: *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize) ?*Error,
+    orc_materialization_responsibility_define_materializing: *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize) ?*Error,
     orc_materialization_responsibility_fail_materialization: *fn (?*OrcMaterializationResponsibility) void,
     orc_materialization_responsibility_replace: *fn (?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit) ?*Error,
     orc_materialization_responsibility_delegate: *fn (?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize, ?*?*OrcMaterializationResponsibility) ?*Error,
@@ -1838,8 +1898,8 @@ pub const Api = struct {
             .add_attribute_at_index = lib.symbol(*fn (?*Value, u32, ?*Attribute) void, "LLVMAddAttributeAtIndex") orelse return null,
             .get_attribute_count_at_index = lib.symbol(*fn (?*Value, u32) u32, "LLVMGetAttributeCountAtIndex") orelse return null,
             .get_attributes_at_index = lib.symbol(*fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetAttributesAtIndex") orelse return null,
-            .get_enum_attribute_at_index = lib.symbol(*fn (?*Value, u32, u32) *Attribute, "LLVMGetEnumAttributeAtIndex") orelse return null,
-            .get_string_attribute_at_index = lib.symbol(*fn (?*Value, u32, ?[*]const u8, u32) *Attribute, "LLVMGetStringAttributeAtIndex") orelse return null,
+            .get_enum_attribute_at_index = lib.symbol(*fn (?*Value, u32, u32) ?*Attribute, "LLVMGetEnumAttributeAtIndex") orelse return null,
+            .get_string_attribute_at_index = lib.symbol(*fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetStringAttributeAtIndex") orelse return null,
             .remove_enum_attribute_at_index = lib.symbol(*fn (?*Value, u32, u32) void, "LLVMRemoveEnumAttributeAtIndex") orelse return null,
             .remove_string_attribute_at_index = lib.symbol(*fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveStringAttributeAtIndex") orelse return null,
             .add_target_dependent_function_attr = lib.symbol(*fn (?*Value, ?[*:0]const u8, ?[*:0]const u8) void, "LLVMAddTargetDependentFunctionAttr") orelse return null,
@@ -1933,8 +1993,8 @@ pub const Api = struct {
             .add_call_site_attribute = lib.symbol(*fn (?*Value, u32, ?*Attribute) void, "LLVMAddCallSiteAttribute") orelse return null,
             .get_call_site_attribute_count = lib.symbol(*fn (?*Value, u32) u32, "LLVMGetCallSiteAttributeCount") orelse return null,
             .get_call_site_attributes = lib.symbol(*fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetCallSiteAttributes") orelse return null,
-            .get_call_site_enum_attribute = lib.symbol(*fn (?*Value, u32, u32) *Attribute, "LLVMGetCallSiteEnumAttribute") orelse return null,
-            .get_call_site_string_attribute = lib.symbol(*fn (?*Value, u32, ?[*]const u8, u32) *Attribute, "LLVMGetCallSiteStringAttribute") orelse return null,
+            .get_call_site_enum_attribute = lib.symbol(*fn (?*Value, u32, u32) ?*Attribute, "LLVMGetCallSiteEnumAttribute") orelse return null,
+            .get_call_site_string_attribute = lib.symbol(*fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetCallSiteStringAttribute") orelse return null,
             .remove_call_site_enum_attribute = lib.symbol(*fn (?*Value, u32, u32) void, "LLVMRemoveCallSiteEnumAttribute") orelse return null,
             .remove_call_site_string_attribute = lib.symbol(*fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveCallSiteStringAttribute") orelse return null,
             .get_called_function_type = lib.symbol(*fn (?*Value) *Type, "LLVMGetCalledFunctionType") orelse return null,
@@ -2368,6 +2428,7 @@ pub const Api = struct {
             .orc_execution_session_get_symbol_string_pool = lib.symbol(*fn (?*OrcExecutionSession) *OrcSymbolStringPool, "LLVMOrcExecutionSessionGetSymbolStringPool") orelse return null,
             .orc_symbol_string_pool_clear_dead_entries = lib.symbol(*fn (?*OrcSymbolStringPool) void, "LLVMOrcSymbolStringPoolClearDeadEntries") orelse return null,
             .orc_execution_session_intern = lib.symbol(*fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcSymbolStringPoolEntry, "LLVMOrcExecutionSessionIntern") orelse return null,
+            .orc_execution_session_lookup = lib.symbol(*fn (?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize, ?[*]OrcCLookupSetElement, usize, ?*anyopaque, ?*anyopaque) void, "LLVMOrcExecutionSessionLookup") orelse return null,
             .orc_retain_symbol_string_pool_entry = lib.symbol(*fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcRetainSymbolStringPoolEntry") orelse return null,
             .orc_release_symbol_string_pool_entry = lib.symbol(*fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcReleaseSymbolStringPoolEntry") orelse return null,
             .orc_symbol_string_pool_entry_str = lib.symbol(*fn (?*OrcSymbolStringPoolEntry) ?[*:0]const u8, "LLVMOrcSymbolStringPoolEntryStr") orelse return null,
@@ -2376,12 +2437,19 @@ pub const Api = struct {
             .orc_resource_tracker_remove = lib.symbol(*fn (?*OrcResourceTracker) ?*Error, "LLVMOrcResourceTrackerRemove") orelse return null,
             .orc_dispose_definition_generator = lib.symbol(*fn (?*OrcDefinitionGenerator) void, "LLVMOrcDisposeDefinitionGenerator") orelse return null,
             .orc_dispose_materialization_unit = lib.symbol(*fn (?*OrcMaterializationUnit) void, "LLVMOrcDisposeMaterializationUnit") orelse return null,
+            .orc_create_custom_materialization_unit = lib.symbol(*fn (?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry, ?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcMaterializationUnit, "LLVMOrcCreateCustomMaterializationUnit") orelse return null,
+            .orc_absolute_symbols = lib.symbol(*fn (?[*]OrcCSymbolMapPair, usize) *OrcMaterializationUnit, "LLVMOrcAbsoluteSymbols") orelse return null,
+            .orc_lazy_reexports = lib.symbol(*fn (?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair, usize) *OrcMaterializationUnit, "LLVMOrcLazyReexports") orelse return null,
             .orc_dispose_materialization_responsibility = lib.symbol(*fn (?*OrcMaterializationResponsibility) void, "LLVMOrcDisposeMaterializationResponsibility") orelse return null,
             .orc_materialization_responsibility_get_target_dylib = lib.symbol(*fn (?*OrcMaterializationResponsibility) *OrcJitDylib, "LLVMOrcMaterializationResponsibilityGetTargetDylib") orelse return null,
             .orc_materialization_responsibility_get_execution_session = lib.symbol(*fn (?*OrcMaterializationResponsibility) *OrcExecutionSession, "LLVMOrcMaterializationResponsibilityGetExecutionSession") orelse return null,
+            .orc_materialization_responsibility_get_symbols = lib.symbol(*fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]OrcCSymbolFlagsMapPair, "LLVMOrcMaterializationResponsibilityGetSymbols") orelse return null,
+            .orc_dispose_c_symbol_flags_map = lib.symbol(*fn (?*OrcCSymbolFlagsMapPair) void, "LLVMOrcDisposeCSymbolFlagsMap") orelse return null,
             .orc_materialization_responsibility_get_initializer_symbol = lib.symbol(*fn (?*OrcMaterializationResponsibility) ?*OrcSymbolStringPoolEntry, "LLVMOrcMaterializationResponsibilityGetInitializerSymbol") orelse return null,
             .orc_materialization_responsibility_get_requested_symbols = lib.symbol(*fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]?*OrcSymbolStringPoolEntry, "LLVMOrcMaterializationResponsibilityGetRequestedSymbols") orelse return null,
             .orc_dispose_symbols = lib.symbol(*fn (?*?*OrcSymbolStringPoolEntry) void, "LLVMOrcDisposeSymbols") orelse return null,
+            .orc_materialization_responsibility_notify_resolved = lib.symbol(*fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize) ?*Error, "LLVMOrcMaterializationResponsibilityNotifyResolved") orelse return null,
+            .orc_materialization_responsibility_define_materializing = lib.symbol(*fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize) ?*Error, "LLVMOrcMaterializationResponsibilityDefineMaterializing") orelse return null,
             .orc_materialization_responsibility_fail_materialization = lib.symbol(*fn (?*OrcMaterializationResponsibility) void, "LLVMOrcMaterializationResponsibilityFailMaterialization") orelse return null,
             .orc_materialization_responsibility_replace = lib.symbol(*fn (?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit) ?*Error, "LLVMOrcMaterializationResponsibilityReplace") orelse return null,
             .orc_materialization_responsibility_delegate = lib.symbol(*fn (?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize, ?*?*OrcMaterializationResponsibility) ?*Error, "LLVMOrcMaterializationResponsibilityDelegate") orelse return null,

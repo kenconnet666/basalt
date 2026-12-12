@@ -11,8 +11,10 @@ import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{Span};
 import .llvm;
-import .emit.{Emitter, Val, fn_ptr_type};
+import .emit.{Emitter, Val, fn_sig};
 import .stmts;
+import .intrinsics;
+import .cabi;
 
 const Type = types.Type;
 
@@ -392,7 +394,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return .{ .a = f, .b = if (m.ctx) |cx| value(e, cx).a else e.null_ptr() };
         },
         .fn_ref => |f| { // *fn 按 C 的约定：basalt 的函数取转接函数的地址
-            if (fn_ptr_type(x.ty)) e.todo("*fn 的转接函数（按 C 的约定）");
+            if (fn_sig(x.ty)) |sig| return .{ .a = cabi.c_fn_ptr(e, f, sig) };
             return .{ .a = e.declare(f).func };
         },
         .make_iface => |m| return make_iface(e, m),
@@ -401,8 +403,8 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return .{ .a = e.i64_const(if (s.align) e.align_of(s.of) else e.size_of(s.of)) };
         },
         .if_expr => |i| return if_value(e, x, i),
-        .array_init => {
-            if (x.ty.data == .vector) e.todo("向量的字面量");
+        .array_init => |elems| {
+            if (x.ty.data == .vector) return .{ .a = vector_init(e, x, elems) };
             return .{ .a = place_or_temp(e, x) };
         },
         .enum_name => |v| return enum_name(e, v),
@@ -422,6 +424,20 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         },
         .type_value, .make_type => return .{ .a = e.api.get_poison(e.ptr_t()) }, // 只在编译期有：检查挡住了，走不到这里
     }
+}
+
+// .{ … } 当向量：全是常量就是一个常量向量（用值的类型，bool 是 i1），别的一个个 insertelement
+fn vector_init(e: *Emitter, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
+    const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, elems.len).!;
+    var all_const = true;
+    for (elems, 0..) |el, i| {
+        xs[i] = value(e, el).a;
+        all_const = all_const and e.api.is_constant(xs[i]) != 0;
+    }
+    if (all_const) return e.api.const_vector(xs.ptr, xs.len as u32);
+    var v = e.api.get_poison(e.value_type(x.ty));
+    for (xs, 0..) |el, i| v = e.api.build_insert_element(e.b, v, el, e.i32_const(i as u32), "");
+    return v;
 }
 
 fn if_value(e: *Emitter, x: *hir.Expr, i: hir.IfExpr) Val {
@@ -558,6 +574,7 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 
 pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
     const info = e.declare(c.callee);
+    if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, c.args, dst);
     return call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);
 }
 
@@ -575,7 +592,9 @@ fn iface_call(e: *Emitter, c: *hir.IfaceCall, dst: ?*llvm.Value) Val {
 // 调一个值：Fn（函数指针是前一半，上下文是后一半、排在实参前面）或者 *fn（就是函数指针）
 fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
     const v = value(e, c.callee);
-    if (!c.closure) e.todo("调 *fn（按 C 的约定）");
+    if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
+        if (cabi.lower(e, c.lowered, false)) |l| return cabi.c_call(e, l, c.lowered.data.function, v.a.?, c.args, dst);
+    }
     var sret = false;
     const fty = e.lower_fn(c.lowered.data.function, &sret, null);
     return call_with(e, fty, v.a.?, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
@@ -676,7 +695,7 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             }
             if (!sg) return if (op == .div) api.build_u_div(e.b, a, c, "") else api.build_u_rem(e.b, a, c, "");
             const m1 = api.build_i_cmp(e.b, .eq, c, api.const_all_ones(at), "");
-            const safe = api.build_select(e.b, m1, api.const_int(at, 1, 0), c, "");
+            const safe = api.build_select(e.b, m1, e.const_like(at, 1), c, "");
             if (op == .div) return api.build_select(e.b, m1, api.build_neg(e.b, a, ""), api.build_s_div(e.b, a, safe, ""), "");
             return api.build_select(e.b, m1, zero, api.build_s_rem(e.b, a, safe, ""), "");
         },
@@ -689,12 +708,12 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             var n = api.build_int_cast2(e.b, c, at, 0, "");
             if (e.opts.checks) {
                 const nbits = types.scalar_of(rhs_t).data.int.bits;
-                const amount = if (nbits < 64) api.build_z_ext(e.b, c, e.int_t(64), "") else c;
-                e.require(api.build_i_cmp(e.b, .ult, amount, int_like(e, amount, bits), "")) {
+                const amount = if (nbits < 64) api.build_z_ext(e.b, c, e.same_shape(api.type_of(c), e.int_t(64)), "") else c;
+                e.require(api.build_i_cmp(e.b, .ult, amount, e.const_like(api.type_of(amount), bits), "")) {
                     e.panic("shift amount is too large", s);
                 }
             } else {
-                n = if (bits & (bits - 1) == 0) api.build_and(e.b, n, api.const_int(at, bits - 1, 0), "") else api.build_u_rem(e.b, n, api.const_int(at, bits, 0), "");
+                n = if (bits & (bits - 1) == 0) api.build_and(e.b, n, e.const_like(at, bits - 1), "") else api.build_u_rem(e.b, n, e.const_like(at, bits), "");
             }
             if (op == .shl) return api.build_shl(e.b, a, n, "");
             return if (sg) api.build_a_shr(e.b, a, n, "") else api.build_l_shr(e.b, a, n, "");
@@ -707,11 +726,11 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             const bits = it.?.data.int.bits;
             const n = api.build_int_cast2(e.b, c, at, 0, "");
             // 位数超过位宽也是饱和（LLVM 的 sshl.sat 要位数小于位宽）
-            const big = api.build_i_cmp(e.b, .uge, n, api.const_int(at, bits, 0), "");
-            const safe = api.build_select(e.b, big, api.const_int(at, bits - 1, 0), n, "");
+            const big = api.build_i_cmp(e.b, .uge, n, e.const_like(at, bits), "");
+            const safe = api.build_select(e.b, big, e.const_like(at, bits - 1), n, "");
             const r = e.call_intrinsic(if (sg) "llvm.sshl.sat" else "llvm.ushl.sat", &.{at}, &.{ a, safe });
             const zero = api.const_null(at);
-            const one = api.const_int(at, 1, 0);
+            const one = e.const_like(at, 1);
             const smax = api.build_l_shr(e.b, api.const_all_ones(at), one, ""); // 0111…
             const smin = api.build_not(e.b, smax, ""); // 1000…
             const ext = if (sg) api.build_select(e.b, api.build_i_cmp(e.b, .slt, a, zero, ""), smin, smax, "") else api.const_all_ones(at);
@@ -719,11 +738,6 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             return api.build_select(e.b, big, sat, r, "");
         },
     }
-}
-
-// 和 like 一样的整数类型的常量 n
-fn int_like(e: *Emitter, like: *llvm.Value, n: u64) *llvm.Value {
-    return e.api.const_int(e.api.type_of(like), n, 0);
 }
 
 fn unop(e: *Emitter, x: *hir.Expr, u: hir.Unary) *llvm.Value {
@@ -835,9 +849,12 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
         .slice_to_const, .ptr_cast, .error_set, .reinterpret => return v,
         .slice_ptr => return .{ .a = v.a },
         .closure_ctx => return .{ .a = v.b },
-        .array_vector => {
-            e.todo("数组和向量互转");
-            return poison(e, x.ty);
+        .array_vector => { // 按内存里的样子：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽
+            if (x.ty.data == .vector) return .{ .a = e.load_vector(v.a.?, x.ty, e.align_of(x.ty.data.vector.elem)) };
+            const vf = c.value.ty;
+            const slot = e.new_slot(x.ty, "arr");
+            e.store_vector(slot, vf, v.a.?, e.align_of(vf.data.vector.elem));
+            return .{ .a = slot };
         },
         .int_to_enum => {
             // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
@@ -893,7 +910,5 @@ fn expect(e: *Emitter, x: *hir.Expect) *llvm.Value {
 }
 
 fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
-    _ = it;
-    e.todo("内建（#ctz、#atomic_load 这些）");
-    return poison(e, x.ty);
+    return intrinsics.intrinsic(e, x, it);
 }

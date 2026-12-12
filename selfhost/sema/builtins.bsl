@@ -734,6 +734,14 @@ pub fn cpu_feature_known(name: []const u8) bool {
     return cpu_features[0..].contains(name);
 }
 
+// 特性在 __cpu_model / __cpu_features2 里是第几位（表的顺序就是 LLVM 的 ProcessorFeatures，同 getCpuSupportsMask）
+pub fn cpu_feature_bit(name: []const u8) ?u32 {
+    for (cpu_features, 0..) |f, i| {
+        if (f == name) return i as u32;
+    }
+    return null;
+}
+
 // compiler-rt / libgcc 启动时填的 __cpu_model 认的特性名和 x86-64-v2 这些级别（LLVM 的 X86TargetParser.def，同 C++ 版）
 const cpu_features = [_][]const u8{
     "cmov", "mmx", "popcnt", "sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2", "sse4a", "fma4", "xop", "fma", "avx512f", "bmi",
