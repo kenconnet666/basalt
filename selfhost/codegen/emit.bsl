@@ -777,6 +777,7 @@ pub const Emitter = struct {
         const fty = self.api.function_type(ret, #const_cast(params.ptr), params.len as u32, 0);
         if (self.api.get_named_function(self.m, self.z(name))) |f| return .{ .func = f, .ty = fty };
         const f = self.api.add_function(self.m, self.z(name), fty);
+        self.fn_attr(f, "nounwind");
         if (noreturn) {
             self.fn_attr(f, "noreturn");
             self.fn_attr(f, "cold");
@@ -790,6 +791,18 @@ pub const Emitter = struct {
 
     pub fn fn_attr(self: *Emitter, f: *llvm.Value, name: []const u8) void {
         self.api.add_attribute_at_index(f, attribute_function_index, self.enum_attr(name));
+    }
+
+    pub fn str_attr(self: *Emitter, f: *llvm.Value, key: []const u8, v: []const u8) void {
+        self.api.add_attribute_at_index(f, attribute_function_index, self.api.create_string_attribute(self.ctx, key.ptr, key.len as u32, v.ptr, v.len as u32));
+    }
+
+    // 每个函数都有的属性：没有异常（nounwind）；带展开表（uwtable，同 clang：panic 的栈回溯、调试器靠它走栈；
+    // Windows 上没有它 .pdata 里没有这个函数，栈走到这里就断了）；debug 档留帧指针（同 clang -O0）
+    pub fn common_attrs(self: *Emitter, f: *llvm.Value) void {
+        self.fn_attr(f, "nounwind");
+        self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", 2)); // UWTableKind::Async
+        if (self.opts.checks) self.str_attr(f, "frame-pointer", "all");
     }
 
     pub fn enum_attr(self: *Emitter, name: []const u8) *llvm.Attribute {
@@ -892,6 +905,7 @@ pub const Emitter = struct {
         if (f.is_extern) { // C 的函数：照 C 的约定声明
             if (cabi.lower(self, f.ty.?, f.variadic)) |l| {
                 const cf = self.api.add_function(self.m, self.z(f.symbol), l.fty);
+                self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
                 if (ft.ret.data == .noreturn) self.fn_attr(cf, "noreturn");
                 self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l }).!;
@@ -905,6 +919,7 @@ pub const Emitter = struct {
         // export 的函数：体按 basalt 之间的约定叫 名字.impl，导出的名字给按 C 约定的转接函数（emit_unit 里造）
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").! else f.symbol;
         const func = self.api.add_function(self.m, self.z(name), fty);
+        self.common_attrs(func);
         if (!self.external(f)) self.api.set_linkage(func, .internal);
         if (ft.ret.data == .noreturn) self.fn_attr(func, "noreturn");
         // 属性（syntax.md 第 4.1 节）
@@ -921,6 +936,8 @@ pub const Emitter = struct {
     pub fn define(self: *Emitter, f: *hir.Function) void {
         const info = self.declare(f).*;
         if (f.yields != null or f.promise != null) self.todo("协程（async fn）");
+        // 指令集标在每个定义上（同 clang 的 -march；target.bsl 的 cpu）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2
+        self.str_attr(info.func, "target-cpu", "x86-64-v3");
         self.func = info.func;
         self.cur = f;
         self.at_end(self.new_block("entry"));

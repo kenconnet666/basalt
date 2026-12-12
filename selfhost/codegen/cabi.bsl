@@ -750,6 +750,8 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     const ft = f.ty.?.data.function;
     const impl = e.declare(f).*;
     const cf = api.add_function(e.m, e.z(name), l.fty);
+    e.common_attrs(cf);
+    e.str_attr(cf, "target-cpu", "x86-64-v3");
     if (internal) api.set_linkage(cf, .internal);
     apply_attrs(e, l, ft, cf, false);
     const outer_block = api.get_insert_block(e.b);
