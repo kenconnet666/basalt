@@ -16,7 +16,7 @@ import re
 import sys
 
 HEADERS = ["Types.h", "Core.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h",
-           "Error.h", "Support.h", "Transforms/PassBuilder.h"]
+           "Error.h", "Support.h", "Transforms/PassBuilder.h", "Orc.h", "LLJIT.h"]  # Orc / LLJIT：测试里直接跑生成的函数
 KEYWORDS = set("and as async await break catch comptime const continue defer distinct else enum errdefer error export extern "
                "false fn for if import inline interface null opaque or orelse pub return struct switch threadlocal true try "
                "undefined union unreachable var while yield type test".split())
@@ -129,7 +129,7 @@ def main():
         enum_types[name] = bname
         enum_out.append(("enum", bname, members))
 
-    def ctype(t, is_ret):
+    def ctype(t, is_ret, out=False):
         t = re.sub(r"\s+", " ", t.strip())
         t = t.replace("const ", "const_").replace(" *", "*").replace("* ", "*")
         base = t.replace("const_", "")
@@ -141,10 +141,10 @@ def main():
                   "long long": "i64", "unsigned long long": "u64", "char": "u8", "float": "f32", "bool": "bool"}
         if core in opaque:
             name = opaque[core]
-            if stars == 0:
-                return ("*" if is_ret else "?*") + name
+            if stars == 0: # 返回的 LLVMErrorRef 没错时是空的
+                return ("*" if is_ret and name != "Error" else "?*") + name
             if stars == 1:
-                return "?[*]?*" + name
+                return ("?*?*" if out else "?[*]?*") + name
             return None
         if core in ints:
             core = ints[core]
@@ -165,7 +165,7 @@ def main():
         if core == "void" and stars == 1:
             return "?*anyopaque"
         if stars == 1:
-            return "?[*]" + ("const " if const else "") + core
+            return ("?*" if out else "?[*]") + ("const " if const else "") + core
         return None
 
     fns = []
@@ -181,6 +181,7 @@ def main():
         ps = []
         ok = True
         if params and params != "void":
+            raw = []  # (C 的类型, 是不是写成了 [])
             for p in params.split(","):
                 p = p.strip()
                 arr = p.endswith("]")
@@ -189,9 +190,13 @@ def main():
                 ty = p
                 if pm and pm.group(2) and pm.group(1).strip() and pm.group(2) not in ("int", "unsigned", "char", "double", "void") and not pm.group(2).startswith("LLVM"):
                     ty = pm.group(1)
-                if arr:
-                    ty += "*"
-                bt = ctype(ty, False)
+                raw.append((ty, arr))
+            counts = ("unsigned", "unsigned int", "size_t", "uint64_t", "uint32_t", "int", "int64_t")
+            for i, (ty, arr) in enumerate(raw):
+                # 指针后面紧跟一个整数（个数）的是数组（LLVMValueRef *Args, unsigned NumArgs），别的是单个指针（输出参数、单个对象）
+                nxt = raw[i + 1][0].replace("const", "").strip() if i + 1 < len(raw) else ""
+                out = not arr and nxt not in counts
+                bt = ctype(ty + ("*" if arr else ""), False, out)
                 if bt is None:
                     ok = False
                     break
@@ -199,6 +204,13 @@ def main():
         if not ok:
             continue
         fns.append((name, ps, rt))
+
+    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（x86-64）手写
+    for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
+        name = "LLVMInitializeX86" + part
+        if name not in seen:
+            seen.add(name)
+            fns.append((name, [], "void"))
 
     out = []
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"
