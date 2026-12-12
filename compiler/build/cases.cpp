@@ -27,6 +27,7 @@
 #include "sema/check.h"
 
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Format.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Process.h>
@@ -441,6 +442,13 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
     unsigned passed = 0, failed = 0, skipped = 0;
     std::mutex mu;
     std::vector<std::optional<Result>> results(files.size());
+    std::vector<double> seconds(files.size(), 0); // 每个用例用了多久：最后打最慢的几个（哪些该标 // #slow）
+    auto timed = [&](size_t i) {
+        auto t0 = std::chrono::steady_clock::now();
+        Result r = one(files[i]);
+        seconds[i] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return r;
+    };
     size_t next = 0; // pooled 里下一个要打的
     auto count = [&](const Result &r) {
         if (r.kind == Pass) passed++;
@@ -453,14 +461,21 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         llvm::DefaultThreadPool pool(llvm::hardware_concurrency(jobs));
         for (size_t i : pooled)
             pool.async([&, i] {
-                Result r = one(files[i]);
+                Result r = timed(i);
                 std::lock_guard<std::mutex> lock(mu);
                 results[i] = std::move(r);
                 for (; next < pooled.size() && results[pooled[next]]; next++) count(*results[pooled[next]]);
             });
         pool.wait();
     }
-    for (size_t i : serial) count(one(files[i]));
+    for (size_t i : serial) count(timed(i));
+    if (files.size() > 20) { // 全跑的时候：最慢的几个（用了几秒以上的；看要不要标 // #slow、能不能变快）
+        std::vector<size_t> order(files.size());
+        for (size_t i = 0; i < order.size(); i++) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return seconds[a] > seconds[b]; });
+        for (size_t k = 0; k < 10 && k < order.size() && seconds[order[k]] >= 2; k++)
+            llvm::outs() << llvm::format("slow %5.1f s  ", seconds[order[k]]) << StringRef(files[order[k]]).substr(display_path(root).size()).ltrim('/') << "\n";
+    }
     llvm::outs() << "test-cases: " << passed << " passed, " << failed << " failed, " << skipped << " skipped\n";
     return (int)failed;
 }
