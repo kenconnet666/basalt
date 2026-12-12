@@ -22,11 +22,13 @@ import .codegen.emit;
 import .codegen.llvm;
 import .codegen.target;
 import .codegen.toolchain;
+import .cinterop.cheader;
+import .sema.hir;
 
 pub const Options = struct {
     release: bool = false,
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
-    out_dir: []const u8 = "basalt-out",
+    out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
 };
@@ -40,8 +42,18 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
+    const dir = toolchain.compiler_dir(al) orelse dir_of_exe(al);
+    const tc = toolchain.find(al, dir) orelse {
+        io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
+        return .{ .ok = false };
+    };
+    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(target.triple) };
+    defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
+    p.tests = opts.tests;
+    p.test_runner = opts.tests;
+    p.c_reader = &reader;
     const loaded = p.load(input);
     for (p.diags.items) |d| print_load_diag(al, d);
     if (!loaded) {
@@ -97,21 +109,19 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
         objs.push(al, obj).!;
     }
 
-    // 运行时、链接
-    const dir = toolchain.compiler_dir(al) orelse dir_of_exe(al);
-    const tc = toolchain.find(al, dir) orelse {
-        io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
-        return .{ .ok = false };
-    };
+    // 运行时、包里的 C / C++、链接
     const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt").!;
     make_dirs(al, rt_dir);
     if (!runtime_objects(al, tc, rt_dir, &objs)) return .{ .ok = false };
     const name = stem(input);
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
     const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
+    var link_args: List([]const u8) = .{};
+    defer link_args.deinit(al);
+    if (!c_side(al, tc, &p, &w, opts, out, obj_dir, &objs, &link_args)) return .{ .ok = false };
     const exe = fmt.alloc_print(a, $"{out}/bin/{kind}{suffix}/{name}{if (builtin.os == .windows) ".exe" else ""}").!;
     make_dirs(al, load.dir_of(exe));
-    if (!link(al, tc, objs.items, exe)) {
+    if (!link(al, tc, objs.items, link_args.items, exe)) {
         mem.free(a, exe);
         return .{ .ok = false };
     }
@@ -123,7 +133,9 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
     const path = w.prog.units.items[unit].path;
-    const m = api.module_create_with_name_in_context(c.dupe_z(a, path).!.ptr, ctx);
+    const name_z = c.dupe_z(a, path).!;
+    defer mem.free(a, name_z);
+    const m = api.module_create_with_name_in_context(name_z.ptr, ctx);
     defer api.dispose_module(m);
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
@@ -141,18 +153,15 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
         if (bad) io.eprintln($"error: {path}: invalid IR (a compiler bug): {c.span(x)}");
         api.dispose_message(x);
     }
-    if (bad) return false;
+    if (bad) {
+        if (opts.emit_llvm) write_ll(a, api, m, obj); // 校验不过的也写出来（没优化的），查后端的问题正要它
+        return false;
+    }
     target.optimize(api, m, tm, opts.release, false) catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return false;
     };
-    if (opts.emit_llvm) {
-        const ll = fmt.alloc_print(a, $"{obj[0 .. obj.len - 2]}.ll").!;
-        defer mem.free(a, ll);
-        var err: ?[*:0]u8 = null;
-        if (api.print_module_to_file(m, c.dupe_z(a, ll).!.ptr, &err) != 0) io.eprintln($"warning: can't write {ll}");
-        if (err) |x| api.dispose_message(x);
-    }
+    if (opts.emit_llvm) write_ll(a, api, m, obj);
     const bytes = target.emit_object(api, a, m, tm) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         return false;
@@ -163,6 +172,17 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
         return false;
     };
     return true;
+}
+
+// 目标文件旁边写一份 IR（x.o → x.ll）
+fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []const u8) void {
+    const name = fmt.alloc_print(a, $"{obj[0 .. obj.len - 2]}.ll").!;
+    defer mem.free(a, name);
+    const ll = c.dupe_z(a, name).!;
+    defer mem.free(a, ll);
+    var err: ?[*:0]u8 = null;
+    if (api.print_module_to_file(m, ll.ptr, &err) != 0) io.eprintln($"warning: can't write {name}");
+    if (err) |x| api.dispose_message(x);
 }
 
 // 运行时的目标文件（同 C++ 的 runtime_objects 的参数）：源文件比目标文件新才重编
@@ -200,11 +220,12 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, 
 const target_flag = if (builtin.os == .windows) "--target=x86_64-w64-windows-gnu" else "--target=x86_64-linux-gnu";
 
 // 链接（同 C++ 的 link_exe）：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里
-fn link(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, exe: []const u8) bool {
+fn link(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, extra: []const []const u8, exe: []const u8) bool {
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
     argv.append_slice(al, &.{ tc.clang, target_flag, "-g", "-o", exe }).!;
     argv.append_slice(al, objs).!;
+    argv.append_slice(al, extra).!;
     if (builtin.os == .windows) {
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. exe.len - 4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
@@ -213,6 +234,97 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, ex
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
     }
     return run_tool(al, argv.items, "linking");
+}
+
+// 包里的 C / C++（syntax.md 第 17.1 节；同 C++ 版的 c_sources）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
+// std 的钩子头文件，std.md 第 9 节）先写好，再编包里的源文件、C 头文件模块的包装；"libs"、"lib_dirs"、模块的 "link" 交给链接。
+// 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）
+fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *World, opts: Options, out: []const u8, obj_dir: []const u8, objs: *List([]const u8), link_args: *List([]const u8)) bool {
+    const inc = fmt.alloc_print(al, $"{out}/include").!;
+    make_dirs(al, inc);
+    const std_pkg = p.std_package;
+    const in_std: Fn(*const hir.Function) bool = |f| std_pkg >= 0 and p.units.items[f.unit].package == std_pkg as u32;
+    const root_pkg = p.packages.items[p.units.items[0].package].prefix;
+    var headers: List([2][]const u8) = .{};
+    defer headers.deinit(al);
+    headers.push(al, .{ fmt.alloc_print(al, $"{root_pkg}.h").!, cheader.export_header(al, w, root_pkg, |f| !in_std(f)) }).!;
+    if (p.hooks) {
+        // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它
+        var std_h = cheader.export_header(al, w, "basalt_std", in_std);
+        if (std_h.len != 0) std_h = fmt.alloc_print(al, $"{std_h}#include \"basalt_hooks.h\"\n").!;
+        headers.push(al, .{ "basalt_std.h", std_h }).!;
+        const src = fmt.alloc_print(al, $"{p.packages.items[std_pkg as usize].source}/hooks").!;
+        for ([_][]const u8{ "basalt_hooks.h", "basalt_std.hpp", "basalt_new_delete.hpp" }) |f| {
+            const text = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{src}/{f}").!) catch {
+                io.eprintln($"error: can't read {src}/{f} (the std hooks)");
+                return false;
+            };
+            headers.push(al, .{ f, text }).!;
+        }
+    }
+    for (headers.items) |h| {
+        if (h[1].len == 0) continue;
+        io.write_file(io.blocking(), fmt.alloc_print(al, $"{inc}/{h[0]}").!, h[1]) catch {
+            io.eprintln($"error: can't write {inc}/{h[0]}");
+            return false;
+        };
+    }
+    var base: List([]const u8) = .{};
+    defer base.deinit(al);
+    base.append_slice(al, &.{ target_flag, "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-march=x86-64-v3", "-fms-extensions" }).!;
+    base.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
+    const c_dir = fmt.alloc_print(al, $"{obj_dir}/c").!;
+    var cxx = false;
+    for (p.packages.items) |pk| {
+        if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
+        make_dirs(al, c_dir);
+        // 包里的源文件照下面的参数编（和读头文件的 -I / -D 一样）；C++ 的源文件换成 gnu++23
+        var flags: List([]const u8) = .{};
+        defer flags.deinit(al);
+        flags.append_slice(al, base.items).!;
+        flags.push(al, fmt.alloc_print(al, $"-I{inc}").!).!; // 生成的 export 头文件
+        for (pk.c.include) |x| flags.push(al, fmt.alloc_print(al, $"-I{x}").!).!;
+        for (pk.c.defines) |x| flags.push(al, fmt.alloc_print(al, $"-D{x}").!).!;
+        for (pk.c.sources) |src| {
+            const is_cxx = src.ends_with(".cpp") or src.ends_with(".cc") or src.ends_with(".cxx") or src.ends_with(".c++");
+            cxx = cxx or is_cxx;
+            const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{load.filename(src)}.o").!;
+            var argv: List([]const u8) = .{};
+            defer argv.deinit(al);
+            argv.push(al, tc.clang).!;
+            argv.append_slice(al, flags.items).!;
+            if (is_cxx) argv.items[2] = "-std=gnu++23";
+            argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
+            if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling {src}").!)) return false;
+            objs.push(al, obj).!;
+        }
+        for (pk.c.lib_dirs) |x| link_args.push(al, fmt.alloc_print(al, $"-L{x}").!).!;
+        for (pk.c.libs) |x| link_args.push(al, fmt.alloc_print(al, $"-l{x}").!).!;
+        for (pk.c_modules.items) |m| {
+            for (m.link) |x| link_args.push(al, fmt.alloc_print(al, $"-l{x}").!).!;
+        }
+    }
+    if (cxx) link_args.append_slice(al, &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" }).!;
+    // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
+    for (p.c_wraps.items) |wr| {
+        make_dirs(al, c_dir);
+        const src = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.c").!;
+        io.write_file(io.blocking(), src, wr.text) catch {
+            io.eprintln($"error: can't write {src}");
+            return false;
+        };
+        const obj = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.o").!;
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(al);
+        argv.push(al, tc.clang).!;
+        argv.append_slice(al, base.items).!;
+        argv.push(al, "-w").!;
+        argv.append_slice(al, wr.flags).!;
+        argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
+        if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)").!)) return false;
+        objs.push(al, obj).!;
+    }
+    return true;
 }
 
 fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool {

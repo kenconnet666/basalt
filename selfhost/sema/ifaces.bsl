@@ -12,7 +12,7 @@ import .types;
 // ---------------------------------------------------------------- 接口（syntax.md 第 12.1 节）：编译期当约束，运行时当胖指针
 
 // 接口方法的签名，Self 换成 t、关联类型换成 t 里同名的（在声明它的模块里查名字）
-fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, t: *Type) *Type {
+pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, t: *Type) *Type {
     const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it };
     const tt = w.types;
     var ps: List(*Type) = .{};
@@ -263,6 +263,7 @@ pub const InterpArg = struct {
     name: []const u8,
     parts: ?[]ast.IStringPart = null,
     value: ?*hir.Expr = null,
+    at: ?*Body = null, // 洞在哪一段里算：外层 inline fn 转交下来的是最初写插值字符串的调用处（空的是这一层的调用处）
 };
 
 pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
@@ -631,11 +632,12 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
                 if (part.text.len != 0) chain_bytes(b, &c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
                 continue;
             };
-            const ps = if (part.spec.len != 0) (parse_spec(pf.?.caller, part.spec, part.span) orelse continue) else FmtSpec{};
-            // 洞在交进插值字符串的那一层的调用处算
-            const v = check(pf.?.caller, hole, null);
-            if (pf.?.caller.todo) b.todo = true;
-            chain_hole(b, pf.?.caller, &c, v, ps, part.span);
+            const home = arg.at orelse pf.?.caller;
+            const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) orelse continue) else FmtSpec{};
+            // 洞在写插值字符串的那一处算（每次展开算一次）
+            const v = check(home, hole, null);
+            if (home.todo) b.todo = true;
+            chain_hole(b, home, &c, v, ps, part.span);
         }
     } else {
         return mk(b, c.eu, n.span, .undef);

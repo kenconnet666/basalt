@@ -109,7 +109,11 @@ fn scope_for(e: *Emitter, sc: *Md, unit: u32) *Md {
 pub fn at(e: *Emitter, s: Span) void {
     const d = e.dbg orelse return;
     const sc0 = d.scope orelse return;
-    if (s.unit >= e.w.prog.units.items.len) return;
+    if (s.unit >= e.w.prog.units.items.len) {
+        // 编译器造的代码（span 没有位置）：沿用上一个位置；还没有时给第 0 行（同 clang 的人造位置）——内联得进去的调用必须带位置
+        if (e.api.get_current_debug_location2(e.b) == null) e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, 0, 0, sc0, d.inlined_at));
+        return;
+    }
     var sc = sc0;
     var ia = d.inlined_at;
     var layer_unit = d.unit;

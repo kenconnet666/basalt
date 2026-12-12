@@ -53,6 +53,10 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         },
         .char_lit => |ch| return mk(b, tt.untyped_int_t, n.span, .{ .int = ch as i512 }),
         .string_lit => |s| return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = s }),
+        .istring => |parts| { // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
+            const v = ct_istring(b, parts, "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')") orelse return error_expr(b, n.span);
+            return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = v });
+        },
         .bool_lit => |v| return mk(b, tt.bool_t, n.span, .{ .bool_ = v }),
         .null_lit => {
             if (expected) |t| {
@@ -85,7 +89,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .enum_lit => |name| return enum_lit(b, n, name, expected),
         .unwrap => |base| return unwrap(b, n, base),
         .unwrap_error => |base| return unwrap_error(b, n, base),
-        .try_expr => |v| return try_expr(b, n, v),
+        .try_expr => |v| return try_expr(b, n, v, expected),
         .catch_expr => |c| return catch_expr(b, n, c, expected),
         .error_lit => |name| return error_lit(b, n, name),
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
@@ -732,12 +736,9 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (u.op) {
         .bang => {
-            if (expected != null and expected.?.data == .vector) { // 掩码取反
-                const v = check(b, u.operand, expected);
-                if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } });
-                return mk(b, tt.bool_t, n.span, .{ .unary = .{ .op = .not, .operand = coerce(b, v, tt.bool_t) } });
-            }
-            const e = expr(b, u.operand, tt.bool_t);
+            const v = check(b, u.operand, if (expected != null and expected.?.data == .vector) expected else tt.bool_t);
+            if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
+            const e = coerce(b, v, tt.bool_t);
             if (e.data == .bool_) return mk(b, tt.bool_t, n.span, .{ .bool_ = !e.data.bool_ });
             return mk(b, tt.bool_t, n.span, .{ .unary = .{ .op = .not, .operand = e } });
         },
@@ -1855,9 +1856,12 @@ fn body_ret(b: *Body) *Type {
 }
 
 // try x：x 出错时把错误交给调用方（函数要返回 !T），不出错时是 x 的值
-fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
-    if (value.data == .builtin_call and value.data.builtin_call.name == "fn_box") return todo(b, n.span);
-    const a = check(b, value, null);
+fn is_fn_box(n: *const ast.Node) bool {
+    return n.data == .builtin_call and n.data.builtin_call.name == "fn_box";
+}
+
+fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Expr {
+    const a = check(b, value, if (is_fn_box(value)) expected else null); // try #fn_box(…)：它要知道是哪种 Fn
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}");
         return error_expr(b, n.span);
@@ -1909,7 +1913,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     defer b.runtime_depth -= 1;
     catch_noreturn_style(b, c);
     const tt = b.tt();
-    const a = check(b, c.lhs, null);
+    const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}");
         return error_expr(b, n.span);
@@ -2188,6 +2192,13 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
 }
 
 // 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
+// p 是指向数组的指针（不是多个的），数组的元素和切片 s 的一样
+fn array_ptr_of(p: *Type, s: *Type) bool {
+    if (p.data != .pointer or p.data.pointer.many) return false;
+    const e = p.data.pointer.elem;
+    return e.data == .array and e.data.array.elem == s.data.slice.elem;
+}
+
 pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     const ta = x.*.ty;
     const tb = y.*.ty;
@@ -2244,9 +2255,14 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         if (ta.data.float >= tb.data.float) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
         return true;
     }
-    if (ta.data == .slice or tb.data == .slice or ta.data == .optional or tb.data == .optional) {
-        mark_todo(b); // 切片和指向数组的指针、可选的指针：那一步
-        return false;
+    // 切片和指向数组的指针（word == &buf）：指针转成切片（同传参）
+    if (ta.data == .slice and array_ptr_of(tb, ta)) {
+        y.* = coerce(b, y.*, ta);
+        return !is_err(y.*.ty);
+    }
+    if (tb.data == .slice and array_ptr_of(ta, tb)) {
+        x.* = coerce(b, x.*, tb);
+        return !is_err(x.*.ty);
     }
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");
     return false;

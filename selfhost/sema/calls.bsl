@@ -748,6 +748,7 @@ pub const Frame = struct {
     ctx_type: ?*Type, // 上下文的结构体
     captured: List(*hir.Local) = .{},
     by_value: bool = false, // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
+    boxed: bool = false, // #fn_box：只能用列出来的（一开始就在 captured 里，字段是拷来的值，改不了）
 };
 
 // 外层（写这个 lambda 的那些段）有没有叫 name 的局部变量
@@ -793,6 +794,14 @@ pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     const st_info = fr.ctx_type.?.data.struct_;
     var j: usize = 0;
     while (j < fr.captured.items.len and fr.captured.items[j] != l) j += 1;
+    if (fr.boxed) {
+        if (j == fr.captured.items.len) {
+            rep(b, "S002", span, $"#fn_box keeps only the values it lists; add '{l.name}' to its list");
+            return error_expr(b, span);
+        }
+        const bc = mk(b, fr.ctx_type.?, span, .{ .deref = local_ref(b, ctx, span) });
+        return mk(b, st_info.fields.items[j].ty, span, .{ .field = .{ .base = bc, .index = j as u32 } });
+    }
     if (j == fr.captured.items.len) {
         fr.captured.push(b.al(), l).!;
         const ft = if (fr.by_value) l.ty else b.tt().pointer(l.ty, !l.is_mut, false, false);
@@ -810,6 +819,11 @@ const ParamPattern = struct { cap: *ast.Capture, local: *hir.Local };
 
 // |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获
 pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.Expr {
+    return lambda_with(b, n, lam, expected0, null, null);
+}
+
+// boxed：#fn_box 列出来的局部变量——上下文按值放它们（类型交给 box_ctx），结果的 make_closure 不带上下文，由 #fn_box 接上
+fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed: ?[]const *hir.Local, box_ctx: ?**Type) *hir.Expr {
     var expected = expected0 orelse {
         rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
         return error_expr(b, n.span);
@@ -857,7 +871,13 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
         ctx.is_param = true;
         params.push(b.al(), ctx).!;
         ps.push(b.al(), ctx.ty).!;
-        frame = .{ .ctx, .ctx_type = ctx_t };
+        frame = .{ .ctx, .ctx_type = ctx_t, .boxed = boxed != null };
+        if (boxed) |keep| {
+            for (keep) |l| {
+                frame.captured.push(b.al(), l).!;
+                ctx_t.data.struct_.fields.push(b.al(), .{ .name = l.name, .ty = l.ty, .span = .{} }).!;
+            }
+        }
     }
     const errors = c.w.errors;
     var inner = Body{ .x = b.x, .func, .parent = b, .frame = &frame };
@@ -901,6 +921,10 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
     if (inner.todo) b.todo = true; // lambda 里还没移植的：外面的函数一起不比
     c.w.functions.push(c.w.a, func).!;
     if (c_ptr) return mk(b, expected, n.span, .{ .fn_ref = func });
+    if (box_ctx) |out| {
+        out.* = frame.ctx_type.?;
+        return mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
+    }
     if (frame.captured.items.len == 0) return mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
     // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
     const ctx_t = frame.ctx_type.?;
@@ -914,6 +938,172 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
     pre.stmts.push(b.al(), var_stmt(b, n.span, cl, mk(b, ctx_t, n.span, .{ .struct_init = inits.to_owned_slice(b.al()).! }))).!;
     const addr = mk(b, tt.pointer(ctx_t, true, false, false), n.span, .{ .addr_of = local_ref(b, cl, n.span) });
     return stmt_expr(b, expected, n.span, pre, mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = addr } }));
+}
+
+// ---------------------------------------------------------------- #fn_box / #fn_free（syntax.md 第 13.3 节）
+
+// std.core.mem 的 Allocator（接口）和 Error（错误集）；没 import 时是空的
+fn mem_allocator(w: *World) ?*Type {
+    const s = std_decl(w, "std.core.mem", "Allocator") orelse return null;
+    const t = s.ty orelse return null;
+    return if (s.kind == .type and t.data == .interface_) t else null;
+}
+
+fn mem_error(w: *World) ?*Type {
+    const s = std_decl(w, "std.core.mem", "Error") orelse return null;
+    const t = s.ty orelse return null;
+    return if (s.kind == .type and t.data == .error_set) t else null;
+}
+
+// 外层（自己和写这一段的那些段）叫 name 的局部变量
+fn any_local(b: *Body, name: []const u8) ?*hir.Local {
+    var p: ?*Body = b;
+    while (p) |o| {
+        if (o.find_local(name)) |l| return l;
+        p = o.parent;
+    }
+    return null;
+}
+
+// #fn_box(a, [x, y] |e| …)：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，上下文前面 16 个字节的头
+// 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 mem.Error!Fn(…)，
+// 要知道是哪种 Fn（变量的类型、try / catch 前面的赋值）
+pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
+    const s = n.span;
+    if (bc.args.len != 2 or !bc.has_keep or bc.args[1].data != .lambda) {
+        rep(b, "S010", s, $"#fn_box takes an allocator and a lambda with the values it keeps: '#fn_box(a, [x, y] |e| …)'");
+        return error_expr(b, s);
+    }
+    var ct: ?*Type = null;
+    if (expected) |t| {
+        if (t.data == .closure) ct = t;
+        if (t.data == .error_union and t.data.error_union.payload.data == .closure) ct = t.data.error_union.payload;
+    }
+    const w = b.x.c.w;
+    const tt = b.tt();
+    const ai = mem_allocator(w);
+    const err = mem_error(w);
+    const a = check(b, bc.args[0], null);
+    if (is_err(a.ty)) return error_expr(b, s);
+    if (ai == null or err == null or a.ty != ai.?) {
+        const hint = if (ai != null) "" else " (import std.core.mem)";
+        rep(b, "S002", bc.args[0].span, $"#fn_box needs a mem.Allocator first, found {tname(b, a.ty)}{hint}");
+        return error_expr(b, s);
+    }
+    const fn_t = ct orelse {
+        rep(b, "S006", s, $"#fn_box needs to know its function type here: give the variable a type ('Fn(…) R')");
+        return error_expr(b, s);
+    };
+    var keep: List(*hir.Local) = .{};
+    defer keep.deinit(b.al()); // lambda 的帧拷了一份
+    var vals: List(*hir.Expr) = .{};
+    for (bc.keep) |k| {
+        const l = any_local(b, k.name) orelse {
+            rep(b, "S001", k.span, $"unknown local '{k.name}' in the list of #fn_box (it keeps values of local variables)");
+            return error_expr(b, s);
+        };
+        l.used = true;
+        keep.push(b.al(), l).!;
+        vals.push(b.al(), place_in(b, l, k.span)).!; // 在这里算（lambda 里的 #fn_box 从外一层的上下文拿）
+    }
+    var ctx_t: *Type = tt.error_t;
+    const made = lambda_with(b, bc.args[1], bc.args[1].data.lambda, fn_t, keep.items, &ctx_t);
+    if (is_err(made.ty) or made.data != .make_closure) return error_expr(b, s);
+    const it = ai.?.data.interface_;
+    const alloc_slot = it.method_index("alloc") orelse return error_expr(b, s);
+    const alloc_sig = iface_sig(w, it, it.methods.items[alloc_slot], tt.u8_t());
+    const eut = tt.error_union(err.?, fn_t);
+    const size = types.type_size(ctx_t);
+    const align = #max(types.type_align(ctx_t), 16);
+    const bytes = tt.pointer(tt.u8_t(), false, true, false);
+    const pre = new_block(b, s);
+    const av = hoist(b, a, pre, "__alloc");
+    const p = hidden_local(b, "__box", alloc_sig.data.function.ret, s);
+    const ic = mem.create(b.al(), hir.IfaceCall).!;
+    const alloc_args = [_]*hir.Expr{ num(b, s, 16 + size), num(b, s, align) };
+    ic.* = .{ .iface = av, .slot = alloc_slot as u32, .sig = alloc_sig, .args = mem.dupe(b.al(), *hir.Expr, &alloc_args).! };
+    pre.stmts.push(b.al(), var_stmt(b, s, p, mk(b, alloc_sig.data.function.ret, s, .{ .iface_call = ic }))).!;
+    const r = hidden_local(b, "__boxed", eut, s);
+    r.is_mut = true;
+    pre.stmts.push(b.al(), var_stmt(b, s, r, null)).!;
+    // 要不到：error.out_of_memory
+    w.note_error("out_of_memory");
+    const none = new_block(b, s);
+    const oom = mk(b, eut, s, .{ .err_wrap_err = mk(b, err.?, s, .{ .error_const = "out_of_memory" }) });
+    none.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, r, s), .rhs = oom } })).!;
+    // 头：大小、对齐；上下文在头后面，放拷的值
+    const got = new_block(b, s);
+    const raw = mk(b, bytes, s, .{ .opt_value = .{ .opt = local_ref(b, p, s), .checked = false } });
+    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = word_at(b, s, raw), .rhs = num(b, s, size) } })).!;
+    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = word_at(b, s, byte_at(b, s, raw, 8)), .rhs = num(b, s, align) } })).!;
+    const ctx_ptr = tt.pointer(ctx_t, false, false, false);
+    const cl = hidden_local(b, "__ctx", ctx_ptr, s);
+    got.stmts.push(b.al(), var_stmt(b, s, cl, mk(b, ctx_ptr, s, .{ .cast = .{ .kind = .ptr_cast, .value = byte_at(b, s, raw, 16) } }))).!;
+    const whole = mk(b, ctx_t, s, .{ .deref = local_ref(b, cl, s) });
+    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = whole, .rhs = mk(b, ctx_t, s, .{ .struct_init = vals.to_owned_slice(b.al()).! }) } })).!;
+    const cc = mk(b, tt.pointer(ctx_t, true, false, false), s, .{ .cast = .{ .kind = .slice_to_const, .value = local_ref(b, cl, s) } });
+    const closure = mk(b, fn_t, s, .{ .make_closure = .{ .func = made.data.make_closure.func, .ctx = cc } });
+    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, r, s), .rhs = mk(b, eut, s, .{ .err_wrap_ok = closure }) } })).!;
+    const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, p, s) });
+    pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = has, .then = st(b, s, .{ .block = got }), .otherwise = st(b, s, .{ .block = none }) } })).!;
+    const res = stmt_expr(b, eut, s, pre, local_ref(b, r, s));
+    return if (expected != null and expected.?.data == .error_union) coerce(b, res, expected.?) else res;
+}
+
+// #fn_free(a, f)：还回 #fn_box 分配的上下文（头里记着大小和对齐）
+pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+    const s = n.span;
+    if (bc.args.len != 2) {
+        rep(b, "S010", s, $"#fn_free takes the allocator and the Fn from #fn_box: '#fn_free(a, f)'");
+        return error_expr(b, s);
+    }
+    const w = b.x.c.w;
+    const tt = b.tt();
+    const ai = mem_allocator(w);
+    const a = check(b, bc.args[0], null);
+    const f = check(b, bc.args[1], null);
+    if (is_err(a.ty) or is_err(f.ty)) return error_expr(b, s);
+    if (ai == null or a.ty != ai.?) {
+        rep(b, "S002", bc.args[0].span, $"#fn_free needs the mem.Allocator the Fn was boxed with, found {tname(b, a.ty)}");
+        return error_expr(b, s);
+    }
+    if (f.ty.data != .closure) {
+        rep(b, "S002", bc.args[1].span, $"#fn_free takes an Fn from #fn_box, found {tname(b, f.ty)}");
+        return error_expr(b, s);
+    }
+    const it = ai.?.data.interface_;
+    const free_slot = it.method_index("free") orelse return error_expr(b, s);
+    const free_sig = iface_sig(w, it, it.methods.items[free_slot], tt.u8_t());
+    const bytes = tt.pointer(tt.u8_t(), false, true, false);
+    const pre = new_block(b, s);
+    const av = hoist(b, a, pre, "__alloc");
+    const raw = hidden_local(b, "__box", bytes, s);
+    const ctx = mk(b, bytes, s, .{ .cast = .{ .kind = .closure_ctx, .value = f } });
+    pre.stmts.push(b.al(), var_stmt(b, s, raw, mk(b, bytes, s, .{ .binary = .{ .op = .sub, .lhs = ctx, .rhs = num(b, s, 16) } }))).!;
+    const size = word_at(b, s, local_ref(b, raw, s));
+    const align = word_at(b, s, byte_at(b, s, local_ref(b, raw, s), 8));
+    const total = mk(b, tt.usize_t(), s, .{ .binary = .{ .op = .add, .lhs = size, .rhs = num(b, s, 16) } });
+    const ic = mem.create(b.al(), hir.IfaceCall).!;
+    const free_args = [_]*hir.Expr{ local_ref(b, raw, s), total, align };
+    ic.* = .{ .iface = av, .slot = free_slot as u32, .sig = free_sig, .args = mem.dupe(b.al(), *hir.Expr, &free_args).! };
+    pre.stmts.push(b.al(), st(b, s, .{ .expr = mk(b, free_sig.data.function.ret, s, .{ .iface_call = ic }) })).!;
+    return stmt_expr(b, tt.void_t, s, pre, null);
+}
+
+fn num(b: *Body, s: ast.Span, v: u64) *hir.Expr {
+    return mk(b, b.tt().usize_t(), s, .{ .int = v as i512 });
+}
+
+// p + off（p 是 [*]u8）
+fn byte_at(b: *Body, s: ast.Span, p: *hir.Expr, off: u64) *hir.Expr {
+    return mk(b, p.ty, s, .{ .binary = .{ .op = .add, .lhs = p, .rhs = num(b, s, off) } });
+}
+
+// p 处的一个 usize（头里的大小、对齐）
+fn word_at(b: *Body, s: ast.Span, p: *hir.Expr) *hir.Expr {
+    const tt = b.tt();
+    const word = tt.pointer(tt.usize_t(), false, false, false);
+    return mk(b, tt.usize_t(), s, .{ .deref = mk(b, word, s, .{ .cast = .{ .kind = .ptr_cast, .value = p } }) });
 }
 
 // 一个函数（具名的、别的模块的、类型上的方法）当值：交给 Fn 的用转接函数，交给 *fn 的是它的地址，没有期望的类型时是 Fn(…) R
@@ -1104,7 +1294,12 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
                 pf.interps.push(b.al(), .{ .name = p.name, .parts = a.data.istring }).!;
                 continue;
             }
-            if (a.data == .ident and b.paste != null and find_interp(b.paste.?, a.data.ident) != null) return todo(b, n.span); // 外层 inline fn 的 Interp 转交下去：那一步
+            if (a.data == .ident and b.paste != null) { // 外层 inline fn 的 Interp 原样转交下去：洞还在最初的调用处算
+                if (find_interp(b.paste.?, a.data.ident)) |outer| {
+                    pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at orelse b.paste.?.caller }).!;
+                    continue;
+                }
+            }
             const v0 = check(b, a, null);
             var v = v0;
             if (v.ty.data == .pointer and !v.ty.data.pointer.many and v.ty.data.pointer.elem.data == .array) v = coerce(b, v, tt.slice(v.ty.data.pointer.elem.data.array.elem, true)); // &buf

@@ -141,6 +141,7 @@ pub const Emitter = struct {
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
     unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
+    c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
     dbg: ?*debug.Debug = null, // 开着调试信息时
     coro: ?coro.Coro = null, // 正在生成的是协程
@@ -181,6 +182,7 @@ pub const Emitter = struct {
         self.low_align.deinit(self.a);
         self.unsupported.deinit(self.a);
         self.c_sigs.deinit(self.a);
+        self.c_vsigs.deinit(self.a);
         self.thunks.deinit(self.a);
         self.await_wrappers.deinit(self.a);
         self.final_wrappers.deinit(self.a);
@@ -893,12 +895,18 @@ pub const Emitter = struct {
     // ------------------------------------------------------------ 栈槽、读写
 
     pub fn new_slot(self: *Emitter, t: *Type, name: []const u8) *llvm.Value {
+        return self.alloca(self.mem_type(t), self.align_of(t), name);
+    }
+
+    // 函数开头的栈槽（alloca 都放在 alloca_point 前面）。把构建器挪过去再挪回来会换掉当前的调试位置（LLVM 按插入点的指令定），
+    // 这里存下、挪回来以后接着用；栈槽本身不带位置
+    fn alloca(self: *Emitter, lt: *llvm.Type, al: u32, name: []const u8) *llvm.Value {
         const here = self.api.get_insert_block(self.b);
         const loc = if (self.dbg != null) self.api.get_current_debug_location2(self.b) else null;
-        debug.no_location(self); // 栈槽不带位置
+        debug.no_location(self);
         self.api.position_builder_before(self.b, self.alloca_point.?);
-        const slot = self.api.build_alloca(self.b, self.mem_type(t), self.z(name));
-        self.api.set_alignment(slot, self.align_of(t));
+        const slot = self.api.build_alloca(self.b, lt, self.z(name));
+        self.api.set_alignment(slot, al);
         if (here) |bb| self.api.position_builder_at_end(self.b, bb);
         if (loc != null) self.api.set_current_debug_location2(self.b, loc);
         return slot;
@@ -906,12 +914,7 @@ pub const Emitter = struct {
 
     // 按 LLVM 类型开的栈槽（#hash 的宽整数这些）
     pub fn new_slot_of(self: *Emitter, t: *llvm.Type, name: []const u8) *llvm.Value {
-        const here = self.api.get_insert_block(self.b);
-        self.api.position_builder_before(self.b, self.alloca_point.?);
-        const slot = self.api.build_alloca(self.b, t, self.z(name));
-        self.api.set_alignment(slot, self.api.abi_alignment_of_type(self.dl, t));
-        if (here) |bb| self.api.position_builder_at_end(self.b, bb);
-        return slot;
+        return self.alloca(t, self.api.abi_alignment_of_type(self.dl, t), name);
     }
 
     // 在 addr 上按 t 读写的对齐：类型自己的，地址实际的对齐更小时取它

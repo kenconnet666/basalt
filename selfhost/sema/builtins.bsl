@@ -238,6 +238,8 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
         if (a.ty == t) return a;
         return intrinsic(b, t, s, .bit_cast, &.{a});
     }
+    if (name == "fn_box") return fn_box(b, n, bc, expected);
+    if (name == "fn_free") return fn_free(b, n, bc);
     if (builtin2(b, n, name, args, expected)) |v| return v; // 原子、提示、类型自省、#compile_error ……
     if (builtin3(b, n, name, args)) |v| return v; // 协程的句柄、#prefetch、#cpu_supports、#eval_quota、#Vector 当值
     if (vector_builtin(b, n, name, args)) |v| return v; // #splat / #load / #shuffle / #reduce_* ……
@@ -523,7 +525,7 @@ pub fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
 }
 
 // 洞都是编译期就知道的插值字符串（$"no argument named '{p.name}'"）：拼成一个字符串常量；有不知道的洞时报 S019
-fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const u8 {
+pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const u8 {
     var out: List(u8) = .{};
     for (parts) |part| {
         const hole = part.expr orelse {

@@ -2087,6 +2087,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         if (t == null) report(x, "S006", v.name_span, $"an extern variable needs a type: 'extern var {v.name}: T;'");
         if (v.value) |val| report(x, "S002", val.span, $"an extern variable is defined in C; it has no value here");
         g.ty = t orelse x.error_t();
+        global_attrs(x, g, v); // @link_name 这些
         return;
     }
     const val = v.value orelse {

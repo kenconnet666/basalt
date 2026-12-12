@@ -533,7 +533,8 @@ fn win64(e: *Emitter, t: *Type, is_ret: bool) Arg {
 
 // 签名按 C 的约定排好（同一个签名只排一次）；到不了 C 的给 null
 pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
-    if (e.c_sigs.get(sig)) |l| return l;
+    const cache = if (variadic) &e.c_vsigs else &e.c_sigs; // 同一个签名带不带变参是两种函数类型
+    if (cache.get(sig)) |l| return l;
     const ft = sig.data.function;
     if (!sig_ok(ft)) return null;
     const a = e.names.allocator();
@@ -560,7 +561,7 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     }
     const l = mem.create(a, Lower).!;
     l.* = layout(e, ft, ret, args, variadic);
-    e.c_sigs.put(e.a, sig, l).!;
+    cache.put(e.a, sig, l).!;
     return l;
 }
 
@@ -674,13 +675,17 @@ fn common_align(al: u32, off: u64) u32 {
     return a as u32;
 }
 
+// 每个参数、返回值都是直接传（或者不传）、不带符号 / 零扩展：C 和 basalt 之间的传法一样
+fn plain(l: *const Lower) bool {
+    if (l.ret.kind == .indirect or l.ret.kind == .extend or l.ret.sext or l.ret.zext) return false;
+    for (l.args) |x| {
+        if (x.kind == .indirect or x.kind == .extend or x.sext or x.zext or x.flatten) return false;
+    }
+    return true;
+}
+
 fn c_temp(e: *Emitter, ct: *llvm.Type) *llvm.Value {
-    const here = e.api.get_insert_block(e.b);
-    e.api.position_builder_before(e.b, e.alloca_point.?);
-    const slot = e.api.build_alloca(e.b, ct, "coerce");
-    e.api.set_alignment(slot, e.api.abi_alignment_of_type(e.dl, ct));
-    if (here) |bb| e.at_end(bb);
-    return slot;
+    return e.new_slot_of(ct, "coerce");
 }
 
 // 调 C 的函数：每个实参先放进一块内存，再按传法取出来（SROA 会消掉这层）；变参的部分检查时提升好了，直接传
@@ -826,6 +831,10 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     if (f.is_extern) return e.declare(f).func;
     const l = lower(e, sig, false) orelse return e.declare(f).func;
+    // 两边传法一样（每个参数、返回值都直接传、不是要扩展的小整数，IR 的原型也一样）：不用转接，直接给函数本身——
+    // 经 *fn 的 #tail 一路尾调用下去要这样（转接函数里的那次调用不是尾调用）。只比原型不够：SysV 按值压栈的结构体在 IR 里也是 ptr
+    const impl = e.declare(f);
+    if (plain(l) and l.fty == impl.ty) return impl.func;
     if (e.thunks.get(f)) |t| return t;
     const name = fmt.alloc_print(e.names.allocator(), $"{f.symbol}.cfn").!;
     const t = c_thunk(e, f, l, name, true);

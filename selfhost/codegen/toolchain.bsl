@@ -18,6 +18,7 @@ pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain.sh
 pub const Toolchain = struct {
     clang: []const u8,
     runtime: []const u8, // runtime/ 目录
+    root: []const u8, // 工具链的目录（llvm-mingw / LLVM 官方包、libclang 在它下面）
 };
 
 // dir：编译器（或者它的库）所在的目录。都从 a 分配（用 arena）
@@ -36,7 +37,7 @@ pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     for (bases) |b| {
         const base = b orelse continue;
         const clang = fmt.alloc_print(a, $"{base}/{name}/bin/{exe}").!;
-        if (exists(clang)) return .{ .clang, .runtime };
+        if (exists(clang)) return .{ .clang, .runtime, .root = base };
     }
     return null;
 }

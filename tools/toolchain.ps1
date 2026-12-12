@@ -64,6 +64,18 @@ if (-not (Test-Path "$SdkDir\include\clang\Frontend\CompilerInstance.h")) {
     (Get-Content $Config) -replace '"x86_64-pc-windows-msvc"', '"x86_64-w64-windows-gnu"' `
         -replace '#define LLVM_ENABLE_DIA_SDK 1', '#define LLVM_ENABLE_DIA_SDK 0' | Set-Content $Config
 }
+# 读 C 头文件用的 libclang（C 接口，自举的编译器运行时载它；llvm-mingw 只带 C++ 接口的 libclang-cpp）：官方包里的 bin\libclang.dll
+if (-not (Test-Path "$SdkDir\bin\libclang.dll")) {
+    $Archive = Get-Verified "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LlvmVersion/$LlvmName.tar.zst" "$LlvmName.tar.zst" $LlvmSha256
+    $Zstd = Join-Path $Downloads 'zstd-v1.5.7-win64\zstd.exe'
+    if (-not (Test-Path $Zstd)) {
+        $ZstdZip = Get-Verified 'https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip' 'zstd-v1.5.7-win64.zip' `
+            'acb4e8111511749dc7a3ebedca9b04190e37a17afeb73f55d4425dbf0b90fad9'
+        tar -xf $ZstdZip -C $Downloads 'zstd-v1.5.7-win64/zstd.exe'
+    }
+    Write-Host "解出 libclang.dll 到 $SdkDir\bin"
+    & $Zstd -d --long=31 -c $Archive | tar -xf - -C $SdkDir --strip-components 1 "$LlvmName/bin/libclang.dll"
+}
 $Lib = Join-Path $SdkDir 'lib'
 if (-not (Test-Path "$Lib\libclang-cpp.dll.a")) {
     Write-Host "从 DLL 生成导入库到 $Lib"

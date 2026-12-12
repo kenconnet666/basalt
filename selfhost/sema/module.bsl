@@ -202,6 +202,7 @@ fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
 // 命名约定（S107）：同 C++ 的 check_name
 pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
     if (name.len == 0 or name == "_") return;
+    if (c.w.prog.units.items[c.unit].is_c) return; // C 头文件翻出来的：名字照 C 的
     for (name) |b| {
         if (b >= 0x80) return;
     }

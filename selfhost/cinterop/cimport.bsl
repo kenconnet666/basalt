@@ -1,0 +1,1017 @@
+//*
+读 C 头文件（syntax.md 第 17.1、17.2 节）：libclang 读模块写的头文件，把声明翻成一段 basalt 源码，之后和别的模块一样检查、生成
+（同 Zig 的 translate-c；不另造一套“C 声明”的内部表示）。翻法同 C++ 版（compiler/cinterop/cimport.cpp 开头那几条）：
+- 只翻模块写的头文件里的声明；常见的 typedef（size_t、int32_t……）认出来，用到的别处的结构体跟着翻（没有定义的是空结构体）
+- 整数按 clang 算的大小和符号（long 在 Windows 是 32 位、Linux 是 64 位），char 当 u8；指针 → ?*T，const char * → ?[*:0]const u8，
+  void * → ?*anyopaque，函数指针 → ?*fn (…) R；数组 → [N]T
+- 结构体的布局和按顺序排的自然布局一样的照字段翻；不一样的（packed、aligned、位域）和联合翻成大小、对齐都对的一块，字段经 C 包装读写
+- 枚举类型是整数类型的别名，枚举常量是同名的编译期常量
+- 对象式的宏让 clang 求值（static const __auto_type __bs_m_X = (X);），整数、浮点、字符串的成了常量
+- static inline 函数生成 C 包装（__bs_w_名字，weak）；按值传布局不自然的结构体的经按指针收的包装（__bs_v_）
+- strip_prefix 去掉 basalt 这边名字的前缀，链接名照旧（@link_name）；撞关键字、基本类型名的后面加 _
+- 翻不了的（va_list、long double、函数式的宏……）跳过，写在生成的源码末尾（名字 + 原因）
+和 C++ 版不同的（自己定的）：C 包装里的类型写成 __typeof__(clang 给的拼写)——libclang 没有“带着声明符打印类型”的接口，
+typeof 里放类型名对函数指针、数组都成立；匿名的结构体 / 枚举用的 typedef 名字先扫一遍 typedef 记下（libclang 没有 getTypedefNameForAnonDecl）。
+*//
+
+import builtin;
+import std.core.c;
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List, HashMap, Set};
+import ..syntax.lexer;
+import .clang;
+
+const Cursor = clang.Cursor;
+const CType = clang.Type;
+const K = clang.CursorKind;
+const T = clang.TypeKind;
+
+// 翻出来的（都从调用方的分配器来，用 arena）
+pub const Import = struct {
+    source: []const u8 = "", // basalt 源码
+    wrappers: []const u8 = "", // C 包装（static inline 的、字段读写的），编进程序
+    headers_read: [][]const u8 = &.{}, // 读到的头文件（按内容缓存的键）
+    failure: ?[]const u8 = null, // clang 报的错（头文件读不了、写错了）
+};
+
+pub const Setup = struct {
+    clang_exe: []const u8, // 工具链的 clang：libclang 照它找资源目录、mingw 的头文件（argv[0]）
+    triple: []const u8,
+    headers: []const []const u8, // 模块写的头文件（和 #include 里的写法一样）
+    flags: []const []const u8 = &.{}, // -I / -D 这些
+    strip_prefix: []const []const u8 = &.{},
+};
+
+pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
+    var includes: List(u8) = .{};
+    defer includes.deinit(a);
+    for (s.headers) |h| includes.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!;
+    var args: List([*:0]const u8) = .{};
+    defer args.deinit(a);
+    args.push(a, z(a, s.clang_exe)).!;
+    for ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}").!, "-x", "c", "-std=gnu23", "-fms-extensions" }) |x| args.push(a, z(a, x)).!;
+    for (s.flags) |f| args.push(a, z(a, f)).!;
+    var out = Import{};
+    var tr = Tr{ .a, .api, .s };
+    tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{join(a, s.headers, " ")}").!);
+    const idx = api.create_index(0, 0);
+    defer api.dispose_index(idx);
+    // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
+    const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure) orelse return out; // 不跳过函数体：static inline 要看得到定义
+    defer api.dispose_translation_unit(tu);
+    if (out.failure != null) return out;
+    var heads = Heads{ .a, .api };
+    api.get_inclusions(tu, on_inclusion, &heads as ?*anyopaque);
+    out.headers_read = heads.list.to_owned_slice(a).!;
+    const top = children(a, api, api.get_translation_unit_cursor(tu));
+    tr.scan_typedef_names(top);
+    var macros: List([]const u8) = .{};
+    defer macros.deinit(a);
+    for (top) |d| {
+        if (d.kind == K.macro_definition) {
+            if (!tr.in_module(d) or api.cursor_is_macro_builtin(d) != 0) continue;
+            const n = tr.spelling(d);
+            if (n.starts_with("__")) continue;
+            if (api.cursor_is_macro_function_like(d) != 0) {
+                tr.skip(n, "a function-like macro");
+                continue;
+            }
+            macros.push(a, n).!;
+        } else {
+            tr.top(d);
+        }
+    }
+    tr.out.append_slice(a, tr.extern_fns.items).!; // 字段的 C 包装（不 pub，只给结构体的方法调）
+    // 第二趟：每个宏一个 static const __auto_type __bs_m_X = (X);，算得出的（整数、浮点、字符串）成了常量；算不出的跳过
+    if (macros.items.len != 0) {
+        var probes: List(u8) = .{};
+        defer probes.deinit(a);
+        probes.append_slice(a, includes.items).!;
+        for (macros.items) |m| probes.append_slice(a, fmt.alloc_print(a, $"static const __auto_type __bs_m_{m} = ({m});\n").!).!;
+        args.push(a, "-w").!;
+        args.push(a, "-ferror-limit=0").!;
+        var ignored: ?[]const u8 = null;
+        if (parse(a, api, idx, args.items, "basalt-c-macros.c", probes.items, clang.tu_keep_going | clang.tu_skip_function_bodies, &ignored)) |mtu| {
+            defer api.dispose_translation_unit(mtu);
+            tr.macros(children(a, api, api.get_translation_unit_cursor(mtu)));
+        }
+    }
+    if (tr.skipped.items.len != 0) {
+        tr.emit("\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：");
+        for (tr.skipped.items) |x| tr.emit(fmt.alloc_print(a, $"//   {x}").!);
+    }
+    out.source = tr.out.to_owned_slice(a).!;
+    out.wrappers = tr.wrappers.to_owned_slice(a).!;
+    return out;
+}
+
+fn z(a: mem.Allocator, s: []const u8) [*:0]const u8 {
+    return c.dupe_z(a, s).!.ptr;
+}
+
+fn join(a: mem.Allocator, xs: []const []const u8, sep: []const u8) []const u8 {
+    var out: List(u8) = .{};
+    for (xs, 0..) |x, i| {
+        if (i != 0) out.append_slice(a, sep).!;
+        out.append_slice(a, x).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+// 一段内存里的源码交给 libclang；报了错（error / fatal）时 failure 是 clang 的诊断
+fn parse(a: mem.Allocator, api: *const clang.Api, idx: ?*anyopaque, args: []const [*:0]const u8, name: []const u8, text: []const u8, flags: u32, failure: *?[]const u8) ?*clang.TranslationUnit {
+    const fname = z(a, name);
+    var unsaved = [_]clang.UnsavedFile{.{ .filename = fname, .contents = text.ptr, .length = text.len as c.c_ulong }};
+    var tu: ?*clang.TranslationUnit = null;
+    const rc = api.parse_translation_unit2_full_argv(idx, fname, args.ptr, args.len as i32, &unsaved, 1, flags, &tu);
+    if (rc != 0 or tu == null) {
+        failure.* = fmt.alloc_print(a, $"libclang couldn't parse the headers (error code {rc})").!;
+        return null;
+    }
+    var errs: List(u8) = .{};
+    for (0..api.get_num_diagnostics(tu)) |i| {
+        const d = api.get_diagnostic(tu, i as u32);
+        defer api.dispose_diagnostic(d);
+        if (api.get_diagnostic_severity(d) < 3) continue; // 3 error、4 fatal
+        if (errs.items.len != 0) errs.push(a, '\n').!;
+        errs.append_slice(a, api.take(a, api.format_diagnostic(d, 0x1 | 0x2))).!; // 带位置、列
+    }
+    if (errs.items.len != 0) failure.* = errs.to_owned_slice(a).!;
+    return tu;
+}
+
+const Kids = struct {
+    a: mem.Allocator,
+    list: List(Cursor) = .{},
+};
+
+fn on_child(cur: Cursor, parent: Cursor, data: ?*anyopaque) i32 {
+    _ = parent;
+    const k = data.? as *Kids;
+    k.list.push(k.a, cur).!;
+    return clang.child_continue;
+}
+
+fn on_field(cur: Cursor, data: ?*anyopaque) i32 {
+    const k = data.? as *Kids;
+    k.list.push(k.a, cur).!;
+    return clang.field_continue;
+}
+
+fn children(a: mem.Allocator, api: *const clang.Api, parent: Cursor) []Cursor {
+    var k = Kids{ .a };
+    _ = api.visit_children(parent, on_child, &k as ?*anyopaque);
+    return k.list.items;
+}
+
+// 读到的头文件（clang_getInclusions 一个个给）
+const Heads = struct {
+    a: mem.Allocator,
+    api: *const clang.Api,
+    list: List([]const u8) = .{},
+};
+
+fn on_inclusion(file: ?*anyopaque, stack: ?*clang.SourceLocation, depth: u32, data: ?*anyopaque) void {
+    _ = stack;
+    _ = depth;
+    const h = data.? as *Heads;
+    const name = h.api.take(h.a, h.api.get_file_name(file));
+    if (name.len != 0 and !name.starts_with("basalt-c-")) h.list.push(h.a, slashes(h.a, name)).!;
+}
+
+// basalt 的关键字和基本类型的名字：C 的名字撞上时后面加 _
+fn reserved(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (lexer.keyword_kind(s) != .identifier) return true;
+    for ([_][]const u8{ "void", "noreturn", "bool", "usize", "isize", "f32", "f64", "type", "anyerror", "anyopaque", "_" }) |w| {
+        if (s == w) return true;
+    }
+    if (s.len >= 2 and (s[0] == 'u' or s[0] == 'i')) {
+        for (s[1..]) |ch| {
+            if (ch < '0' or ch > '9') return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+// 常见的 typedef（别的头文件里定义的）→ basalt 的类型
+fn known_typedef(n: []const u8) ?[]const u8 {
+    const pairs = [_][2][]const u8{
+        .{ "size_t", "usize" },  .{ "ssize_t", "isize" },  .{ "ptrdiff_t", "isize" }, .{ "intptr_t", "isize" }, .{ "uintptr_t", "usize" },
+        .{ "int8_t", "i8" },     .{ "int16_t", "i16" },    .{ "int32_t", "i32" },     .{ "int64_t", "i64" },    .{ "uint8_t", "u8" },
+        .{ "uint16_t", "u16" },  .{ "uint32_t", "u32" },   .{ "uint64_t", "u64" },    .{ "intmax_t", "i64" },   .{ "uintmax_t", "u64" },
+    };
+    for (pairs) |p| {
+        if (p[0] == n) return p[1];
+    }
+    return null;
+}
+
+// 字符串常量写成 basalt 的字面量；有不好写的字节时给空（不翻这个宏）
+fn string_lit(a: mem.Allocator, s: []const u8) ?[]const u8 {
+    var out: List(u8) = .{};
+    out.push(a, '"').!;
+    for (s) |ch| {
+        if (ch == '"' or ch == '\\') {
+            out.push(a, '\\').!;
+            out.push(a, ch).!;
+        } else if (ch == '\n') {
+            out.append_slice(a, "\\n").!;
+        } else if (ch == '\t') {
+            out.append_slice(a, "\\t").!;
+        } else if (ch >= 0x20 and ch < 0x7f) {
+            out.push(a, ch).!;
+        } else {
+            return null;
+        }
+    }
+    out.push(a, '"').!;
+    return out.to_owned_slice(a).!;
+}
+
+// C 的字符串字面量的源码（"a\n" "b"：相邻的拼起来）→ 内容；带 L / u / U 前缀的（宽字符）和解不了的转义给空
+fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
+    var out: List(u8) = .{};
+    var i: usize = 0;
+    while (i < src.len) {
+        const ch = src[i];
+        if (ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r') {
+            i += 1;
+            continue;
+        }
+        if (src[i..].starts_with("u8\"")) i += 2;
+        if (src[i] != '"') return null;
+        i += 1;
+        while (i < src.len and src[i] != '"') {
+            if (src[i] != '\\') {
+                out.push(a, src[i]).!;
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if (i >= src.len) return null;
+            const e = src[i];
+            i += 1;
+            switch (e) {
+                'n' => out.push(a, '\n').!,
+                't' => out.push(a, '\t').!,
+                'r' => out.push(a, '\r').!,
+                '0'...'7' => { // 八进制，最多三位
+                    var v: u32 = e - '0';
+                    var k: u32 = 1;
+                    while (k < 3 and i < src.len and src[i] >= '0' and src[i] <= '7') : (k += 1) {
+                        v = v * 8 + (src[i] - '0');
+                        i += 1;
+                    }
+                    if (v > 255) return null;
+                    out.push(a, v as u8).!;
+                },
+                'x' => {
+                    var v: u32 = 0;
+                    var n: u32 = 0;
+                    while (i < src.len) : (n += 1) {
+                        const h = src[i];
+                        const d: u32 = if (h >= '0' and h <= '9') h - '0' else if (h >= 'a' and h <= 'f') h - 'a' + 10 else if (h >= 'A' and h <= 'F') h - 'A' + 10 else break;
+                        v = v * 16 + d;
+                        i += 1;
+                    }
+                    if (n == 0 or v > 255) return null;
+                    out.push(a, v as u8).!;
+                },
+                '\\', '"', '\'', '?' => out.push(a, e).!,
+                'a' => out.push(a, 7).!,
+                'b' => out.push(a, 8).!,
+                'f' => out.push(a, 12).!,
+                'v' => out.push(a, 11).!,
+                else => return null,
+            }
+        }
+        if (i >= src.len) return null;
+        i += 1; // 收尾的 "
+    }
+    return out.to_owned_slice(a).!;
+}
+
+fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
+    const out = mem.dupe(a, u8, s).!;
+    for (out) |*ch| {
+        if (ch.* == '\\') ch.* = '/';
+    }
+    return out;
+}
+
+fn round_up(x: u64, al: u64) u64 {
+    return (x + al - 1) / al * al;
+}
+
+// 结构体的一个字段：basalt 里的名字、类型（翻不了是空）
+const RecField = struct { cur: Cursor, name: []const u8, ty: []const u8 };
+
+// 函数的一个参数；by_ptr：经 C 包装按指针传（by_value_unsafe）
+const Param = struct { name: []const u8, ty: []const u8, by_ptr: bool, cty: CType };
+
+// 一趟翻译：声明 → basalt 的源码（每条一行或几行，模块级的声明和顺序无关）
+const Tr = struct {
+    a: mem.Allocator,
+    api: *const clang.Api,
+    s: Setup,
+    out: List(u8) = .{},
+    wrappers: List(u8) = .{},
+    extern_fns: List(u8) = .{}, // 字段读写、按指针转交的 C 包装的声明（不 pub）
+    skipped: List([]const u8) = .{},
+    used: Set([]const u8) = .{},
+    records: HashMap(usize, []const u8) = .{},
+    typedefs: HashMap(usize, []const u8) = .{}, // 空的：翻的过程中又用到自己，或者翻不了
+    enums: HashMap(usize, []const u8) = .{},
+    anon_names: HashMap(usize, []const u8) = .{}, // 匿名的结构体 / 枚举 → 给它起名的 typedef
+    seen: Set(usize) = .{}, // 翻过的函数、变量
+    blobs: Set(usize) = .{}, // 翻成一块的结构体 / 联合
+    anon: u32 = 0,
+
+    fn emit(self: *Tr, text: []const u8) void {
+        self.out.append_slice(self.a, text).!;
+        self.out.push(self.a, '\n').!;
+    }
+
+    fn skip(self: *Tr, name: []const u8, why: []const u8) void {
+        self.skipped.push(self.a, fmt.alloc_print(self.a, $"{name}: {why}").!).!;
+    }
+
+    // 名字只能用一次：用过了给 false
+    fn claim(self: *Tr, n: []const u8) bool {
+        return !self.used.put(self.a, n).!;
+    }
+
+    fn spelling(self: *Tr, cur: Cursor) []const u8 {
+        return self.api.take(self.a, self.api.get_cursor_spelling(cur));
+    }
+
+    fn type_spelling(self: *Tr, t: CType) []const u8 {
+        return self.api.take(self.a, self.api.get_type_spelling(t));
+    }
+
+    // 声明的身份：规范的那个声明（同一个结构体的前置声明和定义是一个）
+    fn key(self: *Tr, cur: Cursor) usize {
+        const cc = self.api.get_canonical_cursor(cur);
+        return if (cc.data[0]) |p| #int_from_ptr(p) else 0;
+    }
+
+    // 没有名字的结构体 / 联合 / 枚举（嵌在别处、也没有 typedef 给它起名）：libclang 的拼写是空的或者 "(unnamed …)" 这样的；
+    // typedef struct { … } X; 的拼写就是 X（clang_Cursor_isAnonymous 只认嵌在结构体里的匿名成员）
+    fn unnamed(self: *Tr, cur: Cursor) bool {
+        const sp = self.spelling(cur);
+        return sp.len == 0 or sp.index_of("(") != null;
+    }
+
+    fn is_null(self: *Tr, cur: Cursor) bool {
+        return self.api.cursor_is_null(cur) != 0;
+    }
+
+    pub fn in_module(self: *Tr, cur: Cursor) bool {
+        var f: ?*anyopaque = null;
+        self.api.get_expansion_location(self.api.get_cursor_location(cur), &f, null, null, null);
+        if (f == null) return false;
+        const file = slashes(self.a, self.api.take(self.a, self.api.get_file_name(f)));
+        for (self.s.headers) |h0| {
+            const h = slashes(self.a, h0);
+            if (file == h or file.ends_with(fmt.alloc_print(self.a, $"/{h}").!)) return true;
+        }
+        return false;
+    }
+
+    // basalt 这边的名字：去掉 strip_prefix（剩下的不是合法的名字时不去），撞上关键字时加 _
+    fn name_of(self: *Tr, cn: []const u8) []const u8 {
+        var n = cn;
+        for (self.s.strip_prefix) |p| {
+            if (cn.starts_with(p) and cn.len > p.len and !(cn[p.len] >= '0' and cn[p.len] <= '9')) {
+                n = cn[p.len..];
+                break;
+            }
+        }
+        if (reserved(n)) return fmt.alloc_print(self.a, $"{n}_").!;
+        return n;
+    }
+
+    // typedef struct { … } Foo; 这类：匿名的结构体 / 枚举先记下给它起名的 typedef
+    fn scan_typedef_names(self: *Tr, decls: []const Cursor) void {
+        for (decls) |d| {
+            if (d.kind == K.linkage_spec) {
+                self.scan_typedef_names(children(self.a, self.api, d));
+                continue;
+            }
+            if (d.kind != K.typedef_decl) continue;
+            const u = self.api.get_canonical_type(self.api.get_typedef_decl_underlying_type(d));
+            if (u.kind != T.record and u.kind != T.enum_) continue;
+            const decl = self.api.get_type_declaration(u);
+            if (!self.unnamed(decl)) continue;
+            const k = self.key(decl);
+            if (!self.anon_names.contains(k)) self.anon_names.put(self.a, k, self.spelling(d)).!;
+        }
+    }
+
+    // C 的类型 → basalt 的写法；翻不了给空、why 说原因
+    fn ty(self: *Tr, t: CType, why: *[]const u8) ?[]const u8 {
+        const api = self.api;
+        const a = self.a;
+        switch (t.kind) {
+            T.invalid => {
+                why.* = "unknown type";
+                return null;
+            },
+            T.typedef => {
+                const td = api.get_type_declaration(t);
+                const n = self.spelling(td);
+                if (known_typedef(n)) |k| return k;
+                if (n == "va_list" or n == "__builtin_va_list" or n == "__gnuc_va_list") {
+                    why.* = "va_list can't be passed from basalt";
+                    return null;
+                }
+                if (self.in_module(td)) {
+                    const r = self.typedef_decl(td);
+                    if (r.len != 0) return r;
+                }
+                return self.ty(api.get_typedef_decl_underlying_type(td), why);
+            },
+            T.void_ => return "void",
+            T.bool_ => return "bool",
+            T.char_s, T.char_u, T.uchar => return "u8",
+            T.schar => return "i8",
+            T.float => return "f32",
+            T.double => return "f64",
+            T.ushort, T.uint, T.ulong, T.ulonglong, T.uint128, T.char16, T.char32 => return fmt.alloc_print(a, $"u{api.type_get_size_of(t) * 8}").!,
+            T.short, T.int, T.long, T.longlong, T.int128 => return fmt.alloc_print(a, $"i{api.type_get_size_of(t) * 8}").!,
+            T.wchar => return fmt.alloc_print(a, $"{if (builtin.os == .windows) "u" else "i"}{api.type_get_size_of(t) * 8}").!,
+            T.pointer => {
+                const pe = api.get_pointee_type(t);
+                const cq = if (api.is_const_qualified_type(pe) != 0) "const " else "";
+                const pc = api.get_canonical_type(pe);
+                if (pc.kind == T.void_) return fmt.alloc_print(a, $"?*{cq}anyopaque").!;
+                if (pc.kind == T.char_s or pc.kind == T.char_u or pc.kind == T.schar or pc.kind == T.uchar) {
+                    // const char * 是 C 的字符串（以 0 结尾）；不带 const 的和 signed / unsigned char 的多半是缓冲区
+                    const plain = pc.kind == T.char_s or pc.kind == T.char_u;
+                    return fmt.alloc_print(a, $"{if (plain and cq.len != 0) "?[*:0]" else "?[*]"}{cq}u8").!;
+                }
+                if (pc.kind == T.function_proto) return self.fn_ptr(pc, why);
+                if (pc.kind == T.function_no_proto) {
+                    why.* = "a function pointer without a prototype";
+                    return null;
+                }
+                const e = self.ty(pe, why) orelse return null;
+                return fmt.alloc_print(a, $"?*{cq}{e}").!;
+            },
+            T.constant_array => {
+                const e = self.ty(api.get_array_element_type(t), why) orelse return null;
+                return fmt.alloc_print(a, $"[{api.get_array_size(t)}]{e}").!;
+            },
+            T.incomplete_array => {
+                const e = self.ty(api.get_array_element_type(t), why) orelse return null;
+                return fmt.alloc_print(a, $"?[*]{e}").!;
+            },
+            T.record => return self.record(api.get_type_declaration(t)),
+            T.enum_ => {
+                const ed = api.get_type_declaration(t);
+                if (self.in_module(ed)) {
+                    const n = self.enum_decl(ed, "");
+                    if (n.len != 0) return n;
+                }
+                return self.ty(api.get_enum_decl_integer_type(ed), why);
+            },
+            T.elaborated => return self.ty(api.type_get_named_type(t), why),
+            T.attributed, T.btf_tag_attributed => return self.ty(api.type_get_modified_type(t), why),
+            else => {},
+        }
+        const cn = api.get_canonical_type(t); // 括号、typeof 这类外壳
+        if (cn.kind != t.kind) return self.ty(cn, why);
+        why.* = fmt.alloc_print(a, $"C type '{self.type_spelling(t)}' has no basalt type").!;
+        return null;
+    }
+
+    fn fn_ptr(self: *Tr, fp: CType, why: *[]const u8) ?[]const u8 {
+        const api = self.api;
+        if (api.is_function_type_variadic(fp) != 0) {
+            why.* = "a pointer to a variadic function";
+            return null;
+        }
+        var s: List(u8) = .{};
+        s.append_slice(self.a, "?*fn (").!;
+        const n = api.get_num_arg_types(fp);
+        for (0..non_neg(n)) |i| {
+            const p = self.ty(api.get_arg_type(fp, i as u32), why) orelse return null;
+            if (i != 0) s.append_slice(self.a, ", ").!;
+            s.append_slice(self.a, p).!;
+        }
+        const r = self.ty(api.get_result_type(fp), why) orelse return null;
+        s.append_slice(self.a, fmt.alloc_print(self.a, $") {r}").!).!;
+        return s.to_owned_slice(self.a).!;
+    }
+
+    // 结构体 / 联合：第一次用到时定义，给出它在 basalt 里的名字
+    fn record(self: *Tr, rd0: Cursor) []const u8 {
+        const api = self.api;
+        const a = self.a;
+        const k = self.key(rd0);
+        if (self.records.get(k)) |n| return n;
+        var rd = rd0;
+        const def = api.get_cursor_definition(rd0);
+        const has_def = !self.is_null(def);
+        if (has_def) rd = def;
+        const is_union = rd.kind == K.union_decl;
+        const anonymous = self.unnamed(rd);
+        const cname = if (anonymous) (self.anon_names.get(k) orelse "") else self.spelling(rd);
+        var name: []const u8 = undefined;
+        if (cname.len == 0) {
+            self.anon += 1;
+            name = fmt.alloc_print(a, $"anon_{self.anon}").!;
+        } else {
+            name = self.name_of(cname);
+        }
+        if (!self.claim(name)) { // C 里标签和普通的名字是两个名字空间（struct stat 和 stat()）
+            name = fmt.alloc_print(a, $"{if (is_union) "union_" else "struct_"}{name}").!;
+            while (!self.claim(name)) name = fmt.alloc_print(a, $"{name}_").!;
+        }
+        self.records.put(a, k, name).!; // 先登记：字段里的指针指回它自己
+        if (!has_def) {
+            self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{}};").!); // 只有前置声明：只当指针用
+            return name;
+        }
+        const rt = api.get_cursor_type(rd);
+        const size = api.type_get_size_of(rt) as u64;
+        const align = api.type_get_align_of(rt) as u64;
+        var kids = Kids{ .a };
+        _ = api.type_visit_fields(rt, on_field, &kids as ?*anyopaque);
+        var fields: List(RecField) = .{};
+        defer fields.deinit(a);
+        var why: []const u8 = "";
+        var natural = !is_union;
+        var at: u64 = 0;
+        var max_align: u64 = 1;
+        for (kids.list.items) |f| {
+            var fname = self.spelling(f);
+            if (reserved(fname)) fname = fmt.alloc_print(a, $"{fname}_").!;
+            const ft = if (fname.len == 0) "" else (self.ty(api.get_cursor_type(f), &why) orelse "");
+            fields.push(a, .{ .cur = f, .name = fname, .ty = ft }).!;
+            if (!natural) continue;
+            if (api.cursor_is_bit_field(f) != 0 or ft.len == 0) {
+                natural = false;
+                continue;
+            }
+            const fty = api.get_cursor_type(f);
+            const fa = #max(1, api.type_get_align_of(fty)) as u64;
+            const fs = api.type_get_size_of(fty) as u64;
+            at = round_up(at, fa);
+            if ((at * 8) as i64 != api.cursor_get_offset_of_field(f)) natural = false;
+            at += fs;
+            max_align = #max(max_align, fa);
+        }
+        at = round_up(at, max_align);
+        if (natural and (at != size or max_align != align)) natural = false;
+        if (natural) {
+            var body: List(u8) = .{};
+            defer body.deinit(a);
+            for (fields.items, 0..) |f, i| body.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}").!).!;
+            if (body.items.len != 0) body.push(a, ' ').!;
+            self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}}};").!);
+            return name;
+        }
+        // 布局不自然的（packed、aligned、位域、联合）：大小、对齐都对的一块，字段经 C 包装读写（x() / set_x(v)）：偏移、位域由 clang 算，
+        // 这边不重新推布局；按值进出 C 函数时也经 C 包装（by_value_unsafe）
+        _ = self.blobs.put(a, k).!;
+        const unit = if (align >= 16) "u128" else if (align >= 8) "u64" else if (align >= 4) "u32" else if (align >= 2) "u16" else "u8";
+        const ua: u64 = if (align >= 16) 16 else if (align >= 8) 8 else if (align >= 4) 4 else if (align >= 2) 2 else 1;
+        var body: List(u8) = .{};
+        defer body.deinit(a);
+        body.append_slice(a, fmt.alloc_print(a, $" _opaque: [{size / ua}]{unit},").!).!;
+        // C 包装里的类型照 clang 的拼写（struct geo_tight、typedef 起名的就是名字）；没有名字的写不出来，字段读写不了
+        const ts = self.type_spelling(rt);
+        const ctype = if (ts.index_of("(") == null) ts else if (cname.len != 0) cname else "";
+        var not_reachable: List(u8) = .{};
+        defer not_reachable.deinit(a);
+        var methods: Set([]const u8) = .{};
+        defer methods.deinit(a);
+        for (fields.items) |f| {
+            if (f.name.len == 0) continue; // 匿名的嵌套结构体 / 联合
+            const fty = api.get_cursor_type(f.cur);
+            const arr = api.get_canonical_type(fty).kind == T.constant_array or api.get_canonical_type(fty).kind == T.incomplete_array;
+            const taken = methods.put(a, f.name).! or methods.put(a, fmt.alloc_print(a, $"set_{f.name}").!).!;
+            const fts = self.type_spelling(fty); // 字段声明的类型（位域不能 typeof 成员本身）
+            if (f.ty.len == 0 or ctype.len == 0 or arr or taken or fts.index_of("(unnamed") != null or fts.index_of("(anonymous") != null) {
+                if (not_reachable.items.len != 0) not_reachable.append_slice(a, ", ").!;
+                not_reachable.append_slice(a, f.name).!;
+                continue;
+            }
+            const cfield = self.spelling(f.cur);
+            const stem = if (cname.len != 0) cname else name;
+            const get = fmt.alloc_print(a, $"__bs_get_{stem}_{cfield}").!;
+            const set = fmt.alloc_print(a, $"__bs_set_{stem}_{cfield}").!;
+            const ftc = fmt.alloc_print(a, $"__typeof__({fts})").!;
+            self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {ftc} {get}(const {ctype} *p) {{ return p->{cfield}; }}\n").!).!;
+            body.append_slice(a, fmt.alloc_print(a, $"\n    pub fn {f.name}(self: *const {name}) {f.ty} {{ return {get}(self); }}").!).!;
+            self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {get}(p: *const {name}) {f.ty};\n").!).!;
+            if (api.is_const_qualified_type(fty) != 0) continue;
+            self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) void {set}({ctype} *p, {ftc} v) {{ p->{cfield} = v; }}\n").!).!;
+            body.append_slice(a, fmt.alloc_print(a, $"\n    pub fn set_{f.name}(self: *{name}, v: {f.ty}) void {{ {set}(self, v); }}").!).!;
+            self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {set}(p: *{name}, v: {f.ty}) void;\n").!).!;
+        }
+        const what = if (is_union) "a union" else "its layout isn't the plain C one (packed, aligned or bit fields)";
+        const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}").!;
+        const close = if (body.items[body.items.len - 1] == ',') " };" else "\n};";
+        self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}").!);
+        return name;
+    }
+
+    // typedef：结构体 / 枚举没有自己名字时它们就用这个名字；别的是类型的别名。给出 basalt 里的名字（翻不了给空）
+    fn typedef_decl(self: *Tr, td: Cursor) []const u8 {
+        const api = self.api;
+        const a = self.a;
+        const k = self.key(td);
+        if (self.typedefs.get(k)) |n| return n;
+        self.typedefs.put(a, k, "").!; // 翻的过程中又用到自己：先当翻不了
+        const cn = self.spelling(td);
+        const u = api.get_typedef_decl_underlying_type(td);
+        const ut = api.get_canonical_type(u);
+        const name = self.name_of(cn);
+        if (ut.kind == T.record) { // typedef struct { … } Foo; / typedef struct Foo Foo;
+            const r = self.record(api.get_type_declaration(ut));
+            if (r == name) {
+                self.typedefs.put(a, k, name).!;
+                return name;
+            }
+        }
+        if (ut.kind == T.enum_) {
+            const ed = api.get_type_declaration(ut);
+            if (self.unnamed(ed) and self.in_module(ed)) {
+                const e = self.enum_decl(ed, cn);
+                if (e.len != 0) {
+                    self.typedefs.put(a, k, e).!;
+                    return e;
+                }
+            }
+        }
+        if (ut.kind == T.function_proto or ut.kind == T.function_no_proto) { // typedef int cb(int);：只有指向它的指针有用
+            self.skip(cn, "a function type (its pointers are translated where they're used)");
+            return "";
+        }
+        var why: []const u8 = "";
+        const t = self.ty(u, &why) orelse {
+            self.skip(cn, why);
+            return "";
+        };
+        if (t == name) {
+            self.typedefs.put(a, k, name).!;
+            return name;
+        }
+        if (!self.claim(name)) {
+            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            return "";
+        }
+        self.emit(fmt.alloc_print(a, $"pub const {name} = {t};").!);
+        self.typedefs.put(a, k, name).!;
+        return name;
+    }
+
+    // 枚举：类型是整数的别名，常量是同名的编译期常量；给出类型的名字（匿名的给底下的整数类型）
+    fn enum_decl(self: *Tr, ed0: Cursor, named: []const u8) []const u8 {
+        const api = self.api;
+        const a = self.a;
+        var ed = ed0;
+        const def = api.get_cursor_definition(ed0);
+        if (!self.is_null(def)) ed = def;
+        const k = self.key(ed);
+        if (self.enums.get(k)) |n| return n;
+        var why: []const u8 = "";
+        const it = self.ty(api.get_enum_decl_integer_type(ed), &why) orelse "i32";
+        const cname = if (named.len != 0) named else if (self.unnamed(ed)) "" else self.spelling(ed);
+        var name = it;
+        if (cname.len != 0) {
+            name = self.name_of(cname);
+            if (!self.claim(name)) name = fmt.alloc_print(a, $"enum_{name}").!;
+            _ = self.claim(name);
+            self.emit(fmt.alloc_print(a, $"pub const {name} = {it};").!);
+        }
+        self.enums.put(a, k, name).!;
+        for (children(a, api, ed)) |cc| {
+            if (cc.kind != K.enum_constant_decl) continue;
+            const ccn = self.spelling(cc);
+            const n = self.name_of(ccn);
+            if (!self.claim(n)) {
+                self.skip(ccn, fmt.alloc_print(a, $"the name '{n}' is taken").!);
+                continue;
+            }
+            const v = if (it.starts_with("u")) fmt.alloc_print(a, $"{api.get_enum_constant_decl_unsigned_value(cc)}").! else fmt.alloc_print(a, $"{api.get_enum_constant_decl_value(cc)}").!;
+            self.emit(fmt.alloc_print(a, $"pub const {n}: {name} = {v};").!);
+        }
+        return name;
+    }
+
+    // 按值传时调用约定照我们这边的翻译算会不对的类型：翻成一块的结构体 / 联合，和含着它们的
+    fn by_value_unsafe(self: *Tr, t0: CType) bool {
+        const api = self.api;
+        const t = api.get_canonical_type(t0);
+        if (t.kind == T.constant_array) return self.by_value_unsafe(api.get_array_element_type(t));
+        if (t.kind != T.record) return false;
+        const def = api.get_cursor_definition(api.get_type_declaration(t));
+        if (self.is_null(def)) return false;
+        if (self.blobs.contains(self.key(def))) return true;
+        var kids = Kids{ .a = self.a };
+        _ = api.type_visit_fields(t, on_field, &kids as ?*anyopaque);
+        for (kids.list.items) |f| {
+            if (self.by_value_unsafe(api.get_cursor_type(f))) return true;
+        }
+        return false;
+    }
+
+    // C 包装里的类型：clang 给的拼写放进 __typeof__（函数指针、数组也成立）
+    fn ctype(self: *Tr, t: CType) []const u8 {
+        return fmt.alloc_print(self.a, $"__typeof__({self.type_spelling(t)})").!;
+    }
+
+    fn function(self: *Tr, fd: Cursor) void {
+        const api = self.api;
+        const a = self.a;
+        if (self.seen.put(a, self.key(fd)).!) return;
+        const cname = self.spelling(fd);
+        const def = api.get_cursor_definition(fd);
+        const inline_def = !self.is_null(def) and (api.cursor_is_function_inlined(def) != 0 or api.cursor_get_storage_class(def) == clang.sc_static); // static inline → C 包装
+        if (!inline_def and api.cursor_get_storage_class(fd) == clang.sc_static) {
+            self.skip(cname, "a static function without a body");
+            return;
+        }
+        const ft = api.get_cursor_type(fd);
+        if (ft.kind != T.function_proto) {
+            self.skip(cname, "a function without a prototype");
+            return;
+        }
+        var why: []const u8 = "";
+        const rt = api.get_result_type(ft);
+        const ret = self.ty(rt, &why) orelse {
+            self.skip(cname, why);
+            return;
+        };
+        var ps: List(Param) = .{};
+        defer ps.deinit(a);
+        var pnames: Set([]const u8) = .{};
+        defer pnames.deinit(a);
+        const np = api.get_num_arg_types(ft);
+        for (0..non_neg(np)) |i| {
+            const pt = api.get_arg_type(ft, i as u32);
+            const t = self.ty(pt, &why) orelse {
+                self.skip(cname, why);
+                return;
+            };
+            var pn = if (i < non_neg(api.cursor_get_num_arguments(fd))) self.spelling(api.cursor_get_argument(fd, i as u32)) else "";
+            if (pn.len == 0) pn = fmt.alloc_print(a, $"p{i}").!;
+            if (reserved(pn)) pn = fmt.alloc_print(a, $"{pn}_").!;
+            while (pnames.put(a, pn).!) pn = fmt.alloc_print(a, $"{pn}_").!;
+            ps.push(a, .{ .name = pn, .ty = t, .by_ptr = self.by_value_unsafe(pt), .cty = pt }).!;
+        }
+        const ret_by_ptr = self.by_value_unsafe(rt);
+        var by_ptr = ret_by_ptr;
+        for (ps.items) |p| by_ptr = by_ptr or p.by_ptr;
+        const variadic = api.is_function_type_variadic(ft) != 0;
+        if ((inline_def or by_ptr) and variadic) {
+            self.skip(cname, if (inline_def) "a variadic inline function" else "a variadic function passing a packed / aligned struct by value");
+            return;
+        }
+        const name = self.name_of(cname);
+        if (!self.claim(name)) {
+            self.skip(cname, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            return;
+        }
+        if (!inline_def and !by_ptr) { // 直接调
+            var params: List(u8) = .{};
+            defer params.deinit(a);
+            for (ps.items, 0..) |p, i| params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!;
+            if (variadic) params.append_slice(a, if (ps.items.len == 0) "..." else ", ...").!;
+            const attr = if (cname != name) fmt.alloc_print(a, $"@link_name(\"{cname}\") ").! else "";
+            self.emit(fmt.alloc_print(a, $"{attr}pub extern fn {name}({params.items}) {ret};").!);
+            return;
+        }
+        // C 包装（weak：两个包读同一个头文件时各有一份，链接时留一份）：static inline 的给它一个外部的名字（__bs_w_）；
+        // 按值传布局不自然的结构体的，包装按指针收、由 clang 照真的声明按值转交（__bs_v_），basalt 这边再包一层按值的签名
+        const sym = fmt.alloc_print(a, $"{if (by_ptr) "__bs_v_" else "__bs_w_"}{cname}").!;
+        var cparams: List(u8) = .{};
+        defer cparams.deinit(a);
+        var cargs: List(u8) = .{};
+        defer cargs.deinit(a);
+        var xparams: List(u8) = .{};
+        defer xparams.deinit(a);
+        var xargs: List(u8) = .{};
+        defer xargs.deinit(a);
+        var pre: List(u8) = .{};
+        defer pre.deinit(a);
+        if (ret_by_ptr) {
+            cparams.append_slice(a, fmt.alloc_print(a, $"{self.ctype(api.get_unqualified_type(rt))} *out").!).!;
+            xparams.append_slice(a, fmt.alloc_print(a, $"out: *{ret}").!).!;
+            xargs.append_slice(a, "&out").!;
+        }
+        for (ps.items, 0..) |p, i| {
+            const sep = if (cparams.items.len == 0) "" else ", ";
+            const xsep = if (xparams.items.len == 0) "" else ", ";
+            if (i != 0) cargs.append_slice(a, ", ").!;
+            if (p.by_ptr) {
+                cparams.append_slice(a, fmt.alloc_print(a, $"{sep}const {self.ctype(api.get_unqualified_type(p.cty))} *a{i}").!).!;
+                cargs.append_slice(a, fmt.alloc_print(a, $"*a{i}").!).!;
+                xparams.append_slice(a, fmt.alloc_print(a, $"{xsep}{p.name}: *const {p.ty}").!).!;
+                pre.append_slice(a, fmt.alloc_print(a, $" var v{i} = {p.name};").!).!;
+                xargs.append_slice(a, fmt.alloc_print(a, $"{xsep}&v{i}").!).!;
+            } else {
+                cparams.append_slice(a, fmt.alloc_print(a, $"{sep}{self.ctype(p.cty)} a{i}").!).!;
+                cargs.append_slice(a, fmt.alloc_print(a, $"a{i}").!).!;
+                xparams.append_slice(a, fmt.alloc_print(a, $"{xsep}{p.name}: {p.ty}").!).!;
+                xargs.append_slice(a, fmt.alloc_print(a, $"{xsep}{p.name}").!).!;
+            }
+        }
+        const void_ret = api.get_canonical_type(rt).kind == T.void_;
+        const call = fmt.alloc_print(a, $"{cname}({cargs.items})").!;
+        const cbody = if (ret_by_ptr) fmt.alloc_print(a, $"*out = {call};").! else fmt.alloc_print(a, $"{if (void_ret) "" else "return "}{call};").!;
+        const cps = if (cparams.items.len == 0) "void" else cparams.items;
+        const crt = if (ret_by_ptr) fmt.alloc_print(a, $"void {sym}({cps})").! else fmt.alloc_print(a, $"{self.ctype(rt)} {sym}({cps})").!;
+        self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {crt} {{ {cbody} }}\n").!).!;
+        if (!by_ptr) { // static inline：包装的签名和原来的一样
+            self.emit(fmt.alloc_print(a, $"@link_name(\"{sym}\") pub extern fn {name}({xparams.items}) {ret};").!);
+            return;
+        }
+        self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {sym}({xparams.items}) {if (ret_by_ptr) "void" else ret};\n").!).!;
+        var params: List(u8) = .{};
+        defer params.deinit(a);
+        for (ps.items, 0..) |p, i| params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!;
+        const body = if (ret_by_ptr)
+            fmt.alloc_print(a, $"{pre.items} var out: {ret} = undefined; {sym}({xargs.items}); return out;").!
+        else
+            fmt.alloc_print(a, $"{pre.items} {if (void_ret) "" else "return "}{sym}({xargs.items});").!;
+        self.emit(fmt.alloc_print(a, $"pub fn {name}({params.items}) {ret} {{{body} }}").!);
+    }
+
+    fn variable(self: *Tr, vd: Cursor) void {
+        const api = self.api;
+        const a = self.a;
+        if (self.seen.put(a, self.key(vd)).!) return;
+        const cn = self.spelling(vd);
+        if (api.get_cursor_tls_kind(vd) != clang.tls_none) {
+            self.skip(cn, "a thread-local variable");
+            return;
+        }
+        if (api.cursor_get_storage_class(vd) == clang.sc_static) {
+            self.skip(cn, "a static variable (each C file has its own)");
+            return;
+        }
+        var why: []const u8 = "";
+        const t = self.ty(api.get_cursor_type(vd), &why) orelse {
+            self.skip(cn, why);
+            return;
+        };
+        const name = self.name_of(cn);
+        if (!self.claim(name)) {
+            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            return;
+        }
+        const attr = if (cn != name) fmt.alloc_print(a, $"@link_name(\"{cn}\") ").! else "";
+        self.emit(fmt.alloc_print(a, $"{attr}pub extern var {name}: {t};").!);
+    }
+
+    pub fn top(self: *Tr, d: Cursor) void {
+        if (d.kind == K.linkage_spec) { // extern "C" { … }
+            for (children(self.a, self.api, d)) |x| self.top(x);
+            return;
+        }
+        if (!self.in_module(d)) return;
+        const anonymous = self.unnamed(d);
+        switch (d.kind) {
+            K.function_decl => self.function(d),
+            K.var_decl => self.variable(d),
+            K.typedef_decl => _ = self.typedef_decl(d),
+            K.struct_decl, K.union_decl => if (!anonymous) {
+                _ = self.record(d);
+            },
+            K.enum_decl => if (!(anonymous and self.anon_names.contains(self.key(d)))) { // typedef enum { … } X; 留给 typedef，类型用它的名字
+                _ = self.enum_decl(d, "");
+            },
+            else => {},
+        }
+    }
+
+    // 初值是一个字符串字面量（外面可能套着括号、隐式转换）时它的内容
+    fn string_in(self: *Tr, cur: Cursor) ?[]const u8 {
+        for (children(self.a, self.api, cur)) |k| {
+            if (k.kind == K.string_literal) return c_string(self.a, self.spelling(k)); // libclang 不单独求字面量的值：照它的源码解
+            if (self.string_in(k)) |s| return s;
+        }
+        return null;
+    }
+
+    // 第二趟的 __bs_m_X：算得出的成了常量
+    pub fn macros(self: *Tr, decls: []const Cursor) void {
+        const api = self.api;
+        const a = self.a;
+        for (decls) |vd| {
+            if (vd.kind != K.var_decl) continue;
+            const vn = self.spelling(vd);
+            if (!vn.starts_with("__bs_m_")) continue;
+            const cn = vn[7..];
+            const name = self.name_of(cn);
+            if (self.used.contains(name)) continue; // 和翻过的声明同名（#define open sqlite3_open 这类别名）
+            if (api.is_invalid_declaration(vd) != 0) {
+                self.skip(cn, "a macro that isn't a constant");
+                continue;
+            }
+            var line: ?[]const u8 = null;
+            const r = api.cursor_evaluate(vd);
+            defer if (r != null) api.eval_result_dispose(r);
+            if (self.string_in(vd)) |str| { // 字符串：__auto_type 让它退化成了指针，整个变量求不出来，看初值里的字面量
+                if (string_lit(a, str)) |lit| line = fmt.alloc_print(a, $"pub const {name} = {lit};").!;
+            } else if (r != null) {
+                const kind = api.eval_result_get_kind(r);
+                var why: []const u8 = "";
+                const t = self.ty(api.get_cursor_type(vd), &why);
+                if (kind == clang.eval_int and t != null and t.? != "bool") {
+                    const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(a, $"{api.eval_result_get_as_unsigned(r)}").! else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}").!;
+                    line = fmt.alloc_print(a, $"pub const {name}: {t.?} = {v};").!;
+                } else if (kind == clang.eval_float and t != null and (t.? == "f32" or t.? == "f64")) {
+                    const f = api.eval_result_get_as_double(r);
+                    if (f == f and f - f == 0) { // 不是 nan / inf
+                        var lit = fmt.alloc_print(a, $"{f}").!;
+                        if (lit.index_of(".") == null and lit.index_of("e") == null) lit = fmt.alloc_print(a, $"{lit}.0").!;
+                        line = fmt.alloc_print(a, $"pub const {name}: {t.?} = {lit};").!;
+                    }
+                }
+            }
+            const l = line orelse {
+                self.skip(cn, "a macro that isn't a number or a string");
+                continue;
+            };
+            _ = self.claim(name);
+            self.emit(l);
+        }
+    }
+};
+
+// 非负的 i32 → usize（libclang 的个数出错时是 -1）
+fn non_neg(n: i32) usize {
+    return if (n < 0) 0 else n as usize;
+}
+
+import std.core.io;
+import std.core.testing;
+import ..codegen.toolchain;
+import ..codegen.target;
+
+test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = toolchain.compiler_dir(a) orelse return; // 不经 basalt 跑时没有
+    const tc = toolchain.find(a, dir) orelse return error.not_found;
+    var cl = clang.Clang.open(a, tc.root) orelse return error.not_found;
+    defer cl.deinit();
+    const root = load_root(tc.runtime);
+    const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;
+    const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
+    const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(target.triple), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
+    if (r.failure) |f| io.eprintln(f);
+    try #expect(r.failure == null);
+    const want = [_][]const u8{
+        "pub const vec = struct { x: f64, y: f64 };",
+        "pub const color = u32;",
+        "pub const GREEN: color = 5;",
+        "pub const BLUE: color = 6;",
+        "pub const world = struct {};",
+        "pub const tight = struct { _opaque: [5]u8,",
+        "    pub fn set_i(self: *tight, v: i32) void { __bs_set_geo_tight_i(self, v); }",
+        "pub const flags = struct { _opaque: [2]u32,",
+        "pub const num = struct { _opaque: [1]u32,",
+        "@link_name(\"geo_flags_sum\") pub extern fn flags_sum(f: ?*const flags) i32;",
+        "pub const cb = ?*fn (i32) i32;",
+        "pub const vmap = ?*fn (vec) vec;",
+        "@link_name(\"geo_counter\") pub extern var counter: i32;",
+        "@link_name(\"geo_len\") pub extern fn len(s: ?[*:0]const u8) usize;",
+        "@link_name(\"geo_world_new\") pub extern fn world_new() ?*world;",
+        "@link_name(\"geo_sum\") pub extern fn sum(n: i32, ...) i32;",
+        "pub fn tight_size(t: tight) i32 { var v0 = t; return __bs_v_geo_tight_size(&v0); }",
+        "@link_name(\"geo_negator\") pub extern fn negator() vmap;",
+        "@link_name(\"__bs_w_geo_twice\") pub extern fn twice(x: i32) i32;",
+        "extern fn __bs_v_geo_tight_size(t: *const tight) i32;",
+        "pub const NAME = \"geo\";",
+        "pub const SCALE: f64 = 2.5;",
+        "pub const VERSION: i32 = 3;",
+    };
+    var missing: u32 = 0;
+    for (want) |w| {
+        if (r.source.index_of(w) == null) {
+            io.eprintln($"missing: {w}");
+            missing += 1;
+        }
+    }
+    if (missing != 0) io.eprintln(r.source);
+    try #expect(missing == 0);
+    try #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null);
+    try #expect(r.headers_read.len != 0);
+}
+
+// runtime/ 的上一层是仓库（工具链给的路径规整过，分隔符是 /）
+fn load_root(runtime: []const u8) []const u8 {
+    var i = runtime.len - 1;
+    while (i > 0 and runtime[i] != '/') i -= 1;
+    return runtime[0 .. i + 1];
+}

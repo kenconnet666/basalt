@@ -6,7 +6,7 @@
 
 和 C++ 版不同的（自己定的，记在 plan.md）：
 - 文件的键是绝对路径去掉 . 和 ..（C++ 先用 real_path：顺着链接、取磁盘上的大小写；std 还没有 real_path，同一个文件经链接进来会读两次）；
-- 不下载外部包（仓库里没有的报 B002：先用工具链的 basalt 编一次）；C 头文件模块要工具链，这里同 C++ 不带工具链时报 C001；
+- 不下载外部包（仓库里没有的报 B002：先用工具链的 basalt 编一次）；C 头文件模块要调用方给 libclang（c_reader，驱动给），没给时同 C++ 不带工具链时报 C001；
 - package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置），说法同 C++。
 测试构建的“读进根包的全部文件”（目录当入口）还没做。
 
@@ -25,6 +25,8 @@ import std.core.collections.{List, HashMap};
 import .syntax.lexer.{Diags};
 import .syntax.ast;
 import .syntax.parser;
+import .cinterop.clang;
+import .cinterop.cimport;
 
 pub const no_unit: u32 = ~(0 as u32);
 
@@ -42,8 +44,51 @@ pub const Dep = struct {
     index: u32,
 };
 
+// 包里起了名字的 C 头文件模块（"c": { "modules": { 名字: { "headers", "strip_prefix", "defines", "link" } } }）
 pub const CModule = struct {
     name: []const u8,
+    headers: [][]const u8 = &.{},
+    strip_prefix: [][]const u8 = &.{},
+    link: [][]const u8 = &.{},
+    defines: [][]const u8 = &.{}, // NAME=value
+};
+
+// 包的 "c"：sources / include / lib_dirs 是规整过的绝对路径（相对包的目录）
+pub const CConfig = struct {
+    sources: [][]const u8 = &.{},
+    include: [][]const u8 = &.{},
+    libs: [][]const u8 = &.{},
+    lib_dirs: [][]const u8 = &.{},
+    defines: [][]const u8 = &.{},
+};
+
+// 读 C 头文件要的（驱动给：工具链、目标）。libclang 第一次用到时才载（几十 MB，不读 C 头文件的程序不付这个代价）
+pub const CReader = struct {
+    root: []const u8, // 工具链的目录（libclang 在它下面）
+    clang_exe: []const u8,
+    triple: []const u8,
+    lib: ?clang.Clang = null,
+    tried: bool = false,
+
+    pub fn api(self: *CReader, a: mem.Allocator) ?*const clang.Api {
+        if (!self.tried) {
+            self.tried = true;
+            self.lib = clang.Clang.open(a, self.root);
+        }
+        if (self.lib) |*l| return &l.api;
+        return null;
+    }
+
+    pub fn deinit(self: *CReader) void {
+        if (self.lib) |*l| l.deinit();
+    }
+};
+
+// C 头文件模块的 static inline / 字段读写的 C 包装：和包里的 C 源文件一起编
+pub const CWrap = struct {
+    name: []const u8,
+    text: []const u8, // 先 #include 模块的头文件
+    flags: [][]const u8,
 };
 
 pub const Package = struct {
@@ -55,6 +100,7 @@ pub const Package = struct {
     source: []const u8 = "", // 来源：下载的是 url，本地的是目录
     deps: List(Dep) = .{},
     c_modules: List(CModule) = .{},
+    c: CConfig = .{},
     hooks: bool = false, // "c": { "hooks": true }
     state: u8 = 0, // 读依赖图时用：1 在读、2 读完
     // "warnings"：每种警告的级别（下标同检查器的 warning_kinds）：0 照常、1 当错误、2 不报（build.md 第 4.5 节）
@@ -83,6 +129,7 @@ pub const Unit = struct {
     module: ast.Module,
     text: []const u8,
     is_index: bool = false,
+    is_c: bool = false, // C 头文件翻出来的（名字照 C 的，不查命名的约定）
     lazy: bool = false, // 依赖包的
     imports: List(ImportEntry) = .{},
     siblings: List(u32) = .{},
@@ -124,7 +171,7 @@ fn parent(p: []const u8) []const u8 {
     return p[0..e];
 }
 
-fn filename(p: []const u8) []const u8 {
+pub fn filename(p: []const u8) []const u8 {
     var i = p.len;
     while (i > 0 and !is_sep(p[i - 1])) i -= 1;
     return p[i..];
@@ -351,6 +398,12 @@ pub const Program = struct {
     diags: List(Diag) = .{},
     std_package: i32 = -1,
     hooks: bool = false,
+    // 装之前由调用方设
+    tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
+    test_runner: bool = false, // 再读 std 的测试运行器 std.core.diag.runner（导出 bs_test_main）
+    c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
+    c_wraps: List(CWrap) = .{},
+    c_units: List(u32) = .{}, // C 头文件翻出来的模块
     // 装的时候用的
     entry_dir: []const u8 = "",
     disk: List([]const u8) = .{}, // 每个模块的路径（照入口的写法拼的）
@@ -540,13 +593,20 @@ pub const Program = struct {
         }
     }
 
-    // "c"：这里只要 hooks 和 modules 的名字（读 C 头文件要工具链，见文件开头）
+    // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "modules": { … } }
     fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
         const a = self.al();
         if (!(c == .object)) {
             self.err("B001", shown, 0, 0, "\"c\" must be an object");
             return;
         }
+        const dir = self.packages.items[id].dir;
+        var cc = &self.packages.items[id].c;
+        cc.sources = self.c_strings(shown, c, "sources", dir);
+        cc.include = self.c_strings(shown, c, "include", dir);
+        cc.libs = self.c_strings(shown, c, "libs", "");
+        cc.lib_dirs = self.c_strings(shown, c, "lib_dirs", dir);
+        cc.defines = self.c_defines(shown, c);
         if (c.get("hooks")) |h| {
             if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false") else self.packages.items[id].hooks = h.boolean;
         }
@@ -560,8 +620,55 @@ pub const Program = struct {
                 self.err("B001", shown, 0, 0, "a C module is \"name\": { \"headers\": […] } with a name usable in code");
                 continue;
             }
-            self.packages.items[id].c_modules.push(a, .{ .name = m.key }).!;
+            self.packages.items[id].c_modules.push(a, .{
+                .name = m.key,
+                .headers = self.c_strings(shown, m.value, "headers", ""),
+                .strip_prefix = self.c_strings(shown, m.value, "strip_prefix", ""),
+                .link = self.c_strings(shown, m.value, "link", ""),
+                .defines = self.c_defines(shown, m.value),
+            }).!;
         }
+    }
+
+    // "c" 里的一串字符串；dir 不空时是相对它的路径（规整成键）
+    fn c_strings(self: *Program, shown: []const u8, obj: json.Value, k: []const u8, dir: []const u8) [][]const u8 {
+        const a = self.al();
+        const v = obj.get(k) orelse return &.{};
+        var out: List([]const u8) = .{};
+        if (!(v == .array)) {
+            self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings").!);
+            return &.{};
+        }
+        for (v.array) |x| {
+            if (!(x == .string)) {
+                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings").!);
+                continue;
+            }
+            out.push(a, if (dir.len != 0) file_key(a, path_join(a, dir, x.string)) else x.string).!;
+        }
+        return out.to_owned_slice(a).!;
+    }
+
+    // "defines": { "NAME": "value" | 数 | true / false } → NAME=value
+    fn c_defines(self: *Program, shown: []const u8, obj: json.Value) [][]const u8 {
+        const a = self.al();
+        const d = obj.get("defines") orelse return &.{};
+        if (!(d == .object)) {
+            self.err("B001", shown, 0, 0, "\"defines\" must be an object: { \"NAME\": \"value\" }");
+            return &.{};
+        }
+        var out: List([]const u8) = .{};
+        for (d.object) |e| {
+            const val = switch (e.value) {
+                .string => |x| x,
+                .boolean => |x| if (x) "1" else "0",
+                .integer => |x| fmt.alloc_print(a, $"{x}").!,
+                .float => |x| fmt.alloc_print(a, $"{x}").!,
+                else => "",
+            };
+            out.push(a, fmt.alloc_print(a, $"{e.key}={val}").!).!;
+        }
+        return out.to_owned_slice(a).!;
     }
 
     // 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（可以再带 "dir"）
@@ -623,6 +730,28 @@ pub const Program = struct {
         return k;
     }
 
+    // 包里的全部 .bsl（按路径排；不进别的包、. 开头的目录、basalt-out）
+    fn package_files(self: *Program, dir: []const u8) [][]const u8 {
+        const a = self.al();
+        var out: List([]const u8) = .{};
+        var todo: List([]const u8) = .{};
+        defer todo.deinit(a);
+        todo.push(a, dir).!;
+        while (todo.pop()) |d| {
+            const entries = io.blocking().read_dir(a, d) catch continue;
+            for (entries) |e| {
+                const p = path_join(a, d, e.name);
+                if (e.is_dir) {
+                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !is_file(path_join(a, p, "package.jsonc"))) todo.push(a, p).!;
+                } else if (e.name.ends_with(".bsl")) {
+                    out.push(a, p).!;
+                }
+            }
+        }
+        std_sort(a, out.items);
+        return out.to_owned_slice(a).!;
+    }
+
     fn list_dir(self: *Program, dir: []const u8) *Dir {
         if (self.dirs.get(dir)) |d| return d;
         const a = self.al();
@@ -645,6 +774,9 @@ pub const Program = struct {
     fn run(self: *Program, input: []const u8) bool {
         const a = self.al();
         if (self.module(input, .{}, 0, true) == no_unit) return false;
+        if (self.tests and !self.packages.items[0].implicit) {
+            for (self.package_files(self.packages.items[0].dir)) |f| _ = self.module(f, .{}, 0, false);
+        }
         // 有包写了 "c": { "hooks": true }：把 std.core.hooks 读进来
         if (self.std_package >= 0) {
             var any = false;
@@ -652,6 +784,13 @@ pub const Program = struct {
             if (any) {
                 const sp = &self.packages.items[self.std_package as usize];
                 self.hooks = self.module(path_join(a, path_join(a, sp.source, "hooks"), "index.bsl"), .{}, self.std_package as u32, false) != no_unit;
+            }
+        }
+        if (self.test_runner and self.std_package >= 0) {
+            const sp = &self.packages.items[self.std_package as usize];
+            if (self.module(path_join(a, path_join(a, sp.source, "diag"), "runner.bsl"), .{}, self.std_package as u32, false) == no_unit) {
+                self.failure = "can't read std's test runner (std.core.diag.runner)";
+                return false;
             }
         }
         // 一层层往下读：units 会变长，按下标走
@@ -736,10 +875,48 @@ pub const Program = struct {
         return id;
     }
 
-    // 包里起了名字的 C 头文件模块：要工具链（这里没有，同 C++ 不带工具链时）
-    fn c_module(self: *Program, span: Span) u32 {
-        self.err_at("C001", span, "reading C headers needs the toolchain (this command doesn't set it up)");
-        return no_unit;
+    // 包里起了名字的 C 头文件模块：头文件翻成 basalt 源码（cinterop/cimport.bsl），当一个模块读进来（同一个只翻一次）；
+    // static inline 的包装记进 c_wraps（生成时和包里的 C 源文件一起编）
+    fn c_module(self: *Program, pkg: u32, m: CModule, span: Span) u32 {
+        const a = self.al();
+        const pk = self.packages.items[pkg];
+        const key = fmt.alloc_print(a, $"<c>{pk.dir}/{m.name}").!;
+        if (self.by_key.get(key)) |u| return u;
+        const r = self.c_reader orelse {
+            self.err_at("C001", span, "reading C headers needs the toolchain (this command doesn't set it up)");
+            return no_unit;
+        };
+        const lib_api = r.api(a) orelse {
+            self.err_at("C001", span, "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)");
+            return no_unit;
+        };
+        var flags: List([]const u8) = .{};
+        flags.push(a, fmt.alloc_print(a, $"-I{pk.dir}").!).!;
+        for (pk.c.include) |x| flags.push(a, fmt.alloc_print(a, $"-I{x}").!).!;
+        for (pk.c.defines) |x| flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!;
+        for (m.defines) |x| flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!;
+        const ci = cimport.import_module(a, lib_api, .{ .clang_exe = r.clang_exe, .triple = r.triple, .headers = m.headers, .flags = flags.items, .strip_prefix = m.strip_prefix });
+        if (ci.failure) |why| {
+            self.err_at("C001", span, fmt.alloc_print(a, $"reading the headers of C module '{m.name}' failed:\n{why}").!);
+            return no_unit;
+        }
+        const id = self.units.items.len as u32;
+        self.by_key.put(a, key, id).!;
+        var diags = Diags{ .a };
+        defer diags.deinit();
+        const shown = fmt.alloc_print(a, $"<c:{m.name}>").!;
+        const parsed = parser.parse(a, ci.source, &diags);
+        for (diags.list.items) |d| self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message).!);
+        self.units.push(a, .{ .path = shown, .key, .prefix = fmt.alloc_print(a, $"{pk.prefix}.c.{m.name}").!, .package = pkg, .module = parsed, .text = ci.source, .lazy = pkg != 0, .is_c = true }).!;
+        self.disk.push(a, "").!;
+        self.c_units.push(a, id).!;
+        if (ci.wrappers.len != 0) {
+            var text: List(u8) = .{};
+            for (m.headers) |h| text.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!;
+            text.append_slice(a, ci.wrappers).!;
+            self.c_wraps.push(a, .{ .name = m.name, .text = text.to_owned_slice(a).!, .flags = flags.to_owned_slice(a).! }).!;
+        }
+        return id;
     }
 
     // 包里的模块：同文件夹的别的 .bsl（按名字排）、这个文件夹往上到包根各层的 index.bsl（近的先）
@@ -828,7 +1005,7 @@ pub const Program = struct {
                 if (imp.path.len > 1) {
                     self.err_at("S004", span, fmt.alloc_print(a, $"a C module is imported whole: 'import {head};'").!);
                 } else {
-                    t.unit = self.c_module(span);
+                    t.unit = self.c_module(pkg, cm, span);
                 }
                 return t;
             }
