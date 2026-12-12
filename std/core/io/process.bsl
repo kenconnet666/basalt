@@ -122,30 +122,31 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
     defer watch.deinit();
     var timed_out = false;
+    // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
+    // a 可以是 Arena 这类不能几个线程同时用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 被 stderr 盖掉）
+    const scratch = mem.gpa();
     var err_buf: List(u8) = .{};
+    defer err_buf.deinit(scratch);
     var err_failed = false;
     var g = Group.init(io, a);
     if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
     var out_buf: List(u8) = .{};
+    defer out_buf.deinit(scratch);
     var out_failed = false;
-    g.spawn(drain, .{ io, a, child.stderr.?, &err_buf, &err_failed }) catch {
-        drain(io, a, child.stderr.?, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
+    g.spawn(drain, .{ io, scratch, child.stderr.?, &err_buf, &err_failed }) catch {
+        drain(io, scratch, child.stderr.?, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
     };
-    drain(io, a, child.stdout.?, &out_buf, &out_failed);
+    drain(io, scratch, child.stdout.?, &out_buf, &out_failed);
     g.wait();
     io.close(child.stdout.?);
     io.close(child.stderr.?);
     child.stdout = null;
     child.stderr = null;
     const code = child.wait(io);
-    if (out_failed or err_failed) {
-        out_buf.deinit(a);
-        err_buf.deinit(a);
-        return error.out_of_memory;
-    }
-    const out = out_buf.to_owned_slice(a) catch return error.out_of_memory;
+    if (out_failed or err_failed) return error.out_of_memory;
+    const out = mem.dupe(a, u8, out_buf.items) catch return error.out_of_memory;
     errdefer mem.free(a, out);
-    const err = err_buf.to_owned_slice(a) catch return error.out_of_memory;
+    const err = mem.dupe(a, u8, err_buf.items) catch return error.out_of_memory;
     return .{ .stdout = out, .stderr = err, .code, .timed_out };
 }
 

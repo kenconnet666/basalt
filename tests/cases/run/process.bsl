@@ -86,6 +86,27 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     defer other.deinit(a);
     try #expect(trim(other.stdout) == "named");
 
+    // 两个管道同时灌满（读 stderr 的在另一个线程上），收的分配器是 Arena（不能几个线程同时用）：两边各是各的，不串。
+    // 撞上要两个线程恰好同时要内存，这里不一定每次都撞得上（run_with 修之前用例的流水线偶尔撞上过）
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var flood = shell("for /L %i in (1,1,3000) do @(echo out%i& echo err%i 1>&2)", "i=0; while [ $i -lt 3000 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done");
+    var both = try io.process.run(fs, arena.allocator(), .{ .argv = &flood });
+    defer both.deinit(arena.allocator());
+    var outs: usize = 0;
+    var lines = both.stdout.lines();
+    while (lines.next()) |ln| {
+        try #expect(trim(ln).starts_with("out"));
+        outs += 1;
+    }
+    var errs: usize = 0;
+    lines = both.stderr.lines();
+    while (lines.next()) |ln| {
+        try #expect(trim(ln).starts_with("err"));
+        errs += 1;
+    }
+    try #expect(outs == 3000 and errs == 3000);
+
     // set_env：子进程继承；try_wait 不等（跑完以前是 null）
     try io.process.set_env("BASALT_PROCESS_CASE", "from parent");
     defer io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
