@@ -147,6 +147,12 @@ const Explain kExplains[] = {
              "offer a variant without the resource (Mutex.lock_raw with unlock).\n\n"
              "    var f = try fs.open(p);\n"
              "    defer f.deinit();\n"},
+    {"S032", "Error: a loop marked '@vectorize(.require)' wasn't vectorized when compiling with --release (only release builds vectorize, so\n"
+             "debug builds don't check). The message lists LLVM's reasons; the usual fixes:\n\n"
+             "    a float sum needs reassociation:     @float_mode(.fast) on the loop\n"
+             "    the iterations might overlap:        @vectorize(.independent) if you know they don't\n"
+             "    an unknown trip count / a call:      loop over a slice with a known length, inline the call\n\n"
+             "basalt build --release --remarks prints every vectorization decision.\n"},
     {"S114", "Warning (kind 'style'): this isn't the usual way to write it (syntax.md section 24 lists one way per idea).\n"
              "The fix writes it the usual way ('basalt fix' applies them all):\n\n"
              "    .{ .x = x }            ->  .{ .x }\n"

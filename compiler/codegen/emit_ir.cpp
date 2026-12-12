@@ -1861,6 +1861,14 @@ private:
         }
         case hir::SK::while_: {
             auto *w = cast<hir::WhileStmt>(s);
+            // @float_mode 写在循环上：只管这个循环里的浮点运算（出来以后照函数的）
+            llvm::FastMathFlags outer_fmf = b_.getFastMathFlags();
+            if (w->float_mode) b_.setFastMathFlags(w->float_mode == 1 ? llvm::FastMathFlags::getFast() : llvm::FastMathFlags());
+            // @vectorize(.independent)：循环里新生成的块里读写内存的指令都标上这个访问组（生成完再标）
+            llvm::MDNode *group = w->independent ? llvm::MDNode::getDistinct(ctx_, {}) : nullptr;
+            std::set<llvm::BasicBlock *> before;
+            if (group)
+                for (llvm::BasicBlock &bb : *b_.GetInsertBlock()->getParent()) before.insert(&bb);
             llvm::BasicBlock *cond = new_block(w->once ? "block" : "while.cond"), *body = new_block("while.body"),
                              *cont = w->cont ? new_block("while.cont") : cond, *end = new_block("while.end");
             b_.CreateBr(cond);
@@ -1875,7 +1883,7 @@ private:
             loops_.push_back({w, end, w->once ? end : cont, scopes_.size()});
             cov_count(w->body, w->body->span);
             stmt_scoped(w->body);
-            llvm::MDNode *md = loop_md(w);
+            llvm::MDNode *md = loop_md(w, group);
             if (!terminated()) {
                 auto *br = b_.CreateBr(w->once ? end : cont);
                 if (md && !w->cont && !w->once) br->setMetadata(llvm::LLVMContext::MD_loop, md); // 回到开头的那条边
@@ -1891,6 +1899,12 @@ private:
                 }
             }
             loops_.pop_back();
+            if (group) // 这个循环生成的块（end 以外新加的）里读写内存的指令：标上访问组，llvm.loop.parallel_accesses 指着它
+                for (llvm::BasicBlock &bb : *end->getParent())
+                    if (&bb != end && !before.count(&bb))
+                        for (llvm::Instruction &in : bb)
+                            if (in.mayReadOrWriteMemory()) in.setMetadata(llvm::LLVMContext::MD_access_group, group);
+            b_.setFastMathFlags(outer_fmf);
             b_.SetInsertPoint(end);
             break;
         }
@@ -2190,8 +2204,8 @@ private:
         }
     }
 
-    // 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空
-    llvm::MDNode *loop_md(const hir::WhileStmt *w) {
+    // 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空。group：@vectorize(.independent) 的访问组
+    llvm::MDNode *loop_md(const hir::WhileStmt *w, llvm::MDNode *group) {
         if (w->unroll == 0 && w->vectorize < 0) return nullptr;
         auto str = [&](const char *s) { return (llvm::Metadata *)llvm::MDString::get(ctx_, s); };
         auto num = [&](llvm::Constant *c) { return (llvm::Metadata *)llvm::ConstantAsMetadata::get(c); };
@@ -2206,6 +2220,7 @@ private:
             ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.vectorize.enable"), num(b_.getTrue())}));
             if (w->vector_width) ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.vectorize.width"), num(b_.getInt32(w->vector_width))}));
         }
+        if (group) ops.push_back(llvm::MDNode::get(ctx_, {str("llvm.loop.parallel_accesses"), group}));
         llvm::MDNode *md = llvm::MDNode::getDistinct(ctx_, ops);
         md->replaceOperandWith(0, md);
         return md;
@@ -2292,8 +2307,9 @@ private:
             // 切片 debug 档查长度够不够；按分量的对齐读写（不要求按向量对齐），_aligned 的按向量的大小取 2 的幂（debug 档查地址）
             bool load = x->op == hir::Intr::vec_load;
             auto *vt = cast<VectorType>(load ? x->type : x->args[1]->type);
-            size_t at = load ? 1 : 2; // aligned 在这里，后面可能跟着矩阵的 stride
-            bool aligned = !cast<hir::IntConst>(x->args[at])->value.isZero();
+            size_t at = load ? 1 : 2; // aligned 在这里（第 1 位是 .nontemporal），后面可能跟着矩阵的 stride
+            u64 flags = cast<hir::IntConst>(x->args[at])->value.getZExtValue();
+            bool aligned = flags & 1, nontemporal = flags & 2;
             llvm::Value *p = v[0].a;
             if (x->args.size() > at + 1) return strided(x, vt, v, v[at + 1].a, load, aligned);
             if (isa<SliceType>(x->args[0]->type) && checks())
@@ -2305,6 +2321,9 @@ private:
             }
             if (load) return {load_vector(p, vt, al)};
             store_vector(p, vt, v[1].a, al);
+            if (nontemporal)
+                if (auto *st = dyn_cast<llvm::StoreInst>(&b_.GetInsertBlock()->back()))
+                    st->setMetadata(llvm::LLVMContext::MD_nontemporal, llvm::MDNode::get(ctx_, {llvm::ConstantAsMetadata::get(b_.getInt32(1))}));
             return {};
         }
         case hir::Intr::masked_load: case hir::Intr::masked_store: case hir::Intr::gather: case hir::Intr::scatter: {
@@ -2558,6 +2577,15 @@ private:
             if (checks()) require(v[0].a, [&] { panic("an '#assume' doesn't hold", x->span); });
             b_.CreateAssumption(v[0].a);
             return {};
+        case hir::Intr::assume_aligned: { // debug 档查地址；都发 llvm.assume 的 align 绑定
+            u64 n = cast<hir::IntConst>(x->args[1])->value.getZExtValue();
+            if (checks()) {
+                llvm::Value *low = b_.CreateAnd(b_.CreatePtrToInt(v[0].a, usize_t()), n - 1);
+                require(b_.CreateICmpEQ(low, b_.getInt64(0)), [&] { panic("the pointer isn't aligned as '#assume_aligned' says", x->span); });
+            }
+            b_.CreateAlignmentAssumption(m_.getDataLayout(), v[0].a, n);
+            return {};
+        }
         case hir::Intr::trap:
             b_.CreateIntrinsic(I::trap, llvm::ArrayRef<llvm::Type *>{}, llvm::ArrayRef<llvm::Value *>{});
             b_.CreateUnreachable();

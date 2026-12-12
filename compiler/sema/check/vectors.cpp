@@ -306,13 +306,28 @@ hir::Expr *Checker::vector_builtin(const BuiltinCall *b) {
         if (args.size() == 3 && !stride(args[2], vt, xs)) return error_expr(s);
         return make(vt, hir::Intr::vec_load, std::move(xs));
     }
-    if (name == "store" || name == "store_aligned") { // #store(ys[i..], v)、#store(ys, m, .{ .stride = n })
+    if (name == "store" || name == "store_aligned") { // #store(ys[i..], v)、#store(ys, v, .{ .nontemporal = true })、#store(ys, m, .{ .stride = n })
         if (!takes(2, 3)) return error_expr(s);
         hir::Expr *v = vec_arg(args[1], -1);
         hir::Expr *dst = v ? memory(args[0], cast<VectorType>(v->type)->elem, true) : nullptr;
         if (!dst) return error_expr(s);
-        std::vector<hir::Expr *> xs{dst, v, aligned(name == "store_aligned")};
-        if (args.size() == 3 && !stride(args[2], cast<VectorType>(v->type), xs)) return error_expr(s);
+        auto *vt = cast<VectorType>(v->type);
+        // 向量的选项 .{ .nontemporal = true }：非时序存储（!nontemporal，绕过缓存直接写内存：写了不马上读的大块，比如上传到 GPU 的缓冲）；
+        // 标志放在 aligned 那个常量的第 1 位
+        bool nontemporal = false;
+        if (args.size() == 3 && !vt->is_matrix()) {
+            auto *ai = dyn_cast<AnonInit>(args[2]);
+            auto *b = ai && ai->items.size() == 1 && ai->items[0].name == "nontemporal" ? dyn_cast_or_null<BoolLit>(ai->items[0].value) : nullptr;
+            if (!b) {
+                D.error("S010", args[2]->span, "a vector's '#store' option is '.{ .nontemporal = true }' (a matrix takes '.{ .stride = n }')");
+                return error_expr(s);
+            }
+            nontemporal = b->value;
+        }
+        hir::Expr *flags = aligned(name == "store_aligned");
+        if (nontemporal) flags = P.make<hir::IntConst>(flags->type, flags->span, cast<hir::IntConst>(flags)->value | 2);
+        std::vector<hir::Expr *> xs{dst, v, flags};
+        if (args.size() == 3 && vt->is_matrix() && !stride(args[2], vt, xs)) return error_expr(s);
         return make(T.void_t(), hir::Intr::vec_store, std::move(xs));
     }
     // 带 mask 的读写、按下标散着读写（第七批）：mask 是 #Vector(N, bool)，是的分量才碰内存；读的时候不是的分量取补的值（不写是 0）。

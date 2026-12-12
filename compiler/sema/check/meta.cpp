@@ -729,6 +729,22 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         if (!takes(1, 1)) return error_expr(s);
         return make(T.void_t(), hir::Intr::assume, {expr(args[0], T.bool_t())});
     }
+    if (name == "assume_aligned") { // 告诉优化器指针 p 按 n 字节对齐（syntax.md 第 6.2 节；debug 档查地址）
+        if (!takes(2, 2)) return error_expr(s);
+        hir::Expr *p = check(args[0], nullptr);
+        if (p->type->kind == TK::error) return error_expr(s);
+        if (auto *st = dyn_cast<SliceType>(p->type)) p = P.make<hir::Cast>(T.pointer(st->elem, st->is_const, true), p->span, hir::CastKind::slice_ptr, p, false);
+        if (!isa<PointerType>(p->type)) {
+            D.error("S002", args[0]->span, "'#assume_aligned' takes a pointer or a slice, found " + type_name(p->type));
+            return error_expr(s);
+        }
+        auto n = const_int(ct_known(expr(args[1], T.usize())));
+        if (!n || !n->isPowerOf2() || n->ugt(4096)) {
+            D.error("S007", args[1]->span, "'#assume_aligned' takes a power of two up to 4096, known when compiling");
+            return error_expr(s);
+        }
+        return make(T.void_t(), hir::Intr::assume_aligned, {p, P.make<hir::IntConst>(T.usize(), args[1]->span, n->zextOrTrunc(64))});
+    }
     if (name == "trap" || name == "breakpoint") {
         if (!takes(0, 0)) return error_expr(s);
         return name == "trap" ? make(T.noreturn_t(), hir::Intr::trap, {}) : make(T.void_t(), hir::Intr::breakpoint, {});
@@ -1525,7 +1541,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix", "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "read_mxcsr", "write_mxcsr", "black_box",
         // 控制、测试、调试
-        "expect", "expect_error", "likely", "unlikely", "assume", "trap", "breakpoint", "panic", "tail", "prefetch",
+        "expect", "expect_error", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch",
         "return_address", "frame_address", "call", "write",
         // 原子
         "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_cmpxchg_weak", "fence", "spin_hint",

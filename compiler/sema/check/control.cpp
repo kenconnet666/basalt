@@ -23,13 +23,33 @@ LoopEntry *Checker::find_loop(StringRef label, Span span, bool is_break) {
 }
 
 // 循环的属性（syntax.md 第 4.1 节，同 clang 的 #pragma clang loop）：@unroll（整个展开）/ @unroll(n)（展开 n 次，1 是不展开）、
-// @vectorize / @vectorize(false) / @vectorize(n)（向量宽度）。只是建议：LLVM 做不到时照旧（开了优化备注会说）
+// @vectorize / @vectorize(false) / @vectorize(n)（向量宽度）/ @vectorize(.independent)（各轮互不依赖，同 OpenMP 的 simd）。
+// 只是建议：LLVM 做不到时照旧（开了优化备注会说）。@float_mode(.fast / .strict) 写在循环上只管这个循环里的浮点运算
 void Checker::loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs) {
     for (const Attr &a : attrs) {
+        if (a.name == "float_mode") {
+            auto *el = a.args.size() == 1 ? dyn_cast<EnumLit>(a.args[0]) : nullptr;
+            if (el && (el->name == "fast" || el->name == "strict")) w->float_mode = el->name == "fast" ? 1 : 2;
+            else D.error("S025", a.span, "'@float_mode' takes .fast or .strict");
+            continue;
+        }
         if (a.name == "unroll" || a.name == "vectorize") {
             bool unroll = a.name == "unroll";
             if (a.args.empty()) {
                 (unroll ? w->unroll : w->vectorize) = unroll ? -1 : 1;
+                continue;
+            }
+            if (auto *el = dyn_cast<EnumLit>(a.args[0]); el && !unroll && a.args.size() == 1) {
+                if (el->name == "independent") {
+                    w->vectorize = 1;
+                    w->independent = true;
+                } else if (el->name == "require") { // 一定要向量化：release 档没做成是错误 S032（带上 LLVM 说的原因）
+                    w->vectorize = 1;
+                    if (llvm::none_of(P.vectorize_required, [&](Span x) { return x.file == w->span.file && x.begin == w->span.begin; }))
+                        P.vectorize_required.push_back(w->span);
+                } else {
+                    D.error("S025", a.span, "'@vectorize' takes nothing, true / false, a vector width, .independent or .require");
+                }
                 continue;
             }
             if (auto *bl = dyn_cast<BoolLit>(a.args[0]); bl && !unroll) {
@@ -39,7 +59,7 @@ void Checker::loop_attrs(hir::WhileStmt *w, llvm::ArrayRef<Attr> attrs) {
             auto v = const_int(ct_known(check(a.args[0], T.int_t(32, false))));
             if (a.args.size() != 1 || !v || v->isZero() || v->getZExtValue() > 1024) {
                 D.error("S025", a.span, unroll ? "'@unroll' takes nothing (unroll fully) or a count (1 means don't unroll)"
-                                               : "'@vectorize' takes nothing, true / false, or a vector width");
+                                               : "'@vectorize' takes nothing, true / false, a vector width, .independent or .require");
                 continue;
             }
             if (unroll) {

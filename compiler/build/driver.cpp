@@ -833,6 +833,54 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     // 目标文件的缓存：LLVM 的默认策略（20 分钟最多查一次、一周没用的删掉、不超过可用空间的 75%，同 ThinLTO 的缓存）
     if (llvm::Expected<bool> pruned = llvm::pruneCache(path_join(cache_root(o), "obj"), llvm::CachePruningPolicy{}); !pruned)
         llvm::consumeError(pruned.takeError()); // 清理失败不影响这次构建
+    // @vectorize(.require)（release 档）：有这种循环的模块照“一个模块一个目标文件”的管线另外优化一遍（不写目标文件，只为收向量化的备注；
+    // ThinLTO 的构建在链接时才向量化，那时拿不到备注），这个位置要有“向量化了”的备注，没有的报 S032、附上 LLVM 说的原因
+    if (o.release && !fe.program->vectorize_required.empty()) {
+        std::vector<Remark> vec_remarks;
+        CodegenOptions vc = co;
+        vc.thin_lto = false;
+        vc.remarks = [&](Remark r) {
+            if (r.pass != "loop-vectorize") return;
+            std::lock_guard<std::mutex> lock(remark_mu);
+            vec_remarks.push_back(std::move(r));
+        };
+        std::set<unsigned> mods;
+        for (Span s : fe.program->vectorize_required)
+            for (unsigned k = 0; k < n; k++)
+                if (fe.program->modules[k].file == s.file) mods.insert(k);
+        for (unsigned k : mods) {
+            llvm::LLVMContext ctx;
+            std::unique_ptr<llvm::Module> m;
+            std::string e;
+            BuildOptions vo = o;
+            vo.on_module = nullptr;
+            vo.o2_again = false;
+            compile_module(fe, vo, vc, k, ctx, m, nullptr, e);
+        }
+        bool bad = false;
+        for (Span s : fe.program->vectorize_required) {
+            const SourceFile &f = fe.sources.get(s.file);
+            std::string path = canonical_path(f.path);
+            u32 line = f.line_of(s.begin), col = f.col_of(s.begin);
+            bool done = false, missed = false;
+            std::vector<std::string> why;
+            for (const Remark &r : vec_remarks) { // 做成了的备注在循环的位置；原因常在循环里那条指令的位置（同一行）
+                if (r.line != line || canonical_path(r.file) != path) continue;
+                if (r.kind == Remark::Kind::passed && r.col == col) done = true;
+                if (r.kind == Remark::Kind::missed && r.col == col) missed = true;
+                if (r.kind != Remark::Kind::passed && !StringRef(r.message).starts_with("loop not vectorized (Force") &&
+                         r.message != "loop not vectorized" && llvm::find(why, r.message) == why.end())
+                    why.push_back(r.message);
+            }
+            // 没有备注：循环整个算掉了、展开没了、函数内联后删了——没有要向量化的循环，不算错
+            if (done || !missed) continue;
+            bad = true;
+            std::string reasons;
+            for (const std::string &w : why) reasons += "\n  " + w;
+            diag << display_path(f.path) << ":" << line << ":" << col << ": error[S032]: '@vectorize(.require)': this loop wasn't vectorized" << reasons << "\n";
+        }
+        if (bad) return false;
+    }
     if (o.on_remark) {
         auto key = [](const Remark &r) { return std::tie(r.file, r.line, r.col, r.pass, r.message); };
         std::sort(remarks.begin(), remarks.end(), [&](const Remark &a, const Remark &b) { return key(a) < key(b); });

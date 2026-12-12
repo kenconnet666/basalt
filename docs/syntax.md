@@ -333,9 +333,9 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
-| `@float_mode(.fast)` | 函数、块 | 这里的浮点运算带 fast-math 标志（也能只开几个：`.{ .contract, .reassoc }`）；默认严格 IEEE |
+| `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意） |
 | `@slow` | 测试块 | 默认不跑，`basalt test --slow` 才跑（长的、压测的、看时间的不进 CI，[build.md](build.md) 第 3 节）；不生成别的东西 |
-| `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了） |
+| `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点归约（同 clang 的 `vectorize(enable)`） |
 | `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
 | `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |
 | `@flags` | 枚举 | 位标志，第 7.1 节 |
@@ -350,7 +350,7 @@ fn dot8(a: []const f32, b: []const f32) f32 { … }       // 整个函数允许�
 
 - 以前的 `@bits(n)`（照 C 的位域排，两个平台排法不完全一样）去掉了，换成任意位宽的整数 + `packed struct`（用户 2026-12-09 按建议定）。C 头文件里的位域照 clang 的布局读写。
 - 实现的边界（2026-12-10 自己定的）：`@layout(.packed)` 的字段只收数、`bool`、枚举、指针、数组和别的紧排的结构体（读写按 1 字节对齐），字段不能取地址、不能当要指针的 `self`（地址可能没对齐，指针类型里又没有对齐）；
-  `@align` 用在全局和局部变量、结构体和字段上（类型上的只用在结构体上）；`@float_mode` 现在只认 `.fast` / `.strict`、只用在函数上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。
+  `@align` 用在全局和局部变量、结构体和字段上（类型上的只用在结构体上）；`@float_mode` 只认 `.fast` / `.strict`，用在函数和循环上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。
 
 ## 5. 结构体和方法
 
@@ -676,6 +676,8 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转；标量不能 `as` 成向量（写 `#splat`） |
 | `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
 | `#load_aligned` / `#store_aligned` | 按向量的大小取 2 的幂对齐（debug 档查地址） |
+| `#store(ys[i..], v, .{ .nontemporal = true })` | 非时序存储（`!nontemporal`，x86 上是 `movnt*`）：绕过缓存直接写，写了不马上读的大块用（上传到 GPU 的缓冲、大的清零）；用户 2026-12-11 同意 |
+| `#assume_aligned(p, 64)` | 告诉优化器指针（或切片的 `.ptr`）按 n 字节对齐（n 是编译期的 2 的幂，最多 4096）：`llvm.assume` 的 `"align"` 绑定，debug 档查地址；用户 2026-12-11 同意 |
 | `#masked_load(F8, xs, mask[, fill])` / `#masked_store(ys, v, mask)` | `llvm.masked.load` / `store`：mask（`#Vector(N, bool)`）是的分量才读写，读时不是的取 fill（不写是 0）；处理尾巴上不满一个向量的部分；切片 debug 档只查 mask 是的分量没越界（第七批） |
 | `#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` | `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批） |
 | `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量） |

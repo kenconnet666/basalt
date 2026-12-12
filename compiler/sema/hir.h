@@ -416,6 +416,7 @@ enum class Intr : u8 {
     expect,                                // llvm.expect；第三个参数是概率时 expect.with.probability
     int_from_ptr, ptr_from_int, bit_cast,  // 指针和整数互转、按位重新解释（大小一样，检查过）
     assume, trap, breakpoint,              // llvm.assume（debug 档查）/ trap / debugtrap
+    assume_aligned,                        // #assume_aligned(p, n)：llvm.assume 的 align 绑定（debug 档查地址）
     is_constant, return_address, frame_address,
     panic,                                 // #panic(msg)：noreturn
     panic_error,                           // x.! 出错时：参数是错误名，打错误返回追踪再停；noreturn
@@ -557,6 +558,8 @@ struct WhileStmt : StmtOf<SK::while_> {
     // 循环的属性（llvm.loop 元数据）：unroll 0 不管、-1 整个展开、n 展开 n 次（1 是不展开）；vectorize -1 不管、0 不要、1 要（宽度 vector_width，0 是自己挑）
     int unroll = 0, vectorize = -1;
     unsigned vector_width = 0;
+    bool independent = false; // @vectorize(.independent)：各轮互不依赖（llvm.loop.parallel_accesses，循环里的读写都标上同一个访问组）
+    int float_mode = 0;       // @float_mode 写在循环上：1 fast、2 strict（0 照函数的）
     explicit WhileStmt(Span s) : StmtOf(s) {}
 };
 // 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）
@@ -660,6 +663,8 @@ struct Program {
     std::vector<StructType *> structs;
     Function *main = nullptr;
     std::vector<Test> tests; // 入口模块的在前，各模块里按声明的先后
+    // @vectorize(.require) 的循环（写 for / while 的地方）：release 档优化完，没有“向量化了”的备注就报 S032（build/driver.cpp）
+    std::vector<Span> vectorize_required;
     // 协程的帧：std.core.co 的 frame_alloc(size) / frame_free(p, size)（mem.Gpa 的线程堆）；第一次碰到协程时检查里找到
     Function *frame_alloc = nullptr, *frame_free = nullptr;
 
