@@ -31,6 +31,7 @@ pub const Arg = struct {
     sext: bool = false,
     zext: bool = false,
     align: u32 = 0, // indirect 的对齐
+    stack_align: u32 = 0, // direct 的参数放到栈上时的对齐（AAPCS64 的 HFA：alignstack）
 };
 
 // 一个签名的传法和它在 IR 里排出来的样子
@@ -43,7 +44,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv };
+pub const Target = enum { win64, sysv, aapcs64 }; // aapcs64：Linux 的 arm64（macOS、Windows 的 arm64 各有出入，以后加）
 
 // ---------------------------------------------------------------- C 里有没有
 
@@ -529,6 +530,123 @@ fn win64(e: *Emitter, t: *Type, is_ret: bool) Arg {
     return .{ .kind = .direct, .coerce = e.value_type(t) };
 }
 
+// ---------------------------------------------------------------- AAPCS64（Linux 的 arm64；同 clang 的 AArch64ABIInfo 里 AAPCS 的那种）
+// 标量直接传（小整数不扩展：只有 Darwin 扩展）；同类的浮点 / 短向量组成的聚合（HFA / HVA，1～4 个）按 [N x 它] 传、返回照原样；
+// 16 字节以内的别的聚合按 8 字节（对齐 16 的按 16 字节）的整数块传，返回按大小的整数；更大的调用方拷一份传地址、返回经 sret
+fn aapcs(e: *Emitter, t: *Type, is_ret: bool) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    if (t.data == .vector) {
+        const v = t.data.vector;
+        const bits = size * 8;
+        if (is_ret) return if (bits > 128) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
+        const legal = (v.len & (v.len - 1)) == 0 and (bits == 64 or (bits == 128 and v.len != 1));
+        if (legal) return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (bits <= 32) return .{ .kind = .direct, .coerce = e.int_t(32) };
+        if (bits == 64) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), 2) };
+        if (bits == 128) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), 4) };
+        return .{ .kind = .indirect, .align = e.align_of(t) };
+    }
+    if (!aggregate(t)) return .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (size == 0) return .{ .kind = .ignore };
+    var base: ?*Type = null;
+    var members: u32 = 0;
+    if (hfa(e, t, &base, &members) and members >= 1 and members <= 4) {
+        const bt = e.value_type(base.?);
+        if (is_ret) { // 返回照原样（clang 给结构体本身的 IR 类型；这里写成元素一样的字面结构体）
+            const st = e.mem_type(t);
+            var parts: List(?*llvm.Type) = .{};
+            defer parts.deinit(e.a);
+            const count = e.api.count_struct_element_types(st);
+            for (0..count) |k| parts.push(e.a, e.api.struct_get_type_at_index(st, k as u32)).!;
+            return .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0) };
+        }
+        return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members), .stack_align = if (e.align_of(t) >= 16) 16 else 8 };
+    }
+    if (size <= 16) {
+        if (is_ret) {
+            if (size <= 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+            const rounded = (size + 7) / 8 * 8;
+            if (e.align_of(t) < 16 and rounded == 16) return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t(64), 2) };
+            return .{ .kind = .direct, .coerce = e.int_t((rounded * 8) as u32) };
+        }
+        const al: u64 = if (e.align_of(t) < 16) 8 else 16;
+        const rsize = (size + al - 1) / al * al;
+        var bt = e.int_t((al * 8) as u32);
+        if ((rsize == 8 or rsize == 16) and al == 8 and only_pointers(e, t)) bt = e.ptr_t(); // 全是指针的：按指针传（别的分析看得清）
+        return .{ .kind = .direct, .coerce = if (rsize == al) bt else e.api.array_type2(bt, rsize / al) };
+    }
+    return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
+}
+
+// 同类的浮点（f32 / f64）或者 8 / 16 字节的向量组成的聚合：base 是那一种，members 数个数
+fn hfa(e: *Emitter, t: *Type, base: *?*Type, members: *u32) bool {
+    switch (t.data) {
+        .float => |bits| {
+            if (bits != 32 and bits != 64) return false;
+            if (base.*) |b| {
+                if (b.data != .float or b.data.float != bits) return false;
+            } else {
+                base.* = t;
+            }
+            members.* += 1;
+            return true;
+        },
+        .vector => |v| {
+            const size = e.size_of(t);
+            if (v.rows > 0 or v.elem.data == .bool_ or (size != 8 and size != 16)) return false;
+            if (base.*) |b| {
+                if (b.data != .vector or e.size_of(b) != size) return false;
+            } else {
+                base.* = t;
+            }
+            members.* += 1;
+            return true;
+        },
+        .array => |a| {
+            for (0..a.len) |_| {
+                if (!hfa(e, a.elem, base, members)) return false;
+            }
+            return a.len != 0;
+        },
+        .struct_ => |s| {
+            if (s.backing != null) return false;
+            var any = false;
+            for (s.fields.items) |f| {
+                if (f.ty.data == .void_) continue;
+                if (!hfa(e, f.ty, base, members)) return false;
+                any = true;
+            }
+            return any;
+        },
+        else => return false,
+    }
+}
+
+// 聚合里全是 64 位的指针（数组里的也算）
+fn only_pointers(e: *Emitter, t: *Type) bool {
+    switch (t.data) {
+        .pointer => return true,
+        .optional => |o| return o.data == .pointer,
+        .interface_, .closure => return true, // 两个指针
+        .array => |a| return a.len != 0 and only_pointers(e, a.elem),
+        .struct_ => |s| {
+            if (s.backing != null) return false;
+            var any = false;
+            for (s.fields.items) |f| {
+                if (f.ty.data == .void_) continue;
+                if (!only_pointers(e, f.ty)) return false;
+                any = true;
+            }
+            return any;
+        },
+        else => return false,
+    }
+}
+
 // ---------------------------------------------------------------- 一个签名的传法
 
 // 签名按 C 的约定排好（同一个签名只排一次）；到不了 C 的给 null
@@ -543,6 +661,9 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     if (e.opts.target == .win64) {
         ret = win64(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = win64(e, p, false);
+    } else if (e.opts.target == .aapcs64) {
+        ret = aapcs(e, ft.ret, true);
+        for (ft.params, 0..) |p, i| args[i] = aapcs(e, p, false);
     } else {
         ret = sysv_ret(e, ft.ret);
         var free_int: u32 = if (ret.kind == .indirect) 5 else 6; // sret 的地址占一个整数寄存器
@@ -612,6 +733,7 @@ pub fn apply_attrs(e: *Emitter, l: *const Lower, ft: types.FnInfo, f: *llvm.Valu
             add(e, f, call, k, e.type_attr("byval", e.mem_type(ft.params[i])));
             add(e, f, call, k, e.int_attr("align", #max(1, x.align)));
         }
+        if (x.stack_align != 0) add(e, f, call, k, e.int_attr("alignstack", x.stack_align));
     }
 }
 

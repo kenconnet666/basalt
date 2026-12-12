@@ -2086,6 +2086,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
                     if (n > 0) out.append_slice(al, ", ").!;
                     n += 1;
                     type_text(e, if (x.flatten) e.api.struct_get_type_at_index(ct, j as u32) else ct, out);
+                    if (x.stack_align != 0) out.append_slice(al, fmt.alloc_print(al, $" alignstack({x.stack_align})").!).!;
                     if (x.sext) out.append_slice(al, " signext").!;
                     if (x.zext) out.append_slice(al, " zeroext").!;
                 }
@@ -2106,6 +2107,26 @@ fn type_text(e: *Emitter, t: *llvm.Type, out: *List(u8)) void {
     const s = e.api.print_type_to_string(t).?;
     defer e.api.dispose_message(s);
     out.append_slice(e.names.allocator(), c.span(s)).!;
+}
+
+// s 里的 from 都换成 to（%struct.X 后面紧跟着名字里能有的字符时不算）
+fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8) mem.Error![]const u8 {
+    var out: List(u8) = .{};
+    var i: usize = 0;
+    while (i < s.len) {
+        if (s[i..].starts_with(from)) {
+            const j = i + from.len;
+            const more = j < s.len and (s[j] == '.' or s[j] == '_' or (s[j] >= '0' and s[j] <= '9') or (s[j] >= 'a' and s[j] <= 'z') or (s[j] >= 'A' and s[j] <= 'Z'));
+            if (!more) {
+                try out.append_slice(a, to);
+                i = j;
+                continue;
+            }
+        }
+        try out.push(a, s[i]);
+        i += 1;
+    }
+    return out.to_owned_slice(a);
 }
 
 // clang 打的一行 declare 写成 render 的样子；返回（名字, 那一行）
@@ -2142,9 +2163,10 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
         if (n > 0) out.append_slice(a, ", ").!;
         n += 1;
         var tlen: usize = p.index_of(" ") orelse p.len;
-        if (p[0] == '<' or p[0] == '{') tlen = (p.index_of(if (p[0] == '<') ">" else "}") orelse p.len - 1) + 1;
+        if (p[0] == '<' or p[0] == '{' or p[0] == '[') tlen = (p.index_of(if (p[0] == '<') ">" else if (p[0] == '[') "]" else "}") orelse p.len - 1) + 1;
         out.append_slice(a, p[0..tlen]).!;
         const rest = p[tlen..];
+        if (rest.index_of(" alignstack(")) |k| out.append_slice(a, fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") orelse 0)]})").!).!;
         if (rest.index_of(" signext") != null) out.append_slice(a, " signext").!;
         if (rest.index_of(" zeroext") != null) out.append_slice(a, " zeroext").!;
         if (rest.index_of(" sret(") != null) out.append_slice(a, " sret").!;
@@ -2154,10 +2176,10 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
     return .{ name, out.to_owned_slice(a).! };
 }
 
-const AbiTriple = struct { target: cabi.Target, triple: []const u8 };
+const AbiTriple = struct { target: cabi.Target, triple: []const u8, march: []const u8 };
 
 @serial
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -2168,23 +2190,37 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
     const al = cs.arena.allocator();
     const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
     try io.write_file(io.blocking(), c_path, abi_c);
-    const triples = [_]AbiTriple{ .{ .target = .win64, .triple = "--target=x86_64-w64-windows-gnu" }, .{ .target = .sysv, .triple = "--target=x86_64-linux-gnu" } };
+    const triples = [_]AbiTriple{
+        .{ .target = .win64, .triple = "--target=x86_64-w64-windows-gnu", .march = "-march=x86-64-v3" },
+        .{ .target = .sysv, .triple = "--target=x86_64-linux-gnu", .march = "-march=x86-64-v3" },
+        .{ .target = .aapcs64, .triple = "--target=aarch64-linux-gnu", .march = "-march=armv8-a" }, // 别的架构（只比传法，不要设备）
+    };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
     for (triples) |t| {
         // clang 的：编成 IR，取每个 declare
-        var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, t.triple, "-march=x86-64-v3", "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
+        var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, t.triple, t.march, "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(a);
         if (res.code != 0) io.println(res.stderr);
         try #expect(res.code == 0);
         var theirs: HashMap([]const u8, []const u8) = .{};
         defer theirs.deinit(al);
         var layout: []const u8 = "";
+        var named: List([2][]const u8) = .{}; // %struct.X = type { … }：比之前换成字面的（我们这边按字面的结构体写）
+        defer named.deinit(al);
         var lines = res.stdout.lines();
         while (lines.next()) |ln| {
             if (ln.starts_with("target datalayout = \"")) layout = ln[21 .. ln.len - 1];
+            if (ln.starts_with("%") and ln.index_of(" = type ") != null) {
+                const eq = ln.index_of(" = type ").?;
+                try named.push(al, .{ ln[0..eq], ln[eq + 8 ..] });
+            }
             if (!ln.starts_with("declare ")) continue;
-            if (clang_line(al, ln)) |x| try theirs.put(al, x[0], x[1]);
+            if (clang_line(al, ln)) |x| {
+                var text = x[1];
+                for (named.items) |nt| text = try replace_all(al, text, nt[0], nt[1]);
+                try theirs.put(al, x[0], text);
+            }
         }
         // 我们的：同一个 datalayout
         const ctx = api.context_create();
