@@ -149,8 +149,8 @@ fn place(p: *const load.Program, s: Span) []const u8 {
     return fmt.alloc_print(mem.c_allocator(), $"{u.path}:{line_of(u.text, s.begin)}").!;
 }
 
-// 一个用例：装进来、整个查一遍、和期望比
-pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
+// 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
+pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!CaseResult {
     var p = load.Program.init(a);
     defer p.deinit();
     if (!p.load(path)) return .{ .loaded = false, .ok = false, .why = "failed to load" };
@@ -211,7 +211,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
         if (!match(expects.items, line, d.code, d.message)) try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n"));
     }
     for (w.diags.items) |d| {
-        if (!ported(d.code) or inside(ranges.items, d.span)) continue;
+        if (!ported(d.code) or inside(ranges.items, d.span) or (!hints and d.severity == .hint)) continue;
         var line: u32 = 0;
         if (d.span.unit == 0) {
             if (inside(templates.items, d.span)) continue;
@@ -302,7 +302,7 @@ fn more_sites(x: *const Site, y: *const Site) bool {
     return x.count > y.count;
 }
 
-fn run_cases(dir: []const u8) !Tally {
+fn run_cases(dir: []const u8, hints: bool) !Tally {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -312,7 +312,7 @@ fn run_cases(dir: []const u8) !Tally {
         if (e.name[0] == '_') continue;
         const full = load.path_join(al, dir, e.name);
         const path = if (e.is_dir) load.path_join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
-        const r = try check_case(al, path);
+        const r = try check_case(al, path, hints);
         if (!r.loaded) continue;
         t.cases += 1;
         t.compared += r.compared;
@@ -360,7 +360,7 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     defer arena.deinit();
     const al = arena.allocator();
     const root = load.path_join(al, load.dir_of(#src().file), "../..");
-    const t = try run_cases(load.path_join(al, root, "tests/cases/sema"));
+    const t = try run_cases(load.path_join(al, root, "tests/cases/sema"), true);
     try #expect(t.bad == 0);
     try #expect(t.cases > 30);
 }
@@ -371,6 +371,6 @@ test "自举的检查器：跑的用例（run/）查完没有意外的诊断（�
     defer arena.deinit();
     const al = arena.allocator();
     const root = load.path_join(al, load.dir_of(#src().file), "../..");
-    const t = try run_cases(load.path_join(al, root, "tests/cases/run"));
+    const t = try run_cases(load.path_join(al, root, "tests/cases/run"), false);
     try #expect(t.bad == 0);
 }

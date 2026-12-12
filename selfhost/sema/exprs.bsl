@@ -8,7 +8,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 import ..syntax.ast;
-import ..syntax.lexer.{Tok};
+import ..syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
 
@@ -398,10 +398,12 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (cmp_op(k)) |c| return compare(b, n, bin, c);
     if (k == .shl or k == .shr or k == .shl_pipe) {
         const sop: hir.BinOp = if (k == .shl) .shl else if (k == .shl_pipe) .shl_sat else .shr;
+        const sname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
         var x = check(b, bin.lhs, null);
+        if (op_type(x.ty, &.{sname}) != null) return op_binary(b, sname, x, bin.rhs, null, n.span, bin.op_span);
         const y = check(b, bin.rhs, null);
+        if (op_type(y.ty, &.{sname}) != null) return op_binary(b, sname, x, null, y, n.span, bin.op_span);
         if (x.ty.data == .vector or y.ty.data == .vector) return vector_binary(b, sop, x, y, n.span, bin.op_span);
-        if (x.ty.named() != null or y.ty.named() != null) return todo(b, n.span);
         if (x.ty.data == .untyped_int) {
             if (y.ty.data == .untyped_int and y.data == .int) return fold_untyped(b, sop, x.data.int, y.data.int, n.span);
             const t = expected orelse {
@@ -419,16 +421,36 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return mk(b, x.ty, n.span, .{ .binary = .{ .op = sop, .lhs = x, .rhs = shift_amount(b, y, x.ty, sop == .shl_sat) } });
     }
     const op = arith_op(k) orelse return todo(b, n.span); // orelse、++ 这些
-    const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float()) t else null) else null;
+    const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
+    const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     var x = check(b, bin.lhs, hint);
+    if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
     if (x.ty.data == .vector) return vector_binary(b, op, x, check(b, bin.rhs, x.ty), n.span, bin.op_span); // 向量 / 矩阵：另一边是标量时广播
-    if (x.ty.named() != null or x.ty.data == .pointer) return todo(b, n.span); // 运算符重载、位标志、[*]T 挪
+    if (flags_enum(x.ty)) { // 位标志：| & ^
+        if (op != .bor and op != .band and op != .bxor) {
+            rep(b, "S002", bin.op_span, $"'{tok_text(k)}' doesn't apply to flags (use | & ^)");
+            return error_expr(b, n.span);
+        }
+        const y = expr(b, bin.rhs, x.ty);
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
+    }
+    if (x.ty.data == .pointer and x.ty.data.pointer.many and (op == .add or op == .sub)) { // [*]T + n / [*]T - n：按元素挪（不查越界，同 C）
+        var y = check(b, bin.rhs, null);
+        if (y.ty.is_untyped() or (y.ty.is_int() and !y.ty.data.int.is_signed)) {
+            y = coerce(b, y, tt.usize_t());
+        } else if (!is_err(y.ty)) {
+            rep(b, "S002", bin.rhs.span, $"a [*]T moves by an unsigned integer (usize), found {tname(b, y.ty)}");
+        }
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
+    }
     const wrap = op == .add_wrap or op == .sub_wrap or op == .mul_wrap;
     if (wrap and x.ty.data == .untyped_int and hint != null and hint.?.is_int()) x = coerce(b, x, hint.?);
     if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
     var y = check(b, bin.rhs, if (x.ty.is_untyped()) hint else x.ty);
     if (y.ty.data == .vector) return vector_binary(b, op, x, y, n.span, bin.op_span); // 2.0 * v
-    if (y.ty.named() != null) return todo(b, n.span);
+    if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v
     if (!unify(b, &x, &y, bin.op_span)) return error_expr(b, n.span);
     if (!arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
     if (x.ty.data == .untyped_int) return fold_untyped(b, op, x.data.int, y.data.int, n.span);
@@ -482,9 +504,18 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const v = mk(b, tag_t, second.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = tag, .rhs = v } });
     }
-    if (has_ops(x.ty)) return todo(b, n.span); // 元组的逐个比、packed struct、重载的比较：那一步
+    if (eq_ne and !swapped and packed_struct(x.ty) and !x.ty.named().?.ops.contains("operator==")) { // packed struct：整个整数比
+        const y = expr(b, second, x.ty);
+        if (is_err(y.ty)) return false_;
+        const w = bits_type(b, x.ty);
+        return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = to_bits(b, x, w), .rhs = to_bits(b, y, w) } });
+    }
+    const opname = fmt.alloc_print(b.al(), $"operator{n_text(b, bin.op_span)}").!;
+    if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural()) return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
+    const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
+    if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) return op_compare(b, bin.op, x, second, n.span, bin.op_span); // 重载的比较（写了的，或者从 == / < 推出来的）
     var y = check(b, second, if (x.ty.is_untyped()) null else x.ty);
-    if (has_ops(y.ty)) return todo(b, n.span);
+    if (!swapped and op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span);
     if (swapped) {
         const z = x;
         x = y;
@@ -516,13 +547,6 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         y = coerce(b, y, to);
     }
     return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
-}
-
-// 比较要走重载（或者逐个元素比）的类型：结构体、联合、写了运算符的枚举（还没移植）；不写运算符的枚举照普通的比
-fn has_ops(t: *Type) bool {
-    const nd = t.named() orelse return false;
-    if (t.data == .enum_) return !nd.ops.is_empty();
-    return true;
 }
 
 // ?*T（可选的指针）
@@ -636,7 +660,9 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 rep(b, "S002", n.span, $"can't negate {tname(b, e.ty)}");
                 return error_expr(b, n.span);
             }
-            if (e.ty.named() != null) return todo(b, n.span);
+            if (op_type(e.ty, &.{"operator-"})) |t| {
+                if (u.op == .minus) return op_unary(b, "operator-", t, e, n.span);
+            }
             if (is_err(e.ty)) return e;
             if (e.ty.is_int() and e.ty.data.int.is_signed or e.ty.is_float()) {
                 return mk(b, e.ty, n.span, .{ .unary = .{ .op = if (u.op == .minus) .neg else .neg_wrap, .operand = e } });
@@ -656,7 +682,11 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 e = coerce(b, e, t);
             }
             if (e.ty.data == .vector and e.ty.data.vector.elem.is_int()) return mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
-            if (e.ty.named() != null) return todo(b, n.span);
+            if (op_type(e.ty, &.{"operator~"})) |t| return op_unary(b, "operator~", t, e, n.span);
+            if (flags_enum(e.ty)) { // ~a：只留定义了的位
+                const inv = mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
+                return mk(b, e.ty, n.span, .{ .binary = .{ .op = .band, .lhs = inv, .rhs = mk(b, e.ty, n.span, .{ .int = all_flags(e.ty) }) } });
+            }
             if (!e.ty.is_int()) {
                 if (!is_err(e.ty)) rep(b, "S002", n.span, $"'~' needs an integer, found {tname(b, e.ty)}");
                 return error_expr(b, n.span);
@@ -664,16 +694,6 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             return mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
         },
         .amp => { // &x：取地址
-            if (u.operand.data == .field) { // 位字段（packed struct 的字段）没有地址
-                const f = u.operand.data.field;
-                const base = check(b, f.base, null);
-                var bt = base.ty;
-                if (bt.data == .pointer and !bt.data.pointer.many) bt = bt.data.pointer.elem;
-                if (bt.data == .struct_ and bt.data.struct_.backing != null and bt.data.struct_.field_index(f.name) != null) {
-                    rep(b, "S016", n.span, $"can't take the address of a bit field of a packed struct: it's a few bits of an integer");
-                    return error_expr(b, n.span);
-                }
-            }
             if (u.operand.data == .anon_init) {
                 // &.{} / &.{ 1, 2 }：常量的切片；要的是 ?[]T、E![]T 时照里面的切片做（外面那层由调用方的 coerce 包上）
                 var want = expected;
@@ -683,6 +703,15 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             }
             const e = check(b, u.operand, null);
             if (is_err(e.ty)) return e;
+            if (unaligned_place(e)) {
+                rep(b, "S016", n.span, $"can't take the address of a field of a '@layout(.packed)' struct: it may be unaligned");
+                return error_expr(b, n.span);
+            }
+            if (b.bit_fields.get(e)) |bf| { // 位字段、一位没有地址
+                const what = if (bf.is_flag) "a flag" else "a bit field of a packed struct";
+                rep(b, "S016", n.span, $"can't take the address of {what}: it's a few bits of an integer");
+                return error_expr(b, n.span);
+            }
             if (!is_place(e)) {
                 if (u.operand.data == .anon_init) return todo(b, n.span); // &.{ … } 落到指针、数组上：那一步
                 rep(b, "S016", u.operand.span, $"can't take the address of this value: only of variables, fields and elements");
@@ -729,8 +758,27 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (from == to) return e;
     if (to.data == .interface_) return make_iface(b, e, to, n.span, n_text(b, a.value.span)); // &x as Shape
     if (from.data == .vector or to.data == .vector) return vector_cast(b, e, to, n.span);
-    if (from.data == .struct_ and from.data.struct_.backing != null) return todo(b, n.span);
-    if (to.data == .struct_ and to.data.struct_.backing != null) return todo(b, n.span);
+    var e2 = e;
+    var from2 = from;
+    if (packed_struct(from)) { // f as u8：整个当整数
+        e2 = to_bits(b, e, b.tt().int_t(from.data.struct_.backing.?.data.int.bits, false, false));
+        from2 = e2.ty;
+        if (from2 == to) return e2;
+        if (!to.is_int()) {
+            rep(b, "S002", n.span, $"a packed struct converts to an integer, not {tname(b, to)}");
+            return error_expr(b, n.span);
+        }
+        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e2, .checked = !int_widens(from2, to) } });
+    }
+    if (packed_struct(to)) { // x as Flags
+        if (!from.is_int() and from.data != .untyped_int) {
+            rep(b, "S002", n.span, $"a packed struct converts from an integer, not {tname(b, from)}");
+            return error_expr(b, n.span);
+        }
+        const w = b.tt().int_t(to.data.struct_.backing.?.data.int.bits, false, false);
+        const x = if (from == w) e else if (from.data == .untyped_int) coerce(b, e, w) else mk(b, w, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
+        return mk(b, to, n.span, .{ .cast = .{ .kind = .reinterpret, .value = x } });
+    }
     if (from.data == .untyped_float and to.is_int()) return todo(b, n.span);
     if (to.data == .enum_) return todo(b, n.span);
     if (from.data == .enum_ and to.is_int()) {
@@ -756,6 +804,193 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     }
     const c = coerce(b, e, to);
     return if (c.ty == to) c else error_expr(b, n.span);
+}
+
+// ---------------------------------------------------------------- 位字段和位标志（syntax.md 第 5.1、7.1 节）：packed struct 的字段、@flags 的一位
+// 读写在这里就展开成整数的移位、掩码；生成时 packed struct 就是它底下的整数
+
+pub fn flags_enum(t: *const Type) bool {
+    return t.data == .enum_ and t.data.enum_.flags;
+}
+
+pub fn packed_struct(t: *const Type) bool {
+    return t.data == .struct_ and t.data.struct_.backing != null;
+}
+
+// 地址可能没对齐的位置：@layout(.packed) 结构体的字段（和它里面的元素）
+fn unaligned_place(e: *hir.Expr) bool {
+    return switch (e.data) {
+        .field => |f| (f.base.ty.data == .struct_ and f.base.ty.data.struct_.byte_packed) or unaligned_place(f.base),
+        .index => |ix| types.elems_inline(ix.base.ty) and unaligned_place(ix.base),
+        else => false,
+    };
+}
+
+// 一个位字段（读它的表达式记在 Body.bit_fields 里：赋值、取地址时认出来）
+pub const BitField = struct { base: *hir.Expr, ty: *Type, off: u32, is_flag: bool };
+
+// 按位运算用的无符号整数：packed struct 的底下整数、@flags 的标签
+fn bits_type(b: *Body, t: *Type) *Type {
+    if (packed_struct(t)) return b.tt().int_t(t.data.struct_.backing.?.data.int.bits, false, false);
+    return t.data.enum_.tag.?;
+}
+
+fn low_bits(n: u32) i512 {
+    return if (n >= 511) -1 else ((1 as i512) << (n as u9)) - 1;
+}
+
+fn uconst(b: *Body, w: *Type, v: i512, s: ast.Span) *hir.Expr {
+    return mk(b, w, s, .{ .int = v & low_bits(w.data.int.bits) });
+}
+
+fn bitop(b: *Body, w: *Type, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, s: ast.Span) *hir.Expr {
+    return mk(b, w, s, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
+}
+
+// 一个值的位，放大 / 截到 w：packed struct → 它的整数、bool → 0 / 1、枚举和有符号的整数按无符号的位
+fn to_bits(b: *Body, v0: *hir.Expr, w: *Type) *hir.Expr {
+    var v = v0;
+    const t = v.ty;
+    const tt = b.tt();
+    if (t.data == .bool_) return mk_at(b, w, v.span, .{ .cast = .{ .kind = .bool_to_int, .value = v } });
+    const u = tt.int_t(packed_bits(t), false, false);
+    if (packed_struct(t)) {
+        v = mk_at(b, u, v.span, .{ .cast = .{ .kind = .reinterpret, .value = v } });
+    } else if (t != u) {
+        v = mk_at(b, u, v.span, .{ .cast = .{ .kind = .int_resize, .value = v } }); // 同宽：只是换个看法
+    }
+    if (u != w) v = mk_at(b, w, v.span, .{ .cast = .{ .kind = .int_resize, .value = v } }); // 无符号：零扩展或截断
+    return v;
+}
+
+// 从 w 位的整数里取出第 off 位起的 n 位，变成 ft
+fn from_bits(b: *Body, x0: *hir.Expr, ft: *Type, off: u32, s: ast.Span) *hir.Expr {
+    var x = x0;
+    const w = x.ty;
+    const tt = b.tt();
+    const n = packed_bits(ft);
+    if (off != 0) x = bitop(b, w, .shr, x, uconst(b, w, off, s), s);
+    if (n < w.data.int.bits) x = bitop(b, w, .band, x, uconst(b, w, low_bits(n), s), s);
+    if (ft.data == .bool_) return mk(b, tt.bool_t, s, .{ .compare = .{ .op = .ne, .lhs = x, .rhs = uconst(b, w, 0, s) } });
+    const u = tt.int_t(n, false, false);
+    if (u != w) x = mk(b, u, s, .{ .cast = .{ .kind = .int_resize, .value = x } });
+    if (packed_struct(ft)) return mk(b, ft, s, .{ .cast = .{ .kind = .reinterpret, .value = x } });
+    if (ft.data == .enum_) return mk(b, ft, s, .{ .cast = .{ .kind = .int_to_enum, .value = x } });
+    return if (ft == u) x else mk(b, ft, s, .{ .cast = .{ .kind = .int_resize, .value = x } });
+}
+
+// w 位的整数变回 packed struct / @flags 枚举
+fn bits_back(b: *Body, x: *hir.Expr, t: *Type, s: ast.Span) *hir.Expr {
+    return mk(b, t, s, .{ .cast = .{ .kind = if (packed_struct(t)) .reinterpret else .int_to_enum, .value = x } });
+}
+
+fn bit_read(b: *Body, base: *hir.Expr, ft: *Type, off: u32, is_flag: bool, s: ast.Span) *hir.Expr {
+    const r = from_bits(b, to_bits(b, base, bits_type(b, base.ty)), ft, off, s);
+    b.bit_fields.put(b.al(), r, .{ .base, .ty = ft, .off, .is_flag }).!;
+    return r;
+}
+
+// 给一个字段 / 一位赋值：旧的位清掉、新的放进去，整个写回去（位置不简单时先取地址存起来）
+pub fn bit_assign(b: *Body, n: *ast.Node, a: ast.Assign, bf: BitField) ?*hir.Stmt {
+    const base = bf.base;
+    const what = if (bf.is_flag) "a flag" else "a field of a packed struct";
+    if (!is_place(base)) {
+        rep(b, "S016", a.lhs.span, $"can't assign to {what} of a temporary value; store it in a variable first");
+        return null;
+    }
+    if (!is_mutable(base)) {
+        rep(b, "S009", a.lhs.span, $"can't assign to a constant (declare it with 'var', or reach it through a *T pointer)");
+        return null;
+    }
+    if (a.op != .eq and bf.is_flag) {
+        rep(b, "S002", n.span, $"a flag is a bool: set it with '='");
+        return null;
+    }
+    const s = n.span;
+    const blk = new_block(b, s);
+    var place = base;
+    if (base.data != .local and base.data != .global) {
+        const addr = addr_of(b, base, n_span(b, base));
+        const l = hidden_local(b, "__bits", addr.ty, n_span(b, base));
+        blk.stmts.push(b.al(), var_stmt(b, n_span(b, base), l, addr)).!;
+        place = mk_at(b, base.ty, base.span, .{ .deref = local_ref(b, l, n_span(b, base)) });
+    }
+    const w = bits_type(b, base.ty);
+    var v: *hir.Expr = undefined;
+    if (a.op == .eq) {
+        v = expr(b, a.rhs, bf.ty);
+    } else { // f.level += 1：读出来算完再写
+        const op = compound_op(a.op) orelse {
+            rep(b, "S002", s, $"'{tok_text(a.op)}' isn't a compound assignment");
+            return null;
+        };
+        const old = from_bits(b, to_bits(b, place, w), bf.ty, bf.off, s);
+        const rhs = expr(b, a.rhs, bf.ty);
+        if (!arith_ok(b, op, bf.ty, s)) return null;
+        v = mk(b, bf.ty, s, .{ .binary = .{ .op, .lhs = old, .rhs } });
+    }
+    if (is_err(v.ty)) return null;
+    const n_bits = packed_bits(bf.ty);
+    const mask = low_bits(n_bits) << (bf.off as u9);
+    const cleared = bitop(b, w, .band, to_bits(b, place, w), uconst(b, w, ~mask, s), s);
+    var set = to_bits(b, v, w);
+    if (bf.off != 0) set = bitop(b, w, .shl, set, uconst(b, w, bf.off, s), s);
+    const joined = bitop(b, w, .bor, cleared, set, s);
+    blk.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = place, .rhs = bits_back(b, joined, base.ty, s) } })).!;
+    if (blk.stmts.items.len == 1) return blk.stmts.items[0];
+    return st(b, s, .{ .block = blk });
+}
+
+// packed struct 的字面量：字段按位或起来；都是常量时直接算成一个常量（全局变量的初值要它）
+fn packed_value(b: *Body, t: *Type, fields: []*hir.Expr, s: ast.Span) *hir.Expr {
+    const si = t.data.struct_;
+    const w = bits_type(b, t);
+    var folded: i512 = 0;
+    var all_const = true;
+    var acc: ?*hir.Expr = null;
+    for (fields, 0..) |f, i| {
+        if (is_err(f.ty)) return error_expr(b, s);
+        const off = si.bit_offset.items[i];
+        const n = packed_bits(si.fields.items[i].ty);
+        const c: ?i512 = if (f.data == .bool_) (if (f.data.bool_) 1 else 0) else const_int(f);
+        if (c) |v| {
+            folded |= (v & low_bits(n)) << (off as u9);
+        } else {
+            all_const = false;
+        }
+        var x = to_bits(b, f, w);
+        if (off != 0) x = bitop(b, w, .shl, x, uconst(b, w, off, s), s);
+        acc = if (acc) |prev| bitop(b, w, .bor, prev, x, s) else x;
+    }
+    if (all_const) return mk(b, t, s, .{ .int = folded & low_bits(w.data.int.bits) });
+    return bits_back(b, acc orelse uconst(b, w, 0, s), t, s);
+}
+
+// .{ .shift, .alt }：列出来的成员的位或起来；.{} 是全不选
+fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.Expr {
+    const et = t.data.enum_;
+    var v: i512 = 0;
+    for (items) |it| {
+        const el = it.value orelse return todo(b, s);
+        if (it.name.len != 0 or it.spread or el.data != .enum_lit) {
+            const first = if (et.members.items.len == 0) "a" else et.members.items[0].name;
+            rep(b, "S002", el.span, $"a flags literal lists members: '.{{ .{first}, … }}'");
+            return error_expr(b, s);
+        }
+        const i = et.member_index(el.data.enum_lit) orelse {
+            rep(b, "S012", el.span, $"'{et.named.display}' has no member '{el.data.enum_lit}'");
+            return error_expr(b, s);
+        };
+        v |= et.members.items[i].value as i512;
+    }
+    return mk(b, t, s, .{ .int = v });
+}
+
+// 所有成员的位（~a 只留定义了的位）
+fn all_flags(t: *Type) i512 {
+    var all: i512 = 0;
+    for (t.data.enum_.members.items) |m| all |= m.value as i512;
+    return all;
 }
 
 // ---------------------------------------------------------------- 字段、下标、切片
@@ -827,9 +1062,19 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             t = e;
         }
     }
-    if (t.data == .enum_ and t.data.enum_.flags) return todo(b, span); // m.ctrl：@flags 的一位（属性那一步）
-    if (t.named()) |nd| {
-        if (nd.attrs.len != 0) return todo(b, span); // 带属性的类型（@layout、@derive……）：属性那一步
+    if (flags_enum(t)) { // m.ctrl：读一位
+        const et = t.data.enum_;
+        const i = et.member_index(name) orelse {
+            var names: List(u8) = .{};
+            defer names.deinit(b.al());
+            for (et.members.items, 0..) |m, k| {
+                if (k != 0) names.append_slice(b.al(), ", ").!;
+                names.append_slice(b.al(), m.name).!;
+            }
+            rep(b, "S012", name_span, $"'{et.named.display}' has no field '{name}' (its flags: {names.items})");
+            return error_expr(b, span);
+        };
+        return bit_read(b, base, b.tt().bool_t, #ctz(et.members.items[i].value as u128) as u32, true, span);
     }
     switch (t.data) {
         .union_ => |ut| { // s.circle：读载荷，debug 档先查标签
@@ -849,7 +1094,9 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             return error_expr(b, span);
         },
         .struct_ => |si| {
-            if (si.backing != null and si.field_index(name) != null) return todo(b, span); // packed struct 的位字段：那一步
+            if (si.backing != null) { // f.level：取出那几位
+                if (si.field_index(name)) |i| return bit_read(b, base, si.fields.items[i].ty, si.bit_offset.items[i], false, span);
+            }
             if (si.field_index(name)) |i| {
                 if (base.data == .struct_init and is_constant(base) and i < base.data.struct_init.len) return base.data.struct_init[i]; // f.name：编译期就知道
                 return mk(b, si.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
@@ -945,7 +1192,7 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     }
     const t = base.ty;
     if (t.data == .vector) return vector_index(b, base, n, ix); // v[i]、m[r, c]
-    if (t.named() != null) return todo(b, n.span); // operator[]：那一步
+    if (t.named() != null) return op_index(b, t, base, n, ix); // operator[]
     if (ix.more.len != 0) {
         rep(b, "S002", ix.more[0].span, $"only types with 'operator[]' take several indices");
         return error_expr(b, n.span);
@@ -985,7 +1232,7 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
         if (e.data == .array or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });
     }
     const t = base.ty;
-    if (t.named() != null) return todo(b, n.span); // operator[..]：那一步
+    if (t.named() != null) return op_slice(b, t, base, n, se); // operator[..]
     const pre = new_block(b, n.span);
     const lo = index_bound(b, se.lo, &base, pre);
     const hi = if (se.hi) |h| index_bound(b, h, &base, pre) else null;
@@ -1121,7 +1368,6 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
         .error_union => |eu| return coerce(b, init_value(b, n, eu.payload, items), t),
         .struct_ => |si| {
             if (si.shape == .tuple) return tuple_init(b, n, t, si, items);
-            if (si.backing != null or (t.named() != null and t.named().?.attrs.len != 0)) return todo(b, n.span); // packed struct、带属性的：那一步
             return struct_init(b, n, t, si, items);
         },
         .array => |arr| {
@@ -1155,7 +1401,11 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
             }
             return mk(b, t, n.span, .{ .array_init = elems });
         },
-        .enum_ => return todo(b, n.span), // 位标志：那一步
+        .enum_ => {
+            if (flags_enum(t)) return flags_value(b, t, items, n.span);
+            rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
+            return error_expr(b, n.span);
+        },
         else => {
             _ = tt;
             rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
@@ -1223,7 +1473,11 @@ fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: 
             }
         }
         if (base) |x| {
-            out.push(b.al(), mk(b, si.fields.items[i].ty, n.span, .{ .field = .{ .base = x, .index = i as u32 } })).!;
+            if (si.backing != null) {
+                out.push(b.al(), from_bits(b, to_bits(b, x, bits_type(b, t)), si.fields.items[i].ty, si.bit_offset.items[i], n.span)).!;
+            } else {
+                out.push(b.al(), mk(b, si.fields.items[i].ty, n.span, .{ .field = .{ .base = x, .index = i as u32 } })).!;
+            }
             continue;
         }
         if (si.fields.items[i].default) |d| {
@@ -1234,6 +1488,7 @@ fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: 
         if (!had_spread) rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
         out.push(b.al(), error_expr(b, n.span)).!;
     }
+    if (si.backing != null) return with_pre(b, pre, packed_value(b, t, out.items, n.span), n.span); // packed struct：一个整数
     return with_pre(b, pre, mk(b, t, n.span, .{ .struct_init = out.to_owned_slice(b.al()).! }), n.span);
 }
 

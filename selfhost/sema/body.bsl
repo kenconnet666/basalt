@@ -11,7 +11,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
-import ..syntax.lexer.{Tok};
+import ..syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
 import .eval;
@@ -45,6 +45,7 @@ pub const Body = struct {
     ct_error_mark: ?World.Mark = null, // 报了 #compile_error：这以后这个函数里连带的错不报
     owned: List(*hir.Local) = .{}, // 有 deinit 的局部变量（S106 看它放了没有）
     hints: List(ReleaseHint) = .{}, // 声明和释放之间隔着的（S110 / S111）
+    bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     defer_depth: u32 = 0,
     todo: bool = false, // 碰到了还没移植的写法
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
@@ -610,6 +611,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     }
     const lhs = check(b, a.lhs, null);
     if (lhs.data == .local) lhs.data.local.reassigned = true;
+    if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
         if (!is_place(lhs)) {
             rep(b, "S009", a.lhs.span, $"can't assign to this: only variables, fields and elements can be assigned");
@@ -620,8 +622,10 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (b.masks.items.len > 0 and !is_err(lhs.ty)) return masked_assign(b, n, a, lhs);
     if (a.op == .eq) return st(b, n.span, .{ .assign = .{ .lhs, .rhs = expr(b, a.rhs, lhs.ty) } });
     if (lhs.ty.named() != null) {
-        mark_todo(b); // 运算符重载
-        return null;
+        const tok = tok_text(a.op);
+        const in_place = fmt.alloc_print(b.al(), $"operator{tok}").!;
+        const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. tok.len - 1]}").!;
+        if (op_type(lhs.ty, &.{ in_place, bin_name })) |t| return op_assign(b, n, a, lhs, t); // a += b：operator+= 或者 a = a + b
     }
     if (lhs.ty.data == .vector) { // v += w、v *= 2.0：同 v = v + w（标量广播）；矩阵乘矩阵要写 m = m * n
         const vop = compound_op(a.op) orelse {
@@ -639,9 +643,12 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         mark_todo(b);
         return null;
     };
-    if (lhs.ty.data == .enum_ and lhs.ty.data.enum_.flags) {
-        mark_todo(b);
-        return null;
+    if (flags_enum(lhs.ty)) { // x |= .ctrl：位标志只有 | & ^
+        if (op != .bor and op != .band and op != .bxor) {
+            rep(b, "S002", n.span, $"'{tok_text(a.op)}' doesn't apply to flags (use |= &= ^=)");
+            return null;
+        }
+        return st(b, n.span, .{ .compound_assign = .{ .op, .lhs, .rhs = expr(b, a.rhs, lhs.ty) } });
     }
     var rhs: *hir.Expr = undefined;
     if (op == .shl or op == .shr or op == .shl_sat) {

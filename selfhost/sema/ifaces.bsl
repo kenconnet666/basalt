@@ -197,7 +197,7 @@ pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
 }
 
 // std 里的一个声明（格式化要 std.core.fmt 的 write_* 和 Spec、std.core.io 的 Writer）
-fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
+pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
     for (w.mods, 0..) |*m, i| {
         if (w.prog.units.items[i].prefix != module) continue;
         const s = own_symbol(m, name) orelse return null;
@@ -283,7 +283,7 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
 }
 
 // 一串写入（#write）：写到哪、结果、只转一圈的循环（出错就跳出）
-const WriteChain = struct {
+pub const WriteChain = struct {
     w: *hir.Expr,
     iface: ?*Type = null, // 写到接口值
     slot: u32 = 0,
@@ -300,7 +300,7 @@ const WriteChain = struct {
 };
 
 // 写到哪：接口值、指向有 write 方法的值的指针（值是位置时取地址）；写不了时报在 w_span 上
-fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?WriteChain {
+pub fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?WriteChain {
     var w = w0;
     var iface: ?*Type = null;
     var wt: ?*Type = null;
@@ -354,7 +354,7 @@ fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?WriteCha
 }
 
 // 一步：结果写进隐藏变量，是错误就跳出
-fn chain_step(b: *Body, c: *WriteChain, call_e: *hir.Expr) void {
+pub fn chain_step(b: *Body, c: *WriteChain, call_e: *hir.Expr) void {
     if (is_err(call_e.ty)) return;
     const s = c.at;
     c.body.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, c.result, s), .rhs = coerce(b, call_e, c.eu) } })).!;
@@ -363,7 +363,7 @@ fn chain_step(b: *Body, c: *WriteChain, call_e: *hir.Expr) void {
 }
 
 // 写一段字节：w.write(bytes)
-fn chain_bytes(b: *Body, c: *WriteChain, bytes: *hir.Expr) void {
+pub fn chain_bytes(b: *Body, c: *WriteChain, bytes: *hir.Expr) void {
     const ret = c.sig.data.function.ret;
     if (c.iface) |_| {
         var args: List(*hir.Expr) = .{};
@@ -380,7 +380,7 @@ fn chain_bytes(b: *Body, c: *WriteChain, bytes: *hir.Expr) void {
 }
 
 // 洞的写入要 io.Writer 的接口值：w 本来是就用它，不是时从指针造一个（只造一次）
-fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
+pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
     if (c.writer) |x| return x;
     const ws = std_decl(b.x.c.w, "std.core.io", "Writer");
     const wi = if (ws != null and ws.?.kind == .type) ws.?.ty else null;
@@ -407,7 +407,7 @@ fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
 
 // 一个洞：值先存进隐藏变量（按写的先后算），按类型调 std.core.fmt 的 write_*（枚举、错误写名字），写了 format 的调它
 // hb 是洞所在的那一段（插值字符串写在调用处：报错、洞的节点的位置都按它的模块），b 是贴进来的体
-fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
+pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
     var v = v0;
     if (is_err(v.ty)) return;
     const tt = b.tt();
@@ -473,12 +473,9 @@ fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, a
         return;
     }
     // 写了 format 的类型：p.format(w, spec)
+    if (t.named() != null) named_ready(b.x.c.w, t); // 它的 @derive(.format) 先生成
     const fmt_fn = if (t.named() != null) method_of(b.x.c.w, t, "format") else null;
     const f = fmt_fn orelse {
-        if (t.named() != null and t.named().?.attrs.len != 0) {
-            mark_todo(b); // @derive(.format)：属性那一步
-            return;
-        }
         rep(hb, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) io.Error!void')");
         return;
     };
@@ -531,7 +528,17 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     } else {
         return mk(b, c.eu, n.span, .undef);
     }
-    c.loop.body = st(b, n.span, .{ .block = c.body });
-    c.pre.stmts.push(b.al(), st(b, n.span, .{ .while_ = c.loop })).!;
-    return stmt_expr(b, c.eu, n.span, c.pre, local_ref(b, c.result, n.span));
+    return close_chain(b, &c, n.span);
+}
+
+// 收尾：一串写入包成只转一圈的循环，值是 write 的结果
+pub fn close_chain(b: *Body, c: *WriteChain, span: ast.Span) *hir.Expr {
+    c.loop.body = st(b, span, .{ .block = c.body });
+    c.pre.stmts.push(b.al(), st(b, span, .{ .while_ = c.loop })).!;
+    return stmt_expr(b, c.eu, span, c.pre, local_ref(b, c.result, span));
+}
+
+// 写一段字面的文字
+pub fn chain_text(b: *Body, c: *WriteChain, text: []const u8, span: ast.Span) void {
+    chain_bytes(b, c, mk(b, b.tt().slice(b.tt().u8_t(), true), span, .{ .str = text }));
 }

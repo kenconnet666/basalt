@@ -332,7 +332,10 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
             return error_expr(b, s);
         },
         .struct_ => |si| {
-            if (si.backing != null) return todo(b, s); // packed struct：那一步
+            if (si.backing != null) {
+                rep(b, "S002", s, $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
+                return error_expr(b, s);
+            }
             const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len).!;
             for (si.fields.items, 0..) |f, i| {
                 fs[i] = zero_value(b, f.ty, s);
@@ -1014,19 +1017,11 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
     if (t.is_float()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .f64_, .a = x } });
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
     if (t.data == .struct_ and t.data.struct_.structural()) {
-        const base = hoist(b, x, pre, "__hash");
-        var h: ?*hir.Expr = null;
-        for (t.data.struct_.fields.items, 0..) |fd, i| {
-            const fh = hash_of(b, mk(b, fd.ty, span, .{ .field = .{ .base, .index = i as u32 } }), span, pre) orelse return null;
-            h = if (h) |prev| mk(b, u64_t, span, .{ .hash = .{ .kind = .mix, .a = prev, .b = fh } }) else fh;
-        }
-        return h orelse mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk(b, u64_t, span, .{ .int = 0 }) } });
+        var bad: ?usize = null;
+        return fields_hash(b, t, hoist(b, x, pre, "__hash"), span, pre, &bad);
     }
     if (t.named() != null) {
-        if (t.named().?.attrs.len != 0) {
-            mark_todo(b); // @derive(.hash)：属性那一步
-            return error_expr(b, span);
-        }
+        named_ready(b.x.c.w, t); // 它的 @derive(.hash) 先生成
         const hf = method_of(b.x.c.w, t, "hash") orelse return null;
         const sig = hf.ty orelse return null;
         if (sig.data.function.params.len != 1 or sig.data.function.ret != u64_t) return null;
@@ -1036,6 +1031,21 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
         return mk(b, u64_t, span, .{ .call = .{ .callee = hf, .args } });
     }
     return null;
+}
+
+// 逐个字段混哈希：h = #hash(f0)，h = mix(h, #hash(f1))……；x 是 pure 的；字段不支持时 bad 记第几个、给 null
+pub fn fields_hash(b: *Body, t: *Type, x: *hir.Expr, span: ast.Span, pre: *hir.Block, bad: *?usize) ?*hir.Expr {
+    const u64_t = b.tt().int_t(64, false, false);
+    var h: ?*hir.Expr = null;
+    for (t.data.struct_.fields.items, 0..) |fd, i| {
+        const fh = hash_of(b, mk(b, fd.ty, span, .{ .field = .{ .base = x, .index = i as u32 } }), span, pre) orelse {
+            if (bad.* == null) bad.* = i;
+            continue;
+        };
+        h = if (h) |prev| mk(b, u64_t, span, .{ .hash = .{ .kind = .mix, .a = prev, .b = fh } }) else fh;
+    }
+    if (bad.* != null) return null;
+    return h orelse mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk(b, u64_t, span, .{ .int = 0 }) } });
 }
 
 // #call(f, args)：f 是 Fn / *fn 的值，args 是元组（或没写类型的结构体），按字段的顺序展开成实参（同 Zig 的 @call）

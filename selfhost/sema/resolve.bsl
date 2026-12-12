@@ -298,10 +298,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     s.state = .resolving;
     defer s.state = .done;
     switch (s.kind) {
-        .type => {
-            skip_attrs(x, s.decl.?.data.var_decl.attrs, s.decl.?.span);
-            type_decl(x, s, s.decl.?.data.var_decl);
-        },
+        .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
         .fn_ => {
             const f = s.decl.?.data.fn_decl;
             if (is_operator_name(f.name)) report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left)");
@@ -979,6 +976,12 @@ fn new_named(c: *Checker, decl: *ast.Node, display: []const u8, name_span: ast.S
 }
 
 // 先定字段 / 成员 / 变体，再定方法的签名（方法里可能用到这个类型自己）
+// 具名类型先解析完（它的 @derive 生成的方法用到前要有）
+pub fn named_ready(w: *World, t: *Type) void {
+    const nd = t.named() orelse return;
+    if (nd.state == .unresolved) resolve_named(&w.mods[nd.unit], t);
+}
+
 fn resolve_named(c: *Checker, t: *Type) void {
     const nd = t.named().?;
     if (nd.state != .unresolved) return;
@@ -1002,7 +1005,74 @@ fn resolve_named(c: *Checker, t: *Type) void {
     }
     resolve_type_decls(x, t);
     nd.state = .resolved;
-    // 属性（@derive、@delegate、@layout……）是后一步
+    apply_type_attrs(x, t);
+}
+
+// 类型声明上的属性（类型解析完、方法都登记了以后）：@layout、@align 的位置、@flags 的位置；@derive 和 GPU 的布局是那一步
+//（@flags 在排成员时、结构体的 @align 在排字段时就用了）
+fn apply_type_attrs(x: Ctx, t: *Type) void {
+    const nd = t.named().?;
+    if (x.c.w.opts.decls_only) return;
+    for (nd.attrs) |a| {
+        if (a.name == "derive") {
+            derive(x, t, a);
+        } else if (a.name == "flags") {
+            if (t.data != .enum_) report(x, "S025", nd.span, $"'@flags' applies to enums");
+        } else if (a.name == "layout") {
+            layout_attr(x, t, a);
+        } else if (a.name == "deprecated") {
+            // 用到时警告（S105）：那一步
+        } else if (a.name == "align") {
+            if (t.data != .struct_) report(x, "S025", a.span, $"'@align' on a type applies to structs");
+        } else {
+            other_attr(x.c, a, "a type");
+        }
+    }
+}
+
+// @layout(.packed)：按字节紧排（字段只收标量、数组和别的紧排的结构体；字段不能取地址，地址可能没对齐）；
+// @layout(.std430 / .std140 / .scalar)：按 GPU 缓冲的规则排，那一步
+fn layout_attr(x: Ctx, t: *Type, a: ast.Attr) void {
+    const nd = t.named().?;
+    const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
+    const kind = el orelse "";
+    if (kind != "packed" and kind != "std430" and kind != "std140" and kind != "scalar") {
+        report(x, "S025", a.span, $"'@layout' takes .packed (bytes without padding), .std430, .std140 or .scalar (laid out like a GPU buffer)");
+        return;
+    }
+    if (t.data != .struct_ or container(t).packed) {
+        const msg = if (t.data == .struct_) "a 'packed struct(…)' is laid out by bits already; '@layout' doesn't apply to it" else "'@layout' applies to structs";
+        report(x, "S025", nd.span, $"{msg}");
+        return;
+    }
+    if (kind != "packed") {
+        todo(x); // GPU 的布局：那一步
+        return;
+    }
+    const st = t.data.struct_;
+    var ok = true;
+    var aligned = st.align != 0;
+    for (st.fields.items) |f| aligned = aligned or f.align != 0;
+    if (aligned) {
+        report(x, "S025", nd.span, $"'@layout(.packed)' packs bytes without padding; '@align' doesn't apply to it or its fields");
+        ok = false;
+    }
+    for (st.fields.items) |f| {
+        if (!byte_packable(f.ty)) {
+            report(x, "S002", f.span, $"a '@layout(.packed)' struct's field is a number, bool, enum, pointer, array or another packed struct; '{f.name}' is {x.name(f.ty)}");
+            ok = false;
+        }
+    }
+    st.byte_packed = ok;
+}
+
+fn byte_packable(t: *const Type) bool {
+    if (t.is_int() or t.is_float() or t.data == .bool_ or t.data == .enum_ or t.data == .pointer) return true;
+    return switch (t.data) {
+        .array => |arr| byte_packable(arr.elem),
+        .struct_ => |s| s.byte_packed or s.backing != null,
+        else => false,
+    };
 }
 
 fn container(t: *Type) ast.Container {
@@ -1166,7 +1236,7 @@ fn packed_layout(x: Ctx, t: *Type, st: *types.StructInfo) void {
     if (ok) st.backing = bt;
 }
 
-fn packed_bits(t: *const Type) u32 {
+pub fn packed_bits(t: *const Type) u32 {
     return switch (t.data) {
         .int => |i| i.bits,
         .bool_ => 1,
