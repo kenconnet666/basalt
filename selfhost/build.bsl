@@ -40,6 +40,7 @@ pub const Options = struct {
     quiet: bool = false, // 不打诊断（basalt fix 自己看诊断带的改法）
     on_checked: ?CheckedHook = null, // 装完模块、查完以后交给它（有错也交；装模块失败时 World 是空的）
     out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
+    cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
@@ -175,7 +176,8 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     io.blocking().make_path(obj_dir) catch {};
     var objs: List([]const u8) = .{};
     defer objs.deinit(al);
-    const cache = Cache{ .dir = fmt.alloc_print(al, $"{opts.out_dir}/cache/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
+    const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache").!;
+    const cache = Cache{ .dir = fmt.alloc_print(al, $"{cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
     io.blocking().make_path(cache.dir) catch {};
     var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache };
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
@@ -208,7 +210,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             link_args.push(al, "-rdynamic").!;
         }
     }
-    if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={opts.out_dir}/cache/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
+    if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
     const exe = mem.dupe(a, u8, exe_path).!;
     io.blocking().make_path(load.dir_of(exe)) catch {};
     if (!link(al, tc, objs.items, link_args.items, exe)) {

@@ -24,6 +24,7 @@ import .explain;
 import .rewrite;
 import .docgen;
 import .packages;
+import .workspace;
 import .load;
 import .codegen.target;
 import .codegen.toolchain;
@@ -320,6 +321,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.hot = true;
         } else if (x.starts_with("--out-dir=")) {
             opts.out_dir = x[10..];
+        } else if (x.starts_with("--cache-dir=")) {
+            opts.cache_dir = x[12..];
         } else if (x.starts_with("--time=") and what == "fuzz") {
             fuzz_args.push(a, fmt.alloc_print(a, $"-max_total_time={x[7..]}").!).!;
         } else if (x == "--minimize" and what == "fuzz") {
@@ -336,6 +339,13 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         log.err($"{what}: which file?");
         return 2;
     };
+    // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员（同 C++ 版）
+    if (what == "test" or what == "check" or what == "build") {
+        if (workspace.members(a, file)) |ms| {
+            defer workspace.free(a, ms);
+            return workspace.run(a, what, file, ms, rest, opts);
+        }
+    }
     if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
     const r = build.build(a, file, opts);
     if (!r.ok) return 1;

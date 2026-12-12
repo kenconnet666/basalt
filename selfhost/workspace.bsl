@@ -1,0 +1,147 @@
+//*
+工作区（docs/std.md 第 6 节；同 C++ 版的 main.cpp 和 package.cpp 的 workspace_members）：有 basalt.workspace.jsonc 的文件夹，
+{ "members": ["std/core", …] }，每个成员是一个包。在它的根上 test / check 每个成员起一个子进程同时跑（用户 2026-12-11：CI 的测试能并行
+就并行）：各用各的输出目录（目标文件同名，一起写会互相盖掉）、共用按内容的缓存，CPU 的核数分给它们，输出攒着按成员的先后打；
+build 一个个来（成员有 main.bsl 就编它，没有就是测试构建）。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.io;
+import std.core.io.process;
+import std.core.thread;
+import std.core.json;
+import std.core.collections.{List};
+import .build;
+import .load;
+
+// dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
+pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
+    const file = load.path_join(a, dir, "basalt.workspace.jsonc");
+    defer mem.free(a, file);
+    const text = io.read_file(io.blocking(), a, file) catch return null;
+    defer mem.free(a, text);
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const bad: Fn([]const u8) void = |why| {
+        io.eprintln($"error: {load.display_path(al, file)}: {why}");
+    };
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
+        bad("it isn't valid JSONC");
+        return &.{};
+    };
+    const ms = (if (j == .object) j.get("members") else null) orelse {
+        bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+        return &.{};
+    };
+    if (!(ms == .array) or ms.array.len == 0) {
+        bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+        return &.{};
+    }
+    var out: List([]const u8) = .{};
+    for (ms.array) |m| {
+        if (!(m == .string)) {
+            bad("members are folders (strings)");
+            free(a, out.to_owned_slice(a).!);
+            return &.{};
+        }
+        const pj = load.path_join(al, load.path_join(al, dir, m.string), "package.jsonc");
+        if (!(io.blocking().stat(pj) catch null != null)) {
+            bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc").!);
+            free(a, out.to_owned_slice(a).!);
+            return &.{};
+        }
+        out.push(a, mem.dupe(a, u8, m.string).!).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+pub fn free(a: mem.Allocator, ms: [][]const u8) void {
+    for (ms) |m| mem.free(a, m);
+    mem.free(a, ms);
+}
+
+// 跑全部成员；args 是命令行里这条命令后面的（去掉工作区的路径、--jobs / --out-dir 换成每个成员的）
+pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8, args: []const []const u8, opts: build.Options) u8 {
+    if (ms.len == 0) return 1;
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (what == "build") { // 一个个来：有 main.bsl 编它，没有就是测试构建
+        var rc: u8 = 0;
+        for (ms) |m| {
+            io.println($"== {m}");
+            const mdir = load.path_join(al, dir, m);
+            const main_file = load.path_join(al, mdir, "main.bsl");
+            const has_main = io.blocking().stat(main_file) catch null != null;
+            var mo = opts;
+            mo.tests = !has_main;
+            const r = build.build(a, if (has_main) main_file else mdir, mo);
+            defer build.free_result(a, r);
+            if (!r.ok) rc = 1;
+        }
+        return rc;
+    }
+    const self = (process.exe_path(al) catch null) orelse {
+        io.eprintln("error: can't find this program's path");
+        return 1;
+    };
+    const per = #max(1, thread.cpu_count() / ms.len);
+    var jobs: List(Member) = .{};
+    defer jobs.deinit(al);
+    for (ms) |m| {
+        var argv: List([]const u8) = .{};
+        argv.append_slice(al, &.{ self, what, load.path_join(al, dir, m), fmt.alloc_print(al, $"--jobs={per}").! }).!;
+        // 各用各的输出目录、共用缓存
+        const sub = mem.dupe(al, u8, m).!;
+        for (sub) |*ch| {
+            if (ch.* == '/' or ch.* == '\\') ch.* = '_';
+        }
+        argv.push(al, fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}").!).!;
+        argv.push(al, fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache").!).!;
+        for (args) |x| {
+            if (x == dir or x.starts_with("--jobs=") or x.starts_with("--out-dir=") or x.starts_with("--cache-dir=")) continue;
+            argv.push(al, x).!;
+        }
+        jobs.push(al, .{ .argv = argv.to_owned_slice(al).! }).!;
+    }
+    var threads: List(?thread.Thread(void)) = .{};
+    defer threads.deinit(al);
+    for (jobs.items) |*j| threads.push(al, thread.spawn(a, .{ .name = "member" }, Member.go, .{j}) catch null).!;
+    for (threads.items, 0..) |*t, k| {
+        if (t.*) |*x| x.join() else jobs.items[k].go(); // 起不了线程：在这里跑
+    }
+    var rc: u8 = 0;
+    for (ms, 0..) |m, k| {
+        const j = &jobs.items[k];
+        io.println($"== {m}");
+        io.print(j.out.items);
+        io.eprint(j.err.items);
+        if (j.code != 0) rc = 1;
+        j.out.deinit(mem.gpa());
+        j.err.deinit(mem.gpa());
+    }
+    return rc;
+}
+
+// 一个成员的子进程：输出攒在这里（在工作线程上跑：用线程安全的 gpa）
+const Member = struct {
+    argv: []const []const u8,
+    out: List(u8) = .{},
+    err: List(u8) = .{},
+    code: u32 = 0,
+
+    fn go(self: *Member) void {
+        const g = mem.gpa();
+        var res = process.run(io.blocking(), g, .{ .argv = self.argv }) catch {
+            self.err.append_slice(g, "error: running the member failed\n").!;
+            self.code = 1;
+            return;
+        };
+        defer res.deinit(g);
+        self.out.append_slice(g, res.stdout).!;
+        self.err.append_slice(g, res.stderr).!;
+        self.code = res.code;
+    }
+};
