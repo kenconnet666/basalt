@@ -35,6 +35,8 @@ pub const Options = struct {
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
+    sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
+    profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
 };
 
 pub const Result = struct {
@@ -70,7 +72,7 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     var mine: List(bool) = .{};
     defer mine.deinit(al);
     if (opts.tests) for (p.units.items) |u| mine.push(al, !u.lazy).!;
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = opts.tests, .release = opts.release, .test_modules = mine.items } };
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = opts.tests, .release = opts.release, .test_modules = mine.items, .sanitize = opts.sanitize, .profile = opts.profile } };
     w.setup();
     check_world(&w);
     w.adjust_warnings();
@@ -102,7 +104,8 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
         return .{ .ok = false };
     };
     api.dispose_target_machine(probe);
-    const kind = if (opts.release) "release" else "debug";
+    // 插桩的（消毒器）和不插桩的分开放（同 C++ 的驱动）
+    const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.profile) "_prof" else ""}").!;
     const suffix = if (opts.tests) "_test" else "";
     const obj_dir = fmt.alloc_print(al, $"{opts.out_dir}/obj/{kind}{suffix}").!;
     make_dirs(al, obj_dir);
@@ -114,20 +117,37 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     prune_cache(al, cache.dir);
 
     // 运行时、包里的 C / C++、链接
-    const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt").!;
+    const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt{san_suffix(opts.sanitize)}").!;
     make_dirs(al, rt_dir);
-    if (!runtime_objects(al, tc, rt_dir, &objs)) return .{ .ok = false };
+    if (!runtime_objects(al, tc, rt_dir, opts.sanitize, &objs)) return .{ .ok = false };
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
     const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
     var link_args: List([]const u8) = .{};
     defer link_args.deinit(al);
     if (!c_side(al, tc, &p, &w, opts, out, obj_dir, &objs, &link_args)) return .{ .ok = false };
+    if (san_flag(opts.sanitize)) |f| link_args.push(al, f).!; // clang 驱动链上消毒器的运行时
+    if (opts.profile and !profiler_objects(al, tc, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
     const exe = fmt.alloc_print(a, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
     make_dirs(al, load.dir_of(exe));
     if (!link(al, tc, objs.items, link_args.items, exe)) {
         mem.free(a, exe);
         return .{ .ok = false };
+    }
+    if (builtin.os == .windows and opts.sanitize == 1) {
+        // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
+        for ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) |dll| {
+            const to = fmt.alloc_print(al, $"{load.dir_of(exe)}{dll}").!;
+            if (toolchain.exists(to)) continue;
+            const bytes = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{load.dir_of(tc.clang)}{dll}").!) catch {
+                io.eprintln($"error: can't read {dll} from the toolchain");
+                return .{ .ok = false };
+            };
+            io.write_file(io.blocking(), to, bytes) catch {
+                io.eprintln($"error: can't copy {dll} next to the program");
+                return .{ .ok = false };
+            };
+        }
     }
     return .{ .ok = true, .exe };
 }
@@ -218,7 +238,7 @@ fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm:
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize });
     defer e.deinit();
     e.emit_unit(unit);
     if (e.unsupported.items.len != 0) {
@@ -240,7 +260,7 @@ fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm:
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
-    target.optimize(api, m, tm, opts.release, false) catch {
+    target.optimize(api, m, tm, .{ .release = opts.release, .sanitize = opts.sanitize }) catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
     };
@@ -303,7 +323,47 @@ fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []cons
 }
 
 // 运行时的目标文件（同 C++ 的 runtime_objects 的参数）：源文件比目标文件新才重编
-fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, out: *List([]const u8)) bool {
+// --profile：Tracy 的客户端（runtime/third_party/tracy，C++；同 C++ 版的 profiler_objects），比目标文件新才重编。
+// TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器；TRACY_FIBERS：有栈协程切换时报纤程
+fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, out: *List([]const u8), link_args: *List([]const u8)) bool {
+    const src = fmt.alloc_print(al, $"{tc.runtime}/third_party/tracy/TracyClient.cpp").!;
+    const obj = fmt.alloc_print(al, $"{dir}/TracyClient.o").!;
+    var blk = io.blocking();
+    const src_t = (blk.stat(src) catch {
+        io.eprintln($"error: can't read {src}");
+        return false;
+    }).modified_ns;
+    const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
+    if (!fresh) {
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(al);
+        argv.append_slice(al, &.{ tc.clang, target_flag, "-std=gnu++20", "-O2", "-g", "-w", "-march=x86-64-v3", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" }).!;
+        argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/tracy").!).!;
+        argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
+        argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
+        if (!run_tool(al, argv.items, "compiling Tracy's client")) return false;
+    }
+    out.push(al, obj).!;
+    // Tracy 是 C++：按 C++ 链、运行时静态链进去；它要的系统库
+    link_args.append_slice(al, &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" }).!;
+    if (builtin.os == .windows) {
+        link_args.append_slice(al, &.{ "-lws2_32", "-ldbghelp", "-ladvapi32", "-luser32", "-lsecur32" }).!;
+    } else {
+        link_args.append_slice(al, &.{ "-lpthread", "-ldl" }).!;
+    }
+    return true;
+}
+
+// 消毒器的目录后缀、clang 的参数
+fn san_suffix(s: u8) []const u8 {
+    return if (s == 1) "_asan" else if (s == 2) "_tsan" else "";
+}
+
+fn san_flag(s: u8) ?[]const u8 {
+    return if (s == 1) "-fsanitize=address" else if (s == 2) "-fsanitize=thread" else null;
+}
+
+fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, sanitize: u8, out: *List([]const u8)) bool {
     var sources: List([]const u8) = .{};
     defer sources.deinit(al);
     sources.push(al, "basalt_rt.c").!;
@@ -326,6 +386,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, 
             argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}").!).!;
             argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
             argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
+            if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
             argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
             if (!run_tool(al, argv.items, "compiling the runtime")) return false;
         }
@@ -390,6 +451,8 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     defer base.deinit(al);
     base.append_slice(al, &.{ target_flag, "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-march=x86-64-v3", "-fms-extensions" }).!;
     base.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
+    if (san_flag(opts.sanitize)) |f| base.push(al, f).!; // 消毒时包里的 C 也插桩
+    if (opts.profile) base.push(al, "-DBS_PROFILE=1").!; // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
     const c_dir = fmt.alloc_print(al, $"{obj_dir}/c").!;
     var cxx = false;
     for (p.packages.items) |pk| {
@@ -537,7 +600,9 @@ const Spec = struct {
     release: bool = false,
     tests: bool = false,
     args: List([]const u8) = .{},
-    skip: ?[]const u8 = null, // 这一步还不跑的（#slow、消毒器、热重载、模糊测试、覆盖率、剖析）
+    sanitize: u8 = 0, // // #sanitize: address / thread
+    profile: bool = false, // // #profile
+    skip: ?[]const u8 = null, // 这一步还不跑的（热重载、模糊测试、覆盖率、剖析；thread 的消毒器不在 Linux 上时）
 };
 
 fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
@@ -560,8 +625,14 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             while (it.next()) |x| {
                 if (x.len != 0) sp.args.push(al, x).!;
             }
+        } else if (d.starts_with("sanitize:")) {
+            const which = d[9..].trim();
+            sp.sanitize = if (which == "address") 1 else if (which == "thread") 2 else 0;
+            if (sp.sanitize == 2 and builtin.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
+        } else if (d == "profile") {
+            sp.profile = true;
         } else {
-            for ([_][]const u8{ "slow", "sanitize", "hot", "fuzz", "coverage", "profile" }) |k| {
+            for ([_][]const u8{ "hot", "fuzz", "coverage" }) |k| { // #slow 的照跑（这个测试本身就是 @slow）
                 if (d.starts_with(k)) sp.skip = k;
             }
         }
@@ -571,7 +642,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
-    const r = build(a, path, .{ .release, .tests = sp.tests, .out_dir });
+    const r = build(a, path, .{ .release, .tests = sp.tests, .out_dir, .sanitize = sp.sanitize, .profile = sp.profile });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;

@@ -9,6 +9,7 @@ llvm-c 没有的（TargetOptions 的 FunctionSections / DataSections / UseInitAr
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.core.fmt;
 import .llvm;
 
 pub const triple: [*:0]const u8 = if (builtin.os == .windows) "x86_64-w64-windows-gnu" else "x86_64-linux-gnu";
@@ -58,11 +59,21 @@ pub fn prepare(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) v
 
 // 优化管线：debug 档 O0（AlwaysInliner、协程），release 档 O2（thin_lto 时只跑 ThinLTO 的前一半，内联和后半的优化在链接时跨模块做）；
 // 最后再去一次没人用的内部函数和全局变量（只在另一个平台的分支里用的辅助函数引用着那个平台的符号，留着就链接不上）
-pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, release: bool, thin_lto: bool) Error!void {
-    const pipeline: [*:0]const u8 = if (release and thin_lto) "thinlto-pre-link<O2>,globaldce" else if (release) "default<O2>,globaldce" else "default<O0>,globaldce";
+pub const Passes = struct {
+    release: bool,
+    thin_lto: bool = false,
+    sanitize: u8 = 0, // 1 address、2 thread（同 builtin.sanitize）
+};
+
+// 优化管线；消毒器（--sanitize=address / thread）同 clang 放在管线的最后，只插标了 sanitize_* 的函数
+pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, p: Passes) Error!void {
+    const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>,globaldce" else if (p.release) "default<O2>,globaldce" else "default<O0>,globaldce";
+    const san = if (p.sanitize == 1) ",asan" else if (p.sanitize == 2) ",tsan-module,function(tsan)" else "";
+    var buf: [96]u8 = undefined;
+    const pipeline = fmt.buf_print(&buf, $"{base}{san}\x00") catch return error.passes_failed;
     const o = api.create_pass_builder_options();
     defer api.dispose_pass_builder_options(o);
-    if (api.run_passes(m, pipeline, tm, o)) |err| {
+    if (api.run_passes(m, pipeline.ptr as [*:0]const u8, tm, o)) |err| {
         const msg = api.get_error_message(err);
         if (msg) |x| api.dispose_error_message(x);
         return error.passes_failed;
@@ -111,7 +122,7 @@ test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     const slot = api.build_alloca(b, i64_t, "x");
     _ = api.build_store(b, api.get_param(f, 0), slot);
     _ = api.build_ret(b, api.build_load2(b, i64_t, slot, ""));
-    try optimize(api, m, tm, true, false);
+    try optimize(api, m, tm, .{ .release = true });
     const ir = api.print_module_to_string(m).?;
     defer api.dispose_message(ir);
     try #expect(c.span(ir).index_of("alloca") == null); // 栈槽消掉了

@@ -38,7 +38,7 @@ fn serve() u8 {
     }
     if ((what == "build" or what == "run" or what == "test") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] [--sanitize=address|thread] [--profile] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -160,6 +160,10 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.emit_llvm = true;
         } else if (x.starts_with("--jobs=")) {
             opts.jobs = fmt.parse_int(u32, x[7..], 10) catch 0;
+        } else if (x == "--profile") {
+            opts.profile = true;
+        } else if (x == "--sanitize=address" or x == "--sanitize=thread") {
+            opts.sanitize = if (x == "--sanitize=address") 1 else 2;
         } else {
             log.err($"unknown option {x}");
             return 2;

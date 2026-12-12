@@ -128,6 +128,7 @@ pub const Options = struct {
     target: cabi.Target = if (builtin.os == .windows) .win64 else .sysv, // C 的调用约定
     debug_info: bool = false, // 调试信息（debug.bsl）
     benches: bool = false, // 测试构建里跑的是 bench 块（basalt bench）：入口调 bs_bench_main
+    sanitize: u8 = 0, // --sanitize：1 address、2 thread，函数标上 sanitize_*（消毒器的 pass 只插标了的）
 };
 
 pub const Emitter = struct {
@@ -1166,6 +1167,8 @@ pub const Emitter = struct {
         self.fn_attr(f, "nounwind");
         self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", 2)); // UWTableKind::Async
         if (self.opts.checks) self.str_attr(f, "frame-pointer", "all");
+        if (self.opts.sanitize == 1) self.fn_attr(f, "sanitize_address");
+        if (self.opts.sanitize == 2) self.fn_attr(f, "sanitize_thread");
     }
 
     pub fn enum_attr(self: *Emitter, name: []const u8) *llvm.Attribute {
@@ -1653,7 +1656,7 @@ const TestJit = struct {
             api.dispose_module(m);
             return error.not_found;
         }
-        target.optimize(api, m, self.tm, false, false) catch {
+        target.optimize(api, m, self.tm, .{ .release = false }) catch {
             api.dispose_module(m);
             return error.not_found;
         };
