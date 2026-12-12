@@ -19,7 +19,7 @@
 //   basalt clean [--out-dir=…]                    删产物目录（默认 basalt-out）
 //   basalt explain <编号>                         报错编号的说明和例子（S021、L004……）
 //   basalt env                                     工具链的各个路径（JSON，同 zig env；编辑器插件从这里拿 lldb-dap 和格式化器）
-//   basalt dump tokens|llvm|c-import <文件.bsl> [--release]  转储记号 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
+//   basalt dump tokens|ast|llvm|c-import <文件.bsl> [--release]  转储记号 / 语法树 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
 //   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
 #include "build/driver.h"
@@ -55,7 +55,7 @@ static int usage() {
                     "  basalt env\n"
                     "  basalt explain <code>\n"
                     "  basalt clean [--out-dir=dir]\n"
-                    "  basalt dump tokens|llvm|c-import <file.bsl> [--release]\n"
+                    "  basalt dump tokens|ast|llvm|c-import <file.bsl> [--release]\n"
                     "  basalt test-cases [--o2-again] [path-part...]\n"
                     "  basalt test-self [name-part]\n"
                     "run / build / test / bench / fuzz also take --format=json: diagnostics as one JSON object per line\n"

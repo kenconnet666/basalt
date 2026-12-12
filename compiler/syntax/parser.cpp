@@ -1170,7 +1170,10 @@ private:
             return a_.make<AnonInit>(since(is), copy(elems));
         }
         Node *item = expr();
-        if (accept(Tok::dot3)) item = a_.make<SwitchRange>(since(is), item, expr());
+        if (accept(Tok::dot3)) { // 先分析上界再算位置（写在同一个调用里时 since 先求值，位置不含上界）
+            Node *hi = expr();
+            item = a_.make<SwitchRange>(since(is), item, hi);
+        }
         return item;
     }
 

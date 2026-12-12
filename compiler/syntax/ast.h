@@ -582,6 +582,11 @@ Module parse(const SourceFile &src, const std::vector<Token> &tokens, AstArena &
 void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> f);
 void walk(const Node *n, llvm::function_ref<void(const Node *)> f);
 
+// 转储（ast.cpp，basalt dump ast、C 接口的 bs_parse）：一行一个节点“角色 种类 起-止 字段……”、子节点缩进两格，最后一行是上下文关键字的位置；
+// 诊断一行一条“! 编号 起 止 说法”、改法跟在后面。用 basalt 写的语法（selfhost/parser.bsl）照同样的写法转储、逐行对照
+std::string dump_ast(const Module &m);
+std::string dump_diags(const Diags &diags);
+
 // 格式化（format.cpp，basalt fmt、LSP 的 formatting）：只动空白，换行和注释照原样留；语法错的、
 // 格式化完记号或注释对不上原文的（格式化器的错）返回 nullopt，绝不改坏代码
 std::optional<std::string> format_source(const SourceFile &src);

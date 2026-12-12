@@ -89,6 +89,9 @@ BASALT_API char *bs_format(const char *text);
 /* 切记号（text 的 len 个字节）：一行一个记号 "种类 起 止"（种类同 basalt dump tokens，前面有换行的末尾加 " nl"），
    然后一行一条诊断 "! 编号 起 止 说明"；位置是字节。用 basalt 写的词法拿它逐个对照 */
 BASALT_API char *bs_lex(const char *text, size_t len);
+/* 切记号、分析语法（text 的 len 个字节）：语法树一行一个节点 "角色 种类 起-止 字段……"、子节点缩进两格（同 basalt dump ast），
+   一行上下文关键字的位置，然后词法和语法的诊断 "! 编号 起 止 说明"、改法 "  fix \"标题\" 起-止 \"新文字\""。用 basalt 写的语法拿它逐行对照 */
+BASALT_API char *bs_parse(const char *text, size_t len);
 
 BASALT_API void bs_free(char *p);
 

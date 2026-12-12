@@ -1,15 +1,18 @@
 // basalt 自己的外壳的入口：`lsp`（不写时是它）或 `mcp`，都在标准输入输出上。编译器的 C 接口按 BASALT_LIB 或者系统的规矩找。
-// `tokens <file.bsl>`：用 basalt 写的词法切一遍，写法同 `basalt dump tokens`（不要编译器的库）
+// `tokens <file.bsl>` / `ast <file.bsl>`：用 basalt 写的词法 / 语法分析一遍，写法同 `basalt dump tokens` / `dump ast`（不要编译器的库）
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
 import std.core.log;
+import std.core.collections.{List};
 import std.lsp;
 import std.mcp;
 import .capi;
 import .lsp_server;
 import .mcp_server;
 import .lexer;
+import .ast;
+import .parser;
 
 pub fn main() void {
     const code = serve();
@@ -23,8 +26,9 @@ fn serve() u8 {
     defer args.deinit(a);
     const what: []const u8 = if (args.list.len > 1) args.list[1] else "lsp";
     if (what == "tokens" and args.list.len == 3) return tokens(a, args.list[2]);
+    if (what == "ast" and args.list.len == 3) return syntax_tree(a, args.list[2]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl>]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl>]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -72,6 +76,31 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
     }
     var where = Cursor{ .text = text };
     for (diags.list.items) |d| {
+        where.seek(d.begin);
+        io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
+    }
+    return if (diags.list.items.len > 0) 1 else 0;
+}
+
+// 语法树（同 basalt dump ast），诊断写到标准错误。有错是 1
+fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
+    const text = io.read_file(io.blocking(), a, path) catch |e| {
+        log.err($"can't read {path}: {#error_name(e)}");
+        return 1;
+    };
+    defer mem.free(a, text);
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var diags = lexer.Diags{ .a = a };
+    defer diags.deinit();
+    const m = parser.parse(arena.allocator(), text, &diags);
+    var out: List(u8) = .{};
+    defer out.deinit(a);
+    ast.dump(a, &out, &m) catch return 1;
+    io.stdout().write(out.items) catch return 1;
+    var where = Cursor{ .text = text };
+    for (diags.list.items) |d| {
+        where = Cursor{ .text = text };
         where.seek(d.begin);
         io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
     }

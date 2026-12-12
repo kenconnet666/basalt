@@ -1048,6 +1048,15 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
         diags.render(llvm::errs());
         return diags.errors() ? 1 : 0;
     }
+    if (what == "ast") { // 语法树（同 C 接口的 bs_parse，用 basalt 写的语法拿它对照）
+        const SourceFile &f = *fe.root();
+        Diags diags(fe.sources);
+        AstArena arena;
+        Module m = parse(f, lex(f, diags), arena, diags);
+        llvm::outs() << dump_ast(m);
+        diags.render(llvm::errs());
+        return diags.errors() ? 1 : 0;
+    }
     if (what == "llvm") {
         if (!fe.check_all(llvm::errs()) || !fe.plan_c(tc, llvm::errs())) return 1;
         CodegenOptions co;
@@ -1075,7 +1084,7 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o) {
         if (fe.c_files.empty()) llvm::errs() << "note: the program imports no C module (package.jsonc \"c\".\"modules\")\n";
         return 0;
     }
-    report(llvm::errs()) << "basalt dump takes 'tokens', 'llvm' or 'c-import'";
+    report(llvm::errs()) << "basalt dump takes 'tokens', 'ast', 'llvm' or 'c-import'";
     return 2;
 }
 

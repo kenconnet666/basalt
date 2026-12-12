@@ -353,6 +353,15 @@ char *bs_lex(const char *text, size_t len) {
     return dup(out);
 }
 
+char *bs_parse(const char *text, size_t len) {
+    Sources src;
+    const SourceFile &f = src.add("<text>", std::string(text ? text : "", text ? len : 0));
+    Diags diags(src);
+    AstArena arena;
+    Module m = parse(f, lex(f, diags), arena, diags);
+    return dup(dump_ast(m) + dump_diags(diags));
+}
+
 void bs_free(char *p) { std::free(p); }
 
 } // extern "C"
@@ -444,7 +453,15 @@ TEST("C 接口：会话、没存盘的文件、分析、诊断、悬停、跳转
     CHECK(bs_format("pub fn (") == nullptr);
     char *lx = bs_lex("a..=b\n'", 7); // 记号带字节位置和换行；诊断在后面
     CHECK(StringRef(lx) == "identifier 0 1\ndot2_eq 1 4\nidentifier 4 5\ninvalid 6 7 nl\neof 7 7 nl\n! L004 6 7 unterminated character literal\n");
-    for (char *p : {d, h, def, sym, none, c, f, lx}) bs_free(p);
+    char *ps = bs_parse("const x = a + 1", 15); // 语法树一行一个节点，缺的 ';' 报错、带改法
+    CHECK(StringRef(ps) == "decl var_decl 0-15 \"x\" 6-7 const\n"
+                           "  value binary 10-15 plus 12-13\n"
+                           "    lhs ident 10-11 \"a\"\n"
+                           "    rhs int_lit 14-15 1\n"
+                           "keywords\n"
+                           "! P001 15 15 expected ';', found end of file\n"
+                           "  fix \"add the missing ';'\" 15-15 \";\"\n");
+    for (char *p : {d, h, def, sym, none, c, f, lx, ps}) bs_free(p);
     bs_analysis_free(a);
     bs_session_set_file(s, file.c_str(), nullptr); // 去掉：再分析用磁盘上的
     bs_analysis *b = bs_analyze(s, file.c_str());

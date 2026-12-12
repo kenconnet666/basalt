@@ -39,12 +39,21 @@ pub const Token = struct {
     end: u32 = 0,
 };
 
-// 一条诊断（词法报的都是错误）：编号（L001……）、字节范围、说法
+// 一条诊断（词法、语法报的都是错误）：编号（L001、P001……）、字节范围、说法，可能带一个改法
 pub const Diag = struct {
     code: []const u8,
     begin: u32,
     end: u32,
     message: []u8, // 从诊断表的分配器分配
+    fix: ?Fix = null,
+};
+
+// 改法：标题和一处替换（[begin, end) 换成 text；前端现在的改法都只有一处）
+pub const Fix = struct {
+    title: []const u8,
+    begin: u32,
+    end: u32,
+    text: []const u8,
 };
 
 // 诊断表：前端各步往里记，deinit 连说法一起放
@@ -102,6 +111,96 @@ const keywords = [_]Keyword{
     .{ .text = "unreachable", .kind = .kw_unreachable }, .{ .text = "var", .kind = .kw_var },
     .{ .text = "while", .kind = .kw_while },         .{ .text = "yield", .kind = .kw_yield },
 };
+
+// 记号的显示文字（报错里用）：同 C++ 的 tok_text（"("、"identifier"、"fn"）
+pub fn tok_text(k: Tok) []const u8 {
+    for (keywords) |kw| {
+        if (kw.kind == k) return kw.text;
+    }
+    return switch (k) {
+        .eof => "end of file",
+        .invalid => "invalid token",
+        .identifier => "identifier",
+        .builtin => "builtin",
+        .annotation => "annotation",
+        .infer => "$name",
+        .int_lit => "integer",
+        .float_lit => "float",
+        .char_lit => "character",
+        .string_lit => "string",
+        .ml_string_line => "multiline string",
+        .istring_begin => "interpolated string",
+        .istring_text => "string text",
+        .istring_end => "end of string",
+        .hole_begin => "'{' in string",
+        .hole_end => "'}' in string",
+        .format_spec => "format spec",
+        .l_paren => "(",
+        .r_paren => ")",
+        .l_bracket => "[",
+        .r_bracket => "]",
+        .l_brace => "{",
+        .r_brace => "}",
+        .comma => ",",
+        .semicolon => ";",
+        .colon => ":",
+        .fat_arrow => "=>",
+        .dot => ".",
+        .dot2 => "..",
+        .dot2_eq => "..=",
+        .dot3 => "...",
+        .dot_star => ".*",
+        .dot_question => ".?",
+        .question_dot => "?.",
+        .dot_brace => ".{",
+        .plus => "+",
+        .minus => "-",
+        .star => "*",
+        .slash => "/",
+        .percent => "%",
+        .plus_percent => "+%",
+        .minus_percent => "-%",
+        .star_percent => "*%",
+        .plus_pipe => "+|",
+        .minus_pipe => "-|",
+        .star_pipe => "*|",
+        .shl => "<<",
+        .shr => ">>",
+        .shl_pipe => "<<|",
+        .amp => "&",
+        .pipe => "|",
+        .caret => "^",
+        .tilde => "~",
+        .bang => "!",
+        .eq_eq => "==",
+        .bang_eq => "!=",
+        .lt => "<",
+        .gt => ">",
+        .lt_eq => "<=",
+        .gt_eq => ">=",
+        .eq => "=",
+        .plus_eq => "+=",
+        .minus_eq => "-=",
+        .star_eq => "*=",
+        .slash_eq => "/=",
+        .percent_eq => "%=",
+        .plus_percent_eq => "+%=",
+        .minus_percent_eq => "-%=",
+        .star_percent_eq => "*%=",
+        .plus_pipe_eq => "+|=",
+        .minus_pipe_eq => "-|=",
+        .star_pipe_eq => "*|=",
+        .shl_eq => "<<=",
+        .shr_eq => ">>=",
+        .shl_pipe_eq => "<<|=",
+        .amp_eq => "&=",
+        .pipe_eq => "|=",
+        .caret_eq => "^=",
+        .question => "?",
+        .pipe2 => "||",
+        else => "keyword",
+    };
+}
 
 pub fn keyword_kind(word: []const u8) Tok {
     for (keywords) |k| {
@@ -707,6 +806,18 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
 
 // ---------------------------------------------------------------- 测试
 
+// 对照的测试用：仓库里的 .bsl（std、用例、selfhost、engine、editors）；here 是调用方的 #src().file（在 selfhost/ 下，
+// 相对编译时的当前目录，测试也在那里跑）
+pub fn repo_files(a: mem.Allocator, here: []const u8, files: *List([]const u8)) !void {
+    var cut: usize = 0;
+    for (here, 0..) |ch, i| {
+        if (ch == '/' or ch == '\\') cut = i + 1;
+    }
+    const dir: []const u8 = if (cut > 0) here[0..cut] else "./";
+    for ([_][]const u8{ "std", "tests", "selfhost", "engine", "editors" }) |sub| try collect(a, try fmt.alloc_print(a, $"{dir}../{sub}"), files);
+    try #expect(files.items.len > 250); // 2026-12-11 是 306 个：少得多就是没找对地方
+}
+
 import std.core.io.process;
 import std.core.log;
 import std.core.testing;
@@ -718,6 +829,11 @@ fn same(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []co
     defer mem.free(a, mine);
     const theirs = try cc.lex_dump(a, text);
     defer mem.free(a, theirs);
+    return same_dump(name, mine, theirs);
+}
+
+// 对照的测试用（语法的也用）：两份转储一样；不一样时打出第一行不一样的
+pub fn same_dump(name: []const u8, mine: []const u8, theirs: []const u8) bool {
     if (mine == theirs) return true;
     var i: usize = 0;
     var line: usize = 0;
@@ -732,8 +848,8 @@ fn same(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []co
     return false;
 }
 
-// path 下（递归）的 .bsl，跳过构建的产物、node_modules 和隐藏的目录
-fn collect(a: mem.Allocator, path: []const u8, out: *List([]const u8)) !void {
+// 对照的测试用：path 下（递归）的 .bsl，跳过构建的产物、node_modules 和隐藏的目录
+pub fn collect(a: mem.Allocator, path: []const u8, out: *List([]const u8)) !void {
     const entries = try io.blocking().read_dir(a, path);
     for (entries) |e| {
         if (e.name[0] == '.' or e.name == "basalt-out" or e.name == "node_modules" or e.name == "build") continue;
@@ -756,17 +872,9 @@ test "自举的词法：仓库里的每个 .bsl（整个、截在三分之一和
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    // 仓库的根：这个文件在 selfhost/ 下（#src().file 是相对编译时的当前目录的，测试也在那里跑）
-    const here = #src().file;
-    var cut: usize = 0;
-    for (here, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    const dir: []const u8 = if (cut > 0) here[0..cut] else "./";
     var files: List([]const u8) = .{};
     defer files.deinit(al);
-    for ([_][]const u8{ "std", "tests", "selfhost", "engine", "editors" }) |sub| try collect(al, try fmt.alloc_print(al, $"{dir}../{sub}"), &files);
-    try #expect(files.items.len > 250); // 2026-12-11 是 306 个：少得多就是没找对地方
+    try repo_files(al, #src().file, &files);
     var bad: u32 = 0;
     for (files.items) |f| {
         const text = try io.read_file(io.blocking(), al, f);
