@@ -7,6 +7,7 @@
 //   // #exit: 101           退出码（默认 0）
 //   // #output: panic: …    标准输出 + 标准错误里要有这一段；可以写多行
 //   // #release             release 档也编一遍跑，期望一样
+//   // #slow：原因         不进默认的一遍（CI 跑的那遍）：长的、压测的、看时间的（比快慢、等超时）；test-cases --slow 才跑
 //   // #test                按测试构建查 / 编（basalt test：查 test 块，run/ 的跑的是生成的测试 main）
 //   // #o2-again: skip 原因  "再过一遍 O2"的自查跳过这个用例（变小的原因不在生成器、在 LLVM 的管线时用，原因写清楚）
 //   // #sanitize: address    带消毒器编（thread 只在 Linux 跑）
@@ -64,6 +65,7 @@ struct CaseSpec {
     bool profile = false;
     bool fuzz = false;
     bool fuzz_minimize = false;
+    bool slow = false; // // #slow：test-cases --slow 才跑
     std::vector<std::string> args; // #args
     std::vector<std::pair<std::string, std::string>> hot_edits; // // #hot: 旧 => 新
 };
@@ -124,6 +126,8 @@ CaseSpec parse_spec(const SourceFile &f) {
             for (StringRef a : parts) spec.args.push_back(a.str());
         } else if (d == "profile") {
             spec.profile = true;
+        } else if (d.consume_front("slow")) { // // #slow：原因
+            spec.slow = true;
         } else if (d.consume_front("hot:")) {
             std::pair<std::string, std::string> e;
             if (parse_edit(d, e)) spec.hot_edits.push_back(e);
@@ -337,7 +341,7 @@ std::string cases_out(bool o2_again) {
 
 } // namespace
 
-int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again) {
+int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again, bool slow) {
     std::vector<std::string> files;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(root, ec), end; it != end && !ec; it.increment(ec)) {
@@ -368,6 +372,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
 #ifdef _WIN32
         if (spec.sanitize == Sanitizer::thread) return {Skip, ""}; // ThreadSanitizer 没有 Windows 的运行时
 #endif
+        if (spec.slow && !slow) return {Skip, ""}; // 长的、压测的、看时间的：不进默认的一遍（用户 2026-12-11：不适合每次跑的不进 CI）
         StringRef rel = StringRef(file).substr(display_path(root).size()).ltrim('/');
         StringRef category = rel.split('/').first;
         std::string why;

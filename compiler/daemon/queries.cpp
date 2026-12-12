@@ -802,7 +802,7 @@ static void add_doc_action(const Analysis &a, const SourceFile &f, u32 begin, js
 static bool extractable(const Node *n) {
     switch (n->kind) {
     case NK::ident: case NK::int_lit: case NK::float_lit: case NK::char_lit: case NK::string_lit: case NK::istring: case NK::bool_lit:
-    case NK::enum_lit: case NK::anon_init: case NK::typed_init: case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap:
+    case NK::enum_lit: case NK::anon_init: case NK::typed_init: case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::unwrap_error:
     case NK::error_lit: case NK::try_expr: case NK::catch_expr: case NK::call: case NK::builtin_call: case NK::binary: case NK::unary:
     case NK::as_expr: case NK::in_expr: case NK::lambda: case NK::comptime_expr: case NK::query: case NK::if_expr: case NK::switch_expr:
         return true;

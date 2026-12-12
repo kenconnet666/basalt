@@ -425,6 +425,7 @@ private:
             if (c1 == '.') OP(2, dot2);
             if (c1 == '*') OP(2, dot_star);
             if (c1 == '?') OP(2, dot_question);
+            if (c1 == '!') OP(2, dot_bang);
             if (c1 == '{') OP(2, dot_brace);
             OP(1, dot);
         case '?':

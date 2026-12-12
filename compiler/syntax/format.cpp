@@ -346,7 +346,7 @@ private:
         switch (kind(i)) {
         case Tok::identifier: case Tok::builtin: case Tok::infer: case Tok::int_lit: case Tok::float_lit: case Tok::char_lit:
         case Tok::string_lit: case Tok::ml_string_line: case Tok::istring_end: case Tok::r_brace: case Tok::dot_star:
-        case Tok::dot_question: case Tok::kw_true: case Tok::kw_false: case Tok::kw_null: case Tok::kw_undefined:
+        case Tok::dot_question: case Tok::dot_bang: case Tok::kw_true: case Tok::kw_false: case Tok::kw_null: case Tok::kw_undefined:
         case Tok::kw_unreachable: case Tok::kw_self_type: case Tok::kw_error:
             return true;
         case Tok::r_bracket: return role_[i] != type_close;
@@ -387,7 +387,7 @@ private:
         if (p == Tok::dot2 || p == Tok::dot2_eq || p == Tok::dot3 || k == Tok::dot2 || k == Tok::dot2_eq || k == Tok::dot3) return 0; // 0..n、1...5
         if (p == Tok::dot || p == Tok::question_dot) return 0;
         if (k == Tok::dot && p == Tok::annotation) return 0; // @orm.primary_key
-        if (k == Tok::dot || k == Tok::dot_star || k == Tok::dot_question || k == Tok::question_dot) return operand_end(i - 1) ? 0 : 1; // a.b；= .red
+        if (k == Tok::dot || k == Tok::dot_star || k == Tok::dot_question || k == Tok::dot_bang || k == Tok::question_dot) return operand_end(i - 1) ? 0 : 1; // a.b；= .red
         if (k == Tok::l_paren) {
             if (p == Tok::identifier && text_.slice(t_[i - 1].begin, t_[i - 1].end) == "where") return 1; // switch 分支的守卫 where (…)
             if (r == call_paren || p == Tok::identifier || p == Tok::builtin || p == Tok::annotation || p == Tok::kw_union || p == Tok::kw_enum ||

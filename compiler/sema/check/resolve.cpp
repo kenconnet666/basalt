@@ -414,7 +414,9 @@ void Checker::resolve_fields(StructType *st) {
         if (!f.value) continue;
         hir::Expr *e = ct_known(expr(f.value, st->fields[i].type)); // 写常量的名字（state: u32 = unlocked）也行：折成它的值
         if (!is_constant(e)) {
-            D.error("S019", f.value->span, "a field's default value must be a compile-time constant");
+            // 同全局变量的初值：编译时跑函数要写出来（comptime f(…)），看代码就知道哪里在编译时跑
+            D.error("S019", f.value->span, calls_function(e) ? "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'"
+                                                             : "a field's default value must be a compile-time constant");
             continue;
         }
         st->fields[i].default_value = e;
@@ -617,6 +619,7 @@ void Checker::resolve_global(Symbol &s, NamedType *owner) {
         return;
     }
     hir::Expr *e = expr(v->value, t);
+    if (t) same_type_twice(v, t);
     if (!t) {
         t = e->type;
         if (t->is_untyped() && v->is_const) {

@@ -1051,6 +1051,9 @@ private:
         case hir::Intr::panic:
             fail(x->span, "it panics: " + (v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?")));
             return {};
+        case hir::Intr::panic_error:
+            fail(x->span, "'.!' got error." + (v[0].kind == CK::slice ? bytes_of(v[0]) : std::string("?")));
+            return {};
         case hir::Intr::eval_quota:
             if (v[0].kind == CK::int_) limit_ = std::max(limit_, v[0].i.getLimitedValue());
             return mk_void();

@@ -1,10 +1,13 @@
 // 第十五批的写法（syntax.md 第 3、5、8、9 节，用户 2026-12-11 定）：字段同名简写 .{ .x, .y }、没定类型的 const、&.{ 运行时的值 }、
-// if … else null 合成 ?T、倒数下标 xs[^1]
+// if … else null 合成 ?T、倒数下标 xs[^1]；一致性的修补：Self{ … }、不可改的值上的 |*x| 是 *const T、字段默认值写 comptime f(…)、
+// 以及 #src() 当默认值是调用处
 // #output: p 1 2, q 3 7, anon 5 9
 // #output: buf 4, page 4096, half 2048, ratio 0.5, big 4194304
 // #output: total 14, after bump 18
 // #output: pick some none, other 7
 // #output: last 4, middle 2..3, tail 3 4, k 3, set 9
+// #output: self 5, payload 7, optional 3, seed 42, line 83
+import builtin;
 import std.core.io;
 
 const page = 4096;
@@ -70,4 +73,43 @@ pub fn main() void {
     const third = xs[^back];
     arr[^1] = 9;
     io.println($"last {xs[^1] - 5}, middle {mid[0]}..{mid[1]}, tail {tail[0]} {tail[1] - 5}, k {third}, set {arr[3]}");
+
+    const sv = S.make();
+    const u: U = .{ .a = 7 };
+    const o: ?u32 = 3;
+    var seen: u32 = 0;
+    if (o) |*v| seen = v.*;
+    const qd = Q{};
+    io.println($"self {sv.a}, payload {peek(&u)}, optional {seen}, seed {qd.h.seed}, line {where_called()}");
+}
+
+const S = struct {
+    a: u32,
+
+    pub fn make() S {
+        return Self{ .a = 5 };
+    }
+};
+
+const U = union(enum) { a: u32, b };
+
+fn peek(s: *const U) u32 {
+    switch (s.*) {
+        .a => |*p| return p.*,
+        .b => return 0,
+    }
+}
+
+const H = struct {
+    seed: u64,
+
+    pub fn init(s: u64) H {
+        return .{ .seed = s * 2 };
+    }
+};
+
+const Q = struct { h: H = comptime H.init(21), n: u32 = 1 };
+
+fn where_called(at: builtin.Src = #src()) u32 {
+    return at.line;
 }

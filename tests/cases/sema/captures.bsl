@@ -1,4 +1,4 @@
-// 捕获的编译期检查（syntax.md 第 7、11 节）：|*x| 要能指进去、能改（被 switch / 可选的是 var 的变量或者经指针），
+// 捕获的编译期检查（syntax.md 第 7、11 节）：|*x| 在能改的位置上是 *T、别的是 *const T（只看不拷），
 // 指向 const 的不能改；解构只认结构体的载荷；for 的区间只能有一个 0..；lambda 的参数没有 |*x|
 const Vec2 = struct { x: i32, y: i32 };
 const Shape = union(enum) { circle: i32, rect: Vec2 };
@@ -8,11 +8,11 @@ fn make() Shape {
 }
 
 fn f(s: Shape, xs: []const i32, opt: ?i32) void {
-    switch (make()) { // #error(S016): changes the switched value: switch on a variable
-        .circle => |*r| _ = r,
+    switch (make()) {
+        .circle => |*r| _ = r.* + 1,
         .rect => {},
     }
-    switch (s) { // #error(S009): changes the switched value: switch on a variable
+    switch (s) {
         .circle => |*r| r.* = 2, // #error(S009): can't assign through a constant
         .rect => |.{ .x, .z }| _ = x, // #error(S012): has no field 'z'
     }
@@ -26,7 +26,7 @@ fn f(s: Shape, xs: []const i32, opt: ?i32) void {
         _ = i;
         _ = j;
     }
-    if (opt) |*v| _ = v; // #error(S009): '|*x|' changes the optional's value
+    if (opt) |*v| v.* = 1; // #error(S009): can't assign through a constant
 }
 
 fn apply(v: Vec2, g: Fn(Vec2) i32) i32 {

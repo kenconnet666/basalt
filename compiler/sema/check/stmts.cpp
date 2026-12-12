@@ -859,6 +859,7 @@ hir::Stmt *Checker::local_var(const VarDecl *v) {
         if (!t) D.error("S006", v->value->span, "'undefined' needs a type: write 'var x: T = undefined;'");
     } else {
         init = expr(v->value, t);
+        if (t) same_type_twice(v, t);
         if (!t) {
             t = init->type;
             if (t->is_untyped() && v->is_const) {
@@ -1012,9 +1013,11 @@ hir::Expr *Checker::capture_subject(hir::Expr *o, const Node *cond, const Captur
             if (Span star = text_before(c.span, "*"); star.file) d.fixes.push_back({"drop the '*'", {{star, ""}}});
             return nullptr;
         }
-        if (!is_place(o) || !is_mutable(o)) {
-            D.error(is_place(o) ? "S009" : "S016", cond->span, "'|*x|' changes the optional's value: use a variable declared with 'var' (or reach it through a *T pointer)");
-            return nullptr;
+        // 能改的位置给 *T（改的就是它），别的给 *const T（只看不拷；不是位置的先存一份，用户 2026-12-11 定，同 switch 的 |*x|）
+        if (!is_place(o)) {
+            hir::Local *tmp = hidden_local("__optional", o->type, cond->span, false);
+            pre->stmts.push_back(P.make<hir::VarStmt>(cond->span, tmp, o));
+            o = P.make<hir::LocalRef>(cond->span, tmp);
         }
         payload = addr_of(P.make<hir::OptValue>(ot->elem, c.span, o, false), c.span);
         return P.make<hir::OptHas>(T.bool_t(), cond->span, o);

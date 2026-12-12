@@ -418,6 +418,7 @@ enum class Intr : u8 {
     assume, trap, breakpoint,              // llvm.assume（debug 档查）/ trap / debugtrap
     is_constant, return_address, frame_address,
     panic,                                 // #panic(msg)：noreturn
+    panic_error,                           // x.! 出错时：参数是错误名，打错误返回追踪再停；noreturn
     compile_error,                         // comptime { … } 里的 #compile_error(msg)：编译期跑到才报（S029），不生成
     eval_quota,                            // #eval_quota(n)：编译期求值的步数上限提到至少 n（u64 的 IntConst），不生成
     bounds,                                // {i, n}：debug 档查 i < n，值就是 i（矩阵 m[r, c] 的行、列各查各的）
@@ -625,6 +626,7 @@ struct Test {
     bool table = false;
     bool is_bench = false;
     bool is_fuzz = false; // fuzz "…" |data|：fn 收 []const u8；basalt test 拿语料里的每个文件跑一遍，basalt fuzz 交给 libFuzzer
+    bool slow = false;    // @slow：默认不跑，basalt test --slow 才跑（长的、压测的、看时间的，不进 CI，build.md 第 3 节）
     Span span;
     std::string corpus; // 模糊测试块的语料文件夹（包/fuzz/<名字>/，驱动检查完填）
 };

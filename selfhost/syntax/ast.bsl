@@ -261,6 +261,7 @@ pub const Data = union(enum) {
     slice: SliceExpr,
     deref: *Node,
     unwrap: *Node,
+    unwrap_error: *Node, // x.!：取 E!T 的值，出错就 panic
     error_lit: []const u8,
     try_expr: *Node,
     catch_expr: Catch,
@@ -342,7 +343,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             try out.push(a, x.lo);
             try add(a, out, x.hi);
         },
-        .deref, .unwrap, .try_expr, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .use_decl => |b| try out.push(a, b),
+        .deref, .unwrap, .unwrap_error, .try_expr, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .use_decl => |b| try out.push(a, b),
         .catch_expr => |x| {
             try out.push(a, x.lhs);
             try out.push(a, x.rhs);
@@ -740,7 +741,7 @@ const Dumper = struct {
                 try self.node(c, "lo", x.lo);
                 try self.opt(c, "hi", x.hi);
             },
-            .deref, .unwrap, .distinct_type => |b| {
+            .deref, .unwrap, .unwrap_error, .distinct_type => |b| {
                 try self.end();
                 try self.node(c, "base", b);
             },

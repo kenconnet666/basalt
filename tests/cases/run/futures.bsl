@@ -1,5 +1,6 @@
 // Future 和 select（std.md 第 3.3 节，std/core/io/group.bsl）：并发跑的函数的返回值和错误、select 选出先做完的那个、
 // 已经做完的 select 马上返回、事件版里取消一个正在睡的；同样的代码在阻塞版（线程）和事件版（协程）上跑
+// #slow：select 比两个计时器谁先到（看时间），不进 CI
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版

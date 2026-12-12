@@ -150,11 +150,17 @@ bench "解析一万个数" {
   捕获同 `switch` 分支的（`|c|`、`|*c|`、`|.{ .input, .want }|`）。`cases` 要是数组（或指向数组的指针）：组数编译期就知道，测试表按组列出（自己定的，编译期求值第四批才有）。
   C 里测试函数多一个参数（第几组）：`bs_err app_test_1(size_t t1) { const app_Case c = app_parse_cases.items[BS_CHECK_INDEX(t1, 2)]; … }`，表里是 `{ "名字", nullptr, 文件, 行, app_test_1, 组数 }`。
 - `basalt test [文件或目录…] [-- 名字片段…]`：跑根包里的测试（不跑依赖的），名字里含任一个片段的才跑；单进程、按顺序。
+- **不进 CI 的测试**（用户 2026-12-08、12-11 定：长的、压测的、看时间的、别的不适合每次跑的不放进 CI；做法自己定的，同 Rust 的 `#[ignore]`、Go 的 `-short`）：
+  测试块前写 `@slow`（`@slow test "…" { … }`），默认不跑，结果的最后一行写跳过了几个；`basalt test --slow` 连它们一起跑。
+  用例语料里写 `// #slow：原因`，`basalt test-cases --slow` 才跑。CI（`ci.ps1`）只跑默认的那一遍；改到它们管的东西时手动跑。
+  算“慢”的：跑一次要好几秒以上的（全仓库的对照、大语料）、压测和模糊测试（成千上万轮）、断言里比时间的（谁先到、等超时、用了多久）、等外部的（热重载装补丁、网络）。
+  现在标了的：自举的装模块对照（半分钟）；用例 `run/futures`、`cancel`、`process`、`net`（看时间）、`hot`、`hot_tls`（热重载）、`fuzz_find`、`fuzz_minimize`（libFuzzer 跑一百万轮）。
+  看时间的以后改用 `testing.SimIo`（虚拟时钟，第十五批）重写，就能回到 CI。
   测试块只在测试构建里检查和生成（自己定的，同 Zig：普通构建不为测试花时间）；测试是返回 `anyerror!void` 的函数，表测试多一个 `usize` 参数（第几组）；
   入口模块里生成测试表和 C 的 `main`，跑法、筛选、接 panic、打结果在运行时的 `bs_test_main` 里。
 - `basalt test --format=json`（第十二批）：诊断是 JSON（第 4.5 节），测试的结果也是一行一个 JSON 事件（照 Rust 的 libtest `--format json`，给编辑器的测试视图读）：
   每个测试前 `{"type":"test","event":"started","name","file","line"}`、后 `{"event":"ok"|"failed","name","ms"}`（失败的带位置），最后
-  `{"type":"suite","event":"finished","passed","failed"}`；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
+  `{"type":"suite","event":"finished","passed","failed","skipped"}`（`skipped` 是没跑的 `@slow`）；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
   （读的一方把它们算在正在跑的测试上；标准错误要和标准输出进同一个管道才不乱）。用例 `run/test_events`。
 - 只给测试用的声明写 `test const` / `test var` / `test fn`（从存档的规格带过来，2026-12-10 自己定的）：只在测试构建里有（普通构建里没有它，也就不报"没用到"）；只在文件顶层，不能 `pub`（P001）。
 - `#expect(条件)` 的值是 `error{expect_failed}!void`（配 `try` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
@@ -277,6 +283,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 资源的 `defer` 隔着几句才写（S111，`deinit`，弱警告：编辑器里显示，命令行 `--hints` 才显示） | 同上 |
 | 从字段、元素、`*p`、载荷、全局变量按值复制出资源（S112，`deinit`） | 用指针，或者 `clone`；拿走用 `mem.replace` |
 | 丢掉了新拿到的资源（`_ = f();`、不接返回值，S113，`deinit`） | 接住、放掉 |
+| 不是正写法（S114，`style`，syntax.md 第 24 节的写法总表：`.x = x`、`var p: P = P{ … }`、`catch` 自己的 `noreturn`、`comptime T: type`、普通文件里的 `import x.*`） | 按改法改（`basalt fix` 一次改完）；真要留着写 `@allow(.style)` |
 
 - **就地消掉一处警告**（用户 2026-12-10 要的：有的代码只能写成会报警告的样子；写法自己定的，同 Rust 的 `#[allow(…)]`）：
   声明、import、test、字段、局部变量、循环前面写 `@allow(.种类, …)`（种类同上表的名字），它管的那一段代码（连同上面的文档注释）不报这几种；

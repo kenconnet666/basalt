@@ -86,7 +86,7 @@ fn h(m: Meters, ft: Feet, x: f32) void {
 }
 
 // 第十五批的写法：没定类型的 const 落地时装不下报在用到的地方；var 照旧要写类型；^n 只在下标里、不能在开头之前；
-// 全局的 &.{ … } 要常量；简写的名字要有
+// 全局的 &.{ … } 要常量；简写的名字要有；.! 只接错误联合
 const too_big = 300;
 var runtime_n: u32 = 3;
 const global_slice: []const u32 = &.{ runtime_n }; // #error(S016): needs constant elements
@@ -100,5 +100,6 @@ fn sugar_15(xs: []const u32, k: u32) void {
     _ = arr[^3]; // #error(S007): before the start
     _ = xs[^1];
     const p: P = .{ .x, .y = 1 }; // #error(S001): unknown name
+    _ = k.!; // #error(S002): '.!' needs an error union
     _ = .{ small, v, p };
 }

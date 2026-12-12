@@ -377,6 +377,10 @@ private:
     Symbol *auto_symbol(StringRef name);
     void warn_imports();
     void warn_docs();
+    void warn_style();
+    Diag *style(Span span, const llvm::Twine &message);
+    void same_name_field(const InitItem &it);
+    void same_type_twice(const VarDecl *v, Type *t);
     void unsupported(Span span, StringRef message); // S005：basalt 里没有的写法，message 说改成怎么写
     void resolve(Symbol &s);
     void resolve_symbol(Symbol &s);
@@ -621,6 +625,9 @@ private:
     hir::Expr *untyped_constant(hir::Expr *e, Span at);
     hir::Expr *bound(const Node *n, hir::Expr *&base, hir::Block *pre);
     hir::Expr *global_ref(hir::Global *g, Span at);
+    hir::Expr *src_value(Span s);
+    hir::Expr *unwrap_error(const UnwrapError *n);
+    hir::Expr *call_default(hir::Function *fn, size_t index, Type *type, Span call);
 
     // ------------------------------------------------------------ 运算符：算术、比较、移位、as、in，和运算符重载（syntax.md 第 6 节）（check/operators.cpp）
 

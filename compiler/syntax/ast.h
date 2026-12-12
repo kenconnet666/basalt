@@ -36,6 +36,7 @@ enum class NK : u8 {
     slice,
     deref,
     unwrap,
+    unwrap_error,
     error_lit,  // error.name
     try_expr,
     catch_expr,
@@ -272,6 +273,11 @@ struct Catch : NodeOf<NK::catch_expr> {
 struct Unwrap : NodeOf<NK::unwrap> {
     Node *base;
     Unwrap(Span s, Node *b) : NodeOf(s), base(b) {}
+};
+// x.!：取 E!T 的值，出错就 panic（syntax.md 第 10 节）
+struct UnwrapError : NodeOf<NK::unwrap_error> {
+    Node *base;
+    UnwrapError(Span s, Node *b) : NodeOf(s), base(b) {}
 };
 struct Block : NodeOf<NK::block> {
     llvm::ArrayRef<Node *> stmts;

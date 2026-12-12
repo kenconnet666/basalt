@@ -40,6 +40,7 @@ namespace bs {
     X(dot3, "...")                                                                                           \
     X(dot_star, ".*")                                                                                        \
     X(dot_question, ".?")                                                                                    \
+    X(dot_bang, ".!")                                                                                        \
     X(question_dot, "?.")                                                                                    \
     X(dot_brace, ".{")                                                                                       \
     X(plus, "+")                                                                                             \

@@ -15,10 +15,6 @@ import .types;
 
 pub const no_unit = load.no_unit;
 
-pub fn oom() noreturn {
-    #panic("out of memory");
-}
-
 // ---------------------------------------------------------------- 诊断
 
 pub const Severity = enum { error_, warning, note, hint };
@@ -44,7 +40,7 @@ pub const Diag = struct {
 };
 
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类，同 C++ 的 kWarningKinds / kWarningCodes
-pub const warning_kinds = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc" };
+pub const warning_kinds = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style" };
 
 const CodeKind = struct {
     code: []const u8,
@@ -55,6 +51,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S101", .kind = 0 }, .{ .code = "S102", .kind = 1 }, .{ .code = "S103", .kind = 2 }, .{ .code = "S104", .kind = 3 },
     .{ .code = "S105", .kind = 4 }, .{ .code = "S106", .kind = 5 }, .{ .code = "S107", .kind = 6 }, .{ .code = "S108", .kind = 7 },
     .{ .code = "S110", .kind = 5 }, .{ .code = "S111", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
+    .{ .code = "S114", .kind = 8 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
@@ -71,8 +68,16 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性（同 C++ 的 attribute_names）
 pub const attribute_names = [_][]const u8{
     "allow",  "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags",
+    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow",
 };
+
+// 警告的种类的名字（@allow(.unused)）→ 下标；不是种类是 null
+pub fn kind_index(name: []const u8) ?u32 {
+    for (warning_kinds, 0..) |k, i| {
+        if (k == name) return i as u32;
+    }
+    return null;
+}
 
 // ---------------------------------------------------------------- 符号
 
@@ -177,8 +182,8 @@ pub const World = struct {
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
     pub fn setup(self: *World) void {
         const n = self.prog.units.items.len;
-        self.allows = mem.alloc(self.a, List(Allow), n) catch oom();
-        self.mods = mem.alloc(self.a, Checker, n) catch oom();
+        self.allows = mem.alloc(self.a, List(Allow), n).!;
+        self.mods = mem.alloc(self.a, Checker, n).!;
         for (0..n) |i| {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
@@ -186,12 +191,12 @@ pub const World = struct {
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
-        self.diags.push(self.a, .{ .severity = severity, .code = code, .span = span, .message = message }) catch oom();
+        self.diags.push(self.a, .{ .severity = severity, .code = code, .span = span, .message = message }).!;
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
         if (self.diags.items.len == 0) return;
-        self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span = span, .message = message }) catch oom();
+        self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span = span, .message = message }).!;
     }
 
     // 这条警告在不在哪个 @allow 管的范围里

@@ -900,6 +900,17 @@ void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line) 
     bs_panic(buf, file, line);
 }
 
+static void bs_print_trace(void);
+
+// x.! 出错：先打错误返回追踪（错误是从哪里一路交上来的），再照 panic 打消息和调用栈
+void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line) {
+    char buf[256];
+    snprintf(buf, sizeof buf, "'.!' got error.%.*s", (int)(len < 200 ? len : 200), (const char *)name);
+    fflush(stdout);
+    bs_print_trace();
+    bs_panic(buf, file, line);
+}
+
 void bs_panic_same_len(size_t a, size_t b, const char *file, int line) {
     char msg[128];
     snprintf(msg, sizeof msg, "the sequences of the loop have different lengths (%zu and %zu)", a, b);
@@ -935,6 +946,17 @@ void bs_err_trace(bool begin, const char *file, int line, const char *func) {
     if (begin) bs_trace_len = 0;
     bs_trace[bs_trace_len % BS_TRACE_MAX] = (BsTraceEntry){ file, line, func };
     bs_trace_len++;
+}
+
+// 错误返回追踪：最近记下的几处，一行一处
+static void bs_print_trace(void) {
+    uint32_t n = bs_trace_len < BS_TRACE_MAX ? bs_trace_len : BS_TRACE_MAX;
+    if (bs_trace_len > BS_TRACE_MAX) fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
+    for (uint32_t i = bs_trace_len - n; i < bs_trace_len; i++) {
+        const BsTraceEntry *t = &bs_trace[i % BS_TRACE_MAX];
+        fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
+    }
+    fflush(stderr);
 }
 
 int bs_report_error(bs_err e, const char *const *names) {
@@ -1151,11 +1173,18 @@ static void bs_test_fuzz(const BsTest *t, int argc, char **argv, const char *con
 
 int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names) {
     bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
-    for (int i = 1; i < argc; i++)
-        if (strcmp(argv[i], "--format=json") == 0) bs_test_json = true; // 以 -- 开头，bs_test_selected 不当名字片段
-    uint32_t passed = 0, failed = 0;
+    bool slow = false; // --slow：@slow 的也跑
+    for (int i = 1; i < argc; i++) { // 选项以 -- 开头，bs_test_selected 不当名字片段
+        if (strcmp(argv[i], "--format=json") == 0) bs_test_json = true;
+        if (strcmp(argv[i], "--slow") == 0) slow = true;
+    }
+    uint32_t passed = 0, failed = 0, skipped = 0;
     for (uint32_t i = 0; i < count; i++) {
         const BsTest *t = &tests[i];
+        if (t->slow && !slow) {
+            if (bs_test_selected(t->name, argc, argv)) skipped++;
+            continue;
+        }
         if (t->fuzz) {
             bs_test_fuzz(t, argc, argv, error_names, &passed, &failed);
             continue;
@@ -1170,7 +1199,8 @@ int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, con
             else failed++;
         }
     }
-    if (bs_test_json) printf("{\"type\":\"suite\",\"event\":\"finished\",\"passed\":%u,\"failed\":%u}\n", (unsigned)passed, (unsigned)failed);
+    if (bs_test_json) printf("{\"type\":\"suite\",\"event\":\"finished\",\"passed\":%u,\"failed\":%u,\"skipped\":%u}\n", (unsigned)passed, (unsigned)failed, (unsigned)skipped);
+    else if (skipped) printf("%u passed, %u failed, %u slow skipped (basalt test --slow runs them)\n", (unsigned)passed, (unsigned)failed, (unsigned)skipped);
     else printf("%u passed, %u failed\n", (unsigned)passed, (unsigned)failed);
     fflush(stdout);
     return failed ? 1 : 0;

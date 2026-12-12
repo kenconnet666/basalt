@@ -763,9 +763,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
     }
     if (name == "src") { // 写它的地方：builtin.Src{ .file, .line, .func }
         if (!takes(0, 0)) return error_expr(s);
-        const SourceFile &f = D.sources().get(s.file);
-        auto str = [&](std::string v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, std::move(v)); };
-        return P.make<hir::StructInit>(T.src_t(), s, std::vector<hir::Expr *>{str(f.path), P.make<hir::IntConst>(T.int_t(32, false), s, APInt(32, f.line_of(s.begin))), str(cur_fn_ ? cur_fn_->display : "")});
+        return src_value(s);
     }
     if (name == "compile_error" || name == "compile_error_at") {
         // 查到就报（放在编译期就知道条件的 if 里，走不到的那支不查）；_at 报在字符串参数在调用处的那个字面量里的第几个字节

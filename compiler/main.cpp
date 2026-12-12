@@ -20,7 +20,7 @@
 //   basalt explain <编号>                         报错编号的说明和例子（S021、L004……）
 //   basalt env                                     工具链的各个路径（JSON，同 zig env；编辑器插件从这里拿 lldb-dap 和格式化器）
 //   basalt dump tokens|ast|llvm|c-import <文件.bsl> [--release]  转储记号 / 语法树 / 生成的 LLVM IR / C 头文件翻成的 basalt 源码
-//   basalt test-cases [--o2-again] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查）
+//   basalt test-cases [--o2-again] [--slow] [路径里的一段 …] 跑 tests/cases 的用例语料（--o2-again：只做“再过一遍 O2”的自查；--slow：// #slow 的也跑）
 //   basalt test-self [名字里的一段]                 跑编译器自己的单元测试
 #include "build/driver.h"
 #include "daemon/daemon.h"
@@ -41,7 +41,7 @@ static int usage() {
     llvm::errs() << "usage:\n"
                     "  basalt run <file.bsl> [--release] [--coverage | --hot] [-- args...]\n"
                     "  basalt build <file.bsl> [--release [--remarks]] [--tests] [--deny-warnings] [--sanitize=address|thread] [--profile] [-o output]\n"
-                    "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [-- name-part...]\n"
+                    "  basalt test <file.bsl> [--release] [--deny-warnings] [--coverage] [--slow] [-- name-part...]\n"
                     "  basalt check [path] [--deny-warnings]\n"
                     "  basalt bench <file.bsl> [-- name-part...]\n"
                     "  basalt fuzz <file.bsl> [--time=seconds | --minimize] [-- name-part]\n"
@@ -56,7 +56,7 @@ static int usage() {
                     "  basalt explain <code>\n"
                     "  basalt clean [--out-dir=dir]\n"
                     "  basalt dump tokens|ast|llvm|c-import <file.bsl> [--release]\n"
-                    "  basalt test-cases [--o2-again] [path-part...]\n"
+                    "  basalt test-cases [--o2-again] [--slow] [path-part...]\n"
                     "  basalt test-self [name-part]\n"
                     "run / build / test / bench / fuzz also take --format=json: diagnostics as one JSON object per line\n"
                     "and --hints: also show weak warnings (suggestions such as S111)\n"
@@ -174,15 +174,19 @@ int main(int argc, char **argv) {
     add_toolchain_to_path(tc); // 下面的命令会跑编出来的程序：消毒器要找得到 llvm-symbolizer
     if (cmd == "test-cases") {
         std::string root = "tests/cases";
-        bool o2 = !args.empty() && args[0] == "--o2-again";
-        if (o2) args.erase(args.begin());
-        return run_cases(tc, root, args, o2) ? 1 : 0;
+        bool o2 = false, slow = false; // --o2-again：再过一遍 O2 的自查；--slow：// #slow 的也跑
+        while (!args.empty() && (args[0] == "--o2-again" || args[0] == "--slow")) {
+            (args[0] == "--slow" ? slow : o2) = true;
+            args.erase(args.begin());
+        }
+        return run_cases(tc, root, args, o2, slow) ? 1 : 0;
     }
 
     BuildOptions o;
     std::vector<std::string> rest; // run 的 -- 后面的参数
     std::vector<std::string> fuzz_args; // basalt fuzz 给 libFuzzer 的
     bool minimize = false;
+    bool slow = false;                  // basalt test --slow：@slow 的测试也跑
     bool hot = false;                   // basalt run --hot
     bool remarks = false;               // basalt build --release --remarks
     bool time_trace = false;            // --time-trace：各阶段的时间写成 Chrome / Perfetto 看的 JSON
@@ -216,6 +220,7 @@ int main(int argc, char **argv) {
         else if (a == "--format=text") set_diag_format(DiagFormat::text);
         else if (a == "--hints") set_show_hints(true); // 也显示弱警告（S111 这类）
         else if (a == "--minimize" && cmd == "fuzz") minimize = true; // 只精简语料（libFuzzer 的 -merge），不跑新的
+        else if (a == "--slow" && cmd == "test") slow = true;
         else if (a == "-o" && i + 1 < args.size()) o.exe = args[++i];
         else if (cmd == "dump" && what.empty()) what = a;
         else if (o.input.empty()) o.input = a;
@@ -281,6 +286,7 @@ int main(int argc, char **argv) {
             std::vector<StringRef> argv2 = {exe};
             for (const std::string &r : rest) argv2.push_back(r);
             if (cmd == "test" && diag_format() == DiagFormat::json) argv2.push_back("--format=json"); // 测试的结果也是一行一个 JSON 事件（bs_test_main）
+            if (cmd == "test" && slow) argv2.push_back("--slow"); // @slow 的也跑
             std::string err;
             int rc = run_process(exe, argv2, {}, 0, &err);
             if (rc < 0) report(llvm::errs()) << "running " << exe << " failed: " << err;

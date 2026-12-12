@@ -311,7 +311,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 16, ui_Color_white);
 ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 ```
 
-- 默认值必须是编译期常量（补进 C 里就是字面量）；有默认值的参数放最后——只有一个例外：尾随块的参数（`inline fn` 最后一个 `Fn` 参数）前面的参数也能有默认值，`io.group(.{}) |g|`、`tasks.group(&pool) |g|`（第 13.1 节）。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
+- 默认值必须是编译期常量（补进 C 里就是字面量）；写 `#src()` 的（`at: builtin.Src = #src()`）补的是调用处的位置和调用方的函数（用户 2026-12-11 定，同 C# 的 `CallerLineNumber`、Swift 的 `#line`；日志、断言的辅助函数、分配器查泄漏用）；有默认值的参数放最后——只有一个例外：尾随块的参数（`inline fn` 最后一个 `Fn` 参数）前面的参数也能有默认值，`io.group(.{}) |g|`、`tasks.group(&pool) |g|`（第 13.1 节）。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
 - 不返回的函数写返回类型 `noreturn`（`pub fn fail(msg: []const u8) noreturn`）→ `[[noreturn]] void app_fail(…)`；调用它之后的代码编译器知道走不到。
 - 函数的别名（同 Zig；第十三批加的）：模块里不写类型的 `const` 的值是一个函数时，这个名字就是那个函数（不是函数指针的变量）：
   `pub const area = geo.area;`、`pub const dot = Math(f32).dot;`（类型构造器实例里的函数）、`pub const ident = generic_id;`（泛型的照样按实参展开）。
@@ -334,6 +334,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
 | `@float_mode(.fast)` | 函数、块 | 这里的浮点运算带 fast-math 标志（也能只开几个：`.{ .contract, .reassoc }`）；默认严格 IEEE |
+| `@slow` | 测试块 | 默认不跑，`basalt test --slow` 才跑（长的、压测的、看时间的不进 CI，[build.md](build.md) 第 3 节）；不生成别的东西 |
 | `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了） |
 | `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
 | `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |
@@ -397,6 +398,7 @@ static void geo_use(void) {
 - 字段同名简写（用户 2026-12-11 定，同 Rust / JS）：结构体字面量里单独写的 `.名字` 就是 `.名字 = 名字`：`return .{ .x, .y };`、`P{ .x, .y = 0 }`、
   没有期望类型时造的结构体 `.{ .n, .id }`。和解构 `const .{ .lo, .hi } = …` 对称（`=` 左边是拆、右边是装）。要的是元组、数组时 `.{ .red, .green }` 照旧是枚举字面量
   （语法上分不出，检查时按要的类型定）。
+- 字段的默认值是编译期常量；要调函数算的写 `comptime f(…)`（`h: H = comptime H.init(21)`，同全局变量的初值：编译时跑函数要看得出来）。类型里写 `Self{ … }` 同 `T{ … }`。
 - 方法就是 `类型_名字` 的普通函数；`x.f(…)` 第一个参数要指针时自动取地址（唯一的自动取址，规则固定）。
 - 布局同 C（声明顺序、C 的对齐）；`@layout(.packed)` 按字节紧排，`@align(64)` 对齐。
 
@@ -797,7 +799,7 @@ static float geo_area(geo_Shape s) {
   捕获 `|.{ x, _ }|` 按位置拿，匹配了变体的位置是它的载荷、别的是那个元素（`|*x|` 不行）。自己定的：不查组合的穷尽（组合数会爆），要有 `else` 或者全是 `_` 的分支（S021）。
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
-- `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不是变量时是编译错误。
+- `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|` 同样）。
 - 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `E!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
 - 读错变体：debug 档 `s.circle` 前查 `tag`（`BS_CHECK_TAG`）。
 
@@ -1050,6 +1052,7 @@ static bs_err geo_save(bs_slice_const_u8 path) {        /* !void 就是错误码
 
 - `E!T` → `bs_res_T { T value; bs_err err; }`；`!void` → `bs_err`。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`，名字表在根模块的 `.c` 里。
 - `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。
+- `x.!`：取 `E!T` 的值，出错就停（用户 2026-12-11 定，同 Swift 的 `try!`、Kotlin 的 `!!`；和 `.?` 对称）：所有档都查，先打错误返回追踪（错误是从哪里一路交上来的），再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它（以前要自己写一个 `noreturn` 的 `oom()` 再 `catch oom()`）。和 `catch unreachable` 不同：那是“不会出错”，release 档不查（走到就是非法行为）。
 - `x catch null`（或者要的是 `?T` 的地方的 `x catch …`）：结果是 `?T`，出错时是 `null`、没出错时包成可选（同 Zig；第十三批补的）。
 - 丢掉错误联合的结果（`parse(s);` 单独一句）是编译错误：要么 `try`、要么 `catch`、要么 `_ = …;`；`f() catch {}` 是明着不管，生成 `(void)f();`。
 - **`defer` / `errdefer` 在每个出口前按倒序抄一遍**（不用 `goto`，看 C 就知道哪里跑了什么）；出口多、defer 长时也照抄。

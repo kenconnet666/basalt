@@ -1108,6 +1108,10 @@ const Parser = struct {
                     _ = self.advance();
                     e = self.make(from.to(self.span_of(start)), .{ .unwrap = e });
                 },
+                .dot_bang => {
+                    _ = self.advance();
+                    e = self.make(from.to(self.span_of(start)), .{ .unwrap_error = e });
+                },
                 .question_dot => {
                     _ = self.advance();
                     var ns = self.cur_span();
@@ -1152,10 +1156,10 @@ const Parser = struct {
                     e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list, .trailing = trailing } });
                 },
                 .l_brace => {
-                    // T{ … }：只接在名字、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
+                    // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
                     if (flags & no_init != 0 or self.newline_before()) return e;
                     const is_call = e.data == .call;
-                    if (!(e.data == .ident or e.data == .field or e.data == .array_type) and !is_vector_type(e) and !(is_call and self.init_brace_ahead())) return e;
+                    if (!(e.data == .ident or e.data == .self_type or e.data == .field or e.data == .array_type) and !is_vector_type(e) and !(is_call and self.init_brace_ahead())) return e;
                     if (!is_call and !self.init_brace_ahead() and !(self.peek(1) != .r_brace and self.looks_like_positional_init())) return e;
                     _ = self.advance();
                     const its = self.init_items();

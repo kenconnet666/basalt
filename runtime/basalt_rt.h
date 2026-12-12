@@ -32,6 +32,7 @@ void bs_ctx_switch(void **from, void *to);
 
 [[noreturn]] void bs_panic(const char *msg, const char *file, int line);
 [[noreturn]] void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line); // #panic(msg)
+[[noreturn]] void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line); // x.! 出错：错误名
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
@@ -59,6 +60,7 @@ typedef struct BsTest {
     /* 模糊测试块 fuzz "…" |data|：fn 是空的，语料文件夹里的每个文件跑一遍（名字后面带 [文件名]），还没有语料时拿空的输入跑一遍 */
     bs_err (*fuzz)(const uint8_t *, size_t);
     const char *corpus;
+    uint32_t slow; /* @slow：默认不跑，参数里有 --slow 才跑（长的、压测的、看时间的不进 CI） */
 } BsTest;
 int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names);
 // basalt fuzz：生成的 LLVMFuzzerInitialize / LLVMFuzzerTestOneInput 转过来。返回了错误、测试分配器里漏了块按崩溃算（abort，

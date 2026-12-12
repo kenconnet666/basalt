@@ -77,7 +77,7 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         hir::Expr *r = comptime_eval(P, T, D, hooks(), e, n->span);
         return r ? r : error_expr(n->span);
     }
-    case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::call:
+    case NK::field: case NK::index: case NK::slice: case NK::deref: case NK::unwrap: case NK::unwrap_error: case NK::call:
         if (const Field *link = pending_opt_link(n)) return opt_chain(n, link);
         break;
     default: break;
@@ -95,6 +95,7 @@ hir::Expr *Checker::check_node(const Node *n, Type *expected) {
         }
         return P.make<hir::OptValue>(ot->elem, n->span, o, true);
     }
+    case NK::unwrap_error: return unwrap_error(cast<UnwrapError>(n));
     case NK::deref: {
         hir::Expr *p = check(cast<Deref>(n)->base, nullptr);
         auto *pt = dyn_cast<PointerType>(p->type);
@@ -832,8 +833,23 @@ have_fn:
         }
         args.push_back(expr(n->args[k], params[args.size()]));
     }
-    while (args.size() < params.size()) args.push_back(W.mods[fn->module]->default_arg(fn, args.size(), params[args.size()]));
+    while (args.size() < params.size()) args.push_back(call_default(fn, args.size(), params[args.size()], n->span));
     return P.make<hir::Call>(fn->type->ret, n->span, fn, std::move(args));
+}
+
+// 调用处补上没写的参数（syntax.md 第 4 节）：默认值在函数所在的模块里查；默认值是 #src() 的（at: builtin.Src = #src()）
+// 给调用处的位置和调用方的函数（同 C# 的 CallerLineNumber、Swift 的 #line，用户 2026-12-11 定）
+hir::Expr *Checker::call_default(hir::Function *fn, size_t index, Type *type, Span call) {
+    auto *b = fn->decl && index < fn->decl->params.size() ? dyn_cast_or_null<BuiltinCall>(fn->decl->params[index].value) : nullptr;
+    if (b && b->name == "src" && b->args.empty()) return src_value(call);
+    return W.mods[fn->module]->default_arg(fn, index, type);
+}
+
+// builtin.Src{ .file, .line, .func }：s 这个位置和正在查的函数
+hir::Expr *Checker::src_value(Span s) {
+    const SourceFile &f = D.sources().get(s.file);
+    auto str = [&](std::string v) { return P.make<hir::StrConst>(T.slice(T.u8_t(), true), s, std::move(v)); };
+    return P.make<hir::StructInit>(T.src_t(), s, std::vector<hir::Expr *>{str(f.path), P.make<hir::IntConst>(T.int_t(32, false), s, APInt(32, f.line_of(s.begin))), str(cur_fn_ ? cur_fn_->display : "")});
 }
 
 // 交给 C 的 ... 的实参：照 C 的默认提升（不到 32 位的整数和 bool 变 i32 / u32、f32 变 f64、没写类型的整数是 i32、浮点是 f64）；
@@ -898,8 +914,40 @@ hir::Expr *Checker::try_expr(const Try *n, Type *expected) {
 }
 
 // e catch b / e catch |err| b：e 是错误时是 b（err 是那个错误），不是时是 e 的值；E!void 的是一句语句（f() catch {}）
+// x.!：取 E!T 的值，出错就停（syntax.md 第 10 节，用户 2026-12-11 定，同 Swift 的 try!、Kotlin 的 !!）：所有档都查，
+// 打出错误名、错误返回追踪和调用栈。和 catch unreachable 不同：那是“不会出错”，release 档不查
+hir::Expr *Checker::unwrap_error(const UnwrapError *n) {
+    hir::Expr *a = check(n->base, nullptr);
+    auto *eu = dyn_cast<ErrorUnionType>(a->type);
+    if (!eu) {
+        if (a->type->kind != TK::error) D.error("S002", n->span, "'.!' needs an error union, found " + type_name(a->type));
+        return error_expr(n->span);
+    }
+    hir::Local *tmp = hidden_local("__res", eu, n->base->span, false);
+    auto ref = [&] { return P.make<hir::LocalRef>(n->base->span, tmp); };
+    auto *pre = P.make<hir::Block>(n->span);
+    pre->stmts.push_back(P.make<hir::VarStmt>(n->base->span, tmp, a));
+    hir::Expr *name = P.make<hir::ErrorName>(T.slice(T.u8_t(), true), n->span, P.make<hir::ErrCode>(eu->set, n->span, ref()));
+    hir::Expr *stop = P.make<hir::Intrinsic>(T.noreturn_t(), n->span, hir::Intr::panic_error, std::vector<hir::Expr *>{name});
+    pre->stmts.push_back(P.make<hir::IfStmt>(n->span, P.make<hir::ErrIsErr>(T.bool_t(), n->span, ref()), P.make<hir::ExprStmt>(n->span, stop), nullptr));
+    if (eu->payload->kind == TK::void_) return P.make<hir::StmtExpr>(T.void_t(), n->span, pre, P.make<hir::Undef>(T.void_t(), n->span));
+    return P.make<hir::StmtExpr>(eu->payload, n->span, pre, P.make<hir::ErrValue>(eu->payload, n->span, ref()));
+}
+
 hir::Expr *Checker::catch_expr(const Catch *n, Type *expected) {
     DepthGuard rt(runtime_depth_);
+    // x catch oom()（自己写的 noreturn、不带参数）：写成 x.!（S114，syntax.md 第 24 节）；x 是后缀能接的写法时带改法
+    if (auto *c = dyn_cast<Call>(n->rhs); c && !n->capture && c->args.empty() && !c->trailing)
+        if (auto *id = dyn_cast<Ident>(c->callee); id && !find_local(id->name))
+            if (Symbol *s = lookup_symbol(id->name, id->span); s && s->kind == Symbol::Kind::fn && !s->generic) {
+                resolve(*s);
+                if (s->fn && s->fn->type && s->fn->type->ret->kind == TK::noreturn) {
+                    NK k = n->lhs->kind;
+                    bool postfix = k == NK::call || k == NK::ident || k == NK::field || k == NK::index || k == NK::unwrap || k == NK::deref;
+                    if (Diag *d = style(n->op_span.to(n->rhs->span), "stop on an error with 'x.!': it also prints where the error came from"); d && postfix)
+                        d->fixes.push_back({"write '.!'", {{Span{n->span.file, n->lhs->span.end, n->span.end}, ".!"}}});
+                }
+            }
     hir::Expr *a = check(n->lhs, is_fn_box(n->lhs) ? expected : nullptr);
     auto *eu = dyn_cast<ErrorUnionType>(a->type);
     if (!eu) {
@@ -1192,6 +1240,7 @@ hir::Expr *Checker::init(Type *t, llvm::ArrayRef<InitItem> items, Span span) {
                 D.error("S012", it.name_span, "'" + st->display + "' has no field '" + it.name + "'");
                 continue;
             }
+            same_name_field(it);
             // 简写的 .x（shorthand 换出来的：值是位置一样的名字）：改名时拆成 .x = 新名 / .新名 = x
             bool sh = isa<Ident>(it.value) && it.value->span.file == it.name_span.file && it.value->span.begin == it.name_span.begin;
             index_member(it.name_span, st, it.name, sh);

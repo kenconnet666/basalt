@@ -696,7 +696,7 @@ hir::Expr *Checker::generic_call(const FnDecl *f, unsigned unit, NamedType *owne
         Type *pt = inst->type->params[rt++];
         if (checked[i] && !recheck[i]) args.push_back(coerce(checked[i], pt));
         else if (i - first < n->args.size()) args.push_back(expr(n->args[i - first], pt));
-        else if (f->params[i].value) args.push_back(W.mods[inst->module]->default_arg(inst, i, pt));
+        else if (f->params[i].value) args.push_back(call_default(inst, i, pt, n->span));
         else {
             D.error("S010", n->span, "'" + f->name + "' needs an argument for '" + f->params[i].name + "'");
             return error_expr(n->span);

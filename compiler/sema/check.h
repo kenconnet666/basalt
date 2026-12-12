@@ -93,12 +93,12 @@ struct CheckOptions {
 llvm::ArrayRef<StringRef> attribute_names();
 
 // 警告的种类：package.jsonc 的 "warnings" 和 @allow(.种类) 用的名字（build.md 第 4.5 节）
-inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc"};
+inline constexpr const char *kWarningKinds[] = {"unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style"};
 inline constexpr size_t kWarningKindCount = sizeof(kWarningKinds) / sizeof(kWarningKinds[0]);
 // 警告（和弱警告）的编号 → 种类的下标：几个编号能是同一种（资源的 S106、S110～S113 都是 deinit）；S109（建议 scope）随 scope 去掉了
 inline constexpr std::pair<const char *, int> kWarningCodes[] = {
     {"S101", 0}, {"S102", 1}, {"S103", 2}, {"S104", 3}, {"S105", 4}, {"S106", 5}, {"S107", 6},
-    {"S108", 7}, {"S110", 5}, {"S111", 5}, {"S112", 5}, {"S113", 5},
+    {"S108", 7}, {"S110", 5}, {"S111", 5}, {"S112", 5}, {"S113", 5}, {"S114", 8},
 };
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 -1
 inline int warning_kind(StringRef code_or_name) {

@@ -969,6 +969,7 @@ private:
             }
             case Tok::dot_star: advance(); e = a_.make<Deref>(from.to(span_of(start)), e); continue;
             case Tok::dot_question: advance(); e = a_.make<Unwrap>(from.to(span_of(start)), e); continue;
+            case Tok::dot_bang: advance(); e = a_.make<UnwrapError>(from.to(span_of(start)), e); continue;
             case Tok::question_dot: {
                 advance();
                 Span ns = cur_span();
@@ -1021,9 +1022,11 @@ private:
                 continue;
             }
             case Tok::l_brace:
-                // T{ … }：只接在名字、成员路径、数组类型（[3]u8{ … }）、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
+                // T{ … }：只接在名字、Self、成员路径、数组类型（[3]u8{ … }）、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
                 if ((flags & EXPR_NO_INIT) || newline_before()) return e;
-                if (e->kind != NK::ident && e->kind != NK::field && e->kind != NK::array_type && !is_vector_type(e) && !(e->kind == NK::call && init_brace_ahead())) return e;
+                if (e->kind != NK::ident && e->kind != NK::self_type && e->kind != NK::field && e->kind != NK::array_type && !is_vector_type(e) &&
+                    !(e->kind == NK::call && init_brace_ahead()))
+                    return e;
                 if (e->kind != NK::call && !init_brace_ahead() && !(peek(1) != Tok::r_brace && looks_like_positional_init())) return e;
                 advance();
                 {

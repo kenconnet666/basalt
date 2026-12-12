@@ -130,6 +130,51 @@ bool Checker::check_bodies() {
 void Checker::finish() {
     warn_imports();
     warn_docs();
+    warn_style();
+}
+
+// 不是正写法的（syntax.md 第 24 节“写法总表”，S114，种类 .style）：只看写法、带改法的在这里；要类型的（.x = x、T{ … } 重写类型、
+// catch 自己的 noreturn）在查的时候报。普通文件里的 import x.*、comptime T: type
+void Checker::warn_style() {
+    if (!mod_.src) return;
+    const ModuleUnit &u = W.units[unit_];
+    for (const Node *d : mod_.decls)
+        if (auto *imp = dyn_cast<ImportDecl>(d); imp && imp->glob && !(u.is_index && imp->is_pub))
+            warn("S114", imp->path_span, "'import x.*' hides where names come from: name them ('import x.{a, b}'); only a folder's index.bsl re-exports with 'pub import x.*'");
+    auto params = [&](llvm::ArrayRef<Param> ps) {
+        for (const Param &p : ps) {
+            if (!p.is_comptime || !is_type_kw(p.type)) continue;
+            Span kw = text_before(p.span, "comptime");
+            if (Diag *dg = warn("S114", kw.file ? kw : p.span, "a type parameter is always known when compiling: write '" + p.name.str() + ": type'"); dg && kw.file)
+                dg->fixes.push_back({"drop 'comptime'", {{Span{kw.file, kw.begin, p.span.begin}, ""}}});
+        }
+    };
+    for (const Node *d : mod_.decls)
+        walk(d, [&](const Node *n) {
+            if (auto *f = dyn_cast<FnDecl>(n)) params(f->params);
+            else if (auto *v = dyn_cast<VarDecl>(n)) params(v->params);
+        });
+}
+
+// 风格警告 S114：贴进来的 inline fn 的体里不报（只看写法，它自己查的时候报过了）
+Diag *Checker::style(Span span, const llvm::Twine &message) {
+    return paste_target() ? nullptr : warn("S114", span, message);
+}
+
+// var x: T = T{ … }：类型写了两遍，写成 .{ … }（S114）
+void Checker::same_type_twice(const VarDecl *v, Type *t) {
+    auto *ti = dyn_cast_or_null<TypedInit>(v->value);
+    if (!ti || !v->type || source_text(ti->type->span) != source_text(v->type->span)) return;
+    if (Diag *d = style(ti->type->span, "the type is already written on the left: write '.{ … }'"))
+        d->fixes.push_back({"write '.{ … }'", {{ti->type->span, "."}}});
+}
+
+// .x = x：写成 .x（同名字段的简写，S114）
+void Checker::same_name_field(const InitItem &it) {
+    auto *id = dyn_cast_or_null<Ident>(it.value);
+    if (it.name.empty() || it.spread || !id || id->name != it.name || id->span.begin == it.name_span.begin) return;
+    if (Diag *d = style(it.name_span.to(id->span), "'." + it.name.str() + " = " + it.name.str() + "' is written '." + it.name.str() + "'"))
+        d->fixes.push_back({"write '." + it.name.str() + "'", {{Span{it.name_span.file, it.name_span.end, id->span.end}, ""}}});
 }
 
 // 文档注释的标签（S108，syntax.md 第 1.2 节）：@param 要是真有的参数、不重复；什么都不返回的不写 @return；
@@ -261,7 +306,10 @@ void Checker::collect() {
         } else if (auto *c = dyn_cast<Comptime>(n)) {
             ct_decls_.push_back(c);
         } else if (auto *t = dyn_cast<TestDecl>(n)) {
-            for (const Attr &a : t->attrs) other_attr(a, "a test"); // 只认 @allow
+            for (const Attr &a : t->attrs) { // 认 @allow、@slow
+                if (a.name != "slow") other_attr(a, "a test");
+                else if (!a.args.empty()) D.error("S025", a.span, "'@slow' takes no arguments");
+            }
             // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
             if (W.opts.tests && (W.opts.test_modules.empty() || (unit_ < W.opts.test_modules.size() && W.opts.test_modules[unit_]))) test_decls_.push_back(t);
         } else if (auto *u = dyn_cast<Unsupported>(n)) {
@@ -303,7 +351,8 @@ void Checker::new_test(const TestDecl *t) {
     }
     fn->type = T.function(params, T.error_union(T.any_error(), T.void_t()));
     P.functions.push_back(fn);
-    P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->fuzz != nullptr, t->span, {}});
+    bool slow = llvm::any_of(t->attrs, [](const Attr &a) { return a.name == "slow"; });
+    P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->fuzz != nullptr, slow, t->span, {}});
     tests_.push_back({fn, t, P.tests.size() - 1});
 }
 

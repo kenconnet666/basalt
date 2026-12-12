@@ -71,6 +71,7 @@ void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> visit)
     }
     case NK::deref: f(cast<Deref>(n)->base); break;
     case NK::unwrap: f(cast<Unwrap>(n)->base); break;
+    case NK::unwrap_error: f(cast<UnwrapError>(n)->base); break;
     case NK::try_expr: f(cast<Try>(n)->value); break;
     case NK::catch_expr: f(cast<Catch>(n)->lhs), f(cast<Catch>(n)->rhs); break;
     case NK::call: {
@@ -190,7 +191,7 @@ namespace {
 const char *nk_name(NK k) {
     static const char *const names[] = {
         "ident", "int_lit", "float_lit", "char_lit", "string_lit", "istring", "bool_lit", "null_lit", "undefined_lit", "unreachable_lit",
-        "self_type", "enum_lit", "anon_init", "typed_init", "field", "index", "slice", "deref", "unwrap", "error_lit", "try_expr",
+        "self_type", "enum_lit", "anon_init", "typed_init", "field", "index", "slice", "deref", "unwrap", "unwrap_error", "error_lit", "try_expr",
         "catch_expr", "call", "builtin_call", "binary", "unary", "as_expr", "in_expr", "distinct_type", "lambda", "fn_type",
         "comptime_expr", "query", "if_expr", "block", "while_loop", "for_loop", "range", "switch_expr", "switch_range", "return_expr",
         "break_expr", "continue_expr", "yield_expr", "await_expr", "ptr_type", "slice_type", "array_type", "optional_type",
@@ -351,6 +352,7 @@ public:
         }
         case NK::deref: head(""); node(c, "base", cast<Deref>(n)->base); break;
         case NK::unwrap: head(""); node(c, "base", cast<Unwrap>(n)->base); break;
+        case NK::unwrap_error: head(""); node(c, "base", cast<UnwrapError>(n)->base); break;
         case NK::error_lit: head(q(cast<ErrorLit>(n)->name)); break;
         case NK::try_expr: head(""); node(c, "value", cast<Try>(n)->value); break;
         case NK::catch_expr: {

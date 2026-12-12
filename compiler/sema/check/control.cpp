@@ -391,15 +391,9 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
         st = T.error();
     } else if (!usable && st->kind != TK::error)
         D.error("S002", sw->operand->span, "can't switch on " + type_name(st) + " (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
-    // |*x| 改的是被 switch 的东西：它得是能改的位置
-    bool by_ref = false, guarded_any = false;
-    for (const Prong &pr : sw->prongs) {
-        for (const Capture &c : pr.captures) by_ref = by_ref || c.by_ref;
-        guarded_any = guarded_any || pr.guard;
-    }
-    if (by_ref && usable && (!is_place(subj) || !is_mutable(subj)))
-        D.error(is_place(subj) ? "S009" : "S016", sw->operand->span,
-                "'|*x|' changes the switched value: switch on a variable declared with 'var' (or on 'p.*')");
+    // |*x| 拿载荷的指针：被 switch 的是能改的位置时是 *T（改的就是它），不然是 *const T（只看不拷，用户 2026-12-11 定；addr_of 按位置定）
+    bool guarded_any = false;
+    for (const Prong &pr : sw->prongs) guarded_any = guarded_any || pr.guard;
     // 只算一次：不是位置的先存进隐藏变量（联合的捕获要从它取载荷）
     if (usable && !is_place(subj)) {
         hir::Local *tmp = hidden_local("__subject", st, sw->operand->span, false);

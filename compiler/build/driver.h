@@ -163,7 +163,7 @@ int dump(const Toolchain &tc, StringRef what, const BuildOptions &o);
 
 // basalt test-cases [--o2-again] [路径里的一段 …]：跑 tests/cases 的用例，返回失败的个数。
 // o2_again：只把 run/ 的用例按 release 编一遍、做“再过一遍 O2”的自查，不跑
-int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again = false);
+int run_cases(const Toolchain &tc, const std::string &root, const std::vector<std::string> &filters, bool o2_again = false, bool slow = false);
 
 // 显示用的路径：斜杠统一成 /（panic 报的位置、调试信息里的文件名两个平台一样）
 std::string display_path(StringRef p);

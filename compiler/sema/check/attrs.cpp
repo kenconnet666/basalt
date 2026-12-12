@@ -41,6 +41,7 @@ hir::Expr *Checker::anon_literal(const AnonInit *a) {
             bad = true;
             continue;
         }
+        same_name_field(it);
         if (named && llvm::is_contained(names, it.name.str())) {
             D.error("S003", it.name_span, "field '" + it.name + "' is given twice");
             bad = true;
@@ -765,6 +766,6 @@ bool Checker::unaligned_place(const hir::Expr *e) {
 
 llvm::ArrayRef<bs::StringRef> bs::attribute_names() {
     static const StringRef all[] = {"allow", "inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
-                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags"};
+                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow"};
     return all;
 }

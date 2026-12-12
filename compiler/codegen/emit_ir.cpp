@@ -1101,12 +1101,12 @@ private:
     }
 
     // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、
-    // 模糊测试块的函数、语料文件夹）交给 bs_test_main / bs_bench_main：筛选、接住 panic、报泄漏、打结果都在运行时里
+    // 模糊测试块的函数、语料文件夹、是不是 @slow）交给 bs_test_main / bs_bench_main：筛选、接住 panic、报泄漏、打结果都在运行时里
     void test_main() {
         if (o_.entry == Entry::fuzz) return fuzz_main();
         bool bench = o_.entry == Entry::benches;
         llvm::Type *p = ptr_t(), *i32 = b_.getInt32Ty();
-        auto *row_t = llvm::StructType::get(ctx_, {p, p, p, i32, p, i32, p, p});
+        auto *row_t = llvm::StructType::get(ctx_, {p, p, p, i32, p, i32, p, p, i32});
         llvm::Constant *null = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
         std::vector<llvm::Constant *> rows;
         for (const hir::Test &t : P.tests) {
@@ -1115,7 +1115,7 @@ private:
             bool plain = !t.table && !t.is_fuzz;
             rows.push_back(llvm::ConstantStruct::get(row_t, {string_global(t.name), plain ? fn : null, file_name(t.span), b_.getInt32(line(t.span)),
                                                              t.table ? fn : null, b_.getInt32(t.cases), t.is_fuzz ? fn : null,
-                                                             t.is_fuzz ? string_global(t.corpus) : null}));
+                                                             t.is_fuzz ? string_global(t.corpus) : null, b_.getInt32(t.slow)}));
         }
         auto *at = llvm::ArrayType::get(row_t, rows.size());
         auto *table = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, rows), "bs.tests");
@@ -2567,8 +2567,9 @@ private:
         case hir::Intr::is_constant: return {b_.CreateIntrinsic(I::is_constant, {v[0].a->getType()}, {v[0].a})};
         case hir::Intr::return_address: return {b_.CreatePtrToInt(b_.CreateIntrinsic(I::returnaddress, {}, {b_.getInt32(0)}), usize_t())};
         case hir::Intr::frame_address: return {b_.CreatePtrToInt(b_.CreateIntrinsic(I::frameaddress, {ptr_t()}, {b_.getInt32(0)}), usize_t())};
-        case hir::Intr::panic: {
-            llvm::Function *f = rt("bs_panic_bytes", b_.getVoidTy(), {ptr_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
+        case hir::Intr::panic: case hir::Intr::panic_error: {
+            const char *name = x->op == hir::Intr::panic ? "bs_panic_bytes" : "bs_panic_unwrap";
+            llvm::Function *f = rt(name, b_.getVoidTy(), {ptr_t(), usize_t(), ptr_t(), b_.getInt32Ty()}, true);
             b_.CreateCall(f, {v[0].a, v[0].b, file_name(x->span), b_.getInt32(line(x->span))});
             b_.CreateUnreachable();
             dead_block();

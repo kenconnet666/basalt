@@ -426,7 +426,7 @@ const Formatter = struct {
     fn operand_end(self: *const Formatter, i: usize) bool {
         return switch (self.kind(i)) {
             .identifier, .builtin, .infer, .int_lit, .float_lit, .char_lit, .string_lit, .ml_string_line, .istring_end, .r_brace, .dot_star,
-            .dot_question, .kw_true, .kw_false, .kw_null, .kw_undefined, .kw_unreachable, .kw_self_type, .kw_error => true,
+            .dot_question, .dot_bang, .kw_true, .kw_false, .kw_null, .kw_undefined, .kw_unreachable, .kw_self_type, .kw_error => true,
             .r_bracket => self.role[i] != .type_close,
             .r_paren => self.role[i] != .cond_close,
             else => false,
@@ -472,7 +472,7 @@ const Formatter = struct {
         if (p == .dot2 or p == .dot2_eq or p == .dot3 or k == .dot2 or k == .dot2_eq or k == .dot3) return 0; // 0..n、1...5
         if (p == .dot or p == .question_dot) return 0;
         if (k == .dot and p == .annotation) return 0; // @orm.primary_key
-        if (k == .dot or k == .dot_star or k == .dot_question or k == .question_dot) return if (self.operand_end(i - 1)) 0 else 1; // a.b；= .red
+        if (k == .dot or k == .dot_star or k == .dot_question or k == .dot_bang or k == .question_dot) return if (self.operand_end(i - 1)) 0 else 1; // a.b；= .red
         if (k == .l_paren) {
             if (p == .identifier and self.text[self.t[i - 1].begin..self.t[i - 1].end] == "where") return 1; // switch 分支的守卫 where (…)
             if (r == .call_paren or p == .identifier or p == .builtin or p == .annotation or p == .kw_union or p == .kw_enum or p == .kw_struct or p == .kw_pub) return 0;
