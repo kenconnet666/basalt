@@ -1,6 +1,7 @@
 """std.tls 的客户端和 OpenSSL（Python 的 ssl）的服务器对照（不进 CI，改了 std.tls 以后手动跑；要 pip install cryptography）：
 本机起 TLS 1.3 的服务器，换证书的种类（RSA、P-256、P-384、Ed25519）、链（带中间证书）、组（只给 P-256、只给 P-384 逼出
-HelloRetryRequest）、要客户端证书；还有主机名不对、过期、不信任的 CA 要报错。最后可选连几个真的网站（--internet）。
+HelloRetryRequest）、要客户端证书；还有主机名不对、过期、不信任的 CA 要报错。只到 TLS 1.2 的服务器：六个套件、几种证书和组、
+不给扩展主密钥。OpenSSL 的客户端反过来连我们的服务器。最后可选连几个真的网站（--internet，有只到 1.2 的）。
 
     python tools/tls_check.py [--internet]
 """
@@ -59,7 +60,11 @@ pub fn main() !void {
     var diag = tls.Diagnostics{};
     var t = tls.Conn.connect(a, conn.reader(), conn.writer(), .{ .host = host, .roots = &roots, .alpn = &.{"http/1.1"}, .diagnostics = &diag }) catch |e| {
         const why = if (diag.cert_failure) |c| #error_name(c) else "";
-        io.println($"error {#error_name(e)} {why}");
+        if (diag.alert) |al| {
+            io.println($"error {#error_name(e)} {why} alert {al}");
+        } else {
+            io.println($"error {#error_name(e)} {why}");
+        }
         return;
     };
     defer t.deinit();
@@ -75,7 +80,8 @@ pub fn main() !void {
     }
     var first = buf[0..got];
     if (mem.index_of(first, '\r')) |i| first = first[0..i];
-    io.println($"ok alpn={t.alpn()} {first}");
+    const ver = if (t.version() == 0x0303) "1.2" else "1.3";
+    io.println($"ok v{ver} alpn={t.alpn()} {first}");
 }
 
 // 服务器：证书（DER）和私钥（PEM），接一个连接、回一个 HTTP 的响应
@@ -166,8 +172,8 @@ def serve_once(ctx, ready, port_box):
                     data += chunk
                 body = b'served by ' + t.version().encode() + b' ' + t.cipher()[0].encode()
                 t.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
-        except Exception:
-            pass
+        except Exception as e:
+            print('    server side:', e)
     except Exception:
         pass
     srv.close()
@@ -204,7 +210,7 @@ def main():
         sans = [x509.DNSName('localhost'), x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]
 
         def case(name, leaf_kind='p256', host='localhost', roots=ca_file, groups=None, intermediate=False, days=(-1, 30),
-                 client_cert=False, ca_kind=None, expect='ok'):
+                 client_cert=False, ca_kind=None, expect='ok v1.3', tls12=None, no_ems=False):
             issuer_key, issuer_name = ca_key, ca_name
             chain = []
             if intermediate:
@@ -221,7 +227,16 @@ def main():
             with open(key_file, 'wb') as f:
                 f.write(key_pem(leaf_key))
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            if tls12:
+                # 只到 1.2、只给一个套件（OpenSSL 的名字）
+                ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+                ctx.set_ciphers(tls12)
+                if no_ems:
+                    ctx.options |= 0x1  # SSL_OP_NO_EXTENDED_MASTER_SECRET（OpenSSL 3）
+                if expect == 'ok v1.3':
+                    expect = 'ok v1.2'
+            else:
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             ctx.load_cert_chain(cert_file, key_file)
             ctx.set_alpn_protocols(['http/1.1'])
             if groups:
@@ -254,9 +269,22 @@ def main():
             case('wrong hostname', host='example.com', expect='error bad_certificate'),
             case('expired', days=(-30, -1), expect='error bad_certificate'),
             case('untrusted ca', roots=other_file, expect='error bad_certificate'),
+            case('1.2 ECDHE-ECDSA-AES128-GCM-SHA256', tls12='ECDHE-ECDSA-AES128-GCM-SHA256'),
+            case('1.2 ECDHE-ECDSA-AES256-GCM-SHA384', tls12='ECDHE-ECDSA-AES256-GCM-SHA384'),
+            case('1.2 ECDHE-ECDSA-CHACHA20-POLY1305', tls12='ECDHE-ECDSA-CHACHA20-POLY1305'),
+            case('1.2 ECDHE-RSA-AES128-GCM-SHA256', 'rsa', tls12='ECDHE-RSA-AES128-GCM-SHA256'),
+            case('1.2 ECDHE-RSA-AES256-GCM-SHA384', 'rsa', tls12='ECDHE-RSA-AES256-GCM-SHA384'),
+            case('1.2 ECDHE-RSA-CHACHA20-POLY1305', 'rsa', tls12='ECDHE-RSA-CHACHA20-POLY1305'),
+            case('1.2 p384 leaf, group p384', 'p384', groups='secp384r1', tls12='ECDHE-ECDSA-AES256-GCM-SHA384'),
+            case('1.2 ed25519 leaf', 'ed25519', tls12='ECDHE-ECDSA-AES128-GCM-SHA256'),
+            case('1.2 group p256', groups='prime256v1', tls12='ECDHE-ECDSA-AES128-GCM-SHA256'),
+            case('1.2 no extended master secret', 'rsa', tls12='ECDHE-RSA-AES128-GCM-SHA256', no_ems=True),
+            case('1.2 server asks for a client certificate', client_cert=True, tls12='ECDHE-ECDSA-AES128-GCM-SHA256'),
+            case('1.2 intermediate (rsa)', intermediate=True, tls12='ECDHE-ECDSA-AES128-GCM-SHA256'),
+            case('1.2 only CBC suites', tls12='ECDHE-ECDSA-AES128-SHA256', expect='error'),
         ]
         # OpenSSL 的客户端连我们的服务器：三种私钥、三种密钥交换的组
-        def server_case(name, kind, curve=None):
+        def server_case(name, kind, curve=None, tls12=None, expect='ok'):
             k = make_key(kind)
             n = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
             cert = make_cert('localhost', k, n, k, False, sans)
@@ -272,7 +300,13 @@ def main():
             p = subprocess.Popen([exe, 'serve', cert_file, key_file], stdout=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
             port = int(p.stdout.readline().split()[1])
             ctx = ssl.create_default_context(cafile=pem_file)
-            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            if tls12:
+                # 只到 1.2 的客户端（我们的服务器说 1.3：随机数里有降级的标记，只说 1.2 的客户端不管它）
+                ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+                if tls12 != 'any':
+                    ctx.set_ciphers(tls12)
+            else:
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             ctx.set_alpn_protocols(['http/1.1'])
             if curve:
                 ctx.set_ecdh_curve(curve)
@@ -291,7 +325,10 @@ def main():
             except Exception as e:
                 got = f'client error {e}'
             out = p.communicate(timeout=30)[0]
-            good = got.endswith('served by basalt') and 'server ok' in out
+            if expect == 'fail':
+                good = got.startswith('client error') and 'server error' in out
+            else:
+                good = got.endswith('served by basalt') and 'server ok' in out
             print(('ok   ' if good else 'FAIL ') + f'server {name}: {got} | {out.strip()}')
             return good
 
@@ -302,11 +339,23 @@ def main():
             server_case('rsa key', 'rsa'),
             server_case('p256 key, P-256 share', 'p256', 'prime256v1'),
             server_case('p256 key, P-384 share', 'p256', 'secp384r1'),
+            server_case('1.2 p256 key', 'p256', tls12='any'),
+            server_case('1.2 p384 key', 'p384', tls12='any'),
+            server_case('1.2 ed25519 key', 'ed25519', tls12='any'),
+            server_case('1.2 rsa key', 'rsa', tls12='any'),
+            server_case('1.2 rsa key, AES-256', 'rsa', tls12='ECDHE-RSA-AES256-GCM-SHA384'),
+            server_case('1.2 p256 key, ChaCha20', 'p256', tls12='ECDHE-ECDSA-CHACHA20-POLY1305'),
+            # 1.2 里客户端的组也管证书的曲线：P-256 的证书、客户端只认 P-384，谈不成
+            server_case('1.2 p256 key, client only knows P-384', 'p256', 'secp384r1', tls12='any', expect='fail'),
+            server_case('1.2 p384 key, group P-384', 'p384', 'secp384r1', tls12='any'),
+            server_case('1.2 rsa key, group P-256', 'rsa', 'prime256v1', tls12='any'),
         ]
         if args.internet:
             # example.com 的根不在这台 Windows 本机的存储里（系统按需下载），OpenSSL 一样报找不到签发人：不放进来
-            for host in ('www.google.com', 'github.com', 'www.cloudflare.com', 'letsencrypt.org', 'www.rust-lang.org'):
-                out = subprocess.run([exe, '443', host, 'system', host], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            # tls-v1-2.badssl.com:1012 只说 TLS 1.2
+            for host, port in (('www.google.com', 443), ('github.com', 443), ('www.cloudflare.com', 443), ('letsencrypt.org', 443),
+                               ('www.rust-lang.org', 443), ('tls-v1-2.badssl.com', 1012)):
+                out = subprocess.run([exe, str(port), host, 'system', host], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
                 got = out.stdout.strip() or out.stderr.strip()[-300:]
                 good = got.startswith('ok')
                 results.append(good)
