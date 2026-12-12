@@ -81,6 +81,7 @@ pub const StructInfo = struct {
     backing: ?*Type = null, // packed struct(u8)：按位排，整个就是这个整数
     bit_offset: List(u16) = .{},
     byte_packed: bool = false, // @layout(.packed)：按字节紧排
+    gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
 
     pub fn structural(self: *const StructInfo) bool {
@@ -929,6 +930,61 @@ fn round_up(v: u64, al: u64) u64 {
     return if (al > 0) (v + al - 1) / al * al else v;
 }
 
+// 一个值在 GPU 缓冲里占多大、按多少对齐（rule：1 std430、2 std140、3 scalar；同 C++ 的 gpu_slot）
+pub const GpuSlot = struct { size: u64, align: u64 };
+
+pub fn gpu_slot(t: *const Type, rule: u8) GpuSlot {
+    switch (t.data) {
+        .vector => |v| {
+            const s = type_size(v.elem);
+            if (v.rows == 0) return gpu_vec(v.len, s, rule);
+            const col = gpu_vec(v.rows, s, rule);
+            const stride = up16(round_up(col.size, col.align), rule);
+            return .{ .size = stride * (v.len / v.rows), .align = up16(col.align, rule) };
+        },
+        .array => |a| {
+            const e = gpu_slot(a.elem, rule);
+            const stride = up16(round_up(e.size, e.align), rule);
+            return .{ .size = stride * a.len, .align = up16(e.align, rule) };
+        },
+        .struct_ => |st| {
+            if (st.gpu != 0) {
+                const l = gpu_layout(st, null);
+                return .{ .size = l.size, .align = l.align };
+            }
+        },
+        else => {},
+    }
+    return .{ .size = type_size(t), .align = type_align(t) };
+}
+
+fn gpu_vec(n: u64, s: u64, rule: u8) GpuSlot {
+    const k: u64 = if (n == 1) 1 else if (n == 2) 2 else 4;
+    return .{ .size = n * s, .align = if (rule == 3) s else k * s };
+}
+
+fn up16(v: u64, rule: u8) u64 {
+    return if (rule == 2) round_up(v, 16) else v;
+}
+
+// GPU 上整个结构体的大小、对齐；index 不为空时 offset 是那个字段的位置
+pub const GpuLayout = struct { size: u64, align: u64, offset: u64 = 0 };
+
+pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
+    var off: u64 = 0;
+    var al: u64 = 1;
+    var at: u64 = 0;
+    for (s.fields.items, 0..) |f, i| {
+        const g = gpu_slot(f.ty, s.gpu);
+        off = round_up(off, g.align);
+        if (index != null and index.? == i) at = off;
+        off += g.size;
+        al = #max(al, g.align);
+    }
+    if (s.gpu == 2) al = round_up(al, 16);
+    return .{ .size = round_up(off, al), .align = al, .offset = at };
+}
+
 pub fn type_size(t: *const Type) u64 {
     return switch (t.data) {
         .void_, .noreturn, .error_, .untyped_int, .untyped_float, .function, .meta, .anyval => 0,
@@ -947,6 +1003,7 @@ pub fn type_size(t: *const Type) u64 {
         .error_set => 2,
         .struct_ => |s| blk: {
             if (s.backing) |b| break :blk type_size(b);
+            if (s.gpu != 0) break :blk gpu_layout(s, null).size;
             var off: u64 = 0;
             for (s.fields.items, 0..) |f, i| off = round_up(off, field_align(s, i)) + type_size(f.ty);
             break :blk round_up(off, type_align(t));
@@ -974,10 +1031,12 @@ pub fn type_size(t: *const Type) u64 {
 // 字段实际的对齐（类型的和 @align 取大的；@layout(.packed) 是 1）
 pub fn field_align(s: *const StructInfo, index: usize) u64 {
     if (s.byte_packed) return 1;
+    if (s.gpu != 0) return gpu_slot(s.fields.items[index].ty, s.gpu).align;
     return #max(type_align(s.fields.items[index].ty), s.fields.items[index].align as u64);
 }
 
 pub fn field_offset(s: *const StructInfo, index: usize) u64 {
+    if (s.gpu != 0) return gpu_layout(s, index).offset;
     var off: u64 = 0;
     for (s.fields.items, 0..) |f, i| {
         off = round_up(off, field_align(s, i));
@@ -1006,6 +1065,7 @@ pub fn type_align(t: *const Type) u64 {
         .struct_ => |s| blk: {
             if (s.backing) |b| break :blk type_align(b);
             if (s.byte_packed) break :blk 1;
+            if (s.gpu != 0) break :blk gpu_layout(s, null).align;
             var al: u64 = #max(1, s.align as u64);
             for (0..s.fields.items.len) |i| al = #max(al, field_align(s, i));
             break :blk al;

@@ -47,6 +47,17 @@ pub const Function = struct {
     sig_pending: bool = false, // 泛型类型实例的方法：签名还没定（method_of 时定）
     comptime_only: bool = false, // 收插值字符串、每次贴时定的尾随块：只能贴进调用处，自己不生成
     inline_always: bool = false,
+    // 属性（同 C++ 的 fn_attrs）：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
+    inline_never: bool = false,
+    cold: bool = false,
+    hot: bool = false,
+    section: []const u8 = "",
+    target_features: []const u8 = "",
+    fast_math: ?bool = null,
+    // @target(.{ "avx512f", "avx2,fma" })：每个版本要的 CPU 特性；版本是各自查体的函数（fn 本身成了分派，没有体）
+    version_checks: [][]const []const u8 = &.{},
+    versions: List(*Function) = .{},
+    version_of: ?*Function = null,
     params: []*Local = &.{}, // 运行时的参数（编译期的在实例的绑定里）
     defaults: []?*Expr = &.{}, // 参数的默认值（下标同 decl.params；没有、还没查的是 null）
     body: ?*Block = null, // extern 的没有
@@ -73,6 +84,9 @@ pub const Global = struct {
     is_mut: bool = false,
     is_threadlocal: bool = false,
     is_extern: bool = false,
+    is_export: bool = false, // @export("名字")：给 C 用
+    align: u32 = 0, // @align(n)
+    section: []const u8 = "", // @section("…")
 };
 
 // ---------------------------------------------------------------- 局部变量

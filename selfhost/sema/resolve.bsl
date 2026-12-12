@@ -314,7 +314,6 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
             if (!s.generic and f.where.len != 0)
                 report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
             if (s.generic) return; // 模板：用到时按实参展开
-            skip_attrs(x, f.attrs, s.decl.?.span);
             const func = new_function(x, f, null, true);
             s.func = func;
             resolve_signature(c.w, func);
@@ -1042,6 +1041,53 @@ fn apply_type_attrs(x: Ctx, t: *Type) void {
     }
 }
 
+// @layout(.std430 / .std140 / .scalar)：每个字段在我们这边内存里的样子要和 GPU 上的一样（不一样的报错、说改成什么），才能整块拷给 GPU
+fn gpu_layout_attr(x: Ctx, t: *Type, rule: u8, at: ast.Span) void {
+    const st = t.data.struct_;
+    const name = if (rule == 1) "std430" else if (rule == 2) "std140" else "scalar";
+    var aligned = st.align != 0;
+    for (st.fields.items) |f| aligned = aligned or f.align != 0;
+    if (aligned) {
+        report(x, "S025", at, $"'@layout(.{name})' places every field by the GPU's rules; '@align' doesn't apply to it or its fields");
+        return;
+    }
+    var ok = true;
+    for (st.fields.items) |f| {
+        if (gpu_why(x, f.ty, rule, name)) |w| {
+            report(x, "S002", f.span, $"'{f.name}' in a '@layout(.{name})' struct: {w}");
+            ok = false;
+        }
+    }
+    if (ok) st.gpu = rule;
+}
+
+// 不对的说明（null 是对的）：t 在 GPU 上的样子要和我们这边一样
+fn gpu_why(x: Ctx, t: *Type, rule: u8, name: []const u8) ?[]const u8 {
+    if (t.data == .bool_) return "a GPU's bool is 4 bytes: use u32";
+    if (t.is_int() or t.is_float() or t.data == .enum_) return null;
+    switch (t.data) {
+        .vector => |v| {
+            if (v.rows == 0) return if (v.len <= 4 and v.elem.data != .bool_) null else "a GPU vector has 2 to 4 number lanes";
+            const g = types.gpu_slot(t, rule);
+            const here = types.type_size(t);
+            if (g.size != here) return fmt.alloc_print(x.al(), $"the GPU pads each column of {x.name(t)} ({g.size} bytes there, {here} here): use 4 rows (#Matrix(4, …))").!;
+            return null;
+        },
+        .array => |a| {
+            if (gpu_why(x, a.elem, rule, name)) |inner| return inner;
+            const stride = types.gpu_slot(t, rule).size / #max(1, a.len);
+            const here = types.type_size(a.elem);
+            if (stride != here) {
+                const hint = if (rule == 2) ": std140 pads array elements to 16 bytes, use an array of #Vector(4, …)" else "";
+                return fmt.alloc_print(x.al(), $"the GPU puts the elements of {x.name(t)} every {stride} bytes ({here} here){hint}").!;
+            }
+            return null;
+        },
+        .struct_ => |s| return if (s.gpu == rule) null else fmt.alloc_print(x.al(), $"a struct inside needs '@layout(.{name})' too").!,
+        else => return fmt.alloc_print(x.al(), $"{x.name(t)} can't go into a GPU buffer (numbers, vectors, matrices, arrays and structs of them)").!,
+    }
+}
+
 // @layout(.packed)：按字节紧排（字段只收标量、数组和别的紧排的结构体；字段不能取地址，地址可能没对齐）；
 // @layout(.std430 / .std140 / .scalar)：按 GPU 缓冲的规则排，那一步
 fn layout_attr(x: Ctx, t: *Type, a: ast.Attr) void {
@@ -1058,7 +1104,7 @@ fn layout_attr(x: Ctx, t: *Type, a: ast.Attr) void {
         return;
     }
     if (kind != "packed") {
-        todo(x); // GPU 的布局：那一步
+        gpu_layout_attr(x, t, if (kind == "std430") 1 else if (kind == "std140") 2 else 3, nd.span);
         return;
     }
     const st = t.data.struct_;
@@ -1185,7 +1231,6 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             continue;
         }
         check_name(x.c, f.name, x.c.at(f.span), "field", false);
-        skip_attrs(x, f.attrs, f.span);
         var sf = types.StructField{ .name = f.name, .ty = resolve_type(x, f.ty), .span = f.span };
         if (contains_by_value(sf.ty, t)) {
             report(x, "S015", f.span, $"'{nd.display}' contains itself by value through field '{f.name}'; use a pointer");
@@ -1526,7 +1571,6 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                     skip_range(x, d.span); // 泛型的方法按实例查体：那一步
                     continue;
                 }
-                skip_attrs(x, f.attrs, d.span);
                 // 泛型类型实例的方法用到才定签名（同 C++ 类模板的成员函数）：签名里会造新的实例，一造实例就定全部签名会一直造下去
                 const lazy = x.env != null;
                 const func = new_function(x, f, t, !lazy);
@@ -1795,17 +1839,188 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         }
     }
     func.ty = x.tt().function(params.items, ret);
-    if (f.is_inline) func.inline_always = true;
+    if (!w.opts.decls_only) fn_attrs(x, func, f);
+    if (f.is_inline) func.inline_always = true; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
     if (f.is_extern) {
         if (f.body) |b| {
             if (b.data != .unsupported) report(x, "S002", b.span, $"an extern function has no body");
         }
     } else if (f.body == null) {
         report(x, "P001", f.name_span, $"the function '{f.name}' needs a body");
+    } else if (func.version_checks.len != 0) {
+        make_versions(x, func);
     } else if (!w.opts.decls_only and (func.env != null or func.self_t != null or !x.c.src().lazy)) {
         x.c.bodies.push(x.al(), func).!; // 依赖包里的按需查（用到的是后一步）；泛型的实例、接口默认实现的展开照查
     }
-    // @target 的多个版本是属性那一步
+}
+
+// @target(.{ "avx512f", "avx2" })：每组特性一个版本、再加一个默认的（这个模块的目标），各自查体——#lanes 按各自的宽度、
+// LLVM 按各自的特性选指令；fn 本身成了分派（没有体）。同一段体查几遍报的一样的错只留一个（check_body）
+fn make_versions(x: Ctx, func: *hir.Function) void {
+    const f = func.decl;
+    const c = x.c;
+    if (f.is_inline or func.is_export or func.comptime_only or func.env != null or func.self_t != null) {
+        report(x, "S025", f.name_span, $"'@target(.{{ … }})' makes versions of a plain function (not inline, exported, generic or a method of a generic type)");
+        func.version_checks = &.{};
+        if (!c.w.opts.decls_only) c.bodies.push(x.al(), func).!;
+        return;
+    }
+    for (func.version_checks) |checks| {
+        var features: List(u8) = .{};
+        var tag: List(u8) = .{};
+        for (checks, 0..) |ft, i| {
+            features.append_slice(x.al(), if (i == 0) "+" else ",+").!;
+            features.append_slice(x.al(), ft).!;
+            if (i != 0) tag.append_slice(x.al(), "_").!;
+            tag.append_slice(x.al(), ft).!;
+        }
+        if (func.target_features.len != 0) {
+            features.append_slice(x.al(), ",").!;
+            features.append_slice(x.al(), func.target_features).!;
+        }
+        add_version(x, func, features.to_owned_slice(x.al()).!, tag.to_owned_slice(x.al()).!);
+    }
+    add_version(x, func, func.target_features, "default");
+}
+
+fn add_version(x: Ctx, func: *hir.Function, features: []const u8, tag: []const u8) void {
+    const c = x.c;
+    const v = mem.create(x.al(), hir.Function).!;
+    v.* = func.*;
+    const ps = mem.alloc(x.al(), *hir.Local, func.params.len).!;
+    for (func.params, 0..) |p, i| {
+        const l = mem.create(x.al(), hir.Local).!;
+        l.* = p.*;
+        ps[i] = l;
+    }
+    v.params = ps;
+    v.version_checks = &.{};
+    v.versions = .{};
+    v.users = .{};
+    v.target_features = features;
+    v.symbol = fmt.alloc_print(x.al(), $"{func.symbol}.{tag}").!;
+    v.version_of = func;
+    c.w.functions.push(c.w.a, v).!;
+    if (!c.w.opts.decls_only) c.bodies.push(x.al(), v).!;
+    func.versions.push(x.al(), v).!;
+}
+
+// 一个字符串参数：@section(".x")；不是的报 S025
+fn attr_string(x: Ctx, a: ast.Attr) ?[]const u8 {
+    if (a.args.len == 1 and a.args[0].data == .string_lit) return a.args[0].data.string_lit;
+    report(x, "S025", a.span, $"'@{a.name}' takes one string: '@{a.name}(\"…\")'");
+    return null;
+}
+
+// 函数声明上的属性（同 C++ 的 fn_attrs）
+fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
+    for (f.attrs) |a| {
+        const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
+        const n = a.name;
+        if (n == "inline") {
+            if (el != null and el.? == "always") {
+                func.inline_always = true;
+            } else if (el != null and el.? == "never") {
+                func.inline_never = true;
+            } else {
+                report(x, "S025", a.span, $"'@inline' takes .always or .never");
+            }
+        } else if (n == "releases") {
+            if (a.args.len != 0) report(x, "S025", a.span, $"'@releases' takes no arguments");
+            if (func.owner == null) report(x, "S025", a.span, $"'@releases' goes on a method (calling it releases the receiver)");
+            func.releases = true;
+        } else if (n == "cold" or n == "hot") {
+            if (a.args.len != 0) report(x, "S025", a.span, $"'@{n}' takes no arguments");
+            if (n == "cold") func.cold = true else func.hot = true;
+        } else if (n == "link_name") { // extern fn 链接用的名字
+            if (attr_string(x, a)) |s| {
+                if (!func.is_extern) report(x, "S025", a.span, $"'@link_name' names a C function: it goes on an 'extern fn'");
+                func.symbol = s;
+            }
+        } else if (n == "export") { // 给 C 调：外部名字就是它（同 export fn）
+            if (attr_string(x, a)) |s| {
+                func.is_export = true;
+                func.symbol = s;
+            }
+        } else if (n == "section") {
+            if (attr_string(x, a)) |s| func.section = s;
+        } else if (n == "target" and a.args.len == 1 and a.args[0].data == .anon_init) { // @target(.{ "avx512f", "avx2,fma" })：多版本
+            const items = a.args[0].data.anon_init;
+            var versions: List([]const []const u8) = .{};
+            for (items) |item| {
+                if (item.name.len != 0) {
+                    report(x, "S025", item.name_span, $"'@target(.{{ … }})' lists the versions' CPU features as strings: .{{ \"avx512f\", \"avx2,fma\" }}");
+                    continue;
+                }
+                const v = item.value orelse continue;
+                var b = Body{ .x };
+                const text = ct_string(&b, v, "a version's CPU features") orelse continue;
+                var checks: List([]const u8) = .{};
+                var it = text.split(",");
+                while (it.next()) |part| {
+                    const feat = part.trim();
+                    if (feat.len == 0) continue;
+                    if (!cpu_feature_known(feat)) {
+                        report(x, "S002", v.span, $"'{feat}' isn't a CPU feature the version's check (#cpu_supports) knows (sse4.2, avx2, fma, bmi2, avx512f …)");
+                    } else {
+                        checks.push(x.al(), feat).!;
+                    }
+                }
+                if (checks.items.len != 0) versions.push(x.al(), checks.to_owned_slice(x.al()).!).!;
+            }
+            if (items.len == 0) report(x, "S025", a.span, $"'@target(.{{ … }})' needs at least one version");
+            func.version_checks = versions.to_owned_slice(x.al()).!;
+        } else if (n == "target") { // @target("avx512f,bmi2") → "+avx512f,+bmi2"
+            if (attr_string(x, a)) |s| {
+                var out: List(u8) = .{};
+                var it = s.split(",");
+                while (it.next()) |part| {
+                    const feat = part.trim();
+                    if (feat.len == 0) continue;
+                    out.append_slice(x.al(), if (out.items.len == 0) "+" else ",+").!;
+                    out.append_slice(x.al(), feat).!;
+                }
+                func.target_features = out.to_owned_slice(x.al()).!;
+            }
+        } else if (n == "float_mode") {
+            if (el != null and (el.? == "fast" or el.? == "strict")) {
+                func.fast_math = el.? == "fast";
+            } else if (el == null and a.args.len == 1 and a.args[0].data == .anon_init) {
+                x.c.unsupported(x.c.at(a.span), "'@float_mode' takes .fast or .strict, not a set of flags");
+            } else {
+                report(x, "S025", a.span, $"'@float_mode' takes .fast or .strict");
+            }
+        } else if (n == "deprecated") {
+            _ = deprecation(x, a); // 用到时警告 S105（lints.bsl）；这里查写法
+        } else {
+            other_attr(x.c, a, "a function");
+        }
+    }
+}
+
+// 全局变量的属性（同 C++ 的 global_attrs）
+fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
+    for (v.attrs) |a| {
+        if (a.name == "align") {
+            g.align = attr_align(x, a);
+        } else if (a.name == "section") {
+            if (attr_string(x, a)) |s| g.section = s;
+        } else if (a.name == "link_name") { // extern var 链接用的名字
+            if (attr_string(x, a)) |s| {
+                if (!v.is_extern) report(x, "S025", a.span, $"'@link_name' names a C variable: it goes on an 'extern var'");
+                g.symbol = s;
+            }
+        } else if (a.name == "export") {
+            if (attr_string(x, a)) |s| {
+                g.is_export = true;
+                g.symbol = s;
+            }
+        } else if (a.name == "deprecated") {
+            _ = deprecation(x, a);
+        } else {
+            other_attr(x.c, a, "a global variable");
+        }
+    }
 }
 
 // 默认值写的是 #src()：调用处补上调用处的位置
@@ -1865,7 +2080,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         g.ty = t; // 只解析声明：初值不查，没写类型的不知道类型
         return;
     }
-    skip_attrs(x, v.attrs, s.decl.?.span);
+    global_attrs(x, g, v);
     if (global_init(x, g, v, val, t)) { // 要编译期求值的初值：那一步
         skip_range(x, s.decl.?.span);
         g.ty = t;

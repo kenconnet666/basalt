@@ -17,6 +17,9 @@ import .types;
 import .eval;
 
 // 循环（和带标签的块）：break / continue 找它
+// 活着的 defer x.deinit(…)：x 和那句 defer 的位置
+const ReleaseDefer = struct { local: *hir.Local, span: ast.Span };
+
 const Loop = struct {
     label: []const u8,
     w: *hir.While,
@@ -52,6 +55,7 @@ pub const Body = struct {
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     defer_depth: u32 = 0,
     live_defers: u32 = 0, // 现在的作用域里登记了、还没跑的 defer（return #tail 不能越过它们）
+    release_defers: List(ReleaseDefer) = .{}, // 现在的作用域里的 defer x.deinit(…)（return x 时 x 已经放掉了：S022）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
@@ -174,6 +178,23 @@ pub fn is_err(t: *const Type) bool {
 // ---------------------------------------------------------------- 函数体
 
 // 这个模块排着的函数体（签名都定了再查）
+// first 以后的诊断里和前面一样的（编号、位置、说法）去掉
+fn drop_repeats(w: *World, first: usize) void {
+    var kept = first;
+    for (first..w.diags.items.len) |i| {
+        const d = w.diags.items[i];
+        var dup = false;
+        for (w.diags.items[0..first]) |e| dup = dup or (e.code == d.code and e.span.unit == d.span.unit and e.span.begin == d.span.begin and e.message == d.message);
+        if (dup) {
+            if (d.severity == .error_) w.errors -= 1;
+            continue;
+        }
+        w.diags.items[kept] = d;
+        kept += 1;
+    }
+    w.diags.items = w.diags.items[0..kept];
+}
+
 pub fn check_bodies(c: *Checker) void {
     while (c.next_body < c.bodies.items.len) {
         const func = c.bodies.items[c.next_body];
@@ -221,6 +242,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         }
         c.w.note_since(first_diag, func.site, fmt.alloc_print(c.al(), $"in the instance '{func.display}' made here").!);
     }
+    if (func.version_of != null) drop_repeats(c.w, first_diag); // 多版本：同一段体查几遍报的一样的错只留一个
     func.todo = func.todo or b.todo or c.w.resolve_todos != resolve_todos; // 查的时候它要的实例没移植完的，已经记上了
     if (func.todo) spread_todo(func);
     func.has_errors = c.w.errors > errors;
@@ -294,8 +316,10 @@ pub fn block(b: *Body, n: *ast.Node, stmts: []*ast.Node) *hir.Block {
     const blk = new_block(b, n.span);
     b.push_scope();
     const defers = b.live_defers; // 块里的 defer 出了块就跑完了
+    const rdefers = b.release_defers.items.len;
     push_stmts(b, blk, stmts);
     b.live_defers = defers;
+    b.release_defers.items = b.release_defers.items[0..rdefers];
     b.pop_scope();
     return blk;
 }
@@ -305,8 +329,10 @@ pub fn branch(b: *Body, n: *ast.Node) *hir.Stmt {
     if (n.data == .block and n.data.block.label.len == 0) return st(b, n.span, .{ .block = block(b, n, n.data.block.stmts) });
     b.push_scope();
     const defers = b.live_defers;
+    const rdefers = b.release_defers.items.len;
     const s = stmt(b, n);
     b.live_defers = defers;
+    b.release_defers.items = b.release_defers.items[0..rdefers];
     b.pop_scope();
     return s orelse st(b, n.span, .{ .block = new_block(b, n.span) });
 }
@@ -322,18 +348,26 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
     switch (n.data) {
         .var_decl => |v| return local_var(b, n, v),
         .defer_stmt => |d| {
-            if (d.capture != null) {
-                mark_todo(b);
-                return null;
-            }
             const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else fn_body_ret(b.func.?); // inline fn 里的：看它自己的返回类型
             if (d.on_error and ret.data != .error_union and !is_err(ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
             b.defer_depth += 1;
             if (d.on_error) b.runtime_depth += 1; // errdefer 走不走运行时才知道
-            const body = branch(b, d.body);
+            var body: *hir.Stmt = undefined;
+            if (d.on_error and d.capture != null and ret.data == .error_union) { // errdefer |e|：e 是这次出的错
+                const cap = d.capture.?;
+                body = st(b, d.body.span, .{ .block = capture_body(b, d.body, cap, mk(b, ret.data.error_union.set, cap.span, .current_error)) });
+            } else {
+                body = branch(b, d.body);
+            }
             if (d.on_error) b.runtime_depth -= 1;
             b.defer_depth -= 1;
             b.live_defers += 1; // 这个块后面的 return 要先跑它
+            if (!d.on_error and d.body.data == .call) { // defer x.deinit(…)：return x 时报 S022
+                const cl = d.body.data.call;
+                if (cl.trailing == null and cl.callee.data == .field and cl.callee.data.field.name == "deinit" and cl.callee.data.field.base.data == .ident) {
+                    if (b.find_local(cl.callee.data.field.base.data.ident)) |l| b.release_defers.push(b.al(), .{ .local = l, .span = n.span }).!;
+                }
+            }
             return st(b, n.span, .{ .defer_ = .{ .body, .on_error = d.on_error } });
         },
         .assign => |a| return assign(b, n, a),
@@ -549,6 +583,17 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
     if (v.data == .builtin_call and v.data.builtin_call.name == "tail") return tail_return(b, n, v, v.data.builtin_call);
+    if (v.data == .ident and b.defer_depth == 0) { // defer x.deinit(); … return x;：调用方拿到的是放掉了的（Zig 的老毛病）
+        if (b.find_local(v.data.ident)) |l| {
+            for (b.release_defers.items) |rd| {
+                if (rd.local != l) continue;
+                const fix = if (ret.data == .error_union) "use 'errdefer' (it releases only when returning an error)" else "drop the 'defer' (the caller releases it)";
+                rep(b, "S022", v.span, $"'{l.name}' is released by the 'defer' above when this returns, so the caller gets a released value: {fix}");
+                b.x.c.note(b.at(rd.span), "released here");
+                break;
+            }
+        }
+    }
     return make_return(b, n.span, expr(b, v, ret));
 }
 

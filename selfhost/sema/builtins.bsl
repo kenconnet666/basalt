@@ -509,7 +509,7 @@ fn bad_order(b: *Body, name: []const u8, n: *ast.Node, why: []const u8) *hir.Exp
 }
 
 // 编译期就知道的字符串（字面量、常量、f.name、洞都知道的插值字符串）；不知道时报 S019
-fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
+pub fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
     if (n.data == .istring) return ct_istring(b, n.data.istring, what);
     const e = ct_value(b, check(b, n, null));
     if (e.data == .str) return e.data.str;
@@ -724,6 +724,16 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
     return null;
 }
 
+// 向量寄存器几位：函数的特性里有 avx512f 是 512，别的是 256（x86-64-v3）
+fn vector_bits(b: *Body) u32 {
+    const f = b.func orelse return 256;
+    return if (f.target_features.index_of("+avx512f") != null) 512 else 256;
+}
+
+pub fn cpu_feature_known(name: []const u8) bool {
+    return cpu_features[0..].contains(name);
+}
+
 // compiler-rt / libgcc 启动时填的 __cpu_model 认的特性名和 x86-64-v2 这些级别（LLVM 的 X86TargetParser.def，同 C++ 版）
 const cpu_features = [_][]const u8{
     "cmov", "mmx", "popcnt", "sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2", "sse4a", "fma4", "xop", "fma", "avx512f", "bmi",
@@ -870,7 +880,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         };
         return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(t.data.struct_, k) as i512 });
     }
-    if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（默认的 x86-64-v3（AVX2）256 位；多版本的函数各算各的是那一步）
+    if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（默认的 x86-64-v3（AVX2）256 位；多版本的函数按各自的特性）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
         if (is_err(t)) return error_expr(b, s);
@@ -884,10 +894,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             rep(b, "S002", s, $"#lanes takes an integer or float of 8, 16, 32 or 64 bits, found {tname(b, t)}");
             return error_expr(b, s);
         }
-        if (b.func) |f| {
-            if (f.decl.attrs.len != 0) return todo(b, s); // @target 的多版本：属性那一步
-        }
-        return mk(b, tt.untyped_int_t, s, .{ .int = 256 / bits });
+        return mk(b, tt.untyped_int_t, s, .{ .int = (vector_bits(b) / bits) as i512 });
     }
     if (name == "error_code") { // #error_code(e)：错误在全程序里的编号（u16）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
