@@ -267,10 +267,7 @@ fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             return st(b, n.span, .{ .while_ = w });
         },
         .if_expr => |i| {
-            if (i.capture != null or i.else_capture != null) {
-                b.todo = true;
-                return null;
-            }
+            if (i.capture != null or i.else_capture != null) return if_capture(b, n, i);
             const cond = expr(b, i.cond, b.tt().bool_t);
             if (cond.data == .bool_) { // 条件编译期就知道：只查走得到的那支（不查的那支在表达式那一步移植）
                 b.todo = true;
@@ -341,11 +338,35 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
 }
 
 fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
-    if (w.capture != null or w.attrs.len != 0) {
-        b.todo = true;
+    if (w.attrs.len != 0) {
+        b.todo = true; // 循环的属性：属性那一步
         return null;
     }
     const s = new_while(b);
+    if (w.capture) |cap| {
+        // while (opt) |v| body：每一轮先算一次 opt，没有值就停
+        b.loops.push(b.al(), .{ .label = w.label, .w = s, .is_block = false }).!;
+        const body = new_block(b, w.body.span);
+        var payload: ?*hir.Expr = null;
+        if (capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload)) |has| {
+            const no = mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = has } });
+            body.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = no, .then = st(b, n.span, .{ .break_ = .{ .target = s } }), .otherwise = null } })).!;
+        }
+        const inner = new_block(b, w.body.span);
+        b.push_scope();
+        bind_capture(b, cap, payload, inner);
+        if (w.cont) |c| s.cont = stmt(b, c);
+        if (w.body.data == .block and w.body.data.block.label.len == 0) {
+            push_stmts(b, inner, w.body.data.block.stmts);
+        } else if (stmt(b, w.body)) |x| {
+            inner.stmts.push(b.al(), x).!;
+        }
+        b.pop_scope();
+        body.stmts.push(b.al(), st(b, w.body.span, .{ .block = inner })).!;
+        s.body = st(b, w.body.span, .{ .block = body });
+        _ = b.loops.pop();
+        return st(b, n.span, .{ .while_ = s });
+    }
     var cond = expr(b, w.cond, b.tt().bool_t);
     if (cond.data == .bool_ and cond.data.bool_) {
         s.cond = null; // while (true)：一直转
@@ -620,8 +641,25 @@ fn has_break(s: *const hir.Stmt, target: *const hir.While) bool {
         },
         .if_ => |i| has_break(i.then, target) or (i.otherwise != null and has_break(i.otherwise.?, target)),
         .while_ => |w| has_break(w.body.?, target) or (w.cont != null and has_break(w.cont.?, target)),
+        // 表达式里的 break（i + (x orelse break)、f(y catch break)）：break 在某一支的语句块里，那一支可能套在别的表达式里
+        .expr => |e| has_break_in(e, target),
+        .var_ => |v| v.init != null and has_break_in(v.init.?, target),
+        .assign => |a| has_break_in(a.rhs, target),
         else => false,
     };
+}
+
+fn has_break_in(e: *hir.Expr, target: *const hir.While) bool {
+    if (e.data == .stmt_expr) {
+        for (e.data.stmt_expr.body.stmts.items) |s| {
+            if (has_break(s, target)) return true;
+        }
+    }
+    var found = false;
+    hir.each_child(e) |c| {
+        found = found or has_break_in(c, target);
+    }
+    return found;
 }
 
 // ---------------------------------------------------------------- 表达式
@@ -669,6 +707,15 @@ fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .field => |f| return field(b, n, f),
         .index => |ix| return index(b, n, ix),
         .enum_lit => |name| return enum_lit(b, n, name, expected),
+        .unwrap => |base| return unwrap(b, n, base),
+        .unwrap_error => |base| return unwrap_error(b, n, base),
+        .try_expr => |v| return try_expr(b, n, v),
+        .catch_expr => |c| return catch_expr(b, n, c, expected),
+        .error_lit => |name| return error_lit(b, n, name),
+        .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
+        .block => |blk| return block_value(b, n, blk),
+        .anon_init => |items| return anon_init(b, n, items, expected),
+        .typed_init => |ti| return typed_init(b, n, ti),
         .if_expr => |i| {
             if (i.capture != null or i.else_capture != null or i.otherwise == null) return todo(b, n.span);
             const cond = expr(b, i.cond, tt.bool_t);
@@ -896,6 +943,7 @@ fn shl_checked(x: i512, n: u9) ?i512 {
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     const tt = b.tt();
+    if (k == .kw_orelse) return orelse_expr(b, n, bin);
     if (k == .kw_and or k == .kw_or) {
         const x = expr(b, bin.lhs, tt.bool_t);
         if (x.data == .bool_) return todo(b, n.span); // 左边编译期就知道：右边不查（不查的那支在表达式那一步）
@@ -959,7 +1007,17 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const tt = b.tt();
     const eq_ne = c == .eq or c == .ne;
     const false_ = mk(b, tt.bool_t, n.span, .{ .bool_ = false });
-    if (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit or bin.lhs.data == .enum_lit or bin.rhs.data == .enum_lit) return todo(b, n.span);
+    if (eq_ne and (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit)) { // x == null 就是“没有值”
+        const other = if (bin.lhs.data == .null_lit) bin.rhs else bin.lhs;
+        const o = check(b, other, null);
+        if (o.ty.data != .optional) {
+            if (!is_err(o.ty)) rep(b, "S002", bin.op_span, $"only an optional can be compared with 'null', found {tname(b, o.ty)}");
+            return false_;
+        }
+        const has = mk(b, tt.bool_t, n.span, .{ .opt_has = o });
+        return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = has, .rhs = false_ } });
+    }
+    if (bin.lhs.data == .enum_lit or bin.rhs.data == .enum_lit) return todo(b, n.span);
     var x = check(b, bin.lhs, null);
     if (x.ty.named() != null or x.ty.data == .vector or x.ty.data == .optional) return todo(b, n.span);
     var y = check(b, bin.rhs, if (x.ty.is_untyped()) null else x.ty);
@@ -1237,6 +1295,417 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     return mk(b, elem, n.span, .{ .index = .{ .base, .index = i } });
 }
 
+// ---------------------------------------------------------------- 字面量：结构体、联合、数组（syntax.md 第 5、7、8 节）
+
+// .{ … }：要的类型定了它是什么；没有要的类型的（元组、编译器造的结构体）是那一步
+fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *hir.Expr {
+    const t = expected orelse return todo(b, n.span);
+    if (is_err(t)) return error_expr(b, n.span);
+    if (t.is_untyped()) return todo(b, n.span);
+    return init_value(b, n, t, items);
+}
+
+// T{ … } / [_]T{ … }
+fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
+    var t: *Type = undefined;
+    if (ti.ty.data == .array_type and ti.ty.data.array_type.len.data == .ident and ti.ty.data.array_type.len.data.ident == "_") {
+        const elem = resolve_type(b.x, ti.ty.data.array_type.elem); // [_]T{ … }：长度是元素的个数
+        t = if (is_err(elem)) elem else b.tt().array(elem, ti.items.len as u64);
+    } else {
+        t = resolve_type(b.x, ti.ty);
+    }
+    if (is_err(t)) return error_expr(b, n.span);
+    return init_value(b, n, t, ti.items);
+}
+
+fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr {
+    const tt = b.tt();
+    switch (t.data) {
+        .union_ => |ut| {
+            // Shape{ .circle = 2 }：一个变体和它的载荷
+            if (items.len != 1 or items[0].name.len == 0) {
+                rep(b, "S002", n.span, $"a union is initialized with one variant: '{ut.named.display}{{ .name = … }}'");
+                return error_expr(b, n.span);
+            }
+            const it = items[0];
+            const i = ut.variant_index(it.name) orelse {
+                rep(b, "S012", it.name_span, $"'{ut.named.display}' has no variant '{it.name}'");
+                return error_expr(b, n.span);
+            };
+            const pt = ut.variants.items[i].payload;
+            if (pt.data == .void_) {
+                rep(b, "S002", it.name_span, $"'.{it.name}' carries no value; write '.{it.name}'");
+                return error_expr(b, n.span);
+            }
+            const v = it.value orelse return todo(b, n.span);
+            return mk(b, t, n.span, .{ .union_init = .{ .variant = i as u32, .payload = expr(b, v, pt) } });
+        },
+        .optional => |elem| { // 期望 ?T / E!T：按 T 查再包上
+            if (elem.data == .pointer) return todo(b, n.span);
+            return coerce(b, init_value(b, n, elem, items), t);
+        },
+        .error_union => |eu| return coerce(b, init_value(b, n, eu.payload, items), t),
+        .struct_ => |si| {
+            if (si.structural() or si.backing != null or (t.named() != null and t.named().?.attrs.len != 0)) return todo(b, n.span); // 元组、packed struct、带属性的：那一步
+            return struct_init(b, n, t, si, items);
+        },
+        .array => |arr| {
+            var elems: List(*hir.Expr) = .{};
+            for (items) |it| {
+                if (it.name.len != 0 or it.spread) {
+                    rep(b, "S002", it.name_span, $"an array is initialized by position: '.{{ 1, 2, 3 }}'");
+                    return error_expr(b, n.span);
+                }
+                const v = it.value orelse return todo(b, n.span);
+                elems.push(b.al(), expr(b, v, arr.elem)).!;
+            }
+            if (elems.items.len != arr.len) {
+                rep(b, "S002", n.span, $"{tname(b, t)} needs {arr.len} elements, got {elems.items.len}");
+                return error_expr(b, n.span);
+            }
+            return mk(b, t, n.span, .{ .array_init = elems.to_owned_slice(b.al()).! });
+        },
+        .enum_, .vector => return todo(b, n.span), // 位标志、向量：那一步
+        else => {
+            _ = tt;
+            rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
+            return error_expr(b, n.span);
+        },
+    }
+}
+
+fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items: []ast.InitItem) *hir.Expr {
+    const nd = t.named().?;
+    const fields = mem.alloc(b.al(), ?*hir.Expr, si.fields.items.len).!;
+    for (fields) |*f| f.* = null;
+    for (items) |it0| {
+        var it = it0;
+        if (it.spread) return todo(b, n.span); // ..x：那一步
+        if (it.name.len == 0) {
+            // .{ .x }：字段同名的简写（语法上是枚举字面量的元组，按要的类型定）
+            const v = it.value orelse return todo(b, n.span);
+            if (v.data != .enum_lit) {
+                rep(b, "S002", v.span, $"'{nd.display}' is initialized by field name: '.{{ .x = … }}'");
+                return error_expr(b, n.span);
+            }
+            const name = v.data.enum_lit;
+            const span = ast.Span{ .begin = v.span.end - (name.len as u32), .end = v.span.end };
+            const id = mem.create(b.al(), ast.Node).!;
+            id.* = .{ .span, .data = .{ .ident = name } };
+            it = .{ .name, .name_span = span, .value = id };
+        }
+        const i = si.field_index(it.name) orelse {
+            rep(b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'");
+            continue;
+        };
+        if (fields[i] != null) {
+            rep(b, "S003", it.name_span, $"field '{it.name}' is initialized twice");
+            continue;
+        }
+        const v = it.value orelse return todo(b, n.span);
+        fields[i] = expr(b, v, si.fields.items[i].ty);
+    }
+    var out: List(*hir.Expr) = .{};
+    const decl_fields = nd.decl.?.data.container_type.fields;
+    for (fields, 0..) |f, i| {
+        if (f) |v| {
+            out.push(b.al(), v).!;
+            continue;
+        }
+        if (i < decl_fields.len and decl_fields[i].value != null) return todo(b, n.span); // 字段的默认值：那一步
+        rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
+        out.push(b.al(), error_expr(b, n.span)).!;
+    }
+    return mk(b, t, n.span, .{ .struct_init = out.to_owned_slice(b.al()).! });
+}
+
+// ---------------------------------------------------------------- 可选和错误（syntax.md 第 9、10 节）
+
+// 编译器自己加的局部变量（存一次的值）：不进作用域、不进调试信息
+fn hidden_local(b: *Body, name: []const u8, ty: *Type, span: ast.Span) *hir.Local {
+    const l = mem.create(b.al(), hir.Local).!;
+    l.* = .{ .name, .ty, .span = b.at(span), .hidden = true };
+    return l;
+}
+
+fn local_ref(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
+    return mk(b, l.ty, span, .{ .local = l });
+}
+
+// 先跑一段语句再取值
+fn stmt_expr(b: *Body, ty: *Type, span: ast.Span, body: *hir.Block, value: ?*hir.Expr) *hir.Expr {
+    return mk(b, ty, span, .{ .stmt_expr = .{ .body, .value } });
+}
+
+fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.Stmt {
+    return st(b, span, .{ .var_ = .{ .local = l, .init } });
+}
+
+// x.?：取可选的值，没有值就停（debug 档查）
+fn unwrap(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
+    const o = check(b, base, null);
+    if (o.ty.data != .optional) {
+        if (!is_err(o.ty)) rep(b, "S002", n.span, $"'.?' needs an optional, found {tname(b, o.ty)}");
+        return error_expr(b, n.span);
+    }
+    return mk(b, o.ty.data.optional, n.span, .{ .opt_value = .{ .opt = o } });
+}
+
+// x.!：取 E!T 的值，出错就停（所有档都查，先打错误返回追踪）
+fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
+    const a = check(b, base, null);
+    if (a.ty.data != .error_union) {
+        if (!is_err(a.ty)) rep(b, "S002", n.span, $"'.!' needs an error union, found {tname(b, a.ty)}");
+        return error_expr(b, n.span);
+    }
+    const eu = a.ty.data.error_union;
+    const tt = b.tt();
+    const tmp = hidden_local(b, "__res", a.ty, base.span);
+    const pre = new_block(b, n.span);
+    pre.stmts.push(b.al(), var_stmt(b, base.span, tmp, a)).!;
+    const code = mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, base.span) });
+    const name = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .error_name = code });
+    var args: List(*hir.Expr) = .{};
+    args.push(b.al(), name).!;
+    const stop = mk(b, tt.noreturn_t, n.span, .{ .intrinsic = .{ .op = .panic_error, .args = args.to_owned_slice(b.al()).! } });
+    const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, base.span) });
+    pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = st(b, n.span, .{ .expr = stop }), .otherwise = null } })).!;
+    if (eu.payload.data == .void_) return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
+    return stmt_expr(b, eu.payload, n.span, pre, mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, base.span) }));
+}
+
+fn body_ret(b: *Body) *Type {
+    return b.func.?.ty.?.data.function.ret;
+}
+
+// try x：x 出错时把错误交给调用方（函数要返回 !T），不出错时是 x 的值
+fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
+    if (value.data == .builtin_call and value.data.builtin_call.name == "fn_box") return todo(b, n.span);
+    const a = check(b, value, null);
+    if (a.ty.data != .error_union) {
+        if (!is_err(a.ty)) rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}");
+        return error_expr(b, n.span);
+    }
+    const eu = a.ty.data.error_union;
+    const tt = b.tt();
+    const ret = body_ret(b);
+    if (ret.data != .error_union and !is_err(ret)) rep(b, "S020", n.span, $"'try' passes the error on: the function must return an error union ('!T')");
+    if (b.defer_depth > 0) rep(b, "S013", n.span, $"'try' can't leave a defer block");
+    const tmp = hidden_local(b, "__res", a.ty, value.span);
+    const pre = new_block(b, n.span);
+    pre.stmts.push(b.al(), var_stmt(b, value.span, tmp, a)).!;
+    if (ret.data == .error_union) {
+        const fu = ret.data.error_union;
+        const code = coerce(b, mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, value.span) }), fu.set);
+        const up = new_block(b, n.span);
+        up.stmts.push(b.al(), st(b, n.span, .{ .err_trace = false })).!;
+        up.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_err = code }), .path = .err } })).!;
+        const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, value.span) });
+        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = st(b, n.span, .{ .block = up }), .otherwise = null } })).!;
+    }
+    const v = if (eu.payload.data == .void_) mk(b, tt.void_t, n.span, .undef) else mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, value.span) });
+    return stmt_expr(b, eu.payload, n.span, pre, v);
+}
+
+// x orelse y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T
+fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
+    if (payload.data != .slice or rhs.ty.data != .slice) return payload;
+    const ps = payload.data.slice;
+    const rs = rhs.ty.data.slice;
+    if (!ps.is_const and rs.is_const and rs.elem == ps.elem) return b.tt().slice_z(ps.elem, true, ps.zero_end and rs.zero_end);
+    return payload;
+}
+
+// e catch b / e catch |err| b
+fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
+    const tt = b.tt();
+    const a = check(b, c.lhs, null);
+    if (a.ty.data != .error_union) {
+        if (!is_err(a.ty)) rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}");
+        return error_expr(b, n.span);
+    }
+    const eu = a.ty.data.error_union;
+    const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
+    const pre = new_block(b, n.span);
+    pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a)).!;
+    const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, c.lhs.span) });
+    const code = mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, c.lhs.span) });
+    if (eu.payload.data == .void_) {
+        const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, code) }) else branch(b, c.rhs);
+        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = eb, .otherwise = null } })).!;
+        return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
+    }
+    b.push_scope();
+    const eb = new_block(b, c.rhs.span);
+    if (c.capture) |cap| bind_capture(b, cap, code, eb);
+    // x catch null、要的是 ?T 的地方：结果是 ?T
+    const want_opt = expected != null and expected.?.data == .optional and expected.?.data.optional == eu.payload;
+    const to_opt = eu.payload.data != .optional and (c.rhs.data == .null_lit or want_opt);
+    const bv = check(b, c.rhs, if (to_opt) tt.optional(eu.payload) else eu.payload);
+    const res_t = if (to_opt) tt.optional(eu.payload) else peer_slice(b, eu.payload, bv);
+    var r = coerce(b, bv, res_t);
+    b.pop_scope();
+    if (eb.stmts.items.len != 0) r = mk_at(b, r.ty, r.span, .{ .stmt_expr = .{ .body = eb, .value = r } });
+    const val = coerce(b, mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, c.lhs.span) }), res_t);
+    const res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = is_e, .then = r, .otherwise = val } });
+    return stmt_expr(b, res_t, n.span, pre, res);
+}
+
+// a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
+fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
+    const tt = b.tt();
+    const a = check(b, bin.lhs, null);
+    if (a.ty.data != .optional) {
+        if (!is_err(a.ty)) rep(b, "S002", bin.op_span, $"'orelse' needs an optional on the left, found {tname(b, a.ty)}");
+        return error_expr(b, n.span);
+    }
+    const ot = a.ty;
+    const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
+    const pre = new_block(b, n.span);
+    pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, a)).!;
+    var y = check(b, bin.rhs, ot.data.optional);
+    const has = mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) });
+    var res: *hir.Expr = undefined;
+    if (y.ty == ot) {
+        res = mk(b, ot, n.span, .{ .if_expr = .{ .cond = has, .then = local_ref(b, tmp, bin.lhs.span), .otherwise = y } });
+    } else {
+        const res_t = peer_slice(b, ot.data.optional, y);
+        y = coerce(b, y, res_t);
+        const v = coerce(b, mk(b, ot.data.optional, n.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, bin.lhs.span), .checked = false } }), res_t);
+        res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = has, .then = v, .otherwise = y } });
+    }
+    return stmt_expr(b, res.ty, n.span, pre, res);
+}
+
+// error.x
+fn error_lit(b: *Body, n: *ast.Node, name: []const u8) *hir.Expr {
+    if (!b.x.c.w.named_errors.put(b.al(), name).!) check_name(b.x.c, name, b.at(n.span), "error", false);
+    return mk(b, b.tt().error_literal(name), n.span, .{ .error_const = name });
+}
+
+// return / break / continue / unreachable 当表达式（x orelse return null、catch break）：值是 noreturn
+fn diverging(b: *Body, n: *ast.Node) *hir.Expr {
+    const tt = b.tt();
+    const blk = new_block(b, n.span);
+    if (stmt(b, n)) |s| blk.stmts.push(b.al(), s).!;
+    return stmt_expr(b, tt.noreturn_t, n.span, blk, mk(b, tt.noreturn_t, n.span, .undef));
+}
+
+// 不带标签的块当值：走不到末尾的（x catch { log(); return; }）是 noreturn；带标签的是表达式那一步
+fn block_value(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
+    if (blk.label.len != 0) return todo(b, n.span);
+    const body = block(b, n, blk.stmts);
+    const whole = hir.Stmt{ .span = b.at(n.span), .data = .{ .block = body } };
+    if (diverges(&whole)) return stmt_expr(b, b.tt().noreturn_t, n.span, body, mk(b, b.tt().noreturn_t, n.span, .undef));
+    rep(b, "S002", n.span, $"a block used as a value needs a label: 'blk: {{ …; break :blk x; }}' (or must leave with return / break / continue)");
+    return error_expr(b, n.span);
+}
+
+// ---------------------------------------------------------------- 捕获
+
+// if (opt) |v| / while (opt) |v| 的条件：可选算一次存进隐藏变量（|*v| 时要原来的位置）；返回“有值”，payload 是捕获拿到的东西
+fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
+    payload.* = null;
+    var o = o0;
+    const tt = b.tt();
+    if (o.ty.data != .optional) {
+        if (!is_err(o.ty)) rep(b, "S002", cond.span, $"a capture '|x|' needs an optional here, found {tname(b, o.ty)}");
+        return null;
+    }
+    const elem = o.ty.data.optional;
+    if (c.by_ref) {
+        if (elem.data == .pointer) {
+            rep(b, "S002", c.span, $"the value of {tname(b, o.ty)} is already a pointer: write '|x|'");
+            return null;
+        }
+        if (!is_place(o)) {
+            const tmp = hidden_local(b, "__optional", o.ty, cond.span);
+            pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o)).!;
+            o = local_ref(b, tmp, cond.span);
+        }
+        const v = mk(b, elem, c.span, .{ .opt_value = .{ .opt = o, .checked = false } });
+        payload.* = mk(b, tt.pointer(elem, !is_mutable(o), false, false), c.span, .{ .addr_of = v });
+        return mk(b, tt.bool_t, cond.span, .{ .opt_has = o });
+    }
+    const tmp = hidden_local(b, "__opt", o.ty, cond.span);
+    pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o)).!;
+    payload.* = mk(b, elem, c.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, cond.span), .checked = false } });
+    return mk(b, tt.bool_t, cond.span, .{ .opt_has = local_ref(b, tmp, cond.span) });
+}
+
+// if (x) |v| A else |e| B 的条件：x 是可选（|v| 是值），或者错误联合（|v| 是值、else |e| 是错误）；返回“走 then”的条件
+fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.Capture, pre: *hir.Block, payload: *?*hir.Expr, err: *?*hir.Expr) ?*hir.Expr {
+    payload.* = null;
+    err.* = null;
+    const tt = b.tt();
+    const o = check(b, cond, null);
+    if (o.ty.data == .error_union) {
+        const eu = o.ty.data.error_union;
+        if (else_c == null) rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
+        const tmp = hidden_local(b, "__res", o.ty, cond.span);
+        pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o)).!;
+        if (c) |cap| {
+            if (cap.by_ref) {
+                rep(b, "S002", cap.span, $"'|*x|' isn't supported on an error union; write '|x|'");
+            } else if (eu.payload.data != .void_) {
+                payload.* = mk(b, eu.payload, cap.span, .{ .err_value = local_ref(b, tmp, cond.span) });
+            } else if (!cap.destructure and cap.name != "_") {
+                rep(b, "S002", cap.span, $"{tname(b, o.ty)} carries no value to capture");
+            }
+        }
+        err.* = mk(b, eu.set, cond.span, .{ .err_code = local_ref(b, tmp, cond.span) });
+        const is_e = mk(b, tt.bool_t, cond.span, .{ .err_is_err = local_ref(b, tmp, cond.span) });
+        return mk(b, tt.bool_t, cond.span, .{ .unary = .{ .op = .not, .operand = is_e } });
+    }
+    if (else_c) |ec| {
+        if (!is_err(o.ty)) rep(b, "S002", ec.span, $"'else |e|' needs an error union, found {tname(b, o.ty)}");
+    }
+    const cap = c orelse return if (o.ty.data == .bool_) o else null;
+    return capture_subject(b, o, cond, cap, pre, payload);
+}
+
+// 捕获登记成当前作用域的局部变量（出错时照样登记，类型是出过错的）；拆开的是解构那一步
+fn bind_capture(b: *Body, c: *ast.Capture, payload: ?*hir.Expr, into: *hir.Block) void {
+    if (c.destructure) {
+        b.todo = true;
+        return;
+    }
+    if (c.name == "_") return;
+    const ok = payload != null and !is_err(payload.?.ty);
+    const l = declare_local(b, c.name, c.span, if (ok) payload.?.ty else b.tt().error_t, false);
+    if (ok) into.stmts.push(b.al(), var_stmt(b, c.span, l, payload)).!;
+}
+
+fn capture_body(b: *Body, body: *ast.Node, c: *ast.Capture, payload: ?*hir.Expr) *hir.Block {
+    const blk = new_block(b, body.span);
+    b.push_scope();
+    bind_capture(b, c, payload, blk);
+    if (body.data == .block and body.data.block.label.len == 0) {
+        push_stmts(b, blk, body.data.block.stmts);
+    } else if (stmt(b, body)) |s| {
+        blk.stmts.push(b.al(), s).!;
+    }
+    b.pop_scope();
+    return blk;
+}
+
+// if (x) |v| A else |e| B（语句）
+fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
+    const tt = b.tt();
+    const outer = new_block(b, n.span);
+    var payload: ?*hir.Expr = null;
+    var err: ?*hir.Expr = null;
+    const has = cond_capture(b, i.cond, i.capture, i.else_capture, outer, &payload, &err);
+    const then = if (i.capture) |cap| st(b, i.then.span, .{ .block = capture_body(b, i.then, cap, payload) }) else branch(b, i.then);
+    var otherwise: ?*hir.Stmt = null;
+    if (i.otherwise) |o| {
+        otherwise = if (i.else_capture) |ec| st(b, o.span, .{ .block = capture_body(b, o, ec, err) }) else branch(b, o);
+    }
+    const cond = has orelse mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } })).!;
+    return st(b, n.span, .{ .block = outer });
+}
+
 // ---------------------------------------------------------------- 落地和统一
 
 fn ptr_ok(from: types.PointerInfo, to: types.PointerInfo) bool {
@@ -1245,6 +1714,37 @@ fn ptr_ok(from: types.PointerInfo, to: types.PointerInfo) bool {
 
 fn slice_ok(from: types.SliceInfo, to: types.SliceInfo) bool {
     return from.elem == to.elem and (to.is_const or !from.is_const) and (from.zero_end or !to.zero_end);
+}
+
+// 只差 const（[]u8 → []const u8、*T → *const T）、表示一样：包在 ?、E! 里面也能直接转
+fn const_only(from: *Type, to: *Type) bool {
+    if (from.data == .slice and to.data == .slice) return slice_ok(from.data.slice, to.data.slice);
+    if (from.data == .pointer and to.data == .pointer) return ptr_ok(from.data.pointer, to.data.pointer);
+    return false;
+}
+
+// 错误集 → 装得下它的错误集
+fn error_set_to(b: *Body, e: *hir.Expr, to: *Type, ts: *types.ErrorSetInfo) *hir.Expr {
+    const fs = e.ty.data.error_set;
+    if (fs.subset_of(ts)) return cast_to(b, e, to, .error_set);
+    var missing: List(u8) = .{};
+    defer missing.deinit(b.al());
+    var n: u32 = 0;
+    if (fs.any) {
+        missing.append_slice(b.al(), "any error").!;
+        n = 1;
+    } else {
+        for (fs.names) |name| {
+            if (ts.has(name)) continue;
+            if (n != 0) missing.append_slice(b.al(), ", ").!;
+            missing.append_slice(b.al(), "error.").!;
+            missing.append_slice(b.al(), name).!;
+            n += 1;
+        }
+    }
+    const verb = if (n == 1) "is" else "are";
+    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"{missing.items} {verb} not in {tname(b, to)}").!);
+    return mk_at(b, b.tt().error_t, e.span, .undef);
 }
 
 // 不丢信息的整数加宽：同符号变宽；无符号到更宽的有符号
@@ -1294,14 +1794,33 @@ fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     switch (to.data) {
-        .error_set, .error_union => {
-            b.todo = true; // 错误：那一步
-            return mk_at(b, b.tt().error_t, e.span, .undef);
+        .error_set => |ts| {
+            if (from.data == .error_set) return error_set_to(b, e, to, ts);
+        },
+        .error_union => |tu| {
+            if (from.data == .error_union) {
+                // E1!T → E2!T：值一样（或只差一个 const）、错误装得下
+                const fu = from.data.error_union;
+                if (fu.payload == tu.payload or const_only(fu.payload, tu.payload)) {
+                    const c = coerce(b, mk_at(b, fu.set, e.span, .undef), tu.set); // 只为了照错误集的说法报
+                    if (is_err(c.ty)) return c;
+                    return cast_to(b, e, to, .error_set);
+                }
+                return mismatch(b, e, to);
+            }
+            if (from.data == .error_set) { // return error.x
+                const c = coerce(b, e, tu.set);
+                if (is_err(c.ty)) return c;
+                return mk_at(b, to, e.span, .{ .err_wrap_err = c });
+            }
+            const inner = coerce(b, e, tu.payload); // T → E!T
+            if (is_err(inner.ty)) return inner;
+            return mk_at(b, to, e.span, .{ .err_wrap_ok = inner });
         },
         .optional => |elem| {
-            if (from.data == .optional) {
-                b.todo = true;
-                return mk_at(b, b.tt().error_t, e.span, .undef);
+            if (from.data == .optional) { // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
+                if (const_only(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
+                return mismatch(b, e, to);
             }
             const inner = coerce(b, e, elem); // T → ?T：先落到 T 上再包
             if (is_err(inner.ty)) return inner;
@@ -1375,9 +1894,11 @@ fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         rep(b, "S002", op_span, $"this mixes {tname(b, ta)} and {tname(b, tb)} (a distinct type doesn't mix with others; convert one with 'as')");
         return false;
     }
-    if (ta.data == .error_set or tb.data == .error_set) {
-        b.todo = true;
-        return false;
+    if (ta.data == .error_set and tb.data == .error_set) { // e == error.x：小的落到大的上
+        const sa = ta.data.error_set;
+        const sb = tb.data.error_set;
+        if (sa.subset_of(sb) and !sb.subset_of(sa)) x.* = coerce(b, x.*, tb) else y.* = coerce(b, y.*, ta);
+        return !is_err(x.*.ty) and !is_err(y.*.ty);
     }
     if (ta.is_untyped() and tb.is_untyped()) { // 一个整数一个小数：整数变小数
         if (ta.data == .untyped_int) {

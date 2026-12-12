@@ -241,6 +241,86 @@ pub const ExprData = union(enum) {
     stmt_expr: StmtExpr,
 };
 
+// e 的每个直接子表达式（不进 stmt_expr 的语句块，那里另看）：hir.each_child(e) |c| { … }
+pub inline fn each_child(e: *Expr, f: Fn(*Expr) void) void {
+    switch (e.data) {
+        .field => |x| f(x.base),
+        .index => |x| {
+            f(x.base);
+            f(x.index);
+        },
+        .slice => |x| {
+            f(x.base);
+            f(x.lo);
+            if (x.hi) |h| f(h);
+        },
+        .len, .deref, .addr_of, .tag_of, .opt_wrap, .opt_has, .err_wrap_err, .err_is_err, .err_code, .err_value, .const_slice, .enum_name, .error_name => |x| f(x),
+        .call => |x| {
+            for (x.args) |a| f(a);
+        },
+        .binary => |x| {
+            f(x.lhs);
+            f(x.rhs);
+        },
+        .compare => |x| {
+            f(x.lhs);
+            f(x.rhs);
+        },
+        .logical => |x| {
+            f(x.lhs);
+            f(x.rhs);
+        },
+        .unary => |x| f(x.operand),
+        .cast => |x| f(x.value),
+        .struct_init, .array_init => |xs| {
+            for (xs) |a| f(a);
+        },
+        .if_expr => |x| {
+            f(x.cond);
+            f(x.then);
+            f(x.otherwise);
+        },
+        .payload => |x| f(x.base),
+        .union_init => |x| {
+            if (x.payload) |p| f(p);
+        },
+        .opt_value => |x| f(x.opt),
+        .err_wrap_ok => |x| {
+            if (x) |v| f(v);
+        },
+        .expect => |x| {
+            f(x.ok);
+            if (x.lhs) |v| f(v);
+            if (x.rhs) |v| f(v);
+        },
+        .make_iface => |x| f(x.ptr),
+        .iface_call => |x| {
+            f(x.iface);
+            for (x.args) |a| f(a);
+        },
+        .make_closure => |x| {
+            if (x.ctx) |c| f(c);
+        },
+        .make_type => |x| f(x.list),
+        .intrinsic => |x| {
+            for (x.args) |a| f(a);
+        },
+        .await_ => |x| f(x.task),
+        .call_value => |x| {
+            f(x.callee);
+            for (x.args) |a| f(a);
+        },
+        .hash => |x| {
+            f(x.a);
+            if (x.b) |v| f(v);
+        },
+        .stmt_expr => |x| {
+            if (x.value) |v| f(v);
+        },
+        .int, .float, .bool_, .str, .undef, .local, .global, .opt_none, .error_const, .current_error, .size_of, .type_value, .fn_ref => {},
+    }
+}
+
 // ---------------------------------------------------------------- 语句
 
 pub const Block = struct {
