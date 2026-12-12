@@ -1,19 +1,70 @@
 # basalt
 
-一门贴近 C 的编程语言：编译器（C++）直接生成 LLVM IR，常驻进程里带着 clang / LLVM 管编译、测试、热重载、LSP；调试器里直接看 `.bsl` 源码。
-行为显式（看代码能猜出等价的 C）、编译快、直接调 C、导出给 C（C++ 经 C 接口，C / C++ 库经钩子共用我们的内存、线程池、锁）；有泛型、接口、运算符重载、错误值、`defer` / `errdefer`、
-查询写法（LINQ）、尾随块和 lambda 写 DSL、编译期求值和类型函数、无栈协程（LLVM 的协程 pass）、`#Vector` / `#Matrix`，热重载按函数打补丁。
+basalt 是一门贴近 LLVM IR 的现代高性能编程语言。每个写法对着一段确定的 IR，看代码就能知道机器会做什么，性能和手写的底层代码同级；
+同时写起来简洁，泛型、接口、编译期求值、协程、SIMD 都是语言本身的一部分，一个常驻进程包办编译、测试、格式化和编辑器支持。
 
-- 写法和等价的 C：[docs/syntax.md](docs/syntax.md)
+```zig
+import std.core.io;
+import std.core.co;
+
+const Shape = union(enum) {
+    circle: f32,
+    rect: struct { w: f32, h: f32 },
+
+    pub fn area(self: Shape) f32 => switch (self) {
+        .circle => |r| 3.14159 * r * r,
+        .rect => |r| r.w * r.h,
+    };
+};
+
+// 生成器：调用不跑体，for 一个个取
+async fn squares(n: u32) co.Gen(u32) {
+    for (0..n) |i| yield (i * i) as u32;
+}
+
+pub fn main() void {
+    const shapes = [_]Shape{ .{ .circle = 1.0 }, .{ .rect = .{ .w = 2, .h = 3 } } };
+    var total: f32 = 0;
+    for (shapes) |s| total += s.area();
+    io.println($"total area {total}");
+    var sum: u32 = 0;
+    for (squares(5)) |x| sum += x;
+    io.println($"sum of squares {sum}");
+}
+```
+
+## 特色
+
+- **贴近 IR、行为显式**：没有会丢信息的隐式转换，没有隐藏的分配和异常；整数溢出 debug 档就停在那一行、release 档当成不会发生。
+- **性能**：直接生成 LLVM IR，默认目标 x86-64-v3（AVX2）。`#Vector` / `#Matrix` 上的运算符原样就是 SIMD 运算；`@target` 多版本按这台机器的 CPU 特性自动挑；
+  `@layout(.std430)` 的结构体和 GPU 缓冲的布局一致；无栈协程走 LLVM 的协程优化（子任务的帧能放进调用方的帧，不用分配）。
+- **错误处理**：错误值 `E!T`、`try` / `catch`、`defer` / `errdefer`，debug 档带错误返回追踪。
+- **编译期**：编译期求值、类型函数、`#Struct` 这类反射、泛型和 `where` 约束。
+- **接口**：同一个接口既能静态分派也能当接口值动态分派；`@derive(.eq, .hash, .format)`、运算符重载。
+- **写 DSL**：尾随块、lambda、查询写法，界面、事务、测试表格写起来像专门的语言。
+- **协程**：生成器、任务、异步序列，`await` 是对称转移；同一份代码能跑在事件版的 IO（IOCP / io_uring）和阻塞版上。
+- **无缝调 C**：直接 import C 头文件，`export fn` 给 C 调；C / C++ 库经钩子和 basalt 共用内存、线程池、锁。
+- **编译期能查的不留到运行时**：局部变量的地址逃出函数、资源漏放或者按值复制出来放两次，这类在编译期报（[docs/safety.md](docs/safety.md)）。
+- **工具**：一个常驻进程管编译、测试、格式化、lint 和 LSP；并行编译；按函数热重载；内建测试（表测试、模糊测试、基准）；
+  调试器里直接看 `.bsl`（Windows 的 CodeView、Linux 的 DWARF）；VS Code、JetBrains 插件。只装 basalt 的工具链就能编，不用另装 C 编译器。
+
+## 和别的语言比
+
+- **比 Zig**：有接口（静态、动态分派都行）、运算符重载、async / await 协程、查询写法；局部地址逃逸、资源漏放在编译期就报；常驻进程带 LSP 和按函数的热重载。
+- **比 Rust**：不用借用检查器、写法和 C 一样直接，编译快；和 C 互通不用写绑定层，直接 import 头文件；编译期求值就是普通的代码。
+- **比 C#**：没有 GC 和运行时，值类型、内存布局、SIMD 都由写的人定，性能和 C 同级；协程、查询写法、接口照样有。
+- **比 C3**：多了接口、协程、编译期的安全检查、`@target` 多版本和 GPU 布局，工具链里带着测试运行器、LSP、热重载。
+
+平台：Windows x64、Linux x86_64；别的系统和 CPU 架构在做，放在 GitHub 的 CI 上验证。
+
+## 文档
+
+- 写法：[docs/syntax.md](docs/syntax.md)
 - 语言怎么贴着 LLVM 做：[docs/llvm.md](docs/llvm.md)
-- 常驻进程和进程内的 clang / LLVM：[docs/daemon.md](docs/daemon.md)
 - 模块、包、测试、构建：[docs/build.md](docs/build.md)
-- 标准库和底层的 C 库：[docs/std.md](docs/std.md)
-- 编译器工程（目录、构建、测试）：[docs/compiler.md](docs/compiler.md)
-- 进度：[docs/plan.md](docs/plan.md)
-- 项目约定：[AGENTS.md](AGENTS.md)
-
-前身：生成 C 的版本存档在 `C:\code\basalt-c`（标签 `c-final`、`pre-reinit`），第一版实现（直接接 LLVM）在 `C:\code\basalt-llvm`（标签 `llvm-final`），
-C++ 版的引擎和编辑器在 `C:\code\basalt-cpp`（标签 `cpp-final`）。
+- 标准库：[docs/std.md](docs/std.md)
+- 编译期的安全检查：[docs/safety.md](docs/safety.md)
+- 常驻进程（编译、测试、LSP 一个进程）：[docs/daemon.md](docs/daemon.md)
+- 参与开发（目录、构建、测试）：[docs/compiler.md](docs/compiler.md)、进度 [docs/plan.md](docs/plan.md)、约定 [AGENTS.md](AGENTS.md)
 
 许可：Apache-2.0。
