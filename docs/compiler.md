@@ -28,6 +28,7 @@ compiler/      编译器（C++）
   build/       驱动（driver：顺着 import 读模块、一个模块一个目标文件并行生成、按内容缓存、链接）、包和依赖（package）、热重载（hot）、
                改写源码（fmt：basalt fmt / fix）、报错编号的说明（explain）、用例语料的运行器（cases）
   daemon/      常驻的那一组（daemon.md）：语言服务器（lsp）、给 AI 代理的 MCP（mcp），共用的分析和查询（queries）、消息和位置（protocol）
+  capi/        共享库 basalt.dll / libbasalt.so：C 接口（capi，头文件 include/basalt.h）
   test.h / test.cpp  单元测试的登记和运行（basalt test-self）
   main.cpp     命令行（basalt 不带参数时打出全部子命令）
 include/       编译器的 C 接口 basalt.h（共享库 basalt.dll / libbasalt.so 的头文件，第十三批“自举”的 ①）
@@ -81,7 +82,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - IDE（CLion、clangd）用 `win-ide` 预设：继承 `win-debug`，构建目录是 `build/win-ide`、带 `compile_commands.json`，和命令行 / CI 的 `build/win-debug` 分开，
   IDE 重新配置 CMake（它带自己的 CMake）时不会撞上正在跑的构建（自己定的）。CLion 里只启用这个配置文件，调试配置文件用 LLDB。
 - 编译器的代码编一次（CMake 的 OBJECT 库 `basalt_obj`，除了 `main.cpp` 全在里面），可执行文件 `basalt` 和 C 接口的共享库 `basalt_lib`
-  （`basalt.dll` / `libbasalt.so`，头文件是仓库根目录的 `include/basalt.h`，实现在 `compiler/daemon/capi.cpp`）都链它（第十三批“自举”的 ①）。
+  （`basalt.dll` / `libbasalt.so`，头文件是仓库根目录的 `include/basalt.h`，实现在 `compiler/capi/capi.cpp`）都链它（第十三批“自举”的 ①）。
   库只露出 `basalt.h` 里标了 `BASALT_API` 的函数（编译选项 `-fvisibility=hidden`；Linux 上静态链进去的 LLVM 用 `--exclude-libs,ALL` 藏起来）；
   单元测试在可执行文件里直接调这些函数，另一条把旁边的库载进来调一下（Linux 上顺带查出缺的符号）。
   basalt 跑编出来的程序（run / test / test-cases）以前，库在可执行文件旁边就设环境变量 `BASALT_LIB` 指向它（自己定的：selfhost 和它的测试按它找库，
