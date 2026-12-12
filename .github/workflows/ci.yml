@@ -2,7 +2,8 @@
 # 一个平台一个 job：每个 job 一台 GitHub 的机器，几个平台并行跑（用户同一天要的）。现在是当前的两个平台：x86_64 Linux（同本地的
 # `bash build.sh debug --test`）、x86_64 Windows（同 `.\build.ps1 -Test`）。自举版的后端加了别的三元组以后在这里各加一个 job：
 # Linux arm64（ubuntu-24.04-arm）、Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）；公开仓库不收钱。
-# C++ 版不加别的目标（用户同一天定）。
+# C++ 版不加别的目标（用户同一天定）。在那之前 portability 这个 job 在这几台机器上用它们自带的 clang 编运行时，看还有哪些
+# 只认 x86-64 的地方（不挡 CI：continue-on-error，结果在 job 的日志里）。
 name: ci
 
 on:
@@ -63,3 +64,30 @@ jobs:
       - name: 构建、测试
         shell: pwsh
         run: .\build.ps1 -Test
+
+  # 别的平台的探路：运行时（C）在那台机器上本地编得过没有。还没移植前会失败，不算整个 CI 失败
+  portability:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: macos-15, name: macos-arm64 }
+          - { os: windows-11-arm, name: windows-arm64 }
+    name: portability (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: 编运行时
+        shell: bash
+        run: |
+          clang --version
+          mkdir -p out
+          status=0
+          clang -std=gnu23 -O2 -g -c runtime/basalt_rt.c -Iruntime -Iruntime/third_party/libbacktrace -o out/basalt_rt.o || status=1
+          for n in atomic backtrace dwarf elf fileline mmap mmapio posix print simple sort state; do
+            clang -std=gnu23 -O2 -w -c runtime/third_party/libbacktrace/$n.c -Iruntime -Iruntime/third_party/libbacktrace -o out/bt_$n.o || { echo "libbacktrace/$n.c: failed"; status=1; }
+          done
+          exit $status
