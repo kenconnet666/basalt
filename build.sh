@@ -18,6 +18,8 @@ llvm=$(bash tools/toolchain.sh --print)
 preset=linux-$config
 cmake --preset "$preset" >/dev/null
 cmake --build --preset "$preset"
+# basalt 写的语言服务器 / MCP（selfhost/）放在编译器和库旁边：插件选了 selfhost 时起它；按内容缓存，没改时很快
+"./build/$preset/basalt" build selfhost/main.bsl --release -o "build/$preset/basalt-selfhost"
 if [ "$test" = 1 ]; then
     failed=0
     "./build/$preset/basalt" test-self "$filter" || failed=1

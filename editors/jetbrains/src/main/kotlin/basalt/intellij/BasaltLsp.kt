@@ -56,11 +56,11 @@ class BasaltLspIntegrationProvider : LspIntegrationProvider {
         LspClientWidgetItem(lspClient, currentFile, BasaltIcons.FILE, BasaltConfigurable::class.java)
 
     companion object {
-        /** 起服务时用的 basalt（路径和修改时间）：再打开 .bsl 时变了就重启 */
+        /** 起服务时用的服务器（路径和修改时间；选的是哪个也在路径里）：再打开 .bsl 时变了就重启 */
         private val STARTED_WITH = Key.create<String>("basalt.lsp.executable")
 
         private fun stamp(project: Project): String? =
-            BasaltSettings.getInstance().resolveExecutable(project)?.let { "$it@${runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0)}" }
+            BasaltSettings.getInstance().resolveServer(project)?.let { "$it@${runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0)}" }
 
         fun restartIfRebuilt(project: Project) {
             val now = stamp(project) ?: return
@@ -89,8 +89,11 @@ class BasaltLspClientDescriptor(project: Project) : ProjectWideLspClientDescript
     override fun getLanguageId(file: VirtualFile): String = "basalt"
 
     override fun createCommandLine(): GeneralCommandLine {
-        val exe = BasaltSettings.getInstance().resolveExecutable(project)
+        val settings = BasaltSettings.getInstance()
+        val basalt = settings.resolveExecutable(project)
             ?: throw ExecutionException("basalt executable not found: set it in Settings | Languages & Frameworks | basalt, or put basalt on PATH")
+        val exe = settings.resolveServer(project)
+            ?: throw ExecutionException("basalt-selfhost not found next to $basalt: build it (build.ps1 / build.sh), or turn off \"Use the language server written in basalt\"")
         return GeneralCommandLine(exe.toString(), "lsp")
             .withCharset(StandardCharsets.UTF_8)
             .withWorkingDirectory(project.basePath?.let { Path.of(it) })

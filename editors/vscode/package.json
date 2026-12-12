@@ -133,6 +133,20 @@
           "default": "",
           "markdownDescription": "Path to the `basalt` executable. Empty: the workspace's `build/<preset>/` output (the compiler repository; the newest of the release and debug presets), then `PATH`."
         },
+        "basalt.languageServer": {
+          "scope": "machine-overridable",
+          "type": "string",
+          "enum": [
+            "builtin",
+            "selfhost"
+          ],
+          "enumDescriptions": [
+            "The compiler's own language server (`basalt lsp`, written in C++).",
+            "The language server written in basalt (`basalt-selfhost lsp`, next to the `basalt` executable; same features)."
+          ],
+          "default": "builtin",
+          "description": "Which language server to start."
+        },
         "basalt.release": {
           "scope": "resource",
           "type": "boolean",

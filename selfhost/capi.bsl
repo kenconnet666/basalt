@@ -1,6 +1,7 @@
 //*
 编译器的 C 接口（include/basalt.h）的绑定：运行时载进 basalt.dll / libbasalt.so，按名字取出函数，包成 basalt 的样子。
-找库：环境变量 BASALT_LIB 给的路径（basalt run / test 跑程序时会设），没有时按系统的规矩找 basalt.dll / libbasalt.so；
+找库：环境变量 BASALT_LIB 给的路径（basalt run / test 跑程序时会设），再这个程序旁边的（构建目录、工具链里 basalt-selfhost
+和库放在一起；Linux 的 dlopen 不找程序自己的目录），最后按系统的规矩找 basalt.dll / libbasalt.so；
 C 接口没有的（构建、跑、测试……）起库旁边的 basalt 可执行文件（Compiler.exe；按系统规矩找到的库就是 PATH 上的 basalt）。
 返回的 C 字符串（LSP 的 JSON）拷一份到调用方给的分配器、交回给 bs_free；路径拷成以 0 结尾的交给 C。
 
@@ -58,13 +59,22 @@ pub const Compiler = struct {
 
     // 载进库、取出全部函数（缺一个就是 missing_symbol）
     pub fn load(a: mem.Allocator) Error!Compiler {
-        const from_env = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
-        defer if (from_env) |p| mem.free(a, p);
         const default_name: []const u8 = if (builtin.os == .windows) "basalt.dll" else "libbasalt.so";
-        var lib = c.Library.open(from_env orelse default_name) catch |e| return if (e == error.invalid_path) error.invalid_path else error.not_found;
-        errdefer lib.deinit();
         const exe_name: []const u8 = if (builtin.os == .windows) "basalt.exe" else "basalt";
-        const exe = (if (from_env) |p| sibling(a, p, exe_name) else mem.dupe(a, u8, "basalt")) catch return error.out_of_memory;
+        // 先 BASALT_LIB，再这个程序旁边的（构建目录、工具链里 basalt-selfhost 和库放在一起；Linux 的 dlopen 不找程序的目录），最后按名字找
+        var path = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
+        defer if (path) |p| mem.free(a, p);
+        if (path == null) {
+            const self = process.exe_path(a) catch return error.out_of_memory;
+            defer if (self) |p| mem.free(a, p);
+            if (self) |p| path = sibling(a, p, default_name) catch return error.out_of_memory;
+        }
+        var lib = c.Library.open(path orelse default_name) catch lib: {
+            if (path == null) return error.not_found;
+            break :lib c.Library.open(default_name) catch |e| return if (e == error.invalid_path) error.invalid_path else error.not_found;
+        };
+        errdefer lib.deinit();
+        const exe = (if (path) |p| sibling(a, p, exe_name) else mem.dupe(a, u8, exe_name)) catch return error.out_of_memory;
         errdefer mem.free(a, exe);
         return .{
             .a = a,

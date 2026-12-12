@@ -24,7 +24,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Basalt
     vscode.commands.registerCommand('basalt.restartServer', () => c.restart()),
     vscode.commands.registerCommand('basalt.showOutput', () => output.show()),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('basalt.path')) void c.restart();
+      if (e.affectsConfiguration('basalt.path') || e.affectsConfiguration('basalt.languageServer')) void c.restart();
     }),
     // 受限模式（没信任的文件夹）不跑可执行文件；用户信任以后再启动语言服务
     vscode.workspace.onDidGrantWorkspaceTrust(() => void c.start()),

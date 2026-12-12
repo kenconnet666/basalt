@@ -738,6 +738,25 @@ pub fn cwd(a: mem.Allocator) mem.Error![]u8 {
     }
 }
 
+// 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
+// Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
+pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
+    if (builtin.os == .windows) {
+        var w: [32768]u16 = undefined;
+        const n = GetModuleFileNameW(null, &w, w.len as u32);
+        if (n == 0 or n >= w.len) return null;
+        const len = WideCharToMultiByte(65001, 0, &w, n as i32, null, 0, null, null);
+        const out = try mem.alloc(a, u8, len as usize);
+        _ = WideCharToMultiByte(65001, 0, &w, n as i32, out.ptr, len, null, null);
+        return out;
+    } else {
+        var buf: [4096]u8 = undefined;
+        const n = readlink("/proc/self/exe", &buf, buf.len);
+        if (n <= 0 or (n as usize) >= buf.len) return null;
+        return try mem.dupe(a, u8, buf[0..n as usize]);
+    }
+}
+
 // 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；还没跑的 defer 不跑，同 Zig 的 process.exit）
 // main 只能是 void / !void：要别的退出码就收尾以后调它
 pub fn exit(code: u8) noreturn {
@@ -779,5 +798,7 @@ extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, ds
 extern fn getenv(name: [*]const u8) ?[*]const u8;
 extern fn GetCommandLineW() [*]const u16;
 extern fn GetCurrentDirectoryW(size: u32, buf: [*]u16) u32;
+extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
 extern fn getcwd(buf: [*]u8, size: usize) ?[*]const u8;
+extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 extern fn bs_rt_args(argc: *i32) [*][*]const u8;

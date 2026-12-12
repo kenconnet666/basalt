@@ -4,7 +4,7 @@
 // #output: ok   阻塞版
 // #output: ok   事件版
 // #output: ok   找不到的程序
-// #output: ok   环境变量
+// #output: ok   环境变量、程序自己的路径
 // #output: 4 passed, 0 failed
 import builtin;
 import std.core.io;
@@ -112,11 +112,19 @@ test "找不到的程序" {
     try #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} }));
 }
 
-test "环境变量" {
+test "环境变量、程序自己的路径" {
     const a = testing.allocator();
     const path = (try io.process.env_var(a, "PATH")) orelse return error.no_path;
     defer mem.free(a, path);
     try #expect(path.len > 0);
     try #expect(try io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") == null);
     try #expect(try io.process.env_var(a, "") == null);
+    // 这个程序自己的全路径（找放在旁边的库、配置用）
+    const self = (try io.process.exe_path(a)) orelse return error.no_exe_path;
+    defer mem.free(a, self);
+    const sep = mem.index_of(self, '/') != null or mem.index_of(self, '\\') != null;
+    try #expect(self.len > 0 and sep);
+    var blk = io.blocking();
+    const st = try blk.stat(self);
+    try #expect(st.size > 0);
 }

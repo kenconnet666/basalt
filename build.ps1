@@ -1,5 +1,5 @@
 # 构建 basalt 编译器、跑测试（docs/compiler.md 第 3 节）：
-#   .\build.ps1                  debug 构建（build\win-debug\basalt.exe）
+#   .\build.ps1                  debug 构建（build\win-debug\basalt.exe；旁边是 basalt 写的语言服务器 / MCP：basalt-selfhost.exe）
 #   .\build.ps1 release          优化构建
 #   .\build.ps1 -Test            构建后跑单元测试、用例、调试信息测试（-Filter 子串：只跑名字 / 路径里有它的单元测试和用例）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
@@ -26,9 +26,12 @@ cmake --preset $Preset | Out-Null
 if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }
+$Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
+# basalt 写的语言服务器 / MCP（selfhost/，第十三批“自举”的 ②）放在编译器和库旁边：插件选了 selfhost 时起它；按内容缓存，没改时很快
+& $Exe build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o (Join-Path $PSScriptRoot "build\$Preset\basalt-selfhost.exe")
+if ($LASTEXITCODE) { throw "构建 basalt-selfhost 失败" }
 
 if ($Test) {
-    $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
     $Failed = 0
     & $Exe test-self $Filter
     if ($LASTEXITCODE) { $Failed = 1 }

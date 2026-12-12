@@ -1,5 +1,7 @@
 // basalt 的位置、basalt env，和 basalt lsp 的客户端：启动 / 重启 / 停止，语言状态项显示服务状态（结构照 vscode-clangd）。
 // 受限模式（没信任的文件夹）不跑可执行文件，信任以后再启动。
+// 语言服务器有两个（basalt.languageServer）：builtin 是编译器自己的 basalt lsp（C++），selfhost 是 basalt 写的那个
+// （basalt-selfhost lsp，放在 basalt 旁边；第十三批“自举”的 ②，功能和 C++ 版对照过一样）。
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -66,6 +68,14 @@ export async function basaltEnv(exe: string): Promise<BasaltEnv> {
   return env;
 }
 
+/** 起哪个语言服务器：builtin 是 basalt 自己（basalt lsp），selfhost 是它旁边的 basalt-selfhost；没有那个文件时是 undefined */
+export function serverExecutable(basalt: string): string | undefined {
+  const which = vscode.workspace.getConfiguration('basalt').get<string>('languageServer', 'builtin');
+  if (which !== 'selfhost') return basalt;
+  const selfhost = path.join(path.dirname(basalt), process.platform === 'win32' ? 'basalt-selfhost.exe' : 'basalt-selfhost');
+  return isFile(selfhost) ? selfhost : undefined;
+}
+
 export class BasaltClient implements vscode.Disposable {
   private client: LanguageClient | undefined;
   private readonly status = vscode.languages.createLanguageStatusItem('basalt.server', SELECTOR);
@@ -95,16 +105,24 @@ export class BasaltClient implements vscode.Disposable {
       this.output.error('basalt executable not found: set basalt.path or put basalt on PATH');
       return;
     }
-    const serverOptions: ServerOptions = { command: exe, args: ['lsp'], options: { cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath } };
+    const server = serverExecutable(exe);
+    if (!server) {
+      this.status.text = 'basalt: selfhost not found';
+      this.status.severity = vscode.LanguageStatusSeverity.Error;
+      this.status.command = { title: 'Settings', command: 'workbench.action.openSettings', arguments: ['basalt.languageServer'] };
+      this.output.error(`basalt-selfhost not found next to ${exe}: build it (build.ps1 / build.sh) or set basalt.languageServer to builtin`);
+      return;
+    }
+    const serverOptions: ServerOptions = { command: server, args: ['lsp'], options: { cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath } };
     const clientOptions: LanguageClientOptions = { documentSelector: SELECTOR, outputChannel: this.output, revealOutputChannelOn: RevealOutputChannelOn.Never };
     const c = new LanguageClient('basalt', 'basalt language server', serverOptions, clientOptions);
-    c.onDidChangeState((e) => this.updateStatus(e.newState, exe));
+    c.onDidChangeState((e) => this.updateStatus(e.newState, server));
     this.client = c;
     try {
       await c.start();
     } catch (err) {
-      this.output.error(`failed to start ${exe} lsp: ${err}`);
-      this.updateStatus(State.Stopped, exe);
+      this.output.error(`failed to start ${server} lsp: ${err}`);
+      this.updateStatus(State.Stopped, server);
     }
   }
 
