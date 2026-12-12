@@ -86,6 +86,23 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     defer other.deinit(a);
     try #expect(trim(other.stdout) == "named");
 
+    // set_env：子进程继承；try_wait 不等（跑完以前是 null）
+    try io.process.set_env("BASALT_PROCESS_CASE", "from parent");
+    defer io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
+    var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
+    var got_env = try io.process.run(fs, a, .{ .argv = &echo });
+    defer got_env.deinit(a);
+    try #expect(trim(got_env.stdout) == "from parent");
+    var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
+    var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
+    try #expect(napping.try_wait() == null);
+    var waited: ?u32 = null;
+    while (waited == null) {
+        try fs.sleep(.from_ms(20));
+        waited = napping.try_wait();
+    }
+    try #expect(waited.? == 0);
+
     // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
     var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
     var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });

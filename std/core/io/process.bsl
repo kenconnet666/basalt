@@ -64,6 +64,20 @@ pub const Child = struct {
         return pending(io, u32, .{ .process_wait = self });
     }
 
+    // 不等：结束了给退出码（句柄收掉了，之后不再 wait），还在跑是 null（同 Rust 的 try_wait）；stdin 的管道照旧归调用方
+    pub fn try_wait(self: *Child) ?u32 {
+        if (builtin.os == .windows) {
+            if (WaitForSingleObject(#ptr_from_int(*anyopaque, self.handle as usize), 0) != 0) return null;
+            return finish_windows(self);
+        } else {
+            var status: i32 = 0;
+            const r = waitpid(self.handle as i32, &status, 1); // WNOHANG
+            if (r == 0) return null;
+            if (r < 0) return 255; // 已经被收掉了之类
+            return exit_code(status);
+        }
+    }
+
     // 结束它和它起的进程（不等：之后还要 wait 收尾）
     pub fn kill(self: *Child, io: Io) void {
         io.process_kill(self);
@@ -808,6 +822,40 @@ pub fn env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     }
 }
 
+// 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
+pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
+    const a = mem.gpa();
+    if (builtin.os == .windows) {
+        var wname: List(u16) = .{};
+        defer wname.deinit(a);
+        try append_wide(a, name, &wname, true);
+        var wval: List(u16) = .{};
+        defer wval.deinit(a);
+        if (value) |v| try append_wide(a, v, &wval, true);
+        _ = SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null);
+    } else {
+        const zname = try c_string(a, name);
+        defer mem.free(a, zname);
+        if (value) |v| {
+            const zval = try c_string(a, v);
+            defer mem.free(a, zval);
+            _ = setenv(zname.ptr as [*:0]const u8, zval.ptr as [*:0]const u8, 1);
+        } else {
+            _ = unsetenv(zname.ptr as [*:0]const u8);
+        }
+    }
+}
+
+fn c_string(a: mem.Allocator, s: []const u8) ProcessError![]u8 {
+    const z = try mem.alloc(a, u8, s.len + 1);
+    for (s, 0..) |b, i| z[i] = b;
+    z[s.len] = 0;
+    return z;
+}
+
+extern fn SetEnvironmentVariableW(name: [*]const u16, value: ?[*]const u16) i32;
+extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: i32) i32;
+extern fn unsetenv(name: [*:0]const u8) i32;
 extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
 extern fn getenv(name: [*]const u8) ?[*]const u8;
