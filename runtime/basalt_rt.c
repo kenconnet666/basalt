@@ -3,6 +3,10 @@
 // panic 时打出调用栈：Windows 用 DbgHelp 读 PDB、Linux 用 libbacktrace 读 DWARF。
 #ifndef _WIN32
 #define _GNU_SOURCE // 崩溃处理要 ucontext 的 REG_RSP（要在所有系统头文件之前）
+#ifdef __APPLE__
+#define _XOPEN_SOURCE 700 // macOS 只在定义了它时给 ucontext 的声明
+#define _DARWIN_C_SOURCE  // 其余的 BSD / Darwin 接口照常有
+#endif
 #else
 #define _CRT_RAND_S // rand_s：哈希的随机种子（要在 stdlib.h 之前）
 #endif
@@ -183,6 +187,8 @@ static uint64_t random_seed(void) {
 #ifdef _WIN32
     unsigned lo = 0, hi = 0;
     if (rand_s(&lo) == 0 && rand_s(&hi) == 0) s = (uint64_t)hi << 32 | lo;
+#elif defined(__APPLE__)
+    if (getentropy(&s, sizeof s) != 0) s = 0;
 #else
     if (getrandom(&s, sizeof s, 0) != (ssize_t)sizeof s) s = 0;
 #endif
@@ -451,11 +457,16 @@ static DWORD WINAPI bs_crash_report(void *arg) {
     if (bs_symbols_ready()) {
         CONTEXT ctx = *c->info->ContextRecord;
         STACKFRAME64 sf = {};
-        sf.AddrPC.Offset = ctx.Rip, sf.AddrPC.Mode = AddrModeFlat;
-        sf.AddrFrame.Offset = ctx.Rbp, sf.AddrFrame.Mode = AddrModeFlat;
-        sf.AddrStack.Offset = ctx.Rsp, sf.AddrStack.Mode = AddrModeFlat;
+#if defined(_M_ARM64) || defined(__aarch64__)
+        const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+        sf.AddrPC.Offset = ctx.Pc, sf.AddrFrame.Offset = ctx.Fp, sf.AddrStack.Offset = ctx.Sp;
+#else
+        const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+        sf.AddrPC.Offset = ctx.Rip, sf.AddrFrame.Offset = ctx.Rbp, sf.AddrStack.Offset = ctx.Rsp;
+#endif
+        sf.AddrPC.Mode = sf.AddrFrame.Mode = sf.AddrStack.Mode = AddrModeFlat;
         HANDLE proc = GetCurrentProcess();
-        while (n < 64 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, proc, c->thread, &sf, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) {
+        while (n < 64 && StackWalk64(machine, proc, c->thread, &sf, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) {
             if (!sf.AddrPC.Offset) break;
             pcs[n++] = (void *)(uintptr_t)sf.AddrPC.Offset;
         }
@@ -484,9 +495,22 @@ static void bs_install_crash_handler(void) {
 #include <ucontext.h>
 #include <unistd.h>
 
+// 出事时的栈顶（判断是不是栈溢出）：各系统、各架构的信号上下文不一样
+static uintptr_t bs_signal_sp(const ucontext_t *uc) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext->__ss.__sp;
+#elif defined(__APPLE__)
+    return (uintptr_t)uc->uc_mcontext->__ss.__rsp;
+#elif defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext.sp;
+#else
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+#endif
+}
+
 static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     ucontext_t *uc = uctx;
-    uintptr_t sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP], addr = (uintptr_t)si->si_addr;
+    uintptr_t sp = bs_signal_sp(uc), addr = (uintptr_t)si->si_addr;
     char what[160];
     if ((sig == SIGSEGV || sig == SIGBUS) && addr + 65536 > sp && addr < sp + 65536) snprintf(what, sizeof what, "stack overflow");
     else if (sig == SIGSEGV) snprintf(what, sizeof what, "access violation at address 0x%llx", (unsigned long long)addr);
@@ -549,7 +573,106 @@ void bs_sys_free(uint8_t *p, size_t size, size_t align) {
 
 void bs_ctx_start(void);
 
+#if defined(__aarch64__)
+// AArch64（AAPCS64）：被调用方保存的是 x19～x28、x29（帧指针）、x30（返回地址）、d8～d15 和 FPCR；Windows 另外存 TEB（x18 指着）里的
+// 栈范围和 FiberData（同 x64 那份）。切换的帧从低到高：x19～x30、d8～d15、FPCR（+ 一格空的）、[Windows：StackBase、StackLimit、
+// DeallocationStack、FiberData]。第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0：回溯到这里停）。
+// 自己定的（2026-12-12，GitHub CI 的 arm64 机器上先只编，跑起来的验证等自举版的后端出 aarch64）
+#if defined(__APPLE__)
+#define BS_ASM_FN(n) ".globl _" n "\n.p2align 2\n_" n ":\n"
+#define BS_ASM_END(n) ""
+#elif defined(_WIN32)
+#define BS_ASM_FN(n) ".globl " n "\n.def " n "; .scl 2; .type 32; .endef\n.p2align 2\n" n ":\n"
+#define BS_ASM_END(n) ""
+#else
+#define BS_ASM_FN(n) ".globl " n "\n.type " n ", %function\n.p2align 2\n" n ":\n"
+#define BS_ASM_END(n) ".size " n ", .-" n "\n"
+#endif
 #ifdef _WIN32
+#define BS_CTX_FRAME "208"
+#define BS_CTX_WORDS 26
+#define BS_TEB_SAVE(base) \
+    "  ldr x9, [x18, #0x08]\n  ldr x10, [x18, #0x10]\n  stp x9, x10, [" base ", #176]\n" \
+    "  ldr x9, [x18, #0x1478]\n  ldr x10, [x18, #0x20]\n  stp x9, x10, [" base ", #192]\n"
+#define BS_TEB_LOAD(base) \
+    "  ldp x9, x10, [" base ", #176]\n  str x9, [x18, #0x08]\n  str x10, [x18, #0x10]\n" \
+    "  ldp x9, x10, [" base ", #192]\n  str x9, [x18, #0x1478]\n  str x10, [x18, #0x20]\n"
+#else
+#define BS_CTX_FRAME "176"
+#define BS_CTX_WORDS 22
+#define BS_TEB_SAVE(base) ""
+#define BS_TEB_LOAD(base) ""
+#endif
+#define BS_SAVE_REGS(base) \
+    "  stp x19, x20, [" base ", #0]\n  stp x21, x22, [" base ", #16]\n  stp x23, x24, [" base ", #32]\n" \
+    "  stp x25, x26, [" base ", #48]\n  stp x27, x28, [" base ", #64]\n" \
+    "  stp d8, d9, [" base ", #104]\n  stp d10, d11, [" base ", #120]\n  stp d12, d13, [" base ", #136]\n  stp d14, d15, [" base ", #152]\n" \
+    "  mrs x9, fpcr\n  str x9, [" base ", #168]\n"
+#define BS_LOAD_REGS(base) \
+    "  ldr x9, [" base ", #168]\n  msr fpcr, x9\n" \
+    "  ldp d8, d9, [" base ", #104]\n  ldp d10, d11, [" base ", #120]\n  ldp d12, d13, [" base ", #136]\n  ldp d14, d15, [" base ", #152]\n" \
+    "  ldp x19, x20, [" base ", #0]\n  ldp x21, x22, [" base ", #16]\n  ldp x23, x24, [" base ", #32]\n" \
+    "  ldp x25, x26, [" base ", #48]\n  ldp x27, x28, [" base ", #64]\n"
+// 切换的帧和 bs_jmp_save 的缓冲用同一个布局：0～79 x19～x28，80 x29、88 x30，96 sp（只有缓冲用），104～167 d8～d15，168 FPCR，
+// 176～207 TEB 的四格（Windows）
+__asm__(".text\n"
+        BS_ASM_FN("bs_ctx_switch") // x0 = void **from（存自己的栈顶），x1 = void *to
+        "  sub sp, sp, #" BS_CTX_FRAME "\n"
+        BS_SAVE_REGS("sp")
+        "  stp x29, x30, [sp, #80]\n"
+        BS_TEB_SAVE("sp")
+        "  mov x9, sp\n"
+        "  str x9, [x0]\n"
+        "  mov sp, x1\n"
+        BS_TEB_LOAD("sp")
+        BS_LOAD_REGS("sp")
+        "  ldp x29, x30, [sp, #80]\n"
+        "  add sp, sp, #" BS_CTX_FRAME "\n"
+        "  ret\n"
+        BS_ASM_END("bs_ctx_switch")
+        BS_ASM_FN("bs_ctx_start") // x19 = fn，x20 = arg
+        "  mov x0, x20\n"
+        "  blr x19\n"
+        "  brk #0\n"
+        BS_ASM_END("bs_ctx_start")
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址、FPCR（和 TEB 的栈范围），返回 0；bs_jmp_restore(buf) 全部恢复、
+        // 让 bs_jmp_save 再返回一次（返回 1）
+        BS_ASM_FN("bs_jmp_save") // x0 = uint64_t buf[35]
+        BS_SAVE_REGS("x0")
+        "  stp x29, x30, [x0, #80]\n"
+        "  mov x9, sp\n"
+        "  str x9, [x0, #96]\n"
+        BS_TEB_SAVE("x0")
+        "  mov x0, #0\n"
+        "  ret\n"
+        BS_ASM_END("bs_jmp_save")
+        BS_ASM_FN("bs_jmp_restore") // x0 = buf
+        BS_TEB_LOAD("x0")
+        BS_LOAD_REGS("x0")
+        "  ldp x29, x30, [x0, #80]\n"
+        "  ldr x9, [x0, #96]\n"
+        "  mov sp, x9\n"
+        "  mov x0, #1\n"
+        "  ret\n"
+        BS_ASM_END("bs_jmp_restore"));
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    uint64_t *s = (uint64_t *)top - BS_CTX_WORDS;
+    memset(s, 0, BS_CTX_WORDS * sizeof *s);
+    s[0] = (uint64_t)(uintptr_t)fn; // x19
+    s[1] = (uint64_t)(uintptr_t)arg; // x20
+    s[11] = (uint64_t)(uintptr_t)bs_ctx_start; // x30：第一次切进来 ret 到跳板；x29（s[10]）是 0
+#ifdef _WIN32
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    s[22] = (uint64_t)top; // StackBase
+    s[23] = (uint64_t)(uintptr_t)lo; // StackLimit
+    s[24] = (uint64_t)(uintptr_t)lo; // DeallocationStack：展开只拿它划范围，给能用的最低地址
+    s[25] = (uint64_t)(uintptr_t)tib->FiberData;
+#endif
+    return s;
+}
+#elif defined(_WIN32)
 __asm__(".text\n"
         ".globl bs_ctx_switch\n"
         ".def bs_ctx_switch; .scl 2; .type 32; .endef\n"
@@ -857,12 +980,21 @@ typedef struct BsSpinLock {
     uint32_t held;
 } BsSpinLock;
 
+// 自旋等的时候提示 CPU（省电、让同一个核上的另一个线程先跑）：按架构选指令
+static inline void bs_spin_hint(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
 static void bs_spin_lock(BsSpinLock *l) {
     unsigned spins = 0;
     while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) {
         while (__atomic_load_n(&l->held, __ATOMIC_RELAXED)) {
             if (++spins < 64) {
-                __builtin_ia32_pause();
+                bs_spin_hint();
             } else {
 #ifdef _WIN32
                 SwitchToThread();
