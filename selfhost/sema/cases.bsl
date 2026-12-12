@@ -9,7 +9,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
+import std.core.collections.{List, HashMap};
 import ..load;
 import ..syntax.ast;
 
@@ -29,7 +29,13 @@ pub const CaseResult = struct {
     skipped: u32 = 0, // 在还没移植的地方、跳过的期望
     todo_fns: u32 = 0, // 碰到了还没移植的写法的函数
     checked_fns: u32 = 0, // 查了体的函数
+    todo_sites: []const Site = &.{}, // 还没移植的写法碰到的地方（body.bsl 的行）和次数
+    todo_reasons: []const Reason = &.{}, // 细到原因的
 };
+
+pub const Reason = struct { why: []const u8, count: u32 };
+
+pub const Site = struct { line: u32, count: u32 };
 
 // 还没移植的检查报的编号：这些诊断和期望先不比（移植一块删一个）
 const not_ported = [_][]const u8{
@@ -192,6 +198,14 @@ pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
         r.compared += 1;
         if (!e.matched) try why.append_slice(al, try fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n"));
     }
+    var sites: List(Site) = .{};
+    var it = w.todo_sites.iter();
+    while (it.next()) |e| try sites.push(a, .{ .line = e.key, .count = e.value });
+    r.todo_sites = try sites.to_owned_slice(a);
+    var reasons: List(Reason) = .{};
+    var rit = w.todo_reasons.iter();
+    while (rit.next()) |e| try reasons.push(a, .{ .why = try mem.dupe(a, u8, e.key), .count = e.value });
+    r.todo_reasons = try reasons.to_owned_slice(a);
     r.ok = why.items.len == 0;
     r.why = try mem.dupe(a, u8, why.items);
     return r;
@@ -234,7 +248,15 @@ import std.core.testing;
 import std.core.io;
 import std.core.log;
 
-const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0, todo_fns: u32 = 0 };
+const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0, todo_fns: u32 = 0, sites: HashMap(u32, u32) = .{}, reasons: HashMap([]const u8, u32) = .{} };
+
+fn more_reasons(x: *const Reason, y: *const Reason) bool {
+    return x.count > y.count;
+}
+
+fn more_sites(x: *const Site, y: *const Site) bool {
+    return x.count > y.count;
+}
 
 fn run_cases(dir: []const u8) !Tally {
     const a = testing.allocator();
@@ -253,12 +275,39 @@ fn run_cases(dir: []const u8) !Tally {
         t.skipped += r.skipped;
         t.fns += r.checked_fns;
         t.todo_fns += r.todo_fns;
+        for (r.todo_sites) |site| {
+            const n = t.sites.get(site.line) orelse 0;
+            try t.sites.put(al, site.line, n + site.count);
+        }
+        for (r.todo_reasons) |why| {
+            const n = t.reasons.get(why.why) orelse 0;
+            try t.reasons.put(al, why.why, n + why.count);
+        }
         if (!r.ok) {
             t.bad += 1;
             log.err($"{path}:\n{r.why}");
         }
     }
     log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; functions {t.fns - t.todo_fns} of {t.fns} fully checked");
+    // 还没移植的写法碰到最多的几处（body.bsl 的行）：挑下一块补什么
+    var top: List(Site) = .{};
+    defer top.deinit(al);
+    var sit = t.sites.iter();
+    while (sit.next()) |e| try top.push(al, .{ .line = e.key, .count = e.value });
+    top.items.sort_by(more_sites);
+    var line: List(u8) = .{};
+    defer line.deinit(al);
+    for (top.items[0..#min(top.items.len, 12)]) |site| try line.append_slice(al, try fmt.alloc_print(al, $" {site.line}:{site.count}"));
+    log.info($"todo sites (body.bsl line:count):{line.items}");
+    var rs: List(Reason) = .{};
+    defer rs.deinit(al);
+    var rit = t.reasons.iter();
+    while (rit.next()) |e| try rs.push(al, .{ .why = e.key, .count = e.value });
+    rs.items.sort_by(more_reasons);
+    var line2: List(u8) = .{};
+    defer line2.deinit(al);
+    for (rs.items[0..#min(rs.items.len, 16)]) |x| try line2.append_slice(al, try fmt.alloc_print(al, $" {x.why}:{x.count}"));
+    log.info($"todo reasons:{line2.items}");
     return t;
 }
 

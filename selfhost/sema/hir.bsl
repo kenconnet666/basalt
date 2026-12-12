@@ -32,6 +32,7 @@ pub const Function = struct {
     ty: ?*Type = null, // 签名（function）；泛型类型实例的方法用到时才定
     env: ?*Env = null, // 泛型类型实例的方法：实例的绑定
     self_t: ?*Type = null, // 接口默认实现的实例：Self 是具体的类型
+    iface: ?*InterfaceInfo = null, // 接口默认实现的实例：哪个接口（关联类型按它查）
     is_extern: bool = false,
     is_export: bool = false,
     variadic: bool = false,
@@ -135,7 +136,7 @@ pub const Expect = struct {
 };
 
 // &x as Shape：接口值；slots 是函数表的每一项，table 是函数表的名字
-pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []*Function };
+pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []?*Function }; // 收插值字符串的方法贴在调用处、不进函数表，它的槽是空的
 pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Expr };
 
 pub const MakeKind = enum { struct_, union_, enum_ };

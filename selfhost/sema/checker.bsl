@@ -148,6 +148,7 @@ pub const Checker = struct {
     fn_instances: HashMap([]const u8, *hir.Function) = .{}, // 这个模块的泛型函数造过的实例：键是声明、所属的类型和绑定
     lambda_count: u32 = 0, // 这个模块的 lambda 编号（函数名.l序号）
     thunks: HashMap(*hir.Function, *hir.Function) = .{}, // 具名函数交给 Fn 时的转接函数（每个模块一份）
+    defaults: HashMap([]const u8, *hir.Function) = .{}, // 接口的默认实现按具体的类型展开的（键是方法的声明和类型）
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
     exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）
 
@@ -198,6 +199,9 @@ pub const World = struct {
     globals: List(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
     errors: u32 = 0, // 报了几个错误（警告不算）
+    resolve_todos: u32 = 0, // 解析类型时碰到还没移植的写法的次数（查函数体时多了：这个函数也算没查完，实例的签名里的错报在调用处）
+    todo_sites: HashMap(u32, u32) = .{}, // 查函数体时碰到还没移植的写法：body.bsl 的哪一行、几次（挑下一块补什么）
+    todo_reasons: HashMap([]const u8, u32) = .{}, // 同上，细到原因（哪个内建、哪种节点）
     skipped: List(Span) = .{}, // 还没移植、没查的地方（全局变量的初值、默认值、声明的属性……）：自举的对照不看这里的诊断和期望
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）

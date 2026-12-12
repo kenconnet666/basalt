@@ -65,6 +65,7 @@ inline fn report(x: Ctx, code: []const u8, span: ast.Span, s: fmt.Interp) void {
 // 碰到还没移植的写法（要编译期求值的）：记下，对照的测试跳过写它的模块
 fn todo(x: Ctx) void {
     x.c.todo = true;
+    x.c.w.resolve_todos += 1;
 }
 
 // 整个查（不是只解析声明）时还没移植、没查的一段：记下，对照的测试不看这里
@@ -1458,7 +1459,7 @@ fn compile_time_param(p: ast.Param) bool {
 
 // ---------------------------------------------------------------- 运算符（syntax.md 第 9 节）
 
-fn is_operator_name(name: []const u8) bool {
+pub fn is_operator_name(name: []const u8) bool {
     if (name.len <= 8 or !name.starts_with("operator")) return false;
     const ch = name[8];
     return !((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_');
@@ -1696,8 +1697,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         }
     } else if (f.body == null) {
         report(x, "P001", f.name_span, $"the function '{f.name}' needs a body");
-    } else if (!w.opts.decls_only and func.self_t == null and (func.env != null or !x.c.src().lazy)) {
-        x.c.bodies.push(x.al(), func).!; // 依赖包里的按需查（用到的是后一步）；泛型的实例照查
+    } else if (!w.opts.decls_only and (func.env != null or func.self_t != null or !x.c.src().lazy)) {
+        x.c.bodies.push(x.al(), func).!; // 依赖包里的按需查（用到的是后一步）；泛型的实例、接口默认实现的展开照查
     }
     // @target 的多个版本是属性那一步
 }
