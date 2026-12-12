@@ -717,8 +717,22 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
         if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
         return x.error_t();
     }
-    todo(x); // f.type：编译期的类型值
+    // 函数体里 f.type（f 是 inline for 的 #fields 元素、编译期的局部变量）：当值查、要是一个类型
+    if (x.scope) |sb| {
+        if (root_is_local(x, f.base)) return type_of_value(sb, check(sb, n, null), n.span);
+    }
+    todo(x); // 函数体以外的编译期类型值
     return x.error_t();
+}
+
+// a.b.c 最左边的名字是函数体里的局部变量
+fn root_is_local(x: Ctx, n: *ast.Node) bool {
+    return switch (n.data) {
+        .ident => |name| is_local(x, name),
+        .field => |f| root_is_local(x, f.base),
+        .index => |ix| root_is_local(x, ix.base),
+        else => false,
+    };
 }
 
 // E!T；!T 是“任何错误”

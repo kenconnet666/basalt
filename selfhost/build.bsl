@@ -28,6 +28,7 @@ pub const Options = struct {
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
     out_dir: []const u8 = "basalt-out",
     hints: bool = false, // 弱警告也打出来
+    emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
 };
 
 pub const Result = struct {
@@ -49,7 +50,11 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     }
     var tt = types.TypeTable.init(al);
     defer tt.deinit();
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = opts.tests, .release = opts.release } };
+    // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
+    var mine: List(bool) = .{};
+    defer mine.deinit(al);
+    if (opts.tests) for (p.units.items) |u| mine.push(al, !u.lazy).!;
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = opts.tests, .release = opts.release, .test_modules = mine.items } };
     w.setup();
     check_world(&w);
     w.adjust_warnings();
@@ -141,6 +146,13 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
         io.eprintln($"error: {path}: the optimizer failed");
         return false;
     };
+    if (opts.emit_llvm) {
+        const ll = fmt.alloc_print(a, $"{obj[0 .. obj.len - 2]}.ll").!;
+        defer mem.free(a, ll);
+        var err: ?[*:0]u8 = null;
+        if (api.print_module_to_file(m, c.dupe_z(a, ll).!.ptr, &err) != 0) io.eprintln($"warning: can't write {ll}");
+        if (err) |x| api.dispose_message(x);
+    }
     const bytes = target.emit_object(api, a, m, tm) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         return false;
@@ -383,7 +395,10 @@ test "自举的流水线：run/ 的用例编出来跑、输出和退出码对上
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
     const root = load.dir_of(tc.runtime[0 .. tc.runtime.len - 1]); // runtime/ 的上一层是仓库
-    const cases_dir = fmt.alloc_print(al, $"{root}tests/cases/run").!;
+    // 在仓库根目录跑时用相对路径（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
+    const here = toolchain.normalize(al, process.cwd(al) catch ".");
+    const at_root = here == toolchain.normalize(al, root);
+    const cases_dir = if (at_root) "tests/cases/run" else fmt.alloc_print(al, $"{root}tests/cases/run").!;
     const out_dir = fmt.alloc_print(al, $"{root}basalt-out/selfhost-cases").!;
     var paths: List([]const u8) = .{};
     defer paths.deinit(al);

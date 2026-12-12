@@ -217,7 +217,8 @@ pub const Emitter = struct {
     fn emit_defs(self: *Emitter, unit: u32) void {
         self.unit = unit;
         for (self.w.globals.items) |g| {
-            if (g.unit == unit and g.ty != null) _ = self.global(g);
+            // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
+            if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
         }
         for (self.w.functions.items) |f| {
             if (f.unit != unit) continue;
@@ -488,10 +489,13 @@ pub const Emitter = struct {
 
     // ------------------------------------------------------------ 常量
 
-    // 整数常量：v 截到 ty 的位宽（宽的拆成 64 位的字，512 位以上按符号补）
+    // 整数常量：v 截到 ty 的位宽（宽的拆成 64 位的字，512 位以上按符号补）。
+    // 窄的要先截掉多出来的位：LLVMConstInt 不带符号扩展时不清高位（LLVM 23 的 APInt 不再隐式截断），
+    // 留着的话常量折叠会按 64 位算（#pop_count(-1 as i8) 折成 64、#clz 折成 200）
     pub fn int_const(self: *Emitter, ty: *llvm.Type, v: i512) *llvm.Value {
         const bits = self.api.get_int_type_width(ty);
-        if (bits <= 64) return self.api.const_int(ty, #trunc(u64, v), 0);
+        if (bits < 64) return self.api.const_int(ty, #trunc(u64, v) & ((1 as u64) << (bits as u6)) - 1, 0);
+        if (bits == 64) return self.api.const_int(ty, #trunc(u64, v), 0);
         const n = (bits + 63) / 64;
         const words = mem.alloc(self.names.allocator(), u64, n).!;
         for (words, 0..) |*w, k| w.* = if (k < 8) #trunc(u64, v >> ((64 * k) as u9)) else if (v < 0) ~(0 as u64) else 0;

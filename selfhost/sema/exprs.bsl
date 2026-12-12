@@ -454,6 +454,28 @@ fn shl_checked(x: i512, n: u9) ?i512 {
     return if (r >> n == x) r else null;
 }
 
+// a ++ b：编译期拼字符串、数组（syntax.md 第 8 节，同 Zig）：两边都要编译期就知道，结果是常量；
+// 运行时拼要分配，写 fmt.alloc_print / List（看得出在哪里分配）
+fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
+    const x = ct_value(b, check(b, bin.lhs, null));
+    const y = ct_value(b, check(b, bin.rhs, null));
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
+    if (x.data == .str and y.data == .str) return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}").! });
+    if (x.data == .array_init and y.data == .array_init and is_constant(x) and is_constant(y)) {
+        const ea = x.ty.data.array.elem;
+        if (ea != y.ty.data.array.elem) {
+            rep(b, "S002", bin.op_span, $"'++' joins arrays of the same element type: {tname(b, x.ty)} and {tname(b, y.ty)}");
+            return error_expr(b, n.span);
+        }
+        var items: List(*hir.Expr) = .{};
+        items.append_slice(b.al(), x.data.array_init).!;
+        items.append_slice(b.al(), y.data.array_init).!;
+        return mk(b, b.tt().array(ea, items.items.len), n.span, .{ .array_init = items.to_owned_slice(b.al()).! });
+    }
+    rep(b, "S002", bin.op_span, $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)");
+    return error_expr(b, n.span);
+}
+
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     const tt = b.tt();
@@ -494,7 +516,8 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         if (!arith_ok(b, sop, x.ty, bin.op_span)) return error_expr(b, n.span);
         return mk(b, x.ty, n.span, .{ .binary = .{ .op = sop, .lhs = x, .rhs = shift_amount(b, y, x.ty, sop == .shl_sat) } });
     }
-    const op = arith_op(k) orelse return todo(b, n.span); // orelse、++ 这些
+    if (k == .plus_plus) return concat(b, n, bin);
+    const op = arith_op(k) orelse return todo(b, n.span);
     const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     var x = check(b, bin.lhs, hint);

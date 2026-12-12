@@ -119,6 +119,11 @@ pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
     for (w.mods, 0..) |*m, i| {
         if (m.todo) io.println($"todo module {p.units.items[i].path}");
     }
+    // 检查器停在哪（文件:行）、为什么：补哪一块看这里
+    var sites = w.todo_sites.iter();
+    while (sites.next()) |e| io.println($"todo at {e.key} ({e.value}x)");
+    var reasons = w.todo_reasons.iter();
+    while (reasons.next()) |e| io.println($"todo why {e.key} ({e.value}x)");
     for (w.skipped.items) |s| io.println($"skipped {place(&p, s)}");
 }
 
