@@ -8,4 +8,6 @@ pub import .deque.{Deque, DequeIter};
 pub import .priority_queue.{PriorityQueue};
 pub import .bit_set.{BitSet, BitIter};
 pub import .small_list.{SmallList};
+pub import .soa.{SoA};
+pub import .arena_containers.{ArenaList, ArenaMap};
 pub import .slot_map.{SlotMap, Handle, Slot, SlotEntry, SlotIter};

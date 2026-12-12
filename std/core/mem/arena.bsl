@@ -7,6 +7,8 @@ Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（
     const a = arena.allocator();
 *//
 
+import std.core.collections.arena_containers.{ArenaList, ArenaMap}; // arena.list(T)、arena.map(K, V) 造的
+
 // 块的头：放在每块的开头，块串成链表（最新的在前）
 const Chunk = struct {
     next: ?*Chunk,
@@ -48,6 +50,15 @@ pub const Arena = struct {
     }
 
     // 接口值：借着 self，self 要比用它的东西活得久
+    // 绑在这块 arena 上的列表、表（std.core.collections 的 ArenaList / ArenaMap）：增删不用传分配器，不用 deinit（跟着 arena 一起放）
+    pub fn list(self: *Arena, T: type) ArenaList(T) {
+        return .{ .arena = self };
+    }
+
+    pub fn map(self: *Arena, K: type, V: type) ArenaMap(K, V) {
+        return .{ .arena = self };
+    }
+
     pub fn allocator(self: *Arena) Allocator {
         return self as Allocator;
     }

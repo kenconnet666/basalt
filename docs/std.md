@@ -50,7 +50,7 @@
 
 | 模块 | 内容 | 底层 | 许可 |
 |---|---|---|---|
-| `std.core.mem` | `Allocator` 接口、arena、对象池、固定缓冲、调试分配器、通用分配器 | 自己写（通用分配器参考 mimalloc） | — |
+| `std.core.mem` | `Allocator` 接口、arena（`arena.list(T)` / `arena.map(K, V)` 造绑在它上面的容器：增删不传分配器、不用 deinit，第十五批）、对象池、固定缓冲、调试分配器、通用分配器 | 自己写（通用分配器参考 mimalloc） | — |
 | `std.core.thread` | 线程、线程名、优先级、亲和性、`park` / `unpark`、`sleep`、CPU 个数（第 2.1 节） | `CreateThread` / `pthread_create` | — |
 | `std.core.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
 | `std.core.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |
@@ -58,10 +58,10 @@
 | `std.core.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
-| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap` | 自己写（泛型留在 basalt） | — |
+| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序） | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
-| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素 / 词切、换行的位置、一般类别和文字 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
+| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素 / 词切、换行的位置、一般类别和文字；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数借 C 的 printf） | — |
 | `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、XXH64（zstd 帧的校验；一次算完或者接着算）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |

@@ -20,6 +20,7 @@
 按语言的只有土耳其语 / 阿塞拜疆语（*_turkic），立陶宛语的保留点不做（用得到的极少）。
 *//
 
+pub import .edits.{Edits, Edit, EditsError}; // 一批改动（照 magic-string）：text.Edits
 import std.core.mem;
 import std.core.collections;
 
