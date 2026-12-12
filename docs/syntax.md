@@ -1266,6 +1266,8 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
 | `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |
 | `#deposit_bits(x, mask)` / `#extract_bits(x, mask)` | x 的低位依次放进 mask 置位的地方 / 反过来把 mask 置位处的位收到低位（u32、u64；“第 n 个置位在哪”是 `#ctz(#deposit_bits(1 << n, m))`；第十一批移植 rope 时加的） | LLVM 通用的 `llvm.pdep` / `llvm.pext`（x86-64-v3 上选成 BMI2 的 `pdep` / `pext`） |
+| `#clmul(a, b)` | 无进位乘（GF(2) 上的多项式乘法）的低位，无符号整数、两边同类型；要 64 × 64 的全部乘积先扩成 `u128`（`#clmul(a as u128, b as u128)`）；编译期也能算（第十三批 `std.crypto` 的 GHASH 加的，自己定的：同 `#deposit_bits` 对着 LLVM 通用的内建） | `llvm.clmul`；128 位的用到它的函数自动带上 `+pclmul`，选成 `pclmulqdq` |
+| `#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` | x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports("aes")`） | `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes` |
 
 ## 12. 泛型
 

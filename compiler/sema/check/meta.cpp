@@ -424,6 +424,41 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
         if (c->type->kind == TK::error) return error_expr(s);
         return make(a->type, name == "deposit_bits" ? hir::Intr::deposit_bits : hir::Intr::extract_bits, {a, c});
     }
+    if (name == "clmul") { // #clmul(a, b)：无进位乘（GF(2) 上的多项式乘法）的低位；要全部的乘积先扩宽（u64 → u128）
+        if (!takes(2, 2) || !(a = int_arg(args[0]))) return error_expr(s);
+        if (cast<IntType>(a->type)->is_signed) {
+            D.error("S002", args[0]->span, "'#clmul' takes unsigned integers, found " + type_name(a->type));
+            return error_expr(s);
+        }
+        c = expr(args[1], a->type);
+        if (c->type->kind == TK::error) return error_expr(s);
+        return make(a->type, hir::Intr::clmul, {a, c});
+    }
+    if (name.starts_with("aes_")) { // x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)
+        static const std::pair<StringRef, hir::Intr> ops[] = {{"aes_round", hir::Intr::aes_round}, {"aes_last_round", hir::Intr::aes_last_round},
+            {"aes_inv_round", hir::Intr::aes_inv_round}, {"aes_inv_last_round", hir::Intr::aes_inv_last_round},
+            {"aes_inv_mix", hir::Intr::aes_inv_mix}, {"aes_keygen_assist", hir::Intr::aes_keygen_assist}};
+        for (auto [n, op] : ops) {
+            if (name != n) continue;
+            bool one = op == hir::Intr::aes_inv_mix;
+            if (!takes(one ? 1 : 2, one ? 1 : 2)) return error_expr(s);
+            Type *block = T.vector(T.int_t(64, false), 2);
+            std::vector<hir::Expr *> xs = {expr(args[0], block)};
+            if (op == hir::Intr::aes_keygen_assist) {
+                hir::Expr *rcon = expr(args[1], T.int_t(8, false));
+                if (!isa<hir::IntConst>(rcon)) {
+                    D.error("S002", args[1]->span, "'#aes_keygen_assist' needs a constant round constant");
+                    return error_expr(s);
+                }
+                xs.push_back(rcon);
+            } else if (!one) {
+                xs.push_back(expr(args[1], block));
+            }
+            for (hir::Expr *x : xs)
+                if (x->type->kind == TK::error) return error_expr(s);
+            return make(block, op, std::move(xs));
+        }
+    }
     if (name == "rotl" || name == "rotr") { // 位数按 x 的位宽取模
         if (!takes(2, 2) || !(a = int_arg(args[0]))) return error_expr(s);
         c = check(args[1], nullptr);
@@ -1489,7 +1524,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
-        "rotl", "rotr", "deposit_bits", "extract_bits", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
+        "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix", "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "read_mxcsr", "write_mxcsr", "black_box",
         // 控制、测试、调试
         "expect", "expect_error", "likely", "unlikely", "assume", "trap", "breakpoint", "panic", "tail", "prefetch",

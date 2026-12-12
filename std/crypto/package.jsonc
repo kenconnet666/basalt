@@ -1,0 +1,4 @@
+// std.crypto（docs/std.md 第 6 节，第十三批）：哈希、MAC、KDF、AEAD、密钥交换、签名、系统的随机数；std.tls 要它，别的地方也用。只依赖 std.core
+{
+  "name": "std.crypto",
+}

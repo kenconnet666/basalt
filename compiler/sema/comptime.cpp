@@ -1023,6 +1023,13 @@ private:
             }
             return mk_int(t0, out);
         }
+        case hir::Intr::clmul: { // 逐位：a 的第 i 位是 1 就把 b << i 异或进来（只留类型的位宽）
+            if (!ints()) return {};
+            APInt a = fit(v[0].i, t0), b = fit(v[1].i, t0), out(a.getBitWidth(), 0);
+            for (unsigned i = 0; i < a.getBitWidth(); i++)
+                if (a[i]) out ^= b.shl(i);
+            return mk_int(t0, out);
+        }
         case hir::Intr::rotl: case hir::Intr::rotr: {
             if (!ints()) return {};
             APInt a = fit(v[0].i, t0);

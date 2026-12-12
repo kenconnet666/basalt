@@ -2407,6 +2407,13 @@ private:
         return llvm::concatenateVectors(b_, cols);
     }
 
+    // 正在生成的函数带上一个目标特性（用了要它的内建：#aes_*、128 位的 #clmul）；内联只会往同样带了它的函数里内联
+    void add_target_feature(llvm::StringRef feat) {
+        std::string cur = fn_->getFnAttribute("target-features").getValueAsString().str();
+        if (llvm::StringRef(cur).contains(feat)) return;
+        fn_->addFnAttr("target-features", cur.empty() ? feat.str() : cur + "," + feat.str());
+    }
+
     Val intrinsic(hir::Intrinsic *x) {
         std::vector<Val> v;
         for (hir::Expr *a : x->args) // 结构体的实参（#bit_cast）是地址；#shuffle 的掩码、#cpu_supports 的名字是常量，直接拿来用、不生成
@@ -2508,6 +2515,22 @@ private:
         case hir::Intr::byte_swap: return {b_.CreateUnaryIntrinsic(I::bswap, v[0].a)};
         case hir::Intr::rotl: case hir::Intr::rotr:
             return {b_.CreateIntrinsic(x->op == hir::Intr::rotl ? I::fshl : I::fshr, {v[0].a->getType()}, {v[0].a, v[0].a, v[1].a})};
+        case hir::Intr::clmul: { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 pclmulqdq，要 +pclmul
+            if (v[0].a->getType()->getIntegerBitWidth() > 64) add_target_feature("+pclmul");
+            return {b_.CreateIntrinsic(I::clmul, {v[0].a->getType()}, {v[0].a, v[1].a})};
+        }
+        case hir::Intr::aes_round: case hir::Intr::aes_last_round: case hir::Intr::aes_inv_round: case hir::Intr::aes_inv_last_round:
+        case hir::Intr::aes_inv_mix: case hir::Intr::aes_keygen_assist: {
+            add_target_feature("+aes");
+            switch (x->op) {
+            case hir::Intr::aes_round: return {b_.CreateIntrinsic(I::x86_aesni_aesenc, {}, {v[0].a, v[1].a})};
+            case hir::Intr::aes_last_round: return {b_.CreateIntrinsic(I::x86_aesni_aesenclast, {}, {v[0].a, v[1].a})};
+            case hir::Intr::aes_inv_round: return {b_.CreateIntrinsic(I::x86_aesni_aesdec, {}, {v[0].a, v[1].a})};
+            case hir::Intr::aes_inv_last_round: return {b_.CreateIntrinsic(I::x86_aesni_aesdeclast, {}, {v[0].a, v[1].a})};
+            case hir::Intr::aes_inv_mix: return {b_.CreateIntrinsic(I::x86_aesni_aesimc, {}, {v[0].a})};
+            default: return {b_.CreateIntrinsic(I::x86_aesni_aeskeygenassist, {}, {v[0].a, v[1].a})};
+            }
+        }
         case hir::Intr::deposit_bits: case hir::Intr::extract_bits: // LLVM 23 通用的 llvm.pdep / pext（x86-64-v3 上选成 BMI2 的 pdep / pext）
             return {b_.CreateIntrinsic(x->op == hir::Intr::deposit_bits ? I::pdep : I::pext, {v[0].a->getType()}, {v[0].a, v[1].a})};
         case hir::Intr::bitmask: { // <N x i1> 直接 bitcast 成 iN（x86 上选成 movemsk）

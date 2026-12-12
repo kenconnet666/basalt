@@ -9,6 +9,7 @@
     "std/mcp",
     "std/compress",
     "std/http",
+    "std/crypto",
     "selfhost",
   ],
 }

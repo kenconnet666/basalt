@@ -409,6 +409,9 @@ enum class Intr : u8 {
     fence, spin_hint,                      // fence {序}；spin_hint 是 x86 的 pause
     bit_reverse, byte_swap, rotl, rotr,    // llvm.bitreverse / bswap / fshl / fshr
     deposit_bits, extract_bits,            // {x, mask}：llvm.pdep / pext（u32 / u64；x86-64-v3 上是 BMI2 的指令）
+    clmul,                                 // {a, b}：无进位乘的低位（llvm.clmul；u128 的函数带上 +pclmul，选成 pclmulqdq）
+    // x86 的 AES-NI（{state, key} / {key} / {key, rcon}，都是 <2 x i64>；用到的函数自动带上 +aes）
+    aes_round, aes_last_round, aes_inv_round, aes_inv_last_round, aes_inv_mix, aes_keygen_assist,
     bitmask,                               // {bool 向量}：每个分量一位的整数（bitcast <N x i1> → iN，x86 上是 movemsk）
     expect,                                // llvm.expect；第三个参数是概率时 expect.with.probability
     int_from_ptr, ptr_from_int, bit_cast,  // 指针和整数互转、按位重新解释（大小一样，检查过）
