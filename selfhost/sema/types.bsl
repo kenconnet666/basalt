@@ -28,6 +28,7 @@ pub const StructField = struct {
     span: ast.Span = .{},
     deprecated: ?[]const u8 = null, // @deprecated("…")：用到时警告 S105
     align: u32 = 0, // @align(n)：至少按 n 对齐（0 是按类型自己的）
+    default: ?*hir.Expr = null, // 默认值（编译期常量）
 };
 
 pub const EnumMember = struct {

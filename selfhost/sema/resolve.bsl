@@ -602,6 +602,18 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 report(x, "S002", a.len.span, $"'[_]T' takes its length from an array literal: write '[_]T{{ … }}', or give the length");
                 return x.error_t();
             }
+            if (!x.c.w.opts.decls_only) {
+                const r = const_int_of(x, a.len, x.tt().usize_t());
+                if (r.todo) {
+                    todo(x); // 要编译期求值的长度：那一步
+                    return x.error_t();
+                }
+                const v = r.v orelse {
+                    if (!r.failed) report(x, "S019", a.len.span, $"an array length must be a compile-time constant");
+                    return x.error_t();
+                };
+                return x.tt().array(elem, v as u64);
+            }
             const len = const_int(x, a.len, 0) orelse { // 要编译期求值的长度：还没移植
                 todo(x);
                 return x.error_t();
@@ -1076,7 +1088,6 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             continue;
         }
         check_name(x.c, f.name, x.c.at(f.span), "field", false);
-        if (f.value) |dv| skip_range(x, dv.span); // 默认值是表达式那一步
         skip_attrs(x, f.attrs, f.span);
         var sf = types.StructField{ .name = f.name, .ty = resolve_type(x, f.ty), .span = f.span };
         if (contains_by_value(sf.ty, t)) {
@@ -1095,6 +1106,13 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             }
         }
         st.fields.push(x.al(), sf).!;
+    }
+    if (!x.c.w.opts.decls_only) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
+        for (decl.fields, 0..) |f, i| {
+            const dv = f.value orelse continue;
+            if (i >= st.fields.items.len) break;
+            if (field_default(x, &st.fields.items[i], dv)) skip_range(x, dv.span);
+        }
     }
     if (decl.packed) {
         var aligned = st.align != 0;
@@ -1192,13 +1210,22 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         check_name(x.c, f.name, x.c.at(f.span), "enum member", false);
         if (f.ty) |ft| report(x, "S002", ft.span, $"an enum member has no type (a union's variants carry values)");
         const dep = member_attrs(x, f.attrs, "an enum member");
-        if (f.value) |dv| {
-            if (!et.flags) skip_range(x, dv.span); // 写的值是表达式那一步
-        }
+
         var v = next;
         if (et.flags) { // 第几个成员就是第几位，不能写值
             if (f.value) |fv| report(x, "S002", fv.span, $"a '@flags' member has no value: its position is its bit");
             v = (1 as i128) << (#min(et.members.items.len, 126) as u7);
+        } else if (f.value) |dv| {
+            if (!x.c.w.opts.decls_only) {
+                const r = const_int_of(x, dv, null);
+                if (r.todo) {
+                    skip_range(x, dv.span); // 要编译期求值的：那一步
+                } else if (r.v) |cv| {
+                    v = cv as i128;
+                } else if (!r.failed) {
+                    report(x, "S019", dv.span, $"an enum member's value must be a compile-time integer");
+                }
+            }
         }
         if (et.member_index(f.name) != null) {
             report(x, "S003", f.span, $"'{f.name}' is declared twice in '{nd.display}'");
@@ -1611,8 +1638,10 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
     var params: List(*Type) = .{};
     defer params.deinit(x.al());
     var locals: List(*hir.Local) = .{};
+    const defaults = mem.alloc(x.al(), ?*hir.Expr, f.params.len).!;
+    for (defaults) |*d| d.* = null;
     var seen_default = false;
-    for (f.params) |p| {
+    for (f.params, 0..) |p, ci| {
         for (p.attrs) |a| report(x, "S025", a.span, $"attributes don't go on parameters");
         if (compile_time_param(p)) continue;
         var t = x.error_t();
@@ -1622,8 +1651,12 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
             t = resolve_type(x, p.ty);
         }
         if (p.value) |dv| {
-            seen_default = true; // 默认值是表达式那一步
-            skip_range(x, dv.span);
+            seen_default = true;
+            if (!w.opts.decls_only) {
+                const d = param_default(x, t, dv);
+                if (d == null) skip_range(x, dv.span); // #src()、要编译期求值的：那一步
+                defaults[ci] = d;
+            }
         } else if (seen_default) {
             report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
         }
@@ -1643,6 +1676,7 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
         params.push(x.al(), t).!;
     }
     func.params = locals.to_owned_slice(x.al()).!;
+    func.defaults = compact_defaults(x, f, defaults);
     var ret = x.tt().void_t;
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
@@ -1666,6 +1700,15 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
         x.c.bodies.push(x.al(), func).!; // 依赖包里的（按需）、泛型实例的方法是后一步
     }
     // @target 的多个版本是属性那一步
+}
+
+// 参数的默认值按运行时的参数排（编译期的参数在实例的绑定里、不传）
+fn compact_defaults(x: Ctx, f: *ast.FnDecl, all: []?*hir.Expr) []?*hir.Expr {
+    var out: List(?*hir.Expr) = .{};
+    for (f.params, 0..) |p, i| {
+        if (!compile_time_param(p)) out.push(x.al(), all[i]).!;
+    }
+    return out.to_owned_slice(x.al()).!;
 }
 
 // std.core.fmt.Interp：插值字符串的类型
@@ -1707,8 +1750,15 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         g.ty = t orelse x.error_t();
         return;
     }
-    skip_range(x, s.decl.?.span);
-    g.ty = t; // 初值是表达式那一步
+    if (x.c.w.opts.decls_only) {
+        g.ty = t; // 只解析声明：初值不查，没写类型的不知道类型
+        return;
+    }
+    skip_attrs(x, v.attrs, s.decl.?.span);
+    if (global_init(x, g, v, val, t)) { // 要编译期求值的初值：那一步
+        skip_range(x, s.decl.?.span);
+        g.ty = t;
+    }
 }
 
 // ---------------------------------------------------------------- 解析完声明的转储（同 C++ 的 dump_decls / C 接口 bs_decls）

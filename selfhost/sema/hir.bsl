@@ -39,6 +39,7 @@ pub const Function = struct {
     comptime_only: bool = false, // 收插值字符串、每次贴时定的尾随块：只能贴进调用处，自己不生成
     inline_always: bool = false,
     params: []*Local = &.{}, // 运行时的参数（编译期的在实例的绑定里）
+    defaults: []?*Expr = &.{}, // 参数的默认值（下标同 decl.params；没有、还没查的是 null）
     body: ?*Block = null, // extern 的没有
     has_errors: bool = false, // 查函数体时报过错
     todo: bool = false, // 函数体里碰到了还没移植的写法（自举的对照跳过它里面的诊断）
