@@ -4,7 +4,7 @@
 // #fuzz
 // #exit: 77
 // #output: panic: index
-// #output: fuzz_find.bsl:13
+// #output: fuzz_find.bsl:14
 // #output: the input that broke 'fuzz "parse"' is saved as
 fn parse(data: []const u8) u32 {
     if (data.len >= 4 and data[0] == 'F' and data[1] == 'U' and data[2] == 'Z') {
