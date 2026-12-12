@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 文档检查
         run: python3 tools/check_docs.py
 
@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置（~/.local/share/basalt/toolchain，CMakePresets.json 的 Linux 预设写死了它）链过去
       - name: 腾出磁盘、准备工具链目录
         run: |
@@ -42,7 +42,7 @@ jobs:
       - name: 装构建要的工具
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
       - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
@@ -53,11 +53,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 装构建要的工具
         run: choco install ninja -y --no-progress
       - name: 缓存下载好的工具链包（按 tools/toolchain.ps1 里的版本）
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~\AppData\Local\basalt\toolchain\downloads
           key: toolchain-windows-x64-${{ hashFiles('tools/toolchain.ps1') }}
@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 编运行时
         shell: bash
         run: |
