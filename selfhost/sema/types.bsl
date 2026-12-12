@@ -1,0 +1,1078 @@
+//*
+类型（第十三批“自举”的 ③ 的检查器，第一块）：照 C++ 版的 compiler/sema/types.h / types.cpp 改写。结构上一样的类型只有一个对象
+（TypeTable 里驻留），比较就是比指针；结构体、枚举、联合按声明各是各的。名字（type_name 给报错、type_key 给符号）、
+布局（type_size / type_align / field_offset，照生成时的 LLVM 类型和 x86-64 的 DataLayout 算）都和 C++ 版一样。
+所有类型从 TypeTable 自己的 Arena 分配，表放掉时一起放。方法表、默认值这些指向 HIR 的东西等 HIR 移植过来再加（plan.md 的“自举”一行）。
+
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const s = tt.slice(tt.u8_t(), true);        // []const u8，再要一次还是同一个对象
+    const name = type_name(a, s);                // "[]const u8"
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List, HashMap};
+import ..syntax.ast;
+
+fn oom() noreturn {
+    #panic("out of memory");
+}
+
+// distinct 类型：和底下的类型一样表示、另一个类型对象
+pub const DistinctName = struct {
+    name: []const u8, // geo.Meters
+    display: []const u8, // Meters
+};
+
+pub const StructField = struct {
+    name: []const u8,
+    ty: *Type,
+    span: ast.Span = .{},
+    deprecated: ?[]const u8 = null, // @deprecated("…")：用到时警告 S105
+    align: u32 = 0, // @align(n)：至少按 n 对齐（0 是按类型自己的）
+};
+
+pub const EnumMember = struct {
+    name: []const u8,
+    value: i128, // 标签类型的位宽里的值（有符号的按有符号存）
+    span: ast.Span = .{},
+    deprecated: ?[]const u8 = null,
+};
+
+pub const UnionVariant = struct {
+    name: []const u8,
+    payload: *Type, // 没有载荷的是 void
+    span: ast.Span = .{},
+};
+
+pub const NamedState = enum { unresolved, resolving, resolved };
+
+// 按声明各是各的类型（结构体、枚举、联合）共有的
+pub const Named = struct {
+    name: []const u8 = "", // 符号里的名字：geo.Vec2
+    display: []const u8 = "", // 报错里的名字：Vec2
+    alias: []const u8 = "", // 泛型的实例在定义它的模块里起的名字（导出给 C 时叫它）
+    decl: ?*ast.Node = null, // 它的 struct { … }
+    span: ast.Span = .{},
+    name_span: ast.Span = .{},
+    state: NamedState = .unresolved,
+};
+
+pub const Shape = enum { declared, tuple, anon };
+
+pub const StructInfo = struct {
+    named: Named = .{},
+    fields: List(StructField) = .{},
+    shape: Shape = .declared, // 编译器造的（结构一样就是同一个类型）：位置元组、没写类型的结构体字面量
+    backing: ?*Type = null, // packed struct(u8)：按位排，整个就是这个整数
+    bit_offset: List(u16) = .{},
+    byte_packed: bool = false, // @layout(.packed)：按字节紧排
+    align: u32 = 0, // 类型上的 @align(n)
+
+    pub fn structural(self: *const StructInfo) bool {
+        return self.shape != .declared;
+    }
+
+    pub fn field_index(self: *const StructInfo, n: []const u8) ?usize {
+        for (self.fields.items, 0..) |f, i| {
+            if (f.name == n) return i;
+        }
+        return null;
+    }
+};
+
+pub const EnumInfo = struct {
+    named: Named = .{},
+    tag: ?*Type = null, // 标签的整数类型
+    members: List(EnumMember) = .{},
+    flags: bool = false, // @flags
+
+    pub fn member_index(self: *const EnumInfo, n: []const u8) ?usize {
+        for (self.members.items, 0..) |m, i| {
+            if (m.name == n) return i;
+        }
+        return null;
+    }
+};
+
+pub const UnionInfo = struct {
+    named: Named = .{},
+    tag: ?*Type = null, // 标签是一个枚举（union(enum) 时是编译器造的）
+    variants: List(UnionVariant) = .{},
+
+    pub fn variant_index(self: *const UnionInfo, n: []const u8) ?usize {
+        for (self.variants.items, 0..) |v, i| {
+            if (v.name == n) return i;
+        }
+        return null;
+    }
+};
+
+// 错误集：名字的集合（排好序、去了重）；any 是“任何错误”
+pub const ErrorSetInfo = struct {
+    names: [][]const u8 = &.{},
+    any: bool = false,
+    display: []const u8 = "",
+
+    pub fn has(self: *const ErrorSetInfo, n: []const u8) bool {
+        if (self.any) return true;
+        var lo: usize = 0;
+        var hi = self.names.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (mem.less(self.names[mid], n)) lo = mid + 1 else hi = mid;
+        }
+        return lo < self.names.len and self.names[lo] == n;
+    }
+
+    // 这个集合的错误都在 other 里
+    pub fn subset_of(self: *const ErrorSetInfo, other: *const ErrorSetInfo) bool {
+        if (other.any) return true;
+        if (self.any) return false;
+        for (self.names) |n| {
+            if (!other.has(n)) return false;
+        }
+        return true;
+    }
+};
+
+pub const InterfaceMethod = struct {
+    name: []const u8,
+    decl: *ast.FnDecl,
+    owner_unit: u32 = 0, // 声明它的模块
+};
+
+pub const InterfaceInfo = struct {
+    name: []const u8 = "",
+    display: []const u8 = "",
+    span: ast.Span = .{},
+    methods: List(InterfaceMethod) = .{},
+    assoc: List([]const u8) = .{},
+    resolving: bool = false,
+    resolved: bool = false,
+
+    pub fn method_index(self: *const InterfaceInfo, n: []const u8) ?usize {
+        for (self.methods.items, 0..) |m, i| {
+            if (m.name == n) return i;
+        }
+        return null;
+    }
+};
+
+pub const IntInfo = struct { bits: u16, is_signed: bool, is_size: bool };
+pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
+pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
+pub const ArrayInfo = struct { elem: *Type, len: u64 };
+pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
+pub const ErrorUnionInfo = struct { set: *Type, payload: *Type };
+pub const FnInfo = struct { params: []*Type, ret: *Type };
+
+// 类型的种类和内容：标签的名字同 C++ 的 TK（关键字的后面加 _）
+pub const Data = union(enum) {
+    void_,
+    noreturn,
+    bool_,
+    int: IntInfo,
+    float: u16,
+    pointer: PointerInfo,
+    slice: SliceInfo,
+    array: ArrayInfo,
+    struct_: *StructInfo,
+    enum_: *EnumInfo,
+    union_: *UnionInfo,
+    optional: *Type,
+    error_set: *ErrorSetInfo,
+    error_union: ErrorUnionInfo,
+    function: FnInfo,
+    interface_: *InterfaceInfo,
+    closure: *Type, // 签名（function）
+    vector: VectorInfo,
+    meta, // type
+    anyval, // #StructField 的 .default
+    untyped_int,
+    untyped_float,
+    error_, // 出过错的地方：和什么都兼容
+};
+
+pub const Type = struct {
+    data: Data,
+    distinct_name: ?*const DistinctName = null,
+
+    pub fn is_int(self: *const Type) bool {
+        return self.data == .int;
+    }
+
+    pub fn is_float(self: *const Type) bool {
+        return self.data == .float;
+    }
+
+    pub fn is_numeric(self: *const Type) bool {
+        return switch (self.data) {
+            .int, .float, .untyped_int, .untyped_float => true,
+            else => false,
+        };
+    }
+
+    pub fn is_untyped(self: *const Type) bool {
+        return self.data == .untyped_int or self.data == .untyped_float;
+    }
+
+    // 具名类型（结构体、枚举、联合）共有的部分；别的是 null
+    pub fn named(self: *Type) ?*Named {
+        return switch (self.data) {
+            .struct_ => |s| &s.named,
+            .enum_ => |e| &e.named,
+            .union_ => |u| &u.named,
+            else => null,
+        };
+    }
+};
+
+// 驻留用的键
+@derive(.eq, .hash)
+const IntKey = struct { bits: u16, is_signed: bool, is_size: bool };
+@derive(.eq, .hash)
+const PtrKey = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
+@derive(.eq, .hash)
+const SliceKey = struct { elem: *Type, is_const: bool, zero_end: bool };
+@derive(.eq, .hash)
+const ArrayKey = struct { elem: *Type, len: u64 };
+@derive(.eq, .hash)
+const VecKey = struct { elem: *Type, len: u32, rows: u32 };
+@derive(.eq, .hash)
+const PairKey = struct { a: *Type, b: *Type };
+
+pub const TypeTable = struct {
+    arena: mem.Arena,
+    void_t: *Type,
+    noreturn_t: *Type,
+    bool_t: *Type,
+    untyped_int_t: *Type,
+    untyped_float_t: *Type,
+    error_t: *Type,
+    meta_t: *Type,
+    anyval_t: *Type,
+    f32_t: *Type,
+    f64_t: *Type,
+    any_error_t: *Type,
+    ints: HashMap(IntKey, *Type) = .{},
+    pointers: HashMap(PtrKey, *Type) = .{},
+    slices: HashMap(SliceKey, *Type) = .{},
+    arrays: HashMap(ArrayKey, *Type) = .{},
+    vectors: HashMap(VecKey, *Type) = .{},
+    optionals: HashMap(*Type, *Type) = .{},
+    error_unions: HashMap(PairKey, *Type) = .{},
+    error_literals: HashMap([]const u8, *Type) = .{},
+    functions: HashMap([]const u8, *Type) = .{}, // 键：参数和返回类型的地址连起来
+    closures: HashMap(*Type, *Type) = .{},
+    tuples: HashMap([]const u8, *Type) = .{},
+    anon_structs: HashMap([]const u8, *Type) = .{},
+    // 用到时才建的
+    struct_field: ?*Type = null,
+    enum_field: ?*Type = null,
+    src: ?*Type = null,
+    os: ?*Type = null,
+    mode: ?*Type = null,
+    sanitize: ?*Type = null,
+    type_kind: ?*Type = null,
+    anyopaque_t: ?*Type = null,
+    per_paste_t: ?*Type = null,
+
+    pub fn init(a: mem.Allocator) TypeTable {
+        var arena = mem.Arena.init(a);
+        const al = arena.allocator();
+        const any = mem.create(al, ErrorSetInfo) catch oom();
+        any.* = .{ .any = true, .display = "anyerror" };
+        var t = TypeTable{
+            .arena = arena,
+            .void_t = undefined,
+            .noreturn_t = undefined,
+            .bool_t = undefined,
+            .untyped_int_t = undefined,
+            .untyped_float_t = undefined,
+            .error_t = undefined,
+            .meta_t = undefined,
+            .anyval_t = undefined,
+            .f32_t = undefined,
+            .f64_t = undefined,
+            .any_error_t = undefined,
+        };
+        t.void_t = t.make(.void_);
+        t.noreturn_t = t.make(.noreturn);
+        t.bool_t = t.make(.bool_);
+        t.untyped_int_t = t.make(.untyped_int);
+        t.untyped_float_t = t.make(.untyped_float);
+        t.error_t = t.make(.error_);
+        t.meta_t = t.make(.meta);
+        t.anyval_t = t.make(.anyval);
+        t.f32_t = t.make(.{ .float = 32 });
+        t.f64_t = t.make(.{ .float = 64 });
+        t.any_error_t = t.make(.{ .error_set = any });
+        return t;
+    }
+
+    pub fn deinit(self: *TypeTable) void {
+        // 表里的键和值都在 Arena 里；表本身的数组也从 Arena 分配
+        self.arena.deinit();
+    }
+
+    fn al(self: *TypeTable) mem.Allocator {
+        return self.arena.allocator();
+    }
+
+    fn make(self: *TypeTable, data: Data) *Type {
+        const t = mem.create(self.al(), Type) catch oom();
+        t.* = .{ .data = data };
+        return t;
+    }
+
+    fn dup(self: *TypeTable, s: []const u8) []const u8 {
+        return mem.dupe(self.al(), u8, s) catch oom();
+    }
+
+    pub fn int_t(self: *TypeTable, bits: u16, is_signed: bool, is_size: bool) *Type {
+        const k = IntKey{ .bits = bits, .is_signed = is_signed, .is_size = is_size };
+        if (self.ints.get(k)) |t| return t;
+        const t = self.make(.{ .int = .{ .bits = bits, .is_signed = is_signed, .is_size = is_size } });
+        self.ints.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    pub fn usize_t(self: *TypeTable) *Type {
+        return self.int_t(64, false, true);
+    }
+
+    pub fn u8_t(self: *TypeTable) *Type {
+        return self.int_t(8, false, false);
+    }
+
+    pub fn float_t(self: *TypeTable, bits: u16) *Type {
+        return if (bits == 32) self.f32_t else self.f64_t;
+    }
+
+    pub fn pointer(self: *TypeTable, elem: *Type, is_const: bool, many: bool, zero_end: bool) *Type {
+        const z = zero_end and many; // 只有 [*]T 能带结束符
+        const k = PtrKey{ .elem = elem, .is_const = is_const, .many = many, .zero_end = z };
+        if (self.pointers.get(k)) |t| return t;
+        const t = self.make(.{ .pointer = .{ .elem = elem, .is_const = is_const, .many = many, .zero_end = z } });
+        self.pointers.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    pub fn slice(self: *TypeTable, elem: *Type, is_const: bool) *Type {
+        return self.slice_z(elem, is_const, false);
+    }
+
+    pub fn slice_z(self: *TypeTable, elem: *Type, is_const: bool, zero_end: bool) *Type {
+        const k = SliceKey{ .elem = elem, .is_const = is_const, .zero_end = zero_end };
+        if (self.slices.get(k)) |t| return t;
+        const t = self.make(.{ .slice = .{ .elem = elem, .is_const = is_const, .zero_end = zero_end } });
+        self.slices.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    pub fn array(self: *TypeTable, elem: *Type, len: u64) *Type {
+        const k = ArrayKey{ .elem = elem, .len = len };
+        if (self.arrays.get(k)) |t| return t;
+        const t = self.make(.{ .array = .{ .elem = elem, .len = len } });
+        self.arrays.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    // rows > 0 是矩阵
+    pub fn vector(self: *TypeTable, elem: *Type, len: u32, rows: u32) *Type {
+        const k = VecKey{ .elem = elem, .len = len, .rows = rows };
+        if (self.vectors.get(k)) |t| return t;
+        const t = self.make(.{ .vector = .{ .elem = elem, .len = len, .rows = rows } });
+        self.vectors.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    pub fn optional(self: *TypeTable, elem: *Type) *Type {
+        if (self.optionals.get(elem)) |t| return t;
+        const t = self.make(.{ .optional = elem });
+        self.optionals.put(self.al(), elem, t) catch oom();
+        return t;
+    }
+
+    // 声明的错误集（按声明各是各的）：名字排好序、去重
+    pub fn new_error_set(self: *TypeTable, names: []const []const u8, display: []const u8) *Type {
+        const items = mem.alloc(self.al(), []const u8, names.len) catch oom();
+        for (names, 0..) |nm, i| items[i] = self.dup(nm);
+        // 插入排序（错误集都不大）
+        var i: usize = 1;
+        while (i < items.len) : (i += 1) {
+            const x = items[i];
+            var j = i;
+            while (j > 0 and mem.less(x, items[j - 1])) : (j -= 1) items[j] = items[j - 1];
+            items[j] = x;
+        }
+        var n: usize = 0;
+        for (items, 0..) |x, k| {
+            if (k > 0 and x == items[n - 1]) continue;
+            items[n] = x;
+            n += 1;
+        }
+        const info = mem.create(self.al(), ErrorSetInfo) catch oom();
+        info.* = .{ .names = items[0..n], .display = self.dup(display) };
+        return self.make(.{ .error_set = info });
+    }
+
+    // error.x 的类型：只有 x
+    pub fn error_literal(self: *TypeTable, name: []const u8) *Type {
+        if (self.error_literals.get(name)) |t| return t;
+        const display = fmt.alloc_print(self.al(), $"error.{name}") catch oom();
+        const one = [1][]const u8{name};
+        const t = self.new_error_set(&one, display);
+        self.error_literals.put(self.al(), self.dup(name), t) catch oom();
+        return t;
+    }
+
+    pub fn any_error(self: *TypeTable) *Type {
+        return self.any_error_t;
+    }
+
+    pub fn error_union(self: *TypeTable, set: *Type, payload: *Type) *Type {
+        const k = PairKey{ .a = set, .b = payload };
+        if (self.error_unions.get(k)) |t| return t;
+        const t = self.make(.{ .error_union = .{ .set = set, .payload = payload } });
+        self.error_unions.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    // 一串类型的地址连成键
+    fn addr_key(self: *TypeTable, types: []const *Type, extra: ?*Type) []const u8 {
+        var k: List(u8) = .{};
+        for (types) |t| put_addr(self.al(), &k, t);
+        if (extra) |t| {
+            k.push(self.al(), '>') catch oom();
+            put_addr(self.al(), &k, t);
+        }
+        return k.to_owned_slice(self.al()) catch oom();
+    }
+
+    pub fn function(self: *TypeTable, params: []const *Type, ret: *Type) *Type {
+        const k = self.addr_key(params, ret);
+        if (self.functions.get(k)) |t| return t;
+        const ps = mem.dupe(self.al(), *Type, params) catch oom();
+        const t = self.make(.{ .function = .{ .params = ps, .ret = ret } });
+        self.functions.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    pub fn closure(self: *TypeTable, sig: *Type) *Type {
+        if (self.closures.get(sig)) |t| return t;
+        const t = self.make(.{ .closure = sig });
+        self.closures.put(self.al(), sig, t) catch oom();
+        return t;
+    }
+
+    pub fn new_struct(self: *TypeTable) *Type {
+        const s = mem.create(self.al(), StructInfo) catch oom();
+        s.* = .{};
+        return self.make(.{ .struct_ = s });
+    }
+
+    pub fn new_enum(self: *TypeTable) *Type {
+        const e = mem.create(self.al(), EnumInfo) catch oom();
+        e.* = .{};
+        return self.make(.{ .enum_ = e });
+    }
+
+    pub fn new_union(self: *TypeTable) *Type {
+        const u = mem.create(self.al(), UnionInfo) catch oom();
+        u.* = .{};
+        return self.make(.{ .union_ = u });
+    }
+
+    pub fn new_interface(self: *TypeTable) *Type {
+        const i = mem.create(self.al(), InterfaceInfo) catch oom();
+        i.* = .{};
+        return self.make(.{ .interface_ = i });
+    }
+
+    // 编译器自己建的、已经解析好的结构体
+    fn builtin_struct(self: *TypeTable, name: []const u8, fields: []const StructField) *Type {
+        const t = self.new_struct();
+        const s = t.data.struct_;
+        s.named.name = name;
+        s.named.display = name;
+        s.named.state = .resolved;
+        s.fields.append_slice(self.al(), fields) catch oom();
+        return t;
+    }
+
+    fn builtin_enum(self: *TypeTable, name: []const u8, members: []const []const u8) *Type {
+        const t = self.new_enum();
+        const e = t.data.enum_;
+        e.named.name = name;
+        e.named.display = name;
+        e.tag = self.int_t(8, false, false);
+        for (members, 0..) |m, i| e.members.push(self.al(), .{ .name = m, .value = i as i128 }) catch oom();
+        e.named.state = .resolved;
+        return t;
+    }
+
+    // 反射的记录：#StructField .{ .name, .type, .default }、#EnumField .{ .name, .value }
+    pub fn struct_field_t(self: *TypeTable) *Type {
+        if (self.struct_field) |t| return t;
+        const str = self.slice(self.u8_t(), true);
+        const fields = [3]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t } };
+        const t = self.builtin_struct("#StructField", &fields);
+        self.struct_field = t;
+        return t;
+    }
+
+    pub fn enum_field_t(self: *TypeTable) *Type {
+        if (self.enum_field) |t| return t;
+        const str = self.slice(self.u8_t(), true);
+        const fields = [2]StructField{ .{ .name = "name", .ty = str }, .{ .name = "value", .ty = self.int_t(64, true, false) } };
+        const t = self.builtin_struct("#EnumField", &fields);
+        self.enum_field = t;
+        return t;
+    }
+
+    // import builtin 里的：Src .{ .file, .line, .func }、Os、Mode、Sanitize
+    pub fn src_t(self: *TypeTable) *Type {
+        if (self.src) |t| return t;
+        const str = self.slice(self.u8_t(), true);
+        const fields = [3]StructField{ .{ .name = "file", .ty = str }, .{ .name = "line", .ty = self.int_t(32, false, false) }, .{ .name = "func", .ty = str } };
+        const t = self.builtin_struct("builtin.Src", &fields);
+        self.src = t;
+        return t;
+    }
+
+    pub fn os_t(self: *TypeTable) *Type {
+        if (self.os) |t| return t;
+        self.os = self.builtin_enum("builtin.Os", &.{ "windows", "linux" }); // 只列做了的两个平台
+        return self.os.?;
+    }
+
+    pub fn mode_t(self: *TypeTable) *Type {
+        if (self.mode) |t| return t;
+        self.mode = self.builtin_enum("builtin.Mode", &.{ "debug", "release" });
+        return self.mode.?;
+    }
+
+    pub fn sanitize_t(self: *TypeTable) *Type {
+        if (self.sanitize) |t| return t;
+        self.sanitize = self.builtin_enum("builtin.Sanitize", &.{ "none", "address", "thread" });
+        return self.sanitize.?;
+    }
+
+    // #type_kind(T) 的结果：和关键字同名的后面加 _
+    pub fn type_kind_t(self: *TypeTable) *Type {
+        if (self.type_kind) |t| return t;
+        self.type_kind = self.builtin_enum("#TypeKind", &.{ "void", "noreturn", "bool", "int", "float", "pointer", "slice", "array", "struct_", "enum_", "union_", "optional", "error_set", "error_union", "function", "interface_", "closure", "type" });
+        return self.type_kind.?;
+    }
+
+    // 不知道是什么的一块内存（C 的 void * 指着的）：没有字段的结构体
+    pub fn anyopaque(self: *TypeTable) *Type {
+        if (self.anyopaque_t) |t| return t;
+        self.anyopaque_t = self.builtin_struct("anyopaque", &.{});
+        return self.anyopaque_t.?;
+    }
+
+    // inline fn 的尾随块参数里只在那里出现的 $X：每次贴的时候按实参定，实例里先绑这个占位的类型
+    pub fn per_paste(self: *TypeTable) *Type {
+        if (self.per_paste_t) |t| return t;
+        self.per_paste_t = self.builtin_struct("(decided by each call of the block)", &.{});
+        return self.per_paste_t.?;
+    }
+
+    // 元组：元素的类型一样就是同一个对象；字段名 0、1……
+    pub fn tuple(self: *TypeTable, elems: []const *Type) *Type {
+        const k = self.addr_key(elems, null);
+        if (self.tuples.get(k)) |t| return t;
+        const t = self.new_struct();
+        const s = t.data.struct_;
+        s.shape = .tuple;
+        s.named.state = .resolved;
+        var key: List(u8) = .{};
+        defer key.deinit(self.al());
+        var shown: List(u8) = .{};
+        defer shown.deinit(self.al());
+        for (elems, 0..) |e, i| {
+            const name = fmt.alloc_print(self.al(), $"{i}") catch oom();
+            s.fields.push(self.al(), .{ .name = name, .ty = e }) catch oom();
+            if (i > 0) {
+                key.push(self.al(), ',') catch oom();
+                shown.append_slice(self.al(), ", ") catch oom();
+            }
+            key.append_slice(self.al(), type_key(self.al(), e)) catch oom();
+            shown.append_slice(self.al(), type_name(self.al(), e)) catch oom();
+        }
+        s.named.name = fmt.alloc_print(self.al(), $"tuple({key.items})") catch oom();
+        s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}") catch oom();
+        self.tuples.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    // 没写类型的结构体字面量：字段名和类型一样就是同一个对象
+    pub fn anon_struct(self: *TypeTable, names: []const []const u8, types: []const *Type) *Type {
+        var kb: List(u8) = .{};
+        for (names) |n| {
+            kb.append_slice(self.al(), n) catch oom();
+            kb.push(self.al(), 0) catch oom();
+        }
+        kb.append_slice(self.al(), self.addr_key(types, null)) catch oom();
+        const k = kb.to_owned_slice(self.al()) catch oom();
+        if (self.anon_structs.get(k)) |t| return t;
+        const t = self.new_struct();
+        const s = t.data.struct_;
+        s.shape = .anon;
+        s.named.state = .resolved;
+        var key: List(u8) = .{};
+        defer key.deinit(self.al());
+        var shown: List(u8) = .{};
+        defer shown.deinit(self.al());
+        for (names, 0..) |n, i| {
+            s.fields.push(self.al(), .{ .name = self.dup(n), .ty = types[i] }) catch oom();
+            if (i > 0) {
+                key.push(self.al(), ',') catch oom();
+                shown.append_slice(self.al(), ", .") catch oom();
+            } else {
+                shown.push(self.al(), '.') catch oom();
+            }
+            key.append_slice(self.al(), n) catch oom();
+            key.push(self.al(), ':') catch oom();
+            key.append_slice(self.al(), type_key(self.al(), types[i])) catch oom();
+            shown.append_slice(self.al(), n) catch oom();
+            shown.append_slice(self.al(), ": ") catch oom();
+            shown.append_slice(self.al(), type_name(self.al(), types[i])) catch oom();
+        }
+        s.named.name = fmt.alloc_print(self.al(), $"struct({key.items})") catch oom();
+        s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}") catch oom();
+        self.anon_structs.put(self.al(), k, t) catch oom();
+        return t;
+    }
+
+    // const Meters = distinct f32;：底下的类型的一份拷贝（数、bool、指针），每次都是新的类型
+    pub fn make_distinct(self: *TypeTable, base: *Type, name: []const u8, display: []const u8) *Type {
+        const dn = mem.create(self.al(), DistinctName) catch oom();
+        dn.* = .{ .name = self.dup(name), .display = self.dup(display) };
+        const t = self.make(base.data);
+        t.distinct_name = dn;
+        return t;
+    }
+
+    // void / bool / i32 / usize 这样的名字；不是基本类型是 null
+    pub fn builtin(self: *TypeTable, name: []const u8) ?*Type {
+        if (name == "void") return self.void_t;
+        if (name == "noreturn") return self.noreturn_t;
+        if (name == "bool") return self.bool_t;
+        if (name == "anyerror") return self.any_error_t;
+        if (name == "type") return self.meta_t;
+        if (name == "anyopaque") return self.anyopaque();
+        if (name == "f32") return self.f32_t;
+        if (name == "f64") return self.f64_t;
+        if (name == "usize") return self.int_t(64, false, true);
+        if (name == "isize") return self.int_t(64, true, true);
+        // u1 … u64、i2 … i64 任意位宽，另有 u128 / i128
+        if (name.len >= 2 and (name[0] == 'u' or name[0] == 'i')) {
+            if (name[1] == '0') return null;
+            var bits: u32 = 0;
+            for (name[1..]) |c| {
+                if (c < '0' or c > '9') return null;
+                bits = bits * 10 + (c - '0');
+                if (bits > 1000) return null;
+            }
+            const is_signed = name[0] == 'i';
+            const min: u32 = if (is_signed) 2 else 1;
+            if (bits == 128 or (bits >= min and bits <= 64)) return self.int_t(bits as u16, is_signed, false);
+        }
+        return null;
+    }
+};
+
+fn put_addr(a: mem.Allocator, k: *List(u8), t: *Type) void {
+    const v: u64 = #int_from_ptr(t);
+    for (0..8) |i| k.push(a, #trunc(u8, v >> ((8 * i) as u6))) catch oom();
+}
+
+// ---------------------------------------------------------------- 名字
+
+// 报错里的名字，照 basalt 的写法；结果从 a 分配
+pub fn type_name(a: mem.Allocator, t: *const Type) []u8 {
+    var out: List(u8) = .{};
+    write_name(a, &out, t, false);
+    return out.to_owned_slice(a) catch oom();
+}
+
+// 符号里用的名字：不会撞（结构体按它的符号名）；泛型实例、元组、重载的符号名用
+pub fn type_key(a: mem.Allocator, t: *const Type) []u8 {
+    var out: List(u8) = .{};
+    write_name(a, &out, t, true);
+    return out.to_owned_slice(a) catch oom();
+}
+
+fn put(a: mem.Allocator, out: *List(u8), s: []const u8) void {
+    out.append_slice(a, s) catch oom();
+}
+
+fn put_num(a: mem.Allocator, out: *List(u8), v: u64) void {
+    var buf: [24]u8 = undefined;
+    var n: usize = 0;
+    var x = v;
+    while (true) {
+        buf[23 - n] = #trunc(u8, '0' + x % 10);
+        n += 1;
+        x /= 10;
+        if (x == 0) break;
+    }
+    put(a, out, buf[24 - n ..]);
+}
+
+// key 是 type_key（符号用：结构体写符号名、函数和向量的逗号后面不空格），不然是 type_name
+fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void {
+    if (t.distinct_name) |d| {
+        put(a, out, if (key) d.name else d.display);
+        return;
+    }
+    switch (t.data) {
+        .void_ => put(a, out, "void"),
+        .noreturn => put(a, out, "noreturn"),
+        .bool_ => put(a, out, "bool"),
+        .untyped_int => put(a, out, "integer literal"),
+        .untyped_float => put(a, out, "float literal"),
+        .error_ => put(a, out, "<error>"),
+        .meta => put(a, out, "type"),
+        .anyval => put(a, out, "anyval"),
+        .int => |i| {
+            if (i.is_size) {
+        put(a, out, if (i.is_signed) "isize" else "usize");
+        return;
+    }
+            put(a, out, if (i.is_signed) "i" else "u");
+            put_num(a, out, i.bits);
+        },
+        .float => |bits| {
+            put(a, out, "f");
+            put_num(a, out, bits);
+        },
+        .pointer => |p| {
+            put(a, out, if (p.zero_end) "[*:0]" else if (p.many) "[*]" else "*");
+            if (p.is_const) put(a, out, "const ");
+            write_name(a, out, p.elem, key);
+        },
+        .slice => |s| {
+            put(a, out, if (s.zero_end) "[:0]" else "[]");
+            if (s.is_const) put(a, out, "const ");
+            write_name(a, out, s.elem, key);
+        },
+        .array => |x| {
+            put(a, out, "[");
+            put_num(a, out, x.len);
+            put(a, out, "]");
+            write_name(a, out, x.elem, key);
+        },
+        .vector => |v| {
+            const sep = if (key) "," else ", ";
+            if (v.rows > 0) {
+                put(a, out, "#Matrix(");
+                put_num(a, out, v.rows);
+                put(a, out, sep);
+                put_num(a, out, v.len / v.rows);
+            } else {
+                put(a, out, "#Vector(");
+                put_num(a, out, v.len);
+            }
+            put(a, out, sep);
+            write_name(a, out, v.elem, key);
+            put(a, out, ")");
+        },
+        .struct_ => |s| put(a, out, if (key) s.named.name else s.named.display),
+        .enum_ => |e| put(a, out, if (key) e.named.name else e.named.display),
+        .union_ => |u| put(a, out, if (key) u.named.name else u.named.display),
+        .interface_ => |i| put(a, out, if (key) i.name else i.display),
+        .optional => |e| {
+            put(a, out, "?");
+            write_name(a, out, e, key);
+        },
+        .error_set => |e| put(a, out, e.display),
+        .error_union => |u| {
+            if (key) {
+                put(a, out, u.set.data.error_set.display); // type_key 没有自己的写法：照 type_name
+            } else if (!u.set.data.error_set.any) {
+                write_name(a, out, u.set, false);
+            }
+            if (key and u.set.data.error_set.any) {
+                out.items = out.items[0 .. out.items.len - u.set.data.error_set.display.len];
+            }
+            put(a, out, "!");
+            write_name(a, out, u.payload, false);
+        },
+        .function => |f| write_fn(a, out, &f, key, if (key) "fn(" else "fn ("),
+        .closure => |sig| write_fn(a, out, &sig.data.function, key, "Fn("),
+    }
+}
+
+fn write_fn(a: mem.Allocator, out: *List(u8), f: *const FnInfo, key: bool, open: []const u8) void {
+    put(a, out, open);
+    for (f.params, 0..) |p, i| {
+        if (i > 0) put(a, out, if (key) "," else ", ");
+        write_name(a, out, p, key);
+    }
+    put(a, out, if (key) ")" else ") ");
+    write_name(a, out, f.ret, key);
+}
+
+// 类型里有没有 <error>（具名类型不往里看）
+pub fn has_error(t: ?*const Type) bool {
+    const x = t orelse return false;
+    return switch (x.data) {
+        .error_ => true,
+        .pointer => |p| has_error(p.elem),
+        .vector => |v| has_error(v.elem),
+        .slice => |s| has_error(s.elem),
+        .array => |r| has_error(r.elem),
+        .optional => |e| has_error(e),
+        .error_union => |u| has_error(u.payload),
+        .closure => |sig| has_error(sig),
+        .function => |f| blk: {
+            if (has_error(f.ret)) break :blk true;
+            for (f.params) |p| {
+                if (has_error(p)) break :blk true;
+            }
+            break :blk false;
+        },
+        .struct_ => |s| blk: { // 元组、没写类型的结构体字面量：按字段的类型
+            if (!s.structural()) break :blk false;
+            for (s.fields.items) |f| {
+                if (has_error(f.ty)) break :blk true;
+            }
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+// 表示用的整数类型：整数就是它自己，枚举是它的标签类型；别的是 null
+pub fn int_repr(t: *Type) ?*Type {
+    return switch (t.data) {
+        .int => t,
+        .enum_ => |e| e.tag,
+        else => null,
+    };
+}
+
+// 向量 / 矩阵的分量类型，别的就是它自己
+pub fn scalar_of(t: *Type) *Type {
+    return switch (t.data) {
+        .vector => |v| v.elem,
+        else => t,
+    };
+}
+
+// 元素就在值里的（数组、向量）
+pub fn elems_inline(t: *const Type) bool {
+    return t.data == .array or t.data == .vector;
+}
+
+// []const u8 或 []u8
+pub fn is_string(t: *const Type) bool {
+    return switch (t.data) {
+        .slice => |s| switch (s.elem.data) {
+            .int => |i| i.bits == 8 and !i.is_signed,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+// 只在编译期有的（类型、反射的记录、里面放着它们的）：不能留到运行时
+pub fn comptime_only(t: *const Type) bool {
+    return switch (t.data) {
+        .meta, .anyval => true,
+        .array => |r| comptime_only(r.elem),
+        .slice => |s| comptime_only(s.elem),
+        .pointer => |p| comptime_only(p.elem),
+        .optional => |e| comptime_only(e),
+        .struct_ => |s| blk: {
+            for (s.fields.items) |f| {
+                if (f.ty.data == .meta or f.ty.data == .anyval) break :blk true;
+            }
+            break :blk false;
+        },
+        else => false,
+    };
+}
+
+// ---------------------------------------------------------------- 布局（同 C++ 的：照生成时的 LLVM 类型和 x86-64 的 DataLayout）
+
+// 整数在内存里：扩到整字节，LLVM 按不小于它的 2 的幂对齐（最多 16），大小取到对齐的倍数
+fn int_align(bits: u64) u64 {
+    const bytes = (bits + 7) / 8;
+    var al: u64 = 1;
+    while (al < bytes and al < 16) al *= 2;
+    return al;
+}
+
+fn round_up(v: u64, al: u64) u64 {
+    return if (al > 0) (v + al - 1) / al * al else v;
+}
+
+pub fn type_size(t: *const Type) u64 {
+    return switch (t.data) {
+        .void_, .noreturn, .error_, .untyped_int, .untyped_float, .function, .meta, .anyval => 0,
+        .interface_ => 16,
+        .bool_ => 1,
+        .int => |i| round_up((i.bits + 7) / 8, int_align(i.bits)),
+        .float => |bits| bits / 8,
+        .pointer => 8,
+        .slice, .closure => 16,
+        .array => |r| type_size(r.elem) * r.len,
+        .vector => |v| blk: { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
+            const raw = type_size(v.elem) * v.len;
+            break :blk if (v.rows > 0) raw else round_up(raw, type_align(t));
+        },
+        .enum_ => |e| type_size(e.tag.?),
+        .error_set => 2,
+        .struct_ => |s| blk: {
+            if (s.backing) |b| break :blk type_size(b);
+            var off: u64 = 0;
+            for (s.fields.items, 0..) |f, i| off = round_up(off, field_align(s, i)) + type_size(f.ty);
+            break :blk round_up(off, type_align(t));
+        },
+        .union_ => |u| blk: {
+            var payload: u64 = 0;
+            var pa: u64 = 1;
+            for (u.variants.items) |v| {
+                payload = #max(payload, type_size(v.payload));
+                pa = #max(pa, type_align(v.payload));
+            }
+            const tag = type_size(u.tag.?);
+            const al = #max(type_align(u.tag.?), pa);
+            break :blk round_up(round_up(tag, pa) + payload, al);
+        },
+        .optional => |e| if (e.data == .pointer) 8 else round_up(type_size(e) + 1, type_align(e)), // { T, i8 }
+        .error_union => |eu| blk: {
+            if (eu.payload.data == .void_) break :blk 2;
+            const al = #max(type_align(eu.payload), 2);
+            break :blk round_up(round_up(type_size(eu.payload), 2) + 2, al);
+        },
+    };
+}
+
+// 字段实际的对齐（类型的和 @align 取大的；@layout(.packed) 是 1）
+pub fn field_align(s: *const StructInfo, index: usize) u64 {
+    if (s.byte_packed) return 1;
+    return #max(type_align(s.fields.items[index].ty), s.fields.items[index].align as u64);
+}
+
+pub fn field_offset(s: *const StructInfo, index: usize) u64 {
+    var off: u64 = 0;
+    for (s.fields.items, 0..) |f, i| {
+        off = round_up(off, field_align(s, i));
+        if (i == index) return off;
+        off += type_size(f.ty);
+    }
+    return off;
+}
+
+pub fn type_align(t: *const Type) u64 {
+    return switch (t.data) {
+        .bool_ => 1,
+        .int => |i| int_align(i.bits),
+        .float => |bits| bits / 8,
+        .pointer, .slice, .closure, .interface_ => 8,
+        .array => |r| type_align(r.elem),
+        .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐
+            if (v.rows > 0) break :blk type_align(v.elem);
+            const raw = type_size(v.elem) * v.len;
+            var al: u64 = 1;
+            while (al < raw) al *= 2;
+            break :blk al;
+        },
+        .enum_ => |e| type_align(e.tag.?),
+        .error_set => 2,
+        .struct_ => |s| blk: {
+            if (s.backing) |b| break :blk type_align(b);
+            if (s.byte_packed) break :blk 1;
+            var al: u64 = #max(1, s.align as u64);
+            for (0..s.fields.items.len) |i| al = #max(al, field_align(s, i));
+            break :blk al;
+        },
+        .union_ => |u| blk: {
+            var al = type_align(u.tag.?);
+            for (u.variants.items) |v| al = #max(al, type_align(v.payload));
+            break :blk al;
+        },
+        .optional => |e| if (e.data == .pointer) 8 else type_align(e),
+        .error_union => |eu| if (eu.payload.data == .void_) 2 else #max(type_align(eu.payload), 2),
+        else => 1,
+    };
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+test "类型：结构一样的类型是同一个对象，名字照 basalt 的写法（C++ 的用例照搬，另加几种）" {
+    const a = testing.allocator();
+    var t = TypeTable.init(a);
+    defer t.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const n = arena.allocator();
+    try #expect(t.builtin("u8").? == t.u8_t());
+    try #expect(t.builtin("u3").? == t.int_t(3, false, false));
+    try #expect(t.builtin("i1") == null and t.builtin("u65") == null and t.builtin("u08") == null);
+    try #expect(t.slice(t.u8_t(), true) == t.slice(t.builtin("u8").?, true));
+    try #expect(type_name(n, t.slice(t.u8_t(), true)) == "[]const u8");
+    const i32_t = t.builtin("i32").?;
+    try #expect(type_name(n, t.pointer(t.array(i32_t, 4), false, false, false)) == "*[4]i32");
+    try #expect(is_string(t.slice(t.u8_t(), false)));
+    try #expect(type_name(n, t.pointer(t.u8_t(), true, true, true)) == "[*:0]const u8");
+    try #expect(t.pointer(t.u8_t(), false, false, true) == t.pointer(t.u8_t(), false, false, false)); // 只有 [*]T 能带结束符
+    try #expect(type_name(n, t.optional(t.usize_t())) == "?usize");
+    const e = t.new_error_set(&.{ "b", "a", "b" }, "MyError");
+    try #expect(e.data.error_set.names.len == 2 and e.data.error_set.names[0] == "a" and e.data.error_set.has("b"));
+    try #expect(type_name(n, t.error_union(e, t.void_t)) == "MyError!void");
+    try #expect(type_name(n, t.error_union(t.any_error(), i32_t)) == "!i32");
+    try #expect(t.error_literal("x") == t.error_literal("x") and type_name(n, t.error_literal("x")) == "error.x");
+    const ib = [2]*Type{ i32_t, t.bool_t };
+    const f = t.function(&ib, t.void_t);
+    try #expect(f == t.function(&ib, t.void_t));
+    try #expect(type_name(n, f) == "fn (i32, bool) void" and type_key(n, f) == "fn(i32,bool)void");
+    try #expect(type_name(n, t.closure(f)) == "Fn(i32, bool) void");
+    try #expect(type_name(n, t.vector(t.f32_t, 4, 0)) == "#Vector(4, f32)" and type_key(n, t.vector(t.f32_t, 16, 4)) == "#Matrix(4,4,f32)");
+    const tup = t.tuple(&ib);
+    try #expect(tup == t.tuple(&ib) and type_name(n, tup) == ".{ i32, bool }" and type_key(n, tup) == "tuple(i32,bool)");
+    const ii = [2]*Type{ i32_t, i32_t };
+    const anon = t.anon_struct(&.{ "x", "y" }, &ii);
+    try #expect(type_name(n, anon) == ".{ .x: i32, .y: i32 }" and type_key(n, anon) == "struct(x:i32,y:i32)");
+    const meters = t.make_distinct(t.f32_t, "geo.Meters", "Meters");
+    try #expect(meters != t.f32_t and type_name(n, meters) == "Meters" and type_key(n, meters) == "geo.Meters");
+    try #expect(has_error(t.slice(t.error_t, true)) and !has_error(tup));
+}
+
+test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到 2 的幂、结构体按字段对齐、可选、错误联合、联合、向量" {
+    const a = testing.allocator();
+    var t = TypeTable.init(a);
+    defer t.deinit();
+    const u8_t = t.u8_t();
+    const u32_t = t.int_t(32, false, false);
+    const u24 = t.int_t(24, false, false);
+    try #expect(type_size(u24) == 4 and type_align(u24) == 4);
+    try #expect(type_size(t.int_t(128, true, false)) == 16 and type_align(t.int_t(128, true, false)) == 16);
+    const s = t.new_struct();
+    const fields = [3]StructField{ .{ .name = "a", .ty = u8_t }, .{ .name = "b", .ty = u32_t }, .{ .name = "c", .ty = u8_t } };
+    try s.data.struct_.fields.append_slice(t.arena.allocator(), &fields);
+    try #expect(type_size(s) == 12 and type_align(s) == 4 and field_offset(s.data.struct_, 1) == 4 and field_offset(s.data.struct_, 2) == 8);
+    try #expect(type_size(t.optional(u32_t)) == 8 and type_size(t.optional(t.pointer(u8_t, false, false, false))) == 8);
+    try #expect(type_size(t.error_union(t.any_error(), t.void_t)) == 2 and type_size(t.error_union(t.any_error(), u32_t)) == 8);
+    try #expect(type_size(t.vector(t.f32_t, 3, 0)) == 16 and type_align(t.vector(t.f32_t, 3, 0)) == 16);
+    try #expect(type_size(t.vector(t.f32_t, 16, 4)) == 64 and type_align(t.vector(t.f32_t, 16, 4)) == 4);
+    try #expect(type_size(t.slice(u8_t, true)) == 16 and type_size(t.array(u32_t, 5)) == 20);
+    const tag = t.new_enum();
+    tag.data.enum_.tag = u8_t;
+    const un = t.new_union();
+    un.data.union_.tag = tag;
+    const variants = [2]UnionVariant{ .{ .name = "x", .payload = t.f64_t }, .{ .name = "none", .payload = t.void_t } };
+    try un.data.union_.variants.append_slice(t.arena.allocator(), &variants);
+    try #expect(type_size(un) == 16 and type_align(un) == 8);
+    try #expect(comptime_only(t.struct_field_t()) and !comptime_only(s));
+}
