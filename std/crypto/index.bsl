@@ -15,3 +15,4 @@ pub import .curve25519.{X25519, Ed25519, IdentityError, SignatureError};
 pub import .aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
 pub import .ecc.{P256, P384, Curve, EccError};
 pub import .rsa.{RsaPublicKey, RsaError, verify_pkcs1v15, verify_pss};
+pub import .sha1.{Sha1};

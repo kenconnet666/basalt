@@ -36,6 +36,7 @@ pub const Error = error{
     bad_encoding, // gzip / deflate 的正文解不开
     bad_url,
     unsupported_scheme, // 不是 http / https
+    websocket_handshake, // 对面不肯升级成 WebSocket、Sec-WebSocket-Accept 不对
     tls_failed, // HTTPS 的握手失败（证书不对、对面不说 TLS 1.3……，细节在 FetchOptions.tls_diagnostics）
     too_many_redirects,
     connect_failed,

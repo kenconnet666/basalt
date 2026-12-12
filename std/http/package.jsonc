@@ -5,5 +5,6 @@
   "deps": {
     "std.compress": { "path": "../compress" },
     "std.tls": { "path": "../tls" },
+    "std.crypto": { "path": "../crypto" },
   },
 }

@@ -19,6 +19,9 @@ import std.core.text;
 import std.core.collections.{List};
 import std.compress;
 import std.tls;
+import std.crypto;
+import std.core.base64;
+import .websocket.{WebSocket, accept_key};
 import .head.{Head, Header, Method, Error, parse_response, check_header, method_name};
 import .body.{Input, BodyReader, Framing};
 
@@ -66,7 +69,7 @@ pub fn parse_url(s: []const u8) Error!Url {
         }
         url.port = p as u16;
     } else {
-        url.port = if (text.eql_ignore_case_ascii(scheme, "https")) 443 else 80;
+        url.port = if (text.eql_ignore_case_ascii(scheme, "https") or text.eql_ignore_case_ascii(scheme, "wss")) 443 else 80;
     }
     return url;
 }
@@ -86,6 +89,7 @@ pub const FetchOptions = struct {
     max_redirects: u8 = 5,
     max_head: usize = 16 * 1024,
     tls_diagnostics: ?*tls.Diagnostics = null, // HTTPS 握手失败（tls_failed）时具体的原因
+    websocket_key: []const u8 = "", // 内部用：Client.websocket 的握手（发升级的头、停在 101）
 };
 
 pub const Client = struct {
@@ -122,6 +126,33 @@ pub const Client = struct {
                 send_body = null;
             }
         }
+    }
+
+    // 连上一个 WebSocket（ws:// 或者 wss://）：HTTP 的升级握手（RFC 6455 第 4.1 节），对面回 101 且 Sec-WebSocket-Accept 对得上
+    pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!WebSocket {
+        var url = try parse_url(url_text);
+        if (text.eql_ignore_case_ascii(url.scheme, "ws")) url.scheme = "http"
+        else if (text.eql_ignore_case_ascii(url.scheme, "wss")) url.scheme = "https"
+        else return error.unsupported_scheme;
+        var raw: [16]u8 = undefined;
+        crypto.random_bytes(&raw);
+        var kb: [24]u8 = undefined;
+        const key = base64.encode(&kb, &raw);
+        var o = opts;
+        o.websocket_key = key;
+        o.decompress = false;
+        const resp = try self.send(url, .get, null, o);
+        var acc: [28]u8 = undefined;
+        const want = accept_key(&acc, key);
+        const ok = resp.head.status == 101 and has_token(resp.head.get("upgrade") orelse "", "websocket") and
+            has_token(resp.head.get("connection") orelse "", "upgrade") and (resp.head.get("sec-websocket-accept") orelse "") == want;
+        if (!ok) {
+            resp.deinit();
+            return error.websocket_handshake;
+        }
+        resp.body = BodyReader.init(&resp.input, .until_close, 0);
+        const w = if (resp.tls) |*t| t.writer() else resp.conn.writer();
+        return .{ .a = self.a, .r = resp.body.reader(), .w = w, .client = true, .on_deinit = .{ .ctx = resp, .f = release_response } };
     }
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
@@ -178,8 +209,13 @@ pub const Client = struct {
         const ipv6_close = if (url.ipv6) "]" else "";
         w.print($"{mname} {url.target} HTTP/1.1\r\nHost: {ipv6_open}{url.host}{ipv6_close}") catch return error.bad_url;
         if (url.port != (if (https) 443 else 80)) w.print($":{url.port}") catch return error.bad_url;
-        w.write("\r\nConnection: close\r\n") catch return error.bad_url;
-        if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate\r\n") catch return error.bad_url;
+        const upgrade = opts.websocket_key.len > 0;
+        if (upgrade) {
+            w.print($"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {opts.websocket_key}\r\n") catch return error.bad_url;
+        } else {
+            w.write("\r\nConnection: close\r\n") catch return error.bad_url;
+            if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate\r\n") catch return error.bad_url;
+        }
         if (body) |b| w.print($"Content-Length: {b.len}\r\n") catch return error.bad_url;
         const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
         cw.write(hw.written()) catch return error.write_failed;
@@ -190,7 +226,7 @@ pub const Client = struct {
         while (true) {
             const head_text = (try resp.input.read_head()) orelse return error.truncated;
             try parse_response(head_text, &resp.head);
-            if (resp.head.status >= 200) break;
+            if (resp.head.status >= 200 or (upgrade and resp.head.status == 101)) break;
         }
         const st = resp.head.status;
         const framing: Framing = if (method == .head or st == 204 or st == 304) .none
@@ -204,6 +240,22 @@ pub const Client = struct {
         return resp;
     }
 };
+
+fn release_response(p: *anyopaque) void {
+    (p as *Response).deinit();
+}
+
+// 逗号分开的一串里有 token（不分大小写）
+fn has_token(value: []const u8, token: []const u8) bool {
+    var it = value;
+    while (it.len > 0) {
+        const comma = mem.index_of(it, ',');
+        const one = mem.trim(if (comma) |c| it[0..c] else it, " \t");
+        if (text.eql_ignore_case_ascii(one, token)) return true;
+        it = if (comma) |c| it[c + 1 ..] else "";
+    }
+    return false;
+}
 
 fn has(headers: []const Header, name: []const u8) bool {
     for (headers) |h| {
@@ -316,6 +368,15 @@ fn route(a: mem.Allocator, req: *Request) !void {
         defer mem.free(a, b);
         return req.respond(200, &.{}, b);
     }
+    if (t == "/ws") { // WebSocket 回显：文字回文字、二进制回二进制，对面关了就完
+        var ws = try req.websocket(null);
+        defer ws.deinit();
+        while (try ws.receive()) |m| {
+            defer m.deinit(a);
+            if (m.kind == .text) try ws.send_text(m.data) else try ws.send_binary(m.data);
+        }
+        return;
+    }
     if (t == "/old") return req.respond(302, &.{.{ .name = "Location", .value = "/hello" }}, "");
     if (t == "/dir/loop") return req.respond(302, &.{.{ .name = "Location", .value = "loop" }}, "");
     if (t == "/chunks") {
@@ -367,6 +428,42 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
         r.deinit();
         break :blk false;
     } else |e| e == error.too_many_redirects);
+}
+
+test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB 的二进制（64 位的长度）、ping、关闭握手；不是升级的请求回 400" {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    const port = try l.port();
+    var t = try thread.spawn(a, .{}, test_server, .{l});
+    var c = Client{ .io = fs, .a = a };
+    var quit_url: [64]u8 = undefined;
+    const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
+    defer {
+        if (c.fetch(quit, .{})) |r| r.deinit() else |_| {}
+        t.join();
+    }
+    var ub: [64]u8 = undefined;
+    var ws = try c.websocket(try fmt.buf_print(&ub, $"ws://127.0.0.1:{port}/ws"), .{});
+    defer ws.deinit();
+    try ws.send_text("hello websocket");
+    const m1 = (try ws.receive()).?;
+    defer m1.deinit(a);
+    try #expect(m1.kind == .text and m1.data == "hello websocket");
+    var big: List(u8) = .{};
+    defer big.deinit(a);
+    for (0..100000) |i| try big.push(a, #trunc(u8, i * 13));
+    try ws.ping("are you there");
+    try ws.send_binary(big.items);
+    const m2 = (try ws.receive()).?; // 对面的 pong 跳过了
+    defer m2.deinit(a);
+    try #expect(m2.kind == .binary and m2.data == big.items);
+    try ws.close(1000, "bye");
+    try #expect((try ws.receive()) == null and ws.close_code.? == 1000);
+    const plain = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/ws"), .{});
+    defer plain.deinit();
+    try #expect(plain.head.status == 400);
 }
 
 test "http 客户端：URL 的各种写法" {

@@ -22,6 +22,8 @@ import std.core.text;
 import std.core.collections.{List};
 import .head.{Head, Header, Error, parse_request, reason, status_has_body, check_header, http_date};
 import .body.{Input, BodyReader, BodyWriter, Framing};
+import std.core.base64;
+import .websocket.{WebSocket, accept_key};
 
 pub const Options = struct {
     max_head: usize = 16 * 1024, // 请求头最大多少（也是读的缓冲）
@@ -168,6 +170,46 @@ pub const Request = struct {
         self.srv.out.write(s.items) catch return error.write_failed;
     }
 
+    // 是 WebSocket 的握手（GET、Upgrade: websocket、Connection 里有 upgrade）
+    pub fn is_websocket(self: *const Request) bool {
+        const h = self.head;
+        return h.method == .get and has_token(h.get("upgrade") orelse "", "websocket") and has_token(h.get("connection") orelse "", "upgrade");
+    }
+
+    // 升级成 WebSocket（RFC 6455 第 4.2 节）：查握手、回 101（protocol 是选中的子协议）；之后这个连接归 WebSocket，next 给 null。
+    // 不是合法的握手：回 400（版本不对回 426 带上 13）、报 bad_header
+    pub fn websocket(self: *Request, protocol: ?[]const u8) Error!WebSocket {
+        if (!self.is_websocket() or self.responded) {
+            try self.respond(400, &.{}, "");
+            return error.bad_header;
+        }
+        if (!((self.head.get("sec-websocket-version") orelse "") == "13")) {
+            try self.respond(426, &.{.{ .name = "Sec-WebSocket-Version", .value = "13" }}, "");
+            return error.bad_header;
+        }
+        const key = self.head.get("sec-websocket-key") orelse "";
+        var raw: [32]u8 = undefined;
+        const n = base64.decode(&raw, key) catch 0;
+        if (n != 16) {
+            try self.respond(400, &.{}, "");
+            return error.bad_header;
+        }
+        var acc: [28]u8 = undefined;
+        const accept = accept_key(&acc, key);
+        const w = self.srv.out;
+        w.print($"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n") catch return error.write_failed;
+        if (protocol) |p| {
+            try check_header(.{ .name = "Sec-WebSocket-Protocol", .value = p });
+            w.print($"Sec-WebSocket-Protocol: {p}\r\n") catch return error.write_failed;
+        }
+        w.write("\r\n") catch return error.write_failed;
+        w.flush() catch return error.write_failed;
+        self.responded = true;
+        self.keep_alive = false;
+        self.body = BodyReader.init(&self.srv.in, .until_close, 0);
+        return .{ .a = self.srv.a, .r = self.body.reader(), .w = w, .client = false };
+    }
+
     // 收尾（next 里调）：没回的回 500，流着的写完，正文没读完的读掉
     fn wrap_up(self: *Request) Error!void {
         if (!self.responded) {
@@ -179,6 +221,18 @@ pub const Request = struct {
     }
 };
 
+
+// 逗号分开的一串里有 token（不分大小写）
+fn has_token(value: []const u8, token: []const u8) bool {
+    var it = value;
+    while (it.len > 0) {
+        const comma = mem.index_of(it, ',');
+        const one = mem.trim(if (comma) |c| it[0..c] else it, " \t");
+        if (text.eql_ignore_case_ascii(one, token)) return true;
+        it = if (comma) |c| it[c + 1 ..] else "";
+    }
+    return false;
+}
 
 // ---------------------------------------------------------------- 测试
 

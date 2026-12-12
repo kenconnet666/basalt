@@ -7,3 +7,5 @@ pub import .head.{Method, Version, Header, Encoding, Error, Head, parse_request,
 pub import .body.{Input, Framing, BodyReader, BodyWriter};
 pub import .server.{Server, Request, Options};
 pub import .client.{Client, Response, FetchOptions, Url, parse_url};
+pub import .websocket.{WebSocket, Message, accept_key};
+pub import .websocket;
