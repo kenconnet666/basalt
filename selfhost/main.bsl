@@ -5,6 +5,7 @@
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
+import std.core.fmt;
 import std.core.log;
 import std.core.collections.{List};
 import std.lsp;
@@ -37,7 +38,7 @@ fn serve() u8 {
     }
     if ((what == "build" or what == "run") and args.list.len >= 3) return build_cmd(a, what == "run", args.list[2..]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] | run <file.bsl> [--release]]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] | run <file.bsl> [--release]]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -140,7 +141,7 @@ const Cursor = struct {
 fn build_cmd(a: mem.Allocator, run: bool, rest: []const []const u8) u8 {
     var opts = build.Options{};
     for (rest[1..]) |x| {
-        if (x == "--release") opts.release = true else if (x == "--test") opts.tests = true else if (x == "--emit-llvm") opts.emit_llvm = true else {
+        if (x == "--release") opts.release = true else if (x == "--test") opts.tests = true else if (x == "--emit-llvm") opts.emit_llvm = true else if (x.starts_with("--jobs=")) opts.jobs = fmt.parse_int(u32, x[7..], 10) catch 0 else {
             log.err($"unknown option {x}");
             return 2;
         }

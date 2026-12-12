@@ -653,7 +653,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
 
 // ?*T（可选的指针）
 fn ptr_optional(t: *const Type) bool {
-    return t.data == .optional and t.data.optional.data == .pointer and !t.data.optional.data.pointer.many;
+    return t.data == .optional and t.data.optional.data == .pointer; // ?*T、?[*]T 都是（同 C++）
 }
 
 // if 当值（syntax.md 第 9 节）：要有 else；条件编译期就知道时只查走得到的那支；一支是 null、没有期望的类型时另一支的类型包成可选（同 Zig）

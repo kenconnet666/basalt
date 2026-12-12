@@ -179,7 +179,7 @@ fn is_pascal(name: []const u8) bool {
 }
 
 // 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：同 C++ 的 looks_like_type
-fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
+pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
     const n = n0 orelse return false;
     switch (n.data) {
         .container_type, .error_set_type, .interface_type, .distinct_type => return true,

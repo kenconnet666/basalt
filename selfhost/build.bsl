@@ -22,6 +22,8 @@ import .codegen.emit;
 import .codegen.llvm;
 import .codegen.target;
 import .codegen.toolchain;
+import std.core.thread;
+import std.core.hash;
 import .cinterop.cheader;
 import .sema.hir;
 
@@ -31,6 +33,7 @@ pub const Options = struct {
     out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
+    jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
 };
 
 pub const Result = struct {
@@ -92,34 +95,33 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     defer l.deinit();
     const api = &l.api;
     target.init(api);
-    const tm = target.machine(api, opts.release) catch {
+    // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
+    const probe = target.machine(api, opts.release) catch {
         io.eprintln("error: no x86-64 target in LLVM");
         return .{ .ok = false };
     };
-    defer api.dispose_target_machine(tm);
+    api.dispose_target_machine(probe);
     const kind = if (opts.release) "release" else "debug";
     const suffix = if (opts.tests) "_test" else "";
     const obj_dir = fmt.alloc_print(al, $"{opts.out_dir}/obj/{kind}{suffix}").!;
     make_dirs(al, obj_dir);
     var objs: List([]const u8) = .{};
     defer objs.deinit(al);
-    for (p.units.items, 0..) |u, k| {
-        const obj = fmt.alloc_print(al, $"{obj_dir}/{u.prefix}.o").!;
-        if (!compile_module(a, api, tm, &w, k as u32, opts, obj)) return .{ .ok = false };
-        objs.push(al, obj).!;
-    }
+    const cache = Cache{ .dir = fmt.alloc_print(al, $"{opts.out_dir}/cache/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
+    make_dirs(al, cache.dir);
+    if (!compile_all(a, api, &w, opts, obj_dir, cache, &objs, al)) return .{ .ok = false };
 
     // 运行时、包里的 C / C++、链接
     const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt").!;
     make_dirs(al, rt_dir);
     if (!runtime_objects(al, tc, rt_dir, &objs)) return .{ .ok = false };
-    const name = stem(input);
+    const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
     const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
     var link_args: List([]const u8) = .{};
     defer link_args.deinit(al);
     if (!c_side(al, tc, &p, &w, opts, out, obj_dir, &objs, &link_args)) return .{ .ok = false };
-    const exe = fmt.alloc_print(a, $"{out}/bin/{kind}{suffix}/{name}{if (builtin.os == .windows) ".exe" else ""}").!;
+    const exe = fmt.alloc_print(a, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
     make_dirs(al, load.dir_of(exe));
     if (!link(al, tc, objs.items, link_args.items, exe)) {
         mem.free(a, exe);
@@ -128,8 +130,82 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     return .{ .ok = true, .exe };
 }
 
-// 一个模块：生成、校验、优化、出目标文件（各自的 LLVMContext）
-fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachine, w: *World, unit: u32, opts: Options, obj: []const u8) bool {
+// 目标文件按内容缓存（同 C++ 的 object_cache_key，build.md 第 4.3 节）：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
+// 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）
+const Cache = struct {
+    dir: []const u8,
+    salt: []const u8, // 档、目标、编译器（大小和修改时间）
+};
+
+// 编译器自己：可执行文件的大小和修改时间（换了编译器缓存就不认）
+fn compiler_stamp(al: mem.Allocator) []const u8 {
+    const exe = (process.exe_path(al) catch null) orelse return "?";
+    const st = io.blocking().stat(exe) catch return "?";
+    return fmt.alloc_print(al, $"{st.size}:{st.modified_ns}").!;
+}
+
+// 几个模块同时生成（build.md 第 4.3 节）：工作线程各有自己的 LLVMContext（每个模块一个）、TargetMachine 和 arena，
+// 从一个原子的下标里领模块；检查完的 World 只读。结果按模块的顺序排（链接的顺序和串行时一样）
+const Work = struct {
+    a: mem.Allocator,
+    api: *const llvm.Api,
+    w: *World,
+    opts: Options,
+    obj_dir: []const u8,
+    cache: Cache,
+    next: u32 = 0,
+    failed: bool = false,
+    results: []?[]const u8, // 每个模块的目标文件（从 a 分配）
+};
+
+fn compile_all(a: mem.Allocator, api: *const llvm.Api, w: *World, opts: Options, obj_dir: []const u8, cache: Cache, objs: *List([]const u8), al: mem.Allocator) bool {
+    const n = w.prog.units.items.len;
+    const results = mem.alloc(al, ?[]const u8, n).!;
+    for (results) |*r| r.* = null;
+    var work = Work{ .a, .api, .w, .opts, .obj_dir, .cache, .results };
+    const want = if (opts.jobs != 0) opts.jobs as usize else #min(thread.cpu_count(), 16);
+    const count = #max(1, #min(want, n));
+    var threads: List(thread.Thread(void)) = .{};
+    defer threads.deinit(al);
+    for (1..count) |_| {
+        const t = thread.spawn(a, .{ .name = "codegen" }, work_loop, .{&work}) catch break; // 起不了就少几个
+        threads.push(al, t).!;
+    }
+    work_loop(&work); // 这个线程也干
+    for (threads.items) |*t| t.join();
+    defer for (results) |r| {
+        if (r) |x| mem.free(a, x);
+    };
+    if (#atomic_load(&work.failed, .acquire)) return false;
+    for (results) |r| objs.push(al, mem.dupe(al, u8, r.?).!).!;
+    return true;
+}
+
+fn work_loop(work: *Work) void {
+    const tm = target.machine(work.api, work.opts.release) catch {
+        #atomic_store(&work.failed, true, .release);
+        return;
+    };
+    defer work.api.dispose_target_machine(tm);
+    const n = work.w.prog.units.items.len as u32;
+    while (true) {
+        const k = #atomic_rmw(&work.next, .add, 1, .relaxed);
+        if (k >= n or #atomic_load(&work.failed, .acquire)) break;
+        var arena = mem.Arena.init(work.a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        const obj = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[k].prefix}.o").!;
+        if (compile_module(work.a, al, work.api, tm, work.w, k, work.opts, obj, work.cache)) |got| {
+            work.results[k] = mem.dupe(work.a, u8, got).!;
+        } else {
+            #atomic_store(&work.failed, true, .release);
+        }
+    }
+}
+
+// 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
+// obj：--emit-llvm 时 IR 写在它旁边（这时不用缓存：要的是优化完的 IR）
+fn compile_module(a: mem.Allocator, al: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachine, w: *World, unit: u32, opts: Options, obj: []const u8, cache: Cache) ?[]const u8 {
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
     const path = w.prog.units.items[unit].path;
@@ -145,7 +221,7 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
     e.emit_unit(unit);
     if (e.unsupported.items.len != 0) {
         for (e.unsupported.items) |u| io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}");
-        return false;
+        return null;
     }
     var why: ?[*:0]u8 = null;
     const bad = api.verify_module(m, .return_status, &why) != 0;
@@ -155,23 +231,39 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
     }
     if (bad) {
         if (opts.emit_llvm) write_ll(a, api, m, obj); // 校验不过的也写出来（没优化的），查后端的问题正要它
-        return false;
+        return null;
     }
+    const cached = fmt.alloc_print(al, $"{cache.dir}/{cache_key(al, api, m, cache.salt)}.o").!;
+    if (!opts.emit_llvm and toolchain.exists(cached)) return cached;
     target.optimize(api, m, tm, opts.release, false) catch {
         io.eprintln($"error: {path}: the optimizer failed");
-        return false;
+        return null;
     };
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     const bytes = target.emit_object(api, a, m, tm) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
-        return false;
+        return null;
     };
     defer mem.free(a, bytes);
-    io.write_file(io.blocking(), obj, bytes) catch {
-        io.eprintln($"error: can't write {obj}");
-        return false;
+    io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
+        io.eprintln($"error: can't write {cached}");
+        return null;
     };
-    return true;
+    return cached;
+}
+
+// 模块的键：没优化的 IR 的 bitcode 和 salt 的 BLAKE3，取前 16 个字节写成十六进制
+fn cache_key(al: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, salt: []const u8) []const u8 {
+    const buf = api.write_bitcode_to_memory_buffer(m);
+    defer api.dispose_memory_buffer(buf);
+    var h = hash.Blake3.init();
+    if (api.get_buffer_start(buf)) |p| h.update(p[0..api.get_buffer_size(buf)]);
+    h.update(salt);
+    var d: [16]u8 = undefined;
+    h.final(&d);
+    var out: List(u8) = .{};
+    for (d) |byte| out.append_slice(al, fmt.alloc_print(al, $"{byte:02x}").!).!;
+    return out.to_owned_slice(al).!;
 }
 
 // 目标文件旁边写一份 IR（x.o → x.ll）
@@ -404,16 +496,6 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag) void {
     io.eprintln($"{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}: error[{d.code}]: {d.message}");
 }
 
-// 文件名去掉目录和 .bsl：main.bsl → main
-fn stem(path: []const u8) []const u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    const base = path[cut..];
-    return if (base.ends_with(".bsl")) base[0 .. base.len - 4] else base;
-}
-
 fn is_absolute(p: []const u8) bool {
     if (p.len > 0 and (p[0] == '/' or p[0] == '\\')) return true;
     return p.len > 2 and p[1] == ':' and (p[2] == '/' or p[2] == '\\');
@@ -552,4 +634,27 @@ test "自举的流水线：run/ 的用例编出来跑、输出和退出码对上
     }
     io.println($"selfhost run/: {passed} passed, {failed} failed, {skipped} skipped");
     try #expect(failed == 0);
+}
+
+@slow // 自举的编译器编一遍自己（第一次一分钟左右，按内容缓存以后几秒）；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "自己编自己"
+@serial
+test "自举：自己编自己，编出来的编译器再编一个用例、跑起来对" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
+    const tc = toolchain.find(al, dir) orelse return error.not_found;
+    const root = load.dir_of(tc.runtime[0 .. tc.runtime.len - 1]);
+    const out_dir = fmt.alloc_print(al, $"{root}basalt-out/selfhost-stage2").!;
+    const r = build(a, fmt.alloc_print(al, $"{root}selfhost/main.bsl").!, .{ .out_dir });
+    try #expect(r.ok);
+    defer mem.free(a, r.exe);
+    // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
+    const case = fmt.alloc_print(al, $"{root}tests/cases/run/concat.bsl").!;
+    var res = try process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe });
+    defer res.deinit(al);
+    if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
+    try #expect(res.code == 0);
+    try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
 }

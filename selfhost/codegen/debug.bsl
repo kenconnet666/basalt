@@ -294,11 +294,10 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字
             var els: List(?*Md) = .{};
             defer els.deinit(e.a);
-            var it = e.error_codes.iter();
-            while (it.next()) |en| {
-                if (!es.any and !es.has(en.key)) continue;
-                const n = fmt.alloc_print(e.names.allocator(), $"error.{en.key}").!;
-                els.push(e.a, api.di_builder_create_enumerator(d.di, n.ptr, n.len, en.value, 1)).!;
+            for (e.error_list[1..], 1..) |en, code| { // 按编号的顺序（哈希表的顺序每次跑不一样，目标文件按内容缓存要每次一样）
+                if (!es.any and !es.has(en)) continue;
+                const n = fmt.alloc_print(e.names.allocator(), $"error.{en}").!;
+                els.push(e.a, api.di_builder_create_enumerator(d.di, n.ptr, n.len, code as i64, 1)).!;
             }
             md = api.di_builder_create_enumeration_type(d.di, f0, name.ptr, name.len, f0, 0, 16, 16, els.items.ptr, els.items.len as u32, basic(e, "u16", 16, dw_ate_unsigned));
         },

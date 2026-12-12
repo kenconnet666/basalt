@@ -420,6 +420,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
         .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix") resolve_type(x, n) else null,
         .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
             if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
+            if (!looks_like_type(x.c, i.then) or !looks_like_type(x.c, i.otherwise)) return null; // 两支是值的（字符串、数）：是常量，不是类型
             if (x.c.w.opts.decls_only) {
                 todo(x);
                 return null;
