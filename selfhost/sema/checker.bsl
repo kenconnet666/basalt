@@ -124,6 +124,9 @@ pub const Allow = struct {
 
 pub const Options = struct {
     tests: bool = false, // 测试构建：test 块、test const / test fn 才有
+    release: bool = false, // builtin.mode：发布档
+    sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
+    profile: bool = false, // builtin.profile：带剖析
     decls_only: bool = false, // 只解析声明（转储对照用）：不查函数体、默认值、初值，不处理声明的属性（同 C++ 的 CheckOptions::decls_only）
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
 };
@@ -258,6 +261,21 @@ pub const World = struct {
     pub fn rewind(self: *World, m: Mark) void {
         self.diags.items = self.diags.items[0..m.diags];
         self.errors = m.errors;
+    }
+
+    // first 以后报在 within 里的去掉（#compile_error 以后这个函数里连带的错不报，同 Zig）；别处的留着
+    pub fn drop_since(self: *World, first: usize, within: Span) void {
+        var kept: usize = first;
+        for (self.diags.items[first..]) |d| {
+            const inside = d.span.unit == within.unit and d.span.begin >= within.begin and d.span.end <= within.end;
+            if (inside) {
+                if (d.severity == .error_) self.errors -= 1;
+                continue;
+            }
+            self.diags.items[kept] = d;
+            kept += 1;
+        }
+        self.diags.items = self.diags.items[0..kept];
     }
 
     // 这条警告在不在哪个 @allow 管的范围里

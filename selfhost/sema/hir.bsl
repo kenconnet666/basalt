@@ -44,6 +44,8 @@ pub const Function = struct {
     body: ?*Block = null, // extern 的没有
     has_errors: bool = false, // 查函数体时报过错
     todo: bool = false, // 函数体里碰到了还没移植的写法（自举的对照跳过它里面的诊断）
+    checking: bool = false, // 正在查函数体（编译期调到自己时不再查一遍）
+    users: List(*Function) = .{}, // 泛型实例：在哪些函数里要的（实例的体没移植完时它们也算没查完：#compile_error_at 这类报在调用处）
 };
 
 pub const Global = struct {

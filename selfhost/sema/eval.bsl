@@ -1,0 +1,1584 @@
+//*
+编译期求值（syntax.md 第 16 节；同 C++ 版的 compiler/sema/comptime.cpp）：检查时直接解释查好的 HIR（和生成 IR 用的是同一份）。
+  值：整数、浮点、bool、错误（按名字）、复合值（结构体、数组、元组、向量；可选、错误联合、联合都是两项：有没有 / 错误 / 标签，和载荷）、
+  指针 / 切片（指着某个格子）、类型。格子在求值自己的 arena 上不挪；复合值存进格子、放进别的复合值时整个拷一份，读出来可以共用。
+  出错（除以 0、越界、调 extern、读运行时的变量、步数超限……）报 S028：报在求值的那段里，note 指出在哪、经过哪些调用。
+  整数运算同运行时（第 2.2 节：溢出是错、+% 回绕、除以 0 是错），as 装不下是错。
+和 C++ 版不同的（自己定的）：值是一个标签联合；整数按 i512 存（编译期的整数最宽同没落地的常量：512 位有符号、511 位无符号，
+更宽的运算报算不了）；浮点按 f64 存，f32 的每一步舍入到 f32；检查器要帮的忙（调到的函数先查体、外层函数里初值是常量的 const）
+经 `Hooks` 给，这个文件不认识检查器；求值的格子和帧放在一个 arena 里，算完整个放掉，结果做成 HIR 放进 World 的分配器。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.co;
+import std.core.collections.{List, HashMap};
+import .hir;
+import .types;
+import .checker.{World, Span};
+
+const Type = types.Type;
+
+const step_limit: u64 = 5_000_000;
+const depth_limit: usize = 200;
+const new_stack_every: usize = 16; // 调用每套这么多层，换一个新的栈接着跑（debug 版的解释器一层调用要好几十 KB）
+const new_stack_size: usize = 4 << 20;
+const no_room: u64 = 0xffff_ffff_ffff_ffff; // 不知道后面还有几个格子（单个值的地址这类）
+const i512_min: i512 = -(1 << 510) * 2;
+const i512_max: i512 = -(i512_min + 1);
+
+// 编译期的值
+pub const Val = union(enum) {
+    undef, // 没设过（undefined）；出错以后的占位
+    void_,
+    int: i512, // 按类型截好的数值：有符号的在范围里，无符号的不是负数
+    float: f64,
+    bool_: bool,
+    err: ?[]const u8, // 错误的名字；null 是“没错”（错误联合的第 0 项）
+    agg: []Val, // 结构体、数组、元组、向量的格子；可选、错误联合、联合是两项
+    ptr: Ref, // 指着的格子（at 为空是空指针）
+    slice: Ref,
+    ty: *Type, // 这个值就是一个类型
+};
+
+// 指着的第一个格子、切片的长度、从 at 到底子（数组的格子）结尾还有几个（[*]T 的下标、再切片时查界用）
+pub const Ref = struct { at: ?[*]Val = null, len: u64 = 0, room: u64 = no_room };
+
+// 求值时要检查器帮忙的
+pub const Hooks = struct {
+    ensure_body: Fn(*hir.Function) bool, // 调到的函数还没查函数体的先查；返回有没有能跑的体
+    const_local: Fn(*hir.Local) ?*hir.Expr, // 外层函数里初值是常量的 const 局部变量：给它的初值，不是的给 null
+};
+
+// 算 e 的值（要的前置语句已经在 e 里：stmt_expr）。成功给常量的 HIR（int、struct_init、str……），失败报 S028（报在 at）给 null；
+// quiet 时不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
+pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
+    var arena = mem.Arena.init(w.a);
+    defer arena.deinit();
+    var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
+    ip.frames.push(ip.a, .{}).!; // 最外面：comptime 表达式自己的隐藏变量放这里
+    const v = ip.eval(e);
+    if (ip.failed) return null;
+    if (ip.flow != .normal) {
+        ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
+        return null;
+    }
+    const r = ip.to_hir(v, e.ty, at);
+    return if (ip.failed) null else r;
+}
+
+const Flow = enum { normal, brk, cont, ret };
+
+const Frame = struct {
+    func: ?*hir.Function = null,
+    call: Span = .{},
+    locals: HashMap(*hir.Local, *Val) = .{},
+    defers: List(hir.Defer) = .{},
+    ret: Val = .void_,
+    cur_err: Val = .undef, // errdefer |e| 的 e
+};
+
+// ---------------------------------------------------------------- 整数的位宽、范围
+
+// 整数的位宽和符号（枚举按标签、packed struct 按底下的整数；没落地的常量是 512 位有符号）
+fn width(t: *Type) u32 {
+    if (types.int_repr(t)) |it| return it.data.int.bits;
+    if (t.data == .struct_) {
+        if (t.data.struct_.backing) |bk| return bk.data.int.bits;
+    }
+    return 512;
+}
+
+fn signed(t: *Type) bool {
+    if (types.int_repr(t)) |it| return it.data.int.is_signed;
+    return t.data != .struct_;
+}
+
+// 截到 bits 位（有符号的按有符号解释）：数值的标准形式
+fn wrap(v: i512, bits: u32, sg: bool) i512 {
+    if (bits >= 512) return v;
+    const full = (1 as i512) << (bits as u9);
+    var r = v & (full - 1);
+    if (sg and r >= full >> 1) r -= full;
+    return r;
+}
+
+fn fit(v: i512, t: *Type) i512 {
+    return wrap(v, width(t), signed(t));
+}
+
+fn lo_of(bits: u32, sg: bool) i512 {
+    if (!sg) return 0;
+    return if (bits >= 512) i512_min else -((1 as i512) << ((bits - 1) as u9));
+}
+
+fn hi_of(bits: u32, sg: bool) i512 {
+    if (sg) return if (bits >= 512) i512_max else ((1 as i512) << ((bits - 1) as u9)) - 1;
+    return if (bits >= 511) i512_max else ((1 as i512) << (bits as u9)) - 1;
+}
+
+// i512 装不下这个类型的全部值（u512、比 512 位宽的）：编译期不算它的运算
+fn too_wide(bits: u32, sg: bool) bool {
+    return bits > 512 or (bits == 512 and !sg);
+}
+
+// 位宽里的位模式（非负；512 位的就是它自己）
+fn pattern(v: i512, bits: u32) i512 {
+    return if (bits >= 512) v else v & (((1 as i512) << (bits as u9)) - 1);
+}
+
+fn is_f32(t: *Type) bool {
+    const s = types.scalar_of(t);
+    return s.data == .float and s.data.float == 32;
+}
+
+// f32 的结果舍入到 f32（f64 原样）
+fn round_to(t: *Type, z: f64) f64 {
+    return if (is_f32(t)) (z as f32) as f64 else z;
+}
+
+// ---------------------------------------------------------------- 解释器
+
+const Interp = struct {
+    w: *World,
+    a: mem.Allocator, // 格子、帧、中间的字符串（求值完整个放掉）
+    hooks: Hooks,
+    at: Span,
+    quiet: bool,
+    failed: bool = false,
+    flow: Flow = .normal, // 表达式里的 return / break / continue 交给外面的语句
+    target: ?*hir.While = null, // break / continue 去哪个循环
+    break_err: bool = false, // 这次 break 是贴进来的 inline fn 出错跳出（errdefer 要跑）
+    steps: u64 = 0,
+    limit: u64 = step_limit, // #eval_quota 能提高
+    frames: List(Frame) = .{},
+    globals: HashMap(*hir.Global, *Val) = .{},
+
+    // ------------------------------------------------------------ 出错、步数
+
+    fn fail(self: *Interp, where: Span, msg: []const u8) void {
+        if (self.failed) return;
+        self.failed = true;
+        if (self.quiet) return;
+        // 出事的地方在求值的这段里（comptime rt + 1 的 rt、comptime { … } 里的一句）：直接报在那里
+        const inside = where.unit == self.at.unit and where.begin >= self.at.begin and where.end <= self.at.end and where.end > where.begin;
+        self.w.add(.error_, "S028", if (inside) where else self.at, fmt.alloc_print(self.w.a, $"this can't be computed at compile time: {msg}").!);
+        if (!inside and (where.unit != self.at.unit or where.begin != self.at.begin)) self.w.note(where, "here");
+        self.call_notes();
+    }
+
+    // 经过哪些调用（最里面的先）
+    fn call_notes(self: *Interp) void {
+        var i = self.frames.items.len;
+        while (i > 0) {
+            i -= 1;
+            const f = &self.frames.items[i];
+            if (f.func) |fun| self.w.note(f.call, fmt.alloc_print(self.w.a, $"in the call to '{fun.display}'").!);
+        }
+    }
+
+    fn failf(self: *Interp, where: Span, msg: []u8) void {
+        self.fail(where, msg);
+    }
+
+    fn tick(self: *Interp, s: Span) bool {
+        self.steps += 1;
+        if (self.steps <= self.limit) return true;
+        self.failf(s, fmt.alloc_print(self.a, $"it takes more than {self.limit} steps (an endless loop? if it really needs more, raise the limit with #eval_quota(n))").!);
+        return false;
+    }
+
+    fn stop(self: *const Interp) bool {
+        return self.failed or self.flow != .normal;
+    }
+
+    fn take_flow(self: *Interp) Flow {
+        const f = self.flow;
+        self.flow = .normal;
+        return f;
+    }
+
+    fn frame(self: *Interp) *Frame {
+        return &self.frames.items[self.frames.items.len - 1];
+    }
+
+    fn tname(self: *Interp, t: *const Type) []u8 {
+        return types.type_name(self.a, t);
+    }
+
+    // ------------------------------------------------------------ 值
+
+    fn cells(self: *Interp, n: u64) []Val {
+        const xs = mem.alloc(self.a, Val, if (n == 0) 1 else n as usize).!;
+        for (xs) |*x| x.* = .undef;
+        return xs[0 .. n as usize];
+    }
+
+    fn cell(self: *Interp, v: Val) *Val {
+        const c = mem.create(self.a, Val).!;
+        c.* = v;
+        return c;
+    }
+
+    fn agg2(self: *Interp, a: Val, b: Val) Val {
+        const xs = self.cells(2);
+        xs[0] = a;
+        xs[1] = b;
+        return .{ .agg = xs };
+    }
+
+    fn str(self: *Interp, s: []const u8) Val {
+        const xs = self.cells(s.len);
+        for (s, 0..) |ch, i| xs[i] = .{ .int = ch };
+        return .{ .slice = .{ .at = xs.ptr, .len = s.len, .room = s.len } };
+    }
+
+    // 字节的切片 → 字符串（报错、#compile_error 的消息）
+    fn bytes_of(self: *Interp, v: Val) []const u8 {
+        if (v != .slice) return "?";
+        const r = v.slice;
+        const out = mem.alloc(self.a, u8, r.len as usize).!;
+        for (0 .. r.len as usize) |i| {
+            const c = r.at.?[i];
+            out[i] = if (c == .int) #trunc(u8, c.int) else '?';
+        }
+        return out;
+    }
+
+    // 复合值整个拷一份（存进格子、放进别的复合值时）
+    fn copy(self: *Interp, v: Val) Val {
+        if (v != .agg) return v;
+        const xs = self.cells(v.agg.len);
+        for (v.agg, 0..) |x, i| xs[i] = self.copy(x);
+        return .{ .agg = xs };
+    }
+
+    // 没初始化的值：复合值也要有样子（之后按字段、元素写）
+    fn undef_of(self: *Interp, t: *Type) Val {
+        switch (t.data) {
+            .struct_ => |st| {
+                if (st.backing != null) return .undef;
+                const xs = self.cells(st.fields.items.len);
+                for (st.fields.items, 0..) |f, i| xs[i] = self.undef_of(f.ty);
+                return .{ .agg = xs };
+            },
+            .array => |at| {
+                const xs = self.cells(at.len);
+                for (xs) |*x| x.* = self.undef_of(at.elem);
+                return .{ .agg = xs };
+            },
+            .optional => |e| return if (pointer_like(e)) .undef else self.agg2(.undef, .undef),
+            .error_union, .union_ => return self.agg2(.undef, .undef),
+            else => return .undef,
+        }
+    }
+
+    // ok 不成立时报：值没设过（undefined），或者是检查器的错
+    fn need(self: *Interp, ok: bool, v: Val, s: Span) bool {
+        if (ok) return true;
+        if (v == .undef) {
+            self.fail(s, "it uses a value that was never set ('undefined')");
+        } else {
+            self.fail(s, "unexpected value (a compiler bug)");
+        }
+        return false;
+    }
+
+    // 向量、矩阵在编译期就是一串分量（同数组）：逐个分量算；标量的一边当每个分量都是它
+    fn lanes(self: *Interp, n: u64, f: Fn(u64) Val) Val {
+        const xs = self.cells(n);
+        for (0 .. n as usize) |i| {
+            xs[i] = f(i as u64);
+            if (self.stop()) return .undef;
+        }
+        return .{ .agg = xs };
+    }
+
+    // ------------------------------------------------------------ 位置
+
+    fn place(self: *Interp, e: *hir.Expr) ?*Val {
+        if (self.stop() or !self.tick(e.span)) return null;
+        switch (e.data) {
+            .local => |l| {
+                if (self.frame().locals.get(l)) |c| return c;
+                if (self.frames.items.len == 1 or self.frame().func == null) {
+                    if (self.hooks.const_local(l)) |init| { // 外层函数里初值是常量的 const
+                        const v = self.copy(self.eval(init));
+                        return if (self.stop()) null else self.cell(v);
+                    }
+                }
+                self.failf(e.span, fmt.alloc_print(self.a, $"'{l.name}' is only known at run time").!);
+                return null;
+            },
+            .global => |g| {
+                if (g.is_mut) {
+                    self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' is a 'var' (only known at run time)").!);
+                    return null;
+                }
+                if (self.globals.get(g)) |c| return c;
+                const init = g.init orelse {
+                    self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' isn't known at compile time").!);
+                    return null;
+                };
+                const v = self.copy(self.eval(init));
+                if (self.stop()) return null;
+                const c = self.cell(v);
+                self.globals.put(self.a, g, c).!;
+                return c;
+            },
+            .field => |f| {
+                const b = self.place(f.base) orelse return null;
+                if (!self.need(b.* == .agg, b.*, e.span)) return null;
+                return &b.agg[f.index];
+            },
+            .index => |x| {
+                var base: ?[*]Val = null;
+                var len: u64 = 0;
+                var bounded = true;
+                if (x.base.ty.data == .array) {
+                    const b = self.place(x.base) orelse return null;
+                    if (!self.need(b.* == .agg, b.*, e.span)) return null;
+                    base = b.agg.ptr;
+                    len = b.agg.len;
+                } else {
+                    const v = self.eval(x.base);
+                    if (self.stop()) return null;
+                    switch (v) {
+                        .slice => |r| {
+                            base = r.at;
+                            len = r.len;
+                        },
+                        .ptr => |r| { // [*]T：知道底子后面还有几个时查界
+                            base = r.at;
+                            bounded = r.room != no_room;
+                            len = r.room;
+                        },
+                        else => {
+                            _ = self.need(v == .slice, v, e.span);
+                            return null;
+                        },
+                    }
+                }
+                const i = self.eval(x.index);
+                if (self.stop() or !self.need(i == .int, i, e.span)) return null;
+                if (i.int < 0 or (bounded and i.int >= len as i512)) {
+                    self.failf(e.span, fmt.alloc_print(self.a, $"index {i.int} is out of bounds (length {len})").!);
+                    return null;
+                }
+                const p = base orelse {
+                    self.fail(e.span, "it indexes a null pointer");
+                    return null;
+                };
+                return &p[i.int as usize];
+            },
+            .deref => |ptr| {
+                const p = self.eval(ptr);
+                if (self.stop() or !self.need(p == .ptr, p, e.span)) return null;
+                const at = p.ptr.at orelse {
+                    self.fail(e.span, "it dereferences a null pointer");
+                    return null;
+                };
+                return &at[0];
+            },
+            .payload => |pr| {
+                const b = self.place(pr.base) orelse return null;
+                if (!self.need(b.* == .agg, b.*, e.span)) return null;
+                const ut = pr.base.ty.data.union_;
+                if (pr.checked and b.agg[0] == .int) {
+                    const tag = ut.tag.?;
+                    const want = fit(tag.data.enum_.members.items[pr.variant].value as i512, tag);
+                    if (b.agg[0].int != want) {
+                        self.failf(e.span, fmt.alloc_print(self.a, $"it reads the union variant '{ut.variants.items[pr.variant].name}', which isn't the active one").!);
+                        return null;
+                    }
+                }
+                return &b.agg[1];
+            },
+            .opt_value => |ov| {
+                if (!pointer_like(ov.opt.ty.data.optional)) {
+                    const b = self.place(ov.opt) orelse return null;
+                    if (!self.need(b.* == .agg, b.*, e.span)) return null;
+                    if (ov.checked and !(b.agg[0] == .bool_ and b.agg[0].bool_)) {
+                        self.fail(e.span, "it unwraps an empty optional ('.?')");
+                        return null;
+                    }
+                    return &b.agg[1];
+                }
+            },
+            .err_value => |eu| {
+                const b = self.place(eu) orelse return null;
+                if (!self.need(b.* == .agg, b.*, e.span)) return null;
+                return &b.agg[1];
+            },
+            .stmt_expr => |x| {
+                const f = self.exec_block(x.body);
+                if (self.failed) return null;
+                if (f != .normal) {
+                    self.flow = f;
+                    return null;
+                }
+                const v = x.value orelse return self.cell(.void_);
+                return self.place(v);
+            },
+            else => {},
+        }
+        // 不是位置的值（字段、下标取在临时值上）：算进一个临时的格子
+        const v = self.eval(e);
+        if (self.stop()) return null;
+        return self.cell(self.copy(v));
+    }
+
+    // ------------------------------------------------------------ 表达式
+
+    fn eval(self: *Interp, e: *hir.Expr) Val {
+        if (self.stop() or !self.tick(e.span)) return .undef;
+        switch (e.data) {
+            .int => |v| return .{ .int = fit(v, e.ty) },
+            .float => |v| return .{ .float = v },
+            .bool_ => |v| return .{ .bool_ = v },
+            .str => |s| return self.str(s),
+            .undef => return if (e.ty.data == .void_ or e.ty.data == .noreturn) .void_ else self.undef_of(e.ty),
+            .local, .global, .field, .index, .deref, .payload, .err_value => {
+                const p = self.place(e) orelse return .undef;
+                return p.*;
+            },
+            .opt_value => |ov| {
+                if (pointer_like(ov.opt.ty.data.optional)) { // 可以为空的指针：值就是它
+                    const p = self.eval(ov.opt);
+                    if (!self.stop() and ov.checked and p == .ptr and p.ptr.at == null) self.fail(e.span, "it unwraps a null pointer ('.?')");
+                    return p;
+                }
+                const p = self.place(e) orelse return .undef;
+                return p.*;
+            },
+            .slice => |s| return self.slice_of(s, e.span),
+            .len => |b| {
+                if (b.ty.data == .array) return .{ .int = b.ty.data.array.len as i512 };
+                const v = self.eval(b);
+                if (self.stop() or !self.need(v == .slice, v, e.span)) return .undef;
+                return .{ .int = v.slice.len as i512 };
+            },
+            .addr_of => |p| {
+                const c = self.place(p) orelse return .undef;
+                return .{ .ptr = .{ .at = c as [*]Val, .len = 1 } };
+            },
+            .call => |c| return self.call(c, e.span),
+            .binary => |b| {
+                const l = self.eval(b.lhs);
+                const r = self.eval(b.rhs);
+                if (self.stop()) return .undef;
+                if (e.ty.data == .vector) {
+                    const vt = e.ty.data.vector;
+                    return self.lanes(vt.len, |i| self.binop(b.op, vt.elem, lane(l, i), lane(r, i), e.span));
+                }
+                return self.binop(b.op, e.ty, l, r, e.span);
+            },
+            .unary => |u| {
+                const v = self.eval(u.operand);
+                if (self.stop()) return .undef;
+                if (e.ty.data == .vector) {
+                    const vt = e.ty.data.vector;
+                    return self.lanes(vt.len, |i| self.unary(u.op, vt.elem, lane(v, i), e.span));
+                }
+                return self.unary(u.op, e.ty, v, e.span);
+            },
+            .compare => |c| {
+                const l = self.eval(c.lhs);
+                const r = self.eval(c.rhs);
+                if (self.stop()) return .undef;
+                if (c.lhs.ty.data == .vector) { // 向量的比较：bool 向量
+                    const vt = c.lhs.ty.data.vector;
+                    return self.lanes(vt.len, |i| self.compare(c.op, vt.elem, lane(l, i), lane(r, i), e.span));
+                }
+                return self.compare(c.op, c.lhs.ty, l, r, e.span);
+            },
+            .logical => |l| {
+                const a = self.eval(l.lhs);
+                if (self.stop() or !self.need(a == .bool_, a, e.span)) return .undef;
+                if (if (l.is_and) !a.bool_ else a.bool_) return a; // 短路
+                const b = self.eval(l.rhs);
+                if (self.stop() or !self.need(b == .bool_, b, e.span)) return .undef;
+                return b;
+            },
+            .cast => |c| return self.cast_value(c, e.ty, e.span),
+            .struct_init, .array_init => |xs| {
+                if (e.ty.data == .struct_ and e.ty.data.struct_.backing != null) { // packed struct 的字面量检查时就展开了
+                    self.fail(e.span, "this kind of expression isn't supported at compile time yet");
+                    return .undef;
+                }
+                const out = self.cells(xs.len);
+                for (xs, 0..) |x, i| {
+                    out[i] = self.copy(self.eval(x));
+                    if (self.stop()) return .undef;
+                }
+                return .{ .agg = out };
+            },
+            .if_expr => |i| {
+                const c = self.eval(i.cond);
+                if (self.stop() or !self.need(c == .bool_, c, e.span)) return .undef;
+                return self.eval(if (c.bool_) i.then else i.otherwise);
+            },
+            .tag_of => |b| {
+                const p = self.place(b) orelse return .undef;
+                if (!self.need(p.* == .agg, p.*, e.span)) return .undef;
+                return p.agg[0];
+            },
+            .union_init => |u| {
+                const tag = e.ty.data.union_.tag.?;
+                const t = Val{ .int = fit(tag.data.enum_.members.items[u.variant].value as i512, tag) };
+                const payload = if (u.payload) |p| self.copy(self.eval(p)) else Val.void_;
+                if (self.stop()) return .undef;
+                return self.agg2(t, payload);
+            },
+            .stmt_expr => |x| {
+                const f = self.exec_block(x.body);
+                if (self.failed) return .undef;
+                if (f != .normal) {
+                    self.flow = f; // 表达式里的 return / break：交给外面的语句
+                    return .undef;
+                }
+                return if (x.value) |v| self.eval(v) else .void_;
+            },
+            .opt_wrap => |x| {
+                const v = self.eval(x);
+                if (self.stop()) return .undef;
+                if (pointer_like(e.ty.data.optional)) return v;
+                return self.agg2(.{ .bool_ = true }, self.copy(v));
+            },
+            .opt_none => {
+                if (pointer_like(e.ty.data.optional)) return .{ .ptr = .{} };
+                return self.agg2(.{ .bool_ = false }, .undef);
+            },
+            .opt_has => |o| {
+                const v = self.eval(o);
+                if (self.stop()) return .undef;
+                if (pointer_like(o.ty.data.optional)) return .{ .bool_ = v == .ptr and v.ptr.at != null };
+                if (!self.need(v == .agg, v, e.span)) return .undef;
+                return .{ .bool_ = v.agg[0] == .bool_ and v.agg[0].bool_ };
+            },
+            .error_const => |name| return .{ .err = name },
+            .err_wrap_ok => |x| {
+                const v = if (x) |val| self.copy(self.eval(val)) else Val.void_;
+                if (self.stop()) return .undef;
+                return self.agg2(.{ .err = null }, v);
+            },
+            .err_wrap_err => |code| {
+                const c = self.eval(code);
+                if (self.stop() or !self.need(c == .err, c, e.span)) return .undef;
+                return self.agg2(c, .undef);
+            },
+            .err_is_err => |eu| {
+                const v = self.eval(eu);
+                if (self.stop() or !self.need(v == .agg, v, e.span)) return .undef;
+                return .{ .bool_ = v.agg[0] == .err and v.agg[0].err != null };
+            },
+            .err_code => |eu| {
+                const v = self.eval(eu);
+                if (self.stop() or !self.need(v == .agg, v, e.span)) return .undef;
+                return v.agg[0];
+            },
+            .current_error => return self.frame().cur_err,
+            .size_of => |s| return .{ .int = (if (s.align) types.type_align(s.of) else types.type_size(s.of)) as i512 },
+            .error_name => |code| {
+                const v = self.eval(code);
+                if (self.stop() or !self.need(v == .err, v, e.span)) return .undef;
+                return self.str(v.err orelse "");
+            },
+            .type_value => |t| return .{ .ty = t },
+            .intrinsic => |x| return self.intrinsic(x, e.ty, e.span),
+            .const_slice => |arr| { // 常量数组放进格子、切片指着它
+                const v = self.copy(self.eval(arr));
+                if (self.stop() or !self.need(v == .agg, v, e.span)) return .undef;
+                return .{ .slice = .{ .at = v.agg.ptr, .len = v.agg.len, .room = v.agg.len } };
+            },
+            .enum_name => |x| {
+                const v = self.eval(x);
+                if (self.stop() or !self.need(v == .int, v, e.span)) return .undef;
+                for (x.ty.data.enum_.members.items) |m| {
+                    if (fit(m.value as i512, x.ty) == v.int) return self.str(m.name);
+                }
+                return self.str("?");
+            },
+            .make_type => {
+                self.fail(e.span, "building a type ('#Struct', '#Enum', '#Union') isn't supported at compile time yet");
+                return .undef;
+            },
+            .await_ => {
+                self.fail(e.span, "tasks only run at run time");
+                return .undef;
+            },
+            .expect => {
+                self.fail(e.span, "'#expect' only runs in tests");
+                return .undef;
+            },
+            .make_iface, .iface_call => {
+                self.fail(e.span, "it calls through an interface value");
+                return .undef;
+            },
+            .make_closure, .call_value, .fn_ref => {
+                self.fail(e.span, "it calls through an 'Fn' or a function pointer");
+                return .undef;
+            },
+            .hash => {
+                self.fail(e.span, "'#hash' depends on the hash seed of the running program");
+                return .undef;
+            },
+        }
+    }
+
+    fn slice_of(self: *Interp, s: hir.SliceOf, span: Span) Val {
+        var base: ?[*]Val = null;
+        var len: u64 = 0; // 能切到哪（hi 的上限）
+        var room: u64 = 0; // 底子从 base 起还有几个
+        if (s.base.ty.data == .array) {
+            const b = self.place(s.base) orelse return .undef;
+            if (!self.need(b.* == .agg, b.*, span)) return .undef;
+            base = b.agg.ptr;
+            len = b.agg.len;
+            room = len;
+        } else {
+            const v = self.eval(s.base);
+            if (self.stop()) return .undef;
+            const many = s.base.ty.data == .pointer and s.base.ty.data.pointer.many;
+            if (v == .slice) {
+                base = v.slice.at;
+                len = v.slice.len;
+                room = if (v.slice.room == no_room) len else v.slice.room;
+            } else if (v == .ptr and many) { // [*]T：切多少由 room 定（s.ptr[0..n] 在底子的范围里就行）
+                if (v.ptr.room == no_room) {
+                    self.fail(span, "slicing this [*]T at compile time: it isn't known how much memory is behind it");
+                    return .undef;
+                }
+                base = v.ptr.at;
+                len = v.ptr.room;
+                room = len;
+            } else if (v == .ptr and v.ptr.at != null and v.ptr.at.?[0] == .agg) { // *[N]T
+                const arr = v.ptr.at.?[0].agg;
+                base = arr.ptr;
+                len = arr.len;
+                room = len;
+            } else {
+                _ = self.need(v == .slice, v, span);
+                return .undef;
+            }
+        }
+        const lo = self.eval(s.lo);
+        const hi = if (s.hi) |h| self.eval(h) else Val{ .int = len as i512 };
+        if (self.stop() or !self.need(lo == .int, lo, span) or !self.need(hi == .int, hi, span)) return .undef;
+        if (lo.int < 0 or lo.int > hi.int or hi.int > len as i512) {
+            self.failf(span, fmt.alloc_print(self.a, $"the slice [{lo.int}..{hi.int}] is out of bounds (length {len})").!);
+            return .undef;
+        }
+        const a = lo.int as u64;
+        const b = hi.int as u64;
+        return .{ .slice = .{ .at = if (base) |p| p + a else null, .len = b - a, .room = room - a } };
+    }
+
+    fn binop(self: *Interp, op: hir.BinOp, t: *Type, l: Val, r: Val, s: Span) Val {
+        if (l == .undef or r == .undef) {
+            self.fail(s, "it uses a value that was never set ('undefined')");
+            return .undef;
+        }
+        if (l == .bool_ and r == .bool_) { // bool 向量的 & | ^
+            switch (op) {
+                .band => return .{ .bool_ = l.bool_ and r.bool_ },
+                .bor => return .{ .bool_ = l.bool_ or r.bool_ },
+                .bxor => return .{ .bool_ = l.bool_ != r.bool_ },
+                else => {},
+            }
+        }
+        if (l == .float and r == .float) {
+            const x = l.float;
+            const y = r.float;
+            const z: f64 = switch (op) {
+                .add => x + y,
+                .sub => x - y,
+                .mul => x * y,
+                .div => x / y,
+                else => {
+                    self.fail(s, "unsupported float operation");
+                    return .undef;
+                },
+            };
+            return .{ .float = round_to(t, z) };
+        }
+        if (!self.need(l == .int, l, s) or !self.need(r == .int, r, s)) return .undef;
+        const bits = width(t);
+        const sg = signed(t);
+        if (too_wide(bits, sg)) return self.wide(t, s);
+        const x = wrap(l.int, bits, sg);
+        const lo = lo_of(bits, sg);
+        const hi = hi_of(bits, sg);
+        // 移位的位数是另一个类型：按它的数值算
+        if (op == .shl or op == .shr or op == .shl_sat) {
+            const n = r.int;
+            if (op == .shl_sat) {
+                if (x == 0) return .{ .int = 0 };
+                const sat: i512 = if (x < 0) lo else hi;
+                if (n < 0 or n >= bits as i512) return .{ .int = sat };
+                const z = x << (n as u9);
+                return .{ .int = if ((z >> (n as u9)) == x and z >= lo and z <= hi) z else sat };
+            }
+            if (n < 0 or n >= bits as i512) {
+                self.failf(s, fmt.alloc_print(self.a, $"the shift amount {n} is too large for {self.tname(t)}").!);
+                return .undef;
+            }
+            return .{ .int = if (op == .shl) wrap(x << (n as u9), bits, sg) else x >> (n as u9) };
+        }
+        const y = wrap(r.int, bits, sg);
+        var z: i512 = 0;
+        var ov = false;
+        switch (op) {
+            .add, .sub, .mul, .add_sat, .sub_sat, .mul_sat => {
+                const exact: ?i512 = switch (op) {
+                    .add, .add_sat => #checked_add(x, y),
+                    .sub, .sub_sat => #checked_sub(x, y),
+                    else => #checked_mul(x, y),
+                };
+                // 溢出往哪边：加看 y 的符号、减反过来、乘看两边的符号
+                const up = switch (op) {
+                    .add, .add_sat => y > 0,
+                    .sub, .sub_sat => y < 0,
+                    else => (x < 0) == (y < 0),
+                };
+                if (exact) |v| {
+                    z = v;
+                    ov = v < lo or v > hi;
+                } else {
+                    ov = true;
+                }
+                if (ov and (op == .add_sat or op == .sub_sat or op == .mul_sat)) {
+                    z = if (exact) |v| (if (v > hi) hi else lo) else (if (up) hi else lo);
+                    ov = false;
+                }
+            },
+            .add_wrap => z = wrap(x +% y, bits, sg),
+            .sub_wrap => z = wrap(x -% y, bits, sg),
+            .mul_wrap => z = wrap(x *% y, bits, sg),
+            .div, .rem => {
+                if (y == 0) {
+                    self.fail(s, "division by zero");
+                    return .undef;
+                }
+                if (sg and x == lo and y == -1) { // INT_MIN / -1 回绕（第 2.2 节）
+                    z = if (op == .div) x else 0;
+                } else {
+                    z = if (op == .div) x / y else x % y;
+                }
+            },
+            .band => z = x & y,
+            .bor => z = x | y,
+            .bxor => z = x ^ y,
+            else => {},
+        }
+        if (ov) {
+            self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}").!);
+            return .undef;
+        }
+        return .{ .int = z };
+    }
+
+    fn wide(self: *Interp, t: *Type, s: Span) Val {
+        self.failf(s, fmt.alloc_print(self.a, $"arithmetic on {self.tname(t)} (compile-time integers are at most 512 bits signed, 511 bits unsigned)").!);
+        return .undef;
+    }
+
+    fn unary(self: *Interp, op: hir.UnOp, t: *Type, v: Val, s: Span) Val {
+        switch (op) {
+            .not => {
+                if (!self.need(v == .bool_, v, s)) return .undef;
+                return .{ .bool_ = !v.bool_ };
+            },
+            .bnot => {
+                if (v == .bool_) return .{ .bool_ = !v.bool_ };
+                if (!self.need(v == .int, v, s)) return .undef;
+                return .{ .int = wrap(~v.int, width(t), signed(t)) };
+            },
+            .neg, .neg_wrap => {
+                if (v == .float) return .{ .float = -v.float };
+                if (!self.need(v == .int, v, s)) return .undef;
+                const bits = width(t);
+                const sg = signed(t);
+                if (too_wide(bits, sg)) return self.wide(t, s);
+                const x = wrap(v.int, bits, sg);
+                if (x == lo_of(bits, sg) and sg) {
+                    if (op == .neg) {
+                        self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}").!);
+                        return .undef;
+                    }
+                    return .{ .int = x };
+                }
+                return .{ .int = wrap(-x, bits, sg) };
+            },
+        }
+    }
+
+    fn compare(self: *Interp, op: hir.CmpOp, t: *Type, l: Val, r: Val, s: Span) Val {
+        if (l == .undef or r == .undef) {
+            self.fail(s, "it uses a value that was never set ('undefined')");
+            return .undef;
+        }
+        const eq = op == .eq;
+        switch (l) {
+            .ty => |x| return .{ .bool_ = (r == .ty and r.ty == x) == eq }, // f.type == i32
+            .err => |x| {
+                const same = r == .err and (if (x) |a| r.err != null and r.err.? == a else r.err == null);
+                return .{ .bool_ = same == eq };
+            },
+            .ptr => |x| return .{ .bool_ = (r == .ptr and r.ptr.at == x.at) == eq },
+            .slice => return .{ .bool_ = (r == .slice and bytes_equal(l.slice, r.slice)) == eq }, // 字符串比内容
+            .float => |x| {
+                if (!self.need(r == .float, r, s)) return .undef;
+                const y = r.float;
+                return .{ .bool_ = switch (op) {
+                    .eq => x == y,
+                    .ne => x != y,
+                    .lt => x < y,
+                    .le => x <= y,
+                    .gt => x > y,
+                    .ge => x >= y,
+                } };
+            },
+            else => {},
+        }
+        var x: i512 = 0;
+        var y: i512 = 0;
+        if (l == .bool_ and r == .bool_) { // 按整数比（@derive(.order) 的 bool）
+            x = if (l.bool_) 1 else 0;
+            y = if (r.bool_) 1 else 0;
+        } else {
+            if (!self.need(l == .int, l, s) or !self.need(r == .int, r, s)) return .undef;
+            x = fit(l.int, t);
+            y = fit(r.int, t);
+        }
+        return .{ .bool_ = switch (op) {
+            .eq => x == y,
+            .ne => x != y,
+            .lt => x < y,
+            .le => x <= y,
+            .gt => x > y,
+            .ge => x >= y,
+        } };
+    }
+
+    fn cast_value(self: *Interp, c: hir.Cast, to: *Type, s: Span) Val {
+        const v = self.eval(c.value);
+        if (self.stop()) return .undef;
+        const from = c.value.ty;
+        if (c.kind == .array_vector or (c.kind == .reinterpret and to.data == .vector)) return v; // 表示一样
+        if (to.data == .vector) {
+            const vt = to.data.vector;
+            const fe = types.scalar_of(from);
+            return self.lanes(vt.len, |i| self.convert(c, lane(v, i), fe, vt.elem, s));
+        }
+        return self.convert(c, v, from, to, s);
+    }
+
+    fn convert(self: *Interp, c: hir.Cast, v: Val, from: *Type, to: *Type, s: Span) Val {
+        switch (c.kind) {
+            .int_resize, .int_to_enum => {
+                if (!self.need(v == .int, v, s)) return .undef;
+                const exact = fit(v.int, from);
+                const bits = width(to);
+                const sg = signed(to);
+                if (c.checked and (exact < lo_of(bits, sg) or exact > hi_of(bits, sg))) {
+                    self.failf(s, fmt.alloc_print(self.a, $"the value {exact} doesn't fit in {self.tname(to)}").!);
+                    return .undef;
+                }
+                const z = wrap(exact, bits, sg);
+                if (c.kind == .int_to_enum and c.checked and to.data == .enum_) {
+                    var found = false;
+                    for (to.data.enum_.members.items) |m| found = found or fit(m.value as i512, to) == z;
+                    if (!found) {
+                        self.failf(s, fmt.alloc_print(self.a, $"{exact} isn't a value of a member of {self.tname(to)}").!);
+                        return .undef;
+                    }
+                }
+                return .{ .int = z };
+            },
+            .int_to_float => {
+                if (!self.need(v == .int, v, s)) return .undef;
+                return .{ .float = round_to(to, fit(v.int, from) as f64) };
+            },
+            .float_to_int => { // 饱和、NaN 变 0（同 llvm.fptosi.sat）
+                if (!self.need(v == .float, v, s)) return .undef;
+                const bits = width(to);
+                const sg = signed(to);
+                const d = #trunc(v.float);
+                if (d != d) return .{ .int = 0 };
+                const lo = lo_of(bits, sg);
+                const hi = hi_of(bits, sg);
+                if (d <= lo as f64) return .{ .int = lo };
+                if (d >= hi as f64) return .{ .int = hi };
+                return .{ .int = d as i512 };
+            },
+            .float_resize => {
+                if (!self.need(v == .float, v, s)) return .undef;
+                return .{ .float = round_to(to, v.float) };
+            },
+            .bool_to_int => {
+                if (!self.need(v == .bool_, v, s)) return .undef;
+                return .{ .int = if (v.bool_) 1 else 0 };
+            },
+            .array_ptr_to_slice => {
+                if (!self.need(v == .ptr, v, s)) return .undef;
+                const at = v.ptr.at orelse return .{ .slice = .{ .room = 0 } };
+                if (at[0] != .agg) return .{ .slice = .{ .room = 0 } };
+                return .{ .slice = .{ .at = at[0].agg.ptr, .len = at[0].agg.len, .room = at[0].agg.len } };
+            },
+            .reinterpret => return if (v == .int) Val{ .int = fit(v.int, to) } else v,
+            .closure_ctx => {
+                self.fail(s, "an 'Fn' only exists at run time");
+                return .undef;
+            },
+            .slice_ptr => { // s.ptr：指着第一个元素的格子，记着底子后面还有几个（再切片、下标时查界）
+                if (!self.need(v == .slice, v, s)) return .undef;
+                var r = v.slice;
+                if (r.room == no_room) r.room = r.len;
+                return .{ .ptr = r };
+            },
+            .slice_to_const, .ptr_cast, .error_set, .array_vector => return v,
+        }
+    }
+
+    // ------------------------------------------------------------ 内建：算得了的照生成时的意思算，碰外部的（指针、地址、trap）报 S028
+
+    fn intrinsic(self: *Interp, x: hir.Intrinsic, rt: *Type, s: Span) Val {
+        const vs = self.cells(x.args.len);
+        for (x.args, 0..) |a, i| {
+            vs[i] = self.eval(a);
+            if (self.stop()) return .undef;
+        }
+        const t0: ?*Type = if (x.args.len == 0) null else x.args[0].ty;
+        if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;
+        if (rt.data == .vector) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍
+            const vt = rt.data.vector;
+            const e0 = if (t0) |t| types.scalar_of(t) else null;
+            return self.lanes(vt.len, |i| {
+                const one = self.cells(vs.len);
+                for (vs, 0..) |v, k| one[k] = lane(v, i);
+                return self.scalar_intrinsic(x.op, one, e0, vt.elem, s);
+            });
+        }
+        return self.scalar_intrinsic(x.op, vs, t0, rt, s);
+    }
+
+    // 向量、矩阵专有的内建：#splat、#shuffle、#select、#reduce_*、#transpose、矩阵乘、#bitmask；读写内存的（#load……）只在运行时
+    fn vector_intrinsic(self: *Interp, x: hir.Intrinsic, v: []Val, rt: *Type, s: Span) ?Val {
+        switch (x.op) {
+            .splat => return self.lanes(rt.data.vector.len, |_| self.copy(v[0])),
+            .bitmask => { // bool 向量 → 每个分量一位
+                var bits: i512 = 0;
+                for (v[0].agg, 0..) |c, i| {
+                    if (c == .bool_ and c.bool_) bits |= (1 as i512) << (i as u9);
+                }
+                return .{ .int = fit(bits, rt) };
+            },
+            .select => return self.lanes(rt.data.vector.len, |i| {
+                const m = lane(v[0], i);
+                if (!self.need(m == .bool_, m, s)) return Val.undef;
+                return self.copy(if (m.bool_) lane(v[1], i) else lane(v[2], i));
+            }),
+            .shuffle => { // {a, [b], 下标}：下标在 a、b 接起来的里面数
+                const idx = v[v.len - 1];
+                const na = v[0].agg.len;
+                return self.lanes(rt.data.vector.len, |i| {
+                    const k = idx.agg[i as usize].int as usize;
+                    return self.copy(if (k < na) v[0].agg[k] else v[1].agg[k - na]);
+                });
+            },
+            .transpose => { // 列主序：R×C 的 (r, c) 在 r + c·R，转置后在 c + r·C
+                const mt = x.args[0].ty.data.vector;
+                const rows = mt.rows;
+                const cols = mt.len / rows;
+                return self.lanes(rt.data.vector.len, |i| self.copy(v[0].agg[(i / cols + (i % cols) * rows) as usize]));
+            },
+            .mat_mul => { // 结果的 (r, c) = Σ a(r, k) · b(k, c)；向量在右边当一列、在左边当一行；整数回绕
+                const va = x.args[0].ty.data.vector;
+                const matrix = va.rows > 0;
+                const ar: u64 = if (matrix) va.rows else 1;
+                const ak: u64 = if (matrix) va.len / va.rows else va.len;
+                const et = va.elem;
+                const mul: hir.BinOp = if (et.is_float()) .mul else .mul_wrap;
+                const add: hir.BinOp = if (et.is_float()) .add else .add_wrap;
+                return self.lanes(rt.data.vector.len, |i| {
+                    const r: u64 = if (matrix) i % ar else 0;
+                    const c: u64 = if (matrix) i / ar else i;
+                    var sum = self.binop(mul, et, v[0].agg[r as usize], v[1].agg[(c * ak) as usize], s);
+                    var k: u64 = 1;
+                    while (k < ak and !self.stop()) : (k += 1) {
+                        const p = self.binop(mul, et, v[0].agg[(r + k * ar) as usize], v[1].agg[(k + c * ak) as usize], s);
+                        sum = self.binop(add, et, sum, p, s);
+                    }
+                    return sum;
+                });
+            },
+            .reduce_add, .reduce_mul, .reduce_min, .reduce_max, .reduce_and, .reduce_or, .reduce_xor => {
+                const et = x.args[0].ty.data.vector.elem;
+                const fl = et.is_float();
+                var acc = self.copy(v[0].agg[0]);
+                for (v[0].agg[1..]) |y| {
+                    if (self.stop()) break;
+                    acc = switch (x.op) {
+                        .reduce_add => self.binop(if (fl) .add else .add_wrap, et, acc, y, s),
+                        .reduce_mul => self.binop(if (fl) .mul else .mul_wrap, et, acc, y, s),
+                        .reduce_and => self.binop(.band, et, acc, y, s),
+                        .reduce_or => self.binop(.bor, et, acc, y, s),
+                        .reduce_xor => self.binop(.bxor, et, acc, y, s),
+                        else => blk: { // min / max：同 #min / #max（浮点的 NaN 让给另一个）
+                            const two = self.cells(2);
+                            two[0] = acc;
+                            two[1] = y;
+                            break :blk self.scalar_intrinsic(if (x.op == .reduce_min) .min else .max, two, et, et, s);
+                        },
+                    };
+                }
+                return acc;
+            },
+            .vec_load, .vec_store, .masked_load, .masked_store, .gather, .scatter => {
+                self.fail(s, "reading and writing memory as vectors only happens at run time");
+                return Val.undef;
+            },
+            else => return null,
+        }
+    }
+
+    // 标量的内建：t0 是第一个实参的类型，rt 是结果的类型（向量逐个分量算时是分量的类型）
+    fn scalar_intrinsic(self: *Interp, op: hir.Intr, v: []Val, t0: ?*Type, rt: *Type, s: Span) Val {
+        switch (op) {
+            .bounds => { // 矩阵 m[r, c] 的行、列
+                if (!self.ints(v, s)) return .undef;
+                if (v[0].int < 0 or v[0].int >= v[1].int) {
+                    self.fail(s, "index out of bounds");
+                    return .undef;
+                }
+                return v[0];
+            },
+            .checked_add, .checked_sub, .checked_mul => {
+                if (!self.ints(v, s)) return .undef;
+                const t = t0.?;
+                const bits = width(t);
+                const sg = signed(t);
+                if (too_wide(bits, sg)) return self.wide(t, s);
+                const a = fit(v[0].int, t);
+                const b = fit(v[1].int, t);
+                const exact: ?i512 = switch (op) {
+                    .checked_add => #checked_add(a, b),
+                    .checked_sub => #checked_sub(a, b),
+                    else => #checked_mul(a, b),
+                };
+                if (exact) |z| {
+                    if (z >= lo_of(bits, sg) and z <= hi_of(bits, sg)) return self.agg2(.{ .bool_ = true }, .{ .int = z });
+                }
+                return self.agg2(.{ .bool_ = false }, .undef);
+            },
+            .ctz, .clz, .pop_count => {
+                if (!self.ints(v, s)) return .undef;
+                const bits = width(t0.?);
+                const m = pattern(v[0].int, bits);
+                const n: u32 = switch (op) {
+                    .pop_count => #pop_count(m),
+                    .ctz => if (m == 0) bits else #ctz(m),
+                    else => if (m == 0) bits else (if (bits >= 512) #clz(m) else #clz(m) - (512 - bits)),
+                };
+                return .{ .int = n };
+            },
+            .min, .max => {
+                const mn = op == .min;
+                if (v[0] == .float and v[1] == .float) {
+                    const a = v[0].float;
+                    const b = v[1].float;
+                    if (a != a) return .{ .float = b };
+                    if (b != b) return .{ .float = a };
+                    return .{ .float = if ((a < b) == mn) a else b };
+                }
+                if (!self.ints(v, s)) return .undef;
+                const a = fit(v[0].int, t0.?);
+                const b = fit(v[1].int, t0.?);
+                return .{ .int = if ((a < b) == mn) a else b };
+            },
+            .abs => {
+                if (v[0] == .float) return .{ .float = if (v[0].float < 0) -v[0].float else v[0].float };
+                if (!self.ints(v, s)) return .undef;
+                const t = t0.?;
+                const x = fit(v[0].int, t);
+                if (x >= 0 or x == i512_min) return .{ .int = x };
+                return .{ .int = fit(-x, t) }; // 最小的负数回绕成它自己（同 llvm.abs）
+            },
+            .sqrt, .floor, .ceil, .trunc, .round, .fma, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10, .atan2, .pow => {
+                for (v) |x| {
+                    if (x != .float) return .undef;
+                }
+                return .{ .float = float_fn(op, v, is_f32(t0.?)) };
+            },
+            .bit_reverse, .byte_swap => {
+                if (!self.ints(v, s)) return .undef;
+                const bits = width(t0.?);
+                const m = pattern(v[0].int, bits);
+                var out: i512 = 0;
+                if (op == .bit_reverse) {
+                    for (0..bits) |i| {
+                        if ((m >> (i as u9)) & 1 != 0) out |= (1 as i512) << ((bits - 1 - i) as u9);
+                    }
+                } else {
+                    const n = bits / 8;
+                    for (0..n) |i| out |= ((m >> ((i * 8) as u9)) & 0xff) << (((n - 1 - i) * 8) as u9);
+                }
+                return .{ .int = fit(out, t0.?) };
+            },
+            .deposit_bits, .extract_bits => { // 逐位：pdep 把 x 的低位依次放进 mask 的置位处，pext 反过来
+                if (!self.ints(v, s)) return .undef;
+                const bits = width(t0.?);
+                const src = pattern(v[0].int, bits);
+                const mask = pattern(v[1].int, bits);
+                var out: i512 = 0;
+                var k: u9 = 0;
+                for (0..bits) |b| {
+                    if ((mask >> (b as u9)) & 1 == 0) continue;
+                    if (op == .deposit_bits) {
+                        if ((src >> k) & 1 != 0) out |= (1 as i512) << (b as u9);
+                    } else if ((src >> (b as u9)) & 1 != 0) {
+                        out |= (1 as i512) << k;
+                    }
+                    k += 1;
+                }
+                return .{ .int = fit(out, t0.?) };
+            },
+            .clmul => { // 逐位：a 的第 i 位是 1 就把 b << i 异或进来（只留类型的位宽）
+                if (!self.ints(v, s)) return .undef;
+                const bits = width(t0.?);
+                const a = pattern(v[0].int, bits);
+                const b = pattern(v[1].int, bits);
+                var out: i512 = 0;
+                for (0..bits) |i| {
+                    if ((a >> (i as u9)) & 1 != 0) out ^= pattern(b << (i as u9), bits);
+                }
+                return .{ .int = fit(out, t0.?) };
+            },
+            .rotl, .rotr => {
+                if (!self.ints(v, s)) return .undef;
+                const t = t0.?;
+                const bits = width(t);
+                if (bits >= 512) return .{ .int = if (op == .rotl) #rotl(v[0].int, v[1].int) else #rotr(v[0].int, v[1].int) };
+                const m = pattern(v[0].int, bits);
+                const k0 = (pattern(v[1].int, bits) % (bits as i512)) as u32;
+                const k = if (op == .rotl) k0 else (bits - k0) % bits; // 右转 k 位 = 左转 bits - k 位
+                if (k == 0) return .{ .int = fit(m, t) };
+                const low = m & (((1 as i512) << ((bits - k) as u9)) - 1); // 转到高处的那几位
+                return .{ .int = fit((low << (k as u9)) | (m >> ((bits - k) as u9)), t) };
+            },
+            .expect, .black_box => return v[0], // 提示不改值；编译期没有优化器可以瞒
+            .bit_cast => { // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
+                const from = t0.?;
+                var raw: i512 = 0;
+                if (v[0] == .float) {
+                    raw = if (is_f32(from)) #bit_cast(u32, v[0].float as f32) else #bit_cast(u64, v[0].float);
+                } else if (v[0] == .int and types.int_repr(from) != null) {
+                    raw = pattern(v[0].int, width(from));
+                } else {
+                    self.fail(s, "'#bit_cast' at compile time works between integers and floats");
+                    return .undef;
+                }
+                if (rt.is_float()) return .{ .float = if (is_f32(rt)) #bit_cast(f32, #trunc(u32, raw)) as f64 else #bit_cast(f64, #trunc(u64, raw)) };
+                return .{ .int = fit(raw, rt) };
+            },
+            .panic, .panic_error => {
+                const what = if (op == .panic) "it panics: " else "'.!' got error.";
+                self.failf(s, fmt.alloc_print(self.a, $"{what}{self.bytes_of(v[0])}").!);
+                return .undef;
+            },
+            .eval_quota => {
+                if (v[0] == .int and v[0].int > self.limit as i512) self.limit = if (v[0].int > 0xffff_ffff_ffff) 0xffff_ffff_ffff else v[0].int as u64;
+                return .void_;
+            },
+            .compile_error => { // comptime { … } 里跑到的 #compile_error：报在它那里（S029）
+                if (!self.failed and !self.quiet) {
+                    self.w.add(.error_, "S029", s, mem.dupe(self.w.a, u8, self.bytes_of(v[0])).!);
+                    self.call_notes();
+                }
+                self.failed = true;
+                return .undef;
+            },
+            else => {},
+        }
+        self.fail(s, "this builtin touches the machine (pointers, addresses, traps or a layout in memory), so it only runs at run time");
+        return .undef;
+    }
+
+    fn ints(self: *Interp, v: []Val, s: Span) bool {
+        for (v) |x| {
+            if (!self.need(x == .int, x, s)) return false;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------ 调用
+
+    fn call(self: *Interp, c: hir.Call, s: Span) Val {
+        const func = c.callee;
+        if (func.is_extern) {
+            self.failf(s, fmt.alloc_print(self.a, $"it calls the extern (C) function '{func.display}'").!);
+            return .undef;
+        }
+        const args = self.cells(c.args.len);
+        for (c.args, 0..) |a, i| {
+            args[i] = self.copy(self.eval(a));
+            if (self.stop()) return .undef;
+        }
+        if (!self.hooks.ensure_body(func) or func.body == null) {
+            self.failf(s, fmt.alloc_print(self.a, $"'{func.display}' has no body that can run (it has errors, or it's external)").!);
+            return .undef;
+        }
+        if (func.has_errors) { // 查函数体时报过错：不跑，也不连带再报
+            self.failed = true;
+            return .undef;
+        }
+        if (self.frames.items.len > depth_limit) {
+            self.failf(s, fmt.alloc_print(self.a, $"calls nest deeper than {depth_limit} levels (endless recursion?)").!);
+            return .undef;
+        }
+        self.frames.push(self.a, .{ .func, .call = s }).!;
+        for (func.params, 0..) |p, i| {
+            if (i < args.len) self.frame().locals.put(self.a, p, &args[i]).!;
+        }
+        if (self.frames.items.len % new_stack_every == 0) { // 同 C++ 版的 runOnNewStack：在一个新栈上的协程里跑完
+            var fresh = co.spawn(.{ .stack_size = new_stack_size }, run_body, .{ self, func.body.? }) catch {
+                self.fail(s, "out of memory for the compile-time call stack");
+                _ = self.frames.pop();
+                return .undef;
+            };
+            defer fresh.deinit();
+            fresh.resume();
+        } else {
+            _ = self.exec_block(func.body.?);
+        }
+        const r = self.frame().ret;
+        _ = self.frames.pop();
+        if (self.failed) return .undef;
+        return r;
+    }
+
+    // ------------------------------------------------------------ 语句
+
+    fn exec(self: *Interp, s: *hir.Stmt) Flow {
+        if (self.failed or !self.tick(s.span)) return .normal;
+        switch (s.data) {
+            .expr => |e| {
+                _ = self.eval(e);
+                return self.take_flow();
+            },
+            .var_ => |v| {
+                const init = if (v.init) |e| self.copy(self.eval(e)) else self.undef_of(v.local.ty);
+                if (self.stop()) return self.take_flow();
+                self.frame().locals.put(self.a, v.local, self.cell(init)).!;
+                return .normal;
+            },
+            .assign => |a| {
+                const r = self.eval(a.rhs);
+                if (self.stop()) return self.take_flow();
+                const p = self.place(a.lhs) orelse return self.take_flow();
+                p.* = self.copy(r);
+                return .normal;
+            },
+            .compound_assign => |a| {
+                const p = self.place(a.lhs) orelse return self.take_flow();
+                const r = self.eval(a.rhs);
+                if (self.stop()) return self.take_flow();
+                const z = self.binop(a.op, a.lhs.ty, p.*, r, s.span);
+                if (self.failed) return .normal;
+                p.* = z;
+                return .normal;
+            },
+            .block => |b| return self.exec_block(b),
+            .if_ => |i| {
+                const c = self.eval(i.cond);
+                if (self.stop()) return self.take_flow();
+                if (!self.need(c == .bool_, c, s.span)) return .normal;
+                if (c.bool_) return self.exec(i.then);
+                return if (i.otherwise) |o| self.exec(o) else .normal;
+            },
+            .while_ => |w| return self.loop(w),
+            .break_ => |b| {
+                self.target = b.target;
+                self.break_err = b.path != .ok;
+                if (b.code) |code| self.frame().cur_err = self.eval(code);
+                return .brk;
+            },
+            .continue_ => |w| {
+                self.target = w;
+                return .cont;
+            },
+            .return_ => |r| {
+                const v = if (r.value) |e| self.copy(self.eval(e)) else Val.void_;
+                if (self.stop()) return self.take_flow(); // 值里面又 return 了（x orelse return 0）
+                self.frame().ret = v;
+                return .ret;
+            },
+            .defer_ => |d| {
+                self.frame().defers.push(self.a, d).!;
+                return .normal;
+            },
+            .unreachable_ => {
+                self.fail(s.span, "it reaches 'unreachable'");
+                return .normal;
+            },
+            .yield_ => {
+                self.fail(s.span, "generators only run at run time");
+                return .normal;
+            },
+            .same_len => |x| {
+                const a = self.eval(x.a);
+                const b = self.eval(x.b);
+                if (self.stop()) return self.take_flow();
+                if (a == .int and b == .int and a.int != b.int) self.fail(s.span, "the sequences of the 'for' have different lengths");
+                return .normal;
+            },
+            .switch_ => |sw| return self.switch_stmt(sw, s.span),
+            .err_trace => return .normal,
+        }
+    }
+
+    fn exec_block(self: *Interp, b: *hir.Block) Flow {
+        const mark = self.frame().defers.items.len;
+        var f: Flow = .normal;
+        for (b.stmts.items) |s| {
+            f = self.exec(s);
+            if (self.failed or f != .normal) break;
+        }
+        return self.run_defers(mark, f);
+    }
+
+    // 倒序跑这一层登记的 defer；errdefer 只在出错离开时跑（返回了错误，或者贴进来的 inline fn 出错跳出）
+    fn run_defers(self: *Interp, mark: usize, f: Flow) Flow {
+        var err_exit = f == .brk and self.break_err;
+        const fr = self.frame();
+        if (f == .ret and fr.ret == .agg and fr.func != null and fr.func.?.ty.?.data.function.ret.data == .error_union) {
+            const code = fr.ret.agg[0];
+            if (code == .err and code.err != null) {
+                err_exit = true;
+                fr.cur_err = code;
+            }
+        }
+        const saved_target = self.target;
+        while (self.frame().defers.items.len > mark and !self.failed) {
+            const d = self.frame().defers.pop().?;
+            if (d.on_error and !err_exit) continue;
+            const saved_ret = self.frame().ret;
+            _ = self.exec(d.body);
+            self.frame().ret = saved_ret;
+        }
+        const ds = &self.frame().defers;
+        if (ds.items.len > mark) ds.items = ds.items[0..mark];
+        self.target = saved_target;
+        return f;
+    }
+
+    fn loop(self: *Interp, w: *hir.While) Flow {
+        while (true) {
+            if (w.cond) |cond| {
+                const c = self.eval(cond);
+                if (self.stop()) return self.take_flow();
+                if (!self.need(c == .bool_, c, cond.span)) return .normal;
+                if (!c.bool_) break;
+            }
+            const f = if (w.body) |body| self.exec(body) else Flow.normal;
+            if (self.failed) return .normal;
+            if (f == .brk) {
+                if (self.target == w) break;
+                return f;
+            }
+            if (f == .cont and self.target != w) return f;
+            if (f == .ret) return f;
+            if (w.once) break;
+            if (w.cont) |cont| {
+                const cf = self.exec(cont);
+                if (self.failed) return .normal;
+                if (cf != .normal) return cf;
+            }
+            if (!self.tick(self.at)) return .normal;
+        }
+        return .normal;
+    }
+
+    fn switch_stmt(self: *Interp, sw: hir.Switch, s: Span) Flow {
+        const v = self.eval(sw.subject);
+        if (self.stop()) return self.take_flow();
+        const x: i512 = switch (v) {
+            .int => |i| fit(i, sw.subject.ty),
+            .bool_ => |b| if (b) 1 else 0,
+            else => 0,
+        };
+        for (sw.cases) |c| {
+            var hit = false;
+            if (v == .err) {
+                for (c.errors) |n| hit = hit or (v.err != null and v.err.? == n);
+            } else {
+                for (c.values) |k| hit = hit or k == x;
+                for (c.ranges) |r| hit = hit or (r.lo <= x and x <= r.hi);
+            }
+            if (hit) return self.exec(c.body.?);
+        }
+        if (sw.otherwise) |o| return self.exec(o);
+        self.fail(s, "no prong of the switch matches");
+        return .normal;
+    }
+
+    // ------------------------------------------------------------ 结果做成常量（放进 World 的分配器）
+
+    fn mk(self: *Interp, t: *Type, s: Span, d: hir.ExprData) *hir.Expr {
+        const e = mem.create(self.w.a, hir.Expr).!;
+        e.* = .{ .ty = t, .span = s, .data = d };
+        return e;
+    }
+
+    fn to_hir(self: *Interp, v: Val, t: *Type, s: Span) ?*hir.Expr {
+        if (t.data == .error_) return self.mk(t, s, .undef);
+        switch (v) {
+            .undef, .void_ => return self.mk(t, s, .undef),
+            .int => |i| return self.mk(t, s, .{ .int = fit(i, t) }),
+            .float => |f| return self.mk(t, s, .{ .float = f }),
+            .bool_ => |b| return self.mk(t, s, .{ .bool_ = b }),
+            .err => |n| return self.mk(t, s, .{ .error_const = n orelse "" }),
+            .ty => |x| return self.mk(self.w.types.meta_t, s, .{ .type_value = x }),
+            .slice => |r| {
+                if (t.data != .slice) {
+                    self.fail(s, "the result has a shape that can't be kept from compile time");
+                    return null;
+                }
+                const items = if (r.at) |p| p[0 .. r.len as usize] else &.{};
+                if (types.is_string(t)) {
+                    const bytes = mem.alloc(self.w.a, u8, items.len).!;
+                    for (items, 0..) |c, i| bytes[i] = if (c == .int) #trunc(u8, c.int) else 0;
+                    return self.mk(t, s, .{ .str = bytes });
+                }
+                // 元素做成常量数组，切片指着它（生成时是一个私有的常量全局）
+                const elem = t.data.slice.elem;
+                const arr = self.array_of(items, elem, self.w.types.array(elem, items.len), s) orelse return null;
+                return self.mk(t, s, .{ .const_slice = arr });
+            },
+            .ptr => |r| {
+                if (t.data == .optional and r.at == null) return self.mk(t, s, .opt_none);
+                self.fail(s, "the result holds a pointer (only values can be kept from compile time)");
+                return null;
+            },
+            .agg => |items| switch (t.data) {
+                .struct_ => |st| {
+                    const fs = mem.alloc(self.w.a, *hir.Expr, #min(st.fields.items.len, items.len)).!;
+                    for (fs, 0..) |*f, i| f.* = self.to_hir(items[i], st.fields.items[i].ty, s) orelse return null;
+                    return self.mk(t, s, .{ .struct_init = fs });
+                },
+                .array => |at| return self.array_of(items, at.elem, t, s),
+                .vector => |vt| return self.array_of(items, vt.elem, t, s), // 向量、矩阵：一串分量的常量（同 F4{ … } 的字面量）
+                .optional => |elem| {
+                    if (!(items[0] == .bool_ and items[0].bool_)) return self.mk(t, s, .opt_none);
+                    return self.mk(t, s, .{ .opt_wrap = self.to_hir(items[1], elem, s) orelse return null });
+                },
+                .error_union => |eu| {
+                    if (items[0] == .err and items[0].err != null) {
+                        return self.mk(t, s, .{ .err_wrap_err = self.mk(eu.set, s, .{ .error_const = items[0].err.? }) });
+                    }
+                    if (eu.payload.data == .void_) return self.mk(t, s, .{ .err_wrap_ok = null });
+                    return self.mk(t, s, .{ .err_wrap_ok = self.to_hir(items[1], eu.payload, s) orelse return null });
+                },
+                .union_ => |ut| {
+                    const tag = ut.tag.?;
+                    for (ut.variants.items, 0..) |vr, k| {
+                        if (items[0] == .int and fit(tag.data.enum_.members.items[k].value as i512, tag) == fit(items[0].int, tag)) {
+                            const p = if (vr.payload.data == .void_) null else (self.to_hir(items[1], vr.payload, s) orelse return null);
+                            return self.mk(t, s, .{ .union_init = .{ .variant = k as u32, .payload = p } });
+                        }
+                    }
+                    self.fail(s, "the result has a shape that can't be kept from compile time");
+                    return null;
+                },
+                else => {
+                    self.failf(s, fmt.alloc_print(self.a, $"the result has a shape that can't be kept from compile time ({self.tname(t)})").!);
+                    return null;
+                },
+            },
+        }
+    }
+
+    fn array_of(self: *Interp, items: []Val, elem: *Type, t: *Type, s: Span) ?*hir.Expr {
+        const es = mem.alloc(self.w.a, *hir.Expr, items.len).!;
+        for (items, 0..) |x, i| es[i] = self.to_hir(x, elem, s) orelse return null;
+        return self.mk(t, s, .{ .array_init = es });
+    }
+};
+
+fn run_body(ip: *Interp, body: *hir.Block) void {
+    _ = ip.exec_block(body);
+}
+
+// 可选里的是指针（可以为空的指针：值就是它，空是 null）
+fn pointer_like(elem: *const Type) bool {
+    return elem.data == .pointer or elem.data == .function;
+}
+
+// 向量的第 i 个分量；标量的一边当每个分量都是它
+fn lane(v: Val, i: u64) Val {
+    return if (v == .agg and i < v.agg.len) v.agg[i as usize] else v;
+}
+
+fn bytes_equal(a: Ref, b: Ref) bool {
+    if (a.len != b.len) return false;
+    for (0 .. a.len as usize) |i| {
+        const x = a.at.?[i];
+        const y = b.at.?[i];
+        if (x != .int or y != .int or x.int != y.int) return false;
+    }
+    return true;
+}
+
+// 浮点的数学函数：f32 的按 f32 算（和运行时 libm 的 sinf 一样只差舍入）
+fn float_fn(op: hir.Intr, v: []Val, f32_: bool) f64 {
+    const a = v[0].float;
+    const b = if (v.len > 1) v[1].float else 0;
+    if (f32_) {
+        const x = a as f32;
+        const y = b as f32;
+        const r: f32 = switch (op) {
+            .sqrt => #sqrt(x),
+            .floor => #floor(x),
+            .ceil => #ceil(x),
+            .trunc => #trunc(x),
+            .round => #round(x),
+            .fma => #fma(x, y, v[2].float as f32),
+            .sin => #sin(x),
+            .cos => #cos(x),
+            .tan => #tan(x),
+            .asin => #asin(x),
+            .acos => #acos(x),
+            .atan => #atan(x),
+            .exp => #exp(x),
+            .exp2 => #exp2(x),
+            .log => #log(x),
+            .log2 => #log2(x),
+            .log10 => #log10(x),
+            .atan2 => #atan2(x, y),
+            else => #pow(x, y),
+        };
+        return r as f64;
+    }
+    return switch (op) {
+        .sqrt => #sqrt(a),
+        .floor => #floor(a),
+        .ceil => #ceil(a),
+        .trunc => #trunc(a),
+        .round => #round(a),
+        .fma => #fma(a, b, v[2].float),
+        .sin => #sin(a),
+        .cos => #cos(a),
+        .tan => #tan(a),
+        .asin => #asin(a),
+        .acos => #acos(a),
+        .atan => #atan(a),
+        .exp => #exp(a),
+        .exp2 => #exp2(a),
+        .log => #log(a),
+        .log2 => #log2(a),
+        .log10 => #log10(a),
+        .atan2 => #atan2(a, b),
+        else => #pow(a, b),
+    };
+}
