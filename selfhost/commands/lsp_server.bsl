@@ -23,8 +23,8 @@ import std.core.collections.{HashMap, List};
 import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
-import .capi;
-import .syntax.format as formatter;
+import ..capi;
+import ..syntax.format as formatter;
 
 pub const Server = struct {
     a: mem.Allocator,

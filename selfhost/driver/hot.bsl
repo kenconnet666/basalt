@@ -21,9 +21,9 @@ import std.core.time;
 import std.core.sync;
 import std.core.collections.{List, HashMap, Set};
 import .build;
-import .codegen.emit;
-import .codegen.llvm;
-import .codegen.toolchain;
+import ..codegen.emit;
+import ..codegen.llvm;
+import ..codegen.toolchain;
 
 pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []const []const u8) u8 {
     if (options.release) {

@@ -14,11 +14,11 @@ import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
 import std.core.collections.{List};
-import .sema.hir;
-import .sema.checker.{World};
-import .codegen.emit;
-import .codegen.toolchain;
-import .load;
+import ..sema.hir;
+import ..sema.checker.{World};
+import ..codegen.emit;
+import ..codegen.toolchain;
+import ..load;
 
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {

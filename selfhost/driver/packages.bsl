@@ -18,7 +18,7 @@ import std.core.time;
 import std.core.collections.{List};
 import std.core.json;
 import std.crypto;
-import .load;
+import ..load;
 
 const hash_prefix = "sha256-";
 

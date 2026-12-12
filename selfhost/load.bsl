@@ -20,7 +20,7 @@ import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
 import std.core.json;
-import .packages;
+import .driver.packages;
 import std.core.collections.{List, HashMap};
 import .syntax.lexer.{Diags, Fix};
 import .syntax.ast;

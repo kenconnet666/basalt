@@ -13,10 +13,10 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
-import .syntax.format;
-import .load;
-import .build;
-import .sema.checker.{World};
+import ..syntax.format;
+import ..load;
+import ..driver.build;
+import ..sema.checker.{World};
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);

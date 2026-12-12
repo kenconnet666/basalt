@@ -12,9 +12,9 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
-import .load;
-import .syntax.ast;
-import .syntax.doc;
+import ..load;
+import ..syntax.ast;
+import ..syntax.doc;
 
 pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var input: []const u8 = ".";

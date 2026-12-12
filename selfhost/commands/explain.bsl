@@ -9,7 +9,7 @@ basalt explain <编号>（build.md 第 4.5 节）：每个报错编号的详细�
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import .sema.checker;
+import ..sema.checker;
 
 const all = #embed_file("explain.txt");
 
@@ -46,7 +46,7 @@ fn find(code: []const u8) ?[]const u8 {
 
 import std.core.testing;
 import std.core.io;
-import .load;
+import ..load;
 
 test "basalt explain：selfhost 的源码里出现的每个报错编号都有说明" {
     const a = testing.allocator();
@@ -55,7 +55,8 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
     const al = arena.allocator();
     var files: List([]const u8) = .{};
     defer files.deinit(al);
-    collect(al, load.dir_of(#src().file), &files);
+    const here = load.dir_of(#src().file); // selfhost/commands/
+    collect(al, load.dir_of(here[0 .. here.len - 1]), &files);
     try #expect(files.items.len > 40); // 找到了 selfhost 的源码（四十多个文件）
     var missing: u32 = 0;
     for (files.items) |p| {

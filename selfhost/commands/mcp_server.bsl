@@ -18,7 +18,7 @@ import std.core.fmt;
 import std.core.time;
 import std.core.collections.List;
 import std.mcp;
-import .capi;
+import ..capi;
 
 pub const Tools = struct {
     a: mem.Allocator,

@@ -13,7 +13,7 @@ import std.core.thread;
 import std.core.json;
 import std.core.collections.{List};
 import .build;
-import .load;
+import ..load;
 
 // dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
 pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
