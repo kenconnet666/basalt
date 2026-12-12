@@ -19,6 +19,7 @@ pub import .diag.log;
 pub import .c;
 pub import .text;
 pub import .text.regex;
+pub import .text.base64;
 pub import .concurrent.atomic;
 pub import .concurrent.thread;
 pub import .concurrent.sync;

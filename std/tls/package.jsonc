@@ -1,0 +1,7 @@
+// std.tls（docs/std.md 第 6 节，第十三批）：TLS 1.3 的客户端、X.509 证书链、系统的根证书；用 std.crypto，只收 io.Reader / io.Writer 的字节流
+{
+  "name": "std.tls",
+  "deps": {
+    "std.crypto": { "path": "../crypto" },
+  },
+}

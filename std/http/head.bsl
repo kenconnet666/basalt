@@ -35,7 +35,8 @@ pub const Error = error{
     body_too_large, // read_all 的上限
     bad_encoding, // gzip / deflate 的正文解不开
     bad_url,
-    unsupported_scheme, // https 等 std.tls
+    unsupported_scheme, // 不是 http / https
+    tls_failed, // HTTPS 的握手失败（证书不对、对面不说 TLS 1.3……，细节在 FetchOptions.tls_diagnostics）
     too_many_redirects,
     connect_failed,
     read_failed,

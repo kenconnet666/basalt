@@ -4,5 +4,6 @@
   "name": "std.http",
   "deps": {
     "std.compress": { "path": "../compress" },
+    "std.tls": { "path": "../tls" },
   },
 }

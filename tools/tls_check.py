@@ -1,0 +1,241 @@
+"""std.tls 的客户端和 OpenSSL（Python 的 ssl）的服务器对照（不进 CI，改了 std.tls 以后手动跑；要 pip install cryptography）：
+本机起 TLS 1.3 的服务器，换证书的种类（RSA、P-256、P-384、Ed25519）、链（带中间证书）、组（只给 P-256、只给 P-384 逼出
+HelloRetryRequest）、要客户端证书；还有主机名不对、过期、不信任的 CA 要报错。最后可选连几个真的网站（--internet）。
+
+    python tools/tls_check.py [--internet]
+"""
+import argparse
+import datetime
+import ipaddress
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography.x509.oid import NameOID
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.normpath(os.path.join(HERE, '..'))
+BASALT = os.path.join(ROOT, 'build', 'win-debug' if os.name == 'nt' else 'linux-debug', 'basalt' + ('.exe' if os.name == 'nt' else ''))
+
+# 对照程序：tls_probe 端口 主机名 根证书的 PEM（"system" 是系统的）→ 发一行、读回的打出来；出错打出错误名和证书的原因
+PROGRAM = r'''
+import std.core.io;
+import std.core.mem;
+import std.core.fmt;
+import std.core.io.process;
+import std.tls;
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    const fs = io.blocking();
+    var args = try process.args(a);
+    defer args.deinit(a);
+    var port: u16 = 0;
+    for (args.list[1]) |d| port = port * 10 + (d - '0');
+    const host = args.list[2];
+    var store = tls.RootStore.init(a);
+    if (args.list[3] == "system") {
+        store = try tls.RootStore.system(a);
+    } else {
+        const pem = try io.read_file(fs, a, args.list[3]);
+        _ = try store.add_pem(pem);
+    }
+    defer store.deinit();
+    const roots = store.roots();
+    const addrs = try io.lookup(fs, a, args.list[4], port);
+    const s = try io.TcpStream.connect(fs, addrs[0]);
+    defer s.close(fs);
+    var conn = io.stream(s, fs);
+    var diag = tls.Diagnostics{};
+    var t = tls.Client.init(a, conn.reader(), conn.writer(), .{ .host = host, .roots = &roots, .alpn = &.{"http/1.1"}, .diagnostics = &diag }) catch |e| {
+        const why = if (diag.cert_failure) |c| #error_name(c) else "";
+        io.println($"error {#error_name(e)} {why}");
+        return;
+    };
+    defer t.deinit();
+    var req: [256]u8 = undefined;
+    const line = try fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    try t.writer().write(line);
+    var buf: [65536]u8 = undefined;
+    var got: usize = 0;
+    while (got < buf.len) {
+        const n = t.reader().read(buf[got..]) catch break;
+        if (n == 0) break;
+        got += n;
+    }
+    var first = buf[0..got];
+    if (mem.index_of(first, '\r')) |i| first = first[0..i];
+    io.println($"ok alpn={t.alpn()} {first}");
+}
+'''
+
+
+def make_key(kind):
+    if kind == 'rsa':
+        return rsa.generate_private_key(65537, 2048)
+    if kind == 'p256':
+        return ec.generate_private_key(ec.SECP256R1())
+    if kind == 'p384':
+        return ec.generate_private_key(ec.SECP384R1())
+    return ed25519.Ed25519PrivateKey.generate()
+
+
+def sign_hash(key):
+    return None if isinstance(key, ed25519.Ed25519PrivateKey) else hashes.SHA256()
+
+
+def make_cert(subject, key, issuer_name, issuer_key, ca, sans=None, days=(-1, 30), path_len=None):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    b = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)]))
+         .issuer_name(issuer_name).public_key(key.public_key()).serial_number(x509.random_serial_number())
+         .not_valid_before(now + datetime.timedelta(days=days[0])).not_valid_after(now + datetime.timedelta(days=days[1])))
+    if ca:
+        b = b.add_extension(x509.BasicConstraints(ca=True, path_length=path_len), critical=True)
+        b = b.add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False, data_encipherment=False,
+                                          key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+    if sans:
+        b = b.add_extension(x509.SubjectAlternativeName(sans), critical=False)
+    return b.sign(issuer_key, sign_hash(issuer_key))
+
+
+def pem(cert):
+    return cert.public_bytes(serialization.Encoding.PEM)
+
+
+def key_pem(key):
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+
+
+def serve_once(ctx, ready, port_box):
+    srv = socket.socket()
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(1)
+    port_box.append(srv.getsockname()[1])
+    ready.set()
+    srv.settimeout(20)
+    try:
+        conn, _ = srv.accept()
+        conn.settimeout(20)
+        try:
+            with ctx.wrap_socket(conn, server_side=True) as t:
+                data = b''
+                while b'\r\n\r\n' not in data:
+                    chunk = t.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                body = b'served by ' + t.version().encode() + b' ' + t.cipher()[0].encode()
+                t.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    srv.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--internet', action='store_true')
+    args = ap.parse_args()
+    tmp = tempfile.mkdtemp(prefix='basalt-tls-')
+    try:
+        prog = os.path.join(tmp, 'prog')
+        os.makedirs(prog)
+        with open(os.path.join(prog, 'main.bsl'), 'w', encoding='utf-8') as f:
+            f.write(PROGRAM)
+        with open(os.path.join(prog, 'package.jsonc'), 'w', encoding='utf-8') as f:
+            f.write('{ "name": "tls_check", "deps": { "std.tls": { "path": "%s" } } }\n' % os.path.join(ROOT, 'std', 'tls').replace('\\', '/'))
+        exe = os.path.join(tmp, 'probe' + ('.exe' if os.name == 'nt' else ''))
+        r = subprocess.run([BASALT, 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe], capture_output=True, text=True)
+        if r.returncode:
+            print(r.stdout, r.stderr)
+            sys.exit(1)
+        ca_key = make_key('p256')
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'basalt test CA')])
+        ca = make_cert('basalt test CA', ca_key, ca_name, ca_key, True)
+        ca_file = os.path.join(tmp, 'ca.pem')
+        with open(ca_file, 'wb') as f:
+            f.write(pem(ca))
+        other_key = make_key('p256')
+        other_ca = make_cert('other CA', other_key, x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'other CA')]), other_key, True)
+        other_file = os.path.join(tmp, 'other.pem')
+        with open(other_file, 'wb') as f:
+            f.write(pem(other_ca))
+        sans = [x509.DNSName('localhost'), x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]
+
+        def case(name, leaf_kind='p256', host='localhost', roots=ca_file, groups=None, intermediate=False, days=(-1, 30),
+                 client_cert=False, ca_kind=None, expect='ok'):
+            issuer_key, issuer_name = ca_key, ca_name
+            chain = []
+            if intermediate:
+                ik = make_key(ca_kind or 'rsa')
+                inter = make_cert('basalt intermediate', ik, ca_name, ca_key, True, path_len=0)
+                chain.append(inter)
+                issuer_key, issuer_name = ik, inter.subject
+            leaf_key = make_key(leaf_kind)
+            leaf = make_cert('localhost', leaf_key, issuer_name, issuer_key, False, sans, days)
+            cert_file = os.path.join(tmp, name + '.pem')
+            key_file = os.path.join(tmp, name + '.key')
+            with open(cert_file, 'wb') as f:
+                f.write(pem(leaf) + b''.join(pem(c) for c in chain))
+            with open(key_file, 'wb') as f:
+                f.write(key_pem(leaf_key))
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.load_cert_chain(cert_file, key_file)
+            ctx.set_alpn_protocols(['http/1.1'])
+            if groups:
+                ctx.set_ecdh_curve(groups)
+            if client_cert:
+                ctx.verify_mode = ssl.CERT_OPTIONAL
+                ctx.load_verify_locations(ca_file)
+            ready, port_box = threading.Event(), []
+            th = threading.Thread(target=serve_once, args=(ctx, ready, port_box), daemon=True)
+            th.start()
+            ready.wait()
+            out = subprocess.run([exe, str(port_box[0]), host, roots, '127.0.0.1'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+            th.join(timeout=30)
+            got = (out.stdout.strip() or out.stderr.strip()[-300:])
+            good = got.startswith(expect)
+            print(('ok   ' if good else 'FAIL ') + f'{name}: {got}')
+            return good
+
+        results = [
+            case('p256 leaf'),
+            case('rsa leaf', 'rsa'),
+            case('p384 leaf', 'p384'),
+            case('ed25519 leaf', 'ed25519'),
+            case('intermediate (rsa)', 'p256', intermediate=True),
+            case('intermediate (p384)', 'rsa', intermediate=True, ca_kind='p384'),
+            case('group p256 only', groups='prime256v1'),
+            case('group p384 only (HelloRetryRequest)', groups='secp384r1'),
+            case('ip address', host='127.0.0.1'),
+            case('server asks for a client certificate (optional)', client_cert=True),
+            case('wrong hostname', host='example.com', expect='error bad_certificate'),
+            case('expired', days=(-30, -1), expect='error bad_certificate'),
+            case('untrusted ca', roots=other_file, expect='error bad_certificate'),
+        ]
+        if args.internet:
+            # example.com 的根不在这台 Windows 本机的存储里（系统按需下载），OpenSSL 一样报找不到签发人：不放进来
+            for host in ('www.google.com', 'github.com', 'www.cloudflare.com', 'letsencrypt.org', 'www.rust-lang.org'):
+                out = subprocess.run([exe, '443', host, 'system', host], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+                got = out.stdout.strip() or out.stderr.strip()[-300:]
+                good = got.startswith('ok')
+                results.append(good)
+                print(('ok   ' if good else 'FAIL ') + f'{host}: {got[:120]}')
+        print(f'{sum(results)} / {len(results)} passed')
+        sys.exit(0 if all(results) else 1)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

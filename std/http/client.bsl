@@ -10,7 +10,7 @@ HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头�
     if (resp.head.status != 200) …
     const n = try resp.reader().read(&buf);
 
-现在一个请求一个连接（发 Connection: close，读到对面关为止也能分帧）；连接复用、HTTPS（等 std.tls）还没做。
+https 的经 std.tls（TLS 1.3，系统的根证书）。现在一个请求一个连接（发 Connection: close，读到对面关为止也能分帧）；连接复用还没做。
 *//
 
 import std.core.io;
@@ -18,6 +18,7 @@ import std.core.mem;
 import std.core.text;
 import std.core.collections.{List};
 import std.compress;
+import std.tls;
 import .head.{Head, Header, Method, Error, parse_response, check_header, method_name};
 import .body.{Input, BodyReader, Framing};
 
@@ -84,6 +85,7 @@ pub const FetchOptions = struct {
     decompress: bool = true, // 发 Accept-Encoding: gzip, deflate，回来的自动解开
     max_redirects: u8 = 5,
     max_head: usize = 16 * 1024,
+    tls_diagnostics: ?*tls.Diagnostics = null, // HTTPS 握手失败（tls_failed）时具体的原因
 };
 
 pub const Client = struct {
@@ -130,7 +132,8 @@ pub const Client = struct {
     }
 
     fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) Error!*Response {
-        if (!text.eql_ignore_case_ascii(url.scheme, "http")) return error.unsupported_scheme;
+        const https = text.eql_ignore_case_ascii(url.scheme, "https");
+        if (!https and !text.eql_ignore_case_ascii(url.scheme, "http")) return error.unsupported_scheme;
         for (opts.headers) |h| try check_header(h);
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
         defer mem.free(self.a, addrs);
@@ -151,6 +154,20 @@ pub const Client = struct {
         };
         resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined };
         resp.input = .{ .r = resp.conn.reader(), .buf = buf };
+        if (https) {
+            // 系统的根证书只在握手时要：握完就放
+            var store = tls.RootStore.system(self.a) catch {
+                resp.deinit();
+                return error.tls_failed;
+            };
+            defer store.deinit();
+            const roots = store.roots();
+            resp.tls = tls.Client.init(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots = &roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
+                resp.deinit();
+                return error.tls_failed;
+            };
+            resp.input.r = resp.tls.?.reader();
+        }
         errdefer resp.deinit();
         // 请求头一次写出去
         var head_buf: [4096]u8 = undefined;
@@ -160,11 +177,11 @@ pub const Client = struct {
         const ipv6_open = if (url.ipv6) "[" else "";
         const ipv6_close = if (url.ipv6) "]" else "";
         w.print($"{mname} {url.target} HTTP/1.1\r\nHost: {ipv6_open}{url.host}{ipv6_close}") catch return error.bad_url;
-        if (url.port != 80) w.print($":{url.port}") catch return error.bad_url;
+        if (url.port != (if (https) 443 else 80)) w.print($":{url.port}") catch return error.bad_url;
         w.write("\r\nConnection: close\r\n") catch return error.bad_url;
         if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate\r\n") catch return error.bad_url;
         if (body) |b| w.print($"Content-Length: {b.len}\r\n") catch return error.bad_url;
-        const cw = resp.conn.writer();
+        const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
         cw.write(hw.written()) catch return error.write_failed;
         for (opts.headers) |h| cw.print($"{h.name}: {h.value}\r\n") catch return error.write_failed;
         cw.write("\r\n") catch return error.write_failed;
@@ -222,6 +239,7 @@ pub const Response = struct {
     input: Input,
     body: BodyReader,
     decomp: ?compress.Decompressor = null,
+    tls: ?tls.Client = null, // HTTPS 的：连接上的读写都经它
 
     // 正文（gzip / deflate 的已经解开）
     pub fn reader(self: *Response) io.Reader {
@@ -250,6 +268,10 @@ pub const Response = struct {
 
     pub fn deinit(self: *Response) void {
         if (self.decomp) |*d| d.deinit();
+        if (self.tls) |*t| {
+            t.close();
+            t.deinit();
+        }
         self.conn.s.close(self.conn.io);
         mem.free(self.a, self.input.buf);
         mem.destroy(self.a, self);

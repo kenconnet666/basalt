@@ -32,7 +32,7 @@ compiler/      编译器（C++）
   main.cpp     命令行（basalt 不带参数时打出全部子命令）
 include/       编译器的 C 接口 basalt.h（共享库 basalt.dll / libbasalt.so 的头文件，第十三批“自举”的 ①）
 runtime/       运行时（C，进程内编；panic、栈回溯、哈希）和它带的第三方库（libbacktrace、rapidhash）
-std/           标准库（.bsl）：一个子目录一个包——core（std.core）、jsonrpc、lsp、mcp、compress、http、crypto（std.md 第 6 节）
+std/           标准库（.bsl）：一个子目录一个包——core（std.core）、jsonrpc、lsp、mcp、compress、http、crypto、tls（std.md 第 6 节）
 selfhost/      编译器自己用 basalt 写的部分（第十三批“自举”的 ② ③；build.ps1 / build.sh 编成 build/<预设>/basalt-selfhost，编辑器插件可选用它）：capi（运行时载进 C 接口的库）、lsp_server（搭在 std.lsp 上）、
                mcp_server（搭在 std.mcp 上，构建 / 跑 / 测试起旁边的 basalt）、lexer（前端的词法，和 C++ 版逐个记号对照）、main（`lsp` / `mcp` / `tokens`）；不发布
 engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、rope / sum_tree）
