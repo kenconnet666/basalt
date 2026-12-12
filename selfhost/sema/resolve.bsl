@@ -469,7 +469,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
 }
 
 // List / geo.List：类型构造器（不是给 null，不报错）
-fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
+pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     const s = callee_symbol(x, n) orelse return null;
     return if (s.kind == .ctor) s else null;
 }
@@ -852,7 +852,7 @@ fn parse_int(s: []const u8) ?i128 {
 // ---------------------------------------------------------------- 泛型类型的实例
 
 // List(u32)、geo.Pair(i32, u8)：实参在调用方这里算，实例在模板所在的模块里造
-fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
+pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
     const v = s.decl.?.data.var_decl;
     if (args.len > v.params.len) {
         report(x, "S010", at, $"'{v.name}' takes {v.params.len} parameters, got {args.len}");

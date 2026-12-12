@@ -247,7 +247,11 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (lookup(b.x.c, name, b.at(n.span))) |s| {
         if (s.kind == .global) resolve(b.x.c, s);
         switch (s.kind) {
-            .global => return if (s.global) |g| global_ref(b, g, n.span) else error_expr(b, n.span),
+            .global => {
+                const g = s.global orelse return error_expr(b, n.span);
+                deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
+                return global_ref(b, g, n.span);
+            },
             .ctor => rep(b, "S026", n.span, $"'{name}' is generic: give its parameters, e.g. '{name}(…)'"),
             .fn_ => {
                 if (s.generic) {
@@ -1148,7 +1152,11 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         // geo.counter：别的模块 pub 的全局变量；geo.dot 当值；geo.Vec2 类型当值
         const s = module_member(b.x, m, f.base, name, f.name_span, false) orelse return error_expr(b, n.span);
         switch (s.kind) {
-            .global => return if (s.global) |g| global_ref(b, g, n.span) else error_expr(b, n.span),
+            .global => {
+                const g = s.global orelse return error_expr(b, n.span);
+                deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
+                return global_ref(b, g, n.span);
+            },
             .fn_ => {
                 if (s.generic) {
                     rep(b, "S026", n.span, $"'{name}' is generic; it can't be used as a value (call it, or wrap the call in a lambda)");
@@ -1239,9 +1247,13 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         .struct_ => |si| {
             if (si.backing != null) { // f.level：取出那几位
-                if (si.field_index(name)) |i| return bit_read(b, base, si.fields.items[i].ty, si.bit_offset.items[i], false, span);
+                if (si.field_index(name)) |i| {
+                    deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span));
+                    return bit_read(b, base, si.fields.items[i].ty, si.bit_offset.items[i], false, span);
+                }
             }
             if (si.field_index(name)) |i| {
+                deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span));
                 if (base.data == .struct_init and is_constant(base) and i < base.data.struct_init.len) return base.data.struct_init[i]; // f.name：编译期就知道
                 return mk(b, si.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
             }
@@ -1309,6 +1321,7 @@ pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Ex
         rep(b, "S012", span, $"'{et.named.display}' has no member '{name}'");
         return error_expr(b, span);
     };
+    deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));
     return mk(b, t, span, .{ .int = et.members.items[i].value as i512 });
 }
 
@@ -1591,6 +1604,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             rep(b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'");
             continue;
         };
+        same_name_field(b, it);
         if (fields[i] != null) {
             rep(b, "S003", it.name_span, $"field '{it.name}' is initialized twice");
             continue;
@@ -1703,6 +1717,7 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
             bad = true;
             continue;
         }
+        same_name_field(b, it);
         if (named) {
             var dup = false;
             for (names.items) |x| dup = dup or x == it.name;
@@ -1850,6 +1865,7 @@ fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
 fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
+    catch_noreturn_style(b, c);
     const tt = b.tt();
     const a = check(b, c.lhs, null);
     if (a.ty.data != .error_union) {

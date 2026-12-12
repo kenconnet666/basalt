@@ -310,7 +310,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
 }
 
 // import 绑的名字：as 的别名，没有就是路径的最后一段
-fn bound_name(imp: *const ast.Import) []const u8 {
+pub fn bound_name(imp: *const ast.Import) []const u8 {
     if (imp.alias.len != 0) return imp.alias;
     return if (imp.path.len == 0) "" else imp.path[^1];
 }

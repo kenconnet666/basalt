@@ -13,6 +13,17 @@ import .types;
 // ---------------------------------------------------------------- 调用：函数、方法（经值的自动取地址）、参数的默认值
 
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
+    // 写在值的位置上的 List(u8)、schema.Object(F, T)：类型构造器造出的类型当值；List(u8){}：空的字面量
+    if (ctor_symbol(b.ctx(), c.callee)) |cs| {
+        const t = instantiate_type(b.ctx(), cs, c.args, n.span);
+        if (is_err(t)) return error_expr(b, n.span);
+        if (c.trailing) |tl| {
+            const empty = tl.data == .lambda and tl.data.lambda.params.len == 0 and tl.data.lambda.body != null and tl.data.lambda.body.?.data == .block and tl.data.lambda.body.?.data.block.stmts.len == 0;
+            if (empty and t.data == .struct_) return empty_init(b, t, n.span);
+        } else {
+            return type_value(b, t, n.span);
+        }
+    }
     switch (c.callee.data) {
         .ident => |name| {
             if (b.paste) |pf| { // inline fn 的体里调了交过来的块
@@ -48,7 +59,15 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         .field => |f| {
             if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return error_expr(b, n.span);
-                if (s.kind != .fn_) return todo(b, n.span);
+                if (s.kind == .type) {
+                    rep(b, "S011", c.callee.span, $"'{f.name}' is a type; initialize it with '{n_text(b, f.base.span)}.{f.name}{{ … }}'");
+                    return error_expr(b, n.span);
+                }
+                if (s.kind != .fn_) {
+                    rep(b, "S011", c.callee.span, $"this is not a function, so it can't be called");
+                    return error_expr(b, n.span);
+                }
+                method_form_style(b, s, n, c);
                 if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
                 const func = s.func orelse return error_expr(b, n.span);
                 return call_direct(b, n, func, null, c);
@@ -64,6 +83,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 };
                 return call_direct(b, n, func, null, c);
             }
+            seq_chain_style(b, n, f);
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) return base;
             if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
@@ -77,6 +97,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (nd0 != null and nd0.?.generic_fns.get(f.name) != null) { // 泛型的方法：x 是 self（自动取地址同普通方法）
                 const nd = nd0.?;
                 const gf = nd.generic_fns.get(f.name).?;
+                if (nd.unit != b.x.c.unit and !gf.is_pub) {
+                    not_pub(b, c.callee.span, fmt.alloc_print(b.al(), $"{nd.display}.{f.name}").!, nd.unit, gf.name_span);
+                    return error_expr(b, n.span);
+                }
                 const no_self = gf.params.len == 0 or gf.params[0].is_comptime or is_type_kw(gf.params[0].ty) or has_infer(gf.params[0].ty);
                 if (no_self) {
                     rep(b, "S012", c.callee.span, $"'{nd.display}.{f.name}' has no self parameter; call it as '{nd.display}.{f.name}(…)'");
@@ -195,6 +219,12 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     return mk(b, sig.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = all.to_owned_slice(b.al()).! } });
 }
 
+// S017：不是 pub 的，附注指到声明
+fn not_pub(b: *Body, at: ast.Span, display: []const u8, unit: u32, decl: ast.Span) void {
+    rep(b, "S017", at, $"'{display}' is not pub");
+    b.x.c.note(.{ .unit, .begin = decl.begin, .end = decl.end }, "declared here");
+}
+
 fn has_self(d: *const ast.FnDecl) bool {
     return d.params.len != 0 and d.params[0].name == "self";
 }
@@ -227,6 +257,11 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
 
 // 直接调一个函数：inline fn 带尾随块、表达式 lambda 时贴进来，别的照普通的调
 pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call) *hir.Expr {
+    if (func.owner != null and func.unit != b.x.c.unit and !func.decl.is_pub) { // 别的模块里类型的方法：要是 pub 的
+        not_pub(b, c.callee.span, func.display, func.unit, func.decl.name_span);
+        return error_expr(b, n.span);
+    }
+    deprecated_use(b.x.c, deprecated_in(func.decl.attrs), func.decl.name, b.at(c.callee.span));
     const self_n: usize = if (self_arg != null) 1 else 0;
     if (wants_paste(func, c, self_n)) return paste_call(b, n, func, self_arg, c, &.{});
     if (c.trailing) |tb| {

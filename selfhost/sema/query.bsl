@@ -690,7 +690,7 @@ fn coll_start(b: *Body, pre: *hir.Block, t: *Type, s: ast.Span) *hir.Local {
 }
 
 // 一个结构体的空字面量（字段都用默认值）：List(T){}
-fn empty_init(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
+pub fn empty_init(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
     const node = mem.create(b.al(), ast.Node).!;
     node.* = .{ .span = s, .data = .{ .anon_init = &.{} } };
     return struct_init(b, node, t, t.data.struct_, &.{});

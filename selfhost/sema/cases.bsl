@@ -39,10 +39,6 @@ pub const Site = struct { at: []const u8, count: u32 };
 
 // 还没移植的检查报的编号：这些诊断和期望先不比（移植一块删一个）
 const not_ported = [_][]const u8{
-    "S102", // 没用到的 import（查完整个模块以后）
-    "S105", // 用到了 @deprecated 的
-    "S108", // 文档注释
-    "S114", "S115", // 写法（正写法、删掉的写法）
     "S022", "S031", // 资源放了又返回、地址逃逸
     "C001", // 读 C 头文件要工具链（装模块这一层还没接上）
 };
@@ -64,6 +60,7 @@ pub fn check_world(w: *World) void {
         for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
     }
     drain(w);
+    for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
 }
 
 fn drain(w: *World) void {

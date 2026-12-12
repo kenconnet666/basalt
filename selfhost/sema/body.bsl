@@ -51,6 +51,7 @@ pub const Body = struct {
     hints: List(ReleaseHint) = .{}, // 声明和释放之间隔着的（S110 / S111）
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     defer_depth: u32 = 0,
+    live_defers: u32 = 0, // 现在的作用域里登记了、还没跑的 defer（return #tail 不能越过它们）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
@@ -292,7 +293,9 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
 pub fn block(b: *Body, n: *ast.Node, stmts: []*ast.Node) *hir.Block {
     const blk = new_block(b, n.span);
     b.push_scope();
+    const defers = b.live_defers; // 块里的 defer 出了块就跑完了
     push_stmts(b, blk, stmts);
+    b.live_defers = defers;
     b.pop_scope();
     return blk;
 }
@@ -301,7 +304,9 @@ pub fn block(b: *Body, n: *ast.Node, stmts: []*ast.Node) *hir.Block {
 pub fn branch(b: *Body, n: *ast.Node) *hir.Stmt {
     if (n.data == .block and n.data.block.label.len == 0) return st(b, n.span, .{ .block = block(b, n, n.data.block.stmts) });
     b.push_scope();
+    const defers = b.live_defers;
     const s = stmt(b, n);
+    b.live_defers = defers;
     b.pop_scope();
     return s orelse st(b, n.span, .{ .block = new_block(b, n.span) });
 }
@@ -328,6 +333,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             const body = branch(b, d.body);
             if (d.on_error) b.runtime_depth -= 1;
             b.defer_depth -= 1;
+            b.live_defers += 1; // 这个块后面的 return 要先跑它
             return st(b, n.span, .{ .defer_ = .{ .body, .on_error = d.on_error } });
         },
         .assign => |a| return assign(b, n, a),
@@ -542,11 +548,73 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         rep(b, "S002", v.span, $"'{func.display}' returns void; remove the value");
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
-    if (v.data == .builtin_call and v.data.builtin_call.name == "tail") {
-        mark_todo(b);
-        return null;
-    }
+    if (v.data == .builtin_call and v.data.builtin_call.name == "tail") return tail_return(b, n, v, v.data.builtin_call);
     return make_return(b, n.span, expr(b, v, ret));
+}
+
+// return #tail f(x)：一定是尾调用（LLVM 的 musttail）：被调的收一样的参数、返回一样的类型；
+// 放在内存里传的、经 Fn 调的、C 函数、还有 defer 没跑的不行
+fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.Stmt {
+    const span = n.span;
+    if (bc.args.len != 1 or bc.args[0].data != .call) {
+        rep(b, "S010", bn.span, $"'#tail' takes a call: 'return #tail f(x);'");
+        return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
+    }
+    const func = b.func.?;
+    const me_t = func.ty.?;
+    const me = me_t.data.function;
+    const e = check(b, bc.args[0], me.ret);
+    if (is_err(e.ty)) return st(b, span, .{ .return_ = .{ .value = e } });
+    const is_call = e.data == .call;
+    const is_cv = e.data == .call_value;
+    if (is_cv and e.data.call_value.closure) return tail_fail(b, bn, span, "can't go through an 'Fn' value: calling it passes its context first, so it never matches this function's parameters (use a '*fn', e.g. a dispatch table of '*fn')");
+    if ((!is_call and !is_cv) or (is_call and e.data.call.callee.is_extern)) return tail_fail(b, bn, span, "calls a basalt function directly or through a '*fn' (not a C function or an interface method)");
+    const it_t = if (is_call) e.data.call.callee.ty.? else e.data.call_value.lowered;
+    const it = it_t.data.function;
+    var same = it.ret == me.ret and it.params.len == me.params.len;
+    if (same) {
+        for (me.params, 0..) |p, i| same = same and it.params[i] == p;
+    }
+    if (!same) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"needs the callee to take and return the same types as '{func.display}' ({tname(b, me_t)}), found {tname(b, it_t)}").!);
+    for (me.params) |p| {
+        if (in_memory(p)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"can't pass {tname(b, p)}: it goes by address into the caller's frame; pass a pointer").!);
+    }
+    if (in_memory(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"can't return {tname(b, me.ret)}: it goes through the caller's memory").!);
+    if (is_cv) { // 经 *fn：C 的约定，只认两边传法一样的标量
+        for (me.params) |p| {
+            if (!c_plain(p)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only pass scalars that C passes the same way (32- or 64-bit integers, floats, pointers, enums over those), found {tname(b, p)}").!);
+        }
+        if (!c_plain(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only return a scalar that C returns the same way, found {tname(b, me.ret)}").!);
+    }
+    if (b.live_defers > 0) return tail_fail(b, bn, span, "can't run while a defer is pending (it runs after the call)");
+    if (b.paste != null) return tail_fail(b, bn, span, "doesn't apply inside an inline fn's pasted body");
+    if (is_cv) e.data.call_value.tail = true else e.data.call.tail = true;
+    return st(b, span, .{ .return_ = .{ .value = e } });
+}
+
+fn tail_fail(b: *Body, bn: *ast.Node, span: ast.Span, why: []const u8) *hir.Stmt {
+    rep(b, "S011", bn.span, $"'#tail' {why}");
+    return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
+}
+
+// 放在内存里传的：结构体（packed struct 是整数）、数组、联合、里面不是标量的 ?T / E!T
+fn in_memory(t: *Type) bool {
+    return switch (t.data) {
+        .struct_ => |s| s.backing == null,
+        .array, .union_ => true,
+        .optional => |e| e.data != .pointer and (e.data == .struct_ or e.data == .array or e.data == .union_),
+        .error_union => |u| u.payload.data == .struct_ or u.payload.data == .array or u.payload.data == .union_,
+        else => false,
+    };
+}
+
+// C 和 basalt 传法一样的标量
+fn c_plain(t0: *Type) bool {
+    var t = t0;
+    if (t.data == .void_ or t.is_float() or t.data == .pointer) return true;
+    if (t.data == .optional) return t.data.optional.data == .pointer;
+    if (t.data == .enum_) t = t.data.enum_.tag.?;
+    return t.is_int() and (t.data.int.bits == 32 or t.data.int.bits == 64);
 }
 
 // return v：返回错误时先记一处追踪（error.x 从头记，转交别的错误接着记），标上是不是出错的路（errdefer 要用）
@@ -599,6 +667,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         } else {
             const e = expr(b, value, t);
             init = e;
+            if (t != null) same_type_twice(b.x.c, v);
             if (t == null) {
                 var it = e.ty;
                 if (it.is_untyped() and v.is_const) { // const n = 4;：不生成变量，用到的地方直接是这个常量
@@ -2798,6 +2867,7 @@ pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {
 pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) bool {
     const r = check_outside(x, val, t0);
     if (r.todo) return true;
+    if (t0 != null) same_type_twice(x.c, v);
     var e = r.e;
     var t = t0;
     const c = x.c;
