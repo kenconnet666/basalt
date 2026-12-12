@@ -63,7 +63,7 @@
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
 | `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素 / 词切、换行的位置、一般类别和文字 | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数借 C 的 printf） | — |
-| `std.core.hash` | rapidhash（默认）、CRC32、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
+| `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
@@ -638,7 +638,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 | `crypto` | 密码学：哈希（SHA-2 / SHA-3 / BLAKE2）、HMAC / HKDF、AEAD（AES-GCM、ChaCha20-Poly1305）、X25519 / P-256、Ed25519 / ECDSA / RSA 验签、系统的随机数 | 自己写（`tls` 要它，自己定的拆成单独的包：别的地方也用；参考 Zig 的 `std.crypto`、BoringSSL / ring，常数时间、向量化） | 我们的 |
 | `tls` | TLS 1.3 客户端和服务器（1.2 的客户端兼容老服务器）、X.509 证书链、系统的根证书 | 自己写（用户 2026-12-11 定；状态机参考 rustls，参考 Zig 的 `std.crypto.tls`） | 我们的 |
 | `sqlite` | 数据库（`db.exec("…{x}…", .{ … })` 编译期拆 SQL，syntax.md 第 16.1 节） | SQLite | 公有领域 |
-| `compress` | deflate / gzip / zlib（先做）、zstd | deflate 自己写（用户 2026-12-11 定“合适的自己写”，哪些合适是自己定的；参考 Zig 的 `std.compress.flate`、libdeflate）；zstd 的解压自己写、压缩先调 C 的 zstd | 我们的、BSD |
+| `compress` | deflate / gzip / zlib（先做）、zstd。第十三批做了 deflate（`std/compress/`）：`compress.decompress(a, bytes, .gzip)` / `compress.compress(a, data, .{ .level, .container })` 一次做完；流式的 `Decompressor` 包一个 `io.Reader`、自己也是 `io.Reader`（坏数据时 read 报 `read_failed`，原因在 `failure`：`truncated` / `bad_header` / `bad_code_lengths` / `bad_distance` / `checksum_mismatch`……；流后面多读进来的在 `rest()`），`Compressor` 包一个 `io.Writer`、自己也是 `io.Writer`（`flush` 同 zlib 的 Z_SYNC_FLUSH，`finish` 写最后一块和尾）；gzip 连着的几个成员当一个流、头里的字段都认（FHCRC 查）。解压照 libdeflate 的做法（64 位位缓冲、输入够 8 个字节一次补满、一级主表 + 子表、表项带额外位、匹配按 16 字节拷），输入快完了走慢路、按符号真要的位数补（对面 sync flush 过的部分不用等下一段就解得出来：要等底下读、手上又有解出来的就先交出去）；压缩照 zlib（哈希链、1～3 级贪心、4～9 级惰性求值，各级参数同 zlib；一块里动态码 / 固定码 / 不压缩挑最短的，码长按 miniz 的办法限长）。对照（`tools/compress_check.py`，不进 CI）：1500 个随机用例（各级别、策略、容器，中间 sync / full flush，三分之一改坏）和 zlib 逐个一样——两边都解得出的结果一样、都报错的都报错，压出来的 zlib 都解得出；8 MB 像文字的数据（release 档，这台机器）：解压 264 MB/s（zlib-ng 252）、6 级压缩 24 MB/s（zlib-ng 44，大小只差 0.9%）。zstd 还没做 | deflate 自己写（用户 2026-12-11 定“合适的自己写”，哪些合适是自己定的；参考 Zig 的 `std.compress.flate`、libdeflate、zlib）；zstd 的解压自己写、压缩先调 C 的 zstd | 我们的、BSD |
 | `image` | 读写 PNG / JPEG / … | stb_image、stb_image_write | 公有领域 / MIT |
 | `font` | 字体光栅化、排版 | FreeType、HarfBuzz | FTL、MIT |
 | `audio` | 播放、录音、混音 | miniaudio | 公有领域 / MIT-0 |

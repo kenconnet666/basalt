@@ -1,0 +1,4 @@
+// std.compress（docs/std.md 第 6 节，第十三批）：deflate 的解压和压缩，外面可以包 zlib / gzip；只依赖 std.core
+{
+  "name": "std.compress",
+}

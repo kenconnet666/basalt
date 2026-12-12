@@ -2772,7 +2772,15 @@ private:
             return {const_array(cs), b_.getInt64(cast<ArrayType>(cs->array->type)->len)};
         }
         case hir::EK::undef: return poison(e->type);
-        case hir::EK::local: case hir::EK::global: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: {
+        case hir::EK::global: {
+            // 标量的常量（整数、浮点、bool、枚举）直接用值：别的模块里定义的在这里只是外部声明，load 了 LLVM 折不掉
+            const hir::Global *g = cast<hir::GlobalRef>(e)->global;
+            if (!g->is_mut && !g->is_extern && !g->is_threadlocal && g->init &&
+                isa<hir::IntConst, hir::FloatConst, hir::BoolConst>(g->init) && g->init->type == e->type)
+                return value(g->init);
+            return load(place(e), e->type);
+        }
+        case hir::EK::local: case hir::EK::field: case hir::EK::index: case hir::EK::deref: case hir::EK::payload: {
             llvm::Value *addr = place(e);
             return load(addr, e->type);
         }
