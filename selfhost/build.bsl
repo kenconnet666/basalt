@@ -134,7 +134,7 @@ fn compile_module(a: mem.Allocator, api: *const llvm.Api, tm: *llvm.TargetMachin
     defer api.context_dispose(ctx);
     const path = w.prog.units.items[unit].path;
     const name_z = c.dupe_z(a, path).!;
-    defer mem.free(a, name_z);
+    defer c.free_z(a, name_z);
     const m = api.module_create_with_name_in_context(name_z.ptr, ctx);
     defer api.dispose_module(m);
     target.prepare(api, m, tm);
@@ -179,7 +179,7 @@ fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []cons
     const name = fmt.alloc_print(a, $"{obj[0 .. obj.len - 2]}.ll").!;
     defer mem.free(a, name);
     const ll = c.dupe_z(a, name).!;
-    defer mem.free(a, ll);
+    defer c.free_z(a, ll);
     var err: ?[*:0]u8 = null;
     if (api.print_module_to_file(m, ll.ptr, &err) != 0) io.eprintln($"warning: can't write {name}");
     if (err) |x| api.dispose_message(x);

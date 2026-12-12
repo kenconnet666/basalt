@@ -242,6 +242,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
             .bool_ => |x| mk(b, b.tt().bool_t, n.span, .{ .bool_ = x }),
             .str => |s| mk_at(b, b.tt().slice(b.tt().u8_t(), true), if (s.at.end > s.at.begin) s.at else b.at(n.span), .{ .str = s.text }), // 位置是调用处的字面量
             .ty => |t| type_value(b, t, n.span),
+            .expr => mk(b, hir.value_expr(v.*).ty, n.span, hir.value_expr(v.*).data), // 绑定的常量（结构体这些）：照它的值
         };
     }
     if (member_here(b.x, name)) |m| {

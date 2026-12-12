@@ -460,7 +460,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
                 .int => |v| .{ .int = .{ .v = v as i128, .ty = e.ty } },
                 .bool_ => |v| .{ .bool_ = v },
                 .str => |v| .{ .str = .{ .text = v, .at = e.span } },
-                else => return todo(b, n.span), // 结构体这些编译期的值：那一步
+                else => if (!is_err(e.ty) and is_constant(e) and const_key(b.al(), e) != null) .{ .expr = e as *anyopaque } else return todo(b, n.span), // 常量的结构体、数组：按渲染出的键分实例
             };
             continue;
         }
@@ -596,8 +596,11 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         env.put(a, p.name, x).!;
     }
     for (f.params, 0..) |p, i| { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
-        const c = checked[i] orelse continue;
-        infer(b, p.ty, c.ty, env, vars.items);
+        if (checked[i]) |c| {
+            infer(b, p.ty, c.ty, env, vars.items);
+        } else if (fixed[i]) |v| {
+            if (v == .expr) infer(b, p.ty, hir.value_expr(v).ty, env, vars.items); // comptime s: $S：按常量的类型推
+        }
     }
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
     for (f.params, 0..) |p, i| {

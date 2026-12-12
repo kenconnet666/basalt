@@ -36,6 +36,17 @@ const Type = types.Type;
 
 pub const Error = error{ not_found, missing_symbol, out_of_memory };
 
+// 模糊测试块的名字当文件夹名：控制字符和 Windows 不许的字符换成 _，去掉末尾的点和空格（同 C++ 的 fuzz_dir_name）
+pub fn fuzz_dir_name(a: mem.Allocator, name: []const u8) []const u8 {
+    var out = mem.dupe(a, u8, name).!;
+    for (out) |*ch| {
+        if (ch.* < 32 or ch.* == '/' or ch.* == '\\' or ch.* == ':' or ch.* == '*' or ch.* == '?' or ch.* == '"' or ch.* == '<' or ch.* == '>' or ch.* == '|') ch.* = '_';
+    }
+    var n = out.len;
+    while (n > 0 and (out[n - 1] == '.' or out[n - 1] == ' ')) n -= 1;
+    return if (n == 0) "_" else out[0..n];
+}
+
 // ---------------------------------------------------------------- 载库
 
 // LLVM 的 C 接口所在的库：Windows 是 libLLVM-<版本>.dll（和 basalt.dll 放在一起）；
@@ -218,6 +229,10 @@ pub const Emitter = struct {
 
     fn emit_defs(self: *Emitter, unit: u32) void {
         self.unit = unit;
+        if (self.w.mods[unit].todo) { // 检查器碰到还没移植的写法（模块级的声明）：类型、初值不完整，生成不了
+            self.todo(fmt.alloc_print(self.names.allocator(), $"module '{self.w.prog.units.items[unit].path}' has code the self-hosted checker can't check yet").!);
+            return;
+        }
         for (self.w.globals.items) |g| {
             // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
             if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
@@ -710,9 +725,9 @@ pub const Emitter = struct {
                 if (at.name == "slow") flags |= 1;
                 if (at.name == "serial") flags |= 2;
             }
-            if (t.fuzz != null) self.todo("模糊测试块的语料（驱动填）");
             const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
-            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.fuzz != null) func else none, none, self.i32_const(flags) };
+            const corpus = if (t.fuzz != null) self.string_global(self.corpus_dir(f.unit, t.name)) else none;
+            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.fuzz != null) func else none, corpus, self.i32_const(flags) };
             rows.push(self.a, api.const_struct_in_context(self.ctx, &vals, 9, 0)).!;
         }
         const init = api.const_array2(row_t, rows.items.ptr, rows.items.len);
@@ -731,6 +746,14 @@ pub const Emitter = struct {
         const run = self.runtime(if (self.opts.benches) "bs_bench_main" else "bs_test_main", i32_t, &.{ p, i32_t, i32_t, p, p }, false);
         _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.items.len as u32), api.get_param(f, 0), api.get_param(f, 1), self.error_names() }));
         self.func = null;
+    }
+
+    // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
+    fn corpus_dir(self: *Emitter, unit: u32, name: []const u8) []const u8 {
+        const a = self.names.allocator();
+        const prog = self.w.prog;
+        const dir = prog.packages.items[prog.units.items[unit].package].dir;
+        return fmt.alloc_print(a, $"{dir}/fuzz/{fuzz_dir_name(a, name)}").!;
     }
 
     // 调试器用的（runtime/basalt_lldb.py 按名字找）：错误名字表的地址，错误联合里的编号显示成 error.名字；debug 档、入口模块一份，

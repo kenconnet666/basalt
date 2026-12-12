@@ -14,6 +14,7 @@
 `Checker.todo`，对照的测试跳过那个模块。转储 `decls_dump` 同 C++ 的 `basalt dump decls`（C 接口 bs_decls）。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
@@ -65,9 +66,10 @@ inline fn report(x: Ctx, code: []const u8, span: ast.Span, s: fmt.Interp) void {
 }
 
 // 碰到还没移植的写法（要编译期求值的）：记下，对照的测试跳过写它的模块
-fn todo(x: Ctx) void {
+fn todo(x: Ctx, at: builtin.Src = #src()) void {
     x.c.todo = true;
     x.c.w.resolve_todos += 1;
+    note_todo_site(x.c.w, at);
 }
 
 // 整个查（不是只解析声明）时还没移植、没查的一段：记下，对照的测试不看这里
@@ -476,6 +478,7 @@ pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
 // Partial(Style)：返回 type 的泛型函数（类型函数）
 // 类型函数的调用当类型：只解析声明时不跑（对照记成没移植）
 fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
+    if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // 函数体里：实参能用局部变量（First(co.TaskOutput(fs[0].type))）
     if (!x.c.w.opts.decls_only) {
         if (type_outside(x, n)) |t| return t;
     }
@@ -717,22 +720,10 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
         if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
         return x.error_t();
     }
-    // 函数体里 f.type（f 是 inline for 的 #fields 元素、编译期的局部变量）：当值查、要是一个类型
-    if (x.scope) |sb| {
-        if (root_is_local(x, f.base)) return type_of_value(sb, check(sb, n, null), n.span);
-    }
+    // 函数体里 f.type、#fields(T)[0].type（编译期的类型值）：当值查、要是一个类型（同 #TypeOf）
+    if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span);
     todo(x); // 函数体以外的编译期类型值
     return x.error_t();
-}
-
-// a.b.c 最左边的名字是函数体里的局部变量
-fn root_is_local(x: Ctx, n: *ast.Node) bool {
-    return switch (n.data) {
-        .ident => |name| is_local(x, name),
-        .field => |f| root_is_local(x, f.base),
-        .index => |ix| root_is_local(x, ix.base),
-        else => false,
-    };
 }
 
 // E!T；!T 是“任何错误”
@@ -779,7 +770,20 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     }
     var lens = [2]u32{ 1, 1 };
     for (0..dims) |i| {
-        const v = const_int(x, b.args[i], 0) orelse {
+        var known: ?i128 = null;
+        if (x.scope) |sb| { // 函数体里：长度能写局部常量（const n = #lanes(f32); #Vector(n, f32)），同数组的长度
+            const r = const_int_in(sb, b.args[i], x.tt().usize_t()); // 同数组的长度：usize（comptime N: usize 直接能用）
+            if (r.todo) {
+                todo(x);
+                return x.error_t();
+            }
+            const got = r.v orelse {
+                if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
+                return x.error_t();
+            };
+            known = if (got > 0 and got <= max_lanes) got as i128 else 0; // 越界的照下面报
+        }
+        const v = known orelse const_int(x, b.args[i], 0) orelse {
             todo(x);
             return x.error_t();
         };
@@ -980,8 +984,44 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
         },
         .int => |iv| fmt.alloc_print(a, $"{iv.v}").!,
         .bool_ => |v| if (v) "true" else "false",
+        .expr => if (key) (const_key(a, hir.value_expr(b)) orelse "?") else fmt.alloc_print(a, $"{types.type_name(a, hir.value_expr(b).ty)}{{…}}").!,
     };
     return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…").! else s;
+}
+
+// 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空
+pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
+    return switch (e.data) {
+        .int => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}").!,
+        .float => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}").!,
+        .bool_ => |v| if (v) "true" else "false",
+        .str => |v| fmt.alloc_print(a, $"\"{v}\"#{v.len}").!,
+        .undef => "undefined",
+        .opt_none => fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:null").!,
+        .type_value => |t| fmt.alloc_print(a, $"type:{types.type_key(a, t)}").!,
+        .error_const => |n| fmt.alloc_print(a, $"error.{n}").!,
+        .fn_ref => |f| fmt.alloc_print(a, $"fn:{f.symbol}").!,
+        .opt_wrap, .const_slice => |x| blk: {
+            const k = const_key(a, x) orelse break :blk null;
+            break :blk fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})").!;
+        },
+        .struct_init, .array_init => |xs| blk: {
+            var out: List(u8) = .{};
+            out.append_slice(a, types.type_key(a, e.ty)).!;
+            out.push(a, '{').!;
+            for (xs, 0..) |x, i| {
+                if (i != 0) out.push(a, ',').!;
+                out.append_slice(a, const_key(a, x) orelse break :blk null).!;
+            }
+            out.push(a, '}').!;
+            break :blk out.to_owned_slice(a).!;
+        },
+        .union_init => |u| blk: {
+            const p = if (u.payload) |x| (const_key(a, x) orelse break :blk null) else "";
+            break :blk fmt.alloc_print(a, $"{types.type_key(a, e.ty)}.{u.variant}({p})").!;
+        },
+        else => null,
+    };
 }
 
 // ---------------------------------------------------------------- 具名类型

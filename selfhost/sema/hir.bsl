@@ -13,7 +13,14 @@ pub const Value = union(enum) {
     bool_: bool,
     str: Str,
     ty: *Type,
+    // 别的编译期常量（结构体、数组、浮点……：schema.Infer(user_schema)）；实例按它渲染出的键分。
+    // 是一个 *Expr（用 value_expr 取）：Value 的声明里出现 Expr 时 C++ 版的检查器（编自举的第 0 级）把 Env（HashMap(…, Value)）和 Expr 认成互相依赖
+    expr: *anyopaque,
 };
+
+pub fn value_expr(v: Value) *Expr {
+    return v.expr as *Expr;
+}
 
 // 编译期的字符串实参：at 是字面量写在哪（#compile_error_at 报在调用处的那个字符串里，同 C++ 绑定的是那个 StrConst）
 pub const Str = struct { text: []const u8, at: Span = .{} };

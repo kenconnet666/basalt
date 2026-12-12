@@ -161,7 +161,11 @@ pub fn todo_why(b: *Body, span: ast.Span, why: []const u8) *hir.Expr {
 
 pub fn mark_todo(b: *Body, at: builtin.Src = #src()) void {
     b.todo = true;
-    const w = b.x.c.w;
+    note_todo_site(b.x.c.w, at);
+}
+
+// 记下检查器停在哪（文件名:行），对照的测试、check 按次数排
+pub fn note_todo_site(w: *World, at: builtin.Src) void {
     var cut: usize = 0; // 文件名（不带目录）:行
     for (at.file, 0..) |ch, i| {
         if (ch == '/' or ch == '\\') cut = i + 1;
