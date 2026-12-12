@@ -35,23 +35,31 @@ fn same_sig(have: *Type, want: *Type) bool {
     return true;
 }
 
-// t 满不满足 it（按结构，不写 impl）：方法名、self 的形式、参数和返回类型都对上；有默认实现的可以没有。不满足时给说明
-fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
+// t 满不满足 it（按结构，不写 impl）：方法名、self 的形式、参数和返回类型都对上；有默认实现的可以没有；
+// 基本类型的数满足只有运算符的接口。不满足时给说明
+pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
     const w = b.x.c.w;
     const nd = t.named();
     for (it.assoc.items) |a| { // 先查关联的：方法的签名里要用
         if (nd == null or type_member(w, t, a) == null) return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no 'pub const {a}'").!;
     }
+    if (nd != null) named_ready(w, t); // @derive 合成的运算符
     for (it.methods.items) |m| {
-        if (is_operator_name(m.name)) {
-            if (t.is_numeric()) continue;
-            mark_todo(b); // 运算符的接口：那一步
-            return null;
-        }
         const want = iface_sig(w, it, m, t);
-        const f: ?*hir.Function = if (nd != null) method_of(w, t, m.name) else null;
+        var f: ?*hir.Function = null;
+        if (nd != null and is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
+            if (nd.?.ops.get_ptr(m.name)) |fs| {
+                if (fs.items.len != 0) f = fs.items[0];
+                for (fs.items) |g| {
+                    if (g.ty != null and same_sig(g.ty.?, want)) f = g;
+                }
+            }
+        } else if (nd != null) {
+            f = method_of(w, t, m.name);
+        }
         if (f == null) {
             if (m.decl.body != null) continue;
+            if (m.name.starts_with("operator") and t.is_numeric()) continue;
         } else if (f.?.ty != null and same_sig(f.?.ty.?, want)) {
             continue;
         } else if (m.decl.body != null) {
@@ -100,8 +108,7 @@ fn runtime_problem(b: *Body, it: *types.InterfaceInfo) ?[]const u8 {
 }
 
 // 接口的默认实现按具体的类型展开的一份（Self 换成 t；每个模块一份）
-fn iface_default(b: *Body, it_t: *Type, slot: usize, t: *Type) *hir.Function {
-    const it = it_t.data.interface_;
+pub fn iface_default(b: *Body, it: *types.InterfaceInfo, slot: usize, t: *Type) *hir.Function {
     const m = it.methods.items[slot];
     const home = &b.x.c.w.mods[m.owner_unit];
     const ip: u64 = #int_from_ptr(m.decl);
@@ -117,6 +124,61 @@ fn iface_default(b: *Body, it_t: *Type, slot: usize, t: *Type) *hir.Function {
     home.defaults.put(b.al(), key, func).!;
     resolve_signature(home.w, func);
     return func;
+}
+
+// t 没有的方法：在接口的默认实现里（Self 是 t）、或者泛型里 where 约束了 t 的接口有默认实现时用它
+pub fn default_for(b: *Body, t: *Type, name: []const u8) ?*hir.Function {
+    if (b.x.self_t) |st| {
+        if (st == t and b.x.iface != null) {
+            if (default_in(b, b.x.iface.?, t, name)) |f| return f;
+        }
+    }
+    for (b.x.bounds) |bd| {
+        if (bd.ty != t) continue;
+        if (default_in(b, bd.iface, t, name)) |f| return f;
+    }
+    return null;
+}
+
+fn default_in(b: *Body, it: *types.InterfaceInfo, t: *Type, name: []const u8) ?*hir.Function {
+    const i = it.method_index(name) orelse return null;
+    if (it.methods.items[i].decl.body == null) return null;
+    return iface_default(b, it, i, t);
+}
+
+// Shape.describe(&x, …)：对具体的类型调接口的方法（类型自己有就调自己的，没有调默认实现）；
+// Shape.describe_default(self, …)：总是调默认实现（在覆盖里调被覆盖的）
+pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
+    const only_default = f.name.ends_with("_default");
+    const name = if (only_default) f.name[0 .. f.name.len - "_default".len] else f.name;
+    const i = it.method_index(name) orelse {
+        rep(b, "S012", f.name_span, $"'{it.display}' has no method '{name}'");
+        return error_expr(b, n.span);
+    };
+    const m = it.methods.items[i];
+    if (only_default and m.decl.body == null) {
+        rep(b, "S012", f.name_span, $"'{it.display}.{m.name}' has no default implementation");
+        return error_expr(b, n.span);
+    }
+    if (c.args.len == 0) {
+        rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes self as its first argument");
+        return error_expr(b, n.span);
+    }
+    const self = expr(b, c.args[0], null);
+    if (is_err(self.ty)) return error_expr(b, n.span);
+    var recv = self.ty;
+    if (recv.data == .pointer and !recv.data.pointer.many) recv = recv.data.pointer.elem;
+    if (satisfies(b, recv, it)) |why| {
+        rep(b, "S027", c.args[0].span, $"{why}");
+        return error_expr(b, n.span);
+    }
+    const own: ?*hir.Function = if (recv.named() != null and !only_default) method_of(b.x.c.w, recv, m.name) else null;
+    const func = own orelse iface_default(b, it, i, recv);
+    const sig = func.ty orelse return error_expr(b, n.span);
+    if (sig.data.function.params.len == 0) return error_expr(b, n.span);
+    var rest = c;
+    rest.args = c.args[1..];
+    return call_direct(b, n, func, coerce(b, self, sig.data.function.params[0]), rest);
 }
 
 // &x as Shape：从指针造接口值；函数表里类型有自己的方法就放自己的，没有放默认实现按它展开的那份
@@ -150,7 +212,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
             slots.push(b.al(), null).!;
             continue;
         }
-        const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) orelse iface_default(b, it_t, i, t);
+        const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) orelse iface_default(b, it, i, t);
         slots.push(b.al(), f).!;
     }
     const mi = mem.create(b.al(), hir.MakeIface).!;
@@ -159,14 +221,28 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
 }
 
 // s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
-pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: ast.FieldExpr, args: []*ast.Node) *hir.Expr {
+pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
+    const args = c.args;
     const it = it_t.data.interface_;
     const i = it.method_index(f.name) orelse {
         rep(b, "S012", f.name_span, $"'{it.display}' has no method '{f.name}'");
         return error_expr(b, n.span);
     };
     const m = it.methods.items[i];
-    if (m.decl.is_inline and m.decl.body != null) return todo(b, n.span); // inline 的默认实现（w.print($"…")）：贴在这里，那一步
+    if (m.decl.is_inline and m.decl.body != null) { // inline 的默认实现（w.print($"…")）：不经函数表，按 Self = 接口本身展开、贴在这里（self 是这个接口值的地址）
+        const inst = iface_default(b, it, i, it_t);
+        const isig = inst.ty orelse return error_expr(b, n.span);
+        if (isig.data.function.params.len == 0) return error_expr(b, n.span);
+        const pre = new_block(b, n.span);
+        var place = v;
+        if (!is_place(v)) {
+            const tmp = hidden_local(b, "__iface", it_t, n.span);
+            pre.stmts.push(b.al(), var_stmt(b, n.span, tmp, v)).!;
+            place = local_ref(b, tmp, n.span);
+        }
+        const self = coerce(b, addr_of(b, place, n.span), isig.data.function.params[0]);
+        return with_pre(b, pre, paste_call(b, n, inst, self, c, &.{}), n.span);
+    }
     const sig = iface_sig(b.x.c.w, it, m, b.tt().u8_t());
     const ps = sig.data.function.params;
     if (args.len + 1 != ps.len) {

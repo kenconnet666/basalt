@@ -1,7 +1,7 @@
 //*
-按字段生成的方法（syntax.md 第 5.2 节，同 C++ 的 check/attrs.cpp 的 derive 和 format.cpp 的 derive_format）：
-@derive(.eq, .order, .hash, .deinit, .format)，手写了的用手写的。生成的函数没有语法树（给一个只有名字和参数名的 FnDecl），
-体直接用 HIR 搭，不进查体的队列。
+按属性生成的方法（syntax.md 第 5.2、12.2 节，同 C++ 的 check/attrs.cpp 的 derive / delegate 和 format.cpp 的 derive_format）：
+@derive(.eq, .order, .hash, .deinit, .format)，字段上的 @delegate(接口 / .{ .名字, … })；手写了的用手写的。
+生成的函数没有语法树（给一个只有名字和参数名的 FnDecl），体直接用 HIR 搭，不进查体的队列。
 *//
 
 import std.core.mem;
@@ -12,6 +12,138 @@ import .hir;
 import .types;
 
 const ParamSpec = struct { name: []const u8, ty: *Type };
+
+// ---------------------------------------------------------------- @delegate
+
+// 一个要转发的方法：转发到第几个字段的哪个方法、是哪个 @delegate 要的
+const Forward = struct { name: []const u8, field: usize, target: *hir.Function, attr: *const ast.Attr };
+const Target = struct { name: []const u8, func: *hir.Function };
+
+// 字段上写 @delegate(接口) / @delegate(.{ .名字, … })：生成转发到这个字段的方法（普通的方法，内联）；
+// 自己写了同名方法的不生成；两个字段转发同一个名字、自己又没写是 S003。类型解析完、方法都登记了以后调
+pub fn delegates(x: Ctx, t: *Type) void {
+    if (t.data != .struct_) return;
+    const nd = t.named().?;
+    const decl = nd.decl orelse return;
+    if (decl.data != .container_type) return;
+    const info = t.data.struct_;
+    const w = x.c.w;
+    var b = Body{ .x };
+    var plans: List(Forward) = .{};
+    defer plans.deinit(b.al());
+    var conflicted: List([]const u8) = .{};
+    defer conflicted.deinit(b.al());
+    for (decl.data.container_type.fields) |fd| {
+        for (fd.attrs) |*a| {
+            if (a.name != "delegate") continue;
+            const fi = info.field_index(fd.name) orelse continue;
+            var ft = info.fields.items[fi].ty;
+            if (ft.data == .pointer and !ft.data.pointer.many) ft = ft.data.pointer.elem;
+            const fnd = ft.named() orelse {
+                if (!is_err(ft)) rep(&b, "S025", a.span, $"'@delegate' delegates to a field whose type is a struct, union or enum, found {tname(&b, info.fields.items[fi].ty)}");
+                continue;
+            };
+            named_ready(w, ft);
+            var names: List(Target) = .{};
+            defer names.deinit(b.al());
+            const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
+            if (a.args.len == 1 and a.args[0].data == .anon_init) { // .{ .set_tint }：只转发点名的
+                for (a.args[0].data.anon_init) |item| {
+                    const v = item.value orelse continue;
+                    if (item.name.len != 0 or v.data != .enum_lit) {
+                        rep(&b, "S025", v.span, $"'@delegate(.{{ … }})' lists method names: '.{{ .name, … }}'");
+                        continue;
+                    }
+                    const mname = v.data.enum_lit;
+                    if (method_of(w, ft, mname)) |m| {
+                        names.push(b.al(), .{ .name = mname, .func = m }).!;
+                    } else {
+                        rep(&b, "S012", v.span, $"'{fnd.display}' has no method '{mname}' to delegate");
+                    }
+                }
+            } else if (it_t != null and it_t.?.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
+                const it = it_t.?.data.interface_;
+                for (it.methods.items, 0..) |im, k| {
+                    if (method_of(w, ft, im.name)) |m| {
+                        names.push(b.al(), .{ .name = im.name, .func = m }).!;
+                    } else if (im.decl.body != null) {
+                        names.push(b.al(), .{ .name = im.name, .func = iface_default(&b, it, k, ft) }).!;
+                    } else {
+                        rep(&b, "S012", a.span, $"'{fnd.display}' has no method '{im.name}' that '{it.display}' needs");
+                    }
+                }
+            } else {
+                rep(&b, "S025", a.span, $"'@delegate' takes an interface or '.{{ .name, … }}'");
+                continue;
+            }
+            for (names.items) |nm| {
+                if (nd.methods.contains(nm.name) or conflicted.items.contains(nm.name)) continue; // 自己写了：不生成
+                var other: ?Forward = null;
+                for (plans.items) |p| {
+                    if (p.name == nm.name) other = p;
+                }
+                if (other) |o| {
+                    const first = w.diags.items.len;
+                    rep(&b, "S003", a.span, $"'{info.fields.items[o.field].name}' and '{info.fields.items[fi].name}' both delegate '{nm.name}'; remove one, or write '{nm.name}' in '{nd.display}' to choose");
+                    w.note_since(first, b.at(o.attr.span), "the other '@delegate' is here");
+                    conflicted.push(b.al(), nm.name).!;
+                    continue;
+                }
+                plans.push(b.al(), .{ .name = nm.name, .field = fi, .target = nm.func, .attr = a }).!;
+            }
+        }
+    }
+    for (plans.items) |p| {
+        if (!conflicted.items.contains(p.name)) forward_fn(&b, t, p.field, p.name, p.target);
+    }
+}
+
+// 转发方法：self 的形式跟着字段的方法（T / *T / *const T），参数、返回类型照抄；体就是 self.field.name(…)
+fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Function) void {
+    const fld = t.data.struct_.fields.items[fi];
+    const ft = fld.ty;
+    const fp = ft.data == .pointer and !ft.data.pointer.many;
+    const nt = if (fp) ft.data.pointer.elem else ft;
+    const sig = (target.ty orelse return).data.function;
+    const self0: ?*Type = if (sig.params.len != 0) sig.params[0] else null;
+    const sp = self0 != null and self0.?.data == .pointer and !self0.?.data.pointer.many and self0.?.data.pointer.elem == nt;
+    if (self0 == null or (self0.? != nt and !sp)) {
+        rep(b, "S012", fld.span, $"'{tname(b, nt)}.{name}' has no self parameter; only methods are delegated");
+        return;
+    }
+    const tt = b.tt();
+    var params: List(ParamSpec) = .{};
+    defer params.deinit(b.al());
+    params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.?.data.pointer.is_const, false, false) else t }).!;
+    for (1..sig.params.len) |k| {
+        const pname = if (k < target.params.len) target.params[k].name else fmt.alloc_print(b.al(), $"arg{k}").!;
+        params.push(b.al(), .{ .name = pname, .ty = sig.params[k] }).!;
+    }
+    const f = synth_fn(b, t, name, params.items, sig.ret);
+    f.inline_always = true;
+    const s = fld.span;
+    const self = local_ref(b, f.params[0], s);
+    const base = if (sp) mk(b, t, s, .{ .deref = self }) else self;
+    const field = mk(b, ft, s, .{ .field = .{ .base, .index = fi as u32 } });
+    var arg0 = field; // 方法收值
+    if (!sp) {
+        if (fp) arg0 = mk(b, nt, s, .{ .deref = field });
+    } else if (fp) {
+        arg0 = coerce(b, field, self0.?); // 字段本来就是指针
+    } else {
+        arg0 = coerce(b, addr_of(b, field, s), self0.?); // 取字段的地址
+    }
+    var args: List(*hir.Expr) = .{};
+    args.push(b.al(), arg0).!;
+    for (f.params[1..]) |l| args.push(b.al(), local_ref(b, l, s)).!;
+    const call = mk(b, sig.ret, s, .{ .call = .{ .callee = target, .args = args.to_owned_slice(b.al()).! } });
+    const blk = new_block(b, s);
+    blk.stmts.push(b.al(), st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } })).!;
+    f.body = blk;
+    t.named().?.methods.put(b.al(), name, f).!;
+}
+
+// ---------------------------------------------------------------- @derive
 
 // 类型解析完、方法都登记了以后：照 @derive(…) 的每一项生成
 pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {

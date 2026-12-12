@@ -41,7 +41,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             }
             if (s.kind != .fn_) return todo(b, n.span);
             resolve(b.x.c, s);
-            if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c.args, null);
+            if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
             const func = s.func orelse return error_expr(b, n.span);
             return call_direct(b, n, func, null, c);
         },
@@ -49,27 +49,34 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             if (module_named(b.x, f.base)) |m| { // geo.area(…)
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return error_expr(b, n.span);
                 if (s.kind != .fn_) return todo(b, n.span);
-                if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c.args, null);
+                if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
                 const func = s.func orelse return error_expr(b, n.span);
                 return call_direct(b, n, func, null, c);
             }
-            if (as_type_name(b.x, f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传
-                if (t.named() == null) return todo(b, n.span);
-                if (t.named().?.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, t.named().?.unit, t, c.args, null);
-                const func = method_of(b.x.c.w, t, f.name) orelse return todo(b, n.span);
+            if (as_type_name(b.x, f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
+                if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
+                if (t.named()) |nd| {
+                    if (nd.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, nd.unit, t, c, null);
+                }
+                const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null) orelse {
+                    rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'");
+                    return error_expr(b, n.span);
+                };
                 return call_direct(b, n, func, null, c);
             }
             const base = check(b, f.base, null);
             if (is_err(base.ty)) return base;
-            if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c.args); // 经函数表调
+            if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
             if (base.ty.data == .pointer and !base.ty.data.pointer.many and base.ty.data.pointer.elem.data == .interface_) {
                 const iv = base.ty.data.pointer.elem;
-                return iface_method_call(b, n, iv, mk_at(b, iv, base.span, .{ .deref = base }), f, c.args);
+                return iface_method_call(b, n, iv, mk_at(b, iv, base.span, .{ .deref = base }), f, c);
             }
             var t = base.ty;
             if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
-            const nd = t.named() orelse return todo(b, n.span); // 内建类型上的方法（s.trim()）、Fn 的字段
-            if (nd.generic_fns.get(f.name)) |gf| { // 泛型的方法：x 是 self（自动取地址同普通方法）
+            const nd0 = t.named();
+            if (nd0 != null and nd0.?.generic_fns.get(f.name) != null) { // 泛型的方法：x 是 self（自动取地址同普通方法）
+                const nd = nd0.?;
+                const gf = nd.generic_fns.get(f.name).?;
                 const no_self = gf.params.len == 0 or gf.params[0].is_comptime or is_type_kw(gf.params[0].ty) or has_infer(gf.params[0].ty);
                 if (no_self) {
                     rep(b, "S012", c.callee.span, $"'{nd.display}.{f.name}' has no self parameter; call it as '{nd.display}.{f.name}(…)'");
@@ -77,14 +84,34 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
                 }
                 const self_t = resolve_type(Ctx.in_type(b.x.c.w, t), gf.params[0].ty);
                 const self_arg = self_value(b, base, self_t, t, f.name_span) orelse return error_expr(b, n.span);
-                return generic_call(b, n, gf, nd.unit, t, c.args, self_arg);
+                return generic_call(b, n, gf, nd.unit, t, c, self_arg);
             }
-            const func = method_of(b.x.c.w, t, f.name) orelse {
+            var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
+            if (found == null) found = default_for(b, t, f.name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
+            if (found == null and nd0 == null) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
+                if (builtin_receiver(b, base, f.base.span)) |recv| {
+                    if (builtin_method(b, recv.ty, f.name)) |s| {
+                        if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, recv);
+                        const sf = s.func orelse return error_expr(b, n.span);
+                        const ssig = sf.ty orelse return error_expr(b, n.span);
+                        if (ssig.data.function.params.len == 0) return error_expr(b, n.span);
+                        return call_direct(b, n, sf, coerce(b, recv, ssig.data.function.params[0]), c);
+                    }
+                }
+            }
+            const func = found orelse {
                 if (t.data == .struct_ and t.data.struct_.field_index(f.name) != null) return call_value(b, n, field(b, c.callee, f, null), c.args); // 字段是 Fn / *fn
-                return todo(b, n.span);
+                // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
+                const no_std = base.ty.data == .slice and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null;
+                const hint = if (no_std) " (methods on slices and strings come from std: import std.core.str)" else "";
+                rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
+                return error_expr(b, n.span);
             };
             const sig = func.ty orelse return error_expr(b, n.span);
-            if (sig.data.function.params.len == 0) return todo(b, n.span);
+            if (sig.data.function.params.len == 0) {
+                rep(b, "S012", f.name_span, $"'{tname(b, t)}.{f.name}' has no self parameter; call it as '{tname(b, t)}.{f.name}(…)'");
+                return error_expr(b, n.span);
+            }
             if (f.name == "deinit" or func.releases) { // x.deinit()（常在 defer 里）、@releases 的方法（t.join()）：S106 不管它了
                 if (base.data == .local) base.data.local.released = true;
             }
@@ -104,11 +131,64 @@ fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self
             if (has_self(mf.decl) == with_self) return call_direct(b, n, mf, null, c);
         }
         if (nd.generic_fns.get(name)) |gf| {
-            if (has_self(gf) == with_self) return generic_call(b, n, gf, nd.unit, t, c.args, null);
+            if (has_self(gf) == with_self) return generic_call(b, n, gf, nd.unit, t, c, null);
         }
         tp = nd.outer;
     }
     return null;
+}
+
+// 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是
+fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
+    const tt = b.tt();
+    switch (base.ty.data) {
+        .slice => return base,
+        .pointer => |p| {
+            if (p.many or p.elem.data != .array) return null;
+            return coerce(b, base, tt.slice(p.elem.data.array.elem, p.is_const));
+        },
+        .array => |a| {
+            if (!is_place(base)) return null;
+            const ptr = addr_of(b, base, at);
+            return coerce(b, ptr, tt.slice(a.elem, ptr.ty.data.pointer.is_const));
+        },
+        else => return null,
+    }
+}
+
+// 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)；只来自 std 固定的模块，用户不能加）：
+// 字节的切片先找 std.core.text.str（按字符串的意思）、再找 std.core.collections.slice，别的切片只找后者；要是 pub 的函数
+fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
+    if (recv.data != .slice) return null;
+    const e = recv.data.slice.elem;
+    const bytes = e.data == .int and e.data.int.bits == 8 and !e.data.int.is_signed;
+    const mods = [_][]const u8{ "std.core.text.str", "std.core.collections.slice" };
+    for (mods) |mod| {
+        if (!bytes and mod == "std.core.text.str") continue;
+        const s = std_decl(b.x.c.w, mod, name) orelse continue;
+        if (s.kind == .fn_ and s.is_pub) return s;
+    }
+    return null;
+}
+
+// recv.name(args…)：按名字调方法（self 自动取地址同 x.f()），给 for 的迭代器、查询用；没有这个方法报 S012、给 null
+pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Expr {
+    var t = recv.ty;
+    if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
+    const func = method_of(b.x.c.w, t, name);
+    const sig: ?*Type = if (func != null) func.?.ty else null;
+    if (sig == null or sig.?.data.function.params.len == 0) {
+        rep(b, "S012", at, $"{tname(b, recv.ty)} has no method '{name}'");
+        return null;
+    }
+    const ps = sig.?.data.function.params;
+    const self = self_value(b, recv, ps[0], t, at) orelse return null;
+    var all: List(*hir.Expr) = .{};
+    all.push(b.al(), self).!;
+    for (args, 0..) |a, i| {
+        if (i + 1 < ps.len) all.push(b.al(), coerce(b, a, ps[i + 1])).!;
+    }
+    return mk(b, sig.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = all.to_owned_slice(b.al()).! } });
 }
 
 fn has_self(d: *const ast.FnDecl) bool {
@@ -142,9 +222,9 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
 }
 
 // 直接调一个函数：inline fn 带尾随块、表达式 lambda 时贴进来，别的照普通的调
-fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call) *hir.Expr {
+pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call) *hir.Expr {
     const self_n: usize = if (self_arg != null) 1 else 0;
-    if (wants_paste(func, c, self_n)) return paste_call(b, n, func, self_arg, c);
+    if (wants_paste(func, c, self_n)) return paste_call(b, n, func, self_arg, c, &.{});
     if (c.trailing) |tb| {
         rep(b, "S010", tb.span, $"a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '{func.display}' isn't one");
         return error_expr(b, n.span);
@@ -171,17 +251,24 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
     }
     for (args, 0..) |a, i| out.push(b.al(), expr(b, a, params[first + i])).!;
     for (given..params.len) |i| { // 少了的用默认值（在调用处补上）
-        const d = if (i < func.defaults.len) func.defaults[i] else null;
-        if (d == null) {
+        const d = call_default(b, func, i, i, n.span) orelse {
             if (func.decl.params[i].value == null) {
                 rep(b, "S010", n.span, $"'{func.display}' needs an argument for '{func.decl.params[i].name}'");
                 return error_expr(b, n.span);
             }
-            return todo(b, n.span); // #src() 这类每次调用不一样的默认值：那一步
-        }
-        out.push(b.al(), d.?).!;
+            return todo(b, n.span); // 要编译期求值的默认值：那一步
+        };
+        out.push(b.al(), d).!;
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice(b.al()).! } });
+}
+
+// 调用处补上没写的参数（syntax.md 第 4 节）：#src() 给调用处的位置和调用方的函数（同 C# 的 CallerLineNumber），
+// 别的是签名里查好的；ri 是运行时参数的下标、di 是声明里的下标
+fn call_default(b: *Body, func: *hir.Function, ri: usize, di: usize, at: ast.Span) ?*hir.Expr {
+    const dv = func.decl.params[di].value orelse return null;
+    if (is_src_call(dv)) return src_value(b, at);
+    return if (ri < func.defaults.len) func.defaults[ri] else null;
 }
 
 // ---------------------------------------------------------------- 泛型函数的调用和实例（syntax.md 第 12 节）
@@ -209,62 +296,90 @@ fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void {
     }
 }
 
-// 推断：参数的类型模式（$T、*T、[]T、?T、[N]T）对上实参的类型，绑还没绑的推断变量；碰到还没移植的模式（List($T)、Fn(…) $R）给 false
-fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) bool {
-    const pat = pat0 orelse return true;
-    if (is_err(t) or t.is_untyped()) return true;
+// 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、List($T)、Fn(A) $R）对上实参的类型，绑还没绑的推断变量
+fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) void {
+    const pat = pat0 orelse return;
+    if (is_err(t) or t.is_untyped()) return;
     switch (pat.data) {
         .infer_type, .ident => {
             const name = if (pat.data == .infer_type) pat.data.infer_type else pat.data.ident;
             if (vars.contains(name) and !env.contains(name)) env.put(b.al(), name, .{ .ty = t }).!;
-            return true;
         },
         .ptr_type => |p| {
-            if (t.data == .pointer) return infer(b, p.elem, t.data.pointer.elem, env, vars);
-            return t.data != .closure;
+            if (t.data == .pointer) {
+                infer(b, p.elem, t.data.pointer.elem, env, vars);
+            } else if (t.data == .closure and p.elem.data == .fn_type) {
+                infer(b, p.elem, t, env, vars); // *fn (…) 对上具名函数（先当 Fn 查的）
+            }
         },
-        .slice_type => |s| {
-            return switch (t.data) {
-                .slice => |x| infer(b, s.elem, x.elem, env, vars),
-                .array => |x| infer(b, s.elem, x.elem, env, vars),
-                .pointer => |x| if (x.elem.data == .array) infer(b, s.elem, x.elem.data.array.elem, env, vars) else true,
-                else => true,
-            };
+        .slice_type => |s| switch (t.data) {
+            .slice => |x| infer(b, s.elem, x.elem, env, vars),
+            .array => |x| infer(b, s.elem, x.elem, env, vars),
+            .pointer => |x| {
+                if (x.elem.data == .array) infer(b, s.elem, x.elem.data.array.elem, env, vars);
+            },
+            else => {},
         },
-        .array_type => |x| return if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars) else true,
-        .optional_type => |e| return infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
-        .call, .fn_type => return false, // 按构造器的实例、Fn 的签名推：那一步
-        else => return true,
+        .array_type => |x| {
+            if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars);
+        },
+        .optional_type => |e| infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
+        .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
+            if (t.data != .closure) return;
+            const sig = t.data.closure.data.function;
+            for (ft.params, 0..) |p, i| {
+                if (i < sig.params.len) infer(b, p, sig.params[i], env, vars);
+            }
+            infer(b, ft.ret, sig.ret, env, vars);
+        },
+        .call => |c| { // List($T)：实参是同一个构造器的实例，按位置对它的绑定
+            const nd = t.named() orelse return;
+            const ctor = nd.ctor orelse return;
+            const te = nd.env orelse return;
+            for (c.args, 0..) |a, i| {
+                if (i >= ctor.params.len) break;
+                const v = te.get(ctor.params[i].name) orelse continue;
+                if (v == .ty) infer(b, a, v.ty, env, vars);
+            }
+        },
+        else => {},
     }
 }
 
-// 泛型函数的调用：实参在这里查，推断和实例在模板所在的模块里；owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
-fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, call_args: []*ast.Node, self_arg: ?*hir.Expr) *hir.Expr {
-    if (f.is_inline or f.where.len != 0) return todo(b, n.span); // 贴进来的、带 where 的：那一步
+// 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 和 lambda 等实例的参数类型定了再查），推断和实例在模板所在的模块里；
+// owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
+fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, c: ast.Call, self_arg: ?*hir.Expr) *hir.Expr {
     const w = b.x.c.w;
     const first: usize = if (self_arg != null) 1 else 0;
-    if (call_args.len + first > f.params.len) {
-        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {call_args.len}");
+    if (c.args.len + first > f.params.len) {
+        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}");
         return error_expr(b, n.span);
     }
     const m = &w.mods[unit];
     const tpl = Ctx{ .c = m, .owner, .env = if (owner) |o| o.named().?.env else null };
-    const checked = mem.alloc(b.al(), ?*hir.Expr, f.params.len).!;
-    const fixed = mem.alloc(b.al(), ?hir.Value, f.params.len).!;
-    for (checked) |*c| c.* = null;
-    for (fixed) |*x| x.* = null;
+    const np = f.params.len;
+    const checked = mem.alloc(b.al(), ?*hir.Expr, np).!;
+    const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
+    const lams = mem.alloc(b.al(), ?*ast.Node, np).!; // lambda 实参：推 Fn(T) $R 的 $R 时试查它的体
+    const recheck = mem.alloc(b.al(), bool, np).!; // 只拿来推断、实例定了再照参数的类型重新查的实参
+    for (0..np) |i| {
+        checked[i] = null;
+        fixed[i] = null;
+        lams[i] = null;
+        recheck[i] = false;
+    }
     if (self_arg) |s| checked[0] = s;
-    for (call_args, 0..) |a, k| {
+    for (c.args, 0..) |a, k| {
         const i = k + first;
         const p = f.params[i];
-        if (a.data == .lambda) return todo(b, n.span); // lambda 实参：那一步
         if (is_type_kw(p.ty)) {
-            fixed[i] = .{ .ty = resolve_type(b.x, a) };
+            fixed[i] = .{ .ty = resolve_type(b.ctx(), a) };
             continue;
         }
+        if (a.data == .lambda) lams[i] = a;
         // 参数的类型不靠推断：照它查实参（.{ … }、.red、null 要它落地）；类型里用到别的编译期参数解析不了时不给（报的错退回去）
         var want: ?*Type = null;
-        if (!has_infer(p.ty)) {
+        if (!has_infer(p.ty) and (p.is_comptime or a.data != .lambda)) {
             const mark = w.mark();
             const t = resolve_type(tpl, p.ty);
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
@@ -281,26 +396,41 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         }
         if (want) |t| {
             checked[i] = check(b, a, t);
-        } else if ((a.data != .anon_init or p.ty.?.data == .infer_type) and a.data != .enum_lit and a.data != .null_lit) {
-            checked[i] = check(b, a, null);
+        } else if ((a.data != .anon_init or p.ty.?.data == .infer_type) and a.data != .enum_lit and a.data != .null_lit and a.data != .lambda) {
+            const e = check(b, a, null); // 参数就是 $T 时 .{ … } 自己定类型（元组、编译器造的结构体）
+            checked[i] = e;
+            // 具名函数交给函数类型的参数（less: *fn (*const T, *const T) bool）：没有期望的类型时它是 Fn，只拿来推断，
+            // 实例定了再照参数的类型重新查（*fn 的就是它的地址）
+            if (e.data == .make_closure and (a.data == .ident or a.data == .field) and p.ty.?.data != .infer_type) recheck[i] = true;
         }
     }
-    const inst = fn_instance(b, m, f, owner, fixed, checked, n.span) orelse return error_expr(b, n.span);
+    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) orelse return error_expr(b, n.span);
     const sig = inst.ty orelse return error_expr(b, n.span);
     if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span); // 类型函数：检查时就跑完
+    if (wants_paste(inst, c, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）
+        var pre: List(?*hir.Expr) = .{};
+        defer pre.deinit(b.al());
+        for (f.params, 0..) |p, i| {
+            if (!compile_time_param(p)) pre.push(b.al(), if (i < first or recheck[i]) null else checked[i]).!;
+        }
+        return paste_call(b, n, inst, self_arg, c, pre.items);
+    }
+    if (c.trailing) |tb| {
+        rep(b, "S010", tb.span, $"a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '{inst.display}' isn't one");
+        return error_expr(b, n.span);
+    }
     var args: List(*hir.Expr) = .{};
     var rt: usize = 0; // 实例里第几个运行时参数（编译期的不传）
     for (f.params, 0..) |p, i| {
-        if (p.is_comptime or is_type_kw(p.ty)) continue;
+        if (compile_time_param(p)) continue;
         const pt = sig.data.function.params[rt];
-        if (checked[i]) |c| {
-            args.push(b.al(), coerce(b, c, pt)).!;
-        } else if (i >= first and i - first < call_args.len) {
-            args.push(b.al(), expr(b, call_args[i - first], pt)).!;
-        } else if (rt < inst.defaults.len and inst.defaults[rt] != null) {
-            args.push(b.al(), inst.defaults[rt].?).!;
+        if (checked[i] != null and !recheck[i]) {
+            args.push(b.al(), coerce(b, checked[i].?, pt)).!;
+        } else if (i >= first and i - first < c.args.len) {
+            args.push(b.al(), expr(b, c.args[i - first], pt)).!;
         } else if (p.value != null) {
-            return todo(b, n.span);
+            const d = call_default(b, inst, rt, i, n.span) orelse return todo(b, n.span); // 要编译期求值的默认值：那一步
+            args.push(b.al(), d).!;
         } else {
             rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
             return error_expr(b, n.span);
@@ -308,6 +438,37 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         rt += 1;
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } });
+}
+
+// lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留
+// （造出来的泛型实例留着：实例的缓存记着它）
+fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
+    const body = lam.body orelse return null;
+    if (body.data == .block or lam.params.len != ps.len) return null;
+    const w = b.x.c.w;
+    const mark = w.mark();
+    const fns = w.functions.items.len;
+    b.push_scope();
+    for (lam.params, 0..) |lp, i| {
+        const cap = lp.pattern;
+        if (cap.destructure or cap.name == "_") continue;
+        b.names.push(b.al(), .{ .name = cap.name, .local = hidden_local(b, cap.name, ps[i], cap.span) }).!;
+    }
+    const v = check(b, body, null);
+    b.pop_scope();
+    w.rewind(mark);
+    if (b.func) |of| {
+        const pre = fmt.alloc_print(b.al(), $"{of.symbol}.").!;
+        var k = fns;
+        for (w.functions.items[fns..]) |x| {
+            if (x.symbol.starts_with(pre)) continue;
+            w.functions.items[k] = x;
+            k += 1;
+        }
+        w.functions.items = w.functions.items[0..k];
+    }
+    if (is_err(v.ty) or v.ty.is_untyped()) return null;
+    return v.ty;
 }
 
 // 类型函数的实例在检查时跑一遍（eval.bsl），得到类型；同一个实例只跑一次，各处拿到同一个类型；类型函数自己不生成
@@ -344,7 +505,7 @@ pub fn with_ctx(b: *Body, sig: *Type) *Type {
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
-fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr, at: ast.Span) ?*hir.Function {
+fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr, lams: []?*ast.Node, at: ast.Span) ?*hir.Function {
     const a = b.al();
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
@@ -366,9 +527,72 @@ fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?h
     }
     for (f.params, 0..) |p, i| { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         const c = checked[i] orelse continue;
-        if (!infer(b, p.ty, c.ty, env, vars.items)) {
-            mark_todo(b);
-            return null;
+        infer(b, p.ty, c.ty, env, vars.items);
+    }
+    // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
+    for (f.params, 0..) |p, i| {
+        const ln = lams[i] orelse continue;
+        const pt = p.ty orelse continue;
+        if (pt.data != .fn_type or !pt.data.fn_type.closure or pt.data.fn_type.ret == null) continue;
+        const ft = pt.data.fn_type;
+        var rv: List([]const u8) = .{};
+        defer rv.deinit(a);
+        infer_vars(ft.ret, &rv, a);
+        var known = true;
+        for (rv.items) |v| known = known and env.contains(v);
+        if (known) continue;
+        const mark = m.w.mark();
+        var ps: List(*Type) = .{};
+        defer ps.deinit(a);
+        var ok = true;
+        for (ft.params) |q| {
+            const qt = resolve_type(tpl, q);
+            ok = ok and !is_err(qt);
+            ps.push(a, qt).!;
+        }
+        ok = ok and m.w.errors == mark.errors;
+        m.w.rewind(mark);
+        if (!ok) continue;
+        if (lambda_body_type(b, ln.data.lambda, ps.items)) |rt| infer(b, ft.ret, rt, env, vars.items);
+    }
+    // where T: Shape：在调用处查满足没有；记在实例上（T 没有的方法用接口的默认实现）
+    var unbound = false;
+    for (vars.items) |v| unbound = unbound or !env.contains(v);
+    var bounds: List(hir.Bound) = .{};
+    for (f.where) |wi| {
+        if (unbound) break;
+        const st = resolve_type(tpl, wi.subject);
+        const it_t = resolve_type(tpl, wi.iface);
+        if (it_t.data != .interface_) {
+            if (!is_err(it_t)) m.err("S027", m.at(wi.iface.?.span), fmt.alloc_print(a, $"'where' needs an interface, found {tname(b, it_t)}").!);
+            continue;
+        }
+        if (!is_err(st)) {
+            if (satisfies(b, st, it_t.data.interface_)) |why| {
+                rep(b, "S027", at, $"{why}");
+                return null;
+            }
+        }
+        bounds.push(a, .{ .ty = st, .iface = it_t.data.interface_ }).!;
+    }
+    // inline fn 的尾随块参数里的 $X（Fn($X) void，只出现在块的参数里）：每次贴的时候按实参定，这里先绑占位的类型；
+    // 不是 inline fn 的 Fn 参数是真的闭包，类型得定下来，照旧报推不出
+    if (f.is_inline) {
+        var in_blocks: List([]const u8) = .{};
+        defer in_blocks.deinit(a);
+        var elsewhere: List([]const u8) = .{};
+        defer elsewhere.deinit(a);
+        for (f.params) |p| {
+            if (p.ty != null and p.ty.?.data == .fn_type and p.ty.?.data.fn_type.closure) {
+                for (p.ty.?.data.fn_type.params) |q| infer_vars(q, &in_blocks, a);
+                infer_vars(p.ty.?.data.fn_type.ret, &elsewhere, a);
+            } else {
+                infer_vars(p.ty, &elsewhere, a);
+            }
+        }
+        infer_vars(f.ret, &elsewhere, a);
+        for (in_blocks.items) |v| {
+            if (!env.contains(v) and !elsewhere.items.contains(v)) env.put(a, v, .{ .ty = b.tt().per_paste() }).!;
         }
     }
     var key_args: List(hir.Value) = .{};
@@ -412,6 +636,7 @@ fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?h
         func.display = fmt.alloc_print(a, $"{func.display}{shown}").!;
     }
     func.site = b.at(at);
+    func.bounds = bounds.to_owned_slice(a).!;
     m.fn_instances.put(a, key, func).!;
     const first_diag = m.w.diags.items.len;
     resolve_signature(m.w, func);
@@ -564,7 +789,7 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
     for (lam.params, 0..) |lp, i| {
         const t = want.params[i];
         if (lp.ty) |tn| {
-            const w2 = resolve_type(b.x, tn);
+            const w2 = resolve_type(b.ctx(), tn);
             if (w2 != t and !is_err(w2) and !is_err(t)) rep(b, "S002", tn.span, $"this parameter is {tname(b, t)} here, not {tname(b, w2)}");
         }
         const cap = lp.pattern;
@@ -748,19 +973,21 @@ fn wants_paste(func: *hir.Function, c: ast.Call, self_n: usize) bool {
     return false;
 }
 
-// inline fn 的调用贴进来：交给 Fn 参数的尾随块和表达式 lambda 记下来、等体里调到时贴；别的实参在这里算好
-fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call) *hir.Expr {
+// inline fn 的调用贴进来：交给 Fn 参数的尾随块和表达式 lambda 记下来、等体里调到时贴；别的实参在这里算好。
+// pre 是泛型调用里已经查过的实参（按运行时的参数排，没有的是 null）
+pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr) *hir.Expr {
     const f = func.decl;
     const sig = func.ty.?.data.function;
     const tt = b.tt();
     const self_n: usize = if (self_arg != null) 1 else 0;
-    // 运行时的参数和它们的实参：self 的实参是空的，最后一个可能是尾随块
+    // 运行时的参数和它们的实参：编译期的参数也写在实参里（simd.each(8, xs, ys)），按位置对上、跳过它们；
+    // self 的实参是空的，最后一个可能是尾随块
     var rparams: List(*ast.Param) = .{};
     defer rparams.deinit(b.al());
     var rargs: List(?*ast.Node) = .{};
     defer rargs.deinit(b.al());
     for (f.params, 0..) |*p, k| {
-        if (p.is_comptime or is_type_kw(p.ty)) return todo(b, n.span); // 编译期的参数：泛型的贴那一步
+        if (compile_time_param(p.*)) continue;
         rparams.push(b.al(), p).!;
         rargs.push(b.al(), if (k < self_n) null else if (k - self_n < c.args.len) c.args[k - self_n] else c.trailing).!;
     }
@@ -826,7 +1053,8 @@ fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr,
             rep(b, "S010", arg.?.span, $"a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '{p.name}' is {tname(b, pt)}");
             return error_expr(b, n.span);
         }
-        const v = if (i < self_n) coerce(b, self_arg.?, pt) else expr(b, arg.?, pt);
+        const given = if (i < pre.len) pre[i] else null;
+        const v = if (i < self_n) coerce(b, self_arg.?, pt) else if (given) |g| coerce(b, g, pt) else expr(b, arg.?, pt);
         const l = mem.create(b.al(), hir.Local).!;
         l.* = .{ .name = p.name, .ty = v.ty, .span = b.at(p.span) };
         blk.stmts.push(b.al(), var_stmt(b, p.span, l, v)).!;
@@ -840,7 +1068,7 @@ fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr,
         blk.stmts.push(b.al(), var_stmt(b, n.span, r, null)).!;
     }
     // inline fn 的体：在它所在的模块里、带着它的绑定查；作用域只有参数，没有循环
-    var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t }, .func = b.func, .paste = &pf };
+    var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func = b.func, .paste = &pf };
     ib.push_scope();
     for (binds.items) |l| ib.names.push(b.al(), .{ .name = l.name, .local = l }).!;
     const fbody = f.body.?;
@@ -863,30 +1091,22 @@ fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr,
     }
     exit.body = st(b, fbody.span, .{ .block = inner });
     blk.stmts.push(b.al(), st(b, n.span, .{ .while_ = exit })).!;
-    // inline fn 自己的体里、贴到这里才出的错：C++ 版改报在调用处，这里先当还没移植（那一步）
-    if (moved_errors(b.x.c.w, errors_at_start, func)) mark_todo(b);
+    // inline fn 自己的体里、贴到这里才出的错：报在调用处（它自己的体另外按普通函数查过）
+    retarget(b, errors_at_start.diags, func, n.span);
     const value = if (pf.result) |r| local_ref(b, r, n.span) else mk(b, if (is_err(ret)) tt.error_t else ret, n.span, .undef);
     return stmt_expr(b, value.ty, n.span, blk, value);
 }
 
-// 贴的时候 inline fn 自己的体里报了错：去掉（C++ 版改报在调用处，那一步），说有没有
-fn moved_errors(w: *World, m: World.Mark, func: *hir.Function) bool {
-    const fb = func.decl.body orelse return false;
-    var kept: List(Diag) = .{};
-    defer kept.deinit(w.a);
-    var dropped = false;
-    for (w.diags.items[m.diags..]) |d| {
-        if (d.span.unit == func.unit and d.span.begin >= func.decl.name_span.begin and d.span.begin < fb.span.end) {
-            dropped = true;
-            if (d.severity == .error_) w.errors -= 1;
-            continue;
-        }
-        kept.push(w.a, d).!;
+// first 以后报在 inline fn 的声明里的改报在调用处，说法前面说明是贴的时候出的
+fn retarget(b: *Body, first: usize, func: *hir.Function, at: ast.Span) void {
+    const fb = func.decl.body orelse return;
+    const w = b.x.c.w;
+    const to = b.at(at);
+    for (w.diags.items[first..]) |*d| {
+        if (d.span.unit != func.unit or d.span.begin < func.decl.name_span.begin or d.span.end > fb.span.end) continue;
+        d.span = to;
+        d.message = fmt.alloc_print(w.a, $"'{func.display}' can't be pasted here: {d.message}").!;
     }
-    if (!dropped) return false;
-    w.diags.items = w.diags.items[0..m.diags];
-    w.diags.append_slice(w.a, kept.items).!;
-    return true;
 }
 
 // inline fn 的体里调了贴进来的 Fn 参数：实参在这里（inline fn 的体里）算，块回到调用处查
@@ -903,9 +1123,11 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
     }
     var vals: List(*hir.Expr) = .{};
     defer vals.deinit(b.al());
-    for (args, 0..) |a, i| {
-        if (sig.params[i] == b.tt().per_paste()) return todo(b, n.span); // 每次贴时定的类型（Fn($X)）：那一步
-        vals.push(b.al(), expr(b, a, sig.params[i])).!;
+    for (args, 0..) |a, i| { // 每次贴时定的参数（Fn($X)）：照实参自己的类型
+        const want: ?*Type = if (sig.params[i] == b.tt().per_paste()) null else sig.params[i];
+        const v = expr(b, a, want);
+        if (want == null and v.ty.is_untyped()) rep(b, "S026", a.span, $"this block parameter takes the type of what's passed: give the literal a type, e.g. '3 as i32'");
+        vals.push(b.al(), v).!;
     }
     // 块在调用处查（作用域、循环、它所在的 inline fn 是调用处的）
     const cb = pf.caller;
@@ -915,8 +1137,9 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
     blk.back_to_caller = true;
     for (lam.params, 0..) |lp, i| {
         if (lp.ty) |tn| {
-            const w2 = resolve_type(cb.x, tn);
-            if (w2 != sig.params[i] and !is_err(w2)) cb.x.c.err("S002", cb.at(tn.span), fmt.alloc_print(cb.al(), $"this parameter is {tname(cb, sig.params[i])} here, not {tname(cb, w2)}").!);
+            const w2 = resolve_type(cb.ctx(), tn);
+            const have = if (sig.params[i] == b.tt().per_paste()) vals.items[i].ty else sig.params[i];
+            if (w2 != have and !is_err(w2)) cb.x.c.err("S002", cb.at(tn.span), fmt.alloc_print(cb.al(), $"this parameter is {tname(cb, have)} here, not {tname(cb, w2)}").!);
         }
         bind_capture(cb, lp.pattern, vals.items[i], blk);
     }

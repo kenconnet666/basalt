@@ -36,6 +36,7 @@ pub const Function = struct {
     env: ?*Env = null, // 泛型类型实例的方法：实例的绑定
     self_t: ?*Type = null, // 接口默认实现的实例：Self 是具体的类型
     iface: ?*InterfaceInfo = null, // 接口默认实现的实例：哪个接口（关联类型按它查）
+    bounds: []const Bound = &.{}, // 泛型实例：where 约束的接口（T 自己没有的方法用接口的默认实现）
     is_extern: bool = false,
     is_export: bool = false,
     variadic: bool = false,
@@ -54,6 +55,9 @@ pub const Function = struct {
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
 };
+
+// where T: Shape：实例里 T 绑的类型和约束它的接口
+pub const Bound = struct { ty: *Type, iface: *InterfaceInfo };
 
 pub const Global = struct {
     name: []const u8,

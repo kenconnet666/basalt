@@ -52,6 +52,13 @@ pub const Body = struct {
     paste: ?*Paste = null, // 贴进来的 inline fn 的体：它的帧（return 跳出、调到交过来的块时回到调用处）
     frame: ?*Frame = null, // lambda 的体：它的上下文
 
+    // 在这个函数体里解析类型（类型里的长度能写局部常量）
+    pub fn ctx(self: *Body) Ctx {
+        var x = self.x;
+        x.scope = self;
+        return x;
+    }
+
     pub fn al(self: *const Body) mem.Allocator {
         return self.x.c.al();
     }
@@ -172,7 +179,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     const first_diag = c.w.diags.items.len;
     func.checking = true;
     defer func.checking = false;
-    var b = Body{ .x = .{ .c, .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface }, .func };
+    var b = Body{ .x = .{ .c, .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func };
     b.push_scope();
     for (func.params) |p| {
         if (p.name == "_") continue;
@@ -306,7 +313,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 mark_todo(b);
                 return null;
             }
-            const ret = b.func.?.ty.?.data.function.ret;
+            const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else b.func.?.ty.?.data.function.ret; // inline fn 里的：看它自己的返回类型
             if (d.on_error and ret.data != .error_union and !is_err(ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
             b.defer_depth += 1;
             const body = branch(b, d.body);
@@ -408,11 +415,8 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
 }
 
 fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
-    if (w.attrs.len != 0) {
-        mark_todo(b); // 循环的属性：属性那一步
-        return null;
-    }
     const s = new_while(b);
+    loop_attrs(b, s, w.attrs);
     if (w.capture) |cap| {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
         b.loops.push(b.al(), .{ .label = w.label, .w = s, .is_block = false }).!;
@@ -521,7 +525,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         mark_todo(b);
         return null;
     }
-    var t: ?*Type = if (v.ty) |tn| resolve_type(b.x, tn) else null;
+    var t: ?*Type = if (v.ty) |tn| resolve_type(b.ctx(), tn) else null;
     var init: ?*hir.Expr = null;
     if (v.value) |value| {
         if (value.data == .undefined_lit) {
@@ -1368,8 +1372,8 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for (lo..hi) |k| → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
-    if (f.is_await or f.attrs.len != 0) {
-        mark_todo(b); // for await、循环的属性：那一步
+    if (f.is_await) {
+        mark_todo(b); // for await：那一步
         return null;
     }
     if (f.is_inline) return inline_for(b, n, f);
@@ -1426,9 +1430,10 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 var t = e.ty;
                 var base = t;
                 if (base.data == .pointer and !base.data.pointer.many) base = base.data.pointer.elem;
-                if (f.operands.len == 1 and base.named() != null) {
-                    mark_todo(b); // 迭代器、有 iter() 的容器、生成器：那一步
-                    return null;
+                if (f.operands.len == 1 and base.named() != null) { // 迭代器、有 iter() 的容器、生成器
+                    const nd = base.named().?;
+                    named_ready(b.x.c.w, base);
+                    if (nd.methods.contains("next") or nd.methods.contains("iter")) return iter_for(b, n, f, e, outer);
                 }
                 if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array) {
                     e = mk_at(b, t.data.pointer.elem, e.span, .{ .deref = e });
@@ -1450,6 +1455,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         srcs.push(b.al(), s).!;
     }
     const loop = new_while(b);
+    loop_attrs(b, loop, f.attrs);
     const single_range = srcs.items.len == 1 and srcs.items[0].seq == null and srcs.items[0].hi != null;
     var counter: *hir.Local = undefined;
     if (single_range) {
@@ -1539,6 +1545,118 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     b.pop_scope();
     loop.body = st(b, f.body.span, .{ .block = body });
     return st(b, n.span, .{ .block = outer });
+}
+
+// for (it) |x| body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
+//   { var __it = it; while (true) { const __next = __it.next(); if (__next == null) break; const x = __next.?; body } }
+// 临时的迭代器（count(10)、xs.iter()）归这个循环：有 deinit 的在循环结束时调（生成器的帧放掉）；
+// 变量里的经它的地址走，不动它的主人。只有一个操作数；捕获按值（迭代器给的是值）
+fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Block) ?*hir.Stmt {
+    const s = n.span;
+    const tt = b.tt();
+    var src = src0;
+    var base = src.ty;
+    if (base.data == .pointer and !base.data.pointer.many) base = base.data.pointer.elem;
+    const done = st(b, s, .{ .block = outer });
+    if (!base.named().?.methods.contains("next")) {
+        if (!is_place(src) and src.ty.data != .pointer) src = hoist(b, src, outer, "__src");
+        src = method_call(b, src, "iter", &.{}, s) orelse return done;
+    }
+    var recv = src; // 调 next 的接收者
+    if (src.ty.data != .pointer) {
+        if (is_place(src) and is_mutable(src)) {
+            recv = addr_of(b, src, s); // 变量里的：经地址
+        } else {
+            const it = hidden_local(b, "__it", src.ty, s);
+            it.is_mut = true;
+            outer.stmts.push(b.al(), var_stmt(b, s, it, src)).!;
+            recv = local_ref(b, it, s);
+            const itn = src.ty.named();
+            if (itn != null and itn.?.methods.contains("deinit")) { // 归这个循环：结束时放掉
+                if (method_call(b, local_ref(b, it, s), "deinit", &.{}, s)) |d| outer.stmts.push(b.al(), st(b, s, .{ .defer_ = .{ .body = st(b, s, .{ .expr = d }) } })).!;
+            }
+        }
+    }
+    const nx = method_call(b, recv, "next", &.{}, s) orelse return done;
+    if (nx.ty.data != .optional) {
+        if (!is_err(nx.ty)) rep(b, "S002", s, $"'next' gives {tname(b, nx.ty)}; a for loop needs an iterator whose next() gives ?T");
+        return done;
+    }
+    const loop = new_while(b);
+    loop_attrs(b, loop, f.attrs);
+    const body = new_block(b, f.body.span);
+    const next = hidden_local(b, "__next", nx.ty, s);
+    body.stmts.push(b.al(), var_stmt(b, s, next, nx)).!;
+    const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, next, s) });
+    const stop = st(b, s, .{ .break_ = .{ .target = loop } });
+    body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = has } }), .then = stop, .otherwise = null } })).!;
+    b.push_scope();
+    if (f.captures.len > 1) rep(b, "S010", s, $"a for over an iterator has one capture: '|x|'");
+    if (f.captures.len != 0) {
+        const c = &f.captures[0];
+        if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
+        bind_capture(b, c, mk(b, nx.ty.data.optional, c.span, .{ .opt_value = .{ .opt = local_ref(b, next, s), .checked = false } }), body);
+    }
+    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .is_block = false }).!;
+    const inner = branch(b, f.body);
+    _ = b.loops.pop();
+    body.stmts.push(b.al(), inner).!;
+    b.pop_scope();
+    loop.body = st(b, f.body.span, .{ .block = body });
+    outer.stmts.push(b.al(), st(b, s, .{ .while_ = loop })).!;
+    return done;
+}
+
+// 循环的属性（llvm.md 第 5 节）：@unroll / @unroll(n)、@vectorize(…)、@float_mode(.fast / .strict)
+fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr) void {
+    for (attrs) |a| {
+        if (a.name == "float_mode") {
+            const el: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
+            if (el == "fast" or el == "strict") {
+                w.float_mode = if (el == "fast") 1 else 2;
+            } else {
+                rep(b, "S025", a.span, $"'@float_mode' takes .fast or .strict");
+            }
+            continue;
+        }
+        if (a.name != "unroll" and a.name != "vectorize") {
+            other_attr(b.x.c, a, "a loop");
+            continue;
+        }
+        const unroll = a.name == "unroll";
+        const usage = if (unroll) "'@unroll' takes nothing (unroll fully) or a count (1 means don't unroll)" else "'@vectorize' takes nothing, true / false, a vector width, .independent or .require";
+        if (a.args.len == 0) {
+            if (unroll) w.unroll = -1 else w.vectorize = 1;
+            continue;
+        }
+        const arg = a.args[0];
+        if (!unroll and a.args.len == 1 and arg.data == .enum_lit) {
+            if (arg.data.enum_lit == "independent") {
+                w.vectorize = 1;
+                w.independent = true;
+            } else if (arg.data.enum_lit == "require") { // 一定要向量化：release 档没做成是错误 S032（生成那一步记下）
+                w.vectorize = 1;
+            } else {
+                rep(b, "S025", a.span, $"{usage}");
+            }
+            continue;
+        }
+        if (!unroll and arg.data == .bool_lit) {
+            w.vectorize = if (arg.data.bool_lit) 1 else 0;
+            continue;
+        }
+        const v = const_int(ct_known(check(b, arg, b.tt().int_t(32, false, false))));
+        if (a.args.len != 1 or v == null or v.? == 0 or v.? > 1024) {
+            rep(b, "S025", a.span, $"{usage}");
+            continue;
+        }
+        if (unroll) {
+            w.unroll = v.? as i32;
+        } else {
+            w.vectorize = 1;
+            w.vector_width = v.? as u32;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 捕获
@@ -1837,6 +1955,18 @@ pub fn check_outside(x: Ctx, n: *ast.Node, want: ?*Type) Checked {
 
 // 编译期的整数（数组的长度、枚举成员的值……）：算不了的是 null（todo 时是还没移植）
 pub const ConstInt = struct { v: ?i512, todo: bool, failed: bool };
+
+// 函数体里的编译期整数（类型里的长度）：局部常量也认（const n = 4; var buf: [n]u8）
+pub fn const_int_in(b: *Body, n: *ast.Node, want: ?*Type) ConstInt {
+    const was = b.todo;
+    b.todo = false;
+    var e = expr(b, n, want);
+    const t = b.todo;
+    b.todo = was or t;
+    if (t) return .{ .v = null, .todo = true, .failed = false };
+    if (fold(b, e, n.span)) |f| e = f;
+    return .{ .v = const_int(e), .todo = false, .failed = is_err(e.ty) };
+}
 
 pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {
     const r = check_outside(x, n, want);

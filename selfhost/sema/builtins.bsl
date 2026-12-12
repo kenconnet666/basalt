@@ -36,11 +36,11 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     if (name == "write") return write_interp(b, n, bc); // #write(w, s)：插值字符串展开成一串写入
     if (name == "size_of" or name == "align_of") { // #size_of(T)：生成时照 DataLayout 填常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        return mk(b, tt.usize_t(), s, .{ .size_of = .{ .of = resolve_type(b.x, args[0]), .align = name == "align_of" } });
+        return mk(b, tt.usize_t(), s, .{ .size_of = .{ .of = resolve_type(b.ctx(), args[0]), .align = name == "align_of" } });
     }
     if (name == "zero") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        return zero_value(b, resolve_type(b.x, args[0]), s);
+        return zero_value(b, resolve_type(b.ctx(), args[0]), s);
     }
     if (name == "panic") { // 打消息和调用栈、结束
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
@@ -177,7 +177,7 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
     }
     if (name == "trunc" and args.len == 2) { // #trunc(T, x)：截掉高位，不查
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const a = check(b, args[1], null);
         if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
         if (!t.is_int()) {
@@ -207,7 +207,7 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     }
     if (name == "ptr_from_int") {
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const a = expr(b, args[1], tt.usize_t());
         if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
         if (t.data != .pointer) {
@@ -218,7 +218,7 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     }
     if (name == "bit_cast") { // 按位重新解释：大小要一样
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const a = check(b, args[1], null);
         if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
         if (a.ty.is_untyped()) {
@@ -364,7 +364,7 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
 }
 
 // builtin.Src{ .file, .line, .func }：这个位置和正在查的函数
-fn src_value(b: *Body, s: ast.Span) *hir.Expr {
+pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
     const tt = b.tt();
     const str = tt.slice(tt.u8_t(), true);
     const u = b.x.c.src();
@@ -625,7 +625,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name.starts_with("atomic_") or name == "fence" or name == "spin_hint") return atomic_builtin(b, n, name, args);
     if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         if (is_err(t)) return error_expr(b, s);
         return type_query(b, name, t, s);
     }
@@ -661,16 +661,16 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     }
     if (name == "fields") { // #fields(T)：字段 / 变体 / 成员的列表（编译期常量，inline for 走它）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        return fields_of(b, resolve_type(b.x, args[0]), s, args[0].span);
+        return fields_of(b, resolve_type(b.ctx(), args[0]), s, args[0].span);
     }
     if (name == "type_name") { // #type_name(T)：报错里的那个名字（Point、Partial(Style)、?u32）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         return if (is_err(t)) error_expr(b, s) else mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = tname(b, t) });
     }
     if (name == "has_default") { // #has_default(T, 名字)：结构体的这个字段写了默认值没有（编译期常量）
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         const i = if (t.data == .struct_) t.data.struct_.field_index(nm) else null;
@@ -688,7 +688,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     }
     if (name == "has_field") { // #has_field(T, 名字)：结构体的字段、联合的变体
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         var has = false;
@@ -701,7 +701,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     }
     if (name == "has_method") { // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         var has = false;
@@ -715,7 +715,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             rep(b, "S010", s, $"#union_init takes (T, \"variant\", payload), or (T, \"variant\") for a variant without one");
             return error_expr(b, s);
         }
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const nm = ct_string(b, args[1], "the variant's name") orelse return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         if (t.data != .union_ or t.data.union_.tag == null) {
@@ -742,7 +742,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     }
     if (name == "offset_of") { // #offset_of(T, "字段")：C 的 offsetof（照生成时的布局算）
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         const nm = ct_string(b, args[1], "the field name") orelse return error_expr(b, s);
         if (is_err(t)) return error_expr(b, s);
         const i = if (t.data == .struct_ and t.data.struct_.backing == null) t.data.struct_.field_index(nm) else null;
@@ -754,7 +754,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     }
     if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（默认的 x86-64-v3（AVX2）256 位；多版本的函数各算各的是那一步）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const t = resolve_type(b.x, args[0]);
+        const t = resolve_type(b.ctx(), args[0]);
         if (is_err(t)) return error_expr(b, s);
         var bits: u32 = 0;
         if (types.int_repr(t)) |it| {
@@ -1513,7 +1513,7 @@ fn reduce_op(name: []const u8) ?hir.Intr {
 
 // 类型实参：#Vector / #Matrix（matrix：-1 都行、0 只要向量、1 只要矩阵）
 fn vec_type(b: *Body, name: []const u8, n: *ast.Node, matrix: i32) ?*Type {
-    const t = resolve_type(b.x, n);
+    const t = resolve_type(b.ctx(), n);
     if (t.data == .vector and (matrix < 0 or is_matrix(t) == (matrix == 1))) return t;
     if (!is_err(t)) rep(b, "S002", n.span, $"'#{name}' takes a {vec_what(matrix)} type, found {tname(b, t)}");
     return null;

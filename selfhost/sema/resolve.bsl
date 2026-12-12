@@ -29,6 +29,8 @@ pub const Ctx = struct {
     env: ?*hir.Env = null, // 泛型实例的绑定
     self_t: ?*Type = null, // 接口的签名、默认实现里的 Self：具体的类型
     iface: ?*types.InterfaceInfo = null, // 接口的签名里：关联类型查 self_t 里同名的
+    bounds: []const hir.Bound = &.{}, // 泛型实例的 where 约束
+    scope: ?*Body = null, // 函数体里：类型里的长度能写局部常量
 
     // 具名类型里面（它的字段、方法的签名、成员）：在它声明的模块里、带着它的绑定
     pub fn in_type(w: *World, t: *Type) Ctx {
@@ -611,7 +613,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 return x.error_t();
             }
             if (!x.c.w.opts.decls_only) {
-                const r = const_int_of(x, a.len, x.tt().usize_t());
+                const r = if (x.scope) |sb| const_int_in(sb, a.len, x.tt().usize_t()) else const_int_of(x, a.len, x.tt().usize_t());
                 if (r.todo) {
                     todo(x); // 要编译期求值的长度：那一步
                     return x.error_t();
@@ -925,6 +927,7 @@ fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span
     nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}").!;
     nd.env = env;
     nd.site = at;
+    nd.ctor = v;
     nd.attrs = v.attrs;
     m.instances.put(m.al(), key, t).!;
     resolve_named(m, t);
@@ -1005,6 +1008,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
     }
     resolve_type_decls(x, t);
     nd.state = .resolved;
+    if (!x.c.w.opts.decls_only) delegates(x, t); // 自己写了的方法都登记了：它们不生成
     apply_type_attrs(x, t);
 }
 
@@ -1186,7 +1190,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
                 report(x, "S025", a.span, $"'@bits' was removed: lay bits out with a 'packed struct(u8) {{ kind: u3, … }}'");
             } else if (a.name == "align") {
                 sf.align = attr_align(x, a);
-            } else if (a.name != "delegate") { // @delegate 是属性那一步
+            } else if (a.name != "delegate") { // @delegate 在类型解析完时生成（derive.bsl）
                 other_attr(x.c, a, "a field");
             }
         }
@@ -1537,7 +1541,7 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
     name_overloads(x, t);
 }
 
-fn compile_time_param(p: ast.Param) bool {
+pub fn compile_time_param(p: ast.Param) bool {
     return p.is_comptime or is_type_kw(p.ty);
 }
 
@@ -1748,7 +1752,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             seen_default = true;
             if (!w.opts.decls_only) {
                 const d = param_default(x, t, dv);
-                if (d == null) skip_range(x, dv.span); // #src()、要编译期求值的：那一步
+                if (d == null and !is_src_call(dv)) skip_range(x, dv.span); // 要编译期求值的：那一步（#src() 在调用处补）
                 defaults[ci] = d;
             }
         } else if (seen_default) {
@@ -1794,6 +1798,11 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         x.c.bodies.push(x.al(), func).!; // 依赖包里的按需查（用到的是后一步）；泛型的实例、接口默认实现的展开照查
     }
     // @target 的多个版本是属性那一步
+}
+
+// 默认值写的是 #src()：调用处补上调用处的位置
+pub fn is_src_call(n: *ast.Node) bool {
+    return n.data == .builtin_call and n.data.builtin_call.name == "src" and n.data.builtin_call.args.len == 0;
 }
 
 // 参数的默认值按运行时的参数排（编译期的参数在实例的绑定里、不传）

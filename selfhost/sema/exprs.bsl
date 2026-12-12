@@ -750,7 +750,7 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
 }
 
 fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
-    const to = resolve_type(b.x, a.ty);
+    const to = resolve_type(b.ctx(), a.ty);
     const numeric = to.is_numeric();
     const e = check(b, a.value, if (numeric and a.value.data != .if_expr and a.value.data != .switch_expr) to else null);
     const from = e.ty;
@@ -1330,10 +1330,10 @@ fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *h
 fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
     var t: *Type = undefined;
     if (ti.ty.data == .array_type and ti.ty.data.array_type.len.data == .ident and ti.ty.data.array_type.len.data.ident == "_") {
-        const elem = resolve_type(b.x, ti.ty.data.array_type.elem); // [_]T{ … }：长度是元素的个数
+        const elem = resolve_type(b.ctx(), ti.ty.data.array_type.elem); // [_]T{ … }：长度是元素的个数
         t = if (is_err(elem)) elem else b.tt().array(elem, ti.items.len as u64);
     } else {
-        t = resolve_type(b.x, ti.ty);
+        t = resolve_type(b.ctx(), ti.ty);
     }
     if (is_err(t)) return error_expr(b, n.span);
     return init_value(b, n, t, ti.items);
@@ -1656,7 +1656,6 @@ fn body_ret(b: *Body) *Type {
 // try x：x 出错时把错误交给调用方（函数要返回 !T），不出错时是 x 的值
 fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
     if (value.data == .builtin_call and value.data.builtin_call.name == "fn_box") return todo(b, n.span);
-    if (b.paste != null) return todo(b, n.span); // 贴进来的 inline fn 里的 try：写结果、跳出（那一步）
     const a = check(b, value, null);
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}");
@@ -1664,8 +1663,12 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
     }
     const eu = a.ty.data.error_union;
     const tt = b.tt();
-    const ret = body_ret(b);
-    if (ret.data != .error_union and !is_err(ret)) rep(b, "S020", n.span, $"'try' passes the error on: the function must return an error union ('!T')");
+    const pf = b.paste; // inline fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
+    const ret = if (pf) |p| p.func.ty.?.data.function.ret else body_ret(b);
+    if (ret.data != .error_union and !is_err(ret)) {
+        const which = if (pf != null) "inline " else "";
+        rep(b, "S020", n.span, $"'try' passes the error on: the {which}function must return an error union ('!T')");
+    }
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'try' can't leave a defer block");
     const tmp = hidden_local(b, "__res", a.ty, value.span);
     const pre = new_block(b, n.span);
@@ -1675,7 +1678,14 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
         const code = coerce(b, mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, value.span) }), fu.set);
         const up = new_block(b, n.span);
         up.stmts.push(b.al(), st(b, n.span, .{ .err_trace = false })).!;
-        up.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_err = code }), .path = .err } })).!;
+        if (pf != null and pf.?.result != null) {
+            const r = pf.?.result.?;
+            up.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, r, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_err = code }) } })).!;
+            const br = hir.Break{ .target = pf.?.exit, .path = .err, .code = mk(b, fu.set, n.span, .{ .err_code = local_ref(b, r, n.span) }) };
+            up.stmts.push(b.al(), st(b, n.span, .{ .break_ = br })).!;
+        } else {
+            up.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_err = code }), .path = .err } })).!;
+        }
         const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, value.span) });
         pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = st(b, n.span, .{ .block = up }), .otherwise = null } })).!;
     }

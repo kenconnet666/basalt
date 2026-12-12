@@ -64,6 +64,7 @@ pub const Named = struct {
     attrs: []ast.Attr = &.{}, // 声明上的属性（@flags、@align……）
     env: ?*hir.Env = null, // 泛型类型的实例：实参的绑定
     site: Span = .{}, // 泛型类型的实例：在哪里造的（它的方法里报的错，附注指到这里）
+    ctor: ?*ast.VarDecl = null, // 泛型类型的实例：哪个构造器（List($T) 按它的参数推）
     outer: ?*Type = null, // 套在类型里的类型（Mutex.Guard）：外面那个，直接写的名字也查它
     members: List(Symbol) = .{}, // 类型里的 const / var / 套的类型（用到才解析）
     generic_fns: HashMap([]const u8, *ast.FnDecl) = .{}, // 泛型的方法：调用时按实参造
