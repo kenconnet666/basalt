@@ -2179,6 +2179,10 @@ pub fn need_frames(b: *Body, at: ast.Span) void {
         return;
     }
     w.frames_ok = true;
+    w.frame_alloc = a.?.func;
+    w.frame_free = f.?.func;
+    want(w, a.?.func.?); // 生成时协程调它们（HIR 里没有这两个调用）：体要查
+    want(w, f.?.func.?);
 }
 
 // async fn：返回类型决定是哪种协程（编译器只认约定，不写死 std 的名字；返回类型的第一个字段放协程的句柄）：

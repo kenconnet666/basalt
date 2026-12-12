@@ -16,6 +16,7 @@ import .stmts;
 import .intrinsics;
 import .cabi;
 import .debug;
+import .coro;
 
 const Type = types.Type;
 
@@ -157,9 +158,11 @@ pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
     switch (x.data) {
         .local => |l| return e.locals.get(l).?,
         .intrinsic => |it| return intrinsic(e, x, it).a.?, // 放在内存里的结果：临时的地址
-        .global => |g| {
-            if (g.is_threadlocal) e.todo("threadlocal 的地址（llvm.threadlocal.address）");
-            return e.global(g);
+        .await_ => |aw| return coro.await_task(e, x, aw).a.?, // 同上（放掉帧之前拷出来的临时）
+        .global => |g| { // threadlocal 的每次都经 llvm.threadlocal.address（协程可能在别的线程恢复，地址不能缓存过让出点，llvm.md 第 1 节）
+            const gv = e.global(g);
+            if (g.is_threadlocal) return e.call_intrinsic("llvm.threadlocal.address", &.{e.ptr_t()}, &.{gv});
+            return gv;
         },
         .deref => |p| return value(e, p).a.?,
         .field => |f| {
@@ -432,18 +435,17 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .enum_name => |v| return enum_name(e, v),
         .intrinsic => |it| return intrinsic(e, x, it),
         .expect => |ex| return .{ .a = expect(e, ex) },
-        .error_name => {
-            e.todo("#error_name");
-            return poison(e, x.ty);
+        .error_name => |code| { // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）
+            const cv = value(e, code).a.?;
+            const tab = e.error_slices();
+            const p = gep2_v(e, e.api.global_get_value_type(tab), tab, e.api.build_z_ext(e.b, cv, e.usize_t(), ""));
+            return e.load(p, x.ty);
         },
         .hash => {
             e.todo("#hash");
             return poison(e, x.ty);
         },
-        .await_ => {
-            e.todo("await（协程）");
-            return poison(e, x.ty);
-        },
+        .await_ => |aw| return coro.await_task(e, x, aw),
         .type_value, .make_type => return .{ .a = e.api.get_poison(e.ptr_t()) }, // 只在编译期有：检查挡住了，走不到这里
     }
 }

@@ -29,6 +29,7 @@ import .llvm;
 import .stmts;
 import .cabi;
 import .debug;
+import .coro;
 
 const Type = types.Type;
 
@@ -133,12 +134,16 @@ pub const Emitter = struct {
     strings: HashMap([]const u8, *llvm.Value) = .{},
     const_arrays: HashMap(*hir.Expr, *llvm.Value) = .{}, // 编译期算出来的切片的元素（同一个节点一份）
     error_codes: HashMap([]const u8, u16) = .{},
+    error_list: [][]const u8 = &.{}, // 按编号排的错误名（[0] 是空的）
     lines: HashMap(u32, doc.Lines) = .{}, // 每个模块的行表（panic 的行号）
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
     unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
     dbg: ?*debug.Debug = null, // 开着调试信息时
+    coro: ?coro.Coro = null, // 正在生成的是协程
+    await_wrappers: HashMap(*Type, *llvm.Value) = .{}, // 对称转移的小函数（每种 promise 一个）
+    final_wrappers: HashMap(*Type, *llvm.Value) = .{},
     // 正在生成的函数
     unit: u32 = 0, // 在生成哪个模块：别的模块的函数、全局变量只声明
     func: ?*llvm.Value = null,
@@ -174,6 +179,8 @@ pub const Emitter = struct {
         self.unsupported.deinit(self.a);
         self.c_sigs.deinit(self.a);
         self.thunks.deinit(self.a);
+        self.await_wrappers.deinit(self.a);
+        self.final_wrappers.deinit(self.a);
         self.locals.deinit(self.a);
         self.loops.deinit(self.a);
         self.defers.deinit(self.a);
@@ -181,11 +188,22 @@ pub const Emitter = struct {
         self.names.deinit();
     }
 
+    // 整个程序（所有模块用到的函数和全局变量）放进一个 LLVM 模块：测试里交给 LLJIT 直接跑
+    pub fn emit_all(self: *Emitter) void {
+        if (self.opts.debug_info) debug.begin(self, 0);
+        defer debug.finish(self);
+        for (0..self.w.prog.units.items.len) |u| self.emit_defs(u as u32);
+    }
+
     // 模块 unit 的函数（有体的、跑的时候用得到的）和全局变量；@target 的多版本函数生成分派
     pub fn emit_unit(self: *Emitter, unit: u32) void {
-        self.unit = unit;
         if (self.opts.debug_info) debug.begin(self, unit);
         defer debug.finish(self);
+        self.emit_defs(unit);
+    }
+
+    fn emit_defs(self: *Emitter, unit: u32) void {
+        self.unit = unit;
         for (self.w.globals.items) |g| {
             if (g.unit == unit and g.ty != null) _ = self.global(g);
         }
@@ -221,6 +239,10 @@ pub const Emitter = struct {
         while (it.next()) |n| names.push(self.a, n).!;
         names.items.sort_by(less_name);
         for (names.items, 0..) |n, i| self.error_codes.put(self.a, n, (i + 1) as u16).!;
+        const list = mem.alloc(self.names.allocator(), []const u8, names.items.len + 1).!;
+        list[0] = "";
+        for (names.items, 0..) |n, i| list[i + 1] = n;
+        self.error_list = list;
     }
 
     pub fn error_code(self: *Emitter, name: []const u8) u16 {
@@ -542,30 +564,52 @@ pub const Emitter = struct {
         }
     }
 
+    // 错误名的切片表：按编号排的 { 指针, 长度 }（[0] 空着），#error_name 按编号取；一个模块一份
+    pub fn error_slices(self: *Emitter) *llvm.Value {
+        if (self.api.get_named_global(self.m, "bs.error_slices")) |g| return g;
+        const rows = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len).!;
+        for (self.error_list, 0..) |n, i| {
+            var xs = [_]?*llvm.Value{ self.string_global(n), self.i64_const(n.len) };
+            rows[i] = self.const_struct(&xs);
+        }
+        const st = self.pair2(self.ptr_t(), self.usize_t());
+        const init = self.api.const_array2(st, rows.ptr, rows.len);
+        const g = self.api.add_global(self.m, self.api.type_of(init), "bs.error_slices");
+        self.api.set_initializer(g, init);
+        self.api.set_global_constant(g, 1);
+        self.api.set_linkage(g, .internal);
+        return g;
+    }
+
     // ------------------------------------------------------------ 全局变量
 
+    // 全局变量：别的模块的、C 里定义的只声明（同一个名字已经有了就用它）；这个模块的定义出来。
+    // 整个程序一起生成时（emit_all）先被别的模块用到的、到它自己的模块时再补上定义
     pub fn global(self: *Emitter, g: *hir.Global) *llvm.Value {
-        if (self.globals.get(g)) |gv| return gv;
-        const t = g.ty.?;
-        const al = #max(self.align_of(t), g.align); // @align(64)
-        var gv: *llvm.Value = undefined;
-        if (g.unit != self.unit or g.is_extern) { // 别的模块的、C 里定义的：只声明
-            gv = self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
-            self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
-        } else {
-            if (contains_union(t)) self.todo("含联合的全局变量");
-            const init = if (g.init) |x| self.constant(x, t) else self.api.const_null(self.mem_type(t));
-            gv = self.api.add_global(self.m, self.api.type_of(init), self.z(g.symbol));
-            self.api.set_initializer(gv, init);
-            self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
-            if (!g.is_export and !self.opts.all_external) self.api.set_linkage(gv, .internal);
-            if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
-            debug.global(self, g, gv);
+        const defines = g.unit == self.unit and !g.is_extern;
+        if (self.globals.get(g)) |gv| {
+            if (defines and self.api.get_initializer(gv) == null) self.define_global(g, gv);
+            return gv;
         }
-        self.api.set_alignment(gv, al);
+        const t = g.ty.?;
+        const gv = self.api.get_named_global(self.m, self.z(g.symbol)) orelse self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
+        self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
+        self.api.set_alignment(gv, #max(self.align_of(t), g.align)); // @align(64)
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
         self.globals.put(self.a, g, gv).!;
+        if (defines) self.define_global(g, gv);
         return gv;
+    }
+
+    // 这个模块定义的全局变量：初值（为空是全 0）、链接、段、调试信息。先放一个全 0 的：初值里取自己的地址（var x = &x）时不再进来
+    fn define_global(self: *Emitter, g: *hir.Global, gv: *llvm.Value) void {
+        const t = g.ty.?;
+        if (contains_union(t)) self.todo("含联合的全局变量");
+        self.api.set_initializer(gv, self.api.const_null(self.mem_type(t)));
+        if (g.init) |x| self.api.set_initializer(gv, self.constant(x, t));
+        if (!g.is_export and !self.opts.all_external) self.api.set_linkage(gv, .internal);
+        if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
+        debug.global(self, g, gv);
     }
 
     // ------------------------------------------------------------ 栈槽、读写
@@ -904,6 +948,11 @@ pub const Emitter = struct {
         const ft = f.ty.?.data.function;
         if (f.is_extern) { // C 的函数：照 C 的约定声明
             if (cabi.lower(self, f.ty.?, f.variadic)) |l| {
+                // 几个模块各声明了同一个 C 函数（std 里的 CloseHandle 这些）：放进同一个 LLVM 模块时用同一个声明，不然后来的被改名
+                if (self.api.get_named_function(self.m, self.z(f.symbol))) |cf| {
+                    self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l }).!;
+                    return self.fns.get_ptr(f).?;
+                }
                 const cf = self.api.add_function(self.m, self.z(f.symbol), l.fty);
                 self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
@@ -935,7 +984,7 @@ pub const Emitter = struct {
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
         const info = self.declare(f).*;
-        if (f.yields != null or f.promise != null) self.todo("协程（async fn）");
+        const is_coro = f.yields != null or f.promise != null;
         // 指令集标在每个定义上（同 clang 的 -march；target.bsl 的 cpu）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2
         self.str_attr(info.func, "target-cpu", "x86-64-v3");
         self.func = info.func;
@@ -945,13 +994,15 @@ pub const Emitter = struct {
         self.alloca_point = self.api.build_alloca(self.b, self.int_t(8), "alloca.point"); // 栈槽都插在它前面，最后删掉
         debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
+        if (is_coro) coro.begin(self, f); // coro.id / 分配帧 / coro.begin，句柄写进返回值（参数存进栈槽在这之后）
         // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for (f.params, 0..) |p, i| {
             const k = info.first[i];
             const slot: ?*llvm.Value = switch (self.cat(p.ty)) {
                 .scalar => self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }),
                 .pair => self.param_slot(p, .{ .a = self.api.get_param(info.func, k), .b = self.api.get_param(info.func, k + 1) }),
-                .aggregate => self.api.get_param(info.func, k),
+                // 协程：调用方给的地址只在这次调用里有效，拷进自己的栈槽（CoroSplit 挪进帧）
+                .aggregate => if (is_coro) self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }) else self.api.get_param(info.func, k),
                 .none => null,
             };
             if (slot) |s| {
@@ -962,11 +1013,19 @@ pub const Emitter = struct {
         self.loops.clear();
         self.defers.clear();
         self.scopes.clear();
+        if (is_coro) coro.suspend(self, false, null, null, false); // 调用不跑体：先挂起，第一次 next() / await / run 才开始
         stmts.block(self, f.body.?);
         if (!self.terminated()) {
             const ret = f.ty.?.data.function.ret;
-            if (self.cat(ret) == .none and ret.data != .noreturn) _ = self.api.build_ret_void(self.b) else _ = self.api.build_unreachable(self.b);
+            if (is_coro) {
+                coro.final(self); // 体走完：最后一次挂起（done 了）
+            } else if (self.cat(ret) == .none and ret.data != .noreturn) {
+                _ = self.api.build_ret_void(self.b);
+            } else {
+                _ = self.api.build_unreachable(self.b);
+            }
         }
+        self.coro = null;
         self.api.instruction_erase_from_parent(self.alloca_point.?);
         self.alloca_point = null;
         debug.end_function(self);
@@ -1022,6 +1081,8 @@ import std.core.testing;
 import std.core.io;
 import ..load;
 import ..sema.checker;
+import .target;
+import .toolchain;
 
 // 测试用：在 ctx 里建一个模块，里面是 fn answer() i32 { return 42; }
 fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
@@ -1129,10 +1190,60 @@ const Case = struct {
     }
 };
 
+// 测试的 JIT 跑整个程序要的：运行时（runtime/basalt_rt.c，用工具链的 clang 编成目标文件，按时间缓存在临时目录）、
+// 编译器内建库（___chkstk_ms、emutls 的 __emutls_get_address）和 mingw 的 libmingwex、libucrt（sincosf 这些静态的实现）按静态库挂上。
+// ORC 在 Windows 上用模拟的 TLS：运行时也按 -femulated-tls 编（不然它的 TLS 重定位 JIT 不认）
+fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !void {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var blk = io.blocking();
+    const tc = toolchain.find(al, toolchain.compiler_dir(al) orelse return error.not_found) orelse return error.not_found;
+    const rt_dir = tc.runtime;
+    const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
+    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
+    blk.make_dir(dir) catch {};
+    const obj = try fmt.alloc_print(al, $"{dir}/basalt_rt.o");
+    const src_t = (try blk.stat(src)).modified_ns;
+    const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
+    if (!fresh) {
+        const inc = try fmt.alloc_print(al, $"-I{rt_dir}");
+        var res = try process.run(blk, al, .{ .argv = &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-std=gnu23", "-O2", "-w", "-march=x86-64-v3", "-femulated-tls", inc, "-c", src, "-o", obj }, .stdout = .pipe, .stderr = .pipe });
+        defer res.deinit(al);
+        if (res.code != 0) {
+            io.println(res.stderr);
+            return error.not_found;
+        }
+    }
+    var buf: ?*llvm.MemoryBuffer = null;
+    var why: ?[*:0]u8 = null;
+    if (api.create_memory_buffer_with_contents_of_file((try c.dupe_z(al, obj)).ptr, &buf, &why) != 0) return error.not_found;
+    const jd = api.orc_lljit_get_main_jit_dylib(jit);
+    if (api.orc_lljit_add_object_file(jit, jd, buf) != null) return error.not_found;
+    // 静态库：问 clang 在哪（-print-libgcc-file-name 是编译器内建库，-print-file-name 按它的库目录找）
+    const libs = [_][]const []const u8{ &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-print-file-name=libmingwex.a" }, &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-print-file-name=libucrt.a" } };
+    for (libs) |argv| {
+        var res = try process.run(blk, al, .{ .argv, .stdout = .pipe, .stderr = .pipe });
+        defer res.deinit(al);
+        const path = res.stdout.trim();
+        var gen: ?*llvm.OrcDefinitionGenerator = null;
+        if (api.orc_create_static_library_search_generator_for_path(&gen, api.orc_lljit_get_obj_linking_layer(jit), (try c.dupe_z(al, path)).ptr)) |err| {
+            if (api.get_error_message(err)) |m| {
+                io.println($"{path}: {c.span(m)}");
+                api.dispose_error_message(m);
+            }
+            return error.not_found;
+        }
+        api.orc_jit_dylib_add_generator(jd, gen);
+    }
+}
+
 // 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
 const TestJit = struct {
     l: Llvm,
     jit: *llvm.OrcLljit,
+    tm: *llvm.TargetMachine, // 跑 O0 的管线（AlwaysInliner、协程的 pass）
     debug_info: bool = false, // 生成时带调试信息
     ir: ?[]u8 = null, // debug_info 时留一份交给 JIT 之前的 IR（测试里查元数据）
 
@@ -1146,11 +1257,18 @@ const TestJit = struct {
         api.initialize_x86_asm_printer();
         var jit: ?*llvm.OrcLljit = null;
         if (api.orc_create_lljit(&jit, null) != null) return error.not_found;
-        return .{ .l, .jit = jit.? };
+        // C 的库（ucrt 的 malloc、memcmp 这些）从进程里已经载入的库找
+        var gen: ?*llvm.OrcDefinitionGenerator = null;
+        if (api.orc_create_dynamic_library_search_generator_for_process(&gen, api.orc_lljit_get_global_prefix(jit), null, null) != null) return error.not_found;
+        api.orc_jit_dylib_add_generator(api.orc_lljit_get_main_jit_dylib(jit), gen);
+        try attach_runtime(a, api, jit.?);
+        const tm = target.machine(api, false) catch return error.not_found;
+        return .{ .l, .jit = jit.?, .tm };
     }
 
     fn deinit(self: *TestJit, a: mem.Allocator) void {
         if (self.ir) |x| mem.free(a, x);
+        self.l.api.dispose_target_machine(self.tm);
         _ = self.l.api.orc_dispose_lljit(self.jit);
         self.l.deinit();
     }
@@ -1182,7 +1300,7 @@ const TestJit = struct {
         defer api.dispose_target_data(td);
         var e = Emitter.init(api, a, w, m, td, .{ .checks = false, .all_external = true, .debug_info = self.debug_info });
         defer e.deinit();
-        e.emit_unit(0);
+        e.emit_all();
         for (e.unsupported.items) |u| io.println($"unsupported: {u}");
         var why: ?[*:0]u8 = null;
         const bad = api.verify_module(m, .return_status, &why) != 0;
@@ -1199,6 +1317,10 @@ const TestJit = struct {
             api.dispose_module(m);
             return error.not_found;
         }
+        target.optimize(api, m, self.tm, false, false) catch {
+            api.dispose_module(m);
+            return error.not_found;
+        };
         const symbol = if (cs.find(name)) |f| f.symbol else "";
         if (self.debug_info) {
             const ir = api.print_module_to_string(m).?;
@@ -1702,10 +1824,11 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
     const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
     try io.write_file(io.blocking(), c_path, abi_c);
     const triples = [_]AbiTriple{ .{ .target = .win64, .triple = "--target=x86_64-w64-windows-gnu" }, .{ .target = .sysv, .triple = "--target=x86_64-linux-gnu" } };
+    const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
     for (triples) |t| {
         // clang 的：编成 IR，取每个 declare
-        var res = try process.run(io.blocking(), a, .{ .argv = &.{ "clang", t.triple, "-march=x86-64-v3", "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
+        var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, t.triple, "-march=x86-64-v3", "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(a);
         if (res.code != 0) io.println(res.stderr);
         try #expect(res.code == 0);
@@ -1799,4 +1922,48 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名（同 C++）
     try #expect(ir.index_of("name: \"each_twice\"") != null); // 贴进来的 inline fn（带尾随块的）是内联的作用域
     try #expect(ir.index_of("inlinedAt:") != null);
+}
+
+test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer、任务和 await）" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "gen_sum",
+        \\import std.core.co;
+        \\
+        \\var cleanups: u64 = 0;
+        \\
+        \\async fn count(n: u32) co.Gen(u32) {
+        \\    for (0..n) |i| yield i as u32;
+        \\}
+        \\
+        \\async fn down(from: u32) co.Gen(u32) {
+        \\    defer cleanups += 1;
+        \\    var i = from;
+        \\    while (i > 0) : (i -= 1) yield i;
+        \\}
+        \\
+        \\async fn square(x: u64) co.Task(u64) {
+        \\    return x * x;
+        \\}
+        \\
+        \\async fn total(n: u32) co.Task(u64) {
+        \\    var t: u64 = 0;
+        \\    for (count(n)) |v| t += await square(v);
+        \\    return t;
+        \\}
+        \\
+        \\pub fn gen_sum(n: u32) u64 {
+        \\    var s: u64 = 0;
+        \\    for (count(n)) |v| s += v;
+        \\    var g = down(3);
+        \\    s += (g.next() orelse 0) * 100; // 拿一个就放掉：挂起着的跑 defer
+        \\    g.deinit();
+        \\    var t = total(n);
+        \\    return s + cleanups * 1000 + t.run() * 10000;
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(5) == 10 + 300 + 1000 + 30 * 10000); // 0+1+2+3+4；down 的第一个是 3；放掉跑了 defer；0+1+4+9+16
 }

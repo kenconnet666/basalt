@@ -1,6 +1,8 @@
 # GitHub 上的 CI（用户 2026-12-12 定：其他操作系统和 CPU 架构、要模拟的放这里验证，不挡本地两个平台的主线；本地的 CI 是 ci.ps1）。
-# 现在先搭基线：x86_64 Linux 一个任务，同本地的 `bash build.sh debug --test`。自举版的后端加了别的三元组以后，
-# 在这里加 arm64 的任务（GitHub 的 ubuntu-24.04-arm、windows-11-arm、macos-15，公开仓库不收钱）。C++ 版不加别的目标（用户同一天定）。
+# 一个平台一个 job：每个 job 一台 GitHub 的机器，几个平台并行跑（用户同一天要的）。现在是当前的两个平台：x86_64 Linux（同本地的
+# `bash build.sh debug --test`）、x86_64 Windows（同 `.\build.ps1 -Test`）。自举版的后端加了别的三元组以后在这里各加一个 job：
+# Linux arm64（ubuntu-24.04-arm）、Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）；公开仓库不收钱。
+# C++ 版不加别的目标（用户同一天定）。
 name: ci
 
 on:
@@ -14,6 +16,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 文档检查
+        run: python3 tools/check_docs.py
+
   linux-x64:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -36,3 +46,19 @@ jobs:
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
       - name: 构建、测试
         run: bash build.sh debug --test
+
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: 装构建要的工具
+        run: choco install ninja -y --no-progress
+      - name: 缓存下载好的工具链包（按 tools/toolchain.ps1 里的版本）
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\basalt\toolchain\downloads
+          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain.ps1') }}
+      - name: 构建、测试
+        shell: pwsh
+        run: .\build.ps1 -Test

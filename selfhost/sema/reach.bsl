@@ -17,14 +17,20 @@ const Walk = struct {
     globals: bool = false,
 };
 
+// 依赖包里的函数要用到了：体还没查的排进它模块的队列（查完以后 check_bodies 会走它）
+pub fn want(w: *World, g: *hir.Function) void {
+    if (!g.body_pending) return;
+    g.body_pending = false;
+    w.mods[g.unit].bodies.push(w.a, g).!;
+}
+
 // 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
 pub fn reach(w: *World, f: *hir.Function) void {
     var work: List(*hir.Function) = .{};
     defer work.deinit(w.a);
     const walk = Walk{ .w, .visit = |g| {
         if (g.body_pending) {
-            g.body_pending = false;
-            w.mods[g.unit].bodies.push(w.a, g).!; // 查完以后 check_bodies 会走它
+            want(w, g);
         } else if (g.body != null and !w.reached.contains(g)) {
             _ = w.reached.put(w.a, g).!;
             work.push(w.a, g).!;

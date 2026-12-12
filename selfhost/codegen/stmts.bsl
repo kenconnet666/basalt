@@ -12,6 +12,7 @@ import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
 import .debug;
+import .coro;
 
 pub fn block(e: *Emitter, blk: *hir.Block) void {
     const saved = debug.enter_block(e, blk, blk == e.cur.?.body.?);
@@ -124,7 +125,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
         .while_ => |w| while_stmt(e, w),
         .break_ => |x| jump(e, x.target, true, x.path, x.code),
         .continue_ => |w| jump(e, w, false, .ok, null),
-        .return_ => |r| return_stmt(e, r),
+        .return_ => |r| return_stmt(e, s, r),
         .defer_ => e.defers.push(e.a, s).!,
         .unreachable_ => {
             if (e.opts.checks) e.panic("reached unreachable code", s.span);
@@ -150,7 +151,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(s.span), e.i32_const(e.line(s.span)), e.string_global(e.cur.?.display) });
             e.zext_arg(call, 0);
         },
-        .yield_ => e.todo("yield（协程）"),
+        .yield_ => |y| coro.yield_value(e, s, y),
     }
 }
 
@@ -190,7 +191,7 @@ fn jump(e: *Emitter, target: *hir.While, is_break: bool, path: hir.ErrPath, code
     }
 }
 
-fn return_stmt(e: *Emitter, r: hir.Return) void {
+fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
     const f = e.cur.?;
     if (r.value) |x| {
         const tail = switch (x.data) {
@@ -203,27 +204,32 @@ fn return_stmt(e: *Emitter, r: hir.Return) void {
             return;
         }
     }
-    if (f.yields != null or f.promise != null) {
-        e.todo("协程的 return");
-        return;
-    }
-    // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）
+    // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）。任务的结果写进 promise 的第 0 个字段
+    const task = e.coro != null and e.coro.?.task != null;
+    const out = coro.result_slot(e);
     var v: Val = .{};
     if (r.value) |x| {
-        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, e.sret.?) else v = exprs.emit(e, x);
+        if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, out.?) else v = exprs.emit(e, x);
+        if (task and e.cat(x.ty) != .aggregate) e.store(out.?, x.ty, v);
     }
     // 返回错误联合：错误编号给 errdefer 用（不知道是不是错误的按它判）
     const rt = f.ty.?.data.function.ret;
+    const eu = if (task) f.output.? else rt;
     var code: ?*llvm.Value = null;
-    if (rt.data == .error_union and r.path != .ok) {
-        code = switch (e.cat(rt)) {
+    if (eu.data == .error_union and r.path != .ok) {
+        code = switch (e.cat(eu)) {
             .scalar => v.a,
             .pair => v.b,
-            else => e.load_part(e.api.build_struct_gep2(e.b, e.mem_type(rt), e.sret.?, 1, ""), .{ .mem = e.int_t(16), .val = e.int_t(16) }),
+            else => e.load_part(e.api.build_struct_gep2(e.b, e.mem_type(eu), out.?, 1, ""), .{ .mem = e.int_t(16), .val = e.int_t(16) }),
         };
     }
     run_defers(e, 0, r.path, code);
     if (e.terminated()) return;
+    if (e.coro != null) { // 协程的 return：最后一次挂起（任务转去跑等它的）
+        debug.at(e, s.span);
+        coro.final(e);
+        return;
+    }
     switch (e.cat(rt)) {
         .scalar => _ = e.api.build_ret(e.b, v.a),
         .pair => {
