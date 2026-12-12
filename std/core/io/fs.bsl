@@ -543,12 +543,19 @@ pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
 }
 
 // 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）
+// 临时文件的编号：几个线程 / 进程同时写同一个文件时各用各的临时文件（只差在换上去的先后）
+var tmp_serial: u64 = 0;
+
 pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) FsError!void {
-    const tmp = mem.alloc(a, u8, path.len + 8) catch return error.out_of_memory;
+    // 临时文件名：路径.bs-tmp-<时间和编号的十六进制>（同一个路径几个写的同时写也不撞）
+    const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
+    const suffix = ".bs-tmp-";
+    const tmp = mem.alloc(a, u8, path.len + suffix.len + 16) catch return error.out_of_memory;
     defer mem.free(a, tmp);
     mem.copy(tmp[0..path.len], path);
-    mem.copy(tmp[path.len..], ".bs-tmp\x00"[0..8]);
-    const tmp_path = tmp[0 .. path.len + 7];
+    mem.copy(tmp[path.len..], suffix);
+    for (0..16) |k| tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
+    const tmp_path = tmp[0..];
     try write_file(io, tmp_path, data);
     io.rename(tmp_path, path) catch |e| {
         io.delete(tmp_path) catch {};
