@@ -146,6 +146,12 @@ static _Thread_local void *bs_alt_stack;
 #endif
 
 void bs_thread_init(void) {
+#ifdef _WIN32
+    // 栈溢出时崩溃处理在出事的线程上起头（bs_crash_filter 要调几个系统函数、起报告的线程）：给它留出 64 KB，
+    // 不然剩的栈不够时处理本身又出一次访问违例，报不出“stack overflow”（GitHub 的 Windows 机器上偶发过）
+    ULONG guarantee = 64 * 1024;
+    SetThreadStackGuarantee(&guarantee);
+#endif
 #ifdef BS_ALT_STACK
     if (bs_alt_stack) return;
     bs_alt_stack = malloc(BS_ALT_STACK);
@@ -471,6 +477,7 @@ static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
 
 static void bs_install_crash_handler(void) {
     SetUnhandledExceptionFilter(bs_crash_filter);
+    bs_thread_init(); // 主线程也留出处理栈溢出要的栈（别的线程起来时 std 调它）
 }
 #else
 #include <signal.h>
