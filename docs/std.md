@@ -605,6 +605,8 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看 32 个字节，13 MB 都是字符串的数组 43 ms → 13 ms）。
+  `jsonc = true` 时认 `//` 和 `/* */` 注释、数组和对象最后多一个逗号（package.jsonc、VS Code 的设置这种；C++ 引擎的 `core/data/jsonc` 移植过来要的就是这一块——
+  按类型读、出错的路径和行列 `parse_diag` 本来就有；用例 `run/json_jsonc`）。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
     重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。按名字的时区第十三批做了：`time.zone(a, "America/New_York")` 给 `Zone`（`offset_at(t)`、`at(t)` 给带偏移的墙上时间、`resolve(墙上时间)` 把夏令时开始跳过的（`.skipped`，按跳过以前的偏移往后挪）、结束时重复的（`.ambiguous`，早的和晚的）报出来）；`time.posix_tz("EST5EDT,M3.2.0,M11.1.0")` 解析 POSIX 的 TZ 规则。数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移）：Linux 读 tzdata（`TZDIR` 或 `/usr/share/zoneinfo` 的 TZif 第 2 版起的 64 位那段，最后一次转换以后照尾部的 POSIX 规则）；Windows 没有 tzdata 文件、注册表里是 Windows 自己的名字，改成运行时载进系统带的 ICU（`icu.dll`，Windows 10 1903 起；`std.core.c.Library`），问出 1900～2200 年的转换，之后按最后一段。用例 `run/timezones`。

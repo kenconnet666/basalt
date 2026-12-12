@@ -17,7 +17,8 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 （同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) json.Error!T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) io.Error!void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
-出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。读字符串时普通的字节一次看 32 个（#Vector + #bitmask 找引号、反斜杠、
+出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
+（package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看 32 个（#Vector + #bitmask 找引号、反斜杠、
 控制字符）、整段拷（13 MB 都是字符串的数组 43 ms → 13 ms）。
 *//
 
@@ -65,6 +66,7 @@ pub const Options = struct {
     case: Case = .exact,   // 字段名和键：.camel 时 text_document ↔ "textDocument"
     enums: Enums = .names, // 枚举：.numbers 时写成值（读时数和名字都认）
     omit_null: bool = false, // 写：跳过是 null 的可选字段
+    jsonc: bool = false, // 读：认 // 和 /* */ 注释、数组和对象最后的逗号
 };
 
 pub const Case = enum { exact, camel };
@@ -256,10 +258,37 @@ pub const Parser = struct {
     }
 
     fn ws(self: *Parser) void {
-        while (self.i < self.s.len) : (self.i += 1) {
+        while (self.i < self.s.len) {
             const c = self.s[self.i];
-            if (c != ' ' and c != '\t' and c != '\n' and c != '\r') return;
+            if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+                self.i += 1;
+                continue;
+            }
+            // jsonc 的注释：// 到行尾、/* … */（没关上的吃到结尾，后面报 unexpected_end）
+            if (!self.opts.jsonc or c != '/' or self.i + 1 >= self.s.len) return;
+            const d = self.s[self.i + 1];
+            if (d == '/') {
+                while (self.i < self.s.len and self.s[self.i] != '\n') self.i += 1;
+            } else if (d == '*') {
+                const end = mem.index_of_slice(self.s[self.i + 2 ..], "*/") orelse {
+                    self.i = self.s.len;
+                    return;
+                };
+                self.i += 2 + end + 2;
+            } else {
+                return;
+            }
         }
+    }
+
+    // 数组、对象里一个元素读完：逗号后面接着读下一个（真）；jsonc 时逗号后面直接是 close 也行（尾逗号）；不然要是 close
+    fn next(self: *Parser, close: u8) Error!bool {
+        if (self.eat(',')) {
+            if (self.opts.jsonc and self.eat(close)) return false;
+            return true;
+        }
+        try self.expect(close);
+        return false;
     }
 
     // 下一个不是空白的字节（到头了是 0）
@@ -411,8 +440,7 @@ pub const Parser = struct {
                         try self.expect(':');
                     }
                     try self.skip();
-                    if (self.eat(',')) continue;
-                    try self.expect(close);
+                    if (try self.next(close)) continue;
                     break;
                 }
             }
@@ -436,8 +464,7 @@ fn any(p: *Parser) Error!Value {
             if (!p.eat(']')) {
                 while (true) {
                     try items.push(p.a, try any(p));
-                    if (p.eat(',')) continue;
-                    try p.expect(']');
+                    if (try p.next(']')) continue;
                     break;
                 }
             }
@@ -450,8 +477,7 @@ fn any(p: *Parser) Error!Value {
                 const key = try p.string();
                 try p.expect(':');
                 try members.push(p.a, .{ .key = key, .value = try any(p) });
-                if (p.eat(',')) continue;
-                try p.expect('}');
+                if (try p.next('}')) continue;
                 break;
             }
         }
@@ -512,8 +538,7 @@ fn value(T: type, p: *Parser) Error!T {
                 const at = p.push_index(list.items.len);
                 try list.push(p.a, try value(#elem(T), p));
                 p.pop(at);
-                if (p.eat(',')) continue;
-                try p.expect(']');
+                if (try p.next(']')) continue;
                 break;
             }
         }
@@ -529,6 +554,7 @@ fn value(T: type, p: *Parser) Error!T {
             x.* = try value(#elem(T), p);
             p.pop(at);
         }
+        if (p.opts.jsonc) _ = p.eat(',');
         try p.expect(']');
         p.depth -= 1;
         return out;
@@ -576,8 +602,7 @@ fn value(T: type, p: *Parser) Error!T {
                     if (!p.opts.ignore_unknown) return p.fail(error.unknown_field);
                     try p.skip();
                 }
-                if (p.eat(',')) continue;
-                try p.expect('}');
+                if (try p.next('}')) continue;
                 break;
             }
         }
@@ -633,8 +658,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
             } else {
                 try p.skip();
             }
-            if (p.eat(',')) continue;
-            try p.expect('}');
+            if (try p.next('}')) continue;
             break;
         }
     }
