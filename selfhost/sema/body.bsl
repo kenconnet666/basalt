@@ -243,7 +243,7 @@ fn check_test(c: *Checker, func: *hir.Function, t: *ast.TestDecl) void {
     const body_n = if (t.table) |tb| tb.data.for_loop.body else t.body.?;
     const body = new_block(&b, body_n.span);
     if (t.fuzz != null and func.params[0].name != "_") b.names.push(c.al(), .{ .name = func.params[0].name, .local = func.params[0] }).!;
-    if (t.table) |tb| _ = table_case(&b, func, tb, body);
+    if (t.table) |tb| func.test_cases = table_case(&b, func, tb, body);
     if (body_n.data == .block) {
         push_stmts(&b, body, body_n.data.block.stmts);
     } else if (stmt(&b, body_n)) |x| {

@@ -67,6 +67,7 @@ pub const Function = struct {
     body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
     ct_called: bool = false, // 编译期求值时调过（S031 只在编译期跑、运行时走不到的不报）
     test_decl: ?*ast.TestDecl = null, // test / bench / fuzz 块
+    test_cases: u32 = 0, // 表测试的组数（测试表里给运行器）
     users: List(*Function) = .{}, // 泛型实例：在哪些函数里要的（实例的体没移植完时它们也算没查完：#compile_error_at 这类报在调用处）
     type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）
     making: bool = false, // 类型函数的实例正在跑（又要自己的结果是错）

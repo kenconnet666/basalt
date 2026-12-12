@@ -116,6 +116,7 @@ pub const Options = struct {
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     target: cabi.Target = if (builtin.os == .windows) .win64 else .sysv, // C 的调用约定
     debug_info: bool = false, // 调试信息（debug.bsl）
+    benches: bool = false, // 测试构建里跑的是 bench 块（basalt bench）：入口调 bs_bench_main
 };
 
 pub const Emitter = struct {
@@ -209,8 +210,7 @@ pub const Emitter = struct {
     // 入口模块（0）：C 的 main（测试构建的入口表是下一步）、debug 档的调试表
     fn entry(self: *Emitter, unit: u32) void {
         if (unit != 0) return;
-        if (self.w.opts.tests) self.todo("测试构建的入口（bs_test_main 的测试表）");
-        if (self.w.main) |m| self.main_wrapper(m);
+        if (self.w.opts.tests) self.test_main() else if (self.w.main) |m| self.main_wrapper(m);
         if (self.opts.debug_info and self.opts.checks) self.debug_tables();
     }
 
@@ -376,11 +376,27 @@ pub const Emitter = struct {
         const st = t.data.struct_;
         const s = self.api.struct_create_named(self.ctx, self.z(st.named.name));
         self.named.put(self.a, t, s).!;
-        if (st.gpu != 0) self.todo("@layout 的 GPU 布局");
         var fields: List(?*llvm.Type) = .{};
         defer fields.deinit(self.a);
         var slots: List(u32) = .{};
         defer slots.deinit(self.a);
+        if (st.gpu != 0) { // @layout(.std430 / .std140 / .scalar)：在算好的偏移上放字段，前面补字节
+            const lay = types.gpu_layout(st, null);
+            if (lay.align > 1) fields.push(self.a, self.aligner(lay.align as u32)).!;
+            var at: u64 = 0;
+            for (st.fields.items, 0..) |f, i| {
+                const off = types.gpu_layout(st, i).offset;
+                if (off > at) fields.push(self.a, self.api.array_type2(self.int_t(8), off - at)).!;
+                slots.push(self.a, fields.items.len as u32).!;
+                const storage = self.gpu_storage(f.ty, st.gpu);
+                fields.push(self.a, storage).!;
+                at = off + self.alloc_size(storage);
+            }
+            if (lay.size > at) fields.push(self.a, self.api.array_type2(self.int_t(8), lay.size - at)).!;
+            self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items).!).!;
+            self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, 0);
+            return s;
+        }
         if (st.align > 1) fields.push(self.a, self.aligner(st.align)).!;
         for (st.fields.items) |f| {
             if (f.align > 1) fields.push(self.a, self.aligner(f.align)).!;
@@ -391,6 +407,18 @@ pub const Emitter = struct {
         if (fields.items.len != st.fields.items.len) self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items).!).!;
         self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, if (st.byte_packed) 1 else 0); // @layout(.packed)：按字节紧排
         return s;
+    }
+
+    // GPU 布局的结构体里字段的存放类型：三个分量的向量是 [3 x T]（<3 x T> 按 16 字节占地方）；按 <3 x T> 读写只碰 12 字节。
+    // 标量块布局（.scalar）里向量、矩阵只按分量对齐：都按分量的数组放（<4 x float> 的 16 字节对齐会让 LLVM 在前面补空）
+    fn gpu_storage(self: *Emitter, t: *Type, rule: u8) *llvm.Type {
+        if (t.data == .vector) {
+            const v = t.data.vector;
+            const et = self.mem_type(v.elem);
+            if (rule == 3) return self.api.array_type2(et, self.api.store_size_of_type(self.dl, self.mem_type(t)) / self.api.store_size_of_type(self.dl, et));
+            if (v.rows == 0 and v.len == 3) return self.api.array_type2(et, 3);
+        }
+        return self.mem_type(t);
     }
 
     fn pair0(self: *Emitter) *llvm.Type {
@@ -552,7 +580,19 @@ pub const Emitter = struct {
                 const n = self.api.count_struct_element_types(lt);
                 const elems = mem.alloc(self.names.allocator(), ?*llvm.Value, n).!;
                 for (elems) |*x| x.* = null;
-                for (fields, 0..) |x, i| elems[self.field_slot(t, i)] = self.constant(x, t.data.struct_.fields.items[i].ty);
+                for (fields, 0..) |x, i| {
+                    const slot = self.field_slot(t, i);
+                    var c1 = self.constant(x, t.data.struct_.fields.items[i].ty);
+                    const at = self.api.struct_get_type_at_index(lt, slot);
+                    // GPU 布局里按 [3 x T] 放的向量：常量也拆成数组
+                    if (self.api.get_type_kind(at) == .array and self.api.get_type_kind(self.api.type_of(c1)) == .vector) {
+                        const lanes_n = self.api.get_array_length2(at);
+                        const lanes = mem.alloc(self.names.allocator(), ?*llvm.Value, lanes_n).!;
+                        for (lanes, 0..) |*l, k| l.* = self.api.get_aggregate_element(c1, k as u32);
+                        c1 = self.api.const_array2(self.api.get_element_type(at).?, lanes.ptr, lanes_n);
+                    }
+                    elems[slot] = c1;
+                }
                 for (elems, 0..) |*x, j| {
                     if (x.* == null) x.* = self.api.const_null(self.api.struct_get_type_at_index(lt, j as u32)); // @align 的对齐元素
                 }
@@ -635,6 +675,51 @@ pub const Emitter = struct {
             self.zext_arg(code, 0);
             _ = api.build_ret(self.b, code);
         }
+        self.func = null;
+    }
+
+    // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、模糊测试块的函数、
+    // 语料文件夹、@slow / @serial 的位）交给 bs_test_main（std.core.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
+    // 或 bs_bench_main（运行时里）
+    fn test_main(self: *Emitter) void {
+        const api = self.api;
+        const p = self.ptr_t();
+        const i32_t = self.int_t(32);
+        var fields = [_]?*llvm.Type{ p, p, p, i32_t, p, i32_t, p, p, i32_t };
+        const row_t = api.struct_type_in_context(self.ctx, &fields, 9, 0);
+        var rows: List(?*llvm.Value) = .{};
+        defer rows.deinit(self.a);
+        const none = self.null_ptr();
+        for (self.w.functions.items) |f| {
+            const t = f.test_decl orelse continue;
+            if (t.is_bench != self.opts.benches) continue;
+            const func = self.declare(f).func;
+            const plain = t.table == null and t.fuzz == null;
+            var flags: u32 = 0;
+            for (t.attrs) |at| {
+                if (at.name == "slow") flags |= 1;
+                if (at.name == "serial") flags |= 2;
+            }
+            if (t.fuzz != null) self.todo("模糊测试块的语料（驱动填）");
+            const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
+            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.fuzz != null) func else none, none, self.i32_const(flags) };
+            rows.push(self.a, api.const_struct_in_context(self.ctx, &vals, 9, 0)).!;
+        }
+        const init = api.const_array2(row_t, rows.items.ptr, rows.items.len);
+        const table = api.add_global(self.m, api.type_of(init), "bs.tests");
+        api.set_initializer(table, init);
+        api.set_global_constant(table, 1);
+        api.set_linkage(table, .internal);
+        var ps = [_]?*llvm.Type{ i32_t, p };
+        const f = api.add_function(self.m, "main", api.function_type(i32_t, &ps, 2, 0));
+        self.common_attrs(f);
+        self.func = f;
+        self.at_end(self.new_block("entry"));
+        debug.no_location(self);
+        const init_rt = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, p }, false);
+        _ = self.call_rt(init_rt, &.{ api.get_param(f, 0), api.get_param(f, 1) });
+        const run = self.runtime(if (self.opts.benches) "bs_bench_main" else "bs_test_main", i32_t, &.{ p, i32_t, i32_t, p, p }, false);
+        _ = api.build_ret(self.b, self.call_rt(run, &.{ table, self.i32_const(rows.items.len as u32), api.get_param(f, 0), api.get_param(f, 1), self.error_names() }));
         self.func = null;
     }
 
@@ -831,7 +916,12 @@ pub const Emitter = struct {
     // 结构体 base 的第 i 个字段的地址；@layout(.packed) 的字段只按 1 字节对齐（记下），base 本身没对齐的也传下去
     pub fn field_addr(self: *Emitter, t: *Type, base: *llvm.Value, i: usize) *llvm.Value {
         const p = self.api.build_struct_gep2(self.b, self.struct_type(t), base, self.field_slot(t, i), "");
-        var low: ?u32 = if (t.data.struct_.byte_packed) 1 else null;
+        const st = t.data.struct_;
+        var low: ?u32 = if (st.byte_packed) 1 else null;
+        if (st.gpu != 0) { // GPU 布局：.scalar 里的 Vec4 只按 4 字节对齐，按 16 字节读写会用要求对齐的指令
+            const fa = types.gpu_slot(st.fields.items[i].ty, st.gpu).align as u32;
+            if (fa < self.align_of(st.fields.items[i].ty)) low = fa;
+        }
         if (self.low_align.get(base)) |bl| low = if (low) |x| #min(x, bl) else bl;
         if (low) |x| self.low_align.put(self.a, p, x).!;
         return p;
@@ -1346,7 +1436,7 @@ const Case = struct {
     tt: types.TypeTable,
     w: World,
 
-    fn open(a: mem.Allocator, name: []const u8, src: []const u8) !*Case {
+    fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) !*Case {
         const self = try mem.create(a, Case);
         errdefer mem.destroy(a, self);
         self.arena = mem.Arena.init(a);
@@ -1363,7 +1453,7 @@ const Case = struct {
         if (!self.p.load(path)) return error.not_found;
         self.tt = types.TypeTable.init(al);
         errdefer self.tt.deinit();
-        self.w = World{ .a = al, .prog = &self.p, .types = &self.tt };
+        self.w = World{ .a = al, .prog = &self.p, .types = &self.tt, .opts = .{ .tests } };
         self.w.setup();
         checker.check_world(&self.w);
         for (self.w.diags.items) |d| {
@@ -1452,6 +1542,7 @@ const TestJit = struct {
     tm: *llvm.TargetMachine, // 跑 O0 的管线（AlwaysInliner、协程的 pass）
     debug_info: bool = false, // 生成时带调试信息
     keep_ir: bool = false, // 留一份交给 JIT 之前的 IR（测试里查）
+    tests: bool = false, // 按测试构建查（有 test 块、生成测试表）
     ir: ?[]u8 = null,
 
     fn open(a: mem.Allocator) !TestJit {
@@ -1496,7 +1587,7 @@ const TestJit = struct {
     // 查出错、碰到还没移植的写法、IR 校验不过的，打出原因、返回错误
     fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) !u64 {
         const api = &self.l.api;
-        var cs = try Case.open(a, name, src);
+        var cs = try Case.open(a, name, src, self.tests);
         defer cs.deinit(a);
         const al = cs.arena.allocator();
         const w = &cs.w;
@@ -1532,7 +1623,7 @@ const TestJit = struct {
             api.dispose_module(m);
             return error.not_found;
         };
-        const symbol = if (cs.find(name)) |f| f.symbol else "";
+        const symbol = if (cs.find(name)) |f| f.symbol else ""; // 没有这个函数：只交给 JIT、不取地址
         if (self.keep_ir) {
             const ir = api.print_module_to_string(m).?;
             defer api.dispose_message(ir);
@@ -1541,6 +1632,7 @@ const TestJit = struct {
         }
         const tsm = api.orc_create_new_thread_safe_module(m, tsc);
         if (api.orc_lljit_add_llvmir_module(self.jit, api.orc_lljit_get_main_jit_dylib(self.jit), tsm) != null) return error.not_found;
+        if (symbol.len == 0) return 0;
         var addr: u64 = 0;
         if (api.orc_lljit_lookup(self.jit, &addr, (try c.dupe_z(al, symbol)).ptr) != null) return error.not_found;
         return addr;
@@ -2037,7 +2129,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
     var l = try Llvm.open(a);
     defer l.deinit();
     const api = &l.api;
-    var cs = try Case.open(a, "abi_cases", abi_bsl);
+    var cs = try Case.open(a, "abi_cases", abi_bsl, false);
     defer cs.deinit(a);
     const al = cs.arena.allocator();
     const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
@@ -2260,4 +2352,64 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     const ir = j.ir.?;
     try #expect(ir.index_of("misc.scale.impl") != null); // 分派存挑出来的版本的地方
     try #expect(ir.index_of("llvm.loop.unroll.count") != null);
+}
+
+@serial
+test "生成：测试构建的入口（测试表、bs_test_main）" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    j.tests = true;
+    _ = try j.compile(a, "tests_entry",
+        \\test "plain" {
+        \\    try #expect(1 + 1 == 2);
+        \\}
+        \\
+        \\@slow
+        \\test "table" for ([_]i32{ 1, 2, 3 }) |x| {
+        \\    try #expect(x > 0);
+        \\}
+        \\
+        \\@serial
+        \\test "strings" {
+        \\    try #expect("a" == "a");
+        \\}
+        \\
+    );
+    const ir = j.ir.?;
+    try #expect(ir.index_of("@bs.tests = internal constant [3 x { ptr, ptr, ptr, i32, ptr, i32, ptr, ptr, i32 }]") != null);
+    try #expect(ir.index_of("i32 3, ptr null, ptr null, i32 1 }") != null); // 表测试：3 组、@slow
+    try #expect(ir.index_of("call i32 @bs_test_main(ptr @bs.tests, i32 3") != null);
+    try #expect(ir.index_of("@bs_expect_str(") != null); // #expect 的两边：字符串
+}
+
+// GPU 布局（std430）：Vec3 只占 12 字节、后面的 f32 接上，Vec2 按 8 字节对齐；宿主这边（C++ 版编的）同样的结构体当对照
+@layout(.std430)
+const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
+
+@serial
+test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字段）" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (f32) f32, (try j.compile(a, "gpu",
+        \\@layout(.std430)
+        \\const U = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
+        \\
+        \\const init = U{ .a = .{ 1, 2, 3 }, .b = 4, .c = .{ 5, 6 } };
+        \\
+        \\pub fn gpu(k: f32) f32 {
+        \\    var u = init;
+        \\    u.b += k;
+        \\    u.a[0] = 10;
+        \\    const bytes = #size_of(U);
+        \\    return u.a[0] + u.a[2] + u.b + u.c[1] + (bytes as f32) * 100 + (#offset_of(U, "b") as f32) * 10000;
+        \\}
+        \\
+    )) as usize);
+    const want = 10 + 3 + 5 + 6 + (#size_of(HostGpu) as f32) * 100 + (#offset_of(HostGpu, "b") as f32) * 10000;
+    try #expect(f(1) == want);
 }
