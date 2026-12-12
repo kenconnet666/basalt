@@ -4,7 +4,7 @@
 // #output: sum 257
 // #output: geo 1.50 2.25 3 2.5 geo 5 42
 // #output: world 7 11 4 6 15
-// #output: fnptr 2.0 4.0 -1.0 -2.0
+// #output: fnptr 2.0 4.0 -1.0 -2.0 box 20.0
 // #output: fields 7 1 9 719 12 2 1.5
 // #output: cxx 7012 -1
 // #output: vectors 2.0 32.0 36 5.0
@@ -18,6 +18,12 @@ fn triple(x: i32) i32 {
 // 交给 C 的回调：结构体按值进出，*fn 拿到的是按 C 约定的转接函数
 fn double_it(v: geo.vec) geo.vec {
     return .{ .x = v.x * 2, .y = v.y * 2 };
+}
+
+// 大的结构体按值进来（SysV 压栈、Win64 传地址；basalt 之间传地址）：一定要经转接函数，后面的指针参数才在对的地方
+fn box_sum(b: geo.box, data: ?*anyopaque) f64 {
+    const k = (data.? as *f64).*;
+    return (b.a + b.b + b.c + b.d) * k;
 }
 
 const Vec2 = struct { x: f64, y: f64 };
@@ -58,7 +64,8 @@ pub fn main() void {
     const m = geo.map(double_it, .{ .x = 1, .y = 2 });
     const neg = geo.negator() orelse return; // C 给的函数指针：按 C 的约定调
     const n = neg(.{ .x = 1, .y = 2 });
-    io.println($"fnptr {m.x:.1} {m.y:.1} {n.x:.1} {n.y:.1}");
+    var k: f64 = 2;
+    io.println($"fnptr {m.x:.1} {m.y:.1} {n.x:.1} {n.y:.1} box {geo.box_call(box_sum, &k):.1}");
     // 布局不自然的（位域、packed、联合）：字段经 C 包装读写
     var fl: geo.flags = undefined;
     fl.set_kind(13); // 3 位：剩 5（C 的位域截断）

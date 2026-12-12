@@ -16,6 +16,8 @@ typedef union { int i; float f; } geo_num;
 int geo_flags_sum(const geo_flags *f);
 typedef int (*geo_cb)(int);
 typedef geo_vec (*geo_vmap)(geo_vec);
+typedef struct geo_box { double a, b, c, d; } geo_box; // 32 字节：SysV 按值压栈（byval）、Win64 传地址
+typedef double (*geo_boxfn)(geo_box, void *);
 
 extern int geo_counter;
 
@@ -29,5 +31,6 @@ int geo_sum(int n, ...);
 int geo_tight_size(struct geo_tight t);
 geo_vec geo_map(geo_vmap f, geo_vec v);
 geo_vmap geo_negator(void);
+double geo_box_call(geo_boxfn f, void *data);
 
 static inline int geo_twice(int x) { return x * 2; }

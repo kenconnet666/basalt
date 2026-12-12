@@ -1626,10 +1626,13 @@ private:
         if (f->is_extern) return declare(f).fn;
         auto pit = P.c_fn_plans.find(ft);
         if (pit == P.c_fn_plans.end() || !pit->second) return declare(f).fn; // 签名 C 里写不出来：照 basalt 之间的约定
-        // 两边的原型一样、又没有要扩展的小整数（C 的约定给 bool / 8、16 位的整数标 zeroext / signext）：不用转接，直接给函数本身
-        // （经 *fn 的 #tail 一路尾调用下去要这样，转接函数里的那次调用不是尾调用）
+        // 两边的原型一样、又没有要扩展的小整数（C 的约定给 bool / 8、16 位的整数标 zeroext / signext）、也没有按地址 / 按值压栈传的：
+        // 不用转接，直接给函数本身（经 *fn 的 #tail 一路尾调用下去要这样，转接函数里的那次调用不是尾调用）。
+        // 只比原型不够：SysV 按值压栈的结构体（byval）在 IR 里也是 ptr，和 basalt 传地址的原型一样，传法却不同
         llvm::Function *impl = declare(f).fn;
-        if (c_lower(*pit->second, ft, false).fty == impl->getFunctionType() && !small_ints(impl->getFunctionType())) return impl;
+        auto indirect = [](const hir::CArg &a) { return a.kind == hir::CArg::Kind::indirect || a.flatten; };
+        bool plain = !indirect(pit->second->ret) && llvm::none_of(pit->second->args, indirect);
+        if (plain && c_lower(*pit->second, ft, false).fty == impl->getFunctionType() && !small_ints(impl->getFunctionType())) return impl;
         llvm::Function *&t = cfn_thunks_[f];
         if (!t) t = c_thunk(f, *pit->second, f->symbol + ".cfn", llvm::GlobalValue::InternalLinkage);
         return t;

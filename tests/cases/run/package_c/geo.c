@@ -31,3 +31,4 @@ int geo_flags_sum(const geo_flags *f) { return (int)f->kind * 100 + (int)f->leve
 geo_vec geo_map(geo_vmap f, geo_vec v) { return f(v); }
 static geo_vec negate(geo_vec v) { return (geo_vec){-v.x, -v.y}; }
 geo_vmap geo_negator(void) { return negate; }
+double geo_box_call(geo_boxfn f, void *data) { return f((geo_box){1, 2, 3, 4}, data); }
