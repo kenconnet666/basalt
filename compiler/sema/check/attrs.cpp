@@ -372,19 +372,19 @@ void Checker::derive(NamedType *t, const Attr &a, Span decl_span) {
         StringRef what = el ? el->name : StringRef();
         if (what == "eq") {
             if (st->ops.count("operator==")) continue; // 手写了的用手写的
-            hir::Function *fn = synth_fn(st, "operator==", "eq", {{"a", st}, {"b", st}}, T.bool_t());
+            hir::Function *fn = synth_fn(st, "operator==", {{"a", st}, {"b", st}}, T.bool_t());
             hir::Expr *r = fields_eq(st, param_ref(fn, 0), param_ref(fn, 1), st->span, [&](size_t i) { field_bad("eq", i); });
             set_body(fn, nullptr, r);
             st->ops["operator=="].push_back(fn);
         } else if (what == "order") {
             if (st->ops.count("operator<")) continue;
-            hir::Function *fn = synth_fn(st, "operator<", "lt", {{"a", st}, {"b", st}}, T.bool_t());
+            hir::Function *fn = synth_fn(st, "operator<", {{"a", st}, {"b", st}}, T.bool_t());
             hir::Expr *r = fields_lt(st, param_ref(fn, 0), param_ref(fn, 1), st->span, [&](size_t i) { field_bad("order", i); });
             set_body(fn, nullptr, r);
             st->ops["operator<"].push_back(fn);
         } else if (what == "hash") {
             if (st->methods.count("hash")) continue;
-            hir::Function *fn = synth_fn(st, "hash", "hash", {{"self", st}}, T.int_t(64, false));
+            hir::Function *fn = synth_fn(st, "hash", {{"self", st}}, T.int_t(64, false));
             auto *pre = P.make<hir::Block>(st->span);
             hir::Expr *h = fields_hash(st, param_ref(fn, 0), st->span, pre, [&](size_t i) { field_bad("hash", i); });
             set_body(fn, pre, h);
@@ -420,7 +420,7 @@ void Checker::derive_deinit(StructType *st) {
     for (auto &[i, fd] : owned)
         if (!std::equal(fd->type->params.begin() + 1, fd->type->params.end(), first->params.begin() + 1, first->params.end()))
             D.error("S002", st->fields[i].span, "@derive(.deinit): the 'deinit' of field '" + st->fields[i].name + "' takes other arguments than the one of '" + st->fields[owned[0].first].name + "'");
-    hir::Function *fn = synth_fn(st, "deinit", "deinit", params, T.void_t());
+    hir::Function *fn = synth_fn(st, "deinit", params, T.void_t());
     auto *body = P.make<hir::Block>(st->span);
     hir::Expr *self = P.make<hir::Deref>(st, st->span, param_ref(fn, 0));
     for (auto &[i, fd] : owned) {
@@ -513,7 +513,7 @@ void Checker::forward_fn(StructType *st, size_t fi, const std::string &name, hir
     for (size_t k = 1; k < tt->params.size(); k++) names.push_back(k < target->params.size() ? target->params[k]->name : "arg" + std::to_string(k));
     std::vector<std::pair<const char *, Type *>> params{{"self", gself}};
     for (size_t k = 1; k < tt->params.size(); k++) params.push_back({names[k].c_str(), tt->params[k]});
-    hir::Function *fn = synth_fn(st, name, name, params, tt->ret);
+    hir::Function *fn = synth_fn(st, name, params, tt->ret);
     fn->inline_ = hir::Function::Inline::always;
     Span s = st->fields[fi].span;
     hir::Expr *self = param_ref(fn, 0);
@@ -534,12 +534,12 @@ void Checker::forward_fn(StructType *st, size_t fi, const std::string &name, hir
 }
 
 // 编译器生成的方法（@derive、@delegate）：没有语法树，体直接用 HIR 搭（不进查体的队列）
-hir::Function *Checker::synth_fn(NamedType *t, StringRef name, StringRef word, llvm::ArrayRef<std::pair<const char *, Type *>> params, Type *ret) {
+hir::Function *Checker::synth_fn(NamedType *t, StringRef name, llvm::ArrayRef<std::pair<const char *, Type *>> params, Type *ret) {
     auto *fn = P.make<hir::Function>();
     fn->owner = t;
     fn->span = t->span;
     fn->display = t->display + "." + name.str();
-    fn->symbol = t->name + "." + word.str();
+    fn->symbol = t->name + "." + name.str();
     fn->module = unit_;
     std::vector<Type *> ps;
     for (auto &[n, pt] : params) {
@@ -720,18 +720,21 @@ hir::Expr *Checker::flags_value(EnumType *et, llvm::ArrayRef<InitItem> items, Sp
 }
 
 // @layout(.packed)：按字节紧排（LLVM 的 packed 结构体）；字段只收标量、数组和别的紧排的结构体
-//（生成时字段的读写按 1 字节对齐；字段不能取地址，地址可能没对齐）
+//（生成时字段的读写按 1 字节对齐；字段不能取地址，地址可能没对齐）。
+// @layout(.std430) / @layout(.std140)：按 GPU 缓冲的规则排（gpu_layout；和着色器里的结构体一样，用户 2026-12-11 点名要修
+// “Vec3 加 f32 我们这边 32 字节、着色器那边 16 字节”）
 void Checker::layout_attr(NamedType *t, const Attr &a, Span at) {
     auto *el = a.args.size() == 1 ? dyn_cast<EnumLit>(a.args[0]) : nullptr;
-    if (!el || el->name != "packed") {
-        D.error("S025", a.span, "'@layout' takes .packed");
+    if (!el || (el->name != "packed" && el->name != "std430" && el->name != "std140")) {
+        D.error("S025", a.span, "'@layout' takes .packed (bytes without padding), .std430 or .std140 (laid out like a GPU buffer)");
         return;
     }
     auto *st = dyn_cast<StructType>(t);
     if (!st || st->decl->packed) {
-        D.error("S025", at, st ? "a 'packed struct(…)' is laid out by bits already; '@layout(.packed)' is for byte layout" : "'@layout' applies to structs");
+        D.error("S025", at, st ? "a 'packed struct(…)' is laid out by bits already; '@layout' doesn't apply to it" : "'@layout' applies to structs");
         return;
     }
+    if (el->name != "packed") return gpu_layout_attr(st, el->name == "std430" ? 1 : 2, at);
     bool ok = true;
     if (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })) {
         D.error("S025", at, "'@layout(.packed)' packs bytes without padding; '@align' doesn't apply to it or its fields");
@@ -743,6 +746,46 @@ void Checker::layout_attr(NamedType *t, const Attr &a, Span at) {
             ok = false;
         }
     st->byte_packed = ok;
+}
+
+// @layout(.std430 / .std140)：每个字段在我们这边内存里的样子要和 GPU 上的一样（不一样的报错、说改成什么），才能整块拷给 GPU
+void Checker::gpu_layout_attr(StructType *st, u8 rule, Span at) {
+    const char *name = rule == 1 ? "std430" : "std140";
+    if (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })) {
+        D.error("S025", at, std::string("'@layout(.") + name + ")' places every field by the GPU's rules; '@align' doesn't apply to it or its fields");
+        return;
+    }
+    bool ok = true;
+    // 不对的说明（空是对的）：t 在 GPU 上的样子要和我们这边一样
+    std::function<std::string(const Type *)> why = [&](const Type *t) -> std::string {
+        if (t->kind == TK::bool_) return "a GPU's bool is 4 bytes: use u32";
+        if (t->is_int() || t->is_float() || isa<EnumType>(t)) return "";
+        if (auto *v = dyn_cast<VectorType>(t)) {
+            if (!v->is_matrix()) return v->len <= 4 && v->elem->kind != TK::bool_ ? "" : "a GPU vector has 2 to 4 number lanes";
+            GpuSlot g = gpu_slot(t, rule);
+            if (g.size != type_size(t))
+                return "the GPU pads each column of " + type_name(t) + " (" + std::to_string(g.size) + " bytes there, " + std::to_string(type_size(t)) +
+                       " here): use 4 rows (#Matrix(4, …))";
+            return "";
+        }
+        if (auto *a = dyn_cast<ArrayType>(t)) {
+            std::string inner = why(a->elem);
+            if (!inner.empty()) return inner;
+            u64 stride = gpu_slot(t, rule).size / std::max<u64>(1, a->len);
+            if (stride != type_size(a->elem))
+                return "the GPU puts the elements of " + type_name(t) + " every " + std::to_string(stride) + " bytes (" + std::to_string(type_size(a->elem)) +
+                       " here)" + (rule == 2 ? ": std140 pads array elements to 16 bytes, use an array of #Vector(4, …)" : "");
+            return "";
+        }
+        if (auto *s = dyn_cast<StructType>(t)) return s->gpu == rule ? "" : "a struct inside needs '@layout(." + std::string(name) + ")' too";
+        return type_name(t) + " can't go into a GPU buffer (numbers, vectors, matrices, arrays and structs of them)";
+    };
+    for (const StructField &f : st->fields)
+        if (std::string w = why(f.type); !w.empty()) {
+            D.error("S002", f.span, "'" + f.name + "' in a '@layout(." + name + ")' struct: " + w);
+            ok = false;
+        }
+    if (ok) st->gpu = rule;
 }
 
 bool Checker::byte_packable(const Type *t) {

@@ -564,6 +564,10 @@ private:
         }
         case NK::unsupported: return true; // 跳过的写法自己处理过了结尾
         case NK::call: return llvm::cast<Call>(n)->trailing != nullptr; // window("t") { … }
+        case NK::builtin_call: { // #where (m) { … } else { … }
+            auto *b = llvm::cast<BuiltinCall>(n);
+            return b->name == "where" && !b->args.empty() && b->args.back()->kind == NK::block;
+        }
         case NK::try_expr: return ends_with_block(llvm::cast<Try>(n)->value); // try transaction(c) |tx| { … }
         default: return false;
         }
@@ -1447,6 +1451,13 @@ private:
                 return a_.make<BuiltinCall>(since(start), name, copy(one));
             }
             llvm::ArrayRef<Node *> a = cur() == Tok::l_paren ? args() : llvm::ArrayRef<Node *>();
+            if (name == "where" && cur() == Tok::l_brace && !newline_before()) {
+                // #where (m) { … } else { … }：向量掩码上的分支（syntax.md 第 6.2 节）：两个块接在实参后面
+                llvm::SmallVector<Node *, 3> all(a.begin(), a.end());
+                all.push_back(block({}));
+                if (accept(Tok::kw_else)) all.push_back(block({}));
+                return a_.make<BuiltinCall>(since(start), name, copy(all));
+            }
             return a_.make<BuiltinCall>(since(start), name, a);
         }
         case Tok::kw_struct: return container_type(ContainerKind::struct_);

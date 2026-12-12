@@ -110,7 +110,7 @@ bool Checker::is_operator_name(StringRef name) {
     return name.size() > 8 && name.starts_with("operator") && !llvm::isAlnum(name[8]) && name[8] != '_';
 }
 
-// operator 后面的写法 → 符号名里的词（同 C 那版的后缀）；不能重载的返回空
+// operator 后面的写法 → 它是哪种运算（复合赋值的以 _assign 结尾）；不能重载的返回空
 StringRef Checker::op_word(StringRef op, size_t nparams) {
     static const std::pair<StringRef, StringRef> table[] = {
         {"+", "add"},   {"-", "sub"},   {"*", "mul"},    {"/", "div"},    {"%", "rem"},    {"==", "eq"},    {"!=", "ne"},
@@ -141,7 +141,8 @@ void Checker::add_operator(NamedType *t, const FnDecl *f) {
         return;
     }
     hir::Function *fn = new_function(f, t);
-    fn->symbol = t->name + "." + word.str();
+    // 符号名就是写的名字（Vec3.operator+）：和同名的方法（Decimal.add 和 Decimal.operator+）分开，调试器里也认得出
+    fn->symbol = t->name + "." + f->name.str();
     resolve_signature(fn);
     if (!fn->type) return;
     if (compound) {

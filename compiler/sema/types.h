@@ -209,6 +209,7 @@ struct StructType : NamedType {
     IntType *backing = nullptr;  // packed struct(u8)：按位排，整个就是这个整数（syntax.md 第 5 节）
     std::vector<u16> bit_offset; // packed struct：每个字段从第几位起
     bool byte_packed = false;    // @layout(.packed)：按字节紧排、没有填充
+    u8 gpu = 0;                  // @layout(.std430) 1 / @layout(.std140) 2：按 GPU 缓冲的规则排（gpu_layout）
     u32 align = 0;               // 类型上的 @align(n)：整个至少按 n 对齐（大小跟着补齐）
     StructType() : NamedType(TK::struct_) {}
     bool is_tuple() const { return shape == Shape::tuple; }
@@ -366,6 +367,17 @@ bool is_string(const Type *t); // []const u8 或 []u8
 u64 type_size(const Type *t);
 u64 type_align(const Type *t);
 u64 field_offset(const StructType *s, size_t index); // #offset_of
+// GPU 缓冲的布局（@layout(.std430) / .std140，syntax.md 第 5 节，同 GLSL）：字段的偏移、整个的大小和对齐
+struct GpuLayout {
+    std::vector<u64> offsets;
+    u64 size = 0, align = 1;
+};
+GpuLayout gpu_layout(const StructType *s);
+// 一个类型在 GPU 缓冲里的大小和基准对齐（rule：1 std430、2 std140）
+struct GpuSlot {
+    u64 size = 0, align = 1;
+};
+GpuSlot gpu_slot(const Type *t, u8 rule);
 u64 field_align(const StructType *s, size_t index);  // 字段实际的对齐（类型的和 @align 取大的；@layout(.packed) 是 1）
 // 只在编译期有的（类型、反射的记录、里面放着它们的）：不能留到运行时
 bool comptime_only(const Type *t);

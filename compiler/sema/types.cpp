@@ -379,6 +379,7 @@ u64 type_size(const Type *t) {
     case TK::struct_: {
         auto *s = cast<StructType>(t);
         if (s->backing) return type_size(s->backing);
+        if (s->gpu) return gpu_layout(s).size;
         u64 off = 0;
         for (size_t i = 0; i < s->fields.size(); i++) off = round_up(off, field_align(s, i)) + type_size(s->fields[i].type);
         return round_up(off, type_align(t));
@@ -407,10 +408,53 @@ u64 type_size(const Type *t) {
 
 u64 field_align(const StructType *s, size_t index) {
     if (s->byte_packed) return 1;
+    if (s->gpu) return gpu_slot(s->fields[index].type, s->gpu).align;
     return std::max<u64>(type_align(s->fields[index].type), s->fields[index].align);
 }
 
+// GLSL 的 std430 / std140（OpenGL 4.6 规范第 7.6.2.2 节，Vulkan 照用）：标量按自己的大小对齐；两个分量的向量按 2 倍、三个和四个分量的按 4 倍；
+// 矩阵是一列一列的向量（列按列向量的规则对齐）；数组的步长是元素的大小按元素的对齐取整；结构体按成员里最大的对齐。
+// std140 另外把数组的步长、数组和结构体的对齐都取整到 16
+GpuSlot gpu_slot(const Type *t, u8 rule) {
+    using namespace llvm;
+    auto up16 = [&](u64 v) { return rule == 2 ? round_up(v, 16) : v; };
+    if (auto *v = dyn_cast<VectorType>(t)) {
+        u64 s = type_size(v->elem);
+        auto vec = [&](u64 n) { return GpuSlot{n * s, (n == 1 ? 1 : n == 2 ? 2 : 4) * s}; };
+        if (!v->is_matrix()) return vec(v->len);
+        GpuSlot col = vec(v->rows);
+        u64 stride = up16(round_up(col.size, col.align));
+        return {stride * v->cols(), up16(col.align)};
+    }
+    if (auto *a = dyn_cast<ArrayType>(t)) {
+        GpuSlot e = gpu_slot(a->elem, rule);
+        u64 stride = up16(round_up(e.size, e.align));
+        return {stride * a->len, up16(e.align)};
+    }
+    if (auto *s = dyn_cast<StructType>(t); s && s->gpu) {
+        GpuLayout l = gpu_layout(s);
+        return {l.size, l.align};
+    }
+    return {type_size(t), type_align(t)};
+}
+
+GpuLayout gpu_layout(const StructType *s) {
+    GpuLayout l;
+    u64 off = 0;
+    for (const StructField &f : s->fields) {
+        GpuSlot g = gpu_slot(f.type, s->gpu);
+        off = round_up(off, g.align);
+        l.offsets.push_back(off);
+        off += g.size;
+        l.align = std::max(l.align, g.align);
+    }
+    if (s->gpu == 2) l.align = round_up(l.align, 16);
+    l.size = round_up(off, l.align);
+    return l;
+}
+
 u64 field_offset(const StructType *s, size_t index) {
+    if (s->gpu) return gpu_layout(s).offsets[index];
     u64 off = 0;
     for (size_t i = 0; i < s->fields.size(); i++) {
         off = round_up(off, field_align(s, i));
@@ -457,6 +501,7 @@ u64 type_align(const Type *t) {
         auto *s = cast<StructType>(t);
         if (s->backing) return type_align(s->backing);
         if (s->byte_packed) return 1;
+        if (s->gpu) return gpu_layout(s).align;
         u64 al = std::max<u64>(1, s->align);
         for (size_t i = 0; i < s->fields.size(); i++) al = std::max(al, field_align(s, i));
         return al;

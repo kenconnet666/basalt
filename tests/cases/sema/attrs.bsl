@@ -110,3 +110,19 @@ fn loops(xs: []u32) void {
     @unroll(0) for (xs) |*x| x.* = 1; // #error(S025): '@unroll' takes nothing
     @cold for (xs) |*x| x.* = 2; // #error(S025): '@cold' doesn't apply to a loop
 }
+
+// GPU 布局：字段在我们这边的样子要和 GPU 上的一样
+@layout(.std430)
+const BadGpu = struct {
+    flag: bool, // #error(S002): a GPU's bool is 4 bytes
+    m3: #Matrix(3, 3, f32), // #error(S002): pads each column
+    p: *u32, // #error(S002): can't go into a GPU buffer
+};
+
+@layout(.std140)
+const BadUbo = struct {
+    xs: [4]f32, // #error(S002): std140 pads array elements to 16 bytes
+};
+
+@layout(.scalar) // #error(S025): takes .packed
+const Scalar = struct { x: f32 };

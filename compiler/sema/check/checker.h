@@ -629,6 +629,12 @@ private:
     hir::Expr *src_value(Span s);
     hir::Expr *unwrap_error(const UnwrapError *n);
     hir::Expr *concat(const Binary *n);
+    hir::Expr *where_mask(const BuiltinCall *b, Span s);
+    struct MaskFrame {
+        hir::Local *mask; // 这一层的掩码（和外层的与过）
+        VectorType *vt;
+    };
+    std::vector<MaskFrame> masks_; // 正在查的 #where 的块（里面的赋值按掩码逐个分量地写）
     hir::Expr *swizzle(hir::Expr *base, VectorType *vt, StringRef name, Span name_span, Span span);
     hir::Expr *call_default(hir::Function *fn, size_t index, Type *type, Span call);
 
@@ -709,7 +715,7 @@ private:
     void derive_deinit(StructType *st);
     void apply_delegates(StructType *st);
     void forward_fn(StructType *st, size_t fi, const std::string &name, hir::Function *target);
-    hir::Function *synth_fn(NamedType *t, StringRef name, StringRef word, llvm::ArrayRef<std::pair<const char *, Type *>> params, Type *ret);
+    hir::Function *synth_fn(NamedType *t, StringRef name, llvm::ArrayRef<std::pair<const char *, Type *>> params, Type *ret);
     hir::Expr *param_ref(hir::Function *fn, size_t i);
     void set_body(hir::Function *fn, hir::Block *pre, hir::Expr *value);
     static EnumType *flags_enum(Type *t);
@@ -726,6 +732,7 @@ private:
     hir::Expr *packed_value(StructType *st, const std::vector<hir::Expr *> &fields, Span s);
     hir::Expr *flags_value(EnumType *et, llvm::ArrayRef<InitItem> items, Span s);
     void layout_attr(NamedType *t, const Attr &a, Span at);
+    void gpu_layout_attr(StructType *st, u8 rule, Span at);
     static bool byte_packable(const Type *t);
     static bool unaligned_place(const hir::Expr *e);
 

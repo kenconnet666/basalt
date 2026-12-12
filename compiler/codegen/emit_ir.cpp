@@ -294,6 +294,21 @@ private:
         auto aligner = [&](u32 n) { return llvm::ArrayType::get(llvm::FixedVectorType::get(b_.getInt8Ty(), n), 0); };
         std::vector<llvm::Type *> fields;
         std::vector<unsigned> slots;
+        if (st->gpu) { // @layout(.std430 / .std140)：在算好的偏移上放字段，前面补字节；三个分量的向量按 [3 x T] 放（只占 12 字节，后面的字段能接上）
+            GpuLayout lay = gpu_layout(st);
+            if (lay.align > 1) fields.push_back(aligner((u32)lay.align));
+            u64 at = 0;
+            for (size_t i = 0; i < st->fields.size(); i++) {
+                if (lay.offsets[i] > at) fields.push_back(llvm::ArrayType::get(b_.getInt8Ty(), lay.offsets[i] - at));
+                slots.push_back((unsigned)fields.size());
+                fields.push_back(gpu_storage(st->fields[i].type));
+                at = lay.offsets[i] + dl_.getTypeAllocSize(fields.back());
+            }
+            if (lay.size > at) fields.push_back(llvm::ArrayType::get(b_.getInt8Ty(), lay.size - at));
+            slots_[st] = std::move(slots);
+            s->setBody(fields);
+            return s;
+        }
         if (st->align > 1) fields.push_back(aligner(st->align));
         for (const StructField &f : st->fields) {
             if (f.align > 1) fields.push_back(aligner(f.align));
@@ -304,6 +319,11 @@ private:
         if (fields.size() != st->fields.size()) slots_[st] = std::move(slots);
         s->setBody(fields, st->byte_packed); // @layout(.packed)：按字节紧排（对齐是 1）
         return s;
+    }
+    // GPU 布局的结构体里字段的存放类型：三个分量的向量是 [3 x T]（<3 x T> 按 16 字节占地方）；按 <3 x T> 读写只碰 12 字节
+    llvm::Type *gpu_storage(const Type *t) {
+        if (auto *v = dyn_cast<VectorType>(t); v && !v->is_matrix() && v->len == 3) return llvm::ArrayType::get(mem_type(v->elem), 3);
+        return mem_type(t);
     }
     // 第 i 个字段在 IR 的结构体里是第几个元素（有 @align 的前面多了对齐用的元素）
     unsigned field_slot(const StructType *st, size_t i) {
@@ -677,9 +697,18 @@ private:
             std::vector<llvm::Constant *> fields;
             llvm::StructType *lt = struct_type(st);
             std::vector<llvm::Constant *> elems(lt->getNumElements(), nullptr);
-            for (size_t i = 0; i < si->fields.size(); i++) elems[field_slot(st, i)] = constant(si->fields[i], st->fields[i].type);
+            for (size_t i = 0; i < si->fields.size(); i++) {
+                unsigned slot = field_slot(st, i);
+                llvm::Constant *c = constant(si->fields[i], st->fields[i].type);
+                if (auto *at = dyn_cast<llvm::ArrayType>(lt->getElementType(slot)); at && isa<llvm::FixedVectorType>(c->getType())) {
+                    std::vector<llvm::Constant *> lanes; // GPU 布局里按 [3 x T] 放的向量
+                    for (unsigned k = 0; k < at->getNumElements(); k++) lanes.push_back(c->getAggregateElement(k));
+                    c = llvm::ConstantArray::get(at, lanes);
+                }
+                elems[slot] = c;
+            }
             for (unsigned j = 0; j < elems.size(); j++)
-                if (!elems[j]) elems[j] = llvm::Constant::getNullValue(lt->getElementType(j)); // @align 的对齐元素
+                if (!elems[j]) elems[j] = llvm::Constant::getNullValue(lt->getElementType(j)); // @align 的对齐元素、GPU 布局补的字节
             return llvm::ConstantStruct::get(lt, elems);
         }
         case hir::EK::array_init: {

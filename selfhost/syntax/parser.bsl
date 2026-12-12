@@ -152,6 +152,7 @@ fn ends_with_block(n: *const Node) bool {
         .if_expr => |i| ends_with_block(i.otherwise orelse i.then),
         .unsupported => true, // 跳过的写法自己处理过了结尾
         .call => |c| c.trailing != null, // window("t") { … }
+        .builtin_call => |b| b.name == "where" and b.args.len > 0 and b.args[^1].data == .block, // #where (m) { … } else { … }
         .try_expr => |v| ends_with_block(v), // try transaction(c) |tx| { … }
         else => false,
     };
@@ -1594,6 +1595,14 @@ const Parser = struct {
                     return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = one } });
                 }
                 const bargs: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
+                if (name == "where" and self.cur() == .l_brace and !self.newline_before()) {
+                    // #where (m) { … } else { … }：向量掩码上的分支，两个块接在实参后面
+                    var all: List(*Node) = .{};
+                    all.append_slice(self.a, bargs).!;
+                    all.push(self.a, self.block("")).!;
+                    if (self.accept(.kw_else)) all.push(self.a, self.block("")).!;
+                    return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = all.to_owned_slice(self.a).! } });
+                }
                 return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = bargs } });
             },
             .kw_struct => return self.container_type(.struct_, false),

@@ -321,7 +321,7 @@ void Checker::derive_format(StructType *st, Span decl_span) {
         D.error("S004", decl_span, "@derive(.format) needs std.core.fmt: import std.core.io (or std.core.fmt)");
         return;
     }
-    hir::Function *fn = synth_fn(st, "format", "format", {{"self", st}, {"w", wi}, {"spec", spec}}, T.error_union(err, T.void_t()));
+    hir::Function *fn = synth_fn(st, "format", {{"self", st}, {"w", wi}, {"spec", spec}}, T.error_union(err, T.void_t()));
     st->methods["format"] = fn; // 先登记：字段里有自己类型的指针时也找得到
     WriteChain c;
     if (!resolve_writer(param_ref(fn, 1), st->span, c)) return;

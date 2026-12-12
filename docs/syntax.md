@@ -332,6 +332,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@align(64)` | 结构体、字段（写在类型后面：`b: u32 @align(64)`）、变量 | 变量是 `align 64`；字段、结构体同 C 的 `alignas`（前面补到对齐、整个按它对齐、大小补到它的倍数），IR 里在那个字段（或结构体的最前面）放一个零长的 `[0 x <64 x i8>]`——大小 0、对齐 64，LLVM 自己的布局就对上了（第六批，自己定的）；和 packed struct、`@layout(.packed)` 不混 |
 | `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
+| `@layout(.std430)` / `@layout(.std140)` | 结构体 | 按 GPU 缓冲的规则排（同 GLSL；用户 2026-12-11 点名要修“`Vec3` 加 `f32` 我们这边 32 字节、着色器那边 16 字节”）：标量按自己的大小对齐，两个分量的向量按 2 倍、三四个分量的按 4 倍，`Vec3` 只占 12 字节、后面的 `f32` 接上；矩阵按列向量排、数组的步长是元素按对齐取整，std140 另把数组和结构体的对齐取整到 16。我们这边的样子要和 GPU 上的一样才收（`bool` 写 `u32`、std140 的数组写 `#Vector(4, …)`、三行的矩阵写四行；套的结构体也要同样的 `@layout`），所以整块拷给 GPU 就对上。IR 里是带补齐字节的结构体，三个分量的向量按 `[3 x T]` 放。`.scalar`（`VK_EXT_scalar_block_layout`）没做：它的对齐比 LLVM 的自然对齐小，要另一套读写 |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
 | `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意） |
 | `@slow` | 测试块 | 默认不跑，`basalt test --slow` 才跑（长的、压测的、看时间的不进 CI，[build.md](build.md) 第 3 节）；不生成别的东西 |
@@ -524,14 +525,14 @@ ui_ButtonOpts opts = ui_ButtonOpts_compact;
 
 ## 6. 运算符重载
 
-在类型里写 `operator` 函数；等价的 C 是固定名字的调用：
+在类型里写 `operator` 函数；用到运算符就是调它，等价的 C 是一个普通的调用。符号名就是写的名字 `geo.Vec3.operator+`（自己定的，2026-12-11：
+以前照 C 那版用 `geo.Vec3.add` 这样的词，和同名的方法撞上——`Decimal` 既有 `add` 方法又有 `operator+`——LLVM 悄悄给后一个加 `.1`，调试器里认不出、热重载按名字找函数也不稳）。能重载的：
 
-| 运算符 | 函数名后缀 | 运算符 | 函数名后缀 |
-|---|---|---|---|
-| `+ - * / %` | `_add _sub _mul _div _rem` | 一元 `-` | `_neg` |
-| `== !=` | `_eq _ne` | `< <= > >=` | `_lt _le _gt _ge` |
-| `& \| ^` | `_band _bor _bxor` | `~` | `_bnot` |
-| `<< >>` | `_shl _shr` | `[]` | `_index` |
+| 运算符 | 运算符 |
+|---|---|
+| `+ - * / %`、一元 `-` | `== !=`、`< <= > >=` |
+| `& \| ^`、`~` | `<< >>`、`[]`、`[..]` |
+| 复合赋值 `+= -= *= /= %= &= \|= ^= <<= >>=` | |
 
 返回类型随便（用户 2026-12-08 定）：比较可以返回 `bool`，也可以返回表达式之类的别的类型（写 DSL 用，第 6.1 节）。
 
@@ -552,6 +553,7 @@ fn step(p: Vec3, v: Vec3, dt: f32) Vec3 {
 ```
 
 ```c
+/* C 的名字里不能有 +：这里写成 _add 这样的词；IR 里的符号是 geo.Vec3.operator+、geo.Vec3.operator*、geo.Vec3.operator== */
 geo_Vec3 geo_Vec3_add(geo_Vec3 a, geo_Vec3 b) { return (geo_Vec3){ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z }; }
 geo_Vec3 geo_Vec3_mul(geo_Vec3 a, float k) { return (geo_Vec3){ .x = a.x * k, .y = a.y * k, .z = a.z * k }; }
 bool geo_Vec3_eq(geo_Vec3 a, geo_Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
@@ -563,12 +565,12 @@ static geo_Vec3 geo_step(geo_Vec3 p, geo_Vec3 v, float dt) {
 }
 ```
 
-- 同一个运算符按右边的类型写几份时，名字带参数的类型：`operator*(a: Mat4, b: Vec4)` → 符号 `geo.Mat4.mul(geo.Mat4,geo.Vec4)`（只有一份的不带，就是 `geo.Mat4.mul`；全部参数都带是因为左边是标量的那份和两边都是自己的那份右边一样，2026-12-10 实现时自己定的）；按实参的类型选，先找一模一样的、再找不丢信息能转过去的（按声明的先后）；参数类型一样的写两次是 S003。`.{ … }`、`.名字` 这种要类型的右边，只有一份重载时按它的参数类型查。
-- 只写了返回 `bool` 的 `==` / `<` 时，别的比较由它们推出：`!=` 是 `!_eq`，`>` 是 `_lt` 两边换，`<=` / `>=` 同理；写了的就用写了的。返回别的类型的不推，用到哪个写哪个。
+- 同一个运算符按右边的类型写几份时，名字带参数的类型：`operator*(a: Mat4, b: Vec4)` → 符号 `geo.Mat4.operator*(geo.Mat4,geo.Vec4)`（只有一份的不带，就是 `geo.Mat4.operator*`；全部参数都带是因为左边是标量的那份和两边都是自己的那份右边一样，2026-12-10 实现时自己定的）；按实参的类型选，先找一模一样的、再找不丢信息能转过去的（按声明的先后）；参数类型一样的写两次是 S003。`.{ … }`、`.名字` 这种要类型的右边，只有一份重载时按它的参数类型查。
+- 只写了返回 `bool` 的 `==` / `<` 时，别的比较由它们推出：`!=` 是 `!(a == b)`，`>` 是 `<` 两边换，`<=` / `>=` 同理；写了的就用写了的。返回别的类型的不推，用到哪个写哪个。
   两边换的时候先按从左到右把两边存进临时变量（变量本身不用存），求值顺序照旧。
 - 运算符看左边的类型；`operator` 函数要写在结构体、联合、枚举里（写在外面是 S005）。第一个参数是指针（`self: *Grid`）时自动取地址，同方法。枚举本来就有 `==`，写了 `operator<` 就能比大小（没写的运算符照枚举自己的规矩）。不能重载的写法（`operator()`、`operator.`、`operator=`……）是 S005，参数个数不对是 S010。
-- `a[i]` → `geo_Grid_index(&a, i)`（自己定的）：`operator[]` 返回指针时解一层，`a[i]` 能赋值、取地址（`*geo_Grid_index(&g, 2) = 99;`）；返回值时是右值。
-- `a += b` → `a = geo_Vec3_add(a, b);`；左边不是变量、字段这样写两遍也没事的（`vs[i()]`），先取地址存进临时变量，只算一次。
+- `a[i]` → `geo.Grid.operator[](&a, i)`（自己定的）：`operator[]` 返回指针时解一层，`a[i]` 能赋值、取地址（`*geo.Grid.operator[](&g, 2) = 99;`）；返回值时是右值。
+- `a += b`（没写 `operator+=` 时）→ `a = geo.Vec3.operator+(a, b);`；左边不是变量、字段这样写两遍也没事的（`vs[i()]`），先取地址存进临时变量，只算一次。
 - `and` / `or` / `!` 不能重载（短路、只认 `bool`）；`if`、`while` 的条件必须是 `bool`。
   左边编译期就知道、已经定了结果时（`false and …`、`true or …`）右边不查也不生成（第五批，自己定的，同 Zig；和编译期就知道条件的 `if` 只查走得到的那支一样）：
   `#type_kind(T) == .slice and #elem(T) == u8` 在 `T` 不是切片时不查 `#elem`。
@@ -683,6 +685,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量） |
 | `#shuffle(v, .{ 3, 2, 1, 0 })`、`#shuffle(a, b, .{ 0, 4, 1, 5 })` | `shufflevector`：下标是编译期的常量，两个向量时 b 的分量接在 a 后面编号；结果的长度是下标的个数 |
 | `#select(mask, a, b)` | 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播 |
+| `#where (x < z) { y = -x; } else { y = x * 2; }` | 向量掩码上的分支（用户 2026-12-11 定，同 Fortran 的 `WHERE`）：两个块都跑，块里给向量的赋值只写掩码是 true（`else` 块里是 false）的分量——就是 `y = #select(m, 新的, y)`，复合赋值一样；套着的 `#where` 和外层的掩码与起来。块里只收给向量的赋值、局部常量和套着的 `#where`（每个分量都在跑，`return` / `break` 会把一部分分量甩下，S002）。等价的 C 是一串 `select` |
 | `#bitmask(m)` | bool 向量（比较的结果）→ `uN`，第 i 个分量是第 i 位（`bitcast <N x i1>`，x86 上选成 `vpmovmskb` 这类；同 Zig 把 `@Vector(N, bool)` `@bitCast` 成 `uN`；第十一批移植 rope 时加的） |
 | `#reduce_add` / `_mul` / `_min` / `_max` / `_and` / `_or` / `_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
 | 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播 |

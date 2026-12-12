@@ -638,6 +638,14 @@ hir::Stmt *Checker::tail_return(const BuiltinCall *b, Span span) {
 }
 
 hir::Stmt *Checker::stmt(const Node *n) {
+    if (!masks_.empty()) { // #where 的块里：只收给向量的赋值、局部常量和套着的 #where
+        auto *bc = dyn_cast<BuiltinCall>(n);
+        bool ok = isa<Assign>(n) || isa<VarDecl>(n) || (bc && bc->name == "where");
+        if (!ok) {
+            D.error("S002", n->span, "inside '#where' go assignments to vectors, local constants and another '#where' (every lane runs; control flow would leave some lanes behind)");
+            return nullptr;
+        }
+    }
     switch (n->kind) {
     case NK::var_decl: return local_var(cast<VarDecl>(n));
     case NK::defer_stmt: {
@@ -972,6 +980,29 @@ hir::Stmt *Checker::assign(const Assign *a) {
         } else if (!is_mutable(lhs)) {
             D.error("S009", a->lhs->span, "can't assign through a constant (declare it with 'var', or use a *T pointer)");
         }
+    }
+    if (!masks_.empty() && lhs->type->kind != TK::error) { // #where 的块里：v = x、v += x 都只写掩码里的分量（v = #select(m, 新的, v)）
+        auto *vt = dyn_cast<VectorType>(lhs->type);
+        if (!vt || vt->is_matrix() || vt->len != masks_.back().vt->len) {
+            D.error("S002", a->lhs->span, "inside '#where' an assignment goes to a vector of " + std::to_string(masks_.back().vt->len) + " lanes, found " + type_name(lhs->type));
+            return nullptr;
+        }
+        if (!pure(lhs)) {
+            D.error("S002", a->lhs->span, "inside '#where' assign to a variable or a field (the old value is read back for the lanes that stay)");
+            return nullptr;
+        }
+        hir::Expr *v = nullptr;
+        if (a->op == Tok::eq) {
+            v = expr(a->rhs, vt);
+        } else if (std::optional<hir::BinOp> op = compound_op(a->op)) {
+            v = vector_binary(*op, lhs, check(a->rhs, vt), a->span, a->span);
+        } else {
+            D.error("S002", a->span, "'" + std::string(tok_text(a->op)) + "' isn't a compound assignment");
+            return nullptr;
+        }
+        if (v->type->kind == TK::error) return nullptr;
+        hir::Expr *mask = P.make<hir::LocalRef>(a->span, masks_.back().mask);
+        return P.make<hir::AssignStmt>(a->span, lhs, P.make<hir::Intrinsic>(vt, a->span, hir::Intr::select, std::vector<hir::Expr *>{mask, v, lhs}));
     }
     if (a->op == Tok::eq) {
         hir::Expr *rhs = expr(a->rhs, lhs->type);

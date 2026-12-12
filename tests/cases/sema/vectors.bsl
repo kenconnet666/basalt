@@ -97,3 +97,17 @@ fn perf_errors(xs: []f32, p: *f32) void {
     #assume_aligned(1, 8); // #error(S002): takes a pointer or a slice
     #store(xs, #splat(#Vector(4, f32), 1.0), .{ .fast = true }); // #error(S010): '.{ .nontemporal = true }'
 }
+
+// #where 的块里只收给向量的赋值、局部常量和套着的 #where；掩码是 bool 向量
+fn where_errors(x: #Vector(4, f32), n: f32) f32 {
+    var y = x;
+    var k: f32 = 0;
+    #where (x > y) {
+        k = 1; // #error(S002): an assignment goes to a vector of 4 lanes
+        return k; // #error(S002): inside '#where' go assignments
+    }
+    #where (n > 0) { // #error(S002): the mask of '#where' is a bool vector
+        y = x;
+    }
+    return n;
+}

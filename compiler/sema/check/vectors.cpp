@@ -180,6 +180,44 @@ hir::Expr *Checker::swizzle(hir::Expr *base, VectorType *vt, StringRef name, Spa
     return P.make<hir::Intrinsic>(T.vector(vt->elem, (u32)n), span, hir::Intr::shuffle, std::move(xs));
 }
 
+// #where (m) { … } else { … }（syntax.md 第 6.2 节，用户 2026-12-11 定，同 Fortran 的 WHERE）：两个块都跑，块里给向量的赋值只写掩码
+// 是 true（else 块里是 false）的分量，就是 v = #select(m, 新的, v)；套着的 #where 和外层的掩码与起来。块里只收给向量的赋值、
+// 局部常量和套着的 #where（每个分量都在跑，控制流会把一部分分量甩下）
+hir::Expr *Checker::where_mask(const BuiltinCall *b, Span s) {
+    auto &args = b->args;
+    if (args.size() < 2 || args.size() > 3 || !isa<Block>(args[1]) || (args.size() == 3 && !isa<Block>(args[2]))) {
+        D.error("S002", s, "'#where' takes a mask and a block: '#where (x < 0) { y = -x; } else { y = x; }'");
+        return error_expr(s);
+    }
+    hir::Expr *m = check(args[0], nullptr);
+    if (m->type->kind == TK::error) return error_expr(s);
+    auto *mt = dyn_cast<VectorType>(m->type);
+    if (!mt || mt->is_matrix() || mt->elem->kind != TK::bool_) {
+        D.error("S002", args[0]->span, "the mask of '#where' is a bool vector (a comparison of vectors), found " + type_name(m->type));
+        return error_expr(s);
+    }
+    if (!masks_.empty() && masks_.back().vt->len != mt->len) {
+        D.error("S002", args[0]->span, "a '#where' inside another works on the same lanes (" + std::to_string(masks_.back().vt->len) + "), found " + type_name(mt));
+        return error_expr(s);
+    }
+    auto *pre = P.make<hir::Block>(s);
+    auto local = [&](hir::Expr *e, const char *name) {
+        hir::Local *l = hidden_local(name, mt, s, false);
+        pre->stmts.push_back(P.make<hir::VarStmt>(s, l, e));
+        return l;
+    };
+    auto ref = [&](hir::Local *l) { return (hir::Expr *)P.make<hir::LocalRef>(s, l); };
+    auto with_outer = [&](hir::Expr *e) { return masks_.empty() ? e : P.make<hir::Binary>(mt, s, hir::BinOp::band, e, ref(masks_.back().mask)); };
+    hir::Local *cond = local(m, "__where");
+    for (size_t k = 1; k < args.size(); k++) {
+        hir::Expr *mk = k == 1 ? ref(cond) : P.make<hir::Unary>(mt, s, hir::UnOp::not_, ref(cond));
+        masks_.push_back({local(with_outer(mk), k == 1 ? "__where_then" : "__where_else"), mt});
+        pre->stmts.push_back(block(cast<Block>(args[k])));
+        masks_.pop_back();
+    }
+    return P.make<hir::StmtExpr>(T.void_t(), s, pre, P.make<hir::Undef>(T.void_t(), s));
+}
+
 hir::Expr *Checker::vector_index(hir::Expr *base, const Index *n) {
     auto *vt = cast<VectorType>(base->type);
     size_t want = vt->is_matrix() ? 2 : 1;
@@ -417,6 +455,7 @@ hir::Expr *Checker::vector_builtin(const BuiltinCall *b) {
         xs.push_back(P.make<hir::ArrayInit>(T.array(T.int_t(32, false), n), mn->span, std::move(idx)));
         return make(T.vector(vt->elem, (u32)n), hir::Intr::shuffle, std::move(xs));
     }
+    if (name == "where") return where_mask(b, s);
     if (name == "select") { // #select(mask, a, b)：mask 为 true 的分量取 a 的，别的取 b 的（标量广播）
         if (!takes(3, 3)) return error_expr(s);
         hir::Expr *m = vec_arg(args[0], 0);
