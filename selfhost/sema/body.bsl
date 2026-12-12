@@ -1179,6 +1179,200 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     return if (c.ty == to) c else error_expr(b, n.span);
 }
 
+// ---------------------------------------------------------------- 泛型函数的调用和实例（syntax.md 第 12 节）
+
+// $T 这些推断变量（按第一次出现的先后）
+fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void {
+    const n = n0 orelse return;
+    switch (n.data) {
+        .infer_type => |name| {
+            if (!out.items.contains(name)) out.push(a, name).!;
+        },
+        .ptr_type => |p| infer_vars(p.elem, out, a),
+        .slice_type => |s| infer_vars(s.elem, out, a),
+        .array_type => |x| infer_vars(x.elem, out, a),
+        .optional_type => |e| infer_vars(e, out, a),
+        .error_union_type => |u| infer_vars(u.payload, out, a),
+        .call => |c| {
+            for (c.args) |x| infer_vars(x, out, a);
+        },
+        .fn_type => |ft| {
+            for (ft.params) |x| infer_vars(x, out, a);
+            infer_vars(ft.ret, out, a);
+        },
+        else => {},
+    }
+}
+
+// 推断：参数的类型模式（$T、*T、[]T、?T、[N]T）对上实参的类型，绑还没绑的推断变量；碰到还没移植的模式（List($T)、Fn(…) $R）给 false
+fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) bool {
+    const pat = pat0 orelse return true;
+    if (is_err(t) or t.is_untyped()) return true;
+    switch (pat.data) {
+        .infer_type, .ident => {
+            const name = if (pat.data == .infer_type) pat.data.infer_type else pat.data.ident;
+            if (vars.contains(name) and !env.contains(name)) env.put(b.al(), name, .{ .ty = t }).!;
+            return true;
+        },
+        .ptr_type => |p| {
+            if (t.data == .pointer) return infer(b, p.elem, t.data.pointer.elem, env, vars);
+            return t.data != .closure;
+        },
+        .slice_type => |s| {
+            return switch (t.data) {
+                .slice => |x| infer(b, s.elem, x.elem, env, vars),
+                .array => |x| infer(b, s.elem, x.elem, env, vars),
+                .pointer => |x| if (x.elem.data == .array) infer(b, s.elem, x.elem.data.array.elem, env, vars) else true,
+                else => true,
+            };
+        },
+        .array_type => |x| return if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars) else true,
+        .optional_type => |e| return infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
+        .call, .fn_type => return false, // 按构造器的实例、Fn 的签名推：那一步
+        else => return true,
+    }
+}
+
+// 泛型函数的调用：实参在这里查，推断和实例在模板所在的模块里；owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
+fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, call_args: []*ast.Node, self_arg: ?*hir.Expr) *hir.Expr {
+    if (f.is_inline or f.where.len != 0 or is_type_kw(f.ret)) return todo(b, n.span); // 贴进来的、带 where 的、类型函数：那一步
+    const w = b.x.c.w;
+    const first: usize = if (self_arg != null) 1 else 0;
+    if (call_args.len + first > f.params.len) {
+        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {call_args.len}");
+        return error_expr(b, n.span);
+    }
+    const m = &w.mods[unit];
+    const tpl = Ctx{ .c = m, .owner, .env = if (owner) |o| o.named().?.env else null };
+    const checked = mem.alloc(b.al(), ?*hir.Expr, f.params.len).!;
+    const fixed = mem.alloc(b.al(), ?hir.Value, f.params.len).!;
+    for (checked) |*c| c.* = null;
+    for (fixed) |*x| x.* = null;
+    if (self_arg) |s| checked[0] = s;
+    for (call_args, 0..) |a, k| {
+        const i = k + first;
+        const p = f.params[i];
+        if (a.data == .lambda) return todo(b, n.span); // lambda 实参：那一步
+        if (is_type_kw(p.ty)) {
+            fixed[i] = .{ .ty = resolve_type(b.x, a) };
+            continue;
+        }
+        // 参数的类型不靠推断：照它查实参（.{ … }、.red、null 要它落地）；类型里用到别的编译期参数解析不了时不给（报的错退回去）
+        var want: ?*Type = null;
+        if (!has_infer(p.ty)) {
+            const mark = w.mark();
+            const t = resolve_type(tpl, p.ty);
+            if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
+        }
+        if (p.is_comptime) {
+            const e = check(b, a, want);
+            fixed[i] = switch (e.data) {
+                .int => |v| .{ .int = .{ .v = v as i128, .ty = e.ty } },
+                .bool_ => |v| .{ .bool_ = v },
+                .str => |v| .{ .str = v },
+                else => return todo(b, n.span), // 结构体这些编译期的值：那一步
+            };
+            continue;
+        }
+        if (want) |t| {
+            checked[i] = check(b, a, t);
+        } else if ((a.data != .anon_init or p.ty.?.data == .infer_type) and a.data != .enum_lit and a.data != .null_lit) {
+            checked[i] = check(b, a, null);
+        }
+    }
+    const inst = fn_instance(b, m, f, owner, fixed, checked, n.span) orelse return error_expr(b, n.span);
+    const sig = inst.ty orelse return error_expr(b, n.span);
+    var args: List(*hir.Expr) = .{};
+    var rt: usize = 0; // 实例里第几个运行时参数（编译期的不传）
+    for (f.params, 0..) |p, i| {
+        if (p.is_comptime or is_type_kw(p.ty)) continue;
+        const pt = sig.data.function.params[rt];
+        if (checked[i]) |c| {
+            args.push(b.al(), coerce(b, c, pt)).!;
+        } else if (i >= first and i - first < call_args.len) {
+            args.push(b.al(), expr(b, call_args[i - first], pt)).!;
+        } else if (rt < inst.defaults.len and inst.defaults[rt] != null) {
+            args.push(b.al(), inst.defaults[rt].?).!;
+        } else if (p.value != null) {
+            return todo(b, n.span);
+        } else {
+            rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
+            return error_expr(b, n.span);
+        }
+        rt += 1;
+    }
+    return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } });
+}
+
+// 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
+fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr, at: ast.Span) ?*hir.Function {
+    const a = b.al();
+    const env = mem.create(a, hir.Env).!;
+    env.* = .{};
+    if (owner) |o| {
+        if (o.named().?.env) |te| {
+            var it = te.iter();
+            while (it.next()) |e| env.put(a, e.key, e.value).!;
+        }
+    }
+    var vars: List([]const u8) = .{};
+    defer vars.deinit(a);
+    for (f.params) |p| infer_vars(p.ty, &vars, a);
+    const tpl = Ctx{ .c = m, .owner, .env };
+    for (f.params, 0..) |p, i| {
+        const v = fixed[i] orelse continue;
+        var x = v;
+        if (x == .int) x = .{ .int = .{ .v = x.int.v, .ty = resolve_type(tpl, p.ty) } }; // 落到参数的类型上
+        env.put(a, p.name, x).!;
+    }
+    for (f.params, 0..) |p, i| { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
+        const c = checked[i] orelse continue;
+        if (!infer(b, p.ty, c.ty, env, vars.items)) {
+            b.todo = true;
+            return null;
+        }
+    }
+    var key_args: List(hir.Value) = .{};
+    defer key_args.deinit(a);
+    for (vars.items) |v| {
+        const bound_v = env.get(v) orelse {
+            var who: []const u8 = v;
+            for (f.params) |p| {
+                var mine: List([]const u8) = .{};
+                defer mine.deinit(a);
+                infer_vars(p.ty, &mine, a);
+                if (mine.items.contains(v)) {
+                    who = p.name;
+                    break;
+                }
+            }
+            rep(b, "S026", at, $"can't infer the type of '{who}': give the literal a type, e.g. '3 as i32'");
+            return null;
+        };
+        key_args.push(a, bound_v).!;
+    }
+    for (f.params) |p| {
+        if (p.is_comptime or is_type_kw(p.ty)) key_args.push(a, env.get(p.name) orelse return null).!;
+    }
+    for (key_args.items) |k| {
+        if (k == .ty and types.has_error(k.ty)) return null; // 实参里带着报过错的类型：不造实例（错报过了）
+    }
+    const shown = args_text(a, key_args.items, false);
+    const key_text = args_text(a, key_args.items, true);
+    const fp: u64 = #int_from_ptr(f);
+    const op: u64 = if (owner) |o| #int_from_ptr(o) else 0;
+    const key = fmt.alloc_print(a, $"{fp}/{op}{key_text}").!;
+    if (m.fn_instances.get(key)) |fn_| return fn_;
+    const func = new_function(Ctx{ .c = m, .owner, .env }, f, owner, true);
+    if (key_args.items.len != 0) {
+        func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}").!;
+        func.display = fmt.alloc_print(a, $"{func.display}{shown}").!;
+    }
+    m.fn_instances.put(a, key, func).!;
+    resolve_signature(m.w, func);
+    return func;
+}
+
 // ---------------------------------------------------------------- 调用、字段、下标
 
 fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
@@ -1190,7 +1384,7 @@ fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             if (s.kind == .global) resolve(b.x.c, s);
             if (s.kind != .fn_) return todo(b, n.span);
             resolve(b.x.c, s);
-            if (s.generic) return todo(b, n.span);
+            if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c.args, null);
             const func = s.func orelse return error_expr(b, n.span);
             return call_fn(b, n, func, null, c.args, 0);
         },
@@ -1198,13 +1392,13 @@ fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             if (module_named(b.x, f.base)) |m| { // geo.area(…)
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return error_expr(b, n.span);
                 if (s.kind != .fn_) return todo(b, n.span);
-                if (s.generic) return todo(b, n.span);
+                if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c.args, null);
                 const func = s.func orelse return error_expr(b, n.span);
                 return call_fn(b, n, func, null, c.args, 0);
             }
             if (as_type_name(b.x, f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传
                 if (t.named() == null) return todo(b, n.span);
-                if (t.named().?.generic_fns.contains(f.name)) return todo(b, n.span);
+                if (t.named().?.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, t.named().?.unit, t, c.args, null);
                 const func = method_of(b.x.c.w, t, f.name) orelse return todo(b, n.span);
                 return call_fn(b, n, func, null, c.args, 0);
             }
@@ -1213,7 +1407,16 @@ fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             var t = base.ty;
             if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
             const nd = t.named() orelse return todo(b, n.span); // 内建类型上的方法（s.trim()）、接口、Fn 的字段
-            if (nd.generic_fns.contains(f.name)) return todo(b, n.span);
+            if (nd.generic_fns.get(f.name)) |gf| { // 泛型的方法：x 是 self（自动取地址同普通方法）
+                const no_self = gf.params.len == 0 or gf.params[0].is_comptime or is_type_kw(gf.params[0].ty) or has_infer(gf.params[0].ty);
+                if (no_self) {
+                    rep(b, "S012", c.callee.span, $"'{nd.display}.{f.name}' has no self parameter; call it as '{nd.display}.{f.name}(…)'");
+                    return error_expr(b, n.span);
+                }
+                const self_t = resolve_type(Ctx.in_type(b.x.c.w, t), gf.params[0].ty);
+                const self_arg = self_value(b, base, self_t, t, f.name_span) orelse return error_expr(b, n.span);
+                return generic_call(b, n, gf, nd.unit, t, c.args, self_arg);
+            }
             const func = method_of(b.x.c.w, t, f.name) orelse return todo(b, n.span);
             const sig = func.ty orelse return error_expr(b, n.span);
             if (sig.data.function.params.len == 0) return todo(b, n.span);
@@ -1705,12 +1908,12 @@ pub fn param_default(x: Ctx, t: *Type, val: *ast.Node) ?*hir.Expr {
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
 fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
-    const infer = expected == null or is_err(expected.?);
-    const res = hidden_local(b, "__switch", if (infer) tt.error_t else expected.?, n.span);
+    const untyped = expected == null or is_err(expected.?);
+    const res = hidden_local(b, "__switch", if (untyped) tt.error_t else expected.?, n.span);
     res.is_mut = true;
     const blk = new_block(b, n.span);
     blk.stmts.push(b.al(), var_stmt(b, n.span, res, null)).!;
-    if (switch_lower(b, n, sw, res, infer)) |s| blk.stmts.push(b.al(), s).!;
+    if (switch_lower(b, n, sw, res, untyped)) |s| blk.stmts.push(b.al(), s).!;
     return stmt_expr(b, res.ty, n.span, blk, local_ref(b, res, n.span));
 }
 
@@ -1758,7 +1961,7 @@ fn less_range(x: *const SeenRange, y: *const SeenRange) bool {
 }
 
 // switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；infer 时 result 的类型由第一个给值的分支定）
-fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, infer: bool) ?*hir.Stmt {
+fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, untyped: bool) ?*hir.Stmt {
     const tt = b.tt();
     if (sw.label.len != 0) {
         b.todo = true; // 带标签的 switch：那一步
@@ -1808,7 +2011,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, inf
     var seen_names: List([]const u8) = .{};
     defer seen_names.deinit(b.al());
     var has_else = false;
-    var typed = !infer;
+    var typed = !untyped;
     for (sw.prongs) |*pr| {
         var values: List(i512) = .{};
         var errors: List([]const u8) = .{};

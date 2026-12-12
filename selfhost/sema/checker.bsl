@@ -145,6 +145,7 @@ pub const Checker = struct {
     bodies: List(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
     next_body: usize = 0,
     instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
+    fn_instances: HashMap([]const u8, *hir.Function) = .{}, // 这个模块的泛型函数造过的实例：键是声明、所属的类型和绑定
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
     exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）
 
@@ -239,6 +240,18 @@ pub const World = struct {
             kept.push(self.a, x).!;
         }
         self.diags = kept;
+    }
+
+    // 试着做一件事前记下诊断的位置，不行时退回去（同 C++ 的 D.count() / D.truncate()）
+    pub const Mark = struct { diags: usize, errors: u32 };
+
+    pub fn mark(self: *const World) Mark {
+        return .{ .diags = self.diags.items.len, .errors = self.errors };
+    }
+
+    pub fn rewind(self: *World, m: Mark) void {
+        self.diags.items = self.diags.items[0..m.diags];
+        self.errors = m.errors;
     }
 
     // 这条警告在不在哪个 @allow 管的范围里

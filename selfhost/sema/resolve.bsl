@@ -923,7 +923,7 @@ fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span
 }
 
 // 实例的名字：key 时用 type_key（不会撞），显示用 basalt 的写法（太长的截短）
-fn args_text(a: mem.Allocator, args: []const hir.Value, key: bool) []const u8 {
+pub fn args_text(a: mem.Allocator, args: []const hir.Value, key: bool) []const u8 {
     var out: List(u8) = .{};
     out.push(a, '(').!;
     for (args, 0..) |b, i| {
@@ -1609,7 +1609,7 @@ fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
     return prefixed(c, name);
 }
 
-fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Function {
+pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Function {
     const c = x.c;
     const func = mem.create(c.al(), hir.Function).!;
     func.* = .{
@@ -1632,7 +1632,7 @@ fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Functi
 }
 
 // 函数的签名：参数（编译期的参数在实例的绑定里、不传）、返回类型；在函数所在的模块里、带着它的绑定
-fn resolve_signature(w: *World, func: *hir.Function) void {
+pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
     const x = Ctx{ .c = &w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t };
     var params: List(*Type) = .{};
@@ -1696,8 +1696,8 @@ fn resolve_signature(w: *World, func: *hir.Function) void {
         }
     } else if (f.body == null) {
         report(x, "P001", f.name_span, $"the function '{f.name}' needs a body");
-    } else if (!w.opts.decls_only and func.env == null and func.self_t == null and !x.c.src().lazy) {
-        x.c.bodies.push(x.al(), func).!; // 依赖包里的（按需）、泛型实例的方法是后一步
+    } else if (!w.opts.decls_only and func.self_t == null and (func.env != null or !x.c.src().lazy)) {
+        x.c.bodies.push(x.al(), func).!; // 依赖包里的按需查（用到的是后一步）；泛型的实例照查
     }
     // @target 的多个版本是属性那一步
 }
