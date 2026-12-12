@@ -6,6 +6,7 @@
 
 #include "codegen/codegen.h"
 #include "daemon/daemon.h"
+#include "syntax/token.h"
 #include "test.h"
 
 #include <llvm/Support/ConvertUTF.h>
@@ -341,6 +342,17 @@ char *bs_format(const char *text) {
     return out ? dup(*out) : nullptr;
 }
 
+char *bs_lex(const char *text, size_t len) {
+    Sources src;
+    const SourceFile &f = src.add("<text>", std::string(text ? text : "", text ? len : 0));
+    Diags diags(src);
+    std::string out;
+    llvm::raw_string_ostream os(out);
+    for (const Token &t : lex(f, diags)) os << tok_id(t.kind) << ' ' << t.begin << ' ' << t.end << (t.newline_before ? " nl\n" : "\n");
+    for (const Diag &d : diags.all()) os << "! " << d.code << ' ' << d.span.begin << ' ' << d.span.end << ' ' << d.message << '\n';
+    return dup(out);
+}
+
 void bs_free(char *p) { std::free(p); }
 
 } // extern "C"
@@ -430,7 +442,9 @@ TEST("C 接口：会话、没存盘的文件、分析、诊断、悬停、跳转
     char *f = bs_format("pub fn  main()  void {}\n");
     CHECK(f && StringRef(f) == "pub fn main() void {}\n");
     CHECK(bs_format("pub fn (") == nullptr);
-    for (char *p : {d, h, def, sym, none, c, f}) bs_free(p);
+    char *lx = bs_lex("a..=b\n'", 7); // 记号带字节位置和换行；诊断在后面
+    CHECK(StringRef(lx) == "identifier 0 1\ndot2_eq 1 4\nidentifier 4 5\ninvalid 6 7 nl\neof 7 7 nl\n! L004 6 7 unterminated character literal\n");
+    for (char *p : {d, h, def, sym, none, c, f, lx}) bs_free(p);
     bs_analysis_free(a);
     bs_session_set_file(s, file.c_str(), nullptr); // 去掉：再分析用磁盘上的
     bs_analysis *b = bs_analyze(s, file.c_str());

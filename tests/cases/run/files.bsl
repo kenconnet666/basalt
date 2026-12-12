@@ -8,7 +8,10 @@
 // #output: dir 3 a.txt b.txt 文件.txt
 // #output: errors not_found already_exists not_found
 // #output: cleaned not_found
+// #output: dots true
 import std.core.io;
+import std.core.io.process;
+import std.core.fmt;
 import std.core.mem;
 import std.core.sort;
 
@@ -73,4 +76,19 @@ pub fn main() !void {
     try fs.delete(dir);
     const gone = if (fs.stat(dir)) |_| "still there" else |e| #error_name(e);
     io.println($"cleaned {gone}");
+
+    // 绝对路径里的 . 和 ..、混着的 / 和 \：同一个文件（Windows 上加了 \\?\ 以后系统不管，要 std 自己去掉）
+    const cwd = try process.cwd(a);
+    defer mem.free(a, cwd);
+    var cut: usize = 0;
+    for (cwd, 0..) |ch, i| {
+        if (ch == '/' or ch == '\\') cut = i;
+    }
+    try io.write_file(fs, "basalt-files-dots.txt", "dots");
+    defer fs.delete("basalt-files-dots.txt") catch {};
+    const odd = try fmt.alloc_print(a, $"{cwd}/./../{cwd[cut + 1 ..]}//basalt-files-dots.txt");
+    defer mem.free(a, odd);
+    const t4 = try io.read_file(fs, a, odd);
+    defer mem.free(a, t4);
+    io.println($"dots {t4 == "dots"}");
 }

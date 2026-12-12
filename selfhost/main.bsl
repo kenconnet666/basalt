@@ -1,4 +1,5 @@
-// basalt 自己的外壳的入口：`lsp`（不写时是它）或 `mcp`，都在标准输入输出上。编译器的 C 接口按 BASALT_LIB 或者系统的规矩找
+// basalt 自己的外壳的入口：`lsp`（不写时是它）或 `mcp`，都在标准输入输出上。编译器的 C 接口按 BASALT_LIB 或者系统的规矩找。
+// `tokens <file.bsl>`：用 basalt 写的词法切一遍，写法同 `basalt dump tokens`（不要编译器的库）
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
@@ -8,6 +9,7 @@ import std.mcp;
 import .capi;
 import .lsp_server;
 import .mcp_server;
+import .lexer;
 
 pub fn main() void {
     const code = serve();
@@ -20,8 +22,9 @@ fn serve() u8 {
     var args = process.args(a) catch return 1;
     defer args.deinit(a);
     const what: []const u8 = if (args.list.len > 1) args.list[1] else "lsp";
+    if (what == "tokens" and args.list.len == 3) return tokens(a, args.list[2]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl>]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -50,3 +53,47 @@ fn serve() u8 {
     srv.info = .{ .name = "basalt (selfhost)", .version = cc.version() };
     return server.serve(&srv) catch 1;
 }
+
+// 一行一个记号「行:列 种类 原文」，诊断写到标准错误；列按码点数（同 basalt dump tokens）。有错是 1
+fn tokens(a: mem.Allocator, path: []const u8) u8 {
+    const text = io.read_file(io.blocking(), a, path) catch |e| {
+        log.err($"can't read {path}: {#error_name(e)}");
+        return 1;
+    };
+    defer mem.free(a, text);
+    var diags = lexer.Diags{ .a = a };
+    defer diags.deinit();
+    const toks = lexer.lex(a, text, &diags) catch return 1;
+    defer mem.free(a, toks);
+    var at = Cursor{ .text = text };
+    for (toks) |t| {
+        at.seek(t.begin);
+        if (t.end > t.begin) io.println($"{at.line}:{at.col} {t.kind} {text[t.begin..t.end]}") else io.println($"{at.line}:{at.col} {t.kind}");
+    }
+    var where = Cursor{ .text = text };
+    for (diags.list.items) |d| {
+        where.seek(d.begin);
+        io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
+    }
+    return if (diags.list.items.len > 0) 1 else 0;
+}
+
+// 字节位置 → 行、列（都从 1 数，列只数每个码点的第一个字节）；只往后走
+const Cursor = struct {
+    text: []const u8,
+    pos: u32 = 0,
+    line: u32 = 1,
+    col: u32 = 1,
+
+    fn seek(self: *Cursor, to: u32) void {
+        while (self.pos < to and self.pos < self.text.len) : (self.pos += 1) {
+            const ch = self.text[self.pos];
+            if (ch == '\n') {
+                self.line += 1;
+                self.col = 1;
+            } else if ((ch & 0xC0) != 0x80) {
+                self.col += 1;
+            }
+        }
+    }
+};

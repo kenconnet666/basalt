@@ -926,7 +926,8 @@ pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
 const WidePath = [4096]u16;
 const ZPath = [4096]u8;
 
-// UTF-8 → 以 0 结尾的 UTF-16（Windows）；绝对路径（C:\…、\\server\…）加 \\?\，斜杠换成反斜杠（\\?\ 下不认 /）
+// UTF-8 → 以 0 结尾的 UTF-16（Windows）；绝对路径（C:\…）加 \\?\，斜杠换成反斜杠、去掉 . 和 .. 这样的段
+// （\\?\ 下 Windows 不再规范化路径：不认 /，. 和 .. 当成名字；同 Rust 的 GetFullPathNameW、Zig 的 wToPrefixedFileW）
 fn wide_path(path: []const u8, buf: *WidePath) FsError![*]const u16 {
     var start: usize = 0;
     const absolute = (path.len >= 3 and path[1] == ':' and (path[2] == '\\' or path[2] == '/'));
@@ -940,15 +941,39 @@ fn wide_path(path: []const u8, buf: *WidePath) FsError![*]const u16 {
     if (path.len == 0) return error.invalid_path;
     const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, buf[start..].ptr, (buf.len - start - 1) as i32); // MB_ERR_INVALID_CHARS
     if (n <= 0) return error.invalid_path;
-    const end = start + (n as usize);
-    if (absolute) {
-        // 路径很短：不向量化、不展开（向量化以后再过一遍 O2 还能省一截，白白长代码）
-        @vectorize(false) @unroll(1) for (buf[start..end]) |*c| {
-            if (c.* == '/') c.* = '\\';
-        }
-    }
+    var end = start + (n as usize);
+    if (absolute) end = start + drop_dot_segments(buf[start..end]);
     buf[end] = 0;
     return buf[0..].ptr;
+}
+
+// p 是 C:… 这样的绝对路径（UTF-16）：分隔符都换成 \、连着的并成一个，去掉 . 段，.. 退掉前一段（退不过盘符），原地改；新长度
+fn drop_dot_segments(p: []u16) usize {
+    var w: usize = 2; // 盘符 C: 留着
+    var i: usize = 2;
+    while (i < p.len) {
+        while (i < p.len and (p[i] == '\\' or p[i] == '/')) i += 1;
+        const s = i;
+        while (i < p.len and p[i] != '\\' and p[i] != '/') i += 1;
+        const len = i - s;
+        if (len == 0 or (len == 1 and p[s] == '.')) continue;
+        if (len == 2 and p[s] == '.' and p[s + 1] == '.') {
+            while (w > 2 and p[w - 1] != '\\') w -= 1;
+            if (w > 2) w -= 1;
+            continue;
+        }
+        p[w] = '\\';
+        w += 1;
+        for (s..i) |k| { // w 不超过 s：往前挪不会盖掉还没读的
+            p[w] = p[k];
+            w += 1;
+        }
+    }
+    if (w == 2) { // 只剩盘符：C:\
+        p[2] = '\\';
+        w = 3;
+    }
+    return w;
 }
 
 // 以 0 结尾的副本（Linux 的系统调用要）
