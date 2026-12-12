@@ -193,6 +193,7 @@ pub const Emitter = struct {
         if (self.opts.debug_info) debug.begin(self, 0);
         defer debug.finish(self);
         for (0..self.w.prog.units.items.len) |u| self.emit_defs(u as u32);
+        self.entry(0);
     }
 
     // 模块 unit 的函数（有体的、跑的时候用得到的）和全局变量；@target 的多版本函数生成分派
@@ -200,6 +201,15 @@ pub const Emitter = struct {
         if (self.opts.debug_info) debug.begin(self, unit);
         defer debug.finish(self);
         self.emit_defs(unit);
+        self.entry(unit);
+    }
+
+    // 入口模块（0）：C 的 main（测试构建的入口表是下一步）、debug 档的调试表
+    fn entry(self: *Emitter, unit: u32) void {
+        if (unit != 0) return;
+        if (self.w.opts.tests) self.todo("测试构建的入口（bs_test_main 的测试表）");
+        if (self.w.main) |m| self.main_wrapper(m);
+        if (self.opts.debug_info and self.opts.checks) self.debug_tables();
     }
 
     fn emit_defs(self: *Emitter, unit: u32) void {
@@ -579,6 +589,69 @@ pub const Emitter = struct {
         self.api.set_global_constant(g, 1);
         self.api.set_linkage(g, .internal);
         return g;
+    }
+
+    // 错误名字表：按编号排的 C 字符串（[0] 空着），给运行时打错误名；一个模块一份
+    pub fn error_names(self: *Emitter) *llvm.Value {
+        if (self.api.get_named_global(self.m, "bs.error_names")) |g| return g;
+        const names = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len).!;
+        for (self.error_list, 0..) |n, i| names[i] = self.string_global(n);
+        const init = self.api.const_array2(self.ptr_t(), names.ptr, names.len);
+        const g = self.api.add_global(self.m, self.api.type_of(init), "bs.error_names");
+        self.api.set_initializer(g, init);
+        self.api.set_global_constant(g, 1);
+        self.api.set_linkage(g, .internal);
+        return g;
+    }
+
+    // ------------------------------------------------------------ 入口
+
+    // C 的 main：初始化运行时，调 basalt 的 main；main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）
+    fn main_wrapper(self: *Emitter, main: *hir.Function) void {
+        const api = self.api;
+        const i32_t = self.int_t(32);
+        var ps = [_]?*llvm.Type{ i32_t, self.ptr_t() };
+        const fty = api.function_type(i32_t, &ps, 2, 0);
+        const f = api.add_function(self.m, "main", fty);
+        self.common_attrs(f);
+        self.func = f;
+        self.at_end(self.new_block("entry"));
+        debug.no_location(self);
+        const init = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, self.ptr_t() }, false);
+        _ = self.call_rt(init, &.{ api.get_param(f, 0), api.get_param(f, 1) });
+        const info = self.declare(main);
+        const r = api.build_call2(self.b, info.ty, info.func, null, 0, "");
+        if (main.ty.?.data.function.ret.data != .error_union) {
+            _ = api.build_ret(self.b, self.i32_const(0));
+        } else {
+            const bad = self.new_block("error");
+            const ok = self.new_block("ok");
+            self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
+            self.at_end(ok);
+            _ = api.build_ret(self.b, self.i32_const(0));
+            self.at_end(bad);
+            const report = self.runtime("bs_report_error", i32_t, &.{ self.int_t(16), self.ptr_t() }, false);
+            self.zext_param(report.func, 0);
+            const code = self.call_rt(report, &.{ r, self.error_names() });
+            self.zext_arg(code, 0);
+            _ = api.build_ret(self.b, code);
+        }
+        self.func = null;
+    }
+
+    // 调试器用的（runtime/basalt_lldb.py 按名字找）：错误名字表的地址，错误联合里的编号显示成 error.名字；debug 档、入口模块一份，
+    // 没人引用也留着（llvm.used）
+    fn debug_tables(self: *Emitter) void {
+        const api = self.api;
+        const g = api.add_global(self.m, self.ptr_t(), "bs_debug_error_names");
+        api.set_initializer(g, self.error_names());
+        api.set_global_constant(g, 1);
+        var used = [_]?*llvm.Value{g};
+        const init = api.const_array2(self.ptr_t(), &used, 1);
+        const u = api.add_global(self.m, api.type_of(init), "llvm.used");
+        api.set_initializer(u, init);
+        api.set_linkage(u, .appending);
+        api.set_section(u, "llvm.metadata");
     }
 
     // ------------------------------------------------------------ 全局变量
@@ -1096,6 +1169,7 @@ fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
     return m;
 }
 
+@serial
 test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打出的 IR 里有它" {
     if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
@@ -1116,6 +1190,7 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
     try #expect(text.index_of("ret i32 42") != null);
 }
 
+@serial
 test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的测试以后这样跑）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1204,12 +1279,16 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
     const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
     blk.make_dir(dir) catch {};
-    const obj = try fmt.alloc_print(al, $"{dir}/basalt_rt.o");
+    const obj = try fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o");
     const src_t = (try blk.stat(src)).modified_ns;
     const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
     if (!fresh) {
         const inc = try fmt.alloc_print(al, $"-I{rt_dir}");
-        var res = try process.run(blk, al, .{ .argv = &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-std=gnu23", "-O2", "-w", "-march=x86-64-v3", "-femulated-tls", inc, "-c", src, "-o", obj }, .stdout = .pipe, .stderr = .pipe });
+        // 运行时里的弱引用（[[gnu::weak]] 的 bs_co_after_panic：没有 std.core.co 时链接器给 null）COFF 上是弱外部符号，
+        // ORC 的 RuntimeDyld 处理不了：先放一个弱的空定义（程序里有 std.core.co 时它的强定义盖掉这个）
+        const stub = try fmt.alloc_print(al, $"{dir}/jit_stubs.h");
+        try io.write_file(blk, stub, "[[gnu::weak]] void bs_co_after_panic(void) {}\n");
+        var res = try process.run(blk, al, .{ .argv = &.{ tc.clang, "--target=x86_64-w64-windows-gnu", "-std=gnu23", "-O2", "-w", "-march=x86-64-v3", "-femulated-tls", inc, "-include", stub, "-c", src, "-o", obj }, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
         if (res.code != 0) {
             io.println(res.stderr);
@@ -1239,13 +1318,17 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     }
 }
 
-// 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
+fn jit_noop() void {}
+
+// 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）。用它的测试都标 @serial：编好的运行时的目标文件在临时目录里共用、
+// LLVM 登记目标不是线程安全的，测试运行器并行跑时会互相踩；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
 const TestJit = struct {
     l: Llvm,
     jit: *llvm.OrcLljit,
     tm: *llvm.TargetMachine, // 跑 O0 的管线（AlwaysInliner、协程的 pass）
     debug_info: bool = false, // 生成时带调试信息
-    ir: ?[]u8 = null, // debug_info 时留一份交给 JIT 之前的 IR（测试里查元数据）
+    keep_ir: bool = false, // 留一份交给 JIT 之前的 IR（测试里查）
+    ir: ?[]u8 = null,
 
     fn open(a: mem.Allocator) !TestJit {
         var l = try Llvm.open(a);
@@ -1263,7 +1346,11 @@ const TestJit = struct {
         api.orc_jit_dylib_add_generator(api.orc_lljit_get_main_jit_dylib(jit), gen);
         try attach_runtime(a, api, jit.?);
         const tm = target.machine(api, false) catch return error.not_found;
-        return .{ .l, .jit = jit.?, .tm };
+        var self = TestJit{ .l, .jit = jit.?, .tm };
+        // MinGW 的目标上 LLVM 在 main 开头插 __main（跑全局构造函数，链接时 mingw 的 crt 给）：JIT 里给一个空的
+        const noop: *fn () void = jit_noop;
+        try self.define("__main", #int_from_ptr(noop));
+        return self;
     }
 
     fn deinit(self: *TestJit, a: mem.Allocator) void {
@@ -1322,7 +1409,7 @@ const TestJit = struct {
             return error.not_found;
         };
         const symbol = if (cs.find(name)) |f| f.symbol else "";
-        if (self.debug_info) {
+        if (self.keep_ir) {
             const ir = api.print_module_to_string(m).?;
             defer api.dispose_message(ir);
             if (self.ir) |x| mem.free(a, x);
@@ -1336,6 +1423,7 @@ const TestJit = struct {
     }
 };
 
+@serial
 test "生成：整数运算、局部变量、调用" {
     if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
@@ -1358,6 +1446,7 @@ test "生成：整数运算、局部变量、调用" {
     try #expect(f(-6, 0) == -13);
 }
 
+@serial
 test "生成：循环、if、break / continue、defer" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1382,6 +1471,7 @@ test "生成：循环、if、break / continue、defer" {
     try #expect(f(100) == 12025); // 1 + 3 + 5 + 7 + 9，i = 11 时 break（defer 也跑），一共 12 圈
 }
 
+@serial
 test "生成：结构体、数组、切片、字符串" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1417,6 +1507,7 @@ test "生成：结构体、数组、切片、字符串" {
     try #expect(f(7) == 105027); // arr[1..3] = { 2, 3 }，+100；两个 'o'；p.y = 7
 }
 
+@serial
 test "生成：可选值、错误联合、switch、枚举、联合" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1465,6 +1556,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
     try #expect(f(-4) == -20000 + 0 + 16 + 10);
 }
 
+@serial
 test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_cast）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1492,6 +1584,7 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
     try #expect(f(12, -7) == 10000000000 + 1000000000 + 3 * 100000000 + 13 * 1000000 + 2 + 2800 + 20000 + (-7) + (-3) * 10 + 7000);
 }
 
+@serial
 test "生成：向量（运算、比较、读写、shuffle、归约、掩码、gather）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1538,6 +1631,7 @@ fn host_neg(x: i32) i32 {
     return -x;
 }
 
+@serial
 test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1812,6 +1906,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 
 const AbiTriple = struct { target: cabi.Target, triple: []const u8 };
 
+@serial
 test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1873,12 +1968,14 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
     try #expect(bad == 0);
 }
 
+@serial
 test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
     defer j.deinit(a);
     j.debug_info = true;
+    j.keep_ir = true;
     const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "dbg_main",
         \\const Point = struct { x: i32, y: i32, next: ?*Point };
         \\const Shape = union(enum) { dot, square: i32 };
@@ -1924,6 +2021,7 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("inlinedAt:") != null);
 }
 
+@serial
 test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer、任务和 await）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
@@ -1966,4 +2064,31 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer�
         \\
     )) as usize);
     try #expect(f(5) == 10 + 300 + 1000 + 30 * 10000); // 0+1+2+3+4；down 的第一个是 3；放掉跑了 defer；0+1+4+9+16
+}
+
+@serial
+test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_report_error）" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    _ = try j.compile(a, "main",
+        \\const E = error{bad};
+        \\
+        \\fn work(x: i32) E!i32 {
+        \\    if (x < 0) return error.bad;
+        \\    return x;
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    _ = try work(1);
+        \\}
+        \\
+    );
+    const ir = j.ir.?;
+    try #expect(ir.index_of("define i32 @main(i32 %0, ptr %1)") != null);
+    try #expect(ir.index_of("call void @bs_rt_init(i32 %0, ptr %1)") != null);
+    try #expect(ir.index_of("@bs_report_error(i16 zeroext") != null);
+    try #expect(ir.index_of("@bs.error_names") != null);
 }

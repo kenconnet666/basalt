@@ -147,6 +147,26 @@ pub fn check_world(w: *World) void {
     drain(w);
     report_escapes(w); // S031：只报运行时走得到的函数里的
     for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
+    if (w.mods.len != 0) find_main(&w.mods[0]);
+}
+
+// 入口模块的 main：pub fn main() void / !void（测试构建的 main 是生成的，用户的 main 只是一个普通的函数）
+fn find_main(c: *Checker) void {
+    if (c.w.opts.tests) return;
+    const s = own_symbol(c, "main") orelse return;
+    if (s.kind != .fn_) return;
+    const f = s.func orelse return;
+    const t = (f.ty orelse return).data.function;
+    const ok_ret = switch (t.ret.data) {
+        .void_, .noreturn, .error_ => true,
+        .error_union => |u| u.payload.data == .void_,
+        else => false,
+    };
+    if (t.params.len != 0 or !ok_ret) {
+        c.w.add(.error_, "S002", c.at(f.decl.name_span), "main must be 'pub fn main() void' or 'pub fn main() !void'");
+        return;
+    }
+    c.w.main = f;
 }
 
 fn drain(w: *World) void {
@@ -244,6 +264,7 @@ pub const World = struct {
     resolve_todos: u32 = 0, // 解析类型时碰到还没移植的写法的次数（查函数体时多了：这个函数也算没查完，实例的签名里的错报在调用处）
     frames_ok: bool = false, // 协程的帧函数（std.core.co 的 frame_alloc / frame_free）找到了
     frame_alloc: ?*hir.Function = null, // 生成时协程调它们（HIR 里没有这两个调用）
+    main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
     frame_free: ?*hir.Function = null,
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量

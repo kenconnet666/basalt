@@ -86,6 +86,7 @@ pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: 
 import std.core.testing;
 import .emit;
 
+@serial // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
