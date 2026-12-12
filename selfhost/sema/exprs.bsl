@@ -86,40 +86,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .builtin_call => |bc| return builtin_call(b, n, bc, expected),
         .switch_expr => |sw| return switch_value(b, n, sw, expected),
         .typed_init => |ti| return typed_init(b, n, ti),
-        .if_expr => |i| {
-            if (i.capture != null or i.else_capture != null or i.otherwise == null) return todo(b, n.span);
-            const cond = expr(b, i.cond, tt.bool_t);
-            const k = ct_value(b, cond);
-            if (k.data == .bool_) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
-                mark_used_in(b, if (k.data.bool_) i.otherwise.? else i.then);
-                const v = check(b, if (k.data.bool_) i.then else i.otherwise.?, expected);
-                return if (expected) |t| coerce(b, v, t) else v;
-            }
-            const other = i.otherwise.?;
-            if (expected == null and (i.then.data == .null_lit) != (other.data == .null_lit)) {
-                // 一支是 null、没有期望的类型：类型是另一支的类型包成可选（syntax.md 第 9 节，同 Zig）
-                const v = check(b, if (i.then.data == .null_lit) other else i.then, null);
-                if (is_err(v.ty)) return v;
-                if (v.ty.is_untyped() or v.ty.data == .optional) return todo(b, n.span);
-                const ot = tt.optional(v.ty);
-                const some = coerce(b, v, ot);
-                const none = mk(b, ot, if (i.then.data == .null_lit) i.then.span else other.span, .opt_none);
-                const then = if (i.then.data == .null_lit) none else some;
-                const els = if (i.then.data == .null_lit) some else none;
-                return mk(b, ot, n.span, .{ .if_expr = .{ .cond, .then, .otherwise = els } });
-            }
-            var x = check(b, i.then, expected);
-            var y = check(b, other, expected);
-            if (expected) |t| {
-                x = coerce(b, x, t);
-                y = coerce(b, y, t);
-            } else if (!unify(b, &x, &y, n.span)) {
-                return error_expr(b, n.span);
-            }
-            const ty = if (x.ty.data == .noreturn) y.ty else x.ty;
-            if (ty.is_untyped()) return todo(b, n.span); // 两支都是字面量：if 表达式那一步
-            return mk(b, ty, n.span, .{ .if_expr = .{ .cond, .then = x, .otherwise = y } });
-        },
+        .if_expr => |i| return if_value(b, n, i, expected),
         .unsupported => |what| {
             b.x.c.unsupported(b.at(n.span), what);
             return error_expr(b, n.span);
@@ -419,7 +386,12 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (k == .kw_orelse) return orelse_expr(b, n, bin);
     if (k == .kw_and or k == .kw_or) {
         const x = expr(b, bin.lhs, tt.bool_t);
-        if (x.data == .bool_) return todo(b, n.span); // 左边编译期就知道：右边不查（不查的那支在表达式那一步）
+        // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的）
+        const k0 = ct_value(b, x);
+        if (k0.data == .bool_ and k0.data.bool_ == (k == .kw_or)) {
+            mark_used_in(b, bin.rhs); // 右边出现的变量算用过
+            return k0;
+        }
         const y = expr(b, bin.rhs, tt.bool_t);
         return mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = k == .kw_and, .lhs = x, .rhs = y } });
     }
@@ -493,13 +465,40 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const has = mk(b, tt.bool_t, n.span, .{ .opt_has = o });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = has, .rhs = false_ } });
     }
-    if (bin.lhs.data == .enum_lit or bin.rhs.data == .enum_lit) return todo(b, n.span);
-    var x = check(b, bin.lhs, null);
-    if (x.ty.data == .vector) return vector_compare(b, c, x, check(b, bin.rhs, x.ty), n.span, bin.op_span); // 得到 bool 向量
-    if (x.ty.named() != null or x.ty.data == .optional) return todo(b, n.span);
-    var y = check(b, bin.rhs, if (x.ty.is_untyped()) null else x.ty);
-    if (y.ty.data == .vector) return vector_compare(b, c, x, y, n.span, bin.op_span);
-    if (y.ty.named() != null or y.ty.data == .optional) return todo(b, n.span);
+    // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
+    const swapped = bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit;
+    const first = if (swapped) bin.rhs else bin.lhs;
+    const second = if (swapped) bin.lhs else bin.rhs;
+    var x = check(b, first, null);
+    if (x.ty.data == .union_ and second.data == .enum_lit and eq_ne) { // s == .none：比标签
+        const ut = x.ty.data.union_;
+        const name = second.data.enum_lit;
+        const i = ut.variant_index(name) orelse {
+            rep(b, "S012", second.span, $"'{ut.named.display}' has no variant '{name}'");
+            return false_;
+        };
+        const tag_t = ut.tag.?;
+        const tag = mk_at(b, tag_t, x.span, .{ .tag_of = x });
+        const v = mk(b, tag_t, second.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
+        return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = tag, .rhs = v } });
+    }
+    if (has_ops(x.ty)) return todo(b, n.span); // 元组的逐个比、packed struct、重载的比较：那一步
+    var y = check(b, second, if (x.ty.is_untyped()) null else x.ty);
+    if (has_ops(y.ty)) return todo(b, n.span);
+    if (swapped) {
+        const z = x;
+        x = y;
+        y = z;
+    }
+    if (x.ty.data == .vector or y.ty.data == .vector) return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量
+    // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
+    const o: ?*Type = if (ptr_optional(x.ty)) x.ty else if (ptr_optional(y.ty)) y.ty else null;
+    if (eq_ne and o != null) {
+        const ot = o.?;
+        const same_x = x.ty == ot or x.ty == ot.data.optional;
+        const same_y = y.ty == ot or y.ty == ot.data.optional;
+        if (same_x and same_y) return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = coerce(b, x, ot), .rhs = coerce(b, y, ot) } });
+    }
     if (!unify(b, &x, &y, bin.op_span)) return false_;
     const t = x.ty;
     if (eq_ne and t.data == .meta) { // f.type == i32：类型在编译期比
@@ -517,6 +516,89 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         y = coerce(b, y, to);
     }
     return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
+}
+
+// 比较要走重载（或者逐个元素比）的类型：结构体、联合、写了运算符的枚举（还没移植）；不写运算符的枚举照普通的比
+fn has_ops(t: *Type) bool {
+    const nd = t.named() orelse return false;
+    if (t.data == .enum_) return !nd.ops.is_empty();
+    return true;
+}
+
+// ?*T（可选的指针）
+fn ptr_optional(t: *const Type) bool {
+    return t.data == .optional and t.data.optional.data == .pointer and !t.data.optional.data.pointer.many;
+}
+
+// if 当值（syntax.md 第 9 节）：要有 else；条件编译期就知道时只查走得到的那支；一支是 null、没有期望的类型时另一支的类型包成可选（同 Zig）
+fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
+    const tt = b.tt();
+    var expected = expected0;
+    const other = i.otherwise orelse {
+        rep(b, "S002", n.span, $"'if' used as a value needs an 'else'");
+        return error_expr(b, n.span);
+    };
+    const pre = new_block(b, n.span);
+    var cond: *hir.Expr = undefined;
+    var payload: ?*hir.Expr = null;
+    var err: ?*hir.Expr = null;
+    if (i.capture != null or i.else_capture != null) {
+        cond = cond_capture(b, i.cond, i.capture, i.else_capture, pre, &payload, &err) orelse mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    } else {
+        cond = expr(b, i.cond, tt.bool_t);
+        const k = ct_value(b, cond);
+        if (k.data == .bool_) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
+            mark_used_in(b, if (k.data.bool_) other else i.then);
+            const v = check(b, if (k.data.bool_) i.then else other, expected);
+            return if (expected) |t| coerce(b, v, t) else v;
+        }
+    }
+    // then 的捕获只在 then 里，else 的只在 else 里
+    const tb = new_block(b, i.then.span);
+    const ebk = new_block(b, other.span);
+    const then_null = expected == null and i.then.data == .null_lit and other.data != .null_lit;
+    var x: *hir.Expr = undefined;
+    var y: *hir.Expr = undefined;
+    if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
+        y = if_branch(b, other, i.else_capture, err, ebk, null);
+        if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = optional_of(b, y.ty);
+        x = if_branch(b, i.then, i.capture, payload, tb, expected);
+    } else {
+        x = if_branch(b, i.then, i.capture, payload, tb, expected);
+        const open = x.ty.is_untyped() or x.ty.data == .noreturn;
+        if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
+        y = if_branch(b, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty);
+    }
+    if (expected) |t| {
+        x = coerce(b, x, t);
+        y = coerce(b, y, t);
+    } else if (!unify(b, &x, &y, n.span)) {
+        return error_expr(b, n.span);
+    }
+    const ty = if (x.ty.data == .noreturn) y.ty else x.ty;
+    if (ty.is_untyped()) {
+        rep(b, "S006", n.span, $"both branches are literals; the 'if' needs a type to land on");
+        return error_expr(b, n.span);
+    }
+    if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
+    if (ebk.stmts.items.len != 0) y = stmt_expr(b, y.ty, other.span, ebk, y);
+    const res = mk(b, ty, n.span, .{ .if_expr = .{ .cond, .then = x, .otherwise = y } });
+    return with_pre(b, pre, res, n.span);
+}
+
+// if 当值的一支：捕获绑在它自己的作用域里
+fn if_branch(b: *Body, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block, want: ?*Type) *hir.Expr {
+    b.push_scope();
+    if (cap) |c| bind_capture(b, c, v, into);
+    const e = check(b, node, want);
+    b.pop_scope();
+    return e;
+}
+
+// 包成可选（已经是可选的、走不到末尾的、没落地的照旧）
+fn optional_of(b: *Body, t: *Type) *Type {
+    if (is_err(t) or t.data == .noreturn or t.is_untyped() or t.data == .optional) return t;
+    return b.tt().optional(t);
 }
 
 pub fn n_text(b: *Body, s: ast.Span) []const u8 {

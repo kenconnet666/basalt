@@ -406,14 +406,15 @@ fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
 }
 
 // 一个洞：值先存进隐藏变量（按写的先后算），按类型调 std.core.fmt 的 write_*（枚举、错误写名字），写了 format 的调它
-fn chain_hole(b: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
+// hb 是洞所在的那一段（插值字符串写在调用处：报错、洞的节点的位置都按它的模块），b 是贴进来的体
+fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
     var v = v0;
     if (is_err(v.ty)) return;
     const tt = b.tt();
     if (!v.ty.is_untyped() and !is_place(v) and !types.comptime_only(v.ty)) {
-        const h = hidden_local(b, "__hole", v.ty, at);
-        c.body.stmts.push(b.al(), var_stmt(b, at, h, v)).!;
-        v = local_ref(b, h, at);
+        const h = hidden_local(hb, "__hole", v.ty, at);
+        c.body.stmts.push(b.al(), var_stmt(hb, at, h, v)).!;
+        v = local_ref(hb, h, at);
     }
     var t = v.ty;
     const hex = ps.radix == 'x' or ps.radix == 'X';
@@ -423,11 +424,11 @@ fn chain_hole(b: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span
     }
     if (ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
         const what = if (hex) "'x' formats integers and bytes ([]const u8, [N]u8)" else "'b', 'o' format integers";
-        rep(b, "S002", at, $"{what}, this is {tname(b, t)}");
+        rep(hb, "S002", at, $"{what}, this is {tname(b, t)}");
         return;
     }
     if (ps.precision >= 0 and !t.is_float() and t.data != .untyped_float and !types.is_string(t)) {
-        rep(b, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
+        rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
         return;
     }
     if (t.data == .untyped_int) v = coerce(b, v, if (fits(v.data.int, tt.int_t(64, true, false))) tt.int_t(64, true, false) else tt.int_t(64, false, false));
@@ -454,21 +455,21 @@ fn chain_hole(b: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span
         name = "write_str";
         arg_t = tt.slice(tt.u8_t(), true);
     }
-    const spec = spec_value(b, ps, at);
+    const spec = spec_value(hb, ps, at);
     if (is_err(spec.ty)) return;
     if (name.len != 0) {
         const fs = std_decl(b.x.c.w, "std.core.fmt", name);
         const func = if (fs != null and fs.?.kind == .fn_) fs.?.func else null;
         if (func == null or func.?.ty == null) {
-            rep(b, "S004", at, $"formatting needs std.core.fmt.{name} (import std.core.fmt)");
+            rep(hb, "S004", at, $"formatting needs std.core.fmt.{name} (import std.core.fmt)");
             return;
         }
-        const arg = if (t.is_int() and t != arg_t) mk(b, arg_t, at, .{ .cast = .{ .kind = .int_resize, .value = v } }) else coerce(b, v, arg_t);
+        const arg = if (t.is_int() and t != arg_t) mk(hb, arg_t, at, .{ .cast = .{ .kind = .int_resize, .value = v } }) else coerce(b, v, arg_t);
         var args: List(*hir.Expr) = .{};
         args.push(b.al(), chain_writer(b, c)).!;
         args.push(b.al(), arg).!;
         args.push(b.al(), spec).!;
-        chain_step(b, c, mk(b, func.?.ty.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = args.to_owned_slice(b.al()).! } }));
+        chain_step(b, c, mk(hb, func.?.ty.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = args.to_owned_slice(b.al()).! } }));
         return;
     }
     // 写了 format 的类型：p.format(w, spec)
@@ -478,20 +479,20 @@ fn chain_hole(b: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span
             mark_todo(b); // @derive(.format)：属性那一步
             return;
         }
-        rep(b, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) io.Error!void')");
+        rep(hb, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) io.Error!void')");
         return;
     };
     const fsig = f.ty orelse return;
     if (fsig.data.function.params.len != 3) {
-        rep(b, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) io.Error!void'");
+        rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) io.Error!void'");
         return;
     }
-    const self_arg = self_value(b, v, fsig.data.function.params[0], t, at) orelse return;
+    const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at) orelse return;
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), self_arg).!;
     args.push(b.al(), coerce(b, chain_writer(b, c), fsig.data.function.params[1])).!;
     args.push(b.al(), coerce(b, spec, fsig.data.function.params[2])).!;
-    chain_step(b, c, mk(b, fsig.data.function.ret, at, .{ .call = .{ .callee = f, .args = args.to_owned_slice(b.al()).! } }));
+    chain_step(b, c, mk(hb, fsig.data.function.ret, at, .{ .call = .{ .callee = f, .args = args.to_owned_slice(b.al()).! } }));
 }
 
 // #write(w, s)：s 是这个 inline fn 的 fmt.Interp 参数；展开成一串写入，洞在写它之前才在调用处算
@@ -521,11 +522,11 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
                 if (part.text.len != 0) chain_bytes(b, &c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
                 continue;
             };
-            const ps = if (part.spec.len != 0) (parse_spec(b, part.spec, part.span) orelse continue) else FmtSpec{};
+            const ps = if (part.spec.len != 0) (parse_spec(pf.?.caller, part.spec, part.span) orelse continue) else FmtSpec{};
             // 洞在交进插值字符串的那一层的调用处算
             const v = check(pf.?.caller, hole, null);
             if (pf.?.caller.todo) b.todo = true;
-            chain_hole(b, &c, v, ps, part.span);
+            chain_hole(b, pf.?.caller, &c, v, ps, part.span);
         }
     } else {
         return mk(b, c.eu, n.span, .undef);

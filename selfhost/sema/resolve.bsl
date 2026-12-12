@@ -411,9 +411,16 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
         },
         .field, .call => return as_type_name(x, n),
         .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix") resolve_type(x, n) else null,
-        .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：要编译期求值，还没移植
-            if (i.otherwise != null and i.capture == null and i.else_capture == null) todo(x);
-            return null;
+        .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
+            if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
+            if (x.c.w.opts.decls_only) {
+                todo(x);
+                return null;
+            }
+            return type_outside(x, n) orelse {
+                todo(x);
+                return x.error_t();
+            };
         },
         else => return null,
     }
@@ -446,10 +453,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
         },
         .call => |call| {
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
-            if (type_fn_symbol(x, call.callee) != null) { // const User = schema.Infer(s);：类型函数，要编译期求值
-                todo(x);
-                return x.error_t();
-            }
+            if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // const User = schema.Infer(s);：类型函数，编译期跑
             return null;
         },
         .self_type => return x.owner,
@@ -464,6 +468,15 @@ fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
 }
 
 // Partial(Style)：返回 type 的泛型函数（类型函数）
+// 类型函数的调用当类型：只解析声明时不跑（对照记成没移植）
+fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
+    if (!x.c.w.opts.decls_only) {
+        if (type_outside(x, n)) |t| return t;
+    }
+    todo(x);
+    return x.error_t();
+}
+
 fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     const s = callee_symbol(x, n) orelse return null;
     if (s.kind != .fn_ or !s.generic) return null;
@@ -565,10 +578,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .call => |call| { // List(u32)：类型构造器的实例
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
-            if (type_fn_symbol(x, call.callee) != null) { // Partial(Style)：类型函数，要编译期求值
-                todo(x);
-                return x.error_t();
-            }
+            if (type_fn_symbol(x, call.callee) != null) return type_fn_type(x, n); // Partial(Style)：类型函数，编译期跑
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },

@@ -201,7 +201,7 @@ fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []co
 
 // 泛型函数的调用：实参在这里查，推断和实例在模板所在的模块里；owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
 fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, call_args: []*ast.Node, self_arg: ?*hir.Expr) *hir.Expr {
-    if (f.is_inline or f.where.len != 0 or is_type_kw(f.ret)) return todo(b, n.span); // 贴进来的、带 where 的、类型函数：那一步
+    if (f.is_inline or f.where.len != 0) return todo(b, n.span); // 贴进来的、带 where 的：那一步
     const w = b.x.c.w;
     const first: usize = if (self_arg != null) 1 else 0;
     if (call_args.len + first > f.params.len) {
@@ -231,7 +231,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
         }
         if (p.is_comptime) {
-            const e = check(b, a, want);
+            const e = ct_value(b, check(b, a, want));
             fixed[i] = switch (e.data) {
                 .int => |v| .{ .int = .{ .v = v as i128, .ty = e.ty } },
                 .bool_ => |v| .{ .bool_ = v },
@@ -248,6 +248,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     }
     const inst = fn_instance(b, m, f, owner, fixed, checked, n.span) orelse return error_expr(b, n.span);
     const sig = inst.ty orelse return error_expr(b, n.span);
+    if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span); // 类型函数：检查时就跑完
     var args: List(*hir.Expr) = .{};
     var rt: usize = 0; // 实例里第几个运行时参数（编译期的不传）
     for (f.params, 0..) |p, i| {
@@ -268,6 +269,28 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         rt += 1;
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } });
+}
+
+// 类型函数的实例在检查时跑一遍（eval.bsl），得到类型；同一个实例只跑一次，各处拿到同一个类型；类型函数自己不生成
+fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
+    if (inst.type_result) |t| return type_value(b, t, at);
+    if (inst.ty.?.data.function.params.len != 0) {
+        rep(b, "S005", at, $"a type function runs at compile time, so its parameters must be too: write 'T: type' or 'comptime n: usize' ('{inst.display}')");
+        return error_expr(b, at);
+    }
+    if (inst.making) {
+        rep(b, "S028", at, $"'{inst.display}' needs its own result while making it (a type function can't use itself)");
+        return error_expr(b, at);
+    }
+    inst.making = true;
+    inst.comptime_only = true;
+    const tt = b.tt();
+    const run = mk(b, tt.meta_t, at, .{ .call = .{ .callee = inst, .args = &.{} } });
+    const r = ct_eval(b, run, b.at(at), false);
+    inst.making = false;
+    const t = if (r != null and r.?.data == .type_value) r.?.data.type_value else tt.error_t;
+    inst.type_result = t;
+    return type_value(b, t, at);
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
@@ -668,6 +691,9 @@ fn wants_paste(func: *hir.Function, c: ast.Call, self_n: usize) bool {
     if (!func.decl.is_inline or func.ty == null) return false;
     if (c.trailing != null) return true;
     const params = func.ty.?.data.function.params;
+    for (params) |p| {
+        if (is_interp(p)) return true; // 收 fmt.Interp 的一定贴（插值字符串在这里展开）
+    }
     for (c.args, 0..) |a, k| {
         if (a.data != .lambda) continue;
         const body = a.data.lambda.body orelse continue;

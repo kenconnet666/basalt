@@ -532,9 +532,9 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S002", v.name_span, $"a variable can't have type {tname(b, ty)}");
         ty = b.tt().error_t;
     }
-    if (ty.data == .meta) {
-        mark_todo(b); // 类型存进变量：类型函数那一步
-        return null;
+    if (types.comptime_only(ty) and !in_type_fn(b)) { // 类型、#fields 的项：类型函数以外不能存进变量
+        rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'inline for (#fields(T)) |f|')");
+        ty = b.tt().error_t;
     }
     if (resource_type(ty)) {
         mark_todo(b); // 资源的检查（S106 / S112）：资源那一步
@@ -1266,7 +1266,7 @@ fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pr
 }
 
 // if (x) |v| A else |e| B 的条件：x 是可选（|v| 是值），或者错误联合（|v| 是值、else |e| 是错误）；返回“走 then”的条件
-fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.Capture, pre: *hir.Block, payload: *?*hir.Expr, err: *?*hir.Expr) ?*hir.Expr {
+pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.Capture, pre: *hir.Block, payload: *?*hir.Expr, err: *?*hir.Expr) ?*hir.Expr {
     payload.* = null;
     err.* = null;
     const tt = b.tt();
@@ -1431,6 +1431,36 @@ fn const_init(b: *Body, l: *hir.Local) ?*hir.Expr {
         if (x.ct_values.get(l)) |e| return e;
     }
     return null;
+}
+
+// 正在查的是类型函数（返回 type 的函数：整个在编译期跑）
+pub fn in_type_fn(b: *const Body) bool {
+    const f = b.func orelse return false;
+    const t = f.ty orelse return false;
+    return t.data.function.ret.data == .meta;
+}
+
+// 当类型用的值（类型函数的结果、编译期就知道条件的 if 选的类型）：要检查时就知道
+pub fn type_of_value(b: *Body, e: *hir.Expr, at: ast.Span) *Type {
+    const k = ct_value(b, e);
+    if (is_err(k.ty)) return b.tt().error_t;
+    if (k.data == .type_value) return k.data.type_value;
+    if (k.ty.data == .meta) {
+        rep(b, "S019", at, $"this type must be known while checking (a 'type' variable of a type function can't be used as a type)");
+    } else {
+        rep(b, "S018", at, $"a type was expected here, found a value of type {tname(b, k.ty)}");
+    }
+    return b.tt().error_t;
+}
+
+// 函数体以外写的、要查成值才知道的类型（const Owner = OwnerT();、const Slot = if (builtin.profile) On else Off;）；
+// 碰到还没移植的写法给 null
+pub fn type_outside(x: Ctx, n: *ast.Node) ?*Type {
+    var b = Body{ .x };
+    const e = check(&b, n, null);
+    if (b.todo) return null;
+    const t = type_of_value(&b, e, n.span);
+    return if (b.todo) null else t;
 }
 
 // 不写 comptime 也在编译期算的（全局常量的初值、数组的长度、默认值）：常量和它们不调函数算出来的折成常量；算不了给 null，不报错

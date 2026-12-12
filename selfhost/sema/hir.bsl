@@ -46,6 +46,8 @@ pub const Function = struct {
     todo: bool = false, // 函数体里碰到了还没移植的写法（自举的对照跳过它里面的诊断）
     checking: bool = false, // 正在查函数体（编译期调到自己时不再查一遍）
     users: List(*Function) = .{}, // 泛型实例：在哪些函数里要的（实例的体没移植完时它们也算没查完：#compile_error_at 这类报在调用处）
+    type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）
+    making: bool = false, // 类型函数的实例正在跑（又要自己的结果是错）
 };
 
 pub const Global = struct {
