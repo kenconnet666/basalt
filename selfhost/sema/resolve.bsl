@@ -1712,7 +1712,7 @@ fn compact_defaults(x: Ctx, f: *ast.FnDecl, all: []?*hir.Expr) []?*hir.Expr {
 }
 
 // std.core.fmt.Interp：插值字符串的类型
-fn is_interp(t: *Type) bool {
+pub fn is_interp(t: *Type) bool {
     const nd = t.named() orelse return false;
     return nd.name == "std.core.fmt.Interp";
 }

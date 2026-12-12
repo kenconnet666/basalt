@@ -146,6 +146,8 @@ pub const Checker = struct {
     next_body: usize = 0,
     instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
     fn_instances: HashMap([]const u8, *hir.Function) = .{}, // 这个模块的泛型函数造过的实例：键是声明、所属的类型和绑定
+    lambda_count: u32 = 0, // 这个模块的 lambda 编号（函数名.l序号）
+    thunks: HashMap(*hir.Function, *hir.Function) = .{}, // 具名函数交给 Fn 时的转接函数（每个模块一份）
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
     exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）
 
