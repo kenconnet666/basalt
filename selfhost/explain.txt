@@ -1,0 +1,370 @@
+# 报错编号的说明（basalt explain <编号>；selfhost/explain.bsl 用 #embed_file 编进去）。一条从 "@@ 编号" 那行起、到下一条为止；
+# 说明是给用户看的输出，用英文。加了新编号就在这里加一条（selfhost/explain.bsl 的测试查：检查器和语法里用到的编号这里都有）。
+
+@@ L001
+Unexpected character.
+
+Source files are UTF-8 with LF or CRLF line endings. Identifiers are ASCII; other text (Chinese included)
+goes in comments and strings. Tabs are only allowed in comments and strings.
+
+@@ L002
+A '@', '#' or '$' must be followed directly by a name, and a `quoted` identifier can't be empty.
+
+    @cold    #expect(x)    $T
+
+@@ L003
+Malformed number literal.
+
+'_' goes only between digits (1_000_000), digits must follow a prefix (0x1f, 0b101, 0o755),
+and there are no unit suffixes: write 16, not 16px.
+
+@@ L004
+Unterminated string or character literal.
+
+Strings can't span lines; for several lines write \\ lines:
+
+    const text =
+        \\first line
+        \\second line
+    ;
+
+A character literal holds exactly one code point: 'a', '\n', '\u{1F600}'.
+
+@@ L005
+Invalid escape sequence.
+
+Known escapes: \n \r \t \\ \' \" \0, \xNN (two hex digits) and \u{N} (1-6 hex digits).
+
+@@ L006
+Unbalanced braces in an interpolated string.
+
+A hole is {expr}; a literal brace is written twice: $"{{literal}} {value}".
+
+@@ L010
+Interpolated strings are nested too deeply. Move the inner string into a variable.
+
+@@ L011
+A block comment isn't closed: a '//*' line without a matching '*//' line before the end of the file.
+
+A block comment runs from a line that is just '//*' to a line that is just '*//'. They nest, so each
+inner '//*' line needs its own '*//' line:
+
+    //*
+    commented out:
+    //*
+    an older block
+    *//
+    still inside
+    *//
+
+@@ P001
+Syntax error: the parser expected something else here.
+
+The message says what was expected. The parser keeps going after the error, so later errors
+may be follow-ups: fix the first one first.
+
+@@ S001
+Unknown name.
+
+The name isn't a local, a declaration of this module, a pub declaration of a file in the same folder,
+an 'auto import' of an index.bsl above, a name brought in with 'import x.*', or a package name.
+Check the spelling, or import the module it lives in:
+
+    import std.core.io;
+    io.println("hi");
+
+@@ S002
+Types don't match.
+
+basalt converts implicitly only where no information is lost (u8 -> u32, f32 -> f64, *T -> *const T,
+T -> ?T). Everything else is written with 'as':
+
+    const n: u32 = total as u32;   // total: i64
+
+A distinct type mixes only with itself and with untyped literals (syntax.md section 2).
+
+@@ S003
+Declared twice, or shadowing.
+
+A local may not shadow another local of the same name; give it another name. A field, member or
+prong value may appear only once.
+
+@@ S004
+The import can't be resolved.
+
+Paths are resolved segment by segment: within the package by files and folders (import .util;
+import app.render.mesh;), in other packages only through what their index.bsl exports.
+Unknown packages go into "deps" in package.jsonc ('basalt add <url>' writes them).
+
+@@ S005
+Not part of basalt, or not allowed here (a construct from other languages, like 'while … else' or 'opaque' types,
+or a declaration in the wrong place). The message says what to write instead.
+
+@@ S006
+A literal or '.name' needs a type.
+
+Literals take the type of where they're used; when there is none, write it:
+
+    var n: i32 = 1;
+    const c: Color = .red;
+
+@@ S007
+A literal doesn't fit, or a constant expression divides by zero / shifts too far.
+
+    const b: u8 = 300;   // doesn't fit in u8
+
+@@ S008
+Signed and unsigned integers don't mix (syntax.md section 2.2). Convert one side with 'as'.
+
+@@ S009
+Can't assign to this: only variables, fields and elements can be assigned, and not through 'const'.
+
+    const x: u32 = 1;
+    x = 2;               // declare it with 'var'
+
+@@ S010
+Wrong arguments: too many or too few (parameters with default values may be left out from the end),
+or a trailing block given to a function whose last parameter isn't 'Fn'.
+
+@@ S011
+This can't be called: it's not a function (a type is initialized with 'T{ … }'), or a '#tail' call doesn't
+meet the rules (a direct call with the same signature, nothing passed by address, no pending defer).
+
+@@ S012
+No such field, member or method.
+
+Methods are called as x.method(); a type's function without self as Type.function().
+
+@@ S013
+'break' / 'continue' outside a loop, or with an unknown label.
+
+@@ S014
+The function returns a value but some path reaches the end without 'return'.
+
+@@ S015
+A cycle: a type contains itself by value (use a pointer), or a declaration depends on itself.
+
+    const Node = struct { next: ?*Node };   // a pointer is fine
+
+@@ S016
+Can't take the address of this value: only of variables, fields and elements (not of a bit field).
+A '|*x|' capture needs a variable to point into.
+
+@@ S017
+Not pub: the declaration lives in another module and isn't marked 'pub'.
+
+@@ S018
+Not a type: a type was expected here (or a compile-time value was used as a type).
+
+@@ S019
+A compile-time constant is needed here (switch prongs, enum values, global initial values, default values,
+comptime arguments, array lengths).
+
+@@ S020
+'try' needs the function to return an error union (E!T or !T).
+
+    fn load(path: []const u8) !Data { const f = try open(path); … }
+
+@@ S021
+The switch isn't exhaustive: handle every enum member / union variant / error, or add 'else'.
+Switches on integers and strings always need 'else'.
+
+@@ S022
+A variable is returned while a 'defer x.deinit(…)' is still pending: the defer runs as the function returns, so the
+caller gets a released value (syntax.md section 10.1). To hand over something you built, release it only when
+returning an error: 'errdefer'. When the function can't fail, drop the defer (the caller releases it).
+
+    var r = try fs.open(src);
+    errdefer r.deinit();     // not 'defer'
+    try r.check();
+    return r;                // the caller owns it now
+
+@@ S023
+'auto import' goes in a folder's index.bsl: it applies to every file in that folder and below.
+
+@@ S024
+Parameter default values must be compile-time constants and must come after the parameters without one.
+
+    pub fn draw_text(s: []const u8, size: f32 = 16, color: Color = .white) void { … }
+
+@@ S025
+Attribute misused: unknown, in the wrong place, or with wrong arguments (syntax.md section 4.1).
+
+The compiler knows: @inline(.always / .never), @cold, @hot, @export("name"), @section(".x"), @deprecated("…"),
+@align(N), @layout(.packed), @releases, @target("…"), @float_mode(.fast), @unroll, @vectorize,
+@derive(.eq, .hash, .order, .format, .deinit), @delegate(.{ … }), @flags.
+
+@@ S026
+Generics (syntax.md section 12): a type parameter couldn't be inferred, or a generic function / type constructor
+was used without its arguments. Each use with new arguments makes an instance; errors inside an instance
+carry notes saying where it was instantiated.
+
+    pub fn max(a: $T, b: T) T { return if (a > b) a else b; }
+    const m = max(3 as i32, 7);     // T = i32 (from the first argument); max(3, 7) can't tell what T is
+    const List(T: type) = struct { items: []T };
+    var xs: List(u32) = …;          // 'List' alone is not a type
+
+@@ S027
+Interfaces (syntax.md section 12.1): a type doesn't have a method the interface asks for, a 'where' names no type
+parameter or no interface, or an interface can't be a runtime value. A type satisfies an interface by having the
+methods (same names, same signatures with Self replaced by the type); there is no 'impl'.
+
+    pub const Shape = interface { fn area(self: *const Self) f32; };
+    fn total(xs: []const $T) f32 where T: Shape { … }   // checked when total is instantiated
+
+@@ S028
+Compile-time evaluation failed (syntax.md section 16): 'comptime f(…)', an array length, an 'inline for' sequence
+or another place that needs a compile-time value ran into something that only exists at run time (a local
+variable, a 'var', an extern function, an interface value) or an error (division by zero, an index out of
+bounds, 'unreachable', #panic, too many steps or too deep calls). Notes show where it failed and through which
+calls. Runtime arithmetic rules hold (wrapping, division by zero is an error); 'as' that doesn't fit is an error.
+
+    const table = comptime make_table();   // runs make_table while compiling; the program gets the finished table
+
+@@ S029
+An error a library reports while compiling (syntax.md section 16.1): '#compile_error(msg)' or
+'#compile_error_at(s, offset, msg)' was reached in code that is checked (a branch a compile-time condition doesn't
+cut off). Libraries use it to check strings they parse at compile time (SQL, formats, paths); the _at form points
+into the string literal you passed.
+
+@@ S030
+This can't be passed to or from C (syntax.md section 17): a function called the C way (extern fn, export fn,
+*fn) has a parameter or result type C has no equivalent for, such as an interface value, a Fn closure or a
+type only known at compile time. Slices, optionals, error unions and tagged unions are passed as C structs
+with the same layout.
+
+@@ C001
+Reading C headers failed (syntax.md section 17.2): clang reported errors for the headers of a C module in
+package.jsonc's "c" (the message has clang's output), or the command doesn't set up the toolchain.
+Check "headers", "include" and "defines" of that module.
+
+@@ S101
+Warning: the return value is not used. Use it, or discard it on purpose: _ = f();
+
+@@ S102
+Warning: the import is never used. Remove it.
+
+@@ S103
+Warning: a local variable or parameter is never used. Use it, write _ = x;, or rename it to _x.
+
+@@ S104
+Warning: this code is never reached (something before it returns, breaks or never finishes).
+
+@@ S105
+Warning: the declaration is marked @deprecated. The message says what to use instead.
+
+@@ S106
+Warning: the local's type has a 'deinit' (it's a resource), but the local is never released or handed out.
+Only fresh values count (from a call, a literal, a parameter); a copy read out of a field or an element is S112.
+
+    var buf = Buffer.init();
+    defer buf.deinit();                   // released at the end of the block
+    return value;                         // handing it out is fine too
+
+@@ S110
+Warning: a 'return' or 'try' between a resource's declaration and its release ('defer x.deinit(…)' further down, or a
+manual 'x.deinit(…)') leaves without releasing it: a leak. Write the defer right after the declaration (Zig's habit),
+so every exit runs it. When the release is a 'defer' with no other defer in between, the fix moves it up.
+
+    var list: List(u8) = .{};
+    defer list.deinit(a);                 // here, not after the 'try'
+    try read_into(&list);
+
+@@ S111
+Weak warning (shown in the editor, and on the command line with --hints): a resource's 'defer x.deinit(…)' is a few
+lines below its declaration. Nothing leaks yet (S110 is the one with an early exit in between), but right after the
+declaration it can't be skipped by a 'return' added later; the fix moves it up when no other defer is in between.
+
+@@ S112
+Warning: a value with a 'deinit' is copied out of a field, an element, '*p', a union payload or a global. The copy
+shares its memory with the original, which still owns it: releasing the copy releases it twice. Look at it through
+a pointer, or clone it to own a copy (containers' 'get' won't hand out such values: use 'get_ptr').
+
+    const l = &self.lines;                // not 'const l = self.lines;'
+
+@@ S113
+Warning: a fresh value with a 'deinit' (returned by a call) is thrown away with '_ =' or by ignoring the result,
+so it's never released: a leak. Keep it and release it, or hand it on. APIs that pair acquire / release by hand
+offer a variant without the resource (Mutex.lock_raw with unlock).
+
+    var f = try fs.open(p);
+    defer f.deinit();
+
+@@ S032
+Error: a loop marked '@vectorize(.require)' wasn't vectorized when compiling with --release (only release builds vectorize, so
+debug builds don't check). The message lists LLVM's reasons; the usual fixes:
+
+    a float sum needs reassociation:     @float_mode(.fast) on the loop
+    the iterations might overlap:        @vectorize(.independent) if you know they don't
+    an unknown trip count / a call:      loop over a slice with a known length, inline the call
+
+basalt build --release --remarks prints every vectorization decision.
+
+@@ S114
+Warning (kind 'style'): this isn't the usual way to write it (syntax.md section 24 lists one way per idea).
+The fix writes it the usual way ('basalt fix' applies them all):
+
+    .{ .x = x }            ->  .{ .x }
+    var p: P = P{ .x }     ->  var p: P = .{ .x }
+    f() catch oom()        ->  f().!          (a noreturn helper of your own)
+    a.trim()  instead of   str.trim(a)     (std's functions on slices and strings are written as methods)
+
+To keep a spot as it is, write @allow(.style) in front of it.
+
+@@ S115
+Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
+
+    comptime T: type       ->  T: type          (a type parameter is always known when compiling)
+    import x.*             ->  import x.{a, b}  (in a folder's index.bsl, 'pub import x.*' still re-exports)
+
+@@ S031
+Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).
+Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an
+interface value made from '&x', a lambda that uses local variables); storing them in a global or through a pointer
+parameter (the caller's memory) when nothing clears that place before the function returns. Functions that only run
+at compile time (called with 'comptime') aren't reported: there a slice of a local array becomes a constant.
+
+    fn bad() *const u32 { const x: u32 = 1; return &x; }   // error
+    global = &x; defer global = null;                      // fine: cleared on the way out
+
+@@ S108
+Warning: a tag in a declaration's doc comment (the comment right above it) doesn't match the declaration (syntax.md section 1.2).
+
+The tags: @param name text (a parameter that exists, once), @return text (not on functions returning void),
+@error name text (a name in the function's error set, when the set is written out), @example (code on the
+following lines), @see name. Only functions take @param / @return / @error (type constructors take @param).
+A line starting with another @word is plain text, unless it looks like a misspelled tag (@parm, @throws).
+
+    //*
+    Area of a w x h rectangle.
+    @param w width in pixels
+    @param height height    (warning: there's no parameter 'height')
+    @return the area
+    *//
+    fn area(w: u32, h: u32) u32 { return w * h; }
+
+@@ S107
+Warning: the name doesn't follow the naming convention (syntax.md section 1.1): types are PascalCase
+(abbreviations as one word: HttpServer), everything else snake_case. A type alias is a type (const Bytes = []const u8;).
+Names of C functions and type aliases starting with c_ (c_int, c_long) are exempt.
+
+@@ B001
+package.jsonc is invalid: it must be a JSON(C) object with a "name"; "deps" entries are
+{ "path": "…" } or { "url": "…", "hash": "sha256-…" } (basalt add writes both).
+
+@@ B002
+An external package ("url" dependency) couldn't be fetched, or its content hash doesn't match package.jsonc.
+If the package changed on purpose, check it and update the hash.
+
+@@ B003
+Packages depend on each other in a cycle. Move the shared part into a package both depend on.
+
+@@ B004
+One package is required in two versions (two different urls / paths under the same name). A build has
+one version of each package: pick one in the root package's "overrides":
+
+    "overrides": { "json": { "url": "…/v1.3.0/json.tar.gz", "hash": "sha256-…" } }
+
+@@ B005
+Two packages use the same symbol prefix, so their symbol names would collide. Give one a "prefix"
+in its package.jsonc.

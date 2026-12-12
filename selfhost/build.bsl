@@ -33,6 +33,7 @@ import .fuzz;
 pub const Options = struct {
     release: bool = false,
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
+    benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调运行时的 bs_bench_main
     out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
@@ -75,8 +76,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const dir = toolchain.compiler_dir(al) orelse dir_of_exe(al);
-    const tc = toolchain.find(al, dir) orelse {
+    const tc = find_toolchain(al) orelse {
         io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
         return .{ .ok = false };
     };
@@ -84,7 +84,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
-    p.tests = opts.tests or fuzzing; // 模糊测试块也是 test 块，只是不要测试运行器
+    p.tests = opts.tests or opts.benches or fuzzing; // 基准块、模糊测试块也是 test 块，只是不要测试运行器
     p.test_runner = opts.tests;
     p.c_reader = &reader;
     const loaded = p.load(input);
@@ -146,7 +146,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
     const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
     const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
-    const suffix = if (opts.tests) "_test" else if (fuzzing) "_fuzz" else "";
+    const suffix = if (opts.benches) "_bench" else if (opts.tests) "_test" else if (fuzzing) "_fuzz" else "";
     // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
     var cov = Coverage{};
     if (opts.coverage) cov = coverage_setup(al, &p, opts.out_dir, suffix);
@@ -433,7 +433,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches });
     defer e.deinit();
     e.emit_unit(unit);
     if (e.unsupported.items.len != 0) {
@@ -726,6 +726,11 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
 fn make_dirs(al: mem.Allocator, dir: []const u8) void {
     _ = al;
     toolchain.make_dirs(dir);
+}
+
+// 工具链：先按 BASALT_LIB（编译器的库）所在的地方找，再按这个程序所在的地方找
+pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
+    return toolchain.find(al, toolchain.compiler_dir(al) orelse dir_of_exe(al));
 }
 
 fn dir_of_exe(al: mem.Allocator) []const u8 {

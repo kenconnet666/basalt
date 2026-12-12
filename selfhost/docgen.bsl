@@ -1,0 +1,245 @@
+//*
+basalt doc [路径] [--out=目录]（syntax.md 第 1.2 节；同 C++ 版的 doc.cpp）：把入口所在的包里各模块 pub 的声明和它们的文档注释生成 Markdown。
+一个模块一个文件（文件名是模块的名字：app.geo.md），再加一个 index.md 列出各模块和它的概要（模块说明的第一段）。默认写到 basalt-out/doc；
+标准库的是 basalt doc std/core。
+
+写了什么：模块的说明；pub 的函数（源码里的签名 + 文档）；pub 的类型（文档、字段 / 成员 / 变体和它们的文档、pub 的方法和常量）；
+pub 的常量、全局变量；类型构造器；接口的方法。不等检查通过（语法树有了就能出，有错的地方照样列）。出 Markdown 不出 HTML：
+编辑器、代码托管、文档站都能直接看，要 HTML 时交给现成的 Markdown 工具。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.io;
+import std.core.collections.{List};
+import .load;
+import .syntax.ast;
+import .syntax.doc;
+import .codegen.toolchain;
+
+pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var input: []const u8 = ".";
+    var out_dir: []const u8 = "basalt-out/doc";
+    for (args) |x| {
+        if (x.starts_with("--out=")) out_dir = x[6..] else input = x;
+    }
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    toolchain.make_dirs(out_dir);
+    var p = load.Program.init(al);
+    defer p.deinit();
+    p.tests = true; // 按测试构建读：路径能是包的目录，根包的文件都读进来（不只是入口 import 到的）
+    if (!p.load(input)) {
+        io.eprintln($"error: can't load {input}: {p.failure}");
+        return 1;
+    }
+    var index: List(u8) = .{};
+    defer index.deinit(al);
+    const root_name = if (p.packages.items.len != 0) p.packages.items[0].name else input;
+    index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n").!).!;
+    var n: usize = 0;
+    var blk = io.blocking();
+    for (p.units.items) |u| {
+        if (u.package != 0 or u.is_c) continue; // 只写根包（依赖、std 各有各的）
+        const md = fmt.alloc_print(al, $"{module_markdown(al, &u)}\n").!;
+        const file = fmt.alloc_print(al, $"{out_dir}/{u.prefix}.md").!;
+        io.write_atomic(blk, al, file, md) catch {
+            io.eprintln($"error: can't write {file}");
+            return 1;
+        };
+        const lines = doc.Lines.init(al, u.text);
+        const m = doc.module_doc(al, &lines);
+        const summary = if (m != null and m.?.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}").! else "";
+        index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n").!).!;
+        n += 1;
+    }
+    const idx = fmt.alloc_print(al, $"{out_dir}/index.md").!;
+    io.write_atomic(blk, al, idx, index.items) catch {
+        io.eprintln($"error: can't write {idx}");
+        return 1;
+    };
+    io.eprintln($"wrote {n} module{if (n == 1) "" else "s"} to {out_dir}");
+    return 0;
+}
+
+// 一个模块的 Markdown
+fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
+    const text = u.text;
+    const lines = doc.Lines.init(al, text);
+    var out: List(u8) = .{};
+    out.append_slice(al, fmt.alloc_print(al, $"# {u.prefix}\n\n").!).!;
+    append_doc(al, &out, doc.module_doc(al, &lines));
+    for (u.module.decls) |d| {
+        switch (d.data) {
+            .fn_decl => |fd| {
+                if (!fd.is_pub or fd.is_test) continue;
+                out.append_slice(al, fmt.alloc_print(al, $"## fn {fd.name}\n\n{code(al, doc.fn_signature(al, text, fd, null))}").!).!;
+                append_doc(al, &out, doc.doc_before(al, &lines, d.span.begin));
+            },
+            .var_decl => |v| {
+                if (!v.is_pub or v.is_test or v.name.len == 0) continue;
+                const value = v.value;
+                out.append_slice(al, fmt.alloc_print(al, $"## {kind_of(v)} {v.name}\n\n{code(al, var_head(al, text, v))}").!).!;
+                append_doc(al, &out, doc.doc_before(al, &lines, d.span.begin));
+                if (value) |x| switch (x.data) {
+                    .container_type => |c| container(al, &out, text, &lines, v, &c),
+                    .interface_type => |i| {
+                        for (i.methods) |mn| {
+                            const m = mn.data.fn_decl;
+                            out.append_slice(al, fmt.alloc_print(al, $"### {v.name}.{m.name}\n\n{code(al, doc.fn_signature(al, text, m, null))}").!).!;
+                            append_doc(al, &out, doc.doc_before(al, &lines, mn.span.begin));
+                        }
+                    },
+                    else => {},
+                };
+            },
+            else => {},
+        }
+    }
+    while (out.items.len > 1 and out.items[out.items.len - 1] == '\n' and out.items[out.items.len - 2] == '\n') _ = out.pop();
+    return out.to_owned_slice(al).!;
+}
+
+fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const doc.Lines, v: *const ast.VarDecl, c: *const ast.Container) void {
+    const what = switch (c.kind) {
+        .struct_ => "Fields",
+        .enum_ => "Members",
+        .union_ => "Variants",
+    };
+    if (c.fields.len != 0) {
+        out.append_slice(al, fmt.alloc_print(al, $"**{what}**\n\n").!).!;
+        for (c.fields) |f| {
+            const last = f.value orelse f.ty;
+            const shown = collapsed(al, text[f.span.begin..if (last) |l| l.span.end else f.span.end]);
+            const d = one_line(al, doc.doc_before(al, lines, f.span.begin));
+            out.append_slice(al, fmt.alloc_print(al, $"- `{shown}`{if (d.len == 0) "" else fmt.alloc_print(al, $" — {d}").!}\n").!).!;
+        }
+        out.append_slice(al, "\n").!;
+    }
+    for (c.decls) |dn| { // pub 的方法和常量
+        switch (dn.data) {
+            .fn_decl => |fd| {
+                if (!fd.is_pub or fd.is_test) continue;
+                out.append_slice(al, fmt.alloc_print(al, $"### {v.name}.{fd.name}\n\n{code(al, doc.fn_signature(al, text, fd, null))}").!).!;
+                append_doc(al, out, doc.doc_before(al, lines, dn.span.begin));
+            },
+            .var_decl => |cv| {
+                if (!cv.is_pub) continue;
+                out.append_slice(al, fmt.alloc_print(al, $"### {v.name}.{cv.name}\n\n{code(al, var_head(al, text, cv))}").!).!;
+                append_doc(al, out, doc.doc_before(al, lines, dn.span.begin));
+            },
+            else => {},
+        }
+    }
+}
+
+// 标题里的种类：struct / enum / union / interface / const / var
+fn kind_of(v: *const ast.VarDecl) []const u8 {
+    const x = v.value orelse return if (v.is_const) "const" else "var";
+    return switch (x.data) {
+        .container_type => |c| switch (c.kind) {
+            .struct_ => "struct",
+            .enum_ => "enum",
+            .union_ => "union",
+        },
+        .interface_type => "interface",
+        else => if (v.is_const) "const" else "var",
+    };
+}
+
+// 声明的源码（到 = 前面）：pub const max_len: usize
+fn var_head(al: mem.Allocator, text: []const u8, v: *const ast.VarDecl) []const u8 {
+    var s: List(u8) = .{};
+    s.append_slice(al, fmt.alloc_print(al, $"{if (v.is_pub) "pub " else ""}{if (v.is_const) "const " else "var "}{v.name}").!).!;
+    if (v.is_ctor) {
+        s.push(al, '(').!;
+        for (v.params, 0..) |pa, i| {
+            if (i != 0) s.append_slice(al, ", ").!;
+            s.append_slice(al, collapsed(al, text[pa.span.begin..if (pa.ty) |t| t.span.end else pa.span.end])).!;
+        }
+        s.push(al, ')').!;
+    }
+    if (v.ty) |t| s.append_slice(al, fmt.alloc_print(al, $": {collapsed(al, text[t.span.begin..t.span.end])}").!).!;
+    return s.to_owned_slice(al).!;
+}
+
+fn collapsed(al: mem.Allocator, s: []const u8) []const u8 {
+    var out: List(u8) = .{};
+    doc.collapsed(al, s, &out);
+    return out.to_owned_slice(al).!;
+}
+
+fn code(al: mem.Allocator, s: []const u8) []const u8 {
+    return fmt.alloc_print(al, $"```basalt\n{s}\n```\n\n").!;
+}
+
+// 文档接在后面（没有的不接）
+fn append_doc(al: mem.Allocator, out: *List(u8), d: ?doc.DocComment) void {
+    const x = d orelse return;
+    const md = x.markdown(al);
+    if (md.len != 0) out.append_slice(al, fmt.alloc_print(al, $"{md}\n\n").!).!;
+}
+
+// 一行的说明：文档的概要和正文压成一行（字段、成员的列表里用）
+fn one_line(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
+    const x = d orelse return "";
+    const s = if (x.body.len == 0) mem.dupe(al, u8, x.summary).! else fmt.alloc_print(al, $"{x.summary} {x.body}").!;
+    for (s) |*ch| {
+        if (ch.* == '\n') ch.* = ' ';
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import std.core.time;
+
+test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型的字段和方法，不 pub 的不写" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = fmt.alloc_print(al, $"basalt-out/doc-test-{time.Instant.now().ns}").!;
+    toolchain.make_dirs(dir);
+    defer toolchain.remove_tree(al, dir);
+    const src =
+        \\// 平面几何。
+        \\
+        \\// 二维的点
+        \\pub const Vec2 = struct {
+        \\    // 横坐标
+        \\    x: f32,
+        \\    y: f32 = 0,
+        \\
+        \\    // 长度的平方
+        \\    // @return x² + y²
+        \\    pub fn len2(self: Vec2) f32 {
+        \\        return self.x * self.x + self.y * self.y;
+        \\    }
+        \\};
+        \\
+        \\// 两点的距离的平方
+        \\// @param a 一个点
+        \\// @param b 另一个点
+        \\pub fn dist2(a: Vec2, b: Vec2) f32 {
+        \\    const d = Vec2{ .x = a.x - b.x, .y = a.y - b.y };
+        \\    return d.len2();
+        \\}
+        \\
+        \\fn hidden() void {}
+        \\
+    ;
+    const file = fmt.alloc_print(al, $"{dir}/geo.bsl").!;
+    try io.write_file(io.blocking(), file, src);
+    const out = fmt.alloc_print(al, $"{dir}/doc").!;
+    try #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0);
+    const t = try io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!);
+    try #expect(t.starts_with("# geo\n\n平面几何。"));
+    try #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null);
+    try #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null);
+    try #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null);
+    try #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null);
+    try #expect(t.index_of("hidden") == null);
+}

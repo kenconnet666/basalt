@@ -439,14 +439,32 @@ pub const Program = struct {
     // 读入口所在的包和它的依赖图、标准库，再从入口起读模块；入口读不了是 false（为什么在 diags 里）
     pub fn load(self: *Program, input: []const u8) bool {
         const a = self.al();
-        if (!is_file(input)) {
+        // 测试构建（tests）可以给包的文件夹（同 C++ 版）：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
+        const folder = self.tests and is_dir(input);
+        if (!folder and !is_file(input)) {
             self.failure = fmt.alloc_print(a, $"can't read {input}: no such file").!;
             return false;
         }
         const before = self.error_count();
         self.load_packages(input);
         if (self.error_count() > before) return false; // 包和依赖有错时不读代码
-        return self.run(input);
+        var entry = input;
+        if (folder) {
+            if (self.packages.items[0].implicit) {
+                self.failure = fmt.alloc_print(a, $"{input} isn't in a package (a folder with package.jsonc, or below one)").!;
+                return false;
+            }
+            entry = path_join(a, input, "index.bsl");
+            if (!is_file(entry)) {
+                const all = self.package_files(self.packages.items[0].dir);
+                if (all.len == 0) {
+                    self.failure = fmt.alloc_print(a, $"{input} has no .bsl files").!;
+                    return false;
+                }
+                entry = all[0];
+            }
+        }
+        return self.run(entry);
     }
 
     fn error_count(self: *const Program) usize {

@@ -20,6 +20,14 @@ import .sema.cases;
 import .build;
 import .fuzz;
 import .hot;
+import .explain;
+import .rewrite;
+import .docgen;
+import .load;
+import .codegen.target;
+import .codegen.toolchain;
+import builtin;
+import std.core.c;
 
 pub fn main() void {
     const code = serve();
@@ -38,11 +46,13 @@ fn serve() u8 {
         cases.dump_check(a, args.list[2]) catch return 1;
         return 0;
     }
-    if ((what == "build" or what == "run" or what == "test" or what == "fuzz") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
-    if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] [--sanitize=address|thread] [--profile] [--coverage] [--hot] [--out-dir=dir] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
-        return 2;
-    }
+    if ((what == "build" or what == "run" or what == "test" or what == "bench" or what == "fuzz" or what == "debug") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
+    if (what == "explain" and args.list.len == 3) return explain_cmd(a, args.list[2]);
+    if (what == "env" and args.list.len == 2) return env_cmd(a);
+    if (what == "clean") return clean_cmd(a, args.list[2..]);
+    if (what == "fmt") return rewrite.fmt_cmd(a, args.list[2..]);
+    if (what == "doc") return docgen.doc_cmd(a, args.list[2..]);
+    if (what != "lsp" and what != "mcp") return usage(args.list[0]);
     var cc = capi.Compiler.load(a) catch |e| {
         log.err($"can't load the basalt library (basalt.dll / libbasalt.so; set BASALT_LIB): {#error_name(e)}");
         return 1;
@@ -68,6 +78,115 @@ fn serve() u8 {
     defer srv.deinit();
     srv.info = .{ .name = "basalt (selfhost)", .version = cc.version() };
     return server.serve(&srv) catch 1;
+}
+
+fn usage(self_name: []const u8) u8 {
+    io.eprintln($"usage: {self_name} <command> …");
+    io.eprint(
+        \\  lsp | mcp                                   language server / MCP on stdin and stdout (the default is lsp)
+        \\  build <file.bsl> [options]                  build; prints the program's path
+        \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
+        \\  test <file.bsl> [options] [--slow] [-- name-part…]   run the test blocks
+        \\  bench <file.bsl> [-- name-part…]           run the bench blocks (built with -O2)
+        \\  debug <file.bsl> [-- args…]                 build the debug build and start it in lldb (with basalt's formatters)
+        \\  fuzz <file.bsl> [--time=seconds] [--minimize] [-- name-part]   run a fuzz block under libFuzzer
+        \\  explain <code>                              what an error code means (S021, L004, …)
+        \\  env                                         the toolchain's paths (JSON)
+        \\  clean [--out-dir=dir]                       remove the output folder
+        \\  fmt [--check] [path…]                       format .bsl files (only whitespace; --check lists them)
+        \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
+        \\  tokens | ast | check <file.bsl>             dump tokens / syntax tree / what the checker made of it
+        \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
+        \\
+    );
+    return 2;
+}
+
+fn explain_cmd(a: mem.Allocator, code: []const u8) u8 {
+    const text = explain.explain(a, code) orelse {
+        log.err($"no error code '{code}' (codes look like S021, L004, P001, B002, C001)");
+        return 1;
+    };
+    defer mem.free(a, text);
+    io.print(text);
+    return 0;
+}
+
+// basalt debug：编 debug 档，用工具链里的 lldb 起（装好 basalt 的格式化器 runtime/basalt_lldb.py）；-- 后面是给程序的参数
+fn debug(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const tc = build.find_toolchain(al) orelse {
+        log.err("can't find the toolchain (lldb)");
+        return 1;
+    };
+    const lldb = fmt.alloc_print(al, $"{load.dir_of(tc.clang)}lldb{if (builtin.os == .windows) ".exe" else ""}").!;
+    var argv: List([]const u8) = .{};
+    defer argv.deinit(al);
+    argv.append_slice(al, &.{ lldb, "-o", fmt.alloc_print(al, $"command script import \"{tc.runtime}/basalt_lldb.py\"").!, "--", exe }).!;
+    argv.append_slice(al, args).!;
+    var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
+        log.err($"running {lldb} failed");
+        return 1;
+    };
+    return #trunc(u8, child.wait(io.blocking()));
+}
+
+// 工具链的各个路径（JSON，同 C++ 版的 basalt env、zig env；编辑器插件读它找 lldb 和格式化器）；路径用本机的分隔符
+fn env_cmd(a: mem.Allocator) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const exe = (process.exe_path(al) catch null) orelse "";
+    var out: List(u8) = .{};
+    defer out.deinit(al);
+    out.append_slice(al, "{\n").!;
+    json_field(al, &out, "exe", exe, false);
+    json_field(al, &out, "target", c.span(target.triple), false);
+    const tc = build.find_toolchain(al);
+    if (tc) |t| {
+        const bin = load.dir_of(t.clang);
+        const ext = if (builtin.os == .windows) ".exe" else "";
+        json_field(al, &out, "runtime", t.runtime, false);
+        json_field(al, &out, "lldb_formatters", fmt.alloc_print(al, $"{t.runtime}/basalt_lldb.py").!, false);
+        json_field(al, &out, "clang", t.clang, false);
+        json_field(al, &out, "lldb", fmt.alloc_print(al, $"{bin}lldb{ext}").!, false);
+        json_field(al, &out, "lldb_dap", fmt.alloc_print(al, $"{bin}lldb-dap{ext}").!, true);
+    } else {
+        json_field(al, &out, "error", "can't find the toolchain (clang) or runtime/basalt_rt.c", true);
+    }
+    out.append_slice(al, "}\n").!;
+    io.print(out.items);
+    return if (tc != null) 0 else 1;
+}
+
+// "名字": "路径"（本机的分隔符、按 JSON 转义）
+fn json_field(al: mem.Allocator, out: *List(u8), name: []const u8, value: []const u8, last: bool) void {
+    out.append_slice(al, fmt.alloc_print(al, $"  \"{name}\": \"").!).!;
+    for (value) |ch0| {
+        const ch = if (builtin.os == .windows and ch0 == '/') '\\' else ch0;
+        if (ch == '\\' or ch == '"') out.push(al, '\\').!;
+        out.push(al, ch).!;
+    }
+    out.append_slice(al, if (last) "\"\n" else "\",\n").!;
+}
+
+// 删产物目录（默认同 build 的 out_dir）
+fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
+    var dir = (build.Options{}).out_dir;
+    for (rest) |x| {
+        if (!x.starts_with("--out-dir=")) return usage("basalt-selfhost");
+        dir = x[10..];
+    }
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    toolchain.remove_tree(arena.allocator(), dir);
+    if (toolchain.exists(dir)) {
+        log.err($"can't remove {dir}");
+        return 1;
+    }
+    return 0;
 }
 
 // 一行一个记号「行:列 种类 原文」，诊断写到标准错误；列按码点数（同 basalt dump tokens）。有错是 1
@@ -142,7 +261,8 @@ const Cursor = struct {
 // build / run：编出来打出产物的路径；run 接着跑它、退出码照它的
 // build / run / test <file.bsl> [选项] [-- 给程序的参数 / 测试名字里的一段…]：test 是测试构建、跑测试运行器（--slow 交给它）
 fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
-    var opts = build.Options{ .tests = what == "test", .fuzz = if (what == "fuzz") "" else null };
+    // bench：按 O2 编（同 C++ 版），跑 bench 块
+    var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .fuzz = if (what == "fuzz") "" else null };
     var pass: List([]const u8) = .{};
     defer pass.deinit(a);
     var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
@@ -204,6 +324,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         io.println(r.exe);
         return 0;
     }
+    if (what == "debug") return debug(a, r.exe, pass.items);
     if (what == "fuzz") {
         var arena = mem.Arena.init(a);
         defer arena.deinit();
