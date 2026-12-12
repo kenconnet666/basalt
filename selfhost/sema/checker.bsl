@@ -32,12 +32,28 @@ pub const Note = struct {
     message: []const u8,
 };
 
+// 一行的开头和缩进（Checker.next_line）
+pub const LineAt = struct { at: u32, indent: []const u8 };
+
+// 改法的一处改动：把 span 换成 text（span 空的是插入）
+pub const Edit = struct {
+    span: Span,
+    text: []const u8,
+};
+
+// 诊断带的改法（同 C++ 的 Fix；basalt fix 改进文件、编辑器的代码动作）：只给改了不会变意思的
+pub const Fix = struct {
+    title: []const u8,
+    edits: []const Edit,
+};
+
 pub const Diag = struct {
     severity: Severity,
     code: []const u8,
     span: Span,
     message: []const u8,
     notes: List(Note) = .{},
+    fixes: List(Fix) = .{},
 };
 
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类，同 C++ 的 kWarningKinds / kWarningCodes
@@ -223,21 +239,76 @@ pub const Checker = struct {
         self.w.add(.error_, code, span, message);
     }
 
-    // 警告：@allow 管着的、正在安静地查的不报
+    // 警告：@allow 管着的、正在安静地查的不报（这时跟着的附注、改法也不加：没有“刚报的那条”）
     pub fn warn(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
-        if (self.quiet_warnings or self.w.allowed(code, span)) return;
+        if (self.quiet_warnings or self.w.allowed(code, span)) {
+            self.w.last = null;
+            return;
+        }
         self.w.add(.warning, code, span, message);
     }
 
     // 弱警告（编辑器里是提示）：同 warn
     pub fn hint(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
-        if (self.quiet_warnings or self.w.allowed(code, span)) return;
+        if (self.quiet_warnings or self.w.allowed(code, span)) {
+            self.w.last = null;
+            return;
+        }
         self.w.add(.hint, code, span, message);
     }
 
     // 给刚报的那条加一条附注
     pub fn note(self: *Checker, span: Span, message: []const u8) void {
         self.w.note(span, message);
+    }
+
+    // 给刚报的那条加一个改法（一处改动：span 换成 text）
+    pub fn fix(self: *Checker, title: []const u8, span: Span, text: []const u8) void {
+        self.w.fix(title, &.{.{ .span, .text }});
+    }
+
+    // ---- 改法用的位置（同 C++ 版）
+
+    // 位置的源码（哪个模块的都行）
+    pub fn span_text(self: *const Checker, s: Span) []const u8 {
+        if (s.unit >= self.w.prog.units.items.len) return "";
+        const t = self.w.prog.units.items[s.unit].text;
+        return t[#min(s.begin as usize, t.len)..#min(s.end as usize, t.len)];
+    }
+
+    // s 所在的整几行（前后只有空白时连行一起；同一行还有别的就是 s 自己）：删一条声明用
+    pub fn whole_lines(self: *const Checker, s: Span) Span {
+        if (s.unit != self.unit) return s;
+        const t = self.src().text;
+        var b = s.begin as usize;
+        var e = s.end as usize;
+        while (b > 0 and (t[b - 1] == ' ' or t[b - 1] == '\t')) b -= 1;
+        while (e < t.len and (t[e] == ' ' or t[e] == '\t' or t[e] == '\r')) e += 1;
+        if ((b > 0 and t[b - 1] != '\n') or (e < t.len and t[e] != '\n')) return s;
+        return .{ .unit = s.unit, .begin = b as u32, .end = (if (e < t.len) e + 1 else e) as u32 };
+    }
+
+    // s 下一行的开头和 s 那一行的缩进（把一句挪到声明后面用）；不在这个模块里是 null
+    pub fn next_line(self: *const Checker, s: Span) ?LineAt {
+        if (s.unit != self.unit) return null;
+        const t = self.src().text;
+        const nl = t[s.end as usize ..].index_of("\n");
+        const at = if (nl) |k| s.end as usize + k + 1 else t.len;
+        var bol = s.begin as usize;
+        while (bol > 0 and t[bol - 1] != '\n') bol -= 1;
+        var e = bol;
+        while (e < t.len and (t[e] == ' ' or t[e] == '\t')) e += 1;
+        return .{ .at = at as u32, .indent = t[bol..e] };
+    }
+
+    // s 前面（跳过空白）紧挨着 what 时它的位置
+    pub fn text_before(self: *const Checker, s: Span, what: []const u8) ?Span {
+        if (s.unit >= self.w.prog.units.items.len) return null;
+        const t = self.w.prog.units.items[s.unit].text;
+        var i = #min(s.begin as usize, t.len);
+        while (i > 0 and (t[i - 1] == ' ' or t[i - 1] == '\t' or t[i - 1] == '\n' or t[i - 1] == '\r')) i -= 1;
+        if (i < what.len or t[i - what.len .. i] != what) return null;
+        return .{ .unit = s.unit, .begin = (i - what.len) as u32, .end = i as u32 };
     }
 
     // 报 S005：还不支持的写法
@@ -253,6 +324,7 @@ pub const World = struct {
     types: *types.TypeTable,
     opts: Options = .{},
     diags: List(Diag) = .{},
+    last: ?usize = null, // 刚报的那条（附注、改法加给它）；刚报的警告被 @allow 消掉了是 null
     allows: []List(Allow) = &.{}, // 每个模块（文件）的
     mods: []Checker = &.{},
     functions: List(*hir.Function) = .{}, // 要生成的函数（定了签名的）
@@ -293,7 +365,14 @@ pub const World = struct {
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
         if (severity == .error_) self.errors += 1;
+        self.last = self.diags.items.len;
         self.diags.push(self.a, .{ .severity, .code, .span, .message }).!;
+    }
+
+    // 给刚报的那条加一个改法（刚报的被 @allow 消掉了就不加）
+    pub fn fix(self: *World, title: []const u8, edits: []const Edit) void {
+        const i = self.last orelse return;
+        self.diags.items[i].fixes.push(self.a, .{ .title, .edits = mem.dupe(self.a, Edit, edits).! }).!;
     }
 
     // first 以后报的每一条都加这条附注
@@ -302,8 +381,8 @@ pub const World = struct {
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
-        if (self.diags.items.len == 0) return;
-        self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span, .message }).!;
+        const i = self.last orelse return;
+        self.diags.items[i].notes.push(self.a, .{ .span, .message }).!;
     }
 
     // 查完：警告按它所在的包调（同 C++ 的驱动，build.md 第 4.5 节）——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
@@ -338,6 +417,7 @@ pub const World = struct {
 
     pub fn rewind(self: *World, m: Mark) void {
         self.diags.items = self.diags.items[0..m.diags];
+        self.last = null;
         self.errors = m.errors;
     }
 
@@ -362,6 +442,7 @@ pub const World = struct {
             kept += 1;
         }
         self.diags.items = self.diags.items[0..kept];
+        self.last = null; // 去掉了几条：刚报的那条不一定还在原处
     }
 
     // first 以后报在 within 里的去掉（#compile_error 以后这个函数里连带的错不报，同 Zig）；别处的留着
@@ -377,6 +458,7 @@ pub const World = struct {
             kept += 1;
         }
         self.diags.items = self.diags.items[0..kept];
+        self.last = null; // 去掉了几条：刚报的那条不一定还在原处
     }
 
     // 这条警告在不在哪个 @allow 管的范围里

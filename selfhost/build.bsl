@@ -37,6 +37,8 @@ pub const Options = struct {
     check_only: bool = false, // basalt check：读进整个包（test 块也查）、查完就停，不生成
     deny_warnings: bool = false, // --deny-warnings：有警告就失败
     output: []const u8 = "", // -o：产物放在这（默认 <out_dir>/bin/<档>/<名字>）
+    quiet: bool = false, // 不打诊断（basalt fix 自己看诊断带的改法）
+    on_checked: ?CheckedHook = null, // 装完模块、查完以后交给它（有错也交；装模块失败时 World 是空的）
     out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
@@ -49,6 +51,12 @@ pub const Options = struct {
     base_exe: []const u8 = "",
     on_module: ?ModuleHook = null, // 每个模块优化完交给它（热重载记指纹、改成补丁）；返回 false 是这个模块不出目标文件。设了时不用缓存
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
+};
+
+// 查完的钩子：(ctx, 装好的程序, 查完的整个程序或者空的)
+pub const CheckedHook = struct {
+    ctx: *anyopaque,
+    f: *fn (*anyopaque, *load.Program, ?*World) void,
 };
 
 // 模块优化完的钩子（几个工作线程同时调）：(ctx, 模块的下标, llvm-c 和中间层, 模块)
@@ -91,9 +99,10 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     p.test_runner = opts.tests;
     p.c_reader = &reader;
     const loaded = p.load(input);
-    for (p.diags.items) |d| print_load_diag(al, d);
+    if (!opts.quiet) for (p.diags.items) |d| print_load_diag(al, d);
     if (!loaded) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
+        if (opts.on_checked) |h| h.f(h.ctx, &p, null);
         return .{ .ok = false };
     }
     var tt = types.TypeTable.init(al);
@@ -106,6 +115,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     w.setup();
     check_world(&w);
     w.adjust_warnings();
+    if (opts.on_checked) |h| h.f(h.ctx, &p, &w);
     var lines = Lines.init(al, &p);
     var errors: u32 = p.diags.items.len as u32; // 装模块时报的（import 找不到、语法错）都是错误
     var warnings: u32 = 0;
@@ -113,6 +123,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         if (d.severity == .hint and !opts.hints) continue;
         if (d.severity == .error_) errors += 1;
         if (d.severity == .warning) warnings += 1;
+        if (opts.quiet) continue;
         print_diag(al, &lines, d.severity, d.code, d.span, d.message);
         for (d.notes.items) |n| print_diag(al, &lines, .note, "", n.span, n.message);
     }

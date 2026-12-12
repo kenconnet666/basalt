@@ -1457,6 +1457,7 @@ pub fn vector_index(b: *Body, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) 
             if (k >= 0 and k < 4 and v.len <= 4) {
                 const lane = "xyzw"[k as usize .. k as usize + 1];
                 style(b, n.span, fmt.alloc_print(b.al(), $"lane {k} of a vector is written 'v.{lane}'").!);
+                style_fix(b, fmt.alloc_print(b.al(), $"write '.{lane}'").!, .{ .begin = ix.base.span.end, .end = n.span.end }, fmt.alloc_print(b.al(), $".{lane}").!);
             }
         }
         return mk(b, v.elem, n.span, .{ .index = .{ .base, .index = i, .checked = false } });

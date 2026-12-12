@@ -3,7 +3,7 @@
 只看写法、不等类型；查的时候报的——正写法以外的写法（S114）、用到了 @deprecated 的（S105）。
 *//
 
-import std.core.collections.{List, Set};
+import std.core.collections.{List, Set, HashMap};
 import std.core.fmt;
 import ..syntax.ast;
 import ..syntax.doc;
@@ -43,14 +43,50 @@ fn warn_imports(c: *Checker) void {
         const name = if (imp.items.len == 0) bound_name(imp) else text_of(c, s.span);
         s.used = named.contains(name) or w.allowed("S102", s.span);
     }
+    // 同一条 import 里没用到的有几个（都没用到时改法删整条）
+    var unused_items: HashMap(*ast.Node, usize) = .{};
+    defer unused_items.deinit(c.al());
     for (c.symbols.items) |s| {
-        if (s.is_import and !s.used) c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{text_of(c, s.span)}' is imported but never used").!);
+        if (!s.is_import or s.used) continue;
+        const k = s.decl.?;
+        unused_items.put(c.al(), k, (unused_items.get(k) orelse 0) + 1).!;
+    }
+    for (c.symbols.items) |s| {
+        if (!s.is_import or s.used) continue;
+        c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{text_of(c, s.span)}' is imported but never used").!);
+        remove_import(c, s.decl.?, s.span, unused_items.get(s.decl.?) orelse 1);
     }
     for (c.globs.items) |g| {
         if (g.used or g.decl.is_pub) continue; // pub import .x.* 是转出给别人用的，不报
         const at = c.at(g.decl.path_span);
         c.warn("S102", at, fmt.alloc_print(c.al(), $"nothing from '{text_of(c, at)}' is used").!);
+        if (glob_node(c, g.decl)) |node| c.fix("remove the unused import", c.whole_lines(c.at(node.span)), "");
     }
+}
+
+// 删掉没用到的 import 的改法：一条 import 里只有它、或者都没用到时删整条；不然删这个名字和它前后的逗号
+fn remove_import(c: *Checker, node: *ast.Node, item: Span, unused: usize) void {
+    const imp = node.data.import_decl;
+    if (imp.items.len <= 1 or unused == imp.items.len) {
+        c.fix("remove the unused import", c.whole_lines(c.at(node.span)), "");
+        return;
+    }
+    var k: usize = 0;
+    while (k < imp.items.len and imp.items[k].span.begin != item.begin) k += 1;
+    if (k == imp.items.len) return;
+    if (k + 1 < imp.items.len) {
+        c.fix("remove the unused name", .{ .unit = item.unit, .begin = item.begin, .end = imp.items[k + 1].span.begin }, "");
+    } else {
+        c.fix("remove the unused name", .{ .unit = item.unit, .begin = imp.items[k - 1].span.end, .end = item.end }, "");
+    }
+}
+
+// import .x.* 的那条声明（Glob 只记了 ast.Import）
+fn glob_node(c: *Checker, imp: *ast.Import) ?*ast.Node {
+    for (c.src().module.decls) |d| {
+        if (d.data == .import_decl and d.data.import_decl == imp) return d;
+    }
+    return null;
 }
 
 // 文档注释的标签（S108，syntax.md 第 1.2 节）：@param 要是真有的参数、不重复；什么都不返回的不写 @return；
@@ -163,8 +199,9 @@ fn removed_forms(c: *Checker) void {
         };
         for (params) |p| {
             if (!p.is_comptime or !is_type_kw(p.ty)) continue;
-            const at = word_before(c, p.span, "comptime") orelse p.span;
-            c.err("S115", c.at(at), fmt.alloc_print(c.al(), $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'").!);
+            const kw = word_before(c, p.span, "comptime");
+            c.err("S115", c.at(kw orelse p.span), fmt.alloc_print(c.al(), $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'").!);
+            if (kw) |k| c.fix("drop 'comptime'", c.at(.{ .begin = k.begin, .end = p.span.begin }), "");
         }
     }
 }
@@ -186,6 +223,12 @@ pub fn style(b: *Body, at: ast.Span, msg: []const u8) void {
     b.x.c.warn("S114", b.at(at), msg);
 }
 
+// 风格警告的改法（贴进来的 inline fn 里没报的不加）
+pub fn style_fix(b: *Body, title: []const u8, at: ast.Span, text: []const u8) void {
+    if (b.paste != null) return;
+    b.x.c.fix(title, b.at(at), text);
+}
+
 // var x: T = T{ … }：类型写了两遍，写成 .{ … }
 pub fn same_type_twice(c: *Checker, v: *ast.VarDecl) void {
     const val = v.value orelse return;
@@ -194,6 +237,7 @@ pub fn same_type_twice(c: *Checker, v: *ast.VarDecl) void {
     const ti = val.data.typed_init;
     if (text_of(c, c.at(ti.ty.span)) != text_of(c, c.at(tn.span))) return;
     c.warn("S114", c.at(ti.ty.span), "the type is already written on the left: write '.{ … }'");
+    c.fix("write '.{ … }'", c.at(ti.ty.span), ".");
 }
 
 // .x = x：写成 .x（同名字段的简写）
@@ -201,6 +245,7 @@ pub fn same_name_field(b: *Body, it: ast.InitItem) void {
     const v = it.value orelse return;
     if (it.name.len == 0 or it.spread or v.data != .ident or v.data.ident != it.name or v.span.begin == it.name_span.begin) return;
     style(b, .{ .begin = it.name_span.begin, .end = v.span.end }, fmt.alloc_print(b.al(), $"'.{it.name} = {it.name}' is written '.{it.name}'").!);
+    style_fix(b, fmt.alloc_print(b.al(), $"write '.{it.name}'").!, .{ .begin = it.name_span.end, .end = v.span.end }, "");
 }
 
 // x catch oom()（自己写的 noreturn、不带参数）：写成 x.!
@@ -217,6 +262,11 @@ pub fn catch_noreturn_style(b: *Body, c: ast.Catch) void {
     const sig = f.ty orelse return;
     if (sig.data.function.ret.data != .noreturn) return;
     style(b, .{ .begin = c.op_span.begin, .end = c.rhs.span.end }, "stop on an error with 'x.!': it also prints where the error came from");
+    const postfix = switch (c.lhs.data) {
+        .call, .ident, .field, .index, .unwrap, .deref => true,
+        else => false,
+    };
+    if (postfix) style_fix(b, "write '.!'", .{ .begin = c.lhs.span.end, .end = c.rhs.span.end }, ".!");
 }
 
 // str.trim(s)、slice.contains(xs, x)：内建类型的方法的模块里、第一个参数是切片的函数写成方法（syntax.md 第 24 节的写法总表）
@@ -238,7 +288,9 @@ pub fn method_form_style(b: *Body, s: *Symbol, n: *ast.Node, c: ast.Call) void {
     var rest: []const u8 = "";
     const whole = text_of(b.x.c, b.at(n.span));
     if (c.args.len > 1 and whole.ends_with(")")) rest = text_of(b.x.c, b.at(.{ .begin = c.args[1].span.begin, .end = n.span.end - 1 }));
-    style(b, n.span, fmt.alloc_print(b.al(), $"'{fd.name}' is a method of its first argument: write '{rr}.{fd.name}({rest})'").!);
+    const text = fmt.alloc_print(b.al(), $"{rr}.{fd.name}({rest})").!;
+    style(b, n.span, fmt.alloc_print(b.al(), $"'{fd.name}' is a method of its first argument: write '{text}'").!);
+    style_fix(b, "write as a method", n.span, text);
 }
 
 // seq.items(xs).filter(…).map(…).count() 这样的链：写成查询

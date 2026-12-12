@@ -186,6 +186,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
     const it = it_t.data.interface_;
     if (e.ty.data != .pointer or e.ty.data.pointer.many or e.ty.data.pointer.elem.data == .interface_) {
         rep(b, "S027", span, $"an interface value is made from a pointer: write '&{shown} as {it.display}'");
+        if (e.ty.data != .pointer and is_place(e)) b.x.c.fix(fmt.alloc_print(b.al(), $"take its address: '&{shown}'").!, .{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin }, "&");
         return error_expr(b, span);
     }
     if (runtime_problem(b, it)) |p| {

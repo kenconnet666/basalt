@@ -111,6 +111,11 @@ inline fn warn(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     b.x.c.warn(code, b.at(span), fmt.alloc_print(b.al(), s).!);
 }
 
+// 给刚报的那条加一个改法（这个模块里的位置）
+pub fn fix(b: *Body, title: []const u8, span: ast.Span, text: []const u8) void {
+    b.x.c.fix(title, b.at(span), text);
+}
+
 pub fn tname(b: *Body, t: *const Type) []u8 {
     return types.type_name(b.al(), t);
 }
@@ -197,6 +202,7 @@ fn drop_repeats(w: *World, first: usize) void {
         kept += 1;
     }
     w.diags.items = w.diags.items[0..kept];
+    w.last = null;
 }
 
 pub fn check_bodies(c: *Checker) void {
@@ -367,6 +373,10 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
 fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     if (l.used or l.hidden or l.name.len == 0 or l.name[0] == '_' or is_err(l.ty)) return;
     b.x.c.warn("S103", l.span, fmt.alloc_print(b.al(), $"{what}'{l.name}' is never used (write '_ = {l.name};', or name it '_{l.name}' if that's on purpose)").!);
+    // 名字在位置的开头（参数 x: T）或结尾（捕获 |*x|）
+    const text = b.x.c.span_text(l.span);
+    const at: ?u32 = if (text.starts_with(l.name)) l.span.begin else if (text.ends_with(l.name)) l.span.end - l.name.len as u32 else null;
+    if (at) |k| b.x.c.fix(fmt.alloc_print(b.al(), $"rename it to '_{l.name}'").!, .{ .unit = l.span.unit, .begin = k, .end = k }, "_");
 }
 
 fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: bool) *hir.Local {
@@ -675,8 +685,9 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         if (b.find_local(v.data.ident)) |l| {
             for (b.release_defers.items) |rd| {
                 if (rd.local != l) continue;
-                const fix = if (ret.data == .error_union) "use 'errdefer' (it releases only when returning an error)" else "drop the 'defer' (the caller releases it)";
-                rep(b, "S022", v.span, $"'{l.name}' is released by the 'defer' above when this returns, so the caller gets a released value: {fix}");
+                const advice = if (ret.data == .error_union) "use 'errdefer' (it releases only when returning an error)" else "drop the 'defer' (the caller releases it)";
+                rep(b, "S022", v.span, $"'{l.name}' is released by the 'defer' above when this returns, so the caller gets a released value: {advice}");
+                if (ret.data == .error_union) b.x.c.fix("use 'errdefer'", b.at(.{ .begin = rd.span.begin, .end = rd.span.begin + 5 }), "errdefer");
                 b.x.c.note(b.at(rd.span), "released here");
                 break;
             }
@@ -776,9 +787,11 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
                     warn(b, "S113", span, $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: keep it in a 'scope' variable, or release it");
                 } else {
                     warn(b, "S101", span, $"the return value of '{callee.display}' ({tname(b, e.ty)}) is not used; write '_ = …' to discard it");
+                    fix(b, "discard the value with '_ = '", .{ .begin = span.begin, .end = span.begin }, "_ = ");
                 }
             } else {
                 rep(b, "S002", span, $"the value ({tname(b, e.ty)}) is not used; write '_ = …' to discard it");
+                fix(b, "discard the value with '_ = '", .{ .begin = span.begin, .end = span.begin }, "_ = ");
             }
         },
     }
@@ -1078,7 +1091,8 @@ fn copied_from(e0: ?*hir.Expr) ?[]const u8 {
 }
 
 // 声明和释放之间：var x = …; 后面同一层的 x.deinit(…)（defer 里的或者手动的）
-const ReleaseHint = struct { local: *hir.Local, decl: *ast.VarDecl, call: *ast.Node, early: bool, manual: bool };
+// movable：释放是紧跟着能挪的 defer（中间没有别的 defer）——改法把它挪到声明后面
+const ReleaseHint = struct { local: *hir.Local, decl: *ast.VarDecl, decl_span: ast.Span, release: *ast.Node, call: *ast.Node, early: bool, manual: bool, movable: bool };
 
 // x.deinit(…)（不带尾随块）：给出那个调用
 fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
@@ -1135,8 +1149,12 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
             }
             const call = c orelse continue;
             var early = false;
-            for (stmts[i + 1 .. j]) |x| early = early or skips_release(b, x, v.name);
-            if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .call, .early, .manual = !is_defer }).!;
+            var other_defer = false;
+            for (stmts[i + 1 .. j]) |x| {
+                early = early or skips_release(b, x, v.name);
+                other_defer = other_defer or x.data == .defer_stmt;
+            }
+            if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .decl_span = s.span, .release = sj, .call, .early, .manual = !is_defer, .movable = is_defer and !other_defer }).!;
             break;
         }
     }
@@ -1153,6 +1171,11 @@ fn warn_release_hints(b: *Body) void {
         } else {
             b.x.c.hint("S111", b.at(h.decl.name_span), fmt.alloc_print(b.al(), $"'{x}' is released by a 'defer' a few lines down: put it right after the declaration, where it can't be skipped").!);
         }
+        if (!h.movable) continue;
+        const next = b.x.c.next_line(b.at(h.decl_span)) orelse continue;
+        const call = n_text(b, h.call.span);
+        const at = Span{ .unit = b.x.c.unit, .begin = next.at, .end = next.at };
+        b.x.c.w.fix("move the 'defer' right after the declaration", &.{ .{ .span = at, .text = fmt.alloc_print(b.al(), $"{next.indent}defer {call};\n").! }, .{ .span = b.x.c.whole_lines(b.at(h.release.span)), .text = "" } });
     }
 }
 
@@ -2552,6 +2575,7 @@ fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pr
     if (c.by_ref) {
         if (elem.data == .pointer) {
             rep(b, "S002", c.span, $"the value of {tname(b, o.ty)} is already a pointer: write '|x|'");
+            if (b.x.c.text_before(b.at(c.span), "*")) |star| b.x.c.fix("drop the '*'", star, "");
             return null;
         }
         if (!is_place(o)) {
@@ -2583,6 +2607,7 @@ pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.C
         if (c) |cap| {
             if (cap.by_ref) {
                 rep(b, "S002", cap.span, $"'|*x|' isn't supported on an error union; write '|x|'");
+                if (b.x.c.text_before(b.at(cap.span), "*")) |star| b.x.c.fix("drop the '*'", star, "");
             } else if (eu.payload.data != .void_) {
                 payload.* = mk(b, eu.payload, cap.span, .{ .err_value = local_ref(b, tmp, cond.span) });
             } else if (!cap.destructure and cap.name != "_") {

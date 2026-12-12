@@ -22,7 +22,7 @@ import std.core.io.process;
 import std.core.json;
 import .packages;
 import std.core.collections.{List, HashMap};
-import .syntax.lexer.{Diags};
+import .syntax.lexer.{Diags, Fix};
 import .syntax.ast;
 import .syntax.parser;
 import .cinterop.clang;
@@ -37,6 +37,7 @@ pub const Diag = struct {
     begin: u32 = 0,
     end: u32 = 0,
     message: []const u8,
+    fix: ?Fix = null, // 语法报的带改法（缺的 ';'）：basalt fix 改进文件
 };
 
 pub const Dep = struct {
@@ -407,6 +408,15 @@ pub const Program = struct {
 
     fn err(self: *Program, code: []const u8, file: []const u8, begin: u32, end: u32, message: []const u8) void {
         self.diags.push(self.al(), .{ .code, .file, .begin, .end, .message }).!;
+    }
+
+    // 语法的诊断（连同改法）记下来
+    fn parse_diags(self: *Program, shown: []const u8, diags: *const Diags) void {
+        const a = self.al();
+        for (diags.list.items) |d| {
+            self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message).!);
+            if (d.fix) |f| self.diags.items[self.diags.items.len - 1].fix = .{ .title = mem.dupe(a, u8, f.title).!, .begin = f.begin, .end = f.end, .text = mem.dupe(a, u8, f.text).! };
+        }
     }
 
     fn err_at(self: *Program, code: []const u8, from: Span, message: []const u8) void {
@@ -861,7 +871,7 @@ pub const Program = struct {
         var diags = Diags{ .a };
         defer diags.deinit();
         const m = parser.parse(a, text, &diags);
-        for (diags.list.items) |d| self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message).!);
+        self.parse_diags(shown, &diags);
         self.units.push(a, .{
             .path = shown,
             .key,
@@ -907,7 +917,7 @@ pub const Program = struct {
         defer diags.deinit();
         const shown = fmt.alloc_print(a, $"<c:{m.name}>").!;
         const parsed = parser.parse(a, ci.source, &diags);
-        for (diags.list.items) |d| self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message).!);
+        self.parse_diags(shown, &diags);
         self.units.push(a, .{ .path = shown, .key, .prefix = fmt.alloc_print(a, $"{pk.prefix}.c.{m.name}").!, .package = pkg, .module = parsed, .text = ci.source, .lazy = pkg != 0, .is_c = true }).!;
         self.disk.push(a, "").!;
         self.c_units.push(a, id).!;

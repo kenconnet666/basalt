@@ -1162,7 +1162,10 @@ fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
     const lf = link.data.field;
     const o = check(b, lf.base, null);
     if (o.ty.data != .optional) {
-        if (!is_err(o.ty)) rep(b, "S002", lf.name_span, $"'?.' needs an optional on the left, found {tname(b, o.ty)} (write '.')");
+        if (!is_err(o.ty)) {
+            rep(b, "S002", lf.name_span, $"'?.' needs an optional on the left, found {tname(b, o.ty)} (write '.')");
+            if (b.x.c.text_before(b.at(lf.name_span), "?.")) |q| b.x.c.fix("write '.'", q, ".");
+        }
         b.chain_base.put(b.al(), link, error_expr(b, lf.base.span)).!; // 报过了：链接着查、不连着报
         const r = check(b, n, null);
         _ = b.chain_base.remove(link);
@@ -1560,6 +1563,12 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
             const pt = ut.variants.items[i].payload;
             if (pt.data == .void_) {
                 rep(b, "S002", it.name_span, $"'.{it.name}' carries no value; write '.{it.name}'");
+                const text = n_text(b, n.span);
+                if (text.index_of("{")) |brace| { // Shape{ .none = {} } → Shape.none、.{ .none = {} } → .none
+                    const head = text[0..brace].trim();
+                    const with = fmt.alloc_print(b.al(), $"{if (head.len == 0 or head == ".") "" else head}.{it.name}").!;
+                    fix(b, fmt.alloc_print(b.al(), $"write '{with}'").!, n.span, with);
+                }
                 return error_expr(b, n.span);
             }
             const v = it.value orelse return todo(b, n.span);

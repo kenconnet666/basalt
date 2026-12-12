@@ -5,7 +5,8 @@
     路径是文件或文件夹（在文件夹里递归找 .bsl，跳过 basalt-out、node_modules、. 开头的）；不给路径就是当前文件夹。
     --check：不改文件，列出要改的，有就退出码 1（CI 用）。
 
-fix（把诊断里带的改法改进文件）等检查器的诊断带上改法以后接在这里（docs/plan.md）。
+  - fix [--check] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包
+    （std、下载的包、C 头文件生成的不动）；同一处改法只改一次，和前一处重叠的不改（再跑一遍接着改）。--check：列出要改的、有就退出码 1。
 *//
 
 import std.core.mem;
@@ -13,6 +14,9 @@ import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
 import .syntax.format;
+import .load;
+import .build;
+import .sema.checker.{World};
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
@@ -58,6 +62,110 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     return if (failed != 0 or (check and changed != 0)) 1 else 0;
 }
 
+pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var check = false;
+    var paths: List([]const u8) = .{};
+    defer paths.deinit(al);
+    for (args) |x| {
+        if (x == "--check") check = true else paths.push(al, x).!;
+    }
+    if (paths.items.len == 0) paths.push(al, ".").!;
+    var got = Fixes{ .al };
+    for (paths.items) |p| {
+        _ = build.build(a, p, .{ .check_only = true, .quiet = true, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
+    }
+    var failed = false;
+    var files: usize = 0;
+    var applied: usize = 0;
+    var blk = io.blocking();
+    for (got.files.items) |*f| {
+        // 按位置排、同样的只留一处；和前一处重叠的不改
+        f.edits.items.sort_by(|x, y| x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
+        var keep: List(FileEdit) = .{};
+        defer keep.deinit(al);
+        for (f.edits.items) |e| {
+            if (keep.items.len != 0) {
+                const last = keep.items[keep.items.len - 1];
+                if (last.begin == e.begin and last.end == e.end and last.text == e.text) continue; // 同样的
+                if (e.begin < last.end) continue; // 和前一处重叠
+            }
+            keep.push(al, e).!;
+        }
+        if (keep.items.len == 0) continue;
+        var text: []const u8 = f.text;
+        var i = keep.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = keep.items[i];
+            text = fmt.alloc_print(al, $"{text[0..e.begin]}{e.text}{text[e.end..]}").!;
+        }
+        files += 1;
+        applied += keep.items.len;
+        const shown = load.display_path(al, f.path);
+        if (check) {
+            for (keep.items) |e| io.println($"{shown}: {e.title}");
+        } else {
+            io.write_atomic(blk, al, f.path, text) catch {
+                io.eprintln($"error: can't write {shown}");
+                failed = true;
+                continue;
+            };
+            io.println($"fixed {keep.items.len} in {shown}");
+        }
+    }
+    if (check and applied != 0) io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
+    return if (failed or (check and applied != 0)) 1 else 0;
+}
+
+const FileEdit = struct { begin: usize, end: usize, text: []const u8, title: []const u8 };
+const FileFixes = struct { path: []const u8, text: []const u8, edits: List(FileEdit) = .{} };
+
+// 收到的改法：按文件（几个入口查到同一个文件时同样的改动后面去重）
+const Fixes = struct {
+    al: mem.Allocator,
+    files: List(FileFixes) = .{},
+
+    fn file(self: *Fixes, path: []const u8, text: []const u8) *FileFixes {
+        for (self.files.items) |*f| {
+            if (f.path == path) return f;
+        }
+        self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, path).!, .text = mem.dupe(self.al, u8, text).! }).!;
+        return &self.files.items[self.files.items.len - 1];
+    }
+
+    fn add(self: *Fixes, path: []const u8, text: []const u8, begin: u32, end: u32, with: []const u8, title: []const u8) void {
+        const f = self.file(path, text);
+        f.edits.push(self.al, .{ .begin, .end, .text = mem.dupe(self.al, u8, with).!, .title = mem.dupe(self.al, u8, title).! }).!;
+    }
+};
+
+// build 查完时调：用户自己的包里的文件上的改法收下来（一个改法的几处改动都在用户的文件里才收）
+fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
+    const self = ctx as *Fixes;
+    const mine: Fn(u32) bool = |unit| unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
+    for (p.diags.items) |d| { // 语法报的（缺的 ';'）
+        const f = d.fix orelse continue;
+        for (p.units.items) |u| {
+            if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external) self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
+        }
+    }
+    const world = w orelse return;
+    for (world.diags.items) |d| {
+        for (d.fixes.items) |f| {
+            var ok = true;
+            for (f.edits) |e| ok = ok and mine(e.span.unit);
+            if (!ok) continue;
+            for (f.edits) |e| {
+                const u = &p.units.items[e.span.unit];
+                self.add(u.path, u.text, e.span.begin, e.span.end, e.text, f.title);
+            }
+        }
+    }
+}
+
 // 路径是文件就是它；是文件夹就递归找 .bsl（跳过产物、依赖、. 开头的文件夹）
 fn collect(al: mem.Allocator, p: []const u8, out: *List([]const u8)) void {
     var blk = io.blocking();
@@ -74,4 +182,171 @@ fn collect(al: mem.Allocator, p: []const u8, out: *List([]const u8)) void {
             out.push(al, if (sub.starts_with("./")) sub[2..] else sub).!;
         }
     }
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import std.core.time;
+
+// 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
+// clean：改完的文件查一遍没有错
+fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) ![]const u8 {
+    const dir = try fmt.alloc_print(al, $"basalt-out/fix-test-{time.Instant.now().ns}");
+    try io.blocking().make_path(dir);
+    const file = try fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{ "--check", file }) == 1);
+    try #expect(fix_cmd(a, &.{file}) == 0);
+    const after = try io.read_file(io.blocking(), al, file);
+    try #expect(fix_cmd(a, &.{ "--check", file }) == 0); // 改完没有要改的了
+    if (clean) try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+    io.blocking().delete_tree(al, dir) catch {};
+    return after;
+}
+
+test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字、没用的返回值加 _ =；--check 只列出来" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.core.io;
+        \\import std.core.{List, mem};
+        \\
+        \\fn one() u32 {
+        \\    return 1;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const count: u32 = 2;
+        \\    one();
+        \\    var xs: List(u32) = .{};
+        \\    _ = &xs;
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.core.{List};
+        \\
+        \\fn one() u32 {
+        \\    return 1;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const _count: u32 = 2;
+        \\    _ = one();
+        \\    var xs: List(u32) = .{};
+        \\    _ = &xs;
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, false)) == after);
+}
+
+// 意图明确的错误也带改法：改完这个文件就没有错了（缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来）
+test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、没用的值、没有载荷的变体、接口值取地址、同名字段写成 .x）" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\const Shape = interface {
+        \\    fn area(self: *const Self) f32;
+        \\};
+        \\
+        \\const Circle = struct {
+        \\    r: f32,
+        \\
+        \\    pub fn area(self: *const Circle) f32 {
+        \\        return self.r;
+        \\    }
+        \\};
+        \\
+        \\const Kind = union(enum) {
+        \\    big: u32,
+        \\    none,
+        \\};
+        \\
+        \\const P = struct {
+        \\    x: u32,
+        \\};
+        \\
+        \\
+        \\fn half(p: ?*u32) u32 {
+        \\    if (p) |*q| {
+        \\        return q.* / 2;
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+        \\fn three() u32 {
+        \\    const x: u32 = 3
+        \\    return x;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const x = three();
+        \\    const p: P = .{ .x = x };
+        \\    _ = p?.x;
+        \\    x + 1;
+        \\    const k = Kind{ .none = 1 };
+        \\    _ = k;
+        \\    const c = Circle{ .r = 1 };
+        \\    const s = c as Shape;
+        \\    _ = s.area();
+        \\    var n: u32 = 4;
+        \\    _ = half(&n);
+        \\}
+        \\
+    ;
+    const after =
+        \\const Shape = interface {
+        \\    fn area(self: *const Self) f32;
+        \\};
+        \\
+        \\const Circle = struct {
+        \\    r: f32,
+        \\
+        \\    pub fn area(self: *const Circle) f32 {
+        \\        return self.r;
+        \\    }
+        \\};
+        \\
+        \\const Kind = union(enum) {
+        \\    big: u32,
+        \\    none,
+        \\};
+        \\
+        \\const P = struct {
+        \\    x: u32,
+        \\};
+        \\
+        \\
+        \\fn half(p: ?*u32) u32 {
+        \\    if (p) |q| {
+        \\        return q.* / 2;
+        \\    }
+        \\    return 0;
+        \\}
+        \\
+        \\fn three() u32 {
+        \\    const x: u32 = 3;
+        \\    return x;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const x = three();
+        \\    const p: P = .{ .x };
+        \\    _ = p.x;
+        \\    _ = x + 1;
+        \\    const k = Kind.none;
+        \\    _ = k;
+        \\    const c = Circle{ .r = 1 };
+        \\    const s = &c as Shape;
+        \\    _ = s.area();
+        \\    var n: u32 = 4;
+        \\    _ = half(&n);
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }

@@ -60,6 +60,7 @@ fn serve() u8 {
     if (what == "env" and args.list.len == 2) return env_cmd(a);
     if (what == "clean") return clean_cmd(a, args.list[2..]);
     if (what == "fmt") return rewrite.fmt_cmd(a, args.list[2..]);
+    if (what == "fix") return rewrite.fix_cmd(a, args.list[2..]);
     if (what == "doc") return docgen.doc_cmd(a, args.list[2..]);
     if (what == "add") return packages.add_cmd(a, args.list[2..]);
     if (what != "lsp" and what != "mcp") return usage(args.list[0]);
@@ -104,6 +105,7 @@ fn usage(self_name: []const u8) u8 {
         \\  env                                         the toolchain's paths (JSON)
         \\  clean [--out-dir=dir]                       remove the output folder
         \\  fmt [--check] [path…]                       format .bsl files (only whitespace; --check lists them)
+        \\  fix [--check] [path…]                       apply the fixes the diagnostics carry (--check lists them)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
         \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
