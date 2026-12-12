@@ -11,9 +11,11 @@ import ..sema.checker.{Span};
 import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
+import .debug;
 
 pub fn block(e: *Emitter, blk: *hir.Block) void {
-    if (blk.inlined != null or blk.back_to_caller) {} // 贴进来的 inline fn 的内联作用域：调试信息那一步
+    const saved = debug.enter_block(e, blk, blk == e.cur.?.body.?);
+    defer debug.leave_block(e, saved);
     push_scope(e);
     for (blk.stmts.items) |s| {
         // return / break / continue 以后剩下的语句走不到（没有 goto）：不生成（同 clang 跳过 return 后面没有标号的代码）。
@@ -74,6 +76,7 @@ pub fn run_defers(e: *Emitter, from: usize, path: hir.ErrPath, code: ?*llvm.Valu
 }
 
 pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
+    debug.at(e, s.span);
     switch (s.data) {
         .expr => |x| _ = exprs.emit(e, x),
         .var_ => |v| {
@@ -81,6 +84,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const slot = e.new_slot(l.ty, l.name);
             if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
             e.locals.put(e.a, l, slot).!;
+            debug.variable(e, l, slot, 0);
             if (v.init) |x| exprs.emit_into(e, x, slot) else if (e.opts.checks) e.fill(slot, 0xAA, l.ty); // undefined：debug 档填 0xAA
         },
         .assign => |x| {

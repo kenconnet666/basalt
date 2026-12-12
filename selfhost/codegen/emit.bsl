@@ -28,6 +28,7 @@ import ..syntax.doc;
 import .llvm;
 import .stmts;
 import .cabi;
+import .debug;
 
 const Type = types.Type;
 
@@ -112,6 +113,7 @@ pub const Options = struct {
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     target: cabi.Target = if (builtin.os == .windows) .win64 else .sysv, // C 的调用约定
+    debug_info: bool = false, // 调试信息（debug.bsl）
 };
 
 pub const Emitter = struct {
@@ -136,6 +138,7 @@ pub const Emitter = struct {
     unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
+    dbg: ?*debug.Debug = null, // 开着调试信息时
     // 正在生成的函数
     unit: u32 = 0, // 在生成哪个模块：别的模块的函数、全局变量只声明
     func: ?*llvm.Value = null,
@@ -181,6 +184,8 @@ pub const Emitter = struct {
     // 模块 unit 的函数（有体的、跑的时候用得到的）和全局变量；@target 的多版本函数生成分派
     pub fn emit_unit(self: *Emitter, unit: u32) void {
         self.unit = unit;
+        if (self.opts.debug_info) debug.begin(self, unit);
+        defer debug.finish(self);
         for (self.w.globals.items) |g| {
             if (g.unit == unit and g.ty != null) _ = self.global(g);
         }
@@ -555,6 +560,7 @@ pub const Emitter = struct {
             self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
             if (!g.is_export and !self.opts.all_external) self.api.set_linkage(gv, .internal);
             if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
+            debug.global(self, g, gv);
         }
         self.api.set_alignment(gv, al);
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
@@ -566,10 +572,13 @@ pub const Emitter = struct {
 
     pub fn new_slot(self: *Emitter, t: *Type, name: []const u8) *llvm.Value {
         const here = self.api.get_insert_block(self.b);
+        const loc = if (self.dbg != null) self.api.get_current_debug_location2(self.b) else null;
+        debug.no_location(self); // 栈槽不带位置
         self.api.position_builder_before(self.b, self.alloca_point.?);
         const slot = self.api.build_alloca(self.b, self.mem_type(t), self.z(name));
         self.api.set_alignment(slot, self.align_of(t));
         if (here) |bb| self.api.position_builder_at_end(self.b, bb);
+        if (loc != null) self.api.set_current_debug_location2(self.b, loc);
         return slot;
     }
 
@@ -833,6 +842,7 @@ pub const Emitter = struct {
 
     // bs_panic(消息, 文件, 行)
     pub fn panic(self: *Emitter, msg: []const u8, s: Span) void {
+        debug.at(self, s);
         const p = self.ptr_t();
         const f = self.runtime("bs_panic", self.void_t(), &.{ p, p, self.int_t(32) }, true);
         _ = self.call_rt(f, &.{ self.string_global(msg), self.file_name(s), self.i32_const(self.line(s)) });
@@ -914,7 +924,9 @@ pub const Emitter = struct {
         self.func = info.func;
         self.cur = f;
         self.at_end(self.new_block("entry"));
+        debug.no_location(self); // 序言不带位置
         self.alloca_point = self.api.build_alloca(self.b, self.int_t(8), "alloca.point"); // 栈槽都插在它前面，最后删掉
+        debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
         // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for (f.params, 0..) |p, i| {
@@ -925,7 +937,10 @@ pub const Emitter = struct {
                 .aggregate => self.api.get_param(info.func, k),
                 .none => null,
             };
-            if (slot) |s| self.locals.put(self.a, p, s).!;
+            if (slot) |s| {
+                self.locals.put(self.a, p, s).!;
+                debug.variable(self, p, s, (i + 1) as u32);
+            }
         }
         self.loops.clear();
         self.defers.clear();
@@ -937,6 +952,7 @@ pub const Emitter = struct {
         }
         self.api.instruction_erase_from_parent(self.alloca_point.?);
         self.alloca_point = null;
+        debug.end_function(self);
         self.locals.clear();
         self.low_align.clear();
         self.func = null;
@@ -1100,6 +1116,8 @@ const Case = struct {
 const TestJit = struct {
     l: Llvm,
     jit: *llvm.OrcLljit,
+    debug_info: bool = false, // 生成时带调试信息
+    ir: ?[]u8 = null, // debug_info 时留一份交给 JIT 之前的 IR（测试里查元数据）
 
     fn open(a: mem.Allocator) !TestJit {
         var l = try Llvm.open(a);
@@ -1114,7 +1132,8 @@ const TestJit = struct {
         return .{ .l, .jit = jit.? };
     }
 
-    fn deinit(self: *TestJit) void {
+    fn deinit(self: *TestJit, a: mem.Allocator) void {
+        if (self.ir) |x| mem.free(a, x);
         _ = self.l.api.orc_dispose_lljit(self.jit);
         self.l.deinit();
     }
@@ -1144,7 +1163,7 @@ const TestJit = struct {
         api.set_target(m, api.orc_lljit_get_triple_string(self.jit));
         const td = api.create_target_data(layout);
         defer api.dispose_target_data(td);
-        var e = Emitter.init(api, a, w, m, td, .{ .checks = false, .all_external = true });
+        var e = Emitter.init(api, a, w, m, td, .{ .checks = false, .all_external = true, .debug_info = self.debug_info });
         defer e.deinit();
         e.emit_unit(0);
         for (e.unsupported.items) |u| io.println($"unsupported: {u}");
@@ -1164,6 +1183,12 @@ const TestJit = struct {
             return error.not_found;
         }
         const symbol = if (cs.find(name)) |f| f.symbol else "";
+        if (self.debug_info) {
+            const ir = api.print_module_to_string(m).?;
+            defer api.dispose_message(ir);
+            if (self.ir) |x| mem.free(a, x);
+            self.ir = try mem.dupe(a, u8, c.span(ir));
+        }
         const tsm = api.orc_create_new_thread_safe_module(m, tsc);
         if (api.orc_lljit_add_llvmir_module(self.jit, api.orc_lljit_get_main_jit_dylib(self.jit), tsm) != null) return error.not_found;
         var addr: u64 = 0;
@@ -1176,7 +1201,7 @@ test "生成：整数运算、局部变量、调用" {
     if (builtin.os != .windows) return; // Linux 的 libbasalt.so 还没露出 LLVM* 的符号
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const f = #ptr_from_int(*fn (i32, i32) i32, (try j.compile(a, "add",
         \\fn twice(x: i32) i32 {
         \\    const y = x;
@@ -1198,7 +1223,7 @@ test "生成：循环、if、break / continue、defer" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "sum_odd",
         \\pub fn sum_odd(n: u32) u64 {
         \\    var s: u64 = 0;
@@ -1222,7 +1247,7 @@ test "生成：结构体、数组、切片、字符串" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "shapes",
         \\const P = struct { x: i32, y: i32 };
         \\
@@ -1257,7 +1282,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "pick",
         \\const Color = enum { red, green, blue };
         \\const Shape = union(enum) { dot, square: i32, rect: struct { w: i32, h: i32 } };
@@ -1305,7 +1330,7 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const f = #ptr_from_int(*fn (u32, i32) i64, (try j.compile(a, "bits",
         \\pub fn bits(x: u32, y: i32) i64 {
         \\    var t: i64 = 0;
@@ -1332,7 +1357,7 @@ test "生成：向量（运算、比较、读写、shuffle、归约、掩码、g
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const f = #ptr_from_int(*fn (f32) i64, (try j.compile(a, "lanes",
         \\const F4 = #Vector(4, f32);
         \\const I4 = #Vector(4, i32);
@@ -1378,7 +1403,7 @@ test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
     if (builtin.os != .windows) return;
     const a = testing.allocator();
     var j = try TestJit.open(a);
-    defer j.deinit();
+    defer j.deinit(a);
     const hm: *fn (Pair, Big, u8, bool, []const u8, Mix) Big = host_mix;
     try j.define("host_mix", #int_from_ptr(hm));
     const f = #ptr_from_int(*fn (Pair, Big, u8, bool, []const u8, Mix, *fn (i32) i32) Big, (try j.compile(a, "jit_mix",
@@ -1706,4 +1731,55 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV）" {
         for (e.unsupported.items) |u| io.println($"unsupported: {u}");
     }
     try #expect(bad == 0);
+}
+
+test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.debug_info = true;
+    const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "dbg_main",
+        \\const Point = struct { x: i32, y: i32, next: ?*Point };
+        \\const Shape = union(enum) { dot, square: i32 };
+        \\
+        \\inline fn twice(v: i32) i32 {
+        \\    return v * 2;
+        \\}
+        \\
+        \\inline fn each_twice(xs: []const u8, body: Fn(i32) void) void {
+        \\    for (xs) |x| body(x as i32 * 2);
+        \\}
+        \\
+        \\fn area(s: Shape) i32 {
+        \\    return switch (s) {
+        \\        .dot => 0,
+        \\        .square => |n| n * n,
+        \\    };
+        \\}
+        \\
+        \\pub fn dbg_main(k: i32) i32 {
+        \\    var p = Point{ .x = k, .y = twice(k), .next = null };
+        \\    const items = [_]u8{ 1, 2, 3 };
+        \\    const view: []const u8 = items[0..];
+        \\    var total: i32 = area(.{ .square = p.x }) + p.y;
+        \\    for (view) |b| total += b;
+        \\    each_twice(view) |v| {
+        \\        total += v;
+        \\    }
+        \\    p.next = &p;
+        \\    if (p.next) |q| total += q.x;
+        \\    return total;
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(3) == 9 + 6 + 6 + 12 + 3);
+    const ir = j.ir.?;
+    try #expect(ir.index_of("!DICompileUnit(") != null);
+    try #expect(ir.index_of("!DISubprogram(name: \"dbg_main.dbg_main\"") != null or ir.index_of("!DISubprogram(name: \"dbg_main") != null);
+    try #expect(ir.index_of("!DILocalVariable(name: \"total\"") != null);
+    try #expect(ir.index_of("!DILocalVariable(name: \"k\", arg: 1") != null);
+    try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名（同 C++）
+    try #expect(ir.index_of("name: \"each_twice\"") != null); // 贴进来的 inline fn（带尾随块的）是内联的作用域
+    try #expect(ir.index_of("inlinedAt:") != null);
 }

@@ -38,6 +38,16 @@ pub const Lines = struct {
         return lo as u32;
     }
 
+    // 从 1 数，按码点（中文一个字一列，同 C++ 的 SourceFile::col_of）
+    pub fn col_of(self: *const Lines, offset: u32) u32 {
+        const begin = self.starts[self.line_of(offset) - 1];
+        var col: u32 = 1;
+        for (self.text[begin..#min(offset as usize, self.text.len)]) |ch| {
+            if (ch & 0xC0 != 0x80) col += 1;
+        }
+        return col;
+    }
+
     // 不含换行
     pub fn line_text(self: *const Lines, line: u32) []const u8 {
         if (line == 0 or line > self.starts.len) return "";

@@ -15,6 +15,7 @@ import .emit.{Emitter, Val, fn_sig};
 import .stmts;
 import .intrinsics;
 import .cabi;
+import .debug;
 
 const Type = types.Type;
 
@@ -24,7 +25,10 @@ pub fn emit(e: *Emitter, x: *hir.Expr) Val {
         .aggregate => return .{ .a = place_or_temp(e, x) },
         .none => {
             switch (x.data) {
-                .call => |c| _ = call(e, c, null),
+                .call => |c| {
+                    debug.at(e, x.span);
+                    _ = call(e, c, null);
+                },
                 .undef => {},
                 else => _ = value(e, x),
             }
@@ -48,9 +52,18 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
             const lt = e.mem_type(x.ty);
             for (elems, 0..) |el, i| emit_into(e, el, gep2(e, lt, dst, 0, i));
         },
-        .call => |c| _ = call(e, c, dst),
-        .iface_call => |c| _ = iface_call(e, c, dst),
-        .call_value => |c| _ = call_value(e, c, dst),
+        .call => |c| {
+            debug.at(e, x.span);
+            _ = call(e, c, dst);
+        },
+        .iface_call => |c| {
+            debug.at(e, x.span);
+            _ = iface_call(e, c, dst);
+        },
+        .call_value => |c| {
+            debug.at(e, x.span);
+            _ = call_value(e, c, dst);
+        },
         .union_init => |u| {
             const ut = x.ty.data.union_;
             const lt = e.union_type(x.ty);
@@ -372,7 +385,10 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return .{ .b = null, .a = value(e, b).b };
         },
         .slice => |s| return slice(e, x, s),
-        .call => |c| return call(e, c, null),
+        .call => |c| {
+            debug.at(e, x.span);
+            return call(e, c, null);
+        },
         .binary => |bi| {
             const a = value(e, bi.lhs).a.?;
             const c = value(e, bi.rhs).a.?;
@@ -387,8 +403,14 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .compare => |cmp| return .{ .a = compare(e, cmp) },
         .logical => |l| return .{ .a = logical(e, l) },
         .cast => |c| return cast_value(e, x, c),
-        .iface_call => |c| return iface_call(e, c, null),
-        .call_value => |c| return call_value(e, c, null),
+        .iface_call => |c| {
+            debug.at(e, x.span);
+            return iface_call(e, c, null);
+        },
+        .call_value => |c| {
+            debug.at(e, x.span);
+            return call_value(e, c, null);
+        },
         .make_closure => |m| {
             const f = e.declare(m.func).func;
             return .{ .a = f, .b = if (m.ctx) |cx| value(e, cx).a else e.null_ptr() };
