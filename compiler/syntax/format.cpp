@@ -391,7 +391,8 @@ private:
         if (k == Tok::dot && p == Tok::annotation) return 0; // @orm.primary_key
         if (k == Tok::dot || k == Tok::dot_star || k == Tok::dot_question || k == Tok::dot_bang || k == Tok::question_dot) return operand_end(i - 1) ? 0 : 1; // a.b；= .red
         if (k == Tok::l_paren) {
-            if (p == Tok::identifier && text_.slice(t_[i - 1].begin, t_[i - 1].end) == "where") return 1; // switch 分支的守卫 where (…)
+            if (p == Tok::identifier && text_.slice(t_[i - 1].begin, t_[i - 1].end) == "where" && !(i >= 2 && t_[i - 2].kind == Tok::kw_fn))
+                return 1; // switch 分支的守卫 where (…)；fn where(…) 是函数名
             if (r == call_paren || p == Tok::identifier || p == Tok::builtin || p == Tok::annotation || p == Tok::kw_union || p == Tok::kw_enum ||
                 p == Tok::kw_struct || p == Tok::kw_pub)
                 return 0; // f(、#embed_file(、@inline(、union(enum)、packed struct(u8)

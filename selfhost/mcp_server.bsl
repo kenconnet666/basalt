@@ -336,7 +336,7 @@ pub const Tools = struct {
     }
 
     // 路径:行:列；v 是 C 接口给的 {path, line, column}（1 起、列按码点）
-    fn where (self: *const Tools, a: mem.Allocator, v: json.Value) []const u8 {
+    fn where(self: *const Tools, a: mem.Allocator, v: json.Value) []const u8 {
         const path = str_of(v.get("path"));
         return fmt.alloc_print(a, $"{self.shown(a, path)}:{int_of(v.get("line"))}:{int_of(v.get("column"))}") catch path;
     }
