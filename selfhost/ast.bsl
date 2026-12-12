@@ -318,6 +318,198 @@ pub const Module = struct {
     keywords: []Span, // 当关键字用的上下文关键字的位置（LSP 的语义着色）
 };
 
+// ---------------------------------------------------------------- 遍历
+
+// 一个节点的直接子节点按写的先后放进 out（同 C++ 的 for_each_child：捕获、名字不算节点；表测试的体是表的 for 的体）
+pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!void {
+    switch (n.data) {
+        .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
+        .enum_lit, .error_lit, .continue_expr, .infer_type, .error_set_type, .import_decl, .unsupported, .error_node => {},
+        .istring => |parts| for (parts) |p| try add(a, out, p.expr),
+        .anon_init => |its| for (its) |it| try add(a, out, it.value),
+        .typed_init => |x| {
+            try out.push(a, x.ty);
+            for (x.items) |it| try add(a, out, it.value);
+        },
+        .field => |x| try out.push(a, x.base),
+        .index => |x| {
+            try out.push(a, x.base);
+            try out.push(a, x.index);
+            try out.append_slice(a, x.more);
+        },
+        .slice => |x| {
+            try out.push(a, x.base);
+            try out.push(a, x.lo);
+            try add(a, out, x.hi);
+        },
+        .deref, .unwrap, .try_expr, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .use_decl => |b| try out.push(a, b),
+        .catch_expr => |x| {
+            try out.push(a, x.lhs);
+            try out.push(a, x.rhs);
+        },
+        .call => |x| {
+            try out.push(a, x.callee);
+            try out.append_slice(a, x.args);
+            try add(a, out, x.trailing);
+        },
+        .builtin_call => |x| try out.append_slice(a, x.args),
+        .binary => |x| {
+            try out.push(a, x.lhs);
+            try out.push(a, x.rhs);
+        },
+        .unary => |x| try out.push(a, x.operand),
+        .as_expr => |x| {
+            try out.push(a, x.value);
+            try out.push(a, x.ty);
+        },
+        .in_expr => |x| {
+            try out.push(a, x.value);
+            try out.push(a, x.set);
+        },
+        .lambda => |x| {
+            for (x.params) |p| try add(a, out, p.ty);
+            try add(a, out, x.body);
+        },
+        .fn_type => |x| {
+            try out.append_slice(a, x.params);
+            try add(a, out, x.ret);
+        },
+        .query => |q| {
+            for (q.clauses) |c| {
+                try add(a, out, c.expr);
+                try add(a, out, c.key_l);
+                try add(a, out, c.key_r);
+                for (c.keys) |k| try out.push(a, k.expr);
+            }
+            try add(a, out, q.select);
+            try add(a, out, q.group_key);
+            try add(a, out, q.alloc);
+        },
+        .if_expr => |x| {
+            try out.push(a, x.cond);
+            try out.push(a, x.then);
+            try add(a, out, x.otherwise);
+        },
+        .block => |x| try out.append_slice(a, x.stmts),
+        .while_loop => |x| {
+            try attr_args(a, out, x.attrs);
+            try out.push(a, x.cond);
+            try add(a, out, x.cont);
+            try out.push(a, x.body);
+        },
+        .for_loop => |x| {
+            try attr_args(a, out, x.attrs);
+            try out.append_slice(a, x.operands);
+            try out.push(a, x.body);
+        },
+        .range => |x| {
+            try out.push(a, x.lo);
+            try add(a, out, x.hi);
+        },
+        .switch_expr => |x| {
+            try out.push(a, x.operand);
+            for (x.prongs) |p| {
+                try out.append_slice(a, p.items);
+                try add(a, out, p.guard);
+                try add(a, out, p.body);
+            }
+        },
+        .switch_range => |x| {
+            try out.push(a, x.lo);
+            try out.push(a, x.hi);
+        },
+        .return_expr => |v| try add(a, out, v),
+        .break_expr => |x| try add(a, out, x.value),
+        .ptr_type => |x| try out.push(a, x.elem),
+        .slice_type => |x| try out.push(a, x.elem),
+        .array_type => |x| {
+            try out.push(a, x.len);
+            try out.push(a, x.elem);
+        },
+        .container_type => |x| {
+            try add(a, out, x.tag);
+            try field_children(a, out, x.fields);
+            try out.append_slice(a, x.decls);
+        },
+        .interface_type => |x| {
+            try out.append_slice(a, x.methods);
+            try out.append_slice(a, x.uses);
+            try field_children(a, out, x.assoc);
+        },
+        .error_union_type => |x| {
+            try add(a, out, x.set);
+            try out.push(a, x.payload);
+        },
+        .var_decl => |v| {
+            try attr_args(a, out, v.attrs);
+            try param_children(a, out, v.params);
+            try add(a, out, v.ty);
+            try add(a, out, v.value);
+        },
+        .fn_decl => |f| {
+            try attr_args(a, out, f.attrs);
+            try param_children(a, out, f.params);
+            for (f.where) |w| {
+                try add(a, out, w.subject);
+                try add(a, out, w.iface);
+            }
+            try add(a, out, f.ret);
+            try add(a, out, f.body);
+        },
+        .test_decl => |t| try add(a, out, t.table orelse t.body),
+        .defer_stmt => |x| try out.push(a, x.body),
+        .assign => |x| {
+            try out.push(a, x.lhs);
+            try out.push(a, x.rhs);
+        },
+    }
+}
+
+fn add(a: mem.Allocator, out: *List(*Node), n: ?*Node) mem.Error!void {
+    if (n) |x| try out.push(a, x);
+}
+
+fn attr_args(a: mem.Allocator, out: *List(*Node), list: []Attr) mem.Error!void {
+    for (list) |at| try out.append_slice(a, at.args);
+}
+
+fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) mem.Error!void {
+    for (list) |p| {
+        try attr_args(a, out, p.attrs);
+        try add(a, out, p.ty);
+        try add(a, out, p.value);
+    }
+}
+
+fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Error!void {
+    for (list) |f| {
+        try attr_args(a, out, f.attrs);
+        try add(a, out, f.ty);
+        try add(a, out, f.value);
+    }
+}
+
+// 先序遍历整棵子树（含 n 自己），一个个放进 out（同 C++ 的 walk 的先后）
+pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) mem.Error!void {
+    var stack: List(*Node) = .{};
+    defer stack.deinit(a);
+    var kids: List(*Node) = .{};
+    defer kids.deinit(a);
+    try stack.push(a, n);
+    while (stack.items.len > 0) {
+        const x = stack.items[stack.items.len - 1];
+        stack.items = stack.items[0 .. stack.items.len - 1];
+        try out.push(a, x);
+        kids.clear();
+        try children(a, x, &kids);
+        var i = kids.items.len;
+        while (i > 0) {
+            i -= 1;
+            try stack.push(a, kids.items[i]); // 倒着压，先出来的是第一个
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 转储
 
 // 一行一个节点：缩进、角色、内容；字段的先后、写法同 C++ 的 Dumper（compiler/syntax/ast.cpp）

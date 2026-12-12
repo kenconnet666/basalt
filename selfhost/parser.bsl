@@ -1835,6 +1835,11 @@ const Parser = struct {
 // 分析 text：先切记号（词法的诊断也记进 diags），再出语法树。树从 a（用 Arena）分配；诊断的说法从 diags.a 分配
 pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
     const toks = lexer.lex(a, text, diags) catch oom();
+    return parse_tokens(a, text, toks, diags);
+}
+
+// 已经切好的记号（格式化要记号和树两样）
+pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags) Module {
     var p = Parser{ .a = a, .src = text, .t = toks, .diags = diags };
     return p.run();
 }

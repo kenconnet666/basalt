@@ -5,6 +5,7 @@
   开着的文档都重查（没开的文件、别的工具改的照磁盘上的）
 - 悬停、跳转、引用、大纲、语义着色、类型提示、代码动作、改名：查这个文档最近一次的分析（C 接口给的就是 LSP 的 JSON，原样回；
   改不了名回 RequestFailed 带上为什么）；参数提示按文档现在的文字找调用、拿最近一次的分析找函数；补全当场再查；格式化整篇换
+  （用 basalt 写的格式化 format.bsl，不经 C 接口；和 C++ 版逐字节对照过）
 - 打开、存盘时在后台收优化备注（按 release 档编一遍，向量化了的、没做成的优化记成提示，和分析的诊断合起来发，同 C++ 版）
 - 打开文档时在读的循环里（通知按顺序处理）当场查；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
   （连着打字时不每个键都整个重查；debounce_ms 是 0 时都当场做）；备注排在查之后、一次一个；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
@@ -23,6 +24,7 @@ import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
 import .capi;
+import .format as formatter;
 
 pub const Server = struct {
     a: mem.Allocator,
@@ -159,7 +161,7 @@ pub const Server = struct {
         }
         if (m == "textDocument/formatting") {
             const p = req.params_or_fail(lsp.protocol.DocumentFormattingParams) orelse return;
-            self.format(srv, req, p.text_document.uri);
+            format_document(srv, req, p.text_document.uri);
             return;
         }
         const id = req.params_or_fail(UriOnly) orelse return;
@@ -398,27 +400,27 @@ pub const Server = struct {
         mem.free(self.a, e.path);
         mem.destroy(self.a, e);
     }
-
-    // 整篇格式化：有改动回一个换掉全文的 TextEdit，没改动、有语法错回空的
-    fn format(self: *Server, srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) void {
-        const a = req.arena.allocator();
-        const doc = (srv.docs.get(a, uri) catch null) orelse {
-            req.reply(json.Raw{ .text = "[]" }) catch {};
-            return;
-        };
-        const out = (self.cc.format(a, doc.text.bytes) catch null) orelse {
-            req.reply(json.Raw{ .text = "[]" }) catch {};
-            return;
-        };
-        if (mem.eql(out, doc.text.bytes)) {
-            req.reply(json.Raw{ .text = "[]" }) catch {};
-            return;
-        }
-        const end = doc.text.position_of(doc.text.bytes.len, srv.docs.encoding);
-        const edits = [_]lsp.protocol.TextEdit{.{ .range = .{ .start = .{ .line = 0, .character = 0 }, .end = end }, .new_text = out }};
-        req.reply(edits[0..]) catch {};
-    }
 };
+
+// 整篇格式化：有改动回一个换掉全文的 TextEdit，没改动、有语法错回空的
+fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) void {
+    const a = req.arena.allocator();
+    const doc = (srv.docs.get(a, uri) catch null) orelse {
+        req.reply(json.Raw{ .text = "[]" }) catch {};
+        return;
+    };
+    const out = (formatter.format(a, doc.text.bytes) catch null) orelse {
+        req.reply(json.Raw{ .text = "[]" }) catch {};
+        return;
+    };
+    if (mem.eql(out, doc.text.bytes)) {
+        req.reply(json.Raw{ .text = "[]" }) catch {};
+        return;
+    }
+    const end = doc.text.position_of(doc.text.bytes.len, srv.docs.encoding);
+    const edits = [_]lsp.protocol.TextEdit{.{ .range = .{ .start = .{ .line = 0, .character = 0 }, .end = end }, .new_text = out }};
+    req.reply(edits[0..]) catch {};
+}
 
 // 读通知 / 请求的参数时只要 textDocument.uri
 const UriOnly = struct {
@@ -642,7 +644,7 @@ const Seen = struct {
     error_: ?json.Raw = null,
 };
 
-test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、格式化、着色、参数提示、改名、代码动作经编译器的 C 接口" {
+test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、着色、参数提示、改名、代码动作经编译器的 C 接口，格式化用 basalt 写的" {
     const a = testing.allocator();
     const lib = try process.env_var(a, "BASALT_LIB");
     if (lib == null) return; // 不是 basalt test 起的（找不到编译器的库）：跳过
