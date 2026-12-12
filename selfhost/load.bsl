@@ -1,0 +1,1045 @@
+//*
+装模块（第十三批“自举”的 ③ 的检查器，第二块）：照 C++ 版的 compiler/build/package.cpp（包和依赖图）、driver.cpp 的 Loader 改写——
+入口所在的包（往上找 package.jsonc，散文件是只有它自己的隐式包）和它（递归）的依赖、标准库（std.core）；从入口起读文件、解析，
+顺着 import 读进用到的模块，每条 import 落到哪个模块（和它里面的哪个声明）；包里的模块还有同文件夹的兄弟和往上各层的 index.bsl。
+模块的先后、前缀、import 的落点、兄弟、index 链、报错的编号和说法都同 C++ 版；包里的测试拿 C 接口的 bs_units 逐行对照。
+
+和 C++ 版不同的（自己定的，记在 plan.md）：
+- 文件的键是绝对路径去掉 . 和 ..（C++ 先用 real_path：顺着链接、取磁盘上的大小写；std 还没有 real_path，同一个文件经链接进来会读两次）；
+- 不下载外部包（仓库里没有的报 B002：先用工具链的 basalt 编一次）；C 头文件模块要工具链，这里同 C++ 不带工具链时报 C001；
+- package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置），说法同 C++。
+测试构建的“读进根包的全部文件”（目录当入口）还没做。
+
+    var p = Program.init(a);
+    defer p.deinit();
+    if (!p.load("app/main.bsl")) …       // p.units、p.packages、p.diags
+*//
+
+import builtin;
+import std.core.mem;
+import std.core.fmt;
+import std.core.io;
+import std.core.io.process;
+import std.core.json;
+import std.core.collections.{List, HashMap};
+import .syntax.lexer.{Diags};
+import .syntax.ast;
+import .syntax.parser;
+
+pub const no_unit: u32 = ~(0 as u32);
+
+fn oom() noreturn {
+    #panic("out of memory");
+}
+
+// 一条报错：编号、哪个文件（显示的路径；没有是空）、字节范围、说法
+pub const Diag = struct {
+    code: []const u8,
+    file: []const u8,
+    begin: u32 = 0,
+    end: u32 = 0,
+    message: []const u8,
+};
+
+pub const Dep = struct {
+    name: []const u8,
+    index: u32,
+};
+
+pub const CModule = struct {
+    name: []const u8,
+};
+
+pub const Package = struct {
+    name: []const u8,
+    prefix: []const u8,
+    dir: []const u8, // file_key 过的；隐式包是文件所在的目录
+    implicit: bool = false,
+    external: bool = false, // 下载的包
+    source: []const u8 = "", // 来源：下载的是 url，本地的是目录
+    deps: List(Dep) = .{},
+    c_modules: List(CModule) = .{},
+    hooks: bool = false, // "c": { "hooks": true }
+    state: u8 = 0, // 读依赖图时用：1 在读、2 读完
+};
+
+// import 的路径落到哪：一个模块，最后一段也可以是它里面的一个声明
+pub const ImportTarget = struct {
+    unit: u32 = no_unit,
+    member: []const u8 = "",
+};
+
+pub const ImportEntry = struct {
+    decl: *ast.Import,
+    target: ImportTarget,
+};
+
+pub const Unit = struct {
+    path: []const u8, // 显示的路径（/ 分隔）
+    key: []const u8,
+    prefix: []const u8,
+    package: u32,
+    module: ast.Module,
+    text: []const u8,
+    is_index: bool = false,
+    lazy: bool = false, // 依赖包的
+    imports: List(ImportEntry) = .{},
+    siblings: List(u32) = .{},
+    index_chain: List(u32) = .{},
+};
+
+// 一个文件夹的内容（只列一遍）
+const Dir = struct {
+    files: List([]const u8) = .{},
+    dirs: List([]const u8) = .{},
+    bsl: List([]const u8) = .{}, // .bsl 文件，按名字排
+    folded: bool = false,
+    units: List(u32) = .{},
+    chain: List(u32) = .{},
+};
+
+// ---------------------------------------------------------------- 路径
+
+const windows = builtin.os == .windows;
+
+fn is_sep(c: u8) bool {
+    return c == '/' or (windows and c == '\\');
+}
+
+fn is_absolute(p: []const u8) bool {
+    if (p.len > 0 and is_sep(p[0])) return true;
+    return windows and p.len >= 3 and p[1] == ':' and is_sep(p[2]);
+}
+
+// 同 path::parent_path：最后一个分隔符前面的（根留着分隔符）；没有分隔符是空
+fn parent(p: []const u8) []const u8 {
+    var i = p.len;
+    while (i > 0 and !is_sep(p[i - 1])) i -= 1;
+    if (i == 0) return "";
+    var e = i - 1;
+    while (e > 0 and is_sep(p[e - 1])) e -= 1;
+    if (e == 0) return p[0..1]; // /x → /
+    if (windows and e == 2 and p[1] == ':') return p[0..3]; // C:/x → C:/
+    return p[0..e];
+}
+
+fn filename(p: []const u8) []const u8 {
+    var i = p.len;
+    while (i > 0 and !is_sep(p[i - 1])) i -= 1;
+    return p[i..];
+}
+
+// 文件名去掉最后一个扩展名（同 path::stem：.bsl 这样只有扩展名的整个就是名字）
+fn stem(p: []const u8) []const u8 {
+    const f = filename(p);
+    var i = f.len;
+    while (i > 0 and f[i - 1] != '.') i -= 1;
+    if (i <= 1) return f;
+    return f[0 .. i - 1];
+}
+
+fn extension(p: []const u8) []const u8 {
+    const f = filename(p);
+    const s = stem(p);
+    return f[s.len..];
+}
+
+// 显示的路径：分隔符统一成 /、去掉开头的 ./
+pub fn display_path(a: mem.Allocator, p: []const u8) []const u8 {
+    const out = mem.dupe(a, u8, p) catch oom();
+    for (out) |*c| {
+        if (c.* == '\\') c.* = '/';
+    }
+    if (out.len >= 2 and out[0] == '.' and out[1] == '/') return out[2..];
+    return out;
+}
+
+// b 是绝对路径时就是 b（同 Python 的 os.path.join）
+pub fn path_join(a: mem.Allocator, x: []const u8, y: []const u8) []const u8 {
+    if (is_absolute(y) or x.len == 0) return mem.dupe(a, u8, y) catch oom();
+    if (is_sep(x[x.len - 1])) return fmt.alloc_print(a, $"{x}{y}") catch oom();
+    return fmt.alloc_print(a, $"{x}/{y}") catch oom();
+}
+
+// 文件的键：绝对路径、/ 分隔、去掉 . 和 ..
+pub fn file_key(a: mem.Allocator, p: []const u8) []const u8 {
+    var abs = p;
+    if (!is_absolute(p)) {
+        const here = process.cwd(a) catch oom();
+        abs = path_join(a, here, p);
+    }
+    var parts: List([]const u8) = .{};
+    defer parts.deinit(a);
+    var root: []const u8 = "/";
+    var rest = abs;
+    if (windows and abs.len >= 2 and abs[1] == ':') {
+        root = fmt.alloc_print(a, $"{abs[0..2]}/") catch oom();
+        rest = abs[2..];
+    }
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= rest.len) : (i += 1) {
+        if (i < rest.len and !is_sep(rest[i])) continue;
+        const seg = rest[start..i];
+        start = i + 1;
+        if (seg.len == 0 or seg == ".") continue;
+        if (seg == "..") {
+            if (parts.items.len > 0) parts.items = parts.items[0 .. parts.items.len - 1];
+            continue;
+        }
+        parts.push(a, seg) catch oom();
+    }
+    var out: List(u8) = .{};
+    out.append_slice(a, root) catch oom();
+    for (parts.items, 0..) |s, k| {
+        if (k > 0) out.push(a, '/') catch oom();
+        out.append_slice(a, s) catch oom();
+    }
+    return out.to_owned_slice(a) catch oom();
+}
+
+// key 在不在文件夹 dir 里（两个都是 file_key 规整过的）
+fn inside(key: []const u8, dir: []const u8) bool {
+    if (!mem.starts_with(key, dir)) return false;
+    if (key.len == dir.len) return true;
+    return is_sep(key[dir.len]) or (dir.len > 0 and is_sep(dir[dir.len - 1]));
+}
+
+fn is_file(p: []const u8) bool {
+    const s = io.blocking().stat(p) catch return false;
+    return !s.is_dir;
+}
+
+fn is_dir(p: []const u8) bool {
+    const s = io.blocking().stat(p) catch return false;
+    return s.is_dir;
+}
+
+fn is_alpha(c: u8) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
+}
+
+fn is_digit(c: u8) bool {
+    return c >= '0' and c <= '9';
+}
+
+// 名字的一段：不是名字的字符换成 _，数字开头的前面加 _
+pub fn name_part(a: mem.Allocator, s: []const u8) []const u8 {
+    var out: List(u8) = .{};
+    if (s.len == 0 or is_digit(s[0])) out.push(a, '_') catch oom();
+    for (s) |c| out.push(a, if (is_alpha(c) or is_digit(c) or c == '_') c else '_') catch oom();
+    return out.to_owned_slice(a) catch oom();
+}
+
+// 能当代码里的名字（字母、数字、_，不以数字开头）
+fn good_name(s: []const u8) bool {
+    if (s.len == 0 or is_digit(s[0])) return false;
+    for (s) |c| {
+        if (!(is_alpha(c) or is_digit(c) or c == '_')) return false;
+    }
+    return true;
+}
+
+// 包名：一段或者几段名字用 . 连起来
+fn good_package_name(s: []const u8) bool {
+    var start: usize = 0;
+    for (0..s.len + 1) |i| {
+        if (i < s.len and s[i] != '.') continue;
+        if (!good_name(s[start..i])) return false;
+        start = i + 1;
+    }
+    return true;
+}
+
+// 依赖的 "dir"：压缩包里的相对路径，不许往外走
+fn good_subdir(s: []const u8) bool {
+    if (s.len == 0 or is_absolute(s) or is_sep(s[0])) return false;
+    var start: usize = 0;
+    for (0..s.len + 1) |i| {
+        if (i < s.len and !is_sep(s[i])) continue;
+        if (s[start..i] == "..") return false;
+        start = i + 1;
+    }
+    return true;
+}
+
+fn lower(a: mem.Allocator, s: []const u8) []const u8 {
+    const out = mem.dupe(a, u8, s) catch oom();
+    for (out) |*c| {
+        if (c.* >= 'A' and c.* <= 'Z') c.* += 32;
+    }
+    return out;
+}
+
+fn contains(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| {
+        if (x == s) return true;
+    }
+    return false;
+}
+
+fn contains_lower(a: mem.Allocator, list: []const []const u8, s: []const u8) bool {
+    const ls = lower(a, s);
+    for (list) |x| {
+        if (lower(a, x) == ls) return true;
+    }
+    return false;
+}
+
+fn less_str(x: *const []const u8, y: *const []const u8) bool {
+    return mem.less(x.*, y.*);
+}
+
+// 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
+pub fn package_store(a: mem.Allocator) []const u8 {
+    if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
+        if (v.len > 0) return v;
+    }
+    if (windows) {
+        if (process.env_var(a, "LOCALAPPDATA") catch null) |v| return path_join(a, path_join(a, v, "basalt"), "pkgs");
+    } else {
+        if (process.env_var(a, "HOME") catch null) |v| return path_join(a, path_join(a, v, ".local/share/basalt"), "pkgs");
+    }
+    return "basalt-pkgs";
+}
+
+// 标准库（std.core）的文件夹：BASALT_STD；不然从可执行文件往上找有 std/core/index.bsl 的那层；都没有是空
+pub fn std_dir(a: mem.Allocator) []const u8 {
+    if (process.env_var(a, "BASALT_STD") catch null) |v| {
+        if (v.len > 0) return v;
+    }
+    const exe = (process.exe_path(a) catch null) orelse return "";
+    var d = parent(exe);
+    while (d.len > 0) {
+        if (is_file(path_join(a, d, "std/core/index.bsl"))) return path_join(a, d, "std/core");
+        const up = parent(d);
+        if (up == d) break;
+        d = up;
+    }
+    return "";
+}
+
+// 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
+fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
+    var dir = file_key(a, start);
+    if (!is_dir(dir)) dir = parent(dir);
+    while (true) {
+        if (is_file(path_join(a, dir, "package.jsonc"))) return dir;
+        const up = parent(dir);
+        if (up.len == 0 or up == dir) return "";
+        dir = up;
+    }
+}
+
+// 哈希 → 仓库里的目录；哈希的样子不对是空串
+fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
+    const prefix = "sha256-";
+    if (!mem.starts_with(hash, prefix) or hash.len != prefix.len + 64) return "";
+    for (hash[prefix.len..]) |c| {
+        if (!(is_digit(c) or (c >= 'a' and c <= 'f'))) return "";
+    }
+    return path_join(a, store, hash[prefix.len..]);
+}
+
+// ---------------------------------------------------------------- 程序（同 C++ 的 Frontend 里装模块的那部分）
+
+pub const Program = struct {
+    arena: mem.Arena,
+    packages: List(Package) = .{},
+    units: List(Unit) = .{},
+    diags: List(Diag) = .{},
+    std_package: i32 = -1,
+    hooks: bool = false,
+    // 装的时候用的
+    entry_dir: []const u8 = "",
+    disk: List([]const u8) = .{}, // 每个模块的路径（照入口的写法拼的）
+    by_key: HashMap([]const u8, u32) = .{},
+    dirs: HashMap([]const u8, *Dir) = .{},
+    keys: HashMap([]const u8, []const u8) = .{},
+    store: []const u8 = "",
+    overrides: ?json.Value = null,
+    overrides_dir: []const u8 = "",
+    overrides_file: []const u8 = "",
+    failure: []const u8 = "", // load 是 false 时：入口为什么读不了（不进 diags，同 C++ 写到 diag 流里的）
+
+    pub fn init(a: mem.Allocator) Program {
+        return .{ .arena = mem.Arena.init(a) };
+    }
+
+    pub fn deinit(self: *Program) void {
+        self.arena.deinit(); // 全部从 Arena 分配
+    }
+
+    fn al(self: *Program) mem.Allocator {
+        return self.arena.allocator();
+    }
+
+    fn err(self: *Program, code: []const u8, file: []const u8, begin: u32, end: u32, message: []const u8) void {
+        self.diags.push(self.al(), .{ .code = code, .file = file, .begin = begin, .end = end, .message = message }) catch oom();
+    }
+
+    fn err_at(self: *Program, code: []const u8, from: Span, message: []const u8) void {
+        self.err(code, from.file, from.begin, from.end, message);
+    }
+
+    // 读入口所在的包和它的依赖图、标准库，再从入口起读模块；入口读不了是 false（为什么在 diags 里）
+    pub fn load(self: *Program, input: []const u8) bool {
+        const a = self.al();
+        if (!is_file(input)) {
+            self.failure = fmt.alloc_print(a, $"can't read {input}: no such file") catch oom();
+            return false;
+        }
+        const before = self.error_count();
+        self.load_packages(input);
+        if (self.error_count() > before) return false; // 包和依赖有错时不读代码
+        return self.run(input);
+    }
+
+    fn error_count(self: *const Program) usize {
+        return self.diags.items.len;
+    }
+
+    // ------------------------------------------------------------ 依赖图
+
+    fn load_packages(self: *Program, entry: []const u8) void {
+        const a = self.al();
+        self.store = package_store(a);
+        const dir = package_dir_of(a, entry);
+        if (dir.len > 0) {
+            _ = self.load_package(dir, true, .{});
+        } else { // 散文件：只有它自己的隐式包
+            const n = name_part(a, stem(entry));
+            self.packages.push(a, .{ .name = n, .prefix = n, .dir = parent(file_key(a, entry)), .implicit = true }) catch oom();
+        }
+        const sd = std_dir(a);
+        if (sd.len > 0) {
+            const id = self.load_package(file_key(a, sd), false, .{});
+            if (id != no_unit) {
+                self.std_package = id as i32;
+                const p = &self.packages.items[id];
+                if (id != 0) p.external = true;
+                if (!(p.name == "std.core")) self.err("B001", "", 0, 0, "the standard library's package.jsonc must have \"name\": \"std.core\" (import std.core.… looks for that name)");
+            }
+        }
+    }
+
+    // dir 里的包；同一个目录只读一次。from：要它的那个依赖
+    fn load_package(self: *Program, dir: []const u8, root: bool, from: Span) u32 {
+        const a = self.al();
+        for (self.packages.items, 0..) |p, i| {
+            if (p.implicit or !(p.dir == dir)) continue;
+            if (p.state == 1) {
+                self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {display_path(a, dir)})") catch oom());
+                return no_unit;
+            }
+            return i as u32;
+        }
+        const config = path_join(a, dir, "package.jsonc");
+        if (!is_file(config)) {
+            self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {display_path(a, dir)}") catch oom());
+            return no_unit;
+        }
+        const n = name_part(a, filename(dir)); // package.jsonc 读坏时用目录名
+        self.packages.push(a, .{ .name = n, .prefix = n, .dir = dir, .source = dir, .state = 1 }) catch oom();
+        const id = (self.packages.items.len - 1) as u32;
+        self.read_config(id, config, root);
+        self.packages.items[id].state = 2;
+        return id;
+    }
+
+    // package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides
+    fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
+        const a = self.al();
+        const shown = display_path(a, config);
+        const text = io.read_file(io.blocking(), a, config) catch |e| {
+            self.err("B001", "", 0, 0, fmt.alloc_print(a, $"can't read {shown}: {#error_name(e)}") catch oom());
+            return;
+        };
+        const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch |e| {
+            self.err("B001", shown, 0, 1, fmt.alloc_print(a, $"package.jsonc: {#error_name(e)}") catch oom());
+            return;
+        };
+        if (!(j == .object)) {
+            self.err("B001", shown, 0, 0, "package.jsonc holds an object: { \"name\": \"…\" }");
+            return;
+        }
+        const pk = &self.packages.items[id];
+        const name = j.get("name");
+        const prefix = j.get("prefix");
+        const name_ok = if (name) |v| (v == .string and good_package_name(v.string)) else false;
+        if (!name_ok) {
+            self.err("B001", shown, 0, 0, "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)");
+        } else {
+            pk.name = name.?.string;
+            pk.prefix = name.?.string;
+        }
+        if (prefix) |v| {
+            if (!(v == .string) or !good_name(v.string)) {
+                self.err("B001", shown, 0, 0, "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)");
+            } else {
+                pk.prefix = v.string;
+            }
+        }
+        for (self.packages.items, 0..) |q, k| { // 符号名靠前缀分开：两个包撞了就撞名
+            if (k != id and q.prefix == pk.prefix) {
+                self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {display_path(a, q.dir)} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc") catch oom());
+            }
+        }
+        if (j.get("c")) |c| self.c_config(id, shown, c);
+        if (root) {
+            if (j.get("overrides")) |ov| {
+                if (!(ov == .object)) {
+                    self.err("B001", shown, 0, 0, "\"overrides\" must be an object");
+                } else {
+                    self.overrides = ov;
+                    self.overrides_dir = self.packages.items[id].dir;
+                    self.overrides_file = shown;
+                }
+            }
+        }
+        const deps = j.get("deps") orelse return;
+        if (!(deps == .object)) {
+            self.err("B001", shown, 0, 0, "\"deps\" must be an object");
+            return;
+        }
+        for (deps.object) |m| {
+            const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
+            const d = if (ov) |spec| self.dep(id, m.key, spec, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
+            if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d }) catch oom();
+        }
+    }
+
+    // "c"：这里只要 hooks 和 modules 的名字（读 C 头文件要工具链，见文件开头）
+    fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
+        const a = self.al();
+        if (!(c == .object)) {
+            self.err("B001", shown, 0, 0, "\"c\" must be an object");
+            return;
+        }
+        if (c.get("hooks")) |h| {
+            if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false") else self.packages.items[id].hooks = h.boolean;
+        }
+        const ms = c.get("modules") orelse return;
+        if (!(ms == .object)) {
+            self.err("B001", shown, 0, 0, "\"modules\" must be an object: { \"name\": { \"headers\": […] } }");
+            return;
+        }
+        for (ms.object) |m| {
+            if (!(m.value == .object) or !good_name(m.key)) {
+                self.err("B001", shown, 0, 0, "a C module is \"name\": { \"headers\": […] } with a name usable in code");
+                continue;
+            }
+            self.packages.items[id].c_modules.push(a, .{ .name = m.key }) catch oom();
+        }
+    }
+
+    // 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（可以再带 "dir"）
+    fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []const u8, file: []const u8) u32 {
+        const a = self.al();
+        const p = spec.get("path");
+        const url = spec.get("url");
+        const hash = spec.get("hash");
+        const sub = spec.get("dir");
+        const shape_ok = spec == .object and (p != null) != (url != null) and (if (p) |v| v == .string else true) and (if (url) |v| v == .string else true);
+        if (!shape_ok) {
+            self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\"") catch oom());
+            return no_unit;
+        }
+        if (url != null and (hash == null or !(hash.? == .string))) {
+            self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)") catch oom());
+            return no_unit;
+        }
+        if (sub) |s| {
+            if (url == null or !(s == .string) or !good_subdir(s.string)) {
+                self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': \"dir\" goes with \"url\" and names a folder inside the downloaded package (relative, no ..)") catch oom());
+                return no_unit;
+            }
+        }
+        const source: []const u8 = if (url) |u| (if (sub) |s| fmt.alloc_print(a, $"{u.string}#{s.string}") catch oom() else u.string) else "";
+        var ddir: []const u8 = if (p) |v| file_key(a, path_join(a, base, v.string)) else "";
+        for (self.packages.items) |q| {
+            for (q.deps.items) |qd| {
+                const d = &self.packages.items[qd.index];
+                const same_one = if (url != null) (d.external and d.source == source) else (!d.external and d.dir == ddir);
+                if (!(qd.name == dname) or same_one) continue;
+                const want = if (url != null) source else display_path(a, ddir);
+                self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {display_path(a, d.source)}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\"") catch oom());
+                return qd.index;
+            }
+        }
+        if (url) |u| {
+            ddir = hash_dir(a, self.store, hash.?.string);
+            if (ddir.len == 0 or !is_dir(ddir)) {
+                self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': not in the package store yet ({u.string}); build once with the toolchain's basalt to fetch it") catch oom());
+                return no_unit;
+            }
+            if (sub) |s| ddir = path_join(a, ddir, s.string);
+        }
+        const d = self.load_package(ddir, false, .{ .file = file });
+        if (d != no_unit and url != null) {
+            self.packages.items[d].external = true;
+            self.packages.items[d].source = source;
+        }
+        return d;
+    }
+
+    // ------------------------------------------------------------ 读模块
+
+    fn key_of(self: *Program, p: []const u8) []const u8 {
+        if (self.keys.get(p)) |k| return k;
+        const k = file_key(self.al(), p);
+        self.keys.put(self.al(), mem.dupe(self.al(), u8, p) catch oom(), k) catch oom();
+        return k;
+    }
+
+    fn list_dir(self: *Program, dir: []const u8) *Dir {
+        if (self.dirs.get(dir)) |d| return d;
+        const a = self.al();
+        const d = mem.create(a, Dir) catch oom();
+        d.* = .{};
+        const entries = io.blocking().read_dir(a, if (dir.len == 0) "." else dir) catch &.{};
+        for (entries) |e| {
+            if (e.is_dir) {
+                d.dirs.push(a, e.name) catch oom();
+            } else {
+                d.files.push(a, e.name) catch oom();
+                if (extension(e.name) == ".bsl") d.bsl.push(a, e.name) catch oom();
+            }
+        }
+        std_sort(a, d.bsl.items);
+        self.dirs.put(a, mem.dupe(a, u8, dir) catch oom(), d) catch oom();
+        return d;
+    }
+
+    fn run(self: *Program, input: []const u8) bool {
+        const a = self.al();
+        if (self.module(input, .{}, 0, true) == no_unit) return false;
+        // 有包写了 "c": { "hooks": true }：把 std.core.hooks 读进来
+        if (self.std_package >= 0) {
+            var any = false;
+            for (self.packages.items) |p| any = any or p.hooks;
+            if (any) {
+                const sp = &self.packages.items[self.std_package as usize];
+                self.hooks = self.module(path_join(a, path_join(a, sp.source, "hooks"), "index.bsl"), .{}, self.std_package as u32, false) != no_unit;
+            }
+        }
+        // 一层层往下读：units 会变长，按下标走
+        var i: usize = 0;
+        while (i < self.units.items.len) : (i += 1) {
+            const decls = self.units.items[i].module.decls;
+            for (decls) |n| {
+                switch (n.data) {
+                    .import_decl => |imp| {
+                        const t = self.resolve(i as u32, imp, self.units.items[i].path);
+                        self.units.items[i].imports.push(a, .{ .decl = imp, .target = t }) catch oom();
+                    },
+                    else => {},
+                }
+            }
+            const pkg = self.units.items[i].package;
+            if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+        }
+        return true;
+    }
+
+    // 符号名前缀：包的 prefix + 包里的路径（index.bsl 是它的文件夹）；散文件是 入口的文件名 + 相对它的路径
+    fn prefix_of(self: *Program, key: []const u8, pkg: u32, entry: bool) []const u8 {
+        const a = self.al();
+        const pk = &self.packages.items[pkg];
+        if (pk.implicit and entry) return pk.prefix;
+        const base = if (pk.implicit) self.entry_dir else pk.dir;
+        if (!inside(key, base) or key.len == base.len) return fmt.alloc_print(a, $"{pk.prefix}.{name_part(a, stem(key))}") catch oom();
+        const skip = if (is_sep(base[base.len - 1])) base.len else base.len + 1;
+        const rel = key[skip..];
+        var parts: List([]const u8) = .{};
+        defer parts.deinit(a);
+        var start: usize = 0;
+        for (0..rel.len + 1) |k| {
+            if (k < rel.len and !is_sep(rel[k])) continue;
+            if (k > start) parts.push(a, rel[start..k]) catch oom();
+            start = k + 1;
+        }
+        if (parts.items.len > 0 and parts.items[parts.items.len - 1] == "index.bsl") {
+            parts.items = parts.items[0 .. parts.items.len - 1];
+        } else if (parts.items.len > 0) {
+            parts.items[parts.items.len - 1] = stem(parts.items[parts.items.len - 1]);
+        }
+        var out: List(u8) = .{};
+        out.append_slice(a, pk.prefix) catch oom();
+        for (parts.items) |s| {
+            out.push(a, '.') catch oom();
+            out.append_slice(a, name_part(a, s)) catch oom();
+        }
+        return out.to_owned_slice(a) catch oom();
+    }
+
+    // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 no_unit
+    fn module(self: *Program, file: []const u8, from: Span, pkg: u32, entry: bool) u32 {
+        const a = self.al();
+        const key = self.key_of(file);
+        if (entry) self.entry_dir = parent(key);
+        if (self.by_key.get(key)) |u| return u;
+        const text = io.read_file(io.blocking(), a, file) catch |e| {
+            if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {display_path(a, file)}: {#error_name(e)}") catch oom());
+            if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}") catch oom();
+            return no_unit;
+        };
+        const id = self.units.items.len as u32;
+        self.by_key.put(a, key, id) catch oom();
+        const shown = display_path(a, file);
+        var diags = Diags{ .a = a };
+        defer diags.deinit();
+        const m = parser.parse(a, text, &diags);
+        for (diags.list.items) |d| self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message) catch oom());
+        self.units.push(a, .{
+            .path = shown,
+            .key = key,
+            .prefix = self.prefix_of(key, pkg, entry),
+            .package = pkg,
+            .module = m,
+            .text = text,
+            .is_index = filename(file) == "index.bsl",
+            .lazy = pkg != 0,
+        }) catch oom();
+        self.disk.push(a, file) catch oom();
+        return id;
+    }
+
+    // 包里起了名字的 C 头文件模块：要工具链（这里没有，同 C++ 不带工具链时）
+    fn c_module(self: *Program, span: Span) u32 {
+        self.err_at("C001", span, "reading C headers needs the toolchain (this command doesn't set it up)");
+        return no_unit;
+    }
+
+    // 包里的模块：同文件夹的别的 .bsl（按名字排）、这个文件夹往上到包根各层的 index.bsl（近的先）
+    fn folder(self: *Program, i: u32) void {
+        const a = self.al();
+        const pkg = self.units.items[i].package;
+        const pkg_dir = self.packages.items[pkg].dir;
+        const dir = parent(self.disk.items[i]);
+        const here = self.list_dir(dir);
+        if (!here.folded) {
+            here.folded = true;
+            var units: List(u32) = .{};
+            var chain: List(u32) = .{};
+            const names = mem.dupe(a, []const u8, here.bsl.items) catch oom(); // module() 里可能再列别的文件夹
+            for (names) |n| {
+                const u = self.module(path_join(a, dir, n), .{}, pkg, false);
+                if (u != no_unit) units.push(a, u) catch oom();
+            }
+            var d = dir;
+            while (true) {
+                if (contains(self.list_dir(d).files.items, "index.bsl")) {
+                    const u = self.module(path_join(a, d, "index.bsl"), .{}, pkg, false);
+                    if (u != no_unit) chain.push(a, u) catch oom();
+                }
+                const key = self.key_of(if (d.len == 0) "." else d);
+                if (key == pkg_dir or !inside(key, pkg_dir)) break;
+                const up = parent(d);
+                d = if (up.len == 0) parent(key) else up;
+            }
+            here.units = units;
+            here.chain = chain;
+        }
+        var sibs: List(u32) = .{};
+        for (here.units.items) |u| {
+            if (u != i) sibs.push(a, u) catch oom();
+        }
+        self.units.items[i].siblings = sibs;
+        self.units.items[i].index_chain.append_slice(a, here.chain.items) catch oom();
+    }
+
+    // 包名（可以是 std.core 这样几段）是不是 import 路径开头的几段：是就给出段数，不是给 0
+    fn name_prefix(path: [][]const u8, name: []const u8) usize {
+        var n: usize = 0;
+        var start: usize = 0;
+        for (0..name.len + 1) |k| {
+            if (k < name.len and name[k] != '.') continue;
+            if (n >= path.len or !(path[n] == name[start..k])) return 0;
+            n += 1;
+            start = k + 1;
+        }
+        return n;
+    }
+
+    // import 的路径 → 模块（和最后一段的声明）
+    fn resolve(self: *Program, i: u32, imp: *ast.Import, file: []const u8) ImportTarget {
+        const a = self.al();
+        const pkg = self.units.items[i].package;
+        const pk = self.packages.items[pkg];
+        var t = ImportTarget{};
+        if (imp.path.len == 0 or imp.path[imp.path.len - 1].len == 0) return t; // 语法错，报过了
+        const span = Span{ .file = file, .begin = imp.path_span.begin, .end = imp.path_span.end };
+        if (imp.dots == 0) {
+            const head = imp.path[0];
+            if (head == "builtin" and imp.path.len == 1) return t; // 编译器给的
+            const own = if (pk.implicit) 0 else name_prefix(imp.path, pk.name);
+            if (own > 0) { // 自己的包名：从包的根目录按文件走
+                if (imp.path.len <= own) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"import a module of the package, e.g. 'import {pk.name}.util;'") catch oom());
+                    return t;
+                }
+                _ = self.walk(pk.dir, imp.path[own..], span, pkg, &t);
+                return t;
+            }
+            if (head == "std" and imp.path.len >= 2 and imp.path[1] == "core") { // 标准库的核心包：只看得见 std/core/index.bsl 导出的
+                if (self.std_package < 0) {
+                    self.err_at("S004", span, "can't find the standard library: set BASALT_STD to the folder of std.core (the one with index.bsl)");
+                } else if (imp.path.len < 3 and imp.items.len == 0 and !imp.glob) {
+                    self.err_at("S004", span, "import a module of std.core, e.g. 'import std.core.io;'");
+                } else {
+                    _ = self.exports(self.std_package as u32, imp.path[2..], span, &t);
+                }
+                return t;
+            }
+            for (pk.c_modules.items) |cm| { // 包里起了名字的 C 头文件模块
+                if (!(head == cm.name)) continue;
+                if (imp.path.len > 1) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"a C module is imported whole: 'import {head};'") catch oom());
+                } else {
+                    t.unit = self.c_module(span);
+                }
+                return t;
+            }
+            for (pk.deps.items) |d| { // 依赖的包：只看得见它的 index.bsl 导出的
+                const n = name_prefix(imp.path, d.name);
+                if (n > 0) {
+                    _ = self.exports(d.index, imp.path[n..], span, &t);
+                    return t;
+                }
+            }
+            if (head == "std") {
+                const second = if (imp.path.len > 1) imp.path[1] else "";
+                self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}' (std.core comes with the toolchain; the other std. packages go in \"deps\" of package.jsonc)") catch oom());
+                return t;
+            }
+            self.err_at("S004", span, fmt.alloc_print(a, $"unknown package '{head}' (a module next to this file is 'import .{head};'; other packages go in \"deps\" of package.jsonc)") catch oom());
+            return t;
+        }
+        var dir = parent(self.disk.items[i]);
+        if (imp.dots == 2) {
+            const key = self.key_of(if (dir.len == 0) "." else dir);
+            const up = parent(dir);
+            dir = if (up.len == 0) parent(key) else up;
+        }
+        if (!pk.implicit and !inside(self.key_of(if (dir.len == 0) "." else dir), pk.dir)) {
+            self.err_at("S004", span, "this import goes outside the package (its top is the folder with package.jsonc)");
+            return t;
+        }
+        _ = self.walk(dir, imp.path, span, pkg, &t);
+        return t;
+    }
+
+    // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
+    fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
+        const a = self.al();
+        const idx = path_join(a, self.packages.items[pkg].dir, "index.bsl");
+        if (!is_file(idx)) {
+            self.err_at("S004", span, fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from") catch oom());
+            return false;
+        }
+        var m = self.module(idx, span, pkg, false);
+        if (m == no_unit) return false;
+        for (parts, 0..) |part, i| {
+            var hit: ?*ast.Import = null;
+            for (self.units.items[m].module.decls) |n| {
+                switch (n.data) {
+                    .import_decl => |imp| {
+                        const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[imp.path.len - 1];
+                        if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == part) hit = imp;
+                    },
+                    else => {},
+                }
+            }
+            if (hit) |h| {
+                const t = self.resolve(m, h, self.units.items[m].path);
+                if (t.unit != no_unit and t.member.len == 0) {
+                    m = t.unit;
+                    continue;
+                }
+            }
+            if (i + 1 == parts.len) {
+                out.* = .{ .unit = m, .member = part };
+                return true;
+            }
+            self.err_at("S004", span, fmt.alloc_print(a, $"'{self.units.items[m].prefix}' doesn't export a module '{part}' (other packages only see what its index.bsl exports)") catch oom());
+            return false;
+        }
+        out.* = .{ .unit = m };
+        return true;
+    }
+
+    // 从 dir 起按文件走：一段段是文件夹、文件（.bsl 或者文件夹的 index.bsl）；文件后面最多还有一段，是它里面的声明；
+    // 文件夹后面的最后一段不是文件、子文件夹时，是文件夹 index.bsl 里的声明
+    fn walk(self: *Program, start_dir: []const u8, parts: [][]const u8, span: Span, pkg: u32, out: *ImportTarget) bool {
+        const a = self.al();
+        var dir = start_dir;
+        for (parts, 0..) |part, i| {
+            const name = fmt.alloc_print(a, $"{part}.bsl") catch oom();
+            const file = path_join(a, dir, name);
+            const sub = path_join(a, dir, part);
+            const last = i + 1 == parts.len;
+            const here = self.list_dir(dir);
+            const exact_file = contains(here.files.items, name);
+            const exact_dir = contains(here.dirs.items, part);
+            const has_file = exact_file or (windows and contains_lower(a, here.files.items, name)); // 不分大小写的文件系统
+            const has_dir = exact_dir or (windows and contains_lower(a, here.dirs.items, part));
+            const index = path_join(a, dir, "index.bsl");
+            if (last and i > 0 and !exact_file and !exact_dir and contains(here.files.items, "index.bsl")) { // import .collections.List
+                out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
+                return out.unit != no_unit;
+            }
+            if (has_file and (last or i + 2 == parts.len or !has_dir)) {
+                if (!exact_file) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"module '{part}' is spelled with different letter case on disk") catch oom());
+                    return false;
+                }
+                if (!last and i + 2 != parts.len) {
+                    self.err_at("S004", span, fmt.alloc_print(a, $"'{part}' is a file: after it comes at most one name") catch oom());
+                    return false;
+                }
+                out.* = .{ .unit = self.module(file, span, pkg, false), .member = if (last) "" else parts[i + 1] };
+                return out.unit != no_unit;
+            }
+            const sub_index = path_join(a, sub, "index.bsl");
+            if (last and exact_dir and contains(self.list_dir(sub).files.items, "index.bsl")) { // 文件夹：它的 index.bsl
+                out.* = .{ .unit = self.module(sub_index, span, pkg, false) };
+                return out.unit != no_unit;
+            }
+            if (!last and exact_dir) {
+                dir = sub;
+                continue;
+            }
+            const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {display_path(a, sub_index)}") catch oom();
+            self.err_at("S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {display_path(a, file)}{alt}") catch oom());
+            return false;
+        }
+        return false;
+    }
+};
+
+// 报错的位置：哪个文件（显示的路径）的哪段
+pub const Span = struct {
+    file: []const u8 = "",
+    begin: u32 = 0,
+    end: u32 = 0,
+};
+
+fn std_sort(a: mem.Allocator, items: [][]const u8) void {
+    var i: usize = 1;
+    while (i < items.len) : (i += 1) {
+        const x = items[i];
+        var j = i;
+        while (j > 0 and mem.less(x, items[j - 1])) : (j -= 1) items[j] = items[j - 1];
+        items[j] = x;
+    }
+    _ = a;
+}
+
+// ---------------------------------------------------------------- 转储（同 C 接口的 bs_units）
+
+fn put_list(a: mem.Allocator, out: *List(u8), what: []const u8, xs: []const u32) mem.Error!void {
+    if (xs.len == 0) return;
+    try out.append_slice(a, "  ");
+    try out.append_slice(a, what);
+    for (xs) |x| try out.append_slice(a, try fmt.alloc_print(a, $" {x}"));
+    try out.append_slice(a, "\n");
+}
+
+// 装 path 的程序，转储成 bs_units 的写法；结果从 a 分配
+pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
+    var p = Program.init(a);
+    defer p.deinit();
+    const al = p.al();
+    var out: List(u8) = .{};
+    defer out.deinit(al);
+    if (!p.load(path)) try out.append_slice(al, "failed\n");
+    for (p.packages.items, 0..) |pk, i| {
+        try out.append_slice(al, try fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}"));
+        if (pk.implicit) try out.append_slice(al, " implicit");
+        if (pk.external) try out.append_slice(al, " external");
+        for (pk.deps.items) |d| try out.append_slice(al, try fmt.alloc_print(al, $" dep={d.name}:{d.index}"));
+        try out.append_slice(al, "\n");
+    }
+    for (p.units.items, 0..) |u, i| {
+        try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}"));
+        if (u.is_index) try out.append_slice(al, " index");
+        if (u.lazy) try out.append_slice(al, " lazy");
+        try out.append_slice(al, try fmt.alloc_print(al, $" {u.path}\n"));
+        for (u.imports.items) |imp| {
+            var at: u32 = 0;
+            for (u.module.decls) |n| { // import 语句的起点（ImportEntry 只记了声明）
+                switch (n.data) {
+                    .import_decl => |d| {
+                        if (d == imp.decl) at = n.span.begin;
+                    },
+                    else => {},
+                }
+            }
+            const target = if (imp.target.unit == no_unit) "-" else try fmt.alloc_print(al, $"{imp.target.unit}");
+            const member = if (imp.target.member.len == 0) "" else try fmt.alloc_print(al, $" {imp.target.member}");
+            try out.append_slice(al, try fmt.alloc_print(al, $"  import {at} {target}{member}\n"));
+        }
+        try put_list(al, &out, "siblings", u.siblings.items);
+        try put_list(al, &out, "chain", u.index_chain.items);
+    }
+    for (p.diags.items) |d| try out.append_slice(al, try fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n"));
+    return mem.dupe(a, u8, out.items);
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import .capi;
+import .syntax.lexer;
+
+fn same(a: mem.Allocator, cc: *const capi.Compiler, path: []const u8) !bool {
+    const mine = try dump(a, path);
+    defer mem.free(a, mine);
+    const theirs = try cc.units_dump(a, path);
+    defer mem.free(a, theirs);
+    return lexer.same_dump(path, mine, theirs);
+}
+
+test "自举的装模块：仓库里的包（std 的、selfhost、engine、用例的包）和每四个散文件的用例，和 C++ 版装得一样：包、模块、前缀、import 的落点、兄弟、index 链" {
+    const a = testing.allocator();
+    const lib = try process.env_var(a, "BASALT_LIB");
+    if (lib == null) return;
+    mem.free(a, lib.?);
+    var cc = try capi.Compiler.load(a);
+    defer cc.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // 仓库的根：这个文件在 selfhost/ 下
+    const here = #src().file;
+    var cut: usize = 0;
+    for (here, 0..) |ch, i| {
+        if (ch == '/' or ch == '\\') cut = i + 1;
+    }
+    const root = path_join(al, if (cut > 0) here[0..cut] else "./", "..");
+    var entries: List([]const u8) = .{};
+    defer entries.deinit(al);
+    for ([_][]const u8{ "selfhost/main.bsl", "engine/index.bsl" }) |e| try entries.push(al, path_join(al, root, e));
+    const std_root = path_join(al, root, "std");
+    for (try io.blocking().read_dir(al, std_root)) |e| {
+        if (e.is_dir and is_file(path_join(al, path_join(al, std_root, e.name), "index.bsl"))) try entries.push(al, path_join(al, path_join(al, std_root, e.name), "index.bsl"));
+    }
+    const cases = path_join(al, root, "tests/cases/run");
+    var k: usize = 0;
+    for (try io.blocking().read_dir(al, cases)) |e| {
+        if (e.is_dir) {
+            const m = path_join(al, path_join(al, cases, e.name), "main.bsl");
+            if (is_file(m)) try entries.push(al, m);
+        } else if (extension(e.name) == ".bsl") {
+            k += 1;
+            if (k % 4 == 0) try entries.push(al, path_join(al, cases, e.name));
+        }
+    }
+    try #expect(entries.items.len > 30);
+    var bad: u32 = 0;
+    for (entries.items) |e| {
+        if (!(try same(al, &cc, e))) bad += 1;
+    }
+    try #expect(bad == 0);
+}

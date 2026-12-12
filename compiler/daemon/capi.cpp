@@ -372,6 +372,41 @@ char *bs_docs(const char *text, size_t len) {
     return dup(dump_docs(f, m));
 }
 
+char *bs_units(const char *path) {
+    if (!path) return nullptr;
+    Frontend fe;
+    std::string ignored;
+    llvm::raw_string_ostream diag(ignored);
+    std::string out = fe.load(path, diag) ? "" : "failed\n";
+    for (size_t i = 0; i < fe.packages.size(); i++) {
+        const Package &p = fe.packages[i];
+        out += "package " + std::to_string(i) + " " + p.name + " prefix=" + p.prefix + (p.implicit ? " implicit" : "") + (p.external ? " external" : "");
+        for (auto &[n, d] : p.deps) out += " dep=" + n + ":" + std::to_string(d);
+        out += "\n";
+    }
+    auto list = [&](const char *what, const std::vector<unsigned> &xs) {
+        if (xs.empty()) return;
+        out += std::string("  ") + what;
+        for (unsigned x : xs) out += " " + std::to_string(x);
+        out += "\n";
+    };
+    for (size_t i = 0; i < fe.units.size(); i++) {
+        const ModuleUnit &u = fe.units[i];
+        out += "unit " + std::to_string(i) + " " + u.prefix + " pkg=" + std::to_string(fe.unit_package[i]) + (u.is_index ? " index" : "") + (u.lazy ? " lazy" : "") +
+               " " + (u.ast.src ? u.ast.src->path : std::string()) + "\n";
+        for (const Node *n : u.ast.decls)
+            if (auto *imp = llvm::dyn_cast<ImportDecl>(n)) {
+                auto it = u.imports.find(imp);
+                ImportTarget t = it == u.imports.end() ? ImportTarget{} : it->second;
+                out += "  import " + std::to_string(imp->span.begin) + " " + (t.unit == kNoUnit ? std::string("-") : std::to_string(t.unit)) + (t.member.empty() ? "" : " " + t.member) + "\n";
+            }
+        list("siblings", u.siblings);
+        list("chain", u.index_chain);
+    }
+    for (const Diag &d : fe.diags.all()) out += "! " + d.code + " " + std::to_string(d.span.begin) + " " + std::to_string(d.span.end) + " " + d.message + "\n";
+    return dup(out);
+}
+
 void bs_free(char *p) { std::free(p); }
 
 } // extern "C"

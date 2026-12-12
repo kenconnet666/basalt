@@ -95,6 +95,10 @@ BASALT_API char *bs_parse(const char *text, size_t len);
 /* 文档注释（text 的 len 个字节，有语法错照样给）：模块的说明，每个函数、变量、字段的文档（概要、正文、标签、悬停用的 Markdown），
    函数另带签名。用 basalt 写的文档注释拿它逐行对照 */
 BASALT_API char *bs_docs(const char *text, size_t len);
+/* 装模块（入口 path 所在的包、依赖图、标准库，顺着 import 读进来的模块）：一行一个包 "package 下标 名字 prefix=… [implicit] [external] [dep=名字:下标]…"，
+   一行一个模块 "unit 下标 前缀 pkg=包 [index] [lazy] 路径"、它的每条 import "  import 起点 模块|- [声明]"、"  siblings …"、"  chain …"，
+   最后一行一条诊断 "! 编号 起 止 说明"。用 basalt 写的装模块（selfhost/load.bsl）拿它逐行对照 */
+BASALT_API char *bs_units(const char *path);
 
 BASALT_API void bs_free(char *p);
 

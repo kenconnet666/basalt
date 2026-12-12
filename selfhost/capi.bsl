@@ -58,6 +58,7 @@ pub const Compiler = struct {
     lex_fn: *fn ([*]const u8, usize) ?[*:0]u8,
     parse_fn: *fn ([*]const u8, usize) ?[*:0]u8,
     docs_fn: *fn ([*]const u8, usize) ?[*:0]u8,
+    units_fn: *fn ([*:0]const u8) ?[*:0]u8,
     free_fn: *fn (?*anyopaque) void,
 
     // 载进库、取出全部函数（缺一个就是 missing_symbol）
@@ -113,6 +114,7 @@ pub const Compiler = struct {
             .lex_fn = try need(&lib, *fn ([*]const u8, usize) ?[*:0]u8, "bs_lex"),
             .parse_fn = try need(&lib, *fn ([*]const u8, usize) ?[*:0]u8, "bs_parse"),
             .docs_fn = try need(&lib, *fn ([*]const u8, usize) ?[*:0]u8, "bs_docs"),
+            .units_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_units"),
             .free_fn = try need(&lib, *fn (?*anyopaque) void, "bs_free"),
         };
     }
@@ -152,6 +154,13 @@ pub const Compiler = struct {
     // C++ 版语法树和诊断的转储（写法见 include/basalt.h 的 bs_parse）；用 basalt 写的语法拿它对照
     pub fn parse_dump(self: *const Compiler, a: mem.Allocator, text: []const u8) Error![]u8 {
         return (try self.take(a, self.parse_fn(text.ptr, text.len))) orelse return error.out_of_memory;
+    }
+
+    // C++ 版装模块的转储（写法见 include/basalt.h 的 bs_units）；用 basalt 写的装模块拿它对照
+    pub fn units_dump(self: *const Compiler, a: mem.Allocator, path: []const u8) Error![]u8 {
+        const z = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, z);
+        return (try self.take(a, self.units_fn(z.ptr))) orelse return error.out_of_memory;
     }
 
     // C++ 版文档注释的转储（写法见 include/basalt.h 的 bs_docs）；用 basalt 写的文档注释拿它对照
