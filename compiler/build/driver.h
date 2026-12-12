@@ -155,6 +155,13 @@ int format_paths(const std::vector<std::string> &paths, bool check, llvm::raw_os
 int fix_paths(const Toolchain *tc, const std::vector<std::string> &paths, bool check, llvm::raw_ostream &out);
 // basalt run --hot（hot.cpp）：编出可打补丁的程序、起来，存盘一次打一次补丁，直到程序结束；返回程序的退出码
 int run_hot(const Toolchain &tc, const BuildOptions &o, const std::vector<std::string> &args);
+// 热重载对 IR 的处理（hot.cpp；自举的驱动经中间层 capi/llvm.cpp 用同一份）：
+// prepare：优化完先做（Windows 上线程局部变量的取地址函数、私有常量按内容起名）；
+// fingerprints：每个外部可见函数的指纹和模块的样子，一行一个 "fn\t名字\t指纹"、"var\t名字\t样子"、"struct\t名字\t样子"；
+// make_patch：模块改成补丁，留下 keep 里的函数
+void hot_prepare(llvm::Module &m);
+std::string hot_fingerprints(llvm::Module &m);
+void hot_make_patch(llvm::Module &m, const std::set<std::string> &keep);
 // 模糊测试块的语料放在哪：包/fuzz/<名字>（文件名里不能有的字符换成 _）
 std::string fuzz_dir_name(StringRef name);
 // 跑 basalt fuzz 编出来的程序：corpus 交给 libFuzzer（新找到的输入写进去），出事的输入先写到 out_dir/fuzz/<名字>/、跑完拷进 corpus

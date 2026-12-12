@@ -19,6 +19,7 @@ import .syntax.parser;
 import .sema.cases;
 import .build;
 import .fuzz;
+import .hot;
 
 pub fn main() void {
     const code = serve();
@@ -39,7 +40,7 @@ fn serve() u8 {
     }
     if ((what == "build" or what == "run" or what == "test" or what == "fuzz") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] [--sanitize=address|thread] [--profile] [--coverage] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] [--emit-llvm] [--jobs=N] [--sanitize=address|thread] [--profile] [--coverage] [--hot] [--out-dir=dir] | run <file.bsl> [--release] [-- args...] | test <file.bsl> [--release] [--slow] [-- name-part...]]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -147,14 +148,21 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
     defer fuzz_args.deinit(a);
     var minimize = false;
-    var i: usize = 1;
+    var input: ?[]const u8 = null; // 文件和选项的先后随便（同 C++ 版）
+    var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const x = rest[i];
         if (x == "--") {
             pass.append_slice(a, rest[i + 1 ..]).!;
             break;
         }
-        if (x == "--release") {
+        if (!x.starts_with("--")) {
+            if (input != null) {
+                log.err($"more than one file: {input.?} and {x}");
+                return 2;
+            }
+            input = x;
+        } else if (x == "--release") {
             opts.release = true;
         } else if (x == "--test" and what == "build") {
             opts.tests = true;
@@ -168,6 +176,10 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.profile = true;
         } else if (x == "--coverage" and what != "fuzz") {
             opts.coverage = true;
+        } else if (x == "--hot" and what == "run") {
+            opts.hot = true;
+        } else if (x.starts_with("--out-dir=")) {
+            opts.out_dir = x[10..];
         } else if (x.starts_with("--time=") and what == "fuzz") {
             fuzz_args.push(a, fmt.alloc_print(a, $"-max_total_time={x[7..]}").!).!;
         } else if (x == "--minimize" and what == "fuzz") {
@@ -180,7 +192,12 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         }
     }
     if (what == "fuzz" and pass.items.len != 0) opts.fuzz = pass.items[0]; // -- 后面是模糊测试块名字的一段
-    const r = build.build(a, rest[0], opts);
+    const file = input orelse {
+        log.err($"{what}: which file?");
+        return 2;
+    };
+    if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
+    const r = build.build(a, file, opts);
     if (!r.ok) return 1;
     defer build.free_result(a, r);
     if (what == "build") {

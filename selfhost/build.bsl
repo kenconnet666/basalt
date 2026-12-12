@@ -1,8 +1,8 @@
 //*
-构建（自举 ④ 的驱动，照 C++ 的 compiler/build/driver.cpp 的 build 搭最小的一条）：装模块 → 检查（诊断打出来）→ 每个模块一个 LLVM 模块、
-生成、优化、出目标文件 → 运行时（runtime/basalt_rt.c，按时间缓存）→ 用工具链的 clang 当链接的驱动（lld）链成可执行文件。
-还没做的（docs/plan.md 的自举一行）：按内容缓存目标文件、几个模块并行生成、包里的 C 源文件和 "libs"、export 的头文件、ThinLTO、
-覆盖率、消毒器、热重载、模糊测试。
+构建（自举 ④ 的驱动，同 C++ 的 compiler/build/driver.cpp）：装模块 → 检查（诊断打出来）→ 每个模块一个 LLVM 模块，几个工作线程同时
+生成、优化、出目标文件（按内容缓存；release 档出 ThinLTO 的 bitcode）→ 运行时（runtime/basalt_rt.c，按时间缓存）、包里的 C / C++、
+export 的头文件 → 用工具链的 clang 当链接的驱动（lld）链成可执行文件。档：消毒器、--profile、--coverage（codegen/coverage.bsl）、
+fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）。
 
     var r = build.build(a, "main.bsl", .{});   // r.exe 是产物
 *//
@@ -25,6 +25,7 @@ import .codegen.toolchain;
 import std.core.thread;
 import std.core.hash;
 import std.core.time;
+import std.core.sync;
 import .cinterop.cheader;
 import .sema.hir;
 import .fuzz;
@@ -39,7 +40,17 @@ pub const Options = struct {
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
     coverage: bool = false, // --coverage：用户自己的包里的文件插计数（codegen/coverage.bsl），跑完按行报告
+    hot: bool = false, // run --hot 的开发档（hot.bsl）：函数入口留补丁位、符号都导出、运行时编进热重载的线程
+    patch: []const u8 = "", // 热重载的补丁：这次改了的函数链成 DLL / .so 放在这；没改的、全局变量、运行时用 base_exe 里的
+    base_exe: []const u8 = "",
+    on_module: ?ModuleHook = null, // 每个模块优化完交给它（热重载记指纹、改成补丁）；返回 false 是这个模块不出目标文件。设了时不用缓存
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
+};
+
+// 模块优化完的钩子（几个工作线程同时调）：(ctx, 模块的下标, llvm-c 和中间层, 模块)
+pub const ModuleHook = struct {
+    ctx: *anyopaque,
+    f: *fn (*anyopaque, u32, *const emit.Llvm, *llvm.Module) bool,
 };
 
 pub const Result = struct {
@@ -49,6 +60,12 @@ pub const Result = struct {
     fuzz_corpus: []const u8 = "",
     profraw: []const u8 = "", // --coverage：程序退出时写的计数、要报告的源文件（也从 a 分配）
     cov_files: [][]const u8 = &.{},
+    // --hot（也从 a 分配）：入口模块的 on_reload 的符号（每打一次补丁调一次）、程序用到的错误名（排好序，一行一个：两版比）、
+    // 要看的源文件（不含 C 头文件翻成的）和其中包里的 C
+    on_reload: []const u8 = "",
+    error_names: []const u8 = "",
+    watched: [][]const u8 = &.{},
+    c_sources: [][]const u8 = &.{},
 };
 
 pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
@@ -100,6 +117,14 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         return .{ .ok = false };
     }
     const fuzz_target = if (opts.fuzz) |part| (fuzz.pick(al, &w, part, input) orelse return .{ .ok = false }) else null;
+    // 热重载：入口模块的 on_reload 由运行时的热重载线程按名字找、调：没人调也要外部可见
+    var on_reload: []const u8 = "";
+    if (opts.hot) for (w.functions.items) |f| {
+        if (f.unit == 0 and f.display == "on_reload" and f.body != null) {
+            f.used_outside = true;
+            on_reload = f.symbol;
+        }
+    };
 
     // 生成：每个模块一个 LLVM 模块、一个目标文件
     var l = emit.Llvm.open(a) catch {
@@ -117,9 +142,10 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     api.dispose_target_machine(probe);
     // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
     // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-    const thin = opts.release and opts.sanitize == 0 and !opts.coverage;
+    const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot;
     // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
-    const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}").!;
+    const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
+    const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
     const suffix = if (opts.tests) "_test" else if (fuzzing) "_fuzz" else "";
     // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
     var cov = Coverage{};
@@ -133,11 +159,16 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache };
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
+    if (opts.patch.len != 0) {
+        var pr = link_patch(a, al, tc, objs.items, opts);
+        if (pr.ok) hot_info(a, &pr, &p, &w, on_reload);
+        return pr;
+    }
 
     // 运行时、包里的 C / C++、链接
-    const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt{san_suffix(opts.sanitize)}").!;
+    const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!;
     make_dirs(al, rt_dir);
-    if (!runtime_objects(al, tc, rt_dir, opts.sanitize, &objs)) return .{ .ok = false };
+    if (!runtime_objects(al, tc, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
     const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
@@ -148,8 +179,16 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.profile and !profiler_objects(al, tc, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
     if (fuzzing) fuzz.link_args(al, tc, &link_args); // ……和 libFuzzer（它带 main）
     if (opts.coverage) link_args.push(al, "-fprofile-instr-generate").!; // ……和覆盖率的 profile 运行时
+    const exe_path = fmt.alloc_print(al, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
+    if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
+        if (builtin.os == .windows) {
+            link_args.append_slice(al, &.{ "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a").! }).!;
+        } else {
+            link_args.push(al, "-rdynamic").!;
+        }
+    }
     if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={opts.out_dir}/cache/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
-    const exe = fmt.alloc_print(a, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
+    const exe = mem.dupe(a, u8, exe_path).!;
     make_dirs(al, load.dir_of(exe));
     if (!link(al, tc, objs.items, link_args.items, exe)) {
         mem.free(a, exe);
@@ -176,6 +215,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         r.fuzz_name = mem.dupe(a, u8, t.name).!;
         r.fuzz_corpus = mem.dupe(a, u8, emit.corpus_of(al, &p, f.unit, t.name)).!;
     }
+    if (opts.hot) hot_info(a, &r, &p, &w, on_reload);
     if (opts.coverage) {
         r.profraw = mem.dupe(a, u8, c.span(cov.profraw)).!;
         var files: List([]const u8) = .{};
@@ -194,6 +234,65 @@ pub fn free_result(a: mem.Allocator, r: Result) void {
     mem.free(a, r.profraw);
     for (r.cov_files) |f| mem.free(a, f);
     mem.free(a, r.cov_files);
+    mem.free(a, r.on_reload);
+    mem.free(a, r.error_names);
+    for (r.watched) |f| mem.free(a, f);
+    mem.free(a, r.watched);
+    for (r.c_sources) |f| mem.free(a, f);
+    mem.free(a, r.c_sources);
+}
+
+// run --hot 要的（起的那版和补丁都给）：on_reload 的符号、错误名、要看的源文件和其中包里的 C
+fn hot_info(a: mem.Allocator, r: *Result, p: *const load.Program, w: *const World, on_reload: []const u8) void {
+    r.on_reload = mem.dupe(a, u8, on_reload).!;
+    r.error_names = sorted_error_names(a, w);
+    var watched: List([]const u8) = .{};
+    var cs: List([]const u8) = .{};
+    for (p.units.items) |u| {
+        if (!u.is_c) watched.push(a, mem.dupe(a, u8, u.path).!).!;
+    }
+    for (p.packages.items) |pk| {
+        for (pk.c.sources) |src| {
+            const path = fmt.alloc_print(a, $"{pk.dir}/{src}").!;
+            watched.push(a, path).!;
+            cs.push(a, mem.dupe(a, u8, path).!).!;
+        }
+    }
+    r.watched = watched.to_owned_slice(a).!;
+    r.c_sources = cs.to_owned_slice(a).!;
+}
+
+// 程序用到的错误名：排好序、一行一个（错误码按它编号：变了的话跑着的程序里的错误码对不上）
+fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
+    var names: List([]const u8) = .{};
+    defer names.deinit(a);
+    var it = w.error_names.iter();
+    while (it.next()) |n| names.push(a, n).!;
+    names.items.sort_by(|x, y| mem.less(x.*, y.*));
+    var out: List(u8) = .{};
+    for (names.items) |n| {
+        out.append_slice(a, n).!;
+        out.push(a, '\n').!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+// 热重载的补丁：这次改了的函数（钩子留下来的模块）链成 DLL / .so；没有改了的函数时不出补丁（exe 是空的）
+fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, opts: Options) Result {
+    if (objs.len == 0) return .{ .ok = true };
+    var extra: List([]const u8) = .{};
+    defer extra.deinit(al);
+    if (builtin.os == .windows) {
+        extra.append_slice(al, &.{ "-shared", fmt.alloc_print(al, $"{opts.base_exe}.a").! }).!; // exe 的导入库（链 exe 时生成的）
+    } else {
+        extra.append_slice(al, &.{ "-shared", "-Wl,-Bsymbolic" }).!; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
+    }
+    make_dirs(al, load.dir_of(opts.patch));
+    if (!link(al, tc, objs, extra.items, opts.patch)) {
+        io.eprintln("error: linking the patch failed");
+        return .{ .ok = false };
+    }
+    return .{ .ok = true, .exe = mem.dupe(a, u8, opts.patch).! };
 }
 
 // --coverage 的设置：哪些模块插计数、文件表（下标是模块的，绝对路径、斜杠统一成 /：写映射和出报告用同一个）、profraw 的路径
@@ -288,7 +387,9 @@ fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
         if (r) |x| mem.free(a, x);
     };
     if (#atomic_load(&work.failed, .acquire)) return false;
-    for (results) |r| objs.push(al, mem.dupe(al, u8, r.?).!).!;
+    for (results) |r| {
+        if (r.?.len != 0) objs.push(al, mem.dupe(al, u8, r.?).!).!; // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
+    }
     return true;
 }
 
@@ -332,7 +433,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot });
     defer e.deinit();
     e.emit_unit(unit);
     if (e.unsupported.items.len != 0) {
@@ -351,8 +452,9 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     }
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
     if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
-    const cached = fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
-    if (!opts.emit_llvm and toolchain.exists(cached)) {
+    // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
+    const cached = if (opts.on_module != null) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
+    if (!opts.emit_llvm and opts.on_module == null and toolchain.exists(cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
@@ -361,6 +463,10 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
     };
+    if (opts.hot) target.expose_hot(api, m);
+    if (opts.on_module) |h| {
+        if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件
+    }
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
@@ -461,7 +567,7 @@ fn san_flag(s: u8) ?[]const u8 {
     return if (s == 1) "-fsanitize=address" else if (s == 2) "-fsanitize=thread" else null;
 }
 
-fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, sanitize: u8, out: *List([]const u8)) bool {
+fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
     var sources: List([]const u8) = .{};
     defer sources.deinit(al);
     sources.push(al, "basalt_rt.c").!;
@@ -485,6 +591,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, 
             argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
             argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
             if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
+            if (hot) argv.push(al, "-DBS_HOT=1").!; // 热重载的线程
             argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
             if (!run_tool(al, argv.items, "compiling the runtime")) return false;
         }
@@ -617,14 +724,8 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
 }
 
 fn make_dirs(al: mem.Allocator, dir: []const u8) void {
-    var blk = io.blocking();
-    var i: usize = 0;
-    while (i <= dir.len) : (i += 1) {
-        if (i == dir.len or dir[i] == '/' or dir[i] == '\\') {
-            if (i > 0) blk.make_dir(dir[0..i]) catch {};
-        }
-    }
     _ = al;
+    toolchain.make_dirs(dir);
 }
 
 fn dir_of_exe(al: mem.Allocator) []const u8 {
@@ -703,7 +804,8 @@ const Spec = struct {
     fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
     fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
     coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
-    skip: ?[]const u8 = null, // 这一步还不跑的（热重载；thread 的消毒器不在 Linux 上时）
+    hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
+    skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
 };
 
 fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
@@ -737,10 +839,9 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             sp.fuzz_minimize = d != "fuzz";
         } else if (d == "coverage") {
             sp.coverage = true;
-        } else {
-            for ([_][]const u8{"hot"}) |k| { // #slow 的照跑（这个测试本身就是 @slow）
-                if (d.starts_with(k)) sp.skip = k;
-            }
+        } else if (d.starts_with("hot:")) {
+            const e = d[4..];
+            if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() }).!;
         }
     }
     return sp;
@@ -748,6 +849,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
+    if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     const r = build(a, path, .{ .release, .tests = sp.tests, .out_dir, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
@@ -761,7 +863,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         var out: List(u8) = .{};
         defer out.deinit(al);
         const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{load.stem(path)}").!;
-        fuzz.remove_tree(al, corpus);
+        toolchain.remove_tree(al, corpus);
         code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
         if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
         text = mem.dupe(al, u8, out.items).!;
@@ -799,6 +901,127 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n").!).!;
     return ok;
 }
+
+// // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt-selfhost run --hot 它；程序每多打一行改一处（第一行以后改第一处），
+// 等它结束（至多 2 分钟）。basalt-selfhost 是编译器旁边的那个（build.ps1 / build.sh 编的）：没有时跳过
+fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
+    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt-selfhost{if (builtin.os == .windows) ".exe" else ""}").!;
+    if (!toolchain.exists(self_exe)) {
+        io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
+        return true;
+    }
+    var blk = io.blocking();
+    const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases").!;
+    toolchain.make_dirs(dir);
+    const copy = fmt.alloc_print(al, $"{dir}/{load.filename(path)}").!;
+    var text: []const u8 = (io.read_file(blk, al, path) catch {
+        why.append_slice(al, "  can't read the case\n").!;
+        return false;
+    });
+    io.write_atomic(blk, al, copy, text) catch {
+        why.append_slice(al, fmt.alloc_print(al, $"  can't write {copy}\n").!).!;
+        return false;
+    };
+    var child = process.spawn(blk, .{ .argv = &.{ self_exe, "run", "--hot", fmt.alloc_print(al, $"--out-dir={out_dir}").!, copy }, .stdout = .pipe, .stderr = .pipe }) catch {
+        why.append_slice(al, fmt.alloc_print(al, $"  can't start {self_exe}\n").!).!;
+        return false;
+    };
+    // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
+    var out = Capture{ .a };
+    var err = Capture{ .a };
+    defer out.deinit();
+    defer err.deinit();
+    var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.? }) catch null;
+    var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.? }) catch null;
+    var edits: usize = 0;
+    var code: i32 = 0;
+    var timed_out = false;
+    const t0 = time.Instant.now();
+    while (true) {
+        if (child.try_wait()) |rc| {
+            code = rc as i32;
+            break;
+        }
+        if (t0.elapsed().ms() > 120000) {
+            child.kill(blk);
+            code = child.wait(blk) as i32;
+            timed_out = true;
+            break;
+        }
+        blk.sleep(.from_ms(50)) catch {};
+        if (edits == sp.hot_edits.items.len or out.lines() <= edits) continue; // 程序还没多打一行
+        text = apply_edit(al, text, sp.hot_edits.items[edits]);
+        edits += 1;
+        io.write_atomic(blk, al, copy, text) catch {};
+    }
+    if (t1) |*t| t.join();
+    if (t2) |*t| t.join();
+    blk.close(child.stdout.?);
+    blk.close(child.stderr.?);
+    const got = fmt.alloc_print(al, $"{out.text()}{err.text()}").!;
+    var ok = true;
+    if (code != sp.exit_code as i32 or timed_out) {
+        ok = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  hot: exit code {code}, want {sp.exit_code}{if (timed_out) " (timed out after 2 minutes)" else ""}\n").!).!;
+    }
+    for (sp.outputs.items) |want| {
+        if (got.index_of(want) == null) {
+            ok = false;
+            why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n").!).!;
+        }
+    }
+    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n").!).!;
+    return ok;
+}
+
+// 改一处：第一个不在 // #hot 那几行里的“旧”
+fn apply_edit(al: mem.Allocator, text: []const u8, e: [2][]const u8) []const u8 {
+    var from: usize = 0;
+    while (text[from..].index_of(e[0])) |rel| {
+        const at = from + rel;
+        var bol = at;
+        while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
+        if (text[bol..at].index_of("// #hot") == null) return fmt.alloc_print(al, $"{text[0..at]}{e[1]}{text[at + e[0].len ..]}").!;
+        from = at + 1;
+    }
+    return text;
+}
+
+// 一个管道读到的东西（读的线程写、等的线程看）
+const Capture = struct {
+    a: mem.Allocator,
+    mu: sync.Mutex = .{},
+    buf: List(u8) = .{},
+
+    fn drain(self: *Capture, f: io.File) void {
+        var chunk: [4096]u8 = undefined;
+        while (true) {
+            const n = f.read(io.blocking(), &chunk) catch return;
+            if (n == 0) return;
+            var g = self.mu.lock();
+            defer g.deinit();
+            self.buf.append_slice(self.a, chunk[0..n]).!;
+        }
+    }
+
+    fn lines(self: *Capture) usize {
+        var g = self.mu.lock();
+        defer g.deinit();
+        var n: usize = 0;
+        for (self.buf.items) |ch| {
+            if (ch == '\n') n += 1;
+        }
+        return n;
+    }
+
+    fn text(self: *Capture) []const u8 {
+        return self.buf.items; // 读的线程都 join 了以后才调
+    }
+
+    fn deinit(self: *Capture) void {
+        self.buf.deinit(self.a);
+    }
+};
 
 @slow // 一百多个用例、每个都编一遍 std 用到的部分和链接：几分钟；改了生成（codegen/）或者这个文件时跑 basalt test selfhost --slow -- "run/"
 @serial

@@ -101,6 +101,10 @@ pub const Ext = struct {
     coverage: *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void,
     coverage_report: *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8,
     free: *fn (?[*:0]u8) void, // bs_free：库返回的字符串
+    // run --hot：优化完先 prepare；每个外部可见函数的指纹和模块的样子（一行一个）；模块改成补丁（留下的函数一行一个）
+    hot_prepare: *fn (*llvm.Module) void,
+    hot_fingerprints: *fn (*llvm.Module) ?[*:0]u8,
+    hot_make_patch: *fn (*llvm.Module, [*:0]const u8) void,
 
     fn load(lib: c.Library) ?Ext {
         return .{
@@ -109,6 +113,9 @@ pub const Ext = struct {
             .coverage = lib.symbol(*fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
             .coverage_report = lib.symbol(*fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
             .free = lib.symbol(*fn (?[*:0]u8) void, "bs_free") orelse return null,
+            .hot_prepare = lib.symbol(*fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
+            .hot_fingerprints = lib.symbol(*fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
+            .hot_make_patch = lib.symbol(*fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
         };
     }
 };
@@ -169,6 +176,7 @@ pub const Options = struct {
     sanitize: u8 = 0, // --sanitize：1 address、2 thread，函数标上 sanitize_*（消毒器的 pass 只插标了的）
     fuzz_target: ?*hir.Function = null, // basalt fuzz：入口是 libFuzzer 要的两个函数，调这个模糊测试块（没有 main）
     coverage: []const bool = &.{}, // --coverage：哪些模块插计数（按模块的下标；用户自己的包里的，coverage.bsl）
+    hot: bool = false, // run --hot：函数入口留补丁位、可变全局变量外部可见（函数优化完再改成外部可见：target.expose_hot）
 };
 
 pub const Emitter = struct {
@@ -888,7 +896,7 @@ pub const Emitter = struct {
             if (self.api.type_of(init) != self.api.global_get_value_type(gv)) gv = self.retype_global(g, gv, self.api.type_of(init));
             self.api.set_initializer(gv, init);
         }
-        if (!g.is_export and !g.used_outside and !self.opts.all_external) self.api.set_linkage(gv, .internal);
+        if (!g.is_export and !g.used_outside and !self.opts.all_external and !self.opts.hot) self.api.set_linkage(gv, .internal);
         if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
         debug.global(self, g, gv);
     }
@@ -1394,6 +1402,11 @@ pub const Emitter = struct {
         const is_coro = f.yields != null or f.promise != null;
         self.func = info.func;
         self.cur = f;
+        if (self.opts.hot) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），运行时的 bs_hot_jump 改
+            self.str_attr(info.func, "patchable-function-prefix", "16");
+            self.str_attr(info.func, "patchable-function-entry", "2");
+            self.str_attr(info.func, "basalt-hot", ""); // 优化完留下来的改成外部可见（target.expose_hot）
+        }
         self.at_end(self.new_block("entry"));
         debug.no_location(self); // 序言不带位置
         self.alloca_point = self.api.build_alloca(self.b, self.int_t(8), "alloca.point"); // 栈槽都插在它前面，最后删掉

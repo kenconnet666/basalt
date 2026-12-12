@@ -211,6 +211,33 @@ void make_patch(llvm::Module &m, const std::set<std::string> &keep) {
     }
 }
 
+} // namespace
+
+void hot_prepare(llvm::Module &m) {
+    add_tls_accessors(m);
+    name_constants(m);
+}
+
+std::string hot_fingerprints(llvm::Module &m) {
+    Fingerprint fp;
+    std::string out;
+    for (const llvm::Function &f : m)
+        if (!f.isDeclaration() && !f.hasLocalLinkage() && !skip_name(f.getName())) out += "fn\t" + f.getName().str() + "\t" + std::to_string(fp.of(f)) + "\n";
+    std::map<std::string, std::string> sh;
+    shapes(m, sh);
+    for (const auto &[key, s] : sh) { // 键是 "var 名字" / "struct 名字"
+        size_t sp = key.find(' ');
+        out += key.substr(0, sp) + "\t" + key.substr(sp + 1) + "\t" + s + "\n";
+    }
+    return out;
+}
+
+void hot_make_patch(llvm::Module &m, const std::set<std::string> &keep) {
+    make_patch(m, keep);
+}
+
+namespace {
+
 struct FileStamp {
     u64 size = 0;
     llvm::sys::TimePoint<> mtime;

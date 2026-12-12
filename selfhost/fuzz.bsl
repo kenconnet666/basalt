@@ -62,9 +62,9 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
 pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8, extra: []const []const u8, capture: ?*List(u8)) i32 {
     var blk = io.blocking();
     const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{emit.fuzz_dir_name(al, name)}").!;
-    make_dirs(corpus);
-    remove_tree(al, artifacts); // 上一次的：跑完这里有的就是这次出事的输入
-    make_dirs(artifacts);
+    toolchain.make_dirs(corpus);
+    toolchain.remove_tree(al, artifacts); // 上一次的：跑完这里有的就是这次出事的输入
+    toolchain.make_dirs(artifacts);
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
     argv.append_slice(al, &.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/").! }).!;
@@ -105,13 +105,13 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     }
     const in_dir = fmt.alloc_print(al, $"{work}/merge_in").!;
     const out = fmt.alloc_print(al, $"{work}/merge_out").!;
-    remove_tree(al, in_dir);
-    remove_tree(al, out);
-    make_dirs(in_dir);
-    make_dirs(out);
+    toolchain.remove_tree(al, in_dir);
+    toolchain.remove_tree(al, out);
+    toolchain.make_dirs(in_dir);
+    toolchain.make_dirs(out);
     defer {
-        remove_tree(al, in_dir);
-        remove_tree(al, out);
+        toolchain.remove_tree(al, in_dir);
+        toolchain.remove_tree(al, out);
     }
     for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
@@ -164,23 +164,6 @@ fn copy(al: mem.Allocator, from: []const u8, to: []const u8) bool {
     const bytes = io.read_file(io.blocking(), al, from) catch return false;
     io.write_file(io.blocking(), to, bytes) catch return false;
     return true;
-}
-
-// 删掉整个目录（不在就算了）
-pub fn remove_tree(al: mem.Allocator, dir: []const u8) void {
-    var blk = io.blocking();
-    for (blk.read_dir(al, dir) catch return) |e| {
-        const p = fmt.alloc_print(al, $"{dir}/{e.name}").!;
-        if (e.is_dir) remove_tree(al, p) else blk.delete(p) catch {};
-    }
-    blk.delete(dir) catch {};
-}
-
-fn make_dirs(dir: []const u8) void {
-    var blk = io.blocking();
-    for (0 .. dir.len + 1) |i| {
-        if ((i == dir.len or dir[i] == '/' or dir[i] == '\\') and i > 0) blk.make_dir(dir[0..i]) catch {};
-    }
 }
 
 fn absolute(al: mem.Allocator, p: []const u8) []const u8 {

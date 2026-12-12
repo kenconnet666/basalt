@@ -4,6 +4,7 @@
 #define BASALT_BUILDING_LIB
 #include "../../include/basalt.h"
 
+#include "build/driver.h"
 #include "codegen/codegen.h"
 
 #include <llvm/IR/Module.h>
@@ -93,6 +94,24 @@ BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const 
         return nullptr;
     }
     return dup(out);
+}
+
+BASALT_API void bs_hot_prepare(void *module) {
+    bs::hot_prepare(module_of(module));
+}
+
+BASALT_API char *bs_hot_fingerprints(void *module) {
+    return dup(bs::hot_fingerprints(module_of(module)));
+}
+
+BASALT_API void bs_hot_make_patch(void *module, const char *keep) {
+    std::set<std::string> names;
+    for (llvm::StringRef rest = keep; !rest.empty();) {
+        auto [line, tail] = rest.split('\n');
+        if (!line.empty()) names.insert(line.str());
+        rest = tail;
+    }
+    bs::hot_make_patch(module_of(module), names);
 }
 
 } // extern "C"

@@ -45,6 +45,18 @@ pub fn machine(api: *const llvm.Api, release: bool) Error!*llvm.TargetMachine {
     return api.create_target_machine_with_options(t, norm, o);
 }
 
+// run --hot：优化完留下来的、标了 basalt-hot 的内部函数改成外部可见（补丁按名字链到它们、热重载的线程按名字找）。
+// 先按内部链接生成、GlobalDCE 删过再改：只在别的平台的分支里用到的函数（引用着那个平台的符号）先删掉了（同 C++ 版）
+pub fn expose_hot(api: *const llvm.Api, m: *llvm.Module) void {
+    const key = "basalt-hot";
+    var f = api.get_first_function(m);
+    while (f) |func| : (f = api.get_next_function(func)) {
+        if (api.is_declaration(func) != 0) continue;
+        const l = api.get_linkage(func);
+        if ((l == .internal or l == .private) and api.get_string_attribute_at_index(func, 0xFFFFFFFF, key.ptr, key.len as u32) != null) api.set_linkage(func, .external); // 0xFFFFFFFF：函数自己的属性
+    }
+}
+
 // 模块按目标机器定数据布局和三元组（生成之前设：类型的大小、对齐照它算）
 pub fn prepare(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) void {
     const td = api.create_target_data_layout(tm);
