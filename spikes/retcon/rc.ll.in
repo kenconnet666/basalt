@@ -1,0 +1,171 @@
+; retcon 降级：Gen { cont: ?*fn, _pad: u64, buf: [BUF]u8 align(16) }；帧先放 buf 里，放不下才找 rc_alloc。
+; 续体的原型：fn (buf: *anyopaque, unwind: bool) { ?*fn, u64 }——返回下一个续体和 yield 出的值，做完了续体是 null
+declare token @llvm.coro.id.retcon(i32, i32, ptr, ptr, ptr, ptr)
+declare ptr @llvm.coro.begin(token, ptr)
+declare i1 @llvm.coro.suspend.retcon.i1(...)
+declare void @llvm.coro.end(ptr, i1, token)
+declare ptr @rc_alloc(i64)
+declare void @rc_free(ptr)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+
+declare { ptr, i64 } @proto(ptr, i1 zeroext)
+declare ptr @llvm.coro.prepare.retcon(ptr)
+
+define internal { ptr, i64 } @count(ptr %buf, i64 %n) presplitcoroutine {
+entry:
+  %id = call token @llvm.coro.id.retcon(i32 @BUF@, i32 16, ptr %buf, ptr @proto, ptr @rc_alloc, ptr @rc_free)
+  %hdl = call ptr @llvm.coro.begin(token %id, ptr null)
+  %u0 = call i1 (...) @llvm.coro.suspend.retcon.i1(i64 poison) ; 调用不跑体（同现在的生成器：先挂起）
+  br i1 %u0, label %done, label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %resumed ]
+  %c = icmp ult i64 %i, %n
+  br i1 %c, label %body, label %done
+body:
+  %u = call i1 (...) @llvm.coro.suspend.retcon.i1(i64 %i)
+  br i1 %u, label %done, label %resumed
+resumed:
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  call void @llvm.coro.end(ptr %hdl, i1 false, token none)
+  unreachable
+}
+
+define internal { ptr, i64 } @big(ptr %buf, i64 %n) presplitcoroutine {
+entry:
+  %arr = alloca [16 x i64], align 16
+  %id = call token @llvm.coro.id.retcon(i32 @BUF@, i32 16, ptr %buf, ptr @proto, ptr @rc_alloc, ptr @rc_free)
+  %hdl = call ptr @llvm.coro.begin(token %id, ptr null)
+  %u0 = call i1 (...) @llvm.coro.suspend.retcon.i1(i64 poison)
+  br i1 %u0, label %done, label %start
+start:
+  call void @llvm.memset.p0.i64(ptr align 16 %arr, i8 0, i64 128, i1 false)
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %i1, %resumed ]
+  %c = icmp ult i64 %i, %n
+  br i1 %c, label %body, label %done
+body:
+  %k = and i64 %i, 15
+  %p = getelementptr inbounds [16 x i64], ptr %arr, i64 0, i64 %k
+  %old = load i64, ptr %p, align 8
+  %new = add i64 %old, %i
+  store i64 %new, ptr %p, align 8
+  %u = call i1 (...) @llvm.coro.suspend.retcon.i1(i64 %new)
+  br i1 %u, label %done, label %resumed
+resumed:
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  call void @llvm.coro.end(ptr %hdl, i1 false, token none)
+  unreachable
+}
+
+define internal { i1, i64 } @next(ptr %g) alwaysinline {
+entry:
+  %cont = load ptr, ptr %g, align 8
+  %dn = icmp eq ptr %cont, null
+  br i1 %dn, label %none, label %go
+go:
+  %buf = getelementptr inbounds i8, ptr %g, i64 16
+  %r = call { ptr, i64 } %cont(ptr %buf, i1 zeroext false)
+  %c2 = extractvalue { ptr, i64 } %r, 0
+  store ptr %c2, ptr %g, align 8
+  %d2 = icmp eq ptr %c2, null
+  br i1 %d2, label %none, label %some
+some:
+  %v = extractvalue { ptr, i64 } %r, 1
+  %o = insertvalue { i1, i64 } { i1 true, i64 poison }, i64 %v, 1
+  ret { i1, i64 } %o
+none:
+  ret { i1, i64 } { i1 false, i64 poison }
+}
+define internal void @deinit(ptr %g) alwaysinline {
+entry:
+  %cont = load ptr, ptr %g, align 8
+  %dn = icmp eq ptr %cont, null
+  br i1 %dn, label %out, label %go
+go:
+  %buf = getelementptr inbounds i8, ptr %g, i64 16
+  %r = call { ptr, i64 } %cont(ptr %buf, i1 zeroext true)
+  store ptr null, ptr %g, align 8
+  br label %out
+out:
+  ret void
+}
+
+define i64 @gen_bytes() {
+  ret i64 @TOTAL@
+}
+define void @gen_make(ptr %g, i64 %n) noinline {
+  %buf = getelementptr inbounds i8, ptr %g, i64 16
+  %f = call ptr @llvm.coro.prepare.retcon(ptr @count)
+  %r = call { ptr, i64 } %f(ptr %buf, i64 %n)
+  %c = extractvalue { ptr, i64 } %r, 0
+  store ptr %c, ptr %g, align 8
+  ret void
+}
+define void @big_make(ptr %g, i64 %n) noinline {
+  %buf = getelementptr inbounds i8, ptr %g, i64 16
+  %f = call ptr @llvm.coro.prepare.retcon(ptr @big)
+  %r = call { ptr, i64 } %f(ptr %buf, i64 %n)
+  %c = extractvalue { ptr, i64 } %r, 0
+  store ptr %c, ptr %g, align 8
+  ret void
+}
+define i64 @gen_drain(ptr %g) noinline {
+entry:
+  br label %loop
+loop:
+  %s = phi i64 [ 0, %entry ], [ %s1, %body ]
+  %r = call { i1, i64 } @next(ptr %g)
+  %ok = extractvalue { i1, i64 } %r, 0
+  br i1 %ok, label %body, label %done
+body:
+  %v = extractvalue { i1, i64 } %r, 1
+  %s1 = add i64 %s, %v
+  br label %loop
+done:
+  call void @deinit(ptr %g)
+  ret i64 %s
+}
+define i32 @gen_step(ptr %g, ptr %acc) noinline {
+  %r = call { i1, i64 } @next(ptr %g)
+  %ok = extractvalue { i1, i64 } %r, 0
+  br i1 %ok, label %some, label %none
+some:
+  %v = extractvalue { i1, i64 } %r, 1
+  %a = load i64, ptr %acc, align 8
+  %a1 = add i64 %a, %v
+  store i64 %a1, ptr %acc, align 8
+  ret i32 1
+none:
+  ret i32 0
+}
+define void @gen_deinit(ptr %g) noinline {
+  call void @deinit(ptr %g)
+  ret void
+}
+define i64 @gen_total(i64 %n) noinline {
+entry:
+  %g = alloca [@TOTAL@ x i8], align 16
+  %buf = getelementptr inbounds i8, ptr %g, i64 16
+  %f = call ptr @llvm.coro.prepare.retcon(ptr @count)
+  %r0 = call { ptr, i64 } %f(ptr %buf, i64 %n)
+  %c0 = extractvalue { ptr, i64 } %r0, 0
+  store ptr %c0, ptr %g, align 8
+  br label %loop
+loop:
+  %s = phi i64 [ 0, %entry ], [ %s1, %body ]
+  %r = call { i1, i64 } @next(ptr %g)
+  %ok = extractvalue { i1, i64 } %r, 0
+  br i1 %ok, label %body, label %done
+body:
+  %v = extractvalue { i1, i64 } %r, 1
+  %s1 = add i64 %s, %v
+  br label %loop
+done:
+  call void @deinit(ptr %g)
+  ret i64 %s
+}

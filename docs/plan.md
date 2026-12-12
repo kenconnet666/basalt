@@ -42,7 +42,7 @@
 | | 规格条款（spec/） | ⬜ | 语言稳定以后再写（用户 2026-12-09 定）；在那之前 syntax.md、用例语料、`basalt explain` 就是规格 |
 | 验证 | 常驻进程里调 clang / LLVM 的库编 C（`spikes/inproc_clang`） | ✅ | 两个平台：进程内编、并行、预编译开头、内存不涨、出错和崩溃后接着用，daemon.md 第 2 节 |
 | | 直接出 LLVM IR（`spikes/ir_route`） | ✅ | 两个平台：生成 IR 出目标文件、调试信息指向 `.bsl`、按 clang 算的 C 调用约定、C 和 basalt 一起 LTO、热补丁，daemon.md 第 2.2 节 |
-| | 无栈协程走 LLVM 的协程 pass（`spikes/coro`） | ✅ | 两个平台：生成器、20 万层 await、帧放进调用方的帧（要标分支权重）、lldb，llvm.md 第 2 节 |
+| | 无栈协程走 LLVM 的协程 pass（`spikes/coro`） | ✅ | 两个平台：生成器、20 万层 await、帧放进调用方的帧（要标分支权重）、lldb，llvm.md 第 2 节。2026-12-12 用户要求量 retcon（`spikes/retcon`）：任务 / 流每次恢复的代价随 await 链变深线性涨（深 16 时 69 ns，switch 一直 3.2 ns）、每层都分配，生成器当场消费慢一倍；只有逃出调用方、很多个同时活着时快 3～6 ns，还得让生成器建好以后不能挪——留着 switch，结论和数字在 llvm.md 第 2 节 |
 | | C++ 互通：编译器生成转接层 | 🔄 | 验证过（两个平台都通），用户 2026-12-09 改目标：只经 C 接口互通，C++ 库经钩子共用资源；验证程序删了（在提交 c018369 里），llvm.md 第 6 节 |
 | | 钩子怎么贴 IR | ✅ | `opt` 实测：分配器调用标 `allockind` 这组后没用上的分配会被删（经接口值也行）、函数表的槽标 `!invariant.load` 能提出循环、锁不能标内存效果，llvm.md 第 6 节 |
 | | 对照 LLVM 给前端作者的建议 | ✅ | llvm.md 第 7 节；规矩归到 compiler.md 第 4 节；"再过一遍 O2"的自查是 `basalt test-cases --o2-again`，CI 里跑 |
