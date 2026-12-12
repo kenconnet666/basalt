@@ -11,6 +11,10 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..load;
+import ..syntax.lexer;
+import ..syntax.lexer.{Diags};
+import ..syntax.parser;
+import std.core.io;
 
 // 用例里的一条期望
 const Expect = struct {
@@ -224,6 +228,35 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
     return r;
 }
 
+// lex/、syntax/ 的用例：只切词（parse 是 false）或者切词加语法分析，诊断和期望一条条对上（同 C++ 的 match_diags）
+pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!CaseResult {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const text = io.read_file(io.blocking(), al, path) catch return .{ .loaded = false, .ok = false, .why = "  can't read it\n" };
+    var expects: List(Expect) = .{};
+    defer expects.deinit(al);
+    var tests = false;
+    parse_expects(al, text, &expects, &tests);
+    var diags = Diags{ .a = al };
+    defer diags.deinit();
+    if (parse) {
+        _ = parser.parse(al, text, &diags);
+    } else {
+        if (lexer.lex(al, text, &diags)) |_| {} else |_| {} // 诊断进 diags
+    }
+    var why: List(u8) = .{};
+    defer why.deinit(al);
+    for (diags.list.items) |d| {
+        const line = line_of(text, d.begin);
+        if (!match(expects.items, line, d.code, d.message)) try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n"));
+    }
+    for (expects.items) |e| {
+        if (!e.matched) try why.append_slice(al, try fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n"));
+    }
+    return .{ .ok = why.items.len == 0, .why = try mem.dupe(a, u8, why.items), .compared = expects.items.len as u32 };
+}
+
 // 一条诊断对上一条还没对上的期望（同一行、编号一样或者没写、说法里有写的那段）
 fn match(expects: []Expect, line: u32, code: []const u8, message: []const u8) bool {
     for (expects) |*e| {
@@ -250,7 +283,6 @@ fn line_skipped(text: []const u8, ranges: []const Range, line: u32) bool {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.io;
 import std.core.log;
 
 const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0, todo_fns: u32 = 0, sites: HashMap([]const u8, u32) = .{}, reasons: HashMap([]const u8, u32) = .{} };

@@ -1,0 +1,480 @@
+//*
+basalt test-cases [--slow] [路径里的一段…]（docs/compiler.md 第 5 节；同 C++ 版的 compiler/build/cases.cpp）：tests/cases 下一个 .bsl 一个用例，
+按子目录分——lex/、syntax/ 只切词 / 语法分析，诊断和 // #error 的期望一条条对上；sema/ 整个检查，同上（sema/cases.bsl）；
+run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
+期望的写法同 C++ 版（cases.cpp 的开头）；_ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
+// #slow 的不进默认的一遍（--slow 才跑）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
+结果按名字的顺序打。C++ 版的 --o2-again（优化完再过一遍 O2 的自查）还没搬过来：照旧用 C++ 版的 basalt 跑。
+*//
+
+import builtin;
+import std.core.mem;
+import std.core.fmt;
+import std.core.io;
+import std.core.io.process;
+import std.core.time;
+import std.core.thread;
+import std.core.sync;
+import std.core.collections.{List};
+import ..load;
+import ..driver.build;
+import ..driver.fuzz;
+import ..codegen.toolchain;
+import ..sema.cases;
+
+pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var slow = false;
+    var filters: List([]const u8) = .{};
+    defer filters.deinit(al);
+    for (args) |x| {
+        if (x == "--slow") {
+            slow = true;
+        } else if (x == "--o2-again") {
+            io.eprintln("error: --o2-again isn't in the self-hosted compiler yet; run it with the C++ basalt");
+            return 2;
+        } else {
+            filters.push(al, x).!;
+        }
+    }
+    const root = "tests/cases";
+    var files: List([]const u8) = .{};
+    defer files.deinit(al);
+    collect_cases(al, root, &files);
+    var picked: List([]const u8) = .{};
+    defer picked.deinit(al);
+    for (files.items) |f| {
+        var hit = filters.items.len == 0;
+        for (filters.items) |x| hit = hit or f.index_of(x) != null;
+        if (hit) picked.push(al, f).!;
+    }
+    picked.items.sort_by(|x, y| mem.less(x.*, y.*));
+    const t = run_all(a, root, picked.items, slow);
+    io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
+    return if (t.failed == 0) 0 else 1;
+}
+
+pub const Tally = struct { passed: u32 = 0, failed: u32 = 0, skipped: u32 = 0 };
+
+// 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录），各用各的
+fn cases_out() []const u8 {
+    return if (builtin.os == .windows) "basalt-out/selfhost-cases-windows" else "basalt-out/selfhost-cases-linux";
+}
+
+// root 下的用例：_ 开头的不算；有 package.jsonc 的目录只有 main.bsl 是用例
+fn collect_cases(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) void {
+    var blk = io.blocking();
+    if (blk.stat(load.path_join(al, dir, "package.jsonc"))) |_| {
+        const main = load.path_join(al, dir, "main.bsl");
+        if (blk.stat(main)) |_| out.push(al, main).! else |_| {}
+        return;
+    } else |_| {}
+    for (blk.read_dir(al, dir) catch return) |e| {
+        if (e.name.starts_with("_")) continue;
+        const p = load.path_join(al, dir, e.name);
+        if (e.is_dir) {
+            collect_cases(al, p, out);
+        } else if (e.name.ends_with(".bsl")) {
+            out.push(al, p).!;
+        }
+    }
+}
+
+// 一个用例的结果：要打的那几行（gpa 分配，跑它的线程上做的）
+const Kind = enum { pass, fail, skip };
+const Outcome = struct { kind: Kind, text: []u8, seconds: f64 = 0 };
+
+// 跑这些用例：几个线程同时跑，结果按先后打；fuzz、--hot 的放在最后一个个跑
+pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, slow: bool) Tally {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var pooled: List(usize) = .{};
+    defer pooled.deinit(al);
+    var serial: List(usize) = .{};
+    defer serial.deinit(al);
+    for (files, 0..) |f, i| {
+        const text = io.read_file(io.blocking(), al, f) catch "";
+        const alone = text.index_of("// #fuzz") != null or text.index_of("// #hot:") != null;
+        if (alone) serial.push(al, i).! else pooled.push(al, i).!;
+    }
+    var jobs = thread.cpu_count();
+    if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
+    const results = mem.alloc(al, ?Outcome, files.len).!;
+    for (results) |*r| r.* = null;
+    var pool = Pool{ .root, .files, .slow, .order = pooled.items, .results };
+    var threads: List(?thread.Thread(void)) = .{};
+    defer threads.deinit(al);
+    for (1..#min(jobs, #max(pooled.items.len, 1))) |_| threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!;
+    pool.work(); // 这个线程也干
+    for (threads.items) |*t| {
+        if (t.*) |*x| x.join();
+    }
+    for (serial.items) |i| {
+        results[i] = one(root, files[i], slow);
+        pool.show(results[i].?);
+    }
+    // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
+    if (files.len > 20) {
+        var order: List(Took) = .{};
+        defer order.deinit(al);
+        for (results, 0..) |r, i| order.push(al, .{ .seconds = r.?.seconds, .i }).!;
+        order.items.sort_by(|x, y| x.seconds > y.seconds);
+        for (order.items[0..#min(10, order.items.len)]) |t| {
+            if (t.seconds < 2) break;
+            const tenths = (t.seconds * 10) as u64;
+            io.println($"slow {tenths / 10}.{tenths % 10} s  {rel_of(root, files[t.i])}");
+        }
+    }
+    for (results) |r| mem.free(mem.gpa(), r.?.text);
+    return pool.tally;
+}
+
+const Took = struct { seconds: f64, i: usize };
+
+const Pool = struct {
+    root: []const u8,
+    files: []const []const u8,
+    slow: bool,
+    order: []const usize, // 一起跑的那些（files 的下标）
+    results: []?Outcome,
+    next: usize = 0, // 下一个要领的（order 的下标）
+    shown: usize = 0, // 下一个要打的
+    mu: sync.Mutex = .{},
+    tally: Tally = .{},
+
+    fn work(self: *Pool) void {
+        while (true) {
+            const k = #atomic_rmw(&self.next, .add, 1, .relaxed);
+            if (k >= self.order.len) return;
+            const i = self.order[k];
+            const r = one(self.root, self.files[i], self.slow);
+            var g = self.mu.lock();
+            defer g.deinit();
+            self.results[i] = r;
+            while (self.shown < self.order.len and self.results[self.order[self.shown]] != null) : (self.shown += 1) self.show(self.results[self.order[self.shown]].?);
+        }
+    }
+
+    fn show(self: *Pool, r: Outcome) void {
+        switch (r.kind) {
+            .pass => self.tally.passed += 1,
+            .fail => self.tally.failed += 1,
+            .skip => self.tally.skipped += 1,
+        }
+        if (r.text.len != 0) io.print(r.text);
+    }
+};
+
+// 一个用例自己的输出目录：用例路径里的 / 换成 _
+fn case_dir(al: mem.Allocator, out_dir: []const u8, file: []const u8) []const u8 {
+    const name = mem.dupe(al, u8, file).!;
+    for (name) |*ch| {
+        if (ch.* == '/' or ch.* == '\\' or ch.* == ':') ch.* = '_';
+    }
+    return fmt.alloc_print(al, $"{out_dir}/{name}").!;
+}
+
+fn rel_of(root: []const u8, file: []const u8) []const u8 {
+    return if (file.starts_with(root) and file.len > root.len) file[root.len + 1 ..] else file;
+}
+
+// 一个用例（在跑它的线程上；内存都从线程安全的 gpa 来）
+fn one(root: []const u8, file: []const u8, slow: bool) Outcome {
+    const g = mem.gpa();
+    var arena = mem.Arena.init(g);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const t0 = time.Instant.now();
+    const rel = rel_of(root, file);
+    const text = io.read_file(io.blocking(), al, file) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n").! };
+    const sp = parse_spec(al, text);
+    if (sp.slow and !slow) return .{ .kind = .skip, .text = &.{} }; // 不进默认的一遍
+    if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // TSan 只在 Linux 上
+    const category = rel[0 .. rel.index_of("/") orelse rel.len];
+    var why: List(u8) = .{};
+    defer why.deinit(al);
+    var ok = true;
+    if (category == "lex" or category == "syntax") {
+        const r = cases.syntax_case(g, file, category == "syntax") catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
+        defer mem.free(g, r.why);
+        ok = r.ok;
+        why.append_slice(al, r.why).!;
+    } else if (category == "sema") {
+        const r = cases.check_case(g, file, true) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
+        ok = r.ok and r.skipped == 0 and r.todo_fns == 0;
+        why.append_slice(al, r.why).!;
+        if (r.skipped != 0 or r.todo_fns != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations, {r.todo_fns} functions\n").!).!;
+    } else if (category == "run") {
+        ok = run_case(g, al, file, &sp, false, cases_out(), &why);
+        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cases_out(), &why);
+    } else {
+        ok = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run)\n").!).!;
+    }
+    const seconds = (t0.elapsed().ns as f64) / 1e9;
+    if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
+    return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}").!, .seconds };
+}
+
+// 一个用例的期望：// #output: …（可以几行）、// #exit: N、// #release（release 档也跑）、// #test（按测试构建编）、// #args: a b
+const Spec = struct {
+    outputs: List([]const u8) = .{},
+    exit_code: u32 = 0,
+    release: bool = false,
+    tests: bool = false,
+    args: List([]const u8) = .{},
+    sanitize: u8 = 0, // // #sanitize: address / thread
+    profile: bool = false, // // #profile
+    fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
+    fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
+    coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
+    hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
+    slow: bool = false, // // #slow：原因——不进默认的一遍（长的、压测的、看时间的）
+    skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
+};
+
+fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
+    var sp = Spec{};
+    var lines = text.lines();
+    while (lines.next()) |raw| {
+        const ln = raw.trim();
+        const at = ln.index_of("// #") orelse continue;
+        const d = ln[at + 4 ..];
+        if (d.starts_with("output:")) {
+            sp.outputs.push(al, d[7..].trim()).!;
+        } else if (d.starts_with("exit:")) {
+            sp.exit_code = fmt.parse_int(u32, d[5..].trim(), 10) catch 0;
+        } else if (d == "release") {
+            sp.release = true;
+        } else if (d.starts_with("slow")) {
+            sp.slow = true;
+        } else if (d == "test") {
+            sp.tests = true;
+        } else if (d.starts_with("args:")) {
+            var it = d[5..].trim().split(" ");
+            while (it.next()) |x| {
+                if (x.len != 0) sp.args.push(al, x).!;
+            }
+        } else if (d.starts_with("sanitize:")) {
+            const which = d[9..].trim();
+            sp.sanitize = if (which == "address") 1 else if (which == "thread") 2 else 0;
+            if (sp.sanitize == 2 and builtin.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
+        } else if (d == "profile") {
+            sp.profile = true;
+        } else if (d == "fuzz" or d == "fuzz: minimize") {
+            sp.fuzz = true;
+            sp.fuzz_minimize = d != "fuzz";
+        } else if (d == "coverage") {
+            sp.coverage = true;
+        } else if (d.starts_with("hot:")) {
+            const e = d[4..];
+            if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() }).!;
+        }
+    }
+    return sp;
+}
+
+// 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
+fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
+    if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
+    const r = build.build(a, path, .{ .release, .tests = sp.tests, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
+    if (!r.ok) {
+        why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
+        return false;
+    }
+    defer build.free_result(a, r);
+    var text: []const u8 = "";
+    var code: i32 = 0;
+    if (sp.fuzz) {
+        // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
+        var out: List(u8) = .{};
+        defer out.deinit(al);
+        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{load.stem(path)}").!;
+        io.blocking().delete_tree(al, corpus) catch {};
+        code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
+        if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
+        text = mem.dupe(al, u8, out.items).!;
+    } else {
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(al);
+        argv.push(al, r.exe).!;
+        argv.append_slice(al, sp.args.items).!;
+        if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
+        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+            why.append_slice(al, "  can't run it\n").!;
+            return false;
+        };
+        defer res.deinit(al);
+        text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
+        code = res.code as i32;
+        if (sp.coverage) {
+            const report = build.coverage_report(a, r);
+            defer mem.free(a, report);
+            text = fmt.alloc_print(al, $"{text}{report}").!;
+        }
+    }
+    var ok = true;
+    const kind = if (release) "release" else "debug";
+    if (code != sp.exit_code as i32) {
+        ok = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;
+    }
+    for (sp.outputs.items) |want| {
+        if (text.index_of(want) == null) {
+            ok = false;
+            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n").!).!;
+        }
+    }
+    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n").!).!;
+    return ok;
+}
+
+// // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt-selfhost run --hot 它；程序每多打一行改一处（第一行以后改第一处），
+// 等它结束（至多 2 分钟）。basalt-selfhost 是编译器旁边的那个（build.ps1 / build.sh 编的）：没有时跳过
+fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
+    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt-selfhost{if (builtin.os == .windows) ".exe" else ""}").!;
+    if (!toolchain.exists(self_exe)) {
+        io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
+        return true;
+    }
+    var blk = io.blocking();
+    const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases").!;
+    io.blocking().make_path(dir) catch {};
+    const copy = fmt.alloc_print(al, $"{dir}/{load.filename(path)}").!;
+    var text: []const u8 = (io.read_file(blk, al, path) catch {
+        why.append_slice(al, "  can't read the case\n").!;
+        return false;
+    });
+    io.write_atomic(blk, al, copy, text) catch {
+        why.append_slice(al, fmt.alloc_print(al, $"  can't write {copy}\n").!).!;
+        return false;
+    };
+    var child = process.spawn(blk, .{ .argv = &.{ self_exe, "run", "--hot", fmt.alloc_print(al, $"--out-dir={out_dir}").!, copy }, .stdout = .pipe, .stderr = .pipe }) catch {
+        why.append_slice(al, fmt.alloc_print(al, $"  can't start {self_exe}\n").!).!;
+        return false;
+    };
+    // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
+    var out = Capture{ .a };
+    var err = Capture{ .a };
+    defer out.deinit();
+    defer err.deinit();
+    var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.? }) catch null;
+    var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.? }) catch null;
+    var edits: usize = 0;
+    var code: i32 = 0;
+    var timed_out = false;
+    const t0 = time.Instant.now();
+    while (true) {
+        if (child.try_wait()) |rc| {
+            code = rc as i32;
+            break;
+        }
+        if (t0.elapsed().ms() > 120000) {
+            child.kill(blk);
+            code = child.wait(blk) as i32;
+            timed_out = true;
+            break;
+        }
+        blk.sleep(.from_ms(50)) catch {};
+        if (edits == sp.hot_edits.items.len or out.lines() <= edits) continue; // 程序还没多打一行
+        text = apply_edit(al, text, sp.hot_edits.items[edits]);
+        edits += 1;
+        io.write_atomic(blk, al, copy, text) catch {};
+    }
+    if (t1) |*t| t.join();
+    if (t2) |*t| t.join();
+    blk.close(child.stdout.?);
+    blk.close(child.stderr.?);
+    const got = fmt.alloc_print(al, $"{out.text()}{err.text()}").!;
+    var ok = true;
+    if (code != sp.exit_code as i32 or timed_out) {
+        ok = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  hot: exit code {code}, want {sp.exit_code}{if (timed_out) " (timed out after 2 minutes)" else ""}\n").!).!;
+    }
+    for (sp.outputs.items) |want| {
+        if (got.index_of(want) == null) {
+            ok = false;
+            why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n").!).!;
+        }
+    }
+    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n").!).!;
+    return ok;
+}
+
+// 改一处：第一个不在 // #hot 那几行里的“旧”
+fn apply_edit(al: mem.Allocator, text: []const u8, e: [2][]const u8) []const u8 {
+    var from: usize = 0;
+    while (text[from..].index_of(e[0])) |rel| {
+        const at = from + rel;
+        var bol = at;
+        while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
+        if (text[bol..at].index_of("// #hot") == null) return fmt.alloc_print(al, $"{text[0..at]}{e[1]}{text[at + e[0].len ..]}").!;
+        from = at + 1;
+    }
+    return text;
+}
+
+// 一个管道读到的东西（读的线程写、等的线程看）
+const Capture = struct {
+    a: mem.Allocator,
+    mu: sync.Mutex = .{},
+    buf: List(u8) = .{},
+
+    fn drain(self: *Capture, f: io.File) void {
+        var chunk: [4096]u8 = undefined;
+        while (true) {
+            const n = f.read(io.blocking(), &chunk) catch return;
+            if (n == 0) return;
+            var g = self.mu.lock();
+            defer g.deinit();
+            self.buf.append_slice(self.a, chunk[0..n]).!;
+        }
+    }
+
+    fn lines(self: *Capture) usize {
+        var g = self.mu.lock();
+        defer g.deinit();
+        var n: usize = 0;
+        for (self.buf.items) |ch| {
+            if (ch == '\n') n += 1;
+        }
+        return n;
+    }
+
+    fn text(self: *Capture) []const u8 {
+        return self.buf.items; // 读的线程都 join 了以后才调
+    }
+
+    fn deinit(self: *Capture) void {
+        self.buf.deinit(self.a);
+    }
+};
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+@slow // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "用例语料"
+@serial
+test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
+    const tc = toolchain.find(al, dir) orelse return error.not_found;
+    const repo = load.dir_of(tc.runtime[0 .. tc.runtime.len - 1]); // runtime/ 的上一层是仓库
+    // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
+    const here = toolchain.normalize(al, process.cwd(al) catch ".");
+    if (here != toolchain.normalize(al, repo)) return; // 不在仓库根目录：跳过
+    var files: List([]const u8) = .{};
+    defer files.deinit(al);
+    collect_cases(al, "tests/cases", &files);
+    files.items.sort_by(|x, y| mem.less(x.*, y.*));
+    const t = run_all(a, "tests/cases", files.items, true);
+    io.println($"selfhost test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
+    try #expect(t.failed == 0);
+}

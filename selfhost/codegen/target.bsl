@@ -10,6 +10,7 @@ import builtin;
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
+import std.core.sync;
 import .llvm;
 
 pub const triple: [*:0]const u8 = if (builtin.os == .windows) "x86_64-w64-windows-gnu" else "x86_64-linux-gnu";
@@ -18,7 +19,15 @@ pub const cpu: [*:0]const u8 = "x86-64-v3";
 pub const Error = error{ no_target, passes_failed, emit_failed, out_of_memory };
 
 // LLVM 的 X86 目标（编码、汇编、内联汇编的解析）；可以重复调（LLVM 那边只登记一次）
+// 登记 x86 的目标：进程里只做一次（LLVM 登记目标不是线程安全的：test-cases 同时跑几个构建）
+var init_lock = sync.Mutex{};
+var inited = false;
+
 pub fn init(api: *const llvm.Api) void {
+    var g = init_lock.lock();
+    defer g.deinit();
+    if (inited) return;
+    inited = true;
     api.initialize_x86_target_info();
     api.initialize_x86_target();
     api.initialize_x86_target_mc();

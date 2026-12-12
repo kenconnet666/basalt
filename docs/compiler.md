@@ -40,7 +40,7 @@ selfhost/      用 basalt 写的编译器（第十三批“自举”；build.ps1
                对照的测试、还没换过来的语言服务器功能用）；syntax/（词法、语法树、语法分析、格式化、文档注释，和 C++ 版逐个记号、逐个节点、逐个字节对照）、
                sema/（检查器）、codegen/（经 llvm-c 和中间层生成 IR、调试信息、C 的调用约定、目标机器、覆盖率、找工具链）、cinterop/（libclang 读 C 头文件、
                导出的头文件）、driver/（构建：build、fuzz、run --hot 的 hot、外部包的 packages、工作区的 workspace）、
-               commands/（别的命令：explain 和它的 explain.txt、fmt / fix 的 rewrite、doc 的 docgen、语言服务器 lsp_server、MCP 的 mcp_server）
+               commands/（别的命令：test-cases 的 cases、explain 和它的 explain.txt、fmt / fix 的 rewrite、doc 的 docgen、语言服务器 lsp_server、MCP 的 mcp_server）
 engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、rope / sum_tree）
 tests/
   cases/       用例语料：一个 .bsl 一个用例，期望写在注释里；按 lex/、syntax/、sema/、run/ 分

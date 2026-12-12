@@ -23,6 +23,7 @@ import .driver.hot;
 import .commands.explain;
 import .commands.rewrite;
 import .commands.docgen;
+import .commands.cases as test_cases;
 import .driver.packages;
 import .driver.workspace;
 import .load;
@@ -64,6 +65,7 @@ fn serve() u8 {
     if (what == "fix") return rewrite.fix_cmd(a, args.list[2..]);
     if (what == "doc") return docgen.doc_cmd(a, args.list[2..]);
     if (what == "add") return packages.add_cmd(a, args.list[2..]);
+    if (what == "test-cases") return test_cases.test_cases_cmd(a, args.list[2..]);
     if (what != "lsp" and what != "mcp") return usage(args.list[0]);
     var cc = capi.Compiler.load(a) catch |e| {
         log.err($"can't load the basalt library (basalt.dll / libbasalt.so; set BASALT_LIB): {#error_name(e)}");
@@ -109,6 +111,7 @@ fn usage(self_name: []const u8) u8 {
         \\  fix [--check] [path…]                       apply the fixes the diagnostics carry (--check lists them)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
         \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
+        \\  test-cases [--slow] [path-part…]            run tests/cases (lex, syntax, sema, run) and check their expectations
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir

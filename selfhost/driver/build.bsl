@@ -25,7 +25,6 @@ import ..codegen.toolchain;
 import std.core.thread;
 import std.core.hash;
 import std.core.time;
-import std.core.sync;
 import ..cinterop.cheader;
 import ..sema.hir;
 import .fuzz;
@@ -189,7 +188,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     }
 
     // 运行时、包里的 C / C++、链接
-    const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!;
+    const rt_dir = fmt.alloc_print(al, $"{cache_root}/rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
     io.blocking().make_path(rt_dir) catch {};
     if (!runtime_objects(al, tc, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
@@ -498,6 +497,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     };
     defer mem.free(a, bytes);
     io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
+        // 换不上：别的构建同时放了同样的内容（键按内容算），它正被链接器打开着（Windows 上换不掉打开着的文件）——用那份
+        if (opts.on_module == null and toolchain.exists(cached)) return cached;
         io.eprintln($"error: can't write {cached}");
         return null;
     };
@@ -567,8 +568,7 @@ fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8,
         argv.append_slice(al, &.{ tc.clang, target_flag, "-std=gnu++20", "-O2", "-g", "-w", "-march=x86-64-v3", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" }).!;
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/tracy").!).!;
         argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
-        argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
-        if (!run_tool(al, argv.items, "compiling Tracy's client")) return false;
+        if (!compile_into(al, &argv, src, obj, "compiling Tracy's client")) return false;
     }
     out.push(al, obj).!;
     // Tracy 是 C++：按 C++ 链、运行时静态链进去；它要的系统库
@@ -615,11 +615,23 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, 
             argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
             if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
             if (hot) argv.push(al, "-DBS_HOT=1").!; // 热重载的线程
-            argv.append_slice(al, &.{ "-c", src, "-o", obj }).!;
-            if (!run_tool(al, argv.items, "compiling the runtime")) return false;
+            if (!compile_into(al, &argv, src, obj, "compiling the runtime")) return false;
         }
         out.push(al, obj).!;
     }
+    return true;
+}
+
+// clang -c src 编到 obj：先编进同目录的临时文件再换上去（几个构建同时编同一个时不会读到写了一半的；换不上时别的已经放好了，用它的）
+fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj: []const u8, what: []const u8) bool {
+    const tmp = fmt.alloc_print(al, $"{obj}.tmp-{time.Instant.now().ns}-{thread.current_id()}.o").!;
+    argv.append_slice(al, &.{ "-c", src, "-o", tmp }).!;
+    if (!run_tool(al, argv.items, what)) return false;
+    var blk = io.blocking();
+    blk.rename(tmp, obj) catch {
+        blk.delete(tmp) catch {};
+        return toolchain.exists(obj);
+    };
     return true;
 }
 
@@ -870,297 +882,9 @@ fn is_absolute(p: []const u8) bool {
     return p.len > 2 and p[1] == ':' and (p[2] == '/' or p[2] == '\\');
 }
 
-// ---------------------------------------------------------------- run/ 的用例（同 C++ 的 compiler/build/cases.cpp 的 run/ 那部分）
+// ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-
-// 一个用例的期望：// #output: …（可以几行）、// #exit: N、// #release（release 档也跑）、// #test（按测试构建编）、// #args: a b
-const Spec = struct {
-    outputs: List([]const u8) = .{},
-    exit_code: u32 = 0,
-    release: bool = false,
-    tests: bool = false,
-    args: List([]const u8) = .{},
-    sanitize: u8 = 0, // // #sanitize: address / thread
-    profile: bool = false, // // #profile
-    fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
-    fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
-    coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
-    hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
-    skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
-};
-
-fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
-    var sp = Spec{};
-    var lines = text.lines();
-    while (lines.next()) |raw| {
-        const ln = raw.trim();
-        const at = ln.index_of("// #") orelse continue;
-        const d = ln[at + 4 ..];
-        if (d.starts_with("output:")) {
-            sp.outputs.push(al, d[7..].trim()).!;
-        } else if (d.starts_with("exit:")) {
-            sp.exit_code = fmt.parse_int(u32, d[5..].trim(), 10) catch 0;
-        } else if (d == "release") {
-            sp.release = true;
-        } else if (d == "test") {
-            sp.tests = true;
-        } else if (d.starts_with("args:")) {
-            var it = d[5..].trim().split(" ");
-            while (it.next()) |x| {
-                if (x.len != 0) sp.args.push(al, x).!;
-            }
-        } else if (d.starts_with("sanitize:")) {
-            const which = d[9..].trim();
-            sp.sanitize = if (which == "address") 1 else if (which == "thread") 2 else 0;
-            if (sp.sanitize == 2 and builtin.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
-        } else if (d == "profile") {
-            sp.profile = true;
-        } else if (d == "fuzz" or d == "fuzz: minimize") {
-            sp.fuzz = true;
-            sp.fuzz_minimize = d != "fuzz";
-        } else if (d == "coverage") {
-            sp.coverage = true;
-        } else if (d.starts_with("hot:")) {
-            const e = d[4..];
-            if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() }).!;
-        }
-    }
-    return sp;
-}
-
-// 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
-fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
-    if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
-    const r = build(a, path, .{ .release, .tests = sp.tests, .out_dir, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
-    if (!r.ok) {
-        why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
-        return false;
-    }
-    defer free_result(a, r);
-    var text: []const u8 = "";
-    var code: i32 = 0;
-    if (sp.fuzz) {
-        // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
-        var out: List(u8) = .{};
-        defer out.deinit(al);
-        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{load.stem(path)}").!;
-        io.blocking().delete_tree(al, corpus) catch {};
-        code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
-        if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
-        text = mem.dupe(al, u8, out.items).!;
-    } else {
-        var argv: List([]const u8) = .{};
-        defer argv.deinit(al);
-        argv.push(al, r.exe).!;
-        argv.append_slice(al, sp.args.items).!;
-        if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
-            why.append_slice(al, "  can't run it\n").!;
-            return false;
-        };
-        defer res.deinit(al);
-        text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
-        code = res.code as i32;
-        if (sp.coverage) {
-            const report = coverage_report(a, r);
-            defer mem.free(a, report);
-            text = fmt.alloc_print(al, $"{text}{report}").!;
-        }
-    }
-    var ok = true;
-    const kind = if (release) "release" else "debug";
-    if (code != sp.exit_code as i32) {
-        ok = false;
-        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;
-    }
-    for (sp.outputs.items) |want| {
-        if (text.index_of(want) == null) {
-            ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n").!).!;
-        }
-    }
-    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n").!).!;
-    return ok;
-}
-
-// // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt-selfhost run --hot 它；程序每多打一行改一处（第一行以后改第一处），
-// 等它结束（至多 2 分钟）。basalt-selfhost 是编译器旁边的那个（build.ps1 / build.sh 编的）：没有时跳过
-fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
-    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt-selfhost{if (builtin.os == .windows) ".exe" else ""}").!;
-    if (!toolchain.exists(self_exe)) {
-        io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
-        return true;
-    }
-    var blk = io.blocking();
-    const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases").!;
-    io.blocking().make_path(dir) catch {};
-    const copy = fmt.alloc_print(al, $"{dir}/{load.filename(path)}").!;
-    var text: []const u8 = (io.read_file(blk, al, path) catch {
-        why.append_slice(al, "  can't read the case\n").!;
-        return false;
-    });
-    io.write_atomic(blk, al, copy, text) catch {
-        why.append_slice(al, fmt.alloc_print(al, $"  can't write {copy}\n").!).!;
-        return false;
-    };
-    var child = process.spawn(blk, .{ .argv = &.{ self_exe, "run", "--hot", fmt.alloc_print(al, $"--out-dir={out_dir}").!, copy }, .stdout = .pipe, .stderr = .pipe }) catch {
-        why.append_slice(al, fmt.alloc_print(al, $"  can't start {self_exe}\n").!).!;
-        return false;
-    };
-    // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
-    var out = Capture{ .a };
-    var err = Capture{ .a };
-    defer out.deinit();
-    defer err.deinit();
-    var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.? }) catch null;
-    var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.? }) catch null;
-    var edits: usize = 0;
-    var code: i32 = 0;
-    var timed_out = false;
-    const t0 = time.Instant.now();
-    while (true) {
-        if (child.try_wait()) |rc| {
-            code = rc as i32;
-            break;
-        }
-        if (t0.elapsed().ms() > 120000) {
-            child.kill(blk);
-            code = child.wait(blk) as i32;
-            timed_out = true;
-            break;
-        }
-        blk.sleep(.from_ms(50)) catch {};
-        if (edits == sp.hot_edits.items.len or out.lines() <= edits) continue; // 程序还没多打一行
-        text = apply_edit(al, text, sp.hot_edits.items[edits]);
-        edits += 1;
-        io.write_atomic(blk, al, copy, text) catch {};
-    }
-    if (t1) |*t| t.join();
-    if (t2) |*t| t.join();
-    blk.close(child.stdout.?);
-    blk.close(child.stderr.?);
-    const got = fmt.alloc_print(al, $"{out.text()}{err.text()}").!;
-    var ok = true;
-    if (code != sp.exit_code as i32 or timed_out) {
-        ok = false;
-        why.append_slice(al, fmt.alloc_print(al, $"  hot: exit code {code}, want {sp.exit_code}{if (timed_out) " (timed out after 2 minutes)" else ""}\n").!).!;
-    }
-    for (sp.outputs.items) |want| {
-        if (got.index_of(want) == null) {
-            ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n").!).!;
-        }
-    }
-    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n").!).!;
-    return ok;
-}
-
-// 改一处：第一个不在 // #hot 那几行里的“旧”
-fn apply_edit(al: mem.Allocator, text: []const u8, e: [2][]const u8) []const u8 {
-    var from: usize = 0;
-    while (text[from..].index_of(e[0])) |rel| {
-        const at = from + rel;
-        var bol = at;
-        while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
-        if (text[bol..at].index_of("// #hot") == null) return fmt.alloc_print(al, $"{text[0..at]}{e[1]}{text[at + e[0].len ..]}").!;
-        from = at + 1;
-    }
-    return text;
-}
-
-// 一个管道读到的东西（读的线程写、等的线程看）
-const Capture = struct {
-    a: mem.Allocator,
-    mu: sync.Mutex = .{},
-    buf: List(u8) = .{},
-
-    fn drain(self: *Capture, f: io.File) void {
-        var chunk: [4096]u8 = undefined;
-        while (true) {
-            const n = f.read(io.blocking(), &chunk) catch return;
-            if (n == 0) return;
-            var g = self.mu.lock();
-            defer g.deinit();
-            self.buf.append_slice(self.a, chunk[0..n]).!;
-        }
-    }
-
-    fn lines(self: *Capture) usize {
-        var g = self.mu.lock();
-        defer g.deinit();
-        var n: usize = 0;
-        for (self.buf.items) |ch| {
-            if (ch == '\n') n += 1;
-        }
-        return n;
-    }
-
-    fn text(self: *Capture) []const u8 {
-        return self.buf.items; // 读的线程都 join 了以后才调
-    }
-
-    fn deinit(self: *Capture) void {
-        self.buf.deinit(self.a);
-    }
-};
-
-@slow // 一百多个用例、每个都编一遍 std 用到的部分和链接：几分钟；改了生成（codegen/）或者这个文件时跑 basalt test selfhost --slow -- "run/"
-@serial
-test "自举的流水线：run/ 的用例编出来跑、输出和退出码对上" {
-    const a = testing.allocator();
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
-    const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const root = load.dir_of(tc.runtime[0 .. tc.runtime.len - 1]); // runtime/ 的上一层是仓库
-    // 在仓库根目录跑时用相对路径（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
-    const here = toolchain.normalize(al, process.cwd(al) catch ".");
-    const at_root = here == toolchain.normalize(al, root);
-    const cases_dir = if (at_root) "tests/cases/run" else fmt.alloc_print(al, $"{root}tests/cases/run").!;
-    const out_dir = fmt.alloc_print(al, $"{root}basalt-out/selfhost-cases").!;
-    var paths: List([]const u8) = .{};
-    defer paths.deinit(al);
-    var blk = io.blocking();
-    const entries = try blk.read_dir(al, cases_dir);
-    for (entries) |en| {
-        if (en.name.starts_with("_")) continue;
-        if (en.is_dir) {
-            const main = fmt.alloc_print(al, $"{cases_dir}/{en.name}/main.bsl").!;
-            if (toolchain.exists(fmt.alloc_print(al, $"{cases_dir}/{en.name}/package.jsonc").!) and toolchain.exists(main)) paths.push(al, main).!;
-        } else if (en.name.ends_with(".bsl")) {
-            paths.push(al, fmt.alloc_print(al, $"{cases_dir}/{en.name}").!).!;
-        }
-    }
-    paths.items.sort_by(|x, y| mem.less(x.*, y.*));
-    var passed: u32 = 0;
-    var failed: u32 = 0;
-    var skipped: u32 = 0;
-    for (paths.items) |path| {
-        const text = io.read_file(blk, al, path) catch continue;
-        const sp = parse_spec(al, text);
-        const name = path[cases_dir.len + 1 ..];
-        if (sp.skip) |k| {
-            skipped += 1;
-            io.println($"skip {name} (#{k})");
-            continue;
-        }
-        var why: List(u8) = .{};
-        defer why.deinit(al);
-        var ok = run_case(a, al, path, &sp, false, out_dir, &why);
-        if (ok and sp.release) ok = run_case(a, al, path, &sp, true, out_dir, &why);
-        if (ok) {
-            passed += 1;
-            io.println($"ok   {name}");
-        } else {
-            failed += 1;
-            io.println($"FAIL {name}\n{why.items}");
-        }
-    }
-    io.println($"selfhost run/: {passed} passed, {failed} failed, {skipped} skipped");
-    try #expect(failed == 0);
-}
 
 @slow // 自举的编译器编一遍自己（第一次一分钟左右，按内容缓存以后几秒）；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "自己编自己"
 @serial
