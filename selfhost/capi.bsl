@@ -59,6 +59,7 @@ pub const Compiler = struct {
     parse_fn: *fn ([*]const u8, usize) ?[*:0]u8,
     docs_fn: *fn ([*]const u8, usize) ?[*:0]u8,
     units_fn: *fn ([*:0]const u8) ?[*:0]u8,
+    names_fn: *fn ([*:0]const u8) ?[*:0]u8,
     free_fn: *fn (?*anyopaque) void,
 
     // 载进库、取出全部函数（缺一个就是 missing_symbol）
@@ -81,9 +82,9 @@ pub const Compiler = struct {
         const exe = (if (path) |p| sibling(a, p, exe_name) else mem.dupe(a, u8, exe_name)) catch return error.out_of_memory;
         errdefer mem.free(a, exe);
         return .{
-            .a = a,
-            .exe = exe,
-            .lib = lib,
+            .a,
+            .exe,
+            .lib,
             .version_fn = try need(&lib, *fn () [*:0]const u8, "bs_version"),
             .session_new = try need(&lib, *fn (?[*:0]const u8) ?*anyopaque, "bs_session_new"),
             .session_error = try need(&lib, *fn (*anyopaque) ?[*:0]const u8, "bs_session_error"),
@@ -115,6 +116,7 @@ pub const Compiler = struct {
             .parse_fn = try need(&lib, *fn ([*]const u8, usize) ?[*:0]u8, "bs_parse"),
             .docs_fn = try need(&lib, *fn ([*]const u8, usize) ?[*:0]u8, "bs_docs"),
             .units_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_units"),
+            .names_fn = try need(&lib, *fn ([*:0]const u8) ?[*:0]u8, "bs_names"),
             .free_fn = try need(&lib, *fn (?*anyopaque) void, "bs_free"),
         };
     }
@@ -131,7 +133,7 @@ pub const Compiler = struct {
     // 开一个会话（工具链按库所在的目录找）
     pub fn session(self: *const Compiler) Error!Session {
         const h = self.session_new(null) orelse return error.out_of_memory;
-        return .{ .cc = self, .h = h };
+        return .{ .cc = self, .h };
     }
 
     // 语义着色的图例（SemanticTokensLegend 的 JSON；semantic_tokens 的编号照它）
@@ -161,6 +163,13 @@ pub const Compiler = struct {
         const z = c.dupe_z(a, path) catch return error.out_of_memory;
         defer c.free_z(a, z);
         return (try self.take(a, self.units_fn(z.ptr))) orelse return error.out_of_memory;
+    }
+
+    // C++ 版收完名字的转储（写法见 include/basalt.h 的 bs_names）；用 basalt 写的检查器（selfhost/sema/module.bsl）拿它对照
+    pub fn names_dump(self: *const Compiler, a: mem.Allocator, path: []const u8) Error![]u8 {
+        const z = c.dupe_z(a, path) catch return error.out_of_memory;
+        defer c.free_z(a, z);
+        return (try self.take(a, self.names_fn(z.ptr))) orelse return error.out_of_memory;
     }
 
     // C++ 版文档注释的转储（写法见 include/basalt.h 的 bs_docs）；用 basalt 写的文档注释拿它对照
@@ -229,7 +238,7 @@ pub const Session = struct {
         const zp = c.dupe_z(a, path) catch return error.out_of_memory;
         defer c.free_z(a, zp);
         const h = self.cc.analyze_fn(self.h, zp.ptr) orelse return error.out_of_memory;
-        return .{ .cc = self.cc, .h = h };
+        return .{ .cc = self.cc, .h };
     }
 
     // 补全（CompletionItem[] 的 JSON）

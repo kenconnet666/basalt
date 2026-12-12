@@ -78,3 +78,11 @@ fn runtime_only() void {
         _ = #load(F4, xs[0..]); // #error(S028): reading and writing memory as vectors only happens at run time
     }
 }
+
+// 分量：x y z w；超出向量的分量、别的字母报错；常量下标写成 v.x（风格警告）
+fn swizzle_errors(v: #Vector(2, f32)) void {
+    _ = v.z; // #error(S012): 'z' is lane 2
+    _ = v.q; // #error(S012): has no field 'q'
+    _ = v[1]; // #error(S114): of a vector is written 'v.y'
+    _ = "a" ++ v; // #error(S002): '++' joins strings and arrays known when compiling
+}

@@ -191,12 +191,12 @@ pub const World = struct {
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
-        self.diags.push(self.a, .{ .severity = severity, .code = code, .span = span, .message = message }).!;
+        self.diags.push(self.a, .{ .severity, .code, .span, .message }).!;
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
         if (self.diags.items.len == 0) return;
-        self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span = span, .message = message }).!;
+        self.diags.items[self.diags.items.len - 1].notes.push(self.a, .{ .span, .message }).!;
     }
 
     // 这条警告在不在哪个 @allow 管的范围里

@@ -44,7 +44,7 @@ void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> visit)
     switch (n->kind) {
     case NK::ident: case NK::int_lit: case NK::float_lit: case NK::char_lit: case NK::string_lit: case NK::bool_lit: case NK::null_lit:
     case NK::undefined_lit: case NK::unreachable_lit: case NK::self_type: case NK::enum_lit: case NK::error_lit:
-    case NK::continue_expr: case NK::infer_type: case NK::error_set_type: case NK::import_decl: case NK::unsupported: case NK::error_node:
+    case NK::infer_type: case NK::error_set_type: case NK::import_decl: case NK::unsupported: case NK::error_node:
         break;
     case NK::istring:
         for (const IStringPart &p : cast<IString>(n)->parts) f(p.expr);
@@ -132,6 +132,7 @@ void for_each_child(const Node *n, llvm::function_ref<void(const Node *)> visit)
     case NK::yield_expr: f(cast<Yield>(n)->value); break;
     case NK::await_expr: f(cast<Await>(n)->value); break;
     case NK::break_expr: f(cast<Break>(n)->value); break;
+    case NK::continue_expr: f(cast<Continue>(n)->value); break;
     case NK::ptr_type: f(cast<PtrTypeExpr>(n)->elem); break;
     case NK::slice_type: f(cast<SliceTypeExpr>(n)->elem); break;
     case NK::array_type: f(cast<ArrayTypeExpr>(n)->len), f(cast<ArrayTypeExpr>(n)->elem); break;
@@ -473,10 +474,10 @@ public:
         }
         case NK::switch_expr: {
             auto *x = cast<Switch>(n);
-            head("");
+            head(x->label.empty() ? "" : q(x->label));
             node(c, "operand", x->operand);
             for (const Prong &p : x->prongs) {
-                line(c, "prong", sp(p.span) + (p.is_else ? " else" : ""));
+                line(c, "prong", sp(p.span) + (p.is_inline ? " inline" : "") + (p.is_else ? " else" : ""));
                 list(c + 1, "item", p.items);
                 for (const Capture &cp : p.captures) capture(c + 1, "capture", &cp);
                 node(c + 1, "guard", p.guard);
@@ -489,7 +490,7 @@ public:
         case NK::yield_expr: head(""); node(c, "value", cast<Yield>(n)->value); break;
         case NK::await_expr: head(""); node(c, "value", cast<Await>(n)->value); break;
         case NK::break_expr: head(q(cast<Break>(n)->label)); node(c, "value", cast<Break>(n)->value); break;
-        case NK::continue_expr: head(q(cast<Continue>(n)->label)); break;
+        case NK::continue_expr: head(q(cast<Continue>(n)->label)); node(c, "value", cast<Continue>(n)->value); break;
         case NK::ptr_type: {
             auto *x = cast<PtrTypeExpr>(n);
             std::string f = flags({{x->is_const, "const"}, {x->many, "many"}, {x->zero_end, "zero_end"}});

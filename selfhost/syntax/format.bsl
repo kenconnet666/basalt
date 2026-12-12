@@ -72,7 +72,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(C
             while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
             if (block_mark(text, bol) == .open) { // //* … *// 的块（能嵌套）：整块是一个，里面的换行不算
                 const e = if (block_comment_end(text, bol)) |x| #min(x, to) else to;
-                try out.push(a, .{ .begin = i, .end = e, .newlines = newlines, .spaces = spaces });
+                try out.push(a, .{ .begin = i, .end = e, .newlines, .spaces });
                 newlines = 0;
                 spaces = 0;
                 i = e;
@@ -81,7 +81,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *List(C
             var end = i;
             while (end < to and text[end] != '\n') end += 1;
             const trimmed = trim_right(text[i..end]);
-            try out.push(a, .{ .begin = i, .end = i + (trimmed.len as u32), .newlines = newlines, .spaces = spaces });
+            try out.push(a, .{ .begin = i, .end = i + (trimmed.len as u32), .newlines, .spaces });
             newlines = 0;
             spaces = 0;
             i = end;
@@ -111,6 +111,12 @@ fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) mem.Error!voi
         first = false;
         start = i + 1;
     }
+}
+
+// 单独的 .名字（同名字段的简写，或者枚举字面量）
+fn is_enum_lit(n: ?*const Node) bool {
+    const x = n orelse return false;
+    return x.data == .enum_lit;
 }
 
 fn is_open(k: Tok) bool {
@@ -246,9 +252,9 @@ const Formatter = struct {
         return close;
     }
 
-    // 列表只有一个按位置的元素：括号里不留空格（两个及以上的、.x = 的留）
+    // 列表只有一个按位置的元素：括号里不留空格（同 zig fmt；两个及以上的、.x = 的、同名字段的简写 .{ .x } 留）
     fn mark_snug(self: *Formatter, open: usize, items: []InitItem) void {
-        if (open == npos or items.len != 1 or items[0].name.len > 0 or items[0].spread) return;
+        if (open == npos or items.len != 1 or items[0].name.len > 0 or items[0].spread or is_enum_lit(items[0].value)) return;
         self.snug[open] = true;
         self.snug[self.matching(open)] = true;
     }
@@ -435,7 +441,7 @@ const Formatter = struct {
 
     fn is_prefix(self: *const Formatter, i: usize) bool {
         return switch (self.kind(i)) {
-            .minus, .minus_percent, .bang, .tilde, .amp, .star, .question => {
+            .minus, .minus_percent, .bang, .tilde, .amp, .star, .question, .caret => {
                 if (self.role[i] == .prefix) return true;
                 if (self.role[i] == .tight) return false;
                 return i == 0 or !self.operand_end(i - 1); // 语法树没标到的（模式里的 *x）：前面不是操作数就是前缀
@@ -456,6 +462,8 @@ const Formatter = struct {
         const r = self.role[i];
         if (self.is_prefix(i - 1) or pr == .tight or r == .tight or r == .name_part or r == .import_group) return 0;
         if (r == .import_rel) return 1;
+        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）
+        if (i >= 3 and p == .identifier and self.kind(i - 2) == .colon and (self.kind(i - 3) == .kw_break or self.kind(i - 3) == .kw_continue)) return 1;
         if (k == .comma or k == .semicolon) return 0;
         if (p == .comma or p == .semicolon) { // 多行的列表里对齐用的空格照原样（至少一个）
             const n = self.stack.items.len;
@@ -618,7 +626,7 @@ const Formatter = struct {
 
 // 两份文本只差在空白：记号（种类、文字、前面有没有换行）和普通注释都一样
 fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.Error!bool {
-    var d = Diags{ .a = a };
+    var d = Diags{ .a };
     defer d.deinit();
     const ty = try lexer.lex(a, yt, &d);
     defer mem.free(a, ty);
@@ -659,7 +667,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var diags = Diags{ .a = a };
+    var diags = Diags{ .a };
     defer diags.deinit();
     const toks = try lexer.lex(al, text, &diags);
     const m = parser.parse_tokens(al, text, toks, &diags);
@@ -668,7 +676,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
     for (role) |*r| r.* = .none;
     const snug = try mem.alloc(al, bool, toks.len + 1);
     for (snug) |*s| s.* = false;
-    var f = Formatter{ .a = a, .text = text, .t = toks, .role = role, .snug = snug };
+    var f = Formatter{ .a, .text, .t = toks, .role, .snug };
     defer f.deinit();
     const out = try f.run(&m);
     if (!(try same_code(a, text, toks, out))) {

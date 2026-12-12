@@ -199,7 +199,7 @@ TEST("basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
 
 // 意图明确的错误也带改法（第十二批）：改完这个文件就没有错了。
 // 缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来（改法也就下一遍才有）
-TEST("basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、take、没用的值、没有载荷的变体、接口值取地址）") {
+TEST("basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、take、没用的值、没有载荷的变体、接口值取地址、同名字段写成 .x）") {
     llvm::SmallString<256> dir;
     CHECK(!fs::createUniqueDirectory("basalt-fix", dir));
     llvm::SmallString<256> file(dir);
@@ -268,7 +268,7 @@ fn three() u32 {
 
 pub fn main() void {
     const x = three();
-    const p: P = .{ .x = x };
+    const p: P = .{ .x };
     _ = p.x;
     _ = x + 1;
     const k = Kind.none;
@@ -284,7 +284,7 @@ pub fn main() void {
     std::string log;
     llvm::raw_string_ostream os(log);
     CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/true, os), 1);
-    CHECK(log.find("6 fixes") != std::string::npos);
+    CHECK(log.find("7 fixes") != std::string::npos);
     CHECK_EQ(fix_paths(nullptr, {std::string(file)}, /*check=*/false, os), 0);
     auto buf = llvm::MemoryBuffer::getFile(file);
     CHECK(buf && (*buf)->getBuffer() == after);

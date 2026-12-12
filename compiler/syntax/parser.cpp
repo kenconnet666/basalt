@@ -644,7 +644,7 @@ private:
         case Tok::eq_eq: case Tok::bang_eq: case Tok::lt: case Tok::gt: case Tok::lt_eq: case Tok::gt_eq: return 3;
         case Tok::amp: case Tok::caret: case Tok::pipe: case Tok::kw_orelse: case Tok::kw_catch: return 4;
         case Tok::shl: case Tok::shr: case Tok::shl_pipe: return 5;
-        case Tok::plus: case Tok::minus: case Tok::plus_percent: case Tok::minus_percent: case Tok::plus_pipe: case Tok::minus_pipe: return 6;
+        case Tok::plus: case Tok::minus: case Tok::plus_percent: case Tok::minus_percent: case Tok::plus_pipe: case Tok::minus_pipe: case Tok::plus_plus: return 6;
         case Tok::star: case Tok::slash: case Tok::percent: case Tok::star_percent: case Tok::star_pipe: return 7;
         default: return 0;
         }
@@ -927,8 +927,10 @@ private:
         return copy(out);
     }
 
+    // { .名字 = …、{ .名字,、{ .名字 }（同名字段的简写）或者 {}：结构体字面量（块不会这样开头）
     bool init_brace_ahead() const {
-        return cur() == Tok::l_brace && ((peek(1) == Tok::dot && peek(2) == Tok::identifier && peek(3) == Tok::eq) || peek(1) == Tok::r_brace);
+        return cur() == Tok::l_brace && ((peek(1) == Tok::dot && peek(2) == Tok::identifier && (peek(3) == Tok::eq || peek(3) == Tok::comma || peek(3) == Tok::r_brace)) ||
+                                         peek(1) == Tok::r_brace);
     }
 
     // 调用后面的 |参数| { … } 是尾随块：配对的 | 后面紧跟着 {（|| { … } 是没参数的）；否则 | 是按位或（f() | flag）
@@ -1378,13 +1380,14 @@ private:
         Span s = cur_span();
         switch (cur()) {
         case Tok::identifier: {
-            // 标签：名字: { … } / while / for
-            if (peek(1) == Tok::colon && (peek(2) == Tok::l_brace || peek(2) == Tok::kw_while || peek(2) == Tok::kw_for)) {
+            // 标签：名字: { … } / while / for / switch
+            if (peek(1) == Tok::colon && (peek(2) == Tok::l_brace || peek(2) == Tok::kw_while || peek(2) == Tok::kw_for || peek(2) == Tok::kw_switch)) {
                 StringRef label = cur_text();
                 advance();
                 advance();
                 if (cur() == Tok::kw_while) return while_loop(start, label);
                 if (cur() == Tok::kw_for) return for_loop(start, label);
+                if (cur() == Tok::kw_switch) return switch_expr(start, label);
                 return block(label);
             }
             if (is_ident("packed") && peek(1) == Tok::kw_struct) { // packed struct(u8) { … }：按位排
@@ -1477,7 +1480,7 @@ private:
             Node *base = type();
             return a_.make<DistinctExpr>(since(start), base);
         }
-        case Tok::kw_switch: return switch_expr();
+        case Tok::kw_switch: return switch_expr(pos_, {});
         case Tok::kw_inline:
             if (peek(1) == Tok::kw_for) { // inline for (序列) |x| 体
                 advance();
@@ -1512,8 +1515,12 @@ private:
         case Tok::kw_continue: {
             advance();
             StringRef label;
-            if (accept(Tok::colon)) label = expect_ident();
-            return a_.make<Continue>(since(start), label);
+            Node *v = nullptr;
+            if (accept(Tok::colon)) {
+                label = expect_ident();
+                if (can_start_expr()) v = expr(flags); // continue :sw 下一个值
+            }
+            return a_.make<Continue>(since(start), label, v);
         }
         default: break;
         }
@@ -1630,8 +1637,7 @@ private:
     }
 
     // switch (x) { 值, a...b => |捕获| where (守卫) 体, else => 体 }
-    Node *switch_expr() {
-        size_t start = pos_;
+    Node *switch_expr(size_t start, StringRef label) {
         advance(); // switch
         expect(Tok::l_paren);
         Node *operand = expr();
@@ -1641,6 +1647,7 @@ private:
         while (cur() != Tok::r_brace && cur() != Tok::eof) {
             size_t ps = pos_;
             Prong pr;
+            pr.is_inline = accept(Tok::kw_inline); // inline else / inline .a, .b（syntax.md 第 7 节）
             if (accept(Tok::kw_else)) {
                 pr.is_else = true;
             } else {
@@ -1681,7 +1688,7 @@ private:
             if (!accept(Tok::comma)) break;
         }
         expect(Tok::r_brace);
-        return a_.make<Switch>(since(start), operand, copy(prongs));
+        return a_.make<Switch>(since(start), operand, copy(prongs), label);
     }
 
     const SourceFile &src_;

@@ -46,7 +46,7 @@ pub fn parse_url(s: []const u8) Error!Url {
     var target = rest[path_at..];
     if (target.len == 0) target = "/";
     if (mem.index_of(authority, '@')) |at| authority = authority[at + 1 ..];
-    var url = Url{ .scheme = scheme, .host = authority, .port = 0, .target = target };
+    var url = Url{ .scheme, .host = authority, .port = 0, .target };
     var port_text: []const u8 = "";
     if (authority.len > 0 and authority[0] == '[') {
         const close = mem.index_of(authority, ']') orelse return error.bad_url;
@@ -155,7 +155,7 @@ pub const Client = struct {
         }
         resp.body = BodyReader.init(&resp.input, .until_close, 0);
         const w = if (resp.tls) |*t| t.writer() else resp.conn.writer();
-        return .{ .a = self.a, .r = resp.body.reader(), .w = w, .client = true, .on_deinit = .{ .ctx = resp, .f = release_response } };
+        return .{ .a = self.a, .r = resp.body.reader(), .w, .client = true, .on_deinit = .{ .ctx = resp, .f = release_response } };
     }
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
@@ -213,8 +213,8 @@ pub const Client = struct {
             mem.destroy(self.a, resp);
             return error.out_of_memory;
         };
-        resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https = https, .port = url.port };
-        resp.input = .{ .r = resp.conn.reader(), .buf = buf };
+        resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https, .port = url.port };
+        resp.input = .{ .r = resp.conn.reader(), .buf };
         mem.copy(resp.host_buf[0..url.host.len], url.host);
         resp.host_len = url.host.len;
         if (https) {
@@ -230,7 +230,7 @@ pub const Client = struct {
                 sys_roots = store.roots();
             }
             const roots = opts.roots orelse &sys_roots;
-            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots = roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
+            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
                 resp.deinit();
                 return error.tls_failed;
             };
@@ -302,7 +302,7 @@ pub const Pool = struct {
     max_idle: usize = 16,
 
     pub fn init(a: mem.Allocator) Pool {
-        return .{ .a = a };
+        return .{ .a };
     }
 
     // 关掉所有空闲的连接
@@ -395,15 +395,13 @@ const Decoder = union(enum) {
 
     fn reader(self: *Decoder) io.Reader {
         return switch (self.*) {
-            .deflate => |*d| d.reader(),
-            .zstd => |*d| d.reader(),
+            inline else => |*d| d.reader(),
         };
     }
 
     fn deinit(self: *Decoder) void {
         switch (self.*) {
-            .deflate => |*d| d.deinit(),
-            .zstd => |*d| d.deinit(),
+            inline else => |*d| d.deinit(),
         }
     }
 };
@@ -547,7 +545,7 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     defer l.close(fs);
     const port = try l.port();
     var t = try thread.spawn(a, .{}, test_server, .{l});
-    var c = Client{ .io = fs, .a = a };
+    var c = Client{ .io = fs, .a };
     var quit_url: [64]u8 = undefined;
     const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
     defer {
@@ -592,7 +590,7 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     defer l.close(fs);
     const port = try l.port();
     var t = try thread.spawn(a, .{}, test_server, .{l});
-    var c = Client{ .io = fs, .a = a };
+    var c = Client{ .io = fs, .a };
     var quit_url: [64]u8 = undefined;
     const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
     defer {
@@ -628,7 +626,7 @@ test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文
     defer l.close(fs);
     const port = try l.port();
     var t = try thread.spawn(a, .{}, test_server, .{l});
-    var plain = Client{ .io = fs, .a = a };
+    var plain = Client{ .io = fs, .a };
     var quit_url: [64]u8 = undefined;
     const quit = try fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit");
     defer {
@@ -638,7 +636,7 @@ test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文
     // 测试的服务器一次只服务一个连接：池里空着的连接要先关掉，退出的请求才连得上（defer 倒着跑）
     var pool = Pool.init(a);
     defer pool.deinit();
-    var c = Client{ .io = fs, .a = a, .pool = &pool };
+    var c = Client{ .io = fs, .a, .pool = &pool };
     var ub: [64]u8 = undefined;
     const id_url = try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/id");
     const id1 = try c.get(id_url, 64);
@@ -670,7 +668,7 @@ fn tls_server(l: io.TcpListener) void {
     while (!quit) {
         const s = l.accept(fs) catch return;
         var conn = io.stream(s, fs);
-        if (tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = key, .alpn = &.{"http/1.1"} })) |t| {
+        if (tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"} })) |t| {
             var tc = t;
             defer tc.deinit();
             var srv = Server.init(a, tc.reader(), tc.writer(), .{}) catch return;
@@ -695,7 +693,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     const root = try tls.x509.Certificate.parse(#embed_file("../tls/testdata/server_p256.der"));
     const list = [1]tls.x509.Certificate{root};
     const roots = tls.x509.Roots{ .certs = &list };
-    var plain = Client{ .io = fs, .a = a };
+    var plain = Client{ .io = fs, .a };
     var qb: [64]u8 = undefined;
     const quit = try fmt.buf_print(&qb, $"https://localhost:{port}/quit");
     defer {
@@ -704,7 +702,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     }
     var pool = Pool.init(a);
     defer pool.deinit();
-    var c = Client{ .io = fs, .a = a, .pool = &pool };
+    var c = Client{ .io = fs, .a, .pool = &pool };
     var ub: [64]u8 = undefined;
     const url = try fmt.buf_print(&ub, $"https://localhost:{port}/hello");
     for (0..2) |_| {
@@ -721,7 +719,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     pool = Pool.init(a);
     // 不信任的根：握不了手
     const no_roots = tls.x509.Roots{ .certs = &.{} };
-    var other = Client{ .io = fs, .a = a };
+    var other = Client{ .io = fs, .a };
     try #expect(if (other.fetch(url, .{ .roots = &no_roots })) |r| blk: {
         r.deinit();
         break :blk false;

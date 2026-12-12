@@ -470,6 +470,8 @@ hir::Expr *Checker::member_of(hir::Expr *base, StringRef name, Span span, Span n
         D.error("S012", name_span, type_name(t) + " has no field '" + name + "' (slices have 'len' and 'ptr', arrays have 'len')");
         return error_expr(span);
     }
+    if (auto *vt = dyn_cast<VectorType>(t); vt && !vt->is_matrix())
+        if (hir::Expr *sw = swizzle(base, vt, name, name_span, span)) return sw;
     D.error("S012", name_span, type_name(t) + " has no field '" + name + "'");
     return error_expr(span);
 }

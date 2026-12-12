@@ -1,14 +1,17 @@
 //*
 模块（第十三批“自举”的 ③ 的检查器，第三块，移植中）：照 C++ 版的 compiler/sema/check/module.cpp 改写——收名字、import、
-别的模块的名字、命名约定（S107）。先做了命名约定（下一步是符号表和收名字，对照 C++ 收完名字以后每个模块的符号和诊断，见 plan.md 的“自举”一行）。
+别的模块的名字、命名约定（S107）。做了：命名约定、收名字（每个模块的符号表、import 绑的名字、`import x.*`、顶层的 comptime 块和测试块、
+@allow 管的范围；和收名字时报的诊断）。C 接口 bs_names 给 C++ 版收完名字的转储，包里的测试逐行对照。
+下一步是名字的解析（resolve：别名走到声明、按类型 / 函数 / 全局变量定下来），见 plan.md 的“自举”一行。
 *//
 
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{List};
-
-fn oom() noreturn {
-    #panic("out of memory");
-}
+import ..load;
+import ..syntax.ast;
+import ..syntax.lexer;
+import ..syntax.doc;
 
 fn is_upper(c: u8) bool {
     return c >= 'A' and c <= 'Z';
@@ -26,16 +29,16 @@ fn name_words(a: mem.Allocator, s: []const u8, out: *List([]const u8)) void {
     while (i < s.len) : (i += 1) {
         const c = s[i];
         if (c == '_') {
-            if (i > start) out.push(a, s[start..i]) catch oom();
+            if (i > start) out.push(a, s[start..i]).!;
             start = i + 1;
             continue;
         }
         if (is_upper(c) and i > start and (!is_upper(s[i - 1]) or (i + 1 < s.len and is_lower(s[i + 1])))) {
-            out.push(a, s[start..i]) catch oom();
+            out.push(a, s[start..i]).!;
             start = i;
         }
     }
-    if (s.len > start) out.push(a, s[start..]) catch oom();
+    if (s.len > start) out.push(a, s[start..]).!;
 }
 
 // 按约定改好的名字（开头的下划线照留：_ctx 是故意不用的）；结果从 a 分配
@@ -44,23 +47,390 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     while (lead < name.len and name[lead] == '_') lead += 1;
     if (lead == name.len) return name;
     var out: List(u8) = .{};
-    for (0..lead) |_| out.push(a, '_') catch oom();
+    for (0..lead) |_| out.push(a, '_').!;
     var words: List([]const u8) = .{};
     defer words.deinit(a);
     name_words(a, name[lead..], &words);
     for (words.items) |w| {
-        if (!pascal and out.items.len > lead) out.push(a, '_') catch oom();
+        if (!pascal and out.items.len > lead) out.push(a, '_').!;
         for (w, 0..) |c, i| {
             const x = if (pascal and i == 0) (if (is_lower(c)) c - 32 else c) else (if (is_upper(c)) c + 32 else c);
-            out.push(a, x) catch oom();
+            out.push(a, x).!;
         }
     }
-    return out.to_owned_slice(a) catch oom();
+    return out.to_owned_slice(a).!;
+}
+
+// ---------------------------------------------------------------- 收名字（三步的第一步，所有模块都收完再解析）
+
+// 同 C++ 的 Checker::collect_names
+pub fn collect_names(c: *Checker) void {
+    collect_allows(c); // 先于收名字：收名字时就报命名的警告
+    collect(c);
+}
+
+// @allow(.种类)：按写法记下它管的范围——函数、常量 / 变量（顺带类型）、import、test、字段 / 变体 / 成员、循环，
+// 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
+fn collect_allows(c: *Checker) void {
+    var lines: ?doc.Lines = null;
+    var nodes: List(*ast.Node) = .{};
+    defer nodes.deinit(c.al());
+    for (c.src().module.decls) |d| ast.walk(c.al(), d, &nodes).!;
+    for (nodes.items) |n| {
+        switch (n.data) {
+            .fn_decl => |f| add_allow(c, &lines, f.attrs, n.span.begin, n.span.end),
+            .var_decl => |v| add_allow(c, &lines, v.attrs, n.span.begin, n.span.end),
+            .import_decl => |i| add_allow(c, &lines, i.attrs, n.span.begin, n.span.end),
+            .test_decl => |t| add_allow(c, &lines, t.attrs, n.span.begin, n.span.end),
+            .while_loop => |w| add_allow(c, &lines, w.attrs, n.span.begin, n.span.end),
+            .for_loop => |l| add_allow(c, &lines, l.attrs, n.span.begin, n.span.end),
+            .container_type => |ct| for (ct.fields) |fd| {
+                var e = fd.span.end;
+                if (fd.ty) |t| e = #max(e, t.span.end);
+                if (fd.value) |v| e = #max(e, v.span.end);
+                add_allow(c, &lines, fd.attrs, fd.span.begin, e);
+            },
+            else => {},
+        }
+    }
+}
+
+fn add_allow(c: *Checker, lines: *?doc.Lines, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
+    var kinds: u32 = 0;
+    for (attrs) |a| {
+        if (a.name != "allow") continue;
+        for (a.args) |x| {
+            switch (x.data) {
+                .enum_lit => |name| if (kind_index(name)) |k| {
+                    kinds |= (1 as u32) << (k as u5);
+                },
+                else => {},
+            }
+        }
+    }
+    if (kinds == 0) return;
+    var begin = decl_begin;
+    for (attrs) |a| begin = #min(begin, a.span.begin);
+    if (lines.* == null) lines.* = doc.Lines.init(c.al(), c.src().text);
+    if (doc.doc_before(c.al(), &lines.*.?, begin)) |d| begin = #min(begin, d.span.begin);
+    c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds }).!;
+}
+
+fn collect(c: *Checker) void {
+    const opts = c.w.opts;
+    for (c.src().module.decls) |n| {
+        switch (n.data) {
+            .var_decl => |v| {
+                if (v.is_test and !opts.tests) continue; // test const：只在测试构建里有
+                if (v.pattern != null) {
+                    c.err("S005", c.at(n.span), "destructuring goes inside a function");
+                    continue;
+                }
+                collect_var(c, n, v);
+            },
+            .fn_decl => |f| {
+                if (f.is_test and !opts.tests) continue;
+                add_symbol(c, false, f.name, c.at(f.name_span), .{ .name = f.name, .kind = .fn_, .decl = n, .is_pub = f.is_pub, .generic = is_generic_fn(f) });
+            },
+            .import_decl => |imp| import_one(c, n, imp),
+            .comptime_expr => c.ct_decls.push(c.al(), n).!,
+            .test_decl => |t| {
+                for (t.attrs) |a| { // 认 @allow、@slow
+                    if (a.name != "slow") {
+                        other_attr(c, a, "a test");
+                    } else if (a.args.len != 0) {
+                        c.err("S025", c.at(a.span), "'@slow' takes no arguments");
+                    }
+                }
+                // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
+                const mine = opts.test_modules.len == 0 or (c.unit < opts.test_modules.len and opts.test_modules[c.unit]);
+                if (opts.tests and mine) c.test_decls.push(c.al(), t).!;
+            },
+            .unsupported => |what| c.unsupported(c.at(n.span), what),
+            else => {},
+        }
+    }
+}
+
+// 模块里的 const / var（类型、类型构造器、全局变量）：按写法看像不像类型，查名字的约定，登记
+fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
+    const is_type = v.is_const and v.value != null and makes_type(v.value.?);
+    var s = Symbol{ .name = v.name, .kind = if (v.is_ctor) .ctor else if (is_type) .type else .global, .decl = n, .is_pub = v.is_pub };
+    if (v.is_ctor) s.state = .done; // 模板：用到时按实参展开
+    const type_name = is_type or v.is_ctor or (v.is_const and v.ty == null and looks_like_type(c, v.value));
+    const c_name = type_name and mem.starts_with(v.name, "c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
+    if (!v.is_extern and !c_name) check_name(c, v.name, c.at(v.name_span), if (type_name) "type" else if (v.is_const) "constant" else "variable", type_name);
+    add_symbol(c, false, v.name, c.at(v.name_span), s);
+}
+
+// 造类型的写法：struct / enum / union、error { … }、interface、distinct
+fn makes_type(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .container_type, .error_set_type, .interface_type, .distinct_type => true,
+        else => false,
+    };
+}
+
+fn is_pascal(name: []const u8) bool {
+    return name.len > 0 and is_upper(name[0]);
+}
+
+// 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：同 C++ 的 looks_like_type
+fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
+    const n = n0 orelse return false;
+    switch (n.data) {
+        .container_type, .error_set_type, .interface_type, .distinct_type => return true,
+        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return true,
+        .call => |x| {
+            return switch (x.callee.data) {
+                .ident => |name| is_pascal(name),
+                .field => |f| is_pascal(f.name),
+                else => false,
+            };
+        },
+        .builtin_call => |b| return b.name == "Vector" or b.name == "Matrix",
+        .ident => |name| return is_pascal(name) or c.w.types.builtin(name) != null,
+        .field => |f| return is_pascal(f.name),
+        .if_expr => |i| return i.otherwise != null and looks_like_type(c, i.then) and looks_like_type(c, i.otherwise),
+        else => return false,
+    }
+}
+
+// 命名约定（S107）：同 C++ 的 check_name
+fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
+    if (name.len == 0 or name == "_") return;
+    for (name) |b| {
+        if (b >= 0x80) return;
+    }
+    // 撞上关键字、基本类型名的后面加 _（error_、type_）
+    if (name.len > 1 and name[^1] == '_') {
+        const base = name[0..^1];
+        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null) return;
+    }
+    const want = conventional_name(c.al(), name, want_pascal);
+    if (want == name) return;
+    const style = if (want_pascal) "PascalCase" else "snake_case";
+    c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'").!);
+}
+
+// 泛型函数：有 $T、comptime 参数或者类型参数（T: type）——同 C++ 的 is_generic_fn
+fn is_generic_fn(f: *const ast.FnDecl) bool {
+    if (is_type_kw(f.ret)) return true;
+    for (f.params) |p| {
+        if (p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty)) return true;
+    }
+    return false;
+}
+
+fn is_type_kw(n0: ?*ast.Node) bool {
+    const n = n0 orelse return false;
+    return switch (n.data) {
+        .ident => |name| name == "type",
+        else => false,
+    };
+}
+
+fn has_infer(n0: ?*ast.Node) bool {
+    const n = n0 orelse return false;
+    switch (n.data) {
+        .infer_type => return true,
+        .ptr_type => |p| return has_infer(p.elem),
+        .slice_type => |x| return has_infer(x.elem),
+        .array_type => |x| return has_infer(x.elem),
+        .optional_type => |e| return has_infer(e),
+        .error_union_type => |eu| return has_infer(eu.payload),
+        .call => |x| {
+            for (x.args) |a| {
+                if (has_infer(a)) return true;
+            }
+            return false;
+        },
+        .fn_type => |ft| {
+            if (has_infer(ft.ret)) return true;
+            for (ft.params) |a| {
+                if (has_infer(a)) return true;
+            }
+            return false;
+        },
+        else => return false,
+    }
+}
+
+// import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；auto import 绑进这个文件夹的自动导入
+// （只在 index.bsl 里），pub import 是转出。同 C++ 的 Checker::import
+fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
+    for (imp.attrs) |a| other_attr(c, a, "an import"); // 只认 @allow
+    if (imp.path.len == 0 or imp.path[^1].len == 0) return; // 语法错，报过了
+    const u = c.src();
+    if (imp.is_auto and !u.is_index) {
+        c.err("S023", c.at(n.span), "'auto import' goes in a folder's index.bsl (it applies to every file in the folder)");
+        return;
+    }
+    if (imp.is_auto and imp.is_pub) {
+        c.err("S023", c.at(n.span), "'auto import' is for this folder's files; to export, write 'pub import'");
+        return;
+    }
+    const in_auto = imp.is_auto;
+    // 转出的、自动导入的是给别人用的，不报没用到
+    const base = Symbol{ .name = "", .kind = .module, .decl = n, .is_pub = imp.is_pub, .is_import = !imp.is_auto and !imp.is_pub, .span = c.at(if (imp.alias.len == 0) imp.path_span else imp.alias_span) };
+    if (imp.dots == 0 and imp.path.len == 1 and imp.path[0] == "builtin" and !imp.glob and imp.items.len == 0) {
+        // import builtin;：编译器给的编译期常量（arch、os、mode、is_test）和类型（Src、Os、Mode）
+        add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .kind = .builtin_module, .module = "builtin", .state = .done });
+        return;
+    }
+    var target = load.ImportTarget{};
+    for (u.imports.items) |e| {
+        if (e.decl == imp) target = e.target;
+    }
+    const member = target.member;
+    if (imp.glob) {
+        if (member.len != 0) {
+            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'.*' brings in what a module exports; '{member}' is a declaration").!);
+        } else {
+            c.globs.push(c.al(), .{ .unit = target.unit, .decl = imp }).!;
+        }
+        return;
+    }
+    if (imp.items.len != 0) {
+        if (member.len != 0) {
+            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module").!);
+            return;
+        }
+        for (imp.items) |item| {
+            const at = c.at(item.span);
+            add_symbol(c, in_auto, item.name, at, .{ ..base, .kind = .alias, .unit = target.unit, .member = item.name, .span = at });
+        }
+        return;
+    }
+    if (member.len == 0) {
+        add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .unit = target.unit, .kind = .module, .state = .done });
+    } else {
+        add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .unit = target.unit, .kind = .alias, .member });
+    }
+}
+
+// import 绑的名字：as 的别名，没有就是路径的最后一段
+fn bound_name(imp: *const ast.Import) []const u8 {
+    if (imp.alias.len != 0) return imp.alias;
+    return if (imp.path.len == 0) "" else imp.path[^1];
+}
+
+// 登记一个名字（in_auto：index.bsl 的 auto import 那一份）；重名报 S003，附注指到先登记的那个
+fn add_symbol(c: *Checker, in_auto: bool, name: []const u8, span: Span, given: Symbol) void {
+    if (name.len == 0) return;
+    var s = given;
+    if (s.span.unit == no_unit) s.span = span;
+    s.owner = c.unit;
+    s.name = name;
+    s.is_auto = in_auto;
+    const space = if (in_auto) &c.auto_syms else &c.syms;
+    if (space.get(name)) |i| {
+        c.err("S003", span, fmt.alloc_print(c.al(), $"'{name}' is declared twice in this module").!);
+        c.note(c.symbols.items[i].span, "the other declaration is here");
+        return;
+    }
+    space.put(c.al(), name, c.symbols.items.len as u32).!;
+    c.symbols.push(c.al(), s).!;
+}
+
+// ---------------------------------------------------------------- 属性（C++ 的 attrs.cpp 里收名字用到的几个）
+
+fn known_attr(name: []const u8) bool {
+    for (attribute_names) |n| {
+        if (n == name) return true;
+    }
+    return false;
+}
+
+// 各处自己认的属性以外的：@allow 哪里都能写（这里只查实参）；剩下的是用错了地方的、不认识的：S025
+fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
+    if (a.name == "allow") {
+        allow_attr(c, a);
+        return;
+    }
+    const name = a.name;
+    if (known_attr(name)) {
+        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{name}' doesn't apply to {site}").!);
+    } else {
+        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"unknown attribute '@{name}'").!);
+    }
+}
+
+// @allow(.unused, .naming)：实参是警告的种类（同 package.jsonc 的 "warnings"）
+fn allow_attr(c: *Checker, a: ast.Attr) void {
+    var ok = a.args.len > 0;
+    for (a.args) |x| {
+        switch (x.data) {
+            .enum_lit => |name| ok = ok and kind_index(name) != null,
+            else => ok = false,
+        }
+    }
+    if (ok) return;
+    var kinds: List(u8) = .{};
+    defer kinds.deinit(c.al());
+    for (warning_kinds) |k| {
+        kinds.append_slice(c.al(), if (kinds.items.len == 0) "." else ", .").!;
+        kinds.append_slice(c.al(), k).!;
+    }
+    const list = kinds.items;
+    c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@allow' takes kinds of warning: '@allow(.unused, .naming)' ({list})").!);
+}
+
+// ---------------------------------------------------------------- 收完名字的转储（同 C++ 的 dump_collected / C 接口 bs_names）
+
+const kind_names = [_][]const u8{ "type", "fn", "global", "builtin_module", "module", "alias", "ctor" };
+const severity_names = [_][]const u8{ "error", "warning", "note", "hint" };
+
+// 装 path 的程序、每个模块收名字，转储成 bs_names 的写法；结果从 a 分配
+pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
+    var p = load.Program.init(a);
+    defer p.deinit();
+    if (!p.load(path)) return mem.dupe(a, u8, "failed\n");
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tt = TypeTable.init(al);
+    defer tt.deinit();
+    var w = World{ .a = al, .prog = &p, .types = &tt };
+    w.setup();
+    for (w.mods) |*m| collect_names(m);
+    var out: List(u8) = .{};
+    defer out.deinit(al);
+    for (w.mods, 0..) |*m, i| {
+        const prefix = p.units.items[i].prefix;
+        try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {prefix}\n"));
+        for (m.symbols.items) |s| {
+            const kind = kind_names[s.kind as usize];
+            try out.append_slice(al, try fmt.alloc_print(al, $"  {s.name} {kind}"));
+            if (s.is_pub) try out.append_slice(al, " pub");
+            if (s.is_auto) try out.append_slice(al, " auto");
+            if (s.is_import) try out.append_slice(al, " import");
+            if (s.generic) try out.append_slice(al, " generic");
+            if (s.state == .done) try out.append_slice(al, " done");
+            if (s.unit != no_unit) try out.append_slice(al, try fmt.alloc_print(al, $" unit={s.unit}"));
+            if (s.member.len != 0) try out.append_slice(al, try fmt.alloc_print(al, $" member={s.member}"));
+            try out.append_slice(al, try fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
+        }
+        for (m.globs.items) |g| {
+            const unit = if (g.unit == no_unit) "-" else try fmt.alloc_print(al, $"{g.unit}");
+            try out.append_slice(al, try fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
+        }
+        if (m.ct_decls.items.len != 0) try out.append_slice(al, try fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n"));
+    }
+    for (w.diags.items) |d| {
+        const sev = severity_names[d.severity as usize];
+        try out.append_slice(al, try fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
+        for (d.notes.items) |n| try out.append_slice(al, try fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"));
+    }
+    return mem.dupe(a, u8, out.items);
 }
 
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import std.core.io;
+import std.core.io.process;
+import ..capi;
 
 test "命名约定：改好的名字（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
@@ -76,4 +446,62 @@ test "命名约定：改好的名字（C++ 的用例照搬）" {
     try #expect(conventional_name(a, "value_2", false) == "value_2");
     try #expect(conventional_name(a, "_ctx", false) == "_ctx");
     try #expect(conventional_name(a, "__initValue", false) == "__init_value");
+}
+
+fn names_same(a: mem.Allocator, cc: *const capi.Compiler, path: []const u8) !bool {
+    const mine = try names_dump(a, path);
+    const theirs = try cc.names_dump(a, path);
+    return lexer.same_dump(path, mine, theirs);
+}
+
+// 检查用的用例（tests/cases/sema 的散文件和包）
+fn sema_entries(a: mem.Allocator, root: []const u8) ![][]const u8 {
+    var out: List([]const u8) = .{};
+    const dir = load.path_join(a, root, "tests/cases/sema");
+    for (try io.blocking().read_dir(a, dir)) |e| {
+        const full = load.path_join(a, dir, e.name);
+        if (e.name[0] == '_') continue;
+        if (e.is_dir) {
+            try out.push(a, load.path_join(a, full, "main.bsl"));
+        } else if (mem.ends_with(e.name, ".bsl")) {
+            try out.push(a, full);
+        }
+    }
+    return out.to_owned_slice(a);
+}
+
+fn compare_names(entries: [][]const u8) !void {
+    const a = testing.allocator();
+    var cc = try capi.Compiler.load(a);
+    defer cc.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var bad: u32 = 0;
+    for (entries) |e| {
+        if (!(try names_same(arena.allocator(), &cc, e))) bad += 1;
+    }
+    try #expect(bad == 0);
+}
+
+test "自举的收名字：检查的用例（sema/ 的散文件和包）收完名字，每个模块的符号、import x.*、comptime 块和诊断都和 C++ 版一样" {
+    const lib = try process.env_var(testing.allocator(), "BASALT_LIB");
+    if (lib == null) return;
+    mem.free(testing.allocator(), lib.?);
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const entries = try sema_entries(al, load.path_join(al, load.dir_of(#src().file), "../.."));
+    try #expect(entries.len > 30);
+    try compare_names(entries);
+}
+
+@slow // 装全仓库的包和每个散文件的用例要半分钟以上（长的不进 CI）；改了收名字（这个文件或 C++ 的 check/module.cpp）时跑 basalt test --slow
+test "自举的收名字：仓库里的包（std 的、selfhost、engine、用例的包）和每个散文件的用例，收完名字和 C++ 版一样" {
+    const lib = try process.env_var(testing.allocator(), "BASALT_LIB");
+    if (lib == null) return;
+    mem.free(testing.allocator(), lib.?);
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    try compare_names(try load.repo_entries(al, load.path_join(al, load.dir_of(#src().file), "../.."), 1));
 }

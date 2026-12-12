@@ -671,6 +671,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `const F8 = #Vector(8, f32);`、`F8{ 1, 2, … }`、`#Vector(4, i32){ … }`、`.{ … }` | 类型的别名、按位置初始化（常量的是常量向量，别的是一串 `insertelement`） |
 | `a * b + c`、`v * 2.0`、`2.0 * v`、`v +% w`、`v << 3`、`-v`、`v += w` | 逐个分量的 `fmul` / `fadd` / `add` / `shl`……（另一边是标量时广播）；规则和标量一样：整数 `+ - *` debug 档查溢出（哪个分量溢出都停）、除以 0 都查；移位的位数是和分量一样宽的无符号数（或这样的向量） |
 | `a < b`、`v == w` | 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \| ^ !` |
+| `v.x`、`v.xy`、`v.zyx`、`v.x = 1` | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。常量下标写 `v[0]` 报 S114（写法总表） |
 | `v[i]`、`v[i] = x` | 一个分量（按分量的大小算地址，SROA 换成 `extractelement` / `insertelement`）；常量下标编译期查，运行时的 debug 档查 |
 | `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转；标量不能 `as` 成向量（写 `#splat`） |
 | `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
@@ -798,6 +799,8 @@ static float geo_area(geo_Shape s) {
   元组上 switch：分支写 `.{ p0, p1, … }`，每个位置是 `_`、`.名字`（枚举成员、联合的变体）、编译期的常量或者整数的区间 `a...b`，按顺序展开成一串 `if`；
   捕获 `|.{ x, _ }|` 按位置拿，匹配了变体的位置是它的载荷、别的是那个元素（`|*x|` 不行）。自己定的：不查组合的穷尽（组合数会爆），要有 `else` 或者全是 `_` 的分支（S021）。
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
+- 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
+- `inline else` / `inline .a, .b`（用户 2026-12-11 同意，同 Zig）：联合的每个变体展开成一个分支，体按那个变体的载荷各查一遍、各生成一份——载荷的类型不一样也能写一个体（`inline else => |*d| d.reader()`，每个解码器都有 `reader`）。`inline else` 管的是别的分支没写的变体；没有载荷的变体带了捕获照样报错；同一个错每份都报的只留一条（同 `inline for`）；只用在联合上（S002）。等价的 C 就是每个变体一个 `case`、体抄一份。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|` 同样）。
 - 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `E!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
@@ -854,6 +857,10 @@ static void app_on_key(app_Mods m) {
 | `"abc"` | `BS_STR("abc")` → `(bs_slice_const_u8){ (const uint8_t *)"abc", 3 }` |
 | `[:0]const u8`（C 字符串） | `const char *` 加长度（`ptr[len]` 是 0，长度不算它） |
 | `[*:0]const u8` | `const char *`（以 0 结尾、没有长度） |
+
+编译期拼接（用户 2026-12-11 同意，同 Zig）：`a ++ b` 拼字符串、同样元素类型的数组，两边都要编译期就知道，结果是常量（只读数据）：
+`const banner = greeting ++ "!";`、`const all = lows ++ [_]u32{ 3, 4, 5 };`。运行时拼要分配，写 `fmt.alloc_print` / `List`（看得出在哪里分配）。
+自己定的：不做 Zig 的 `**`（重复）——和 C 互通里的 `**T`（指针的指针）抢记号，Zig 要在类型里把它拆开；重复用编译期的循环、`#zero`、`#splat`。
 
 倒数下标（用户 2026-12-11 定，同 C#）：下标和切片的一头写 `^n` 是从末尾数，就是 `长度 - n`：`xs[^1]`（最后一个）、`xs[1..^1]`（去掉头尾）、`xs[^2..]`。
 只用在数组和切片上（`[*]T` 没有长度）；`xs` 不是变量（调了函数）时先存进临时变量、只算一次；常量的 `n` 比数组长时编译期报 S007，运行时 debug 档查。
@@ -2656,7 +2663,7 @@ CI 数弃用写法的个数，要是 0。
 | 出错就停 | `x.!` | 自己写的 `catch oom()` 这类辅助报 S114；`catch unreachable` 留着，意思不同（“不会出错”，release 档不查） |
 | 同名字段 | `.{ .x, .y }` | `.x = x` 报 S114 |
 | 结构体字面量 | 有期望的类型写 `.{ … }`，没有才写 `T{ … }` | `var x: T = T{ … }` 报 S114 |
-| 向量的分量 | 常量下标写 `v.x` / `v.xyz`，运行时的写 `v[i]` | `v[0]` 报 S114 |
+| 向量的分量 | 常量下标写 `v.x` / `v.xyz`，运行时的写 `v[i]` | `v[0]`（四个分量以内）报 S114 |
 | 常量 | `const n = 4`（编译期常量，没有地址）、`const n: u32 = 4`（有类型、有地址） | 意思不同，都留 |
 | 切片字面量 | `&.{ … }`（常量的放只读数据，别的放栈上，第 2.1 节） | — |
 | 函数当值 | 尾随块（贴进去）、括号里的 lambda（栈上的上下文）、`#fn_box`（存起来）、`*fn`（C 的函数指针） | 语义不同、看位置分得出，都留（第 13 节） |

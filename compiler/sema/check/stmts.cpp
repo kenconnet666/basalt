@@ -796,6 +796,21 @@ hir::Stmt *Checker::stmt(const Node *n) {
     case NK::continue_expr: {
         auto *c = cast<Continue>(n);
         LoopEntry *l = find_loop(c->label, n->span, false);
+        if (l && l->dispatch) { // continue :sw 值：带标签的 switch 再分派一次
+            if (!c->value) {
+                D.error("S013", n->span, "'continue :" + c->label + "' takes the value to switch on next: 'continue :" + c->label + " .next'");
+                return nullptr;
+            }
+            auto *b = P.make<hir::Block>(n->span);
+            b->stmts.push_back(P.make<hir::AssignStmt>(n->span, P.make<hir::LocalRef>(n->span, l->dispatch), expr(c->value, l->dispatch->type)));
+            b->stmts.push_back(P.make<hir::ContinueStmt>(n->span, l->loop));
+            return b;
+        }
+        if (!l) return nullptr; // 报过了（不在循环里、没有这个标签）
+        if (c->value) {
+            D.error("S002", c->value->span, "only a labeled switch takes a value with 'continue' ('sw: switch (x) { … continue :sw y; }')");
+            return nullptr;
+        }
         if (l && l->iter) { // inline for：跳出这一遍
             l->used_cont = true;
             return P.make<hir::BreakStmt>(n->span, l->iter);

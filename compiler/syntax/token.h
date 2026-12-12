@@ -44,6 +44,7 @@ namespace bs {
     X(question_dot, "?.")                                                                                    \
     X(dot_brace, ".{")                                                                                       \
     X(plus, "+")                                                                                             \
+    X(plus_plus, "++")                                                                                             \
     X(minus, "-")                                                                                            \
     X(star, "*")                                                                                             \
     X(slash, "/")                                                                                            \

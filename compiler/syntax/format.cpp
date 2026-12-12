@@ -175,9 +175,9 @@ private:
         role_[close] = cond_close;
         return close;
     }
-    // 列表只有一个按位置的元素：括号里不留空格（同 zig fmt；两个及以上的、.x = 的留）
+    // 列表只有一个按位置的元素：括号里不留空格（同 zig fmt；两个及以上的、.x = 的、同名字段的简写 .{ .x } 留）
     void mark_snug(size_t open, llvm::ArrayRef<InitItem> items) {
-        if (open == npos || items.size() != 1 || !items[0].name.empty() || items[0].spread) return;
+        if (open == npos || items.size() != 1 || !items[0].name.empty() || items[0].spread || llvm::isa_and_nonnull<EnumLit>(items[0].value)) return;
         snug_[open] = snug_[matching(open)] = 1;
     }
     // 捕获 |x|：open 是第一个 |，配对的 | 是这一层括号里的下一个
@@ -357,7 +357,7 @@ private:
 
     bool is_prefix(size_t i) const {
         switch (kind(i)) {
-        case Tok::minus: case Tok::minus_percent: case Tok::bang: case Tok::tilde: case Tok::amp: case Tok::star: case Tok::question:
+        case Tok::minus: case Tok::minus_percent: case Tok::bang: case Tok::tilde: case Tok::amp: case Tok::star: case Tok::question: case Tok::caret:
             if (role_[i] == prefix) return true;
             if (role_[i] == tight) return false;
             return i == 0 || !operand_end(i - 1); // 语法树没标到的（模式里的 *x）：前面不是操作数就是前缀
@@ -373,6 +373,8 @@ private:
         Role pr = (Role)role_[i - 1], r = (Role)role_[i];
         if (is_prefix(i - 1) || pr == tight || r == tight || r == name_part || r == import_group) return 0;
         if (r == import_rel) return 1;
+        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）
+        if (i >= 3 && p == Tok::identifier && kind(i - 2) == Tok::colon && (kind(i - 3) == Tok::kw_break || kind(i - 3) == Tok::kw_continue)) return 1;
         if (k == Tok::comma || k == Tok::semicolon) return 0;
         if (p == Tok::comma || p == Tok::semicolon) // 多行的列表里对齐用的空格照原样（至少一个）
             return !stack_.empty() && stack_.back().code_line < code_line_ ? std::max(t_[i].begin - t_[i - 1].end, 1u) : 1;

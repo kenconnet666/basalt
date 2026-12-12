@@ -311,6 +311,7 @@ struct Capture {
 struct Prong {
     llvm::ArrayRef<Node *> items; // 常量、.名字、SwitchRange
     bool is_else = false;
+    bool is_inline = false; // inline else / inline .a, .b：每个变体一份体（联合的载荷类型各不相同）
     llvm::ArrayRef<Capture> captures; // 联合的载荷（至多一个）
     Node *guard = nullptr;            // where (条件)
     Node *body = nullptr;
@@ -319,7 +320,8 @@ struct Prong {
 struct Switch : NodeOf<NK::switch_expr> {
     Node *operand;
     llvm::ArrayRef<Prong> prongs;
-    Switch(Span s, Node *o, llvm::ArrayRef<Prong> p) : NodeOf(s), operand(o), prongs(p) {}
+    StringRef label; // sw: switch (x) { … }：分支里 continue :sw 下一个值 再分派一次（syntax.md 第 7 节）
+    Switch(Span s, Node *o, llvm::ArrayRef<Prong> p, StringRef l = {}) : NodeOf(s), operand(o), prongs(p), label(l) {}
 };
 // switch 分支里的闭区间 1...5
 struct SwitchRange : NodeOf<NK::switch_range> {
@@ -399,7 +401,8 @@ struct Break : NodeOf<NK::break_expr> {
 };
 struct Continue : NodeOf<NK::continue_expr> {
     StringRef label;
-    Continue(Span s, StringRef l) : NodeOf(s), label(l) {}
+    Node *value = nullptr; // continue :sw 值：带标签的 switch 拿它再分派一次
+    Continue(Span s, StringRef l, Node *v = nullptr) : NodeOf(s), label(l), value(v) {}
 };
 
 // ---------------------------------------------------------------- 类型

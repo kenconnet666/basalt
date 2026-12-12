@@ -158,6 +158,28 @@ hir::Expr *Checker::vector_cast(hir::Expr *e, Type *to, Span s) {
 
 // v[i]：一个分量（取、改，底下是变量时能取地址）；矩阵 m[r, c]：第 r 行第 c 列，按列主序是第 c * R + r 个。
 // 常量下标编译期查；运行时的 debug 档查（矩阵的行、列各查各的）
+// v.x、v.xyz、v.wzyx（syntax.md 第 6.2 节，用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：分量按 x y z w 编号；一个字母是那个分量
+// （是位置，能赋值），几个字母是 shufflevector 出来的新向量（只读）。名字里有别的字母的不是分量：返回空，照旧报没有这个字段
+hir::Expr *Checker::swizzle(hir::Expr *base, VectorType *vt, StringRef name, Span name_span, Span span) {
+    if (name.empty() || name.size() > 4 || name.find_first_not_of("xyzw") != StringRef::npos) return nullptr;
+    std::vector<hir::Expr *> idx;
+    for (char c : name) {
+        unsigned i = c == 'w' ? 3 : (unsigned)(c - 'x');
+        if (i >= vt->len) {
+            D.error("S012", name_span, "'" + std::string(1, c) + "' is lane " + std::to_string(i) + ", but " + type_name(vt) + " has " + std::to_string(vt->len) + " lanes");
+            return error_expr(span);
+        }
+        idx.push_back(P.make<hir::IntConst>(T.int_t(32, false), name_span, APInt(32, i)));
+    }
+    if (idx.size() == 1) {
+        u64 i = cast<hir::IntConst>(idx[0])->value.getZExtValue();
+        return P.make<hir::IndexRef>(vt->elem, span, base, P.make<hir::IntConst>(T.usize(), name_span, APInt(64, i)), false);
+    }
+    size_t n = idx.size();
+    std::vector<hir::Expr *> xs{base, P.make<hir::ArrayInit>(T.array(T.int_t(32, false), n), name_span, std::move(idx))};
+    return P.make<hir::Intrinsic>(T.vector(vt->elem, (u32)n), span, hir::Intr::shuffle, std::move(xs));
+}
+
 hir::Expr *Checker::vector_index(hir::Expr *base, const Index *n) {
     auto *vt = cast<VectorType>(base->type);
     size_t want = vt->is_matrix() ? 2 : 1;
@@ -181,6 +203,12 @@ hir::Expr *Checker::vector_index(hir::Expr *base, const Index *n) {
     if (!vt->is_matrix()) {
         hir::Expr *i = part(n->index, vt->len, "index");
         if (i->type->kind == TK::error) return error_expr(n->span);
+        // 常量下标、四个分量以内：写成 v.x（S114，syntax.md 第 24 节的写法总表）
+        if (auto v = const_int(i); v && v->ult(4) && vt->len <= 4) {
+            std::string lane(1, "xyzw"[v->getZExtValue()]);
+            if (Diag *d = style(n->span, "lane " + llvm::toString(*v, 10, false) + " of a vector is written 'v." + lane + "'"))
+                d->fixes.push_back({"write '." + lane + "'", {{Span{n->span.file, n->base->span.end, n->span.end}, "." + lane}}});
+        }
         return P.make<hir::IndexRef>(vt->elem, n->span, base, i, false);
     }
     hir::Expr *r = part(n->index, vt->rows, "row"), *c = part(n->more[0], vt->cols(), "column");

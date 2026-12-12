@@ -23,7 +23,7 @@ pub const Tok = enum(u8) {
     l_paren, r_paren, l_bracket, r_bracket, l_brace, r_brace, comma, semicolon, colon, fat_arrow,
     dot, dot2, dot2_eq, dot3, dot_star, dot_question, dot_bang, question_dot, dot_brace,
     plus, minus, star, slash, percent, plus_percent, minus_percent, star_percent, plus_pipe, minus_pipe, star_pipe,
-    shl, shr, shl_pipe, amp, pipe, caret, tilde, bang, eq_eq, bang_eq, lt, gt, lt_eq, gt_eq,
+    shl, shr, shl_pipe, amp, pipe, caret, tilde, bang, eq_eq, bang_eq, lt, gt, lt_eq, gt_eq, plus_plus,
     eq, plus_eq, minus_eq, star_eq, slash_eq, percent_eq, plus_percent_eq, minus_percent_eq, star_percent_eq,
     plus_pipe_eq, minus_pipe_eq, star_pipe_eq, shl_eq, shr_eq, shl_pipe_eq, amp_eq, pipe_eq, caret_eq, question, pipe2,
     kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
@@ -69,13 +69,13 @@ pub const Diags = struct {
     // 记一条；message 是从 self.a 新分配的，交给它（记不下时也放掉）
     pub fn add(self: *Diags, code: []const u8, begin: u32, end: u32, message: []u8) mem.Error!void {
         errdefer mem.free(self.a, message);
-        try self.list.push(self.a, .{ .code = code, .begin = begin, .end = end, .message = message });
+        try self.list.push(self.a, .{ .code, .begin, .end, .message });
     }
 };
 
 // 切 text；诊断记到 diags；记号归调用方 mem.free
 pub fn lex(a: mem.Allocator, text: []const u8, diags: *Diags) mem.Error![]Token {
-    var l = Lexer{ .a = a, .s = text, .diags = diags };
+    var l = Lexer{ .a, .s = text, .diags };
     defer l.modes.deinit(a);
     errdefer l.out.deinit(a);
     try l.run();
@@ -152,6 +152,7 @@ pub fn tok_text(k: Tok) []const u8 {
         .dot_star => ".*",
         .dot_question => ".?",
         .dot_bang => ".!",
+        .plus_plus => "++",
         .question_dot => "?.",
         .dot_brace => ".{",
         .plus => "+",
@@ -318,7 +319,7 @@ const Lexer = struct {
     }
 
     fn emit(self: *Lexer, kind: Tok, begin: u32, end: u32) mem.Error!void {
-        try self.out.push(self.a, .{ .kind = kind, .newline_before = self.newline_before, .begin = begin, .end = end });
+        try self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end });
         self.newline_before = false;
     }
 
@@ -632,7 +633,7 @@ const Lexer = struct {
             '!' => if (c1 == '=') Op.of(2, .bang_eq) else Op.of(1, .bang),
             '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq) else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe) else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq) else if (c1 == '<') Op.of(2, .shl) else if (c1 == '=') Op.of(2, .lt_eq) else Op.of(1, .lt),
             '>' => if (c1 == '>' and c2 == '=') Op.of(3, .shr_eq) else if (c1 == '>') Op.of(2, .shr) else if (c1 == '=') Op.of(2, .gt_eq) else Op.of(1, .gt),
-            '+' => arith(c1, c2, .plus, .plus_percent, .plus_pipe, .plus_eq, .plus_percent_eq, .plus_pipe_eq),
+            '+' => if (c1 == '+') Op.of(2, .plus_plus) else arith(c1, c2, .plus, .plus_percent, .plus_pipe, .plus_eq, .plus_percent_eq, .plus_pipe_eq),
             '-' => arith(c1, c2, .minus, .minus_percent, .minus_pipe, .minus_eq, .minus_percent_eq, .minus_pipe_eq),
             '*' => arith(c1, c2, .star, .star_percent, .star_pipe, .star_eq, .star_percent_eq, .star_pipe_eq),
             '/' => if (c1 == '=') Op.of(2, .slash_eq) else Op.of(1, .slash),
@@ -789,13 +790,13 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
 
 // 转储：一行一个记号“种类 起 止”（前面有换行的加“ nl”），然后一行一条诊断“! 编号 起 止 说明”（同 C 接口的 bs_lex，对照用）
 pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
-    var diags = Diags{ .a = a };
+    var diags = Diags{ .a };
     defer diags.deinit();
     const toks = try lex(a, text, &diags);
     defer mem.free(a, toks);
     var out: List(u8) = .{};
     errdefer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a = a };
+    var w = io.ListWriter{ .list = &out, .a };
     for (toks) |t| {
         w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
     }

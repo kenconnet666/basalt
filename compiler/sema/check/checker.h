@@ -78,6 +78,7 @@ struct LoopEntry {
     hir::WhileStmt *iter = nullptr;
     bool used_break = false, used_cont = false;
     hir::WhileStmt *cont = nullptr; // for (查询) |x|：break 跳出整个（loop），continue 到最里层的这一个循环
+    hir::Local *dispatch = nullptr; // 带标签的 switch：continue :sw v 把 v 写进它、再转一圈分派（is_block，不带标签的 break / continue 不认它）
 };
 
 class Checker;
@@ -627,6 +628,8 @@ private:
     hir::Expr *global_ref(hir::Global *g, Span at);
     hir::Expr *src_value(Span s);
     hir::Expr *unwrap_error(const UnwrapError *n);
+    hir::Expr *concat(const Binary *n);
+    hir::Expr *swizzle(hir::Expr *base, VectorType *vt, StringRef name, Span name_span, Span span);
     hir::Expr *call_default(hir::Function *fn, size_t index, Type *type, Span call);
 
     // ------------------------------------------------------------ 运算符：算术、比较、移位、as、in，和运算符重载（syntax.md 第 6 节）（check/operators.cpp）

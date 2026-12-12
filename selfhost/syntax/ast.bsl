@@ -70,6 +70,7 @@ pub const LambdaParam = struct {
 pub const Prong = struct {
     items: []*Node = &.{},
     is_else: bool = false,
+    is_inline: bool = false, // inline else / inline .a, .b：每个变体一份体
     captures: []Capture = &.{},
     guard: ?*Node = null,
     body: ?*Node = null,
@@ -155,7 +156,8 @@ pub const Block = struct { stmts: []*Node, label: []const u8 };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
 pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, is_inline: bool = false, is_await: bool = false, attrs: []Attr = &.{} };
 pub const Range = struct { lo: *Node, hi: ?*Node, inclusive: bool };
-pub const Switch = struct { operand: *Node, prongs: []Prong };
+pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
+pub const Continue = struct { label: []const u8, value: ?*Node = null }; // continue :sw 值（带标签的 switch）
 pub const Pair = struct { lo: *Node, hi: *Node };
 pub const Break = struct { label: []const u8, value: ?*Node };
 pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false };
@@ -285,7 +287,7 @@ pub const Data = union(enum) {
     switch_range: Pair,
     return_expr: ?*Node,
     break_expr: Break,
-    continue_expr: []const u8, // 标签
+    continue_expr: Continue,
     yield_expr: *Node,
     await_expr: *Node,
     ptr_type: PtrType,
@@ -325,7 +327,8 @@ pub const Module = struct {
 pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!void {
     switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
-        .enum_lit, .error_lit, .continue_expr, .infer_type, .error_set_type, .import_decl, .unsupported, .error_node => {},
+        .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .error_node => {},
+        .continue_expr => |x| try add(a, out, x.value),
         .istring => |parts| for (parts) |p| try add(a, out, p.expr),
         .anon_init => |its| for (its) |it| try add(a, out, it.value),
         .typed_init => |x| {
@@ -562,7 +565,7 @@ const Dumper = struct {
 
     // 一行的开头：缩进和角色（内容由调用方接着写，最后 end）
     fn begin(self: *Dumper, d: u32, role: []const u8) mem.Error!void {
-        for (0..d * 2) |_| try self.out.push(self.a, ' ');
+        for (0 .. d * 2) |_| try self.out.push(self.a, ' ');
         try self.put(role);
     }
 
@@ -886,11 +889,16 @@ const Dumper = struct {
                 try self.opt(c, "hi", x.hi);
             },
             .switch_expr => |x| {
+                if (x.label.len > 0) {
+                    try self.put(" ");
+                    try self.q(x.label);
+                }
                 try self.end();
                 try self.node(c, "operand", x.operand);
                 for (x.prongs) |p| {
                     try self.begin(c, "prong ");
                     try self.span(p.span);
+                    try self.flag(p.is_inline, "inline");
                     try self.flag(p.is_else, "else");
                     try self.end();
                     try self.nodes(c + 1, "item", p.items);
@@ -914,10 +922,11 @@ const Dumper = struct {
                 try self.end();
                 try self.opt(c, "value", x.value);
             },
-            .continue_expr => |label| {
+            .continue_expr => |x| {
                 try self.put(" ");
-                try self.q(label);
+                try self.q(x.label);
                 try self.end();
+                try self.opt(c, "value", x.value);
             },
             .ptr_type => |x| {
                 // 旗标之间一个空格，第一个前面也是一个（同 C++ 的 flags(…).substr(1) 再接在空格后面）
@@ -1075,7 +1084,7 @@ const Dumper = struct {
 
 // 整个文件：一行一个声明（角色 decl）和它的子树，最后一行上下文关键字的位置；out 从 a 分配
 pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) mem.Error!void {
-    var d = Dumper{ .a = a, .out = out };
+    var d = Dumper{ .a, .out };
     for (m.decls) |n| try d.node(0, "decl", n);
     try d.put("keywords");
     for (m.keywords) |s| {
@@ -1087,11 +1096,11 @@ pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) mem.Error!void {
 
 // 一个字符串当带引号的写（诊断的改法也用）
 pub fn quote(a: mem.Allocator, out: *List(u8), s: []const u8) mem.Error!void {
-    var d = Dumper{ .a = a, .out = out };
+    var d = Dumper{ .a, .out };
     try d.q(s);
 }
 
 pub fn put_span(a: mem.Allocator, out: *List(u8), s: Span) mem.Error!void {
-    var d = Dumper{ .a = a, .out = out };
+    var d = Dumper{ .a, .out };
     try d.span(s);
 }

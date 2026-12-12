@@ -522,9 +522,34 @@ static OptionalType *ptr_optional(Type *t) {
     return o && isa<PointerType>(o->elem) ? o : nullptr;
 }
 
+// a ++ b：编译期拼字符串、数组（syntax.md 第 8 节，用户 2026-12-11 同意，同 Zig）：两边都要编译期就知道，结果是常量；
+// 运行时拼要分配，写 fmt.alloc_print / List（看得出在哪里分配）
+hir::Expr *Checker::concat(const Binary *n) {
+    hir::Expr *a = ct_known(check(n->lhs, nullptr));
+    hir::Expr *b = ct_known(check(n->rhs, nullptr));
+    if (a->type->kind == TK::error || b->type->kind == TK::error) return error_expr(n->span);
+    if (auto *x = dyn_cast<hir::StrConst>(a), *y = dyn_cast<hir::StrConst>(b); x && y)
+        return P.make<hir::StrConst>(x->type, n->span, x->value + y->value);
+    auto *ax = dyn_cast<hir::ArrayInit>(a), *bx = dyn_cast<hir::ArrayInit>(b);
+    if (ax && bx && is_constant(ax) && is_constant(bx)) {
+        Type *ea = cast<ArrayType>(ax->type)->elem, *eb = cast<ArrayType>(bx->type)->elem;
+        if (ea != eb) {
+            D.error("S002", n->op_span, "'++' joins arrays of the same element type: " + type_name(ax->type) + " and " + type_name(bx->type));
+            return error_expr(n->span);
+        }
+        std::vector<hir::Expr *> elems = ax->elems;
+        elems.insert(elems.end(), bx->elems.begin(), bx->elems.end());
+        return P.make<hir::ArrayInit>(T.array(ea, elems.size()), n->span, std::move(elems));
+    }
+    D.error("S002", n->op_span, "'++' joins strings and arrays known when compiling, found " + type_name(a->type) + " and " + type_name(b->type) +
+                                    " (at run time it allocates: use fmt.alloc_print or a List)");
+    return error_expr(n->span);
+}
+
 hir::Expr *Checker::binary(const Binary *n, Type *expected) {
     Tok k = n->op;
     if (k == Tok::kw_orelse) return orelse(n);
+    if (k == Tok::plus_plus) return concat(n);
     if (k == Tok::kw_and || k == Tok::kw_or) {
         hir::Expr *a = expr(n->lhs, T.bool_t());
         // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的，

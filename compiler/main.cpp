@@ -133,11 +133,24 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    // 工作区（std.md 第 6 节）：fmt / fix 不写路径、或者路径是带 basalt.workspace.jsonc 的文件夹时，换成它的每个成员（同 check）
+    auto expand_workspace = [](std::vector<std::string> &paths) {
+        if (paths.size() > 1) return true;
+        std::string dir = paths.empty() ? std::string(".") : paths[0];
+        if (!llvm::sys::fs::is_directory(dir)) return true;
+        std::optional<std::vector<std::string>> members = workspace_members(dir, llvm::errs());
+        if (!members) return true;
+        if (members->empty()) return false;
+        paths.clear();
+        for (const std::string &m : *members) paths.push_back(path_join(dir, m));
+        return true;
+    };
     if (cmd == "fmt") { // basalt fmt [--check] [路径…]：不要工具链
         bool check = std::find(args.begin(), args.end(), "--check") != args.end();
         std::vector<std::string> paths;
         for (const std::string &a : args)
             if (a != "--check") paths.push_back(a);
+        if (!expand_workspace(paths)) return 1;
         return format_paths(paths, check, llvm::errs());
     }
     if (cmd == "doc") { // basalt doc [路径] [--out=目录]：入口所在的包的文档（Markdown），默认写到 basalt-out/doc；标准库的是 basalt doc std/core
@@ -154,6 +167,7 @@ int main(int argc, char **argv) {
         std::vector<std::string> paths;
         for (const std::string &a : args)
             if (a != "--check") paths.push_back(a);
+        if (!expand_workspace(paths)) return 1;
         return fix_paths(tc.ok() ? &tc : nullptr, paths, check, llvm::errs());
     }
     if (cmd == "add") { // basalt add <url> [名字] [--dir=子目录]：不要工具链

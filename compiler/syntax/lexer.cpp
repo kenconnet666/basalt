@@ -456,6 +456,7 @@ private:
             if (c1 == '%') OP(2, plus_percent);
             if (c1 == '|') OP(2, plus_pipe);
             if (c1 == '=') OP(2, plus_eq);
+            if (c1 == '+') OP(2, plus_plus);
             OP(1, plus);
         case '-':
             if (c1 == '%' && c2 == '=') OP(3, minus_percent_eq);

@@ -11,7 +11,7 @@ LoopEntry *Checker::find_loop(StringRef label, Span span, bool is_break) {
     for (auto it = loops_.rbegin(); it != loops_.rend(); ++it) {
         if (label.empty() && it->is_block) continue; // 不带标签的 break / continue 只认循环
         if (!label.empty() && it->label != label) continue;
-        if (!is_break && it->is_block) {
+        if (!is_break && it->is_block && !it->dispatch) {
             D.error("S013", span, "'continue' needs a loop; '" + label + "' is a block");
             return nullptr;
         }
@@ -394,6 +394,21 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
     // |*x| 拿载荷的指针：被 switch 的是能改的位置时是 *T（改的就是它），不然是 *const T（只看不拷，用户 2026-12-11 定；addr_of 按位置定）
     bool guarded_any = false;
     for (const Prong &pr : sw->prongs) guarded_any = guarded_any || pr.guard;
+    // 带标签的 switch（sw: switch (x) { … continue :sw y; … }，syntax.md 第 7 节，用户 2026-12-11 同意，同 Zig 0.14）：
+    // 被 switch 的值放进隐藏的变量，整个包在一个循环里；continue :sw y 把 y 写进去再分派一次，分支走完跳出循环。
+    // 状态机、解释器的分派这样写，每个 continue 一处跳转（LLVM 的跳转穿透把常量的 continue 直接接到那个分支）
+    hir::WhileStmt *dispatch_loop = nullptr;
+    if (!sw->label.empty()) {
+        for (const Prong &pr : sw->prongs)
+            for (const Capture &c : pr.captures)
+                if (c.by_ref) D.error("S002", c.span, "a labeled switch dispatches on its own copy of the value: capture by value ('|x|')");
+        hir::Local *cur = hidden_local("__dispatch", st, sw->operand->span, true);
+        outer->stmts.push_back(P.make<hir::VarStmt>(sw->operand->span, cur, subj));
+        subj = P.make<hir::LocalRef>(sw->operand->span, cur);
+        dispatch_loop = P.make<hir::WhileStmt>(sw->span);
+        loops_.push_back({sw->label, dispatch_loop, true});
+        loops_.back().dispatch = cur;
+    }
     // 只算一次：不是位置的先存进隐藏变量（联合的捕获要从它取载荷）
     if (usable && !is_place(subj)) {
         hir::Local *tmp = hidden_local("__subject", st, sw->operand->span, false);
@@ -436,7 +451,52 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
     auto eq = [&](hir::Expr *v, Span s) { return (hir::Expr *)P.make<hir::Compare>(T.bool_t(), s, hir::CmpOp::eq, key(), v); };
     auto any_of = [&](hir::Expr *a, hir::Expr *b) { return a ? (hir::Expr *)P.make<hir::Logical>(T.bool_t(), b->span, false, a, b) : b; };
     bool has_else = false, typed = !infer;
+    // inline else / inline .a, .b（syntax.md 第 7 节，用户 2026-12-11 同意，同 Zig）：联合的每个变体展开成一个分支，体按那个变体的载荷各查一遍；
+    // 同一个错每份都报的只留一条（同 inline for）
+    std::vector<Prong> prongs;
+    std::deque<std::vector<Node *>> expanded_items; // 展开的分支的 .名字（这次查完就不要了）
+    std::vector<int> group;                         // 第几个 inline 的分支展开出来的（不是的为 -1）
     for (const Prong &pr : sw->prongs) {
+        if (!pr.is_inline) {
+            prongs.push_back(pr);
+            group.push_back(-1);
+            continue;
+        }
+        if (!ut) {
+            if (usable) D.error("S002", pr.span, "'inline' prongs are for a tagged union's switch (each variant gets its own copy of the body)");
+            Prong p = pr;
+            p.is_inline = false;
+            prongs.push_back(p);
+            group.push_back(-1);
+            continue;
+        }
+        std::vector<std::pair<StringRef, Span>> names; // 要展开的变体（名字在类型表 / 语法树里，一直在）
+        if (pr.is_else) {
+            std::set<std::string> named;
+            for (const Prong &o : sw->prongs)
+                if (!o.is_else)
+                    for (Node *item : o.items)
+                        if (auto *lit = dyn_cast<EnumLit>(item)) named.insert(lit->name.str());
+            for (const UnionVariant &v : ut->variants)
+                if (!named.count(v.name)) names.push_back({StringRef(v.name), pr.span});
+        } else {
+            for (Node *item : pr.items)
+                if (auto *lit = dyn_cast<EnumLit>(item)) names.push_back({lit->name, item->span});
+                else D.error("S002", item->span, "a union's prong names a variant: '.name'");
+        }
+        for (auto &[name, at] : names) {
+            Prong p = pr;
+            p.is_inline = p.is_else = false;
+            expanded_items.push_back({P.make<EnumLit>(at, name)});
+            p.items = expanded_items.back();
+            prongs.push_back(p);
+            group.push_back((int)(&pr - sw->prongs.data()));
+        }
+    }
+    size_t group_mark = 0;
+    for (size_t pi = 0; pi < prongs.size(); pi++) {
+        const Prong &pr = prongs[pi];
+        if (group[pi] >= 0 && (pi == 0 || group[pi - 1] != group[pi])) group_mark = D.count();
         bool guarded = pr.guard != nullptr;
         hir::SwitchCase cs;
         hir::Expr *match = nullptr; // 展开时这个分支的匹配条件
@@ -573,6 +633,7 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
             cs.body = body;
             out->cases.push_back(std::move(cs));
         }
+        if (group[pi] >= 0 && (pi + 1 == prongs.size() || group[pi + 1] != group[pi])) D.dedupe(group_mark);
     }
     if (result && !typed) result->type = T.noreturn_t(); // 每个分支都走不到后面
     // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；错误集的每个错误；字符串要有 else
@@ -600,15 +661,23 @@ hir::Stmt *Checker::switch_lower(const Switch *sw, hir::Local *result, bool infe
             D.error("S021", sw->span, "switch on " + type_name(st) + " needs an 'else' prong: not every value is handled");
         }
     }
+    hir::Stmt *dispatch = out;
     if (chain) {
         // 没有 else 时前面的分支盖住了全部的值（检查过）：走到这里是 bug
         if (else_block) chain_body->stmts.push_back(else_block);
         else chain_body->stmts.push_back(P.make<hir::UnreachableStmt>(sw->span));
         once->body = chain_body;
-        outer->stmts.push_back(once);
-    } else {
-        outer->stmts.push_back(out);
+        dispatch = once;
     }
+    if (dispatch_loop) {
+        auto *body = P.make<hir::Block>(sw->span);
+        body->stmts.push_back(dispatch);
+        body->stmts.push_back(P.make<hir::BreakStmt>(sw->span, dispatch_loop)); // 分支走完：出去
+        dispatch_loop->body = body;
+        dispatch = dispatch_loop;
+        loops_.pop_back();
+    }
+    outer->stmts.push_back(dispatch);
     scopes_.pop_back();
     return outer;
 }

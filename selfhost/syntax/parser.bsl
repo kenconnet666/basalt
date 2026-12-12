@@ -24,10 +24,6 @@ import .ast.{
 import .lexer;
 import .ast;
 
-fn oom() noreturn {
-    #panic("out of memory");
-}
-
 // 表达式的位置：类型的位置后面的 { 不是 T{ … }（fn f() Vec2 { 的函数体）；后面的 { 不是尾随块
 const no_init: u32 = 1;
 const no_trailing: u32 = 2;
@@ -41,19 +37,19 @@ fn hex_digit(d: u8) u32 {
 fn put_utf8(a: mem.Allocator, out: *List(u8), cp: u32) void {
     if (cp > 0x10ffff or (cp >= 0xd800 and cp <= 0xdfff)) return;
     if (cp < 0x80) {
-        out.push(a, #trunc(u8, cp)) catch oom();
+        out.push(a, #trunc(u8, cp)).!;
     } else if (cp < 0x800) {
-        out.push(a, #trunc(u8, 0xc0 | (cp >> 6))) catch oom();
-        out.push(a, #trunc(u8, 0x80 | (cp & 0x3f))) catch oom();
+        out.push(a, #trunc(u8, 0xc0 | (cp >> 6))).!;
+        out.push(a, #trunc(u8, 0x80 | (cp & 0x3f))).!;
     } else if (cp < 0x10000) {
-        out.push(a, #trunc(u8, 0xe0 | (cp >> 12))) catch oom();
-        out.push(a, #trunc(u8, 0x80 | ((cp >> 6) & 0x3f))) catch oom();
-        out.push(a, #trunc(u8, 0x80 | (cp & 0x3f))) catch oom();
+        out.push(a, #trunc(u8, 0xe0 | (cp >> 12))).!;
+        out.push(a, #trunc(u8, 0x80 | ((cp >> 6) & 0x3f))).!;
+        out.push(a, #trunc(u8, 0x80 | (cp & 0x3f))).!;
     } else {
-        out.push(a, #trunc(u8, 0xf0 | (cp >> 18))) catch oom();
-        out.push(a, #trunc(u8, 0x80 | ((cp >> 12) & 0x3f))) catch oom();
-        out.push(a, #trunc(u8, 0x80 | ((cp >> 6) & 0x3f))) catch oom();
-        out.push(a, #trunc(u8, 0x80 | (cp & 0x3f))) catch oom();
+        out.push(a, #trunc(u8, 0xf0 | (cp >> 18))).!;
+        out.push(a, #trunc(u8, 0x80 | ((cp >> 12) & 0x3f))).!;
+        out.push(a, #trunc(u8, 0x80 | ((cp >> 6) & 0x3f))).!;
+        out.push(a, #trunc(u8, 0x80 | (cp & 0x3f))).!;
     }
 }
 
@@ -64,21 +60,21 @@ fn unescape(a: mem.Allocator, raw: []const u8, istring: bool) []u8 {
     while (i < raw.len) : (i += 1) {
         const c = raw[i];
         if (istring and (c == '{' or c == '}') and i + 1 < raw.len and raw[i + 1] == c) {
-            out.push(a, c) catch oom();
+            out.push(a, c).!;
             i += 1;
             continue;
         }
         if (c != '\\' or i + 1 >= raw.len) {
-            out.push(a, c) catch oom();
+            out.push(a, c).!;
             continue;
         }
         i += 1;
         const e = raw[i];
         switch (e) {
-            'n' => out.push(a, '\n') catch oom(),
-            'r' => out.push(a, '\r') catch oom(),
-            't' => out.push(a, '\t') catch oom(),
-            '0' => out.push(a, 0) catch oom(),
+            'n' => out.push(a, '\n').!,
+            'r' => out.push(a, '\r').!,
+            't' => out.push(a, '\t').!,
+            '0' => out.push(a, 0).!,
             'x' => {
                 var v: u32 = 0;
                 var k: u32 = 0;
@@ -86,7 +82,7 @@ fn unescape(a: mem.Allocator, raw: []const u8, istring: bool) []u8 {
                     i += 1;
                     v = v *% 16 +% hex_digit(raw[i]);
                 }
-                out.push(a, #trunc(u8, v)) catch oom();
+                out.push(a, #trunc(u8, v)).!;
             },
             'u' => {
                 var cp: u32 = 0;
@@ -98,10 +94,10 @@ fn unescape(a: mem.Allocator, raw: []const u8, istring: bool) []u8 {
                 i += 1; // }
                 put_utf8(a, &out, cp);
             },
-            else => out.push(a, e) catch oom(), // \\ \' \"
+            else => out.push(a, e).!, // \\ \' \"
         }
     }
-    return out.to_owned_slice(a) catch oom();
+    return out.to_owned_slice(a).!;
 }
 
 // 字符字面量的码点：解转义后的第一个码点（坏的 UTF-8 当 U+FFFD，空的是 0）
@@ -143,7 +139,7 @@ fn binary_prec(k: Tok) i32 {
         .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq => 3,
         .amp, .caret, .pipe, .kw_orelse, .kw_catch => 4,
         .shl, .shr, .shl_pipe => 5,
-        .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe => 6,
+        .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus => 6,
         .star, .slash, .percent, .star_percent, .star_pipe => 7,
         else => 0,
     };
@@ -182,26 +178,26 @@ const Parser = struct {
         var decls: List(*Node) = .{};
         while (self.cur() != .eof) {
             const before = self.pos;
-            if (self.top_decl()) |n| decls.push(self.a, n) catch oom();
+            if (self.top_decl()) |n| decls.push(self.a, n).!;
             if (self.pos == before) _ = self.advance(); // 保底前进
         }
         return .{
-            .decls = decls.to_owned_slice(self.a) catch oom(),
-            .keywords = self.keywords.to_owned_slice(self.a) catch oom(),
+            .decls = decls.to_owned_slice(self.a).!,
+            .keywords = self.keywords.to_owned_slice(self.a).!,
         };
     }
 
     // ------------------------------------------------------------ 分配
 
     fn make(self: *Parser, span: Span, data: Data) *Node {
-        const n = mem.create(self.a, Node) catch oom();
-        n.* = .{ .span = span, .data = data };
+        const n = mem.create(self.a, Node).!;
+        n.* = .{ .span, .data };
         return n;
     }
 
     // 上下文关键字（写法是名字，在这个位置上当关键字）：记下位置再跳过
     fn keyword(self: *Parser) void {
-        self.keywords.push(self.a, self.cur_span()) catch oom();
+        self.keywords.push(self.a, self.cur_span()).!;
         _ = self.advance();
     }
 
@@ -264,7 +260,7 @@ const Parser = struct {
     fn expect_what(self: *Parser, k: Tok, what: []const u8) bool {
         if (self.accept(k)) return true;
         const d = if (what.len > 0) self.error_expected(what) else blk: {
-            const q = fmt.alloc_print(self.a, $"'{tok_text(k)}'") catch oom();
+            const q = fmt.alloc_print(self.a, $"'{tok_text(k)}'").!;
             break :blk self.error_expected(q);
         };
         // 缺的是语句末尾的 ';'（下一个记号另起一行、是块的 '}' 或文件完了）：改法是补在上一个记号后面
@@ -282,15 +278,15 @@ const Parser = struct {
     }
 
     fn report(self: *Parser, s: Span, msg: []u8) void {
-        self.diags.add("P001", s.begin, s.end, msg) catch oom();
+        self.diags.add("P001", s.begin, s.end, msg).!;
     }
 
     // 报“expected …, found …”；记下的诊断的下标（这条语句报过了是 null）
     fn error_expected(self: *Parser, what: []const u8) ?usize {
         if (self.silenced) return null;
         const da = self.diags.a;
-        const msg = if (self.cur() == .eof) fmt.alloc_print(da, $"expected {what}, found end of file") catch oom()
-            else fmt.alloc_print(da, $"expected {what}, found '{self.cur_text()}'") catch oom();
+        const msg = if (self.cur() == .eof) fmt.alloc_print(da, $"expected {what}, found end of file").!
+            else fmt.alloc_print(da, $"expected {what}, found '{self.cur_text()}'").!;
         self.report(self.cur_span(), msg);
         self.silenced = true;
         return self.diags.list.items.len - 1;
@@ -298,7 +294,7 @@ const Parser = struct {
 
     fn error_at(self: *Parser, s: Span, msg: []const u8) void {
         if (self.silenced) return;
-        self.report(s, mem.dupe(self.diags.a, u8, msg) catch oom());
+        self.report(s, mem.dupe(self.diags.a, u8, msg).!);
         self.silenced = true;
     }
 
@@ -381,9 +377,9 @@ const Parser = struct {
             var at = Attr{ .name = self.cur_text()[1..], .span = self.cur_span() };
             _ = self.advance();
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
-            out.push(self.a, at) catch oom();
+            out.push(self.a, at).!;
         }
-        return out.to_owned_slice(self.a) catch oom();
+        return out.to_owned_slice(self.a).!;
     }
 
     // test const / test var / test fn：只在测试构建里有的声明
@@ -478,8 +474,8 @@ const Parser = struct {
         const ns = self.pos;
         _ = self.advance();
         const raw = self.text(ns);
-        const t = mem.create(self.a, TestDecl) catch oom();
-        t.* = .{ .name = unescape(self.a, raw[1 .. raw.len - 1], false), .name_span = self.since(ns), .is_bench = is_bench };
+        const t = mem.create(self.a, TestDecl).!;
+        t.* = .{ .name = unescape(self.a, raw[1 .. raw.len - 1], false), .name_span = self.since(ns), .is_bench };
         if (is_fuzz) { // fuzz "名字" |data| { … }
             if (self.cur() != .pipe) {
                 _ = self.error_expected("'|data|' after the fuzz block's name");
@@ -514,8 +510,8 @@ const Parser = struct {
 
     fn import_decl(self: *Parser, start: usize, is_pub: bool, is_auto: bool) *Node {
         _ = self.advance(); // import
-        const d = mem.create(self.a, Import) catch oom();
-        d.* = .{ .path = &.{}, .is_pub = is_pub, .is_auto = is_auto };
+        const d = mem.create(self.a, Import).!;
+        d.* = .{ .path = &.{}, .is_pub, .is_auto };
         const path_start = self.pos;
         var path: List([]const u8) = .{};
         if (self.accept(.dot)) {
@@ -523,7 +519,7 @@ const Parser = struct {
         } else if (self.accept(.dot2)) {
             d.dots = 2; // import ..util;
         }
-        path.push(self.a, self.expect_ident(null)) catch oom();
+        path.push(self.a, self.expect_ident(null)).!;
         while (true) {
             if (self.accept(.dot_star)) { // import .geo.*;
                 d.glob = true;
@@ -534,17 +530,17 @@ const Parser = struct {
                 while (self.cur() != .r_brace and self.cur() != .eof) {
                     var sp: Span = .{};
                     const name = self.expect_ident(&sp);
-                    items.push(self.a, .{ .name = name, .span = sp }) catch oom();
+                    items.push(self.a, .{ .name, .span = sp }).!;
                     if (!self.accept(.comma)) break;
                 }
                 _ = self.expect(.r_brace);
-                d.items = items.to_owned_slice(self.a) catch oom();
+                d.items = items.to_owned_slice(self.a).!;
                 break;
             }
             if (!self.accept(.dot)) break;
-            path.push(self.a, self.expect_ident(null)) catch oom();
+            path.push(self.a, self.expect_ident(null)).!;
         }
-        d.path = path.to_owned_slice(self.a) catch oom();
+        d.path = path.to_owned_slice(self.a).!;
         d.path_span = self.since(path_start);
         if (self.accept(.kw_as)) { // import std.core.fmt as f;
             d.alias = self.expect_ident(&d.alias_span);
@@ -559,11 +555,11 @@ const Parser = struct {
         const is_const = self.cur() == .kw_const;
         if (!self.accept(.kw_const) and !self.expect_what(.kw_var, "'const' or 'var'")) return null;
         if (self.cur() == .dot_brace) { // const .{ .x, .y } = p;：解构
-            const pat = mem.create(self.a, Capture) catch oom();
+            const pat = mem.create(self.a, Capture).!;
             pat.* = .{};
             self.capture_item(pat);
-            const d = mem.create(self.a, VarDecl) catch oom();
-            d.* = .{ .name = "", .name_span = pat.span, .pattern = pat, .is_const = is_const, .is_pub = is_pub, .attrs = at };
+            const d = mem.create(self.a, VarDecl).!;
+            d.* = .{ .name = "", .name_span = pat.span, .pattern = pat, .is_const, .is_pub, .attrs = at };
             if (self.accept(.colon)) d.ty = self.type_expr(); // 检查报：类型从值来
             if (self.expect(.eq)) d.value = self.expr(0);
             _ = self.expect(.semicolon);
@@ -571,8 +567,8 @@ const Parser = struct {
         }
         var name_span: Span = .{};
         const name = self.expect_ident(&name_span);
-        const d = mem.create(self.a, VarDecl) catch oom();
-        d.* = .{ .name = name, .name_span = name_span };
+        const d = mem.create(self.a, VarDecl).!;
+        d.* = .{ .name, .name_span };
         if (top and self.cur() == .l_paren) { // 类型构造器 const List(T: type) = struct { … }
             d.params = self.params(null);
             d.is_ctor = true;
@@ -608,11 +604,11 @@ const Parser = struct {
             _ = self.expect(.colon);
             p.ty = self.type_expr();
             if (self.accept(.eq)) p.value = self.expr(0);
-            out.push(self.a, p) catch oom();
+            out.push(self.a, p).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
-        return out.to_owned_slice(self.a) catch oom();
+        return out.to_owned_slice(self.a).!;
     }
 
     fn fn_decl(self: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
@@ -650,13 +646,13 @@ const Parser = struct {
             } else if (op == "(" and self.accept(.r_paren)) {
                 op = "()";
             }
-            name = fmt.alloc_print(self.a, $"operator{op}") catch oom();
+            name = fmt.alloc_print(self.a, $"operator{op}").!;
             name_span = self.since(s);
         } else {
             name = self.expect_ident(&name_span);
         }
-        const f = mem.create(self.a, FnDecl) catch oom();
-        f.* = .{ .name = name, .name_span = name_span, .is_pub = is_pub, .is_export = is_export, .is_extern = is_extern, .is_inline = is_inline, .is_async = is_async, .attrs = at };
+        const f = mem.create(self.a, FnDecl).!;
+        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_inline, .is_async, .attrs = at };
         var variadic = false;
         f.params = self.params(&variadic);
         if (variadic and is_extern) {
@@ -680,10 +676,10 @@ const Parser = struct {
                 _ = self.expect(.colon);
                 w.iface = self.type_expr();
                 w.span = self.since(s);
-                items.push(self.a, w) catch oom();
+                items.push(self.a, w).!;
                 if (!self.accept(.comma)) break;
             }
-            f.where = items.to_owned_slice(self.a) catch oom();
+            f.where = items.to_owned_slice(self.a).!;
         }
         if (self.accept(.fat_arrow)) {
             f.is_arrow = true;
@@ -705,12 +701,12 @@ const Parser = struct {
         var stmts: List(*Node) = .{};
         while (self.cur() != .r_brace and self.cur() != .eof) {
             const before = self.pos;
-            if (self.stmt()) |s| stmts.push(self.a, s) catch oom();
+            if (self.stmt()) |s| stmts.push(self.a, s).!;
             if (self.silenced) self.recover_stmt();
             if (self.pos == before) _ = self.advance();
         }
         _ = self.expect(.r_brace);
-        return self.make(self.since(start), .{ .block = .{ .stmts = stmts.to_owned_slice(self.a) catch oom(), .label = label } });
+        return self.make(self.since(start), .{ .block = .{ .stmts = stmts.to_owned_slice(self.a).!, .label } });
     }
 
     fn assign_expr(self: *Parser) *Node {
@@ -720,7 +716,7 @@ const Parser = struct {
             const op = self.cur();
             _ = self.advance();
             const rhs = self.expr(0);
-            return self.make(self.since(start), .{ .assign = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+            return self.make(self.since(start), .{ .assign = .{ .op, .lhs, .rhs } });
         }
         return lhs;
     }
@@ -738,14 +734,14 @@ const Parser = struct {
                 _ = self.advance();
                 const body = self.branch();
                 if (!ends_with_block(body)) _ = self.expect(.semicolon);
-                return self.make(self.since(start), .{ .defer_stmt = .{ .body = body } });
+                return self.make(self.since(start), .{ .defer_stmt = .{ .body } });
             },
             .kw_errdefer => {
                 _ = self.advance();
                 const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
                 const body = self.branch();
                 if (!ends_with_block(body)) _ = self.expect(.semicolon);
-                return self.make(self.since(start), .{ .defer_stmt = .{ .body = body, .on_error = true, .capture = cap } });
+                return self.make(self.since(start), .{ .defer_stmt = .{ .body, .on_error = true, .capture = cap } });
             },
             .semicolon => {
                 _ = self.advance();
@@ -803,7 +799,7 @@ const Parser = struct {
         if (self.cur() == .bang and !self.newline_before()) { // E!T 当值（类型实参 co.Task(E!T)）
             _ = self.advance();
             const payload = self.type_expr();
-            lhs = self.make(self.since(start), .{ .error_union_type = .{ .set = lhs, .payload = payload } });
+            lhs = self.make(self.since(start), .{ .error_union_type = .{ .set = lhs, .payload } });
         }
         while (true) {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
@@ -821,9 +817,9 @@ const Parser = struct {
                     const nk = self.cur();
                     const open = nk == .semicolon or nk == .r_paren or nk == .comma or nk == .r_bracket or nk == .r_brace;
                     const hi: ?*Node = if (open) null else self.binary(4, flags); // lo..：检查报要两头
-                    set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi = hi, .inclusive = inclusive } });
+                    set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi, .inclusive } });
                 }
-                lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set = set, .op_span = op_span } });
+                lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set, .op_span } });
                 if (binary_prec(self.cur()) == 3) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
                 continue;
             }
@@ -834,13 +830,13 @@ const Parser = struct {
                 _ = self.advance();
                 const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
                 const rhs = self.binary(prec + 1, flags);
-                lhs = self.make(self.since(start), .{ .catch_expr = .{ .lhs = lhs, .rhs = rhs, .capture = cap, .op_span = op_span } });
+                lhs = self.make(self.since(start), .{ .catch_expr = .{ .lhs, .rhs, .capture = cap, .op_span } });
                 continue;
             }
             const op_span = self.cur_span();
             _ = self.advance();
             const rhs = self.binary(prec + 1, flags);
-            lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span = op_span, .lhs = lhs, .rhs = rhs } });
+            lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
             if (prec == 3 and binary_prec(self.cur()) == 3) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
         }
     }
@@ -863,7 +859,7 @@ const Parser = struct {
                 const op = self.cur();
                 _ = self.advance();
                 const e = self.prefix(flags);
-                return self.make(self.since(start), .{ .unary = .{ .op = op, .operand = e } });
+                return self.make(self.since(start), .{ .unary = .{ .op, .operand = e } });
             },
             .kw_try => {
                 _ = self.advance();
@@ -902,7 +898,7 @@ const Parser = struct {
                 if (self.cur() == .bang and !self.newline_before()) { // E!T
                     _ = self.advance();
                     const payload = self.type_expr();
-                    return self.make(self.since(start), .{ .error_union_type = .{ .set = t, .payload = payload } });
+                    return self.make(self.since(start), .{ .error_union_type = .{ .set = t, .payload } });
                 }
                 return t;
             },
@@ -916,13 +912,13 @@ const Parser = struct {
         var ps: List(*Node) = .{};
         _ = self.expect(.l_paren);
         while (self.cur() != .r_paren and self.cur() != .eof) {
-            ps.push(self.a, self.type_expr()) catch oom();
+            ps.push(self.a, self.type_expr()).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
-        const ptypes = ps.to_owned_slice(self.a) catch oom();
+        const ptypes = ps.to_owned_slice(self.a).!;
         const ret = self.type_expr();
-        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret = ret, .closure = closure } });
+        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
     }
 
     // |a, b: i32, .{ .x, .y }| 表达式 / |x| { 语句 } / || …
@@ -932,19 +928,19 @@ const Parser = struct {
         if (!self.accept(.pipe2)) {
             _ = self.expect(.pipe);
             while (self.cur() != .pipe and self.cur() != .eof) {
-                const c = mem.create(self.a, Capture) catch oom();
+                const c = mem.create(self.a, Capture).!;
                 c.* = .{};
                 self.capture_item(c);
                 var p = LambdaParam{ .pattern = c };
                 if (self.accept(.colon)) p.ty = self.type_expr();
-                ps.push(self.a, p) catch oom();
+                ps.push(self.a, p).!;
                 if (!self.accept(.comma)) break;
             }
             _ = self.expect(.pipe);
         }
-        const lparams = ps.to_owned_slice(self.a) catch oom();
+        const lparams = ps.to_owned_slice(self.a).!;
         const body = if (self.cur() == .l_brace) self.block("") else self.expr(0);
-        return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body = body } });
+        return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body } });
     }
 
     fn type_prefix(self: *Parser) *Node {
@@ -954,7 +950,7 @@ const Parser = struct {
                 _ = self.advance();
                 const is_const = self.accept(.kw_const);
                 const elem = self.type_expr();
-                return self.make(self.since(start), .{ .ptr_type = .{ .elem = elem, .is_const = is_const, .many = false } });
+                return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = false } });
             },
             .question => {
                 _ = self.advance();
@@ -964,7 +960,7 @@ const Parser = struct {
             .bang => { // !T：任何错误
                 _ = self.advance();
                 const payload = self.type_expr();
-                return self.make(self.since(start), .{ .error_union_type = .{ .set = null, .payload = payload } });
+                return self.make(self.since(start), .{ .error_union_type = .{ .set = null, .payload } });
             },
             .kw_fn => return self.fn_type(false), // fn (A) R：只在 *fn 里
             .l_bracket => {
@@ -974,19 +970,19 @@ const Parser = struct {
                     _ = self.expect(.r_bracket);
                     const is_const = self.accept(.kw_const);
                     const elem = self.type_expr();
-                    return self.make(self.since(start), .{ .ptr_type = .{ .elem = elem, .is_const = is_const, .many = true, .zero_end = zero_end } });
+                    return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = true, .zero_end } });
                 }
                 if (self.cur() == .colon or self.cur() == .r_bracket) { // []T、[:0]T
                     const zero_end = self.zero_terminator();
                     _ = self.expect(.r_bracket);
                     const is_const = self.accept(.kw_const);
                     const elem = self.type_expr();
-                    return self.make(self.since(start), .{ .slice_type = .{ .elem = elem, .is_const = is_const, .zero_end = zero_end } });
+                    return self.make(self.since(start), .{ .slice_type = .{ .elem, .is_const, .zero_end } });
                 }
                 const len = self.expr(0);
                 _ = self.expect(.r_bracket);
                 const elem = self.type_expr();
-                return self.make(self.since(start), .{ .array_type = .{ .len = len, .elem = elem } });
+                return self.make(self.since(start), .{ .array_type = .{ .len, .elem } });
             },
             else => return self.primary(no_init),
         }
@@ -998,35 +994,35 @@ const Parser = struct {
         var call_args: List(*Node) = .{};
         var keep: List(NameSpan) = .{};
         var has_keep = false;
-        if (self.cur() != .r_paren) call_args.push(self.a, self.expr(0)) catch oom();
+        if (self.cur() != .r_paren) call_args.push(self.a, self.expr(0)).!;
         if (self.accept(.comma)) {
             if (self.accept(.l_bracket)) {
                 has_keep = true;
                 while (self.cur() != .r_bracket and self.cur() != .eof) {
                     var sp: Span = .{};
                     const k = self.expect_ident(&sp);
-                    keep.push(self.a, .{ .name = k, .span = sp }) catch oom();
+                    keep.push(self.a, .{ .name = k, .span = sp }).!;
                     if (!self.accept(.comma)) break;
                 }
                 _ = self.expect(.r_bracket);
             }
-            call_args.push(self.a, self.expr(0)) catch oom();
+            call_args.push(self.a, self.expr(0)).!;
         }
         _ = self.expect(.r_paren);
-        const arg_list = call_args.to_owned_slice(self.a) catch oom();
-        const keep_list = keep.to_owned_slice(self.a) catch oom();
-        return self.make(self.since(start), .{ .builtin_call = .{ .name = name, .args = arg_list, .keep = keep_list, .has_keep = has_keep } });
+        const arg_list = call_args.to_owned_slice(self.a).!;
+        const keep_list = keep.to_owned_slice(self.a).!;
+        return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = arg_list, .keep = keep_list, .has_keep } });
     }
 
     fn args(self: *Parser) []*Node {
         var out: List(*Node) = .{};
         _ = self.expect(.l_paren);
         while (self.cur() != .r_paren and self.cur() != .eof) {
-            out.push(self.a, self.expr(0)) catch oom();
+            out.push(self.a, self.expr(0)).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
-        return out.to_owned_slice(self.a) catch oom();
+        return out.to_owned_slice(self.a).!;
     }
 
     // { .a = 1, .b = 2 } 或者 { 1, 2, 3 }；{ 已经吃掉
@@ -1043,20 +1039,22 @@ const Parser = struct {
                 _ = self.advance();
                 it.spread = true;
                 it.value = self.expr(0);
-                out.push(self.a, it) catch oom();
+                out.push(self.a, it).!;
                 if (!self.accept(.comma)) break;
                 continue;
             }
             it.value = self.expr(0);
-            out.push(self.a, it) catch oom();
+            out.push(self.a, it).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_brace);
-        return out.to_owned_slice(self.a) catch oom();
+        return out.to_owned_slice(self.a).!;
     }
 
+    // { .名字 = …、{ .名字,、{ .名字 }（同名字段的简写）或者 {}：结构体字面量（块不会这样开头）
     fn init_brace_ahead(self: *const Parser) bool {
-        return self.cur() == .l_brace and ((self.peek(1) == .dot and self.peek(2) == .identifier and self.peek(3) == .eq) or self.peek(1) == .r_brace);
+        const named = self.peek(1) == .dot and self.peek(2) == .identifier and (self.peek(3) == .eq or self.peek(3) == .comma or self.peek(3) == .r_brace);
+        return self.cur() == .l_brace and (named or self.peek(1) == .r_brace);
     }
 
     // 调用后面的 |参数| { … } 是尾随块：配对的 | 后面紧跟着 {；否则 | 是按位或
@@ -1098,7 +1096,7 @@ const Parser = struct {
                     } else {
                         name = self.expect_ident(&ns);
                     }
-                    e = self.make(from.to(ns), .{ .field = .{ .base = e, .name = name, .name_span = ns } });
+                    e = self.make(from.to(ns), .{ .field = .{ .base = e, .name, .name_span = ns } });
                 },
                 .dot_star => {
                     _ = self.advance();
@@ -1116,7 +1114,7 @@ const Parser = struct {
                     _ = self.advance();
                     var ns = self.cur_span();
                     const name = self.expect_ident(&ns);
-                    e = self.make(from.to(ns), .{ .field = .{ .base = e, .name = name, .name_span = ns, .opt = true } });
+                    e = self.make(from.to(ns), .{ .field = .{ .base = e, .name, .name_span = ns, .opt = true } });
                 },
                 .l_bracket => {
                     if (self.newline_before()) return e; // 下一行开头的 [ 不是下标
@@ -1127,12 +1125,12 @@ const Parser = struct {
                         _ = self.advance();
                         const hi: ?*Node = if (self.cur() != .r_bracket) self.expr(0) else null;
                         _ = self.expect(.r_bracket);
-                        e = self.make(from.to(self.span_of(self.pos - 1)), .{ .slice = .{ .base = e, .lo = idx, .hi = hi } });
+                        e = self.make(from.to(self.span_of(self.pos - 1)), .{ .slice = .{ .base = e, .lo = idx, .hi } });
                     } else {
                         var more: List(*Node) = .{}; // g[x, y]：多个下标（只给 operator[]）
-                        while (self.accept(.comma) and self.cur() != .r_bracket) more.push(self.a, self.expr(0)) catch oom();
+                        while (self.accept(.comma) and self.cur() != .r_bracket) more.push(self.a, self.expr(0)).!;
                         _ = self.expect(.r_bracket);
-                        const m = more.to_owned_slice(self.a) catch oom();
+                        const m = more.to_owned_slice(self.a).!;
                         e = self.make(from.to(self.span_of(self.pos - 1)), .{ .index = .{ .base = e, .index = idx, .more = m } });
                     }
                 },
@@ -1148,12 +1146,12 @@ const Parser = struct {
                         const s = self.pos;
                         if (self.cur() == .l_brace) {
                             const body = self.block("");
-                            trailing = self.make(self.since(s), .{ .lambda = .{ .body = body } });
+                            trailing = self.make(self.since(s), .{ .lambda = .{ .body } });
                         } else {
                             trailing = self.lambda();
                         }
                     }
-                    e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list, .trailing = trailing } });
+                    e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list, .trailing } });
                 },
                 .l_brace => {
                     // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
@@ -1198,7 +1196,7 @@ const Parser = struct {
             if (self.cur() == .pipe) else_cap = self.capture();
             otherwise = if (self.cur() == .kw_if) self.if_expr() else self.branch();
         }
-        return self.make(self.since(start), .{ .if_expr = .{ .cond = cond, .then = then, .otherwise = otherwise, .capture = cap, .else_capture = else_cap } });
+        return self.make(self.since(start), .{ .if_expr = .{ .cond, .then, .otherwise, .capture = cap, .else_capture = else_cap } });
     }
 
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
@@ -1217,15 +1215,15 @@ const Parser = struct {
         if (self.cur() == .kw_else) {
             return self.unsupported(start, "'while … else' isn't part of basalt: break out of a labeled block with the value ('blk: { while (…) { … break :blk x; } break :blk y; }')");
         }
-        const w = mem.create(self.a, While) catch oom();
-        w.* = .{ .cond = cond, .cont = cont, .body = body, .label = label, .capture = cap };
+        const w = mem.create(self.a, While).!;
+        w.* = .{ .cond, .cont, .body, .label, .capture = cap };
         return self.make(self.since(start), .{ .while_loop = w });
     }
 
     // |x|（if、while、catch、errdefer 的捕获）
     fn capture(self: *Parser) *Capture {
         _ = self.expect(.pipe);
-        const c = mem.create(self.a, Capture) catch oom();
+        const c = mem.create(self.a, Capture).!;
         c.* = .{};
         self.capture_item(c);
         _ = self.expect(.pipe);
@@ -1248,24 +1246,24 @@ const Parser = struct {
             if (self.accept(.dot)) {
                 f.name = self.expect_ident(&f.span);
                 if (self.accept(.eq)) {
-                    const sub = mem.create(self.a, Capture) catch oom();
+                    const sub = mem.create(self.a, Capture).!;
                     sub.* = .{};
                     self.capture_item(sub);
                     f.sub = sub;
                 }
             } else {
                 c.positional = true;
-                const sub = mem.create(self.a, Capture) catch oom();
+                const sub = mem.create(self.a, Capture).!;
                 sub.* = .{};
                 self.capture_item(sub);
                 f.sub = sub;
                 f.span = sub.span;
             }
-            fields.push(self.a, f) catch oom();
+            fields.push(self.a, f).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_brace);
-        c.fields = fields.to_owned_slice(self.a) catch oom();
+        c.fields = fields.to_owned_slice(self.a).!;
         c.span = self.since(ds);
     }
 
@@ -1277,7 +1275,7 @@ const Parser = struct {
             const inclusive = self.cur() == .dot2_eq;
             _ = self.advance();
             const hi = self.expr(0);
-            e = self.make(self.since(s), .{ .range = .{ .lo = e, .hi = hi, .inclusive = inclusive } });
+            e = self.make(self.since(s), .{ .range = .{ .lo = e, .hi, .inclusive } });
         }
         return e;
     }
@@ -1289,16 +1287,16 @@ const Parser = struct {
             _ = self.advance();
             var elems: List(InitItem) = .{};
             while (self.cur() != .r_brace and self.cur() != .eof) {
-                elems.push(self.a, .{ .value = self.prong_item() }) catch oom();
+                elems.push(self.a, .{ .value = self.prong_item() }).!;
                 if (!self.accept(.comma)) break;
             }
             _ = self.expect(.r_brace);
-            return self.make(self.since(is), .{ .anon_init = elems.to_owned_slice(self.a) catch oom() });
+            return self.make(self.since(is), .{ .anon_init = elems.to_owned_slice(self.a).! });
         }
         var item = self.expr(0);
         if (self.accept(.dot3)) {
             const hi = self.expr(0);
-            item = self.make(self.since(is), .{ .switch_range = .{ .lo = item, .hi = hi } });
+            item = self.make(self.since(is), .{ .switch_range = .{ .lo = item, .hi } });
         }
         return item;
     }
@@ -1340,7 +1338,7 @@ const Parser = struct {
     //   (select e [into list(a)] | group e by k [into map(a)])
     fn query(self: *Parser, start: usize) *Node {
         var clauses: List(QueryClause) = .{};
-        const q = mem.create(self.a, Query) catch oom();
+        const q = mem.create(self.a, Query).!;
         q.* = .{ .clauses = &.{} };
         while (true) {
             const cs = self.pos;
@@ -1380,10 +1378,10 @@ const Parser = struct {
                     } else if (self.is_ident("ascending")) {
                         self.keyword();
                     }
-                    keys.push(self.a, k) catch oom();
+                    keys.push(self.a, k).!;
                     if (!self.accept(.comma)) break;
                 }
-                c.keys = keys.to_owned_slice(self.a) catch oom();
+                c.keys = keys.to_owned_slice(self.a).!;
             } else if (self.is_ident("select")) {
                 q.select_span = self.cur_span();
                 self.keyword();
@@ -1417,10 +1415,10 @@ const Parser = struct {
                 break;
             }
             c.span = self.since(cs);
-            clauses.push(self.a, c) catch oom();
+            clauses.push(self.a, c).!;
             if (self.pos == cs) break;
         }
-        q.clauses = clauses.to_owned_slice(self.a) catch oom();
+        q.clauses = clauses.to_owned_slice(self.a).!;
         return self.make(self.since(start), .{ .query = q });
     }
 
@@ -1432,7 +1430,7 @@ const Parser = struct {
         while (self.cur() != .r_paren and self.cur() != .eof) {
             const s = self.pos;
             if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
-                operands.push(self.a, self.query(s)) catch oom();
+                operands.push(self.a, self.query(s)).!;
                 break;
             }
             var e = self.expr(0);
@@ -1440,9 +1438,9 @@ const Parser = struct {
                 const inclusive = self.cur() == .dot2_eq;
                 _ = self.advance();
                 const hi: ?*Node = if (self.cur() != .r_paren and self.cur() != .comma) self.expr(0) else null;
-                e = self.make(self.since(s), .{ .range = .{ .lo = e, .hi = hi, .inclusive = inclusive } });
+                e = self.make(self.since(s), .{ .range = .{ .lo = e, .hi, .inclusive } });
             }
-            operands.push(self.a, e) catch oom();
+            operands.push(self.a, e).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
@@ -1451,19 +1449,19 @@ const Parser = struct {
             while (self.cur() != .pipe and self.cur() != .eof) {
                 var c = Capture{};
                 self.capture_item(&c);
-                caps.push(self.a, c) catch oom();
+                caps.push(self.a, c).!;
                 if (!self.accept(.comma)) break;
             }
             _ = self.expect(.pipe);
         }
-        const ops = operands.to_owned_slice(self.a) catch oom();
-        const cs = caps.to_owned_slice(self.a) catch oom();
+        const ops = operands.to_owned_slice(self.a).!;
+        const cs = caps.to_owned_slice(self.a).!;
         const body = self.branch();
         if (self.cur() == .kw_else) {
             return self.unsupported(start, "'for … else' isn't part of basalt: break out of a labeled block with the value ('blk: { for (…) |x| { … break :blk x; } break :blk y; }')");
         }
-        const f = mem.create(self.a, For) catch oom();
-        f.* = .{ .operands = ops, .captures = cs, .body = body, .label = label, .is_await = is_await };
+        const f = mem.create(self.a, For).!;
+        f.* = .{ .operands = ops, .captures = cs, .body, .label, .is_await };
         return self.make(self.since(start), .{ .for_loop = f });
     }
 
@@ -1473,7 +1471,7 @@ const Parser = struct {
         var parts: List(IStringPart) = .{};
         while (self.cur() != .istring_end and self.cur() != .eof) {
             if (self.cur() == .istring_text) {
-                parts.push(self.a, .{ .span = self.cur_span(), .text = unescape(self.a, self.cur_text(), true) }) catch oom();
+                parts.push(self.a, .{ .span = self.cur_span(), .text = unescape(self.a, self.cur_text(), true) }).!;
                 _ = self.advance();
             } else if (self.accept(.hole_begin)) {
                 const s = self.pos;
@@ -1484,14 +1482,14 @@ const Parser = struct {
                 }
                 p.span = self.since(s);
                 _ = self.expect(.hole_end);
-                parts.push(self.a, p) catch oom();
+                parts.push(self.a, p).!;
             } else {
                 _ = self.error_expected("text or '{' in the interpolated string");
                 break;
             }
         }
         _ = self.accept(.istring_end);
-        return self.make(self.since(start), .{ .istring = parts.to_owned_slice(self.a) catch oom() });
+        return self.make(self.since(start), .{ .istring = parts.to_owned_slice(self.a).! });
     }
 
     fn primary(self: *Parser, flags: u32) *Node {
@@ -1499,14 +1497,15 @@ const Parser = struct {
         const s = self.cur_span();
         switch (self.cur()) {
             .identifier => {
-                // 标签：名字: { … } / while / for
+                // 标签：名字: { … } / while / for / switch
                 const k2 = self.peek(2);
-                if (self.peek(1) == .colon and (k2 == .l_brace or k2 == .kw_while or k2 == .kw_for)) {
+                if (self.peek(1) == .colon and (k2 == .l_brace or k2 == .kw_while or k2 == .kw_for or k2 == .kw_switch)) {
                     const label = self.cur_text();
                     _ = self.advance();
                     _ = self.advance();
                     if (self.cur() == .kw_while) return self.while_loop(start, label);
                     if (self.cur() == .kw_for) return self.for_loop(start, label);
+                    if (self.cur() == .kw_switch) return self.switch_expr(start, label);
                     return self.block(label);
                 }
                 if (self.is_ident("packed") and self.peek(1) == .kw_struct) { // packed struct(u8) { … }
@@ -1540,12 +1539,12 @@ const Parser = struct {
                 var value: List(u8) = .{};
                 var first = true;
                 while (self.cur() == .ml_string_line) {
-                    if (!first) value.push(self.a, '\n') catch oom();
-                    value.append_slice(self.a, self.cur_text()[2..]) catch oom();
+                    if (!first) value.push(self.a, '\n').!;
+                    value.append_slice(self.a, self.cur_text()[2..]).!;
                     first = false;
                     _ = self.advance();
                 }
-                return self.make(self.since(start), .{ .string_lit = value.to_owned_slice(self.a) catch oom() });
+                return self.make(self.since(start), .{ .string_lit = value.to_owned_slice(self.a).! });
             },
             .istring_begin => return self.istring(),
             .kw_true, .kw_false => {
@@ -1590,12 +1589,12 @@ const Parser = struct {
                 _ = self.advance();
                 if (name == "fn_box" and self.cur() == .l_paren) return self.fn_box_call(start, name);
                 if (name == "tail" and self.cur() != .l_paren) { // return #tail f(x);
-                    const one = mem.alloc(self.a, *Node, 1) catch oom();
+                    const one = mem.alloc(self.a, *Node, 1).!;
                     one[0] = self.postfix(self.primary(flags), flags);
-                    return self.make(self.since(start), .{ .builtin_call = .{ .name = name, .args = one } });
+                    return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = one } });
                 }
                 const bargs: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
-                return self.make(self.since(start), .{ .builtin_call = .{ .name = name, .args = bargs } });
+                return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = bargs } });
             },
             .kw_struct => return self.container_type(.struct_, false),
             .kw_enum => return self.container_type(.enum_, false),
@@ -1615,18 +1614,18 @@ const Parser = struct {
                 while (self.cur() != .r_brace and self.cur() != .eof) {
                     var ns: Span = .{};
                     const name = self.expect_ident(&ns);
-                    names.push(self.a, .{ .name = name, .span = ns }) catch oom();
+                    names.push(self.a, .{ .name, .span = ns }).!;
                     if (!self.accept(.comma)) break;
                 }
                 _ = self.expect(.r_brace);
-                return self.make(self.since(start), .{ .error_set_type = names.to_owned_slice(self.a) catch oom() });
+                return self.make(self.since(start), .{ .error_set_type = names.to_owned_slice(self.a).! });
             },
             .kw_distinct => {
                 _ = self.advance();
                 const base = self.type_expr();
                 return self.make(self.since(start), .{ .distinct_type = base });
             },
-            .kw_switch => return self.switch_expr(),
+            .kw_switch => return self.switch_expr(self.pos, ""),
             .kw_inline => {
                 if (self.peek(1) == .kw_for) { // inline for (序列) |x| 体
                     _ = self.advance();
@@ -1660,13 +1659,17 @@ const Parser = struct {
                 var label: []const u8 = "";
                 if (self.accept(.colon)) label = self.expect_ident(null);
                 const v: ?*Node = if (self.can_start_expr()) self.expr(flags) else null;
-                return self.make(self.since(start), .{ .break_expr = .{ .label = label, .value = v } });
+                return self.make(self.since(start), .{ .break_expr = .{ .label, .value = v } });
             },
             .kw_continue => {
                 _ = self.advance();
                 var label: []const u8 = "";
-                if (self.accept(.colon)) label = self.expect_ident(null);
-                return self.make(self.since(start), .{ .continue_expr = label });
+                var v: ?*Node = null;
+                if (self.accept(.colon)) {
+                    label = self.expect_ident(null);
+                    if (self.can_start_expr()) v = self.expr(flags); // continue :sw 下一个值
+                }
+                return self.make(self.since(start), .{ .continue_expr = .{ .label, .value = v } });
             },
             else => {},
         }
@@ -1694,10 +1697,10 @@ const Parser = struct {
             const at = self.attrs();
             const is_pub = self.accept(.kw_pub);
             if (self.cur() == .kw_fn or self.cur() == .kw_inline) {
-                if (self.fn_decl(s, is_pub, at)) |f| methods.push(self.a, f) catch oom();
+                if (self.fn_decl(s, is_pub, at)) |f| methods.push(self.a, f).!;
             } else if (self.is_ident("use")) {
                 self.keyword();
-                uses.push(self.a, self.type_expr()) catch oom();
+                uses.push(self.a, self.type_expr()).!;
                 _ = self.expect(.semicolon);
             } else if (self.accept(.kw_const)) {
                 var f = FieldDecl{};
@@ -1705,7 +1708,7 @@ const Parser = struct {
                 _ = self.expect(.colon);
                 f.ty = self.type_expr();
                 _ = self.expect(.semicolon);
-                assoc.push(self.a, f) catch oom();
+                assoc.push(self.a, f).!;
             } else {
                 _ = self.error_expected("a method, 'use' or 'const' in the interface");
             }
@@ -1713,9 +1716,9 @@ const Parser = struct {
             if (self.pos == s) _ = self.advance();
         }
         _ = self.expect(.r_brace);
-        const m = methods.to_owned_slice(self.a) catch oom();
-        const u = uses.to_owned_slice(self.a) catch oom();
-        const asc = assoc.to_owned_slice(self.a) catch oom();
+        const m = methods.to_owned_slice(self.a).!;
+        const u = uses.to_owned_slice(self.a).!;
+        const asc = assoc.to_owned_slice(self.a).!;
         return self.make(self.since(start), .{ .interface_type = .{ .methods = m, .uses = u, .assoc = asc } });
     }
 
@@ -1749,25 +1752,25 @@ const Parser = struct {
             const is_pub = self.accept(.kw_pub);
             const k = self.cur();
             if (k == .kw_fn or k == .kw_inline or k == .kw_export or k == .kw_extern or k == .kw_async) {
-                if (self.fn_decl(s, is_pub, at)) |f| decls.push(self.a, f) catch oom();
+                if (self.fn_decl(s, is_pub, at)) |f| decls.push(self.a, f).!;
             } else if (k == .kw_const or k == .kw_var) {
-                if (self.var_decl(s, is_pub, at, true)) |d| decls.push(self.a, d) catch oom();
+                if (self.var_decl(s, is_pub, at, true)) |d| decls.push(self.a, d).!;
             } else if (self.is_ident("use") and self.peek(1) == .identifier and self.peek(2) != .colon) { // 只在接口里，检查报
                 self.keyword();
                 const target = self.type_expr();
                 _ = self.expect(.semicolon);
-                decls.push(self.a, self.make(self.since(s), .{ .use_decl = target })) catch oom();
+                decls.push(self.a, self.make(self.since(s), .{ .use_decl = target })).!;
             } else if (k == .identifier and (self.peek(1) == .colon or kind != .struct_)) {
                 // 字段 / 变体：名字 [: 类型] [= 值]；结构体的字段一定有类型，枚举的成员没有
                 var f = FieldDecl{};
                 f.name = self.expect_ident(&f.span);
                 if (self.accept(.colon)) f.ty = self.type_expr();
                 var fat: List(Attr) = .{};
-                fat.append_slice(self.a, at) catch oom();
-                if (self.cur() == .annotation) fat.append_slice(self.a, self.attrs()) catch oom(); // 字段的属性写在类型后面
-                f.attrs = fat.to_owned_slice(self.a) catch oom();
+                fat.append_slice(self.a, at).!;
+                if (self.cur() == .annotation) fat.append_slice(self.a, self.attrs()).!; // 字段的属性写在类型后面
+                f.attrs = fat.to_owned_slice(self.a).!;
                 if (self.accept(.eq)) f.value = self.expr(0);
-                fields.push(self.a, f) catch oom();
+                fields.push(self.a, f).!;
                 if (!self.accept(.comma) and self.cur() != .r_brace) _ = self.expect(.comma);
             } else {
                 _ = self.error_expected(if (kind == .struct_) "a field, method or constant" else "a member, method or constant");
@@ -1776,14 +1779,13 @@ const Parser = struct {
             if (self.pos == s) _ = self.advance(); // 一个记号都没吃：跳过它
         }
         _ = self.expect(.r_brace);
-        const fs = fields.to_owned_slice(self.a) catch oom();
-        const ds = decls.to_owned_slice(self.a) catch oom();
-        return self.make(self.since(start), .{ .container_type = .{ .kind = kind, .tag = tag, .tag_enum = tag_enum, .fields = fs, .decls = ds, .packed = packed } });
+        const fs = fields.to_owned_slice(self.a).!;
+        const ds = decls.to_owned_slice(self.a).!;
+        return self.make(self.since(start), .{ .container_type = .{ .kind, .tag, .tag_enum, .fields = fs, .decls = ds, .packed } });
     }
 
     // switch (x) { 值, a...b => |捕获| where (守卫) 体, else => 体 }
-    fn switch_expr(self: *Parser) *Node {
-        const start = self.pos;
+    fn switch_expr(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // switch
         _ = self.expect(.l_paren);
         const operand = self.expr(0);
@@ -1793,16 +1795,17 @@ const Parser = struct {
         while (self.cur() != .r_brace and self.cur() != .eof) {
             const ps = self.pos;
             var pr = Prong{};
+            pr.is_inline = self.accept(.kw_inline); // inline else / inline .a, .b
             if (self.accept(.kw_else)) {
                 pr.is_else = true;
             } else {
                 var items: List(*Node) = .{};
                 while (true) {
-                    items.push(self.a, self.prong_item()) catch oom();
+                    items.push(self.a, self.prong_item()).!;
                     if (self.cur() != .comma or self.peek(1) == .fat_arrow) break;
                     _ = self.advance();
                 }
-                pr.items = items.to_owned_slice(self.a) catch oom();
+                pr.items = items.to_owned_slice(self.a).!;
             }
             if (!self.expect(.fat_arrow)) {
                 self.recover_stmt();
@@ -1813,11 +1816,11 @@ const Parser = struct {
                 while (self.cur() != .pipe and self.cur() != .eof) {
                     var c = Capture{};
                     self.capture_item(&c);
-                    caps.push(self.a, c) catch oom();
+                    caps.push(self.a, c).!;
                     if (!self.accept(.comma)) break;
                 }
                 _ = self.expect(.pipe);
-                pr.captures = caps.to_owned_slice(self.a) catch oom();
+                pr.captures = caps.to_owned_slice(self.a).!;
             }
             if (self.is_ident("where") and self.peek(1) == .l_paren) { // 守卫
                 self.keyword();
@@ -1827,24 +1830,24 @@ const Parser = struct {
             }
             pr.body = self.assign_expr();
             pr.span = self.since(ps);
-            prongs.push(self.a, pr) catch oom();
+            prongs.push(self.a, pr).!;
             if (self.silenced) self.recover_stmt();
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_brace);
-        return self.make(self.since(start), .{ .switch_expr = .{ .operand = operand, .prongs = prongs.to_owned_slice(self.a) catch oom() } });
+        return self.make(self.since(start), .{ .switch_expr = .{ .operand, .prongs = prongs.to_owned_slice(self.a).!, .label } });
     }
 };
 
 // 分析 text：先切记号（词法的诊断也记进 diags），再出语法树。树从 a（用 Arena）分配；诊断的说法从 diags.a 分配
 pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
-    const toks = lexer.lex(a, text, diags) catch oom();
+    const toks = lexer.lex(a, text, diags).!;
     return parse_tokens(a, text, toks, diags);
 }
 
 // 已经切好的记号（格式化要记号和树两样）
 pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags) Module {
-    var p = Parser{ .a = a, .src = text, .t = toks, .diags = diags };
+    var p = Parser{ .a, .src = text, .t = toks, .diags };
     return p.run();
 }
 
@@ -1852,7 +1855,7 @@ pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *D
 pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    var diags = Diags{ .a = a };
+    var diags = Diags{ .a };
     defer diags.deinit();
     const m = parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
