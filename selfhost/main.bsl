@@ -40,13 +40,21 @@ fn serve() u8 {
     var args = process.args(a) catch return 1;
     defer args.deinit(a);
     const what: []const u8 = if (args.list.len > 1) args.list[1] else "lsp";
-    if (what == "tokens" and args.list.len == 3) return tokens(a, args.list[2]);
-    if (what == "ast" and args.list.len == 3) return syntax_tree(a, args.list[2]);
-    if (what == "check" and args.list.len == 3) {
-        cases.dump_check(a, args.list[2]) catch return 1;
-        return 0;
+    // 转储（对照 C++ 版的 basalt dump）：记号、语法树、检查器做到哪了
+    if (what == "dump" and args.list.len == 4) {
+        const kind = args.list[2];
+        const file = args.list[3];
+        if (kind == "tokens") return tokens(a, file);
+        if (kind == "ast") return syntax_tree(a, file);
+        if (kind == "check") {
+            cases.dump_check(a, file) catch return 1;
+            return 0;
+        }
+        if (kind == "c-import") return build.dump_c_import(a, file);
+        return usage(args.list[0]);
     }
-    if ((what == "build" or what == "run" or what == "test" or what == "bench" or what == "fuzz" or what == "debug") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
+    if ((what == "build" or what == "run" or what == "bench" or what == "fuzz" or what == "debug") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
+    if (what == "test" or what == "check") return build_cmd(a, what, args.list[2..]); // 不给路径是当前文件夹
     if (what == "explain" and args.list.len == 3) return explain_cmd(a, args.list[2]);
     if (what == "env" and args.list.len == 2) return env_cmd(a);
     if (what == "clean") return clean_cmd(a, args.list[2..]);
@@ -95,8 +103,10 @@ fn usage(self_name: []const u8) u8 {
         \\  clean [--out-dir=dir]                       remove the output folder
         \\  fmt [--check] [path…]                       format .bsl files (only whitespace; --check lists them)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
-        \\  tokens | ast | check <file.bsl>             dump tokens / syntax tree / what the checker made of it
+        \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
+        \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
+        \\         --deny-warnings -o output (build)
         \\
     );
     return 2;
@@ -262,7 +272,7 @@ const Cursor = struct {
 // build / run / test <file.bsl> [选项] [-- 给程序的参数 / 测试名字里的一段…]：test 是测试构建、跑测试运行器（--slow 交给它）
 fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     // bench：按 O2 编（同 C++ 版），跑 bench 块
-    var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .fuzz = if (what == "fuzz") "" else null };
+    var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .check_only = what == "check", .fuzz = if (what == "fuzz") "" else null };
     var pass: List([]const u8) = .{};
     defer pass.deinit(a);
     var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
@@ -276,12 +286,17 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             pass.append_slice(a, rest[i + 1 ..]).!;
             break;
         }
-        if (!x.starts_with("--")) {
+        if (!x.starts_with("-")) {
             if (input != null) {
                 log.err($"more than one file: {input.?} and {x}");
                 return 2;
             }
             input = x;
+        } else if (x == "--deny-warnings") {
+            opts.deny_warnings = true;
+        } else if (x == "-o" and what == "build" and i + 1 < rest.len) {
+            i += 1;
+            opts.output = rest[i];
         } else if (x == "--release") {
             opts.release = true;
         } else if (x == "--test" and what == "build") {
@@ -312,7 +327,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         }
     }
     if (what == "fuzz" and pass.items.len != 0) opts.fuzz = pass.items[0]; // -- 后面是模糊测试块名字的一段
-    const file = input orelse {
+    const file = input orelse if (what == "test" or what == "check") "." else {
         log.err($"{what}: which file?");
         return 2;
     };
@@ -320,6 +335,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     const r = build.build(a, file, opts);
     if (!r.ok) return 1;
     defer build.free_result(a, r);
+    if (what == "check") return 0;
     if (what == "build") {
         io.println(r.exe);
         return 0;

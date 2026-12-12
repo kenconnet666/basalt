@@ -34,6 +34,9 @@ pub const Options = struct {
     release: bool = false,
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
     benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调运行时的 bs_bench_main
+    check_only: bool = false, // basalt check：读进整个包（test 块也查）、查完就停，不生成
+    deny_warnings: bool = false, // --deny-warnings：有警告就失败
+    output: []const u8 = "", // -o：产物放在这（默认 <out_dir>/bin/<档>/<名字>）
     out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
     hints: bool = false, // 弱警告也打出来
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
@@ -84,7 +87,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
-    p.tests = opts.tests or opts.benches or fuzzing; // 基准块、模糊测试块也是 test 块，只是不要测试运行器
+    p.tests = opts.tests or opts.benches or fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
     p.test_runner = opts.tests;
     p.c_reader = &reader;
     const loaded = p.load(input);
@@ -105,13 +108,20 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     w.adjust_warnings();
     var lines = Lines.init(al, &p);
     var errors: u32 = p.diags.items.len as u32; // 装模块时报的（import 找不到、语法错）都是错误
+    var warnings: u32 = 0;
     for (w.diags.items) |d| {
         if (d.severity == .hint and !opts.hints) continue;
         if (d.severity == .error_) errors += 1;
+        if (d.severity == .warning) warnings += 1;
         print_diag(al, &lines, d.severity, d.code, d.span, d.message);
         for (d.notes.items) |n| print_diag(al, &lines, .note, "", n.span, n.message);
     }
     if (errors != 0) return .{ .ok = false };
+    if (opts.deny_warnings and warnings != 0) {
+        io.eprintln($"error: {warnings} warning{if (warnings == 1) "" else "s"}, and --deny-warnings turns them into errors");
+        return .{ .ok = false };
+    }
+    if (opts.check_only) return .{ .ok = true };
     if (!p.tests and w.main == null) {
         io.eprintln($"error: {input} has no 'pub fn main() void'");
         return .{ .ok = false };
@@ -179,7 +189,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.profile and !profiler_objects(al, tc, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
     if (fuzzing) fuzz.link_args(al, tc, &link_args); // ……和 libFuzzer（它带 main）
     if (opts.coverage) link_args.push(al, "-fprofile-instr-generate").!; // ……和覆盖率的 profile 运行时
-    const exe_path = fmt.alloc_print(al, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
+    const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
     if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
         if (builtin.os == .windows) {
             link_args.append_slice(al, &.{ "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a").! }).!;
@@ -728,6 +738,37 @@ fn make_dirs(al: mem.Allocator, dir: []const u8) void {
     toolchain.make_dirs(dir);
 }
 
+// dump c-import：程序 import 到的 C 模块——头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装（同 C++ 版）
+pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const tc = find_toolchain(al) orelse {
+        io.eprintln("error: can't find the toolchain (clang)");
+        return 1;
+    };
+    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(target.triple) };
+    defer reader.deinit();
+    var p = load.Program.init(a);
+    defer p.deinit();
+    p.c_reader = &reader;
+    const loaded = p.load(input);
+    for (p.diags.items) |d| print_load_diag(al, d);
+    if (!loaded) {
+        io.eprintln($"error: can't load {input}: {p.failure}");
+        return 1;
+    }
+    var any = false;
+    for (p.units.items) |u| {
+        if (!u.is_c) continue;
+        any = true;
+        io.println($"// ---- {u.path}\n{u.text}");
+    }
+    for (p.c_wraps.items) |w| io.println($"// ---- C wrappers of '{w.name}' (compiled with the program)\n{w.text}");
+    if (!any) io.eprintln("note: the program imports no C module (package.jsonc \"c\".\"modules\")");
+    return 0;
+}
+
 // 工具链：先按 BASALT_LIB（编译器的库）所在的地方找，再按这个程序所在的地方找
 pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
     return toolchain.find(al, toolchain.compiler_dir(al) orelse dir_of_exe(al));
@@ -775,6 +816,33 @@ fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8,
     const ls = lines.get(s.unit);
     const path = load.display_path(al, lines.p.units.items[s.unit].path);
     io.eprintln($"{indent}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}: {tag}: {message}");
+    snippet(al, ls, indent, s.begin, s.end);
+}
+
+// 诊断下面的那一行源码和 ^（同 C++ 版的 Diags::render）：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
+fn snippet(al: mem.Allocator, ls: *const doc.Lines, indent: []const u8, begin: u32, end: u32) void {
+    const text = ls.text;
+    const line = ls.line_of(begin);
+    const first = ls.starts[line - 1] as usize;
+    var stop = if (line < ls.starts.len) ls.starts[line] as usize else text.len;
+    while (stop > first and (text[stop - 1] == '\n' or text[stop - 1] == '\r')) stop -= 1;
+    var pad: List(u8) = .{};
+    defer pad.deinit(al);
+    for (text[first..#min(begin as usize, stop)]) |ch| {
+        if (ch & 0xC0 != 0x80) pad.push(al, if (ch == '\t') '\t' else ' ').!;
+    }
+    const last = #min(#max(end as usize, begin as usize + 1), stop);
+    var width: usize = 0;
+    if (begin as usize < last) {
+        for (text[begin as usize .. last]) |ch| {
+            if (ch & 0xC0 != 0x80) width += 1;
+        }
+    }
+    var carets: List(u8) = .{};
+    defer carets.deinit(al);
+    for (0..#max(width, 1)) |_| carets.push(al, '^').!;
+    io.eprintln($"{indent}    {text[first..stop]}");
+    io.eprintln($"{indent}    {pad.items}{carets.items}");
 }
 
 // 装模块时报的：文件和字节位置（行列按那个文件的内容算）
@@ -786,6 +854,7 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag) void {
     };
     const ls = doc.Lines.init(al, text);
     io.eprintln($"{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}: error[{d.code}]: {d.message}");
+    snippet(al, &ls, "", d.begin, d.end);
 }
 
 fn is_absolute(p: []const u8) bool {
