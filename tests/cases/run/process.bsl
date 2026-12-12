@@ -80,6 +80,12 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     defer here.deinit(a);
     try #expect(trim(here.stdout) == dir);
 
+    // program：起的是它，argv[0] 只是名字（Linux 的 sh -c 里 $0 就是它）
+    const named: []const []const u8 = if (builtin.os == .windows) &.{ "not-a-program", "/c", "echo named" } else &.{ "named", "-c", "echo $0" };
+    var other = try io.process.run(fs, a, .{ .argv = named, .program = if (builtin.os == .windows) "C:\\Windows\\System32\\cmd.exe" else "/bin/sh" });
+    defer other.deinit(a);
+    try #expect(trim(other.stdout) == "named");
+
     // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
     var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
     var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });

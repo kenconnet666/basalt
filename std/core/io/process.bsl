@@ -26,6 +26,9 @@ pub const Stdio = enum { inherit, pipe, ignore };
 
 pub const Command = struct {
     argv: []const []const u8, // argv[0] 是程序，没有路径时按 PATH 找
+    // 要起的程序，给了时 argv[0] 只是交给它的名字（同 Python 的 executable）：比如程序用绝对路径找、argv[0] 写成相对 cwd 的，
+    // 程序拿 argv[0] 重起自己时（libFuzzer 的 -merge）不带空格。Windows 上相对路径按父进程的当前目录算
+    program: ?[]const u8 = null,
     cwd: ?[]const u8 = null, // 子进程的当前目录；空是跟着父进程
     stdin: Stdio = .inherit,
     stdout: Stdio = .inherit,
@@ -281,6 +284,9 @@ fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
     var dir_w: List(u16) = .{};
     defer dir_w.deinit(a);
     if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
+    var app_w: List(u16) = .{};
+    defer app_w.deinit(a);
+    if (cmd.program) |p| try append_wide(a, p, &app_w, true);
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
     defer for (0..3) |i| {
         if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
@@ -317,7 +323,8 @@ fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
     // 先挂起：放进作业以后再跑（不然它起的进程可能来不及进作业）
     const flags: u32 = 0x80000 | 0x4 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
-    if (CreateProcessW(null, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi) == 0) {
+    const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
+    if (CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi) == 0) {
         const e = GetLastError();
         if (e == 2 or e == 3 or e == 267) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
         if (e == 5) return error.access_denied;
@@ -515,6 +522,13 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
         dir_z.append_slice(a, d) catch return error.out_of_memory;
         dir_z.push(a, 0) catch return error.out_of_memory;
     }
+    var prog_z: List(u8) = .{};
+    defer prog_z.deinit(a);
+    if (cmd.program) |p| {
+        for (p) |ch| if (ch == 0) return error.invalid_argument;
+        prog_z.append_slice(a, p) catch return error.out_of_memory;
+        prog_z.push(a, 0) catch return error.out_of_memory;
+    }
 
     var actions: [10]u64 = undefined; // posix_spawn_file_actions_t（glibc 上 80 字节）
     var attr: [42]u64 = undefined; // posix_spawnattr_t（336 字节）
@@ -552,7 +566,8 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
     }
     if (cmd.cwd != null and posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) return error.out_of_memory;
     var pid: i32 = 0;
-    const r = posix_spawnp(&pid, argv.items[0].?, &actions, &attr, argv.items.ptr, bs_environ());
+    const path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
+    const r = posix_spawnp(&pid, path, &actions, &attr, argv.items.ptr, bs_environ());
     if (r != 0) {
         if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
         if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
