@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,107 @@
 #endif
 
 static void bs_install_crash_handler(void);
+
+// ---------------------------------------------------------------- 输出（测试并行跑时按线程攒起来）
+// 运行时往标准输出 / 标准错误写的都经下面这几个：这个线程在攒（bs_capture_begin，测试运行器给每个测试开）时写进它的缓冲，
+// 跑完由运行器按测试的先后打出去（几个测试同时跑也不交错，标准输出和标准错误按写的先后在一起）；没在攒时照旧写 C 的 stdio。
+// std 的 io.print 经 bs_write_stdout，一样攒；C 库自己直接写 stdout 的不经这里（不攒）
+typedef struct BsOutBuf {
+    char *buf;
+    size_t len, cap;
+} BsOutBuf;
+static _Thread_local BsOutBuf *bs_out_buf;
+
+static void bs_out_append(const void *p, size_t n) {
+    BsOutBuf *b = bs_out_buf;
+    if (b->len + n > b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : 4096;
+        while (cap < b->len + n) cap *= 2;
+        char *grown = realloc(b->buf, cap);
+        if (!grown) return; // 攒不下就丢掉这段（是测试的输出，不影响结果）
+        b->buf = grown, b->cap = cap;
+    }
+    memcpy(b->buf + b->len, p, n);
+    b->len += n;
+}
+
+static void bs_fwrite(const void *p, size_t n, FILE *f) {
+    if (bs_out_buf) bs_out_append(p, n);
+    else fwrite(p, 1, n, f);
+}
+
+static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
+    if (!bs_out_buf) return vfprintf(f, fmt, ap);
+    char small[512];
+    va_list again;
+    va_copy(again, ap);
+    int n = vsnprintf(small, sizeof small, fmt, ap);
+    if (n >= 0 && (size_t)n < sizeof small) {
+        bs_out_append(small, (size_t)n);
+    } else if (n >= 0) {
+        char *big = malloc((size_t)n + 1);
+        if (big) {
+            vsnprintf(big, (size_t)n + 1, fmt, again);
+            bs_out_append(big, (size_t)n);
+            free(big);
+        }
+    }
+    va_end(again);
+    return n;
+}
+
+[[gnu::format(printf, 2, 3)]] static int bs_fprintf(FILE *f, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = bs_vfprintf(f, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+[[gnu::format(printf, 1, 2)]] static int bs_printf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = bs_vfprintf(stdout, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+static void bs_fputs(const char *s, FILE *f) { bs_fwrite(s, strlen(s), f); }
+static void bs_puts(const char *s) {
+    bs_fputs(s, stdout);
+    bs_fwrite("\n", 1, stdout);
+}
+static void bs_putchar(char c) { bs_fwrite(&c, 1, stdout); }
+// 不内联：panic 的第一句就是它，调试器在 bs_panic 上停时第 0 帧要是 bs_panic（不是内联进来的这个；调试信息测试查这个）
+[[gnu::noinline]] static void bs_fflush(FILE *f) {
+    if (!bs_out_buf) fflush(f);
+}
+
+// 攒着的直接写出去、不再攒（攒着的线程要结束进程了：崩溃、测试外的 panic）
+static void bs_out_dump(void) {
+    BsOutBuf *b = bs_out_buf;
+    if (!b) return;
+    bs_out_buf = nullptr;
+    fflush(stdout);
+    if (b->len) fwrite(b->buf, 1, b->len, stdout);
+    fflush(stdout);
+}
+
+void bs_capture_begin(void) {
+    bs_out_buf = calloc(1, sizeof(BsOutBuf)); // 要不到内存就不攒（照旧直接写）
+}
+
+uint8_t *bs_capture_end(size_t *len) {
+    BsOutBuf *b = bs_out_buf;
+    bs_out_buf = nullptr;
+    *len = b ? b->len : 0;
+    if (!b) return nullptr;
+    uint8_t *p = (uint8_t *)b->buf;
+    free(b);
+    return p;
+}
+
+void bs_capture_free(uint8_t *p) { free(p); }
 
 // 每个线程一块处理栈溢出用的备用栈（Linux 的 sigaltstack 按线程算；Windows 的崩溃过滤器是整个进程的，在别的线程上报，不用）。
 // 开了消毒器时崩溃处理让给它，也不用
@@ -123,6 +225,19 @@ typedef struct BsFrameInfo {
     char file[512];
     int line; // 0 = 没有行号
 } BsFrameInfo;
+
+// 符号化整个进程一把锁：DbgHelp 的函数都只能一个线程用（微软的文档：调用方要自己同步），libbacktrace 的状态、
+// 当前目录也是第一次用时才建。测试并行跑时一个测试 panic 打调用栈、别的测试报泄漏会同时进来
+#ifdef _WIN32
+static SRWLOCK bs_sym_lock = SRWLOCK_INIT;
+static void bs_sym_acquire(void) { AcquireSRWLockExclusive(&bs_sym_lock); }
+static void bs_sym_release(void) { ReleaseSRWLockExclusive(&bs_sym_lock); }
+#else
+#include <pthread.h>
+static pthread_mutex_t bs_sym_lock = PTHREAD_MUTEX_INITIALIZER;
+static void bs_sym_acquire(void) { pthread_mutex_lock(&bs_sym_lock); }
+static void bs_sym_release(void) { pthread_mutex_unlock(&bs_sym_lock); }
+#endif
 
 #ifdef _WIN32
 #include <dbghelp.h>
@@ -223,7 +338,8 @@ static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
 #endif
 
 // 调试信息里的路径是绝对的（CodeView 拼上了目录）：在当前目录下面的显示成相对的，同 panic 报的位置（编译时怎么写就怎么显示）
-static void bs_symbolize(void *pc, BsFrameInfo *out) {
+// 一个返回地址 → 函数、文件、行（文件在当前目录下的写成相对的）；拿着符号化的锁
+static void bs_symbolize_locked(void *pc, BsFrameInfo *out) {
     bs_symbolize_raw(pc, out);
     static char cwd[512];
     static size_t cwd_len;
@@ -244,17 +360,23 @@ static void bs_symbolize(void *pc, BsFrameInfo *out) {
 #endif
     if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
+
+static void bs_symbolize(void *pc, BsFrameInfo *out) {
+    bs_sym_acquire();
+    bs_symbolize_locked(pc, out);
+    bs_sym_release();
+}
 [[gnu::noinline]] static void bs_print_stack(void) {
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 1);
-    fprintf(stderr, "stack trace:\n");
+    bs_fprintf(stderr, "stack trace:\n");
     unsigned shown = 0;
     for (uint32_t i = 0; i < n; i++) {
         BsFrameInfo f;
         bs_symbolize(pcs[i], &f);
         if (strncmp(f.func, "bs_", 3) == 0) continue;
-        if (f.line) fprintf(stderr, "  #%u %s  %s:%d\n", shown, f.func, f.file, f.line);
-        else fprintf(stderr, "  #%u %s\n", shown, f.func);
+        if (f.line) bs_fprintf(stderr, "  #%u %s  %s:%d\n", shown, f.func, f.file, f.line);
+        else bs_fprintf(stderr, "  #%u %s\n", shown, f.func);
         shown++;
         if (strcmp(f.func, "main") == 0) break;
     }
@@ -263,16 +385,16 @@ static void bs_symbolize(void *pc, BsFrameInfo *out) {
 // ---------------------------------------------------------------- 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出……
 // 打出是什么、正在跑的测试（有的话）、调用栈，退出码 102（panic 是 101）。调试器挂着时不管（让调试器停在出事的地方）。
 
-static const char *bs_current_test; // 正在跑的测试的名字（bs_test_main 设）
+static _Thread_local const char *bs_current_test; // 这个线程上正在跑的测试的名字（bs_test_call 设）
 
-static void bs_crash_header(const char *what) {
-    fflush(stdout);
-    fprintf(stderr, "crash: %s\n", what);
-    if (bs_current_test) fprintf(stderr, "    in test \"%s\"\n", bs_current_test);
+static void bs_crash_header(const char *what, const char *test) {
+    bs_fflush(stdout);
+    bs_fprintf(stderr, "crash: %s\n", what);
+    if (test) bs_fprintf(stderr, "    in test \"%s\"\n", test);
 }
 
 static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault) {
-    fprintf(stderr, "stack trace:\n");
+    bs_fprintf(stderr, "stack trace:\n");
     unsigned shown = 0, repeats = 0;
     BsFrameInfo prev = {};
     for (uint32_t i = 0; i < n; i++) {
@@ -284,21 +406,22 @@ static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault) {
             repeats++;
             continue;
         }
-        if (repeats) fprintf(stderr, "  … the same frame %u more times\n", repeats), repeats = 0;
-        if (f.line) fprintf(stderr, "  #%u %s  %s:%d\n", shown, f.func, f.file, f.line);
-        else fprintf(stderr, "  #%u %s\n", shown, f.func);
+        if (repeats) bs_fprintf(stderr, "  … the same frame %u more times\n", repeats), repeats = 0;
+        if (f.line) bs_fprintf(stderr, "  #%u %s  %s:%d\n", shown, f.func, f.file, f.line);
+        else bs_fprintf(stderr, "  #%u %s\n", shown, f.func);
         shown++;
         prev = f;
         if (strcmp(f.func, "main") == 0) break;
     }
-    if (repeats) fprintf(stderr, "  … the same frame %u more times\n", repeats);
-    fflush(stderr);
+    if (repeats) bs_fprintf(stderr, "  … the same frame %u more times\n", repeats);
+    bs_fflush(stderr);
 }
 
 #ifdef _WIN32
 typedef struct BsCrash {
     EXCEPTION_POINTERS *info;
     HANDLE thread;
+    const char *test; // 出事的线程上正在跑的测试（测试名是按线程的）
 } BsCrash;
 
 // 在另一个线程里报（栈溢出时出事的线程没有栈可用了）：按出事时的寄存器走栈
@@ -315,9 +438,10 @@ static DWORD WINAPI bs_crash_report(void *arg) {
     case EXCEPTION_ILLEGAL_INSTRUCTION: snprintf(what, sizeof what, "illegal instruction"); break;
     default: snprintf(what, sizeof what, "exception 0x%lx", (unsigned long)rec->ExceptionCode); break;
     }
-    bs_crash_header(what);
+    bs_crash_header(what, c->test);
     void *pcs[64];
     uint32_t n = 0;
+    bs_sym_acquire();
     if (bs_symbols_ready()) {
         CONTEXT ctx = *c->info->ContextRecord;
         STACKFRAME64 sf = {};
@@ -330,12 +454,14 @@ static DWORD WINAPI bs_crash_report(void *arg) {
             pcs[n++] = (void *)(uintptr_t)sf.AddrPC.Offset;
         }
     }
+    bs_sym_release();
     bs_print_frames(pcs, n, true);
     return 0;
 }
 
 static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
-    BsCrash c = { info, nullptr };
+    bs_out_dump(); // 这个测试到出事为止的输出
+    BsCrash c = { info, nullptr, bs_current_test };
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     HANDLE t = CreateThread(nullptr, 1 << 20, bs_crash_report, &c, 0, nullptr);
     if (t) WaitForSingleObject(t, 10000);
@@ -360,7 +486,8 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     else if (sig == SIGBUS) snprintf(what, sizeof what, "bus error at address 0x%llx", (unsigned long long)addr);
     else if (sig == SIGILL) snprintf(what, sizeof what, "illegal instruction");
     else snprintf(what, sizeof what, "arithmetic exception (signal %d)", sig);
-    bs_crash_header(what);
+    bs_out_dump(); // 这个测试到出事为止的输出
+    bs_crash_header(what, bs_current_test);
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
     bs_print_frames(pcs, n, false);
@@ -812,40 +939,45 @@ static bool bs_debug_report_leaks(BsDebugAlloc *d, bool quiet) {
         d->count = 0, d->bytes = 0;
         return false;
     }
-    fflush(stdout);
-    printf("leak: %u block%s (%zu bytes) not freed\n", d->count, d->count == 1 ? "" : "s", d->bytes);
+    bs_fflush(stdout);
+    bs_printf("leak: %u block%s (%zu bytes) not freed\n", d->count, d->count == 1 ? "" : "s", d->bytes);
     for (uint32_t i = 0; i < d->count; i++) {
         if (i < 10) {
             BsFrameInfo f;
             bs_debug_where(&d->blocks[i], &f);
-            if (f.line) printf("  %zu bytes allocated at %s:%d (%s)\n", d->blocks[i].size, f.file, f.line, f.func);
-            else printf("  %zu bytes allocated in %s\n", d->blocks[i].size, f.func);
+            if (f.line) bs_printf("  %zu bytes allocated at %s:%d (%s)\n", d->blocks[i].size, f.file, f.line, f.func);
+            else bs_printf("  %zu bytes allocated in %s\n", d->blocks[i].size, f.func);
         }
         bs_sys_free(d->blocks[i].ptr, d->blocks[i].size, 16);
     }
-    if (d->count > 10) printf("  … and %u more\n", d->count - 10);
-    fflush(stdout);
+    if (d->count > 10) bs_printf("  … and %u more\n", d->count - 10);
+    bs_fflush(stdout);
     d->count = 0, d->bytes = 0;
     return true;
 }
 
-static BsDebugAlloc bs_test_alloc_state; // 每个测试一份（bs_test_main 在测试之间查泄漏、清空）
+// 测试分配器的状态：每个测试一份（bs_test_call 开、跑完查泄漏）；不在测试里时（模糊测试、测试外起的线程）用全局的那份。
+// std 的 testing.allocator() 拿的时候记下当时的那份：测试里起的线程拿着它分配，也算在这个测试上（几个测试并行时各算各的）
+static BsDebugAlloc bs_test_alloc_global;
+static _Thread_local BsDebugAlloc *bs_test_alloc_cur;
+
+void *bs_test_alloc_state(void) { return bs_test_alloc_cur ? bs_test_alloc_cur : &bs_test_alloc_global; }
 
 // std.testing.allocator 调的（同上：标量的参数）；原地改大小做不到（_aligned_realloc 会挪地方），调用方自己拷
-uint8_t *bs_test_alloc(size_t size, size_t align) { return bs_debug_alloc(&bs_test_alloc_state, size, align); }
-bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align) {
-    (void)p, (void)old_size, (void)new_size, (void)align;
+uint8_t *bs_test_alloc(void *state, size_t size, size_t align) { return bs_debug_alloc(state, size, align); }
+bool bs_test_resize(void *state, uint8_t *p, size_t old_size, size_t new_size, size_t align) {
+    (void)state, (void)p, (void)old_size, (void)new_size, (void)align;
     return false;
 }
-void bs_test_free(uint8_t *p, size_t size, size_t align) { bs_debug_free(&bs_test_alloc_state, p, size, align); }
+void bs_test_free(void *state, uint8_t *p, size_t size, size_t align) { bs_debug_free(state, p, size, align); }
 
-// panic 时跳回 bs_test_run：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
+// panic 时跳回 bs_test_call：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
 // panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），
 // __builtin_longjmp 又不恢复 rbx / rsi 这些；Windows 上连 TEB 里的栈范围一起换回主栈的（切进协程时换过）
 [[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[35]);
 [[noreturn]] void bs_jmp_restore(uint64_t buf[35]);
-static uint64_t bs_test_jmp[35];
-static bool bs_test_active; // 正在跑一个测试：panic 时跳回 bs_test_main，这个测试算失败、后面的照跑
+static _Thread_local uint64_t bs_test_jmp[35];
+static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_call，这个测试算失败、别的照跑
 
 // std.co 链进来时有：跳回来以后清掉“当前协程”（那个协程没跑完、它的 defer 也没跑）
 [[gnu::weak]] void bs_co_after_panic(void);
@@ -873,12 +1005,13 @@ static bool bs_debugger_attached(void) {
 }
 
 void bs_panic(const char *msg, const char *file, int line) {
-    fflush(stdout);
-    fprintf(stderr, "panic: %s\n    at %s:%d\n", msg, file, line);
+    bs_fflush(stdout);
+    bs_fprintf(stderr, "panic: %s\n    at %s:%d\n", msg, file, line);
     bs_print_stack();
-    fflush(stderr);
+    bs_fflush(stderr);
     bs_stop_in_debugger();
     if (bs_test_active) bs_jmp_restore(bs_test_jmp);
+    bs_out_dump();
     exit(101);
 }
 
@@ -906,7 +1039,7 @@ static void bs_print_trace(void);
 void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line) {
     char buf[256];
     snprintf(buf, sizeof buf, "'.!' got error.%.*s", (int)(len < 200 ? len : 200), (const char *)name);
-    fflush(stdout);
+    bs_fflush(stdout);
     bs_print_trace();
     bs_panic(buf, file, line);
 }
@@ -951,29 +1084,31 @@ void bs_err_trace(bool begin, const char *file, int line, const char *func) {
 // 错误返回追踪：最近记下的几处，一行一处
 static void bs_print_trace(void) {
     uint32_t n = bs_trace_len < BS_TRACE_MAX ? bs_trace_len : BS_TRACE_MAX;
-    if (bs_trace_len > BS_TRACE_MAX) fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
+    if (bs_trace_len > BS_TRACE_MAX) bs_fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
     for (uint32_t i = bs_trace_len - n; i < bs_trace_len; i++) {
         const BsTraceEntry *t = &bs_trace[i % BS_TRACE_MAX];
-        fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
+        bs_fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
     }
-    fflush(stderr);
+    bs_fflush(stderr);
 }
 
 int bs_report_error(bs_err e, const char *const *names) {
-    fflush(stdout);
-    if (names) fprintf(stderr, "error.%s\n", names[e]);
-    else fprintf(stderr, "error #%u\n", (unsigned)e);
+    bs_fflush(stdout);
+    if (names) bs_fprintf(stderr, "error.%s\n", names[e]);
+    else bs_fprintf(stderr, "error #%u\n", (unsigned)e);
     uint32_t n = bs_trace_len < BS_TRACE_MAX ? bs_trace_len : BS_TRACE_MAX;
-    if (bs_trace_len > BS_TRACE_MAX) fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
+    if (bs_trace_len > BS_TRACE_MAX) bs_fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
     for (uint32_t i = bs_trace_len - n; i < bs_trace_len; i++) {
         const BsTraceEntry *t = &bs_trace[i % BS_TRACE_MAX];
-        fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
+        bs_fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
     }
-    fflush(stderr);
+    bs_fflush(stderr);
     return 1;
 }
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
+// 运行器用 basalt 写在 std.core.diag.testing（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
+// 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）。名字筛选基准测试还在用
 
 static void bs_trace_reset(void) {
     bs_trace_len = 0;
@@ -990,52 +1125,21 @@ static bool bs_test_selected(const char *name, int argc, char **argv) {
     return !any;
 }
 
-static uint64_t bs_now_ns(void);
-
-// 测试程序的参数里有 --format=json（basalt test --format=json 转过来）：每个测试前后各打一行 JSON 事件，编辑器的测试视图读
-// （照 Rust 的 libtest --format json）：
-//   {"type":"test","event":"started","name":…,"file":…,"line":…}
-//   {"type":"test","event":"ok","name":…,"ms":…} / {"type":"test","event":"failed","name":…,"file":…,"line":…,"ms":…}
-//   {"type":"suite","event":"finished","passed":…,"failed":…}
-// 测试自己的输出、#expect 和 panic 的说明照旧是文字，夹在 started 和 ok / failed 之间（算这个测试的；标准错误要和标准输出进同一个管道才不乱）
-static bool bs_test_json;
-
-// JSON 的字符串：引号、反斜杠、控制字符转义，别的字节原样（名字和路径是 UTF-8）
-static void bs_json_str(const char *s) {
-    putchar('"');
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (*p == '"' || *p == '\\') printf("\\%c", *p);
-        else if (*p == '\n') fputs("\\n", stdout);
-        else if (*p == '\r') fputs("\\r", stdout);
-        else if (*p == '\t') fputs("\\t", stdout);
-        else if (*p < 0x20) printf("\\u%04x", *p);
-        else putchar(*p);
-    }
-    putchar('"');
+void bs_test_init(void) {
+    bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
 }
 
-// 一个测试事件；t 不空时带位置，ms 不小于 0 时带用时
-static void bs_test_event(const char *event, const char *name, const BsTest *t, double ms) {
-    fflush(stderr); // 前面的说明先出去
-    printf("{\"type\":\"test\",\"event\":\"%s\",\"name\":", event);
-    bs_json_str(name);
-    if (t) {
-        fputs(",\"file\":", stdout);
-        bs_json_str(t->file);
-        printf(",\"line\":%d", t->line);
-    }
-    if (ms >= 0) printf(",\"ms\":%.3f", ms);
-    puts("}");
-    fflush(stdout);
-}
+bool bs_debugger_present(void) { return bs_debugger_attached(); }
 
-// 跑一个测试（表测试的一组、模糊测试块的一个输入）：panic 时跳回来，返回过没过
-static bool bs_test_run(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, const char *const *error_names) {
-    if (bs_test_json) bs_test_event("started", name, t, -1);
-    uint64_t start = bs_now_ns();
+// 在这个线程上跑一个测试（表测试的一组、语料里的一个输入）：panic 时跳回来，跑完查测试分配器的泄漏（报告写进输出）。
+// 返回 BS_TEST_PANICKED / BS_TEST_LEAKED 位，*err 是测试返回的错误（0 是没有）
+uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err) {
+    BsDebugAlloc *state = calloc(1, sizeof(BsDebugAlloc)); // 不放：测试起的线程可能在测试结束后还拿着它
+    if (!state) state = &bs_test_alloc_global;
+    bs_test_alloc_cur = state;
     bs_trace_reset();
-    bs_err e = 0;
-    bool panicked = false;
+    volatile bs_err e = 0;
+    volatile bool panicked = false;
     bs_test_active = true;
     bs_current_test = name; // 真崩溃不接：崩溃处理打出是哪个测试，然后结束
     if (bs_jmp_save(bs_test_jmp) == 0) {
@@ -1046,76 +1150,10 @@ static bool bs_test_run(const BsTest *t, const char *name, size_t which, const u
     }
     bs_test_active = false;
     bs_current_test = nullptr;
-    bool leaked = bs_debug_report_leaks(&bs_test_alloc_state, panicked); // 测试分配器里没放的：这个测试算失败
-    double ms = (double)(bs_now_ns() - start) / 1e6;
-    bool report = !panicked && e && error_names && strcmp(error_names[e], "expect_failed") != 0; // #expect 已经打过了
-    if (!panicked && !e && !leaked) {
-        if (bs_test_json) bs_test_event("ok", name, nullptr, ms);
-        else printf("ok   %s\n", name);
-        return true;
-    }
-    if (bs_test_json) { // 返回的错误先打（算这个测试的输出），再报失败
-        if (report) bs_report_error(e, error_names);
-        bs_test_event("failed", name, t, ms);
-        return false;
-    }
-    printf("FAIL %s  (%s:%d)\n", name, t->file, t->line);
-    fflush(stdout);
-    if (report) bs_report_error(e, error_names);
-    return false;
-}
-
-// 模糊测试块的语料：文件夹里的文件（不进子文件夹、不要 . 开头的），按名字排好；路径是 UTF-8（Windows 转成宽字符调系统）
-typedef struct BsFiles {
-    char **paths;
-    size_t count, cap;
-} BsFiles;
-
-static void bs_files_add(BsFiles *f, const char *dir, const char *name) {
-    if (f->count == f->cap) {
-        f->cap = f->cap ? f->cap * 2 : 16;
-        f->paths = realloc(f->paths, f->cap * sizeof *f->paths);
-    }
-    size_t len = strlen(dir) + strlen(name) + 2;
-    char *p = malloc(len);
-    snprintf(p, len, "%s/%s", dir, name);
-    f->paths[f->count++] = p;
-}
-
-static int bs_path_cmp(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
-static BsFiles bs_dir_files(const char *dir) {
-    BsFiles f = {0};
-#ifdef _WIN32
-    wchar_t pattern[1024];
-    int n = MultiByteToWideChar(CP_UTF8, 0, dir, -1, pattern, 1020);
-    if (n <= 0) return f;
-    wcscat(pattern, L"\\*");
-    WIN32_FIND_DATAW d;
-    HANDLE h = FindFirstFileW(pattern, &d);
-    if (h == INVALID_HANDLE_VALUE) return f;
-    do {
-        if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || d.cFileName[0] == L'.') continue;
-        char name[1024];
-        if (WideCharToMultiByte(CP_UTF8, 0, d.cFileName, -1, name, sizeof name, nullptr, nullptr) > 0) bs_files_add(&f, dir, name);
-    } while (FindNextFileW(h, &d));
-    FindClose(h);
-#else
-    DIR *d = opendir(dir);
-    if (!d) return f;
-    for (struct dirent *e; (e = readdir(d));) {
-        if (e->d_name[0] == '.') continue;
-        char path[4096];
-        struct stat st;
-        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-        if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) bs_files_add(&f, dir, e->d_name);
-    }
-    closedir(d);
-#endif
-    if (f.count) qsort(f.paths, f.count, sizeof *f.paths, bs_path_cmp);
-    return f;
+    bs_test_alloc_cur = nullptr;
+    bool leaked = bs_debug_report_leaks(state, panicked); // 测试分配器里没放的：这个测试算失败
+    *err = e;
+    return (panicked ? BS_TEST_PANICKED : 0u) | (leaked ? BS_TEST_LEAKED : 0u);
 }
 
 // 整个文件读进来（malloc 的，至少 1 字节）；读不了是空指针
@@ -1142,70 +1180,6 @@ static uint8_t *bs_read_file(const char *path, size_t *size) {
     return buf;
 }
 
-// 模糊测试块在 basalt test 里：语料里的每个文件跑一遍；还没有语料时拿空的输入跑一遍
-static void bs_test_fuzz(const BsTest *t, int argc, char **argv, const char *const *error_names, uint32_t *passed, uint32_t *failed) {
-    BsFiles files = bs_dir_files(t->corpus);
-    if (!files.count && bs_test_selected(t->name, argc, argv)) {
-        if (bs_test_run(t, t->name, 0, (const uint8_t *)"", 0, error_names)) (*passed)++;
-        else (*failed)++;
-    }
-    for (size_t i = 0; i < files.count; i++) {
-        const char *base = strrchr(files.paths[i], '/') + 1;
-        char name[512];
-        snprintf(name, sizeof name, "%s[%s]", t->name, base);
-        if (bs_test_selected(name, argc, argv)) {
-            size_t size = 0;
-            uint8_t *data = bs_read_file(files.paths[i], &size);
-            if (!data) {
-                printf("FAIL %s  (can't read %s)\n", name, files.paths[i]);
-                (*failed)++;
-            } else if (bs_test_run(t, name, 0, data, size, error_names)) {
-                (*passed)++;
-            } else {
-                (*failed)++;
-            }
-            free(data);
-        }
-        free(files.paths[i]);
-    }
-    free(files.paths);
-}
-
-int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names) {
-    bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
-    bool slow = false; // --slow：@slow 的也跑
-    for (int i = 1; i < argc; i++) { // 选项以 -- 开头，bs_test_selected 不当名字片段
-        if (strcmp(argv[i], "--format=json") == 0) bs_test_json = true;
-        if (strcmp(argv[i], "--slow") == 0) slow = true;
-    }
-    uint32_t passed = 0, failed = 0, skipped = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const BsTest *t = &tests[i];
-        if (t->slow && !slow) {
-            if (bs_test_selected(t->name, argc, argv)) skipped++;
-            continue;
-        }
-        if (t->fuzz) {
-            bs_test_fuzz(t, argc, argv, error_names, &passed, &failed);
-            continue;
-        }
-        uint32_t runs = t->each ? t->cases : 1;
-        for (uint32_t k = 0; k < runs; k++) {
-            char name[512];
-            if (t->each) snprintf(name, sizeof name, "%s[%u]", t->name, (unsigned)k);
-            else snprintf(name, sizeof name, "%s", t->name);
-            if (!bs_test_selected(name, argc, argv)) continue;
-            if (bs_test_run(t, name, k, nullptr, 0, error_names)) passed++;
-            else failed++;
-        }
-    }
-    if (bs_test_json) printf("{\"type\":\"suite\",\"event\":\"finished\",\"passed\":%u,\"failed\":%u,\"skipped\":%u}\n", (unsigned)passed, (unsigned)failed, (unsigned)skipped);
-    else if (skipped) printf("%u passed, %u failed, %u slow skipped (basalt test --slow runs them)\n", (unsigned)passed, (unsigned)failed, (unsigned)skipped);
-    else printf("%u passed, %u failed\n", (unsigned)passed, (unsigned)failed);
-    fflush(stdout);
-    return failed ? 1 : 0;
-}
-
 // ---------------------------------------------------------------- basalt fuzz（syntax.md 第 18 节）
 
 int bs_fuzz_init(int *argc, char **argv[]) {
@@ -1217,11 +1191,11 @@ int bs_fuzz_init(int *argc, char **argv[]) {
 int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size_t size, const char *const *error_names) {
     bs_trace_reset();
     bs_err e = fn(data, size);
-    bool leaked = bs_debug_report_leaks(&bs_test_alloc_state, false);
+    bool leaked = bs_debug_report_leaks(&bs_test_alloc_global, false);
     if (e && error_names && strcmp(error_names[e], "expect_failed") != 0) bs_report_error(e, error_names); // #expect 已经打过了
     if (e || leaked) {
-        fflush(stdout);
-        fflush(stderr);
+        bs_fflush(stdout);
+        bs_fflush(stderr);
         abort();
     }
     return 0;
@@ -1229,7 +1203,7 @@ int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size
 
 // ---------------------------------------------------------------- basalt bench（build.md 第 3 节）
 
-static uint64_t bs_now_ns(void) {
+uint64_t bs_now_ns(void) {
 #ifdef _WIN32
     static LARGE_INTEGER freq;
     if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
@@ -1245,10 +1219,10 @@ static uint64_t bs_now_ns(void) {
 
 // 时间写成合适的单位
 static void bs_print_duration(double ns) {
-    if (ns < 1e3) printf("%.1f ns", ns);
-    else if (ns < 1e6) printf("%.2f us", ns / 1e3);
-    else if (ns < 1e9) printf("%.2f ms", ns / 1e6);
-    else printf("%.3f s", ns / 1e9);
+    if (ns < 1e3) bs_printf("%.1f ns", ns);
+    else if (ns < 1e6) bs_printf("%.2f us", ns / 1e3);
+    else if (ns < 1e9) bs_printf("%.2f ms", ns / 1e6);
+    else bs_printf("%.3f s", ns / 1e9);
 }
 
 int bs_bench_main(const BsTest *benches, uint32_t count, int argc, char **argv, const char *const *error_names) {
@@ -1264,8 +1238,8 @@ int bs_bench_main(const BsTest *benches, uint32_t count, int argc, char **argv, 
         if (!bs_test_selected(b->name, argc, argv)) continue;
         bs_err e = b->fn(); // 预热
         if (e) {
-            printf("FAIL %s  (%s:%d)\n", b->name, b->file, b->line);
-            fflush(stdout);
+            bs_printf("FAIL %s  (%s:%d)\n", b->name, b->file, b->line);
+            bs_fflush(stdout);
             if (error_names) bs_report_error(e, error_names);
             failed = 1;
             continue;
@@ -1279,18 +1253,18 @@ int bs_bench_main(const BsTest *benches, uint32_t count, int argc, char **argv, 
             runs += batch;
             if (batch > ((uint64_t)1 << 40)) break;
         }
-        printf("%s: ", b->name);
+        bs_printf("%s: ", b->name);
         bs_print_duration((double)spent / (double)runs);
-        printf(" per run (%llu runs)\n", (unsigned long long)runs);
-        fflush(stdout);
+        bs_printf(" per run (%llu runs)\n", (unsigned long long)runs);
+        bs_fflush(stdout);
     }
     return failed;
 }
 
 static bs_err bs_expect_failed(bs_err code, const char *file, int line, const char *text, const char *left, const char *op, const char *right) {
-    if (left) printf("%s:%d: #expect(%s) failed: left %s, right %s (%s)\n", file, line, text, left, right, op);
-    else printf("%s:%d: #expect(%s) failed\n", file, line, text);
-    fflush(stdout);
+    if (left) bs_printf("%s:%d: #expect(%s) failed: left %s, right %s (%s)\n", file, line, text, left, right, op);
+    else bs_printf("%s:%d: #expect(%s) failed\n", file, line, text);
+    bs_fflush(stdout);
     bs_stop_in_debugger();
     bs_err_trace(true, file, line, "#expect");
     return code;
@@ -1346,8 +1320,8 @@ bs_err bs_expect_str(bool ok, bs_err code, const char *text, const uint8_t *lp, 
     bs_quote_window(a, sizeof a, lp, ll, from, 120);
     bs_quote_window(b, sizeof b, rp, rl, from, 120);
     bs_err e = bs_expect_failed(code, file, line, text, a, op, b);
-    if (ll > 120 || rl > 120 || from > 0) printf("  (lengths %zu and %zu, first difference at byte %zu)\n", ll, rl, diff);
-    fflush(stdout);
+    if (ll > 120 || rl > 120 || from > 0) bs_printf("  (lengths %zu and %zu, first difference at byte %zu)\n", ll, rl, diff);
+    bs_fflush(stdout);
     return e;
 }
 
@@ -1361,23 +1335,23 @@ bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, con
 
 bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line) {
     if (ok) return 0;
-    if (got) printf("%s:%d: #expect_error(%s) failed: got error.%s, want error.%s\n", file, line, text, names[got], names[want]);
-    else printf("%s:%d: #expect_error(%s) failed: got no error, want error.%s\n", file, line, text, names[want]);
-    fflush(stdout);
+    if (got) bs_printf("%s:%d: #expect_error(%s) failed: got error.%s, want error.%s\n", file, line, text, names[got], names[want]);
+    else bs_printf("%s:%d: #expect_error(%s) failed: got no error, want error.%s\n", file, line, text, names[want]);
+    bs_fflush(stdout);
     bs_stop_in_debugger();
     bs_err_trace(true, file, line, "#expect_error");
     return code;
 }
 
 void bs_write_stdout(const uint8_t *ptr, size_t len) {
-    fwrite(ptr, 1, len, stdout);
+    bs_fwrite(ptr, len, stdout);
 }
 
-void bs_flush_stdout(void) { fflush(stdout); }
+void bs_flush_stdout(void) { bs_fflush(stdout); }
 
 void bs_write_stderr(const uint8_t *ptr, size_t len) {
-    fflush(stdout); // 和标准输出交替着写时保持先后（标准输出带缓冲）
-    fwrite(ptr, 1, len, stderr);
+    bs_fflush(stdout); // 和标准输出交替着写时保持先后（标准输出带缓冲）
+    bs_fwrite(ptr, len, stderr);
 }
 
 // std.io 的标准输入：有多少给多少（终端是一行），0 是读完了，-1 是出错；不经 C 的 stdio（不多一层缓冲）
@@ -1538,7 +1512,7 @@ static void bs_hot_write(const char *path, const char *text) {
     FILE *f = fopen(tmp, "wb");
 #endif
     if (!f) return;
-    fputs(text, f);
+    bs_fputs(text, f);
     fclose(f);
 #ifdef _WIN32
     MoveFileExW(wt, wp, MOVEFILE_REPLACE_EXISTING);

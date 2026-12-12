@@ -135,11 +135,11 @@ fn collect(c: *Checker) void {
             .import_decl => |imp| import_one(c, n, imp),
             .comptime_expr => c.ct_decls.push(c.al(), n).!,
             .test_decl => |t| {
-                for (t.attrs) |a| { // 认 @allow、@slow
-                    if (a.name != "slow") {
+                for (t.attrs) |a| { // 认 @allow、@slow、@serial
+                    if (a.name != "slow" and a.name != "serial") {
                         other_attr(c, a, "a test");
                     } else if (a.args.len != 0) {
-                        c.err("S025", c.at(a.span), "'@slow' takes no arguments");
+                        c.err("S025", c.at(a.span), if (a.name == "slow") "'@slow' takes no arguments" else "'@serial' takes no arguments");
                     }
                 }
                 // 普通构建里没有测试的代码，也不查；测试构建里只要根包的

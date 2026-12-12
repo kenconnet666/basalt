@@ -68,7 +68,7 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性（同 C++ 的 attribute_names）
 pub const attribute_names = [_][]const u8{
     "allow",  "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow",
+    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow", "serial",
 };
 
 // 警告的种类的名字（@allow(.unused)）→ 下标；不是种类是 null

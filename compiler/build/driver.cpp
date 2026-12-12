@@ -94,6 +94,13 @@ public:
             const Package &sp = fe_.packages[(size_t)fe_.std_package];
             fe_.hooks = module(path_join(path_join(sp.source, "hooks"), "index.bsl"), Span{}, (unsigned)fe_.std_package) != kNoUnit;
         }
+        if (fe_.test_runner && fe_.std_package >= 0) {
+            const Package &sp = fe_.packages[(size_t)fe_.std_package];
+            if (module(path_join(path_join(sp.source, "diag"), "testing.bsl"), Span{}, (unsigned)fe_.std_package) == kNoUnit) {
+                report(diag) << "can't read std's test runner (std.core.diag.testing): " << read_error_;
+                return false;
+            }
+        }
         // 一层层往下读：units 会变长，按下标走、不拿引用
         for (size_t i = 0; i < fe_.units.size(); i++) {
             {
@@ -576,7 +583,7 @@ bool compile_module(const Frontend &fe, const BuildOptions &o, const CodegenOpti
     }
     if (!cached.empty()) { // 写不进去只是下次没有缓存
         fs::create_directories(path::parent_path(cached));
-        if (write_file_atomic(cached, llvm::ArrayRef<char>(obj->data(), obj->size()))) *in_cache = cached;
+        if (write_cache_file(cached, llvm::ArrayRef<char>(obj->data(), obj->size()))) *in_cache = cached;
     }
     return true;
 }
@@ -674,6 +681,7 @@ bool build(const Toolchain &tc, const BuildOptions &o, std::string &exe, llvm::r
     fe.tc = &tc;
     fe.cache_dir = cache_root(o);
     fe.tests = o.entry != Entry::program;
+    fe.test_runner = o.entry == Entry::tests;
     fe.release = o.release;
     fe.sanitize = o.sanitize;
     fe.profile = o.profile;

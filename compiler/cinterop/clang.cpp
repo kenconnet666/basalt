@@ -177,6 +177,30 @@ std::string cache_lookup(const std::string &dir, llvm::StringRef stem, uint64_t 
     return llvm::sys::fs::exists(path) ? path : std::string();
 }
 
+// 按内容命名的缓存文件（目标文件、编好的 C、读 C 头文件的结果）写好了就不再换：先写临时文件，再给它建一个正式名字的硬链接
+// （名字已经有了就建不成——别人放上的内容一样，算成）。以前改名换掉：几十个构建同时编改过的运行时，一个换掉文件的时候另一个的
+// 链接器正要打开它，Windows 上会短暂没有这个文件（2026-12-11 CI 里报过找不到 basalt_rt-….o）。建不了硬链接的文件系统退回改名
+bool write_cache_file(const std::string &p, llvm::ArrayRef<char> data) {
+    if (llvm::sys::fs::exists(p)) return true;
+    static std::atomic<unsigned> serial{0};
+    llvm::sys::fs::create_directories(llvm::sys::path::parent_path(p));
+    std::string tmp = p + ".tmp" + std::to_string(llvm::sys::Process::getProcessId()) + "." + std::to_string(llvm::get_threadid()) + "." +
+                      std::to_string(serial.fetch_add(1));
+    std::error_code ec;
+    {
+        llvm::raw_fd_ostream os(tmp, ec, llvm::sys::fs::OF_None);
+        if (ec) return false;
+        os.write(data.data(), data.size());
+    }
+    std::error_code linked = llvm::sys::fs::create_hard_link(tmp, p);
+    if (!linked || llvm::sys::fs::exists(p)) {
+        llvm::sys::fs::remove(tmp);
+        return true;
+    }
+    llvm::sys::fs::remove(tmp);
+    return write_file_atomic(p, data);
+}
+
 bool cache_store(const std::string &dir, llvm::StringRef stem, uint64_t key, std::vector<std::string> headers, llvm::ArrayRef<char> data, const char *ext,
                  std::string &path) {
     std::sort(headers.begin(), headers.end());
@@ -185,7 +209,8 @@ bool cache_store(const std::string &dir, llvm::StringRef stem, uint64_t key, std
     if (!with_headers(key, headers, k2)) k2 = key;
     path = cache_file(dir, stem, k2, ext);
     std::string list = llvm::join(headers, "\n");
-    return write_file_atomic(path, data) && write_file_atomic(cache_file(dir, stem, key, ".deps"), llvm::ArrayRef<char>(list.data(), list.size()));
+    // .deps 记这个源文件用到的头文件（头文件变了要换），照旧改名换掉
+    return write_cache_file(path, data) && write_file_atomic(cache_file(dir, stem, key, ".deps"), llvm::ArrayRef<char>(list.data(), list.size()));
 }
 
 // 包里的 C / C++ 源文件：一级键是 clang 的位置、参数、源文件的内容；改了用到的头文件重编、重写清单，没用到的头文件改了不重编

@@ -85,6 +85,12 @@ struct Function {
     const struct CPlan *c_plan = nullptr;
     bool variadic = false;
     std::string section, target_features; // @section(".x")、@target("avx512f")（已经是 +avx512f 的样子）
+    // @target(.{ "avx512f", "avx2" })：多版本（同 GCC 的 target_clones，syntax.md 第 6.2 节）。分派的函数本身没有体：versions 是每组特性
+    // 一个版本、最后一个是默认的（各自查体，#lanes 按各自的宽度），version_checks 是对应的 #cpu_supports 名字（默认的没有）；
+    // 生成的分派第一次调时按先后挑一个记下，之后直接跳过去
+    std::vector<Function *> versions;
+    std::vector<std::vector<std::string>> version_checks;
+    Function *version_of = nullptr; // 多版本里的一个：属于哪个分派
 };
 
 // ---------------------------------------------------------------- 表达式
@@ -630,6 +636,7 @@ struct Test {
     bool is_bench = false;
     bool is_fuzz = false; // fuzz "…" |data|：fn 收 []const u8；basalt test 拿语料里的每个文件跑一遍，basalt fuzz 交给 libFuzzer
     bool slow = false;    // @slow：默认不跑，basalt test --slow 才跑（长的、压测的、看时间的，不进 CI，build.md 第 3 节）
+    bool serial = false;  // @serial：不和别的测试同时跑（改全局的状态：环境变量、当前目录、固定的端口），等并行的跑完一个个跑
     Span span;
     std::string corpus; // 模糊测试块的语料文件夹（包/fuzz/<名字>/，驱动检查完填）
 };

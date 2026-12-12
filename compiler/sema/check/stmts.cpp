@@ -139,7 +139,9 @@ void Checker::check_body(hir::Function *fn) {
     size_t mark = ct_error_mark_;
     ct_error_mark_ = SIZE_MAX;
     live_defers_ = 0; // 函数体最外层的 defer 不经 block()：每个函数从 0 起
+    if (fn->version_of && fn == fn->version_of->versions.front()) version_mark_ = D.count(); // 多版本：几个版本是同一段体
     check_body_inner(fn);
+    if (fn->version_of && fn == fn->version_of->versions.back()) D.dedupe(version_mark_);
     live_defers_ = 0;
     if (ct_error_mark_ != SIZE_MAX && fn->decl) D.drop_since(ct_error_mark_, fn->decl->span); // #compile_error 以后连带的错不报（同 Zig）
     ct_error_mark_ = mark;

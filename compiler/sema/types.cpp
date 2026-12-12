@@ -414,13 +414,14 @@ u64 field_align(const StructType *s, size_t index) {
 
 // GLSL 的 std430 / std140（OpenGL 4.6 规范第 7.6.2.2 节，Vulkan 照用）：标量按自己的大小对齐；两个分量的向量按 2 倍、三个和四个分量的按 4 倍；
 // 矩阵是一列一列的向量（列按列向量的规则对齐）；数组的步长是元素的大小按元素的对齐取整；结构体按成员里最大的对齐。
-// std140 另外把数组的步长、数组和结构体的对齐都取整到 16
+// std140 另外把数组的步长、数组和结构体的对齐都取整到 16。
+// 标量块布局（rule 3，VK_EXT_scalar_block_layout，Vulkan 1.2 起是核心特性）：向量、矩阵都只按分量对齐，紧排（vec3 是 12 字节、对齐 4）
 GpuSlot gpu_slot(const Type *t, u8 rule) {
     using namespace llvm;
     auto up16 = [&](u64 v) { return rule == 2 ? round_up(v, 16) : v; };
     if (auto *v = dyn_cast<VectorType>(t)) {
         u64 s = type_size(v->elem);
-        auto vec = [&](u64 n) { return GpuSlot{n * s, (n == 1 ? 1 : n == 2 ? 2 : 4) * s}; };
+        auto vec = [&](u64 n) { return GpuSlot{n * s, rule == 3 ? s : (n == 1 ? 1 : n == 2 ? 2 : 4) * s}; };
         if (!v->is_matrix()) return vec(v->len);
         GpuSlot col = vec(v->rows);
         u64 stride = up16(round_up(col.size, col.align));

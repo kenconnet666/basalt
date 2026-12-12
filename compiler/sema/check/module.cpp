@@ -306,9 +306,9 @@ void Checker::collect() {
         } else if (auto *c = dyn_cast<Comptime>(n)) {
             ct_decls_.push_back(c);
         } else if (auto *t = dyn_cast<TestDecl>(n)) {
-            for (const Attr &a : t->attrs) { // 认 @allow、@slow
-                if (a.name != "slow") other_attr(a, "a test");
-                else if (!a.args.empty()) D.error("S025", a.span, "'@slow' takes no arguments");
+            for (const Attr &a : t->attrs) { // 认 @allow、@slow、@serial
+                if (a.name != "slow" && a.name != "serial") other_attr(a, "a test");
+                else if (!a.args.empty()) D.error("S025", a.span, "'@" + a.name.str() + "' takes no arguments");
             }
             // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
             if (W.opts.tests && (W.opts.test_modules.empty() || (unit_ < W.opts.test_modules.size() && W.opts.test_modules[unit_]))) test_decls_.push_back(t);
@@ -352,7 +352,8 @@ void Checker::new_test(const TestDecl *t) {
     fn->type = T.function(params, T.error_union(T.any_error(), T.void_t()));
     P.functions.push_back(fn);
     bool slow = llvm::any_of(t->attrs, [](const Attr &a) { return a.name == "slow"; });
-    P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->fuzz != nullptr, slow, t->span, {}});
+    bool serial = llvm::any_of(t->attrs, [](const Attr &a) { return a.name == "serial"; });
+    P.tests.push_back({t->name.str(), fn, 0, t->table != nullptr, t->is_bench, t->fuzz != nullptr, slow, serial, t->span, {}});
     tests_.push_back({fn, t, P.tests.size() - 1});
 }
 

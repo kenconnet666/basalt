@@ -101,6 +101,8 @@ public:
             if (f->module == k_ && f->body && !f->comptime_only && !f->body_pending) { // body_pending 还在：只在编译期求值时查过、跑的时候没人用
                 define(f);
                 if (f->is_export && f->c_plan) c_thunk(f, *f->c_plan, f->symbol, llvm::GlobalValue::ExternalLinkage);
+            } else if (f->module == k_ && !f->versions.empty()) {
+                dispatch(f);
             }
         if (o_.entry != Entry::program) {
             if (k_ == 0) test_main();
@@ -301,7 +303,7 @@ private:
             for (size_t i = 0; i < st->fields.size(); i++) {
                 if (lay.offsets[i] > at) fields.push_back(llvm::ArrayType::get(b_.getInt8Ty(), lay.offsets[i] - at));
                 slots.push_back((unsigned)fields.size());
-                fields.push_back(gpu_storage(st->fields[i].type));
+                fields.push_back(gpu_storage(st->fields[i].type, st->gpu));
                 at = lay.offsets[i] + dl_.getTypeAllocSize(fields.back());
             }
             if (lay.size > at) fields.push_back(llvm::ArrayType::get(b_.getInt8Ty(), lay.size - at));
@@ -320,9 +322,13 @@ private:
         s->setBody(fields, st->byte_packed); // @layout(.packed)：按字节紧排（对齐是 1）
         return s;
     }
-    // GPU 布局的结构体里字段的存放类型：三个分量的向量是 [3 x T]（<3 x T> 按 16 字节占地方）；按 <3 x T> 读写只碰 12 字节
-    llvm::Type *gpu_storage(const Type *t) {
-        if (auto *v = dyn_cast<VectorType>(t); v && !v->is_matrix() && v->len == 3) return llvm::ArrayType::get(mem_type(v->elem), 3);
+    // GPU 布局的结构体里字段的存放类型：三个分量的向量是 [3 x T]（<3 x T> 按 16 字节占地方）；按 <3 x T> 读写只碰 12 字节。
+    // 标量块布局（rule 3）里向量、矩阵只按分量对齐：都按分量的数组放（<4 x float> 的 16 字节对齐会让 LLVM 在前面补空）
+    llvm::Type *gpu_storage(const Type *t, u8 rule) {
+        if (auto *v = dyn_cast<VectorType>(t)) {
+            if (rule == 3) return llvm::ArrayType::get(mem_type(v->elem), dl_.getTypeStoreSize(mem_type(t)) / dl_.getTypeStoreSize(mem_type(v->elem)));
+            if (!v->is_matrix() && v->len == 3) return llvm::ArrayType::get(mem_type(v->elem), 3);
+        }
         return mem_type(t);
     }
     // 第 i 个字段在 IR 的结构体里是第几个元素（有 @align 的前面多了对齐用的元素）
@@ -858,6 +864,47 @@ private:
     // 外部链接：C 的（extern / export）、别的模块的（这里只声明）、别的模块调到的；其余是 internal（优化器能内联、删掉）
     bool external(const hir::Function *f) const { return f->is_extern || f->is_export || f->module != k_ || f->used_outside; }
 
+    // @target(.{ … }) 的分派（syntax.md 第 6.2 节）：第一次调时按写的先后挑第一个这台机器支持的版本（#cpu_supports，都不支持用默认的）、
+    // 存进 <符号>.impl，之后直接跳过去；参数原样转（musttail，签名和各版本一样）。两个线程同时第一次调各挑各的，挑出来的是同一个
+    void dispatch(hir::Function *f) {
+        llvm::Function *fn = declare(f).fn;
+        llvm::Type *p = ptr_t();
+        auto *slot = new llvm::GlobalVariable(m_, p, false, llvm::GlobalValue::InternalLinkage, llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)),
+                                              f->symbol + ".impl");
+        auto *entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
+        auto *pick = llvm::BasicBlock::Create(ctx_, "pick", fn);
+        auto *go = llvm::BasicBlock::Create(ctx_, "go", fn);
+        b_.SetInsertPoint(entry);
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        llvm::LoadInst *cur = b_.CreateAlignedLoad(p, slot, llvm::Align(8));
+        cur->setAtomic(llvm::AtomicOrdering::Monotonic);
+        b_.CreateCondBr(b_.CreateIsNull(cur), pick, go);
+        b_.SetInsertPoint(pick);
+        llvm::Value *chosen = declare(f->versions.back()).fn; // 默认的
+        for (size_t i = f->versions.size() - 1; i-- > 0;) { // 从后往前套：写在前面的先查
+            llvm::Value *ok = nullptr;
+            for (const std::string &x : f->version_checks[i]) {
+                llvm::Value *c = cpu_supports(x);
+                ok = ok ? b_.CreateAnd(ok, c) : c;
+            }
+            chosen = b_.CreateSelect(ok, declare(f->versions[i]).fn, chosen);
+        }
+        llvm::StoreInst *st = b_.CreateAlignedStore(chosen, slot, llvm::Align(8));
+        st->setAtomic(llvm::AtomicOrdering::Monotonic);
+        b_.CreateBr(go);
+        b_.SetInsertPoint(go);
+        llvm::PHINode *target = b_.CreatePHI(p, 2);
+        target->addIncoming(cur, entry);
+        target->addIncoming(chosen, pick);
+        std::vector<llvm::Value *> args;
+        for (llvm::Argument &a : fn->args()) args.push_back(&a);
+        llvm::CallInst *call = b_.CreateCall(fn->getFunctionType(), target, args);
+        call->setCallingConv(fn->getCallingConv());
+        call->setTailCallKind(llvm::CallInst::TCK_MustTail);
+        if (fn->getReturnType()->isVoidTy()) b_.CreateRetVoid();
+        else b_.CreateRet(call);
+    }
+
     void define(hir::Function *f) {
         FnInfo &info = declare(f);
         fn_ = info.fn;
@@ -1130,7 +1177,8 @@ private:
     }
 
     // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、
-    // 模糊测试块的函数、语料文件夹、是不是 @slow）交给 bs_test_main / bs_bench_main：筛选、接住 panic、报泄漏、打结果都在运行时里
+    // 模糊测试块的函数、语料文件夹、@slow / @serial 的位）交给 bs_test_main（std.core.diag.testing 里 basalt 写的运行器：筛选、
+    // 几个线程并行跑、按先后打结果）/ bs_bench_main（运行时里）
     void test_main() {
         if (o_.entry == Entry::fuzz) return fuzz_main();
         bool bench = o_.entry == Entry::benches;
@@ -1144,7 +1192,7 @@ private:
             bool plain = !t.table && !t.is_fuzz;
             rows.push_back(llvm::ConstantStruct::get(row_t, {string_global(t.name), plain ? fn : null, file_name(t.span), b_.getInt32(line(t.span)),
                                                              t.table ? fn : null, b_.getInt32(t.cases), t.is_fuzz ? fn : null,
-                                                             t.is_fuzz ? string_global(t.corpus) : null, b_.getInt32(t.slow)}));
+                                                             t.is_fuzz ? string_global(t.corpus) : null, b_.getInt32((t.slow ? 1u : 0u) | (t.serial ? 2u : 0u))}));
         }
         auto *at = llvm::ArrayType::get(row_t, rows.size());
         auto *table = new llvm::GlobalVariable(m_, at, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(at, rows), "bs.tests");
@@ -1269,7 +1317,22 @@ private:
     }
 
     // 一个位置上读写用的对齐：@layout(.packed) 的字段（和它里面的元素）按 1 字节，别的照类型
-    llvm::Align align_at(llvm::Value *addr, const Type *t) { return unaligned_.count(addr) ? llvm::Align(1) : align_of(t); }
+    // 在 addr 上按 t 读写的对齐：类型自己的，地址实际的对齐更小时取它（low_align_）
+    llvm::Align align_at(llvm::Value *addr, const Type *t) {
+        auto it = low_align_.find(addr);
+        return it == low_align_.end() ? align_of(t) : std::min(it->second, align_of(t));
+    }
+    // 结构体 base 的第 i 个字段的地址；字段实际的对齐比它的类型小时记下（@layout(.packed) 的是 1，GPU 布局按算好的：
+    // .scalar 里的 Vec4 只按 4 字节对齐，按 16 字节读写会用要求对齐的指令），base 本身没对齐的也传下去
+    llvm::Value *field_addr(const StructType *st, llvm::Value *base, size_t i) {
+        llvm::Value *p = b_.CreateStructGEP(struct_type(st), base, field_slot(st, i));
+        std::optional<llvm::Align> low;
+        if (st->byte_packed) low = llvm::Align(1);
+        else if (st->gpu && llvm::Align(field_align(st, i)) < align_of(st->fields[i].type)) low = llvm::Align(field_align(st, i));
+        if (auto it = low_align_.find(base); it != low_align_.end()) low = low ? std::min(*low, it->second) : it->second;
+        if (low) low_align_[p] = *low;
+        return p;
+    }
 
     // 向量按 <N x 内存里的分量> 读写（矩阵在内存里是数组，也按向量整个读写）；bool、不整字节的整数再截 / 扩成值的类型
     llvm::Type *access_type(const Type *t) {
@@ -2139,8 +2202,7 @@ private:
         case hir::EK::struct_init: {
             auto *si = cast<hir::StructInit>(e);
             auto *st = cast<StructType>(e->type);
-            llvm::StructType *lt = struct_type(st);
-            for (size_t i = 0; i < si->fields.size(); i++) emit_into(si->fields[i], b_.CreateStructGEP(lt, dst, field_slot(st, i)));
+            for (size_t i = 0; i < si->fields.size(); i++) emit_into(si->fields[i], field_addr(st, dst, i));
             return;
         }
         case hir::EK::array_init: {
@@ -2663,9 +2725,7 @@ private:
             auto *st = cast<StructType>(f->base->type);
             llvm::Value *base = place_or_temp(f->base);
             at(e->span);
-            llvm::Value *p = b_.CreateStructGEP(struct_type(st), base, field_slot(st, f->index));
-            if (st->byte_packed || unaligned_.count(base)) unaligned_.insert(p); // @layout(.packed) 的字段：地址可能没对齐
-            return p;
+            return field_addr(st, base, f->index);
         }
         case hir::EK::payload: {
             // 载荷在第 1 个字段的地址上；checked 时 debug 档先查标签
@@ -2723,7 +2783,7 @@ private:
                 at(e->span);
                 if (ix->checked && checks()) bounds(i, b_.getInt64(a->len), e->span);
                 llvm::Value *p = b_.CreateInBoundsGEP(mem_type(bt), base, {b_.getInt64(0), i});
-                if (unaligned_.count(base)) unaligned_.insert(p);
+                if (auto it = low_align_.find(base); it != low_align_.end()) low_align_[p] = it->second; // 没对齐的数组：元素也没对齐
                 return p;
             }
             if (isa<SliceType>(bt)) {
@@ -3525,7 +3585,7 @@ private:
     std::optional<CoroState> coro_;
     llvm::DenseMap<const StructType *, llvm::Function *> await_wrappers_, final_wrappers_;
     llvm::DenseMap<const UnionType *, llvm::StructType *> unions_;
-    llvm::DenseSet<llvm::Value *> unaligned_; // @layout(.packed) 的字段的地址：读写按 1 字节对齐
+    llvm::DenseMap<llvm::Value *, llvm::Align> low_align_; // 实际的对齐比类型小的地址（field_addr 记的）：读写按它
     llvm::DenseMap<const hir::ConstSlice *, llvm::Constant *> const_arrays_; // 编译期算出来的切片的元素
     llvm::DenseMap<const hir::Global *, llvm::GlobalVariable *> globals_;
     std::map<const hir::Function *, FnInfo> fns_;

@@ -1185,6 +1185,7 @@ private:
             args.push_back(copy(eval(a)));
             if (stop()) return {};
         }
+        if (!fn->versions.empty()) fn = fn->versions.back(); // 多版本的分派：编译期跑默认的版本
         if (!hooks_.ensure_body(fn) || !fn->body) {
             fail(c->span, "'" + fn->display + "' has no body that can run (it has errors, or it's external)");
             return {};

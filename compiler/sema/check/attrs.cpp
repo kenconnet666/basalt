@@ -290,6 +290,22 @@ void Checker::fn_attrs(hir::Function *fn, const FnDecl *f) {
             }
         } else if (n == "section") {
             if (auto s = attr_string(a)) fn->section = *s;
+        } else if (n == "target" && a.args.size() == 1 && isa<AnonInit>(a.args[0])) { // @target(.{ "avx512f", "avx2,fma" })：多版本
+            for (const InitItem &item : cast<AnonInit>(a.args[0])->items) {
+                const hir::StrConst *sc = item.name.empty() ? ct_string(item.value, "a version's CPU features") : nullptr;
+                if (!item.name.empty()) D.error("S025", item.name_span, "'@target(.{ … })' lists the versions' CPU features as strings: .{ \"avx512f\", \"avx2,fma\" }");
+                if (!sc) continue;
+                std::vector<std::string> checks;
+                llvm::SmallVector<StringRef, 4> feats;
+                StringRef(sc->value).split(feats, ',', -1, false);
+                for (StringRef x : feats) {
+                    x = x.trim();
+                    if (!cpu_feature_known(x)) D.error("S002", item.value->span, "'" + x.str() + "' isn't a CPU feature the version's check (#cpu_supports) knows (sse4.2, avx2, fma, bmi2, avx512f …)");
+                    else checks.push_back(x.str());
+                }
+                if (!checks.empty()) fn->version_checks.push_back(std::move(checks));
+            }
+            if (cast<AnonInit>(a.args[0])->items.empty()) D.error("S025", a.span, "'@target(.{ … })' needs at least one version");
         } else if (n == "target") { // @target("avx512f,bmi2") → "+avx512f,+bmi2"
             if (auto s = attr_string(a)) {
                 llvm::SmallVector<StringRef, 4> feats;
@@ -721,12 +737,12 @@ hir::Expr *Checker::flags_value(EnumType *et, llvm::ArrayRef<InitItem> items, Sp
 
 // @layout(.packed)：按字节紧排（LLVM 的 packed 结构体）；字段只收标量、数组和别的紧排的结构体
 //（生成时字段的读写按 1 字节对齐；字段不能取地址，地址可能没对齐）。
-// @layout(.std430) / @layout(.std140)：按 GPU 缓冲的规则排（gpu_layout；和着色器里的结构体一样，用户 2026-12-11 点名要修
+// @layout(.std430) / @layout(.std140) / @layout(.scalar)：按 GPU 缓冲的规则排（gpu_layout；和着色器里的结构体一样，用户 2026-12-11 点名要修
 // “Vec3 加 f32 我们这边 32 字节、着色器那边 16 字节”）
 void Checker::layout_attr(NamedType *t, const Attr &a, Span at) {
     auto *el = a.args.size() == 1 ? dyn_cast<EnumLit>(a.args[0]) : nullptr;
-    if (!el || (el->name != "packed" && el->name != "std430" && el->name != "std140")) {
-        D.error("S025", a.span, "'@layout' takes .packed (bytes without padding), .std430 or .std140 (laid out like a GPU buffer)");
+    if (!el || (el->name != "packed" && el->name != "std430" && el->name != "std140" && el->name != "scalar")) {
+        D.error("S025", a.span, "'@layout' takes .packed (bytes without padding), .std430, .std140 or .scalar (laid out like a GPU buffer)");
         return;
     }
     auto *st = dyn_cast<StructType>(t);
@@ -734,7 +750,7 @@ void Checker::layout_attr(NamedType *t, const Attr &a, Span at) {
         D.error("S025", at, st ? "a 'packed struct(…)' is laid out by bits already; '@layout' doesn't apply to it" : "'@layout' applies to structs");
         return;
     }
-    if (el->name != "packed") return gpu_layout_attr(st, el->name == "std430" ? 1 : 2, at);
+    if (el->name != "packed") return gpu_layout_attr(st, el->name == "std430" ? 1 : el->name == "std140" ? 2 : 3, at);
     bool ok = true;
     if (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })) {
         D.error("S025", at, "'@layout(.packed)' packs bytes without padding; '@align' doesn't apply to it or its fields");
@@ -748,9 +764,9 @@ void Checker::layout_attr(NamedType *t, const Attr &a, Span at) {
     st->byte_packed = ok;
 }
 
-// @layout(.std430 / .std140)：每个字段在我们这边内存里的样子要和 GPU 上的一样（不一样的报错、说改成什么），才能整块拷给 GPU
+// @layout(.std430 / .std140 / .scalar)：每个字段在我们这边内存里的样子要和 GPU 上的一样（不一样的报错、说改成什么），才能整块拷给 GPU
 void Checker::gpu_layout_attr(StructType *st, u8 rule, Span at) {
-    const char *name = rule == 1 ? "std430" : "std140";
+    const char *name = rule == 1 ? "std430" : rule == 2 ? "std140" : "scalar";
     if (st->align || llvm::any_of(st->fields, [](const StructField &f) { return f.align != 0; })) {
         D.error("S025", at, std::string("'@layout(.") + name + ")' places every field by the GPU's rules; '@align' doesn't apply to it or its fields");
         return;
@@ -809,6 +825,6 @@ bool Checker::unaligned_place(const hir::Expr *e) {
 
 llvm::ArrayRef<bs::StringRef> bs::attribute_names() {
     static const StringRef all[] = {"allow", "inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
-                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow"};
+                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow", "serial"};
     return all;
 }

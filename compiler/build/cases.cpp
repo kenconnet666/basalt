@@ -444,8 +444,8 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
 
     // 并行跑（用户 2026-12-11 定：CI 的测试适当并行；卡时间、压测的不进回归档）：线程池里一个用例一个任务，
     // 结果按名字的顺序打（前面的都做完了就打出来）。模糊测试的用例（精简语料时换进程的当前目录、libFuzzer 自己吃满一个核）
-    // 和热重载的（等程序打出一行再改文件）放在最后一个一个跑。线程数：BASALT_TEST_JOBS，不然逻辑核数的一半（CI 里两个平台同时跑；
-    // 每个构建里不再开线程池，见 run_one 的 o.threads）
+    // 和热重载的（等程序打出一行再改文件）放在最后一个一个跑。线程数：BASALT_TEST_JOBS，不然逻辑核数（每个构建里不再开线程池，
+    // 见 run_one 的 o.threads；2026-12-11 量过：取一半时 CI 里 Windows 先跑完以后 Linux 只用得上半台机器，--o2-again 从 18 s 变成 80 s）
     std::vector<size_t> pooled, serial;
     for (size_t i = 0; i < files.size(); i++) {
         auto buf = llvm::MemoryBuffer::getFile(files[i]);
@@ -453,7 +453,7 @@ int run_cases(const Toolchain &tc, const std::string &root, const std::vector<st
         bool alone = text.contains("// #fuzz") || text.contains("// #hot:");
         (alone ? serial : pooled).push_back(i);
     }
-    unsigned jobs = std::max(1u, llvm::hardware_concurrency().compute_thread_count() / 2);
+    unsigned jobs = std::max(1u, llvm::hardware_concurrency().compute_thread_count());
     if (auto env = llvm::sys::Process::GetEnv("BASALT_TEST_JOBS")) jobs = (unsigned)std::max(1, atoi(env->c_str()));
     unsigned passed = 0, failed = 0, skipped = 0;
     std::mutex mu;

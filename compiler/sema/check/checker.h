@@ -577,6 +577,10 @@ private:
     bool resource_type(Type *t);                 // 有 deinit（S106 / S112 / S113）
     const char *copied_from(const hir::Expr *e); // 值是从别处（字段、元素、*p、全局、别的局部变量）复制来的：说是哪种；新拿到的给空
     void queue_body(hir::Function *fn); // 排进这个模块要查的体（试查时排的记进 W.shadow_fns）
+    void make_versions(hir::Function *fn); // @target(.{ … })：造各个版本、排它们的体；fn 成了分派
+    static bool cpu_feature_known(StringRef name); // #cpu_supports、@target(.{ … }) 认的特性名（compiler-rt 的 __cpu_model 里有的）
+    unsigned vector_bits() const;                  // 正在查的函数的目标上一个向量寄存器几位（#lanes）
+    size_t version_mark_ = 0;                      // 多版本的体：查第一个版本前的诊断数（查完最后一个去掉重复的）
     void shadow_check(const Node *n, const std::vector<std::pair<const Capture *, Type *>> &captures = {});
     void shadow_expr(const Node *n); // 同 shadow_check，查的是一个表达式
     void index_callee(const Node *callee); // 出错的调用：被调的函数名（f、mod.f）照样指到声明

@@ -209,7 +209,7 @@ struct StructType : NamedType {
     IntType *backing = nullptr;  // packed struct(u8)：按位排，整个就是这个整数（syntax.md 第 5 节）
     std::vector<u16> bit_offset; // packed struct：每个字段从第几位起
     bool byte_packed = false;    // @layout(.packed)：按字节紧排、没有填充
-    u8 gpu = 0;                  // @layout(.std430) 1 / @layout(.std140) 2：按 GPU 缓冲的规则排（gpu_layout）
+    u8 gpu = 0;                  // @layout(.std430) 1 / @layout(.std140) 2 / @layout(.scalar) 3：按 GPU 缓冲的规则排（gpu_layout）
     u32 align = 0;               // 类型上的 @align(n)：整个至少按 n 对齐（大小跟着补齐）
     StructType() : NamedType(TK::struct_) {}
     bool is_tuple() const { return shape == Shape::tuple; }

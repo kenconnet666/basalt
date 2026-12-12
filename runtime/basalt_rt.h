@@ -13,13 +13,15 @@ typedef uint16_t bs_err;
 
 // ---------------------------------------------------------------- 分配、有栈协程
 
-// 分配：std.core.mem 的 c_allocator / mem.Gpa（系统分配）、std.core.testing.allocator（调试分配器：测试之间查泄漏、重复释放、大小对不上）调的，
+// 分配：std.core.mem 的 c_allocator / mem.Gpa（系统分配）、std.core.testing.allocator（调试分配器：每个测试查泄漏、重复释放、大小对不上）调的，
 // 参数都是标量（std 里用接口包起来）。给 C / C++ 库的分配器钩子在 std.core.hooks 生成的 basalt_std.h 里（std.md 第 9 节）
 uint8_t *bs_sys_alloc(size_t size, size_t align);
 void bs_sys_free(uint8_t *p, size_t size, size_t align);
-uint8_t *bs_test_alloc(size_t size, size_t align);
-bool bs_test_resize(uint8_t *p, size_t old_size, size_t new_size, size_t align);
-void bs_test_free(uint8_t *p, size_t size, size_t align);
+// 测试分配器：state 是 bs_test_alloc_state() 拿的（这个线程上正在跑的测试的那份；不在测试里是全局的那份）
+void *bs_test_alloc_state(void);
+uint8_t *bs_test_alloc(void *state, size_t size, size_t align);
+bool bs_test_resize(void *state, uint8_t *p, size_t old_size, size_t new_size, size_t align);
+void bs_test_free(void *state, uint8_t *p, size_t size, size_t align);
 
 // 有栈协程（std.core.co.Coroutine）：按页要栈（*size 取整后写回、下面带保护页，返回能用的最低地址）、还栈；
 // 在 [lo, lo + size) 上排好第一次切进去的样子（从 fn(arg) 开始，fn 不返回）；切换：寄存器压在当前栈上、栈顶存进 *from，换到 to
@@ -49,7 +51,8 @@ int bs_report_error(bs_err e, const char *const *names);
 
 // ---------------------------------------------------------------- basalt test / bench / fuzz（build.md 第 3 节）
 
-// 生成的 main 把测试表交给 bs_test_main；测试里 panic 时跳回来，这个测试算失败、后面的照跑
+// 生成的 main 把测试表交给 bs_test_main（basalt 写的运行器，在 std.core.diag.testing）；它按线程调 bs_test_call 跑一个，
+// 测试里 panic 时跳回来，这个测试算失败、别的照跑
 typedef struct BsTest {
     const char *name;
     bs_err (*fn)(void);
@@ -60,9 +63,20 @@ typedef struct BsTest {
     /* 模糊测试块 fuzz "…" |data|：fn 是空的，语料文件夹里的每个文件跑一遍（名字后面带 [文件名]），还没有语料时拿空的输入跑一遍 */
     bs_err (*fuzz)(const uint8_t *, size_t);
     const char *corpus;
-    uint32_t slow; /* @slow：默认不跑，参数里有 --slow 才跑（长的、压测的、看时间的不进 CI） */
+    uint32_t flags; /* BS_TEST_SLOW：@slow，默认不跑，--slow 才跑（长的、压测的、看时间的不进 CI）；BS_TEST_SERIAL：@serial，等并行的跑完一个个跑 */
 } BsTest;
-int bs_test_main(const BsTest *tests, uint32_t count, int argc, char **argv, const char *const *error_names);
+#define BS_TEST_SLOW 1u
+#define BS_TEST_SERIAL 2u
+#define BS_TEST_PANICKED 1u
+#define BS_TEST_LEAKED 2u
+void bs_test_init(void); // 测试里哈希的种子固定
+uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
+bool bs_debugger_present(void); // 有调试器挂着：运行器一个个在主线程上跑
+uint64_t bs_now_ns(void);
+// 这个线程后面写的输出攒起来（bs_capture_end 交出 malloc 的缓冲和长度，bs_capture_free 放）：测试并行跑时按先后打
+void bs_capture_begin(void);
+uint8_t *bs_capture_end(size_t *len);
+void bs_capture_free(uint8_t *p);
 // basalt fuzz：生成的 LLVMFuzzerInitialize / LLVMFuzzerTestOneInput 转过来。返回了错误、测试分配器里漏了块按崩溃算（abort，
 // libFuzzer 存下这个输入）；panic 照常退出，libFuzzer 也当崩溃
 int bs_fuzz_init(int *argc, char ***argv);
@@ -97,6 +111,6 @@ void *bs_environ(void);
 
 // ---------------------------------------------------------------- 哈希（#hash、@derive(.hash)、std 的容器；syntax.md 第 5.2 节）
 // 定长的值的哈希直接生成在 IR 里（乘法折叠，codegen/emit_ir.cpp 的 hash）；这里是种子和按内容的那个。
-// 种子每个进程随机（防碰撞攻击，std.md 第 5 节），测试里固定（bs_test_main）
+// 种子每个进程随机（防碰撞攻击，std.md 第 5 节），测试里固定（bs_test_init）
 extern uint64_t bs_hash_seed;
 uint64_t bs_hash_bytes(const void *p, size_t n); // []const u8 的 #hash：rapidhash

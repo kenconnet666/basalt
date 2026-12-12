@@ -572,11 +572,48 @@ void Checker::resolve_signature(hir::Function *fn) {
         if (f->body && !isa<Unsupported>(f->body)) D.error("S002", f->body->span, "an extern function has no body");
     } else if (!f->body) {
         D.error("P001", f->name_span, "the function '" + f->name + "' needs a body");
+    } else if (!fn->version_checks.empty()) {
+        make_versions(fn);
     } else if (W.units[unit_].lazy && !f->is_export && !fn_env_.count(fn) && !fn_self_.count(fn)) {
         fn->body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
     } else {
         queue_body(fn);
     }
+}
+
+// @target(.{ "avx512f", "avx2" })：每组特性一个版本、再加一个默认的（这个模块的目标），各自查体——#lanes 按各自的宽度、
+// LLVM 按各自的特性选指令；fn 本身成了分派（没有体，codegen 的 dispatch 生成）。同一段体查几遍报的一样的错只留一个（check_body）
+void Checker::make_versions(hir::Function *fn) {
+    const FnDecl *f = fn->decl;
+    if (f->is_inline || fn->is_export || fn->comptime_only || fn_env_.count(fn) || fn_self_.count(fn)) {
+        D.error("S025", f->name_span, "'@target(.{ … })' makes versions of a plain function (not inline, exported, generic or a method of a generic type)");
+        fn->version_checks.clear();
+        queue_body(fn);
+        return;
+    }
+    auto add = [&](std::string features, std::string tag) {
+        auto *v = P.make<hir::Function>();
+        *v = *fn;
+        v->params.clear();
+        for (hir::Local *p : fn->params) v->params.push_back(P.make<hir::Local>(*p));
+        v->version_checks.clear();
+        v->target_features = std::move(features);
+        v->symbol = fn->symbol + "." + tag;
+        v->version_of = fn;
+        P.functions.push_back(v);
+        queue_body(v);
+        fn->versions.push_back(v);
+    };
+    for (const std::vector<std::string> &checks : fn->version_checks) {
+        std::string features, tag;
+        for (const std::string &x : checks) {
+            features += (features.empty() ? "+" : ",+") + x;
+            tag += (tag.empty() ? "" : "_") + x;
+        }
+        if (!fn->target_features.empty()) features += "," + fn->target_features;
+        add(features, tag);
+    }
+    add(fn->target_features, "default");
 }
 
 void Checker::queue_body(hir::Function *fn) {

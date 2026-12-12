@@ -306,6 +306,8 @@ int main(int argc, char **argv) {
             for (const std::string &r : rest) argv2.push_back(r);
             if (cmd == "test" && diag_format() == DiagFormat::json) argv2.push_back("--format=json"); // 测试的结果也是一行一个 JSON 事件（bs_test_main）
             if (cmd == "test" && slow) argv2.push_back("--slow"); // @slow 的也跑
+            std::string test_threads = "--test-threads=" + std::to_string(o.threads);
+            if (cmd == "test" && o.threads) argv2.push_back(test_threads); // 工作区里各成员同时跑时分到的线程数（测试程序里几个测试同时跑）
             std::string err;
             int rc = run_process(exe, argv2, {}, 0, &err);
             if (rc < 0) report(llvm::errs()) << "running " << exe << " failed: " << err;

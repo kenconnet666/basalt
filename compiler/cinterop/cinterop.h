@@ -36,6 +36,8 @@ bool compile_cached(const Toolchain &tc, const std::string &src, const std::vect
 int run_driver(const Toolchain &tc, const std::vector<std::string> &args, llvm::ArrayRef<std::optional<llvm::StringRef>> redirects, std::string *error);
 // 先写临时文件再改名：几个构建同时跑也不会读到半个文件
 bool write_file_atomic(const std::string &path, llvm::ArrayRef<char> data);
+// 按内容命名的缓存文件：已经有了就不换（别人写的内容一样）；没有时原子地放上去、不盖掉别人同时放上的（clang.cpp）
+bool write_cache_file(const std::string &path, llvm::ArrayRef<char> data);
 
 // 读一个 C 头文件模块（package.jsonc 的 "c" 的 "modules"，syntax.md 第 17.1、17.2 节，cimport.cpp）：clang 读头文件，
 // 声明翻成一段 basalt 源码（之后和别的模块一样检查、生成）；static inline 的函数要的 C 包装放在 wrappers（编进程序）；

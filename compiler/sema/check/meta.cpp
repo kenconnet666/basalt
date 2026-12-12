@@ -224,6 +224,21 @@ hir::Expr *Checker::builtin_inner(const BuiltinCall *b, Type *expected) {
     if (args.empty() && name == "EnumField") return type_value(T.enum_field_t(), s);
     if (name == "fields") return takes(1) ? fields_of(resolve_type(args[0]), s, args[0]->span) : error_expr(s);
     if (name == "zero") return takes(1) ? zero_value(resolve_type(args[0]), s) : error_expr(s);
+    // #lanes(T)：正在查的函数的目标上一个向量寄存器装几个 T（编译期常量，syntax.md 第 6.2 节）：默认的 x86-64-v3（AVX2）256 位、
+    // 特性里有 avx512f 的 512 位；多版本的函数（@target(.{ … })）每个版本各算各的，贴进去的 inline fn 按贴到的函数算
+    if (name == "lanes") {
+        if (!takes(1)) return error_expr(s);
+        Type *t = resolve_type(args[0]);
+        if (t->kind == TK::error) return error_expr(s);
+        unsigned bits = 0;
+        if (IntType *it = int_repr(t)) bits = it->bits;
+        else if (auto *ft = dyn_cast<FloatType>(t)) bits = ft->bits;
+        if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
+            D.error("S002", s, "#lanes takes an integer or float of 8, 16, 32 or 64 bits, found " + type_name(t));
+            return error_expr(s);
+        }
+        return P.make<hir::IntConst>(T.untyped_int(), s, APInt(hir::kConstBits, vector_bits() / bits));
+    }
     if (name == "type_kind" || name == "elem" || name == "bits" || name == "is_signed" || name == "return_type") { // 类型自省：编译期常量
         if (!takes(1)) return error_expr(s);
         Type *t = resolve_type(args[0]);
@@ -601,12 +616,7 @@ hir::Expr *Checker::ir_builtin(const BuiltinCall *b) {
             if (a->type->kind != TK::error) D.error("S019", args[0]->span, "'#cpu_supports' takes the feature's name as a string known at compile time");
             return error_expr(s);
         }
-        static const char *const features[] = {
-#define X86_FEATURE_COMPAT(ENUM, STR, PRIORITY, ABI_VALUE) STR,
-#define X86_MICROARCH_LEVEL(ENUM, STR, PRIORITY, ABI_VALUE) STR,
-#include <llvm/TargetParser/X86TargetParser.def>
-        };
-        if (!llvm::is_contained(features, StringRef(sc->value))) {
+        if (!cpu_feature_known(sc->value)) {
             D.error("S002", args[0]->span, "'" + sc->value + "' isn't a CPU feature '#cpu_supports' knows (the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …)");
             return error_expr(s);
         }
@@ -1527,6 +1537,20 @@ void Checker::run_comptime_block(hir::Function *fn, const Comptime *c) {
     comptime_eval(P, T, D, hooks(), P.make<hir::StmtExpr>(T.void_t(), c->span, body, P.make<hir::Undef>(T.void_t(), c->span)), c->span);
 }
 
+// compiler-rt / libgcc 启动时填的 __cpu_model 认的特性名和 x86-64-v2 这些级别（X86TargetParser.def）
+bool Checker::cpu_feature_known(StringRef name) {
+    static const char *const features[] = {
+#define X86_FEATURE_COMPAT(ENUM, STR, PRIORITY, ABI_VALUE) STR,
+#define X86_MICROARCH_LEVEL(ENUM, STR, PRIORITY, ABI_VALUE) STR,
+#include <llvm/TargetParser/X86TargetParser.def>
+    };
+    return llvm::is_contained(features, name);
+}
+
+unsigned Checker::vector_bits() const {
+    return cur_fn_ && StringRef(cur_fn_->target_features).contains("+avx512f") ? 512 : 256;
+}
+
 } // namespace bs::sema
 
 llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
@@ -1539,7 +1563,7 @@ llvm::ArrayRef<bs::StringRef> bs::builtin_names() {
         // 运算和转换
         "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
         "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix", "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
-        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "read_mxcsr", "write_mxcsr", "black_box",
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr", "write_mxcsr", "black_box",
         // 控制、测试、调试
         "expect", "expect_error", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
         "return_address", "frame_address", "call", "write",
@@ -1583,5 +1607,6 @@ TEST("内建的名字表：表里的检查器都认得") {
     check(m, "t", t, d);
     CHECK(d.all().size() == 1 && StringRef(d.all()[0].message).contains("unknown builtin"));
 }
+
 
 } // namespace bs
