@@ -1627,7 +1627,6 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 for (f.params) |p| generic = generic or compile_time_param(p) or has_infer(p.ty);
                 if (generic) {
                     nd.generic_fns.put(x.al(), f.name, f).!;
-                    skip_range(x, d.span); // 泛型的方法按实例查体：那一步
                     continue;
                 }
                 // 泛型类型实例的方法用到才定签名（同 C++ 类模板的成员函数）：签名里会造新的实例，一造实例就定全部签名会一直造下去

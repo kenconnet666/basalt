@@ -598,7 +598,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) io.Error!void'");
         return;
     }
-    const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at) orelse return;
+    const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format") orelse return;
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), self_arg).!;
     args.push(b.al(), coerce(b, chain_writer(b, c), fsig.data.function.params[1])).!;

@@ -3,15 +3,14 @@
 比法同 C++ 的 test-cases（compiler/build/cases.cpp 的 match_diags）：每条诊断要对上一条期望、每条期望要有诊断，位置按行。
 用户 2026-12-12 定重写不必逐行照 C++，所以检查器的验收是用例、不是 C++ 的转储（plan.md 的“自举”一行）。
 
-检查器还在一块块移植：还没移植的地方——碰到了没移植的写法的函数、模块，记下来的初值 / 默认值 / 属性，模板（泛型函数、类型构造器）、
-测试块和 comptime 块，还没移植的检查的诊断编号——那里的诊断和期望都不比，数字里分开记“比了”和“跳过”。
+2026-12-12 起用例里的期望全比上了（sema/ 的 458 条，模板按实例比）。还留着兜底的跳过：碰到了还没移植的写法的函数、模块，记下来的
+初值 / 默认值 / 属性，还没移植的检查的诊断编号——那里的诊断和期望都不比，数字里分开记“比了”和“跳过”（对照的测试要它是 0）。
 *//
 
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..load;
-import ..syntax.ast;
 
 // 用例里的一条期望
 const Expect = struct {
@@ -153,11 +152,9 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
     check_world(&w);
     w.adjust_warnings();
 
-    // 不比的地方：还没移植完的（函数、模块、跳过的一段）和模板（模板里报的按实例比：别的模块的实例的错照附注落到用例里比）
+    // 不比的地方：碰到还没移植的写法的（函数、模块、跳过的一段；2026-12-12 起用例里一处都没有了，留着兜底）
     var ranges: List(Range) = .{};
     defer ranges.deinit(al);
-    var templates: List(Range) = .{};
-    defer templates.deinit(al);
     for (w.skipped.items) |s| try ranges.push(al, .{ .unit = s.unit, .begin = s.begin, .end = s.end });
     var r = CaseResult{};
     for (w.functions.items) |f| {
@@ -169,17 +166,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
         try ranges.push(al, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end });
     }
     for (w.mods, 0..) |*m, i| {
-        const u = i as u32;
-        if (m.todo) try ranges.push(al, .{ .unit = u, .begin = 0, .end = ~(0 as u32) });
-        for (p.units.items[i].module.decls) |d| {
-            const template = switch (d.data) {
-                .test_decl => !w.opts.tests,
-                .fn_decl => |f| is_generic(f),
-                .var_decl => |v| v.is_ctor,
-                else => false,
-            };
-            if (template) try templates.push(al, .{ .unit = u, .begin = d.span.begin, .end = d.span.end });
-        }
+        if (m.todo) try ranges.push(al, .{ .unit = i as u32, .begin = 0, .end = ~(0 as u32) });
     }
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
@@ -198,18 +185,16 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
         if (!ported(d.code) or inside(ranges.items, d.span) or (!hints and d.severity == .hint)) continue;
         var line: u32 = 0;
         if (d.span.unit == 0) {
-            if (inside(templates.items, d.span)) continue;
             line = line_of(text, d.span.begin);
         } else {
             for (d.notes.items) |n| { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
                 if (n.span.unit == 0) {
-                    if (inside(ranges.items, n.span) or inside(templates.items, n.span)) break;
+                    if (inside(ranges.items, n.span)) break;
                     line = line_of(text, n.span.begin);
                     break;
                 }
             }
             if (line == 0) {
-                if (inside(templates.items, d.span)) continue; // 模板里报的、附注没落到用例里（或者落到跳过的地方）
                 const other = p.units.items[d.span.unit].path;
                 try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
                 continue;
@@ -218,7 +203,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
         if (!match(expects.items, line, d.code, d.message)) try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n"));
     }
     for (expects.items) |e| {
-        const skip = (e.code.len != 0 and !ported(e.code)) or line_skipped(text, ranges.items, e.line) or line_skipped(text, templates.items, e.line);
+        const skip = (e.code.len != 0 and !ported(e.code)) or line_skipped(text, ranges.items, e.line);
         if (skip) {
             r.skipped += 1;
             continue;
@@ -258,14 +243,6 @@ fn line_skipped(text: []const u8, ranges: []const Range, line: u32) bool {
         const first = line_of(text, rg.begin);
         const last = line_of(text, if (rg.end == ~(0 as u32)) text.len as u32 else rg.end);
         if (first <= line and line <= last) return true;
-    }
-    return false;
-}
-
-fn is_generic(f: *const ast.FnDecl) bool {
-    if (is_type_kw(f.ret)) return true;
-    for (f.params) |p| {
-        if (p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty)) return true;
     }
     return false;
 }
@@ -339,7 +316,7 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
     return t;
 }
 
-test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望对得上（还没移植的地方跳过）" {
+test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望一条条对得上（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
@@ -347,14 +324,16 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     const t = try run_cases(load.path_join(al, root, "tests/cases/sema"), true);
     try #expect(t.bad == 0);
     try #expect(t.cases > 30);
+    try #expect(t.skipped == 0 and t.todo_fns == 0); // 期望全比、函数全查完（2026-12-12 做到的，退回去就报）
 }
 
 @slow // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
-test "自举的检查器：跑的用例（run/）查完没有意外的诊断（还没移植的地方跳过）" {
+test "自举的检查器：跑的用例（run/）查完没有意外的诊断（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
     const root = load.path_join(al, load.dir_of(#src().file), "../..");
     const t = try run_cases(load.path_join(al, root, "tests/cases/run"), false);
     try #expect(t.bad == 0);
+    try #expect(t.skipped == 0 and t.todo_fns == 0);
 }

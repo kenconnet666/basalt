@@ -243,7 +243,8 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     if (builtin2(b, n, name, args, expected)) |v| return v; // 原子、提示、类型自省、#compile_error ……
     if (builtin3(b, n, name, args)) |v| return v; // 协程的句柄、#prefetch、#cpu_supports、#eval_quota、#Vector 当值
     if (vector_builtin(b, n, name, args)) |v| return v; // #splat / #load / #shuffle / #reduce_* ……
-    return todo_why(b, s, fmt.alloc_print(b.al(), $"#{name}").!); // 别的内建：一组组补
+    rep(b, "S001", s, $"unknown builtin '#{name}' (the builtins are listed in syntax.md section 11)");
+    return error_expr(b, s);
 }
 
 // 浮点的数学函数：名字 → 内建、几个参数
@@ -1162,7 +1163,7 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
         const hf = method_of(b.x.c.w, t, "hash") orelse return null;
         const sig = hf.ty orelse return null;
         if (sig.data.function.params.len != 1 or sig.data.function.ret != u64_t) return null;
-        const self = self_value(b, x, sig.data.function.params[0], t, span) orelse return null;
+        const self = self_value(b, x, sig.data.function.params[0], t, span, "hash") orelse return null;
         const args = mem.alloc(b.al(), *hir.Expr, 1).!;
         args[0] = self;
         return mk(b, u64_t, span, .{ .call = .{ .callee = hf, .args } });

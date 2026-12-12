@@ -86,7 +86,7 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
         var x: *hir.Expr = undefined;
         const owner = f.owner;
         if (ptr_to(p, a.ty) or (owner != null and ptr_to(p, owner.?) and a.ty.data == .pointer)) {
-            x = self_value(b, a, p, owner orelse a.ty, n_span(b, a)) orelse return error_expr(b, span);
+            x = self_value(b, a, p, owner orelse a.ty, n_span(b, a), f.display) orelse return error_expr(b, span);
         } else {
             x = coerce(b, a, p);
         }
@@ -247,7 +247,7 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
             rep(b, "S012", n.span, $"'{t.named().?.display}.len' should take only self");
             return error_expr(b, n.span);
         }
-        const self = self_value(b, base, sig.data.function.params[0], t, se.base.span) orelse return error_expr(b, n.span);
+        const self = self_value(b, base, sig.data.function.params[0], t, se.base.span, "len") orelse return error_expr(b, n.span);
         const xs = mem.alloc(b.al(), *hir.Expr, 1).!;
         xs[0] = self;
         hi = mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = lf, .args = xs } });
@@ -458,7 +458,7 @@ pub fn in_expr(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
         rep(b, "S012", ie.op_span, $"'{func.display}' should take self and the value for 'in'");
         return error_expr(b, n.span);
     }
-    const self = self_value(b, set, sig.data.function.params[0], st_t, ie.set.span) orelse return error_expr(b, n.span);
+    const self = self_value(b, set, sig.data.function.params[0], st_t, ie.set.span, func.display) orelse return error_expr(b, n.span);
     var arg = coerce(b, x, sig.data.function.params[1]);
     if (is_err(arg.ty)) return error_expr(b, n.span);
     // 求值顺序：x 先于 xs（写在前面的先算）

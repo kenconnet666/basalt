@@ -824,6 +824,10 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             if (e.data == .local) e.data.local.used = true;
             return mk(b, tt.pointer(e.ty, !is_mutable(e), false, false), n.span, .{ .addr_of = e });
         },
+        .caret => { // ^n 只在下标、切片的一头
+            rep(b, "S002", n.span, $"'^n' counts from the end: it only goes in an index or a slice bound ('xs[^1]', 'xs[1..^1]')");
+            return error_expr(b, n.span);
+        },
         else => return todo(b, n.span),
     }
 }
@@ -959,7 +963,7 @@ pub fn packed_struct(t: *const Type) bool {
 }
 
 // 地址可能没对齐的位置：@layout(.packed) 结构体的字段（和它里面的元素）
-fn unaligned_place(e: *hir.Expr) bool {
+pub fn unaligned_place(e: *hir.Expr) bool {
     return switch (e.data) {
         .field => |f| (f.base.ty.data == .struct_ and f.base.ty.data.struct_.byte_packed) or unaligned_place(f.base),
         .index => |ix| types.elems_inline(ix.base.ty) and unaligned_place(ix.base),
@@ -2196,10 +2200,6 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             if (to.data == .slice and slice_ok(fs, to.data.slice)) return cast_to(b, e, to, .slice_to_const);
         },
         else => {},
-    }
-    if (from.data == .error_set or from.data == .error_union or from.data == .optional or from.named() != null or from.data == .vector) {
-        mark_todo(b); // 这些类型之间的转换：各自那一步
-        return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     return mismatch(b, e, to);
 }

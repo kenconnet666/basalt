@@ -114,7 +114,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return error_expr(b, n.span);
                 }
                 const self_t = resolve_type(Ctx.in_type(b.x.c.w, t), gf.params[0].ty);
-                const self_arg = self_value(b, base, self_t, t, f.name_span) orelse return error_expr(b, n.span);
+                const self_arg = self_value(b, base, self_t, t, f.name_span, f.name) orelse return error_expr(b, n.span);
                 return generic_call(b, n, gf, nd.unit, t, c, self_arg);
             }
             var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
@@ -146,7 +146,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (f.name == "deinit" or func.releases) { // x.deinit()（常在 defer 里）、@releases 的方法（t.join()）：S106 不管它了
                 if (base.data == .local) base.data.local.released = true;
             }
-            const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span) orelse return error_expr(b, n.span);
+            const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span, f.name) orelse return error_expr(b, n.span);
             return call_direct(b, n, func, self_arg, c);
         },
         .enum_lit => |name| { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
@@ -217,7 +217,7 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
         return null;
     }
     const ps = sig.?.data.function.params;
-    const self = self_value(b, recv, ps[0], t, at) orelse return null;
+    const self = self_value(b, recv, ps[0], t, at, name) orelse return null;
     var all: List(*hir.Expr) = .{};
     all.push(b.al(), self).!;
     for (args, 0..) |a, i| {
@@ -236,28 +236,33 @@ fn has_self(d: *const ast.FnDecl) bool {
     return d.params.len != 0 and d.params[0].name == "self";
 }
 
-// 方法的 self：要 T 给值（经指针的解一层），要 *T / *const T 自动取地址；对不上的那一步再细说
-pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Span) ?*hir.Expr {
+// 方法、运算符的 self（what 是报错里的名字）：要 T 给值（经指针的解一层），要 *T / *const T 自动取地址（要能取、要改时要能改）；
+// 参数不是 self 的形式返回空（调用处报）；取不了地址、不能改报错返回空（同 C++ 的 self_arg）
+pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Span, what: []const u8) ?*hir.Expr {
     if (self_t == t) return if (base.ty.data == .pointer) mk_at(b, t, base.span, .{ .deref = base }) else base;
     if (self_t.data != .pointer) return null;
     const sp = self_t.data.pointer;
     if (sp.elem != t or sp.many) return null;
+    const shown = if (t.named()) |nt| nt.display else tname(b, t);
     if (base.ty.data == .pointer) {
         if (base.ty.data.pointer.is_const and !sp.is_const) {
-            mark_todo(b);
+            rep(b, "S009", at, $"'{what}' takes *{shown} but this is a *const pointer");
             return null;
         }
         return coerce(b, base, self_t);
     }
     if (!is_place(base)) {
-        mark_todo(b); // 临时值上调要 *T 的方法：那一步
+        rep(b, "S016", at, $"'{what}' takes a pointer to self; store the value in a variable first");
         return null;
     }
     if (!sp.is_const and !is_mutable(base)) {
-        mark_todo(b);
+        rep(b, "S009", at, $"'{what}' changes self (takes *{shown}); declare the variable with 'var'");
         return null;
     }
-    _ = at;
+    if (unaligned_place(base)) {
+        rep(b, "S016", at, $"'{what}' takes a pointer to self, and a field of a '@layout(.packed)' struct may be unaligned; copy it into a variable first");
+        return null;
+    }
     if (base.data == .local) base.data.local.used = true;
     return mk_at(b, self_t, base.span, .{ .addr_of = base });
 }
@@ -467,7 +472,12 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
                 .int => |v| .{ .int = .{ .v = v as i128, .ty = e.ty } },
                 .bool_ => |v| .{ .bool_ = v },
                 .str => |v| .{ .str = .{ .text = v, .at = e.span } },
-                else => if (!is_err(e.ty) and is_constant(e) and const_key(b.al(), e) != null) .{ .expr = e as *anyopaque } else return todo(b, n.span), // 常量的结构体、数组：按渲染出的键分实例
+                else => blk: {
+                    if (is_err(e.ty)) return error_expr(b, n.span);
+                    if (is_constant(e) and const_key(b.al(), e) != null) break :blk .{ .expr = e as *anyopaque }; // 常量的结构体、数组：按渲染出的键分实例
+                    rep(b, "S019", a.span, $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
+                    return error_expr(b, n.span);
+                },
             };
             continue;
         }
