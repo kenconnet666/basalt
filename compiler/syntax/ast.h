@@ -586,6 +586,7 @@ void walk(const Node *n, llvm::function_ref<void(const Node *)> f);
 // 诊断一行一条“! 编号 起 止 说法”、改法跟在后面。用 basalt 写的语法（selfhost/parser.bsl）照同样的写法转储、逐行对照
 std::string dump_ast(const Module &m);
 std::string dump_diags(const Diags &diags);
+std::string dump_quote(StringRef s); // 转储里带引号的字符串（" 和 \ 前面加 \，控制字符写成 \xNN）
 
 // 格式化（format.cpp，basalt fmt、LSP 的 formatting）：只动空白，换行和注释照原样留；语法错的、
 // 格式化完记号或注释对不上原文的（格式化器的错）返回 nullopt，绝不改坏代码

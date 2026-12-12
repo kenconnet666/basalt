@@ -298,6 +298,57 @@ std::optional<DocComment> module_doc(const SourceFile &f) {
     return group_above(f, last + 1);
 }
 
+// ---------------------------------------------------------------- 转储
+
+namespace {
+
+std::string sp(u32 b, u32 e) { return std::to_string(b) + "-" + std::to_string(e); }
+
+void dump_doc(std::string &out, const std::optional<DocComment> &d) {
+    if (!d) {
+        out += "  none\n";
+        return;
+    }
+    out += "  span " + sp(d->span.begin, d->span.end) + "\n";
+    out += "  summary " + dump_quote(d->summary) + "\n";
+    out += "  body " + dump_quote(d->body) + "\n";
+    for (const DocTag &t : d->tags)
+        out += "  tag " + dump_quote(t.tag) + " " + dump_quote(t.name) + " " + dump_quote(t.text) + " " + sp(t.span.begin, t.span.end) + "\n";
+    out += "  markdown " + dump_quote(d->markdown()) + "\n";
+}
+
+} // namespace
+
+std::string dump_docs(const SourceFile &f, const Module &m) {
+    std::string out = "module\n";
+    dump_doc(out, module_doc(f));
+    auto field_docs = [&](llvm::ArrayRef<FieldDecl> fs) {
+        for (const FieldDecl &fd : fs) {
+            out += "field " + dump_quote(fd.name) + " " + std::to_string(fd.span.begin) + "\n";
+            dump_doc(out, doc_before(f, fd.span.begin));
+        }
+    };
+    for (const Node *d : m.decls)
+        walk(d, [&](const Node *n) {
+            if (auto *fd = llvm::dyn_cast<FnDecl>(n)) {
+                out += "fn " + dump_quote(fd->name) + " " + std::to_string(n->span.begin) + "\n";
+                dump_doc(out, doc_before(f, n->span.begin));
+                std::vector<std::pair<u32, u32>> ps;
+                out += "  signature " + dump_quote(fn_signature(f, fd, &ps));
+                for (auto [b, e] : ps) out += " " + sp(b, e);
+                out += "\n";
+            } else if (auto *vd = llvm::dyn_cast<VarDecl>(n)) {
+                out += "var " + dump_quote(vd->name) + " " + std::to_string(n->span.begin) + "\n";
+                dump_doc(out, doc_before(f, n->span.begin));
+            } else if (auto *c = llvm::dyn_cast<ContainerTypeExpr>(n)) {
+                field_docs(c->fields);
+            } else if (auto *i = llvm::dyn_cast<InterfaceExpr>(n)) {
+                field_docs(i->assoc);
+            }
+        });
+    return out;
+}
+
 // ---------------------------------------------------------------- 测试
 
 TEST("文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中间隔着属性行），隔空行的不是；模块说明是第一行代码之前最后一段没贴着声明的") {

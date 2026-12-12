@@ -201,8 +201,10 @@ const char *nk_name(NK k) {
     return names[(size_t)k];
 }
 
+} // namespace
+
 // 带引号的字符串：" 和 \ 前面加 \，控制字符写成 \xNN，别的字节原样
-std::string q(StringRef s) {
+std::string dump_quote(StringRef s) {
     std::string o = "\"";
     for (unsigned char c : s) {
         if (c == '"' || c == '\\') {
@@ -218,6 +220,10 @@ std::string q(StringRef s) {
     }
     return o + "\"";
 }
+
+namespace {
+
+std::string q(StringRef s) { return dump_quote(s); }
 
 std::string sp(Span s) { return std::to_string(s.begin) + "-" + std::to_string(s.end); }
 

@@ -6,6 +6,7 @@
 
 #include "codegen/codegen.h"
 #include "daemon/daemon.h"
+#include "syntax/doc.h"
 #include "syntax/token.h"
 #include "test.h"
 
@@ -360,6 +361,15 @@ char *bs_parse(const char *text, size_t len) {
     AstArena arena;
     Module m = parse(f, lex(f, diags), arena, diags);
     return dup(dump_ast(m) + dump_diags(diags));
+}
+
+char *bs_docs(const char *text, size_t len) {
+    Sources src;
+    const SourceFile &f = src.add("<text>", std::string(text ? text : "", text ? len : 0));
+    Diags diags(src);
+    AstArena arena;
+    Module m = parse(f, lex(f, diags), arena, diags);
+    return dup(dump_docs(f, m));
 }
 
 void bs_free(char *p) { std::free(p); }

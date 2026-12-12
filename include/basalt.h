@@ -92,6 +92,9 @@ BASALT_API char *bs_lex(const char *text, size_t len);
 /* 切记号、分析语法（text 的 len 个字节）：语法树一行一个节点 "角色 种类 起-止 字段……"、子节点缩进两格（同 basalt dump ast），
    一行上下文关键字的位置，然后词法和语法的诊断 "! 编号 起 止 说明"、改法 "  fix \"标题\" 起-止 \"新文字\""。用 basalt 写的语法拿它逐行对照 */
 BASALT_API char *bs_parse(const char *text, size_t len);
+/* 文档注释（text 的 len 个字节，有语法错照样给）：模块的说明，每个函数、变量、字段的文档（概要、正文、标签、悬停用的 Markdown），
+   函数另带签名。用 basalt 写的文档注释拿它逐行对照 */
+BASALT_API char *bs_docs(const char *text, size_t len);
 
 BASALT_API void bs_free(char *p);
 

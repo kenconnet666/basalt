@@ -53,4 +53,9 @@ std::string fn_signature(const SourceFile &src, const FnDecl *fd, std::vector<st
 // 一段源码，空白（含换行）合成一个空格
 std::string collapsed(llvm::StringRef s);
 
+struct Module;
+// 转储（C 接口的 bs_docs；用 basalt 写的 selfhost/doc.bsl 拿它逐行对照）：模块的说明，然后每个函数、变量、字段、
+// 接口的关联类型的文档（概要、正文、标签、Markdown），函数另带签名和每个参数在签名里的位置
+std::string dump_docs(const SourceFile &f, const Module &m);
+
 } // namespace bs
