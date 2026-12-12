@@ -694,6 +694,8 @@ hir::Expr *Checker::binary(const Binary *n, Type *expected) {
 hir::Expr *Checker::slice_literal(const AnonInit *ai, SliceType *st, Span at) {
     hir::Expr *arr = init(T.array(st->elem, ai->items.size()), ai->items, ai->span);
     if (arr->type->kind == TK::error) return arr;
+    if (!is_constant(arr)) // 元素编译期算得出（&.{ Selection.cursor(2), … }）：先算了，也是常量
+        if (hir::Expr *folded = fold(arr, ai->span); folded && is_constant(folded)) arr = folded;
     if (!is_constant(arr)) {
         D.error("S016", ai->span, "'&.{ … }' as a slice needs constant elements; store the array in a variable and slice it");
         return error_expr(at);

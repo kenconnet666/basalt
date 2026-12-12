@@ -5,3 +5,5 @@ pub import .text.diff;
 pub import .text.sum_tree;
 pub import .text.patch;
 pub import .text.rope;
+pub import .text.selection;
+pub import .text.buffer;

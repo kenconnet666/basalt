@@ -463,6 +463,8 @@ hir::Expr *Checker::enum_lit(const EnumLit *n, Type *expected) {
     if (probing(n->name)) probe_type(decl_target(expected), true); // .探针：期望的类型的成员、变体、常量
     if (auto *ot = dyn_cast_or_null<OptionalType>(expected); ot && !isa<OptionalType>(ot->elem)) // ?E 上的 .red：落到 E 再包成可选（同 Zig）
         return coerce(enum_lit(n, ot->elem), expected);
+    if (auto *eu = dyn_cast_or_null<ErrorUnionType>(expected)) // E!T 上的 .red（if / switch 的分支交给 return 的）：落到 T 再包
+        return coerce(enum_lit(n, eu->payload), expected);
     if (auto *et = dyn_cast_or_null<EnumType>(expected)) {
         if (et->member_index(n->name) < 0 && type_member(et, n->name)) return decl_const(et, n);
         return enum_member(et, n->name, n->span);

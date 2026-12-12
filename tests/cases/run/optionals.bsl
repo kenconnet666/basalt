@@ -12,6 +12,7 @@
 // #output: until bad 3, digits 12+7=19
 // #output: widen hi unknown failed
 // #output: ro hi
+// #output: picked red green
 // #release
 import std.core.io;
 
@@ -97,6 +98,7 @@ pub fn main() void {
     io.println($"widen {n1} {n2} {n3}");
     const ro: ?[]const u8 = some_name; // ?[]u8 → ?[]const u8（只差 const，表示一样）
     io.println($"ro {ro.?}");
+    io.println($"picked {#tag_name(pick(true) catch .green)} {#tag_name(pick(false) catch .red)}");
 }
 
 fn mutable_or_fail(ok: bool, b: []u8) ParseError![]u8 {
@@ -110,6 +112,11 @@ fn color_of(s: []const u8) ?Color {
     if (s == "r") return .red;
     if (s == "g") return .green; // ?Color 上直接写 .green
     return null;
+}
+
+// E!Color 上 if 的两支直接写 .red / .green（落到 Color 再包）
+fn pick(warm: bool) ParseError!Color {
+    return if (warm) .red else .green;
 }
 
 const ParseError = error{bad};

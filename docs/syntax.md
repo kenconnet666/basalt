@@ -157,7 +157,7 @@ app_walk((app_Meters)3.5f);
 
 | 写法 | 什么时候 | 等价的 C |
 |---|---|---|
-| 隐式 | 只有不丢信息的：整数、浮点加宽（`i32` → `i64`、`f32` → `f64`）；`*T` → `?*T`、`*T` → `*const T`（包在 `?`、`E!` 里也行：`?[]u8` → `?[]const u8`）；数组的指针 → 切片、→ `[*]T`（首元素）；`&.{}` → 空切片，元素都是常量的 `&.{ 1, 2 }` → `[]const T`（要的是 `?[]const T`、`E![]const T` 时照里面的切片做）；字面量按期望的类型落地 | 直接赋值；数组转切片时生成切片，转 `[*]T` 是 `a.items`；空切片是 `(bs_slice_u32){ 0 }`；`&.{ 1, 2 }` 是私有的常量数组再切 |
+| 隐式 | 只有不丢信息的：整数、浮点加宽（`i32` → `i64`、`f32` → `f64`）；`*T` → `?*T`、`*T` → `*const T`（包在 `?`、`E!` 里也行：`?[]u8` → `?[]const u8`）；数组的指针 → 切片、→ `[*]T`（首元素）；`&.{}` → 空切片，元素都是常量的 `&.{ 1, 2 }` → `[]const T`（编译期算得出的也算：`&.{ Selection.cursor(2), Selection.cursor(5) }` 先算了）（要的是 `?[]const T`、`E![]const T` 时照里面的切片做）；字面量按期望的类型落地 | 直接赋值；数组转切片时生成切片，转 `[*]T` 是 `a.items`；空切片是 `(bs_slice_u32){ 0 }`；`&.{ 1, 2 }` 是私有的常量数组再切 |
 | `x as T`：数值 | 整数之间、整数和浮点之间 | `(T)x`；debug 档装不下停：`BS_CHECK_FIT(x, T)` |
 | `x as T`：浮点 → 整数 | 越界时饱和到最大 / 最小值、NaN 变 0（C 里直接转是未定义行为） | `bs_f32_to_i32(x)`；IR 要点：就是 `llvm.fptosi.sat` / `fptoui.sat`，语义一样；debug 档越界就停 |
 | `x as T`：指针 | 指针之间、`?*anyopaque` 和别的指针之间 | `(T *)p` |
@@ -779,7 +779,7 @@ static float geo_area(geo_Shape s) {
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不是变量时是编译错误。
-- 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
+- 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `E!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
 - 读错变体：debug 档 `s.circle` 前查 `tag`（`BS_CHECK_TAG`）。
 
 ### 7.1 位标志
