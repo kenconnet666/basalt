@@ -1093,6 +1093,18 @@ fn compile_error(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
     const s = n.span;
     const at = name == "compile_error_at";
     if (!takes(b, n, name, args.len, if (at) 3 else 1)) return error_expr(b, s);
+    // comptime { … } 和类型函数里：编译期跑到才报（消息可以是算出来的字符串；条件要调函数才知道的 if 查的时候剪不掉）
+    if ((b.ct_block_depth != 0 or in_type_fn(b)) and !at) {
+        const str_t = b.tt().slice(b.tt().u8_t(), true);
+        var m: ?*hir.Expr = null;
+        if (args[0].data == .istring) {
+            if (ct_string(b, args[0], "the message")) |text| m = mk(b, str_t, args[0].span, .{ .str = text });
+        } else {
+            m = expr(b, args[0], str_t);
+        }
+        const msg = m orelse return error_expr(b, s);
+        return intrinsic(b, b.tt().noreturn_t, s, .compile_error, &.{msg});
+    }
     var where = b.at(s);
     if (at) {
         const lit = ct_value(b, check(b, args[0], null));

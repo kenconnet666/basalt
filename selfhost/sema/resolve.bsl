@@ -1387,7 +1387,7 @@ fn wrap(v: i128, t: *const Type) i128 {
 }
 
 // @align(64)：2 的幂，不对时报错给 0
-fn attr_align(x: Ctx, a: ast.Attr) u32 {
+pub fn attr_align(x: Ctx, a: ast.Attr) u32 {
     if (a.args.len == 1 and a.args[0].data == .int_lit) {
         if (parse_int(a.args[0].data.int_lit)) |v| {
             if (v >= 1 and v <= 65536 and v & (v - 1) == 0) return v as u32;

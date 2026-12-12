@@ -12,7 +12,7 @@ import .types;
 
 // ---------------------------------------------------------------- 调用：函数、方法（经值的自动取地址）、参数的默认值
 
-pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
+pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     switch (c.callee.data) {
         .ident => |name| {
             if (b.paste) |pf| { // inline fn 的体里调了交过来的块
@@ -118,7 +118,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span) orelse return error_expr(b, n.span);
             return call_direct(b, n, func, self_arg, c);
         },
-        else => return todo(b, n.span),
+        .enum_lit => |name| { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
+            const func = decl_fn(b, c.callee, name, expected) orelse return error_expr(b, n.span);
+            return call_direct(b, n, func, null, c);
+        },
+        else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值
     }
 }
 
@@ -232,35 +236,66 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
     return call_fn(b, n, func, self_arg, c.args, self_n);
 }
 
-// 调一个定了签名的函数：实参落到参数的类型上，少了的用默认值（默认值是表达式那一步，先记成没移植）
+// 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize) *hir.Expr {
     const sig = func.ty orelse return error_expr(b, n.span);
     if (func.owner != null and func.body == null and !b.x.c.w.first_call.contains(func)) b.x.c.w.first_call.put(b.al(), func, b.at(n.span)).!; // 方法体里报错时附注指到这里
     const params = sig.data.function.params;
-    if (func.comptime_only or func.variadic) return todo(b, n.span);
+    if (func.comptime_only) return todo(b, n.span);
     for (func.decl.params) |p| {
         if (p.is_comptime or is_type_kw(p.ty)) return todo(b, n.span);
     }
-    var out: List(*hir.Expr) = .{};
-    if (self_arg) |s| out.push(b.al(), s).!;
-    const given = first + args.len;
-    if (given > params.len) {
-        rep(b, "S010", n.span, $"'{func.display}' takes {params.len - first} arguments, got {args.len}");
-        for (args) |a| _ = check(b, a, null);
+    const want = params.len - first;
+    var need = want;
+    while (need > 0 and need + first - 1 < func.decl.params.len and func.decl.params[need + first - 1].value != null) need -= 1;
+    if ((args.len > want and !func.variadic) or args.len < need) {
+        const range = if (need == want) fmt.alloc_print(b.al(), $"{want}").! else fmt.alloc_print(b.al(), $"{need} to {want}").!;
+        const more = if (func.variadic) " or more" else "";
+        const plural = if (want == 1) "" else "s";
+        rep(b, "S010", n.span, $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}");
         return error_expr(b, n.span);
     }
-    for (args, 0..) |a, i| out.push(b.al(), expr(b, a, params[first + i])).!;
-    for (given..params.len) |i| { // 少了的用默认值（在调用处补上）
-        const d = call_default(b, func, i, i, n.span) orelse {
-            if (func.decl.params[i].value == null) {
-                rep(b, "S010", n.span, $"'{func.display}' needs an argument for '{func.decl.params[i].name}'");
-                return error_expr(b, n.span);
-            }
-            return todo(b, n.span); // 要编译期求值的默认值：那一步
-        };
+    var out: List(*hir.Expr) = .{};
+    if (self_arg) |s| out.push(b.al(), s).!;
+    for (args, 0..) |a, i| {
+        if (first + i >= params.len) { // extern fn 的 ... 部分
+            out.push(b.al(), c_vararg(b, a)).!;
+            continue;
+        }
+        out.push(b.al(), expr(b, a, params[first + i])).!;
+    }
+    for (first + args.len .. params.len) |i| {
+        const d = call_default(b, func, i, i, n.span) orelse return todo(b, n.span); // 要编译期求值的默认值：那一步
         out.push(b.al(), d).!;
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice(b.al()).! } });
+}
+
+// 交给 C 的 ... 的实参：照 C 的默认提升（不到 32 位的整数和 bool 变 i32 / u32、f32 变 f64、没写类型的整数是 i32、浮点是 f64）；
+// 只收数和指针（结构体、切片这些经 ... 传不对，syntax.md 第 17.2 节）
+fn c_vararg(b: *Body, n: *ast.Node) *hir.Expr {
+    const tt = b.tt();
+    const e = check(b, n, null);
+    const t = e.ty;
+    if (is_err(t)) return e;
+    if (t.data == .untyped_int) return coerce(b, e, tt.int_t(32, true, false));
+    if (t.data == .untyped_float) return coerce(b, e, tt.float_t(64));
+    if (t.data == .bool_) return mk(b, tt.int_t(32, true, false), n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+    if (t.data == .float) return if (t.data.float >= 64) e else mk(b, tt.float_t(64), n.span, .{ .cast = .{ .kind = .float_resize, .value = e } });
+    const it: ?*Type = if (t.is_int()) t else if (t.data == .enum_) t.data.enum_.tag else null;
+    if (it) |x| {
+        const bits = x.data.int.bits;
+        if (bits < 32) return mk(b, tt.int_t(32, x.data.int.is_signed, false), n.span, .{ .cast = .{ .kind = .int_resize, .value = e } });
+        if (bits == 32 or bits == 64) return e;
+    }
+    if (t.data == .pointer or (t.data == .optional and t.data.optional.data == .pointer)) return e;
+    if (types.is_string(t)) { // "…" 给 %s：字面量本来就以 0 结尾，传它的指针
+        if (e.data == .str) return mk(b, tt.pointer(tt.u8_t(), true, true, false), n.span, .{ .cast = .{ .kind = .slice_ptr, .value = e } });
+        rep(b, "S002", n.span, $"a slice can't go through '...'; pass a 0-terminated pointer (a string literal, or 'mem.dupe_z(a, s)')");
+        return error_expr(b, n.span);
+    }
+    rep(b, "S002", n.span, $"only numbers and pointers go through a C function's '...', found {tname(b, t)}");
+    return error_expr(b, n.span);
 }
 
 // 调用处补上没写的参数（syntax.md 第 4 节）：#src() 给调用处的位置和调用方的函数（同 C# 的 CallerLineNumber），
@@ -732,6 +767,9 @@ fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     return mk(b, l.ty, span, .{ .deref = f });
 }
 
+// lambda 里要拆的参数（|.{ .x, .y }|）：参数是一个隐藏的局部变量，体的开头拆
+const ParamPattern = struct { cap: *ast.Capture, local: *hir.Local };
+
 // |x| …：一个单独的函数（名字是所在函数.l序号）+ 这一帧里的上下文；交给 *fn 的没有上下文、不能捕获
 pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.Expr {
     var expected = expected0 orelse {
@@ -786,6 +824,8 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
     const errors = c.w.errors;
     var inner = Body{ .x = b.x, .func, .parent = b, .frame = &frame };
     inner.push_scope();
+    var patterns: List(ParamPattern) = .{};
+    defer patterns.deinit(b.al());
     for (lam.params, 0..) |lp, i| {
         const t = want.params[i];
         if (lp.ty) |tn| {
@@ -794,10 +834,14 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
         }
         const cap = lp.pattern;
         if (cap.by_ref) rep(b, "S005", cap.span, $"a lambda parameter is a name or a pattern ('|*x|' is for captures of 'for', 'if' and 'switch')");
-        if (cap.destructure) return todo(b, n.span); // |.{ .x, .y }|：解构那一步
         const l = mem.create(b.al(), hir.Local).!;
-        l.* = .{ .name = cap.name, .ty = t, .span = b.at(cap.span), .is_param = true, .param_index = ps.items.len as u32 };
-        if (cap.name != "_") inner.names.push(b.al(), .{ .name = cap.name, .local = l }).!;
+        const pname = if (cap.destructure) fmt.alloc_print(b.al(), $"__arg{i}").! else cap.name;
+        l.* = .{ .name = pname, .ty = t, .span = b.at(cap.span), .is_param = true, .hidden = cap.destructure, .param_index = ps.items.len as u32 };
+        if (cap.destructure) {
+            patterns.push(b.al(), .{ .cap, .local = l }).!; // |.{ .x, .y }|：体的开头拆
+        } else if (cap.name != "_") {
+            inner.names.push(b.al(), .{ .name = cap.name, .local = l }).!;
+        }
         params.push(b.al(), l).!;
         ps.push(b.al(), t).!;
     }
@@ -805,6 +849,7 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
     func.params = params.to_owned_slice(b.al()).!;
     const body_node = lam.body orelse return error_expr(b, n.span);
     const blk = new_block(&inner, body_node.span);
+    for (patterns.items) |pp| destructure(&inner, pp.cap, local_ref(&inner, pp.local, pp.cap.span), blk, false);
     if (body_node.data == .block) {
         push_stmts(&inner, blk, body_node.data.block.stmts);
     } else if (want.ret.data == .void_) {

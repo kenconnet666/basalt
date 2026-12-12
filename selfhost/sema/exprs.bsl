@@ -30,7 +30,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .int_lit => |text| return int_lit(b, n, text),
         .float_lit => |text| return float_lit(b, n, text, expected),
         .comptime_expr => |value| { // comptime e：检查时就算，结果是常量
-            if (value.data == .block) return todo(b, n.span); // comptime { … } 当值：编译期块那一步
+            if (value.data == .block) return todo(b, n.span); // comptime { … } 当值：块当值那一步
             const e = check(b, value, expected);
             if (is_err(e.ty) or e.ty.is_untyped() or is_constant(e)) return e;
             return ct_eval(b, e, b.at(n.span), false) orelse error_expr(b, n.span);
@@ -70,7 +70,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .binary => |bin| return binary(b, n, bin, expected),
         .unary => |u| return unary(b, n, u, expected),
         .as_expr => |a| return as_expr(b, n, a),
-        .call => |c| return call(b, n, c),
+        .call => |c| return call(b, n, c, expected),
         .field => |f| return field(b, n, f, expected),
         .index => |ix| return index(b, n, ix),
         .enum_lit => |name| return enum_lit(b, n, name, expected),
@@ -80,7 +80,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .catch_expr => |c| return catch_expr(b, n, c, expected),
         .error_lit => |name| return error_lit(b, n, name),
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
-        .block => |blk| return block_value(b, n, blk),
+        .block => |blk| return block_value(b, n, blk, expected),
         .anon_init => |items| return anon_init(b, n, items, expected),
         .lambda => |lam| return lambda(b, n, lam, expected),
         .builtin_call => |bc| return builtin_call(b, n, bc, expected),
@@ -264,21 +264,73 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
     return mk(b, t, span, .{ .global = g });
 }
 
-// .名字：期望的类型是枚举时是它的成员
+// .名字：期望的类型是枚举时是它的成员、联合时是不带载荷的变体；不是成员时是声明字面量（类型里这个类型的常量，syntax.md 第 5.4 节）
 fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
-    const t = expected orelse return todo(b, n.span);
+    const t = expected orelse {
+        rep(b, "S006", n.span, $"'.{name}' needs a type to land on: write 'Type.{name}' or give the variable a type");
+        return error_expr(b, n.span);
+    };
     switch (t.data) {
+        .optional => |inner| { // ?E 上的 .red：落到 E 再包成可选（同 Zig）
+            if (inner.data != .optional) return coerce(b, enum_lit(b, n, name, inner), t);
+        },
+        .error_union => |eu| return coerce(b, enum_lit(b, n, name, eu.payload), t), // E!T 上的 .red：落到 T 再包
         .enum_ => |et| {
-            if (et.member_index(name) == null and type_member(b.x.c.w, t, name) != null) return todo(b, n.span); // 声明字面量（类型里的常量）：那一步
+            if (et.member_index(name) == null and type_member(b.x.c.w, t, name) != null) return decl_const(b, t, n, name);
             return enum_member(b, t, name, n.span);
         },
         .union_ => |ut| {
-            if (ut.variant_index(name) == null) return todo(b, n.span); // 声明字面量：那一步
+            if (ut.variant_index(name) == null and type_member(b.x.c.w, t, name) != null) return decl_const(b, t, n, name);
             return union_void(b, t, name, n.span);
         },
-        .error_ => return error_expr(b, n.span),
-        else => return todo(b, n.span),
+        .struct_ => return decl_const(b, t, n, name),
+        else => {},
     }
+    if (!is_err(t)) rep(b, "S002", n.span, $"'.{name}' is an enum member, but {tname(b, t)} is expected");
+    return error_expr(b, n.span);
+}
+
+// .compact：类型里这个类型的常量
+fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
+    const m = type_member(b.x.c.w, t, name);
+    if (m != null and m.?.kind == .global and m.?.global != null and m.?.global.?.ty == t and (m.?.is_pub or m.?.owner == b.x.c.unit)) return global_ref(b, m.?.global.?, n.span);
+    rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub constant '{name}' of type {tname(b, t)}");
+    return error_expr(b, n.span);
+}
+
+// 声明字面量找的类型：期望的类型（?T / E!T 看 T）
+pub fn decl_target(expected: ?*Type) ?*Type {
+    var t = expected orelse return null;
+    if (t.data == .optional) t = t.data.optional;
+    if (t.data == .error_union) t = t.data.error_union.payload;
+    return if (t.named() != null) t else null;
+}
+
+// .make(…)：期望的类型里返回（或者就是）这个类型的 pub 函数
+pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir.Function {
+    const t = decl_target(expected) orelse {
+        if (expected == null) {
+            rep(b, "S006", n.span, $"'.{name}(…)' needs a type to land on: write 'Type.{name}(…)' or give the variable a type");
+        } else if (!is_err(expected.?)) {
+            rep(b, "S002", n.span, $"'.{name}(…)' calls a function of the expected type, and {tname(b, expected.?)} has none");
+        }
+        return null;
+    };
+    const f = method_of(b.x.c.w, t, name);
+    const ok = f != null and f.?.ty != null and yields(f.?.ty.?.data.function.ret, t) and (f.?.unit == b.x.c.unit or f.?.decl.is_pub);
+    if (!ok) {
+        rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}");
+        return null;
+    }
+    return f;
+}
+
+// 返回（或者就是）这个类型：T、?T、E!T
+fn yields(r: *Type, t: *Type) bool {
+    if (r == t) return true;
+    if (r.data == .optional) return r.data.optional == t;
+    if (r.data == .error_union) return r.data.error_union.payload == t;
+    return false;
 }
 
 // ---------------------------------------------------------------- 运算
@@ -556,6 +608,8 @@ fn ptr_optional(t: *const Type) bool {
 
 // if 当值（syntax.md 第 9 节）：要有 else；条件编译期就知道时只查走得到的那支；一支是 null、没有期望的类型时另一支的类型包成可选（同 Zig）
 fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
+    b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     var expected = expected0;
     const other = i.otherwise orelse {
@@ -1704,6 +1758,8 @@ fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
 
 // e catch b / e catch |err| b
 fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
+    b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     const a = check(b, c.lhs, null);
     if (a.ty.data != .error_union) {
@@ -1739,6 +1795,8 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
 
 // a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
 fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
+    b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     const a = check(b, bin.lhs, null);
     if (a.ty.data != .optional) {
@@ -1777,9 +1835,25 @@ fn diverging(b: *Body, n: *ast.Node) *hir.Expr {
     return stmt_expr(b, tt.noreturn_t, n.span, blk, mk(b, tt.noreturn_t, n.span, .undef));
 }
 
-// 不带标签的块当值：走不到末尾的（x catch { log(); return; }）是 noreturn；带标签的是表达式那一步
-fn block_value(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
-    if (blk.label.len != 0) return todo(b, n.span);
+// 块当值：blk: { …; break :blk x; } 的结果放进隐藏的局部变量；不带标签、走不到末尾的（x catch { log(); return; }）是 noreturn
+fn block_value(b: *Body, n: *ast.Node, blk: ast.Block, expected: ?*Type) *hir.Expr {
+    if (blk.label.len != 0) {
+        const tt = b.tt();
+        const infer = expected == null or is_err(expected.?);
+        const res = hidden_local(b, "__block", if (infer) tt.error_t else expected.?, n.span);
+        res.is_mut = true;
+        const w = new_while(b);
+        w.once = true;
+        b.loops.push(b.al(), .{ .label = blk.label, .w, .is_block = true, .result = res, .infer }).!;
+        const inner = block(b, n, blk.stmts);
+        const unset = b.loops.pop().?.infer;
+        w.body = st(b, n.span, .{ .block = inner });
+        if (unset) res.ty = tt.noreturn_t; // 没有 break 给值：走不到后面
+        const pre = new_block(b, n.span);
+        pre.stmts.push(b.al(), var_stmt(b, n.span, res, null)).!;
+        pre.stmts.push(b.al(), st(b, n.span, .{ .while_ = w })).!;
+        return stmt_expr(b, res.ty, n.span, pre, local_ref(b, res, n.span));
+    }
     const body = block(b, n, blk.stmts);
     const whole = hir.Stmt{ .span = b.at(n.span), .data = .{ .block = body } };
     if (diverges(&whole)) return stmt_expr(b, b.tt().noreturn_t, n.span, body, mk(b, b.tt().noreturn_t, n.span, .undef));

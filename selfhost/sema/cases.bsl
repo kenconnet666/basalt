@@ -58,6 +58,15 @@ fn ported(code: []const u8) bool {
 pub fn check_world(w: *World) void {
     for (w.mods) |*m| collect_names(m);
     for (w.mods) |*m| resolve_decls(m);
+    drain(w);
+    if (w.opts.decls_only) return;
+    for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
+        for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
+    }
+    drain(w);
+}
+
+fn drain(w: *World) void {
     var more = true;
     while (more) {
         more = false;
@@ -189,7 +198,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
         if (m.todo) try ranges.push(al, .{ .unit = u, .begin = 0, .end = ~(0 as u32) });
         for (p.units.items[i].module.decls) |d| {
             const template = switch (d.data) {
-                .test_decl, .comptime_expr => true,
+                .test_decl => true,
                 .fn_decl => |f| is_generic(f),
                 .var_decl => |v| v.is_ctor,
                 else => false,
