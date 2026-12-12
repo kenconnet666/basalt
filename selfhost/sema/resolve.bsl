@@ -204,9 +204,16 @@ fn auto_symbol(m: *Checker, name: []const u8) ?*Symbol {
 }
 
 // 名字（或者模块的成员路径 app.shapes）是不是一个模块
+// 函数体里这个名字是局部变量（自己的或者 lambda 外层的）
+fn is_local(x: Ctx, name: []const u8) bool {
+    const sb = x.scope orelse return false;
+    return sb.find_local(name) != null or has_outer(sb, name);
+}
+
 pub fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
     switch (n.data) {
         .ident => |name| {
+            if (is_local(x, name)) return null;
             const s = lookup(x.c, name, x.c.at(n.span)) orelse return null;
             return if (s.kind == .module) s else null;
         },
@@ -429,6 +436,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
 pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
     switch (n.data) {
         .ident => |name| {
+            if (is_local(x, name)) return null; // 局部变量盖住同名的类型（var u1 = …; u1.address）
             if (bound(x, name)) |b| return switch (b.*) {
                 .ty => |t| t,
                 else => null,
@@ -880,7 +888,7 @@ fn comptime_value(x: Ctx, n: *ast.Node) ?hir.Value {
 const max_instance_key = 16384;
 
 // 按实参造（或者找到造过的）类型的实例：少了的参数用默认值（能用前面的参数）
-fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span) *Type {
+pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span) *Type {
     const tt = m.w.types;
     const decl = v.value orelse return tt.error_t;
     if (decl.data != .container_type) {

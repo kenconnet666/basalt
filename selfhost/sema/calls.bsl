@@ -46,14 +46,14 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             return call_direct(b, n, func, null, c);
         },
         .field => |f| {
-            if (module_named(b.x, f.base)) |m| { // geo.area(…)
+            if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return error_expr(b, n.span);
                 if (s.kind != .fn_) return todo(b, n.span);
                 if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
                 const func = s.func orelse return error_expr(b, n.span);
                 return call_direct(b, n, func, null, c);
             }
-            if (as_type_name(b.x, f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
+            if (as_type_name(b.ctx(), f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
                 if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
                 if (t.named()) |nd| {
                     if (nd.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, nd.unit, t, c, null);
@@ -64,7 +64,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 };
                 return call_direct(b, n, func, null, c);
             }
-            const base = check(b, f.base, null);
+            const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) return base;
             if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
             if (base.ty.data == .pointer and !base.ty.data.pointer.many and base.ty.data.pointer.elem.data == .interface_) {
@@ -540,7 +540,7 @@ pub fn with_ctx(b: *Body, sig: *Type) *Type {
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
-fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr, lams: []?*ast.Node, at: ast.Span) ?*hir.Function {
+pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr, lams: []?*ast.Node, at: ast.Span) ?*hir.Function {
     const a = b.al();
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
@@ -712,10 +712,11 @@ pub const Frame = struct {
     ctx: ?*hir.Local, // 没有的是交给 *fn 的（C 的函数指针，不能捕获）
     ctx_type: ?*Type, // 上下文的结构体
     captured: List(*hir.Local) = .{},
+    by_value: bool = false, // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
 };
 
 // 外层（写这个 lambda 的那些段）有没有叫 name 的局部变量
-fn has_outer(b: *const Body, name: []const u8) bool {
+pub fn has_outer(b: *const Body, name: []const u8) bool {
     var p = b.parent;
     while (p) |o| {
         if (o.find_local(name) != null) return true;
@@ -747,7 +748,7 @@ pub fn outer_local(b: *Body, name: []const u8, span: ast.Span) ?*hir.Expr {
 }
 
 // l 在 b 这一段里怎么拿：自己的就是它，外层的经上下文（捕获一律取地址，改了外面看得见）
-fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
+pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     if (owns(b, l) or b.frame == null) return local_ref(b, l, span);
     const fr = b.frame.?;
     const ctx = fr.ctx orelse {
@@ -759,9 +760,11 @@ fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     while (j < fr.captured.items.len and fr.captured.items[j] != l) j += 1;
     if (j == fr.captured.items.len) {
         fr.captured.push(b.al(), l).!;
-        st_info.fields.push(b.al(), .{ .name = l.name, .ty = b.tt().pointer(l.ty, !l.is_mut, false, false), .span = .{} }).!;
+        const ft = if (fr.by_value) l.ty else b.tt().pointer(l.ty, !l.is_mut, false, false);
+        st_info.fields.push(b.al(), .{ .name = l.name, .ty = ft, .span = .{} }).!;
     }
     const pt = st_info.fields.items[j].ty;
+    if (fr.by_value) return mk(b, pt, span, .{ .field = .{ .base = local_ref(b, ctx, span), .index = j as u32 } }); // 字段就是值
     const c = mk(b, fr.ctx_type.?, span, .{ .deref = local_ref(b, ctx, span) });
     const f = mk(b, pt, span, .{ .field = .{ .base = c, .index = j as u32 } });
     return mk(b, l.ty, span, .{ .deref = f });

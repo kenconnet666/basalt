@@ -494,9 +494,17 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     }
     var t = v.ty;
     const hex = ps.radix == 'x' or ps.radix == 'X';
-    if (t.data == .array or (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array) or t.data == .meta or t.data == .vector) {
-        mark_todo(b); // 字节数组的十六进制、类型名、向量：那一步
-        return;
+    const bytes_t = tt.slice(tt.u8_t(), true);
+    if (t.data == .array and t.data.array.elem == tt.u8_t() and hex) { // {digest:x}：字节数组按字节写十六进制
+        if (!is_place(v)) {
+            rep(hb, "S016", at, $"'x' writes the bytes of an array in place; store the {tname(b, t)} in a variable first");
+            return;
+        }
+        v = coerce(hb, addr_of(hb, v, at), bytes_t);
+        t = v.ty;
+    } else if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array and t.data.pointer.elem.data.array.elem == tt.u8_t()) {
+        v = coerce(hb, v, bytes_t);
+        t = v.ty;
     }
     if (ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
         const what = if (hex) "'x' formats integers and bytes ([]const u8, [N]u8)" else "'b', 'o' format integers";
@@ -509,6 +517,14 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     }
     if (t.data == .untyped_int) v = coerce(b, v, if (fits(v.data.int, tt.int_t(64, true, false))) tt.int_t(64, true, false) else tt.int_t(64, false, false));
     if (t.data == .untyped_float) v = coerce(b, v, tt.f64_t);
+    if (t.data == .meta) { // {f.type}、{#TypeOf(x)}：写类型名（编译期就知道，是一个字符串常量）
+        const k = ct_known(v);
+        if (k.data != .type_value) {
+            rep(hb, "S019", at, $"a type in a string must be known at compile time");
+            return;
+        }
+        v = mk(hb, bytes_t, at, .{ .str = tname(b, k.data.type_value) });
+    }
     if (v.ty.data == .error_set) v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .error_name = v });
     if (v.ty.data == .enum_ and !v.ty.data.enum_.flags) v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .enum_name = v });
     t = v.ty;
@@ -521,8 +537,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         name = if (t.data.int.is_signed) "write_int128" else "write_uint128";
         arg_t = tt.int_t(128, t.data.int.is_signed, false);
     } else if (t.is_int()) {
-        mark_todo(b); // 更宽的：泛型的 write_int_wide（那一步）
-        return;
+        name = if (t.data.int.is_signed) "write_int_wide" else "write_uint_wide"; // 泛型：按值自己的类型展开
     } else if (t.is_float()) {
         name = if (t.data.float == 32) "write_f32" else "write_f64";
     } else if (t.data == .bool_) {
@@ -535,6 +550,27 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (is_err(spec.ty)) return;
     if (name.len != 0) {
         const fs = std_decl(b.x.c.w, "std.core.fmt", name);
+        if (fs != null and fs.?.kind == .fn_ and fs.?.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
+            const f = fs.?.decl.?.data.fn_decl;
+            const xs = [_]*hir.Expr{ chain_writer(b, c), v, spec };
+            const np = f.params.len;
+            const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
+            const checked = mem.alloc(b.al(), ?*hir.Expr, np).!;
+            const lams = mem.alloc(b.al(), ?*ast.Node, np).!;
+            for (0..np) |k| {
+                fixed[k] = null;
+                checked[k] = if (k < xs.len) xs[k] else null;
+                lams[k] = null;
+            }
+            const inst = fn_instance(hb, &b.x.c.w.mods[fs.?.owner], f, null, fixed, checked, lams, at) orelse return;
+            const isig = inst.ty orelse return;
+            var args: List(*hir.Expr) = .{};
+            for (xs, 0..) |x, k| {
+                if (k < isig.data.function.params.len) args.push(b.al(), coerce(b, x, isig.data.function.params[k])).!;
+            }
+            chain_step(b, c, mk(hb, isig.data.function.ret, at, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } }));
+            return;
+        }
         const func = if (fs != null and fs.?.kind == .fn_) fs.?.func else null;
         if (func == null or func.?.ty == null) {
             rep(hb, "S004", at, $"formatting needs std.core.fmt.{name} (import std.core.fmt)");

@@ -24,6 +24,7 @@ const Loop = struct {
     iter: ?*hir.While = null, // inline for 的这一遍：continue 跳出它
     dispatch: ?*hir.Local = null, // 带标签的 switch：continue :sw 值 写进它、再分派一次
     result: ?*hir.Local = null, // 带标签的块当值：break :标签 值 写进它
+    cont: ?*hir.While = null, // for (查询) |x|：break 跳出整个（w），continue 到最里层的这一个循环
     infer: bool = false, // result 的类型还没定（由第一个 break 的值定）
     used_break: bool = false,
     used_cont: bool = false,
@@ -54,6 +55,7 @@ pub const Body = struct {
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
+    chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     todo: bool = false, // 碰到了还没移植的写法
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
     paste: ?*Paste = null, // 贴进来的 inline fn 的体：它的帧（return 跳出、调到交过来的块时回到调用处）
@@ -413,6 +415,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 l.used_cont = true;
                 return st(b, n.span, .{ .break_ = .{ .target = it } });
             }
+            if (l.cont) |cw| return st(b, n.span, .{ .continue_ = cw }); // for (查询)：最里层的下一个
             return st(b, n.span, .{ .continue_ = l.w });
         },
         .unreachable_lit => return st(b, n.span, .unreachable_),
@@ -1676,10 +1679,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     if (f.is_inline) return inline_for(b, n, f);
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
-    if (f.operands.len == 1 and f.operands[0].data == .query) {
-        mark_todo(b); // for (查询)：查询那一步
-        return null;
-    }
+    if (f.operands.len == 1 and f.operands[0].data == .query) return query_for(b, n, f, f.operands[0].data.query);
     const tt = b.tt();
     const outer = new_block(b, n.span);
     b.push_scope();
@@ -1962,7 +1962,7 @@ fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr) void {
 // ---------------------------------------------------------------- 协程（syntax.md 第 19.1 节）：async fn、yield、await、for await
 
 // 协程的帧从 std.core.co 的 frame_alloc / frame_free 来：第一次碰到协程时找（找不到是 S004）
-fn need_frames(b: *Body, at: ast.Span) void {
+pub fn need_frames(b: *Body, at: ast.Span) void {
     const w = b.x.c.w;
     if (w.frames_ok) return;
     const a = std_decl(w, "std.core.concurrent.co", "frame_alloc");

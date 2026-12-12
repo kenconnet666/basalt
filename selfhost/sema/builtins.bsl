@@ -624,6 +624,28 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
     const s = n.span;
     const tt = b.tt();
     if (name == "Vector" or name == "Matrix") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);
+    // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造
+    if (name == "Struct" or name == "Union" or name == "Enum") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        if (!in_type_fn(b)) {
+            rep(b, "S019", s, $"#{name} only works in type functions (functions that return 'type'): the type is named after the function's instance");
+            return error_expr(b, s);
+        }
+        const list = check(b, args[0], null);
+        if (is_err(list.ty)) return error_expr(b, s);
+        const want = if (name == "Enum") tt.enum_field_t() else tt.struct_field_t();
+        var elem: ?*Type = null;
+        if (list.ty.data == .slice) elem = list.ty.data.slice.elem;
+        if (list.ty.data == .pointer and !list.ty.data.pointer.many and list.ty.data.pointer.elem.data == .array) elem = list.ty.data.pointer.elem.data.array.elem;
+        if (elem != want) {
+            rep(b, "S002", args[0].span, $"#{name} takes a slice of {tname(b, want)} (or a pointer to an array of them), found {tname(b, list.ty)}");
+            return error_expr(b, s);
+        }
+        const mt = mem.create(b.al(), hir.MakeType).!;
+        const f = b.func.?;
+        mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display };
+        return mk(b, tt.meta_t, s, .{ .make_type = mt });
+    }
     // #coro_resume(h)、#coro_done(h)、#coro_destroy(h)、#coro_promise(h, T)（*T：生成器 yield 出的值放的地方）；h 是 async fn 给的句柄
     if (name == "coro_resume" or name == "coro_done" or name == "coro_destroy" or name == "coro_promise") {
         const promise = name == "coro_promise";

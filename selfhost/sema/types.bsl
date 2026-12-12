@@ -531,7 +531,9 @@ pub const TypeTable = struct {
     pub fn struct_field_t(self: *TypeTable) *Type {
         if (self.struct_field) |t| return t;
         const str = self.slice(self.u8_t(), true);
-        const fields = [3]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t } };
+        const none = mem.create(self.al(), hir.Expr).!; // .default 不写是“没有默认值”（同 C++：一个 anyval 的 undef）
+        none.* = .{ .ty = self.anyval_t, .span = .{}, .data = .undef };
+        const fields = [3]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none } };
         const t = self.builtin_struct("#StructField", &fields);
         self.struct_field = t;
         return t;

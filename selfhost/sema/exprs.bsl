@@ -27,6 +27,12 @@ pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (n.data) {
+        .field, .index, .slice, .deref, .unwrap, .unwrap_error, .call => {
+            if (pending_opt_link(b, n)) |link| return opt_chain(b, n, link);
+        },
+        else => {},
+    }
+    switch (n.data) {
         .int_lit => |text| return int_lit(b, n, text),
         .float_lit => |text| return float_lit(b, n, text, expected),
         .comptime_expr => |value| { // comptime e：检查时就算，结果是常量
@@ -52,7 +58,10 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             if (expected) |t| {
                 if (t.data == .optional) return mk(b, t, n.span, .opt_none);
                 if (is_err(t)) return error_expr(b, n.span);
-                if (t.data == .anyval or t.data == .error_union) return todo(b, n.span);
+                if (t.data == .anyval) return mk(b, b.tt().optional(b.tt().anyval_t), n.span, .opt_none); // #StructField 的 .default：落到 .type 上时再定
+                if (t.data == .error_union and t.data.error_union.payload.data == .optional) { // E!?T：没错、是 null
+                    return mk(b, t, n.span, .{ .err_wrap_ok = mk(b, t.data.error_union.payload, n.span, .opt_none) });
+                }
                 rep(b, "S002", n.span, $"'null' needs an optional type ('?T'), but {tname(b, t)} is expected");
             } else {
                 rep(b, "S006", n.span, $"'null' needs a type to land on: give the variable an optional type ('?T')");
@@ -94,6 +103,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .error_node => return error_expr(b, n.span),
         .await_expr => |v| return await_expr(b, n, v),
         .in_expr => |ie| return in_expr(b, n, ie),
+        .query => |q| return query_value(b, n, q),
         .yield_expr => { // 当表达式用：跑这条语句（恢复以后接着往下），值是 void
             const blk = new_block(b, n.span);
             if (stmt(b, n)) |x| blk.stmts.push(b.al(), x).!;
@@ -841,8 +851,26 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
         const x = if (from == w) e else if (from.data == .untyped_int) coerce(b, e, w) else mk(b, w, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
         return mk(b, to, n.span, .{ .cast = .{ .kind = .reinterpret, .value = x } });
     }
-    if (from.data == .untyped_float and to.is_int()) return todo(b, n.span);
-    if (to.data == .enum_) return todo(b, n.span);
+    if (from.data == .untyped_float and to.is_int()) { // 浮点常量转整数：编译期向 0 取整（同运行时的 fptosi），装不下报 S007
+        const f = if (e.data == .float) e.data.float else 0;
+        const v = #trunc(f);
+        if (!(#abs(v) < 0x1p126)) {
+            rep(b, "S007", n.span, $"the constant doesn't fit in {tname(b, to)}");
+            return error_expr(b, n.span);
+        }
+        return coerce(b, mk(b, b.tt().untyped_int_t, n.span, .{ .int = (v as i128) as i512 }), to);
+    }
+    if (to.data == .enum_ and (from.is_int() or from.data == .untyped_int)) { // 整数 → 枚举：常量在编译期查是不是一个成员的值，别的 debug 档查
+        const et = to.data.enum_;
+        if (const_int(e)) |v| {
+            for (et.members.items) |m| {
+                if (m.value as i512 == v) return mk(b, to, n.span, .{ .int = v });
+            }
+            rep(b, "S007", a.value.span, $"{v} is not a value of {et.named.display}");
+            return error_expr(b, n.span);
+        }
+        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_to_enum, .value = e, .checked = true } });
+    }
     if (from.data == .enum_ and to.is_int()) {
         return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from.data.enum_.tag.?, to) } });
     }
@@ -1057,12 +1085,66 @@ fn all_flags(t: *Type) i512 {
 
 // ---------------------------------------------------------------- 字段、下标、切片
 
+// n 的成员链里最里面（最左边）那一环还没处理的 ?.
+fn pending_opt_link(b: *Body, n0: *ast.Node) ?*ast.Node {
+    var found: ?*ast.Node = null;
+    var n = n0;
+    while (true) {
+        switch (n.data) {
+            .field => |f| {
+                if (f.opt and !b.chain_base.contains(n)) found = n;
+                n = f.base;
+            },
+            .call => |c| n = c.callee,
+            .index => |ix| n = ix.base,
+            .slice => |se| n = se.base,
+            .unwrap, .deref, .unwrap_error => |x| n = x,
+            else => return found,
+        }
+    }
+}
+
+// a?.b.c：a 先算、存进隐藏变量，有值时链接着在它的值上走，没有值时整条是 null；
+// 链的末尾本来就是可选的不再包一层，是 void 的（w?.flush()）整条是一句语句
+fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
+    const tt = b.tt();
+    const lf = link.data.field;
+    const o = check(b, lf.base, null);
+    if (o.ty.data != .optional) {
+        if (!is_err(o.ty)) rep(b, "S002", lf.name_span, $"'?.' needs an optional on the left, found {tname(b, o.ty)} (write '.')");
+        b.chain_base.put(b.al(), link, error_expr(b, lf.base.span)).!; // 报过了：链接着查、不连着报
+        const r = check(b, n, null);
+        _ = b.chain_base.remove(link);
+        return r;
+    }
+    const tmp = hidden_local(b, "__opt", o.ty, lf.base.span);
+    b.chain_base.put(b.al(), link, mk(b, o.ty.data.optional, lf.base.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, lf.base.span), .checked = false } })).!;
+    var r = check(b, n, null);
+    _ = b.chain_base.remove(link);
+    const pre = new_block(b, n.span);
+    pre.stmts.push(b.al(), var_stmt(b, lf.base.span, tmp, o)).!;
+    const has = mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, lf.base.span) });
+    if (r.ty.data == .void_ or r.ty.data == .noreturn or is_err(r.ty)) {
+        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = has, .then = st(b, n.span, .{ .expr = r }), .otherwise = null } })).!;
+        return stmt_expr(b, if (is_err(r.ty)) r.ty else tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
+    }
+    if (r.ty.is_untyped()) r = coerce(b, r, if (r.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.float_t(64));
+    const rt = if (r.ty.data == .optional) r.ty else tt.optional(r.ty);
+    const some = if (r.ty == rt) r else mk(b, rt, n.span, .{ .opt_wrap = r });
+    const res = mk(b, rt, n.span, .{ .if_expr = .{ .cond = has, .then = some, .otherwise = mk(b, rt, n.span, .opt_none) } });
+    return stmt_expr(b, rt, n.span, pre, res);
+}
+
+// f.name 的左边：?. 链里已经取出来的值，或者照常查（n 是这个字段节点）
+pub fn field_base(b: *Body, n: *ast.Node, f: ast.FieldExpr) *hir.Expr {
+    return b.chain_base.get(n) orelse check(b, f.base, null);
+}
+
 pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Expr {
     if (f.name.len == 0) return error_expr(b, n.span); // . 后面不是名字：语法分析报过了
-    if (f.opt) return todo(b, n.span); // a?.b 的链：那一步
     const name = f.name;
     if (is_builtin_module(b.x, f.base)) return builtin_member(b, name, n.span, f.name_span); // builtin.os
-    if (module_named(b.x, f.base)) |m| {
+    if (module_named(b.ctx(), f.base)) |m| {
         // geo.counter：别的模块 pub 的全局变量；geo.dot 当值；geo.Vec2 类型当值
         const s = module_member(b.x, m, f.base, name, f.name_span, false) orelse return error_expr(b, n.span);
         switch (s.kind) {
@@ -1082,7 +1164,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         }
         return error_expr(b, n.span);
     }
-    if (as_type_name(b.x, f.base)) |t| {
+    if (as_type_name(b.ctx(), f.base)) |t| {
         // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量；S.Out：类型里的类型当值
         if (is_err(t)) return error_expr(b, n.span);
         if (type_member(b.x.c.w, t, name)) |m| {
@@ -1104,7 +1186,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no member '{name}'");
         return error_expr(b, n.span);
     }
-    const base = check(b, f.base, null);
+    const base = field_base(b, n, f);
     return member_of(b, base, name, n.span, f.name_span);
 }
 
@@ -1476,7 +1558,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
     }
 }
 
-fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: []ast.InitItem) *hir.Expr {
+pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: []ast.InitItem) *hir.Expr {
     const nd = t.named().?;
     const items = shorthand(b, items0);
     const fields = mem.alloc(b.al(), ?*hir.Expr, si.fields.items.len).!;
