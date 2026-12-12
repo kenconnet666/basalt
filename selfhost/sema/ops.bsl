@@ -406,3 +406,71 @@ pub fn fields_lt(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span,
     }
     return if (bad.* == null) r else null;
 }
+
+// x in lo..hi → lo <= x and x < hi（x 只算一次）；x in xs → xs.contains(x)
+pub fn in_expr(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
+    const tt = b.tt();
+    if (ie.set.data == .range) {
+        const r = ie.set.data.range;
+        const hi_n = r.hi orelse {
+            rep(b, "S002", ie.set.span, $"'in' needs both ends of the range: 'lo..hi'");
+            return error_expr(b, n.span);
+        };
+        var x = check(b, ie.value, null);
+        const want: ?*Type = if (x.ty.is_untyped()) null else x.ty;
+        var lo = check(b, r.lo, want);
+        var hi = check(b, hi_n, want);
+        if (is_err(x.ty) or is_err(lo.ty) or is_err(hi.ty)) return error_expr(b, n.span);
+        // 三个落到同一个类型上（x 可能在第二次才落地，所以 lo 再跟一次）
+        if (!unify(b, &x, &lo, ie.op_span) or !unify(b, &x, &hi, ie.op_span) or !unify(b, &x, &lo, ie.op_span)) return error_expr(b, n.span);
+        if (!x.ty.is_numeric()) {
+            rep(b, "S002", ie.op_span, $"'in' with a range needs numbers, found {tname(b, x.ty)}");
+            return error_expr(b, n.span);
+        }
+        if (x.ty.is_untyped()) { // 都是字面量：落到最宽的类型上
+            const to = if (x.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.float_t(64);
+            x = coerce(b, x, to);
+            lo = coerce(b, lo, to);
+            hi = coerce(b, hi, to);
+        }
+        const pre = new_block(b, n.span);
+        if (x.data != .local and x.data != .global and x.data != .int and x.data != .float) {
+            const l = hidden_local(b, "__in", x.ty, n.span);
+            pre.stmts.push(b.al(), var_stmt(b, n.span, l, x)).!;
+            x = local_ref(b, l, n.span);
+        }
+        const ge = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .le, .lhs = lo, .rhs = x } });
+        const lt = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (r.inclusive) .le else .lt, .lhs = x, .rhs = hi } });
+        const both = mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });
+        return if (pre.stmts.items.len == 0) both else stmt_expr(b, tt.bool_t, n.span, pre, both);
+    }
+    const x = check(b, ie.value, null);
+    const set = check(b, ie.set, null);
+    if (is_err(x.ty) or is_err(set.ty)) return error_expr(b, n.span);
+    var st_t = set.ty;
+    if (st_t.data == .pointer and !st_t.data.pointer.many) st_t = st_t.data.pointer.elem;
+    const func = (if (st_t.named() != null) method_of(b.x.c.w, st_t, "contains") else null) orelse {
+        rep(b, "S012", ie.op_span, $"'in' calls 'contains', and {tname(b, set.ty)} has no method 'contains'");
+        return error_expr(b, n.span);
+    };
+    const sig = func.ty orelse return error_expr(b, n.span);
+    if (sig.data.function.params.len != 2) {
+        rep(b, "S012", ie.op_span, $"'{func.display}' should take self and the value for 'in'");
+        return error_expr(b, n.span);
+    }
+    const self = self_value(b, set, sig.data.function.params[0], st_t, ie.set.span) orelse return error_expr(b, n.span);
+    var arg = coerce(b, x, sig.data.function.params[1]);
+    if (is_err(arg.ty)) return error_expr(b, n.span);
+    // 求值顺序：x 先于 xs（写在前面的先算）
+    const pre = new_block(b, n.span);
+    if (arg.data != .local and arg.data != .global and arg.data != .int and arg.data != .float and arg.data != .str) {
+        const l = hidden_local(b, "__in", arg.ty, n.span);
+        pre.stmts.push(b.al(), var_stmt(b, n.span, l, arg)).!;
+        arg = local_ref(b, l, n.span);
+    }
+    const args = mem.alloc(b.al(), *hir.Expr, 2).!;
+    args[0] = self;
+    args[1] = arg;
+    const call = mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args } });
+    return if (pre.stmts.items.len == 0) call else stmt_expr(b, call.ty, n.span, pre, call);
+}

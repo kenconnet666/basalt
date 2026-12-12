@@ -239,6 +239,7 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
         return intrinsic(b, t, s, .bit_cast, &.{a});
     }
     if (builtin2(b, n, name, args, expected)) |v| return v; // 原子、提示、类型自省、#compile_error ……
+    if (builtin3(b, n, name, args)) |v| return v; // 协程的句柄、#prefetch、#cpu_supports、#eval_quota、#Vector 当值
     if (vector_builtin(b, n, name, args)) |v| return v; // #splat / #load / #shuffle / #reduce_* ……
     return todo_why(b, s, fmt.alloc_print(b.al(), $"#{name}").!); // 别的内建：一组组补
 }
@@ -617,6 +618,101 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
     };
     return mk(b, tt.bool_t, s, .{ .bool_ = it.data.int.is_signed });
 }
+
+// 第三组：协程句柄的底层内建（给 std.core.co 用）、#prefetch、#cpu_supports、#eval_quota、#Vector / #Matrix 当值
+fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (name == "Vector" or name == "Matrix") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);
+    // #coro_resume(h)、#coro_done(h)、#coro_destroy(h)、#coro_promise(h, T)（*T：生成器 yield 出的值放的地方）；h 是 async fn 给的句柄
+    if (name == "coro_resume" or name == "coro_done" or name == "coro_destroy" or name == "coro_promise") {
+        const promise = name == "coro_promise";
+        if (!takes(b, n, name, args.len, if (promise) 2 else 1)) return error_expr(b, s);
+        const h = expr(b, args[0], tt.pointer(tt.anyopaque(), false, false, false));
+        if (is_err(h.ty)) return error_expr(b, s);
+        if (promise) {
+            const pt = resolve_type(b.ctx(), args[1]);
+            if (is_err(pt)) return error_expr(b, s);
+            return intrinsic(b, tt.pointer(pt, false, false, false), s, .coro_promise, &.{h});
+        }
+        const op: hir.Intr = if (name == "coro_resume") .coro_resume else if (name == "coro_done") .coro_done else .coro_destroy;
+        return intrinsic(b, if (op == .coro_done) tt.bool_t else tt.void_t, s, op, &.{h});
+    }
+    // #prefetch(p) / #prefetch(p, .{ .rw = .write, .locality = 1 })：提示 CPU 先把 p 所在的缓存行读进来（只是提示）；locality 0～3
+    if (name == "prefetch") {
+        if (args.len < 1 or args.len > 2) {
+            _ = takes(b, n, name, args.len, 1);
+            return error_expr(b, s);
+        }
+        const p = check(b, args[0], null);
+        if (is_err(p.ty)) return error_expr(b, s);
+        var pt = p.ty;
+        if (pt.data == .optional and pt.data.optional.data == .pointer) pt = pt.data.optional;
+        if (pt.data != .pointer) {
+            rep(b, "S002", args[0].span, $"'#prefetch' takes a pointer, found {tname(b, p.ty)}");
+            return error_expr(b, s);
+        }
+        var rw: i512 = 0;
+        var locality: i512 = 3;
+        if (args.len == 2) {
+            const usage = "'#prefetch' options are '.{ .rw = .read or .write, .locality = 0 to 3 }'";
+            if (args[1].data != .anon_init) {
+                rep(b, "S010", args[1].span, $"{usage}");
+                return error_expr(b, s);
+            }
+            for (args[1].data.anon_init) |it| {
+                const v = it.value orelse continue;
+                const el: []const u8 = if (v.data == .enum_lit) v.data.enum_lit else "";
+                const k: ?i512 = if (it.name == "locality") const_int(ct_known(check(b, v, tt.u8_t()))) else null;
+                if (it.name == "rw" and (el == "read" or el == "write")) {
+                    rw = if (el == "write") 1 else 0;
+                } else if (it.name == "locality" and k != null and k.? >= 0 and k.? <= 3) {
+                    locality = k.?;
+                } else {
+                    rep(b, "S010", v.span, $"{usage}");
+                    return error_expr(b, s);
+                }
+            }
+        }
+        return intrinsic(b, tt.void_t, s, .prefetch, &.{ p, mk(b, tt.u8_t(), s, .{ .int = rw }), mk(b, tt.u8_t(), s, .{ .int = locality }) });
+    }
+    if (name == "cpu_supports") { // #cpu_supports("avx2")：运行时问 CPU（clang 的 __builtin_cpu_supports）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const a = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
+        if (a.data != .str) {
+            if (!is_err(a.ty)) rep(b, "S019", args[0].span, $"'#cpu_supports' takes the feature's name as a string known at compile time");
+            return error_expr(b, s);
+        }
+        if (!cpu_features[0..].contains(a.data.str)) {
+            rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows (the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …)");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, tt.bool_t, s, .cpu_supports, &.{a});
+    }
+    if (name == "eval_quota") { // #eval_quota(n)：这次编译期求值最多走 n 步（默认 500 万，同 Zig 的 @setEvalBranchQuota）；跑的时候什么都不做
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const v = expr(b, args[0], tt.usize_t());
+        const c = ct_known(v);
+        if (c.data != .int) {
+            if (!is_err(v.ty)) rep(b, "S002", args[0].span, $"'#eval_quota' needs a number known at compile time");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, tt.void_t, s, .eval_quota, &.{c});
+    }
+    return null;
+}
+
+// compiler-rt / libgcc 启动时填的 __cpu_model 认的特性名和 x86-64-v2 这些级别（LLVM 的 X86TargetParser.def，同 C++ 版）
+const cpu_features = [_][]const u8{
+    "cmov", "mmx", "popcnt", "sse", "sse2", "sse3", "ssse3", "sse4.1", "sse4.2", "avx", "avx2", "sse4a", "fma4", "xop", "fma", "avx512f", "bmi",
+    "bmi2", "aes", "pclmul", "avx512vl", "avx512bw", "avx512dq", "avx512cd", "avx512vbmi", "avx512ifma", "avx512vpopcntdq", "avx512vbmi2", "gfni",
+    "vpclmulqdq", "avx512vnni", "avx512bitalg", "avx512bf16", "avx512vp2intersect", "adx", "cldemote", "clflushopt", "clwb", "clzero", "cx16",
+    "enqcmd", "f16c", "fsgsbase", "sahf", "64bit", "lwp", "lzcnt", "movbe", "movdir64b", "movdiri", "mwaitx", "pconfig", "pku", "prfchw", "ptwrite",
+    "rdpid", "rdrnd", "rdseed", "rtm", "serialize", "sgx", "sha", "shstk", "tbm", "tsxldtrk", "vaes", "waitpkg", "wbnoinvd", "xsave", "xsavec",
+    "xsaveopt", "xsaves", "amx-tile", "amx-int8", "amx-bf16", "uintr", "hreset", "kl", "widekl", "avxvnni", "avx512fp16", "x86-64", "x86-64-v2",
+    "x86-64-v3", "x86-64-v4", "avxifma", "avxvnniint8", "avxneconvert", "cmpccxadd", "amx-fp16", "prefetchi", "raoint", "amx-complex", "avxvnniint16",
+    "sm3", "sha512", "sm4", "apxf", "usermsr", "avx10.1", "avx10.2", "amx-avx512", "amx-fp8", "movrs", "amx-movrs", "avx512bmm",
+};
 
 fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expected: ?*Type) ?*hir.Expr {
     _ = expected;

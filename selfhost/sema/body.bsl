@@ -201,9 +201,8 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     const body = f.body.?;
     const blk = new_block(&b, body.span);
     const ret = func.ty.?.data.function.ret;
-    if (f.is_async) {
-        mark_todo(&b);
-    } else if (f.is_arrow) {
+    if (f.is_async) async_fn(&b, func);
+    if (f.is_arrow) {
         const v = expr(&b, body, if (ret.data == .void_) null else ret);
         blk.stmts.push(c.al(), if (ret.data == .void_) st(&b, body.span, .{ .expr = v }) else make_return(&b, body.span, v)).!;
     } else {
@@ -227,7 +226,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
 // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
 pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u32) void {
     const blk = func.body.?;
-    const ret = func.ty.?.data.function.ret;
+    const ret = fn_body_ret(func);
     const void_err = ret.data == .error_union and ret.data.error_union.payload.data == .void_;
     const end = ast.Span{ .begin = if (body_span.end > 0) body_span.end - 1 else body_span.end, .end = body_span.end };
     const whole = hir.Stmt{ .span = b.at(end), .data = .{ .block = blk } };
@@ -235,7 +234,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         blk.stmts.push(b.al(), st(b, end, .{ .return_ = .{ .value = mk(b, ret, end, .{ .err_wrap_ok = null }) } })).!;
     }
     const reaches = !terminates(&whole);
-    if (ret.data != .void_ and !is_err(ret) and !void_err and reaches and !b.todo) {
+    if (func.yields == null and ret.data != .void_ and !is_err(ret) and !void_err and reaches and !b.todo) { // 生成器走到末尾就是结束
         if (ret.data == .noreturn) {
             rep(b, "S014", end, $"a noreturn function must not reach its end");
         } else {
@@ -320,7 +319,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 mark_todo(b);
                 return null;
             }
-            const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else b.func.?.ty.?.data.function.ret; // inline fn 里的：看它自己的返回类型
+            const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else fn_body_ret(b.func.?); // inline fn 里的：看它自己的返回类型
             if (d.on_error and ret.data != .error_union and !is_err(ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
             b.defer_depth += 1;
             if (d.on_error) b.runtime_depth += 1; // errdefer 走不走运行时才知道
@@ -426,9 +425,15 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             }
             return expr_stmt(b, check(b, n, null), n.span); // comptime f(…);
         },
-        .yield_expr => {
-            mark_todo(b);
-            return null;
+        .yield_expr => |value| { // yield x：只在生成器里（不在 defer、comptime、inline fn 贴进来的体、lambda 里）
+            const yt = (if (b.func) |f| f.yields else null) orelse {
+                rep(b, "S013", n.span, $"'yield' is only inside an async fn that returns a generator 'co.Gen(T)' or a stream 'co.Stream(T)'");
+                return null;
+            };
+            if (b.defer_depth > 0) rep(b, "S013", n.span, $"'yield' can't be inside a defer block");
+            if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'yield' can't be inside a 'comptime {{ … }}' block");
+            if (b.paste != null) rep(b, "S013", n.span, $"'yield' can't be inside an inline fn's body (it would suspend the caller)");
+            return st(b, n.span, .{ .yield_ = expr(b, value, yt) });
         },
         .unsupported => |what| {
             b.x.c.unsupported(b.at(n.span), what);
@@ -518,7 +523,11 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'comptime {{ … }}' block");
     if (b.paste) |pf| return paste_return(b, pf, n, value); // inline fn 里的 return：跳出贴进来的代码
     const func = b.func.?;
-    const ret = func.ty.?.data.function.ret;
+    if (func.yields != null) { // 生成器、流：return; 是结束（值都是 yield 出来的）
+        if (value) |v| rep(b, "S002", v.span, $"a generator gives its values with 'yield'; 'return;' (no value) ends it");
+        return st(b, n.span, .{ .return_ = .{ .value = null } });
+    }
+    const ret = fn_body_ret(func);
     const v = value orelse {
         if (ret.data == .error_union and ret.data.error_union.payload.data == .void_) {
             return st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } });
@@ -1664,10 +1673,6 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for (lo..hi) |k| → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
-    if (f.is_await) {
-        mark_todo(b); // for await：那一步
-        return null;
-    }
     if (f.is_inline) return inline_for(b, n, f);
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
@@ -1679,6 +1684,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const outer = new_block(b, n.span);
     b.push_scope();
     defer b.pop_scope();
+    if (f.is_await) return await_for(b, n, f, outer);
     if (f.captures.len != f.operands.len and f.captures.len != 0)
         rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures");
     var open_ranges: u32 = 0;
@@ -1951,6 +1957,212 @@ fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr) void {
             w.vector_width = v.? as u32;
         }
     }
+}
+
+// ---------------------------------------------------------------- 协程（syntax.md 第 19.1 节）：async fn、yield、await、for await
+
+// 协程的帧从 std.core.co 的 frame_alloc / frame_free 来：第一次碰到协程时找（找不到是 S004）
+fn need_frames(b: *Body, at: ast.Span) void {
+    const w = b.x.c.w;
+    if (w.frames_ok) return;
+    const a = std_decl(w, "std.core.concurrent.co", "frame_alloc");
+    const f = std_decl(w, "std.core.concurrent.co", "frame_free");
+    const ok = a != null and f != null and a.?.kind == .fn_ and f.?.kind == .fn_ and a.?.func != null and f.?.func != null;
+    if (!ok) {
+        rep(b, "S004", at, $"coroutines need std.core.co (import std.core.co)");
+        return;
+    }
+    w.frames_ok = true;
+}
+
+// async fn：返回类型决定是哪种协程（编译器只认约定，不写死 std 的名字；返回类型的第一个字段放协程的句柄）：
+// 有 pub const Yield = T 的是生成器；有 Output = T 和 Promise（字段 0 是 T、字段 1 是等它的协程）的是任务；
+// 有 Item = T 和同样的 Promise 的是流（体里既 yield 又 await、return; 结束）
+fn async_fn(b: *Body, func: *hir.Function) void {
+    const f = func.decl;
+    if (f.is_inline or f.is_extern or f.is_export or f.is_arrow) {
+        rep(b, "S002", f.name_span, $"an async fn has a block body and can't be inline, extern or export");
+        if (f.is_extern or f.is_arrow) return;
+    }
+    need_frames(b, f.name_span);
+    const ret = func.ty.?.data.function.ret;
+    const w = b.x.c.w;
+    const handle = ret.data == .struct_ and ret.data.struct_.fields.items.len != 0 and ret.data.struct_.fields.items[0].ty.data == .pointer;
+    if (handle) {
+        if (member_type(w, ret, "Yield")) |y| {
+            func.yields = y; // 生成器
+            return;
+        }
+        const ps = member_type(w, ret, "Promise");
+        if (promise_of(ps, member_type(w, ret, "Output"))) |o| {
+            func.output = o;
+            func.promise = ps;
+            return;
+        }
+        if (promise_of(ps, member_type(w, ret, "Item"))) |it| {
+            func.yields = it;
+            func.output = b.tt().void_t;
+            func.promise = ps;
+            return;
+        }
+    }
+    if (!is_err(ret)) rep(b, "S002", if (f.ret) |r| r.span else f.name_span, $"an async fn returns a generator 'co.Gen(T)', a task 'co.Task(T)' or a stream 'co.Stream(T)', found {tname(b, ret)}");
+}
+
+// 类型里叫 name 的类型成员（pub const Yield = T）
+fn member_type(w: *World, t: *Type, name: []const u8) ?*Type {
+    const m = type_member(w, t, name) orelse return null;
+    return if (m.kind == .type) m.ty else null;
+}
+
+// Promise 的约定：结构体，字段 0 是 v、字段 1 是等它的协程；对上给 v
+fn promise_of(ps: ?*Type, v: ?*Type) ?*Type {
+    const p = ps orelse return null;
+    const x = v orelse return null;
+    if (p.data != .struct_ or p.data.struct_.fields.items.len < 2 or p.data.struct_.fields.items[0].ty != x) return null;
+    return x;
+}
+
+// 函数体里 return / try / errdefer 看的类型：任务是它的结果（返回类型 co.Task(T) 里只放句柄），别的就是返回类型
+pub fn fn_body_ret(f: *hir.Function) *Type {
+    return if (f.promise != null) f.output.? else f.ty.?.data.function.ret;
+}
+
+// await t：只在任务 / 流里（不在 defer、comptime、lambda、inline fn 的体里）；t 是任务（有 Output / Promise 的约定），
+// 值是它的结果；await 以后 t 的帧就放掉了（任务只有一个主人）。不是任务的：有 await_suspend / await_resume 的值
+pub fn await_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
+    if (b.func == null or b.func.?.promise == null) {
+        rep(b, "S013", n.span, $"'await' is only inside an async fn that returns a task 'co.Task(T)' or a stream 'co.Stream(T)'");
+        return error_expr(b, n.span);
+    }
+    if (b.defer_depth > 0) rep(b, "S013", n.span, $"'await' can't be inside a defer block");
+    if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'await' can't be inside a 'comptime {{ … }}' block");
+    if (b.paste != null) rep(b, "S013", n.span, $"'await' can't be inside an inline fn's body (it would suspend the caller)");
+    const t = check(b, value, null);
+    if (is_err(t.ty)) return error_expr(b, n.span);
+    const w = b.x.c.w;
+    const handle = t.ty.data == .struct_ and t.ty.data.struct_.fields.items.len != 0 and t.ty.data.struct_.fields.items[0].ty.data == .pointer;
+    const o: ?*Type = if (handle) member_type(w, t.ty, "Output") else null;
+    const ps: ?*Type = if (handle) member_type(w, t.ty, "Promise") else null;
+    const promise_ok = ps != null and ps.?.data == .struct_ and ps.?.data.struct_.fields.items.len >= 2;
+    if (o == null or !promise_ok) {
+        if (await_awaiter(b, n, value, t)) |a| return a;
+        rep(b, "S002", value.span, $"'await' waits for a task 'co.Task(T)' or a value with 'await_suspend' / 'await_resume' methods, found {tname(b, t.ty)}");
+        return error_expr(b, n.span);
+    }
+    if (t.data == .local) t.data.local.released = true; // 交给 await 了：帧在它里面放掉
+    const aw = mem.create(b.al(), hir.Await).!;
+    aw.* = .{ .task = t, .promise = ps };
+    return mk(b, o.?, n.span, .{ .await_ = aw });
+}
+
+// await x，x 不是任务：x 的类型（或者它指着的）有 await_suspend(self: *Self, h: *anyopaque) bool 和 await_resume(self: *Self) R
+// （同 C++20 的 awaiter）。x 存进隐藏变量，挂起点调 __awaiter.await_suspend(自己的句柄)，值是 __awaiter.await_resume()
+fn await_awaiter(b: *Body, n: *ast.Node, value: *ast.Node, x: *hir.Expr) ?*hir.Expr {
+    const tt = b.tt();
+    const w = b.x.c.w;
+    const p = x.ty.data == .pointer and !x.ty.data.pointer.many;
+    const nt = if (p) x.ty.data.pointer.elem else x.ty;
+    const nd = nt.named() orelse return null;
+    if (!nd.methods.contains("await_suspend") or !nd.methods.contains("await_resume")) return null;
+    const s = n.span;
+    const sus = method_of(w, nt, "await_suspend").?;
+    const sus_t = sus.ty orelse return error_expr(b, s);
+    const sp = sus_t.data.function.params;
+    const hp_ok = sp.len == 2 and sp[1].data == .pointer and !sp[1].data.pointer.many and sp[1].data.pointer.elem == tt.anyopaque();
+    if (!self_ptr(sus, nt) or !hp_ok or sus_t.data.function.ret.data != .bool_) {
+        rep(b, "S002", value.span, $"'await' on {tname(b, nt)}: its 'await_suspend' must be 'fn (self: *Self, h: *anyopaque) bool'");
+        return error_expr(b, s);
+    }
+    const res = method_of(w, nt, "await_resume").?;
+    if (!self_ptr(res, nt) or res.ty.?.data.function.params.len != 1) {
+        rep(b, "S002", value.span, $"'await' on {tname(b, nt)}: its 'await_resume' must be 'fn (self: *Self) T'");
+        return error_expr(b, s);
+    }
+    const l = hidden_local(b, "__awaiter", x.ty, s);
+    l.is_mut = true;
+    const body = new_block(b, s);
+    body.stmts.push(b.al(), var_stmt(b, s, l, x)).!;
+    var self = local_ref(b, l, s);
+    if (!p) self = mk(b, tt.pointer(nt, false, false, false), s, .{ .addr_of = self });
+    const aw = mem.create(b.al(), hir.Await).!;
+    aw.* = .{ .task = self, .promise = null, .suspend = sus };
+    body.stmts.push(b.al(), st(b, s, .{ .expr = mk(b, tt.void_t, s, .{ .await_ = aw }) })).!;
+    const v = method_call(b, local_ref(b, l, s), "await_resume", &.{}, s) orelse return error_expr(b, s);
+    return stmt_expr(b, v.ty, s, body, v);
+}
+
+fn self_ptr(f: *hir.Function, nt: *Type) bool {
+    const sig = f.ty orelse return false;
+    const ps = sig.data.function.params;
+    return ps.len != 0 and ps[0].data == .pointer and !ps[0].data.pointer.many and ps[0].data.pointer.elem == nt;
+}
+
+// for await (s) |x| body（只在任务 / 流里）：s 是流，展开成
+//   { var __s = s; defer #coro_destroy(__s.handle);
+//     while (true) { await 只恢复 __s; if (#coro_done(__s.handle)) break; const x = #coro_promise(__s.handle, P).value; body } }
+// 流归这个循环（结束、break、return 时放掉它的帧）
+fn await_for(b: *Body, n: *ast.Node, f: *ast.For, outer: *hir.Block) ?*hir.Stmt {
+    const s = n.span;
+    const tt = b.tt();
+    const w = b.x.c.w;
+    const done = st(b, s, .{ .block = outer });
+    if (b.func == null or b.func.?.promise == null) {
+        rep(b, "S013", s, $"'for await' is only inside an async fn that returns a task or a stream");
+        return done;
+    }
+    if (b.defer_depth > 0 or b.paste != null) rep(b, "S013", s, $"'for await' can't be inside a defer block or an inline fn's body");
+    if (f.operands.len != 1) {
+        rep(b, "S010", s, $"'for await' takes one stream");
+        return done;
+    }
+    const src = check(b, f.operands[0], null);
+    if (is_err(src.ty)) return done;
+    const handle = src.ty.data == .struct_ and src.ty.data.struct_.fields.items.len != 0 and src.ty.data.struct_.fields.items[0].ty.data == .pointer;
+    const ps: ?*Type = if (handle) member_type(w, src.ty, "Promise") else null;
+    const item = if (handle) promise_of(ps, member_type(w, src.ty, "Item")) else null;
+    if (item == null) {
+        rep(b, "S002", f.operands[0].span, $"'for await' takes a stream 'co.Stream(T)', found {tname(b, src.ty)}");
+        return done;
+    }
+    if (src.data == .local) src.data.local.released = true; // 交给循环了
+    const sl = hidden_local(b, "__stream", src.ty, s);
+    sl.is_mut = true;
+    outer.stmts.push(b.al(), var_stmt(b, s, sl, src)).!;
+    const ht = src.ty.data.struct_.fields.items[0].ty;
+    const destroy = coro_intr(b, tt.void_t, s, .coro_destroy, sl, ht);
+    outer.stmts.push(b.al(), st(b, s, .{ .defer_ = .{ .body = st(b, s, .{ .expr = destroy }) } })).!;
+    const loop = new_while(b);
+    loop_attrs(b, loop, f.attrs);
+    const body = new_block(b, f.body.span);
+    const aw = mem.create(b.al(), hir.Await).!;
+    aw.* = .{ .task = local_ref(b, sl, s), .promise = ps, .resume_only = true };
+    body.stmts.push(b.al(), st(b, s, .{ .expr = mk(b, tt.void_t, s, .{ .await_ = aw }) })).!;
+    body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = coro_intr(b, tt.bool_t, s, .coro_done, sl, ht), .then = st(b, s, .{ .break_ = .{ .target = loop } }), .otherwise = null } })).!;
+    b.push_scope();
+    if (f.captures.len > 1) rep(b, "S010", s, $"a for await has one capture: '|x|'");
+    if (f.captures.len != 0) {
+        const c = &f.captures[0];
+        if (c.by_ref) rep(b, "S016", c.span, $"a stream gives values; '|*x|' needs a slice or an array");
+        const pp = coro_intr(b, tt.pointer(ps.?, false, false, false), c.span, .coro_promise, sl, ht);
+        bind_capture(b, c, mk(b, item.?, c.span, .{ .field = .{ .base = mk(b, ps.?, c.span, .{ .deref = pp }), .index = 0 } }), body);
+    }
+    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .is_block = false }).!;
+    const inner = branch(b, f.body);
+    _ = b.loops.pop();
+    body.stmts.push(b.al(), inner).!;
+    b.pop_scope();
+    loop.body = st(b, f.body.span, .{ .block = body });
+    outer.stmts.push(b.al(), st(b, s, .{ .while_ = loop })).!;
+    return done;
+}
+
+// #coro_*(__s.handle)
+fn coro_intr(b: *Body, ty: *Type, s: ast.Span, op: hir.Intr, sl: *hir.Local, ht: *Type) *hir.Expr {
+    const h = mk(b, ht, s, .{ .field = .{ .base = local_ref(b, sl, s), .index = 0 } });
+    const args = mem.alloc(b.al(), *hir.Expr, 1).!;
+    args[0] = h;
+    return mk(b, ty, s, .{ .intrinsic = .{ .op, .args } });
 }
 
 // ---------------------------------------------------------------- comptime var、comptime { … }

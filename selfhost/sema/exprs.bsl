@@ -92,6 +92,14 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return error_expr(b, n.span);
         },
         .error_node => return error_expr(b, n.span),
+        .await_expr => |v| return await_expr(b, n, v),
+        .in_expr => |ie| return in_expr(b, n, ie),
+        .yield_expr => { // 当表达式用：跑这条语句（恢复以后接着往下），值是 void
+            const blk = new_block(b, n.span);
+            if (stmt(b, n)) |x| blk.stmts.push(b.al(), x).!;
+            return stmt_expr(b, tt.void_t, n.span, blk, mk(b, tt.void_t, n.span, .undef));
+        },
+        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_set_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
         else => return todo_why(b, n.span, #tag_name(n.data)),
     }
 }
@@ -1704,7 +1712,7 @@ fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
 }
 
 fn body_ret(b: *Body) *Type {
-    return b.func.?.ty.?.data.function.ret;
+    return fn_body_ret(b.func.?);
 }
 
 // try x：x 出错时把错误交给调用方（函数要返回 !T），不出错时是 x 的值
