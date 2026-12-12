@@ -41,7 +41,6 @@ pub const Site = struct { at: []const u8, count: u32 };
 const not_ported = [_][]const u8{
     "S102", // 没用到的 import（查完整个模块以后）
     "S105", // 用到了 @deprecated 的
-    "S106", "S110", "S111", "S112", "S113", // 资源的检查
     "S108", // 文档注释
     "S114", "S115", // 写法（正写法、删掉的写法）
     "S022", "S031", // 资源放了又返回、地址逃逸
@@ -110,6 +109,46 @@ fn inside(ranges: []const Range, s: Span) bool {
     return false;
 }
 
+// basalt-selfhost check <file>：查一个文件（同对照的测试），打出诊断（带附注）、还没移植完的函数和跳过的地方；查对照的差别用
+pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
+    var p = load.Program.init(a);
+    defer p.deinit();
+    if (!p.load(path)) {
+        io.println($"failed to load {path}");
+        return;
+    }
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var expects: List(Expect) = .{};
+    defer expects.deinit(al);
+    var tests = false;
+    parse_expects(al, p.units.items[0].text, &expects, &tests);
+    var tt = TypeTable.init(al);
+    defer tt.deinit();
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests } };
+    w.setup();
+    check_world(&w);
+    w.adjust_warnings();
+    for (w.diags.items) |d| {
+        io.println($"{place(&p, d.span)}: {d.code} {d.message}");
+        for (d.notes.items) |n| io.println($"    note {place(&p, n.span)}: {n.message}");
+    }
+    for (w.functions.items) |f| {
+        if (f.todo and f.body != null) io.println($"todo fn {f.display} ({place(&p, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end })})");
+    }
+    for (w.mods, 0..) |*m, i| {
+        if (m.todo) io.println($"todo module {p.units.items[i].path}");
+    }
+    for (w.skipped.items) |s| io.println($"skipped {place(&p, s)}");
+}
+
+fn place(p: *const load.Program, s: Span) []const u8 {
+    if (s.unit >= p.units.items.len) return "?";
+    const u = p.units.items[s.unit];
+    return fmt.alloc_print(mem.c_allocator(), $"{u.path}:{line_of(u.text, s.begin)}").!;
+}
+
 // 一个用例：装进来、整个查一遍、和期望比
 pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
     var p = load.Program.init(a);
@@ -130,9 +169,11 @@ pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
     check_world(&w);
     w.adjust_warnings();
 
-    // 不比的地方
+    // 不比的地方：还没移植完的（函数、模块、跳过的一段）和模板（模板里报的按实例比：别的模块的实例的错照附注落到用例里比）
     var ranges: List(Range) = .{};
     defer ranges.deinit(al);
+    var templates: List(Range) = .{};
+    defer templates.deinit(al);
     for (w.skipped.items) |s| try ranges.push(al, .{ .unit = s.unit, .begin = s.begin, .end = s.end });
     var r = CaseResult{};
     for (w.functions.items) |f| {
@@ -153,7 +194,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
                 .var_decl => |v| v.is_ctor,
                 else => false,
             };
-            if (template) try ranges.push(al, .{ .unit = u, .begin = d.span.begin, .end = d.span.end });
+            if (template) try templates.push(al, .{ .unit = u, .begin = d.span.begin, .end = d.span.end });
         }
     }
 
@@ -173,15 +214,18 @@ pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
         if (!ported(d.code) or inside(ranges.items, d.span)) continue;
         var line: u32 = 0;
         if (d.span.unit == 0) {
+            if (inside(templates.items, d.span)) continue;
             line = line_of(text, d.span.begin);
         } else {
             for (d.notes.items) |n| { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
                 if (n.span.unit == 0) {
+                    if (inside(ranges.items, n.span) or inside(templates.items, n.span)) break;
                     line = line_of(text, n.span.begin);
                     break;
                 }
             }
             if (line == 0) {
+                if (inside(templates.items, d.span)) continue; // 模板里报的、附注没落到用例里（或者落到跳过的地方）
                 const other = p.units.items[d.span.unit].path;
                 try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n"));
                 continue;
@@ -190,7 +234,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8) mem.Error!CaseResult {
         if (!match(expects.items, line, d.code, d.message)) try why.append_slice(al, try fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n"));
     }
     for (expects.items) |e| {
-        const skip = (e.code.len != 0 and !ported(e.code)) or line_skipped(text, ranges.items, e.line);
+        const skip = (e.code.len != 0 and !ported(e.code)) or line_skipped(text, ranges.items, e.line) or line_skipped(text, templates.items, e.line);
         if (skip) {
             r.skipped += 1;
             continue;

@@ -178,6 +178,12 @@ pub const Checker = struct {
         self.w.add(.warning, code, span, message);
     }
 
+    // 弱警告（编辑器里是提示）：同 warn
+    pub fn hint(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
+        if (self.quiet_warnings or self.w.allowed(code, span)) return;
+        self.w.add(.hint, code, span, message);
+    }
+
     // 给刚报的那条加一条附注
     pub fn note(self: *Checker, span: Span, message: []const u8) void {
         self.w.note(span, message);
@@ -202,6 +208,7 @@ pub const World = struct {
     globals: List(*hir.Global) = .{},
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error { … } 里的名字整个程序只查一次）
     errors: u32 = 0, // 报了几个错误（警告不算）
+    first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     resolve_todos: u32 = 0, // 解析类型时碰到还没移植的写法的次数（查函数体时多了：这个函数也算没查完，实例的签名里的错报在调用处）
     todo_sites: HashMap([]const u8, u32) = .{}, // 查函数体时碰到还没移植的写法：哪个文件的哪一行（body.bsl:120）、几次（挑下一块补什么）
     todo_reasons: HashMap([]const u8, u32) = .{}, // 同上，细到原因（哪个内建、哪种节点）
@@ -221,6 +228,11 @@ pub const World = struct {
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
         if (severity == .error_) self.errors += 1;
         self.diags.push(self.a, .{ .severity, .code, .span, .message }).!;
+    }
+
+    // first 以后报的每一条都加这条附注
+    pub fn note_since(self: *World, first: usize, span: Span, message: []const u8) void {
+        for (self.diags.items[first..]) |*d| d.notes.push(self.a, .{ .span, .message }).!;
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
@@ -261,6 +273,29 @@ pub const World = struct {
     pub fn rewind(self: *World, m: Mark) void {
         self.diags.items = self.diags.items[0..m.diags];
         self.errors = m.errors;
+    }
+
+    // first 以后重复的（同一个编号、位置、说法）只留第一条（inline for 每遍都报的同一个错）
+    pub fn dedupe(self: *World, first: usize) void {
+        var kept: usize = first;
+        var i: usize = first;
+        while (i < self.diags.items.len) : (i += 1) {
+            const d = self.diags.items[i];
+            var dup = false;
+            for (self.diags.items[first..kept]) |k| {
+                if (k.severity == d.severity and k.code == d.code and k.span.unit == d.span.unit and k.span.begin == d.span.begin and k.span.end == d.span.end and k.message == d.message) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                if (d.severity == .error_) self.errors -= 1;
+                continue;
+            }
+            self.diags.items[kept] = d;
+            kept += 1;
+        }
+        self.diags.items = self.diags.items[0..kept];
     }
 
     // first 以后报在 within 里的去掉（#compile_error 以后这个函数里连带的错不报，同 Zig）；别处的留着

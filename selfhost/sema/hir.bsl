@@ -11,9 +11,12 @@ import ..syntax.ast;
 pub const Value = union(enum) {
     int: Int,
     bool_: bool,
-    str: []const u8,
+    str: Str,
     ty: *Type,
 };
+
+// 编译期的字符串实参：at 是字面量写在哪（#compile_error_at 报在调用处的那个字符串里，同 C++ 绑定的是那个 StrConst）
+pub const Str = struct { text: []const u8, at: Span = .{} };
 
 pub const Int = struct {
     v: i128,
@@ -48,6 +51,8 @@ pub const Function = struct {
     users: List(*Function) = .{}, // 泛型实例：在哪些函数里要的（实例的体没移植完时它们也算没查完：#compile_error_at 这类报在调用处）
     type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）
     making: bool = false, // 类型函数的实例正在跑（又要自己的结果是错）
+    releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
+    site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
 };
 
 pub const Global = struct {

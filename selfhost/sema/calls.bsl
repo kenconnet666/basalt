@@ -22,8 +22,23 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             }
             if (bound(b.x, name) != null) return todo(b, n.span);
             if (b.find_local(name) != null or has_outer(b, name)) return call_value(b, n, check(b, c.callee, null), c.args); // 调一个值：Fn / *fn
-            const s = lookup(b.x.c, name, b.at(c.callee.span)) orelse return todo(b, n.span); // 内建的类型转换这些
-            if (s.kind == .global) resolve(b.x.c, s);
+            // 类型里不带 self 的函数先找（类型自己的名字，里层盖住外层）：Math(T) 里的 dot 调的是这个实例的，不是模块里同名的；
+            // 带 self 的方法照旧排在模块后面（方法里直接写 close(fd) 是模块里的 C 函数，不是同名的方法 self.close(f)）
+            if (type_fn_call(b, n, c, name, false)) |e| return e;
+            const s = lookup(b.x.c, name, b.at(c.callee.span)) orelse {
+                if (type_fn_call(b, n, c, name, true)) |e| return e; // 类型里带 self 的方法：在它的方法里直接写名字（参数全写）
+                if (b.tt().builtin(name) != null) return todo(b, n.span); // 内建的类型转换这些
+                rep(b, "S001", c.callee.span, $"unknown function '{name}'");
+                return error_expr(b, n.span);
+            };
+            if (s.kind == .global) {
+                resolve(b.x.c, s);
+                return call_value(b, n, check(b, c.callee, null), c.args); // 全局的 *fn / Fn（分派表这类）：调它的值
+            }
+            if (s.kind == .type) {
+                rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{name}{{ … }}'");
+                return error_expr(b, n.span);
+            }
             if (s.kind != .fn_) return todo(b, n.span);
             resolve(b.x.c, s);
             if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c.args, null);
@@ -70,11 +85,34 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
             };
             const sig = func.ty orelse return error_expr(b, n.span);
             if (sig.data.function.params.len == 0) return todo(b, n.span);
+            if (f.name == "deinit" or func.releases) { // x.deinit()（常在 defer 里）、@releases 的方法（t.join()）：S106 不管它了
+                if (base.data == .local) base.data.local.released = true;
+            }
             const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span) orelse return error_expr(b, n.span);
             return call_direct(b, n, func, self_arg, c);
         },
         else => return todo(b, n.span),
     }
+}
+
+// 类型里按名字调的函数（从正在查的类型往外一层层找）：with_self 为假时只找不带 self 的，为真时只找带 self 的；没有给 null
+fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self: bool) ?*hir.Expr {
+    var tp = b.x.owner;
+    while (tp) |t| {
+        const nd = t.named() orelse break;
+        if (method_of(b.x.c.w, t, name)) |mf| {
+            if (has_self(mf.decl) == with_self) return call_direct(b, n, mf, null, c);
+        }
+        if (nd.generic_fns.get(name)) |gf| {
+            if (has_self(gf) == with_self) return generic_call(b, n, gf, nd.unit, t, c.args, null);
+        }
+        tp = nd.outer;
+    }
+    return null;
+}
+
+fn has_self(d: *const ast.FnDecl) bool {
+    return d.params.len != 0 and d.params[0].name == "self";
 }
 
 // 方法的 self：要 T 给值（经指针的解一层），要 *T / *const T 自动取地址；对不上的那一步再细说
@@ -117,6 +155,7 @@ fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr
 // 调一个定了签名的函数：实参落到参数的类型上，少了的用默认值（默认值是表达式那一步，先记成没移植）
 fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize) *hir.Expr {
     const sig = func.ty orelse return error_expr(b, n.span);
+    if (func.owner != null and func.body == null and !b.x.c.w.first_call.contains(func)) b.x.c.w.first_call.put(b.al(), func, b.at(n.span)).!; // 方法体里报错时附注指到这里
     const params = sig.data.function.params;
     if (func.comptime_only or func.variadic) return todo(b, n.span);
     for (func.decl.params) |p| {
@@ -235,7 +274,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             fixed[i] = switch (e.data) {
                 .int => |v| .{ .int = .{ .v = v as i128, .ty = e.ty } },
                 .bool_ => |v| .{ .bool_ = v },
-                .str => |v| .{ .str = v },
+                .str => |v| .{ .str = .{ .text = v, .at = e.span } },
                 else => return todo(b, n.span), // 结构体这些编译期的值：那一步
             };
             continue;
@@ -291,6 +330,17 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     const t = if (r != null and r.?.data == .type_value) r.?.data.type_value else tt.error_t;
     inst.type_result = t;
     return type_value(b, t, at);
+}
+
+// Fn 的函数真正的签名：前面多一个上下文（不透明的指针）
+pub fn with_ctx(b: *Body, sig: *Type) *Type {
+    const tt = b.tt();
+    const f = sig.data.function;
+    var ps: List(*Type) = .{};
+    defer ps.deinit(b.al());
+    ps.push(b.al(), tt.pointer(tt.u8_t(), true, false, false)).!;
+    ps.append_slice(b.al(), f.params).!;
+    return tt.function(ps.items, f.ret);
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
@@ -361,8 +411,11 @@ fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?h
         func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}").!;
         func.display = fmt.alloc_print(a, $"{func.display}{shown}").!;
     }
+    func.site = b.at(at);
     m.fn_instances.put(a, key, func).!;
+    const first_diag = m.w.diags.items.len;
     resolve_signature(m.w, func);
+    if (m.w.diags.items.len > first_diag) m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here").!); // 签名里的错也指到调用处
     return func;
 }
 
@@ -646,14 +699,7 @@ fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir
     }
     var out: List(*hir.Expr) = .{};
     for (args, 0..) |a, i| out.push(b.al(), expr(b, a, if (want.params[i] == tt.per_paste()) null else want.params[i])).!;
-    var lowered = s;
-    if (closure) { // Fn 的函数真正的签名：前面多一个上下文（不透明的指针）
-        var ps: List(*Type) = .{};
-        defer ps.deinit(b.al());
-        ps.push(b.al(), tt.pointer(tt.u8_t(), true, false, false)).!;
-        ps.append_slice(b.al(), want.params).!;
-        lowered = tt.function(ps.items, want.ret);
-    }
+    const lowered = if (closure) with_ctx(b, s) else s;
     const cv = mem.create(b.al(), hir.CallValue).!;
     cv.* = .{ .callee, .lowered, .closure, .args = out.to_owned_slice(b.al()).! };
     return mk(b, want.ret, n.span, .{ .call_value = cv });

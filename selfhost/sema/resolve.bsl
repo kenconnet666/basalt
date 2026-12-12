@@ -869,7 +869,7 @@ fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
 fn comptime_value(x: Ctx, n: *ast.Node) ?hir.Value {
     switch (n.data) {
         .bool_lit => |b| return .{ .bool_ = b },
-        .string_lit => |s| return .{ .str = s },
+        .string_lit => |s| return .{ .str = .{ .text = s, .at = x.c.at(n.span) } },
         else => {},
     }
     if (const_int(x, n, 0)) |v| return .{ .int = .{ .v, .ty = x.tt().untyped_int_t } };
@@ -927,6 +927,7 @@ fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: Span
     const nd = t.named().?;
     nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}").!;
     nd.env = env;
+    nd.site = at;
     nd.attrs = v.attrs;
     m.instances.put(m.al(), key, t).!;
     resolve_named(m, t);
@@ -948,7 +949,10 @@ pub fn args_text(a: mem.Allocator, args: []const hir.Value, key: bool) []const u
 fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
     const s: []const u8 = switch (b) {
         .ty => |t| return if (key) types.type_key(a, t) else types.type_name(a, t),
-        .str => |str| return if (key or str.len <= 24) fmt.alloc_print(a, $"\"{str}\"").! else fmt.alloc_print(a, $"\"{str[0..21]}…\"").!,
+        .str => |sv| {
+            const str = sv.text;
+            return if (key or str.len <= 24) fmt.alloc_print(a, $"\"{str}\"").! else fmt.alloc_print(a, $"\"{str[0..21]}…\"").!;
+        },
         .int => |iv| fmt.alloc_print(a, $"{iv.v}").!,
         .bool_ => |v| if (v) "true" else "false",
     };
@@ -1620,6 +1624,13 @@ fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
     return prefixed(c, name);
 }
 
+fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
+    for (attrs) |a| {
+        if (a.name == name) return true;
+    }
+    return false;
+}
+
 pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Function {
     const c = x.c;
     const func = mem.create(c.al(), hir.Function).!;
@@ -1633,6 +1644,8 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
         .is_extern = f.is_extern,
         .is_export = f.is_export,
         .variadic = f.is_variadic,
+        .releases = has_attr(f.attrs, "releases"),
+        .site = if (owner) |o| (if (o.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
     if (!f.is_extern and !f.is_export and !is_operator_name(f.name)) { // 类型函数（返回 type）和类型一样用 PascalCase
         const type_fn = is_type_kw(f.ret);

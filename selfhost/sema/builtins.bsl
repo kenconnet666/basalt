@@ -626,6 +626,40 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (is_err(t)) return error_expr(b, s);
         return type_query(b, name, t, s);
     }
+    if (name == "expect" and args.len == 1) return expect_test(b, n, args[0]); // 两三个参数的是 llvm.expect 的提示
+    if (name == "expect_error") return expect_error(b, n, args);
+    if (name == "hash") { // #hash(x)：u64
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const x = check(b, args[0], null);
+        if (is_err(x.ty)) return error_expr(b, s);
+        if (x.ty.is_untyped()) {
+            rep(b, "S006", args[0].span, $"'#hash' needs a typed value: write '{n_text(b, args[0].span)} as u64'");
+            return error_expr(b, s);
+        }
+        const pre = new_block(b, s);
+        const h = hash_of(b, x, s, pre) orelse {
+            rep(b, "S002", args[0].span, $"'#hash' can't hash {tname(b, x.ty)} (give it a 'hash' method or '@derive(.hash)')");
+            return error_expr(b, s);
+        };
+        return with_pre(b, pre, h, s);
+    }
+    if (name == "TypeOf") { // #TypeOf(e)：e 的类型（不求值）；没有自己类型的字面量是错
+        if (args.len != 1) {
+            rep(b, "S010", s, $"'#TypeOf' takes one expression");
+            return error_expr(b, s);
+        }
+        const e = check(b, args[0], null);
+        if (is_err(e.ty)) return error_expr(b, s);
+        if (e.ty.is_untyped()) {
+            rep(b, "S006", args[0].span, $"this literal has no type of its own; write one, e.g. '1 as i32'");
+            return error_expr(b, s);
+        }
+        return type_value(b, e.ty, s);
+    }
+    if (name == "fields") { // #fields(T)：字段 / 变体 / 成员的列表（编译期常量，inline for 走它）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return fields_of(b, resolve_type(b.x, args[0]), s, args[0].span);
+    }
     if (name == "type_name") { // #type_name(T)：报错里的那个名字（Point、Partial(Style)、?u32）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.x, args[0]);
@@ -844,6 +878,166 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     return null;
 }
 
+// #fields(T)：结构体的字段、联合的变体、元组的元素是 [N]#StructField，枚举的成员是 [N]#EnumField；都是常量。
+// .default：字段写了默认值时就是它（按字段的类型；有没有用 #has_default 问）
+fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    if (is_err(t)) return error_expr(b, s);
+    const str_t = tt.slice(tt.u8_t(), true);
+    var items: List(*hir.Expr) = .{};
+    if (t.data == .enum_) {
+        const ef = tt.enum_field_t();
+        for (t.data.enum_.members.items) |m| {
+            const xs = mem.alloc(b.al(), *hir.Expr, 2).!;
+            xs[0] = mk(b, str_t, s, .{ .str = m.name });
+            xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
+            items.push(b.al(), mk(b, ef, s, .{ .struct_init = xs })).!;
+        }
+        const n = items.items.len;
+        return mk(b, tt.array(ef, n), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+    }
+    const sf = tt.struct_field_t();
+    switch (t.data) {
+        .struct_ => |si| {
+            for (si.fields.items) |fd| items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, s)).!;
+        },
+        .union_ => |ut| {
+            for (ut.variants.items) |v| items.push(b.al(), field_item(b, sf, v.name, v.payload, null, s)).!;
+        },
+        else => {
+            rep(b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}");
+            return error_expr(b, s);
+        },
+    }
+    const n = items.items.len;
+    return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+}
+
+fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, s: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
+    xs[0] = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = name });
+    xs[1] = type_value(b, ft, s);
+    xs[2] = def orelse mk(b, tt.anyval_t, s, .undef);
+    return mk(b, sf, s, .{ .struct_init = xs });
+}
+
+// 测试里的 #expect 的结果：失败时是 error.expect_failed（测试函数里 try 掉，syntax.md 第 18 节）
+fn expect_type(b: *Body) *Type {
+    const tt = b.tt();
+    return tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
+}
+
+// 打值用哪个运行时函数：整数（枚举按标签）、浮点、bool、字符串、错误、指针；别的只打原文
+fn expect_kind(t: *Type) hir.ExpectKind {
+    if (types.int_repr(t)) |it| {
+        if (it.data.int.bits <= 64) return if (it.data.int.is_signed) .i64_ else .u64_;
+    }
+    if (t.is_float()) return .f64_;
+    if (t.data == .bool_) return .bool_;
+    if (types.is_string(t)) return .str;
+    if (t.data == .error_set) return .error_;
+    if (t.data == .pointer) return .ptr;
+    return .plain;
+}
+
+// #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值
+fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
+    const s = n.span;
+    const rt = expect_type(b);
+    const c = expr(b, arg, b.tt().bool_t);
+    if (is_err(c.ty)) return error_expr(b, s);
+    const pre = new_block(b, s);
+    const x = mem.create(b.al(), hir.Expect).!;
+    x.* = .{ .ok = c, .text = n_text(b, arg.span) };
+    if (c.data == .compare and expect_kind(c.data.compare.lhs.ty) != .plain) {
+        const cmp = &c.data.compare;
+        x.kind = expect_kind(cmp.lhs.ty);
+        cmp.lhs = hoist_side(b, cmp.lhs, pre);
+        cmp.rhs = hoist_side(b, cmp.rhs, pre);
+        x.lhs = cmp.lhs;
+        x.rhs = cmp.rhs;
+        x.op = cmp.op;
+    }
+    return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
+}
+
+fn hoist_side(b: *Body, side: *hir.Expr, pre: *hir.Block) *hir.Expr {
+    const at = n_span(b, side);
+    const l = hidden_local(b, "__expect", side.ty, at);
+    pre.stmts.push(b.al(), var_stmt(b, at, l, side)).!;
+    return local_ref(b, l, at);
+}
+
+// #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）
+fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (args.len != 2) {
+        rep(b, "S010", s, $"#expect_error takes the expected error and an error union: '#expect_error(error.x, f())'");
+        return error_expr(b, s);
+    }
+    if (args[0].data != .error_lit) {
+        rep(b, "S002", args[0].span, $"the first argument of #expect_error is the expected error: 'error.x'");
+        return error_expr(b, s);
+    }
+    const want = args[0].data.error_lit;
+    const rt = expect_type(b);
+    const e = check(b, args[1], null);
+    if (e.ty.data != .error_union) {
+        if (!is_err(e.ty)) rep(b, "S002", args[1].span, $"#expect_error needs an error union, found {tname(b, e.ty)}");
+        return error_expr(b, s);
+    }
+    const eu = e.ty.data.error_union;
+    if (!eu.set.data.error_set.has(want)) {
+        rep(b, "S002", args[0].span, $"{tname(b, e.ty)} can't be error.{want}, so this always fails");
+        return error_expr(b, s);
+    }
+    const pre = new_block(b, s);
+    const tmp = hidden_local(b, "__res", e.ty, args[1].span);
+    pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, e)).!;
+    const code = mk(b, eu.set, args[1].span, .{ .err_code = local_ref(b, tmp, args[1].span) });
+    const got = coerce(b, code, tt.any_error()); // 没出错是 0
+    const w = coerce(b, mk(b, tt.error_literal(want), args[0].span, .{ .error_const = want }), tt.any_error());
+    const x = mem.create(b.al(), hir.Expect).!;
+    x.* = .{ .ok = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = got, .rhs = w } }), .kind = .error_union, .lhs = got, .rhs = w, .text = n_text(b, args[0].span.to(args[1].span)) };
+    return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
+}
+
+// #hash(x)：u64（syntax.md 第 5.2 节）——整数、bool、枚举、指针、错误按 64 位混，浮点按 f64，字符串按字节，
+// 元组和编译器造的结构体逐个字段混，具名类型调它的 hash(self) u64；别的给 null
+fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
+    const tt = b.tt();
+    const u64_t = tt.int_t(64, false, false);
+    const t = x.ty;
+    if (t.is_int() or t.data == .bool_ or t.data == .enum_ or t.data == .pointer or t.data == .error_set) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = x } });
+    if (t.is_float()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .f64_, .a = x } });
+    if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
+    if (t.data == .struct_ and t.data.struct_.structural()) {
+        const base = hoist(b, x, pre, "__hash");
+        var h: ?*hir.Expr = null;
+        for (t.data.struct_.fields.items, 0..) |fd, i| {
+            const fh = hash_of(b, mk(b, fd.ty, span, .{ .field = .{ .base, .index = i as u32 } }), span, pre) orelse return null;
+            h = if (h) |prev| mk(b, u64_t, span, .{ .hash = .{ .kind = .mix, .a = prev, .b = fh } }) else fh;
+        }
+        return h orelse mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk(b, u64_t, span, .{ .int = 0 }) } });
+    }
+    if (t.named() != null) {
+        if (t.named().?.attrs.len != 0) {
+            mark_todo(b); // @derive(.hash)：属性那一步
+            return error_expr(b, span);
+        }
+        const hf = method_of(b.x.c.w, t, "hash") orelse return null;
+        const sig = hf.ty orelse return null;
+        if (sig.data.function.params.len != 1 or sig.data.function.ret != u64_t) return null;
+        const self = self_value(b, x, sig.data.function.params[0], t, span) orelse return null;
+        const args = mem.alloc(b.al(), *hir.Expr, 1).!;
+        args[0] = self;
+        return mk(b, u64_t, span, .{ .call = .{ .callee = hf, .args } });
+    }
+    return null;
+}
+
 // #call(f, args)：f 是 Fn / *fn 的值，args 是元组（或没写类型的结构体），按字段的顺序展开成实参（同 Zig 的 @call）
 fn call_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const s = n.span;
@@ -878,9 +1072,8 @@ fn call_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         xs[i] = coerce(b, field_e, params[i]);
         if (is_err(xs[i].ty)) return error_expr(b, s);
     }
-    if (closure) return todo(b, s); // 经 Fn 调（要带上下文的签名）：同 call_value，那一步
     const cv = mem.create(b.al(), hir.CallValue).!;
-    cv.* = .{ .callee = f, .lowered = fs, .closure = false, .args = xs };
+    cv.* = .{ .callee = f, .lowered = if (closure) with_ctx(b, fs) else fs, .closure, .args = xs };
     return stmt_expr(b, fs.data.function.ret, s, pre, mk(b, fs.data.function.ret, s, .{ .call_value = cv }));
 }
 

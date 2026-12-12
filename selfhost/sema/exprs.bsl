@@ -218,7 +218,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         return switch (v.*) {
             .int => |iv| mk(b, iv.ty, n.span, .{ .int = iv.v as i512 }),
             .bool_ => |x| mk(b, b.tt().bool_t, n.span, .{ .bool_ = x }),
-            .str => |s| mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .str = s }),
+            .str => |s| mk_at(b, b.tt().slice(b.tt().u8_t(), true), if (s.at.end > s.at.begin) s.at else b.at(n.span), .{ .str = s.text }), // 位置是调用处的字面量
             .ty => |t| type_value(b, t, n.span),
         };
     }
@@ -1064,7 +1064,7 @@ fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.E
 }
 
 // pre 里有语句时套成语句表达式
-fn with_pre(b: *Body, pre: *hir.Block, e: *hir.Expr, span: ast.Span) *hir.Expr {
+pub fn with_pre(b: *Body, pre: *hir.Block, e: *hir.Expr, span: ast.Span) *hir.Expr {
     if (pre.stmts.items.len == 0) return e;
     return stmt_expr(b, e.ty, span, pre, e);
 }
@@ -1254,7 +1254,7 @@ fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
 }
 
 // 不是位置（调了函数这些）的值先存进 pre 里的隐藏变量：只算一次
-fn hoist(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
+pub fn hoist(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
     if (e.data == .local or e.data == .global or is_constant(e)) return e;
     const h = hidden_local(b, name, e.ty, n_span(b, e));
     pre.stmts.push(b.al(), var_stmt(b, n_span(b, e), h, e)).!;

@@ -21,6 +21,9 @@ const Loop = struct {
     label: []const u8,
     w: *hir.While,
     is_block: bool,
+    iter: ?*hir.While = null, // inline for 的这一遍：continue 跳出它
+    used_break: bool = false,
+    used_cont: bool = false,
 };
 
 const Scoped = struct {
@@ -40,6 +43,8 @@ pub const Body = struct {
     const_inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 初值是常量的 const 局部变量：编译期求值也能读
     masks: List(Mask) = .{}, // #where 的块里：现在的掩码（套着的和外层与起来了）
     ct_error_mark: ?World.Mark = null, // 报了 #compile_error：这以后这个函数里连带的错不报
+    owned: List(*hir.Local) = .{}, // 有 deinit 的局部变量（S106 看它放了没有）
+    hints: List(ReleaseHint) = .{}, // 声明和释放之间隔着的（S110 / S111）
     defer_depth: u32 = 0,
     todo: bool = false, // 碰到了还没移植的写法
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
@@ -163,6 +168,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     if (func.body != null) return;
     const errors = c.w.errors;
     const resolve_todos = c.w.resolve_todos;
+    const first_diag = c.w.diags.items.len;
     func.checking = true;
     defer func.checking = false;
     var b = Body{ .x = .{ .c, .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface }, .func };
@@ -191,6 +197,13 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     func.body = blk;
     finish_body(&b, func, body.span, errors);
     if (b.ct_error_mark) |m| c.w.drop_since(m.diags, c.at(.{ .begin = f.name_span.begin, .end = body.span.end }));
+    if (func.site.end > func.site.begin and c.w.diags.items.len > first_diag) {
+        // 泛型的实例：先指到第一次调它的地方（用的人要看的），再指到实例造出来的地方
+        if (func.owner != null) {
+            if (c.w.first_call.get(func)) |at| c.w.note_since(first_diag, at, fmt.alloc_print(c.al(), $"in '{func.display}', called here").!);
+        }
+        c.w.note_since(first_diag, func.site, fmt.alloc_print(c.al(), $"in the instance '{func.display}' made here").!);
+    }
     func.todo = func.todo or b.todo or c.w.resolve_todos != resolve_todos; // 查的时候它要的实例没移植完的，已经记上了
     if (func.todo) spread_todo(func);
     func.has_errors = c.w.errors > errors;
@@ -217,6 +230,11 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     if (b.x.c.w.errors > errors or b.todo) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
     for (func.params) |p| unused(b, p, "parameter ");
     for (b.locals.items) |l| unused(b, l, "");
+    warn_release_hints(b);
+    for (b.owned.items) |l| {
+        if (!l.used or l.released) continue;
+        b.x.c.warn("S106", l.span, fmt.alloc_print(b.al(), $"'{l.name}' has a 'deinit' but is never released: add 'defer {l.name}.deinit(…);' right after it, or hand it over").!);
+    }
 }
 
 fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
@@ -252,6 +270,7 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
         }
         if (stmt(b, s)) |h| blk.stmts.push(b.al(), h).!;
     }
+    note_release_hints(b, stmts); // 块里声明的变量还在作用域里
 }
 
 pub fn block(b: *Body, n: *ast.Node, stmts: []*ast.Node) *hir.Block {
@@ -328,6 +347,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 return null;
             }
             const l = find_loop(b, br.label, n.span, true) orelse return null;
+            l.used_break = true;
             return st(b, n.span, .{ .break_ = .{ .target = l.w } });
         },
         .continue_expr => |cn| {
@@ -336,6 +356,10 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 return null;
             }
             const l = find_loop(b, cn.label, n.span, false) orelse return null;
+            if (l.iter) |it| { // inline for：跳出这一遍
+                l.used_cont = true;
+                return st(b, n.span, .{ .break_ = .{ .target = it } });
+            }
             return st(b, n.span, .{ .continue_ = l.w });
         },
         .unreachable_lit => return st(b, n.span, .unreachable_),
@@ -536,11 +560,14 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'inline for (#fields(T)) |f|')");
         ty = b.tt().error_t;
     }
-    if (resource_type(ty)) {
-        mark_todo(b); // 资源的检查（S106 / S112）：资源那一步
-        return null;
-    }
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
+    if (resource_type(ty)) {
+        if (copied_from(init)) |from| { // 复制了别处的资源：还归原来的地方管，这里放了就放了两次
+            warn(b, "S112", v.name_span, $"'{v.name}' is a copy of a {tname(b, ty)} that still belongs to {from}: don't release it here (it would be released twice); look at it through a pointer ('&…'), or clone it to own a copy");
+        } else {
+            b.owned.push(b.al(), l).!; // S106 要看它释放了没有
+        }
+    }
     if (v.is_const and init != null and is_constant(init.?)) b.const_inits.put(b.al(), l, init.?).!; // const plan = comptime …：编译期也能读
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
 }
@@ -575,9 +602,8 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     }
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
-        if (resource_type(e.ty)) {
-            mark_todo(b);
-            return null;
+        if (resource_type(e.ty) and copied_from(e) == null) {
+            warn(b, "S113", a.rhs.span, $"this {tname(b, e.ty)} has a 'deinit', and '_ =' drops it without releasing it (a leak): release it, or keep it in a 'scope' variable");
         }
         if (e.ty.is_untyped()) e = mk(b, b.tt().void_t, a.rhs.span, .undef); // 丢掉一个字面量：什么都不用算
         return st(b, n.span, .{ .expr = e });
@@ -742,6 +768,105 @@ fn has_break_in(e: *hir.Expr, target: *const hir.While) bool {
         found = found or has_break_in(c, target);
     }
     return found;
+}
+
+// ---------------------------------------------------------------- 资源（safety.md 第 3 节）：有 deinit 的局部变量要放，或者整个交出去
+
+// 值是不是从别处复制来的（还归那里管）：字段、元素、*p、联合的载荷、全局变量；别的局部变量（var b = a;）多半是交给 b，不算
+fn copied_from(e0: ?*hir.Expr) ?[]const u8 {
+    var e = e0;
+    while (e) |x| {
+        switch (x.data) {
+            .cast => |c| e = c.value,
+            .opt_value => |o| e = o.opt,
+            .field => return "the struct it's a field of",
+            .index => return "the array or slice it's an element of",
+            .deref => return "the place the pointer points to",
+            .payload => return "the union it came out of",
+            .global => return "the global variable",
+            else => return null,
+        }
+    }
+    return null;
+}
+
+// 声明和释放之间：var x = …; 后面同一层的 x.deinit(…)（defer 里的或者手动的）
+const ReleaseHint = struct { local: *hir.Local, decl: *ast.VarDecl, call: *ast.Node, early: bool, manual: bool };
+
+// x.deinit(…)（不带尾随块）：给出那个调用
+fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
+    if (n.data != .call) return null;
+    const c = n.data.call;
+    if (c.trailing != null or c.callee.data != .field) return null;
+    const f = c.callee.data.field;
+    if (f.name != "deinit" or f.base.data != .ident or f.base.data.ident != name) return null;
+    return n;
+}
+
+// n 里有没有放 name 之前就提前离开的 return / try（会跳过后面手动的 deinit）：块里先放了的、后面的出口不算；不进 lambda 的体
+fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
+    switch (n.data) {
+        .lambda => return false,
+        .return_expr, .try_expr => return true,
+        .block => |blk| {
+            for (blk.stmts) |s| {
+                if (deinit_call(s, name) != null) return false;
+                if (skips_release(b, s, name)) return true;
+            }
+            return false;
+        },
+        else => {},
+    }
+    var kids: List(*ast.Node) = .{};
+    defer kids.deinit(b.al());
+    ast.children(b.al(), n, &kids).!;
+    for (kids.items) |k| {
+        if (skips_release(b, k, name)) return true;
+    }
+    return false;
+}
+
+// 块里 var x = …; 后面同一层的释放（照 Zig：紧跟着声明写 defer x.deinit(…)；函数查完时 x 没整个交出去过才报）：
+// 声明和释放之间有会跳过它的 return / try 是 S110（漏放）；defer 只是隔着几句是 S111（弱警告）
+fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
+    for (stmts, 0..) |s, i| {
+        if (s.data != .var_decl) continue;
+        const v = s.data.var_decl;
+        if (v.pattern != null or v.is_comptime or v.name.len == 0 or v.name == "_") continue;
+        const l = b.find_local(v.name) orelse continue;
+        if (!resource_type(l.ty)) continue;
+        var j = i + 1;
+        while (j < stmts.len) : (j += 1) {
+            const sj = stmts[j];
+            var c: ?*ast.Node = null;
+            const is_defer = sj.data == .defer_stmt;
+            if (is_defer) {
+                const d = sj.data.defer_stmt;
+                if (!d.on_error and d.capture == null) c = deinit_call(d.body, v.name);
+            } else {
+                c = deinit_call(sj, v.name);
+            }
+            const call = c orelse continue;
+            var early = false;
+            for (stmts[i + 1 .. j]) |x| early = early or skips_release(b, x, v.name);
+            if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .call, .early, .manual = !is_defer }).!;
+            break;
+        }
+    }
+}
+
+fn warn_release_hints(b: *Body) void {
+    for (b.hints.items) |h| {
+        if (h.local.copied) continue; // 整个交出去过：放不放由那边管，不好说
+        const x = h.decl.name;
+        if (h.early) {
+            const call = n_text(b, h.call.span);
+            const what = if (h.manual) fmt.alloc_print(b.al(), $"'{call}'").! else "'defer'";
+            warn(b, "S110", h.decl.name_span, $"a 'return' or 'try' between '{x}' and its {what} skips the release (a leak): write 'defer {call};' right after the declaration (syntax.md section 10.1)");
+        } else {
+            b.x.c.hint("S111", b.at(h.decl.name_span), fmt.alloc_print(b.al(), $"'{x}' is released by a 'defer' a few lines down: put it right after the declaration, where it can't be skipped").!);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- switch（syntax.md 第 7、11 节）
@@ -1053,6 +1178,181 @@ pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().pointer(e.ty, !is_mutable(e), false, false), span, .{ .addr_of = e });
 }
 
+// inline for（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；
+// 常量的元素捕获成编译期的常量，不是常量的（长度知道的数组、元组的变量）捕获成取那个元素。break 跳出整个、continue 到下一个
+// （用到时才包只转一圈的循环）
+fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
+    const tt = b.tt();
+    const outer = new_block(b, n.span);
+    if (f.captures.len != f.operands.len and f.captures.len != 0) {
+        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures");
+    }
+    const seqs = mem.alloc(b.al(), List(*hir.Expr), f.operands.len).!;
+    const open = mem.alloc(b.al(), ?i512, f.operands.len).!;
+    for (seqs) |*x| x.* = .{};
+    for (open) |*x| x.* = null;
+    var count: ?usize = null;
+    var ok = true;
+    for (f.operands, 0..) |op, k| {
+        if (op.data == .range) {
+            const r = op.data.range;
+            const lo = ct_value(b, check(b, r.lo, null));
+            const hi: ?*hir.Expr = if (r.hi) |h| ct_value(b, check(b, h, null)) else null;
+            const a = const_int(lo);
+            const z: ?i512 = if (hi) |h| const_int(h) else null;
+            if (a == null or (hi != null and z == null)) {
+                if (!is_err(lo.ty) and (hi == null or !is_err(hi.?.ty))) rep(b, "S019", op.span, $"an 'inline for' range must be known at compile time");
+                ok = false;
+                continue;
+            }
+            const t = if (f.operands.len == 1 and !lo.ty.is_untyped()) lo.ty else tt.usize_t();
+            if (!t.is_int()) {
+                rep(b, "S002", op.span, $"a range needs integers, found {tname(b, t)}");
+                ok = false;
+                continue;
+            }
+            if (hi == null) {
+                open[k] = a.?;
+                continue;
+            }
+            const to = z.? + (if (r.inclusive) 1 else 0);
+            var v = a.?;
+            while (v < to) : (v += 1) seqs[k].push(b.al(), mk(b, t, op.span, .{ .int = v })).!;
+        } else {
+            const e = check(b, op, null);
+            if (is_err(e.ty) or !elements_of(b, e, op.span, outer, &seqs[k])) {
+                ok = false;
+                continue;
+            }
+        }
+        const len = seqs[k].items.len;
+        if (count) |c| {
+            if (c != len) {
+                rep(b, "S010", op.span, $"the sequences of this 'inline for' have different lengths ({c} and {len})");
+                ok = false;
+            }
+        } else {
+            count = len;
+        }
+    }
+    if (ok and count == null) {
+        rep(b, "S002", n.span, $"an unbounded range (lo..) needs a sequence beside it for the length");
+        ok = false;
+    }
+    if (!ok) return st(b, n.span, .{ .block = outer });
+    const total = count.?;
+    for (open, 0..) |o, k| {
+        const from = o orelse continue;
+        for (0..total) |i| seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) })).!;
+    }
+    if (total == 0) mark_used_in(b, f.body); // 一遍都不转（空的 #fields）：体不查，里面的名字算用过
+    const all = new_while(b); // break 的去处
+    all.once = true;
+    const group = new_block(b, n.span);
+    var used_break = false;
+    const caps = mem.alloc(b.al(), List(*hir.Local), f.captures.len).!;
+    for (caps) |*x| x.* = .{};
+    const first_diag = b.x.c.w.diags.items.len;
+    for (0..total) |i| {
+        const iter = new_while(b); // continue 的去处
+        iter.once = true;
+        const body = new_block(b, f.body.span);
+        b.push_scope();
+        for (f.captures, 0..) |*cap, k| {
+            if (k >= seqs.len) break;
+            if (bind_inline_capture(b, cap, seqs[k].items[i], body)) |l| caps[k].push(b.al(), l).!;
+        }
+        b.loops.push(b.al(), .{ .label = f.label, .w = all, .is_block = false, .iter }).!;
+        const inner = branch(b, f.body);
+        const e = b.loops.pop().?;
+        b.pop_scope();
+        body.stmts.push(b.al(), inner).!;
+        used_break = used_break or e.used_break;
+        if (e.used_cont) {
+            iter.body = st(b, f.body.span, .{ .block = body });
+            group.stmts.push(b.al(), st(b, f.body.span, .{ .while_ = iter })).!;
+        } else {
+            group.stmts.push(b.al(), st(b, f.body.span, .{ .block = body })).!;
+        }
+    }
+    b.x.c.w.dedupe(first_diag); // 同一个错每遍都报的只留一条
+    for (caps) |ls| { // 捕获在哪一遍用到就算用到了（编译期的 if 可能只在有的一遍里用）
+        var used = false;
+        for (ls.items) |l| used = used or l.used;
+        for (ls.items) |l| l.used = used;
+    }
+    if (used_break) {
+        all.body = st(b, n.span, .{ .block = group });
+        outer.stmts.push(b.al(), st(b, n.span, .{ .while_ = all })).!;
+    } else {
+        outer.stmts.push(b.al(), st(b, n.span, .{ .block = group })).!;
+    }
+    return st(b, n.span, .{ .block = outer });
+}
+
+// inline for 的一个序列拆成元素：常量的数组 / 元组 / 字符串取出各个常量；变量的数组 / 元组（长度知道）存进隐藏变量、按下标取
+fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *List(*hir.Expr)) bool {
+    const tt = b.tt();
+    var e = e0;
+    if (e.ty.data == .pointer and !e.ty.data.pointer.many and e.ty.data.pointer.elem.data == .array) e = mk_at(b, e.ty.data.pointer.elem, e.span, .{ .deref = e });
+    e = ct_value(b, e);
+    const t = e.ty;
+    switch (e.data) {
+        .str => |s| {
+            for (s) |ch| out.push(b.al(), mk(b, tt.u8_t(), at, .{ .int = ch })).!;
+            return true;
+        },
+        .array_init => |xs| {
+            if (is_constant(e)) {
+                out.append_slice(b.al(), xs).!;
+                return true;
+            }
+        },
+        .const_slice => |arr| { // 编译期算出来的切片（plan.params）
+            out.append_slice(b.al(), arr.data.array_init).!;
+            return true;
+        },
+        .struct_init => |xs| {
+            if (t.data == .struct_ and t.data.struct_.shape == .tuple and is_constant(e)) {
+                out.append_slice(b.al(), xs).!;
+                return true;
+            }
+        },
+        else => {},
+    }
+    if (t.data == .array) {
+        const base = hoist(b, e, pre, "__seq");
+        for (0..t.data.array.len) |i| out.push(b.al(), mk(b, t.data.array.elem, at, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), at, .{ .int = i as i512 }), .checked = false } })).!;
+        return true;
+    }
+    if (t.data == .struct_ and t.data.struct_.shape == .tuple) {
+        const base = hoist(b, e, pre, "__seq");
+        for (t.data.struct_.fields.items, 0..) |fd, i| out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } })).!;
+        return true;
+    }
+    rep(b, "S019", at, $"'inline for' needs a sequence known at compile time (an array, a tuple, a string constant, #fields(T) or lo..hi), found {tname(b, t)}");
+    return false;
+}
+
+// 一遍的捕获：常量登记成编译期的值（用到的地方直接是它，不生成变量），别的照普通的捕获；返回登记的变量（S103 要合并看）
+fn bind_inline_capture(b: *Body, c: *ast.Capture, v0: *hir.Expr, into: *hir.Block) ?*hir.Local {
+    var v = v0;
+    if (c.by_ref) {
+        if (!is_place(v)) {
+            rep(b, "S016", c.span, $"this element has no address (it's a compile-time constant)");
+            return null;
+        }
+        v = addr_of(b, v, c.span);
+    }
+    if (c.destructure or c.name == "_" or !is_constant(v) or c.by_ref) {
+        bind_capture(b, c, v, into);
+        return if (c.destructure or c.name == "_") null else b.find_local(c.name);
+    }
+    const l = declare_local(b, c.name, c.span, v.ty, false);
+    b.ct_values.put(b.al(), l, v).!;
+    return l;
+}
+
 fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().usize_t(), span, .{ .int = v });
 }
@@ -1061,10 +1361,11 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for (lo..hi) |k| → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
-    if (f.is_inline or f.is_await or f.attrs.len != 0) {
-        mark_todo(b); // inline for、for await、循环的属性：那一步
+    if (f.is_await or f.attrs.len != 0) {
+        mark_todo(b); // for await、循环的属性：那一步
         return null;
     }
+    if (f.is_inline) return inline_for(b, n, f);
     if (f.operands.len == 1 and f.operands[0].data == .query) {
         mark_todo(b); // for (查询)：查询那一步
         return null;
