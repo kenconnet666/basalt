@@ -299,6 +299,7 @@ def main():
             server_case('p256 key', 'p256'),
             server_case('p384 key', 'p384'),
             server_case('ed25519 key', 'ed25519'),
+            server_case('rsa key', 'rsa'),
             server_case('p256 key, P-256 share', 'p256', 'prime256v1'),
             server_case('p256 key, P-384 share', 'p256', 'secp384r1'),
         ]

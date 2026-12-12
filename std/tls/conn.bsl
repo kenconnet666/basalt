@@ -18,7 +18,7 @@ ClientHello 里都给了密钥，省一次 HelloRetryRequest）、secp384r1；�
     var t = try tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key = try tls.ServerKey.from_pem(pem) });
 
 读到坏数据、对面发了警报时 read / write 报 read_failed / write_failed，原因在 failure（和 alert）。没做的：会话恢复（PSK、0-RTT）、
-客户端证书（客户端：服务器要时回一个空的；服务器：不要）、TLS 1.2、服务器用 RSA 的私钥。
+客户端证书（客户端：服务器要时回一个空的；服务器：不要）、TLS 1.2。
 *//
 
 import std.core.io;
@@ -865,15 +865,16 @@ fn verify_certificate_verify(msg: []const u8, hash: []const u8, algo: x509.KeyAl
 
 // ---------------------------------------------------------------- 服务器
 
-// 服务器的私钥（ECDSA P-256 / P-384、Ed25519）；签名算法跟着它
+// 服务器的私钥（ECDSA P-256 / P-384、Ed25519、RSA）；签名算法跟着它（RSA 用 rsa_pss_rsae_sha256）
 pub const ServerKey = union(enum) {
     p256: crypto.P256.KeyPair,
     p384: crypto.P384.KeyPair,
     ed25519: crypto.Ed25519.KeyPair,
+    rsa: crypto.RsaPrivateKey,
 
-    // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519）或者 SEC 1 的 "EC PRIVATE KEY"
+    // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519、RSA）、SEC 1 的 "EC PRIVATE KEY"、PKCS#1 的 "RSA PRIVATE KEY"
     pub fn from_pem(pem: []const u8) Error!ServerKey {
-        var der_buf: [512]u8 = undefined;
+        var der_buf: [4096]u8 = undefined;
         const begin = mem.index_of_slice(pem, "-----BEGIN ") orelse return error.decode_error;
         const label_end = mem.index_of_slice(pem[begin + 11 ..], "-----") orelse return error.decode_error;
         const label = pem[begin + 11 .. begin + 11 + label_end];
@@ -882,6 +883,7 @@ pub const ServerKey = union(enum) {
         const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
         const der = der_buf[0..n];
         if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
+        if (label == "RSA PRIVATE KEY") return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
         if (!(label == "PRIVATE KEY")) return error.decode_error;
         var d = x509.Der{ .s = der };
         var seq = x509.Der{ .s = d.expect(0x30) catch return error.decode_error };
@@ -897,6 +899,7 @@ pub const ServerKey = union(enum) {
             mem.copy(&seed, seed_bytes);
             return .{ .ed25519 = crypto.Ed25519.KeyPair.from_seed(seed) };
         }
+        if (oid == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01") return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
         if (!(oid == "\x2a\x86\x48\xce\x3d\x02\x01")) return error.decode_error;
         const curve = alg.expect(0x06) catch return error.decode_error;
         return ec_private_key(inner, curve);
@@ -978,6 +981,7 @@ const ServerHandshake = struct {
             .p256 => 0x0403,
             .p384 => 0x0503,
             .ed25519 => 0x0807,
+            .rsa => 0x0804,
         };
     }
 
@@ -1234,6 +1238,7 @@ const ServerHandshake = struct {
         mem.copy(content[n .. n + h_cert.len], &h_cert);
         const signed = content[0 .. n + h_cert.len];
         var sig_buf: [128]u8 = undefined;
+        var rsa_sig: [512]u8 = undefined;
         var sig: []const u8 = "";
         switch (self.opts.key) {
             .p256 => |*kp| {
@@ -1250,6 +1255,10 @@ const ServerHandshake = struct {
                 const s = kp.sign(signed);
                 mem.copy(sig_buf[0..64], &s);
                 sig = sig_buf[0..64];
+            },
+            .rsa => |*sk| {
+                const d = crypto.Sha256.hash(signed);
+                sig = crypto.sign_pss(crypto.Sha256, &rsa_sig, &d, sk) catch return error.handshake_failure;
             },
         }
         var cv: List(u8) = .{};
@@ -1372,8 +1381,9 @@ fn round_trip(cert: []const u8, key_pem: []const u8) !void {
     try #expect(buf[0..got] == "echo: hello over tls");
 }
 
-test "TLS 1.3：我们的客户端连我们的服务器（P-256 / P-384 / Ed25519 的私钥，PKCS#8 和 SEC 1 的 PEM），ALPN、来回、close_notify" {
+test "TLS 1.3：我们的客户端连我们的服务器（P-256 / P-384 / Ed25519 / RSA 的私钥，PKCS#8、SEC 1、PKCS#1 的 PEM），ALPN、来回、close_notify" {
     try round_trip(#embed_file("testdata/server_p256.der"), #embed_file("testdata/server_p256.key"));
     try round_trip(#embed_file("testdata/server_p384.der"), #embed_file("testdata/server_p384.key"));
     try round_trip(#embed_file("testdata/server_ed25519.der"), #embed_file("testdata/server_ed25519.key"));
+    try round_trip(#embed_file("testdata/server_rsa.der"), #embed_file("testdata/server_rsa.key"));
 }

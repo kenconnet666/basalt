@@ -1,7 +1,11 @@
 //*
-RSA 验签（RFC 8017）：PKCS#1 v1.5（证书链里最常见的 sha256WithRSAEncryption 这类）和 PSS（TLS 1.3 的 rsa_pss_rsae_* /
-rsa_pss_pss_*，盐的长度等于哈希的长度，同 RFC 8446 第 4.2.3 节），哈希是 SHA-256 / 384 / 512。只验签：只碰公开的数据。
-模数 1024～4096 位，s^e mod n 走 mont.bsl 的 Montgomery 运算。
+RSA 的签名和验签（RFC 8017）：PKCS#1 v1.5（证书链里最常见的 sha256WithRSAEncryption 这类）和 PSS（TLS 1.3 的 rsa_pss_rsae_* /
+rsa_pss_pss_*，盐的长度等于哈希的长度，同 RFC 8446 第 4.2.3 节），哈希是 SHA-256 / 384 / 512。模数 1024～4096 位，走 mont.bsl 的
+Montgomery 运算。签名用私钥的 CRT（模 p、模 q 各算一半再拼），幂按 4 位一窗、每次把 16 个预先算好的都扫一遍按掩码挑（常数时间），
+签完用公钥验一遍再给出去（算错了的签名会泄漏私钥：Bellcore 攻击）。
+
+    const sk = try RsaPrivateKey.from_der(der);                  // PKCS#1 的 RSAPrivateKey 或者 PKCS#8
+    const sig = try rsa.sign_pss(Sha256, &out, &digest, &sk);
 
     const pk = try RsaPublicKey.from_pkcs1_der(der);             // 或者 from_components(n, e)
     try rsa.verify_pkcs1v15(Sha256, sig, &digest, &pk);     // digest 是消息的哈希（长度要对）
@@ -9,6 +13,7 @@ rsa_pss_pss_*，盐的长度等于哈希的长度，同 RFC 8446 第 4.2.3 节�
 *//
 
 import .mont.{Modulus, max_limbs, less};
+import .kdf.{random_bytes};
 
 pub const RsaError = error{ bad_encoding, unsupported_key, signature_verification_failed };
 
@@ -69,6 +74,11 @@ const Der = struct {
         return out;
     }
 
+    // INTEGER 的内容（不管正负，版本号用）
+    fn integer_any(self: *Der) RsaError![]const u8 {
+        return self.take(0x02);
+    }
+
     // 正的 INTEGER（去掉补的那个前导 0）
     fn integer(self: *Der) RsaError![]const u8 {
         const v = try self.take(0x02);
@@ -111,6 +121,229 @@ fn public_op(out: []u8, sig: []const u8, pk: *const RsaPublicKey) RsaError!void 
         const b = 8 * i;
         out[pk.k - 1 - i] = #trunc(u8, t[b / 64] >> ((b % 64) as u6));
     }
+}
+
+// ---------------------------------------------------------------- 私钥
+
+const half_limbs: usize = max_limbs / 2;
+
+pub const RsaPrivateKey = struct {
+    pk: RsaPublicKey,
+    p: [half_limbs]u64,
+    q: [half_limbs]u64,
+    dp: [half_limbs]u64,
+    dq: [half_limbs]u64,
+    qinv: [half_limbs]u64,
+    hl: usize, // p、q 的字数
+
+    // PKCS#1 的 RSAPrivateKey（SEQUENCE { 0, n, e, d, p, q, dp, dq, qinv }）或者包着它的 PKCS#8
+    pub fn from_der(der: []const u8) RsaError!RsaPrivateKey {
+        var r = Der{ .s = der };
+        var seq = Der{ .s = try r.take(0x30) };
+        const ver = try seq.integer_any();
+        if (ver.len != 1 or ver[0] != 0) return error.bad_encoding;
+        if (seq.s.len > 0 and seq.s[0] == 0x30) {
+            // PKCS#8：AlgorithmIdentifier（rsaEncryption）、OCTET STRING 里是 PKCS#1
+            var alg = Der{ .s = try seq.take(0x30) };
+            const oid = try alg.take(0x06);
+            if (!(oid == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")) return error.unsupported_key;
+            return from_der(try seq.take(0x04));
+        }
+        const n = try seq.integer();
+        const e = try seq.integer();
+        _ = try seq.integer(); // d：用 CRT 的几个
+        const pp = try seq.integer();
+        const qq = try seq.integer();
+        const dp = try seq.integer();
+        const dq = try seq.integer();
+        const qinv = try seq.integer();
+        var sk = RsaPrivateKey{ .pk = try RsaPublicKey.from_components(n, e), .p = undefined, .q = undefined, .dp = undefined, .dq = undefined, .qinv = undefined, .hl = 0 };
+        sk.hl = (strip(pp).len + 7) / 8;
+        if (sk.hl == 0 or sk.hl > half_limbs or (strip(qq).len + 7) / 8 > sk.hl) return error.unsupported_key;
+        try load(&sk.p, pp);
+        try load(&sk.q, qq);
+        try load(&sk.dp, dp);
+        try load(&sk.dq, dq);
+        try load(&sk.qinv, qinv);
+        return sk;
+    }
+
+    // m^d mod n（m 是 k 个字节的大端，要小于 n），结果写进 out（k 个字节）
+    fn private_op(self: *const RsaPrivateKey, out: []u8, m_bytes: []const u8) RsaError!void {
+        const k = self.pk.k;
+        const nl = self.pk.limbs;
+        const hl = self.hl;
+        var m = #zero([max_limbs]u64);
+        load_be(&m, m_bytes);
+        if (!less(m[0..nl], self.pk.n[0..nl])) return error.bad_encoding;
+        // m1 = m^dp mod p，m2 = m^dq mod q
+        var m1 = #zero([half_limbs]u64);
+        var m2 = #zero([half_limbs]u64);
+        mod_exp_half(&m1, &m, nl, &self.p, &self.dp, hl);
+        mod_exp_half(&m2, &m, nl, &self.q, &self.dq, hl);
+        // h = qinv·(m1 - m2) mod p
+        var rrp = #zero([half_limbs]u64);
+        const mp = Modulus.init(self.p[0..hl], rrp[0..hl]);
+        var m2p = #zero([half_limbs]u64);
+        mp.reduce(m2p[0..hl], m2[0..hl]); // q 可能比 p 大一点：先模 p
+        var diff = #zero([half_limbs]u64);
+        mp.sub(diff[0..hl], m1[0..hl], m2p[0..hl]);
+        var h = #zero([half_limbs]u64);
+        mp.mod_mul(h[0..hl], diff[0..hl], self.qinv[0..hl]);
+        // m = m2 + h·q（不取模：小于 n）
+        var res = #zero([max_limbs]u64);
+        for (0..hl) |i| {
+            var c: u64 = 0;
+            for (0..hl) |j| {
+                const t = (res[i + j] as u128) + (h[i] as u128) * (self.q[j] as u128) + (c as u128);
+                res[i + j] = #trunc(u64, t);
+                c = #trunc(u64, t >> 64);
+            }
+            res[i + hl] = c;
+        }
+        var c: u64 = 0;
+        for (0..nl) |i| {
+            const t = (res[i] as u128) + (if (i < hl) m2[i] else 0) as u128 + (c as u128);
+            res[i] = #trunc(u64, t);
+            c = #trunc(u64, t >> 64);
+        }
+        for (0..k) |i| {
+            const b = 8 * i;
+            out[k - 1 - i] = #trunc(u8, res[b / 64] >> ((b % 64) as u6));
+        }
+        // 用公钥验一遍：算错了不给出去
+        var back: [8 * max_limbs]u8 = undefined;
+        public_op(back[0..k], out[0..k], &self.pk) catch return error.bad_encoding;
+        var bad: u8 = 0;
+        for (0..k) |i| bad |= back[i] ^ m_bytes[i];
+        if (bad != 0) return error.bad_encoding;
+    }
+};
+
+fn strip(v: []const u8) []const u8 {
+    var x = v;
+    while (x.len > 0 and x[0] == 0) x = x[1..];
+    return x;
+}
+
+// 大端的正整数 → 小端的字（放得下）
+fn load(out: []u64, be: []const u8) RsaError!void {
+    const v = strip(be);
+    if (v.len > 8 * out.len) return error.unsupported_key;
+    for (out) |*x| x.* = 0;
+    for (0..v.len) |i| {
+        const bit = 8 * i;
+        out[bit / 64] |= (v[v.len - 1 - i] as u64) << ((bit % 64) as u6);
+    }
+}
+
+fn load_be(out: []u64, be: []const u8) void {
+    for (out) |*x| x.* = 0;
+    for (0..be.len) |i| {
+        const bit = 8 * i;
+        out[bit / 64] |= (be[be.len - 1 - i] as u64) << ((bit % 64) as u6);
+    }
+}
+
+// out = m^e mod p，m 有 nl 个字（比 p 长：先模 p），p、e 有 hl 个字；4 位一窗、常数时间地挑
+fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *const [half_limbs]u64, e: *const [half_limbs]u64, hl: usize) void {
+    var rr = #zero([half_limbs]u64);
+    const mp = Modulus.init(p[0..hl], rr[0..hl]);
+    // m mod p：m = hi·R + lo（R = 2^(64·hl)），hi·R mod p = mul(hi, R²)
+    var lo = #zero([half_limbs]u64);
+    var hi = #zero([half_limbs]u64);
+    for (0..hl) |i| lo[i] = m[i];
+    for (0..nl - hl) |i| hi[i] = m[hl + i];
+    var a = #zero([half_limbs]u64);
+    var b = #zero([half_limbs]u64);
+    mp.mul(a[0..hl], hi[0..hl], rr[0..hl]);
+    mp.reduce(b[0..hl], lo[0..hl]);
+    var base = #zero([half_limbs]u64);
+    mp.add(base[0..hl], a[0..hl], b[0..hl]);
+    // Montgomery 形式的 base^0..base^15
+    var table: [16][half_limbs]u64 = undefined;
+    var one = #zero([half_limbs]u64);
+    one[0] = 1;
+    table[0] = #zero([half_limbs]u64);
+    mp.mul(table[0][0..hl], one[0..hl], rr[0..hl]); // R mod p
+    table[1] = #zero([half_limbs]u64);
+    mp.mul(table[1][0..hl], base[0..hl], rr[0..hl]);
+    for (2..16) |i| {
+        table[i] = #zero([half_limbs]u64);
+        mp.mul(table[i][0..hl], table[i - 1][0..hl], table[1][0..hl]);
+    }
+    var acc = table[0];
+    var t = #zero([half_limbs]u64);
+    var i: usize = hl * 16; // 4 位一窗，从最高的窗往下
+    while (i > 0) {
+        i -= 1;
+        for (0..4) |_| {
+            mp.mul(t[0..hl], acc[0..hl], acc[0..hl]);
+            acc = t;
+        }
+        const w = (e[i / 16] >> ((4 * (i % 16)) as u6)) & 15;
+        // 16 个都扫一遍，按掩码挑出第 w 个（不按秘密的指数查表）
+        var sel = #zero([half_limbs]u64);
+        for (0..16) |j| {
+            const mask = 0 -% (((j as u64) ^ w) == 0) as u64;
+            for (0..hl) |k| sel[k] |= table[j][k] & mask;
+        }
+        mp.mul(t[0..hl], acc[0..hl], sel[0..hl]);
+        acc = t;
+    }
+    mp.mul(out[0..hl], acc[0..hl], one[0..hl]);
+}
+
+// PKCS#1 v1.5 签名：EM = 00 01 FF…FF 00 || DigestInfo || 哈希，签名写进 out（k 个字节），返回它
+pub fn sign_pkcs1v15(comptime H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
+    const k = sk.pk.k;
+    if (digest.len != H.digest_len or out.len < k) return error.bad_encoding;
+    const info = digest_info(H);
+    const t_len = info.len + H.digest_len;
+    if (k < t_len + 11) return error.unsupported_key;
+    var em: [8 * max_limbs]u8 = undefined;
+    em[0] = 0;
+    em[1] = 1;
+    const ps_end = k - t_len - 1;
+    for (2..ps_end) |i| em[i] = 0xff;
+    em[ps_end] = 0;
+    for (0..info.len) |i| em[ps_end + 1 + i] = info[i];
+    for (0..H.digest_len) |i| em[k - H.digest_len + i] = digest[i];
+    try sk.private_op(out[0..k], em[0..k]);
+    return out[0..k];
+}
+
+// PSS 签名（RFC 8017 第 9.1.1 节），盐是随机的、和哈希一样长，MGF1 用同一个哈希
+pub fn sign_pss(comptime H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey) RsaError![]u8 {
+    const k = sk.pk.k;
+    if (digest.len != H.digest_len or out.len < k) return error.bad_encoding;
+    const top = sk.pk.n[sk.pk.limbs - 1];
+    const mod_bits = (sk.pk.limbs - 1) * 64 + (64 - #clz(top) as usize);
+    const em_bits = mod_bits - 1;
+    const em_len = (em_bits + 7) / 8;
+    const hlen = H.digest_len;
+    if (em_len < 2 * hlen + 2) return error.unsupported_key;
+    var salt: [64]u8 = undefined;
+    random_bytes(salt[0..hlen]);
+    var h = H.init();
+    const zeros = #zero([8]u8);
+    h.update(&zeros);
+    h.update(digest);
+    h.update(salt[0..hlen]);
+    const mh = h.final();
+    var em_full = #zero([8 * max_limbs]u8);
+    const em = em_full[k - em_len .. k];
+    const db_len = em_len - hlen - 1;
+    // DB = 00…00 || 01 || 盐，异或上 MGF1(H)
+    em[db_len - hlen - 1] = 1;
+    for (0..hlen) |i| em[db_len - hlen + i] = salt[i];
+    mgf1_xor(H, em[0..db_len], &mh);
+    const unused = (8 * em_len - em_bits) as u3;
+    if (unused != 0) em[0] &= 0xff >> unused;
+    for (0..hlen) |i| em[db_len + i] = mh[i];
+    em[em_len - 1] = 0xbc;
+    try sk.private_op(out[0..k], em_full[0..k]);
+    return out[0..k];
 }
 
 // 哈希的 DigestInfo 前缀（DER，RFC 8017 第 9.2 节的注 1）
@@ -227,4 +460,29 @@ test "RSA 验签：PKCS#1 v1.5 和 PSS（SHA-256、SHA-384），cryptography（O
         "f0953cde72a8924388a2514ee6ce959997e6bf691bd7239a71b7935df915b016e1b3b6b701d40c9dc86b634af9cd9501",
         "8b7a4d71b5d9a09d7c047e50eb231d2be97618a341b2b78dc389f378de1ffba2b708af853b5bb4412d6dddb5bf4f20f2faaefc2fd90a15cf718679b2550445135cdc072fecd5a308fd0c2b8d099c1ae89aea7f8cb0e9566695f0347d4459cda1a08b084bcfe6d1d93b0976d78f5f6ac32256ca16b7b9d3d8ed2fed961f38a0f55ca123a121092d4fa6fe656c861e00b26fad91ce3a8953cc89e6f6398637e10b42d0a16e53e06df81b72e1bfa9621e38136f0b828bc5b3a44002be9751cd38bb02281e2839753dee21a7e5822afba7a77c3a18a73349b4b8ac02c1cb0f3878bffa5424554bb1a6e67675fa8ec778a3bfac25d8c7868b70f5f5eb582a74d9e457",
         "359ff8204e775b9966eadb6dfbae96753773b2f6e958db469fda862be62309628aa71d96c354bc3b9f39da5948594fe498ee27c944dc4f070550359e807957b16749ea2150ec8dbeaad38e8b6f3f1bb93241be46d583391036673a0caed388c35c78ffff42a7dea3060f705d3b3bfee3404ed91635ff781ffeddd815578cdca91107e563d2c6f00d6a6b2e05771393c883c18737c1af2b17e350a295523461ed802c2606ac78f1adf7bd9abd62a922979e16ff31670c49814ed7a28eac6aff5097df7783168ba4c5dc509b8bfd3554076a1e16f27c8eadcd2de5942b25acbb6127546b47e4ad3ca2ab0f9ace2822a4054072bdd6d487233651093154578a0443");
+}
+
+test "RSA 签名：PKCS#1 v1.5 的和 cryptography（OpenSSL）逐字节一样；PSS 签的自己验得过、每次不一样（随机的盐）；PKCS#1 和 PKCS#8 的私钥都读得了" {
+    var b: [600]u8 = undefined;
+    const sk = try RsaPrivateKey.from_der(#embed_file("testdata/rsa2048.der"));
+    const sk8 = try RsaPrivateKey.from_der(#embed_file("testdata/rsa2048_pkcs8.der"));
+    var digest: [32]u8 = undefined;
+    _ = unhex(&digest, "c40b8c7bf8b613cf824fb93ccc6a39bb41d05765895e2626a2ca977bd21efe73");
+    var out: [512]u8 = undefined;
+    const sig = try sign_pkcs1v15(Sha256, &out, &digest, &sk);
+    try #expect(sig == unhex(&b, "1b6370f1d7df236caff573820c1aedde73a81456a87fb49858eb5d520ac3c504bac0622799fe5eae1f89155bc2a0e74a84b5b51558433135e0b65e9cbdee22d329b75fd643d1114dbb087b6a963abb3fb5193c67716285a698e4295633b201945c86ddce20288621866fb4063211c37eca6b37279d1a69fbe547265d358b42da94484f56e9deab2807453b41a11549b7dfcb476867b2cfb3254b4221057202d9f406d421b855dd9cd2d06bb2b267d38598a84f226e529884c2365d1e96fa26d357b0b536fd6b3c1cd611a3b636488918dd21ebf82c8c5060c4bad52051f36424cc71a610ac762604d39558466d4309d83fbb70286512a3291ab716e8fbfb926d"));
+    var out8: [512]u8 = undefined;
+    const sig8 = try sign_pkcs1v15(Sha256, &out8, &digest, &sk8);
+    try #expect(sig8 == sig);
+    var p1: [512]u8 = undefined;
+    var p2: [512]u8 = undefined;
+    const s1 = try sign_pss(Sha256, &p1, &digest, &sk);
+    const s2 = try sign_pss(Sha256, &p2, &digest, &sk);
+    try verify_pss(Sha256, s1, &digest, &sk.pk);
+    try verify_pss(Sha256, s2, &digest, &sk.pk);
+    try #expect(!(s1 == s2));
+    var d384: [48]u8 = undefined;
+    for (0..48) |i| d384[i] = #trunc(u8, i * 5);
+    var p3: [512]u8 = undefined;
+    try verify_pss(Sha384, try sign_pss(Sha384, &p3, &d384, &sk), &d384, &sk.pk);
 }

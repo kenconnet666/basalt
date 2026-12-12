@@ -14,7 +14,7 @@ pub import .chacha.{ChaCha20Poly1305, Poly1305, AuthenticationError, chacha20_xo
 pub import .curve25519.{X25519, Ed25519, IdentityError, SignatureError};
 pub import .aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
 pub import .ecc.{P256, P384, Curve, EccError};
-pub import .rsa.{RsaPublicKey, RsaError, verify_pkcs1v15, verify_pss};
+pub import .rsa.{RsaPublicKey, RsaPrivateKey, RsaError, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss};
 pub import .sha1.{Sha1};
 pub import .sha3;
 pub import .blake2.{Blake2b, Blake2s, Blake2b512, Blake2s256};
