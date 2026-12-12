@@ -93,7 +93,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const loaded = p.load(input);
     for (p.diags.items) |d| print_load_diag(al, d);
     if (!loaded) {
-        io.eprintln($"error: can't load {input}: {p.failure}");
+        if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
         return .{ .ok = false };
     }
     var tt = types.TypeTable.init(al);
@@ -161,11 +161,11 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var cov = Coverage{};
     if (opts.coverage) cov = coverage_setup(al, &p, opts.out_dir, suffix);
     const obj_dir = fmt.alloc_print(al, $"{opts.out_dir}/obj/{kind}{suffix}").!;
-    make_dirs(al, obj_dir);
+    io.blocking().make_path(obj_dir) catch {};
     var objs: List([]const u8) = .{};
     defer objs.deinit(al);
     const cache = Cache{ .dir = fmt.alloc_print(al, $"{opts.out_dir}/cache/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
-    make_dirs(al, cache.dir);
+    io.blocking().make_path(cache.dir) catch {};
     var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache };
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
@@ -177,7 +177,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
 
     // 运行时、包里的 C / C++、链接
     const rt_dir = fmt.alloc_print(al, $"{opts.out_dir}/rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!;
-    make_dirs(al, rt_dir);
+    io.blocking().make_path(rt_dir) catch {};
     if (!runtime_objects(al, tc, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
@@ -199,7 +199,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     }
     if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={opts.out_dir}/cache/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
     const exe = mem.dupe(a, u8, exe_path).!;
-    make_dirs(al, load.dir_of(exe));
+    io.blocking().make_path(load.dir_of(exe)) catch {};
     if (!link(al, tc, objs.items, link_args.items, exe)) {
         mem.free(a, exe);
         return .{ .ok = false };
@@ -297,7 +297,7 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     } else {
         extra.append_slice(al, &.{ "-shared", "-Wl,-Bsymbolic" }).!; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
     }
-    make_dirs(al, load.dir_of(opts.patch));
+    io.blocking().make_path(load.dir_of(opts.patch)) catch {};
     if (!link(al, tc, objs, extra.items, opts.patch)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
@@ -320,7 +320,7 @@ fn coverage_setup(al: mem.Allocator, p: *const load.Program, out_dir: []const u8
         files[i] = c.dupe_z(al, cov_path(al, u.path)).!.ptr;
     }
     const raw = cov_path(al, fmt.alloc_print(al, $"{out_dir}/coverage/{p.units.items[0].prefix}{suffix}.profraw").!);
-    make_dirs(al, load.dir_of(raw));
+    io.blocking().make_path(load.dir_of(raw)) catch {};
     return .{ .units, .files, .profraw = c.dupe_z(al, raw).!.ptr };
 }
 
@@ -634,7 +634,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, ex
 // 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）
 fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *World, opts: Options, out: []const u8, obj_dir: []const u8, objs: *List([]const u8), link_args: *List([]const u8)) bool {
     const inc = fmt.alloc_print(al, $"{out}/include").!;
-    make_dirs(al, inc);
+    io.blocking().make_path(inc) catch {};
     const std_pkg = p.std_package;
     const in_std: Fn(*const hir.Function) bool = |f| std_pkg >= 0 and p.units.items[f.unit].package == std_pkg as u32;
     const root_pkg = p.packages.items[p.units.items[0].package].prefix;
@@ -672,7 +672,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     var cxx = false;
     for (p.packages.items) |pk| {
         if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
-        make_dirs(al, c_dir);
+        io.blocking().make_path(c_dir) catch {};
         // 包里的源文件照下面的参数编（和读头文件的 -I / -D 一样）；C++ 的源文件换成 gnu++23
         var flags: List([]const u8) = .{};
         defer flags.deinit(al);
@@ -702,7 +702,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     if (cxx) link_args.append_slice(al, &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" }).!;
     // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
     for (p.c_wraps.items) |wr| {
-        make_dirs(al, c_dir);
+        io.blocking().make_path(c_dir) catch {};
         const src = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.c").!;
         io.write_file(io.blocking(), src, wr.text) catch {
             io.eprintln($"error: can't write {src}");
@@ -733,11 +733,6 @@ fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool 
     return false;
 }
 
-fn make_dirs(al: mem.Allocator, dir: []const u8) void {
-    _ = al;
-    toolchain.make_dirs(dir);
-}
-
 // dump c-import：程序 import 到的 C 模块——头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装（同 C++ 版）
 pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     var arena = mem.Arena.init(a);
@@ -755,7 +750,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     const loaded = p.load(input);
     for (p.diags.items) |d| print_load_diag(al, d);
     if (!loaded) {
-        io.eprintln($"error: can't load {input}: {p.failure}");
+        if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
         return 1;
     }
     var any = false;
@@ -937,7 +932,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         var out: List(u8) = .{};
         defer out.deinit(al);
         const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{load.stem(path)}").!;
-        toolchain.remove_tree(al, corpus);
+        io.blocking().delete_tree(al, corpus) catch {};
         code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
         if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
         text = mem.dupe(al, u8, out.items).!;
@@ -986,7 +981,7 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     }
     var blk = io.blocking();
     const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases").!;
-    toolchain.make_dirs(dir);
+    io.blocking().make_path(dir) catch {};
     const copy = fmt.alloc_print(al, $"{dir}/{load.filename(path)}").!;
     var text: []const u8 = (io.read_file(blk, al, path) catch {
         why.append_slice(al, "  can't read the case\n").!;

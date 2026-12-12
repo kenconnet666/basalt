@@ -95,24 +95,6 @@ pub fn exists(path: []const u8) bool {
     if (blk.stat(path)) |_| return true else |_| return false;
 }
 
-// 建目录，连上面缺的几层（已经有的不算错）
-pub fn make_dirs(dir: []const u8) void {
-    var blk = io.blocking();
-    for (0 .. dir.len + 1) |i| {
-        if ((i == dir.len or dir[i] == '/' or dir[i] == '\\') and i > 0) blk.make_dir(dir[0..i]) catch {};
-    }
-}
-
-// 删掉整个目录（不在就算了）
-pub fn remove_tree(al: mem.Allocator, dir: []const u8) void {
-    var blk = io.blocking();
-    for (blk.read_dir(al, dir) catch return) |e| {
-        const p = fmt.alloc_print(al, $"{dir}/{e.name}").!;
-        if (e.is_dir) remove_tree(al, p) else blk.delete(p) catch {};
-    }
-    blk.delete(dir) catch {};
-}
-
 import std.core.testing;
 
 test "工具链：找得到 clang 和运行时" {

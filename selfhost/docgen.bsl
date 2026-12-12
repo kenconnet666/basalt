@@ -15,7 +15,6 @@ import std.core.collections.{List};
 import .load;
 import .syntax.ast;
 import .syntax.doc;
-import .codegen.toolchain;
 
 pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var input: []const u8 = ".";
@@ -26,12 +25,12 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    toolchain.make_dirs(out_dir);
+    io.blocking().make_path(out_dir) catch {};
     var p = load.Program.init(al);
     defer p.deinit();
     p.tests = true; // 按测试构建读：路径能是包的目录，根包的文件都读进来（不只是入口 import 到的）
     if (!p.load(input)) {
-        io.eprintln($"error: can't load {input}: {p.failure}");
+        if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
         return 1;
     }
     var index: List(u8) = .{};
@@ -202,8 +201,8 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
     defer arena.deinit();
     const al = arena.allocator();
     const dir = fmt.alloc_print(al, $"basalt-out/doc-test-{time.Instant.now().ns}").!;
-    toolchain.make_dirs(dir);
-    defer toolchain.remove_tree(al, dir);
+    io.blocking().make_path(dir) catch {};
+    defer io.blocking().delete_tree(al, dir) catch {};
     const src =
         \\// 平面几何。
         \\

@@ -62,9 +62,9 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
 pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8, extra: []const []const u8, capture: ?*List(u8)) i32 {
     var blk = io.blocking();
     const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{emit.fuzz_dir_name(al, name)}").!;
-    toolchain.make_dirs(corpus);
-    toolchain.remove_tree(al, artifacts); // 上一次的：跑完这里有的就是这次出事的输入
-    toolchain.make_dirs(artifacts);
+    io.blocking().make_path(corpus) catch {};
+    io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
+    io.blocking().make_path(artifacts) catch {};
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
     argv.append_slice(al, &.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/").! }).!;
@@ -105,13 +105,13 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     }
     const in_dir = fmt.alloc_print(al, $"{work}/merge_in").!;
     const out = fmt.alloc_print(al, $"{work}/merge_out").!;
-    toolchain.remove_tree(al, in_dir);
-    toolchain.remove_tree(al, out);
-    toolchain.make_dirs(in_dir);
-    toolchain.make_dirs(out);
+    io.blocking().delete_tree(al, in_dir) catch {};
+    io.blocking().delete_tree(al, out) catch {};
+    io.blocking().make_path(in_dir) catch {};
+    io.blocking().make_path(out) catch {};
     defer {
-        toolchain.remove_tree(al, in_dir);
-        toolchain.remove_tree(al, out);
+        io.blocking().delete_tree(al, in_dir) catch {};
+        io.blocking().delete_tree(al, out) catch {};
     }
     for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);

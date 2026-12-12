@@ -23,6 +23,7 @@ import .hot;
 import .explain;
 import .rewrite;
 import .docgen;
+import .packages;
 import .load;
 import .codegen.target;
 import .codegen.toolchain;
@@ -60,6 +61,7 @@ fn serve() u8 {
     if (what == "clean") return clean_cmd(a, args.list[2..]);
     if (what == "fmt") return rewrite.fmt_cmd(a, args.list[2..]);
     if (what == "doc") return docgen.doc_cmd(a, args.list[2..]);
+    if (what == "add") return packages.add_cmd(a, args.list[2..]);
     if (what != "lsp" and what != "mcp") return usage(args.list[0]);
     var cc = capi.Compiler.load(a) catch |e| {
         log.err($"can't load the basalt library (basalt.dll / libbasalt.so; set BASALT_LIB): {#error_name(e)}");
@@ -103,6 +105,7 @@ fn usage(self_name: []const u8) u8 {
         \\  clean [--out-dir=dir]                       remove the output folder
         \\  fmt [--check] [path…]                       format .bsl files (only whitespace; --check lists them)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
+        \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
@@ -191,7 +194,7 @@ fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     }
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    toolchain.remove_tree(arena.allocator(), dir);
+    io.blocking().delete_tree(arena.allocator(), dir) catch {};
     if (toolchain.exists(dir)) {
         log.err($"can't remove {dir}");
         return 1;

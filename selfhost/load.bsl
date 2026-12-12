@@ -6,9 +6,8 @@
 
 和 C++ 版不同的（自己定的，记在 plan.md）：
 - 文件的键是绝对路径去掉 . 和 ..（C++ 先用 real_path：顺着链接、取磁盘上的大小写；std 还没有 real_path，同一个文件经链接进来会读两次）；
-- 不下载外部包（仓库里没有的报 B002：先用工具链的 basalt 编一次）；C 头文件模块要调用方给 libclang（c_reader，驱动给），没给时同 C++ 不带工具链时报 C001；
+- C 头文件模块要调用方给 libclang（c_reader，驱动给），没给时同 C++ 不带工具链时报 C001（外部包的仓库和下载在 packages.bsl）；
 - package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置），说法同 C++。
-测试构建的“读进根包的全部文件”（目录当入口）还没做。
 
     var p = Program.init(a);
     defer p.deinit();
@@ -21,6 +20,7 @@ import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
 import std.core.json;
+import .packages;
 import std.core.collections.{List, HashMap};
 import .syntax.lexer.{Diags};
 import .syntax.ast;
@@ -300,7 +300,7 @@ fn good_package_name(s: []const u8) bool {
 }
 
 // 依赖的 "dir"：压缩包里的相对路径，不许往外走
-fn good_subdir(s: []const u8) bool {
+pub fn good_subdir(s: []const u8) bool {
     if (s.len == 0 or is_absolute(s) or is_sep(s[0])) return false;
     var start: usize = 0;
     for (0 .. s.len + 1) |i| {
@@ -338,19 +338,6 @@ fn less_str(x: *const []const u8, y: *const []const u8) bool {
     return mem.less(x.*, y.*);
 }
 
-// 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
-pub fn package_store(a: mem.Allocator) []const u8 {
-    if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
-        if (v.len > 0) return v;
-    }
-    if (windows) {
-        if (process.env_var(a, "LOCALAPPDATA") catch null) |v| return path_join(a, path_join(a, v, "basalt"), "pkgs");
-    } else {
-        if (process.env_var(a, "HOME") catch null) |v| return path_join(a, path_join(a, v, ".local/share/basalt"), "pkgs");
-    }
-    return "basalt-pkgs";
-}
-
 // 标准库（std.core）的文件夹：BASALT_STD；不然从可执行文件往上找有 std/core/index.bsl 的那层；都没有是空
 pub fn std_dir(a: mem.Allocator) []const u8 {
     if (process.env_var(a, "BASALT_STD") catch null) |v| {
@@ -368,7 +355,7 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
 }
 
 // 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
-fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
+pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
     var dir = file_key(a, start);
     if (!is_dir(dir)) dir = parent(dir);
     while (true) {
@@ -377,16 +364,6 @@ fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
         if (up.len == 0 or up == dir) return "";
         dir = up;
     }
-}
-
-// 哈希 → 仓库里的目录；哈希的样子不对是空串
-fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
-    const prefix = "sha256-";
-    if (!hash.starts_with(prefix) or hash.len != prefix.len + 64) return "";
-    for (hash[prefix.len..]) |c| {
-        if (!(is_digit(c) or (c >= 'a' and c <= 'f'))) return "";
-    }
-    return path_join(a, store, hash[prefix.len..]);
 }
 
 // ---------------------------------------------------------------- 程序（同 C++ 的 Frontend 里装模块的那部分）
@@ -475,7 +452,7 @@ pub const Program = struct {
 
     fn load_packages(self: *Program, entry: []const u8) void {
         const a = self.al();
-        self.store = package_store(a);
+        self.store = packages.store_dir(a);
         const dir = package_dir_of(a, entry);
         if (dir.len > 0) {
             _ = self.load_package(dir, true, .{});
@@ -724,10 +701,16 @@ pub const Program = struct {
             }
         }
         if (url) |u| {
-            ddir = hash_dir(a, self.store, hash.?.string);
-            if (ddir.len == 0 or !is_dir(ddir)) {
-                self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': not in the package store yet ({u.string}); build once with the toolchain's basalt to fetch it").!);
-                return no_unit;
+            ddir = packages.hash_dir(a, self.store, hash.?.string);
+            if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（packages.bsl）
+                io.eprintln($"basalt: fetching '{dname}' from {u.string}");
+                io.blocking().make_path(self.store) catch {};
+                var why: []const u8 = "";
+                const got = packages.fetch(a, self.store, u.string, hash.?.string, &why) orelse {
+                    self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': {why}").!);
+                    return no_unit;
+                };
+                ddir = packages.hash_dir(a, self.store, got);
             }
             if (sub) |s| ddir = path_join(a, ddir, s.string);
         }

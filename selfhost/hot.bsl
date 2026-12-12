@@ -71,8 +71,8 @@ const Session = struct {
         var files = stamps(self.al, self.watched);
         // 绝对路径（程序可能改了当前目录）；不叫 hot/：Linux 上程序可能就叫 hot
         self.dir = toolchain.normalize(self.al, absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!));
-        toolchain.remove_tree(self.al, self.dir);
-        toolchain.make_dirs(self.dir);
+        io.blocking().delete_tree(self.al, self.dir) catch {};
+        io.blocking().make_path(self.dir) catch {};
         process.set_env("BASALT_HOT", self.dir) catch {
             io.eprintln("error: can't set BASALT_HOT");
             return 1;
