@@ -9,6 +9,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
+import std.core.collections.{List};
 import ..load;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain.ps1
@@ -20,7 +21,8 @@ pub const Toolchain = struct {
 };
 
 // dir：编译器（或者它的库）所在的目录。都从 a 分配（用 arena）
-pub fn find(a: mem.Allocator, dir: []const u8) ?Toolchain {
+pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
+    const dir = normalize(a, dir0);
     const runtime = runtime_dir(a, dir) orelse return null;
     const name = if (builtin.os == .windows) llvm_mingw else llvm_linux;
     const exe = if (builtin.os == .windows) "clang.exe" else "clang";
@@ -55,9 +57,36 @@ fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {
     while (hops < 16) : (hops += 1) {
         const d = fmt.alloc_print(a, $"{dir}/runtime").!;
         if (exists(fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
-        dir = fmt.alloc_print(a, $"{dir}/..").!;
+        dir = normalize(a, fmt.alloc_print(a, $"{dir}/..").!);
     }
     return null;
+}
+
+// 路径里的 . 和 .. 去掉、分隔符换成 /、去掉重复的 /（拼出来的路径打进 panic 的位置、调试信息，要和照它写的期望对得上）
+pub fn normalize(a: mem.Allocator, path: []const u8) []const u8 {
+    var parts: List([]const u8) = .{};
+    defer parts.deinit(a);
+    var start: usize = 0;
+    const abs = path.len > 0 and (path[0] == '/' or path[0] == '\\');
+    for (0 .. path.len + 1) |i| {
+        if (i < path.len and path[i] != '/' and path[i] != '\\') continue;
+        const seg = path[start..i];
+        start = i + 1;
+        if (seg.len == 0 or seg == ".") continue;
+        if (seg == ".." and parts.items.len != 0 and parts.items[parts.items.len - 1] != ".." and !(parts.items.len == 1 and parts.items[0].ends_with(":"))) {
+            _ = parts.pop();
+            continue;
+        }
+        parts.push(a, seg).!;
+    }
+    var out: List(u8) = .{};
+    if (abs) out.push(a, '/').!;
+    for (parts.items, 0..) |seg, i| {
+        if (i != 0) out.push(a, '/').!;
+        out.append_slice(a, seg).!;
+    }
+    if (out.items.len == 0) out.push(a, '.').!;
+    return out.to_owned_slice(a).!;
 }
 
 pub fn exists(path: []const u8) bool {

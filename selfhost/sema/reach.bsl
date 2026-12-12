@@ -15,7 +15,15 @@ const Walk = struct {
     w: *World,
     visit: Fn(*hir.Function) void,
     globals: bool = false,
+    from: ?u32 = null, // 正在走的代码在哪个模块：用到别的模块的函数、全局变量时记 used_outside（生成时外部链接）
 };
+
+fn use_fn(k: *const Walk, f: *hir.Function) void {
+    if (k.from) |u| {
+        if (f.unit != u) f.used_outside = true;
+    }
+    k.visit(f);
+}
 
 // 依赖包里的函数要用到了：体还没查的排进它模块的队列（查完以后 check_bodies 会走它）
 pub fn want(w: *World, g: *hir.Function) void {
@@ -28,7 +36,7 @@ pub fn want(w: *World, g: *hir.Function) void {
 pub fn reach(w: *World, f: *hir.Function) void {
     var work: List(*hir.Function) = .{};
     defer work.deinit(w.a);
-    const walk = Walk{ .w, .visit = |g| {
+    var walk = Walk{ .w, .visit = |g| {
         if (g.body_pending) {
             want(w, g);
         } else if (g.body != null and !w.reached.contains(g)) {
@@ -39,7 +47,10 @@ pub fn reach(w: *World, f: *hir.Function) void {
     if (f.body == null or w.reached.contains(f)) return;
     _ = w.reached.put(w.a, f).!;
     work.push(w.a, f).!;
-    while (work.pop()) |g| walk_block(&walk, g.body.?);
+    while (work.pop()) |g| {
+        walk.from = g.unit;
+        walk_block(&walk, g.body.?);
+    }
 }
 
 // 所有全局变量的初值（生成时都写出来，初值里可能放着函数的地址）
@@ -50,7 +61,7 @@ pub fn reach_globals(w: *World) void {
         if (w.reached_globals.contains(g)) continue;
         _ = w.reached_globals.put(w.a, g).!;
         if (g.init) |e| {
-            const walk = Walk{ .w, .visit = |f| reach(w, f), .globals = true };
+            const walk = Walk{ .w, .visit = |f| reach(w, f), .globals = true, .from = g.unit };
             walk_expr(&walk, e);
         }
     }
@@ -109,21 +120,28 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
 
 fn walk_expr(k: *const Walk, e: *hir.Expr) void {
     switch (e.data) {
-        .call => |c| k.visit(c.callee),
-        .make_closure => |m| k.visit(m.func),
-        .fn_ref => |f| k.visit(f),
+        .call => |c| use_fn(k, c.callee),
+        .make_closure => |m| use_fn(k, m.func),
+        .fn_ref => |f| use_fn(k, f),
         .make_iface => |m| {
             for (m.slots) |f| {
-                if (f) |x| k.visit(x);
+                if (f) |x| use_fn(k, x);
             }
         },
         .await_ => |a| {
-            if (a.suspend) |f| k.visit(f);
+            if (a.suspend) |f| use_fn(k, f);
         },
         .global => |g| {
+            if (k.from) |u| {
+                if (g.unit != u) g.used_outside = true;
+            }
             if (k.globals and !k.w.reached_globals.contains(g)) { // 常量里可能放着函数的地址
                 _ = k.w.reached_globals.put(k.w.a, g).!;
-                if (g.init) |x| walk_expr(k, x);
+                if (g.init) |x| {
+                    var own = k.*; // 初值是那个全局变量所在的模块的代码
+                    own.from = g.unit;
+                    walk_expr(&own, x);
+                }
             }
         },
         .stmt_expr => |x| walk_block(k, x.body),

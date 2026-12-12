@@ -226,6 +226,10 @@ pub const Emitter = struct {
                 continue;
             }
             if (f.body == null or f.comptime_only or f.body_pending) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
+            if (f.todo or f.has_errors) { // 检查器碰到还没移植的写法（或者报过错）：HIR 不完整，生成不了
+                self.todo(fmt.alloc_print(self.names.allocator(), $"'{f.display}' has code the self-hosted checker can't check yet").!);
+                continue;
+            }
             self.define(f);
             if (f.is_export) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl
                 if (cabi.lower(self, f.ty.?, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
@@ -769,7 +773,7 @@ pub const Emitter = struct {
             if (self.api.type_of(init) != self.api.global_get_value_type(gv)) gv = self.retype_global(g, gv, self.api.type_of(init));
             self.api.set_initializer(gv, init);
         }
-        if (!g.is_export and !self.opts.all_external) self.api.set_linkage(gv, .internal);
+        if (!g.is_export and !g.used_outside and !self.opts.all_external) self.api.set_linkage(gv, .internal);
         if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
         debug.global(self, g, gv);
     }
@@ -1225,7 +1229,7 @@ pub const Emitter = struct {
 
     // 外部链接：C 的（extern / export）、别的模块的（这里只声明）；其余是 internal（优化器能内联、删掉）
     fn external(self: *Emitter, f: *hir.Function) bool {
-        return f.is_extern or f.is_export or f.unit != self.unit or self.opts.all_external;
+        return f.is_extern or f.is_export or f.unit != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
     }
 
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {

@@ -65,6 +65,7 @@ pub const Function = struct {
     todo: bool = false, // 函数体里碰到了还没移植的写法（自举的对照跳过它里面的诊断）
     checking: bool = false, // 正在查函数体（编译期调到自己时不再查一遍）
     body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
+    used_outside: bool = false, // 别的模块用到了（调、取地址、函数表）：生成时外部链接（reach.bsl 走 HIR 时记）
     ct_called: bool = false, // 编译期求值时调过（S031 只在编译期跑、运行时走不到的不报）
     test_decl: ?*ast.TestDecl = null, // test / bench / fuzz 块
     test_cases: u32 = 0, // 表测试的组数（测试表里给运行器）
@@ -89,6 +90,7 @@ pub const Global = struct {
     is_threadlocal: bool = false,
     is_extern: bool = false,
     is_export: bool = false, // @export("名字")：给 C 用
+    used_outside: bool = false, // 别的模块读写、取地址：生成时外部链接
     align: u32 = 0, // @align(n)
     section: []const u8 = "", // @section("…")
 };

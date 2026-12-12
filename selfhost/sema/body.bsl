@@ -2181,6 +2181,8 @@ pub fn need_frames(b: *Body, at: ast.Span) void {
     w.frames_ok = true;
     w.frame_alloc = a.?.func;
     w.frame_free = f.?.func;
+    a.?.func.?.used_outside = true; // 有协程的模块都调它们
+    f.?.func.?.used_outside = true;
     want(w, a.?.func.?); // 生成时协程调它们（HIR 里没有这两个调用）：体要查
     want(w, f.?.func.?);
 }

@@ -283,6 +283,8 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
     }
     run_defers(e, 0, r.path, code);
     if (e.terminated()) return;
+    // 返回的表达式走不到后面（noreturn 的调用、break）：生成在没有前驱的块里，值用 poison 占位
+    if (v.a == null and (e.cat(rt) == .scalar or e.cat(rt) == .pair)) v = exprs.poison(e, rt);
     if (e.coro != null) { // 协程的 return：最后一次挂起（任务转去跑等它的）
         debug.at(e, s.span);
         coro.final(e);

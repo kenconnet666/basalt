@@ -1,6 +1,7 @@
 // basalt 自己的外壳的入口：`lsp`（不写时是它）或 `mcp`，都在标准输入输出上。编译器的 C 接口按 BASALT_LIB 或者系统的规矩找。
 // `tokens <file.bsl>` / `ast <file.bsl>`：用 basalt 写的词法 / 语法分析一遍，写法同 `basalt dump tokens` / `dump ast`（不要编译器的库）；
-// `check <file.bsl>`：用 basalt 写的检查器查一遍，打出诊断、还没移植完的函数（查自举的对照用）
+// `check <file.bsl>`：用 basalt 写的检查器查一遍，打出诊断、还没移植完的函数（查自举的对照用）；
+// `build <file.bsl> [--release] [--test]` / `run <file.bsl> [--release]`：用 basalt 写的整条流水线（检查、生成、链接，build.bsl）编出来 / 再跑
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
@@ -15,6 +16,7 @@ import .syntax.lexer;
 import .syntax.ast;
 import .syntax.parser;
 import .sema.cases;
+import .build;
 
 pub fn main() void {
     const code = serve();
@@ -33,8 +35,9 @@ fn serve() u8 {
         cases.dump_check(a, args.list[2]) catch return 1;
         return 0;
     }
+    if ((what == "build" or what == "run") and args.list.len >= 3) return build_cmd(a, what == "run", args.list[2..]);
     if (what != "lsp" and what != "mcp") {
-        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl>]");
+        log.err($"usage: {args.list[0]} [lsp | mcp | tokens <file.bsl> | ast <file.bsl> | check <file.bsl> | build <file.bsl> [--release] [--test] | run <file.bsl> [--release]]");
         return 2;
     }
     var cc = capi.Compiler.load(a) catch |e| {
@@ -132,3 +135,26 @@ const Cursor = struct {
         }
     }
 };
+
+// build / run：编出来打出产物的路径；run 接着跑它、退出码照它的
+fn build_cmd(a: mem.Allocator, run: bool, rest: []const []const u8) u8 {
+    var opts = build.Options{};
+    for (rest[1..]) |x| {
+        if (x == "--release") opts.release = true else if (x == "--test") opts.tests = true else {
+            log.err($"unknown option {x}");
+            return 2;
+        }
+    }
+    const r = build.build(a, rest[0], opts);
+    if (!r.ok) return 1;
+    defer mem.free(a, r.exe);
+    if (!run) {
+        io.println(r.exe);
+        return 0;
+    }
+    var child = process.spawn(io.blocking(), .{ .argv = &.{r.exe} }) catch {
+        log.err($"can't run {r.exe}");
+        return 1;
+    };
+    return #trunc(u8, child.wait(io.blocking()));
+}
