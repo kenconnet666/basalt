@@ -4,8 +4,9 @@
 #   .\tools\toolchain.ps1 -Sdk     再补上编 basalt 编译器要的 LLVM / clang 开发文件，打出它的目录（build.ps1、spikes 用）：
 #     llvm-mingw 不带开发用的头文件和导入库，缓存在 %LOCALAPPDATA%\basalt\toolchain\llvm-sdk-<版本>：
 #     头文件：同版本官方包里的 include\llvm、llvm-c、clang、clang-c，llvm-config.h 改成 mingw 的三元组；
-#     导入库：gendef + llvm-dlltool 从 libLLVM-23.dll、libclang-cpp.dll 的导出表生成。
-# 换版本：改下面的版本、文件名、SHA-256（SHA-256 照 GitHub 发布页上资产的 digest）。
+#     导入库：gendef + llvm-dlltool 从 libLLVM-23.dll、libclang-cpp.dll 的导出表生成；
+#     lld 的静态库和头文件（进程内链接）：.github/workflows/lld-libs.yml 编的 release 资产。
+# 换版本：改下面的版本、文件名、SHA-256（SHA-256 照 GitHub 发布页上资产的 digest）；LLVM 的版本变了先跑一遍 lld-libs 工作流。
 param([switch]$Print, [switch]$Sdk)
 $ErrorActionPreference = 'Stop'
 
@@ -15,6 +16,9 @@ $Sha256 = '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
 $LlvmVersion = '23.1.7'                   # 和 llvm-mingw 里的 LLVM 一样
 $LlvmName = "clang+llvm-$LlvmVersion-x86_64-pc-windows-msvc"
 $LlvmSha256 = '525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322'
+# 进程内的 lld（native/lld.cpp）要的静态库和头文件：llvm-mingw 不带，.github/workflows/lld-libs.yml 照它的选项编、发在本仓库的 release
+$LldName = "lld-$LlvmVersion-x86_64-w64-windows-gnu"
+$LldSha256 = 'd6afd4801a661e23559f3bcd0683ddcba655079ac1df2f4e7e2502b66d569b0f'
 
 $Root = Join-Path $env:LOCALAPPDATA 'basalt\toolchain'
 $Dir = Join-Path $Root $Name
@@ -88,5 +92,15 @@ if (-not (Test-Path "$Lib\libclang-cpp.dll.a")) {
             if ($LASTEXITCODE) { throw "llvm-dlltool 失败：$n" }
         }
     } finally { Pop-Location }
+}
+if (-not (Test-Path "$Lib\liblldCOFF.a") -or -not (Test-Path "$SdkDir\include\lld\Common\Driver.h")) {
+    $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/lld-libs-$LlvmVersion/$LldName.zip" "$LldName.zip" $LldSha256
+    Write-Host "解出 lld 的静态库到 $Lib"
+    $Tmp = Join-Path $Downloads $LldName
+    Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+    tar -xf $Zip -C $Downloads
+    Copy-Item "$Tmp\lib\*.a" $Lib
+    Copy-Item -Recurse -Force "$Tmp\include\lld" "$SdkDir\include\"
+    Remove-Item -Recurse -Force $Tmp
 }
 $SdkDir
