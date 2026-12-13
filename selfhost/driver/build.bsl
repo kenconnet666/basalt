@@ -571,7 +571,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
     work.tr.end();
-    if (e.unsupported.items.len != 0) {
+    if (e.off_target.items.len != 0 or e.unsupported.items.len != 0) {
+        for (e.off_target.items) |u| io.eprintln($"error[S033]: {path}: {u} (the target is {opts.target.name()})");
         for (e.unsupported.items) |u| io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}");
         return null;
     }

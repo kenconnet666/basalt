@@ -219,6 +219,7 @@ pub const Emitter = struct {
     lines: HashMap(u32, doc.Lines) = .{}, // 每个模块的行表（panic 的行号）
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
     unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
+    off_target: List([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
     c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
@@ -351,6 +352,10 @@ pub const Emitter = struct {
         if (!self.unsupported.items.contains(what)) self.unsupported.push(self.a, what).!;
     }
 
+    pub fn not_on_target(self: *Emitter, what: []const u8) void {
+        if (!self.off_target.items.contains(what)) self.off_target.push(self.a, what).!;
+    }
+
     // 以 0 结尾的一份（交给 LLVM 的名字）
     pub fn z(self: *Emitter, s: []const u8) [*:0]const u8 {
         return c.dupe_z(self.names.allocator(), s).!.ptr;
@@ -422,7 +427,10 @@ pub const Emitter = struct {
                 .bf16 => self.api.b_float_type_in_context(self.ctx),
                 .f32 => self.api.float_type_in_context(self.ctx),
                 .f64 => self.api.double_type_in_context(self.ctx),
-                .f80 => self.api.x86_fp80_type_in_context(self.ctx),
+                .f80 => blk: { // x87 的 80 位：只有 x86 有（类型比较 T == f80 照常能写，碰到这个类型的值才报）
+                    if (self.opts.platform.arch != .x86_64) self.not_on_target("f80 (x87's 80-bit float) exists only on x86_64; use f64 or f128");
+                    break :blk self.api.x86_fp80_type_in_context(self.ctx);
+                },
                 .f128 => self.api.fp128_type_in_context(self.ctx),
             },
             .decimal => |k| self.int_t(k.bits()),

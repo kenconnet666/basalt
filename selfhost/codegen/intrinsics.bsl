@@ -138,8 +138,8 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
         .rotl, .rotr => return .{ .a = e.call_intrinsic(if (it.op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
-        .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 pclmulqdq，要 +pclmul
-            if (api.get_int_type_width(api.type_of(a0)) > 64) add_target_feature(e, "+pclmul");
+        .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 x86 的 pclmulqdq（+pclmul）、aarch64 的 pmull（+aes 里）
+            if (api.get_int_type_width(api.type_of(a0)) > 64) add_target_feature(e, if (e.opts.platform.arch == .aarch64) "+aes" else "+pclmul");
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
         .aes_round, .aes_last_round, .aes_inv_round, .aes_inv_last_round, .aes_inv_mix, .aes_keygen_assist => {
