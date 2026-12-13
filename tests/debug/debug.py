@@ -37,9 +37,12 @@ def lldb(tool, exe, name, commands, crash=()):
         try:
             r = subprocess.run(args + [exe], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             break
-        except subprocess.TimeoutExpired:
-            if attempt:
-                raise
+        except subprocess.TimeoutExpired as e:
+            if attempt:  # 两次都卡住：把 lldb 已经打出来的印出来（看卡在哪个命令上），算失败
+                partial = (e.stdout or b'') + (e.stderr or b'')
+                if isinstance(partial, bytes):
+                    partial = partial.decode('utf-8', 'replace')
+                sys.exit(f'lldb timed out twice on {name}; what it printed:\n{partial}')
             print(f'note: lldb timed out on {name}, retrying')
     text = r.stdout + r.stderr
     with open(os.path.join(OUT, f'lldb_{name}.txt'), 'w', encoding='utf-8') as f:
