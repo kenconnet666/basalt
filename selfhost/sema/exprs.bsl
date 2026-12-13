@@ -2267,7 +2267,8 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
 fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const from = e.ty;
     const hint = if (from.is_int() and to.is_int()) " (narrowing or changing the sign needs 'as')" else if (from.is_numeric() and to.is_numeric()) " (convert with 'as')" else "";
-    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {tname(b, to)}, found {tname(b, from)}{hint}").!);
+    const ns = tname_pair(b, to, from);
+    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}").!);
     return mk_at(b, b.tt().error_t, e.span, .undef);
 }
 
@@ -2281,7 +2282,8 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
     if ((from.distinct_name != null or to.distinct_name != null) and !from.is_untyped()) {
-        b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {tname(b, to)}, found {tname(b, from)}: a distinct type doesn't mix with others (convert with 'as')").!);
+        const ns = tname_pair(b, to, from);
+        b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}: a distinct type doesn't mix with others (convert with 'as')").!);
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     if (to.is_decimal()) { // 十进制：字面量精确落地、窄的十进制、装得下的整数（sema/decimals.bsl）

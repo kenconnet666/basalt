@@ -127,6 +127,14 @@ pub fn tname(b: *Body, t: *const Type) []u8 {
     return types.type_name(b.al(), t);
 }
 
+// “要 A、给的是 B”的两个名字：写出来一样时（两个模块里同名的类型）换成带模块的全名，不然报错看不出差在哪
+pub fn tname_pair(b: *Body, want: *const Type, got: *const Type) [2][]u8 {
+    const p = tname(b, want);
+    const q = tname(b, got);
+    if (p != q) return .{ p, q };
+    return .{ types.type_key(b.al(), want), types.type_key(b.al(), got) };
+}
+
 pub fn mk(b: *Body, ty: *Type, span: ast.Span, data: hir.ExprData) *hir.Expr {
     const e = mem.create(b.al(), hir.Expr).!;
     e.* = .{ .ty, .span = b.at(span), .data };
