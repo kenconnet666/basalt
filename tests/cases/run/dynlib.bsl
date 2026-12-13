@@ -36,9 +36,10 @@ pub fn main() !void {
             if (ch.* == '\\') ch.* = '/';
         }
         break :w try fmt.alloc_print(a, $"{root}/System32/kernel32.dll");
-    } else try mem.dupe(a, u8, "/lib/x86_64-linux-gnu/libc.so.6");
+    } else try fmt.alloc_print(a, $"/lib/{builtin.arch}-linux-gnu/libc.so.6"); // Debian 的多架构布局
     defer mem.free(a, full);
-    var whole = try c.Library.open(full);
+    // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下
+    var whole = c.Library.open(full) catch if (builtin.os == .linux) try c.Library.open("/lib/libc.so.6") else return error.not_found;
     whole.deinit();
     io.println("full path ok");
 }

@@ -968,6 +968,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
         }
     }
     const call = api.build_call2(e.b, impl.ty, impl.func, args.items.ptr, args.items.len as u32, "");
+    if (impl.sret) e.mark_sret(call, rt);
     if (rt.data == .noreturn) {
         _ = api.build_unreachable(e.b);
     } else if (e.cat(rt) == .none or l.ret.kind == .ignore) {

@@ -1059,6 +1059,7 @@ pub const Emitter = struct {
         defer args.deinit(self.a);
         for (0..api.count_params(info.func)) |k| args.push(self.a, api.get_param(info.func, k as u32)).!;
         const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
+        if (info.sret) self.mark_sret(call, f.ty.?.data.function.ret); // must_tail：sret 两边要一样
         api.set_tail_call_kind(call, .must_tail);
         if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b) else _ = api.build_ret(self.b, call);
         self.func = null;
@@ -1306,6 +1307,12 @@ pub const Emitter = struct {
             self.fn_attr(f, "cold");
         }
         return .{ .func = f, .ty = fty };
+    }
+
+    // 调 basalt 的函数、结果走 sret 时：调用上也标 sret（被调的定义上标着）。AArch64 上 sret 的地址走 x8、不占参数寄存器，
+    // 只有一边标着参数就全错位了；x86-64 上它走第一个参数寄存器，碰巧对得上（2026-12-13 aarch64 上经接口调用崩溃查出来的）
+    pub fn mark_sret(self: *Emitter, call: *llvm.Value, ret: *Type) void {
+        self.api.add_call_site_attribute(call, 1, self.type_attr("sret", self.mem_type(ret)));
     }
 
     // basalt 之间的调用约定给优化器的保证（同 C++ 版）：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；

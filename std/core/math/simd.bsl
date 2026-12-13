@@ -65,8 +65,11 @@ pub fn set_flush_denormals(on: bool) void {
 }
 
 pub fn flush_denormals() bool {
-    if (builtin.arch == "aarch64") return #read_fpcr() & fpcr_fz != 0;
-    return #read_mxcsr() & ftz_daz == ftz_daz;
+    if (builtin.arch == "aarch64") {
+        return #read_fpcr() & fpcr_fz != 0;
+    } else {
+        return #read_mxcsr() & ftz_daz == ftz_daz;
+    }
 }
 
 // 目标的默认向量宽度（x86-64-v3 的 AVX2 是 256 位、aarch64 的 NEON 是 128 位）上一个向量放几个 T

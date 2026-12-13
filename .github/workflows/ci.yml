@@ -54,7 +54,7 @@ jobs:
         continue-on-error: true
         shell: bash # 明写 bash 时 GitHub 加 pipefail：管道里 test-cases 没过时整条失败
         run: |
-          sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
           export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
           ./build/linux-debug/basalt test-cases --target=aarch64-linux | grep -v '^ok '
 

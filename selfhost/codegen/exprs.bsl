@@ -628,11 +628,7 @@ fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
     }
     var sret = false;
     const fty = e.lower_fn(c.lowered.data.function, &sret, null);
-    const r = call_with(e, fty, v.a.?, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
-    if (sret) { // 同 C++ 版：经值调时调用上只标 sret
-        if (e.last_call) |ci| e.api.add_call_site_attribute(ci, 1, e.type_attr("sret", e.mem_type(c.lowered.data.function.ret)));
-    }
-    return r;
+    return call_with(e, fty, v.a.?, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
 }
 
 // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
@@ -662,6 +658,7 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
         }
     }
     const ci = e.api.build_call2(e.b, fty, callee, args.items.ptr, args.items.len as u32, "");
+    if (has_sret) e.mark_sret(ci, ret_type); // 直接调、经接口、经值调都在这里标（直接调的再由 param_attrs 补上别的属性）
     e.last_call = ci;
     if (ret_type.data == .noreturn) {
         _ = e.api.build_unreachable(e.b);
