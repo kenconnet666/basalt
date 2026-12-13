@@ -367,6 +367,15 @@ pub const Evented = struct {
             }
         } else if (self.ring.fd >= 0) {
             self.ring.wait(self, timeout);
+        } else if (self.wake_fd >= 0) {
+            // 没有 io_uring（老内核、容器里禁了、qemu-user）：在 eventfd 上 poll——常驻线程做完的、别的线程请叫的都经它叫醒，等到计时器到点为止
+            var p = PollFd{ .fd = self.wake_fd, .events = 1, .revents = 0 }; // POLLIN
+            const ms: i32 = if (timeout) |t| #min((t + 999999) / 1000000, 0x7FFFFFFF) as i32 else -1;
+            if (poll(&p, 1, ms) > 0 and p.revents & 1 != 0) {
+                var count: u64 = 0;
+                _ = read(self.wake_fd, &count, 8); // 清掉计数
+                self.drain_remote();
+            }
         } else if (timeout) |t| {
             sleep_thread(.{ .ns = t });
         }
@@ -1174,13 +1183,14 @@ pub const Evented = struct {
         }
     }
 
-    // Linux：建 eventfd、在环里挂上对它的 READ（user_data 是 1，完成时 wait 认得）；在 run 以后第一次用时做（要地址不再变的 wake_buf）
+    // Linux：建 eventfd、在环里挂上对它的 READ（user_data 是 1，完成时 wait 认得）；在 run 以后第一次用时做（要地址不再变的 wake_buf）。
+    // 没有 io_uring 时只建 eventfd，wait_os 在它上面 poll
     fn arm_wake(self: *Evented) bool {
-        if (self.ring.fd < 0) return false;
         if (self.wake_fd < 0) {
             self.wake_fd = eventfd(0, 0x80000); // EFD_CLOEXEC
             if (self.wake_fd < 0) return false;
         }
+        if (self.ring.fd < 0) return true;
         if (!self.wake_armed) {
             self.ring.submit(wake_mark, 22, self.wake_fd, #int_from_ptr(&self.wake_buf), 8, 0, 0); // IORING_OP_READ
             self.wake_armed = true;
@@ -1501,3 +1511,6 @@ extern fn munmap(addr: usize, len: usize) i32;
 extern fn close(fd: i32) i32;
 extern fn eventfd(initval: u32, flags: i32) i32;
 extern fn write(fd: i32, data: *const u64, n: usize) isize;
+extern fn read(fd: i32, data: *u64, n: usize) isize;
+const PollFd = struct { fd: i32, events: i16, revents: i16 };
+extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;

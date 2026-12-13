@@ -1153,9 +1153,32 @@ extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, ds
 extern fn Sleep(ms: u32) void;
 extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: *u32, ov: ?*Overlapped, routine: ?*anyopaque) i32;
 
-// Linux（glibc，x86_64）
+// Linux（glibc）
 const Timespec = struct { sec: i64, nsec: i64 };
-const StatBuf = struct { // struct stat
+// struct stat：x86_64 有自己的布局（nlink 在 mode 前面、144 字节）；aarch64 这些新架构用内核通用的（asm-generic/stat.h，128 字节）
+const StatBuf = if (builtin.arch == "x86_64") StatX86 else StatGeneric;
+const StatGeneric = struct {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+    rdev: u64,
+    pad1: u64,
+    size: i64,
+    blksize: i32,
+    pad2: i32,
+    blocks: i64,
+    atime_sec: i64,
+    atime_nsec: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+    reserved: [2]u32,
+};
+const StatX86 = struct {
     dev: u64,
     ino: u64,
     nlink: u64,
