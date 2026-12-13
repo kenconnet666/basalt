@@ -312,7 +312,8 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             link_args.push(al, "-rdynamic").!;
         }
     }
-    if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
+    // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理（Mach-O 的 ld64.lld 照 ld64 的写法）
+    if (thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{cache_root}/lto").! else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!;
     const exe = mem.dupe(a, u8, exe_path).!;
     io.blocking().make_path(load.dir_of(exe)) catch {};
     tr.begin(al, "link", "");
@@ -957,7 +958,8 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", exe }).!;
     argv.append_slice(al, objs).!;
     argv.append_slice(al, extra).!;
-    if (t.os == .macos) { // 系统的链接器（Xcode 命令行工具的 ld）、SDK 里的 libSystem
+    if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
+        argv.push(al, "-fuse-ld=lld").!;
         if (darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
     } else if (t.is_windows()) {
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. exe.len - 4]}.pdb").!).!;
