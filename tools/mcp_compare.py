@@ -1,7 +1,8 @@
 """同样的 MCP 调用发给 C++ 版（basalt mcp）和 basalt 写的（selfhost/），逐个比回的文字：两边要一样（第十三批“自举”的 ②）。
 
-    python tools/mcp_compare.py                 # 先构建两边：build/<预设>/basalt、selfhost 里 basalt build main.bsl
+    python tools/mcp_compare.py                 # 先构建两边（build.ps1 / build.sh：build/<预设>/basalt 和旁边的 basalt-selfhost）
     python tools/mcp_compare.py --show 40       # 不一样的每个多列几行 diff
+    python tools/mcp_compare.py --self build/win-debug/bs-new.exe   # 换一个 selfhost 的可执行文件
 
 工具列表比名字、描述、参数的 JSON Schema（run 的描述两边本来就不一样：selfhost 起 basalt 跑，编译加运行一起限时）；
 调用覆盖查询（check / definition / references / symbols / types / rename 的 dry_run）、参数不对、文件没有、起 basalt 的那几个。
@@ -53,12 +54,13 @@ def text(m):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--show', type=int, default=30, help='每个不一样的列出 diff 的前 N 行')
+    ap.add_argument('--self', help='selfhost 的可执行文件（默认 basalt 旁边的 basalt-selfhost）')
     a = ap.parse_args()
     exe = first_existing(ROOT / 'build/win-debug/basalt.exe', ROOT / 'build/linux-debug/basalt')
     lib = first_existing(ROOT / 'build/win-debug/basalt.dll', ROOT / 'build/linux-debug/libbasalt.so')
-    own = first_existing(ROOT / 'selfhost/basalt-out/bin/debug/basalt_selfhost.main.exe', ROOT / 'selfhost/basalt-out/bin/debug/basalt_selfhost.main')
-    if not (exe and lib and own):
-        sys.exit('build basalt (build.ps1 / build.sh) and the selfhost (cd selfhost; basalt build main.bsl) first')
+    own = pathlib.Path(a.self).resolve() if a.self else first_existing(ROOT / 'build/win-debug/basalt-selfhost.exe', ROOT / 'build/linux-debug/basalt-selfhost')
+    if not (exe and lib and own and own.exists()):
+        sys.exit('build basalt and basalt-selfhost first (build.ps1 / build.sh)')
     env = dict(os.environ, BASALT_LIB=str(lib))
 
     F = str(ROOT / 'std/lsp/server.bsl')

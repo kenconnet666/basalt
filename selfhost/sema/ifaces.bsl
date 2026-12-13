@@ -8,6 +8,7 @@ import std.core.collections.{List};
 import ..syntax.ast;
 import .hir;
 import .types;
+import .code_index;
 
 // ---------------------------------------------------------------- 接口（syntax.md 第 12.1 节）：编译期当约束，运行时当胖指针
 
@@ -156,6 +157,7 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
         return error_expr(b, n.span);
     };
     const m = it.methods.items[i];
+    code_index.index_iface_method(b.x.c, b.at(f.name_span), it, m);
     if (only_default and m.decl.body == null) {
         rep(b, "S012", f.name_span, $"'{it.display}.{m.name}' has no default implementation");
         return error_expr(b, n.span);
@@ -230,6 +232,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         return error_expr(b, n.span);
     };
     const m = it.methods.items[i];
+    code_index.index_iface_method(b.x.c, b.at(f.name_span), it, m);
     if (m.decl.is_inline and m.decl.body != null) { // inline 的默认实现（w.print($"…")）：不经函数表，按 Self = 接口本身展开、贴在这里（self 是这个接口值的地址）
         const inst = iface_default(b, it, i, it_t);
         const isig = inst.ty orelse return error_expr(b, n.span);

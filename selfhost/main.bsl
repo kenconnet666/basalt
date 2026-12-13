@@ -10,8 +10,8 @@ import std.core.log;
 import std.core.collections.{List};
 import std.lsp;
 import std.mcp;
-import .capi;
 import .ide.lsp as lsp_server;
+import .ide.analysis;
 import .ide.mcp as mcp_server;
 import .syntax.lexer;
 import .syntax.ast;
@@ -54,6 +54,7 @@ fn serve() u8 {
             return 0;
         }
         if (kind == "c-import") return build.dump_c_import(a, file);
+        if (kind == "index") return analysis.dump_index(a, file); // LSP 的索引
         return usage(args.list[0]);
     }
     if ((what == "build" or what == "run" or what == "bench" or what == "fuzz" or what == "debug") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
@@ -67,31 +68,20 @@ fn serve() u8 {
     if (what == "add") return packages.add_cmd(a, args.list[2..]);
     if (what == "test-cases") return test_cases.test_cases_cmd(a, args.list[2..]);
     if (what != "lsp" and what != "mcp") return usage(args.list[0]);
-    var cc = capi.Compiler.load(a) catch |e| {
-        log.err($"can't load the basalt library (basalt.dll / libbasalt.so; set BASALT_LIB): {#error_name(e)}");
-        return 1;
-    };
-    defer cc.deinit();
-    if (what == "mcp") {
-        var tools = mcp_server.Tools.init(io.blocking(), a, &cc) catch |e| {
-            log.err($"can't open a session: {#error_name(e)}");
-            return 1;
-        };
-        defer tools.deinit();
-        var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = cc.version() });
+    if (what == "lsp") {
+        var server = lsp_server.Server.init(io.blocking(), a);
+        defer server.deinit();
+        var srv = lsp.Server.init(io.blocking(), a, io.stdin(), io.stdout());
         defer srv.deinit();
-        srv.run(&tools as mcp.Handler) catch return 1;
-        return 0;
+        srv.info = .{ .name = "basalt (selfhost)", .version = build.version };
+        return server.serve(&srv) catch 1;
     }
-    var server = lsp_server.Server.init(io.blocking(), a, &cc) catch |e| {
-        log.err($"can't open a session: {#error_name(e)}");
-        return 1;
-    };
-    defer server.deinit();
-    var srv = lsp.Server.init(io.blocking(), a, io.stdin(), io.stdout());
+    var tools = mcp_server.Tools.init(io.blocking(), a) catch return 1;
+    defer tools.deinit();
+    var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = build.version });
     defer srv.deinit();
-    srv.info = .{ .name = "basalt (selfhost)", .version = cc.version() };
-    return server.serve(&srv) catch 1;
+    srv.run(&tools as mcp.Handler) catch return 1;
+    return 0;
 }
 
 fn usage(self_name: []const u8) u8 {
@@ -115,7 +105,7 @@ fn usage(self_name: []const u8) u8 {
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
-        \\         --deny-warnings -o output (build)
+        \\         --deny-warnings -o output --remarks (build; with --release: what the optimizer did and didn't do)
         \\
     );
     return 2;
@@ -310,6 +300,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.release = true;
         } else if (x == "--test" and what == "build") {
             opts.tests = true;
+        } else if (x == "--remarks" and what == "build") {
+            opts.remarks = true;
         } else if (x == "--slow" and what == "test") {
             pass.push(a, x).!;
         } else if (x == "--emit-llvm") {
@@ -355,11 +347,16 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
     }
     if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
+    if (opts.remarks and !opts.release) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
+        log.err("--remarks shows what the optimizer did and didn't do; it needs --release");
+        return 1;
+    }
     const r = build.build(a, file, opts);
     if (!r.ok) return 1;
     defer build.free_result(a, r);
     if (what == "check") return 0;
     if (what == "build") {
+        for (r.remarks) |x| io.eprintln($"{load.display_path(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}");
         io.println(r.exe);
         return 0;
     }

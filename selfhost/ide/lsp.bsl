@@ -1,14 +1,14 @@
 //*
-用 basalt 写的 basalt 语言服务器：std.lsp 管生命周期和文档表，编译器的 C 接口（capi.bsl）管分析和查询。
+用 basalt 写的 basalt 语言服务器：std.lsp 管生命周期和文档表，分析（analysis.bsl）、查询（queries.bsl）、补全（completion.bsl）
+都是 basalt 写的检查器做的（同 C++ 版 compiler/daemon 的 lsp.cpp / queries.cpp）。
 - 打开、改了文档：把文字交给会话（没存盘的那份），把它当入口重新查一遍，发诊断（有诊断的文件发；没有的只在以前发过时发一次空的清掉，
   分析里有整个 std，不能每个都发）；存盘、磁盘上的 .bsl / package.jsonc 变了（客户端支持就在 initialized 时注册监视）：
   开着的文档都重查（没开的文件、别的工具改的照磁盘上的）
-- 悬停、跳转、引用、大纲、语义着色、类型提示、代码动作、改名：查这个文档最近一次的分析（C 接口给的就是 LSP 的 JSON，原样回；
-  改不了名回 RequestFailed 带上为什么）；参数提示按文档现在的文字找调用、拿最近一次的分析找函数；补全当场再查；格式化整篇换
-  （用 basalt 写的格式化 format.bsl，不经 C 接口；和 C++ 版逐字节对照过）
+- 悬停、跳转、引用、大纲、语义着色、类型提示、代码动作、改名：查这个文档最近一次的分析（改不了名回 RequestFailed 带上为什么）；
+  参数提示按文档现在的文字找调用、拿最近一次的分析找函数；补全当场再查；格式化整篇换（format.bsl，和 C++ 版逐字节对照过）
 - 打开、存盘时在后台收优化备注（按 release 档编一遍，向量化了的、没做成的优化记成提示，和分析的诊断合起来发，同 C++ 版）
 - 打开文档时在读的循环里（通知按顺序处理）当场查；改动先记下，后台的一个线程等安静了 debounce_ms（默认 150 ms）再查最新的那份
-  （连着打字时不每个键都整个重查；debounce_ms 是 0 时都当场做）；备注排在查之后、一次一个；请求在别的任务里并发查：会话一把锁（分析、补全），分析表一把锁（只管换和拿），
+  （连着打字时不每个键都整个重查；debounce_ms 是 0 时都当场做）；备注排在查之后、一次一个；请求在别的任务里并发查：会话一把锁（没存盘的文件），分析表一把锁（只管换和拿），
   分析的时候请求照样查旧的那份；旧的按引用计数放（换下来时还有请求在查的，最后一个查完的放）
 *//
 
@@ -23,15 +23,16 @@ import std.core.collections.{HashMap, List};
 import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
-import ..capi;
 import ..syntax.format as formatter;
+import .analysis;
+import .queries;
+import .completion;
 
 pub const Server = struct {
     a: mem.Allocator,
     fs: io.Io,
-    cc: *capi.Compiler,
-    session: capi.Session,
-    session_lock: io.Mutex = .{}, // session（C 接口的会话不能几个线程同时用）
+    session: analysis.Session,
+    session_lock: io.Mutex = .{}, // session（没存盘的文件：分析、补全读它）
     table_lock: io.Mutex = .{}, // analyses
     analyses: HashMap([]const u8, *Entry) = .{}, // 文档的路径 → 最近一次分析（Entry 单独分配：表长了也不挪，查着的请求拿得住）
     diags: Diagnostics,
@@ -47,17 +48,16 @@ pub const Server = struct {
     busy: u32 = 0, // 后台的线程正在做（拿走队列里的时在同一把锁里设上）
     worker: ?thread.Thread(void) = null,
     srv: ?*lsp.Server = null,
-    legend_arena: mem.Arena, // 语义着色的图例（initialize 时从 C 接口读）
     watch: bool = false, // 客户端能动态注册 workspace/didChangeWatchedFiles
 
     const Entry = struct {
         path: []u8,
-        an: capi.Analysis,
+        an: *analysis.Analysis,
         refs: u32 = 1, // 表里算一个、正在查的请求各算一个：减到 0 才放
     };
 
-    pub fn init(fs: io.Io, a: mem.Allocator, cc: *capi.Compiler) capi.Error!Server {
-        return .{ .a, .fs, .cc, .session = try cc.session(), .diags = .{ .a, .fs }, .legend_arena = mem.Arena.init(a) };
+    pub fn init(fs: io.Io, a: mem.Allocator) Server {
+        return .{ .a, .fs, .session = analysis.Session.init(a), .diags = .{ .a, .fs } };
     }
 
     pub fn deinit(self: *Server) void {
@@ -71,7 +71,6 @@ pub const Server = struct {
         while (it.next()) |e| self.free_entry(e.value);
         self.analyses.deinit(self.a);
         self.session.deinit();
-        self.legend_arena.deinit();
     }
 
     // 跑到 exit；回来以前停掉后台的线程（它往 srv 里发诊断：srv 要比它活得长）。没做完的改动、备注不等
@@ -96,11 +95,7 @@ pub const Server = struct {
         if (p.capabilities.workspace) |w| {
             if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration orelse false;
         }
-        const la = self.legend_arena.allocator();
-        var legend = lsp.protocol.SemanticTokensLegend{ .token_types = &.{}, .token_modifiers = &.{} };
-        if (self.cc.semantic_legend(la)) |text| {
-            legend = json.parse(lsp.protocol.SemanticTokensLegend, la, text, lsp.json_options) catch legend;
-        } else |_| {}
+        const legend = queries.semantic_legend();
         return .{
             .semantic_tokens_provider = .{ .semantic_tokens_options = .{ .legend, .full = .{ .boolean = true } } },
             .signature_help_provider = .{ .trigger_characters = &.{ "(", "," }, .retrigger_characters = &.{","} },
@@ -140,7 +135,7 @@ pub const Server = struct {
             {
                 var g = self.session_lock.lock(self.fs);
                 defer g.deinit();
-                self.session.set_file(msg.a, path, null) catch {};
+                self.session.set_file(path, null) catch {};
             }
             self.replace(path, null) catch {}; // 拿掉不分配
             self.diags.closed(srv, msg.a, path);
@@ -150,13 +145,18 @@ pub const Server = struct {
     pub fn request(self: *Server, srv: *lsp.Server, req: *jsonrpc.Request) void {
         const m = req.method();
         const a = req.arena.allocator();
-        if (m == "textDocument/completion") {
+        const enc = srv.docs.encoding;
+        if (m == "textDocument/completion") { // 按文档现在的文字，当场再查
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
             const path = lsp.uri_to_path(a, p.text_document.uri) catch return;
+            const doc = (srv.docs.get(a, p.text_document.uri) catch null) orelse {
+                req.reply(json.Raw{ .text = "null" }) catch {};
+                return;
+            };
             var g = self.session_lock.lock(self.fs);
-            const out = self.session.completion(a, path, p.position.line as i32, p.position.character as i32);
+            const out = completion.completion(&self.session, a, path, doc.text.bytes, doc.text.offset_of(p.position, enc) as u32);
             g.deinit();
-            reply_raw(req, out);
+            if (out) |list| req.reply(list) catch {} else |e| req.fail(jsonrpc.internal_error, #error_name(e)) catch {};
             return;
         }
         if (m == "textDocument/formatting") {
@@ -171,36 +171,45 @@ pub const Server = struct {
             return;
         };
         defer self.release(e);
+        const an = e.an;
+        const unit = an.unit_of(a, path) orelse {
+            req.reply(json.Raw{ .text = "null" }) catch {};
+            return;
+        };
         if (m == "textDocument/hover" or m == "textDocument/definition") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
-            const line = p.position.line as i32;
-            const ch = p.position.character as i32;
-            reply_raw(req, if (m == "textDocument/hover") e.an.hover(a, path, line, ch) else e.an.definition(a, path, line, ch));
+            const at = an.offset(unit, p.position, enc);
+            if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {} else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
         } else if (m == "textDocument/references") {
             const p = req.params_or_fail(lsp.protocol.ReferenceParams) orelse return;
-            reply_raw(req, e.an.references(a, path, p.position.line as i32, p.position.character as i32, p.context.include_declaration));
+            req.reply(queries.references(an, a, unit, an.offset(unit, p.position, enc), p.context.include_declaration, enc)) catch {};
         } else if (m == "textDocument/documentSymbol") {
-            reply_raw(req, e.an.document_symbols(a, path));
+            req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/semanticTokens/full") {
-            reply_raw(req, e.an.semantic_tokens(a, path));
+            req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/inlayHint") {
             const p = req.params_or_fail(lsp.protocol.InlayHintParams) orelse return;
-            reply_raw(req, e.an.inlay_hints(a, path, p.range.start.line as i32, p.range.end.line as i32));
+            req.reply(queries.inlay_hints(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
         } else if (m == "textDocument/codeAction") {
             const p = req.params_or_fail(lsp.protocol.CodeActionParams) orelse return;
-            const r = p.range;
-            reply_raw(req, e.an.code_actions(a, path, r.start.line as i32, r.start.character as i32, r.end.line as i32, r.end.character as i32));
+            req.reply(queries.code_actions(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
         } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
             const doc = srv.docs.get(a, id.text_document.uri) catch null;
-            const text: ?[]const u8 = if (doc) |d| d.text.bytes else null;
-            reply_raw(req, e.an.signature_help(a, path, text, p.position.line as i32, p.position.character as i32));
+            const text = if (doc) |d| d.text else an.text_of(unit);
+            req.reply(queries.signature_help(an, a, unit, text.bytes, text.offset_of(p.position, enc) as u32, enc)) catch {};
         } else if (m == "textDocument/prepareRename") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
-            reply_or_why(req, e.an.prepare_rename(a, path, p.position.line as i32, p.position.character as i32));
+            switch (queries.prepare_rename(an, a, unit, an.offset(unit, p.position, enc), enc)) {
+                .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
+                .ok => |o| req.reply(o) catch {},
+            }
         } else if (m == "textDocument/rename") {
             const p = req.params_or_fail(lsp.protocol.RenameParams) orelse return;
-            reply_or_why(req, e.an.rename(a, path, p.position.line as i32, p.position.character as i32, p.new_name));
+            switch (queries.rename(an, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
+                .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
+                .edit => |x| req.reply(x) catch {},
+            }
         } else {
             req.fail(jsonrpc.method_not_found, "method not found") catch {};
         }
@@ -335,14 +344,14 @@ pub const Server = struct {
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
         const path = try lsp.uri_to_path(a, uri);
         const doc = (try srv.docs.get(a, uri)) orelse return;
-        var an = an: {
+        const an = an: {
             var g = self.session_lock.lock(self.fs);
             defer g.deinit();
-            try self.session.set_file(a, path, doc.text.bytes);
-            break :an try self.session.analyze(a, path);
+            try self.session.set_file(path, doc.text.bytes);
+            break :an try self.session.analyze(path);
         };
-        const diags = an.diagnostics(a) catch |err| {
-            an.deinit();
+        const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
+            an.destroy();
             return err;
         };
         try self.install(path, an);
@@ -352,21 +361,17 @@ pub const Server = struct {
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
     fn collect_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         const path = lsp.uri_to_path(a, uri) catch return;
-        const found = self.session.remarks(a, path) catch |e| {
-            log.warn($"collecting optimization remarks for {uri} failed: {#error_name(e)}");
-            return;
-        };
+        const found = analysis.remark_diagnostics(a, path, srv.docs.encoding);
         if (!srv.docs.contains(uri)) return; // 收的时候关掉了
         self.diags.remarked(srv, a, path, found) catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）
-    fn install(self: *Server, path: []const u8, an: capi.Analysis) mem.Error!void {
-        var owned = an;
-        errdefer owned.deinit();
+    fn install(self: *Server, path: []const u8, an: *analysis.Analysis) mem.Error!void {
+        errdefer an.destroy();
         const e = try mem.create(self.a, Entry);
         errdefer mem.destroy(self.a, e);
-        e.* = .{ .path = try mem.dupe(self.a, u8, path), .an = owned };
+        e.* = .{ .path = try mem.dupe(self.a, u8, path), .an };
         errdefer mem.free(self.a, e.path);
         try self.replace(path, e);
     }
@@ -396,7 +401,7 @@ pub const Server = struct {
     }
 
     fn free_entry(self: *Server, e: *Entry) void {
-        e.an.deinit();
+        e.an.destroy();
         mem.free(self.a, e.path);
         mem.destroy(self.a, e);
     }
@@ -426,34 +431,6 @@ fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) voi
 const UriOnly = struct {
     text_document: lsp.protocol.TextDocumentIdentifier,
 };
-
-// 改名这类：C 接口给 {"error": "为什么"} 时回 RequestFailed（编辑器把为什么显示给人看），不然原样回
-fn reply_or_why(req: *jsonrpc.Request, r: capi.Error![]u8) void {
-    const text = r catch {
-        reply_raw(req, r);
-        return;
-    };
-    if (json.parse(Why, req.arena.allocator(), text, .{ .ignore_unknown = true })) |w| {
-        if (w.error_) |why| {
-            req.fail(lsp.protocol.LspErrorCodes.request_failed, why) catch {};
-            return;
-        }
-    } else |_| {}
-    reply_raw(req, r);
-}
-
-const Why = struct {
-    error_: ?[]const u8 = null,
-};
-
-// C 接口给的 JSON 原样回（出错时回 internal_error）
-fn reply_raw(req: *jsonrpc.Request, r: capi.Error![]u8) void {
-    if (r) |text| {
-        req.reply(json.Raw{ .text }) catch {};
-    } else |e| {
-        req.fail(jsonrpc.internal_error, #error_name(e)) catch {};
-    }
-}
 
 // 注册监视磁盘上的 .bsl 和包的清单（client/registerCapability 的参数；JSON 的形状同 lsp.protocol.RegistrationParams）
 const watch_registration = Registrations{ .registrations = &.{.{ .id = "basalt-watch", .method = "workspace/didChangeWatchedFiles", .register_options = .{ .watchers = &.{ .{ .glob_pattern = "**/*.bsl" }, .{ .glob_pattern = "**/package.jsonc" } } } }} };
@@ -509,25 +486,27 @@ const Diagnostics = struct {
         self.remark_files.deinit(self.a);
     }
 
-    // 一次分析的结果（bs_diagnostics 给的 {路径: Diagnostic[]}，分析里的每个文件都有）；tmp 是临时的分配器
-    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, all: []const u8) !void {
-        const v = try json.parse(json.Value, tmp, all, .{});
-        if (v != .object) return;
+    // 一次分析的结果（分析里的每个文件都有）；tmp 是临时的分配器
+    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) !void {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
-        for (v.object) |m| try self.set(srv, tmp, m.key, .found, try json_text(tmp, m.value));
+        for (files) |f| {
+            if (f.path.len != 0) try self.set(srv, tmp, f.path, .found, try json_text(tmp, f.items.items));
+        }
     }
 
-    // 一个文档收到的优化备注（bs_remarks 给的，只有带备注的文件）：换掉它上次的
-    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, all: []const u8) !void {
-        const v = try json.parse(json.Value, tmp, all, .{});
-        if (v != .object) return;
+    // 一个文档收到的优化备注（只有带备注的文件）：换掉它上次的
+    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) !void {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
             defer self.free_touched(old.value);
             for (old.value.files.items) |f| {
-                if (v.get(f) == null) try self.set(srv, tmp, f, .remarks, "[]");
+                var still = false;
+                for (files) |x| {
+                    if (x.path == f) still = true;
+                }
+                if (!still) try self.set(srv, tmp, f, .remarks, "[]");
             }
         }
         const t = try mem.create(self.a, Touched);
@@ -536,9 +515,9 @@ const Diagnostics = struct {
             return e;
         } };
         errdefer self.free_touched(t);
-        for (v.object) |m| {
-            try self.set(srv, tmp, m.key, .remarks, try json_text(tmp, m.value));
-            const copy = try mem.dupe(self.a, u8, m.key);
+        for (files) |m| {
+            try self.set(srv, tmp, m.path, .remarks, try json_text(tmp, m.items.items));
+            const copy = try mem.dupe(self.a, u8, m.path);
             t.files.push(self.a, copy) catch |e| {
                 mem.free(self.a, copy);
                 return e;
@@ -615,11 +594,11 @@ fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) mem.Error![]const u8 
     return fmt.alloc_print(a, $"[{p[1 .. p.len - 1]},{q[1 .. q.len - 1]}]");
 }
 
-fn json_text(a: mem.Allocator, v: json.Value) mem.Error![]const u8 {
+fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) mem.Error![]const u8 {
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
-    json.write(w.writer(), v) catch return error.out_of_memory;
+    json.write_with(w.writer(), v, lsp.json_options) catch return error.out_of_memory;
     return out.to_owned_slice(a);
 }
 
@@ -644,14 +623,9 @@ const Seen = struct {
     error_: ?json.Raw = null,
 };
 
-test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、着色、参数提示、改名、代码动作经编译器的 C 接口，格式化用 basalt 写的" {
+test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、着色、参数提示、改名、代码动作、格式化" {
     const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return; // 不是 basalt test 起的（找不到编译器的库）：跳过
-    mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var server = try Server.init(io.blocking(), a, &cc);
+    var server = Server.init(io.blocking(), a);
     defer server.deinit();
     server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
 
@@ -731,12 +705,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
 
 test "selfhost 的语言服务器：改动记下、等安静了在后台查，查到改好的就发空的诊断" {
     const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var server = try Server.init(io.blocking(), a, &cc);
+    var server = Server.init(io.blocking(), a);
     defer server.deinit();
     server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
     server.debounce_ms = 20;
@@ -796,12 +765,7 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {
     const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var server = try Server.init(io.blocking(), a, &cc);
+    var server = Server.init(io.blocking(), a);
     defer server.deinit();
     server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
     server.debounce_ms = 0; // 在读的循环里当场查：读到第二段以前第一段的都查完了
@@ -870,11 +834,9 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
 test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {
     const a = testing.allocator();
     const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return;
+    if (lib == null) return; // 不是 basalt test 起的（找不到 LLVM 的库）：跳过
     mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var server = try Server.init(io.blocking(), a, &cc);
+    var server = Server.init(io.blocking(), a);
     defer server.deinit();
     server.debounce_ms = 0; // 备注当场收：确定先后
 

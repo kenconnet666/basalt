@@ -87,9 +87,10 @@ pub const Llvm = struct {
         return .{ .lib = l, .api, .ext_lib, .ext };
     }
 
+    // 库不卸下（自己定的）：进程里载一次就一直留着。卸下以后再载是一份新的 LLVM，注册过的目标没了，
+    // 而 target.init 只做一次（几个构建在几个线程里同时跑）；LLVM 也不支持在进程中途卸下再载
     pub fn deinit(self: *Llvm) void {
-        if (self.ext_lib) |*x| x.deinit();
-        self.lib.deinit();
+        _ = self;
     }
 };
 
@@ -105,6 +106,8 @@ pub const Ext = struct {
     hot_prepare: *fn (*llvm.Module) void,
     hot_fingerprints: *fn (*llvm.Module) ?[*:0]u8,
     hot_make_patch: *fn (*llvm.Module, [*:0]const u8) void,
+    // 优化备注：给模块的 context 装上收备注的处理（sink 为 null 时拿掉；include/basalt.h 的 bs_llvm_remarks）
+    remarks: *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void,
 
     fn load(lib: c.Library) ?Ext {
         return .{
@@ -116,9 +119,13 @@ pub const Ext = struct {
             .hot_prepare = lib.symbol(*fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
             .hot_fingerprints = lib.symbol(*fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
             .hot_make_patch = lib.symbol(*fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
+            .remarks = lib.symbol(*fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks") orelse return null,
         };
     }
 };
+
+// 优化备注的接收（user, kind：0 做了、1 没做、2 分析, pass, 文件, 行, 列, 说明；字符串只在调用里有效；几个线程同时调）
+pub const RemarkSink = *fn (?*anyopaque, i32, [*:0]const u8, [*:0]const u8, u32, u32, [*:0]const u8) void;
 
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（同 capi.bsl 找 basalt.dll）
 fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {

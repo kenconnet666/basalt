@@ -356,7 +356,7 @@ fn call_default(b: *Body, func: *hir.Function, ri: usize, di: usize, at: ast.Spa
 // ---------------------------------------------------------------- 泛型函数的调用和实例（syntax.md 第 12 节）
 
 // $T 这些推断变量（按第一次出现的先后）
-fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void {
+pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void {
     const n = n0 orelse return;
     switch (n.data) {
         .infer_type => |name| {

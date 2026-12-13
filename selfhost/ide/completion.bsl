@@ -1,0 +1,281 @@
+//*
+LSP 的补全（同 C++ 版 compiler/daemon/queries.cpp 的 completion）：按光标前的字符分位置——字符串、注释里、正在起名字时不补，
+@ 后面是属性，@allow(.…) 里是警告的种类，# 后面是内建，. 后面是成员，别处是名字。名字和成员把打了一半的名字换成探针
+（sema/code_index.bsl 的 Probe）再查一遍，拿那里能写的名字；语句还没写完时补一个 ; 再试；探针没碰到（有语法错、在没查的代码里）
+时按语法树给光标所在函数的参数和局部、文件顶层的声明。名字的位置再加上关键字、基本类型。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List, Set};
+import std.lsp.protocol;
+import ..syntax.ast;
+import ..syntax.lexer;
+import ..syntax.lexer.{Diags};
+import ..syntax.parser;
+import ..sema.checker.{warning_kinds, attribute_names};
+import ..sema.builtins.{builtin_names};
+import ..sema.code_index.{SymbolKind, Probe};
+import .analysis.{Session, Analysis};
+import .queries.{doc_of};
+
+const Place = enum { none, attr, allow_kind, builtin, member, names };
+
+// 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
+const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "noinline", "from" };
+const primitives = [_][]const u8{ "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64", "type", "anyopaque", "anyerror", "noreturn" };
+const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct" };
+
+fn ident_char(c: u8) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
+}
+
+// 光标前打了一半的名字从 start 开始：它在什么位置
+fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const toks = lexer.lex(a, text, &diags).!;
+    defer mem.free(a, toks);
+    var prev: ?lexer.Token = null;
+    var gap: u32 = 0; // 光标前最后一个记号的末尾
+    for (toks) |t| {
+        if (t.kind == .eof or t.begin >= start) break;
+        const text_like = t.kind == .string_lit or t.kind == .char_lit or t.kind == .ml_string_line or t.kind == .istring_text or t.kind == .istring_begin;
+        if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
+        prev = t;
+        if (t.end <= start) gap = t.end;
+    }
+    // 注释不出记号：光标前最后一个记号到光标所在的行之间有没关上的 //* 块（按整行的 //*、*// 数），或者这一行光标前有 //
+    var bol = start;
+    while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
+    var depth: u32 = 0;
+    var ls: u32 = 0;
+    if (gap != 0) { // gap 那一行前面是代码：从下一行起
+        ls = if (text[gap..].index_of("\n")) |nl| gap + nl as u32 + 1 else bol;
+    }
+    while (ls < bol) {
+        const m = lexer.block_mark(text, ls);
+        if (m == .open) depth += 1 else if (m == .close and depth > 0) depth -= 1;
+        const eol = text[ls..].index_of("\n") orelse break;
+        ls += eol as u32 + 1;
+    }
+    if (depth > 0) return .none;
+    var c = #max(gap, bol);
+    while (c + 1 < start) : (c += 1) {
+        if (text[c] == '/' and text[c + 1] == '/') return .none;
+    }
+    if (prev) |p| {
+        if ((p.kind == .kw_const or p.kind == .kw_var or p.kind == .kw_fn) and p.end <= start) return .none; // 正在起名字
+    }
+    var k = start;
+    while (k > 0 and (text[k - 1] == ' ' or text[k - 1] == '\t')) k -= 1;
+    if (k > 0 and text[k - 1] == '@') return .attr;
+    if (k > 0 and text[k - 1] == '#') return .builtin;
+    if (k > 0 and text[k - 1] == '.' and !(k > 1 and text[k - 2] == '.')) {
+        var j = k - 1; // @allow(.unused, .探针)：补警告的种类
+        while (j > 0 and (ident_char(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.')) j -= 1;
+        if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) return .allow_kind;
+        return .member;
+    }
+    return .names;
+}
+
+// 探针没碰到时按语法树给：光标所在函数的参数、光标前声明的局部（解析器出错恢复以后还在的），文件顶层的声明和 import 绑的名字
+fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) void {
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const m = parser.parse(a, text, &diags);
+    for (m.decls) |d| {
+        if (d.data != .fn_decl or start < d.span.begin or start > d.span.end) continue;
+        const fd = d.data.fn_decl;
+        const body = fd.body orelse continue;
+        var nodes: List(*ast.Node) = .{};
+        defer nodes.deinit(a);
+        ast.walk(a, body, &nodes).!;
+        var i = nodes.items.len;
+        while (i > 0) { // 近的先
+            i -= 1;
+            const n = nodes.items[i];
+            if (n.data == .var_decl and n.span.end <= start) add(out, n.data.var_decl.name, .local);
+        }
+        for (fd.params) |p| add(out, p.name, .param);
+    }
+    for (m.decls) |d| {
+        switch (d.data) {
+            .fn_decl => |f| add(out, f.name, .function),
+            .import_decl => |imp| {
+                if (imp.items.len != 0) {
+                    for (imp.items) |it| add(out, it.name, .module);
+                } else if (!imp.glob) {
+                    add(out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[imp.path.len - 1] else "", .module);
+                }
+            },
+            .var_decl => |v| {
+                const val: ?*ast.Node = v.value;
+                const k: SymbolKind = if (val != null and val.?.data == .container_type) switch (val.?.data.container_type.kind) {
+                    .enum_ => .enum_,
+                    .union_ => .union_,
+                    .struct_ => .struct_,
+                } else if (val != null and val.?.data == .interface_type) .interface_ else if (v.is_const) .constant else .variable;
+                add(out, v.name, k);
+            },
+            else => {},
+        }
+    }
+}
+
+fn add(out: *Probe, name: []const u8, kind: SymbolKind) void {
+    if (name.len == 0) return;
+    for (out.items.items) |it| {
+        if (it.label == name) return;
+    }
+    out.items.push(out.a, .{ .label = mem.dupe(out.a, u8, name).!, .kind }).!;
+}
+
+fn item_kind(k: SymbolKind) protocol.CompletionItemKind {
+    return switch (k) {
+        .local, .param, .variable => .variable,
+        .constant => .constant,
+        .function => .function,
+        .method => .method,
+        .field => .field,
+        .struct_, .union_ => .struct_,
+        .enum_ => .enum_,
+        .interface_ => .interface_,
+        .type, .type_param => .type_parameter,
+        .enum_member => .enum_member,
+        .module => .module,
+    };
+}
+
+fn is_type_kind(k: SymbolKind) bool {
+    return switch (k) {
+        .struct_, .enum_, .union_, .interface_, .type, .module => true,
+        else => false,
+    };
+}
+
+// 补全的列表（从 a 分配）；text 是文档现在的文字，offset 在它里面
+const Items = struct {
+    a: mem.Allocator,
+    prefix: []const u8,
+    seen: Set([]const u8) = .{},
+    list: List(protocol.CompletionItem) = .{},
+
+    fn add(self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8, docs: []const u8) void {
+        if (label.len < self.prefix.len or !eq_fold(label[0..self.prefix.len], self.prefix)) return;
+        if (self.seen.put(self.a, label).!) return; // 原来就有
+        self.list.push(self.a, .{
+            .label,
+            .kind,
+            .sort_text = sort,
+            .detail = if (detail.len == 0) null else detail,
+            .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
+        }).!;
+    }
+};
+
+fn eq_fold(x: []const u8, y: []const u8) bool {
+    for (x, 0..) |c, i| {
+        if (lower(c) != lower(y[i])) return false;
+    }
+    return true;
+}
+
+fn lower(c: u8) u8 {
+    return if (c >= 'A' and c <= 'Z') c + 32 else c;
+}
+
+pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32) mem.Error!protocol.CompletionList {
+    const offset = #min(offset0 as usize, text.len) as u32;
+    var start = offset;
+    var end = offset;
+    while (start > 0 and ident_char(text[start - 1])) start -= 1;
+    while (end < text.len and ident_char(text[end])) end += 1; // 光标在名字中间：整个名字换成探针
+    var out = Items{ .a, .prefix = text[start..offset] };
+    const place = place_of(a, text, start);
+    switch (place) {
+        .none => {},
+        .attr => for (attribute_names) |n| out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}").!, ""),
+        .allow_kind => for (warning_kinds) |n| out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}").!, ""),
+        .builtin => for (builtin_names) |n| out.add(n, .function, "builtin", fmt.alloc_print(a, $"1{n}").!, ""),
+        .member, .names => {
+            // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
+            var probe = Probe{ .a, .name = "basalt_completion_probe_" };
+            defer probe.deinit();
+            var an: ?*Analysis = null;
+            defer if (an) |x| x.destroy();
+            for ([_][]const u8{ "", ";" }) |suffix| {
+                probe.items.clear();
+                probe.hit = false;
+                probe.member = false;
+                probe.types_only = false;
+                if (an) |x| x.destroy();
+                const probed = try fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}");
+                an = try s.probe(path, probed, &probe);
+                if (probe.hit) break;
+            }
+            if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
+            for (probe.items.items, 0..) |it, i| {
+                if (probe.types_only and !is_type_kind(it.kind)) continue;
+                const docs = if (probe.hit and an != null and an.?.known(it.decl)) doc_of(an.?, a, it.decl, it.kind, it.label) else "";
+                out.add(it.label, item_kind(it.kind), it.detail, try fmt.alloc_print(a, $"0{i:05}"), docs); // 里层的先（探针记的先后）
+            }
+            if (place == .names and !probe.member) {
+                if (!probe.types_only) {
+                    for (lexer.keywords) |k| out.add(k.text, .keyword, "", try fmt.alloc_print(a, $"9{k.text}"), "");
+                    for (context_words) |w| out.add(w, .keyword, "", try fmt.alloc_print(a, $"9{w}"), "");
+                } else {
+                    for (type_words) |w| out.add(w, .keyword, "", try fmt.alloc_print(a, $"9{w}"), "");
+                }
+                for (primitives) |w| out.add(w, .type_parameter, "", try fmt.alloc_print(a, $"8{w}"), "");
+            }
+        },
+    }
+    return .{ .is_incomplete = false, .items = out.list.items };
+}
+
+// ---------------------------------------------------------------- 测试
+
+import builtin;
+import std.core.io;
+import std.core.io.process;
+import std.core.testing;
+
+fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {
+    var out: List(u8) = .{};
+    for (l.items) |it| {
+        out.append_slice(a, it.label).!;
+        out.push(a, ' ').!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的名字和关键字、属性、内建；字符串和注释里不补" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tmp = (try process.env_var(a, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse "/tmp";
+    const dir = try fmt.alloc_print(a, $"{tmp}/basalt-selfhost-completion");
+    try io.blocking().make_path(dir);
+    const path = try fmt.alloc_print(a, $"{dir}/app.bsl");
+    const text = "const Point = struct {\n    x: f32,\n    y: f32,\n};\nconst Color = enum { red, green };\n\n@inl\nfn add(p: Point, q: u32) f32 {\n    const c: Color = .re;\n    _ = c;\n    _ = \"ad\";\n    // ad\n    _ = #sq;\n    return p.x + ad;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    defer io.blocking().delete_tree(a, dir) catch {};
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, u32) u32 = |needle, delta| text.index_of(needle).? as u32 + delta;
+    const fields = labels(a, try completion(&s, a, path, text, at("x + ad", 0)));
+    try #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null);
+    const members = labels(a, try completion(&s, a, path, text, at(".re;", 3)));
+    try #expect(members == "red ");
+    const names = labels(a, try completion(&s, a, path, text, at("ad;", 2)));
+    try #expect(names.index_of("add ") != null and names.index_of("and ") == null); // 前缀 ad：add，关键字 and 不是 ad 开头
+    const scope = labels(a, try completion(&s, a, path, text, at("ad;", 0)));
+    try #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null);
+    try #expect(labels(a, try completion(&s, a, path, text, at("@inl", 4))) == "inline ");
+    try #expect(labels(a, try completion(&s, a, path, text, at("#sq", 3))) == "sqrt ");
+    try #expect(labels(a, try completion(&s, a, path, text, at("\"ad\"", 3))).len == 0);
+    try #expect(labels(a, try completion(&s, a, path, text, at("// ad", 5))).len == 0);
+}

@@ -10,6 +10,7 @@ import ..syntax.ast;
 import ..syntax.lexer.{tok_text};
 import .hir;
 import .types;
+import .code_index;
 
 // ---------------------------------------------------------------- 内建（syntax.md 第 11 节的表；第一组：常用的、不碰编译期求值的）
 
@@ -26,6 +27,31 @@ fn wrap_int(v: i512, t: *const Type) i512 {
     if (i.is_signed and r >= full >> 1) r -= full;
     return r;
 }
+
+// 认的内建（# 后面的名字；LSP 的补全列它们），按 syntax.md 第 11 节的表（同 C++ 的 builtin_names）
+pub const builtin_names = [_][]const u8{
+    // 类型和编译期
+    "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
+    "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
+    "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
+    // 运算和转换
+    "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
+    "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
+    "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
+    "write_mxcsr", "black_box",
+    // 控制、测试、调试
+    "expect", "expect_error", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
+    "return_address", "frame_address", "call", "write",
+    // 原子
+    "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_cmpxchg_weak", "fence", "spin_hint",
+    // 闭包和协程
+    "fn_box", "fn_free", "coro_resume", "coro_destroy", "coro_done", "coro_promise",
+    // 向量和矩阵
+    "Vector", "Matrix", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
+    "reduce_mul", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor", "masked_load", "masked_store", "gather",
+    "scatter", "transpose", "identity",
+};
 
 pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     _ = expected;
@@ -391,8 +417,13 @@ pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
 const orders = [_][]const u8{ "relaxed", "acquire", "release", "acq_rel", "seq_cst" };
 const rmw_ops = [_][]const u8{ "xchg", "add", "sub", "and_", "or_", "xor", "nand", "min", "max" }; // and / or 是关键字，加 _
 
-fn member_name(b: *Body, n: *ast.Node) []const u8 {
-    if (n.data == .enum_lit) return n.data.enum_lit;
+fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
+    if (n.data == .enum_lit) {
+        if (b.x.c.w.opts.index != null) { // .acquire、.xchg：没有期望的类型时查不出是谁的成员，照内建的名字着色
+            code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - n.data.enum_lit.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $".{n.data.enum_lit} (#{builtin_name})").!, .enum_member, .{});
+        }
+        return n.data.enum_lit;
+    }
     const c = ct_value(b, check(b, n, null));
     if (c.data == .int and c.ty.data == .enum_) {
         for (c.ty.data.enum_.members.items) |m| {
@@ -402,8 +433,8 @@ fn member_name(b: *Body, n: *ast.Node) []const u8 {
     return "";
 }
 
-fn order_of(b: *Body, n: *ast.Node) ?u8 {
-    const nm = member_name(b, n);
+fn order_of(b: *Body, n: *ast.Node, builtin_name: []const u8) ?u8 {
+    const nm = member_name(b, n, builtin_name);
     for (orders, 0..) |o, i| {
         if (o == nm) return i as u8;
     }
@@ -447,14 +478,14 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     if (name == "spin_hint") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .spin_hint, &.{}) else error_expr(b, s);
     if (name == "fence") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const o = order_of(b, args[0]) orelse return error_expr(b, s);
+        const o = order_of(b, args[0], name) orelse return error_expr(b, s);
         if (o == 0) return bad_order(b, name, args[0], "can't be .relaxed (it would order nothing)");
         return intrinsic(b, tt.void_t, s, .fence, &.{mk(b, u8_t, s, .{ .int = o })});
     }
     if (name == "atomic_load") {
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const p = atomic_target(b, name, args[0], false) orelse return error_expr(b, s);
-        const o = order_of(b, args[1]) orelse return error_expr(b, s);
+        const o = order_of(b, args[1], name) orelse return error_expr(b, s);
         if (o == 2 or o == 3) return bad_order(b, name, args[1], "can't be .release or .acq_rel (a load only acquires)");
         return intrinsic(b, p.ty.data.pointer.elem, s, .atomic_load, &.{ p, mk(b, u8_t, s, .{ .int = o }) });
     }
@@ -463,7 +494,7 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
         const v = expr(b, args[1], p.ty.data.pointer.elem);
         if (is_err(v.ty)) return error_expr(b, s);
-        const o = order_of(b, args[2]) orelse return error_expr(b, s);
+        const o = order_of(b, args[2], name) orelse return error_expr(b, s);
         if (o == 1 or o == 3) return bad_order(b, name, args[2], "can't be .acquire or .acq_rel (a store only releases)");
         return intrinsic(b, tt.void_t, s, .atomic_store, &.{ p, v, mk(b, u8_t, s, .{ .int = o }) });
     }
@@ -471,7 +502,7 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         if (!takes(b, n, name, args.len, 4)) return error_expr(b, s);
         const p = atomic_target(b, name, args[0], true) orelse return error_expr(b, s);
         const t = p.ty.data.pointer.elem;
-        const opn = member_name(b, args[1]);
+        const opn = member_name(b, args[1], name);
         var op: ?u8 = null;
         for (rmw_ops, 0..) |x, i| {
             if (x == opn) op = i as u8;
@@ -486,7 +517,7 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         if (k >= 3 and k <= 6 and !bits) return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{rmw_ops[k]} a {tname(b, t)} (bit operations take integers and bool)").!);
         const v = expr(b, args[2], t);
         if (is_err(v.ty)) return error_expr(b, s);
-        const o = order_of(b, args[3]) orelse return error_expr(b, s);
+        const o = order_of(b, args[3], name) orelse return error_expr(b, s);
         return intrinsic(b, t, s, .atomic_rmw, &.{ p, mk(b, u8_t, s, .{ .int = k }), v, mk(b, u8_t, s, .{ .int = o }) });
     }
     if (name == "atomic_cmpxchg" or name == "atomic_cmpxchg_weak") {
@@ -497,8 +528,8 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         const e = expr(b, args[1], t);
         const nv = expr(b, args[2], t);
         if (is_err(e.ty) or is_err(nv.ty)) return error_expr(b, s);
-        const o1 = order_of(b, args[3]) orelse return error_expr(b, s);
-        const o2 = order_of(b, args[4]) orelse return error_expr(b, s);
+        const o1 = order_of(b, args[3], name) orelse return error_expr(b, s);
+        const o2 = order_of(b, args[4], name) orelse return error_expr(b, s);
         if (o2 == 2 or o2 == 3) return bad_order(b, name, args[4], "failure order can't be .release or .acq_rel (a failed compare only loads)");
         const weak = mk(b, tt.bool_t, s, .{ .bool_ = name == "atomic_cmpxchg_weak" });
         return intrinsic(b, tt.optional(t), s, .cmpxchg, &.{ p, e, nv, mk(b, u8_t, s, .{ .int = o1 }), mk(b, u8_t, s, .{ .int = o2 }), weak });

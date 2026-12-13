@@ -14,6 +14,7 @@ import ..syntax.ast;
 import ..syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
+import .code_index;
 import .eval;
 
 // 循环（和带标签的块）：break / continue 找它
@@ -383,6 +384,7 @@ fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: 
     const l = mem.create(b.al(), hir.Local).!;
     l.* = .{ .name, .ty, .span = b.at(span), .is_mut };
     if (name == "_") return l;
+    code_index.index_decl(b.x.c, b.at(span), name, .local, is_mut);
     check_name(b.x.c, name, b.at(span), "variable", false);
     b.locals.push(b.al(), l).!;
     if (b.find_local(name)) |prev| {
@@ -485,7 +487,10 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             if (k.data == .bool_) { // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104）
                 const yes = k.data.bool_;
                 const other: ?*ast.Node = if (yes) i.otherwise else i.then;
-                if (other) |o| mark_used_in(b, o); // 不查的那支（别的平台的代码）里用到的不算没用过
+                if (other) |o| {
+                    mark_used_in(b, o); // 不查的那支（别的平台的代码）里用到的不算没用过
+                    shadow_check(b, o);
+                }
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;
                 const s = if (taken) |t| branch(b, t) else null;
                 const always = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true });
@@ -617,7 +622,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const s = new_while(b);
-    loop_attrs(b, s, w.attrs);
+    loop_attrs(b, s, w.attrs, n.span);
     if (w.capture) |cap| {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
         b.loops.push(b.al(), .{ .label = w.label, .w = s, .is_block = false }).!;
@@ -798,7 +803,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     return st(b, span, .{ .expr = e });
 }
 
-fn resource_type(t: *Type) bool {
+pub fn resource_type(t: *Type) bool {
     const nd = t.named() orelse return false;
     return nd.methods.contains("deinit");
 }
@@ -848,6 +853,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
+    if (v.ty == null) code_index.index_hint(b.x.c, b.at(v.name_span), ty); // LSP 的行内提示：推出来的类型
     for (v.attrs) |a| {
         if (a.name == "align") l.align = attr_align(b.x, a) else other_attr(b.x.c, a, "a local variable");
     }
@@ -1386,6 +1392,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                     rep(b, "S012", item.span, $"'{u.named.display}' has no variant '{name}'");
                     continue;
                 };
+                member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, sty, name, false);
                 variants.push(b.al(), i as u32).!;
                 v = u.tag.?.data.enum_.members.items[i].value as i512;
                 what = fmt.alloc_print(b.al(), $"'.{name}'").!;
@@ -1608,6 +1615,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
                 return null;
             }
             variants.items[i] = k.? as i32;
+            member_use(b, .{ .begin = p.span.end - p.data.enum_lit.len as u32, .end = p.span.end }, et, p.data.enum_lit, false);
             const tag = u.tag.?;
             const tv = mk(b, tag, p.span, .{ .int = tag.data.enum_.members.items[k.?].value as i512 });
             cond = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .eq, .lhs = mk(b, tag, p.span, .{ .tag_of = elem }), .rhs = tv } });
@@ -1988,7 +1996,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         srcs.push(b.al(), s).!;
     }
     const loop = new_while(b);
-    loop_attrs(b, loop, f.attrs);
+    loop_attrs(b, loop, f.attrs, n.span);
     const single_range = srcs.items.len == 1 and srcs.items[0].seq == null and srcs.items[0].hi != null;
     var counter: *hir.Local = undefined;
     if (single_range) {
@@ -2116,7 +2124,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
         return done;
     }
     const loop = new_while(b);
-    loop_attrs(b, loop, f.attrs);
+    loop_attrs(b, loop, f.attrs, n.span);
     const body = new_block(b, f.body.span);
     const next = hidden_local(b, "__next", nx.ty, s);
     body.stmts.push(b.al(), var_stmt(b, s, next, nx)).!;
@@ -2141,7 +2149,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
 }
 
 // 循环的属性（llvm.md 第 5 节）：@unroll / @unroll(n)、@vectorize(…)、@float_mode(.fast / .strict)
-fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr) void {
+fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr, at: ast.Span) void {
     for (attrs) |a| {
         if (a.name == "float_mode") {
             const el: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
@@ -2167,8 +2175,14 @@ fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr) void {
             if (arg.data.enum_lit == "independent") {
                 w.vectorize = 1;
                 w.independent = true;
-            } else if (arg.data.enum_lit == "require") { // 一定要向量化：release 档没做成是错误 S032（生成那一步记下）
+            } else if (arg.data.enum_lit == "require") { // 一定要向量化：release 档没做成是错误 S032（生成那一步查）
                 w.vectorize = 1;
+                const req = b.at(at);
+                var have = false;
+                for (b.x.c.w.vectorize_required.items) |x| {
+                    if (x.unit == req.unit and x.begin == req.begin) have = true; // 泛型实例、贴进来的同一处只记一次
+                }
+                if (!have) b.x.c.w.vectorize_required.push(b.x.c.w.a, req).!;
             } else {
                 rep(b, "S025", a.span, $"{usage}");
             }
@@ -2372,7 +2386,7 @@ fn await_for(b: *Body, n: *ast.Node, f: *ast.For, outer: *hir.Block) ?*hir.Stmt 
     const destroy = coro_intr(b, tt.void_t, s, .coro_destroy, sl, ht);
     outer.stmts.push(b.al(), st(b, s, .{ .defer_ = .{ .body = st(b, s, .{ .expr = destroy }) } })).!;
     const loop = new_while(b);
-    loop_attrs(b, loop, f.attrs);
+    loop_attrs(b, loop, f.attrs, n.span);
     const body = new_block(b, f.body.span);
     const aw = mem.create(b.al(), hir.Await).!;
     aw.* = .{ .task = local_ref(b, sl, s), .promise = ps, .resume_only = true };
@@ -2709,10 +2723,12 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             };
         }
         const fv = mk(b, info.fields.items[i].ty, f.span, .{ .field = .{ .base, .index = i as u32 } });
+        if (!c.positional) member_use(b, f.span, t, f.name, f.sub == null); // .x：字段，也是绑的同名变量
         if (f.sub) |sub| {
             bind_pattern(b, sub, fv, into, mut);
         } else {
             const l = declare_local(b, f.name, f.span, fv.ty, mut);
+            code_index.index_hint(b.x.c, b.at(f.span), fv.ty);
             into.stmts.push(b.al(), var_stmt(b, f.span, l, fv)).!;
         }
     }
@@ -2986,6 +3002,47 @@ fn ct_leaves(b: *Body, e: *hir.Expr) bool {
 
 // 编译期就知道走不到、没有查的代码（if (builtin.os == .windows) 的另一支）：里面出现的名字对应的局部变量、本模块的声明记成用过
 // （不然只在那支里用的参数、import 会报 S103 / S102）
+// LSP（索引、补全开着）：不查的那支（别的平台的代码）也试着查一遍，只为它里面的名字的着色、跳转、悬停、补全。
+// 报的错、要生成和要查体的函数、登记的局部变量都去掉（同 C++ 版的 shadow_check）；按运行时的分支查（里面改不了 comptime var，
+// 不然会改掉真走的代码看到的值）
+pub fn shadow_check(b: *Body, n: *ast.Node) void {
+    shadow(b, n, true);
+}
+
+pub fn shadow_expr(b: *Body, n: *ast.Node) void {
+    shadow(b, n, false);
+}
+
+fn shadow(b: *Body, n: *ast.Node, is_stmt: bool) void {
+    const w = b.x.c.w;
+    if (w.opts.index == null and w.opts.probe == null) return;
+    const mark = w.mark();
+    const fns = w.functions.items.len;
+    const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复
+    const locals = b.locals.items.len;
+    defer {
+        b.ct_error_mark = ct_mark;
+        b.locals.items = b.locals.items[0..locals];
+    }
+    var queued: List(usize) = .{};
+    defer queued.deinit(b.al());
+    for (w.mods) |*m| queued.push(b.al(), m.bodies.items.len).!;
+    b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
+    if (is_stmt) {
+        b.push_scope();
+        _ = branch(b, n);
+        b.pop_scope();
+    } else {
+        _ = check(b, n, null);
+    }
+    w.rewind(mark);
+    w.functions.items = w.functions.items[0..fns];
+    for (w.mods, 0..) |*m, i| {
+        if (m.bodies.items.len > queued.items[i]) m.bodies.items = m.bodies.items[0..#max(queued.items[i], m.next_body)];
+    }
+}
+
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {
     var nodes: List(*ast.Node) = .{};
     defer nodes.deinit(b.al());

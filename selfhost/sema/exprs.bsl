@@ -3,6 +3,7 @@
 结构体 / 联合 / 数组的字面量、可选和错误、落地（coerce）和两边统一（unify）。
 *//
 
+import .code_index.{index_expr, index_member, index_builtin, probing, probe_names, probe_module, probe_type};
 import builtin;
 import std.core.mem;
 import std.core.fmt;
@@ -25,6 +26,17 @@ pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 }
 
 pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
+    const e = check_node(b, n, expected);
+    if (b.x.c.w.opts.index != null) index_expr(b, n, e); // LSP 的索引：类型、名字 → 声明
+    return e;
+}
+
+// LSP：成员（字段、枚举成员、联合变体）用到的地方 → 声明。shorthand：简写的 .x，同时是同名局部变量的用处
+pub fn member_use(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, short: bool) void {
+    if (b.x.c.w.opts.index != null) index_member(b.x.c, b.at(name_span), t, name, short);
+}
+
+fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (n.data) {
         .field, .index, .slice, .deref, .unwrap, .unwrap_error, .call => {
@@ -218,6 +230,7 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
 }
 
 fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
+    if (probing(b.x.c, name)) probe_names(b.ctx(), b, false); // LSP 的补全
     if (b.find_local(name)) |l| {
         l.used = true;
         if (b.ct_values.get(l)) |v| return mk(b, v.ty, n.span, v.data); // 没定类型的局部常量：值，位置换成这里
@@ -293,6 +306,7 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
 
 // .名字：期望的类型是枚举时是它的成员、联合时是不带载荷的变体；不是成员时是声明字面量（类型里这个类型的常量，syntax.md 第 5.4 节）
 fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
+    if (probing(b.x.c, name)) probe_type(b.x.c, expected, true); // .探针：期望的类型的成员、变体、常量
     const t = expected orelse {
         rep(b, "S006", n.span, $"'.{name}' needs a type to land on: write 'Type.{name}' or give the variable a type");
         return error_expr(b, n.span);
@@ -604,6 +618,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             rep(b, "S012", second.span, $"'{ut.named.display}' has no variant '{name}'");
             return false_;
         };
+        member_use(b, .{ .begin = second.span.end - name.len as u32, .end = second.span.end }, x.ty, name, false);
         const tag_t = ut.tag.?;
         const tag = mk_at(b, tag_t, x.span, .{ .tag_of = x });
         const v = mk(b, tag_t, second.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
@@ -680,6 +695,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         const k = ct_value(b, cond);
         if (k.data == .bool_) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
             mark_used_in(b, if (k.data.bool_) other else i.then);
+            shadow_expr(b, if (k.data.bool_) other else i.then);
             const v = check(b, if (k.data.bool_) i.then else other, expected);
             return if (expected) |t| coerce(b, v, t) else v;
         }
@@ -1201,8 +1217,17 @@ pub fn field_base(b: *Body, n: *ast.Node, f: ast.FieldExpr) *hir.Expr {
 pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Expr {
     if (f.name.len == 0) return error_expr(b, n.span); // . 后面不是名字：语法分析报过了
     const name = f.name;
-    if (is_builtin_module(b.x, f.base)) return builtin_member(b, name, n.span, f.name_span); // builtin.os
+    const probe = probing(b.x.c, name); // LSP 的补全：模块.探针、T.探针、x.探针
+    if (is_builtin_module(b.x, f.base)) { // builtin.os
+        const v = builtin_member(b, name, n.span, f.name_span);
+        if (b.x.c.w.opts.index != null) {
+            index_builtin(b.x.c, b.at(f.base.span), "module builtin", .module, .{});
+            if (!is_err(v.ty) and v.data != .type_value) index_builtin(b.x.c, b.at(f.name_span), fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}").!, .constant, .{});
+        }
+        return v;
+    }
     if (module_named(b.ctx(), f.base)) |m| {
+        if (probe) probe_module(b.x.c, m, false);
         // geo.counter：别的模块 pub 的全局变量；geo.dot 当值；geo.Vec2 类型当值
         const s = module_member(b.x, m, f.base, name, f.name_span, false) orelse return error_expr(b, n.span);
         switch (s.kind) {
@@ -1228,6 +1253,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     }
     if (as_type_name(b.ctx(), f.base)) |t| {
         // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量；S.Out：类型里的类型当值
+        if (probe) probe_type(b.x.c, t, true);
         if (is_err(t)) return error_expr(b, n.span);
         if (type_member(b.x.c.w, t, name)) |m| {
             if (m.kind == .type) return type_value(b, m.ty, n.span);
@@ -1249,6 +1275,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         return error_expr(b, n.span);
     }
     const base = field_base(b, n, f);
+    if (probe) probe_type(b.x.c, base.ty, false);
     return member_of(b, base, name, n.span, f.name_span);
 }
 
@@ -1285,6 +1312,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     switch (t.data) {
         .union_ => |ut| { // s.circle：读载荷，debug 档先查标签
             if (ut.variant_index(name)) |i| {
+                member_use(b, name_span, t, name, false);
                 const pt = ut.variants.items[i].payload;
                 if (pt.data == .void_) {
                     rep(b, "S002", name_span, $"'.{name}' carries no value");
@@ -1300,6 +1328,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             return error_expr(b, span);
         },
         .struct_ => |si| {
+            if (si.field_index(name) != null) member_use(b, name_span, t, name, false);
             if (si.backing != null) { // f.level：取出那几位
                 if (si.field_index(name)) |i| {
                     deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span));
@@ -1320,6 +1349,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         .slice, .array => {
             if (name == "len") {
+                index_builtin(b.x.c, b.at(name_span), "len: usize", .field, .{});
                 // 数组的长度、字符串常量的长度编译期就知道；底下要算的（调用）照旧算
                 const no_effect = is_constant(base) or base.data == .local or base.data == .global;
                 if (t.data == .array and no_effect) return mk(b, b.tt().usize_t(), span, .{ .int = t.data.array.len as i512 });
@@ -1328,6 +1358,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             if (t.data == .slice and name == "ptr") { // s.ptr：[*]T（[*]const T）；[:0]T 的是 [*:0]T
                 const sl = t.data.slice;
+                if (b.x.c.w.opts.index != null) index_builtin(b.x.c, b.at(name_span), fmt.alloc_print(b.al(), $"ptr: [*]{tname(b, sl.elem)}").!, .field, .{});
                 return mk(b, b.tt().pointer(sl.elem, sl.is_const, true, sl.zero_end), span, .{ .cast = .{ .kind = .slice_ptr, .value = base } });
             }
             rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}' (slices have 'len' and 'ptr', arrays have 'len')");
@@ -1376,6 +1407,7 @@ pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Ex
         return error_expr(b, span);
     };
     deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));
+    member_use(b, .{ .begin = span.end - name.len as u32, .end = span.end }, t, name, false);
     return mk(b, t, span, .{ .int = et.members.items[i].value as i512 });
 }
 
@@ -1386,6 +1418,7 @@ fn union_void(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
         rep(b, "S012", span, $"'{ut.named.display}' has no variant '{name}'");
         return error_expr(b, span);
     };
+    member_use(b, .{ .begin = span.end - name.len as u32, .end = span.end }, t, name, false);
     const pt = ut.variants.items[i].payload;
     if (pt.data != .void_) {
         rep(b, "S002", span, $"'.{name}' carries {tname(b, pt)}: write '{ut.named.display}{{ .{name} = … }}'");
@@ -1564,6 +1597,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
                 rep(b, "S012", it.name_span, $"'{ut.named.display}' has no variant '{it.name}'");
                 return error_expr(b, n.span);
             };
+            member_use(b, it.name_span, t, it.name, false);
             const pt = ut.variants.items[i].payload;
             if (pt.data == .void_) {
                 rep(b, "S002", it.name_span, $"'.{it.name}' carries no value; write '.{it.name}'");
@@ -1665,6 +1699,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             continue;
         };
         same_name_field(b, it);
+        member_use(b, it.name_span, t, it.name, value.data == .ident and value.span.begin == it.name_span.begin);
         if (fields[i] != null) {
             rep(b, "S003", it.name_span, $"field '{it.name}' is initialized twice");
             continue;
@@ -1993,6 +2028,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 // error.x
 fn error_lit(b: *Body, n: *ast.Node, name: []const u8) *hir.Expr {
     b.x.c.w.note_error(name);
+    if (b.x.c.w.opts.index != null) index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - name.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $"error.{name}").!, .enum_member, b.x.c.w.error_decls.get(name) orelse .{});
     if (!b.x.c.w.named_errors.put(b.al(), name).!) check_name(b.x.c, name, b.at(n.span), "error", false);
     return mk(b, b.tt().error_literal(name), n.span, .{ .error_const = name });
 }

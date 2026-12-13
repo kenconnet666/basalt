@@ -5,6 +5,7 @@
 #include "sema/hir.h"
 
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/IR/DiagnosticHandler.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/Program.h>
@@ -92,6 +93,8 @@ std::unique_ptr<llvm::TargetMachine> make_target_machine(bool release, std::stri
 // 生成的 IR 先过校验：生成器的 bug 在这里变成一条报错，不会带进后端里崩
 bool verify_module(llvm::Module &m, std::string *why);
 void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOptions &o);
+// 收优化备注的诊断处理（装到模块的 context 上；optimize_module 收 o.remarks 时用它，自举的后端经 bs_llvm_remarks 用它）
+std::unique_ptr<llvm::DiagnosticHandler> remark_handler(RemarkSink sink);
 // “优化完再过一遍 -O2”的自查（llvm.md 第 7 节）：在一份拷贝上再跑 O2，还能再省 10% 以上的函数列出来（前后的指令数），没有时为空。
 // 变小说明生成的 IR 有 O2 一遍收拾不完的写法，要查生成器
 std::string o2_again(const llvm::Module &m, llvm::TargetMachine &tm);

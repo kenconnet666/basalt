@@ -55,6 +55,17 @@ BASALT_API void *bs_llvm_thin_bitcode(void *module) {
     return llvm::wrap(llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(out.data(), out.size())).release());
 }
 
+BASALT_API void bs_llvm_remarks(void *module, bs_remark_sink sink, void *user) {
+    llvm::LLVMContext &ctx = module_of(module).getContext();
+    if (!sink) {
+        ctx.setDiagnosticHandler(std::make_unique<llvm::DiagnosticHandler>());
+        return;
+    }
+    ctx.setDiagnosticHandler(bs::remark_handler([sink, user](bs::Remark r) {
+        sink(user, (int)r.kind, r.pass.c_str(), r.file.c_str(), r.line, r.col, r.message.c_str());
+    }));
+}
+
 BASALT_API void bs_llvm_fuzzer_coverage(void *module) {
     llvm::Module &m = module_of(module);
     llvm::ModulePassManager mpm;

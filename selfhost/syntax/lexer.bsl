@@ -83,12 +83,12 @@ pub fn lex(a: mem.Allocator, text: []const u8, diags: *Diags) mem.Error![]Token 
 }
 
 // 关键字：文字 → 种类（上下文关键字 scope、test、where、from…… 词法上是 identifier，由语法层按位置认）
-const Keyword = struct {
+pub const Keyword = struct {
     text: []const u8,
     kind: Tok,
 };
 
-const keywords = [_]Keyword{
+pub const keywords = [_]Keyword{
     .{ .text = "and", .kind = .kw_and },             .{ .text = "as", .kind = .kw_as },
     .{ .text = "async", .kind = .kw_async },         .{ .text = "await", .kind = .kw_await },
     .{ .text = "break", .kind = .kw_break },         .{ .text = "catch", .kind = .kw_catch },

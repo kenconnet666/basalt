@@ -85,7 +85,7 @@ namespace {
 // 向量化做了的也要（“这个循环向量化成 8 宽”）
 class RemarkHandler : public llvm::DiagnosticHandler {
 public:
-    explicit RemarkHandler(const RemarkSink &sink) : sink_(sink) {}
+    explicit RemarkHandler(RemarkSink sink) : sink_(std::move(sink)) {}
     bool isAnalysisRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass); }
     bool isMissedOptRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass); }
     bool isPassedOptRemarkEnabled(llvm::StringRef pass) const override { return wanted(pass) && pass != "inline"; }
@@ -111,15 +111,17 @@ public:
 
 private:
     static bool wanted(llvm::StringRef pass) { return pass == "inline" || pass == "loop-vectorize" || pass == "slp-vectorizer" || pass == "loop-unroll"; }
-    const RemarkSink &sink_;
+    RemarkSink sink_;
 };
 
 } // namespace
 
+std::unique_ptr<llvm::DiagnosticHandler> remark_handler(RemarkSink sink) { return std::make_unique<RemarkHandler>(std::move(sink)); }
+
 // O0 也跑 O0 的管线：AlwaysInliner、协程的 pass 在里面（daemon.md 第 2.2 节第 7 条）
 void optimize_module(llvm::Module &m, llvm::TargetMachine &tm, const CodegenOptions &o) {
     bool release = o.release;
-    if (o.remarks) m.getContext().setDiagnosticHandler(std::make_unique<RemarkHandler>(o.remarks));
+    if (o.remarks) m.getContext().setDiagnosticHandler(remark_handler(o.remarks));
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
     llvm::CGSCCAnalysisManager cgam;

@@ -22,6 +22,7 @@ import ..load;
 import ..syntax.ast;
 import .hir;
 import .types;
+import .code_index;
 
 // 解析时在哪
 pub const Ctx = struct {
@@ -217,7 +218,9 @@ pub fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
         .ident => |name| {
             if (is_local(x, name)) return null;
             const s = lookup(x.c, name, x.c.at(n.span)) orelse return null;
-            return if (s.kind == .module) s else null;
+            if (s.kind != .module) return null;
+            code_index.index_module_use(x.c, x.c.at(n.span), name, s); // 着色；跳到那个模块的文件
+            return s;
         },
         .field => |f| {
             const m = module_named(x, f.base) orelse return null;
@@ -308,6 +311,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     }
     s.state = .resolving;
     defer s.state = .done;
+    defer code_index.index_symbol(c, s); // LSP：名字的声明（import 的别名：用到目标）
     switch (s.kind) {
         .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
         .fn_ => {
@@ -439,15 +443,21 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
     switch (n.data) {
         .ident => |name| {
             if (is_local(x, name)) return null; // 局部变量盖住同名的类型（var u1 = …; u1.address）
-            if (bound(x, name)) |b| return switch (b.*) {
-                .ty => |t| t,
-                else => null,
-            };
-            if (member_here(x, name)) |m| return if (m.kind == .type) m.ty else null;
+            if (bound(x, name)) |b| {
+                if (b.* != .ty) return null;
+                code_index.index_binding(x.c, x.c.at(n.span), name, b.*);
+                return b.ty;
+            }
+            if (member_here(x, name)) |m| {
+                if (m.kind != .type) return null;
+                code_index.index_type_use(x.c, x.c.at(n.span), m);
+                return m.ty;
+            }
             const s = lookup(x.c, name, x.c.at(n.span)) orelse return x.tt().builtin(name);
             if (s.kind == .global) resolve(x.c, s);
             if (s.kind != .type) return null;
             resolve(x.c, s);
+            code_index.index_type_use(x.c, x.c.at(n.span), s);
             return s.ty;
         },
         .field => |f| {
@@ -458,7 +468,9 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
                 if (bt.named() != null) s = type_member(x.c.w, bt, f.name);
             }
             const m = s orelse return null;
-            return if (m.kind == .type) m.ty else null;
+            if (m.kind != .type) return null;
+            code_index.index_type_use(x.c, x.c.at(f.name_span), m);
+            return m.ty;
         },
         .call => |call| {
             if (ctor_symbol(x, call.callee)) |s| return instantiate_type(x, s, call.args, n.span);
@@ -473,7 +485,14 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
 // List / geo.List：类型构造器（不是给 null，不报错）
 pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     const s = callee_symbol(x, n) orelse return null;
-    return if (s.kind == .ctor) s else null;
+    if (s.kind != .ctor) return null;
+    const name: ?ast.Span = switch (n.data) {
+        .ident => n.span,
+        .field => |f| f.name_span,
+        else => null,
+    };
+    if (name) |at| code_index.index_type_use(x.c, x.c.at(at), s);
+    return s;
 }
 
 // Partial(Style)：返回 type 的泛型函数（类型函数）
@@ -490,7 +509,17 @@ fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
 fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     const s = callee_symbol(x, n) orelse return null;
     if (s.kind != .fn_ or !s.generic) return null;
-    return if (is_type_kw(s.decl.?.data.fn_decl.ret)) s else null;
+    const f = s.decl.?.data.fn_decl;
+    if (!is_type_kw(f.ret)) return null;
+    const name: ?ast.Span = switch (n.data) {
+        .ident => n.span,
+        .field => |fe| fe.name_span,
+        else => null,
+    };
+    if (x.c.w.opts.index != null) { // LSP：跳到类型函数
+        if (name) |at| code_index.index_builtin(x.c, x.c.at(at), fmt.alloc_print(x.al(), $"fn {f.name} (type function)").!, .function, s.span);
+    }
+    return s;
 }
 
 fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
@@ -550,9 +579,13 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
     const n = n0 orelse return x.error_t();
     switch (n.data) {
         .ident => |name| {
+            if (code_index.probing(x.c, name)) code_index.probe_names(x, x.scope, true); // x: 探针
             if (bound(x, name)) |b| { // 泛型实例里的 T
                 switch (b.*) {
-                    .ty => |t| return t,
+                    .ty => |t| {
+                        code_index.index_binding(x.c, x.c.at(n.span), name, b.*);
+                        return t;
+                    },
                     else => {
                         report(x, "S018", n.span, $"'{name}' is a compile-time value, not a type");
                         return x.error_t();
@@ -561,7 +594,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             if (x.tt().builtin(name)) |t| return t;
             if (member_here(x, name)) |m| { // const Item = T;
-                if (m.kind == .type) return m.ty orelse x.error_t();
+                if (m.kind == .type) {
+                    code_index.index_type_use(x.c, x.c.at(n.span), m);
+                    return m.ty orelse x.error_t();
+                }
             }
             const s = lookup(x.c, name, x.c.at(n.span)) orelse {
                 report(x, "S001", n.span, $"unknown type '{name}'");
@@ -571,6 +607,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             switch (s.kind) {
                 .type => {
                     resolve(x.c, s);
+                    code_index.index_type_use(x.c, x.c.at(n.span), s);
                     return s.ty orelse x.error_t();
                 },
                 .alias => return x.error_t(), // 指不到的 import（报过了）
@@ -581,7 +618,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .infer_type => |name| {
             if (bound(x, name)) |b| {
-                if (b.* == .ty) return b.ty;
+                if (b.* == .ty) {
+                    code_index.index_binding(x.c, .{ .unit = x.c.unit, .begin = n.span.end - name.len as u32, .end = n.span.end }, name, b.*); // $T 的 T
+                    return b.ty;
+                }
             }
             report(x, "S026", n.span, $"'${name}' only goes in a generic function's parameter types");
             return x.error_t();
@@ -618,6 +658,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 report(x, "S018", n.span, $"a function type is written '*fn (…) R' (a C function pointer) or 'Fn(…) R' (a function with its context)");
                 return x.error_t();
             }
+            code_index.index_builtin(x.c, .{ .unit = x.c.unit, .begin = n.span.begin, .end = n.span.begin + 2 }, "Fn(…) R: a function with its context (a lambda, a method bound to a value, a named function)", .type, .{});
             return x.tt().closure(fn_sig(x, ft));
         },
         .slice_type => |s| return x.tt().slice_z(resolve_type(x, s.elem), s.is_const, s.zero_end),
@@ -696,14 +737,22 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
 fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     const name = f.name;
     if (is_builtin_module(x, f.base)) {
-        if (builtin_type(x, name)) |t| return t;
+        code_index.index_builtin(x.c, x.c.at(f.base.span), "module builtin", .module, .{});
+        if (builtin_type(x, name)) |t| {
+            if (x.c.w.opts.index != null) code_index.index_builtin(x.c, x.c.at(f.name_span), fmt.alloc_print(x.al(), $"type builtin.{name}").!, .type, .{});
+            return t;
+        }
         report(x, "S018", n.span, $"builtin has no type '{name}' (it has Src, Os, Mode)");
         return x.error_t();
     }
     if (module_named(x, f.base)) |m| {
+        if (code_index.probing(x.c, name)) code_index.probe_module(x.c, m, true); // x: geo.探针
         const s = module_member(x, m, f.base, name, f.name_span, false) orelse return x.error_t();
         if (s.kind == .type) {
-            if (s.ty) |t| return t;
+            if (s.ty) |t| {
+                code_index.index_type_use(x.c, x.c.at(f.name_span), s);
+                return t;
+            }
         }
         if (s.kind == .ctor) {
             report(x, "S026", n.span, $"'{name}' is generic: give its parameters, e.g. '{name}(…)'");
@@ -715,7 +764,10 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     if (as_type_name(x, f.base)) |bt| {
         if (bt.named() != null) {
             if (type_member(x.c.w, bt, name)) |m| {
-                if (m.kind == .type) return m.ty orelse x.error_t();
+                if (m.kind == .type) {
+                    code_index.index_type_use(x.c, x.c.at(f.name_span), m);
+                    return m.ty orelse x.error_t();
+                }
             }
         }
         if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
@@ -1266,12 +1318,14 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
         s.kind = .type;
         s.ty = nt;
         s.state = .done; // 它的方法里又写到它自己：先登记好
+        code_index.index_decl(x.c, x.c.at(v.name_span), v.name, code_index.kind_of_type(nt), false);
         resolve_named(x.c, nt);
     } else {
         const alias: ?*Type = if (v.is_const and v.ty == null) alias_type(x, v.value) else null;
         if (alias) |at| {
             s.kind = .type;
             s.ty = at;
+            code_index.index_decl(x.c, x.c.at(v.name_span), v.name, code_index.kind_of_type(at), false);
         } else {
             resolve_global(x, s, t);
         }
@@ -1307,6 +1361,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             }
         }
         st.fields.push(x.al(), sf).!;
+        code_index.index_decl(x.c, x.c.at(f.span), f.name, .field, false);
     }
     if (!x.c.w.opts.decls_only) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
         for (decl.fields, 0..) |f, i| {
@@ -1439,6 +1494,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             }
         }
         et.members.push(x.al(), .{ .name = f.name, .value = v, .span = f.span, .deprecated = dep }).!;
+        code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
         next = v + 1;
     }
     const n = et.members.items.len;
@@ -1568,6 +1624,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             pt = x.error_t();
         }
         vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span }).!;
+        code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
     }
     if (tag) |tt| {
         // 按枚举成员的顺序排；对不上的报
@@ -1797,6 +1854,8 @@ fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
         }
         seen.push(x.al(), e.name).!;
         x.c.w.note_error(e.name);
+        code_index.index_decl(x.c, x.c.at(e.span), e.name, .enum_member, false);
+        if (!x.c.w.error_decls.contains(e.name)) x.c.w.error_decls.put(x.c.w.a, e.name, x.c.at(e.span)).!;
         if (!x.c.w.named_errors.put(x.al(), e.name).!) check_name(x.c, e.name, x.c.at(e.span), "error", false);
     }
     return x.tt().new_error_set(seen.items, display);
@@ -1886,6 +1945,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     }
     func.params = locals.to_owned_slice(x.al()).!;
     func.defaults = compact_defaults(x, f, defaults);
+    code_index.index_fn(x.c, f, func.owner != null);
     var ret = x.tt().void_t;
     if (f.ret) |r| {
         if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
@@ -2122,6 +2182,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     };
     s.global = g;
     c.w.globals.push(c.w.a, g).!;
+    code_index.index_decl(c, c.at(v.name_span), v.name, if (g.is_mut) .variable else .constant, g.is_mut);
     const t: ?*Type = if (v.ty) |tn| resolve_type(x, tn) else null;
     if (v.is_extern) { // extern var x: T;：C 里定义的，只声明
         if (t == null) report(x, "S006", v.name_span, $"an extern variable needs a type: 'extern var {v.name}: T;'");

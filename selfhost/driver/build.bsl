@@ -13,7 +13,8 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
-import std.core.collections.{List};
+import std.core.collections.{List, Set};
+import std.core.sync;
 import ..load;
 import ..syntax.doc;
 import ..sema.types;
@@ -28,6 +29,9 @@ import std.core.time;
 import ..cinterop.cheader;
 import ..sema.hir;
 import .fuzz;
+
+// 编译器的版本（同 C++ 版 build/driver.h 的 kVersion；语言服务器、MCP 报给客户端）
+pub const version = "0.9";
 
 pub const Options = struct {
     release: bool = false,
@@ -51,6 +55,8 @@ pub const Options = struct {
     base_exe: []const u8 = "",
     on_module: ?ModuleHook = null, // 每个模块优化完交给它（热重载记指纹、改成补丁）；返回 false 是这个模块不出目标文件。设了时不用缓存
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
+    remarks: bool = false, // 收优化备注（--release --remarks、LSP）：Result.remarks；收的时候不用缓存、不做 ThinLTO（备注在模块的管线里出）
+    compile_only: bool = false, // 出完目标文件就停，不链接（LSP 收备注）
 };
 
 // 查完的钩子：(ctx, 装好的程序, 查完的整个程序或者空的)
@@ -78,8 +84,63 @@ pub const Result = struct {
     error_names: []const u8 = "",
     watched: [][]const u8 = &.{},
     c_sources: [][]const u8 = &.{},
+    remarks: []Remark = &.{}, // Options.remarks：用户自己的包里的，按位置排好、去重（也从 a 分配）
 };
 
+// 一条优化备注（同 C++ 版的 Remark）：位置是调试信息里的 .bsl，行列从 1 数（列按码点）
+pub const Remark = struct {
+    kind: u8, // 0 做了、1 没做、2 分析
+    pass: []const u8, // inline、loop-vectorize、slp-vectorizer、loop-unroll
+    file: []const u8,
+    line: u32,
+    col: u32,
+    message: []const u8,
+};
+
+// 收备注（几个生成线程同时报）：keep 不空时只留这些文件的（file_key），only 不空时只留这个 pass 的
+const RemarkList = struct {
+    a: mem.Allocator,
+    lock: sync.Mutex = .{},
+    keep: Set([]const u8) = .{},
+    only: []const u8 = "",
+    list: List(Remark) = .{},
+};
+
+fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const u8, line: u32, col: u32, message: [*:0]const u8) void {
+    const r = user.? as *RemarkList;
+    const p: []const u8 = c.span(pass);
+    if (r.only.len != 0 and p != r.only) return;
+    var g = r.lock.lock();
+    defer g.deinit();
+    const f: []const u8 = c.span(file);
+    if (r.keep.len() != 0) {
+        var tmp = mem.Arena.init(r.a);
+        defer tmp.deinit();
+        if (!r.keep.contains(load.file_key(tmp.allocator(), f))) return;
+    }
+    r.list.push(r.a, .{ .kind = kind as u8, .pass = mem.dupe(r.a, u8, p).!, .file = mem.dupe(r.a, u8, f).!, .line, .col, .message = mem.dupe(r.a, u8, c.span(message)).! }).!;
+}
+
+fn remark_less(x: *const Remark, y: *const Remark) bool {
+    if (x.file != y.file) return mem.less(x.file, y.file);
+    if (x.line != y.line) return x.line < y.line;
+    if (x.col != y.col) return x.col < y.col;
+    if (x.pass != y.pass) return mem.less(x.pass, y.pass);
+    return mem.less(x.message, y.message);
+}
+
+// 排好序、去掉一样的（泛型实例、贴进来的 inline fn 同一处报几次），拷进 a
+fn sorted_remarks(a: mem.Allocator, list: []Remark) []Remark {
+    list.sort_by(remark_less);
+    var out: List(Remark) = .{};
+    for (list, 0..) |r, i| {
+        if (i != 0 and !remark_less(&list[i - 1], &r)) continue;
+        out.push(a, .{ .kind = r.kind, .pass = mem.dupe(a, u8, r.pass).!, .file = mem.dupe(a, u8, r.file).!, .line = r.line, .col = r.col, .message = mem.dupe(a, u8, r.message).! }).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+// a 要线程安全（生成的几个线程同时从它分配：mem.gpa() 这样的，不能是 Arena）；Result 里的从它分配，用完 free_result
 pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var opts = options;
     const fuzzing = opts.fuzz != null;
@@ -163,7 +224,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     api.dispose_target_machine(probe);
     // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
     // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-    const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot;
+    const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks;
     // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
     const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
     const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
@@ -178,9 +239,18 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache").!;
     const cache = Cache{ .dir = fmt.alloc_print(al, $"{cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
     io.blocking().make_path(cache.dir) catch {};
-    var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache };
+    // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
+    var remarks = RemarkList{ .a = al };
+    if (opts.remarks) {
+        for (p.units.items) |u| {
+            if (!p.packages.items[u.package].external and !u.is_c) _ = remarks.keep.put(al, u.key).!;
+        }
+    }
+    var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null };
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
+    if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
+    if (opts.compile_only) return .{ .ok = true, .remarks = sorted_remarks(a, remarks.list.items) };
     if (opts.patch.len != 0) {
         var pr = link_patch(a, al, tc, objs.items, opts);
         if (pr.ok) hot_info(a, &pr, &p, &w, on_reload);
@@ -231,7 +301,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             };
         }
     }
-    var r = Result{ .ok = true, .exe };
+    var r = Result{ .ok = true, .exe, .remarks = sorted_remarks(a, remarks.list.items) };
     if (fuzz_target) |f| {
         const t = f.test_decl.?;
         r.fuzz_name = mem.dupe(a, u8, t.name).!;
@@ -262,6 +332,12 @@ pub fn free_result(a: mem.Allocator, r: Result) void {
     mem.free(a, r.watched);
     for (r.c_sources) |f| mem.free(a, f);
     mem.free(a, r.c_sources);
+    for (r.remarks) |x| {
+        mem.free(a, x.pass);
+        mem.free(a, x.file);
+        mem.free(a, x.message);
+    }
+    mem.free(a, r.remarks);
 }
 
 // run --hot 要的（起的那版和补丁都给）：on_reload 的符号、错误名、要看的源文件和其中包里的 C
@@ -384,6 +460,8 @@ const Work = struct {
     cov: *const Coverage, // --coverage
     obj_dir: []const u8,
     cache: Cache,
+    remarks: ?*RemarkList = null, // 收优化备注：不用缓存，优化时装上收备注的处理
+    remarks_only: bool = false, // 只为收备注优化一遍（S032 的查）：不出目标文件
     next: u32 = 0,
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
@@ -475,16 +553,21 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
     if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
-    const cached = if (opts.on_module != null) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
-    if (!opts.emit_llvm and opts.on_module == null and toolchain.exists(cached)) {
+    const fresh = opts.on_module != null or work.remarks != null; // 要的是这次优化的过程：不用缓存
+    const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
+    if (!opts.emit_llvm and !fresh and toolchain.exists(cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
     const instrument = if (work.fuzz_target != null) work.l.ext.fuzzer_coverage else null;
-    target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument }) catch {
+    if (work.remarks) |r| work.l.ext.remarks(m, on_remark, r);
+    const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument });
+    if (work.remarks != null) work.l.ext.remarks(m, null, null); // 不再引用 r
+    optimized catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
     };
+    if (work.remarks_only) return "";
     if (opts.hot) target.expose_hot(api, m);
     if (opts.on_module) |h| {
         if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件
@@ -503,6 +586,53 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     };
     return cached;
+}
+
+// @vectorize(.require)（release 档）：有这种循环的模块照“一个模块一个目标文件”的管线另外优化一遍（不出目标文件，只为收向量化的备注；
+// ThinLTO 的构建在链接时才向量化，那时拿不到备注），这个位置要有“向量化了”的备注，没有的报 S032、附上 LLVM 说的原因（同 C++ 版）
+fn vector_check(work: *const Work, al: mem.Allocator) bool {
+    const w = work.w;
+    var rs = RemarkList{ .a = al, .only = "loop-vectorize" };
+    var vw = work.*;
+    vw.thin = false;
+    vw.remarks = &rs;
+    vw.remarks_only = true;
+    vw.opts.on_module = null;
+    vw.opts.emit_llvm = false;
+    const api = &work.l.api;
+    const tm = target.machine(api, true) catch return false;
+    defer api.dispose_target_machine(tm);
+    var done_units: List(u32) = .{};
+    defer done_units.deinit(al);
+    for (w.vectorize_required.items) |s| {
+        if (done_units.items.contains(s.unit)) continue;
+        done_units.push(al, s.unit).!;
+        if (compile_module(&vw, al, tm, s.unit, "") == null) return false;
+    }
+    var bad = false;
+    for (w.vectorize_required.items) |s| {
+        const u = w.prog.units.items[s.unit];
+        const lines = doc.Lines.init(al, u.text);
+        const line = lines.line_of(s.begin);
+        const col = lines.col_of(s.begin);
+        var done = false;
+        var missed = false;
+        var why: List([]const u8) = .{};
+        defer why.deinit(al);
+        for (rs.list.items) |r| { // 做成了的备注在循环的位置；原因常在循环里那条指令的位置（同一行）
+            if (r.line != line or load.file_key(al, r.file) != u.key) continue;
+            if (r.kind == 0 and r.col == col) done = true;
+            if (r.kind == 1 and r.col == col) missed = true;
+            if (r.kind != 0 and !r.message.starts_with("loop not vectorized (Force") and r.message != "loop not vectorized" and !why.items.contains(r.message)) why.push(al, r.message).!;
+        }
+        if (done or !missed) continue; // 没有备注：循环整个算掉了、展开没了、函数内联后删了——没有要向量化的循环，不算错
+        bad = true;
+        var reasons: List(u8) = .{};
+        defer reasons.deinit(al);
+        for (why.items) |x| reasons.append_slice(al, fmt.alloc_print(al, $"\n  {x}").!).!;
+        io.eprintln($"{u.path}:{line}:{col}: error[S032]: '@vectorize(.require)': this loop wasn't vectorized{reasons.items}");
+    }
+    return !bad;
 }
 
 // 清理缓存（同 C++ 用的 LLVM pruneCache 的默认策略）：最多二十分钟清一次（目录里的 prune.stamp 记着上次），

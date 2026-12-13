@@ -380,6 +380,7 @@ pub const Program = struct {
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.core.diag.runner（导出 bs_test_main）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
+    overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: List(CWrap) = .{},
     c_units: List(u32) = .{}, // C 头文件翻出来的模块
     // 装的时候用的
@@ -860,11 +861,12 @@ pub const Program = struct {
         const key = self.key_of(file);
         if (entry) self.entry_dir = parent(key);
         if (self.by_key.get(key)) |u| return u;
-        const text = io.read_file(io.blocking(), a, file) catch |e| {
+        const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| t as []const u8 else null) else null;
+        const text = if (unsaved) |t| t else (io.read_file(io.blocking(), a, file) catch |e| {
             if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {display_path(a, file)}: {#error_name(e)}").!);
             if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}").!;
             return no_unit;
-        };
+        });
         const id = self.units.items.len as u32;
         self.by_key.put(a, key, id).!;
         const shown = display_path(a, file);

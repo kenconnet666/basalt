@@ -145,6 +145,13 @@ BASALT_API void bs_llvm_coverage(void *module, const bs_cov_function *fns, size_
    返回报告（bs_free 放）；出错时返回 null，*error 是说明（bs_free 放） */
 BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const char *const *files, size_t n, char **error);
 
+/* 优化备注（LSP 收、@vectorize(.require) 查没做成的）：给模块的 context 装上收备注的处理，之后优化这个模块时一条调一次 sink
+   （只收对写代码的人有用的几个 pass：没做的 inline、loop-vectorize、slp-vectorizer、loop-unroll；同 C++ 版的后端）。
+   kind：0 做了、1 没做、2 分析；file 是调试信息里的路径，行列从 1 数；字符串只在调用里有效。sink 为 null 时换回默认的处理。
+   几个模块在几个线程里优化：各自的 context 各装各的，sink 自己加锁 */
+typedef void (*bs_remark_sink)(void *user, int kind, const char *pass, const char *file, unsigned line, unsigned col, const char *message);
+BASALT_API void bs_llvm_remarks(void *module, bs_remark_sink sink, void *user);
+
 /* run --hot（按函数打补丁的热重载）：模块优化完先 prepare（Windows 上线程局部变量的取地址函数、私有常量按内容起名）；
    fingerprints 给每个外部可见函数的指纹和模块的样子（一行一个 "fn\t名字\t指纹"、"var\t名字\t样子"、"struct\t名字\t样子"，bs_free 放）；
    make_patch 把模块改成补丁：留下 keep 里的函数（一行一个名字），别的函数、可变的全局变量引用 exe 里的，常量抄一份 */

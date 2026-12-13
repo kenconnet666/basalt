@@ -10,6 +10,7 @@ C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹�
 import std.core.mem;
 import std.core.collections.{List, HashMap, Set};
 import ..load;
+import .code_index;
 import ..syntax.ast;
 import .types;
 import .hir;
@@ -144,6 +145,8 @@ pub const Options = struct {
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
     decls_only: bool = false, // 只解析声明（转储对照用）：不查函数体、默认值、初值，不处理声明的属性（同 C++ 的 CheckOptions::decls_only）
+    index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
+    probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
 };
 
@@ -162,6 +165,20 @@ pub fn check_world(w: *World) void {
     reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
     drain(w);
     report_escapes(w); // S031：只报运行时走得到的函数里的
+    // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
+    // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
+    if (w.opts.index != null or w.opts.probe != null) {
+        const mark = w.mark();
+        var made = true;
+        while (made) {
+            made = false;
+            for (w.mods) |*m| {
+                if (code_index.instantiate_unused(m)) made = true;
+            }
+            drain(w);
+        }
+        w.rewind(mark);
+    }
     for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
     if (w.mods.len != 0) find_main(&w.mods[0]);
 }
@@ -220,6 +237,8 @@ pub const Checker = struct {
     thunks: HashMap(*hir.Function, *hir.Function) = .{}, // 具名函数交给 Fn 时的转接函数（每个模块一份）
     defaults: HashMap([]const u8, *hir.Function) = .{}, // 接口的默认实现按具体的类型展开的（键是方法的声明和类型）
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
+    placeholders: u32 = 0, // LSP：造过几个占位的类型（code_index.bsl 的 instantiate_unused；名字里带序号）
+    placeholder_done: Set(u64) = .{}, // 造过占位实例的泛型（声明的地址；每个最多一次）
     exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）
 
     pub fn src(self: *const Checker) *load.Unit {
@@ -233,6 +252,12 @@ pub const Checker = struct {
     // 这个模块里的位置
     pub fn at(self: *const Checker, s: ast.Span) Span {
         return .{ .unit = self.unit, .begin = s.begin, .end = s.end };
+    }
+
+    // 别的模块里的位置
+    pub fn at_unit(self: *const Checker, unit: u32, s: ast.Span) Span {
+        _ = self;
+        return .{ .unit, .begin = s.begin, .end = s.end };
     }
 
     pub fn err(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
@@ -345,6 +370,8 @@ pub const World = struct {
     escapes_reported: bool = false,
     todo_sites: HashMap([]const u8, u32) = .{}, // 查函数体时碰到还没移植的写法：哪个文件的哪一行（body.bsl:120）、几次（挑下一块补什么）
     todo_reasons: HashMap([]const u8, u32) = .{}, // 同上，细到原因（哪个内建、哪种节点）
+    error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
+    vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
     skipped: List(Span) = .{}, // 还没移植、没查的地方（全局变量的初值、默认值、声明的属性……）：自举的对照不看这里的诊断和期望
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）

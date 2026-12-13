@@ -12,6 +12,7 @@ import ..load;
 import ..syntax.ast;
 import ..syntax.lexer;
 import ..syntax.doc;
+import .code_index;
 
 fn is_upper(c: u8) bool {
     return c >= 'A' and c <= 'Z';
@@ -218,7 +219,7 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
 }
 
 // 泛型函数：有 $T、comptime 参数或者类型参数（T: type）——同 C++ 的 is_generic_fn
-fn is_generic_fn(f: *const ast.FnDecl) bool {
+pub fn is_generic_fn(f: *const ast.FnDecl) bool {
     if (is_type_kw(f.ret)) return true;
     for (f.params) |p| {
         if (p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty)) return true;
@@ -287,6 +288,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
         if (e.decl == imp) target = e.target;
     }
     const member = target.member;
+    code_index.index_import_path(c, imp, target.unit, member.len == 0); // LSP：路径的每段指到模块
     if (imp.glob) {
         if (member.len != 0) {
             c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'.*' brings in what a module exports; '{member}' is a declaration").!);
