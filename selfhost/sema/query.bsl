@@ -327,7 +327,6 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const body = new_block(&inner, s);
     body.stmts.push(b.al(), st(&inner, s, .{ .while_ = all })).!;
     inner.pop_scope();
-    if (inner.todo) b.todo = true; // 生成器里还没移植的：外面的函数一起不比
     const item = yt orelse return error_expr(b, s);
     const gen = std_instance(b, "std.core.concurrent.co", "Gen", &.{item}, s) orelse return error_expr(b, s);
     need_frames(b, s);
@@ -337,7 +336,6 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     params[0] = ctx;
     func.params = params;
     func.body = body;
-    func.todo = inner.todo;
     c.w.functions.push(c.w.a, func).!;
     var inits: List(*hir.Expr) = .{}; // 外层这一帧里去拿（外层也是 lambda / 生成器时经它的上下文）
     for (frame.captured.items) |l| inits.push(b.al(), place_in(b, l, s)).!;
@@ -762,7 +760,6 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
     }
     body.stmts.push(b.al(), st(&inner, s, .{ .return_ = .{ .value = mk(&inner, tt.bool_t, s, .{ .bool_ = false }) } })).!;
     inner.pop_scope();
-    if (inner.todo) b.todo = true;
     func.body = body;
     w.functions.push(w.a, func).!;
     return if (ok) func else null;

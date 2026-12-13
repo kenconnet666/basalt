@@ -9,16 +9,13 @@
 - 类型的成员、方法、实例的绑定、套在谁里面跟着类型走（types.bsl 的 `Named`），C++ 版是 Checker / World 的几张旁表；
 - 编译期的值是 hir.bsl 的 `Value`。
 
-表达式还没移植：数组长度、#Vector 的长度、泛型的值实参先只认字面量和它们的四则运算，枚举成员写的值、默认值、初值、
-声明的属性（@derive……）不查（同 C++ 的 decls_only）；碰到要编译期求值的（类型函数、#TypeOf、编译期 if 选类型……）记进
-`Checker.todo`，对照的测试跳过那个模块。转储 `decls_dump` 同 C++ 的 `basalt dump decls`（C 接口 bs_decls）。
+类型里要编译期求值的（数组和 #Vector 的长度、#Int 的位数、泛型的值实参、类型函数、#TypeOf、编译期 if 选类型）：函数体里
+照局部的写法查，函数体以外照全局常量的初值查（body.bsl 的 check_outside / type_outside）。
 *//
 
-import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import ..load;
 import ..syntax.ast;
 import .hir;
 import .types;
@@ -64,23 +61,6 @@ pub const Ctx = struct {
 // 报错：位置在 x 的模块里
 inline fn report(x: Ctx, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     x.c.err(code, x.c.at(span), fmt.alloc_print(x.al(), s).!);
-}
-
-// 碰到还没移植的写法（要编译期求值的）：记下，对照的测试跳过写它的模块
-fn todo(x: Ctx, at: builtin.Src = #src()) void {
-    x.c.todo = true;
-    x.c.w.resolve_todos += 1;
-    note_todo_site(x.c.w, at);
-}
-
-// 整个查（不是只解析声明）时还没移植、没查的一段：记下，对照的测试不看这里
-fn skip_range(x: Ctx, s: ast.Span) void {
-    if (!x.c.w.opts.decls_only) x.c.w.skipped.push(x.al(), x.c.at(s)).!;
-}
-
-// 带属性的声明：属性那一步以前整个不比（属性的诊断报在声明的名字上，@derive 造的方法别处会调）
-fn skip_attrs(x: Ctx, attrs: []ast.Attr, decl: ast.Span) void {
-    if (attrs.len != 0) skip_range(x, decl);
 }
 
 fn is_error(t: *const Type) bool {
@@ -451,14 +431,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
         .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
             if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
             if (!looks_like_type(x.c, i.then) or !looks_like_type(x.c, i.otherwise)) return null; // 两支是值的（字符串、数）：是常量，不是类型
-            if (x.c.w.opts.decls_only) {
-                todo(x);
-                return null;
-            }
-            return type_outside(x, n) orelse {
-                todo(x);
-                return x.error_t();
-            };
+            return type_outside(x, n);
         },
         else => return null,
     }
@@ -525,14 +498,10 @@ pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
 }
 
 // Partial(Style)：返回 type 的泛型函数（类型函数）
-// 类型函数的调用当类型：只解析声明时不跑（对照记成没移植）
+// 类型函数的调用当类型：检查时就跑完
 fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
     if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // 函数体里：实参能用局部变量（First(co.TaskOutput(fs[0].type))）
-    if (!x.c.w.opts.decls_only) {
-        if (type_outside(x, n)) |t| return t;
-    }
-    todo(x);
-    return x.error_t();
+    return type_outside(x, n);
 }
 
 fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
@@ -670,12 +639,8 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
             if (b.name == "Int") return int_type(x, n, b);
             if (b.name == "Fixed") return fixed_type(x, n, b);
-            if (x.c.w.opts.decls_only) return x.error_t(); // 只解析声明：类型的值要编译期求值，不算
             if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // #TypeOf(x)、#return_type(F)：当值查、要是一个类型
-            return type_outside(x, n) orelse {
-                todo(x);
-                return x.error_t();
-            };
+            return type_outside(x, n);
         },
         .self_type => {
             if (x.self_t) |t| return t; // 接口的签名、默认实现里：具体的类型
@@ -702,23 +667,12 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 report(x, "S002", a.len.span, $"'[_]T' takes its length from an array literal: write '[_]T{{ … }}', or give the length");
                 return x.error_t();
             }
-            if (!x.c.w.opts.decls_only) {
-                const r = if (x.scope) |sb| const_int_in(sb, a.len, x.tt().usize_t()) else const_int_of(x, a.len, x.tt().usize_t());
-                if (r.todo) {
-                    todo(x); // 要编译期求值的长度：那一步
-                    return x.error_t();
-                }
-                const v = r.v orelse {
-                    if (!r.failed) report(x, "S019", a.len.span, $"an array length must be a compile-time constant");
-                    return x.error_t();
-                };
-                return x.tt().array(elem, v as u64);
-            }
-            const len = const_int(x, a.len, 0) orelse { // 要编译期求值的长度：还没移植
-                todo(x);
+            const r = type_int(x, a.len, x.tt().usize_t());
+            const v = r.v orelse {
+                if (!r.failed) report(x, "S019", a.len.span, $"an array length must be a compile-time constant");
                 return x.error_t();
             };
-            return x.tt().array(elem, len as u64);
+            return x.tt().array(elem, v as u64);
         },
         .optional_type => |inner| {
             const e = resolve_type(x, inner);
@@ -751,7 +705,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         .error_union_type => |u| return error_union_type(x, u.set, u.payload),
         .unary => |u| { // 表达式位置上的 !T（类型实参 co.Task(!u32)）：解析成了逻辑非，这里要的是类型
             if (u.op == .bang) return error_union_type(x, null, u.operand);
-            todo(x);
+            report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
         .unsupported => |what| {
@@ -809,8 +763,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     }
     // 函数体里 f.type、#fields(T)[0].type（编译期的类型值）：当值查、要是一个类型（同 #TypeOf）
     if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span);
-    todo(x); // 函数体以外的编译期类型值
-    return x.error_t();
+    return type_outside(x, n); // 函数体以外：照全局常量的初值查
 }
 
 // E!T；!T 是“任何错误”
@@ -855,23 +808,13 @@ fn int_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         report(x, "S010", b.args[0].span, usage);
         return x.error_t();
     }
-    var bits: ?i128 = null;
-    if (x.scope) |sb| { // 函数体里：位数能写局部常量、#bits(T) 这类编译期的式子（同数组的长度）
-        const r = const_int_in(sb, b.args[1], x.tt().int_t(32, false, false));
-        if (r.todo) {
-            todo(x);
-            return x.error_t();
-        }
-        const got = r.v orelse {
-            if (!r.failed) report(x, "S019", b.args[1].span, $"the bit count of '#Int' must be a compile-time constant");
-            return x.error_t();
-        };
-        bits = if (got >= 0 and got <= types.max_int_bits) got as i128 else -1; // 越界的照下面报
-    }
-    const v = bits orelse const_int(x, b.args[1], 0) orelse {
-        todo(x);
+    // 位数能写常量的名字、#bits(T) 这类编译期的式子（同数组的长度）
+    const r = type_int(x, b.args[1], x.tt().int_t(32, false, false));
+    const got = r.v orelse {
+        if (!r.failed) report(x, "S019", b.args[1].span, $"the bit count of '#Int' must be a compile-time constant");
         return x.error_t();
     };
+    const v: i128 = if (got >= 0 and got <= types.max_int_bits) got as i128 else -1; // 越界的照下面报
     const signed = which == "signed";
     const min: i128 = if (signed) 2 else 1;
     if (v < min or v > types.max_int_bits) {
@@ -893,23 +836,12 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         report(x, "S002", b.args[0].span, $"'#Fixed' is built on an integer type like i32 or u16, found {x.name(it)}");
         return x.error_t();
     }
-    var frac: ?i128 = null;
-    if (x.scope) |sb| {
-        const r = const_int_in(sb, b.args[1], x.tt().int_t(32, false, false));
-        if (r.todo) {
-            todo(x);
-            return x.error_t();
-        }
-        const got = r.v orelse {
-            if (!r.failed) report(x, "S019", b.args[1].span, $"the fraction bits of '#Fixed' must be a compile-time constant");
-            return x.error_t();
-        };
-        frac = if (got >= 0 and got <= 1 << 20) got as i128 else -1;
-    }
-    const f = frac orelse const_int(x, b.args[1], 0) orelse {
-        todo(x);
+    const r = type_int(x, b.args[1], x.tt().int_t(32, false, false));
+    const got = r.v orelse {
+        if (!r.failed) report(x, "S019", b.args[1].span, $"the fraction bits of '#Fixed' must be a compile-time constant");
         return x.error_t();
     };
+    const f: i128 = if (got >= 0 and got <= 1 << 20) got as i128 else -1;
     const top: i128 = it.data.int.bits - (if (it.data.int.is_signed) 1 else 0);
     if (f < 0 or f > top) {
         report(x, "S007", b.args[1].span, $"'#Fixed({x.name(it)}, …)' takes 0 … {top} fraction bits, not {f}");
@@ -932,23 +864,13 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     }
     var lens = [2]u32{ 1, 1 };
     for (0..dims) |i| {
-        var known: ?i128 = null;
-        if (x.scope) |sb| { // 函数体里：长度能写局部常量（const n = #lanes(f32); #Vector(n, f32)），同数组的长度
-            const r = const_int_in(sb, b.args[i], x.tt().usize_t()); // 同数组的长度：usize（comptime N: usize 直接能用）
-            if (r.todo) {
-                todo(x);
-                return x.error_t();
-            }
-            const got = r.v orelse {
-                if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
-                return x.error_t();
-            };
-            known = if (got > 0 and got <= max_lanes) got as i128 else 0; // 越界的照下面报
-        }
-        const v = known orelse const_int(x, b.args[i], 0) orelse {
-            todo(x);
+        // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize
+        const r = type_int(x, b.args[i], x.tt().usize_t());
+        const got = r.v orelse {
+            if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
             return x.error_t();
         };
+        const v: i128 = if (got > 0 and got <= max_lanes) got as i128 else 0; // 越界的照下面报
         if (v <= 0 or v > max_lanes) {
             const what = if (!matrix) "length" else if (i == 0) "row count" else "column count";
             report(x, "S007", b.args[i].span, $"the {what} of '#{b.name}' is a constant from 1 to 256");
@@ -976,8 +898,7 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
 
 // ---------------------------------------------------------------- 编译期的整数（表达式移植过来以前的最小版本）
 
-// 字面量、泛型实例绑定的整数，和它们的 + - * / % << >> & | ^ 和取负；算不了的给 null（调用方记 todo）。
-// 常量的名字（const n = 4;）要全局变量的初值，是表达式那一步（C++ 的 decls_only 也不查初值），先不认
+// 快的那一步：字面量、泛型实例绑定的整数，和它们的 + - * / % << >> & | ^ 和取负；算不了的给 null（调用方再照表达式查）
 fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
     if (depth > 64) return null;
     switch (n.data) {
@@ -1069,7 +990,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     return type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
 }
 
-// 编译期的实参：整数、bool、字符串（结构体、数组这些要表达式，还没移植）
+// 类型构造器的编译期实参：整数、bool、字符串（写字面量、常量的名字、编译期的式子都行；函数体里能用局部常量）
 fn comptime_value(x: Ctx, n: *ast.Node) ?hir.Value {
     switch (n.data) {
         .bool_lit => |b| return .{ .bool_ = b },
@@ -1077,8 +998,20 @@ fn comptime_value(x: Ctx, n: *ast.Node) ?hir.Value {
         else => {},
     }
     if (const_int(x, n, 0)) |v| return .{ .int = .{ .v, .ty = x.tt().untyped_int_t } };
-    todo(x);
+    const e = ct_known(if (x.scope) |sb| expr(sb, n, null) else check_outside(x, n, null));
+    switch (e.data) {
+        .int => |v| return .{ .int = .{ .v = v as i128, .ty = x.tt().untyped_int_t } },
+        .bool_ => |v| return .{ .bool_ = v },
+        .str => |t| return .{ .str = .{ .text = t, .at = x.c.at(n.span) } },
+        else => {},
+    }
+    if (!is_error(e.ty)) report(x, "S019", n.span, $"a type's compile-time argument must be an integer, a bool or a string known when compiling");
     return null;
+}
+
+// 类型里的编译期整数（数组和 #Vector 的长度、#Int 的位数、#Fixed 的小数位）：函数体里能写局部常量，函数体以外照全局常量的初值算
+fn type_int(x: Ctx, n: *ast.Node, want: *Type) ConstInt {
+    return if (x.scope) |sb| const_int_in(sb, n, want) else const_int_of(x, n, want);
 }
 
 // 实参写出来最长多少（超了是泛型拿越来越大的实参实例化自己，S028）
@@ -1251,7 +1184,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
     }
     resolve_type_decls(x, t);
     nd.state = .resolved;
-    if (!x.c.w.opts.decls_only) delegates(x, t); // 自己写了的方法都登记了：它们不生成
+    delegates(x, t); // 自己写了的方法都登记了：它们不生成
     apply_type_attrs(x, t);
 }
 
@@ -1259,7 +1192,6 @@ fn resolve_named(c: *Checker, t: *Type) void {
 //（@flags 在排成员时、结构体的 @align 在排字段时就用了）
 fn apply_type_attrs(x: Ctx, t: *Type) void {
     const nd = t.named().?;
-    if (x.c.w.opts.decls_only) return;
     var udas: List(*hir.Expr) = .{};
     for (nd.attrs) |a| {
         if (a.name == "derive") {
@@ -1492,12 +1424,10 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
         st.fields.push(x.al(), sf).!;
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .field, false);
     }
-    if (!x.c.w.opts.decls_only) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
-        for (decl.fields, 0..) |f, i| {
-            const dv = f.value orelse continue;
-            if (i >= st.fields.items.len) break;
-            if (field_default(x, &st.fields.items[i], dv)) skip_range(x, dv.span);
-        }
+    for (decl.fields, 0..) |f, i| { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
+        const dv = f.value orelse continue;
+        if (i >= st.fields.items.len) break;
+        field_default(x, &st.fields.items[i], dv);
     }
     if (decl.packed) {
         var aligned = st.align != 0;
@@ -1601,15 +1531,11 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             if (f.value) |fv| report(x, "S002", fv.span, $"a '@flags' member has no value: its position is its bit");
             v = (1 as i128) << (#min(et.members.items.len, 126) as u7);
         } else if (f.value) |dv| {
-            if (!x.c.w.opts.decls_only) {
-                const r = const_int_of(x, dv, null);
-                if (r.todo) {
-                    skip_range(x, dv.span); // 要编译期求值的：那一步
-                } else if (r.v) |cv| {
-                    v = cv as i128;
-                } else if (!r.failed) {
-                    report(x, "S019", dv.span, $"an enum member's value must be a compile-time integer");
-                }
+            const r = const_int_of(x, dv, null);
+            if (r.v) |cv| {
+                v = cv as i128;
+            } else if (!r.failed) {
+                report(x, "S019", dv.span, $"an enum member's value must be a compile-time integer");
             }
         }
         if (et.member_index(f.name) != null) {
@@ -1743,11 +1669,8 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
         report(x, "S025", a.span, $"'@{a.name}' takes one value: '@{a.name}(.{{ … }})'");
         return null;
     }
-    if (x.c.w.opts.decls_only) return null;
     const arg = if (a.args.len == 1) a.args[0] else empty_init_node(x, a.span);
-    const r = check_outside(x, arg, t);
-    if (r.todo) return null;
-    const e = ct_known(r.e);
+    const e = ct_known(check_outside(x, arg, t));
     if (is_error(e.ty)) return null;
     if (!is_constant(e)) {
         report(x, "S019", arg.span, $"an attribute's value must be a compile-time constant");
@@ -2118,11 +2041,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         }
         if (p.value) |dv| {
             seen_default = true;
-            if (!w.opts.decls_only) {
-                const d = param_default(x, t, dv);
-                if (d == null and !is_src_call(dv)) skip_range(x, dv.span); // 要编译期求值的：那一步（#src() 在调用处补）
-                defaults[ci] = d;
-            }
+            defaults[ci] = param_default(x, t, dv); // #src() 这类是空的：在调用处补
         } else if (seen_default) {
             report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
         }
@@ -2156,7 +2075,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         }
     }
     func.ty = x.tt().function(params.items, ret);
-    if (!w.opts.decls_only) fn_attrs(x, func, f);
+    fn_attrs(x, func, f);
     if (f.is_inline) func.inline_always = true; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
     if (f.is_extern) {
         if (f.body) |b| {
@@ -2166,7 +2085,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         report(x, "P001", f.name_span, $"the function '{f.name}' needs a body");
     } else if (func.version_checks.len != 0) {
         make_versions(x, func);
-    } else if (!w.opts.decls_only) {
+    } else {
         const root = f.is_export and x.c.src().requested; // 有人要的模块的 export fn：C 那边会调，当根（load.bsl 的 Unit.requested）
         if (x.c.src().lazy and !root and func.env == null and func.self_t == null) {
             func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
@@ -2184,7 +2103,7 @@ fn make_versions(x: Ctx, func: *hir.Function) void {
     if (f.is_inline or func.is_export or func.comptime_only or func.env != null or func.self_t != null) {
         report(x, "S025", f.name_span, $"'@target(.{{ … }})' makes versions of a plain function (not inline, exported, generic or a method of a generic type)");
         func.version_checks = &.{};
-        if (!c.w.opts.decls_only) c.bodies.push(x.al(), func).!;
+        c.bodies.push(x.al(), func).!;
         return;
     }
     for (func.version_checks) |checks| {
@@ -2218,12 +2137,11 @@ fn add_version(x: Ctx, func: *hir.Function, features: []const u8, tag: []const u
     v.params = ps;
     v.version_checks = &.{};
     v.versions = .{};
-    v.users = .{};
     v.target_features = features;
     v.symbol = fmt.alloc_print(x.al(), $"{func.symbol}.{tag}").!;
     v.version_of = func;
     c.w.functions.push(c.w.a, v).!;
-    if (!c.w.opts.decls_only) c.bodies.push(x.al(), v).!;
+    c.bodies.push(x.al(), v).!;
     func.versions.push(x.al(), v).!;
 }
 
@@ -2419,121 +2337,6 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         g.ty = t orelse x.error_t();
         return;
     }
-    if (x.c.w.opts.decls_only) {
-        g.ty = t; // 只解析声明：初值不查，没写类型的不知道类型
-        return;
-    }
     global_attrs(x, g, v);
-    if (global_init(x, g, v, val, t)) { // 要编译期求值的初值：那一步
-        skip_range(x, s.decl.?.span);
-        g.ty = t;
-    }
-}
-
-// ---------------------------------------------------------------- 解析完声明的转储（同 C++ 的 dump_decls / C 接口 bs_decls）
-
-const severity_names = [_][]const u8{ "error", "warning", "note", "hint" };
-
-pub const DeclsDump = struct {
-    text: []u8,
-    todo: []bool, // 每个模块碰到了还没移植的写法没有：对照时跳过
-};
-
-// 装 path 的程序、每个模块收名字、解析声明，转储成 bs_decls 的写法；结果从 a 分配
-pub fn decls_dump(a: mem.Allocator, path: []const u8) mem.Error!DeclsDump {
-    var p = load.Program.init(a);
-    defer p.deinit();
-    if (!p.load(path)) return .{ .text = try mem.dupe(a, u8, "failed\n"), .todo = &.{} };
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    var tt = TypeTable.init(al);
-    defer tt.deinit();
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .decls_only = true } };
-    w.setup();
-    for (w.mods) |*m| collect_names(m);
-    for (w.mods) |*m| resolve_decls(m);
-    var out: List(u8) = .{};
-    defer out.deinit(al);
-    for (w.mods, 0..) |*m, i| {
-        const prefix = p.units.items[i].prefix;
-        try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {prefix}\n"));
-        for (m.symbols.items) |*s| dump_symbol(al, &out, s);
-    }
-    for (w.diags.items) |d| { // 位置带模块的下标（u3）：对照时按模块跳过
-        const sev = severity_names[d.severity as usize];
-        try out.append_slice(al, try fmt.alloc_print(al, $"! {sev} {d.code} {where(al, d.span)} {d.message}\n"));
-        for (d.notes.items) |n| try out.append_slice(al, try fmt.alloc_print(al, $"  note {where(al, n.span)} {n.message}\n"));
-    }
-    const skip = try mem.alloc(a, bool, w.mods.len);
-    for (w.mods, 0..) |m, i| skip[i] = m.todo;
-    return .{ .text = try mem.dupe(a, u8, out.items), .todo = skip };
-}
-
-fn where(a: mem.Allocator, s: Span) []const u8 {
-    if (s.unit == no_unit) return fmt.alloc_print(a, $"u- {s.begin} {s.end}").!;
-    return fmt.alloc_print(a, $"u{s.unit} {s.begin} {s.end}").!;
-}
-
-fn dump_symbol(a: mem.Allocator, out: *List(u8), s: *Symbol) void {
-    switch (s.kind) {
-        .type => {
-            const shown: []const u8 = if (s.ty) |t| types.type_name(a, t) else "?";
-            out.append_slice(a, fmt.alloc_print(a, $"  type {s.name} = {shown}\n").!).!;
-            dump_named(a, out, s);
-        },
-        .fn_ => {
-            if (s.generic) {
-                out.append_slice(a, fmt.alloc_print(a, $"  fn {s.name} generic\n").!).!;
-            } else {
-                out.append_slice(a, fmt.alloc_print(a, $"  fn {s.name}: {sig_text(a, s.func)}\n").!).!;
-            }
-        },
-        .global => {
-            const kw = if (s.global != null and s.global.?.is_mut) "var" else "const";
-            const ty: []const u8 = if (s.global != null and s.global.?.ty != null) types.type_name(a, s.global.?.ty.?) else "-";
-            out.append_slice(a, fmt.alloc_print(a, $"  {kw} {s.name}: {ty}\n").!).!;
-        },
-        .alias => out.append_slice(a, fmt.alloc_print(a, $"  alias {s.name}{if (s.target != null) " ok" else " -"}\n").!).!,
-        .ctor => out.append_slice(a, fmt.alloc_print(a, $"  ctor {s.name}\n").!).!,
-        .module, .builtin_module => {}, // 收名字的转储里有
-    }
-}
-
-fn sig_text(a: mem.Allocator, func: ?*hir.Function) []const u8 {
-    const f = func orelse return "?";
-    const t = f.ty orelse return "?";
-    return types.type_name(a, t);
-}
-
-// 类型声明自己（不是别名、实例）：字段、标签和成员、变体、方法的签名（按名字排）
-fn dump_named(a: mem.Allocator, out: *List(u8), s: *Symbol) void {
-    const t = s.ty orelse return;
-    const nd = t.named() orelse return;
-    const d = s.decl orelse return;
-    if (d.data != .var_decl or nd.decl != d.data.var_decl.value) return;
-    switch (t.data) {
-        .struct_ => |st| {
-            for (st.fields.items) |f| out.append_slice(a, fmt.alloc_print(a, $"    field {f.name}: {types.type_name(a, f.ty)}\n").!).!;
-        },
-        .enum_ => |et| {
-            const tag = if (et.tag) |tg| types.type_name(a, tg) else "?";
-            out.append_slice(a, fmt.alloc_print(a, $"    tag {tag}{if (et.flags) " flags" else ""}\n").!).!;
-            for (et.members.items) |m| out.append_slice(a, fmt.alloc_print(a, $"    member {m.name}\n").!).!;
-        },
-        .union_ => |ut| {
-            for (ut.variants.items) |v| out.append_slice(a, fmt.alloc_print(a, $"    variant {v.name}: {types.type_name(a, v.payload)}\n").!).!;
-        },
-        else => {},
-    }
-    var ms: List([]const u8) = .{};
-    defer ms.deinit(a);
-    var it = nd.methods.iter();
-    while (it.next()) |e| ms.push(a, fmt.alloc_print(a, $"    method {e.key}: {sig_text(a, e.value)}\n").!).!;
-    ms.items.sort_by(less_text);
-    for (ms.items) |m| out.append_slice(a, m).!;
-}
-
-fn less_text(l: *const []const u8, r: *const []const u8) bool {
-    return mem.less(l.*, r.*);
+    global_init(x, g, v, val, t);
 }

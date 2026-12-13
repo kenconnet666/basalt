@@ -2,11 +2,9 @@
 函数体的检查（第十三批“自举”的 ③）：查一段代码时的状态 `Body`（所在的模块、类型、泛型绑定、函数、作用域、循环），函数体、语句、
 switch、for、捕获，函数体以外的一段表达式（初值、默认值、长度）和编译期求值的接口。表达式在 exprs.bsl、调用在 calls.bsl、
 接口和插值字符串在 ifaces.bsl、内建和向量在 builtins.bsl。语义照 C++ 版的 compiler/sema/check/，写法是自己定的（用户 2026-12-12：
-不必逐行照 C++）：C++ 版是 Checker 上存了又恢复的一堆字段，这里是显式的 `Body`。还没移植的写法碰到时整个函数记成没移植
-（`Function.todo`），对照的测试跳过它里面的诊断（selfhost/sema/cases.bsl）。
+不必逐行照 C++）：C++ 版是 Checker 上存了又恢复的一堆字段，这里是显式的 `Body`。
 *//
 
-import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
@@ -62,7 +60,6 @@ pub const Body = struct {
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
-    todo: bool = false, // 碰到了还没移植的写法
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
     paste: ?*Paste = null, // 贴进来的 inline fn 的体：它的帧（return 跳出、调到交过来的块时回到调用处）
     frame: ?*Frame = null, // lambda 的体：它的上下文
@@ -159,37 +156,6 @@ pub fn error_expr(b: *Body, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().error_t, span, .undef);
 }
 
-// 还没移植的写法：整段记成没移植，给一个报过错的值（不连着报）；记下是这个文件的哪一处（对照的测试按次数排，先补最多的）
-pub fn todo(b: *Body, span: ast.Span, at: builtin.Src = #src()) *hir.Expr {
-    mark_todo(b, at);
-    return error_expr(b, span);
-}
-
-// 同 todo，原因更细（哪个内建、哪种节点）：按原因记
-pub fn todo_why(b: *Body, span: ast.Span, why: []const u8) *hir.Expr {
-    mark_todo(b);
-    const w = b.x.c.w;
-    const n = w.todo_reasons.get(why) orelse 0;
-    w.todo_reasons.put(w.a, why, n + 1).!;
-    return error_expr(b, span);
-}
-
-pub fn mark_todo(b: *Body, at: builtin.Src = #src()) void {
-    b.todo = true;
-    note_todo_site(b.x.c.w, at);
-}
-
-// 记下检查器停在哪（文件名:行），对照的测试、check 按次数排
-pub fn note_todo_site(w: *World, at: builtin.Src) void {
-    var cut: usize = 0; // 文件名（不带目录）:行
-    for (at.file, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    const key = fmt.alloc_print(w.a, $"{at.file[cut..]}:{at.line}").!;
-    const n = w.todo_sites.get(key) orelse 0;
-    w.todo_sites.put(w.a, key, n + 1).!;
-}
-
 pub fn is_err(t: *const Type) bool {
     return t.data == .error_;
 }
@@ -264,7 +230,6 @@ pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
 
 fn check_test(c: *Checker, func: *hir.Function, t: *ast.TestDecl) void {
     const errors = c.w.errors;
-    const resolve_todos = c.w.resolve_todos;
     var b = Body{ .x = .{ .c }, .func };
     b.push_scope();
     const body_n = if (t.table) |tb| tb.data.for_loop.body else t.body.?;
@@ -282,8 +247,6 @@ fn check_test(c: *Checker, func: *hir.Function, t: *ast.TestDecl) void {
     }
     func.body = body;
     finish_body(&b, func, body_n.span, errors);
-    func.todo = b.todo or c.w.resolve_todos != resolve_todos;
-    if (func.todo) spread_todo(func);
 }
 
 // 模糊测试块的输入带类型（|n: u16, p: Point|；不止一个也算）：不是原样的字节
@@ -346,7 +309,6 @@ fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u3
 fn check_body(c: *Checker, func: *hir.Function) void {
     if (func.body != null) return;
     const errors = c.w.errors;
-    const resolve_todos = c.w.resolve_todos;
     const first_diag = c.w.diags.items.len;
     func.checking = true;
     defer func.checking = false;
@@ -383,8 +345,6 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         c.w.note_since(first_diag, func.site, fmt.alloc_print(c.al(), $"in the instance '{func.display}' made here").!);
     }
     if (func.version_of != null) drop_repeats(c.w, first_diag); // 多版本：同一段体查几遍报的一样的错只留一个
-    func.todo = func.todo or b.todo or c.w.resolve_todos != resolve_todos; // 查的时候它要的实例没移植完的，已经记上了
-    if (func.todo) spread_todo(func);
     func.has_errors = c.w.errors > errors;
 }
 
@@ -399,14 +359,14 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         blk.stmts.push(b.al(), st(b, end, .{ .return_ = .{ .value = mk(b, ret, end, .{ .err_wrap_ok = null }) } })).!;
     }
     const reaches = !terminates(&whole);
-    if (func.yields == null and ret.data != .void_ and !is_err(ret) and !void_err and reaches and !b.todo) { // 生成器走到末尾就是结束
+    if (func.yields == null and ret.data != .void_ and !is_err(ret) and !void_err and reaches) { // 生成器走到末尾就是结束
         if (ret.data == .noreturn) {
             rep(b, "S014", end, $"a noreturn function must not reach its end");
         } else {
             rep(b, "S014", end, $"'{func.decl.name}' returns {tname(b, ret)} but this path reaches the end without 'return'");
         }
     }
-    if (b.x.c.w.errors > errors or b.todo) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
+    if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
     for (func.params) |p| unused(b, p, "parameter ");
     for (b.locals.items) |l| unused(b, l, "");
     warn_release_hints(b);
@@ -2632,8 +2592,7 @@ pub fn run_comptime_block(c: *Checker, n: *ast.Node, index: usize) void {
     push_stmts(&b, body, blk_n.data.block.stmts);
     func.body = body;
     finish_body(&b, func, blk_n.span, errors);
-    func.todo = b.todo;
-    if (c.w.errors != errors or b.todo) return;
+    if (c.w.errors != errors) return;
     _ = ct_eval(&b, stmt_expr(&b, tt.void_t, n.span, body, mk(&b, tt.void_t, n.span, .undef)), c.at(n.span), false);
 }
 
@@ -2970,11 +2929,7 @@ pub fn ct_known(e: *hir.Expr) *hir.Expr {
 pub fn ct_eval(b: *Body, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     const w = b.x.c.w;
     const hooks = eval.Hooks{
-        .ensure_body = |f| {
-            const ok = ensure_body(w, f);
-            if (f.todo) mark_todo(b);
-            return ok and !f.todo;
-        },
+        .ensure_body = |f| ensure_body(w, f),
         .const_local = |l| const_init(b, l),
     };
     return eval.run(w, hooks, e, at, quiet);
@@ -3017,14 +2972,11 @@ pub fn type_of_value(b: *Body, e: *hir.Expr, at: ast.Span) *Type {
     return b.tt().error_t;
 }
 
-// 函数体以外写的、要查成值才知道的类型（const Owner = OwnerT();、const Slot = if (builtin.profile) On else Off;）；
-// 碰到还没移植的写法给 null
-pub fn type_outside(x: Ctx, n: *ast.Node) ?*Type {
+// 函数体以外写的、要查成值才知道的类型（const Owner = OwnerT();、const Slot = if (builtin.profile) On else Off;）
+pub fn type_outside(x: Ctx, n: *ast.Node) *Type {
     var b = Body{ .x };
     const e = check(&b, n, null);
-    if (b.todo) return null;
-    const t = type_of_value(&b, e, n.span);
-    return if (b.todo) null else t;
+    return type_of_value(&b, e, n.span);
 }
 
 // 不写 comptime 也在编译期算的（全局常量的初值、数组的长度、默认值）：常量和它们不调函数算出来的折成常量；算不了给 null，不报错
@@ -3132,47 +3084,33 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
     }
 }
 
-// 函数体以外的一段表达式（初值、默认值、长度……）：在 x 里查、落到 want 上；碰到还没移植的写法时 todo 是 true
-pub const Checked = struct { e: *hir.Expr, todo: bool };
-
-pub fn check_outside(x: Ctx, n: *ast.Node, want: ?*Type) Checked {
+// 函数体以外的一段表达式（初值、默认值、长度……）：在 x 里查、落到 want 上；常量算出来的（n / 8、const m = n * 2）折成常量
+pub fn check_outside(x: Ctx, n: *ast.Node, want: ?*Type) *hir.Expr {
     var b = Body{ .x };
-    var e = expr(&b, n, want);
-    if (!b.todo) {
-        if (fold(&b, e, n.span)) |f| e = f; // 常量算出来的（n / 8、const m = n * 2）：编译期折成常量
-    }
-    return .{ .e, .todo = b.todo };
+    const e = expr(&b, n, want);
+    return fold(&b, e, n.span) orelse e;
 }
 
-// 编译期的整数（数组的长度、枚举成员的值……）：算不了的是 null（todo 时是还没移植）
-pub const ConstInt = struct { v: ?i512, todo: bool, failed: bool };
+// 编译期的整数（数组的长度、枚举成员的值……）：算不了的是 null；failed 是报过错（不再连着报）
+pub const ConstInt = struct { v: ?i512, failed: bool };
 
 // 函数体里的编译期整数（类型里的长度）：局部常量也认（const n = 4; var buf: [n]u8）
 pub fn const_int_in(b: *Body, n: *ast.Node, want: ?*Type) ConstInt {
-    const was = b.todo;
-    b.todo = false;
     var e = expr(b, n, want);
-    const t = b.todo;
-    b.todo = was or t;
-    if (t) return .{ .v = null, .todo = true, .failed = false };
     if (fold(b, e, n.span)) |f| e = f;
-    return .{ .v = const_int(e), .todo = false, .failed = is_err(e.ty) };
+    return .{ .v = const_int(e), .failed = is_err(e.ty) };
 }
 
 pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {
-    const r = check_outside(x, n, want);
-    if (r.todo) return .{ .v = null, .todo = true, .failed = false };
-    const v = const_int(r.e);
-    return .{ .v, .todo = false, .failed = is_err(r.e.ty) };
+    const e = check_outside(x, n, want);
+    return .{ .v = const_int(e), .failed = is_err(e.ty) };
 }
 
 // 全局变量的初值（同 C++ 的 resolve_global）：有错的报，没定类型的常量（const page = 4096;）不生成变量；
-// 别的常量算出来的（const m = n * 2）编译期直接算（check_outside 里折好了）；碰到还没移植的写法返回 true
-pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) bool {
-    const r = check_outside(x, val, t0);
-    if (r.todo) return true;
+// 别的常量算出来的（const m = n * 2）编译期直接算（check_outside 里折好了）
+pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) void {
+    var e = check_outside(x, val, t0);
     if (t0 != null) same_type_twice(x.c, v);
-    var e = r.e;
     var t = t0;
     const c = x.c;
     if (t == null) {
@@ -3180,7 +3118,7 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
         if (et.is_untyped() and v.is_const and (e.data == .int or e.data == .rat)) {
             g.ty = et; // const page = 4096;：读到的地方直接是它的值
             g.init = e;
-            return false;
+            return;
         }
         if (et.is_untyped()) {
             if (v.is_const) {
@@ -3202,34 +3140,28 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
     }
     g.ty = t;
     g.init = e;
-    return false;
 }
 
-// 字段的默认值：编译期常量（写常量的名字、常量算出来的也行：折成它的值）；碰到还没移植的写法返回 true
-pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) bool {
-    const r = check_outside(x, val, f.ty);
-    if (r.todo) return true;
-    const e = ct_known(r.e);
-    if (is_err(e.ty)) return false;
+// 字段的默认值：编译期常量（写常量的名字、常量算出来的也行：折成它的值）
+pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) void {
+    const e = ct_known(check_outside(x, val, f.ty));
+    if (is_err(e.ty)) return;
     if (!is_constant(e)) {
         if (calls_function(e)) {
             x.c.err("S019", x.c.at(val.span), "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'");
         } else {
             x.c.err("S019", x.c.at(val.span), "a field's default value must be a compile-time constant");
         }
-        return false;
+        return;
     }
     f.default = e;
-    return false;
 }
 
-// 参数的默认值：在调用处补上，要是编译期常量（自己报过错的不再报）；#src() 这类每次调用不一样的是那一步，返回 true
+// 参数的默认值：在调用处补上，要是编译期常量（自己报过错的不再报）；#src() 这类每次调用不一样的给 null（在调用处补）
 pub fn param_default(x: Ctx, t: *Type, val: *ast.Node) ?*hir.Expr {
     if (val.data == .builtin_call) return null;
     const before = x.c.w.errors;
-    const r = check_outside(x, val, t);
-    if (r.todo) return null;
-    const e = ct_known(r.e);
+    const e = ct_known(check_outside(x, val, t));
     if (x.c.w.errors == before and !is_err(e.ty) and !is_constant(e)) {
         x.c.err("S024", x.c.at(val.span), "a default value must be a compile-time constant (it's filled in at each call)");
     }

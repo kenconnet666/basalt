@@ -321,10 +321,6 @@ pub const Emitter = struct {
 
     fn emit_defs(self: *Emitter, unit: u32) void {
         self.unit = unit;
-        if (self.w.mods[unit].todo) { // 检查器碰到还没移植的写法（模块级的声明）：类型、初值不完整，生成不了
-            self.todo(fmt.alloc_print(self.names.allocator(), $"module '{self.w.prog.units.items[unit].path}' has code the self-hosted checker can't check yet").!);
-            return;
-        }
         for (self.w.globals.items) |g| {
             // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
             if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
@@ -336,8 +332,8 @@ pub const Emitter = struct {
                 continue;
             }
             if (f.body == null or f.comptime_only or f.body_pending) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
-            if (f.todo or f.has_errors) { // 检查器碰到还没移植的写法（或者报过错）：HIR 不完整，生成不了
-                self.todo(fmt.alloc_print(self.names.allocator(), $"'{f.display}' has code the self-hosted checker can't check yet").!);
+            if (f.has_errors) { // 报过错（构建在检查完有错时就停了，这里兜底）：HIR 不完整，生成不了
+                self.todo(fmt.alloc_print(self.names.allocator(), $"'{f.display}' has errors").!);
                 continue;
             }
             self.define(f);

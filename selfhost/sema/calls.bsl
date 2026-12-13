@@ -740,12 +740,8 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner) |o| #int_from_ptr(o) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}{key_text}").!;
-    if (m.fn_instances.get(key)) |fn_| {
-        used_by(b, fn_);
-        return fn_;
-    }
+    if (m.fn_instances.get(key)) |fn_| return fn_;
     const func = new_function(Ctx{ .c = m, .owner, .env }, f, owner, true);
-    used_by(b, func);
     if (key_args.items.len != 0) {
         func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}").!;
         func.display = fmt.alloc_print(a, $"{func.display}{shown}").!;
@@ -757,32 +753,6 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     resolve_signature(m.w, func);
     if (m.w.diags.items.len > first_diag) m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here").!); // 签名里的错也指到调用处
     return func;
-}
-
-// 记下实例是在哪个函数里要的（lambda、贴进来的体算写它们的那个函数）；实例已经查完、没移植完时这里也算没查完
-fn used_by(b: *Body, inst: *hir.Function) void {
-    var x = b;
-    while (true) {
-        if (x.parent) |p| {
-            x = p;
-        } else if (x.paste) |pf| {
-            x = pf.caller;
-        } else {
-            break;
-        }
-    }
-    const user = x.func orelse return;
-    if (inst.body != null and inst.todo) mark_todo(b);
-    inst.users.push(b.al(), user).!;
-}
-
-// 没移植完的实例：要它的函数（一层层往上）也算没查完
-pub fn spread_todo(f: *hir.Function) void {
-    for (f.users.items) |u| {
-        if (u.todo) continue;
-        u.todo = true;
-        spread_todo(u);
-    }
 }
 
 // ---------------------------------------------------------------- lambda、函数当值、调一个值（syntax.md 第 13 节）
@@ -964,8 +934,6 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     finish_body(&inner, func, n.span, errors);
     func.captured = mem.dupe(b.al(), *hir.Local, frame.captured.items).!; // 调试信息：抓到的变量按原名看（生成时 debug.captured_vars）
     func.captured_by_value = frame.boxed;
-    func.todo = inner.todo;
-    if (inner.todo) b.todo = true; // lambda 里还没移植的：外面的函数一起不比
     c.w.functions.push(c.w.a, func).!;
     if (c_ptr) return mk(b, expected, n.span, .{ .fn_ref = func });
     if (box_ctx) |out| {
@@ -1409,7 +1377,6 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     } else {
         push_stmts(&ib, inner, fbody.data.block.stmts);
     }
-    if (ib.todo) b.todo = true;
     // !void 走到末尾：结果是没错
     const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
     if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
@@ -1479,7 +1446,6 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
         value = expr(cb, body, sig.ret);
     }
     cb.pop_scope();
-    if (cb.todo) b.todo = true;
     const v = value orelse mk(b, sig.ret, n.span, .undef);
     return stmt_expr(b, v.ty, n.span, blk, v);
 }
