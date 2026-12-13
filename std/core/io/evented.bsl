@@ -1330,6 +1330,7 @@ extern fn WSARecv(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, ov: 
 extern fn WSASend(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
 extern fn WSAGetOverlappedResult(s: u64, ov: *WinOverlapped, bytes: *u32, wait: i32, flags: *u32) i32;
 extern fn WSAGetLastError() i32;
+extern fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 @link_name("setsockopt") extern fn win_setsockopt_ev(s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32) i32;
 extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
 extern fn CancelIoEx(h: ?*anyopaque, ov: ?*WinOverlapped) i32;
@@ -1404,6 +1405,8 @@ const Uring = struct {
 
     fn init() Uring {
         if (builtin.os != .linux) return none(); // io_uring 只有 Linux 有（别的系统上同号的系统调用是别的）
+        // BASALT_NO_URING=1：当作起不来，测没有 io_uring 时的做法（macOS、qemu-user、老内核走的那条）：整组测试都能走它
+        if (getenv("BASALT_NO_URING") != null) return none();
         var p = #zero(UringParams);
         const fd = syscall(425, 256 as u32, &p) as i32; // io_uring_setup
         if (fd < 0) return none();

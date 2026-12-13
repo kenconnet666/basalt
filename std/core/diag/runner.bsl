@@ -16,6 +16,8 @@ import std.core.fmt.json;
 import std.core.io.fs;
 import std.core.concurrent.thread;
 import std.core.concurrent.sync;
+import std.core.math.time;
+import std.core.io.process;
 import std.core.collections.{List};
 import std.core.collections.sort;
 import std.core.diag.test_tags.{TagFilter, has};
@@ -155,6 +157,8 @@ const Job = struct {
     data: []u8 = &.{}, // 语料的内容
     unreadable: []u8 = &.{}, // 语料的文件读不了：这个文件的路径（不跑，算失败）
     serial: bool = false,
+    started: u64 = 0, // 开始的时刻（纳秒，原子地写；看门狗读）
+    noted: bool = false, // 看门狗说过它跑得久了
     // 跑完填
     done: bool = false,
     ok: bool = false,
@@ -195,6 +199,8 @@ const Runner = struct {
     error_names: [*]const [*:0]const u8,
     passed: u32 = 0,
     failed: u32 = 0,
+    timeout_s: u64 = 0, // --timeout=秒数 / BASALT_TEST_TIMEOUT：一个测试跑这么久还没完就整个失败；0 是不限
+    stop: bool = false, // 都跑完了：看门狗退出
 
     // 在这个线程上跑一个
     fn run(self: *Runner, j: *Job) void {
@@ -203,6 +209,7 @@ const Runner = struct {
         current_test = j.name[0..j.name.len];
         snapshots_taken = 0;
         const t0 = bs_now_ns();
+        #atomic_store(&j.started, t0, .release);
         var err: u16 = 0;
         const status = bs_test_call(j.t, j.name.ptr, j.which, if (j.data.len > 0) j.data.ptr else null, j.data.len, &err);
         j.ms = ((bs_now_ns() - t0) as f64) / 1e6;
@@ -249,6 +256,33 @@ const Runner = struct {
         bs_flush_stdout();
         j.out.free();
         j.report.free();
+    }
+
+    // 看门狗（2026-12-13 加的：macOS 上 http 的测试卡死，CI 白等了一个多小时、看不出是哪个）：跑了 60 秒还没完的在标准错误打它的名字
+    // （一个打一次）；给了超时的，超过的打名字、整个进程失败退出（同 go test -timeout；卡住的测试停不下来，只能整个退）
+    fn watch(self: *Runner) void {
+        while (!#atomic_load(&self.stop, .acquire)) {
+            var naps: u32 = 0; // 每 20 ms 看一下要不要停（测试都跑完时不多等），每 500 ms 扫一遍
+            while (naps < 25 and !#atomic_load(&self.stop, .acquire)) : (naps += 1) thread.sleep(time.Duration.from_ms(20));
+            if (naps < 25) return;
+            const now = bs_now_ns();
+            var g = self.mu.lock();
+            defer g.deinit();
+            for (self.jobs) |*j| {
+                const s = #atomic_load(&j.started, .acquire);
+                if (s == 0 or j.done or now < s) continue;
+                const secs = (now - s) / 1000000000;
+                if (secs >= 60 and !j.noted) {
+                    j.noted = true;
+                    io.eprintln($"note: test '{j.name}' has been running for {secs} s");
+                }
+                if (self.timeout_s != 0 and secs >= self.timeout_s) {
+                    io.eprintln($"error: test '{j.name}' is still running after {secs} s (--timeout / BASALT_TEST_TIMEOUT): stopping");
+                    bs_flush_stdout();
+                    process.exit(1);
+                }
+            }
+        }
     }
 
     // 线程池里的一个：一个个拿并行的跑，拿完了就走
@@ -335,6 +369,11 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var by_tag = TagFilter{};
     defer by_tag.deinit(a);
     var threads: usize = 0;
+    var timeout_s: u64 = 0;
+    if (process.env_var(a, "BASALT_TEST_TIMEOUT") catch null) |v| {
+        timeout_s = fmt.parse_int(u64, v, 10) catch 0;
+        mem.free(a, v);
+    }
     var filters: List([]const u8) = .{};
     defer filters.deinit(a);
     for (1 .. argc as usize) |i| { // 选项以 -- 开头，别的是名字片段
@@ -346,6 +385,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             bless = true;
         } else if (arg.starts_with("--test-threads=")) {
             threads = fmt.parse_int(usize, arg["--test-threads=".len..], 10) catch 0;
+        } else if (arg.starts_with("--timeout=")) {
+            timeout_s = fmt.parse_int(u64, arg["--timeout=".len..], 10) catch 0;
         } else if (!arg.starts_with("--")) {
             filters.push(a, arg).!;
         }
@@ -397,8 +438,10 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             n += 1;
         }
     }
-    var r = Runner{ .jobs = jobs.items, .order, .parallel, .json = as_json, .error_names };
-    if (bs_debugger_present()) threads = 1; // 调试器挂着：断点、单步都在主线程上
+    var r = Runner{ .jobs = jobs.items, .order, .parallel, .json = as_json, .error_names, .timeout_s };
+    const debugging = bs_debugger_present();
+    if (debugging) threads = 1; // 调试器挂着：断点、单步都在主线程上
+    var dog: ?thread.Thread(void) = if (debugging) null else (thread.spawn(a, .{ .name = "test watchdog" }, Runner.watch, .{&r}) catch null); // 停在断点上不算卡住
     if (threads == 0) threads = thread.cpu_count();
     var pool: List(thread.Thread(void)) = .{};
     defer pool.deinit(a);
@@ -414,6 +457,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         r.run(&r.jobs[k]);
         r.finish(&r.jobs[k]);
     }
+    #atomic_store(&r.stop, true, .release);
+    if (dog) |*d| d.join();
     const w = io.stdout();
     if (as_json) {
         w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n") catch {};

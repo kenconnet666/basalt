@@ -16,6 +16,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 一个测试跑 10 分钟还没完就整个测试程序失败、打出它的名字（std.core.diag.runner 的看门狗；macOS 上 http 的测试卡死过，白等了一个多小时）
+env:
+  BASALT_TEST_TIMEOUT: "600"
+
 jobs:
   docs:
     runs-on: ubuntu-24.04
@@ -108,7 +112,7 @@ jobs:
   macos-arm64:
     needs: mac-seed
     runs-on: macos-15
-    timeout-minutes: 150
+    timeout-minutes: 60
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
