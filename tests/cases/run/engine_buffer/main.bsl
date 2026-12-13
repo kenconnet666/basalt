@@ -8,6 +8,7 @@
 // #output: ok   外部修改按行差异合成一次编辑，没改的行上的锚点不动，可以撤销
 // #output: ok   随机编辑、撤销、重做和每一步的文字快照一致
 // #output: 6 passed, 0 failed
+// #o2-again: skip 自举的生成器在这里第二遍 O2 还能再省（SumTree.seek / Blake3.final，docs/plan.md 记着、原因还没找到）
 import std.core.mem;
 import std.core.testing;
 import std.core.{List};

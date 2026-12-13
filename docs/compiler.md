@@ -84,14 +84,17 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08）。
 - IDE（CLion、clangd）用 `win-ide` 预设：继承 `win-debug`，构建目录是 `build/win-ide`、带 `compile_commands.json`，和命令行 / CI 的 `build/win-debug` 分开，
   IDE 重新配置 CMake（它带自己的 CMake）时不会撞上正在跑的构建（自己定的）。CLion 里只启用这个配置文件，调试配置文件用 LLDB。
-- 编译器的代码编一次（CMake 的 OBJECT 库 `basalt_obj`，除了 `main.cpp` 全在里面），可执行文件 `basalt` 和 C 接口的共享库 `basalt_lib`
+- **`basalt` 是 basalt 写的编译器**（第十三批“自举”）：C++ 版编成引导用的第 0 级 `basalt-stage0`，build.ps1 / build.sh 拿它编 `selfhost/`
+  （release 档、按内容缓存），编出来的放在旁边叫 `basalt`；CI 的用例、工作区、调试信息测试都用它跑，`test-self`（C++ 自己的单元测试）用第 0 级跑。
+  C++ 版冻结：只修引导要的问题，不加功能。
+- C++ 版的代码编一次（CMake 的 OBJECT 库 `basalt_obj`，除了 `main.cpp` 全在里面），可执行文件 `basalt-stage0` 和 C 接口的共享库 `basalt_lib`
   （`basalt.dll` / `libbasalt.so`，头文件是仓库根目录的 `include/basalt.h`，实现在 `compiler/capi/capi.cpp`）都链它（第十三批“自举”的 ①）。
   库只露出 `basalt.h` 里标了 `BASALT_API` 的函数（编译选项 `-fvisibility=hidden`），Linux 上另外露出自举的后端用到的 LLVM C 接口
   （官方包没有 libLLVM.so，LLVM 静态链在库里：`compiler/capi/llvm_c_symbols.txt` 每个加 `--undefined`，版本脚本 `basalt_lib.map` 只露出 `bs_*` 和 `LLVM*`）；
   单元测试在可执行文件里直接调这些函数，另一条把旁边的库载进来调一下（Linux 上顺带查出缺的符号）。
   basalt 跑编出来的程序（run / test / test-cases）以前，库在可执行文件旁边就设环境变量 `BASALT_LIB` 指向它（自己定的：selfhost 和它的测试按它找库，
   不用把库拷到程序旁边或改 PATH）。
-- Windows 上编辑器开着 `basalt lsp` 时 `build/win-debug/basalt.exe` 被占着、链接器写不进去：链接前 `tools/unlock_exe.cmake` 把它改个名
+- Windows 上编辑器开着 `basalt lsp` 时 `build/win-debug/basalt.exe` 被占着、链接器写不进去：build.ps1 编它以前（和 C++ 的链接前一样）`tools/unlock_exe.cmake` 把它改个名
   （Windows 允许给正在跑的程序改名），没人跑着的当场删、删不掉的留到下次链接前删；插件看到 exe 变了会重启服务（自己定的，2026-12-11）。
 
 ## 4. 编码约定（C++23）

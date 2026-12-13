@@ -23,21 +23,18 @@ cmake --preset "$preset" >/dev/null
 cmake --build --preset "$preset"
 step "build the compiler"
 # basalt 写的语言服务器 / MCP（selfhost/）放在编译器和库旁边：插件选了 selfhost 时起它；按内容缓存，没改时很快
-"./build/$preset/basalt" build selfhost/main.bsl --release -o "build/$preset/basalt-selfhost"
-step "build basalt-selfhost"
+# C++ 版是引导用的第 0 级：拿它编 selfhost/，编出来的 basalt 是 basalt 写的编译器（release 档；第十三批“自举”）
+"./build/$preset/basalt-stage0" build selfhost/main.bsl --release -o "build/$preset/basalt"
+step "build basalt"
 if [ "$test" = 1 ]; then
     failed=0
-    "./build/$preset/basalt" test-self "$filter" || failed=1
+    "./build/$preset/basalt-stage0" test-self "$filter" || failed=1 # C++ 版自己的单元测试（第 0 级、中间层）
     step "test-self"
     if [ -n "$filter" ]; then
-        "./build/$preset/basalt" test-cases "$filter" || failed=1
-        "./build/$preset/basalt-selfhost" test-cases "$filter" | grep -v '^ok ' || failed=1
+        "./build/$preset/basalt" test-cases "$filter" | grep -v '^ok ' || failed=1
     else
-        "./build/$preset/basalt" test-cases || failed=1
+        "./build/$preset/basalt" test-cases | grep -v '^ok ' || failed=1 # 通过的不打（pipefail：没过时整条是失败）
         step "test-cases"
-        # 同一批用例交给 basalt 写的编译器（第十三批“自举”④）：两边都要全过；通过的不打（pipefail：没过时整条是失败）
-        "./build/$preset/basalt-selfhost" test-cases | grep -v '^ok ' || failed=1
-        step "selfhost test-cases"
         "./build/$preset/basalt" check --deny-warnings || failed=1 # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         step "check the workspace"
         "./build/$preset/basalt" fmt --check || failed=1 # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
@@ -46,10 +43,8 @@ if [ "$test" = 1 ]; then
         step "test the workspace"
         "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || failed=1 # 没过的、跳过的和汇总都留着
         step "test-cases --o2-again"
-        python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" || failed=1
+        python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" | grep -v '^ok ' || failed=1
         step "debug info tests"
-        python3 tests/debug/debug.py "./build/$preset/basalt-selfhost" "$llvm/bin/lldb" | grep -v '^ok ' || failed=1 # 同一批交给 basalt 写的编译器编
-        step "selfhost debug info tests"
     fi
     exit $failed
 fi

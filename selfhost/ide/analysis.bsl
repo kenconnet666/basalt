@@ -299,7 +299,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
 import builtin;
 import std.core.io.process;
 
-// ---------------------------------------------------------------- 转储（basalt-selfhost dump index）
+// ---------------------------------------------------------------- 转储（basalt dump index）
 
 // path 当入口分析一遍，打出 path 那个模块的索引（查 LSP 的问题用）：装没装上、诊断数；每个引用一行
 // 「行:列-行:列 种类 说明 -> 文件:行:列」、每个声明一行「decl 行:列 种类」、行内提示「hint 行:列 文字」（行列从 1 数，列按 UTF-8 字节）

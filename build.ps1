@@ -1,5 +1,6 @@
 # 构建 basalt 编译器、跑测试（docs/compiler.md 第 3 节）：
-#   .\build.ps1                  debug 构建（build\win-debug\basalt.exe；旁边是 basalt 写的语言服务器 / MCP：basalt-selfhost.exe）
+#   .\build.ps1                  debug 构建：C++ 版的第 0 级 build\win-debug\basalt-stage0.exe（和库 basalt.dll）编 selfhost/，
+#                                编出来的 build\win-debug\basalt.exe 是 basalt 写的编译器（release 档；第十三批“自举”）
 #   .\build.ps1 release          优化构建
 #   .\build.ps1 -Test            构建后跑单元测试、用例、调试信息测试（-Filter 子串：只跑名字 / 路径里有它的单元测试和用例）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
@@ -33,25 +34,23 @@ if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }
 Step 'build the compiler'
+$Stage0 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage0.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
-# basalt 写的语言服务器 / MCP（selfhost/，第十三批“自举”的 ②）放在编译器和库旁边：插件选了 selfhost 时起它；按内容缓存，没改时很快
-& $Exe build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o (Join-Path $PSScriptRoot "build\$Preset\basalt-selfhost.exe")
-if ($LASTEXITCODE) { throw "构建 basalt-selfhost 失败" }
-Step 'build basalt-selfhost'
+# 编辑器开着 basalt lsp 时 basalt.exe 被占着：先改个名再写（同 C++ 的链接前，tools/unlock_exe.cmake）
+cmake "-DEXE=$Exe" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake')
+# 第 0 级编 basalt（按内容缓存，没改时很快）
+& $Stage0 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Exe
+if ($LASTEXITCODE) { throw "构建 basalt 失败" }
+Step 'build basalt'
 
 if ($Test) {
     $Failed = 0
-    & $Exe test-self $Filter
+    & $Stage0 test-self $Filter # C++ 版自己的单元测试（第 0 级、中间层）
     if ($LASTEXITCODE) { $Failed = 1 }
     Step 'test-self'
-    if ($Filter) { & $Exe test-cases $Filter } else { & $Exe test-cases }
+    if ($Filter) { & $Exe test-cases $Filter | Where-Object { $_ -notmatch '^ok ' } } else { & $Exe test-cases | Where-Object { $_ -notmatch '^ok ' } } # 通过的不打
     if ($LASTEXITCODE) { $Failed = 1 }
     Step 'test-cases'
-    # 同一批用例交给 basalt 写的编译器（第十三批“自举”④）：两边都要全过；通过的不打
-    $Self = Join-Path $PSScriptRoot "build\$Preset\basalt-selfhost.exe"
-    if ($Filter) { & $Self test-cases $Filter | Where-Object { $_ -notmatch '^ok ' } } else { & $Self test-cases | Where-Object { $_ -notmatch '^ok ' } }
-    if ($LASTEXITCODE) { $Failed = 1 }
-    Step 'selfhost test-cases'
     if (-not $Filter) {
         Push-Location $PSScriptRoot # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         & $Exe check --deny-warnings
@@ -68,12 +67,9 @@ if ($Test) {
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'test-cases --o2-again'
         $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain.ps1') -Print) 'bin\lldb.exe'
-        python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb
+        python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb | Where-Object { $_ -notmatch '^ok ' }
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'debug info tests'
-        python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Self $Lldb | Where-Object { $_ -notmatch '^ok ' } # 同一批交给 basalt 写的编译器编
-        if ($LASTEXITCODE) { $Failed = 1 }
-        Step 'selfhost debug info tests'
     }
     exit $Failed
 }

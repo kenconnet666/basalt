@@ -3,8 +3,8 @@
     python tools/lsp_coverage.py std/core std/jsonrpc        # 目录或文件；默认 std
     python tools/lsp_coverage.py std/core --show 20          # 每个文件每样再列出前 20 个缺的
     python tools/lsp_coverage.py std/core --min 95           # 有文件哪一样低于 95% 时退出码 1
-    python tools/lsp_coverage.py std/lsp --server "C:/code/basalt/build/win-debug/basalt-selfhost.exe lsp"
-                                                             # 换一个服务器（basalt 写的那个；路径写绝对的）
+    python tools/lsp_coverage.py std/lsp --server "C:/code/basalt/build/win-debug/basalt-stage0.exe lsp"
+                                                             # 换一个服务器（C++ 版的第 0 级；路径写绝对的）
 
 起一个 basalt lsp（build/<预设>/basalt，或 --exe），一个一个打开文件，按词法把文件里的名字（去掉注释、字符串、关键字、
 基本类型名、# 开头的内建、_）一个个问：

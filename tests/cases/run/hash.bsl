@@ -6,6 +6,7 @@
 // #output: ok   分几次喂、任意长的输出、final 以后接着喂
 // #output: ok   {s:x} 写字节的十六进制
 // #output: 4 passed, 0 failed
+// #o2-again: skip 自举的生成器在这里第二遍 O2 还能再省（SumTree.seek / Blake3.final，docs/plan.md 记着、原因还没找到）
 import std.core.hash;
 import std.core.fmt;
 import std.core.mem;

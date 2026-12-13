@@ -91,7 +91,7 @@ fn inside(ranges: []const Range, s: Span) bool {
     return false;
 }
 
-// basalt-selfhost check <file>：查一个文件（同对照的测试），打出诊断（带附注）、还没移植完的函数和跳过的地方；查对照的差别用
+// basalt dump check <file>：查一个文件（同对照的测试），打出诊断（带附注）、还没移植完的函数和跳过的地方；查对照的差别用
 pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
     var p = load.Program.init(a);
     defer p.deinit();

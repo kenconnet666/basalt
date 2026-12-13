@@ -353,10 +353,10 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     return ok;
 }
 
-// // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt-selfhost run --hot 它；程序每多打一行改一处（第一行以后改第一处），
-// 等它结束（至多 2 分钟）。basalt-selfhost 是编译器旁边的那个（build.ps1 / build.sh 编的）：没有时跳过
+// // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
+// 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
 fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
-    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt-selfhost{if (builtin.os == .windows) ".exe" else ""}").!;
+    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt{if (builtin.os == .windows) ".exe" else ""}").!;
     if (!toolchain.exists(self_exe)) {
         io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
         return true;

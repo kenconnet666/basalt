@@ -1,7 +1,6 @@
 // basalt 的位置、basalt env，和 basalt lsp 的客户端：启动 / 重启 / 停止，语言状态项显示服务状态（结构照 vscode-clangd）。
 // 受限模式（没信任的文件夹）不跑可执行文件，信任以后再启动。
-// 语言服务器有两个（basalt.languageServer）：selfhost（默认）是 basalt 写的那个（basalt-selfhost lsp，放在 basalt 旁边；
-// 第十三批“自举”，分析、查询都是 basalt 写的检查器做的），builtin 是 C++ 版编译器自己的 basalt lsp。
+// 语言服务器是 basalt lsp（basalt 写的编译器：第十三批“自举”以后 basalt 就是它，C++ 版只当引导的第 0 级）。
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -68,14 +67,6 @@ export async function basaltEnv(exe: string): Promise<BasaltEnv> {
   return env;
 }
 
-/** 起哪个语言服务器：selfhost 是 basalt 旁边的 basalt-selfhost（没有那个文件时退回 basalt 自己，fellBack 是 true），builtin 是 basalt lsp */
-export function serverExecutable(basalt: string): { exe: string; fellBack: boolean } {
-  const which = vscode.workspace.getConfiguration('basalt').get<string>('languageServer', 'selfhost');
-  if (which === 'builtin') return { exe: basalt, fellBack: false };
-  const selfhost = path.join(path.dirname(basalt), process.platform === 'win32' ? 'basalt-selfhost.exe' : 'basalt-selfhost');
-  return isFile(selfhost) ? { exe: selfhost, fellBack: false } : { exe: basalt, fellBack: true };
-}
-
 export class BasaltClient implements vscode.Disposable {
   private client: LanguageClient | undefined;
   private readonly status = vscode.languages.createLanguageStatusItem('basalt.server', SELECTOR);
@@ -105,8 +96,7 @@ export class BasaltClient implements vscode.Disposable {
       this.output.error('basalt executable not found: set basalt.path or put basalt on PATH');
       return;
     }
-    const { exe: server, fellBack } = serverExecutable(exe);
-    if (fellBack) this.output.warn(`basalt-selfhost not found next to ${exe}: starting the C++ language server (basalt lsp) instead`);
+    const server = exe;
     const serverOptions: ServerOptions = { command: server, args: ['lsp'], options: { cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath } };
     const clientOptions: LanguageClientOptions = { documentSelector: SELECTOR, outputChannel: this.output, revealOutputChannelOn: RevealOutputChannelOn.Never };
     const c = new LanguageClient('basalt', 'basalt language server', serverOptions, clientOptions);

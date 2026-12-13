@@ -25,7 +25,6 @@ suite('basalt', () => {
 
   suiteSetup(async () => {
     await vscode.workspace.getConfiguration('basalt').update('path', process.env['BASALT_TEST_EXE'], vscode.ConfigurationTarget.Global);
-    await vscode.workspace.getConfiguration('basalt').update('languageServer', process.env['BASALT_TEST_SERVER'] ?? 'builtin', vscode.ConfigurationTarget.Global);
     doc = await vscode.workspace.openTextDocument(fixture);
     await vscode.window.showTextDocument(doc);
     await vscode.extensions.getExtension('basalt.basalt')!.activate();

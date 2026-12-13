@@ -1,7 +1,6 @@
-// basalt 自己的外壳的入口：`lsp`（不写时是它）或 `mcp`，都在标准输入输出上。编译器的 C 接口按 BASALT_LIB 或者系统的规矩找。
-// `tokens <file.bsl>` / `ast <file.bsl>`：用 basalt 写的词法 / 语法分析一遍，写法同 `basalt dump tokens` / `dump ast`（不要编译器的库）；
-// `check <file.bsl>`：用 basalt 写的检查器查一遍，打出诊断、还没移植完的函数（查自举的对照用）；
-// `build <file.bsl> [--release] [--test]` / `run <file.bsl> [--release]`：用 basalt 写的整条流水线（检查、生成、链接，build.bsl）编出来 / 再跑
+// basalt 的命令行（第十三批“自举”以后 basalt 就是这个程序；C++ 版只当引导的第 0 级 basalt-stage0）：
+// build / run / test / bench / fuzz / debug / check / fmt / fix / doc / add / explain / env / clean / test-cases，
+// lsp / mcp（标准输入输出上的语言服务器、MCP），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；不带命令时打用法
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
@@ -42,7 +41,8 @@ fn serve() u8 {
     const a = mem.c_allocator();
     var args = process.args(a) catch return 1;
     defer args.deinit(a);
-    const what: []const u8 = if (args.list.len > 1) args.list[1] else "lsp";
+    if (args.list.len < 2) return usage(args.list[0]);
+    const what: []const u8 = args.list[1];
     // 转储（对照 C++ 版的 basalt dump）：记号、语法树、检查器做到哪了
     if (what == "dump" and args.list.len == 5 and args.list[2] == "llvm" and args.list[4] == "--release") return dump_llvm(a, args.list[3], true);
     if (what == "dump" and args.list.len == 4) {
@@ -96,7 +96,7 @@ fn dump_llvm(a: mem.Allocator, file: []const u8, release: bool) u8 {
 fn usage(self_name: []const u8) u8 {
     io.eprintln($"usage: {self_name} <command> …");
     io.eprint(
-        \\  lsp | mcp                                   language server / MCP on stdin and stdout (the default is lsp)
+        \\  lsp | mcp                                   language server / MCP on stdin and stdout
         \\  build <file.bsl> [options]                  build; prints the program's path
         \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
         \\  test <file.bsl> [options] [--slow] [-- name-part…]   run the test blocks
@@ -196,7 +196,7 @@ fn json_field(al: mem.Allocator, out: *List(u8), name: []const u8, value: []cons
 fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     var dir = (build.Options{}).out_dir;
     for (rest) |x| {
-        if (!x.starts_with("--out-dir=")) return usage("basalt-selfhost");
+        if (!x.starts_with("--out-dir=")) return usage("basalt");
         dir = x[10..];
     }
     var arena = mem.Arena.init(a);

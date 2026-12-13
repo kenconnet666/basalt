@@ -25,6 +25,8 @@ target_include_directories(basalt_obj SYSTEM PUBLIC ${BASALT_LLVM_SDK}/include)
 target_compile_options(basalt_obj PUBLIC -fno-rtti -fno-exceptions -Wall -Wextra -Werror -Wno-unused-parameter)
 add_executable(basalt ${CMAKE_SOURCE_DIR}/compiler/main.cpp)
 target_link_libraries(basalt PRIVATE basalt_obj) # 直接链 OBJECT 库：带上它的目标文件和编译选项
+# C++ 版是引导用的第 0 级（basalt-stage0）：build.ps1 / build.sh 拿它编 selfhost/，编出来的才是 basalt（第十三批“自举”）
+set_target_properties(basalt PROPERTIES OUTPUT_NAME basalt-stage0)
 add_library(basalt_lib SHARED)
 target_link_libraries(basalt_lib PRIVATE basalt_obj)
 set_target_properties(basalt_lib PROPERTIES OUTPUT_NAME basalt)

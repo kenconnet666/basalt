@@ -92,8 +92,7 @@ class BasaltLspClientDescriptor(project: Project) : ProjectWideLspClientDescript
         val settings = BasaltSettings.getInstance()
         val basalt = settings.resolveExecutable(project)
             ?: throw ExecutionException("basalt executable not found: set it in Settings | Languages & Frameworks | basalt, or put basalt on PATH")
-        val exe = settings.resolveServer(project) ?: basalt // 选了 basalt 写的、旁边没有 basalt-selfhost 时退回 basalt lsp
-        return GeneralCommandLine(exe.toString(), "lsp")
+        return GeneralCommandLine(basalt.toString(), "lsp")
             .withCharset(StandardCharsets.UTF_8)
             .withWorkingDirectory(project.basePath?.let { Path.of(it) })
     }

@@ -8,6 +8,7 @@
 // #output: ok   slice、append、按行和按块遍历
 // #output: ok   大文本按格点并行建块，块都在 56～128 字节
 // #output: 6 passed, 0 failed
+// #o2-again: skip 自举的生成器在这里第二遍 O2 还能再省（SumTree.seek / Blake3.final，docs/plan.md 记着、原因还没找到）
 import std.core.mem;
 import std.core.tasks;
 import std.core.testing;

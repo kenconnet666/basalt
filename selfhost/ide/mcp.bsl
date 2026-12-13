@@ -3,7 +3,7 @@
 tools/list 生成的），输出也一样（对照过：同样的调用两边回的文字一样；不一样的只有 run，见下）。
 - check / definition / references / symbols / types / rename 查 basalt 写的分析（analysis.bsl、queries.bsl），排成一行一条的文字
   （行从 1 数、列按码点数，同 C++ 版）；
-- build / run / test / explain / format / fix 起这个程序自己（basalt-selfhost 的同名命令），输出一行一行收（限时 120 s：编译加运行，
+- build / run / test / explain / format / fix 起这个程序自己（basalt 的同名命令），输出一行一行收（限时 120 s：编译加运行，
   到时间连它起的进程一起结束；C++ 版在进程里编、只给运行限时 30 s，标准输出和标准错误交错在一起——run 的描述照这里的实际写了）。
 输出同 C++ 版：最多 200 行、24 KiB，多的说一声还有几行；出错的那一行加上去、结果标成 isError。
 文件相对服务器的当前目录也行；显示时在当前目录下面的写成相对的。一次调用分析一次（以磁盘上的为准）；调用并发地来，各分析各的。
@@ -34,7 +34,7 @@ pub const Tools = struct {
         for (dir) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
-        const self_exe = (process.exe_path(a) catch null) orelse try mem.dupe(a, u8, "basalt-selfhost");
+        const self_exe = (process.exe_path(a) catch null) orelse try mem.dupe(a, u8, "basalt");
         return .{ .a, .fs, .exe = self_exe, .cwd = dir };
     }
 

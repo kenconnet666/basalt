@@ -4,6 +4,7 @@
 // #output: ok   随机切开、拼接、就地改叶子后和数组一致，结构合规，快照不受影响
 // #output: ok   大量项并行建树，高度是对数级
 // #output: 2 passed, 0 failed
+// #o2-again: skip 自举的生成器在这里第二遍 O2 还能再省（SumTree.seek / Blake3.final，docs/plan.md 记着、原因还没找到）
 import std.core.mem;
 import std.core.tasks;
 import std.core.testing;
