@@ -10,8 +10,10 @@
 - 时间是虚拟的：sleep 挂一个计时器，所有的都在等时时钟直接跳到最早到期的那个（睡一小时也是一下）；run 里 time.Instant.now() 读虚拟的时钟，
   所以看时间的测试（谁先到、等超时、用了多久）在这里跑得快、结果每次一样，能进 CI；
 - 就绪的先后：.seed 是 0 时先来先跑，不是 0 时按种子随机挑（换几个种子跑，找依赖先后的错；同一个种子每次一样）；
+- 文件在内存里（用户 2026-12-12 定）：open / 读写 / stat / delete / rename / make_dir / read_dir / 文件锁都经 Io 接口落到这里的
+  一棵树上，不碰磁盘；put_file 先放好要读的、file_data 看写了什么；路径照 / 和 \ 一样、. 和 .. 规范化，相对路径从根算；
 - 能注入故障（inject）：匹配的文件操作前 after 次照常，之后 times 次（0 是一直）返回给的错误。
-文件还是真的文件（在这个线程上阻塞地读写：没有别的线程，先后照样确定）；run_blocking 交来的就地跑；子进程照阻塞版。
+run_blocking 交来的就地跑；子进程照阻塞版（它的管道是真的句柄，读写照阻塞版做）。
 还没有：网络（连接、收发返回 net_failed）、文件监视（access_denied）；别的线程 futex_wake 叫不醒这里等着的。
 边界同事件版：run 在 f 返回时返回，还挂着的协程、任务不管；还有没做完的时 deinit 是错；所有的都在等、又没有计时器时是死锁（panic）。
 *//
@@ -69,7 +71,7 @@ fn sim_op(op: *Op) *SimOp {
 }
 
 // 注入的故障匹配哪种操作
-pub const FaultOp = enum { open, read, write, any };
+pub const FaultOp = enum { open, read, write, stat, delete, rename, make_dir, read_dir, lock, any };
 
 pub const Fault = struct {
     op: FaultOp,
@@ -91,7 +93,10 @@ pub const SimIo = struct {
     waiters: List(Waiter),
     dead_timers: HashMap(u64, bool), // 被取消了的计时器（按序号）
     faults: List(Fault),
-    paths: HashMap(i64, []u8), // 打开的文件 → 路径（按路径匹配故障）
+    nodes: HashMap([]const u8, *Node), // 规范化的路径 → 文件 / 目录（键和节点归模拟管）
+    handles: HashMap(i64, Handle), // 打开着的内存文件
+    orphans: List(*Node), // 删掉了、还有句柄开着的（最后一个句柄关掉时放）
+    next_handle: i64,
     live: usize, // spawn / spawn_task 起的还没做完的
     seq: u64,
     cur_task: ?*SimTask,
@@ -115,7 +120,10 @@ pub const SimIo = struct {
             .waiters = .{},
             .dead_timers = .{},
             .faults = .{},
-            .paths = .{},
+            .nodes = .{},
+            .handles = .{},
+            .orphans = .{},
+            .next_handle = sim_handles,
             .live = 0,
             .seq = 0,
             .cur_task = null,
@@ -130,9 +138,17 @@ pub const SimIo = struct {
         self.waiters.deinit(self.a);
         self.dead_timers.deinit(self.a);
         self.faults.deinit(self.a);
-        var it = self.paths.iter();
-        while (it.next()) |e| mem.free(self.a, e.value);
-        self.paths.deinit(self.a);
+        var hs = self.handles.iter();
+        while (hs.next()) |e| mem.free(self.a, e.value.path);
+        self.handles.deinit(self.a);
+        var it = self.nodes.iter();
+        while (it.next()) |e| {
+            self.free_node(e.value);
+            mem.free(self.a, e.key);
+        }
+        self.nodes.deinit(self.a);
+        for (self.orphans.items) |n| self.free_node(n);
+        self.orphans.deinit(self.a);
     }
 
     pub fn io(self: *SimIo) Io {
@@ -257,30 +273,292 @@ pub const SimIo = struct {
         return null;
     }
 
-    fn path_of(self: *const SimIo, f: File) []const u8 {
-        return self.paths.get(f.handle) orelse "";
+    // ---------------------------------------------------------------- 内存里的文件系统
+
+    // 先放好一个文件（缺的上层目录一起建；已经有了就换掉内容）：测试准备要读的
+    pub fn put_file(self: *SimIo, path: []const u8, data: []const u8) void {
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        var i: usize = 0;
+        while (i < key.len) : (i += 1) { // 上层目录
+            if (key[i] != '/' or i == 0) continue;
+            if (!self.nodes.contains(key[0..i])) self.add_node(key[0..i], true);
+        }
+        const n = self.nodes.get(key) orelse blk: {
+            self.add_node(key, false);
+            break :blk self.nodes.get(key).?;
+        };
+        n.data.clear();
+        n.data.append_slice(self.a, data) catch #panic("io.SimIo: out of memory");
+        n.modified_ns = self.stamp();
+    }
+
+    // 一个文件现在的内容（没有、是目录是 null）：测试看写了什么
+    pub fn file_data(self: *SimIo, path: []const u8) ?[]const u8 {
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        const n = self.nodes.get(key) orelse return null;
+        if (n.is_dir) return null;
+        return n.data.items;
+    }
+
+    fn add_node(self: *SimIo, key: []const u8, is_dir: bool) void {
+        const n = mem.create(self.a, Node) catch #panic("io.SimIo: out of memory");
+        n.* = .{ .is_dir, .modified_ns = self.stamp() };
+        const k = mem.dupe(self.a, u8, key) catch #panic("io.SimIo: out of memory");
+        self.nodes.put(self.a, k, n) catch #panic("io.SimIo: out of memory");
+    }
+
+    // 上一层是不是在、是目录（根总在）
+    fn parent_ok(self: *SimIo, key: []const u8) FsError!void {
+        const p = parent(key);
+        if (is_root(p)) return;
+        const n = self.nodes.get(p) orelse return error.not_found;
+        if (!n.is_dir) return error.not_dir;
+    }
+
+    fn has_children(self: *SimIo, key: []const u8) bool {
+        var it = self.nodes.iter();
+        while (it.next()) |e| {
+            if (parent(e.key) == key) return true;
+        }
+        return false;
+    }
+
+    fn handle(self: *SimIo, f: File) ?*Handle {
+        return self.handles.get_ptr(f.handle);
+    }
+
+    fn path_of(self: *SimIo, f: File) []const u8 {
+        const h = self.handle(f) orelse return "";
+        return h.path;
+    }
+
+    // 读：按偏移或者接着位置读，返回读了几个
+    fn mem_read(self: *SimIo, h: *Handle, buf: []u8, offset: u64) FsError!usize {
+        _ = self;
+        if (!h.read) return error.access_denied;
+        const data = h.node.data.items;
+        const at = if (offset == no_offset) h.pos else offset;
+        if (at >= data.len) return 0;
+        const n = #min(buf.len, data.len - (at as usize));
+        mem.copy(buf[0..n], data[(at as usize) .. (at as usize) + n]);
+        if (offset == no_offset) h.pos = at + n;
+        return n;
+    }
+
+    // 写：append 的接在末尾，别的按偏移或者接着位置写（中间空出来的补 0）
+    fn mem_write(self: *SimIo, h: *Handle, src: []const u8, offset: u64) FsError!usize {
+        if (!h.write) return error.access_denied;
+        const d = &h.node.data;
+        const at: usize = if (h.append) d.items.len else if (offset == no_offset) h.pos as usize else offset as usize;
+        const end = at + src.len;
+        while (d.items.len < end) d.push(self.a, 0) catch return error.no_space;
+        mem.copy(d.items[at..end], src);
+        if (offset == no_offset) h.pos = end;
+        h.node.modified_ns = self.stamp();
+        return src.len;
     }
 
     // ---------------------------------------------------------------- Io 的方法
 
     pub fn open(self: *SimIo, path: []const u8, opts: OpenOptions) FsError!File {
         if (self.fault(.open, path)) |e| return e;
-        const f = try open_file(path, opts, false);
-        const copy = mem.dupe(self.a, u8, path) catch {
-            close_file(f);
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        if (is_root(key)) return error.is_dir;
+        var n = self.nodes.get(key);
+        if (n) |x| {
+            if (x.is_dir) return error.is_dir;
+            if (opts.create and opts.exclusive) return error.already_exists;
+            if (opts.truncate) {
+                x.data.clear();
+                x.modified_ns = self.stamp();
+            }
+        } else {
+            if (!opts.create) return error.not_found;
+            try self.parent_ok(key);
+            self.add_node(key, false);
+            n = self.nodes.get(key);
+        }
+        const id = self.next_handle;
+        self.next_handle += 1;
+        const shown = mem.dupe(self.a, u8, path) catch return error.out_of_memory;
+        self.handles.put(self.a, id, .{ .node = n.?, .path = shown, .read = opts.read, .write = opts.write or opts.append, .append = opts.append }) catch {
+            mem.free(self.a, shown);
             return error.out_of_memory;
         };
-        self.paths.put(self.a, f.handle, copy) catch {
-            mem.free(self.a, copy);
-            close_file(f);
-            return error.out_of_memory;
-        };
-        return f;
+        return .{ .handle = id };
     }
 
     pub fn close(self: *SimIo, f: File) void {
-        if (self.paths.remove(f.handle)) |p| mem.free(self.a, p);
-        close_file(f);
+        const h = self.handle(f) orelse { // 不是这里开的（子进程的管道）
+            close_file(f);
+            return;
+        };
+        if (h.lock != null) self.unlock_file(f);
+        const n = h.node;
+        mem.free(self.a, h.path);
+        _ = self.handles.remove(f.handle);
+        for (self.orphans.items, 0..) |o, i| { // 删掉了的：最后一个句柄关了就放
+            if (o != n or self.open_somewhere(n)) continue;
+            _ = self.orphans.swap_remove(i);
+            self.free_node(n);
+            break;
+        }
+    }
+
+    // 修改时间：虚拟的现在
+    fn stamp(self: *const SimIo) i64 {
+        return self.now_ns as i64;
+    }
+
+    fn free_node(self: *SimIo, n: *Node) void {
+        n.data.deinit(self.a);
+        mem.destroy(self.a, n);
+    }
+
+    pub fn stat(self: *SimIo, path: []const u8) FsError!Stat {
+        if (self.fault(.stat, path)) |e| return e;
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        if (is_root(key)) return .{ .size = 0, .is_dir = true, .modified_ns = 0 };
+        const n = self.nodes.get(key) orelse return error.not_found;
+        return .{ .size = n.data.items.len as u64, .is_dir = n.is_dir, .modified_ns = n.modified_ns };
+    }
+
+    pub fn delete(self: *SimIo, path: []const u8) FsError!void {
+        if (self.fault(.delete, path)) |e| return e;
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        if (is_root(key)) return error.access_denied;
+        const n = self.nodes.get(key) orelse return error.not_found;
+        if (n.is_dir and self.has_children(key)) return error.not_empty;
+        const e = self.nodes.remove_entry(key).?;
+        mem.free(self.a, e.key);
+        if (self.open_somewhere(e.value)) { // 还开着它的句柄照样读写（同 Linux 删掉打开着的文件），关最后一个时才放
+            self.orphans.push(self.a, e.value) catch #panic("io.SimIo: out of memory");
+        } else {
+            self.free_node(e.value);
+        }
+    }
+
+    pub fn touch(self: *SimIo, path: []const u8) FsError!void {
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        const n = self.nodes.get(key) orelse return error.not_found;
+        n.modified_ns = self.stamp();
+    }
+
+    // 改名：目标已经有了就换掉（目标是不空的目录时 not_empty）；目录连下面的一起挪
+    pub fn rename(self: *SimIo, from: []const u8, to: []const u8) FsError!void {
+        if (self.fault(.rename, from)) |e| return e;
+        const a = self.a;
+        const src = norm(a, from);
+        defer mem.free(a, src);
+        const dst = norm(a, to);
+        defer mem.free(a, dst);
+        const n = self.nodes.get(src) orelse return error.not_found;
+        if (src == dst) return;
+        try self.parent_ok(dst);
+        if (self.nodes.get(dst)) |old| {
+            if (old.is_dir != n.is_dir) return if (old.is_dir) error.is_dir else error.not_dir;
+            if (old.is_dir and self.has_children(dst)) return error.not_empty;
+            try self.delete(to);
+        }
+        var moving: List([]const u8) = .{}; // 它和它下面的（按旧的键）
+        defer moving.deinit(a);
+        var it = self.nodes.iter();
+        while (it.next()) |e| {
+            if (e.key == src or (e.key.len > src.len and e.key.starts_with(src) and e.key[src.len] == '/')) moving.push(a, e.key).!;
+        }
+        for (moving.items) |old_key| {
+            const e = self.nodes.remove_entry(old_key).?;
+            const k = mem.alloc(a, u8, dst.len + old_key.len - src.len) catch #panic("io.SimIo: out of memory");
+            mem.copy(k[0..dst.len], dst);
+            mem.copy(k[dst.len..], old_key[src.len..]);
+            self.nodes.put(a, k, e.value) catch #panic("io.SimIo: out of memory");
+            mem.free(a, e.key);
+        }
+    }
+
+    pub fn make_dir(self: *SimIo, path: []const u8) FsError!void {
+        if (self.fault(.make_dir, path)) |e| return e;
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        if (is_root(key) or self.nodes.contains(key)) return error.already_exists;
+        try self.parent_ok(key);
+        self.add_node(key, true);
+    }
+
+    // 目录里的条目（按名字排，结果每次一样）；名字从 a 分配，用完 free_dir
+    pub fn read_dir(self: *SimIo, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+        if (self.fault(.read_dir, path)) |e| return e;
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        if (!is_root(key)) {
+            const n = self.nodes.get(key) orelse return error.not_found;
+            if (!n.is_dir) return error.not_dir;
+        }
+        var out: List(DirEntry) = .{};
+        errdefer {
+            for (out.items) |d| mem.free(a, d.name);
+            out.deinit(a);
+        }
+        var it = self.nodes.iter();
+        while (it.next()) |e| {
+            if (parent(e.key) != key) continue;
+            const name = e.key[(if (key.len == 0) 0 else if (key == "/") 1 else key.len + 1)..];
+            const copy = mem.dupe(a, u8, name) catch return error.out_of_memory;
+            out.push(a, .{ .name = copy, .is_dir = e.value.is_dir }) catch {
+                mem.free(a, copy);
+                return error.out_of_memory;
+            };
+        }
+        out.items.sort_by(|x, y| mem.less(x.name, y.name));
+        return out.to_owned_slice(a) catch return error.out_of_memory;
+    }
+
+    // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）
+    pub fn lock_file(self: *SimIo, f: File, kind: LockKind, wait: bool) bool {
+        const h = self.handle(f) orelse return if (wait) blocking().lock_file(f, kind, true) else blocking().lock_file(f, kind, false);
+        if (self.fault(.lock, h.path) != null) return false;
+        if (h.lock) |k| {
+            if (k == kind) return true;
+            self.unlock_file(f); // 换种类：先放掉自己的
+        }
+        const n = h.node;
+        while (true) {
+            const free = if (kind == .exclusive) !n.exclusive and n.shared == 0 else !n.exclusive;
+            if (free) break;
+            if (!wait) return false;
+            const seen = n.lock_seq;
+            self.io().futex_wait(&n.lock_seq, seen);
+        }
+        if (kind == .exclusive) n.exclusive = true else n.shared += 1;
+        h.lock = kind;
+        return true;
+    }
+
+    pub fn unlock_file(self: *SimIo, f: File) void {
+        const h = self.handle(f) orelse {
+            blocking().unlock_file(f);
+            return;
+        };
+        const k = h.lock orelse return;
+        if (k == .exclusive) h.node.exclusive = false else h.node.shared -= 1;
+        h.lock = null;
+        h.node.lock_seq +%= 1;
+        self.futex_wake(&h.node.lock_seq, true);
+    }
+
+    // 还有句柄开着这个节点（删掉以后照样能读写）
+    fn open_somewhere(self: *SimIo, n: *Node) bool {
+        var it = self.handles.iter();
+        while (it.next()) |e| {
+            if (e.value.node == n) return true;
+        }
+        return false;
     }
 
     pub fn spawn(self: *SimIo, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
@@ -465,11 +743,19 @@ pub const SimIo = struct {
                 return true;
             },
             .read => |r| {
-                op.res = if (self.fault(.read, self.path_of(r.f))) |err| .{ .n = err } else do_blocking(op.req);
+                const h = self.handle(r.f) orelse {
+                    op.res = do_blocking(op.req); // 不是这里开的（子进程的管道）
+                    return false;
+                };
+                op.res = if (self.fault(.read, h.path)) |err| .{ .n = err } else .{ .n = self.mem_read(h, r.buf, r.offset) };
                 return false;
             },
             .write => |w| {
-                op.res = if (self.fault(.write, self.path_of(w.f))) |err| .{ .n = err } else do_blocking(op.req);
+                const h = self.handle(w.f) orelse {
+                    op.res = do_blocking(op.req);
+                    return false;
+                };
+                op.res = if (self.fault(.write, h.path)) |err| .{ .n = err } else .{ .n = self.mem_write(h, w.data, w.offset) };
                 return false;
             },
             .call, .process_wait => {
@@ -484,6 +770,68 @@ pub const SimIo = struct {
         return false;
     }
 };
+
+// 内存里的一个文件或目录
+const Node = struct {
+    is_dir: bool,
+    data: List(u8) = .{},
+    modified_ns: i64,
+    exclusive: bool = false, // 文件锁
+    shared: u32 = 0,
+    lock_seq: u32 = 0, // 解锁时加一、叫醒等锁的
+};
+
+// 一个打开着的内存文件
+const Handle = struct {
+    node: *Node,
+    path: []u8, // 打开时写的路径（故障按它匹配）
+    pos: u64 = 0,
+    read: bool,
+    write: bool,
+    append: bool,
+    lock: ?LockKind = null,
+};
+
+// 内存文件的句柄从这开始编（避开真的句柄：子进程的管道照样是真的）
+const sim_handles: i64 = 0x51_0000_0000;
+
+// 路径规范化：\ 换成 /，去掉 . 和空段，.. 退一层；开头的 / 留着（绝对路径），盘符照留；根是 "" 或 "/"
+fn norm(a: mem.Allocator, path: []const u8) []u8 {
+    var parts: List([]const u8) = .{};
+    defer parts.deinit(a);
+    var start: usize = 0;
+    for (0 .. path.len + 1) |i| {
+        if (i < path.len and path[i] != '/' and path[i] != '\\') continue;
+        const s = path[start..i];
+        start = i + 1;
+        if (s.len == 0 or s == ".") continue;
+        if (s == ".." and parts.items.len > 0 and parts.items[parts.items.len - 1] != "..") {
+            _ = parts.pop();
+            continue;
+        }
+        parts.push(a, s).!;
+    }
+    var out: List(u8) = .{};
+    if (path.len > 0 and (path[0] == '/' or path[0] == '\\')) out.push(a, '/').!;
+    for (parts.items, 0..) |s, i| {
+        if (i > 0) out.push(a, '/').!;
+        out.append_slice(a, s).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+fn parent(key: []const u8) []const u8 {
+    var i = key.len;
+    while (i > 0) {
+        i -= 1;
+        if (key[i] == '/') return if (i == 0) "/" else key[0..i];
+    }
+    return "";
+}
+
+fn is_root(key: []const u8) bool {
+    return key.len == 0 or key == "/" or (key.len == 2 and key[1] == ':');
+}
 
 // 取消时给结果的（同事件版：futex、call、等子进程不响应取消）
 fn cancels(req: Req) bool {

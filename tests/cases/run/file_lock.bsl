@@ -23,20 +23,20 @@ pub fn main() !void {
     defer fs.close(f2);
 
     try f1.lock(fs, .exclusive);
-    const ex = f2.try_lock(.exclusive);
-    const sh = f2.try_lock(.shared);
+    const ex = f2.try_lock(fs, .exclusive);
+    const sh = f2.try_lock(fs, .shared);
     io.println($"exclusive held: other exclusive {ex} shared {sh}");
-    f1.unlock();
-    const after = f2.try_lock(.exclusive);
-    f2.unlock();
+    f1.unlock(fs);
+    const after = f2.try_lock(fs, .exclusive);
+    f2.unlock(fs);
     io.println($"released: other exclusive {after}");
 
-    const s1 = f1.try_lock(.shared);
-    const s2 = f2.try_lock(.shared);
+    const s1 = f1.try_lock(fs, .shared);
+    const s2 = f2.try_lock(fs, .shared);
     const f3 = try fs.open(path, .{ .read = true });
     defer fs.close(f3);
-    const blocked = f3.try_lock(.exclusive);
-    f1.unlock();
-    f2.unlock();
+    const blocked = f3.try_lock(fs, .exclusive);
+    f1.unlock(fs);
+    f2.unlock(fs);
     io.println($"shared twice {s1} {s2}, exclusive while shared {blocked}");
 }

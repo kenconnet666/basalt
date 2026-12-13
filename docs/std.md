@@ -382,9 +382,15 @@ c.resume();                                          // 跑到下一次让出或
 `sleep` 挂虚拟的计时器，所有的都在等时时钟跳到最早到期的那个（睡一小时也是一下）；`run` 里 `time.Instant.now()` 读虚拟的时钟（`time.virtual_clock`），
 所以看时间的代码不用改就能在模拟里跑。`.seed` 是 0 时就绪的先来先跑，不是 0 时按种子随机挑（换几个种子跑，找依赖先后的错；同一个种子每次一样）。
 注入的故障按加的先后匹配文件的 open / read / write（`.any` 是哪种都算，`path` 是路径里的一段），前 `after` 次照常、之后 `times` 次（0 是一直）返回给的错误。
-文件还是真的文件（在这个线程上阻塞地读写，先后照样确定），`run_blocking` 交来的就地跑，子进程照阻塞版。计划写的是 `testing.SimIo`，
-放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：网络（连接、收发返回 `net_failed`）、文件监视；
-内存里的文件系统要把 `stat` / `delete` / `rename` / `read_dir` 这些改成接口的方法（现在是接口上的普通函数、直接调系统），是改公共接口，等要用时再定。
+**文件在内存里**（用户 2026-12-12 定，直接改公共接口）：`open` / 读写 / `stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` / 文件锁都经 `Io` 落到模拟的一棵树上、不碰磁盘；
+`put_file(path, data)` 先放好要读的（缺的上层目录一起建）、`file_data(path)` 看写了什么；路径里 `/` 和 `\` 一样、`.` 和 `..` 规范化，相对路径从根算；`read_dir` 按名字排；
+删掉还开着的文件照样能读写，关最后一个句柄时才放（同 Linux）；文件锁的 exclusive / shared 同真的，`lock` 等的时候在节点上让出（别的单元放掉时叫醒）。
+注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.any`。`run_blocking` 交来的就地跑，子进程照阻塞版（管道是真的句柄、照阻塞版读写）。
+计划写的是 `testing.SimIo`，放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：网络（连接、收发返回 `net_failed`）、文件监视。
+
+接口跟着改了（2026-12-12）：`stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` 从接口上直接调系统的普通函数改成**接口的方法**（默认实现照旧：阻塞版就地做、
+事件版交给常驻线程，`io.SimIo` 换掉），加了 `lock_file(f, kind, wait)` / `unlock_file(f)`；`File.try_lock` / `unlock` 跟着收 `io`（`f.try_lock(io, .shared)`、`f.unlock(io)`）。
+`FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
 
 第七批做了的（`std/core/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）：
 
@@ -526,7 +532,7 @@ case std_io_Select_app_anon_3_idle: return 0;
 | | 大小写、符号链接 | 不替你规范大小写；符号链接默认跟随，`.no_follow` 不跟 |
 | | 绝对路径里的 `.` / `..`、混着写的 `/` 和 `\` | Windows 上加了 `\\?\` 以后系统不再规范化：std 自己把分隔符换成 `\`、去掉 `.` 段、`..` 退掉前一段（退不过盘符；同 Rust 的 `GetFullPathNameW`、Zig 的 `wToPrefixedFileW`，第十三批修的，用例 `run/files`）；Linux 交给内核 |
 | 文件 | 写到一半被别人读到（编辑器、热重载） | `fs.write_atomic(path, data)`：同目录写临时文件、刷盘、再改名替换（Windows `ReplaceFileW`） |
-| | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(.…)`（拿不到给 false）、`f.unlock()`，锁整个文件（第十三批做了，用例 `run/file_lock`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
+| | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(io, .…)`（拿不到给 false）、`f.unlock(io)`，锁整个文件（经 `Io` 的 `lock_file` / `unlock_file`）（第十三批做了，用例 `run/file_lock`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
 | 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（默认 50 ms） |
 | | 子目录 | 递归监视：Linux 的 inotify 不递归，自己逐个目录加；事件太多溢出时给一个"全部重扫"的事件 |
 | 网络 | 小包延迟 | `TCP_NODELAY` 默认打开 |

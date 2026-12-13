@@ -20,7 +20,7 @@ import std.core.concurrent.thread;
 import std.core.concurrent.co;
 import std.core.collections;
 
-pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };
+pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, not_empty, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };
 
 // 起不了新的并发单元（线程 / 协程）
 pub const SpawnError = error{ system_resources, out_of_memory };
@@ -39,8 +39,8 @@ pub const OpenOptions = struct {
 
 pub const LockKind = enum { shared, exclusive };
 
-// 加文件锁；wait 是 false 时拿不到马上给 false
-fn lock_file(f: File, kind: LockKind, wait: bool) bool {
+// 加文件锁（系统的）；wait 是 false 时拿不到马上给 false
+fn lock_os(f: File, kind: LockKind, wait: bool) bool {
     if (builtin.os == .windows) {
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         var ov: Overlapped = #zero(Overlapped);
@@ -96,21 +96,16 @@ pub const File = struct {
     // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
     //（事件版不占事件循环）。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
     pub fn lock(self: File, io: Io, kind: LockKind) FsError!void {
-        if (!run_blocking(io, lock_file, .{ self, kind, true })) return error.access_denied;
+        if (!io.lock_file(self, kind, true)) return error.access_denied;
     }
 
     // 不等：拿不到给 false
-    pub fn try_lock(self: File, kind: LockKind) bool {
-        return lock_file(self, kind, false);
+    pub fn try_lock(self: File, io: Io, kind: LockKind) bool {
+        return io.lock_file(self, kind, false);
     }
 
-    pub fn unlock(self: File) void {
-        if (builtin.os == .windows) {
-            var ov: Overlapped = #zero(Overlapped);
-            _ = UnlockFileEx(#ptr_from_int(*anyopaque, self.handle as usize), 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov);
-        } else {
-            _ = flock(self.handle as i32, 8); // LOCK_UN
-        }
+    pub fn unlock(self: File, io: Io) void {
+        io.unlock_file(self);
     }
 
     pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(FsError!void) {
@@ -192,33 +187,51 @@ pub const Io = interface {
         return self.perform(.{ .write = .{ .f, .data, .offset } }).n;
     }
 
-    // 下面几个没有异步的系统接口：事件版交给常驻线程（run_blocking），阻塞版就地做
-    pub fn stat(self: *Self, path: []const u8) FsError!Stat {
+    // ---- 没有异步的系统接口的几样：接口的方法，默认事件版交给常驻线程（run_blocking）、阻塞版就地做；
+    // io.SimIo 换成内存里的文件系统（所以要经接口，不直接调系统）
+
+    fn stat(self: *Self, path: []const u8) FsError!Stat {
         return run_blocking(self as Io, stat_path, .{path});
     }
 
-    // 删文件或空目录
-    pub fn delete(self: *Self, path: []const u8) FsError!void {
+    // 删文件或空目录（目录不空是 not_empty）
+    fn delete(self: *Self, path: []const u8) FsError!void {
         return run_blocking(self as Io, delete_path, .{path});
     }
 
     // 修改时间改成现在（不改内容；按用到的先后清缓存的那类用）
-    pub fn touch(self: *Self, path: []const u8) FsError!void {
+    fn touch(self: *Self, path: []const u8) FsError!void {
         return run_blocking(self as Io, touch_path, .{path});
     }
 
     // 改名（目标已经有了就换掉）
-    pub fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void {
+    fn rename(self: *Self, from: []const u8, to: []const u8) FsError!void {
         return run_blocking(self as Io, rename_path, .{ from, to });
     }
 
-    pub fn make_dir(self: *Self, path: []const u8) FsError!void {
+    fn make_dir(self: *Self, path: []const u8) FsError!void {
         return run_blocking(self as Io, make_dir_path, .{path});
     }
 
     // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
-    pub fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
+    fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) FsError![]DirEntry {
         return run_blocking(self as Io, read_dir_path, .{ a, path });
+    }
+
+    // 文件的建议锁（File.lock / try_lock 经它）：wait 时等到拿到（经 run_blocking，事件版不占循环），不等时拿不到给 false
+    fn lock_file(self: *Self, f: File, kind: LockKind, wait: bool) bool {
+        if (!wait) return lock_os(f, kind, false);
+        return run_blocking(self as Io, lock_os, .{ f, kind, true });
+    }
+
+    fn unlock_file(self: *Self, f: File) void {
+        _ = self;
+        if (builtin.os == .windows) {
+            var ov: Overlapped = #zero(Overlapped);
+            _ = UnlockFileEx(#ptr_from_int(*anyopaque, f.handle as usize), 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov);
+        } else {
+            _ = flock(f.handle as i32, 8); // LOCK_UN
+        }
     }
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
@@ -843,15 +856,18 @@ pub fn delete_path(path: []const u8) FsError!void {
         const w = try wide_path(path, &wide);
         if (DeleteFileW(w) != 0) return;
         const e = GetLastError();
-        if (e == 5 and RemoveDirectoryW(w) != 0) return; // 目录：DeleteFileW 给 ACCESS_DENIED
-        return win_error_code(e);
+        if (e != 5) return win_error_code(e);
+        if (RemoveDirectoryW(w) != 0) return; // 目录：DeleteFileW 给 ACCESS_DENIED
+        const d = GetLastError();
+        return win_error_code(if (d == 267) e else d); // 不是目录（真的没权限）报原来的；目录不空报 not_empty
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
         if (unlink(p) == 0) return;
         const e = errno();
-        if (e == 21 and rmdir(p) == 0) return; // EISDIR：是目录
-        return posix_error(e);
+        if (e != 21) return posix_error(e);
+        if (rmdir(p) == 0) return; // EISDIR：是目录
+        return posix_error(errno()); // 目录不空报 not_empty
     }
 }
 
@@ -1059,7 +1075,7 @@ fn win_error_code(e: u32) FsError {
     if (e == 112) return error.no_space; // DISK_FULL
     if (e == 123 or e == 161) return error.invalid_path; // INVALID_NAME / BAD_PATHNAME
     if (e == 267) return error.not_dir; // DIRECTORY
-    if (e == 145) return error.access_denied; // DIR_NOT_EMPTY
+    if (e == 145) return error.not_empty; // DIR_NOT_EMPTY
     return error.read_failed;
 }
 
@@ -1079,7 +1095,8 @@ pub fn errno() i32 {
 
 fn posix_error(e: i32) FsError {
     if (e == 2) return error.not_found; // ENOENT
-    if (e == 1 or e == 13 or e == 39) return error.access_denied; // EPERM / EACCES / ENOTEMPTY
+    if (e == 1 or e == 13) return error.access_denied; // EPERM / EACCES
+    if (e == 39) return error.not_empty; // ENOTEMPTY
     if (e == 17) return error.already_exists; // EEXIST
     if (e == 21) return error.is_dir; // EISDIR
     if (e == 20) return error.not_dir; // ENOTDIR
