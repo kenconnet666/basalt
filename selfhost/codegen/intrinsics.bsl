@@ -12,6 +12,7 @@ import ..sema.builtins.{cpu_feature_bit, arm_feature_index};
 import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
+import .coro;
 
 const Type = types.Type;
 
@@ -99,17 +100,17 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (e.opts.checks) exprs.bounds(e, a0.?, v[1].a.?, x.span);
             return v[0];
         },
+        // 协程的句柄：按帧的头（coro.bsl：恢复函数、销毁函数、状态号，promise 在 align_up(24, T 的对齐)）
         .coro_resume => {
-            _ = e.call_intrinsic("llvm.coro.resume", &.{}, &.{a0});
+            coro.resume_handle(e, a0.?);
             return .{};
         },
         .coro_destroy => {
-            _ = e.call_intrinsic("llvm.coro.destroy", &.{}, &.{a0});
+            coro.destroy_handle(e, a0.?);
             return .{};
         },
-        .coro_done => return .{ .a = e.call_intrinsic("llvm.coro.done", &.{}, &.{a0}) },
-        // promise 的对齐和协程里 promise 的栈槽一样（都是 T 的）
-        .coro_promise => return .{ .a = e.call_intrinsic("llvm.coro.promise", &.{}, &.{ a0, e.i32_const(e.align_of(x.ty.data.pointer.elem)), e.bool_const(false) }) },
+        .coro_done => return .{ .a = coro.done_handle(e, a0.?) },
+        .coro_promise => return .{ .a = coro.promise_of(e, a0.?, x.ty.data.pointer.elem) },
         .prefetch => { // 第四个参数 1：数据缓存
             const rw = it.args[1].data.int;
             const loc = it.args[2].data.int;
