@@ -1,6 +1,7 @@
-// basalt 的命令行（编译器、测试、构建、格式化、语言服务器都在这个程序里；C++ 只留 native/ 的薄层）：
+// basalt-core：编译器本体（编译器、测试、构建、格式化、语言服务器都在这个程序里；C++ 只留 native/ 的薄层）：
 // build / run / test / bench / fuzz / debug / check / fmt / fix / doc / add / explain / env / clean / test-cases，
-// lsp / mcp（标准输入输出上的语言服务器、MCP），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；不带命令时打用法
+// lsp / mcp（标准输入输出上的语言服务器、MCP），daemon（常驻的编译器），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；
+// 不带命令时打用法。用户调的 basalt 是小客户端（daemon/client.bsl）：一次性的命令交给常驻的这个程序、别的直接起它
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
@@ -25,27 +26,29 @@ import .commands.docgen;
 import .commands.cases as test_cases;
 import .driver.packages;
 import .driver.workspace;
+import .daemon.protocol;
+import .daemon.server as daemon_server;
 import .platform;
 import builtin;
 import std.core.c;
 
 pub fn main() void {
-    const code = serve();
-    if (code != 0) process.exit(code); // 没收到 shutdown 就 exit：退出码 1（LSP 的规矩）；用法不对是 2
+    const a = mem.c_allocator();
+    var args = process.args(a) catch process.exit(1);
+    defer args.deinit(a);
+    const code = run_command(a, args.list);
+    if (code != 0) process.exit(code); // LSP 没收到 shutdown 就 exit：退出码 1（LSP 的规矩）；用法不对是 2
 }
 
-// 跑到客户端说 exit / 输入关掉，给退出码（资源都在这里收尾）
-fn serve() u8 {
-    const a = mem.c_allocator();
-    var args = process.args(a) catch return 1;
-    defer args.deinit(a);
-    if (args.list.len < 2) return usage(args.list[0]);
-    const what: []const u8 = args.list[1];
+// 跑一条命令（argv[0] 是程序名），给退出码（资源都在这里收尾）：命令行里直接跑、常驻进程收到的请求（daemon/server.bsl）都走这里
+fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
+    if (argv.len < 2) return usage(argv[0]);
+    const what: []const u8 = argv[1];
     // 转储（对照 C++ 版的 basalt dump）：记号、语法树、检查器做到哪了
-    if (what == "dump" and args.list.len == 5 and args.list[2] == "llvm" and args.list[4] == "--release") return dump_llvm(a, args.list[3], true);
-    if (what == "dump" and args.list.len == 4) {
-        const kind = args.list[2];
-        const file = args.list[3];
+    if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release") return dump_llvm(a, argv[3], true);
+    if (what == "dump" and argv.len == 4) {
+        const kind = argv[2];
+        const file = argv[3];
         if (kind == "tokens") return tokens(a, file);
         if (kind == "ast") return syntax_tree(a, file);
         if (kind == "check") {
@@ -55,19 +58,20 @@ fn serve() u8 {
         if (kind == "c-import") return build.dump_c_import(a, file);
         if (kind == "index") return analysis.dump_index(a, file); // LSP 的索引
         if (kind == "llvm") return dump_llvm(a, file, false);
-        return usage(args.list[0]);
+        return usage(argv[0]);
     }
-    if ((what == "build" or what == "run" or what == "bench" or what == "fuzz" or what == "debug") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
-    if (what == "test" or what == "check") return build_cmd(a, what, args.list[2..]); // 不给路径是当前文件夹
-    if (what == "explain" and args.list.len == 3) return explain_cmd(a, args.list[2]);
-    if (what == "env" and args.list.len == 2) return env_cmd(a);
-    if (what == "clean") return clean_cmd(a, args.list[2..]);
-    if (what == "fmt") return rewrite.fmt_cmd(a, args.list[2..]);
-    if (what == "fix") return rewrite.fix_cmd(a, args.list[2..]);
-    if (what == "doc") return docgen.doc_cmd(a, args.list[2..]);
-    if (what == "add") return packages.add_cmd(a, args.list[2..]);
-    if (what == "test-cases") return test_cases.test_cases_cmd(a, args.list[2..]);
-    if (what != "lsp" and what != "mcp") return usage(args.list[0]);
+    if ((what == "build" or what == "run" or what == "bench" or what == "fuzz" or what == "debug") and argv.len >= 3) return build_cmd(a, what, argv[2..]);
+    if (what == "test" or what == "check") return build_cmd(a, what, argv[2..]); // 不给路径是当前文件夹
+    if (what == "explain" and argv.len == 3) return explain_cmd(a, argv[2]);
+    if (what == "env" and argv.len == 2) return env_cmd(a);
+    if (what == "clean") return clean_cmd(a, argv[2..]);
+    if (what == "fmt") return rewrite.fmt_cmd(a, argv[2..]);
+    if (what == "fix") return rewrite.fix_cmd(a, argv[2..]);
+    if (what == "doc") return docgen.doc_cmd(a, argv[2..]);
+    if (what == "add") return packages.add_cmd(a, argv[2..]);
+    if (what == "test-cases") return test_cases.test_cases_cmd(a, argv[2..]);
+    if (what == "daemon") return daemon_cmd(a, argv[2..]);
+    if (what != "lsp" and what != "mcp") return usage(argv[0]);
     if (what == "lsp") {
         var server = lsp_server.Server.init(io.blocking(), a);
         defer server.deinit();
@@ -84,6 +88,30 @@ fn serve() u8 {
     return 0;
 }
 
+// basalt-core daemon --socket=路径 [--idle=秒]：常驻的编译器（daemon/server.bsl；客户端 basalt 连不上时自己起它）
+fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
+    var path: ?[]const u8 = null;
+    var idle: u32 = 600; // 闲 10 分钟自己退（用户 2026-12-13 定）
+    for (rest) |x| {
+        if (x.starts_with("--socket=")) {
+            path = x["--socket=".len..];
+        } else if (x.starts_with("--idle=")) {
+            idle = fmt.parse_int(u32, x["--idle=".len..], 10) catch {
+                log.err($"daemon: bad --idle: {x}");
+                return 2;
+            };
+        } else {
+            log.err($"daemon: unknown option {x}");
+            return 2;
+        }
+    }
+    const p = path orelse {
+        log.err("daemon: which socket? (--socket=path)");
+        return 2;
+    };
+    return daemon_server.serve(a, p, idle, run_command);
+}
+
 // basalt dump llvm（同 C++ 版）：每个模块按 debug / release 档优化完的 IR（不做 ThinLTO），按模块的先后打
 fn dump_llvm(a: mem.Allocator, file: []const u8, release: bool) u8 {
     const r = build.build(a, file, .{ .release, .dump_ir = true, .quiet = false });
@@ -95,6 +123,8 @@ fn usage(self_name: []const u8) u8 {
     io.eprintln($"usage: {self_name} <command> …");
     io.eprint(
         \\  lsp | mcp                                   language server / MCP on stdin and stdout
+        \\  daemon --socket=path [--idle=seconds]       the resident compiler the basalt command talks to (it starts one itself;
+        \\                                              BASALT_DAEMON=0 or CI: run each command in a fresh basalt-core)
         \\  build <file.bsl> [options]                  build; prints the program's path
         \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
         \\  test <file.bsl> [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks
@@ -415,11 +445,11 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     defer mem.free(a, bench_dir);
     if (what == "bench") argv.push(a, bench_dir).!;
     if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-    var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
+    // 常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
+    const code = protocol.run_program(a, argv.items) orelse {
         log.err($"can't run {r.exe}");
         return 1;
     };
-    const code = #trunc(u8, child.wait(io.blocking()));
     if (opts.coverage) {
         const report = build.coverage_report(a, r);
         defer mem.free(a, report);

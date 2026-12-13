@@ -374,13 +374,22 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}").!).!;
     }
     const stamp = link_stamp(al, tc, opts.target, cache.dir, objs.items, link_args.items, exe);
-    const linked = same_link(al, exe, stamp) or blk: {
+    var linked = same_link(al, exe, stamp);
+    if (!linked and reused) {
+        for (objs.items) |o| {
+            if (io.exists(io.blocking(), o)) continue;
+            // 上次的目标文件被缓存清理删掉了：不再用上次的清单，照常生成一遍
+            io.blocking().delete(fp_path) catch {};
+            mem.free(a, exe);
+            return build(a, input, options);
+        }
+    }
+    if (!linked) {
         tr.begin(al, "link", "");
-        defer tr.end();
-        if (!link(al, tc, opts.target, objs.items, link_args.items, exe, cache_root, if (llvm_lib) |*x| &x.ext else null)) break :blk false;
-        remember_link(al, exe, stamp);
-        break :blk true;
-    };
+        linked = link(al, tc, opts.target, objs.items, link_args.items, exe, cache_root, if (llvm_lib) |*x| &x.ext else null);
+        tr.end();
+        if (linked) remember_link(al, exe, stamp);
+    }
     if (!linked) {
         mem.free(a, exe);
         return .{ .ok = false };
@@ -1173,12 +1182,11 @@ fn reuse_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: *
     const text = io.read_file(io.blocking(), al, fp_path) catch return false;
     var it = text.lines();
     if ((it.next() orelse return false) != fp) return false;
+    // 不在这里一个个查在不在（Windows 上 stat 一次 0.3 ms，几十个就是一二十毫秒）：没变的程序多半不用重链，
+    // 要重链时 build 再查（缓存清理时删掉了就照常生成一遍）
     var list: List([]const u8) = .{};
     defer list.deinit(al);
-    while (it.next()) |o| {
-        if (!io.exists(io.blocking(), o)) return false; // 清理缓存时删掉了：照常生成
-        list.push(al, o).!;
-    }
+    while (it.next()) |o| list.push(al, o).!;
     if (list.items.len == 0) return false;
     objs.append_slice(al, list.items).!;
     return true;

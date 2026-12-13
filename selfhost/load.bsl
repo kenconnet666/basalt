@@ -238,6 +238,62 @@ pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
 
 // ---------------------------------------------------------------- 程序（同 C++ 的 Frontend 里装模块的那部分）
 
+// 常驻进程（daemon/server.bsl）设上：没变的文件不再开（Windows 上开文件要等杀毒软件扫；没改的小程序读包的 65 ms 大半卡在这里）。
+// 只在常驻进程处理请求的那个线程上用（同时一个请求）；给出去的内容归缓存，请求做完由它 sweep
+pub var file_cache: ?*io.FileCache = null;
+
+fn read_source(a: mem.Allocator, path: []const u8) io.FsError![]const u8 {
+    if (file_cache) |fc| return fc.read(io.blocking(), path);
+    return io.read_file(io.blocking(), a, path);
+}
+
+// 常驻进程设上：按文件缓存解析的结果——文字没变（file_cache 对没变的文件给回同一块内存）就用上次的语法树和解析时的诊断。
+// 没改的小程序读包的大头是解析 std 的几十个模块（Linux 上也要 54 ms，2026-12-13 量的）。语法树解析完不再改（检查器另外生成 HIR），
+// 所以能跨请求共用。只在常驻进程处理请求的那个线程上用；换下来的旧结果留到 sweep（请求做完）才放
+pub var parse_cache: ?*ParseCache = null;
+
+pub const ParseCache = struct {
+    a: mem.Allocator,
+    entries: HashMap([]const u8, *Parsed) = .{},
+    retired: List(*Parsed) = .{},
+
+    // 一个文件的解析结果：语法树和诊断从自己的 Arena 分配（语法树里的名字指着 text，text 归 file_cache）
+    const Parsed = struct { arena: mem.Arena, text: []const u8, module: ast.Module, diags: Diags };
+
+    pub fn init(a: mem.Allocator) ParseCache {
+        return .{ .a };
+    }
+
+    // key 这个文件、文字是 text 的解析结果：同一块文字解析过就给上次的
+    fn get(self: *ParseCache, key: []const u8, text: []const u8) *Parsed {
+        const slot = self.entries.get_ptr(key);
+        if (slot) |s| {
+            if (s.*.text.ptr == text.ptr and s.*.text.len == text.len) return s.*;
+        }
+        const p = mem.create(self.a, Parsed).!;
+        p.* = .{ .arena = mem.Arena.init(self.a), .text, .module = undefined, .diags = undefined };
+        const al = p.arena.allocator();
+        p.diags = Diags{ .a = al };
+        p.module = parser.parse(al, text, &p.diags);
+        if (slot) |s| {
+            self.retired.push(self.a, s.*).!;
+            s.* = p;
+        } else {
+            self.entries.put(self.a, mem.dupe(self.a, u8, key).!, p).!;
+        }
+        return p;
+    }
+
+    // 放掉文件变了以后换下来的旧结果
+    pub fn sweep(self: *ParseCache) void {
+        for (self.retired.items) |p| {
+            p.arena.deinit();
+            mem.destroy(self.a, p);
+        }
+        self.retired.clear();
+    }
+};
+
 pub const Program = struct {
     arena: mem.Arena,
     packages: List(Package) = .{},
@@ -415,7 +471,7 @@ pub const Program = struct {
     fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         const a = self.al();
         const shown = io.path.display(a, config).!;
-        const text = io.read_file(io.blocking(), a, config) catch |e| {
+        const text = read_source(a, config) catch |e| {
             self.err("B001", "", 0, 0, fmt.alloc_print(a, $"can't read {shown}: {#error_name(e)}").!);
             return;
         };
@@ -767,7 +823,7 @@ pub const Program = struct {
         if (entry) self.entry_dir = io.path.parent(key);
         if (self.by_key.get(key)) |u| return u;
         const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| t as []const u8 else null) else null;
-        const text = if (unsaved) |t| t else (io.read_file(io.blocking(), a, file) catch |e| {
+        const text = if (unsaved) |t| t else (read_source(a, file) catch |e| {
             if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file).!}: {#error_name(e)}").!);
             if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}").!;
             return no_unit;
@@ -775,10 +831,17 @@ pub const Program = struct {
         const id = self.units.items.len as u32;
         self.by_key.put(a, key, id).!;
         const shown = io.path.display(a, file).!;
-        var diags = Diags{ .a };
-        defer diags.deinit();
-        const m = parser.parse(a, text, &diags);
-        self.parse_diags(shown, &diags);
+        var m: ast.Module = undefined;
+        if (parse_cache != null and unsaved == null) {
+            const p = parse_cache.?.get(key, text);
+            self.parse_diags(shown, &p.diags);
+            m = p.module;
+        } else {
+            var diags = Diags{ .a };
+            defer diags.deinit();
+            m = parser.parse(a, text, &diags);
+            self.parse_diags(shown, &diags);
+        }
         self.units.push(a, .{
             .path = shown,
             .key,

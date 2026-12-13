@@ -78,6 +78,8 @@ uint64_t bs_now_ns(void);
 void bs_capture_begin(void);
 uint8_t *bs_capture_end(size_t *len);
 void bs_capture_free(uint8_t *p);
+// 整个进程的输出口（std 的 io.redirect_output）：没在攒的线程写标准输出 / 标准错误都交给 sink（fd 1 / 2）；sink 是 null 时恢复写 C 的 stdio
+void bs_set_output_sink(void (*sink)(void *ctx, int32_t fd, const uint8_t *p, size_t n), void *ctx);
 // basalt fuzz：生成的 LLVMFuzzerInitialize / LLVMFuzzerTestOneInput 转过来。返回了错误、测试分配器里漏了块按崩溃算（abort，
 // libFuzzer 存下这个输入）；panic 照常退出，libFuzzer 也当崩溃
 int bs_fuzz_init(int *argc, char ***argv);

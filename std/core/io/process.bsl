@@ -12,8 +12,9 @@ Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程�
 Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道带 CLOEXEC（posix.pipe_cloexec）。
 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
 Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
+后台进程（spawn_detached，常驻的服务用）：不进作业、不跟着父进程的控制台 / 终端，父进程不等它。
 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
-环境变量跟着父进程（还没做：改环境变量、终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
+环境变量跟着父进程（要给子进程别的先 set_env；还没做：终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
 *//
 
 import builtin;
@@ -88,6 +89,19 @@ pub const Child = struct {
 // 起一个子进程
 pub fn spawn(io: Io, cmd: Command) ProcessError!Child {
     return io.process_spawn(&cmd);
+}
+
+// 起一个后台进程，不等它（常驻的服务：句柄当场放掉，父进程退了它照跑）。Windows：不进作业、能脱离父进程所在的作业就脱离，
+// 自己一个隐藏的控制台（CREATE_NO_WINDOW：它再起的控制台程序也不弹窗）、自己一个进程组；POSIX：自己一个会话（关终端的 SIGHUP、Ctrl+C 都到不了）。
+// 标准流一般给 .ignore（跟着父进程的话，父进程的管道要等它也退了才关）
+pub fn spawn_detached(cmd: Command) ProcessError!void {
+    if (cmd.argv.len == 0) return error.invalid_argument;
+    if (builtin.os == .windows) {
+        const c = try spawn_windows(&cmd, false, true);
+        _ = CloseHandle(#ptr_from_int(*anyopaque, c.handle as usize));
+    } else {
+        _ = try spawn_posix(&cmd, true); // 不 waitpid：它先退的话留个僵尸进程，等这个进程退了由 init 收
+    }
 }
 
 // run 的结果：标准输出、标准错误（从给 run 的分配器分配）和退出码
@@ -214,9 +228,9 @@ fn drain(io: Io, a: mem.Allocator, f: File, into: *List(u8), failed: *bool) void
 pub fn spawn_child(cmd: *const Command, overlapped: bool) ProcessError!Child {
     if (cmd.argv.len == 0) return error.invalid_argument;
     if (builtin.os == .windows) {
-        return spawn_windows(cmd, overlapped);
+        return spawn_windows(cmd, overlapped, false);
     } else {
-        return spawn_posix(cmd);
+        return spawn_posix(cmd, false);
     }
 }
 
@@ -292,7 +306,7 @@ var pipe_serial: u32 = 0;
 // 一个标准流的两头：child 给子进程（可继承），parent 是父进程这头（管道才有）
 const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 
-fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
+fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
     const a = mem.gpa();
     var line: List(u16) = .{};
     defer line.deinit(a);
@@ -336,16 +350,27 @@ fn spawn_windows(cmd: *const Command, overlapped: bool) ProcessError!Child {
     si.std_error = ends[2].child;
     si.attributes = attrs.ptr;
     var pi = #zero(ProcessInfo);
-    // 先挂起：放进作业以后再跑（不然它起的进程可能来不及进作业）
-    const flags: u32 = 0x80000 | 0x4 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
+    // 先挂起：放进作业以后再跑（不然它起的进程可能来不及进作业）。后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
+    // 加 CREATE_BREAKAWAY_FROM_JOB 脱离父进程所在的作业（作业不许时拒绝访问：不脱离再起一次）
+    const base: u32 = 0x80000 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base | 0x4; // 后一个加 CREATE_SUSPENDED
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
     const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
-    if (CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi) == 0) {
+    var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+    if (ok == 0 and detached and GetLastError() == 5) {
+        flags &= ~(0x01000000 as u32);
+        ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+    }
+    if (ok == 0) {
         const e = GetLastError();
         if (e == 2 or e == 3 or e == 267) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
         if (e == 5) return error.access_denied;
         if (e == 87 or e == 193) return error.invalid_argument; // INVALID_PARAMETER / BAD_EXE_FORMAT
         return error.system_resources;
+    }
+    if (detached) {
+        _ = CloseHandle(pi.thread);
+        return Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = -1 };
     }
     const job = CreateJobObjectW(null, null);
     if (job == null or AssignProcessToJobObject(job, pi.process) == 0) {
@@ -512,9 +537,9 @@ extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst
 
 // ---------------------------------------------------------------- Linux
 
-extern fn bs_environ() ?*anyopaque;
+extern fn bs_environ() ?[*]?[*:0]const u8; // C 的 environ（Windows 上是 null）
 
-fn spawn_posix(cmd: *const Command) ProcessError!Child {
+fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     const a = mem.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
     var strings: List(u8) = .{};
@@ -552,8 +577,12 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
     defer _ = posix_spawn_file_actions_destroy(&actions);
     if (posix_spawnattr_init(&attr) != 0) return error.out_of_memory;
     defer _ = posix_spawnattr_destroy(&attr);
-    _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
-    _ = posix_spawnattr_setpgroup(&attr, 0); // 自己一个进程组（kill 整组）
+    if (detached) {
+        _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80); // POSIX_SPAWN_SETSID：自己一个会话（不跟终端）
+    } else {
+        _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
+        _ = posix_spawnattr_setpgroup(&attr, 0); // 自己一个进程组（kill 整组）
+    }
 
     var pipes: [3][2]i32 = .{ .{ -1, -1 }, .{ -1, -1 }, .{ -1, -1 } };
     defer for (0..3) |i| {
@@ -613,7 +642,7 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
     return c;
 }
 
-extern fn posix_spawnp(pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?*anyopaque) i32;
+extern fn posix_spawnp(pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32;
 extern fn posix_spawn_file_actions_init(fa: *[10]u64) i32;
 extern fn posix_spawn_file_actions_destroy(fa: *[10]u64) i32;
 extern fn posix_spawn_file_actions_adddup2(fa: *[10]u64, fd: i32, newfd: i32) i32;
@@ -779,6 +808,24 @@ pub fn cwd(a: mem.Allocator) mem.Error![]u8 {
     }
 }
 
+// 换这个进程的当前目录（整个进程的：别的线程同时按相对路径开文件时不安全，同 C 的 chdir）；不是文件夹、没有都是 not_found
+pub fn set_cwd(path: []const u8) ProcessError!void {
+    const a = mem.gpa();
+    if (builtin.os == .windows) {
+        var w: List(u16) = .{};
+        defer w.deinit(a);
+        try append_wide(a, path, &w, true);
+        if (SetCurrentDirectoryW(w.items.ptr) == 0) return error.not_found;
+    } else {
+        const z = try c_string(a, path);
+        defer mem.free(a, z);
+        if (chdir(z.ptr as [*:0]const u8) != 0) return error.not_found;
+    }
+}
+
+extern fn SetCurrentDirectoryW(path: [*]const u16) i32;
+extern fn chdir(path: [*:0]const u8) i32;
+
 // 放临时文件的文件夹（新分配的一份，用完 mem.free；同 Go 的 os.TempDir、Rust 的 env::temp_dir，2026-12-13 从编译器的测试里收拢来的）：
 // Windows 的 GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后，去掉结尾的 \）；别的系统看 TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
 pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
@@ -890,6 +937,50 @@ pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
         }
     }
 }
+
+// 这个进程的全部环境变量，一项一个 "名字=值"（同 Rust 的 env::vars；Windows 上 "=C:" 这类记各个盘的当前目录的隐藏项不算），用完 deinit
+pub fn environ(a: mem.Allocator) mem.Error!Args {
+    var bytes: List(u8) = .{};
+    errdefer bytes.deinit(a);
+    var ends: List(usize) = .{};
+    defer ends.deinit(a);
+    if (builtin.os == .windows) {
+        if (GetEnvironmentStringsW()) |block| {
+            defer _ = FreeEnvironmentStringsW(block);
+            var i: usize = 0;
+            while (block[i] != 0) {
+                var n: usize = 0;
+                while (block[i + n] != 0) n += 1;
+                if (block[i] != '=') {
+                    const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
+                    const start = bytes.items.len;
+                    try bytes.ensure_capacity(a, start + len as usize);
+                    _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
+                    bytes.items = bytes.items.ptr[0 .. start + len as usize];
+                    try ends.push(a, start);
+                    try ends.push(a, bytes.items.len);
+                }
+                i += n + 1;
+            }
+        }
+    } else if (bs_environ()) |env| {
+        var k: usize = 0;
+        while (env[k]) |s| : (k += 1) {
+            var n: usize = 0;
+            while (s[n] != 0) n += 1;
+            try ends.push(a, bytes.items.len);
+            try bytes.append_slice(a, s[0..n]);
+            try ends.push(a, bytes.items.len);
+        }
+    }
+    const all = try bytes.to_owned_slice(a);
+    const list = try mem.alloc(a, []const u8, ends.items.len / 2);
+    for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
+    return .{ .list, .bytes = all };
+}
+
+extern fn GetEnvironmentStringsW() ?[*]u16;
+extern fn FreeEnvironmentStringsW(block: [*]u16) i32;
 
 fn c_string(a: mem.Allocator, s: []const u8) ProcessError![]u8 {
     const z = try mem.alloc(a, u8, s.len + 1);

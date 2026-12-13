@@ -79,10 +79,28 @@
   symbols、rename（直接改文件，或者只列出）、build / run / test（输出和退出码，30 秒超时）、explain、format、fix。结果是紧凑的文字、`文件:行:列`，
   工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`queries.cpp`），每次调用从头查一遍
   （自己定的：代理调用之间文件在磁盘上变，查一遍在几十毫秒，缓存的话要看文件改没改，等有了增量检查再一起做）。
-- 命令行连常驻进程：推迟（2026-12-10 自己定的，用户定的方向不变）。量过（`--time-trace`，release 版的编译器，用例 `run/engine_diff` 热的构建约 1.1 s）：
-  启动约 150 ms（加载 libLLVM / libclang）、读包 67 ms、检查 19 ms、生成（目标文件命中缓存，并行）约 70 ms、链接约 430 ms。
-  连常驻进程最多省掉启动和前端（两成左右），省不了链接，却要一整套进程间通信、生命周期、输出转发；现在热构建的提速靠磁盘上的按内容缓存（目标文件、运行时、包里的 C），
-  命令行和常驻时是同一套代码、同一份缓存。等大程序里前端或启动成了大头（或者有了进程内的 lld、增量链接）再做。
+- **命令行连常驻进程**（用户 2026-12-13 定，取代 12-10 的“推迟”）：`basalt` 是约 0.3 MB 的小客户端（`selfhost/daemon/client.bsl`），
+  编译器本体叫 `basalt-core`；一次性的命令（build / run / test / check / bench / fmt / fix / doc / explain / env / clean）交给常驻的 `basalt-core daemon`，
+  没在跑就自己起一个（后台进程，`process.spawn_detached`），闲 10 分钟自己退；`BASALT_DAEMON=0` 或 CI 环境（`CI` 有值）不用它、直接起 `basalt-core`，
+  交互的、要终端的、跑很久的（lsp、mcp、debug、fuzz、`run --hot`、test-cases）也直接起。
+  - 为什么拆成小客户端：Windows 上建进程时对 exe 的检查和文件大小成正比（同一个程序 0.3 MB 起来 56 ms、尾部垫到 5.3 MB 要 177 ms，
+    约 22 ms/MB；Defender 和智能应用控制都关着，应该是火绒的启动扫描，信任区不管这一步；2026-12-13 量的）——5.6 MB 的编译器光起进程就要 ~0.18 s。
+  - 协议（`selfhost/daemon/protocol.bsl`）：本地套接字（AF_UNIX，`io.LocalStream`）上一帧帧传，客户端发当前目录、全部环境变量、参数，
+    常驻进程回输出和退出码；套接字按 `basalt-core` 的路径、大小、修改时间和协议版本起名（编译器重编了就是另一个常驻进程），
+    放在只有自己进得去的目录（`%LOCALAPPDATA%\basalt\daemon`、`$XDG_RUNTIME_DIR/basalt`、`~/.cache/basalt/daemon`）。
+  - 常驻进程（`selfhost/daemon/server.bsl`）一次处理一个请求：换到客户端的当前目录和环境变量，输出经运行时的钩子（`io.redirect_output`）转给客户端，
+    跑和命令行里一样的 `run_command`；run / test / bench 编好的程序请客户端跑（`protocol.run_program`，终端、标准输入、Ctrl+C 都在客户端那边）。
+    LLVM 载一次留着。常驻进程半路没了，客户端在本地起 `basalt-core` 把这条命令跑一遍（程序已经跑过的不再跑）。
+    一次请求里再起的 basalt（测试程序、工作区的成员、`run` 跑的程序里又调 basalt）在本地直接跑：常驻进程处理请求时把自己的
+    `BASALT_DAEMON` 设成 0，子进程和请客户端跑的程序都带着它（不然内层去连正等着外层做完的常驻进程，就卡住了；selfhost 的 MCP 测试撞上过）。
+  - 常驻进程里的缓存：源文件的内容按大小和修改时间缓存（`io.FileCache`），解析的结果按文件缓存（`load.ParseCache`：文字没变就用上次的语法树，
+    语法树解析完不再改、检查器另外生成 HIR），换下来的旧内容等一次请求做完才放。整个程序没变时不再一个个 stat 上次的目标文件（要重链时才查）。
+    量过（2026-12-13，Windows，打印一行的小程序）：没改再 build 直接跑 `basalt-core` 0.35 s、经常驻进程 0.17 s，
+    没改再 run 0.39 → 0.21 s，改一行再 run 0.74 → 0.54 s；没改的 build 里客户端来回 68 ms（起 cmd 也要 63 ms）、
+    读包 72 → 32 ms、检查 48 ms。Windows 上 stat 一个文件 0.3～0.4 ms、读一个 0.6～0.7 ms（杀毒软件的文件过滤；正常是十几微秒），
+    Linux 上读包也要 54 ms（大头是解析）。还没做：用文件监视（`io.Watcher`）作废缓存、省掉每次的 stat（要解决通知晚到的问题：同 watchman 的 cookie 文件），
+    整个程序没变时跳过检查（检查之后的导出头文件、包里的 C 都要用检查的结果，要一起记下）。
+  - 种子只放编译器本体（`tools/seed.ps1` / `seed.sh` 把 `basalt-core` 拷成种子的 `basalt`）：种子只拿来编第一级。
 - 还没做：增量检查（现在每次整个程序重新查，LSP 里的大程序会需要）、读 C 头文件的结果缓存和预编译开头（用到 `windows.h` 这样的大头文件的包才要）。
 
 ## 2. 验证（2026-12-09，`spikes/inproc_clang.cpp`）
