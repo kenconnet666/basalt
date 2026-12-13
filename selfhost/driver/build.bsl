@@ -18,7 +18,8 @@ import std.core.sync;
 import ..load;
 import ..syntax.doc;
 import ..sema.types;
-import ..sema.checker.{World, Span, Severity, check_world};
+import ..sema.checker.{World, Span, Severity, Diag, check_world};
+import std.core.json;
 import ..codegen.emit;
 import ..codegen.llvm;
 import ..codegen.target;
@@ -45,6 +46,7 @@ pub const Options = struct {
     out_dir: []const u8 = "basalt-out/selfhost", // 和 C++ 版的缓存（basalt-out/obj）分开：同名的目标文件会互相盖掉
     cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
     hints: bool = false, // 弱警告也打出来
+    json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
@@ -162,7 +164,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     p.test_runner = opts.tests;
     p.c_reader = &reader;
     const loaded = p.load(input);
-    if (!opts.quiet) for (p.diags.items) |d| print_load_diag(al, d);
+    if (!opts.quiet) for (p.diags.items) |d| print_load_diag(al, d, opts.json_diags);
     if (!loaded) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
         if (opts.on_checked) |h| h.f(h.ctx, &p, null);
@@ -187,6 +189,10 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         if (d.severity == .error_) errors += 1;
         if (d.severity == .warning) warnings += 1;
         if (opts.quiet) continue;
+        if (opts.json_diags) {
+            io.eprintln(json_diag(al, &lines, &d));
+            continue;
+        }
         print_diag(al, &lines, d.severity, d.code, d.span, d.message);
         for (d.notes.items) |n| print_diag(al, &lines, .note, "", n.span, n.message);
     }
@@ -919,7 +925,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     defer p.deinit();
     p.c_reader = &reader;
     const loaded = p.load(input);
-    for (p.diags.items) |d| print_load_diag(al, d);
+    for (p.diags.items) |d| print_load_diag(al, d, false);
     if (!loaded) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
         return 1;
@@ -1031,15 +1037,87 @@ fn snippet(al: mem.Allocator, ls: *const doc.Lines, indent: []const u8, begin: u
 }
 
 // 装模块时报的：文件和字节位置（行列按那个文件的内容算）
-fn print_load_diag(al: mem.Allocator, d: load.Diag) void {
+fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
     const path = load.display_path(al, d.file);
     const text = io.read_file(io.blocking(), al, d.file) catch {
-        io.eprintln($"{path}: error[{d.code}]: {d.message}");
+        if (json_form) {
+            io.eprintln($"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},\"file\":{json_str(al, path)},\"message\":{json_str(al, d.message)}}}");
+        } else {
+            io.eprintln($"{path}: error[{d.code}]: {d.message}");
+        }
         return;
     };
     const ls = doc.Lines.init(al, text);
+    if (json_form) {
+        var out: List(u8) = .{};
+        defer out.deinit(al);
+        out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json_str(al, d.message)}").!).!;
+        if (d.fix) |f| out.append_slice(al, fmt.alloc_print(al, $",\"fixes\":[{{\"title\":{json_str(al, f.title)},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json_str(al, f.text)}}}]}}]").!).!;
+        out.push(al, '}').!;
+        io.eprintln(out.items);
+        return;
+    }
     io.eprintln($"{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}: error[{d.code}]: {d.message}");
     snippet(al, &ls, "", d.begin, d.end);
+}
+
+// ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json，同 C++ 版的 json_diag）
+
+fn json_str(al: mem.Allocator, s: []const u8) []const u8 {
+    var out: List(u8) = .{};
+    var w = io.ListWriter{ .list = &out, .a = al };
+    json.write_string(w.writer(), s) catch {};
+    return out.to_owned_slice(al).!;
+}
+
+// "file":…,"line":…,"col":…,"end_line":…,"end_col":…（行列从 1 数，列按码点）
+fn json_span(al: mem.Allocator, path: []const u8, ls: *const doc.Lines, begin: u32, end0: u32) []const u8 {
+    const end = #max(begin, end0);
+    return fmt.alloc_print(al, $"\"file\":{json_str(al, path)},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}").!;
+}
+
+fn json_where(al: mem.Allocator, lines: *Lines, s: Span) []const u8 {
+    if (s.unit >= lines.p.units.items.len) return "\"file\":null";
+    return json_span(al, load.display_path(al, lines.p.units.items[s.unit].path), lines.get(s.unit), s.begin, s.end);
+}
+
+fn severity_word(sev: Severity) []const u8 {
+    return switch (sev) {
+        .error_ => "error",
+        .warning => "warning",
+        .note => "note",
+        .hint => "hint",
+    };
+}
+
+fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
+    var out: List(u8) = .{};
+    out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"{severity_word(d.severity)}\"").!).!;
+    if (d.code.len != 0) out.append_slice(al, fmt.alloc_print(al, $",\"code\":{json_str(al, d.code)}").!).!;
+    out.append_slice(al, fmt.alloc_print(al, $",{json_where(al, lines, d.span)},\"message\":{json_str(al, d.message)}").!).!;
+    if (d.notes.items.len != 0) {
+        out.append_slice(al, ",\"notes\":[").!;
+        for (d.notes.items, 0..) |n, i| {
+            if (i != 0) out.push(al, ',').!;
+            out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"note\",{json_where(al, lines, n.span)},\"message\":{json_str(al, n.message)}}}").!).!;
+        }
+        out.push(al, ']').!;
+    }
+    if (d.fixes.items.len != 0) {
+        out.append_slice(al, ",\"fixes\":[").!;
+        for (d.fixes.items, 0..) |f, i| {
+            if (i != 0) out.push(al, ',').!;
+            out.append_slice(al, fmt.alloc_print(al, $"{{\"title\":{json_str(al, f.title)},\"edits\":[").!).!;
+            for (f.edits, 0..) |e, k| {
+                if (k != 0) out.push(al, ',').!;
+                out.append_slice(al, fmt.alloc_print(al, $"{{{json_where(al, lines, e.span)},\"text\":{json_str(al, e.text)}}}").!).!;
+            }
+            out.append_slice(al, "]}").!;
+        }
+        out.push(al, ']').!;
+    }
+    out.push(al, '}').!;
+    return out.to_owned_slice(al).!;
 }
 
 fn is_absolute(p: []const u8) bool {

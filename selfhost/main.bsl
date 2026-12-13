@@ -114,7 +114,8 @@ fn usage(self_name: []const u8) u8 {
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
-        \\         --deny-warnings -o output --remarks (build; with --release: what the optimizer did and didn't do)
+        \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
+        \\         -o output --remarks (build; with --release: what the optimizer did and didn't do)
         \\
     );
     return 2;
@@ -307,16 +308,21 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.output = rest[i];
         } else if (x == "--release") {
             opts.release = true;
-        } else if (x == "--test" and what == "build") {
+        } else if ((x == "--test" or x == "--tests") and what == "build") { // --tests 同 C++ 版的写法
             opts.tests = true;
+        } else if (x == "--format=json") { // 诊断一条一行 JSON；test 的结果也是（交给测试程序）
+            opts.json_diags = true;
+            if (what == "test") pass.push(a, x).!;
+        } else if (x == "--hints") {
+            opts.hints = true;
         } else if (x == "--remarks" and what == "build") {
             opts.remarks = true;
         } else if (x == "--slow" and what == "test") {
             pass.push(a, x).!;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
-        } else if (x.starts_with("--jobs=")) {
-            opts.jobs = fmt.parse_int(u32, x[7..], 10) catch 0;
+        } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --threads= 同 C++ 版的写法
+            opts.jobs = fmt.parse_int(u32, x[(x.index_of("=").? + 1) ..], 10) catch 0;
         } else if (x == "--profile") {
             opts.profile = true;
         } else if (x == "--coverage" and what != "fuzz") {
