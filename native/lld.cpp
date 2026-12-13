@@ -50,7 +50,6 @@ static bool have_driver(int argc, const char *const *argv) {
         if (d.f == f) return true;
     return false;
 }
-#endif
 
 static char *dup_string(const std::string &s) {
     char *p = static_cast<char *>(std::malloc(s.size() + 1));
@@ -58,6 +57,7 @@ static char *dup_string(const std::string &s) {
     p[s.size()] = 0;
     return p;
 }
+#endif
 
 extern "C" BASALT_API int bs_lld_link(int argc, const char *const *argv, char **output, int *can_run_again) {
     *output = nullptr;
