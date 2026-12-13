@@ -47,19 +47,63 @@ import builtin;
 import std.core.mem;
 import std.core.diag.prof; // --profile 时切换报给 Tracy 的纤程
 
-// 协程的帧（编译器生成的 async fn 调，大小在 LLVM 的 CoroSplit 里才定）：mem.Gpa 的线程堆，按大小分档、同一个线程不加锁，
-// 大的找系统；直接调 Gpa 的方法，不经接口值。要不到 panic（协程没有分配失败的出路）
+// 协程的帧（编译器生成的 async fn 调，大小是编译期的常量）：先看这个线程的帧缓存，没有再找 mem.Gpa（线程堆，按大小分档、
+// 同一个线程不加锁，大的找系统；直接调 Gpa 的方法，不经接口值）。要不到 panic（协程没有分配失败的出路）
 pub fn frame_alloc(size: usize) *anyopaque {
+    const k = (size + 15) / 16;
+    if (builtin.sanitize == .none and k >= 1 and k <= cache_classes) {
+        const c = &frame_cache;
+        if (c.heads[k - 1]) |n| {
+            c.heads[k - 1] = n.next;
+            c.counts[k - 1] -= 1;
+            return n as *anyopaque;
+        }
+        return gpa_alloc(k * 16); // 按档的大小要：放回来以后这一档的谁都能用
+    }
+    return gpa_alloc(size);
+}
+
+// 还帧（带着大小，分得清走的哪一档）
+pub fn frame_free(p: *anyopaque, size: usize) void {
+    const k = (size + 15) / 16;
+    var g: mem.Gpa = .{};
+    if (builtin.sanitize == .none and k >= 1 and k <= cache_classes) {
+        const c = &frame_cache;
+        if (c.counts[k - 1] < cache_depth) {
+            const n = p as *CacheNode;
+            n.next = c.heads[k - 1];
+            c.heads[k - 1] = n;
+            c.counts[k - 1] += 1;
+            return;
+        }
+        g.free(p as [*]u8, k * 16, 16);
+        return;
+    }
+    g.free(p as [*]u8, size, 16);
+}
+
+fn gpa_alloc(size: usize) *anyopaque {
     var g: mem.Gpa = .{};
     const p = g.alloc(size, 16) orelse #panic("out of memory for a coroutine frame");
     return p as *anyopaque;
 }
 
-// 还帧（带着大小，分得清走的哪一档）
-pub fn frame_free(p: *anyopaque, size: usize) void {
-    var g: mem.Gpa = .{};
-    g.free(p as [*]u8, size, 16);
-}
+// 帧的缓存：每个线程按 16 字节一档（到 512 字节）留着最近放掉的几块（每档最多 16 块），生成器、任务反复建又放时
+// 不再每次进分配器（2026-12-13 量的：经 Gpa 要一块、放一块约 12 ns，一个只产 3 个值的生成器整个用一次约 30 ns）。
+// 代替 plan.md 原来想的“当场消费的生成器帧放在调用方的栈上”（自己定的）：那个只管当场 for 的生成器、跨模块还要导出帧的大小，
+// 这个对所有协程都管用。任务换了线程跑完，帧放进那个线程的缓存也行（每档有上限，满了还给 Gpa）；线程退出时缓存里的不还
+// （一个线程最多 32 档 × 16 块）。开消毒器时不缓存：放掉的帧马上还回去，ASan 查得到用了已经放掉的帧
+const cache_classes = 32;
+const cache_depth = 16;
+
+const CacheNode = struct { next: ?*CacheNode };
+
+const FrameCache = struct {
+    heads: [cache_classes]?*CacheNode = #zero([cache_classes]?*CacheNode),
+    counts: [cache_classes]u8 = #zero([cache_classes]u8),
+};
+
+threadlocal var frame_cache: FrameCache = .{};
 
 // 生成器：async fn 返回它、体里 yield 出 T。编译器认的约定（不认名字）：第一个字段是协程的句柄、有 pub const Yield = T
 pub const Gen(T: type) = struct {

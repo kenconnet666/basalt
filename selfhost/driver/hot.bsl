@@ -141,7 +141,7 @@ const Session = struct {
         self.take_sources(r); // 新 import 的文件
         if (r.error_names != self.base_errors) self.restart.push(self.al, "the set of error names changed (error codes are renumbered)").!;
         if (self.restart.items.len != 0) {
-            note($"can't patch the running program; restart it ({join(self.al, self.restart.items, "; ")})");
+            note($"can't patch the running program; restart it ({self.restart.items.join(self.al, "; ").!})");
             return;
         }
         var revert: List([]const u8) = .{};
@@ -183,7 +183,7 @@ const Session = struct {
         const shown = changed[0..#min(changed.len, 5)];
         const more = if (changed.len > 5) ", …" else "";
         const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(self.al, $" (reverted {revert.items.len})").!;
-        const names = if (shown.len == 0) "" else fmt.alloc_print(self.al, $": {join(self.al, shown, ", ")}{more}").!;
+        const names = if (shown.len == 0) "" else fmt.alloc_print(self.al, $": {shown.join(self.al, ", ").!}{more}").!;
         note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(self.al, t0)}{names}");
     }
 };
@@ -300,15 +300,6 @@ fn sorted(al: mem.Allocator, set: *const Set([]const u8)) [][]const u8 {
     var it = set.iter();
     while (it.next()) |n| out.push(al, n).!;
     out.items.sort();
-    return out.to_owned_slice(al).!;
-}
-
-fn join(al: mem.Allocator, items: []const []const u8, sep: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    for (items, 0..) |x, i| {
-        if (i != 0) out.append_slice(al, sep).!;
-        out.append_slice(al, x).!;
-    }
     return out.to_owned_slice(al).!;
 }
 
