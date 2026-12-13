@@ -33,3 +33,10 @@ fn at_compile_time() void {
     const from_int = comptime as_f80(); // #error(S028): needs more precision than an f64
     _ = .{ exact, inexact, from_int };
 }
+
+fn exact_constants() void {
+    const inf = 1.0 / 0.0; // #error(S007): division by zero
+    const nope = 1e100001; // #error(L003): exponent is beyond
+    const big: f64 = 1e400; // #error(S007): doesn't fit in f64
+    _ = .{ inf, nope, big };
+}

@@ -474,6 +474,11 @@ const Interp = struct {
         switch (e.data) {
             .int => |v| return .{ .int = fit(v, e.ty) },
             .float => |v| return .{ .float = v },
+            .rat => |r| return .{ .float = r.to_f64() }, // 没落地的小数常量（检查器一般先落地了）：按 f64 算
+            .float_bits => |bits| { // f80 / f128 的常量里 f64 装不下的：编译期算不了（同超过 512 位的整数）
+                _ = bits;
+                return self.wide_float(e.ty, e.span);
+            },
             .bool_ => |v| return .{ .bool_ = v },
             .str => |s| return self.str(s),
             .undef => return if (e.ty.data == .void_ or e.ty.data == .noreturn) .void_ else self.undef_of(e.ty),

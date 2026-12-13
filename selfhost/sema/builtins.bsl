@@ -49,7 +49,7 @@ pub const builtin_names = [_][]const u8{
     // 闭包和协程
     "fn_box", "fn_free", "coro_resume", "coro_destroy", "coro_done", "coro_promise",
     // 向量和矩阵
-    "Vector", "Matrix", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
+    "Vector", "Matrix", "Int", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
     "reduce_mul", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor", "masked_load", "masked_store", "gather",
     "scatter", "transpose", "identity",
 };
@@ -702,7 +702,7 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
 fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
     const s = n.span;
     const tt = b.tt();
-    if (name == "Vector" or name == "Matrix") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);
+    if (name == "Vector" or name == "Matrix" or name == "Int") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
     // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造
     if (name == "Struct" or name == "Union" or name == "Enum") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);

@@ -12,6 +12,7 @@ import std.core.io;
 import std.core.simd;
 import std.core.mem;
 import std.core.thread;
+import std.core.math;
 
 fn ftz_now() bool {
     return simd.flush_denormals();
@@ -39,7 +40,7 @@ pub fn main() void {
     simd.set_flush_denormals(false);
     io.println($"thread option flushed {with_opt} default {without}");
 
-    const nan: f64 = 0.0 / 0.0;
+    const nan = math.nan;
     const m1 = simd.minimum(nan, 1.0);
     const m2 = simd.maximum(1.0, nan);
     io.println($"nan {m1 != m1} {m2 != m2} {#min(nan, 1.0)} {simd.minimum(-0.0 as f64, 0.0)}");

@@ -11,6 +11,7 @@
 *//
 
 import std.core.mem;
+import std.core.big;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
@@ -243,6 +244,18 @@ pub const FloatKind = enum {
     // f64 装得下它的每个值（编译期的浮点按 f64 存，eval.bsl）
     pub fn fits_f64(self: FloatKind) bool {
         return self.widens_to(.f64);
+    }
+
+    // 位模式的格式（big.RatBig.to_float_bits 舍入用）
+    pub fn format(self: FloatKind) big.Format {
+        return switch (self) {
+            .f16 => big.f16_format,
+            .bf16 => big.bf16_format,
+            .f32 => big.f32_format,
+            .f64 => big.f64_format,
+            .f80 => big.f80_format,
+            .f128 => big.f128_format,
+        };
     }
 };
 

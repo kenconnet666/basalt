@@ -14,6 +14,9 @@ f64 的在 math.F64 里（math.F64.Vec3、math.F64.dot……）。
 *//
 
 pub const pi: f64 = 3.14159265358979323846;
+// 无穷和安静的 NaN（f64；隐式变成 f80 / f128，别的写 as）。没定类型的常量是精确的有理数，1.0 / 0.0 是编译错误（syntax.md 第 2 节）
+pub const inf: f64 = #bit_cast(f64, 0x7ff0_0000_0000_0000 as u64);
+pub const nan: f64 = #bit_cast(f64, 0x7ff8_0000_0000_0000 as u64);
 
 // 一种精度的全部（T 是 f32 或 f64）
 pub const Math(T: type) = struct {

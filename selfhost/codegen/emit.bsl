@@ -668,11 +668,20 @@ pub const Emitter = struct {
         return self.api.const_struct_in_context(self.ctx, xs.ptr, xs.len as u32, 0);
     }
 
+    // f80 / f128 的常量：位模式的整数按位转成浮点（f64 装不下的值，const_real 给不了）
+    pub fn const_float_bits(self: *Emitter, ty: *llvm.Type, bits: u128) *llvm.Value {
+        const width: u32 = if (self.api.get_type_kind(ty) == .x86_fp80) 80 else 128;
+        const words = [2]u64{ #trunc(u64, bits), #trunc(u64, bits >> 64) };
+        return self.api.const_bit_cast(self.api.const_int_of_arbitrary_precision(self.int_t(width), 2, &words), ty);
+    }
+
     // 编译期常量 → 内存里的样子（全局变量的初值）
     pub fn constant(self: *Emitter, e: *hir.Expr, t: *Type) *llvm.Value {
         switch (e.data) {
             .int => |v| return self.mem_int(t, v),
             .float => |v| return self.api.const_real(self.mem_type(t), v),
+            .float_bits => |v| return self.const_float_bits(self.mem_type(t), v),
+            .rat => |r| return self.api.const_real(self.mem_type(t), r.to_f64()),
             .bool_ => |v| return self.api.const_int(self.int_t(8), if (v) 1 else 0, 0),
             .str => |s| {
                 var xs = [_]?*llvm.Value{ self.string_global(s), self.i64_const(s.len) };

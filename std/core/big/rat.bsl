@@ -338,14 +338,22 @@ pub const RatBig = struct {
     }
 };
 
-// 按浮点类型选格式（泛型：f16 / bf16 / f80 / f128 这几个名字只在这里的分支里出现，C++ 版的第 0 级不实例化就不查）
+// 按浮点类型选格式。写成 else 连着的：编译期知道条件的 if 只查走得到的那支，f32 / f64 的实例里不出现 f16 这些名字
+// （编译器拿 f64 的用，C++ 版的第 0 级编它时不认 f16 / bf16 / f80 / f128）
 fn float_format(T: type) Format {
-    if (T == f32) return f32_format;
-    if (T == f64) return f64_format;
-    if (T == f16) return f16_format;
-    if (T == bf16) return bf16_format;
-    if (T == f80) return f80_format;
-    return f128_format;
+    if (T == f32) {
+        return f32_format;
+    } else if (T == f64) {
+        return f64_format;
+    } else if (T == f16) {
+        return f16_format;
+    } else if (T == bf16) {
+        return bf16_format;
+    } else if (T == f80) {
+        return f80_format;
+    } else {
+        return f128_format;
+    }
 }
 
 fn float_bits(v: $T) u128 {

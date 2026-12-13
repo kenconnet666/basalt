@@ -174,7 +174,7 @@ pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Spa
 }
 
 fn hoist_op(b: *Body, e: *hir.Expr, pre: *hir.Block) *hir.Expr {
-    if (e.data == .local or e.data == .global or e.ty.is_untyped() or e.data == .int or e.data == .float) return e;
+    if (e.data == .local or e.data == .global or e.ty.is_untyped() or e.data == .int or e.data == .float or e.data == .float_bits) return e;
     const at = n_span(b, e);
     const l = hidden_local(b, "__op", e.ty, at);
     pre.stmts.push(b.al(), var_stmt(b, at, l, e)).!;
@@ -434,7 +434,7 @@ pub fn in_expr(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
             hi = coerce(b, hi, to);
         }
         const pre = new_block(b, n.span);
-        if (x.data != .local and x.data != .global and x.data != .int and x.data != .float) {
+        if (x.data != .local and x.data != .global and x.data != .int and x.data != .float and x.data != .float_bits and x.data != .rat) {
             const l = hidden_local(b, "__in", x.ty, n.span);
             pre.stmts.push(b.al(), var_stmt(b, n.span, l, x)).!;
             x = local_ref(b, l, n.span);
@@ -463,7 +463,7 @@ pub fn in_expr(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     if (is_err(arg.ty)) return error_expr(b, n.span);
     // 求值顺序：x 先于 xs（写在前面的先算）
     const pre = new_block(b, n.span);
-    if (arg.data != .local and arg.data != .global and arg.data != .int and arg.data != .float and arg.data != .str) {
+    if (arg.data != .local and arg.data != .global and arg.data != .int and arg.data != .float and arg.data != .float_bits and arg.data != .rat and arg.data != .str) {
         const l = hidden_local(b, "__in", arg.ty, n.span);
         pre.stmts.push(b.al(), var_stmt(b, n.span, l, arg)).!;
         arg = local_ref(b, l, n.span);

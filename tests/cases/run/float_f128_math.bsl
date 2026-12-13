@@ -10,5 +10,5 @@ pub fn main() void {
     _ = &q;
     io.println($"sqrt {#sqrt(q)} floor {#floor(q + 0.5)} fma {#fma(q, q, q)}");
     const s = #sin(q); // glibc 的 sinf128 不保证正确舍入（末位和精确值差一点），只看范围
-    io.println($"sin {s > 0.9092974268 and s < 0.9092974269}"); // 字面量还是按 f64 落地（数的类型的第 ② 步）
+    io.println($"sin {s > 0.90929742682568169539 and s < 0.9092974268256816954}"); // 字面量精确地落到 f128 上（数的类型 ②）
 }

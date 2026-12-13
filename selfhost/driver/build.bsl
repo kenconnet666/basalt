@@ -708,6 +708,14 @@ fn write_trace(al: mem.Allocator, x: *const emit.Ext, out_dir: []const u8) void 
 
 // 清理缓存（同 C++ 用的 LLVM pruneCache 的默认策略）：最多二十分钟清一次（目录里的 prune.stamp 记着上次），
 // 删掉一个星期没用到的（用到时 touch 过）
+// 缓存的目标文件至多留这么多（自己定的，同 ccache 的 max_size：编译器自己一改，所有模块的键都变，旧的一夜之间就是几万个；
+// 一个文件夹里文件太多时 Windows 上建文件、找文件都慢下来——CI 的工作树一天跑十几遍，攒到五万多个，用例那一步从两分钟拖到四十多分钟）
+const cache_max_files: usize = 20000;
+const cache_max_bytes: u64 = 4 << 30;
+
+const CacheFile = struct { path: []const u8, modified: i64, size: u64 };
+
+// 至多二十分钟清一次：一周没用过的删掉；还超过上面的个数、大小时从最旧的删起
 fn prune_cache(al: mem.Allocator, dir: []const u8) void {
     var fs = io.blocking();
     const stamp = fmt.alloc_print(al, $"{dir}/prune.stamp").!;
@@ -718,11 +726,28 @@ fn prune_cache(al: mem.Allocator, dir: []const u8) void {
     io.write_file(fs, stamp, "") catch return;
     const week: i64 = 7 * 24 * 3600 * 1000000000;
     const entries = fs.read_dir(al, dir) catch return;
+    var live: List(CacheFile) = .{};
+    defer live.deinit(al);
+    var total: u64 = 0;
     for (entries) |e| {
         if (e.is_dir or !e.name.ends_with(".o")) continue;
         const path = fmt.alloc_print(al, $"{dir}/{e.name}").!;
         const st = fs.stat(path) catch continue;
-        if (now - st.modified_ns > week) fs.delete(path) catch {};
+        if (now - st.modified_ns > week) {
+            fs.delete(path) catch {};
+            continue;
+        }
+        live.push(al, .{ .path, .modified = st.modified_ns, .size = st.size }).!;
+        total += st.size;
+    }
+    if (live.items.len <= cache_max_files and total <= cache_max_bytes) return;
+    live.items.sort_by(|x, y| x.modified < y.modified); // 最旧的在前
+    var count = live.items.len;
+    for (live.items) |f| {
+        if (count <= cache_max_files and total <= cache_max_bytes) break;
+        fs.delete(f.path) catch {};
+        count -= 1;
+        total -= f.size;
     }
 }
 

@@ -421,7 +421,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             return if (s.kind == .type) resolve_type(x, n) else null;
         },
         .field, .call => return as_type_name(x, n),
-        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix") resolve_type(x, n) else null,
+        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int") resolve_type(x, n) else null,
         .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
             if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
             if (!looks_like_type(x.c, i.then) or !looks_like_type(x.c, i.otherwise)) return null; // 两支是值的（字符串、数）：是常量，不是类型
@@ -593,6 +593,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 }
             }
             if (x.tt().builtin(name)) |t| return t;
+            if (x.scope) |sb| {
+                if (sb.local_type(name)) |t| return t; // 函数体里的 const W = #Int(.unsigned, 64);
+            }
             if (member_here(x, name)) |m| { // const Item = T;
                 if (m.kind == .type) {
                     code_index.index_type_use(x.c, x.c.at(n.span), m);
@@ -636,6 +639,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.args.len == 0 and b.name == "StructField") return x.tt().struct_field_t();
             if (b.args.len == 0 and b.name == "EnumField") return x.tt().enum_field_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
+            if (b.name == "Int") return int_type(x, n, b);
             if (x.c.w.opts.decls_only) return x.error_t(); // 只解析声明：类型的值要编译期求值，不算
             if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // #TypeOf(x)、#return_type(F)：当值查、要是一个类型
             return type_outside(x, n) orelse {
@@ -809,6 +813,44 @@ fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
 
 const max_lanes = 256;
 
+// #Int(.unsigned, 64) / #Int(.signed, n)：按位宽造整数类型（泛型里按 #bits(T) 算出要的宽度用，同 Zig 的 @Int；自己定的，数的类型 ③ 要）
+fn int_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
+    const usage = "'#Int' takes .signed or .unsigned and the bit count: '#Int(.unsigned, 64)'";
+    if (b.args.len != 2 or b.args[0].data != .enum_lit) {
+        report(x, "S010", n.span, usage);
+        return x.error_t();
+    }
+    const which = b.args[0].data.enum_lit;
+    if (which != "signed" and which != "unsigned") {
+        report(x, "S010", b.args[0].span, usage);
+        return x.error_t();
+    }
+    var bits: ?i128 = null;
+    if (x.scope) |sb| { // 函数体里：位数能写局部常量、#bits(T) 这类编译期的式子（同数组的长度）
+        const r = const_int_in(sb, b.args[1], x.tt().int_t(32, false, false));
+        if (r.todo) {
+            todo(x);
+            return x.error_t();
+        }
+        const got = r.v orelse {
+            if (!r.failed) report(x, "S019", b.args[1].span, $"the bit count of '#Int' must be a compile-time constant");
+            return x.error_t();
+        };
+        bits = if (got >= 0 and got <= types.max_int_bits) got as i128 else -1; // 越界的照下面报
+    }
+    const v = bits orelse const_int(x, b.args[1], 0) orelse {
+        todo(x);
+        return x.error_t();
+    };
+    const signed = which == "signed";
+    const min: i128 = if (signed) 2 else 1;
+    if (v < min or v > types.max_int_bits) {
+        report(x, "S007", b.args[1].span, $"'#Int' makes {if (signed) "i2" else "u1"} … {if (signed) "i" else "u"}{types.max_int_bits}, not {v} bits");
+        return x.error_t();
+    }
+    return x.tt().int_t(v as u32, signed, false);
+}
+
 // #Vector(8, f32) / #Matrix(4, 4, f32)
 fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     const matrix = b.name == "Matrix";
@@ -904,6 +946,15 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
                 .caret => l ^ r,
                 else => null,
             };
+        },
+        .builtin_call => |bc| { // #bits(T) / #size_of(T)：签名里按泛型实参的类型算宽度（#Int(.unsigned, 2 * #bits(T))）
+            if (bc.args.len != 1 or (bc.name != "bits" and bc.name != "size_of")) return null;
+            const t = resolve_type(x, bc.args[0]);
+            if (is_error(t)) return null;
+            if (bc.name == "size_of") return types.type_size(t) as i128;
+            if (types.int_repr(t)) |it| return it.data.int.bits as i128;
+            if (t.is_float()) return t.data.float.bits() as i128;
+            return if (t.data == .bool_) 1 else null;
         },
         else => return null,
     }
@@ -1051,6 +1102,8 @@ pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
     return switch (e.data) {
         .int => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}").!,
         .float => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}").!,
+        .float_bits => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v:x}").!,
+        .rat => |r| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}").!,
         .bool_ => |v| if (v) "true" else "false",
         .str => |v| fmt.alloc_print(a, $"\"{v}\"#{v.len}").!,
         .undef => "undefined",

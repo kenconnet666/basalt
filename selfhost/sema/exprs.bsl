@@ -7,6 +7,7 @@ import .code_index.{index_expr, index_member, index_builtin, index_callee, probi
 import builtin;
 import std.core.mem;
 import std.core.fmt;
+import std.core.big;
 import std.core.collections.{List};
 import ..syntax.ast;
 import ..syntax.lexer.{Tok, tok_text};
@@ -140,75 +141,31 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 }
 
 // 整数字面量：原样（带 _ 和 0x / 0o / 0b）；最多 511 位
-// 浮点字面量：十进制照 fmt.parse_f64（正确舍入）；十六进制（0x1.8p3）的尾数先成整数、再乘 2 的幂。要的是浮点类型时就是它，不然是字面量
+// 浮点字面量：精确的有理数（十进制、十六进制的 0x1.8p3 都是，big.RatBig.parse；数的类型 ②，同 Go 的无类型常量）；
+// 要的是浮点类型时当场舍入一次落地，不然是没定类型的常量
 fn float_lit(b: *Body, n: *ast.Node, text: []const u8, expected: ?*Type) *hir.Expr {
-    var digits: List(u8) = .{};
-    for (text) |ch| {
-        if (ch != '_') digits.push(b.al(), ch).!;
-    }
-    const t = digits.to_owned_slice(b.al()).!;
-    const hex = t.len > 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X');
-    const v = (if (hex) hex_float(t[2..]) else fmt.parse_f64(t) catch null) orelse {
-        rep(b, "L003", n.span, $"malformed float literal");
+    const r = big.RatBig.parse(&b.x.c.w.consts, text) orelse {
+        rep(b, "L003", n.span, $"malformed float literal (or its exponent is beyond ±100000)");
         return error_expr(b, n.span);
     };
-    const lit = mk(b, b.tt().untyped_float_t, n.span, .{ .float = v });
-    if (expected != null and expected.?.is_float()) return land_float(b, lit, expected.?, v);
+    const lit = rat_expr(b, b.at(n.span), r);
+    if (expected != null and expected.?.is_float()) return land_rat(b, lit, expected.?, r);
     return lit;
 }
 
-// 十六进制浮点数的 "1.8p3" 部分（0x 已经去掉）：尾数最多留 15 位十六进制数字（60 位，超过 f64 的 53 位），多的只记指数
-fn hex_float(s: []const u8) ?f64 {
-    var m: u64 = 0;
-    var shift: i32 = 0;
-    var frac = false;
-    var seen = false;
-    var i: usize = 0;
-    while (i < s.len and s[i] != 'p' and s[i] != 'P') : (i += 1) {
-        const c = s[i];
-        if (c == '.') {
-            if (frac) return null;
-            frac = true;
-            continue;
-        }
-        const d: u64 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') c - 'a' + 10 else if (c >= 'A' and c <= 'F') c - 'A' + 10 else return null;
-        seen = true;
-        if (m >> 56 != 0) {
-            if (!frac) shift += 4;
-            continue;
-        }
-        m = m << 4 | d;
-        if (frac) shift -= 4;
-    }
-    if (!seen) return null;
-    if (i < s.len) {
-        i += 1;
-        var neg = false;
-        if (i < s.len and (s[i] == '+' or s[i] == '-')) {
-            neg = s[i] == '-';
-            i += 1;
-        }
-        if (i == s.len) return null;
-        var e: i32 = 0;
-        while (i < s.len) : (i += 1) {
-            if (s[i] < '0' or s[i] > '9') return null;
-            if (e < 100000) e = e * 10 + ((s[i] - '0') as i32);
-        }
-        shift += if (neg) -e else e;
-    }
-    // 尾数转成 f64 舍入一次，乘 2 的幂是精确的（除非落到非规格数或溢出）
-    var v = m as f64;
-    while (shift > 0) {
-        const k = #min(shift, 60);
-        v *= ((1 as u64) << (k as u6)) as f64;
-        shift -= k;
-    }
-    while (shift < 0) {
-        const k = #min(-shift, 60);
-        v /= ((1 as u64) << (k as u6)) as f64;
-        shift += k;
-    }
-    return v;
+// 没定类型的小数常量（值放在 World.consts 里）
+pub fn rat_expr(b: *Body, span: Span, r: big.RatBig) *hir.Expr {
+    const p = mem.create(b.al(), big.RatBig).!;
+    p.* = r;
+    return mk_at(b, b.tt().untyped_float_t, span, .{ .rat = p });
+}
+
+// 没定类型的常量（整数或小数）的精确值
+fn rat_of(b: *Body, e: *const hir.Expr) big.RatBig {
+    if (e.data == .rat) return e.data.rat.*;
+    const a = &b.x.c.w.consts;
+    const v: i512 = if (e.data == .int) e.data.int else 0;
+    return .{ .num = big.IntBig.init(a, v), .den = big.IntBig.init(a, 1 as i64) };
 }
 
 fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
@@ -549,7 +506,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const op = arith_op(k) orelse return todo(b, n.span);
     const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
-    var x = check(b, bin.lhs, hint);
+    var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
     if (x.ty.data == .vector) return vector_binary(b, op, x, check(b, bin.rhs, x.ty), n.span, bin.op_span); // 向量 / 矩阵：另一边是标量时广播
     if (flags_enum(x.ty)) { // 位标志：| & ^
@@ -577,29 +534,49 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         mark_used_in(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
         return error_expr(b, n.span);
     }
-    var y = check(b, bin.rhs, if (x.ty.is_untyped()) hint else x.ty);
+    var y = check(b, bin.rhs, if (x.ty.is_untyped()) operand_hint(bin.rhs, hint) else x.ty);
     if (y.ty.data == .vector) return vector_binary(b, op, x, y, n.span, bin.op_span); // 2.0 * v
     if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v
     if (!unify(b, &x, &y, bin.op_span)) return error_expr(b, n.span);
     if (!arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
     if (x.ty.data == .untyped_int) return fold_untyped(b, op, x.data.int, y.data.int, n.span);
-    if (x.ty.data == .untyped_float) {
-        const p = x.data.float;
-        const q = y.data.float;
+    if (x.ty.data == .untyped_float) { // 精确地算（数的类型 ②）
+        const p = rat_of(b, x);
+        const q = rat_of(b, y);
+        if (op == .div and q.is_zero()) {
+            rep(b, "S007", bin.rhs.span, $"division by zero");
+            return error_expr(b, n.span);
+        }
         const r = switch (op) {
-            .add => p + q,
-            .sub => p - q,
-            .mul => p * q,
-            .div => p / q,
-            else => 0,
+            .add => p.add(q),
+            .sub => p.sub(q),
+            .mul => p.mul(q),
+            .div => p.div(q),
+            else => p,
         };
-        return mk(b, tt.untyped_float_t, n.span, .{ .float = r });
+        return rat_expr(b, b.at(n.span), r);
     }
     if ((op == .div or op == .rem) and x.ty.is_int() and y.data == .int and y.data.int == 0) {
         rep(b, "S007", bin.rhs.span, $"division by zero");
         return error_expr(b, n.span);
     }
     return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
+}
+
+// 运算的一边要的类型：要的是浮点、这一边只是字面量（和它们的 + - * /、取负）时不给——先按没定类型的常量精确地算完，
+// 整个落地时只舍入一次（数的类型 ②，同 Go：const x: f64 = 0.1 + 0.2 是 0.3）；别的照旧给（#sqrt(2.0) * k 这类要知道类型）
+fn operand_hint(n: *ast.Node, hint: ?*Type) ?*Type {
+    const t = hint orelse return null;
+    return if (t.is_float() and literal_tree(n)) null else t;
+}
+
+fn literal_tree(n: *ast.Node) bool {
+    return switch (n.data) {
+        .int_lit, .float_lit => true,
+        .unary => |u| u.op == .minus and literal_tree(u.operand),
+        .binary => |x| (x.op == .plus or x.op == .minus or x.op == .star or x.op == .slash) and literal_tree(x.lhs) and literal_tree(x.rhs),
+        else => false,
+    };
 }
 
 fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
@@ -671,12 +648,38 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{n_text(b, bin.op_span)}'");
         return false_;
     }
-    if (t.is_untyped()) { // 两个字面量比较：落成最宽的类型再比
+    if (t.is_untyped()) { // 两个没定类型的常量比较：落成 i64 / f64 再比（#expect 照样打出两边的值）；落不下精确值的
+        // （很大的整数、f64 写不出的小数）编译期精确地比（数的类型 ②）
         const to = if (t.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t();
+        if (!exact_in(b, x, to) or !exact_in(b, y, to)) {
+            if (x.data == .int and y.data == .int) return mk(b, tt.bool_t, n.span, .{ .bool_ = cmp_holds(c, if (x.data.int < y.data.int) -1 else if (x.data.int > y.data.int) 1 else 0) });
+            if ((x.data == .int or x.data == .rat) and (y.data == .int or y.data == .rat)) return mk(b, tt.bool_t, n.span, .{ .bool_ = cmp_holds(c, rat_of(b, x).cmp(rat_of(b, y))) });
+        }
         x = coerce(b, x, to);
         y = coerce(b, y, to);
     }
     return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
+}
+
+// 没定类型的常量 e 落到 to（i64 或 f64）上不丢值
+fn exact_in(b: *Body, e: *const hir.Expr, to: *Type) bool {
+    if (e.data == .int) return if (to.is_int()) fits(e.data.int, to) else (e.data.int as f64) as i512 == e.data.int;
+    if (e.data != .rat) return true;
+    const r = e.data.rat.*;
+    const back = big.RatBig.init(&b.x.c.w.consts, r.to_f64()) orelse return false;
+    return back.cmp(r) == 0;
+}
+
+// a 和 b 比出来是 order（-1 / 0 / 1）时，c 成不成立
+fn cmp_holds(c: hir.CmpOp, order: i32) bool {
+    return switch (c) {
+        .eq => order == 0,
+        .ne => order != 0,
+        .lt => order < 0,
+        .le => order <= 0,
+        .gt => order > 0,
+        .ge => order >= 0,
+    };
 }
 
 // ?*T（可选的指针）
@@ -781,7 +784,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 };
                 return mk(b, e.ty, n.span, .{ .int = v });
             }
-            if (e.ty.data == .untyped_float) return mk(b, e.ty, n.span, .{ .float = -e.data.float });
+            if (e.ty.data == .untyped_float) return rat_expr(b, b.at(n.span), rat_of(b, e).negate());
             if (e.ty.data == .vector) { // 向量按分量取负
                 const el = e.ty.data.vector.elem;
                 if (el.is_float() or (el.is_int() and (el.data.int.is_signed or u.op == .minus_percent))) {
@@ -933,13 +936,11 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
         return mk(b, to, n.span, .{ .cast = .{ .kind = .reinterpret, .value = x } });
     }
     if (from.data == .untyped_float and to.is_int()) { // 浮点常量转整数：编译期向 0 取整（同运行时的 fptosi），装不下报 S007
-        const f = if (e.data == .float) e.data.float else 0;
-        const v = #trunc(f);
-        if (!(#abs(v) < 0x1p126)) {
+        const v = rat_of(b, e).trunc().to(i512) orelse {
             rep(b, "S007", n.span, $"the constant doesn't fit in {tname(b, to)}");
             return error_expr(b, n.span);
-        }
-        return coerce(b, mk(b, b.tt().untyped_int_t, n.span, .{ .int = (v as i128) as i512 }), to);
+        };
+        return coerce(b, mk(b, b.tt().untyped_int_t, n.span, .{ .int = v }), to);
     }
     if (to.data == .enum_ and (from.is_int() or from.data == .untyped_int)) { // 整数 → 枚举：常量在编译期查是不是一个成员的值，别的 debug 档查
         const et = to.data.enum_;
@@ -2143,19 +2144,22 @@ pub fn fits(v: i512, t: *const Type) bool {
     return v >= 0 and v < (1 as i512) << (i.bits as u9);
 }
 
-// 没定类型的常量落到浮点类型上：按它的精度舍入一次；有限的常量舍入成无穷（f16 最大 65504）报 S007
-fn land_float(b: *Body, e: *hir.Expr, to: *Type, v: f64) *hir.Expr {
+// 没定类型的常量落到浮点类型上：精确值按它的格式舍入一次（就近、一样近取偶，big.RatBig.to_float_bits）；
+// 舍入成无穷（f16 最大 65504）报 S007。f80 / f128 的值 f64 装不下时记位模式（float_bits）
+fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: big.RatBig) *hir.Expr {
     const k = to.data.float;
-    const r = types.round_float(k, v);
-    if (v - v == 0 and r - r != 0) {
+    const bits = r.to_float_bits(k.format());
+    const v = types.float_from_bits(bits, k);
+    if (v != null and v.? - v.? != 0) { // 无穷
         const p = k.precision() as i32;
         const emax: i32 = (1 << ((k.exponent_bits() - 1) as u5)) - 1;
         const largest = if (k.fits_f64()) (2.0 - types.pow2(1 - p)) * types.pow2(emax) else 0;
         const hint = if (largest > 0) fmt.alloc_print(b.al(), $" (its largest value is {largest})").! else "";
         b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}{hint}").!);
-        return mk_at(b, b.tt().error_t, e.span, .{ .float = v });
+        return mk_at(b, b.tt().error_t, e.span, .undef);
     }
-    return mk_at(b, to, e.span, .{ .float = r });
+    if (v) |f| return mk_at(b, to, e.span, .{ .float = f });
+    return mk_at(b, to, e.span, .{ .float_bits = bits });
 }
 
 fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
@@ -2228,14 +2232,14 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             }
             return mk_at(b, to, e.span, .{ .int = v });
         }
-        if (to.is_float()) return land_float(b, e, to, v as f64);
+        if (to.is_float()) return land_rat(b, e, to, rat_of(b, e));
     }
     if (from.data == .untyped_float and to.is_float()) {
-        if (e.data != .float) {
+        if (e.data != .rat) {
             mark_todo(b);
             return mk_at(b, b.tt().error_t, e.span, .undef);
         }
-        return land_float(b, e, to, e.data.float);
+        return land_rat(b, e, to, e.data.rat.*);
     }
     if (from.is_int()) {
         if (to.is_int() and int_widens(from, to)) return cast_to(b, e, to, .int_resize);
@@ -2288,11 +2292,11 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         if (sa.subset_of(sb) and !sb.subset_of(sa)) x.* = coerce(b, x.*, tb) else y.* = coerce(b, y.*, ta);
         return !is_err(x.*.ty) and !is_err(y.*.ty);
     }
-    if (ta.is_untyped() and tb.is_untyped()) { // 一个整数一个小数：整数变小数
+    if (ta.is_untyped() and tb.is_untyped()) { // 一个整数一个小数：整数变成（精确的）小数
         if (ta.data == .untyped_int) {
-            x.* = mk_at(b, b.tt().untyped_float_t, x.*.span, .{ .float = x.*.data.int as f64 });
+            x.* = rat_expr(b, x.*.span, rat_of(b, x.*));
         } else {
-            y.* = mk_at(b, b.tt().untyped_float_t, y.*.span, .{ .float = y.*.data.int as f64 });
+            y.* = rat_expr(b, y.*.span, rat_of(b, y.*));
         }
         return true;
     }

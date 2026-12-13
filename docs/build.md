@@ -233,7 +233,8 @@ bench "解析一万个数" {
   生成 IR 很快、慢的是优化和出目标文件；按 IR 算不用记依赖关系（别的模块改了签名，用到它的模块的 IR 自然变了），自己定的。
   热重载要优化完的模块记指纹、`--remarks` 要备注、“再过一遍 O2”的自查要优化完的模块，这三种不走缓存。
   release 档的普通构建缓存的是 ThinLTO 的 bitcode，链接时 lld 的 ThinLTO 另有自己的缓存（`cache/lto/`，lld 自己清理）。
-  按 LLVM 的 `pruneCache` 清理（同 ThinLTO 的缓存：一周没用的删掉、不超过可用空间的 75%）。release 档一个小程序第二次构建 3.1 s → 1.6 s（debug 版的编译器，剩下的是前端和链接）。
+  清理（自己定的，`driver/build.bsl` 的 `prune_cache`，至多二十分钟一次）：一周没用的删掉；还多于 2 万个、或者超过 4 GiB 时从最旧的删起（同 ccache 的 `max_size`：
+  编译器自己一改所有模块的键都变，CI 的工作树一天跑十几遍能攒到五万多个，Windows 上一个文件夹里文件太多时建文件、找文件都慢，用例那一步从两分钟拖到四十多分钟）。release 档一个小程序第二次构建 3.1 s → 1.6 s（debug 版的编译器，剩下的是前端和链接）。
 - 运行时和包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
 - 读 C 头文件的结果（翻好的 basalt 源码、`static inline` 的包装；第十二批做了）：同上按 clang 实际读到的头文件缓存（`cinterop/clang.cpp` 的 `cache_lookup` / `cache_store`，
   和编 C 源文件共用一份），键是编译器自己、clang、目标、参数、头文件名和 `strip_prefix`，放 `cache/c-import/`（LSP、MCP 没有输出目录，用根包下的 `basalt-out/cache`）。

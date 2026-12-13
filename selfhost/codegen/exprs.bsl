@@ -291,6 +291,8 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
     switch (x.data) {
         .int => |v| return .{ .a = e.int_const(e.value_type(x.ty), v) },
         .float => |v| return .{ .a = e.api.const_real(e.value_type(x.ty), v) },
+        .float_bits => |v| return .{ .a = e.const_float_bits(e.value_type(x.ty), v) },
+        .rat => |r| return .{ .a = e.api.const_real(e.value_type(x.ty), r.to_f64()) },
         .bool_ => |v| return .{ .a = e.bool_const(v) },
         .str => |s| return .{ .a = e.string_global(s), .b = e.i64_const(s.len) },
         .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.i64_const(arr.ty.data.array.len) },

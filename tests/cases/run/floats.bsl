@@ -38,7 +38,9 @@ test "f64 的最短写法" {
     try expect_f64(-0.0, "-0");
     try expect_f64(1.0, "1");
     try expect_f64(-1.5, "-1.5");
-    try expect_f64(0.1 + 0.2, "0.30000000000000004");
+    const tenth: f64 = 0.1;
+    try expect_f64(tenth + 0.2, "0.30000000000000004"); // 有类型的 f64 相加（没定类型的 0.1 + 0.2 是精确的 0.3）
+    try expect_f64(0.1 + 0.2, "0.3");
     try expect_f64(2.2250738585072014e-308, "2.2250738585072014e-308");
     try expect_f64(f64_bits(0x7fefffffffffffff), "1.7976931348623157e+308");
     try expect_f64(f64_bits(1), "5e-324");

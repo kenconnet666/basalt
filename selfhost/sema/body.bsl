@@ -94,6 +94,15 @@ pub const Body = struct {
         self.names.items = self.names.items[0..self.marks.pop().?];
     }
 
+    // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型
+    pub fn local_type(self: *Body, name: []const u8) ?*Type {
+        const l = self.find_local(name) orelse return null;
+        const e = const_init(self, l) orelse return null;
+        if (e.data != .type_value) return null;
+        l.used = true;
+        return e.data.type_value;
+    }
+
     pub fn find_local(self: *const Body, name: []const u8) ?*hir.Local {
         var i = self.names.items.len;
         while (i > 0) {
@@ -385,7 +394,7 @@ fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: 
     l.* = .{ .name, .ty, .span = b.at(span), .is_mut };
     if (name == "_") return l;
     code_index.index_decl(b.x.c, b.at(span), name, .local, is_mut);
-    check_name(b.x.c, name, b.at(span), "variable", false);
+    if (ty.data == .meta) check_name(b.x.c, name, b.at(span), "type", true) else check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
     b.locals.push(b.al(), l).!;
     if (b.find_local(name)) |prev| {
         rep(b, "S003", span, $"'{name}' shadows another local; give it another name");
@@ -823,9 +832,18 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             if (t == null) {
                 var it = e.ty;
                 if (it.is_untyped() and v.is_const) { // const n = 4;：不生成变量，用到的地方直接是这个常量
-                    if (e.data == .int or e.data == .float) {
+                    if (e.data == .int or e.data == .rat) {
                         const l = declare_local(b, v.name, v.name_span, it, false);
                         b.ct_values.put(b.al(), l, e).!;
+                        return st(b, n.span, .{ .block = new_block(b, n.span) });
+                    }
+                }
+                // const W = #Int(.unsigned, 2 * #bits(T));：局部的类型别名，同上不生成变量，当类型、当值用都是这个类型（自己定的，十进制的实现要）
+                if (it.data == .meta and v.is_const and !in_type_fn(b)) {
+                    const k = ct_known(e);
+                    if (k.data == .type_value) {
+                        const l = declare_local(b, v.name, v.name_span, it, false);
+                        b.ct_values.put(b.al(), l, k).!;
                         return st(b, n.span, .{ .block = new_block(b, n.span) });
                     }
                 }
@@ -2847,7 +2865,7 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
 // 编译期就知道的值（syntax.md 第 16 节）：字面量、它们组成的结构体 / 数组 / 可选、错误、类型、函数的地址
 pub fn is_constant(e: *const hir.Expr) bool {
     return switch (e.data) {
-        .int, .float, .bool_, .str, .undef, .type_value, .opt_none, .error_const, .fn_ref => true,
+        .int, .float, .rat, .float_bits, .bool_, .str, .undef, .type_value, .opt_none, .error_const, .fn_ref => true,
         .struct_init, .array_init => |xs| {
             for (xs) |x| {
                 if (!is_constant(x)) return false;
@@ -3117,7 +3135,7 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
     const c = x.c;
     if (t == null) {
         var et = e.ty;
-        if (et.is_untyped() and v.is_const and (e.data == .int or e.data == .float)) {
+        if (et.is_untyped() and v.is_const and (e.data == .int or e.data == .rat)) {
             g.ty = et; // const page = 4096;：读到的地方直接是它的值
             g.init = e;
             return false;
