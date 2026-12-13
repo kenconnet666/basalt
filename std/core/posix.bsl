@@ -194,6 +194,23 @@ pub fn wake_address(addr: *const u32, all: bool) void {
 
 const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else 98;
 
+// 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
+// macOS 的 pthread_threadid_np（没有 gettid；syscall(186) 在那里是 -1）
+pub fn thread_id() u64 {
+    if (darwin) {
+        var t: u64 = 0;
+        _ = pthread_threadid_np(null, &t);
+        return t;
+    } else if (linux) {
+        return syscall(sys_gettid) as u64;
+    } else {
+        return 0;
+    }
+}
+
+const sys_gettid: i64 = if (builtin.arch == "x86_64") 186 else 178;
+extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
+
 extern fn syscall(n: i64, ...) i64;
 extern fn __ulock_wait(op: u32, addr: *const u32, value: u64, timeout_us: u32) i32;
 extern fn __ulock_wake(op: u32, addr: *const u32, wake_value: u64) i32;
