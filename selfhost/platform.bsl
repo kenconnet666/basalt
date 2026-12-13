@@ -42,14 +42,6 @@ pub const Target = struct {
         };
     }
 
-    // 一个向量寄存器几位（#lanes、C 的调用约定里向量放不放寄存器）：AVX2 是 256，NEON 是 128
-    pub fn vector_bits(self: Target) u32 {
-        return switch (self.arch) {
-            .x86_64 => 256,
-            .aarch64 => 128,
-        };
-    }
-
     pub fn is_windows(self: Target) bool {
         return self.os == .windows;
     }
