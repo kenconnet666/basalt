@@ -240,6 +240,13 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     switch (platform.host.os) {
         .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
         .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
-        else => try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == (if (arm) 183 else 62)), // ELF 的 e_machine：EM_AARCH64、EM_X86_64
+        else => {
+            const e_machine: u8 = switch (platform.host.arch) {
+                .x86_64 => 62, // EM_X86_64
+                .aarch64 => 183, // EM_AARCH64
+                .riscv64 => 243, // EM_RISCV
+            };
+            try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == e_machine);
+        },
     }
 }

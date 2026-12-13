@@ -1322,6 +1322,11 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     } else {
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
         if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
+        // riscv64：RV64GC 没有 16 字节的原子指令（要 Zacas），__atomic_*_16 在 libatomic 里（同 gcc 在 RISC-V 上自己带的 --as-needed -latomic）；
+        // clang 只给 LTO 传 mcpu=generic-rv64，lld 里建的目标机器不带 D 扩展、报“Hard-float 'd' ABI can't be used”，这里把扩展传过去（带逗号，用 -Xlinker 不用 -Wl）
+        if (t.arch == .riscv64) {
+            argv.append_slice(al, &.{ "-Wl,--push-state,--as-needed,-latomic,--pop-state", "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}").! }).!;
+        }
     }
     const ok = if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| run_lld(al, cmd, placeholder, objs, exe, ext) else blk: {
         var whole: List([]const u8) = .{};

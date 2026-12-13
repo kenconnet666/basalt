@@ -1017,11 +1017,13 @@ fn common_align(al: u32, off: u64) u32 {
     return a as u32;
 }
 
-// 每个参数、返回值都是直接传（或者不传）、不带符号 / 零扩展：C 和 basalt 之间的传法一样
+// 按 C 的约定调进来可以直接到 basalt 的函数：每个参数、返回值都是直接传（或者不传），返回值不要扩展。
+// 参数要符号 / 零扩展的不碍事（IR 的类型不变）：C 的调用方多给的高位 basalt 这边不看（只有 bool 标 zeroext，C 的也是）——
+// RV64 的 u32 参数都要符号扩展，不放宽的话经 *fn 的调用全走转接函数、#tail 也没法一路尾调用下去
 fn plain(l: *const Lower) bool {
     if (l.ret.kind == .indirect or l.ret.kind == .extend or l.ret.sext or l.ret.zext) return false;
     for (l.args) |x| {
-        if (x.kind == .indirect or x.kind == .extend or x.sext or x.zext or x.flatten) return false;
+        if (x.kind == .indirect or x.flatten) return false;
     }
     return true;
 }
