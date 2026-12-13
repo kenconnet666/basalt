@@ -14,7 +14,8 @@ build.ps1  build.sh  ci.ps1         构建 basalt（种子 → 第一级 → 自
 basalt.workspace.jsonc              工作区：std/ 下的包和 selfhost/，根目录 basalt test / check 跑全部成员
 
 docs/          plan（进度）、syntax、llvm、build、std、daemon、safety、compiler（这一篇）
-selfhost/      编译器（basalt）：main（命令行）、load（装模块：包、依赖图、import 的落点、同文件夹的兄弟）；
+selfhost/      编译器（basalt）：main（basalt-core 的命令行）、load（装模块：包、依赖图、import 的落点、同文件夹的兄弟）；
+               daemon/（常驻进程：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节）、
                syntax/（词法、语法树、语法分析、格式化、文档注释）、sema/（检查器：名字和 import、声明、表达式和语句、泛型、接口、编译期求值、
                查询写法、内建、十进制和定点、走得到的函数、安全检查、给 LSP 的索引）、codegen/（经 llvm-c 生成 IR 和调试信息、C 的调用约定、
                目标机器和优化管线、覆盖率、找工具链）、cinterop/（libclang 读 C 头文件、导出的头文件）、
@@ -54,7 +55,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 ## 3. 构建和检查
 
 ```powershell
-.\build.ps1                 # 编薄层，种子编 selfhost/ 出 build\win-debug\basalt-stage1.exe，它再编自己出 build\win-debug\basalt.exe
+.\build.ps1                 # 编薄层，种子编 selfhost/ 出 build\win-debug\basalt-stage1.exe，它再编自己出 build\win-debug\basalt-core.exe 和小客户端 basalt.exe
 .\build.ps1 -Test           # 构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
 .\build.ps1 release         # 薄层按 release 编
 .\build.ps1 -Linux -Test    # 在 WSL 里构建、测试（build.sh）

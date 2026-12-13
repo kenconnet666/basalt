@@ -549,6 +549,55 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
+// 按大小和修改时间认的文件内容缓存（常驻的服务反复读同一批文件：没变的不再开文件——Windows 上开文件会让杀毒软件扫一遍）：
+// read 先 stat，大小和修改时间都没变就给上次读的，变了重读。给出去的内容归缓存：调用方别放、别改；文件变了时旧的那份
+// 留到 sweep 才放（调用方在没人再引用旧内容的时候调，比如一次请求做完）。不加锁：同时只给一个线程用
+pub const FileCache = struct {
+    a: mem.Allocator,
+    files: collections.HashMap([]const u8, Entry) = .{},
+    retired: collections.List([]u8) = .{},
+
+    const Entry = struct { size: u64, modified_ns: i64, text: []u8 };
+
+    pub fn init(a: mem.Allocator) FileCache {
+        return .{ .a };
+    }
+
+    pub fn deinit(self: *FileCache) void {
+        var it = self.files.iter();
+        while (it.next()) |e| {
+            mem.free(self.a, e.key);
+            mem.free(self.a, e.value.text);
+        }
+        self.files.deinit(self.a);
+        self.sweep();
+        self.retired.deinit(self.a);
+    }
+
+    pub fn read(self: *FileCache, io: Io, path: []const u8) FsError![]const u8 {
+        const st = try io.stat(path);
+        const old = self.files.get_ptr(path);
+        if (old) |e| {
+            if (e.size == st.size and e.modified_ns == st.modified_ns) return e.text;
+        }
+        const text = try read_file(io, self.a, path);
+        if (old) |e| {
+            self.retired.push(self.a, e.text) catch return error.out_of_memory;
+            e.* = .{ .size = st.size, .modified_ns = st.modified_ns, .text };
+        } else {
+            const key = mem.dupe(self.a, u8, path) catch return error.out_of_memory;
+            self.files.put(self.a, key, .{ .size = st.size, .modified_ns = st.modified_ns, .text }) catch return error.out_of_memory;
+        }
+        return text;
+    }
+
+    // 放掉文件变了以后换下来的旧内容
+    pub fn sweep(self: *FileCache) void {
+        for (self.retired.items) |t| mem.free(self.a, t);
+        self.retired.clear();
+    }
+};
+
 // 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
     const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });

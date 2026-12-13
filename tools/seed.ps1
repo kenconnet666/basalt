@@ -4,8 +4,9 @@
 # 发布的种子在 GitHub Releases（用户同一天定），版本和 SHA-256 记在 tools/seed.txt，build.ps1 没有种子时按它下载。
 #   .\tools\seed.ps1 -Print                     打出种子的目录
 #   .\tools\seed.ps1 -Download                  按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上
-#   .\tools\seed.ps1 -Update [-From <目录>]     把编好的 basalt.exe 和旁边的 DLL 拷成新的种子（默认 build\win-debug；CI 过了以后再换）
+#   .\tools\seed.ps1 -Update [-From <目录>]     把编好的编译器和旁边的 DLL 拷成新的种子（默认 build\win-debug；CI 过了以后再换）
 #   .\tools\seed.ps1 -Pack [-From <目录>] -Out <zip>   打发布用的包（basalt.exe、basalt.dll 和 LLVM 的几个 DLL），打出 SHA-256
+# 种子里的 basalt.exe 是编译器本体（有 basalt-core.exe 时拷它）：只拿来编第一级，不要小客户端和常驻进程
 # 什么时候换（自己定的）：编译器开始用种子还不认的写法以前——先提交让编译器认得新写法，发新的种子、改 seed.txt，再在 selfhost/ 里用。
 param(
     [switch]$Print,
@@ -71,24 +72,27 @@ if ($Download) {
 }
 if ($Update -or $Pack) {
     if (-not $From) { $From = Join-Path $Root 'build\win-debug' }
-    $Exe = Join-Path $From 'basalt.exe'
+    $Exe = Join-Path $From 'basalt-core.exe'
+    if (-not (Test-Path $Exe)) { $Exe = Join-Path $From 'basalt.exe' } # 拆成客户端以前的构建
     if (-not (Test-Path $Exe)) { throw "没有 $Exe（先 build.ps1 编出来）" }
-    # basalt.exe 要的：薄层 basalt.dll、llvm-c 的 libLLVM-23.dll、llvm-mingw 的 C++ 运行时（同 CMakeLists.txt 拷到旁边的那几个）；
+    # 编译器要的：薄层 basalt.dll、llvm-c 的 libLLVM-23.dll、llvm-mingw 的 C++ 运行时（同 CMakeLists.txt 拷到旁边的那几个）；
     # 链了 mimalloc 的（build.ps1 的 --preload）还要 mimalloc.dll 和 mimalloc-redirect.dll
-    $Files = @($Exe) + @('basalt.dll', 'libLLVM-23.dll', 'libc++.dll', 'libunwind.dll' | ForEach-Object { Join-Path $From $_ })
+    $Files = @('basalt.dll', 'libLLVM-23.dll', 'libc++.dll', 'libunwind.dll' | ForEach-Object { Join-Path $From $_ })
     foreach ($dll in 'mimalloc.dll', 'mimalloc-redirect.dll') { if (Test-Path (Join-Path $From $dll)) { $Files += Join-Path $From $dll } }
     foreach ($f in $Files) { if (-not (Test-Path $f)) { throw "没有 $f" } }
-    if ($Pack) {
-        if (-not $Out) { throw "-Pack 要 -Out <zip>" }
-        if (Test-Path $Out) { Remove-Item $Out }
-        Compress-Archive -Path $Files -DestinationPath $Out -CompressionLevel Optimal
-        Write-Output "$((Get-FileHash -Algorithm SHA256 $Out).Hash.ToLower())  $Out"
-        exit 0
-    }
     $Tmp = "$Dir.new"
     if (Test-Path $Tmp) { Remove-Item -Recurse -Force $Tmp }
     New-Item -ItemType Directory -Force $Tmp | Out-Null
     Copy-Item $Files -Destination $Tmp
+    Copy-Item $Exe (Join-Path $Tmp 'basalt.exe')
+    if ($Pack) {
+        if (-not $Out) { throw "-Pack 要 -Out <zip>" }
+        if (Test-Path $Out) { Remove-Item $Out }
+        Compress-Archive -Path (Join-Path $Tmp '*') -DestinationPath $Out -CompressionLevel Optimal
+        Remove-Item -Recurse -Force $Tmp
+        Write-Output "$((Get-FileHash -Algorithm SHA256 $Out).Hash.ToLower())  $Out"
+        exit 0
+    }
     Install-Seed $Tmp
     exit 0
 }

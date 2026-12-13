@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,24 +64,38 @@ static void bs_out_append(const void *p, size_t n) {
     b->len += n;
 }
 
+// 整个进程的输出口（std 的 io.redirect_output；常驻的编译器把一次请求的输出转给命令行那头）：装上以后，没在按线程攒的线程
+// 写标准输出 / 标准错误都交给它（fd 是 1 / 2，不带缓冲），几个线程同时写时由它自己加锁；C 库自己直接写 stdout 的不经这里
+typedef void (*BsOutSink)(void *ctx, int32_t fd, const uint8_t *p, size_t n);
+static _Atomic(BsOutSink) bs_out_sink;
+static void *_Atomic bs_out_sink_ctx;
+
+void bs_set_output_sink(BsOutSink sink, void *ctx) {
+    fflush(stdout); // 装上 / 拿掉以前的先写出去
+    atomic_store(&bs_out_sink_ctx, ctx);
+    atomic_store(&bs_out_sink, sink);
+}
+
 static void bs_fwrite(const void *p, size_t n, FILE *f) {
+    BsOutSink sink;
     if (bs_out_buf) bs_out_append(p, n);
+    else if ((sink = atomic_load(&bs_out_sink))) sink(atomic_load(&bs_out_sink_ctx), f == stderr ? 2 : 1, p, n);
     else fwrite(p, 1, n, f);
 }
 
 static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
-    if (!bs_out_buf) return vfprintf(f, fmt, ap);
+    if (!bs_out_buf && !atomic_load(&bs_out_sink)) return vfprintf(f, fmt, ap);
     char small[512];
     va_list again;
     va_copy(again, ap);
     int n = vsnprintf(small, sizeof small, fmt, ap);
     if (n >= 0 && (size_t)n < sizeof small) {
-        bs_out_append(small, (size_t)n);
+        bs_fwrite(small, (size_t)n, f);
     } else if (n >= 0) {
         char *big = malloc((size_t)n + 1);
         if (big) {
             vsnprintf(big, (size_t)n + 1, fmt, again);
-            bs_out_append(big, (size_t)n);
+            bs_fwrite(big, (size_t)n, f);
             free(big);
         }
     }
@@ -112,7 +127,7 @@ static void bs_puts(const char *s) {
 static void bs_putchar(char c) { bs_fwrite(&c, 1, stdout); }
 // 不内联：panic 的第一句就是它，调试器在 bs_panic 上停时第 0 帧要是 bs_panic（不是内联进来的这个；调试信息测试查这个）
 [[gnu::noinline]] static void bs_fflush(FILE *f) {
-    if (!bs_out_buf) fflush(f);
+    if (!bs_out_buf && !atomic_load(&bs_out_sink)) fflush(f);
 }
 
 // 攒着的直接写出去、不再攒（攒着的线程要结束进程了：崩溃、测试外的 panic）

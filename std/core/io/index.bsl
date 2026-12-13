@@ -12,7 +12,7 @@ import std.core.posix;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, FixedWriter, ListWriter};
-pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
+pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, FileCache, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
 pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blocking_op, no_offset};
 pub import .evented.{Evented, current};
 pub import .sim.{SimIo, Fault, FaultOp};
@@ -153,3 +153,14 @@ pub inline fn eprintln(s: fmt.Interp) void {
     #write(&stderr_state, s) catch {};
     stderr_state.write("\n") catch {};
 }
+
+// 整个进程的输出改道（常驻的服务把一次请求的输出转给客户端）：装上以后 io.print / eprint 和运行时的报错、panic 的话
+// （没在按线程攒的线程上写的）都交给 sink(ctx, fd, 字节, 长度)，fd 是 1 标准输出、2 标准错误，不带缓冲；
+// 几个线程同时写时 sink 自己加锁。给 null 拿掉、恢复写 C 的 stdio。C 库自己直接写标准输出的、子进程继承的句柄不经这里
+pub const OutputSink = *fn (?*anyopaque, i32, [*]const u8, usize) void;
+
+pub fn redirect_output(sink: ?OutputSink, ctx: ?*anyopaque) void {
+    bs_set_output_sink(sink, ctx);
+}
+
+extern fn bs_set_output_sink(sink: ?OutputSink, ctx: ?*anyopaque) void;

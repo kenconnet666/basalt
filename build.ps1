@@ -1,6 +1,7 @@
 # 构建 basalt、跑测试（docs/compiler.md 第 3 节）：
 #   .\build.ps1                  debug 构建：先编 C++ 的薄层（native/ → build\win-debug\basalt.dll），再拿种子（tools\seed.ps1，上一次编好的 basalt）
-#                                编 selfhost/ 出第一级、第一级再编自己出 build\win-debug\basalt.exe（release 档；编得出来、能编自己才算数）
+#                                编 selfhost/ 出第一级、第一级再编自己出 build\win-debug\basalt-core.exe（编译器本体，release 档；编得出来、能编自己才算数）
+#                                和 basalt.exe（小客户端 selfhost/daemon/client.bsl：一次性的命令交给常驻的 basalt-core，docs/daemon.md 第 1.3 节）
 #   .\build.ps1 release          薄层按 release 编
 #   .\build.ps1 -Test            构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
@@ -43,16 +44,19 @@ if (-not (Test-Path $Seed)) { # 没有种子：下载 tools/seed.txt 写的那�
 $env:BASALT_HOME = $PSScriptRoot
 $env:BASALT_STD = Join-Path $PSScriptRoot 'std\core'
 $Stage1 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage1.exe"
+$Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
-# 编辑器开着 basalt lsp 时 basalt.exe 被占着：先改个名再写（tools/unlock_exe.cmake）
-cmake "-DEXE=$Exe" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake')
+# 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/unlock_exe.cmake）
+foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake') }
 & $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Stage1
 if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
-# basalt.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
+# basalt-core.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
 $Preload = Join-Path $PSScriptRoot "build\$Preset\libmimalloc.dll.a"
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Exe "--preload=${Preload}:mi_version"
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Core "--preload=${Preload}:mi_version"
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\daemon\client.bsl') --release -o $Exe
+if ($LASTEXITCODE) { throw "第一级编客户端失败" }
 Step 'build basalt (stage 2, by itself)'
 
 if ($Test) {

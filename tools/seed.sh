@@ -6,6 +6,7 @@
 #   tools/seed.sh --download             按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上
 #   tools/seed.sh --update [目录]        把编好的 basalt 和 libbasalt.so 拷成新的种子（默认 build/linux-debug；CI 过了以后再换）
 #   tools/seed.sh --pack [目录] <包>     打发布用的包（.tar.gz：basalt、libbasalt.so），打出 SHA-256
+# 种子里的 basalt 是编译器本体（有 basalt-core 时拷它）：只拿来编第一级，不要小客户端和常驻进程
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="${BASALT_TOOLCHAIN_DIR:-$HOME/.local/share/basalt/toolchain}/seed"
@@ -17,6 +18,10 @@ install_seed() { # $1：放好了的目录，换成种子
     mv "$1" "$dir"
     rm -rf "$dir.old"
     echo "seed: $dir"
+}
+
+core_of() { # $1：构建的目录 → 编译器本体（拆成客户端以前的构建只有 basalt）
+    if [ -x "$1/basalt-core" ]; then echo "$1/basalt-core"; else echo "$1/basalt"; fi
 }
 
 seed_txt() { # $1：键（tag / linux-x86_64）
@@ -46,17 +51,23 @@ case "${1:-}" in
         ;;
     --update)
         from="${2:-$root/build/linux-debug}"
-        [ -x "$from/basalt" ] || { echo "没有 $from/basalt（先 build.sh 编出来）" >&2; exit 1; }
+        core=$(core_of "$from")
+        [ -x "$core" ] || { echo "没有 $core（先 build.sh 编出来）" >&2; exit 1; }
         mkdir -p "$(dirname "$dir")"
         rm -rf "$dir.new"
         mkdir -p "$dir.new"
-        cp "$from/basalt" "$from/libbasalt.so" "$dir.new/"
+        cp "$core" "$dir.new/basalt"
+        cp "$from/libbasalt.so" "$dir.new/"
         install_seed "$dir.new"
         ;;
     --pack)
         from="${2:-$root/build/linux-debug}"
         out="${3:?--pack [目录] <包>}"
-        tar -czf "$out" -C "$from" basalt libbasalt.so
+        stage=$(mktemp -d)
+        cp "$(core_of "$from")" "$stage/basalt"
+        cp "$from/libbasalt.so" "$stage/"
+        tar -czf "$out" -C "$stage" basalt libbasalt.so
+        rm -rf "$stage"
         echo "$(sha256sum "$out" | cut -d' ' -f1)  $out"
         ;;
     *)
