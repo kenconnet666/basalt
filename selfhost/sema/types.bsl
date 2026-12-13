@@ -11,6 +11,7 @@
 *//
 
 import std.core.mem;
+import std.core.num;
 import std.core.math;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
@@ -1325,7 +1326,7 @@ fn int_align(bits: u64) u64 {
 }
 
 fn round_up(v: u64, al: u64) u64 {
-    return if (al > 0) (v + al - 1) / al * al else v;
+    return if (al > 0) num.next_multiple_of(v, al) else v; // 没有对齐（0）的原样
 }
 
 // 一个值在 GPU 缓冲里占多大、按多少对齐（rule：1 std430、2 std140、3 scalar；同 C++ 的 gpu_slot）

@@ -1012,7 +1012,7 @@ static void geo_demo(void) {
   `replace` / `repeat`（收分配器），正则 `s.matches(&re)` / `s.has_match(&re)` / `s.find(&re)`（`std.core.regex` 编好的）；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、`reverse` / `fill` /
   `swap`、`min` / `max` / `sum`、`sort`（原地、不稳定、不分配：快排 + 太深时换堆排序，最坏 n log n）/ `sort_by(less)` / `sort_stable(a, less)`（归并，要缓冲）、
   `is_sorted` / `binary_search`，几段字符串的 `parts.join(a, sep)`（以前的 `str.join(a, sep, parts)` 分配器在前、当不了方法，挪过来了）。
-  **数的方法**（2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点的值（定了类型的；字面量先写 `as`）找 `std.core.math.num`：`x.clamp(lo, hi)`、`x.abs()`、`x.min(y)` / `x.max(y)`、`x.sign()`，浮点的 `a.lerp(b, t)`、`x.is_nan()`、`x.is_finite()`（`math.Math(T)` 里原来的 `clamp` / `lerp` 删了）。可选、错误联合不加方法：`?.` / `orelse` / `.!` / `catch` 就是它们的写法。
+  **数的方法**（2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点的值（定了类型的；字面量先写 `as`）找 `std.core.math.num`：`x.clamp(lo, hi)`、`x.abs()`、`x.min(y)` / `x.max(y)`、`x.sign()`，浮点的 `a.lerp(b, t)`、`x.is_nan()`、`x.is_finite()`，无符号整数的 `x.next_multiple_of(m)`（往上取到倍数，同 Rust）（`math.Math(T)` 里原来的 `clamp` / `lerp` 删了）。别的包里按模块写时是 `import std.core.num;`（std.core 导出的名字，不是文件夹里的 `std.core.math.num`）。可选、错误联合不加方法：`?.` / `orelse` / `.!` / `catch` 就是它们的写法。
 - 原样字符串 `r"C:\dir\n.txt"`：不认转义，等价的 C 里把反斜杠写成转义：`BS_STR("C:\\dir\\n.txt")`。
 - 多行字符串（Zig 的写法）：每行 `\\` 开头、不认转义，行之间是 `\n`，最后一行后面没有：
 

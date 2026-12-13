@@ -779,6 +779,27 @@ pub fn cwd(a: mem.Allocator) mem.Error![]u8 {
     }
 }
 
+// 放临时文件的文件夹（新分配的一份，用完 mem.free；同 Go 的 os.TempDir、Rust 的 env::temp_dir，2026-12-13 从编译器的测试里收拢来的）：
+// Windows 的 GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后，去掉结尾的 \）；别的系统看 TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
+pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
+    if (builtin.os == .windows) {
+        var w: [261]u16 = undefined;
+        var n = GetTempPathW(w.len as u32, &w);
+        if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
+        if (n > 1 and (w[n - 1] == '\\' or w[n - 1] == '/')) n -= 1;
+        const len = WideCharToMultiByte(65001, 0, &w, n as i32, null, 0, null, null);
+        const out = try mem.alloc(a, u8, len as usize);
+        _ = WideCharToMultiByte(65001, 0, &w, n as i32, out.ptr, len, null, null);
+        return out;
+    } else {
+        if (try env_var(a, "TMPDIR")) |d| {
+            if (d.len != 0) return d;
+            mem.free(a, d);
+        }
+        return mem.dupe(a, u8, if (posix.bionic) "/data/local/tmp" else "/tmp");
+    }
+}
+
 // 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
 // Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
 pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
@@ -885,6 +906,7 @@ extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, ds
 extern fn getenv(name: [*]const u8) ?[*]const u8;
 extern fn GetCommandLineW() [*]const u16;
 extern fn GetCurrentDirectoryW(size: u32, buf: [*]u16) u32;
+extern fn GetTempPathW(size: u32, buf: [*]u16) u32;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
 extern fn getcwd(buf: [*]u8, size: usize) ?[*]const u8;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;

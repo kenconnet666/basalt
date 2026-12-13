@@ -31,7 +31,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // 写在值的位置上的 List(u8)、schema.Object(F, T)：类型构造器造出的类型当值；List(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
         const t = instantiate_type(b.ctx(), cs, c.args, n.span);
-        if (is_err(t)) return error_expr(b, n.span);
+        if (is_err(t)) return call_failed(b, n, c);
         if (c.trailing == null) return type_value(b, t, n.span);
         if (empty_trailing(c) and t.data == .struct_) return empty_init(b, t, n.span);
     }
@@ -66,7 +66,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             }
             if (s.kind == .type) {
                 rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{name}{{ … }}'");
-                return error_expr(b, n.span);
+                return call_failed(b, n, c);
             }
             if (s.kind != .fn_) { // 模块、import 进来的名字这些
                 rep(b, "S011", c.callee.span, $"'{name}' isn't a function");
@@ -82,15 +82,15 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, false) orelse return call_failed(b, n, c);
                 if (s.kind == .type) {
                     rep(b, "S011", c.callee.span, $"'{f.name}' is a type; initialize it with '{n_text(b, f.base.span)}.{f.name}{{ … }}'");
-                    return error_expr(b, n.span);
+                    return call_failed(b, n, c);
                 }
                 if (s.kind != .fn_) {
                     rep(b, "S011", c.callee.span, $"this is not a function, so it can't be called");
-                    return error_expr(b, n.span);
+                    return call_failed(b, n, c);
                 }
                 method_form_style(b, s, n, c);
                 if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
-                const func = s.func orelse return error_expr(b, n.span);
+                const func = s.func orelse return call_failed(b, n, c);
                 return call_direct(b, n, func, null, c);
             }
             if (as_type_name(b.ctx(), f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
@@ -100,13 +100,13 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 }
                 const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null) orelse {
                     if (!is_err(t)) rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'"); // 类型报过错的不再连带
-                    return error_expr(b, n.span);
+                    return call_failed(b, n, c);
                 };
                 return call_direct(b, n, func, null, c);
             }
             seq_chain_style(b, n, f);
             const base = field_base(b, c.callee, f);
-            if (is_err(base.ty)) return base;
+            if (is_err(base.ty)) return call_failed(b, n, c);
             if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
             if (base.ty.data == .pointer and !base.ty.data.pointer.many and base.ty.data.pointer.elem.data == .interface_) {
                 const iv = base.ty.data.pointer.elem;
@@ -120,15 +120,15 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const gf = nd.generic_fns.get(f.name).?;
                 if (nd.unit != b.x.c.unit and !gf.is_pub) {
                     not_pub(b, c.callee.span, fmt.alloc_print(b.al(), $"{nd.display}.{f.name}").!, nd.unit, gf.name_span);
-                    return error_expr(b, n.span);
+                    return call_failed(b, n, c);
                 }
                 const no_self = gf.params.len == 0 or gf.params[0].is_comptime or is_type_kw(gf.params[0].ty) or has_infer(gf.params[0].ty);
                 if (no_self) {
                     rep(b, "S012", c.callee.span, $"'{nd.display}.{f.name}' has no self parameter; call it as '{nd.display}.{f.name}(…)'");
-                    return error_expr(b, n.span);
+                    return call_failed(b, n, c);
                 }
                 const self_t = resolve_type(Ctx.in_type(b.x.c.w, t), gf.params[0].ty);
-                const self_arg = self_value(b, base, self_t, t, f.name_span, f.name) orelse return error_expr(b, n.span);
+                const self_arg = self_value(b, base, self_t, t, f.name_span, f.name) orelse return call_failed(b, n, c);
                 return generic_call(b, n, gf, nd.unit, t, c, self_arg);
             }
             var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
@@ -137,9 +137,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 if (builtin_receiver(b, base, f.base.span)) |recv| {
                     if (builtin_method(b, recv.ty, f.name)) |s| {
                         if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, recv);
-                        const sf = s.func orelse return error_expr(b, n.span);
-                        const ssig = sf.ty orelse return error_expr(b, n.span);
-                        if (ssig.data.function.params.len == 0) return error_expr(b, n.span);
+                        const sf = s.func orelse return call_failed(b, n, c);
+                        const ssig = sf.ty orelse return call_failed(b, n, c);
+                        if (ssig.data.function.params.len == 0) return call_failed(b, n, c);
                         return call_direct(b, n, sf, coerce(b, recv, ssig.data.function.params[0]), c);
                     }
                 }
@@ -151,21 +151,21 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     ((base.ty.data == .int or base.ty.data == .float) and !base.ty.is_untyped() and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
                 const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)" else "";
                 rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
-                return error_expr(b, n.span);
+                return call_failed(b, n, c);
             };
-            const sig = func.ty orelse return error_expr(b, n.span);
+            const sig = func.ty orelse return call_failed(b, n, c);
             if (sig.data.function.params.len == 0) {
                 rep(b, "S012", f.name_span, $"'{tname(b, t)}.{f.name}' has no self parameter; call it as '{tname(b, t)}.{f.name}(…)'");
-                return error_expr(b, n.span);
+                return call_failed(b, n, c);
             }
             if (f.name == "deinit" or func.releases) { // x.deinit()（常在 defer 里）、@releases 的方法（t.join()）：S106 不管它了
                 if (base.data == .local) base.data.local.released = true;
             }
-            const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span, f.name) orelse return error_expr(b, n.span);
+            const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span, f.name) orelse return call_failed(b, n, c);
             return call_direct(b, n, func, self_arg, c);
         },
         .enum_lit => |name| { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
-            const func = decl_fn(b, c.callee, name, expected) orelse return error_expr(b, n.span);
+            const func = decl_fn(b, c.callee, name, expected) orelse return call_failed(b, n, c);
             return call_direct(b, n, func, null, c);
         },
         else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值

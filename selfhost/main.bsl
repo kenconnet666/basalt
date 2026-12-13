@@ -26,7 +26,6 @@ import .commands.cases as test_cases;
 import .driver.packages;
 import .driver.workspace;
 import .platform;
-import .codegen.toolchain;
 import builtin;
 import std.core.c;
 
@@ -204,7 +203,7 @@ fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     io.blocking().delete_tree(arena.allocator(), dir) catch {};
-    if (toolchain.exists(dir)) {
+    if (io.exists(io.blocking(), dir)) {
         log.err($"can't remove {dir}");
         return 1;
     }

@@ -100,7 +100,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (e.opts.checks) exprs.bounds(e, a0.?, v[1].a.?, x.span);
             return v[0];
         },
-        // 协程的句柄：按帧的头（coro.bsl：恢复函数、销毁函数、状态号，promise 在 align_up(24, T 的对齐)）
+        // 协程的句柄：按帧的头（coro.bsl：恢复函数、销毁函数、状态号，promise 在 next_multiple_of(24, T 的对齐)）
         .coro_resume => {
             coro.resume_handle(e, a0.?);
             return .{};

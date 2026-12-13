@@ -443,7 +443,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
 // 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
 fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
     const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt{if (builtin.os == .windows) ".exe" else ""}").!;
-    if (!toolchain.exists(self_exe)) {
+    if (!io.exists(io.blocking(), self_exe)) {
         io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
         return true;
     }

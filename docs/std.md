@@ -71,7 +71,7 @@
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
-| `std.core.io`（`fs`、`process`） | 文件系统、子进程（经 `Io`）；本进程的命令行参数、环境变量、当前目录、可执行文件的全路径、退出（`io.process.args` / `env_var` / `cwd` / `exe_path` / `exit`，第 3.3 节）；系统的密码学安全的随机数 `io.random_bytes`（Windows 的 RtlGenRandom，别的系统经 `std.core.posix.random`）；路径的拆拼 `io.path`（`join` / `parent` / `file_name` / `stem` / `extension` / `normalize` / `absolute` / `sibling` / `inside` / `display`，只按文字处理，Windows 上 `/` 和 `\\` 都认、拼出来用 `/`；2026-12-13 从编译器里抽出来的） | 系统 | — |
+| `std.core.io`（`fs`、`process`） | 文件系统、子进程（经 `Io`）；本进程的命令行参数、环境变量、当前目录、可执行文件的全路径、退出（`io.process.args` / `env_var` / `cwd` / `exe_path` / `temp_dir` / `exit`，第 3.3 节；`temp_dir` 同 Go 的 `os.TempDir`：Windows 的 GetTempPathW，别的看 TMPDIR、没有是 /tmp，安卓 /data/local/tmp）；路径在不在 / 是不是目录 / 是不是文件 `io.exists` / `is_dir` / `is_file`（经 `Io` 的 stat，stat 不出来的都当不在）；系统的密码学安全的随机数 `io.random_bytes`（Windows 的 RtlGenRandom，别的系统经 `std.core.posix.random`）；路径的拆拼 `io.path`（`join` / `parent` / `file_name` / `stem` / `extension` / `normalize` / `absolute` / `sibling` / `inside` / `display`，只按文字处理，Windows 上 `/` 和 `\\` 都认、拼出来用 `/`；2026-12-13 从编译器里抽出来的） | 系统 | — |
 | `std.core.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |

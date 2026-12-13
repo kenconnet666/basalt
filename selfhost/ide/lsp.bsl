@@ -609,8 +609,6 @@ const Publish = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import builtin;
-
 import std.core.testing;
 import std.core.io.process;
 import std.jsonrpc.framing;
@@ -633,7 +631,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     defer arena.deinit();
     const al = arena.allocator();
     // 分析要入口在磁盘上（内容用编辑器给的那份）：临时目录里放一个旧的 main.bsl
-    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const tmp = try process.temp_dir(al);
     const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test");
     var blk = io.blocking();
     blk.make_dir(dir) catch {}; // 已经有了也行
@@ -682,25 +680,25 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     while (try r.next(a, .content_length)) |body| {
         const s = try json.parse(Seen, al, body, .{});
         if (s.method) |m| {
-            if (m == "textDocument/publishDiagnostics" and text_has(s.params.?.text, "nope")) diag_seen = true;
+            if (m == "textDocument/publishDiagnostics" and s.params.?.text.contains("nope")) diag_seen = true;
         } else if (s.id) |id| {
             results[id as usize] = if (s.result) |res| res.text else "null";
             if (s.error_) |e| failures[id as usize] = e.text;
         }
     }
     try #expect(diag_seen);
-    try #expect(text_has(results[1].?, "semanticTokensProvider") and text_has(results[1].?, "tokenTypes") and text_has(results[1].?, "prepareProvider"));
-    try #expect(text_has(results[6].?, "\"data\":[")); // 着色
-    try #expect(text_has(results[7].?, "[")); // 类型提示（x 的类型推不出来：可以是空的）
-    try #expect(text_has(results[8].?, "p: u32") and text_has(results[8].?, "\"activeParameter\":1")); // add(x, 2) 的第二个参数
-    try #expect(text_has(results[9].?, "\"placeholder\":\"answer\""));
-    try #expect(text_has(results[10].?, "\"changes\"") and text_has(results[10].?, "reply"));
-    try #expect(failures[11] != null and text_has(failures[11].?, "-32803")); // 名字不合法：RequestFailed
-    try #expect(text_has(results[12].?, "["));
-    try #expect(text_has(results[2].?, "u32")); // 悬停在 answer 上
-    try #expect(text_has(results[3].?, "\"line\":0")); // 跳到第 0 行的声明
-    try #expect(text_has(results[4].?, "answer") and text_has(results[4].?, "main"));
-    try #expect(text_has(results[5].?, "pub fn main()")); // 格式化：两个空格并成一个
+    try #expect(results[1].?.contains("semanticTokensProvider") and results[1].?.contains("tokenTypes") and results[1].?.contains("prepareProvider"));
+    try #expect(results[6].?.contains("\"data\":[")); // 着色
+    try #expect(results[7].?.contains("[")); // 类型提示（x 的类型推不出来：可以是空的）
+    try #expect(results[8].?.contains("p: u32") and results[8].?.contains("\"activeParameter\":1")); // add(x, 2) 的第二个参数
+    try #expect(results[9].?.contains("\"placeholder\":\"answer\""));
+    try #expect(results[10].?.contains("\"changes\"") and results[10].?.contains("reply"));
+    try #expect(failures[11] != null and failures[11].?.contains("-32803")); // 名字不合法：RequestFailed
+    try #expect(results[12].?.contains("["));
+    try #expect(results[2].?.contains("u32")); // 悬停在 answer 上
+    try #expect(results[3].?.contains("\"line\":0")); // 跳到第 0 行的声明
+    try #expect(results[4].?.contains("answer") and results[4].?.contains("main"));
+    try #expect(results[5].?.contains("pub fn main()")); // 格式化：两个空格并成一个
 }
 
 test "selfhost 的语言服务器：改动记下、等安静了在后台查，查到改好的就发空的诊断" {
@@ -713,7 +711,7 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const tmp = try process.temp_dir(al);
     const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test2");
     var blk = io.blocking();
     blk.make_dir(dir) catch {};
@@ -753,14 +751,14 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     while (try r.next(a, .content_length)) |body| {
         const s = try json.parse(Seen, al, body, .{});
         if (s.method) |m| {
-            if (m != "textDocument/publishDiagnostics" or !text_has(s.params.?.text, "main.bsl")) continue;
-            if (seen == 0) first_has_error = text_has(s.params.?.text, "nope");
+            if (m != "textDocument/publishDiagnostics" or !s.params.?.text.contains("main.bsl")) continue;
+            if (seen == 0) first_has_error = s.params.?.text.contains("nope");
             last_for_file = s.params.?.text;
             seen += 1;
         }
     }
     try #expect(first_has_error);
-    try #expect(seen >= 2 and text_has(last_for_file, "\"diagnostics\":[]"));
+    try #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]"));
 }
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {
@@ -773,7 +771,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const tmp = try process.temp_dir(al);
     const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test3");
     var blk = io.blocking();
     blk.make_dir(dir) catch {};
@@ -821,14 +819,14 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
         const m = try json.parse(Seen, al, body, .{});
         const method = m.method orelse continue;
         if (method == "client/registerCapability") {
-            registered = text_has(m.params.?.text, "workspace/didChangeWatchedFiles") and text_has(m.params.?.text, "**/*.bsl");
+            registered = m.params.?.text.contains("workspace/didChangeWatchedFiles") and m.params.?.text.contains("**/*.bsl");
         } else if (method == "textDocument/publishDiagnostics") {
-            if (text_has(m.params.?.text, "dep.bsl")) try dep_seen.push(al, m.params.?.text) else others += 1;
+            if (m.params.?.text.contains("dep.bsl")) try dep_seen.push(al, m.params.?.text) else others += 1;
         }
     }
     try #expect(registered);
     try #expect(others == 0); // main.bsl 和 std 的文件没诊断、以前也没发过：不发
-    try #expect(dep_seen.items.len == 2 and text_has(dep_seen.items[0], "nope") and text_has(dep_seen.items[1], "\"diagnostics\":[]"));
+    try #expect(dep_seen.items.len == 2 and dep_seen.items[0].contains("nope") and dep_seen.items[1].contains("\"diagnostics\":[]"));
 }
 
 test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {
@@ -843,7 +841,7 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const tmp = try process.temp_dir(al);
     const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test4");
     var blk = io.blocking();
     blk.make_dir(dir) catch {};
@@ -879,14 +877,14 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     while (try r.next(a, .content_length)) |body| {
         const m = try json.parse(Seen, al, body, .{});
         if (m.method) |name| {
-            if (name == "textDocument/publishDiagnostics" and text_has(m.params.?.text, "vec.bsl")) try seen.push(al, m.params.?.text);
+            if (name == "textDocument/publishDiagnostics" and m.params.?.text.contains("vec.bsl")) try seen.push(al, m.params.?.text);
         }
     }
     // 打开：分析的警告 → 备注到了和警告合在一条里（备注是提示级、带 pass 的名字）→ 关掉发一次空的
     try #expect(seen.items.len == 3);
-    try #expect(text_has(seen.items[0], "snake_case") and !text_has(seen.items[0], "vectorized"));
-    try #expect(text_has(seen.items[1], "snake_case") and text_has(seen.items[1], "vectorized loop") and text_has(seen.items[1], "\"severity\":4") and text_has(seen.items[1], "basalt optimizer"));
-    try #expect(text_has(seen.items[2], "\"diagnostics\":[]"));
+    try #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized"));
+    try #expect(seen.items[1].contains("snake_case") and seen.items[1].contains("vectorized loop") and seen.items[1].contains("\"severity\":4") and seen.items[1].contains("basalt optimizer"));
+    try #expect(seen.items[2].contains("\"diagnostics\":[]"));
 }
 
 // 先读完 first（都处理完了才会再读），等后台做完（settle）、把 path 写成 fixed，再读 second
@@ -909,11 +907,3 @@ const Staged = struct {
         return self.second.read(buf);
     }
 };
-
-fn text_has(s: []const u8, part: []const u8) bool {
-    if (part.len > s.len) return false;
-    for (0 .. s.len - part.len + 1) |i| {
-        if (s[i .. i + part.len] == part) return true;
-    }
-    return false;
-}

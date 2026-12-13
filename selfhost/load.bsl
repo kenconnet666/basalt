@@ -156,16 +156,6 @@ const Dir = struct {
 
 const windows = builtin.os == .windows;
 
-fn is_file(p: []const u8) bool {
-    const s = io.blocking().stat(p) catch return false;
-    return !s.is_dir;
-}
-
-fn is_dir(p: []const u8) bool {
-    const s = io.blocking().stat(p) catch return false;
-    return s.is_dir;
-}
-
 // 名字的一段：不是名字的字符换成 _，数字开头的前面加 _
 pub fn name_part(a: mem.Allocator, s: []const u8) []const u8 {
     var out: List(u8) = .{};
@@ -206,31 +196,12 @@ pub fn good_subdir(s: []const u8) bool {
     return true;
 }
 
-fn lower(a: mem.Allocator, s: []const u8) []const u8 {
-    const out = mem.dupe(a, u8, s).!;
-    for (out) |*c| {
-        if (c.* >= 'A' and c.* <= 'Z') c.* += 32;
-    }
-    return out;
-}
-
-fn contains(list: []const []const u8, s: []const u8) bool {
+// 不分 ASCII 大小写地在 list 里（不分大小写的文件系统上找文件）
+fn contains_fold(list: []const []const u8, s: []const u8) bool {
     for (list) |x| {
-        if (x == s) return true;
+        if (ascii.eql_ignore_case(x, s)) return true;
     }
     return false;
-}
-
-fn contains_lower(a: mem.Allocator, list: []const []const u8, s: []const u8) bool {
-    const ls = lower(a, s);
-    for (list) |x| {
-        if (lower(a, x) == ls) return true;
-    }
-    return false;
-}
-
-fn less_str(x: *const []const u8, y: *const []const u8) bool {
-    return mem.less(x.*, y.*);
 }
 
 // 标准库（std.core）的文件夹：BASALT_STD；不然 BASALT_HOME 的 std/core（同运行时，codegen/toolchain.bsl：种子编 selfhost/ 时指到仓库）；
@@ -240,12 +211,12 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
         if (v.len > 0) return v;
     }
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
-        if (is_file(io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
+        if (io.is_file(io.blocking(), io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
     }
     const exe = (process.exe_path(a) catch null) orelse return "";
     var d = io.path.parent(exe);
     while (d.len > 0) {
-        if (is_file(io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
+        if (io.is_file(io.blocking(), io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
         const up = io.path.parent(d);
         if (up == d) break;
         d = up;
@@ -256,9 +227,9 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
 // 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
 pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
     var dir: []const u8 = io.path.absolute(a, start).!;
-    if (!is_dir(dir)) dir = io.path.parent(dir);
+    if (!io.is_dir(io.blocking(), dir)) dir = io.path.parent(dir);
     while (true) {
-        if (is_file(io.path.join(a, dir, "package.jsonc").!)) return dir;
+        if (io.is_file(io.blocking(), io.path.join(a, dir, "package.jsonc").!)) return dir;
         const up = io.path.parent(dir);
         if (up.len == 0 or up == dir) return "";
         dir = up;
@@ -332,8 +303,8 @@ pub const Program = struct {
     pub fn load(self: *Program, input: []const u8) bool {
         const a = self.al();
         // 测试构建（tests）可以给包的文件夹（同 C++ 版）：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
-        const folder = self.tests and is_dir(input);
-        if (!folder and !is_file(input)) {
+        const folder = self.tests and io.is_dir(io.blocking(), input);
+        if (!folder and !io.is_file(io.blocking(), input)) {
             self.failure = fmt.alloc_print(a, $"can't read {input}: no such file").!;
             return false;
         }
@@ -347,7 +318,7 @@ pub const Program = struct {
                 return false;
             }
             entry = io.path.join(a, input, "index.bsl").!;
-            if (!is_file(entry)) {
+            if (!io.is_file(io.blocking(), entry)) {
                 const all = self.package_files(self.packages.items[0].dir);
                 if (all.len == 0) {
                     self.failure = fmt.alloc_print(a, $"{input} has no .bsl files").!;
@@ -399,7 +370,7 @@ pub const Program = struct {
             return i as u32;
         }
         const config = io.path.join(a, dir, "package.jsonc").!;
-        if (!is_file(config)) {
+        if (!io.is_file(io.blocking(), config)) {
             self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir).!}").!);
             return no_unit;
         }
@@ -617,7 +588,7 @@ pub const Program = struct {
         }
         if (url) |u| {
             ddir = packages.hash_dir(a, self.store, hash.?.string);
-            if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（packages.bsl）
+            if (ddir.len == 0 or !io.is_dir(io.blocking(), ddir)) { // 仓库里还没有：下载（packages.bsl）
                 io.eprintln($"basalt: fetching '{dname}' from {u.string}");
                 io.blocking().make_path(self.store) catch {};
                 var why: []const u8 = "";
@@ -658,7 +629,7 @@ pub const Program = struct {
             for (entries) |e| {
                 const p = io.path.join(a, d, e.name).!;
                 if (e.is_dir) {
-                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
+                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !io.is_file(io.blocking(), io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
                 } else if (e.name.ends_with(".bsl")) {
                     out.push(a, p).!;
                 }
@@ -885,7 +856,7 @@ pub const Program = struct {
             }
             var d = dir;
             while (true) {
-                if (contains(self.list_dir(d).files.items, "index.bsl")) {
+                if (self.list_dir(d).files.items.contains("index.bsl")) {
                     const u = self.module(io.path.join(a, d, "index.bsl").!, .{}, pkg, false);
                     if (u != no_unit) chain.push(a, u).!;
                 }
@@ -990,7 +961,7 @@ pub const Program = struct {
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
         const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl").!;
-        if (!is_file(idx)) {
+        if (!io.is_file(io.blocking(), idx)) {
             self.err_at("S004", span, fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from").!);
             return false;
         }
@@ -1036,12 +1007,12 @@ pub const Program = struct {
             const sub = io.path.join(a, dir, part).!;
             const last = i + 1 == parts.len;
             const here = self.list_dir(dir);
-            const exact_file = contains(here.files.items, name);
-            const exact_dir = contains(here.dirs.items, part);
-            const has_file = exact_file or (windows and contains_lower(a, here.files.items, name)); // 不分大小写的文件系统
-            const has_dir = exact_dir or (windows and contains_lower(a, here.dirs.items, part));
+            const exact_file = here.files.items.contains(name);
+            const exact_dir = here.dirs.items.contains(part);
+            const has_file = exact_file or (windows and contains_fold(here.files.items, name)); // 不分大小写的文件系统
+            const has_dir = exact_dir or (windows and contains_fold(here.dirs.items, part));
             const index = io.path.join(a, dir, "index.bsl").!;
-            if (last and i > 0 and !exact_file and !exact_dir and contains(here.files.items, "index.bsl")) { // import .collections.List
+            if (last and i > 0 and !exact_file and !exact_dir and here.files.items.contains("index.bsl")) { // import .collections.List
                 out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
                 return out.unit != no_unit;
             }
@@ -1058,7 +1029,7 @@ pub const Program = struct {
                 return out.unit != no_unit;
             }
             const sub_index = io.path.join(a, sub, "index.bsl").!;
-            if (last and exact_dir and contains(self.list_dir(sub).files.items, "index.bsl")) { // 文件夹：它的 index.bsl
+            if (last and exact_dir and self.list_dir(sub).files.items.contains("index.bsl")) { // 文件夹：它的 index.bsl
                 out.* = .{ .unit = self.module(sub_index, span, pkg, false) };
                 return out.unit != no_unit;
             }

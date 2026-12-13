@@ -2,6 +2,7 @@
 import ._modules.lib;
 import .nothing_here; // #error(S004): can't find module 'nothing_here'
 import ..up; // #error(S004): can't find module 'up'
+import std.core.no_such; // #error(S012): module 'std.core' has no 'no_such'
 
 fn f() lib.Point {
     var p = lib.Point{ .x = 1 };
@@ -17,6 +18,16 @@ fn f() lib.Point {
     return p;
 }
 
+// 模块没读进来时调它：只报 import 那一处，实参里的参数不连带报“没用过”（S103）
+fn through_missing(a: u32, b: u32) u32 {
+    return nothing_here.f(a, b);
+}
+
+fn through_missing_member(a: u32, b: u32) u32 {
+    return no_such.g(a, b);
+}
+
 pub fn main() void {
     _ = f();
+    _ = through_missing(1, 2) + through_missing_member(3, 4);
 }

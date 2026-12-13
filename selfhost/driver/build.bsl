@@ -342,7 +342,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
         for ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) |dll| {
             const to = io.path.sibling(al, exe, dll).!;
-            if (toolchain.exists(to)) continue;
+            if (io.exists(io.blocking(), to)) continue;
             const bytes = io.read_file(io.blocking(), al, io.path.sibling(al, tc.clang, dll).!) catch {
                 io.eprintln($"error: can't read {dll} from the toolchain");
                 return .{ .ok = false };
@@ -616,7 +616,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
-    if (!opts.emit_llvm and !fresh and toolchain.exists(cached)) {
+    if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
@@ -658,7 +658,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     defer mem.free(a, bytes);
     io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
         // 换不上：别的构建同时放了同样的内容（键按内容算），它正被链接器打开着（Windows 上换不掉打开着的文件）——用那份
-        if (opts.on_module == null and toolchain.exists(cached)) return cached;
+        if (opts.on_module == null and io.exists(io.blocking(), cached)) return cached;
         io.eprintln($"error: can't write {cached}");
         return null;
     };
@@ -874,7 +874,7 @@ fn android_clang(al: mem.Allocator) ?[]const u8 {
         const ndk = (process.env_var(al, v) catch null) orelse continue;
         if (ndk.len == 0) continue;
         const exe = fmt.alloc_print(al, $"{ndk}/toolchains/llvm/prebuilt/{host}/bin/clang{if (builtin.os == .windows) ".exe" else ""}").!;
-        if (toolchain.exists(exe)) return exe;
+        if (io.exists(io.blocking(), exe)) return exe;
     }
     return null;
 }
@@ -979,7 +979,7 @@ fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj
     var blk = io.blocking();
     blk.rename(tmp, obj) catch {
         blk.delete(tmp) catch {};
-        return toolchain.exists(obj);
+        return io.exists(io.blocking(), obj);
     };
     return true;
 }
@@ -1160,7 +1160,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) orelse "";
     const lib = io.path.sibling(al, exe, platform.host.basalt_lib()).!;
-    if (toolchain.exists(lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
+    if (io.exists(io.blocking(), lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
     const tc = find_toolchain(al) orelse return;
     const bin = io.path.parent(tc.clang);
     const sep: []const u8 = if (builtin.os == .windows) ";" else ":";

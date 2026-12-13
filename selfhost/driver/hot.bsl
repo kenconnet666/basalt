@@ -23,7 +23,6 @@ import std.core.collections.{List, HashMap, Set};
 import .build;
 import ..codegen.emit;
 import ..codegen.llvm;
-import ..codegen.toolchain;
 
 pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []const []const u8) u8 {
     if (options.release) {
@@ -70,7 +69,7 @@ const Session = struct {
         self.take_sources(r);
         var files = stamps(self.al, self.watched);
         // 绝对路径（程序可能改了当前目录）；不叫 hot/：Linux 上程序可能就叫 hot
-        self.dir = io.path.normalize(self.al, absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!)).!;
+        self.dir = io.path.absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!).!;
         io.blocking().delete_tree(self.al, self.dir) catch {};
         io.blocking().make_path(self.dir) catch {};
         process.set_env("BASALT_HOT", self.dir) catch {
@@ -170,7 +169,7 @@ const Session = struct {
         };
         // 等程序里的热重载线程装好（它每 50 ms 看一次）
         var i: u32 = 0;
-        while (i < 200 and !toolchain.exists(done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
+        while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
         const reply = io.read_file(blk, self.al, done) catch {
             note("the program didn't take the patch (is it still running?)");
             return;
@@ -317,11 +316,6 @@ fn since(al: mem.Allocator, t0: time.Instant) []const u8 {
     const ms = t0.elapsed().ms();
     if (ms < 1000) return fmt.alloc_print(al, $"{ms} ms").!;
     return fmt.alloc_print(al, $"{ms / 1000}.{ms % 1000 / 100} s").!;
-}
-
-fn absolute(al: mem.Allocator, p: []const u8) []const u8 {
-    if (p.len != 0 and (p[0] == '/' or (p.len > 1 and p[1] == ':'))) return p;
-    return fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{p}").!;
 }
 
 // 说明打在标准错误

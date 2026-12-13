@@ -5,6 +5,7 @@
     const v = speed.clamp(0, 10);       // #min(#max(speed, 0), 10)
     const d = (a - b).abs();
     const m = t.lerp(1.0, 0.5);         // 浮点的
+    const off = size.next_multiple_of(16);   // 往上取到 16 的倍数（无符号整数）
 *//
 
 // 夹在 [lo, hi] 里
@@ -59,12 +60,30 @@ pub fn is_finite(x: $T) bool {
     return x - x == 0;
 }
 
+// 往上取到 m 的整数倍（同 Rust 的 next_multiple_of：无符号整数，m 不能是 0）：结构体的对齐、按块分配。不会在 x + m 上溢出
+pub fn next_multiple_of(x: $T, m: T) T {
+    unsigned(T);
+    const r = x % m;
+    return if (r == 0) x else x + (m - r);
+}
+
 fn numeric(T: type) void {
     if (#type_kind(T) != .int and #type_kind(T) != .float) #compile_error("number methods take an integer or a float");
 }
 
+fn unsigned(T: type) void {
+    if (#type_kind(T) != .int or #is_signed(T)) #compile_error("this method takes an unsigned integer");
+}
+
 fn float(T: type) void {
     if (#type_kind(T) != .float) #compile_error("this method takes a float");
+}
+
+test "数的方法：next_multiple_of" {
+    const x: u64 = 17;
+    try #expect(x.next_multiple_of(8) == 24 and (24 as u64).next_multiple_of(8) == 24 and (0 as u32).next_multiple_of(4) == 0);
+    const big: u8 = 250;
+    try #expect(big.next_multiple_of(5) == 250 and (3 as usize).next_multiple_of(10) == 10);
 }
 
 test "数的方法：clamp / abs / min / max / sign / lerp / is_nan / is_finite" {

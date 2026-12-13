@@ -284,7 +284,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     var e = open orelse return null;
     while (e > 0 and cur[e - 1] == ' ') e -= 1;
     var b = e;
-    while (b > 0 and ident_char(cur[b - 1])) b -= 1;
+    while (b > 0 and ascii.is_ident(cur[b - 1])) b -= 1;
     if (b == e) return null;
     const name = cur[b..e];
     // 被调的函数：最近一次分析里这个位置的引用；编辑着位置变了的话按名字找（先找这个文件里的）
@@ -326,10 +326,6 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     const sigs = mem.alloc(a, protocol.SignatureInformation, 1).!;
     sigs[0] = sig;
     return .{ .signatures = sigs, .active_signature = 0, .active_parameter = active };
-}
-
-fn ident_char(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
 }
 
 // ---------------------------------------------------------------- 大纲
@@ -882,7 +878,7 @@ fn word_used(scope: []const u8, w: []const u8) bool {
     var at: usize = 0;
     while (scope[at..].index_of(w)) |i| {
         const s = at + i;
-        if ((s == 0 or !ident_char(scope[s - 1])) and (s + w.len >= scope.len or !ident_char(scope[s + w.len]))) return true;
+        if ((s == 0 or !ascii.is_ident(scope[s - 1])) and (s + w.len >= scope.len or !ascii.is_ident(scope[s + w.len]))) return true;
         at = s + 1;
     }
     return false;
@@ -959,7 +955,6 @@ pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32
 
 // ---------------------------------------------------------------- 测试
 
-import builtin;
 import std.core.io;
 import std.core.io.process;
 import std.core.testing;
@@ -974,7 +969,7 @@ const Fixture = struct {
     fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) !Fixture {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
-        const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse "/tmp";
+        const tmp = try process.temp_dir(al);
         const dir = io.path.absolute(al, try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-{name}")).!;
         io.blocking().delete_tree(al, dir) catch {};
         try io.blocking().make_path(dir);

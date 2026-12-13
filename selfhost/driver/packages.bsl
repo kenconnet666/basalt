@@ -83,7 +83,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
             why.* = fmt.alloc_print(al, $"'{want}' is not a package hash (sha256- and 64 hex digits)").!;
             return null;
         }
-        if (is_dir(dest)) return want;
+        if (io.is_dir(io.blocking(), dest)) return want;
     }
     const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}").!).!;
     const unpacked = io.path.join(al, tmp, "x").!;
@@ -115,7 +115,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     // 同时跑的另一个构建可能已经放好了同样的内容：在了就用它的
     const dest = hash_dir(al, store, got);
     blk.rename(root, dest) catch {};
-    if (!is_dir(dest)) {
+    if (!io.is_dir(io.blocking(), dest)) {
         why.* = fmt.alloc_print(al, $"can't move the package into {dest}").!;
         return null;
     }
@@ -223,7 +223,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var pkg_dir = hash_dir(al, store, hash);
     if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub).!;
     const pkg_file = io.path.join(al, pkg_dir, "package.jsonc").!;
-    if (!is_file(pkg_file)) {
+    if (!io.is_file(io.blocking(), pkg_file)) {
         io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'").!} has no package.jsonc");
         return 1;
     }
@@ -354,16 +354,6 @@ fn top_key_object(text: []const u8, key: []const u8) ?usize {
     return null;
 }
 
-fn is_dir(p: []const u8) bool {
-    const s = io.blocking().stat(p) catch return false;
-    return s.is_dir;
-}
-
-fn is_file(p: []const u8) bool {
-    const s = io.blocking().stat(p) catch return false;
-    return !s.is_dir;
-}
-
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
@@ -390,7 +380,7 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     const hash = fetch(al, store, url, "", &why) orelse return error.fetch_failed;
     try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
     const dir = hash_dir(al, store, hash);
-    try #expect(is_file(io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了
+    try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了
     try #expect(tree_hash(al, dir) == hash);
     try #expect((fetch(al, store, "file:///nowhere", hash, &why) orelse "") == hash); // 已经在仓库里：不下载
     const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0").!;

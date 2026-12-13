@@ -1717,7 +1717,7 @@ const Case = struct {
         self.arena = mem.Arena.init(a);
         errdefer self.arena.deinit();
         const al = self.arena.allocator();
-        const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+        const tmp = try process.temp_dir(al);
         const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
         var blk = io.blocking();
         blk.make_dir(dir) catch {}; // 已经有了也行
@@ -1766,7 +1766,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const tc = toolchain.find(al, toolchain.compiler_dir(al) orelse return error.not_found) orelse return error.not_found;
     const rt_dir = tc.runtime;
     const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
-    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const tmp = try process.temp_dir(al);
     const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
     blk.make_dir(dir) catch {};
     const obj = try fmt.alloc_print(al, $"{dir}/basalt_rt.jit.o");

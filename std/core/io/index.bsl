@@ -12,7 +12,7 @@ import std.core.posix;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, FixedWriter, ListWriter};
-pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, free_dir, run_blocking};
+pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, exists, is_dir, is_file, free_dir, run_blocking};
 pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blocking_op, no_offset};
 pub import .evented.{Evented, current};
 pub import .sim.{SimIo, Fault, FaultOp};

@@ -27,10 +27,6 @@ const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias"
 const primitives = [_][]const u8{ "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "type", "anyopaque", "anyerror", "noreturn" };
 const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct" };
 
-fn ident_char(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
-}
-
 // 光标前打了一半的名字从 start 开始：它在什么位置
 fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     var diags = Diags{ .a };
@@ -74,7 +70,7 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     if (k > 0 and text[k - 1] == '#') return .builtin;
     if (k > 0 and text[k - 1] == '.' and !(k > 1 and text[k - 2] == '.')) {
         var j = k - 1; // @allow(.unused, .探针)：补警告的种类
-        while (j > 0 and (ident_char(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.')) j -= 1;
+        while (j > 0 and (ascii.is_ident(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.')) j -= 1;
         if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) return .allow_kind;
         return .member;
     }
@@ -180,8 +176,8 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
     const offset = #min(offset0 as usize, text.len) as u32;
     var start = offset;
     var end = offset;
-    while (start > 0 and ident_char(text[start - 1])) start -= 1;
-    while (end < text.len and ident_char(text[end])) end += 1; // 光标在名字中间：整个名字换成探针
+    while (start > 0 and ascii.is_ident(text[start - 1])) start -= 1;
+    while (end < text.len and ascii.is_ident(text[end])) end += 1; // 光标在名字中间：整个名字换成探针
     var out = Items{ .a, .prefix = text[start..offset] };
     const place = place_of(a, text, start);
     switch (place) {
@@ -227,7 +223,6 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
 
 // ---------------------------------------------------------------- 测试
 
-import builtin;
 import std.core.io;
 import std.core.io.process;
 import std.core.testing;
@@ -246,7 +241,7 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     var arena = mem.Arena.init(ga);
     defer arena.deinit();
     const a = arena.allocator();
-    const tmp = (try process.env_var(a, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse "/tmp";
+    const tmp = try process.temp_dir(a);
     const dir = try fmt.alloc_print(a, $"{tmp}/basalt-selfhost-completion");
     try io.blocking().make_path(dir);
     const path = try fmt.alloc_print(a, $"{dir}/app.bsl");

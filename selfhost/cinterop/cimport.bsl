@@ -16,6 +16,7 @@ typeof 里放类型名对函数指针、数组都成立；匿名的结构体 / �
 
 import std.core.c;
 import std.core.mem;
+import std.core.num;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, Set};
@@ -293,10 +294,6 @@ fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
     return out;
 }
 
-fn round_up(x: u64, al: u64) u64 {
-    return (x + al - 1) / al * al;
-}
-
 // 结构体的一个字段：basalt 里的名字、类型（翻不了是空）
 const RecField = struct { cur: Cursor, name: []const u8, ty: []const u8 };
 
@@ -557,12 +554,12 @@ const Tr = struct {
             const fty = api.get_cursor_type(f);
             const fa = #max(1, api.type_get_align_of(fty)) as u64;
             const fs = api.type_get_size_of(fty) as u64;
-            at = round_up(at, fa);
+            at = num.next_multiple_of(at, fa);
             if ((at * 8) as i64 != api.cursor_get_offset_of_field(f)) natural = false;
             at += fs;
             max_align = #max(max_align, fa);
         }
-        at = round_up(at, max_align);
+        at = num.next_multiple_of(at, max_align);
         if (natural and (at != size or max_align != align)) natural = false;
         if (natural) {
             var body: List(u8) = .{};

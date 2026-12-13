@@ -641,14 +641,6 @@ const Seen = struct {
     result: ?json.Value = null,
 };
 
-fn text_has(s: []const u8, part: []const u8) bool {
-    if (part.len > s.len) return false;
-    for (0 .. s.len - part.len + 1) |i| {
-        if (s[i .. i + part.len] == part) return true;
-    }
-    return false;
-}
-
 test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 查分析（输出同 C++ 版），explain 起 basalt" {
     const a = testing.allocator();
     var tools = try Tools.init(io.blocking(), a);
@@ -664,7 +656,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse try mem.dupe(al, u8, "/tmp");
+    const tmp = try process.temp_dir(al);
     for (tmp) |*ch| {
         if (ch.* == '\\') ch.* = '/'; // 放进 JSON 的字符串里
     }
@@ -711,23 +703,23 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
         got[s.id as usize] = s.result;
     }
     const check = text_of(got[2].?);
-    try #expect(is_error(got[2].?) and text_has(check, "main.bsl:4:") and text_has(check, "error[S001]") and text_has(check, "nope"));
+    try #expect(is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope"));
     const def = text_of(got[3].?);
-    try #expect(text_has(def, "main.bsl:1:") and text_has(def, "const answer: u32 = 42;") and text_has(def, "u32"));
+    try #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32"));
     const refs = text_of(got[4].?);
-    try #expect(text_has(refs, "main.bsl:1:") and text_has(refs, "main.bsl:4:"));
+    try #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:"));
     const syms = text_of(got[5].?);
-    try #expect(text_has(syms, "1: const answer") and text_has(syms, "3: fn main"));
-    if (lib != null) try #expect(!is_error(got[6].?) and text_has(text_of(got[6].?), "Unknown name")); // basalt explain S001 的输出
-    try #expect(is_error(got[7].?) and text_has(text_of(got[7].?), "no 'missing' on line 4"));
-    try #expect(text_has(text_of(got[8].?), "4:     const y = answer + 1;") and text_has(text_of(got[8].?), "y: u32"));
-    try #expect(text_has(text_of(got[9].?), "would rename 2 place(s) to 'reply'") and text_has(text_of(got[9].?), "clean.bsl:1:7: const answer: u32 = 42;"));
+    try #expect(syms.contains("1: const answer") and syms.contains("3: fn main"));
+    if (lib != null) try #expect(!is_error(got[6].?) and text_of(got[6].?).contains("Unknown name")); // basalt explain S001 的输出
+    try #expect(is_error(got[7].?) and text_of(got[7].?).contains("no 'missing' on line 4"));
+    try #expect(text_of(got[8].?).contains("4:     const y = answer + 1;") and text_of(got[8].?).contains("y: u32"));
+    try #expect(text_of(got[9].?).contains("would rename 2 place(s) to 'reply'") and text_of(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;"));
 
     // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
     const done = mcp_rename_direct(&tools, al, file2);
-    try #expect(text_has(done, "renamed 2 place(s) to 'reply'"));
+    try #expect(done.contains("renamed 2 place(s) to 'reply'"));
     const after = try io.read_file(io.blocking(), al, file2);
-    try #expect(text_has(after, "const reply: u32 = 42;") and text_has(after, "const y = reply + 1;"));
+    try #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;"));
 }
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息

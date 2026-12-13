@@ -556,6 +556,22 @@ pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
     try f.write_all(io, data);
 }
 
+// 路径在不在 / 是不是目录 / 是不是文件：stat 不出来的都当不在（要分清没有和没权限、读不了的直接用 io.stat）
+pub fn exists(io: Io, path: []const u8) bool {
+    _ = io.stat(path) catch return false;
+    return true;
+}
+
+pub fn is_dir(io: Io, path: []const u8) bool {
+    const s = io.stat(path) catch return false;
+    return s.is_dir;
+}
+
+pub fn is_file(io: Io, path: []const u8) bool {
+    const s = io.stat(path) catch return false;
+    return !s.is_dir;
+}
+
 // 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）
 // 临时文件的编号：几个线程 / 进程同时写同一个文件时各用各的临时文件（只差在换上去的先后）
 var tmp_serial: u64 = 0;

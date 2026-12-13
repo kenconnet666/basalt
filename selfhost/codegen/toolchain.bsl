@@ -38,7 +38,7 @@ pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     for (bases) |b| {
         const base = b orelse continue;
         const clang = fmt.alloc_print(a, $"{base}/{name}/bin/{exe}").!;
-        if (exists(clang)) return .{ .clang, .runtime, .root = base };
+        if (io.exists(io.blocking(), clang)) return .{ .clang, .runtime, .root = base };
     }
     return null;
 }
@@ -52,21 +52,16 @@ pub fn compiler_dir(a: mem.Allocator) ?[]const u8 {
 fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
         const d = fmt.alloc_print(a, $"{home}/runtime").!;
-        if (exists(fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
+        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
     }
     var dir = start;
     var hops: u32 = 0;
     while (hops < 16) : (hops += 1) {
         const d = fmt.alloc_print(a, $"{dir}/runtime").!;
-        if (exists(fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
+        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
         dir = io.path.normalize(a, fmt.alloc_print(a, $"{dir}/..").!).!;
     }
     return null;
-}
-
-pub fn exists(path: []const u8) bool {
-    var blk = io.blocking();
-    if (blk.stat(path)) |_| return true else |_| return false;
 }
 
 import std.core.testing;
@@ -77,6 +72,6 @@ test "工具链：找得到 clang 和运行时" {
     const al = arena.allocator();
     const dir = compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = find(al, dir).?;
-    try #expect(exists(tc.clang));
+    try #expect(io.exists(io.blocking(), tc.clang));
     try #expect(tc.runtime.ends_with("runtime"));
 }

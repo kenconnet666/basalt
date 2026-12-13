@@ -48,7 +48,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
     const versions = io.blocking().read_dir(al, clang_dir) catch &.{};
     for (versions) |v| {
         const lib = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.fuzzer-x86_64.a").!;
-        if (toolchain.exists(lib)) {
+        if (io.exists(io.blocking(), lib)) {
             out.append_slice(al, &.{ lib, "--driver-mode=g++" }).!;
             return;
         }
@@ -86,8 +86,8 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
         note(al, capture, fmt.alloc_print(al, $"fuzz: the corpus of 'fuzz \"{name}\"' ({corpus}) is empty: nothing to minimize\n").!);
         return 0;
     }
-    const out_abs = absolute(al, out_dir);
-    const abs_exe = absolute(al, exe);
+    const out_abs = io.path.absolute(al, out_dir).!;
+    const abs_exe = io.path.absolute(al, exe).!;
     const work = fmt.alloc_print(al, $"{out_abs}/fuzz").!;
     var rel = if (abs_exe.starts_with(fmt.alloc_print(al, $"{out_abs}/").!)) fmt.alloc_print(al, $"../{abs_exe[out_abs.len + 1 ..]}").! else abs_exe;
     if (builtin.os == .windows) { // Windows 上子进程经 cmd.exe 起：正斜杠会被当成开关
@@ -162,9 +162,4 @@ fn copy(al: mem.Allocator, from: []const u8, to: []const u8) bool {
     const bytes = io.read_file(io.blocking(), al, from) catch return false;
     io.write_file(io.blocking(), to, bytes) catch return false;
     return true;
-}
-
-fn absolute(al: mem.Allocator, p: []const u8) []const u8 {
-    if (p.len != 0 and (p[0] == '/' or (p.len > 1 and p[1] == ':'))) return io.path.normalize(al, p).!;
-    return io.path.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{p}").!).!;
 }

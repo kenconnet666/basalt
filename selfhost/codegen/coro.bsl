@@ -6,11 +6,12 @@
   入口加一个按 状态号 × 2 + 模式 分派的 switch。模式 0 是恢复、1 是销毁（跑那个让出点登记着的 defer、还帧）。
 - 入口 f(参数)（ramp）：要一块帧（std.core.co 的 frame_alloc，大小是常量）、填头和参数、句柄写进返回的 co.Gen / co.Task，不跑体（第一次恢复才跑）。
 帧的头和 LLVM 的 switch 降级一样（#coro_resume / #coro_done / #coro_promise / #coro_destroy 只认它，std.core.co、io 不用改）：
-  0：恢复函数（做完了是 null）  8：销毁用的函数（同一个，模式 1）  16：状态号（u32）  promise 在 align_up(24, T 的对齐)，后面是参数和局部变量。
+  0：恢复函数（做完了是 null）  8：销毁用的函数（同一个，模式 1）  16：状态号（u32）  promise 在 num.next_multiple_of(24, T 的对齐)，后面是参数和局部变量。
 await 是对称转移：挂起以后 musttail 调子任务的恢复函数，子任务做完同样转回来（两个小函数 co.await.* / co.final.*）。
 *//
 
 import std.core.fmt;
+import std.core.num;
 import std.core.collections.{List, HashMap};
 import ..sema.hir;
 import ..sema.types;
@@ -23,7 +24,7 @@ import .coverage;
 
 const Type = types.Type;
 
-// 帧的头：恢复函数、销毁函数、状态号；promise 从 align_up(header_size, 对齐) 起
+// 帧的头：恢复函数、销毁函数、状态号；promise 从 num.next_multiple_of(header_size, 对齐) 起
 const resume_at: u64 = 0;
 const destroy_at: u64 = 8;
 const state_at: u64 = 16;
@@ -32,11 +33,7 @@ const frame_align: u32 = 16; // frame_alloc 给的对齐；比它大的栈槽按
 
 // promise 在帧里的偏移（#coro_promise(h, T) 也按它算）
 pub fn promise_offset(e: *Emitter, t: *Type) u64 {
-    return align_up(header_size, e.align_of(t));
-}
-
-fn align_up(x: u64, a: u64) u64 {
-    return (x + a - 1) / a * a;
+    return num.next_multiple_of(header_size, e.align_of(t));
 }
 
 // 一个让出点：拆的时候把占位的 switch（term）换掉；next 是对称转移要转去跑的协程
@@ -379,7 +376,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     for (allocas.items) |slot| {
         const ty = api.get_allocated_type(slot);
         const al = #min(#max(api.get_alignment(slot), api.abi_alignment_of_type(e.dl, ty)), frame_align) as u64;
-        const off = align_up(cur, al);
+        const off = num.next_multiple_of(cur, al);
         cur = off + api.abi_size_of_type(e.dl, ty);
         api.position_builder_before(e.b, slot);
         const g = at(e, c.frame, off);
@@ -417,7 +414,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     api.instruction_erase_from_parent(br);
     e.at_end(bad);
     _ = api.build_unreachable(e.b);
-    return align_up(cur, frame_align);
+    return num.next_multiple_of(cur, frame_align);
 }
 
 // phi 降成栈槽：每个来路的块末尾存进去，原处读出来（同 LLVM 的 DemotePHIToStack）
