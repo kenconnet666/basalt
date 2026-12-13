@@ -375,6 +375,16 @@ c.resume();                                          // 跑到下一次让出或
 |---|---|---|
 | `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring）+ 有栈协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
+| `io.SimIo` | 确定性模拟：一个线程上跑协程和任务，时间是虚拟的（都在等时直接跳到最早的计时器），就绪的先后可以按种子打乱，能注入故障 | 测看时间的、依赖先后的、出错路径的逻辑（快、每次一样，能进 CI） |
+
+`io.SimIo`（第十五批，`std/core/io/sim.bsl`，用例 `run/sim_io`；做法自己定的，思路同 FoundationDB 的模拟、TigerBeetle 的 VOPR、Tokio 的 turmoil）：
+`init(a, .{ .seed, .stack_size, .start_ns })`、`run(f, args)`、`io()`、`now()`、`inject(.{ .op = .write, .path = "log", .after = 2, .times = 1, .err = error.no_space })`。
+`sleep` 挂虚拟的计时器，所有的都在等时时钟跳到最早到期的那个（睡一小时也是一下）；`run` 里 `time.Instant.now()` 读虚拟的时钟（`time.virtual_clock`），
+所以看时间的代码不用改就能在模拟里跑。`.seed` 是 0 时就绪的先来先跑，不是 0 时按种子随机挑（换几个种子跑，找依赖先后的错；同一个种子每次一样）。
+注入的故障按加的先后匹配文件的 open / read / write（`.any` 是哪种都算，`path` 是路径里的一段），前 `after` 次照常、之后 `times` 次（0 是一直）返回给的错误。
+文件还是真的文件（在这个线程上阻塞地读写，先后照样确定），`run_blocking` 交来的就地跑，子进程照阻塞版。计划写的是 `testing.SimIo`，
+放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：网络（连接、收发返回 `net_failed`）、文件监视；
+内存里的文件系统要把 `stat` / `delete` / `rename` / `read_dir` 这些改成接口的方法（现在是接口上的普通函数、直接调系统），是改公共接口，等要用时再定。
 
 第七批做了的（`std/core/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）：
 

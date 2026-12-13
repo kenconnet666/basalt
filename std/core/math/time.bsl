@@ -40,11 +40,15 @@ pub const Duration = struct {
     }
 };
 
+// 虚拟的时钟（io.SimIo 的 run 里指向模拟的时钟：Instant.now() 读它，看时间的代码在模拟里拿到确定的时间）；平常是空
+pub threadlocal var virtual_clock: ?*const u64 = null;
+
 // 单调时钟的一个时刻（只拿来和别的时刻比）
 pub const Instant = struct {
     ns: u64,
 
     pub fn now() Instant {
+        if (virtual_clock) |c| return .{ .ns = c.* };
         return .{ .ns = mono_ns() };
     }
     // 从 earlier 到 self 过了多久（earlier 更晚时是 0）

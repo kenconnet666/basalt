@@ -2,7 +2,7 @@
 输入输出（docs/std.md 第 3.3 节）：Writer / Reader 接口，标准输出 / 错误 / 输入，print。
 带缓冲的在 buffered.bsl，读写内存的在 bytes.bsl；插值字符串 $"…" 交给 print / w.print 贴进来展开（syntax.md 第 15 节）。
 Io 接口、阻塞版和文件在 fs.bsl，网络在 net.bsl，子进程在 process.bsl（io.process.run / spawn），
-事件版在 evented.bsl（IOCP / io_uring + 有栈协程），任务组在 group.bsl，协程用的锁和队列在 locks.bsl，文件监视在 watch.bsl。
+事件版在 evented.bsl（IOCP / io_uring + 有栈协程），确定性模拟（虚拟时钟、注入故障）在 sim.bsl，任务组在 group.bsl，协程用的锁和队列在 locks.bsl，文件监视在 watch.bsl。
 *//
 
 import std.core.fmt;
@@ -12,6 +12,7 @@ pub import .bytes.{BytesReader, FixedWriter, ListWriter};
 pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, free_dir, run_blocking};
 pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blocking_op, no_offset};
 pub import .evented.{Evented, current};
+pub import .sim.{SimIo, Fault, FaultOp};
 pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, NetError, lookup, Stream, stream};
 pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable, all, any, Outputs, First};
 pub import .process;

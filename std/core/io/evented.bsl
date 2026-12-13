@@ -139,6 +139,7 @@ threadlocal var current_loop: ?*Evented = null;
 // 当前线程上的 Io：在一个事件版循环的 run 里（它的协程、任务里）是那个循环，别处是阻塞版（给 C 的钩子 bs_io_current）
 pub fn current() Io {
     if (current_loop) |ev| return ev.io();
+    if (running_sim()) |s| return s.io(); // io.SimIo 的 run 里
     return blocking();
 }
 
