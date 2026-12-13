@@ -636,6 +636,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         .builtin_call => |b| {
             if (b.args.len == 0 and b.name == "StructField") return x.tt().struct_field_t();
             if (b.args.len == 0 and b.name == "EnumField") return x.tt().enum_field_t();
+            if (b.args.len == 0 and b.name == "Decl") return x.tt().decl_t();
+            if (b.args.len == 0 and b.name == "DeclKind") return x.tt().decl_kind_t();
+            if (b.args.len == 0 and b.name == "Param") return x.tt().param_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
             if (b.name == "Int") return int_type(x, n, b);
             if (b.name == "Fixed") return fixed_type(x, n, b);

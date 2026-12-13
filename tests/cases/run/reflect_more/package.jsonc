@@ -1,0 +1,4 @@
+// run/reflect_more/main.bsl 用的包：cmds.bsl 是被 #decls(模块) 读的模块
+{
+  "name": "reflect_more",
+}

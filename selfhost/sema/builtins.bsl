@@ -8,6 +8,7 @@ import std.core.io;
 import std.core.collections.{List};
 import ..syntax.ast;
 import ..syntax.lexer.{tok_text};
+import ..syntax.doc;
 import .hir;
 import .types;
 import .code_index;
@@ -35,7 +36,7 @@ pub const builtin_names = [_][]const u8{
     "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
     "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
     "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
-    "attr", "attrs",
+    "attr", "attrs", "decls", "params", "doc",
     // 运算和转换
     "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
@@ -937,11 +938,28 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         };
         return mk(b, tt.bool_t, s, .{ .bool_ = t.data.struct_.fields.items[k].default != null });
     }
-    if (name == "field") { // #field(v, 名字)：v.名字，能读能写
+    if (name == "field") { // #field(v, 名字)：v.名字，能读能写；v 是类型、模块时是 T.名字（里面的常量、函数、类型……，#decls 给的名字用它取）
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        if (module_named(b.ctx(), args[0])) |m| {
+            const mn = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+            return module_member_value(b, m, args[0], mn, s, args[1].span, null);
+        }
         const base = check(b, args[0], null);
         const nm = ct_string(b, args[1], "the name") orelse return error_expr(b, s);
+        if (base.data == .type_value) return type_member_value(b, base.data.type_value, nm, s, args[1].span, null);
         return member_of(b, base, nm, s, args[1].span);
+    }
+    if (name == "decls") { // #decls(T) / #decls(模块)：类型里、模块里的声明（编译期常量，inline for 走它；值用 #field(T, d.name) 取）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return decls_of(b, args[0], s);
+    }
+    if (name == "params") { // #params(f)：函数的参数（名字、类型、默认值、文档注释里 @param 那条）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return params_of(b, check(b, args[0], null), s, args[0].span);
+    }
+    if (name == "doc") { // #doc(x)：类型、函数的文档注释（#fields / #decls / #params 给的项带 .doc）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return doc_of(b, check(b, args[0], null), s, args[0].span);
     }
     if (name == "has_field") { // #has_field(T, 名字)：结构体的字段、联合的变体
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
@@ -1200,11 +1218,13 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     var items: List(*hir.Expr) = .{};
     if (t.data == .enum_) {
         const ef = tt.enum_field_t();
+        const unit = t.data.enum_.named.unit;
         for (t.data.enum_.members.items) |m| {
-            const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
+            const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
             xs[0] = mk(b, str_t, s, .{ .str = m.name });
             xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
             xs[2] = attrs_value(b, m.udas, s);
+            xs[3] = str_value(b, if (m.span.end > 0) doc_text(b, unit, m.span.begin) else "", s);
             items.push(b.al(), mk(b, ef, s, .{ .struct_init = xs })).!;
         }
         const n = items.items.len;
@@ -1212,11 +1232,12 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     }
     const sf = tt.struct_field_t();
     switch (t.data) {
-        .struct_ => |si| {
-            for (si.fields.items) |fd| items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, s)).!;
+        .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）
+            const declared = !si.structural();
+            for (si.fields.items) |fd| items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s)).!;
         },
         .union_ => |ut| {
-            for (ut.variants.items) |v| items.push(b.al(), field_item(b, sf, v.name, v.payload, null, v.udas, s)).!;
+            for (ut.variants.items) |v| items.push(b.al(), field_item(b, sf, v.name, v.payload, null, v.udas, if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s)).!;
         },
         else => {
             rep(b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}");
@@ -1227,14 +1248,166 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice(b.al()).! });
 }
 
-fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, s: ast.Span) *hir.Expr {
+fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span) *hir.Expr {
     const tt = b.tt();
-    const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
+    const xs = mem.alloc(b.al(), *hir.Expr, 5).!;
     xs[0] = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = name });
     xs[1] = type_value(b, ft, s);
     xs[2] = def orelse mk(b, tt.anyval_t, s, .undef);
     xs[3] = attrs_value(b, udas, s);
+    xs[4] = str_value(b, doc_str, s);
     return mk(b, sf, s, .{ .struct_init = xs });
+}
+
+fn str_value(b: *Body, text: []const u8, s: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
+}
+
+// 声明前面紧挨着的文档注释（第一段和正文，不带 @param 这些标签；没有是 ""）：unit 是声明所在的模块，begin 是声明里的一个位置
+fn doc_text(b: *Body, unit: u32, begin: u32) []const u8 {
+    const d = doc_comment(b, unit, begin) orelse return "";
+    return if (d.body.len == 0) d.summary else fmt.alloc_print(b.al(), $"{d.summary}\n\n{d.body}").!;
+}
+
+fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
+    const w = b.x.c.w;
+    if (unit >= w.prog.units.items.len) return null;
+    const lines = w.doc_lines.get(unit) orelse blk: {
+        const l = doc.Lines.init(w.a, w.prog.units.items[unit].text);
+        w.doc_lines.put(w.a, unit, l).!;
+        break :blk l;
+    };
+    return doc.doc_before(b.al(), &lines, begin);
+}
+
+// #decls：类型里的声明按写的次序；模块的照它的名字表（别的模块只给 pub 的）
+fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const w = b.x.c.w;
+    const dt = tt.decl_t();
+    var items: List(*hir.Expr) = .{};
+    if (module_named(b.ctx(), arg)) |ms| {
+        if (ms.unit >= w.mods.len) return error_expr(b, s);
+        const m = &w.mods[ms.unit];
+        const own = ms.unit == b.x.c.unit;
+        for (m.symbols.items) |*sym| {
+            if (!own and !sym.is_pub) continue;
+            const node = sym.decl orelse continue;
+            var udas: []*hir.Expr = &.{};
+            const kind: u8 = switch (sym.kind) {
+                .fn_ => 0,
+                .global => if (node.data == .var_decl and !node.data.var_decl.is_const) 2 else 1,
+                .type => 3,
+                else => continue,
+            };
+            if (sym.kind == .fn_ and !sym.generic) {
+                resolve(m, sym);
+                if (sym.func) |f| udas = f.udas;
+            } else if (sym.kind == .type) {
+                resolve(m, sym);
+                if (sym.ty) |st| {
+                    if (st.named()) |nd| udas = nd.udas;
+                }
+            }
+            items.push(b.al(), decl_item(b, dt, sym.name, kind, sym.is_pub, udas, doc_text(b, ms.unit, node.span.begin), s)).!;
+        }
+        return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+    }
+    const t = resolve_type(b.ctx(), arg);
+    if (is_err(t)) return error_expr(b, s);
+    const nd = t.named() orelse {
+        rep(b, "S002", arg.span, $"#decls takes a struct, an enum or a union type, or a module, found {tname(b, t)}");
+        return error_expr(b, s);
+    };
+    named_ready(w, t);
+    const decl = nd.decl orelse return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
+    if (decl.data != .container_type) return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
+    for (decl.data.container_type.decls) |node| {
+        switch (node.data) {
+            .fn_decl => |f| {
+                var udas: []*hir.Expr = &.{};
+                if (method_of(w, t, f.name)) |m| udas = m.udas;
+                items.push(b.al(), decl_item(b, dt, f.name, 0, f.is_pub, udas, doc_text(b, nd.unit, node.span.begin), s)).!;
+            },
+            .var_decl => |v| {
+                var kind: u8 = if (v.is_const) 1 else 2;
+                var udas: []*hir.Expr = &.{};
+                if (type_member(w, t, v.name)) |m| {
+                    if (m.kind == .type) {
+                        kind = 3;
+                        if (m.ty) |mt| {
+                            if (mt.named()) |mnd| udas = mnd.udas;
+                        }
+                    }
+                }
+                items.push(b.al(), decl_item(b, dt, v.name, kind, v.is_pub, udas, doc_text(b, nd.unit, node.span.begin), s)).!;
+            },
+            else => {},
+        }
+    }
+    return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+}
+
+fn decl_item(b: *Body, dt: *Type, name: []const u8, kind: u8, is_pub: bool, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const xs = mem.alloc(b.al(), *hir.Expr, 5).!;
+    xs[0] = str_value(b, name, s);
+    xs[1] = mk(b, tt.decl_kind_t(), s, .{ .int = kind as i512 });
+    xs[2] = mk(b, tt.bool_t, s, .{ .bool_ = is_pub });
+    xs[3] = attrs_value(b, udas, s);
+    xs[4] = str_value(b, doc_str, s);
+    return mk(b, dt, s, .{ .struct_init = xs });
+}
+
+// #params(f)：f 是函数（名字、类型上的函数、函数值）
+fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const f: *hir.Function = switch (e.data) {
+        .fn_ref => |x| x,
+        .make_closure => |m| m.func,
+        else => {
+            if (!is_err(e.ty)) rep(b, "S002", at, $"#params takes a function, found {tname(b, e.ty)}");
+            return error_expr(b, s);
+        },
+    };
+    const sig = f.ty orelse return error_expr(b, s);
+    const ps = sig.data.function.params;
+    // 函数当值时拿到的可能是转接函数（Fn 的前面多一个上下文参数）：按声明的参数从后面对齐
+    const off = if (ps.len > f.decl.params.len) ps.len - f.decl.params.len else 0;
+    const pt = tt.param_t();
+    const dc = doc_comment(b, f.unit, f.decl.name_span.begin);
+    var items: List(*hir.Expr) = .{};
+    for (f.decl.params, 0..) |p, i| {
+        if (i + off >= ps.len) break;
+        const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
+        xs[0] = str_value(b, p.name, s);
+        xs[1] = type_value(b, ps[i + off], s);
+        xs[2] = if (i < f.defaults.len and f.defaults[i] != null) f.defaults[i].? else mk(b, tt.anyval_t, s, .undef);
+        xs[3] = str_value(b, if (dc) |d| (if (d.param(p.name)) |tag| tag.text else "") else "", s);
+        items.push(b.al(), mk(b, pt, s, .{ .struct_init = xs })).!;
+    }
+    return mk(b, tt.array(pt, items.items.len), s, .{ .array_init = items.to_owned_slice(b.al()).! });
+}
+
+// #doc(x)：类型（声明上的）、函数的文档注释；#fields / #decls / #params 的项就是它的 .doc
+fn doc_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    switch (e.data) {
+        .type_value => |t| {
+            const nd = t.named() orelse return str_value(b, "", s);
+            return str_value(b, doc_text(b, nd.unit, nd.name_span.begin), s);
+        },
+        .fn_ref => |f| return str_value(b, doc_text(b, f.unit, f.decl.name_span.begin), s),
+        .make_closure => |m| return str_value(b, doc_text(b, m.func.unit, m.func.decl.name_span.begin), s),
+        .struct_init => |xs| {
+            if (e.ty == tt.struct_field_t() or e.ty == tt.decl_t()) return xs[4];
+            if (e.ty == tt.enum_field_t() or e.ty == tt.param_t()) return xs[3];
+        },
+        else => {},
+    }
+    if (!is_err(e.ty)) rep(b, "S002", at, $"#doc takes a type, a function, or an item of #fields / #decls / #params, found {tname(b, e.ty)}");
+    return error_expr(b, s);
 }
 
 // 测试里的 #expect 的结果：失败时是 error.expect_failed（测试函数里 try 掉，syntax.md 第 18 节）
