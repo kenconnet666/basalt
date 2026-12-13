@@ -374,7 +374,7 @@ pub const World = struct {
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
     skipped: List(Span) = .{}, // 还没移植、没查的地方（全局变量的初值、默认值、声明的属性……）：自举的对照不看这里的诊断和期望
-    consts: mem.Arena = undefined, // 没定类型的小数常量（big.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
+    consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
     pub fn setup(self: *World) void {

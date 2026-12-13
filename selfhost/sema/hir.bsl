@@ -6,7 +6,7 @@ compiler/sema/hir.h，写成标签联合）、编译期的值、泛型实例的�
 
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
-import std.core.big;
+import std.core.math;
 
 // 编译期的值：泛型的实参、数组的长度、类型的别名……整数按 128 位存（标签、长度、实参都够），ty 是它落到的类型（没落地的是 untyped_int）
 pub const Value = union(enum) {
@@ -241,7 +241,7 @@ pub const Hash = struct { kind: HashKind, a: *Expr, b: ?*Expr = null };
 pub const ExprData = union(enum) {
     int: i512, // 有类型时按类型的符号解释（u512 的上半部分回绕着存）；没落地的是 512 位有符号的常量
     float: f64, // 有类型的浮点常量（f80 / f128 的里 f64 装不下的是 float_bits）
-    rat: *const big.RatBig, // 没定类型的小数常量：精确的有理数（数的类型 ②，World.consts 里）
+    rat: *const math.RatBig, // 没定类型的小数常量：精确的有理数（数的类型 ②，World.consts 里）
     float_bits: u128, // f80 / f128 的常量里 f64 装不下的：位模式（装得下的照样是 float，同一个值只有一种写法）
     bool_: bool,
     str: []const u8,

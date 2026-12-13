@@ -7,7 +7,7 @@ import .code_index.{index_expr, index_member, index_builtin, index_callee, probi
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.big;
+import std.core.math;
 import std.core.collections.{List};
 import ..syntax.ast;
 import ..syntax.lexer.{Tok, tok_text};
@@ -141,10 +141,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 }
 
 // 整数字面量：原样（带 _ 和 0x / 0o / 0b）；最多 511 位
-// 浮点字面量：精确的有理数（十进制、十六进制的 0x1.8p3 都是，big.RatBig.parse；数的类型 ②，同 Go 的无类型常量）；
+// 浮点字面量：精确的有理数（十进制、十六进制的 0x1.8p3 都是，math.RatBig.parse；数的类型 ②，同 Go 的无类型常量）；
 // 要的是浮点类型时当场舍入一次落地，不然是没定类型的常量
 fn float_lit(b: *Body, n: *ast.Node, text: []const u8, expected: ?*Type) *hir.Expr {
-    const r = big.RatBig.parse(&b.x.c.w.consts, text) orelse {
+    const r = math.RatBig.parse(&b.x.c.w.consts, text) orelse {
         rep(b, "L003", n.span, $"malformed float literal (or its exponent is beyond ±100000)");
         return error_expr(b, n.span);
     };
@@ -154,18 +154,18 @@ fn float_lit(b: *Body, n: *ast.Node, text: []const u8, expected: ?*Type) *hir.Ex
 }
 
 // 没定类型的小数常量（值放在 World.consts 里）
-pub fn rat_expr(b: *Body, span: Span, r: big.RatBig) *hir.Expr {
-    const p = mem.create(b.al(), big.RatBig).!;
+pub fn rat_expr(b: *Body, span: Span, r: math.RatBig) *hir.Expr {
+    const p = mem.create(b.al(), math.RatBig).!;
     p.* = r;
     return mk_at(b, b.tt().untyped_float_t, span, .{ .rat = p });
 }
 
 // 没定类型的常量（整数或小数）的精确值
-pub fn rat_of(b: *Body, e: *const hir.Expr) big.RatBig {
+pub fn rat_of(b: *Body, e: *const hir.Expr) math.RatBig {
     if (e.data == .rat) return e.data.rat.*;
     const a = &b.x.c.w.consts;
     const v: i512 = if (e.data == .int) e.data.int else 0;
-    return .{ .num = big.IntBig.init(a, v), .den = big.IntBig.init(a, 1 as i64) };
+    return .{ .num = math.IntBig.init(a, v), .den = math.IntBig.init(a, 1 as i64) };
 }
 
 fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
@@ -668,7 +668,7 @@ fn exact_in(b: *Body, e: *const hir.Expr, to: *Type) bool {
     if (e.data == .int) return if (to.is_int()) fits(e.data.int, to) else (e.data.int as f64) as i512 == e.data.int;
     if (e.data != .rat) return true;
     const r = e.data.rat.*;
-    const back = big.RatBig.init(&b.x.c.w.consts, r.to_f64()) orelse return false;
+    const back = math.RatBig.init(&b.x.c.w.consts, r.to_f64()) orelse return false;
     return back.cmp(r) == 0;
 }
 
@@ -2148,9 +2148,9 @@ pub fn fits(v: i512, t: *const Type) bool {
     return v >= 0 and v < (1 as i512) << (i.bits as u9);
 }
 
-// 没定类型的常量落到浮点类型上：精确值按它的格式舍入一次（就近、一样近取偶，big.RatBig.to_float_bits）；
+// 没定类型的常量落到浮点类型上：精确值按它的格式舍入一次（就近、一样近取偶，math.RatBig.to_float_bits）；
 // 舍入成无穷（f16 最大 65504）报 S007。f80 / f128 的值 f64 装不下时记位模式（float_bits）
-fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: big.RatBig) *hir.Expr {
+fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     const k = to.data.float;
     const bits = r.to_float_bits(k.format());
     const v = types.float_from_bits(bits, k);

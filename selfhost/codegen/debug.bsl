@@ -297,7 +297,7 @@ fn basic(e: *Emitter, name: []const u8, bits: u64, enc: u32) *Md {
 }
 
 // 十进制：叫 d64 … d512 的结构体，按 64 位一段 { w0, w1, … }（256 / 512 位的整数两种调试信息都显示不了），
-// 值由 runtime/basalt_lldb.py 解开（系数、小数位数、符号，同 std/core/decimal.bsl）
+// 值由 runtime/basalt_lldb.py 解开（系数、小数位数、符号，同 std/core/math/decimal.bsl）
 fn decimal_md(e: *Emitter, t: *Type) *Md {
     const f = file(e, 0);
     const k = t.data.decimal;

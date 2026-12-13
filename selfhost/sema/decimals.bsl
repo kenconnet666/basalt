@@ -1,6 +1,6 @@
 //*
 十进制 d64 … d512 在检查器里（syntax.md 第 2 节，数的类型 ③）：字面量精确地落地（编译期按位模式算好），运算符、比较、转换、插值
-换成调 std.core.decimal 的泛型函数（按值的类型展开：std/core/decimal.bsl 的文件尾）。
+换成调 std.core.decimal 的泛型函数（按值的类型展开：std/core/math/decimal.bsl 的文件尾）。
 隐式转只有不丢信息的（用户定的方向，细节自己定的）：窄的十进制 → 宽的；系数装得下每个值的整数类型 → 十进制（d64 的系数 56 位：
 收 i8 … i32 / u8 … u32，i64 / u64 要写 as、装不下时停；d128 起收 64 位以内的）；字面量只收精确的（小数位数至多 127、有效数字放得下）。
 别的写 as：十进制 ↔ 浮点（经 f64）、十进制 → 整数（向 0 截断）、宽 → 窄（舍入，装不下停）、整数 → 十进制。
@@ -8,7 +8,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.big;
+import std.core.math;
 import std.core.collections.{List};
 import ..syntax.ast;
 import .hir;
@@ -26,7 +26,7 @@ const Type = types.Type;
 // std.core.decimal 里叫 name 的泛型函数，前面的类型参数是 tys（from_int(T, v) 的 T），后面的实参是 args：按类型展开、调它
 pub fn decimal_call(b: *Body, name: []const u8, tys: []const *Type, args: []const *hir.Expr, at: Span) *hir.Expr {
     const w = b.x.c.w;
-    const s = std_decl(w, "std.core.decimal", name) orelse {
+    const s = std_decl(w, "std.core.math.decimal", name) orelse {
         b.x.c.err("S004", at, fmt.alloc_print(b.al(), $"decimal arithmetic needs std.core.decimal.{name} (the standard library)").!);
         return mk_at(b, b.tt().error_t, at, .undef);
     };
@@ -55,7 +55,7 @@ pub fn decimal_call(b: *Body, name: []const u8, tys: []const *Type, args: []cons
 // ---------------------------------------------------------------- 字面量
 
 // 没定类型的常量落到十进制上：要精确（分母只含 2 和 5、小数位数至多 127、系数放得下），按位模式做成常量
-pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: big.RatBig) *hir.Expr {
+pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     const k = to.data.decimal;
     const a = &b.x.c.w.consts;
     // 分母 = 2^p × 5^q × 别的：别的不是 1 就不是有限小数
@@ -66,7 +66,7 @@ pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: big.RatBig) *hir.Expr 
         d = d.shr(1);
         twos += 1;
     }
-    const five = big.IntBig.init(a, 5 as i64);
+    const five = math.IntBig.init(a, 5 as i64);
     while (true) {
         const qr = d.divmod(five);
         if (!qr.r.is_zero()) break;
@@ -78,17 +78,17 @@ pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: big.RatBig) *hir.Expr 
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     const scale = #max(twos, fives);
-    const ten = big.IntBig.init(a, 10 as i64);
+    const ten = math.IntBig.init(a, 10 as i64);
     const coef = r.num.abs().mul(ten.pow(scale)).divmod(r.den).q;
-    const max = big.IntBig.init(a, 1 as i64).shl(k.coef_bits()).sub(big.IntBig.init(a, 1 as i64));
+    const max = math.IntBig.init(a, 1 as i64).shl(k.coef_bits()).sub(math.IntBig.init(a, 1 as i64));
     if (scale > 127 or coef > max) {
         b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit exactly in {tname(b, to)} (at most {max.digits(10, false).len - 1} significant digits and 127 decimal places)").!);
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     // 位模式：系数 | 小数位数 << (N - 8) | 符号 << (N - 1)；HIR 的整数按 512 位有符号存（u512 的上半部分回绕）
-    var bits = coef.add(big.IntBig.init(a, scale).shl(k.coef_bits()));
-    if (r.num.neg) bits = bits.add(big.IntBig.init(a, 1 as i64).shl(k.bits() - 1));
-    const top = big.IntBig.init(a, 1 as i64).shl(511);
+    var bits = coef.add(math.IntBig.init(a, scale).shl(k.coef_bits()));
+    if (r.num.neg) bits = bits.add(math.IntBig.init(a, 1 as i64).shl(k.bits() - 1));
+    const top = math.IntBig.init(a, 1 as i64).shl(511);
     if (!(bits < top)) bits = bits.sub(top.shl(1));
     return mk_at(b, to, e.span, .{ .int = bits.to(i512).? });
 }

@@ -11,7 +11,7 @@
 *//
 
 import std.core.mem;
-import std.core.big;
+import std.core.math;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
@@ -177,7 +177,7 @@ pub const InterfaceInfo = struct {
 
 pub const IntInfo = struct { bits: u32, is_signed: bool, is_size: bool };
 
-// 内建的十进制（syntax.md 第 2 节，数的类型 ③）：N 位里是系数、小数位数、符号（std/core/decimal.bsl）；IR 里就是 iN，
+// 内建的十进制（syntax.md 第 2 节，数的类型 ③）：N 位里是系数、小数位数、符号（std/core/math/decimal.bsl）；IR 里就是 iN，
 // 运算符、转换、插值由检查器换成调 std.core.decimal 的泛型函数（sema/decimals.bsl）
 pub const DecimalKind = enum {
     d64,
@@ -278,15 +278,15 @@ pub const FloatKind = enum {
         return self.widens_to(.f64);
     }
 
-    // 位模式的格式（big.RatBig.to_float_bits 舍入用）
-    pub fn format(self: FloatKind) big.Format {
+    // 位模式的格式（math.RatBig.to_float_bits 舍入用）
+    pub fn format(self: FloatKind) math.Format {
         return switch (self) {
-            .f16 => big.f16_format,
-            .bf16 => big.bf16_format,
-            .f32 => big.f32_format,
-            .f64 => big.f64_format,
-            .f80 => big.f80_format,
-            .f128 => big.f128_format,
+            .f16 => math.f16_format,
+            .bf16 => math.bf16_format,
+            .f32 => math.f32_format,
+            .f64 => math.f64_format,
+            .f80 => math.f80_format,
+            .f128 => math.f128_format,
         };
     }
 };

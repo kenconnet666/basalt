@@ -25,7 +25,7 @@ debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 
 *//
 
 import builtin;
-import std.core.time;
+import std.core.math.time;
 import std.core.mem;
 import std.core.diag.log; // Snapshot 的警告（log 也用这里的锁：互相 import 没事）
 import std.core.diag.lockhooks; // 加锁、放锁前后：TSan 的注解、Tracy

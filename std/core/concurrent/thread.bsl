@@ -20,8 +20,8 @@
 import builtin;
 import std.core.mem;
 import std.core.diag.prof;
-import std.core.time;
-import std.core.simd;
+import std.core.math.time;
+import std.core.math.simd;
 
 pub const Error = error{ system_resources, out_of_memory };
 

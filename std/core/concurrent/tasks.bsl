@@ -27,7 +27,7 @@ debug 档一个任务跑了很久不让出（Options.slow_task_ms，默认 1 秒
 
 import builtin;
 import std.core.mem;
-import std.core.time;
+import std.core.math.time;
 import std.core.diag.log;
 import std.core.concurrent.thread;
 import std.core.concurrent.atomic;

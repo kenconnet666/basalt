@@ -262,7 +262,7 @@ fn f() void {
 
 - `const` 不写类型、值是数字字面量（和它们算出来的）时，它是编译期的常量：不生成变量，用到的地方直接是这个值（C 里就是字面量），没有地址（`&n` 是编译错误）。
   要一个有类型、有地址的常量写类型：`const n: u32 = 4;`（两种意思不同，都留）。`var` 照旧要写类型（`var n: i32 = 1;`）。
-- 值是精确的（数的类型 ②，用户定的“同 Go”；做法自己定的）：整数按 512 位有符号算（字面量最多 511 位），小数是精确的有理数（`std.core.big.RatBig`，
+- 值是精确的（数的类型 ②，用户定的“同 Go”；做法自己定的）：整数按 512 位有符号算（字面量最多 511 位），小数是精确的有理数（`std.core.math.RatBig`，
   放在检查器的一块 arena 里）。常量之间的 `+ - * /` 不舍入（`0.1 + 0.2 == 0.3` 成立，`1e400 / 1e399` 是 10），和整数常量混着算时整数变成小数；
   除以 0 是错（S007：没定类型的 `1.0 / 0.0` 不是无穷，要无穷、NaN 用 `math.inf` / `math.nan`）；指数的绝对值至多 100000（L003）。
   落到浮点类型上时只舍入一次（就近、一样近取偶，`RatBig.to_float_bits`），落不下（舍成无穷）是 S007；转成整数（`1e30 as i128`）向 0 截断、精确。
@@ -2099,7 +2099,7 @@ const book_schema = comptime schema.of(Book).with(.{
 
 - `schema.object(…)` 这些是普通的函数，在编译期跑（全局常量的初值要调函数得写 `comptime`，第 16 节），结果是描述结构的常量值；
   `schema.Infer(comptime s: $S) type` 是类型函数，收编译期的结构体值，给出用 `#Struct` 造的类型。
-- 做法（自己定的，`std/core/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Num(T)`（整数、浮点，`int(T)` / `float(T)`）、`Bool`、`Array(S)`、`Any(T)`、`Optional(S)`、`Object(F, T)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
+- 做法（自己定的，`std/core/fmt/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Num(T)`（整数、浮点，`int(T)` / `float(T)`）、`Bool`、`Array(S)`、`Any(T)`、`Optional(S)`、`Object(F, T)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
   限制的方法（`min`、`range`、`email`、`optional`……）返回改过的一份。`check` 用 `inline for` 走字段，展开成一个字段一段的代码（没有运行时的反射），
   不分配：不对的写进调用方给的 `[]Issue`、返回个数。
 - 要的语言能力：`comptime` 参数收编译期的结构体 / 数组 / 可选（实参要调函数的就在编译期算，参数写了 `comptime`，看签名就知道；实例的符号名里编序号 `v1`、`v2`，同字符串的 `s1`）；

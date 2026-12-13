@@ -1,10 +1,10 @@
 //*
-任意精度的整数 IntBig（std.md 第 4 节、docs/plan.md 第十五批的数的类型 ⑤）：绑在一块 arena 上，带运算符——
+任意精度的整数 IntBig（std.md 第 4 节、docs/plan.md 第十五批的数的类型 ⑤；std.core.math 转出：math.IntBig）：绑在一块 arena 上，带运算符——
 运算的结果和中间的临时值都在那块 arena 里，arena reset / deinit 时一起放；值本身不改（a + b 是新的一个），可以随便拷、共用。
 
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
-    const a = big.IntBig.parse(&arena, "123456789012345678901234567890").?;
+    const a = math.IntBig.parse(&arena, "123456789012345678901234567890").?;
     const b = a * a + 7;                     // 运算符；和 i64 混着写
     io.println($"{b} {b % 1000} {b:x}");
 

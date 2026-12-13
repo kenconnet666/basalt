@@ -14,7 +14,7 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 
 import builtin;
 import std.core.mem;
-import std.core.time;
+import std.core.math.time;
 import std.core.concurrent.sync;
 import std.core.concurrent.thread;
 import std.core.concurrent.co;

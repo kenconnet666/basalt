@@ -515,7 +515,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         v = coerce(hb, v, bytes_t);
         t = v.ty;
     }
-    // 写了 format 的类型自己解释格式（big.IntBig 的 {n:x}、{r:.10}）：这里不查进制和精度
+    // 写了 format 的类型自己解释格式（math.IntBig 的 {n:x}、{r:.10}）：这里不查进制和精度
     var custom = false;
     if (t.named() != null) {
         named_ready(b.x.c.w, t);
@@ -562,7 +562,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         };
     } else if (t.is_decimal()) { // d64 …：std.core.decimal.write（泛型，按值的类型展开）
         name = "write";
-        module = "std.core.decimal";
+        module = "std.core.math.decimal";
     } else if (t.data == .bool_) {
         name = "write_bool";
     } else if (types.is_string(t)) {

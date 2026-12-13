@@ -6,7 +6,7 @@
 #   错误联合 E!T：{ value, err }——出错显示 error.名字（错误集在调试信息里是枚举，直接读枚举名；读不到时查程序里的
 #     bs_debug_error_names，它没人引用、可能被链接器当成没用到的删掉），没出错显示值；E!void 就是错误的编号
 #   带标签的联合：{ tag, payload }——显示 .变体 = 值，只展开当前那一支
-#   d64 … d512（十进制）：调试信息里是叫 d64 的 { w0, w1, … }（64 位一段），解开成系数、小数位数、符号（同 std/core/decimal.bsl）
+#   d64 … d512（十进制）：调试信息里是叫 d64 的 { w0, w1, … }（64 位一段），解开成系数、小数位数、符号（同 std/core/math/decimal.bsl）
 #   bf16：按 f32 的高 16 位解开——Windows 的 PDB 里没有 bfloat，记成叫 bf16 的 { bits }；Linux 的 DWARF 是指向 __bf16 的 typedef，
 #     lldb 认得类型、却只会按十六进制打（0x4049），读值的两个字节
 import lldb

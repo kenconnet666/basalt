@@ -25,7 +25,7 @@ Windows 上本地套接字的连接、不支持 AcceptEx 时的本地 accept）�
 
 import builtin;
 import std.core.mem;
-import std.core.time;
+import std.core.math.time;
 import std.core.concurrent.co;
 import std.core.concurrent.sync;
 import std.core.concurrent.thread;

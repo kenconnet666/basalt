@@ -18,7 +18,7 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 
 import builtin;
 import std.core.mem;
-import std.core.time;
+import std.core.math.time;
 import std.core.collections.{List};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）

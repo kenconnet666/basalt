@@ -825,7 +825,7 @@ pub const Program = struct {
             if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
                 self.decimals = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.module(path_join(a, sp.source, "decimal.bsl"), .{}, self.std_package as u32, false);
+                _ = self.module(path_join(a, path_join(a, sp.source, "math"), "decimal.bsl"), .{}, self.std_package as u32, false);
             }
         }
         return true;
