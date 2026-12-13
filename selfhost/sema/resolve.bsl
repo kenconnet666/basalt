@@ -375,6 +375,32 @@ fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
     }
 }
 
+// 函数体里声明的类型（const Local = struct { … };）、类型函数里造的（return struct { … };）：同模块级的 type_decl。
+// symbol 是 C 里的名字（带着所在的函数，不和别处的重名）；泛型 / 类型函数的实例里带着实例的绑定（字段能写 T）。
+// 函数里的局部常量、局部类型它看不到（字段、方法按模块和绑定解析），要用的放到模块级
+pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span) *Type {
+    switch (val.data) {
+        .error_set_type => |names| return error_set(x, names, display),
+        .interface_type => |ie| return new_interface(x, val, ie, display),
+        .distinct_type => |base_n| return distinct_type(x, base_n, display),
+        else => {
+            const t = new_named(x.c, val, display, name_span);
+            const nd = t.named().?;
+            nd.name = symbol;
+            nd.env = x.env;
+            resolve_named(x.c, t);
+            return t;
+        },
+    }
+}
+
+pub fn is_type_decl_node(n: *ast.Node) bool {
+    return switch (n.data) {
+        .container_type, .distinct_type, .interface_type, .error_set_type => true,
+        else => false,
+    };
+}
+
 // const Meters = distinct f32;
 fn distinct_type(x: Ctx, base_n: *ast.Node, name: []const u8) *Type {
     const base = resolve_type(x, base_n);
@@ -442,6 +468,9 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
 pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
     switch (n.data) {
         .ident => |name| {
+            if (x.scope) |sb| {
+                if (sb.local_type(name)) |t| return t; // 函数体里的局部类型、类型别名（const Color = enum { … }; Color.red）
+            }
             if (is_local(x, name)) return null; // 局部变量盖住同名的类型（var u1 = …; u1.address）
             if (bound(x, name)) |b| {
                 if (b.* != .ty) return null;
@@ -2246,7 +2275,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                     report(x, "S025", item.name_span, $"'@target(.{{ … }})' lists the versions' CPU features as strings: .{{ \"avx512f\", \"avx2,fma\" }}");
                     continue;
                 }
-                const v = item.value orelse continue;
+                const v = item.value;
                 var b = Body{ .x };
                 const text = ct_string(&b, v, "a version's CPU features") orelse continue;
                 var checks: List([]const u8) = .{};

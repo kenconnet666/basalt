@@ -1042,22 +1042,19 @@ const Parser = struct {
     fn init_items(self: *Parser) []InitItem {
         var out: List(InitItem) = .{};
         while (self.cur() != .r_brace and self.cur() != .eof) {
-            var it = InitItem{};
+            var name: []const u8 = "";
+            var name_span = Span{};
+            var spread = false;
             if (self.cur() == .dot and self.peek(1) == .identifier and self.peek(2) == .eq) {
                 _ = self.advance();
-                it.name = self.expect_ident(&it.name_span);
+                name = self.expect_ident(&name_span);
                 _ = self.advance(); // =
             } else if (self.cur() == .dot2) { // ..x：没写的字段照 x 的
-                it.name_span = self.cur_span();
+                name_span = self.cur_span();
                 _ = self.advance();
-                it.spread = true;
-                it.value = self.expr(0);
-                out.push(self.a, it).!;
-                if (!self.accept(.comma)) break;
-                continue;
+                spread = true;
             }
-            it.value = self.expr(0);
-            out.push(self.a, it).!;
+            out.push(self.a, .{ .name, .name_span, .value = self.expr(0), .spread }).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_brace);

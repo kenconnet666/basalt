@@ -242,7 +242,7 @@ pub fn same_type_twice(c: *Checker, v: *ast.VarDecl) void {
 
 // .x = x：写成 .x（同名字段的简写）
 pub fn same_name_field(b: *Body, it: ast.InitItem) void {
-    const v = it.value orelse return;
+    const v = it.value;
     if (it.name.len == 0 or it.spread or v.data != .ident or v.data.ident != it.name or v.span.begin == it.name_span.begin) return;
     style(b, .{ .begin = it.name_span.begin, .end = v.span.end }, fmt.alloc_print(b.al(), $"'.{it.name} = {it.name}' is written '.{it.name}'").!);
     style_fix(b, fmt.alloc_print(b.al(), $"write '.{it.name}'").!, .{ .begin = it.name_span.end, .end = v.span.end }, "");

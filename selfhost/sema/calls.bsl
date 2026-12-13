@@ -19,17 +19,21 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
     return error_expr(b, n.span);
 }
 
+// List(u8){}、Box(u16){}：调用后面空的 {}（解析时当尾随块，syntax.md 第 13.1 节）落在类型上就是空的字面量
+fn empty_trailing(c: ast.Call) bool {
+    const tl = c.trailing orelse return false;
+    if (tl.data != .lambda or tl.data.lambda.params.len != 0) return false;
+    const body = tl.data.lambda.body orelse return false;
+    return body.data == .block and body.data.block.stmts.len == 0;
+}
+
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // 写在值的位置上的 List(u8)、schema.Object(F, T)：类型构造器造出的类型当值；List(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
         const t = instantiate_type(b.ctx(), cs, c.args, n.span);
         if (is_err(t)) return error_expr(b, n.span);
-        if (c.trailing) |tl| {
-            const empty = tl.data == .lambda and tl.data.lambda.params.len == 0 and tl.data.lambda.body != null and tl.data.lambda.body.?.data == .block and tl.data.lambda.body.?.data.block.stmts.len == 0;
-            if (empty and t.data == .struct_) return empty_init(b, t, n.span);
-        } else {
-            return type_value(b, t, n.span);
-        }
+        if (c.trailing == null) return type_value(b, t, n.span);
+        if (empty_trailing(c) and t.data == .struct_) return empty_init(b, t, n.span);
     }
     switch (c.callee.data) {
         .ident => |name| {
@@ -38,14 +42,21 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     if (find_pasted(pf, name)) |pb| return paste_body(b, n, pf, pb, c.args);
                 }
             }
-            if (bound(b.x, name) != null) return todo(b, n.span);
+            if (bound(b.x, name)) |v| { // 泛型的绑定（类型、编译期的值）不能调
+                const what = if (v.* == .ty) "a type: build it with 'T{ … }' or convert with 'x as T'" else "a compile-time value, not a function";
+                rep(b, "S011", c.callee.span, $"'{name}' is {what}");
+                return call_failed(b, n, c);
+            }
             if (b.find_local(name) != null or has_outer(b, name)) return call_value(b, n, check(b, c.callee, null), c.args); // 调一个值：Fn / *fn
             // 类型里不带 self 的函数先找（类型自己的名字，里层盖住外层）：Math(T) 里的 dot 调的是这个实例的，不是模块里同名的；
             // 带 self 的方法照旧排在模块后面（方法里直接写 close(fd) 是模块里的 C 函数，不是同名的方法 self.close(f)）
             if (type_fn_call(b, n, c, name, false)) |e| return e;
             const s = lookup(b.x.c, name, b.at(c.callee.span)) orelse {
                 if (type_fn_call(b, n, c, name, true)) |e| return e; // 类型里带 self 的方法：在它的方法里直接写名字（参数全写）
-                if (b.tt().builtin(name) != null) return todo(b, n.span); // 内建的类型转换这些
+                if (b.tt().builtin(name) != null) { // u32(x)：内建的类型不能调，转换写 as
+                    rep(b, "S011", c.callee.span, $"'{name}' is a type: convert with 'x as {name}'");
+                    return call_failed(b, n, c);
+                }
                 rep(b, "S001", c.callee.span, $"unknown function '{name}'");
                 return call_failed(b, n, c);
             };
@@ -57,7 +68,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{name}{{ … }}'");
                 return error_expr(b, n.span);
             }
-            if (s.kind != .fn_) return todo(b, n.span);
+            if (s.kind != .fn_) { // 模块、import 进来的名字这些
+                rep(b, "S011", c.callee.span, $"'{name}' isn't a function");
+                return call_failed(b, n, c);
+            }
             resolve(b.x.c, s);
             if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
             const func = s.func orelse return call_failed(b, n, c);
@@ -288,9 +302,13 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
     const sig = func.ty orelse return error_expr(b, n.span);
     if (func.owner != null and func.body == null and !b.x.c.w.first_call.contains(func)) b.x.c.w.first_call.put(b.al(), func, b.at(n.span)).!; // 方法体里报错时附注指到这里
     const params = sig.data.function.params;
-    if (func.comptime_only) return todo(b, n.span);
-    for (func.decl.params) |p| {
-        if (p.is_comptime or is_type_kw(p.ty)) return todo(b, n.span);
+    // 编译期的参数、类型参数的函数按泛型调（generic_call 造实例）；走到这里的是经值、经接口这类拿不到实参的调法
+    var ct_param = func.comptime_only;
+    for (func.decl.params) |p| ct_param = ct_param or p.is_comptime or is_type_kw(p.ty);
+    if (ct_param) {
+        rep(b, "S005", n.span, $"'{func.display}' takes compile-time arguments: call it by its name ('{func.decl.name}(…)'), not through a value");
+        for (args) |x| mark_used_in(b, x);
+        return error_expr(b, n.span);
     }
     const want = params.len - first;
     var need = want;
@@ -312,7 +330,7 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
         out.push(b.al(), expr(b, a, params[first + i])).!;
     }
     for (first + args.len .. params.len) |i| {
-        const d = call_default(b, func, i, i, n.span) orelse return todo(b, n.span); // 要编译期求值的默认值：那一步
+        const d = call_default(b, func, i, i, n.span) orelse return error_expr(b, n.span); // 默认值报过错
         out.push(b.al(), d).!;
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice(b.al()).! } });
@@ -494,7 +512,13 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     }
     const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) orelse return error_expr(b, n.span);
     const sig = inst.ty orelse return error_expr(b, n.span);
-    if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span); // 类型函数：检查时就跑完
+    if (sig.data.function.ret.data == .meta) { // 类型函数：检查时就跑完；Box(u16){} 是那个类型的空字面量（同类型构造器）
+        const tv = type_fn_result(b, inst, n.span);
+        if (c.trailing == null or tv.data != .type_value) return tv;
+        if (empty_trailing(c) and tv.data.type_value.data == .struct_) return empty_init(b, tv.data.type_value, n.span);
+        rep(b, "S010", c.trailing.?.span, $"'{inst.display}' makes a type; after it only an empty '{{}}' (an empty literal) or 'T{{ .field = … }}' goes");
+        return error_expr(b, n.span);
+    }
     if (wants_paste(inst, c, first)) { // 泛型的 inline fn：带着推出来的绑定贴进来（查过的实参不再查）
         var pre: List(?*hir.Expr) = .{};
         defer pre.deinit(b.al());
@@ -517,7 +541,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         } else if (i >= first and i - first < c.args.len) {
             args.push(b.al(), expr(b, c.args[i - first], pt)).!;
         } else if (p.value != null) {
-            const d = call_default(b, inst, rt, i, n.span) orelse return todo(b, n.span); // 要编译期求值的默认值：那一步
+            const d = call_default(b, inst, rt, i, n.span) orelse return error_expr(b, n.span); // 默认值报过错
             args.push(b.al(), d).!;
         } else {
             rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");

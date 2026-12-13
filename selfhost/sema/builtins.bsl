@@ -774,7 +774,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 return error_expr(b, s);
             }
             for (args[1].data.anon_init) |it| {
-                const v = it.value orelse continue;
+                const v = it.value;
                 const el: []const u8 = if (v.data == .enum_lit) v.data.enum_lit else "";
                 const k: ?i512 = if (it.name == "locality") const_int(ct_known(check(b, v, tt.u8_t()))) else null;
                 if (it.name == "rw" and (el == "read" or el == "write")) {
@@ -1863,12 +1863,12 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         var flags: i512 = if (name == "store_aligned") 1 else 0;
         if (args.len == 3 and !is_matrix(vt)) {
             const o = args[2];
-            const ok = o.data == .anon_init and o.data.anon_init.len == 1 and o.data.anon_init[0].name == "nontemporal" and o.data.anon_init[0].value != null and o.data.anon_init[0].value.?.data == .bool_lit;
+            const ok = o.data == .anon_init and o.data.anon_init.len == 1 and o.data.anon_init[0].name == "nontemporal" and o.data.anon_init[0].value.data == .bool_lit;
             if (!ok) {
                 rep(b, "S010", o.span, $"a vector's '#store' option is '.{{ .nontemporal = true }}' (a matrix takes '.{{ .stride = n }}')");
                 return error_expr(b, s);
             }
-            if (o.data.anon_init[0].value.?.data.bool_lit) flags |= 2;
+            if (o.data.anon_init[0].value.data.bool_lit) flags |= 2;
         }
         var xs: List(*hir.Expr) = .{};
         xs.push(b.al(), dst).!;
@@ -1970,13 +1970,13 @@ fn memory(b: *Body, n: *ast.Node, elem: *Type, write: bool) ?*hir.Expr {
 // 矩阵的 .{ .stride = n }：一列 R 个连着，列和列隔 n 个分量（n ≥ R）。编译期就知道的 n 现在查，不然 debug 档查
 fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *List(*hir.Expr)) bool {
     const usage = "a matrix's '#load' / '#store' options are '.{ .stride = n }' (elements from one column to the next, at least the row count)";
-    const ok = opt.data == .anon_init and opt.data.anon_init.len == 1 and opt.data.anon_init[0].name == "stride" and opt.data.anon_init[0].value != null;
+    const ok = opt.data == .anon_init and opt.data.anon_init.len == 1 and opt.data.anon_init[0].name == "stride";
     if (!is_matrix(vt) or !ok) {
         const msg = if (is_matrix(vt)) usage else "only a #Matrix takes '#load' / '#store' options ('.{ .stride = n }')";
         rep(b, "S010", opt.span, $"{msg}");
         return false;
     }
-    const value = opt.data.anon_init[0].value.?;
+    const value = opt.data.anon_init[0].value;
     const n = expr(b, value, b.tt().usize_t());
     if (is_err(n.ty)) return false;
     const rows = vt.data.vector.rows;
@@ -2061,7 +2061,7 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     var parts: List(*hir.Expr) = .{};
     defer parts.deinit(b.al());
     if (mn.data == .anon_init) {
-        for (mn.data.anon_init) |it| parts.push(b.al(), check(b, it.value.?, u32_t)).!;
+        for (mn.data.anon_init) |it| parts.push(b.al(), check(b, it.value, u32_t)).!;
     } else {
         const arr = ct_value(b, check(b, mn, null));
         if (arr.data != .array_init) {

@@ -49,7 +49,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
             const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
             if (a.args.len == 1 and a.args[0].data == .anon_init) { // .{ .set_tint }：只转发点名的
                 for (a.args[0].data.anon_init) |item| {
-                    const v = item.value orelse continue;
+                    const v = item.value;
                     if (item.name.len != 0 or v.data != .enum_lit) {
                         rep(&b, "S025", v.span, $"'@delegate(.{{ … }})' lists method names: '.{{ .name, … }}'");
                         continue;

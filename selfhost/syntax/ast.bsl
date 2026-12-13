@@ -40,7 +40,7 @@ pub const IStringPart = struct {
 pub const InitItem = struct {
     name: []const u8 = "",
     name_span: Span = .{},
-    value: ?*Node = null,
+    value: *Node, // 出错时是 error_node；.a 的简写是 enum_lit 的值、名字空着
     spread: bool = false,
 };
 

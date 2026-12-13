@@ -861,6 +861,14 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (v.value) |value| {
         if (value.data == .undefined_lit) {
             if (t == null) rep(b, "S006", value.span, $"'undefined' needs a type: write 'var x: T = undefined;'");
+        } else if (v.is_const and t == null and is_type_decl_node(value)) {
+            // const Local = struct { … };：函数里声明的类型，同局部的类型别名（不生成变量，当类型、当值用都是它）
+            const f = b.func;
+            const symbol = if (f) |func| fmt.alloc_print(b.al(), $"{func.symbol}.{v.name}").! else v.name;
+            const lt = local_type(b.ctx(), value, v.name, symbol, v.name_span);
+            const l = declare_local(b, v.name, v.name_span, b.tt().meta_t, false);
+            b.ct_values.put(b.al(), l, type_value(b, lt, value.span)).!;
+            return st(b, n.span, .{ .block = new_block(b, n.span) });
         } else {
             const e = expr(b, value, t);
             init = e;
@@ -981,10 +989,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         if (op_type(lhs.ty, &.{ in_place, bin_name })) |t| return op_assign(b, n, a, lhs, t); // a += b：operator+= 或者 a = a + b
     }
     if (lhs.ty.data == .vector) { // v += w、v *= 2.0：同 v = v + w（标量广播）；矩阵乘矩阵要写 m = m * n
-        const vop = compound_op(a.op) orelse {
-            mark_todo(b);
-            return null;
-        };
+        const vop = compound_op(a.op).?; // 解析器只给这几种复合赋值
         const bin = vector_binary(b, vop, lhs, check(b, a.rhs, lhs.ty), n.span, n.span);
         if (bin.data != .binary) {
             if (!is_err(bin.ty)) rep(b, "S002", n.span, $"'*=' on a matrix only scales it; write 'm = m * n' for a matrix product");
@@ -992,10 +997,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         }
         return st(b, n.span, .{ .compound_assign = .{ .op = vop, .lhs, .rhs = bin.data.binary.rhs } });
     }
-    const op = compound_op(a.op) orelse {
-        mark_todo(b);
-        return null;
-    };
+    const op = compound_op(a.op).?;
     if (flags_enum(lhs.ty)) { // x |= .ctrl：位标志只有 | & ^
         if (op != .bor and op != .band and op != .bxor) {
             rep(b, "S002", n.span, $"'{tok_text(a.op)}' doesn't apply to flags (use |= &= ^=)");
@@ -1261,9 +1263,13 @@ fn switch_const(b: *Body, item: *ast.Node, sty: *Type) ?i512 {
         .bool_ => |v| return if (v) 1 else 0,
         .int => |v| return v,
         else => {
-            if (e.data == .global or e.data == .field) {
-                mark_todo(b); // 常量的名字：全局变量的初值那一步
-                return null;
+            // 常量的名字（模块的常量、类型里的常量）、Kind.a as u8 这类：检查时折不出来的交给解释器算
+            if (ct_eval(b, e, b.at(item.span), true)) |k| {
+                switch (k.data) {
+                    .bool_ => |v| return if (v) 1 else 0,
+                    .int => |v| return v,
+                    else => {},
+                }
             }
             rep(b, "S019", item.span, $"a switch prong needs a compile-time constant");
             return null;
@@ -1646,7 +1652,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
     const nf = info.fields.items.len;
     var ok = item.data == .anon_init and item.data.anon_init.len == nf;
     if (ok) {
-        for (item.data.anon_init) |x| ok = ok and x.name.len == 0 and !x.spread and x.value != null;
+        for (item.data.anon_init) |x| ok = ok and x.name.len == 0 and !x.spread;
     }
     if (!ok) {
         rep(b, "S002", item.span, $"a prong on a tuple of {nf} is '.{{ p0, p1, … }}', one pattern per element ('_' matches anything)");
@@ -1656,7 +1662,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
     for (0..nf) |_| variants.push(b.al(), -1).!;
     var all: ?*hir.Expr = null;
     for (item.data.anon_init, 0..) |x, i| {
-        const p = x.value.?;
+        const p = x.value;
         if (p.data == .ident and p.data.ident == "_") continue;
         const et = info.fields.items[i].ty;
         const elem = mk(b, et, p.span, .{ .field = .{ .base = subj, .index = i as u32 } });
@@ -2816,7 +2822,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         t = t.data.pointer.elem;
     }
     var positional = false;
-    for (pat) |it| positional = positional or (it.name.len == 0 and (it.value == null or it.value.?.data != .enum_lit));
+    for (pat) |it| positional = positional or (it.name.len == 0 and it.value.data != .enum_lit);
     if (t.data != .struct_ or (positional and t.data.struct_.shape != .tuple)) {
         const what = if (positional) "'.{ a, b } = …' destructures a tuple" else "'.{ .x, .y } = …' destructures a struct";
         rep(b, "S002", a.lhs.span, $"{what}, found {tname(b, t)}");
@@ -2831,7 +2837,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     const tmp = hidden_local(b, "__rhs", t, a.rhs.span);
     blk.stmts.push(b.al(), var_stmt(b, a.rhs.span, tmp, rhs)).!;
     for (pat, 0..) |it, k| {
-        const target = it.value orelse continue;
+        const target = it.value;
         var i = k;
         if (!positional) { // .lo（赋给同名的变量）、.lo = x
             const name = if (it.name.len == 0) target.data.enum_lit else it.name;

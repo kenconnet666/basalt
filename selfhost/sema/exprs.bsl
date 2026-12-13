@@ -58,7 +58,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .int_lit => |text| return int_lit(b, n, text),
         .float_lit => |text| return float_lit(b, n, text, expected),
         .comptime_expr => |value| { // comptime e：检查时就算，结果是常量
-            if (value.data == .block) return todo(b, n.span); // comptime { … } 当值：块当值那一步
+            if (value.data == .block) return comptime_block_value(b, n, value, expected);
             const e = check(b, value, expected);
             if (is_err(e.ty) or e.ty.is_untyped() or is_constant(e)) return e;
             return ct_eval(b, e, b.at(n.span), false) orelse error_expr(b, n.span);
@@ -136,7 +136,30 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return stmt_expr(b, tt.void_t, n.span, blk, mk(b, tt.void_t, n.span, .undef));
         },
         .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_set_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
-        else => return todo_why(b, n.span, #tag_name(n.data)),
+        .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）
+            const f = b.func orelse return error_expr(b, n.span);
+            if (!in_type_fn(b)) {
+                rep(b, "S005", n.span, $"a type written in a function is declared: 'const Name = struct {{ … }};' (or returned from a type function)");
+                return error_expr(b, n.span);
+            }
+            return type_value(b, local_type(b.ctx(), n, f.display, f.symbol, n.span), n.span);
+        },
+        .range, .switch_range => {
+            rep(b, "S002", n.span, $"a range 'a..b' goes in a 'for', a slice ('xs[a..b]') or a switch prong, not where a value is expected");
+            return error_expr(b, n.span);
+        },
+        .while_loop, .for_loop => {
+            rep(b, "S002", n.span, $"a loop isn't a value: compute it in a labeled block ('blk: {{ … break :blk v; }}')");
+            return error_expr(b, n.span);
+        },
+        .infer_type => {
+            rep(b, "S005", n.span, $"'$T' names a type to infer: it only goes in a parameter's type");
+            return error_expr(b, n.span);
+        },
+        else => { // 语句、声明（解析器只在语句的位置上给）
+            rep(b, "S002", n.span, $"a {#tag_name(n.data)} isn't a value");
+            return error_expr(b, n.span);
+        },
     }
 }
 
@@ -263,9 +286,9 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
 
 // 读一个全局变量；没定类型的模块常量不生成变量，读到的地方直接是它的值
 fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
-    const t = g.ty orelse return todo(b, span); // 没写类型的全局常量：初值那一步
-    if (t.is_untyped()) {
-        const init = g.init orelse return todo(b, span);
+    const t = g.ty orelse return error_expr(b, span); // 只解析声明（不查函数体、初值）时没写类型的是空的
+    if (t.is_untyped()) { // 没定类型的常量总带着算好的初值
+        const init = g.init.?;
         return mk(b, init.ty, span, init.data);
     }
     return mk(b, t, span, .{ .global = g });
@@ -503,7 +526,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return mk(b, x.ty, n.span, .{ .binary = .{ .op = sop, .lhs = x, .rhs = shift_amount(b, y, x.ty, sop == .shl_sat) } });
     }
     if (k == .plus_plus) return concat(b, n, bin);
-    const op = arith_op(k) orelse return todo(b, n.span);
+    const op = arith_op(k).?; // 比较、逻辑、移位、++、orelse 上面都处理了，剩下的都是算术
     const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
@@ -816,9 +839,14 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
         .tilde => {
             var e = check(b, u.operand, expected);
             if (e.ty.data == .untyped_int) {
-                const t = expected orelse return todo(b, n.span);
-                if (!t.is_int()) return todo(b, n.span);
-                e = coerce(b, e, t);
+                if (expected != null and expected.?.is_int()) {
+                    e = coerce(b, e, expected.?);
+                } else if (e.data == .int) { // 没定类型的常量（同 Go 的 ^x）：按无限位的补码取反，~5 是 -6；落到哪个类型上再查装不装得下
+                    return mk(b, e.ty, n.span, .{ .int = -e.data.int - 1 });
+                } else {
+                    rep(b, "S006", n.span, $"give the operand of '~' a type: '~(x as u32)'");
+                    return error_expr(b, n.span);
+                }
             }
             if (e.ty.data == .vector and e.ty.data.vector.elem.is_int()) return mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
             if (op_type(e.ty, &.{"operator~"})) |t| return op_unary(b, "operator~", t, e, n.span);
@@ -839,6 +867,9 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 if (want != null and want.?.data == .error_union) want = want.?.data.error_union.payload;
                 if (want != null and want.?.data == .optional) want = want.?.data.optional;
                 if (want != null and want.?.data == .slice) return slice_literal(b, u.operand, want.?, n.span);
+                if (want != null and want.?.data == .pointer and !want.?.data.pointer.many) return pointer_literal(b, u.operand, want.?, n.span);
+                rep(b, "S006", u.operand.span, $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'");
+                return error_expr(b, n.span);
             }
             const e = check(b, u.operand, null);
             if (is_err(e.ty)) return e;
@@ -852,7 +883,6 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (!is_place(e)) {
-                if (u.operand.data == .anon_init) return todo(b, n.span); // &.{ … } 落到指针、数组上：那一步
                 rep(b, "S016", u.operand.span, $"can't take the address of this value: only of variables, fields and elements");
                 return error_expr(b, n.span);
             }
@@ -863,7 +893,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             rep(b, "S002", n.span, $"'^n' counts from the end: it only goes in an index or a slice bound ('xs[^1]', 'xs[1..^1]')");
             return error_expr(b, n.span);
         },
-        else => return todo(b, n.span),
+        else => unreachable, // 解析器只给上面这几种前缀运算符
     }
 }
 
@@ -890,6 +920,25 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
     pre.stmts.push(b.al(), var_stmt(b, lit.span, elems, arr)).!;
     const ptr = mk(b, tt.pointer(arr.ty, false, false, false), at, .{ .addr_of = local_ref(b, elems, at) });
     return stmt_expr(b, slice_t, at, pre, coerce(b, ptr, slice_t));
+}
+
+// &.{ … } 落到 *T / *const T 上（传给收指针的参数这类）：在函数的栈上放一个 T、取它的地址，同在这句前面写 `var t: T = .{ … };` 再 `&t`
+// （活到所在的块结束；存起来带出函数的照 S031 报）
+fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const p = ptr_t.data.pointer;
+    const v = init_value(b, lit, p.elem, lit.data.anon_init);
+    if (is_err(v.ty)) return v;
+    if (b.func == null) {
+        rep(b, "S016", lit.span, $"a global can't point at a temporary: declare the value ('const x: T = .{{ … }};') and use '&x'");
+        return error_expr(b, at);
+    }
+    const pre = new_block(b, at);
+    const tmp = hidden_local(b, "__lit", p.elem, lit.span);
+    tmp.is_mut = !p.is_const;
+    pre.stmts.push(b.al(), var_stmt(b, lit.span, tmp, v)).!;
+    const addr = mk(b, tt.pointer(p.elem, p.is_const, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
+    return stmt_expr(b, addr.ty, at, pre, addr);
 }
 
 // 写法上是字面量（数、.{ … }、取负的、两支都是字面量的 if / switch）
@@ -1151,7 +1200,7 @@ fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.Expr
     const et = t.data.enum_;
     var v: i512 = 0;
     for (items) |it| {
-        const el = it.value orelse return todo(b, s);
+        const el = it.value;
         if (it.name.len != 0 or it.spread or el.data != .enum_lit) {
             const first = if (et.members.items.len == 0) "a" else et.members.items[0].name;
             rep(b, "S002", el.span, $"a flags literal lists members: '.{{ .{first}, … }}'");
@@ -1628,11 +1677,14 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
                 }
                 return error_expr(b, n.span);
             }
-            const v = it.value orelse return todo(b, n.span);
+            const v = it.value;
             return mk(b, t, n.span, .{ .union_init = .{ .variant = i as u32, .payload = expr(b, v, pt) } });
         },
         .optional => |elem| { // 期望 ?T / E!T：按 T 查再包上
-            if (elem.data == .pointer) return todo(b, n.span);
+            if (elem.data == .pointer) {
+                rep(b, "S002", n.span, $"'.{{ … }}' is a value, and {tname(b, t)} wants a pointer: write '&.{{ … }}' (a temporary) or point at a variable");
+                return error_expr(b, n.span);
+            }
             return coerce(b, init_value(b, n, elem, items), t);
         },
         .error_union => |eu| return coerce(b, init_value(b, n, eu.payload, items), t),
@@ -1647,7 +1699,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
                     rep(b, "S002", it.name_span, $"an array is initialized by position: '.{{ 1, 2, 3 }}'");
                     return error_expr(b, n.span);
                 }
-                const v = it.value orelse return todo(b, n.span);
+                const v = it.value;
                 elems.push(b.al(), expr(b, v, arr.elem)).!;
             }
             if (elems.items.len != arr.len) {
@@ -1663,7 +1715,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
                     rep(b, "S002", it.name_span, $"a vector is initialized by position: '.{{ 1, 2, 3 }}'");
                     return error_expr(b, n.span);
                 }
-                elems[i] = expr(b, it.value.?, v.elem);
+                elems[i] = expr(b, it.value, v.elem);
             }
             if (elems.len != v.len) {
                 rep(b, "S002", n.span, $"{tname(b, t)} needs {v.len} elements, got {elems.len}");
@@ -1697,10 +1749,10 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         if (it.spread) {
             had_spread = true;
             if (k != 0) rep(b, "S002", it.name_span, $"'..x' goes first in the literal");
-            const v = check(b, it.value.?, null);
+            const v = check(b, it.value, null);
             if (is_err(v.ty)) continue;
             if (v.ty != t) {
-                rep(b, "S002", it.value.?.span, $"'..x' must be the same type as the literal ({tname(b, t)}), found {tname(b, v.ty)}");
+                rep(b, "S002", it.value.span, $"'..x' must be the same type as the literal ({tname(b, t)}), found {tname(b, v.ty)}");
                 continue;
             }
             const known = ct_known(v);
@@ -1708,7 +1760,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             if (base == null and const_base == null) base = hoist(b, v, pre, "__base");
             continue;
         }
-        const value = it.value orelse return todo(b, n.span);
+        const value = it.value;
         if (it.name.len == 0) {
             rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: '.{{ .x = … }}'");
             return error_expr(b, n.span);
@@ -1756,7 +1808,10 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             out.push(b.al(), d).!;
             continue;
         }
-        if (i < decl_fields.len and decl_fields[i].value != null) return todo(b, n.span); // 默认值还没移植完（带属性、模板里的）
+        if (i < decl_fields.len and decl_fields[i].value != null) { // 写了默认值、解析字段时报过错：不再连着报
+            out.push(b.al(), error_expr(b, n.span)).!;
+            continue;
+        }
         if (!had_spread) rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
         out.push(b.al(), error_expr(b, n.span)).!;
     }
@@ -1769,7 +1824,7 @@ fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
     const out = mem.dupe(b.al(), ast.InitItem, items).!;
     for (out) |*it| {
         if (it.name.len != 0 or it.spread) continue;
-        const v = it.value orelse continue;
+        const v = it.value;
         if (v.data != .enum_lit) continue;
         const name = v.data.enum_lit;
         const span = ast.Span{ .begin = v.span.end - (name.len as u32), .end = v.span.end };
@@ -1807,7 +1862,7 @@ fn tuple_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items: []
         return error_expr(b, n.span);
     }
     const elems = mem.alloc(b.al(), *hir.Expr, items.len).!;
-    for (items, 0..) |it, i| elems[i] = expr(b, it.value.?, si.fields.items[i].ty);
+    for (items, 0..) |it, i| elems[i] = expr(b, it.value, si.fields.items[i].ty);
     return mk(b, t, n.span, .{ .struct_init = elems });
 }
 
@@ -1825,7 +1880,7 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
             bad = true;
             continue;
         }
-        const value = it.value orelse return todo(b, n.span);
+        const value = it.value;
         if ((it.name.len == 0) == named) {
             rep(b, "S002", value.span, $"a struct literal names every field (or none: a tuple)");
             bad = true;
@@ -2061,6 +2116,19 @@ fn diverging(b: *Body, n: *ast.Node) *hir.Expr {
 }
 
 // 块当值：blk: { …; break :blk x; } 的结果放进隐藏的局部变量；不带标签、走不到末尾的（x catch { log(); return; }）是 noreturn
+// comptime blk: { … break :blk v; }、comptime { … }：块整个在编译期跑（里面的变量是普通的变量，同 comptime { } 语句），值是常量；
+// 块里的 break / continue 只找块里的循环
+fn comptime_block_value(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Expr {
+    const floor = b.loop_floor;
+    b.loop_floor = b.loops.items.len;
+    b.ct_block_depth += 1;
+    const e = check(b, value, expected);
+    b.ct_block_depth -= 1;
+    b.loop_floor = floor;
+    if (is_err(e.ty) or is_constant(e)) return e;
+    return ct_eval(b, e, b.at(n.span), false) orelse error_expr(b, n.span);
+}
+
 fn block_value(b: *Body, n: *ast.Node, blk: ast.Block, expected: ?*Type) *hir.Expr {
     if (blk.label.len != 0) {
         const tt = b.tt();
@@ -2234,8 +2302,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     if (e.data == .str and to.data == .pointer and to.data.pointer.many and to.data.pointer.is_const and to.data.pointer.elem == b.tt().u8_t()) return cast_to(b, e, to, .slice_ptr);
     if (e.data == .str and to.data == .slice and to.data.slice.zero_end and to.data.slice.is_const and to.data.slice.elem == b.tt().u8_t()) return cast_to(b, e, to, .slice_to_const);
     if (from.data == .untyped_int) {
-        if (e.data != .int) {
-            mark_todo(b);
+        if (e.data != .int) { // 没定类型的整数总是检查时折好的常量；折不出来的是前面报过错的
             return mk_at(b, b.tt().error_t, e.span, .undef);
         }
         const v = e.data.int;
@@ -2249,8 +2316,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (to.is_float()) return land_rat(b, e, to, rat_of(b, e));
     }
     if (from.data == .untyped_float and to.is_float()) {
-        if (e.data != .rat) {
-            mark_todo(b);
+        if (e.data != .rat) { // 同上：没定类型的小数是折好的有理数
             return mk_at(b, b.tt().error_t, e.span, .undef);
         }
         return land_rat(b, e, to, e.data.rat.*);
