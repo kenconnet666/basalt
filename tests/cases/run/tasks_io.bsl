@@ -6,7 +6,6 @@
 *//
 // #output: blocking: naps 50 | echo hello task | file 9 task file | blocking 42 | future 7
 // #output: evented: naps 10000 | echo hello task | file 9 task file | blocking 42 | future 7
-// #output: no io_uring: naps 1000 | echo hello task | file 9 task file | blocking 42 | future 7
 // #output: canceled sleep cleanup | run 30 | in fiber 5
 import std.core.io;
 import std.core.mem;
@@ -127,10 +126,6 @@ pub fn main() !void {
     var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
     defer ev.deinit();
     try ev.run(exercise, .{ ev.io(), a, "evented", 10000 as u32 });
-    // Linux 上不用 io_uring 的做法（要等的交给常驻线程、在 eventfd 上 poll；容器里禁了 io_uring 时就是它）也得一样
-    var plain = try io.Evented.init(a, .{ .stack_size = 128 * 1024, .io_uring = false });
-    defer plain.deinit();
-    try plain.run(exercise, .{ plain.io(), a, "no io_uring", 1000 as u32 });
     try ev.run(cancel_case, .{ ev.io(), a });
     const r = ev.run(add_later, .{ ev.io(), 20 as u32 });
     const k = ev.run(in_fiber, .{ev.io()});

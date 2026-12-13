@@ -181,9 +181,6 @@ pub const Evented = struct {
         stack_size: usize = 256 * 1024, // spawn 起的协程的栈
         // 别的线程（不是 run_blocking 交出去的）会 futex_wake 这个循环里等着的时设上：所有的都在等时不当成死锁，等别的线程来叫
         wake_from_threads: bool = false,
-        // Linux：false 时不用 io_uring，走没有它时的做法（要等的交给常驻线程、在 eventfd 上 poll）——同老内核、禁了 io_uring 的容器、
-        // qemu-user 上的情形；用例两种都跑，守住这条平常走不到的路（Windows 上不管）
-        io_uring: bool = true,
     };
 
     pub fn init(a: mem.Allocator, opts: Options) InitError!Evented {
@@ -221,7 +218,7 @@ pub const Evented = struct {
         if (builtin.os == .windows) {
             ev.port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
         } else {
-            ev.ring = if (opts.io_uring) Uring.init() else Uring.none();
+            ev.ring = Uring.init(); // 起不来时是 none：自动走没有 io_uring 的做法
         }
         return ev;
     }
@@ -1518,3 +1515,36 @@ extern fn write(fd: i32, data: *const u64, n: usize) isize;
 extern fn read(fd: i32, data: *u64, n: usize) isize;
 const PollFd = struct { fd: i32, events: i16, revents: i16 };
 extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.diag.testing;
+
+fn add_one(x: u32) u32 {
+    return x + 1;
+}
+
+fn degraded_work(fs: Io, a: mem.Allocator, ok: *bool) void {
+    const path = "basalt-out/evented_no_uring.tmp";
+    write_file(fs, path, "降级照样能用") catch return;
+    defer blocking().delete(path) catch {};
+    const text = read_file(fs, a, path) catch return;
+    defer mem.free(a, text);
+    const n = run_blocking(fs, add_one, .{41 as u32}); // 交给常驻线程、做完经 eventfd 叫醒循环
+    ok.* = text == "降级照样能用" and n == 42;
+}
+
+// io_uring 起不来（老内核、禁了它的容器、qemu-user）时不用配置：自动退回常驻线程 + eventfd。本地和 GitHub 的机器都有 io_uring，
+// 平常走不到这条路，这里把环换成“没有”（同 io_uring_setup 失败时）跑一遍
+test "事件版：没有 io_uring 时自动退回，照样能用" {
+    const a = testing.allocator();
+    var ev = try Evented.init(a, .{});
+    defer ev.deinit();
+    if (builtin.os != .windows) {
+        ev.ring.deinit();
+        ev.ring = Uring.none();
+    }
+    var ok = false;
+    ev.run(degraded_work, .{ ev.io(), a, &ok });
+    try #expect(ok);
+}

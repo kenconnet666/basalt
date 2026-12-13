@@ -1,10 +1,9 @@
 // 文件监视（std.md 第 3.3 节，std/core/io/watch.bsl）：递归地监视一个目录，新建、修改、改名、子目录里新建、删除都报到；
-// 同样的代码在阻塞版（写文件的在另一个线程）、事件版（另一个协程）和不用 io_uring 的事件版（inotify 的读交给常驻线程）上跑
+// 同样的代码在阻塞版（写文件的在另一个线程）和事件版（另一个协程）上跑
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版
-// #output: ok   事件版：不用 io_uring
-// #output: 3 passed, 0 failed
+// #output: 2 passed, 0 failed
 import std.core.io;
 import std.core.fmt;
 import std.core.mem;
@@ -86,8 +85,8 @@ test "阻塞版" {
     try exercise(io.blocking(), testing.allocator(), "basalt-out/watch_blocking.tmp");
 }
 
-fn evented_main(ev: *io.Evented, a: mem.Allocator, dir: []const u8, failed: *bool) void {
-    exercise(ev.io(), a, dir) catch {
+fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
+    exercise(ev.io(), a, "basalt-out/watch_evented.tmp") catch {
         failed.* = true;
     };
 }
@@ -97,15 +96,6 @@ test "事件版" {
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();
     var failed = false;
-    ev.run(evented_main, .{ &ev, a, "basalt-out/watch_evented.tmp", &failed });
-    try #expect(!failed);
-}
-
-test "事件版：不用 io_uring" {
-    const a = testing.allocator();
-    var ev = try io.Evented.init(a, .{ .io_uring = false });
-    defer ev.deinit();
-    var failed = false;
-    ev.run(evented_main, .{ &ev, a, "basalt-out/watch_plain.tmp", &failed });
+    ev.run(evented_main, .{ &ev, a, &failed });
     try #expect(!failed);
 }

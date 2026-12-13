@@ -399,7 +399,8 @@ c.resume();                                          // 跑到下一次让出或
 - `io.Evented`：`init(a, .{ .stack_size })`、`run(f, args)`（f 在一个协程里跑到返回）、`io()`；一个线程上的就绪队列 + 计时器堆 + futex 的等待表，
   协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
   Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
-  io_uring 起不来（老内核、禁了 io_uring 的容器、qemu-user）时照样能用、不挂住（2026-12-13 改的，用户要“兼容处理不挂住”）：要等的操作都交给常驻线程阻塞地做（在循环的线程上直接做会卡住循环——inotify、管道、套接字的读可能一直等），做完写 eventfd 叫醒，循环在 eventfd 上 `poll` 到计时器到点；不退回 epoll（对普通文件总是就绪，帮不上）。`Evented.init(a, .{ .io_uring = false })` 强制走这条路，用例 `run/tasks_io`、`run/watch` 两种都跑。
+  io_uring 起不来（老内核、禁了 io_uring 的容器、qemu-user）时照样能用、不挂住（2026-12-13 改的，用户要“兼容处理不挂住”）：要等的操作都交给常驻线程阻塞地做（在循环的线程上直接做会卡住循环——inotify、管道、套接字的读可能一直等），做完写 eventfd 叫醒，循环在 eventfd 上 `poll` 到计时器到点；不退回 epoll（对普通文件总是就绪，帮不上）。自动的，不用配置；本地和 GitHub 的机器都有 io_uring，`evented.bsl` 的测试块把环换成“没有”跑一遍
+（用户要的是“没有 io_uring 自动降级能用”，不加公共的开关）。
 - 网络的 TCP（`std/core/io/net.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
