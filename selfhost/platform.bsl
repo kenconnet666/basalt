@@ -49,10 +49,10 @@ pub const Target = struct {
         return self.os == .windows;
     }
 
-    // C 库有四精度（f128）的数学函数：glibc 有 sqrtf128 这些（aarch64 上 long double 就是四精度、LLVM 调 sqrtl）；
-    // Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（检查器对 f128 的 #sqrt 这类报错，自己定的：不模拟）
+    // C 库有四精度（f128）的数学函数：x86_64 的 glibc 有 sqrtf128 这些；aarch64 的 Linux、安卓（bionic）上 long double 就是四精度，
+    // LLVM 调 sqrtl。Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（检查器对 f128 的 #sqrt 这类报错，自己定的：不模拟）
     pub fn has_quad_math(self: Target) bool {
-        return self.os == .linux;
+        return self.os == .linux or self.os == .android;
     }
 
     // 给人看的系统名（报错里用）
@@ -61,6 +61,7 @@ pub const Target = struct {
             .windows => "Windows",
             .linux => "Linux",
             .macos => "macOS",
+            .android => "Android",
         };
     }
 
