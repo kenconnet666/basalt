@@ -96,7 +96,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
             else => {},
         }
     }
-    while (out.items.len > 1 and out.items[out.items.len - 1] == '\n' and out.items[out.items.len - 2] == '\n') _ = out.pop();
+    while (out.items.len > 1 and out.items[^1] == '\n' and out.items[^2] == '\n') _ = out.pop();
     return out.to_owned_slice(al).!;
 }
 

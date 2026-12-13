@@ -77,7 +77,7 @@ fn snapshot_dir(a: mem.Allocator, key: []const u8) []u8 {
         if (ch == '/' or ch == '\\') cut = i + 1;
     }
     var stem = key[cut..];
-    if (stem.ends_with(".bsl")) stem = stem[0 .. stem.len - 4];
+    if (stem.ends_with(".bsl")) stem = stem[0..^4];
     return fmt.alloc_print(a, $"{key[0..cut]}__snapshots__/{stem}").!;
 }
 

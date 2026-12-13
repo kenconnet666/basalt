@@ -16,7 +16,7 @@ pub fn parse_int(T: type, s: []const u8, base: u8) ParseError!T {
     if (base < 2 or base > 36 or s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
     const digits = if (s[0] == '-' or s[0] == '+') s[1..] else s;
-    if (digits.len == 0 or digits[0] == '_' or digits[digits.len - 1] == '_') return error.invalid_number;
+    if (digits.len == 0 or digits[0] == '_' or digits[^1] == '_') return error.invalid_number;
     const unsigned = ~(0 as T) > 0;
     var v: T = 0;
     var prev_sep = false;

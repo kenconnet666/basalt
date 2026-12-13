@@ -334,14 +334,14 @@ fn dup(arena: *mem.Arena, m: []const u64) []const u64 {
 
 fn nat_bits(m: []const u64) u64 {
     if (m.len == 0) return 0;
-    return (m.len as u64) * 64 - (#clz(m[m.len - 1]) as u64);
+    return (m.len as u64) * 64 - (#clz(m[^1]) as u64);
 }
 
 fn nat_is_pow2(m: []const u64) bool {
-    for (m[0 .. m.len - 1]) |x| {
+    for (m[0..^1]) |x| {
         if (x != 0) return false;
     }
-    return #pop_count(m[m.len - 1]) == 1;
+    return #pop_count(m[^1]) == 1;
 }
 
 // 从第 at 位起的 64 位
@@ -461,7 +461,7 @@ fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
     const vn = mem.alloc(al, u64, n).!;
     const un = mem.alloc(al, u64, u.len + 1).!;
     shift_into(vn, v, s);
-    un[u.len] = if (s == 0) 0 else u[u.len - 1] >> ((64 - (s as u32)) as u6);
+    un[u.len] = if (s == 0) 0 else u[^1] >> ((64 - (s as u32)) as u6);
     shift_into(un[0..u.len], u, s);
     const q = mem.alloc(al, u64, m + 1).!;
     const vn1 = vn[n - 1];

@@ -612,7 +612,7 @@ const Tr = struct {
         }
         const what = if (is_union) "a union" else "its layout isn't the plain C one (packed, aligned or bit fields)";
         const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}").!;
-        const close = if (body.items[body.items.len - 1] == ',') " };" else "\n};";
+        const close = if (body.items[^1] == ',') " };" else "\n};";
         self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}").!);
         return name;
     }

@@ -157,7 +157,7 @@ fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
     const bases = [_]?[]u8{ near, self };
     for (bases) |base| {
         const bp = base orelse continue;
-        const path = sibling(a, bp, name) catch return error.out_of_memory;
+        const path = io.path.sibling(a, bp, name) catch return error.out_of_memory;
         defer mem.free(a, path);
         if (c.Library.open(path)) |lib| return lib else |_| note_failure(path);
     }
@@ -173,15 +173,6 @@ fn note_failure(path: []const u8) void {
     var buf: [64]u8 = undefined;
     const why = c.Library.open_error(&buf);
     load_failure = fmt.buf_print(&load_failure_buf, $"{path}: {if (why.len != 0) why else "can't load it"}") catch path;
-}
-
-// path 所在的目录里的 name
-fn sibling(a: mem.Allocator, path: []const u8, name: []const u8) mem.Error![]u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    return fmt.alloc_print(a, $"{path[0..cut]}{name}");
 }
 
 // ---------------------------------------------------------------- Emitter
@@ -1055,7 +1046,7 @@ pub const Emitter = struct {
         self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
         self.at_end(pick);
         const vs = f.versions.items;
-        var chosen = self.declare(vs[vs.len - 1]).func; // 默认的
+        var chosen = self.declare(vs[^1]).func; // 默认的
         var i = vs.len - 1;
         while (i > 0) { // 从后往前套：写在前面的先查
             i -= 1;
@@ -2471,7 +2462,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         defer named.deinit(al);
         var lines = res.stdout.lines();
         while (lines.next()) |ln| {
-            if (ln.starts_with("target datalayout = \"")) layout = ln[21 .. ln.len - 1];
+            if (ln.starts_with("target datalayout = \"")) layout = ln[21..^1];
             if (ln.starts_with("%") and ln.index_of(" = type ") != null) {
                 const eq = ln.index_of(" = type ").?;
                 try named.push(al, .{ ln[0..eq], ln[eq + 8 ..] });

@@ -56,7 +56,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
     var files: List([]const u8) = .{};
     defer files.deinit(al);
     const here = load.dir_of(#src().file); // selfhost/commands/
-    collect(al, load.dir_of(here[0 .. here.len - 1]), &files);
+    collect(al, load.dir_of(here[0..^1]), &files);
     try #expect(files.items.len > 40); // 找到了 selfhost 的源码（四十多个文件）
     var missing: u32 = 0;
     for (files.items) |p| {

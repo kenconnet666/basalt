@@ -591,7 +591,7 @@ const Diagnostics = struct {
 fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) mem.Error![]const u8 {
     const p = x orelse return y.?;
     const q = y orelse return p;
-    return fmt.alloc_print(a, $"[{p[1 .. p.len - 1]},{q[1 .. q.len - 1]}]");
+    return fmt.alloc_print(a, $"[{p[1 .. ^1]},{q[1 .. ^1]}]");
 }
 
 fn json_text(a: mem.Allocator, v: []const lsp.protocol.Diagnostic) mem.Error![]const u8 {

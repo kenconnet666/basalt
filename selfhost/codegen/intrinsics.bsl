@@ -421,7 +421,7 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
         .vec_load, .vec_store => return load_store(e, x, it, v),
         .masked_load, .masked_store, .gather, .scatter => return masked(e, x, it, v),
         .shuffle => {
-            const lanes = it.args[it.args.len - 1].data.array_init;
+            const lanes = it.args[^1].data.array_init;
             const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, lanes.len).!;
             for (lanes, 0..) |l, i| ms[i] = e.i32_const(#trunc(u32, l.data.int));
             const a = v[0].a.?;

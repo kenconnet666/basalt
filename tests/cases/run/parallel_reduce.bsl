@@ -37,7 +37,7 @@ pub fn main() !void {
     defer got.deinit(a);
     var ordered = true;
     for (got.items, 0..) |v, i| ordered = ordered and v == (i * 3) as u32;
-    io.println($"collect {got.items.len} first {got.items[0]} last {got.items[got.items.len - 1]} ordered {ordered}");
+    io.println($"collect {got.items.len} first {got.items[0]} last {got.items[^1]} ordered {ordered}");
 
     var solo = try tasks.Pool.init(a, .{ .threads = 0 });
     defer solo.deinit();

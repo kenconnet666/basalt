@@ -29,7 +29,7 @@ pub const RsaPublicKey = struct {
         while (n.len > 0 and n[0] == 0) n = n[1..];
         var e = e_be;
         while (e.len > 0 and e[0] == 0) e = e[1..];
-        if (n.len < 128 or n.len > 8 * max_limbs or n[n.len - 1] & 1 == 0) return error.unsupported_key; // 1024～4096 位、奇数
+        if (n.len < 128 or n.len > 8 * max_limbs or n[^1] & 1 == 0) return error.unsupported_key; // 1024～4096 位、奇数
         if (e.len == 0 or e.len > 8) return error.unsupported_key;
         var pk = RsaPublicKey{ .n = #zero([max_limbs]u64), .e = 0, .limbs = (n.len + 7) / 8, .k = n.len };
         for (0..n.len) |i| {

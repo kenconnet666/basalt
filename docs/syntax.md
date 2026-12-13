@@ -2787,6 +2787,7 @@ CI 数弃用写法的个数，要是 0。
 | 类型参数 | `T: type` | `comptime T: type`（同一个意思）第十五批删了（S115，改法去掉 `comptime`） |
 | 整个模块的名字 | index.bsl 里的 `pub import x.*`（转出） | 普通文件里的 `import x.*` 第十五批删了（S115），写 `import x.{a, b}` |
 | 字符串、切片的操作 | 方法：`s.trim()`、`xs.contains(x)`（std 给内建类型挂的） | `str.trim(s)` 是同一个函数，报 S114 |
+| 从末尾数的下标 | `xs[^1]`、`xs[a..^2]`（第十五批） | `xs[xs.len - 1]`、`xs[a..xs.len - 2]`（两边写得一样的名字、字段）报 S114，`basalt fix --only=S114` 改（2026-12-13 加的；名字、字段上的 `[^k]` 能赋值、能取地址） |
 | 出错就停 | `x.!` | 自己写的 `catch oom()` 这类辅助报 S114；`catch unreachable` 留着，意思不同（“不会出错”，release 档不查） |
 | 同名字段 | `.{ .x, .y }` | `.x = x` 报 S114 |
 | 结构体字面量 | 有期望的类型写 `.{ … }`，没有才写 `T{ … }` | `var x: T = T{ … }` 报 S114 |

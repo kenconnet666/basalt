@@ -124,7 +124,7 @@ fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const
     if (r.keep.len() != 0) {
         var tmp = mem.Arena.init(r.a);
         defer tmp.deinit();
-        if (!r.keep.contains(load.file_key(tmp.allocator(), f))) return;
+        if (!r.keep.contains(io.path.absolute(tmp.allocator(), f).!)) return;
     }
     r.list.push(r.a, .{ .kind = kind as u8, .pass = mem.dupe(r.a, u8, p).!, .file = mem.dupe(r.a, u8, f).!, .line, .col, .message = mem.dupe(r.a, u8, c.span(message)).! }).!;
 }
@@ -445,8 +445,8 @@ fn coverage_setup(al: mem.Allocator, p: *const load.Program, out_dir: []const u8
 }
 
 fn cov_path(al: mem.Allocator, path: []const u8) []const u8 {
-    if (is_absolute(path)) return toolchain.normalize(al, path);
-    return toolchain.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{path}").!);
+    if (is_absolute(path)) return io.path.normalize(al, path).!;
+    return io.path.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{path}").!).!;
 }
 
 // 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层；同 C++ 的 coverage_report）；出错时报告里写一行
@@ -677,7 +677,7 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
         var why: List([]const u8) = .{};
         defer why.deinit(al);
         for (rs.list.items) |r| { // 做成了的备注在循环的位置；原因常在循环里那条指令的位置（同一行）
-            if (r.line != line or load.file_key(al, r.file) != u.key) continue;
+            if (r.line != line or io.path.absolute(al, r.file).! != u.key) continue;
             if (r.kind == 0 and r.col == col) done = true;
             if (r.kind == 1 and r.col == col) missed = true;
             if (r.kind != 0 and !r.message.starts_with("loop not vectorized (Force") and r.message != "loop not vectorized" and !why.items.contains(r.message)) why.push(al, r.message).!;
@@ -778,7 +778,7 @@ fn cache_key(al: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, salt: []c
 
 // 目标文件旁边写一份 IR（x.o → x.ll）
 fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []const u8) void {
-    const name = fmt.alloc_print(a, $"{obj[0 .. obj.len - 2]}.ll").!;
+    const name = fmt.alloc_print(a, $"{obj[0 .. ^2]}.ll").!;
     defer mem.free(a, name);
     const ll = c.dupe_z(a, name).!;
     defer c.free_z(a, ll);
@@ -911,7 +911,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     argv.append_slice(al, objs).!;
     argv.append_slice(al, extra).!;
     if (t.is_windows()) {
-        argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. exe.len - 4]}.pdb").!).!;
+        argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. ^4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
     } else {
@@ -974,7 +974,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
         for (pk.c.sources) |src| {
             const is_cxx = src.ends_with(".cpp") or src.ends_with(".cc") or src.ends_with(".cxx") or src.ends_with(".c++");
             cxx = cxx or is_cxx;
-            const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{load.filename(src)}.o").!;
+            const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{io.path.file_name(src)}.o").!;
             var argv: List([]const u8) = .{};
             defer argv.deinit(al);
             argv.push(al, tc.clang).!;
@@ -1063,12 +1063,12 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
     if (toolchain.exists(lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
     const tc = find_toolchain(al) orelse return;
     var bin = load.dir_of(tc.clang);
-    if (bin.len > 1) bin = bin[0 .. bin.len - 1]; // 去掉末尾的 /
+    if (bin.len > 1) bin = bin[0..^1]; // 去掉末尾的 /
     const sep: []const u8 = if (builtin.os == .windows) ";" else ":";
     const cur = (process.env_var(al, "PATH") catch null) orelse "";
     var it = cur.split(sep);
     while (it.next()) |part| {
-        if (toolchain.normalize(al, part) == toolchain.normalize(al, bin)) return; // 已经在里面
+        if (io.path.normalize(al, part).! == io.path.normalize(al, bin).!) return; // 已经在里面
     }
     const next = if (cur.len == 0) bin else fmt.alloc_print(al, $"{cur}{sep}{bin}").!;
     process.set_env("PATH", next) catch {};
@@ -1119,7 +1119,7 @@ fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8,
         return;
     }
     const ls = lines.get(s.unit);
-    const path = load.display_path(al, lines.p.units.items[s.unit].path);
+    const path = io.path.display(al, lines.p.units.items[s.unit].path).!;
     io.eprintln($"{indent}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}: {tag}: {message}");
     snippet(al, ls, indent, s.begin, s.end);
 }
@@ -1152,7 +1152,7 @@ fn snippet(al: mem.Allocator, ls: *const doc.Lines, indent: []const u8, begin: u
 
 // 装模块时报的：文件和字节位置（行列按那个文件的内容算）
 fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
-    const path = load.display_path(al, d.file);
+    const path = io.path.display(al, d.file).!;
     const text = io.read_file(io.blocking(), al, d.file) catch {
         if (json_form) {
             io.eprintln($"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},\"file\":{json_str(al, path)},\"message\":{json_str(al, d.message)}}}");
@@ -1192,7 +1192,7 @@ fn json_span(al: mem.Allocator, path: []const u8, ls: *const doc.Lines, begin: u
 
 fn json_where(al: mem.Allocator, lines: *Lines, s: Span) []const u8 {
     if (s.unit >= lines.p.units.items.len) return "\"file\":null";
-    return json_span(al, load.display_path(al, lines.p.units.items[s.unit].path), lines.get(s.unit), s.begin, s.end);
+    return json_span(al, io.path.display(al, lines.p.units.items[s.unit].path).!, lines.get(s.unit), s.begin, s.end);
 }
 
 fn severity_word(sev: Severity) []const u8 {
@@ -1251,7 +1251,7 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const root = load.dir_of(tc.runtime[0 .. tc.runtime.len - 1]);
+    const root = load.dir_of(tc.runtime[0..^1]);
     const out_dir = fmt.alloc_print(al, $"{root}basalt-out/selfhost-stage2").!;
     const r = build(a, fmt.alloc_print(al, $"{root}selfhost/main.bsl").!, .{ .out_dir });
     try #expect(r.ok);

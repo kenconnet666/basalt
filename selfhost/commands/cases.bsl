@@ -85,14 +85,14 @@ fn cases_out(al: mem.Allocator, cfg: *const Config) []const u8 {
 // root 下的用例：_ 开头的不算；有 package.jsonc 的目录只有 main.bsl 是用例
 fn collect_cases(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) void {
     var blk = io.blocking();
-    if (blk.stat(load.path_join(al, dir, "package.jsonc"))) |_| {
-        const main = load.path_join(al, dir, "main.bsl");
+    if (blk.stat(io.path.join(al, dir, "package.jsonc").!)) |_| {
+        const main = io.path.join(al, dir, "main.bsl").!;
         if (blk.stat(main)) |_| out.push(al, main).! else |_| {}
         return;
     } else |_| {}
     for (blk.read_dir(al, dir) catch return) |e| {
         if (e.name.starts_with("_")) continue;
-        const p = load.path_join(al, dir, e.name);
+        const p = io.path.join(al, dir, e.name).!;
         if (e.is_dir) {
             collect_cases(al, p, out);
         } else if (e.name.ends_with(".bsl")) {
@@ -367,7 +367,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
         var out: List(u8) = .{};
         defer out.deinit(al);
-        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{load.stem(path)}").!;
+        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}").!;
         io.blocking().delete_tree(al, corpus) catch {};
         code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
         if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
@@ -431,7 +431,7 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     var blk = io.blocking();
     const dir = fmt.alloc_print(al, $"{out_dir}/hot-cases").!;
     io.blocking().make_path(dir) catch {};
-    const copy = fmt.alloc_print(al, $"{dir}/{load.filename(path)}").!;
+    const copy = fmt.alloc_print(al, $"{dir}/{io.path.file_name(path)}").!;
     var text: []const u8 = (io.read_file(blk, al, path) catch {
         why.append_slice(al, "  can't read the case\n").!;
         return false;
@@ -553,10 +553,10 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const repo = load.dir_of(tc.runtime[0 .. tc.runtime.len - 1]); // runtime/ 的上一层是仓库
+    const repo = load.dir_of(tc.runtime[0..^1]); // runtime/ 的上一层是仓库
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
-    const here = toolchain.normalize(al, process.cwd(al) catch ".");
-    if (here != toolchain.normalize(al, repo)) return; // 不在仓库根目录：跳过
+    const here = io.path.normalize(al, process.cwd(al) catch ".").!;
+    if (here != io.path.normalize(al, repo).!) return; // 不在仓库根目录：跳过
     var files: List([]const u8) = .{};
     defer files.deinit(al);
     collect_cases(al, "tests/cases", &files);

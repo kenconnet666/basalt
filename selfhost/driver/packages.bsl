@@ -28,9 +28,9 @@ pub fn store_dir(a: mem.Allocator) []const u8 {
         if (v.len > 0) return v;
     }
     if (builtin.os == .windows) {
-        if (process.env_var(a, "LOCALAPPDATA") catch null) |v| return load.path_join(a, load.path_join(a, v, "basalt"), "pkgs");
+        if (process.env_var(a, "LOCALAPPDATA") catch null) |v| return io.path.join(a, io.path.join(a, v, "basalt").!, "pkgs").!;
     } else {
-        if (process.env_var(a, "HOME") catch null) |v| return load.path_join(a, load.path_join(a, v, ".local/share/basalt"), "pkgs");
+        if (process.env_var(a, "HOME") catch null) |v| return io.path.join(a, io.path.join(a, v, ".local/share/basalt").!, "pkgs").!;
     }
     return "basalt-pkgs";
 }
@@ -41,7 +41,7 @@ pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u
     for (hash[hash_prefix.len..]) |c| {
         if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return "";
     }
-    return load.path_join(a, store, hash[hash_prefix.len..]);
+    return io.path.join(a, store, hash[hash_prefix.len..]).!;
 }
 
 // 目录树的内容哈希：文件按相对路径（/ 分隔）的字节序排，每个依次喂 路径、0、8 字节小端的长度、内容；空目录不算
@@ -52,7 +52,7 @@ pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
     rel.items.sort_by(|x, y| mem.less(x.*, y.*));
     var h = crypto.Sha256.init();
     for (rel.items) |r| {
-        const text = io.read_file(io.blocking(), al, load.path_join(al, dir, r)) catch "";
+        const text = io.read_file(io.blocking(), al, io.path.join(al, dir, r).!) catch "";
         var head: [9]u8 = #zero([9]u8);
         for (0..8) |k| head[1 + k] = #trunc(u8, (text.len as u64) >> (8 * k as u6));
         h.update(r);
@@ -67,7 +67,7 @@ pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
 }
 
 fn files_under(al: mem.Allocator, root: []const u8, rel: []const u8, out: *List([]const u8)) void {
-    const here = if (rel.len == 0) root else load.path_join(al, root, rel);
+    const here = if (rel.len == 0) root else io.path.join(al, root, rel).!;
     for (io.blocking().read_dir(al, here) catch return) |e| {
         const r = if (rel.len == 0) mem.dupe(al, u8, e.name).! else fmt.alloc_print(al, $"{rel}/{e.name}").!;
         if (e.is_dir) files_under(al, root, r, out) else out.push(al, r).!;
@@ -85,23 +85,23 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
         }
         if (is_dir(dest)) return want;
     }
-    const tmp = load.path_join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}").!);
-    const unpacked = load.path_join(al, tmp, "x");
+    const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}").!).!;
+    const unpacked = io.path.join(al, tmp, "x").!;
     io.blocking().make_path(unpacked) catch {};
     defer io.blocking().delete_tree(al, tmp) catch {};
     const base = url[0 .. url.index_of("?") orelse url.len];
-    const name = load.filename(base);
-    const archive = load.path_join(al, tmp, if (name.len == 0) "package.tar.gz" else name);
+    const name = io.path.file_name(base);
+    const archive = io.path.join(al, tmp, if (name.len == 0) "package.tar.gz" else name).!;
     if (!download(al, url, archive, why) or !extract(al, archive, unpacked, why)) return null;
     // 只有一个顶层目录（没有文件）时去掉它
-    var root = unpacked;
+    var root: []const u8 = unpacked;
     var dirs: usize = 0;
     var files: usize = 0;
     var only: []const u8 = "";
     for (blk.read_dir(al, unpacked) catch &.{}) |e| {
         if (e.is_dir) {
             dirs += 1;
-            only = load.path_join(al, unpacked, e.name);
+            only = io.path.join(al, unpacked, e.name).!;
         } else {
             files += 1;
         }
@@ -147,7 +147,7 @@ fn download(al: mem.Allocator, url0: []const u8, file: []const u8, why: *[]const
     const gh = "https://github.com/";
     if (process.env_var(al, "BASALT_PACKAGE_MIRROR") catch null) |m| {
         var mirror = m;
-        while (mirror.len != 0 and mirror[mirror.len - 1] == '/') mirror = mirror[0 .. mirror.len - 1];
+        while (mirror.len != 0 and mirror[^1] == '/') mirror = mirror[0..^1];
         if (mirror.len != 0 and url.starts_with(gh)) url = fmt.alloc_print(al, $"{mirror}/{url[gh.len..]}").!;
     }
     var argv: List([]const u8) = .{};
@@ -199,8 +199,8 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         io.eprintln("error: basalt add runs in a package (a folder with package.jsonc, or below one)");
         return 1;
     }
-    const file = load.path_join(al, dir, "package.jsonc");
-    const shown = load.display_path(al, file);
+    const file = io.path.join(al, dir, "package.jsonc").!;
+    const shown = io.path.display(al, file).!;
     const text = io.read_file(io.blocking(), al, file) catch {
         io.eprintln($"error: {shown}: can't read it");
         return 1;
@@ -221,8 +221,8 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         return 1;
     };
     var pkg_dir = hash_dir(al, store, hash);
-    if (sub.len != 0) pkg_dir = load.path_join(al, pkg_dir, sub);
-    const pkg_file = load.path_join(al, pkg_dir, "package.jsonc");
+    if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub).!;
+    const pkg_file = io.path.join(al, pkg_dir, "package.jsonc").!;
     if (!is_file(pkg_file)) {
         io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'").!} has no package.jsonc");
         return 1;
@@ -386,22 +386,22 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     const al = arena.allocator();
     var blk = io.blocking();
     const cwd = try process.cwd(al);
-    const tmp = load.path_join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}").!);
+    const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}").!).!;
     defer blk.delete_tree(al, tmp) catch {};
-    const src = load.path_join(al, tmp, "src");
-    try blk.make_path(load.path_join(al, src, "geo-1.0"));
-    try io.write_file(blk, load.path_join(al, src, "geo-1.0/package.jsonc"), "{ \"name\": \"geo\" }\n");
-    try io.write_file(blk, load.path_join(al, src, "geo-1.0/index.bsl"), "pub fn two() i32 { return 2; }\n");
+    const src = io.path.join(al, tmp, "src").!;
+    try blk.make_path(io.path.join(al, src, "geo-1.0").!);
+    try io.write_file(blk, io.path.join(al, src, "geo-1.0/package.jsonc").!, "{ \"name\": \"geo\" }\n");
+    try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl").!, "pub fn two() i32 { return 2; }\n");
     var why: []const u8 = "";
-    const archive = load.path_join(al, src, "geo.tar.gz");
+    const archive = io.path.join(al, src, "geo.tar.gz").!;
     try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
-    const store = load.path_join(al, tmp, "store");
+    const store = io.path.join(al, tmp, "store").!;
     try blk.make_path(store);
     const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}").! else fmt.alloc_print(al, $"file:///{archive}").!;
     const hash = fetch(al, store, url, "", &why) orelse return error.fetch_failed;
     try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
     const dir = hash_dir(al, store, hash);
-    try #expect(is_file(load.path_join(al, dir, "index.bsl"))); // 顶层的 geo-1.0/ 去掉了
+    try #expect(is_file(io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了
     try #expect(tree_hash(al, dir) == hash);
     try #expect((fetch(al, store, "file:///nowhere", hash, &why) orelse "") == hash); // 已经在仓库里：不下载
     const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0").!;

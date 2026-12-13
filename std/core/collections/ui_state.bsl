@@ -117,7 +117,7 @@ pub const Store = struct {
     }
 
     fn top(self: *const Store) u64 {
-        return if (self.ids.items.len == 0) 0 else self.ids.items[self.ids.items.len - 1];
+        return if (self.ids.items.len == 0) 0 else self.ids.items[^1];
     }
 
     fn cell(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src) mem.Error!*Cell(T) {
