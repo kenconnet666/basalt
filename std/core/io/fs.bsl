@@ -19,8 +19,9 @@ import std.core.concurrent.sync;
 import std.core.concurrent.thread;
 import std.core.concurrent.co;
 import std.core.collections;
+import std.core.posix;
 
-pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, not_empty, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled };
+pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, not_empty, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled, unsupported }; // unsupported：这个系统上还没做（macOS 的文件监视）
 
 // 起不了新的并发单元（线程 / 协程）
 pub const SpawnError = error{ system_resources, out_of_memory };
@@ -749,7 +750,7 @@ pub fn read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
         return got as usize;
     } else {
         while (true) {
-            const n = pread64(f.handle as i32, buf.ptr, buf.len, offset as i64);
+            const n = posix.pread(f.handle as i32, buf.ptr, buf.len, offset as i64);
             if (n >= 0) return n as usize;
             if (errno() != 4) return error.read_failed;
         }
@@ -765,7 +766,7 @@ pub fn write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
         return put as usize;
     } else {
         while (true) {
-            const n = pwrite64(f.handle as i32, data.ptr, data.len, offset as i64);
+            const n = posix.pwrite(f.handle as i32, data.ptr, data.len, offset as i64);
             if (n >= 0) return n as usize;
             const e = errno();
             if (e == 28) return error.no_space;
@@ -800,12 +801,12 @@ pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
-        var flags: i32 = 0x80000; // O_CLOEXEC
-        if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1;
-        if (opts.create) flags |= 0x40;
-        if (opts.exclusive) flags |= 0x80;
-        if (opts.truncate) flags |= 0x200;
-        if (opts.append) flags |= 0x400;
+        var flags: i32 = posix.o_cloexec;
+        if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1; // O_RDWR / O_WRONLY（两边一样）
+        if (opts.create) flags |= posix.o_creat;
+        if (opts.exclusive) flags |= posix.o_excl;
+        if (opts.truncate) flags |= posix.o_trunc;
+        if (opts.append) flags |= posix.o_append;
         while (true) {
             const fd = open(p, flags, 0o666 as u32);
             if (fd >= 0) return File{ .handle = fd as i64 };
@@ -827,7 +828,7 @@ pub fn stat_path(path: []const u8) FsError!Stat {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
         var st: StatBuf = undefined;
-        if (fstatat(-100, p, &st, 0) != 0) return posix_error(errno()); // AT_FDCWD
+        if (fstatat(posix.at_fdcwd, p, &st, 0) != 0) return posix_error(errno());
         return Stat{ .size = st.size as u64, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_sec * 1000000000 + st.mtime_nsec };
     }
 }
@@ -846,7 +847,7 @@ pub fn touch_path(path: []const u8) FsError!void {
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
-        if (utimensat(-100, p, null, 0) != 0) return posix_error(errno()); // AT_FDCWD；时间给空是现在
+        if (utimensat(posix.at_fdcwd, p, null, 0) != 0) return posix_error(errno()); // 时间给空是现在
     }
 }
 
@@ -865,9 +866,11 @@ pub fn delete_path(path: []const u8) FsError!void {
         const p = try z_path(path, &z);
         if (unlink(p) == 0) return;
         const e = errno();
-        if (e != 21) return posix_error(e);
-        if (rmdir(p) == 0) return; // EISDIR：是目录
-        return posix_error(errno()); // 目录不空报 not_empty
+        // 是目录：Linux 给 EISDIR，macOS 给 EPERM（POSIX 允许）——EPERM 时试一下 rmdir，不是目录（真的没权限）报原来的
+        if (e != posix.eisdir and e != posix.eperm) return posix_error(e);
+        if (rmdir(p) == 0) return;
+        const d = errno();
+        return posix_error(if (e == posix.eperm and d == posix.enotdir) e else d); // 目录不空报 not_empty
     }
 }
 
@@ -909,6 +912,8 @@ pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
         const h = CreateFileW(w, 1, 7, null, 3, flags, null) orelse return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
         if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
         return #int_from_ptr(h) as i64;
+    } else if (posix.darwin) {
+        return error.unsupported; // macOS 的文件监视（kqueue / FSEvents）还没做
     } else {
         const fd = inotify_init1(0x80000); // IN_CLOEXEC
         if (fd < 0) return posix_error(errno());
@@ -920,6 +925,8 @@ pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
 pub fn watch_add_path(fd: i64, path: []const u8) FsError!i32 {
     if (builtin.os == .windows) {
         return error.invalid_path;
+    } else if (posix.darwin) {
+        return error.unsupported;
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
@@ -1087,21 +1094,21 @@ fn win_write_error() FsError {
 
 pub fn errno() i32 {
     if (builtin.os == .windows) {
-        return 0; // 只在 Linux 的分支里用
+        return 0; // 只在 POSIX 的分支里用
     } else {
-        return __errno_location().*;
+        return posix.errno();
     }
 }
 
 fn posix_error(e: i32) FsError {
-    if (e == 2) return error.not_found; // ENOENT
-    if (e == 1 or e == 13) return error.access_denied; // EPERM / EACCES
-    if (e == 39) return error.not_empty; // ENOTEMPTY
-    if (e == 17) return error.already_exists; // EEXIST
-    if (e == 21) return error.is_dir; // EISDIR
-    if (e == 20) return error.not_dir; // ENOTDIR
-    if (e == 28) return error.no_space; // ENOSPC
-    if (e == 36 or e == 22) return error.invalid_path; // ENAMETOOLONG / EINVAL
+    if (e == posix.enoent) return error.not_found;
+    if (e == posix.eperm or e == posix.eacces) return error.access_denied;
+    if (e == posix.enotempty) return error.not_empty;
+    if (e == posix.eexist) return error.already_exists;
+    if (e == posix.eisdir) return error.is_dir;
+    if (e == posix.enotdir) return error.not_dir;
+    if (e == posix.enospc) return error.no_space;
+    if (e == posix.enametoolong or e == posix.einval) return error.invalid_path;
     return error.read_failed;
 }
 
@@ -1156,7 +1163,33 @@ extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i
 // Linux（glibc）
 const Timespec = struct { sec: i64, nsec: i64 };
 // struct stat：x86_64 有自己的布局（nlink 在 mode 前面、144 字节）；aarch64 这些新架构用内核通用的（asm-generic/stat.h，128 字节）
-const StatBuf = if (builtin.arch == "x86_64") StatX86 else StatGeneric;
+const StatBuf = if (posix.darwin) StatDarwin else if (builtin.arch == "x86_64") StatX86 else StatGeneric;
+// macOS 的 struct stat（64 位的 inode，arm64 上只有这一种，144 字节）：时间在大小前面，还有建立时间
+const StatDarwin = struct {
+    dev: i32,
+    mode: u16,
+    nlink: u16,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+    rdev: i32,
+    pad0: i32,
+    atime_sec: i64,
+    atime_nsec: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+    birthtime_sec: i64,
+    birthtime_nsec: i64,
+    size: i64,
+    blocks: i64,
+    blksize: i32,
+    flags: u32,
+    gen: u32,
+    lspare: i32,
+    qspare: [2]i64,
+};
 const StatGeneric = struct {
     dev: u64,
     ino: u64,
@@ -1198,14 +1231,14 @@ const StatX86 = struct {
     ctime_nsec: i64,
     reserved: [3]i64,
 };
-const Dirent = struct { ino: u64, off: i64, reclen: u16, kind: u8, name: [256]u8 }; // struct dirent（= dirent64）
+const Dirent = if (posix.darwin) DirentDarwin else DirentLinux;
+const DirentLinux = struct { ino: u64, off: i64, reclen: u16, kind: u8, name: [256]u8 }; // struct dirent（= dirent64）
+const DirentDarwin = struct { ino: u64, seekoff: u64, reclen: u16, namlen: u16, kind: u8, name: [1024]u8 }; // macOS 的（64 位的 inode）
 const Dir = struct {};
 extern fn open(path: [*:0]const u8, flags: i32, ...) i32;
 extern fn close(fd: i32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;
-extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
-extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
 extern fn fstatat(dirfd: i32, path: [*:0]const u8, out: *StatBuf, flags: i32) i32;
 extern fn unlink(path: [*:0]const u8) i32;
 extern fn utimensat(dirfd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32;
@@ -1216,6 +1249,5 @@ extern fn opendir(path: [*:0]const u8) ?*Dir;
 extern fn readdir(d: *Dir) ?*Dirent;
 extern fn closedir(d: *Dir) i32;
 extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
-extern fn __errno_location() *i32;
 extern fn inotify_init1(flags: i32) i32;
 extern fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32;

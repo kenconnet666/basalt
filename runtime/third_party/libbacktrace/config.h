@@ -185,3 +185,10 @@
 
 /* Define to 1 if you need to in order for `stat' and other things to work. */
 /* #undef _POSIX_SOURCE */
+
+/* basalt：macOS（Apple Silicon）上读 Mach-O（macho.c），没有 dl_iterate_phdr / link.h，用 dyld 的接口数镜像 */
+#ifdef __APPLE__
+#undef HAVE_DL_ITERATE_PHDR
+#undef HAVE_LINK_H
+#define HAVE_MACH_O_DYLD_H 1
+#endif

@@ -60,7 +60,7 @@ pub const Math(T: type) = struct {
     }
 
     pub fn cross(a: Vec3, b: Vec3) Vec3 {
-        return .{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+        return a.yzx * b.zxy - a.zxy * b.yzx; // 分量洗牌：整条向量算（逐个分量写的话 aarch64 上 SLP 拼成 2 + 1，第二遍 O2 才收拾干净）
     }
 
     pub fn length(a: Vec3) T {

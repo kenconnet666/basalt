@@ -21,6 +21,7 @@ import builtin;
 import std.core.mem;
 import std.core.diag.prof;
 import std.core.math.time;
+import std.core.posix;
 import std.core.math.simd;
 
 pub const Error = error{ system_resources, out_of_memory };
@@ -195,7 +196,7 @@ pub fn cpu_count() usize {
     if (builtin.os == .windows) {
         return GetActiveProcessorCount(0xFFFF) as usize;
     } else {
-        const n = sysconf(84); // _SC_NPROCESSORS_ONLN
+        const n = sysconf(posix.sc_nprocessors_onln);
         return if (n > 0) n as usize else 1;
     }
 }
@@ -205,7 +206,7 @@ pub fn current_id() u64 {
     if (builtin.os == .windows) {
         return GetCurrentThreadId() as u64;
     } else {
-        return syscall(186) as u64; // gettid
+        return posix.thread_id(); // 系统调用号按架构、macOS 另外问（std/core/posix.bsl）
     }
 }
 
@@ -224,7 +225,11 @@ pub fn set_current_name(name: []const u8) void {
         const n = #min(name.len, 15);
         mem.copy(buf[0..n], name[0..n]);
         buf[n] = 0;
-        _ = pthread_setname_np(pthread_self(), &buf);
+        if (posix.darwin) { // macOS 的只收名字、只改自己这个线程
+            _ = darwin_setname(&buf);
+        } else {
+            _ = pthread_setname_np(pthread_self(), &buf);
+        }
     }
 }
 
@@ -251,10 +256,10 @@ extern fn pthread_join(t: u64, ret: ?*?*anyopaque) i32;
 extern fn pthread_detach(t: u64) i32;
 extern fn pthread_self() u64;
 extern fn pthread_setname_np(t: u64, name: [*:0]const u8) i32;
+@link_name("pthread_setname_np") extern fn darwin_setname(name: [*:0]const u8) i32;
 extern fn pthread_attr_init(attr: *PthreadAttr) i32;
 extern fn pthread_attr_destroy(attr: *PthreadAttr) i32;
 extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
 extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
 extern fn sched_yield() i32;
 extern fn sysconf(name: i32) i64;
-extern fn syscall(n: i64, ...) i64;

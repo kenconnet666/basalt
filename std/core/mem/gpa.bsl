@@ -22,6 +22,7 @@ debug 档的检查（都 panic）：放回的指针不是块的开头、放回�
 *//
 
 import builtin;
+import std.core.posix;
 import std.core.diag.prof;
 
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8; // 运行时的系统分配（按 align 对齐）
@@ -78,7 +79,7 @@ fn new_arena() ?*Arena {
         base = #int_from_ptr(p);
         if (VirtualAlloc(p, #size_of(Arena), mem_commit, page_readwrite) == null) return null;
     } else {
-        const p = mmap(null, arena_size + page_size, 3, 0x22 | 0x4000, -1, 0); // 读写、私有匿名、不预留交换
+        const p = mmap(null, arena_size + page_size, 3, posix.map_private_anon, -1, 0); // 读写、私有匿名（标志按系统，posix.bsl）
         if (p == ~(0 as usize)) return null;
         base = (p + page_size - 1) & ~(page_size - 1);
     }

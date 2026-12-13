@@ -1,4 +1,5 @@
 // 文件监视（std.md 第 3.3 节，std/core/io/watch.bsl）：递归地监视一个目录，新建、修改、改名、子目录里新建、删除都报到；
+// #only: windows, linux, android
 // 同样的代码在阻塞版（写文件的在另一个线程）和事件版（另一个协程）上跑
 // #test
 // #output: ok   阻塞版

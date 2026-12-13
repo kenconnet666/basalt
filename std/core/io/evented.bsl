@@ -31,6 +31,7 @@ import std.core.concurrent.co;
 import std.core.concurrent.sync;
 import std.core.concurrent.thread;
 import std.core.collections.{Deque, PriorityQueue, List, HashMap};
+import std.core.posix;
 
 pub const InitError = error{ system_resources, out_of_memory };
 
@@ -163,7 +164,8 @@ pub const Evented = struct {
     port: ?*anyopaque, // Windows：完成端口
     ring: Uring, // Linux：io_uring（fd < 0：没有，直接做）
     // Linux：别的线程叫醒循环——记进 remote（带锁）、写 eventfd；循环里一直挂着一个对它的 READ（第一次用时挂上）
-    wake_fd: i32,
+    wake_fd: i32, // 叫醒循环的：Linux 是 eventfd（读写同一个）、macOS 是管道的读端（poll 它）
+    wake_wr: i32, // 写这头叫醒：Linux 同 wake_fd、macOS 是管道的写端
     wake_buf: u64,
     wake_armed: bool,
     remote_lock: sync.Mutex,
@@ -203,6 +205,7 @@ pub const Evented = struct {
             .port = null,
             .ring = Uring.none(),
             .wake_fd = -1,
+            .wake_wr = -1,
             .wake_buf = 0,
             .wake_armed = false,
             .remote_lock = .{},
@@ -247,6 +250,7 @@ pub const Evented = struct {
         } else {
             self.ring.deinit(); // 挂着的 eventfd 的 READ 跟着环一起没
             if (self.wake_fd >= 0) _ = close(self.wake_fd);
+            if (self.wake_wr >= 0 and self.wake_wr != self.wake_fd) _ = close(self.wake_wr);
         }
     }
 
@@ -499,7 +503,7 @@ pub const Evented = struct {
                 self.remote_wakes.push(self.a, .{ .addr, .all }) catch #panic("io.Evented: out of memory");
             }
             const one: u64 = 1;
-            _ = write(self.wake_fd, &one, 8);
+            _ = write(self.wake_wr, &one, 8);
         }
         sync.futex_wake(addr, all); // 不在循环里等的（退回阻塞的做法）
     }
@@ -1180,7 +1184,7 @@ pub const Evented = struct {
                 self.remote.push(self.a, e) catch #panic("io.Evented: out of memory");
             }
             const one: u64 = 1;
-            _ = write(self.wake_fd, &one, 8);
+            _ = write(self.wake_wr, &one, 8);
         }
     }
 
@@ -1188,8 +1192,16 @@ pub const Evented = struct {
     // 没有 io_uring 时只建 eventfd，wait_os 在它上面 poll
     fn arm_wake(self: *Evented) bool {
         if (self.wake_fd < 0) {
-            self.wake_fd = eventfd(0, 0x80000); // EFD_CLOEXEC
-            if (self.wake_fd < 0) return false;
+            if (posix.darwin) { // macOS 没有 eventfd：管道（写 8 个字节叫醒一次，poll 读端）
+                var fds: [2]i32 = .{ -1, -1 };
+                if (posix.pipe_cloexec(&fds) != 0) return false;
+                self.wake_fd = fds[0];
+                self.wake_wr = fds[1];
+            } else {
+                self.wake_fd = eventfd(0, 0x80000); // EFD_CLOEXEC
+                if (self.wake_fd < 0) return false;
+                self.wake_wr = self.wake_fd;
+            }
         }
         if (self.ring.fd < 0) return true;
         if (!self.wake_armed) {
@@ -1391,7 +1403,7 @@ const Uring = struct {
     }
 
     fn init() Uring {
-        if (builtin.os == .windows) return none();
+        if (builtin.os != .linux) return none(); // io_uring 只有 Linux 有（别的系统上同号的系统调用是别的）
         var p = #zero(UringParams);
         const fd = syscall(425, 256 as u32, &p) as i32; // io_uring_setup
         if (fd < 0) return none();

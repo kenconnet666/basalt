@@ -74,6 +74,120 @@ jobs:
         shell: pwsh
         run: .\build.ps1 -Test
 
+  # macOS（Apple Silicon）的探路（用户 2026-12-13 定：交叉编到 macOS 不现实，开 PR 靠这里的 CI 做兼容）。
+  # macOS 上还没有能编自己的 basalt：Linux 上编出 basalt，把编译器交叉编成 macOS 的目标文件（不要苹果的 SDK）交给下一个任务；
+  # macOS 上用 Xcode 命令行工具的 SDK 编运行时、和它们链成种子，再照常种子 → 第一级 → 自己编自己、跑测试。移植中：不挡 CI
+  mac-seed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 装构建要的工具
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+      - name: 缓存下载好的工具链包
+        uses: actions/cache@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 编出 basalt
+        run: bash build.sh debug
+      - name: 编译器交叉编成 macOS 的目标文件
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt build selfhost/main.bsl --target=aarch64-macos --objects=mac-seed-objs --out-dir=basalt-out/mac-seed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-seed-objs
+          path: mac-seed-objs/
+
+  macos-arm64:
+    needs: mac-seed
+    runs-on: macos-15
+    timeout-minutes: 150
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: 装构建要的工具
+        run: brew install ninja zstd
+      - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/share/basalt/toolchain/downloads
+          key: toolchain-macos-arm64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 编薄层
+        run: |
+          bash tools/toolchain.sh
+          cmake --preset macos-debug
+          cmake --build --preset macos-debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-seed-objs
+          path: mac-seed-objs
+      - name: 链种子（运行时用系统的 SDK 编）
+        run: |
+          llvm=$(bash tools/toolchain.sh --print)
+          sdk=$(xcrun --show-sdk-path)
+          flags=(--target=arm64-apple-macosx13.0 -isysroot "$sdk")
+          mkdir -p rt-objs
+          for f in runtime/basalt_rt.c runtime/third_party/libbacktrace/{atomic,backtrace,dwarf,macho,fileline,mmap,mmapio,posix,print,simple,sort,state}.c; do
+            "$llvm/bin/clang" "${flags[@]}" -std=gnu23 -O2 -g -w -mcpu=apple-m1 -Iruntime -Iruntime/third_party/libbacktrace -c "$f" -o "rt-objs/$(basename "$f" .c).o"
+          done
+          seed=$(bash tools/seed.sh --print)
+          mkdir -p "$seed"
+          "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o rt-objs/*.o -o "$seed/basalt"
+          cp build/macos-debug/libbasalt.dylib "$seed/"
+          BASALT_HOME="$PWD" "$seed/basalt" env
+      - name: 允许调试器起进程（lldb 经系统的 debugserver 起被调试的程序要开发者工具的授权，没人点确认时一直卡着）
+        run: |
+          sudo DevToolsSecurity -enable
+          sudo dseditgroup -o edit -a "$USER" -t user _developer
+      - name: 构建、测试
+        run: bash build.sh debug --test
+
+  # 安卓的探路（用户 2026-12-13 定）：Linux 内核 + Bionic；编 C、链接用 GitHub 的 Linux 机器上预装的 NDK（ANDROID_NDK_LATEST_HOME）。
+  # aarch64 的用例只编、只链；x86_64 的在模拟器里跑（KVM，tools/android_run.sh 经 adb 推上去）。移植中：不挡 CI
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 装构建要的工具
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+      - name: 缓存下载好的工具链包
+        uses: actions/cache@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 编出 basalt
+        run: bash build.sh debug
+      - name: aarch64 安卓：用例只编、只链
+        shell: bash
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=aarch64-android --no-run | grep -v '^ok '
+      - name: 开 KVM（模拟器要）
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: x86_64 安卓模拟器里跑用例
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=x86_64-android --runner="bash tools/android_run.sh" | grep -v '^ok '
+
   # 别的平台的探路：运行时（C）在那台机器上本地编得过没有。还没移植前会失败，不算整个 CI 失败
   portability:
     strategy:

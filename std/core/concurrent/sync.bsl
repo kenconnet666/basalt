@@ -26,6 +26,7 @@ debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 
 
 import builtin;
 import std.core.math.time;
+import std.core.posix;
 import std.core.mem;
 import std.core.diag.log; // Snapshot 的警告（log 也用这里的锁：互相 import 没事）
 import std.core.diag.lockhooks; // 加锁、放锁前后：TSan 的注解、Tracy
@@ -77,12 +78,7 @@ pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
         if (timeout_ns) |t| ms = #min((t + 999999) / 1000000, 0xFFFFFFFE) as u32;
         return WaitOnAddress(addr, &e, 4, ms) != 0;
     } else {
-        if (timeout_ns) |t| {
-            var ts = Timespec{ .sec = (t / 1000000000) as i64, .nsec = (t % 1000000000) as i64 };
-            return syscall(202, addr, 128, expect, &ts, 0, 0) == 0; // FUTEX_WAIT_PRIVATE；超时是 -1（ETIMEDOUT）
-        }
-        _ = syscall(202, addr, 128, expect, 0, 0, 0);
-        return true;
+        return posix.wait_address(addr, expect, timeout_ns); // Linux 的 futex、macOS 的 __ulock
     }
 }
 
@@ -91,8 +87,7 @@ pub fn futex_wake(addr: *const u32, all: bool) void {
     if (builtin.os == .windows) {
         if (all) WakeByAddressAll(addr) else WakeByAddressSingle(addr);
     } else {
-        const n: i32 = if (all) 0x7FFFFFFF else 1;
-        _ = syscall(202, addr, 129, n, 0, 0, 0); // FUTEX_WAKE_PRIVATE
+        posix.wake_address(addr, all);
     }
 }
 
@@ -1519,6 +1514,4 @@ extern fn WakeByAddressAll(addr: *const u32) void;
 extern fn SwitchToThread() i32;
 
 // Linux
-const Timespec = struct { sec: i64, nsec: i64 };
-extern fn syscall(n: i64, ...) i64;
 extern fn sched_yield() i32;

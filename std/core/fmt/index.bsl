@@ -265,7 +265,9 @@ fn layout(buf: *[400]u8, ds: []const u8, exp: i32) []u8 {
     return buf[0..at];
 }
 
+// 数的文字最多几十个字节：不向量化（aarch64 上向量化出 32 字节一轮的主循环，长度的上界第二遍 O2 才看出来、再删掉它，--o2-again 报）
 fn put(buf: *[400]u8, at: usize, s: []const u8) usize {
+    @vectorize(false)
     for (0..s.len) |i| buf[at + i] = s[i];
     return at + s.len;
 }

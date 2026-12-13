@@ -21,6 +21,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.concurrent.co;
 import std.core.collections.{List};
+import std.core.posix;
 
 pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed, canceled };
 
@@ -369,7 +370,7 @@ pub fn local_accept_sync(l: Socket) NetError!Socket {
             if (s == 0xFFFFFFFFFFFFFFFF) return last_error();
             return Socket{ .handle = s as i64 };
         } else {
-            const s = posix_accept4(l.handle as i32, null, null, 0x80000);
+            const s = posix.accept_cloexec(l.handle as i32);
             if (s >= 0) return Socket{ .handle = s as i64 };
             if (errno_net() != 4) return last_error();
         }
@@ -552,8 +553,9 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
         if (s == 0xFFFFFFFFFFFFFFFF) return last_error(); // INVALID_SOCKET
         return Socket{ .handle = s as i64 };
     } else {
-        const s = posix_socket(af, kind | 0x80000, proto); // SOCK_CLOEXEC
+        const s = posix_socket(af, kind | posix.sock_cloexec, proto);
         if (s < 0) return last_error();
+        posix.after_socket(s); // macOS：补 CLOEXEC、SO_NOSIGPIPE
         return Socket{ .handle = s as i64 };
     }
 }
@@ -642,7 +644,7 @@ pub fn tcp_accept_sync(l: Socket) NetError!Socket {
             set_nodelay(r);
             return r;
         } else {
-            const s = posix_accept4(l.handle as i32, null, null, 0x80000); // SOCK_CLOEXEC
+            const s = posix.accept_cloexec(l.handle as i32);
             if (s >= 0) {
                 const r = Socket{ .handle = s as i64 };
                 set_nodelay(r);
@@ -687,7 +689,7 @@ pub fn send_sync(s: Socket, data: []const u8) NetError!usize {
             if (r < 0) return last_error();
             return r as usize;
         } else {
-            const r = posix_send(s.handle as i32, data.ptr, n, 0x4000); // MSG_NOSIGNAL
+            const r = posix_send(s.handle as i32, data.ptr, n, posix.msg_nosignal);
             if (r >= 0) return r as usize;
             if (errno_net() != 4) return last_error();
         }
@@ -726,13 +728,13 @@ pub fn net_error_code(e: i32) NetError {
         if (e == 10060) return error.timed_out; // WSAETIMEDOUT
         if (e == 10055 or e == 10024) return error.system_resources; // WSAENOBUFS / WSAEMFILE
     } else {
-        if (e == 111) return error.connection_refused; // ECONNREFUSED
-        if (e == 104 or e == 32 or e == 103) return error.connection_reset; // ECONNRESET / EPIPE / ECONNABORTED
-        if (e == 98) return error.address_in_use; // EADDRINUSE
-        if (e == 99) return error.address_not_available; // EADDRNOTAVAIL
-        if (e == 101 or e == 113) return error.network_unreachable; // ENETUNREACH / EHOSTUNREACH
-        if (e == 110) return error.timed_out; // ETIMEDOUT
-        if (e == 24 or e == 23 or e == 105 or e == 12) return error.system_resources; // EMFILE / ENFILE / ENOBUFS / ENOMEM
+        if (e == posix.econnrefused) return error.connection_refused;
+        if (e == posix.econnreset or e == posix.epipe or e == posix.econnaborted) return error.connection_reset;
+        if (e == posix.eaddrinuse) return error.address_in_use;
+        if (e == posix.eaddrnotavail) return error.address_not_available;
+        if (e == posix.enetunreach or e == posix.ehostunreach) return error.network_unreachable;
+        if (e == posix.etimedout) return error.timed_out;
+        if (e == posix.emfile or e == posix.enfile or e == posix.enobufs or e == posix.enomem) return error.system_resources;
     }
     return error.net_failed;
 }
@@ -746,7 +748,7 @@ fn errno_net() i32 {
     if (builtin.os == .windows) {
         return 0;
     } else {
-        return __errno_location().*;
+        return posix.errno();
     }
 }
 
@@ -821,7 +823,6 @@ extern fn closesocket(s: u64) i32;
 @link_name("socket") extern fn posix_socket(af: i32, kind: i32, proto: i32) i32;
 @link_name("bind") extern fn posix_bind(fd: i32, addr: *const anyopaque, len: u32) i32;
 @link_name("listen") extern fn posix_listen(fd: i32, backlog: i32) i32;
-@link_name("accept4") extern fn posix_accept4(fd: i32, addr: ?*[28]u8, len: ?*u32, flags: i32) i32;
 @link_name("connect") extern fn posix_connect(fd: i32, addr: *const anyopaque, len: u32) i32;
 @link_name("recv") extern fn posix_recv(fd: i32, buf: [*]u8, len: usize, flags: i32) isize;
 @link_name("send") extern fn posix_send(fd: i32, buf: [*]const u8, len: usize, flags: i32) isize;
@@ -832,4 +833,3 @@ extern fn closesocket(s: u64) i32;
 @link_name("getaddrinfo") extern fn posix_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const PosixAddrInfo, res: *?*PosixAddrInfo) i32;
 @link_name("freeaddrinfo") extern fn posix_freeaddrinfo(res: ?*PosixAddrInfo) void;
 @link_name("close") extern fn posix_close(fd: i32) i32;
-extern fn __errno_location() *i32;

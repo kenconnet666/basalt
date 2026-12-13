@@ -10,6 +10,7 @@ import builtin;
 import std.core.io;
 import std.core.io.process;
 import std.core.fmt;
+import std.core.posix;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.c as clib; // 动态库（Windows 的 ICU）；c 这个名字参数在用
@@ -657,7 +658,7 @@ fn mono_ns() u64 {
         return (cu / fu) * 1000000000 + (cu % fu) * 1000000000 / fu; // 拆成整秒和余下的，乘不溢出
     } else {
         var ts: Timespec = .{ .sec = 0, .nsec = 0 };
-        _ = clock_gettime(1, &ts); // CLOCK_MONOTONIC
+        _ = clock_gettime(posix.clock_monotonic, &ts);
         return (ts.sec as u64) * 1000000000 + (ts.nsec as u64);
     }
 }

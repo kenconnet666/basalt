@@ -113,7 +113,8 @@ fn usage(self_name: []const u8) u8 {
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
-        \\         --target=x86_64-windows|x86_64-linux|aarch64-linux (or a triple; default: this machine)
+        \\         --target=x86_64-windows|x86_64-linux|aarch64-linux|aarch64-macos (or a triple; default: this machine)
+        \\         --objects=dir (build: stop after the object files and copy them to dir, unlinked)
         \\         --cpu=x86-64|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1|neoverse-n1|<an LLVM CPU>|native (default: x86-64-v3 / armv8-a)
         \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
         \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
@@ -310,6 +311,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.output = rest[i];
         } else if (x == "--release") {
             opts.release = true;
+        } else if (x.starts_with("--objects=") and what == "build") { // 出完目标文件就停、拷到这个目录、不链接（macOS 的种子：Linux 上交叉编出、macOS 上链）
+            opts.objects_to = x["--objects=".len..];
         } else if ((x == "--test" or x == "--tests") and what == "build") { // --tests 同 C++ 版的写法
             opts.tests = true;
         } else if (x == "--format=json") { // 诊断一条一行 JSON；test / bench 的结果也是（交给测试程序）

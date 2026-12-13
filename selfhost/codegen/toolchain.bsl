@@ -12,18 +12,21 @@ import std.core.io.process;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain.ps1
 pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain.sh
+pub const llvm_macos = "LLVM-23.1.5-macOS-ARM64"; // tools/toolchain.sh 在 macOS 上装的（23.1.7 没出 macOS 的包）
 
 pub const Toolchain = struct {
     clang: []const u8,
     runtime: []const u8, // runtime/ 目录
     root: []const u8, // 工具链的目录（llvm-mingw / LLVM 官方包、libclang 在它下面）
+    lld: ?[]const u8 = null, // 链接时换成这个 ld.lld（安卓：NDK 的 clang 当驱动，链接器用我们的——release 档的目标文件是新版 LLVM 的位码）
 };
 
 // dir：编译器（或者它的库）所在的目录。都从 a 分配（用 arena）
 pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     const dir = io.path.normalize(a, dir0).!;
     const runtime = runtime_dir(a, dir) orelse return null;
-    const name = if (builtin.os == .windows) llvm_mingw else llvm_linux;
+    // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
+    const name = if (builtin.os == .windows) llvm_mingw else if (#tag_name(builtin.os) == "macos") llvm_macos else llvm_linux;
     const exe = if (builtin.os == .windows) "clang.exe" else "clang";
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, null, null };
     if (builtin.os == .windows) {

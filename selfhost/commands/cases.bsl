@@ -38,6 +38,15 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
             cfg.o2 = true;
+        } else if (x.starts_with("--runner=")) {
+            var parts: List([]const u8) = .{};
+            var it = x["--runner=".len..].split(" ");
+            while (it.next()) |p| {
+                if (p.len != 0) parts.push(al, p).!;
+            }
+            cfg.runner = parts.to_owned_slice(al).!; // 交给 cfg（arena 里，命令跑完一起放）
+        } else if (x == "--no-run") {
+            cfg.no_run = true;
         } else if (x.starts_with("--target=")) {
             cfg.target = platform.parse(x["--target=".len..]) orelse {
                 io.eprintln($"test-cases: unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux)");
@@ -73,6 +82,10 @@ pub const Config = struct {
     o2: bool = false, // --o2-again：run/ 的只做 O2 的自查
     // --target=：交叉编译到这个平台再跑（Linux 上装了 qemu-user 的 binfmt、设了 QEMU_LD_PREFIX 时程序直接起得来；GitHub CI 的 aarch64 那一项）
     target: platform.Target = platform.host,
+    // --runner="命令 参数"：用例的程序经它跑（命令后面接程序和它的参数；安卓经 adb 的包装，同 Cargo 的 target.runner）
+    runner: []const []const u8 = &.{},
+    // --no-run：run/ 的只编、只链，不跑（还没有能跑的机器的目标：先看编不编得过）
+    no_run: bool = false,
 };
 
 // 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录），各用各的；交叉编译的按目标的短名字
@@ -238,8 +251,8 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         why.append_slice(al, r.why).!;
         if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n").!).!;
     } else if (category == "run") {
-        ok = run_case(g, al, file, &sp, false, cfg.target, out_dir, &why);
-        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg.target, out_dir, &why);
+        ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
+        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
     } else {
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run)\n").!).!;
@@ -270,14 +283,21 @@ const Spec = struct {
     skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
 
-// // #only: 后面第一个词说的是不是这个目标：系统（windows、linux）、架构（x86_64、aarch64）或者短名字（aarch64-linux）
+// #only: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64）、
+// 目标的短名字（aarch64-linux）；有一个对上就跑
 fn on_platform(t: platform.Target, text: []const u8) bool {
-    var n: usize = 0;
-    while (n < text.len and (ascii.is_ident(text[n]) or text[n] == '-')) n += 1;
-    const w = text[0..n];
-    const os = if (t.is_windows()) "windows" else "linux";
     const arch = if (t.arch == .aarch64) "aarch64" else "x86_64";
-    return w == os or w == arch or w == t.name();
+    var rest = text;
+    while (true) {
+        rest = rest.trim_start();
+        var n: usize = 0;
+        while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '-')) n += 1;
+        const w = rest[0..n];
+        if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name())) return true;
+        rest = rest[n..].trim_start();
+        if (rest.len == 0 or rest[0] != ',') return false;
+        rest = rest[1..];
+    }
 }
 
 fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec {
@@ -348,7 +368,8 @@ fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
 }
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
-fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, target: platform.Target, out_dir: []const u8, why: *List(u8)) bool {
+fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, cfg: *const Config, out_dir: []const u8, why: *List(u8)) bool {
+    const target = cfg.target;
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
@@ -357,6 +378,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         return false;
     }
     defer build.free_result(a, r);
+    if (cfg.no_run) return true; // 只看编不编得过
     var text: []const u8 = "";
     var code: i32 = 0;
     if (sp.fuzz) {
@@ -384,6 +406,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     } else {
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);
+        argv.append_slice(al, cfg.runner).!; // --runner：经它跑（adb 的包装这类）
         argv.push(al, r.exe).!;
         argv.append_slice(al, sp.args.items).!;
         if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数

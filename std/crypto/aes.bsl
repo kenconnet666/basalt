@@ -1,7 +1,7 @@
 //*
 AES-128 / AES-256（FIPS 197）和 AES-GCM（NIST SP 800-38D，TLS 1.3 的 TLS_AES_128_GCM_SHA256 / TLS_AES_256_GCM_SHA384）。
-AES 用 x86 的 AES-NI（#aes_round 这组内建），GHASH 用无进位乘（#clmul，128 位的选成 pclmulqdq）——都是硬件做、常数时间；
-x86-64-v3 的机器（Haswell / Zen 起）都有这两组指令，没有的报 panic（不悄悄换成慢的、可能按秘密查表的软件实现）。
+AES 用 #aes_round 这组内建（x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展），GHASH 用无进位乘（#clmul，选成 pclmulqdq / pmull）——都是硬件做、常数时间；
+x86-64-v3 的机器（Haswell / Zen 起）、Apple M1 起和 Neoverse 都有，没有的报 panic（不悄悄换成慢的、可能按秘密查表的软件实现）。
 计数器模式一次做 8 块（AES 的流水线排满）。
 
     var tag: [16]u8 = undefined;
@@ -9,6 +9,7 @@ x86-64-v3 的机器（Haswell / Zen 起）都有这两组指令，没有的报 p
     try Aes128Gcm.decrypt(pt, ct, tag, ad, nonce, key);    // 标签不对是 error.authentication_failed
 *//
 
+import builtin;
 import .kdf.{timing_safe_eql};
 import .chacha.{AuthenticationError};
 
@@ -43,7 +44,11 @@ fn broadcast(v: V2, comptime lane: u32) V4 {
 }
 
 fn require_cpu() void {
-    if (!#cpu_supports("aes") or !#cpu_supports("pclmul")) #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
+    if (builtin.arch == "aarch64") { // ARMv8 的加密扩展：AESE / AESMC 和 PMULL（Apple M1 起、Neoverse 都有）
+        if (!#cpu_supports("aes") or !#cpu_supports("pmull")) #panic("std.crypto: AES-GCM needs the ARMv8 AES and PMULL instructions");
+    } else {
+        if (!#cpu_supports("aes") or !#cpu_supports("pclmul")) #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
+    }
 }
 
 // 加密的轮密钥：AES-128 11 个、AES-256 15 个

@@ -9,7 +9,7 @@ run 起一个、两个管道一起读收齐输出、等它结束；run_with 还�
 Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
 不会把父进程别的可继承句柄漏过去）；每个子进程放进一个作业对象，kill 用 TerminateJobObject 连孙进程一起结束；
 管道是命名管道（父进程这头在事件版里是 overlapped、接完成端口，子进程那头是普通的）。
-Linux：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道 pipe2(O_CLOEXEC)。
+Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道带 CLOEXEC（posix.pipe_cloexec）。
 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
 Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
@@ -19,6 +19,7 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 import builtin;
 import std.core.mem;
 import std.core.math.time;
+import std.core.posix;
 import std.core.collections.{List};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
@@ -573,16 +574,28 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
                 if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) return error.out_of_memory; // O_RDONLY / O_WRONLY
             },
             .pipe => {
-                if (pipe2(&pipes[i], 0x80000) != 0) return error.system_resources; // O_CLOEXEC：父进程这头不会漏给子进程
+                if (posix.pipe_cloexec(&pipes[i]) != 0) return error.system_resources; // CLOEXEC：父进程这头不会漏给子进程
                 const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
                 if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) return error.out_of_memory;
             },
         }
     }
-    if (cmd.cwd != null and posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) return error.out_of_memory;
+    var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
+    var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
+    defer sh_argv.deinit(a);
+    if (cmd.cwd != null) {
+        if (posix.bionic) {
+            // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
+            sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
+            sh_argv.append_slice(a, argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
+            path = "/system/bin/sh";
+        } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
+            return error.out_of_memory;
+        }
+    }
     var pid: i32 = 0;
-    const path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
-    const r = posix_spawnp(&pid, path, &actions, &attr, argv.items.ptr, bs_environ());
+    const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
+    const r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, bs_environ());
     if (r != 0) {
         if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
         if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
@@ -610,11 +623,9 @@ extern fn posix_spawnattr_init(attr: *[42]u64) i32;
 extern fn posix_spawnattr_destroy(attr: *[42]u64) i32;
 extern fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32;
 extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
-extern fn pipe2(fds: *[2]i32, flags: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn close(fd: i32) i32;
-extern fn __errno_location() *i32;
 extern fn syscall(n: i64, ...) i64;
 extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
 
@@ -779,6 +790,16 @@ pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
         const out = try mem.alloc(a, u8, len as usize);
         _ = WideCharToMultiByte(65001, 0, &w, n as i32, out.ptr, len, null, null);
         return out;
+    } else if (#tag_name(builtin.os) == "macos") { // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl）
+        // 没有 /proc：dyld 给的路径（可能经符号链接、带 ..），realpath 理成真的全路径
+        var raw: [4096]u8 = undefined;
+        var size: u32 = raw.len as u32;
+        if (_NSGetExecutablePath(&raw, &size) != 0) return null;
+        var real: [4096]u8 = undefined;
+        const p: [*:0]const u8 = realpath(&raw, &real) orelse (&raw as [*:0]const u8); // 理不了（不大可能）就用 dyld 给的
+        var n: usize = 0;
+        while (p[n] != 0) n += 1;
+        return try mem.dupe(a, u8, p[0..n]);
     } else {
         var buf: [4096]u8 = undefined;
         const n = readlink("/proc/self/exe", &buf, buf.len);
@@ -794,6 +815,8 @@ pub fn exit(code: u8) noreturn {
 }
 
 @link_name("exit") extern fn c_exit(code: i32) noreturn;
+extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) i32;
+extern fn realpath(path: [*]const u8, resolved: [*]u8) ?[*:0]const u8;
 
 // ---------------------------------------------------------------- 环境变量
 

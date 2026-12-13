@@ -1,4 +1,5 @@
 // 属性的编译期检查（syntax.md 第 4.1 节）：不认识的、用错地方的、参数不对的报 S025；用到 @deprecated 的警告 S105；
+// #only: x86_64
 // packed struct 的字段和位数、@layout(.packed) 的字段；位域、紧排结构体的字段不能取地址
 @cold // #error(S025): doesn't apply to a global variable
 const limit: u32 = 1;

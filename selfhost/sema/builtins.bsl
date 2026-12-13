@@ -209,8 +209,9 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         const op: hir.Intr = if (name == "clmul") .clmul else if (name == "deposit_bits") .deposit_bits else .extract_bits;
         return intrinsic(b, a.ty, s, op, &.{ a, c });
     }
-    if (name.starts_with("aes_")) { // x86 的 AES-NI（同 C++ 版）：一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)
-        if (!arch_only(b, name, .x86_64, s)) return error_expr(b, s);
+    // AES 的一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)，照 x86 的 AES-NI 的意思：
+    // x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展（AESE / AESMC / AESD / AESIMC 拼出同样的结果；2026-12-13 加的，都是硬件、常数时间）
+    if (name.starts_with("aes_")) {
         const op: ?hir.Intr = if (name == "aes_round") .aes_round else if (name == "aes_last_round") .aes_last_round else if (name == "aes_inv_round") .aes_inv_round else if (name == "aes_inv_last_round") .aes_inv_last_round else if (name == "aes_inv_mix") .aes_inv_mix else if (name == "aes_keygen_assist") .aes_keygen_assist else null;
         if (op) |o| {
             const one = o == .aes_inv_mix;
@@ -367,9 +368,11 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
                 rep(b, "S002", arg.span, $"'#{name}' takes a float, found {tname(b, x.ty)} (convert with 'as f64')");
                 return error_expr(b, s);
             }
-            // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：glibc 有，Windows 的 C 运行时（UCRT、mingw）没有（自己定的：不模拟）
-            if (b.x.c.w.opts.target.is_windows() and types.scalar_of(x.ty).data.float == .f128) {
-                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which Windows doesn't have (glibc does); compute in f80 or f64");
+            // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：只有 glibc 有（platform.Target.has_quad_math）
+            const t = b.x.c.w.opts.target;
+            if (!t.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
+                const instead = if (t.arch == .x86_64) "f80 or f64" else "f64";
+                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.os_label()} doesn't have (glibc does); compute in {instead}");
                 return error_expr(b, s);
             }
             ft = x.ty;

@@ -189,6 +189,8 @@ static uint64_t random_seed(void) {
     if (rand_s(&lo) == 0 && rand_s(&hi) == 0) s = (uint64_t)hi << 32 | lo;
 #elif defined(__APPLE__)
     if (getentropy(&s, sizeof s) != 0) s = 0;
+#elif defined(__ANDROID__)
+    arc4random_buf(&s, sizeof s); // Bionic 一直都有（getrandom / getentropy 要 API 28）
 #else
     if (getrandom(&s, sizeof s, 0) != (ssize_t)sizeof s) s = 0;
 #endif
@@ -590,6 +592,9 @@ uint8_t *bs_sys_alloc(size_t size, size_t align) {
     size = (size + align - 1) / align * align;
 #ifdef _WIN32
     return _aligned_malloc(size ? size : align, align);
+#elif defined(__ANDROID__)
+    void *p = nullptr; // Bionic 的 aligned_alloc 要 API 28；posix_memalign 一直都有（同样用 free 放）
+    return posix_memalign(&p, align, size ? size : align) == 0 ? (uint8_t *)p : nullptr;
 #else
     return aligned_alloc(align, size ? size : align);
 #endif
@@ -1161,8 +1166,14 @@ void bs_test_free(void *state, uint8_t *p, size_t size, size_t align) { bs_debug
 static _Thread_local uint64_t bs_test_jmp[35];
 static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_call，这个测试算失败、别的照跑
 
-// std.co 链进来时有：跳回来以后清掉“当前协程”（那个协程没跑完、它的 defer 也没跑）
-[[gnu::weak]] void bs_co_after_panic(void);
+// ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它
+#if defined(__APPLE__)
+[[gnu::used, gnu::visibility("default")]] const char *__asan_default_options(void) { return "abort_on_error=0"; }
+#endif
+
+// 跳回来以后清掉“当前协程”（那个协程没跑完、它的 defer 也没跑）：std.co 链进来时它的定义盖掉这个空的。
+// 弱定义而不是弱引用：Mach-O 的链接器不收没定义的弱引用（ELF、COFF 也都认弱定义）
+[[gnu::weak]] void bs_co_after_panic(void) {}
 
 // 有调试器挂着（basalt test --debug、编辑器里调试）：panic 和 #expect 失败时停在那里，调用栈就是出事的地方
 static bool bs_debugger_attached(void) {
@@ -1317,7 +1328,7 @@ uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uin
         e = t->fuzz ? t->fuzz(data, size) : t->each ? t->each(which) : t->fn();
     } else {
         panicked = true;
-        if (bs_co_after_panic) bs_co_after_panic();
+        bs_co_after_panic();
     }
     bs_test_active = false;
     bs_current_test = nullptr;

@@ -1,4 +1,5 @@
 // #cpu_supports 的名字编译期查（clang 的 __builtin_cpu_supports 认的那些）、要编译期就知道；#black_box 要有类型的值；初等函数收浮点
+// #only: x86_64
 fn pick(name: []const u8) bool {
     return #cpu_supports(name); // #error(S019): known at compile time
 }
