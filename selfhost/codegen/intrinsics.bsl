@@ -195,6 +195,11 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             _ = e.call_intrinsic("llvm.x86.sse.ldmxcsr", &.{}, &.{slot});
             return .{};
         },
+        .read_fpcr => return .{ .a = e.call_intrinsic("llvm.aarch64.get.fpcr", &.{}, &.{}) },
+        .write_fpcr => {
+            _ = e.call_intrinsic("llvm.aarch64.set.fpcr", &.{}, &.{a0});
+            return .{};
+        },
         .assume => {
             if (e.opts.checks) {
                 e.require(a0.?) {

@@ -202,7 +202,7 @@ pub const Intr = enum {
     min, max, abs,
     sqrt, floor, ceil, trunc, round, fma,
     sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
-    cpu_supports, read_mxcsr, write_mxcsr,
+    cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
     black_box,
     atomic_load, atomic_store, atomic_rmw,
     cmpxchg,

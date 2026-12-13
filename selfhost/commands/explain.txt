@@ -317,6 +317,21 @@ Error: this way of writing it was removed (syntax.md section 24: a form that war
     comptime T: type       ->  T: type          (a type parameter is always known when compiling)
     import x.*             ->  import x.{a, b}  (in a folder's index.bsl, 'pub import x.*' still re-exports)
 
+@@ S033
+Error: this builtin exists only on one CPU architecture, and the target is another.
+
+'#read_mxcsr', '#write_mxcsr', '#cpu_supports' and the '#aes_…' group are x86-64 instructions; '#read_fpcr' and
+'#write_fpcr' are aarch64's. Code that differs per architecture goes under a condition known at compile time, so
+the other branch isn't checked or compiled:
+
+    if (builtin.arch == "aarch64") {
+        const r = #read_fpcr();
+    } else {
+        const m = #read_mxcsr();
+    }
+
+The target is this machine unless '--target=' says otherwise.
+
 @@ S031
 Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).
 Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an

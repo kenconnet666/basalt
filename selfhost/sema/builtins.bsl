@@ -11,6 +11,7 @@ import ..syntax.lexer.{tok_text};
 import .hir;
 import .types;
 import .code_index;
+import ..platform;
 
 // ---------------------------------------------------------------- 内建（syntax.md 第 11 节的表；第一组：常用的、不碰编译期求值的）
 
@@ -40,7 +41,7 @@ pub const builtin_names = [_][]const u8{
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
     "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
-    "write_mxcsr", "black_box",
+    "write_mxcsr", "read_fpcr", "write_fpcr", "black_box",
     // 控制、测试、调试
     "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
@@ -196,6 +197,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         return intrinsic(b, a.ty, s, op, &.{ a, c });
     }
     if (name.starts_with("aes_")) { // x86 的 AES-NI（同 C++ 版）：一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)
+        if (!arch_only(b, name, .x86_64, s)) return error_expr(b, s);
         const op: ?hir.Intr = if (name == "aes_round") .aes_round else if (name == "aes_last_round") .aes_last_round else if (name == "aes_inv_round") .aes_inv_round else if (name == "aes_inv_last_round") .aes_inv_last_round else if (name == "aes_inv_mix") .aes_inv_mix else if (name == "aes_keygen_assist") .aes_keygen_assist else null;
         if (op) |o| {
             const one = o == .aes_inv_mix;
@@ -789,7 +791,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         return intrinsic(b, tt.void_t, s, .prefetch, &.{ p, mk(b, tt.u8_t(), s, .{ .int = rw }), mk(b, tt.u8_t(), s, .{ .int = locality }) });
     }
     if (name == "cpu_supports") { // #cpu_supports("avx2")：运行时问 CPU（clang 的 __builtin_cpu_supports）
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        if (!takes(b, n, name, args.len, 1) or !arch_only(b, name, .x86_64, s)) return error_expr(b, s);
         const a = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
         if (a.data != .str) {
             if (!is_err(a.ty)) rep(b, "S019", args[0].span, $"'#cpu_supports' takes the feature's name as a string known at compile time");
@@ -812,6 +814,16 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         return intrinsic(b, tt.void_t, s, .eval_quota, &.{c});
     }
     return null;
+}
+
+// 只有一个架构有的内建（x86 的 AES-NI、MXCSR、__cpu_model；aarch64 的 FPCR）：目标不是它时报 S033，
+// 不交给 LLVM（选不了指令时 LLVM 会中止整个进程）。分平台的代码写在 if (builtin.arch == "…") 里：编译期就定，另一支不查
+fn arch_only(b: *Body, name: []const u8, arch: platform.Arch, at: ast.Span) bool {
+    const t = b.x.c.w.opts.target;
+    if (t.arch == arch) return true;
+    const want = if (arch == .aarch64) "aarch64" else "x86_64";
+    rep(b, "S033", at, $"'#{name}' is {want}-only, and the target is {t.name()} (put it under 'if (builtin.arch == \"{want}\")')");
+    return false;
 }
 
 // 向量寄存器几位：目标的基线（x86-64-v3 的 AVX2 是 256、aarch64 的 NEON 是 128）；函数的特性里有 avx512f 是 512
@@ -1111,12 +1123,20 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         return intrinsic(b, tt.bool_t, s, .is_constant, &.{a});
     }
     if (name == "read_mxcsr") { // x86 的 MXCSR（舍入方式、FTZ / DAZ……）：按线程的
-        if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+        if (!takes(b, n, name, args.len, 0) or !arch_only(b, name, .x86_64, s)) return error_expr(b, s);
         return intrinsic(b, tt.int_t(32, false, false), s, .read_mxcsr, &.{});
     }
     if (name == "write_mxcsr") {
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        if (!takes(b, n, name, args.len, 1) or !arch_only(b, name, .x86_64, s)) return error_expr(b, s);
         return intrinsic(b, tt.void_t, s, .write_mxcsr, &.{expr(b, args[0], tt.int_t(32, false, false))});
+    }
+    if (name == "read_fpcr") { // aarch64 的 FPCR（舍入方式、FZ……）：按线程的
+        if (!takes(b, n, name, args.len, 0) or !arch_only(b, name, .aarch64, s)) return error_expr(b, s);
+        return intrinsic(b, tt.int_t(64, false, false), s, .read_fpcr, &.{});
+    }
+    if (name == "write_fpcr") {
+        if (!takes(b, n, name, args.len, 1) or !arch_only(b, name, .aarch64, s)) return error_expr(b, s);
+        return intrinsic(b, tt.void_t, s, .write_fpcr, &.{expr(b, args[0], tt.int_t(64, false, false))});
     }
     if (name == "call") return call_builtin(b, n, args);
     if (name == "compile_error" or name == "compile_error_at") return compile_error(b, n, name, args);
