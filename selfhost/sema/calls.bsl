@@ -230,6 +230,7 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
         rep(b, "S012", at, $"{tname(b, recv.ty)} has no method '{name}'");
         return null;
     }
+    note_first_call(b, func.?, at);
     const ps = sig.?.data.function.params;
     const self = self_value(b, recv, ps[0], t, at, name) orelse return null;
     var all: List(*hir.Expr) = .{};
@@ -238,6 +239,13 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
         if (i + 1 < ps.len) all.push(b.al(), coerce(b, a, ps[i + 1])).!;
     }
     return mk(b, sig.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = all.to_owned_slice(b.al()).! } });
+}
+
+// 泛型类型实例的方法第一次在哪里调、谁调的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
+fn note_first_call(b: *Body, func: *hir.Function, at: ast.Span) void {
+    if (func.owner == null or b.x.c.w.first_call.contains(func)) return;
+    b.x.c.w.first_call.put(b.al(), func, b.at(at)).!;
+    if (func.made_in == null) func.made_in = b.func;
 }
 
 // S017：不是 pub 的，附注指到声明
@@ -300,7 +308,7 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize) *hir.Expr {
     const sig = func.ty orelse return error_expr(b, n.span);
-    if (func.owner != null and func.body == null and !b.x.c.w.first_call.contains(func)) b.x.c.w.first_call.put(b.al(), func, b.at(n.span)).!; // 方法体里报错时附注指到这里
+    note_first_call(b, func, n.span);
     const params = sig.data.function.params;
     // 编译期的参数、类型参数的函数按泛型调（generic_call 造实例）；走到这里的是经值、经接口这类拿不到实参的调法
     var ct_param = func.comptime_only;
@@ -772,11 +780,15 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         func.display = fmt.alloc_print(a, $"{func.display}{shown}").!;
     }
     func.site = b.at(at);
+    func.made_in = b.func;
     func.bounds = bounds.to_owned_slice(a).!;
     m.fn_instances.put(a, key, func).!;
     const first_diag = m.w.diags.items.len;
     resolve_signature(m.w, func);
-    if (m.w.diags.items.len > first_diag) m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here").!); // 签名里的错也指到调用处
+    if (m.w.diags.items.len > first_diag) { // 签名里的错也指到调用处
+        m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here").!);
+        note_made_chain(m.w, first_diag, func);
+    }
     return func;
 }
 

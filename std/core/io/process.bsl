@@ -790,6 +790,16 @@ pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
         const out = try mem.alloc(a, u8, len as usize);
         _ = WideCharToMultiByte(65001, 0, &w, n as i32, out.ptr, len, null, null);
         return out;
+    } else if (#tag_name(builtin.os) == "macos") { // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl）
+        // 没有 /proc：dyld 给的路径（可能经符号链接、带 ..），realpath 理成真的全路径
+        var raw: [4096]u8 = undefined;
+        var size: u32 = raw.len as u32;
+        if (_NSGetExecutablePath(&raw, &size) != 0) return null;
+        var real: [4096]u8 = undefined;
+        const p: [*:0]const u8 = realpath(&raw, &real) orelse (&raw as [*:0]const u8); // 理不了（不大可能）就用 dyld 给的
+        var n: usize = 0;
+        while (p[n] != 0) n += 1;
+        return try mem.dupe(a, u8, p[0..n]);
     } else {
         var buf: [4096]u8 = undefined;
         const n = readlink("/proc/self/exe", &buf, buf.len);
@@ -805,6 +815,8 @@ pub fn exit(code: u8) noreturn {
 }
 
 @link_name("exit") extern fn c_exit(code: i32) noreturn;
+extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) i32;
+extern fn realpath(path: [*]const u8, resolved: [*]u8) ?[*:0]const u8;
 
 // ---------------------------------------------------------------- 环境变量
 
