@@ -688,6 +688,15 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
                 return null;
             }
         }
+        // where T: A + B：拼起来的接口里同名的方法用哪个的默认实现看不出来，报错
+        for (bounds.items) |prev| {
+            if (prev.ty != st or prev.iface == it_t.data.interface_) continue;
+            for (it_t.data.interface_.methods.items) |mm| {
+                if (prev.iface.method_index(mm.name) != null) {
+                    m.err("S027", m.at(wi.iface.?.span), fmt.alloc_print(a, $"'{tname(b, st)}' is constrained by two interfaces that both have a method '{mm.name}': which default to use is unclear; drop one, or put the method in one interface that uses the other").!);
+                }
+            }
+        }
         bounds.push(a, .{ .ty = st, .iface = it_t.data.interface_ }).!;
     }
     // inline fn 的尾随块参数里的 $X（Fn($X) void，只出现在块的参数里）：每次贴的时候按实参定，这里先绑占位的类型；

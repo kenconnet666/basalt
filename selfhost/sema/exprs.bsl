@@ -919,6 +919,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 rep(b, "S006", u.operand.span, $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'");
                 return error_expr(b, n.span);
             }
+            if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
             const e = check(b, u.operand, null);
             if (is_err(e.ty)) return e;
             if (unaligned_place(e)) {
@@ -986,6 +987,23 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
     tmp.is_mut = !p.is_const;
     pre.stmts.push(b.al(), var_stmt(b, lit.span, tmp, v)).!;
     const addr = mk(b, tt.pointer(p.elem, p.is_const, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
+    return stmt_expr(b, addr.ty, at, pre, addr);
+}
+
+// &T{ … }：同 &.{ … } 落在 *T 上（pointer_literal），类型写在字面量上：在函数的栈上放一个临时值、取它的地址（*T，能落到 *const T）
+fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const v = check(b, lit, null);
+    if (is_err(v.ty)) return v;
+    if (b.func == null) {
+        rep(b, "S016", lit.span, $"a global can't point at a temporary: declare the value ('const x = T{{ … }};') and use '&x'");
+        return error_expr(b, at);
+    }
+    const pre = new_block(b, at);
+    const tmp = hidden_local(b, "__lit", v.ty, lit.span);
+    tmp.is_mut = true;
+    pre.stmts.push(b.al(), var_stmt(b, lit.span, tmp, v)).!;
+    const addr = mk(b, tt.pointer(v.ty, false, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
     return stmt_expr(b, addr.ty, at, pre, addr);
 }
 
