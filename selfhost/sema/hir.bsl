@@ -14,15 +14,9 @@ pub const Value = union(enum) {
     bool_: bool,
     str: Str,
     ty: *Type,
-    // 别的编译期常量（结构体、数组、浮点……：schema.Infer(user_schema)）；实例按它渲染出的键分。
-    // 是一个 *Expr（用 value_expr 取）：直接写 *Expr 时检查器报 S015——Env = HashMap(…, Value) 造实例要解析 Value，顺着 *Expr 把 Expr 的字段
-    // 也解析了，碰到还在解析的 ?*Env（指针指向的类型没有按需解析，docs/plan.md 记着要改）
-    expr: *anyopaque,
+    // 别的编译期常量（结构体、数组、浮点……：schema.Infer(user_schema)）；实例按它渲染出的键分
+    expr: *Expr,
 };
-
-pub fn value_expr(v: Value) *Expr {
-    return v.expr as *Expr;
-}
 
 // 编译期的字符串实参：at 是字面量写在哪（#compile_error_at 报在调用处的那个字符串里，同 C++ 绑定的是那个 StrConst）
 pub const Str = struct { text: []const u8, at: Span = .{} };

@@ -465,7 +465,17 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         return error_expr(b, n.span);
     }
     const m = &w.mods[unit];
-    const tpl = Ctx{ .c = m, .owner, .env = if (owner) |o| o.named().?.env else null };
+    // 模板的绑定：所在类型实例的，加上前面已经给了的类型参数、编译期参数（mem.dupe(a, []const u8, &.{ x })：xs 的类型 []const T 知道了，
+    // &.{ … } 照它查）
+    const tpl_env = mem.create(b.al(), hir.Env).!;
+    tpl_env.* = .{};
+    if (owner) |o| {
+        if (o.named().?.env) |te| {
+            var it = te.iter();
+            while (it.next()) |e| tpl_env.put(b.al(), e.key, e.value).!;
+        }
+    }
+    const tpl = Ctx{ .c = m, .owner, .env = tpl_env };
     const np = f.params.len;
     const checked = mem.alloc(b.al(), ?*hir.Expr, np).!;
     const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
@@ -483,6 +493,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         const p = f.params[i];
         if (is_type_kw(p.ty)) {
             fixed[i] = .{ .ty = resolve_type(b.ctx(), a) };
+            tpl_env.put(b.al(), p.name, fixed[i].?).!;
             continue;
         }
         if (a.data == .lambda) lams[i] = a;
@@ -501,11 +512,12 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
                 .str => |v| .{ .str = .{ .text = v, .at = e.span } },
                 else => blk: {
                     if (is_err(e.ty)) return error_expr(b, n.span);
-                    if (is_constant(e) and const_key(b.al(), e) != null) break :blk .{ .expr = e as *anyopaque }; // 常量的结构体、数组：按渲染出的键分实例
+                    if (is_constant(e) and const_key(b.al(), e) != null) break :blk .{ .expr = e }; // 常量的结构体、数组：按渲染出的键分实例
                     rep(b, "S019", a.span, $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
                     return error_expr(b, n.span);
                 },
             };
+            tpl_env.put(b.al(), p.name, fixed[i].?).!;
             continue;
         }
         if (want) |t| {
@@ -665,7 +677,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         if (checked[i]) |c| {
             infer(b, p.ty, c.ty, env, vars.items);
         } else if (fixed[i]) |v| {
-            if (v == .expr) infer(b, p.ty, hir.value_expr(v).ty, env, vars.items); // comptime s: $S：按常量的类型推
+            if (v == .expr) infer(b, p.ty, v.expr.ty, env, vars.items); // comptime s: $S：按常量的类型推
         }
     }
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
@@ -1311,19 +1323,28 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     defer rparams.deinit(b.al());
     var rargs: List(?*ast.Node) = .{};
     defer rargs.deinit(b.al());
+    var rdecl: List(usize) = .{}; // 运行时参数在声明里是第几个（取默认值用）
+    defer rdecl.deinit(b.al());
+    // 尾随块交给按位置给完以后的下一个参数（它要是 Fn）；再后面没给的用默认值（memo(a, deps, || f(x)) 后面的 at: Src = #src()）
+    const trailing_at = self_n + c.args.len;
+    var trailing_param: ?usize = null; // 收尾随块的运行时参数
     for (f.params, 0..) |*p, k| {
         if (compile_time_param(p.*)) continue;
+        if (k == trailing_at and c.trailing != null) trailing_param = rparams.items.len;
         rparams.push(b.al(), p).!;
-        rargs.push(b.al(), if (k < self_n) null else if (k - self_n < c.args.len) c.args[k - self_n] else c.trailing).!;
+        rdecl.push(b.al(), k).!;
+        rargs.push(b.al(), if (k < self_n) null else if (k - self_n < c.args.len) c.args[k - self_n] else if (k == trailing_at) c.trailing else null).!;
     }
     const total = self_n + c.args.len + (if (c.trailing != null) 1 else 0);
     if (c.trailing) |tb| {
-        if (sig.params.len == 0 or sig.params[sig.params.len - 1].data != .closure) {
-            rep(b, "S010", tb.span, $"a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '{func.display}' has none");
+        if (trailing_param == null or sig.params[trailing_param.?].data != .closure) {
+            rep(b, "S010", tb.span, $"a trailing block goes to an 'inline fn' parameter of type 'Fn', the one after the given arguments; '{func.display}' has none there");
             return error_expr(b, n.span);
         }
     }
-    if (total != f.params.len) {
+    var missing_ok = total <= f.params.len;
+    for (f.params[#min(total, f.params.len)..]) |p| missing_ok = missing_ok and p.value != null;
+    if (!missing_ok) {
         const note = if (c.trailing != null) " (the trailing block is the last)" else "";
         rep(b, "S010", n.span, $"'{func.display}' takes {f.params.len - self_n} arguments{note}, got {total - self_n}");
         return error_expr(b, n.span);
@@ -1384,7 +1405,17 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
             return error_expr(b, n.span);
         }
         const given = if (i < pre.len) pre[i] else null;
-        const v = if (i < self_n) coerce(b, self_arg.?, pt) else if (given) |g| coerce(b, g, pt) else expr(b, arg.?, pt);
+        var v: *hir.Expr = undefined;
+        if (i < self_n) {
+            v = coerce(b, self_arg.?, pt);
+        } else if (given) |g| {
+            v = coerce(b, g, pt);
+        } else if (arg) |x| {
+            v = expr(b, x, pt);
+        } else { // 没给：默认值（#src() 是调用处）
+            const d = call_default(b, func, i, rdecl.items[i], n.span) orelse return error_expr(b, n.span); // 默认值报过错
+            v = coerce(b, d, pt);
+        }
         const l = mem.create(b.al(), hir.Local).!;
         l.* = .{ .name = p.name, .ty = v.ty, .span = b.at(p.span) };
         blk.stmts.push(b.al(), var_stmt(b, p.span, l, v)).!;
