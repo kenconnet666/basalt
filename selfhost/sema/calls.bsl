@@ -147,8 +147,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const func = found orelse {
                 if (t.data == .struct_ and t.data.struct_.field_index(f.name) != null) return call_value(b, n, field(b, c.callee, f, null), c.args); // 字段是 Fn / *fn
                 // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
-                const no_std = base.ty.data == .slice and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null;
-                const hint = if (no_std) " (methods on slices and strings come from std: import std.core.str)" else "";
+                const no_std = (base.ty.data == .slice and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null) or
+                    ((base.ty.data == .int or base.ty.data == .float) and !base.ty.is_untyped() and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
+                const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)" else "";
                 rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
                 return error_expr(b, n.span);
             };
@@ -192,6 +193,7 @@ fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     const tt = b.tt();
     switch (base.ty.data) {
         .slice => return base,
+        .int, .float => return if (base.ty.is_untyped()) null else base, // 数：x.clamp(lo, hi)（没定类型的字面量先写 as）
         .pointer => |p| {
             if (p.many or p.elem.data != .array) return null;
             return coerce(b, base, tt.slice(p.elem.data.array.elem, p.is_const));
@@ -205,9 +207,13 @@ fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     }
 }
 
-// 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)；只来自 std 固定的模块，用户不能加）：
-// 字节的切片先找 std.core.text.str（按字符串的意思）、再找 std.core.collections.slice，别的切片只找后者；要是 pub 的函数
+// 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)、x.clamp(lo, hi)；只来自 std 固定的模块，用户不能加）：
+// 字节的切片先找 std.core.text.str（按字符串的意思）、再找 std.core.collections.slice，别的切片只找后者；整数、浮点找 std.core.math.num；要是 pub 的函数
 fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
+    if (recv.data == .int or recv.data == .float) {
+        const s = std_decl(b.x.c.w, "std.core.math.num", name) orelse return null;
+        return if (s.kind == .fn_ and s.is_pub) s else null;
+    }
     if (recv.data != .slice) return null;
     const e = recv.data.slice.elem;
     const bytes = e.data == .int and e.data.int.bits == 8 and !e.data.int.is_signed;

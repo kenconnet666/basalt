@@ -19,6 +19,7 @@ pub import .math;
 pub import .math.decimal;
 pub import .math.fixed;
 pub import .math.simd;
+pub import .math.num;
 pub import .diag.log;
 pub import .c;
 pub import .text;

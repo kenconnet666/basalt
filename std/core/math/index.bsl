@@ -46,13 +46,7 @@ pub const Math(T: type) = struct {
         return rad * ((180.0 / pi) as T);
     }
 
-    pub fn clamp(x: T, lo: T, hi: T) T {
-        return #min(#max(x, lo), hi);
-    }
-
-    pub fn lerp(a: T, b: T, t: T) T {
-        return a + (b - a) * t;
-    }
+    // clamp、lerp 是数的方法：x.clamp(lo, hi)、a.lerp(b, t)（std.core.math.num）
 
     // 差在 eps 以内（绝对的；比较接近 0 的值用它）
     pub fn approx_eq(a: T, b: T, eps: T) bool {
@@ -343,8 +337,6 @@ pub const Mat3 = F32.Mat3;
 pub const Mat4 = F32.Mat4;
 pub const radians = F32.radians;
 pub const degrees = F32.degrees;
-pub const clamp = F32.clamp;
-pub const lerp = F32.lerp;
 pub const approx_eq = F32.approx_eq;
 pub const dot = F32.dot;
 pub const cross = F32.cross;
