@@ -549,7 +549,23 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         }
         rt += 1;
     }
+    if (args.items.len == 0) {
+        if (constant_inline(b, inst)) |k| return k;
+    }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } });
+}
+
+// 没有运行时实参的 inline fn 实例、体就是 return 一个常量（simd.has("sse2") 在 --cpu 的档里）：调用处直接是这个常量，
+// #is_constant、编译期就知道条件的 if 都认（不然要等 LLVM 内联完才折掉）。实例的体这时查（只查这种小的）
+fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
+    if (!inst.inline_always or inst.decl.body == null) return null;
+    const fb = inst.decl.body.?;
+    if (fb.data != .block or fb.data.block.stmts.len != 1) return null;
+    if (!ensure_body(b.x.c.w, inst)) return null;
+    const body = inst.body orelse return null;
+    if (body.stmts.items.len != 1 or body.stmts.items[0].data != .return_) return null;
+    const v = body.stmts.items[0].data.return_.value orelse return null;
+    return if (is_constant(v)) v else null;
 }
 
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留
@@ -686,6 +702,15 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
             if (satisfies(b, st, it_t.data.interface_)) |why| {
                 rep(b, "S027", at, $"{why}");
                 return null;
+            }
+        }
+        // where T: A + B：拼起来的接口里同名的方法用哪个的默认实现看不出来，报错
+        for (bounds.items) |prev| {
+            if (prev.ty != st or prev.iface == it_t.data.interface_) continue;
+            for (it_t.data.interface_.methods.items) |mm| {
+                if (prev.iface.method_index(mm.name) != null) {
+                    m.err("S027", m.at(wi.iface.?.span), fmt.alloc_print(a, $"'{tname(b, st)}' is constrained by two interfaces that both have a method '{mm.name}': which default to use is unclear; drop one, or put the method in one interface that uses the other").!);
+                }
             }
         }
         bounds.push(a, .{ .ty = st, .iface = it_t.data.interface_ }).!;

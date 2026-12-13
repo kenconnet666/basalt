@@ -11,6 +11,7 @@ import std.core.mem;
 import std.core.collections.{List, HashMap, Set};
 import ..load;
 import ..platform;
+import ..syntax.doc;
 import .code_index;
 import ..syntax.ast;
 import .types;
@@ -146,6 +147,7 @@ pub const Options = struct {
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
     target: platform.Target = platform.host, // 目标平台：builtin.os / builtin.arch、#lanes、f128 的数学函数
+    cpu: ?platform.Cpu = null, // --cpu= 的档（空的是目标的默认档）：#lanes 的宽度、#cpu_supports 在检查时就知道的那些
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
@@ -365,6 +367,7 @@ pub const World = struct {
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
     attr_sets: List([]*hir.Expr) = .{},
+    doc_lines: HashMap(u32, doc.Lines) = .{}, // #doc / #decls / #params 读文档注释：模块的行表（用到才建）
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
     escapes: List(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escape_clears: List(EscapeClear) = .{}, // defer 里给同一个地方赋了别的：出口时一定清了，不报

@@ -283,6 +283,55 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     return error_expr(b, n.span);
 }
 
+// 模块里的名字当值（geo.counter、#field(geo, "counter")）：别的模块 pub 的全局变量；geo.dot 函数当值；geo.Vec2 类型当值
+pub fn module_member_value(b: *Body, m: *Symbol, base: *ast.Node, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type) *hir.Expr {
+    const s = module_member(b.x, m, base, name, name_span, false) orelse return error_expr(b, span);
+    switch (s.kind) {
+        .global => {
+            const g = s.global orelse return error_expr(b, span);
+            deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(span));
+            return global_ref(b, g, span);
+        },
+        .fn_ => {
+            if (s.generic) {
+                rep(b, "S026", span, $"'{name}' is generic; it can't be used as a value (call it, or wrap the call in a lambda)");
+                return error_expr(b, span);
+            }
+            resolve(&b.x.c.w.mods[s.owner], s);
+            const func = s.func orelse return error_expr(b, span);
+            return fn_value_of(b, func, name, span, expected);
+        },
+        .module, .builtin_module => rep(b, "S002", span, $"'{name}' is a module, not a value"),
+        .type => return type_value(b, s.ty, span),
+        else => rep(b, "S002", span, $"'{name}' is a type, not a value"),
+    }
+    return error_expr(b, span);
+}
+
+// 类型上取成员当值（T.名字、#field(T, 名字)）：Color.green、Shape.none；Pool(u8).made：类型里的常量、变量；S.Out：类型里的类型；
+// Vec2.add：类型上的函数（self 是第一个参数）
+pub fn type_member_value(b: *Body, t: *Type, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type) *hir.Expr {
+    if (is_err(t)) return error_expr(b, span);
+    if (type_member(b.x.c.w, t, name)) |m| {
+        if (m.kind == .type) return type_value(b, m.ty, span);
+        return if (m.global) |g| global_ref(b, g, span) else error_expr(b, span);
+    }
+    switch (t.data) {
+        .enum_ => |et| {
+            if (et.member_index(name) != null) return enum_member(b, t, name, span);
+        },
+        .union_ => |ut| {
+            if (ut.variant_index(name) != null) return union_void(b, t, name, span);
+        },
+        else => {},
+    }
+    if (t.named() != null) {
+        if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, span, expected);
+    }
+    rep(b, "S012", name_span, $"'{tname(b, t)}' has no member '{name}'");
+    return error_expr(b, span);
+}
+
 // 读一个全局变量；没定类型的模块常量不生成变量，读到的地方直接是它的值
 fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
     const t = g.ty orelse return error_expr(b, span); // 只解析声明（不查函数体、初值）时没写类型的是空的
@@ -870,6 +919,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 rep(b, "S006", u.operand.span, $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'");
                 return error_expr(b, n.span);
             }
+            if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
             const e = check(b, u.operand, null);
             if (is_err(e.ty)) return e;
             if (unaligned_place(e)) {
@@ -937,6 +987,23 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
     tmp.is_mut = !p.is_const;
     pre.stmts.push(b.al(), var_stmt(b, lit.span, tmp, v)).!;
     const addr = mk(b, tt.pointer(p.elem, p.is_const, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
+    return stmt_expr(b, addr.ty, at, pre, addr);
+}
+
+// &T{ … }：同 &.{ … } 落在 *T 上（pointer_literal），类型写在字面量上：在函数的栈上放一个临时值、取它的地址（*T，能落到 *const T）
+fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const v = check(b, lit, null);
+    if (is_err(v.ty)) return v;
+    if (b.func == null) {
+        rep(b, "S016", lit.span, $"a global can't point at a temporary: declare the value ('const x = T{{ … }};') and use '&x'");
+        return error_expr(b, at);
+    }
+    const pre = new_block(b, at);
+    const tmp = hidden_local(b, "__lit", v.ty, lit.span);
+    tmp.is_mut = true;
+    pre.stmts.push(b.al(), var_stmt(b, lit.span, tmp, v)).!;
+    const addr = mk(b, tt.pointer(v.ty, false, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
     return stmt_expr(b, addr.ty, at, pre, addr);
 }
 
@@ -1295,51 +1362,11 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     }
     if (module_named(b.ctx(), f.base)) |m| {
         if (probe) probe_module(b.x.c, m, false);
-        // geo.counter：别的模块 pub 的全局变量；geo.dot 当值；geo.Vec2 类型当值
-        const s = module_member(b.x, m, f.base, name, f.name_span, false) orelse return error_expr(b, n.span);
-        switch (s.kind) {
-            .global => {
-                const g = s.global orelse return error_expr(b, n.span);
-                deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
-                return global_ref(b, g, n.span);
-            },
-            .fn_ => {
-                if (s.generic) {
-                    rep(b, "S026", n.span, $"'{name}' is generic; it can't be used as a value (call it, or wrap the call in a lambda)");
-                    return error_expr(b, n.span);
-                }
-                resolve(&b.x.c.w.mods[s.owner], s);
-                const func = s.func orelse return error_expr(b, n.span);
-                return fn_value_of(b, func, name, n.span, expected);
-            },
-            .module, .builtin_module => rep(b, "S002", n.span, $"'{name}' is a module, not a value"),
-            .type => return type_value(b, s.ty, n.span),
-            else => rep(b, "S002", n.span, $"'{name}' is a type, not a value"),
-        }
-        return error_expr(b, n.span);
+        return module_member_value(b, m, f.base, name, n.span, f.name_span, expected);
     }
     if (as_type_name(b.ctx(), f.base)) |t| {
-        // Color.green、Shape.none：类型上取成员；Pool(u8).made：类型里的常量、变量；S.Out：类型里的类型当值
         if (probe) probe_type(b.x.c, t, true);
-        if (is_err(t)) return error_expr(b, n.span);
-        if (type_member(b.x.c.w, t, name)) |m| {
-            if (m.kind == .type) return type_value(b, m.ty, n.span);
-            return if (m.global) |g| global_ref(b, g, n.span) else error_expr(b, n.span);
-        }
-        switch (t.data) {
-            .enum_ => |et| {
-                if (et.member_index(name) != null) return enum_member(b, t, name, n.span);
-            },
-            .union_ => |ut| {
-                if (ut.variant_index(name) != null) return union_void(b, t, name, n.span);
-            },
-            else => {},
-        }
-        if (t.named() != null) {
-            if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, n.span, expected); // Vec2.add 当值（self 是第一个参数）
-        }
-        rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no member '{name}'");
-        return error_expr(b, n.span);
+        return type_member_value(b, t, name, n.span, f.name_span, expected);
     }
     const base = field_base(b, n, f);
     if (probe) probe_type(b.x.c, base.ty, false);

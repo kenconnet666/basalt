@@ -8,7 +8,7 @@ import std.core.fmt;
 import std.core.mem;
 import ..sema.hir;
 import ..sema.types;
-import ..sema.builtins.{cpu_feature_bit};
+import ..sema.builtins.{cpu_feature_bit, arm_feature_index};
 import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
@@ -379,6 +379,13 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 
 // #cpu_supports("avx2")：compiler-rt / libgcc 启动时填的 __cpu_model.features[0] 和 __cpu_features2[0..3]（同 clang 的 __builtin_cpu_supports）
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
+    if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
+        const id = arm_feature_index(feature) orelse return e.bool_const(false);
+        const i32_t = e.int_t(32);
+        const f = e.runtime("bs_cpu_has_arm", i32_t, &.{i32_t}, false);
+        const r = e.call_rt(f, &.{e.i32_const(id)});
+        return e.api.build_i_cmp(e.b, .ne, r, e.i32_const(0), "");
+    }
     const bit = cpu_feature_bit(feature) orelse return e.bool_const(false); // 检查时认过名字
     const word = bit / 32;
     const mask = e.i32_const((1 as u32) << ((bit % 32) as u5));
