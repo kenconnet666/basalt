@@ -18,6 +18,15 @@ import std.core.concurrent.sync;
 import std.core.collections.{List};
 import std.core.collections.sort;
 
+// #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
+pub fn expect_note(text: []const u8, v: $T) void {
+    if (#type_kind(T) == .slice) {
+        io.println($"  {text} = \"{v}\"");
+    } else {
+        io.println($"  {text} = {v}");
+    }
+}
+
 // 生成的测试表的一行（运行时的 BsTest；结构体本来就照 C 的排法）；函数只在运行时里调，这里只看有没有
 const Test = struct {
     name: [*:0]const u8,
