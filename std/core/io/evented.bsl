@@ -181,6 +181,9 @@ pub const Evented = struct {
         stack_size: usize = 256 * 1024, // spawn 起的协程的栈
         // 别的线程（不是 run_blocking 交出去的）会 futex_wake 这个循环里等着的时设上：所有的都在等时不当成死锁，等别的线程来叫
         wake_from_threads: bool = false,
+        // Linux：false 时不用 io_uring，走没有它时的做法（要等的交给常驻线程、在 eventfd 上 poll）——同老内核、禁了 io_uring 的容器、
+        // qemu-user 上的情形；用例两种都跑，守住这条平常走不到的路（Windows 上不管）
+        io_uring: bool = true,
     };
 
     pub fn init(a: mem.Allocator, opts: Options) InitError!Evented {
@@ -218,7 +221,7 @@ pub const Evented = struct {
         if (builtin.os == .windows) {
             ev.port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) orelse return error.system_resources;
         } else {
-            ev.ring = Uring.init();
+            ev.ring = if (opts.io_uring) Uring.init() else Uring.none();
         }
         return ev;
     }
