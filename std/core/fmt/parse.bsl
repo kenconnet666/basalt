@@ -11,11 +11,22 @@ extern fn bs_parse_float_slow(s: [*]const u8, len: usize, bits: u32) f64;
 // invalid_number：不是这个写法；overflow：装不下
 pub const ParseError = error{ invalid_number, overflow };
 
-// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0
-pub fn parse_int(T: type, s: []const u8, base: u8) ParseError!T {
-    if (base < 2 or base > 36 or s.len == 0) return error.invalid_number;
+// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
+// base 是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
+pub fn parse_int(T: type, s: []const u8, base0: u8) ParseError!T {
+    if (s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
-    const digits = if (s[0] == '-' or s[0] == '+') s[1..] else s;
+    var digits = if (s[0] == '-' or s[0] == '+') s[1..] else s;
+    var base = base0;
+    if (base == 0) {
+        base = 10;
+        if (digits.len > 2 and digits[0] == '0') {
+            const p = digits[1] | 0x20; // 大小写都认
+            base = if (p == 'x') 16 else if (p == 'o') 8 else if (p == 'b') 2 else 10;
+            if (base != 10) digits = digits[2..];
+        }
+    }
+    if (base < 2 or base > 36) return error.invalid_number;
     if (digits.len == 0 or digits[0] == '_' or digits[^1] == '_') return error.invalid_number;
     const unsigned = ~(0 as T) > 0;
     var v: T = 0;

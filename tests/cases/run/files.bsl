@@ -1,5 +1,5 @@
 // 文件（std.md 第 3.3 节，阻塞版的 Io）：建目录、写 / 读整个文件、按偏移读写、追加、stat、touch、原子替换、列目录、改名、删除、
-// 连着建几层（make_path）、删整棵树（delete_tree）；
+// 连着建几层（make_path）、删整棵树（delete_tree）、递归列出文件（walk）、在不在（exists / is_dir / is_file）；
 // 错误映射到 FsError（不存在、已经有了）；路径是 UTF-8（中文文件名）
 // #output: read hello world 11
 // #output: at world! 12
@@ -11,6 +11,7 @@
 // #output: errors not_found already_exists not_found
 // #output: cleaned not_found
 // #output: dots true
+// #output: walk 3 x/.hidden/skip.txt x/y/z/deep.txt 2 true true false false
 // #output: tree true not_found ok
 import std.core.io;
 import std.core.io.process;
@@ -104,6 +105,14 @@ pub fn main() !void {
     try io.write_file(fs, "basalt-files-tree/x/y/z/deep.txt", "deep");
     try io.write_file(fs, "basalt-files-tree/x/top.txt", "top");
     const made = (try fs.stat("basalt-files-tree/x/y/z")).is_dir;
+    try fs.make_path("basalt-files-tree/x/.hidden");
+    try io.write_file(fs, "basalt-files-tree/x/.hidden/skip.txt", "skip");
+    const all = try io.walk(fs, a, "basalt-files-tree", null); // 相对的路径、按字节排好
+    defer io.free_walk(a, all);
+    const shown = try io.walk(fs, a, "basalt-files-tree", |e| e.is_dir and e.name.starts_with(".")); // . 开头的文件夹不进去
+    defer io.free_walk(a, shown);
+    const kinds = [_]bool{ io.exists(fs, "basalt-files-tree/x"), io.is_dir(fs, "basalt-files-tree/x"), io.is_file(fs, "basalt-files-tree/x"), io.exists(fs, "basalt-files-tree/none") };
+    io.println($"walk {all.len} {all[0]} {all[^1]} {shown.len} {kinds[0]} {kinds[1]} {kinds[2]} {kinds[3]}");
     try fs.delete_tree(a, "basalt-files-tree");
     const tree_gone = if (fs.stat("basalt-files-tree")) |_| "still there" else |e| #error_name(e);
     const again = if (fs.delete_tree(a, "basalt-files-tree")) |_| "ok" else |e| #error_name(e);

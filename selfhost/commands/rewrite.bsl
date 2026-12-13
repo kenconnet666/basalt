@@ -44,7 +44,7 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var files: List([]const u8) = .{};
     defer files.deinit(al);
     for (paths.items) |p| collect(al, p, &files);
-    files.items.sort_by(|x, y| mem.less(x.*, y.*));
+    files.items.sort();
     var changed: usize = 0;
     var failed: usize = 0;
     var blk = io.blocking();
@@ -198,20 +198,17 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
 
 // 路径是文件就是它；是文件夹就递归找 .bsl（跳过产物、依赖、. 开头的文件夹）
 fn collect(al: mem.Allocator, p: []const u8, out: *List([]const u8)) void {
-    var blk = io.blocking();
-    const entries = blk.read_dir(al, p) catch {
+    const files = io.walk(io.blocking(), al, p, skip_in_tree) catch {
         out.push(al, p).!; // 不是文件夹：当文件
         return;
     };
-    for (entries) |e| {
-        const sub = fmt.alloc_print(al, $"{p}{if (p.ends_with("/") or p.ends_with("\\")) "" else "/"}{e.name}").!;
-        if (e.is_dir) {
-            if (e.name.starts_with(".") or e.name == "basalt-out" or e.name == "node_modules") continue;
-            collect(al, sub, out);
-        } else if (e.name.ends_with(".bsl")) {
-            out.push(al, if (sub.starts_with("./")) sub[2..] else sub).!;
-        }
-    }
+    const base = if (p.starts_with("./")) p[2..] else p; // 显示时不带开头的 ./
+    for (files) |rel| out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel).!).!;
+}
+
+fn skip_in_tree(e: io.WalkEntry) bool {
+    if (e.is_dir) return e.name.starts_with(".") or e.name == "basalt-out" or e.name == "node_modules";
+    return !e.name.ends_with(".bsl");
 }
 
 // ---------------------------------------------------------------- 测试

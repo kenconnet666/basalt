@@ -13,6 +13,7 @@ selfhost、engine 的每个 .bsl 两边都切一遍，记号（种类、位置�
 
 import std.core.mem;
 import std.core.text.ascii;
+import std.core.text.{decode};
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
@@ -240,23 +241,10 @@ fn is_digit(c: u8, base: u32) bool {
     return ascii.is_digit(c);
 }
 
-// 一个 UTF-8 码点的字节数；坏的字节是 0
+// 一个 UTF-8 码点的字节数；坏的（不完整、过长的编码、代理区、大于 U+10FFFF）是 0
 fn utf8_len(s: []const u8) u32 {
-    const c = s[0];
-    const n: u32 = if (c < 0x80) 1 else if ((c & 0xE0) == 0xC0) 2 else if ((c & 0xF0) == 0xE0) 3 else if ((c & 0xF8) == 0xF0) 4 else 0;
-    if (n == 0 or n > s.len) return 0;
-    for (1..n) |i| {
-        if ((s[i] & 0xC0) != 0x80) return 0;
-    }
-    return n;
-}
-
-fn decode_codepoint(s: []const u8, n: u32) u32 {
-    const c = s[0];
-    if (n == 1) return c;
-    var cp: u32 = (c & (0xFF >> ((n + 1) as u5))) as u32;
-    for (1..n) |i| cp = (cp << 6) | ((s[i] & 0x3F) as u32);
-    return cp;
+    const d = decode(s);
+    return if (d.ok) d.len as u32 else 0;
 }
 
 const Lexer = struct {
@@ -716,7 +704,7 @@ const Lexer = struct {
         // 别的字符：多半是全角标点或者写在代码里的中文；连着的非 ASCII 字符合成一条错误
         const n = utf8_len(self.s[self.pos..]);
         if (n > 1) {
-            const first = decode_codepoint(self.s[self.pos..], n);
+            const first = decode(self.s[self.pos..]).cp;
             var end = start + n;
             while (end < self.len() and self.s[end] >= 0x80) {
                 const m = utf8_len(self.s[end..]);

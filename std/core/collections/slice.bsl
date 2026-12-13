@@ -76,7 +76,7 @@ pub fn min(xs: []const $T) ?T {
     if (xs.len == 0) return null;
     var m = xs[0];
     for (xs[1..]) |x| {
-        if (x < m) m = x;
+        if (before(x, m)) m = x;
     }
     return m;
 }
@@ -85,7 +85,7 @@ pub fn max(xs: []const $T) ?T {
     if (xs.len == 0) return null;
     var m = xs[0];
     for (xs[1..]) |x| {
-        if (m < x) m = x;
+        if (before(m, x)) m = x;
     }
     return m;
 }
@@ -99,18 +99,18 @@ pub fn sum(xs: []const $T) T {
 
 pub fn is_sorted(xs: []const $T) bool {
     for (1..xs.len) |i| {
-        if (xs[i] < xs[i - 1]) return false;
+        if (before(xs[i], xs[i - 1])) return false;
     }
     return true;
 }
 
-// 排好的（按 <）里找 x 的下标；有几个相等的给其中一个，没有给 null
+// 排好的（按自然的先后，见 before）里找 x 的下标；有几个相等的给其中一个，没有给 null
 pub fn binary_search(xs: []const $T, x: T) ?usize {
     var lo: usize = 0;
     var hi = xs.len;
     while (lo < hi) {
         const mid = lo + (hi - lo) / 2;
-        if (xs[mid] < x) lo = mid + 1 else if (x < xs[mid]) hi = mid else return mid;
+        if (before(xs[mid], x)) lo = mid + 1 else if (before(x, xs[mid])) hi = mid else return mid;
     }
     return null;
 }
@@ -151,10 +151,21 @@ pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bo
 // 快排（三数取中选轴，元素多时九数取中）、小段插入排序；递归超过 2·log₂n 层换堆排序（introsort，最坏 n log n）。
 // 比较是类型参数：按 < 的和按函数的各生成一份，内联得进去
 
+// 自然的先后（sort / is_sorted / binary_search / min / max 共用）：数按大小；字符串（字节的切片）按字节的字典序，同 mem.less
+// （2026-12-13 加的：以前字符串要写 sort_by(|x, y| mem.less(x.*, y.*))）
+fn before(x: $T, y: T) bool {
+    if (#type_kind(T) == .slice) {
+        if (#elem(T) != u8) #compile_error("ordering slices of slices only knows strings ([]const u8); use the *_by form");
+        return mem.less(x, y);
+    } else {
+        return x < y;
+    }
+}
+
 const Natural(T: type) = struct {
     fn less(self: Self, x: *const T, y: *const T) bool {
         _ = self;
-        return x.* < y.*;
+        return before(x.*, y.*);
     }
 };
 
@@ -296,6 +307,10 @@ test "原地改：反过来、填、排好" {
     try #expect(eql(&xs, &descending));
     fill(&xs, 7);
     try #expect(count(&xs, 7) == 5);
+    var names = [_][]const u8{ "pear", "apple", "fig", "apples" }; // 字符串按字节的字典序
+    sort(&names);
+    try #expect(names[0] == "apple" and names[1] == "apples" and names[3] == "pear" and is_sorted(&names));
+    try #expect(binary_search(&names, "fig").? == 2 and min(&names).? == "apple" and max(&names).? == "pear");
 }
 
 test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {

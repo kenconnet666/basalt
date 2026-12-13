@@ -59,7 +59,7 @@
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.core.decimal` | 内建十进制 `d64` … `d512` 的运算、转换、写法（检查器把运算符换成调它；第 4 节） | 自己写（规矩照 C# 的 decimal） | — |
-| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序） | 自己写（泛型留在 basalt） | — |
+| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序；`sort` / `is_sorted` / `binary_search` / `min` / `max` 按自然的先后：数按大小，字符串按字节的字典序） | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
 | `std.core.fsm` | 有限状态机（含层次的）：`fsm.Machine(State, Event, &.{ .{ .closed, .open, .opened }, … }, &.{ .{ 子, 父 } })`，转移表编译期查好、`fire` 查一次表（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 Boost.SML、QP 的状态层次） | — |
@@ -71,7 +71,7 @@
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
-| `std.core.io`（`fs`、`process`） | 文件系统、子进程（经 `Io`）；本进程的命令行参数、环境变量、当前目录、可执行文件的全路径、退出（`io.process.args` / `env_var` / `cwd` / `exe_path` / `temp_dir` / `exit`，第 3.3 节；`temp_dir` 同 Go 的 `os.TempDir`：Windows 的 GetTempPathW，别的看 TMPDIR、没有是 /tmp，安卓 /data/local/tmp）；路径在不在 / 是不是目录 / 是不是文件 `io.exists` / `is_dir` / `is_file`（经 `Io` 的 stat，stat 不出来的都当不在）；系统的密码学安全的随机数 `io.random_bytes`（Windows 的 RtlGenRandom，别的系统经 `std.core.posix.random`）；路径的拆拼 `io.path`（`join` / `parent` / `file_name` / `stem` / `extension` / `normalize` / `absolute` / `sibling` / `inside` / `display`，只按文字处理，Windows 上 `/` 和 `\\` 都认、拼出来用 `/`；2026-12-13 从编译器里抽出来的） | 系统 | — |
+| `std.core.io`（`fs`、`process`） | 文件系统、子进程（经 `Io`）；本进程的命令行参数、环境变量、当前目录、可执行文件的全路径、退出（`io.process.args` / `env_var` / `cwd` / `exe_path` / `temp_dir` / `exit`，第 3.3 节；`temp_dir` 同 Go 的 `os.TempDir`：Windows 的 GetTempPathW，别的看 TMPDIR、没有是 /tmp，安卓 /data/local/tmp）；路径在不在 / 是不是目录 / 是不是文件 `io.exists` / `is_dir` / `is_file`（经 `Io` 的 stat，stat 不出来的都当不在）；递归列出文件 `io.walk(io, a, root, skip)`（相对 root 的路径、按字节排好，`skip` 给 true 的不要、文件夹整个不进去；`free_walk` 放）；系统的密码学安全的随机数 `io.random_bytes`（Windows 的 RtlGenRandom，别的系统经 `std.core.posix.random`）；路径的拆拼 `io.path`（`join` / `parent` / `file_name` / `stem` / `extension` / `normalize` / `absolute` / `sibling` / `inside` / `display`，只按文字处理，Windows 上 `/` 和 `\\` 都认、拼出来用 `/`；2026-12-13 从编译器里抽出来的） | 系统 | — |
 | `std.core.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
@@ -653,7 +653,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
   `f16` / `bf16` / `f80` / `f128` 走泛型的 `write_float`（`fmt/float_wide.bsl`）：最短的写法是 Ryu 的通用版（128 位，Zig 的移植），改了一处 generic_128.c 的错
   （判断“去掉的数字全是 0”用了 q − 1，恰好在一半上的值舍错了，比如 `bf16` 的 962560 写成 962000；全部的 `f16` / `bf16` 和几千个随机的 `f80` / `f128` 和精确算的对过）；
   定点的：`f16` / `bf16` 精确地变成 `f64` 借 C 的那条，`f80` / `f128` 两个平台的 C 库都靠不住（UCRT 把 `long double` 当 `double`、都没有 `__float128` 的 printf），
-  用 32 位格子的大整数精确地算（就近、一样近取偶）；解析数字自己按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`：f32 / f64 各自直接舍入；有效数字超过 19 位、截断以后拿不准的极少数
+  用 32 位格子的大整数精确地算（就近、一样近取偶）；解析整数 `fmt.parse_int(T, s, base)`（base 给 0 时按前缀 `0x` / `0o` / `0b`，同 Zig 的 parseInt）；解析浮点自己按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`：f32 / f64 各自直接舍入；有效数字超过 19 位、截断以后拿不准的极少数
   交给 C 的 strtod / strtof，自己定的：不值得为它写大数）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。

@@ -299,7 +299,7 @@ fn sorted(al: mem.Allocator, set: *const Set([]const u8)) [][]const u8 {
     var out: List([]const u8) = .{};
     var it = set.iter();
     while (it.next()) |n| out.push(al, n).!;
-    out.items.sort_by(|x, y| mem.less(x.*, y.*));
+    out.items.sort();
     return out.to_owned_slice(al).!;
 }
 

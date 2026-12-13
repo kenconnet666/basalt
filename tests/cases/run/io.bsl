@@ -75,6 +75,11 @@ test "parse_int" {
     try #expect_error(error.invalid_number, fmt.parse_int(i32, "12a", 10));
     try #expect_error(error.invalid_number, fmt.parse_int(i32, "1__0", 10));
     try #expect_error(error.invalid_number, fmt.parse_int(i32, "", 10));
+    // base 0：按前缀
+    try #expect((try fmt.parse_int(i32, "0x1F", 0)) == 31 and (try fmt.parse_int(i32, "-0b101", 0)) == -5 and (try fmt.parse_int(u16, "0o17", 0)) == 15);
+    try #expect((try fmt.parse_int(i128, "1_000", 0)) == 1000 and (try fmt.parse_int(u8, "0", 0)) == 0 and (try fmt.parse_int(u8, "07", 0)) == 7);
+    try #expect_error(error.invalid_number, fmt.parse_int(i32, "0x", 0));
+    try #expect_error(error.invalid_number, fmt.parse_int(i32, "0b2", 0));
 }
 
 test "parse_f64" {

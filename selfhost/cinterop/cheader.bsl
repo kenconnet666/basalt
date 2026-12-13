@@ -53,7 +53,7 @@ fn error_names(a: mem.Allocator, w: *const World) [][]const u8 {
     var out: List([]const u8) = .{};
     var it = w.error_names.iter();
     while (it.next()) |n| out.push(a, n).!;
-    out.items.sort_by(|x, y| mem.less(x.*, y.*));
+    out.items.sort();
     return out.to_owned_slice(a).!;
 }
 

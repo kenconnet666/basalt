@@ -68,7 +68,7 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         for (filters.items) |x| hit = hit or f.index_of(x) != null;
         if (hit) picked.push(al, f).!;
     }
-    picked.items.sort_by(|x, y| mem.less(x.*, y.*));
+    picked.items.sort();
     const t = run_all(a, root, picked.items, &cfg);
     io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     return if (t.failed == 0) 0 else 1;
@@ -579,7 +579,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     var files: List([]const u8) = .{};
     defer files.deinit(al);
     collect_cases(al, "tests/cases", &files);
-    files.items.sort_by(|x, y| mem.less(x.*, y.*));
+    files.items.sort();
     var every = TagFilter{ .all = true }; // 连 slow 的一起
     defer every.deinit(al);
     const cfg = Config{ .by_tag = &every };

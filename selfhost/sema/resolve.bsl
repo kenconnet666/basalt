@@ -970,22 +970,9 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
     }
 }
 
-// 整数字面量的原样（带 _ 和 0x / 0o / 0b）；超出 127 位给 null
+// 整数字面量的原样（带 _ 和 0x / 0o / 0b）；装不进 i128 给 null
 fn parse_int(s: []const u8) ?i128 {
-    var base: i128 = 10;
-    var digits = s;
-    if (s.len > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'o' or s[1] == 'b')) {
-        base = if (s[1] == 'x') 16 else if (s[1] == 'o') 8 else 2;
-        digits = s[2..];
-    }
-    var v: i128 = 0;
-    for (digits) |ch| {
-        if (ch == '_') continue;
-        const d: i128 = if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10 else return null;
-        if (d >= base or v > (1 << 120)) return null;
-        v = v * base + d;
-    }
-    return v;
+    return fmt.parse_int(i128, s, 0) catch null;
 }
 
 // ---------------------------------------------------------------- 泛型类型的实例

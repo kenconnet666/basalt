@@ -8,7 +8,6 @@ basalt explain <编号>（build.md 第 4.5 节）：每个报错编号的详细�
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
 import ..sema.checker;
 
 const all = #embed_file("explain.txt");
@@ -52,12 +51,13 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var files: List([]const u8) = .{};
-    defer files.deinit(al);
-    collect(al, io.path.parent(io.path.parent(#src().file)), &files); // selfhost/commands/ 的上一层
-    try #expect(files.items.len > 40); // 找到了 selfhost 的源码（四十多个文件）
+    const root = io.path.parent(io.path.parent(#src().file)); // selfhost/commands/ 的上一层
+    // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）
+    const files = try io.walk(io.blocking(), al, root, |e| !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl"));
+    try #expect(files.len > 40); // 找到了 selfhost 的源码（四十多个文件）
     var missing: u32 = 0;
-    for (files.items) |p| {
+    for (files) |rel| {
+        const p = io.path.join(al, root, rel).!;
         const text = io.read_file(io.blocking(), al, p) catch continue;
         // "S012" 这样的字符串字面量
         var k: usize = 0;
@@ -78,16 +78,4 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
     try #expect(explain(al, "s022").?.index_of("errdefer") != null); // 不分大小写
     try #expect(explain(al, "S107").?.index_of("@allow(.naming)") != null); // 警告都带就地消掉的写法
     try #expect(explain(al, "S999") == null);
-}
-
-// 目录下所有的 .bsl（不含 explain.bsl 自己：它的测试里写着不存在的编号）
-fn collect(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) void {
-    for (io.blocking().read_dir(al, dir) catch return) |e| {
-        const p = io.path.join(al, dir, e.name).!;
-        if (e.is_dir) {
-            collect(al, p, out);
-        } else if (e.name.ends_with(".bsl") and e.name != "explain.bsl") {
-            out.push(al, p).!;
-        }
-    }
 }

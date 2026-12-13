@@ -572,6 +572,68 @@ pub fn is_file(io: Io, path: []const u8) bool {
     return !s.is_dir;
 }
 
+// walk 的 skip 看到的一项：相对 root 的路径（分隔符是 /）、名字、是不是文件夹
+pub const WalkEntry = struct {
+    path: []const u8,
+    name: []const u8,
+    is_dir: bool,
+};
+
+// 文件夹 root 下所有的文件（递归，同 Zig 的 Dir.walk；2026-12-13 从编译器里收拢来的：explain、fmt / fix、包的哈希各写过一份）：
+// 给相对 root 的路径（分隔符是 /），按字节的字典序排好；skip 给 true 的不要（文件夹就整个不进去）。root 读不了是错误，
+// 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
+pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) bool) FsError![][]u8 {
+    var out: collections.List([]u8) = .{};
+    errdefer {
+        for (out.items) |p| mem.free(a, p);
+        out.deinit(a);
+    }
+    try walk_into(io, a, root, "", skip, &out);
+    out.items.sort();
+    return out.to_owned_slice(a) catch return error.out_of_memory;
+}
+
+pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
+    for (paths) |p| mem.free(a, p);
+    mem.free(a, paths);
+}
+
+fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) FsError!void {
+    const dir = if (rel.len == 0) try mem.dupe(a, u8, root) else join_rel(a, root, rel) catch return error.out_of_memory;
+    defer mem.free(a, dir);
+    const entries = io.read_dir(a, dir) catch |e| {
+        if (rel.len == 0) return e;
+        return;
+    };
+    defer free_dir(a, entries);
+    for (entries) |e| {
+        const path = (if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name)) catch return error.out_of_memory;
+        if (skip) |f| {
+            if (f(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
+                mem.free(a, path);
+                continue;
+            }
+        }
+        if (e.is_dir) {
+            defer mem.free(a, path);
+            try walk_into(io, a, root, path, skip, out);
+        } else {
+            out.push(a, path) catch {
+                mem.free(a, path);
+                return error.out_of_memory;
+            };
+        }
+    }
+}
+
+fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
+    const out = try mem.alloc(a, u8, x.len + 1 + y.len);
+    mem.copy(out, x);
+    out[x.len] = '/';
+    mem.copy(out[x.len + 1 ..], y);
+    return out;
+}
+
 // 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）
 // 临时文件的编号：几个线程 / 进程同时写同一个文件时各用各的临时文件（只差在换上去的先后）
 var tmp_serial: u64 = 0;

@@ -46,12 +46,9 @@ pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u
 
 // 目录树的内容哈希：文件按相对路径（/ 分隔）的字节序排，每个依次喂 路径、0、8 字节小端的长度、内容；空目录不算
 pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
-    var rel: List([]const u8) = .{};
-    defer rel.deinit(al);
-    files_under(al, dir, "", &rel);
-    rel.items.sort_by(|x, y| mem.less(x.*, y.*));
+    const rel = io.walk(io.blocking(), al, dir, null) catch &.{}; // 相对路径、按字节排好
     var h = crypto.Sha256.init();
-    for (rel.items) |r| {
+    for (rel) |r| {
         const text = io.read_file(io.blocking(), al, io.path.join(al, dir, r).!) catch "";
         var head: [9]u8 = #zero([9]u8);
         for (0..8) |k| head[1 + k] = #trunc(u8, (text.len as u64) >> (8 * k as u6));
@@ -64,14 +61,6 @@ pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
     out.append_slice(al, hash_prefix).!;
     for (digest) |b| out.append_slice(al, fmt.alloc_print(al, $"{b:02x}").!).!;
     return out.to_owned_slice(al).!;
-}
-
-fn files_under(al: mem.Allocator, root: []const u8, rel: []const u8, out: *List([]const u8)) void {
-    const here = if (rel.len == 0) root else io.path.join(al, root, rel).!;
-    for (io.blocking().read_dir(al, here) catch return) |e| {
-        const r = if (rel.len == 0) mem.dupe(al, u8, e.name).! else fmt.alloc_print(al, $"{rel}/{e.name}").!;
-        if (e.is_dir) files_under(al, root, r, out) else out.push(al, r).!;
-    }
 }
 
 // 下载 url、解开、算哈希、放进仓库（want 非空时要对得上；已经在仓库里就不下载）；给解开后的内容哈希，出错时 why 是说明

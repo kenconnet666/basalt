@@ -418,7 +418,7 @@ fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
     defer names.deinit(a);
     var it = w.error_names.iter();
     while (it.next()) |n| names.push(a, n).!;
-    names.items.sort_by(|x, y| mem.less(x.*, y.*));
+    names.items.sort();
     var out: List(u8) = .{};
     for (names.items) |n| {
         out.append_slice(a, n).!;
