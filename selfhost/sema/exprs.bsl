@@ -1447,7 +1447,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     const tt = b.tt();
     const opts = b.x.c.w.opts;
     if (name == "arch") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.target.arch == .aarch64) "aarch64" else "x86_64" });
-    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = if (opts.target.os == .windows) 0 else 1 });
+    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = switch (opts.target.os) { .windows => 0, .linux => 1, .macos => 2 } });
     if (name == "mode") return mk(b, tt.mode_t(), span, .{ .int = if (opts.release) 1 else 0 });
     if (name == "is_test") return mk(b, tt.bool_t, span, .{ .bool_ = opts.tests });
     if (name == "sanitize") return mk(b, tt.sanitize_t(), span, .{ .int = opts.sanitize });

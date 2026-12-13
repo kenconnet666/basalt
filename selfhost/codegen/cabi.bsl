@@ -45,13 +45,13 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64 }; // aapcs64：Linux 的 arm64（macOS、Windows 的 arm64 各有出入，以后加）
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；Windows 的 arm64 以后加
 
 // 目标平台用哪套 C 的调用约定
 pub fn abi_of(t: platform.Target) Target {
     return switch (t.arch) {
-        .x86_64 => if (t.os == .windows) .win64 else .sysv,
-        .aarch64 => .aapcs64,
+        .x86_64 => if (t.os == .windows) .win64 else .sysv, // Intel 的 macOS 也是 SysV
+        .aarch64 => if (t.os == .macos) .darwin_arm64 else .aapcs64,
     };
 }
 
@@ -577,9 +577,9 @@ fn win64(e: *Emitter, t: *Type, is_ret: bool) Arg {
 }
 
 // ---------------------------------------------------------------- AAPCS64（Linux 的 arm64；同 clang 的 AArch64ABIInfo 里 AAPCS 的那种）
-// 标量直接传（小整数不扩展：只有 Darwin 扩展）；同类的浮点 / 短向量组成的聚合（HFA / HVA，1～4 个）按 [N x 它] 传、返回照原样；
+// 标量直接传（小整数不扩展；Darwin 的 arm64 由调用方扩展到 32 位，同 clang 的 DarwinPCS，darwin 是 true）；同类的浮点 / 短向量组成的聚合（HFA / HVA，1～4 个）按 [N x 它] 传、返回照原样；
 // 16 字节以内的别的聚合按 8 字节（对齐 16 的按 16 字节）的整数块传，返回按大小的整数；更大的调用方拷一份传地址、返回经 sret
-fn aapcs(e: *Emitter, t: *Type, is_ret: bool) Arg {
+fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
     switch (t.data) {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
@@ -596,7 +596,12 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool) Arg {
         if (bits == 128) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), 4) };
         return .{ .kind = .indirect, .align = e.align_of(t) };
     }
-    if (!aggregate(t)) return .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t)) {
+        if (darwin) {
+            if (extend_arg(t, e.value_type(t))) |x| return x;
+        }
+        return .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
     if (size == 0) return .{ .kind = .ignore };
     var base: ?*Type = null;
     var members: u32 = 0;
@@ -708,9 +713,10 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     if (abi == .win64) {
         ret = win64(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = win64(e, p, false);
-    } else if (abi == .aapcs64) {
-        ret = aapcs(e, ft.ret, true);
-        for (ft.params, 0..) |p, i| args[i] = aapcs(e, p, false);
+    } else if (abi == .aapcs64 or abi == .darwin_arm64) {
+        const darwin = abi == .darwin_arm64;
+        ret = aapcs(e, ft.ret, true, darwin);
+        for (ft.params, 0..) |p, i| args[i] = aapcs(e, p, false, darwin);
     } else {
         ret = sysv_ret(e, ft.ret);
         var free_int: u32 = if (ret.kind == .indirect) 5 else 6; // sret 的地址占一个整数寄存器

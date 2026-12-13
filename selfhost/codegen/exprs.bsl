@@ -559,7 +559,8 @@ fn make_iface(e: *Emitter, m: *hir.MakeIface) Val {
         e.api.set_global_constant(g, 1);
         e.api.set_linkage(g, .link_once_odr);
         e.api.set_unnamed_address(g, .global);
-        e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, name));
+        // ELF / COFF 上几个模块各有一份的按 COMDAT 去重；Mach-O 没有 COMDAT，linkonce_odr 的弱定义链接时本来就合并
+        if (e.opts.platform.os != .macos) e.api.set_comdat(g, e.api.get_or_insert_comdat(e.m, name));
         table = g;
     }
     return .{ .a = p, .b = table };

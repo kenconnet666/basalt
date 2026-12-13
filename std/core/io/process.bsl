@@ -9,7 +9,7 @@ run 起一个、两个管道一起读收齐输出、等它结束；run_with 还�
 Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
 不会把父进程别的可继承句柄漏过去）；每个子进程放进一个作业对象，kill 用 TerminateJobObject 连孙进程一起结束；
 管道是命名管道（父进程这头在事件版里是 overlapped、接完成端口，子进程那头是普通的）。
-Linux：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道 pipe2(O_CLOEXEC)。
+Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道带 CLOEXEC（posix.pipe_cloexec）。
 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
 Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
@@ -19,6 +19,7 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 import builtin;
 import std.core.mem;
 import std.core.math.time;
+import std.core.posix;
 import std.core.collections.{List};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
@@ -573,7 +574,7 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
                 if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) return error.out_of_memory; // O_RDONLY / O_WRONLY
             },
             .pipe => {
-                if (pipe2(&pipes[i], 0x80000) != 0) return error.system_resources; // O_CLOEXEC：父进程这头不会漏给子进程
+                if (posix.pipe_cloexec(&pipes[i]) != 0) return error.system_resources; // CLOEXEC：父进程这头不会漏给子进程
                 const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
                 if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) return error.out_of_memory;
             },
@@ -610,11 +611,9 @@ extern fn posix_spawnattr_init(attr: *[42]u64) i32;
 extern fn posix_spawnattr_destroy(attr: *[42]u64) i32;
 extern fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32;
 extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
-extern fn pipe2(fds: *[2]i32, flags: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn close(fd: i32) i32;
-extern fn __errno_location() *i32;
 extern fn syscall(n: i64, ...) i64;
 extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
 

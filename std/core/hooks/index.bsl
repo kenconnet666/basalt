@@ -18,6 +18,7 @@ BS_ERR_TRACE_BEGIN() / BS_ERR_TRACE()、BS_ZONE("名字")。
 *//
 import builtin;
 import std.core.c;
+import std.core.posix;
 import std.core.io;
 import std.core.diag.log;
 import std.core.mem;
@@ -263,7 +264,7 @@ fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
         while (true) {
             const r = poll(&p, 1, timeout_ms);
             if (r >= 0) return if (r == 0) 0 else p.revents as i32;
-            if (__errno_location().* != 4) return -1; // EINTR：再等
+            if (posix.errno() != posix.eintr) return -1; // EINTR：再等
         }
     }
 }
@@ -272,7 +273,6 @@ const WinPollFd = struct { fd: u64, events: i16, revents: i16 }; // WSAPOLLFD（
 const PollFd = struct { fd: i32, events: i16, revents: i16 }; // struct pollfd
 extern fn WSAPoll(fds: *WinPollFd, n: u32, timeout: i32) i32;
 extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
-extern fn __errno_location() *i32;
 
 // ---------------------------------------------------------------- 任务（进程只有一个任务池）
 

@@ -61,6 +61,9 @@ pub const Options = struct {
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
     remarks: bool = false, // 收优化备注（--release --remarks、LSP）：Result.remarks；收的时候不用缓存、不做 ThinLTO（备注在模块的管线里出）
     compile_only: bool = false, // 出完目标文件就停，不链接（LSP 收备注）
+    // --objects=<目录>：出完目标文件就停，把这次的目标文件（在按内容的缓存里）拷到这个目录、不链接——macOS 的种子在 Linux 上交叉编出、
+    // 到 macOS 上用系统的 SDK 和运行时一起链（GitHub CI 的 mac-seed 任务）
+    objects_to: []const u8 = "",
     time_trace: bool = false, // --time-trace（同 clang 的 -ftime-trace）：各阶段和优化的每个 pass 的时间写成 <out_dir>/time-trace.json（Perfetto / chrome://tracing 看）
     dump_ir: bool = false, // basalt dump llvm（同 C++ 版）：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
     o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
@@ -273,6 +276,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
     if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
+    if (opts.objects_to.len != 0) return .{ .ok = copy_objects(al, objs.items, opts.objects_to) };
     if (opts.compile_only or opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, remarks.list.items) };
     if (opts.patch.len != 0) {
         var pr = link_patch(a, al, tc, objs.items, opts);
@@ -822,17 +826,60 @@ fn san_flag(s: u8) ?[]const u8 {
     return if (s == 1) "-fsanitize=address" else if (s == 2) "-fsanitize=thread" else null;
 }
 
+// --objects：目标文件拷出去（前面加序号：缓存里的名字是内容的哈希，次序照链接的次序）
+fn copy_objects(al: mem.Allocator, objs: []const []const u8, dir: []const u8) bool {
+    var blk = io.blocking();
+    blk.make_path(dir) catch {};
+    for (objs, 0..) |o, i| {
+        const bytes = io.read_file(blk, al, o) catch {
+            io.eprintln($"error: can't read {o}");
+            return false;
+        };
+        const to = fmt.alloc_print(al, $"{dir}/{i:03}.o").!;
+        io.write_file(blk, to, bytes) catch {
+            io.eprintln($"error: can't write {to}");
+            return false;
+        };
+    }
+    io.println($"{objs.len} object files in {dir}");
+    return true;
+}
+
 // clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
 fn target_args(al: mem.Allocator, t: platform.Target, argv: *List([]const u8)) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, t.march(), t.c_flag() }).!;
+    if (darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
+}
+
+// macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
+// 问一次记下（几个构建同时跑：问两次也一样）
+var sdk_path: ?[]const u8 = null;
+
+fn darwin_sdk(t: platform.Target) ?[]const u8 {
+    if (t.os != .macos) return null;
+    if (sdk_path) |p| return p;
+    const g = mem.gpa();
+    if (process.env_var(g, "SDKROOT") catch null) |v| {
+        if (v.len != 0) {
+            sdk_path = v;
+            return v;
+        }
+    }
+    var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
+    defer res.deinit(g);
+    if (res.code != 0) return null;
+    const p = mem.dupe(g, u8, res.stdout.trim()).!;
+    sdk_path = p;
+    return p;
 }
 
 fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
     var sources: List([]const u8) = .{};
     defer sources.deinit(al);
     sources.push(al, "basalt_rt.c").!;
-    if (!t.is_windows()) { // Linux 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）
-        for ([_][]const u8{ "atomic", "backtrace", "dwarf", "elf", "fileline", "mmap", "mmapio", "posix", "print", "simple", "sort", "state" }) |n| sources.push(al, fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c").!).!;
+    if (!t.is_windows()) { // Linux、macOS 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）；可执行文件的格式各用各的那份
+        const format = if (t.os == .macos) "macho" else "elf";
+        for ([_][]const u8{ "atomic", "backtrace", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "print", "simple", "sort", "state" }) |n| sources.push(al, fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c").!).!;
     }
     var blk = io.blocking();
     for (sources.items) |s| {
@@ -880,7 +927,9 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", exe }).!;
     argv.append_slice(al, objs).!;
     argv.append_slice(al, extra).!;
-    if (t.is_windows()) {
+    if (t.os == .macos) { // 系统的链接器（Xcode 命令行工具的 ld）、SDK 里的 libSystem
+        if (darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
+    } else if (t.is_windows()) {
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. exe.len - 4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
@@ -1029,7 +1078,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
 // 工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；接在末尾，不遮住用户自己的同名工具）
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) orelse "";
-    const lib = fmt.alloc_print(al, $"{load.dir_of(exe)}{if (builtin.os == .windows) "basalt.dll" else "libbasalt.so"}").!;
+    const lib = fmt.alloc_print(al, $"{load.dir_of(exe)}{platform.host.basalt_lib()}").!;
     if (toolchain.exists(lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
     const tc = find_toolchain(al) orelse return;
     var bin = load.dir_of(tc.clang);

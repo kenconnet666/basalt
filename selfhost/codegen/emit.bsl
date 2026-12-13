@@ -68,7 +68,7 @@ pub const Llvm = struct {
 
     // 缺函数是 missing_symbol
     pub fn open(a: mem.Allocator) Error!Llvm {
-        const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") catch return error.out_of_memory else mem.dupe(a, u8, "libbasalt.so") catch return error.out_of_memory;
+        const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") catch return error.out_of_memory else mem.dupe(a, u8, platform.host.basalt_lib()) catch return error.out_of_memory;
         defer mem.free(a, name);
         var l = try find_lib(a, name);
         const api = llvm.Api.load(&l) orelse {
@@ -2440,6 +2440,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .x86_64, .os = .windows },
         .{ .arch = .x86_64, .os = .linux },
         .{ .arch = .aarch64, .os = .linux }, // 不是宿主的也比（只比传法，不要设备）
+        .{ .arch = .aarch64, .os = .macos },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;

@@ -47,6 +47,18 @@
       }
     },
     {
+      "name": "macos-debug",
+      "displayName": "macOS debug（Apple Silicon；LLVM 23.1.5 官方包，tools/toolchain.sh）",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos-debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64/bin/clang++",
+        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64"
+      }
+    },
+    {
       "name": "linux-release",
       "displayName": "Linux release",
       "inherits": "linux-debug",
@@ -63,6 +75,7 @@
   ],
   "buildPresets": [
     { "name": "win-debug", "configurePreset": "win-debug" },
+    { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "win-release", "configurePreset": "win-release" },
     { "name": "win-asan", "configurePreset": "win-asan" },
     { "name": "linux-debug", "configurePreset": "linux-debug" },

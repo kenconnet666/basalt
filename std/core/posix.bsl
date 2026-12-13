@@ -1,0 +1,179 @@
+//*
+POSIX 系统（Linux、macOS）上两边不一样的那几样收在一处（2026-12-13 移植 macOS 时自己定的：std 别的模块只调这里，不各写一份 Linux 的）：
+取 errno 和要比的几个 errno 的值、open / socket 的标志、AT_FDCWD、时钟和 sysconf 的编号、等一个地址（Linux 的 futex、macOS 的 __ulock）、
+带 CLOEXEC 的管道 / 套接字、按偏移读写。数值照两边的系统头文件（Linux 的 asm-generic 和 x86、macOS 的 <sys/errno.h> / <sys/fcntl.h>……）。
+条件都是编译期就知道的 if：另一个系统的那支不查、不生成，它的外部函数也不会被引用。Windows 不用这里。
+*//
+
+import builtin;
+
+// 临时写法（种子的两步规则）：发布的种子的 builtin.Os 还没有 macos，写 builtin.os == .macos 它编 std 时报错；按名字比它也认（它上面就是 false）。
+// 带 macos 的种子发出来以后改回 builtin.os == .macos（docs/plan.md 记着）
+pub const darwin = #tag_name(builtin.os) == "macos";
+
+// ---------------------------------------------------------------- errno
+
+pub fn errno() i32 {
+    if (darwin) {
+        return __error().*;
+    } else {
+        return __errno_location().*;
+    }
+}
+
+extern fn __errno_location() *i32;
+extern fn __error() *i32;
+
+pub const eperm: i32 = 1;
+pub const enoent: i32 = 2;
+pub const eintr: i32 = 4;
+pub const enomem: i32 = 12;
+pub const eacces: i32 = 13;
+pub const eexist: i32 = 17;
+pub const enotdir: i32 = 20;
+pub const eisdir: i32 = 21;
+pub const einval: i32 = 22;
+pub const enfile: i32 = 23;
+pub const emfile: i32 = 24;
+pub const enospc: i32 = 28;
+pub const epipe: i32 = 32;
+pub const eagain: i32 = if (darwin) 35 else 11;
+pub const enametoolong: i32 = if (darwin) 63 else 36;
+pub const enotempty: i32 = if (darwin) 66 else 39;
+pub const eaddrinuse: i32 = if (darwin) 48 else 98;
+pub const eaddrnotavail: i32 = if (darwin) 49 else 99;
+pub const enetunreach: i32 = if (darwin) 51 else 101;
+pub const econnaborted: i32 = if (darwin) 53 else 103;
+pub const econnreset: i32 = if (darwin) 54 else 104;
+pub const enobufs: i32 = if (darwin) 55 else 105;
+pub const etimedout: i32 = if (darwin) 60 else 110;
+pub const econnrefused: i32 = if (darwin) 61 else 111;
+pub const ehostunreach: i32 = if (darwin) 65 else 113;
+pub const einprogress: i32 = if (darwin) 36 else 115;
+
+// ---------------------------------------------------------------- 文件
+
+pub const o_creat: i32 = if (darwin) 0x200 else 0x40;
+pub const o_excl: i32 = if (darwin) 0x800 else 0x80;
+pub const o_trunc: i32 = if (darwin) 0x400 else 0x200;
+pub const o_append: i32 = if (darwin) 0x8 else 0x400;
+pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
+pub const at_fdcwd: i32 = if (darwin) -2 else -100;
+
+// 按偏移读写：glibc 的 64 位名字（off_t 就是 64 位的那份），macOS 的 off_t 本来就是 64 位
+pub fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
+    if (darwin) {
+        return darwin_pread(fd, buf, n, off);
+    } else {
+        return pread64(fd, buf, n, off);
+    }
+}
+
+pub fn pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
+    if (darwin) {
+        return darwin_pwrite(fd, data, n, off);
+    } else {
+        return pwrite64(fd, data, n, off);
+    }
+}
+
+extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
+extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
+@link_name("pread") extern fn darwin_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
+@link_name("pwrite") extern fn darwin_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
+
+// 带 CLOEXEC 的管道（子进程不继承）：Linux 的 pipe2；macOS 没有，pipe 以后两头各 fcntl(F_SETFD, FD_CLOEXEC)
+pub fn pipe_cloexec(fds: *[2]i32) i32 {
+    if (darwin) {
+        if (pipe(fds) != 0) return -1;
+        set_cloexec(fds[0]);
+        set_cloexec(fds[1]);
+        return 0;
+    } else {
+        return pipe2(fds, o_cloexec);
+    }
+}
+
+// fd 设 FD_CLOEXEC（macOS 上建套接字、管道、accept 时要补：没有 SOCK_CLOEXEC / pipe2 / accept4）
+pub fn set_cloexec(fd: i32) void {
+    _ = fcntl(fd, 2, 1); // F_SETFD、FD_CLOEXEC（两边一样）
+}
+
+extern fn pipe2(fds: *[2]i32, flags: i32) i32;
+extern fn pipe(fds: *[2]i32) i32;
+extern fn fcntl(fd: i32, cmd: i32, ...) i32;
+
+// ---------------------------------------------------------------- 套接字
+
+// socket 的类型上带 CLOEXEC：Linux 的 SOCK_CLOEXEC；macOS 没有（类型照原样、建完 after_socket 补）
+pub const sock_cloexec: i32 = if (darwin) 0 else 0x80000;
+// 写给已经关了的对方不发 SIGPIPE：Linux 在 send 上带 MSG_NOSIGNAL；macOS 没有这个标志，建套接字时设 SO_NOSIGPIPE（after_socket）
+pub const msg_nosignal: i32 = if (darwin) 0 else 0x4000;
+
+// 新建的、accept 来的套接字：macOS 上补 FD_CLOEXEC 和 SO_NOSIGPIPE（Linux 在 socket / accept4 的标志里给了，什么都不做）
+pub fn after_socket(fd: i32) void {
+    if (darwin) {
+        set_cloexec(fd);
+        var one: i32 = 1;
+        _ = setsockopt(fd, 0xFFFF, 0x1022, &one, 4); // SOL_SOCKET、SO_NOSIGPIPE
+    }
+}
+
+// accept 一个连接，带 CLOEXEC：Linux 的 accept4；macOS 没有，accept 以后补
+pub fn accept_cloexec(fd: i32) i32 {
+    if (darwin) {
+        const s = accept(fd, null, null);
+        if (s >= 0) after_socket(s);
+        return s;
+    } else {
+        return accept4(fd, null, null, 0x80000); // SOCK_CLOEXEC
+    }
+}
+
+extern fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) i32;
+extern fn accept(fd: i32, addr: ?*[28]u8, len: ?*u32) i32;
+extern fn accept4(fd: i32, addr: ?*[28]u8, len: ?*u32, flags: i32) i32;
+
+// ---------------------------------------------------------------- 时钟、sysconf
+
+pub const clock_monotonic: i32 = if (darwin) 6 else 1;
+pub const sc_nprocessors_onln: i32 = if (darwin) 58 else 84;
+
+// ---------------------------------------------------------------- 等一个地址
+
+const Timespec = struct { sec: i64, nsec: i64 };
+
+// 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false。
+// Linux 的 futex（FUTEX_WAIT_PRIVATE；系统调用号 x86_64 是 202、aarch64 这些用内核通用表的是 98）；
+// macOS 的 __ulock_wait（UL_COMPARE_AND_WAIT，libc++ 的 atomic::wait 也用它；超时按微秒，0 是一直等）
+pub fn wait_address(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
+    if (darwin) {
+        var us: u32 = 0;
+        if (timeout_ns) |t| us = #max(1, #min(t / 1000, 0xFFFFFFFF)) as u32;
+        const r = __ulock_wait(1, addr, expect as u64, us);
+        return !(r < 0 and errno() == etimedout);
+    } else {
+        if (timeout_ns) |t| {
+            var ts = Timespec{ .sec = (t / 1000000000) as i64, .nsec = (t % 1000000000) as i64 };
+            return syscall(sys_futex, addr, 128, expect, &ts, 0, 0) == 0; // 超时是 -1（ETIMEDOUT）
+        }
+        _ = syscall(sys_futex, addr, 128, expect, 0, 0, 0);
+        return true;
+    }
+}
+
+// 叫醒等 addr 的：一个或者全部（macOS 的 ULF_WAKE_ALL 是 0x100）
+pub fn wake_address(addr: *const u32, all: bool) void {
+    if (darwin) {
+        _ = __ulock_wake(if (all) 0x101 else 1, addr, 0);
+    } else {
+        const n: i32 = if (all) 0x7FFFFFFF else 1;
+        _ = syscall(sys_futex, addr, 129, n, 0, 0, 0); // FUTEX_WAKE_PRIVATE
+    }
+}
+
+const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else 98;
+
+extern fn syscall(n: i64, ...) i64;
+extern fn __ulock_wait(op: u32, addr: *const u32, value: u64, timeout_us: u32) i32;
+extern fn __ulock_wake(op: u32, addr: *const u32, wake_value: u64) i32;

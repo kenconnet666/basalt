@@ -17,7 +17,7 @@ for a in "$@"; do
     esac
 done
 llvm=$(bash tools/toolchain.sh --print)
-preset=linux-$config
+if [ "$(uname -s)" = Darwin ]; then preset=macos-$config; else preset=linux-$config; fi
 # 每一步用了多久（CI 的日志里看哪一步慢）
 t0=$SECONDS
 step() { echo "---- $1: $((SECONDS - t0)) s"; t0=$SECONDS; }
