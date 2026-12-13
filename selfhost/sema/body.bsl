@@ -351,6 +351,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
             if (c.w.first_call.get(func)) |at| c.w.note_since(first_diag, at, fmt.alloc_print(c.al(), $"in '{func.display}', called here").!);
         }
         c.w.note_since(first_diag, func.site, fmt.alloc_print(c.al(), $"in the instance '{func.display}' made here").!);
+        note_made_chain(c.w, first_diag, func);
     }
     if (func.version_of != null) drop_repeats(c.w, first_diag); // 多版本：同一段体查几遍报的一样的错只留一个
     func.has_errors = c.w.errors > errors;
@@ -2583,6 +2584,20 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
 }
 
 // 顶层的 comptime { … }：一个编译期跑一次的函数（不生成；断言布局、查编译期算的表对不对用），模块的函数体都查完以后跑
+// 实例套实例（泛型函数里又造了别的实例、调了泛型类型实例的方法）：造它的函数也是实例时一层层往外附注，直到用的人自己的代码
+//（同 C++ 的 required from here）；最多 8 层
+pub fn note_made_chain(w: *World, first_diag: usize, func: *hir.Function) void {
+    var f = func.made_in;
+    var depth: u32 = 0;
+    while (f) |g| : (depth += 1) {
+        if (depth >= 8) break;
+        // 泛型类型实例的方法：第一次调它的地方（它的 site 是类型实例造出来的地方）；泛型函数的实例：造它的地方
+        const at = w.first_call.get(g) orelse (if (g.site.end > g.site.begin) g.site else break);
+        w.note_since(first_diag, at, fmt.alloc_print(w.a, $"in '{g.display}', used here").!);
+        f = g.made_in;
+    }
+}
+
 // comptime { … } 块：查一遍、在编译期跑一次。x 是它所在的地方（顶层的是模块；类型里的带着类型和泛型实例的绑定），
 // site 是类型实例造出来的地方（块里报的错附注指过去：泛型的实参写错了，用的人要看那里）
 pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span) void {

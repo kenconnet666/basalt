@@ -87,6 +87,7 @@ pub const Function = struct {
     captured_by_value: bool = false, // #fn_box：上下文的字段就是值（不是地址）
     alloc_kind: AllocKind = .none, // 放进 std.core.mem.Allocator 函数表的 alloc / free：生成时标分配函数的属性（优化器认得出分配和释放）
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
+    made_in: ?*Function = null, // 造它（第一次调它）的那个函数：它也是实例时报错的附注一层层往外指，直到用的人自己的代码
 };
 
 // where T: Shape：实例里 T 绑的类型和约束它的接口
