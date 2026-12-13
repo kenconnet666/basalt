@@ -10,6 +10,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Instrumentation/InstrProfiling.h>
@@ -64,6 +65,35 @@ BASALT_API void bs_llvm_remarks(void *module, bs_remark_sink sink, void *user) {
     ctx.setDiagnosticHandler(bs::remark_handler([sink, user](bs::Remark r) {
         sink(user, (int)r.kind, r.pass.c_str(), r.file.c_str(), r.line, r.col, r.message.c_str());
     }));
+}
+
+BASALT_API int bs_time_trace_begin(unsigned granularity_us, const char *process) {
+    if (llvm::timeTraceProfilerEnabled()) return 0;
+    llvm::timeTraceProfilerInitialize(granularity_us, process ? process : "basalt");
+    return 1;
+}
+
+BASALT_API void bs_time_trace_scope_begin(const char *name, const char *detail) {
+    if (llvm::timeTraceProfilerEnabled()) llvm::timeTraceProfilerBegin(name, detail ? detail : "");
+}
+
+BASALT_API void bs_time_trace_scope_end(void) {
+    if (llvm::timeTraceProfilerEnabled()) llvm::timeTraceProfilerEnd();
+}
+
+BASALT_API void bs_time_trace_thread_end(void) {
+    if (llvm::timeTraceProfilerEnabled()) llvm::timeTraceProfilerFinishThread();
+}
+
+BASALT_API int bs_time_trace_write(const char *path) {
+    if (!llvm::timeTraceProfilerEnabled()) return 1;
+    llvm::Error e = llvm::timeTraceProfilerWrite(path, path);
+    llvm::timeTraceProfilerCleanup();
+    if (e) {
+        llvm::consumeError(std::move(e));
+        return 1;
+    }
+    return 0;
 }
 
 BASALT_API void bs_llvm_fuzzer_coverage(void *module) {

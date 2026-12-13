@@ -115,6 +115,7 @@ fn usage(self_name: []const u8) u8 {
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
         \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
+        \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
         \\         -o output --remarks (build; with --release: what the optimizer did and didn't do)
         \\
     );
@@ -315,6 +316,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             if (what == "test") pass.push(a, x).!;
         } else if (x == "--hints") {
             opts.hints = true;
+        } else if (x == "--time-trace") { // 各阶段和每个 pass 的时间写成 <out_dir>/time-trace.json
+            opts.time_trace = true;
         } else if (x == "--remarks" and what == "build") {
             opts.remarks = true;
         } else if (x == "--slow" and what == "test") {

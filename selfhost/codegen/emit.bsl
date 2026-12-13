@@ -108,6 +108,12 @@ pub const Ext = struct {
     hot_make_patch: *fn (*llvm.Module, [*:0]const u8) void,
     // 优化备注：给模块的 context 装上收备注的处理（sink 为 null 时拿掉；include/basalt.h 的 bs_llvm_remarks）
     remarks: *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void,
+    // --time-trace（LLVM 的 time trace；include/basalt.h）：每个线程 begin（1：这个线程是这次开始记的）、成对的 scope、线程退出前 thread_end、主线程 write
+    time_trace_begin: *fn (u32, [*:0]const u8) i32,
+    time_trace_scope_begin: *fn ([*:0]const u8, ?[*:0]const u8) void,
+    time_trace_scope_end: *fn () void,
+    time_trace_thread_end: *fn () void,
+    time_trace_write: *fn ([*:0]const u8) i32,
 
     fn load(lib: c.Library) ?Ext {
         return .{
@@ -120,6 +126,11 @@ pub const Ext = struct {
             .hot_fingerprints = lib.symbol(*fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
             .hot_make_patch = lib.symbol(*fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
             .remarks = lib.symbol(*fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks") orelse return null,
+            .time_trace_begin = lib.symbol(*fn (u32, [*:0]const u8) i32, "bs_time_trace_begin") orelse return null,
+            .time_trace_scope_begin = lib.symbol(*fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin") orelse return null,
+            .time_trace_scope_end = lib.symbol(*fn () void, "bs_time_trace_scope_end") orelse return null,
+            .time_trace_thread_end = lib.symbol(*fn () void, "bs_time_trace_thread_end") orelse return null,
+            .time_trace_write = lib.symbol(*fn ([*:0]const u8) i32, "bs_time_trace_write") orelse return null,
         };
     }
 };

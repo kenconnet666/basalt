@@ -152,6 +152,15 @@ BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const 
 typedef void (*bs_remark_sink)(void *user, int kind, const char *pass, const char *file, unsigned line, unsigned col, const char *message);
 BASALT_API void bs_llvm_remarks(void *module, bs_remark_sink sink, void *user);
 
+/* --time-trace（同 clang 的 -ftime-trace）：LLVM 的 time trace 只有 C++ 接口，包在这里。每个要记的线程先调 time_trace_begin
+   （granularity 微秒：短于它的段不记），scope_begin / scope_end 成对地记一段（detail 可以是 null；优化管线里的每个 pass 自己会记），
+   工作线程退出前调 time_trace_thread_end；最后在主线程上 time_trace_write 把所有线程的写成 Chrome / Perfetto 看的 JSON（0 是成功）并收尾 */
+BASALT_API int bs_time_trace_begin(unsigned granularity_us, const char *process); /* 1：这个线程是这次开始记的（它要调 thread_end） */
+BASALT_API void bs_time_trace_scope_begin(const char *name, const char *detail);
+BASALT_API void bs_time_trace_scope_end(void);
+BASALT_API void bs_time_trace_thread_end(void);
+BASALT_API int bs_time_trace_write(const char *path);
+
 /* run --hot（按函数打补丁的热重载）：模块优化完先 prepare（Windows 上线程局部变量的取地址函数、私有常量按内容起名）；
    fingerprints 给每个外部可见函数的指纹和模块的样子（一行一个 "fn\t名字\t指纹"、"var\t名字\t样子"、"struct\t名字\t样子"，bs_free 放）；
    make_patch 把模块改成补丁：留下 keep 里的函数（一行一个名字），别的函数、可变的全局变量引用 exe 里的，常量抄一份 */

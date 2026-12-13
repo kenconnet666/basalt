@@ -59,6 +59,7 @@ pub const Options = struct {
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
     remarks: bool = false, // 收优化备注（--release --remarks、LSP）：Result.remarks；收的时候不用缓存、不做 ThinLTO（备注在模块的管线里出）
     compile_only: bool = false, // 出完目标文件就停，不链接（LSP 收备注）
+    time_trace: bool = false, // --time-trace（同 clang 的 -ftime-trace）：各阶段和优化的每个 pass 的时间写成 <out_dir>/time-trace.json（Perfetto / chrome://tracing 看）
     dump_ir: bool = false, // basalt dump llvm（同 C++ 版）：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
     o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
 };
@@ -158,12 +159,19 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     };
     var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(target.triple) };
     defer reader.deinit();
+    // --time-trace：LLVM 先载进来（记时间的是它），这个线程开始记；返回时写出去
+    var trace_lib: ?emit.Llvm = if (opts.time_trace) (emit.Llvm.open(a) catch null) else null;
+    const tr = Trace{ .ext = if (trace_lib) |*x| &x.ext else null };
+    if (tr.ext) |x| _ = x.time_trace_begin(500, "basalt"); // 只记超过 0.5 ms 的段
+    defer if (tr.ext) |x| write_trace(al, x, opts.out_dir);
     var p = load.Program.init(a);
     defer p.deinit();
     p.tests = opts.tests or opts.benches or fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
     p.test_runner = opts.tests;
     p.c_reader = &reader;
+    tr.begin(al, "load", input);
     const loaded = p.load(input);
+    tr.end();
     if (!opts.quiet) for (p.diags.items) |d| print_load_diag(al, d, opts.json_diags);
     if (!loaded) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
@@ -178,7 +186,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (p.tests) for (p.units.items) |u| mine.push(al, !u.lazy).!;
     var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = mine.items, .sanitize = opts.sanitize, .profile = opts.profile } };
     w.setup();
+    tr.begin(al, "check", "");
     check_world(&w);
+    tr.end();
     w.adjust_warnings();
     if (opts.on_checked) |h| h.f(h.ctx, &p, &w);
     var lines = Lines.init(al, &p);
@@ -254,7 +264,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             if (!p.packages.items[u.package].external and !u.is_c) _ = remarks.keep.put(al, u.key).!;
         }
     }
-    var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null };
+    var work = Work{ .a, .l = &l, .w = &w, .opts, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
     if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
@@ -268,6 +278,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     // 运行时、包里的 C / C++、链接
     const rt_dir = fmt.alloc_print(al, $"{cache_root}/rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
     io.blocking().make_path(rt_dir) catch {};
+    tr.begin(al, "runtime and C sources", "");
     if (!runtime_objects(al, tc, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
@@ -275,6 +286,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var link_args: List([]const u8) = .{};
     defer link_args.deinit(al);
     if (!c_side(al, tc, &p, &w, opts, out, obj_dir, &objs, &link_args)) return .{ .ok = false };
+    tr.end();
     if (san_flag(opts.sanitize)) |f| link_args.push(al, f).!; // clang 驱动链上消毒器的运行时
     if (opts.profile and !profiler_objects(al, tc, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
     if (fuzzing) fuzz.link_args(al, tc, &link_args); // ……和 libFuzzer（它带 main）
@@ -290,7 +302,10 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
     const exe = mem.dupe(a, u8, exe_path).!;
     io.blocking().make_path(load.dir_of(exe)) catch {};
-    if (!link(al, tc, objs.items, link_args.items, exe)) {
+    tr.begin(al, "link", "");
+    const linked = link(al, tc, objs.items, link_args.items, exe);
+    tr.end();
+    if (!linked) {
         mem.free(a, exe);
         return .{ .ok = false };
     }
@@ -470,6 +485,7 @@ const Work = struct {
     cache: Cache,
     remarks: ?*RemarkList = null, // 收优化备注：不用缓存，优化时装上收备注的处理
     remarks_only: bool = false, // 只为收备注优化一遍（S032 的查）：不出目标文件
+    tr: Trace = .{}, // --time-trace
     next: u32 = 0,
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
@@ -502,6 +518,8 @@ fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
 }
 
 fn work_loop(work: *Work) void {
+    const own = if (work.tr.ext) |x| x.time_trace_begin(500, "basalt") == 1 else false; // 新起的线程各记各的，结束时交给主线程的
+    defer if (own) work.tr.ext.?.time_trace_thread_end();
     const api = &work.l.api;
     const tm = target.machine(api, work.opts.release) catch {
         #atomic_store(&work.failed, true, .release);
@@ -516,6 +534,8 @@ fn work_loop(work: *Work) void {
         defer arena.deinit();
         const al = arena.allocator();
         const obj = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[k].prefix}.o").!;
+        work.tr.begin(al, "module", work.w.prog.units.items[k].prefix);
+        defer work.tr.end();
         if (compile_module(work, al, tm, k, obj)) |got| {
             work.results[k] = mem.dupe(work.a, u8, got).!;
         } else {
@@ -543,7 +563,9 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     defer api.dispose_target_data(td);
     var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches });
     defer e.deinit();
+    work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
+    work.tr.end();
     if (e.unsupported.items.len != 0) {
         for (e.unsupported.items) |u| io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}");
         return null;
@@ -596,6 +618,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     }
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
+    work.tr.begin(al, "emit object", "");
+    defer work.tr.end();
     const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         return null;
@@ -655,6 +679,31 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
         io.eprintln($"{u.path}:{line}:{col}: error[S032]: '@vectorize(.require)': this loop wasn't vectorized{reasons.items}");
     }
     return !bad;
+}
+
+// --time-trace 的一段（ext 是空的时候什么都不做）
+const Trace = struct {
+    ext: ?*const emit.Ext = null,
+
+    fn begin(self: Trace, al: mem.Allocator, name: [:0]const u8, detail: []const u8) void {
+        const x = self.ext orelse return;
+        x.time_trace_scope_begin(name.ptr, (c.dupe_z(al, detail) catch return).ptr);
+    }
+
+    fn end(self: Trace) void {
+        if (self.ext) |x| x.time_trace_scope_end();
+    }
+};
+
+// 所有线程记的写成 <out_dir>/time-trace.json（同 C++ 版的说法）
+fn write_trace(al: mem.Allocator, x: *const emit.Ext, out_dir: []const u8) void {
+    io.blocking().make_path(out_dir) catch {};
+    const file = fmt.alloc_print(al, $"{out_dir}/time-trace.json").!;
+    if (x.time_trace_write((c.dupe_z(al, file) catch return).ptr) == 0) {
+        io.eprintln($"time trace: {file} (open it in https://ui.perfetto.dev or chrome://tracing)");
+    } else {
+        io.eprintln($"error: writing {file} failed");
+    }
 }
 
 // 清理缓存（同 C++ 用的 LLVM pruneCache 的默认策略）：最多二十分钟清一次（目录里的 prune.stamp 记着上次），
