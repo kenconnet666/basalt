@@ -286,7 +286,7 @@ const Spec = struct {
 // #only: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64）、
 // 目标的短名字（aarch64-linux）；有一个对上就跑
 fn on_platform(t: platform.Target, text: []const u8) bool {
-    const arch = if (t.arch == .aarch64) "aarch64" else "x86_64";
+    const arch = t.arch_name();
     var rest = text;
     while (true) {
         rest = rest.trim_start();

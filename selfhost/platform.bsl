@@ -77,6 +77,15 @@ pub const Target = struct {
         };
     }
 
+    // 架构的名字（builtin.arch、用例的 #only、报错里用）
+    pub fn arch_name(self: Target) []const u8 {
+        return switch (self.arch) {
+            .x86_64 => "x86_64",
+            .aarch64 => "aarch64",
+            .riscv64 => "riscv64",
+        };
+    }
+
     pub fn is_windows(self: Target) bool {
         return self.os == .windows;
     }

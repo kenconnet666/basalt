@@ -2338,6 +2338,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
                 const ct = x.coerce.?;
                 const parts = if (x.flatten) e.api.count_struct_element_types(ct) else 1;
                 for (0..parts) |j| {
+                    if (x.flatten and cabi.is_padding(e, x.padded, e.api.struct_get_type_at_index(ct, j as u32))) continue;
                     if (n > 0) out.append_slice(al, ", ").!;
                     n += 1;
                     type_text(e, if (x.flatten) e.api.struct_get_type_at_index(ct, j as u32) else ct, out);

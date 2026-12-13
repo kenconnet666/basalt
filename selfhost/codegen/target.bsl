@@ -54,6 +54,8 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
     const o = api.create_target_machine_options();
     defer api.dispose_target_machine_options(o);
     api.target_machine_options_set_cpu(o, cpu);
+    api.target_machine_options_set_features(o, t.features()); // riscv64：RV64GC（generic-rv64 本身不带扩展）
+    api.target_machine_options_set_abi(o, t.abi());
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else .none);
     api.target_machine_options_set_reloc_mode(o, .pic);
     return api.create_target_machine_with_options(lt, norm, o);
