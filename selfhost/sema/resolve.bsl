@@ -94,7 +94,8 @@ pub fn own_symbol(c: *Checker, name: []const u8) ?*Symbol {
     return &c.symbols.items[i];
 }
 
-// 这个文件的声明和 import → 同文件夹别的文件 pub 的 → 各层 index.bsl 的 auto import（近的先）→ import x.* 带进来的。
+// 这个文件的声明和 import → 同文件夹别的文件 pub 的 → 各层 index.bsl 的 auto import（近的先）→ import x.* 带进来的；
+// 文档例子的附属模块自己的找不到就照所在的文件找。
 // 别名跟着走到真正的声明；指不到的别名给它自己（报过了，用的地方不再连着报）
 pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (own_symbol(c, name)) |s| {
@@ -104,6 +105,7 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
         return s.target orelse s;
     }
     const u = c.src();
+    if (u.host != no_unit) return lookup(&c.w.mods[u.host], name, at); // 文档例子：照所在的文件找（它的 import、不是 pub 的也看得见）
     if (pick_exported(c, u.siblings.items, name, at, "declare")) |s| return s;
     for (u.index_chain.items) |idx| {
         if (auto_symbol(&c.w.mods[idx], name)) |s| return s;

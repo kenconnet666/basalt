@@ -25,6 +25,7 @@ import std.core.collections.{List, HashMap};
 import .syntax.lexer.{Diags, Fix};
 import .syntax.ast;
 import .syntax.parser;
+import .syntax.doc;
 import .cinterop.clang;
 import .cinterop.cimport;
 
@@ -135,6 +136,8 @@ pub const Unit = struct {
     imports: List(ImportEntry) = .{},
     siblings: List(u32) = .{},
     index_chain: List(u32) = .{},
+    // 文档例子的附属模块（测试构建里才有，add_examples）：所在的文件；名字照它找（同写在那个文件里的测试），诊断报在它上面
+    host: u32 = no_unit,
 };
 
 // 一个文件夹的内容（只列一遍）
@@ -821,6 +824,7 @@ pub const Program = struct {
             }
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            if (self.tests and pkg == 0 and self.disk.items[i].len > 0) self.add_examples(i as u32);
             // 源码里有 d64 … d512：把 std.core.decimal 读进来（十进制的运算符换成调它，sema/decimals.bsl；没 import std 的也要）
             if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
                 self.decimals = true;
@@ -893,6 +897,35 @@ pub const Program = struct {
         }).!;
         self.disk.push(a, file).!;
         return id;
+    }
+
+    // 测试构建里根包的文件写了 @example：例子合成一个附属模块（syntax/doc.bsl 的 examples：和原文一样长，代码在原来的位置上），
+    // 每个例子是一个测试，名字是 "example: 属于谁"（同一个的第二个起带序号）
+    fn add_examples(self: *Program, host: u32) void {
+        const a = self.al();
+        const h = self.units.items[host];
+        const lines = doc.Lines.init(a, h.text);
+        const ex = doc.examples(a, &lines, &h.module) orelse return;
+        var diags = Diags{ .a };
+        defer diags.deinit();
+        const m = parser.parse(a, ex.text, &diags);
+        self.parse_diags(h.path, &diags);
+        var k: usize = 0;
+        for (m.decls) |d| {
+            if (d.data != .test_decl or k >= ex.owners.len) continue;
+            const owner = if (ex.owners[k].len > 0) ex.owners[k] else stem(filename(h.path));
+            var nth: usize = 1;
+            for (ex.owners[0..k]) |o| {
+                if (o == ex.owners[k]) nth += 1;
+            }
+            d.data.test_decl.name = if (nth == 1) fmt.alloc_print(a, $"example: {owner}").! else fmt.alloc_print(a, $"example {nth}: {owner}").!;
+            k += 1;
+        }
+        const key = fmt.alloc_print(a, $"{h.key}#examples").!;
+        self.by_key.put(a, key, self.units.items.len as u32).!;
+        // 前缀带 #：不会和哪个真的模块重名（模块名里没有 #）
+        self.units.push(a, .{ .path = h.path, .key, .prefix = fmt.alloc_print(a, $"{h.prefix}#examples").!, .package = h.package, .module = m, .text = ex.text, .host }).!;
+        self.disk.push(a, "").!; // 不是磁盘上的文件：不列文件夹、不监视
     }
 
     // 包里起了名字的 C 头文件模块：头文件翻成 basalt 源码（cinterop/cimport.bsl），当一个模块读进来（同一个只翻一次）；

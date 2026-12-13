@@ -89,7 +89,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
 @param h 高度
 @return 面积                         返回值（@returns 一样）
 @error overflow 结果装不下           会返回的错误（错误集里的名字）
-@example                             下面几行是例子的代码（到下一个标签）
+@example                             下面几行是例子的代码（到下一个标签；测试构建里编成测试，build.md 第 3 节）
     const a = try area(3, 4);
 @see Size                            相关的声明
 *//

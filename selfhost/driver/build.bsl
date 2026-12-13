@@ -1059,7 +1059,11 @@ const Lines = struct {
     }
 
     fn get(self: *Lines, unit: u32) *doc.Lines {
-        if (self.tables.items[unit] == null) self.tables.items[unit] = doc.Lines.init(self.al, self.p.units.items[unit].text);
+        if (self.tables.items[unit] == null) {
+            const u = &self.p.units.items[unit];
+            const text = if (u.host != load.no_unit) self.p.units.items[u.host].text else u.text; // 文档例子：引用的行照原文件打（位置一样）
+            self.tables.items[unit] = doc.Lines.init(self.al, text);
+        }
         return &self.tables.items[unit].?;
     }
 };
