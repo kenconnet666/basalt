@@ -1,5 +1,5 @@
-// std.fsm 的编译期检查：同一个状态同一个事件两条、两个父状态、父状态成环、编译期就知道的转移不合法、写错的状态名
-import std.fsm;
+// std.core.fsm 的编译期检查（转移表在类型里的 comptime 块里查，附注指到造实例的地方）：同一个状态同一个事件两条、两个父状态、父状态成环、编译期就知道的转移不合法、写错的状态名
+import std.core.fsm;
 
 const S = enum { a, b, c };
 const E = enum { go, back };

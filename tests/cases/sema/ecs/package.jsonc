@@ -1,0 +1,2 @@
+// std.ecs 的编译期检查
+{ "name": "ecs_errors", "deps": { "std.ecs": { "path": "../../../../std/ecs" } } }

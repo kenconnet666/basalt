@@ -31,4 +31,5 @@ pub import .concurrent.sync;
 pub import .concurrent.tasks;
 pub import .concurrent.co;
 pub import .collections.seq;
+pub import .collections.fsm;
 pub import .diag.prof;

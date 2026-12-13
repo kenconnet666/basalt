@@ -157,7 +157,7 @@ pub const Options = struct {
 // ---------------------------------------------------------------- 整个程序
 
 // 类型里的 comptime { … }（自己定的，同 Zig 容器里的 comptime 块）：类型解析完时排上，函数体都查完以后在类型里跑——泛型的每个实例跑一次
-//（fsm.Machine 在这里查转移表、报 #compile_error）。跑的时候造的实例接着排、接着跑
+//（std.core.fsm 的 Machine 在这里查转移表、报 #compile_error）。跑的时候造的实例接着排、接着跑
 fn run_type_blocks(w: *World) void {
     while (w.type_blocks_run < w.type_blocks.items.len) {
         const tb = w.type_blocks.items[w.type_blocks_run];
