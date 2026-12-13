@@ -147,6 +147,7 @@ pub const Options = struct {
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
     target: platform.Target = platform.host, // 目标平台：builtin.os / builtin.arch、#lanes、f128 的数学函数
+    cpu: ?platform.Cpu = null, // --cpu= 的档（空的是目标的默认档）：#lanes 的宽度、#cpu_supports 在检查时就知道的那些
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）

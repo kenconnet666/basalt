@@ -791,17 +791,20 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         }
         return intrinsic(b, tt.void_t, s, .prefetch, &.{ p, mk(b, tt.u8_t(), s, .{ .int = rw }), mk(b, tt.u8_t(), s, .{ .int = locality }) });
     }
-    if (name == "cpu_supports") { // #cpu_supports("avx2")：运行时问 CPU（clang 的 __builtin_cpu_supports）
-        if (!takes(b, n, name, args.len, 1) or !arch_only(b, name, .x86_64, s)) return error_expr(b, s);
+    if (name == "cpu_supports") { // #cpu_supports("avx2")：这台机器有没有（x86 读 __cpu_model，aarch64 问运行时）；--cpu 的档一定有的检查时就是 true
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const a = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
         if (a.data != .str) {
             if (!is_err(a.ty)) rep(b, "S019", args[0].span, $"'#cpu_supports' takes the feature's name as a string known at compile time");
             return error_expr(b, s);
         }
-        if (!cpu_features[0..].contains(a.data.str)) {
-            rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows (the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …)");
+        const arch = b.x.c.w.opts.target.arch;
+        if (!cpu_feature_known(arch, a.data.str)) {
+            const names = if (arch == .aarch64) "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …" else "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …";
+            rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
         }
+        if (cpu_level(b).features.contains(a.data.str)) return mk(b, tt.bool_t, s, .{ .bool_ = true }); // 这一档一定有：不用问
         return intrinsic(b, tt.bool_t, s, .cpu_supports, &.{a});
     }
     if (name == "eval_quota") { // #eval_quota(n)：这次编译期求值最多走 n 步（默认 500 万，同 Zig 的 @setEvalBranchQuota）；跑的时候什么都不做
@@ -827,15 +830,51 @@ fn arch_only(b: *Body, name: []const u8, arch: platform.Arch, at: ast.Span) bool
     return false;
 }
 
-// 向量寄存器几位：目标的基线（x86-64-v3 的 AVX2 是 256、aarch64 的 NEON 是 128）；函数的特性里有 avx512f 是 512
+// 向量寄存器几位：CPU 档的（x86-64-v3 的 AVX2 是 256、v4 是 512、aarch64 的 NEON 是 128）；函数的特性里有 avx512f 是 512
 fn vector_bits(b: *Body) u32 {
-    const base = b.x.c.w.opts.target.vector_bits();
+    const base = cpu_level(b).vector_bits;
     const f = b.func orelse return base;
     return if (f.target_features.index_of("+avx512f") != null) 512 else base;
 }
 
-pub fn cpu_feature_known(name: []const u8) bool {
-    return cpu_features[0..].contains(name);
+// --cpu= 的档（没写是目标的默认档）
+pub fn cpu_level(b: *Body) platform.Cpu {
+    const o = b.x.c.w.opts;
+    return o.cpu orelse platform.default_cpu(o.target);
+}
+
+// #cpu_supports、@target(.{ … }) 认的特性名：按架构
+pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
+    return switch (arch) {
+        .x86_64 => cpu_features[0..].contains(name),
+        .aarch64 => arm_features[0..].contains(name),
+    };
+}
+
+// aarch64 的特性在运行时的表里是第几个（runtime/basalt_rt.c 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）
+pub fn arm_feature_index(name: []const u8) ?u32 {
+    for (arm_features, 0..) |f, i| {
+        if (f == name) return i as u32;
+    }
+    return null;
+}
+
+// aarch64 的特性名（LLVM 函数多版本的叫法）；次序同运行时的表，改的时候两边一起改
+pub const arm_features = [_][]const u8{
+    "fp", "neon", "aes", "pmull", "sha1", "sha2", "crc", "lse", "fp16", "rdm", "jscvt", "fcma", "rcpc", "sha3", "sm4", "dotprod", "sve", "dit", "sb",
+    "sve2", "i8mm", "bf16", "rng", "bti", "mte", "sme",
+};
+
+// 特性写进函数的 target-features（@target 的版本）时 LLVM 的叫法：aarch64 有几个不一样
+pub fn llvm_feature(arch: platform.Arch, name: []const u8) []const u8 {
+    if (arch != .aarch64) return name;
+    if (name == "fp") return "fp-armv8";
+    if (name == "fp16") return "fullfp16";
+    if (name == "jscvt") return "jsconv";
+    if (name == "fcma") return "complxnum";
+    if (name == "pmull") return "aes";
+    if (name == "sha1") return "sha2";
+    return name;
 }
 
 // 特性在 __cpu_model / __cpu_features2 里是第几位（表的顺序就是 LLVM 的 ProcessorFeatures，同 getCpuSupportsMask）

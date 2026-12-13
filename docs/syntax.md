@@ -720,6 +720,13 @@ orm_Expr_band(orm_Col_i32_ge(u.age, min_age), orm_Text_like(u.name, BS_STR("张%
 
 ### 6.2 SIMD
 
+CPU 档（用户 2026-12-13 定照推荐做）：整个程序按一个 CPU 档选指令、自动向量化，`--cpu=` 选（包里也能写；默认 x86-64 是 `x86-64-v3`——AVX2、FMA、BMI2，aarch64 是 `armv8-a`，macOS 上 `apple-m1`）：
+x86 的 `x86-64` / `x86-64-v2` / `x86-64-v3` / `x86-64-v4`（照 psABI 的几档）、aarch64 的 `armv8-a` / `neoverse-n1` / `apple-m1` / `neoverse-n2`，别的 LLVM 认的 CPU 名字（`znver4`、`cortex-a76`……），`native`（这台机器）。
+它管函数的 target-cpu、运行时 C 的 `-march` / `-mcpu`、`#lanes` 的宽度（v4 是 512 位），这一档一定有的特性 `#cpu_supports` / `simd.has` 检查时就是 `true`；
+基线以上的才运行时问，热点函数用 `@target(.{ … })` 编几个版本、第一次调时挑（x86 和 aarch64 都行）。不做整个程序按几档各编一份（自己定的：体积翻几倍，热点用多版本就够了）。
+`inline fn` 的实例的体就是 `return 常量` 时调用处直接是那个常量（`simd.has` 这类，`#is_constant`、编译期的 `if` 都认）。
+
+
 ```zig
 const F8 = #Vector(8, f32);
 
@@ -773,7 +780,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 | `#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` | `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算 |
-| `#cpu_supports("avx512f")` | 运行时这台机器有没有这个特性（第十三批，同 clang 的 `__builtin_cpu_supports`：读 compiler-rt / libgcc 启动时填的 `__cpu_model` / `__cpu_features2`，位按 `X86::getCpuSupportsMask`）；名字编译期查（`X86TargetParser.def` 里的特性和 `x86-64-v4` 这些级别），配 `@target` 写的那份用 |
+| `#cpu_supports("avx512f")` | 这台机器有没有这个特性（第十三批，同 clang 的 `__builtin_cpu_supports`）：x86 读 compiler-rt / libgcc 启动时填的 `__cpu_model` / `__cpu_features2`（位按 `X86::getCpuSupportsMask`），aarch64 问运行时（`bs_cpu_has_arm`：Linux / 安卓读 `AT_HWCAP`，macOS 问 `sysctl`；2026-12-13 加的）；名字编译期按架构查（x86 是 `X86TargetParser.def` 里的特性和 `x86-64-v4` 这些级别，aarch64 是 LLVM 函数多版本的叫法：`neon`、`dotprod`、`sve2`、`i8mm`……）；`--cpu` 的档一定有的检查时就是 `true`（判断和另一支都消掉），配 `@target` 写的那份用 |
 | `#lanes(T)` | 正在查的函数的目标上一个向量寄存器装几个 `T`（编译期常量，第十五批）：默认的 x86-64-v3（AVX2）是 256 位，特性里有 `avx512f` 的是 512 位——`#lanes(f32)` 是 8 或 16；`T` 是 8 / 16 / 32 / 64 位的整数、浮点。配 `@target(.{ … })` 写一份体、每个版本按自己的宽度：`#splat(#Vector(#lanes(f32), f32), 0)` |
 | `#read_mxcsr()` / `#write_mxcsr(v)` | x86 的 MXCSR（舍入、FTZ / DAZ，按线程）：`llvm.x86.sse.stmxcsr` / `ldmxcsr`；`std.core.simd.set_flush_denormals` 用 |
 | `#black_box(x)` | 值原样给回，优化器看不见它（同 Rust 的 `std::hint::black_box`、Zig 的 `doNotOptimizeAway`）：存进一格、地址交给空的、有副作用的内联汇编（会改内存）、再读回来；基准测试、要真算一遍的地方用；编译期就是 `x` |

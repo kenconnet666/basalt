@@ -41,8 +41,8 @@ pub fn init(api: *const llvm.Api) void {
     api.initialize_aarch64_asm_parser();
 }
 
-// 目标机器：按目标的 CPU 基线、PIC；release 档按 O2 选指令
-pub fn machine(api: *const llvm.Api, t: Target, release: bool) Error!*llvm.TargetMachine {
+// 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
+pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: bool) Error!*llvm.TargetMachine {
     // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（C++ 版第八批踩过）
     const norm = api.normalize_target_triple(t.triple()).?;
     defer api.dispose_message(norm);
@@ -54,7 +54,7 @@ pub fn machine(api: *const llvm.Api, t: Target, release: bool) Error!*llvm.Targe
     }
     const o = api.create_target_machine_options();
     defer api.dispose_target_machine_options(o);
-    api.target_machine_options_set_cpu(o, t.cpu());
+    api.target_machine_options_set_cpu(o, cpu);
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else .none);
     api.target_machine_options_set_reloc_mode(o, .pic);
     return api.create_target_machine_with_options(lt, norm, o);
@@ -202,7 +202,7 @@ test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     defer l.deinit();
     const api = &l.api;
     init(api);
-    const tm = try machine(api, platform.host, true);
+    const tm = try machine(api, platform.host, platform.host.cpu(), true);
     defer api.dispose_target_machine(tm);
     const ctx = api.context_create();
     defer api.context_dispose(ctx);

@@ -2114,7 +2114,7 @@ fn make_versions(x: Ctx, func: *hir.Function) void {
         var tag: List(u8) = .{};
         for (checks, 0..) |ft, i| {
             features.append_slice(x.al(), if (i == 0) "+" else ",+").!;
-            features.append_slice(x.al(), ft).!;
+            features.append_slice(x.al(), llvm_feature(c.w.opts.target.arch, ft)).!; // aarch64 有几个 LLVM 的叫法不一样（fp16 是 fullfp16……）
             if (i != 0) tag.append_slice(x.al(), "_").!;
             tag.append_slice(x.al(), ft).!;
         }
@@ -2191,10 +2191,6 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "target" and a.args.len == 1 and a.args[0].data == .anon_init) { // @target(.{ "avx512f", "avx2,fma" })：多版本
             const items = a.args[0].data.anon_init;
             var versions: List([]const []const u8) = .{};
-            if (x.c.w.opts.target.arch != .x86_64) { // 第一次调时按 #cpu_supports 挑版本：先只做了 x86（aarch64 的按 AT_HWCAP 挑，以后做）
-                report(x, "S033", a.span, $"'@target(.{{ … }})' versions are picked with x86's CPU checks, and the target is {x.c.w.opts.target.name()}");
-                continue;
-            }
             for (items) |item| {
                 if (item.name.len != 0) {
                     report(x, "S025", item.name_span, $"'@target(.{{ … }})' lists the versions' CPU features as strings: .{{ \"avx512f\", \"avx2,fma\" }}");
@@ -2208,8 +2204,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 while (it.next()) |part| {
                     const feat = part.trim();
                     if (feat.len == 0) continue;
-                    if (!cpu_feature_known(feat)) {
-                        report(x, "S002", v.span, $"'{feat}' isn't a CPU feature the version's check (#cpu_supports) knows (sse4.2, avx2, fma, bmi2, avx512f …)");
+                    if (!cpu_feature_known(x.c.w.opts.target.arch, feat)) {
+                        report(x, "S002", v.span, $"'{feat}' isn't a CPU feature the version's check (#cpu_supports) knows on {x.c.w.opts.target.name()} (x86: avx2, fma, bmi2, avx512f …; aarch64: dotprod, sve2, i8mm …)");
                     } else {
                         checks.push(x.al(), feat).!;
                     }

@@ -265,6 +265,7 @@ const Spec = struct {
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
     tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
+    cpu: []const u8 = "", // // #cpu: x86-64——按这个 CPU 档编（build 的 --cpu=）
     // // #only: windows / linux / x86_64 / aarch64 / aarch64-linux……：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有、x87 的 f80）
     skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
@@ -306,6 +307,8 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
                 while (n < t.len and tag_char(t[n])) n += 1;
                 if (n > 0) add_tag(al, &sp.tags, t[0..n]);
             }
+        } else if (d.starts_with("cpu:")) {
+            sp.cpu = d[4..].trim();
         } else if (d.starts_with("only:")) {
             if (!on_platform(target, d[5..].trim())) sp.skip = "only on another platform";
         } else if (d == "test") {
@@ -352,7 +355,7 @@ fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, target: platform.Target, out_dir: []const u8, why: *List(u8)) bool {
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;

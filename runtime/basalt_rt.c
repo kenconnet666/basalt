@@ -542,6 +542,36 @@ static void bs_install_crash_handler(void) {
 
 // 对齐不超过 16 的走 malloc（x64 上本来就按 16 对齐；ASan 也只拦 malloc 这一族，Windows 的 _aligned_malloc 不拦），
 // 更大的走对齐的版本；free 按同样的 align 分得清是哪一种
+// aarch64 的 CPU 特性（#cpu_supports、simd.has、@target 的版本挑选）：编号是 selfhost/sema/builtins.bsl 的 arm_features 的下标，次序要一样
+#if defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
+static const char *const bs_arm_sysctl[] = {
+    "hw.optional.floatingpoint", "hw.optional.AdvSIMD", "hw.optional.arm.FEAT_AES", "hw.optional.arm.FEAT_PMULL", "hw.optional.arm.FEAT_SHA1",
+    "hw.optional.arm.FEAT_SHA256", "hw.optional.armv8_crc32", "hw.optional.arm.FEAT_LSE", "hw.optional.arm.FEAT_FP16", "hw.optional.arm.FEAT_RDM",
+    "hw.optional.arm.FEAT_JSCVT", "hw.optional.arm.FEAT_FCMA", "hw.optional.arm.FEAT_LRCPC", "hw.optional.arm.FEAT_SHA3", "",
+    "hw.optional.arm.FEAT_DotProd", "", "hw.optional.arm.FEAT_DIT", "hw.optional.arm.FEAT_SB", "", "hw.optional.arm.FEAT_I8MM",
+    "hw.optional.arm.FEAT_BF16", "", "hw.optional.arm.FEAT_BTI", "", "hw.optional.arm.FEAT_SME",
+};
+int32_t bs_cpu_has_arm(int32_t id) {
+    if (id < 0 || id >= (int32_t)(sizeof bs_arm_sysctl / sizeof *bs_arm_sysctl) || !bs_arm_sysctl[id][0]) return 0;
+    int v = 0;
+    size_t len = sizeof v;
+    return sysctlbyname(bs_arm_sysctl[id], &v, &len, nullptr, 0) == 0 && v;
+}
+#elif defined(__aarch64__)
+#include <sys/auxv.h>
+// 内核的 arch/arm64/include/uapi/asm/hwcap.h：{ 1 是 AT_HWCAP、2 是 AT_HWCAP2，第几位 }
+static const uint8_t bs_arm_hwcap[][2] = {
+    {1, 0}, {1, 1}, {1, 3}, {1, 4}, {1, 5}, {1, 6}, {1, 7}, {1, 8}, {1, 9}, {1, 12}, {1, 13}, {1, 14}, {1, 15}, {1, 17}, {1, 19},
+    {1, 20}, {1, 22}, {1, 24}, {1, 29}, {2, 1}, {2, 13}, {2, 14}, {2, 16}, {2, 17}, {2, 18}, {2, 23},
+};
+int32_t bs_cpu_has_arm(int32_t id) {
+    if (id < 0 || id >= (int32_t)(sizeof bs_arm_hwcap / sizeof *bs_arm_hwcap)) return 0;
+    const unsigned long w = getauxval(bs_arm_hwcap[id][0] == 2 ? AT_HWCAP2 : AT_HWCAP);
+    return (int32_t)((w >> bs_arm_hwcap[id][1]) & 1);
+}
+#endif
+
 uint8_t *bs_sys_alloc(size_t size, size_t align) {
     if (align <= 16) return malloc(size ? size : 1);
     size = (size + align - 1) / align * align;

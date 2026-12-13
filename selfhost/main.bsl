@@ -115,6 +115,7 @@ fn usage(self_name: []const u8) u8 {
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
         \\         --target=x86_64-windows|x86_64-linux|aarch64-linux (or a triple; default: this machine)
+        \\         --cpu=x86-64|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1|neoverse-n1|<an LLVM CPU>|native (default: x86-64-v3 / armv8-a)
         \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
         \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
         \\         -o output --remarks (build; with --release: what the optimizer did and didn't do)
@@ -337,6 +338,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.coverage = true;
         } else if (x == "--hot" and what == "run") {
             opts.hot = true;
+        } else if (x.starts_with("--cpu=")) { // CPU 档（x86-64-v4、apple-m1、znver4、native……）
+            opts.cpu = x["--cpu=".len..];
         } else if (x.starts_with("--target=")) {
             opts.target = platform.parse(x["--target=".len..]) orelse {
                 log.err($"unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux, or a triple like aarch64-linux-gnu)");
