@@ -141,7 +141,7 @@ jobs:
           mkdir -p "$seed"
           "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o rt-objs/*.o -o "$seed/basalt"
           cp build/macos-debug/libbasalt.dylib "$seed/"
-          "$seed/basalt" env
+          BASALT_HOME="$PWD" "$seed/basalt" env
       - name: 构建、测试
         run: bash build.sh debug --test
 
