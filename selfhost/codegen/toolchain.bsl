@@ -14,6 +14,7 @@ import ..load;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain.ps1
 pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain.sh
+pub const llvm_macos = "LLVM-23.1.5-macOS-ARM64"; // tools/toolchain.sh 在 macOS 上装的（23.1.7 没出 macOS 的包）
 
 pub const Toolchain = struct {
     clang: []const u8,
@@ -25,7 +26,8 @@ pub const Toolchain = struct {
 pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     const dir = normalize(a, dir0);
     const runtime = runtime_dir(a, dir) orelse return null;
-    const name = if (builtin.os == .windows) llvm_mingw else llvm_linux;
+    // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
+    const name = if (builtin.os == .windows) llvm_mingw else if (#tag_name(builtin.os) == "macos") llvm_macos else llvm_linux;
     const exe = if (builtin.os == .windows) "clang.exe" else "clang";
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, null, null };
     if (builtin.os == .windows) {
