@@ -206,7 +206,7 @@ pub fn current_id() u64 {
     if (builtin.os == .windows) {
         return GetCurrentThreadId() as u64;
     } else {
-        return syscall(186) as u64; // gettid
+        return posix.thread_id(); // 系统调用号按架构、macOS 另外问（std/core/posix.bsl）
     }
 }
 
@@ -263,4 +263,3 @@ extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
 extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
 extern fn sched_yield() i32;
 extern fn sysconf(name: i32) i64;
-extern fn syscall(n: i64, ...) i64;
