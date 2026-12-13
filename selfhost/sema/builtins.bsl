@@ -36,7 +36,7 @@ pub const builtin_names = [_][]const u8{
     "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
     "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
     "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
-    "attr", "attrs", "decls", "params", "doc",
+    "attr", "attrs", "decls", "params", "doc", "Decl", "DeclKind", "Param", "parts", "hole", "Part", "write",
     // 运算和转换
     "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
@@ -79,6 +79,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     const args = bc.args;
     const s = n.span;
     if (name == "write") return write_interp(b, n, bc); // #write(w, s)：插值字符串展开成一串写入
+    if (name == "parts") return parts_interp(b, n, bc); // #parts(s)：插值字符串编译期的段（富文本）
+    if (name == "hole") return hole_interp(b, n, bc); // #hole(s, i)：第 i 段（一个洞）的值
     if (name == "size_of" or name == "align_of") { // #size_of(T)：生成时照 DataLayout 填常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         return mk(b, tt.usize_t(), s, .{ .size_of = .{ .of = resolve_type(b.ctx(), args[0]), .align = name == "align_of" } });
@@ -107,7 +109,16 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         var a = check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
         if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.?, a.span, .{ .tag_of = a });
-        if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .enum_name = a });
+        if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) {
+            // 编译期就知道的成员（comptime 参数、常量）：直接是名字的字符串常量（#compile_error 的插值、编译期的 if 都认）
+            const av = ct_value(b, a);
+            if (av.data == .int) {
+                for (a.ty.data.enum_.members.items) |m| {
+                    if (m.value == av.data.int) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = m.name });
+                }
+            }
+            return mk(b, tt.slice(tt.u8_t(), true), s, .{ .enum_name = a });
+        }
         rep(b, "S002", args[0].span, $"'#tag_name' takes an enum or a tagged union, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
@@ -1794,7 +1805,8 @@ fn splat_value(b: *Body, x: *hir.Expr, vt: *Type, s: ast.Span) *hir.Expr {
 fn broadcast(b: *Body, x: *hir.Expr, vt: *Type) *hir.Expr {
     if (x.ty == vt or is_err(x.ty)) return x;
     if (x.ty.data == .vector) {
-        rep(b, "S002", n_span(b, x), $"expected {tname(b, vt)}, found {tname(b, x.ty)}");
+        const ns = tname_pair(b, vt, x.ty);
+        rep(b, "S002", n_span(b, x), $"expected {ns[0]}, found {ns[1]}");
         return error_expr(b, n_span(b, x));
     }
     const c = coerce(b, x, vt.data.vector.elem);

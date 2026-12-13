@@ -699,6 +699,101 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     return close_chain(b, &c, n.span);
 }
 
+// #parts(s) / #hole(s, i) 的 s：这个 inline fn 的 fmt.Interp 参数。不在贴入里（inline fn 自己的体按普通函数查的那一遍）是 null
+fn interp_param(b: *Body, arg: *ast.Node, what: []const u8) ?*InterpArg {
+    const id = if (arg.data == .ident) arg.data.ident else "";
+    if (b.paste != null and id.len != 0) {
+        if (find_interp(b.paste.?, id)) |ia| return ia;
+    }
+    const sv = check(b, arg, null);
+    if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", arg.span, $"{what} takes this inline fn's fmt.Interp parameter");
+    return null;
+}
+
+// 插值字符串的第几段：空的字面段不算（同 #write 的展开）；算好的字符串是一段——常量是文字、运行时的是一个洞
+const InterpPart = struct {
+    text: []const u8 = "",
+    hole: ?*ast.Node = null,
+    spec: []const u8 = "",
+    value: ?*hir.Expr = null, // 算好的字符串当洞
+};
+
+fn interp_parts(b: *Body, ia: *InterpArg) List(InterpPart) {
+    var out: List(InterpPart) = .{};
+    if (ia.parts) |parts| {
+        for (parts) |p| {
+            if (p.expr != null or p.text.len != 0) out.push(b.al(), .{ .text = p.text, .hole = p.expr, .spec = p.spec }).!;
+        }
+    } else if (ia.value) |v| {
+        const cv = ct_value(b, v);
+        if (cv.data == .str) {
+            if (cv.data.str.len != 0) out.push(b.al(), .{ .text = cv.data.str }).!;
+        } else {
+            out.push(b.al(), .{ .value = v }).!;
+        }
+    }
+    return out;
+}
+
+// #parts(s)：编译期的段（#Part 的数组，inline for 走它）——富文本插值（syntax.md 第 15 节）：$"按 {Kbd("Ctrl K")} 搜索" 交给
+// 收 fmt.Interp 的 inline fn，库按段排成行内元素（文字一段、组件一段），洞的值用 #hole(s, i) 取。不加语法（用户 2026-12-12 定）
+pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+    const tt = b.tt();
+    const pt = tt.part_t();
+    if (bc.args.len != 1) {
+        rep(b, "S010", n.span, $"#parts takes this inline fn's fmt.Interp parameter: '#parts(s)'");
+        return error_expr(b, n.span);
+    }
+    var items: List(*hir.Expr) = .{};
+    if (interp_param(b, bc.args[0], "#parts")) |ia| {
+        const home = ia.at orelse b.paste.?.caller;
+        var parts = interp_parts(b, ia);
+        defer parts.deinit(b.al());
+        for (parts.items) |p| {
+            const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
+            const text = if (p.hole) |h| home.x.c.span_text(home.at(h.span)) else if (p.value != null) "" else p.text;
+            xs[0] = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = text });
+            xs[1] = mk(b, tt.bool_t, n.span, .{ .bool_ = p.hole != null or p.value != null });
+            xs[2] = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = p.spec });
+            items.push(b.al(), mk(b, pt, n.span, .{ .struct_init = xs })).!;
+        }
+    }
+    return mk(b, tt.array(pt, items.items.len), n.span, .{ .array_init = items.to_owned_slice(b.al()).! });
+}
+
+// #hole(s, i)：第 i 段（#parts(s) 的下标，编译期就知道）那个洞的值，在写插值字符串的那一处算——每写一次算一次（同 #write 每展开一次），
+// 要用几次先存进 const。不在贴入里时是一个没有值的占位（类型是 anyval，只查不生成）
+pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+    if (bc.args.len != 2) {
+        rep(b, "S010", n.span, $"#hole takes this inline fn's fmt.Interp parameter and a part's index: '#hole(s, i)'");
+        return error_expr(b, n.span);
+    }
+    const ia = interp_param(b, bc.args[0], "#hole") orelse {
+        _ = expr(b, bc.args[1], b.tt().usize_t());
+        return mk(b, b.tt().anyval_t, n.span, .undef);
+    };
+    const iv = ct_value(b, expr(b, bc.args[1], b.tt().usize_t()));
+    if (is_err(iv.ty)) return error_expr(b, n.span);
+    const i0 = const_int(iv) orelse {
+        rep(b, "S019", bc.args[1].span, $"the part's index must be known at compile time (an 'inline for' index)");
+        return error_expr(b, n.span);
+    };
+    const i = i0 as usize;
+    var parts = interp_parts(b, ia);
+    defer parts.deinit(b.al());
+    if (i >= parts.items.len) {
+        rep(b, "S010", bc.args[1].span, $"the interpolated string has {parts.items.len} parts; there is no part {i}");
+        return error_expr(b, n.span);
+    }
+    const p = parts.items[i];
+    if (p.value) |v| return v;
+    const hole = p.hole orelse {
+        rep(b, "S002", bc.args[1].span, $"part {i} is text, not a hole: read it from #parts(s)[{i}].text");
+        return error_expr(b, n.span);
+    };
+    return check(ia.at orelse b.paste.?.caller, hole, null);
+}
+
 // 收尾：一串写入包成只转一圈的循环，值是 write 的结果
 pub fn close_chain(b: *Body, c: *WriteChain, span: ast.Span) *hir.Expr {
     c.loop.body = st(b, span, .{ .block = c.body });

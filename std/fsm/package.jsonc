@@ -1,0 +1,4 @@
+// std.fsm（docs/std.md 第 6 节，第十六批）：有限状态机（含层次的），转移表编译期查好；只依赖 std.core
+{
+  "name": "std.fsm",
+}

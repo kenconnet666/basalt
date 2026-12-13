@@ -8,6 +8,7 @@ C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹�
 *//
 
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{List, HashMap, Set};
 import ..load;
 import ..platform;
@@ -155,17 +156,33 @@ pub const Options = struct {
 
 // ---------------------------------------------------------------- 整个程序
 
+// 类型里的 comptime { … }（自己定的，同 Zig 容器里的 comptime 块）：类型解析完时排上，函数体都查完以后在类型里跑——泛型的每个实例跑一次
+//（fsm.Machine 在这里查转移表、报 #compile_error）。跑的时候造的实例接着排、接着跑
+fn run_type_blocks(w: *World) void {
+    while (w.type_blocks_run < w.type_blocks.items.len) {
+        const tb = w.type_blocks.items[w.type_blocks_run];
+        w.type_blocks_run += 1;
+        const nd = tb.ty.named().?;
+        const x = Ctx.in_type(w, tb.ty);
+        const site: ?Span = if (nd.ctor != null and nd.site.end > nd.site.begin) nd.site else null;
+        run_comptime_block(x, tb.node, fmt.alloc_print(x.c.al(), $"{nd.name}.comptime.{tb.index + 1}").!, site);
+        drain(w);
+    }
+}
+
 // 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
 pub fn check_world(w: *World) void {
     for (w.mods) |*m| collect_names(m);
     for (w.mods) |*m| resolve_decls(m);
     drain(w);
     for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
-        for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
+        for (m.ct_decls.items, 0..) |n, i| run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}").!, null);
     }
     drain(w);
+    run_type_blocks(w);
     reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
     drain(w);
+    run_type_blocks(w); // 上一步造的实例
     report_escapes(w); // S031：只报运行时走得到的函数里的
     // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
@@ -344,6 +361,9 @@ pub const Checker = struct {
     }
 };
 
+// 类型里的一个 comptime { … }，和它在那个类型里是第几个（符号名用）
+pub const TypeBlock = struct { ty: *Type, node: *ast.Node, index: usize };
+
 // 整个程序（同 C++ 的 World）：都从 a 分配（调用方给 Arena，检查完一起放）
 pub const World = struct {
     a: mem.Allocator,
@@ -374,6 +394,8 @@ pub const World = struct {
     escapes_reported: bool = false,
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
+    type_blocks: List(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
+    type_blocks_run: usize = 0, // 前面这么多个跑过了
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
