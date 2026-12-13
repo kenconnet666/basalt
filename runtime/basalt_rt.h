@@ -69,6 +69,9 @@ typedef struct BsTest {
 #define BS_TEST_LEAKED 2u
 void bs_test_init(void); // 测试里哈希的种子固定
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
+
+// aarch64：这台机器有没有第 id 个特性（#cpu_supports；编号同 selfhost/sema/builtins.bsl 的 arm_features）
+int32_t bs_cpu_has_arm(int32_t id);
 bool bs_debugger_present(void); // 有调试器挂着：运行器一个个在主线程上跑
 uint64_t bs_now_ns(void);
 // 这个线程后面写的输出攒起来（bs_capture_end 交出 malloc 的缓冲和长度，bs_capture_free 放）：测试并行跑时按先后打

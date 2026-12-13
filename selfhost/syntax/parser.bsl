@@ -675,17 +675,18 @@ const Parser = struct {
         } else {
             f.ret = self.type_expr();
         }
-        if (self.is_ident("where")) { // where T: Shape, W: io.Writer
+        if (self.is_ident("where")) { // where T: Shape, W: io.Writer；where T: Hash + Eq 拆成同一个 T 的几项
             self.keyword();
             var items: List(WhereItem) = .{};
             while (true) {
                 const s = self.pos;
-                var w = WhereItem{};
-                w.subject = self.postfix(self.primary(no_init), no_init);
+                const subject = self.postfix(self.primary(no_init), no_init);
                 _ = self.expect(.colon);
-                w.iface = self.type_expr();
-                w.span = self.since(s);
-                items.push(self.a, w).!;
+                while (true) {
+                    const iface = self.type_expr();
+                    items.push(self.a, .{ .subject, .iface, .span = self.since(s) }).!;
+                    if (!self.accept(.plus)) break;
+                }
                 if (!self.accept(.comma)) break;
             }
             f.where = items.to_owned_slice(self.a).!;

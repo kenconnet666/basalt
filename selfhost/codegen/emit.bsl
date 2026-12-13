@@ -189,7 +189,8 @@ pub const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.Basi
 pub const Options = struct {
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
-    platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式、函数的 target-cpu
+    platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
+    cpu: ?platform.Cpu = null, // --cpu= 的档：函数的 target-cpu（空的是目标的默认档）
     debug_info: bool = false, // 调试信息（debug.bsl）
     benches: bool = false, // 测试构建里跑的是 bench 块（basalt bench）：入口调 bs_bench_main
     sanitize: u8 = 0, // --sanitize：1 address、2 thread，函数标上 sanitize_*（消毒器的 pass 只插标了的）
@@ -302,7 +303,7 @@ pub const Emitter = struct {
         var f = api.get_first_function(self.m);
         while (f) |func| : (f = api.get_next_function(func)) {
             if (api.is_declaration(func) != 0) continue;
-            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, c.span(self.opts.platform.cpu()));
+            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, (self.opts.cpu orelse platform.default_cpu(self.opts.platform)).name);
         }
     }
 
@@ -1846,7 +1847,7 @@ const TestJit = struct {
         if (api.orc_create_dynamic_library_search_generator_for_process(&gen, api.orc_lljit_get_global_prefix(jit), null, null) != null) return error.not_found;
         api.orc_jit_dylib_add_generator(api.orc_lljit_get_main_jit_dylib(jit), gen);
         try attach_runtime(a, api, jit.?);
-        const tm = target.machine(api, platform.host, false) catch return error.not_found; // JIT 在编译器的进程里跑：总是宿主
+        const tm = target.machine(api, platform.host, platform.host.cpu(), false) catch return error.not_found; // JIT 在编译器的进程里跑：总是宿主
         var self = TestJit{ .l, .jit = jit.?, .tm };
         // MinGW 的目标上 LLVM 在 main 开头插 __main（跑全局构造函数，链接时 mingw 的 crt 给）：JIT 里给一个空的
         const noop: *fn () void = jit_noop;

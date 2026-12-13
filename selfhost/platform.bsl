@@ -7,6 +7,10 @@ GitHub CI 的 macOS 机器上探路（苹果的 SDK 不能随工具链分发，�
 *//
 
 import builtin;
+import std.core.c;
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List};
 
 pub const Arch = enum { x86_64, aarch64 };
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
@@ -29,14 +33,14 @@ pub const Target = struct {
     // aarch64 先用 armv8-a（LLVM 的 generic：NEON 都有），以后按要支持的机器提（自己定的）
     pub fn cpu(self: Target) [*:0]const u8 {
         return switch (self.arch) {
-            .x86_64 => "x86-64-v3",
+            .x86_64 => if (self.os == .android) "x86-64-v2" else "x86-64-v3", // 安卓 x86_64 的 ABI 只保证到 SSE4.2、POPCNT（模拟器常没有 AVX2）
             .aarch64 => if (self.os == .macos) "apple-m1" else "generic", // Apple Silicon 最老的是 M1
         };
     }
 
     pub fn march(self: Target) []const u8 {
         return switch (self.arch) {
-            .x86_64 => "-march=x86-64-v3",
+            .x86_64 => if (self.os == .android) "-march=x86-64-v2" else "-march=x86-64-v3",
             .aarch64 => if (self.os == .macos) "-mcpu=apple-m1" else "-march=armv8-a",
         };
     }
@@ -95,6 +99,89 @@ pub const Target = struct {
     }
 };
 
+// ---------------------------------------------------------------- CPU 档（--cpu=，用户 2026-12-13 定照推荐做）
+
+// 一个 CPU 档：LLVM 的 target-cpu、clang 编 C 的开关、这一档一定有的特性（#cpu_supports 的名字：检查时就折成 true）、向量寄存器的位数
+pub const Cpu = struct {
+    name: [:0]const u8,
+    flag: []const u8,
+    features: []const []const u8,
+    vector_bits: u32,
+};
+
+// x86-64 的几档照 psABI（x86-64 / v2 / v3 / v4 一定有的特性，名字同 compiler-rt 的 __cpu_model）
+const x86_v1 = [_][]const u8{ "64bit", "cmov", "mmx", "sse", "sse2", "x86-64" };
+const x86_v2 = x86_v1 ++ [_][]const u8{ "cx16", "sahf", "popcnt", "sse3", "ssse3", "sse4.1", "sse4.2", "x86-64-v2" };
+const x86_v3 = x86_v2 ++ [_][]const u8{ "avx", "avx2", "bmi", "bmi2", "f16c", "fma", "lzcnt", "movbe", "xsave", "x86-64-v3" };
+const x86_v4 = x86_v3 ++ [_][]const u8{ "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl", "x86-64-v4" };
+// aarch64：armv8-a 一定有浮点和 NEON；几个常见的 CPU 照它们实现的（名字同 #cpu_supports 在 aarch64 上认的，LLVM 函数多版本的叫法）
+const arm_v8 = [_][]const u8{ "fp", "neon" };
+const arm_n1 = arm_v8 ++ [_][]const u8{ "aes", "pmull", "sha1", "sha2", "crc", "lse", "fp16", "rdm", "rcpc", "dotprod" }; // Neoverse N1（armv8.2，Graviton 2 这一代）
+const arm_m1 = arm_n1 ++ [_][]const u8{ "sha3", "jscvt", "fcma" }; // Apple M1
+const arm_n2 = arm_n1 ++ [_][]const u8{ "sha3", "sve", "sve2", "bf16", "i8mm" }; // Neoverse N2（armv9）
+
+// 目标的默认档（不写 --cpu 时）
+pub fn default_cpu(t: Target) Cpu {
+    return cpu_of(t, "").?;
+}
+
+// --cpu= 的名字：几个有名字的档（特性检查时就知道），别的 LLVM 认的 CPU 名字（znver4、cortex-a76……：只算这个架构一定有的那些）；
+// native 在驱动里问 LLVM（host_cpu）。不认的名字到 LLVM 建目标机器时报
+pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
+    const name = if (name0.len == 0) span_z(t.cpu()) else name0;
+    switch (t.arch) {
+        .x86_64 => {
+            if (name == "x86-64") return .{ .name = "x86-64", .flag = "-march=x86-64", .features = &x86_v1, .vector_bits = 128 };
+            if (name == "x86-64-v2") return .{ .name = "x86-64-v2", .flag = "-march=x86-64-v2", .features = &x86_v2, .vector_bits = 128 };
+            if (name == "x86-64-v3") return .{ .name = "x86-64-v3", .flag = "-march=x86-64-v3", .features = &x86_v3, .vector_bits = 256 };
+            if (name == "x86-64-v4") return .{ .name = "x86-64-v4", .flag = "-march=x86-64-v4", .features = &x86_v4, .vector_bits = 512 };
+            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &x86_v1, .vector_bits = 128 };
+        },
+        .aarch64 => {
+            if (name == "generic" or name == "armv8-a") return .{ .name = "generic", .flag = "-march=armv8-a", .features = &arm_v8, .vector_bits = 128 };
+            if (name == "neoverse-n1") return .{ .name = "neoverse-n1", .flag = "-mcpu=neoverse-n1", .features = &arm_n1, .vector_bits = 128 };
+            if (name == "apple-m1") return .{ .name = "apple-m1", .flag = "-mcpu=apple-m1", .features = &arm_m1, .vector_bits = 128 };
+            if (name == "neoverse-n2") return .{ .name = "neoverse-n2", .flag = "-mcpu=neoverse-n2", .features = &arm_n2, .vector_bits = 128 };
+            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &arm_v8, .vector_bits = 128 };
+        },
+    }
+}
+
+// 这台机器的 CPU（--cpu=native）：LLVM 给的名字和特性串（+avx2,+bmi2,-avx512f,…）；特性的名字照 #cpu_supports 的叫法
+pub fn host_cpu(t: Target, llvm_name: []const u8, llvm_features: []const u8) Cpu {
+    var feats: List([]const u8) = .{};
+    const base = cpu_of(t, llvm_name).?;
+    feats.append_slice(mem.gpa(), base.features).!;
+    var it = llvm_features.split(",");
+    while (it.next()) |f| {
+        if (f.len < 2 or f[0] != '+') continue;
+        const n = renamed(f[1..]);
+        if (!feats.items.contains(n)) feats.push(mem.gpa(), mem.dupe(mem.gpa(), u8, n).!).!;
+    }
+    const wide: u32 = if (t.arch == .x86_64 and feats.items.contains("avx512f")) 512 else if (t.arch == .x86_64 and feats.items.contains("avx2")) 256 else 128;
+    return .{ .name = base.name, .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native", .features = feats.to_owned_slice(mem.gpa()).!, .vector_bits = wide };
+}
+
+// LLVM 的特性名和 #cpu_supports 的叫法不同的几个
+fn renamed(f: []const u8) []const u8 {
+    if (f == "fullfp16") return "fp16";
+    if (f == "jsconv") return "jscvt";
+    if (f == "complxnum") return "fcma";
+    return f;
+}
+
+fn flag_of(prefix: []const u8, name: []const u8) []const u8 {
+    return fmt.alloc_print(mem.gpa(), $"{prefix}{name}").!;
+}
+
+fn dupe_z(s: []const u8) [:0]const u8 {
+    return c.dupe_z(mem.gpa(), s).!;
+}
+
+fn span_z(p: [*:0]const u8) []const u8 {
+    return c.span(p);
+}
+
 // 编译器自己跑的平台：不写 --target 时的目标
 // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
 pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
@@ -131,4 +218,16 @@ test "平台：--target 的写法" {
     try #expect(parse("aarch64-linux-android28").?.eql(.{ .arch = .aarch64, .os = .android }));
     try #expect(parse("x86_64-android").?.name() == "x86_64-android");
     try #expect(parse(host.name()).?.eql(host));
+}
+
+test "平台：--cpu 的档" {
+    const x = Target{ .arch = .x86_64, .os = .linux };
+    try #expect(default_cpu(x).name == "x86-64-v3" and default_cpu(x).vector_bits == 256);
+    try #expect(cpu_of(x, "x86-64-v4").?.features.contains("avx512f"));
+    try #expect(!cpu_of(x, "x86-64-v2").?.features.contains("avx2"));
+    try #expect(cpu_of(x, "znver4").?.flag == "-march=znver4");
+    const a = Target{ .arch = .aarch64, .os = .linux };
+    try #expect(cpu_of(a, "apple-m1").?.features.contains("dotprod"));
+    const h = host_cpu(x, "znver3", "+avx2,+bmi2,-avx512f,+fma");
+    try #expect(h.features.contains("avx2") and !h.features.contains("avx512f") and h.vector_bits == 256);
 }

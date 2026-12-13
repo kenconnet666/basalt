@@ -47,6 +47,7 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
   锁定 clang / LLVM（用户 2026-12-08 定；12-09 起常驻进程链着它们的库）；**只装我们的工具链就能编 basalt 程序**（用户 2026-12-08 定；12-09 定打包现成的发布版、不从源码编）；**Windows 只用 llvm-mingw**（用户 2026-12-09 定，唯一的目标），只认 MSVC 但有用的代码 fork 改成能用 llvm-mingw 编；**第三方库：中小的、std 底下重要的自己用 basalt 写（参考原库），太大的直接调 C、经它们自己的钩子接上我们的分配器 / 锁 / 日志**（用户 2026-12-10 定，取代 12-09 的“尽量 fork”；build.md 第 5.1 节）；
   其他操作系统和 CPU 架构（用户 2026-12-12 定，取代 12-07 的“别的平台留接口，不写实现”）：放 GitHub 的 CI/CD 验证（要模拟的也在那里跑），不挡当前两个平台的后续任务，空闲时做、在后台看 CI 的结果；代码照抽象层写（目标按三元组参数化、只认某个架构的内建分开），还没实现的平台不付运行时代价；**只在自举的版本上做，C++ 版不加别的目标、只留薄的适配层**（用户同一天定）。GitHub 仓库是 `kenconnet666/basalt`（公开，用户同一天要建；原来同名的 Zig 版后端改名 `basalt-zig` 归档了）。
   用户 2026-12-13 定做法：**独立的工作树 `C:\code\basalt-ports`、分支 `ports/<平台>`、PR，靠 GitHub 的 CI 验证**（不在主目录做、不直接推 master）；要注意分支之间互相合并：回到 ports 工作树先把 origin/master 合进来；开的 PR 本地测试过了就合回 master（用户同一天定）。
+  同一天又定：安卓、macOS 也做（macOS 不交叉编译，开 PR 靠 GitHub 的 macOS 机器探路）；**LLVM 支持的目标都做**（RISC-V、Windows ARM64、各种 Linux 的系统……），顺序和分类在 docs/plan.md 的“其他操作系统和 CPU 架构”一行。
 - 编辑器插件（用户 2026-12-07 定）：VS Code 和 JetBrains 各一个（`editors/`），接 `basalt lsp`，参考成熟的语言插件。
 - 读写搜索用 `nat` MCP（`search`、`read_many`、`edit_many`），C / C++ 的跳转、引用、诊断用 `nat` 的 `lsp`，调试用 `nat` 的 `debug_*`；跑命令用自带的 PowerShell。构建、测试放后台。工具不顺手时改进 `C:\code\new-agent-tools`。
 - 先弄清现状再动手，参考成熟实现（`C:\code\refs`：zig、llvm-project、rust、c3c、typescript-go……；LLVM / clang 的接口以 `%LOCALAPPDATA%\basalt\toolchain\llvm-sdk-23.1.7\include` 里的头文件为准），查官方文档和源码，不凭印象；修根因；看到的问题顺手修，在总结里列出。

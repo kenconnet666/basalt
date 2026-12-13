@@ -562,6 +562,9 @@ pub const TypeTable = struct {
     // 用到时才建的
     struct_field: ?*Type = null,
     enum_field: ?*Type = null,
+    decl_rec: ?*Type = null,
+    decl_kind: ?*Type = null,
+    param_rec: ?*Type = null,
     src: ?*Type = null,
     os: ?*Type = null,
     mode: ?*Type = null,
@@ -849,7 +852,7 @@ pub const TypeTable = struct {
         // .attrs：字段上库定义的属性的编号（World.attr_sets 的下标，0 是没有；#attr(f, T) 按它读，#Struct 造类型时不用）
         const no_attrs = mem.create(self.al(), hir.Expr).!;
         no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
-        const fields = [4]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs } };
+        const fields = [5]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs }, .{ .name = "doc", .ty = str, .default = self.empty_str() } };
         const t = self.builtin_struct("#StructField", &fields);
         self.struct_field = t;
         return t;
@@ -860,10 +863,45 @@ pub const TypeTable = struct {
         const str = self.slice(self.u8_t(), true);
         const no_attrs = mem.create(self.al(), hir.Expr).!; // .attrs：同 #StructField 的
         no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
-        const fields = [3]StructField{ .{ .name = "name", .ty = str }, .{ .name = "value", .ty = self.int_t(64, true, false) }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs } };
+        const fields = [4]StructField{ .{ .name = "name", .ty = str }, .{ .name = "value", .ty = self.int_t(64, true, false) }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs }, .{ .name = "doc", .ty = str, .default = self.empty_str() } };
         const t = self.builtin_struct("#EnumField", &fields);
         self.enum_field = t;
         return t;
+    }
+
+    // #decls(T) 的一项：类型里（或者模块里）的一个声明——名字、哪种、是不是 pub、库定义的属性（编号同 #StructField 的 .attrs）、文档注释
+    pub fn decl_t(self: *TypeTable) *Type {
+        if (self.decl_rec) |t| return t;
+        const str = self.slice(self.u8_t(), true);
+        const u32_t = self.int_t(32, false, false);
+        const fields = [5]StructField{ .{ .name = "name", .ty = str }, .{ .name = "kind", .ty = self.decl_kind_t() }, .{ .name = "is_pub", .ty = self.bool_t }, .{ .name = "attrs", .ty = u32_t }, .{ .name = "doc", .ty = str } };
+        const t = self.builtin_struct("#Decl", &fields);
+        self.decl_rec = t;
+        return t;
+    }
+
+    pub fn decl_kind_t(self: *TypeTable) *Type {
+        if (self.decl_kind) |t| return t;
+        self.decl_kind = self.builtin_enum("#DeclKind", &.{ "function", "constant", "variable", "type" });
+        return self.decl_kind.?;
+    }
+
+    // #params(f) 的一项：参数的名字、类型、默认值（没有是 undef）、文档注释里 @param 那条
+    pub fn param_t(self: *TypeTable) *Type {
+        if (self.param_rec) |t| return t;
+        const str = self.slice(self.u8_t(), true);
+        const none = mem.create(self.al(), hir.Expr).!;
+        none.* = .{ .ty = self.anyval_t, .span = .{}, .data = .undef };
+        const fields = [4]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none }, .{ .name = "doc", .ty = str } };
+        const t = self.builtin_struct("#Param", &fields);
+        self.param_rec = t;
+        return t;
+    }
+
+    fn empty_str(self: *TypeTable) *hir.Expr {
+        const e = mem.create(self.al(), hir.Expr).!;
+        e.* = .{ .ty = self.slice(self.u8_t(), true), .span = .{}, .data = .{ .str = "" } };
+        return e;
     }
 
     // import builtin 里的：Src .{ .file, .line, .func }、Os、Mode、Sanitize
