@@ -1,4 +1,4 @@
-// 调试信息测试用（tests/debug/debug.py）：f16 / bf16 / f80 / f128 在调试器里显示对的值
+// 调试信息测试用（tests/debug/debug.py）：f16 / bf16 / f80 / f128、十进制在调试器里显示对的值
 // （DWARF 的 bf16、f80 是指向 __bf16 / long double 的 typedef；PDB 的 f80 是 10 字节的 Float80，bf16 靠 runtime/basalt_lldb.py）
 import std.core.io;
 
@@ -13,5 +13,6 @@ pub fn main() void {
     const b: bf16 = 3.140625;
     const x = third(f80);
     const q = third(f128);
-    io.println($"{h} {b} {x} {q}"); // 16 行断住看
+    const d: d128 = -12.50;
+    io.println($"{h} {b} {x} {q} {d}"); // 17 行断住看
 }

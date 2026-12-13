@@ -123,6 +123,10 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         } else if (c.ty.data == .vector and floats) {
             a = broadcast(b, a, c.ty);
         }
+        if (a.ty.is_decimal() or c.ty.is_decimal()) { // 十进制：调 std.core.decimal 的同名函数（#checked_* 给 ?T）
+            const xy = decimal_pair(b, a, c, s) orelse return error_expr(b, s);
+            return decimal_call(b, name, &.{}, &.{ xy[0], xy[1] }, b.at(s));
+        }
         if (!unify(b, &a, &c, s)) return error_expr(b, s);
         if (a.ty.is_untyped()) {
             rep(b, "S006", s, $"give one of the literals a type before '#{name}': '{n_text(b, args[0].span)} as i32'");
@@ -156,6 +160,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S002", args[0].span, $"'#abs' takes a number, found {tname(b, a.ty)}");
             return error_expr(b, s);
         }
+        if (a.ty.is_decimal()) return decimal_call(b, "abs", &.{}, &.{a}, b.at(s));
         return intrinsic(b, a.ty, s, .abs, &.{a});
     }
     if (float_fn(name)) |ff| return float_math(b, n, name, args, ff.op, ff.arity);
@@ -683,6 +688,8 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
             bits = it.data.int.bits;
         } else if (t.is_float()) {
             bits = t.data.float.bits();
+        } else if (t.is_decimal()) {
+            bits = t.data.decimal.bits();
         } else if (t.data == .bool_) {
             bits = 1;
         } else {
@@ -1229,6 +1236,7 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
     const t = x.ty;
     if (t.is_int() or t.data == .bool_ or t.data == .enum_ or t.data == .pointer or t.data == .error_set) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = x } });
     if (t.is_float()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .f64_, .a = x } });
+    if (t.is_decimal()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = decimal_call(b, "normalize", &.{}, &.{x}, b.at(span)) } }); // 2.50 和 2.5 一样
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
     if (t.data == .struct_ and t.data.struct_.structural()) {
         var bad: ?usize = null;

@@ -234,8 +234,9 @@ pub fn normalize_bits(U: type, x: U) U {
 // 整数（任何整数类型）：小数位数是 0；装不下是 null
 pub fn checked_from_int_bits(U: type, v: $I) ?U {
     const X = #Int(.unsigned, #bits(I) + #bits(U));
-    const neg = #is_signed(I) and v < 0;
-    const mag: X = if (neg) ((0 as X) -% (v as X)) else v as X; // 补码取反：最小的负数也对
+    const w = v as #Int(.signed, #bits(I) + 1); // 多一位：最小的负数取反也装得下
+    const neg = w < 0;
+    const mag: X = if (neg) (-w) as X else w as X;
     if (mag > max_coef(U) as X) return null;
     return make(U, neg, 0, mag as U);
 }
@@ -515,6 +516,14 @@ pub fn abs(x: $T) T {
 pub fn cmp(a: $T, b: T) i32 {
     const U = #Int(.unsigned, #bits(T));
     return cmp_bits(U, #bit_cast(U, a), #bit_cast(U, b));
+}
+
+pub fn min(a: $T, b: T) T {
+    return if (cmp(a, b) <= 0) a else b;
+}
+
+pub fn max(a: $T, b: T) T {
+    return if (cmp(a, b) >= 0) a else b;
 }
 
 pub fn normalize(x: $T) T {

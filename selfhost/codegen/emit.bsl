@@ -424,6 +424,7 @@ pub const Emitter = struct {
                 .f80 => self.api.x86_fp80_type_in_context(self.ctx),
                 .f128 => self.api.fp128_type_in_context(self.ctx),
             },
+            .decimal => |k| self.int_t(k.bits()),
             .pointer => self.ptr_t(),
             .optional => |e| if (e.data == .pointer) self.ptr_t() else self.mem_type(t),
             .struct_ => |s| if (s.backing) |bt| self.value_type(bt) else self.mem_type(t),
@@ -437,7 +438,7 @@ pub const Emitter = struct {
         return switch (t.data) {
             .bool_ => self.int_t(8),
             .int, .enum_ => self.int_t((types.int_repr(t).?.data.int.bits + 7) / 8 * 8),
-            .float, .pointer => self.value_type(t),
+            .float, .pointer, .decimal => self.value_type(t),
             .slice, .interface_, .closure => self.pair_mem_t(t),
             .array => |r| self.api.array_type2(self.mem_type(r.elem), r.len),
             // 向量是 <N x T>（bool 在内存里是 <N x i8>）；矩阵在内存里是按列主序的数组（同 clang 的 matrix_type）

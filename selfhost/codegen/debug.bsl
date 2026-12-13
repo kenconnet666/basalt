@@ -296,6 +296,24 @@ fn basic(e: *Emitter, name: []const u8, bits: u64, enc: u32) *Md {
     return e.api.di_builder_create_basic_type(e.dbg.?.di, name.ptr, name.len, bits, enc, 0);
 }
 
+// 十进制：叫 d64 … d512 的结构体，按 64 位一段 { w0, w1, … }（256 / 512 位的整数两种调试信息都显示不了），
+// 值由 runtime/basalt_lldb.py 解开（系数、小数位数、符号，同 std/core/decimal.bsl）
+fn decimal_md(e: *Emitter, t: *Type) *Md {
+    const f = file(e, 0);
+    const k = t.data.decimal;
+    const name = k.name();
+    const bits = k.bits();
+    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, 64, 0, "", 0);
+    const word = basic(e, "u64", 64, dw_ate_unsigned);
+    var els: [8]?*Md = undefined;
+    const n = bits / 64;
+    const names = [8][]const u8{ "w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7" };
+    for (0..n) |i| els[i] = member(e, fwd, names[i], 64, 64, (i as u64) * 64, word);
+    const md = struct_md(e, name, 0, 0, t, els[0..n]);
+    e.api.metadata_replace_all_uses_with(fwd, md);
+    return md;
+}
+
 fn bf16_codeview(e: *Emitter, t: *Type) *Md {
     const f = file(e, 0);
     const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0);
@@ -344,6 +362,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             .f80 => if (builtin.os == .windows) basic(e, name, 80, dw_ate_float) else typedef(e, name, basic(e, "long double", 128, dw_ate_float)),
             else => basic(e, name, k.bits(), dw_ate_float),
         },
+        .decimal => md = decimal_md(e, t),
         .pointer => |p| md = ptr_md(e, if (e.cat(p.elem) == .none) null else di_type(e, p.elem), name),
         .error_set => |es| {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字

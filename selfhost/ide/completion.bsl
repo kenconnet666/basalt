@@ -23,7 +23,7 @@ const Place = enum { none, attr, allow_kind, builtin, member, names };
 
 // 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
 const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "noinline", "from" };
-const primitives = [_][]const u8{ "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "bf16", "f32", "f64", "f80", "f128", "type", "anyopaque", "anyerror", "noreturn" };
+const primitives = [_][]const u8{ "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "type", "anyopaque", "anyerror", "noreturn" };
 const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct" };
 
 fn ident_char(c: u8) bool {

@@ -95,6 +95,7 @@ fn made_named(t: *Type, m: *hir.MakeType, at: ast.Span, unit: u32) void {
 // 整数的位宽和符号（枚举按标签、packed struct 按底下的整数；没落地的常量是 512 位有符号）
 fn width(t: *Type) u32 {
     if (types.int_repr(t)) |it| return it.data.int.bits;
+    if (t.data == .decimal) return t.data.decimal.bits(); // 位模式
     if (t.data == .struct_) {
         if (t.data.struct_.backing) |bk| return bk.data.int.bits;
     }
@@ -103,6 +104,7 @@ fn width(t: *Type) u32 {
 
 fn signed(t: *Type) bool {
     if (types.int_repr(t)) |it| return it.data.int.is_signed;
+    if (t.data == .decimal) return false;
     return t.data != .struct_;
 }
 
@@ -1342,7 +1344,7 @@ const Interp = struct {
                 var raw: i512 = 0;
                 if (v[0] == .float) {
                     raw = types.float_bits(v[0].float, kind_of(from)) as i512;
-                } else if (v[0] == .int and types.int_repr(from) != null) {
+                } else if (v[0] == .int and (types.int_repr(from) != null or from.is_decimal())) {
                     raw = pattern(v[0].int, width(from));
                 } else {
                     self.fail(s, "this builtin touches the machine (pointers, addresses, traps or a layout in memory), so it only runs at run time");

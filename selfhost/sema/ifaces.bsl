@@ -526,7 +526,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         rep(hb, "S002", at, $"{what}, this is {tname(b, t)}");
         return;
     }
-    if (!custom and ps.precision >= 0 and !t.is_float() and t.data != .untyped_float and !types.is_string(t)) {
+    if (!custom and ps.precision >= 0 and !t.is_float() and !t.is_decimal() and t.data != .untyped_float and !types.is_string(t)) {
         rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
         return;
     }
@@ -544,6 +544,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (v.ty.data == .enum_ and !v.ty.data.enum_.flags) v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .enum_name = v });
     t = v.ty;
     var name: []const u8 = "";
+    var module: []const u8 = "std.core.fmt";
     var arg_t = t;
     if (t.is_int() and t.data.int.bits <= 64) {
         name = if (t.data.int.is_signed) "write_int" else "write_uint";
@@ -559,6 +560,9 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             .f64 => "write_f64",
             else => "write_float",
         };
+    } else if (t.is_decimal()) { // d64 …：std.core.decimal.write（泛型，按值的类型展开）
+        name = "write";
+        module = "std.core.decimal";
     } else if (t.data == .bool_) {
         name = "write_bool";
     } else if (types.is_string(t)) {
@@ -568,7 +572,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     const spec = spec_value(hb, ps, at);
     if (is_err(spec.ty)) return;
     if (name.len != 0) {
-        const fs = std_decl(b.x.c.w, "std.core.fmt", name);
+        const fs = std_decl(b.x.c.w, module, name);
         if (fs != null and fs.?.kind == .fn_ and fs.?.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
             const f = fs.?.decl.?.data.fn_decl;
             const xs = [_]*hir.Expr{ chain_writer(b, c), v, spec };

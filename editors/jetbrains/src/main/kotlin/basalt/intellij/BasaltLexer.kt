@@ -65,7 +65,7 @@ object BasaltTokens {
     val MODIFIER_WORDS: Set<String> = setOf("noalias", "noinline", "asm", "where")
 
     private val PRIMITIVES = setOf(
-        "isize", "usize", "f16", "bf16", "f32", "f64", "f80", "f128", "bool", "void", "noreturn", "type",
+        "isize", "usize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "bool", "void", "noreturn", "type",
         "comptime_int", "comptime_float", "anyerror", "anyopaque",
     )
 

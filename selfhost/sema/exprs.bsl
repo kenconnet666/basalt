@@ -161,7 +161,7 @@ pub fn rat_expr(b: *Body, span: Span, r: big.RatBig) *hir.Expr {
 }
 
 // 没定类型的常量（整数或小数）的精确值
-fn rat_of(b: *Body, e: *const hir.Expr) big.RatBig {
+pub fn rat_of(b: *Body, e: *const hir.Expr) big.RatBig {
     if (e.data == .rat) return e.data.rat.*;
     const a = &b.x.c.w.consts;
     const v: i512 = if (e.data == .int) e.data.int else 0;
@@ -382,7 +382,7 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     const is_int = t.is_int() or t.data == .untyped_int;
     const is_float = t.is_float() or t.data == .untyped_float;
     const float_ok = op == .add or op == .sub or op == .mul or op == .div;
-    if (is_int or (is_float and float_ok)) return true;
+    if (is_int or (is_float and float_ok) or (t.is_decimal() and (float_ok or op == .rem))) return true;
     const what = if (float_ok) "numbers" else "integers";
     const i = op as usize;
     const name = if (i < op_names.len) op_names[i] else "the operator";
@@ -537,6 +537,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     var y = check(b, bin.rhs, if (x.ty.is_untyped()) operand_hint(bin.rhs, hint) else x.ty);
     if (y.ty.data == .vector) return vector_binary(b, op, x, y, n.span, bin.op_span); // 2.0 * v
     if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v
+    if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_binary(b, op, x, y, n.span, bin.op_span); // 十进制：调 std.core.decimal
     if (!unify(b, &x, &y, bin.op_span)) return error_expr(b, n.span);
     if (!arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
     if (x.ty.data == .untyped_int) return fold_untyped(b, op, x.data.int, y.data.int, n.span);
@@ -637,6 +638,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const same_y = y.ty == ot or y.ty == ot.data.optional;
         if (same_x and same_y) return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = coerce(b, x, ot), .rhs = coerce(b, y, ot) } });
     }
+    if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (!unify(b, &x, &y, bin.op_span)) return false_;
     const t = x.ty;
     if (eq_ne and t.data == .meta) { // f.type == i32：类型在编译期比
@@ -785,6 +787,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return mk(b, e.ty, n.span, .{ .int = v });
             }
             if (e.ty.data == .untyped_float) return rat_expr(b, b.at(n.span), rat_of(b, e).negate());
+            if (e.ty.is_decimal()) return decimal_negate(b, e, n.span);
             if (e.ty.data == .vector) { // 向量按分量取负
                 const el = e.ty.data.vector.elem;
                 if (el.is_float() or (el.is_int() and (el.data.int.is_signed or u.op == .minus_percent))) {
@@ -913,6 +916,7 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (is_err(to) or is_err(from)) return error_expr(b, n.span);
     if (from == to) return e;
     if (to.data == .interface_) return make_iface(b, e, to, n.span, n_text(b, a.value.span)); // &x as Shape
+    if (to.is_decimal() or from.is_decimal()) return decimal_cast(b, e, to, n.span);
     if (from.data == .vector or to.data == .vector) return vector_cast(b, e, to, n.span);
     var e2 = e;
     var from2 = from;
@@ -2181,6 +2185,9 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     if ((from.distinct_name != null or to.distinct_name != null) and !from.is_untyped()) {
         b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {tname(b, to)}, found {tname(b, from)}: a distinct type doesn't mix with others (convert with 'as')").!);
         return mk_at(b, b.tt().error_t, e.span, .undef);
+    }
+    if (to.is_decimal()) { // 十进制：字面量精确落地、窄的十进制、装得下的整数（sema/decimals.bsl）
+        if (to_decimal(b, e, to)) |r| return r;
     }
     switch (to.data) {
         .error_set => |ts| {

@@ -177,6 +177,38 @@ pub const InterfaceInfo = struct {
 
 pub const IntInfo = struct { bits: u32, is_signed: bool, is_size: bool };
 
+// 内建的十进制（syntax.md 第 2 节，数的类型 ③）：N 位里是系数、小数位数、符号（std/core/decimal.bsl）；IR 里就是 iN，
+// 运算符、转换、插值由检查器换成调 std.core.decimal 的泛型函数（sema/decimals.bsl）
+pub const DecimalKind = enum {
+    d64,
+    d128,
+    d256,
+    d512,
+
+    pub fn bits(self: DecimalKind) u32 {
+        return switch (self) {
+            .d64 => 64,
+            .d128 => 128,
+            .d256 => 256,
+            .d512 => 512,
+        };
+    }
+
+    pub fn name(self: DecimalKind) []const u8 {
+        return switch (self) {
+            .d64 => "d64",
+            .d128 => "d128",
+            .d256 => "d256",
+            .d512 => "d512",
+        };
+    }
+
+    // 系数的位数（低 N - 8 位）
+    pub fn coef_bits(self: DecimalKind) u32 {
+        return self.bits() - 8;
+    }
+};
+
 // 浮点的种类（同 LLVM 的 half / bfloat / float / double / x86_fp80 / fp128）：f16 和 bf16 同是 16 位，所以按种类、不按位宽；
 // f80 是 x87 的扩展精度（C 的 long double，存的时候占 16 字节），f128 是 IEEE 的四精度（C 的 __float128）
 pub const FloatKind = enum {
@@ -415,6 +447,7 @@ pub const Data = union(enum) {
     bool_,
     int: IntInfo,
     float: FloatKind,
+    decimal: DecimalKind,
     pointer: PointerInfo,
     slice: SliceInfo,
     array: ArrayInfo,
@@ -447,9 +480,13 @@ pub const Type = struct {
         return self.data == .float;
     }
 
+    pub fn is_decimal(self: *const Type) bool {
+        return self.data == .decimal;
+    }
+
     pub fn is_numeric(self: *const Type) bool {
         return switch (self.data) {
-            .int, .float, .untyped_int, .untyped_float => true,
+            .int, .float, .decimal, .untyped_int, .untyped_float => true,
             else => false,
         };
     }
@@ -494,6 +531,7 @@ pub const TypeTable = struct {
     meta_t: *Type,
     anyval_t: *Type,
     floats: [6]*Type, // 按 FloatKind 的次序
+    decimals: [4]*Type, // 按 DecimalKind 的次序
     any_error_t: *Type,
     ints: HashMap(IntKey, *Type) = .{},
     pointers: HashMap(PtrKey, *Type) = .{},
@@ -534,6 +572,7 @@ pub const TypeTable = struct {
             .meta_t = undefined,
             .anyval_t = undefined,
             .floats = undefined,
+            .decimals = undefined,
             .any_error_t = undefined,
         };
         t.void_t = t.make(.void_);
@@ -546,6 +585,8 @@ pub const TypeTable = struct {
         t.anyval_t = t.make(.anyval);
         const kinds = [6]FloatKind{ .f16, .bf16, .f32, .f64, .f80, .f128 };
         for (kinds, 0..) |k, i| t.floats[i] = t.make(.{ .float = k });
+        const dkinds = [4]DecimalKind{ .d64, .d128, .d256, .d512 };
+        for (dkinds, 0..) |k, i| t.decimals[i] = t.make(.{ .decimal = k });
         t.any_error_t = t.make(.{ .error_set = any });
         return t;
     }
@@ -593,6 +634,15 @@ pub const TypeTable = struct {
             .f64 => 3,
             .f80 => 4,
             .f128 => 5,
+        }];
+    }
+
+    pub fn decimal_t(self: *TypeTable, k: DecimalKind) *Type {
+        return self.decimals[switch (k) {
+            .d64 => 0,
+            .d128 => 1,
+            .d256 => 2,
+            .d512 => 3,
         }];
     }
 
@@ -922,6 +972,7 @@ pub const TypeTable = struct {
         if (name == "type") return self.meta_t;
         if (name == "anyopaque") return self.anyopaque();
         if (float_kind(name)) |k| return self.float_t(k);
+        if (decimal_kind(name)) |k| return self.decimal_t(k);
         if (name == "usize") return self.int_t(64, false, true);
         if (name == "isize") return self.int_t(64, true, true);
         // u1 … u8388608、i2 … i8388608 任意位宽（同 C++ 的 kMaxIntBits）
@@ -940,6 +991,21 @@ pub const TypeTable = struct {
         return null;
     }
 };
+
+// d64 / d128 / d256 / d512 这几个名字
+pub fn decimal_kind(name: []const u8) ?DecimalKind {
+    if (name == "d64") return .d64;
+    if (name == "d128") return .d128;
+    if (name == "d256") return .d256;
+    if (name == "d512") return .d512;
+    return null;
+}
+
+// 位模式（生成、编译期求值看的样子）：整数、枚举的标签，十进制是同样宽的无符号整数；别的是 null
+pub fn bits_repr(tt: *TypeTable, t: *Type) ?*Type {
+    if (t.data == .decimal) return tt.int_t(t.data.decimal.bits(), false, false);
+    return int_repr(t);
+}
 
 // f16 / bf16 / f32 / f64 / f80 / f128 这几个名字
 pub fn float_kind(name: []const u8) ?FloatKind {
@@ -1014,6 +1080,7 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
             put_num(a, out, i.bits);
         },
         .float => |k| put(a, out, k.name()),
+        .decimal => |k| put(a, out, k.name()),
         .pointer => |p| {
             put(a, out, if (p.zero_end) "[*:0]" else if (p.many) "[*]" else "*");
             if (p.is_const) put(a, out, "const ");
@@ -1238,6 +1305,7 @@ pub fn type_size(t: *const Type) u64 {
         .bool_ => 1,
         .int => |i| round_up((i.bits + 7) / 8, int_align(i.bits)),
         .float => |k| k.size(),
+        .decimal => |k| k.bits() / 8,
         .pointer => 8,
         .slice, .closure => 16,
         .array => |r| type_size(r.elem) * r.len,
@@ -1297,6 +1365,7 @@ pub fn type_align(t: *const Type) u64 {
         .bool_ => 1,
         .int => |i| int_align(i.bits),
         .float => |k| k.size(),
+        .decimal => |k| int_align(k.bits()),
         .pointer, .slice, .closure, .interface_ => 8,
         .array => |r| type_align(r.elem),
         .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐

@@ -379,6 +379,7 @@ pub const Program = struct {
     // 装之前由调用方设
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.core.diag.runner（导出 bs_test_main）
+    decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: List(CWrap) = .{},
@@ -820,6 +821,12 @@ pub const Program = struct {
             }
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            // 源码里有 d64 … d512：把 std.core.decimal 读进来（十进制的运算符换成调它，sema/decimals.bsl；没 import std 的也要）
+            if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
+                self.decimals = true;
+                const sp = &self.packages.items[self.std_package as usize];
+                _ = self.module(path_join(a, sp.source, "decimal.bsl"), .{}, self.std_package as u32, false);
+            }
         }
         return true;
     }
@@ -1241,6 +1248,23 @@ pub fn repo_entries(a: mem.Allocator, root: []const u8, every: usize) ![][]const
         }
     }
     return entries.to_owned_slice(a);
+}
+
+// 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
+fn mentions_decimal(text: []const u8) bool {
+    var i: usize = 0;
+    while (i + 3 <= text.len) : (i += 1) {
+        if (text[i] != 'd' or (i > 0 and word_char(text[i - 1]))) continue;
+        const rest = text[i + 1 ..];
+        for ([_][]const u8{ "64", "128", "256", "512" }) |w| {
+            if (rest.starts_with(w) and (rest.len == w.len or !word_char(rest[w.len]))) return true;
+        }
+    }
+    return false;
+}
+
+fn word_char(c: u8) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
 }
 
 // 用例开头的注释里写了 // #stage0: skip（用了 C++ 版的第 0 级不认的写法，比如 f16）：和 C++ 版对照的测试不拿它对；

@@ -122,11 +122,12 @@ def main():
 
     # floats.bsl：f16 / bf16 / f80 / f128 的值（bf16 在 Windows 上靠格式化器）
     fl = build(basalt, 'tests/debug/floats.bsl')
-    t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:16', 'run', 'frame variable h b x q', 'kill'])
+    t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:17', 'run', 'frame variable h b x q d', 'kill'])
     check('an f16 shows its value', t, r'\) h = 3\.14')
     check('a bf16 shows its value (not the half or the raw bits)', t, r'\) b = 3\.14')
     check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
     check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
+    check('a decimal shows as a decimal (the formatter decodes coefficient, scale and sign)', t, r'\(d128\) d = -12\.5\s')
 
     print(f'debug info: {"all ok" if not failed else f"{failed} failed"}')
     sys.exit(1 if failed else 0)
