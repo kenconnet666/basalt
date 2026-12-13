@@ -1,7 +1,7 @@
 //*
 std.core.math：数和时间（用户 2026-12-12 定的文件夹）——这个文件是向量、矩阵的数学，同一个文件夹里还有
 simd.bsl（std.core.simd：按向量宽度切循环、MXCSR）、decimal.bsl（std.core.decimal：内建十进制 d64 … d512 的运算）、time.bsl（std.core.time）、
-big_int.bsl / big_rat.bsl（任意精度的 IntBig / RatBig）、complex.bsl（复数 Complex(T)），都在这里转出：math.IntBig、math.RatBig、math.Complex；fixed.bsl（二进制定点 #Fixed 的写法，检查器调）。
+big_int.bsl / big_rat.bsl / big_decimal.bsl / big_float.bsl（任意精度的 IntBig / RatBig / DecimalBig / FloatBig）、complex.bsl（复数 Complex(T)），都在这里转出：math.IntBig、math.RatBig、math.DecimalBig、math.FloatBig、math.Complex；fixed.bsl（二进制定点 #Fixed 的写法，检查器调）。
 
 数学（std.md 第 4 节）：向量的点积、叉积、长度，矩阵（#Matrix）的行列式、求逆，3D 的变换和投影。
 
@@ -21,6 +21,8 @@ f64 的在 math.F64 里（math.F64.Vec3、math.F64.dot……）。
 pub import .big_int.{IntBig};
 pub import .big_rat.{RatBig, Format, f16_format, bf16_format, f32_format, f64_format, f80_format, f128_format};
 pub import .complex.{Complex}; // 复数（complex.bsl）
+pub import .big_decimal.{DecimalBig}; // 任意精度的十进制（big_decimal.bsl）
+pub import .big_float.{FloatBig}; // 任意精度的二进制浮点（big_float.bsl）
 
 pub const pi: f64 = 3.14159265358979323846;
 // 无穷和安静的 NaN（f64；隐式变成 f80 / f128，别的写 as）。没定类型的常量是精确的有理数，1.0 / 0.0 是编译错误（syntax.md 第 2 节）
