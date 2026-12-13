@@ -1,0 +1,287 @@
+//*
+有限状态机（index.bsl 有总的说明）。转移表在类型里的 comptime 块里查：写错了报在用的人造实例的地方。
+*//
+
+// 一条转移 .{ 从哪个状态, 什么事件, 到哪个状态 }：位置元组，.closed 这些按 S / E 落地
+pub fn Edge(S: type, E: type) type {
+    return #Struct(&[3]#StructField{ .{ .name = "0", .type = S }, .{ .name = "1", .type = E }, .{ .name = "2", .type = S } });
+}
+
+// 父状态 .{ 子, 父 }（层次状态机）
+pub fn Parent(S: type) type {
+    return #Struct(&[2]#StructField{ .{ .name = "0", .type = S }, .{ .name = "1", .type = S } });
+}
+
+// S、E 是枚举；edges 是转移表，parents 是父状态（没有就是平的状态机）
+pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime parents: []const Parent(S) = &.{}) = struct {
+    state: S, // 当前状态（层次状态机里总是叶子）
+
+    pub const State = S;
+    pub const Event = E;
+    pub const Error = error{invalid_transition};
+    // fire 的结果：从哪到哪（都是叶子）
+    pub const Transition = struct { from: S, event: E, to: S };
+
+    const ns = #fields(S).len;
+    const ne = #fields(E).len;
+    const none = ns; // 父状态表里的“没有”：顶层
+
+    const Problem = enum { ok, duplicate, two_parents, cycle };
+    const Plan = struct {
+        next: [ns][ne]usize, // 到哪个叶子的下标 + 1；0 是这个事件在这个状态（连同它的父状态）下不能发生
+        parent: [ns]usize, // 父状态的下标，none 是顶层
+        leaf: [ns]usize, // 转到这个状态时落到哪个叶子（复合状态是它第一个写的子状态，一层层往下）
+        depth: [ns]usize,
+        problem: Problem,
+        at_s: usize, // 出问题的状态、事件（报错用）
+        at_e: usize,
+    };
+
+    const states = comptime blk: {
+        var xs: [ns]S = undefined;
+        inline for (#fields(S), 0..) |f, i| xs[i] = #field(S, f.name);
+        break :blk xs;
+    };
+    const plan = comptime build();
+
+    comptime {
+        if (plan.problem == .duplicate) {
+            #compile_error($"fsm.Machine: state '{#fields(S)[plan.at_s].name}' has two edges on event '{#fields(E)[plan.at_e].name}'");
+        } else if (plan.problem == .two_parents) {
+            #compile_error($"fsm.Machine: state '{#fields(S)[plan.at_s].name}' is given two parents");
+        } else if (plan.problem == .cycle) {
+            #compile_error($"fsm.Machine: the parents of state '{#fields(S)[plan.at_s].name}' go round in a cycle");
+        }
+    }
+
+    pub fn init(s: S) Self {
+        return .{ .state = states[plan.leaf[index(s)]] };
+    }
+
+    // e 在 from 下转到哪（层次状态机里子状态没写的找父状态的）；不能发生是 null
+    pub fn next_of(from: S, e: E) ?S {
+        const k = plan.next[index(from)][event_index(e)];
+        return if (k == 0) null else states[k - 1];
+    }
+
+    // 编译期就知道的转移：不合法是编译错误
+    pub fn next(comptime from: S, comptime e: E) S {
+        const k = comptime plan.next[index(from)][event_index(e)];
+        if (k == 0) #compile_error($"fsm.Machine: event '{#tag_name(e)}' can't happen in state '{#tag_name(from)}'");
+        return states[k - 1];
+    }
+
+    pub fn can(self: Self, e: E) bool {
+        return next_of(self.state, e) != null;
+    }
+
+    pub fn fire(self: *Self, e: E) Error!Transition {
+        const to = next_of(self.state, e) orelse return error.invalid_transition;
+        const t = Transition{ .from = self.state, .event = e, .to };
+        self.state = to;
+        return t;
+    }
+
+    // 同 fire，按 UML 的顺序调 h 的 exit(s: S) / enter(s: S)（有哪个调哪个）：往上退到和目标共同的祖先（不含）、换状态、往下进到目标
+    pub fn fire_with(self: *Self, e: E, h: *$H) Error!Transition {
+        const from = index(self.state);
+        const k = plan.next[from][event_index(e)];
+        if (k == 0) return error.invalid_transition;
+        const to = k - 1;
+        const top = if (from == to) plan.parent[from] else common(from, to);
+        var s = from;
+        while (s != top) : (s = plan.parent[s]) {
+            if (#has_method(H, "exit")) h.exit(states[s]);
+        }
+        self.state = states[to];
+        var path: [ns]usize = undefined;
+        var n: usize = 0;
+        var d = to;
+        while (d != top) : (d = plan.parent[d]) {
+            path[n] = d;
+            n += 1;
+        }
+        while (n > 0) {
+            n -= 1;
+            if (#has_method(H, "enter")) h.enter(states[path[n]]);
+        }
+        return .{ .from = states[from], .event = e, .to = states[to] };
+    }
+
+    // 当前状态是 s，或者在 s 里面（s 是它的祖先）
+    pub fn is_in(self: Self, s: S) bool {
+        const want = index(s);
+        var i = index(self.state);
+        while (i != none) : (i = plan.parent[i]) {
+            if (i == want) return true;
+        }
+        return false;
+    }
+
+    fn index(s: S) usize {
+        inline for (#fields(S), 0..) |f, i| {
+            if (s == #field(S, f.name)) return i;
+        }
+        unreachable;
+    }
+
+    fn event_index(e: E) usize {
+        inline for (#fields(E), 0..) |f, i| {
+            if (e == #field(E, f.name)) return i;
+        }
+        unreachable;
+    }
+
+    // a、b 共同的祖先（下标；没有是 none）
+    fn common(a0: usize, b0: usize) usize {
+        var a = a0;
+        var b = b0;
+        while (plan.depth[a] > plan.depth[b]) a = plan.parent[a];
+        while (plan.depth[b] > plan.depth[a]) b = plan.parent[b];
+        while (a != b) {
+            a = plan.parent[a];
+            b = plan.parent[b];
+        }
+        return a;
+    }
+
+    // 查表、算表（编译期跑）：父状态 → 深度 → 每个状态落到的叶子 → 每个状态自己写的转移 → 子状态没写的从父状态继承
+    fn build() Plan {
+        var p: Plan = undefined;
+        p.problem = .ok;
+        p.at_s = 0;
+        p.at_e = 0;
+        var first_child: [ns]usize = undefined;
+        for (0..ns) |i| { // 先都填上：查出问题提前返回时表也是完整的（报了错，后面用到它的不再连带报错）
+            p.parent[i] = none;
+            first_child[i] = none;
+            p.depth[i] = 0;
+            p.leaf[i] = i;
+            for (0..ne) |j| p.next[i][j] = 0;
+        }
+        for (parents) |pc| {
+            const .{ child, par } = pc;
+            const c = index(child);
+            if (p.parent[c] != none) return fail(p, .two_parents, c, 0);
+            p.parent[c] = index(par);
+            if (first_child[index(par)] == none) first_child[index(par)] = c;
+        }
+        for (0..ns) |i| {
+            var d: usize = 0;
+            var j = p.parent[i];
+            while (j != none) : (j = p.parent[j]) {
+                d += 1;
+                if (d > ns) return fail(p, .cycle, i, 0);
+            }
+            p.depth[i] = d;
+        }
+        for (0..ns) |i| {
+            var l = i;
+            while (first_child[l] != none) l = first_child[l];
+            p.leaf[i] = l;
+        }
+        var own: [ns][ne]usize = undefined;
+        for (0..ns) |i| {
+            for (0..ne) |j| own[i][j] = 0;
+        }
+        for (edges) |edge| {
+            const .{ from, ev, to } = edge;
+            const i = index(from);
+            const j = event_index(ev);
+            if (own[i][j] != 0) return fail(p, .duplicate, i, j);
+            own[i][j] = p.leaf[index(to)] + 1;
+        }
+        for (0..ns) |i| {
+            for (0..ne) |j| {
+                var s = i;
+                p.next[i][j] = 0;
+                while (s != none) : (s = p.parent[s]) {
+                    if (own[s][j] != 0) {
+                        p.next[i][j] = own[s][j];
+                        break;
+                    }
+                }
+            }
+        }
+        return p;
+    }
+
+    fn fail(p0: Plan, why: Problem, s: usize, e: usize) Plan {
+        var p = p0;
+        p.problem = why;
+        p.at_s = s;
+        p.at_e = e;
+        return p;
+    }
+};
+
+const Door = enum { closed, opened, locked };
+const DoorEvent = enum { open, close, lock, unlock };
+const DoorMachine = Machine(Door, DoorEvent, &.{
+    .{ .closed, .open, .opened },
+    .{ .opened, .close, .closed },
+    .{ .closed, .lock, .locked },
+    .{ .locked, .unlock, .closed },
+});
+
+test "状态机：平的转移表，不合法的事件报错、状态不变" {
+    var d = DoorMachine.init(.closed);
+    const t = try d.fire(.open);
+    try #expect(t.from == .closed and t.to == .opened and d.state == .opened);
+    try #expect(!d.can(.lock) and d.can(.close));
+    try #expect_error(error.invalid_transition, d.fire(.lock));
+    try #expect(d.state == .opened);
+    _ = try d.fire(.close);
+    _ = try d.fire(.lock);
+    try #expect(d.state == .locked and DoorMachine.next_of(.locked, .open) == null);
+    try #expect(DoorMachine.next(.locked, .unlock) == .closed);
+}
+
+// 层次：moving 有 walk、run 两个子状态；stop 写在 moving 上，两个子状态都能用；进 moving 落到 walk
+const Body = enum { idle, moving, walk, run };
+const BodyEvent = enum { go, faster, stop };
+const BodyMachine = Machine(Body, BodyEvent, &.{
+    .{ .idle, .go, .moving },
+    .{ .walk, .faster, .run },
+    .{ .run, .faster, .run },
+    .{ .moving, .stop, .idle },
+}, &.{ .{ .walk, .moving }, .{ .run, .moving } });
+
+const Log = struct {
+    buf: [16][]const u8 = undefined,
+    n: usize = 0,
+
+    fn enter(self: *Log, s: Body) void {
+        self.buf[self.n] = switch (s) {
+            .idle => "+idle",
+            .moving => "+moving",
+            .walk => "+walk",
+            .run => "+run",
+        };
+        self.n += 1;
+    }
+
+    fn exit(self: *Log, s: Body) void {
+        self.buf[self.n] = switch (s) {
+            .idle => "-idle",
+            .moving => "-moving",
+            .walk => "-walk",
+            .run => "-run",
+        };
+        self.n += 1;
+    }
+};
+
+test "状态机：层次——子状态继承父状态的转移，进复合状态落到第一个子状态，exit / enter 按 UML 的顺序" {
+    var m = BodyMachine.init(.idle);
+    var log = Log{};
+    _ = try m.fire_with(.go, &log); // idle → moving（落到 walk）：-idle +moving +walk
+    try #expect(m.state == .walk and m.is_in(.moving) and !m.is_in(.idle));
+    _ = try m.fire_with(.faster, &log); // walk → run：-walk +run（不退 moving）
+    _ = try m.fire_with(.faster, &log); // run → run：自己转到自己，退出再进入
+    _ = try m.fire_with(.stop, &log); // stop 写在 moving 上：-run -moving +idle
+    const want = [_][]const u8{ "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle" };
+    try #expect(log.n == want.len);
+    for (want, 0..) |w, i| try #expect(log.buf[i] == w);
+    try #expect(BodyMachine.init(.moving).state == .walk);
+}

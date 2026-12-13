@@ -565,6 +565,7 @@ pub const TypeTable = struct {
     decl_rec: ?*Type = null,
     decl_kind: ?*Type = null,
     param_rec: ?*Type = null,
+    part_rec: ?*Type = null,
     src: ?*Type = null,
     os: ?*Type = null,
     mode: ?*Type = null,
@@ -884,6 +885,16 @@ pub const TypeTable = struct {
         if (self.decl_kind) |t| return t;
         self.decl_kind = self.builtin_enum("#DeclKind", &.{ "function", "constant", "variable", "type" });
         return self.decl_kind.?;
+    }
+
+    // #parts(s) 的一段：字面的文字（.hole 是 false），或者一个洞（.text 是它的源码、.spec 是冒号后面的格式）
+    pub fn part_t(self: *TypeTable) *Type {
+        if (self.part_rec) |t| return t;
+        const str = self.slice(self.u8_t(), true);
+        const fields = [3]StructField{ .{ .name = "text", .ty = str }, .{ .name = "hole", .ty = self.bool_t }, .{ .name = "spec", .ty = str } };
+        const t = self.builtin_struct("#Part", &fields);
+        self.part_rec = t;
+        return t;
     }
 
     // #params(f) 的一项：参数的名字、类型、默认值（没有是 undef）、文档注释里 @param 那条

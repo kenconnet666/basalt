@@ -1774,6 +1774,12 @@ const Parser = struct {
                 if (self.fn_decl(s, is_pub, at)) |f| decls.push(self.a, f).!;
             } else if (k == .kw_const or k == .kw_var) {
                 if (self.var_decl(s, is_pub, at, true)) |d| decls.push(self.a, d).!;
+            } else if (k == .kw_comptime and self.peek(1) == .l_brace) { // comptime { … }：类型（泛型的每个实例）解析完以后编译期跑一次
+                if (at.len > 0) self.error_at(at[0].span, "attributes go on declarations and loops, not on a 'comptime' block");
+                if (is_pub) self.error_at(self.cur_span(), "a 'comptime' block isn't a declaration: it takes no 'pub'");
+                _ = self.advance();
+                const b = self.block("");
+                decls.push(self.a, self.make(self.since(s), .{ .comptime_expr = b })).!;
             } else if (self.is_ident("use") and self.peek(1) == .identifier and self.peek(2) != .colon) { // 只在接口里，检查报
                 self.keyword();
                 const target = self.type_expr();

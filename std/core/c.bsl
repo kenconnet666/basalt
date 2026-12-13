@@ -73,6 +73,30 @@ pub const Library = struct {
         }
     }
 
+    // 上一次 open 为什么失败：dlerror 的说明（缺哪个依赖的库、哪个符号）；Windows 是 GetLastError 的编号（126 是缺依赖的 DLL）。
+    // 写进 buf（Windows 的），只给报错用
+    pub fn open_error(buf: []u8) []const u8 {
+        if (builtin.os == .windows) {
+            var code = GetLastError();
+            var n: usize = 0;
+            var digits: [10]u8 = undefined;
+            while (true) {
+                digits[n] = '0' + (code % 10) as u8;
+                n += 1;
+                code /= 10;
+                if (code == 0) break;
+            }
+            const head = "Windows error ";
+            if (buf.len < head.len + n) return "";
+            mem.copy(buf[0..head.len], head);
+            for (0..n) |i| buf[head.len + i] = digits[n - 1 - i];
+            return buf[0 .. head.len + n];
+        } else { // 另一支不生成：Windows 上没有 dlerror
+            const e = dlerror() orelse return "";
+            return span(e);
+        }
+    }
+
     // 导出的 name：T 是函数指针的类型（*fn (…) R）；没有是 null
     pub fn symbol(self: *const Library, T: type, name: [:0]const u8) ?T {
         const p = if (builtin.os == .windows) GetProcAddress(self.handle, name.ptr) else dlsym(self.handle, name.ptr);
@@ -97,3 +121,5 @@ extern fn FreeLibrary(m: *anyopaque) i32;
 extern fn dlopen(name: [*]const u8, flags: i32) ?*anyopaque;
 extern fn dlsym(h: *anyopaque, name: [*:0]const u8) ?*anyopaque;
 extern fn dlclose(h: *anyopaque) i32;
+extern fn dlerror() ?[*:0]const u8;
+extern fn GetLastError() u32;

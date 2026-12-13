@@ -1454,7 +1454,10 @@ static bs_err geo_demo(bs_Allocator a) {
 - `comptime n: usize` 的参数也展开：`fill(4, …)` → `geo_fill_4(…)`。
 - 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认），
   第一个实参推不出时后面写 `T` 的实参也能推（`max(3, x)`）；参数的类型不靠推断时（`d: time.Duration`）实参照它查（`.from_ms(30)`、`.{ … }`、`null` 能落地，第七批）；只有没类型的字面量、哪个实参都推不出时报 S026（写 `3 as i32`）。`comptime` 的实参要是编译期的整数、`bool`、字符串（第 16.1 节）或者类型，可以是常量算出来的。
-  类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type`（类型只能在编译期给；以前也能写 `comptime T: type`，第十五批删了）。泛型函数的参数能有默认值（`fn bump(x: $T, by: T = 1)`，实例化以后按实例的类型查；`comptime` 参数的默认值还不支持）。
+  类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type`（类型只能在编译期给；以前也能写 `comptime T: type`，第十五批删了）。
+  类型构造器的 `comptime` 参数（2026-12-13 放开的，自己定的：`fsm.Machine` 的转移表、`ecs.World` 的类型元组要它）同函数的：整数、`bool`、字符串，或者由它们（和类型、枚举成员）组成的结构体、元组、数组、切片；
+  参数写了类型时照它查实参（`comptime edges: []const Edge(S, E)` 里 `.closed` 落到 `S`，类型里能用前面的参数），写 `comptime t: $T` 的按常量的类型绑 `T`；
+  一样的值是同一个实例（按渲染出的键分），实例名里复合的写成 `.{…}` / `&.{…}`（`Machine(Door, DoorEvent, &.{…}, &.{…})`）；实参里有报过错的不造实例。用例 `run/type_ctor_values`。泛型函数的参数能有默认值（`fn bump(x: $T, by: T = 1)`，实例化以后按实例的类型查；`comptime` 参数的默认值还不支持）。
 - **实例是 `linkonce_odr` + COMDAT**（用户 2026-12-09 按建议定，取代生成 C 时定的"每个文件一份 `static` + `--icf=all`"）：C++ 模板的做法，
   每个用到它的模块各生成一份、能内联，链接时只留一份；不用 `--icf=all`（它会把碰巧一样的不同函数合成一个，调用栈里显示成别的名字）。
   以前实测的"clang 不内联弱函数"说的是 `weak`（不保证各份一样），`linkonce_odr` 保证一样、能内联。调试信息指回模板的 `.bsl`。
@@ -1967,6 +1970,11 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `inline fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `inline fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。
   它把自己的 `fmt.Interp` 参数原样交给别的收 `fmt.Interp` 的 `inline fn` 也行（`inline fn note(s: fmt.Interp) void { io.print("[note] "); io.println(s); }`；
   洞照旧在最初的调用处算，每展开一次算一次；用例 `run/interp`）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
+- 富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组
+  `.{ .text, .hole, .spec }`（字面的一段 `.hole` 是 `false`；洞的 `.text` 是它的源码、`.spec` 是冒号后面的格式；空的字面段不算），`#hole(s, i)` 是第 `i` 段那个洞的值（`i` 编译期就知道，`inline for` 的下标）。
+  库按段排成行内元素：`$"按 {Kbd("Ctrl K")} 搜索"` 交给界面库收 `fmt.Interp` 的 `inline fn`，`inline for (#parts(s), 0..) |p, i|` 里文字一段、按洞的类型（`#TypeOf(#hole(s, i)) == Kbd`，只查不算）排组件。
+  `#hole(s, i)` 在写插值字符串的那一处算，每写一次算一次（同 `#write` 每展开一次算一次），要用几次先存进 `const`；交来的是算好的字符串时：常量是一段文字，运行时的是一个洞。
+  错误（第 `i` 段是文字、没有第 `i` 段、下标不是编译期的）贴进来时报，报在调用处；用例 `run/interp_parts`、`sema/interp_parts`。
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`E!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `try`、`orelse` 这类要的前置语句也跟着它放在那一句的前面。
 - 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
@@ -2011,7 +2019,7 @@ static void geo_print_fields(geo_Point p) {
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
 - `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；常量的元素捕获是编译期的常量（用到的地方直接是它），长度知道的数组 / 元组的变量也能走，捕获是取那个元素。同一个错每遍都报的只留一条。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
 - `if` 的条件编译期就知道时（`f.type == i32`、常量）只查走得到的那支，另一支不进 C（同 Zig，自己定的：`inline for` 里按字段的类型分开写要它）。
-- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
+- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
   `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 可选的元素、错误联合的值的类型，
@@ -2027,6 +2035,8 @@ static void geo_print_fields(geo_Point p) {
   - 函数里的 `comptime { … }`：块里的循环、分支也在编译期跑；看得见的 `comptime var` 在块里是普通的变量，跑完把新值记回去；读运行时的局部变量是错（S028）；
     `return`、跳到块外面的 `break` / `continue` 不行。不生成代码。
   - 顶层的 `comptime { … }`：模块的函数体都查完以后在编译期跑一次（断言布局、查编译期算的表用，`if (#size_of(T) != 16) #compile_error("…")`）。
+  - 类型里的 `comptime { … }`（2026-12-13 加的，自己定的，同 Zig 容器里的 comptime 块）：类型解析完时排上，函数体都查完以后在类型里跑——能直接写类型的成员和泛型的参数；
+    泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表）。不收 `pub`、属性；用例 `sema/type_comptime`。
   - 块里的 `#compile_error(消息)` 跑到才报（同 Zig；块外照旧是查到就报），消息可以是块里算的字符串。
 - 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
 ### 16.1 编译期解析字符串 DSL

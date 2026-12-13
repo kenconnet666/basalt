@@ -1,0 +1,2 @@
+// std.fsm 的编译期检查（转移表在类型里的 comptime 块里查，报在造实例的地方）
+{ "name": "fsm_errors", "deps": { "std.fsm": { "path": "../../../../std/fsm" } } }
