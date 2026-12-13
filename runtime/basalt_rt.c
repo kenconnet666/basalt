@@ -189,6 +189,8 @@ static uint64_t random_seed(void) {
     if (rand_s(&lo) == 0 && rand_s(&hi) == 0) s = (uint64_t)hi << 32 | lo;
 #elif defined(__APPLE__)
     if (getentropy(&s, sizeof s) != 0) s = 0;
+#elif defined(__ANDROID__)
+    arc4random_buf(&s, sizeof s); // Bionic 一直都有（getrandom / getentropy 要 API 28）
 #else
     if (getrandom(&s, sizeof s, 0) != (ssize_t)sizeof s) s = 0;
 #endif
@@ -547,6 +549,9 @@ uint8_t *bs_sys_alloc(size_t size, size_t align) {
     size = (size + align - 1) / align * align;
 #ifdef _WIN32
     return _aligned_malloc(size ? size : align, align);
+#elif defined(__ANDROID__)
+    void *p = nullptr; // Bionic 的 aligned_alloc 要 API 28；posix_memalign 一直都有（同样用 free 放）
+    return posix_memalign(&p, align, size ? size : align) == 0 ? (uint8_t *)p : nullptr;
 #else
     return aligned_alloc(align, size ? size : align);
 #endif

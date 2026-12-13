@@ -36,6 +36,7 @@ if(WIN32)
         add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BASALT_TOOLCHAIN_BIN}/${dll} $<TARGET_FILE_DIR:basalt_lib>)
     endforeach()
 elseif(APPLE)
+    enable_language(C) # LLVM 的 CMake 包在 macOS 上要查 C 的头文件（FindLibEdit 的 check_include_file）
     # LLVM 官方的 macOS 包同 Linux 的：静态链 LLVM 的库（libbasalt.dylib）；ld64 没有版本脚本，用 -u 把绑定用到的 LLVM C 接口链进来
     # （C 的符号在 Mach-O 里前面多一个下划线），符号照默认的都露出（自举的编译器按名字取）
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
