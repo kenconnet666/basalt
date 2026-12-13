@@ -173,7 +173,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             return .{ .ok = false };
         };
         tc.lld = sibling_of(al, own_clang, if (builtin.os == .windows) "ld.lld.exe" else "ld.lld");
-        reader_flags = mem.dupe(al, []const u8, &.{fmt.alloc_print(al, $"--sysroot={sibling_of(al, ndk_clang, "../sysroot")}").!}).!;
+        const flags = mem.alloc(al, []const u8, 1).!;
+        flags[0] = fmt.alloc_print(al, $"--sysroot={sibling_of(al, ndk_clang, "../sysroot")}").!;
+        reader_flags = flags;
         tc.clang = ndk_clang;
     }
     const cpu = resolve_cpu(a, opts) orelse return .{ .ok = false };
