@@ -15,7 +15,8 @@ pub const Value = union(enum) {
     str: Str,
     ty: *Type,
     // 别的编译期常量（结构体、数组、浮点……：schema.Infer(user_schema)）；实例按它渲染出的键分。
-    // 是一个 *Expr（用 value_expr 取）：Value 的声明里出现 Expr 时 C++ 版的检查器（编自举的第 0 级）把 Env（HashMap(…, Value)）和 Expr 认成互相依赖
+    // 是一个 *Expr（用 value_expr 取）：直接写 *Expr 时检查器报 S015——Env = HashMap(…, Value) 造实例要解析 Value，顺着 *Expr 把 Expr 的字段
+    // 也解析了，碰到还在解析的 ?*Env（指针指向的类型没有按需解析，docs/plan.md 记着要改）
     expr: *anyopaque,
 };
 

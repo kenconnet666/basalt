@@ -338,8 +338,7 @@ pub const RatBig = struct {
     }
 };
 
-// 按浮点类型选格式。写成 else 连着的：编译期知道条件的 if 只查走得到的那支，f32 / f64 的实例里不出现 f16 这些名字
-// （编译器拿 f64 的用，C++ 版的第 0 级编它时不认 f16 / bf16 / f80 / f128）
+// 按浮点类型选格式（编译期知道条件的 if 只查走得到的那支）
 fn float_format(T: type) Format {
     if (T == f32) {
         return f32_format;

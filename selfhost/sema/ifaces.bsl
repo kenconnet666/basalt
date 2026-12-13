@@ -584,7 +584,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     } else if (t.is_int()) {
         name = if (t.data.int.is_signed) "write_int_wide" else "write_uint_wide"; // 泛型：按值自己的类型展开
     } else if (t.is_float()) {
-        name = switch (t.data.float) { // f16 / bf16 / f80 / f128：泛型的 write_float（按值的类型展开；C++ 版的第 0 级不认这几个类型）
+        name = switch (t.data.float) { // f16 / bf16 / f80 / f128：泛型的 write_float（按值的类型展开）
             .f32 => "write_f32",
             .f64 => "write_f64",
             else => "write_float",

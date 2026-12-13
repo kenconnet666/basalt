@@ -149,7 +149,7 @@ pub fn write_f32(w: io.Writer, v: f32, spec: Spec) io.Error!void {
     return write_float_bits(w, v, 32, spec);
 }
 
-// f16 / bf16 / f80 / f128（插值按类型调这个；f32 / f64 也收）。泛型：按值的类型展开（这几个类型 C++ 版的第 0 级不认，写在泛型里它才不查）
+// f16 / bf16 / f80 / f128（插值按类型调这个；f32 / f64 也收）。泛型：按值的类型展开，几种少用的浮点一个函数管
 pub fn write_float(w: io.Writer, v: $T, spec: Spec) io.Error!void {
     var f = wide.f128_format;
     var bits: u128 = 0;
