@@ -21,7 +21,7 @@ pub const Target = struct {
             .windows => if (self.arch == .x86_64) "x86_64-w64-windows-gnu" else "aarch64-w64-windows-gnu",
             .linux => if (self.arch == .x86_64) "x86_64-linux-gnu" else "aarch64-linux-gnu",
             .macos => if (self.arch == .x86_64) "x86_64-apple-macosx13.0" else "arm64-apple-macosx13.0", // 最低 macOS 13
-            .android => if (self.arch == .x86_64) "x86_64-linux-android24" else "aarch64-linux-android24", // 最低 API 24（Android 7）
+            .android => if (self.arch == .x86_64) "x86_64-linux-android28" else "aarch64-linux-android28", // 最低 API 28（Android 9：posix_spawn、getrandom 从这一版起有）
         };
     }
 
@@ -128,7 +128,7 @@ test "平台：--target 的写法" {
     try #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);
-    try #expect(parse("aarch64-linux-android24").?.eql(.{ .arch = .aarch64, .os = .android }));
+    try #expect(parse("aarch64-linux-android28").?.eql(.{ .arch = .aarch64, .os = .android }));
     try #expect(parse("x86_64-android").?.name() == "x86_64-android");
     try #expect(parse(host.name()).?.eql(host));
 }

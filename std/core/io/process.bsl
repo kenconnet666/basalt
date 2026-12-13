@@ -580,10 +580,22 @@ fn spawn_posix(cmd: *const Command) ProcessError!Child {
             },
         }
     }
-    if (cmd.cwd != null and posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) return error.out_of_memory;
+    var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
+    var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
+    defer sh_argv.deinit(a);
+    if (cmd.cwd != null) {
+        if (posix.bionic) {
+            // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
+            sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
+            sh_argv.append_slice(a, argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
+            path = "/system/bin/sh";
+        } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
+            return error.out_of_memory;
+        }
+    }
     var pid: i32 = 0;
-    const path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
-    const r = posix_spawnp(&pid, path, &actions, &attr, argv.items.ptr, bs_environ());
+    const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
+    const r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, bs_environ());
     if (r != 0) {
         if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
         if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
