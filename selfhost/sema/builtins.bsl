@@ -2,7 +2,6 @@
 内建（syntax.md 第 11 节的表，同 C++ 的 check/meta.cpp、vectors.cpp）：常用的一组、原子和提示和类型自省、向量和矩阵。
 *//
 
-import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.io;
@@ -355,7 +354,7 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
                 return error_expr(b, s);
             }
             // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：glibc 有，Windows 的 C 运行时（UCRT、mingw）没有（自己定的：不模拟）
-            if (builtin.os == .windows and types.scalar_of(x.ty).data.float == .f128) {
+            if (b.x.c.w.opts.target.is_windows() and types.scalar_of(x.ty).data.float == .f128) {
                 rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which Windows doesn't have (glibc does); compute in f80 or f64");
                 return error_expr(b, s);
             }
@@ -815,10 +814,11 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
     return null;
 }
 
-// 向量寄存器几位：函数的特性里有 avx512f 是 512，别的是 256（x86-64-v3）
+// 向量寄存器几位：目标的基线（x86-64-v3 的 AVX2 是 256、aarch64 的 NEON 是 128）；函数的特性里有 avx512f 是 512
 fn vector_bits(b: *Body) u32 {
-    const f = b.func orelse return 256;
-    return if (f.target_features.index_of("+avx512f") != null) 512 else 256;
+    const base = b.x.c.w.opts.target.vector_bits();
+    const f = b.func orelse return base;
+    return if (f.target_features.index_of("+avx512f") != null) 512 else base;
 }
 
 pub fn cpu_feature_known(name: []const u8) bool {
@@ -997,7 +997,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         };
         return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(t.data.struct_, k) as i512 });
     }
-    if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（默认的 x86-64-v3（AVX2）256 位；多版本的函数按各自的特性）
+    if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（按目标的基线：AVX2 256 位、NEON 128 位；多版本的函数按各自的特性）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
         if (is_err(t)) return error_expr(b, s);

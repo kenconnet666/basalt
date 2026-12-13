@@ -24,7 +24,7 @@ import ..sema.types;
 import ..sema.checker.{World, Span, Diag, check_world};
 import ..sema.code_index.{CodeIndex, Probe};
 import ..driver.build;
-import ..codegen.target;
+import ..platform;
 
 import std.lsp.protocol;
 
@@ -101,7 +101,7 @@ pub const Analysis = struct {
         self.tt = types.TypeTable.init(al);
         self.index = .{ .a = al };
         self.path = mem.dupe(al, u8, path).!;
-        if (build.find_toolchain(al)) |tc| self.reader = .{ .root = tc.root, .clang_exe = tc.clang, .triple = c_str(target.triple) };
+        if (build.find_toolchain(al)) |tc| self.reader = .{ .root = tc.root, .clang_exe = tc.clang, .triple = c_str(platform.host.triple()) };
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查
         p.overlay = overlay;

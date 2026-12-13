@@ -10,6 +10,7 @@ C++ 版的一个 Checker 类分在十几个 .cpp 里，这里换成同文件夹�
 import std.core.mem;
 import std.core.collections.{List, HashMap, Set};
 import ..load;
+import ..platform;
 import .code_index;
 import ..syntax.ast;
 import .types;
@@ -144,6 +145,7 @@ pub const Options = struct {
     release: bool = false, // builtin.mode：发布档
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
+    target: platform.Target = platform.host, // 目标平台：builtin.os / builtin.arch、#lanes、f128 的数学函数
     decls_only: bool = false, // 只解析声明（转储对照用）：不查函数体、默认值、初值，不处理声明的属性（同 C++ 的 CheckOptions::decls_only）
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字

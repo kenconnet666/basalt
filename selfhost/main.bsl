@@ -26,7 +26,7 @@ import .commands.cases as test_cases;
 import .driver.packages;
 import .driver.workspace;
 import .load;
-import .codegen.target;
+import .platform;
 import .codegen.toolchain;
 import builtin;
 import std.core.c;
@@ -110,10 +110,11 @@ fn usage(self_name: []const u8) u8 {
         \\  fix [--check] [path…]                       apply the fixes the diagnostics carry (--check lists them)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
         \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
-        \\  test-cases [--slow] [path-part…]            run tests/cases (lex, syntax, sema, run) and check their expectations
+        \\  test-cases [--slow] [--target=t] [path-part…] run tests/cases (lex, syntax, sema, run) and check their expectations
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
+        \\         --target=x86_64-windows|x86_64-linux|aarch64-linux (or a triple; default: this machine)
         \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
         \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
         \\         -o output --remarks (build; with --release: what the optimizer did and didn't do)
@@ -163,7 +164,7 @@ fn env_cmd(a: mem.Allocator) u8 {
     defer out.deinit(al);
     out.append_slice(al, "{\n").!;
     json_field(al, &out, "exe", exe, false);
-    json_field(al, &out, "target", c.span(target.triple), false);
+    json_field(al, &out, "target", c.span(platform.host.triple()), false);
     const tc = build.find_toolchain(al);
     if (tc) |t| {
         const bin = load.dir_of(t.clang);
@@ -336,6 +337,11 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.coverage = true;
         } else if (x == "--hot" and what == "run") {
             opts.hot = true;
+        } else if (x.starts_with("--target=")) {
+            opts.target = platform.parse(x["--target=".len..]) orelse {
+                log.err($"unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux, or a triple like aarch64-linux-gnu)");
+                return 2;
+            };
         } else if (x.starts_with("--out-dir=")) {
             opts.out_dir = x[10..];
         } else if (x.starts_with("--cache-dir=")) {
@@ -352,6 +358,11 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         }
     }
     if (what == "fuzz" and pass.items.len != 0) opts.fuzz = pass.items[0]; // -- 后面是模糊测试块名字的一段
+    // 热重载、模糊测试、调试在编译器的进程里接着程序做：只对宿主（交叉编译的程序交给模拟器或者那台机器跑）
+    if (!opts.target.eql(platform.host) and (opts.hot or what == "fuzz" or what == "debug" or what == "bench")) {
+        log.err($"{if (opts.hot) "run --hot" else what} works only for this machine's target ({platform.host.name()}), not --target={opts.target.name()}");
+        return 2;
+    }
     const file = input orelse if (what == "test" or what == "check") "." else {
         log.err($"{what}: which file?");
         return 2;

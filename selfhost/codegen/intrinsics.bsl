@@ -306,8 +306,12 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         _ = api.build_fence(e.b, order(it.args[0]), 0, "");
         return .{};
     }
-    if (it.op == .spin_hint) {
-        _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{});
+    if (it.op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
+        if (e.opts.platform.arch == .aarch64) {
+            _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)});
+        } else {
+            _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{});
+        }
         return .{};
     }
     const t = it.args[0].ty.data.pointer.elem;

@@ -1,6 +1,6 @@
 //*
 目标机器、优化管线、出目标文件（照 C++ 的 compiler/codegen/target.cpp；做法和数字见 docs/daemon.md 第 2.2 节）。
-目标是 x86-64-v3（Broadwell 的 AVX2，AGENTS.md），Windows 是 x86_64-w64-windows-gnu、Linux 是 x86_64-linux-gnu。
+目标按 selfhost/platform.bsl 的 Target（三元组、CPU 的基线）：默认是宿主，`--target=` 交叉编译。
 管线经 llvm-c 的 LLVMRunPasses 按文字给：debug 档也跑 O0 的管线（AlwaysInliner、协程的 pass 在里面），最后再去一次没人用的内部函数。
 llvm-c 没有的（TargetOptions 的 FunctionSections / DataSections / UseInitArray、优化备注的位置、消毒器、覆盖率的降级）归 C++ 的薄层，
 做到链接、驱动那一步再补（docs/plan.md 的自举一行）。
@@ -15,14 +15,12 @@ import std.core.io;
 import std.core.io.process;
 import std.core.collections.{List};
 import .llvm;
-
-pub const triple: [*:0]const u8 = if (builtin.os == .windows) "x86_64-w64-windows-gnu" else "x86_64-linux-gnu";
-pub const cpu: [*:0]const u8 = "x86-64-v3";
+import ..platform.{Target};
 
 pub const Error = error{ no_target, passes_failed, emit_failed, out_of_memory };
 
-// LLVM 的 X86 目标（编码、汇编、内联汇编的解析）；可以重复调（LLVM 那边只登记一次）
-// 登记 x86 的目标：进程里只做一次（LLVM 登记目标不是线程安全的：test-cases 同时跑几个构建）
+// 登记 LLVM 的目标（编码、汇编、内联汇编的解析）：做了的几个架构都登记（platform.Arch），进程里只做一次
+// （LLVM 登记目标不是线程安全的：test-cases 同时跑几个构建）
 var init_lock = sync.Mutex{};
 var inited = false;
 
@@ -36,25 +34,30 @@ pub fn init(api: *const llvm.Api) void {
     api.initialize_x86_target_mc();
     api.initialize_x86_asm_printer();
     api.initialize_x86_asm_parser();
+    api.initialize_aarch64_target_info();
+    api.initialize_aarch64_target();
+    api.initialize_aarch64_target_mc();
+    api.initialize_aarch64_asm_printer();
+    api.initialize_aarch64_asm_parser();
 }
 
-// 目标机器：x86-64-v3、PIC；release 档按 O2 选指令
-pub fn machine(api: *const llvm.Api, release: bool) Error!*llvm.TargetMachine {
+// 目标机器：按目标的 CPU 基线、PIC；release 档按 O2 选指令
+pub fn machine(api: *const llvm.Api, t: Target, release: bool) Error!*llvm.TargetMachine {
     // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（C++ 版第八批踩过）
-    const norm = api.normalize_target_triple(triple).?;
+    const norm = api.normalize_target_triple(t.triple()).?;
     defer api.dispose_message(norm);
-    var t: ?*llvm.Target = null;
+    var lt: ?*llvm.Target = null;
     var why: ?[*:0]u8 = null;
-    if (api.get_target_from_triple(norm, &t, &why) != 0) {
+    if (api.get_target_from_triple(norm, &lt, &why) != 0) {
         if (why) |w| api.dispose_message(w);
         return error.no_target;
     }
     const o = api.create_target_machine_options();
     defer api.dispose_target_machine_options(o);
-    api.target_machine_options_set_cpu(o, cpu);
+    api.target_machine_options_set_cpu(o, t.cpu());
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else .none);
     api.target_machine_options_set_reloc_mode(o, .pic);
-    return api.create_target_machine_with_options(t, norm, o);
+    return api.create_target_machine_with_options(lt, norm, o);
 }
 
 // run --hot：优化完留下来的、标了 basalt-hot 的内部函数改成外部可见（补丁按名字链到它们、热重载的线程按名字找）。
@@ -76,7 +79,7 @@ pub fn prepare(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) v
     const s = api.copy_string_rep_of_target_data(td).?;
     defer api.dispose_message(s);
     api.set_data_layout(m, s);
-    const norm = api.normalize_target_triple(triple).?;
+    const norm = api.get_target_machine_triple(tm).?; // 建目标机器时 normalize 过的
     defer api.dispose_message(norm);
     api.set_target(m, norm);
 }
@@ -190,6 +193,7 @@ pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuf
 
 import std.core.testing;
 import .emit;
+import ..platform;
 
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
@@ -198,7 +202,7 @@ test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     defer l.deinit();
     const api = &l.api;
     init(api);
-    const tm = try machine(api, true);
+    const tm = try machine(api, platform.host, true);
     defer api.dispose_target_machine(tm);
     const ctx = api.context_create();
     defer api.context_dispose(ctx);

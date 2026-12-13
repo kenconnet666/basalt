@@ -38,7 +38,7 @@ if(WIN32)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
-    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
+    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
                                     asmparser frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_LIBS})
     target_link_options(basalt_lib PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多

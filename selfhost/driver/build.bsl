@@ -16,6 +16,7 @@ import std.core.io.process;
 import std.core.collections.{List, Set};
 import std.core.sync;
 import ..load;
+import ..platform;
 import ..syntax.doc;
 import ..sema.types;
 import ..sema.checker.{World, Span, Severity, Diag, check_world};
@@ -36,6 +37,7 @@ pub const version = "0.9";
 
 pub const Options = struct {
     release: bool = false,
+    target: platform.Target = platform.host, // --target=：产物给哪个平台（selfhost/platform.bsl）；交叉编译的产物、缓存和本机的分开放
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
     benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调 std.core.diag.bench 的 bs_bench_main
     check_only: bool = false, // basalt check：读进整个包（test 块也查）、查完就停，不生成
@@ -157,7 +159,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
         return .{ .ok = false };
     };
-    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(target.triple) };
+    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(opts.target.triple()) };
     defer reader.deinit();
     // --time-trace：LLVM 先载进来（记时间的是它），这个线程开始记；返回时写出去
     var trace_lib: ?emit.Llvm = if (opts.time_trace) (emit.Llvm.open(a) catch null) else null;
@@ -185,7 +187,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var mine: List(bool) = .{};
     defer mine.deinit(al);
     if (p.tests) for (p.units.items) |u| mine.push(al, !u.lazy).!;
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = mine.items, .sanitize = opts.sanitize, .profile = opts.profile } };
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .target = opts.target } };
     w.setup();
     tr.begin(al, "check", "");
     check_world(&w);
@@ -236,8 +238,8 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const api = &l.api;
     target.init(api);
     // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
-    const probe = target.machine(api, opts.release) catch {
-        io.eprintln("error: no x86-64 target in LLVM");
+    const probe = target.machine(api, opts.target, opts.release) catch {
+        io.eprintln($"error: no {opts.target.name()} target in LLVM");
         return .{ .ok = false };
     };
     api.dispose_target_machine(probe);
@@ -246,7 +248,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir;
     // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
     const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
-    const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
+    // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
+    const plat = if (opts.target.eql(platform.host)) "" else fmt.alloc_print(al, $"{opts.target.name()}-").!;
+    const kind = fmt.alloc_print(al, $"{plat}{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
     const suffix = if (opts.benches) "_bench" else if (opts.tests) "_test" else if (fuzzing) "_fuzz" else "";
     // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
     var cov = Coverage{};
@@ -256,7 +260,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var objs: List([]const u8) = .{};
     defer objs.deinit(al);
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache").!;
-    const cache = Cache{ .dir = fmt.alloc_print(al, $"{cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(target.triple)}/{compiler_stamp(al)}").! };
+    const cache = Cache{ .dir = fmt.alloc_print(al, $"{cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}").! };
     io.blocking().make_path(cache.dir) catch {};
     // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
     var remarks = RemarkList{ .a = al };
@@ -277,10 +281,10 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     }
 
     // 运行时、包里的 C / C++、链接
-    const rt_dir = fmt.alloc_print(al, $"{cache_root}/rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
+    const rt_dir = fmt.alloc_print(al, $"{cache_root}/{plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
     io.blocking().make_path(rt_dir) catch {};
     tr.begin(al, "runtime and C sources", "");
-    if (!runtime_objects(al, tc, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
+    if (!runtime_objects(al, tc, opts.target, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
     const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
@@ -289,12 +293,12 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (!c_side(al, tc, &p, &w, opts, out, obj_dir, &objs, &link_args)) return .{ .ok = false };
     tr.end();
     if (san_flag(opts.sanitize)) |f| link_args.push(al, f).!; // clang 驱动链上消毒器的运行时
-    if (opts.profile and !profiler_objects(al, tc, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
+    if (opts.profile and !profiler_objects(al, tc, opts.target, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
     if (fuzzing) fuzz.link_args(al, tc, &link_args); // ……和 libFuzzer（它带 main）
     if (opts.coverage) link_args.push(al, "-fprofile-instr-generate").!; // ……和覆盖率的 profile 运行时
-    const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{kind}/{name}{suffix}{if (builtin.os == .windows) ".exe" else ""}").!;
+    const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{kind}/{name}{suffix}{opts.target.exe_suffix()}").!;
     if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
-        if (builtin.os == .windows) {
+        if (opts.target.is_windows()) {
             link_args.append_slice(al, &.{ "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a").! }).!;
         } else {
             link_args.push(al, "-rdynamic").!;
@@ -304,13 +308,13 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const exe = mem.dupe(a, u8, exe_path).!;
     io.blocking().make_path(load.dir_of(exe)) catch {};
     tr.begin(al, "link", "");
-    const linked = link(al, tc, objs.items, link_args.items, exe);
+    const linked = link(al, tc, opts.target, objs.items, link_args.items, exe);
     tr.end();
     if (!linked) {
         mem.free(a, exe);
         return .{ .ok = false };
     }
-    if (builtin.os == .windows and opts.sanitize == 1) {
+    if (opts.target.is_windows() and opts.sanitize == 1) {
         // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
         for ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) |dll| {
             const to = fmt.alloc_print(al, $"{load.dir_of(exe)}{dll}").!;
@@ -404,13 +408,13 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     if (objs.len == 0) return .{ .ok = true };
     var extra: List([]const u8) = .{};
     defer extra.deinit(al);
-    if (builtin.os == .windows) {
+    if (opts.target.is_windows()) {
         extra.append_slice(al, &.{ "-shared", fmt.alloc_print(al, $"{opts.base_exe}.a").! }).!; // exe 的导入库（链 exe 时生成的）
     } else {
         extra.append_slice(al, &.{ "-shared", "-Wl,-Bsymbolic" }).!; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
     }
     io.blocking().make_path(load.dir_of(opts.patch)) catch {};
-    if (!link(al, tc, objs, extra.items, opts.patch)) {
+    if (!link(al, tc, opts.target, objs, extra.items, opts.patch)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
     }
@@ -522,7 +526,7 @@ fn work_loop(work: *Work) void {
     const own = if (work.tr.ext) |x| x.time_trace_begin(500, "basalt") == 1 else false; // 新起的线程各记各的，结束时交给主线程的
     defer if (own) work.tr.ext.?.time_trace_thread_end();
     const api = &work.l.api;
-    const tm = target.machine(api, work.opts.release) catch {
+    const tm = target.machine(api, work.opts.target, work.opts.release) catch {
         #atomic_store(&work.failed, true, .release);
         return;
     };
@@ -562,7 +566,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
@@ -647,7 +651,7 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     vw.opts.on_module = null;
     vw.opts.emit_llvm = false;
     const api = &work.l.api;
-    const tm = target.machine(api, true) catch return false;
+    const tm = target.machine(api, work.opts.target, true) catch return false;
     defer api.dispose_target_machine(tm);
     var done_units: List(u32) = .{};
     defer done_units.deinit(al);
@@ -780,7 +784,7 @@ fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []cons
 // 运行时的目标文件（同 C++ 的 runtime_objects 的参数）：源文件比目标文件新才重编
 // --profile：Tracy 的客户端（runtime/third_party/tracy，C++；同 C++ 版的 profiler_objects），比目标文件新才重编。
 // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器；TRACY_FIBERS：有栈协程切换时报纤程
-fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, out: *List([]const u8), link_args: *List([]const u8)) bool {
+fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, dir: []const u8, out: *List([]const u8), link_args: *List([]const u8)) bool {
     const src = fmt.alloc_print(al, $"{tc.runtime}/third_party/tracy/TracyClient.cpp").!;
     const obj = fmt.alloc_print(al, $"{dir}/TracyClient.o").!;
     var blk = io.blocking();
@@ -792,15 +796,15 @@ fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8,
     if (!fresh) {
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);
-        argv.append_slice(al, &.{ tc.clang, target_flag, "-std=gnu++20", "-O2", "-g", "-w", "-march=x86-64-v3", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" }).!;
+        argv.append_slice(al, &.{ tc.clang, "-std=gnu++20", "-O2", "-g", "-w", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" }).!;
+        target_args(al, t, &argv);
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/tracy").!).!;
-        argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
         if (!compile_into(al, &argv, src, obj, "compiling Tracy's client")) return false;
     }
     out.push(al, obj).!;
     // Tracy 是 C++：按 C++ 链、运行时静态链进去；它要的系统库
     link_args.append_slice(al, &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" }).!;
-    if (builtin.os == .windows) {
+    if (t.is_windows()) {
         link_args.append_slice(al, &.{ "-lws2_32", "-ldbghelp", "-ladvapi32", "-luser32", "-lsecur32" }).!;
     } else {
         link_args.append_slice(al, &.{ "-lpthread", "-ldl" }).!;
@@ -817,11 +821,16 @@ fn san_flag(s: u8) ?[]const u8 {
     return if (s == 1) "-fsanitize=address" else if (s == 2) "-fsanitize=thread" else null;
 }
 
-fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
+// clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
+fn target_args(al: mem.Allocator, t: platform.Target, argv: *List([]const u8)) void {
+    argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, t.march(), t.c_flag() }).!;
+}
+
+fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
     var sources: List([]const u8) = .{};
     defer sources.deinit(al);
     sources.push(al, "basalt_rt.c").!;
-    if (builtin.os != .windows) { // Linux 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）
+    if (!t.is_windows()) { // Linux 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）
         for ([_][]const u8{ "atomic", "backtrace", "dwarf", "elf", "fileline", "mmap", "mmapio", "posix", "print", "simple", "sort", "state" }) |n| sources.push(al, fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c").!).!;
     }
     var blk = io.blocking();
@@ -836,10 +845,10 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, dir: []const u8, 
         if (!fresh) {
             var argv: List([]const u8) = .{};
             defer argv.deinit(al);
-            argv.append_slice(al, &.{ tc.clang, target_flag, "-std=gnu23", "-O2", "-g", "-w", "-march=x86-64-v3", "-ffunction-sections", "-fdata-sections" }).!;
+            argv.append_slice(al, &.{ tc.clang, "-std=gnu23", "-O2", "-g", "-w", "-ffunction-sections", "-fdata-sections" }).!;
+            target_args(al, t, &argv);
             argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}").!).!;
             argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
-            argv.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
             if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
             if (hot) argv.push(al, "-DBS_HOT=1").!; // 热重载的线程
             if (!compile_into(al, &argv, src, obj, "compiling the runtime")) return false;
@@ -862,16 +871,15 @@ fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj
     return true;
 }
 
-const target_flag = if (builtin.os == .windows) "--target=x86_64-w64-windows-gnu" else "--target=x86_64-linux-gnu";
-
-// 链接（同 C++ 的 link_exe）：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里
-fn link(al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, extra: []const []const u8, exe: []const u8) bool {
+// 链接（同 C++ 的 link_exe）：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里。
+// 交叉编译到 Linux 时目标的 C 库、crt 文件 clang 照 Debian 的布局自己找（装 gcc-<三元组> 那套交叉的包，/usr/lib/gcc-cross）
+fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra: []const []const u8, exe: []const u8) bool {
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
-    argv.append_slice(al, &.{ tc.clang, target_flag, "-g", "-o", exe }).!;
+    argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", exe }).!;
     argv.append_slice(al, objs).!;
     argv.append_slice(al, extra).!;
-    if (builtin.os == .windows) {
+    if (t.is_windows()) {
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. exe.len - 4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
@@ -916,8 +924,8 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     }
     var base: List([]const u8) = .{};
     defer base.deinit(al);
-    base.append_slice(al, &.{ target_flag, "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-march=x86-64-v3", "-fms-extensions" }).!;
-    base.push(al, if (builtin.os == .windows) "-gcodeview" else "-fPIC").!;
+    base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" }).!;
+    target_args(al, opts.target, &base);
     if (san_flag(opts.sanitize)) |f| base.push(al, f).!; // 消毒时包里的 C 也插桩
     if (opts.profile) base.push(al, "-DBS_PROFILE=1").!; // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
     const c_dir = fmt.alloc_print(al, $"{obj_dir}/c").!;
@@ -994,7 +1002,7 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
         io.eprintln("error: can't find the toolchain (clang)");
         return 1;
     };
-    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(target.triple) };
+    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(platform.host.triple()) };
     defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();

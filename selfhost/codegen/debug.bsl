@@ -11,7 +11,6 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import std.core.io.process;
-import builtin;
 import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{Span};
@@ -57,7 +56,7 @@ pub fn begin(e: *Emitter, unit: u32) void {
     e.dbg = d;
     const producer = "basalt";
     d.cu = api.di_builder_create_compile_unit(di, .c11, file(e, unit), producer.ptr, producer.len, if (e.opts.checks) 0 else 1, "", 0, 0, "", 0, .full, 0, 0, 0, "", 0, "", 0);
-    if (builtin.os == .windows) flag(e, "CodeView", 1) else flag(e, "Dwarf Version", 5);
+    if (e.opts.platform.is_windows()) flag(e, "CodeView", 1) else flag(e, "Dwarf Version", 5);
     flag(e, "Debug Info Version", api.debug_metadata_version());
 }
 
@@ -185,7 +184,7 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
     const ln = e.line(l.span);
     const ty = di_type(e, l.ty);
     // Windows（CodeView）上：放在栈槽里、大小不是 1 / 2 / 4 / 8 字节的参数记成普通的局部变量（照 MSVC 的约定调试器会多解一层引用）
-    const by_ref = builtin.os == .windows and arg != 0 and api.get_value_kind(slot) == .instruction and !small(e.size_of(l.ty));
+    const by_ref = e.opts.platform.is_windows() and arg != 0 and api.get_value_kind(slot) == .instruction and !small(e.size_of(l.ty));
     const v = if (arg != 0 and !by_ref)
         api.di_builder_create_parameter_variable(d.di, sc, l.name.ptr, l.name.len, arg, f, ln, ty, 1, 0)
     else
@@ -217,10 +216,10 @@ pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
         const slot = e.new_slot(cp.ty, fmt.alloc_print(e.names.allocator(), $"{l.name}.ref").!);
         _ = api.build_store(e.b, addr, slot);
         const fl = file(e, l.span.unit);
-        const ty = if (builtin.os == .windows) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty)) else di_type(e, l.ty); // DW_TAG_reference_type
+        const ty = if (e.opts.platform.is_windows()) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty)) else di_type(e, l.ty); // DW_TAG_reference_type
         const v = api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, fl, e.line(l.span), ty, 1, 0, 0);
         var deref = [_]u64{0x06}; // DW_OP_deref
-        const expr = if (builtin.os == .windows) api.di_builder_create_expression(d.di, null, 0) else api.di_builder_create_expression(d.di, &deref, 1);
+        const expr = if (e.opts.platform.is_windows()) api.di_builder_create_expression(d.di, null, 0) else api.di_builder_create_expression(d.di, &deref, 1);
         const loc = api.di_builder_create_debug_location(e.ctx, e.line(.{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }), col(e, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }), sc, d.inlined_at);
         _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, expr, loc, api.get_insert_block(e.b));
     }
@@ -369,8 +368,8 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             // CodeView 只按字节数分浮点（没有 bfloat）：
             // f80 记 10 个字节（Float80），bf16 记成叫 bf16 的结构体 { bits: u16 }（typedef 到简单类型的名字 lldb 读 PDB 时丢了），
             // runtime/basalt_lldb.py 按名字解开
-            .bf16 => if (builtin.os == .windows) bf16_codeview(e, t) else typedef(e, name, basic(e, "__bf16", 16, dw_ate_float)),
-            .f80 => if (builtin.os == .windows) basic(e, name, 80, dw_ate_float) else typedef(e, name, basic(e, "long double", 128, dw_ate_float)),
+            .bf16 => if (e.opts.platform.is_windows()) bf16_codeview(e, t) else typedef(e, name, basic(e, "__bf16", 16, dw_ate_float)),
+            .f80 => if (e.opts.platform.is_windows()) basic(e, name, 80, dw_ate_float) else typedef(e, name, basic(e, "long double", 128, dw_ate_float)),
             else => basic(e, name, k.bits(), dw_ate_float),
         },
         .decimal => md = decimal_md(e, t),

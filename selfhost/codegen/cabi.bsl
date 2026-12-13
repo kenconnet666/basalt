@@ -17,6 +17,7 @@ import ..sema.types;
 import .llvm;
 import .emit.{Emitter, Val};
 import .exprs;
+import ..platform;
 
 const Type = types.Type;
 
@@ -45,6 +46,14 @@ pub const Lower = struct {
 };
 
 pub const Target = enum { win64, sysv, aapcs64 }; // aapcs64：Linux 的 arm64（macOS、Windows 的 arm64 各有出入，以后加）
+
+// 目标平台用哪套 C 的调用约定
+pub fn abi_of(t: platform.Target) Target {
+    return switch (t.arch) {
+        .x86_64 => if (t.os == .windows) .win64 else .sysv,
+        .aarch64 => .aapcs64,
+    };
+}
 
 // ---------------------------------------------------------------- C 里有没有
 
@@ -695,10 +704,11 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     const a = e.names.allocator();
     const args = mem.alloc(a, Arg, ft.params.len).!;
     var ret: Arg = undefined;
-    if (e.opts.target == .win64) {
+    const abi = abi_of(e.opts.platform);
+    if (abi == .win64) {
         ret = win64(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = win64(e, p, false);
-    } else if (e.opts.target == .aapcs64) {
+    } else if (abi == .aapcs64) {
         ret = aapcs(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = aapcs(e, p, false);
     } else {

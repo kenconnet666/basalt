@@ -14,7 +14,6 @@
 typeof 里放类型名对函数指针、数组都成立；匿名的结构体 / 枚举用的 typedef 名字先扫一遍 typedef 记下（libclang 没有 getTypedefNameForAnonDecl）。
 *//
 
-import builtin;
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
@@ -440,13 +439,14 @@ const Tr = struct {
             T.schar => return "i8",
             T.float => return "f32",
             T.double => return "f64",
-            T.long_double => return if (api.type_get_size_of(t) == 16) "f80" else "f64", // x86-64 是 x87 的 80 位（MSVC 那种和 double 一样）
+            // x86-64 的 16 字节是 x87 的 80 位、aarch64 的是 IEEE 四精度；8 字节（MSVC、Windows 的 arm64）和 double 一样
+            T.long_double => return if (api.type_get_size_of(t) != 16) "f64" else if (self.s.triple.starts_with("x86_64")) "f80" else "f128",
             T.float128 => return "f128",
             T.float16 => return "f16",
             T.bfloat16 => return "bf16",
             T.ushort, T.uint, T.ulong, T.ulonglong, T.uint128, T.char16, T.char32 => return fmt.alloc_print(a, $"u{api.type_get_size_of(t) * 8}").!,
             T.short, T.int, T.long, T.longlong, T.int128 => return fmt.alloc_print(a, $"i{api.type_get_size_of(t) * 8}").!,
-            T.wchar => return fmt.alloc_print(a, $"{if (builtin.os == .windows) "u" else "i"}{api.type_get_size_of(t) * 8}").!,
+            T.wchar => return fmt.alloc_print(a, $"{if (self.s.triple.index_of("windows") != null) "u" else "i"}{api.type_get_size_of(t) * 8}").!,
             T.pointer => {
                 const pe = api.get_pointee_type(t);
                 const cq = if (api.is_const_qualified_type(pe) != 0) "const " else "";
@@ -960,7 +960,7 @@ fn non_neg(n: i32) usize {
 import std.core.io;
 import std.core.testing;
 import ..codegen.toolchain;
-import ..codegen.target;
+import ..platform;
 
 test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
     var arena = mem.Arena.init(testing.allocator());
@@ -973,7 +973,7 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
     const root = load_root(tc.runtime);
     const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;
     const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
-    const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(target.triple), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
+    const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
     if (r.failure) |f| io.eprintln(f);
     try #expect(r.failure == null);
     const want = [_][]const u8{

@@ -19,6 +19,7 @@ import std.core.sync;
 import std.core.collections.{List};
 import std.core.test_tags.{TagFilter};
 import ..load;
+import ..platform;
 import ..driver.build;
 import ..driver.fuzz;
 import ..codegen.toolchain;
@@ -30,13 +31,18 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const al = arena.allocator();
     var by_tag = TagFilter{};
     defer by_tag.deinit(al);
-    var o2 = false;
+    var cfg = Config{ .by_tag = &by_tag };
     var filters: List([]const u8) = .{};
     defer filters.deinit(al);
     for (args) |x| {
         if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
-            o2 = true;
+            cfg.o2 = true;
+        } else if (x.starts_with("--target=")) {
+            cfg.target = platform.parse(x["--target=".len..]) orelse {
+                io.eprintln($"test-cases: unknown target '{x["--target=".len..]}' (x86_64-windows, x86_64-linux, aarch64-linux)");
+                return 2;
+            };
         } else {
             filters.push(al, x).!;
         }
@@ -54,17 +60,26 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (hit) picked.push(al, f).!;
     }
     picked.items.sort_by(|x, y| mem.less(x.*, y.*));
-    const t = run_all(a, root, picked.items, &by_tag, o2);
+    const t = run_all(a, root, picked.items, &cfg);
     io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     return if (t.failed == 0) 0 else 1;
 }
 
 pub const Tally = struct { passed: u32 = 0, failed: u32 = 0, skipped: u32 = 0 };
 
-// 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录），各用各的
-fn cases_out(o2: bool) []const u8 {
-    if (o2) return if (builtin.os == .windows) "basalt-out/selfhost-cases-windows-o2" else "basalt-out/selfhost-cases-linux-o2";
-    return if (builtin.os == .windows) "basalt-out/selfhost-cases-windows" else "basalt-out/selfhost-cases-linux";
+// 一次 test-cases 的设置
+pub const Config = struct {
+    by_tag: *const TagFilter,
+    o2: bool = false, // --o2-again：run/ 的只做 O2 的自查
+    // --target=：交叉编译到这个平台再跑（Linux 上装了 qemu-user 的 binfmt、设了 QEMU_LD_PREFIX 时程序直接起得来；GitHub CI 的 aarch64 那一项）
+    target: platform.Target = platform.host,
+};
+
+// 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录），各用各的；交叉编译的按目标的短名字
+fn cases_out(al: mem.Allocator, cfg: *const Config) []const u8 {
+    const t = cfg.target;
+    const name = if (!t.eql(platform.host)) t.name() else if (t.is_windows()) "windows" else "linux";
+    return fmt.alloc_print(al, $"basalt-out/selfhost-cases-{name}{if (cfg.o2) "-o2" else ""}").!;
 }
 
 // root 下的用例：_ 开头的不算；有 package.jsonc 的目录只有 main.bsl 是用例
@@ -91,7 +106,7 @@ const Kind = enum { pass, fail, skip, none }; // none：这一遍不管它（--o
 const Outcome = struct { kind: Kind, text: []u8, seconds: f64 = 0 };
 
 // 跑这些用例：几个线程同时跑，结果按先后打；fuzz、--hot 的放在最后一个个跑
-pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, by_tag: *const TagFilter, o2: bool) Tally {
+pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cfg: *const Config) Tally {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -108,7 +123,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, by
     if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
     const results = mem.alloc(al, ?Outcome, files.len).!;
     for (results) |*r| r.* = null;
-    var pool = Pool{ .root, .files, .by_tag, .o2, .order = pooled.items, .results };
+    var pool = Pool{ .root, .files, .cfg, .order = pooled.items, .results };
     var threads: List(?thread.Thread(void)) = .{};
     defer threads.deinit(al);
     for (1..#min(jobs, #max(pooled.items.len, 1))) |_| threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!;
@@ -117,7 +132,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, by
         if (t.*) |*x| x.join();
     }
     for (serial.items) |i| {
-        results[i] = one(root, files[i], by_tag, o2);
+        results[i] = one(root, files[i], cfg);
         pool.show(results[i].?);
     }
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
@@ -141,8 +156,7 @@ const Took = struct { seconds: f64, i: usize };
 const Pool = struct {
     root: []const u8,
     files: []const []const u8,
-    by_tag: *const TagFilter,
-    o2: bool,
+    cfg: *const Config,
     order: []const usize, // 一起跑的那些（files 的下标）
     results: []?Outcome,
     next: usize = 0, // 下一个要领的（order 的下标）
@@ -155,7 +169,7 @@ const Pool = struct {
             const k = #atomic_rmw(&self.next, .add, 1, .relaxed);
             if (k >= self.order.len) return;
             const i = self.order[k];
-            const r = one(self.root, self.files[i], self.by_tag, self.o2);
+            const r = one(self.root, self.files[i], self.cfg);
             var g = self.mu.lock();
             defer g.deinit();
             self.results[i] = r;
@@ -188,7 +202,7 @@ fn rel_of(root: []const u8, file: []const u8) []const u8 {
 }
 
 // 一个用例（在跑它的线程上；内存都从线程安全的 gpa 来）
-fn one(root: []const u8, file: []const u8, by_tag: *const TagFilter, o2: bool) Outcome {
+fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     const g = mem.gpa();
     var arena = mem.Arena.init(g);
     defer arena.deinit();
@@ -196,17 +210,18 @@ fn one(root: []const u8, file: []const u8, by_tag: *const TagFilter, o2: bool) O
     const t0 = time.Instant.now();
     const rel = rel_of(root, file);
     const text = io.read_file(io.blocking(), al, file) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n").! };
-    const sp = parse_spec(al, text);
-    if (!by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
-    if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // TSan 只在 Linux 上
+    const sp = parse_spec(al, text, cfg.target);
+    if (!cfg.by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
+    if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
     const category = rel[0 .. rel.index_of("/") orelse rel.len];
     var why: List(u8) = .{};
     defer why.deinit(al);
     var ok = true;
-    if (o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
+    const out_dir = cases_out(al, cfg);
+    if (cfg.o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
         if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) return .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
         if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n").! };
-        const r = build.build(g, file, .{ .release = true, .o2_again = true, .tests = sp.tests, .out_dir = case_dir(al, cases_out(true), file), .cache_dir = fmt.alloc_print(al, $"{cases_out(true)}/cache").! });
+        const r = build.build(g, file, .{ .release = true, .o2_again = true, .tests = sp.tests, .target = cfg.target, .out_dir = case_dir(al, out_dir, file), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
         build.free_result(g, r);
         const seconds = (t0.elapsed().ns as f64) / 1e9;
         if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
@@ -223,8 +238,8 @@ fn one(root: []const u8, file: []const u8, by_tag: *const TagFilter, o2: bool) O
         why.append_slice(al, r.why).!;
         if (r.skipped != 0 or r.todo_fns != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations, {r.todo_fns} functions\n").!).!;
     } else if (category == "run") {
-        ok = run_case(g, al, file, &sp, false, cases_out(false), &why);
-        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cases_out(false), &why);
+        ok = run_case(g, al, file, &sp, false, cfg.target, out_dir, &why);
+        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg.target, out_dir, &why);
     } else {
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run)\n").!).!;
@@ -250,11 +265,21 @@ const Spec = struct {
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
     tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
-    // // #only: windows / linux：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有）
-    skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
+    // // #only: windows / linux / x86_64 / aarch64 / aarch64-linux……：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有、x87 的 f80）
+    skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
 
-fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
+// // #only: 后面第一个词说的是不是这个目标：系统（windows、linux）、架构（x86_64、aarch64）或者短名字（aarch64-linux）
+fn on_platform(t: platform.Target, text: []const u8) bool {
+    var n: usize = 0;
+    while (n < text.len and (tag_char(text[n]) or text[n] == '-')) n += 1;
+    const w = text[0..n];
+    const os = if (t.is_windows()) "windows" else "linux";
+    const arch = if (t.arch == .aarch64) "aarch64" else "x86_64";
+    return w == os or w == arch or w == t.name();
+}
+
+fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec {
     var sp = Spec{};
     var lines = text.lines();
     while (lines.next()) |raw| {
@@ -282,8 +307,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
                 if (n > 0) add_tag(al, &sp.tags, t[0..n]);
             }
         } else if (d.starts_with("only:")) {
-            const here = if (builtin.os == .windows) "windows" else "linux";
-            if (!d[5..].trim().starts_with(here)) sp.skip = "only on another platform";
+            if (!on_platform(target, d[5..].trim())) sp.skip = "only on another platform";
         } else if (d == "test") {
             sp.tests = true;
         } else if (d.starts_with("args:")) {
@@ -294,7 +318,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
         } else if (d.starts_with("sanitize:")) {
             const which = d[9..].trim();
             sp.sanitize = if (which == "address") 1 else if (which == "thread") 2 else 0;
-            if (sp.sanitize == 2 and builtin.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
+            if (sp.sanitize == 2 and target.os != .linux) sp.skip = "sanitize: thread"; // TSan 只在 Linux 上（同 C++ 的 test-cases）
         } else if (d == "profile") {
             sp.profile = true;
         } else if (d == "fuzz" or d == "fuzz: minimize") {
@@ -309,6 +333,9 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() }).!;
         }
     }
+    // 交叉编译（自己定的，先这样）：消毒器、覆盖率、模糊测试要目标版的 compiler-rt，剖析（Tracy）要目标版的 libstdc++，工具链里只有宿主的；
+    // 热重载、基准在编译器的进程里接着程序跑。这几样跳过，以后工具链带上目标的运行时再开
+    if (!target.eql(platform.host) and (sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.profile or sp.bench or sp.hot_edits.items.len != 0)) sp.skip = "not when cross-compiling yet";
     return sp;
 }
 
@@ -322,10 +349,10 @@ fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
 }
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
-fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
+fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, target: platform.Target, out_dir: []const u8, why: *List(u8)) bool {
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;
@@ -533,7 +560,8 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     files.items.sort_by(|x, y| mem.less(x.*, y.*));
     var every = TagFilter{ .all = true }; // 连 slow 的一起
     defer every.deinit(al);
-    const t = run_all(a, "tests/cases", files.items, &every, false);
+    const cfg = Config{ .by_tag = &every };
+    const t = run_all(a, "tests/cases", files.items, &cfg);
     io.println($"selfhost test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     try #expect(t.failed == 0);
 }
