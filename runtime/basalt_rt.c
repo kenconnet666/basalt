@@ -558,9 +558,16 @@ int32_t bs_cpu_has_arm(int32_t id) {
     size_t len = sizeof v;
     return sysctlbyname(bs_arm_sysctl[id], &v, &len, nullptr, 0) == 0 && v;
 }
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) && defined(_WIN32)
+// Windows 的 IsProcessorFeaturePresent（winnt.h 的 PF_ARM_*）；0 是 Windows 不报的特性（rdm、fcma、sm4、dit、sb、rng、bti、mte），当没有
+static const uint8_t bs_arm_pf[] = {29, 19, 30, 30, 30, 30, 31, 34, 67, 0, 44, 0, 45, 64, 0, 43, 46, 0, 0, 47, 66, 68, 0, 0, 0, 70};
+int32_t bs_cpu_has_arm(int32_t id) {
+    if (id < 0 || id >= (int32_t)sizeof bs_arm_pf || !bs_arm_pf[id]) return 0;
+    return IsProcessorFeaturePresent(bs_arm_pf[id]) ? 1 : 0;
+}
+#elif defined(__aarch64__) && defined(__linux__)
 #include <sys/auxv.h>
-// 内核的 arch/arm64/include/uapi/asm/hwcap.h：{ 1 是 AT_HWCAP、2 是 AT_HWCAP2，第几位 }
+// 内核的 arch/arm64/include/uapi/asm/hwcap.h（安卓同）：{ 1 是 AT_HWCAP、2 是 AT_HWCAP2，第几位 }
 static const uint8_t bs_arm_hwcap[][2] = {
     {1, 0}, {1, 1}, {1, 3}, {1, 4}, {1, 5}, {1, 6}, {1, 7}, {1, 8}, {1, 9}, {1, 12}, {1, 13}, {1, 14}, {1, 15}, {1, 17}, {1, 19},
     {1, 20}, {1, 22}, {1, 24}, {1, 29}, {2, 1}, {2, 13}, {2, 14}, {2, 16}, {2, 17}, {2, 18}, {2, 23},
@@ -569,6 +576,12 @@ int32_t bs_cpu_has_arm(int32_t id) {
     if (id < 0 || id >= (int32_t)(sizeof bs_arm_hwcap / sizeof *bs_arm_hwcap)) return 0;
     const unsigned long w = getauxval(bs_arm_hwcap[id][0] == 2 ? AT_HWCAP2 : AT_HWCAP);
     return (int32_t)((w >> bs_arm_hwcap[id][1]) & 1);
+}
+#elif defined(__aarch64__)
+// 别的系统（FreeBSD……）还没接：都当没有，走默认的版本
+int32_t bs_cpu_has_arm(int32_t id) {
+    (void)id;
+    return 0;
 }
 #endif
 
