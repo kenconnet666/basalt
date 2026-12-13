@@ -11,6 +11,7 @@ await 是对称转移：挂起以后 musttail 调子任务的恢复函数，子�
 *//
 
 import std.core.fmt;
+import std.core.mem;
 import std.core.num;
 import std.core.collections.{List, HashMap};
 import ..sema.hir;
@@ -133,7 +134,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.alloca_point = null;
     var offsets: HashMap(*llvm.Value, u64) = .{};
     defer offsets.deinit(e.a);
-    const frame_size = split(e, rf, pt, &offsets);
+    const frame_size = split(e, rf, pt, &offsets, params.items);
     api.set_initializer(size, api.const_int(e.usize_t(), frame_size, 0));
     debug.end_function(e);
     var slots: List(?u64) = .{};
@@ -359,13 +360,13 @@ pub fn yield_value(e: *Emitter, s: *hir.Stmt, y: *hir.Expr) void {
 // ---------------------------------------------------------------- 拆
 
 // 拆恢复函数：跨块的值和 phi 降成栈槽、栈槽挪进帧（offsets 记下每个栈槽的偏移）、占位的 switch 换成返回 / 转移、入口加分派。返回帧的大小
-fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value, u64)) u64 {
+fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value, u64), params: []const ?*llvm.Value) u64 {
     const api = e.api;
     const c = &e.coro.?;
     const entry = api.get_entry_basic_block(rf).?;
     demote_phis(e, rf, entry);
     demote_values(e, rf, entry);
-    // 栈槽挪进帧：都在入口块里（codegen 的 alloca 和上面降出来的）
+    // 栈槽都在入口块里（codegen 的 alloca 和上面降出来的）：要跨让出点的和参数挪进帧，别的留作恢复函数自己的栈槽（Crossing）
     var cur: u64 = promise_offset(e, pt) + e.size_of(pt);
     var allocas: List(*llvm.Value) = .{};
     defer allocas.deinit(e.a);
@@ -373,7 +374,10 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     while (it) |i| : (it = api.get_next_instruction(i)) {
         if (api.get_instruction_opcode(i) == .alloca) allocas.push(e.a, i).!;
     }
+    var cross = Crossing.init(e, rf, c.points.items);
+    defer cross.deinit();
     for (allocas.items) |slot| {
+        if (!params.contains(slot) and !cross.needs_frame(e, slot)) continue;
         const ty = api.get_allocated_type(slot);
         const al = #min(#max(api.get_alignment(slot), api.abi_alignment_of_type(e.dl, ty)), frame_align) as u64;
         const off = num.next_multiple_of(cur, al);
@@ -415,6 +419,119 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     e.at_end(bad);
     _ = api.build_unreachable(e.b);
     return num.next_multiple_of(cur, frame_align);
+}
+
+// 哪些栈槽要进帧（活跃分析，plan.md“协程的帧”一行的③；同 LLVM CoroFrame 的 SuspendCrossingInfo，按块算）：
+// 让出点是“占位 switch 所在的块 → 恢复块 / 销毁块”的边。一个栈槽在某个让出点之前走得到它的块（pre）和之后走得到的块（post）里都有访问，
+// 它的值就可能要跨过让出点、放进帧（循环里的让出点：同一个块两边都在）。地址逃出去的（传给函数、存进内存、转成整数）保守地进帧。
+// 只在两次让出之间用的留在恢复函数的栈上：帧小了，O2 的 mem2reg / SROA 也能把它们提进寄存器（放在帧里的每次都读写内存）
+const Crossing = struct {
+    arena: mem.Arena,
+    index: HashMap(*llvm.BasicBlock, u32) = .{}, // 块 → 编号（按出现的先后）
+    pre: List([]bool) = .{}, // 第 k 个让出点：走得到它所在块的块（含它自己）
+    post: List([]bool) = .{}, // 第 k 个让出点：从它的恢复块、销毁块走得到的块
+
+    fn init(e: *Emitter, rf: *llvm.Value, points: []const Point) Crossing {
+        const api = e.api;
+        var x = Crossing{ .arena = mem.Arena.init(e.a) };
+        const al = x.arena.allocator();
+        var blocks: List(*llvm.BasicBlock) = .{};
+        defer blocks.deinit(al);
+        var bb = api.get_first_basic_block(rf);
+        while (bb) |b| : (bb = api.get_next_basic_block(b)) {
+            x.index.put(al, b, blocks.items.len as u32).!;
+            blocks.push(al, b).!;
+        }
+        const n = blocks.items.len;
+        const succ = mem.alloc(al, List(u32), n).!;
+        const pred = mem.alloc(al, List(u32), n).!;
+        for (0..n) |i| {
+            succ[i] = .{};
+            pred[i] = .{};
+        }
+        for (blocks.items, 0..) |b, i| {
+            const t = api.get_basic_block_terminator(b) orelse continue;
+            for (0 .. api.get_num_successors(t) as usize) |k| {
+                const j = x.index.get(api.get_successor(t, k as u32)).?;
+                succ[i].push(al, j).!;
+                pred[j].push(al, i as u32).!;
+            }
+        }
+        for (points) |p| {
+            const s = x.index.get(api.get_instruction_parent(p.term).?).?;
+            x.pre.push(al, closure(al, pred, &.{s})).!;
+            const d = x.index.get(p.destroy_bb).?;
+            const after = if (p.resume_bb) |r| closure(al, succ, &.{ x.index.get(r).?, d }) else closure(al, succ, &.{d});
+            x.post.push(al, after).!;
+        }
+        return x;
+    }
+
+    fn deinit(self: *Crossing) void {
+        self.arena.deinit();
+    }
+
+    fn needs_frame(self: *Crossing, e: *Emitter, slot: *llvm.Value) bool {
+        var used: List(u32) = .{};
+        defer used.deinit(self.arena.allocator());
+        if (!self.accesses(e, slot, &used)) return true; // 地址逃出去了
+        for (self.pre.items, 0..) |pre, k| {
+            const post = self.post.items[k];
+            var before = false;
+            var after = false;
+            for (used.items) |u| {
+                before = before or pre[u];
+                after = after or post[u];
+            }
+            if (before and after) return true;
+        }
+        return false;
+    }
+
+    // p（栈槽，或者从它算出来的地址）在哪些块里被读写（记进 used）；地址逃出去了是 false。内建（memcpy、memset、lifetime……）算读写
+    fn accesses(self: *Crossing, e: *Emitter, p: *llvm.Value, used: *List(u32)) bool {
+        const api = e.api;
+        var u = api.get_first_use(p);
+        while (u) |use| : (u = api.get_next_use(use)) {
+            const user = api.get_user(use);
+            switch (api.get_instruction_opcode(user)) {
+                .load => {},
+                .store => {
+                    if (api.get_operand(user, 0) == p) return false; // 存的是地址本身
+                },
+                .get_element_ptr, .bit_cast, .addr_space_cast => {
+                    if (!self.accesses(e, user, used)) return false;
+                },
+                .call => {
+                    if (api.get_intrinsic_id(api.get_called_value(user)) == 0) return false;
+                },
+                else => return false,
+            }
+            used.push(self.arena.allocator(), self.index.get(api.get_instruction_parent(user).?).?).!;
+        }
+        return true;
+    }
+};
+
+// from 这几个块顺着 adj 走得到的块（含它们自己）
+fn closure(al: mem.Allocator, adj: []List(u32), from: []const u32) []bool {
+    const seen = mem.alloc(al, bool, adj.len).!;
+    for (seen) |*s| s.* = false;
+    var work: List(u32) = .{};
+    defer work.deinit(al);
+    for (from) |f| {
+        if (seen[f]) continue;
+        seen[f] = true;
+        work.push(al, f).!;
+    }
+    while (work.pop()) |i| {
+        for (adj[i].items) |j| {
+            if (seen[j]) continue;
+            seen[j] = true;
+            work.push(al, j).!;
+        }
+    }
+    return seen;
 }
 
 // phi 降成栈槽：每个来路的块末尾存进去，原处读出来（同 LLVM 的 DemotePHIToStack）
