@@ -22,6 +22,7 @@
 
 pub import .edits.{Edits, Edit, EditsError}; // 一批改动（照 magic-string）：text.Edits
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
+pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
 import std.core.mem;
 import std.core.collections;
 
@@ -131,33 +132,6 @@ fn push_utf8(a: mem.Allocator, out: *collections.List(u8), cp: u32) mem.Error!vo
     var buf: [4]u8 = undefined;
     const n = encode(cp, &buf);
     try out.append_slice(a, buf[0..n]);
-}
-
-// ---------------------------------------------------------------- ASCII
-
-// ASCII 的大写→小写（新分配的一份；非 ASCII 的字节照拷）
-pub fn to_lower_ascii(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
-    const out = try mem.dupe(a, u8, s);
-    for (out) |*c| if (c.* >= 'A' and c.* <= 'Z') c.* = c.* + 32;
-    return out;
-}
-
-pub fn to_upper_ascii(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
-    const out = try mem.dupe(a, u8, s);
-    for (out) |*c| if (c.* >= 'a' and c.* <= 'z') c.* = c.* - 32;
-    return out;
-}
-
-// 不分 ASCII 大小写地比
-pub fn eql_ignore_case_ascii(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len) return false;
-    for (a, 0..) |x, i| {
-        const y = b[i];
-        const lx = if (x >= 'A' and x <= 'Z') x + 32 else x;
-        const ly = if (y >= 'A' and y <= 'Z') y + 32 else y;
-        if (lx != ly) return false;
-    }
-    return true;
 }
 
 // ---------------------------------------------------------------- 表（tools/gen_ucd.py 的格式）
@@ -286,7 +260,7 @@ pub fn script_id(name: []const u8) ?u32 {
     var start: usize = 0;
     for (script_names, 0..) |c, i| { // 一行一个，走一遍
         if (c != 10) continue;
-        if (eql_ignore_case_ascii(script_names[start..i], name)) return k + 1;
+        if (ascii.eql_ignore_case(script_names[start..i], name)) return k + 1;
         k += 1;
         start = i + 1;
     }
@@ -856,9 +830,9 @@ fn compose(first: u32, second: u32) ?u32 {
 // 规范化成 NFC / NFKC（合成）或 NFD / NFKD（分解）；新分配的一份，用完 mem.free。全是 ASCII 时直接拷
 pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     const compat = form == .nfkc or form == .nfkd;
-    var ascii = true;
-    for (s) |b| if (b >= 0x80) ascii = false;
-    if (ascii) return mem.dupe(a, u8, s);
+    var all_ascii = true;
+    for (s) |b| if (b >= 0x80) all_ascii = false;
+    if (all_ascii) return mem.dupe(a, u8, s);
     var cps: collections.List(u32) = .{};
     defer cps.deinit(a);
     var it = chars(s);

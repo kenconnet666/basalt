@@ -70,7 +70,7 @@ pub fn parse_url(s: []const u8) Error!Url {
         }
         url.port = p as u16;
     } else {
-        url.port = if (text.eql_ignore_case_ascii(scheme, "https") or text.eql_ignore_case_ascii(scheme, "wss")) 443 else 80;
+        url.port = if (text.ascii.eql_ignore_case(scheme, "https") or text.ascii.eql_ignore_case(scheme, "wss")) 443 else 80;
     }
     return url;
 }
@@ -134,8 +134,8 @@ pub const Client = struct {
     // 连上一个 WebSocket（ws:// 或者 wss://）：HTTP 的升级握手（RFC 6455 第 4.1 节），对面回 101 且 Sec-WebSocket-Accept 对得上
     pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions) Error!WebSocket {
         var url = try parse_url(url_text);
-        if (text.eql_ignore_case_ascii(url.scheme, "ws")) url.scheme = "http"
-        else if (text.eql_ignore_case_ascii(url.scheme, "wss")) url.scheme = "https"
+        if (text.ascii.eql_ignore_case(url.scheme, "ws")) url.scheme = "http"
+        else if (text.ascii.eql_ignore_case(url.scheme, "wss")) url.scheme = "https"
         else return error.unsupported_scheme;
         var raw: [16]u8 = undefined;
         crypto.random_bytes(&raw);
@@ -166,8 +166,8 @@ pub const Client = struct {
     }
 
     fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) Error!*Response {
-        const https = text.eql_ignore_case_ascii(url.scheme, "https");
-        if (!https and !text.eql_ignore_case_ascii(url.scheme, "http")) return error.unsupported_scheme;
+        const https = text.ascii.eql_ignore_case(url.scheme, "https");
+        if (!https and !text.ascii.eql_ignore_case(url.scheme, "http")) return error.unsupported_scheme;
         for (opts.headers) |h| try check_header(h);
         const upgrade = opts.websocket_key.len > 0;
         // 先用池里的连接；对面在空闲时关了（写不出去、一个字节都没回）就换一个新连的再发一次
@@ -328,7 +328,7 @@ pub const Pool = struct {
         while (i > 0) {
             i -= 1;
             const r = self.idle.items[i];
-            if (r.https == https and r.port == port and text.eql_ignore_case_ascii(r.host_buf[0..r.host_len], host)) {
+            if (r.https == https and r.port == port and text.ascii.eql_ignore_case(r.host_buf[0..r.host_len], host)) {
                 _ = self.idle.remove(i);
                 return r;
             }
@@ -355,7 +355,7 @@ fn has_token(value: []const u8, token: []const u8) bool {
     while (it.len > 0) {
         const comma = it.index_of_byte(',');
         const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
-        if (text.eql_ignore_case_ascii(one, token)) return true;
+        if (text.ascii.eql_ignore_case(one, token)) return true;
         it = if (comma) |c| it[c + 1 ..] else "";
     }
     return false;
@@ -363,7 +363,7 @@ fn has_token(value: []const u8, token: []const u8) bool {
 
 fn has(headers: []const Header, name: []const u8) bool {
     for (headers) |h| {
-        if (text.eql_ignore_case_ascii(h.name, name)) return true;
+        if (text.ascii.eql_ignore_case(h.name, name)) return true;
     }
     return false;
 }

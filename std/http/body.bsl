@@ -6,6 +6,7 @@ BodyReader 按 Content-Length / 分块 / 读到连接关为止读正文（自己
 
 import std.core.io;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.collections.{List};
 import .head.{Error};
 
@@ -180,7 +181,7 @@ pub const BodyReader = struct {
         if (digits.len == 0 or digits.len > 15) return error.bad_chunk;
         var n: u64 = 0;
         for (digits) |c| {
-            const d: u64 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') c - 'a' + 10 else if (c >= 'A' and c <= 'F') c - 'A' + 10 else return error.bad_chunk;
+            const d = (ascii.hex_value(c) orelse return error.bad_chunk) as u64;
             n = n * 16 + d;
         }
         if (n == 0) {

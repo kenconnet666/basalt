@@ -5,6 +5,7 @@ LSP 的查询（同 C++ 版 compiler/daemon/queries.cpp）：悬停、跳转、�
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.json;
 import std.core.collections.{List, HashMap, Set};
@@ -568,25 +569,13 @@ fn names_same(arg0: *ast.Node, param: []const u8) bool {
         .field => |f| f.name,
         else => "",
     };
-    return name.len != 0 and eq_fold(ltrim_underscore(name), ltrim_underscore(param));
+    return name.len != 0 and ascii.eql_ignore_case(ltrim_underscore(name), ltrim_underscore(param));
 }
 
 fn ltrim_underscore(s: []const u8) []const u8 {
     var i: usize = 0;
     while (i < s.len and s[i] == '_') i += 1;
     return s[i..];
-}
-
-fn eq_fold(x: []const u8, y: []const u8) bool {
-    if (x.len != y.len) return false;
-    for (x, 0..) |c, i| {
-        if (lower(c) != lower(y[i])) return false;
-    }
-    return true;
-}
-
-fn lower(c: u8) u8 {
-    return if (c >= 'A' and c <= 'Z') c + 32 else c;
 }
 
 // 调用处的参数名（自己定的，照 rust-analyzer 默认的规矩藏掉一眼看得出的）：实参就是同名的名字、参数叫 _ / self、
@@ -839,8 +828,8 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
     const text = an.text_of(unit).bytes;
     var begin = begin0;
     var end = #min(end0 as usize, text.len) as u32;
-    while (begin < end and is_space(text[begin])) begin += 1;
-    while (end > begin and is_space(text[end - 1])) end -= 1;
+    while (begin < end and ascii.is_space(text[begin])) begin += 1;
+    while (end > begin and ascii.is_space(text[end - 1])) end -= 1;
     if (begin >= end) return;
     var path: List(*ast.Node) = .{};
     defer path.deinit(a);
@@ -887,10 +876,6 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
     }
     edits.push(a, .{ .at = .{ .unit, .begin, .end }, .text = name }).!;
     out.push(a, .{ .title = fmt.alloc_print(a, $"Extract into a constant '{name}'").!, .kind = "refactor.extract", .edit = one_file_edit(an, a, unit, edits.items, enc) }).!;
-}
-
-fn is_space(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
 }
 
 fn word_used(scope: []const u8, w: []const u8) bool {

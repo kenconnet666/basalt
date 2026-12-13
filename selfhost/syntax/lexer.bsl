@@ -12,6 +12,7 @@ selfhost、engine 的每个 .bsl 两边都切一遍，记号（种类、位置�
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
@@ -225,18 +226,18 @@ const ModeEntry = struct {
 };
 
 fn is_ident_start(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_';
+    return ascii.is_alpha(c) or c == '_';
 }
 
 fn is_ident_char(c: u8) bool {
-    return is_ident_start(c) or (c >= '0' and c <= '9');
+    return ascii.is_ident(c);
 }
 
 fn is_digit(c: u8, base: u32) bool {
-    if (base == 16) return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
+    if (base == 16) return ascii.is_hex(c);
     if (base == 8) return c >= '0' and c <= '7';
     if (base == 2) return c == '0' or c == '1';
-    return c >= '0' and c <= '9';
+    return ascii.is_digit(c);
 }
 
 // 一个 UTF-8 码点的字节数；坏的字节是 0

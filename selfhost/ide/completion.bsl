@@ -6,6 +6,7 @@ LSP 的补全（同 C++ 版 compiler/daemon/queries.cpp 的 completion）：按�
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, Set};
 import std.lsp.protocol;
@@ -163,7 +164,7 @@ const Items = struct {
     list: List(protocol.CompletionItem) = .{},
 
     fn add(self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8, docs: []const u8) void {
-        if (label.len < self.prefix.len or !eq_fold(label[0..self.prefix.len], self.prefix)) return;
+        if (label.len < self.prefix.len or !ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix)) return;
         if (self.seen.put(self.a, label).!) return; // 原来就有
         self.list.push(self.a, .{
             .label,
@@ -174,17 +175,6 @@ const Items = struct {
         }).!;
     }
 };
-
-fn eq_fold(x: []const u8, y: []const u8) bool {
-    for (x, 0..) |c, i| {
-        if (lower(c) != lower(y[i])) return false;
-    }
-    return true;
-}
-
-fn lower(c: u8) u8 {
-    return if (c >= 'A' and c <= 'Z') c + 32 else c;
-}
 
 pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32) mem.Error!protocol.CompletionList {
     const offset = #min(offset0 as usize, text.len) as u32;

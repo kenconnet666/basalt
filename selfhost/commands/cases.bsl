@@ -10,6 +10,7 @@ run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器
 
 import builtin;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
@@ -272,7 +273,7 @@ const Spec = struct {
 // // #only: 后面第一个词说的是不是这个目标：系统（windows、linux）、架构（x86_64、aarch64）或者短名字（aarch64-linux）
 fn on_platform(t: platform.Target, text: []const u8) bool {
     var n: usize = 0;
-    while (n < text.len and (tag_char(text[n]) or text[n] == '-')) n += 1;
+    while (n < text.len and (ascii.is_ident(text[n]) or text[n] == '-')) n += 1;
     const w = text[0..n];
     const os = if (t.is_windows()) "windows" else "linux";
     const arch = if (t.arch == .aarch64) "aarch64" else "x86_64";
@@ -303,7 +304,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             while (it.next()) |item| {
                 const t = item.trim();
                 var n: usize = 0;
-                while (n < t.len and tag_char(t[n])) n += 1;
+                while (n < t.len and ascii.is_ident(t[n])) n += 1;
                 if (n > 0) add_tag(al, &sp.tags, t[0..n]);
             }
         } else if (d.starts_with("cpu:")) {
@@ -339,10 +340,6 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
     // 热重载、基准在编译器的进程里接着程序跑。这几样跳过，以后工具链带上目标的运行时再开
     if (!target.eql(platform.host) and (sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.profile or sp.bench or sp.hot_edits.items.len != 0)) sp.skip = "not when cross-compiling yet";
     return sp;
-}
-
-fn tag_char(ch: u8) bool {
-    return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
 }
 
 fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {

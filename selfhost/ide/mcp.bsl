@@ -12,6 +12,7 @@ tools/list 生成的），输出也一样（对照过：同样的调用两边回
 import std.core.io;
 import std.core.io.process;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.json;
 import std.core.fmt;
 import std.core.time;
@@ -129,8 +130,8 @@ pub const Tools = struct {
             }
             var b = at; // 光标上的名字（文档里按名字找 @param 这些）
             var e = at;
-            while (b > 0 and ident(o.text[b - 1])) b -= 1;
-            while (e < o.text.len and ident(o.text[e])) e += 1;
+            while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
+            while (e < o.text.len and ascii.is_ident(o.text[e])) e += 1;
             out.add($"{self.where(a, an, decl)}: {detail}");
             out.add($"    {trimmed_line(an, decl)}");
             var rest = queries.doc_of(an, a, decl, if (r) |x| x.kind else .function, o.text[b..e]).trim_end();
@@ -179,7 +180,7 @@ pub const Tools = struct {
             for (an.index.hints.items) |h| { // 没写类型的变量、捕获推出来的：名字接上 ": T"
                 if (h.at.unit != o.unit or line_of_off(h.at.begin) != n) continue;
                 var b = h.at.begin;
-                while (b > 0 and ident(o.text[b - 1])) b -= 1;
+                while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
                 names.add(fmt.alloc_print(a, $"{o.text[b..h.at.begin]}{h.label}") catch continue);
             }
             for (an.index.refs.items) |r| {
@@ -566,7 +567,7 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
     var i: usize = 0;
     while (i + name.len <= l.len) : (i += 1) {
         if (l[i .. i + name.len] != name) continue;
-        const whole = (i == 0 or !ident(l[i - 1])) and (i + name.len == l.len or !ident(l[i + name.len]));
+        const whole = (i == 0 or !ascii.is_ident(l[i - 1])) and (i + name.len == l.len or !ascii.is_ident(l[i + name.len]));
         if (!whole) continue;
         const col = column orelse {
             best = i;
@@ -580,10 +581,6 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
     }
     const b = best orelse return null;
     return ix.line_start(line) + (b as u32);
-}
-
-fn ident(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
 }
 
 fn abs_diff(x: i64, y: i64) i64 {
@@ -605,13 +602,9 @@ fn same_prefix(x: []const u8, y: []const u8) bool {
     for (x, 0..) |c, i| {
         if (c == y[i]) continue;
         if (builtin.os != .windows) return false;
-        if (lower(c) != lower(y[i])) return false;
+        if (ascii.to_lower(c) != ascii.to_lower(y[i])) return false;
     }
     return true;
-}
-
-fn lower(c: u8) u8 {
-    return if (c >= 'A' and c <= 'Z') c + 32 else c;
 }
 
 fn kind_name(k: protocol.SymbolKind) []const u8 {

@@ -7,6 +7,7 @@
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.text.{LineIndex};
 import std.core.collections.{List};
 import .lexer.{Diags, block_mark, block_comment_end};
@@ -119,24 +120,6 @@ fn section(a: mem.Allocator, out: *List(u8)) void {
 
 // ---------------------------------------------------------------- 字符串的小工具（同 LLVM 的 StringRef）
 
-fn is_space(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == 0x0b or c == 0x0c or c == '\r';
-}
-
-fn trim(s: []const u8) []const u8 {
-    var b: usize = 0;
-    var e = s.len;
-    while (b < e and is_space(s[b])) b += 1;
-    while (e > b and is_space(s[e - 1])) e -= 1;
-    return s[b..e];
-}
-
-fn ltrim(s: []const u8) []const u8 {
-    var b: usize = 0;
-    while (b < s.len and is_space(s[b])) b += 1;
-    return s[b..];
-}
-
 fn ltrim_spaces(s: []const u8) []const u8 {
     var b: usize = 0;
     while (b < s.len and s[b] == ' ') b += 1;
@@ -147,14 +130,6 @@ fn rtrim_ws(s: []const u8) []const u8 {
     var e = s.len;
     while (e > 0 and (s[e - 1] == ' ' or s[e - 1] == '\t' or s[e - 1] == '\r')) e -= 1;
     return s[0..e];
-}
-
-fn is_alpha(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
-}
-
-fn ident_char(c: u8) bool {
-    return is_alpha(c) or (c >= '0' and c <= '9') or c == '_';
 }
 
 // 去掉最后的换行和空格
@@ -182,7 +157,7 @@ fn dedent(a: mem.Allocator, s: []const u8) []const u8 {
     const lines = split_lines(a, s);
     var common: usize = ~(0 as usize);
     for (lines) |l| {
-        if (trim(l).len == 0) continue;
+        if (l.trim().len == 0) continue;
         common = #min(common, l.len - ltrim_spaces(l).len);
     }
     if (common == 0 or common == ~(0 as usize)) return s;
@@ -261,26 +236,26 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var fence = false; // ``` 围起来的代码块里
     for (lines) |l| {
         const t = l.text;
-        const trimmed = trim(t);
+        const trimmed = t.trim();
         if (trimmed.starts_with("```")) fence = !fence;
         // 行首的 @词：认识的是标签，像拼错了的标签也当标签；别的是正文
         var n: usize = 1;
-        const at_word = !fence and trimmed.len > 1 and trimmed[0] == '@' and is_alpha(trimmed[1]);
-        while (at_word and n < trimmed.len and ident_char(trimmed[n])) n += 1;
+        const at_word = !fence and trimmed.len > 1 and trimmed[0] == '@' and ascii.is_alpha(trimmed[1]);
+        while (at_word and n < trimmed.len and ascii.is_ident(trimmed[n])) n += 1;
         const word: []const u8 = if (at_word) trimmed[1..n] else "";
         const known = known_tag(word);
         if (at_word and (known.len > 0 or suggest_doc_tag(word).len > 0)) {
             var dt = DocTag{ .tag = if (known.len > 0) known else word, .span = l.span };
-            var rest = ltrim(trimmed[n..]);
+            var rest = trimmed[n..].trim_start();
             if (dt.tag == "param" or dt.tag == "error" or dt.tag == "see") {
                 var k: usize = 0;
-                while (k < rest.len and (ident_char(rest[k]) or rest[k] == '.')) k += 1;
+                while (k < rest.len and (ascii.is_ident(rest[k]) or rest[k] == '.')) k += 1;
                 dt.name = rest[0..k];
-                rest = ltrim(rest[k..]);
+                rest = rest[k..].trim_start();
                 if (rest.starts_with("\xe2\x80\x94")) { // —
-                    rest = ltrim(rest[3..]);
+                    rest = rest[3..].trim_start();
                 } else if (rest.starts_with("-") or rest.starts_with(":")) {
-                    rest = ltrim(rest[1..]);
+                    rest = rest[1..].trim_start();
                 }
             }
             tags.push(a, dt).!;
@@ -346,7 +321,7 @@ fn block_lines(a: mem.Allocator, f: *const LineIndex, open: u32, close: u32, out
     var l = open + 1;
     while (l < close) : (l += 1) {
         const t = rtrim_ws(f.line_text(l));
-        if (trim(t).len > 0) common = #min(common, t.len - ltrim_spaces(t).len);
+        if (t.trim().len > 0) common = #min(common, t.len - ltrim_spaces(t).len);
     }
     var lines: List(DocLine) = .{};
     l = open + 1;
@@ -356,8 +331,8 @@ fn block_lines(a: mem.Allocator, f: *const LineIndex, open: u32, close: u32, out
     }
     var b: usize = 0;
     var e = lines.items.len;
-    while (b < e and trim(lines.items[b].text).len == 0) b += 1;
-    while (e > b and trim(lines.items[e - 1].text).len == 0) e -= 1;
+    while (b < e and lines.items[b].text.trim().len == 0) b += 1;
+    while (e > b and lines.items[e - 1].text.trim().len == 0) e -= 1;
     out.append_slice(a, lines.items[b..e]).!;
     lines.deinit(a);
 }
@@ -422,7 +397,7 @@ fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
 pub fn doc_before(a: mem.Allocator, f: *const LineIndex, decl_begin: u32) ?DocComment {
     if (decl_begin > f.text.len) return null;
     var line = f.line_of(decl_begin);
-    while (line > 1 and trim(f.line_text(line - 1)).starts_with("@")) line -= 1; // 文档和声明之间的属性行
+    while (line > 1 and f.line_text(line - 1).trim().starts_with("@")) line -= 1; // 文档和声明之间的属性行
     return group_above(a, f, line);
 }
 
@@ -454,7 +429,7 @@ pub fn module_doc(a: mem.Allocator, f: *const LineIndex) ?DocComment {
         }
     }
     if (last != 0 and l <= n and l == last + 1) { // 最后一段紧贴着代码：不是 import 就是那个声明的
-        const code = trim(f.line_text(l));
+        const code = f.line_text(l).trim();
         if (!code.starts_with("import ") and !code.starts_with("pub import ") and !code.starts_with("auto import ")) last = before;
     }
     if (last == 0) return null;
@@ -628,7 +603,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
     const p = doc_before(a, &f, find(text, "fn perimeter")) orelse unreachable;
     try #expect(p.summary == "算周长。" and p.param("w").?.text.starts_with("宽"));
-    try #expect(trim(text[p.span.begin..p.span.end]).starts_with("//*"));
+    try #expect(text[p.span.begin..p.span.end].trim().starts_with("//*"));
     try #expect(doc_before(a, &f, find(text, "fn plain")) == null);
     const m = module_doc(a, &f) orelse unreachable;
     try #expect(m.summary == "几何。\n第二行");

@@ -1150,7 +1150,7 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
     const path = io.path.display(al, d.file).!;
     const text = io.read_file(io.blocking(), al, d.file) catch {
         if (json_form) {
-            io.eprintln($"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},\"file\":{json_str(al, path)},\"message\":{json_str(al, d.message)}}}");
+            io.eprintln($"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},\"file\":{json.quote(al, path).!},\"message\":{json.quote(al, d.message).!}}}");
         } else {
             io.eprintln($"{path}: error[{d.code}]: {d.message}");
         }
@@ -1160,8 +1160,8 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
     if (json_form) {
         var out: List(u8) = .{};
         defer out.deinit(al);
-        out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json_str(al, d.message)}").!).!;
-        if (d.fix) |f| out.append_slice(al, fmt.alloc_print(al, $",\"fixes\":[{{\"title\":{json_str(al, f.title)},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json_str(al, f.text)}}}]}}]").!).!;
+        out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json.quote(al, d.message).!}").!).!;
+        if (d.fix) |f| out.append_slice(al, fmt.alloc_print(al, $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json.quote(al, f.text).!}}}]}}]").!).!;
         out.push(al, '}').!;
         io.eprintln(out.items);
         return;
@@ -1172,17 +1172,10 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
 
 // ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json，同 C++ 版的 json_diag）
 
-fn json_str(al: mem.Allocator, s: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    var w = io.ListWriter{ .list = &out, .a = al };
-    json.write_string(w.writer(), s) catch {};
-    return out.to_owned_slice(al).!;
-}
-
 // "file":…,"line":…,"col":…,"end_line":…,"end_col":…（行列从 1 数，列按码点）
 fn json_span(al: mem.Allocator, path: []const u8, ls: *const LineIndex, begin: u32, end0: u32) []const u8 {
     const end = #max(begin, end0);
-    return fmt.alloc_print(al, $"\"file\":{json_str(al, path)},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}").!;
+    return fmt.alloc_print(al, $"\"file\":{json.quote(al, path).!},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}").!;
 }
 
 fn json_where(al: mem.Allocator, lines: *Lines, s: Span) []const u8 {
@@ -1202,13 +1195,13 @@ fn severity_word(sev: Severity) []const u8 {
 fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
     var out: List(u8) = .{};
     out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"{severity_word(d.severity)}\"").!).!;
-    if (d.code.len != 0) out.append_slice(al, fmt.alloc_print(al, $",\"code\":{json_str(al, d.code)}").!).!;
-    out.append_slice(al, fmt.alloc_print(al, $",{json_where(al, lines, d.span)},\"message\":{json_str(al, d.message)}").!).!;
+    if (d.code.len != 0) out.append_slice(al, fmt.alloc_print(al, $",\"code\":{json.quote(al, d.code).!}").!).!;
+    out.append_slice(al, fmt.alloc_print(al, $",{json_where(al, lines, d.span)},\"message\":{json.quote(al, d.message).!}").!).!;
     if (d.notes.items.len != 0) {
         out.append_slice(al, ",\"notes\":[").!;
         for (d.notes.items, 0..) |n, i| {
             if (i != 0) out.push(al, ',').!;
-            out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"note\",{json_where(al, lines, n.span)},\"message\":{json_str(al, n.message)}}}").!).!;
+            out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"note\",{json_where(al, lines, n.span)},\"message\":{json.quote(al, n.message).!}}}").!).!;
         }
         out.push(al, ']').!;
     }
@@ -1216,10 +1209,10 @@ fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
         out.append_slice(al, ",\"fixes\":[").!;
         for (d.fixes.items, 0..) |f, i| {
             if (i != 0) out.push(al, ',').!;
-            out.append_slice(al, fmt.alloc_print(al, $"{{\"title\":{json_str(al, f.title)},\"edits\":[").!).!;
+            out.append_slice(al, fmt.alloc_print(al, $"{{\"title\":{json.quote(al, f.title).!},\"edits\":[").!).!;
             for (f.edits, 0..) |e, k| {
                 if (k != 0) out.push(al, ',').!;
-                out.append_slice(al, fmt.alloc_print(al, $"{{{json_where(al, lines, e.span)},\"text\":{json_str(al, e.text)}}}").!).!;
+                out.append_slice(al, fmt.alloc_print(al, $"{{{json_where(al, lines, e.span)},\"text\":{json.quote(al, e.text).!}}}").!).!;
             }
             out.append_slice(al, "]}").!;
         }

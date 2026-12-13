@@ -6,6 +6,7 @@
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List};
@@ -14,14 +15,6 @@ import ..syntax.ast;
 import ..syntax.lexer;
 import ..syntax.doc;
 import .code_index;
-
-fn is_upper(c: u8) bool {
-    return c >= 'A' and c <= 'Z';
-}
-
-fn is_lower(c: u8) bool {
-    return c >= 'a' and c <= 'z';
-}
 
 // 名字拆成词：下划线分开，小写 / 数字后面的大写开新词（parseJson），连着的大写后面跟小写时最后一个大写开新词（HTTPServer → HTTP Server）；
 // 数字跟着前面的词（Vec2、utf8）。词是 s 的切片
@@ -35,7 +28,7 @@ fn name_words(a: mem.Allocator, s: []const u8, out: *List([]const u8)) void {
             start = i + 1;
             continue;
         }
-        if (is_upper(c) and i > start and (!is_upper(s[i - 1]) or (i + 1 < s.len and is_lower(s[i + 1])))) {
+        if (ascii.is_upper(c) and i > start and (!ascii.is_upper(s[i - 1]) or (i + 1 < s.len and ascii.is_lower(s[i + 1])))) {
             out.push(a, s[start..i]).!;
             start = i;
         }
@@ -56,7 +49,7 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     for (words.items) |w| {
         if (!pascal and out.items.len > lead) out.push(a, '_').!;
         for (w, 0..) |c, i| {
-            const x = if (pascal and i == 0) (if (is_lower(c)) c - 32 else c) else (if (is_upper(c)) c + 32 else c);
+            const x = if (pascal and i == 0) (if (ascii.is_lower(c)) c - 32 else c) else (if (ascii.is_upper(c)) c + 32 else c);
             out.push(a, x).!;
         }
     }
@@ -182,7 +175,7 @@ fn makes_type(n: *const ast.Node) bool {
 }
 
 fn is_pascal(name: []const u8) bool {
-    return name.len > 0 and is_upper(name[0]);
+    return name.len > 0 and ascii.is_upper(name[0]);
 }
 
 // 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：同 C++ 的 looks_like_type

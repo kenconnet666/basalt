@@ -67,7 +67,7 @@ pub const Head = struct {
     // 第一个叫 name 的头字段的值（名字不分大小写）
     pub fn get(self: *const Head, name: []const u8) ?[]const u8 {
         for (self.headers[0..self.nheaders]) |h| {
-            if (text.eql_ignore_case_ascii(h.name, name)) return h.value;
+            if (text.ascii.eql_ignore_case(h.name, name)) return h.value;
         }
         return null;
     }
@@ -180,7 +180,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
         if (head.nheaders == max_headers) return error.too_many_headers;
         head.headers[head.nheaders] = .{ .name, .value };
         head.nheaders += 1;
-        if (text.eql_ignore_case_ascii(name, "content-length")) {
+        if (text.ascii.eql_ignore_case(name, "content-length")) {
             // 可以是逗号分开的几个一样的值，几个头也要一样
             var it = value;
             while (true) {
@@ -193,27 +193,27 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
                 head.content_length = n;
                 if (comma) |c| it = it[c + 1 ..] else break;
             }
-        } else if (text.eql_ignore_case_ascii(name, "transfer-encoding")) {
+        } else if (text.ascii.eql_ignore_case(name, "transfer-encoding")) {
             te_seen = true;
             // 最后一个编码是 chunked 才按分块读
             const last = (if (last_comma(value)) |c| value[c + 1 ..] else value).trim_chars(" \t");
-            head.chunked = text.eql_ignore_case_ascii(last, "chunked");
-        } else if (text.eql_ignore_case_ascii(name, "connection")) {
+            head.chunked = text.ascii.eql_ignore_case(last, "chunked");
+        } else if (text.ascii.eql_ignore_case(name, "connection")) {
             var it = value;
             while (it.len > 0) {
                 const comma = it.index_of_byte(',');
                 const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
-                if (text.eql_ignore_case_ascii(one, "close")) connection_close = true;
-                if (text.eql_ignore_case_ascii(one, "keep-alive")) connection_keep = true;
+                if (text.ascii.eql_ignore_case(one, "close")) connection_close = true;
+                if (text.ascii.eql_ignore_case(one, "keep-alive")) connection_keep = true;
                 it = if (comma) |c| it[c + 1 ..] else "";
             }
-        } else if (text.eql_ignore_case_ascii(name, "expect")) {
-            head.expect_continue = text.eql_ignore_case_ascii(value, "100-continue");
-        } else if (text.eql_ignore_case_ascii(name, "content-encoding")) {
-            head.encoding = if (text.eql_ignore_case_ascii(value, "gzip") or text.eql_ignore_case_ascii(value, "x-gzip")) .gzip
-                else if (text.eql_ignore_case_ascii(value, "deflate")) .deflate
-                else if (text.eql_ignore_case_ascii(value, "zstd")) .zstd
-                else if (text.eql_ignore_case_ascii(value, "identity")) .identity
+        } else if (text.ascii.eql_ignore_case(name, "expect")) {
+            head.expect_continue = text.ascii.eql_ignore_case(value, "100-continue");
+        } else if (text.ascii.eql_ignore_case(name, "content-encoding")) {
+            head.encoding = if (text.ascii.eql_ignore_case(value, "gzip") or text.ascii.eql_ignore_case(value, "x-gzip")) .gzip
+                else if (text.ascii.eql_ignore_case(value, "deflate")) .deflate
+                else if (text.ascii.eql_ignore_case(value, "zstd")) .zstd
+                else if (text.ascii.eql_ignore_case(value, "identity")) .identity
                 else .other;
         }
     }

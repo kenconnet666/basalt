@@ -38,10 +38,10 @@ pub fn main() !void {
     io.println($"c {back} {strlen(z.ptr)} {n}");
     const s = "a中文e\u{301}😀!"; // a、中、文、e、组合的重音、emoji、!
     const bad = [_]u8{ 'a', 'b', 'c', 0xFF, 'd' };
-    const low = try text.to_lower_ascii(a, "HeLLo");
+    const low = try "HeLLo".to_lower_ascii(a);
     defer mem.free(a, low);
     var buf: [4]u8 = undefined;
     const k = text.encode(0x1F600, &buf);
     const at = text.first_invalid(&bad) orelse 99;
-    io.println($"text {text.count(s)} cps, width {text.width(s)}, bad at {at}, lower {low}, eq {text.eql_ignore_case_ascii("ABC", "abc")}, enc {k} {buf[0]:x}");
+    io.println($"text {text.count(s)} cps, width {text.width(s)}, bad at {at}, lower {low}, eq {text.ascii.eql_ignore_case("ABC", "abc")}, enc {k} {buf[0]:x}");
 }

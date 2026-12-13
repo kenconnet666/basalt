@@ -265,9 +265,9 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
     while (i < rest.len) : (i += 1) {
         const c = rest[i];
         if (c == '%' and i + 2 < rest.len) {
-            if (hex(rest[i + 1])) |hi| {
-                if (hex(rest[i + 2])) |lo| {
-                    try out.push(a, (hi * 16 + lo) as u8);
+            if (text.ascii.hex_value(rest[i + 1])) |hi| {
+                if (text.ascii.hex_value(rest[i + 2])) |lo| {
+                    try out.push(a, hi * 16 + lo);
                     i += 2;
                     continue;
                 }
@@ -296,13 +296,6 @@ pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
         }
     }
     return out.to_owned_slice(a);
-}
-
-fn hex(c: u8) ?u32 {
-    if (c >= '0' and c <= '9') return c - '0';
-    if (c >= 'a' and c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' and c <= 'F') return c - 'A' + 10;
-    return null;
 }
 
 // ---------------------------------------------------------------- 测试
