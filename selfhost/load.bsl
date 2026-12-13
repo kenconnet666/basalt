@@ -68,6 +68,7 @@ pub const CReader = struct {
     root: []const u8, // 工具链的目录（libclang 在它下面）
     clang_exe: []const u8,
     triple: []const u8,
+    flags: []const []const u8 = &.{}, // 每次读头文件都加的（安卓：--sysroot= NDK 的 sysroot）
     lib: ?clang.Clang = null,
     tried: bool = false,
 
@@ -943,6 +944,7 @@ pub const Program = struct {
             return no_unit;
         };
         var flags: List([]const u8) = .{};
+        flags.append_slice(a, r.flags).!;
         flags.push(a, fmt.alloc_print(a, $"-I{pk.dir}").!).!;
         for (pk.c.include) |x| flags.push(a, fmt.alloc_print(a, $"-I{x}").!).!;
         for (pk.c.defines) |x| flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!;

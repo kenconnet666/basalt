@@ -20,6 +20,7 @@ pub const Toolchain = struct {
     clang: []const u8,
     runtime: []const u8, // runtime/ 目录
     root: []const u8, // 工具链的目录（llvm-mingw / LLVM 官方包、libclang 在它下面）
+    lld: ?[]const u8 = null, // 链接时换成这个 ld.lld（安卓：NDK 的 clang 当驱动，链接器用我们的——release 档的目标文件是新版 LLVM 的位码）
 };
 
 // dir：编译器（或者它的库）所在的目录。都从 a 分配（用 arena）

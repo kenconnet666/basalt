@@ -163,14 +163,21 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
         return .{ .ok = false };
     };
-    if (opts.target.os == .android) { // 编 C、链接换成 NDK 的 clang
-        tc.clang = android_clang(al) orelse {
+    var reader_flags: []const []const u8 = &.{};
+    const own_clang = tc.clang;
+    if (opts.target.os == .android) {
+        // 编 C、链接的驱动换成 NDK 的 clang（Bionic 的 sysroot、安卓版的 compiler-rt 在它那里），链接器照旧用我们的 ld.lld
+        // （NDK 的 lld 版本旧，读不了我们 release 档出的位码）；读 C 头文件照旧用我们的 libclang（内建的头文件和它是一套），系统头文件从 NDK 的 sysroot 拿
+        const ndk_clang = android_clang(al) orelse {
             io.eprintln("error: building for Android needs the Android NDK: set ANDROID_NDK_HOME to it");
             return .{ .ok = false };
         };
+        tc.lld = sibling_of(al, own_clang, if (builtin.os == .windows) "ld.lld.exe" else "ld.lld");
+        reader_flags = mem.dupe(al, []const u8, &.{fmt.alloc_print(al, $"--sysroot={sibling_of(al, ndk_clang, "../sysroot")}").!}).!;
+        tc.clang = ndk_clang;
     }
     const cpu = resolve_cpu(a, opts) orelse return .{ .ok = false };
-    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(opts.target.triple()) };
+    var reader = load.CReader{ .root = tc.root, .clang_exe = own_clang, .triple = c.span(opts.target.triple()), .flags = reader_flags };
     defer reader.deinit();
     // --time-trace：LLVM 先载进来（记时间的是它），这个线程开始记；返回时写出去
     var trace_lib: ?emit.Llvm = if (opts.time_trace) (emit.Llvm.open(a) catch null) else null;
@@ -984,8 +991,18 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
     } else {
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
+        if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     }
     return run_tool(al, argv.items, "linking");
+}
+
+// path（一个文件）所在的目录里的 name（name 可以带 ../）
+fn sibling_of(al: mem.Allocator, path: []const u8, name: []const u8) []const u8 {
+    var cut: usize = 0;
+    for (path, 0..) |ch, i| {
+        if (ch == '/' or ch == '\\') cut = i + 1;
+    }
+    return fmt.alloc_print(al, $"{path[0..cut]}{name}").!;
 }
 
 // 包里的 C / C++（syntax.md 第 17.1 节；同 C++ 版的 c_sources）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
