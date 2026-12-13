@@ -187,6 +187,29 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         const op: hir.Intr = if (name == "clmul") .clmul else if (name == "deposit_bits") .deposit_bits else .extract_bits;
         return intrinsic(b, a.ty, s, op, &.{ a, c });
     }
+    if (name.starts_with("aes_")) { // x86 的 AES-NI（同 C++ 版）：一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)
+        const op: ?hir.Intr = if (name == "aes_round") .aes_round else if (name == "aes_last_round") .aes_last_round else if (name == "aes_inv_round") .aes_inv_round else if (name == "aes_inv_last_round") .aes_inv_last_round else if (name == "aes_inv_mix") .aes_inv_mix else if (name == "aes_keygen_assist") .aes_keygen_assist else null;
+        if (op) |o| {
+            const one = o == .aes_inv_mix;
+            if (!takes(b, n, name, args.len, if (one) 1 else 2)) return error_expr(b, s);
+            const block = b.tt().vector(b.tt().int_t(64, false, false), 2, 0);
+            const x0 = expr(b, args[0], block);
+            if (is_err(x0.ty)) return error_expr(b, s);
+            if (one) return intrinsic(b, block, s, o, &.{x0});
+            if (o == .aes_keygen_assist) { // 轮常数要是常量（指令的立即数）
+                const rcon = expr(b, args[1], b.tt().int_t(8, false, false));
+                if (is_err(rcon.ty)) return error_expr(b, s);
+                if (rcon.data != .int) {
+                    rep(b, "S002", args[1].span, $"'#aes_keygen_assist' needs a constant round constant");
+                    return error_expr(b, s);
+                }
+                return intrinsic(b, block, s, o, &.{ x0, rcon });
+            }
+            const x1 = expr(b, args[1], block);
+            if (is_err(x1.ty)) return error_expr(b, s);
+            return intrinsic(b, block, s, o, &.{ x0, x1 });
+        }
+    }
     if (name == "rotl" or name == "rotr") { // 位数按 x 的位宽取模
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         const a = int_arg(b, name, args[0]) orelse return error_expr(b, s);

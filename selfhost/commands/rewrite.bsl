@@ -16,7 +16,18 @@ import std.core.collections.{List};
 import ..syntax.format;
 import ..load;
 import ..driver.build;
+import ..driver.workspace;
 import ..sema.checker.{World};
+
+// fmt / fix 不写路径、或者路径是带 basalt.workspace.jsonc 的文件夹时，换成它的每个成员（同 check、C++ 版）
+fn expand_workspace(al: mem.Allocator, paths: *List([]const u8)) void {
+    if (paths.items.len > 1) return;
+    const dir: []const u8 = if (paths.items.len == 0) "." else paths.items[0];
+    if (paths.items.len == 0) paths.push(al, dir).!;
+    const ms = workspace.members(al, dir) orelse return;
+    paths.clear();
+    for (ms) |m| paths.push(al, load.path_join(al, dir, m)).!;
+}
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
@@ -28,7 +39,7 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     for (args) |x| {
         if (x == "--check") check = true else paths.push(al, x).!;
     }
-    if (paths.items.len == 0) paths.push(al, ".").!;
+    expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var files: List([]const u8) = .{};
     defer files.deinit(al);
     for (paths.items) |p| collect(al, p, &files);
@@ -72,7 +83,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     for (args) |x| {
         if (x == "--check") check = true else paths.push(al, x).!;
     }
-    if (paths.items.len == 0) paths.push(al, ".").!;
+    expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var got = Fixes{ .al };
     for (paths.items) |p| {
         _ = build.build(a, p, .{ .check_only = true, .quiet = true, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
