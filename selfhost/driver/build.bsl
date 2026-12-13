@@ -249,20 +249,6 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         }
     };
 
-    // 生成：每个模块一个 LLVM 模块、一个目标文件
-    var l = emit.Llvm.open(a) catch |err| {
-        io.eprintln($"error: can't load LLVM: {emit.failure_text(a, err)}");
-        return .{ .ok = false };
-    };
-    defer l.deinit();
-    const api = &l.api;
-    target.init(api);
-    // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
-    const probe = target.machine(api, opts.target, cpu.name.ptr, opts.release) catch {
-        io.eprintln($"error: no {opts.target.name()} target (CPU '{cpu.name}') in LLVM");
-        return .{ .ok = false };
-    };
-    api.dispose_target_machine(probe);
     // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
     // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
     const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir;
@@ -291,10 +277,44 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             if (!p.packages.items[u.package].external and !u.is_c) _ = remarks.keep.put(al, u.key).!;
         }
     }
-    var work = Work{ .a, .l = &l, .w = &w, .opts, .cpu, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
-    if (!compile_all(&work, &objs, al)) return .{ .ok = false };
-    prune_cache(al, cache.dir);
-    if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
+    // 运行时的 C 源文件在另一个线程上和各模块同时编（要链接的构建才要）
+    const rt_dir = fmt.alloc_print(al, $"{cache_root}/{plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
+    io.blocking().make_path(rt_dir) catch {};
+    var rt = RuntimeJob{ .arena = mem.Arena.init(a), .tc, .t = opts.target, .cpu, .dir = rt_dir, .sanitize = opts.sanitize, .hot = opts.hot };
+    defer rt.arena.deinit();
+    const links = !opts.compile_only and !opts.dump_ir and opts.objects_to.len == 0 and opts.patch.len == 0;
+    var rt_thread: ?thread.Thread(bool) = if (links) (thread.spawn(a, .{ .name = "runtime" }, RuntimeJob.run, .{&rt}) catch null) else null;
+    defer if (rt_thread) |*t| {
+        _ = t.join(); // 中途返回时也等它做完
+    };
+    // 整个程序没变（每个模块的文字、包的设置、编译器、选项都和上次一样）：上次的目标文件直接用，不生成 IR、不载 LLVM
+    // （2026-12-13 量过：selfhost 热的构建里，只为算缓存的键生成 IR 就要 0.7 s）。要这次生成的过程的（备注、钩子、转储、覆盖率……）不走这条
+    const plain = !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
+        opts.patch.len == 0 and opts.objects_to.len == 0 and !(opts.release and w.vectorize_required.items.len != 0);
+    const fp_path = fmt.alloc_print(al, $"{obj_dir}/objects.fp").!;
+    const fp = program_fingerprint(al, &p, cache.salt, cpu.name, opts.fuzz orelse "");
+    const reused = plain and reuse_objects(al, fp_path, fp, &objs);
+    if (!reused) {
+        // 生成：每个模块一个 LLVM 模块、一个目标文件
+        var l = emit.Llvm.open(a) catch |err| {
+            io.eprintln($"error: can't load LLVM: {emit.failure_text(a, err)}");
+            return .{ .ok = false };
+        };
+        defer l.deinit();
+        const api = &l.api;
+        target.init(api);
+        // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
+        const probe = target.machine(api, opts.target, cpu.name.ptr, opts.release) catch {
+            io.eprintln($"error: no {opts.target.name()} target (CPU '{cpu.name}') in LLVM");
+            return .{ .ok = false };
+        };
+        api.dispose_target_machine(probe);
+        var work = Work{ .a, .l = &l, .w = &w, .opts, .cpu, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
+        if (!compile_all(&work, &objs, al)) return .{ .ok = false };
+        prune_cache(al, cache.dir);
+        if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
+        if (plain) save_objects(al, fp_path, fp, objs.items);
+    }
     if (opts.objects_to.len != 0) return .{ .ok = copy_objects(al, objs.items, opts.objects_to) };
     if (opts.compile_only or opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, remarks.list.items) };
     if (opts.patch.len != 0) {
@@ -303,11 +323,12 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         return pr;
     }
 
-    // 运行时、包里的 C / C++、链接
-    const rt_dir = fmt.alloc_print(al, $"{cache_root}/{plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
-    io.blocking().make_path(rt_dir) catch {};
+    // 运行时（等那个线程；起不了线程时就在这里编）、包里的 C / C++、链接
     tr.begin(al, "runtime and C sources", "");
-    if (!runtime_objects(al, tc, opts.target, cpu, rt_dir, opts.sanitize, opts.hot, &objs)) return .{ .ok = false };
+    const rt_ok = if (rt_thread) |*t| t.join() else rt.run();
+    rt_thread = null;
+    if (!rt_ok) return .{ .ok = false };
+    for (rt.objs.items) |o| objs.push(al, mem.dupe(al, u8, o).!).!;
     const name = p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
     // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
     const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
@@ -331,9 +352,14 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{cache_root}/lto").! else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!;
     const exe = mem.dupe(a, u8, exe_path).!;
     io.blocking().make_path(io.path.parent(exe)) catch {};
-    tr.begin(al, "link", "");
-    const linked = link(al, tc, opts.target, objs.items, link_args.items, exe);
-    tr.end();
+    const stamp = link_stamp(al, tc, opts.target, cache.dir, objs.items, link_args.items, exe);
+    const linked = same_link(al, exe, stamp) or blk: {
+        tr.begin(al, "link", "");
+        defer tr.end();
+        if (!link(al, tc, opts.target, objs.items, link_args.items, exe, cache_root)) break :blk false;
+        remember_link(al, exe, stamp);
+        break :blk true;
+    };
     if (!linked) {
         mem.free(a, exe);
         return .{ .ok = false };
@@ -438,7 +464,8 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
         extra.append_slice(al, &.{ "-shared", "-Wl,-Bsymbolic" }).!; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
     }
     io.blocking().make_path(io.path.parent(opts.patch)) catch {};
-    if (!link(al, tc, opts.target, objs, extra.items, opts.patch)) {
+    const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache").!;
+    if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
     }
@@ -601,6 +628,16 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         for (e.unsupported.items) |u| io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}");
         return null;
     }
+    // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
+    if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
+    // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
+    const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
+    const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
+    if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
+        io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
+        return cached;
+    }
+    // 校验 IR 放在查缓存后面：键按 IR 的内容算，命中的就是以前校验过、编过的那份（2026-12-13 量过：selfhost 热的构建里校验占 0.5 s）
     var why: ?[*:0]u8 = null;
     const bad = api.verify_module(m, .return_status, &why) != 0;
     if (why) |x| {
@@ -610,15 +647,6 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (bad) {
         if (opts.emit_llvm) write_ll(a, api, m, obj); // 校验不过的也写出来（没优化的），查后端的问题正要它
         return null;
-    }
-    // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
-    if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
-    // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
-    const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
-    const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
-    if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
-        io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
-        return cached;
     }
     const instrument = if (work.fuzz_target != null) work.l.ext.fuzzer_coverage else null;
     if (work.remarks) |r| work.l.ext.remarks(m, on_remark, r);
@@ -971,6 +999,226 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
     return true;
 }
 
+// clang 驱动会起的 lld 命令（第一个是 lld 自己）：缓存里有就用，没有就跑一次 clang -### 算出来、存下；键是驱动的命令行（目标文件是占位的）
+// 和 clang 自己（大小、修改时间）。算不出来（驱动不起 lld、输出看不懂）给 null
+fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u8, placeholder: []const u8) ?[]const []const u8 {
+    var blk = io.blocking();
+    var h = hash.Blake3.init();
+    for (driver) |x| {
+        h.update(x);
+        h.update("\x00");
+    }
+    const cst = blk.stat(driver[0]) catch return null;
+    h.update(fmt.alloc_print(al, $"{cst.size}:{cst.modified_ns}").!);
+    var d: [16]u8 = undefined;
+    h.final(&d);
+    var key: List(u8) = .{};
+    defer key.deinit(al);
+    for (d) |byte| key.append_slice(al, fmt.alloc_print(al, $"{byte:02x}").!).!;
+    const saved = fmt.alloc_print(al, $"{cmd_dir}/{key.items}.args").!;
+    if (io.read_file(blk, al, saved)) |text| {
+        var out: List([]const u8) = .{};
+        var it = text.lines();
+        while (it.next()) |l| out.push(al, l).!;
+        if (out.items.len > 1) return out.to_owned_slice(al).!;
+    } else |_| {}
+    blk.make_path(cmd_dir) catch {};
+    if (!io.exists(blk, placeholder)) io.write_file(blk, placeholder, "") catch return null; // -### 也查输入在不在
+    var probe: List([]const u8) = .{};
+    defer probe.deinit(al);
+    probe.append_slice(al, driver).!;
+    probe.push(al, "-###").!;
+    var res = process.run(blk, al, .{ .argv = probe.items, .stdout = .pipe, .stderr = .pipe }) catch return null;
+    defer res.deinit(al);
+    if (res.code != 0) return null;
+    // 一行一条命令，参数都在引号里（" 和 \ 前面加 \）：要的是起 lld 的那一行
+    var cmd: []const []const u8 = &.{};
+    var lines = res.stderr.lines();
+    while (lines.next()) |l| {
+        const line = l.trim();
+        if (!line.starts_with("\"")) continue;
+        const args = split_quoted(al, line);
+        if (args.len > 1 and io.path.file_name(args[0]).contains("lld")) cmd = args;
+    }
+    if (cmd.len == 0 or !cmd.contains(placeholder)) return null;
+    var text: List(u8) = .{};
+    defer text.deinit(al);
+    for (cmd) |x| {
+        text.append_slice(al, x).!;
+        text.push(al, '\n').!;
+    }
+    io.write_atomic(blk, al, saved, text.items) catch {};
+    return cmd;
+}
+
+// clang -### 打的一行切成参数：空格隔开，引号里的是一个，引号里 \ 后面那个字符照原样
+fn split_quoted(al: mem.Allocator, line: []const u8) [][]const u8 {
+    var out: List([]const u8) = .{};
+    var i: usize = 0;
+    while (i < line.len) {
+        while (i < line.len and line[i] == ' ') i += 1;
+        if (i >= line.len) break;
+        var cur: List(u8) = .{};
+        if (line[i] == '"') {
+            i += 1;
+            while (i < line.len and line[i] != '"') : (i += 1) {
+                if (line[i] == '\\' and i + 1 < line.len) i += 1;
+                cur.push(al, line[i]).!;
+            }
+            i += 1;
+        } else {
+            while (i < line.len and line[i] != ' ') : (i += 1) cur.push(al, line[i]).!;
+        }
+        out.push(al, cur.to_owned_slice(al).!).!;
+    }
+    return out.to_owned_slice(al).!;
+}
+
+// 起 lld：占位的换成目标文件，参数写进响应文件（大程序一百多个目标文件，Windows 的命令行最长 32767）。
+// Windows 上 lld 按 Windows 的切法读响应文件（反斜杠只在引号前算数）：路径里的 \ 一律换成 /；别的系统按 GNU 的切法，\ 和 " 前面加 \
+fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8) bool {
+    var text: List(u8) = .{};
+    defer text.deinit(al);
+    for (cmd[1..]) |x| {
+        if (x == placeholder) {
+            for (objs) |o| rsp_arg(al, &text, o);
+        } else {
+            rsp_arg(al, &text, x);
+        }
+    }
+    const rsp = fmt.alloc_print(al, $"{exe}.rsp").!;
+    io.write_file(io.blocking(), rsp, text.items) catch {
+        io.eprintln($"error: can't write {rsp}");
+        return false;
+    };
+    return run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}").! }, "linking");
+}
+
+fn rsp_arg(al: mem.Allocator, out: *List(u8), x: []const u8) void {
+    out.push(al, '"').!;
+    for (x) |ch| {
+        if (builtin.os == .windows) {
+            out.push(al, if (ch == '\\') '/' else ch).!;
+        } else {
+            if (ch == '\\' or ch == '"') out.push(al, '\\').!;
+            out.push(al, ch).!;
+        }
+    }
+    out.append_slice(al, "\"\n").!;
+}
+
+// 整个程序的指纹：缓存的盐（档、目标、编译器）、CPU 档、模糊测试块，每个模块的路径和文字，每个包的 package.jsonc（大小、修改时间）
+fn program_fingerprint(al: mem.Allocator, p: *const load.Program, salt: []const u8, cpu: []const u8, fuzz_part: []const u8) []const u8 {
+    var h = hash.Blake3.init();
+    for ([_][]const u8{ salt, cpu, fuzz_part }) |x| {
+        h.update(x);
+        h.update("\x00");
+    }
+    for (p.units.items) |u| {
+        h.update(u.key);
+        h.update("\x00");
+        h.update(u.text);
+        h.update("\x00");
+    }
+    var blk = io.blocking();
+    for (p.packages.items) |pk| {
+        if (pk.implicit) continue;
+        if (blk.stat(io.path.join(al, pk.dir, "package.jsonc").!)) |st| h.update(fmt.alloc_print(al, $"{st.size}:{st.modified_ns}").!) else |_| h.update("?");
+    }
+    var d: [16]u8 = undefined;
+    h.final(&d);
+    var out: List(u8) = .{};
+    for (d) |byte| out.append_slice(al, fmt.alloc_print(al, $"{byte:02x}").!).!;
+    return out.to_owned_slice(al).!;
+}
+
+// 上次同一个指纹的目标文件（第一行是指纹，下面一行一个）都还在：放进 objs
+fn reuse_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: *List([]const u8)) bool {
+    const text = io.read_file(io.blocking(), al, fp_path) catch return false;
+    var it = text.lines();
+    if ((it.next() orelse return false) != fp) return false;
+    var list: List([]const u8) = .{};
+    defer list.deinit(al);
+    while (it.next()) |o| {
+        if (!io.exists(io.blocking(), o)) return false; // 清理缓存时删掉了：照常生成
+        list.push(al, o).!;
+    }
+    if (list.items.len == 0) return false;
+    objs.append_slice(al, list.items).!;
+    return true;
+}
+
+fn save_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: []const []const u8) void {
+    var text: List(u8) = .{};
+    defer text.deinit(al);
+    text.append_slice(al, fp).!;
+    for (objs) |o| {
+        text.push(al, '\n').!;
+        text.append_slice(al, o).!;
+    }
+    io.write_file(io.blocking(), fp_path, text.items) catch {};
+}
+
+// 链接的指纹：没变就不再链接（2026-12-13 用 VTune 量过：Windows 上缓存都命中的小程序，1.4 s 里链接占 1.2 s，是 clang 驱动和 lld 开关文件、起进程）。
+// 缓存目录里按内容起名的目标文件只看路径（用到时会 touch，修改时间不算数）；别的（运行时、包里的 C）看路径、大小、修改时间；
+// 加上链接参数、输出的路径、目标、工具链和编译器自己
+fn link_stamp(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, content_dir: []const u8, objs: []const []const u8, extra: []const []const u8, exe: []const u8) []const u8 {
+    var h = hash.Blake3.init();
+    var blk = io.blocking();
+    for (objs) |o| {
+        h.update(o);
+        h.update("\x00");
+        if (o.starts_with(content_dir)) continue;
+        const st = blk.stat(o) catch {
+            h.update("?");
+            continue;
+        };
+        h.update(fmt.alloc_print(al, $"{st.size}:{st.modified_ns}").!);
+    }
+    for (extra) |x| {
+        h.update(x);
+        h.update("\x00");
+    }
+    for ([_][]const u8{ exe, tc.clang, c.span(t.triple()), compiler_stamp(al) }) |x| {
+        h.update(x);
+        h.update("\x00");
+    }
+    var d: [16]u8 = undefined;
+    h.final(&d);
+    var out: List(u8) = .{};
+    for (d) |byte| out.append_slice(al, fmt.alloc_print(al, $"{byte:02x}").!).!;
+    return out.to_owned_slice(al).!;
+}
+
+// 上次链出的 exe 还在、没被动过（大小、修改时间和记下的一样），指纹也一样：不用再链
+fn same_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) bool {
+    const st = io.blocking().stat(exe) catch return false;
+    const saved = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{exe}.link").!) catch return false;
+    return saved == fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}").!;
+}
+
+fn remember_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) void {
+    const st = io.blocking().stat(exe) catch return;
+    io.write_file(io.blocking(), fmt.alloc_print(al, $"{exe}.link").!, fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}").!) catch {};
+}
+
+// 运行时的 C 源文件在另一个线程上编，和各模块同时（2026-12-13 量过：冷的构建、改了运行时以后，Windows 上 basalt_rt.c 一个就要 1.5 s，
+// 以前排在所有模块后面）。用自己的 arena（构建的 arena 不是线程安全的），编出来的路径回到主线程再拷
+const RuntimeJob = struct {
+    arena: mem.Arena,
+    tc: toolchain.Toolchain,
+    t: platform.Target,
+    cpu: platform.Cpu,
+    dir: []const u8,
+    sanitize: u8,
+    hot: bool,
+    objs: List([]const u8) = .{},
+
+    fn run(self: *RuntimeJob) bool {
+        return runtime_objects(self.arena.allocator(), self.tc, self.t, self.cpu, self.dir, self.sanitize, self.hot, &self.objs);
+    }
+};
+
 // clang -c src 编到 obj：先编进同目录的临时文件再换上去（几个构建同时编同一个时不会读到写了一半的；换不上时别的已经放好了，用它的）
 fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj: []const u8, what: []const u8) bool {
     const tmp = fmt.alloc_print(al, $"{obj}.tmp-{time.Instant.now().ns}-{thread.current_id()}.o").!;
@@ -986,11 +1234,14 @@ fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj
 
 // 链接（同 C++ 的 link_exe）：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里。
 // 交叉编译到 Linux 时目标的 C 库、crt 文件 clang 照 Debian 的布局自己找（装 gcc-<三元组> 那套交叉的包，/usr/lib/gcc-cross）
-fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra: []const []const u8, exe: []const u8) bool {
+// 驱动的命令行照旧拼，目标文件先用一个占位的：clang 算出的 lld 命令（crt 文件、库的绝对路径）按它缓存在 <缓存>/link，
+// 以后直接起 lld（2026-12-13 量过：clang 驱动光探测文件、再起 lld 就要 0.25～0.6 s）；拿不到 lld 的命令时照旧经驱动
+fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra: []const []const u8, exe: []const u8, cache_root: []const u8) bool {
+    const cmd_dir = fmt.alloc_print(al, $"{cache_root}/link").!;
+    const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o").!;
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
-    argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", exe }).!;
-    argv.append_slice(al, objs).!;
+    argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", exe, placeholder }).!;
     argv.append_slice(al, extra).!;
     if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
         argv.push(al, "-fuse-ld=lld").!;
@@ -1003,7 +1254,15 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
         if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     }
-    if (!run_tool(al, argv.items, "linking")) return false;
+    const ok = if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| run_lld(al, cmd, placeholder, objs, exe) else blk: {
+        var whole: List([]const u8) = .{};
+        defer whole.deinit(al);
+        for (argv.items) |x| {
+            if (x == placeholder) whole.append_slice(al, objs).! else whole.push(al, x).!;
+        }
+        break :blk run_tool(al, whole.items, "linking");
+    };
+    if (!ok) return false;
     if (t.os == .macos) { // Mach-O 的链接器不拷调试信息（留在目标文件里）：dsymutil 收进旁边的 .dSYM，lldb、ASan、panic 的回溯按它找 .bsl 的行
         const dsymutil = io.path.sibling(al, tc.clang, "dsymutil").!;
         return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
