@@ -27,6 +27,99 @@ pub fn expect_note(text: []const u8, v: $T) void {
     }
 }
 
+// ---------------------------------------------------------------- #expect_snapshot（docs/build.md 第 3 节）
+
+var bless = false; // basalt test --bless：快照不对或者还没有时写进去（不算失败）
+threadlocal var current_test: []const u8 = ""; // 这个线程上正在跑的测试（快照按它起名）
+threadlocal var snapshots_taken: u32 = 0; // 这个测试里第几个 #expect_snapshot
+
+// #expect_snapshot(v)：v 写成文字（{v}）和存着的快照比；快照在测试文件旁边的 __snapshots__/<文件名>/<测试名>-<第几个>.txt。
+// 没有、不一样都算失败（打出差在哪），--bless 时写进去；key 是测试文件的绝对路径，shown / line 是报错用的位置
+pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) anyerror!void {
+    const a = mem.c_allocator();
+    const text = fmt.alloc_print(a, $"{v}").!;
+    defer mem.free(a, text);
+    snapshots_taken += 1;
+    const dir = snapshot_dir(a, key);
+    defer mem.free(a, dir);
+    const name = safe_name(a, current_test);
+    defer mem.free(a, name);
+    const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt").!;
+    defer mem.free(a, path);
+    const fsio = io.blocking();
+    const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
+    defer if (old) |o| mem.free(a, o);
+    if (old != null and old.? == text) return;
+    if (bless) {
+        fsio.make_path(dir) catch {};
+        io.write_atomic(fsio, a, path, text) catch |err| {
+            io.println($"{shown}:{line}: #expect_snapshot: can't write {path}: {err}");
+            return error.expect_failed;
+        };
+        io.println($"  wrote snapshot {path}");
+        return;
+    }
+    if (old == null) {
+        io.println($"{shown}:{line}: #expect_snapshot: there's no snapshot {path} yet (check the value below, then run 'basalt test --bless')");
+        print_lines("  + ", text, 0, 20);
+        return error.expect_failed;
+    }
+    io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
+    print_diff(old.?, text);
+    return error.expect_failed;
+}
+
+// 测试文件旁边的 __snapshots__/<文件名去掉 .bsl>
+fn snapshot_dir(a: mem.Allocator, key: []const u8) []u8 {
+    var cut: usize = 0;
+    for (key, 0..) |ch, i| {
+        if (ch == '/' or ch == '\\') cut = i + 1;
+    }
+    var stem = key[cut..];
+    if (stem.ends_with(".bsl")) stem = stem[0 .. stem.len - 4];
+    return fmt.alloc_print(a, $"{key[0..cut]}__snapshots__/{stem}").!;
+}
+
+// 测试名里文件名放不下的字符换成 _（中文照原样）
+fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
+    const out = mem.alloc(a, u8, name.len).!;
+    for (name, 0..) |ch, i| {
+        const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|' or ch == ' ';
+        out[i] = if (bad) '_' else ch;
+    }
+    return out;
+}
+
+// 从第一个不一样的行起，各打至多 8 行（- 是存着的、+ 是这次的）
+fn print_diff(old: []const u8, new: []const u8) void {
+    var first: usize = 0;
+    var oi = old.lines();
+    var ni = new.lines();
+    while (true) {
+        const ol = oi.next();
+        const nl = ni.next();
+        if (ol == null and nl == null) return;
+        if (ol == null or nl == null or ol.? != nl.?) break;
+        first += 1;
+    }
+    io.println($"  first difference at line {first + 1}:");
+    print_lines("  - ", old, first, 8);
+    print_lines("  + ", new, first, 8);
+}
+
+fn print_lines(prefix: []const u8, text: []const u8, from: usize, count: usize) void {
+    var it = text.lines();
+    var i: usize = 0;
+    while (it.next()) |l| : (i += 1) {
+        if (i < from) continue;
+        if (i >= from + count) {
+            io.println($"{prefix}…");
+            return;
+        }
+        io.println($"{prefix}{l}");
+    }
+}
+
 // 生成的测试表的一行（运行时的 BsTest；结构体本来就照 C 的排法）；函数只在运行时里调，这里只看有没有
 const Test = struct {
     name: [*:0]const u8,
@@ -107,6 +200,8 @@ const Runner = struct {
     fn run(self: *Runner, j: *Job) void {
         if (j.unreadable.len > 0) return;
         bs_capture_begin();
+        current_test = j.name[0..j.name.len];
+        snapshots_taken = 0;
         const t0 = bs_now_ns();
         var err: u16 = 0;
         const status = bs_test_call(j.t, j.name.ptr, j.which, if (j.data.len > 0) j.data.ptr else null, j.data.len, &err);
@@ -273,6 +368,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             json = true;
         } else if (arg == "--slow") {
             slow = true;
+        } else if (arg == "--bless") {
+            bless = true;
         } else if (arg.starts_with("--test-threads=")) {
             threads = fmt.parse_int(usize, arg["--test-threads=".len..], 10) catch 0;
         } else if (!arg.starts_with("--")) {

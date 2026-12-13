@@ -42,7 +42,7 @@ pub const builtin_names = [_][]const u8{
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
     "write_mxcsr", "black_box",
     // 控制、测试、调试
-    "expect", "expect_error", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
+    "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
     // 原子
     "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_cmpxchg_weak", "fence", "spin_hint",
@@ -856,6 +856,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         return type_query(b, name, t, s);
     }
     if (name == "expect" and args.len == 1) return expect_test(b, n, args[0]); // 两三个参数的是 llvm.expect 的提示
+    if (name == "expect_snapshot") return expect_snapshot(b, n, args);
     if (name == "expect_error") return expect_error(b, n, args);
     if (name == "hash") { // #hash(x)：u64
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
@@ -1278,6 +1279,31 @@ fn hoist_side(b: *Body, side: *hir.Expr, pre: *hir.Block) *hir.Expr {
     const l = hidden_local(b, "__expect", side.ty, at);
     pre.stmts.push(b.al(), var_stmt(b, at, l, side)).!;
     return local_ref(b, l, at);
+}
+
+// #expect_snapshot(v)：v 写成文字和存着的快照比（运行器的 expect_snapshot；只在测试构建里有）
+fn expect_snapshot(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (!takes(b, n, "expect_snapshot", args.len, 1)) return error_expr(b, s);
+    if (std_decl(b.x.c.w, "std.core.diag.runner", "expect_snapshot") == null) {
+        b.x.c.err("S004", b.at(s), "#expect_snapshot only works in tests (basalt test)");
+        return error_expr(b, s);
+    }
+    var v = check(b, args[0], null);
+    if (is_err(v.ty)) return error_expr(b, s);
+    if (v.ty.data == .untyped_int) v = coerce(b, v, tt.int_t(64, true, false));
+    if (v.ty.data == .untyped_float) v = coerce(b, v, tt.f64_t());
+    const u = b.x.c.src();
+    var line: u32 = 1;
+    for (u.text[0..#min(s.begin as usize, u.text.len)]) |ch| {
+        if (ch == '\n') line += 1;
+    }
+    const str = tt.slice(tt.u8_t(), true);
+    const key = mk(b, str, s, .{ .str = u.key });
+    const shown = mk(b, str, s, .{ .str = u.path });
+    const ln = mk(b, tt.int_t(32, false, false), s, .{ .int = line as i512 });
+    return call_std(b, "std.core.diag.runner", "expect_snapshot", &.{}, &.{ key, shown, ln, v }, b.at(s));
 }
 
 // #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）
