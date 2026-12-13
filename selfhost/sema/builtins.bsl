@@ -255,8 +255,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             return error_expr(b, s);
         }
         const rel = pe.data.str;
-        const absolute = rel.len != 0 and (rel[0] == '/' or rel[0] == '\\' or (rel.len > 1 and rel[1] == ':'));
-        const path = if (absolute) rel else fmt.alloc_print(b.al(), $"{dir_of(b.x.c.src().path)}{rel}").!;
+        const path = io.path.sibling(b.al(), b.x.c.src().path, rel).!; // 相对源文件；绝对路径照用
         const text = io.read_file(io.blocking(), b.al(), path) catch |e| {
             rep(b, "S004", args[0].span, $"cannot read '{path}': {#error_name(e)}");
             return error_expr(b, s);
@@ -379,15 +378,6 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
         xs.push(b.al(), x).!;
     }
     return intrinsic(b, ft.?, s, op, xs.to_owned_slice(b.al()).!);
-}
-
-// path 所在的目录（带结尾的 /）；没有目录是 ""
-fn dir_of(path: []const u8) []const u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    return path[0..cut];
 }
 
 fn takes(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: usize) bool {

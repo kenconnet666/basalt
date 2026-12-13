@@ -310,7 +310,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     }
     if (thin) link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!; // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理
     const exe = mem.dupe(a, u8, exe_path).!;
-    io.blocking().make_path(load.dir_of(exe)) catch {};
+    io.blocking().make_path(io.path.parent(exe)) catch {};
     tr.begin(al, "link", "");
     const linked = link(al, tc, opts.target, objs.items, link_args.items, exe);
     tr.end();
@@ -321,9 +321,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.target.is_windows() and opts.sanitize == 1) {
         // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
         for ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) |dll| {
-            const to = fmt.alloc_print(al, $"{load.dir_of(exe)}{dll}").!;
+            const to = io.path.sibling(al, exe, dll).!;
             if (toolchain.exists(to)) continue;
-            const bytes = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{load.dir_of(tc.clang)}{dll}").!) catch {
+            const bytes = io.read_file(io.blocking(), al, io.path.sibling(al, tc.clang, dll).!) catch {
                 io.eprintln($"error: can't read {dll} from the toolchain");
                 return .{ .ok = false };
             };
@@ -417,7 +417,7 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     } else {
         extra.append_slice(al, &.{ "-shared", "-Wl,-Bsymbolic" }).!; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
     }
-    io.blocking().make_path(load.dir_of(opts.patch)) catch {};
+    io.blocking().make_path(io.path.parent(opts.patch)) catch {};
     if (!link(al, tc, opts.target, objs, extra.items, opts.patch)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
@@ -440,7 +440,7 @@ fn coverage_setup(al: mem.Allocator, p: *const load.Program, out_dir: []const u8
         files[i] = c.dupe_z(al, cov_path(al, u.path)).!.ptr;
     }
     const raw = cov_path(al, fmt.alloc_print(al, $"{out_dir}/coverage/{p.units.items[0].prefix}{suffix}.profraw").!);
-    io.blocking().make_path(load.dir_of(raw)) catch {};
+    io.blocking().make_path(io.path.parent(raw)) catch {};
     return .{ .units, .files, .profraw = c.dupe_z(al, raw).!.ptr };
 }
 
@@ -1059,11 +1059,10 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
 // 工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；接在末尾，不遮住用户自己的同名工具）
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) orelse "";
-    const lib = fmt.alloc_print(al, $"{load.dir_of(exe)}{if (builtin.os == .windows) "basalt.dll" else "libbasalt.so"}").!;
+    const lib = io.path.sibling(al, exe, if (builtin.os == .windows) "basalt.dll" else "libbasalt.so").!;
     if (toolchain.exists(lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
     const tc = find_toolchain(al) orelse return;
-    var bin = load.dir_of(tc.clang);
-    if (bin.len > 1) bin = bin[0..^1]; // 去掉末尾的 /
+    const bin = io.path.parent(tc.clang);
     const sep: []const u8 = if (builtin.os == .windows) ";" else ":";
     const cur = (process.env_var(al, "PATH") catch null) orelse "";
     var it = cur.split(sep);
@@ -1076,12 +1075,8 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
 
 // 工具链：先按 BASALT_LIB（编译器的库）所在的地方找，再按这个程序所在的地方找
 pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
-    return toolchain.find(al, toolchain.compiler_dir(al) orelse dir_of_exe(al));
-}
-
-fn dir_of_exe(al: mem.Allocator) []const u8 {
-    const exe = (process.exe_path(al) catch null) orelse return ".";
-    return load.dir_of(exe);
+    const exe = (process.exe_path(al) catch null) orelse "";
+    return toolchain.find(al, toolchain.compiler_dir(al) orelse io.path.parent(exe));
 }
 
 // ---------------------------------------------------------------- 诊断
@@ -1251,13 +1246,13 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const root = load.dir_of(tc.runtime[0..^1]);
-    const out_dir = fmt.alloc_print(al, $"{root}basalt-out/selfhost-stage2").!;
-    const r = build(a, fmt.alloc_print(al, $"{root}selfhost/main.bsl").!, .{ .out_dir });
+    const root = io.path.parent(tc.runtime);
+    const out_dir = io.path.join(al, root, "basalt-out/selfhost-stage2").!;
+    const r = build(a, io.path.join(al, root, "selfhost/main.bsl").!, .{ .out_dir });
     try #expect(r.ok);
     defer mem.free(a, r.exe);
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
-    const case = fmt.alloc_print(al, $"{root}tests/cases/run/concat.bsl").!;
+    const case = io.path.join(al, root, "tests/cases/run/concat.bsl").!;
     var res = try process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe });
     defer res.deinit(al);
     if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");

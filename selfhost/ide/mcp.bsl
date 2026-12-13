@@ -686,7 +686,6 @@ fn walk_symbols(out: *Lines, list: []const protocol.DocumentSymbol, depth: u32) 
 import builtin;
 import std.core.testing;
 import std.jsonrpc.framing;
-import ..load;
 
 const Seen = struct {
     id: i64,
@@ -710,7 +709,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     defer if (lib) |x| mem.free(a, x);
     if (lib) |x| {
         mem.free(a, tools.exe);
-        tools.exe = try fmt.alloc_print(a, $"{load.dir_of(x)}basalt{if (builtin.os == .windows) ".exe" else ""}"); // 归 tools（deinit 放）
+        tools.exe = try io.path.sibling(a, x, if (builtin.os == .windows) "basalt.exe" else "basalt"); // 归 tools（deinit 放）
     }
 
     var arena = mem.Arena.init(a);

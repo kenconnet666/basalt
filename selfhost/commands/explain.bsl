@@ -46,7 +46,6 @@ fn find(code: []const u8) ?[]const u8 {
 
 import std.core.testing;
 import std.core.io;
-import ..load;
 
 test "basalt explain：selfhost 的源码里出现的每个报错编号都有说明" {
     const a = testing.allocator();
@@ -55,8 +54,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
     const al = arena.allocator();
     var files: List([]const u8) = .{};
     defer files.deinit(al);
-    const here = load.dir_of(#src().file); // selfhost/commands/
-    collect(al, load.dir_of(here[0..^1]), &files);
+    collect(al, io.path.parent(io.path.parent(#src().file)), &files); // selfhost/commands/ 的上一层
     try #expect(files.items.len > 40); // 找到了 selfhost 的源码（四十多个文件）
     var missing: u32 = 0;
     for (files.items) |p| {
@@ -85,7 +83,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
 // 目录下所有的 .bsl（不含 explain.bsl 自己：它的测试里写着不存在的编号）
 fn collect(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) void {
     for (io.blocking().read_dir(al, dir) catch return) |e| {
-        const p = fmt.alloc_print(al, $"{dir}{if (dir.ends_with("/") or dir.ends_with("\\")) "" else "/"}{e.name}").!;
+        const p = io.path.join(al, dir, e.name).!;
         if (e.is_dir) {
             collect(al, p, out);
         } else if (e.name.ends_with(".bsl") and e.name != "explain.bsl") {

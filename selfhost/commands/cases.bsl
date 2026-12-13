@@ -18,7 +18,6 @@ import std.core.thread;
 import std.core.sync;
 import std.core.collections.{List};
 import std.core.test_tags.{TagFilter};
-import ..load;
 import ..platform;
 import ..driver.build;
 import ..driver.fuzz;
@@ -553,7 +552,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const repo = load.dir_of(tc.runtime[0..^1]); // runtime/ 的上一层是仓库
+    const repo = io.path.parent(tc.runtime); // runtime/ 的上一层是仓库
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;
     if (here != io.path.normalize(al, repo).!) return; // 不在仓库根目录：跳过

@@ -1150,15 +1150,6 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
 
 // ---------------------------------------------------------------- 对照的测试用的入口
 
-// path 所在的目录（带结尾的 /）；没有目录是 "./"
-pub fn dir_of(path: []const u8) []const u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    return if (cut > 0) path[0..cut] else "./";
-}
-
 // 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
 fn mentions_decimal(text: []const u8) bool {
     var i: usize = 0;
