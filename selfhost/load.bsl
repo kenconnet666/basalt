@@ -342,10 +342,14 @@ fn less_str(x: *const []const u8, y: *const []const u8) bool {
     return mem.less(x.*, y.*);
 }
 
-// 标准库（std.core）的文件夹：BASALT_STD；不然从可执行文件往上找有 std/core/index.bsl 的那层；都没有是空
+// 标准库（std.core）的文件夹：BASALT_STD；不然 BASALT_HOME 的 std/core（同运行时，codegen/toolchain.bsl：种子编 selfhost/ 时指到仓库）；
+// 不然从可执行文件往上找有 std/core/index.bsl 的那层；都没有是空
 pub fn std_dir(a: mem.Allocator) []const u8 {
     if (process.env_var(a, "BASALT_STD") catch null) |v| {
         if (v.len > 0) return v;
+    }
+    if (process.env_var(a, "BASALT_HOME") catch null) |home| {
+        if (is_file(path_join(a, home, "std/core/index.bsl"))) return path_join(a, home, "std/core");
     }
     const exe = (process.exe_path(a) catch null) orelse return "";
     var d = parent(exe);
@@ -1254,30 +1258,6 @@ pub fn dir_of(path: []const u8) []const u8 {
     return if (cut > 0) path[0..cut] else "./";
 }
 
-// 仓库里拿来两边对照的入口：selfhost、engine、std 的每个包、用例里的包，散文件的用例每 every 个取一个（1 是全取）；从 a 分配
-pub fn repo_entries(a: mem.Allocator, root: []const u8, every: usize) ![][]const u8 {
-    var entries: List([]const u8) = .{};
-    for ([_][]const u8{ "selfhost/main.bsl", "engine/index.bsl" }) |e| try entries.push(a, path_join(a, root, e));
-    const std_root = path_join(a, root, "std");
-    for (try io.blocking().read_dir(a, std_root)) |e| {
-        const index = path_join(a, path_join(a, std_root, e.name), "index.bsl");
-        if (e.is_dir and is_file(index)) try entries.push(a, index);
-    }
-    const cases = path_join(a, root, "tests/cases/run");
-    var k: usize = 0;
-    for (try io.blocking().read_dir(a, cases)) |e| {
-        if (e.is_dir) {
-            const m = path_join(a, path_join(a, cases, e.name), "main.bsl");
-            if (is_file(m) and !stage0_skips(a, m)) try entries.push(a, m);
-        } else if (extension(e.name) == ".bsl") {
-            k += 1;
-            const f = path_join(a, cases, e.name);
-            if (k % every == 0 and !stage0_skips(a, f)) try entries.push(a, f);
-        }
-    }
-    return entries.to_owned_slice(a);
-}
-
 // 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
 fn mentions_decimal(text: []const u8) bool {
     var i: usize = 0;
@@ -1293,13 +1273,6 @@ fn mentions_decimal(text: []const u8) bool {
 
 fn word_char(c: u8) bool {
     return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
-}
-
-// 用例开头的注释里写了 // #stage0: skip（用了 C++ 版的第 0 级不认的类型、内建，比如 f16）或者 // #stage0: syntax
-// （它连语法都分析不了，syntax/lexer.bsl 的 stage0_syntax）：和 C++ 版对照的测试不拿它对；
-// 写了 // #only: windows / linux 而不是这个平台的，在这里也不算（docs/build.md 第 3 节）
-pub fn stage0_skips(a: mem.Allocator, path: []const u8) bool {
-    return header_marker(a, path, "// #stage0:") != null or other_platform(a, path);
 }
 
 // // #only: 写的不是这个平台
@@ -1320,35 +1293,3 @@ fn header_marker(a: mem.Allocator, path: []const u8, marker: []const u8) ?[]cons
 }
 
 // ---------------------------------------------------------------- 测试
-
-import std.core.testing;
-import .capi;
-import .syntax.lexer;
-
-fn same(a: mem.Allocator, cc: *const capi.Compiler, path: []const u8) !bool {
-    const mine = try dump(a, path);
-    defer mem.free(a, mine);
-    const theirs = try cc.units_dump(a, path);
-    defer mem.free(a, theirs);
-    return lexer.same_dump(path, mine, theirs);
-}
-
-@tag(.slow) // 装全仓库的包和用例要半分钟（用户 2026-12-11：长的不进 CI）；改了装模块（这个文件或 C++ 的 build/package.cpp）时跑 basalt test --slow
-test "自举的装模块：仓库里的包（std 的、selfhost、engine、用例的包）和每四个散文件的用例，和 C++ 版装得一样：包、模块、前缀、import 的落点、兄弟、index 链" {
-    const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    const entries = try repo_entries(al, path_join(al, dir_of(#src().file), ".."), 4);
-    try #expect(entries.len > 30);
-    var bad: u32 = 0;
-    for (entries) |e| {
-        if (!(try same(al, &cc, e))) bad += 1;
-    }
-    try #expect(bad == 0);
-}

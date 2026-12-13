@@ -16,6 +16,9 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
 **用户 2026-12-11** 先定按内存安全的规则重新设计语言，讨论代价以后同一天收窄成几条、其他行为不变（不做借用检查）；做完字段级 `take` 后又定：**去掉 `scope` 和 `take`，资源照 Zig 写 `var` + `defer` / `errdefer`**，
 留下明显的地址逃逸检查（S031）和资源的几条检查（[docs/safety.md](docs/safety.md)，第十四批）。
 
+**用户 2026-12-12**：自举做完以后**删掉 C++ 版的前端、检查器、后端，只留调 clang、lld 的薄层**（`native/`：llvm-c 没有的几样；删以前的最后一版是标签 `stage0-final`）；
+编译器是 basalt 写的 `selfhost/`，拿上一版编好的 basalt（种子，`tools/seed.ps1`）编自己（[docs/compiler.md](docs/compiler.md) 第 3 节）。之后改语言只在 basalt 这边做。
+
 **做到哪了、哪些是临时实现、接下来做什么，只记在 [docs/plan.md](docs/plan.md)**（做完一件就改那一行）。
 
 开工前先读：
@@ -24,7 +27,7 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
 - [docs/llvm.md](docs/llvm.md)：**直接出 IR 以后语言怎么贴着 LLVM 做**（用户 2026-12-09 定的、LLVM 现成的内建 / 属性 / pass / 运行时逐项核实、要先验证的）；
 - [docs/build.md](docs/build.md)：模块和 import、包管理、测试、构建和缓存、工具链，以及明确不做的；
 - [docs/std.md](docs/std.md)：标准库的组织、线程 / 锁 / 任务 / 协程 / IO、每块垫的 C 库和边界情况（用户 2026-12-09 定稿）；
-- [docs/compiler.md](docs/compiler.md)：仓库的目录、编译器（C++）的编码约定、构建、测试、从存档拿什么、第一批要做的；
+- [docs/compiler.md](docs/compiler.md)：仓库的目录、构建（种子 → 第一级 → 自己编自己）、编码约定、测试；
 - [docs/safety.md](docs/safety.md)：**内存安全**（用户 2026-12-11 定的：资源照 Zig、明显的地址逃逸、资源的几条检查；讨论过、不做的留了结论）；
 - [docs/daemon.md](docs/daemon.md)：**常驻进程和进程内的 clang / LLVM**（用户 2026-12-09 定的方向、验证的数字、分层、崩溃怎么办、要用户定的）。
 

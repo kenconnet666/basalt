@@ -1,5 +1,4 @@
 // #Int(.unsigned, n) / #Int(.signed, n)：按位宽造整数类型（syntax.md 第 16 节）；泛型里要两倍宽的中间值、局部的类型别名
-// #stage0: skip C++ 版的第 0 级没有 #Int
 // #output: 340282366920938463426481119284349108225 128 16777214 24 true -64
 import std.core.io;
 

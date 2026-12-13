@@ -1,5 +1,4 @@
 // 定点的检查（syntax.md 第 2 节）
-// #stage0: skip C++ 版的第 0 级没有 #Fixed
 
 const A = #Fixed(f32, 4); // #error(S002): built on an integer type
 const B = #Fixed(i8, 8); // #error(S007): takes 0 … 7 fraction bits

@@ -688,10 +688,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.io;
-import std.core.io.process;
 import std.core.testing;
-import ..capi;
 
 fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
     return (try format(a, text)) orelse try mem.dupe(a, u8, "<format failed>");
@@ -718,36 +715,4 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         defer mem.free(a, again);
         if (!(c[1] == "<format failed>")) try #expect(again == got);
     }
-}
-
-fn same_format(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []const u8) !bool {
-    const mine = try format(a, text);
-    defer if (mine) |m| mem.free(a, m);
-    const theirs = try cc.format(a, text);
-    defer if (theirs) |t| mem.free(a, t);
-    return lexer.same_dump(name, mine orelse "<null>", theirs orelse "<null>");
-}
-
-test "自举的格式化：仓库里的每个 .bsl（整个、截在三分之一处）都和 C++ 版格式化得一样（逐字节）" {
-    const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    var files: List([]const u8) = .{};
-    defer files.deinit(al);
-    try lexer.repo_files(al, #src().file, &files);
-    var bad: u32 = 0;
-    for (files.items) |f| {
-        const text = try io.read_file(io.blocking(), al, f);
-        if (lexer.stage0_syntax(text)) continue; // C++ 版的第 0 级分析不了的语法
-        if (text.index_of_byte(0) != null) continue; // C 接口按 NUL 结尾的字符串收
-        if (!(try same_format(al, &cc, f, text))) bad += 1;
-        if (!(try same_format(al, &cc, f, text[0 .. text.len / 3]))) bad += 1;
-    }
-    try #expect(bad == 0);
 }

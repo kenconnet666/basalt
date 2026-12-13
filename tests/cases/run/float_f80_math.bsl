@@ -1,5 +1,4 @@
 // f80 的数学函数：sqrt 是 x87 的指令，别的调 C 库的 sinl 这类（mingw 和 glibc 都有）；f16 / bf16 提到 f32 算
-// #stage0: skip C++ 版的第 0 级不认 f16 / bf16 / f80
 // #output: sqrt 1.414 1.414 1.4142135623730950488
 // #output: floor 2 2 sin 0.909 0.9092974268256816954 fma 6
 // #output: minmax 1 3 2 2 hash true

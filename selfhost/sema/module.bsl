@@ -439,9 +439,6 @@ pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.io;
-import std.core.io.process;
-import ..capi;
 
 test "命名约定：改好的名字（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
@@ -457,59 +454,4 @@ test "命名约定：改好的名字（C++ 的用例照搬）" {
     try #expect(conventional_name(a, "value_2", false) == "value_2");
     try #expect(conventional_name(a, "_ctx", false) == "_ctx");
     try #expect(conventional_name(a, "__initValue", false) == "__init_value");
-}
-
-fn names_same(a: mem.Allocator, cc: *const capi.Compiler, path: []const u8) !bool {
-    const mine = try names_dump(a, path);
-    const theirs = try cc.names_dump(a, path);
-    return lexer.same_dump(path, mine, theirs);
-}
-
-// 检查用的用例（tests/cases/sema 的散文件和包）
-pub fn sema_entries(a: mem.Allocator, root: []const u8) ![][]const u8 {
-    var out: List([]const u8) = .{};
-    const dir = load.path_join(a, root, "tests/cases/sema");
-    for (try io.blocking().read_dir(a, dir)) |e| {
-        const full = load.path_join(a, dir, e.name);
-        if (e.name[0] == '_') continue;
-        const entry = if (e.is_dir) load.path_join(a, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
-        if (!load.stage0_skips(a, entry)) try out.push(a, entry);
-    }
-    return out.to_owned_slice(a);
-}
-
-fn compare_names(entries: [][]const u8) !void {
-    const a = testing.allocator();
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    var bad: u32 = 0;
-    for (entries) |e| {
-        if (!(try names_same(arena.allocator(), &cc, e))) bad += 1;
-    }
-    try #expect(bad == 0);
-}
-
-test "自举的收名字：检查的用例（sema/ 的散文件和包）收完名字，每个模块的符号、import x.*、comptime 块和诊断都和 C++ 版一样" {
-    const lib = try process.env_var(testing.allocator(), "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(testing.allocator(), lib.?);
-    var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const al = arena.allocator();
-    const entries = try sema_entries(al, load.path_join(al, load.dir_of(#src().file), "../.."));
-    try #expect(entries.len > 30);
-    try compare_names(entries);
-}
-
-@tag(.slow) // 装全仓库的包和每个散文件的用例要半分钟以上（长的不进 CI）；改了收名字（这个文件或 C++ 的 check/module.cpp）时跑 basalt test --slow
-test "自举的收名字：仓库里的包（std 的、selfhost、engine、用例的包）和每个散文件的用例，收完名字和 C++ 版一样" {
-    const lib = try process.env_var(testing.allocator(), "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(testing.allocator(), lib.?);
-    var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const al = arena.allocator();
-    try compare_names(try load.repo_entries(al, load.path_join(al, load.dir_of(#src().file), "../.."), 1));
 }

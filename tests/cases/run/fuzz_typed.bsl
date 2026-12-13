@@ -1,7 +1,6 @@
 // 带类型的模糊测试输入（syntax.md 第 18 节）：参数写了类型时，输入的字节按类型切成值（std.core.diag.fuzz）——
 // 定长的从前面取、不够补 0，切片先取长度，最后一个切片拿走剩下的全部；语料在旁边的 fuzz/带类型的输入/
 // #test
-// #stage0: syntax C++ 版的第 0 级分析不了带类型的输入
 // #output: 258 true -1 5 green 42 2/10 [hi]
 // #output: ok   带类型的输入[a]
 // #output: 0 false 0 0 red 0 0/0 []

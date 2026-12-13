@@ -416,8 +416,8 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
     };
     // 两个管道各一个线程读（读满了子进程会卡住）；读到的放进 Capture，这里数标准输出的行
     var out = Capture{ .a };
-    var err = Capture{ .a };
     defer out.deinit();
+    var err = Capture{ .a };
     defer err.deinit();
     var t1 = thread.spawn(a, .{ .name = "hot-stdout" }, Capture.drain, .{ &out, child.stdout.? }) catch null;
     var t2 = thread.spawn(a, .{ .name = "hot-stderr" }, Capture.drain, .{ &err, child.stderr.? }) catch null;

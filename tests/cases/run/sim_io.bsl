@@ -1,7 +1,6 @@
 // 确定性模拟的 Io（std.md 第 3.3 节，io.SimIo）：虚拟时钟（睡一小时也是一下，run 里 Instant.now() 读虚拟的）、
 // select 先到的那个每次一样、取消正在睡的、按种子打乱的先后同一个种子每次一样、注入故障、内存里的文件系统（不碰磁盘）
 // #test
-// #stage0: skip C++ 版的第 0 级不编这个用例用到的 std（io.SimIo 是自举以后加的）
 // #output: 7 passed, 0 failed
 import std.core.io;
 import std.core.mem;

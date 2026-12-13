@@ -45,7 +45,7 @@
 - 一个进程（就是 LSP 那个）管：构建（进程内编、线程并行、按内容缓存、预编译开头放内存）、测试、热重载（看文件变化、编补丁、装进去）、打包、lint 和格式化、LSP、MCP。
 - 命令行（`basalt build` / `test` / `run` …）连它；它没在跑，命令行就在自己的进程里一次性跑同一套代码（CI、干净构建走这条），结果要和常驻时一样。
 - 时间、内存的数字是方向（用户定的不卡死）：挑合适的做，不为数字丢掉可读的产物、调试、稳定这些。
-- 现在做到哪（第九批）：先有了 `basalt lsp`（`compiler/daemon/`）——编辑器里打开的文件放内存（`Sources` 的 overlay），改了在后台线程把它当入口整个程序重新查一遍
+- 现在做到哪（第九批）：先有了 `basalt lsp`（现在在 `selfhost/ide/`）——编辑器里打开的文件放内存（`Sources` 的 overlay），改了在后台线程把它当入口整个程序重新查一遍
   （检查时顺手记 `CodeIndex`：表达式的类型、名字用到的地方 → 声明），发诊断；悬停、跳转、引用、改名、语义着色、大纲、格式化查最近一次的结果；
   补全把光标处的半个名字换成探针、在请求里当场再查一遍（要的是现在的文字，等不了后台）；存盘后在后台按 release 档优化一遍收优化备注。
   语义着色（第十二批补全）：用到的地方和声明都着色，声明另记一份（`CodeIndex::decls`，不进引用，免得找引用、改名多出一份），没用到的声明也着色，
@@ -69,7 +69,7 @@
   修饰是 `declaration` / `readonly` / `constant`（`constant` 是模块里的 const，同 rust-analyzer 的自定义修饰）：JetBrains 插件照 C++ / C# 的习惯，
   常量单独一个颜色，const 的局部变量和别的局部变量一个颜色。
   崩了重起：编辑器的 LSP 客户端自己重起崩掉的服务（vscode-languageclient 默认 3 分钟内重起 5 次，JetBrains 的平台 LSP 同样），状态都在编辑器那边，重起不丢东西。
-- `basalt mcp`（`compiler/daemon/mcp.cpp`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
+- `basalt mcp`（`selfhost/ide/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、
   symbols、rename（直接改文件，或者只列出）、build / run / test（输出和退出码，30 秒超时）、explain、format、fix。结果是紧凑的文字、`文件:行:列`，
   工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`queries.cpp`），每次调用从头查一遍

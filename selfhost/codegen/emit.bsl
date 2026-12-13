@@ -1,6 +1,6 @@
 //*
 HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写，不逐行照搬）。LLVM 经它的 C 接口：llvm.bsl 是 tools/gen_llvm_c.py
-照 SDK 的头文件生成的绑定，运行时从库里按名字取函数（同 selfhost/capi.bsl 载 basalt.dll）。
+照 SDK 的头文件生成的绑定，运行时从库里按名字取函数（同下面载 basalt.dll 的 Ext）。
 
 照 clang -O0 的样子生成（docs/llvm.md 第 7 节）：局部变量都在入口块的栈槽里（SROA / mem2reg 收拾），不造聚合类型的值（结构体、数组按地址处理，
 切片是两个标量），bool 和不整字节的整数在内存里扩成整字节。basalt 之间的调用约定（compiler.md 第 4 节）：标量直接传；成对的（切片、
@@ -94,7 +94,7 @@ pub const Llvm = struct {
     }
 };
 
-// 中间层（include/basalt.h 的“LLVM 的补充”，compiler/capi/llvm.cpp）：llvm-c 没有的，和 C++ 版的后端同一份做法
+// C++ 的薄层（include/basalt.h 的“LLVM 的补充”，native/）：llvm-c 没有的几样
 pub const Ext = struct {
     thin_bitcode: *fn (*llvm.Module) ?*llvm.MemoryBuffer, // ThinLTO 的“目标文件”：带摘要的 bitcode
     fuzzer_coverage: *fn (*llvm.Module) void, // libFuzzer 要的 SanitizerCoverage
@@ -138,7 +138,7 @@ pub const Ext = struct {
 // 优化备注的接收（user, kind：0 做了、1 没做、2 分析, pass, 文件, 行, 列, 说明；字符串只在调用里有效；几个线程同时调）
 pub const RemarkSink = *fn (?*anyopaque, i32, [*:0]const u8, [*:0]const u8, u32, u32, [*:0]const u8) void;
 
-// 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（同 capi.bsl 找 basalt.dll）
+// 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
 fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
     const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
     defer if (near) |p| mem.free(a, p);

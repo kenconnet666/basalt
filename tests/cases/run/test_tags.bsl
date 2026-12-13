@@ -1,7 +1,6 @@
 // 测试的标签（build.md 第 3 节）：@tag(.名字, …) 打一个或几个（slow 默认不跑、serial 一个个跑）；--tags= 选：
 // 不带 ! 的取并集（有其中一个才跑），带 ! 的去掉
 // #test
-// #stage0: skip C++ 版的第 0 级不认 @tag
 // #args: --tags=ci,net,!blocking
 // #output: ok   有 ci
 // #output: ok   有 net

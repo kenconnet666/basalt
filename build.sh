@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# 在 Linux（WSL 的 Debian 13）里构建 basalt 编译器、跑测试：
-#   bash build.sh [debug|release] [--test] [过滤的子串]   --test：单元测试、用例；没有过滤时还跑调试信息测试
+# 在 Linux（WSL 的 Debian 13）里构建 basalt、跑测试（同 build.ps1；docs/compiler.md 第 3 节）：
+#   bash build.sh [debug|release] [--test] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试
+# 先编 C++ 的薄层（native/ → build/<预设>/libbasalt.so），再拿种子（tools/seed.sh，上一次编好的 basalt）编 selfhost/ 出第一级，
+# 第一级再编自己出 build/<预设>/basalt（编得出来、能编自己才算数）。
 # 工具链是 tools/toolchain.sh 装的 LLVM 官方包（没装时先装）；另外要 cmake、ninja、python3、curl、zstd。
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,15 +23,20 @@ t0=$SECONDS
 step() { echo "---- $1: $((SECONDS - t0)) s"; t0=$SECONDS; }
 cmake --preset "$preset" >/dev/null
 cmake --build --preset "$preset"
-step "build the compiler"
-# basalt 写的语言服务器 / MCP（selfhost/）放在编译器和库旁边：插件选了 selfhost 时起它；按内容缓存，没改时很快
-# C++ 版是引导用的第 0 级：拿它编 selfhost/，编出来的 basalt 是 basalt 写的编译器（release 档；第十三批“自举”）
-"./build/$preset/basalt-stage0" build selfhost/main.bsl --release -o "build/$preset/basalt"
-step "build basalt"
+step "build the thin layer"
+seed="$(bash tools/seed.sh --print)/basalt"
+if [ ! -x "$seed" ]; then
+    echo "没有种子 $seed：从 GitHub Releases 下载一份放进去，或者用编好的 basalt：tools/seed.sh --update <它的目录>" >&2
+    exit 1
+fi
+# 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
+export BASALT_HOME="$PWD" BASALT_STD="$PWD/std/core"
+"$seed" build selfhost/main.bsl --release -o "build/$preset/basalt-stage1"
+step "build basalt (stage 1, by the seed)"
+"./build/$preset/basalt-stage1" build selfhost/main.bsl --release -o "build/$preset/basalt"
+step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then
     failed=0
-    "./build/$preset/basalt-stage0" test-self "$filter" || failed=1 # C++ 版自己的单元测试（第 0 级、中间层）
-    step "test-self"
     if [ -n "$filter" ]; then
         "./build/$preset/basalt" test-cases "$filter" | grep -v '^ok ' || failed=1
     else

@@ -1,4 +1,4 @@
-// basalt 的命令行（第十三批“自举”以后 basalt 就是这个程序；C++ 版只当引导的第 0 级 basalt-stage0）：
+// basalt 的命令行（编译器、测试、构建、格式化、语言服务器都在这个程序里；C++ 只留 native/ 的薄层）：
 // build / run / test / bench / fuzz / debug / check / fmt / fix / doc / add / explain / env / clean / test-cases，
 // lsp / mcp（标准输入输出上的语言服务器、MCP），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；不带命令时打用法
 import std.core.io;

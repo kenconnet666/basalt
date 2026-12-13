@@ -1,5 +1,4 @@
 // #Int 写错的（syntax.md 第 16 节）
-// #stage0: skip C++ 版的第 0 级没有 #Int
 
 const A = #Int(.unsigned, 0); // #error(S007): '#Int' makes u1
 const B = #Int(.wide, 8); // #error(S010): takes .signed or .unsigned

@@ -1,6 +1,5 @@
 // f128 的数学函数（调 glibc 的 sqrtf128 / sinf128 这类，Windows 上编译时报错：sema/float_f128_math_windows）
 // #only: linux
-// #stage0: skip C++ 版的第 0 级不认 f128
 // #output: sqrt 1.414213562373095048801688724209698 floor 2 fma 6
 // #output: sin true
 import std.core.io;

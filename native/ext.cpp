@@ -1,11 +1,8 @@
-// 自举的后端用的 LLVM 补充（docs/plan.md 第十三批“自举”的中间层；include/basalt.h 的“LLVM 的补充”一节）：llvm-c 没有的几样包成 C 函数，
-// 做法和 C++ 版的后端共用（target.cpp）。模块经 llvm-c 的句柄传进来：Windows 上自举的编译器载的 libLLVM-<版本>.dll 就是 basalt.dll 链的那个，
+// C 入口（include/basalt.h 的“LLVM 的补充”）：llvm-c 没有的几样包成 C 函数，自举的编译器（selfhost/codegen/emit.bsl 的 Ext）按名字取。模块经 llvm-c 的句柄传进来：Windows 上自举的编译器载的 libLLVM-<版本>.dll 就是 basalt.dll 链的那个，
 // Linux 上 LLVM 静态链在 libbasalt.so 里、两边取的是同一份——一个进程里只有一份 LLVM，句柄能直接 unwrap
-#define BASALT_BUILDING_LIB
-#include "../../include/basalt.h"
+#include "basalt.h"
 
-#include "build/driver.h"
-#include "codegen/codegen.h"
+#include "native.h"
 
 #include <llvm/IR/Module.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -49,6 +46,8 @@ char *dup(const std::string &s) {
 } // namespace
 
 extern "C" {
+
+BASALT_API void bs_free(char *p) { std::free(p); }
 
 BASALT_API void *bs_llvm_thin_bitcode(void *module) {
     llvm::SmallVector<char, 0> out;

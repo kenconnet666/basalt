@@ -1,8 +1,8 @@
-# 构建 basalt 编译器、跑测试（docs/compiler.md 第 3 节）：
-#   .\build.ps1                  debug 构建：C++ 版的第 0 级 build\win-debug\basalt-stage0.exe（和库 basalt.dll）编 selfhost/，
-#                                编出来的 build\win-debug\basalt.exe 是 basalt 写的编译器（release 档；第十三批“自举”）
-#   .\build.ps1 release          优化构建
-#   .\build.ps1 -Test            构建后跑单元测试、用例、调试信息测试（-Filter 子串：只跑名字 / 路径里有它的单元测试和用例）
+# 构建 basalt、跑测试（docs/compiler.md 第 3 节）：
+#   .\build.ps1                  debug 构建：先编 C++ 的薄层（native/ → build\win-debug\basalt.dll），再拿种子（tools\seed.ps1，上一次编好的 basalt）
+#                                编 selfhost/ 出第一级、第一级再编自己出 build\win-debug\basalt.exe（release 档；编得出来、能编自己才算数）
+#   .\build.ps1 release          薄层按 release 编
+#   .\build.ps1 -Test            构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
 param(
     [ValidateSet('debug', 'release')][string]$Config = 'debug',
@@ -33,21 +33,25 @@ cmake --preset $Preset | Out-Null
 if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }
-Step 'build the compiler'
-$Stage0 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage0.exe"
+Step 'build the thin layer'
+$Seed = Join-Path (& (Join-Path $PSScriptRoot 'tools\seed.ps1') -Print) 'basalt.exe'
+if (-not (Test-Path $Seed)) { throw "没有种子 $Seed：从 GitHub Releases 下载一份放进去，或者用编好的 basalt：tools\seed.ps1 -Update -From <它的目录>" }
+# 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
+$env:BASALT_HOME = $PSScriptRoot
+$env:BASALT_STD = Join-Path $PSScriptRoot 'std\core'
+$Stage1 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage1.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
-# 编辑器开着 basalt lsp 时 basalt.exe 被占着：先改个名再写（同 C++ 的链接前，tools/unlock_exe.cmake）
+# 编辑器开着 basalt lsp 时 basalt.exe 被占着：先改个名再写（tools/unlock_exe.cmake）
 cmake "-DEXE=$Exe" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake')
-# 第 0 级编 basalt（按内容缓存，没改时很快）
-& $Stage0 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Exe
-if ($LASTEXITCODE) { throw "构建 basalt 失败" }
-Step 'build basalt'
+& $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Stage1
+if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
+Step 'build basalt (stage 1, by the seed)'
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Exe
+if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
+Step 'build basalt (stage 2, by itself)'
 
 if ($Test) {
     $Failed = 0
-    & $Stage0 test-self $Filter # C++ 版自己的单元测试（第 0 级、中间层）
-    if ($LASTEXITCODE) { $Failed = 1 }
-    Step 'test-self'
     if ($Filter) { & $Exe test-cases $Filter | Where-Object { $_ -notmatch '^ok ' } } else { & $Exe test-cases | Where-Object { $_ -notmatch '^ok ' } } # 通过的不打
     if ($LASTEXITCODE) { $Failed = 1 }
     Step 'test-cases'

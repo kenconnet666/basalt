@@ -2,8 +2,8 @@
 """读工具链里 LLVM SDK 的 llvm-c 头文件，生成 selfhost/codegen/llvm.bsl：LLVM 的 C 接口的 basalt 绑定。
 
 做法（自己定的，自举 ④）：运行时按名字从 libLLVM（Windows 的 libLLVM-23.dll、Linux 的 libLLVM.so.23，和 basalt.dll 放在一起）
-取函数，同 selfhost/capi.bsl 载 basalt.dll；不改包的格式（package.jsonc 的 C 配置没有指到工具链里头文件的写法），
-LLVM 升级时重跑这个脚本。同时写 compiler/capi/llvm_c_symbols.txt（用到的函数名，Linux 上 libbasalt.so 照它链进来、露出去）。
+取函数（同 emit.bsl 载 basalt.dll 的 Ext）；不改包的格式（package.jsonc 的 C 配置没有指到工具链里头文件的写法），
+LLVM 升级时重跑这个脚本。同时写 native/llvm_c_symbols.txt（用到的函数名，Linux 上 libbasalt.so 照它链进来、露出去）。
 
   python tools/gen_llvm_c.py [SDK 的 include 目录]
 
@@ -271,7 +271,7 @@ def main():
 
     out = []
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"
-               "运行时按名字从 libLLVM 取函数（Api.load），同 selfhost/capi.bsl 载 basalt.dll。\n"
+               "运行时按名字从 libLLVM 取函数（Api.load），同 emit.bsl 载 basalt.dll 的 Ext。\n"
                "LLVM 的头文件和它的许可：Apache License v2.0 with LLVM Exceptions（https://llvm.org/LICENSE.txt）。\n*//\n")
     out.append("import std.core.c;\n")
     ver = re.search(r"llvm-sdk-(\d+)\.", os.path.abspath(inc))
@@ -315,7 +315,7 @@ def main():
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
         f.write(re.sub(r"\n{3,}", "\n\n", "\n".join(out)) + "\n")  # 段之间只空一行（同 basalt fmt）
     # Linux 上 libbasalt.so 静态链 LLVM：绑定用到的这些要整个链进来、露出去（CMakeLists.txt 读它，每个加 --undefined；版本脚本露出 LLVM*）
-    syms = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "compiler", "capi", "llvm_c_symbols.txt")
+    syms = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "native", "llvm_c_symbols.txt")
     with open(syms, "w", encoding="utf-8", newline="\n") as f:
         f.write("".join(n + "\n" for n, _, _ in fns))
     print("%d handles, %d structs, %d enums / constants, %d functions -> %s" % (len(set(opaque.values())), len(struct_out), len(enum_out), len(fns), os.path.normpath(dst)))

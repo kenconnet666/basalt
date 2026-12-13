@@ -3,8 +3,8 @@
     python tools/lsp_coverage.py std/core std/jsonrpc        # 目录或文件；默认 std
     python tools/lsp_coverage.py std/core --show 20          # 每个文件每样再列出前 20 个缺的
     python tools/lsp_coverage.py std/core --min 95           # 有文件哪一样低于 95% 时退出码 1
-    python tools/lsp_coverage.py std/lsp --server "C:/code/basalt/build/win-debug/basalt-stage0.exe lsp"
-                                                             # 换一个服务器（C++ 版的第 0 级；路径写绝对的）
+    python tools/lsp_coverage.py std/lsp --server "C:/path/to/other/basalt.exe lsp"
+                                                             # 换一个服务器（比如种子，量改之前的；路径写绝对的）
 
 起一个 basalt lsp（build/<预设>/basalt，或 --exe），一个一个打开文件，按词法把文件里的名字（去掉注释、字符串、关键字、
 基本类型名、# 开头的内建、_）一个个问：
@@ -30,8 +30,8 @@ import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# compiler/syntax/token.h 的 BS_KEYWORDS
-KEYWORDS = set(re.findall(r'X\(kw_\w+, "(\w+)"\)', (ROOT / 'compiler/syntax/token.h').read_text(encoding='utf-8')))
+# selfhost/syntax/lexer.bsl 的关键字表（.{ .text = "fn", .kind = .kw_fn }）
+KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', (ROOT / 'selfhost/syntax/lexer.bsl').read_text(encoding='utf-8')))
 BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'bf16', 'f32', 'f64', 'f80', 'f128', 'd64', 'd128', 'd256', 'd512',
                  'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')

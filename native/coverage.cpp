@@ -1,14 +1,11 @@
 // 覆盖率（--coverage，第八批；llvm.md 第 5 节、syntax.md 第 18 节）：
-// - 生成：emit_ir 在一段段代码前插 llvm.instrprof.increment、记下每个计数管的区域（哪些地方插见 emit_ir 的“覆盖率”一节）；
+// - 生成：自举的编译器（selfhost/codegen/coverage.bsl）在一段段代码前插 llvm.instrprof.increment、记下每个计数管的区域；
 //   这里把它们写成 LLVM 的覆盖映射：每个函数一条 __llvm_covfun、每个模块一条 __llvm_covmap（文件表）。格式见
 //   https://llvm.org/docs/CoverageMappingFormat.html，做法照 rustc 的 coverageinfo/mapgen（非 clang 的前端自己写映射）。
-//   计数的降级（InstrProfilingLoweringPass，target.cpp）和写 .profraw（compiler-rt 的 profile 运行时）同 clang 的 -fprofile-instr-generate
+//   计数的降级（InstrProfilingLoweringPass，ext.cpp）和写 .profraw（compiler-rt 的 profile 运行时）同 clang 的 -fprofile-instr-generate
 // - 报告：跑完在进程里合并 .profraw（同 llvm-profdata merge）、读回可执行文件里的映射（同 llvm-cov），按行算：
 //   打印每个文件跑到的行数和没跑到的行，写 lcov 给编辑器、LSP 标没跑到的行
-#include "codegen/codegen.h"
-#include "cinterop/cinterop.h"
-#include "syntax/token.h"
-#include "test.h"
+#include "native.h"
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -18,6 +15,8 @@
 #include <llvm/ProfileData/InstrProfReader.h>
 #include <llvm/ProfileData/InstrProfWriter.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/Process.h>
+#include <llvm/Support/Threading.h>
 #include <llvm/Support/Format.h>
 #include <llvm/Support/FormatVariadic.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -27,11 +26,43 @@
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 
 namespace bs {
 
 namespace cov = llvm::coverage;
+
+namespace {
+
+// 整行是 //* 或者 *//（块注释的开头、结尾；同词法的认法）
+enum class BlockMark { none, open, close };
+BlockMark block_mark(llvm::StringRef text, u32 line_begin) {
+    size_t eol = text.find('\n', line_begin);
+    llvm::StringRef t = text.slice(line_begin, eol == llvm::StringRef::npos ? text.size() : eol).trim(" \t\r");
+    return t == "//*" ? BlockMark::open : t == "*//" ? BlockMark::close : BlockMark::none;
+}
+
+// 先写进同目录的临时文件再改名：别的进程读到的要么是旧的要么是完整的新的；改名失败（Windows 上目标正被别人打开）时
+// 目标里已经是同样的内容也算成了
+bool write_file_atomic(const std::string &p, llvm::ArrayRef<char> data) {
+    static std::atomic<unsigned> serial{0};
+    llvm::sys::fs::create_directories(llvm::sys::path::parent_path(p));
+    std::string tmp = p + ".tmp" + std::to_string(llvm::sys::Process::getProcessId()) + "." + std::to_string(llvm::get_threadid()) + "." +
+                      std::to_string(serial.fetch_add(1));
+    std::error_code ec;
+    {
+        llvm::raw_fd_ostream os(tmp, ec, llvm::sys::fs::OF_None);
+        if (ec) return false;
+        os.write(data.data(), data.size());
+    }
+    if (!llvm::sys::fs::rename(tmp, p)) return true;
+    llvm::sys::fs::remove(tmp);
+    auto now = llvm::MemoryBuffer::getFile(p);
+    return now && (*now)->getBuffer() == llvm::StringRef(data.data(), data.size());
+}
+
+} // namespace
 
 std::string coverage_path(llvm::StringRef p) {
     llvm::SmallString<256> abs(p);
@@ -271,15 +302,6 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
     out << "coverage: lcov: " << coverage_path(lcov_path) << "\n"; // 编辑器插件从这行找 lcov
     if (!warning.empty()) out << "coverage: note: " << warning << "\n";
     return true;
-}
-
-// ---------------------------------------------------------------- 测试
-
-TEST("覆盖率：哪些行算代码（//* … *// 的块整个不算、能嵌套；字符串里的 // 不算注释；只有括号的不算）") {
-    std::vector<bool> c = code_lines("x = 1;\n  //*\na = 1;\n//*\nb\n*//\n*//\nconst s = \"//\";\ny(); // 行尾\n// d\n});\n\\\\ // e");
-    std::string bits;
-    for (bool b : c) bits += b ? '1' : '0';
-    CHECK_EQ(bits, std::string("100000011001"));
 }
 
 } // namespace bs

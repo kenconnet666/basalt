@@ -1,6 +1,5 @@
 // 二进制定点 #Fixed(T, F)（syntax.md 第 2 节，数的类型 ④）：存的是整数 raw，值是 raw / 2^F；* / 是 llvm.smul.fix / sdiv.fix（向下取整），
 // + - 比较是 raw 上的整数运算；字面量舍入到最近的一格；写出来是最短的、读回来一样的十进制；还有 std 的复数 math.Complex
-// #stage0: skip C++ 版的第 0 级没有 #Fixed
 // #output: q16 1.5 0.1 2.15001 0.5 -2.75 -1.5 true true 2.75 -2.75
 // #output: precise 0.100006 2 7 2.5 0.5 -2 1.5 32
 // #output: u8 15.94 15.94 0.15001 -0.0625

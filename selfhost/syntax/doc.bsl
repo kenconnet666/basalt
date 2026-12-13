@@ -647,11 +647,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.io;
-import std.core.io.process;
 import std.core.testing;
-import .lexer;
-import ..capi;
 
 fn find(text: []const u8, what: []const u8) u32 {
     return (text.index_of(what) orelse unreachable) as u32;
@@ -701,35 +697,4 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
     try #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0);
     const m = module_doc(a, &f) orelse unreachable;
     try #expect(m.summary == "版权\n模块说明");
-}
-
-fn same(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []const u8) !bool {
-    const mine = try dump(a, text);
-    defer mem.free(a, mine);
-    const theirs = try cc.docs_dump(a, text);
-    defer mem.free(a, theirs);
-    return lexer.same_dump(name, mine, theirs);
-}
-
-test "自举的文档注释：仓库里的每个 .bsl（整个、截在一半处）都和 C++ 版取得一样：模块说明、每个声明的文档和 Markdown、函数的签名" {
-    const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
-    if (lib == null) return;
-    mem.free(a, lib.?);
-    var cc = try capi.Compiler.load(a);
-    defer cc.deinit();
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    var files: List([]const u8) = .{};
-    defer files.deinit(al);
-    try lexer.repo_files(al, #src().file, &files);
-    var bad: u32 = 0;
-    for (files.items) |f| {
-        const text = try io.read_file(io.blocking(), al, f);
-        if (lexer.stage0_syntax(text)) continue; // C++ 版的第 0 级分析不了的语法
-        if (!(try same(al, &cc, f, text))) bad += 1;
-        if (!(try same(al, &cc, f, text[0 .. text.len / 2]))) bad += 1;
-    }
-    try #expect(bad == 0);
 }

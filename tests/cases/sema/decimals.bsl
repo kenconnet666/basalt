@@ -1,5 +1,4 @@
 // 十进制的检查（syntax.md 第 2 节）：字面量要精确、只隐式转不丢信息的、浮点和十进制不混
-// #stage0: skip C++ 版的第 0 级不认 d64 这些
 
 fn f(a: d64, b: d128, i: i64, j: i32, x: f64) void {
     const third: d64 = 1.0 / 3.0; // #error(S007): isn't exact in d64

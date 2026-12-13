@@ -1,6 +1,5 @@
 // f16 / bf16 / f80 / f128 的检查：只往不丢信息的一边隐式转（f16 和 bf16 谁也装不下谁）、常量要装得下、
 // 向量不收 f80、编译期的 f80 / f128 只认 f64 装得下的值（syntax.md 第 2 节）
-// #stage0: skip C++ 版的第 0 级不认这几个类型
 
 fn mix(h: f16, b: bf16, x: f80, q: f128) void {
     _ = h + b; // #error(S008): f16 and bf16 don't mix

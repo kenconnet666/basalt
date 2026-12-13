@@ -1,7 +1,6 @@
 // power assert（syntax.md 的测试一节）：#expect 失败时，条件里能打出来的子表达式按算的先后打出值（值只算一次）；
 // and 的右边只在左边成立时才算，不提前存
 // #test
-// #stage0: skip C++ 版的第 0 级不打子表达式
 // #exit: 1
 // #output:   price = 12.5
 // #output:   qty = 3
