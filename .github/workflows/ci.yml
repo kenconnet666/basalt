@@ -145,6 +145,45 @@ jobs:
       - name: 构建、测试
         run: bash build.sh debug --test
 
+  # 安卓的探路（用户 2026-12-13 定）：Linux 内核 + Bionic；编 C、链接用 GitHub 的 Linux 机器上预装的 NDK（ANDROID_NDK_LATEST_HOME）。
+  # aarch64 的用例只编、只链；x86_64 的在模拟器里跑（KVM，tools/android_run.sh 经 adb 推上去）。移植中：不挡 CI
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 装构建要的工具
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+      - name: 缓存下载好的工具链包
+        uses: actions/cache@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 编出 basalt
+        run: bash build.sh debug
+      - name: aarch64 安卓：用例只编、只链
+        shell: bash
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=aarch64-android --no-run | grep -v '^ok '
+      - name: 开 KVM（模拟器要）
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: x86_64 安卓模拟器里跑用例
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=x86_64-android --runner="bash tools/android_run.sh" | grep -v '^ok '
+
   # 别的平台的探路：运行时（C）在那台机器上本地编得过没有。还没移植前会失败，不算整个 CI 失败
   portability:
     strategy:

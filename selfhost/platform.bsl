@@ -9,7 +9,7 @@ GitHub CI 的 macOS 机器上探路（苹果的 SDK 不能随工具链分发，�
 import builtin;
 
 pub const Arch = enum { x86_64, aarch64 };
-pub const Os = enum { windows, linux, macos }; // 次序同检查器里的 builtin.Os
+pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
 pub const Target = struct {
     arch: Arch,
@@ -21,6 +21,7 @@ pub const Target = struct {
             .windows => if (self.arch == .x86_64) "x86_64-w64-windows-gnu" else "aarch64-w64-windows-gnu",
             .linux => if (self.arch == .x86_64) "x86_64-linux-gnu" else "aarch64-linux-gnu",
             .macos => if (self.arch == .x86_64) "x86_64-apple-macosx13.0" else "arm64-apple-macosx13.0", // 最低 macOS 13
+            .android => if (self.arch == .x86_64) "x86_64-linux-android24" else "aarch64-linux-android24", // 最低 API 24（Android 7）
         };
     }
 
@@ -59,7 +60,7 @@ pub const Target = struct {
     pub fn dll_suffix(self: Target) []const u8 {
         return switch (self.os) {
             .windows => ".dll",
-            .linux => ".so",
+            .linux, .android => ".so",
             .macos => ".dylib",
         };
     }
@@ -69,7 +70,7 @@ pub const Target = struct {
     pub fn basalt_lib(self: Target) []const u8 {
         return switch (self.os) {
             .windows => "basalt.dll",
-            .linux => "libbasalt.so",
+            .linux, .android => "libbasalt.so",
             .macos => "libbasalt.dylib",
         };
     }
@@ -85,6 +86,7 @@ pub const Target = struct {
             .windows => if (self.arch == .x86_64) "x86_64-windows" else "aarch64-windows",
             .linux => if (self.arch == .x86_64) "x86_64-linux" else "aarch64-linux",
             .macos => if (self.arch == .x86_64) "x86_64-macos" else "aarch64-macos",
+            .android => if (self.arch == .x86_64) "x86_64-android" else "aarch64-android",
         };
     }
 
@@ -100,6 +102,12 @@ pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else .x
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
 pub fn parse(s: []const u8) ?Target {
+    if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
+        const a = s[0 .. s.index_of("-") orelse s.len];
+        if (a == "x86_64" or a == "amd64") return .{ .arch = .x86_64, .os = .android };
+        if (a == "aarch64" or a == "arm64") return .{ .arch = .aarch64, .os = .android };
+        return null;
+    }
     var parts = s.split("-");
     const first = parts.next() orelse return null;
     const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else return null;
@@ -120,5 +128,7 @@ test "平台：--target 的写法" {
     try #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);
+    try #expect(parse("aarch64-linux-android24").?.eql(.{ .arch = .aarch64, .os = .android }));
+    try #expect(parse("x86_64-android").?.name() == "x86_64-android");
     try #expect(parse(host.name()).?.eql(host));
 }

@@ -158,10 +158,16 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tc = find_toolchain(al) orelse {
+    var tc = find_toolchain(al) orelse {
         io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
         return .{ .ok = false };
     };
+    if (opts.target.os == .android) { // 编 C、链接换成 NDK 的 clang
+        tc.clang = android_clang(al) orelse {
+            io.eprintln("error: building for Android needs the Android NDK: set ANDROID_NDK_HOME to it");
+            return .{ .ok = false };
+        };
+    }
     var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(opts.target.triple()) };
     defer reader.deinit();
     // --time-trace：LLVM 先载进来（记时间的是它），这个线程开始记；返回时写出去
@@ -849,6 +855,19 @@ fn copy_objects(al: mem.Allocator, objs: []const []const u8, dir: []const u8) bo
 fn target_args(al: mem.Allocator, t: platform.Target, argv: *List([]const u8)) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, t.march(), t.c_flag() }).!;
     if (darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
+}
+
+// 安卓：编 C、链接用 NDK 自带的 clang（它带 Bionic 的 sysroot 和安卓版的 compiler-rt，我们的 LLVM 包里没有）。
+// NDK 照 ANDROID_NDK_HOME、ANDROID_NDK_LATEST_HOME（GitHub 的 Linux 机器上预装的那份）、ANDROID_NDK_ROOT 找
+fn android_clang(al: mem.Allocator) ?[]const u8 {
+    const host = if (builtin.os == .windows) "windows-x86_64" else if (#tag_name(builtin.os) == "macos") "darwin-x86_64" else "linux-x86_64";
+    for ([_][]const u8{ "ANDROID_NDK_HOME", "ANDROID_NDK_LATEST_HOME", "ANDROID_NDK_ROOT" }) |v| {
+        const ndk = (process.env_var(al, v) catch null) orelse continue;
+        if (ndk.len == 0) continue;
+        const exe = fmt.alloc_print(al, $"{ndk}/toolchains/llvm/prebuilt/{host}/bin/clang{if (builtin.os == .windows) ".exe" else ""}").!;
+        if (toolchain.exists(exe)) return exe;
+    }
+    return null;
 }
 
 // macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
