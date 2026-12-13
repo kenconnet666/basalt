@@ -27,6 +27,7 @@ pub const Ref = struct {
     kind: SymbolKind = .local,
     is_mut: bool = false, // var 的局部 / 全局变量（着色时别的是 readonly）
     shorthand: bool = false, // 解构的简写 .x：既是字段名又是绑定的同名局部变量（改名时拆成 .x = 名字）
+    of_type: Span = .{}, // 值（变量、参数、字段）的类型是结构体 / 枚举 / 联合时它的声明（剥掉指针、可选）：悬停时展开它的成员
 };
 
 pub const Decl = struct { name: Span, kind: SymbolKind, is_mut: bool = false };
@@ -53,7 +54,32 @@ pub const CodeIndex = struct {
     fn ref(self: *CodeIndex, use: Span, at: Span, detail: []const u8, kind: SymbolKind, is_mut: bool, shorthand: bool) void {
         self.refs.push(self.a, .{ .use, .decl = at, .detail = mem.dupe(self.a, u8, detail).!, .kind, .is_mut, .shorthand }).!;
     }
+
+    // 刚记的那条引用的值的类型（悬停时展开）
+    fn typed(self: *CodeIndex, c: *Checker, t: ?*Type) void {
+        const d = type_decl(c, t orelse return) orelse return;
+        const items = self.refs.items;
+        items[^1].of_type = d;
+    }
 };
+
+// 值的类型的声明：剥掉单个指针和可选；写在源码里的结构体、枚举、联合才有（编译器造的、元组没有）
+pub fn type_decl(c: *Checker, t0: *Type) ?Span {
+    var t = t0;
+    while (true) {
+        switch (t.data) {
+            .pointer => |p| {
+                if (p.many) return null;
+                t = p.elem;
+            },
+            .optional => |o| t = o,
+            else => break,
+        }
+    }
+    const nt = t.named() orelse return null;
+    if (nt.name_span.end <= nt.name_span.begin) return null;
+    return c.at_unit(nt.unit, nt.name_span);
+}
 
 pub fn kind_of_type(t: *const Type) SymbolKind {
     return switch (t.data) {
@@ -118,8 +144,12 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
             var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, l.ty)}").!;
             if (body_resource(l.ty)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with 'defer {l.name}.deinit(…)', or hand it on").!;
             ix.ref(at, l.span, detail, if (l.is_param) .param else .local, l.is_mut, false);
+            ix.typed(c, l.ty);
         },
-        .global => |g| ix.ref(at, c.at_unit(g.unit, g.span), fmt.alloc_print(c.al(), $"{if (g.is_mut) "var " else "const "}{g.name}: {if (g.ty) |t| tname(c, t) else "?"}").!, if (g.is_mut) .variable else .constant, g.is_mut, false),
+        .global => |g| {
+            ix.ref(at, c.at_unit(g.unit, g.span), fmt.alloc_print(c.al(), $"{if (g.is_mut) "var " else "const "}{g.name}: {if (g.ty) |t| tname(c, t) else "?"}").!, if (g.is_mut) .variable else .constant, g.is_mut, false);
+            ix.typed(c, g.ty);
+        },
         .call => |cl| if (n.data == .call) fn_ref(c, ix, at, cl.callee),
         .fn_ref => |f| fn_ref(c, ix, at, f),
         .type_value => |t| {
@@ -147,6 +177,7 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
             const i = info.field_index(name) orelse return;
             const f = info.fields.items[i];
             ix.ref(use, where (f.span), fmt.alloc_print(c.al(), $"field {f.name}: {tname(c, f.ty)}").!, .field, false, shorthand);
+            ix.typed(c, f.ty);
         },
         .enum_ => |info| {
             const i = info.member_index(name) orelse return;

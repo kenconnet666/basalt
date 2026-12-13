@@ -175,11 +175,17 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var text: []const u8 = "";
     var docs: []const u8 = "";
     var at = Span{};
+    var expanded: []const u8 = ""; // 值的类型的轮廓（同 TS 悬停时的展开）：枚举的成员、结构体的字段、方法
     if (ref_at(an, unit, offset)) |r| {
         text = r.detail;
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
         if (r.kind == .function or r.kind == .method) {
             if (fn_named_at(an, a, r.decl)) |n| text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
+        }
+        if (is_type_kind(r.kind)) {
+            if (type_outline(an, a, r.decl)) |o| text = o;
+        } else if (r.of_type.end > r.of_type.begin) {
+            expanded = type_outline(an, a, r.of_type) orelse "";
         }
         docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
     } else if (decl_entry_at(an, unit, offset)) |d| { // 没人用到的声明
@@ -188,6 +194,9 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         at = d.name;
         if (d.kind == .function or d.kind == .method) {
             if (fn_named_at(an, a, d.name)) |n| text = doc.fn_signature(a, an.text_of(d.name.unit).bytes, n.data.fn_decl, null);
+        }
+        if (is_type_kind(d.kind)) {
+            if (type_outline(an, a, d.name)) |o| text = o;
         }
         docs = doc_of(an, a, d.name, d.kind, name);
     } else { // 别的表达式：最里面的那个的类型
@@ -199,8 +208,64 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         text = an.index.types.items[i].ty;
         at = an.index.types.items[i].span;
     }
-    const md = if (docs.len == 0) fmt.alloc_print(a, $"```basalt\n{text}\n```").! else fmt.alloc_print(a, $"```basalt\n{text}\n```\n---\n{docs}").!;
-    return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md } }, .range = an.range(at, enc) };
+    var md: List(u8) = .{};
+    md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```").!).!;
+    if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}").!).!;
+    if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```").!).!;
+    return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } }, .range = an.range(at, enc) };
+}
+
+fn is_type_kind(k: SymbolKind) bool {
+    return k == .struct_ or k == .enum_ or k == .union_ or k == .interface_;
+}
+
+// 一个类型展开成的轮廓（悬停用）：声明头照源码，字段 / 枚举的成员 / 联合的变体照源码（名字到值或者类型的结尾），
+// 方法写签名（同大纲）；超过 max 行的截断、说还有几个。decl 是类型的名字；找不到声明（编译器造的类型）是 null
+fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
+    if (!an.known(decl)) return null;
+    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) orelse return null;
+    const vd = node.data.var_decl;
+    const value = vd.value orelse return null;
+    const text = an.text_of(decl.unit).bytes;
+    const brace = text[value.span.begin..value.span.end].index_of("{") orelse return null;
+    var lines: List([]const u8) = .{};
+    defer lines.deinit(a);
+    switch (value.data) {
+        .container_type => |ct| {
+            for (ct.fields) |f| {
+                const end = if (f.value) |v| v.span.end else if (f.ty) |t| t.span.end else f.span.end;
+                lines.push(a, fmt.alloc_print(a, $"{text[f.span.begin..end]},").!).!;
+            }
+            for (ct.decls) |d| {
+                if (d.data == .fn_decl) lines.push(a, doc.fn_signature(a, text, d.data.fn_decl, null)).!;
+            }
+        },
+        .interface_type => |it| {
+            for (it.methods) |m| lines.push(a, doc.fn_signature(a, text, m.data.fn_decl, null)).!;
+        },
+        else => return null,
+    }
+    const max = 40;
+    var out: List(u8) = .{};
+    out.append_slice(a, text[node.span.begin .. value.span.begin + brace + 1]).!; // pub const Color = enum(u8) {
+    for (lines.items[0..#min(lines.items.len, max)]) |l| out.append_slice(a, fmt.alloc_print(a, $"\n    {l}").!).!;
+    if (lines.items.len > max) out.append_slice(a, fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more").!).!;
+    out.append_slice(a, "\n}").!;
+    return out.to_owned_slice(a).!;
+}
+
+// 名字从 name_at 起的类型声明（const X = struct / enum / union / interface { … }；套在类型里的也找）
+fn type_node(decls: []*ast.Node, name_at: u32) ?*ast.Node {
+    for (decls) |d| {
+        if (d.data != .var_decl) continue;
+        const vd = d.data.var_decl;
+        if (vd.name_span.begin == name_at) return d;
+        const v = vd.value orelse continue;
+        if (v.data == .container_type) {
+            if (type_node(v.data.container_type.decls, name_at)) |n| return n;
+        }
+    }
+    return null;
 }
 
 // 光标处的名字指的声明：在用到的地方就是它的声明，在声明上就是这个声明
@@ -1006,7 +1071,7 @@ const Fixture = struct {
                     const line = self.an.position(e.at.unit, e.at.begin, .utf8).line + 1;
                     out.push(a, fmt.alloc_print(a, $"{io.path.file_name(self.an.path_of(e.at.unit))}:{line}:{e.text}").!).!;
                 }
-                out.items.sort_by(str_less);
+                out.items.sort();
                 var joined: List(u8) = .{};
                 for (out.items, 0..) |x, i| {
                     if (i != 0) joined.append_slice(a, ", ").!;
@@ -1017,10 +1082,6 @@ const Fixture = struct {
         }
     }
 };
-
-fn str_less(x: *const []const u8, y: *const []const u8) bool {
-    return mem.less(x.*, y.*);
-}
 
 fn to_json(a: mem.Allocator, v: $T) []const u8 {
     var out: List(u8) = .{};
@@ -1048,6 +1109,24 @@ test "LSP 的查询：改名——类型、字段（解构和结构体字面量�
     try #expect(f.edits(m, f.pos(m, "len2"), "length2") == "geo.bsl:12:length2, main.bsl:8:length2");
     try #expect(f.edits(m, f.pos(m, "geo.len2"), "g").starts_with("error: a module's name"));
     try #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name");
+}
+
+test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值上另起一块是它的类型的轮廓）" {
+    const files = [_][2][]const u8{
+        .{ "app.bsl", "pub const Color = enum(u8) {\n    red,\n    green = 3,\n\n    pub fn warm(self: Color) bool {\n        return self == .red;\n    }\n};\n\nconst Point = struct { x: i32, y: i32 = 0 };\n\npub fn main() void {\n    const c: Color = .green;\n    const p = Point{ .x = 1 };\n    _ = c.warm();\n    _ = p.x;\n}\n" },
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_types", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const ht = to_json(a, hover(f.an, a, u, f.pos(u, "Color = .green"), .utf16)); // 类型名上
+    try #expect(ht.index_of("pub const Color = enum(u8) {") != null and ht.index_of("    red,") != null and ht.index_of("    green = 3,") != null);
+    try #expect(ht.index_of("pub fn warm(self: Color) bool") != null);
+    const hv = to_json(a, hover(f.an, a, u, f.pos(u, "c.warm"), .utf16)); // 值上：c: Color，下面是 Color 的轮廓
+    try #expect(hv.index_of("c: Color") != null and hv.index_of("    green = 3,") != null);
+    const hp = to_json(a, hover(f.an, a, u, f.pos(u, "p.x;"), .utf16));
+    try #expect(hp.index_of("const Point = struct {") != null and hp.index_of("    y: i32 = 0,") != null);
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {
