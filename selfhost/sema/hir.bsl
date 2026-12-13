@@ -82,6 +82,8 @@ pub const Function = struct {
     type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）
     making: bool = false, // 类型函数的实例正在跑（又要自己的结果是错）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
+    captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看
+    captured_by_value: bool = false, // #fn_box：上下文的字段就是值（不是地址）
     alloc_kind: AllocKind = .none, // 放进 std.core.mem.Allocator 函数表的 alloc / free：生成时标分配函数的属性（优化器认得出分配和释放）
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
 };

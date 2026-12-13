@@ -1509,6 +1509,7 @@ pub const Emitter = struct {
                 debug.variable(self, p, s, (i + 1) as u32);
             }
         }
+        if (f.captured.len != 0) debug.captured_vars(self, f); // lambda 抓到的变量按原名看
         self.loops.clear();
         self.defers.clear();
         self.scopes.clear();

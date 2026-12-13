@@ -937,6 +937,8 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     }
     func.body = blk;
     finish_body(&inner, func, n.span, errors);
+    func.captured = mem.dupe(b.al(), *hir.Local, frame.captured.items).!; // 调试信息：抓到的变量按原名看（生成时 debug.captured_vars）
+    func.captured_by_value = frame.boxed;
     func.todo = inner.todo;
     if (inner.todo) b.todo = true; // lambda 里还没移植的：外面的函数一起不比
     c.w.functions.push(c.w.a, func).!;

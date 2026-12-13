@@ -71,6 +71,9 @@ if ($Test) {
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'debug info tests'
+        python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Self $Lldb | Where-Object { $_ -notmatch '^ok ' } # 同一批交给 basalt 写的编译器编
+        if ($LASTEXITCODE) { $Failed = 1 }
+        Step 'selfhost debug info tests'
     }
     exit $Failed
 }

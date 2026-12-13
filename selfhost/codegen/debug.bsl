@@ -44,7 +44,7 @@ pub const Debug = struct {
 const dw_ate_boolean: u32 = 0x02;
 const dw_ate_float: u32 = 0x04;
 const dw_ate_signed: u32 = 0x05;
-const dw_ate_unsigned: u32 = 0x08;
+const dw_ate_unsigned: u32 = 0x07; // 0x08 是 DW_ATE_unsigned_char：CodeView 认不出 8 字节的“字符”，切片的 len、u32 这些在调试器里没有类型
 const dw_tag_structure_type: u32 = 0x13;
 const flag_prototyped: i32 = 1 << 8; // DIFlagPrototyped
 
@@ -192,6 +192,38 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
         api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, f, ln, ty, 1, 0, 0);
     const loc = api.di_builder_create_debug_location(e.ctx, ln, col(e, l.span), sc, d.inlined_at);
     _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
+}
+
+// lambda 抓到的外层变量在调试器里按原名看（同 C++ 版的 captured_vars）：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，
+// #fn_box 的字段就是值就取字段的地址），变量记成“在这个地址指着的地方”——DWARF 是 DW_OP_deref，CodeView 是引用
+// （CodeView 对栈上的变量只认一层 deref 或一个偏移；老的调试器不认 S_DEFRANGE_REGISTER_REL_INDIR，引用谁都认）
+pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
+    const d = e.dbg orelse return;
+    const sc = d.scope orelse return;
+    if (f.params.len == 0) return;
+    const cp = f.params[0];
+    if (cp.ty.data != .pointer) return; // 查询当值的生成器：上下文按值传，不管
+    const ct = cp.ty.data.pointer.elem;
+    if (ct.data != .struct_) return;
+    const cslot = e.locals.get(cp) orelse return;
+    const api = e.api;
+    const ctx = api.build_load2(e.b, e.ptr_t(), cslot, "");
+    const lt = e.struct_type(ct);
+    const fields = ct.data.struct_.fields.items.len;
+    for (f.captured, 0..) |l, j| {
+        if (j >= fields or l.hidden or l.name == "_") continue;
+        const field = api.build_struct_gep2(e.b, lt, ctx, e.field_slot(ct, j), "");
+        const addr = if (f.captured_by_value) field else api.build_load2(e.b, e.ptr_t(), field, "");
+        const slot = e.new_slot(cp.ty, fmt.alloc_print(e.names.allocator(), $"{l.name}.ref").!);
+        _ = api.build_store(e.b, addr, slot);
+        const fl = file(e, l.span.unit);
+        const ty = if (builtin.os == .windows) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty)) else di_type(e, l.ty); // DW_TAG_reference_type
+        const v = api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, fl, e.line(l.span), ty, 1, 0, 0);
+        var deref = [_]u64{0x06}; // DW_OP_deref
+        const expr = if (builtin.os == .windows) api.di_builder_create_expression(d.di, null, 0) else api.di_builder_create_expression(d.di, &deref, 1);
+        const loc = api.di_builder_create_debug_location(e.ctx, e.line(.{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }), col(e, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }), sc, d.inlined_at);
+        _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, expr, loc, api.get_insert_block(e.b));
+    }
 }
 
 fn small(n: u64) bool {

@@ -48,6 +48,8 @@ if [ "$test" = 1 ]; then
         step "test-cases --o2-again"
         python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" || failed=1
         step "debug info tests"
+        python3 tests/debug/debug.py "./build/$preset/basalt-selfhost" "$llvm/bin/lldb" | grep -v '^ok ' || failed=1 # 同一批交给 basalt 写的编译器编
+        step "selfhost debug info tests"
     fi
     exit $failed
 fi
