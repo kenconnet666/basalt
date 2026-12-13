@@ -146,7 +146,6 @@ pub const Options = struct {
     sanitize: u8 = 0, // builtin.sanitize：0 不查、1 address、2 thread（同 C++ 的 CheckOptions::sanitize）
     profile: bool = false, // builtin.profile：带剖析
     target: platform.Target = platform.host, // 目标平台：builtin.os / builtin.arch、#lanes、f128 的数学函数
-    decls_only: bool = false, // 只解析声明（转储对照用）：不查函数体、默认值、初值，不处理声明的属性（同 C++ 的 CheckOptions::decls_only）
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
@@ -159,7 +158,6 @@ pub fn check_world(w: *World) void {
     for (w.mods) |*m| collect_names(m);
     for (w.mods) |*m| resolve_decls(m);
     drain(w);
-    if (w.opts.decls_only) return;
     for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
         for (m.ct_decls.items, 0..) |n, i| run_comptime_block(m, n, i);
     }
@@ -230,7 +228,6 @@ pub const Checker = struct {
     ct_decls: List(*ast.Node) = .{}, // 顶层的 comptime { … }
     test_decls: List(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
     quiet_warnings: bool = false,
-    todo: bool = false, // 声明里碰到了还没移植的写法（编译期求值、类型函数……）：对照的测试跳过这个模块
     bodies: List(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
     next_body: usize = 0,
     instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
@@ -361,7 +358,6 @@ pub const World = struct {
     error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（生成时 codegen/emit.bsl 排；同 C++ 的 W.errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
-    resolve_todos: u32 = 0, // 解析类型时碰到还没移植的写法的次数（查函数体时多了：这个函数也算没查完，实例的签名里的错报在调用处）
     frames_ok: bool = false, // 协程的帧函数（std.core.co 的 frame_alloc / frame_free）找到了
     frame_alloc: ?*hir.Function = null, // 生成时协程调它们（HIR 里没有这两个调用）
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
@@ -373,11 +369,8 @@ pub const World = struct {
     escapes: List(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escape_clears: List(EscapeClear) = .{}, // defer 里给同一个地方赋了别的：出口时一定清了，不报
     escapes_reported: bool = false,
-    todo_sites: HashMap([]const u8, u32) = .{}, // 查函数体时碰到还没移植的写法：哪个文件的哪一行（body.bsl:120）、几次（挑下一块补什么）
-    todo_reasons: HashMap([]const u8, u32) = .{}, // 同上，细到原因（哪个内建、哪种节点）
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
-    skipped: List(Span) = .{}, // 还没移植、没查的地方（全局变量的初值、默认值、声明的属性……）：自举的对照不看这里的诊断和期望
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）

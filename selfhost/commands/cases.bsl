@@ -234,9 +234,9 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         why.append_slice(al, r.why).!;
     } else if (category == "sema") {
         const r = cases.check_case(g, file, true) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
-        ok = r.ok and r.skipped == 0 and r.todo_fns == 0;
+        ok = r.ok and r.skipped == 0;
         why.append_slice(al, r.why).!;
-        if (r.skipped != 0 or r.todo_fns != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations, {r.todo_fns} functions\n").!).!;
+        if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n").!).!;
     } else if (category == "run") {
         ok = run_case(g, al, file, &sp, false, cfg.target, out_dir, &why);
         if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg.target, out_dir, &why);

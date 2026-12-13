@@ -201,7 +201,6 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
         rep(b, "S027", span, $"{why}");
         return error_expr(b, span);
     }
-    if (b.todo) return error_expr(b, span);
     var slots: List(?*hir.Function) = .{};
     for (it.methods.items, 0..) |m, i| {
         const self_const = m.decl.params[0].ty.?.data.ptr_type.is_const;
@@ -692,7 +691,6 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
             const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) orelse continue) else FmtSpec{};
             // 洞在写插值字符串的那一处算（每次展开算一次）
             const v = check(home, hole, null);
-            if (home.todo) b.todo = true;
             chain_hole(b, home, &c, v, ps, part.span);
         }
     } else {
