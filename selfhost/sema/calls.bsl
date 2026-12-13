@@ -99,7 +99,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     if (nd.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, nd.unit, t, c, null);
                 }
                 const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null) orelse {
-                    rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'");
+                    if (!is_err(t)) rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'"); // 类型报过错的不再连带
                     return error_expr(b, n.span);
                 };
                 return call_direct(b, n, func, null, c);

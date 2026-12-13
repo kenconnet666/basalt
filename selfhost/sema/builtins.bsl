@@ -109,7 +109,16 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         var a = check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
         if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.?, a.span, .{ .tag_of = a });
-        if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .enum_name = a });
+        if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) {
+            // 编译期就知道的成员（comptime 参数、常量）：直接是名字的字符串常量（#compile_error 的插值、编译期的 if 都认）
+            const av = ct_value(b, a);
+            if (av.data == .int) {
+                for (a.ty.data.enum_.members.items) |m| {
+                    if (m.value == av.data.int) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = m.name });
+                }
+            }
+            return mk(b, tt.slice(tt.u8_t(), true), s, .{ .enum_name = a });
+        }
         rep(b, "S002", args[0].span, $"'#tag_name' takes an enum or a tagged union, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }

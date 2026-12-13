@@ -2583,18 +2583,25 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
 }
 
 // 顶层的 comptime { … }：一个编译期跑一次的函数（不生成；断言布局、查编译期算的表对不对用），模块的函数体都查完以后跑
-pub fn run_comptime_block(c: *Checker, n: *ast.Node, index: usize) void {
+// comptime { … } 块：查一遍、在编译期跑一次。x 是它所在的地方（顶层的是模块；类型里的带着类型和泛型实例的绑定），
+// site 是类型实例造出来的地方（块里报的错附注指过去：泛型的实参写错了，用的人要看那里）
+pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span) void {
     const blk_n = n.data.comptime_expr;
     if (blk_n.data != .block) return;
+    const c = x.c;
     const a = c.al();
     const tt = c.w.types;
     const decl = mem.create(a, ast.FnDecl).!;
     decl.* = .{ .name = "comptime block", .name_span = n.span, .body = blk_n };
     const func = mem.create(a, hir.Function).!;
-    func.* = .{ .decl, .display = "comptime block", .symbol = fmt.alloc_print(a, $"{c.src().prefix}.comptime.{index + 1}").!, .unit = c.unit, .ty = tt.function(&.{}, tt.void_t), .comptime_only = true };
+    func.* = .{ .decl, .display = "comptime block", .symbol, .unit = c.unit, .ty = tt.function(&.{}, tt.void_t), .comptime_only = true };
     c.w.functions.push(c.w.a, func).!;
     const errors = c.w.errors;
-    var b = Body{ .x = .{ .c }, .func, .ct_block_depth = 1 };
+    const first_diag = c.w.diags.items.len;
+    defer if (site) |s| {
+        if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, s, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.?)}' made here").!);
+    };
+    var b = Body{ .x, .func, .ct_block_depth = 1 };
     b.push_scope();
     const body = new_block(&b, blk_n.span);
     push_stmts(&b, body, blk_n.data.block.stmts);

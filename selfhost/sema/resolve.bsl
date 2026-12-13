@@ -414,7 +414,8 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
 fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
     const n = n0 orelse return null;
     switch (n.data) {
-        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .self_type => return resolve_type(x, n),
+        // 类型里的 pub const Error = error{ … }; 也是（以前漏了：用它写返回类型报“unknown type”）
+        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .self_type, .error_set_type, .fn_type => return resolve_type(x, n),
         .ident => |name| {
             if (bound(x, name)) |b| return switch (b.*) {
                 .ty => |t| t,
@@ -982,34 +983,57 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     }
     var given: List(hir.Value) = .{};
     defer given.deinit(x.al());
+    // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
+    const env = mem.create(x.al(), hir.Env).!;
+    env.* = .{};
+    const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
     for (args, 0..) |arg, i| {
-        if (is_type_kw(v.params[i].ty)) {
+        const p = v.params[i];
+        if (is_type_kw(p.ty)) {
             const t = resolve_type(x, arg);
             if (is_error(t)) return t;
             given.push(x.al(), .{ .ty = t }).!;
+            env.put(x.al(), p.name, .{ .ty = t }).!;
         } else {
-            given.push(x.al(), comptime_value(x, arg) orelse return x.error_t()).!;
+            // 参数写了类型（不带 $T）时照它查实参：.{ .closed, .open, .opened } 里的 .closed 要它落地
+            var want: ?*Type = null;
+            if (p.ty != null and !has_infer(p.ty)) {
+                const w = x.c.w;
+                const mark = w.mark();
+                const t = resolve_type(decl_ctx, p.ty);
+                if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
+            }
+            const val = comptime_value(x, arg, want) orelse return x.error_t();
+            given.push(x.al(), val).!;
+            env.put(x.al(), p.name, val).!;
         }
     }
     return type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
 }
 
-// 类型构造器的编译期实参：整数、bool、字符串（写字面量、常量的名字、编译期的式子都行；函数体里能用局部常量）
-fn comptime_value(x: Ctx, n: *ast.Node) ?hir.Value {
+// 类型构造器的编译期实参：整数、bool、字符串，或者由它们（和类型、枚举成员）组成的结构体、数组、元组（写字面量、常量的名字、
+// 编译期的式子都行；函数体里能用局部常量）。复合的按渲染出的键分实例（同函数的 comptime 参数，fsm.Machine 的转移表、ecs.World 的类型元组）
+fn comptime_value(x: Ctx, n: *ast.Node, want: ?*Type) ?hir.Value {
     switch (n.data) {
         .bool_lit => |b| return .{ .bool_ = b },
         .string_lit => |s| return .{ .str = .{ .text = s, .at = x.c.at(n.span) } },
         else => {},
     }
-    if (const_int(x, n, 0)) |v| return .{ .int = .{ .v, .ty = x.tt().untyped_int_t } };
-    const e = ct_known(if (x.scope) |sb| expr(sb, n, null) else check_outside(x, n, null));
+    if (want == null or want.?.is_int()) {
+        if (const_int(x, n, 0)) |v| return .{ .int = .{ .v, .ty = x.tt().untyped_int_t } };
+    }
+    const errors = x.c.w.errors;
+    const e = ct_known(if (x.scope) |sb| expr(sb, n, want) else check_outside(x, n, want));
+    if (x.c.w.errors != errors) return null; // 实参里有报过错的（.{ .a, .go, .d } 写错了名字）：不造实例，错不往里面带
     switch (e.data) {
         .int => |v| return .{ .int = .{ .v = v as i128, .ty = x.tt().untyped_int_t } },
         .bool_ => |v| return .{ .bool_ = v },
         .str => |t| return .{ .str = .{ .text = t, .at = x.c.at(n.span) } },
         else => {},
     }
-    if (!is_error(e.ty)) report(x, "S019", n.span, $"a type's compile-time argument must be an integer, a bool or a string known when compiling");
+    if (is_error(e.ty)) return null;
+    if (is_constant(e) and const_key(x.al(), e) != null) return .{ .expr = e as *anyopaque };
+    report(x, "S019", n.span, $"a type's compile-time argument must be known when compiling: an integer, a bool, a string, or a struct / array / tuple built from them");
     return null;
 }
 
@@ -1044,11 +1068,13 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
             if (is_type_kw(p.ty)) {
                 b = .{ .ty = resolve_type(x, dv) };
             } else {
-                b = comptime_value(x, dv) orelse return tt.error_t;
+                b = comptime_value(x, dv, if (p.ty != null and !has_infer(p.ty)) resolve_type(x, p.ty) else null) orelse return tt.error_t;
             }
             given.push(m.al(), b).!;
         }
-        if (b == .int and !is_type_kw(p.ty)) b = .{ .int = .{ .v = b.int.v, .ty = resolve_type(x, p.ty) } }; // 落到参数的类型上
+        if (b == .int and !is_type_kw(p.ty) and !has_infer(p.ty)) b = .{ .int = .{ .v = b.int.v, .ty = resolve_type(x, p.ty) } }; // 落到参数的类型上
+        // comptime table: $T：按常量的类型绑 T
+        if (b == .expr and p.ty != null and p.ty.?.data == .infer_type) env.put(m.al(), p.ty.?.data.infer_type, .{ .ty = hir.value_expr(b).ty }).!;
         env.put(m.al(), p.name, b).!;
     }
     // 实参里带着报过错的类型不造实例：错报过了，造出来里面的错一层层放大
@@ -1097,9 +1123,18 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
         },
         .int => |iv| fmt.alloc_print(a, $"{iv.v}").!,
         .bool_ => |v| if (v) "true" else "false",
-        .expr => if (key) (const_key(a, hir.value_expr(b)) orelse "?") else fmt.alloc_print(a, $"{types.type_name(a, hir.value_expr(b).ty)}{{…}}").!,
+        .expr => if (key) (const_key(a, hir.value_expr(b)) orelse "?") else short_const(a, hir.value_expr(b)),
     };
     return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…").! else s;
+}
+
+// 实例名里复合的编译期实参写短（报错、悬停里看的）：数组、元组、结构体是 .{…}，切片是 &.{…}，别的照类型名
+fn short_const(a: mem.Allocator, e: *const hir.Expr) []const u8 {
+    return switch (e.data) {
+        .struct_init, .array_init => ".{…}",
+        .const_slice => "&.{…}",
+        else => fmt.alloc_print(a, $"{types.type_name(a, e.ty)}{{…}}").!,
+    };
 }
 
 // 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空
@@ -1190,6 +1225,16 @@ fn resolve_named(c: *Checker, t: *Type) void {
     nd.state = .resolved;
     delegates(x, t); // 自己写了的方法都登记了：它们不生成
     apply_type_attrs(x, t);
+    if (nd.decl) |d| { // 类型里的 comptime { … }：排上，函数体都查完以后跑（run_type_blocks）
+        if (d.data == .container_type) {
+            var k: usize = 0;
+            for (d.data.container_type.decls) |n| {
+                if (n.data != .comptime_expr) continue;
+                c.w.type_blocks.push(c.w.a, .{ .ty = t, .node = n, .index = k }).!;
+                k += 1;
+            }
+        }
+    }
 }
 
 // 类型声明上的属性（类型解析完、方法都登记了以后）：@layout、@align 的位置、@flags 的位置；@derive 和 GPU 的布局是那一步
@@ -1817,7 +1862,7 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 nd.methods.put(x.al(), f.name, func).!;
                 if (lazy) func.sig_pending = true else resolve_signature(x.c.w, func);
             },
-            .var_decl => {},
+            .var_decl, .comptime_expr => {}, // comptime { … } 在类型解析完时排上（resolve_named）
             .use_decl => report(x, "S027", d.span, $"'use' goes inside an interface (it brings in another interface's methods)"),
             .unsupported => |what| x.c.unsupported(x.c.at(d.span), what),
             else => {
@@ -1826,7 +1871,7 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                     .enum_ => "enum",
                     .union_ => "union",
                 };
-                report(x, "S005", d.span, $"this can't be declared inside a {kind} (a type holds fields, 'const' / 'var' / 'fn' declarations and nested types)");
+                report(x, "S005", d.span, $"this can't be declared inside a {kind} (a type holds fields, 'const' / 'var' / 'fn' declarations, nested types and 'comptime {{ … }}' blocks)");
             },
         }
     }
