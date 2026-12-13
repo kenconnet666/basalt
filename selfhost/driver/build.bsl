@@ -925,28 +925,6 @@ fn android_clang(al: mem.Allocator) ?[]const u8 {
     return null;
 }
 
-// macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
-// 问一次记下（几个构建同时跑：问两次也一样）
-var sdk_path: ?[]const u8 = null;
-
-fn darwin_sdk(t: platform.Target) ?[]const u8 {
-    if (t.os != .macos) return null;
-    if (sdk_path) |p| return p;
-    const g = mem.gpa();
-    if (process.env_var(g, "SDKROOT") catch null) |v| {
-        if (v.len != 0) {
-            sdk_path = v;
-            return v;
-        }
-    }
-    var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
-    defer res.deinit(g);
-    if (res.code != 0) return null;
-    const p = mem.dupe(g, u8, res.stdout.trim()).!;
-    sdk_path = p;
-    return p;
-}
-
 // --cpu= 的档：空的是目标的默认档；native 问 LLVM 这台机器的 CPU 名字和特性（只对宿主）；记下来，几个构建同时跑也只问一次
 var native_cpu: ?platform.Cpu = null;
 
@@ -981,7 +959,7 @@ fn cxx_link_args(t: platform.Target) []const []const u8 {
 // clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
 fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *List([]const u8)) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, cpu.flag, t.c_flag() }).!;
-    if (darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
+    if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
 }
 
 fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
@@ -1288,7 +1266,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     argv.append_slice(al, extra).!;
     if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
         argv.push(al, "-fuse-ld=lld").!;
-        if (darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
+        if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
     } else if (t.is_windows()) {
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. ^4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书

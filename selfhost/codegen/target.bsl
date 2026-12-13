@@ -6,7 +6,6 @@ llvm-c 没有的（TargetOptions 的 FunctionSections / DataSections / UseInitAr
 做到链接、驱动那一步再补（docs/plan.md 的自举一行）。
 *//
 
-import builtin;
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
@@ -146,6 +145,10 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
         // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
         if (after == 0 and api.get_first_use(fv) != null) continue;
+        // 第二遍删了参数（跨函数的常量传播、死参数消除把它特化了）：第一遍后半的内联改了调用点（把传别的值的那处内联掉）以后，
+        // 剩下的调用点才都传同一个常量——IPSCCP 排在内联前面，是 LLVM 管线本来的先后（clang 一样），不是生成的写法收拾不完。
+        // 内联的代价按目标算：aarch64 上日期解析的 DateParser.digits 就是这样（2026-12-13 macOS 的 CI）
+        if (after != 0 and api.count_params(g) != api.count_params(fv)) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
         if (after < before and (before - after) as u64 * 10 > before) {
             report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
@@ -196,7 +199,7 @@ import .emit;
 import ..platform;
 
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
-test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
+test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);
     defer l.deinit();
@@ -225,9 +228,10 @@ test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     try #expect(c.span(ir).index_of("alloca") == null); // 栈槽消掉了
     const obj = try emit_object(api, a, m, tm);
     defer mem.free(a, obj);
-    if (builtin.os == .windows) {
-        try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == 0x86); // COFF 的 IMAGE_FILE_MACHINE_AMD64
-    } else {
-        try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == 62); // ELF 的 e_machine：EM_X86_64
+    const arm = platform.host.arch == .aarch64;
+    switch (platform.host.os) {
+        .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
+        .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
+        else => try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == (if (arm) 183 else 62)), // ELF 的 e_machine：EM_AARCH64、EM_X86_64
     }
 }

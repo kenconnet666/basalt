@@ -1781,6 +1781,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
         defer argv.deinit(al);
         try argv.append_slice(al, &.{ tc.clang, try fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
         if (builtin.os != .windows) try argv.push(al, "-fPIC");
+        if (toolchain.darwin_sdk(platform.host)) |sdk| try argv.append_slice(al, &.{ "-isysroot", sdk });
         try argv.append_slice(al, &.{ inc, "-include", stub, "-c", src, "-o", obj });
         var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);

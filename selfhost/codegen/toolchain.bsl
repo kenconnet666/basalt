@@ -9,6 +9,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
+import ..platform;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain.ps1
 pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain.sh
@@ -62,6 +63,28 @@ fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {
         dir = io.path.normalize(a, fmt.alloc_print(a, $"{dir}/..").!).!;
     }
     return null;
+}
+
+// macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
+// 编 C 的地方都要带上（构建、链接、测试的 JIT 编运行时）；问一次记下（几个构建同时跑：问两次也一样）
+var sdk_path: ?[]const u8 = null;
+
+pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
+    if (t.os != .macos) return null;
+    if (sdk_path) |p| return p;
+    const g = mem.gpa();
+    if (process.env_var(g, "SDKROOT") catch null) |v| {
+        if (v.len != 0) {
+            sdk_path = v;
+            return v;
+        }
+    }
+    var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
+    defer res.deinit(g);
+    if (res.code != 0) return null;
+    const p = mem.dupe(g, u8, res.stdout.trim()).!;
+    sdk_path = p;
+    return p;
 }
 
 import std.core.testing;
