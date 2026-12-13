@@ -138,17 +138,11 @@ const CASES = [
     ['on +', 'source.basalt - keyword.other.query.basalt', 0, 2],
     ['group', 'source.basalt - keyword.other.query.basalt'],
   ]],
-  // scope 是上下文关键字：只有「[(参数)] 名字 = / :」前面的算；using 不是关键字
-  ['    scope g = m.locked(), a = heap.Arena.init(c) {}', [
-    ['scope', 'keyword.control.scope.basalt'],
-  ]],
-  ['    scope(a) seen: Map = .{}; return take seen;', [
-    ['scope', 'keyword.control.scope.basalt'],
-    ['take', 'keyword.control.flow.basalt'],
-  ]],
-  ['    using(x); scope == 1;', [
+  // scope / take 第十四批去掉了（资源照 Zig 写 var + defer）：是普通的名字；using 也不是关键字
+  ['    using(x); scope == 1; take(y);', [
     ['using', 'entity.name.function.call.basalt'],
     ['scope', 'source.basalt - keyword.control.scope.basalt'],
+    ['take', 'entity.name.function.call.basalt'],
   ]],
   ['const p = .{ .x = 1 };', [
     ['.{', 'punctuation.section.braces.begin.basalt'],

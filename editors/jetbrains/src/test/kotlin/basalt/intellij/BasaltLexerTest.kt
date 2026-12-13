@@ -173,18 +173,18 @@ class BasaltLexerTest {
     }
 
     @Test
-    fun `fuzz 块、scope(参数) 名字 冒号、take 名字`() {
+    fun `fuzz 块；scope、take 是普通的名字（第十四批去掉了）`() {
         assertEquals(
             """
             KEYWORD 'fuzz'
             STRING '"p"'
-            KEYWORD 'scope'
+            FUNCTION_CALL 'scope'
             ( '('
             IDENTIFIER 'a'
             ) ')'
             IDENTIFIER 'm'
             OPERATOR ':'
-            KEYWORD 'take'
+            IDENTIFIER 'take'
             IDENTIFIER 'm'
             IDENTIFIER 'take'
             OPERATOR '='
@@ -195,10 +195,10 @@ class BasaltLexerTest {
     }
 
     @Test
-    fun `scope 只在「名字 =」前面算关键字，using 不是关键字`() {
+    fun `scope、using 都不是关键字`() {
         assertEquals(
             """
-            KEYWORD 'scope'
+            IDENTIFIER 'scope'
             IDENTIFIER 'g'
             OPERATOR '='
             IDENTIFIER 'using'
@@ -293,11 +293,11 @@ class BasaltLexerTest {
         )
     }
 
-    // 保留关键字以编译器为准（compiler/syntax/token.h 的 X(kw_…)）
+    // 保留关键字以编译器为准（basalt 写的词法器 selfhost/syntax/lexer.bsl 的 keywords 表：.{ .text = "and", .kind = .kw_and }）
     @Test
     fun `关键字和编译器一致`() {
-        val header = Files.readString(Path.of("../../compiler/syntax/token.h"))
-        val compiler = Regex("""X\(kw_\w+, "(\w+)"\)""").findAll(header).map { it.groupValues[1] }.toSortedSet()
+        val lexer = Files.readString(Path.of("../../selfhost/syntax/lexer.bsl"))
+        val compiler = Regex("""\.text = "(\w+)", \.kind = \.kw_\w+""").findAll(lexer).map { it.groupValues[1] }.toSortedSet()
         assertEquals(compiler, BasaltTokens.KEYWORDS.toSortedSet())
     }
 }

@@ -53,7 +53,7 @@ object BasaltTokens {
     @JvmField val COMMENTS = TokenSet.create(LINE_COMMENT, BLOCK_COMMENT)
     @JvmField val STRINGS = TokenSet.create(STRING, MULTILINE_STRING, ISTRING, ISTRING_LINE, CHAR)
 
-    /** 保留关键字（和 compiler/syntax/token.h 的 X(kw_…) 一致，测试对过） */
+    /** 保留关键字（和编译器的词法器 selfhost/syntax/lexer.bsl 的 keywords 表一致，测试对过） */
     val KEYWORDS: Set<String> = setOf(
         "and", "as", "async", "await", "break", "catch", "comptime", "const", "continue", "defer", "distinct", "else", "enum",
         "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "import", "inline", "interface", "null", "opaque",

@@ -2,7 +2,7 @@
   "name": "basalt",
   "displayName": "basalt",
   "description": "basalt language support: highlighting, diagnostics, hover, go to definition, references, outline and formatting from basalt lsp; run, test and debug .bsl programs",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "basalt",
   "private": true,
   "license": "UNLICENSED",
