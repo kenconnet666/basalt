@@ -1,6 +1,6 @@
 //*
 HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest_len、block_len、init / update / final）；
-常数时间的比较；系统的随机数（Windows 的 RtlGenRandom、Linux 的 getrandom）。
+常数时间的比较；系统的随机数（std.core.io.random_bytes）。
 
     var mac: [32]u8 = undefined;
     Hmac(Sha256).create(&mac, msg, key);
@@ -8,7 +8,7 @@ HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest
     Hkdf(Sha256).expand(okm[0..], info, prk);
 *//
 
-import builtin;
+import std.core.io;
 
 pub const Hmac(H: type) = struct {
     pub const mac_len: usize = H.digest_len;
@@ -94,23 +94,9 @@ pub fn timing_safe_eql(a: []const u8, b: []const u8) bool {
     return #black_box(diff) == 0;
 }
 
-@link_name("SystemFunction036") extern fn RtlGenRandom(buf: [*]u8, len: u32) u8;
-extern fn getrandom(buf: [*]u8, len: usize, flags: u32) isize;
-
-// 操作系统的密码学安全的随机数填满 buf（拿不到就停：没有随机数什么都不安全）
+// 操作系统的密码学安全的随机数填满 buf（std.core.io.random_bytes：Windows 的 RtlGenRandom、Linux / 安卓的 getrandom、macOS 的 getentropy）
 pub fn random_bytes(buf: []u8) void {
-    var done: usize = 0;
-    while (done < buf.len) {
-        const n = #min(buf.len - done, 1 << 20);
-        if (builtin.os == .windows) {
-            if (RtlGenRandom(buf.ptr + done, n as u32) == 0) #panic("std.crypto: RtlGenRandom failed");
-            done += n;
-        } else {
-            const got = getrandom(buf.ptr + done, n, 0);
-            if (got < 0) continue; // 被信号打断（EINTR）
-            done += got as usize;
-        }
-    }
+    io.random_bytes(buf);
 }
 
 // ---------------------------------------------------------------- 测试
