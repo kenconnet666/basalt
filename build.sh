@@ -60,7 +60,10 @@ if [ "$test" = 1 ]; then
                 if [ -x "$ds" ]; then export LLDB_DEBUGSERVER_PATH="$ds"; echo "debugserver: $ds"; break; fi
             done
         fi
-        python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" | grep -v '^ok ' || failed=1
+        lldb_tool="$llvm/bin/lldb"
+        # macOS：官方包的 lldb 没带 Python（basalt 的格式化器载不进去），用 Xcode 命令行工具里苹果的（同 basalt debug）
+        if [ "$(uname -s)" = Darwin ] && xcrun -f lldb >/dev/null 2>&1; then lldb_tool=$(xcrun -f lldb); fi
+        python3 tests/debug/debug.py "./build/$preset/basalt" "$lldb_tool" | grep -v '^ok ' || failed=1
         step "debug info tests"
     fi
     exit $failed

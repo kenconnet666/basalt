@@ -27,6 +27,7 @@ import .commands.cases as test_cases;
 import .driver.packages;
 import .driver.workspace;
 import .daemon.protocol;
+import .codegen.toolchain;
 import .daemon.server as daemon_server;
 import .platform;
 import builtin;
@@ -173,7 +174,7 @@ fn debug(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
         log.err("can't find the toolchain (lldb)");
         return 1;
     };
-    const lldb = io.path.sibling(al, tc.clang, if (builtin.os == .windows) "lldb.exe" else "lldb").!;
+    const lldb = toolchain.lldb(al, tc, false);
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
     argv.append_slice(al, &.{ lldb, "-o", fmt.alloc_print(al, $"command script import \"{tc.runtime}/basalt_lldb.py\"").!, "--", exe }).!;
@@ -198,13 +199,11 @@ fn env_cmd(a: mem.Allocator) u8 {
     json_field(al, &out, "target", c.span(platform.host.triple()), false);
     const tc = build.find_toolchain(al);
     if (tc) |t| {
-        const bin = io.path.parent(t.clang);
-        const ext = if (builtin.os == .windows) ".exe" else "";
         json_field(al, &out, "runtime", t.runtime, false);
         json_field(al, &out, "lldb_formatters", fmt.alloc_print(al, $"{t.runtime}/basalt_lldb.py").!, false);
         json_field(al, &out, "clang", t.clang, false);
-        json_field(al, &out, "lldb", fmt.alloc_print(al, $"{bin}/lldb{ext}").!, false);
-        json_field(al, &out, "lldb_dap", fmt.alloc_print(al, $"{bin}/lldb-dap{ext}").!, true);
+        json_field(al, &out, "lldb", toolchain.lldb(al, t, false), false);
+        json_field(al, &out, "lldb_dap", toolchain.lldb(al, t, true), true);
     } else {
         json_field(al, &out, "error", "can't find the toolchain (clang) or runtime/basalt_rt.c", true);
     }

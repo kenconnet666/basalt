@@ -65,6 +65,18 @@ fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {
     return null;
 }
 
+// 调试器（dap：lldb-dap）：macOS 上用 Xcode 命令行工具里苹果的（xcrun -f）——LLVM 官方包的 lldb 没带 Python，
+// basalt 的格式化器（runtime/basalt_lldb.py）载不进去；它的 debugserver 也没签名（2026-12-13 的 CI）。别的系统、找不到时用工具链里的。从 a 分配
+pub fn lldb(a: mem.Allocator, tc: Toolchain, dap: bool) []const u8 {
+    const name = if (dap) "lldb-dap" else "lldb";
+    if (#tag_name(builtin.os) == "macos") { // 系统按名字比：种子的 builtin.Os 还没有 macos
+        if (process.run(io.blocking(), a, .{ .argv = &.{ "xcrun", "-f", name }, .stdout = .pipe, .stderr = .pipe })) |res| {
+            if (res.code == 0 and res.stdout.trim().len != 0) return res.stdout.trim();
+        } else |_| {}
+    }
+    return fmt.alloc_print(a, $"{io.path.parent(tc.clang)}/{name}{if (builtin.os == .windows) ".exe" else ""}").!;
+}
+
 // macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
 // 编 C 的地方都要带上（构建、链接、测试的 JIT 编运行时）；问一次记下（几个构建同时跑：问两次也一样）
 var sdk_path: ?[]const u8 = null;
