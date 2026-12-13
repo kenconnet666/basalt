@@ -17,6 +17,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List, HashMap};
+import std.core.text.{LineIndex, line_starts};
 import std.lsp;
 import std.lsp.{Encoding, Text};
 import ..load;
@@ -115,7 +116,7 @@ pub const Analysis = struct {
             self.w.adjust_warnings();
         }
         self.lines = mem.alloc(al, []u32, p.units.items.len).!;
-        for (p.units.items, 0..) |u, i| self.lines[i] = line_starts(al, u.text);
+        for (p.units.items, 0..) |u, i| self.lines[i] = line_starts(al, u.text).!;
         return self;
     }
 
@@ -134,6 +135,11 @@ pub const Analysis = struct {
 
     pub fn text_of(self: *const Analysis, unit: u32) Text {
         return .{ .bytes = self.prog.units.items[unit].text, .lines = self.lines[unit] };
+    }
+
+    // 同一份行表按编译器的写法：行、列从 1 数，列按码点
+    pub fn lines_of(self: *const Analysis, unit: u32) LineIndex {
+        return .{ .text = self.prog.units.items[unit].text, .starts = self.lines[unit] };
     }
 
     // 模块的路径（照入口的写法拼的：诊断按它分文件，编辑器给的 URI 换回来的路径和它一样写）
@@ -183,15 +189,6 @@ fn c_str(p: [*:0]const u8) []const u8 {
     return p[0..n];
 }
 
-fn line_starts(a: mem.Allocator, text: []const u8) []u32 {
-    var out: List(u32) = .{};
-    out.push(a, 0).!;
-    for (text, 0..) |c, i| {
-        if (c == '\n') out.push(a, (i + 1) as u32).!;
-    }
-    return out.to_owned_slice(a).!;
-}
-
 // ---------------------------------------------------------------- 诊断
 
 // 一个文件的诊断（分析里的每个文件都有，没诊断的 items 是空的）
@@ -210,7 +207,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
             try files.items[u].items.push(a, .{ .range = an.range(.{ .unit = u, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
         } else { // 不是模块的文件（package.jsonc）：从磁盘读来换算位置
             const text = io.read_file(io.blocking(), a, d.file) catch "";
-            const t = Text{ .bytes = text, .lines = line_starts(a, text) };
+            const t = try Text.init(a, text);
             var at: ?usize = null;
             for (files.items, 0..) |f, i| {
                 if (f.path == d.file) at = i;
@@ -279,7 +276,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
         const i = at orelse blk: {
             const text = io.read_file(io.blocking(), a, x.file) catch continue;
             files.push(a, .{ .path = mem.dupe(a, u8, x.file).! }).!;
-            texts.push(a, .{ .bytes = text, .lines = line_starts(a, text) }).!;
+            texts.push(a, Text.init(a, text).!).!;
             break :blk files.items.len - 1;
         };
         const t = texts.items[i];

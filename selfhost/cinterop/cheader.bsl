@@ -6,6 +6,7 @@ export 的函数生成 C 头文件（syntax.md 第 17.6 节；同 C++ 版 compil
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.hash;
 import std.core.collections.{List, HashMap};
@@ -36,7 +37,7 @@ pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: 
     }
     if (protos.items.len == 0) return "";
     var guard = mem.dupe(a, u8, name).!;
-    for (guard) |*ch| ch.* = if (is_alnum(ch.*)) upper(ch.*) else '_';
+    for (guard) |*ch| ch.* = if (ascii.is_alnum(ch.*)) ascii.to_upper(ch.*) else '_';
     var h: List(u8) = .{};
     h.append_slice(a, fmt.alloc_print(a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n").!).!;
     h.append_slice(a, fmt.alloc_print(a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n").!).!;
@@ -54,14 +55,6 @@ fn error_names(a: mem.Allocator, w: *const World) [][]const u8 {
     while (it.next()) |n| out.push(a, n).!;
     out.items.sort_by(|x, y| mem.less(x.*, y.*));
     return out.to_owned_slice(a).!;
-}
-
-fn is_alnum(ch: u8) bool {
-    return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9');
-}
-
-fn upper(ch: u8) u8 {
-    return if (ch >= 'a' and ch <= 'z') ch - 32 else ch;
 }
 
 // 参数名是 C / C++ 的关键字时后面加 _（basalt 里 new、class 这些是普通的名字）
@@ -271,7 +264,7 @@ fn guarded(a: mem.Allocator, name: []const u8, d: []const u8) []const u8 {
 fn c_name(a: mem.Allocator, s: []const u8) []const u8 {
     const out = mem.dupe(a, u8, s).!;
     for (out) |*ch| {
-        if (!is_alnum(ch.*)) ch.* = '_';
+        if (!ascii.is_alnum(ch.*)) ch.* = '_';
     }
     return out;
 }

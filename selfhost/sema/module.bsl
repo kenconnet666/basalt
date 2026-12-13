@@ -6,6 +6,8 @@
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List};
 import ..load;
@@ -13,14 +15,6 @@ import ..syntax.ast;
 import ..syntax.lexer;
 import ..syntax.doc;
 import .code_index;
-
-fn is_upper(c: u8) bool {
-    return c >= 'A' and c <= 'Z';
-}
-
-fn is_lower(c: u8) bool {
-    return c >= 'a' and c <= 'z';
-}
 
 // 名字拆成词：下划线分开，小写 / 数字后面的大写开新词（parseJson），连着的大写后面跟小写时最后一个大写开新词（HTTPServer → HTTP Server）；
 // 数字跟着前面的词（Vec2、utf8）。词是 s 的切片
@@ -34,7 +28,7 @@ fn name_words(a: mem.Allocator, s: []const u8, out: *List([]const u8)) void {
             start = i + 1;
             continue;
         }
-        if (is_upper(c) and i > start and (!is_upper(s[i - 1]) or (i + 1 < s.len and is_lower(s[i + 1])))) {
+        if (ascii.is_upper(c) and i > start and (!ascii.is_upper(s[i - 1]) or (i + 1 < s.len and ascii.is_lower(s[i + 1])))) {
             out.push(a, s[start..i]).!;
             start = i;
         }
@@ -55,7 +49,7 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     for (words.items) |w| {
         if (!pascal and out.items.len > lead) out.push(a, '_').!;
         for (w, 0..) |c, i| {
-            const x = if (pascal and i == 0) (if (is_lower(c)) c - 32 else c) else (if (is_upper(c)) c + 32 else c);
+            const x = if (pascal and i == 0) (if (ascii.is_lower(c)) c - 32 else c) else (if (ascii.is_upper(c)) c + 32 else c);
             out.push(a, x).!;
         }
     }
@@ -73,7 +67,7 @@ pub fn collect_names(c: *Checker) void {
 // @allow(.种类)：按写法记下它管的范围——函数、常量 / 变量（顺带类型）、import、test、字段 / 变体 / 成员、循环，
 // 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
 fn collect_allows(c: *Checker) void {
-    var lines: ?doc.Lines = null;
+    var lines: ?LineIndex = null;
     var nodes: List(*ast.Node) = .{};
     defer nodes.deinit(c.al());
     for (c.src().module.decls) |d| ast.walk(c.al(), d, &nodes).!;
@@ -96,7 +90,7 @@ fn collect_allows(c: *Checker) void {
     }
 }
 
-fn add_allow(c: *Checker, lines: *?doc.Lines, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
+fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
     var kinds: u32 = 0;
     for (attrs) |a| {
         if (a.name != "allow") continue;
@@ -112,7 +106,7 @@ fn add_allow(c: *Checker, lines: *?doc.Lines, attrs: []ast.Attr, decl_begin: u32
     if (kinds == 0) return;
     var begin = decl_begin;
     for (attrs) |a| begin = #min(begin, a.span.begin);
-    if (lines.* == null) lines.* = doc.Lines.init(c.al(), c.src().text);
+    if (lines.* == null) lines.* = LineIndex.init(c.al(), c.src().text).!;
     if (doc.doc_before(c.al(), &lines.*.?, begin)) |d| begin = #min(begin, d.span.begin);
     c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds }).!;
 }
@@ -181,7 +175,7 @@ fn makes_type(n: *const ast.Node) bool {
 }
 
 fn is_pascal(name: []const u8) bool {
-    return name.len > 0 and is_upper(name[0]);
+    return name.len > 0 and ascii.is_upper(name[0]);
 }
 
 // 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：同 C++ 的 looks_like_type

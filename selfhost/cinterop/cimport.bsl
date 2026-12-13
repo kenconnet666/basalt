@@ -16,6 +16,7 @@ typeof 里放类型名对函数指针、数组都成立；匿名的结构体 / �
 
 import std.core.c;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, Set};
 import ..syntax.lexer;
@@ -263,7 +264,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
                     var n: u32 = 0;
                     while (i < src.len) : (n += 1) {
                         const h = src[i];
-                        const d: u32 = if (h >= '0' and h <= '9') h - '0' else if (h >= 'a' and h <= 'f') h - 'a' + 10 else if (h >= 'A' and h <= 'F') h - 'A' + 10 else break;
+                        const d = (ascii.hex_value(h) orelse break) as u32;
                         v = v * 16 + d;
                         i += 1;
                     }

@@ -9,6 +9,7 @@ pub 的常量、全局变量；类型构造器；接口的方法。不等检查�
 *//
 
 import std.core.mem;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
@@ -47,7 +48,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             io.eprintln($"error: can't write {file}");
             return 1;
         };
-        const lines = doc.Lines.init(al, u.text);
+        const lines = LineIndex.init(al, u.text).!;
         const m = doc.module_doc(al, &lines);
         const summary = if (m != null and m.?.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}").! else "";
         index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n").!).!;
@@ -65,7 +66,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 // 一个模块的 Markdown
 fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
     const text = u.text;
-    const lines = doc.Lines.init(al, text);
+    const lines = LineIndex.init(al, text).!;
     var out: List(u8) = .{};
     out.append_slice(al, fmt.alloc_print(al, $"# {u.prefix}\n\n").!).!;
     append_doc(al, &out, doc.module_doc(al, &lines));
@@ -100,7 +101,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
     return out.to_owned_slice(al).!;
 }
 
-fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const doc.Lines, v: *const ast.VarDecl, c: *const ast.Container) void {
+fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const LineIndex, v: *const ast.VarDecl, c: *const ast.Container) void {
     const what = switch (c.kind) {
         .struct_ => "Fields",
         .enum_ => "Members",

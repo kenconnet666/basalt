@@ -16,6 +16,7 @@
 
 import builtin;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
@@ -164,27 +165,19 @@ fn is_dir(p: []const u8) bool {
     return s.is_dir;
 }
 
-fn is_alpha(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
-}
-
-fn is_digit(c: u8) bool {
-    return c >= '0' and c <= '9';
-}
-
 // 名字的一段：不是名字的字符换成 _，数字开头的前面加 _
 pub fn name_part(a: mem.Allocator, s: []const u8) []const u8 {
     var out: List(u8) = .{};
-    if (s.len == 0 or is_digit(s[0])) out.push(a, '_').!;
-    for (s) |c| out.push(a, if (is_alpha(c) or is_digit(c) or c == '_') c else '_').!;
+    if (s.len == 0 or ascii.is_digit(s[0])) out.push(a, '_').!;
+    for (s) |c| out.push(a, if (ascii.is_alpha(c) or ascii.is_digit(c) or c == '_') c else '_').!;
     return out.to_owned_slice(a).!;
 }
 
 // 能当代码里的名字（字母、数字、_，不以数字开头）
 fn good_name(s: []const u8) bool {
-    if (s.len == 0 or is_digit(s[0])) return false;
+    if (s.len == 0 or ascii.is_digit(s[0])) return false;
     for (s) |c| {
-        if (!(is_alpha(c) or is_digit(c) or c == '_')) return false;
+        if (!(ascii.is_alpha(c) or ascii.is_digit(c) or c == '_')) return false;
     }
     return true;
 }
@@ -1149,15 +1142,6 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
 }
 
 // ---------------------------------------------------------------- 对照的测试用的入口
-
-// path 所在的目录（带结尾的 /）；没有目录是 "./"
-pub fn dir_of(path: []const u8) []const u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    return if (cut > 0) path[0..cut] else "./";
-}
 
 // 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
 fn mentions_decimal(text: []const u8) bool {

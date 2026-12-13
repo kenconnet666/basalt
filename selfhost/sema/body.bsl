@@ -6,6 +6,7 @@ switch、for、捕获，函数体以外的一段表达式（初值、默认值�
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
@@ -1208,7 +1209,7 @@ fn mentions_word(text: []const u8, name: []const u8) bool {
 }
 
 fn is_word_byte(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c >= 0x80;
+    return ascii.is_ident(c) or c >= 0x80; // UTF-8 的多字节也算名字里的
 }
 
 fn warn_release_hints(b: *Body) void {

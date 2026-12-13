@@ -10,6 +10,7 @@ fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）�
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
@@ -17,7 +18,6 @@ import std.core.collections.{List, Set};
 import std.core.sync;
 import ..load;
 import ..platform;
-import ..syntax.doc;
 import ..sema.types;
 import ..sema.checker.{World, Span, Severity, Diag, check_world};
 import std.core.json;
@@ -315,7 +315,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理（Mach-O 的 ld64.lld 照 ld64 的写法）
     if (thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{cache_root}/lto").! else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!;
     const exe = mem.dupe(a, u8, exe_path).!;
-    io.blocking().make_path(load.dir_of(exe)) catch {};
+    io.blocking().make_path(io.path.parent(exe)) catch {};
     tr.begin(al, "link", "");
     const linked = link(al, tc, opts.target, objs.items, link_args.items, exe);
     tr.end();
@@ -326,9 +326,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.target.is_windows() and opts.sanitize == 1) {
         // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑；同 C++ 的驱动）
         for ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) |dll| {
-            const to = fmt.alloc_print(al, $"{load.dir_of(exe)}{dll}").!;
+            const to = io.path.sibling(al, exe, dll).!;
             if (toolchain.exists(to)) continue;
-            const bytes = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{load.dir_of(tc.clang)}{dll}").!) catch {
+            const bytes = io.read_file(io.blocking(), al, io.path.sibling(al, tc.clang, dll).!) catch {
                 io.eprintln($"error: can't read {dll} from the toolchain");
                 return .{ .ok = false };
             };
@@ -422,7 +422,7 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     } else {
         extra.append_slice(al, &.{ "-shared", "-Wl,-Bsymbolic" }).!; // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
     }
-    io.blocking().make_path(load.dir_of(opts.patch)) catch {};
+    io.blocking().make_path(io.path.parent(opts.patch)) catch {};
     if (!link(al, tc, opts.target, objs, extra.items, opts.patch)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
@@ -445,7 +445,7 @@ fn coverage_setup(al: mem.Allocator, p: *const load.Program, out_dir: []const u8
         files[i] = c.dupe_z(al, cov_path(al, u.path)).!.ptr;
     }
     const raw = cov_path(al, fmt.alloc_print(al, $"{out_dir}/coverage/{p.units.items[0].prefix}{suffix}.profraw").!);
-    io.blocking().make_path(load.dir_of(raw)) catch {};
+    io.blocking().make_path(io.path.parent(raw)) catch {};
     return .{ .units, .files, .profraw = c.dupe_z(al, raw).!.ptr };
 }
 
@@ -674,7 +674,7 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     var bad = false;
     for (w.vectorize_required.items) |s| {
         const u = w.prog.units.items[s.unit];
-        const lines = doc.Lines.init(al, u.text);
+        const lines = LineIndex.init(al, u.text).!;
         const line = lines.line_of(s.begin);
         const col = lines.col_of(s.begin);
         var done = false;
@@ -976,7 +976,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     }
     if (!run_tool(al, argv.items, "linking")) return false;
     if (t.os == .macos) { // Mach-O 的链接器不拷调试信息（留在目标文件里）：dsymutil 收进旁边的 .dSYM，lldb、ASan、panic 的回溯按它找 .bsl 的行
-        const dsymutil = fmt.alloc_print(al, $"{load.dir_of(tc.clang)}dsymutil").!;
+        const dsymutil = io.path.sibling(al, tc.clang, "dsymutil").!;
         return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
     }
     return true;
@@ -1121,11 +1121,10 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
 // 工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；接在末尾，不遮住用户自己的同名工具）
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) orelse "";
-    const lib = fmt.alloc_print(al, $"{load.dir_of(exe)}{platform.host.basalt_lib()}").!;
+    const lib = io.path.sibling(al, exe, platform.host.basalt_lib()).!;
     if (toolchain.exists(lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
     const tc = find_toolchain(al) orelse return;
-    var bin = load.dir_of(tc.clang);
-    if (bin.len > 1) bin = bin[0..^1]; // 去掉末尾的 /
+    const bin = io.path.parent(tc.clang);
     const sep: []const u8 = if (builtin.os == .windows) ";" else ":";
     const cur = (process.env_var(al, "PATH") catch null) orelse "";
     var it = cur.split(sep);
@@ -1138,12 +1137,8 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
 
 // 工具链：先按 BASALT_LIB（编译器的库）所在的地方找，再按这个程序所在的地方找
 pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
-    return toolchain.find(al, toolchain.compiler_dir(al) orelse dir_of_exe(al));
-}
-
-fn dir_of_exe(al: mem.Allocator) []const u8 {
-    const exe = (process.exe_path(al) catch null) orelse return ".";
-    return load.dir_of(exe);
+    const exe = (process.exe_path(al) catch null) orelse "";
+    return toolchain.find(al, toolchain.compiler_dir(al) orelse io.path.parent(exe));
 }
 
 // ---------------------------------------------------------------- 诊断
@@ -1152,7 +1147,7 @@ fn dir_of_exe(al: mem.Allocator) []const u8 {
 const Lines = struct {
     al: mem.Allocator,
     p: *load.Program,
-    tables: List(?doc.Lines) = .{},
+    tables: List(?LineIndex) = .{},
 
     fn init(al: mem.Allocator, p: *load.Program) Lines {
         var l = Lines{ .al, .p };
@@ -1160,8 +1155,8 @@ const Lines = struct {
         return l;
     }
 
-    fn get(self: *Lines, unit: u32) *doc.Lines {
-        if (self.tables.items[unit] == null) self.tables.items[unit] = doc.Lines.init(self.al, self.p.units.items[unit].text);
+    fn get(self: *Lines, unit: u32) *LineIndex {
+        if (self.tables.items[unit] == null) self.tables.items[unit] = LineIndex.init(self.al, self.p.units.items[unit].text).!;
         return &self.tables.items[unit].?;
     }
 };
@@ -1187,7 +1182,7 @@ fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8,
 }
 
 // 诊断下面的那一行源码和 ^（同 C++ 版的 Diags::render）：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
-fn snippet(al: mem.Allocator, ls: *const doc.Lines, indent: []const u8, begin: u32, end: u32) void {
+fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32) void {
     const text = ls.text;
     const line = ls.line_of(begin);
     const first = ls.starts[line - 1] as usize;
@@ -1217,18 +1212,18 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
     const path = io.path.display(al, d.file).!;
     const text = io.read_file(io.blocking(), al, d.file) catch {
         if (json_form) {
-            io.eprintln($"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},\"file\":{json_str(al, path)},\"message\":{json_str(al, d.message)}}}");
+            io.eprintln($"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},\"file\":{json.quote(al, path).!},\"message\":{json.quote(al, d.message).!}}}");
         } else {
             io.eprintln($"{path}: error[{d.code}]: {d.message}");
         }
         return;
     };
-    const ls = doc.Lines.init(al, text);
+    const ls = LineIndex.init(al, text).!;
     if (json_form) {
         var out: List(u8) = .{};
         defer out.deinit(al);
-        out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"error\",\"code\":{json_str(al, d.code)},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json_str(al, d.message)}").!).!;
-        if (d.fix) |f| out.append_slice(al, fmt.alloc_print(al, $",\"fixes\":[{{\"title\":{json_str(al, f.title)},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json_str(al, f.text)}}}]}}]").!).!;
+        out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json.quote(al, d.message).!}").!).!;
+        if (d.fix) |f| out.append_slice(al, fmt.alloc_print(al, $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json.quote(al, f.text).!}}}]}}]").!).!;
         out.push(al, '}').!;
         io.eprintln(out.items);
         return;
@@ -1239,17 +1234,10 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
 
 // ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json，同 C++ 版的 json_diag）
 
-fn json_str(al: mem.Allocator, s: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    var w = io.ListWriter{ .list = &out, .a = al };
-    json.write_string(w.writer(), s) catch {};
-    return out.to_owned_slice(al).!;
-}
-
 // "file":…,"line":…,"col":…,"end_line":…,"end_col":…（行列从 1 数，列按码点）
-fn json_span(al: mem.Allocator, path: []const u8, ls: *const doc.Lines, begin: u32, end0: u32) []const u8 {
+fn json_span(al: mem.Allocator, path: []const u8, ls: *const LineIndex, begin: u32, end0: u32) []const u8 {
     const end = #max(begin, end0);
-    return fmt.alloc_print(al, $"\"file\":{json_str(al, path)},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}").!;
+    return fmt.alloc_print(al, $"\"file\":{json.quote(al, path).!},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}").!;
 }
 
 fn json_where(al: mem.Allocator, lines: *Lines, s: Span) []const u8 {
@@ -1269,13 +1257,13 @@ fn severity_word(sev: Severity) []const u8 {
 fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
     var out: List(u8) = .{};
     out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"{severity_word(d.severity)}\"").!).!;
-    if (d.code.len != 0) out.append_slice(al, fmt.alloc_print(al, $",\"code\":{json_str(al, d.code)}").!).!;
-    out.append_slice(al, fmt.alloc_print(al, $",{json_where(al, lines, d.span)},\"message\":{json_str(al, d.message)}").!).!;
+    if (d.code.len != 0) out.append_slice(al, fmt.alloc_print(al, $",\"code\":{json.quote(al, d.code).!}").!).!;
+    out.append_slice(al, fmt.alloc_print(al, $",{json_where(al, lines, d.span)},\"message\":{json.quote(al, d.message).!}").!).!;
     if (d.notes.items.len != 0) {
         out.append_slice(al, ",\"notes\":[").!;
         for (d.notes.items, 0..) |n, i| {
             if (i != 0) out.push(al, ',').!;
-            out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"note\",{json_where(al, lines, n.span)},\"message\":{json_str(al, n.message)}}}").!).!;
+            out.append_slice(al, fmt.alloc_print(al, $"{{\"severity\":\"note\",{json_where(al, lines, n.span)},\"message\":{json.quote(al, n.message).!}}}").!).!;
         }
         out.push(al, ']').!;
     }
@@ -1283,10 +1271,10 @@ fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
         out.append_slice(al, ",\"fixes\":[").!;
         for (d.fixes.items, 0..) |f, i| {
             if (i != 0) out.push(al, ',').!;
-            out.append_slice(al, fmt.alloc_print(al, $"{{\"title\":{json_str(al, f.title)},\"edits\":[").!).!;
+            out.append_slice(al, fmt.alloc_print(al, $"{{\"title\":{json.quote(al, f.title).!},\"edits\":[").!).!;
             for (f.edits, 0..) |e, k| {
                 if (k != 0) out.push(al, ',').!;
-                out.append_slice(al, fmt.alloc_print(al, $"{{{json_where(al, lines, e.span)},\"text\":{json_str(al, e.text)}}}").!).!;
+                out.append_slice(al, fmt.alloc_print(al, $"{{{json_where(al, lines, e.span)},\"text\":{json.quote(al, e.text).!}}}").!).!;
             }
             out.append_slice(al, "]}").!;
         }
@@ -1313,13 +1301,13 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const root = load.dir_of(tc.runtime[0..^1]);
-    const out_dir = fmt.alloc_print(al, $"{root}basalt-out/selfhost-stage2").!;
-    const r = build(a, fmt.alloc_print(al, $"{root}selfhost/main.bsl").!, .{ .out_dir });
+    const root = io.path.parent(tc.runtime);
+    const out_dir = io.path.join(al, root, "basalt-out/selfhost-stage2").!;
+    const r = build(a, io.path.join(al, root, "selfhost/main.bsl").!, .{ .out_dir });
     try #expect(r.ok);
     defer mem.free(a, r.exe);
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
-    const case = fmt.alloc_print(al, $"{root}tests/cases/run/concat.bsl").!;
+    const case = io.path.join(al, root, "tests/cases/run/concat.bsl").!;
     var res = try process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe });
     defer res.deinit(al);
     if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");

@@ -10,6 +10,7 @@ run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器
 
 import builtin;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
@@ -18,7 +19,6 @@ import std.core.thread;
 import std.core.sync;
 import std.core.collections.{List};
 import std.core.test_tags.{TagFilter};
-import ..load;
 import ..platform;
 import ..driver.build;
 import ..driver.fuzz;
@@ -278,7 +278,7 @@ fn on_platform(t: platform.Target, text: []const u8) bool {
     while (true) {
         rest = rest.trim_start();
         var n: usize = 0;
-        while (n < rest.len and (tag_char(rest[n]) or rest[n] == '-')) n += 1;
+        while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '-')) n += 1;
         const w = rest[0..n];
         if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name())) return true;
         rest = rest[n..].trim_start();
@@ -311,7 +311,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             while (it.next()) |item| {
                 const t = item.trim();
                 var n: usize = 0;
-                while (n < t.len and tag_char(t[n])) n += 1;
+                while (n < t.len and ascii.is_ident(t[n])) n += 1;
                 if (n > 0) add_tag(al, &sp.tags, t[0..n]);
             }
         } else if (d.starts_with("cpu:")) {
@@ -347,10 +347,6 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
     // 热重载、基准在编译器的进程里接着程序跑。这几样跳过，以后工具链带上目标的运行时再开
     if (!target.eql(platform.host) and (sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.profile or sp.bench or sp.hot_edits.items.len != 0)) sp.skip = "not when cross-compiling yet";
     return sp;
-}
-
-fn tag_char(ch: u8) bool {
-    return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
 }
 
 fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
@@ -560,7 +556,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = toolchain.find(al, dir) orelse return error.not_found;
-    const repo = load.dir_of(tc.runtime[0..^1]); // runtime/ 的上一层是仓库
+    const repo = io.path.parent(tc.runtime); // runtime/ 的上一层是仓库
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;
     if (here != io.path.normalize(al, repo).!) return; // 不在仓库根目录：跳过

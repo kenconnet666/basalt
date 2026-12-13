@@ -15,12 +15,8 @@
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.text.regex;
-
-// ASCII 的空白：空格、\t、\n、\v、\f、\r
-pub fn is_space(c: u8) bool {
-    return c == ' ' or (c >= '\t' and c <= '\r');
-}
 
 // 去掉两头的 ASCII 空白
 pub fn trim(s: []const u8) []const u8 {
@@ -29,13 +25,13 @@ pub fn trim(s: []const u8) []const u8 {
 
 pub fn trim_start(s: []const u8) []const u8 {
     var i: usize = 0;
-    while (i < s.len and is_space(s[i])) i += 1;
+    while (i < s.len and ascii.is_space(s[i])) i += 1;
     return s[i..];
 }
 
 pub fn trim_end(s: []const u8) []const u8 {
     var n = s.len;
-    while (n > 0 and is_space(s[n - 1])) n -= 1;
+    while (n > 0 and ascii.is_space(s[n - 1])) n -= 1;
     return s[0..n];
 }
 
